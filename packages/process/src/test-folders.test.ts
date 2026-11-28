@@ -98,7 +98,7 @@ it("stops a program still running in the folder and waits until it has ended and
   const test = folders();
   const root = await test.make("test-folders-");
   await writeFile(path.join(root, "a.txt"), "");
-  const child = test.ownChild(
+  const child = test.ownChild(() =>
     spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"],
@@ -114,7 +114,7 @@ it("stops a program still running in the folder and waits until it has ended and
 it("counts a program that already ended as stopped", async () => {
   const test = folders();
   const root = await test.make("test-folders-");
-  const child = test.ownChild(
+  const child = test.ownChild(() =>
     spawn(process.execPath, ["-e", ""], { cwd: root, stdio: "pipe" })
   );
   await new Promise((resolve) => child.once("close", resolve));
@@ -158,6 +158,114 @@ it("refuses what is handed to it once its cleanup began", async () => {
   await cleaning;
 });
 
+// 획득 입구 하나(`acquire(start, release)`): 등록이 먼저이고, 닫혔으면 시작하지 않는다. 정리는 진행 중인 획득의 끝을 상한 안에서
+// 확인하고, 얻은 것만 놓는다(쓰는 것을 모두 놓은 뒤에만 폴더를 지운다). 끝을 확인하지 못하면 아무것도 지우지 않고 실패한다.
+it("does not start an acquisition or a program once its cleanup began", async () => {
+  const test = folders();
+  const cleaning = test.cleanup();
+  const started: string[] = [];
+  expect(() =>
+    test.acquire(
+      async () => {
+        started.push("acquisition");
+      },
+      async () => {}
+    )
+  ).toThrow("the test folders were already cleaned up");
+  expect(() =>
+    test.ownChild(() => {
+      started.push("program");
+      return spawn(process.execPath, ["-e", ""]);
+    })
+  ).toThrow("the test folders were already cleaned up");
+  expect(started).toEqual([]);
+  await cleaning;
+});
+
+it("registers an acquisition before starting it, so a cleanup that begins meanwhile waits for it and releases it", async () => {
+  const test = folders();
+  const gate = Promise.withResolvers<string>();
+  const released: string[] = [];
+  let cleaning: Promise<void> | undefined;
+  const acquiring = test.acquire(
+    () => {
+      cleaning = test.cleanup();
+      return gate.promise;
+    },
+    async (acquired) => {
+      released.push(acquired);
+    }
+  );
+  gate.resolve("socket");
+  expect(await acquiring).toBe("socket");
+  await cleaning;
+  expect(released).toEqual(["socket"]);
+});
+
+it("releases only what was acquired, after its acquisition ended", async () => {
+  const test = folders();
+  const gate = Promise.withResolvers<string>();
+  const released: string[] = [];
+  const release = async (acquired: string) => {
+    released.push(acquired);
+  };
+  const acquiring = test.acquire(() => gate.promise, release);
+  const failing = test.acquire(
+    () => Promise.reject(new Error("could not acquire")),
+    release
+  );
+  await expect(failing).rejects.toThrow("could not acquire");
+  const cleaning = test.cleanup();
+  expect(released).toEqual([]);
+  gate.resolve("server");
+  await acquiring;
+  await cleaning;
+  expect(released).toEqual(["server"]);
+});
+
+it("keeps every folder, releases nothing it did not see acquired, and fails when an acquisition does not end in time", async () => {
+  const test = folders({ stopTimeoutMs: 1, removeTimeoutMs: 10_000 });
+  const root = await test.make("test-folders-");
+  onTestFinished(() => removeFolder(root));
+  const gate = Promise.withResolvers<string>();
+  onTestFinished(() => gate.resolve("late"));
+  const released: string[] = [];
+  void test.acquire(
+    () => gate.promise,
+    async (acquired) => {
+      released.push(acquired);
+    }
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    "a test resource being acquired did not end"
+  );
+  expect(existsSync(root)).toBe(true);
+  expect(released).toEqual([]);
+});
+
+it("releases what uses the folders before removing them, and keeps the folders when a release fails", async () => {
+  const test = folders();
+  const root = await test.make("test-folders-");
+  onTestFinished(() => removeFolder(root));
+  const order: string[] = [];
+  await test.acquire(
+    async () => "first",
+    async () => {
+      order.push("first released");
+    }
+  );
+  await test.acquire(
+    async () => "second",
+    async () => {
+      order.push("second release failed");
+      throw new Error("did not stop");
+    }
+  );
+  await expect(test.cleanup()).rejects.toThrow("did not stop");
+  expect(order).toEqual(["second release failed", "first released"]);
+  expect(existsSync(root)).toBe(true);
+});
+
 // 만들기의 끝을 정리가 시한 안에 확인하지 못하면 그 정리는 이미 실패를 알렸다. 그 뒤에 끝난 폴더는 어느 정리도 가져가지 않고 남긴다
 // (그 폴더를 쓰는 시험 몸이 아직 돌 수 있다).
 it("leaves a folder whose making ended only after its cleanup gave up on it", async () => {
@@ -181,7 +289,7 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   await reached.promise;
   expect(hold.held).toEqual([at]);
   await expect(test.cleanup()).rejects.toThrow(
-    "a test folder being made did not finish"
+    "a test resource being acquired did not end"
   );
   gate.resolve();
   const late = await made;

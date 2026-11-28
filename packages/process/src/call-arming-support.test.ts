@@ -1,23 +1,24 @@
 import { expect, it } from "vitest";
 import { callArming } from "./call-arming-support.ts";
+import { testFolders } from "./test-folders.ts";
 
 // 호출 문맥으로 고르는 결함의 무장(`@babojubot/process/call-arming`)의 계약. 무장은 감싼 호출과 그것이 일으킨 일에만 보이고, 끝은 그
-// 시험의 정리가 정한다. 끝난 뒤에는 그 호출이 남긴 늦은 일도 무장을 찾지 못해 결함이 시험보다 오래 남지 않는다(#286). 무장의 문맥에서
-// 얻는 자원(획득)은 시작 순간 무장에 등록되고, 끝난 무장의 문맥에서 시작하는 획득은 거절되며, 끝은 진행 중인 획득이 끝나기를 기다린다.
+// 시험의 자원 소유자(`testFolders`)가 정리의 첫 동기 단계에서 정한다. 끝난 뒤에는 그 호출이 남긴 늦은 일도 무장을 찾지 못해 결함이
+// 시험보다 오래 남지 않는다(#286). 무장의 문맥에서 얻는 자원은 그 소유자의 획득 입구(`acquire(start, release)`)로 간다: 등록이 먼저이고
+// 시작은 그 뒤, 끝난 무장이나 닫힌 소유자는 시작하지 않고 던지며, 소유자의 정리 사슬이 끝을 확인한 뒤 얻은 것만 놓는다.
 
-/** 시험의 정리 대신 끝을 받아 두는 등록. */
+/** 시험의 정리 대신 시험이 직접 부르는 정리를 가진 소유자. */
 function owner() {
-  const ends: (() => Promise<void>)[] = [];
-  return {
-    own: (end: () => Promise<void>) => void ends.push(end),
-    ends,
-    end: () => Promise.all(ends.map((end) => end())),
-  };
+  let cleanup!: () => Promise<void>;
+  const folders = testFolders((run) => {
+    cleanup = run;
+  });
+  return { owner: folders, end: () => cleanup() };
 }
 
 it("gives a call and the work it starts its arming, and nothing outside it", async () => {
   const calls = callArming<{ name: string }>();
-  const { own, ends } = owner();
+  const { owner: own } = owner();
   const later = Promise.withResolvers<void>();
   const seen = calls.run(
     { name: "a" },
@@ -31,12 +32,11 @@ it("gives a call and the work it starts its arming, and nothing outside it", asy
   expect(calls.current()).toBeUndefined();
   later.resolve();
   expect(await seen).toEqual([{ name: "a" }, { name: "a" }]);
-  expect(ends).toHaveLength(1);
 });
 
 it("finds no arming in a call's late work once its owner ended the arming", async () => {
   const calls = callArming<{ name: string }>();
-  const { own, end } = owner();
+  const { owner: own, end } = owner();
   const later = Promise.withResolvers<void>();
   const { late } = calls.run(
     { name: "a" },
@@ -50,7 +50,7 @@ it("finds no arming in a call's late work once its owner ended the arming", asyn
 
 it("keeps one call's arming apart from another's", async () => {
   const calls = callArming<{ name: string }>();
-  const { own } = owner();
+  const { owner: own } = owner();
   const later = Promise.withResolvers<void>();
   const run = (name: string) =>
     calls.run(
@@ -66,19 +66,22 @@ it("keeps one call's arming apart from another's", async () => {
   expect([await a, await b]).toEqual(["a", "b"]);
 });
 
-it("refuses an acquisition that starts in an ended arming's context", async () => {
+it("refuses an acquisition that starts in an ended arming's context, without starting it", async () => {
   const calls = callArming<{ made: string[] }>();
-  const { own, end } = owner();
+  const { owner: own, end } = owner();
   const later = Promise.withResolvers<void>();
   const arming = { made: [] as string[] };
   const { late } = calls.run(
     arming,
     () => ({
       late: later.promise.then(() =>
-        calls.acquire(async (armed) => {
-          armed.made.push("late");
-          return "late";
-        })
+        calls.acquire(
+          async (armed) => {
+            armed.made.push("late");
+            return "late";
+          },
+          async () => {}
+        )
       ),
     }),
     own
@@ -91,31 +94,45 @@ it("refuses an acquisition that starts in an ended arming's context", async () =
 
 it("makes no acquisition outside an arming's context", () => {
   const calls = callArming<{ made: string[] }>();
-  expect(calls.acquire(async () => "outside")).toBeUndefined();
+  const started: string[] = [];
+  expect(
+    calls.acquire(
+      async () => {
+        started.push("outside");
+        return "outside";
+      },
+      async () => {}
+    )
+  ).toBeUndefined();
+  expect(started).toEqual([]);
 });
 
-it("ends only after the acquisitions it registered at their start have ended", async () => {
+it("hands an acquisition in the call to the run's owner, which registers it before starting it and releases it after it ended", async () => {
   const calls = callArming<{ made: string[] }>();
-  const { own, end } = owner();
-  const gate = Promise.withResolvers<void>();
-  const order: string[] = [];
+  const { owner: own, end } = owner();
+  const gate = Promise.withResolvers<string>();
+  const released: string[] = [];
+  let ending: Promise<void> | undefined;
   const arming = { made: [] as string[] };
   const acquiring = calls.run(
     arming,
     () =>
-      calls.acquire(async (armed) => {
-        await gate.promise;
-        armed.made.push("folder");
-        return "folder";
-      }),
+      calls.acquire(
+        (armed) => {
+          // 획득이 시작된 순간 정리가 시작돼도, 이미 등록된 획득은 그 정리가 끝을 기다리고 놓는다.
+          ending = end();
+          armed.made.push("folder");
+          return gate.promise;
+        },
+        async (acquired) => {
+          released.push(acquired);
+        }
+      ),
     own
   );
-  // 획득의 끝을 보는 쪽을 먼저 걸고, 무장을 끝낸 뒤 획득을 푼다. 끝이 획득을 기다리면 획득이 먼저 끝난다.
-  const acquired = acquiring?.then(() => order.push("acquired"));
-  const ending = end().then(() => order.push("ended"));
-  gate.resolve();
+  gate.resolve("folder");
+  expect(await acquiring).toBe("folder");
   await ending;
-  await acquired;
-  expect(order).toEqual(["acquired", "ended"]);
   expect(arming.made).toEqual(["folder"]);
+  expect(released).toEqual(["folder"]);
 });
