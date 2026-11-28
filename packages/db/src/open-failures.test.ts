@@ -1,8 +1,9 @@
 import { callArming } from "@babojubot/process/call-arming";
 import { ownedListener } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 import net from "node:net";
 import type pg from "pg";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase, withClient } from "./client.ts";
 import { clusterUrl, type EmbeddedCluster } from "./embedded.ts";
 import { testClusterPort } from "./testing.ts";
@@ -11,8 +12,9 @@ import { testClusterPort } from "./testing.ts";
 // 공용 cluster(globalSetup)를 가리키는 가짜로 바꿔 정지 횟수와 정지 실패를 시험이 정한다.
 
 /**
- * 한 시험이 일으키는 결함. 시험은 제품 호출을 `faultCalls.run(결함, () => 제품 호출, onTestFinished)`로 감싸고, 대역은 불린 순간 그
- * 호출의 결함을 잡는다. 감싸지 않은 호출과 다른 시험의 호출에는 결함이 없다(#286). 결함이 실패시킨 대상은 `failedAt`에 남는다.
+ * 한 시험이 일으키는 결함. 시험은 제품 호출을 `faultCalls.run(결함, () => 제품 호출, owner)`로 감싸고(끝은 그 시험의 정리가 첫 동기
+ * 단계에서 정함), 대역은 불린 순간 그 호출의 결함을 잡는다. 감싸지 않은 호출과 다른 시험의 호출에는 결함이 없다(#286). 결함이
+ * 실패시킨 대상은 `failedAt`에 남는다.
  */
 type Fault = {
   /** cluster 시작이 이 오류로 실패하거나 이 가짜 cluster를 돌려준다. 없으면 시작을 거절한다(진짜 cluster를 띄우지 않는다). */
@@ -26,6 +28,8 @@ type Fault = {
   failedAt: unknown[];
 };
 const faultCalls = callArming<Fault>();
+/** 시험이 얻는 것(연 DB, 듣는 서버, 결함 무장)의 소유자. 정리는 무장을 끝내고 진행 중인 열기의 끝을 확인한 뒤 연 것을 닫는다. */
+const owner = testFolders();
 
 vi.mock("./embedded.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("./embedded.ts")>();
@@ -122,7 +126,7 @@ async function droppingListener() {
       })
     ),
     { port: 0, host: "127.0.0.1" },
-    onTestFinished,
+    (close) => owner.own(close, "the connection-dropping listener"),
     "the connection-dropping listener"
   );
   const address = server.address();
@@ -131,9 +135,21 @@ async function droppingListener() {
   return { port: address.port, dropped };
 }
 
-/** `fault`를 무장한 채 DB를 연다. */
-function opened(fault: Fault) {
-  return faultCalls.run(fault, () => openDatabase(embedded), onTestFinished);
+type Opened = Awaited<ReturnType<typeof openDatabase>>;
+
+/**
+ * `fault`를 무장한 채 DB를 연다. 열기는 소유자에 등록한 뒤 시작한다(닫힌 정리면 열지 않고 던진다). 정리는 열기의 끝을 확인하고, 열렸으면
+ * `release`(기본: 닫기)로 놓는다.
+ */
+function opened(
+  fault: Fault,
+  release: (handle: Opened) => Promise<unknown> = (handle) => handle.close()
+) {
+  return owner.acquire(
+    () => faultCalls.run(fault, () => openDatabase(embedded), owner),
+    release,
+    "the opened database"
+  );
 }
 
 /** console.error·warn으로 남긴 값들. 정리 실패가 원래 오류와 따로 기록됐는지 본다. */
@@ -242,9 +258,20 @@ describe("closing a database that fails", () => {
       poolEndFails: poolError,
       failedAt,
     };
-    const handle = await opened(fault);
+    // 닫기는 한 번만 한다. 시험이 닫기를 시작했으면 정리는 다시 닫지 않고 그 닫기의 끝을 받는다. 주입한 실패로만 끝난 닫기는 닫은
+    // 것으로 받는다(pool은 실제로 닫은 뒤 실패하고, 가짜 cluster의 정지는 늘 그 실패를 낸다).
+    let closing: Promise<void> | undefined;
+    const injected: unknown[] = [poolError, stopError];
+    const handle = await opened(fault, (opened) =>
+      (closing ??= opened.close()).catch((error: unknown) => {
+        const failures =
+          error instanceof AggregateError ? error.errors : [error];
+        if (!failures.every((failure) => injected.includes(failure)))
+          throw error;
+      })
+    );
 
-    const closing = faultCalls.run(fault, () => handle.close(), onTestFinished);
+    closing ??= faultCalls.run(fault, () => handle.close(), owner);
 
     await expect(closing).rejects.toBeInstanceOf(AggregateError);
     await expect(closing).rejects.toMatchObject({
@@ -280,7 +307,7 @@ describe("a one-off connection that fails", () => {
               throw workError;
             }
           ),
-        onTestFinished
+        owner
       )
     ).rejects.toBe(workError);
     expect(fault.failedAt).toEqual(used);

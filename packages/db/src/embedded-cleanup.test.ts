@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
 import { removeFolder } from "@babojubot/process/remove-folder";
+import { testFolders } from "@babojubot/process/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ephemeralCluster, startEmbeddedCluster } from "./embedded.ts";
 import { attemptAll } from "@babojubot/contracts";
@@ -20,9 +21,9 @@ const inject = vi.hoisted(() => ({
 }));
 /**
  * 제품이 안에서 만드는 임시 cluster 폴더는 시험이 그 경로를 미리 알 수 없다. 시험은 제품 호출을
- * `madeCalls.run(무장, () => 제품 호출, onTestFinished)`로 감싸고(끝은 그 시험의 정리가 정함), 대역은 불린 순간 그 호출의 무장을 잡는다. 그 호출이 만든 폴더를 `made`에 남기고,
- * 그 폴더의 지우기·주인 기록 폴더 만들기만 실패시키고 실패시킨 경로를 `failedAt`에 남긴다. 다른 시험의 호출이나 문맥 밖 호출은 무장이
- * 없어 실패하지 않는다(#286).
+ * `madeCalls.run(무장, () => 제품 호출, owner)`로 감싸고(끝은 그 시험의 정리가 첫 동기 단계에서 정함), 대역은 불린 순간 그 호출의
+ * 무장을 잡는다. 그 호출이 만든 폴더를 `made`에 남기고, 그 폴더의 지우기·주인 기록 폴더 만들기만 실패시키고 실패시킨 경로를
+ * `failedAt`에 남긴다. 다른 시험의 호출이나 문맥 밖 호출은 무장이 없어 실패하지 않는다(#286).
  */
 const madeCalls = callArming<{
   made: string[];
@@ -45,14 +46,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     }
     return real.rm(target, options);
   };
-  // 무장의 문맥에서 만드는 폴더는 시작 순간 무장에 등록한다(끝난 무장이면 던진다). 무장의 끝이 그 만들기의 끝을 기다린 뒤 정리가
-  // `made`를 읽는다.
+  // 무장의 문맥에서 만드는 폴더는 무장을 맡은 소유자에 등록한 뒤 만든다(끝난 무장이면 만들지 않고 던진다). 소유자의 정리가 그
+  // 만들기의 끝을 확인한 뒤, 그 폴더를 쓰는 호출이 끝난 것을 확인하고 그 폴더와 주인 기록 폴더를 지운다.
   const mkdtemp = (async (prefix: string) =>
-    madeCalls.acquire(async (arming) => {
-      const made = await real.mkdtemp(prefix);
-      arming.made.push(made);
-      return made;
-    }) ?? real.mkdtemp(prefix)) as typeof real.mkdtemp;
+    madeCalls.acquire(
+      async (arming) => {
+        const made = await real.mkdtemp(prefix);
+        arming.made.push(made);
+        return made;
+      },
+      (made) => removeTemporaryCluster(made),
+      "a temporary cluster folder the armed call made"
+    ) ?? real.mkdtemp(prefix)) as typeof real.mkdtemp;
   return {
     ...real,
     rm,
@@ -102,27 +107,49 @@ function expectLoggedCode(values: unknown[], code: string) {
   expect(values).toContainEqual(expect.stringContaining(`(${code})`));
 }
 
+/** 임시 cluster 폴더(`dataDir`)와 그 주인 기록 폴더를 지운다. */
+const removeTemporaryCluster = (dataDir: string) =>
+  attemptAll([
+    () => removeFolder(dataDir),
+    () => removeFolder(`${dataDir}.owner`),
+  ]);
+
+/**
+ * 시험이 얻는 것(임시 cluster 폴더, 그것을 쓰는 제품 호출, 호출 무장)의 소유자. 정리 사슬 하나가 무장을 끝내고, 진행 중인 획득(제품
+ * 호출 포함)의 끝을 확인한 뒤, 얻은 것을 늦게 맡긴 것부터 놓는다.
+ */
+const owner = testFolders();
+/**
+ * 실패 주입을 거는 시험은 걸기 전에 끄기를 소유자의 사슬에 맡긴다. 그 주입을 겪는 호출이 끝난 것을 확인한 뒤에 끈다. 주입이 지우기를
+ * 막는 폴더는 이보다 먼저 얻어, 끈 뒤에 지운다(놓기는 늦게 맡긴 것부터).
+ */
+function injectUntilCleanup<K extends keyof typeof inject>(
+  key: K,
+  fault: (typeof inject)[K]
+) {
+  owner.own(async () => {
+    inject[key] = undefined;
+  }, "turning the injected failure off");
+  inject[key] = fault;
+}
+
 afterEach(() => {
-  inject.removeFails = undefined;
-  inject.ownerReadFails = undefined;
   vi.restoreAllMocks();
 });
 
 describe("a temporary cluster whose cleanup fails after a failed start", () => {
   it("keeps the creation error and records the removal failure", async () => {
-    const options = await ephemeralCluster();
+    // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 정리는 그 폴더를 쓰는 시작 호출의 끝을 확인하고 실패 주입을 끈 뒤에 지운다.
+    const options = await owner.acquire(
+      () => ephemeralCluster(),
+      ({ dataDir }) => removeTemporaryCluster(dataDir),
+      "a temporary cluster folder"
+    );
     // 비어 있지 않은 폴더에는 initdb가 cluster를 만들지 않는다.
     fs.writeFileSync(path.join(options.dataDir, "unrelated"), "");
     const removeError = Object.assign(
       new Error("injected: removing the folder failed"),
       { code: "EACCES" }
-    );
-    // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 실패 주입은 그 전에 afterEach가 끈다.
-    onTestFinished(() =>
-      attemptAll([
-        () => removeFolder(options.dataDir),
-        () => removeFolder(`${options.dataDir}.owner`),
-      ])
     );
     const logs = logged();
     const removeFails = {
@@ -130,10 +157,14 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
       error: removeError,
       failedAt: [] as string[],
     };
-    inject.removeFails = removeFails;
-    await expect(startEmbeddedCluster(options)).rejects.toThrow(
-      "could not create embedded Postgres"
-    );
+    injectUntilCleanup("removeFails", removeFails);
+    await expect(
+      owner.acquire(
+        () => startEmbeddedCluster(options),
+        (started) => started.stop(),
+        "a cluster start that should fail"
+      )
+    ).rejects.toThrow("could not create embedded Postgres");
     // 지우기 실패는 그 시험의 cluster 폴더에서 났다.
     expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);
     expectLoggedCode(logs(), "EACCES");
@@ -154,17 +185,15 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
       removeFails: removeError,
       failedAt: [] as string[],
     };
-    onTestFinished(() =>
-      attemptAll(
-        arming.made.flatMap((made) => [
-          () => removeFolder(made),
-          () => removeFolder(`${made}.owner`),
-        ])
-      )
-    );
     const logs = logged();
+    // 호출을 소유자에 등록한 뒤 무장의 문맥에서 시작한다. 정리는 무장을 끝내고, 이 호출과 그 안의 폴더 만들기가 끝난 것을 확인한 뒤
+    // 만든 폴더를 지운다(같은 사슬).
     await expect(
-      madeCalls.run(arming, () => ephemeralCluster(), onTestFinished)
+      owner.acquire(
+        () => madeCalls.run(arming, () => ephemeralCluster(), owner),
+        ({ dataDir }) => removeTemporaryCluster(dataDir),
+        "a temporary cluster creation that should fail"
+      )
     ).rejects.toBe(ownerError);
     // 그 호출이 만든 폴더 하나에서 두 실패가 났다: 주인 기록 폴더 만들기, 그다음 그 폴더 지우기.
     expect(arming.made).toHaveLength(1);
@@ -198,7 +227,7 @@ describe("an owner record that cannot be read", () => {
       error: denied,
       failedAt: [] as string[],
     };
-    inject.ownerReadFails = ownerReadFails;
+    injectUntilCleanup("ownerReadFails", ownerReadFails);
     logged();
 
     await expect(
@@ -230,15 +259,13 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
       ),
       failedAt: [] as string[],
     };
-    inject.ownerReadFails = ownerReadFails;
+    injectUntilCleanup("ownerReadFails", ownerReadFails);
     const logs = logged();
 
-    const options = await ephemeralCluster();
-    onTestFinished(() =>
-      attemptAll([
-        () => removeFolder(options.dataDir),
-        () => removeFolder(`${options.dataDir}.owner`),
-      ])
+    const options = await owner.acquire(
+      () => ephemeralCluster(),
+      ({ dataDir }) => removeTemporaryCluster(dataDir),
+      "a new temporary cluster folder"
     );
     inject.ownerReadFails = undefined;
 

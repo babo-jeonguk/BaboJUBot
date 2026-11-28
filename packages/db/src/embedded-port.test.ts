@@ -1,18 +1,15 @@
 import fs from "node:fs";
 import net from "node:net";
 import { callArming } from "@babojubot/process/call-arming";
-import {
-  ownedListener,
-  releaseAcquired,
-} from "@babojubot/process/test-cleanup";
+import { ownedListener } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { withClient } from "./client.ts";
 import { clusterUrl, startEmbeddedCluster } from "./embedded.ts";
 
 /**
  * 시험이 정한 후보 번호(`candidates`)를 먼저 내주고, 목록이 비면 실제 candidatePort를 부른다. 번호를 고르는 호출은 인수가 없어 시험의
- * 대상으로 가를 수 없으므로, 시험은 cluster 시작을 `portCalls.run(무장, () => 시작, onTestFinished)`로 감싼다. 대역은 불린 순간 그
+ * 대상으로 가를 수 없으므로, 시험은 cluster 시작을 `portCalls.run(무장, () => 시작, folders)`로 감싼다. 대역은 불린 순간 그
  * 호출의 무장을 잡는다: 다른 시험의 늦은 시작이나 감싸지 않은 호출은 시험이 정한 번호를 꺼내지 않는다(#286). `picked`는 그 호출이
  * 고른 번호를 고른 차례대로 모두(시험의 번호와 실제로 고른 번호) 남긴다.
  */
@@ -36,31 +33,26 @@ vi.mock("./ports.ts", async (importOriginal) => {
 const folders = testFolders();
 
 /**
- * 시험이 정한 후보 번호로 무장한 채 cluster를 시작한다. 무장의 끝과 cluster 멈춤은 시작하는 순간 폴더 정리에 맡긴다(시작이 끝나면
- * 멈추고, 실패했으면 멈출 것이 없다).
+ * 시험이 정한 후보 번호로 무장한 채 cluster를 시작한다. cluster는 폴더 정리에 등록한 뒤 시작하고(시작이 끝나면 멈추고, 실패했으면
+ * 멈출 것이 없다), 무장의 끝도 같은 정리가 맡는다(닫힌 정리면 시작하지 않고 던진다).
  */
 function startArmed(
   arming: PortArming,
   options: Parameters<typeof startEmbeddedCluster>[0]
 ) {
-  const starting = portCalls.run(
-    arming,
-    () => startEmbeddedCluster(options),
-    (end) => folders.ownArming(end)
-  );
-  folders.own(
-    () => releaseAcquired(starting, (cluster) => cluster.stop()),
+  return folders.acquire(
+    () => portCalls.run(arming, () => startEmbeddedCluster(options), folders),
+    (cluster) => cluster.stop(),
     "the embedded cluster"
   );
-  return starting;
 }
 
-/** 127.0.0.1의 port 하나를 잡고 있는 server. 닫기는 듣기 전에 시험 정리에 맡긴다. */
+/** 127.0.0.1의 port 하나를 잡고 있는 server. 닫기는 듣기 전에 폴더 정리에 맡긴다(닫힌 정리면 듣지 않고 던진다). */
 async function occupyPort() {
   const { server } = await ownedListener(
     net.createServer(),
     { port: 0, host: "127.0.0.1" },
-    onTestFinished,
+    (close) => folders.own(close, "the port-taking server"),
     "the port-taking server"
   );
   return { port: (server.address() as net.AddressInfo).port };

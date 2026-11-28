@@ -33,7 +33,7 @@ import {
   failRunEnd,
   type TestDatabase,
 } from "./testing.ts";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 
 let t: TestDatabase;
 beforeAll(async () => {
@@ -44,6 +44,23 @@ beforeAll(async () => {
 afterAll(async () => {
   await t?.close();
 });
+
+/**
+ * 시험이 붙잡는 일(행을 잠근 채 gate를 기다리는 transaction, 그 잠금 뒤에서 기다리는 제품 호출)의 소유자. gate의 해제는 거는 순간
+ * 정리의 첫 동기 단계에 맡기고(`ownArming`), 정리는 그 뒤 붙잡힌 일들이 끝난 것을 시한 안에서 확인한다(연결과 잠금을 남기지 않는다).
+ */
+const owner = testFolders();
+
+/** 시험이 거는 gate. 해제는 거는 순간 정리의 첫 동기 단계에 맡긴다(시험이 놓기 전에 실패해도 정리가 놓는다). */
+function ownedGate() {
+  const gate = Promise.withResolvers<void>();
+  owner.ownArming(() => gate.resolve());
+  return { released: gate.promise, release: () => gate.resolve() };
+}
+
+/** 정리가 끝을 확인하는 제품 호출. 소유자에 등록한 뒤 시작한다. 끝나면 쓰던 연결을 스스로 돌려주므로 놓을 것은 없다. */
+const ownedCall = <T>(call: () => Promise<T>, what: string) =>
+  owner.acquire(call, "ends by itself", what);
 
 const source = { newId: randomUUID, now: () => new Date() };
 const completed: RunResult = {
@@ -324,33 +341,36 @@ describe("admission and organization stage", () => {
   it("serializes a claim behind a stage transition that wakes the same agent, and refuses it once the organization is completed", async () => {
     const { lead, send, claim } = await organization();
     await send("완료 직전 메시지");
-    let release!: () => void;
-    const released = new Promise<void>((r) => (release = r));
+    const { released, release } = ownedGate();
     let markLocked!: () => void;
     const locked = new Promise<void>((r) => (markLocked = r));
     // 단계 전이처럼 조직 행을 잠근 채, 같은 에이전트를 가리키는 기록(FK로 에이전트 행 KEY SHARE)을 남기고 완료로 넘긴다.
-    const transition = t.db.transaction(async (tx) => {
-      await lockOrganization(tx, lead.organizationId);
-      markLocked();
-      await released;
-      await insertEvent(tx, {
-        organizationId: lead.organizationId,
-        type: "message.created",
-        payload: {
-          messageId: randomUUID(),
-          agentId: lead.id,
-          conversationId: randomUUID(),
-          author: "owner",
-          runId: null,
-        },
-      });
-      await tx
-        .update(organizations)
-        .set({ stage: "completed" })
-        .where(eq(organizations.id, lead.organizationId));
-    });
+    const transition = ownedCall(
+      () =>
+        t.db.transaction(async (tx) => {
+          await lockOrganization(tx, lead.organizationId);
+          markLocked();
+          await released;
+          await insertEvent(tx, {
+            organizationId: lead.organizationId,
+            type: "message.created",
+            payload: {
+              messageId: randomUUID(),
+              agentId: lead.id,
+              conversationId: randomUUID(),
+              author: "owner",
+              runId: null,
+            },
+          });
+          await tx
+            .update(organizations)
+            .set({ stage: "completed" })
+            .where(eq(organizations.id, lead.organizationId));
+        }),
+      "a stage transition holding the organization"
+    );
     await locked;
-    const claiming = claim();
+    const claiming = ownedCall(claim, "a claim waiting behind the lock");
     await someoneWaitsForALock();
     release();
 
@@ -383,36 +403,43 @@ describe("control commands", () => {
     await send("x");
     const digest = randomUUID();
     const runId = (await claim(digest))!.run.id;
-    let release!: () => void;
-    const released = new Promise<void>((r) => (release = r));
+    const { released, release } = ownedGate();
     let markLocked!: () => void;
     const locked = new Promise<void>((r) => (markLocked = r));
     // 제어 명령처럼 조직 행을 잠근 채, 도구 쓰기가 기다리기 시작한 뒤 실행 시도 행에 취소를 요청한다.
-    const cancelling = t.db.transaction(async (tx) => {
-      await lockOrganization(tx, lead.organizationId);
-      markLocked();
-      await released;
-      await tx
-        .update(runs)
-        .set({ cancelReason: "organization_paused" })
-        .where(eq(runs.id, runId));
-    });
+    const cancelling = ownedCall(
+      () =>
+        t.db.transaction(async (tx) => {
+          await lockOrganization(tx, lead.organizationId);
+          markLocked();
+          await released;
+          await tx
+            .update(runs)
+            .set({ cancelReason: "organization_paused" })
+            .where(eq(runs.id, runId));
+        }),
+      "a cancellation holding the organization"
+    );
     await locked;
     let wrote = false;
-    const writing = toolWrite(
-      t.db,
-      { id: runId, agentRole: "lead" },
-      "record_goal",
-      {
-        activity: {
-          source: "control_plane",
-          activity: { type: "org_tool", tool: "record_goal", summary: "x" },
-        },
-      },
-      async () => {
-        wrote = true;
-        return { kind: "ok", value: null, events: [] };
-      }
+    const writing = ownedCall(
+      () =>
+        toolWrite(
+          t.db,
+          { id: runId, agentRole: "lead" },
+          "record_goal",
+          {
+            activity: {
+              source: "control_plane",
+              activity: { type: "org_tool", tool: "record_goal", summary: "x" },
+            },
+          },
+          async () => {
+            wrote = true;
+            return { kind: "ok", value: null, events: [] };
+          }
+        ),
+      "a tool write waiting behind the lock"
     );
     await someoneWaitsForALock();
     release();
@@ -684,12 +711,18 @@ async function failingRunFinishedEvents(
   runId: string,
   during: () => Promise<void>
 ): Promise<number> {
-  return withCleanup(async (defer) => {
-    const fault = await failRunEnd(t.db, runId);
-    defer(fault.remove);
-    await during();
-    return fault.failed();
-  });
+  // 결함은 소유자에 등록한 뒤 건다. 시험은 `during` 뒤 곧바로 걷고(뒤의 저장은 결함 없이 돈다), 시험이 그 전에 실패하면 정리가 걷는다.
+  // 걷기는 한 번만 한다(정리는 시험이 시작한 걷기의 결과를 받는다).
+  let removing: Promise<void> | undefined;
+  const fault = await owner.acquire(
+    () => failRunEnd(t.db, runId),
+    (made) => (removing ??= made.remove()),
+    "the run end fault"
+  );
+  await during();
+  const failed = await fault.failed();
+  await (removing ??= fault.remove());
+  return failed;
 }
 
 const usage = (inputTokens: number): Usage => ({

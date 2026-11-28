@@ -5,15 +5,14 @@ import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { isDisconnect } from "@babojubot/contracts";
+import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { callArming } from "@babojubot/process/call-arming";
 import {
   awaitedLater,
-  folderCleanup,
-  releaseAcquired,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
 import { within } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   ephemeralCluster,
@@ -27,8 +26,8 @@ import {
 // 파일·경로 한도가 없어 이 파일의 시험은 POSIX에서만 돈다.
 /**
  * 시험끼리 같은 자리(제품의 고정 후보 `/tmp`)의 듣기 실패는 경로로 그 시험의 것을 가를 수 없다. 시험은 제품 호출을
- * `listenCalls.run({ fails }, () => 제품 호출, onTestFinished)`로 감싸고(끝은 그 시험의 정리가 정함), 대역은 불린 순간 그 호출의 무장을 잡는다. 다른 시험의 호출이나 문맥 밖
- * 호출은 무장이 없어 실패하지 않는다(#286).
+ * `listenCalls.run({ fails }, () => 제품 호출, owner)`로 감싸고(끝은 그 시험의 정리가 첫 동기 단계에서 정함), 대역은 불린 순간 그
+ * 호출의 무장을 잡는다. 다른 시험의 호출이나 문맥 밖 호출은 무장이 없어 실패하지 않는다(#286).
  */
 const listenCalls = callArming<{
   fails: (handle: string) => Error | undefined;
@@ -125,44 +124,81 @@ vi.mock("node:fs", async (importOriginal) => {
 const posix = process.platform !== "win32";
 
 beforeEach(() => {
-  inject.closeFails = undefined;
   inject.listens = [];
   inject.listened = [];
 });
 
 /**
- * 이 시험만 쓰는 임시 폴더를 이 프로세스의 임시 폴더로 둔다(제품은 그 아래 `babojubot-<uid>`에 주인 연결을 둔다). 사용자 실행
- * 폴더(`XDG_RUNTIME_DIR`)는 비워 임시 폴더를 쓰게 한다. 그 안에서 띄운 cluster는 `cleanup.own`으로 맡겨, 멈춘 것을 확인한 뒤에만
- * 폴더를 지운다(STD-4). 폴더는 만들기를 시작한 순간 정리에 맡긴다.
+ * 시험이 얻는 것(임시 폴더, 그 안의 cluster·폴더, 소켓, 프로그램, 호출 무장)의 소유자. 정리 사슬 하나가 무장을 끝내고, 진행 중인
+ * 획득의 끝을 확인한 뒤, 늦게 얻은 것부터 놓고(cluster 멈춤, 주입 끄기, 환경 되돌리기), 모두 확인했을 때만 폴더를 지운다(STD-4).
  */
-async function ownTemporaryFolder(name = "babojubot-owner-tmp-") {
-  const making = fsp.mkdtemp(path.join(os.tmpdir(), name));
-  const cleanup = folderCleanup(() =>
-    releaseAcquired(making, (made) => removeFolderWithin(made))
-  );
-  onTestFinished(cleanup.cleanUp);
-  const base = await making;
-  vi.stubEnv("TMPDIR", base);
-  vi.stubEnv("XDG_RUNTIME_DIR", "");
-  onTestFinished(() => {
-    vi.unstubAllEnvs();
-  });
-  return { base, cleanup };
+const owner = testFolders();
+
+/** 실패 주입을 거는 시험은 걸기 전에 끄기를 소유자의 사슬에 맡긴다. 그 뒤에 얻은 것을 놓은 뒤, 그 전에 얻은 것을 놓기 전에 끈다. */
+function injectUntilCleanup<
+  K extends "recordFails" | "removeFails" | "listenFails" | "closeFails",
+>(key: K, fault: (typeof inject)[K]) {
+  owner.own(async () => {
+    inject[key] = undefined;
+  }, "turning the injected failure off");
+  inject[key] = fault;
 }
 
 /**
- * cluster를 띄우기 시작한 순간 그 멈춤을 폴더 정리에 맡긴다(시작이 끝나면 멈추고, 실패했으면 멈출 것이 없다). 돌려준 `stop`은 한
- * 번만 멈춘다(시험이 멈춰도 정리가 다시 멈추지 않는다).
+ * 이 시험만 쓰는 임시 폴더를 이 프로세스의 임시 폴더로 둔다(제품은 그 아래 `babojubot-<uid>`에 주인 연결을 둔다). 사용자 실행
+ * 폴더(`XDG_RUNTIME_DIR`)는 비워 임시 폴더를 쓰게 한다. 폴더는 소유자에 등록한 뒤 만들고, 그 안에서 얻은 것을 모두 놓은 뒤에만
+ * 지운다. 환경은 그 안에서 띄운 cluster를 멈춘 뒤에 되돌린다(되돌리기를 그보다 먼저 맡긴다).
  */
-async function startOwned(
-  cleanup: ReturnType<typeof folderCleanup>,
-  options: EmbeddedOptions
-) {
-  const starting = startEmbeddedCluster(options);
+async function ownTemporaryFolder(name = "babojubot-owner-tmp-") {
+  const base = await owner.make(name);
+  owner.own(async () => {
+    vi.unstubAllEnvs();
+  }, "restoring the environment");
+  vi.stubEnv("TMPDIR", base);
+  vi.stubEnv("XDG_RUNTIME_DIR", "");
+  return { base };
+}
+
+/** 임시 폴더(`base`) 안의 새 폴더. 소유자에 등록한 뒤 만든다. */
+const folderIn = (base: string, prefix = "babojubot-pg-") =>
+  owner.make(prefix, base);
+
+/**
+ * 제품이 만드는 임시 cluster 폴더(TMPDIR를 시험 폴더로 둔 채라 그 안에 생긴다). 소유자에 등록한 뒤 만들고, 그 폴더를 쓰는 cluster를
+ * 멈춘 뒤 그 폴더와 주인 기록 폴더를 지운다.
+ */
+const ownedEphemeralCluster = () =>
+  owner.acquire(
+    () => ephemeralCluster(),
+    ({ dataDir }) =>
+      attemptAll([
+        () => removeFolderWithin(dataDir),
+        () => removeFolderWithin(`${dataDir}.owner`),
+      ]),
+    "a temporary cluster folder"
+  );
+
+/**
+ * cluster를 소유자에 등록한 뒤 띄운다(시작이 끝나면 멈추고, 실패했으면 멈출 것이 없다). 정지는 한 번만 하고, 시험이 시작한 정지가
+ * 있으면 정리는 다시 멈추지 않고 그 정지의 결과를 받는다. 시험이 실패를 기대하는 정지는 `expected`로 그 주입한 실패를 넘긴다: 정리는
+ * 같은 정지가 그 실패로 끝났을 때만 멈춘 것으로 받고, 그 밖의 실패는 정리 실패다.
+ */
+async function startOwned(options: EmbeddedOptions, expected?: Error) {
   let stopping: Promise<void> | undefined;
   const stopOnce = (cluster: EmbeddedCluster) => (stopping ??= cluster.stop());
-  cleanup.own(() => releaseAcquired(starting, stopOnce));
-  const cluster = await starting;
+  const cluster = await owner.acquire(
+    () => startEmbeddedCluster(options),
+    (started) =>
+      stopOnce(started).catch((error: unknown) => {
+        if (
+          expected === undefined ||
+          (error !== expected &&
+            !(error instanceof Error && error.cause === expected))
+        )
+          throw error;
+      }),
+    "an embedded cluster"
+  );
   return { cluster, stop: () => stopOnce(cluster) };
 }
 
@@ -201,32 +237,32 @@ describe.runIf(posix)(
   () => {
     // STD-2: 주인 연결을 연 뒤 기록을 쓰지 못하면, 이번에 연 연결을 닫고 실패한다. 연결이 남으면 주인이 아닌 프로세스가 주인처럼 보인다.
     it("closes the connection it opened when its owner record cannot be written", async () => {
-      const { base, cleanup } = await ownTemporaryFolder();
+      const { base } = await ownTemporaryFolder();
       const failure = Object.assign(
         new Error("injected: the owner record could not be written"),
         { code: "EIO" }
       );
-      const dataDir = await fsp.mkdtemp(path.join(base, "babojubot-pg-"));
-      inject.recordFails = { in: `${dataDir}.owner`, error: failure };
-      onTestFinished(() => {
-        inject.recordFails = undefined;
+      const dataDir = await folderIn(base);
+      injectUntilCleanup("recordFails", {
+        in: `${dataDir}.owner`,
+        error: failure,
       });
-      // 실패를 기대하는 시작도 시작하는 순간 그 멈춤을 맡긴다(잘못 켜지면 정리가 멈춘다).
-      await expect(
-        startOwned(cleanup, { dataDir, persistent: true })
-      ).rejects.toBe(failure);
+      // 실패를 기대하는 시작도 시작하기 전에 그 멈춤을 맡긴다(잘못 켜지면 정리가 멈춘다).
+      await expect(startOwned({ dataDir, persistent: true })).rejects.toBe(
+        failure
+      );
       inject.recordFails = undefined;
       expect(await listenedStates()).toEqual(["closed"]);
     });
 
     // 권고: 한 프로세스가 같은 폴더를 동시에 두 번 열어도 주인 연결은 하나만 남는다. 앞 연결을 덮어 잃으면 내려놓을 때 닫지 못한다.
     it("keeps a single owner connection when one process opens the same folder twice at once", async () => {
-      const { base, cleanup } = await ownTemporaryFolder();
-      const dataDir = await fsp.mkdtemp(path.join(base, "babojubot-pg-"));
+      const { base } = await ownTemporaryFolder();
+      const dataDir = await folderIn(base);
       const stops: (() => Promise<void>)[] = [];
       const opened = await Promise.allSettled(
         [0, 1].map(async () => {
-          const { stop } = await startOwned(cleanup, {
+          const { stop } = await startOwned({
             dataDir,
             persistent: true,
           });
@@ -250,19 +286,15 @@ describe.runIf(posix)(
     // STD-3: 임시 cluster는 Postgres를 멈춘 뒤 폴더 지우기가 실패해도 주인 연결을 닫는다. 폴더 지우기와 연결 닫기는 서로 독립이라,
     // 앞이 실패해도 뒤를 하고 실패는 모아 알린다. 남은 폴더는 주인이 없으니 다음 시작의 남은 cluster 정리가 가져가 지운다.
     it("releases its owner connection when removing its temporary folder fails after Postgres stopped", async () => {
-      const { cleanup } = await ownTemporaryFolder();
-      const options = await ephemeralCluster();
+      await ownTemporaryFolder();
+      const options = await ownedEphemeralCluster();
       const failure = Object.assign(
         new Error("injected: the temporary folder could not be removed"),
         { code: "EBUSY" }
       );
-      // 멈춤은 시작하는 순간 정리에 맡긴다. 시험의 멈춤이 기대한 대로 실패하면, 정리는 남은 폴더만 지운다(Postgres는 이미 멈췄다).
-      const starting = startEmbeddedCluster(options);
-      let stopping: Promise<void> | undefined;
-      cleanup.own(() =>
-        releaseAcquired(starting, (started) => (stopping ??= started.stop()))
-      );
-      const cluster: EmbeddedCluster = await starting;
+      // 멈춤은 시작하기 전에 정리에 맡긴다. 시험의 멈춤이 기대한 대로 그 실패로 끝나면, 정리는 같은 멈춤을 받고(Postgres는 이미
+      // 멈췄다) 남은 폴더를 지운다.
+      const { stop } = await startOwned(options, failure);
       // 실패를 주입하기 전에 주인 연결이 실제로 열려 있음을 본다.
       expect(await listenedStates()).toEqual(["open"]);
       const removeFails = {
@@ -270,13 +302,8 @@ describe.runIf(posix)(
         error: failure,
         failedAt: [] as string[],
       };
-      inject.removeFails = removeFails;
-      onTestFinished(() => {
-        inject.removeFails = undefined;
-      });
-      stopping = cluster.stop();
-      await expect(stopping).rejects.toThrow(failure.message);
-      stopping = Promise.resolve();
+      injectUntilCleanup("removeFails", removeFails);
+      await expect(stop()).rejects.toThrow(failure.message);
       inject.removeFails = undefined;
       // 지우기 실패는 그 시험의 임시 cluster 폴더에서 났다.
       expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);
@@ -286,30 +313,21 @@ describe.runIf(posix)(
     // #286: 주인 연결의 닫기는 끝날 때까지 기다리고 그 실패를 받는다. 닫기를 기다리지 않으면 닫기 실패가 사라지고, 내려놓음이 끝난
     // 뒤에도 연결이 아직 열려 있을 수 있다. 영구 cluster의 멈춤은 그 실패로 끝난다(Postgres는 이미 멈췄다).
     it("fails a persistent stop with the owner connection's close failure", async () => {
-      const { base, cleanup } = await ownTemporaryFolder();
-      const dataDir = await fsp.mkdtemp(path.join(base, "babojubot-pg-"));
-      // 멈춤은 시작하는 순간 정리에 맡긴다. 시험이 멈췄으면 정리는 다시 멈추지 않는다.
-      const starting = startEmbeddedCluster({ dataDir, persistent: true });
-      let stopped = false;
-      cleanup.own(() =>
-        releaseAcquired(starting, (started) =>
-          stopped ? Promise.resolve() : started.stop()
-        )
-      );
-      const cluster = await starting;
+      const { base } = await ownTemporaryFolder();
+      const dataDir = await folderIn(base);
       const failure = Object.assign(
         new Error("injected: the owner connection could not be closed"),
         { code: "EIO" }
       );
+      // 멈춤은 시작하기 전에 정리에 맡긴다. 시험이 멈췄으면 정리는 다시 멈추지 않고 그 멈춤의 결과(주입한 닫기 실패)를 받는다.
+      const { stop } = await startOwned({ dataDir, persistent: true }, failure);
       const closeFails = {
         in: privateFolder(base),
         error: failure,
         failedAt: [] as string[],
       };
-      inject.closeFails = closeFails;
-      const stopping = cluster.stop();
-      stopped = true;
-      await expect(stopping).rejects.toMatchObject({
+      injectUntilCleanup("closeFails", closeFails);
+      await expect(stop()).rejects.toMatchObject({
         code: "EMBEDDED_OWNER_CLOSE_FAILED",
         cause: failure,
       });
@@ -323,20 +341,31 @@ describe.runIf(posix)(
     // #288 리뷰 2회차 STD-3: 주인 연결의 닫기에는 시간 상한을 두지 않는다. 그 서버는 받은 연결을 처리기에서 바로 끊으므로(`holdConnection`)
     // 닫기의 끝이 상대에 달려 있지 않다. 상대가 연결한 뒤 자기 쪽을 닫지 않고 쥐고 있어도 멈춤은 끝나고 소켓 파일은 사라진다.
     it("releases its owner connection while another side keeps its end of a connection open", async () => {
-      const { base, cleanup } = await ownTemporaryFolder();
-      const dataDir = await fsp.mkdtemp(path.join(base, "babojubot-pg-"));
-      const { stop } = await startOwned(cleanup, { dataDir, persistent: true });
+      const { base } = await ownTemporaryFolder();
+      const dataDir = await folderIn(base);
+      const { stop } = await startOwned({ dataDir, persistent: true });
       expect(inject.listened).toHaveLength(1);
       const handle = inject.listened[0]!;
       // 상대 쪽은 끝을 받아도 스스로 닫지 않는다(allowHalfOpen). 상대가 끊어 생긴 오류(끊김)만 답으로 받고, 그 밖의 오류는 시험 실패다.
-      const peer = net.connect({ path: handle, allowHalfOpen: true });
+      // 연결은 소유자에 등록한 뒤 시작하고, 정리는 그것을 끊은 뒤 닫힘을 확인한다(cluster를 멈춘 뒤에: 늦게 얻은 것부터 놓는다).
       let peerFailure: unknown;
-      peer.on("error", (error) => {
-        if (!isDisconnect(error)) peerFailure ??= error;
-      });
-      onTestFinished(() => {
-        peer.destroy();
-      });
+      const { socket: peer } = owner.acquire(
+        () => {
+          const socket = net.connect({ path: handle, allowHalfOpen: true });
+          socket.on("error", (error) => {
+            if (!isDisconnect(error)) peerFailure ??= error;
+          });
+          const closed = new Promise<void>((resolve) =>
+            socket.once("close", () => resolve())
+          );
+          return { socket, closed };
+        },
+        async ({ socket, closed }) => {
+          socket.destroy();
+          await closed;
+        },
+        "the other side's connection"
+      );
       await within(
         new Promise<void>((resolve) => peer.once("connect", () => resolve())),
         10_000,
@@ -353,30 +382,21 @@ describe.runIf(posix)(
     }, 60_000);
 
     it("fails a temporary stop with the owner connection's close failure", async () => {
-      const { base, cleanup } = await ownTemporaryFolder();
-      const options = await ephemeralCluster();
-      // 멈춤은 시작하는 순간 정리에 맡긴다. 시험이 멈췄으면 정리는 다시 멈추지 않는다.
-      const starting = startEmbeddedCluster(options);
-      let stopped = false;
-      cleanup.own(() =>
-        releaseAcquired(starting, (started) =>
-          stopped ? Promise.resolve() : started.stop()
-        )
-      );
-      const cluster = await starting;
+      const { base } = await ownTemporaryFolder();
+      const options = await ownedEphemeralCluster();
       const failure = Object.assign(
         new Error("injected: the owner connection could not be closed"),
         { code: "EIO" }
       );
+      // 멈춤은 시작하기 전에 정리에 맡긴다. 시험이 멈췄으면 정리는 다시 멈추지 않고 그 멈춤의 결과(주입한 닫기 실패)를 받는다.
+      const { stop } = await startOwned(options, failure);
       const closeFails = {
         in: privateFolder(base),
         error: failure,
         failedAt: [] as string[],
       };
-      inject.closeFails = closeFails;
-      const stopping = cluster.stop();
-      stopped = true;
-      await expect(stopping).rejects.toMatchObject({
+      injectUntilCleanup("closeFails", closeFails);
+      await expect(stop()).rejects.toMatchObject({
         code: "EMBEDDED_OWNER_CLOSE_FAILED",
         cause: failure,
       });
@@ -389,13 +409,16 @@ describe.runIf(posix)(
 
     // 주인 기록을 쓰지 못해 이번에 연 연결을 닫을 때 그 닫기도 실패하면, 원래 실패를 그대로 던지고 닫기 실패는 원인 코드로 남긴다.
     it("keeps the record failure and logs the close failure of the connection it opened", async () => {
-      const { base, cleanup } = await ownTemporaryFolder();
+      const { base } = await ownTemporaryFolder();
       const failure = Object.assign(
         new Error("injected: the owner record could not be written"),
         { code: "EIO" }
       );
-      const dataDir = await fsp.mkdtemp(path.join(base, "babojubot-pg-"));
-      inject.recordFails = { in: `${dataDir}.owner`, error: failure };
+      const dataDir = await folderIn(base);
+      injectUntilCleanup("recordFails", {
+        in: `${dataDir}.owner`,
+        error: failure,
+      });
       const closeFails = {
         in: privateFolder(base),
         error: Object.assign(
@@ -404,16 +427,13 @@ describe.runIf(posix)(
         ),
         failedAt: [] as string[],
       };
-      inject.closeFails = closeFails;
-      onTestFinished(() => {
-        inject.recordFails = undefined;
-      });
+      injectUntilCleanup("closeFails", closeFails);
       const logged = vi.spyOn(console, "error").mockImplementation(() => {});
       onTestFinished(() => logged.mockRestore());
-      // 실패를 기대하는 시작도 시작하는 순간 그 멈춤을 맡긴다(잘못 켜지면 정리가 멈춘다).
-      await expect(
-        startOwned(cleanup, { dataDir, persistent: true })
-      ).rejects.toBe(failure);
+      // 실패를 기대하는 시작도 시작하기 전에 그 멈춤을 맡긴다(잘못 켜지면 정리가 멈춘다).
+      await expect(startOwned({ dataDir, persistent: true })).rejects.toBe(
+        failure
+      );
       expect(logged.mock.calls).toEqual([
         [expect.stringContaining("(EMBEDDED_OWNER_CLOSE_FAILED)")],
       ]);
@@ -427,20 +447,18 @@ describe.runIf(posix)(
     // #286 항목 10: 후보 폴더의 검사를 통과해도 실제로 듣기가 실패할 수 있다(소켓을 지원하지 않는 볼륨 등). 듣기까지가 그 후보의
     // 시도라서, 실패하면 다음 후보(`/tmp`)에서 듣는다.
     it("moves on to the next folder when listening in a candidate fails", async () => {
-      const { base, cleanup } = await ownTemporaryFolder();
+      const { base } = await ownTemporaryFolder();
       const first = privateFolder(base);
       const next = privateFolder("/tmp");
-      inject.listenFails = (handle) =>
+      injectUntilCleanup("listenFails", (handle) =>
         path.dirname(handle) === first
           ? Object.assign(new Error(`injected: cannot listen at ${handle}`), {
               code: "EOPNOTSUPP",
             })
-          : undefined;
-      onTestFinished(() => {
-        inject.listenFails = undefined;
-      });
-      const dataDir = await fsp.mkdtemp(path.join(base, "babojubot-pg-"));
-      const { stop } = await startOwned(cleanup, { dataDir, persistent: true });
+          : undefined
+      );
+      const dataDir = await folderIn(base);
+      const { stop } = await startOwned({ dataDir, persistent: true });
       expect(
         inject.listens.map(({ handle, failure }) => ({
           folder: path.dirname(handle),
@@ -455,7 +473,7 @@ describe.runIf(posix)(
 
     // 모든 후보에서 듣기가 실패하면 후보마다 그 원인을 함께 남기고 실패한다.
     it("names the failure of every folder when listening fails in all of them", async () => {
-      const { base, cleanup } = await ownTemporaryFolder();
+      const { base } = await ownTemporaryFolder();
       // 실패는 제품의 두 후보 폴더에서만 낸다. 둘째 후보 `/tmp`는 제품의 고정 후보라 시험끼리 같은 폴더여서 경로로 이 시험의 것을
       // 가를 수 없으므로, 이 시험의 제품 호출에만 건다.
       const candidates = [privateFolder(base), privateFolder("/tmp")];
@@ -465,13 +483,13 @@ describe.runIf(posix)(
               code: "EOPNOTSUPP",
             })
           : undefined;
-      const dataDir = await fsp.mkdtemp(path.join(base, "babojubot-pg-"));
+      const dataDir = await folderIn(base);
       const refused: unknown = await listenCalls
         .run(
           { fails },
-          // 잘못 켜지면 정리가 멈추도록 시작하는 순간 그 멈춤을 맡긴다.
-          () => startOwned(cleanup, { dataDir, persistent: true }),
-          onTestFinished
+          // 잘못 켜지면 정리가 멈추도록 시작하기 전에 그 멈춤을 맡긴다.
+          () => startOwned({ dataDir, persistent: true }),
+          owner
         )
         .then(
           () =>
@@ -492,22 +510,25 @@ describe.runIf(posix)(
 
     // SPEC-3: 후보 폴더를 쓸 수 없으면(그 자리에 파일이 있음, 쓰기 권한 없음) 그 후보만 건너뛰고 다음 후보(`/tmp`)로 간다.
     it("moves on to the next folder when a candidate is a file", async () => {
-      const { base, cleanup } = await ownTemporaryFolder();
+      const { base } = await ownTemporaryFolder();
       fs.writeFileSync(privateFolder(base), "");
-      const dataDir = await fsp.mkdtemp(path.join(base, "babojubot-pg-"));
-      const { stop } = await startOwned(cleanup, { dataDir, persistent: true });
+      const dataDir = await folderIn(base);
+      const { stop } = await startOwned({ dataDir, persistent: true });
       await stop();
     }, 60_000);
 
     it.skipIf(process.getuid?.() === 0)(
       "moves on to the next folder when a candidate cannot be written",
       async () => {
-        const { base, cleanup } = await ownTemporaryFolder();
+        const { base } = await ownTemporaryFolder();
         // 남이 읽거나 쓸 수 없는(0o077 조건은 맞는) 폴더지만 이 사용자도 쓸 수 없다(0500).
+        owner.own(
+          () => fsp.chmod(privateFolder(base), 0o700),
+          "restoring the folder permission"
+        );
         fs.mkdirSync(privateFolder(base), { mode: 0o500 });
-        cleanup.own(() => fsp.chmod(privateFolder(base), 0o700));
-        const dataDir = await fsp.mkdtemp(path.join(base, "babojubot-pg-"));
-        const { stop } = await startOwned(cleanup, {
+        const dataDir = await folderIn(base);
+        const { stop } = await startOwned({
           dataDir,
           persistent: true,
         });
@@ -518,29 +539,28 @@ describe.runIf(posix)(
 
     // SPEC-2·STD-1: 기록이 가리키는 소켓은 연결만 해 본다. 다른 폴더의, 이름만 같은 죽은 소켓을 지우지 않는다(주인이 죽었다는 판단은 그대로).
     it("never removes a socket that an owner record points to", async () => {
-      const { base, cleanup } = await ownTemporaryFolder();
-      const elsewhere = await fsp.mkdtemp(path.join(base, "elsewhere-"));
+      const { base } = await ownTemporaryFolder();
+      const elsewhere = await folderIn(base, "elsewhere-");
       const stale = path.join(
         elsewhere,
         `babojubot-owner-${randomUUID().replaceAll("-", "").slice(0, 16)}.sock`
       );
       // 듣다가 강제로 끝난 프로그램이 남긴 소켓 파일. 듣는 쪽이 없어 연결은 거절된다.
-      const holder = spawn(
-        process.execPath,
-        [
-          "-e",
-          `require("node:net").createServer().listen(${JSON.stringify(stale)}, () => console.log("ready"));`,
-        ],
-        { stdio: ["ignore", "pipe", "inherit"] }
+      // 정리에 등록한 뒤 띄운다: 준비 전에 멈추거나 시작하지 못해도 정리가 끄고 닫힘(`close`)을 확인한다. 준비 대기는 시작
+      // 실패(`error`)와 끝도 실패로 받는다.
+      const holder = owner.ownChild(() =>
+        spawn(
+          process.execPath,
+          [
+            "-e",
+            `require("node:net").createServer().listen(${JSON.stringify(stale)}, () => console.log("ready"));`,
+          ],
+          { stdio: ["ignore", "pipe", "inherit"] }
+        )
       );
-      // 띄운 직후 정리에 맡긴다: 준비 전에 멈추거나 시작하지 못해도 남지 않고, 준비 대기는 시작 실패(`error`)와 끝도 실패로 받는다.
       const ended = awaitedLater(
         new Promise<void>((resolve) => holder.once("exit", () => resolve()))
       );
-      cleanup.own(async () => {
-        holder.kill("SIGKILL");
-        await within(ended, 10_000, "the socket holder did not end");
-      });
       await within(
         new Promise<void>((resolve, reject) => {
           holder.stdout!.once("data", () => resolve());
@@ -555,14 +575,14 @@ describe.runIf(posix)(
       holder.kill("SIGKILL");
       await within(ended, 10_000, "the socket holder did not end");
       expect(fs.lstatSync(stale).isSocket()).toBe(true);
-      const dataDir = await fsp.mkdtemp(path.join(base, "babojubot-pg-"));
+      const dataDir = await folderIn(base);
       const owners = `${dataDir}.owner`;
       fs.mkdirSync(owners);
       fs.writeFileSync(
         path.join(owners, "1"),
         JSON.stringify({ pid: holder.pid, persistent: true, handle: stale })
       );
-      await startOwned(cleanup, { dataDir, persistent: true });
+      await startOwned({ dataDir, persistent: true });
       expect(fs.lstatSync(stale).isSocket()).toBe(true);
     }, 60_000);
 
@@ -573,12 +593,10 @@ describe.runIf(posix)(
       // 글자 수로는 한도 안, 바이트로는 한도 밖인 폴더 이름(한 글자 3바이트).
       const letters = limit - parent.length - 60;
       expect(letters).toBeGreaterThan(10);
-      const { base, cleanup } = await ownTemporaryFolder(
-        `${"한".repeat(letters)}-`
-      );
+      const { base } = await ownTemporaryFolder(`${"한".repeat(letters)}-`);
       expect(Buffer.byteLength(base)).toBeGreaterThan(limit);
-      const dataDir = await fsp.mkdtemp(path.join(base, "babojubot-pg-"));
-      const { stop } = await startOwned(cleanup, { dataDir, persistent: true });
+      const dataDir = await folderIn(base);
+      const { stop } = await startOwned({ dataDir, persistent: true });
       await stop();
     }, 60_000);
   }

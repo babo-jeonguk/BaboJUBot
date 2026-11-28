@@ -237,16 +237,16 @@ describe("embedded Postgres lifetime", () => {
   it("closes and removes a non-persistent dataDir after Postgres died on its own", async () => {
     const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-pg-"));
     const seen: { postgres?: Postgres } = {};
-    let closed = false;
     const cluster = folderCleanup(() => removeCluster(dataDir));
     onTestFinished(cluster.cleanUp);
     const handle = await openDatabase({
       embedded: { dataDir, persistent: false },
     });
-    // 시험이 닫지 못했을 때만 닫는다. Postgres가 먼저 죽어도 닫기는 성공해야 한다(이 시험이 보는 것). 실패하면 그 오류를 알린다.
-    cluster.own(async () => {
-      if (!closed) await handle.close();
-    });
+    // 닫기는 한 번만 한다. 시험이 닫기를 시작했으면 정리는 다시 닫지 않고 그 닫기의 결과를 받는다. Postgres가 먼저 죽어도 닫기는
+    // 성공해야 한다(이 시험이 보는 것). 실패하면 그 오류를 알린다.
+    let closing: Promise<void> | undefined;
+    const close = () => (closing ??= handle.close());
+    cluster.own(close);
     cluster.own(() =>
       seen.postgres ? killPostgres(seen.postgres) : undefined
     );
@@ -274,8 +274,7 @@ describe("embedded Postgres lifetime", () => {
       .poll(() => stateOf(started), { timeout: 15_000, interval: 50 })
       .toBe("ended");
 
-    await handle.close();
-    closed = true;
+    await close();
     expect(fs.existsSync(dataDir)).toBe(false);
   }, 60_000);
 
