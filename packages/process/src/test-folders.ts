@@ -13,10 +13,15 @@ type Hook = (cleanup: () => Promise<void>) => void;
 /**
  * 획득한 것을 놓는 방법. 함수는 쓰는 것(프로그램·트리·제품 호출·소켓·서버·DB·handle)을 멈추고 끝을 확인한다. `"remove folder"`는
  * 얻은 값이 폴더이고, 정리가 쓰는 것을 모두 놓은 것을 확인한 뒤에만 지운다는 뜻이다. `"ends by itself"`는 놓을 것이 없고 끝나기만
- * 하면 되는 획득(멈춤 신호가 없는 제품 호출 등)이다: 정리는 그 끝을 확인하는 첫 단계에서 기다린다.
+ * 하면 되는 획득(멈춤 신호가 없는 제품 호출 등)이다: 정리는 그 끝을 확인하는 첫 단계에서 기다린다. `{ removeFolders }`는 얻은 값이
+ * 담은 폴더들(임시 cluster의 dataDir과 주인 기록 폴더 등)을 `"remove folder"`와 같이 맨 나중에, 모두 확인했을 때만 지운다. 폴더를
+ * 함수 놓기로 지우지 않는다: 함수 놓기는 확인하지 못한 것이 있어도 돈다.
  */
 export type Release<R> =
-  ((acquired: R) => Promise<unknown>) | "remove folder" | "ends by itself";
+  | ((acquired: R) => Promise<unknown>)
+  | "remove folder"
+  | "ends by itself"
+  | { removeFolders: (acquired: R) => readonly string[] };
 
 /**
  * 자원 소유자의 획득 입구. 등록이 먼저(동기)이고, 닫혔으면 `start`를 부르지 않고 던진다. `start`가 돌려준 것을 그대로 돌려준다:
@@ -174,15 +179,20 @@ export function testFolders(
     // 한 폴더를 지우지 못해도 나머지를 지우고, 지우지 못한 폴더를 모두 알린다.
     await attemptAll(
       taken
-        .filter(({ release }) => release === "remove folder")
+        .flatMap(({ release, value }) =>
+          release === "remove folder"
+            ? [String(value)]
+            : typeof release === "object"
+              ? release.removeFolders(value)
+              : []
+        )
         .map(
-          ({ value }) =>
-            () =>
-              removeFolderWithin(String(value), {
-                retries,
-                retryDelayMs,
-                removeTimeoutMs,
-              })
+          (folder) => () =>
+            removeFolderWithin(folder, {
+              retries,
+              retryDelayMs,
+              removeTimeoutMs,
+            })
         )
     );
   });
