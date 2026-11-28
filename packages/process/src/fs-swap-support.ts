@@ -11,39 +11,47 @@ import { attemptEach, combinedFailure } from "@babojubot/contracts/failure";
 //
 // 시험 파일에서: `vi.mock("node:fs/promises", async (importOriginal) => { const real = await importOriginal(); const swapped =
 // (await import("@babojubot/process/fs-swap")).swapAfter(real, ["open"]); return { ...real, ...swapped, default: { ...real, ...swapped } }; })`.
-// 시험마다 `armSwap`으로 무장하고, 끝나면 `resetSwap()`으로 푼다(afterEach).
+// 시험마다 `armSwap(소유자, …)`으로 무장한다. 무장의 끝은 그 시험 자원 소유자(`testFolders`)가 정리의 첫 동기 단계에서 정한다(다른
+// hook의 순서에 기대지 않는다).
 //
 // 무장은 경로마다 객체 하나이고, 바꾸기를 시작했는지(`used`)를 그 객체가 기록한다(옮기기가 실패하면 그 호출이 그 오류로 거절된다). 대역은 지금 시험이 누구인지 보지 않고 불린 경로로
 // 무장을 찾는다. 시험은 자기가 만든 임시 폴더의 경로로 무장하므로, 앞 시험의 늦은 호출(시험이 끝난 뒤에 시작한 것 포함)은 다음 시험의
 // 무장을 찾지 못하고 진짜와 같이 돈다(#286 PR 3b-3b-2: 대역이 await 뒤에 "지금 시험"의 칸을 다시 찾던 것). 찾기는 불린 순간(첫 await
 // 전)에 한다.
 
-type Arming = { replacement: string; used: boolean };
+/** 경로 하나의 무장. `ended`는 그 시험의 소유자가 무장을 끝냈다는 표시다(끝난 무장은 대역이 보지 않는다). */
+type Arming = { replacement: string; used: boolean; ended: boolean };
 
 /** 경로 → 그 경로의 무장. 없으면 대역은 그 경로에서 진짜와 같다. */
 const armings = new Map<string, Arming>();
 
+/** 무장의 끝을 맡는 시험 자원 소유자(`testFolders`): 정리의 첫 동기 단계에서 끝을 부른다. */
+export type SwapOwner = { atClose(end: () => void): void };
+
 /**
- * `path`에 대역 함수가 처음 닿은 호출이 끝나면 `replacement`를 그 경로로 옮긴다(한 번만). 같은 경로를 다시 무장하면 던진다(앞 무장이
- * 남은 채 덮으면 어느 시험의 것인지 모르게 된다). 돌려준 무장의 `used`로 바꾸기를 시작했는지 시험이 본다(제품이 그 경로에 닿지
- * 않았으면 바꾸기 없이 통과하지 않게). 옮기기가 실패하면 그 호출이 그 오류로 거절된다.
+ * `path`에 대역 함수가 처음 닿은 호출이 끝나면 `replacement`를 그 경로로 옮긴다(한 번만). 무장의 끝은 무장하기 전에 `owner`에 맡긴다
+ * (닫힌 소유자면 던지고 무장하지 않는다). 끝난 뒤에 그 경로로 오는 호출은 무장을 찾지 못하고 진짜와 같이 돈다. 같은 경로를 다시
+ * 무장하면 던진다(앞 무장이 남은 채 덮으면 어느 시험의 것인지 모르게 된다). 돌려준 무장의 `used`로 바꾸기를 시작했는지 시험이 본다
+ * (제품이 그 경로에 닿지 않았으면 바꾸기 없이 통과하지 않게). 옮기기가 실패하면 그 호출이 그 오류로 거절된다.
  */
-export function armSwap({
-  path,
-  replacement,
-}: {
-  path: string;
-  replacement: string;
-}): { readonly used: boolean } {
-  if (armings.has(path)) throw new Error(`${path} is already armed to swap`);
-  const arming = { replacement, used: false };
+export function armSwap(
+  owner: SwapOwner,
+  {
+    path,
+    replacement,
+  }: {
+    path: string;
+    replacement: string;
+  }
+): { readonly used: boolean } {
+  if (armings.get(path)?.ended === false)
+    throw new Error(`${path} is already armed to swap`);
+  const arming = { replacement, used: false, ended: false };
+  owner.atClose(() => {
+    arming.ended = true;
+  });
   armings.set(path, arming);
   return arming;
-}
-
-/** 무장을 모두 푼다(afterEach). 이미 불린 호출은 불린 순간 찾은 무장만 본다. */
-export function resetSwap() {
-  armings.clear();
 }
 
 type Swappable = "open" | "lstat" | "stat" | "readFile" | "access";
@@ -82,7 +90,9 @@ export function swapAfter<N extends Swappable, R extends Real<N>>(
     const call = real[name];
     doubles[name] = async (...args: unknown[]) => {
       const path = String(args[0]);
-      const arming = armings.get(path);
+      // 무장은 불린 순간 찾는다: 끝난 무장은 보지 않고, 찾은 무장은 그 뒤에 끝나도 이 호출이 쓴다.
+      const found = armings.get(path);
+      const arming = found && !found.ended ? found : undefined;
       // 감싼 진짜 함수를 받은 인수 그대로 부른다(인수의 형은 그 함수의 것이고 대역은 보지 않는다).
       const result: unknown = await Reflect.apply(call, real, args);
       if (arming && !arming.used) {

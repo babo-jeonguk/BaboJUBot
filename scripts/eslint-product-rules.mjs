@@ -690,7 +690,6 @@ export const processNonLaunchers = [
   "probeEnvironment",
   "reportedPid",
   "armSwap",
-  "resetSwap",
   "swapAfter",
   "callArming",
   "callAttribution",

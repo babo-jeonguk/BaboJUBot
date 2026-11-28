@@ -4,8 +4,8 @@ import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { hasErrorCode } from "@babojubot/contracts";
 import { fileLinks } from "@babojubot/process/test-support";
 import path from "node:path";
-import { armSwap, resetSwap } from "@babojubot/process/fs-swap";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { armSwap } from "@babojubot/process/fs-swap";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readRegularFile } from "./regular-file.ts";
 import { testFolders } from "./test-folders.ts";
 
@@ -38,9 +38,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const canLink = fileLinks();
 
 const folders = testFolders();
-afterEach(() => {
-  resetSwap();
-  swap.failing = undefined;
+// 쓰기 결함 끄기는 시험마다 맨 먼저 맡겨 맨 나중에 돈다(그 결함을 겪는 것을 놓은 뒤). 바꿔치기 무장의 끝은 같은 소유자가 정리의 첫
+// 동기 단계에서 정한다(`armSwap(folders, …)`).
+beforeEach(() => {
+  folders.own(async () => {
+    swap.failing = undefined;
+  }, "turning the write fault off");
 });
 
 describe("reading a file only if it is a regular file", () => {
@@ -143,7 +146,7 @@ describe("reading a file only if it is a regular file", () => {
       await writeFile(file, "opened");
       const replacement = path.join(root, "replacement.json");
       await writeFile(replacement, "replaced");
-      const swapped = armSwap({ path: file, replacement });
+      const swapped = armSwap(folders, { path: file, replacement });
       expect(await readRegularFile(file)).toBe("opened");
       expect(swapped.used).toBe(true);
     }

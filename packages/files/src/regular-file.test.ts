@@ -3,10 +3,10 @@ import { closeSync, constants, openSync } from "node:fs";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { hasErrorCode } from "@babojubot/contracts";
-import { armSwap, resetSwap } from "@babojubot/process/fs-swap";
+import { armSwap } from "@babojubot/process/fs-swap";
 import { fileLinks } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { openRegularFile } from "./regular-file.ts";
 
 // 확인한 파일과 읽는 파일이 같아야 한다. 열린 직후 경로를 다른 파일로 바꾸거나, 열기를 원하는 오류로 실패시켜 그 사이를 만든다.
@@ -37,9 +37,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const canLink = fileLinks();
 
 const folders = testFolders();
-afterEach(() => {
-  resetSwap();
-  swap.failing = undefined;
+// 쓰기 결함 끄기는 시험마다 맨 먼저 맡겨 맨 나중에 돈다(그 결함을 겪는 것을 놓은 뒤). 바꿔치기 무장의 끝은 같은 소유자가 정리의 첫
+// 동기 단계에서 정한다(`armSwap(folders, …)`).
+beforeEach(() => {
+  folders.own(async () => {
+    swap.failing = undefined;
+  }, "turning the write fault off");
 });
 
 /** 연 결과. 열었으면 그 handle에서 읽은 내용이고 handle은 시험 끝에 닫는다. 열지 않았으면 그 이유다. */
@@ -222,7 +225,7 @@ describe("opening a file in a place others can change, only if it is a regular f
       await writeFile(file, "opened");
       const replacement = path.join(root, "replacement.json");
       await writeFile(replacement, "replaced");
-      const swapped = armSwap({ path: file, replacement });
+      const swapped = armSwap(folders, { path: file, replacement });
       expect(await opened(file)).toBe("opened");
       expect(swapped.used).toBe(true);
     }

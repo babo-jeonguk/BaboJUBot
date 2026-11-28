@@ -8,7 +8,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { within } from "./support.ts";
-import { armSwap, resetSwap } from "@babojubot/process/fs-swap";
+import { armSwap } from "@babojubot/process/fs-swap";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
 
@@ -67,11 +67,11 @@ async function organization() {
     "the organization's database"
   );
   const root = await owner.make("identity-swap-");
-  // 시험이 거는 바꿔치기·쓰기 결함은 그것을 쓰는 준비가 끝난 것을 확인한 뒤에 끈다(끄기를 준비보다 먼저 맡긴다).
+  // 시험이 거는 쓰기 결함은 그것을 쓰는 준비가 끝난 것을 확인한 뒤에 끈다(끄기를 준비보다 먼저 맡긴다). 바꿔치기 무장의 끝은 같은
+  // 소유자가 정리의 첫 동기 단계에서 정한다(`armSwap(owner, …)`).
   owner.own(async () => {
-    resetSwap();
     swap.failWrite = undefined;
-  }, "turning the swap and write faults off");
+  }, "turning the write fault off");
   const org = await insertLegacyOrganization(database.db, "표식 바꿔치기");
   const folder = path.join(root, "organizations", org.id);
   await mkdir(folder, { recursive: true });
@@ -105,7 +105,7 @@ describe.skipIf(process.platform === "win32")(
       await writeFile(others, markOf("other-organization"));
       const link = path.join(org.folder, "swapped-in-link");
       await symlink(others, link);
-      const swapped = armSwap({ path: org.marker, replacement: link });
+      const swapped = armSwap(owner, { path: org.marker, replacement: link });
 
       await expect(org.ensure()).resolves.toBeDefined();
       expect(swapped.used).toBe(true);
@@ -116,7 +116,10 @@ describe.skipIf(process.platform === "win32")(
       await writeFile(org.marker, markOf("other-organization"));
       const oversized = path.join(org.folder, "swapped-in-file");
       await writeFile(oversized, markOf(org.id, 8192));
-      const swapped = armSwap({ path: org.marker, replacement: oversized });
+      const swapped = armSwap(owner, {
+        path: org.marker,
+        replacement: oversized,
+      });
 
       const refused = await org.ensure().catch((error: unknown) => error);
       expect(refused).toBeInstanceOf(WorkspaceIdentityError);

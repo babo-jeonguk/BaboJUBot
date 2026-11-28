@@ -1,18 +1,16 @@
 import * as fsPromises from "node:fs/promises";
 import { open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { armSwap, resetSwap, swapAfter } from "./fs-swap-support.ts";
+import { expect, it } from "vitest";
+import { armSwap, swapAfter } from "./fs-swap-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
 
 // 공용 바꿔치기 대역(`@babojubot/process/fs-swap`)을 진짜 파일 시스템 위에서 본다. 시험 파일의 vi.mock factory는 진짜 모듈을 넘기므로
 // 여기서도 진짜 모듈을 넘긴다.
+// 무장의 끝은 이 소유자가 정리의 첫 동기 단계에서 정한다.
 const folders = testFolders();
-afterEach(() => {
-  resetSwap();
-});
 
 async function scene() {
   const root = await folders.make("babojubot-fs-swap-");
@@ -29,7 +27,7 @@ async function scene() {
 it("swaps the armed path right after the first call on it, once", async () => {
   const { file, replacement } = await scene();
   const swapped = swapAfter(fsPromises, ["readFile"]);
-  const arming = armSwap({ path: file, replacement });
+  const arming = armSwap(folders, { path: file, replacement });
   // 읽은 것은 바꾸기 전의 파일이고, 경로에는 바꾼 파일이 있다.
   expect(await swapped.readFile(file, "utf8")).toBe("opened");
   expect(arming.used).toBe(true);
@@ -41,7 +39,7 @@ it("swaps the armed path right after the first call on it, once", async () => {
 it("leaves a path that is not armed as the real call does", async () => {
   const { file, replacement } = await scene();
   const swapped = swapAfter(fsPromises, ["readFile"]);
-  const arming = armSwap({ path: replacement, replacement: file });
+  const arming = armSwap(folders, { path: replacement, replacement: file });
   expect(await swapped.readFile(file, "utf8")).toBe("opened");
   expect(arming.used).toBe(false);
   expect(await readFile(replacement, "utf8")).toBe("replaced");
@@ -49,8 +47,8 @@ it("leaves a path that is not armed as the real call does", async () => {
 
 it("refuses to arm the same path twice", async () => {
   const { file, replacement } = await scene();
-  armSwap({ path: file, replacement });
-  expect(() => armSwap({ path: file, replacement })).toThrow(
+  armSwap(folders, { path: file, replacement });
+  expect(() => armSwap(folders, { path: file, replacement })).toThrow(
     `${file} is already armed to swap`
   );
 });
@@ -74,7 +72,10 @@ it("closes what open returned and throws the swap's failure when the swap fails"
   };
   const swapped = swapAfter(recording, ["open"]);
   // 옮길 파일이 없어 바꾸기가 ENOENT로 실패한다.
-  armSwap({ path: file, replacement: path.join(root, "missing.json") });
+  armSwap(folders, {
+    path: file,
+    replacement: path.join(root, "missing.json"),
+  });
   await expect(swapped.open(file)).rejects.toMatchObject({
     code: "ENOENT",
     syscall: "rename",
@@ -85,9 +86,9 @@ it("closes what open returned and throws the swap's failure when the swap fails"
     await expect(handle.stat()).rejects.toMatchObject({ code: "EBADF" });
 });
 
-// 호출이 도는 사이 시험이 무장을 풀고(reset) 같은 경로에 새로 무장해도, 그 호출은 불린 순간 찾은 무장만 쓴다. 진짜 `readFile`을
+// 호출이 도는 사이 그 무장이 끝나고(소유자의 정리) 같은 경로에 새로 무장해도, 그 호출은 불린 순간 찾은 무장만 쓴다. 진짜 `readFile`을
 // 붙잡는 의존성을 넘겨 호출 도중의 순간을 만든다(시간 대기·폴링 없이 붙잡기를 시험이 푼다).
-it("uses the arming it found when called, even after a reset and a new arming while the call runs", async () => {
+it("uses the arming it found when called, even after that arming ended and a new arming began while the call runs", async () => {
   const { root, file, replacement } = await scene();
   const later = path.join(root, "later.json");
   await writeFile(later, "armed later");
@@ -102,11 +103,20 @@ it("uses the arming it found when called, even after a reset and a new arming wh
     },
   };
   const swapped = swapAfter(held, ["readFile"]);
-  const first = armSwap({ path: file, replacement });
+  // 첫 무장의 끝은 시험이 부르는 소유자에 맡긴다(앞 시험의 정리 자리).
+  const ending: { end?: () => void } = {};
+  const first = armSwap(
+    {
+      atClose: (end) => {
+        ending.end = end;
+      },
+    },
+    { path: file, replacement }
+  );
   const reading = awaitedLater(swapped.readFile(file, "utf8"));
   await within(reached.promise, 5_000, "the held read did not start");
-  resetSwap();
-  const second = armSwap({ path: file, replacement: later });
+  ending.end?.();
+  const second = armSwap(folders, { path: file, replacement: later });
   release.resolve();
   expect(await within(reading, 5_000, "the held read did not end")).toBe(
     "opened"
@@ -139,7 +149,10 @@ it("throws the swap's failure first and the close failure after it when both fai
   };
   const swapped = swapAfter(failing, ["open"]);
   // 옮길 파일이 없어 바꾸기가 ENOENT로 실패한다.
-  armSwap({ path: file, replacement: path.join(root, "missing.json") });
+  armSwap(folders, {
+    path: file,
+    replacement: path.join(root, "missing.json"),
+  });
   const failure = await swapped.open(file).then(
     () => undefined,
     (error: unknown) => error
