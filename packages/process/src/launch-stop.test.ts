@@ -7,8 +7,8 @@ import { lifelineHolder } from "./test-cleanup.ts";
 import { launchTree, runTree } from "./launch.ts";
 import {
   TreeStopFailure,
-  type LaunchedTree,
   type TreeLaunch,
+  type TreeStopCode,
 } from "./supervised.ts";
 import { openLifelines, type Lifelines } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
@@ -149,22 +149,25 @@ async function fakeSupervisor(body: string) {
 }
 
 /**
- * 가짜 실행기의 끄기가 끝나기(실행기를 정리함)를 확인한다. 끄기의 답(`TreeStopFailure`)은 그 결함이 만드는 것이고 본문이 단언하므로
- * 다시 판정하지 않는다. 트리의 프로그램이 끝났는지는 `holder`의 정리가 그 뒤에 확인한다. 다른 실패는 그대로 던진다.
+ * `fault`의 가짜 실행기로 트리를 띄운다. 트리는 띄우기 전에 폴더 정리에 맡긴다(본문이 끄기 전에 실패해도 정리가 끈다). 정리의 끄기는
+ * 그 결함이 만드는 답(`expectStop`, 장면마다 하나)으로만 끝날 수 있다: 그 답이면 실행기는 정리됐고, 트리의 프로그램이 끝났는지는
+ * `holder`의 정리가 그 뒤에 확인한다. 다른 답(실행기가 끝나지 않음 등)은 그대로 정리의 실패다.
  */
-async function stopUnderFault(tree: LaunchedTree) {
-  try {
-    await tree.stop();
-  } catch (error) {
-    if (!(error instanceof TreeStopFailure)) throw error;
-  }
-}
-
-/** `fault`의 가짜 실행기로 트리를 띄운다. 트리는 띄우기 전에 폴더 정리에 맡긴다(본문이 끄기 전에 실패해도 정리가 끈다). */
-function launchFaulted(fault: SupervisorFault, options: TreeLaunch) {
+function launchFaulted(
+  fault: SupervisorFault,
+  options: TreeLaunch,
+  expectStop: TreeStopCode
+) {
   return folders.acquire(
     () => supervisorCalls.run(fault, () => launchTree(options), folders),
-    stopUnderFault,
+    async (tree) => {
+      try {
+        await tree.stop();
+      } catch (error) {
+        if (!(error instanceof TreeStopFailure && error.code === expectStop))
+          throw error;
+      }
+    },
     "a tree under a faulty supervisor"
   );
 }
@@ -186,13 +189,17 @@ describe.skipIf(process.platform === "win32")(
         supervisor: await fakeSupervisor(stubbornSupervisor(0)),
         replaced: [],
       };
-      const tree = launchFaulted(fault, {
-        command,
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH },
-        stdio: ["ignore", "ignore", "ignore"],
-      });
+      const tree = launchFaulted(
+        fault,
+        {
+          command,
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", "ignore"],
+        },
+        "TREE_LEFT"
+      );
       await lifelines.connected(leader.name);
       await lifelines.connected(moved.name);
       // 진단은 문구가 아니라 원인 코드와 실행기의 답(그대로)으로 남는다(#286, failureCode).
@@ -224,13 +231,17 @@ describe.skipIf(process.platform === "win32")(
         termLog,
         replaced: [],
       };
-      const tree = launchFaulted(fault, {
-        command,
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH },
-        stdio: ["ignore", "ignore", "ignore"],
-      });
+      const tree = launchFaulted(
+        fault,
+        {
+          command,
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", "ignore"],
+        },
+        "TREE_LEFT"
+      );
       await lifelines.connected(leader.name);
       await expect(tree.stop()).rejects.toThrow(/process group did not end/);
       expect(fault.replaced).toEqual([command]);
@@ -252,13 +263,17 @@ describe.skipIf(process.platform === "win32")(
         ),
         replaced: [],
       };
-      const tree = launchFaulted(fault, {
-        command,
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH },
-        stdio: ["ignore", "ignore", "ignore"],
-      });
+      const tree = launchFaulted(
+        fault,
+        {
+          command,
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", "ignore"],
+        },
+        "TREE_END_UNCONFIRMED"
+      );
       await lifelines.connected(leader.name);
       await expect(tree.stop()).rejects.toMatchObject({
         name: "TreeStopFailure",
@@ -282,13 +297,17 @@ describe.skipIf(process.platform === "win32")(
         supervisor: await fakeSupervisor(stubbornSupervisor(0, { code: 5 })),
         replaced: [],
       };
-      const tree = launchFaulted(fault, {
-        command,
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH },
-        stdio: ["ignore", "ignore", "ignore"],
-      });
+      const tree = launchFaulted(
+        fault,
+        {
+          command,
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", "ignore"],
+        },
+        "TREE_LEFT"
+      );
       await lifelines.connected(leader.name);
       await expect(tree.stop()).rejects.toThrow(/process group did not end/);
       expect(await tree.exited).toEqual({ code: null, signal: null });
@@ -375,13 +394,17 @@ describe("stopping a tree whose supervisor never reports its start", () => {
       supervisor: await fakeSupervisor(silent.script),
       replaced: [],
     };
-    const tree = launchFaulted(fault, {
-      command: [process.execPath],
-      args: [],
-      cwd: process.cwd(),
-      env: { PATH: process.env.PATH },
-      stdio: ["ignore", "ignore", "ignore"],
-    });
+    const tree = launchFaulted(
+      fault,
+      {
+        command: [process.execPath],
+        args: [],
+        cwd: process.cwd(),
+        env: { PATH: process.env.PATH },
+        stdio: ["ignore", "ignore", "ignore"],
+      },
+      "SUPERVISOR_START_UNREPORTED"
+    );
     await lifelines.connected(silent.name);
     await expect(tree.stop()).rejects.toThrow(/did not report its start/);
     await lifelines.closed(silent.name);
