@@ -3,6 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach } from "vitest";
+import { callAttribution } from "./call-arming-support.ts";
 import { removeFolderWithin } from "./test-cleanup.ts";
 import { settledWithin, within } from "./within-support.ts";
 import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
@@ -34,7 +35,8 @@ export type Acquire = <R>(
  * 0. 첫 동기 단계에서 자기를 닫고(그 뒤의 `acquire`·`make`·`adopt`·`ownChild`·`own`·`ownArming`은 시작하지 않고 던진다) 맡은 호출
  *    무장을 끝낸다(끝난 무장의 늦은 일은 무장을 찾지 못하고, 그 문맥의 획득은 시작하지 않고 던진다).
  * 1. 진행 중인 획득이 끝나기를 시한 안에서 확인한다. 확인하지 못하면 얻은 것으로 확인된 쓰는 것만 놓고, 폴더는 하나도 지우지 않고
- *    실패한다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다(그 실패는 이미 알렸다).
+ *    실패한다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다: 폴더도, 그 뒤에 뜬 서버·프로그램도 남는다(언제 끝날지 모르는
+ *    획득을 놓을 정리가 없다. 그 실패는 이미 알렸고 시험 실행은 실패로 끝난다).
  * 2. 얻은 쓰는 것을 늦게 얻은 것부터 놓고, 끝나기를 시한 안에서 기다린다(하나가 실패해도 나머지를 놓는다).
  * 3. 모두 확인했을 때만 폴더를 지운다(`removeFolderWithin`: Windows의 일시적인 잠김만 정해진 횟수 다시 시도. 지운 항목이 잠시 남는
  *    볼륨(SMB 등)은 `retries`·`retryDelayMs`로 늘린다). 끝나지 않은 것이 있으면 폴더는 지우지 않는다. 지우기가 그 탓에 실패해 원인을
@@ -76,10 +78,14 @@ export function testFolders(
   };
   const opened = (): Round => ({ closed: false, entries: [], armings: [] });
   let round = opened();
+  // 획득의 시작은 그 회차의 문맥에서 돈다. 그 시작이 일으킨 늦은 일(제품이 늦게 띄운 트리 등)은 다음 회차가 열렸어도 자기 회차를 찾아,
+  // 닫혔으면 시작하지 않고 던진다. 문맥 밖(시험 본문)은 지금 회차다.
+  const rounds = callAttribution<Round>();
   const open = () => {
-    if (round.closed)
+    const owning = rounds.current() ?? round;
+    if (owning.closed)
       throw new Error("the test folders were already cleaned up");
-    return round;
+    return owning;
   };
   reopen?.(() => {
     if (round.closed) round = opened();
@@ -102,13 +108,13 @@ export function testFolders(
       }
     );
     owning.entries.push(entry);
-    return acquired;
+    return { acquired, owning };
   };
   const acquire: Acquire = (start, release, what = "a test resource") => {
-    const acquired = register(release, what);
+    const { acquired, owning } = register(release, what);
     let started: ReturnType<typeof start>;
     try {
-      started = start();
+      started = rounds.run(owning, start);
     } catch (error) {
       acquired.reject(error);
       throw error;
@@ -119,8 +125,16 @@ export function testFolders(
   hook(async () => {
     const ending = round;
     ending.closed = true;
-    // 맡은 호출 무장을 무엇을 기다리기 전에 모두 끝낸다(끝 표시는 동기).
-    for (const end of ending.armings.splice(0)) end();
+    // 닫는 순간 부를 끝(호출 무장의 끝, 붙잡은 것 풀기)을 무엇을 기다리기 전에 모두 부른다. 하나가 던져도 나머지를 부르고, 그 실패는
+    // 정리의 실패로 알린다(폴더는 남긴다).
+    const endFailures = ending.armings.splice(0).flatMap((end) => {
+      try {
+        end();
+        return [];
+      } catch (error) {
+        return [error];
+      }
+    });
     const entries = ending.entries.splice(0);
     // 진행 중인 획득의 끝을 상한 안에서 확인한다. 이 때까지 끝난 것만 정리가 가져간다.
     const unconfirmed = await settledWithin(
@@ -136,6 +150,7 @@ export function testFolders(
     );
     // 쓰는 것을 늦게 얻은 것부터 놓는다. 하나가 실패해도 나머지를 놓는다.
     const failures = [
+      ...endFailures,
       ...(unconfirmed === undefined ? [] : [unconfirmed]),
       ...(await attemptEach(
         taken
@@ -187,17 +202,18 @@ export function testFolders(
     },
     /** 다른 곳(다른 기준 폴더·realpath)에서 이미 만든 폴더의 지우기를 맡는다. */
     adopt(folder: string) {
-      register<string>("remove folder", "an adopted test folder").resolve(
-        folder
-      );
-      return folder;
+      return acquire(() => folder, "remove folder", "an adopted test folder");
     },
     /**
      * 얻는 것이 없는 정리 단계(판정·기록 확인 등). 이미 얻은 자원을 맡기는 데 쓰지 않는다: 자원은 `acquire`로 얻는다. 쓰는 것을 놓는
      * 단계에서 늦게 맡긴 것부터 돈다.
      */
     own(step: () => Promise<unknown>, what = "a test cleanup step") {
-      register<undefined>(() => step(), what).resolve(undefined);
+      acquire(
+        () => undefined,
+        () => step(),
+        what
+      );
     },
     /**
      * 정리의 첫 동기 단계(닫는 순간, 무엇을 기다리기 전)에 부를 끝. 호출 무장의 끝(`callArming().run`이 넘긴다)과, 정리가 기다리기
