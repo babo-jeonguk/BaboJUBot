@@ -130,7 +130,7 @@ it("ends the call armings it owns as the first synchronous step of its cleanup",
   test.own(async () => {
     order.push("stopped");
   });
-  test.ownArming(async () => {
+  test.ownArming(() => {
     order.push("arming ended");
   });
   const cleaning = test.cleanup();
@@ -146,7 +146,7 @@ it("refuses what is handed to it once its cleanup began", async () => {
   expect(() => test.own(async () => {})).toThrow(
     "the test folders were already cleaned up"
   );
-  expect(() => test.ownArming(async () => {})).toThrow(
+  expect(() => test.ownArming(() => {})).toThrow(
     "the test folders were already cleaned up"
   );
   expect(() => test.adopt(path.join(tmpdir(), "not-made"))).toThrow(
@@ -228,9 +228,8 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
   const root = await test.make("test-folders-");
   onTestFinished(() => removeFolder(root));
   const gate = Promise.withResolvers<string>();
-  onTestFinished(() => gate.resolve("late"));
   const released: string[] = [];
-  void test.acquire(
+  const acquiring = test.acquire(
     () => gate.promise,
     async (acquired) => {
       released.push(acquired);
@@ -239,6 +238,8 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
   await expect(test.cleanup()).rejects.toThrow(
     "a test resource being acquired did not end"
   );
+  gate.resolve("late");
+  expect(await acquiring).toBe("late");
   expect(existsSync(root)).toBe(true);
   expect(released).toEqual([]);
 });

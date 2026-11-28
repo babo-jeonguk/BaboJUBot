@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { testFolders } from "./test-folders.ts";
 import { callArming } from "./call-arming-support.ts";
 import { fileLinks, reportedPid, within } from "./test-support.ts";
 
@@ -11,7 +12,7 @@ const linking = vi.hoisted(() => ({
   removed: [] as unknown[][],
 }));
 /**
- * 확인 링크의 이름은 무작위라 시험이 그 경로를 미리 알 수 없다. 시험은 `fileLinks()`를 `linkCalls.run(결함, …, onTestFinished)`로
+ * 확인 링크의 이름은 무작위라 시험이 그 경로를 미리 알 수 없다. 시험은 `fileLinks()`를 `linkCalls.run(결함, …, owner)`(그 시험의 자원 소유자)로
  * 감싸고, 대역은 불린 순간 그 호출의 결함을 잡는다. 링크 만들기는 `refuse`, 지우기는 `failRemove` 원인(`code`)으로 실패하고 실패한
  * 링크 자리를 `failedAt`에 남긴다. 다른 시험의 호출이나 감싸지 않은 호출은 결함이 없어 실패하지 않는다(#286).
  */
@@ -20,6 +21,8 @@ const linkCalls = callArming<{
   failRemove?: string;
   failedAt: string[];
 }>();
+/** 무장의 끝을 맡는 그 시험의 자원 소유자(정리의 첫 동기 단계에서 끝낸다). */
+const owner = testFolders();
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const failure = (code: string) =>
@@ -114,9 +117,7 @@ describe("fileLinks", () => {
   it("throws when it cannot remove the link it made", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "");
     const fault = { failRemove: "EBUSY", failedAt: [] as string[] };
-    expect(() =>
-      linkCalls.run(fault, () => fileLinks(), onTestFinished)
-    ).toThrow(
+    expect(() => linkCalls.run(fault, () => fileLinks(), owner)).toThrow(
       expect.objectContaining({ code: "EBUSY", message: "EBUSY: refused" })
     );
     // 지우기 실패는 그 확인이 만든 링크 하나에서 났다.
@@ -131,9 +132,7 @@ describe("fileLinks", () => {
     const refusal = { refuse: "EPERM", failedAt: [] as string[] };
     const said = vi.spyOn(console, "log").mockImplementation(() => {});
     onTestFinished(() => said.mockRestore());
-    expect(linkCalls.run(refusal, () => fileLinks(), onTestFinished)).toBe(
-      false
-    );
+    expect(linkCalls.run(refusal, () => fileLinks(), owner)).toBe(false);
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);
     expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
@@ -149,9 +148,7 @@ describe("fileLinks", () => {
   it("fails instead of skipping when CI requires links and it may not make them", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "1");
     const refusal = { refuse: "EPERM", failedAt: [] as string[] };
-    expect(() =>
-      linkCalls.run(refusal, () => fileLinks(), onTestFinished)
-    ).toThrow(
+    expect(() => linkCalls.run(refusal, () => fileLinks(), owner)).toThrow(
       new Error(
         "BABOJUBOT_REQUIRE_FILE_LINKS=1이라 파일 링크 시험은 필수인데 쓸 수 없다: 파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다"
       )
@@ -165,9 +162,7 @@ describe("fileLinks", () => {
   it("throws a failure other than a refused permission as it is, even when CI does not require links", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "");
     const refusal = { refuse: "EIO", failedAt: [] as string[] };
-    expect(() =>
-      linkCalls.run(refusal, () => fileLinks(), onTestFinished)
-    ).toThrow(
+    expect(() => linkCalls.run(refusal, () => fileLinks(), owner)).toThrow(
       expect.objectContaining({ code: "EIO", message: "EIO: refused" })
     );
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.

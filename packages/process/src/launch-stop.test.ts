@@ -1,15 +1,7 @@
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  afterAll,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { callArming } from "./call-arming-support.ts";
 import { lifelineHolder } from "./test-cleanup.ts";
 import { launchTree, runTree } from "./launch.ts";
@@ -20,7 +12,7 @@ import { testFolders } from "./test-folders.ts";
 // 끄기가 실패하는 길(#263 외부 리뷰 1회차 S2·SP1·SP2). 실제 감독 실행기로는 그룹을 끄지 못한 답, 시작 응답 전에 멈춘 실행기를 만들 수
 // 없어, 실행기만 같은 약속으로 답하는 가짜(Node.js 프로그램)로 바꾸고 나머지는 실제 프로세스로 본다(#268).
 // 띄우기는 그 시험만의 경로로 가를 수 없어(시작 응답 전에 멈춘 실행기 시험의 명령은 `node` 하나다) 시험은 트리 띄우기를
-// `supervisorCalls.run(결함, () => 띄우기, onTestFinished)`로 감싸고, 대역은 불린 순간 그 호출의 결함을 잡는다. 다른 시험의 늦은
+// `supervisorCalls.run(결함, () => 띄우기, folders)`로 감싸고, 대역은 불린 순간 그 호출의 결함을 잡는다. 다른 시험의 늦은
 // 띄우기와 감싸지 않은 띄우기는 진짜 실행기를 쓴다(#286).
 type SupervisorFault = {
   /** 진짜 감독 실행기 대신 이 Node.js 프로그램을 띄운다. 프로그램은 약속 판과 띄울 명령(JSON), SIGTERM 기록 파일을 인수로 받는다. */
@@ -154,7 +146,7 @@ async function fakeSupervisor(body: string) {
 
 /** `fault`의 가짜 실행기로 트리를 띄운다. */
 function launchFaulted(fault: SupervisorFault, options: TreeLaunch) {
-  return supervisorCalls.run(fault, () => launchTree(options), onTestFinished);
+  return supervisorCalls.run(fault, () => launchTree(options), folders);
 }
 
 describe.skipIf(process.platform === "win32")(
@@ -309,7 +301,7 @@ describe.skipIf(process.platform === "win32")(
               maxOutputBytes: 1024,
               overflow: "stop",
             }),
-          onTestFinished
+          folders
         )
       ).rejects.toMatchObject({
         code: "TREE_LEFT",

@@ -10,14 +10,30 @@ import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
 type Hook = (cleanup: () => Promise<void>) => void;
 
 /**
- * 시험 폴더를 만들고 정리까지 맡는다. 정리는 hook(기본: 시험마다)에서 기다리며, 시험이 성공했든 중간에 실패했든 같은 순서다.
- * 0. 첫 동기 단계에서 자기를 닫고(그 뒤의 `make`·`own`·`ownArming`·`adopt`는 던진다) `ownArming`으로 맡은 호출 무장을 끝낸다.
- * 1. 진행 중인 만들기와 무장 안의 획득이 끝나기를 시한 안에서 확인한다. 시한 뒤에 끝난 만들기의 폴더는 어느 정리도 가져가지 않고
- *    남긴다(그 실패는 이미 알렸다).
- * 2. `own`·`ownChild`로 맡긴 것(폴더 안에서 도는 프로그램, 진행 중인 쓰기)을 늦게 맡긴 것부터 멈추고, 끝나기를 시한 안에서 기다린다.
- * 3. 모두 끝났을 때만 폴더를 지운다(`removeFolderWithin`: Windows의 일시적인 잠김만 정해진 횟수 다시 시도. 지운 항목이 잠시 남는 볼륨(SMB 등)은
- *    `retries`·`retryDelayMs`로 늘린다).
- * 끝나지 않은 것이 있으면 폴더는 지우지 않는다. 지우기가 그 탓에 실패해 원인을 가리지 않도록, 그 실패만 알린다.
+ * 획득한 것을 놓는 방법. 함수는 쓰는 것(프로그램·트리·제품 호출·소켓·서버·DB·handle)을 멈추고 끝을 확인한다. `"remove folder"`는
+ * 얻은 값이 폴더이고, 정리가 쓰는 것을 모두 놓은 것을 확인한 뒤에만 지운다는 뜻이다.
+ */
+export type Release<R> = ((acquired: R) => Promise<unknown>) | "remove folder";
+
+/** 자원 소유자의 획득 입구. 등록이 먼저(동기)이고, 닫혔으면 `start`를 부르지 않고 던진다. */
+export type Acquire = <R>(
+  start: () => R | Promise<R>,
+  release: Release<R>,
+  what?: string
+) => Promise<R>;
+
+/**
+ * 시험 자원의 소유자. 시험 폴더를 만들고, 시험이 얻는 자원(폴더 안에서 도는 프로그램, 제품 호출, 소켓·서버, 호출 무장이 만든 폴더)을
+ * 모두 같은 입구(`acquire(start, release)`)로 받아 정리까지 맡는다. 정리는 hook(기본: 시험마다) 하나 안의 사슬이며, 시험이 성공했든
+ * 중간에 실패했든 같은 순서다.
+ * 0. 첫 동기 단계에서 자기를 닫고(그 뒤의 `acquire`·`make`·`adopt`·`ownChild`·`own`·`ownArming`은 시작하지 않고 던진다) 맡은 호출
+ *    무장을 끝낸다(끝난 무장의 늦은 일은 무장을 찾지 못하고, 그 문맥의 획득은 시작하지 않고 던진다).
+ * 1. 진행 중인 획득이 끝나기를 시한 안에서 확인한다. 확인하지 못하면 얻은 것으로 확인된 쓰는 것만 놓고, 폴더는 하나도 지우지 않고
+ *    실패한다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다(그 실패는 이미 알렸다).
+ * 2. 얻은 쓰는 것을 늦게 얻은 것부터 놓고, 끝나기를 시한 안에서 기다린다(하나가 실패해도 나머지를 놓는다).
+ * 3. 모두 확인했을 때만 폴더를 지운다(`removeFolderWithin`: Windows의 일시적인 잠김만 정해진 횟수 다시 시도. 지운 항목이 잠시 남는
+ *    볼륨(SMB 등)은 `retries`·`retryDelayMs`로 늘린다). 끝나지 않은 것이 있으면 폴더는 지우지 않는다. 지우기가 그 탓에 실패해 원인을
+ *    가리지 않도록, 그 실패만 알린다.
  * 시험마다 정리하면(hook이 `afterEach`) 닫힌 정리 뒤 다음 시험이 시작할 때 새로 연다. 다른 hook은 한 번 닫으면 닫힌 채다.
  */
 export function testFolders(
@@ -36,24 +52,20 @@ export function testFolders(
     removeTimeoutMs?: number;
   } = {}
 ) {
-  /** 정리 한 회차가 맡은 것. `closed`는 그 정리가 시작됐다는 표시, `collected`는 만들기의 끝 확인을 마쳤다는 표시다. */
+  /** 등록한 획득 하나. `outcome`은 획득이 끝난 때 선다(정리가 시한을 넘긴 뒤에 끝난 것은 놓지 않는다). */
+  type Entry = {
+    acquiring: Promise<unknown>;
+    release: Release<unknown>;
+    what: string;
+    outcome?: { acquired: true; value: unknown } | { acquired: false };
+  };
+  /** 정리 한 회차가 맡은 것. `closed`는 그 정리가 시작됐다는 표시다. */
   type Round = {
     closed: boolean;
-    collected: boolean;
-    folders: string[];
-    /** 만들고 있는 폴더(`make`가 시작 순간 등록). */
-    making: Promise<unknown>[];
-    armings: (() => Promise<readonly string[] | void>)[];
-    stops: { stop: () => Promise<unknown>; what: string }[];
+    entries: Entry[];
+    armings: (() => void)[];
   };
-  const opened = (): Round => ({
-    closed: false,
-    collected: false,
-    folders: [],
-    making: [],
-    armings: [],
-    stops: [],
-  });
+  const opened = (): Round => ({ closed: false, entries: [], armings: [] });
   let round = opened();
   const open = () => {
     if (round.closed)
@@ -64,123 +76,150 @@ export function testFolders(
     beforeEach(() => {
       if (round.closed) round = opened();
     });
+  /** 획득을 시작 전에 등록한다. 돌려준 `settle`이 시작한 획득(동기 값이나 Promise)을 받는다. */
+  const register = <R>(release: Release<R>, what: string) => {
+    const owning = open();
+    const acquired = Promise.withResolvers<R>();
+    const entry: Entry = {
+      acquiring: acquired.promise,
+      release: release as Release<unknown>,
+      what,
+    };
+    acquired.promise.then(
+      (value) => {
+        entry.outcome = { acquired: true, value };
+      },
+      () => {
+        entry.outcome = { acquired: false };
+      }
+    );
+    owning.entries.push(entry);
+    return acquired;
+  };
+  const acquire: Acquire = (start, release, what = "a test resource") => {
+    const acquired = register(release, what);
+    try {
+      acquired.resolve(start());
+    } catch (error) {
+      acquired.reject(error);
+    }
+    return acquired.promise;
+  };
   hook(async () => {
     const ending = round;
     ending.closed = true;
-    // 맡은 호출 무장의 끝 표시는 그 끝의 동기 부분이 세운다. 무엇을 기다리기 전에 모두 부른다.
-    const armingsEnded = ending.armings.splice(0).map((end) => {
-      try {
-        return end();
-      } catch (error) {
-        return Promise.reject(error);
-      }
-    });
-    // 진행 중인 만들기의 끝을 상한 안에서 확인한다. 끝을 확인하지 못하면 만든 폴더가 목록에 없을 수 있으므로, 맡은 것은 멈추되
-    // 폴더는 하나도 지우지 않고(목록에서 빼 다음 정리가 가져가지 않게) 실패한다.
-    const [unconfirmedMaking, armings] = await Promise.all([
-      settledWithin(
-        ending.making.splice(0),
-        stopTimeoutMs,
-        "a test folder being made did not finish"
-      )
-        .then(
-          () => undefined,
-          (error: unknown) => error
-        )
-        .finally(() => {
-          ending.collected = true;
-        }),
-      Promise.allSettled(armingsEnded),
-    ]);
-    // 끝을 확인한 무장이 그 안에서 만든 폴더는 이 정리가 지운다.
-    for (const ended of armings)
-      if (ended.status === "fulfilled" && ended.value)
-        ending.folders.push(...ended.value);
+    // 맡은 호출 무장을 무엇을 기다리기 전에 모두 끝낸다(끝 표시는 동기).
+    for (const end of ending.armings.splice(0)) end();
+    const entries = ending.entries.splice(0);
+    // 진행 중인 획득의 끝을 상한 안에서 확인한다. 이 때까지 끝난 것만 정리가 가져간다.
+    const unconfirmed = await settledWithin(
+      entries.map(({ acquiring }) => acquiring),
+      stopTimeoutMs,
+      "a test resource being acquired did not end"
+    ).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    const taken = entries.flatMap((entry) =>
+      entry.outcome?.acquired ? [{ ...entry, value: entry.outcome.value }] : []
+    );
+    // 쓰는 것을 늦게 얻은 것부터 놓는다. 하나가 실패해도 나머지를 놓는다.
     const failures = [
-      ...(unconfirmedMaking === undefined ? [] : [unconfirmedMaking]),
-      ...armings.flatMap((ended) =>
-        ended.status === "rejected" ? [ended.reason] : []
-      ),
+      ...(unconfirmed === undefined ? [] : [unconfirmed]),
       ...(await attemptEach(
-        ending.stops
-          .splice(0)
+        taken
+          .filter(({ release }) => release !== "remove folder")
           .reverse()
           .map(
-            ({ stop, what }) =>
+            ({ release, value, what }) =>
               () =>
-                within(stop(), stopTimeoutMs, `${what} did not stop`)
+                within(
+                  (release as (acquired: unknown) => Promise<unknown>)(value),
+                  stopTimeoutMs,
+                  `${what} did not stop`
+                )
           )
       )),
     ];
     // 끝나지 않은 것이 있으면 폴더는 지우지 않고 남긴다.
-    if (failures.length) {
-      ending.folders.splice(0);
-      throw combinedFailure(failures, "test cleanup failed");
-    }
+    if (failures.length) throw combinedFailure(failures, "test cleanup failed");
     // 한 폴더를 지우지 못해도 나머지를 지우고, 지우지 못한 폴더를 모두 알린다.
     await attemptAll(
-      ending.folders.splice(0).map(
-        (folder) => () =>
-          removeFolderWithin(folder, {
-            retries,
-            retryDelayMs,
-            removeTimeoutMs,
-          })
-      )
+      taken
+        .filter(({ release }) => release === "remove folder")
+        .map(
+          ({ value }) =>
+            () =>
+              removeFolderWithin(String(value), {
+                retries,
+                retryDelayMs,
+                removeTimeoutMs,
+              })
+        )
     );
   });
   return {
     /**
-     * 새 임시 폴더(`base` 아래, 기본은 이 컴퓨터의 임시 폴더). 만들기를 시작 순간 정리에 등록하고(정리가 그 끝을 기다린다), 만든 폴더를
-     * 정리 때 지운다.
+     * 시험 자원 하나를 얻는다: 소유자에 먼저 등록하고 그 뒤에 `start`를 부른다(닫혔으면 부르지 않고 던진다). 정리는 그 획득의 끝을
+     * 확인한 뒤 얻었을 때만 `release`로 놓는다. `start`의 결과를 돌려준다.
      */
+    acquire,
+    /** 새 임시 폴더(`base` 아래, 기본은 이 컴퓨터의 임시 폴더). 정리가 쓰는 것을 모두 놓은 뒤에 지운다. */
     make(prefix: string, base = tmpdir()) {
-      const making = open();
-      const made = mkdtemp(path.join(base, prefix)).then((folder) => {
-        if (!making.collected) making.folders.push(folder);
-        return folder;
-      });
-      making.making.push(made);
-      return made;
+      return acquire(
+        () => mkdtemp(path.join(base, prefix)),
+        "remove folder",
+        "a test folder being made"
+      );
     },
-    /** 다른 곳(다른 기준 폴더·realpath)에서 만든 폴더의 정리를 맡는다. */
+    /** 다른 곳(다른 기준 폴더·realpath)에서 이미 만든 폴더의 지우기를 맡는다. */
     adopt(folder: string) {
-      open().folders.push(folder);
+      register<string>("remove folder", "an adopted test folder").resolve(
+        folder
+      );
       return folder;
     },
-    /** 폴더를 지우기 전에 끝나야 하는 것. `stop`은 그것을 멈추고 끝날 때까지 기다린다. */
-    own(stop: () => Promise<unknown>, what = "a test resource") {
-      open().stops.push({ stop, what });
+    /**
+     * 얻는 것이 없는 정리 단계(판정·기록 확인 등). 이미 얻은 자원을 맡기는 데 쓰지 않는다: 자원은 `acquire`로 얻는다. 쓰는 것을 놓는
+     * 단계에서 늦게 맡긴 것부터 돈다.
+     */
+    own(step: () => Promise<unknown>, what = "a test cleanup step") {
+      register<undefined>(() => step(), what).resolve(undefined);
     },
     /**
-     * 호출 무장의 끝(`callArming().run`의 셋째 인수로 받은 끝을 부르는 함수). 정리의 첫 동기 단계에서 부르고(그 함수는 첫 await 전에
-     * 무장의 끝을 부른다), 그 끝(무장 안의 획득 확인)을 폴더를 지우기 전에 기다린다. 끝이 돌려준 폴더(무장 안에서 만든 것)는 이 정리가
-     * 지운다. 끝을 확인하지 못하면 아무 폴더도 지우지 않고 실패한다.
+     * 호출 무장의 끝(`callArming().run`이 넘긴다). 정리의 첫 동기 단계에서 부른다. 무장의 문맥에서 얻는 것은 이 소유자의 `acquire`로
+     * 온다(`callArming().acquire`).
      */
-    ownArming(end: () => Promise<readonly string[] | void>) {
+    ownArming(end: () => void) {
       open().armings.push(end);
     },
     /**
-     * 시험이 띄운 프로그램. 정리 때 아직 돌면 SIGKILL을 보내고, 종료와 stdio 닫힘(`close`)을 기다린다.
-     * 출력을 물려받은 자손이 남으면 `close`가 오지 않으므로, 그런 자손은 시험이 따로 끝낸다.
+     * 시험이 띄우는 프로그램. `launch`는 등록한 뒤에 부르고(닫혔으면 부르지 않고 던진다), 띄운 직후부터 끝을 듣는다. 정리 때 아직
+     * 돌면 SIGKILL을 보내고, 종료와 stdio 닫힘(`close`)을 기다린다. 출력을 물려받은 자손이 남으면 `close`가 오지 않으므로, 그런
+     * 자손은 시험이 따로 끝낸다.
      */
-    ownChild<T extends ChildProcess>(child: T) {
-      const owning = open();
+    ownChild<T extends ChildProcess>(launch: () => T): T {
+      const ending: { closed?: Promise<void> } = {};
+      const acquired = register<T>(async (child) => {
+        if (child.exitCode === null && child.signalCode === null)
+          child.kill("SIGKILL");
+        await ending.closed;
+      }, "a test program");
+      let child: T;
+      try {
+        child = launch();
+      } catch (error) {
+        acquired.reject(error);
+        throw error;
+      }
       // 띄운 직후부터 듣는다. 정리 전에 이미 닫혔어도 놓치지 않는다. spawn이 실패하면 close 없이 error만 온다.
-      const closed = new Promise<void>((resolve) => {
+      ending.closed = new Promise<void>((resolve) => {
         child.once("close", () => resolve());
         child.once("error", () => {
           if (child.pid === undefined) resolve();
         });
       });
-      owning.stops.push({
-        what: `test program ${child.pid}`,
-        stop: async () => {
-          if (child.exitCode === null && child.signalCode === null)
-            child.kill("SIGKILL");
-          await closed;
-        },
-      });
+      acquired.resolve(child);
       return child;
     },
   };
