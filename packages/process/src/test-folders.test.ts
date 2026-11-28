@@ -225,6 +225,31 @@ it("releases only what was acquired, after its acquisition ended", async () => {
   expect(released).toEqual(["server"]);
 });
 
+// 제품이 동기로 받는 것(트리·프로그램)은 획득 입구가 그 값을 그대로 돌려준다(Promise로 감싸면 경계 대역이 제품에 돌려줄 값을 잃는다).
+// 시작이 던지면 등록한 획득은 얻지 못한 것으로 끝나고 그 실패를 그대로 던진다.
+it("hands back what a synchronous start returned, releases it, and throws what a synchronous start threw", async () => {
+  const test = folders();
+  const released: { name: string }[] = [];
+  const tree = { name: "tree" };
+  const got = test.acquire(
+    () => tree,
+    async (acquired) => {
+      released.push(acquired);
+    }
+  );
+  expect(got).toBe(tree);
+  expect(() =>
+    test.acquire(
+      () => {
+        throw new Error("could not launch");
+      },
+      async () => {}
+    )
+  ).toThrow("could not launch");
+  await test.cleanup();
+  expect(released).toEqual([tree]);
+});
+
 it("keeps every folder, releases nothing it did not see acquired, and fails when an acquisition does not end in time", async () => {
   const test = folders({ stopTimeoutMs: 1, removeTimeoutMs: 10_000 });
   const root = await test.make("test-folders-");
