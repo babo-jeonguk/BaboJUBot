@@ -9,7 +9,7 @@ import {
   type CredentialRelay,
   type DockerEnvironment,
 } from "@babojubot/runtime";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
 import { containerOwner, IsolationGate } from "./isolation.ts";
 import { ownedListener } from "@babojubot/process/test-cleanup";
@@ -46,13 +46,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
  */
 const owner = testFolders();
 
-let gate: IsolationGate | undefined;
-afterEach(() => {
-  refusal = null;
-  const closing = gate;
-  gate = undefined;
-  return closing?.close();
+// 링크 거절 끄기는 시험마다 맨 먼저 맡겨 맨 나중에 돈다: 그 거절을 겪는 것(관문·서버·확인)을 모두 놓은 뒤에 끈다(다른 hook의 순서에
+// 기대지 않는다).
+beforeEach(() => {
+  owner.own(async () => {
+    refusal = null;
+  }, "turning the link refusal off");
 });
+
+/** 이 시험의 격리 관문. 소유자에 등록한 뒤 만들고, 정리가 닫는다(시험이 먼저 닫았으면 다시 닫아도 그 결과다). */
+const ownedGate = (options: ConstructorParameters<typeof IsolationGate>[0]) =>
+  owner.acquire(
+    () => new IsolationGate(options),
+    (opened) => opened.close(),
+    "the isolation gate"
+  );
 
 /** Docker가 응답하지 않는 환경. 받은 중단 신호도 따르지 않는다(끝난 시험 컨테이너를 지우는 중 등). */
 const unresponsive: DockerEnvironment = {
@@ -104,7 +112,7 @@ describe("IsolationGate", () => {
         asked.push("checkDaemon");
       },
     };
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -161,7 +169,7 @@ describe("IsolationGate", () => {
     "on %s asks Docker to remove leftover containers %i time(s) at start",
     async (platform, times) => {
       const removeOrphans = vi.fn(async () => {});
-      gate = new IsolationGate({
+      const gate = ownedGate({
         docker: { ...unresponsive, removeOrphans },
         protectedPorts: () => [5432],
         readIsolated: async () => true,
@@ -193,7 +201,7 @@ describe("IsolationGate", () => {
         };
       },
     };
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -223,7 +231,7 @@ describe("IsolationGate", () => {
   });
 
   it("tells a run that waits for an unfinished safety check, and not one whose result is already decided", async () => {
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: unresponsive,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -254,7 +262,7 @@ describe("IsolationGate", () => {
   });
 
   it("decides that the environment is unavailable when the safety check does not finish within its time", async () => {
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: unresponsive,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -298,7 +306,7 @@ describe("IsolationGate", () => {
         };
       },
     };
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: slow,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -333,7 +341,7 @@ describe("IsolationGate", () => {
       { reached: [{ host: "127.0.0.1", port: 5432 }] },
     ],
   ])("finds the environment unsafe when %s", async (_case, found) => {
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: {
         ...unresponsive,
         async checkDaemon() {},
@@ -361,7 +369,7 @@ describe("IsolationGate", () => {
   // 끝까지 확인하지 못한 검사가 있으면 결과를 모르는 것이다. 모를 때 안전한 쪽은 "안전"이 아니라 "확인 불가"다
   // (OWASP Fail Securely, #264 외부 리뷰 4회차 SPEC-3).
   it("finds the environment unavailable when a check could not be completed, even with nothing reached and the tools relay reached", async () => {
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: {
         ...unresponsive,
         async checkDaemon() {},
@@ -386,7 +394,7 @@ describe("IsolationGate", () => {
   });
 
   it("finds the environment unavailable when the tools relay is not reached (positive control)", async () => {
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: {
         ...unresponsive,
         async checkDaemon() {},
@@ -469,9 +477,6 @@ describe.each([
       // 폴더는 소유자에 등록한 뒤 만들고, 그것을 쓰는 것(서버·관문·확인)을 모두 놓은 뒤에 지운다. 놓지 못한 것이 있으면 폴더를 남기고
       // 알린다. 링크 거절은 그 폴더를 쓰는 것을 모두 놓은 뒤에 끈다(끄기를 그보다 먼저 맡긴다).
       const dataDir = await owner.make("babojubot-gate-");
-      owner.own(async () => {
-        refusal = null;
-      }, "turning the link refusal off");
       // 서버의 닫기는 듣기 전에 폴더 정리에 맡긴다.
       const { server } = await ownedListener(
         http.createServer((_req, res) => res.writeHead(200).end()),
