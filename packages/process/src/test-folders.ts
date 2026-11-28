@@ -15,12 +15,15 @@ type Hook = (cleanup: () => Promise<void>) => void;
  */
 export type Release<R> = ((acquired: R) => Promise<unknown>) | "remove folder";
 
-/** 자원 소유자의 획득 입구. 등록이 먼저(동기)이고, 닫혔으면 `start`를 부르지 않고 던진다. */
+/**
+ * 자원 소유자의 획득 입구. 등록이 먼저(동기)이고, 닫혔으면 `start`를 부르지 않고 던진다. `start`가 돌려준 것을 그대로 돌려준다:
+ * 동기로 얻는 것(제품이 동기로 받는 트리·프로그램)은 값을, 비동기로 얻는 것은 그 Promise를. 놓기는 얻은 값(이행 값)을 받는다.
+ */
 export type Acquire = <R>(
-  start: () => R | Promise<R>,
-  release: Release<R>,
+  start: () => R,
+  release: Release<Awaited<R>>,
   what?: string
-) => Promise<R>;
+) => R;
 
 /**
  * 시험 자원의 소유자. 시험 폴더를 만들고, 시험이 얻는 자원(폴더 안에서 도는 프로그램, 제품 호출, 소켓·서버, 호출 무장이 만든 폴더)을
@@ -98,12 +101,15 @@ export function testFolders(
   };
   const acquire: Acquire = (start, release, what = "a test resource") => {
     const acquired = register(release, what);
+    let started: ReturnType<typeof start>;
     try {
-      acquired.resolve(start());
+      started = start();
     } catch (error) {
       acquired.reject(error);
+      throw error;
     }
-    return acquired.promise;
+    acquired.resolve(Promise.resolve(started));
+    return started;
   };
   hook(async () => {
     const ending = round;
@@ -200,27 +206,25 @@ export function testFolders(
      */
     ownChild<T extends ChildProcess>(launch: () => T): T {
       const ending: { closed?: Promise<void> } = {};
-      const acquired = register<T>(async (child) => {
-        if (child.exitCode === null && child.signalCode === null)
-          child.kill("SIGKILL");
-        await ending.closed;
-      }, "a test program");
-      let child: T;
-      try {
-        child = launch();
-      } catch (error) {
-        acquired.reject(error);
-        throw error;
-      }
-      // 띄운 직후부터 듣는다. 정리 전에 이미 닫혔어도 놓치지 않는다. spawn이 실패하면 close 없이 error만 온다.
-      ending.closed = new Promise<void>((resolve) => {
-        child.once("close", () => resolve());
-        child.once("error", () => {
-          if (child.pid === undefined) resolve();
-        });
-      });
-      acquired.resolve(child);
-      return child;
+      return acquire(
+        () => {
+          const child = launch();
+          // 띄운 직후부터 듣는다. 정리 전에 이미 닫혔어도 놓치지 않는다. spawn이 실패하면 close 없이 error만 온다.
+          ending.closed = new Promise<void>((resolve) => {
+            child.once("close", () => resolve());
+            child.once("error", () => {
+              if (child.pid === undefined) resolve();
+            });
+          });
+          return child;
+        },
+        async (child) => {
+          if (child.exitCode === null && child.signalCode === null)
+            child.kill("SIGKILL");
+          await ending.closed;
+        },
+        "a test program"
+      );
     },
   };
 }

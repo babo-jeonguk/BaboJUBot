@@ -49,10 +49,10 @@ export function callArming<A extends object>() {
      * 얻지 않고 `start`도 부르지 않는다(undefined: 대역은 진짜 함수를 부른다). 무장이 끝났으면 `start`를 부르지 않고 던진다.
      */
     acquire<R>(
-      start: (arming: A) => R | Promise<R>,
-      release: Release<R>,
+      start: (arming: A) => R,
+      release: Release<Awaited<R>>,
       what?: string
-    ): Promise<R> | undefined {
+    ): R | undefined {
       const slot = calls.getStore();
       if (!slot) return undefined;
       if (slot.ended)
