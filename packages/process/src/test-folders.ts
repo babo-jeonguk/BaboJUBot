@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach } from "vitest";
 import { removeFolderWithin } from "./test-cleanup.ts";
-import { settledWithin, within } from "./test-support.ts";
+import { settledWithin, within } from "./within-support.ts";
 import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
 
 type Hook = (cleanup: () => Promise<void>) => void;
