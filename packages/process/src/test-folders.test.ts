@@ -268,6 +268,70 @@ it("waits for an acquisition that ends by itself before removing the folders", a
   expect(order).toEqual(["cleaned"]);
 });
 
+// 획득이 시작한 일은 그 획득의 회차에 묶인다. 앞 시험의 획득이 남긴 늦은 일이 다음 시험이 새로 연 회차에 등록되면, 끝난 시험의 것이
+// 다음 시험에서 뜨고 그 시험의 정리 결과를 흐린다. 그래서 닫힌 회차의 늦은 획득은 새 회차가 열렸어도 시작하지 않고 던진다.
+it("refuses a late acquisition from a closed round's work even after a new round opened", async () => {
+  let cleanup!: () => Promise<void>;
+  let reopen!: () => void;
+  const test = testFolders(
+    (run) => {
+      cleanup = run;
+    },
+    {
+      reopen: (open) => {
+        reopen = open;
+      },
+    }
+  );
+  onTestFinished(() => cleanup());
+  const gate = Promise.withResolvers<void>();
+  const started: string[] = [];
+  const { late } = test.acquire(
+    () => ({
+      late: gate.promise.then(() =>
+        test.acquire(() => {
+          started.push("late");
+          return "late";
+        }, "ends by itself")
+      ),
+    }),
+    "ends by itself"
+  );
+  await cleanup();
+  reopen();
+  gate.resolve();
+  await expect(late).rejects.toThrow(
+    "the test folders were already cleaned up"
+  );
+  expect(started).toEqual([]);
+});
+
+// 닫는 순간 부르는 끝(`ownArming`) 하나가 던져도 정리는 멈추지 않는다. 나머지 끝을 부르고 얻은 것을 놓은 뒤, 그 실패로 실패하고
+// 폴더는 남긴다.
+it("keeps cleaning when an end called at close throws, then fails with it and keeps the folders", async () => {
+  const test = folders();
+  const root = await test.make("test-folders-");
+  onTestFinished(() => removeFolder(root));
+  const ended: string[] = [];
+  const released: string[] = [];
+  test.ownArming(() => {
+    throw new Error("an end failed");
+  });
+  test.ownArming(() => {
+    ended.push("second end");
+  });
+  test.acquire(
+    () => "server",
+    async (acquired) => {
+      released.push(acquired);
+    }
+  );
+  await expect(test.cleanup()).rejects.toThrow("an end failed");
+  expect(ended).toEqual(["second end"]);
+  expect(released).toEqual(["server"]);
+  expect(existsSync(root)).toBe(true);
+});
+
 it("keeps every folder, releases nothing it did not see acquired, and fails when an acquisition does not end in time", async () => {
   const test = folders({ stopTimeoutMs: 1, removeTimeoutMs: 10_000 });
   const root = await test.make("test-folders-");
