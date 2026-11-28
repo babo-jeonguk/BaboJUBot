@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
 import { testFolders } from "@babojubot/process/testing";
@@ -47,13 +47,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...actual, ...watched, default: { ...actual, ...watched } };
 });
 
+/**
+ * 시험 폴더와 그 안을 읽는 제품 호출의 소유자. 정리 사슬 하나가 진행 중인 읽기의 끝을 확인한 뒤 바꿔치기 대역을 끄고, 그다음 폴더를
+ * 지운다.
+ */
 const folders = testFolders();
-afterEach(() => {
-  probe.after = undefined;
-});
 const org = "organization-one";
 async function folder() {
   const root = await realpath(await folders.make("babojubot-resolve-"));
+  // 시험이 거는 바꿔치기는 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 끈다(끄기를 읽기보다 먼저 맡긴다).
+  folders.own(async () => {
+    probe.after = undefined;
+  }, "turning the swap off");
   const shared = path.join(root, "organizations", org, "shared");
   await mkdir(path.join(shared, "dir"), { recursive: true });
   await writeFile(
@@ -69,9 +74,11 @@ async function folder() {
  */
 async function read(root: string, requested: string) {
   probe.seen = [];
-  const result = await new Workspaces(root, unused("db")).readArtifact(
-    org,
-    requested
+  // 읽기는 소유자에 등록한 뒤 시작한다. 시험이 끊겨도 정리가 그 끝(읽는 프로세스 포함)을 확인한 뒤 폴더를 지운다.
+  const result = await folders.acquire(
+    () => new Workspaces(root, unused("db")).readArtifact(org, requested),
+    "ends by itself",
+    "a read of the organization folder"
   );
   const organization = path.join(root, "organizations", org);
   const looked = probe.seen.filter((seen) => {

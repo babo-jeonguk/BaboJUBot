@@ -16,7 +16,7 @@ import {
   fakeDeclarations,
   type Gate,
 } from "@babojubot/runtime/testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatMessages, goal, quietCreation } from "./scenarios.ts";
 import {
   eventuallyMs,
@@ -25,7 +25,7 @@ import {
   type TestServer,
 } from "./support.ts";
 import { withCleanup } from "@babojubot/process/test-cleanup";
-import { settledWithin } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 
 /**
  * 저장 경계에 건 실패. 실행 시도 admission(`claimNextRun`)과 종료 저장(`finishRun`) 중 대상(에이전트·실행 시도)이 맞는 호출만,
@@ -121,8 +121,15 @@ function failAt(
 }
 
 /**
+ * 시험 서버와 그 DB를 쓰는 transaction의 소유자. 정리 사슬 하나가 진행 중인 transaction의 끝을 시한 안에서 확인한 뒤 서버를 닫고
+ * (DB 닫기 포함) 결함 칸을 비운다. 서버 닫기는 시험마다 시작 전에 이 사슬에 맡긴다.
+ */
+const owner = testFolders();
+
+/**
  * 경쟁 소비자: 알림 보내기·heartbeat·압축을 한 번씩 돌린다. 모두 공용 `db.transaction`을 쓰므로(알림 가져가기는 매번 연다)
- * 호출 순번에 건 주입이었다면 이들이 실패를 가져간다. 돌릴 때마다 그 사이 시작한 transaction의 결과를 `passes`에 남긴다.
+ * 호출 순번에 건 주입이었다면 이들이 실패를 가져간다. 돌릴 때마다 그 사이 시작한 transaction의 결과를 `passes`에 남긴다. 그
+ * transaction은 소유자에 등록한 뒤 시작하므로, 시험이 끊겨도 정리가 그 끝을 확인한 뒤 서버와 DB를 닫는다.
  */
 function competitors() {
   let started: Promise<unknown>[] | undefined;
@@ -138,8 +145,15 @@ function competitors() {
         vi.spyOn(server.db, "transaction").mockImplementation(((
           ...args: Parameters<typeof transaction>
         ) => {
-          const result = transaction(...args);
-          started?.push(result);
+          // 경쟁 소비자를 돌리는 동안 시작한 transaction만 소유자에 등록한다. 그 밖의 transaction(서버가 스스로 여는 것, 정리 중에
+          // 여는 것)은 서버 닫기가 기다린다.
+          if (!started) return transaction(...args);
+          const result = owner.acquire(
+            () => transaction(...args),
+            "ends by itself",
+            "a competitor's transaction"
+          );
+          started.push(result);
           return result;
         }) as typeof transaction);
       }
@@ -151,10 +165,11 @@ function competitors() {
       } finally {
         started = undefined;
       }
-      // 결과를 아래에서 단언하므로 성공·실패를 모두 받되, 끝나지 않는 transaction은 상한에서 그 이유로 실패한다.
+      // 결과를 아래에서 단언하므로 성공·실패를 모두 받되, 끝나지 않는 transaction은 상한에서 그 이유로 실패한다(그 끝은 정리가
+      // 확인한다).
       passes.push(
-        await settledWithin(
-          pass,
+        await within(
+          Promise.allSettled(pass),
           eventuallyMs,
           "the competitors' transactions did not end"
         )
@@ -177,11 +192,21 @@ function expectCompetitorsUnharmed(
 let t: TestServer | undefined;
 const bodyOf = (reason: WakeReason) =>
   reason.kind === "owner_message" ? reason.body : undefined;
-afterEach(async () => {
-  store.faults.admission = undefined;
-  store.faults.finish = undefined;
-  await t?.close();
-  t = undefined;
+// 서버 닫기는 시험마다 시작 전에 소유자의 사슬에 맡긴다: 그 서버의 DB를 쓰는 transaction의 끝을 확인한 뒤 닫고, 닫은 뒤에 결함
+// 칸을 비운다(닫는 동안의 저장도 그 시험의 결함을 본다).
+beforeEach(() => {
+  owner.own(async () => {
+    const closing = t;
+    t = undefined;
+    try {
+      await closing?.close();
+    } finally {
+      store.faults.admission = undefined;
+      store.faults.finish = undefined;
+    }
+  }, "the test server");
+});
+afterEach(() => {
   vi.restoreAllMocks();
 });
 

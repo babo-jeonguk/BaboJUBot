@@ -1,7 +1,6 @@
-import { lstat, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   createAntigravityProvider,
@@ -10,16 +9,12 @@ import {
   type CredentialRelay,
   type DockerEnvironment,
 } from "@babojubot/runtime";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
 import { containerOwner, IsolationGate } from "./isolation.ts";
-import {
-  folderCleanup,
-  ownedListener,
-  releaseAcquired,
-  removeFolderWithin,
-} from "@babojubot/process/test-cleanup";
+import { ownedListener } from "@babojubot/process/test-cleanup";
 import { insideFolder } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 
 /**
  * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir. 제품은 그 이름으로 경로를 만든다) 안에 링크를
@@ -44,6 +39,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     },
   };
 });
+
+/**
+ * 중계 실패 장면(`failedRelay`)이 얻는 것(dataDir, 서버, 관문, 제품 확인 호출)의 소유자. 정리 사슬 하나가 진행 중인 확인의 끝을
+ * 확인한 뒤 늦게 얻은 것부터 놓고(관문 닫기 → 서버 닫기 → 링크 거절 끄기), 모두 확인했을 때만 폴더를 지운다.
+ */
+const owner = testFolders();
 
 let gate: IsolationGate | undefined;
 afterEach(() => {
@@ -452,19 +453,30 @@ describe.each([
         };
       },
     };
-    async function failedRelay() {
-      // 폴더는 만들기를 시작한 순간 정리에 맡기고, 그것을 쓰는 서버가 모두 닫힌 뒤에 지운다. 닫지 못한 서버가 있으면 폴더를 남기고 알린다.
-      const making = mkdtemp(path.join(tmpdir(), "babojubot-gate-"));
-      const cleanup = folderCleanup(() =>
-        releaseAcquired(making, (folder) => removeFolderWithin(folder))
+    /**
+     * 연결 확인(dataDir 안의 로그인 자리를 준비하고 프로그램을 띄워 본다). 소유자에 등록한 뒤 시작해, 시험이 중간에 끊겨도 정리가 그
+     * 끝을 확인한 뒤에 폴더를 지운다. 확인이 끝나면 놓을 것은 없다.
+     */
+    const checkedReadiness = (provider: {
+      adapter: { checkReadiness(signal: AbortSignal): Promise<unknown> };
+    }) =>
+      owner.acquire(
+        () => provider.adapter.checkReadiness(AbortSignal.timeout(10_000)),
+        "ends by itself",
+        "the readiness check"
       );
-      onTestFinished(cleanup.cleanUp);
-      const dataDir = await making;
+    async function failedRelay() {
+      // 폴더는 소유자에 등록한 뒤 만들고, 그것을 쓰는 것(서버·관문·확인)을 모두 놓은 뒤에 지운다. 놓지 못한 것이 있으면 폴더를 남기고
+      // 알린다. 링크 거절은 그 폴더를 쓰는 것을 모두 놓은 뒤에 끈다(끄기를 그보다 먼저 맡긴다).
+      const dataDir = await owner.make("babojubot-gate-");
+      owner.own(async () => {
+        refusal = null;
+      }, "turning the link refusal off");
       // 서버의 닫기는 듣기 전에 폴더 정리에 맡긴다.
       const { server } = await ownedListener(
         http.createServer((_req, res) => res.writeHead(200).end()),
         { port: 0, host: "127.0.0.1" },
-        (close) => cleanup.own(close),
+        (close) => owner.own(close, "the upstream server"),
         "the upstream server"
       );
       const provider = connection.create({
@@ -478,12 +490,18 @@ describe.each([
       });
       const relay = provider.credentialRelay as CredentialRelay;
       const target = { isolatable: true, credentialRelay: relay };
-      gate = new IsolationGate({
-        docker: safe,
-        protectedPorts: () => [5432],
-        readIsolated: async () => true,
-        hostUrl: () => "http://127.0.0.1:1",
-      });
+      // 관문은 이 폴더의 중계를 쓴다. 정리는 그 폴더의 서버를 닫기 전에 관문을 닫는다(늦게 얻은 것부터 놓는다).
+      const gate = owner.acquire(
+        () =>
+          new IsolationGate({
+            docker: safe,
+            protectedPorts: () => [5432],
+            readIsolated: async () => true,
+            hostUrl: () => "http://127.0.0.1:1",
+          }),
+        (made) => made.close(),
+        "the isolation gate"
+      );
       const fault = {
         in: dataDir,
         code: "EOPNOTSUPP",
@@ -495,7 +513,7 @@ describe.each([
       // 그 확인. 아래 중계·관문·배치는 링크를 시도하지 않는다). 확인은 링크를 시도해 거절당하고, 링크 대신 연결 폴더의 자리를 쓰기로
       // 한다. 옮길 로그인이 아직 없어 그 자리는 빈 채로 남는다(링크로 바뀌지 않는다). 그래서 뒤에 그 자리에 쓰는 로그인은 보통 파일이다.
       // 거절이 실제로 그 자리 옆(그 자리의 폴더)의 링크에서 났는지, 대역이 받은 정확한 경로의 폴더로 본다.
-      await provider.adapter.checkReadiness(AbortSignal.timeout(10_000));
+      await checkedReadiness(provider);
       expect([
         ...new Set(fault.failedAt.map((link) => path.dirname(link))),
       ]).toEqual([path.dirname(path.join(folder, ...connection.place))]);
@@ -505,7 +523,7 @@ describe.each([
       const { server: relayServer } = await ownedListener(
         http.createServer((req, res) => relay.handle(req, res)),
         { port: 0, host: "127.0.0.1" },
-        (close) => cleanup.own(close),
+        (close) => owner.own(close, "the relay server"),
         "the relay server"
       );
       const { token } = relay.grant({
@@ -536,17 +554,17 @@ describe.each([
         await writeFile(place, connection.login, { mode: 0o600 });
       };
       const original = path.join(folder, "login", connection.place.at(-1)!);
-      return { target, logIn, provider, original, place };
+      return { target, logIn, provider, original, place, gate };
     }
 
     it("clears the relay failure on the check after logging in again at the connection folder's place, which stays a regular file with no login at the login folder, and lets the next isolated run start", async () => {
-      const { target, logIn, original, place } = await failedRelay();
+      const { target, logIn, original, place, gate } = await failedRelay();
       // 링크 거절의 결과: 그 자리는 링크가 아니어서 다시 로그인한 파일이 그 자리의 보통 파일로 남고 원본으로 흘러가지 않는다. 링크를
       // 만들 수 있었다면 연결 확인이 그 자리를 원본을 가리키는 링크로 두어 로그인이 원본에 쓰인다. 원본이 없으므로 중계는 연결 폴더의
       // 자리를 읽어 회복하고, 회복과 배치 뒤에도 로그인은 그 자리에만 있다.
       await logIn();
-      await expect(gate!.readiness(target)).resolves.toBeNull();
-      await expect(gate!.place(target)).resolves.toMatchObject({
+      await expect(gate.readiness(target)).resolves.toBeNull();
+      await expect(gate.place(target)).resolves.toMatchObject({
         execution: "container",
       });
       expect((await lstat(place)).isFile()).toBe(true);
@@ -554,16 +572,16 @@ describe.each([
     });
 
     it("clears the relay failure on the first check after links become possible, and keeps it clear once the check moves the login from the connection folder's place to the login folder", async () => {
-      const { target, logIn, provider, original } = await failedRelay();
+      const { target, logIn, provider, original, gate } = await failedRelay();
       await logIn();
       refusal = null;
       // 준비 확인은 격리 관문(중계 복구)을 먼저 보고 그다음 연결을 확인한다. 링크를 만들 수 있게 된 연결 확인이 연결 폴더 자리의 보통
       // 파일(링크를 만들 수 없던 동안 쓴 로그인)을 원본 자리로 옮기고 그 자리를 원본을 가리키는 링크로 둔다.
-      await expect(gate!.readiness(target)).resolves.toBeNull();
-      await provider.adapter.checkReadiness(AbortSignal.timeout(10_000));
+      await expect(gate.readiness(target)).resolves.toBeNull();
+      await checkedReadiness(provider);
       expect(await readFile(original, "utf8")).toBe(connection.login);
-      await expect(gate!.readiness(target)).resolves.toBeNull();
-      await expect(gate!.place(target)).resolves.toMatchObject({
+      await expect(gate.readiness(target)).resolves.toBeNull();
+      await expect(gate.place(target)).resolves.toMatchObject({
         execution: "container",
       });
     });

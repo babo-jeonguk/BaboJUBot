@@ -1,23 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   createTestDatabase,
   insertLegacyOrganization,
 } from "@babojubot/db/testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { within } from "./support.ts";
-import { attemptAll } from "@babojubot/contracts";
 import { armSwap, resetSwap } from "@babojubot/process/fs-swap";
 import { removeFolder } from "@babojubot/process/remove-folder";
-import { settledWithin } from "@babojubot/process/test-support";
-import {
-  folderCleanup,
-  releaseAcquired,
-  removeFolderWithin,
-} from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 
 // 조직 폴더 표식은 확인한 파일과 내용을 읽은 파일이 같아야 한다(#242). 경로로 종류·크기를 본 뒤 같은 경로를 다시 열면,
 // 그 사이 바뀐 파일(다른 곳을 가리키는 링크, 상한보다 큰 파일)의 내용으로 조직을 판정한다.
@@ -55,45 +48,30 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...real, ...watched, default: { ...real, ...watched } };
 });
 
-const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  resetSwap();
-  swap.failWrite = undefined;
-  // 조직마다의 정리는 서로 무관하다. 하나가 실패해도 나머지를 하고 실패를 모아 알린다.
-  await attemptAll(
-    cleanups.splice(0),
-    "the organizations could not be cleaned up"
-  );
-});
+/**
+ * 시험이 얻는 것(DB, 조직 폴더, 그 폴더를 준비하는 제품 호출)의 소유자. 정리 사슬 하나가 진행 중인 준비의 끝을 시한 안에서 확인한 뒤
+ * 바꿔치기·쓰기 결함을 끄고 DB를 닫고, 모두 확인했을 때만 폴더를 지운다. 시한이 지나도 만들기·준비는 멈추지 않으므로, 끝을 확인하지
+ * 못하면 둘 다 남기고 실패한다.
+ */
+const owner = testFolders();
 
 const markOf = (organizationId: string, padding = 0) =>
   JSON.stringify({ version: 1, organizationId }) + " ".repeat(padding);
 
 /** 표식을 둘 조직 폴더가 있는, 아직 표식 기록이 없는 조직 하나. */
 async function organization() {
-  // DB와 폴더는 만들기를 시작한 순간 정리에 맡긴다. 둘 다 만들기의 끝과 그것을 쓰는 폴더 준비(`ensure`)의 끝을 확인한 뒤에만 닫거나
-  // 지운다. 시한이 지나도 만들기·준비는 멈추지 않으므로, 끝을 확인하지 못하면 둘 다 남기고 실패한다.
-  const preparations = new Set<Promise<unknown>>();
-  const prepared = () =>
-    settledWithin(
-      [...preparations],
-      10_000,
-      "a folder preparation did not end"
-    );
-  const opening = createTestDatabase();
-  const users = folderCleanup(() =>
-    releaseAcquired(opening, (database) => database.close())
+  // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
+  const database = await owner.acquire(
+    () => createTestDatabase(),
+    (opened) => opened.close(),
+    "the organization's database"
   );
-  cleanups.push(users.cleanUp);
-  users.own(prepared);
-  const database = await opening;
-  const making = mkdtemp(path.join(tmpdir(), "identity-swap-"));
-  const owned = folderCleanup(() =>
-    releaseAcquired(making, (root) => removeFolderWithin(root))
-  );
-  cleanups.push(owned.cleanUp);
-  owned.own(prepared);
-  const root = await making;
+  const root = await owner.make("identity-swap-");
+  // 시험이 거는 바꿔치기·쓰기 결함은 그것을 쓰는 준비가 끝난 것을 확인한 뒤에 끈다(끄기를 준비보다 먼저 맡긴다).
+  owner.own(async () => {
+    resetSwap();
+    swap.failWrite = undefined;
+  }, "turning the swap and write faults off");
   const org = await insertLegacyOrganization(database.db, "표식 바꿔치기");
   const folder = path.join(root, "organizations", org.id);
   await mkdir(folder, { recursive: true });
@@ -102,15 +80,17 @@ async function organization() {
     root,
     folder,
     marker: path.join(folder, "workspace-identity.json"),
-    ensure: () => {
-      const preparation = new Workspaces(root, database.db).ensure(org.id);
-      preparations.add(preparation);
-      return within(
-        preparation,
+    // 준비는 소유자에 등록한 뒤 시작한다. 시한으로 기다림이 끝나도 정리가 그 준비의 끝을 확인한 뒤 DB를 닫고 폴더를 지운다.
+    ensure: () =>
+      within(
+        owner.acquire(
+          () => new Workspaces(root, database.db).ensure(org.id),
+          "ends by itself",
+          "preparing the organization folder"
+        ),
         10_000,
         "preparing the organization folder did not finish"
-      );
-    },
+      ),
   };
 }
 

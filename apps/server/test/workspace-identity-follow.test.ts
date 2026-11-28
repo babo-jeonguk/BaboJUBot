@@ -1,23 +1,14 @@
-import {
-  mkdir,
-  mkdtemp,
-  readlink,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   createTestDatabase,
   insertLegacyOrganization,
 } from "@babojubot/db/testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
 import { within } from "./support.ts";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { releaseAcquired } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 
 // Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없어 표식을 열 때 링크를 따라가고, 연 뒤 경로 항목이 연 파일인지 대조한다(#242).
 // 서버 시험은 Linux CI에서만 도므로 두 값을 지운 node:fs로 그 길을 돌린다. 링크를 따라가는 열기는 대상이 없는 링크에서도
@@ -48,24 +39,24 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...real, open, default: { ...real, open } };
 });
 
-const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  opens.watched = undefined;
-  await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
-});
+/**
+ * 시험이 얻는 것(DB, 조직 폴더, 그 폴더를 준비하는 제품 호출)의 소유자. 정리 사슬 하나가 진행 중인 준비의 끝을 확인한 뒤 열기 기록을
+ * 끄고 DB를 닫고, 모두 확인했을 때만 폴더를 지운다.
+ */
+const owner = testFolders();
 
 const markOf = (organizationId: string) =>
   JSON.stringify({ version: 1, organizationId });
 
 /** 표식을 둘 조직 폴더가 있는, 아직 표식 기록이 없는 조직 하나. */
 async function organization() {
-  // DB와 폴더는 만들기를 시작한 순간 정리에 맡긴다.
-  const opening = createTestDatabase();
-  cleanups.push(() => releaseAcquired(opening, (database) => database.close()));
-  const database = await opening;
-  const making = mkdtemp(path.join(tmpdir(), "identity-follow-"));
-  cleanups.push(() => releaseAcquired(making, (root) => removeFolder(root)));
-  const root = await making;
+  // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
+  const database = await owner.acquire(
+    () => createTestDatabase(),
+    (opened) => opened.close(),
+    "the organization's database"
+  );
+  const root = await owner.make("identity-follow-");
   const org = await insertLegacyOrganization(
     database.db,
     "링크를 따라가는 열기"
@@ -74,6 +65,10 @@ async function organization() {
   await mkdir(folder, { recursive: true });
   const marker = path.join(folder, "workspace-identity.json");
   const opened = { at: marker, flags: [] as unknown[] };
+  // 열기 기록은 그것을 쓰는 준비가 끝난 것을 확인한 뒤에 끈다(끄기를 준비보다 먼저 맡긴다).
+  owner.own(async () => {
+    opens.watched = undefined;
+  }, "turning the open record off");
   opens.watched = opened;
   return {
     id: org.id,
@@ -81,9 +76,14 @@ async function organization() {
     marker,
     /** 서버가 이 표식을 연 열기의 flags(겹친 것은 하나로). */
     openFlags: () => [...new Set(opened.flags)],
+    // 준비는 소유자에 등록한 뒤 시작한다. 시한으로 기다림이 끝나도 정리가 그 준비의 끝을 확인한 뒤 DB를 닫고 폴더를 지운다.
     ensure: () =>
       within(
-        new Workspaces(root, database.db).ensure(org.id),
+        owner.acquire(
+          () => new Workspaces(root, database.db).ensure(org.id),
+          "ends by itself",
+          "preparing the organization folder"
+        ),
         10_000,
         "preparing the organization folder did not finish"
       ),

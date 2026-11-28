@@ -56,15 +56,16 @@ const lacks = await featureGaps();
 const withLinks = it.skipIf(lacks.symlink !== "");
 const withHardLinks = it.skipIf(lacks.hardLink !== "");
 
-// 진행 중인 덧붙이기(`own`)가 모두 끝난 것을 확인한 뒤에만 폴더를 지운다. 확인하지 못하면 폴더를 남기고 그 실패를 알린다. 정리 실패는
-// hook 오류로 따로 보고되어 시험의 단언 실패를 가리지 않는다.
+// 진행 중인 덧붙이기와 읽기(`acquire`)가 모두 끝난 것을 확인한 뒤에만 폴더를 지운다. 확인하지 못하면 폴더를 남기고 그 실패를 알린다.
+// 정리 실패는 hook 오류로 따로 보고되어 시험의 단언 실패를 가리지 않는다.
 const folders = testFolders(afterEach, removeRetries);
-afterEach(() => {
-  tree.fault = undefined;
-});
 const org = "organization-one";
 async function folder() {
   const root = await folders.make("babojubot-workspace-", filesBase());
+  // 시험이 거는 읽는 프로세스 결함은 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 끈다(끄기를 읽기보다 먼저 맡긴다).
+  folders.own(async () => {
+    tree.fault = undefined;
+  }, "turning the file reader fault off");
   const shared = path.join(root, "organizations", org, "shared");
   await mkdir(shared, { recursive: true });
   await writeFile(
@@ -73,8 +74,13 @@ async function folder() {
   );
   return { root, shared };
 }
+/** 읽기. 소유자에 등록한 뒤 시작해, 시험이 끊겨도 정리가 그 끝(읽는 프로세스 포함)을 확인한 뒤 폴더를 지운다. */
 const read = (root: string, relative: string) =>
-  new Workspaces(root, unused("db")).readArtifact(org, relative);
+  folders.acquire(
+    () => new Workspaces(root, unused("db")).readArtifact(org, relative),
+    "ends by itself",
+    "a read of the data folder"
+  );
 /** 받은 파일의 본문. 거부됐으면 실패한다. */
 const content = async (root: string, relative: string) => {
   const result = await read(root, relative);
@@ -86,9 +92,11 @@ const refusal = (refusal: string) => ({ ok: false, refusal });
 withLinks("accepts a data folder reached through a symbolic link", async () => {
   const { root, shared } = await folder();
   await writeFile(path.join(shared, "a.md"), "내용");
-  const linked = `${root}-link`;
-  folders.adopt(linked);
-  await symlink(root, linked);
+  const linked = await folders.acquire(
+    () => symlink(root, `${root}-link`).then(() => `${root}-link`),
+    "remove folder",
+    "a link to the data folder"
+  );
   expect(await content(linked, "a.md")).toBe("내용");
 });
 
@@ -97,9 +105,14 @@ withLinks(
   async () => {
     const { root, shared } = await folder();
     await writeFile(path.join(shared, "a.md"), "내용");
-    const moved = `${root}-moved`;
-    folders.adopt(moved);
-    await rename(path.join(root, "organizations"), moved);
+    const moved = await folders.acquire(
+      () =>
+        rename(path.join(root, "organizations"), `${root}-moved`).then(
+          () => `${root}-moved`
+        ),
+      "remove folder",
+      "the organizations folder moved out"
+    );
     await symlink(moved, path.join(root, "organizations"));
     expect(await content(root, "a.md")).toBe("내용");
   }
@@ -199,9 +212,11 @@ it("accepts a folder restored by copying, and a data folder that moved", async (
   await cp(organizations, `${organizations}-copy`, { recursive: true });
   await removeFolder(organizations);
   await rename(`${organizations}-copy`, organizations);
-  const moved = `${root}-moved`;
-  folders.adopt(moved);
-  await rename(root, moved);
+  const moved = await folders.acquire(
+    () => rename(root, `${root}-moved`).then(() => `${root}-moved`),
+    "remove folder",
+    "the data folder moved"
+  );
   expect(await content(moved, "a.md")).toBe("내용");
 });
 
@@ -235,8 +250,11 @@ it("takes what a file holds now even if it is still being written", async () => 
   const { root, shared } = await folder();
   const file = path.join(shared, "run.log");
   await writeFile(file, "시작\n");
-  const writer = keepAppending(file, "더\n");
-  folders.own(() => writer.stop(), "appending to the file");
+  folders.acquire(
+    () => keepAppending(file, "더\n"),
+    (writer) => writer.stop(),
+    "appending to the file"
+  );
   for (let i = 0; i < 20; i++)
     expect((await content(root, "run.log")).length).toBeGreaterThan(0);
 });
@@ -271,9 +289,11 @@ withLinks(
       refusal("path_outside_folder")
     );
     // 데이터 폴더를 링크로 가리켜도 작업 폴더 경로는 그 링크 아래로 보인다.
-    const linked = `${root}-link`;
-    folders.adopt(linked);
-    await symlink(root, linked);
+    const linked = await folders.acquire(
+      () => symlink(root, `${root}-link`).then(() => `${root}-link`),
+      "remove folder",
+      "a link to the data folder"
+    );
     expect(
       await content(
         linked,

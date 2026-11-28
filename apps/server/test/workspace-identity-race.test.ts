@@ -1,20 +1,13 @@
-import { mkdtemp, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
   createTestDatabase,
   insertLegacyOrganization,
 } from "@babojubot/db/testing";
-import { settled } from "@babojubot/contracts";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
-import { within, heldOrEnded, releaseHeld } from "./support.ts";
-import {
-  awaitedLater,
-  folderCleanup,
-  releaseAcquired,
-  removeFolderWithin,
-} from "@babojubot/process/test-cleanup";
+import { within, heldOrEnded } from "./support.ts";
+import { testFolders } from "@babojubot/process/testing";
 
 // 조직을 만든 직후의 폴더 준비와 실행 시도 준비가 겹칠 수 있다. 겹쳤다고 표식이 없는 것으로 보면 멀쩡한 실행이 실패한다.
 // 첫 준비가 기록을 확인하는 동안 다른 준비가 표식을 쓰고 기록까지 남기는 순간을 만든다.
@@ -58,30 +51,25 @@ vi.mock("@babojubot/db", async (original) => {
   };
 });
 
+/**
+ * 시험이 얻는 것(DB, 폴더, 그것을 쓰는 준비)의 소유자. 정리 사슬 하나가 첫 동기 단계에서 붙잡을 칸을 비우고 붙잡은 준비를 풀고,
+ * 시작한 준비가 모두 끝난 것을 시한 안에서 확인한 뒤에만 DB를 닫고 폴더를 지운다. 끝나지 않은 준비가 있으면 둘 다 남기고 그 실패를
+ * 알린다. 준비의 성공·실패는 시험 본문이 기다려 단언하므로 정리는 끝남만 본다.
+ */
+const owner = testFolders();
+
 /** 준비 하나가 끝나기를 기다리는 상한. 막힌 준비는 이 안에 끝나지 않으면 무엇을 기다렸는지 밝혀 실패한다. */
 const preparationMs = 10_000;
 
 // 첫 준비가 기록 확인에 늦게 닿아도 순서는 같다. 두 번째 준비는 첫 준비가 gate에 닿았다는 신호(`arrived`) 뒤에 시작한다.
 it("does not mistake a mark just written by another preparation for a missing one", async () => {
-  // 붙잡을 칸은 맨 마지막에 비운다. 아래 정리가 막아 둔 준비를 풀어야 하므로 그 뒤다(정리는 등록 역순으로 돈다).
-  onTestFinished(() => {
-    holds.first = undefined;
-  });
-  // 준비는 이 DB와 폴더를 쓴다. 시작한 준비가 모두 끝난 것을 확인한 뒤에만 DB를 닫고 폴더를 지운다. 끝나지 않은 준비가 있으면
-  // 둘 다 남기고 그 실패를 알린다(`folderCleanup`). 준비의 성공·실패는 시험 본문이 기다려 단언하므로 정리는 끝남만 본다.
-  // DB와 폴더는 만들기를 시작한 순간 정리에 맡긴다.
-  const opening = createTestDatabase();
-  const users = folderCleanup(() =>
-    releaseAcquired(opening, (opened) => opened.close())
+  // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
+  const database = await owner.acquire(
+    () => createTestDatabase(),
+    (opened) => opened.close(),
+    "the database the preparations use"
   );
-  onTestFinished(users.cleanUp);
-  const database = await opening;
-  const making = mkdtemp(path.join(tmpdir(), "identity-race-"));
-  const folder = folderCleanup(() =>
-    releaseAcquired(making, (made) => removeFolderWithin(made))
-  );
-  onTestFinished(folder.cleanUp);
-  const root = await making;
+  const root = await owner.make("identity-race-");
   const org = await insertLegacyOrganization(database.db, "겹친 준비");
   const workspaces = new Workspaces(root, database.db);
 
@@ -95,17 +83,17 @@ it("does not mistake a mark just written by another preparation for a missing on
   const arrived = new Promise<void>((resolve) => {
     hold.arrived = resolve;
   });
+  // 붙잡을 칸을 비우고 막아 둔 첫 준비를 푸는 일은 거는 순간 정리의 첫 동기 단계에 맡긴다(그 준비는 gate를 풀어야 끝난다. 이미
+  // 풀었으면 다시 풀어도 그대로다).
+  owner.ownArming(() => {
+    holds.first = undefined;
+    hold.release();
+  });
   holds.first = hold;
-  const prepare = (what: string) => {
-    // 시작할 때부터 결과를 이 시험이 갖는다. gate에 닿기 전에 거절돼도 처리되지 않은 거절로 새지 않고, 아래 대기가 그 실패로 끝난다.
-    const preparation = awaitedLater(workspaces.ensure(org.id));
-    // 막아 둔 첫 준비는 gate를 풀어야 끝난다. 이미 풀었으면 다시 풀어도 그대로다.
-    const ended = () =>
-      releaseHeld(() => hold.release(), [() => settled(preparation)], what);
-    users.own(ended);
-    folder.own(ended);
-    return preparation;
-  };
+  // 준비는 소유자에 등록한 뒤 시작한다. 결과는 소유자가 시작할 때부터 받으므로 gate에 닿기 전에 거절돼도 처리되지 않은 거절로 새지
+  // 않고, 아래 대기가 그 실패로 끝난다.
+  const prepare = (what: string) =>
+    owner.acquire(() => workspaces.ensure(org.id), "ends by itself", what);
   const held = prepare("the held first preparation");
   // gate 도착을 기다리는 동안 첫 준비가 실패하면 그 실패로, gate에 닿지 않고 끝나면 그 사실로 끝난다(시한 실패로 바뀌지 않는다).
   await heldOrEnded(arrived, held, "the first preparation");
