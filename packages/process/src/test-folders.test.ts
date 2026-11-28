@@ -132,7 +132,7 @@ it("ends the call armings it owns as the first synchronous step of its cleanup",
   test.own(async () => {
     order.push("stopped");
   });
-  test.ownArming(() => {
+  test.atClose(() => {
     order.push("arming ended");
   });
   const cleaning = test.cleanup();
@@ -148,7 +148,7 @@ it("refuses what is handed to it once its cleanup began", async () => {
   expect(() => test.own(async () => {})).toThrow(
     "the test folders were already cleaned up"
   );
-  expect(() => test.ownArming(() => {})).toThrow(
+  expect(() => test.atClose(() => {})).toThrow(
     "the test folders were already cleaned up"
   );
   expect(() => test.adopt(path.join(tmpdir(), "not-made"))).toThrow(
@@ -306,7 +306,7 @@ it("refuses a late acquisition from a closed round's work even after a new round
   expect(started).toEqual([]);
 });
 
-// 닫는 순간 부르는 끝(`ownArming`) 하나가 던져도 정리는 멈추지 않는다. 나머지 끝을 부르고 얻은 것을 놓은 뒤, 그 실패로 실패하고
+// 닫는 순간 부르는 끝(`atClose`) 하나가 던져도 정리는 멈추지 않는다. 나머지 끝을 부르고 얻은 것을 놓은 뒤, 그 실패로 실패하고
 // 폴더는 남긴다.
 it("keeps cleaning when an end called at close throws, then fails with it and keeps the folders", async () => {
   const test = folders();
@@ -314,10 +314,10 @@ it("keeps cleaning when an end called at close throws, then fails with it and ke
   onTestFinished(() => removeFolder(root));
   const ended: string[] = [];
   const released: string[] = [];
-  test.ownArming(() => {
+  test.atClose(() => {
     throw new Error("an end failed");
   });
-  test.ownArming(() => {
+  test.atClose(() => {
     ended.push("second end");
   });
   test.acquire(

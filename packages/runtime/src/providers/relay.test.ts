@@ -1136,7 +1136,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       },
     });
     // 이 소유자는 시험 자원 소유자가 풀지 않는다. 본문이 먼저 실패해도 hub를 놓기 전에 풀리게 그 정리의 첫 동기 단계에 맡긴다.
-    folders.ownArming(() => owner.giveUp());
+    folders.atClose(() => owner.giveUp());
     const relay = relays.open({ identity, required: [] });
     await ready(relay);
     const answer = awaitedLater(

@@ -47,14 +47,14 @@ afterAll(async () => {
 
 /**
  * 시험이 붙잡는 일(행을 잠근 채 gate를 기다리는 transaction, 그 잠금 뒤에서 기다리는 제품 호출)의 소유자. gate의 해제는 거는 순간
- * 정리의 첫 동기 단계에 맡기고(`ownArming`), 정리는 그 뒤 붙잡힌 일들이 끝난 것을 시한 안에서 확인한다(연결과 잠금을 남기지 않는다).
+ * 정리의 첫 동기 단계에 맡기고(`atClose`), 정리는 그 뒤 붙잡힌 일들이 끝난 것을 시한 안에서 확인한다(연결과 잠금을 남기지 않는다).
  */
 const owner = testFolders();
 
 /** 시험이 거는 gate. 해제는 거는 순간 정리의 첫 동기 단계에 맡긴다(시험이 놓기 전에 실패해도 정리가 놓는다). */
 function ownedGate() {
   const gate = Promise.withResolvers<void>();
-  owner.ownArming(() => gate.resolve());
+  owner.atClose(() => gate.resolve());
   return { released: gate.promise, release: () => gate.resolve() };
 }
 

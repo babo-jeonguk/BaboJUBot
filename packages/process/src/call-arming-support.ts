@@ -10,7 +10,7 @@ import type { Acquire, Release } from "./test-folders.ts";
 
 /** 무장을 맡는 시험 자원의 소유자(`testFolders`): 정리의 첫 동기 단계에서 무장을 끝내고, 무장의 문맥에서 얻는 것을 받는다. */
 export type ArmingOwner = {
-  ownArming(end: () => void): void;
+  atClose(end: () => void): void;
   acquire: Acquire;
 };
 
@@ -34,7 +34,7 @@ export function callArming<A extends object>() {
      */
     run<T>(arming: A, call: () => T, owner: ArmingOwner): T {
       const slot: Slot = { arming, ended: false, owner };
-      owner.ownArming(() => {
+      owner.atClose(() => {
         slot.ended = true;
       });
       return calls.run(slot, call);

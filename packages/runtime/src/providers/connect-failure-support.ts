@@ -209,7 +209,7 @@ export function holdingTest(owner: Owner) {
     holds: async ({}, use) => {
       const holding = holdsOwner();
       owner.own(async () => holding.end(), "the test's holds");
-      owner.ownArming(() => holding.giveUp());
+      owner.atClose(() => holding.giveUp());
       await use(holding.holds);
     },
   });

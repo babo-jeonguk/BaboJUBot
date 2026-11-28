@@ -119,7 +119,7 @@ const folders = testFolders();
 // 대역 칸 되돌리기는 시험마다 맨 먼저 맡겨 맨 나중에 놓는다(실행이 돌아온 뒤). gate는 정리의 첫 동기 단계에서 끈다(붙잡힌 작업 풀기와
 // 함께, 실행을 멈추기 전).
 beforeEach(() => {
-  folders.ownArming(() => {
+  folders.atClose(() => {
     gate = undefined;
   });
   folders.own(async () => {
@@ -135,7 +135,7 @@ function hold() {
     release = resolve;
   });
   // 정리의 첫 동기 단계에서 푼다: 그 뒤 실행을 멈추고 돌아오기를 기다리는 단계가 이 작업에 걸리지 않는다.
-  folders.ownArming(release);
+  folders.atClose(release);
   return { held, release };
 }
 const fixture = (name: string) => path.resolve("test-fixtures", name);

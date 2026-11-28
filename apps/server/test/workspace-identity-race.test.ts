@@ -85,7 +85,7 @@ it("does not mistake a mark just written by another preparation for a missing on
   });
   // 붙잡을 칸을 비우고 막아 둔 첫 준비를 푸는 일은 거는 순간 정리의 첫 동기 단계에 맡긴다(그 준비는 gate를 풀어야 끝난다. 이미
   // 풀었으면 다시 풀어도 그대로다).
-  owner.ownArming(() => {
+  owner.atClose(() => {
     holds.first = undefined;
     hold.release();
   });

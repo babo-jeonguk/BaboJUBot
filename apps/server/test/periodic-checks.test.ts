@@ -91,7 +91,7 @@ function watch(): Watched {
  */
 function holdNext(watched: Watched) {
   const gate = Promise.withResolvers<void>();
-  owner.ownArming(() => gate.resolve());
+  owner.atClose(() => gate.resolve());
   const hold: Hold = { released: gate.promise, heldQueries: [] };
   watched.hold = hold;
   return { release: () => gate.resolve(), heldQueries: hold.heldQueries };
