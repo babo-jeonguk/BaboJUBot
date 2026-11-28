@@ -12,15 +12,13 @@ import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createTestDatabase, type TestDatabase } from "@babojubot/db/testing";
 import { listOrganizations } from "@babojubot/db";
-import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import {
-  beforeEach,
-  expect,
-  it,
-  onTestFailed,
-  onTestFinished,
-  vi,
-} from "vitest";
+  attemptEach,
+  combinedFailure,
+  hasErrorCode,
+  orIfMissing,
+} from "@babojubot/contracts";
+import { beforeEach, expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPostmaster } from "./postmaster.ts";
@@ -30,13 +28,11 @@ import { psField } from "@babojubot/process";
 import { reportedPid, within } from "@babojubot/process/test-support";
 import {
   awaitedLater,
-  folderCleanup,
   killUnlessGone,
   processAlive,
-  withCleanup,
-  removeFolderWithin,
   ownedListener,
 } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 /**
@@ -77,38 +73,53 @@ const stopRequests = [
   },
 ];
 
+/**
+ * 이 파일의 시험 자원(DB·서버·폴더·듣는 서버·관찰한 Postgres)을 모두 맡는 소유자 하나. 시험마다 시작 전에 등록하고(`acquire`), 정리는
+ * 나중에 얻은 것부터 놓으며, 폴더는 모든 끝을 확인한 뒤에만 지운다(서버가 쓰는 폴더는 서버의 끝 뒤에). 하나라도 확인하지 못하면 폴더를
+ * 남기고 실패한다.
+ */
+const owner = testFolders();
+
 // 외부 DB는 시험마다 새로 만든다. 같이 쓰면 앞 시험이 남긴 일(예: 조직 생성의 Lead 깨우기)을 뒤 시험의 서버가 이어받아
 // 그 시험의 결과가 실행 순서에 달린다.
 let external: TestDatabase;
 /**
- * 그 시험의 DB를 닫기 전에 끝나야 하는 서버. 시험의 서버가 이 DB를 쓰므로 서버가 끝난 것을 확인한 뒤에만 닫고, 끄지 못한 서버가
- * 있으면 닫지 않고 그 실패를 알린다(`folderCleanup`: 맡긴 멈춤이 모두 끝나야 마지막 단계를 한다). `startMain`이 띄운 서버를 맡긴다.
+ * 그 시험의 DB를 쓰는 서버(`startMain`이 띄운 것 모두). DB는 시험의 서버보다 먼저 얻으므로 서버보다 나중에 놓는다. 놓을 때 이 서버들의
+ * 끝을 다시 받아, 끄지 못한 서버가 있으면 DB를 닫지 않고 그 실패를 알린다(정리 사슬은 앞 놓기가 실패해도 뒤 놓기를 부른다).
  */
-let databaseUsers: ReturnType<typeof folderCleanup>;
-beforeEach(async ({ onTestFinished }) => {
-  const database = await createTestDatabase();
-  external = database;
-  const users = folderCleanup(() => database.close());
+let databaseUsers: MainProcess[];
+beforeEach(async () => {
+  const users: MainProcess[] = [];
   databaseUsers = users;
-  onTestFinished(users.cleanUp);
+  external = await owner.acquire(
+    () => createTestDatabase(),
+    async (database) => {
+      const unended = await attemptEach(users.map((user) => user.stop));
+      if (unended.length > 0)
+        throw combinedFailure(
+          unended,
+          "a server using the test database did not end, so the database is not closed"
+        );
+      await database.close();
+    },
+    "the test's database"
+  );
 });
 
 it("starts against an external Postgres URL and leaves that Postgres running on shutdown", async () => {
-  // 서버를 끈 뒤에 외부 DB가 남았는지 본다.
-  await withCleanup(async (defer) => {
-    const child = startMain({ DATABASE_URL: external.url });
-    defer(child.stop);
-    await child.ready();
-    expect(child.stdoutText()).toContain("external Postgres");
-    const url = child.stdoutText().match(/BaboJUBot server on (\S+)/)![1]!;
+  // 서버를 끈 뒤에 외부 DB가 남았는지 본다. 본문이 먼저 실패하면 소유자의 정리가 서버를 끈다.
+  const child = startMain({ DATABASE_URL: external.url });
+  await child.ready();
+  expect(child.stdoutText()).toContain("external Postgres");
+  const url = child.stdoutText().match(/BaboJUBot server on (\S+)/)![1]!;
 
-    const res = await fetch(`${url}/api/organizations`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "외부 DB 조직", goal: "외부 DB 목표" }),
-    });
-    expect(res.status).toBe(201);
+  const res = await fetch(`${url}/api/organizations`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "외부 DB 조직", goal: "외부 DB 목표" }),
   });
+  expect(res.status).toBe(201);
+  await child.stop();
 
   // The server only owned its connections: the external database still answers.
   expect((await listOrganizations(external.db)).map((o) => o.name)).toContain(
@@ -119,10 +130,11 @@ it("starts against an external Postgres URL and leaves that Postgres running on 
 // 부모 셸의 서버 설정(BABOJUBOT_*)은 이 파일의 서버 시험에 새지 않는다. 시험이 고르지 않은 설정이 고장 나 있어도
 // 서버는 그 설정과 무관하게 뜬다. 고장 난 모델 목적지 설정으로 확인한다(서버가 시작할 때 JSON으로 읽는다).
 it("ignores the parent's server settings that the test did not choose", async () => {
-  vi.stubEnv("BABOJUBOT_MODEL_DESTINATIONS", "not json");
-  onTestFinished(() => {
+  // 되돌리기는 바꾸기 전에 맡긴다. 먼저 맡겨 서버의 끝 뒤에 돈다.
+  owner.own(async () => {
     vi.unstubAllEnvs();
-  });
+  }, "the stubbed server settings");
+  vi.stubEnv("BABOJUBOT_MODEL_DESTINATIONS", "not json");
   const child = startMain({ DATABASE_URL: external.url });
   await child.ready();
 });
@@ -161,14 +173,13 @@ posix.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
 posix.each(["SIGINT", "SIGHUP"] as const)(
   "closes the embedded Postgres only after its own shutdown when the terminal sends %s to the whole group",
   async (signal) => {
-    // 임시 Postgres는 이 시험의 임시 폴더에 띄운다. 폴더 정리가 서버와 관찰한 Postgres의 끝을 확인한 뒤에만 지운다.
+    // 임시 Postgres는 이 시험의 임시 폴더에 띄운다. 정리는 서버와 관찰한 Postgres의 끝을 확인한 뒤에만 그 폴더를 지운다.
     const temp = temporaryFolder();
-    const { folder, leftover } = postgresFolder(temp.dir);
+    const leftover = observedPostgres();
     const child = startMain(
       { BABOJUBOT_EPHEMERAL_DB: "1", ...temp.env },
       { group: true }
     );
-    folder.own(child.stop);
     await child.ready();
     leftover.postgres = temporaryPostgres(temp.dir);
     signalGroup(child, signal);
@@ -184,14 +195,13 @@ posix.each(["SIGINT", "SIGHUP"] as const)(
 it.each(stopRequests)(
   "stops the embedded Postgres it was starting when $name arrives during startup",
   async ({ ipc, send }) => {
-    const home = mkdtempSync(path.join(tmpdir(), "babojubot-main-test-"));
-    const { folder, leftover } = postgresFolder(home);
+    const home = testFolder();
+    const leftover = observedPostgres();
     const pidFile = path.join(home, "postgres", "postmaster.pid");
     const child = startMain(
       { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "0" },
       { ipc }
     );
-    folder.own(child.stop);
     const postgres = (leftover.postgres = await waitForPostmaster(
       child,
       pidFile,
@@ -215,24 +225,21 @@ it.each(stopRequests)(
 it.each(stopRequests)(
   "ends with a failure when the start fails after $name arrived during startup",
   async ({ ipc, send }) => {
-    const home = mkdtempSync(path.join(tmpdir(), "babojubot-main-test-"));
-    // 폴더는 만든 직후 정리에 맡긴다. 그 안에서 도는 것(서버·Postgres)은 띄운 뒤 `own`으로 맡긴다.
-    const folder = folderCleanup(() => removeFolderWithin(home));
-    onTestFinished(folder.cleanUp);
+    // 폴더와 그 안에서 도는 것(서버·Postgres)은 시작 전에 소유자에 맡긴다.
+    const home = testFolder();
     // 이 시험은 Postgres를 관찰하지 않는다. 그 끝의 증거는 서버 진단 전체다: 시작 실패 진단 하나뿐이면 제품이 시작 실패 뒤 Postgres를
     // 멈췄다(멈추지 못하면 그 진단이 따로 남는다). 시험이 그 진단을 확인하기 전에 끝나면 끝을 확인할 수 없어 폴더를 남긴다(fail closed).
     const postgresEnded = { seen: false };
-    folder.own(() => {
+    owner.own(async () => {
       if (!postgresEnded.seen)
         throw new Error(
           "the embedded Postgres was not seen ending, so its end cannot be confirmed; its folder is kept"
         );
-    });
+    }, "the embedded Postgres's end");
     const child = startMain(
       { BABOJUBOT_HOME: home, EMBEDDED_POSTGRES_PORT: "65536" },
       { ipc }
     );
-    folder.own(child.stop);
     await waitForPath(child, path.join(home, "postgres"));
     send(child);
     const { code } = await waitExit(child, shutdownWaitMs);
@@ -255,14 +262,12 @@ it("ends with the HTTP start error and records the database close failure when b
   const { server: taken } = await ownedListener(
     createServer(),
     { port: 0, host: "127.0.0.1" },
-    onTestFinished,
+    (close) => owner.own(close, "the port-taking server"),
     "the port-taking server"
   );
   const { port } = taken.address() as { port: number };
-  // 결함이 실패시킨 닫기의 기록은 이 시험의 폴더에 남는다. 폴더는 만든 직후 정리에 맡기고, 서버의 끝을 확인한 뒤에만 지운다.
-  const records = mkdtempSync(path.join(tmpdir(), "babojubot-main-test-"));
-  const recordFolder = folderCleanup(() => removeFolderWithin(records));
-  onTestFinished(recordFolder.cleanUp);
+  // 결함이 실패시킨 닫기의 기록은 이 시험의 폴더에 남는다. 폴더는 만들기 전에 소유자에 맡기고, 서버의 끝을 확인한 뒤에만 지운다.
+  const records = testFolder();
   const closeRecord = path.join(records, "failed-closes.txt");
   const child = startMain(
     {
@@ -272,7 +277,6 @@ it("ends with the HTTP start error and records the database close failure when b
     },
     { preload: failDatabaseClose }
   );
-  recordFolder.own(child.stop);
   const { code } = await waitExit(child, shutdownWaitMs);
   expect(code, child.stderrText()).toBe(1);
   expect(child.stderrText()).toContain("EADDRINUSE");
@@ -295,8 +299,8 @@ const posixStopRequests = process.platform === "win32" ? [] : stopRequests;
 posix.each(posixStopRequests)(
   "ends with a failure at its configured shutdown deadline after $name and leaves no Postgres behind",
   async ({ ipc, send }) => {
-    const home = mkdtempSync(path.join(tmpdir(), "babojubot-main-test-"));
-    const { folder, leftover } = postgresFolder(home);
+    const home = testFolder();
+    const leftover = observedPostgres();
     const child = startMain(
       {
         BABOJUBOT_HOME: home,
@@ -305,7 +309,6 @@ posix.each(posixStopRequests)(
       },
       { ipc }
     );
-    folder.own(child.stop);
     await child.ready();
     const postgres = (leftover.postgres = lockedPostgres(
       path.join(home, "postgres")
@@ -329,12 +332,11 @@ posix.each(posixStopRequests)(
 // 임시 내장 Postgres를 멈추고 그 dataDir를 지운다. 임시 폴더(TMP)를 이 시험의 폴더로 바꿔 서버가 만든 임시 DB만 본다.
 it("finishes its own shutdown on a stop request from the parent and leaves no temporary Postgres behind", async () => {
   const temp = temporaryFolder();
-  const { folder, leftover } = postgresFolder(temp.dir);
+  const leftover = observedPostgres();
   const child = startMain(
     { BABOJUBOT_EPHEMERAL_DB: "1", ...temp.env },
     { ipc: true }
   );
-  folder.own(child.stop);
   await child.ready();
   const postgres = (leftover.postgres = temporaryPostgres(temp.dir));
   expect(running(postgres)).toBe(true);
@@ -350,12 +352,11 @@ it("finishes its own shutdown on a stop request from the parent and leaves no te
 // 정리할 기회가 없어 다음 시작이 남은 Postgres를 멈춘다(db/embedded.ts).
 it("finishes its own shutdown when the parent's channel closes", async () => {
   const temp = temporaryFolder();
-  const { folder, leftover } = postgresFolder(temp.dir);
+  const leftover = observedPostgres();
   const child = startMain(
     { BABOJUBOT_EPHEMERAL_DB: "1", ...temp.env },
     { ipc: true }
   );
-  folder.own(child.stop);
   await child.ready();
   const postgres = (leftover.postgres = temporaryPostgres(temp.dir));
   child.disconnect();
@@ -484,86 +485,97 @@ function startMain(
   if (home === undefined)
     throw new Error("BABOJUBOT_HOME is not set (test/product-home.ts sets it)");
   // 서버는 docker 클라이언트에 자기 환경을 넘기지 않고 Docker 설정 폴더(DOCKER_CONFIG)만 넘긴다. 서버마다 그 폴더를 따로 두어
-  // 가짜 docker에 이 서버의 주인 표식을 알리고, 가짜가 받은 명령을 그 폴더에서 읽는다. 서버가 끝난 것을 확인한 뒤에만 지운다.
-  // 끄지 못하면 폴더(가짜가 받은 명령의 기록)를 남기고 그 실패를 알린다.
-  const dockerConfig = mkdtempSync(
-    path.join(tmpdir(), "babojubot-fake-docker-")
+  // 가짜 docker에 이 서버의 주인 표식을 알리고, 가짜가 받은 명령을 그 폴더에서 읽는다. 폴더는 모든 끝(이 서버 포함)을 확인한 뒤에만
+  // 지운다. 끄지 못하면 폴더(가짜가 받은 명령의 기록)를 남기고 그 실패를 알린다.
+  const dockerConfig = owner.acquire(
+    () => mkdtempSync(path.join(tmpdir(), "babojubot-fake-docker-")),
+    "remove folder",
+    "the fake docker folder"
   );
-  const dockerFolder = folderCleanup(() => removeFolderWithin(dockerConfig));
-  onTestFinished(dockerFolder.cleanUp);
   writeFileSync(
     path.join(dockerConfig, "fake-docker.json"),
     JSON.stringify({ owner: containerOwner(path.resolve(home)) })
   );
-  const child = spawn(process.execPath, args, {
-    env: {
-      ...inherited,
-      HOST: "127.0.0.1",
-      PORT: "0",
-      BABOJUBOT_PROVIDERS: "",
-      BABOJUBOT_FAKE_PROVIDERS: "1",
-      BABOJUBOT_FAKE_PROVIDER_SETTINGS: "{}",
-      BABOJUBOT_DOCKER_COMMAND: fakeDocker,
-      DOCKER_CONFIG: dockerConfig,
-      ...env,
-    },
-    stdio: ipc ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
-    detached: group,
-  }) as MainProcess;
-  let stdout = "";
-  let stderr = "";
-  child.stdout!.on("data", (chunk) => (stdout += chunk));
-  child.stderr!.on("data", (chunk) => (stderr += chunk));
-  child.stdoutText = () => stdout;
-  child.stderrText = () => stderr;
-  // 시험이 실패하면 그때 이 서버의 종료 상태와 출력 끝을 남긴다. 대기 시한뿐 아니라 이 서버가 있는 모든 실패에서 남는다.
-  onTestFailed(() => {
-    console.error(
-      `server ${child.pid} when the test failed (exit code ${child.exitCode}, signal ${child.signalCode}): stdout=${JSON.stringify(stdout.slice(-2000))} stderr=${JSON.stringify(stderr.slice(-2000))}`
-    );
-  });
-  child.dockerCalls = () =>
-    orIfMissing(
-      () => readFileSync(path.join(dockerConfig, "calls.jsonl"), "utf8"),
-      hasErrorCode("ENOENT"),
-      ""
-    )
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line): unknown => JSON.parse(line));
-  // 정리(`stop`)가 늘 기다린다. 시작하자마자 spawn 오류로 거절돼도 그 전에 처리되지 않은 거절이 되지 않는다.
-  child.exited = awaitedLater(
-    new Promise<Exit>((resolve, reject) => {
-      child.once("exit", (code, signal) => resolve({ code, signal }));
-      child.once("error", reject);
-    })
-  );
-  // 출력(stdout·stderr)이 닫힌 때. 자식의 close 이벤트는 IPC 채널까지 세어 부모가 채널을 끊으면 오지 않을 수 있어 출력만 본다.
-  child.closed = Promise.all(
-    [child.stdout!, child.stderr!].map(
-      (stream) =>
-        new Promise<void>((resolve) => {
-          if (stream.closed) resolve();
-          else stream.once("close", () => resolve());
+  // 서버는 띄우기 전에 소유자에 맡긴다. 정리는 그 끝(`stop`)을 확인한 뒤에야 이 서버가 쓰는 폴더를 지우고, 그 시험의 DB는 이 서버의
+  // 끝을 다시 받은 뒤에 닫는다(`databaseUsers`).
+  const users = databaseUsers;
+  const server = owner.acquire(
+    () => {
+      const child = spawn(process.execPath, args, {
+        env: {
+          ...inherited,
+          HOST: "127.0.0.1",
+          PORT: "0",
+          BABOJUBOT_PROVIDERS: "",
+          BABOJUBOT_FAKE_PROVIDERS: "1",
+          BABOJUBOT_FAKE_PROVIDER_SETTINGS: "{}",
+          BABOJUBOT_DOCKER_COMMAND: fakeDocker,
+          DOCKER_CONFIG: dockerConfig,
+          ...env,
+        },
+        stdio: ipc
+          ? ["ignore", "pipe", "pipe", "ipc"]
+          : ["ignore", "pipe", "pipe"],
+        detached: group,
+      }) as MainProcess;
+      let stdout = "";
+      let stderr = "";
+      child.stdout!.on("data", (chunk) => (stdout += chunk));
+      child.stderr!.on("data", (chunk) => (stderr += chunk));
+      child.stdoutText = () => stdout;
+      child.stderrText = () => stderr;
+      // 시험이 실패하면 그때 이 서버의 종료 상태와 출력 끝을 남긴다. 대기 시한뿐 아니라 이 서버가 있는 모든 실패에서 남는다.
+      onTestFailed(() => {
+        console.error(
+          `server ${child.pid} when the test failed (exit code ${child.exitCode}, signal ${child.signalCode}): stdout=${JSON.stringify(stdout.slice(-2000))} stderr=${JSON.stringify(stderr.slice(-2000))}`
+        );
+      });
+      child.dockerCalls = () =>
+        orIfMissing(
+          () => readFileSync(path.join(dockerConfig, "calls.jsonl"), "utf8"),
+          hasErrorCode("ENOENT"),
+          ""
+        )
+          .split("\n")
+          .filter((line) => line !== "")
+          .map((line): unknown => JSON.parse(line));
+      // 정리(`stop`)가 늘 기다린다. 시작하자마자 spawn 오류로 거절돼도 그 전에 처리되지 않은 거절이 되지 않는다.
+      child.exited = awaitedLater(
+        new Promise<Exit>((resolve, reject) => {
+          child.once("exit", (code, signal) => resolve({ code, signal }));
+          child.once("error", reject);
         })
-    )
-  ).then(() => {});
-  // 시작 줄은 기다리는 시험만 본다. 일찍 끝나는 것을 확인하는 시험은 종료(exited)를 본다.
-  let ready: Promise<void> | undefined;
-  child.ready = () =>
-    (ready ??= waitForReady(
-      child,
-      () => stdout,
-      () => stderr
-    ));
-  // 서버의 끝은 한 작업이 맡는다. 이 서버가 쓰는 폴더와 그 시험의 DB는 그 끝을 기다린 뒤에 정리한다.
-  let ending: Promise<void> | undefined;
-  child.stop = () => (ending ??= endServer(child, { group }));
-  dockerFolder.own(child.stop);
-  databaseUsers.own(child.stop);
+      );
+      // 출력(stdout·stderr)이 닫힌 때. 자식의 close 이벤트는 IPC 채널까지 세어 부모가 채널을 끊으면 오지 않을 수 있어 출력만 본다.
+      child.closed = Promise.all(
+        [child.stdout!, child.stderr!].map(
+          (stream) =>
+            new Promise<void>((resolve) => {
+              if (stream.closed) resolve();
+              else stream.once("close", () => resolve());
+            })
+        )
+      ).then(() => {});
+      // 시작 줄은 기다리는 시험만 본다. 일찍 끝나는 것을 확인하는 시험은 종료(exited)를 본다.
+      let ready: Promise<void> | undefined;
+      child.ready = () =>
+        (ready ??= waitForReady(
+          child,
+          () => stdout,
+          () => stderr
+        ));
+      // 서버의 끝은 한 작업이 맡는다. 이 서버가 쓰는 폴더와 그 시험의 DB는 그 끝을 기다린 뒤에 정리한다.
+      let ending: Promise<void> | undefined;
+      child.stop = () => (ending ??= endServer(child, { group }));
+      users.push(child);
+      return child;
+    },
+    (started) => started.stop(),
+    "the server"
+  );
   // 시험이 제품 폴더를 주지 않은 서버는 파일의 제품 폴더(test/product-home.ts)를 쓴다. 그 폴더는 이 서버의 끝을 확인한 뒤에만 지운다.
-  if (env.BABOJUBOT_HOME === undefined) ownHome(child.stop);
-  return child;
+  if (env.BABOJUBOT_HOME === undefined) ownHome(server.stop);
+  return server;
 }
 
 /** 시작 줄이 나올 때까지 기다린다. stdout은 끝까지 읽어 둔다(멈추면 서버의 쓰기가 막힌다). */
@@ -710,9 +722,18 @@ async function groupEnded(child: ChildProcess) {
   );
 }
 
+/** 이 시험의 폴더. 만들기 전에 소유자에 맡기고, 모든 끝(그 안에서 돈 서버·Postgres)을 확인한 뒤에만 지운다. */
+function testFolder(prefix = "babojubot-main-test-") {
+  return owner.acquire(
+    () => mkdtempSync(path.join(tmpdir(), prefix)),
+    "remove folder",
+    "a test folder"
+  );
+}
+
 /** 서버의 임시 폴더. 임시 내장 Postgres(`openEphemeralDatabase`)는 이 안에 dataDir를 만든다. */
 function temporaryFolder() {
-  const dir = mkdtempSync(path.join(tmpdir(), "babojubot-main-tmp-"));
+  const dir = testFolder("babojubot-main-tmp-");
   // Node는 POSIX에서 TMPDIR, Windows에서 TEMP·TMP를 읽는다.
   return { dir, env: { TMPDIR: dir, TEMP: dir, TMP: dir } };
 }
@@ -795,16 +816,13 @@ async function expectGone(postgres: ObservedPostgres, timeout = 5_000) {
 }
 
 /**
- * 시험 폴더와 그 안에서 서버가 띄울 Postgres의 소유. 폴더는 만든 직후 정리에 맡기고, 그 안 Postgres의 끝은 서버를 띄우기 전에 맡긴다
- * (정리는 역순이라 서버의 끝 뒤에 돈다). 관찰한 Postgres는 `leftover.postgres`에 넣는다. 관찰하지 못하면 끝을 확인할 수 없어 폴더를
- * 남기고 실패한다(`stopLeftover`). 서버는 띄운 직후 `folder.own(child.stop)`으로 맡긴다.
+ * 서버가 띄울 Postgres의 끝. 서버를 띄우기 전에 소유자에 맡긴다(정리는 역순이라 서버의 끝 뒤에 돌고, 폴더는 그 뒤에 지운다). 관찰한
+ * Postgres는 `leftover.postgres`에 넣는다. 관찰하지 못하면 끝을 확인할 수 없어 폴더를 남기고 실패한다(`stopLeftover`).
  */
-function postgresFolder(dir: string) {
-  const folder = folderCleanup(() => removeFolderWithin(dir));
-  onTestFinished(folder.cleanUp);
+function observedPostgres() {
   const leftover: { postgres?: ObservedPostgres } = {};
-  folder.own(() => stopLeftover(leftover.postgres));
-  return { folder, leftover };
+  owner.own(() => stopLeftover(leftover.postgres), "the observed Postgres");
+  return leftover;
 }
 
 /**
