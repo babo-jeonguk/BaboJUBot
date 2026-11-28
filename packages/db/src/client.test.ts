@@ -36,6 +36,7 @@ import {
   orIfMissing,
 } from "@babojubot/contracts";
 import { reportedPid, within } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 
 /**
  * 붙잡을 단계(#286). 놓기 전까지 그 단계는 끝나지 않는다. `stop`은 그 폴더(`target`, 그 시험의 dataDir)의 다음 `pg_ctl stop` 호출,
@@ -138,6 +139,9 @@ function holdNext(step: "stop" | "remove", target: string) {
   return { reached, release, heldAt };
 }
 
+/** 시험이 얻는 것(폴더·DB)의 소유자. 정리 사슬 하나가 진행 중인 획득의 끝을 확인한 뒤 늦게 얻은 것부터 놓는다. */
+const owner = testFolders();
+
 describe("embedded Postgres lifetime", () => {
   // 정리 시한이 지나면 서버가 DB를 닫다 어디서 멈췄는지 알린다(apps/server/src/shutdown.ts). 단계마다 그 단계를 붙잡아 둔 동안
   // 알리는 단계를 본다(#286): 연결 닫기는 빌려 둔 연결이, Postgres 정지는 `pg_ctl stop` 호출이, 임시 폴더 지우기는 그 폴더의 지우기가
@@ -235,21 +239,25 @@ describe("embedded Postgres lifetime", () => {
   );
 
   it("closes and removes a non-persistent dataDir after Postgres died on its own", async () => {
-    const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-pg-"));
+    // 폴더·DB는 소유자에 등록한 뒤 얻는다. 정리는 남은 Postgres를 끄고, DB를 닫고, 그 뒤에 폴더를 지운다(늦게 얻은 것부터).
+    const dataDir = await owner.acquire(
+      () => fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-pg-")),
+      (made) => removeCluster(made),
+      "the cluster folder"
+    );
     const seen: { postgres?: Postgres } = {};
-    const cluster = folderCleanup(() => removeCluster(dataDir));
-    onTestFinished(cluster.cleanUp);
-    const handle = await openDatabase({
-      embedded: { dataDir, persistent: false },
-    });
     // 닫기는 한 번만 한다. 시험이 닫기를 시작했으면 정리는 다시 닫지 않고 그 닫기의 결과를 받는다. Postgres가 먼저 죽어도 닫기는
     // 성공해야 한다(이 시험이 보는 것). 실패하면 그 오류를 알린다.
     let closing: Promise<void> | undefined;
-    const close = () => (closing ??= handle.close());
-    cluster.own(close);
-    cluster.own(() =>
-      seen.postgres ? killPostgres(seen.postgres) : undefined
+    const handle = await owner.acquire(
+      () => openDatabase({ embedded: { dataDir, persistent: false } }),
+      (opened) => (closing ??= opened.close()),
+      "the database"
     );
+    const close = () => (closing ??= handle.close());
+    owner.own(async () => {
+      if (seen.postgres) await killPostgres(seen.postgres);
+    }, "ending the Postgres the test saw");
     // 연결을 받은 서버에게 번호를 묻는다. 그 서버가 도는 동안 신원을 함께 잡는다.
     const started = identified(
       reportedPid(

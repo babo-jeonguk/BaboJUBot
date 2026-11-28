@@ -5,7 +5,7 @@ import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ephemeralCluster, startEmbeddedCluster } from "./embedded.ts";
 import { attemptAll } from "@babojubot/contracts";
 
@@ -133,8 +133,11 @@ function injectUntilCleanup<K extends keyof typeof inject>(
   inject[key] = fault;
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
+// 기록을 보는 대역(console)은 시험마다 맨 먼저 맡겨 맨 나중에 되돌린다(그 시험의 호출이 끝난 뒤, 다른 hook의 순서에 기대지 않는다).
+beforeEach(() => {
+  owner.own(async () => {
+    vi.restoreAllMocks();
+  }, "restoring the console doubles");
 });
 
 describe("a temporary cluster whose cleanup fails after a failed start", () => {
@@ -207,8 +210,11 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
 // 주인 기록을 읽지 못한 것은 주인이 없는 것과 다르다. 주인 없음으로 보면 살아 있는 다른 주인의 cluster를 다음 세대로 가져간다.
 describe("an owner record that cannot be read", () => {
   it("fails the start with the read error and does not take ownership", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "babojubot-owner-"));
-    onTestFinished(() => removeFolder(root));
+    const root = owner.acquire(
+      () => fs.mkdtempSync(path.join(os.tmpdir(), "babojubot-owner-")),
+      "remove folder",
+      "the test folder"
+    );
     // dataDir 자리에 파일을 두어, 주인을 잘못 가져가더라도 Postgres를 띄우기 전에 실패하게 한다.
     const dataDir = path.join(root, "data");
     fs.writeFileSync(dataDir, "");
@@ -230,8 +236,13 @@ describe("an owner record that cannot be read", () => {
     injectUntilCleanup("ownerReadFails", ownerReadFails);
     logged();
 
+    // 주입을 겪는 시작도 소유자에 등록한 뒤 부른다. 정리는 그 끝을 확인한 뒤에 주입을 끄고 폴더를 지운다.
     await expect(
-      startEmbeddedCluster({ dataDir, persistent: true })
+      owner.acquire(
+        () => startEmbeddedCluster({ dataDir, persistent: true }),
+        (cluster) => cluster.stop(),
+        "a cluster start that should fail"
+      )
     ).rejects.toBe(denied);
     inject.ownerReadFails = undefined;
     expect(ownerReadFails.failedAt).toEqual([path.join(owners, "1")]);
@@ -244,9 +255,14 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
   it("is left with a warning while a new temporary cluster still starts", async () => {
     // 기록만 남은 남은 cluster. 주인은 살아 있는 이 시험 프로세스라 동시에 도는 다른 시험 프로세스는 치우지 않는다.
     const leftover = path.join(os.tmpdir(), `babojubot-pg-${randomUUID()}`);
-    const owners = `${leftover}.owner`;
-    onTestFinished(() => removeFolder(owners));
-    fs.mkdirSync(owners);
+    const owners = owner.acquire(
+      () => {
+        fs.mkdirSync(`${leftover}.owner`);
+        return `${leftover}.owner`;
+      },
+      "remove folder",
+      "the leftover cluster's owner records"
+    );
     fs.writeFileSync(
       path.join(owners, "1"),
       JSON.stringify({ pid: process.pid, persistent: false })
