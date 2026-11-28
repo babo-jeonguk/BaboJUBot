@@ -186,7 +186,7 @@ describe.skipIf(process.platform === "win32")(
         supervisor: await fakeSupervisor(stubbornSupervisor(0)),
         replaced: [],
       };
-      const tree = await launchFaulted(fault, {
+      const tree = launchFaulted(fault, {
         command,
         args: [],
         cwd: process.cwd(),
@@ -224,7 +224,7 @@ describe.skipIf(process.platform === "win32")(
         termLog,
         replaced: [],
       };
-      const tree = await launchFaulted(fault, {
+      const tree = launchFaulted(fault, {
         command,
         args: [],
         cwd: process.cwd(),
@@ -252,7 +252,7 @@ describe.skipIf(process.platform === "win32")(
         ),
         replaced: [],
       };
-      const tree = await launchFaulted(fault, {
+      const tree = launchFaulted(fault, {
         command,
         args: [],
         cwd: process.cwd(),
@@ -282,7 +282,7 @@ describe.skipIf(process.platform === "win32")(
         supervisor: await fakeSupervisor(stubbornSupervisor(0, { code: 5 })),
         replaced: [],
       };
-      const tree = await launchFaulted(fault, {
+      const tree = launchFaulted(fault, {
         command,
         args: [],
         cwd: process.cwd(),
@@ -342,7 +342,7 @@ describe.runIf(process.platform === "linux")("stopping a tree on Linux", () => {
       `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`
     );
     // 트리는 띄우기 전에 폴더 정리에 맡긴다(본문이 끄기 전에 실패해도 정리가 같은 끄기의 결과를 받는다).
-    const tree = await folders.acquire(
+    const tree = folders.acquire(
       () =>
         launchTree({
           command: [
@@ -375,7 +375,7 @@ describe("stopping a tree whose supervisor never reports its start", () => {
       supervisor: await fakeSupervisor(silent.script),
       replaced: [],
     };
-    const tree = await launchFaulted(fault, {
+    const tree = launchFaulted(fault, {
       command: [process.execPath],
       args: [],
       cwd: process.cwd(),
