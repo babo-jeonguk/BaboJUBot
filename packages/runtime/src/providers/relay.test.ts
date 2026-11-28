@@ -69,6 +69,27 @@ vi.mock("node:os", async (importOriginal) =>
 // 맡는다: 첫 동기 단계에서 무장을 끝내고 붙잡은 것을 푼 뒤, 늦게 얻은 것부터 놓고(붙잡은 연결, hub), 붙잡는 것의 끝(판정)과 서버
 // 결함 되돌리기가 맨 나중에 돈다. 대역이 붙잡는 것을 쓰는 시험은 `holdsTest`로 둔다(connect-failure-support.ts `holdingTest`).
 const folders = testFolders();
+
+/**
+ * 시험이 여는 연결 하나. 이 파일의 소유자에 등록한 뒤 연결을 시작하고(닫힌 정리면 열지 않고 던진다), 정리가 끊은 뒤 닫힘을 상한
+ * 안에서 확인한다. 닫힘(`closed`)은 연 순간부터 듣는다.
+ */
+function connected(connect: () => net.Socket, what: string) {
+  return folders.acquire(
+    () => {
+      const socket = connect();
+      const closed = new Promise<void>((resolve) =>
+        socket.once("close", () => resolve())
+      );
+      return { socket, closed };
+    },
+    async ({ socket, closed }) => {
+      socket.destroy();
+      await within(closed, 5_000, `${what} did not close`);
+    },
+    what
+  );
+}
 const holdsTest = holdingTest(folders);
 beforeEach(() => {
   folders.own(async () => resetServerFaults(), "the server faults' reset");
@@ -1212,6 +1233,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const owner = testFolders((run) => {
       cleanup = run;
     });
+    // 본문이 정리를 부르기 전에 실패해도 얻은 것이 남지 않게 같은 정리를 시험 끝에도 건다(이미 돈 정리는 다시 돌아도 아무것도 하지 않는다).
+    onTestFinished(() => cleanup());
     const failure = new Error("the call failed before it returned");
     const { result, failedAt } = failingRelayClosesDuring(
       owner,
@@ -1576,9 +1599,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       };
       await ready(relay);
       const closing = relay.close();
-      ownedClosable(
-        onTestFinished,
-        net.connect(socketOf(relay, relaySockets.inbound)),
+      connected(
+        () => net.connect(socketOf(relay, relaySockets.inbound)),
         "a late inbound connection"
       );
       await within(
@@ -1904,10 +1926,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const first = relays.open({ identity, required: [] });
       const second = relays.open({ identity, required: [] });
       await ready(first, second);
-      const tools = net.connect(socketOf(second, relaySockets.tools));
-      const { closed } = ownClosable(
-        onTestFinished,
-        tools,
+      const { socket: tools, closed } = connected(
+        () => net.connect(socketOf(second, relaySockets.tools)),
         "the tools connection to the second relay"
       );
       tools.on("error", (error) => {

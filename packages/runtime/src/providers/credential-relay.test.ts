@@ -35,15 +35,18 @@ const closeServer = (server: net.Server) =>
     server.close((error) => (error ? reject(error) : resolve()))
   );
 /**
- * 시험이 띄운 HTTP 서버를 듣기 전에(만든 순간) 그 시험의 정리에 맡기고 듣는다. 정리는 받은 연결을 끊고 닫는다. 서버와 주소를
+ * 시험이 띄우는 HTTP 서버. 이 파일의 소유자에 등록한 뒤 만들고 듣는다(닫힌 정리면 만들지 않고 던진다). 정리는 받은 연결을 끊고 닫는다. 서버와 주소를
  * 돌려준다(모듈 목록에 넣었다가 "방금 것"을 다시 찾지 않는다).
  */
 async function listen(handler: http.RequestListener) {
-  const server = http.createServer(handler);
-  onTestFinished(() => {
-    server.closeAllConnections();
-    return closeServer(server);
-  });
+  const server = owner.acquire(
+    () => http.createServer(handler),
+    (made) => {
+      made.closeAllConnections();
+      return closeServer(made);
+    },
+    "a test HTTP server"
+  );
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
@@ -177,44 +180,48 @@ async function holdingTransport(target: string, parkedTag: string) {
   const parked = new Promise<void>((resolve) => {
     markParked = resolve;
   });
-  const server = net.createServer((inbound) => {
-    track(inbound);
-    let head = Buffer.alloc(0);
-    let route: "parked" | net.Socket | undefined;
-    inbound.on("data", (chunk: Buffer) => {
-      if (route === "parked") {
-        held = Buffer.concat([held, chunk]);
-        return;
-      }
-      if (route) {
-        route.write(chunk);
-        return;
-      }
-      head = Buffer.concat([head, chunk]);
-      const end = head.indexOf("\r\n\r\n");
-      if (end < 0) return;
-      const named = new RegExp(`^${requestTag}:\\s*(.*)$`, "im").exec(
-        head.subarray(0, end).toString("latin1")
-      )?.[1];
-      if (named?.trim() === parkedTag) {
-        route = "parked";
-        held = head;
-        markParked();
-        return;
-      }
-      const outbound = connect();
-      route = outbound;
-      outbound.pipe(inbound);
-      outbound.on("close", () => inbound.destroy());
-      inbound.on("close", () => outbound.destroy());
-      outbound.write(head);
-    });
-  });
-  // 만든 순간 그 시험의 정리에 맡긴다(듣기를 기다리는 사이 시험이 끝나도 정리가 닫는다).
-  onTestFinished(() => {
-    for (const socket of sockets) socket.destroy();
-    return closeServer(server);
-  });
+  // 소유자에 등록한 뒤 만든다(듣기를 기다리는 사이 시험이 끝나도 정리가 받은 연결을 끊고 닫는다).
+  const server = owner.acquire(
+    () =>
+      net.createServer((inbound) => {
+        track(inbound);
+        let head = Buffer.alloc(0);
+        let route: "parked" | net.Socket | undefined;
+        inbound.on("data", (chunk: Buffer) => {
+          if (route === "parked") {
+            held = Buffer.concat([held, chunk]);
+            return;
+          }
+          if (route) {
+            route.write(chunk);
+            return;
+          }
+          head = Buffer.concat([head, chunk]);
+          const end = head.indexOf("\r\n\r\n");
+          if (end < 0) return;
+          const named = new RegExp(`^${requestTag}:\\s*(.*)$`, "im").exec(
+            head.subarray(0, end).toString("latin1")
+          )?.[1];
+          if (named?.trim() === parkedTag) {
+            route = "parked";
+            held = head;
+            markParked();
+            return;
+          }
+          const outbound = connect();
+          route = outbound;
+          outbound.pipe(inbound);
+          outbound.on("close", () => inbound.destroy());
+          inbound.on("close", () => outbound.destroy());
+          outbound.write(head);
+        });
+      }),
+    (made) => {
+      for (const socket of sockets) socket.destroy();
+      return closeServer(made);
+    },
+    "the holding transport"
+  );
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}${to.pathname}`,
