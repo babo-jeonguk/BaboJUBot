@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { removeFolder } from "./remove-folder.ts";
 import path from "node:path";
@@ -330,6 +330,32 @@ it("keeps cleaning when an end called at close throws, then fails with it and ke
   expect(ended).toEqual(["second end"]);
   expect(released).toEqual(["server"]);
   expect(existsSync(root)).toBe(true);
+});
+
+// 얻은 값이 폴더가 아니어도(임시 cluster의 설정처럼 폴더 여럿을 담은 값) 그 폴더들은 `removeFolders`로 맡긴다: 정리는 쓰는 것을 모두
+// 놓은 것을 확인한 뒤에만 지운다. 함수 놓기로 지우면 확인하지 못한 것이 있어도 지워진다.
+it("removes the folders an acquisition names only after everything it owns ended", async () => {
+  const test = folders();
+  const order: string[] = [];
+  const cluster = await test.acquire(
+    async () => {
+      const dataDir = await mkdtemp(
+        path.join(tmpdir(), "test-folders-cluster-")
+      );
+      await mkdir(`${dataDir}.owner`);
+      return { dataDir };
+    },
+    { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] }
+  );
+  test.own(async () => {
+    order.push(
+      existsSync(cluster.dataDir) ? "stopped with folders" : "folders gone"
+    );
+  });
+  await test.cleanup();
+  expect(order).toEqual(["stopped with folders"]);
+  expect(existsSync(cluster.dataDir)).toBe(false);
+  expect(existsSync(`${cluster.dataDir}.owner`)).toBe(false);
 });
 
 it("keeps every folder, releases nothing it did not see acquired, and fails when an acquisition does not end in time", async () => {
