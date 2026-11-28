@@ -317,8 +317,8 @@ export function describeRuntimeContract(
       /**
        * 이 실행 시도의 활동 기록 붙잡기(`holdActivities`일 때만). 실행을 시작하기 전에 건다: execute의 동기 구간에서 낸 활동도 붙잡힌다.
        * 풀어 줄 때까지 `emit`이 돌아오지 않는다(기록은 그대로 한다). 붙잡힌 활동마다 그 활동과 `emit`이 돌아왔는지(`released`)를 `held`에
-       * 남기고, 처음 붙잡은 때 `firstHeld`가 이행한다. `release`가 풀고 붙잡기를 끝낸다(그 뒤의 활동은 붙잡지 않는다). 해제는 실행
-       * 시도의 정리 사슬 첫 단계이기도 하다: 본문이 풀지 못한 채 끝나도 정리가 풀고 나서 취소하고 돌아오기를 확인한다.
+       * 남기고, 처음 붙잡은 때 `firstHeld`가 이행한다. `release`가 풀고 붙잡기를 끝낸다(그 뒤의 활동은 붙잡지 않는다). 본문이 풀지
+       * 못한 채 끝나도 정리가 첫 동기 단계에서 풀고, 그 뒤에 실행 시도를 취소하고 돌아오기를 확인한다.
        */
       const holding = holdActivities
         ? (() => {
@@ -347,6 +347,9 @@ export function describeRuntimeContract(
             };
           })()
         : undefined;
+      // 붙잡은 활동은 정리의 첫 동기 단계에서 푼다(무엇을 기다리기 전): 이 실행 시도보다 늦게 얻은 것을 놓는 단계가 붙잡힌 `emit`에
+      // 걸리지 않는다.
+      if (holding) resources.atClose(holding.view.release);
       // 도구 호출이나 활동이 일을 시작했다는 신호다. 시한을 재는 검사는 이 신호를 `startWithinMs` 안에 기다린 뒤 잰다.
       let showedWork = false;
       let markWorking!: () => void;
@@ -384,7 +387,6 @@ export function describeRuntimeContract(
           }),
         }),
         async (started) => {
-          holding?.view.release();
           controller.abort();
           await within(
             settled(started.result),
