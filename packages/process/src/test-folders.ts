@@ -39,7 +39,8 @@ export type Acquire = <R>(
  * 3. 모두 확인했을 때만 폴더를 지운다(`removeFolderWithin`: Windows의 일시적인 잠김만 정해진 횟수 다시 시도. 지운 항목이 잠시 남는
  *    볼륨(SMB 등)은 `retries`·`retryDelayMs`로 늘린다). 끝나지 않은 것이 있으면 폴더는 지우지 않는다. 지우기가 그 탓에 실패해 원인을
  *    가리지 않도록, 그 실패만 알린다.
- * 시험마다 정리하면(hook이 `afterEach`) 닫힌 정리 뒤 다음 시험이 시작할 때 새로 연다. 다른 hook은 한 번 닫으면 닫힌 채다.
+ * 시험마다 정리하면(hook이 `afterEach`) 닫힌 정리 뒤 다음 시험이 시작할 때(`reopen`, 기본 `beforeEach`) 새로 연다. 다른 hook은 한 번
+ * 닫으면 닫힌 채다.
  */
 export function testFolders(
   hook: Hook = afterEach,
@@ -50,11 +51,14 @@ export function testFolders(
     retries,
     retryDelayMs,
     removeTimeoutMs = stopTimeoutMs,
+    reopen = hook === afterEach ? beforeEach : undefined,
   }: {
     stopTimeoutMs?: number;
     retries?: number;
     retryDelayMs?: number;
     removeTimeoutMs?: number;
+    // 닫힌 정리 뒤 새 회차를 여는 hook. 정리 hook을 바꿔 끼우는 시험이 다시 열기도 직접 부를 때 넘긴다.
+    reopen?: (open: () => void) => void;
   } = {}
 ) {
   /** 등록한 획득 하나. `outcome`은 획득이 끝난 때 선다(정리가 시한을 넘긴 뒤에 끝난 것은 놓지 않는다). */
@@ -77,10 +81,9 @@ export function testFolders(
       throw new Error("the test folders were already cleaned up");
     return round;
   };
-  if (hook === afterEach)
-    beforeEach(() => {
-      if (round.closed) round = opened();
-    });
+  reopen?.(() => {
+    if (round.closed) round = opened();
+  });
   /** 획득을 시작 전에 등록한다. 돌려준 `settle`이 시작한 획득(동기 값이나 Promise)을 받는다. */
   const register = <R>(release: Release<R>, what: string) => {
     const owning = open();
