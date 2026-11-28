@@ -1558,6 +1558,8 @@ test("test code may not pass state from one test to another", async () => {
     // 시험 문맥을 받는 표 시험(`test.for`)과 저장소 지원 파일이 넓힌 시험 함수의 표 시험(#286 PR 3b-3b-2 설계 점검 1회차 [4]).
     "test.for": `let last;\ntest.for([1, 2])("stores %s", async (n) => {\n  last = await store(n);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
     "an extended test's for": `import { holdsTest } from "./connect-failure-support.ts";\nlet last;\nholdsTest.for([1, 2])("stores %s", async (n, { holds }) => {\n  last = await store(n, holds);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
+    // 저장소 도움이 만들어 돌려준 시험 함수(`holdingTest(소유자)`, #286 PR 3b-3b-2 외부 리뷰 3회차).
+    "a made test's for": `import { holdingTest } from "./connect-failure-support.ts";\nconst holdsTest = holdingTest(owner);\nlet last;\nholdsTest.for([1, 2])("stores %s", async (n, { holds }) => {\n  last = await store(n, holds);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
   };
   const serial = {
     "serial mode": `test.describe.configure({ mode: "serial" });\ntest("a", () => {});\n`,
