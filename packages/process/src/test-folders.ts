@@ -11,9 +11,11 @@ type Hook = (cleanup: () => Promise<void>) => void;
 
 /**
  * 획득한 것을 놓는 방법. 함수는 쓰는 것(프로그램·트리·제품 호출·소켓·서버·DB·handle)을 멈추고 끝을 확인한다. `"remove folder"`는
- * 얻은 값이 폴더이고, 정리가 쓰는 것을 모두 놓은 것을 확인한 뒤에만 지운다는 뜻이다.
+ * 얻은 값이 폴더이고, 정리가 쓰는 것을 모두 놓은 것을 확인한 뒤에만 지운다는 뜻이다. `"ends by itself"`는 놓을 것이 없고 끝나기만
+ * 하면 되는 획득(멈춤 신호가 없는 제품 호출 등)이다: 정리는 그 끝을 확인하는 첫 단계에서 기다린다.
  */
-export type Release<R> = ((acquired: R) => Promise<unknown>) | "remove folder";
+export type Release<R> =
+  ((acquired: R) => Promise<unknown>) | "remove folder" | "ends by itself";
 
 /**
  * 자원 소유자의 획득 입구. 등록이 먼저(동기)이고, 닫혔으면 `start`를 부르지 않고 던진다. `start`가 돌려준 것을 그대로 돌려준다:
@@ -134,17 +136,19 @@ export function testFolders(
       ...(unconfirmed === undefined ? [] : [unconfirmed]),
       ...(await attemptEach(
         taken
-          .filter(({ release }) => release !== "remove folder")
-          .reverse()
-          .map(
-            ({ release, value, what }) =>
-              () =>
-                within(
-                  (release as (acquired: unknown) => Promise<unknown>)(value),
-                  stopTimeoutMs,
-                  `${what} did not stop`
-                )
+          .flatMap(({ release, value, what }) =>
+            typeof release === "function"
+              ? [
+                  () =>
+                    within(
+                      release(value),
+                      stopTimeoutMs,
+                      `${what} did not stop`
+                    ),
+                ]
+              : []
           )
+          .reverse()
       )),
     ];
     // 끝나지 않은 것이 있으면 폴더는 지우지 않고 남긴다.
