@@ -193,8 +193,9 @@ export function testFolders(
       register<undefined>(() => step(), what).resolve(undefined);
     },
     /**
-     * 호출 무장의 끝(`callArming().run`이 넘긴다). 정리의 첫 동기 단계에서 부른다. 무장의 문맥에서 얻는 것은 이 소유자의 `acquire`로
-     * 온다(`callArming().acquire`).
+     * 정리의 첫 동기 단계(닫는 순간, 무엇을 기다리기 전)에 부를 끝. 호출 무장의 끝(`callArming().run`이 넘긴다)과, 정리가 기다리기
+     * 전에 풀어야 하는 것(대역이 붙잡은 것 풀기, gate 끄기)에 쓴다. 무장의 문맥에서 얻는 것은 이 소유자의 `acquire`로 온다
+     * (`callArming().acquire`).
      */
     ownArming(end: () => void) {
       open().armings.push(end);
