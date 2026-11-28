@@ -63,7 +63,8 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
   const folders = processFolders(...args);
   /**
    * 트리 장면은 그 시험이 부른 호출의 문맥에 묶는다(`treeScene`): 그 호출 안에서 띄운 트리만 그 장면으로 맡고, 장면이 실패로 답하게 한
-   * 끄기의 인수를 그 무장의 `calls`에 남긴다. 문맥 밖에서 띄운 트리(앞 시험의 늦은 띄우기 등)는 장면 없이 맡는다.
+   * 끄기의 인수를 그 무장의 `calls`에 남긴다. 앞 시험의 획득이 일으킨 늦은 띄우기는 그 닫힌 회차를 찾아 띄우지 않고 던지고, 어느 획득
+   * 문맥에도 없는 띄우기만 장면 없이 맡는다.
    */
   const sceneCalls = callArming<{ scene: TreeScene; calls: unknown[][] }>();
   /**

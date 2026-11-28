@@ -192,8 +192,9 @@ function expectCompetitorsUnharmed(
 let t: TestServer | undefined;
 const bodyOf = (reason: WakeReason) =>
   reason.kind === "owner_message" ? reason.body : undefined;
-// 서버 닫기는 시험마다 시작 전에 소유자의 사슬에 맡긴다: 그 서버의 DB를 쓰는 transaction의 끝을 확인한 뒤 닫고, 닫은 뒤에 결함
-// 칸을 비운다(닫는 동안의 저장도 그 시험의 결함을 본다).
+// 서버 닫기 단계는 시험마다 맨 먼저 소유자의 사슬에 맡긴다: 그 서버의 DB를 쓰는 transaction의 끝을 확인한 뒤 닫고, 닫은 뒤에 결함
+// 칸을 비운다(닫는 동안의 저장도 그 시험의 결함을 본다). 서버 띄우기(`startTestServer`) 자체는 등록하지 않는다: 띄우는 중에 정리가
+// 돌면 그 서버는 이 단계가 모른다(옛 입구, #270에서 획득 입구로 옮긴다).
 beforeEach(() => {
   owner.own(async () => {
     const closing = t;
