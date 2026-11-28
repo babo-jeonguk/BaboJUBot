@@ -242,7 +242,7 @@ describe("embedded Postgres lifetime", () => {
     // 폴더·DB는 소유자에 등록한 뒤 얻는다. 정리는 남은 Postgres를 끄고, DB를 닫고, 그 뒤에 폴더를 지운다(늦게 얻은 것부터).
     const dataDir = await owner.acquire(
       () => fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-pg-")),
-      (made) => removeCluster(made),
+      { removeFolders: (made) => [made, `${made}.owner`] },
       "the cluster folder"
     );
     const seen: { postgres?: Postgres } = {};

@@ -3,11 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
-import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ephemeralCluster, startEmbeddedCluster } from "./embedded.ts";
-import { attemptAll } from "@babojubot/contracts";
 
 // 임시 cluster를 만들다 실패한 뒤 그 폴더를 지우는 정리까지 실패하게 한다. 지우기·주인 기록 폴더 만들기·주인 기록 읽기를 그 시험의
 // 경로에서만 실패시킨다(#286).
@@ -55,7 +53,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         arming.made.push(made);
         return made;
       },
-      (made) => removeTemporaryCluster(made),
+      { removeFolders: (made) => clusterFolders(made) },
       "a temporary cluster folder the armed call made"
     ) ?? real.mkdtemp(prefix)) as typeof real.mkdtemp;
   return {
@@ -107,12 +105,8 @@ function expectLoggedCode(values: unknown[], code: string) {
   expect(values).toContainEqual(expect.stringContaining(`(${code})`));
 }
 
-/** 임시 cluster 폴더(`dataDir`)와 그 주인 기록 폴더를 지운다. */
-const removeTemporaryCluster = (dataDir: string) =>
-  attemptAll([
-    () => removeFolder(dataDir),
-    () => removeFolder(`${dataDir}.owner`),
-  ]);
+/** 임시 cluster 폴더(`dataDir`)와 그 주인 기록 폴더. 소유자가 모두 확인한 뒤에만 지운다(`removeFolders`). */
+const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
 
 /**
  * 시험이 얻는 것(임시 cluster 폴더, 그것을 쓰는 제품 호출, 호출 무장)의 소유자. 정리 사슬 하나가 무장을 끝내고, 진행 중인 획득(제품
@@ -145,7 +139,7 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
     // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 정리는 그 폴더를 쓰는 시작 호출의 끝을 확인하고 실패 주입을 끈 뒤에 지운다.
     const options = await owner.acquire(
       () => ephemeralCluster(),
-      ({ dataDir }) => removeTemporaryCluster(dataDir),
+      { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
       "a temporary cluster folder"
     );
     // 비어 있지 않은 폴더에는 initdb가 cluster를 만들지 않는다.
@@ -194,7 +188,7 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
     await expect(
       owner.acquire(
         () => madeCalls.run(arming, () => ephemeralCluster(), owner),
-        ({ dataDir }) => removeTemporaryCluster(dataDir),
+        { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
         "a temporary cluster creation that should fail"
       )
     ).rejects.toBe(ownerError);
@@ -280,7 +274,7 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
 
     const options = await owner.acquire(
       () => ephemeralCluster(),
-      ({ dataDir }) => removeTemporaryCluster(dataDir),
+      { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
       "a new temporary cluster folder"
     );
     inject.ownerReadFails = undefined;

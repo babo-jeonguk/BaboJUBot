@@ -5,12 +5,9 @@ import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { attemptAll, isDisconnect } from "@babojubot/contracts";
+import { isDisconnect } from "@babojubot/contracts";
 import { callArming } from "@babojubot/process/call-arming";
-import {
-  awaitedLater,
-  removeFolderWithin,
-} from "@babojubot/process/test-cleanup";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { within } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -165,16 +162,12 @@ const folderIn = (base: string, prefix = "babojubot-pg-") =>
 
 /**
  * 제품이 만드는 임시 cluster 폴더(TMPDIR를 시험 폴더로 둔 채라 그 안에 생긴다). 소유자에 등록한 뒤 만들고, 그 폴더를 쓰는 cluster를
- * 멈춘 뒤 그 폴더와 주인 기록 폴더를 지운다.
+ * 멈춘 것을 모두 확인한 뒤에만 그 폴더와 주인 기록 폴더를 지운다(`removeFolders`).
  */
 const ownedEphemeralCluster = () =>
   owner.acquire(
     () => ephemeralCluster(),
-    ({ dataDir }) =>
-      attemptAll([
-        () => removeFolderWithin(dataDir),
-        () => removeFolderWithin(`${dataDir}.owner`),
-      ]),
+    { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
     "a temporary cluster folder"
   );
 
