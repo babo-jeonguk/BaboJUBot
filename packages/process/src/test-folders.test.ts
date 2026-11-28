@@ -250,6 +250,24 @@ it("hands back what a synchronous start returned, releases it, and throws what a
   expect(released).toEqual([tree]);
 });
 
+// 놓을 것 없이 끝나기만 하면 되는 것(제품 호출)은 `"ends by itself"`로 맡긴다: 정리는 그 끝을 확인한 뒤에만 폴더를 지운다.
+it("waits for an acquisition that ends by itself before removing the folders", async () => {
+  const test = folders();
+  const root = await test.make("test-folders-");
+  const call = Promise.withResolvers<string>();
+  const order: string[] = [];
+  const calling = test.acquire(() => call.promise, "ends by itself");
+  const cleaning = test.cleanup().then(() => {
+    order.push(existsSync(root) ? "cleaned with folder" : "cleaned");
+  });
+  await Promise.resolve();
+  expect(existsSync(root)).toBe(true);
+  call.resolve("answered");
+  expect(await calling).toBe("answered");
+  await cleaning;
+  expect(order).toEqual(["cleaned"]);
+});
+
 it("keeps every folder, releases nothing it did not see acquired, and fails when an acquisition does not end in time", async () => {
   const test = folders({ stopTimeoutMs: 1, removeTimeoutMs: 10_000 });
   const root = await test.make("test-folders-");
