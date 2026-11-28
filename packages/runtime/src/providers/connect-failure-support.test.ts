@@ -1,6 +1,6 @@
 import net from "node:net";
 import { within } from "@babojubot/process/test-support";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { holdingConnectsDuring } from "./connect-failure-support.ts";
 import { testFolders } from "./test-folders.ts";
 
@@ -17,6 +17,8 @@ it("hands a held connect to the owner of its arming, whose cleanup ends it and c
   const owner = testFolders((run) => {
     cleanup = run;
   });
+  // 본문이 정리를 부르기 전에 실패해도 얻은 것이 남지 않게 같은 정리를 시험 끝에도 건다(이미 돈 정리는 다시 돌아도 아무것도 하지 않는다).
+  onTestFinished(() => cleanup());
   // 아무도 듣지 않는 포트. 붙잡은 연결은 붙지 않은 채 남는다.
   const port = 1;
   const { held } = holdingConnectsDuring(owner, port, () =>

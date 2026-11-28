@@ -14,6 +14,8 @@ function folders(options?: { stopTimeoutMs?: number }) {
   const made = testFolders((run) => {
     cleanup = run;
   }, options);
+  // 본문이 정리를 부르기 전에 실패해도 얻은 것이 남지 않게 같은 정리를 시험 끝에도 건다(이미 돈 정리는 다시 돌아도 아무것도 하지 않는다).
+  onTestFinished(() => cleanup());
   return { ...made, cleanup: () => cleanup() };
 }
 
