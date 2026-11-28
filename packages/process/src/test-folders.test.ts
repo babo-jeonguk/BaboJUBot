@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { removeFolder } from "./remove-folder.ts";
 import path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { releaseAcquired } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
+import { within } from "./test-support.ts";
 
 // 정리가 폴더 지우기를 부른 순서를 남긴다. 지우기는 그대로 한다.
 const removals = vi.hoisted(() => [] as string[]);
@@ -45,7 +45,8 @@ vi.mock("node:fs/promises", async (original) => {
   return { ...actual, mkdtemp, default: { ...actual, mkdtemp } };
 });
 
-// 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. hook을 바꿔 끼워 정리를 시험이 직접 부른다.
+// 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. hook을 바꿔 끼워 정리를 시험이 직접 부른다. 본문이 정리를 부르기 전에
+// 실패해도 얻은 것이 남지 않게, 같은 정리를 그 시험의 끝에도 건다(이미 돈 정리는 맡은 것이 없어 다시 돌아도 아무것도 하지 않는다).
 function folders(options?: {
   stopTimeoutMs?: number;
   removeTimeoutMs?: number;
@@ -54,6 +55,7 @@ function folders(options?: {
   const made = testFolders((run) => {
     cleanup = run;
   }, options);
+  onTestFinished(() => cleanup());
   return { ...made, cleanup: () => cleanup() };
 }
 
@@ -281,12 +283,18 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
     reached: reached.resolve,
   };
   making.hold = hold;
-  onTestFinished(() => {
+  // 붙잡은 만들기를 풀고, 정리가 남긴 늦은 폴더를 지우는 일은 한 정리 단계에서 차례로 한다(다른 정리의 등록 순서에 기대지 않는다).
+  const leftover: { made?: Promise<string> } = {};
+  onTestFinished(async () => {
     making.hold = undefined;
     gate.resolve();
+    if (leftover.made)
+      await removeFolder(
+        await within(leftover.made, 10_000, "the late test folder was not made")
+      );
   });
   const made = test.make(path.basename(at), tmpdir());
-  onTestFinished(() => releaseAcquired(made, (folder) => removeFolder(folder)));
+  leftover.made = made;
   await reached.promise;
   expect(hold.held).toEqual([at]);
   await expect(test.cleanup()).rejects.toThrow(

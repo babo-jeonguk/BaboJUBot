@@ -5,7 +5,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { callArming } from "./call-arming-support.ts";
 import { lifelineHolder } from "./test-cleanup.ts";
 import { launchTree, runTree } from "./launch.ts";
-import type { TreeLaunch } from "./supervised.ts";
+import {
+  TreeStopFailure,
+  type LaunchedTree,
+  type TreeLaunch,
+} from "./supervised.ts";
 import { openLifelines, type Lifelines } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
 
@@ -144,9 +148,25 @@ async function fakeSupervisor(body: string) {
   return file;
 }
 
-/** `fault`의 가짜 실행기로 트리를 띄운다. */
+/**
+ * 가짜 실행기의 끄기가 끝나기(실행기를 정리함)를 확인한다. 끄기의 답(`TreeStopFailure`)은 그 결함이 만드는 것이고 본문이 단언하므로
+ * 다시 판정하지 않는다. 트리의 프로그램이 끝났는지는 `holder`의 정리가 그 뒤에 확인한다. 다른 실패는 그대로 던진다.
+ */
+async function stopUnderFault(tree: LaunchedTree) {
+  try {
+    await tree.stop();
+  } catch (error) {
+    if (!(error instanceof TreeStopFailure)) throw error;
+  }
+}
+
+/** `fault`의 가짜 실행기로 트리를 띄운다. 트리는 띄우기 전에 폴더 정리에 맡긴다(본문이 끄기 전에 실패해도 정리가 끈다). */
 function launchFaulted(fault: SupervisorFault, options: TreeLaunch) {
-  return supervisorCalls.run(fault, () => launchTree(options), folders);
+  return folders.acquire(
+    () => supervisorCalls.run(fault, () => launchTree(options), folders),
+    stopUnderFault,
+    "a tree under a faulty supervisor"
+  );
 }
 
 describe.skipIf(process.platform === "win32")(
@@ -166,7 +186,7 @@ describe.skipIf(process.platform === "win32")(
         supervisor: await fakeSupervisor(stubbornSupervisor(0)),
         replaced: [],
       };
-      const tree = launchFaulted(fault, {
+      const tree = await launchFaulted(fault, {
         command,
         args: [],
         cwd: process.cwd(),
@@ -204,7 +224,7 @@ describe.skipIf(process.platform === "win32")(
         termLog,
         replaced: [],
       };
-      const tree = launchFaulted(fault, {
+      const tree = await launchFaulted(fault, {
         command,
         args: [],
         cwd: process.cwd(),
@@ -232,7 +252,7 @@ describe.skipIf(process.platform === "win32")(
         ),
         replaced: [],
       };
-      const tree = launchFaulted(fault, {
+      const tree = await launchFaulted(fault, {
         command,
         args: [],
         cwd: process.cwd(),
@@ -262,7 +282,7 @@ describe.skipIf(process.platform === "win32")(
         supervisor: await fakeSupervisor(stubbornSupervisor(0, { code: 5 })),
         replaced: [],
       };
-      const tree = launchFaulted(fault, {
+      const tree = await launchFaulted(fault, {
         command,
         args: [],
         cwd: process.cwd(),
@@ -321,17 +341,23 @@ describe.runIf(process.platform === "linux")("stopping a tree on Linux", () => {
       "moved",
       `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`
     );
-    const tree = launchTree({
-      command: [
-        process.execPath,
-        "-e",
-        `${leader.script} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(moved.script)}], { stdio: "ignore", detached: true });`,
-      ],
-      args: [],
-      cwd: process.cwd(),
-      env: { PATH: process.env.PATH },
-      stdio: ["ignore", "ignore", "ignore"],
-    });
+    // 트리는 띄우기 전에 폴더 정리에 맡긴다(본문이 끄기 전에 실패해도 정리가 같은 끄기의 결과를 받는다).
+    const tree = await folders.acquire(
+      () =>
+        launchTree({
+          command: [
+            process.execPath,
+            "-e",
+            `${leader.script} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(moved.script)}], { stdio: "ignore", detached: true });`,
+          ],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", "ignore"],
+        }),
+      (launched) => launched.stop(),
+      "a tree"
+    );
     await lifelines.connected(leader.name);
     await lifelines.connected(moved.name);
     await tree.stop();
@@ -349,7 +375,7 @@ describe("stopping a tree whose supervisor never reports its start", () => {
       supervisor: await fakeSupervisor(silent.script),
       replaced: [],
     };
-    const tree = launchFaulted(fault, {
+    const tree = await launchFaulted(fault, {
       command: [process.execPath],
       args: [],
       cwd: process.cwd(),

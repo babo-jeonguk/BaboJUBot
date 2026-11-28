@@ -17,6 +17,7 @@ import {
 } from "./test-cleanup.ts";
 import { endChild } from "./process-test-support.ts";
 import { removeFolder } from "./remove-folder.ts";
+import { testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
 
@@ -250,12 +251,16 @@ describe("folderCleanup", () => {
   });
 });
 
-/** 시험이 끝날 때까지 도는 프로그램의 번호. 시험이 끝나면 끄고 끝날 때까지 기다린다. */
+/** 시험이 띄운 프로그램의 소유자. 띄우기 전에 등록하고, 시험이 끝나면 끄고 닫힐 때까지 기다린다. */
+const programs = testFolders();
+
+/** 시험이 끝날 때까지 도는 프로그램의 번호. */
 function running() {
-  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-    stdio: "ignore",
-  });
-  onTestFinished(() => endChild(child));
+  const child = programs.ownChild(() =>
+    spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: "ignore",
+    })
+  );
   return child.pid!;
 }
 

@@ -695,7 +695,6 @@ export const processNonLaunchers = [
   "callArming",
   "callAttribution",
   "insideFolder",
-  "releaseAcquired",
   "realPlace",
   "settledWithin",
 ];
