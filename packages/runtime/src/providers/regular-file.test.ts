@@ -158,15 +158,23 @@ describe("reading a file only if it is a regular file", () => {
       const root = await folders.make("babojubot-regular-");
       const fifo = path.join(root, "login.json");
       execFileSync("mkfifo", [fifo], { timeout: 10_000 });
-      // 열기가 멈춰 있으면 쓰는 쪽으로 한 번 열어 풀어 준다. 읽는 쪽이 없으면(이미 끝남) ENXIO다.
-      folders.own(async () => {
-        try {
-          closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
-        } catch (error) {
-          if (!hasErrorCode("ENXIO")(error)) throw error;
-        }
-      }, "fifo writer");
-      expect(await readRegularFile(fifo)).toBeUndefined();
+      // 읽기는 정리에 등록한 뒤 시작한다. 정리는 열기가 멈춰 있으면 쓰는 쪽으로 한 번 열어 풀어 주고(읽는 쪽이 없으면, 이미 끝났으면
+      // ENXIO), 그 읽기가 돌아오기를 확인한 뒤에만 폴더를 지운다.
+      const { reading } = folders.acquire(
+        () => ({ reading: readRegularFile(fifo) }),
+        async (started) => {
+          try {
+            closeSync(
+              openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
+            );
+          } catch (error) {
+            if (!hasErrorCode("ENXIO")(error)) throw error;
+          }
+          await Promise.allSettled([started.reading]);
+        },
+        "the regular file read"
+      );
+      expect(await reading).toBeUndefined();
     }
   );
 });

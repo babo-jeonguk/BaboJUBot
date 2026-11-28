@@ -139,7 +139,7 @@ async function leavingMember() {
 /** 대표가 끝나고 연결을 쥔 구성원만 남은 새 세션 그룹. 그룹 번호는 끝난 대표의 번호다. 대표는 띄운 직후 정리에 맡긴다. */
 async function leftGroup() {
   const member = await leavingMember();
-  const leader = folders.ownChild(
+  const leader = folders.ownChild(() =>
     spawn(process.execPath, ["-e", member.leader], {
       detached: true,
       stdio: "ignore",
@@ -240,7 +240,7 @@ const gone = (child: ChildProcess) =>
 // 물어도 같으므로 여유를 두지 않는다.
 it("leaves a process whose start differs from the recorded one", async () => {
   const { root, directory } = await records();
-  const child = folders.ownChild(longRunning());
+  const child = folders.ownChild(longRunning);
   // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
   await once(child, "spawn");
 
@@ -264,7 +264,7 @@ it.skipIf(process.platform === "win32")(
   "does not take a recorded start kept only to the second as the process's identity",
   async () => {
     const { root, directory } = await records();
-    const child = folders.ownChild(longRunning());
+    const child = folders.ownChild(longRunning);
     // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
     await once(child, "spawn");
     const file = `${child.pid}.json`;
@@ -297,7 +297,7 @@ it.skipIf(process.platform === "win32")(
 // 시작 시각을 남기기 전에 서버가 죽은 기록이다. 우리 것인지 모르니 건드리지 않고 남긴다.
 it("keeps a record without a start and leaves the process alone", async () => {
   const { root, directory } = await records();
-  const child = folders.ownChild(longRunning());
+  const child = folders.ownChild(longRunning);
   // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
   await once(child, "spawn");
   const file = `${child.pid}.json`;
@@ -317,25 +317,33 @@ it("keeps a record without a start and leaves the process alone", async () => {
 it("stops a process it recorded itself", async () => {
   const { root } = await records();
   const home = path.join(root, "providers/claude");
-  const tree = launchTree({
-    command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
-    args: [],
-    cwd: process.cwd(),
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-    stdio: ["ignore", "ignore", "ignore"],
-  });
-  // 시험이 어디서 끝나든 트리를 끈다(launchTree의 stop()은 끝을 그룹·표식·묶음으로 확인한다). 다만 복구의 실제 실행기 정리가 이
+  // 시험이 어디서 끝나든 트리를 끈다(정리에 등록한 뒤 띄운다)(launchTree의 stop()은 끝을 그룹·표식·묶음으로 확인한다). 다만 복구의 실제 실행기 정리가 이
   // 트리의 실행기를 대상으로 성공했으면 부르지 않는다: 밖에서 끝난 실행기에 stop()을 부르면 규약 위반으로 던진다(제품 쪽 후속 후보).
   // 대상은 요청의 기록한 프로세스가 이 트리의 실행기인가(번호와 실행기가 알린 시작 시각), 그리고 Linux·macOS에서는 요청이 이 트리의
   // 표식을 실었는가로 본다. 그 정리의 성공은 실행기가 기록한 실행기와, Linux·macOS에서는 표식을 가진 프로그램(대표 포함)이 남지
   // 않았음을 확인한 것이다. 표식 정리가 없는
   // Windows에서는 실행기를 끄면 묶음이 닫혀 트리가 끝나는 것이 공용 실행의 계약이다(`launchTree`). `tree.exited`는 실행기가 끝나도
   // 이행하므로 대표의 끝의 증거로 쓰지 않는다. 복구가 실패했거나 확인되지 않았으면 stop()이 끝을 확인하고, 그것도 실패하면 폴더(기록
-  // 포함)를 남긴다.
-  let recoveredBySupervisor = false;
-  folders.own(async () => {
-    if (!recoveredBySupervisor) await tree.stop();
-  }, "the recorded tree");
+  // 포함)를 남긴다. 복구 호출을 시작하면 그 판정을 담은 Promise를 남긴다(정지를 시작했다는 불리언이 아니다): 정리는 진행 중인 복구의
+  // 끝을 받아, 같은 실행기를 복구와 stop()이 함께 끄지 않는다. 복구가 실패했으면 그 실패는 본문이 알리고 정리는 stop()으로 끈다.
+  const recovery: { recovered?: Promise<boolean> } = {};
+  const tree = folders.acquire(
+    () =>
+      launchTree({
+        command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
+        args: [],
+        cwd: process.cwd(),
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+        stdio: ["ignore", "ignore", "ignore"],
+      }),
+    async (launched) => {
+      const recovered = await (
+        recovery.recovered ?? Promise.resolve(false)
+      ).catch(() => false);
+      if (!recovered) await launched.stop();
+    },
+    "the recorded tree"
+  );
   // 감독 실행기가 뜨고 첫 메시지를 보내는 데 걸리는 시간을 담는 상한(느린 Windows 실행기). 앞서 기록을 다시 읽던 대기의 상한과 같다.
   const startMs = 20_000;
   expect(
@@ -357,22 +365,25 @@ it("stops a process it recorded itself", async () => {
     "the supervisor did not report the tree's start"
   );
   expect(await readFile(file, "utf8")).toMatch(/"start"/);
-  await recoverProviderProcesses(root);
-  recoveredBySupervisor = lease.cleaned.some(
-    (request) =>
-      request.recorded?.pid === tree.pid &&
-      request.recorded?.start === supervisorStart &&
-      // Linux·macOS에서는 표식 정리가 대표를 포함한 프로그램을 끈다. 실행기만 끈 정리로는 트리의 끝이 아니다.
-      (process.platform === "win32" || request.lease === tree.lease)
+  recovery.recovered = awaitedLater(
+    recoverProviderProcesses(root).then(() =>
+      lease.cleaned.some(
+        (request) =>
+          request.recorded?.pid === tree.pid &&
+          request.recorded?.start === supervisorStart &&
+          // Linux·macOS에서는 표식 정리가 대표를 포함한 프로그램을 끈다. 실행기만 끈 정리로는 트리의 끝이 아니다.
+          (process.platform === "win32" || request.lease === tree.lease)
+      )
+    )
   );
-  expect(recoveredBySupervisor).toBe(true);
+  expect(await recovery.recovered).toBe(true);
   expect(await readdir(path.dirname(file))).toEqual([]);
 }, 60_000);
 
 // 기록은 서버 밖의 프로그램도 고칠 수 있다. 이름과 맞지 않거나 번호가 아닌 기록으로는 아무것도 끝내지 않는다.
 it("does not act on a record that does not match its name", async () => {
   const { root, directory } = await records();
-  const child = folders.ownChild(longRunning());
+  const child = folders.ownChild(longRunning);
   // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
   await once(child, "spawn");
 
@@ -469,17 +480,14 @@ const marked = async (
   value: string,
   script = "setInterval(() => {}, 1000)"
 ) => {
-  const child = spawn(
-    process.execPath,
-    ["-e", `console.log("ready"); ${script}`],
-    {
+  // 정리에 등록한 뒤 띄운다: 시험이 실패해도 Node가 끝을 보기 전이면 끄고, 끝과 출력 닫힘을 확인한다.
+  const child = folders.ownChild(() =>
+    spawn(process.execPath, ["-e", `console.log("ready"); ${script}`], {
       detached: true,
       stdio: ["ignore", "pipe", "ignore"],
       env: { PATH: process.env.PATH, [leaseVariable]: value },
-    }
+    })
   );
-  // 띄운 직후 정리에 맡긴다: 시험이 실패해도 Node가 끝을 보기 전이면 끄고, 끝과 출력 닫힘을 확인한다.
-  folders.ownChild(child);
   const closed = awaitedLater(once(child, "close"));
   await readyLine(child);
   return {

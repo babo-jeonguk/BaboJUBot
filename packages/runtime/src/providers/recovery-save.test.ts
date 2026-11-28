@@ -89,7 +89,7 @@ afterEach(async () => {
 async function running() {
   const home = await folders.make("babojubot-save-");
   // 정리가 프로그램을 끝내고 종료와 stdio 닫힘을 확인한 뒤에 폴더를 지운다.
-  const child = folders.ownChild(
+  const child = folders.ownChild(() =>
     spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
       stdio: "ignore",
     })

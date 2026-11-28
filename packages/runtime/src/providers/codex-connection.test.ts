@@ -19,16 +19,17 @@ vi.mock("@babojubot/process", async (original) =>
 );
 const folders = testFolders();
 /**
- * 정리가 닫고 끝을 기다리는 연결. 연결의 끝은 `ownRun`이 판정한다(`broken`이면 정리 실패). 일부러 `broken`으로 끝나는 장면은
+ * 정리가 닫고 끝을 기다리는 연결. 소유자에 등록한 뒤 연다. 연결의 끝은 `ownRun`이 판정한다(`broken`이면 정리 실패). 일부러 `broken`으로 끝나는 장면은
  * `folders.ownBrokenRun`을 넘기고, 그때 프로그램과 감독 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인한다.
  */
 function openOwned(
   options: Parameters<typeof openCodexConnection>[0],
   own: typeof folders.ownRun = folders.ownRun
 ) {
-  const connection = openCodexConnection(options);
-  own({ end: () => connection.close(), done: connection.done });
-  return connection;
+  return own(() => {
+    const connection = openCodexConnection(options);
+    return { connection, end: () => connection.close(), done: connection.done };
+  }).connection;
 }
 // 프로그램이 남긴 자식은 연결을 쥐고 돈다. 끝은 번호가 아니라 연결의 닫힘으로 보고, 시험이 끄지 못한 것은 정리가 연결이 열려 있음을
 // 본 직후에만 그 번호로 끈다(`lifelineHolder`). 끝난 번호는 다른 프로그램에 다시 쓰일 수 있다.

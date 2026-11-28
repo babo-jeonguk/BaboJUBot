@@ -3,7 +3,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { finished } from "node:stream/promises";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   attemptAll,
   destinationSchema,
@@ -27,16 +27,17 @@ import {
   failingRelayCloses,
   failingRelayClosesDuring,
   givenUpAtReset,
+  holdingTest,
   holdsOwner,
   holdingConnectsDuring,
-  holdsTest,
-  resetRefusing,
+  resetServerFaults,
   serverFaults,
   watchingListensDuring,
   type Holds,
 } from "./connect-failure-support.ts";
 import { failingInterfacesDuring } from "./os-failure-support.ts";
 import { createRelayHub, relaySockets, type RelayHooks } from "./relay.ts";
+import { testFolders } from "./test-folders.ts";
 
 // 격리 실행의 중계(#149). 컨테이너에는 네트워크가 없고, 실행 시도마다 연 파일 소켓으로만 바깥과 조직 도구에 닿는다.
 // 여기서는 컨테이너 쪽 대신 시험이 그 소켓에 직접 붙는다. 금지 목적지는 실제 listener가 연결을 받지 않았는지까지 본다.
@@ -64,11 +65,13 @@ vi.mock("node:dns/promises", async (importOriginal) =>
 vi.mock("node:os", async (importOriginal) =>
   (await import("./os-failure-support.ts")).failingOs(await importOriginal())
 );
-// 대역이 붙잡는 것(gate·콜백 안 기다림)을 쓰는 시험은 `holdsTest`로 둔다: 그 시험의 소유자를 문맥(`holds`)으로만 받고, 그 끝은 그 시험의
-// 맨 나중 onTestFinished라 hub·중계·listener 닫기 뒤에 돌며 사건이 오지 않은 기다림과 reset 뒤의 시도를 그 시험의 실패로 알린다
-// (connect-failure-support.ts `holdsTest`).
-afterEach(() => {
-  resetRefusing();
+// 이 파일의 시험 자원 소유자. hub, 결함 무장과 무장이 붙잡은 연결, 대역이 붙잡는 것(gate·콜백 안 기다림)을 같은 정리 사슬 하나가
+// 맡는다: 첫 동기 단계에서 무장을 끝내고 붙잡은 것을 푼 뒤, 늦게 얻은 것부터 놓고(붙잡은 연결, hub), 붙잡는 것의 끝(판정)과 서버
+// 결함 되돌리기가 맨 나중에 돈다. 대역이 붙잡는 것을 쓰는 시험은 `holdsTest`로 둔다(connect-failure-support.ts `holdingTest`).
+const folders = testFolders();
+const holdsTest = holdingTest(folders);
+beforeEach(() => {
+  folders.own(async () => resetServerFaults(), "the server faults' reset");
 });
 
 const destination = (value: unknown): Destination =>
@@ -106,7 +109,12 @@ async function fixture(kind: "echo" | "http") {
 function hub(overrides: Partial<RelayHooks> = {}) {
   const refused: { host: string; port: number; reason: string }[] = [];
   let research: Destination[] = [];
-  const relays = createRelayHub();
+  // hub는 그 시험의 소유자가 얻는다: 정리가 hub를 닫아 연 중계를 모두 닫는다(닫은 hub는 새 중계를 열지 않는다).
+  const relays = folders.acquire(
+    () => createRelayHub(),
+    (made) => within(made.close(), 5_000, "the hub did not close"),
+    "the relay hub"
+  );
   relays.attach({
     research: async () => research,
     tools: (req, res) =>
@@ -121,7 +129,6 @@ function hub(overrides: Partial<RelayHooks> = {}) {
     refused: (_identity, detail) => refused.push(detail),
     ...overrides,
   });
-  onTestFinished(() => within(relays.close(), 5_000, "the hub did not close"));
   return {
     relays,
     refused,
@@ -1058,7 +1065,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const { relays } = hub();
     // 아무도 열지 않은 포트는 이 시험만의 자원이 아니므로, 연결 실패를 이 시험이 연 중계(의 처리기)에 묶는다.
     const { dialed, result: relay } = failingConnectsDuring(
-      onTestFinished,
+      folders,
       { port, code: "EHOSTUNREACH" },
       () =>
         relays.open({
@@ -1128,9 +1135,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         return hooked.wait;
       },
     });
-    // 이 소유자는 대역의 reset이 풀지 않는다. 본문이 먼저 실패해도 hub 닫기보다 먼저 풀리게 hub 뒤에 등록한다(onTestFinished는
-    // 등록 역순으로 돈다).
-    onTestFinished(() => owner.giveUp());
+    // 이 소유자는 시험 자원 소유자가 풀지 않는다. 본문이 먼저 실패해도 hub를 놓기 전에 풀리게 그 정리의 첫 동기 단계에 맡긴다.
+    folders.ownArming(() => owner.giveUp());
     const relay = relays.open({ identity, required: [] });
     await ready(relay);
     const answer = awaitedLater(
@@ -1201,11 +1207,14 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   });
 
   it("leaves only the call's own failure when the call given to the relay close fault throws before it returns", async () => {
-    // 시험의 정리 대신 받은 정리 단계를 모아, 시험의 정리처럼 등록의 거꾸로 돌린다.
-    const steps: (() => Promise<void>)[] = [];
+    // 이 시험의 정리 대신, 시험이 직접 부르는 정리를 가진 소유자를 넘긴다.
+    let cleanup!: () => Promise<void>;
+    const owner = testFolders((run) => {
+      cleanup = run;
+    });
     const failure = new Error("the call failed before it returned");
     const { result, failedAt } = failingRelayClosesDuring(
-      (step) => steps.push(step),
+      owner,
       () => true,
       () => {
         throw failure;
@@ -1213,7 +1222,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     );
     await expect(result).rejects.toBe(failure);
     // 정리(남긴 폴더 정리와 무장의 끝)는 대역과 무관한 그 실패만 알리고, 다른 실패를 덧붙이지 않는다.
-    await expect(attemptAll(steps.reverse())).rejects.toBe(failure);
+    await expect(cleanup()).rejects.toBe(failure);
     expect(failedAt).toEqual([]);
   });
 
@@ -1236,7 +1245,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     ...addresses: string[]
   ) =>
     failingRelayCloses(
-      onTestFinished,
+      folders,
       (address) => addresses.includes(address),
       closing
     );
@@ -1285,7 +1294,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     onTestFinished(() => warned.mockRestore());
     // 중계 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 가를 수 없으므로, 듣기 결함을 이 시험이 부른 열기에 묶는다.
     const { refused, result: relay } = failingListensDuring(
-      onTestFinished,
+      folders,
       (address) => path.basename(address) === relaySockets.egress,
       () => relays.open({ identity, required: [] })
     );
@@ -1431,13 +1440,19 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   // 거절되고 닫기는 듣는 서버를 남기지 않는다. 고치기 전 코드가 만든 loopback 서버는 이 시험의 정리가 닫는다.
   /**
    * 그 시험이 부른 중계 호출(`call`) 안에서 대역 서버가 포트로 들은 것(중계의 loopback 서버)을 모아 돌려주고, 그 듣기가 시작될 때
-   * `onListen`을 부른다. 시험이 끝날 때 아직 듣는 것이 있으면 받은 연결을 끊고 닫힘을 상한 안에서 확인한 뒤, 닫기 실패와 함께 "중계가
-   * 놓친 서버"로 실패한다. 정리는 호출 전에 등록한다.
+   * `onListen`을 부른다. 판정은 호출 전에 그 시험의 소유자에 맡긴다: 그 중계들의 hub(`relays`) 닫기가 끝난 것을 확인한 뒤, 아직 듣는
+   * 것이 있으면 받은 연결을 끊고 닫힘을 상한 안에서 확인하고, 닫기 실패와 함께 "중계가 놓친 서버"로 실패한다.
    */
-  const watchLoopback = <T>(call: () => T, onListen: () => void = () => {}) => {
+  const watchLoopback = <T>(
+    relays: { close(): Promise<void> },
+    call: () => T,
+    onListen: () => void = () => {}
+  ) => {
     const servers: net.Server[] = [];
     const loopbacks: { server: net.Server; sockets: Set<net.Socket> }[] = [];
-    onTestFinished(() => {
+    folders.own(async () => {
+      // 닫는 중인 중계의 서버를 남은 것으로 보지 않게, hub가 연 중계를 모두 닫은 뒤에 판정한다(닫은 hub를 다시 닫으면 남은 중계만 닫는다).
+      await within(relays.close(), 5_000, "the hub did not close");
       const left = loopbacks.filter(({ server }) => server.listening);
       return attemptAll(
         [
@@ -1460,9 +1475,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         ],
         "the relay's loopback servers"
       );
-    });
+    }, "the relay's loopback servers");
     const result = watchingListensDuring(
-      onTestFinished,
+      folders,
       (address, server) => {
         if (typeof address !== "number") return;
         const sockets = new Set<net.Socket>();
@@ -1492,11 +1507,11 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       let watched: { servers: net.Server[]; result: Promise<string> };
       let closing: Promise<void>;
       if (order === "before") {
-        watched = watchLoopback(() => relay.inboundOrigin());
+        watched = watchLoopback(relays, () => relay.inboundOrigin());
         closing = relay.close();
       } else {
         closing = relay.close();
-        watched = watchLoopback(() => relay.inboundOrigin());
+        watched = watchLoopback(relays, () => relay.inboundOrigin());
       }
       const { servers: loopbacks, result: origin } = watched;
       await expect(
@@ -1518,6 +1533,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const started: { closing?: Promise<void> } = {};
     // loopback 서버의 듣기는 주소 조회를 거쳐 다음 차례에 시작된다. 그 사이에 닫기를 시작한다.
     const { servers: loopbacks, result: origin } = watchLoopback(
+      relays,
       () => relay.inboundOrigin(),
       () => {
         started.closing = awaitedLater(relay.close());
@@ -1542,7 +1558,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const accepted = Promise.withResolvers<void>();
       // 이 시험이 연 중계의 inbound 소켓 듣기만 본다(그 열기의 호출 문맥).
       const relay = watchingListensDuring(
-        onTestFinished,
+        folders,
         (address, server) => {
           if (
             typeof address === "string" &&
@@ -1580,17 +1596,31 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     }
   );
 
-  // 대역이 붙잡은 닫기는 본문이 풀지 못한 채 끝나도 대역의 reset(afterEach)이 이 시험의 소유자를 통해 푼다(#286 PR #299 외부 리뷰
-  // 2회차 STD-1). 본문이 실패하면 아무도 풀지 않아 hub·중계 닫기(onTestFinished)가 그 닫기에 걸렸다. vitest는 afterEach를 모든
-  // onTestFinished보다 먼저 부른다(5.0.5 러너 `test.afterEach` 다음 `test.onFinished`, 본문이 실패한 시험으로 실행해 확인). 이 시험의
-  // 소유자의 끝은 본문이 등록한 정리 뒤에 돈다(`holdsTest` fixture가 본문 전에 그 시험의 첫 onTestFinished로 등록). 본문이 등록한
-  // 정리가 돌 때 소유자는 reset을 거쳤고 아직 끝나지 않았다(#286 PR #300 외부 리뷰 2회차).
+  // 대역이 붙잡은 닫기는 본문이 풀지 못한 채 끝나도 그 시험 자원 소유자의 정리가 첫 동기 단계에서 이 시험의 붙잡는 것을 통해 푼다
+  // (#286 PR #299 외부 리뷰 2회차 STD-1). 본문이 실패하면 아무도 풀지 않아 hub·중계 닫기가 그 닫기에 걸렸다. 풀기는 hub를 놓는
+  // 단계보다 앞이라(같은 사슬의 첫 동기 단계) 다른 hook의 순서에 기대지 않는다. 본문이 맡긴 확인은 hub를 놓은 뒤, 붙잡는 것의 끝(본문
+  // 전에 맡긴 판정)보다 먼저 돈다: 그때 붙잡는 것은 reset을 거쳤고 아직 끝나지 않았다(#286 PR #300 외부 리뷰 2회차). 본문은 붙잡힌
+  // 닫기를 풀지 않고 끝나므로, 풀리지 않으면 hub를 놓는 단계가 상한으로 실패해 이 시험이 실패한다.
   holdsTest(
-    "lets the double's reset release a held relay close the body never released",
+    "lets the owner's cleanup release a held relay close the body never released",
     async ({ holds }) => {
-      onTestFinished(() => expect(holds.state).toBe("givenUp"));
+      /** 본문이 시작한 중계 닫기와 그 폴더. 정리의 확인이 hub를 놓은 뒤 본다. */
+      const opened: { directory?: string; closing?: Promise<void> } = {};
+      folders.own(async () => {
+        expect(holds.state).toBe("givenUp");
+        await within(
+          opened.closing ??
+            Promise.reject(new Error("the body did not close the relay")),
+          5_000,
+          "the relay did not close"
+        );
+        expect(
+          opened.directory !== undefined && existsSync(opened.directory)
+        ).toBe(false);
+      }, "the check after the hub closed");
       const { relays } = hub();
       const relay = relays.open({ identity, required: [] });
+      opened.directory = relay.directory;
       const held = holds.gate();
       const caught = Promise.withResolvers<void>();
       serverFaults.heldClose.mockImplementation(() => caught.resolve());
@@ -1599,11 +1629,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         held,
       };
       await ready(relay);
-      const closing = relay.close();
+      opened.closing = awaitedLater(relay.close());
       await within(caught.promise, 5_000, "the relay's close was not held");
-      resetRefusing();
-      await within(closing, 5_000, "the relay did not close");
-      expect(existsSync(relay.directory)).toBe(false);
     }
   );
 
@@ -1625,7 +1652,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     );
     const { port } = server.address() as net.AddressInfo;
     const holding = <T>(call: () => T, onHeld?: (socket: net.Socket) => void) =>
-      holdingConnectsDuring(onTestFinished, port, call, onHeld);
+      holdingConnectsDuring(folders, port, call, onHeld);
     return { port, holding };
   };
   /** egress.sock에 CONNECT나 절대 주소 GET의 머리를 쓰는 연결. 만든 직후 정리에 맡기고, 만든 순간부터 들은 닫힘을 돌려준다. */
@@ -1783,7 +1810,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       looked,
       result: { held, result: relay },
     } = answeringNamesDuring(
-      onTestFinished,
+      folders,
       {
         host: "relay-retry.test",
         addresses: ["127.0.0.1", "127.0.0.1", "127.0.0.1"],
@@ -1836,7 +1863,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         looked,
         result: { held, result: relay },
       } = answeringNamesDuring(
-        onTestFinished,
+        folders,
         { host: "relay-late.test", addresses: ["127.0.0.1"] },
         () => holding(() => relays.open({ identity, required: [] }))
       );
@@ -2079,7 +2106,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const {
         fault,
         result: { held, result: relay },
-      } = failingInterfacesDuring(onTestFinished, "ENOMEM", () =>
+      } = failingInterfacesDuring(folders, "ENOMEM", () =>
         holding(() => relays.open({ identity, required: [] }))
       );
       await ready(relay);
@@ -2124,7 +2151,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     setResearch([]);
     // 주소 조회에는 고를 경로가 없으므로, 결함을 이 시험이 부른 다시 보기에 묶는다.
     const { fault, result: revalidating } = failingInterfacesDuring(
-      onTestFinished,
+      folders,
       "ENOMEM",
       (armed) => {
         armed.failing = true;
@@ -2161,9 +2188,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const {
         fault,
         result: { looked, result: relay },
-      } = failingInterfacesDuring(onTestFinished, "ENOMEM", (armed) =>
+      } = failingInterfacesDuring(folders, "ENOMEM", (armed) =>
         answeringNamesDuring(
-          onTestFinished,
+          folders,
           { host, addresses: ["127.0.0.1"] },
           () => relays.open({ identity, required: [] }),
           () => {

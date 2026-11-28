@@ -9,6 +9,7 @@ import type * as httpModule from "node:http";
 import type * as netModule from "node:net";
 import path from "node:path";
 import { test, vi } from "vitest";
+import type { ArmingOwner } from "@babojubot/process/call-arming";
 import { attemptAll, hasErrorCode, parseIp } from "@babojubot/contracts";
 import { within } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
@@ -24,7 +25,8 @@ import {
 // 진짜로 간다.
 //
 // 시험 파일에서: `vi.mock("node:net", async (importOriginal) => (await import("./connect-failure-support.ts")).failingNet(await importOriginal()))`
-// (`http.request`로 붙는 코드면 `node:http`와 `failingHttp`). 시험이 끝나면 `resetRefusing()`으로 푼다.
+// (`http.request`로 붙는 코드면 `node:http`와 `failingHttp`). 결함 무장과 무장이 얻는 것(붙잡은 연결)은 그 시험의 자원 소유자
+// (`testFolders()`)가 맡고, 경로로 고른 서버 결함(`serverFaults`)은 그 소유자의 정리 단계로 되돌린다(`resetServerFaults`).
 //
 // 같은 대역은 서버 경계(`net.createServer`·`http.createServer`)도 감싼다. 정한 파일 소켓 경로에서 듣는 서버의 닫기(`serverFaults`, 그
 // 시험이 연 중계의 경로), 그 시험이 부른 호출 안의 듣기(`failingListensDuring`)·닫기(`failingRelayClosesDuring`)가 그 오류로 실패하고,
@@ -32,9 +34,17 @@ import {
 // 답한다. 정한 것이 없으면 진짜 서버와 같다.
 //
 // 시험이 붙잡는 순간(닫기, 조회)과 콜백 안 기다림은 그 시험의 소유자에 건다(`holds.gate()`·`holds.until`). 소유자는 시험 문맥으로만
-// 받는다(`holdsTest`의 `holds`).
+// 받는다(`holdingTest(시험 자원의 소유자)`의 `holds`).
 // 대역의 붙잡기(`serverFaults.holdClose`)는 `holds.gate()`가 만든 것만 받는다. 대역의 기록 가운데 설정을 읽은 뒤 비동기 콜백에서
 // 남기는 것(실패시킨 닫기)은 그 결함을 정한 시험이 소유한다. 부르는 순간 같은 동기 구간에서 남기는 기록만 모듈 칸(`vi.fn`)에 둔다.
+
+/**
+ * 시험 자원의 소유자(`testFolders()`): 결함 무장을 맡고(정리의 첫 동기 단계에서 끝냄) 무장의 문맥에서 얻는 것을 받으며, 얻는 것이 없는
+ * 정리 단계(판정·기록 확인)를 같은 사슬에 받는다.
+ */
+export type Owner = ArmingOwner & {
+  own(step: () => Promise<unknown>, what?: string): void;
+};
 
 const gateBrand: unique symbol = Symbol("gate");
 /** 시험이 붙잡은 일을 놓는 gate. 본문이 `open()`으로 열면 `until`이 `"opened"`로 풀린다. */
@@ -44,7 +54,7 @@ export type Gate = {
   readonly [gateBrand]: true;
 };
 
-/** 대역의 reset이 붙잡힌 기다림을 포기시킬 때의 거절. 무엇을 포기했는지(`what`)를 밝힌다. 포기하는 자리는 모두 이 문구를 쓴다. */
+/** 붙잡는 것의 소유자가 정리에서 붙잡힌 기다림을 포기시킬 때의 거절(`giveUp`). 무엇을 포기했는지(`what`)를 밝힌다. 포기하는 자리는 모두 이 문구를 쓴다. */
 export function givenUpAtReset(what: string) {
   return new Error(`${what} was given up at the double's reset`);
 }
@@ -61,7 +71,7 @@ export type Holds = {
 };
 
 /**
- * 붙잡는 것의 소유자 하나(#286 PR #300 외부 리뷰 2회차 STD-1). 상태는 `"open"` → `"givenUp"`(대역의 reset) → `"ended"`(시험 수명의
+ * 붙잡는 것의 소유자 하나(#286 PR #300 외부 리뷰 2회차 STD-1). 상태는 `"open"` → `"givenUp"`(시험 자원 소유자 정리의 reset) → `"ended"`(시험 수명의
  * 끝)로만 간다. 등록은 `"open"`일 때만 한다. 그 뒤의 시도는 등록하지 않고 곧바로 답하며(기다림은 `givenUpAtReset(what)`으로 거절, gate는 `"reset"`으로 풀림) 늦은 등록 목록에 남는다.
  * - `giveUp()`: 첫 동기 단계에서 등록을 닫고, 등록된 기다림을 `givenUpAtReset(what)`으로 풀고(사건이 오지 않은 채 닿은 것으로 기억),
  *   gate를 `"reset"`으로 연다. 던지지 않고, 여러 번 불러도 된다.
@@ -101,9 +111,8 @@ export function holdsOwner() {
       return state;
     },
     /**
-     * gate 하나를 만든다. 만드는 순간 그 해제를 소유자에 맡긴다: 본문이 열지 못한 채 시험이 끝나도(본문 실패) afterEach의
-     * `resetRefusing()`이 `"reset"`으로 연다. vitest는 afterEach를 그 시험의 모든 onTestFinished보다 먼저 부르므로(5.0.5 러너:
-     * `test.afterEach` 다음 `test.onFinished`, 본문이 실패한 시험으로 실행해 확인) gate에 걸린 hub·중계 닫기(onTestFinished)보다 먼저
+     * gate 하나를 만든다. 만드는 순간 그 해제를 소유자에 맡긴다: 본문이 열지 못한 채 시험이 끝나도(본문 실패) 시험 자원 소유자의
+     * 정리가 첫 동기 단계에서 `"reset"`으로 연다(`holdingTest`). 그 정리가 hub·중계를 놓는 단계는 그 뒤라 gate에 걸린 닫기보다 먼저
      * 풀린다. 본문의 `open()`과 reset 가운데 먼저 부른 것 하나만 효과가 있다. 붙잡힌 일의 해제일 뿐 그 일의 끝(닫힘) 확인은 그 일의
      * 정리가 따로 한다. 등록이 닫힌 뒤에 만들면 이미 `"reset"`으로 풀린 gate다.
      */
@@ -123,8 +132,8 @@ export function holdsOwner() {
     },
     /**
      * 콜백(정책 hook, 대역 구현) 안에서 사건 `event`를 기다리는 길. 사건의 결과를 그대로 돌려주고(이행·거절 모두), 사건이 오기 전에
-     * 소유자의 reset(`resetRefusing()`, afterEach)이 오면 `givenUpAtReset(what)`으로 거절한다. reset은 그 시험의 hub·중계 닫기
-     * (onTestFinished)보다 먼저 돌므로 본문이 실패해 사건이 오지 않아도 콜백의 기다림은 시험 뒤에 남지 않는다. reset 뒤에 시작한
+     * 소유자의 reset(`giveUp`, 시험 자원 소유자 정리의 첫 동기 단계)이 오면 `givenUpAtReset(what)`으로 거절한다. reset은 그 시험의
+     * hub·중계를 놓는 단계보다 먼저 돌므로 본문이 실패해 사건이 오지 않아도 콜백의 기다림은 시험 뒤에 남지 않는다. reset 뒤에 시작한
      * 기다림은 등록하지 않고 곧바로 거절한다(사건이 이미 왔어도: 거절이 race의 첫 원소다). 사건에는 늘 처리기를 단다(race).
      * 바깥 기다림의 상한은 바깥 기다림만 끝내므로 이 해제를 대신하지 못한다. 콜백은 이것을 시험이 소유한 칸에 `awaitedLater`로 담고 그
      * 칸을 기다린다. 본문은 답을 받은 뒤 답 내용을 단언하기 전에 그 칸을 상한 안에서 받아, 사건으로 풀렸는지(이행) 단언하고 사건의
@@ -185,39 +194,26 @@ export function holdsOwner() {
   };
 }
 
-/** 지금 시험의 소유자(`holdsTest`가 열고 그 끝이 비운다). 대역의 reset(`resetRefusing`)만 본다. 내보내지 않는다: 콜백이 불릴 때
- * 지금의 소유자를 찾으면 앞 시험의 늦은 콜백이 다음 시험의 소유자에 등록된다(#286 PR #300 외부 리뷰 3회차). */
-let thisTest: ReturnType<typeof holdsOwner> | undefined;
-
 /**
- * 대역이 붙잡는 것(gate·콜백 안 기다림)을 쓰는 시험. 소유자는 그 시험의 문맥(`holds`)으로만 받는다:
- * `holdsTest("…", async ({ holds }) => …)`, 표 시험은 `holdsTest.for(표)("…", async (row, { holds }) => …)`.
- * fixture는 본문 전에 소유자를 열고 그 끝을 그 시험의 onTestFinished로 등록한다. vitest는 onTestFinished를 등록 역순으로 부르므로
- * (5.0.5 러너 `callTestHooks(…, "stack")`) 본문이 등록한 hub·중계·listener 닫기 뒤, 맨 나중에 돈다. 그 끝이 사건이 오지 않은 기다림과
- * reset 뒤의 시도를 그 시험의 실패로 알린다. fixture의 `use` 뒤(정리 단계)에는 아무것도 두지 않는다: 그 단계는 onTestFinished보다
- * 먼저 돌아 본문 정리 중의 늦은 시도를 놓친다. 앞 시험의 소유자가 아직 열려 있으면(그 끝이 돌지 않음) 던진다.
+ * 대역이 붙잡는 것(gate·콜백 안 기다림)을 쓰는 시험. 붙잡는 것의 소유자는 그 시험의 문맥(`holds`)으로만 받는다:
+ * `const holdsTest = holdingTest(owner)`로 그 파일의 시험 자원 소유자(`testFolders()`)에 묶고 `holdsTest("…", async ({ holds }) => …)`,
+ * 표 시험은 `holdsTest.for(표)("…", async (row, { holds }) => …)`. fixture는 본문 전에 그 소유자의 정리 사슬에 둘을 맡긴다.
+ * - reset(`giveUp`): 무장의 끝과 함께 정리의 첫 동기 단계에서 등록을 닫고 붙잡은 것을 푼다(그 뒤 hub·중계를 놓는 단계가 gate에 걸리지
+ *   않는다).
+ * - 끝(`end`): 본문보다 먼저 맡긴 판정이라 본문이 얻은 hub·중계를 놓은 뒤에 돌고, 사건이 오지 않은 기다림과 reset 뒤의 시도를 그
+ *   시험의 실패로 알린다.
+ * 다른 hook(afterEach·onTestFinished)의 순서에 기대지 않는다.
  */
-export const holdsTest = test.extend<{ holds: Holds }>({
-  holds: async ({ onTestFinished }, use) => {
-    if (thisTest)
-      throw new Error("the previous test's holds did not end before this test");
-    const owner = holdsOwner();
-    thisTest = owner;
-    onTestFinished(() => {
-      thisTest = undefined;
-      owner.end();
-    });
-    await use(owner.holds);
-  },
-});
-
-export const refusing = {
-  /**
-   * 대역이 붙잡고 있는 연결(`holdingConnectsDuring`). `resetRefusing()`이 새 묶음으로 바꿔 끼우고 앞 묶음의 연결을 포기시킨다. 대역은
-   * 불린 순간 지금의 묶음을 잡고 그 묶음에만 넣고 뺀다.
-   */
-  held: { sockets: new Set<netModule.Socket>() },
-};
+export function holdingTest(owner: Owner) {
+  return test.extend<{ holds: Holds }>({
+    holds: async ({}, use) => {
+      const holding = holdsOwner();
+      owner.own(async () => holding.end(), "the test's holds");
+      owner.ownArming(() => holding.giveUp());
+      await use(holding.holds);
+    },
+  });
+}
 
 /** 서버 경계의 결함. 정한 것이 없으면 대역이 만든 서버도 진짜와 같다. */
 export const serverFaults = {
@@ -246,17 +242,11 @@ export const serverFaults = {
 };
 
 /**
- * 대역을 시험 시작 전 모양으로 되돌리고 붙잡은 것을 모두 푼다(afterEach). 이 시험의 소유자는 등록을 닫고 붙잡은 것을 푼다(`giveUp`).
- * 던지지 않는다: 사건이 오지 않은 기다림과 reset 뒤의 시도는 그 시험 수명의 끝(`holdsTest`가 등록한 것)이 알린다.
+ * 경로로 고른 서버 결함(`serverFaults`)을 시험 시작 전 모양으로 되돌린다. 그 시험 자원 소유자의 정리 단계로 둔다(시험마다 맨 먼저
+ * 맡겨 맨 나중에 놓으므로, 버려진 호출과 hub·중계를 놓은 뒤에 되돌린다). 붙잡은 것의 해제와 무장의 끝은 그 소유자가 정리의 첫 동기
+ * 단계에서 하고, 붙잡은 연결은 무장을 맡은 소유자가 놓는다.
  */
-export function resetRefusing() {
-  thisTest?.giveUp();
-  const { held } = refusing;
-  refusing.held = { sockets: new Set() };
-  for (const socket of held.sockets)
-    socket.destroy(
-      Object.assign(givenUpAtReset("a held connect"), { code: "ECONNABORTED" })
-    );
+export function resetServerFaults() {
   serverFaults.close = undefined;
   serverFaults.holdClose = undefined;
   serverFaults.heldClose.mockReset();
@@ -382,20 +372,26 @@ function failedSocket(real: typeof netModule, failure: Error) {
 }
 
 /**
- * 붙지 않고 연결 중으로 남는 소켓(`holdingConnectsDuring`). 끊기면 실제 연결 중 소켓처럼 `close`를 낸다. 대역이 불린 순간 잡은 묶음
- * (`held`)에 넣고 그 묶음에서 빼며, 그 결함의 기록(`fault.held`)에 남기고 `fault.onHeld`를 부른다.
+ * 붙지 않고 연결 중으로 남는 소켓(`holdingConnectsDuring`). 그 결함의 기록(`fault.held`)에 남기고 `fault.onHeld`를 부른다. 만든
+ * 순간부터 닫힘을 듣는다(`closed`). 끊기면 실제 연결 중 소켓처럼 `close`를 낸다.
  */
-function heldSocket(
-  real: typeof netModule,
-  held: (typeof refusing)["held"],
-  fault: HoldConnectFault
-) {
+function heldSocket(real: typeof netModule, fault: HoldConnectFault) {
   const socket = new real.Socket();
-  held.sockets.add(socket);
-  socket.once("close", () => held.sockets.delete(socket));
+  const closed = new Promise<void>((resolve) =>
+    socket.once("close", () => resolve())
+  );
   fault.held.push(socket);
   fault.onHeld(socket);
-  return socket;
+  return { socket, closed };
+}
+
+/** 붙잡은 연결을 놓는다: 아직 열려 있으면 ECONNABORTED로 끊고, 닫힘(`close`)을 확인한다. */
+async function releaseHeld({ socket, closed }: ReturnType<typeof heldSocket>) {
+  if (!socket.destroyed)
+    socket.destroy(
+      Object.assign(givenUpAtReset("a held connect"), { code: "ECONNABORTED" })
+    );
+  await closed;
 }
 
 /**
@@ -406,11 +402,19 @@ export function failingNet(real: typeof netModule) {
   const passThrough = real.connect as (...args: unknown[]) => netModule.Socket;
   const connect = ((...args: unknown[]) => {
     // 설정과 기록 칸은 불린 순간 잡는다(tests/hoisted-state-at-call).
-    const { held } = refusing;
     const hold = holdConnectCalls.current();
     const refuse = connectCalls.current();
-    if (hold && connectTarget(args[0])?.port === hold.port)
-      return heldSocket(real, held, hold);
+    // 붙잡은 연결은 그 무장을 맡은 소유자가 얻는다: 등록한 뒤 만들고(끝난 무장·닫힌 소유자면 만들지 않고 던진다), 그 정리가 끊고
+    // 닫힘을 확인한다.
+    const held =
+      hold && connectTarget(args[0])?.port === hold.port
+        ? holdConnectCalls.acquire(
+            (fault) => heldSocket(real, fault),
+            releaseHeld,
+            "a held connect"
+          )
+        : undefined;
+    if (held) return held.socket;
     const refused = refusal(refuse, args[0]);
     if (!refused) return passThrough(...args);
     refuse?.dialed.push(refused.target);
@@ -556,16 +560,16 @@ const closeCalls = callArming<CloseFault>();
 
 /**
  * 제품 호출 `call`(그 시험이 부른 것, 그것이 만든 중계의 처리기 포함)이 `port`로 붙는 연결(`net.connect`·`createConnection`·
- * `http.request`)을 `code`의 연결 오류로 실패시킨다. 실패는 실제 연결에서 나오는 오류와 같은 모양(`code`·`syscall`)이다. 무장의 끝은
- * `own`(그 시험의 정리)에 맡긴다. 실패시킨 대상(`dialed`)과 호출의 결과를 돌려준다.
+ * `http.request`)을 `code`의 연결 오류로 실패시킨다. 실패는 실제 연결에서 나오는 오류와 같은 모양(`code`·`syscall`)이다. 무장은
+ * 그 시험의 자원 소유자(`owner`)가 맡는다. 실패시킨 대상(`dialed`)과 호출의 결과를 돌려준다.
  */
 export function failingConnectsDuring<T>(
-  own: (step: () => Promise<void>) => void,
+  owner: Owner,
   { port, code }: { port: number; code: string },
   call: () => T
 ) {
   const fault: ConnectFault = { port, code, dialed: [] };
-  const result = connectCalls.run(fault, call, own);
+  const result = connectCalls.run(fault, call, owner);
   return {
     dialed: fault.dialed as ReadonlyArray<ConnectFault["dialed"][number]>,
     result,
@@ -574,34 +578,34 @@ export function failingConnectsDuring<T>(
 
 /**
  * 제품 호출 `call`(그 시험이 부른 것, 그것이 만든 중계의 처리기 포함)이 `port`로 붙는 연결(`net.connect`·`createConnection`)을 붙지
- * 않은 채 붙잡는다(연결 중인 소켓). 그 소켓은 부른 쪽이 끊거나 `resetRefusing()`이 ECONNABORTED로 포기시킬 때까지 연결 중으로 남는다.
- * 붙잡을 때마다 `onHeld`를 그 소켓으로 부른다. 무장의 끝은 `own`(그 시험의 정리)에 맡긴다. 붙잡은 소켓(`held`)과 호출의 결과를
+ * 않은 채 붙잡는다(연결 중인 소켓). 그 소켓은 부른 쪽이 끊거나 무장을 맡은 소유자(`owner`)의 정리가 ECONNABORTED로 끊고 닫힘을
+ * 확인할 때까지 연결 중으로 남는다. 붙잡을 때마다 `onHeld`를 그 소켓으로 부른다. 무장이 끝난 뒤에는 붙잡지 않는다. 붙잡은 소켓(`held`)과 호출의 결과를
  * 돌려준다. 시험은 `held`로 붙잡기가 그 호출에서 났는지(또는 나지 않았는지) 단언한다.
  */
 export function holdingConnectsDuring<T>(
-  own: (step: () => Promise<void>) => void,
+  owner: Owner,
   port: number,
   call: () => T,
   onHeld: (socket: netModule.Socket) => void = () => {}
 ) {
   const fault: HoldConnectFault = { port, held: [], onHeld };
-  const result = holdConnectCalls.run(fault, call, own);
+  const result = holdConnectCalls.run(fault, call, owner);
   return { held: fault.held as readonly netModule.Socket[], result };
 }
 
 /**
  * 제품 호출 `call`(그 시험이 부른 것, 그것이 만든 중계의 처리기 포함)이 이름 `host`를 물으면(`node:dns/promises`의 `lookup`)
- * `addresses`로 답한다. 물을 때마다 `onLooked`를 부른다. 무장의 끝은 `own`에 맡긴다. 물은 이름과 옵션(`looked`)과 호출의 결과를
+ * `addresses`로 답한다. 물을 때마다 `onLooked`를 부른다. 무장은 `owner`가 맡는다. 물은 이름과 옵션(`looked`)과 호출의 결과를
  * 돌려준다.
  */
 export function answeringNamesDuring<T>(
-  own: (step: () => Promise<void>) => void,
+  owner: Owner,
   { host, addresses }: { host: string; addresses: string[] },
   call: () => T,
   onLooked: () => void = () => {}
 ) {
   const fault: NameFault = { host, addresses, looked: [], onLooked };
-  const result = nameCalls.run(fault, call, own);
+  const result = nameCalls.run(fault, call, owner);
   return {
     looked: fault.looked as ReadonlyArray<NameFault["looked"][number]>,
     result,
@@ -611,44 +615,44 @@ export function answeringNamesDuring<T>(
 /**
  * 제품 호출 `call`(그 시험이 부른 것)이 실패시키지 않은 듣기를 시작할 때마다 그 직후(진짜 `listen`을 부른 같은 동기 구간) 그 첫
  * 인수(주소·포트)와 서버로 `watch`를 부른다. 시험이 듣기 시도가 끝나기 전의 순간을 상태로 잡거나 그 서버를 정리에 맡길 때 쓴다.
- * 제품의 `listen` 호출 안에서 불리므로 던지지 않는다. 무장의 끝은 `own`에 맡긴다.
+ * 제품의 `listen` 호출 안에서 불리므로 던지지 않는다. 무장은 `owner`가 맡는다.
  */
 export function watchingListensDuring<T>(
-  own: (step: () => Promise<void>) => void,
+  owner: Owner,
   watch: (address: unknown, server: netModule.Server) => void,
   call: () => T
 ): T {
-  return listenWatchCalls.run({ watch }, call, own);
+  return listenWatchCalls.run({ watch }, call, owner);
 }
 
 /**
  * 제품 호출 `call`(그 시험이 부른 것)이 파일 소켓 경로로 듣는 자리 가운데 `at`에 맞는 것의 듣기를 `code`의 오류(`error` 이벤트)로
- * 끝낸다(그 서버는 듣지 않는다). 무장의 끝은 `own`(그 시험의 정리)에 맡긴다. 그 호출의 결과(`result`)와 실패시킨 주소(`refused`)를
+ * 끝낸다(그 서버는 듣지 않는다). 무장은 `owner`(그 시험의 자원 소유자)가 맡는다. 그 호출의 결과(`result`)와 실패시킨 주소(`refused`)를
  * 돌려준다. 시험은 `refused`로 결함이 그 자리에서 났음을 단언한다.
  */
 export function failingListensDuring<T>(
-  own: (step: () => Promise<void>) => void,
+  owner: Owner,
   at: (address: string) => boolean,
   call: () => T,
   code = "EACCES"
 ) {
   const fault: ListenFault = { code, at, refused: [] };
-  const result = listenCalls.run(fault, call, own);
+  const result = listenCalls.run(fault, call, owner);
   return { refused: fault.refused as readonly string[], result };
 }
 
 /**
- * 결함 `fault`가 실패시킨 닫기로 중계가 남긴 폴더를 정리(`own`)에 맡긴다. `closing`은 그 중계들의 닫기 전부가 끝나는 promise를 돌려준다.
+ * 결함 `fault`가 실패시킨 닫기로 중계가 남긴 폴더를 그 시험의 자원 소유자(`owner`)의 정리 단계로 맡긴다. `closing`은 그 중계들의 닫기 전부가 끝나는 promise를 돌려준다.
  * 정리는 그 닫기가 끝나기를 상한 안에서 기다린다. 상한을 넘기면 서버가 남았을 수 있으므로 지우지 않고 그 이유로 실패한다. 닫기가
  * 대역이 실패시킨 닫기만으로 거절했을 때만(`keptByDouble`) 대역이 실패를 알린 주소의 폴더를 지운다. 대역과 무관한 거절은 던지고
  * 지우지 않는다. 대역이 실패를 알렸는데 닫기가 이행했다면 맞지 않으므로 던진다.
  */
 function ownKeptRelays(
-  own: (step: () => Promise<void>) => void,
+  owner: Owner,
   fault: CloseFault,
   closing: () => Promise<unknown>
 ) {
-  own(async () => {
+  owner.own(async () => {
     const ended = await within(
       closing().then(
         () => ({ failure: undefined }),
@@ -681,25 +685,25 @@ function ownKeptRelays(
         (address) => () => removeFolderWithin(path.dirname(address))
       )
     );
-  });
+  }, "the relays a close fault kept");
 }
 
 /**
  * `at`에 맞는 중계 서버의 닫기가 실패를 알리게 하고(`serverFaults.close`, 서버는 실제로 닫힌다), 그 실패로 중계가 남긴 폴더를
- * 정리(`own`, `ownKeptRelays`)에 맡긴다. `at`은 그 시험만의 경로(그 시험이 연 중계의 소켓)를 골라야 한다. `closing`은 그 중계들의
+ * 소유자의 정리 단계(`ownKeptRelays`)로 맡긴다. `at`은 그 시험만의 경로(그 시험이 연 중계의 소켓)를 골라야 한다. `closing`은 그 중계들의
  * 닫기 전부가 끝나는 promise를 돌려준다(시험이 이미 시작한 닫기면 그 promise를 그대로: 중계의 `close`는 한 번이라 다시 불러도 같은
  * 결과지만, hub의 `close`는 남은 중계만 닫으므로 시험이 부른 것을 넘긴다). 대역이 실패를 알린 주소(`failedAt`, 이 결함이 소유한
  * 기록)를 돌려준다.
  */
 export function failingRelayCloses(
-  own: (step: () => Promise<void>) => void,
+  owner: Owner,
   at: (address: string) => boolean,
   closing: () => Promise<unknown>,
   code = "EBUSY"
 ) {
   const fault: CloseFault = { code, at, failedAt: [], closing: [] };
   serverFaults.close = fault;
-  ownKeptRelays(own, fault, closing);
+  ownKeptRelays(owner, fault, closing);
   return { failedAt: fault.failedAt as readonly string[] };
 }
 
@@ -710,17 +714,16 @@ export function failingRelayCloses(
  * 않았음을 단언해 문맥이 끊긴 채 통과하지 않게 한다.
  */
 export function failingRelayClosesDuring<T>(
-  own: (step: () => Promise<void>) => void,
+  owner: Owner,
   at: (address: string) => boolean,
   call: () => Promise<T>,
   code = "EBUSY"
 ) {
   const fault: CloseFault = { code, at, failedAt: [], closing: [] };
-  // 정리는 제품 호출 전에 등록한다(획득 즉시 등록). 남긴 폴더 정리를 먼저, 무장의 끝(`run`이 호출 전에 `own`에 맡김)을 그 뒤에
-  // 등록해 무장이 먼저 끝난다(시험의 정리는 등록의 거꾸로 돈다). 그 뒤에 시작한 닫기는 결함에 걸리지 않고, 끝 전에 시작한 닫기는
-  // 정리가 그 끝을 기다린 뒤 기록을 읽는다(`closing`). 정리는 시험이 끝난 뒤에 돌아 그때는 호출의 결과가 있다: 호출이 결과를
+  // 정리는 제품 호출 전에 같은 소유자에 맡긴다. 무장의 끝(`run`이 호출 전에 맡김)은 그 정리의 첫 동기 단계라 남긴 폴더 정리보다
+  // 늘 먼저다: 그 뒤에 시작한 닫기는 결함에 걸리지 않고, 끝 전에 시작한 닫기는 정리가 그 끝을 기다린 뒤 기록을 읽는다(`closing`). 정리는 시험이 끝난 뒤에 돌아 그때는 호출의 결과가 있다: 호출이 결과를
   // 돌려주기 전에 던져도 그 실패를 거절된 결과로 받는다(정리가 아직 없는 결과를 읽어 원래 실패에 다른 실패를 덧붙이지 않는다).
-  ownKeptRelays(own, fault, () => result);
+  ownKeptRelays(owner, fault, () => result);
   const result = awaitedLater(
     closeCalls.run(
       fault,
@@ -731,7 +734,7 @@ export function failingRelayClosesDuring<T>(
           return Promise.reject(error);
         }
       },
-      own
+      owner
     )
   );
   return { failedAt: fault.failedAt as readonly string[], result };

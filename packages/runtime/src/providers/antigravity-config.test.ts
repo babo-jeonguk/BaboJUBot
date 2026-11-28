@@ -145,32 +145,35 @@ const script = (
   preload = interrupt
 ) =>
   new Promise<{ status: number; stderr: string }>((resolve) => {
-    const child = execFile(
-      process.execPath,
-      [
-        "--import",
-        `data:text/javascript,${encodeURIComponent(preload)}`,
-        configScriptFile,
-        JSON.stringify([ownerMark]),
-      ],
-      {
-        cwd,
-        env: {
-          ...(process.env.SystemRoot
-            ? { SystemRoot: process.env.SystemRoot }
-            : {}),
-          PLAN: JSON.stringify(plan),
+    // 정리에 등록한 뒤 띄운다: 시험이 결과를 기다리기 전에 끊겨도 정리가 자식을 끄고 끝과 출력 닫힘을 확인한 뒤에만 폴더를 지운다.
+    const child = folders.ownChild(() =>
+      execFile(
+        process.execPath,
+        [
+          "--import",
+          `data:text/javascript,${encodeURIComponent(preload)}`,
+          configScriptFile,
+          JSON.stringify([ownerMark]),
+        ],
+        {
+          cwd,
+          env: {
+            ...(process.env.SystemRoot
+              ? { SystemRoot: process.env.SystemRoot }
+              : {}),
+            PLAN: JSON.stringify(plan),
+          },
         },
-      },
-      (error, _stdout, stderr) =>
-        resolve({
-          status: error
-            ? typeof error.code === "number"
-              ? error.code
-              : -1
-            : 0,
-          stderr: String(stderr),
-        })
+        (error, _stdout, stderr) =>
+          resolve({
+            status: error
+              ? typeof error.code === "number"
+                ? error.code
+                : -1
+              : 0,
+            stderr: String(stderr),
+          })
+      )
     );
     // 계획에 따라 자식은 입력을 읽기 전에 끝날 수 있다. 그때의 쓰기 오류(EPIPE)는 예상된 것이며 결과는 종료 코드로 본다.
     child.stdin!.on("error", () => {});

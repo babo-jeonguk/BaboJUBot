@@ -166,19 +166,25 @@ describe.each(readers)(
         await mkdir(projects, { recursive: true });
         const fifo = path.join(projects, `${session}.jsonl`);
         execFileSync("mkfifo", [fifo], { timeout: 10_000 });
-        // 열기가 멈춰 있으면 쓰는 쪽으로 한 번 열어 풀어 준다. 읽는 쪽이 없으면(이미 끝남) ENXIO다.
-        folders.own(async () => {
-          try {
-            closeSync(
-              openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
-            );
-          } catch (error) {
-            if (!hasErrorCode("ENXIO")(error)) throw error;
-          }
-        }, "fifo writer");
         const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
         onTestFinished(() => warned.mockRestore());
-        expect(await readTranscript(home, session)).toBeUndefined();
+        // 읽기는 정리에 등록한 뒤 시작한다. 정리는 열기가 멈춰 있으면 쓰는 쪽으로 한 번 열어 풀어 주고(읽는 쪽이 없으면, 이미 끝났으면
+        // ENXIO), 그 읽기가 돌아오기를 확인한 뒤에만 폴더를 지운다.
+        const { reading } = folders.acquire(
+          () => ({ reading: readTranscript(home, session) }),
+          async (started) => {
+            try {
+              closeSync(
+                openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
+              );
+            } catch (error) {
+              if (!hasErrorCode("ENXIO")(error)) throw error;
+            }
+            await Promise.allSettled([started.reading]);
+          },
+          "the transcript read"
+        );
+        expect(await reading).toBeUndefined();
         // 기록 자리의 특수 파일은 기록이 없는 것이 아니라 확인하지 못한 것이다. 건너뛰되 그 까닭을 남긴다(#286 PR 1 parent 점검).
         expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
           "[provider] a Claude session transcript is not a regular file",

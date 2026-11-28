@@ -10,15 +10,15 @@ type StoppableTree = Pick<LaunchedTree, "stop">;
  * `testFolders`를 만들면 던진다(어느 폴더 정리가 트리를 맡는지 모르게 되므로, 아는 모양 하나만 받는다). 모듈 상태는 시험 파일마다
  * 따로다(vitest가 파일마다 모듈을 새로 읽는다).
  */
-let treeOwner: (<T extends StoppableTree>(tree: T) => T) | undefined;
+let treeOwner: (<T extends StoppableTree>(launch: () => T) => T) | undefined;
 /** 이 시험 파일에 공용 실행 경계 대역(`owningLaunchTree`)이 걸렸는가. */
 let boundary = false;
 
 /**
  * 공용 실행(`launchTree`)의 경계 대역. 시험 파일에서
  * `vi.mock("@babojubot/process", async (original) => (await import("./test-folders.ts")).owningLaunchTree(await original()))`로
- * 건다(연결 실패 대역 `connect-failure-support.ts`와 같은 쓰임). 띄운 트리마다 그 파일의 `testFolders`가 실제 끄기를 띄운 직후
- * 폴더 정리에 맡긴다(`treeScene`). 맡을 `testFolders`가 없으면 띄우지 않고 던진다.
+ * 건다(연결 실패 대역 `connect-failure-support.ts`와 같은 쓰임). 트리마다 그 파일의 `testFolders`에 먼저 등록한 뒤 띄우고, 정리가
+ * 그 실제 끄기를 판정한다(`treeScene`). 맡을 `testFolders`가 없거나 그 정리가 이미 시작됐으면 띄우지 않고 던진다.
  */
 export function owningLaunchTree<
   P extends { launchTree: (...args: never[]) => StoppableTree },
@@ -29,7 +29,7 @@ export function owningLaunchTree<
       throw new Error(
         "no test folder owns the trees launched in this file; create testFolders() before launching"
       );
-    return treeOwner(real.launchTree(...args));
+    return treeOwner(() => real.launchTree(...args));
   }) as P["launchTree"];
   return { ...real, launchTree };
 }
@@ -66,21 +66,28 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
    * 끄기의 인수를 그 무장의 `calls`에 남긴다. 문맥 밖에서 띄운 트리(앞 시험의 늦은 띄우기 등)는 장면 없이 맡는다.
    */
   const sceneCalls = callArming<{ scene: TreeScene; calls: unknown[][] }>();
-  /** 공용 실행 경계 대역이 띄운 트리. 실제 끄기를 띄운 직후 폴더 정리에 맡기고, 장면(`scene`)으로 판정한다. */
+  /**
+   * 공용 실행 경계 대역이 띄우는 트리. 소유자에 등록한 뒤 `launch`로 띄우고(닫힌 소유자는 띄우지 않고 던진다), 정리는 그 실제 끄기를
+   * 장면(`scene`)으로 판정한다.
+   */
   const ownLaunchedTree = <T extends StoppableTree>(
-    tree: T,
+    launch: () => T,
     { expectStop, failProductStop }: TreeScene,
     calls: unknown[][] = []
   ): T => {
-    folders.own(async () => {
-      try {
-        await tree.stop();
-      } catch (error) {
-        // 오류의 `code`만 본다. 코드 없이 이름만 같은 오류는 장면이 선언한 답이 아니다.
-        if (expectStop === undefined || !hasErrorCode(expectStop)(error))
-          throw error;
-      }
-    }, "a launched tree, by its real stop");
+    const tree = folders.acquire(
+      launch,
+      async (launched) => {
+        try {
+          await launched.stop();
+        } catch (error) {
+          // 오류의 `code`만 본다. 코드 없이 이름만 같은 오류는 장면이 선언한 답이 아니다.
+          if (expectStop === undefined || !hasErrorCode(expectStop)(error))
+            throw error;
+        }
+      },
+      "a launched tree, by its real stop"
+    );
     if (!failProductStop) return tree;
     return {
       ...tree,
@@ -97,9 +104,9 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
       },
     };
   };
-  const ownTree = <T extends StoppableTree>(tree: T): T => {
+  const ownTree = <T extends StoppableTree>(launch: () => T): T => {
     const armed = sceneCalls.current();
-    return ownLaunchedTree(tree, armed?.scene ?? {}, armed?.calls);
+    return ownLaunchedTree(launch, armed?.scene ?? {}, armed?.calls);
   };
   // 경계 대역을 건 파일(대역은 시험 파일이 공용 실행을 처음 가져올 때 걸린다)에서만 트리를 맡는다. 그런 파일의 둘째 `testFolders`는 던진다.
   if (boundary) {
@@ -119,26 +126,31 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
       );
   };
   /**
-   * 정리가 멈춤 신호를 보내고 돌아오기를 기다리는 호출. 시험이 넘긴 신호도 그대로 듣는다. 호출이 돌아온 것은 그 프로그램이 끝났다는
-   * 증거가 아니다: 제품 프로바이더는 프로그램의 끝을 확인하지 못해도(실행 시도의 `broken`) 정상으로 돌아오고, 그 사실을 돌려주는
-   * 값이 없다. 그래서 이 정리는 끝을 확인하지 않는다. 끝의 확인은 #286 3b-3에서 고정물이 쥔 연결로 더한다.
+   * 정리가 멈춤 신호를 보내고 돌아오기를 기다리는 호출. 시험이 넘긴 신호도 그대로 듣는다. 소유자에 등록한 뒤에 호출을 시작하고, 정리가
+   * 시작돼 닫힌 소유자는 호출을 시작하지 않고 던진다. 얻는 것은 시작한 호출 하나이고(시작은 동기), 놓기는 멈춤 신호를 보내고 그 호출이
+   * 돌아오기를 기다린다. 호출이 돌아온 것은 그 프로그램이 끝났다는 증거가 아니다: 제품 프로바이더는 프로그램의 끝을 확인하지 못해도
+   * (실행 시도의 `broken`) 정상으로 돌아오고, 그 사실을 돌려주는 값이 없다. 그래서 이 정리는 끝을 확인하지 않는다. 끝의 확인은 #286
+   * 3b-3에서 고정물이 쥔 연결로 더한다.
    */
   const ownCall = <R>(
     signal: AbortSignal,
     start: (signal: AbortSignal) => Promise<R>
   ) => {
     const stop = new AbortController();
-    const started = start(AbortSignal.any([signal, stop.signal]));
-    folders.own(async () => {
-      stop.abort();
-      // 실행의 실패는 시험이 결과로 본다. 정리는 호출이 돌아오기만 기다린다(프로그램의 끝은 확인하지 못한다).
-      await Promise.allSettled([started]);
-    }, "provider run");
-    return started;
+    return folders.acquire(
+      () => ({ call: start(AbortSignal.any([signal, stop.signal])) }),
+      async ({ call }) => {
+        stop.abort();
+        // 실행의 실패는 시험이 결과로 본다. 정리는 호출이 돌아오기만 기다린다(프로그램의 끝은 확인하지 못한다).
+        await Promise.allSettled([call]);
+      },
+      "provider run"
+    ).call;
   };
   /**
    * 시험이 만든 프로바이더 연결. 그 연결로 시작한 실행 시도·준비 확인·압축·모델 목록 조회를 정리가 맡는다.
-   * 시험이 결과를 기다리기 전에 단언·시한으로 실패해도, 정리가 멈춤 신호를 보내고 그 호출이 돌아온 뒤에 폴더를 지운다.
+   * 시험이 결과를 기다리기 전에 단언·시한으로 실패해도, 정리가 멈춤 신호를 보내고 그 호출이 돌아온 뒤에 폴더를 지운다. 정리가 시작된
+   * 뒤의 호출은 시작하지 않고 던진다.
    * 호출이 돌아와도 폴더 안의 프로그램이 끝났는지는 확인하지 못한다(위 `ownCall`).
    */
   /** 이미 정리에 맡긴 adapter. 같은 연결을 다시 맡겨도 실행이 두 번 등록되지 않는다(두 번 기다리고 두 번 실패를 알리지 않는다). */
@@ -171,62 +183,68 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
     };
   };
   /**
-   * 시험이 띄운 실행 시도(`startProcess`)를 정리에 맡긴다. 정리는 입력을 닫아 끝내고(`end`), 끄기 유예가 시험의 가짜 시계(`clock`) 위면
-   * 그 타이머까지 시계를 옮긴 뒤, 실행 시도의 끝(`done`)을 정리 상한 안에서 기다린다. 띄운 직후 맡겨, 시험이 어디서 실패하든 실행
-   * 시도가 끝난 뒤에만 폴더를 지운다.
+   * 실행 시도(`startProcess`)를 얻는다: 소유자에 등록한 뒤 `start`로 띄우고(닫힌 소유자는 띄우지 않고 던진다) 띄운 실행 시도를
+   * 돌려준다. 정리는 입력을 닫아 끝내고(`end`), 끄기 유예가 시험의 가짜 시계(`clock`) 위면 그 타이머까지 시계를 옮긴 뒤, 실행 시도의
+   * 끝(`done`)을 정리 상한 안에서 기다린다. 시험이 어디서 실패하든 실행 시도가 끝난 뒤에만 폴더를 지운다.
    * `done`의 이행은 실행 시도가 돌아왔다는 것일 뿐 프로그램이 끝났다는 증거가 아니다: 제품은 트리의 끝을 확인하지 못하거나 정리
    * 단계가 실패해도 `broken: true`로 이행한다. 그래서 `broken`이면 정리 실패로 드러내 폴더를 남긴다(`testFolders`의 원칙). 일부러
-   * `broken`으로 끝나는 실행 시도는 여기 맡기지 않고 `ownBrokenRun`에 맡긴다.
+   * `broken`으로 끝나는 실행 시도는 여기서 얻지 않고 `ownBrokenRun`으로 얻는다.
    */
   const ownRun = <
     T extends { end: () => void; done: Promise<{ broken: boolean }> },
   >(
-    run: T,
+    start: () => T,
     clock?: {
       untilNext: () => number | undefined;
       advance: (ms: number) => void;
     }
-  ): T => {
-    folders.own(async () => {
-      run.end();
-      if (clock) {
-        const stop = clock.untilNext();
-        if (stop !== undefined) clock.advance(stop);
-      }
-      if ((await run.done).broken)
-        throw new Error(
-          "the run attempt ended without confirming that its programs and their cleanup ended (broken); its folder is kept"
-        );
-    }, "run attempt");
-    return run;
-  };
+  ): T =>
+    folders.acquire(
+      start,
+      async (run) => {
+        run.end();
+        if (clock) {
+          const stop = clock.untilNext();
+          if (stop !== undefined) clock.advance(stop);
+        }
+        if ((await run.done).broken)
+          throw new Error(
+            "the run attempt ended without confirming that its programs and their cleanup ended (broken); its folder is kept"
+          );
+      },
+      "run attempt"
+    );
   /**
-   * 일부러 `broken`으로 끝나는 실행 시도(시작 실패·입력 실패·주입한 끄기 실패·트리 밖 프로그램). `done`은 끝의 증거가 아니므로
-   * 판정하지 않는다. 정리는 실행 시도를 끝내고 제품의 일(기록·출력 닫기)이 끝나기를 기다릴 뿐이다. 트리의 끝은 공용 실행 경계 대역이
-   * 띄운 직후 맡은 실제 끄기가 확인한다(`treeScene`): 성공이면 트리 전체와 감독 실행기의 끝, `expectStop: "TREE_LEFT"` 장면이면 감독
-   * 실행기의 끝뿐이고 남은 프로그램은 그 장면이 따로 맡은 정리가 확인한다. 그 대역이 없는 파일에서는 던진다.
+   * 일부러 `broken`으로 끝나는 실행 시도(시작 실패·입력 실패·주입한 끄기 실패·트리 밖 프로그램)를 얻는다(등록한 뒤 `start`로 띄움).
+   * `done`은 끝의 증거가 아니므로 판정하지 않는다. 정리는 실행 시도를 끝내고 제품의 일(기록·출력 닫기)이 끝나기를 기다릴 뿐이다.
+   * 트리의 끝은 공용 실행 경계 대역이 맡은 실제 끄기가 확인한다(`treeScene`): 성공이면 트리 전체와 감독 실행기의 끝,
+   * `expectStop: "TREE_LEFT"` 장면이면 감독 실행기의 끝뿐이고 남은 프로그램은 그 장면이 따로 맡은 정리가 확인한다. 그 대역이 없는
+   * 파일에서는 던진다.
    */
   const ownBrokenRun = <
     T extends { end: () => void; done: Promise<{ broken: boolean }> },
   >(
-    run: T
+    start: () => T
   ): T => {
     ownsTrees();
-    folders.own(async () => {
-      run.end();
-      await run.done;
-    }, "deliberately broken run attempt");
-    return run;
+    return folders.acquire(
+      start,
+      async (run) => {
+        run.end();
+        await run.done;
+      },
+      "deliberately broken run attempt"
+    );
   };
   return {
     ...folders,
     ownRun,
     ownBrokenRun,
-    /** 공용 실행 경계 대역이 띄운 트리를 장면과 함께 맡는 정리(대역은 이 시험의 장면으로 부른다). 판정 시험이 전역 상태 없이 부르도록 내보낸다. */
+    /** 공용 실행 경계 대역이 띄우는 트리를 장면과 함께 얻는 입구(대역은 이 시험의 장면으로 부른다). 판정 시험이 전역 상태 없이 부르도록 내보낸다. */
     ownLaunchedTree,
     /**
-     * 그 시험이 부른 호출(`call`) 안에서 띄우는 트리의 장면(위 `TreeScene`). 그 호출의 결과를 돌려준다. 무장의 끝은 호출 전에 폴더
-     * 정리에 맡겨(`ownArming`) 정리의 첫 동기 단계에서 끝나고, 장면의 판정은 맡긴 멈춤으로 그 뒤에 돈다. 실패하는 끄기를 넣은
+     * 그 시험이 부른 호출(`call`) 안에서 띄우는 트리의 장면(위 `TreeScene`). 그 호출의 결과를 돌려준다. 무장은 호출 전에 이 소유자에
+     * 맡겨 정리의 첫 동기 단계에서 끝나고, 장면의 판정은 맡긴 멈춤으로 그 뒤에 돈다. 실패하는 끄기를 넣은
      * 장면이면 제품이 그것을 불렀고, 인수 없이 불렀는지 본다(받은 인수를 확인하는 결함 주입).
      */
     treeScene<T>(next: TreeScene, call: () => T): T {
@@ -242,8 +260,13 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
             `the product called the failing tree stop with arguments: ${JSON.stringify(withArguments)}`
           );
       }, "tree scene");
-      return sceneCalls.run({ scene: next, calls }, call, folders.ownArming);
+      return sceneCalls.run({ scene: next, calls }, call, folders);
     },
+    /**
+     * 멈춤 신호를 받는 제품 호출 하나를 얻는다(위 `ownCall`): 등록한 뒤 `start(신호)`로 시작하고, 정리가 멈춤 신호를 보내 돌아오기를
+     * 기다린다. 프로바이더 연결 밖의 제품 호출(격리 환경 확인 등)에 쓴다.
+     */
+    ownCall,
     /** 시험이 만든 프로바이더 연결을 정리에 맡긴다(위 `ownProvider`). */
     ownProvider,
     /**

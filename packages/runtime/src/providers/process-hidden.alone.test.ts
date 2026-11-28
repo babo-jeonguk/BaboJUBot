@@ -81,7 +81,7 @@ describe.runIf(process.platform === "linux")(
     it("are ended with the run when the run left them", async () => {
       const stateDir = await folders.make("babojubot-hidden-");
       let left: Reported | undefined;
-      const run = folders.ownRun(
+      const run = folders.ownRun(() =>
         startProcess({
           command: [
             process.execPath,
@@ -139,7 +139,7 @@ setInterval(() => {}, 1000);
       // 못함 등)는 정리 실패다. 프로그램의 끝은 따로 맡긴 것의 정리가 확인한다: 대표는 그 연결(`leader`), 시험이 띄운 프로그램은 그
       // 자식(`ownChild`).
       const run = folders.treeScene({ expectStop: "TREE_LEFT" }, () =>
-        folders.ownBrokenRun(
+        folders.ownBrokenRun(() =>
           startProcess({
             command: [
               process.execPath,
@@ -157,7 +157,7 @@ setInterval(() => {}, 1000);
             onFrame: async () => {
               // 대표가 돌기 시작한 뒤, 이 시험(서버 쪽)이 환경을 숨긴 프로그램을 띄우고 준비를 기다린 다음 입력의 진행 신호로 대표를 끝낸다.
               // 시험이 띄운 프로그램이라 시험이 끈다(정리가 끝과 출력 닫힘까지 확인한다).
-              hidden = folders.ownChild(
+              hidden = folders.ownChild(() =>
                 spawn("python3", ["-c", hide], {
                   detached: true,
                   stdio: ["ignore", "pipe", "ignore"],

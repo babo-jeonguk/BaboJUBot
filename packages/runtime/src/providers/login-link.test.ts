@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loginLink } from "./login-link.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
@@ -82,10 +82,14 @@ const folders = testFolders();
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const createCodexProvider = folders.owning(unownedCodexProvider);
 const createAntigravityProvider = folders.owning(unownedAntigravityProvider);
-afterEach(async () => {
-  refusal = undefined;
-  linkFailures = undefined;
-  vi.restoreAllMocks();
+// 대역 칸 되돌리기는 그 시험의 폴더 정리 사슬 안의 단계다: 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 실행을 멈추고 그 돌아옴을
+// 확인한 뒤에 링크 거절·옮기기 실패를 끈다(다른 hook의 순서에 기대지 않는다).
+beforeEach(() => {
+  folders.own(async () => {
+    refusal = undefined;
+    linkFailures = undefined;
+    vi.restoreAllMocks();
+  }, "the file system double's reset");
 });
 const control = () => ({
   signal: new AbortController().signal,

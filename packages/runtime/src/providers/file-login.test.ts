@@ -285,7 +285,15 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
             opened,
           };
         });
-        secondDone = attemptLogin(attemptAt(second), "grant-two");
+        // 둘째 시도는 정리에 등록한 뒤 시작한다: 시험이 그 끝을 기다리기 전에 실패해도 정리가 그 시도가 돌아온 것을 확인한 뒤에만
+        // 폴더를 지운다.
+        secondDone = folders.acquire(
+          () => ({ done: attemptLogin(attemptAt(second), "grant-two") }),
+          async (started) => {
+            await Promise.allSettled([started.done]);
+          },
+          "the second login attempt"
+        ).done;
         await secondArrived;
         turnsWhileHeld = [...turn.requested];
         await write();

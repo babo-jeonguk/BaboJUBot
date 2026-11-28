@@ -4,16 +4,14 @@ import { gzipSync } from "node:zlib";
 import { chmod, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createCredentialRelay,
   credentialResidue,
   type RelayProfile,
 } from "./credential-relay.ts";
-import {
-  failingConnectsDuring,
-  resetRefusing,
-} from "./connect-failure-support.ts";
+import { failingConnectsDuring } from "./connect-failure-support.ts";
+import { testFolders } from "./test-folders.ts";
 import { relayIdentityHeaders } from "./relay.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { permissionDenial, within } from "@babojubot/process/test-support";
@@ -27,9 +25,8 @@ vi.mock("node:http", async (importOriginal) =>
     await import("node:net")
   )
 );
-afterEach(() => {
-  resetRefusing();
-});
+// 연결 실패 무장은 이 파일의 시험 자원 소유자가 맡아, 시험마다 그 정리의 첫 동기 단계에서 끝낸다.
+const owner = testFolders();
 
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders };
 /** 서버를 닫는다. 닫기 실패(이미 닫힘 등)는 거절로 알린다. */
@@ -318,7 +315,7 @@ describe("the credential relay", () => {
     const port = 40_124;
     // 아무도 열지 않은 포트는 이 시험만의 자원이 아니므로, 연결 실패를 이 시험이 띄운 중계(의 처리기)에 묶는다.
     const { dialed, result: settingUp } = failingConnectsDuring(
-      onTestFinished,
+      owner,
       { port, code: "EHOSTUNREACH" },
       () =>
         setup({

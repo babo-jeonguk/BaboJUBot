@@ -1,7 +1,6 @@
 import {
   lstat,
   mkdir,
-  mkdtemp,
   readdir,
   readFile,
   readlink,
@@ -12,24 +11,18 @@ import {
 } from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ProviderConnection, RunRequest } from "@babojubot/contracts";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import { attachedRelayHub, request } from "./test-support.ts";
-import {
-  insideFolder,
-  realPlace,
-  settledWithin,
-} from "@babojubot/process/test-support";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { releaseAcquired, withCleanup } from "@babojubot/process/test-cleanup";
+import { insideFolder, realPlace } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
-import { attemptAll, hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import { testFolders } from "./test-folders.ts";
 
 // 로그인을 파일로 같이 쓰는 Codex·Antigravity의 실행 준비(#146). 조직 신원 확인 → 연결 로그인 준비 → 격리 실행이면 흔적 검사·
 // 실행 시도 전용 로그인 파일, 격리를 끈 실행이면 조직 자리 링크 → 돌 제품 폴더 → 프로세스 시작. 준비 중에 취소하면 시작한
@@ -116,51 +109,24 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-/** 시험이 만들기 시작한 폴더. 만들기를 시작 순간 넣고, 정리는 그 끝을 시한 안에서 확인한 뒤 만든 폴더를 지운다. */
-const roots: Promise<string>[] = [];
-const servers: http.Server[] = [];
-/** 시험이 붙잡은 작업을 푸는 함수. 단언이 실패해 시험이 풀지 못한 것도 정리가 푼다. */
-const holds: (() => void)[] = [];
 /**
- * 시험이 시작한 실행. 정리는 붙잡은 작업을 푼 뒤 시한 안에서 이것들이 돌아오기를 기다린다. 돌아온 것은 그 프로그램이 끝났다는
- * 증거가 아니다(제품 프로바이더는 프로그램의 끝을 확인하지 못해도 정상으로 돌아온다). 끝의 확인은 #286 3b-3에서 더한다.
+ * 이 파일의 시험 자원 소유자. 시험 폴더, 모의 서버, 시험이 만든 프로바이더 연결의 실행을 같은 정리 사슬 하나가 맡는다: 첫 동기 단계에서
+ * 시험이 붙잡은 작업을 풀고(`hold`, gate), 실행에 멈춤 신호를 보내 돌아오기를 기다린 뒤 서버를 닫고 대역 칸을 되돌리며, 모두
+ * 확인했을 때만 폴더를 지운다. 실행이 돌아온 것은 그 프로그램이 끝났다는 증거가 아니다(제품 프로바이더는 프로그램의 끝을 확인하지
+ * 못해도 정상으로 돌아온다). 끝의 확인은 #286 3b-3에서 더한다.
  */
-const runs: Promise<unknown>[] = [];
-afterEach(async () => {
-  gate = undefined;
-  for (const release of holds.splice(0)) release();
-  const folders = roots.splice(0);
-  // 풀려난 실행이 돌아오기를 시한 안에서 기다린다. 돌아오든 시한이 지나든 서버를 닫고 상태를 되돌린다.
-  await withCleanup(async (defer) => {
-    defer(() =>
-      attemptAll(
-        servers.splice(0).map((server) => async () => {
-          server.closeAllConnections();
-          await new Promise<void>((resolve, reject) =>
-            server.close((error) => (error ? reject(error) : resolve()))
-          );
-        })
-      )
-    );
-    defer(() => {
-      refusal = undefined;
-      spawned.length = 0;
-      race = undefined;
-    });
-    await settledWithin(
-      runs.splice(0),
-      10_000,
-      "a run did not return after cleanup"
-    );
+const folders = testFolders();
+// 대역 칸 되돌리기는 시험마다 맨 먼저 맡겨 맨 나중에 놓는다(실행이 돌아온 뒤). gate는 정리의 첫 동기 단계에서 끈다(붙잡힌 작업 풀기와
+// 함께, 실행을 멈추기 전).
+beforeEach(() => {
+  folders.ownArming(() => {
+    gate = undefined;
   });
-  // 실행이 모두 돌아왔을 때만 지운다. 먼저 지우면 그 실행이 띄운 프로그램이 다음 시험의 기록에 남고, 돌아오지 않은 실행이
-  // 폴더를 쥐고 있으면 지우기가 실패해 원인을 가리기 때문이다. 프로그램의 끝은 확인하지 못한다(위 `runs`).
-  // 만들고 있던 폴더는 그 끝을 시한 안에서 확인한 뒤 지운다. 끝을 확인하지 못하면 그 폴더를 남기고 실패한다.
-  await attemptAll(
-    folders.map(
-      (making) => () => releaseAcquired(making, (made) => removeFolder(made))
-    )
-  );
+  folders.own(async () => {
+    refusal = undefined;
+    spawned.length = 0;
+    race = undefined;
+  }, "the doubles' reset");
 });
 /** 붙잡아 둘 것 하나. `release`를 부르거나 정리가 풀 때까지 `held`가 기다린다. */
 function hold() {
@@ -168,13 +134,23 @@ function hold() {
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
-  holds.push(release);
+  // 정리의 첫 동기 단계에서 푼다: 그 뒤 실행을 멈추고 돌아오기를 기다리는 단계가 이 작업에 걸리지 않는다.
+  folders.ownArming(release);
   return { held, release };
 }
 const fixture = (name: string) => path.resolve("test-fixtures", name);
+/** 모의 서버. 정리에 등록한 뒤 듣고, 정리가 받은 연결을 끊고 닫힘을 확인한다. */
 const listen = async (handler: http.RequestListener) => {
-  const server = http.createServer(handler);
-  servers.push(server);
+  const server = folders.acquire(
+    () => http.createServer(handler),
+    async (made) => {
+      made.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        made.close((error) => (error ? reject(error) : resolve()))
+      );
+    },
+    "a mock server"
+  );
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
 };
@@ -248,9 +224,7 @@ const connections: {
 ];
 
 async function setup(connection: (typeof connections)[number]) {
-  const making = mkdtemp(path.join(tmpdir(), "babojubot-login-prep-"));
-  roots.push(making);
-  const root = await realpath(await making);
+  const root = await realpath(await folders.make("babojubot-login-prep-"));
   // 받은 환경을 남기고 끝나는 프로그램. 프로바이더 실행은 실패하지만 프로세스를 띄웠는지·어느 폴더로 띄웠는지는 남는다.
   // 컨테이너 안에서 돌면(가짜 docker가 붙인 자리를 FAKE_DOCKER_MOUNTS로 준다) 붙인 자리를 그때 모두 훑어 로그인 내용이 든 파일을
   // 남긴다(`test-fixtures/mount-scan.ts`). 실행 시도의 임시 자리는 실행이 끝나면 지워지므로 끝난 뒤에는 볼 수 없다.
@@ -294,19 +268,9 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     container,
     relay: { upstream, verified: true },
   });
-  // 시험이 시작한 실행을 정리가 기다리게 `runs`에 남긴다. 만든 연결을 바꾸지 않고, 실행만 감싼 새 연결을 시험에 넘긴다(adapter는
-  // 메서드가 `this`를 쓰지 않는 일반 객체다).
-  const provider: ProviderConnection = {
-    ...created,
-    adapter: {
-      ...created.adapter,
-      execute: (...args) => {
-        const run = created.adapter.execute(...args);
-        runs.push(run);
-        return run;
-      },
-    },
-  };
+  // 시험이 시작하는 실행은 정리에 등록한 뒤 시작한다(`ownProvider`): 정리가 멈춤 신호를 보내고 돌아오기를 기다린다. 만든 연결을 바꾸지
+  // 않고, 감싼 새 연결을 시험에 넘긴다.
+  const provider: ProviderConnection = folders.ownProvider(created);
   const relay = provider.credentialRelay as CredentialRelay;
   // 발급을 바꾸지 않고 기록만 하는 관찰 spy.
   const granted = vi.spyOn(relay, "grant");
@@ -484,7 +448,7 @@ describe.each(connections)("$name", (connection) => {
       const running = runCalls.run(
         thisRun,
         () => env.provider.adapter.execute(input, control(cancel.signal)),
-        onTestFinished
+        folders
       );
       const attemptFile = await held.reached;
       expect(env.grants()).toHaveLength(1);

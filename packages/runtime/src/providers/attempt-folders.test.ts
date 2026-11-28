@@ -3,7 +3,7 @@ import { readdir, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { attemptFolder } from "./attempt-folder.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
@@ -31,8 +31,8 @@ type Fault = {
 };
 /**
  * 그 시험만의 경로로 고를 수 없는 결함(공유 임시 폴더에 생기는 폴더)은 그 시험이 부른 제품 호출에 묶는다: 시험이
- * `faultCalls.run(결함, () => 제품 호출, 끝)`으로 감싸고 대역은 불린 순간 `faultCalls.current()`로 그 호출의 결함을 잡는다. 그 호출이
- * 만드는 폴더는 시작 순간 무장에 등록한다(`acquire`). 무장의 끝은 폴더 정리의 단계로 맡겨(`armedRun`) 폴더를 지우기 전에 돈다.
+ * `faultCalls.run(결함, () => 제품 호출, 폴더 정리)`로 감싸고 대역은 불린 순간 `faultCalls.current()`로 그 호출의 결함을 잡는다. 그
+ * 호출이 만드는 폴더는 만들기 전에 그 폴더 정리에 등록한다(`acquire`). 무장의 끝은 그 정리의 첫 동기 단계다(`armedRun`).
  */
 const faultCalls = callArming<Fault>();
 const inject = vi.hoisted(() => ({
@@ -57,7 +57,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     return real.rm(target, options);
   };
   const writeFile: typeof real.writeFile = async (target, ...rest) => {
-    // 기록 칸은 불린 순간 잡는다. 쓰기가 끝난 뒤 칸을 다시 찾으면 그 사이 afterEach가 연 다음 시험의 칸에 남는다.
+    // 기록 칸은 불린 순간 잡는다. 쓰기가 끝난 뒤 칸을 다시 찾으면 그 사이 대역 되돌리기가 바꿔 끼운 다음 시험의 칸에 남는다.
     const { written } = inject;
     const fault = inject.fault ?? faultCalls.current();
     const fails = fault?.fails;
@@ -77,7 +77,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     written.push(path.basename(String(target)));
   };
   // 만들기와 결함의 기록을 한 동기 구간에서 한다. 경로로 고른 결함(`inject.fault`)의 폴더는 그 시험의 폴더(`root`) 아래에 생겨 그
-  // 폴더의 정리가 지운다. 무장의 문맥에서 만드는 폴더는 시작 순간 무장에 등록하고(끝난 무장이면 던진다), 그 시험의 정리가 맡는다.
+  // 폴더의 정리가 지운다. 무장의 문맥에서 만드는 폴더는 만들기 전에 그 무장을 맡은 폴더 정리에 등록하고(끝난 무장이나 닫힌 정리면
+  // 만들지 않고 던진다), 그 정리가 쓰는 것을 모두 놓은 뒤에 지운다.
   const mkdtemp = (async (prefix: string) => {
     const record = (fault: Fault | undefined) => {
       const made = mkdtempSync(prefix);
@@ -87,7 +88,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     const { fault } = inject;
     if (fault) return record(fault);
     return (
-      faultCalls.acquire(async (armed) => record(armed)) ?? record(undefined)
+      faultCalls.acquire(
+        async (armed) => record(armed),
+        "remove folder",
+        "a folder the armed call made"
+      ) ?? record(undefined)
     );
   }) as typeof real.mkdtemp;
   return {
@@ -105,23 +110,22 @@ const createOpenCodeProvider = folders.owning(unownedOpenCodeProvider);
 const createAntigravityProvider = folders.owning(unownedAntigravityProvider);
 
 /**
- * 결함 `fault`로 무장한 제품 호출. 무장의 끝은 호출 전에 폴더 정리에 맡긴다(`ownArming`): 정리의 첫 동기 단계에서 무장이 끝나고, 진행
- * 중인 만들기를 기다린 뒤 무장이 만든 폴더를 그 정리가 지운다.
+ * 결함 `fault`로 무장한 제품 호출. 무장은 호출 전에 폴더 정리에 맡긴다: 정리의 첫 동기 단계에서 무장이 끝나고, 진행 중인 만들기를
+ * 기다린 뒤 무장이 만든 폴더를 그 정리가 지운다.
  */
 function armedRun<T>(fault: Fault, call: () => T): T {
-  return faultCalls.run(fault, call, (end) =>
-    folders.ownArming(async () => {
-      await end();
-      return fault.made;
-    })
-  );
+  return faultCalls.run(fault, call, folders);
 }
 
-afterEach(() => {
-  inject.fault = undefined;
-  inject.written = [];
-  inject.removed.mockReset();
-  vi.restoreAllMocks();
+// 대역 칸 되돌리기는 그 시험의 폴더 정리 사슬 안의 단계다: 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 제품 호출을 멈추고 그
+// 돌아옴을 확인한 뒤에 칸을 되돌린다(다른 hook의 순서에 기대지 않는다).
+beforeEach(() => {
+  folders.own(async () => {
+    inject.fault = undefined;
+    inject.written = [];
+    inject.removed.mockReset();
+    vi.restoreAllMocks();
+  }, "the file system double's reset");
 });
 
 const control = () => ({

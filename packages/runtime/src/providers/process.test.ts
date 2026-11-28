@@ -52,7 +52,7 @@ const run = async (
   } = {}
 ) => {
   const frames: unknown[] = [];
-  const child = folders.ownRun(
+  const child = folders.ownRun(() =>
     startProcess({
       command: [process.execPath, "-e", script],
       args: [],
@@ -84,7 +84,7 @@ it("skips only the line that is over the limit, across chunks", async () => {
   // 한 번에 쓰므로(POSIX는 512바이트 이하 쓰기를 파이프에 한꺼번에 넣는다) 부모가 앞 프레임을 받았을 때 앞부분도 받았다.
   // 나머지의 `{"n":0}`은 한도 안이라, 넘친 줄의 끝으로 버리지 않고 새 줄로 읽으면 프레임으로 잡힌다.
   const frames: unknown[] = [];
-  const child = folders.ownRun(
+  const child = folders.ownRun(() =>
     startProcess({
       command: [
         process.execPath,
@@ -137,20 +137,21 @@ it("finishes a run when its program ends without waiting on the clock for a chil
   const frames: unknown[] = [];
   const clock = manualClock();
   const child = folders.ownRun(
-    startProcess({
-      command: [
-        process.execPath,
-        "-e",
-        `const h = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(holder)}], { stdio: ["ignore", "inherit", "ignore", "pipe"] }); h.stdio[3].once("data", () => { h.stdio[3].destroy(); h.unref(); process.stdout.write('{"n":1}'); });`,
-      ],
-      args: [],
-      cwd: process.cwd(),
-      env: { PATH: process.env.PATH },
-      clock,
-      onFrame: async (frame) => {
-        frames.push(frame);
-      },
-    }),
+    () =>
+      startProcess({
+        command: [
+          process.execPath,
+          "-e",
+          `const h = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(holder)}], { stdio: ["ignore", "inherit", "ignore", "pipe"] }); h.stdio[3].once("data", () => { h.stdio[3].destroy(); h.unref(); process.stdout.write('{"n":1}'); });`,
+        ],
+        args: [],
+        cwd: process.cwd(),
+        env: { PATH: process.env.PATH },
+        clock,
+        onFrame: async (frame) => {
+          frames.push(frame);
+        },
+      }),
     // 입력을 닫은 뒤 트리를 끄기까지의 유예는 가짜 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
     clock
   );
@@ -210,7 +211,7 @@ describe("runProbe", () => {
     onTestFinished(() => logged.mockRestore());
     // 띄우지 못하는 실행 시도라 그 끝은 `broken`이다. 그래서 `ownBrokenRun`에 맡긴다. Linux·macOS에서는 감독 실행기가 실제로 떠서
     // 시작 실패를 알린다(못 찾은 프로그램을 띄우지 않는 것은 Windows뿐). 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인한다(성공만 받음).
-    const child = folders.ownBrokenRun(
+    const child = folders.ownBrokenRun(() =>
       startProcess({
         command: ["/missing/program"],
         args: [],
@@ -255,7 +256,7 @@ describe("runProbe", () => {
     const script = `setInterval(() => {}, 1000)`;
     const faked: TreeFake = { result: stoppedBySignal(), ran: [] };
     await expect(
-      treeCalls.run(faked, () => probe(script, 100), onTestFinished)
+      treeCalls.run(faked, () => probe(script, 100), folders)
     ).rejects.toSatisfy(
       (error) => probeEnding(error) === "stopped: limit, signal SIGKILL"
     );
@@ -281,9 +282,13 @@ describe("runProbe", () => {
     "forces a cancelled program that ignores the stop signal to end",
     async () => {
       const folder = await folders.make("babojubot-probe-");
-      // 프로그램은 연결을 쥐고 돈다. 시험이 먼저 실패해도 정리가 연결이 열려 있음을 본 직후 그 번호로 끝낸 뒤 폴더를 지운다.
-      const lifelines = await openLifelines();
-      onTestFinished(() => lifelines.close());
+      // 프로그램은 연결을 쥐고 돈다. 시험이 먼저 실패해도 정리가 연결이 열려 있음을 본 직후 그 번호로 끝낸 뒤 폴더를 지운다. 연결을
+      // 받는 서버도 같은 정리가 맡아, 연결 정리가 끝난 뒤에 닫는다.
+      const lifelines = await folders.acquire(
+        () => openLifelines(),
+        (opened) => opened.close(),
+        "the lifelines"
+      );
       const held = lifelineHolder(
         lifelines,
         "check program",
@@ -291,38 +296,43 @@ describe("runProbe", () => {
       );
       folders.own(held.end, "the check program");
       const controller = new AbortController();
-      const probing = awaitedLater(
-        runProbe(
-          [
-            process.execPath,
-            "-e",
-            `process.on("SIGTERM", () => {}); ${held.code} setInterval(() => {}, 1000);`,
-          ],
-          [],
-          {
-            env: { PATH: process.env.PATH },
-            cwd: process.cwd(),
-            signal: controller.signal,
-            timeout: 60_000,
-            maxBuffer: 1024,
-          }
-        )
+      // probe는 정리에 등록한 뒤 띄운다(연결 정리보다 늦게 얻어 그보다 먼저 놓는다). 시험이 먼저 실패해도 정리가 probe를 취소하고 그
+      // 결과를 받는다. 취소로 멈춘 결과는 공용 실행이 트리 전체의 끝을 확인한 뒤의 결과라 정리 성공이다. 아는 모양은 둘이다: 무시하도록
+      // 정한 뒤면 유예 뒤의 SIGKILL, 그 전이면 SIGTERM. 그 밖의 거절(끝을 확인하지 못함 포함)은 정리 실패로 넘겨 폴더를 남긴다.
+      const probe = folders.acquire(
+        () => ({
+          probing: runProbe(
+            [
+              process.execPath,
+              "-e",
+              `process.on("SIGTERM", () => {}); ${held.code} setInterval(() => {}, 1000);`,
+            ],
+            [],
+            {
+              env: { PATH: process.env.PATH },
+              cwd: process.cwd(),
+              signal: controller.signal,
+              timeout: 60_000,
+              maxBuffer: 1024,
+            }
+          ),
+        }),
+        async (started) => {
+          controller.abort();
+          await started.probing.catch((error: unknown) => {
+            if (
+              ![
+                "stopped: aborted, signal SIGKILL",
+                "stopped: aborted, signal SIGTERM",
+              ].includes(probeEnding(error))
+            )
+              throw error;
+          });
+        },
+        "the check program's probe"
       );
-      // 시험이 먼저 실패해도 probe를 취소하고 그 결과를 받는다(늦게 등록해 연결 정리보다 먼저 돎). 취소로 멈춘 결과는 공용 실행이
-      // 트리 전체의 끝을 확인한 뒤의 결과라 정리 성공이다. 아는 모양은 둘이다: 무시하도록 정한 뒤면 유예 뒤의 SIGKILL, 그 전이면
-      // SIGTERM. 그 밖의 거절(끝을 확인하지 못함 포함)은 정리 실패로 넘겨 폴더를 남긴다.
-      folders.own(async () => {
-        controller.abort();
-        await probing.catch((error: unknown) => {
-          if (
-            ![
-              "stopped: aborted, signal SIGKILL",
-              "stopped: aborted, signal SIGTERM",
-            ].includes(probeEnding(error))
-          )
-            throw error;
-        });
-      }, "the check program's probe");
+      // 본문은 연결을 본 뒤에 결과를 받는다. 그 전에 거절돼도 처리되지 않은 거절로 새지 않게 같은 동기 구간에서 표시한다.
+      const probing = awaitedLater(probe.probing);
       // 연결이 보이면 SIGTERM을 무시하도록 정한 뒤다.
       await lifelines.connected("check program", 20_000);
       controller.abort();
@@ -349,18 +359,14 @@ describe("runProbe", () => {
   it("stops what the program left holding its output as soon as the program ends, and returns the program's result", async () => {
     const folder = await folders.make("babojubot-probe-");
     const holderFile = path.join(folder, "holder");
-    // 정리는 등록 역순이다. 출력을 쥔 프로그램을 먼저 끄고, probe를 취소한 뒤 그 결과를 받고서 폴더를 지운다. probe의 성공(트리
-    // 전체가 끝난 것을 확인하고 종료 코드 0)만 정리 성공이다. 끝을 확인하지 못한 거절(`Program did not stop`)을 포함해 그 밖의
-    // 결과는 정리 실패로 넘겨 폴더를 남긴다.
-    // probe는 아래에서 띄운다. 정리는 그 전에 등록하므로 띄운 것을 이 자리에 둔다.
-    const started: { probe?: Promise<unknown> } = {};
-    const cancel = new AbortController();
-    folders.own(() => {
-      cancel.abort();
-      return started.probe ?? Promise.resolve();
-    }, "the probe");
-    const lifelines = await openLifelines();
-    onTestFinished(() => lifelines.close());
+    // 정리는 늦게 얻은 것부터 놓는다. probe를 취소하고 그 결과를 받은 뒤(트리를 끄며 출력을 쥔 프로그램도 끝난다), 출력을 쥔 프로그램의
+    // 연결 정리가 그 끝을 확인하고, 연결을 받는 서버를 닫고서 폴더를 지운다. probe의 성공(트리 전체가 끝난 것을 확인하고 종료 코드
+    // 0)만 정리 성공이다. 끝을 확인하지 못한 거절(`Program did not stop`)을 포함해 그 밖의 결과는 정리 실패로 넘겨 폴더를 남긴다.
+    const lifelines = await folders.acquire(
+      () => openLifelines(),
+      (opened) => opened.close(),
+      "the lifelines"
+    );
     // 출력을 쥔 프로그램이 연결을 쥐었다고 알린 뒤에(넷째 핸들) 프로그램이 끝난다. 시험이 먼저 실패하면 정리가 연결이 열려 있음을
     // 본 직후 그 번호로 끝낸다.
     const held = lifelineHolder(
@@ -371,14 +377,25 @@ describe("runProbe", () => {
     );
     folders.own(held.end, "the program holding the output");
     const holder = `${held.code} setInterval(() => {}, 1000);`;
+    const cancel = new AbortController();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const running = probe(
-      `const holder = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(holder)}], { stdio: ["ignore", "inherit", "inherit", "pipe"] }); holder.stdio[3].once("data", () => { holder.stdio[3].destroy(); holder.unref(); console.log("done"); });`,
-      // 가짜 시계 위의 실행 상한이라 지나지 않는다.
-      5_000,
-      cancel.signal
+    // probe는 정리에 등록한 뒤 띄운다(닫힌 정리면 띄우지 않고 던진다).
+    // 본문이 같은 동기 구간에서 그 결과를 기다린다.
+    const { running } = folders.acquire(
+      () => ({
+        running: probe(
+          `const holder = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(holder)}], { stdio: ["ignore", "inherit", "inherit", "pipe"] }); holder.stdio[3].once("data", () => { holder.stdio[3].destroy(); holder.unref(); console.log("done"); });`,
+          // 가짜 시계 위의 실행 상한이라 지나지 않는다.
+          5_000,
+          cancel.signal
+        ),
+      }),
+      async (started) => {
+        cancel.abort();
+        await started.running;
+      },
+      "the probe"
     );
-    started.probe = running;
     const result = await within(
       running,
       20_000,

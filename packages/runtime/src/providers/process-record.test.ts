@@ -34,9 +34,9 @@ async function run(stopFails: boolean) {
   // 기다리고, 트리의 끝은 대역이 맡은 실제 끄기가 확인한다). 끄기가 성공하는 실행 시도는 `ownRun`이 끝을 확인한다.
   const attempt = stopFails
     ? folders.treeScene({ failProductStop: "after-stopping" }, () =>
-        folders.ownBrokenRun(start())
+        folders.ownBrokenRun(start)
       )
-    : folders.ownRun(start());
+    : folders.ownRun(start);
   const exit = await within(attempt.done, 30_000, "the run did not finish");
   return { exit, records: await readdir(path.join(stateDir, "processes")) };
 }

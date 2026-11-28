@@ -31,7 +31,7 @@ import {
 } from "@babojubot/contracts";
 import {
   afterAll,
-  afterEach,
+  beforeEach,
   beforeAll,
   describe,
   expect,
@@ -68,7 +68,7 @@ import { attachedRelayHub, request } from "./test-support.ts";
 import {
   failingConnectsDuring,
   failingRelayClosesDuring,
-  resetRefusing,
+  resetServerFaults,
 } from "./connect-failure-support.ts";
 import { startProcess } from "./process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
@@ -123,9 +123,9 @@ const refusedFolders = (refuse: { refused: string[] }) => [
   ...new Set(refuse.refused.map(path.dirname)),
 ];
 /**
- * 그 시험이 부른 호출이 공유 임시 폴더에 만드는 폴더(경로를 미리 알 수 없음)의 지우기를 잠긴 파일처럼(EBUSY) 계속 실패시킨다. 무장은
- * 그 호출의 `mkdtemp`를 시작 순간 등록하고(`made`, 끝난 무장이면 던짐), 그 폴더의 지우기만 실패시키며 실패시킨 대상을 `failedAt`에
- * 남긴다. 무장이 없으면 실제로 만들고 지운다.
+ * 그 시험이 부른 호출이 공유 임시 폴더에 만드는 폴더(경로를 미리 알 수 없음)의 지우기를 잠긴 파일처럼(EBUSY) 계속 실패시킨다. 무장의
+ * 문맥에서 만드는 폴더는 만들기 전에 그 무장을 맡은 폴더 정리에 등록하고(끝난 무장이면 만들지 않고 던짐) 만든 순간 `made`에 적으며,
+ * 그 폴더의 지우기만 실패시키고 실패시킨 대상을 `failedAt`에 남긴다. 등록한 폴더는 그 정리가 지운다. 무장이 없으면 실제로 만들고 지운다.
  */
 type LockFault = { made: string[]; failedAt: string[] };
 const lockCalls = callArming<LockFault>();
@@ -147,11 +147,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     mkdtemp: ((...args: Parameters<typeof actual.mkdtemp>) =>
-      lockCalls.acquire(async (fault) => {
-        const made = String(await actual.mkdtemp(...args));
-        fault.made.push(made);
-        return made;
-      }) ?? actual.mkdtemp(...args)) as typeof actual.mkdtemp,
+      lockCalls.acquire(
+        async (fault) => {
+          const made = String(await actual.mkdtemp(...args));
+          fault.made.push(made);
+          return made;
+        },
+        "remove folder",
+        "a folder the armed run made"
+      ) ?? actual.mkdtemp(...args)) as typeof actual.mkdtemp,
     rm: (...args: Parameters<typeof actual.rm>) => {
       const fault = lockCalls.current();
       if (!fault?.made.includes(String(args[0]))) return actual.rm(...args);
@@ -270,13 +274,17 @@ const createClaudeProvider = folders.owning(unownedClaudeProvider);
 const createCodexProvider = folders.owning(unownedCodexProvider);
 const createOpenCodeProvider = folders.owning(unownedOpenCodeProvider);
 const createAntigravityProvider = folders.owning(unownedAntigravityProvider);
-afterEach(() => {
-  resetRefusing();
-  refusal = undefined;
-  opening.beforeWal = undefined;
-  opening.beforeNameCheck = undefined;
-  opening.missMain = undefined;
-  vi.unstubAllEnvs();
+// 대역 칸과 환경 변수 되돌리기는 그 시험의 폴더 정리 사슬 안의 단계다: 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 제품 호출과
+// 실행 시도를 멈추고 그 끝을 확인한 뒤에 되돌린다(다른 hook의 순서에 기대지 않는다).
+beforeEach(() => {
+  folders.own(async () => {
+    resetServerFaults();
+    refusal = undefined;
+    opening.beforeWal = undefined;
+    opening.beforeNameCheck = undefined;
+    opening.missMain = undefined;
+    vi.unstubAllEnvs();
+  }, "the doubles' reset");
 });
 
 type Call = {
@@ -667,7 +675,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
     // The program shares the Docker program's output, so the child it leaves holds that output open after both end.
     await writeFile(path.join(env.state, "pass-output"), "");
     const log = path.join(env.root, "relay-at-stop");
-    const started = folders.ownRun(
+    const started = folders.ownRun(() =>
       startProcess({
         command: ["unused"],
         args: [log],
@@ -704,25 +712,26 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
     // the output (#268; before, a 1 s output wait ran on this clock too).
     const clock = manualClock();
     const started = folders.ownRun(
-      startProcess({
-        clock,
-        command: ["unused"],
-        args: [log],
-        cwd: env.root,
-        env: { PATH: process.env.PATH },
-        container: {
-          settings: env.container,
-          mounts: [],
-          labels: {},
-          program: "codex",
-          env: {},
-          relay: { identity: { organizationId: env.org }, required: [] },
-        },
-        onFrame: async () => {
-          // Cancel: close the input. The stop timer would signal the group 2 s later.
-          started.end();
-        },
-      }),
+      () =>
+        startProcess({
+          clock,
+          command: ["unused"],
+          args: [log],
+          cwd: env.root,
+          env: { PATH: process.env.PATH },
+          container: {
+            settings: env.container,
+            mounts: [],
+            labels: {},
+            program: "codex",
+            env: {},
+            relay: { identity: { organizationId: env.org }, required: [] },
+          },
+          onFrame: async () => {
+            // Cancel: close the input. The stop timer would signal the group 2 s later.
+            started.end();
+          },
+        }),
       // 취소 뒤 끄기 타이머는 시험 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
       clock
     );
@@ -922,17 +931,13 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       for (const spy of logged) spy.mockRestore();
     });
     // 실행 시도 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 가를 수 없으므로, 지우기 실패를 이 시험이 부른 실행 시도에 묶는다.
-    // 무장의 끝은 호출 전에 폴더 정리에 맡긴다(`ownArming`): 정리의 첫 동기 단계에서 무장이 끝나고, 진행 중인 만들기를 기다린 뒤 무장이
-    // 만든 폴더를 그 정리가 지운다.
+    // 무장은 호출 전에 폴더 정리에 맡긴다: 정리의 첫 동기 단계에서 무장이 끝나고, 무장이 만든 폴더는 만들기 전에 그 정리에 등록되어
+    // 진행 중인 만들기를 기다린 뒤 그 정리가 지운다.
     const fault: LockFault = { made: [], failedAt: [] };
     const result = await lockCalls.run(
       fault,
       () => provider.adapter.execute(input, control()),
-      (end) =>
-        folders.ownArming(async () => {
-          await end();
-          return fault.made;
-        })
+      folders
     );
     expect(result.stopReason).toBe("completed");
     // 지우기 실패가 그 실행 시도가 만든 폴더 하나에서 났고, 그 폴더는 그 실행 시도의 컨테이너에 붙인 로그인 파일이 든 실행 시도
@@ -3203,7 +3208,7 @@ describe("docker failures during container cleanup", () => {
     // 공용 실행의 결과는 그 시험이 부른 docker 호출 안에서만 갈음한다.
     const stub: TreeStub = { result: stoppedBySignal, ran: [] };
     await expect(
-      treeCalls.run(stub, () => runDocker(failing, ["ps"]), onTestFinished)
+      treeCalls.run(stub, () => runDocker(failing, ["ps"]), folders)
     ).resolves.toMatchObject({
       code: null,
       stopped: "limit",
@@ -3213,7 +3218,7 @@ describe("docker failures during container cleanup", () => {
       treeCalls.run(
         stub,
         () => createDockerEnvironment(failing).removeOrphans(),
-        onTestFinished
+        folders
       )
     ).rejects.toThrow(
       "leftover containers could not be listed (stopped: limit, signal SIGKILL)"
@@ -3373,7 +3378,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     // 시험만의 경로로 고를 수 없으므로, 결함을 이 시험이 부른 확인 호출에 묶는다(`failingRelayClosesDuring`). 닫힘을 확인하지 못한
     // 중계는 폴더를 남기므로, 그 폴더는 확인(그 중계 닫기 전부)이 끝난 뒤 정리가 지운다.
     const { failedAt, result: probing } = failingRelayClosesDuring(
-      onTestFinished,
+      folders,
       (address) => path.basename(address) === relaySockets.egress,
       () =>
         environment.probe(
@@ -3602,15 +3607,15 @@ describe.skipIf(process.platform === "win32")(
       decide?: PolicyFault["decide"]
     ) {
       const fault: PolicyFault | undefined = decide && { decide, decided: [] };
+      // 확인은 정리에 등록한 뒤 시작한다: 시험이 결과를 기다리기 전에 끊겨도 정리가 멈춤 신호를 보내고 돌아오기를 기다린다.
       const probe = () =>
-        environment.probe(
-          { blocked: [], forbidden: [target] },
-          AbortSignal.timeout(20_000)
+        folders.ownCall(AbortSignal.timeout(20_000), (signal) =>
+          environment.probe({ blocked: [], forbidden: [target] }, signal)
         );
       const { dialed, result } = failingConnectsDuring(
-        onTestFinished,
+        folders,
         { port: target.port, code: "EHOSTUNREACH" },
-        () => (fault ? policyCalls.run(fault, probe, onTestFinished) : probe())
+        () => (fault ? policyCalls.run(fault, probe, folders) : probe())
       );
       return { dialed, decided: fault?.decided ?? [], result };
     }
@@ -3827,7 +3832,9 @@ describe("the Docker engine check", () => {
 
   it("accepts a local Linux engine with the current runner image", async () => {
     await expect(
-      (await engine()).environment.checkDaemon(AbortSignal.timeout(10_000))
+      folders.ownCall(AbortSignal.timeout(10_000), async (signal) =>
+        (await engine()).environment.checkDaemon(signal)
+      )
     ).resolves.toBeUndefined();
   });
 
@@ -3883,7 +3890,9 @@ describe("the Docker engine check", () => {
   ])("refuses %s", async (_case, files, refusal, answeredBy) => {
     const { environment, calls } = await engine(files);
     await expect(
-      environment.checkDaemon(AbortSignal.timeout(10_000))
+      folders.ownCall(AbortSignal.timeout(10_000), (signal) =>
+        environment.checkDaemon(signal)
+      )
     ).rejects.toThrow(new Error(refusal));
     // 거절은 그 시험 폴더의 파일로 답한 가짜 docker 호출 바로 뒤에 났다(그 뒤로 묻지 않았다).
     expect((await calls()).at(-1)?.slice(0, answeredBy.length)).toEqual(
@@ -3894,7 +3903,9 @@ describe("the Docker engine check", () => {
   it("refuses a daemon on another computer, whose folders this computer cannot check", async () => {
     vi.stubEnv("DOCKER_HOST", "tcp://10.0.0.9:2375");
     await expect(
-      (await engine()).environment.checkDaemon(AbortSignal.timeout(10_000))
+      folders.ownCall(AbortSignal.timeout(10_000), async (signal) =>
+        (await engine()).environment.checkDaemon(signal)
+      )
     ).rejects.toThrow(/not on this computer/);
   });
 });
