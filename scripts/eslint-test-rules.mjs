@@ -966,11 +966,12 @@ function isTestOrigin(origin, global) {
   while (path.at(-1) === "extend()") path = path.slice(0, -1);
   if (origin.global !== undefined)
     return global && path.length === 0 && testNames.test(origin.global);
+  // 저장소 도움은 시험 함수 이름(`…Test`)의 값이거나, 그 이름의 함수가 만들어 돌려준 시험 함수(`holdingTest(소유자)`)다.
   return (
     testFunctions.has(`module:${origin.module}:${path.join(".")}`) ||
     (repoModule.test(origin.module) &&
       path.length === 1 &&
-      testNames.test(path[0]))
+      testNames.test(path[0].replace(/\(\)$/, "")))
   );
 }
 
