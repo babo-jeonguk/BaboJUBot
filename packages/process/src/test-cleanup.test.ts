@@ -9,6 +9,7 @@ import {
   folderCleanup,
   killUnlessGone,
   lifelineHolder,
+  ownClosable,
   ownedClosable,
   ownedListener,
   acquireListener,
@@ -508,11 +509,9 @@ describe("acquireListener", () => {
     expect(server.listening).toBe(true);
     const { port } = server.address() as net.AddressInfo;
     const accepted = once(server, "connection");
-    const client = ownedClosable(
-      onTestFinished,
-      net.connect(port, "127.0.0.1"),
-      "the client"
-    );
+    const client = net.connect(port, "127.0.0.1");
+    // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 정리가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
+    const { closed } = ownClosable(onTestFinished, client, "the client");
     // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
     client.on("error", (error) => {
       if (!isDisconnect(error)) throw error;
@@ -520,7 +519,7 @@ describe("acquireListener", () => {
     await within(accepted, 5_000, "the listener did not take the connection");
     await folders.cleanup();
     expect(server.listening).toBe(false);
-    await within(once(client, "close"), 5_000, "the client was not cut");
+    await within(closed, 5_000, "the client was not cut");
   });
 
   it("rejects the acquisition with the listen failure and releases nothing for it", async () => {
@@ -648,11 +647,9 @@ describe("ownedListener", () => {
     if (address === null || typeof address === "string")
       throw new Error(`the listener is not on a TCP port (${address})`);
     const accepted = once(server, "connection");
-    const client = ownedClosable(
-      onTestFinished,
-      net.connect(address.port, "127.0.0.1"),
-      "the client"
-    );
+    const client = net.connect(address.port, "127.0.0.1");
+    // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 맡긴 닫기가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
+    const { closed } = ownClosable(onTestFinished, client, "the client");
     // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
     client.on("error", (error) => {
       if (!isDisconnect(error)) throw error;
@@ -660,7 +657,7 @@ describe("ownedListener", () => {
     await within(accepted, 5_000, "the listener did not take the connection");
     await within(owned[0]!.close(), 5_000, "the owner's close did not end");
     expect(server.listening).toBe(false);
-    await within(once(client, "close"), 5_000, "the client was not cut");
+    await within(closed, 5_000, "the client was not cut");
     // 시험이 이미 닫았으면 맡긴 닫기는 닫을 것이 없다.
     await close();
   });

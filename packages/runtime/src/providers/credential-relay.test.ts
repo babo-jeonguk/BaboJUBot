@@ -160,11 +160,19 @@ const arrived = (seen: readonly Seen[]) =>
  */
 async function holdingTransport(target: string, parkedTag: string) {
   const to = new URL(target);
-  const sockets = new Set<net.Socket>();
+  // 이 구간의 연결과, 연결을 얻은 순간부터 들은 닫힘. 닫히면 뺀다.
+  const sockets = new Map<net.Socket, Promise<void>>();
   const track = (socket: net.Socket) => {
-    sockets.add(socket);
+    sockets.set(
+      socket,
+      new Promise<void>((resolve) =>
+        socket.once("close", () => {
+          sockets.delete(socket);
+          resolve();
+        })
+      )
+    );
     socket.on("error", () => {});
-    socket.on("close", () => sockets.delete(socket));
     return socket;
   };
   const connect = () => track(net.connect(Number(to.port), to.hostname));
@@ -176,10 +184,7 @@ async function holdingTransport(target: string, parkedTag: string) {
   // 이 구간이 상류로 연 연결(넘기기, `deliver`)은 listener가 받은 연결이 아니라 그 놓기가 끊지 않는다. 정리 단계로 끊고 닫힘을 확인한다:
   // listener보다 먼저 맡겨 그 놓기(받은 연결을 끊고 닫음) 뒤에 돈다.
   owner.own(async (deadline) => {
-    const closing = [...sockets].map((socket) => {
-      const closed = socket.closed
-        ? Promise.resolve()
-        : new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    const closing = [...sockets].map(([socket, closed]) => {
       socket.destroy();
       return closed;
     });
