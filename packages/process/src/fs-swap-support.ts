@@ -46,6 +46,10 @@ export function armSwap(
 ): { readonly used: boolean } {
   if (armings.get(path)?.ended === false)
     throw new Error(`${path} is already armed to swap`);
+  // 끝난 무장은 표에서 뺀다. 끝(소유자의 콜백)은 모듈 칸을 만지지 않으므로(lint `tests/hoisted-state-at-call`) 무장할 때 뺀다: 표에는 끝나지
+  // 않은 무장과 마지막 무장 뒤에 끝난 것만 남는다. 끝난 무장은 대역이 보지 않으므로 빼는 때가 결과를 바꾸지 않는다.
+  for (const [armed, left] of armings.entries())
+    if (left.ended) armings.delete(armed);
   const arming = { replacement, used: false, ended: false };
   owner.atClose(() => {
     arming.ended = true;
