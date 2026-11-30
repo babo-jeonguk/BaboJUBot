@@ -2479,6 +2479,8 @@ test("tests may not make a promise, wait for something else and only then wait f
     `const { promise, resolve } = Promise.withResolvers<void>();\nawait work();\nresolve();\nawait promise;\n`,
     // 결과를 받는 호출(Promise.all, expect(…).rejects)로 넘긴 뒤에는 다른 것을 기다려도 된다.
     `const answer = work();\nconst both = Promise.all([answer, work()]);\nawait both;\n`,
+    // race·any·allSettled도 넣는 자리에서 처리기를 붙인다. 먼저 끝나는 쪽이 있어도 넘긴 것이다.
+    `const answer = work();\nawait Promise.race([answer, work()]);\nawait work();\n`,
     // 값 없이 이행한 Promise는 거절할 수 없다.
     `let pending = Promise.resolve();\nawait work();\nawait pending;\npending = Promise.resolve();\n`,
     // 생성자를 두지 않은 Promise 하위 클래스의 gate는 전역 Promise의 실행기를 그대로 쓴다.
