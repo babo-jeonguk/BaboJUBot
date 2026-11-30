@@ -10,13 +10,9 @@ import type * as netModule from "node:net";
 import path from "node:path";
 import { test, vi } from "vitest";
 import type { ArmingOwner } from "@babojubot/process/call-arming";
-import { attemptAll, hasErrorCode, parseIp } from "@babojubot/contracts";
-import { within } from "@babojubot/process/test-support";
+import { hasErrorCode, parseIp } from "@babojubot/contracts";
+import type { Deadline } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
-import {
-  awaitedLater,
-  removeFolderWithin,
-} from "@babojubot/process/test-cleanup";
 
 // 시험이 정한 포트로 가는 연결을 정한 오류로 실패시킨다. 닫은 포트에 다시 붙는 실제 연결은 그 사이 다른 프로그램이 그
 // 번호를 잡으면 제품 결함 없이 실패한다(#294 외부 리뷰 2회차 STD-2). 저장소가 OS 호출 실패를 넣는 방식(`vi.mock`의 모듈 대역)으로
@@ -40,10 +36,10 @@ import {
 
 /**
  * 시험 자원의 소유자(`testFolders()`): 결함 무장을 맡고(정리의 첫 동기 단계에서 끝냄) 무장의 문맥에서 얻는 것을 받으며, 얻는 것이 없는
- * 정리 단계(판정·기록 확인)를 같은 사슬에 받는다.
+ * 정리 단계(판정·기록 확인)를 같은 사슬에 받는다. 단계는 소유자가 준 기한 하나를 받아 안의 차례 대기가 그것을 나눠 쓴다.
  */
 export type Owner = ArmingOwner & {
-  own(step: () => Promise<unknown>, what?: string): void;
+  own(step: (deadline: Deadline) => Promise<unknown>, what?: string): void;
 };
 
 const gateBrand: unique symbol = Symbol("gate");
@@ -642,32 +638,38 @@ export function failingListensDuring<T>(
 }
 
 /**
- * 결함 `fault`가 실패시킨 닫기로 중계가 남긴 폴더를 그 시험의 자원 소유자(`owner`)의 정리 단계로 맡긴다. `closing`은 그 중계들의 닫기 전부가 끝나는 promise를 돌려준다.
- * 정리는 그 닫기가 끝나기를 상한 안에서 기다린다. 상한을 넘기면 서버가 남았을 수 있으므로 지우지 않고 그 이유로 실패한다. 닫기가
- * 대역이 실패시킨 닫기만으로 거절했을 때만(`keptByDouble`) 대역이 실패를 알린 주소의 폴더를 지운다. 대역과 무관한 거절은 던지고
- * 지우지 않는다. 대역이 실패를 알렸는데 닫기가 이행했다면 맞지 않으므로 던진다.
+ * 결함 `fault`가 실패시킨 닫기의 정리를 그 시험의 자원 소유자(`owner`)에 맡긴다. 이 도움은 폴더를 지우지 않는다: 판정 단계 하나와,
+ * 지울 폴더 목록을 담은 획득 하나(`{ removeFolders }`)를 등록한다. 지우기는 소유자의 마지막 단계가 모든 놓기·판정이 실패 없이 끝났을
+ * 때만 한다(그 시험의 다른 획득 확인이나 놓기가 실패하면 남긴다).
+ * 판정은 소유자가 준 기한 하나 안에서 `ending`(그 중계들의 닫기 전부, 또는 결함을 건 제품 호출의 끝)의 결과와 결함이 잡은 닫기들의 끝을
+ * 차례로 받은 뒤 본다: 닫기가 대역이 실패시킨 닫기만으로 거절했으면(`keptByDouble`) 대역이 실패를 알린 주소의 폴더를 목록에 넣는다.
+ * 대역과 무관한 거절은 던진다. 대역이 실패를 알렸는데 닫기가 이행했다면 맞지 않으므로 던진다. 던지면 목록은 비어 있고 폴더는 남는다.
  */
 function ownKeptRelays(
   owner: Owner,
   fault: CloseFault,
-  closing: () => Promise<unknown>
+  ending: () => Promise<unknown>
 ) {
-  owner.own(async () => {
-    const ended = await within(
-      closing().then(
+  const kept: string[] = [];
+  owner.acquire(
+    () => kept,
+    { removeFolders: (folders) => folders },
+    "the relay folders a close fault kept"
+  );
+  owner.own(async (deadline) => {
+    const ended = await deadline.within(
+      ending().then(
         () => ({ failure: undefined }),
         (failure: unknown) => ({ failure })
       ),
-      10_000,
       "the relays did not close"
     );
     // 결함이 잡은 닫기가 모두 끝난 뒤 기록을 읽는다(호출이 기다리지 않은 닫기도 기록 밖에 남지 않게). 기다리는 사이 새로 잡힌 것도 본다.
     for (let waited = 0; waited < fault.closing.length;) {
       const pending = fault.closing.slice(waited);
       waited = fault.closing.length;
-      await within(
+      await deadline.within(
         Promise.all(pending),
-        10_000,
         "a relay close the double failed did not end"
       );
     }
@@ -680,17 +682,13 @@ function ownKeptRelays(
     }
     if (fault.failedAt.length === 0 || !keptByDouble(ended.failure, fault.code))
       throw ended.failure;
-    await attemptAll(
-      fault.failedAt.map(
-        (address) => () => removeFolderWithin(path.dirname(address))
-      )
-    );
+    kept.push(...fault.failedAt.map((address) => path.dirname(address)));
   }, "the relays a close fault kept");
 }
 
 /**
  * `at`에 맞는 중계 서버의 닫기가 실패를 알리게 하고(`serverFaults.close`, 서버는 실제로 닫힌다), 그 실패로 중계가 남긴 폴더를
- * 소유자의 정리 단계(`ownKeptRelays`)로 맡긴다. `at`은 그 시험만의 경로(그 시험이 연 중계의 소켓)를 골라야 한다. `closing`은 그 중계들의
+ * 소유자의 정리(`ownKeptRelays`: 판정 단계와 지울 폴더 목록, 지우기는 소유자의 마지막 단계)로 맡긴다. `at`은 그 시험만의 경로(그 시험이 연 중계의 소켓)를 골라야 한다. `closing`은 그 중계들의
  * 닫기 전부가 끝나는 promise를 돌려준다(시험이 이미 시작한 닫기면 그 promise를 그대로: 중계의 `close`는 한 번이라 다시 불러도 같은
  * 결과지만, hub의 `close`는 남은 중계만 닫으므로 시험이 부른 것을 넘긴다). 대역이 실패를 알린 주소(`failedAt`, 이 결함이 소유한
  * 기록)를 돌려준다.
@@ -720,22 +718,27 @@ export function failingRelayClosesDuring<T>(
   code = "EBUSY"
 ) {
   const fault: CloseFault = { code, at, failedAt: [], closing: [] };
-  // 정리는 제품 호출 전에 같은 소유자에 맡긴다. 무장의 끝(`run`이 호출 전에 맡김)은 그 정리의 첫 동기 단계라 남긴 폴더 정리보다
-  // 늘 먼저다: 그 뒤에 시작한 닫기는 결함에 걸리지 않고, 끝 전에 시작한 닫기는 정리가 그 끝을 기다린 뒤 기록을 읽는다(`closing`). 정리는 시험이 끝난 뒤에 돌아 그때는 호출의 결과가 있다: 호출이 결과를
-  // 돌려주기 전에 던져도 그 실패를 거절된 결과로 받는다(정리가 아직 없는 결과를 읽어 원래 실패에 다른 실패를 덧붙이지 않는다).
-  ownKeptRelays(owner, fault, () => result);
-  const result = awaitedLater(
-    closeCalls.run(
-      fault,
-      () => {
-        try {
-          return call();
-        } catch (error) {
-          return Promise.reject(error);
-        }
-      },
-      owner
-    )
+  // 제품 호출은 소유자의 획득이다: 등록한 뒤 무장의 문맥에서 시작하고, 정리는 그 끝을 상한 안에서 확인한다(놓을 것 없이 끝나기만
+  // 하면 된다). 호출이 결과를 돌려주기 전에 던져도 그 실패를 거절된 결과로 받는다. 판정 단계는 그 결과를 받아 주입한 실패와 맞는지
+  // 본다(`ownKeptRelays`). 무장의 끝(`run`이 소유자에 맡김)은 정리의 첫 동기 단계라, 그 뒤에 시작한 닫기는 결함에 걸리지 않는다.
+  // 무장 함수는 불린 순간 잡는다(획득의 시작은 콜백이라 모듈 칸을 거기서 찾지 않는다).
+  const { run } = closeCalls;
+  const result = owner.acquire(
+    () =>
+      run(
+        fault,
+        () => {
+          try {
+            return call();
+          } catch (error) {
+            return Promise.reject(error);
+          }
+        },
+        owner
+      ),
+    "ends by itself",
+    "the call a relay close fault arms"
   );
+  ownKeptRelays(owner, fault, () => result);
   return { failedAt: fault.failedAt as readonly string[], result };
 }
