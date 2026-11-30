@@ -83,8 +83,9 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
           await launched.stop();
         } catch (error) {
           // 오류의 `code`만 본다. 코드 없이 이름만 같은 오류는 장면이 선언한 답이 아니다.
-          if (expectStop === undefined || !hasErrorCode(expectStop)(error))
-            throw error;
+          if (expectStop !== undefined && hasErrorCode(expectStop)(error))
+            return;
+          throw error;
         }
       },
       "a launched tree, by its real stop"

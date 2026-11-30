@@ -291,16 +291,18 @@ it("refuses a late acquisition from a closed round's work even after a new round
   onTestFinished(() => cleanup());
   const gate = Promise.withResolvers<void>();
   const started: string[] = [];
-  const { late } = test.acquire(
-    () => ({
-      late: gate.promise.then(() =>
-        test.acquire(() => {
-          started.push("late");
-          return "late";
-        }, "ends by itself")
-      ),
-    }),
-    "ends by itself"
+  const late = awaitedLater(
+    test.acquire(
+      () => ({
+        late: gate.promise.then(() =>
+          test.acquire(() => {
+            started.push("late");
+            return "late";
+          }, "ends by itself")
+        ),
+      }),
+      "ends by itself"
+    ).late
   );
   await cleanup();
   reopen();

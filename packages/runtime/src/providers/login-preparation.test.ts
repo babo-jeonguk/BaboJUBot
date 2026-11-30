@@ -358,7 +358,8 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
 
 /** 그 파일 작업에 들어올 때까지 기다리게 붙잡는다. `release`를 부르면 그 작업을 실제로 한다. */
 function holdAt(operation: Operation, matches: (file: string) => boolean) {
-  const { held, release } = hold();
+  const held = Promise.withResolvers<void>();
+  folders.atClose(() => held.resolve());
   let entered!: (file: string) => void;
   // 준비가 그 작업에 끝내 들어오지 않으면 시험 시한까지 기다리지 않고 바로 실패한다.
   const reached = new Promise<string>((resolve, reject) => {
@@ -377,10 +378,10 @@ function holdAt(operation: Operation, matches: (file: string) => boolean) {
       if (claimed || asked !== operation || !matches(file)) return undefined;
       claimed = true;
       entered(file);
-      return held;
+      return held.promise;
     },
   };
-  return { reached, release };
+  return { reached, release: () => held.resolve() };
 }
 
 /**

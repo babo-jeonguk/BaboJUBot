@@ -351,13 +351,11 @@ export function describeRuntimeContract(
       if (holding) resources.atClose(holding.view.release);
       // 도구 호출이나 활동이 일을 시작했다는 신호다. 시한을 재는 검사는 이 신호를 `startWithinMs` 안에 기다린 뒤 잰다.
       let showedWork = false;
-      let markWorking!: () => void;
-      const working = new Promise<void>((resolve) => {
-        markWorking = () => {
-          showedWork = true;
-          resolve();
-        };
-      });
+      const working = Promise.withResolvers<void>();
+      const markWorking = () => {
+        showedWork = true;
+        working.resolve();
+      };
       tools.onRequest.add(markWorking);
       // 실행 시도는 그 시험의 정리에 등록한 뒤 시작한다(닫힌 정리면 시작하지 않고 던진다). 시험이 어디서 끝나든(단언 실패·시한 초과
       // 포함) 정리가 붙잡은 활동을 풀고, 실행 시도를 취소하고 돌아오기를 취소 시한 안에서 확인한다. 돌아오지 않은 실행 시도가 다음
@@ -402,7 +400,7 @@ export function describeRuntimeContract(
        */
       const started = async () => {
         await within(
-          Promise.race([working, settled(result)]),
+          Promise.race([working.promise, settled(result)]),
           startWithinMs,
           "did not show that it started working"
         );

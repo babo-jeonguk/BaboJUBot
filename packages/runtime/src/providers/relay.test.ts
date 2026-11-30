@@ -684,13 +684,12 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
             const [socket] = carrying;
             if (socket) {
               // RST는 오류(ECONNRESET) 뒤 close로 온다. once(…, "close")는 그 오류로 거절되므로 close만 듣는다.
-              const closed = new Promise<void>((resolve) =>
-                socket.once("close", () => resolve())
-              );
+              const closed = Promise.withResolvers<void>();
+              socket.once("close", () => closed.resolve());
               target.accepted.at(-1)!.resetAndDestroy();
               recheck.closed = awaitedLater(
                 holds.until(
-                  closed,
+                  closed.promise,
                   "the close of the relay's socket to the destination"
                 )
               );
@@ -1613,7 +1612,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     /** 콜백이 시작한 닫기. 만드는 자리에서 시험 칸에 담는다. 본문이 신호를 놓치면(그때 시험은 이미 실패했다) 그 거절은 처리되지 않은 거절로 새지 않고 버려진다. */
     const started: { closing?: Promise<void> } = {};
     // loopback 서버의 듣기는 주소 조회를 거쳐 다음 차례에 시작된다. 그 사이에 닫기를 시작한다.
-    const { servers: loopbacks, result: origin } = watchLoopback(
+    const watched = watchLoopback(
       relays,
       () => relay.inboundOrigin(),
       () => {
@@ -1621,6 +1620,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         began.resolve();
       }
     );
+    const loopbacks = watched.servers;
+    const origin = awaitedLater(watched.result);
     await within(began.promise, 5_000, "the inbound server did not listen");
     await fromHook(started.closing, "the relay's close");
     await expect(
@@ -1984,10 +1985,12 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const first = relays.open({ identity, required: [] });
       const second = relays.open({ identity, required: [] });
       await ready(first, second);
-      const { socket: tools, closed } = connected(
+      const connection = connected(
         () => net.connect(socketOf(second, relaySockets.tools)),
         "the tools connection to the second relay"
       );
+      const tools = connection.socket;
+      const closed = awaitedLater(connection.closed);
       tools.on("error", (error) => {
         if (!isDisconnect(error)) throw error;
       });
@@ -2031,7 +2034,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         () => dialed.resolve()
       );
       await ready(first, second);
-      const { socket, closed } = ask(second, "CONNECT", `127.0.0.1:${port}`);
+      const connection = ask(second, "CONNECT", `127.0.0.1:${port}`);
+      const socket = connection.socket;
+      const closed = awaitedLater(connection.closed);
       const received = vi.fn();
       socket.on("data", received);
       await asked();

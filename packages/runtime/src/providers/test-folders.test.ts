@@ -48,13 +48,6 @@ function heldProvider(order: string[], root: string, stuck?: Promise<void>) {
   };
 }
 
-/** 시험이 풀 때까지 끝나지 않게 붙잡는 문. */
-function stuckRun() {
-  let letGo!: () => void;
-  const stuck = new Promise<void>((resolve) => (letGo = resolve));
-  return { stuck, letGo };
-}
-
 /**
  * 시험이 붙잡은 실행을 남긴 폴더의 정리. 시험이 풀기 전에 실패해도 실행을 풀고, 그 실행이 돌아온 것을 상한 안에서 확인한 뒤에만
  * 폴더를 지운다(한 정리 안의 차례). 돌아오지 않으면 폴더를 남기고 실패한다.
@@ -95,11 +88,11 @@ it("stops a provider run a failed test left in progress and removes the folder o
 it("keeps the folder and fails by name when a provider run does not end after the stop", async () => {
   const test = folders({ stopTimeoutMs: 50 });
   const root = await test.make("test-folders-");
-  const { stuck, letGo } = stuckRun();
+  const stuck = Promise.withResolvers<void>();
   const held: { run?: Promise<RunResult> } = {};
-  onTestFinished(() => endHeldRun(letGo, held, root));
+  onTestFinished(() => endHeldRun(() => stuck.resolve(), held, root));
   const order: string[] = [];
-  const provider = test.ownProvider(heldProvider(order, root, stuck));
+  const provider = test.ownProvider(heldProvider(order, root, stuck.promise));
   const run = awaitedLater(
     (held.run = provider.adapter.execute(request(), runOptions()))
   );
@@ -108,7 +101,7 @@ it("keeps the folder and fails by name when a provider run does not end after th
   );
   expect(existsSync(root)).toBe(true);
   // 남긴 폴더 안에서 실행이 늦게 끝난다.
-  letGo();
+  stuck.resolve();
   await expect(run).resolves.toMatchObject({ stopReason: "cancelled" });
   expect(order).toEqual(["run ended with folder"]);
 });
@@ -148,11 +141,11 @@ it("owns the runs of providers made by a factory passed around as a value", asyn
 it("owns a provider once even when it is handed to cleanup twice", async () => {
   const test = folders({ stopTimeoutMs: 50 });
   const root = await test.make("test-folders-");
-  const { stuck, letGo } = stuckRun();
+  const stuck = Promise.withResolvers<void>();
   const held: { run?: Promise<RunResult> } = {};
-  onTestFinished(() => endHeldRun(letGo, held, root));
+  onTestFinished(() => endHeldRun(() => stuck.resolve(), held, root));
   // owning으로 묶은 factory가 만든 연결을 다시 ownProvider로 감싸도 실행은 정리에 한 번만 맡겨진다.
-  const create = test.owning(() => heldProvider([], root, stuck));
+  const create = test.owning(() => heldProvider([], root, stuck.promise));
   const provider = test.ownProvider(create());
   const run = awaitedLater(
     (held.run = provider.adapter.execute(request(), runOptions()))
@@ -162,7 +155,7 @@ it("owns a provider once even when it is handed to cleanup twice", async () => {
   expect(failure).toMatchObject({
     message: "provider run did not stop within 50 ms",
   });
-  letGo();
+  stuck.resolve();
   await expect(run).resolves.toMatchObject({ stopReason: "cancelled" });
 });
 

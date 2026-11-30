@@ -512,7 +512,9 @@ describe("acquireListener", () => {
     const accepted = once(server, "connection");
     const client = net.connect(port, "127.0.0.1");
     // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 정리가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
-    const { closed } = ownClosable(onTestFinished, client, "the client");
+    const closed = awaitedLater(
+      ownClosable(onTestFinished, client, "the client").closed
+    );
     // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
     client.on("error", (error) => {
       if (!isDisconnect(error)) throw error;
@@ -650,7 +652,9 @@ describe("ownedListener", () => {
     const accepted = once(server, "connection");
     const client = net.connect(address.port, "127.0.0.1");
     // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 맡긴 닫기가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
-    const { closed } = ownClosable(onTestFinished, client, "the client");
+    const closed = awaitedLater(
+      ownClosable(onTestFinished, client, "the client").closed
+    );
     // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
     client.on("error", (error) => {
       if (!isDisconnect(error)) throw error;
