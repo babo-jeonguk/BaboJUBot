@@ -2920,6 +2920,17 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         child = parent;
         continue;
       }
+      // 돌려주는 객체 식의 속성 값은 돌려준 것이다(받은 쪽이 기다린다). 돌려주지 않은 객체(담아 두기, 기다리기)는 기다림이 아니다.
+      if (
+        !inArray &&
+        parent.type === "Property" &&
+        parent.value === child &&
+        parent.parent.type === "ObjectExpression" &&
+        returnOf(child)
+      ) {
+        child = parent.parent;
+        continue;
+      }
       if (
         passThrough.has(parent.type) ||
         (parent.type === "ConditionalExpression" && parent.test !== child) ||
@@ -3088,14 +3099,20 @@ function waitsIn(fn) {
   return waits;
 }
 
-/** 읽은 Promise를 넘겨받는 자리인가: 기다림·반환, 호출의 인자(배열 안 포함), `then`·`catch`·`finally`, 화살표 함수의 식 몸. */
+/**
+ * 읽은 Promise를 넘겨받는 자리인가: 기다림·반환, 호출의 인자(배열 안 포함), `then`·`catch`·`finally`, 화살표 함수의 식 몸. 배열은
+ * 그것을 받는 호출(`Promise.all` 등)을 거쳐야 하고, 배열을 그대로 기다리거나 돌려주면(`await [p]`) 넘겨받기가 아니다.
+ */
 function handsOver(read) {
   let child = read;
   let parent = child.parent;
+  let inArray = false;
   while (passThrough.has(parent.type) || parent.type === "ArrayExpression") {
+    if (parent.type === "ArrayExpression") inArray = true;
     child = parent;
     parent = child.parent;
   }
+  if (inArray && parent.type !== "CallExpression") return false;
   switch (parent.type) {
     case "AwaitExpression":
     case "ReturnStatement":
@@ -3116,14 +3133,46 @@ function handsOver(read) {
 }
 
 /**
- * 거절할 수 없는 Promise(gate)인가: 전역 Promise의 실행기가 `reject`를 받지 않고, 몸이 받은 `resolve`를 바깥 변수·속성에 대입하기만
- * 한다(`new Promise((resolve) => { release = resolve; })`). 실행기가 던질 일이 없어 거절되지 않는다.
+ * `callee`가 전역 Promise의 실행기를 그대로 쓰는 생성자인가: 전역 Promise, 또는 전역 Promise를 잇고 자기 생성자를 두지 않은 같은
+ * 파일의 클래스(`class Watched extends Promise<T> { then(…) {…} }`). 자기 생성자를 두면 실행기를 어떻게 부르는지 모른다.
+ */
+function promiseConstructor(sourceCode, callee) {
+  if (comesFrom(sourceCode, callee, "global:Promise")) return true;
+  if (callee.type !== "Identifier") return false;
+  const node = bindingOf(sourceCode, callee)?.defs[0]?.node;
+  const declared =
+    node?.type === "VariableDeclarator"
+      ? (unwrapped(node.init) ?? node.init)
+      : node;
+  return (
+    (declared?.type === "ClassDeclaration" ||
+      declared?.type === "ClassExpression") &&
+    declared.superClass !== null &&
+    comesFrom(sourceCode, declared.superClass, "global:Promise") &&
+    !declared.body.body.some(
+      (member) =>
+        member.type === "MethodDefinition" && member.kind === "constructor"
+    )
+  );
+}
+
+/**
+ * 거절할 수 없는 Promise(gate)인가: 값 없이 이행한 전역 `Promise.resolve()`, 또는 전역 Promise(그 실행기를 그대로 쓰는 하위 클래스
+ * 포함)의 실행기가 `reject`를 받지 않고, 몸이 받은 `resolve`를 바깥 변수·속성에 대입하기만 한다
+ * (`new Promise((resolve) => { release = resolve; })`). 실행기가 던질 일이 없어 거절되지 않는다. 값을 넘긴 `Promise.resolve(x)`는
+ * 그 값의 거절을 따른다.
  */
 function neverRejects(init, sourceCode) {
   const value = unwrapped(init) ?? init;
   if (
+    value?.type === "CallExpression" &&
+    value.arguments.length === 0 &&
+    comesFrom(sourceCode, value.callee, "global:Promise.resolve")
+  )
+    return true;
+  if (
     value?.type !== "NewExpression" ||
-    !comesFrom(sourceCode, value.callee, "global:Promise")
+    !promiseConstructor(sourceCode, value.callee)
   )
     return false;
   const [executor] = value.arguments;
@@ -3189,9 +3238,17 @@ const noUnmarkedLaterAwait = {
     const marked = (init) =>
       init?.type === "CallExpression" &&
       awaitedLaterOrigin(context, init.callee);
-    /** `made`(만든 식)를 담은 `variable`을 같은 함수에서 넘겨받기 전에 다른 기다림이 오면 짚는다. */
-    const check = (variable, made, at, name) => {
-      if (marked(made) || neverRejects(made, sourceCode) || !promiseLike(at))
+    /**
+     * `made`(만든 식)를 담은 `variable`을 같은 함수에서 넘겨받기 전에 다른 기다림이 오면 짚는다. 담는 식 자체를 그 자리에서 넘기면
+     * (`await (starting = start())`) 다른 기다림보다 먼저 넘겨받은 것이다.
+     */
+    const check = (variable, made, at, name, holder) => {
+      if (
+        marked(made) ||
+        neverRejects(made, sourceCode) ||
+        !promiseLike(at) ||
+        (holder && handsOver(holder))
+      )
         return;
       const fn = owningFunction(made);
       const firstHandOver = variable.references
@@ -3223,7 +3280,8 @@ const noUnmarkedLaterAwait = {
       AssignmentExpression(node) {
         if (node.operator !== "=" || node.left.type !== "Identifier") return;
         const variable = bindingOf(sourceCode, node.left);
-        if (variable) check(variable, node.right, node.left, node.left.name);
+        if (variable)
+          check(variable, node.right, node.left, node.left.name, node);
       },
     };
   },
