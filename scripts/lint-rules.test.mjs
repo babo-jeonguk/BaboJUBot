@@ -2409,6 +2409,12 @@ test("tests may not make a promise, wait for something else and only then wait f
     "a let assigned before another wait": `let answer: Promise<void> | undefined;\nanswer = work();\nawait work();\nawait answer;\n`,
     "a promise that can reject": `import { EventEmitter } from "node:events";\nconst emitter = new EventEmitter();\nconst settled = new Promise<void>((resolve, reject) => {\n  emitter.once("done", resolve);\n  emitter.once("error", reject);\n});\nawait work();\nawait settled;\n`,
     "inside a function": `export async function run() {\n  const first = work();\n  await work();\n  await first;\n}\n`,
+    // 값을 넘긴 Promise.resolve는 그 값의 거절을 따른다.
+    "a resolved promise of a promise": `const answer = Promise.resolve(work());\nawait work();\nawait answer;\n`,
+    // 자기 생성자를 둔 하위 클래스는 실행기를 어떻게 부르는지 모른다.
+    "a subclass with its own constructor": `class Watched extends Promise<void> {\n  constructor(executor: (resolve: () => void, reject: (error: unknown) => void) => void) {\n    super(executor);\n  }\n}\nlet release = () => {};\nconst gate = new Watched((resolve) => (release = resolve));\nawait work();\nrelease();\nawait gate;\n`,
+    // 기다린 것은 대입의 결과가 아니라 다른 값이다.
+    "a let assigned beside another wait": `let answer: Promise<void> | undefined;\nawait [(answer = work())];\nawait work();\nawait answer;\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of promisePlaces)
@@ -2433,6 +2439,12 @@ test("tests may not make a promise, wait for something else and only then wait f
     `let release = () => {};\nconst gate = new Promise<void>((resolve) => {\n  release = resolve;\n});\nawait work();\nrelease();\nawait gate;\n`,
     `const held: { release?: () => void } = {};\nconst gate = new Promise<void>((resolve) => (held.release = resolve));\nawait work();\nawait gate;\n`,
     `const count = 1;\nawait work();\nexport const total = count + 1;\n`,
+    // 값 없이 이행한 Promise는 거절할 수 없다.
+    `let pending = Promise.resolve();\nawait work();\nawait pending;\npending = Promise.resolve();\n`,
+    // 생성자를 두지 않은 Promise 하위 클래스의 gate는 전역 Promise의 실행기를 그대로 쓴다.
+    `class Watched extends Promise<void> {}\nlet release = () => {};\nconst gate = new Watched((resolve) => (release = resolve));\nawait work();\nrelease();\nawait gate;\n`,
+    // 대입한 그 자리에서 기다리면 넘겨받은 것이다.
+    `let answer: Promise<void> | undefined;\nawait (answer = work());\nawait work();\nawait answer;\n`,
   ];
   for (const code of allowed)
     for (const place of promisePlaces)
@@ -2499,6 +2511,15 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
     ],
     "a const only chained": [
       `${laterImport}${laterHead}const later = awaitedLater(p);\nlater.then(() => 1);\n`,
+      "notAwaited",
+    ],
+    // 돌려주지 않은 객체 식에 넣기, 객체를 기다리기는 기다림이 아니다.
+    "a const put in an object kept": [
+      `${laterImport}${laterHead}const later = awaitedLater(p);\nexport const kept = { later };\n`,
+      "notAwaited",
+    ],
+    "a const put in an awaited object": [
+      `${laterImport}${laterHead}const later = awaitedLater(p);\nawait { later };\n`,
       "notAwaited",
     ],
     "a property never awaited": [
@@ -2828,6 +2849,9 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
     `const later = awaitedLater(p);\ntry {\n  await Promise.race([later, ${rejectsLate}]);\n} catch {\n  await later.catch(() => undefined);\n}\n`,
     // 돌려준 함수(반환값, 반환하는 객체 식의 속성 값)는 내보내기처럼 받은 쪽이 부른다.
     `export function start() {\n  const later = awaitedLater(p);\n  const stop = async () => {\n    await later;\n  };\n  return { stop };\n}\n`,
+    // 돌려주는 객체 식의 속성 값은 돌려준 것이다(받은 쪽이 기다린다).
+    `export async function open() {\n  const later = awaitedLater(p);\n  await use(1);\n  return { later };\n}\n`,
+    `export async function open() {\n  const later = awaitedLater(p);\n  await use(1);\n  return { ...child, closed: later };\n}\n`,
     // 함수를 부르는 자리가 모든 분기를 덮으면 된다(#291 외부 리뷰 2회차 STD-3).
     `const later = awaitedLater(p);\nconst wait = async () => {\n  await later;\n};\nif (Math.random() > 0.5) await wait();\nelse await wait();\n`,
     // 경계(CODING_STANDARDS.md#단언): 이름 없는 콜백은 넘겨받은 함수가 부른다고 본다. 그 함수가 부르지 않아도 lint는 세고, 리뷰가 본다.
