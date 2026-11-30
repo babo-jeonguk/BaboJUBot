@@ -2259,8 +2259,8 @@ function skipsOrFails(statement, also = () => false, failing = () => false) {
     return (
       last === undefined ||
       (statement.body.length === 1 && skipsOrFails(last, also, failing)) ||
-      last.type === "ThrowStatement" ||
-      failing(last)
+      ((last.type === "ThrowStatement" || failing(last)) &&
+        !statement.body.slice(0, -1).some(exitsEarly))
     );
   }
   return (
@@ -2271,6 +2271,24 @@ function skipsOrFails(statement, also = () => false, failing = () => false) {
     (statement.type === "ReturnStatement" &&
       (!statement.argument || nothing(statement.argument))) ||
     also(statement)
+  );
+}
+
+/** 문 안(안쪽 함수 밖)에 그 자리를 빠져나가는 return·break·continue가 있는가. 실패로 끝나는 블록도 그 앞에서 빠져나가면 일을 한다. */
+function exitsEarly(statement) {
+  if (/Function/.test(statement.type)) return false;
+  if (
+    ["ReturnStatement", "BreakStatement", "ContinueStatement"].includes(
+      statement.type
+    )
+  )
+    return true;
+  return Object.entries(statement).some(
+    ([key, value]) =>
+      key !== "parent" &&
+      (Array.isArray(value) ? value : [value]).some(
+        (child) => typeof child?.type === "string" && exitsEarly(child)
+      )
   );
 }
 
@@ -2680,38 +2698,44 @@ const noFoldedUnionBranch = {
       passedOn(side.elements[0], found) &&
       flatMapResult(conditional);
     /**
-     * 식 `side`가 가르는 값을 읽거나 그것을 가진 객체(`r.kind`의 `r`)를 통째로 읽는가(`"error" in r`, `isOk(r)`). 그 객체의 다른 속성
-     * (`r.retry`)은 다른 값이다.
+     * 식 `side`가 가르는 값의 갈래를 다시 묻는가: `!`·`&&`·`||`로 묶은 것 중 하나가 같은 값의 갈래 비교(`s === "busy"`), 같은 값이나
+     * 그것을 가진 객체(`r.kind`의 `r`)를 오른쪽에 둔 `in`, 그것을 통째로 받는 호출(`isOk(r)`, `ts.isIdentifier(node.expression)`),
+     * 그 값의 메서드 호출(`s.startsWith("re")`)이다. 그 객체의 다른 속성(`r.retry`), 갈래를 가르지 않는 판정(`typeof s`,
+     * `s.length > 0`)은 묻는 것이 아니다.
      */
-    const looksAt = (side, found) => {
+    const asksAbout = (side, found) => {
       const subject = stripped(found.subject);
-      const owner =
-        subject.type === "MemberExpression"
-          ? stripped(subject.object)
-          : undefined;
       const subjectText = sourceCode.getText(subject);
-      const ownerText = owner && sourceCode.getText(owner);
-      let seen = false;
-      walk(side, (inner) => {
-        if (
-          seen ||
-          !["Identifier", "MemberExpression", "ThisExpression"].includes(
-            inner.type
-          )
-        )
-          return;
-        const text = sourceCode.getText(inner);
-        if (text === subjectText) seen = true;
-        else if (
-          text === ownerText &&
-          !(
-            inner.parent?.type === "MemberExpression" &&
-            inner.parent.object === inner
-          )
-        )
-          seen = true;
-      });
-      return seen;
+      const wholes = new Set([
+        subjectText,
+        ...(subject.type === "MemberExpression"
+          ? [sourceCode.getText(stripped(subject.object))]
+          : []),
+      ]);
+      const asks = (node) => {
+        const bare = stripped(node);
+        if (bare.type === "UnaryExpression" && bare.operator === "!")
+          return asks(bare.argument);
+        if (bare.type === "LogicalExpression" && bare.operator !== "??")
+          return asks(bare.left) || asks(bare.right);
+        // 앞 판정이 좁힌 뒤라 남은 갈래가 둘일 수 있어 갈래 수가 아니라 같은 값과의 비교인지로 본다.
+        if (bare.type === "BinaryExpression" && equalities.has(bare.operator))
+          return [bare.left, bare.right].some(
+            (each) => sourceCode.getText(stripped(each)) === subjectText
+          );
+        if (bare.type === "BinaryExpression" && bare.operator === "in")
+          return wholes.has(sourceCode.getText(stripped(bare.right)));
+        if (bare.type !== "CallExpression") return false;
+        const callee = stripped(bare.callee);
+        return (
+          bare.arguments.some((argument) =>
+            wholes.has(sourceCode.getText(stripped(argument)))
+          ) ||
+          (callee.type === "MemberExpression" &&
+            sourceCode.getText(stripped(callee.object)) === subjectText)
+        );
+      };
+      return asks(side);
     };
     /**
      * 판정 `node`(갈래 정보 `found`)에서 이름 없는 갈래가 가는 쪽이 아무 일도 하지 않는가. 이름 없는 갈래에서 판정의 값은 positive면
@@ -2741,14 +2765,16 @@ const noFoldedUnionBranch = {
             return parent.operator === "&&"
               ? !values.has(true)
               : !values.has(false);
-          // 다른 쪽이 같은 값(또는 그 값을 가진 객체)을 다시 묻는 판정(참·거짓 값)이면 나머지 갈래는 그 판정이 가른다.
+          const short = parent.operator === "&&" ? false : true;
+          // 다른 쪽이 갈래를 다시 묻는 판정(참·거짓 값)이고 나머지 갈래가 그 판정에 닿으면(왼쪽이면 단락되지 않는 값만) 그 판정이 가른다.
           const other = parent.left === at ? parent.right : parent.left;
           if (
+            (parent.right === at ||
+              [...values].every((value) => value !== short)) &&
             (typeOf(other).flags & ts.TypeFlags.BooleanLike) !== 0 &&
-            looksAt(other, found)
+            asksAbout(other, found)
           )
             return true;
-          const short = parent.operator === "&&" ? false : true;
           values = new Set(
             [...values].flatMap((value) =>
               value === short ? [value] : [true, false]
@@ -2793,15 +2819,17 @@ const noFoldedUnionBranch = {
           )
         )
           return true;
-        // 나머지 쪽이 같은 값을 다시 묻는 판정(참·거짓 값)이면 그 판정이 가른다.
+        // 나머지 쪽이 갈래를 다시 묻는 판정(참·거짓 값)이면 그 판정이 가른다. flatMap에서 나머지를 그대로 남기는 `[r]`은 이름 붙인
+        // 쪽이 없음(`[]`)이 아닐 때만 넘김이다(그러면 부정 filter와 같다).
         return [...values].every((value) => {
           const side = value ? parent.consequent : parent.alternate;
+          const named = value ? parent.alternate : parent.consequent;
           return (
             givesNothing(side, parent) ||
             passedOn(side, found) ||
-            keeps(side, parent, found) ||
+            (keeps(side, parent, found) && !givesNothing(named, parent)) ||
             ((typeOf(side).flags & ts.TypeFlags.BooleanLike) !== 0 &&
-              looksAt(side, found))
+              asksAbout(side, found))
           );
         });
       }

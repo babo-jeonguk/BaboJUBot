@@ -3174,9 +3174,10 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       "never" ||
     (!isArray && promiseParameter(call, index));
   /**
-   * 부른 함수가 저장소에서 선언한 것이고(타입 정보의 서명 선언이 `node_modules` 밖: 가져온 도움, 그 도움이 돌려준 객체의 메서드, 같은
-   * 파일의 함수) 그 자리의 인자를 Promise 타입으로 받는가. 그 함수는 자기 파일에서 받은 Promise를 같은 기준으로 검사받는다
-   * (`tests/no-unmarked-later-await`의 매개변수 검사. 이 규칙이 걸리지 않는 파일의 함수는 한계다).
+   * 부른 함수가 다른 저장소 파일에 몸과 함께 선언한 구현이고(타입 정보의 서명 선언이 `node_modules` 밖의 다른 파일에 있고 몸이 있다:
+   * 가져온 도움, 그 도움이 돌려준 객체의 메서드) 그 자리의 인자를 Promise 타입으로 받는가. 그 함수는 자기 파일에서 받은 Promise를 같은
+   * 기준으로 검사받는다(`tests/no-unmarked-later-await`의 매개변수 검사). 같은 파일의 함수는 몸으로 보고(`callPasses`), 함수 타입만
+   * 있는 콜백은 무엇을 하는지 모른다. 받은 Promise를 담아 두기만 하는 구현과 이 규칙이 걸리지 않는 파일의 구현은 한계다.
    */
   const promiseParameter = (call, index) => {
     const services = sourceCode.parserServices;
@@ -3184,8 +3185,15 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     const checker = services.program.getTypeChecker();
     const node = services.esTreeNodeToTSNodeMap.get(call);
     const signature = checker.getResolvedSignature(node);
-    const declared = signature?.getDeclaration()?.getSourceFile().fileName;
-    if (!declared || declared.split(/[\\/]/).includes("node_modules"))
+    const declaration = signature?.getDeclaration();
+    const declared = declaration?.getSourceFile().fileName;
+    if (
+      !declared ||
+      declared.split(/[\\/]/).includes("node_modules") ||
+      declared === node.getSourceFile().fileName ||
+      !("body" in declaration) ||
+      !declaration.body
+    )
       return false;
     const parameter = signature.getParameters()[index];
     return (
@@ -3543,7 +3551,13 @@ const noUnmarkedLaterAwait = {
                   .filter(Boolean)
                   .sort((a, b) => a.range[0] - b.range[0])[0]
               : undefined;
-            if (!there || waitedBefore(child, at) || waitedBefore(other, there))
+            // 조건 안의 기다림은 두 쪽보다 먼저 돈다.
+            if (
+              !there ||
+              waits.some((wait) => contains(parent.test, wait)) ||
+              waitedBefore(child, at) ||
+              waitedBefore(other, there)
+            )
               return undefined;
             at = parent;
           } else if (oneBranch(parent, child)) return undefined;
