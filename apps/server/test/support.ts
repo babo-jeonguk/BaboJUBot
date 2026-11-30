@@ -24,6 +24,7 @@ import {
   type ServerOptions,
 } from "../src/index.ts";
 import {
+  awaitedLater,
   folderCleanup,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
@@ -146,16 +147,18 @@ export function ownStart<S extends { close(): Promise<void> }>(
   stopEnded: StopEnded<S> = unconfirmedStop
 ) {
   // 거절되는 순간 판정한다. 그 뒤의 진단이 판정에 섞이지 않는다.
-  const outcome = starting.then(
-    (server) => ({ server }),
-    (error: unknown) => {
-      try {
-        ended(error);
-        return {};
-      } catch (unconfirmed) {
-        return { unconfirmed };
+  const outcome = awaitedLater(
+    starting.then(
+      (server) => ({ server }),
+      (error: unknown) => {
+        try {
+          ended(error);
+          return {};
+        } catch (unconfirmed) {
+          return { unconfirmed };
+        }
       }
-    }
+    )
   );
   let stopped: Promise<void> | undefined;
   const stop = () =>

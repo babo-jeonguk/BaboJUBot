@@ -1240,16 +1240,15 @@ async function runningPostgresIn(
  */
 function testConnection(url: string) {
   const socket = new net.Socket();
-  const closed = new Promise<void>((resolve) =>
-    socket.once("close", () => resolve())
-  );
+  const closed = Promise.withResolvers<void>();
+  socket.once("close", () => closed.resolve());
   const client = new pg.Client({ connectionString: url, stream: () => socket });
   return {
     client,
     close: (limitMs: number, what: string) => {
       const ended = client.end();
       socket.destroy();
-      return within(Promise.all([ended, closed]), limitMs, what);
+      return within(Promise.all([ended, closed.promise]), limitMs, what);
     },
   };
 }
@@ -1382,7 +1381,7 @@ it("signals every leftover Postgres even when one of them refuses its signal", a
     [`프로세스 ${refused.pid}에 ${first}을 보내지 못했다`, failure],
     [
       `Postgres ${refused.pid} did not end after SIGKILL; its folder is kept`,
-      undefined,
+      expect.objectContaining({ message: "Timed out in waitUntil!" }),
     ],
   ]);
 });
@@ -1423,16 +1422,16 @@ async function killPostgres(...targets: Postgres[]) {
       killUnlessGone(target.pid);
     }),
     ...targets.map((target) => async () => {
-      // 시한이 지났으면 남은 것으로, 조회가 실패했으면 다시 물어 그 원인으로 알린다.
+      // SIGKILL 뒤 시한 안에 끝나지 않았거나 조회가 실패했으면 그 원인과 함께 남은 것으로 알린다.
       await vi
         .waitUntil(() => stateOf(target) === "ended", {
           timeout: 10_000,
           interval: 50,
         })
-        .catch(() => {
-          if (stateOf(target) === "ended") return;
+        .catch((error: unknown) => {
           throw new Error(
-            `Postgres ${target.pid} did not end after SIGKILL; its folder is kept`
+            `Postgres ${target.pid} did not end after SIGKILL; its folder is kept`,
+            { cause: error }
           );
         });
     }),

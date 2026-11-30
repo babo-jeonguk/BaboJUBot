@@ -133,12 +133,14 @@ describe("concurrent global settings writes", () => {
       // 하나가 실패해도 나머지를 기다린다.
       await withCleanup(async (defer) => {
         const locked = createGate();
-        const blocker = t!.db.transaction(async (tx) => {
-          await tx.execute(
-            `select 1 from provider_defaults where role = 'worker' for update`
-          );
-          await locked.wait(new AbortController().signal);
-        });
+        const blocker = awaitedLater(
+          t!.db.transaction(async (tx) => {
+            await tx.execute(
+              `select 1 from provider_defaults where role = 'worker' for update`
+            );
+            await locked.wait(new AbortController().signal);
+          })
+        );
         defer(() =>
           releaseHeld(
             () => locked.open(),
@@ -198,12 +200,14 @@ describe("concurrent global settings writes", () => {
     await withCleanup(async (defer) => {
       const inserted = createGate();
       // 상한 행이 아직 없을 때 다른 transaction이 1을 만들고 commit 직전이다.
-      const inserting = t!.db.transaction(async (tx) => {
-        await tx.execute(
-          `insert into provider_limits (provider, max_concurrent_runs) values ('fake', 1)`
-        );
-        await inserted.wait(new AbortController().signal);
-      });
+      const inserting = awaitedLater(
+        t!.db.transaction(async (tx) => {
+          await tx.execute(
+            `insert into provider_limits (provider, max_concurrent_runs) values ('fake', 1)`
+          );
+          await inserted.wait(new AbortController().signal);
+        })
+      );
       defer(() =>
         releaseHeld(
           () => inserted.open(),

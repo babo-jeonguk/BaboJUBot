@@ -722,7 +722,7 @@ describe("server start recovery barrier", () => {
     // 붙잡기 전에 그 자리를 등록해 두고, 서버를 띄우는 즉시 채운다.
     const serverEnd: { stop?: () => Promise<void> } = {};
     databaseUsers.push(() => serverEnd.stop?.());
-    const holding = holdRow(database.db, late!.runId, held);
+    const holding = awaitedLater(holdRow(database.db, late!.runId, held));
     databaseUsers.push(() =>
       releaseHeld(() => held.open(), [() => holding], "the row hold")
     );

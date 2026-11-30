@@ -34,13 +34,17 @@ function spawnChild(defer: (step: CleanupStep) => void, code: string) {
       child.once("error", reject);
     })
   );
-  // 출력이 닫힌 때. 자식과 출력을 물려받은 자손이 모두 놓아야 닫힌다.
-  const outputClosed = Promise.all(
-    [child.stdout, child.stderr].map(
-      (stream) =>
-        new Promise<void>((resolve) => stream.once("close", () => resolve()))
-    )
-  );
+  // 출력이 닫힌 때. 자식과 출력을 물려받은 자손이 모두 놓아야 닫힌다. 표준 출력과 표준 오류의 닫힘을 각각 gate로 받는다.
+  let markStdoutClosed!: () => void;
+  const stdoutClosed = new Promise<void>((resolve) => {
+    markStdoutClosed = resolve;
+  });
+  child.stdout.once("close", () => markStdoutClosed());
+  let markStderrClosed!: () => void;
+  const stderrClosed = new Promise<void>((resolve) => {
+    markStderrClosed = resolve;
+  });
+  child.stderr.once("close", () => markStderrClosed());
   defer(async () => {
     child.kill("SIGKILL");
     (child.stdio[3] as Writable).end();
@@ -48,7 +52,7 @@ function spawnChild(defer: (step: CleanupStep) => void, code: string) {
       () => within(exited, runToEndStopMs, "the test's child did not exit"),
       () =>
         within(
-          outputClosed,
+          Promise.all([stdoutClosed, stderrClosed]),
           runToEndStopMs,
           "the output of the test's child and its descendant did not close"
         ),

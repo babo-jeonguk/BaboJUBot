@@ -114,7 +114,8 @@ describe("opening a file in a place others can change, only if it is a regular f
         try {
           closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
         } catch (error) {
-          if (!hasErrorCode("ENXIO")(error)) throw error;
+          if (hasErrorCode("ENXIO")(error)) return;
+          throw error;
         }
       }, "fifo writer");
       expect(await opened(fifo)).toBe("not-regular");
