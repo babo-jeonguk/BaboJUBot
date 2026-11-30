@@ -4,30 +4,31 @@ import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { hasErrorCode } from "@babojubot/contracts";
 import { fileLinks } from "@babojubot/process/test-support";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { armSwap } from "@babojubot/process/fs-swap";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readRegularFile } from "./regular-file.ts";
 import { testFolders } from "./test-folders.ts";
 
 // 파일 종류와 내용을 한 번 연 파일 하나로 확인한다. 확인한 뒤 같은 경로를 다시 열면, 그 사이 바뀐 파일의 내용을 앞서 확인한
 // 파일의 것으로 읽는다. 열린 직후 경로를 다른 파일로 바꿔 그 사이를 만든다.
 const swap = vi.hoisted(() => ({
-  /** 이 경로를 열면, 연 직후 `replacement`를 그 경로로 옮긴다. */
-  path: undefined as string | undefined,
-  replacement: undefined as string | undefined,
-  /** 이 경로를 열면 이 오류로 실패한다. */
-  failing: undefined as { path: string; error: Error } | undefined,
+  /** 이 경로를 열면 이 오류로 실패하고 그 경로를 `failedAt`에 남긴다. */
+  failing: undefined as
+    { path: string; error: Error; failedAt: string[] } | undefined,
 }));
+// 열린 직후 경로를 다른 파일로 바꾸는 것은 공용 바꿔치기 대역(`@babojubot/process/fs-swap`)이 한다. 시험은 `armSwap`으로 무장한다.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
+  const swapped = (await import("@babojubot/process/fs-swap")).swapAfter(real, [
+    "open",
+  ]);
   const open: typeof real.open = async (file, ...rest) => {
-    if (swap.failing && String(file) === swap.failing.path)
-      throw swap.failing.error;
-    const handle = await real.open(file, ...rest);
-    if (swap.path && String(file) === swap.path && swap.replacement) {
-      await real.rename(swap.replacement, swap.path);
-      swap.path = undefined;
+    const { failing } = swap;
+    if (failing && String(file) === failing.path) {
+      failing.failedAt.push(String(file));
+      throw failing.error;
     }
-    return handle;
+    return swapped.open(file, ...rest);
   };
   return { ...real, open, default: { ...real, open } };
 });
@@ -37,10 +38,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const canLink = fileLinks();
 
 const folders = testFolders();
-afterEach(() => {
-  swap.path = undefined;
-  swap.replacement = undefined;
-  swap.failing = undefined;
+// 쓰기 결함 끄기는 시험마다 맨 먼저 맡겨 맨 나중에 돈다(그 결함을 겪는 것을 놓은 뒤). 바꿔치기 무장의 끝은 같은 소유자가 정리의 첫
+// 동기 단계에서 정한다(`armSwap(folders, …)`).
+beforeEach(() => {
+  folders.own(async () => {
+    swap.failing = undefined;
+  }, "turning the write fault off");
 });
 
 describe("reading a file only if it is a regular file", () => {
@@ -66,8 +69,11 @@ describe("reading a file only if it is a regular file", () => {
     const denied = Object.assign(new Error("permission denied"), {
       code: "EACCES",
     });
-    swap.failing = { path: file, error: denied };
+    const failing = { path: file, error: denied, failedAt: [] as string[] };
+    swap.failing = failing;
     await expect(readRegularFile(file)).rejects.toBe(denied);
+    // 주입한 권한 오류는 그 시험의 경로를 연 열기에서 났다.
+    expect(failing.failedAt).toEqual([file]);
   });
 
   // 열 때와 바로 뒤 사이에 자리가 바뀐 것은 없음이 아니라 확인하지 못한 것이다. 없음으로 접으면 부르는 쪽(자리 표시 확인)이
@@ -76,13 +82,17 @@ describe("reading a file only if it is a regular file", () => {
     const root = await folders.make("babojubot-regular-");
     const file = path.join(root, "login.json");
     await writeFile(file, "content");
-    swap.failing = {
+    const failing = {
       path: file,
       error: Object.assign(new Error("no such file"), { code: "ENOENT" }),
+      failedAt: [] as string[],
     };
+    swap.failing = failing;
     await expect(readRegularFile(file)).rejects.toMatchObject({
       code: "changed",
     });
+    // 주입한 "없음"은 그 시험의 경로를 연 열기에서 났다.
+    expect(failing.failedAt).toEqual([file]);
   });
 
   it.skipIf(!canLink)(
@@ -136,9 +146,9 @@ describe("reading a file only if it is a regular file", () => {
       await writeFile(file, "opened");
       const replacement = path.join(root, "replacement.json");
       await writeFile(replacement, "replaced");
-      swap.path = file;
-      swap.replacement = replacement;
+      const swapped = armSwap(folders, { path: file, replacement });
       expect(await readRegularFile(file)).toBe("opened");
+      expect(swapped.used).toBe(true);
     }
   );
 
@@ -151,15 +161,23 @@ describe("reading a file only if it is a regular file", () => {
       const root = await folders.make("babojubot-regular-");
       const fifo = path.join(root, "login.json");
       execFileSync("mkfifo", [fifo], { timeout: 10_000 });
-      // 열기가 멈춰 있으면 쓰는 쪽으로 한 번 열어 풀어 준다. 읽는 쪽이 없으면(이미 끝남) ENXIO다.
-      folders.own(async () => {
-        try {
-          closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
-        } catch (error) {
-          if (!hasErrorCode("ENXIO")(error)) throw error;
-        }
-      }, "fifo writer");
-      expect(await readRegularFile(fifo)).toBeUndefined();
+      // 읽기는 정리에 등록한 뒤 시작한다. 정리는 열기가 멈춰 있으면 쓰는 쪽으로 한 번 열어 풀어 주고(읽는 쪽이 없으면, 이미 끝났으면
+      // ENXIO), 그 읽기가 돌아오기를 확인한 뒤에만 폴더를 지운다.
+      const { reading } = folders.acquire(
+        () => ({ reading: readRegularFile(fifo) }),
+        async (started) => {
+          try {
+            closeSync(
+              openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
+            );
+          } catch (error) {
+            if (!hasErrorCode("ENXIO")(error)) throw error;
+          }
+          await Promise.allSettled([started.reading]);
+        },
+        "the regular file read"
+      );
+      expect(await reading).toBeUndefined();
     }
   );
 });

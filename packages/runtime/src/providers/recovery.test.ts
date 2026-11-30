@@ -60,10 +60,12 @@ function testStart(): string {
 
 // 감독 실행기의 표식 정리 실패를 주입하고, 정리를 청한 표식을 기록한다. 기록 칸은 afterEach가 새로 연다(시험이 본문에서 바꿔 끼우기도
 // 한다). 대역은 불린 순간(첫 `await` 전)의 칸을 잡고 그 칸에만 쓴다: 그 뒤에 칸이 바뀌어도 그 호출의 늦은 기록은 잡아 둔 칸에 남는다
-// (#286 PR #300 외부 리뷰 2회차 종류 A', 감독 결정). `fails`도 불린 순간에 읽는다. 시험이 시한을 넘겨 본문이 afterEach 뒤에도 돌면,
-// 그 뒤에 불린 호출은 다음 시험의 칸을 잡는다(그 시험은 이미 실패했다).
+// (#286 PR #300 외부 리뷰 2회차 종류 A', 감독 결정). 시험이 시한을 넘겨 본문이 afterEach 뒤에도 돌면, 그 뒤에 불린 호출은 다음 시험의
+// 기록 칸을 잡는다(그 시험은 이미 실패했다). 정리 실패(`fails`)는 그 시험이 기록에 쓴 무작위 표식으로 고른다: 그 표식을 실은 요청만
+// 실패하므로 다른 시험의 늦은 요청은 걸리지 않는다.
 const lease = vi.hoisted(() => ({
-  fails: false,
+  /** 이 표식(`lease`)을 실은 정리 요청이 실패하고, 실패시킨 표식을 `failedAt`에 남긴다. */
+  fails: undefined as { lease: string; failedAt: string[] } | undefined,
   stopped: [] as unknown[],
   /** 실제 실행기 정리가 성공한(남은 것 없음을 실행기가 확인한) 요청. */
   cleaned: [] as {
@@ -83,7 +85,10 @@ vi.mock("@babojubot/process/recovery", async (original) => {
       const { requests, stopped, cleaned, fails } = lease;
       requests.push(request);
       if (request.lease !== undefined) stopped.push(request.lease);
-      if (fails) throw new Error("the supervisor's cleanup failed");
+      if (fails !== undefined && request.lease === fails.lease) {
+        fails.failedAt.push(request.lease);
+        throw new Error("the supervisor's cleanup failed");
+      }
       const result = await real.cleanThroughSupervisor(request);
       cleaned.push(request);
       return result;
@@ -98,7 +103,7 @@ const folders = testFolders();
 // 연결을 쥐고 돌며, 연결이 열려 있음을 본 직후에만 그 번호로 끈다(`leavingMember`). 거둔 대표의 번호(그룹 번호)로는 신호하지도
 // 판정하지도 않는다.
 afterEach(() => {
-  lease.fails = false;
+  lease.fails = undefined;
   lease.stopped = [];
   lease.cleaned = [];
   lease.requests = [];
@@ -134,7 +139,7 @@ async function leavingMember() {
 /** 대표가 끝나고 연결을 쥔 구성원만 남은 새 세션 그룹. 그룹 번호는 끝난 대표의 번호다. 대표는 띄운 직후 정리에 맡긴다. */
 async function leftGroup() {
   const member = await leavingMember();
-  const leader = folders.ownChild(
+  const leader = folders.ownChild(() =>
     spawn(process.execPath, ["-e", member.leader], {
       detached: true,
       stdio: "ignore",
@@ -235,7 +240,7 @@ const gone = (child: ChildProcess) =>
 // 물어도 같으므로 여유를 두지 않는다.
 it("leaves a process whose start differs from the recorded one", async () => {
   const { root, directory } = await records();
-  const child = folders.ownChild(longRunning());
+  const child = folders.ownChild(longRunning);
   // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
   await once(child, "spawn");
 
@@ -259,7 +264,7 @@ it.skipIf(process.platform === "win32")(
   "does not take a recorded start kept only to the second as the process's identity",
   async () => {
     const { root, directory } = await records();
-    const child = folders.ownChild(longRunning());
+    const child = folders.ownChild(longRunning);
     // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
     await once(child, "spawn");
     const file = `${child.pid}.json`;
@@ -292,7 +297,7 @@ it.skipIf(process.platform === "win32")(
 // 시작 시각을 남기기 전에 서버가 죽은 기록이다. 우리 것인지 모르니 건드리지 않고 남긴다.
 it("keeps a record without a start and leaves the process alone", async () => {
   const { root, directory } = await records();
-  const child = folders.ownChild(longRunning());
+  const child = folders.ownChild(longRunning);
   // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
   await once(child, "spawn");
   const file = `${child.pid}.json`;
@@ -312,53 +317,73 @@ it("keeps a record without a start and leaves the process alone", async () => {
 it("stops a process it recorded itself", async () => {
   const { root } = await records();
   const home = path.join(root, "providers/claude");
-  const tree = launchTree({
-    command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
-    args: [],
-    cwd: process.cwd(),
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-    stdio: ["ignore", "ignore", "ignore"],
-  });
-  // 시험이 어디서 끝나든 트리를 끈다(launchTree의 stop()은 끝을 그룹·표식·묶음으로 확인한다). 다만 복구의 실제 실행기 정리가 이
+  // 시험이 어디서 끝나든 트리를 끈다(정리에 등록한 뒤 띄운다)(launchTree의 stop()은 끝을 그룹·표식·묶음으로 확인한다). 다만 복구의 실제 실행기 정리가 이
   // 트리의 실행기를 대상으로 성공했으면 부르지 않는다: 밖에서 끝난 실행기에 stop()을 부르면 규약 위반으로 던진다(제품 쪽 후속 후보).
   // 대상은 요청의 기록한 프로세스가 이 트리의 실행기인가(번호와 실행기가 알린 시작 시각), 그리고 Linux·macOS에서는 요청이 이 트리의
   // 표식을 실었는가로 본다. 그 정리의 성공은 실행기가 기록한 실행기와, Linux·macOS에서는 표식을 가진 프로그램(대표 포함)이 남지
   // 않았음을 확인한 것이다. 표식 정리가 없는
   // Windows에서는 실행기를 끄면 묶음이 닫혀 트리가 끝나는 것이 공용 실행의 계약이다(`launchTree`). `tree.exited`는 실행기가 끝나도
   // 이행하므로 대표의 끝의 증거로 쓰지 않는다. 복구가 실패했거나 확인되지 않았으면 stop()이 끝을 확인하고, 그것도 실패하면 폴더(기록
-  // 포함)를 남긴다.
-  let recoveredBySupervisor = false;
-  folders.own(async () => {
-    if (!recoveredBySupervisor) await tree.stop();
-  }, "the recorded tree");
-  expect((await tree.started).kind).toBe("running");
+  // 포함)를 남긴다. 복구 호출을 시작하면 그 판정을 담은 Promise를 남긴다(정지를 시작했다는 불리언이 아니다): 정리는 진행 중인 복구의
+  // 끝을 받아, 같은 실행기를 복구와 stop()이 함께 끄지 않는다. 복구가 실패했으면 그 실패는 본문이 알리고 정리는 stop()으로 끈다.
+  const recovery: { recovered?: Promise<boolean> } = {};
+  const tree = folders.acquire(
+    () =>
+      launchTree({
+        command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
+        args: [],
+        cwd: process.cwd(),
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+        stdio: ["ignore", "ignore", "ignore"],
+      }),
+    async (launched) => {
+      const recovered = await (
+        recovery.recovered ?? Promise.resolve(false)
+      ).catch(() => false);
+      if (!recovered) await launched.stop();
+    },
+    "the recorded tree"
+  );
+  // 감독 실행기가 뜨고 첫 메시지를 보내는 데 걸리는 시간을 담는 상한(느린 Windows 실행기). 앞서 기록을 다시 읽던 대기의 상한과 같다.
+  const startMs = 20_000;
+  expect(
+    (await within(tree.started, startMs, "the recorded tree did not start"))
+      .kind
+  ).toBe("running");
   const file = path.join(home, "processes", `${tree.pid}.json`);
   recordProcess(home, {
     pid: tree.pid!,
     lease: tree.lease,
     supervisorStart: tree.supervisorStart,
   });
-  await vi.waitFor(
-    async () => expect(await readFile(file, "utf8")).toMatch(/"start"/),
-    { timeout: 20_000, interval: 50 }
+  // 기록의 시작 시각은 이미 쓰였다: Linux는 `recordProcess`가 그 자리에서 쓰고, 그 밖의 OS는 `recordProcess`가 먼저 건
+  // `tree.supervisorStart`의 이행 반응 안에서 동기로 다시 쓴다(같은 Promise의 반응은 건 차례로 돈다). 쓰기가 실패해 타이머로 미뤄졌으면
+  // 기록 내용과 함께 여기서 실패한다(시간 간격으로 다시 읽지 않는다).
+  const supervisorStart = await within(
+    tree.supervisorStart,
+    startMs,
+    "the supervisor did not report the tree's start"
   );
-  const supervisorStart = await tree.supervisorStart;
-  await recoverProviderProcesses(root);
-  recoveredBySupervisor = lease.cleaned.some(
-    (request) =>
-      request.recorded?.pid === tree.pid &&
-      request.recorded?.start === supervisorStart &&
-      // Linux·macOS에서는 표식 정리가 대표를 포함한 프로그램을 끈다. 실행기만 끈 정리로는 트리의 끝이 아니다.
-      (process.platform === "win32" || request.lease === tree.lease)
+  expect(await readFile(file, "utf8")).toMatch(/"start"/);
+  recovery.recovered = awaitedLater(
+    recoverProviderProcesses(root).then(() =>
+      lease.cleaned.some(
+        (request) =>
+          request.recorded?.pid === tree.pid &&
+          request.recorded?.start === supervisorStart &&
+          // Linux·macOS에서는 표식 정리가 대표를 포함한 프로그램을 끈다. 실행기만 끈 정리로는 트리의 끝이 아니다.
+          (process.platform === "win32" || request.lease === tree.lease)
+      )
+    )
   );
-  expect(recoveredBySupervisor).toBe(true);
+  expect(await recovery.recovered).toBe(true);
   expect(await readdir(path.dirname(file))).toEqual([]);
 }, 60_000);
 
 // 기록은 서버 밖의 프로그램도 고칠 수 있다. 이름과 맞지 않거나 번호가 아닌 기록으로는 아무것도 끝내지 않는다.
 it("does not act on a record that does not match its name", async () => {
   const { root, directory } = await records();
-  const child = folders.ownChild(longRunning());
+  const child = folders.ownChild(longRunning);
   // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
   await once(child, "spawn");
 
@@ -455,17 +480,14 @@ const marked = async (
   value: string,
   script = "setInterval(() => {}, 1000)"
 ) => {
-  const child = spawn(
-    process.execPath,
-    ["-e", `console.log("ready"); ${script}`],
-    {
+  // 정리에 등록한 뒤 띄운다: 시험이 실패해도 Node가 끝을 보기 전이면 끄고, 끝과 출력 닫힘을 확인한다.
+  const child = folders.ownChild(() =>
+    spawn(process.execPath, ["-e", `console.log("ready"); ${script}`], {
       detached: true,
       stdio: ["ignore", "pipe", "ignore"],
       env: { PATH: process.env.PATH, [leaseVariable]: value },
-    }
+    })
   );
-  // 띄운 직후 정리에 맡긴다: 시험이 실패해도 Node가 끝을 보기 전이면 끄고, 끝과 출력 닫힘을 확인한다.
-  folders.ownChild(child);
   const closed = awaitedLater(once(child, "close"));
   await readyLine(child);
   return {
@@ -534,10 +556,14 @@ it.skipIf(process.platform === "win32")(
   async () => {
     const { root, directory } = await records();
     const finished = spawnSync(process.execPath, ["-e", ""]).pid;
-    await recordFor(directory, finished, "lease");
-    lease.fails = true;
+    const marker = crypto.randomUUID();
+    await recordFor(directory, finished, marker);
+    const fails = { lease: marker, failedAt: [] as string[] };
+    lease.fails = fails;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await recoverProviderProcesses(root);
+    // 주입한 정리 실패는 그 기록의 표식을 실은 요청에서 났다.
+    expect(fails.failedAt).toEqual([marker]);
     expect(await readdir(directory)).toEqual([`${finished}.json`]);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("it stays for the next start")

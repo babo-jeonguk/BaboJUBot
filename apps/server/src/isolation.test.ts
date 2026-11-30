@@ -1,7 +1,6 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   createAntigravityProvider,
@@ -10,38 +9,58 @@ import {
   type CredentialRelay,
   type DockerEnvironment,
 } from "@babojubot/runtime";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
 import { containerOwner, IsolationGate } from "./isolation.ts";
-import {
-  folderCleanup,
-  removeFolderWithin,
-} from "@babojubot/process/test-cleanup";
+import { ownedListener } from "@babojubot/process/test-cleanup";
+import { insideFolder } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 
-/** 링크 만들기를 거절하는 오류 코드(링크를 모르는 파일 시스템). 비어 있으면 실제로 만든다. */
-let refusal: string | null = null;
+/**
+ * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir. 제품은 그 이름으로 경로를 만든다) 안에 링크를
+ * 만들면 그 오류 코드로 거절하고, 거절한 링크 경로를 `failedAt`에 남긴다. 비어 있거나 다른 폴더의 링크는 실제로 만든다(#286).
+ */
+let refusal: { in: string; code: string; failedAt: string[] } | null = null;
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    symlink: (...args: Parameters<typeof actual.symlink>) =>
-      refusal
-        ? Promise.reject(
-            Object.assign(new Error(`${refusal}: cannot link`), {
-              code: refusal,
-            })
-          )
-        : actual.symlink(...args),
+    symlink: (...args: Parameters<typeof actual.symlink>) => {
+      const fault = refusal;
+      const [, link] = args;
+      if (fault?.in === undefined || !insideFolder(fault.in, String(link)))
+        return actual.symlink(...args);
+      fault.failedAt.push(String(link));
+      return Promise.reject(
+        Object.assign(new Error(`${fault.code}: cannot link`), {
+          code: fault.code,
+        })
+      );
+    },
   };
 });
 
-let gate: IsolationGate | undefined;
-afterEach(() => {
-  refusal = null;
-  const closing = gate;
-  gate = undefined;
-  return closing?.close();
+/**
+ * 중계 실패 장면(`failedRelay`)이 얻는 것(dataDir, 서버, 관문, 제품 확인 호출)의 소유자. 정리 사슬 하나가 진행 중인 확인의 끝을
+ * 확인한 뒤 늦게 얻은 것부터 놓고(관문 닫기 → 서버 닫기 → 링크 거절 끄기), 모두 확인했을 때만 폴더를 지운다.
+ */
+const owner = testFolders();
+
+// 링크 거절 끄기는 시험마다 맨 먼저 맡겨 맨 나중에 돈다: 그 거절을 겪는 것(관문·서버·확인)을 모두 놓은 뒤에 끈다(다른 hook의 순서에
+// 기대지 않는다).
+beforeEach(() => {
+  owner.own(async () => {
+    refusal = null;
+  }, "turning the link refusal off");
 });
+
+/** 이 시험의 격리 관문. 소유자에 등록한 뒤 만들고, 정리가 닫는다(시험이 먼저 닫았으면 다시 닫아도 그 결과다). */
+const ownedGate = (options: ConstructorParameters<typeof IsolationGate>[0]) =>
+  owner.acquire(
+    () => new IsolationGate(options),
+    (opened) => opened.close(),
+    "the isolation gate"
+  );
 
 /** Docker가 응답하지 않는 환경. 받은 중단 신호도 따르지 않는다(끝난 시험 컨테이너를 지우는 중 등). */
 const unresponsive: DockerEnvironment = {
@@ -93,7 +112,7 @@ describe("IsolationGate", () => {
         asked.push("checkDaemon");
       },
     };
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -150,7 +169,7 @@ describe("IsolationGate", () => {
     "on %s asks Docker to remove leftover containers %i time(s) at start",
     async (platform, times) => {
       const removeOrphans = vi.fn(async () => {});
-      gate = new IsolationGate({
+      const gate = ownedGate({
         docker: { ...unresponsive, removeOrphans },
         protectedPorts: () => [5432],
         readIsolated: async () => true,
@@ -182,7 +201,7 @@ describe("IsolationGate", () => {
         };
       },
     };
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -212,7 +231,7 @@ describe("IsolationGate", () => {
   });
 
   it("tells a run that waits for an unfinished safety check, and not one whose result is already decided", async () => {
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: unresponsive,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -243,7 +262,7 @@ describe("IsolationGate", () => {
   });
 
   it("decides that the environment is unavailable when the safety check does not finish within its time", async () => {
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: unresponsive,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -287,7 +306,7 @@ describe("IsolationGate", () => {
         };
       },
     };
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: slow,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -322,7 +341,7 @@ describe("IsolationGate", () => {
       { reached: [{ host: "127.0.0.1", port: 5432 }] },
     ],
   ])("finds the environment unsafe when %s", async (_case, found) => {
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: {
         ...unresponsive,
         async checkDaemon() {},
@@ -350,7 +369,7 @@ describe("IsolationGate", () => {
   // 끝까지 확인하지 못한 검사가 있으면 결과를 모르는 것이다. 모를 때 안전한 쪽은 "안전"이 아니라 "확인 불가"다
   // (OWASP Fail Securely, #264 외부 리뷰 4회차 SPEC-3).
   it("finds the environment unavailable when a check could not be completed, even with nothing reached and the tools relay reached", async () => {
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: {
         ...unresponsive,
         async checkDaemon() {},
@@ -375,7 +394,7 @@ describe("IsolationGate", () => {
   });
 
   it("finds the environment unavailable when the tools relay is not reached (positive control)", async () => {
-    gate = new IsolationGate({
+    const gate = ownedGate({
       docker: {
         ...unresponsive,
         async checkDaemon() {},
@@ -442,20 +461,28 @@ describe.each([
         };
       },
     };
-    async function failedRelay() {
-      const dataDir = await mkdtemp(path.join(tmpdir(), "babojubot-gate-"));
-      // 폴더는 그것을 쓰는 서버가 모두 닫힌 뒤에 지운다. 닫지 못한 서버가 있으면 폴더를 남기고 알린다.
-      const cleanup = folderCleanup(() => removeFolderWithin(dataDir));
-      onTestFinished(cleanup.cleanUp);
-      const server = http.createServer((_req, res) => res.writeHead(200).end());
-      await new Promise<void>((resolve) =>
-        server.listen(0, "127.0.0.1", resolve)
+    /**
+     * 연결 확인(dataDir 안의 로그인 자리를 준비하고 프로그램을 띄워 본다). 소유자에 등록한 뒤 시작해, 시험이 중간에 끊겨도 정리가 그
+     * 끝을 확인한 뒤에 폴더를 지운다. 확인이 끝나면 놓을 것은 없다.
+     */
+    const checkedReadiness = (provider: {
+      adapter: { checkReadiness(signal: AbortSignal): Promise<unknown> };
+    }) =>
+      owner.acquire(
+        () => provider.adapter.checkReadiness(AbortSignal.timeout(10_000)),
+        "ends by itself",
+        "the readiness check"
       );
-      cleanup.own(
-        () =>
-          new Promise<void>((resolve, reject) =>
-            server.close((error) => (error ? reject(error) : resolve()))
-          )
+    async function failedRelay() {
+      // 폴더는 소유자에 등록한 뒤 만들고, 그것을 쓰는 것(서버·관문·확인)을 모두 놓은 뒤에 지운다. 놓지 못한 것이 있으면 폴더를 남기고
+      // 알린다. 링크 거절은 그 폴더를 쓰는 것을 모두 놓은 뒤에 끈다(끄기를 그보다 먼저 맡긴다).
+      const dataDir = await owner.make("babojubot-gate-");
+      // 서버의 닫기는 듣기 전에 폴더 정리에 맡긴다.
+      const { server } = await ownedListener(
+        http.createServer((_req, res) => res.writeHead(200).end()),
+        { port: 0, host: "127.0.0.1" },
+        (close) => owner.own(close, "the upstream server"),
+        "the upstream server"
       );
       const provider = connection.create({
         dataDir,
@@ -468,26 +495,42 @@ describe.each([
       });
       const relay = provider.credentialRelay as CredentialRelay;
       const target = { isolatable: true, credentialRelay: relay };
-      gate = new IsolationGate({
-        docker: safe,
-        protectedPorts: () => [5432],
-        readIsolated: async () => true,
-        hostUrl: () => "http://127.0.0.1:1",
-      });
-      refusal = "EOPNOTSUPP";
-      // 로그인이 어디에도 없다. 격리 실행의 모델 요청이 중계 실패로 끝난다.
-      const relayServer = http.createServer((req, res) =>
-        relay.handle(req, res)
+      // 관문은 이 폴더의 중계를 쓴다. 정리는 그 폴더의 서버를 닫기 전에 관문을 닫는다(늦게 얻은 것부터 놓는다).
+      const gate = owner.acquire(
+        () =>
+          new IsolationGate({
+            docker: safe,
+            protectedPorts: () => [5432],
+            readIsolated: async () => true,
+            hostUrl: () => "http://127.0.0.1:1",
+          }),
+        (made) => made.close(),
+        "the isolation gate"
       );
-      await new Promise<void>((resolve) =>
-        relayServer.listen(0, "127.0.0.1", resolve)
+      const fault = {
+        in: dataDir,
+        code: "EOPNOTSUPP",
+        failedAt: [] as string[],
+      };
+      refusal = fault;
+      const folder = path.join(dataDir, "providers", connection.id);
+      // 이 컴퓨터가 링크를 만들 수 없다는 것은 연결 확인이 로그인 자리를 준비할 때 드러난다(서버의 준비 확인이 격리 관문 다음에 부르는
+      // 그 확인. 아래 중계·관문·배치는 링크를 시도하지 않는다). 확인은 링크를 시도해 거절당하고, 링크 대신 연결 폴더의 자리를 쓰기로
+      // 한다. 옮길 로그인이 아직 없어 그 자리는 빈 채로 남는다(링크로 바뀌지 않는다). 그래서 뒤에 그 자리에 쓰는 로그인은 보통 파일이다.
+      // 거절이 실제로 그 자리 옆(그 자리의 폴더)의 링크에서 났는지, 대역이 받은 정확한 경로의 폴더로 본다.
+      await checkedReadiness(provider);
+      expect([
+        ...new Set(fault.failedAt.map((link) => path.dirname(link))),
+      ]).toEqual([path.dirname(path.join(folder, ...connection.place))]);
+      // 로그인이 어디에도 없다. 격리 실행의 모델 요청이 중계 실패로 끝난다. 아래 세 단언(중계 503, 관문의 credential_relay_failed,
+      // 배치 거절)은 이 로그인 없음을 본다. 링크 거절 때문에 나는 것이 아니다(거절은 옮길 로그인이 없어 바꾼 것이 없다). 서버의 닫기는
+      // 듣기 전에 폴더 정리에 맡긴다(받은 연결을 먼저 끊는다).
+      const { server: relayServer } = await ownedListener(
+        http.createServer((req, res) => relay.handle(req, res)),
+        { port: 0, host: "127.0.0.1" },
+        (close) => owner.own(close, "the relay server"),
+        "the relay server"
       );
-      cleanup.own(() => {
-        relayServer.closeAllConnections();
-        return new Promise<void>((resolve, reject) =>
-          relayServer.close((error) => (error ? reject(error) : resolve()))
-        );
-      });
       const { token } = relay.grant({
         signal: new AbortController().signal,
         organizationId: crypto.randomUUID(),
@@ -508,36 +551,42 @@ describe.each([
         reason: "credential_relay_failed",
       });
       await expect(gate.place(target)).rejects.toThrow("로그인을 쓰지 못해");
-      const folder = path.join(dataDir, "providers", connection.id);
-      /** 다시 로그인한다. 로그인 명령은 연결 폴더에서 돌아 그 자리에 쓴다. */
+      /** 연결 폴더의 로그인 자리. */
+      const place = path.join(folder, ...connection.place);
+      /** 다시 로그인한다. 로그인 명령은 연결 폴더에서 돌아 그 자리에 보통 파일로 쓴다(앞의 거절로 그 자리는 링크가 아니다). */
       const logIn = async () => {
-        const at = path.join(folder, ...connection.place);
-        await mkdir(path.dirname(at), { recursive: true });
-        await writeFile(at, connection.login, { mode: 0o600 });
+        await mkdir(path.dirname(place), { recursive: true });
+        await writeFile(place, connection.login, { mode: 0o600 });
       };
       const original = path.join(folder, "login", connection.place.at(-1)!);
-      return { target, logIn, provider, original };
+      return { target, logIn, provider, original, place, gate };
     }
 
-    it("clears the relay failure on the check after logging in again at the connection folder's place, and lets the next isolated run start", async () => {
-      const { target, logIn } = await failedRelay();
+    it("clears the relay failure on the check after logging in again at the connection folder's place, which stays a regular file with no login at the login folder, and lets the next isolated run start", async () => {
+      const { target, logIn, original, place, gate } = await failedRelay();
+      // 링크 거절의 결과: 그 자리는 링크가 아니어서 다시 로그인한 파일이 그 자리의 보통 파일로 남고 원본으로 흘러가지 않는다. 링크를
+      // 만들 수 있었다면 연결 확인이 그 자리를 원본을 가리키는 링크로 두어 로그인이 원본에 쓰인다. 원본이 없으므로 중계는 연결 폴더의
+      // 자리를 읽어 회복하고, 회복과 배치 뒤에도 로그인은 그 자리에만 있다.
       await logIn();
-      await expect(gate!.readiness(target)).resolves.toBeNull();
-      await expect(gate!.place(target)).resolves.toMatchObject({
+      await expect(gate.readiness(target)).resolves.toBeNull();
+      await expect(gate.place(target)).resolves.toMatchObject({
         execution: "container",
       });
+      expect((await lstat(place)).isFile()).toBe(true);
+      await expect(lstat(original)).rejects.toMatchObject({ code: "ENOENT" });
     });
 
-    it("clears the relay failure on the first check after links become possible, and keeps it clear once the check moves the login back to the login folder", async () => {
-      const { target, logIn, provider, original } = await failedRelay();
+    it("clears the relay failure on the first check after links become possible, and keeps it clear once the check moves the login from the connection folder's place to the login folder", async () => {
+      const { target, logIn, provider, original, gate } = await failedRelay();
       await logIn();
       refusal = null;
-      // 준비 확인은 격리 관문(중계 복구)을 먼저 보고 그다음 연결을 확인한다. 연결 확인이 로그인을 원본 자리로 되돌린다.
-      await expect(gate!.readiness(target)).resolves.toBeNull();
-      await provider.adapter.checkReadiness(AbortSignal.timeout(10_000));
+      // 준비 확인은 격리 관문(중계 복구)을 먼저 보고 그다음 연결을 확인한다. 링크를 만들 수 있게 된 연결 확인이 연결 폴더 자리의 보통
+      // 파일(링크를 만들 수 없던 동안 쓴 로그인)을 원본 자리로 옮기고 그 자리를 원본을 가리키는 링크로 둔다.
+      await expect(gate.readiness(target)).resolves.toBeNull();
+      await checkedReadiness(provider);
       expect(await readFile(original, "utf8")).toBe(connection.login);
-      await expect(gate!.readiness(target)).resolves.toBeNull();
-      await expect(gate!.place(target)).resolves.toMatchObject({
+      await expect(gate.readiness(target)).resolves.toBeNull();
+      await expect(gate.place(target)).resolves.toMatchObject({
         execution: "container",
       });
     });

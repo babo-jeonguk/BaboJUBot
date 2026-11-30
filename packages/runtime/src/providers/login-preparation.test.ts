@@ -1,7 +1,6 @@
 import {
   lstat,
   mkdir,
-  mkdtemp,
   readdir,
   readFile,
   readlink,
@@ -10,22 +9,21 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { readlinkSync } from "node:fs";
 import http from "node:http";
 import type net from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ProviderConnection, RunRequest } from "@babojubot/contracts";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import { attachedRelayHub, request } from "./test-support.ts";
-import { within } from "@babojubot/process/test-support";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { withCleanup } from "@babojubot/process/test-cleanup";
-import { attemptAll, hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import { insideFolder, realPlace } from "@babojubot/process/test-support";
+import { acquireListener } from "@babojubot/process/test-cleanup";
+import { callArming } from "@babojubot/process/call-arming";
+import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import { testFolders } from "./test-folders.ts";
 
 // 로그인을 파일로 같이 쓰는 Codex·Antigravity의 실행 준비(#146). 조직 신원 확인 → 연결 로그인 준비 → 격리 실행이면 흔적 검사·
 // 실행 시도 전용 로그인 파일, 격리를 끈 실행이면 조직 자리 링크 → 돌 제품 폴더 → 프로세스 시작. 준비 중에 취소하면 시작한
@@ -35,7 +33,7 @@ import { attemptAll, hasErrorCode, orIfMissing } from "@babojubot/contracts";
  * 띄운 프로세스(이 컴퓨터의 프로그램이나 docker)의 명령. 실제로 프로세스를 시작했는지 여기서 본다. 실행 시도는 공용 실행(`launchTree`)
  * 하나로만 띄우므로 그 입구를 본다(감독 실행기로 띄워 cross-spawn을 거치지 않는다).
  */
-const spawned: string[][] = [];
+let spawned: string[][] = [];
 vi.mock("@babojubot/process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@babojubot/process")>();
   const launchTree = ((options: Parameters<typeof actual.launchTree>[0]) => {
@@ -45,12 +43,13 @@ vi.mock("@babojubot/process", async (importOriginal) => {
   return { ...actual, launchTree };
 });
 
-/** 붙잡아 둘 파일 작업 하나. 그 작업에 들어오면 알리고, 풀어 줄 때까지 기다린 뒤 실제로 한다. */
+type Operation = "symlink" | "writeFile" | "rename";
+/**
+ * 붙잡아 둘 파일 작업 하나. 그 작업에 들어오면 알리고, 풀어 줄 때까지 기다린 뒤 실제로 한다. 한 번만 붙잡는다: 그 표시는 이 객체가
+ * 가진다(`claim`이 맞으면 표시하고 기다릴 것을 돌려준다). 대역은 불린 순간 지금의 gate를 잡고 그 객체에만 묻는다.
+ */
 type Gate = {
-  operation: "symlink" | "writeFile" | "rename";
-  matches: (file: string) => boolean;
-  entered: (file: string) => void;
-  held: Promise<void>;
+  claim: (operation: Operation, file: string) => Promise<void> | undefined;
 };
 let gate: Gate | undefined;
 /**
@@ -63,41 +62,47 @@ let race:
       onRead?: (file: string) => void;
     }
   | undefined;
-/** 링크 만들기를 거절하는 오류 코드(권한 없는 Windows·링크를 모르는 파일 시스템). */
-let refusal: string | null = null;
+/**
+ * 이 폴더(`in`, 그 시험의 연결 폴더) 안의 링크 만들기를 이 오류 코드로 거절한다(권한 없는 Windows·링크를 모르는 파일 시스템).
+ * 그 시험의 폴더로 고르고, 거절한 링크의 경로를 `refused`에 남긴다(시험이 거절이 실제로 그 자리에서 났는지 본다, #286). handle을
+ * 거친 경로(`/proc/self/fd/<n>/…`)는 시험이 handle을 닫은 뒤에도 볼 수 있게 폴더의 실제 경로로 남긴다.
+ */
+let refusal: { in: string; code: string; refused: string[] } | undefined;
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  const hold = (operation: Gate["operation"], file: unknown) => {
-    const current = gate;
-    if (current?.operation !== operation || !current.matches(String(file)))
-      return undefined;
-    gate = undefined;
-    current.entered(String(file));
-    return current.held;
-  };
   return {
     ...actual,
     symlink: (...args: Parameters<typeof actual.symlink>) => {
-      if (refusal)
+      // 결함과 gate는 불린 순간(기다리기 전) 읽는다.
+      const current = gate;
+      if (refusal && insideFolder(refusal.in, String(args[1]))) {
+        const link = String(args[1]);
+        refusal.refused.push(realPlace(link));
         return Promise.reject(
-          Object.assign(new Error(`${refusal}: cannot link`), { code: refusal })
+          Object.assign(new Error(`${refusal.code}: cannot link`), {
+            code: refusal.code,
+          })
         );
-      const held = hold("symlink", args[1]);
+      }
+      const held = current?.claim("symlink", String(args[1]));
       return held
         ? held.then(() => actual.symlink(...args))
         : actual.symlink(...args);
     },
     rename: async (...args: Parameters<typeof actual.rename>) => {
-      await hold("rename", args[0]);
+      // 끼움·gate는 불린 순간 잡는다. 기다린 뒤 칸을 다시 찾으면 그 사이 afterEach·다음 시험이 바꾼 것을 부른다.
+      const afterRename = race?.afterRename;
+      const held = gate?.claim("rename", String(args[0]));
+      await held;
       await actual.rename(...args);
-      await race?.afterRename?.(String(args[0]), String(args[1]));
+      await afterRename?.(String(args[0]), String(args[1]));
     },
     readFile: ((...args: Parameters<typeof actual.readFile>) => {
       race?.onRead?.(String(args[0]));
       return actual.readFile(...args);
     }) as typeof actual.readFile,
     writeFile: (...args: Parameters<typeof actual.writeFile>) => {
-      const held = hold("writeFile", args[0]);
+      const held = gate?.claim("writeFile", String(args[0]));
       return held
         ? held.then(() => actual.writeFile(...args))
         : actual.writeFile(...args);
@@ -105,45 +110,24 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-const roots: string[] = [];
-const servers: http.Server[] = [];
-/** 시험이 붙잡은 작업을 푸는 함수. 단언이 실패해 시험이 풀지 못한 것도 정리가 푼다. */
-const holds: (() => void)[] = [];
 /**
- * 시험이 시작한 실행. 정리는 붙잡은 작업을 푼 뒤 시한 안에서 이것들이 돌아오기를 기다린다. 돌아온 것은 그 프로그램이 끝났다는
- * 증거가 아니다(제품 프로바이더는 프로그램의 끝을 확인하지 못해도 정상으로 돌아온다). 끝의 확인은 #286 3b-3에서 더한다.
+ * 이 파일의 시험 자원 소유자. 시험 폴더, 모의 서버, 시험이 만든 프로바이더 연결의 실행을 같은 정리 사슬 하나가 맡는다: 첫 동기 단계에서
+ * 시험이 붙잡은 작업을 풀고(`hold`, gate), 실행에 멈춤 신호를 보내 돌아오기를 기다린 뒤 서버를 닫고 대역 칸을 되돌리며, 모두
+ * 확인했을 때만 폴더를 지운다. 실행이 돌아온 것은 그 프로그램이 끝났다는 증거가 아니다(제품 프로바이더는 프로그램의 끝을 확인하지
+ * 못해도 정상으로 돌아온다). 끝의 확인은 #286 3b-3에서 더한다.
  */
-const runs: Promise<unknown>[] = [];
-afterEach(async () => {
-  gate = undefined;
-  for (const release of holds.splice(0)) release();
-  const folders = roots.splice(0);
-  // 풀려난 실행이 돌아오기를 시한 안에서 기다린다. 돌아오든 시한이 지나든 서버를 닫고 상태를 되돌린다.
-  await withCleanup(async (defer) => {
-    defer(() =>
-      attemptAll(
-        servers.splice(0).map((server) => async () => {
-          server.closeAllConnections();
-          await new Promise<void>((resolve, reject) =>
-            server.close((error) => (error ? reject(error) : resolve()))
-          );
-        })
-      )
-    );
-    defer(() => {
-      refusal = null;
-      spawned.length = 0;
-      race = undefined;
-    });
-    await within(
-      Promise.allSettled(runs.splice(0)),
-      10_000,
-      "a run did not return after cleanup"
-    );
+const folders = testFolders();
+// 대역 칸 되돌리기는 시험마다 맨 먼저 맡겨 맨 나중에 놓는다(실행이 돌아온 뒤). gate는 정리의 첫 동기 단계에서 끈다(붙잡힌 작업 풀기와
+// 함께, 실행을 멈추기 전).
+beforeEach(() => {
+  folders.atClose(() => {
+    gate = undefined;
   });
-  // 실행이 모두 돌아왔을 때만 지운다. 먼저 지우면 그 실행이 띄운 프로그램이 다음 시험의 기록에 남고, 돌아오지 않은 실행이
-  // 폴더를 쥐고 있으면 지우기가 실패해 원인을 가리기 때문이다. 프로그램의 끝은 확인하지 못한다(위 `runs`).
-  await attemptAll(folders.map((root) => () => removeFolder(root)));
+  folders.own(async () => {
+    refusal = undefined;
+    spawned = [];
+    race = undefined;
+  }, "the doubles' reset");
 });
 /** 붙잡아 둘 것 하나. `release`를 부르거나 정리가 풀 때까지 `held`가 기다린다. */
 function hold() {
@@ -151,14 +135,19 @@ function hold() {
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
-  holds.push(release);
+  // 정리의 첫 동기 단계에서 푼다: 그 뒤 실행을 멈추고 돌아오기를 기다리는 단계가 이 작업에 걸리지 않는다.
+  folders.atClose(release);
   return { held, release };
 }
 const fixture = (name: string) => path.resolve("test-fixtures", name);
+/** 모의 서버. 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다(`acquireListener`). */
 const listen = async (handler: http.RequestListener) => {
-  const server = http.createServer(handler);
-  servers.push(server);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const server = await acquireListener(
+    folders,
+    () => http.createServer(handler),
+    { port: 0, host: "127.0.0.1" },
+    "a mock server"
+  );
   return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
 };
 const control = (signal = new AbortController().signal) => ({
@@ -231,10 +220,7 @@ const connections: {
 ];
 
 async function setup(connection: (typeof connections)[number]) {
-  const root = await realpath(
-    await mkdtemp(path.join(tmpdir(), "babojubot-login-prep-"))
-  );
-  roots.push(root);
+  const root = await realpath(await folders.make("babojubot-login-prep-"));
   // 받은 환경을 남기고 끝나는 프로그램. 프로바이더 실행은 실패하지만 프로세스를 띄웠는지·어느 폴더로 띄웠는지는 남는다.
   // 컨테이너 안에서 돌면(가짜 docker가 붙인 자리를 FAKE_DOCKER_MOUNTS로 준다) 붙인 자리를 그때 모두 훑어 로그인 내용이 든 파일을
   // 남긴다(`test-fixtures/mount-scan.ts`). 실행 시도의 임시 자리는 실행이 끝나면 지워지므로 끝난 뒤에는 볼 수 없다.
@@ -272,18 +258,15 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     req.resume();
     res.writeHead(200, { "content-type": "application/json" }).end("{}");
   });
-  const provider = connection.create({
+  const created = connection.create({
     dataDir: root,
     command: dumper,
     container,
     relay: { upstream, verified: true },
   });
-  const execute = provider.adapter.execute.bind(provider.adapter);
-  provider.adapter.execute = (...args) => {
-    const run = execute(...args);
-    runs.push(run);
-    return run;
-  };
+  // 시험이 시작하는 실행은 정리에 등록한 뒤 시작한다(`ownProvider`): 정리가 멈춤 신호를 보내고 돌아오기를 기다린다. 만든 연결을 바꾸지
+  // 않고, 감싼 새 연결을 시험에 넘긴다.
+  const provider: ProviderConnection = folders.ownProvider(created);
   const relay = provider.credentialRelay as CredentialRelay;
   // 발급을 바꾸지 않고 기록만 하는 관찰 spy.
   const granted = vi.spyOn(relay, "grant");
@@ -373,10 +356,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
 }
 
 /** 그 파일 작업에 들어올 때까지 기다리게 붙잡는다. `release`를 부르면 그 작업을 실제로 한다. */
-function holdAt(
-  operation: Gate["operation"],
-  matches: (file: string) => boolean
-) {
+function holdAt(operation: Operation, matches: (file: string) => boolean) {
   const { held, release } = hold();
   let entered!: (file: string) => void;
   // 준비가 그 작업에 끝내 들어오지 않으면 시험 시한까지 기다리지 않고 바로 실패한다.
@@ -390,32 +370,23 @@ function holdAt(
       resolve(file);
     };
   });
+  let claimed = false;
   gate = {
-    operation,
-    matches,
-    entered,
-    held,
+    claim(asked, file) {
+      if (claimed || asked !== operation || !matches(file)) return undefined;
+      claimed = true;
+      entered(file);
+      return held;
+    },
   };
   return { reached, release };
 }
 
 /**
- * 조직 폴더 안은 확인한 폴더 handle을 거친 경로(`/proc/self/fd/<n>/…`, #278)로 다룬다. 그 경로는 handle이 붙든 폴더의 경로로
- * 바꿔 어느 폴더 안인지 본다.
+ * 시험이 감싼 실행 호출. 실행 시도 폴더(`babojubot-attempt-*`)는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 그 시험의 것을 가를 수
+ * 없으므로, 그 폴더의 작업을 붙잡을 때는 그 시험이 감싼 실행의 문맥인지로 가른다(`@babojubot/process/call-arming`).
  */
-const spelled = (file: string) => {
-  const handle = /^\/proc\/self\/fd\/(\d+)(\/.*)?$/.exec(file);
-  return handle
-    ? readlinkSync(`/proc/self/fd/${handle[1]}`) + (handle[2] ?? "")
-    : file;
-};
-const inside = (folder: string, file: string) => {
-  const relative = path.relative(folder, spelled(file));
-  return (
-    relative === "" ||
-    (!relative.startsWith("..") && !path.isAbsolute(relative))
-  );
-};
+const runCalls = callArming<{ test: string }>();
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
 const noIsolation = process.platform === "win32";
@@ -424,7 +395,9 @@ describe.each(connections)("$name", (connection) => {
   it("does not start the program when cancelled while the organization's login link is being made, and finishes the link first", async () => {
     const env = await setup(connection);
     const a = crypto.randomUUID();
-    const held = holdAt("symlink", (file) => inside(env.organization(a), file));
+    const held = holdAt("symlink", (file) =>
+      insideFolder(env.organization(a), file)
+    );
     const cancel = new AbortController();
     const running = env.provider.adapter.execute(
       await env.requestFor(a),
@@ -458,13 +431,20 @@ describe.each(connections)("$name", (connection) => {
     async () => {
       const env = await setup(connection);
       const a = crypto.randomUUID();
-      const held = holdAt("writeFile", (file) =>
-        path.basename(path.dirname(file)).startsWith("babojubot-attempt-")
+      // 그 시험의 실행 호출(대역이 불린 순간의 문맥) 안에서 실행 시도 폴더에 쓰는 첫 파일을 붙잡는다.
+      const thisRun = { test: "own login file" };
+      const held = holdAt(
+        "writeFile",
+        (file) =>
+          runCalls.current() === thisRun &&
+          path.basename(path.dirname(file)).startsWith("babojubot-attempt-")
       );
       const cancel = new AbortController();
-      const running = env.provider.adapter.execute(
-        await env.requestFor(a, "container"),
-        control(cancel.signal)
+      const input = await env.requestFor(a, "container");
+      const running = runCalls.run(
+        thisRun,
+        () => env.provider.adapter.execute(input, control(cancel.signal)),
+        folders
       );
       const attemptFile = await held.reached;
       expect(env.grants()).toHaveLength(1);
@@ -504,19 +484,24 @@ describe.each(connections)("$name", (connection) => {
     "runs an isolated attempt in the organization's product folder on a machine that cannot create links, with no connection folder, login folder or login in any mount",
     async () => {
       const env = await setup(connection);
-      refusal = "EPERM";
+      const refuse = { in: env.folder, code: "EPERM", refused: [] as string[] };
+      refusal = refuse;
       const a = crypto.randomUUID();
       await env.provider.adapter.execute(
         await env.requestFor(a, "container"),
         control()
       );
+      // 거절은 연결 자리에 링크를 만들려 할 때 났다(제품은 링크를 그 자리의 폴더에 임시 이름으로 먼저 만든다).
+      expect([...new Set(refuse.refused.map(path.dirname))]).toEqual([
+        path.dirname(env.connectionPlace),
+      ]);
       const [mounts] = await env.runMounts();
       const sources = (mounts ?? []).map(
         (mount) => /source=([^,]+)/.exec(mount)![1]!
       );
-      expect(sources.filter((source) => inside(env.folder, source))).toEqual([
-        env.organization(a),
-      ]);
+      expect(
+        sources.filter((source) => insideFolder(env.folder, source))
+      ).toEqual([env.organization(a)]);
       // 붙인 자리는 실행 중에 모두 훑었고(실행이 끝나면 임시 자리는 지워진다), 로그인 내용이 든 파일은 없다.
       expect(await env.mountScans()).toEqual([{ sources, holding: [] }]);
       expect((await env.dumps()).map((one) => one.HOME)).toEqual([
@@ -619,7 +604,8 @@ describe.each(connections)("$name", (connection) => {
     await writeFile(env.original, connection.login("moving-access"), {
       mode: 0o600,
     });
-    refusal = "ENOTSUP";
+    const refuse = { in: env.folder, code: "ENOTSUP", refused: [] as string[] };
+    refusal = refuse;
     const held = holdAt("rename", (file) => file === env.original);
     const events: string[] = [];
     race = {
@@ -629,8 +615,9 @@ describe.each(connections)("$name", (connection) => {
       },
       onRead: recordReads(env, events),
     };
+    const organizationId = crypto.randomUUID();
     const running = env.provider.adapter.execute(
-      await env.requestFor(crypto.randomUUID()),
+      await env.requestFor(organizationId),
       control()
     );
     await held.reached;
@@ -646,6 +633,11 @@ describe.each(connections)("$name", (connection) => {
     expect(env.upstreamSeen).toEqual(["Bearer moving-access"]);
     expect(env.relay.failed()).toBe(false);
     await running;
+    // 거절은 연결 자리와 그 조직 자리에 링크를 만들려 할 때 났다.
+    expect([...new Set(refuse.refused.map(path.dirname))]).toEqual([
+      path.dirname(env.connectionPlace),
+      path.dirname(env.loginAt(organizationId)),
+    ]);
     expect((await lstat(env.connectionPlace)).isFile()).toBe(true);
     await expect(stat(env.original)).rejects.toThrow();
   });

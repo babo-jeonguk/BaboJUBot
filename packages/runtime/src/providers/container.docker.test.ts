@@ -214,7 +214,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
     env: NodeJS.ProcessEnv = {}
   ) {
     const frames: unknown[] = [];
-    const child = programs.ownRun(
+    const child = programs.ownRun(() =>
       startProcess({
         command: ["unused"],
         args: ["-e", script],
@@ -485,7 +485,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
   it("lets this computer call a server inside the container through the relay, the way OpenCode is controlled", async () => {
     const org = await organization();
     const results: string[] = [];
-    const child = programs.ownRun(
+    const child = programs.ownRun(() =>
       startProcess({
         command: ["unused"],
         args: [
@@ -512,7 +512,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
 
   it("removes a container that ignores the stop signals as the last step of cancellation", async () => {
     const org = await organization();
-    const child = programs.ownRun(
+    const child = programs.ownRun(() =>
       startProcess({
         command: ["unused"],
         args: [

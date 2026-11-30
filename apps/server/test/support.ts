@@ -179,14 +179,20 @@ export function ownStart<S extends { close(): Promise<void> }>(
 
 /**
  * 시험이 붙잡아 둔 일(`work`)이 붙잡힌 자리(`held`)에 닿기를 상한 안에서 기다린다. 닿기 전에 `work`가 끝나면(성공이든 실패든) 붙잡힘을
- * 확인하지 못한 것이므로 그 끝으로 실패한다(실패면 그 오류, 성공이면 끝났다는 오류).
+ * 확인하지 못한 것이므로 그 끝으로 실패한다(실패면 그 오류, 성공이면 끝났다는 오류). `work`가 시험 자원 소유자의 획득이면 상한 있는
+ * 기다림(`bounded`)으로 소유자의 `within`을 넘긴다: 상한이 먼저 끝난 뒤 그 일이 실패하면 정리가 그 원인을 알린다(`testFolders`).
  */
 export const heldOrEnded = (
   held: Promise<unknown>,
   work: Promise<unknown>,
-  what: string
+  what: string,
+  bounded: (
+    waited: Promise<unknown>,
+    ms: number,
+    failure: string
+  ) => Promise<unknown> = within
 ) =>
-  within(
+  bounded(
     Promise.race([
       held,
       work.then((value: unknown) => {

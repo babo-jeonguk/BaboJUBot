@@ -447,7 +447,7 @@ describe("launchTree without a supervisor", () => {
     const held = lifelineHolder(lifelines, name, pidFile);
     await writeFile(file, `${held.code} ${keep}`);
     // 시험이 `spawnSync`로 막혀 있는 동안 온 연결은 그 뒤에야 처리된다. 정리는 먼저 연결을 기다린다(`lifelineHolder`).
-    onTestFinished(held.end);
+    onTestFinished(() => held.end());
     const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
     return `${quote(process.execPath)} ${quote(file)}`;
   }

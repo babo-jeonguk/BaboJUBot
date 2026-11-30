@@ -871,7 +871,7 @@ describe("chaos harness on a fake connection", () => {
     // 대표는 끝나고 그룹의 구성원 하나만 남았다. 제품 복구는 우리 것인지 확인할 수 없어 기록을 남긴다.
     // 구성원은 연결을 쥐고 돈다. 정리는 그 연결이 열려 있음을 본 직후에만 그 번호로 끄고, 끝은 연결의 닫힘으로 본다(`lifelineHolder`).
     // 대표가 거두어진 뒤의 그룹 번호로는 신호하지 않는다. 구성원이 끝난 뒤에는 그 번호가 다른 그룹에 쓰였을 수 있다(#286).
-    // 대표와 구성원은 띄우자마자 정리에 맡긴다: 대표는 아직 돌면 끄고 닫힘을 기다리며(`ownChild`), 구성원은 `lifelineHolder`로 끈다.
+    // 대표와 구성원은 띄우기 전에 정리에 맡긴다: 대표는 아직 돌면 끄고 닫힘을 기다리며(`ownChild`가 띄우는 함수를 받음), 구성원은 `lifelineHolder`로 끈다.
     // 둘이 끝난 뒤에만 구성원의 번호 파일 폴더를 지우고, 연결 서버는 그 뒤에 닫는다(정리는 등록 역순).
     const lifelines = await openLifelines();
     onTestFinished(() => lifelines.close());
@@ -883,7 +883,7 @@ describe("chaos harness on a fake connection", () => {
       path.join(memberFolder, "pid")
     );
     folders.own(member.end, "the group member");
-    const leader = folders.ownChild(
+    const leader = folders.ownChild(() =>
       spawn(
         process.execPath,
         [

@@ -4,16 +4,17 @@ import { gzipSync } from "node:zlib";
 import { chmod, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createCredentialRelay,
   credentialResidue,
   type RelayProfile,
 } from "./credential-relay.ts";
-import { refusing, resetRefusing } from "./connect-failure-support.ts";
+import { failingConnectsDuring } from "./connect-failure-support.ts";
+import { testFolders } from "./test-folders.ts";
 import { relayIdentityHeaders } from "./relay.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
-import { attemptAll } from "@babojubot/contracts";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import { permissionDenial, within } from "@babojubot/process/test-support";
 
 // 인증 중계(#148)를 실제 HTTP로 시험한다. 상류는 이 컴퓨터의 모의 서버이며 받은 요청을 남긴다.
@@ -25,36 +26,25 @@ vi.mock("node:http", async (importOriginal) =>
     await import("node:net")
   )
 );
-afterEach(() => {
-  resetRefusing();
-});
+// 연결 실패 무장은 이 파일의 시험 자원 소유자가 맡아, 시험마다 그 정리의 첫 동기 단계에서 끝낸다.
+const owner = testFolders();
 
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders };
-const servers: http.Server[] = [];
-const wires: { server: net.Server; sockets: Set<net.Socket> }[] = [];
-/** 서버를 닫는다. 닫기 실패(이미 닫힘 등)는 거절로 알린다. */
-const closeServer = (server: net.Server) =>
-  new Promise<void>((resolve, reject) =>
-    server.close((error) => (error ? reject(error) : resolve()))
-  );
-// 한 서버를 닫지 못해도 나머지를 닫는다.
-afterEach(() =>
-  attemptAll([
-    ...wires.splice(0).map((wire) => () => {
-      for (const socket of wire.sockets) socket.destroy();
-      return closeServer(wire.server);
-    }),
-    ...servers.splice(0).map((server) => () => {
-      server.closeAllConnections();
-      return closeServer(server);
-    }),
-  ])
-);
+/**
+ * 시험이 띄우는 HTTP 서버. 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다(`acquireListener`: 등록한 뒤 만들고 듣고, 듣기 오류는
+ * 거절, 정리는 받은 연결을 끊고 닫는다). 서버와 주소를 돌려준다(모듈 목록에 넣었다가 "방금 것"을 다시 찾지 않는다).
+ */
 async function listen(handler: http.RequestListener) {
-  const server = http.createServer(handler);
-  servers.push(server);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+  const server = await acquireListener(
+    owner,
+    () => http.createServer(handler),
+    { port: 0, host: "127.0.0.1" },
+    "a test HTTP server"
+  );
+  return {
+    url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
+    server,
+  };
 }
 /** 서버에 열린 연결 수. */
 const connections = (server: http.Server) =>
@@ -70,7 +60,7 @@ async function upstream() {
   const closed: string[] = [];
   /** 열려 있는 `/v1/stream` 응답(도착 순서). 시험이 조각을 더 보낼 수 있다. */
   const streams: http.ServerResponse[] = [];
-  const url = await listen((req, res) => {
+  const { url, server } = await listen((req, res) => {
     seen.push({ method: req.method!, url: req.url!, headers: req.headers });
     req.resume();
     if (req.url?.startsWith("/base/v1/rejected")) {
@@ -136,7 +126,6 @@ async function upstream() {
     });
     res.end(JSON.stringify({ ok: true }));
   });
-  const server = servers.at(-1)!;
   /** 상류가 받은 연결 수(닫힌 것 포함). */
   let opened = 0;
   server.on("connection", () => opened++);
@@ -171,11 +160,19 @@ const arrived = (seen: readonly Seen[]) =>
  */
 async function holdingTransport(target: string, parkedTag: string) {
   const to = new URL(target);
-  const sockets = new Set<net.Socket>();
+  // 이 구간의 연결과, 연결을 얻은 순간부터 들은 닫힘. 닫히면 뺀다.
+  const sockets = new Map<net.Socket, Promise<void>>();
   const track = (socket: net.Socket) => {
-    sockets.add(socket);
+    sockets.set(
+      socket,
+      new Promise<void>((resolve) =>
+        socket.once("close", () => {
+          sockets.delete(socket);
+          resolve();
+        })
+      )
+    );
     socket.on("error", () => {});
-    socket.on("close", () => sockets.delete(socket));
     return socket;
   };
   const connect = () => track(net.connect(Number(to.port), to.hostname));
@@ -184,41 +181,58 @@ async function holdingTransport(target: string, parkedTag: string) {
   const parked = new Promise<void>((resolve) => {
     markParked = resolve;
   });
-  const server = net.createServer((inbound) => {
-    track(inbound);
-    let head = Buffer.alloc(0);
-    let route: "parked" | net.Socket | undefined;
-    inbound.on("data", (chunk: Buffer) => {
-      if (route === "parked") {
-        held = Buffer.concat([held, chunk]);
-        return;
-      }
-      if (route) {
-        route.write(chunk);
-        return;
-      }
-      head = Buffer.concat([head, chunk]);
-      const end = head.indexOf("\r\n\r\n");
-      if (end < 0) return;
-      const named = new RegExp(`^${requestTag}:\\s*(.*)$`, "im").exec(
-        head.subarray(0, end).toString("latin1")
-      )?.[1];
-      if (named?.trim() === parkedTag) {
-        route = "parked";
-        held = head;
-        markParked();
-        return;
-      }
-      const outbound = connect();
-      route = outbound;
-      outbound.pipe(inbound);
-      outbound.on("close", () => inbound.destroy());
-      inbound.on("close", () => outbound.destroy());
-      outbound.write(head);
+  // 이 구간이 상류로 연 연결(넘기기, `deliver`)은 listener가 받은 연결이 아니라 그 놓기가 끊지 않는다. 정리 단계로 끊고 닫힘을 확인한다:
+  // listener보다 먼저 맡겨 그 놓기(받은 연결을 끊고 닫음) 뒤에 돈다.
+  owner.own(async (deadline) => {
+    const closing = [...sockets].map(([socket, closed]) => {
+      socket.destroy();
+      return closed;
     });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  wires.push({ server, sockets });
+    await deadline.within(
+      Promise.all(closing),
+      "the holding transport's upstream connections to close"
+    );
+  }, "the holding transport's upstream connections");
+  // 소유자가 듣기 시도부터 닫힘까지를 얻는다(듣기를 기다리는 사이 시험이 끝나도 정리가 듣기 시도의 끝을 확인한 뒤 받은 연결을 끊고 닫는다).
+  const server = await acquireListener(
+    owner,
+    () =>
+      net.createServer((inbound) => {
+        track(inbound);
+        let head = Buffer.alloc(0);
+        let route: "parked" | net.Socket | undefined;
+        inbound.on("data", (chunk: Buffer) => {
+          if (route === "parked") {
+            held = Buffer.concat([held, chunk]);
+            return;
+          }
+          if (route) {
+            route.write(chunk);
+            return;
+          }
+          head = Buffer.concat([head, chunk]);
+          const end = head.indexOf("\r\n\r\n");
+          if (end < 0) return;
+          const named = new RegExp(`^${requestTag}:\\s*(.*)$`, "im").exec(
+            head.subarray(0, end).toString("latin1")
+          )?.[1];
+          if (named?.trim() === parkedTag) {
+            route = "parked";
+            held = head;
+            markParked();
+            return;
+          }
+          const outbound = connect();
+          route = outbound;
+          outbound.pipe(inbound);
+          outbound.on("close", () => inbound.destroy());
+          inbound.on("close", () => outbound.destroy());
+          outbound.write(head);
+        });
+      }),
+    { port: 0, host: "127.0.0.1" },
+    "the holding transport"
+  );
   return {
     url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}${to.pathname}`,
     parked,
@@ -271,8 +285,8 @@ async function setup(
       return options.credential ? options.credential() : "real-account-secret";
     },
   });
-  const url = await listen((req, res) => relay.handle(req, res));
-  return { up, relay, url, server: servers.at(-1)!, reads: () => reads };
+  const { url, server } = await listen((req, res) => relay.handle(req, res));
+  return { up, relay, url, server, reads: () => reads };
 }
 
 const send = (
@@ -316,10 +330,17 @@ describe("the credential relay", () => {
     const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
     onTestFinished(() => warned.mockRestore());
     const port = 40_124;
-    refusing.refuse = { port, code: "EHOSTUNREACH" };
-    const { relay, url } = await setup({
-      through: async (up) => `http://127.0.0.1:${port}${new URL(up).pathname}`,
-    });
+    // 아무도 열지 않은 포트는 이 시험만의 자원이 아니므로, 연결 실패를 이 시험이 띄운 중계(의 처리기)에 묶는다.
+    const { dialed, result: settingUp } = failingConnectsDuring(
+      owner,
+      { port, code: "EHOSTUNREACH" },
+      () =>
+        setup({
+          through: async (up) =>
+            `http://127.0.0.1:${port}${new URL(up).pathname}`,
+        })
+    );
+    const { relay, url } = await settingUp;
     const grant = relay.grant({
       ...scope(),
       organizationId: "organization-id",
@@ -328,7 +349,7 @@ describe("the credential relay", () => {
     const response = await send(url, grant.token);
     expect(response.status).toBe(502);
     await response.body?.cancel();
-    expect(refusing.dialed.mock.calls).toEqual([[{ host: "127.0.0.1", port }]]);
+    expect(dialed).toEqual([{ host: "127.0.0.1", port }]);
     expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
       "[provider] the credential relay could not reach the upstream; it answered 502 (EHOSTUNREACH)",
     ]);
@@ -376,23 +397,20 @@ describe("the credential relay", () => {
     const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
     onTestFinished(() => warned.mockRestore());
     const answering: net.Socket[] = [];
-    const malformed = net.createServer((socket) => {
-      answering.push(socket);
-      socket.once("data", () =>
-        socket.write(
-          "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n4\r\npart\r\n"
-        )
-      );
-    });
-    await new Promise<void>((resolve) =>
-      malformed.listen(0, "127.0.0.1", resolve)
-    );
-    onTestFinished(
+    // 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다.
+    const malformed = await acquireListener(
+      owner,
       () =>
-        new Promise<void>((resolve, reject) => {
-          for (const socket of answering) socket.destroy();
-          malformed.close((error) => (error ? reject(error) : resolve()));
-        })
+        net.createServer((socket) => {
+          answering.push(socket);
+          socket.once("data", () =>
+            socket.write(
+              "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n4\r\npart\r\n"
+            )
+          );
+        }),
+      { port: 0, host: "127.0.0.1" },
+      "the malformed upstream"
     );
     const port = (malformed.address() as net.AddressInfo).port;
     const { relay, url } = await setup({
@@ -418,24 +436,19 @@ describe("the credential relay", () => {
   it("answers 502 and leaves why when the upstream closes the request without an answer", async () => {
     const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
     onTestFinished(() => warned.mockRestore());
-    const answering: net.Socket[] = [];
-    const switching = net.createServer((socket) => {
-      answering.push(socket);
-      socket.once("data", () =>
-        socket.write(
-          "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n"
-        )
-      );
-    });
-    await new Promise<void>((resolve) =>
-      switching.listen(0, "127.0.0.1", resolve)
-    );
-    onTestFinished(
+    // 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다(받은 연결은 그 놓기가 끊는다).
+    const switching = await acquireListener(
+      owner,
       () =>
-        new Promise<void>((resolve, reject) => {
-          for (const socket of answering) socket.destroy();
-          switching.close((error) => (error ? reject(error) : resolve()));
-        })
+        net.createServer((socket) => {
+          socket.once("data", () =>
+            socket.write(
+              "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n"
+            )
+          );
+        }),
+      { port: 0, host: "127.0.0.1" },
+      "the switching upstream"
     );
     const port = (switching.address() as net.AddressInfo).port;
     const { relay, url } = await setup({
@@ -589,7 +602,7 @@ describe("the credential relay", () => {
       verified: true,
       credential: async () => "real-account-secret",
     });
-    const url = await listen((req, res) => after.handle(req, res));
+    const { url } = await listen((req, res) => after.handle(req, res));
     expect((await send(url, kept.token)).status).toBe(401);
   });
 
@@ -602,7 +615,7 @@ describe("the credential relay", () => {
       credential: async () => "real-account-secret",
       now: () => time,
     });
-    const url = await listen((req, res) => relay.handle(req, res));
+    const { url } = await listen((req, res) => relay.handle(req, res));
     const grant = relay.grant(scope());
     time = 13 * 60 * 60 * 1000;
     expect((await send(url, grant.token)).status).toBe(401);

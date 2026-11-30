@@ -128,8 +128,9 @@ const osOpen = (absolute: string) =>
 
 const run = (file: string, args: string[], env: Record<string, string> = {}) =>
   new Promise<{ ok: boolean; output: string }>((resolve) => {
-    // 띄운 직후 폴더 정리에 맡긴다. 이 명령이 다루는 world 폴더는 그 끝(`close`)을 확인한 뒤에만 지운다.
-    folders.ownChild(
+    // 폴더 정리에 등록한 뒤 띄운다(정리가 시작됐으면 띄우지 않고 던진다). 이 명령이 다루는 world 폴더는 그 끝(`close`)을 확인한
+    // 뒤에만 지운다.
+    folders.ownChild(() =>
       execFile(
         file,
         args,

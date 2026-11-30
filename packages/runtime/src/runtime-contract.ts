@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   orgTools,
@@ -18,15 +18,9 @@ import {
   type SessionState,
 } from "@babojubot/contracts";
 import { within } from "@babojubot/process/test-support";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-} from "vitest";
+import { acquireListener } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { probeTimeoutMs } from "./providers/process.ts";
 import {
   lateProblems,
@@ -112,7 +106,9 @@ export type RuntimeContractOptions = {
  * 가짜 도구 서버. 지금 실행 시도의 요청 하나로 답하고, 도구 호출을 받을 때마다 알린다. 받은 요청이 모두 끝났는지(답을 다 쓰거나
  * 연결이 닫힘)도 알린다(`settled`). 실행 시도의 프로그램이 낸 도구 호출이 이 서버에서 끝난 것을 보는 신호다.
  */
-async function startFakeToolServer() {
+async function startFakeToolServer(
+  owner: Pick<ReturnType<typeof testFolders>, "acquire" | "within">
+) {
   let current: RunRequest | undefined;
   let messages: string[] = [];
   const onRequest = new Set<() => void>();
@@ -122,67 +118,73 @@ async function startFakeToolServer() {
   // 받았지만 아직 끝나지 않은 요청 수와, 그 수가 0이 되기를 기다리는 쪽.
   let open = 0;
   const onSettled = new Set<() => void>();
-  const server: Server = createServer((req, res) => {
-    open++;
-    res.once("close", () => {
-      open--;
-      if (open === 0) for (const notify of onSettled) notify();
-    });
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => {
-      requests++;
-      for (const notify of onRequest) notify();
-      const reply = (status: number, body: unknown) => {
-        res.writeHead(status, { "content-type": "application/json" });
-        res.end(JSON.stringify(body));
-      };
-      const refuse = (status: number, code: string) =>
-        reply(status, { error: { code } });
-      const request = current;
-      if (
-        !request ||
-        req.headers.authorization !== `Bearer ${request.access.token}`
-      )
-        return refuse(401, "invalid_token");
-      const at = `${req.method} ${new URL(req.url ?? "/", "http://x").pathname}`;
-      if (at === route("get_run_context"))
-        return reply(200, {
-          identity: request.identity,
-          wakeReasons: request.wakeReasons,
-          context: request.context,
+  const server = await acquireListener(
+    owner,
+    () =>
+      createServer((req, res) => {
+        open++;
+        res.once("close", () => {
+          open--;
+          if (open === 0) for (const notify of onSettled) notify();
         });
-      if (at === route("send_message")) {
-        const raw = orIfUnreadable(
-          (): unknown => JSON.parse(Buffer.concat(chunks).toString() || "{}"),
-          undefined
-        );
-        if (raw === undefined) return refuse(422, "invalid_input");
-        const input = orgTools.send_message.input.safeParse(raw);
-        if (!input.success) return refuse(422, "invalid_input");
-        const conversationId =
-          input.data.conversationId ??
-          request.context.conversations.find((c) => c.isDefault)?.id;
-        if (!conversationId) return refuse(404, "not_found");
-        messages.push(input.data.body);
-        return reply(201, {
-          id: crypto.randomUUID(),
-          organizationId: request.identity.organizationId,
-          agentId: request.identity.agentId,
-          conversationId,
-          author: "agent",
-          body: input.data.body,
-          delivery: null,
-          sentByRunId: request.identity.runId,
-          deliveredToRunId: null,
-          deliveredAt: null,
-          createdAt: new Date().toISOString(),
-        } satisfies ConversationMessage);
-      }
-      return refuse(501, "not_implemented");
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          requests++;
+          for (const notify of onRequest) notify();
+          const reply = (status: number, body: unknown) => {
+            res.writeHead(status, { "content-type": "application/json" });
+            res.end(JSON.stringify(body));
+          };
+          const refuse = (status: number, code: string) =>
+            reply(status, { error: { code } });
+          const request = current;
+          if (
+            !request ||
+            req.headers.authorization !== `Bearer ${request.access.token}`
+          )
+            return refuse(401, "invalid_token");
+          const at = `${req.method} ${new URL(req.url ?? "/", "http://x").pathname}`;
+          if (at === route("get_run_context"))
+            return reply(200, {
+              identity: request.identity,
+              wakeReasons: request.wakeReasons,
+              context: request.context,
+            });
+          if (at === route("send_message")) {
+            const raw = orIfUnreadable(
+              (): unknown =>
+                JSON.parse(Buffer.concat(chunks).toString() || "{}"),
+              undefined
+            );
+            if (raw === undefined) return refuse(422, "invalid_input");
+            const input = orgTools.send_message.input.safeParse(raw);
+            if (!input.success) return refuse(422, "invalid_input");
+            const conversationId =
+              input.data.conversationId ??
+              request.context.conversations.find((c) => c.isDefault)?.id;
+            if (!conversationId) return refuse(404, "not_found");
+            messages.push(input.data.body);
+            return reply(201, {
+              id: crypto.randomUUID(),
+              organizationId: request.identity.organizationId,
+              agentId: request.identity.agentId,
+              conversationId,
+              author: "agent",
+              body: input.data.body,
+              delivery: null,
+              sentByRunId: request.identity.runId,
+              deliveredToRunId: null,
+              deliveredAt: null,
+              createdAt: new Date().toISOString(),
+            } satisfies ConversationMessage);
+          }
+          return refuse(501, "not_implemented");
+        });
+      }),
+    { port: 0, host: "127.0.0.1" },
+    "the fake tool server"
+  );
   const { port } = server.address() as AddressInfo;
   return {
     baseUrl: `http://127.0.0.1:${port}`,
@@ -206,12 +208,6 @@ async function startFakeToolServer() {
           resolve();
         };
         onSettled.add(notify);
-      }),
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-        // fetch가 열어 둔 keep-alive 연결도 닫는다.
-        server.closeAllConnections();
       }),
   };
 }
@@ -275,27 +271,38 @@ export function describeRuntimeContract(
     agentId: crypto.randomUUID(),
   });
   describe(`${name} keeps the runtime contract`, () => {
+    // 시험마다의 자원 소유자: 실행 시도와 준비 확인을 시작 전에 등록하고, 정리 사슬 하나가 붙잡은 활동을 풀고 취소한 뒤 돌아오기를
+    // 확인한다. 상한은 취소 시한보다 넉넉하다(취소 시한을 넘긴 것은 그 단계가 그 이유로 실패한다).
+    const resources = testFolders(undefined, {
+      stopTimeoutMs: 2 * cancelWithinMs,
+    });
+    // 이 묶음의 도구 서버는 묶음 수명의 소유자가 듣기 시도부터 닫힘까지를 얻는다(`acquireListener`).
+    const suite = testFolders(afterAll);
     let tools: Awaited<ReturnType<typeof startFakeToolServer>>;
     beforeAll(async () => {
-      tools = await startFakeToolServer();
+      tools = await startFakeToolServer(suite);
     });
-    afterAll(() => tools.close());
-    // 어느 실행 시도·준비 확인에도 귀속되지 않고 띄운 것은 "없음"으로 접지 않는다. 시험마다 비어 있는지 본다.
-    afterEach(() => {
-      expect(
-        takeUnowned().map((launch) => launch.kind),
-        `${name} launched programs outside any run or readiness check`
-      ).toEqual([]);
+    // 어느 실행 시도·준비 확인에도 귀속되지 않고 띄운 것은 "없음"으로 접지 않는다. 시험마다 비어 있는지 본다. 그 판정은 그 시험의
+    // 정리 사슬에 맨 먼저 맡겨 맨 나중에 돈다(실행 시도와 준비 확인이 돌아온 것을 확인한 뒤).
+    beforeEach(() => {
+      resources.own(async () => {
+        expect(
+          takeUnowned().map((launch) => launch.kind),
+          `${name} launched programs outside any run or readiness check`
+        ).toEqual([]);
+      }, "the check for programs launched outside any run");
     });
 
     /**
      * 새 신원(또는 `agent`의 조직·에이전트에 새 실행 시도 ID)으로 장면 하나를 실행한다. 실행 시도는 자기 문맥(`runAs`)에서 돌아,
      * 그동안 띄운 것과 낸 활동이 그 실행 시도에 귀속된다. 돌아온 뒤의 활동은 거절하고 따로 남기며, 돌아온 뒤에 띄운 것도 따로
-     * 남긴다. 둘 다 언제 오든 시험이 끝날 때 실패로 드러난다(`lateProblems`).
+     * 남긴다. 둘 다 언제 오든 시험이 끝날 때 실패로 드러난다(`lateProblems`). `holdActivities`면 실행을 시작하기 전에 활동 기록을
+     * 붙잡는다(아래 `hold`).
      */
     function run(
       scene: RuntimeContractScene,
-      agent: RuntimeContractAgent = newAgent()
+      agent: RuntimeContractAgent = newAgent(),
+      { holdActivities = false }: { holdActivities?: boolean } = {}
     ) {
       const token = `contract-token-${crypto.randomUUID()}`;
       const request = scene(
@@ -306,19 +313,42 @@ export function describeRuntimeContract(
       const controller = new AbortController();
       const owner = newOwner(name);
       const { activities, late } = owner;
-      // 활동 기록을 붙잡아 두면 풀어 줄 때까지 `emit`이 돌아오지 않는다. 기록은 그대로 한다.
-      let gate: Promise<void> | undefined;
-      let open: (() => void) | undefined;
-      const holdActivities = () => {
-        gate ??= new Promise<void>((resolve) => {
-          open = resolve;
-        });
-        return () => {
-          open?.();
-          gate = undefined;
-          open = undefined;
-        };
-      };
+      /**
+       * 이 실행 시도의 활동 기록 붙잡기(`holdActivities`일 때만). 실행을 시작하기 전에 건다: execute의 동기 구간에서 낸 활동도 붙잡힌다.
+       * 풀어 줄 때까지 `emit`이 돌아오지 않는다(기록은 그대로 한다). 붙잡힌 활동마다 그 활동과 `emit`이 돌아왔는지(`released`)를 `held`에
+       * 남기고, 처음 붙잡은 때 `firstHeld`가 이행한다. `release`가 풀고 붙잡기를 끝낸다(그 뒤의 활동은 붙잡지 않는다). 본문이 풀지
+       * 못한 채 끝나도 정리가 첫 동기 단계에서 풀고, 그 뒤에 실행 시도를 취소하고 돌아오기를 확인한다.
+       */
+      const holding = holdActivities
+        ? (() => {
+            const gate = Promise.withResolvers<void>();
+            const reached = Promise.withResolvers<void>();
+            const held: { activity: unknown; released: boolean }[] = [];
+            const hold = {
+              held,
+              reached: reached.resolve,
+              gate: gate.promise,
+              active: true,
+            };
+            return {
+              hold,
+              view: {
+                held: held as readonly {
+                  readonly activity: unknown;
+                  readonly released: boolean;
+                }[],
+                firstHeld: reached.promise,
+                release: () => {
+                  hold.active = false;
+                  gate.resolve();
+                },
+              },
+            };
+          })()
+        : undefined;
+      // 붙잡은 활동은 정리의 첫 동기 단계에서 푼다(무엇을 기다리기 전): 이 실행 시도보다 늦게 얻은 것을 놓는 단계가 붙잡힌 `emit`에
+      // 걸리지 않는다.
+      if (holding) resources.atClose(holding.view.release);
       // 도구 호출이나 활동이 일을 시작했다는 신호다. 시한을 재는 검사는 이 신호를 `startWithinMs` 안에 기다린 뒤 잰다.
       let showedWork = false;
       let markWorking!: () => void;
@@ -329,31 +359,43 @@ export function describeRuntimeContract(
         };
       });
       tools.onRequest.add(markWorking);
-      const result = runAs(owner, () =>
-        adapter.execute(request, {
-          signal: controller.signal,
-          emit: async (activity) => {
-            owner.record(activity);
-            markWorking();
-            await gate;
-          },
-        })
-      ).finally(() => {
-        owner.markReturned();
-        tools.onRequest.delete(markWorking);
-      });
-      // 시험이 어디서 끝나든(단언 실패·시한 초과 포함) 실행 시도를 취소하고 돌아오기를 취소 시한 안에서 확인한다. 돌아오지 않은 실행
-      // 시도가 다음 시험까지 돌며 프로그램·도구 호출을 남기지 않게 한다. 늦은 활동 확인은 돌아온 것을 확인한 뒤에만 한다(한 정리 안의
-      // 차례라 등록 순서에 기대지 않는다).
-      onTestFinished(async () => {
-        controller.abort();
-        await within(
-          settled(result),
-          cancelWithinMs,
-          "did not return after the test ended and cancelled it"
-        );
-        expect(lateProblems(owner)).toEqual([]);
-      });
+      // 실행 시도는 그 시험의 정리에 등록한 뒤 시작한다(닫힌 정리면 시작하지 않고 던진다). 시험이 어디서 끝나든(단언 실패·시한 초과
+      // 포함) 정리가 붙잡은 활동을 풀고, 실행 시도를 취소하고 돌아오기를 취소 시한 안에서 확인한다. 돌아오지 않은 실행 시도가 다음
+      // 시험까지 돌며 프로그램·도구 호출을 남기지 않게 한다. 늦은 활동 확인은 돌아온 것을 확인한 뒤에만 한다(한 정리 단계 안의 차례).
+      const { result } = resources.acquire(
+        () => ({
+          result: runAs(owner, () =>
+            adapter.execute(request, {
+              signal: controller.signal,
+              emit: async (activity) => {
+                owner.record(activity);
+                markWorking();
+                // 붙잡기는 불린 순간(기다리기 전) 잡는다.
+                const hold = holding?.hold;
+                if (!hold?.active) return;
+                const entry = { activity, released: false };
+                hold.held.push(entry);
+                hold.reached();
+                await hold.gate;
+                entry.released = true;
+              },
+            })
+          ).finally(() => {
+            owner.markReturned();
+            tools.onRequest.delete(markWorking);
+          }),
+        }),
+        async (started) => {
+          controller.abort();
+          await within(
+            settled(started.result),
+            cancelWithinMs,
+            "did not return after the test ended and cancelled it"
+          );
+          expect(lateProblems(owner)).toEqual([]);
+        },
+        "a run attempt"
+      );
       /**
        * 일을 시작했다는 신호를 `startWithinMs` 안에 기다린다. 준비가 끝난 뒤에 취소·완료 시한을 재려고 쓴다. 신호 없이 끝나면
        * 그 뒤의 시한이 아무것도 재지 못하므로 기다리지 않고 실패한다(완료를 시작으로 치면 완료 시한이 준비 상한에 묻힌다).
@@ -380,8 +422,8 @@ export function describeRuntimeContract(
         /** 이 실행 시도가 띄운 것과 낸 활동. */
         owner,
         started,
-        working,
-        holdActivities,
+        /** 실행 시작 전에 건 활동 기록 붙잡기(`holdActivities`로 연 실행 시도만). */
+        hold: holding?.view,
         get returned() {
           return owner.returned;
         },
@@ -595,12 +637,12 @@ export function describeRuntimeContract(
       it(
         "takes a steered message into the run it is working on so that the run's result reflects it, and refuses one for an unknown or returned run",
         async () => {
-          const attempt = run(steers!.scene);
-          await within(
-            attempt.working,
-            startWithinMs,
-            "did not show that it started working"
-          );
+          // 활동 기록을 실행 시작 전부터 붙잡는다. 끼워 넣기는 붙잡힌 활동의 기록을 기다리지 않고 결정돼야 한다.
+          const attempt = run(steers!.scene, newAgent(), {
+            holdActivities: true,
+          });
+          const { hold } = attempt;
+          if (!hold) throw new Error("the run's activities were not held");
           const steer = (runId: string, body: string) =>
             adapter.steer!({
               runId,
@@ -609,9 +651,13 @@ export function describeRuntimeContract(
               body,
             });
           const body = `끼워 넣는 말 ${crypto.randomUUID().slice(0, 8)}`;
-          expect(await steer(crypto.randomUUID(), body)).toBe("rejected");
-          const release = attempt.holdActivities();
           try {
+            await within(
+              hold.firstHeld,
+              startWithinMs,
+              "did not record an activity, so a held activity cannot show the steer did not wait for one"
+            );
+            expect(await steer(crypto.randomUUID(), body)).toBe("rejected");
             expect(
               await within(
                 steer(attempt.runId, body),
@@ -619,8 +665,11 @@ export function describeRuntimeContract(
                 "did not decide the steer without waiting for an activity to be recorded"
               )
             ).toBe("accepted");
+            // 끼워 넣기가 결정된 때 붙잡힌 활동의 `emit`은 아직 돌아오지 않았다.
+            expect(hold.held.length).toBeGreaterThan(0);
+            expect(hold.held.filter((entry) => entry.released)).toEqual([]);
           } finally {
-            release();
+            hold.release();
           }
           const result = await within(
             attempt.result,
@@ -644,20 +693,25 @@ export function describeRuntimeContract(
         // 준비 확인도 자기 문맥에서 돌아, 띄운 확인 명령이 돌아올 때 모두 끝났는지 본다.
         const owner = newOwner(`${name} readiness check`);
         const controller = new AbortController();
-        const checking = runAs(owner, () =>
-          adapter.checkReadiness(controller.signal)
-        ).finally(() => owner.markReturned());
-        // 시한을 넘기거나 단언이 실패해도 준비 확인을 취소하고 돌아오기를 취소 시한 안에서 확인한다. 늦은 활동 확인은 돌아온 것을
-        // 확인한 뒤에만 한다(한 정리 안의 차례).
-        onTestFinished(async () => {
-          controller.abort();
-          await within(
-            settled(checking),
-            cancelWithinMs,
-            "did not return from the readiness check after the test ended and cancelled it"
-          );
-          expect(lateProblems(owner)).toEqual([]);
-        });
+        // 준비 확인은 정리에 등록한 뒤 시작한다. 시한을 넘기거나 단언이 실패해도 정리가 준비 확인을 취소하고 돌아오기를 취소 시한
+        // 안에서 확인한다. 늦은 활동 확인은 돌아온 것을 확인한 뒤에만 한다(한 정리 단계 안의 차례).
+        const { checking } = resources.acquire(
+          () => ({
+            checking: runAs(owner, () =>
+              adapter.checkReadiness(controller.signal)
+            ).finally(() => owner.markReturned()),
+          }),
+          async (started) => {
+            controller.abort();
+            await within(
+              settled(started.checking),
+              cancelWithinMs,
+              "did not return from the readiness check after the test ended and cancelled it"
+            );
+            expect(lateProblems(owner)).toEqual([]);
+          },
+          "a readiness check"
+        );
         const result = await within(
           checking,
           readinessWithinMs,

@@ -1,27 +1,48 @@
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { testFolders } from "./test-folders.ts";
+import { callArming } from "./call-arming-support.ts";
 import { fileLinks, reportedPid, within } from "./test-support.ts";
+import { withinDeadline } from "./within-support.ts";
 
 // 파일 링크 만들기와 지우기를 대신한다(모듈 경계 대역). 실제 링크는 만들지 않아 권한 없는 Windows에서도 같은 결과다. 받은 인수를 남겨
 // 무엇을 만들고 지웠는지 본다. 실제 링크 만들기는 `fileLinks`를 쓰는 링크 시험(CI는 필수)이 본다.
 const linking = vi.hoisted(() => ({
-  refusal: undefined as string | undefined,
-  unlinkFailure: undefined as string | undefined,
   made: [] as unknown[][],
   removed: [] as unknown[][],
 }));
+/**
+ * 확인 링크의 이름은 무작위라 시험이 그 경로를 미리 알 수 없다. 시험은 `fileLinks()`를 `linkCalls.run(결함, …, owner)`(그 시험의 자원 소유자)로
+ * 감싸고, 대역은 불린 순간 그 호출의 결함을 잡는다. 링크 만들기는 `refuse`, 지우기는 `failRemove` 원인(`code`)으로 실패하고 실패한
+ * 링크 자리를 `failedAt`에 남긴다. 다른 시험의 호출이나 감싸지 않은 호출은 결함이 없어 실패하지 않는다(#286).
+ */
+const linkCalls = callArming<{
+  refuse?: string;
+  failRemove?: string;
+  failedAt: string[];
+}>();
+/** 무장의 끝을 맡는 그 시험의 자원 소유자(정리의 첫 동기 단계에서 끝낸다). */
+const owner = testFolders();
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const failure = (code: string) =>
     Object.assign(new Error(`${code}: refused`), { code });
   const symlinkSync = ((...args: unknown[]) => {
     linking.made.push(args);
-    if (linking.refusal) throw failure(linking.refusal);
+    const fault = linkCalls.current();
+    if (fault?.refuse) {
+      fault.failedAt.push(String(args[1]));
+      throw failure(fault.refuse);
+    }
   }) as typeof real.symlinkSync;
   const unlinkSync = ((...args: unknown[]) => {
     linking.removed.push(args);
-    if (linking.unlinkFailure) throw failure(linking.unlinkFailure);
+    const fault = linkCalls.current();
+    if (fault?.failRemove) {
+      fault.failedAt.push(String(args[0]));
+      throw failure(fault.failRemove);
+    }
   }) as typeof real.unlinkSync;
   return {
     ...real,
@@ -31,8 +52,6 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 afterEach(() => {
-  linking.refusal = undefined;
-  linking.unlinkFailure = undefined;
   linking.made = [];
   linking.removed = [];
   vi.unstubAllEnvs();
@@ -50,6 +69,88 @@ it("measures its limit in real time while a test fakes the clock", async () => {
     within(new Promise<never>(() => {}), 50, "nothing arrived")
   ).rejects.toThrow(new Error("nothing arrived within 50 ms"));
 }, 5_000);
+
+// 한 정리 단계 안의 차례 대기는 그 단계의 기한 하나를 나눠 쓴다. 대기마다 상한을 따로 두면 그 합이 바깥 상한을 넘어, 정상으로 끝날
+// 정리가 바깥 시한으로 실패하고 무엇을 기다리다 멈췄는지 가려졌다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
+describe("withinDeadline", () => {
+  it("fails at its one deadline naming the stage that was still waiting", async () => {
+    await expect(
+      withinDeadline(50, "the step did not end", async (deadline) => {
+        await deadline.within(Promise.resolve(), "the first stage");
+        await deadline.within(new Promise<never>(() => {}), "the second stage");
+      })
+    ).rejects.toThrow(
+      new Error("the step did not end within 50 ms (the second stage)")
+    );
+  }, 5_000);
+
+  it("gives a stage begun after the deadline no time of its own", async () => {
+    const expired = "the step did not end within 50 ms (the first stage)";
+    // 기한 뒤에 시작한 둘째 대기의 단언. 단계는 기한이 지난 뒤에도 이어 돌므로, 시작한 순간 건 단언을 이것으로 넘겨받아 기다린다.
+    const second = Promise.withResolvers<{ checked: Promise<void> }>();
+    await expect(
+      withinDeadline(50, "the step did not end", async (deadline) => {
+        await expect(
+          deadline.within(new Promise<never>(() => {}), "the first stage")
+        ).rejects.toThrow(expired);
+        // 이미 끝난 대기라도 기한이 지난 뒤 시작했으면 그 실패로 거절한다.
+        second.resolve({
+          checked: expect(
+            deadline.within(Promise.resolve("late"), "the second stage")
+          ).rejects.toThrow(expired),
+        });
+      })
+    ).rejects.toThrow(expired);
+    const { checked } = await within(
+      second.promise,
+      5_000,
+      "the step did not begin its second stage"
+    );
+    await checked;
+  }, 5_000);
+
+  it("returns what its stages return when they end in time", async () => {
+    await expect(
+      withinDeadline(5_000, "the step did not end", async (deadline) => {
+        const first = await deadline.within(Promise.resolve(1), "one");
+        return first + (await deadline.within(Promise.resolve(2), "two"));
+      })
+    ).resolves.toBe(3);
+  });
+
+  // 한 차례의 대기들이 나눠 쓰는 끝은 기한의 몫이다. 부른 쪽이 끝 시각을 따로 재면 기한과 다른 시계로 잴 수 있었다(같은 회차 변경분
+  // 점검). 몫은 그 길이와 기한 가운데 먼저 끝나는 쪽에서 끝난다.
+  it("gives a part that ends at its length or at the deadline, whichever comes first", async () => {
+    const [short, long] = await withinDeadline(
+      5_000,
+      "the step did not end",
+      async (deadline) =>
+        [
+          deadline.part(1_000).remainingMs(),
+          deadline.part(60_000).remainingMs(),
+        ] as const
+    );
+    expect(short).toBeLessThanOrEqual(1_000);
+    expect(short).toBeGreaterThan(0);
+    expect(long).toBeLessThanOrEqual(5_000);
+    expect(long).toBeGreaterThan(1_000);
+  });
+
+  // 남은 기한을 벽시계(`Date.now`)로 재면, 시험이 시각을 옮기거나(가짜 Date) 시스템 시각이 바뀔 때 만료 타이머(실제 시간)와 기준이
+  // 갈렸다(#286 PR 3b-3b-2 외부 리뷰 5회차 권고 A). 남은 기한도 타이머와 같은 실제 시간으로 잰다.
+  it("measures the time left in real time while a test moves the clock", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    await expect(
+      withinDeadline(5_000, "the step did not end", async (deadline) => {
+        vi.setSystemTime(Date.now() + 60_000);
+        return deadline.remainingMs();
+      })
+    ).resolves.toBeGreaterThan(0);
+  });
+});
 
 // 다른 프로세스가 알린 번호는 신호의 대상이 된다. 빈 글자·잘린 글자를 숫자로 바꾸면 0(프로세스 그룹 전체)이나 NaN이 되어, 정리가
 // 엉뚱한 대상에 신호하거나 대상 없이 지나간다(#288 외부 리뷰 3회차 STD-4 같은 모양 수색). 그래서 받은 값의 모양을 확인한다.
@@ -98,18 +199,26 @@ describe("fileLinks", () => {
   // 만든 링크를 지우지 못한 것은 링크를 지원한다는 답으로 덮지 않는다. 그 실패로 끝난다.
   it("throws when it cannot remove the link it made", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "");
-    linking.unlinkFailure = "EBUSY";
-    expect(() => fileLinks()).toThrow(
+    const fault = { failRemove: "EBUSY", failedAt: [] as string[] };
+    expect(() => linkCalls.run(fault, () => fileLinks(), owner)).toThrow(
       expect.objectContaining({ code: "EBUSY", message: "EBUSY: refused" })
     );
+    // 지우기 실패는 그 확인이 만든 링크 하나에서 났다.
+    expect(linking.made).toHaveLength(1);
+    const link = linking.made[0]![1];
+    expect(linking.removed).toEqual([[link]]);
+    expect(fault.failedAt).toEqual([String(link)]);
   });
 
   it("skips saying why when it may not make links and CI does not require them", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "");
-    linking.refusal = "EPERM";
+    const refusal = { refuse: "EPERM", failedAt: [] as string[] };
     const said = vi.spyOn(console, "log").mockImplementation(() => {});
     onTestFinished(() => said.mockRestore());
-    expect(fileLinks()).toBe(false);
+    expect(linkCalls.run(refusal, () => fileLinks(), owner)).toBe(false);
+    // 거절은 그 확인이 만들려던 링크 하나에서 났다.
+    expect(linking.made).toHaveLength(1);
+    expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
     // 만들지 못한 링크는 지울 것이 없다.
     expect(linking.removed).toEqual([]);
     expect(said.mock.calls).toEqual([
@@ -121,20 +230,26 @@ describe("fileLinks", () => {
 
   it("fails instead of skipping when CI requires links and it may not make them", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "1");
-    linking.refusal = "EPERM";
-    expect(() => fileLinks()).toThrow(
+    const refusal = { refuse: "EPERM", failedAt: [] as string[] };
+    expect(() => linkCalls.run(refusal, () => fileLinks(), owner)).toThrow(
       new Error(
         "BABOJUBOT_REQUIRE_FILE_LINKS=1이라 파일 링크 시험은 필수인데 쓸 수 없다: 파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다"
       )
     );
+    // 거절은 그 확인이 만들려던 링크 하나에서 났다.
+    expect(linking.made).toHaveLength(1);
+    expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
   });
 
   // 권한 밖의 실패(디스크·임시 폴더 오류)는 링크를 지원하지 않는다는 답이 아니다. 건너뛰지 않고 그 원인으로 실패한다.
   it("throws a failure other than a refused permission as it is, even when CI does not require links", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "");
-    linking.refusal = "EIO";
-    expect(() => fileLinks()).toThrow(
+    const refusal = { refuse: "EIO", failedAt: [] as string[] };
+    expect(() => linkCalls.run(refusal, () => fileLinks(), owner)).toThrow(
       expect.objectContaining({ code: "EIO", message: "EIO: refused" })
     );
+    // 거절은 그 확인이 만들려던 링크 하나에서 났다.
+    expect(linking.made).toHaveLength(1);
+    expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
   });
 });

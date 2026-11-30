@@ -1,0 +1,127 @@
+// 시험의 대기마다 상한과 실패 원인을 두는 공용 도움(`within`). node 기본 모듈을 값으로 불러오지 않는다: `node:os`·`node:net` 같은
+// 경계를 대역하는 `vi.mock` factory가 불러오는 지원 파일(runtime `os-failure-support.ts` 등)도 이것을 쓰고, 그 대역이 만들어지기 전에
+// 자기 자신을 기다리면 시험이 불러오는 단계에서 멈춘다. `@babojubot/process/test-support`가 다시 내보낸다.
+
+// 모듈을 불러올 때의 진짜 타이머. 시험이 가짜 시계를 켜도(`vi.useFakeTimers`) `within`의 상한은 실제 시간으로 잰다.
+// 쓰는 모양(콜백·시간)의 함수 타입으로만 받는다. Node의 `setTimeout`에 붙은 이름공간 값(`__promisify__`)은 바꿀 수 있는 속성이다.
+const realSetTimeout: (
+  callback: () => void,
+  ms: number
+) => ReturnType<typeof setTimeout> = setTimeout;
+const realClearTimeout = clearTimeout;
+// 모듈을 불러올 때의 실제 단조 시계(ms). 기한의 남은 시간을 만료 타이머와 같은 기준으로 잰다: 벽시계(`Date.now`)는 시험이 가짜 시각을
+// 켜거나(`vi.setSystemTime`) 시스템 시각이 바뀌면 타이머와 갈린다.
+const realNow: () => number = performance.now.bind(performance);
+
+/**
+ * `promise`를 `ms` 안에 기다린다. 넘기면 무엇을 기다리다 실패했는지(`what`, 예: "the server did not start")와 상한을 밝혀
+ * 던진다. 시험의 대기마다 상한과 실패 원인을 두는 공용 도움이다(CODING_STANDARDS 「시간」). vi를 불러오지 않아 vitest·node:test·
+ * Playwright 모두에서 쓴다. 상한은 시험이 가짜 시계를 켜도 실제 시간으로 잰다. 상한이 지나도 `promise`가 쥔 자원은 그대로이므로
+ * 정리는 부른 쪽이 맡는다(`withCleanup` 등).
+ * 제품 코드는 시험 도움을 부르지 않아 같은 모양을 따로 둔다(supervised.ts `within`).
+ */
+export async function within<T>(
+  promise: Promise<T>,
+  ms: number,
+  what: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = realSetTimeout(
+          () => reject(new Error(`${what} within ${ms} ms`)),
+          ms
+        );
+      }),
+    ]);
+  } finally {
+    realClearTimeout(timer);
+  }
+}
+
+/**
+ * 시작한 획득들(`acquiring`)이 모두 끝나기를 `ms` 안에 기다리고 각각의 결과를 돌려준다. 시험 자원의 공용 소유 계약에서 정리가
+ * 진행 중인 획득의 끝을 확인하는 한 모양이다(`testFolders` 정리 사슬의 첫 확인). 넘기면 던지고, 획득한 자원은
+ * 그대로 남는다(정리는 그것을 놓지 않고 실패한다).
+ */
+export function settledWithin<T extends readonly unknown[] | []>(
+  acquiring: T,
+  ms: number,
+  what: string
+): Promise<{ -readonly [K in keyof T]: PromiseSettledResult<Awaited<T[K]>> }> {
+  return within(Promise.allSettled(acquiring), ms, what);
+}
+
+/**
+ * 한 단계(정리의 놓기 하나 등)의 기한. 단계 안의 차례 대기는 저마다 상한을 두지 않고 이 기한 하나를 나눠 쓴다: 대기마다 상한을 두면
+ * 그 합이 단계의 상한을 넘어, 바깥 시한이 먼저 끝나고 무엇을 기다리다 멈췄는지 가렸다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
+ */
+export type Deadline = {
+  /** `promise`를 남은 기한 안에서 기다린다. 기한이 지나면 단계의 실패로 거절하고, 그 실패는 그때 기다리던 단계(`stage`)를 밝힌다. */
+  within<T>(promise: Promise<T>, stage: string): Promise<T>;
+  /** 남은 기한(ms, 0 이상). 상한을 숫자로 받는 대기(`lifelines.connected` 등)에 넘긴다. 그 대기도 `within`으로 감싸 단계를 밝힌다. */
+  remainingMs(): number;
+  /**
+   * 이 기한 안에서 `ms` 뒤에(기한이 먼저면 기한에) 끝나는 몫. 한 차례의 대기들이 끝 시각 하나를 나눠 쓸 때 부른 쪽이 시각을 따로 재지
+   * 않고 이것의 남은 시간을 넘긴다(기한과 같은 실제 시계로 잰다). 몫의 대기도 `within`으로 감싸 단계를 밝힌다.
+   */
+  part(ms: number): { remainingMs(): number };
+};
+
+/**
+ * `run`을 기한 `ms` 안에서 기다린다. `run`이 받은 기한(`Deadline`)으로 기다리는 대기는 모두 같은 기한 하나에서 끝나므로, 그 차례의 합이
+ * 바깥 상한을 넘지 못한다. 기한이 지나면 `what`과 상한, 그때 기다리던 단계를 밝혀(`"<what> within <ms> ms (<단계>)"`) `run`의 기다림과
+ * 그 단계들의 기다림을 같은 실패로 거절한다. 기한이 지난 뒤 시작한 대기도 곧바로 그 실패로 거절한다. 타이머는 하나이고, 타이머와 남은
+ * 기한 모두 실제 시간으로 잰다(`within`과 같다). 상한은 기다림만 끝낸다: 쥔 자원은 그대로이므로 정리는 부른 쪽이 맡는다.
+ */
+export async function withinDeadline<T>(
+  ms: number,
+  what: string,
+  run: (deadline: Deadline) => Promise<T>
+): Promise<T> {
+  const end = realNow() + ms;
+  /** 지금 기다리는 단계들(같은 이름이 여럿일 수 있어 항목마다 객체 하나). */
+  const waiting: { stage: string }[] = [];
+  /** 기한이 지난 실패. 그 뒤에 시작한 대기는 이미 끝난 대상을 기다려도 이것으로 거절한다. */
+  let passed: Error | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // 이 파일은 ES2024 API(`Promise.withResolvers`)를 쓰지 않는다: 화면 패키지의 타입 검사(ES2023)가 `/test-support`를 거쳐 읽는다.
+  const expired = new Promise<never>((_, reject) => {
+    timer = realSetTimeout(() => {
+      const stages = waiting.map(({ stage }) => stage).join("; ");
+      passed = new Error(
+        `${what} within ${ms} ms${stages ? ` (${stages})` : ""}`
+      );
+      reject(passed);
+    }, ms);
+  });
+  const deadline: Deadline = {
+    async within(promise, stage) {
+      // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다(나중의 거절이 아무도 받지 않은 거절로
+      // 남지 않게). 지난 실패를 앞에 두어, 이미 끝난 `promise`가 있어도 그 실패가 먼저다.
+      if (passed) return Promise.race([expired, promise]);
+      const entry = { stage };
+      waiting.push(entry);
+      try {
+        return await Promise.race([promise, expired]);
+      } finally {
+        waiting.splice(waiting.indexOf(entry), 1);
+      }
+    },
+    remainingMs: () => Math.max(0, end - realNow()),
+    part: (ms) => {
+      const partEnd = Math.min(end, realNow() + ms);
+      return { remainingMs: () => Math.max(0, partEnd - realNow()) };
+    },
+  };
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => run(deadline)),
+      expired,
+    ]);
+  } finally {
+    realClearTimeout(timer);
+  }
+}

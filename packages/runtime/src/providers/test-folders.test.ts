@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { within } from "@babojubot/process/test-support";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { testFolders } from "./test-folders.ts";
 import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
 import { fakeDeclarations } from "../testing.ts";
@@ -14,6 +14,8 @@ function folders(options?: { stopTimeoutMs?: number }) {
   const made = testFolders((run) => {
     cleanup = run;
   }, options);
+  // 본문이 정리를 부르기 전에 실패해도 얻은 것이 남지 않게 같은 정리를 시험 끝에도 건다(이미 돈 정리는 다시 돌아도 아무것도 하지 않는다).
+  onTestFinished(() => cleanup());
   return { ...made, cleanup: () => cleanup() };
 }
 
@@ -108,6 +110,21 @@ it("keeps the folder and fails by name when a provider run does not end after th
   expect(order).toEqual(["run ended with folder"]);
 });
 
+// 소유자는 제품 호출을 등록한 뒤에 시작한다. 정리가 시작돼 닫힌 소유자는 호출을 시작하지 않고 던진다(시작된 호출이 추적 밖에 남지 않는다).
+it("does not start a provider call once its cleanup has begun", async () => {
+  const test = folders();
+  const execute = vi.fn<RuntimeAdapter["execute"]>();
+  const provider = test.ownProvider({
+    adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter,
+  });
+  const cleaning = test.cleanup();
+  expect(() => provider.adapter.execute(request(), runOptions())).toThrow(
+    "the test folders were already cleaned up"
+  );
+  expect(execute).not.toHaveBeenCalled();
+  await cleaning;
+});
+
 it("owns the runs of providers made by a factory passed around as a value", async () => {
   const test = folders();
   const root = await test.make("test-folders-");
@@ -156,10 +173,10 @@ it.each([
     const root = await test.make("test-folders-");
     onTestFinished(() => removeFolder(root));
     const ended: string[] = [];
-    test.ownRun({
+    test.ownRun(() => ({
       end: () => ended.push("end"),
       done: Promise.resolve({ broken }),
-    });
+    }));
     const cleaned = test.cleanup();
     if (broken)
       await expect(cleaned).rejects.toThrow(
@@ -170,6 +187,32 @@ it.each([
     expect(existsSync(root)).toBe(left);
   }
 );
+
+// 실행 시도와 트리도 등록한 뒤에 띄운다. 닫힌 소유자는 띄우지 않고 던진다.
+it("does not launch a tree once its cleanup has begun", async () => {
+  const test = folders();
+  const launch = vi.fn(() => ({ stop: async () => {} }));
+  const cleaning = test.cleanup();
+  expect(() => test.ownLaunchedTree(launch, {})).toThrow(
+    "the test folders were already cleaned up"
+  );
+  expect(launch).not.toHaveBeenCalled();
+  await cleaning;
+});
+
+it("does not start a run attempt once its cleanup has begun", async () => {
+  const test = folders();
+  const start = vi.fn(() => ({
+    end: () => {},
+    done: Promise.resolve({ broken: false }),
+  }));
+  const cleaning = test.cleanup();
+  expect(() => test.ownRun(start)).toThrow(
+    "the test folders were already cleaned up"
+  );
+  expect(start).not.toHaveBeenCalled();
+  await cleaning;
+});
 
 // 공용 실행 경계 대역이 띄운 트리는 띄운 직후 그 실제 끄기가 폴더 정리에 맡겨진다. 정리는 끄기의 결과를 오류 코드로 판정한다:
 // 성공은 통과, 장면이 선언한 코드 하나는 받고, 그 밖의 코드(실행기의 끝을 확인하지 못함 등)는 정리 실패로 폴더를 남긴다. 판정은
@@ -213,7 +256,7 @@ it.each([
       },
     };
     // 이 파일에는 경계 대역이 없어 전역 소유자를 두지 않는다. 대역이 부르는 정리를 직접 부른다.
-    const launched = test.ownLaunchedTree(tree, { expectStop });
+    const launched = test.ownLaunchedTree(() => tree, { expectStop });
     expect(launched).toBe(tree);
     const cleaned = test.cleanup();
     if (kept) await expect(cleaned).rejects.toThrow(`stop failed (${failure})`);

@@ -9,16 +9,48 @@ import {
   folderCleanup,
   killUnlessGone,
   lifelineHolder,
+  ownClosable,
   ownedClosable,
   ownedListener,
+  acquireListener,
   processAlive,
   removeFolderWithin,
   withCleanup,
 } from "./test-cleanup.ts";
 import { endChild } from "./process-test-support.ts";
 import { removeFolder } from "./remove-folder.ts";
+import { testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
+
+/** `process.kill`의 신호(번호 또는 이름). */
+type Signal = string | number | undefined;
+/** 보낸 신호 하나: `[번호, 신호]`. */
+type Sent = [number, Signal];
+// 이 모듈은 신호를 `node:process`의 `kill`로 보낸다. 그 모듈 경계에서 대역하고, 전역 `process.kill`은 바꾸지 않는다(#286).
+const signals = vi.hoisted(() => ({
+  /**
+   * 정확히 이 번호(`pid`, 그 시험이 띄운 프로그램)에 이 신호(`signal`)를 보내면 `cause`로 실패하고 그 `[번호, 신호]`를 `failedAt`에
+   * 남긴다.
+   */
+  fault: undefined as
+    { pid: number; signal: Signal; cause: Error; failedAt: Sent[] } | undefined,
+  /** 그 시험이 듣는 보낸 신호(실패시키지 않고 실제로 보낸 것). */
+  heard: undefined as ((...sent: Sent) => void) | undefined,
+}));
+vi.mock("node:process", async (original) => {
+  const real = await original<typeof import("node:process")>();
+  const kill = ((pid: number, signal?: string | number) => {
+    const fault = signals.fault;
+    if (fault?.pid === pid && fault.signal === signal) {
+      fault.failedAt.push([pid, signal]);
+      throw fault.cause;
+    }
+    signals.heard?.(pid, signal);
+    return real.kill(pid, signal);
+  }) as typeof real.kill;
+  return { ...real, kill };
+});
 
 // 정리 실패가 시험의 원래 실패를 가리지 않고, 한 정리가 실패해도 나머지 정리를 한다.
 describe("withCleanup", () => {
@@ -221,16 +253,32 @@ describe("folderCleanup", () => {
   });
 });
 
-/** `process.kill`이 `code` 오류로 실패하게 한다. 시험이 끝나면 되돌린다. */
-function failKill(code: string) {
-  const failure = Object.assign(new Error(`kill ${code}`), { code });
-  vi.spyOn(process, "kill").mockImplementation(() => {
-    throw failure;
-  });
+/** 시험이 띄운 프로그램의 소유자. 띄우기 전에 등록하고, 시험이 끝나면 끄고 닫힐 때까지 기다린다. */
+const programs = testFolders();
+
+/** 시험이 끝날 때까지 도는 프로그램의 번호. */
+function running() {
+  const child = programs.ownChild(() =>
+    spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: "ignore",
+    })
+  );
+  return child.pid!;
+}
+
+/** 그 시험의 프로그램(`pid`)에 보내는 신호 `signal`이 `code` 오류로 실패하게 한다. 시험이 끝나면 푼다. */
+function failKill(pid: number, signal: Signal, code: string) {
+  const fault = {
+    pid,
+    signal,
+    cause: Object.assign(new Error(`kill ${code}`), { code }),
+    failedAt: [] as Sent[],
+  };
+  signals.fault = fault;
   onTestFinished(() => {
-    vi.restoreAllMocks();
+    signals.fault = undefined;
   });
-  return failure;
+  return fault;
 }
 
 // 종료 확인은 "프로세스 없음"(ESRCH)만 끝난 것으로 본다. 권한·I/O 오류를 끝남으로 보면 남은 프로그램의 폴더를 지운다(#243).
@@ -246,18 +294,21 @@ describe("processAlive", () => {
   it.each(["EPERM", "EIO"])(
     "fails with the pid and the cause when the lookup fails with %s",
     (code) => {
-      const failure = failKill(code);
+      const pid = running();
+      const fault = failKill(pid, 0, code);
       let error: unknown;
       try {
-        processAlive(4242);
+        processAlive(pid);
       } catch (thrown) {
         error = thrown;
       }
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toBe(
-        "프로세스 4242가 있는지 확인하지 못했다"
+        `프로세스 ${pid}가 있는지 확인하지 못했다`
       );
-      expect((error as Error).cause).toBe(failure);
+      expect((error as Error).cause).toBe(fault.cause);
+      // 실패는 그 시험의 프로그램에 보낸 신호 0 하나에서 났다.
+      expect(fault.failedAt).toEqual([[pid, 0]]);
     }
   );
 });
@@ -277,24 +328,30 @@ describe("killUnlessGone", () => {
   // 끝난 대상(ESRCH)은 넘어간다. 끝난 프로세스의 번호에 실제로 신호하면 그 번호를 받은 다른 프로그램에 갈 수 있어(#288 parent 점검),
   // "없음" 답을 주입해 본다.
   it("passes over a finished process", () => {
-    failKill("ESRCH");
-    expect(killUnlessGone(4242)).toBe(false);
+    const pid = running();
+    const fault = failKill(pid, "SIGKILL", "ESRCH");
+    expect(killUnlessGone(pid)).toBe(false);
+    // "없음" 답은 그 시험의 프로그램에 보낸 SIGKILL 하나에서 났다.
+    expect(fault.failedAt).toEqual([[pid, "SIGKILL"]]);
   });
 
   it.each(["EPERM", "EIO"])(
     "fails with the pid, the signal and the cause when the signal fails with %s",
     (code) => {
-      const failure = failKill(code);
+      const pid = running();
+      const fault = failKill(pid, "SIGTERM", code);
       let error: unknown;
       try {
-        killUnlessGone(4242, "SIGTERM");
+        killUnlessGone(pid, "SIGTERM");
       } catch (thrown) {
         error = thrown;
       }
       expect((error as Error).message).toBe(
-        "프로세스 4242에 SIGTERM을 보내지 못했다"
+        `프로세스 ${pid}에 SIGTERM을 보내지 못했다`
       );
-      expect((error as Error).cause).toBe(failure);
+      expect((error as Error).cause).toBe(fault.cause);
+      // 실패는 그 시험의 프로그램에 보낸 SIGTERM 하나에서 났다.
+      expect(fault.failedAt).toEqual([[pid, "SIGTERM"]]);
     }
   );
 });
@@ -334,19 +391,18 @@ describe("lifelineHolder", () => {
       "holder",
       pidFile
     );
-    const kill = process.kill.bind(process);
-    const openAtSignal: boolean[] = [];
-    vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-      if (pid === program.pid) openAtSignal.push(open);
-      return kill(pid, signal);
-    });
+    // 그 프로그램에 보낸 신호마다 그 순간 연결이 열려 있었는지 남긴다.
+    const sentToProgram: [...Sent, boolean][] = [];
+    signals.heard = (pid, signal) => {
+      if (pid === program.pid) sentToProgram.push([pid, signal, open]);
+    };
     onTestFinished(() => {
-      vi.restoreAllMocks();
+      signals.heard = undefined;
     });
 
     await holder.end();
 
-    expect(openAtSignal).toEqual([true]);
+    expect(sentToProgram).toEqual([[program.pid, "SIGKILL", true]]);
   });
 });
 
@@ -420,6 +476,157 @@ describe("removeFolderWithin", () => {
 
 // 시험이 띄우는 listener(net·http 서버)는 듣기 전에 그 닫기를 소유자에 맡긴다. 듣기·닫기는 상한 안에서 기다리고, 닫기는 받은 연결을
 // 먼저 끊는다. 듣지 않은 서버·이미 닫은 서버는 닫을 것이 없다(#286 3b-3, server 시험의 같은 계약을 공용 자리로).
+// 소유자가 맡는 것은 서버 객체가 아니라 듣기 시도부터 닫힘까지의 수명이다. 획득은 듣기 시도가 끝나야(듣기 시작 또는 듣기 오류)
+// 끝나고, 놓기는 들은 서버만 받은 연결을 끊고 닫는다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-2-R4).
+describe("acquireListener", () => {
+  /** 정리를 시험이 직접 부르는 소유자. 본문이 부르기 전에 실패해도 시험 끝에 같은 정리가 돈다. */
+  const owner = () => {
+    let cleanup!: () => Promise<void>;
+    const folders = testFolders((run) => {
+      cleanup = run;
+    });
+    onTestFinished(() => cleanup());
+    return { ...folders, cleanup: () => cleanup() };
+  };
+
+  /** 닫기를 부른 횟수를 세는 서버. 듣지 못한 서버를 놓기가 닫으려 했는지 본다. */
+  class CountedClose extends net.Server {
+    closes = 0;
+    override close(callback?: (error?: Error) => void) {
+      this.closes++;
+      return super.close(callback);
+    }
+  }
+
+  it("acquires a listener once it listens, and its release ends the connections it took before closing", async () => {
+    const folders = owner();
+    const server = await acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the test listener"
+    );
+    expect(server.listening).toBe(true);
+    const { port } = server.address() as net.AddressInfo;
+    const accepted = once(server, "connection");
+    const client = net.connect(port, "127.0.0.1");
+    // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 정리가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
+    const { closed } = ownClosable(onTestFinished, client, "the client");
+    // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
+    client.on("error", (error) => {
+      if (!isDisconnect(error)) throw error;
+    });
+    await within(accepted, 5_000, "the listener did not take the connection");
+    await folders.cleanup();
+    expect(server.listening).toBe(false);
+    await within(closed, 5_000, "the client was not cut");
+  });
+
+  it("rejects the acquisition with the listen failure and releases nothing for it", async () => {
+    const folders = owner();
+    const held = await acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the port holder"
+    );
+    const { port } = held.address() as net.AddressInfo;
+    const second = new CountedClose();
+    await expect(
+      acquireListener(
+        folders,
+        () => second,
+        { port, host: "127.0.0.1" },
+        "the second listener"
+      )
+    ).rejects.toMatchObject({ code: "EADDRINUSE" });
+    await folders.cleanup();
+    expect(second.closes).toBe(0);
+    expect(held.listening).toBe(false);
+  });
+
+  // 부른 쪽의 듣기 기다림이 상한으로 먼저 끝난 뒤 듣기가 실패하면 그 오류를 아무도 받지 않았다: 획득의 실패로만 남고 정리는 이행한
+  // 획득만 보았다(#286 PR 3b-3b-2 외부 리뷰 5회차 STD-1-R5). `ownedListener`의 같은 장면처럼 정리가 그 오류로 실패한다.
+  it("fails the owner's cleanup with a listen failure that came after the caller's listen bound", async () => {
+    const folders = owner();
+    const held = await acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the port holder"
+    );
+    const { port } = held.address() as net.AddressInfo;
+    const server = new GatedListen();
+    await expect(
+      acquireListener(
+        folders,
+        () => server,
+        { port, host: "127.0.0.1" },
+        "the late listener",
+        { listenMs: 50 }
+      )
+    ).rejects.toMatchObject({
+      message: "the late listener did not start listening within 50 ms",
+    });
+    server.open();
+    await expect(
+      within(folders.cleanup(), 5_000, "the cleanup did not end")
+    ).rejects.toMatchObject({
+      message: "the late listener failed after the wait for it timed out",
+      cause: { code: "EADDRINUSE" },
+    });
+    expect(held.listening).toBe(false);
+  });
+
+  // 정리의 확인 시한까지 지난 뒤 듣기가 실패하면 그 원인도 버리지 않는다(`ownedListener`의 같은 장면). 정리는 이미 시한으로 실패했으므로
+  // 그 실패를 원인과 함께 소유자의 늦은 실패 자리(`lateFailure`)로 드러낸다.
+  it("reports, with the cause, a listen failure that came after the cleanup's bound", async () => {
+    const holder = owner();
+    const held = await acquireListener(
+      holder,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the port holder"
+    );
+    const { port } = held.address() as net.AddressInfo;
+    let report!: (failure: Error) => void;
+    const reported = new Promise<Error>((resolve) => (report = resolve));
+    let cleanup!: () => Promise<void>;
+    // 정리를 이 시험이 부르고 그 실패를 받는다. 이 서버는 듣기에 실패하므로(이미 쓰는 포트) 남는 것이 없다.
+    const folders = testFolders(
+      (run) => {
+        cleanup = run;
+      },
+      { stopTimeoutMs: 50, lateFailure: report }
+    );
+    const server = new GatedListen();
+    await expect(
+      acquireListener(
+        folders,
+        () => server,
+        { port, host: "127.0.0.1" },
+        "the late listener",
+        { listenMs: 50 }
+      )
+    ).rejects.toMatchObject({
+      message: "the late listener did not start listening within 50 ms",
+    });
+    await expect(
+      within(cleanup(), 5_000, "the cleanup did not end")
+    ).rejects.toMatchObject({
+      message: "a test resource being acquired did not end within 50 ms",
+    });
+    server.open();
+    expect(
+      await within(reported, 5_000, "the late failure was not reported")
+    ).toMatchObject({
+      message:
+        "the late listener failed after the cleanup stopped waiting for it",
+      cause: { code: "EADDRINUSE" },
+    });
+  });
+});
+
 describe("ownedListener", () => {
   it("hands its close to the owner before listening, and the close ends the connections it took", async () => {
     const server = net.createServer();
@@ -440,11 +647,9 @@ describe("ownedListener", () => {
     if (address === null || typeof address === "string")
       throw new Error(`the listener is not on a TCP port (${address})`);
     const accepted = once(server, "connection");
-    const client = ownedClosable(
-      onTestFinished,
-      net.connect(address.port, "127.0.0.1"),
-      "the client"
-    );
+    const client = net.connect(address.port, "127.0.0.1");
+    // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 맡긴 닫기가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
+    const { closed } = ownClosable(onTestFinished, client, "the client");
     // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
     client.on("error", (error) => {
       if (!isDisconnect(error)) throw error;
@@ -452,7 +657,7 @@ describe("ownedListener", () => {
     await within(accepted, 5_000, "the listener did not take the connection");
     await within(owned[0]!.close(), 5_000, "the owner's close did not end");
     expect(server.listening).toBe(false);
-    await within(once(client, "close"), 5_000, "the client was not cut");
+    await within(closed, 5_000, "the client was not cut");
     // 시험이 이미 닫았으면 맡긴 닫기는 닫을 것이 없다.
     await close();
   });

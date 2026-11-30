@@ -2,34 +2,42 @@ import {
   cp,
   link,
   mkdir,
-  mkdtemp,
   readFile,
+  realpath,
   rename,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { keepAppending } from "./appending-writer.ts";
-import { featureGaps, filesBase, remove } from "./files-volume.ts";
+import { featureGaps, filesBase, removeRetries } from "./files-volume.ts";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceIdentityError, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
+import { testFolders } from "@babojubot/process/testing";
 
 /**
- * 공용 실행(`runTree`)의 결과를 갈음한다. 비어 있으면 실제로 돈다. 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 그 트리를 끝낸 신호를
- * 함께 가질 수 있다. 두 값을 함께 가진 결과를 주입해 둘 다 남는지 본다(#286 리뷰 1회차 STD-2).
+ * 공용 실행(`runTree`)의 결과를 갈음한다. 정확히 그 폴더(`at`, 그 시험 root의 `organizations` 실제 경로)에서 도는 실행만 `result`로
+ * 갈음하고 그 폴더를 `ranAt`에 남긴다. 비어 있거나 다른 폴더의 실행은 실제로 돈다(#286). 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 그
+ * 트리를 끝낸 신호를 함께 가질 수 있다. 두 값을 함께 가진 결과를 주입해 둘 다 남는지 본다(#286 리뷰 1회차 STD-2).
  */
 const tree = vi.hoisted(() => ({
-  run: undefined as undefined | (() => unknown),
+  fault: undefined as
+    undefined | { at: string; result: () => unknown; ranAt: string[] },
 }));
 vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();
   return {
     ...real,
-    runTree: (...args: Parameters<typeof real.runTree>) =>
-      tree.run ? Promise.resolve(tree.run()) : real.runTree(...args),
+    runTree: (...args: Parameters<typeof real.runTree>) => {
+      const { fault } = tree;
+      const [{ cwd }] = args;
+      if (fault?.at !== cwd) return real.runTree(...args);
+      fault.ranAt.push(cwd);
+      return Promise.resolve(fault.result());
+    },
   };
 });
 /** 상한에 닿아 끈 트리의 결과: 끈 이유와 끝낸 신호를 함께 가진다. */
@@ -48,24 +56,16 @@ const lacks = await featureGaps();
 const withLinks = it.skipIf(lacks.symlink !== "");
 const withHardLinks = it.skipIf(lacks.hardLink !== "");
 
-const roots: string[] = [];
-const writers: ReturnType<typeof keepAppending>[] = [];
-afterEach(async () => {
-  tree.run = undefined;
-  // 진행 중인 덧붙이기가 모두 끝난 것을 확인한 뒤에만 폴더를 지운다. 확인하지 못하면 폴더를 남기고 그 실패를 알린다. 정리 실패는
-  // hook 오류로 따로 보고되어 시험의 단언 실패를 가리지 않는다.
-  const folders = roots.splice(0);
-  const stopped = await Promise.allSettled(
-    writers.splice(0).map((w) => w.stop())
-  );
-  const failed = stopped.find((result) => result.status === "rejected");
-  if (failed) throw failed.reason;
-  await Promise.all(folders.map(remove));
-});
+// 진행 중인 덧붙이기와 읽기(`acquire`)가 모두 끝난 것을 확인한 뒤에만 폴더를 지운다. 확인하지 못하면 폴더를 남기고 그 실패를 알린다.
+// 정리 실패는 hook 오류로 따로 보고되어 시험의 단언 실패를 가리지 않는다.
+const folders = testFolders(afterEach, removeRetries);
 const org = "organization-one";
 async function folder() {
-  const root = await mkdtemp(path.join(filesBase(), "babojubot-workspace-"));
-  roots.push(root);
+  const root = await folders.make("babojubot-workspace-", filesBase());
+  // 시험이 거는 읽는 프로세스 결함은 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 끈다(끄기를 읽기보다 먼저 맡긴다).
+  folders.own(async () => {
+    tree.fault = undefined;
+  }, "turning the file reader fault off");
   const shared = path.join(root, "organizations", org, "shared");
   await mkdir(shared, { recursive: true });
   await writeFile(
@@ -74,8 +74,13 @@ async function folder() {
   );
   return { root, shared };
 }
+/** 읽기. 소유자에 등록한 뒤 시작해, 시험이 끊겨도 정리가 그 끝(읽는 프로세스 포함)을 확인한 뒤 폴더를 지운다. */
 const read = (root: string, relative: string) =>
-  new Workspaces(root, unused("db")).readArtifact(org, relative);
+  folders.acquire(
+    () => new Workspaces(root, unused("db")).readArtifact(org, relative),
+    "ends by itself",
+    "a read of the data folder"
+  );
 /** 받은 파일의 본문. 거부됐으면 실패한다. */
 const content = async (root: string, relative: string) => {
   const result = await read(root, relative);
@@ -87,9 +92,11 @@ const refusal = (refusal: string) => ({ ok: false, refusal });
 withLinks("accepts a data folder reached through a symbolic link", async () => {
   const { root, shared } = await folder();
   await writeFile(path.join(shared, "a.md"), "내용");
-  const linked = `${root}-link`;
-  roots.push(linked);
-  await symlink(root, linked);
+  const linked = await folders.acquire(
+    () => symlink(root, `${root}-link`).then(() => `${root}-link`),
+    "remove folder",
+    "a link to the data folder"
+  );
   expect(await content(linked, "a.md")).toBe("내용");
 });
 
@@ -98,9 +105,14 @@ withLinks(
   async () => {
     const { root, shared } = await folder();
     await writeFile(path.join(shared, "a.md"), "내용");
-    const moved = `${root}-moved`;
-    roots.push(moved);
-    await rename(path.join(root, "organizations"), moved);
+    const moved = await folders.acquire(
+      () =>
+        rename(path.join(root, "organizations"), `${root}-moved`).then(
+          () => `${root}-moved`
+        ),
+      "remove folder",
+      "the organizations folder moved out"
+    );
     await symlink(moved, path.join(root, "organizations"));
     expect(await content(root, "a.md")).toBe("내용");
   }
@@ -140,10 +152,16 @@ withLinks.each(["shared", "."])(
 // 읽는 프로세스를 상한에서 끈 것은 서버 쪽 문제다. 끈 이유와 끝낸 신호를 함께 남긴다(#286 리뷰 1회차 STD-2).
 it("names both why the file reader was stopped and the signal that ended it", async () => {
   const { root } = await folder();
-  tree.run = stoppedBySignal;
+  const fault = {
+    at: await realpath(path.join(root, "organizations")),
+    result: stoppedBySignal,
+    ranAt: [] as string[],
+  };
+  tree.fault = fault;
   await expect(read(root, "notes.md")).rejects.toThrow(
     "file reader was stopped at its limit limit (signal SIGKILL)"
   );
+  expect(fault.ranAt).toEqual([fault.at]);
 });
 
 it("refuses another organization's real folder moved to this organization's name", async () => {
@@ -194,9 +212,11 @@ it("accepts a folder restored by copying, and a data folder that moved", async (
   await cp(organizations, `${organizations}-copy`, { recursive: true });
   await removeFolder(organizations);
   await rename(`${organizations}-copy`, organizations);
-  const moved = `${root}-moved`;
-  roots.push(moved);
-  await rename(root, moved);
+  const moved = await folders.acquire(
+    () => rename(root, `${root}-moved`).then(() => `${root}-moved`),
+    "remove folder",
+    "the data folder moved"
+  );
   expect(await content(moved, "a.md")).toBe("내용");
 });
 
@@ -230,7 +250,11 @@ it("takes what a file holds now even if it is still being written", async () => 
   const { root, shared } = await folder();
   const file = path.join(shared, "run.log");
   await writeFile(file, "시작\n");
-  writers.push(keepAppending(file, "더\n"));
+  folders.acquire(
+    () => keepAppending(file, "더\n"),
+    (writer) => writer.stop(),
+    "appending to the file"
+  );
   for (let i = 0; i < 20; i++)
     expect((await content(root, "run.log")).length).toBeGreaterThan(0);
 });
@@ -265,9 +289,11 @@ withLinks(
       refusal("path_outside_folder")
     );
     // 데이터 폴더를 링크로 가리켜도 작업 폴더 경로는 그 링크 아래로 보인다.
-    const linked = `${root}-link`;
-    roots.push(linked);
-    await symlink(root, linked);
+    const linked = await folders.acquire(
+      () => symlink(root, `${root}-link`).then(() => `${root}-link`),
+      "remove folder",
+      "a link to the data folder"
+    );
     expect(
       await content(
         linked,

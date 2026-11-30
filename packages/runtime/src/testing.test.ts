@@ -47,7 +47,7 @@ const programs = testFolders();
  */
 async function startFake() {
   // 실패를 알리지 않아 끝나지 않으면 시험이 끝날 때 끄고, 끝(exit)과 출력 닫힘(close)을 상한 안에서 확인한다(`ownChild`).
-  const child = programs.ownChild(
+  const child = programs.ownChild(() =>
     spawn(process.execPath, ["--input-type=module", "-e", script], {
       stdio: ["ignore", "pipe", "pipe"],
     })

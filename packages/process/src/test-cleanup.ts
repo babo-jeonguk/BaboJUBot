@@ -8,6 +8,9 @@
 import { readFile } from "node:fs/promises";
 // node:net·node:http는 형으로만 불러온다(runtime `connect-failure-support.ts` 머리의 대역 경로 제약).
 import type net from "node:net";
+// 신호는 `node:process`의 `kill`로 보낸다. 시험은 이 모듈 경계에서 대역하고(`vi.mock("node:process")`), 전역 `process.kill`을
+// 바꾸지 않는다(#286).
+import { kill } from "node:process";
 import {
   attemptAll,
   attemptEach,
@@ -15,9 +18,15 @@ import {
   hasErrorCode,
 } from "@babojubot/contracts";
 import type { Lifelines } from "./lifeline-support.ts";
+import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
-import { reportedPid, within } from "./test-support.ts";
+import {
+  reportedPid,
+  within,
+  withinDeadline,
+  type Deadline,
+} from "./test-support.ts";
 
 /** 정리 단계. 동기로 던지든 거절하든 실패로 모은다. 모두 시도하기는 `attemptAll`(`@babojubot/contracts`)이 한다. */
 export type CleanupStep = () => unknown;
@@ -114,7 +123,7 @@ const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
  */
 export function processAlive(pid: number) {
   try {
-    process.kill(pid, 0);
+    kill(pid, 0);
     return true;
   } catch (error) {
     if (errorCode(error) === "ESRCH") return false;
@@ -134,7 +143,7 @@ export function killUnlessGone(
   signal: NodeJS.Signals = "SIGKILL"
 ) {
   try {
-    process.kill(pid, signal);
+    kill(pid, signal);
     return true;
   } catch (error) {
     if (errorCode(error) === "ESRCH") return false;
@@ -160,13 +169,13 @@ export function awaitedLater<T>(promise: Promise<T>): Promise<T> {
  * 쓴 뒤 연결하므로, 연결이 보이면 번호가 있다(#286). `then`은 서버가 이름을 받았다고 답한 뒤 프로그램이 실행할 문장이다(`hold`). 시험이 끄지 못한 프로그램은 `end`가 그 번호로 끈다: 연결이 오기를 기다리고(오지
  * 않으면 그 이유로 실패), 번호를 먼저 읽어 확인한 뒤, 연결이 열려 있음을 본 직후(사이에 기다림 없이) 그 번호로 끄고, 끝은 연결의
  * 닫힘으로 본다. 열려 있음은 본 순간에만 그 번호가 아직 그 프로그램이라는 근거라, 그 뒤에 기다림이 끼면 그 사이 프로그램이 끝날 수
- * 있다(#288 외부 리뷰 4회차 STD-6/SPEC-3). 두 기다림(`holderConnectMs`·`holderCloseMs`)의 합은 폴더 정리가 단계마다 두는 상한(10초)보다
- * 짧다. 그래서 `end`를 그 정리에 맡겨도 연결이 오지 않거나 닫히지 않은 이유를 `end`가 먼저 알린다.
+ * 있다(#288 외부 리뷰 4회차 STD-6/SPEC-3). 기다림(연결, 번호 파일, 닫힘)은 저마다 상한을 두지 않고 기한 하나(`deadline`)를 나눠 쓴다:
+ * `testFolders`의 `own`에 맡기면 소유자가 그 단계에 주는 기한을 받아 그 합이 정리의 상한을 넘지 못하고, 시한이 지나면 그때 기다리던
+ * 단계(연결이 오지 않음, 닫히지 않음)가 실패에 남는다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4). 기한을 주지 않는 정리(`folderCleanup`의
+ * 멈춤, `onTestFinished`)에서는 자기 기한(`holderEndMs`)을 쓴다.
  */
-/** `lifelineHolder`의 정리가 연결이 오기를 기다리는 시간. */
-const holderConnectMs = 4_000;
-/** `lifelineHolder`의 정리가 끈 프로그램의 연결 닫힘을 기다리는 시간. */
-const holderCloseMs = 5_000;
+/** 기한을 받지 못한 `lifelineHolder` 정리의 기한. 기한을 주지 않는 정리(`folderCleanup`)의 멈춤에는 상한이 없어 이것이 그 끝이다. */
+const holderEndMs = 9_000;
 export function lifelineHolder(
   lifelines: Pick<Lifelines, "hold" | "connected" | "open" | "closed">,
   name: string,
@@ -175,14 +184,28 @@ export function lifelineHolder(
 ) {
   return {
     code: `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${lifelines.hold(name, then)}`,
-    end: async () => {
-      await lifelines.connected(name, holderConnectMs);
-      const pid = reportedPid(
-        await readFile(pidFile, "utf8"),
-        `the pid file of ${name}`
-      );
-      if (lifelines.open(name)) killUnlessGone(pid);
-      await lifelines.closed(name, holderCloseMs);
+    end: (deadline?: Deadline) => {
+      const ending = async (limit: Deadline) => {
+        await limit.within(
+          lifelines.connected(name, limit.remainingMs()),
+          `${name} to connect`
+        );
+        const pid = reportedPid(
+          await limit.within(
+            readFile(pidFile, "utf8"),
+            `the pid file of ${name}`
+          ),
+          `the pid file of ${name}`
+        );
+        if (lifelines.open(name)) killUnlessGone(pid);
+        await limit.within(
+          lifelines.closed(name, limit.remainingMs()),
+          `${name} to close`
+        );
+      };
+      return deadline
+        ? ending(deadline)
+        : withinDeadline(holderEndMs, `the holder ${name} did not end`, ending);
     },
   };
 }
@@ -243,8 +266,69 @@ async function endClosable(
   await within(closed, closeMs, `${what} did not close`);
 }
 
-/** `ownedListener`가 듣기를 기다리는 기본 상한. */
+/** `ownedListener`·`acquireListener`가 듣기를 기다리는 기본 상한. */
 const listenerListenMs = 10_000;
+
+/** 서버가 받은 연결. 받는 순간 넣고 닫히면 뺀다. 서버 닫기는 연결이 모두 끝나야 끝나므로 닫기 전에 이것을 끊는다(`closeListening`). */
+function takenConnections(server: net.Server): Set<net.Socket> {
+  const connections = new Set<net.Socket>();
+  server.on("connection", (socket: net.Socket) => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+  });
+  return connections;
+}
+
+/**
+ * 듣기 시도가 끝난 서버를 닫는다: 받은 연결을 먼저 끊고(`connections`) 닫힘을 확인한다. 듣지 못했거나 이미 닫은 서버는 닫을 것이 없다
+ * (`ERR_SERVER_NOT_RUNNING`). 그 밖의 닫기 오류는 거절이다. 듣기 시도가 끝나기 전에 부르지 않는다(`listenAttempt`의 까닭).
+ * `ownedListener`와 `acquireListener`의 닫기다.
+ */
+function closeListening(
+  server: net.Server,
+  connections: Set<net.Socket>
+): Promise<void> {
+  for (const socket of connections) socket.destroy();
+  return new Promise<void>((resolve, reject) =>
+    server.close((error) =>
+      error && !hasErrorCode("ERR_SERVER_NOT_RUNNING")(error)
+        ? reject(error)
+        : resolve()
+    )
+  );
+}
+
+/**
+ * 시험이 띄우는 listener(net·http 서버)를 그 시험 자원의 소유자(`testFolders`)가 얻는다. 소유자가 맡는 것은 서버 객체가 아니라 듣기
+ * 시도부터 닫힘까지의 수명이다: 등록한 뒤 `create`로 서버를 만들고 받은 연결을 듣기 시작한 다음 `at`에서 듣고, 획득은 듣기 시도가
+ * 끝나야(`listenAttempt`: 듣기 시작이면 이행, 듣기 오류면 그 오류로 거절) 끝난다. 놓기는 들은 서버만 받는다: 받은 연결을 끊고 닫힘을
+ * 확인한다(`ownedListener`와 같은 닫기, 상한은 소유자가 놓기마다 주는 기한). 듣지 못한 서버는 놓을 것이 없다. 부른 쪽은 듣기를 상한
+ * (`listenMs`) 안에서 소유자의 `within`으로 기다린다: 넘기면 그 이유로 실패하고, 그 뒤에 들은 서버는 소유자의 정리가 획득의 끝을
+ * 상한(`stopTimeoutMs`) 안에서 확인했을 때 닫는다. 그 뒤에 듣기가 실패하면 부른 쪽이 받지 못한 그 오류로 정리가 실패하고, 정리의 확인
+ * 시한 뒤에 실패하면 원인과 함께 소유자의 늦은 실패 자리로 드러낸다(`ownedListener`의 늦은 듣기 오류와 같은 계약). 확인 시한보다 늦게
+ * 들은 서버는 소유자 계약대로 어느 정리도 가져가지 않고 남긴다(그 실패는 정리가 이미 알렸다).
+ */
+export function acquireListener<S extends net.Server>(
+  owner: { acquire: Acquire; within: AcquiredWithin },
+  create: () => S,
+  at: net.ListenOptions,
+  what: string,
+  { listenMs = listenerListenMs }: { listenMs?: number } = {}
+): Promise<S> {
+  const listening = owner.acquire(
+    async () => {
+      const server = create();
+      const connections = takenConnections(server);
+      await listenAttempt(server, () => server.listen(at));
+      return { server, connections };
+    },
+    ({ server, connections }) => closeListening(server, connections),
+    what
+  );
+  return owner
+    .within(listening, listenMs, `${what} did not start listening`)
+    .then(({ server }) => server);
+}
 
 /**
  * 시험이 띄우는 listener(net·http 서버)의 소유. 만든 서버를 받아 곧바로 그 닫기를 `own`(onTestFinished, withCleanup의 defer,
@@ -279,11 +363,7 @@ export async function ownedListener<S extends net.Server>(
     lateFailure?: (failure: Error) => void;
   } = {}
 ): Promise<{ server: S; close: () => Promise<void> }> {
-  const connections = new Set<net.Socket>();
-  server.on("connection", (socket: net.Socket) => {
-    connections.add(socket);
-    socket.once("close", () => connections.delete(socket));
-  });
+  const connections = takenConnections(server);
   // 듣기 시도의 끝(`listenAttempt`: 듣기 시작이면 이행, 듣기 오류면 그 오류로 거절). 듣기는 닫기를 맡긴 뒤에 시작하고(`own`은 닫기를
   // 맡기기만 하고 부르지 않는다), 시도는 그 같은 동기 구간에서 만든다(닫기는 그 뒤에야 불려 `attempt`를 읽는다). 듣기 기다림이 시도가 끝나기 전에 상한으로 끝났는지는 `listenTimedOut`.
   let attemptEnded = false;
@@ -300,14 +380,7 @@ export async function ownedListener<S extends net.Server>(
       );
       // 듣기 기다림이 상한으로 먼저 끝나 아무도 받지 못한 늦은 듣기 오류. 기다림이 받은 오류는 시험이 이미 받았다.
       if (failure !== undefined && listenTimedOut) throw failure;
-      for (const socket of connections) socket.destroy();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) =>
-          error && !hasErrorCode("ERR_SERVER_NOT_RUNNING")(error)
-            ? reject(error)
-            : resolve()
-        )
-      );
+      await closeListening(server, connections);
     })().finally(() => {
       closingEnded = true;
     });

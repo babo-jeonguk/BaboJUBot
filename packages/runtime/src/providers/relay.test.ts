@@ -3,15 +3,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { finished } from "node:stream/promises";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   attemptAll,
   destinationSchema,
@@ -29,19 +21,23 @@ import {
 import { ownedConnect } from "@babojubot/process/testing";
 import { within } from "@babojubot/process/test-support";
 import {
-  refusing,
+  answeringNamesDuring,
+  failingConnectsDuring,
+  failingListensDuring,
   failingRelayCloses,
+  failingRelayClosesDuring,
   givenUpAtReset,
+  holdingTest,
   holdsOwner,
-  nameFaults,
-  openTestHolds,
-  resetRefusing,
+  holdingConnectsDuring,
+  resetServerFaults,
   serverFaults,
-  testHolds,
+  watchingListensDuring,
   type Holds,
 } from "./connect-failure-support.ts";
-import { osFaults } from "./os-failure-support.ts";
+import { failingInterfacesDuring } from "./os-failure-support.ts";
 import { createRelayHub, relaySockets, type RelayHooks } from "./relay.ts";
+import { testFolders } from "./test-folders.ts";
 
 // 격리 실행의 중계(#149). 컨테이너에는 네트워크가 없고, 실행 시도마다 연 파일 소켓으로만 바깥과 조직 도구에 닿는다.
 // 여기서는 컨테이너 쪽 대신 시험이 그 소켓에 직접 붙는다. 금지 목적지는 실제 listener가 연결을 받지 않았는지까지 본다.
@@ -59,21 +55,44 @@ vi.mock("node:http", async (importOriginal) =>
     await import("node:net")
   )
 );
-// 목적지 이름의 풀이(`relay.ts` `resolveAll`)도 같은 대역이 정한 이름만 정한 주소로 답한다(`nameFaults`).
+// 목적지 이름의 풀이(`relay.ts` `resolveAll`)도 같은 대역이 그 시험이 연 중계 안에서 정한 이름만 정한 주소로 답한다(`answeringNamesDuring`).
 vi.mock("node:dns/promises", async (importOriginal) =>
   (await import("./connect-failure-support.ts")).failingDns(
     await importOriginal()
   )
 );
-// 이 컴퓨터의 주소 조회(`relay.ts`의 `os.networkInterfaces`)를 시험이 정한 동안 실패시킨다(`osFaults`, os-failure-support.ts).
+// 이 컴퓨터의 주소 조회(`relay.ts`의 `os.networkInterfaces`)를 그 시험이 부른 호출 안에서 시험이 켠 동안 실패시킨다(`failingInterfacesDuring`, os-failure-support.ts).
 vi.mock("node:os", async (importOriginal) =>
   (await import("./os-failure-support.ts")).failingOs(await importOriginal())
 );
-// 시험마다 대역이 붙잡는 것(gate·콜백 안 기다림)의 소유자를 연다. 그 끝은 이 시험의 첫 onTestFinished라 hub·중계·listener 닫기 뒤에
-// 돌고, 사건이 오지 않은 기다림과 reset 뒤의 시도를 이 시험의 실패로 알린다(connect-failure-support.ts `openTestHolds`).
-beforeEach(({ onTestFinished }) => openTestHolds(onTestFinished));
-afterEach(() => {
-  resetRefusing();
+// 이 파일의 시험 자원 소유자. hub, 결함 무장과 무장이 붙잡은 연결, 대역이 붙잡는 것(gate·콜백 안 기다림)을 같은 정리 사슬 하나가
+// 맡는다: 첫 동기 단계에서 무장을 끝내고 붙잡은 것을 푼 뒤, 늦게 얻은 것부터 놓고(붙잡은 연결, hub), 붙잡는 것의 끝(판정)과 서버
+// 결함 되돌리기가 맨 나중에 돈다. 대역이 붙잡는 것을 쓰는 시험은 `holdsTest`로 둔다(connect-failure-support.ts `holdingTest`).
+const folders = testFolders();
+
+/**
+ * 시험이 여는 연결 하나. 이 파일의 소유자에 등록한 뒤 연결을 시작하고(닫힌 정리면 열지 않고 던진다), 정리가 끊은 뒤 닫힘을 상한
+ * 안에서 확인한다. 닫힘(`closed`)은 연 순간부터 듣는다.
+ */
+function connected(connect: () => net.Socket, what: string) {
+  return folders.acquire(
+    () => {
+      const socket = connect();
+      const closed = new Promise<void>((resolve) =>
+        socket.once("close", () => resolve())
+      );
+      return { socket, closed };
+    },
+    async ({ socket, closed }) => {
+      socket.destroy();
+      await within(closed, 5_000, `${what} did not close`);
+    },
+    what
+  );
+}
+const holdsTest = holdingTest(folders);
+beforeEach(() => {
+  folders.own(async () => resetServerFaults(), "the server faults' reset");
 });
 
 const destination = (value: unknown): Destination =>
@@ -108,10 +127,18 @@ async function fixture(kind: "echo" | "http") {
   };
 }
 
-function hub(overrides: Partial<RelayHooks> = {}) {
+function hub(
+  overrides: Partial<RelayHooks> = {},
+  owner: Pick<typeof folders, "acquire"> = folders
+) {
   const refused: { host: string; port: number; reason: string }[] = [];
   let research: Destination[] = [];
-  const relays = createRelayHub();
+  // hub는 그 시험의 소유자(기본: 이 파일의 소유자)가 얻는다: 정리가 hub를 닫아 연 중계를 모두 닫는다(닫은 hub는 새 중계를 열지 않는다).
+  const relays = owner.acquire(
+    () => createRelayHub(),
+    (made) => within(made.close(), 5_000, "the hub did not close"),
+    "the relay hub"
+  );
   relays.attach({
     research: async () => research,
     tools: (req, res) =>
@@ -126,7 +153,6 @@ function hub(overrides: Partial<RelayHooks> = {}) {
     refused: (_identity, detail) => refused.push(detail),
     ...overrides,
   });
-  onTestFinished(() => within(relays.close(), 5_000, "the hub did not close"));
   return {
     relays,
     refused,
@@ -555,144 +581,151 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     );
   });
 
-  it("closes a connection admitted under the old policy when the user narrowed it while that connection was opening", async () => {
-    const holds = testHolds();
-    const target = await fixture("echo");
-    const entry = destination({
-      host: "localhost",
-      port: target.port,
-      addresses: ["127.0.0.1", "::1"],
-    });
-    let current: Destination[] = [entry];
-    let narrowing = true;
-    /** hook이 시작한 재검사. hook 안에서는 담고 기다리기만 하고, 그 결과는 답을 받은 뒤 본문이 받는다(`holds.until`). */
-    const started: { revalidation?: Promise<void> } = {};
-    const env = hub({
-      // 첫 판정이 옛 목록을 읽은 직후 사용자가 목록을 비우고, 그 재검사가 끝난 뒤에야 연결이 열린다.
-      research: async () => {
-        const seen = current;
-        if (narrowing) {
-          narrowing = false;
-          current = [];
-          started.revalidation = awaitedLater(
-            holds.until(
-              env.relays.revalidate(identity.organizationId),
-              "the revalidation the policy hook started"
-            )
-          );
-          await started.revalidation;
-        }
-        return seen;
-      },
-    });
-    const relay = env.relays.open({ identity, required: [] });
-    await ready(relay);
-    const answer = await answerVia(relay.directory, `localhost:${target.port}`);
-    // 답 내용보다 먼저 hook의 재검사를 받는다(그 실패가 정책 읽기 실패로 접힌 답보다 먼저 까닭으로 드러난다).
-    await fromHook(started.revalidation, "the revalidation");
-    // 판정 뒤 정책이 바뀌어 다시 본 연결은 열지 않고 그 이유로 거부한다(200을 보내지 않는다).
-    expect(answer).toBe(refusal("policy_changed"));
-    expect(env.refused.at(-1)).toEqual({
-      host: "localhost",
-      port: target.port,
-      reason: "policy_changed",
-    });
-  });
-
-  it("answers 502 and keeps serving when a plain HTTP destination resets while the changed policy is rechecked", async () => {
-    const holds = testHolds();
-    const target = await fixture("http");
-    const entry = destination({
-      host: "localhost",
-      port: target.port,
-      addresses: ["127.0.0.1", "::1"],
-    });
-    let calls = 0;
-    // 중계가 목적지와 연 소켓을 잡아, 목적지가 끊은 것을 중계가 받았는지 본다.
-    const dialed = watchDials();
-    /**
-     * hook이 담는 것: 첫 판정 중의 재검사, 목적지의 첫 연결, 중계가 목적지로 연 소켓의 닫힘(각 `holds.until`), 재검사 때 살아 있던 그
-     * 소켓들. hook 안에서는 담고 기다리기만 하고, 결과와 단언은 답을 받은 뒤 본문에서 한다.
-     */
-    const recheck: {
-      revalidation?: Promise<void>;
-      reached?: Promise<void>;
-      closed?: Promise<void>;
-      carrying?: net.Socket[];
-    } = {};
-    const env = hub({
-      research: async () => {
-        calls += 1;
-        // 첫 판정 중에 정책이 바뀐 것처럼 재검사를 돌려, 연결 뒤 한 번 더 보게 한다.
-        if (calls === 1) {
-          recheck.revalidation = awaitedLater(
-            holds.until(
-              env.relays.revalidate(identity.organizationId),
-              "the revalidation the policy hook started"
-            )
-          );
-          await recheck.revalidation;
-        }
-        // 연결 뒤 재검사(세 번째)를 기다리는 동안 목적지가 연결을 RST로 끊고, 중계의 소켓이 그 끊김으로 닫힌 뒤에 답한다.
-        // 재검사는 중계가 목적지에 붙은(`dial`이 이행한) 뒤에 불리므로, 목적지가 그 연결을 받았다는 사건만 기다리면 중계의 소켓은 이미
-        // 있다. hook 안 기다림은 `holds.until`로 시험 칸에 담는다: 이 시험의 reset 전에 시작한 기다림은 그 reset(시험 끝, hub·중계 닫기보다
-        // 먼저)이 풀고, 결과는 본문이 답을 받은 뒤 `fromHook`으로 먼저 받는다. hook 안에 상한을 두면 그 거절이 정책 읽기 실패로 접힌다.
-        if (calls === 3) {
-          recheck.reached = awaitedLater(
-            holds.until(
-              target.connected(),
-              "the destination's first connection"
-            )
-          );
-          await recheck.reached;
-          const carrying = dialed(target.port).filter(
-            (socket) => !socket.destroyed
-          );
-          recheck.carrying = carrying;
-          const [socket] = carrying;
-          if (socket) {
-            // RST는 오류(ECONNRESET) 뒤 close로 온다. once(…, "close")는 그 오류로 거절되므로 close만 듣는다.
-            const closed = new Promise<void>((resolve) =>
-              socket.once("close", () => resolve())
-            );
-            target.accepted.at(-1)!.resetAndDestroy();
-            recheck.closed = awaitedLater(
+  holdsTest(
+    "closes a connection admitted under the old policy when the user narrowed it while that connection was opening",
+    async ({ holds }) => {
+      const target = await fixture("echo");
+      const entry = destination({
+        host: "localhost",
+        port: target.port,
+        addresses: ["127.0.0.1", "::1"],
+      });
+      let current: Destination[] = [entry];
+      let narrowing = true;
+      /** hook이 시작한 재검사. hook 안에서는 담고 기다리기만 하고, 그 결과는 답을 받은 뒤 본문이 받는다(`holds.until`). */
+      const started: { revalidation?: Promise<void> } = {};
+      const env = hub({
+        // 첫 판정이 옛 목록을 읽은 직후 사용자가 목록을 비우고, 그 재검사가 끝난 뒤에야 연결이 열린다.
+        research: async () => {
+          const seen = current;
+          if (narrowing) {
+            narrowing = false;
+            current = [];
+            started.revalidation = awaitedLater(
               holds.until(
-                closed,
-                "the close of the relay's socket to the destination"
+                env.relays.revalidate(identity.organizationId),
+                "the revalidation the policy hook started"
               )
             );
-            await recheck.closed;
+            await started.revalidation;
           }
-        }
-        return [entry];
-      },
-    });
-    // 처리되지 않은 소켓 오류는 서버 프로세스를 끝낸다. 시험에서는 여기에 잡힌다.
-    const uncaught: unknown[] = [];
-    const onUncaught = (error: unknown) => uncaught.push(error);
-    process.on("uncaughtException", onUncaught);
-    onTestFinished(() => void process.off("uncaughtException", onUncaught));
-    const relay = env.relays.open({ identity, required: [] });
-    await ready(relay);
-    const viaProxy = async () =>
-      (await headVia(relay.directory, `http://localhost:${target.port}/page`))
-        .status;
-    const first = await viaProxy();
-    // 답 내용보다 먼저 hook의 세 기다림을 받는다(사건으로 풀렸는지, 실패면 그 까닭).
-    await fromHook(recheck.revalidation, "the revalidation");
-    await fromHook(recheck.reached, "the destination's first connection");
-    // 재검사 때 중계가 목적지로 연 소켓은 정확히 하나였다(그것을 목적지가 끊었다).
-    expect(recheck.carrying).toHaveLength(1);
-    await fromHook(
-      recheck.closed,
-      "the close of the relay's socket to the destination"
-    );
-    expect(first).toBe(502);
-    expect(uncaught).toEqual([]);
-    // 같은 중계가 다음 요청을 그대로 처리한다.
-    expect(await viaProxy()).toBe(200);
-  });
+          return seen;
+        },
+      });
+      const relay = env.relays.open({ identity, required: [] });
+      await ready(relay);
+      const answer = await answerVia(
+        relay.directory,
+        `localhost:${target.port}`
+      );
+      // 답 내용보다 먼저 hook의 재검사를 받는다(그 실패가 정책 읽기 실패로 접힌 답보다 먼저 까닭으로 드러난다).
+      await fromHook(started.revalidation, "the revalidation");
+      // 판정 뒤 정책이 바뀌어 다시 본 연결은 열지 않고 그 이유로 거부한다(200을 보내지 않는다).
+      expect(answer).toBe(refusal("policy_changed"));
+      expect(env.refused.at(-1)).toEqual({
+        host: "localhost",
+        port: target.port,
+        reason: "policy_changed",
+      });
+    }
+  );
+
+  holdsTest(
+    "answers 502 and keeps serving when a plain HTTP destination resets while the changed policy is rechecked",
+    async ({ holds }) => {
+      const target = await fixture("http");
+      const entry = destination({
+        host: "localhost",
+        port: target.port,
+        addresses: ["127.0.0.1", "::1"],
+      });
+      let calls = 0;
+      // 중계가 목적지와 연 소켓을 잡아, 목적지가 끊은 것을 중계가 받았는지 본다.
+      const dialed = watchDials();
+      /**
+       * hook이 담는 것: 첫 판정 중의 재검사, 목적지의 첫 연결, 중계가 목적지로 연 소켓의 닫힘(각 `holds.until`), 재검사 때 살아 있던 그
+       * 소켓들. hook 안에서는 담고 기다리기만 하고, 결과와 단언은 답을 받은 뒤 본문에서 한다.
+       */
+      const recheck: {
+        revalidation?: Promise<void>;
+        reached?: Promise<void>;
+        closed?: Promise<void>;
+        carrying?: net.Socket[];
+      } = {};
+      const env = hub({
+        research: async () => {
+          calls += 1;
+          // 첫 판정 중에 정책이 바뀐 것처럼 재검사를 돌려, 연결 뒤 한 번 더 보게 한다.
+          if (calls === 1) {
+            recheck.revalidation = awaitedLater(
+              holds.until(
+                env.relays.revalidate(identity.organizationId),
+                "the revalidation the policy hook started"
+              )
+            );
+            await recheck.revalidation;
+          }
+          // 연결 뒤 재검사(세 번째)를 기다리는 동안 목적지가 연결을 RST로 끊고, 중계의 소켓이 그 끊김으로 닫힌 뒤에 답한다.
+          // 재검사는 중계가 목적지에 붙은(`dial`이 이행한) 뒤에 불리므로, 목적지가 그 연결을 받았다는 사건만 기다리면 중계의 소켓은 이미
+          // 있다. hook 안 기다림은 `holds.until`로 시험 칸에 담는다: 이 시험의 reset 전에 시작한 기다림은 그 reset(시험 끝, hub·중계 닫기보다
+          // 먼저)이 풀고, 결과는 본문이 답을 받은 뒤 `fromHook`으로 먼저 받는다. hook 안에 상한을 두면 그 거절이 정책 읽기 실패로 접힌다.
+          if (calls === 3) {
+            recheck.reached = awaitedLater(
+              holds.until(
+                target.connected(),
+                "the destination's first connection"
+              )
+            );
+            await recheck.reached;
+            const carrying = dialed(target.port).filter(
+              (socket) => !socket.destroyed
+            );
+            recheck.carrying = carrying;
+            const [socket] = carrying;
+            if (socket) {
+              // RST는 오류(ECONNRESET) 뒤 close로 온다. once(…, "close")는 그 오류로 거절되므로 close만 듣는다.
+              const closed = new Promise<void>((resolve) =>
+                socket.once("close", () => resolve())
+              );
+              target.accepted.at(-1)!.resetAndDestroy();
+              recheck.closed = awaitedLater(
+                holds.until(
+                  closed,
+                  "the close of the relay's socket to the destination"
+                )
+              );
+              await recheck.closed;
+            }
+          }
+          return [entry];
+        },
+      });
+      // 처리되지 않은 소켓 오류는 서버 프로세스를 끝낸다. 시험에서는 여기에 잡힌다.
+      const uncaught: unknown[] = [];
+      const onUncaught = (error: unknown) => uncaught.push(error);
+      process.on("uncaughtException", onUncaught);
+      onTestFinished(() => void process.off("uncaughtException", onUncaught));
+      const relay = env.relays.open({ identity, required: [] });
+      await ready(relay);
+      const viaProxy = async () =>
+        (await headVia(relay.directory, `http://localhost:${target.port}/page`))
+          .status;
+      const first = await viaProxy();
+      // 답 내용보다 먼저 hook의 세 기다림을 받는다(사건으로 풀렸는지, 실패면 그 까닭).
+      await fromHook(recheck.revalidation, "the revalidation");
+      await fromHook(recheck.reached, "the destination's first connection");
+      // 재검사 때 중계가 목적지로 연 소켓은 정확히 하나였다(그것을 목적지가 끊었다).
+      expect(recheck.carrying).toHaveLength(1);
+      await fromHook(
+        recheck.closed,
+        "the close of the relay's socket to the destination"
+      );
+      expect(first).toBe(502);
+      expect(uncaught).toEqual([]);
+      // 같은 중계가 다음 요청을 그대로 처리한다.
+      expect(await viaProxy()).toBe(200);
+    }
+  );
 
   // 목적지가 요청을 받고 답하기 전에 끊은 것은 목적지 장애다. 중계가 정책 변경으로 그 연결을 거둔 것과 같은 오류 코드(ECONNRESET)여도
   // 원인을 남긴다(#286 항목 4와 같은 모양).
@@ -1053,19 +1086,24 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
     onTestFinished(() => warned.mockRestore());
     const port = 40_123;
-    refusing.refuse = { port, code: "EHOSTUNREACH" };
     const { relays } = hub();
-    const relay = relays.open({
-      identity,
-      required: [
-        destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] }),
-      ],
-    });
+    // 아무도 열지 않은 포트는 이 시험만의 자원이 아니므로, 연결 실패를 이 시험이 연 중계(의 처리기)에 묶는다.
+    const { dialed, result: relay } = failingConnectsDuring(
+      folders,
+      { port, code: "EHOSTUNREACH" },
+      () =>
+        relays.open({
+          identity,
+          required: [
+            destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] }),
+          ],
+        })
+    );
     await ready(relay);
     expect(await answerVia(relay.directory, `127.0.0.1:${port}`)).toBe(
       "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     );
-    expect(refusing.dialed.mock.calls).toEqual([[{ host: "127.0.0.1", port }]]);
+    expect(dialed).toEqual([{ host: "127.0.0.1", port }]);
     expect(warned.mock.calls).toEqual([
       [
         "[provider] the relay could not connect to an allowed destination; it answered 502 (EHOSTUNREACH)",
@@ -1121,9 +1159,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         return hooked.wait;
       },
     });
-    // 이 소유자는 대역의 reset이 풀지 않는다. 본문이 먼저 실패해도 hub 닫기보다 먼저 풀리게 hub 뒤에 등록한다(onTestFinished는
-    // 등록 역순으로 돈다).
-    onTestFinished(() => owner.giveUp());
+    // 이 소유자는 시험 자원 소유자가 풀지 않는다. 본문이 먼저 실패해도 hub를 놓기 전에 풀리게 그 정리의 첫 동기 단계에 맡긴다.
+    folders.atClose(() => owner.giveUp());
     const relay = relays.open({ identity, required: [] });
     await ready(relay);
     const answer = awaitedLater(
@@ -1193,6 +1230,28 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     );
   });
 
+  it("leaves only the call's own failure when the call given to the relay close fault throws before it returns", async () => {
+    // 이 시험의 정리 대신, 시험이 직접 부르는 정리를 가진 소유자를 넘긴다.
+    let cleanup!: () => Promise<void>;
+    const owner = testFolders((run) => {
+      cleanup = run;
+    });
+    // 본문이 정리를 부르기 전에 실패해도 얻은 것이 남지 않게 같은 정리를 시험 끝에도 건다(이미 돈 정리는 다시 돌아도 아무것도 하지 않는다).
+    onTestFinished(() => cleanup());
+    const failure = new Error("the call failed before it returned");
+    const { result, failedAt } = failingRelayClosesDuring(
+      owner,
+      () => true,
+      () => {
+        throw failure;
+      }
+    );
+    await expect(result).rejects.toBe(failure);
+    // 정리(남긴 폴더 정리와 무장의 끝)는 대역과 무관한 그 실패만 알리고, 다른 실패를 덧붙이지 않는다.
+    await expect(cleanup()).rejects.toBe(failure);
+    expect(failedAt).toEqual([]);
+  });
+
   it("refuses requests that are not an HTTP proxy request", async () => {
     const { relays } = hub();
     const relay = relays.open({ identity, required: [] });
@@ -1212,7 +1271,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     ...addresses: string[]
   ) =>
     failingRelayCloses(
-      onTestFinished,
+      folders,
       (address) => addresses.includes(address),
       closing
     );
@@ -1249,6 +1308,62 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     expect(warned.mock.calls).toEqual([[keptWarning(relay, "EBUSY")]]);
   });
 
+  // 닫기 결함이 남긴 폴더의 지우기는 소유자의 마지막 단계가 모든 놓기·판정이 실패 없이 끝났을 때만 한다. 결함의 판정이 맞아도 그 시험의
+  // 다른 놓기가 실패하면 폴더를 남긴다(#286 PR 3b-3b-2 외부 리뷰 5회차 권고 B, SPEC-1-R4의 통합 장면).
+  it("keeps the folders a relay close fault named when another release of the same owner fails", async () => {
+    // 이 시험의 정리 대신, 시험이 직접 부르는 정리를 가진 소유자에 hub·결함·실패하는 놓기를 맡긴다.
+    let cleanup!: () => Promise<void>;
+    const owner = testFolders((run) => {
+      cleanup = run;
+    });
+    // 본문이 정리를 부르기 전에 실패해도 얻은 것이 남지 않게 같은 정리를 시험 끝에도 건다(이미 돈 정리는 다시 돌아도 아무것도 하지 않는다).
+    onTestFinished(() => cleanup());
+    const warned = vi.spyOn(console, "warn");
+    onTestFinished(() => warned.mockRestore());
+    const { relays } = hub({}, owner);
+    const relay = relays.open({ identity, required: [] });
+    await ready(relay);
+    const { failedAt } = failingRelayCloses(
+      owner,
+      (address) => address === socketOf(relay, relaySockets.egress),
+      () => relay.close()
+    );
+    const other = new Error("another release of the test failed");
+    owner.acquire(
+      () => undefined,
+      async () => {
+        throw other;
+      },
+      "a release that fails"
+    );
+    // 닫기와 정리의 결과를 먼저 모두 받고, 정리의 실패가 주입한 놓기 실패 하나뿐일 때만(공용 정리가 나머지 놓기와 결함 판정을 모두
+    // 확인했을 때만) 남은 폴더를 이 파일의 소유자에 맡긴 뒤 단언한다. 그 밖의 정리 실패(확인 시한, 실제 닫기 실패)면 확인하지 못한
+    // 폴더이므로 맡기지 않고 남긴다.
+    const closing = await within(
+      relay.close(),
+      5_000,
+      "the relay did not close"
+    ).then(
+      () => undefined,
+      (failure: unknown) => failure
+    );
+    const cleaned = await within(
+      cleanup(),
+      10_000,
+      "the cleanup did not end"
+    ).then(
+      () => undefined,
+      (failure: unknown) => failure
+    );
+    const kept = existsSync(relay.directory);
+    if (kept && cleaned === other) folders.adopt(relay.directory);
+    expect(closing).toMatchObject(keptFolder(relay, "EBUSY"));
+    // 판정은 맞으므로(대역이 실패시킨 닫기만으로 거절) 정리의 실패는 그 놓기의 실패 하나다. 폴더는 남는다.
+    expect(cleaned).toBe(other);
+    expect(failedAt).toEqual([socketOf(relay, relaySockets.egress)]);
+    expect(kept).toBe(true);
+  });
+
   // 닫기가 거절할 수 있게 된 뒤 그 호출자를 함께 점검했다(#264 외부 리뷰 5회차 STD-4). 열지 못해 스스로 닫는 중계는 닫기 실패를
   // 처리되지 않은 거절로 버리지 않고, 나중에 닫는 쪽(실행 시도·격리 확인의 정리)이 같은 실패를 받는다. 스스로 닫기와 나중의 닫기는 한
   // 번의 닫기다(같은 결과를 받는다).
@@ -1259,8 +1374,12 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     onTestFinished(() => void process.off("unhandledRejection", unhandled));
     const warned = vi.spyOn(console, "warn");
     onTestFinished(() => warned.mockRestore());
-    serverFaults.listen = { code: "EACCES" };
-    const relay = relays.open({ identity, required: [] });
+    // 중계 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 가를 수 없으므로, 듣기 결함을 이 시험이 부른 열기에 묶는다.
+    const { refused, result: relay } = failingListensDuring(
+      folders,
+      (address) => path.basename(address) === relaySockets.egress,
+      () => relays.open({ identity, required: [] })
+    );
     const { failedAt } = failCloses(
       () => relay.close(),
       socketOf(relay, relaySockets.tools)
@@ -1269,9 +1388,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       message: "listen failed",
       code: "EACCES",
     });
-    expect(serverFaults.refusedListen.mock.calls).toEqual([
-      [socketOf(relay, relaySockets.egress)],
-    ]);
+    expect(refused).toEqual([socketOf(relay, relaySockets.egress)]);
     await expect(
       within(relay.close(), 5_000, "the relay did not close")
     ).rejects.toMatchObject(keptFolder(relay, "EBUSY"));
@@ -1404,34 +1521,30 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   // 1회차 SPEC-2). 닫기 전에 요청했지만 `ready` 뒤에 이어진 획득, 닫기 시작 뒤의 획득, 듣기 시도 중의 닫기 모두 `relay_closed`로
   // 거절되고 닫기는 듣는 서버를 남기지 않는다. 고치기 전 코드가 만든 loopback 서버는 이 시험의 정리가 닫는다.
   /**
-   * 대역이 만든 서버 가운데 포트로 들은 것(중계의 loopback 서버)을 모아 돌려주고, 그 듣기가 시작될 때 `onListen`을 부른다. 시험이 끝날
-   * 때 아직 듣는 것이 있으면 받은 연결을 끊고 닫힘을 상한 안에서 확인한 뒤, 닫기 실패와 함께 "중계가 놓친 서버"로 실패한다.
+   * 그 시험이 부른 중계 호출(`call`) 안에서 대역 서버가 포트로 들은 것(중계의 loopback 서버)을 모아 돌려주고, 그 듣기가 시작될 때
+   * `onListen`을 부른다. 판정은 호출 전에 그 시험의 소유자에 맡긴다: 그 중계들의 hub(`relays`) 닫기가 끝난 것을 확인한 뒤, 아직 듣는
+   * 것이 있으면 받은 연결을 끊고 닫힘을 상한 안에서 확인하고, 닫기 실패와 함께 "중계가 놓친 서버"로 실패한다.
    */
-  const watchLoopback = (onListen: () => void = () => {}) => {
+  const watchLoopback = <T>(
+    relays: { close(): Promise<void> },
+    call: () => T,
+    onListen: () => void = () => {}
+  ) => {
     const servers: net.Server[] = [];
     const loopbacks: { server: net.Server; sockets: Set<net.Socket> }[] = [];
-    serverFaults.listening = (address, server) => {
-      if (typeof address !== "number") return;
-      const sockets = new Set<net.Socket>();
-      server.on("connection", (socket: net.Socket) => {
-        sockets.add(socket);
-        socket.once("close", () => sockets.delete(socket));
-      });
-      servers.push(server);
-      loopbacks.push({ server, sockets });
-      onListen();
-    };
-    onTestFinished(() => {
+    // 판정의 차례 대기(hub 닫기, 남은 서버 닫기)는 소유자가 준 기한 하나를 나눠 쓴다.
+    folders.own(async (deadline) => {
+      // 닫는 중인 중계의 서버를 남은 것으로 보지 않게, hub가 연 중계를 모두 닫은 뒤에 판정한다(닫은 hub를 다시 닫으면 남은 중계만 닫는다).
+      await deadline.within(relays.close(), "the hub did not close");
       const left = loopbacks.filter(({ server }) => server.listening);
       return attemptAll(
         [
           ...left.map(({ server, sockets }) => () => {
             for (const socket of sockets) socket.destroy();
-            return within(
+            return deadline.within(
               new Promise<void>((resolve, reject) =>
                 server.close((error) => (error ? reject(error) : resolve()))
               ),
-              5_000,
               "a loopback server the relay left did not close"
             );
           }),
@@ -1444,8 +1557,23 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         ],
         "the relay's loopback servers"
       );
-    });
-    return servers;
+    }, "the relay's loopback servers");
+    const result = watchingListensDuring(
+      folders,
+      (address, server) => {
+        if (typeof address !== "number") return;
+        const sockets = new Set<net.Socket>();
+        server.on("connection", (socket: net.Socket) => {
+          sockets.add(socket);
+          socket.once("close", () => sockets.delete(socket));
+        });
+        servers.push(server);
+        loopbacks.push({ server, sockets });
+        onListen();
+      },
+      call
+    );
+    return { servers, result };
   };
   const relayClosed = { code: "relay_closed" };
 
@@ -1458,15 +1586,16 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const { relays } = hub();
       const relay = relays.open({ identity, required: [], inbound: true });
       await ready(relay);
-      const loopbacks = watchLoopback();
-      let origin: Promise<string>, closing: Promise<void>;
+      let watched: { servers: net.Server[]; result: Promise<string> };
+      let closing: Promise<void>;
       if (order === "before") {
-        origin = relay.inboundOrigin();
+        watched = watchLoopback(relays, () => relay.inboundOrigin());
         closing = relay.close();
       } else {
         closing = relay.close();
-        origin = relay.inboundOrigin();
+        watched = watchLoopback(relays, () => relay.inboundOrigin());
       }
+      const { servers: loopbacks, result: origin } = watched;
       await expect(
         within(origin, 5_000, "the inbound origin did not end")
       ).rejects.toMatchObject(relayClosed);
@@ -1485,11 +1614,14 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     /** 콜백이 시작한 닫기. 만드는 자리에서 시험 칸에 담는다. 본문이 신호를 놓치면(그때 시험은 이미 실패했다) 그 거절은 처리되지 않은 거절로 새지 않고 버려진다. */
     const started: { closing?: Promise<void> } = {};
     // loopback 서버의 듣기는 주소 조회를 거쳐 다음 차례에 시작된다. 그 사이에 닫기를 시작한다.
-    const loopbacks = watchLoopback(() => {
-      started.closing = awaitedLater(relay.close());
-      began.resolve();
-    });
-    const origin = relay.inboundOrigin();
+    const { servers: loopbacks, result: origin } = watchLoopback(
+      relays,
+      () => relay.inboundOrigin(),
+      () => {
+        started.closing = awaitedLater(relay.close());
+        began.resolve();
+      }
+    );
     await within(began.promise, 5_000, "the inbound server did not listen");
     await fromHook(started.closing, "the relay's close");
     await expect(
@@ -1501,67 +1633,97 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
 
   // 닫기가 시작된 뒤 받은 연결도 끊는다(#286 PR #299 외부 리뷰 1회차 대응 점검). 서버는 차례로 닫히므로 앞 서버를 닫는 동안 뒤 서버가
   // 연결을 받을 수 있고, net 서버(inbound)의 닫기는 받은 연결이 모두 끝나야 끝난다. 앞 서버의 닫기를 붙잡아 그 순간을 상태로 만든다.
-  it("drops a connection it accepts after its close began, so its close ends", async () => {
-    const holds = testHolds();
-    const { relays } = hub();
-    const accepted = Promise.withResolvers<void>();
-    serverFaults.listening = (address, server) => {
-      if (typeof address === "string" && address.endsWith(relaySockets.inbound))
-        // 중계의 처리기(만들 때와 듣기 전에 단 것) 뒤에 불린다.
-        server.on("connection", () => accepted.resolve());
-    };
-    const relay = relays.open({ identity, required: [], inbound: true });
-    const release = holds.gate();
-    serverFaults.holdClose = {
-      at: (address) => address === socketOf(relay, relaySockets.egress),
-      held: release,
-    };
-    await ready(relay);
-    const closing = relay.close();
-    ownedClosable(
-      onTestFinished,
-      net.connect(socketOf(relay, relaySockets.inbound)),
-      "a late inbound connection"
-    );
-    await within(
-      accepted.promise,
-      5_000,
-      "the relay did not accept the late connection"
-    );
-    release.open();
-    await within(closing, 5_000, "the relay did not close");
-    expect(existsSync(relay.directory)).toBe(false);
-  });
+  holdsTest(
+    "drops a connection it accepts after its close began, so its close ends",
+    async ({ holds }) => {
+      const { relays } = hub();
+      const accepted = Promise.withResolvers<void>();
+      // 이 시험이 연 중계의 inbound 소켓 듣기만 본다(그 열기의 호출 문맥).
+      const relay = watchingListensDuring(
+        folders,
+        (address, server) => {
+          if (
+            typeof address === "string" &&
+            path.basename(address) === relaySockets.inbound
+          )
+            // 중계의 처리기(만들 때와 듣기 전에 단 것) 뒤에 불린다.
+            server.on("connection", () => accepted.resolve());
+        },
+        () => relays.open({ identity, required: [], inbound: true })
+      );
+      const release = holds.gate();
+      serverFaults.holdClose = {
+        at: (address) => address === socketOf(relay, relaySockets.egress),
+        held: release,
+      };
+      await ready(relay);
+      const closing = relay.close();
+      connected(
+        () => net.connect(socketOf(relay, relaySockets.inbound)),
+        "a late inbound connection"
+      );
+      await within(
+        accepted.promise,
+        5_000,
+        "the relay did not accept the late connection"
+      );
+      // 붙잡기가 그 중계의 egress 서버 닫기에 걸렸다.
+      expect(serverFaults.heldClose.mock.calls).toEqual([
+        [socketOf(relay, relaySockets.egress)],
+      ]);
+      release.open();
+      await within(closing, 5_000, "the relay did not close");
+      expect(existsSync(relay.directory)).toBe(false);
+    }
+  );
 
-  // 대역이 붙잡은 닫기는 본문이 풀지 못한 채 끝나도 대역의 reset(afterEach)이 이 시험의 소유자를 통해 푼다(#286 PR #299 외부 리뷰
-  // 2회차 STD-1). 본문이 실패하면 아무도 풀지 않아 hub·중계 닫기(onTestFinished)가 그 닫기에 걸렸다. vitest는 afterEach를 모든
-  // onTestFinished보다 먼저 부른다(5.0.5 러너 `test.afterEach` 다음 `test.onFinished`, 본문이 실패한 시험으로 실행해 확인). 이 시험의
-  // 소유자의 끝은 본문이 등록한 정리 뒤에 돈다(beforeEach가 그 시험의 첫 onTestFinished로 등록): 본문이 등록한 정리가 돌 때 소유자가
-  // 아직 이 시험의 것이다(#286 PR #300 외부 리뷰 2회차).
-  it("lets the double's reset release a held relay close the body never released", async () => {
-    const holds = testHolds();
-    onTestFinished(() => expect(testHolds()).toBe(holds));
-    const { relays } = hub();
-    const relay = relays.open({ identity, required: [] });
-    const held = holds.gate();
-    const caught = Promise.withResolvers<void>();
-    serverFaults.heldClose.mockImplementation(() => caught.resolve());
-    serverFaults.holdClose = {
-      at: (address) => address === socketOf(relay, relaySockets.egress),
-      held,
-    };
-    await ready(relay);
-    const closing = relay.close();
-    await within(caught.promise, 5_000, "the relay's close was not held");
-    resetRefusing();
-    await within(closing, 5_000, "the relay did not close");
-    expect(existsSync(relay.directory)).toBe(false);
-  });
+  // 대역이 붙잡은 닫기는 본문이 풀지 못한 채 끝나도 그 시험 자원 소유자의 정리가 첫 동기 단계에서 이 시험의 붙잡는 것을 통해 푼다
+  // (#286 PR #299 외부 리뷰 2회차 STD-1). 본문이 실패하면 아무도 풀지 않아 hub·중계 닫기가 그 닫기에 걸렸다. 풀기는 hub를 놓는
+  // 단계보다 앞이라(같은 사슬의 첫 동기 단계) 다른 hook의 순서에 기대지 않는다. 본문이 맡긴 확인은 hub를 놓은 뒤, 붙잡는 것의 끝(본문
+  // 전에 맡긴 판정)보다 먼저 돈다: 그때 붙잡는 것은 reset을 거쳤고 아직 끝나지 않았다(#286 PR #300 외부 리뷰 2회차). 본문은 붙잡힌
+  // 닫기를 풀지 않고 끝나므로, 풀리지 않으면 hub를 놓는 단계가 상한으로 실패해 이 시험이 실패한다.
+  holdsTest(
+    "lets the owner's cleanup release a held relay close the body never released",
+    async ({ holds }) => {
+      /** 본문이 시작한 중계 닫기와 그 폴더. 정리의 확인이 hub를 놓은 뒤 본다. */
+      const opened: { directory?: string; closing?: Promise<void> } = {};
+      folders.own(async () => {
+        expect(holds.state).toBe("givenUp");
+        await within(
+          opened.closing ??
+            Promise.reject(new Error("the body did not close the relay")),
+          5_000,
+          "the relay did not close"
+        );
+        expect(
+          opened.directory !== undefined && existsSync(opened.directory)
+        ).toBe(false);
+      }, "the check after the hub closed");
+      const { relays } = hub();
+      const relay = relays.open({ identity, required: [] });
+      opened.directory = relay.directory;
+      const held = holds.gate();
+      const caught = Promise.withResolvers<void>();
+      serverFaults.heldClose.mockImplementation(() => caught.resolve());
+      serverFaults.holdClose = {
+        at: (address) => address === socketOf(relay, relaySockets.egress),
+        held,
+      };
+      await ready(relay);
+      opened.closing = awaitedLater(relay.close());
+      await within(caught.promise, 5_000, "the relay's close was not held");
+    }
+  );
 
   // 목적지 연결 획득(정책 조회 → 이름 풀이 → 주소마다 연결)도 중계의 수명을 따른다(#286 PR #299 외부 리뷰 2회차 SPEC-3). 닫기가
   // 시작되면 진행 중인 조회의 기다림을 끝내고, 연결 중인 소켓을 끊고, 다음 주소에 붙지 않으며, 그 획득의 끝을 본 뒤 끝난다.
-  // 목적지는 시험이 소유한 listener 하나이고, 그 포트로 가는 중계의 연결은 대역이 붙지 않은 채 붙잡는다(`holdConnect`).
+  // 목적지는 시험이 소유한 listener 하나이고, 그 시험이 연 중계가 그 포트로 가는 연결은 대역이 붙지 않은 채 붙잡는다
+  // (`holdingConnectsDuring`).
   const kinds = ["CONNECT", "HTTP"] as const;
+  /**
+   * 목적지 listener의 포트와, 그 포트로 가는 연결을 붙잡는 채로 `call`(이 시험의 중계 열기)을 부르는 `holding`. 붙잡은 소켓은
+   * `held`에 남고 그때마다 `onHeld`가 불린다.
+   */
   const heldDestination = async () => {
     const { server } = await ownedListener(
       net.createServer(),
@@ -1570,8 +1732,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       "the destination"
     );
     const { port } = server.address() as net.AddressInfo;
-    refusing.holdConnect = { port };
-    return port;
+    const holding = <T>(call: () => T, onHeld?: (socket: net.Socket) => void) =>
+      holdingConnectsDuring(folders, port, call, onHeld);
+    return { port, holding };
   };
   /** egress.sock에 CONNECT나 절대 주소 GET의 머리를 쓰는 연결. 만든 직후 정리에 맡기고, 만든 순간부터 들은 닫힘을 돌려준다. */
   const ask = (
@@ -1624,79 +1787,89 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         within(asked.promise, 5_000, "the relay did not look up its policy"),
     };
   };
-  /** 붙잡은 연결을 차례로 받는다(`n`번째). */
+  /** 붙잡은 연결을 차례로 받는다(`connection(n)`: `n`번째). `onHeld`를 붙잡기(`holding`)에 넘긴다. */
   const heldConnects = () => {
     const sockets: PromiseWithResolvers<net.Socket>[] = [];
     const nth = (index: number) =>
       (sockets[index] ??= Promise.withResolvers<net.Socket>());
     let count = 0;
-    refusing.heldConnect.mockImplementation((socket) =>
-      nth(count++).resolve(socket)
-    );
-    return (n: number) =>
-      within(
-        nth(n - 1).promise,
-        5_000,
-        `the relay did not make connection ${n} to the destination`
-      );
+    return {
+      onHeld: (socket: net.Socket) => nth(count++).resolve(socket),
+      connection: (n: number) =>
+        within(
+          nth(n - 1).promise,
+          5_000,
+          `the relay did not make connection ${n} to the destination`
+        ),
+    };
   };
 
   // 목적지가 IP 문자열이라 이름 풀이(스레드풀 I/O)를 거치지 않는다. 고치기 전에는 조회 뒤 판정·연결이 모두 microtask라 서버 닫기
   // 콜백(nextTick 이후)보다 먼저 연결을 시작했다.
-  it.each(kinds)(
+  holdsTest.for(kinds)(
     "starts no destination connection from a policy lookup that ends after its close began (%s)",
-    async (kind) => {
-      const holds = testHolds();
-      const port = await heldDestination();
+    async (kind, { holds }) => {
+      const { port, holding } = await heldDestination();
       const { relays, lookup, asked } = heldLookupHub(holds, [
         destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] }),
       ]);
-      const relay = relays.open({ identity, required: [] });
+      const { held, result: relay } = holding(() =>
+        relays.open({ identity, required: [] })
+      );
       await ready(relay);
       ask(relay, kind, `127.0.0.1:${port}`);
       await asked();
       const closing = relay.close();
       lookup.open();
       await within(closing, 5_000, "the relay did not close");
-      expect(refusing.heldConnect).not.toHaveBeenCalled();
+      expect(held).toEqual([]);
     }
   );
 
   // 닫기는 서버의 정책 조회를 기다리지 않는다(조회는 서버의 일이라 결과만 버린다). 조회는 열지 않는다: 대역의 reset이 풀어 조회
   // 실패로 끝난다.
-  it("ends its close while a policy lookup is still held", async () => {
-    const holds = testHolds();
-    const port = await heldDestination();
-    const { relays, asked } = heldLookupHub(holds, [
-      destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] }),
-    ]);
-    const relay = relays.open({ identity, required: [] });
-    await ready(relay);
-    ask(relay, "CONNECT", `127.0.0.1:${port}`);
-    await asked();
-    await within(relay.close(), 5_000, "the relay did not close");
-    expect(existsSync(relay.directory)).toBe(false);
-  });
+  holdsTest(
+    "ends its close while a policy lookup is still held",
+    async ({ holds }) => {
+      const { port, holding } = await heldDestination();
+      const { relays, asked } = heldLookupHub(holds, [
+        destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] }),
+      ]);
+      const { held, result: relay } = holding(() =>
+        relays.open({ identity, required: [] })
+      );
+      await ready(relay);
+      ask(relay, "CONNECT", `127.0.0.1:${port}`);
+      await asked();
+      await within(relay.close(), 5_000, "the relay did not close");
+      expect(existsSync(relay.directory)).toBe(false);
+      // 조회가 풀리지 않았으므로 목적지 연결은 시작되지 않았다.
+      expect(held).toEqual([]);
+    }
+  );
 
   it.each(kinds)(
     "drops a destination connection still being made when its close begins (%s)",
     async (kind) => {
       const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
       onTestFinished(() => warned.mockRestore());
-      const port = await heldDestination();
+      const { port, holding } = await heldDestination();
       const { relays, setResearch } = hub();
       setResearch([
         destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] }),
       ]);
-      const relay = relays.open({ identity, required: [] });
+      const { onHeld, connection } = heldConnects();
+      const { held, result: relay } = holding(
+        () => relays.open({ identity, required: [] }),
+        onHeld
+      );
       await ready(relay);
-      const connection = heldConnects();
       ask(relay, kind, `127.0.0.1:${port}`);
       const socket = await connection(1);
       const closing = relay.close();
       expect(socket.destroyed).toBe(true);
       await within(closing, 5_000, "the relay did not close");
-      expect(refusing.heldConnect).toHaveBeenCalledTimes(1);
+      expect(held).toEqual([socket]);
       expect(warned).not.toHaveBeenCalled();
     }
   );
@@ -1707,31 +1880,48 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   it("tries no further address of a destination once its close began", async () => {
     const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
     onTestFinished(() => warned.mockRestore());
-    const port = await heldDestination();
-    nameFaults.lookup = {
-      host: "relay-retry.test",
-      addresses: ["127.0.0.1", "127.0.0.1", "127.0.0.1"],
-    };
+    const { port, holding } = await heldDestination();
     const { relays, setResearch } = hub();
     setResearch([
       destination({ host: "relay-retry.test", port, addresses: ["127.0.0.1"] }),
     ]);
-    const relay = relays.open({ identity, required: [] });
-    await ready(relay);
-    const connection = heldConnects();
-    ask(relay, "CONNECT", `relay-retry.test:${port}`);
-    (await connection(1)).destroy(
-      Object.assign(new Error("connect ECONNREFUSED"), {
-        code: "ECONNREFUSED",
-        syscall: "connect",
-      })
+    const { onHeld, connection } = heldConnects();
+    let tried = 0;
+    const {
+      looked,
+      result: { held, result: relay },
+    } = answeringNamesDuring(
+      folders,
+      {
+        host: "relay-retry.test",
+        addresses: ["127.0.0.1", "127.0.0.1", "127.0.0.1"],
+      },
+      () =>
+        holding(
+          () => relays.open({ identity, required: [] }),
+          (socket) => {
+            onHeld(socket);
+            // 첫 주소는 연결 실패로 끝낸다. 붙잡는 순간(이 시험이 연 중계의 호출 문맥) 끊어야 그 실패 뒤의 다음 주소 시도도 이
+            // 문맥에서 나서 붙잡기에 걸린다(시험 본문에서 끊으면 실패 알림이 본문의 문맥으로 온다).
+            if (tried++ === 0)
+              socket.destroy(
+                Object.assign(new Error("connect ECONNREFUSED"), {
+                  code: "ECONNREFUSED",
+                  syscall: "connect",
+                })
+              );
+          }
+        )
     );
+    await ready(relay);
+    ask(relay, "CONNECT", `relay-retry.test:${port}`);
+    const first = await connection(1);
     const second = await connection(2);
     const closing = relay.close();
     expect(second.destroyed).toBe(true);
     await within(closing, 5_000, "the relay did not close");
-    expect(refusing.heldConnect).toHaveBeenCalledTimes(2);
-    expect(nameFaults.looked.mock.calls).toEqual([
+    expect(held).toEqual([first, second]);
+    expect(looked).toEqual([
       ["relay-retry.test", { all: true, verbatim: true }],
     ]);
     expect(warned).not.toHaveBeenCalled();
@@ -1739,22 +1929,35 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
 
   // 닫기 시작 뒤에 끝난 정책 조회는 목적지 이름 풀이를 새로 시작하지 않는다. 고치기 전에는 조회 뒤 풀이 호출까지 microtask라 서버
   // 닫기 콜백보다 먼저 풀이를 시작했다.
-  it("starts no name lookup from a policy lookup that ends after its close began", async () => {
-    const holds = testHolds();
-    const port = await heldDestination();
-    nameFaults.lookup = { host: "relay-late.test", addresses: ["127.0.0.1"] };
-    const { relays, lookup, asked } = heldLookupHub(holds, [
-      destination({ host: "relay-late.test", port, addresses: ["127.0.0.1"] }),
-    ]);
-    const relay = relays.open({ identity, required: [] });
-    await ready(relay);
-    ask(relay, "CONNECT", `relay-late.test:${port}`);
-    await asked();
-    const closing = relay.close();
-    lookup.open();
-    await within(closing, 5_000, "the relay did not close");
-    expect(nameFaults.looked).not.toHaveBeenCalled();
-  });
+  holdsTest(
+    "starts no name lookup from a policy lookup that ends after its close began",
+    async ({ holds }) => {
+      const { port, holding } = await heldDestination();
+      const { relays, lookup, asked } = heldLookupHub(holds, [
+        destination({
+          host: "relay-late.test",
+          port,
+          addresses: ["127.0.0.1"],
+        }),
+      ]);
+      const {
+        looked,
+        result: { held, result: relay },
+      } = answeringNamesDuring(
+        folders,
+        { host: "relay-late.test", addresses: ["127.0.0.1"] },
+        () => holding(() => relays.open({ identity, required: [] }))
+      );
+      await ready(relay);
+      ask(relay, "CONNECT", `relay-late.test:${port}`);
+      await asked();
+      const closing = relay.close();
+      lookup.open();
+      await within(closing, 5_000, "the relay did not close");
+      expect(looked).toEqual([]);
+      expect(held).toEqual([]);
+    }
+  );
 
   // hub 닫기는 모든 중계의 닫기를 같은 동기 구간에서 먼저 시작한 뒤 정책을 뗀다(#286 PR #299 외부 리뷰 2회차 대응, 감독 결정).
   // 고치기 전에는 정책을 먼저 떼고 중계를 하나씩 닫아, 앞 중계를 닫는 사이 뒤 중계가 받은 요청이 떼어진 정책을 만났다. 앞 중계의
@@ -1775,83 +1978,87 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     };
   };
 
-  it("starts every relay's close before it detaches the policy, so a tools request meets no detached policy", async () => {
-    const holds = testHolds();
-    const { relays } = hub();
-    const first = relays.open({ identity, required: [] });
-    const second = relays.open({ identity, required: [] });
-    await ready(first, second);
-    const tools = net.connect(socketOf(second, relaySockets.tools));
-    const { closed } = ownClosable(
-      onTestFinished,
-      tools,
-      "the tools connection to the second relay"
-    );
-    tools.on("error", (error) => {
-      if (!isDisconnect(error)) throw error;
-    });
-    const received = vi.fn();
-    tools.on("data", received);
-    await within(
-      new Promise<void>((resolve) => tools.once("connect", () => resolve())),
-      5_000,
-      "the tools connection did not connect"
-    );
-    const { held, caught } = holdFirstClose(holds, first);
-    const closing = relays.close();
-    await caught();
-    tools.write("GET /api/tools/mcp HTTP/1.1\r\nHost: tools\r\n\r\n");
-    await within(
-      closed,
-      5_000,
-      "the second relay did not drop its tools connection"
-    );
-    expect(received).not.toHaveBeenCalled();
-    held.open();
-    await within(closing, 5_000, "the hub did not close");
-  });
+  holdsTest(
+    "starts every relay's close before it detaches the policy, so a tools request meets no detached policy",
+    async ({ holds }) => {
+      const { relays } = hub();
+      const first = relays.open({ identity, required: [] });
+      const second = relays.open({ identity, required: [] });
+      await ready(first, second);
+      const { socket: tools, closed } = connected(
+        () => net.connect(socketOf(second, relaySockets.tools)),
+        "the tools connection to the second relay"
+      );
+      tools.on("error", (error) => {
+        if (!isDisconnect(error)) throw error;
+      });
+      const received = vi.fn();
+      tools.on("data", received);
+      await within(
+        new Promise<void>((resolve) => tools.once("connect", () => resolve())),
+        5_000,
+        "the tools connection did not connect"
+      );
+      const { held, caught } = holdFirstClose(holds, first);
+      const closing = relays.close();
+      await caught();
+      tools.write("GET /api/tools/mcp HTTP/1.1\r\nHost: tools\r\n\r\n");
+      await within(
+        closed,
+        5_000,
+        "the second relay did not drop its tools connection"
+      );
+      expect(received).not.toHaveBeenCalled();
+      held.open();
+      await within(closing, 5_000, "the hub did not close");
+    }
+  );
 
   // 같은 창에서 정책 조회가 끝난 연결이 떼어진 정책의 보호 포트(빈 목록)로 판정되어 이 컴퓨터의 보호 포트에 붙었다. 고친 뒤에는 hub
   // 닫기가 시작될 때 그 중계가 끊겨 연결이 닫힌다(연결 시작보다 먼저).
-  it("starts no connection to a protected port from a policy lookup that ends while the hub closes", async () => {
-    const holds = testHolds();
-    const port = await heldDestination();
-    const { relays, lookup, asked } = heldLookupHub(
-      holds,
-      [destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] })],
-      () => [port]
-    );
-    const first = relays.open({ identity, required: [] });
-    const second = relays.open({ identity, required: [] });
-    await ready(first, second);
-    const dialed = Promise.withResolvers<void>();
-    refusing.heldConnect.mockImplementation(() => dialed.resolve());
-    const { socket, closed } = ask(second, "CONNECT", `127.0.0.1:${port}`);
-    const received = vi.fn();
-    socket.on("data", received);
-    await asked();
-    const { held, caught } = holdFirstClose(holds, first);
-    const closing = relays.close();
-    await caught();
-    lookup.open();
-    await within(
-      Promise.race([dialed.promise, closed]),
-      5_000,
-      "the CONNECT neither reached the destination nor closed"
-    );
-    expect(refusing.heldConnect).not.toHaveBeenCalled();
-    // 거부의 답도 없다: 판정 전에 hub 닫기가 그 중계를 끊었다.
-    expect(received).not.toHaveBeenCalled();
-    held.open();
-    await within(closing, 5_000, "the hub did not close");
-  });
+  holdsTest(
+    "starts no connection to a protected port from a policy lookup that ends while the hub closes",
+    async ({ holds }) => {
+      const { port, holding } = await heldDestination();
+      const { relays, lookup, asked } = heldLookupHub(
+        holds,
+        [destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] })],
+        () => [port]
+      );
+      const first = relays.open({ identity, required: [] });
+      const dialed = Promise.withResolvers<void>();
+      const { held: reached, result: second } = holding(
+        () => relays.open({ identity, required: [] }),
+        () => dialed.resolve()
+      );
+      await ready(first, second);
+      const { socket, closed } = ask(second, "CONNECT", `127.0.0.1:${port}`);
+      const received = vi.fn();
+      socket.on("data", received);
+      await asked();
+      const { held, caught } = holdFirstClose(holds, first);
+      const closing = relays.close();
+      await caught();
+      lookup.open();
+      await within(
+        Promise.race([dialed.promise, closed]),
+        5_000,
+        "the CONNECT neither reached the destination nor closed"
+      );
+      expect(reached).toEqual([]);
+      // 거부의 답도 없다: 판정 전에 hub 닫기가 그 중계를 끊었다.
+      expect(received).not.toHaveBeenCalled();
+      held.open();
+      await within(closing, 5_000, "the hub did not close");
+    }
+  );
 
   // 보호 포트를 읽지 못하면 정책을 모르는 것이다. 새 연결은 열지 않는다(연구 목록을 못 읽을 때와 같이). 고치기 전에는 규칙 계산의
   // 예외가 처리되지 않은 거절로 새어 답이 없었다.
   it("refuses a connection while the protected ports cannot be read", async () => {
     const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
     onTestFinished(() => warned.mockRestore());
-    const port = await heldDestination();
+    const { port, holding } = await heldDestination();
     const { relays, setResearch } = hub({
       protectedPorts: () => {
         throw new Error("protected ports down");
@@ -1860,12 +2067,14 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     setResearch([
       destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] }),
     ]);
-    const relay = relays.open({ identity, required: [] });
+    const { held, result: relay } = holding(() =>
+      relays.open({ identity, required: [] })
+    );
     await ready(relay);
     expect(await answerVia(relay.directory, `127.0.0.1:${port}`)).toBe(
       refusal("policy_unavailable")
     );
-    expect(refusing.heldConnect).not.toHaveBeenCalled();
+    expect(held).toEqual([]);
     expect(warned.mock.calls).toEqual([
       ["[provider] the protected ports could not be read (Error)"],
     ]);
@@ -1967,14 +2176,20 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     async (kind) => {
       const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
       onTestFinished(() => warned.mockRestore());
-      const port = await heldDestination();
+      const { port, holding } = await heldDestination();
       const { relays, refused, setResearch } = hub();
       setResearch([
         destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] }),
       ]);
-      const relay = relays.open({ identity, required: [] });
+      // 주소 조회에는 고를 경로가 없으므로, 결함을 이 시험이 연 중계(의 처리기)에 묶고 준비가 끝난 뒤 켠다.
+      const {
+        fault,
+        result: { held, result: relay },
+      } = failingInterfacesDuring(folders, "ENOMEM", () =>
+        holding(() => relays.open({ identity, required: [] }))
+      );
       await ready(relay);
-      osFaults.interfaces = { cause: "ENOMEM" };
+      fault.failing = true;
       if (kind === "CONNECT")
         expect(await answerVia(relay.directory, `127.0.0.1:${port}`)).toBe(
           refusal("policy_unavailable")
@@ -1984,7 +2199,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
           status: 403,
           refusal: "policy_unavailable",
         });
-      expect(refusing.heldConnect).not.toHaveBeenCalled();
+      expect(held).toEqual([]);
+      expect(fault.failed).toBe(1);
       expect(refused).toEqual([
         { host: "127.0.0.1", port, reason: "policy_unavailable" },
       ]);
@@ -2011,10 +2227,19 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       `localhost:${target.port}`
     );
     expectEstablished(tunnel);
-    osFaults.interfaces = { cause: "ENOMEM" };
     setResearch([]);
-    await revalidated(relays.revalidate(identity.organizationId));
+    // 주소 조회에는 고를 경로가 없으므로, 결함을 이 시험이 부른 다시 보기에 묶는다.
+    const { fault, result: revalidating } = failingInterfacesDuring(
+      folders,
+      "ENOMEM",
+      (armed) => {
+        armed.failing = true;
+        return relays.revalidate(identity.organizationId);
+      }
+    );
+    await revalidated(revalidating);
     await tunnelClosed(tunnel);
+    expect(fault.failed).toBe(1);
     expect(refused).toEqual([
       { host: "localhost", port: target.port, reason: "policy_unavailable" },
     ]);
@@ -2029,51 +2254,52 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
       onTestFinished(() => warned.mockRestore());
       const target = await fixture(kind === "CONNECT" ? "echo" : "http");
-      nameFaults.lookup = {
-        host: "relay-recheck.test",
-        addresses: ["127.0.0.1"],
-      };
+      const host = `relay-recheck-${kind.toLowerCase()}.test`;
       const { relays, refused, setResearch } = hub();
       setResearch([
-        destination({
-          host: "relay-recheck.test",
-          port: target.port,
-          addresses: ["127.0.0.1"],
-        }),
+        destination({ host, port: target.port, addresses: ["127.0.0.1"] }),
       ]);
-      const relay = relays.open({ identity, required: [] });
-      await ready(relay);
       // 판정 도중(이름 풀이 안)에 시작한 다시 보기. 응답을 기다리는 사이 거절돼도 처리되지 않은 거절로 남지 않게, 시작하는 자리에서
       // 나중에 기다릴 것으로 맡긴다.
       const started: { revalidation?: Promise<void> } = {};
-      nameFaults.looked.mockImplementation(() => {
-        osFaults.interfaces = { cause: "ENOMEM" };
-        setResearch([]);
-        started.revalidation = awaitedLater(
-          relays.revalidate(identity.organizationId)
-        );
-      });
-      const authority = `relay-recheck.test:${target.port}`;
+      // 주소 조회 결함과 이름 풀이는 이 시험이 연 중계(의 처리기와 그 안에서 시작한 다시 보기)에 묶는다. 이름 풀이가 불린 순간 주소
+      // 조회 결함을 켜고 목록을 비운 뒤 다시 보기를 시작한다.
+      const {
+        fault,
+        result: { looked, result: relay },
+      } = failingInterfacesDuring(folders, "ENOMEM", (armed) =>
+        answeringNamesDuring(
+          folders,
+          { host, addresses: ["127.0.0.1"] },
+          () => relays.open({ identity, required: [] }),
+          () => {
+            armed.failing = true;
+            setResearch([]);
+            started.revalidation = awaitedLater(
+              relays.revalidate(identity.organizationId)
+            );
+          }
+        )
+      );
+      await ready(relay);
+      const authority = `${host}:${target.port}`;
       const answer =
         kind === "CONNECT"
           ? await answerVia(relay.directory, authority)
           : await httpAnswer(relay, authority);
       // 답 내용보다 먼저 콜백이 시작한 다시 보기를 받는다. 판정 도중의 이름 풀이는 한 번이고, 그 안에서 다시 보기를 한 번 시작했다.
       await fromHook(started.revalidation, "the revalidation");
-      expect(nameFaults.looked).toHaveBeenCalledTimes(1);
+      expect(looked).toEqual([[host, { all: true, verbatim: true }]]);
       expect(answer).toEqual(
         kind === "CONNECT"
           ? refusal("policy_unavailable")
           : { status: 403, refusal: "policy_unavailable" }
       );
       expect(refused).toEqual([
-        {
-          host: "relay-recheck.test",
-          port: target.port,
-          reason: "policy_unavailable",
-        },
+        { host, port: target.port, reason: "policy_unavailable" },
       ]);
       // 판정 도중의 다시 보기와 판정 뒤 다시 보기가 각각 한 번 읽지 못했다.
+      expect(fault.failed).toBe(2);
       expect(warned.mock.calls).toEqual([
         [addressesUnreadable],
         [addressesUnreadable],

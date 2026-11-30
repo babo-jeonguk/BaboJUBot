@@ -75,7 +75,7 @@ ${keep};
   // 정리는 폴더 정리 하나가 맡는다. 실행 시도를 띄운 직후 맡기고, 그 실행 시도가 띄울 자식·손자의 정리를 바로 뒤에 맡긴다. 정리는
   // 늦게 맡긴 것부터 하므로 남은 프로그램을 먼저 끄고(그래서 실행 시도의 정리가 그것에 매이지 않는다), 그 뒤 실행 시도를 끝내고 그
   // 끝을 확인한다(`ownRun`: 끝을 확인하지 못하면 정리 실패). 한 대상이 실패해도 나머지를 하고, 번호를 남긴 폴더는 모두 끝난 뒤에만 지운다.
-  const run = folders.ownRun(
+  const run = folders.ownRun(() =>
     startProcess({
       command: [process.execPath, "-e", program],
       args: [],
@@ -131,7 +131,7 @@ describe.skipIf(process.platform === "win32")(
     it("leave another run's programs, unrelated programs and the server alone", async () => {
       const other = await start("");
       await other.left;
-      const unrelated = folders.ownChild(
+      const unrelated = folders.ownChild(() =>
         spawn(process.execPath, ["-e", keep], {
           detached: true,
           stdio: "ignore",
