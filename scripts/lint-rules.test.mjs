@@ -2270,6 +2270,8 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     // catch 절도 기대한 한 종류만 넘기고 마지막 문에서 다시 던지면 된다. 던지지 않고 처리하는 catch 절은 이 판정이 아니다.
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if ((error as { code?: string }).code === "ENOENT") return;\n    throw error;\n  }\n}\n`,
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    failures.push(error);\n  }\n}\n`,
+    // 마지막 문이 늘 다시 던지면 그 앞의 조건부 throw는 던지지 않는 길을 만들지 않는다.
+    `p.catch((error: unknown) => {\n  if (Math.random() > 0.5) throw error;\n  throw new Error("wrapped", { cause: error });\n});\n`,
     // 넘길 것을 이름 붙인 조건의 부정에서 다시 던져도 된다. 던지지 않는 길은 그 종류를 확인한 길이다. catch 뒤의 코드도 그대로 돈다.
     `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code !== "ENOENT") throw error;\n});\n`,
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (!(error instanceof TypeError)) throw error;\n  }\n  await p;\n}\n`,
@@ -2666,6 +2668,16 @@ test("tests may not make a promise, wait for something else and only then wait f
     // reject를 받지 않는 실행기는 거절할 수 없다(실행기가 동기로 던지는 것만 빼고).
     `const stuck = new Promise<void>(() => {\n  work();\n});\nawait work();\nawait stuck;\n`,
     `const closed = new Promise<void>((resolve) => process.once("beforeExit", () => resolve()));\nawait work();\nawait closed;\n`,
+    // 반복의 몸 안에서 만들고 넘기면 그 몸 안에서는 한 길이다.
+    `for (const n of [1, 2]) {\n  const answer = work();\n  await answer;\n  await work();\n}\n`,
+    // if와 else가 모두 넘기면 그 if가 넘긴 것이다.
+    `const answer = work();\nif (Math.random() > 0.5) await expect(answer).rejects.toThrow("x");\nelse await answer;\nawait work();\n`,
+    // then이 함수가 아닌 속성은 Promise가 아니다.
+    `type Scene = { then?: "hold" | "stop" };\nexport async function start(scene: Scene) {\n  await work();\n  return scene;\n}\n`,
+    // 거절만 하는 시한은 const에 담아도 시한이고, race에 넣은 시한 자신도 넘긴 것이다(시한은 경주를 끝내려고만 있다).
+    `const expired = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("late")), 1000));\nconst answer = work();\nawait Promise.race([answer, expired]);\nawait work();\n`,
+    // Promise의 실행기는 그 자리에서 돈다.
+    `export function unless<T>(until: Promise<T>) {\n  return new Promise<T>((resolve, reject) => {\n    until.then(resolve, reject);\n  });\n}\n`,
     // 받은 Promise를 다른 기다림보다 먼저 넘기면 된다.
     `export async function both(exited: Promise<void>) {\n  await Promise.all([exited, work()]);\n  await work();\n}\n`,
     // 값 없이 이행한 Promise는 거절할 수 없다.
@@ -2689,6 +2701,15 @@ test("tests may not make a promise, wait for something else and only then wait f
         [],
         `${place}: ${code}`
       );
+  // 저장소에서 선언한 메서드가 Promise 타입으로 받는 인자도 같다.
+  assert.deepEqual(
+    await idsOf(
+      `import { testFolders } from "@babojubot/process/testing";\ndeclare function work(): Promise<void>;\nconst owner = testFolders();\nconst held = work();\nawait owner.within(held, 10, "the held work");\nawait work();\n`,
+      "apps/server/test/main.test.ts",
+      markRules
+    ),
+    []
+  );
   // 저장소의 도움이 Promise 타입으로 받는 인자는 어느 자리든 넘긴 것이다. 그 도움은 자기 파일에서 같은 검사를 받는다.
   assert.deepEqual(
     await idsOf(
