@@ -20,7 +20,7 @@ Paseo로 여러 agent를 배치·감독하는 방법을 다룹니다. 단계별 
 
 ## 2. profile
 
-앱에서 고르는 preset이며, parent가 subagent를 띄울 때 쓰는 값도 여기서 가져옵니다. provider·model·mode·thinking·기능값은 `~/.paseo/config.json`의 `agentProfiles`에만 두고 문서에 옮겨 적지 않습니다.
+앱에서 고르는 preset이며, parent가 subagent를 띄울 때 쓰는 값도 여기서 가져옵니다. provider·model·mode·thinking·기능값·systemPrompt는 `~/.paseo/config.json`의 `agentProfiles`에만 두고 문서에 옮겨 적지 않습니다.
 
 | profile | 용도 |
 | --- | --- |
@@ -39,7 +39,8 @@ Paseo로 여러 agent를 배치·감독하는 방법을 다룹니다. 단계별 
 | `provider`, `model` | `provider: "<provider>/<model>"` |
 | `modeId` | `settings.modeId` |
 | `thinkingOptionId` | `settings.thinkingOptionId` |
-| 기능값(`featureValues`) | `settings.features` |
+| `systemPrompt` | `settings.systemPrompt` |
+| 기능값(`options`) | `settings.features` |
 
 | 띄울 agent | profile | 덧붙일 것 |
 | --- | --- | --- |
