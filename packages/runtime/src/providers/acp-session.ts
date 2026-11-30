@@ -90,20 +90,31 @@ const acpFailed = (
   nextSession: null,
 });
 
+/** `configOptions` 항목을 모델 설정으로 보는 두 규칙. 앞의 규칙이 우선이다. */
+const modelConfigRules = [
+  (entry: Record<string, unknown>) => entry.category === "model",
+  (entry: Record<string, unknown>) => entry.id === "model",
+] as const;
+
 /** `configOptions` 항목이 모델 설정인가. 모델 조회(`modelsFromConfigOptions`)와 실행의 모델 변경(`findModelConfigId`)이 같은 규칙을 쓴다. */
 const isModelConfigEntry = (entry: Record<string, unknown>): boolean =>
-  entry.category === "model" || entry.id === "model";
+  modelConfigRules.some((rule) => rule(entry));
 
 /** 비지 않은(공백만이 아닌) 식별자. 값은 바꾸지 않고 그대로 쓴다. */
 const acpIdSchema = z.string().refine((id) => id.trim().length > 0);
 
-/** ACP `configOptions` 배열에서 모델 설정 항목의 `id`를 찾는다. 없으면 `undefined`다. */
+/**
+ * ACP `configOptions` 배열에서 모델 설정 항목의 `id`를 찾는다. 없으면 `undefined`다.
+ * `category: "model"` 항목을 먼저 찾고, 없을 때만 `id: "model"` 항목을 쓴다(이 PR 전 실행의 우선순위).
+ */
 function findModelConfigId(configOptions: unknown): string | undefined {
   if (!Array.isArray(configOptions)) return undefined;
-  for (const entry of configOptions.map(record)) {
-    const id = acpIdSchema.safeParse(entry.id);
-    if (isModelConfigEntry(entry) && id.success) return id.data;
-  }
+  const entries = configOptions.map(record);
+  for (const rule of modelConfigRules)
+    for (const entry of entries) {
+      const id = acpIdSchema.safeParse(entry.id);
+      if (rule(entry) && id.success) return id.data;
+    }
   return undefined;
 }
 
@@ -793,7 +804,8 @@ export async function probeAcpModels(
 
   /**
    * 프로브 프로그램이 정상으로 끝났는가. 끝을 확인했고(`ended`), 실패한 시작·입력·정리가 없고, 종료 코드 0으로 끝났거나
-   * 입력을 닫은 뒤에도 돌아서 이쪽이 껐어야 한다. 스스로 죽었거나 바깥이 끈 신호 끝은 정상이 아니다.
+   * 입력을 닫은 뒤에도 돌아서 이쪽이 껐어야 한다. 이쪽이 끈 끝의 신호·종료 코드는 운영체제가 정하므로 보지 않는다
+   * (POSIX는 신호, Windows는 종료 코드 1). 스스로 죽었거나 바깥이 끈 끝은 정상이 아니다.
    */
   const ending = ((): Error | undefined => {
     if (!done.ended)
@@ -804,8 +816,7 @@ export async function probeAcpModels(
       return new Error(
         `${options.logName} model probe failed (${done.causes.join(", ") || "broken"})`
       );
-    if (done.code === 0 || (done.code === null && done.stoppedAfterInputClosed))
-      return undefined;
+    if (done.code === 0 || done.stoppedAfterInputClosed) return undefined;
     return new Error(
       done.code === null
         ? `${options.logName} model probe ended by ${done.signal ?? "an unknown signal"}`

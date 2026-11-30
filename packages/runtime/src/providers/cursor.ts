@@ -59,7 +59,7 @@ function readCursorStatus(stdout: string): boolean | undefined {
 }
 
 /**
- * 종료 코드로 끝난 `agent status --format json` 한 번을 판정한다(fail-closed). stderr는 비어 있어야 한다.
+ * 종료 코드로 끝난 `agent status --format json` 한 번을 판정한다(fail-closed). stderr는 공백·줄바꿈도 없이 비어 있어야 한다.
  * - `ready`: 종료 코드 0이고 stdout이 인증된 상태 객체
  * - `product_login_missing`: stdout이 인증되지 않은 상태 객체(종료 코드와 상관없음)
  * - 그 밖: 경고 후 `check_failed`
@@ -69,7 +69,7 @@ function decideCursorReadiness(
   stderr: string,
   options: { exitCode: number; connectionId: string }
 ): ProviderReadinessCheck {
-  const authenticated = stderr.trim() ? undefined : readCursorStatus(stdout);
+  const authenticated = stderr === "" ? readCursorStatus(stdout) : undefined;
   if (authenticated === false)
     return { status: "not_ready", reason: "product_login_missing" };
   if (authenticated === true && options.exitCode === 0)
