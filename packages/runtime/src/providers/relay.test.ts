@@ -1473,19 +1473,19 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   ) => {
     const servers: net.Server[] = [];
     const loopbacks: { server: net.Server; sockets: Set<net.Socket> }[] = [];
-    folders.own(async () => {
+    // 판정의 차례 대기(hub 닫기, 남은 서버 닫기)는 소유자가 준 기한 하나를 나눠 쓴다.
+    folders.own(async (deadline) => {
       // 닫는 중인 중계의 서버를 남은 것으로 보지 않게, hub가 연 중계를 모두 닫은 뒤에 판정한다(닫은 hub를 다시 닫으면 남은 중계만 닫는다).
-      await within(relays.close(), 5_000, "the hub did not close");
+      await deadline.within(relays.close(), "the hub did not close");
       const left = loopbacks.filter(({ server }) => server.listening);
       return attemptAll(
         [
           ...left.map(({ server, sockets }) => () => {
             for (const socket of sockets) socket.destroy();
-            return within(
+            return deadline.within(
               new Promise<void>((resolve, reject) =>
                 server.close((error) => (error ? reject(error) : resolve()))
               ),
-              5_000,
               "a loopback server the relay left did not close"
             );
           }),

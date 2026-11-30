@@ -25,7 +25,12 @@ import { waitForPostmaster } from "./postmaster.ts";
 import { pollUntil } from "./support.ts";
 import { ownHome } from "./product-home.ts";
 import { psField } from "@babojubot/process";
-import { reportedPid, within } from "@babojubot/process/test-support";
+import {
+  reportedPid,
+  within,
+  withinDeadline,
+  type Deadline,
+} from "@babojubot/process/test-support";
 import {
   awaitedLater,
   killUnlessGone,
@@ -50,7 +55,8 @@ const failDatabaseClose = fileURLToPath(
 const readyTimeoutMs = 45_000;
 // 종료 신호 뒤 서버가 끝나기까지. 서버의 기본 종료 시한(30초)보다 길게 둔다.
 const shutdownWaitMs = 35_000;
-// SIGKILL 뒤 종료가 보고되기까지.
+// SIGKILL 뒤 종료가 보고되기까지. 시험 본문이 서버를 끌 때 그 끝(종료·출력 닫힘·그룹 비움)이 나눠 쓰는 기한이다. 정리가 끌 때는 소유자가
+// 그 놓기에 주는 기한을 나눠 쓴다.
 const killWaitMs = 10_000;
 // Windows의 `kill(신호)`는 정리를 맡기지 않고 강제로 끝낸다. 신호·프로세스 그룹·SIGSTOP 시험은 POSIX에서만 돈다.
 // 모든 OS에서 같은 정리 경로는 부모의 멈춤 메시지(IPC) 시험이 확인한다.
@@ -93,14 +99,17 @@ beforeEach(async () => {
   databaseUsers = users;
   external = await owner.acquire(
     () => createTestDatabase(),
-    async (database) => {
-      const unended = await attemptEach(users.map((user) => user.stop));
+    // 서버들의 끝을 다시 받기와 DB 닫기는 소유자가 이 놓기에 준 기한 하나를 나눠 쓴다.
+    async (database, deadline) => {
+      const unended = await attemptEach(
+        users.map((user) => () => user.stop(deadline))
+      );
       if (unended.length > 0)
         throw combinedFailure(
           unended,
           "a server using the test database did not end, so the database is not closed"
         );
-      await database.close();
+      await deadline.within(database.close(), "the test database to close");
     },
     "the test's database"
   );
@@ -435,9 +444,10 @@ type MainProcess = ChildProcess & {
   ready: () => Promise<void>;
   /**
    * 이 서버를 끝내고 그 끝과 출력 닫힘을 확인한다. 서버마다 한 번만 하고 그 결과를 나눈다: 그 서버가 쓰는 폴더·DB의 정리와 시험
-   * 본문이 모두 같은 끝을 기다리고, 끄지 못한 실패는 한 번 원인과 함께 보인다. 그룹으로 띄운 서버는 그룹 전체를 끈다.
+   * 본문이 모두 같은 끝을 기다리고, 끄지 못한 실패는 한 번 원인과 함께 보인다. 그룹으로 띄운 서버는 그룹 전체를 끈다. 처음 부른 쪽의
+   * 기한(정리는 소유자가 준 것, 본문은 `killWaitMs`) 하나를 그 끝의 단계들이 나눠 쓴다.
    */
-  stop: () => Promise<void>;
+  stop: (deadline?: Deadline) => Promise<void>;
   /** 가짜 docker가 받은 명령의 인수. 받은 차례대로다. */
   dockerCalls: () => unknown[];
 };
@@ -566,11 +576,18 @@ function startMain(
         ));
       // 서버의 끝은 한 작업이 맡는다. 이 서버가 쓰는 폴더와 그 시험의 DB는 그 끝을 기다린 뒤에 정리한다.
       let ending: Promise<void> | undefined;
-      child.stop = () => (ending ??= endServer(child, { group }));
+      child.stop = (deadline) =>
+        (ending ??= deadline
+          ? endServer(child, { group }, deadline)
+          : withinDeadline(
+              killWaitMs,
+              `server ${child.pid} did not end`,
+              (own) => endServer(child, { group }, own)
+            ));
       users.push(child);
       return child;
     },
-    (started) => started.stop(),
+    (started, deadline) => started.stop(deadline),
     "the server"
   );
   // 시험이 제품 폴더를 주지 않은 서버는 파일의 제품 폴더(test/product-home.ts)를 쓴다. 그 폴더는 이 서버의 끝을 확인한 뒤에만 지운다.
@@ -641,18 +658,27 @@ function waitExit(child: MainProcess, ms: number): Promise<Exit> {
 
 /**
  * 자식이 살아 있으면 끝내고, 이미 끝났으면 그 종료를 기다린다. 그룹으로 띄운 서버는 아직 거두지 않았으면 그룹 전체를 끄고, 끝난 뒤
- * 그룹에 남은 프로세스가 없는지 본다(남았으면 끄지 않고 그 그룹과 함께 알린다).
+ * 그룹에 남은 프로세스가 없는지 본다(남았으면 끄지 않고 그 그룹과 함께 알린다). 종료·출력 닫힘·그룹 비움은 저마다 상한을 두지 않고
+ * 기한 하나(`deadline`)를 나눠 쓴다: 그 합이 정리의 상한을 넘지 못하고, 시한이 지나면 그때 기다리던 단계가 실패에 남는다(#286 PR
+ * 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
  */
-async function endServer(child: MainProcess, { group }: { group: boolean }) {
+async function endServer(
+  child: MainProcess,
+  { group }: { group: boolean },
+  deadline: Deadline
+) {
   if (child.exitCode === null && child.signalCode === null) {
     if (group) signalGroup(child, "SIGKILL");
     else child.kill("SIGKILL");
   }
   // 끝을 확인한다. 종료 관찰이 `error`로 끝나면(띄우지 못함, 신호를 보내지 못함) 확인하지 못한 것으로 알린다.
-  await within(child.exited, killWaitMs, `server ${child.pid} did not exit`);
+  await deadline.within(child.exited, `server ${child.pid} to exit`);
   // 폴더를 지우기 전에 stdio 닫힘까지 확인한다.
-  await outputClosed(child);
-  if (group) await groupEnded(child);
+  await deadline.within(
+    child.closed,
+    `server ${child.pid} to close its output`
+  );
+  if (group) await groupEnded(child, deadline);
 }
 
 /** 서버의 출력(stdout·stderr)이 닫혔다. 끝난 뒤에도 남은 출력이 있을 수 있어, 출력 전체를 읽거나 폴더를 지우기 전에 기다린다. */
@@ -699,8 +725,8 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
  * 않는다. macOS는 거두기 전의 프로세스만 남은 그룹에 EPERM으로 답해(`processAlive`가 원인과 함께 던짐) 그것만 "아직 있음"으로 보고
  * 다시 본다. 그 밖의 실패는 확인하지 못한 것이라 다시 묻지 않고 그 실패로 끝난다(`pollUntil`).
  */
-async function groupEnded(child: ChildProcess) {
-  await pollUntil(
+async function groupEnded(child: ChildProcess, deadline: Deadline) {
+  const polling = pollUntil(
     () => {
       try {
         return processAlive(-child.pid!) ? undefined : true;
@@ -714,11 +740,16 @@ async function groupEnded(child: ChildProcess) {
       }
     },
     {
-      timeoutMs: killWaitMs,
+      // 다시 보기의 상한은 서버의 끝이 나눠 쓰는 기한의 남은 몫이다.
+      timeoutMs: deadline.remainingMs(),
       intervalMs: 20,
       timedOut: () =>
         `the process group of server ${child.pid} still has members after the server ended`,
     }
+  );
+  await deadline.within(
+    polling,
+    `the process group of server ${child.pid} to empty`
   );
 }
 
