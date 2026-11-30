@@ -157,18 +157,23 @@ test("names each suite once and lists node:test files that exist", () => {
   assert.deepEqual(names, [...new Set(names)]);
   const present = new Set(repositoryFiles);
   for (const suite of testSuites)
-    if (suite.runner === "node") {
-      assert.ok(suite.files.length > 0, suite.name);
-      assert.deepEqual(
-        suite.files.filter((file) => !present.has(file)),
-        [],
-        suite.name
-      );
-    } else
-      assert.ok(
-        suiteFiles(suite, repositoryFiles).length > 0,
-        `${suite.name} selects no test file`
-      );
+    switch (suite.runner) {
+      case "node":
+        assert.ok(suite.files.length > 0, suite.name);
+        assert.deepEqual(
+          suite.files.filter((file) => !present.has(file)),
+          [],
+          suite.name
+        );
+        break;
+      case "vitest":
+      case "playwright":
+        assert.ok(
+          suiteFiles(suite, repositoryFiles).length > 0,
+          `${suite.name} selects no test file`
+        );
+        break;
+    }
 });
 
 test("lists intended exclusions only for files their suite selects", () => {

@@ -1231,12 +1231,32 @@ describe("file artifact preparation outside the locks and its settlement through
       `/api/organizations/${orgId}/agents/${agentId}/interrupt`,
       {}
     );
+  /** 제어 명령마다 그 명령을 보내는 HTTP 호출을 정한다. */
+  const controlRequest = (
+    api: ReturnType<typeof http>,
+    orgId: string,
+    agentId: string,
+    control: "interrupt" | "pause" | "stop"
+  ) => {
+    switch (control) {
+      case "interrupt":
+        return interrupt(api, orgId, agentId);
+      case "pause":
+      case "stop":
+        return api.request(
+          "POST",
+          `/api/organizations/${orgId}/${control}`,
+          {}
+        );
+    }
+  };
   /** 이 조직에 산출물 효과가 남았는지: 산출물 기록 Event와 그 도구의 공개 활동 요약. */
   const artifactEffects = async (api: ReturnType<typeof http>, orgId: string) =>
     (await api.events(orgId)).filter(
       (e) =>
         e.type === "artifact.recorded" ||
-        JSON.stringify(e.payload).includes("record_artifact")
+        (e.type === "run.activity" &&
+          JSON.stringify(e.payload).includes("record_artifact"))
     );
 
   it("refuses a new file artifact for another organization's task or a missing task before reading the file, and checks the task again when settling", async () => {
@@ -1408,25 +1428,25 @@ describe("file artifact preparation outside the locks and its settlement through
       );
       await reader.reached;
       // 읽기가 멈춰 있는 동안 제어가 끝난다(DB 잠금을 쥔 채 읽지 않는다).
-      if (control === "run end") {
-        gate.open();
-        await vi.waitFor(
-          async () =>
-            expect(
-              (await api.run(org.id, held.identity.runId)).status
-            ).not.toBe("running"),
-          { timeout: 10_000, interval: 20 }
-        );
-      } else {
-        const done =
-          control === "interrupt"
-            ? await interrupt(api, org.id, org.lead.id)
-            : await api.request(
-                "POST",
-                `/api/organizations/${org.id}/${control}`,
-                {}
-              );
-        expect(done.status).toBe(200);
+      switch (control) {
+        case "run end": {
+          gate.open();
+          await vi.waitFor(
+            async () =>
+              expect(
+                (await api.run(org.id, held.identity.runId)).status
+              ).not.toBe("running"),
+            { timeout: 10_000, interval: 20 }
+          );
+          break;
+        }
+        case "interrupt":
+        case "pause":
+        case "stop": {
+          const done = await controlRequest(api, org.id, org.lead.id, control);
+          expect(done.status).toBe(200);
+          break;
+        }
       }
       reader.release();
       expect(await call).toEqual(invalidToken);

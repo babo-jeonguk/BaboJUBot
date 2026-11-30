@@ -19,6 +19,18 @@ afterEach(async () => {
   vi.useRealTimers();
   await t?.close();
 });
+/** 예약 시나리오마다 압축을 살피는 시각을 정한다. */
+function reservationNow(
+  scenario: "stopped" | "expired" | "ordinary-run"
+): Date {
+  switch (scenario) {
+    case "expired":
+      return new Date("2026-01-01T01:00:00Z");
+    case "stopped":
+    case "ordinary-run":
+      return new Date("2026-01-01T00:54:00Z");
+  }
+}
 it("persists compaction settings with provider defaults and rejects invalid ranges", async () => {
   t = await startTestServer();
   const before = await t.request("GET", "/api/providers");
@@ -376,9 +388,7 @@ it.each(["expired", "stopped", "ordinary-run"] as const)(
       });
       await t.drain();
     }
-    now = new Date(
-      scenario === "expired" ? "2026-01-01T01:00:00Z" : "2026-01-01T00:54:00Z"
-    );
+    now = reservationNow(scenario);
     await t.tickCompactions();
     expect(calls).toBe(0);
   }

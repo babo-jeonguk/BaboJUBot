@@ -46,6 +46,17 @@ export type Owner = {
   markReturned(): void;
 };
 
+/** 띄운 것의 상태마다 돌아올 때 끝나지 않은 것으로 세는지. `ended`만 끝난 것이다. */
+function endNotConfirmed(launch: Launch): boolean {
+  switch (launch.state) {
+    case "ended":
+      return false;
+    case "running":
+    case "unconfirmed":
+      return true;
+  }
+}
+
 export function newOwner(name: string): Owner {
   let returned = false;
   let notEndedAtReturn: number | undefined;
@@ -73,9 +84,7 @@ export function newOwner(name: string): Owner {
     },
     markReturned() {
       returned = true;
-      notEndedAtReturn = owner.launches.filter(
-        (launch) => launch.state !== "ended"
-      ).length;
+      notEndedAtReturn = owner.launches.filter(endNotConfirmed).length;
     },
   };
   return owner;
@@ -237,6 +246,17 @@ export function watchingPrograms(): boolean {
 
 const programs = (n: number) => `${n} program${n === 1 ? "" : "s"}`;
 
+/** 띄운 것이 실제로 시작한 프로그램인지. `run`은 출력 처리 경계라 프로그램이 아니고, `command`·`tree`는 시작했을 때만 센다. */
+function startedProgram(launch: Launch): boolean {
+  switch (launch.kind) {
+    case "run":
+      return false;
+    case "command":
+    case "tree":
+      return launch.started === "yes";
+  }
+}
+
 /**
  * 돌아온 실행 시도를 판정한다: 선언(`launches`, 주면)과 실제로 시작한 프로그램 수가 맞는지, 돌아올 때 끝나지 않은 것이 있었는지.
  * 문제를 하나씩 문장으로 돌려준다. 없으면 빈 목록이다. 돌아오기 전에 부르면 던진다.
@@ -248,9 +268,7 @@ export function settleProblems(
   const notEnded = owner.notEndedAtReturn;
   if (notEnded === undefined)
     throw new Error(`${owner.name}: the run has not returned yet`);
-  const started = owner.launches.filter(
-    (launch) => launch.kind !== "run" && launch.started === "yes"
-  ).length;
+  const started = owner.launches.filter(startedProgram).length;
   const problems: string[] = [];
   if (launches === "programs" && started === 0)
     problems.push(

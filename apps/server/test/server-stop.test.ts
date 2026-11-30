@@ -40,12 +40,17 @@ vi.mock("@babojubot/db", async (original) => {
   return {
     ...real,
     // 조직 도구 처리기가 읽기 도구의 요약을 실행 활동에 남기는 저장(CI에서 닫힌 DB를 쓴 곳).
-    appendRunActivity: (...args: Parameters<typeof real.appendRunActivity>) =>
-      args[2].activity.type === "org_tool"
-        ? passHeld(held.armed.get("tool_read"), args[0], () =>
+    appendRunActivity: (...args: Parameters<typeof real.appendRunActivity>) => {
+      switch (args[2].activity.type) {
+        case "org_tool":
+          return passHeld(held.armed.get("tool_read"), args[0], () =>
             real.appendRunActivity(...args)
-          )
-        : real.appendRunActivity(...args),
+          );
+        case "progress":
+        case "tool_use":
+          return real.appendRunActivity(...args);
+      }
+    },
     listOrganizations: (...args: Parameters<typeof real.listOrganizations>) =>
       passHeld(held.armed.get("organizations"), args[0], () =>
         real.listOrganizations(...args)

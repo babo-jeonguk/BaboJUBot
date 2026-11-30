@@ -2586,6 +2586,20 @@ describe.skipIf(process.platform === "win32")(
       30_000
     );
 
+    /** 프로바이더마다 격리 실행이 직접 열어도 되는 모델 목록 주소. OpenCode만 공개 catalog 주소를 연다. */
+    function modelCatalogHosts(
+      id: "claude" | "codex" | "opencode" | "agy"
+    ): string[] {
+      switch (id) {
+        case "opencode":
+          return ["models.opencode.ai"];
+        case "claude":
+        case "codex":
+        case "agy":
+          return [];
+      }
+    }
+
     it.each([
       ["Claude", "claude", "claude-relay.mjs", createClaudeProvider],
       ["Codex", "codex", "codex-relay.mjs", createCodexProvider],
@@ -2630,9 +2644,7 @@ describe.skipIf(process.platform === "win32")(
         await provider.adapter.execute(env.isolated(), control(stop.signal));
         expect(opened).toHaveLength(1);
         // OpenCode만 공개 모델 목록(로그인 없이 받는 catalog) 주소를 연다. 모델 통신 주소는 열지 않는다.
-        expect(opened[0]).toEqual(
-          id === "opencode" ? ["models.opencode.ai"] : []
-        );
+        expect(opened[0]).toEqual(modelCatalogHosts(id));
       }
     );
   }

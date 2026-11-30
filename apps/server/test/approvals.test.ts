@@ -12,6 +12,7 @@ import {
   organizationDetailSchema,
   runDetailSchema,
   runSummaryListSchema,
+  type ApprovalStatus,
   type RequestInitialApprovalInput,
   type RunRequest,
 } from "@babojubot/contracts";
@@ -34,6 +35,21 @@ afterEach(async () => {
 const harnessDir = path.resolve(import.meta.dirname, "../../../harness");
 const library = (file: string) =>
   fs.readFileSync(path.join(harnessDir, file), "utf8");
+
+/** 승인 결과(`status`)마다 그 조직에 생기는 작업자 수와 다시 보낼 결정을 정한다. */
+function approvalEffects(status: ApprovalStatus): {
+  workers: number;
+  decision: "approve" | "reject";
+} {
+  switch (status) {
+    case "approved":
+      return { workers: 2, decision: "approve" };
+    case "pending":
+    case "rejected":
+    case "changes_requested":
+      return { workers: 0, decision: "reject" };
+  }
+}
 
 const goal = {
   goal: "음성 인식 오류율을 절반으로 줄인다",
@@ -712,11 +728,11 @@ describe("goal and initial research approval", () => {
     const workers = (await organization(org.id)).agents.filter(
       (a) => a.role === "worker"
     );
-    expect(workers).toHaveLength(winner.status === "approved" ? 2 : 0);
+    expect(workers).toHaveLength(approvalEffects(winner.status).workers);
 
     // 같은 결정을 다시 보내도 거부한다.
     const again = await decide(org.id, approvalId, {
-      decision: winner.status === "approved" ? "approve" : "reject",
+      decision: approvalEffects(winner.status).decision,
       note: "다시",
     });
     expect(again.status).toBe(409);
@@ -756,7 +772,7 @@ describe("goal and initial research approval", () => {
     ).toHaveLength(1);
     expect(
       (await organization(org.id)).agents.filter((a) => a.role === "worker")
-    ).toHaveLength(winner.status === "approved" ? 2 : 0);
+    ).toHaveLength(approvalEffects(winner.status).workers);
     expect(
       lead.requests
         .flatMap((r) => r.wakeReasons)

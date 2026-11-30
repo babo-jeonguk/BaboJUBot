@@ -1,6 +1,7 @@
 import {
   orgToolNames,
   orgTools,
+  type OrgToolMethod,
   type OrgToolName,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
@@ -113,6 +114,19 @@ it("serves each organization tool at its method and path, and nothing else there
       authorization: `Bearer ${token}`,
       ...headers,
     });
+  /** 도구 메서드마다 보낼 본문을 정한다: GET은 본문이 없고 POST·PATCH는 받은 본문을 보낸다. */
+  const requestBody = (
+    method: OrgToolMethod,
+    body: Record<string, unknown>
+  ) => {
+    switch (method) {
+      case "GET":
+        return undefined;
+      case "POST":
+      case "PATCH":
+        return body;
+    }
+  };
   const called: OrgToolName[] = [];
   /** 도구 하나를 그 경로로 부른다. 그 도구의 성공 상태(`successStatus`)와 output 계약을 지켜야 한다. */
   const call = async (
@@ -124,7 +138,7 @@ it("serves each organization tool at its method and path, and nothing else there
     const res = await send(
       method,
       pathOf(tool) + query,
-      method === "GET" ? undefined : input
+      requestBody(method, input)
     );
     expect([tool, res.status], JSON.stringify(res.body)).toEqual([
       tool,
