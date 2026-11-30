@@ -11,6 +11,7 @@ import {
   lifelineHolder,
   ownedClosable,
   ownedListener,
+  acquireListener,
   processAlive,
   removeFolderWithin,
   withCleanup,
@@ -474,6 +475,78 @@ describe("removeFolderWithin", () => {
 
 // 시험이 띄우는 listener(net·http 서버)는 듣기 전에 그 닫기를 소유자에 맡긴다. 듣기·닫기는 상한 안에서 기다리고, 닫기는 받은 연결을
 // 먼저 끊는다. 듣지 않은 서버·이미 닫은 서버는 닫을 것이 없다(#286 3b-3, server 시험의 같은 계약을 공용 자리로).
+// 소유자가 맡는 것은 서버 객체가 아니라 듣기 시도부터 닫힘까지의 수명이다. 획득은 듣기 시도가 끝나야(듣기 시작 또는 듣기 오류)
+// 끝나고, 놓기는 들은 서버만 받은 연결을 끊고 닫는다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-2-R4).
+describe("acquireListener", () => {
+  /** 정리를 시험이 직접 부르는 소유자. 본문이 부르기 전에 실패해도 시험 끝에 같은 정리가 돈다. */
+  const owner = () => {
+    let cleanup!: () => Promise<void>;
+    const folders = testFolders((run) => {
+      cleanup = run;
+    });
+    onTestFinished(() => cleanup());
+    return { ...folders, cleanup: () => cleanup() };
+  };
+
+  /** 닫기를 부른 횟수를 세는 서버. 듣지 못한 서버를 놓기가 닫으려 했는지 본다. */
+  class CountedClose extends net.Server {
+    closes = 0;
+    override close(callback?: (error?: Error) => void) {
+      this.closes++;
+      return super.close(callback);
+    }
+  }
+
+  it("acquires a listener once it listens, and its release ends the connections it took before closing", async () => {
+    const folders = owner();
+    const server = await acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the test listener"
+    );
+    expect(server.listening).toBe(true);
+    const { port } = server.address() as net.AddressInfo;
+    const accepted = once(server, "connection");
+    const client = ownedClosable(
+      onTestFinished,
+      net.connect(port, "127.0.0.1"),
+      "the client"
+    );
+    // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
+    client.on("error", (error) => {
+      if (!isDisconnect(error)) throw error;
+    });
+    await within(accepted, 5_000, "the listener did not take the connection");
+    await folders.cleanup();
+    expect(server.listening).toBe(false);
+    await within(once(client, "close"), 5_000, "the client was not cut");
+  });
+
+  it("rejects the acquisition with the listen failure and releases nothing for it", async () => {
+    const folders = owner();
+    const held = await acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the port holder"
+    );
+    const { port } = held.address() as net.AddressInfo;
+    const second = new CountedClose();
+    await expect(
+      acquireListener(
+        folders,
+        () => second,
+        { port, host: "127.0.0.1" },
+        "the second listener"
+      )
+    ).rejects.toMatchObject({ code: "EADDRINUSE" });
+    await folders.cleanup();
+    expect(second.closes).toBe(0);
+    expect(held.listening).toBe(false);
+  });
+});
+
 describe("ownedListener", () => {
   it("hands its close to the owner before listening, and the close ends the connections it took", async () => {
     const server = net.createServer();

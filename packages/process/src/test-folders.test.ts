@@ -402,6 +402,36 @@ it("releases what uses the folders before removing them, and keeps the folders w
   expect(existsSync(root)).toBe(true);
 });
 
+// 놓기 하나는 소유자가 주는 기한 하나 안에서 끝난다. 놓기 안의 차례 대기는 그 기한을 나눠 쓰므로 그 합이 바깥 상한을 넘지 못하고,
+// 시한이 지나면 그때 기다리던 단계를 밝혀 실패한다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
+it("gives each release one deadline that its stages share, and names the stage still waiting when it passes", async () => {
+  const test = folders({ stopTimeoutMs: 50 });
+  const root = await test.make("test-folders-");
+  onTestFinished(() => removeFolder(root));
+  const stages: string[] = [];
+  test.own(async (deadline) => {
+    await deadline.within(Promise.resolve(), "the first stage");
+    stages.push("first ended");
+    await deadline.within(new Promise<never>(() => {}), "the second stage");
+  }, "the staged step");
+  await expect(test.cleanup()).rejects.toThrow(
+    "the staged step did not stop within 50 ms (the second stage)"
+  );
+  expect(stages).toEqual(["first ended"]);
+  expect(existsSync(root)).toBe(true);
+});
+
+// "remove folder"는 폴더 경로를 얻는 획득만 받는다. 다른 값을 문자열로 바꿔 지우지 않는다(외부 리뷰 4회차 권고 A).
+it("takes a folder removal only for an acquisition that yields a folder path", async () => {
+  const test = folders();
+  // @ts-expect-error -- 경로가 아닌 값의 획득은 폴더 지우기로 놓을 수 없다.
+  await test.acquire(async () => 123, "remove folder");
+  // 형을 우회해도 경로로 바꿔 지우지 않는다: 지우기가 그 값을 경로로 받지 않아 정리가 실패한다.
+  await expect(test.cleanup()).rejects.toMatchObject({
+    code: "ERR_INVALID_ARG_TYPE",
+  });
+});
+
 // 만들기의 끝을 정리가 시한 안에 확인하지 못하면 그 정리는 이미 실패를 알렸다. 그 뒤에 끝난 폴더는 어느 정리도 가져가지 않고 남긴다
 // (그 폴더를 쓰는 시험 몸이 아직 돌 수 있다).
 it("leaves a folder whose making ended only after its cleanup gave up on it", async () => {

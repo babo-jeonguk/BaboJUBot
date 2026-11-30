@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { testFolders } from "./test-folders.ts";
 import { callArming } from "./call-arming-support.ts";
 import { fileLinks, reportedPid, within } from "./test-support.ts";
+import { withinDeadline } from "./within-support.ts";
 
 // 파일 링크 만들기와 지우기를 대신한다(모듈 경계 대역). 실제 링크는 만들지 않아 권한 없는 Windows에서도 같은 결과다. 받은 인수를 남겨
 // 무엇을 만들고 지웠는지 본다. 실제 링크 만들기는 `fileLinks`를 쓰는 링크 시험(CI는 필수)이 본다.
@@ -68,6 +69,47 @@ it("measures its limit in real time while a test fakes the clock", async () => {
     within(new Promise<never>(() => {}), 50, "nothing arrived")
   ).rejects.toThrow(new Error("nothing arrived within 50 ms"));
 }, 5_000);
+
+// 한 정리 단계 안의 차례 대기는 그 단계의 기한 하나를 나눠 쓴다. 대기마다 상한을 따로 두면 그 합이 바깥 상한을 넘어, 정상으로 끝날
+// 정리가 바깥 시한으로 실패하고 무엇을 기다리다 멈췄는지 가려졌다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
+describe("withinDeadline", () => {
+  it("fails at its one deadline naming the stage that was still waiting", async () => {
+    await expect(
+      withinDeadline(50, "the step did not end", async (deadline) => {
+        await deadline.within(Promise.resolve(), "the first stage");
+        await deadline.within(new Promise<never>(() => {}), "the second stage");
+      })
+    ).rejects.toThrow(
+      new Error("the step did not end within 50 ms (the second stage)")
+    );
+  }, 5_000);
+
+  it("gives a stage begun after the deadline no time of its own", async () => {
+    const late = Promise.withResolvers<unknown>();
+    await expect(
+      withinDeadline(50, "the step did not end", async (deadline) => {
+        await deadline
+          .within(new Promise<never>(() => {}), "the first stage")
+          .catch(() => {});
+        deadline
+          .within(Promise.resolve("late"), "the second stage")
+          .then(late.resolve, late.resolve);
+      })
+    ).rejects.toThrow("the step did not end within 50 ms (the first stage)");
+    expect(await late.promise).toMatchObject({
+      message: "the step did not end within 50 ms (the first stage)",
+    });
+  }, 5_000);
+
+  it("returns what its stages return when they end in time", async () => {
+    await expect(
+      withinDeadline(5_000, "the step did not end", async (deadline) => {
+        const first = await deadline.within(Promise.resolve(1), "one");
+        return first + (await deadline.within(Promise.resolve(2), "two"));
+      })
+    ).resolves.toBe(3);
+  });
+});
 
 // 다른 프로세스가 알린 번호는 신호의 대상이 된다. 빈 글자·잘린 글자를 숫자로 바꾸면 0(프로세스 그룹 전체)이나 NaN이 되어, 정리가
 // 엉뚱한 대상에 신호하거나 대상 없이 지나간다(#288 외부 리뷰 3회차 STD-4 같은 모양 수색). 그래서 받은 값의 모양을 확인한다.
