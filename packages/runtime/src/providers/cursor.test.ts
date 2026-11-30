@@ -151,6 +151,29 @@ async function createStatusFixture(root: string): Promise<string> {
       "  console.log('You are logged in.');",
       "  console.error('internal failure');",
       "  process.exitCode = 2;",
+      "} else if (mode === 'false-then-ready' && statusJson) {",
+      "  console.log('false\\nYou are logged in.');",
+      "} else if (mode === 'placeholder-question' && statusJson) {",
+      "  console.log('Logged in as ?');",
+      "} else if (mode === 'placeholder-angle' && statusJson) {",
+      "  console.log('Logged in as <account>');",
+      "} else if (mode === 'ready-json-stderr-401' && statusJson) {",
+      "  console.log(JSON.stringify({ isAuthenticated: true }));",
+      "  console.error('401 Unauthorized');",
+      "} else if (mode === 'ready-json-multiline-error' && statusJson) {",
+      "  console.log(JSON.stringify({ isAuthenticated: true, error: 'Not logged in\\nRun agent login' }));",
+      "} else if (mode === 'ready-json-unknown-error' && statusJson) {",
+      "  console.log(JSON.stringify({ error: 'rate limited' }));",
+      "} else if (mode === 'format-version-rejected' && statusJson) {",
+      "  console.error(\"error: unknown option '--format-version'\");",
+      "  process.exitCode = 2;",
+      "} else if (mode === 'format-version-rejected' && statusPlain) {",
+      "  console.log('You are logged in.');",
+      "} else if (mode === 'quoted-format-rejection' && statusJson) {",
+      "  console.error(JSON.stringify({ message: 'unknown option --format' }));",
+      "  process.exitCode = 2;",
+      "} else if (mode === 'quoted-format-rejection' && statusPlain) {",
+      "  console.log('You are logged in.');",
       "} else if (mode === 'stderr-ready-json' && statusJson) {",
       "  console.error(JSON.stringify({ isAuthenticated: true }));",
       "} else if (mode === 'broken' && statusJson) {",
@@ -401,14 +424,11 @@ describe("Cursor readiness", () => {
     }
   });
 
-  it("falls back to plain status when --format is rejected, without misclassifying benign auth notes", async () => {
+  it("falls back to plain status when the CLI rejects --format", async () => {
     const root = await folders.make("cursor-plain-");
     const program = await createStatusFixture(root);
     const signal = new AbortController().signal;
-    for (const [id, mode] of [
-      ["cursor-plain", "format-rejected"],
-      ["cursor-plain-note", "format-rejected-auth-note"],
-    ] as const) {
+    for (const [id, mode] of [["cursor-plain", "format-rejected"]] as const) {
       const provider = createCursorProvider({
         dataDir: root,
         id,
@@ -461,47 +481,47 @@ describe("Cursor readiness", () => {
       [
         "cursor-unknown",
         "unknown-json",
-        "[provider] the cursor-unknown readiness check returned an unexpected status payload",
+        "[provider] the cursor-unknown readiness check returned an unexpected response",
       ],
       [
         "cursor-unknown-note",
         "unknown-json-auth-note",
-        "[provider] the cursor-unknown-note readiness check returned an unexpected status payload",
+        "[provider] the cursor-unknown-note readiness check returned an unexpected response",
       ],
       [
         "cursor-conflict-bool",
         "conflict-bool-status",
-        "[provider] the cursor-conflict-bool readiness check returned an unexpected status payload",
+        "[provider] the cursor-conflict-bool readiness check returned an unexpected response",
       ],
       [
         "cursor-wrong-type",
         "wrong-type-bool-status",
-        "[provider] the cursor-wrong-type readiness check returned an unexpected status payload",
+        "[provider] the cursor-wrong-type readiness check returned an unexpected response",
       ],
       [
         "cursor-array-ready",
         "array-wrapped-ready",
-        "[provider] the cursor-array-ready readiness check returned an unexpected status payload",
+        "[provider] the cursor-array-ready readiness check returned an unexpected response",
       ],
       [
         "cursor-nested-ready",
         "nested-ready",
-        "[provider] the cursor-nested-ready readiness check returned an unexpected status payload",
+        "[provider] the cursor-nested-ready readiness check returned an unexpected response",
       ],
       [
         "cursor-conflict-streams",
         "conflict-stdout-stderr",
-        "[provider] the cursor-conflict-streams readiness check returned conflicting stdout and stderr status",
+        "[provider] the cursor-conflict-streams readiness check returned an unexpected response",
       ],
       [
         "cursor-conflict-reverse",
         "conflict-signed-out-vs-ready-stderr",
-        "[provider] the cursor-conflict-reverse readiness check returned conflicting stdout and stderr status",
+        "[provider] the cursor-conflict-reverse readiness check returned an unexpected response",
       ],
       [
         "cursor-conflict-invalid-stderr",
         "conflict-ready-vs-invalid-stderr-json",
-        "[provider] the cursor-conflict-invalid-stderr readiness check returned an unexpected status payload",
+        "[provider] the cursor-conflict-invalid-stderr readiness check returned an unexpected response",
       ],
       [
         "cursor-ambiguous-plain",
@@ -522,6 +542,54 @@ describe("Cursor readiness", () => {
         "cursor-ambiguous-sample",
         "ambiguous-sample-plain",
         "[provider] the cursor-ambiguous-sample readiness check returned an unexpected response",
+      ],
+      // 예전에는 ready였다: 상태 줄 뒤의 안내 줄과 stderr 경고가 섞인 출력은 하나의 확인된 상태 응답이 아니다(PR #306 3회차 SPEC-1).
+      [
+        "cursor-plain-note",
+        "format-rejected-auth-note",
+        "[provider] the cursor-plain-note readiness check returned an unexpected response",
+      ],
+      // 전체 출력 단위의 반례(PR #306 3회차 SPEC-1).
+      [
+        "cursor-false-then-ready",
+        "false-then-ready",
+        "[provider] the cursor-false-then-ready readiness check returned an unexpected response",
+      ],
+      [
+        "cursor-placeholder-question",
+        "placeholder-question",
+        "[provider] the cursor-placeholder-question readiness check returned an unexpected response",
+      ],
+      [
+        "cursor-placeholder-angle",
+        "placeholder-angle",
+        "[provider] the cursor-placeholder-angle readiness check returned an unexpected response",
+      ],
+      [
+        "cursor-ready-stderr-401",
+        "ready-json-stderr-401",
+        "[provider] the cursor-ready-stderr-401 readiness check returned an unexpected response",
+      ],
+      [
+        "cursor-ready-multiline-error",
+        "ready-json-multiline-error",
+        "[provider] the cursor-ready-multiline-error readiness check returned an unexpected response",
+      ],
+      [
+        "cursor-unknown-error",
+        "ready-json-unknown-error",
+        "[provider] the cursor-unknown-error readiness check returned an unexpected response",
+      ],
+      // `--format` 거절이 아닌 첫 실패는 평문 재시도로 덮지 않는다(PR #306 3회차 STD-4·SPEC-1).
+      [
+        "cursor-format-version",
+        "format-version-rejected",
+        "[provider] the cursor-format-version readiness check failed (exit 2)",
+      ],
+      [
+        "cursor-quoted-format",
+        "quoted-format-rejection",
+        "[provider] the cursor-quoted-format readiness check failed (exit 2)",
       ],
       [
         "cursor-stderr-ready",
@@ -606,6 +674,46 @@ describe("Cursor readiness", () => {
   });
 });
 
+describe("Cursor readiness that did not end on its own", () => {
+  it("reports check_failed when the check was cancelled, even if a signed-out line was already printed", async () => {
+    const root = await folders.make("cursor-status-aborted-");
+    const controller = new AbortController();
+    const gate = await openHttpGate(() => controller.abort());
+    const program = path.join(root, "cursor-status-aborted.mjs");
+    // 로그아웃 줄을 낸 뒤 취소를 부르고 끝나지 않는다. 남은 출력은 취소로 끊긴 실행의 것이라 로그인 상태가 아니다(PR #306 3회차 STD-7).
+    await writeFile(
+      program,
+      [
+        "console.error('Not logged in');",
+        `await fetch(${JSON.stringify(gate)});`,
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n")
+    );
+    const warnSpy = folders.acquire(
+      () => vi.spyOn(console, "warn"),
+      async (spy) => {
+        spy.mockRestore();
+      },
+      "console.warn observation spy"
+    );
+    await expect(
+      createCursorProvider({
+        dataDir: root,
+        id: "cursor-aborted",
+        command: [process.execPath, program],
+      }).adapter.checkReadiness(controller.signal)
+    ).resolves.toEqual({ status: "not_ready", reason: "check_failed" });
+    // 끝낸 신호는 운영체제와 끄기 시점에 따라 아는 세 모양 중 하나다(process.test.ts의 취소 시험과 같다).
+    expect(warnSpy.mock.calls).toHaveLength(1);
+    expect([
+      "[provider] the cursor-aborted readiness check failed (stopped: aborted)",
+      "[provider] the cursor-aborted readiness check failed (stopped: aborted, signal SIGTERM)",
+      "[provider] the cursor-aborted readiness check failed (stopped: aborted, signal SIGKILL)",
+    ]).toContain(warnSpy.mock.calls[0]?.[0]);
+  });
+});
+
 describe("Cursor ACP model discovery", () => {
   it("lists full selectable models via cursor/list_available_models without mutating model settings", async () => {
     const root = await folders.make("cursor-models-ext-");
@@ -640,6 +748,13 @@ describe("Cursor ACP model discovery", () => {
       },
     });
     expect(received[1]?.params).toMatchObject({ mcpServers: [] });
+    // 확장 목록 요청은 인수 없이(`{}`) 한 번만 간다(PR #306 3회차 STD-8).
+    expect(received[2]).toEqual({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "cursor/list_available_models",
+      params: {},
+    });
   });
 
   it("falls back to session/new configOptions (including grouped options and config_option_update) when cursor/list_available_models is unsupported", async () => {
@@ -649,7 +764,7 @@ describe("Cursor ACP model discovery", () => {
       body: [
         "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
         "  else if (msg.method === 'session/new') {",
-        "    out({ method: 'session/update', params: { sessionId: 'probe-2', update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Auto' }, { group: 'Featured', name: 'Featured', options: [{ value: 'composer-2.5', name: 'Composer 2.5' }] }] }] } } });",
+        "    out({ method: 'session/update', params: { sessionId: 'probe-2', update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'agent', options: [{ value: 'agent', name: 'Agent' }] }, { id: 'model', category: 'model', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Auto' }, { group: 'Featured', name: 'Featured', options: [{ value: 'composer-2.5', name: 'Composer 2.5' }, { value: 'm'.repeat(200), name: 'Longest id' }] }] }] } } });",
         "    out({ id: msg.id, result: { sessionId: 'probe-2', configOptions: [] } });",
         "  }",
         "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, error: { code: -32601, message: 'Method not found' } });",
@@ -664,6 +779,7 @@ describe("Cursor ACP model discovery", () => {
     ).resolves.toEqual([
       { id: "default", label: "Auto" },
       { id: "composer-2.5", label: "Composer 2.5" },
+      { id: "m".repeat(200), label: "Longest id" },
     ]);
     const received = await readRecordedFrames(logFile);
     expect(received.map((frame) => frame.method)).toEqual([
@@ -808,6 +924,93 @@ describe("Cursor ACP model discovery", () => {
         },
         undefined,
       ],
+      // 식별자 없는 항목이 섞이면 모델 항목이 없다고 믿을 수 없다(PR #306 3회차 SPEC-2).
+      [
+        "config-entry-without-id",
+        {
+          sessionId: "probe-no-id",
+          configOptions: [{}],
+          models: {
+            availableModels: [{ modelId: "old-model", name: "Old model" }],
+          },
+        },
+        undefined,
+      ],
+      [
+        "choice-with-nested-options",
+        {
+          sessionId: "probe-choice-group",
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              options: [{ value: "default", name: "Auto", options: [] }],
+            },
+          ],
+        },
+        undefined,
+      ],
+      [
+        "group-with-value",
+        {
+          sessionId: "probe-group-value",
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              options: [
+                {
+                  group: "Featured",
+                  name: "Featured",
+                  value: "featured",
+                  options: [{ value: "composer-2.5", name: "Composer 2.5" }],
+                },
+              ],
+            },
+          ],
+        },
+        undefined,
+      ],
+      [
+        "config-choice-too-long",
+        {
+          sessionId: "probe-config-long",
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              options: [{ value: "m".repeat(201), name: "Too long" }],
+            },
+          ],
+        },
+        undefined,
+      ],
+      [
+        "available-too-long",
+        {
+          sessionId: "probe-available-long",
+          models: {
+            availableModels: [{ modelId: "m".repeat(201), name: "Too long" }],
+          },
+        },
+        undefined,
+      ],
+      [
+        "update-entry-without-id",
+        {
+          sessionId: "probe-update-no-id",
+          models: {
+            availableModels: [{ modelId: "old-model", name: "Old model" }],
+          },
+        },
+        {
+          sessionId: "probe-update-no-id",
+          update: {
+            sessionUpdate: "config_option_update",
+            configOptions: [{}],
+          },
+        },
+      ],
       [
         "available-bad",
         {
@@ -888,22 +1091,32 @@ describe("Cursor ACP model discovery", () => {
   });
 
   it("rejects malformed or empty catalog responses and cancels unexpected permission requests during probe", async () => {
-    const root = await folders.make("cursor-models-fail-");
-    const malformed = await writeRecordingAcpPeer(root, {
-      expectedArgs: ["acp"],
-      body: [
-        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-bad' } });",
-        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: '', name: 'Broken' }] } });",
-      ].join("\n"),
-    });
-    await expect(
-      createCursorProvider({
-        dataDir: root,
-        id: "cursor-malformed",
-        command: [process.execPath, malformed.script],
-      }).listModels?.(new AbortController().signal)
-    ).rejects.toThrow(/^ACP model catalog returned an unexpected shape$/);
+    for (const [label, catalog] of [
+      ["empty-id", { models: [{ value: "", name: "Broken" }] }],
+      // 계약(`modelIdSchema`)의 200자를 넘는 ID와 선택지·묶음이 섞인 항목(PR #306 3회차 SPEC-2).
+      ["too-long", { models: [{ value: "m".repeat(201), name: "Too long" }] }],
+      [
+        "choice-with-options",
+        { models: [{ value: "default", name: "Auto", options: [] }] },
+      ],
+    ] as const) {
+      const root = await folders.make(`cursor-models-fail-${label}-`);
+      const malformed = await writeRecordingAcpPeer(root, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-bad' } });",
+          `  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: ${JSON.stringify(catalog)} });`,
+        ].join("\n"),
+      });
+      await expect(
+        createCursorProvider({
+          dataDir: root,
+          id: `cursor-malformed-${label}`,
+          command: [process.execPath, malformed.script],
+        }).listModels?.(new AbortController().signal)
+      ).rejects.toThrow(/^ACP model catalog returned an unexpected shape$/);
+    }
 
     const emptyRoot = await folders.make("cursor-models-empty-");
     const empty = await writeRecordingAcpPeer(emptyRoot, {
@@ -927,11 +1140,14 @@ describe("Cursor ACP model discovery", () => {
       }).listModels?.(new AbortController().signal)
     ).rejects.toThrow(/^Cursor returned no models$/);
     const emptyFrames = await readRecordedFrames(empty.logFile);
-    expect(emptyFrames).toContainEqual({
-      jsonrpc: "2.0",
-      id: 99,
-      result: { outcome: { outcome: "cancelled" } },
-    });
+    // 권한 요청에는 취소 하나만 답한다. 같은 요청 번호로 `selected`가 함께 가면 실패한다(PR #306 3회차 STD-8).
+    expect(emptyFrames.filter((frame) => frame.id === 99)).toEqual([
+      {
+        jsonrpc: "2.0",
+        id: 99,
+        result: { outcome: { outcome: "cancelled" } },
+      },
+    ]);
   });
 
   it("reports an abort error when cancelled in flight or after receiving models during cleanup", async () => {
@@ -989,7 +1205,7 @@ describe("Cursor ACP model discovery", () => {
     ]);
   });
 
-  it("rejects the model probe when tree cleanup is not confirmed even after receiving models", async () => {
+  it("rejects the model probe when tree cleanup is not confirmed after it handled a valid list", async () => {
     const root = await folders.make("cursor-models-cleanup-fail-");
     const { script } = await writeRecordingAcpPeer(root, {
       expectedArgs: ["acp"],
@@ -1005,10 +1221,141 @@ describe("Cursor ACP model discovery", () => {
       command: [process.execPath, script],
     }).listModels;
     if (!listModels) throw new Error("listModels missing");
+    // 같은 peer의 응답은 정리가 성공하면 목록이 된다. 그래서 아래 실패는 응답 해석이 아니라 정리 실패에서 온다(PR #306 3회차 STD-8).
+    await expect(listModels(new AbortController().signal)).resolves.toEqual([
+      { id: "default", label: "Auto" },
+    ]);
     await expect(
       folders.treeScene({ failProductStop: "after-stopping" }, () =>
         listModels(new AbortController().signal)
       )
     ).rejects.toThrow(/^Cursor model probe cleanup failed \(TREE_LEFT\)$/);
+  });
+
+  it("keeps the first failure when cleanup also fails and reports the cleanup failure separately", async () => {
+    const root = await folders.make("cursor-models-both-fail-");
+    const { script } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-both-fail' } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: 'not-a-list' } });",
+      ].join("\n"),
+    });
+    const listModels = createCursorProvider({
+      dataDir: root,
+      id: "cursor-both-fail",
+      command: [process.execPath, script],
+    }).listModels;
+    if (!listModels) throw new Error("listModels missing");
+    const warnSpy = folders.acquire(
+      () => vi.spyOn(console, "warn"),
+      async (spy) => {
+        spy.mockRestore();
+      },
+      "console.warn observation spy"
+    );
+    // 정리 실패가 먼저 난 응답 해석 실패를 덮지 않는다(PR #306 3회차 STD-7).
+    await expect(
+      folders.treeScene({ failProductStop: "after-stopping" }, () =>
+        listModels(new AbortController().signal)
+      )
+    ).rejects.toThrow(/^ACP model catalog returned an unexpected shape$/);
+    expect(warnSpy.mock.calls).toEqual([
+      ["[provider] the Cursor model probe cleanup failed (TREE_LEFT)"],
+    ]);
+  });
+
+  it("does not return a valid list when the probe program then exits with a failure code", async () => {
+    const root = await folders.make("cursor-models-exit-fail-");
+    const { script } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-exit-fail' } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto' }] } });",
+      ].join("\n"),
+      // 입력이 닫힌 뒤(목록을 보낸 뒤) 실패 코드로 끝난다(PR #306 3회차 SPEC-4).
+      afterClose: "process.exitCode = 3;",
+    });
+    const warnSpy = folders.acquire(
+      () => vi.spyOn(console, "warn").mockImplementation(() => {}),
+      async (spy) => {
+        spy.mockRestore();
+      },
+      "console.warn observation spy"
+    );
+    await expect(
+      createCursorProvider({
+        dataDir: root,
+        id: "cursor-exit-fail",
+        command: [process.execPath, script],
+      }).listModels?.(new AbortController().signal)
+    ).rejects.toThrow(/^Cursor model probe exited with code 3$/);
+    expect(warnSpy.mock.calls).toEqual([
+      ["[provider] program exited with code 3"],
+    ]);
+  });
+
+  it("rejects JSON-RPC answers outside the protocol instead of reading them as results or fallbacks", async () => {
+    for (const [label, initializeAnswer, catalogAnswer, sent] of [
+      // `result`도 `error`도 없는 initialize 답, 협상 결과가 아닌 initialize 답(PR #306 3회차 SPEC-5).
+      [
+        "initialize-without-result",
+        "{ id: msg.id }",
+        undefined,
+        ["initialize"],
+      ],
+      [
+        "initialize-without-version",
+        "{ id: msg.id, result: {} }",
+        undefined,
+        ["initialize"],
+      ],
+      [
+        "initialize-other-version",
+        "{ id: msg.id, result: { protocolVersion: 2 } }",
+        undefined,
+        ["initialize"],
+      ],
+      // `result`와 `-32601` 오류를 함께 가진 답은 미지원 답이 아니다. 구형 목록으로 넘어가지 않는다.
+      [
+        "catalog-result-and-error",
+        "{ id: msg.id, result: { protocolVersion: 1 } }",
+        "{ id: msg.id, result: { models: [] }, error: { code: -32601, message: 'Method not found' } }",
+        ["initialize", "session/new", "cursor/list_available_models"],
+      ],
+      [
+        "catalog-error-not-object",
+        "{ id: msg.id, result: { protocolVersion: 1 } }",
+        "{ id: msg.id, error: 'Method not found' }",
+        ["initialize", "session/new", "cursor/list_available_models"],
+      ],
+    ] as const) {
+      const root = await folders.make(`cursor-models-rpc-${label}-`);
+      const { script, logFile } = await writeRecordingAcpPeer(root, {
+        expectedArgs: ["acp"],
+        body: [
+          `  if (msg.method === 'initialize') out(${initializeAnswer});`,
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-rpc', configOptions: [{ id: 'model', category: 'model', options: [{ value: 'default', name: 'Auto' }] }] } });",
+          `  else if (msg.method === 'cursor/list_available_models') out(${catalogAnswer ?? "{ id: msg.id, result: { models: [{ value: 'default', name: 'Auto' }] } }"});`,
+        ].join("\n"),
+      });
+      const method = sent[sent.length - 1];
+      await expect(
+        createCursorProvider({
+          dataDir: root,
+          id: `cursor-rpc-${label}`,
+          command: [process.execPath, script],
+        }).listModels?.(new AbortController().signal)
+      ).rejects.toThrow(
+        new RegExp(`^ACP peer answered ${method} outside the protocol$`)
+      );
+      const received = await readRecordedFrames(logFile);
+      expect([label, received.map((frame) => frame.method)]).toEqual([
+        label,
+        sent,
+      ]);
+    }
   });
 });

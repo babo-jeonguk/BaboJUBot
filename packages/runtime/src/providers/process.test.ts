@@ -79,6 +79,22 @@ it("skips lines that are not JSON and keeps reading", async () => {
   expect(exit).toMatchObject({ code: 0, broken: false });
 });
 
+it("logs only the exit code of a failed run, never its error output", async () => {
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => warned.mockRestore());
+  // 32자보다 짧은 계정 식별자·토큰도 서버 로그에 남지 않아야 한다(PR #306 3회차 STD-7). 오류 출력은 판단에만 쓰고 `done.stderr`로만 넘긴다.
+  const { exit } = await run(
+    `process.stderr.write("account acct-7f3a token sk-short-secret\\n"); process.exitCode = 3;`
+  );
+  expect(exit).toMatchObject({
+    code: 3,
+    stderr: "account acct-7f3a token sk-short-secret\n",
+  });
+  expect(warned.mock.calls).toEqual([
+    ["[provider] program exited with code 3"],
+  ]);
+});
+
 it("skips only the line that is over the limit, across chunks", async () => {
   // 넘친 줄의 앞부분을 부모가 읽은 뒤에야 자식이 나머지를 쓴다(부모가 앞 프레임을 받고 입력으로 알린다). 앞 프레임과 앞부분은
   // 한 번에 쓰므로(POSIX는 512바이트 이하 쓰기를 파이프에 한꺼번에 넣는다) 부모가 앞 프레임을 받았을 때 앞부분도 받았다.

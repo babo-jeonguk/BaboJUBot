@@ -20,7 +20,6 @@ import {
   isAuthProblem,
   isExplicitlySignedOut,
   isPositiveLoginLine,
-  parseJsonObject,
   parsePlainBulletModels,
   rejectedFormatFlag,
 } from "./host-cli.ts";
@@ -193,6 +192,48 @@ describe("ACP session client", () => {
       "session/new",
       "session/set_config_option",
     ]);
+  });
+
+  it("stops a run whose initialize answer is outside the protocol instead of opening a session", async () => {
+    for (const [label, answer] of [
+      // 공용 전송 계층은 `result`도 `error`도 없는 답을 빈 결과로 읽지 않는다(PR #306 3회차 SPEC-5).
+      ["no-result", "{ id: msg.id }"],
+      [
+        "both",
+        "{ id: msg.id, result: { protocolVersion: 1 }, error: { code: -32603, message: 'x' } }",
+      ],
+      ["no-version", "{ id: msg.id, result: {} }"],
+    ] as const) {
+      const root = await folders.make(`acp-initialize-${label}-`);
+      const { script, logFile } = await writeRecordingAcpPeer(root, {
+        expectedArgs: ["acp"],
+        body: [
+          `  if (msg.method === 'initialize') out(${answer});`,
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 's-open' } });",
+          "  else if (msg.method === 'session/prompt') out({ id: msg.id, result: { stopReason: 'end_turn' } });",
+        ].join("\n"),
+      });
+      const { result } = await runOwnedAcpSession(
+        folders,
+        testAcpSessionOptions(root, [process.execPath, script]),
+        { ...request(), workspace: acpWorkspace(root) }
+      );
+      expect([label, result]).toEqual([
+        label,
+        {
+          stopReason: "failed",
+          error: "프로바이더 실행이 실패했습니다.",
+          summary: null,
+          usage: null,
+          nextSession: null,
+        },
+      ]);
+      const received = await readRecordedFrames(logFile);
+      expect([label, received.map((frame) => frame.method)]).toEqual([
+        label,
+        ["initialize"],
+      ]);
+    }
   });
 
   it("reports login_required when session/prompt returns a generic RPC error alongside auth failure on stderr", async () => {
@@ -619,73 +660,89 @@ describe("Host CLI parsing and login classification helpers", () => {
     );
   });
 
-  it("distinguishes positive login confirmations from negative, expired, or ambiguous text", () => {
-    expect(isPositiveLoginLine("Authenticated with IAM Identity Center")).toBe(
-      true
-    );
-    expect(isPositiveLoginLine("Logged in with IAM Identity Center")).toBe(
-      true
-    );
-    expect(isPositiveLoginLine("You are logged in with grok.com.")).toBe(true);
+  it("accepts only whole confirmed login lines and rejects free-text, placeholder, or ambiguous text", () => {
+    for (const line of [
+      "Authenticated with IAM Identity Center",
+      "Logged in with IAM Identity Center",
+      "Logged in with Builder ID",
+      "You are logged in with grok.com.",
+      "You are logged in.",
+      "You are signed in",
+      "Logged in as alice@example.com",
+      "Signed in as alice.",
+      "Authenticated as user-42",
+    ])
+      expect([line, isPositiveLoginLine(line)]).toEqual([line, true]);
     expect(
       hasPositiveLoginLine(
         "Notice: cache error\nLogged in with IAM Identity Center"
       )
     ).toBe(true);
-    expect(
-      isPositiveLoginLine("Authenticated with IAM: 401 Unauthorized")
-    ).toBe(false);
-    expect(
-      isPositiveLoginLine("Session expired (previously logged in as alice)")
-    ).toBe(false);
-    expect(isPositiveLoginLine("Not authenticated")).toBe(false);
-    expect(isPositiveLoginLine("Check whether you are logged in.")).toBe(false);
-    expect(
-      isPositiveLoginLine("You are logged in if the account is configured.")
-    ).toBe(false);
-    expect(isPositiveLoginLine("Are you logged in?")).toBe(false);
-    expect(isPositiveLoginLine("You must be logged in to continue.")).toBe(
-      false
-    );
-    expect(isPositiveLoginLine("")).toBe(false);
-    expect(isPositiveLoginLine("Unexpected banner")).toBe(false);
+    for (const line of [
+      "Authenticated with IAM: 401 Unauthorized",
+      "Session expired (previously logged in as alice)",
+      "Not authenticated",
+      "Check whether you are logged in.",
+      "You are logged in if the account is configured.",
+      // 자유 문장 꼬리: 줄 머리만 맞아도 통과하던 형태(3회차 STD-4).
+      "Logged in as an example only.",
+      "You are logged in with IAM when configured.",
+      "Authenticated with a sample account.",
+      "Logged in to the dashboard",
+      // 자리표시·계정이 아닌 토큰(3회차 SPEC-1).
+      "Logged in as ?",
+      "Logged in as <account>",
+      "Logged in as [user]",
+      "Are you logged in?",
+      "You must be logged in to continue.",
+      "",
+      "Unexpected banner",
+    ])
+      expect([line, isPositiveLoginLine(line)]).toEqual([line, false]);
   });
 
-  it("parses whole JSON objects strictly and accepts only known --format option rejections", () => {
-    expect(parseJsonObject('{"isAuthenticated": true}')).toEqual({
-      isAuthenticated: true,
+  it("treats only a CLI error line that rejects exactly --format on stderr after an exit code as an unsupported option", () => {
+    const exited = (stderr: string, stdout = "") => ({
+      code: 2,
+      stdout,
+      stderr,
     });
-    expect(parseJsonObject('[{"isAuthenticated": true}]')).toBeUndefined();
-    expect(parseJsonObject('prefix {"isAuthenticated": true}')).toBeUndefined();
+    for (const stderr of [
+      "error: unknown option '--format'",
+      "error: unexpected argument '--format' found\n\nUsage: kiro-cli whoami\n\nFor more information, try '--help'.",
+      "error: Found argument '--format' which wasn't expected, or isn't valid in this context",
+    ])
+      expect([stderr, rejectedFormatFlag(exited(stderr))]).toEqual([
+        stderr,
+        true,
+      ]);
+    for (const stderr of [
+      "invalid config\nUsage: agent status [--format json]",
+      "Invalid configuration while processing --format",
+      "Unexpected internal failure during --format",
+      "Unknown account used with --format",
+      // `--format-*` 다른 옵션, 안내 줄·JSON 메시지에 인용된 거절(3회차 STD-4).
+      "error: unknown option '--format-version'",
+      "error: unknown option --format-version",
+      "Usage: agent status (unknown option --format)",
+      'Usage: error: unknown option "--format"',
+      '{"message":"unknown option --format"}',
+      '{"error":"error: unknown option \'--format\'"}',
+    ])
+      expect([stderr, rejectedFormatFlag(exited(stderr))]).toEqual([
+        stderr,
+        false,
+      ]);
+    // 거절 줄이 stdout에만 있거나 종료 코드 없이(취소·시한·신호) 끝난 실행은 옵션 거절이 아니다.
     expect(
-      parseJsonObject('{"a":1}\n{"isAuthenticated": true}')
-    ).toBeUndefined();
-    expect(
-      rejectedFormatFlag({ stderr: "error: unknown option '--format'" })
-    ).toBe(true);
-    expect(
-      rejectedFormatFlag({
-        stderr: "error: unexpected argument '--format' found",
-      })
-    ).toBe(true);
-    expect(
-      rejectedFormatFlag({
-        stderr: "invalid config\nUsage: agent status [--format json]",
-      })
+      rejectedFormatFlag(exited("", "error: unknown option '--format'"))
     ).toBe(false);
     expect(
       rejectedFormatFlag({
-        stderr: "Invalid configuration while processing --format",
-      })
-    ).toBe(false);
-    expect(
-      rejectedFormatFlag({
-        stderr: "Unexpected internal failure during --format",
-      })
-    ).toBe(false);
-    expect(
-      rejectedFormatFlag({
-        stderr: "Unknown account used with --format",
+        stopped: "limit",
+        signal: "SIGKILL",
+        stdout: "",
+        stderr: "error: unknown option '--format'",
       })
     ).toBe(false);
   });
