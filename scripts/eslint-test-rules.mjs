@@ -3244,9 +3244,32 @@ function handsOver(read, takes) {
         parent.object === child &&
         ["then", "catch", "finally"].includes(memberName(parent) ?? "")
       );
+    case "Property":
+      return parent.value === child && returnedObject(parent.parent);
     default:
       return false;
   }
+}
+
+/**
+ * 객체 식 `object`(속성 값으로 넣은 객체 포함)를 함수가 돌려주는가: return의 값이나 화살표 함수의 몸. 돌려준 객체에 넣은 Promise는
+ * 부른 쪽에 넘긴 것이고, 부른 쪽이 받은 이름을 다시 본다. 기다리거나 인자로 넘긴 객체는 그 속성의 결과를 받지 않는다.
+ */
+function returnedObject(object) {
+  let child = object;
+  let parent = child.parent;
+  while (
+    passThrough.has(parent.type) ||
+    (parent.type === "Property" && parent.value === child) ||
+    (parent.type === "ObjectExpression" && child.type === "Property")
+  ) {
+    child = parent;
+    parent = child.parent;
+  }
+  return (
+    parent.type === "ReturnStatement" ||
+    (parent.type === "ArrowFunctionExpression" && parent.body === child)
+  );
 }
 
 /**
@@ -3276,7 +3299,8 @@ function promiseConstructor(sourceCode, callee) {
 /**
  * 거절할 수 없는 Promise(gate)인가: 값 없이 이행한 전역 `Promise.resolve()`, 또는 전역 Promise(그 실행기를 그대로 쓰는 하위 클래스
  * 포함)의 실행기가 `reject`를 받지 않고, 몸이 받은 `resolve`를 바깥 변수·속성에 대입하기만 한다
- * (`new Promise((resolve) => { release = resolve; })`). 실행기가 던질 일이 없어 거절되지 않는다. 값을 넘긴 `Promise.resolve(x)`는
+ * (`new Promise((resolve) => { release = resolve; })`), 또는 실행기가 아무것도 받지 않고 아무것도 하지 않는다(끝나지 않는 Promise).
+ * 실행기가 던질 일이 없어 거절되지 않는다. 값을 넘긴 `Promise.resolve(x)`는
  * 그 값의 거절을 따른다.
  */
 function neverRejects(init, sourceCode) {
@@ -3293,7 +3317,15 @@ function neverRejects(init, sourceCode) {
   )
     return false;
   const [executor] = value.arguments;
-  if (!isFunction(executor) || executor.params.length !== 1) return false;
+  if (!isFunction(executor)) return false;
+  // 아무것도 받지 않고 아무것도 하지 않는 실행기: 끝나지 않는 Promise다.
+  if (executor.params.length === 0)
+    return executor.body.type === "BlockStatement"
+      ? executor.body.body.length === 0
+      : executor.body.type === "Identifier" &&
+          executor.body.name === "undefined" &&
+          !bindingOf(sourceCode, executor.body);
+  if (executor.params.length !== 1) return false;
   const [resolve] = executor.params;
   if (resolve.type !== "Identifier") return false;
   const expressions =
