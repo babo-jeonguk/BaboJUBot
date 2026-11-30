@@ -1,8 +1,10 @@
-import { writeFile } from "node:fs/promises";
+import { access, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { createCursorProvider as unownedCursorProvider } from "./cursor.ts";
 import {
+  acpOpening,
   acpOrganizationMcp,
   acpRpc,
   acpWorkspace,
@@ -40,53 +42,70 @@ const allowed = {
     result: { outcome: { outcome: "selected", optionId: "allow" } },
   },
 };
-const opened = [
-  { input: { method: "initialize" } },
-  acpRpc(1, { result: { protocolVersion: 1 } }),
-  { input: { method: "session/new", params: acpOrganizationMcp } },
-  acpRpc(2, { result: { sessionId: "saved" } }),
-];
 
-/** 정확한 CLI 인자 배열을 검증하는 가짜 `agent`를 만든다. 출력 직후 `process.exit()` 대신 `process.exitCode`로 자연 종료한다. */
-async function createProbeFixture(root: string): Promise<string> {
-  const program = path.join(root, "cursor-probe.mjs");
+/** 정확한 CLI 인자 배열을 검증하는 가짜 `agent status`를 만든다. 출력 직후 `process.exit()` 대신 `process.exitCode`로 자연 종료한다. */
+async function createStatusFixture(root: string): Promise<string> {
+  const program = path.join(root, "cursor-status.mjs");
   await writeFile(
     program,
     [
       "const [mode, ...args] = process.argv.slice(2);",
       "const statusJson = JSON.stringify(args) === JSON.stringify(['status','--format','json']);",
       "const statusPlain = JSON.stringify(args) === JSON.stringify(['status']);",
-      "const models = JSON.stringify(args) === JSON.stringify(['models']);",
       "if (mode === 'ready-json' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: true }));",
+      "  console.log(JSON.stringify({ isAuthenticated: true, email: 'user@example.com' }));",
+      "} else if (mode === 'ready-status-field' && statusJson) {",
+      "  console.log(JSON.stringify({ status: 'authenticated' }));",
+      "} else if (mode === 'ready-plain-with-stderr-json-note' && statusJson) {",
+      "  console.log('You are logged in.');",
+      "  console.error(JSON.stringify({ message: 'Authentication cache refreshed' }));",
       "} else if (mode === 'signed-out-json' && statusJson) {",
       "  console.log(JSON.stringify({ isAuthenticated: false, status: 'unauthenticated' }));",
+      "} else if (mode === 'signed-out-json-stderr' && statusJson) {",
+      "  console.error(JSON.stringify({ isAuthenticated: false }));",
+      "} else if (mode === 'signed-out-json-nonzero' && statusJson) {",
+      "  console.log(JSON.stringify({ isAuthenticated: false }));",
+      "  process.exitCode = 1;",
+      "} else if (mode === 'signed-out-error-json-nonzero' && statusJson) {",
+      "  console.error(JSON.stringify({ error: 'Authentication required' }));",
+      "  process.exitCode = 1;",
+      "} else if (mode === 'mixed-json-and-plain-signed-out-nonzero' && statusJson) {",
+      "  console.error(JSON.stringify({ level: 'error' }) + '\\nNot logged in');",
+      "  process.exitCode = 1;",
       "} else if (mode === 'unknown-json' && statusJson) {",
       "  console.log(JSON.stringify({ status: 'unknown' }));",
+      "} else if (mode === 'unknown-json-auth-note' && statusJson) {",
+      "  console.log(JSON.stringify({ status: 'ok', message: 'Authentication method: oauth' }));",
       "} else if (mode === 'format-rejected' && statusJson) {",
       "  console.error(\"error: unknown option '--format'\");",
       "  process.exitCode = 2;",
       "} else if (mode === 'format-rejected' && statusPlain) {",
       "  console.log('You are logged in.');",
+      "} else if (mode === 'format-rejected-auth-note' && statusJson) {",
+      "  console.error(\"error: unknown option '--format'\");",
+      "  process.exitCode = 2;",
+      "} else if (mode === 'format-rejected-auth-note' && statusPlain) {",
+      "  console.log('You are logged in.');",
+      "  console.log('Authentication method: oauth');",
+      "  console.error('warning: authentication cache refreshed');",
       "} else if (mode === 'signed-out-plain' && statusJson) {",
       "  console.error('Not logged in');",
       "  process.exitCode = 1;",
       "} else if (mode === 'auth-required' && statusJson) {",
       "  console.error('Authentication required.');",
       "  process.exitCode = 1;",
+      "} else if (mode === 'nonzero-positive-json' && statusJson) {",
+      "  console.log(JSON.stringify({ isAuthenticated: true }));",
+      "  process.exitCode = 1;",
+      "} else if (mode === 'nonzero-positive-plain' && statusJson) {",
+      "  console.log('You are logged in.');",
+      "  console.error('internal failure');",
+      "  process.exitCode = 2;",
+      "} else if (mode === 'stderr-ready-json' && statusJson) {",
+      "  console.error(JSON.stringify({ isAuthenticated: true }));",
       "} else if (mode === 'broken' && statusJson) {",
       "  console.error('internal failure');",
       "  process.exitCode = 2;",
-      "} else if (mode === 'models-dash' && models) {",
-      "  console.log('auto - Automatic');",
-      "  console.log('composer-2 - Composer');",
-      "} else if (mode === 'models-json' && models) {",
-      "  console.log(JSON.stringify([{ id: 'auto', name: 'Auto' }]));",
-      "} else if (mode === 'models-bullet' && models) {",
-      "  console.log('  * composer-2 (default)');",
-      "} else if (mode === 'models-help' && models) {",
-      "  console.log('Usage: agent models');",
-      "  console.log('  - Help');",
       "} else {",
       "  process.exitCode = 9;",
       "}",
@@ -109,10 +128,17 @@ describe("Cursor Agent ACP", () => {
 
   it("refuses container execution before starting the program", async () => {
     const root = await folders.make("cursor-container-");
+    const marker = path.join(root, "spawned.marker");
+    const canary = path.join(root, "canary.mjs");
+    await writeFile(
+      canary,
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "ran");\n`
+    );
     const result = await createCursorProvider({
       dataDir: root,
+      command: [process.execPath, canary],
     }).adapter.execute(
-      { ...request(), execution: "container" },
+      { ...request(), execution: "container", workspace: acpWorkspace(root) },
       { signal: new AbortController().signal, emit: async () => {} }
     );
     expect(result).toEqual({
@@ -123,6 +149,7 @@ describe("Cursor Agent ACP", () => {
       usage: null,
       nextSession: null,
     });
+    await expect(access(marker)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("gives the organization tools to the session and allows the tool it asks for", async () => {
@@ -133,7 +160,7 @@ describe("Cursor Agent ACP", () => {
         prefix: "cursor-acp-",
         argv: { acp: true },
         steps: [
-          ...opened,
+          ...acpOpening,
           prompt,
           {
             frame: {
@@ -195,7 +222,7 @@ describe("Cursor Agent ACP", () => {
     });
   });
 
-  it("fails the run without sending session/prompt when the chosen model is refused", async () => {
+  it("negotiates parameterizedModelPicker, maps legacy auto to default, and stops when refused", async () => {
     const root = await folders.make("cursor-model-refused-");
     const { script, logFile } = await writeRecordingAcpPeer(root, {
       expectedArgs: ["acp"],
@@ -229,76 +256,112 @@ describe("Cursor Agent ACP", () => {
       "session/new",
       "session/set_config_option",
     ]);
+    expect(received[0]?.params).toMatchObject({
+      clientCapabilities: {
+        _meta: { parameterizedModelPicker: true },
+      },
+    });
     expect(received[2]?.params).toMatchObject({
       configId: "model",
-      value: "default[]",
+      value: "default",
     });
   });
 
-  it("passes a model id other than auto through unchanged", async () => {
+  it("passes non-auto ACP model ids through unchanged and completes when accepted", async () => {
     const root = await folders.make("cursor-model-passthrough-");
     const { script, logFile } = await writeRecordingAcpPeer(root, {
       expectedArgs: ["acp"],
       body: [
         "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
         "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'saved' } });",
-        "  else if (msg.method === 'session/set_config_option') out({ id: msg.id, error: { message: 'model unavailable' } });",
+        "  else if (msg.method === 'session/set_config_option') out({ id: msg.id, result: {} });",
+        "  else if (msg.method === 'session/prompt') out({ id: msg.id, result: { stopReason: 'end_turn' } });",
       ].join("\n"),
     });
-    await createCursorProvider({
+    const result = await createCursorProvider({
       dataDir: root,
       command: [process.execPath, script],
     }).adapter.execute(
       {
         ...request(),
-        model: "gpt-5.2",
+        model: "composer-2.5",
         workspace: acpWorkspace(root),
       },
       { signal: new AbortController().signal, emit: async () => {} }
     );
+    expect(result).toEqual({
+      stopReason: "completed",
+      error: null,
+      summary: null,
+      usage: null,
+      nextSession: { id: "saved" },
+    });
     const received = await readRecordedFrames(logFile);
+    expect(received.map((frame) => frame.method)).toEqual([
+      "initialize",
+      "session/new",
+      "session/set_config_option",
+      "session/prompt",
+    ]);
     expect(received[2]?.params).toMatchObject({
       configId: "model",
-      value: "gpt-5.2",
+      value: "composer-2.5",
     });
   });
 });
 
-describe("Cursor readiness and models", () => {
-  it("accepts an authenticated status object and ignores account fields it does not need", async () => {
+describe("Cursor readiness", () => {
+  it("accepts authenticated status JSON, ignores extra account fields, and does not misclassify exit-0 stderr JSON notes", async () => {
     const root = await folders.make("cursor-ready-");
-    const program = await createProbeFixture(root);
+    const program = await createStatusFixture(root);
     const signal = new AbortController().signal;
-    const provider = createCursorProvider({
-      dataDir: root,
-      command: [process.execPath, program, "ready-json"],
-    });
-    await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-      status: "ready",
-      reason: null,
-    });
+    for (const [id, mode] of [
+      ["cursor-ready-bool", "ready-json"],
+      ["cursor-ready-status", "ready-status-field"],
+      ["cursor-ready-stderr-note", "ready-plain-with-stderr-json-note"],
+    ] as const) {
+      const provider = createCursorProvider({
+        dataDir: root,
+        id,
+        command: [process.execPath, program, mode],
+      });
+      await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
+        status: "ready",
+        reason: null,
+      });
+    }
   });
 
-  it("falls back to a plain logged-in line when the format flag is rejected", async () => {
+  it("falls back to plain status when --format is rejected, without misclassifying benign auth notes", async () => {
     const root = await folders.make("cursor-plain-");
-    const program = await createProbeFixture(root);
+    const program = await createStatusFixture(root);
     const signal = new AbortController().signal;
-    const provider = createCursorProvider({
-      dataDir: root,
-      command: [process.execPath, program, "format-rejected"],
-    });
-    await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-      status: "ready",
-      reason: null,
-    });
+    for (const [id, mode] of [
+      ["cursor-plain", "format-rejected"],
+      ["cursor-plain-note", "format-rejected-auth-note"],
+    ] as const) {
+      const provider = createCursorProvider({
+        dataDir: root,
+        id,
+        command: [process.execPath, program, mode],
+      });
+      await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
+        status: "ready",
+        reason: null,
+      });
+    }
   });
 
-  it("reports product_login_missing for a signed-out object, a plain refusal, and an auth error", async () => {
+  it("reports product_login_missing for signed-out JSON (exit 0 and non-zero), plain refusals, and auth errors", async () => {
     const root = await folders.make("cursor-signed-out-");
-    const program = await createProbeFixture(root);
+    const program = await createStatusFixture(root);
     const signal = new AbortController().signal;
     for (const [id, mode] of [
       ["cursor-out", "signed-out-json"],
+      ["cursor-out-stderr-json", "signed-out-json-stderr"],
+      ["cursor-out-nonzero", "signed-out-json-nonzero"],
+      ["cursor-out-error-nonzero", "signed-out-error-json-nonzero"],
+      ["cursor-out-mixed-nonzero", "mixed-json-and-plain-signed-out-nonzero"],
       ["cursor-plain-out", "signed-out-plain"],
       ["cursor-auth", "auth-required"],
     ] as const) {
@@ -314,12 +377,24 @@ describe("Cursor readiness and models", () => {
     }
   });
 
-  it("fails closed on an unknown status object or a non-auth failure", async () => {
+  it("fails closed with check_failed on unknown JSON, benign exit-0 auth notes, stderr-only ready JSON, and non-zero exits even with positive output", async () => {
     const root = await folders.make("cursor-fail-closed-");
-    const program = await createProbeFixture(root);
+    const program = await createStatusFixture(root);
     const signal = new AbortController().signal;
+    const warnSpy = folders.acquire(
+      () => vi.spyOn(console, "warn").mockImplementation(() => {}),
+      async (spy) => {
+        spy.mockRestore();
+      },
+      "console.warn spy"
+    );
+
     for (const [id, mode] of [
       ["cursor-unknown", "unknown-json"],
+      ["cursor-unknown-note", "unknown-json-auth-note"],
+      ["cursor-stderr-ready", "stderr-ready-json"],
+      ["cursor-nonzero-json", "nonzero-positive-json"],
+      ["cursor-nonzero-plain", "nonzero-positive-plain"],
       ["cursor-broken", "broken"],
     ] as const) {
       const provider = createCursorProvider({
@@ -332,44 +407,20 @@ describe("Cursor readiness and models", () => {
         reason: "check_failed",
       });
     }
+    const logged = warnSpy.mock.calls.map(([message]) => String(message ?? ""));
+    expect(logged.some((line) => line.includes("cursor-unknown"))).toBe(true);
+    expect(logged.some((line) => line.includes("cursor-unknown-note"))).toBe(
+      true
+    );
+    expect(logged.some((line) => line.includes("cursor-nonzero-json"))).toBe(
+      true
+    );
+    expect(logged.some((line) => line.includes("cursor-broken"))).toBe(true);
   });
 
-  it("reads dash, JSON, and bullet model lists and rejects help text and a missing program", async () => {
-    const root = await folders.make("cursor-models-");
-    const program = await createProbeFixture(root);
+  it("reports program_missing when the binary does not exist", async () => {
+    const root = await folders.make("cursor-missing-");
     const signal = new AbortController().signal;
-    const dashed = createCursorProvider({
-      dataDir: root,
-      id: "cursor-dash",
-      command: [process.execPath, program, "models-dash"],
-    });
-    await expect(dashed.listModels?.(signal)).resolves.toEqual([
-      { id: "auto", label: "Automatic" },
-    ]);
-    const json = createCursorProvider({
-      dataDir: root,
-      id: "cursor-json",
-      command: [process.execPath, program, "models-json"],
-    });
-    await expect(json.listModels?.(signal)).resolves.toEqual([
-      { id: "auto", label: "Auto" },
-    ]);
-    const bullet = createCursorProvider({
-      dataDir: root,
-      id: "cursor-bullet",
-      command: [process.execPath, program, "models-bullet"],
-    });
-    await expect(bullet.listModels?.(signal)).rejects.toThrow(
-      "Cursor returned no models"
-    );
-    const help = createCursorProvider({
-      dataDir: root,
-      id: "cursor-help",
-      command: [process.execPath, program, "models-help"],
-    });
-    await expect(help.listModels?.(signal)).rejects.toThrow(
-      "Cursor returned no models"
-    );
     const missing = createCursorProvider({
       dataDir: root,
       id: "cursor-missing",
@@ -379,5 +430,192 @@ describe("Cursor readiness and models", () => {
       status: "not_ready",
       reason: "program_missing",
     });
+  });
+});
+
+describe("Cursor ACP model discovery", () => {
+  it("lists full selectable models via cursor/list_available_models without mutating model settings", async () => {
+    const root = await folders.make("cursor-models-ext-");
+    const { script, logFile } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-1', configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Auto' }] }] } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }, { value: 'composer-2.5', name: 'Composer 2.5', configOptions: [] }, { value: 'claude-haiku-4-5', name: 'Haiku 4.5', configOptions: [] }] } });",
+      ].join("\n"),
+    });
+    const provider = createCursorProvider({
+      dataDir: root,
+      command: [process.execPath, script],
+    });
+    await expect(
+      provider.listModels?.(new AbortController().signal)
+    ).resolves.toEqual([
+      { id: "default", label: "Auto" },
+      { id: "composer-2.5", label: "Composer 2.5" },
+      { id: "claude-haiku-4-5", label: "Haiku 4.5" },
+    ]);
+    const received = await readRecordedFrames(logFile);
+    expect(received.map((frame) => frame.method)).toEqual([
+      "initialize",
+      "session/new",
+      "cursor/list_available_models",
+    ]);
+    expect(received[0]?.params).toMatchObject({
+      clientCapabilities: {
+        _meta: { parameterizedModelPicker: true },
+      },
+    });
+    expect(received[1]?.params).toMatchObject({ mcpServers: [] });
+  });
+
+  it("falls back to session/new configOptions (including grouped options and config_option_update) when cursor/list_available_models is unsupported", async () => {
+    const root = await folders.make("cursor-models-config-");
+    const { script, logFile } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') {",
+        "    out({ method: 'session/update', params: { sessionId: 'probe-2', update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Auto' }, { group: 'Featured', name: 'Featured', options: [{ value: 'composer-2.5', name: 'Composer 2.5' }] }] }] } } });",
+        "    out({ id: msg.id, result: { sessionId: 'probe-2', configOptions: [] } });",
+        "  }",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, error: { code: -32601, message: 'Method not found' } });",
+      ].join("\n"),
+    });
+    const provider = createCursorProvider({
+      dataDir: root,
+      command: [process.execPath, script],
+    });
+    await expect(
+      provider.listModels?.(new AbortController().signal)
+    ).resolves.toEqual([
+      { id: "default", label: "Auto" },
+      { id: "composer-2.5", label: "Composer 2.5" },
+    ]);
+    const received = await readRecordedFrames(logFile);
+    expect(received.map((frame) => frame.method)).toEqual([
+      "initialize",
+      "session/new",
+      "cursor/list_available_models",
+    ]);
+  });
+
+  it("falls back to session/new models.availableModels when configOptions has no model entry", async () => {
+    const root = await folders.make("cursor-models-available-");
+    const { script } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-3', models: { currentModelId: 'default', availableModels: [{ modelId: 'default', name: 'Auto' }, { modelId: 'grok-4.6', name: 'Grok 4.6' }] }, configOptions: [] } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, error: { code: -32601, message: 'Method not found' } });",
+      ].join("\n"),
+    });
+    const provider = createCursorProvider({
+      dataDir: root,
+      command: [process.execPath, script],
+    });
+    await expect(
+      provider.listModels?.(new AbortController().signal)
+    ).resolves.toEqual([
+      { id: "default", label: "Auto" },
+      { id: "grok-4.6", label: "Grok 4.6" },
+    ]);
+  });
+
+  it("fails closed without fallback on non--32601 RPC errors and redacts raw peer error messages", async () => {
+    const root = await folders.make("cursor-models-rpc-error-");
+    const { script } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-err', configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Auto' }] }] } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, error: { code: -32000, message: 'secret-account-token-xyz' } });",
+      ].join("\n"),
+    });
+    const listModels = createCursorProvider({
+      dataDir: root,
+      id: "cursor-rpc-err",
+      command: [process.execPath, script],
+    }).listModels;
+    if (!listModels) throw new Error("listModels missing");
+    await expect(listModels(new AbortController().signal)).rejects.toThrow(
+      /^Cursor model probe rejected \(code -32000\)$/
+    );
+  });
+
+  it("rejects malformed or empty catalog responses and cancels unexpected permission requests during probe", async () => {
+    const root = await folders.make("cursor-models-fail-");
+    const malformed = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-bad' } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: '', name: 'Broken' }] } });",
+      ].join("\n"),
+    });
+    await expect(
+      createCursorProvider({
+        dataDir: root,
+        id: "cursor-malformed",
+        command: [process.execPath, malformed.script],
+      }).listModels?.(new AbortController().signal)
+    ).rejects.toThrow("ACP model catalog returned an unexpected shape");
+
+    const emptyRoot = await folders.make("cursor-models-empty-");
+    const empty = await writeRecordingAcpPeer(emptyRoot, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-empty' } });",
+        "  else if (msg.method === 'cursor/list_available_models') {",
+        "    promptId = msg.id;",
+        "    out({ id: 99, method: 'session/request_permission', params: { sessionId: 'probe-empty', options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }] } });",
+        "  } else if (msg.id === 99) {",
+        "    out({ id: promptId, result: { models: [] } });",
+        "  }",
+      ].join("\n"),
+    });
+    await expect(
+      createCursorProvider({
+        dataDir: emptyRoot,
+        id: "cursor-empty",
+        command: [process.execPath, empty.script],
+      }).listModels?.(new AbortController().signal)
+    ).rejects.toThrow("Cursor returned no models");
+    const emptyFrames = await readRecordedFrames(empty.logFile);
+    expect(emptyFrames).toContainEqual({
+      jsonrpc: "2.0",
+      id: 99,
+      result: { outcome: { outcome: "cancelled" } },
+    });
+  });
+
+  it("reports an abort error and cleans up when the model probe signal aborts in flight", async () => {
+    const root = await folders.make("cursor-models-abort-");
+    const readyFile = path.join(root, "probe-waiting");
+    const { script } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-wait' } });",
+        `  else if (msg.method === 'cursor/list_available_models') { appendFileSync(${JSON.stringify(readyFile)}, 'ready\\n'); }`,
+      ].join("\n"),
+    });
+    const controller = new AbortController();
+    const listModels = createCursorProvider({
+      dataDir: root,
+      id: "cursor-abort",
+      command: [process.execPath, script],
+    }).listModels;
+    if (!listModels) throw new Error("listModels missing");
+    const pending = awaitedLater(listModels(controller.signal));
+    await vi.waitFor(
+      async () => {
+        await access(readyFile);
+      },
+      { timeout: 5_000 }
+    );
+    controller.abort();
+    await expect(pending).rejects.toThrow("Cursor model probe aborted");
   });
 });

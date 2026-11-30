@@ -1,5 +1,4 @@
 import os from "node:os";
-import { stripVTControlCharacters } from "node:util";
 import type {
   ProviderConnection,
   ProviderReadinessCheck,
@@ -12,26 +11,15 @@ import {
   runProbe,
 } from "./process.ts";
 import {
+  classifyPlainLogin,
   extractJsonObject,
-  hasPositiveLoginLine,
   hostProviderEnvironment,
   isAuthProblem,
-  isExplicitlySignedOut,
   parseCliModels,
   probeErrorFields,
+  probeWithFormatFallback,
 } from "./host-cli.ts";
 import { runAcpSession } from "./acp-session.ts";
-
-/** 구버전 Kiro CLI가 `--format` 옵션을 알지 못해 거절했는지 판단한다. */
-const rejectedFormatFlag = (error: unknown): boolean => {
-  const detail = probeErrorFields(error);
-  if (detail.code === "ENOENT") return false;
-  const clean = stripVTControlCharacters(`${detail.stdout}\n${detail.stderr}`);
-  return (
-    /--format\b/i.test(clean) &&
-    /unexpected|unknown|unrecognized|invalid/i.test(clean)
-  );
-};
 
 function hasNonEmptyValue(value: unknown): boolean {
   if (typeof value === "string") return value.trim().length > 0;
@@ -70,20 +58,6 @@ function classifyWhoamiJson(
   )
     return "ready";
   return "unknown";
-}
-
-function classifyPlainWhoami(
-  stdout: string,
-  stderr: string,
-  connectionId: string
-): ProviderReadinessCheck {
-  if (isExplicitlySignedOut(`${stdout}\n${stderr}`))
-    return { status: "not_ready", reason: "product_login_missing" };
-  if (hasPositiveLoginLine(stdout)) return { status: "ready", reason: null };
-  console.warn(
-    `[provider] the ${connectionId} readiness check returned an unexpected response`
-  );
-  return { status: "not_ready", reason: "check_failed" };
 }
 
 function classifyProbeFailure(
@@ -130,26 +104,6 @@ export function createKiroProvider(options: {
       maxBuffer: 1024 * 1024,
     });
 
-  /** `--format json`을 우선 시도하고, 구버전 CLI가 `--format`을 거절하면 같은 시한 안에서 평문 인자로 한 번 fallback한다. */
-  async function probeWithFormatFallback(
-    jsonArgs: string[],
-    plainArgs: string[],
-    signal: AbortSignal
-  ): Promise<{ stdout: string; stderr: string; usedPlain: boolean }> {
-    const deadline = AbortSignal.any([
-      signal,
-      AbortSignal.timeout(probeTimeoutMs),
-    ]);
-    try {
-      const output = await probe(jsonArgs, deadline);
-      return { ...output, usedPlain: false };
-    } catch (error) {
-      if (deadline.aborted || !rejectedFormatFlag(error)) throw error;
-      const output = await probe(plainArgs, deadline);
-      return { ...output, usedPlain: true };
-    }
-  }
-
   const adapter: ProviderConnection["adapter"] = {
     capabilities: {
       steer: false,
@@ -164,6 +118,7 @@ export function createKiroProvider(options: {
     async checkReadiness(signal) {
       try {
         const result = await probeWithFormatFallback(
+          probe,
           ["whoami", "--format", "json"],
           ["whoami"],
           signal
@@ -181,7 +136,7 @@ export function createKiroProvider(options: {
             return { status: "not_ready", reason: "check_failed" };
           }
         }
-        return classifyPlainWhoami(result.stdout, result.stderr, connectionId);
+        return classifyPlainLogin(result.stdout, result.stderr, connectionId);
       } catch (error) {
         return classifyProbeFailure(error, connectionId);
       }
@@ -211,6 +166,7 @@ export function createKiroProvider(options: {
     models: [],
     async listModels(signal) {
       const { stdout } = await probeWithFormatFallback(
+        probe,
         ["chat", "--list-models", "--format", "json"],
         ["chat", "--list-models"],
         signal

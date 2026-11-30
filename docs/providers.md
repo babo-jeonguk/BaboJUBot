@@ -10,7 +10,7 @@
 | Antigravity | 1.5.4(가짜 상류로 합성 확인) | 실행마다 `agy acp`(Agent Client Protocol) 세션 하나 | 첫 입력 앞에 추가 | 미지원 |
 | Kiro CLI | 3.6.2(단건 한 턴 확인; 도구·계약은 합성 검증) | 실행마다 `kiro-cli acp`(Agent Client Protocol) 세션 하나 | 첫 입력 앞에 추가 | 미지원 |
 | Grok Build | 1.0.92(단건 한 턴 확인; 도구·계약은 합성 검증) | 실행마다 `grok agent --no-leader stdio`(Agent Client Protocol) 세션 하나 | 첫 입력 앞에 추가 | 미지원 |
-| Cursor Agent | 합성 계약만. 실CLI 한 턴은 아직 확인하지 않음 | 실행마다 `agent acp`(Agent Client Protocol) 세션 하나. 목록은 `auto`만 보이고, 그 값은 세션에 `default[]`로 넣는다 | 첫 입력 앞에 추가 | 미지원 |
+| Cursor Agent | 합성 계약만. 실CLI 한 턴은 아직 확인하지 않음 | 실행마다 `agent acp`(Agent Client Protocol) 세션 하나. `initialize`에서 `parameterizedModelPicker: true`를 협상하고, 모델 목록은 짧은 ACP 프로브(`cursor/list_available_models`, 미지원 시 `session/new`의 `configOptions`·`models.availableModels`)로 읽는다. 예전 `auto` 값은 `default`로 호환 매핑한다 | 첫 입력 앞에 추가 | 미지원 |
 
 Kiro CLI(`~/.kiro`), Grok Build(`grok login`, `~/.grok`), Cursor Agent(`agent login`, `~/.cursor`)는 이 컴퓨터에 이미 있는 로그인을 쓴다. HOME을 제품 폴더로 바꾸면 그 로그인이 보이지 않으므로, 이 컴퓨터의 기존 로그인을 쓰는 연결은 사용자 HOME·`XDG_CONFIG_HOME`·`XDG_DATA_HOME`·`XDG_STATE_HOME`·`DBUS_SESSION_BUS_ADDRESS`를 그대로 두고 `PATH` 앞에 `~/.local/bin`을 둔다(`kiro:work`·`grok:work`·`cursor:work`처럼 별칭을 붙여도 같은 호스트 로그인을 쓴다). 조직 도구는 작업 폴더나 `~/.kiro`·`~/.grok`·`~/.cursor`에 토큰을 쓰지 않고 ACP `session/new`와 `session/load`의 MCP 서버로 그 실행 시도에만 넘긴다. 고른 모델은 세션이 알린 `configOptions`의 모델 항목으로 `session/set_config_option`(과도기·구버전은 `session/set_model`)으로 정하며, 거절되면 실행하지 않는다. 도구 허락은 그 세션에서 `allow_once`를 우선 선택하며, 취소된 실행에 뒤늦게 온 요청은 `cancelled`로 거절한다. 이전 세션을 이어 가지 못하면 새 세션으로 시작한다. 격리 실행(컨테이너·인증 중계)은 아직 없으며, 격리 스위치를 켜면 이 컴퓨터로 우회하지 않고 `준비안됨`(`격리 실행 미지원`)으로 거부한다.
 
@@ -41,7 +41,7 @@ OpenCode는 시스템 설정을 끌 방법이 없어, `/etc/opencode`가 있으�
 제품 폴더는 `BABOJUBOT_HOME`으로 정한다. 지정하지 않으면 저장소의 Git 제외 로컬 데이터 폴더를 쓴다. 개인 설정·로그인 파일을 복사하지 않는다. 저장소 루트에서 실행한다.
 
 ```bash
-pnpm provider:login claude   # codex, opencode, antigravity, kiro, grok, claude:work
+pnpm provider:login claude   # codex, opencode, antigravity, kiro, grok, cursor, claude:work
 ```
 
 실행 시도와 같은 환경으로 프로그램의 로그인을 띄운다. 로그인은 연결 폴더(`providers/<연결>`)에 하며 모든 조직이 그 로그인을 쓴다(아래 조직별 제품 폴더). Kiro CLI(`~/.kiro`), Grok Build(`~/.grok`), Cursor Agent(`~/.cursor`)는 예외로, 이 컴퓨터의 기존 로그인을 그대로 쓴다. Claude는 화면에 나온 토큰을 붙여 넣으면 연결 폴더에 0600으로 저장한다. 입력이 터미널이면 붙여 넣는 토큰은 화면에 보이지 않고, 끝나면 터미널을 원래 상태로 되돌린다. 빈 입력은 저장 없이 건너뛰고, Ctrl-C는 저장 없이 `Login cancelled.`와 종료 코드 130으로 끝난다. 파이프로 넣은 입력은 그대로 읽는다. 토큰은 명령 인수·Git·이슈에 넣지 않는다. 무료 모델 제공자는 OpenCode 로그인 없이 쓸 수 있다.
@@ -129,7 +129,7 @@ Codex app-server의 모델 목록·실행 시도·로그인 갱신은 같은 연
 
 실행 시도는 프로그램이 스스로 끝날 때 끝난다. Claude는 첫 턴의 결과를 받으면 입력만 닫는다. Claude는 메인 대화가 띄운 백그라운드 명령(`run_in_background`)이 끝나거나 시간 한도(기본 30분, `timeout`으로 최대 2시간)에 닿을 때까지 열려 있다가 그 결과로 한 턴 더 하고 끝나며([Claude 문서](https://code.claude.com/docs/en/headless.md#background-tasks-at-exit)), 실행 시도는 마지막 턴의 결과로 끝난다. 토큰은 턴마다 더하고 비용은 마지막 결과의 누계를 쓴다. 기다리는 동안 활동에 `백그라운드 작업이 끝나기를 기다립니다.`가 보이고, 끼워 넣기는 받지 않으며, 취소는 위 순서대로 백그라운드 명령까지 끝낸다. Codex·OpenCode·Antigravity·Kiro CLI·Grok Build·Cursor Agent는 아직 첫 턴의 끝에서 프로그램을 닫으므로 백그라운드로 남긴 명령은 함께 끝나고, 끝났다고 다시 깨우지 않는다(#125). 작업자 지침은 결과가 필요한 명령의 결과를 같은 실행 시도 안에서 받게 하고, 턴을 끝내면 실행 시도가 끝나는 프로바이더도 있음을 알린다. 열린 백그라운드 작업은 Claude가 바뀔 때마다 내는 살아 있는 백그라운드 작업 목록(`background_tasks_changed`)으로 판단하고, 기다리는 서브에이전트 같은 foreground 일은 세지 않는다. 그 목록에 작업이 남은 채 프로그램이 끝나면(종료 코드와 상관없이) 실행 시도를 실패로 끝내고 세션을 저장하지 않는다. 이미 보고된 턴의 사용량과 로그인 문제 판정은 남긴다. 결과를 한 번도 내지 않고 끝났으면 사용량은 아래처럼 Claude가 남긴 비용 행으로 센다.
 
-MCP bearer는 Claude의 임시 0600 파일, Codex·OpenCode의 자식 환경, Antigravity·Kiro CLI·Grok Build·Cursor Agent의 ACP `session/new`와 `session/load`(`mcpServers`, 입력으로만 전달)로 넘긴다. Kiro CLI·Grok Build·Cursor Agent는 작업 폴더나 `~/.kiro`·`~/.grok`에 토큰을 쓰지 않는다. 명령 인수에는 넣지 않는다. Antigravity는 더 이상 작업 폴더에 `.agents/mcp_config.json`을 쓰지 않는다(agy 1.5.4는 그 파일을 읽지 않는 것으로 보였다, 합성 확인). 예전 판이 남긴 제품 소유 표시가 있는 파일과 임시 파일만 서버 시작 때 지우며, 표시가 없는 파일은 건드리지 않는다. 지울 때는 이름으로 지우지 않고 이 호출만 아는 이름으로 옮겨 다시 확인한 것만 지우므로, 확인한 뒤 같은 이름에 저장된 사용자 설정은 되돌리고 정리하지 못한 것으로 기록한다. 지우지 못한 까닭은 정리 프로세스가 정해진 값(표시 없음·일반 파일 아님·확인 중 바뀜·되돌림·옮긴 이름으로 남김 등)과 그 이름으로만 알리고, 서버 기록에는 그 값과 따옴표로 감싼 이름만 남는다. 실제 모델이 그 도구를 부르는지는 실제 구독으로 확인하지 않았다.
+MCP bearer는 Claude의 임시 0600 파일, Codex·OpenCode의 자식 환경, Antigravity·Kiro CLI·Grok Build·Cursor Agent의 ACP `session/new`와 `session/load`(`mcpServers`, 입력으로만 전달)로 넘긴다. Kiro CLI·Grok Build·Cursor Agent는 작업 폴더나 `~/.kiro`·`~/.grok`·`~/.cursor`에 토큰을 쓰지 않는다. 명령 인수에는 넣지 않는다. Antigravity는 더 이상 작업 폴더에 `.agents/mcp_config.json`을 쓰지 않는다(agy 1.5.4는 그 파일을 읽지 않는 것으로 보였다, 합성 확인). 예전 판이 남긴 제품 소유 표시가 있는 파일과 임시 파일만 서버 시작 때 지우며, 표시가 없는 파일은 건드리지 않는다. 지울 때는 이름으로 지우지 않고 이 호출만 아는 이름으로 옮겨 다시 확인한 것만 지우므로, 확인한 뒤 같은 이름에 저장된 사용자 설정은 되돌리고 정리하지 못한 것으로 기록한다. 지우지 못한 까닭은 정리 프로세스가 정해진 값(표시 없음·일반 파일 아님·확인 중 바뀜·되돌림·옮긴 이름으로 남김 등)과 그 이름으로만 알리고, 서버 기록에는 그 값과 따옴표로 감싼 이름만 남는다. 실제 모델이 그 도구를 부르는지는 실제 구독으로 확인하지 않았다.
 
 OpenCode는 실행마다 설정 폴더(`OPENCODE_CONFIG_DIR`)의 `plugins/`에 제품 plugin을 써 넣는다. plugin은 공개 도구 API(`ctx.tool.transform`)로 조직 도구의 실행만 바꿔, 원래 실행처럼 권한을 확인한 뒤 호출 신원(세션·assistant 메시지·도구 호출 ID)으로 만든 같은 호출 키를 MCP `params._meta`에 넣어 보낸다. 도구 입력은 바꾸지 않고, 호출 신원이 없으면 보내지 않는다. 조직 도구 연결에는 `babojubot-call-key: required` header를 붙여, plugin이 적용되지 않아 키 없이 온 쓰기를 서버가 효과 없이 거부한다. 2.2.6에서 실제 프로그램과 이 컴퓨터의 가짜 모델로 병렬 호출·다음 메시지 호출의 키가 서로 다르고 입력이 그대로임을 확인했다(#150, `apps/server/test/opencode-real-cli.test.ts`). 근거와 보장 범위는 [#150 조사](research/issue-150-references.md)에 있다.
 
@@ -223,7 +223,7 @@ Claude Code·Codex·Antigravity는 셸 명령을 새 세션(새 프로세스 그
 
 ```bash
 BABOJUBOT_HOME="$product_root" node scripts/provider-smoke.mjs claude --allow-live
-# codex, opencode, antigravity, kiro, grok도 같은 위치 인수로 선택
+# codex, opencode, antigravity, kiro, grok, cursor도 같은 위치 인수로 선택
 # BABOJUBOT_CODEX_MODE=exec 선택; Codex·Antigravity·Kiro CLI·Grok Build·Cursor Agent는 BABOJUBOT_SMOKE_MODEL=<가장 저렴한 모델 ID> 지정
 ```
 

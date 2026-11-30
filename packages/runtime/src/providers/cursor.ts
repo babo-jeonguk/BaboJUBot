@@ -1,7 +1,5 @@
 import os from "node:os";
-import { stripVTControlCharacters } from "node:util";
 import type {
-  ModelOption,
   ProviderConnection,
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
@@ -12,87 +10,73 @@ import {
   runProbe,
 } from "./process.ts";
 import {
+  classifyPlainLogin,
   extractJsonObject,
-  hasPositiveLoginLine,
   hostProviderEnvironment,
   isAuthProblem,
   isExplicitlySignedOut,
-  parseCliModels,
   probeErrorFields,
+  probeWithFormatFallback,
+  stripJsonObjects,
 } from "./host-cli.ts";
-import { runAcpSession } from "./acp-session.ts";
+import { probeAcpModels, runAcpSession } from "./acp-session.ts";
 
-/** Cursor CLI가 `--format`을 몰라 거절했는지 판단한다. */
-const rejectedFormatFlag = (error: unknown): boolean => {
-  const detail = probeErrorFields(error);
-  if (detail.code === "ENOENT") return false;
-  const clean = stripVTControlCharacters(`${detail.stdout}\n${detail.stderr}`);
-  return (
-    /--format\b/i.test(clean) &&
-    /unexpected|unknown|unrecognized|invalid/i.test(clean)
-  );
+/**
+ * Cursor ACP의 매개변수화 모델 선택기 협상 메타데이터.
+ * 이를 보내야 Cursor ACP가 `default[]`·`gpt-5.4[...]` 대신 `default`·`composer-2.5` 같은 일반 ACP 모델 ID를 반환한다.
+ */
+const cursorClientCapabilityMeta = {
+  parameterizedModelPicker: true,
 };
 
 /**
  * `agent status --format json`을 3상태로 판정한다(fail-closed).
  * `isAuthenticated`가 있으면 그 값만 보고, 없을 때만 status·문구로 가른다.
+ * 종료 코드 0에서는 `isExplicitlySignedOut`만 적용하고(`allowAuthHeuristic: false`),
+ * 비정상 종료에서만 넓은 인증 오류 휴리스틱(`isAuthProblem`)을 허용한다.
  */
 function classifyStatusJson(
-  parsed: Record<string, unknown>
+  parsed: Record<string, unknown>,
+  options: { allowAuthHeuristic: boolean }
 ): "ready" | "signed_out" | "unknown" {
   if (parsed.isAuthenticated === true) return "ready";
   if (parsed.isAuthenticated === false) return "signed_out";
   if (parsed.status === "authenticated") return "ready";
   if (parsed.status === "unauthenticated") return "signed_out";
-  if (
-    typeof parsed.message === "string" &&
-    (isExplicitlySignedOut(parsed.message) || isAuthProblem(parsed.message))
-  )
-    return "signed_out";
+  for (const field of [parsed.message, parsed.error]) {
+    if (typeof field !== "string") continue;
+    if (isExplicitlySignedOut(field)) return "signed_out";
+    if (options.allowAuthHeuristic && isAuthProblem(field)) return "signed_out";
+  }
   return "unknown";
 }
 
-function readinessFromOutput(
-  stdout: string,
-  stderr: string
-): ProviderReadinessCheck | undefined {
-  const parsed = extractJsonObject(stdout) ?? extractJsonObject(stderr);
-  if (parsed) {
-    const verdict = classifyStatusJson(parsed);
-    if (verdict === "ready") return { status: "ready", reason: null };
-    if (verdict === "signed_out")
-      return { status: "not_ready", reason: "product_login_missing" };
-    return { status: "not_ready", reason: "check_failed" };
-  }
-  const text = `${stdout}\n${stderr}`;
-  if (isExplicitlySignedOut(text) || isAuthProblem(text))
+function classifyProbeFailure(
+  error: unknown,
+  connectionId: string
+): ProviderReadinessCheck {
+  const detail = probeErrorFields(error);
+  if (detail.code === "ENOENT")
+    return { status: "not_ready", reason: "program_missing" };
+  const parsedStdout = extractJsonObject(detail.stdout);
+  const parsedStderr = extractJsonObject(detail.stderr);
+  if (
+    (parsedStdout &&
+      classifyStatusJson(parsedStdout, { allowAuthHeuristic: true }) ===
+        "signed_out") ||
+    (parsedStderr &&
+      classifyStatusJson(parsedStderr, { allowAuthHeuristic: true }) ===
+        "signed_out")
+  )
     return { status: "not_ready", reason: "product_login_missing" };
-  if (hasPositiveLoginLine(stdout)) return { status: "ready", reason: null };
-  return undefined;
-}
-
-/**
- * `agent models` 출력. JSON·글머리 목록을 먼저 읽고, 없으면 `id - 설명` 줄을 읽는다.
- * 안내 문장과 로그인 오류는 모델이 아니다.
- */
-export function parseCursorModelList(stdout: string): ModelOption[] {
-  const parsed = parseCliModels(stdout);
-  if (parsed.length > 0) return parsed;
-  const seen = new Set<string>();
-  const models: ModelOption[] = [];
-  for (const row of stripVTControlCharacters(stdout).split("\n")) {
-    const match =
-      /^\s*([A-Za-z][A-Za-z0-9._:/-]*[A-Za-z0-9])(?:\s+-\s+(\S.*?))?\s*$/.exec(
-        row
-      );
-    const id = match?.[1];
-    if (!id || seen.has(id)) continue;
-    if (id !== "auto" && !/[\d._:/-]/.test(id)) continue;
-    seen.add(id);
-    const label = match?.[2]?.trim();
-    models.push({ id, label: label && label.length > 0 ? label : id });
-  }
-  return models;
+  // JSON 키(`isAuthenticated`)의 오탐을 막기 위해 JSON 객체 구간만 제거하고 같은 스트림의 평문 오류 줄은 검사한다.
+  const plainText = `${stripJsonObjects(detail.stdout)}\n${stripJsonObjects(detail.stderr)}`;
+  if (isAuthProblem(plainText))
+    return { status: "not_ready", reason: "product_login_missing" };
+  console.warn(
+    `[provider] the ${connectionId} readiness check failed (${probeEnding(error)})`
+  );
+  return { status: "not_ready", reason: "check_failed" };
 }
 
 /**
@@ -120,23 +104,6 @@ export function createCursorProvider(options: {
       maxBuffer: 1024 * 1024,
     });
 
-  /** `--format json`을 우선 시도하고, 구버전 CLI가 `--format`을 거절하면 같은 시한 안에서 평문 `status`로 한 번 fallback한다. */
-  async function probeStatus(signal: AbortSignal): Promise<{
-    stdout: string;
-    stderr: string;
-  }> {
-    const deadline = AbortSignal.any([
-      signal,
-      AbortSignal.timeout(probeTimeoutMs),
-    ]);
-    try {
-      return await probe(["status", "--format", "json"], deadline);
-    } catch (error) {
-      if (deadline.aborted || !rejectedFormatFlag(error)) throw error;
-      return await probe(["status"], deadline);
-    }
-  }
-
   const adapter: ProviderConnection["adapter"] = {
     capabilities: {
       steer: false,
@@ -150,28 +117,42 @@ export function createCursorProvider(options: {
     loginCommand: `pnpm provider:login ${connectionId}`,
     async checkReadiness(signal) {
       try {
-        const { stdout, stderr } = await probeStatus(signal);
-        const readiness = readinessFromOutput(stdout, stderr);
-        if (readiness) return readiness;
-        console.warn(
-          `[provider] the ${connectionId} readiness check returned an unexpected response`
+        const result = await probeWithFormatFallback(
+          probe,
+          ["status", "--format", "json"],
+          ["status"],
+          signal
         );
-        return { status: "not_ready", reason: "check_failed" };
+        if (!result.usedPlain) {
+          const parsedStdout = extractJsonObject(result.stdout);
+          if (parsedStdout) {
+            const verdict = classifyStatusJson(parsedStdout, {
+              allowAuthHeuristic: false,
+            });
+            if (verdict === "ready") return { status: "ready", reason: null };
+            if (verdict === "signed_out")
+              return { status: "not_ready", reason: "product_login_missing" };
+            console.warn(
+              `[provider] the ${connectionId} readiness check returned an unexpected JSON shape`
+            );
+            return { status: "not_ready", reason: "check_failed" };
+          }
+          const parsedStderr = extractJsonObject(result.stderr);
+          if (
+            parsedStderr &&
+            classifyStatusJson(parsedStderr, { allowAuthHeuristic: false }) ===
+              "signed_out"
+          )
+            return { status: "not_ready", reason: "product_login_missing" };
+        }
+        return classifyPlainLogin(result.stdout, result.stderr, connectionId);
       } catch (error) {
-        const detail = probeErrorFields(error);
-        if (detail.code === "ENOENT")
-          return { status: "not_ready", reason: "program_missing" };
-        const readiness = readinessFromOutput(detail.stdout, detail.stderr);
-        if (readiness) return readiness;
-        console.warn(
-          `[provider] the ${connectionId} readiness check failed (${probeEnding(error)})`
-        );
-        return { status: "not_ready", reason: "check_failed" };
+        return classifyProbeFailure(error, connectionId);
       }
     },
     execute(request, control) {
-      // `agent models`의 auto는 세션 설정에 없는 id다. Auto 옵션의 값은 default[]이다.
-      const model = request.model === "auto" ? "default[]" : request.model;
+      // 예전 CLI 카탈로그 id(`auto`)로 저장된 값은 매개변수화 ACP의 Auto id(`default`)로 호환 매핑한다.
+      const model = request.model === "auto" ? "default" : request.model;
       return runAcpSession(
         {
           logName: "Cursor",
@@ -180,6 +161,7 @@ export function createCursorProvider(options: {
           command,
           args: ["acp"],
           env: env(),
+          clientCapabilityMeta: cursorClientCapabilityMeta,
         },
         model === request.model ? request : { ...request, model },
         control
@@ -194,12 +176,21 @@ export function createCursorProvider(options: {
     adapter,
     models: [],
     async listModels(signal) {
-      const { stdout } = await probe(["models"], signal);
-      const auto = parseCursorModelList(stdout).find(
-        (model) => model.id === "auto"
+      const models = await probeAcpModels(
+        {
+          logName: "Cursor",
+          dataDir: options.dataDir,
+          connectionId,
+          command,
+          args: ["acp"],
+          env: env(),
+          clientCapabilityMeta: cursorClientCapabilityMeta,
+          catalogExtensionMethod: "cursor/list_available_models",
+        },
+        signal
       );
-      if (!auto) throw new Error("Cursor returned no models");
-      return [auto];
+      if (models.length === 0) throw new Error("Cursor returned no models");
+      return models;
     },
   };
 }

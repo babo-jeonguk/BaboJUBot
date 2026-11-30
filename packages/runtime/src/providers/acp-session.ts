@@ -1,10 +1,11 @@
 import { mkdir, realpath } from "node:fs/promises";
-import type { RunRequest, RunResult } from "@babojubot/contracts";
+import os from "node:os";
+import type { ModelOption, RunRequest, RunResult } from "@babojubot/contracts";
 import { failureCode } from "@babojubot/contracts";
 import { TreeLaunchRefused } from "@babojubot/process";
 import { connectionFolders } from "./folders.ts";
 import { isAuthProblem } from "./host-cli.ts";
-import { startProcess, startupLimitMs } from "./process.ts";
+import { probeTimeoutMs, startProcess, startupLimitMs } from "./process.ts";
 import { record } from "./record.ts";
 
 /** 취소를 알린 뒤 프로그램이 스스로 멈추기를 기다리는 한도. */
@@ -23,6 +24,14 @@ class AcpRejection extends Error {
   }
 }
 
+/** 응답을 기다리는 동안 ACP 프로세스·파이프가 먼저 닫힌 경우. 호출자가 종료 코드·원인과 함께 진단한다. */
+class AcpProtocolClosed extends Error {
+  constructor() {
+    super("Protocol closed");
+    this.name = "AcpProtocolClosed";
+  }
+}
+
 const acpFailed = (
   error: string | null = "프로바이더 실행이 실패했습니다."
 ): RunResult => ({
@@ -33,18 +42,135 @@ const acpFailed = (
   nextSession: null,
 });
 
-/** ACP `configOptions` 배열에서 모델 설정 항목의 `id`를 찾는다. 없으면 `undefined`다. */
-function findModelConfigId(configOptions: unknown): string | undefined {
+/** ACP `configOptions` 배열에서 모델 설정 항목을 찾는다. 없으면 `undefined`다. */
+function findModelConfigOption(
+  configOptions: unknown
+): Record<string, unknown> | undefined {
   if (!Array.isArray(configOptions)) return undefined;
   const entries = configOptions.map(record);
   const byCategory = entries.find(
     (entry) =>
       entry.category === "model" && typeof entry.id === "string" && entry.id
   );
-  if (byCategory && typeof byCategory.id === "string") return byCategory.id;
-  const byId = entries.find((entry) => entry.id === "model");
-  if (byId && typeof byId.id === "string") return byId.id;
-  return undefined;
+  if (byCategory) return byCategory;
+  return entries.find((entry) => entry.id === "model");
+}
+
+/** ACP `configOptions` 배열에서 모델 설정 항목의 `id`를 찾는다. 없으면 `undefined`다. */
+function findModelConfigId(configOptions: unknown): string | undefined {
+  const entry = findModelConfigOption(configOptions);
+  return entry && typeof entry.id === "string" ? entry.id : undefined;
+}
+
+/** ACP `initialize` 요청의 `clientCapabilities`를 만든다. 프로바이더별 `_meta` 협상이 있으면 함께 붙인다. */
+function buildClientCapabilities(
+  meta: Record<string, unknown> | undefined
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    fs: { readTextFile: false, writeTextFile: false },
+    terminal: false,
+  };
+  return meta && Object.keys(meta).length > 0 ? { ...base, _meta: meta } : base;
+}
+
+/** 후보 `(rawId, rawLabel)` 목록을 공백 정리·중복 제거해 `ModelOption[]`로 정규화한다. */
+function dedupeModelOptions(
+  entries: Iterable<{ id: string; label?: string }>
+): ModelOption[] {
+  const seen = new Set<string>();
+  const models: ModelOption[] = [];
+  for (const entry of entries) {
+    const id = entry.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = entry.label?.trim() ?? "";
+    models.push({ id, label: label || id });
+  }
+  return models;
+}
+
+function modelsFromConfigOptions(configOptions: unknown): ModelOption[] {
+  const entry = findModelConfigOption(configOptions);
+  if (!entry || !Array.isArray(entry.options)) return [];
+  const flat: Record<string, unknown>[] = [];
+  for (const rawOption of entry.options) {
+    const option = record(rawOption);
+    if (Array.isArray(option.options)) {
+      for (const nested of option.options) flat.push(record(nested));
+    } else {
+      flat.push(option);
+    }
+  }
+  return dedupeModelOptions(
+    flat.flatMap((option) =>
+      typeof option.value === "string"
+        ? [
+            {
+              id: option.value,
+              label: typeof option.name === "string" ? option.name : undefined,
+            },
+          ]
+        : []
+    )
+  );
+}
+
+function modelsFromAvailableModels(modelsField: unknown): ModelOption[] {
+  const state = record(modelsField);
+  if (!Array.isArray(state.availableModels)) return [];
+  return dedupeModelOptions(
+    state.availableModels.flatMap((rawModel) => {
+      const item = record(rawModel);
+      return typeof item.modelId === "string"
+        ? [
+            {
+              id: item.modelId,
+              label: typeof item.name === "string" ? item.name : undefined,
+            },
+          ]
+        : [];
+    })
+  );
+}
+
+function modelsFromSessionResponse(
+  opened: Record<string, unknown>,
+  latestConfigOptions: unknown[] | undefined
+): ModelOption[] {
+  const fromConfig = modelsFromConfigOptions(
+    latestConfigOptions ?? opened.configOptions
+  );
+  if (fromConfig.length > 0) return fromConfig;
+  return modelsFromAvailableModels(opened.models);
+}
+
+/**
+ * 프로바이더 ACP 확장 모델 목록 응답(`{ models: [{ value, name, ... }] }`)을 검증하고 읽는다(fail-closed).
+ * 형식이 어긋나면 빈 목록으로 접지 않고 오류를 던진다.
+ */
+function parseExtensionCatalogModels(
+  response: Record<string, unknown>
+): ModelOption[] {
+  if (!Array.isArray(response.models))
+    throw new Error("ACP model catalog returned an unexpected shape");
+  const validated: { id: string; label: string }[] = [];
+  for (const rawModel of response.models) {
+    if (
+      rawModel === null ||
+      typeof rawModel !== "object" ||
+      Array.isArray(rawModel)
+    )
+      throw new Error("ACP model catalog returned an unexpected shape");
+    const item = record(rawModel);
+    if (
+      typeof item.value !== "string" ||
+      item.value.trim().length === 0 ||
+      typeof item.name !== "string"
+    )
+      throw new Error("ACP model catalog returned an unexpected shape");
+    validated.push({ id: item.value, label: item.name });
+  }
+  return dedupeModelOptions(validated);
 }
 
 /** `session/request_permission` 선택지에서 `allow_once`를 우선 고르고, 없으면 다른 `allow*` 선택을 고른다. */
@@ -79,6 +205,122 @@ function promptText(request: RunRequest): string {
   );
 }
 
+type AcpStdioConnection = {
+  rpc: (method: string, params: unknown) => Promise<Record<string, unknown>>;
+  initialize: () => Promise<Record<string, unknown>>;
+  write: (frame: Record<string, unknown>) => boolean;
+  end: () => void;
+  done: ReturnType<typeof startProcess>["done"];
+};
+
+/**
+ * 공용 ACP v1 JSON-RPC stdio 연결을 열고 요청/응답·권한 요청·`session/update` 프레임을 중계한다.
+ * 실행 세션(`runAcpSession`)과 모델 목록 프로브(`probeAcpModels`)가 같은 전송 계층을 공유한다.
+ */
+function openAcpStdio(options: {
+  stateDir: string;
+  command: readonly [string, ...string[]];
+  args: readonly string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  clientCapabilityMeta?: Record<string, unknown>;
+  onSessionUpdate?: (params: Record<string, unknown>) => void;
+  onPermissionRequest: (
+    params: Record<string, unknown>
+  ) => { optionId: string } | undefined;
+}): AcpStdioConnection {
+  let sequence = 0;
+  const pending = new Map<
+    number,
+    {
+      resolve: (value: Record<string, unknown>) => void;
+      reject: (error: Error) => void;
+    }
+  >();
+  const child = startProcess({
+    stateDir: options.stateDir,
+    command: options.command,
+    args: [...options.args],
+    cwd: options.cwd,
+    env: options.env,
+    onFrame: async (raw) => {
+      const frame = record(raw);
+      if (typeof frame.id === "number" && !frame.method) {
+        const waiter = pending.get(frame.id);
+        if (!waiter) return;
+        pending.delete(frame.id);
+        if (frame.error) {
+          const errObj = record(frame.error);
+          const rawCode = errObj.code;
+          waiter.reject(
+            new AcpRejection(
+              String(errObj.message ?? ""),
+              typeof rawCode === "number" ? rawCode : undefined
+            )
+          );
+        } else waiter.resolve(record(frame.result));
+        return;
+      }
+      if (frame.method === "session/update") {
+        options.onSessionUpdate?.(record(frame.params));
+        return;
+      }
+      if (typeof frame.id !== "number" && typeof frame.id !== "string") return;
+      if (typeof frame.method !== "string") return;
+      if (frame.method === "session/request_permission") {
+        const chosen = options.onPermissionRequest(record(frame.params));
+        child.write({
+          jsonrpc: "2.0",
+          id: frame.id,
+          result: {
+            outcome: chosen
+              ? { outcome: "selected", optionId: chosen.optionId }
+              : { outcome: "cancelled" },
+          },
+        });
+        return;
+      }
+      // 처리하지 않는 요청을 열어 두면 턴이 끝나지 않는다.
+      child.write({
+        jsonrpc: "2.0",
+        id: frame.id,
+        error: {
+          code: jsonRpcMethodNotFound,
+          message: "Method not supported",
+        },
+      });
+    },
+  });
+  void child.done.then(() => {
+    for (const waiter of pending.values())
+      waiter.reject(new AcpProtocolClosed());
+    pending.clear();
+  });
+  const rpc = (method: string, params: unknown) =>
+    new Promise<Record<string, unknown>>((resolve, reject) => {
+      const id = ++sequence;
+      pending.set(id, { resolve, reject });
+      if (!child.write({ jsonrpc: "2.0", id, method, params })) {
+        pending.delete(id);
+        reject(new AcpProtocolClosed());
+      }
+    });
+  return {
+    rpc,
+    initialize: () =>
+      rpc("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: buildClientCapabilities(
+          options.clientCapabilityMeta
+        ),
+        clientInfo: { name: "babojubot", version: "0.0.0" },
+      }),
+    write: child.write,
+    end: child.end,
+    done: child.done,
+  };
+}
+
 export type AcpSessionOptions = {
   /** 진단 로그에 남길 연결 이름. */
   logName: string;
@@ -89,6 +331,16 @@ export type AcpSessionOptions = {
   command: readonly [string, ...string[]];
   args: readonly string[];
   env: NodeJS.ProcessEnv;
+  /** `initialize`의 `clientCapabilities._meta`에 실을 프로바이더 협상 메타데이터. */
+  clientCapabilityMeta?: Record<string, unknown>;
+};
+
+export type AcpModelProbeOptions = AcpSessionOptions & {
+  /**
+   * `session/new` 뒤에 호출할 프로바이더 확장 모델 목록 RPC(예: `"cursor/list_available_models"`).
+   * `-32601`(Method not found)로 거절되면 `session/new`의 `configOptions`·`models.availableModels`로 fallback한다.
+   */
+  catalogExtensionMethod?: string;
 };
 
 /**
@@ -149,113 +401,48 @@ export async function runAcpSession(
       typeof request.previousSession?.id === "string"
         ? request.previousSession.id
         : null;
-    let sequence = 0;
     let activeSessionId: string | undefined;
     let configOptions: unknown[] | undefined;
     let prompting = false;
-    const pending = new Map<
-      number,
-      {
-        resolve: (value: Record<string, unknown>) => void;
-        reject: (error: Error) => void;
-      }
-    >();
     let startup: ReturnType<typeof setTimeout> | undefined;
     let ending: ReturnType<typeof setTimeout> | undefined;
 
-    const child = startProcess({
+    const conn = openAcpStdio({
       stateDir: folders.connection,
       command: options.command,
-      args: [...options.args],
+      args: options.args,
       cwd,
       env: options.env,
-      onFrame: async (raw) => {
-        const frame = record(raw);
-        if (typeof frame.id === "number" && !frame.method) {
-          const waiter = pending.get(frame.id);
-          if (!waiter) return;
-          pending.delete(frame.id);
-          if (frame.error) {
-            const errObj = record(frame.error);
-            const rawCode = errObj.code;
-            waiter.reject(
-              new AcpRejection(
-                String(errObj.message ?? ""),
-                typeof rawCode === "number" ? rawCode : undefined
-              )
-            );
-          } else waiter.resolve(record(frame.result));
-          return;
-        }
-        if (frame.method === "session/update") {
-          const params = record(frame.params);
-          const update = record(params.update);
-          if (
-            update.sessionUpdate === "config_option_update" &&
-            Array.isArray(update.configOptions) &&
-            (params.sessionId === activeSessionId ||
-              (!activeSessionId && params.sessionId === previous))
-          )
-            configOptions = update.configOptions;
-          return;
-        }
-        if (typeof frame.id !== "number" && typeof frame.id !== "string")
-          return;
-        if (typeof frame.method !== "string") return;
-        if (frame.method === "session/request_permission") {
-          // 취소된 실행에 뒤늦게 도착한 권한 요청은 승인하지 않고 cancelled로 거절한다.
-          const chosen = control.signal.aborted
-            ? undefined
-            : choosePermissionOption(record(frame.params).options);
-          child.write({
-            jsonrpc: "2.0",
-            id: frame.id,
-            result: {
-              outcome: chosen
-                ? { outcome: "selected", optionId: chosen.optionId }
-                : { outcome: "cancelled" },
-            },
-          });
-          return;
-        }
-        // 처리하지 않는 요청을 열어 두면 턴이 끝나지 않는다.
-        child.write({
-          jsonrpc: "2.0",
-          id: frame.id,
-          error: {
-            code: jsonRpcMethodNotFound,
-            message: "Method not supported",
-          },
-        });
+      clientCapabilityMeta: options.clientCapabilityMeta,
+      onSessionUpdate: (params) => {
+        const update = record(params.update);
+        if (
+          update.sessionUpdate === "config_option_update" &&
+          Array.isArray(update.configOptions) &&
+          (params.sessionId === activeSessionId ||
+            (!activeSessionId && params.sessionId === previous))
+        )
+          configOptions = update.configOptions;
       },
+      onPermissionRequest: (params) =>
+        // 취소된 실행에 뒤늦게 도착한 권한 요청은 승인하지 않고 cancelled로 거절한다.
+        control.signal.aborted
+          ? undefined
+          : choosePermissionOption(params.options),
     });
     const cancel = () => {
       if (activeSessionId && prompting) {
-        const sent = child.write({
+        const sent = conn.write({
           jsonrpc: "2.0",
           method: "session/cancel",
           params: { sessionId: activeSessionId },
         });
-        if (sent) ending ??= setTimeout(() => child.end(), cancelGraceMs);
-        else child.end();
-      } else child.end();
+        if (sent) ending ??= setTimeout(() => conn.end(), cancelGraceMs);
+        else conn.end();
+      } else conn.end();
     };
-    const rpc = (method: string, params: unknown) =>
-      new Promise<Record<string, unknown>>((resolve, reject) => {
-        const id = ++sequence;
-        pending.set(id, { resolve, reject });
-        if (!child.write({ jsonrpc: "2.0", id, method, params })) {
-          pending.delete(id);
-          reject(new Error("Protocol closed"));
-        }
-      });
     control.signal.addEventListener("abort", cancel, { once: true });
-    startup = setTimeout(() => child.end(), startupLimitMs);
-    void child.done.then(() => {
-      for (const waiter of pending.values())
-        waiter.reject(new Error("Protocol closed"));
-      pending.clear();
-    });
+    startup = setTimeout(() => conn.end(), startupLimitMs);
     let sessionError: string | undefined;
     let modelRefused = false;
     let outcome: Record<string, unknown> | undefined;
@@ -288,13 +475,13 @@ export async function runAcpSession(
       model: string
     ): Promise<void> => {
       const setByConfigOption = (configId: string) =>
-        rpc("session/set_config_option", {
+        conn.rpc("session/set_config_option", {
           sessionId: targetSessionId,
           configId,
           value: model,
         });
       const setByLegacyMethod = () =>
-        rpc("session/set_model", {
+        conn.rpc("session/set_model", {
           sessionId: targetSessionId,
           modelId: model,
         });
@@ -329,19 +516,15 @@ export async function runAcpSession(
     try {
       if (control.signal.aborted) cancel();
       else {
-        const initialized = await rpc("initialize", {
-          protocolVersion: 1,
-          clientCapabilities: {
-            fs: { readTextFile: false, writeTextFile: false },
-            terminal: false,
-          },
-          clientInfo: { name: "babojubot", version: "0.0.0" },
-        });
+        const initialized = await conn.initialize();
         const canLoadSession =
           record(initialized.agentCapabilities).loadSession !== false;
         if (previous && canLoadSession)
           try {
-            const loaded = await rpc("session/load", sessionParams(previous));
+            const loaded = await conn.rpc(
+              "session/load",
+              sessionParams(previous)
+            );
             activeSessionId = previous;
             if (Array.isArray(loaded.configOptions))
               configOptions = loaded.configOptions;
@@ -352,7 +535,7 @@ export async function runAcpSession(
             configOptions = undefined;
           }
         if (!activeSessionId) {
-          const opened = await rpc("session/new", sessionParams());
+          const opened = await conn.rpc("session/new", sessionParams());
           if (typeof opened.sessionId !== "string" || !opened.sessionId)
             throw new AcpRejection("session id missing");
           activeSessionId = opened.sessionId;
@@ -374,7 +557,7 @@ export async function runAcpSession(
         prompting = true;
         if (control.signal.aborted) cancel();
         else
-          outcome = await rpc("session/prompt", {
+          outcome = await conn.rpc("session/prompt", {
             sessionId: activeSessionId,
             prompt: [{ type: "text", text: promptText(request) }],
           });
@@ -387,10 +570,10 @@ export async function runAcpSession(
         );
     } finally {
       if (startup) clearTimeout(startup);
-      child.end();
-      done = await child.done;
-      if (ending) clearTimeout(ending);
       control.signal.removeEventListener("abort", cancel);
+      conn.end();
+      done = await conn.done;
+      if (ending) clearTimeout(ending);
     }
     if (control.signal.aborted)
       return { ...acpFailed(null), stopReason: "cancelled" };
@@ -419,4 +602,121 @@ export async function runAcpSession(
       ? { ...acpFailed(null), stopReason: "cancelled" }
       : acpFailed();
   }
+}
+
+/**
+ * 짧은 ACP v1 stdio 프로브 세션을 열어 선택 가능한 모델 목록을 조회한다.
+ * - `initialize` → `session/new(mcpServers: [])`만 수행하며, CLI의 저장된 기본 모델을 바꾸지 않도록 모델 전환 RPC를 보내지 않는다.
+ * - `catalogExtensionMethod`가 지정되면 우선 호출하고, `-32601`(Method not found)일 때만 `session/new`의 `configOptions`·`models.availableModels`로 fallback한다.
+ * - 시한(`probeTimeoutMs`)과 호출자 `signal`을 하나의 절대 기한으로 묶어 종료·정리를 보장하고,
+ *   원시 peer 오류 문구는 밖으로 내보내지 않는다.
+ */
+export async function probeAcpModels(
+  options: AcpModelProbeOptions,
+  signal: AbortSignal
+): Promise<ModelOption[]> {
+  if (signal.aborted) throw new Error(`${options.logName} model probe aborted`);
+  const deadline = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(probeTimeoutMs),
+  ]);
+  const folders = connectionFolders(options.dataDir, options.connectionId);
+  await mkdir(folders.connection, { recursive: true, mode: 0o700 });
+  const cwd = await realpath(os.tmpdir());
+  if (signal.aborted) throw new Error(`${options.logName} model probe aborted`);
+  if (deadline.aborted)
+    throw new Error(
+      `${options.logName} model probe timed out after ${probeTimeoutMs}ms`
+    );
+
+  const updatesBySession = new Map<string, unknown[]>();
+  const conn = openAcpStdio({
+    stateDir: folders.connection,
+    command: options.command,
+    args: options.args,
+    cwd,
+    env: options.env,
+    clientCapabilityMeta: options.clientCapabilityMeta,
+    onSessionUpdate: (params) => {
+      const update = record(params.update);
+      if (
+        update.sessionUpdate === "config_option_update" &&
+        Array.isArray(update.configOptions) &&
+        typeof params.sessionId === "string"
+      )
+        updatesBySession.set(params.sessionId, update.configOptions);
+    },
+    // 모델 조회 프로브는 도구를 실행하지 않으므로 권한 요청을 모두 취소로 거절한다.
+    onPermissionRequest: () => undefined,
+  });
+
+  const onAbort = () => {
+    conn.end();
+  };
+  deadline.addEventListener("abort", onAbort, { once: true });
+
+  let models: ModelOption[] | undefined;
+  let failure: unknown;
+  let done: Awaited<ReturnType<typeof startProcess>["done"]> | undefined;
+  try {
+    if (deadline.aborted) throw new AcpProtocolClosed();
+    await conn.initialize();
+    const opened = await conn.rpc("session/new", { cwd, mcpServers: [] });
+    if (typeof opened.sessionId !== "string" || !opened.sessionId)
+      throw new AcpRejection("session id missing");
+    if (options.catalogExtensionMethod) {
+      try {
+        const catalog = await conn.rpc(options.catalogExtensionMethod, {});
+        models = parseExtensionCatalogModels(catalog);
+      } catch (error) {
+        if (
+          error instanceof AcpRejection &&
+          error.code === jsonRpcMethodNotFound
+        ) {
+          models = modelsFromSessionResponse(
+            opened,
+            updatesBySession.get(opened.sessionId)
+          );
+        } else {
+          throw error;
+        }
+      }
+    } else {
+      models = modelsFromSessionResponse(
+        opened,
+        updatesBySession.get(opened.sessionId)
+      );
+    }
+  } catch (error) {
+    failure = error;
+  } finally {
+    deadline.removeEventListener("abort", onAbort);
+    conn.end();
+    done = await conn.done;
+  }
+
+  if (models !== undefined) return models;
+  if (signal.aborted) throw new Error(`${options.logName} model probe aborted`);
+  if (deadline.aborted)
+    throw new Error(
+      `${options.logName} model probe timed out after ${probeTimeoutMs}ms`
+    );
+  if (failure instanceof AcpRejection)
+    throw new Error(
+      `${options.logName} model probe rejected (code ${failure.code ?? "unknown"})`
+    );
+  if (failure instanceof AcpProtocolClosed) {
+    if (done && done.causes.length > 0)
+      throw new Error(
+        `${options.logName} model probe failed (${done.causes.join(", ")})`
+      );
+    if (done && done.code !== null && done.code !== 0)
+      throw new Error(
+        `${options.logName} model probe exited with code ${done.code}`
+      );
+    throw new Error(`${options.logName} model probe closed unexpectedly`);
+  }
+  throw failure instanceof Error
+    ? failure
+    : new Error(`${options.logName} model probe failed`);
 }

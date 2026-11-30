@@ -1,9 +1,13 @@
 import os from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import type { ModelOption } from "@babojubot/contracts";
+import type { ModelOption, ProviderReadinessCheck } from "@babojubot/contracts";
 import { orIfUnreadable } from "@babojubot/contracts";
-import { providerEnvironment, saysLoginProblem } from "./process.ts";
+import {
+  probeTimeoutMs,
+  providerEnvironment,
+  saysLoginProblem,
+} from "./process.ts";
 import { record } from "./record.ts";
 
 /** 호스트 로그인(XDG 설정·Linux 데스크톱 키링)을 읽을 때 유지할 사용자 환경 변수. 격리 실행에는 쓰지 않는다. */
@@ -77,6 +81,87 @@ export function probeErrorFields(error: unknown): {
     stdout: typeof fields.stdout === "string" ? fields.stdout : "",
     stderr: typeof fields.stderr === "string" ? fields.stderr : "",
   };
+}
+
+/** 구버전 CLI가 `--format` 옵션을 알지 못해 거절했는지 판단한다. */
+export const rejectedFormatFlag = (error: unknown): boolean => {
+  const detail = probeErrorFields(error);
+  if (detail.code === "ENOENT") return false;
+  const clean = stripVTControlCharacters(`${detail.stdout}\n${detail.stderr}`);
+  return (
+    /--format\b/i.test(clean) &&
+    /unexpected|unknown|unrecognized|invalid/i.test(clean)
+  );
+};
+
+/**
+ * 종료 코드 0인 평문 로그인 상태 출력을 판정한다(fail-closed).
+ * 명시적 로그아웃은 `product_login_missing`, 명확한 로그인 확인 줄이 있으면 `ready`, 그 밖은 경고 후 `check_failed`다.
+ */
+export function classifyPlainLogin(
+  stdout: string,
+  stderr: string,
+  connectionId: string
+): ProviderReadinessCheck {
+  if (isExplicitlySignedOut(`${stdout}\n${stderr}`))
+    return { status: "not_ready", reason: "product_login_missing" };
+  if (hasPositiveLoginLine(stdout)) return { status: "ready", reason: null };
+  console.warn(
+    `[provider] the ${connectionId} readiness check returned an unexpected response`
+  );
+  return { status: "not_ready", reason: "check_failed" };
+}
+
+/**
+ * `--format json`을 우선 시도하고, 구버전 CLI가 `--format`을 거절하면 같은 시한 안에서 평문 인자로 한 번 fallback한다.
+ */
+export async function probeWithFormatFallback(
+  run: (
+    args: string[],
+    signal: AbortSignal
+  ) => Promise<{ stdout: string; stderr: string }>,
+  jsonArgs: string[],
+  plainArgs: string[],
+  signal: AbortSignal
+): Promise<{ stdout: string; stderr: string; usedPlain: boolean }> {
+  const deadline = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(probeTimeoutMs),
+  ]);
+  try {
+    const output = await run(jsonArgs, deadline);
+    return { ...output, usedPlain: false };
+  } catch (error) {
+    if (deadline.aborted || !rejectedFormatFlag(error)) throw error;
+    const output = await run(plainArgs, deadline);
+    return { ...output, usedPlain: true };
+  }
+}
+
+/**
+ * 출력에서 파싱 가능한 JSON 객체(`{...}`) 구간을 떼어 내고 남은 평문만 돌려준다.
+ * 비정상 종료에서 `{"isAuthenticated": true}` 같은 JSON 키가 평문 인증 오류 휴리스틱에 오탐되지 않게 하면서
+ * 같은 스트림에 섞인 평문 오류 줄(`Not logged in` 등)은 그대로 보존한다.
+ */
+export function stripJsonObjects(text: string): string {
+  const clean = stripVTControlCharacters(text);
+  let out = "";
+  let i = 0;
+  while (i < clean.length) {
+    if (clean[i] === "{") {
+      const end = findBalancedEnd(clean, i);
+      if (end >= 0) {
+        const parsed = parseJsonContainer(clean.slice(i, end + 1));
+        if (parsed !== undefined && !Array.isArray(parsed)) {
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+    out += clean[i];
+    i += 1;
+  }
+  return out;
 }
 
 /** 문자열 내부 따옴표·이스케이프를 고려해 `start`의 `{` 또는 `[`에 대응하는 닫는 괄호 위치를 찾는다. */
