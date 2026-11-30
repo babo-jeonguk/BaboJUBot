@@ -2245,18 +2245,24 @@ const transparent = new Set([
 
 /**
  * 나머지 갈래가 그 문에서 아무 일도 하지 않는가: 빈 문·블록, break·continue, 없음을 돌려주는 return(값 없이, `null`·`undefined`·
- * `void …`), throw(실패로 드러냄). `also`는 문 하나를 더 받는 판정이다(끝나지 않는 호출, 좁힌 값을 그대로 넘기기).
+ * `void …`), throw(실패로 드러냄), 실패로 끝나는 블록(알린 뒤 던지기). `also`는 문 하나를 더 받는 판정이고(끝나지 않는 호출, 좁힌
+ * 값을 그대로 넘기기), `failing`은 throw처럼 실패로 끝내는 문이다(끝나지 않는 호출).
  * @param {any} statement
  * @param {(statement: any) => boolean} [also]
+ * @param {(statement: any) => boolean} [failing]
  * @returns {boolean}
  */
-function skipsOrFails(statement, also = () => false) {
+function skipsOrFails(statement, also = () => false, failing = () => false) {
   if (!statement) return false;
-  if (statement.type === "BlockStatement")
+  if (statement.type === "BlockStatement") {
+    const last = statement.body.at(-1);
     return (
-      statement.body.length === 0 ||
-      (statement.body.length === 1 && skipsOrFails(statement.body[0], also))
+      last === undefined ||
+      (statement.body.length === 1 && skipsOrFails(last, also, failing)) ||
+      last.type === "ThrowStatement" ||
+      failing(last)
     );
+  }
   return (
     statement.type === "EmptyStatement" ||
     statement.type === "BreakStatement" ||
@@ -2294,12 +2300,16 @@ function nothing(node) {
  * 접히고 갈래가 늘어도 그 분기로 조용히 들어간다(CODING_STANDARDS.md#제품-코드). 예: `if (result.kind !== "ok") return "failed"`는
  * `error`와 `timeout`을 한 이유로 접는다.
  * 판정은 이름 없는 갈래가 가는 쪽으로 한다. 그쪽이 아무 일도 하지 않거나(그 갈래만의 한 단계 `if (s === "failed") log(…)`), 건너뛰거나
- * (`continue`, 없음을 돌려주는 `return`, 아무것도 하지 않는 default), 실패하거나(`throw`, 반환 타입이 never인 호출), 없음을 주거나
+ * (`continue`, 없음을 돌려주는 `return`, 아무것도 하지 않는 default), 실패하거나(`throw`, 반환 타입이 never인 호출, 알린 뒤 그것으로
+ * 끝나는 블록), 없음을 주거나
  * (`null`·`undefined`, flatMap 술어의 `[]`), 좁힌 값(또는 그것을 가진 객체)을 바꾸지 않고 돌려주면(`if (r.kind !== "ok") return r`,
  * 받는 쪽의 타입 검사가 그 갈래들을 본다) 갈래 하나를 고른 것이다. 참·거짓 값으로는 "그 갈래인가"(`busy = state === "busy"`, 고르는
  * 술어)가 고르기이고, 나머지 쪽이 참이 되는 부정(`state !== "ready"`를 값으로)은 접기다. 반복의 몸은 조건이 참인 갈래가 하는 일이라
  * (if의 몸과 같다) 이름 붙인 갈래에서 도는 반복(`while (s === "busy")`)은 고르기이고, 부정으로 도는 반복(`while (s !== "ready")`)은
  * 실패한 갈래까지 기다리는 몸으로 접는다. 같은 식을 가르는 if 사슬·조건식 사슬이 갈래를 하나 남기고 모두 이름 붙이면 가른 것이다.
+ * `&&`·`||`의 다른 쪽이 같은 값(또는 그것을 가진 객체)을 다시 묻는 판정(참·거짓 값)이면 나머지 갈래는 그 판정이 가른다
+ * (`s === "ready" || (s === "busy" && ok)`, `e.type.startsWith("task.") || e.type === "artifact.recorded"`). 같은 값을 읽어도 일이나
+ * 참·거짓이 아닌 값(`s !== "ready" && log.push(s)`)이면 접기다.
  * 같은 판정을 받는 모양: `===`·`!==`·`==`·`!=`, `!`·`&&`·`||`로 묶은 것(같은 식의 `||`·부정의 `&&`는 이름 붙인 갈래를 합친다), 리터럴
  * 배열의 `includes`·리터럴 Set의 `has`(그것을 담은 const 포함), `Object.is`, 타입 술어 함수의 호출(그 인자의 갈래로 셈), 그런 판정을
  * 담은 const, switch의 default(이름 없는 갈래가 둘 이상이면 그 몸으로 판정).
@@ -2656,6 +2666,30 @@ const noFoldedUnionBranch = {
         propertyName(call.callee) === "flatMap"
       );
     };
+    /** 식 `side`가 가르는 값이나 그것을 가진 객체(`r.kind`의 `r`)를 읽는가. */
+    const looksAt = (side, found) => {
+      const subject = stripped(found.subject);
+      const texts = new Set(
+        [
+          subject,
+          ...(subject.type === "MemberExpression"
+            ? [stripped(subject.object)]
+            : []),
+        ].map((each) => sourceCode.getText(each))
+      );
+      let seen = false;
+      walk(side, (inner) => {
+        if (
+          !seen &&
+          ["Identifier", "MemberExpression", "ThisExpression"].includes(
+            inner.type
+          ) &&
+          texts.has(sourceCode.getText(inner))
+        )
+          seen = true;
+      });
+      return seen;
+    };
     /**
      * 판정 `node`(갈래 정보 `found`)에서 이름 없는 갈래가 가는 쪽이 아무 일도 하지 않는가. 이름 없는 갈래에서 판정의 값은 positive면
      * 거짓, 아니면 참이고, `!`·`&&`·`||`를 지나며 그 값이 될 수 있는 것들을 따라간다.
@@ -2684,6 +2718,13 @@ const noFoldedUnionBranch = {
             return parent.operator === "&&"
               ? !values.has(true)
               : !values.has(false);
+          // 다른 쪽이 같은 값(또는 그 값을 가진 객체)을 다시 묻는 판정(참·거짓 값)이면 나머지 갈래는 그 판정이 가른다.
+          const other = parent.left === at ? parent.right : parent.left;
+          if (
+            (typeOf(other).flags & ts.TypeFlags.BooleanLike) !== 0 &&
+            looksAt(other, found)
+          )
+            return true;
           const short = parent.operator === "&&" ? false : true;
           values = new Set(
             [...values].flatMap((value) =>
@@ -2699,7 +2740,8 @@ const noFoldedUnionBranch = {
       const leaves = (statement) =>
         skipsOrFails(
           statement,
-          (each) => neverCall(each) || handsOn(each, found)
+          (each) => neverCall(each) || handsOn(each, found),
+          neverCall
         );
       if (parent.type === "IfStatement" && parent.test === at) {
         if (
@@ -2805,10 +2847,10 @@ const noFoldedUnionBranch = {
         const skips =
           body.length === 0
             ? fallback === node.cases.length - 1
-            : body.length === 1 &&
-              skipsOrFails(
-                body[0],
-                (each) => neverCall(each) || handsOn(each, found)
+            : skipsOrFails(
+                { type: "BlockStatement", body },
+                (each) => neverCall(each) || handsOn(each, found),
+                neverCall
               );
         if (!skips)
           report(node.cases[fallback], {

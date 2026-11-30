@@ -1129,6 +1129,9 @@ test("typed code does not send two or more unnamed members of a union of three o
     "an optional union": `export const ready = (state?: State) => {\n  if (state === "ready") return 1;\n  return 0;\n};\n`,
     "a chain leaving two members together": `type Four = "a" | "b" | "c" | "d";\nexport const pick = (x: Four) => {\n  if (x === "a") return 1;\n  else return 2;\n};\n`,
     "a condition with another check": `export const go = (state: State, ok: boolean) => {\n  if (ok && state === "ready") return 1;\n  return 0;\n};\n`,
+    // 같은 값을 읽어도 판정이 아니라 일이면 나머지 갈래가 그 일로 간다.
+    "a step for the others that reads the value": `export const note = (state: State, log: string[]) => {\n  state !== "ready" && log.push(state);\n};\n`,
+    "a value for the others that reads the value": `export const label = (state: State, name: (s: State) => string) => state === "ready" || name(state);\n`,
     "a pick or another check": `export const go = (states: State[], ok: boolean) => states.filter((s) => s === "ready" || ok);\n`,
     // 나머지 갈래가 가는 쪽이 일을 하면 접은 것이다: 한 갈래를 먼저 내보낸 뒤의 일, 부정한 판별값·술어, 부정한 비교의 값.
     "a guard for one member before the work": `export const run = (state: State, work: () => number) => {\n  if (state === "failed") return 0;\n  return work();\n};\n`,
