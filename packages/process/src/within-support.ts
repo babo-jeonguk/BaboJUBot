@@ -50,3 +50,61 @@ export function settledWithin<T extends readonly unknown[] | []>(
 ): Promise<{ -readonly [K in keyof T]: PromiseSettledResult<Awaited<T[K]>> }> {
   return within(Promise.allSettled(acquiring), ms, what);
 }
+
+/**
+ * 한 단계(정리의 놓기 하나 등)의 기한. 단계 안의 차례 대기는 저마다 상한을 두지 않고 이 기한 하나를 나눠 쓴다: 대기마다 상한을 두면
+ * 그 합이 단계의 상한을 넘어, 바깥 시한이 먼저 끝나고 무엇을 기다리다 멈췄는지 가렸다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
+ */
+export type Deadline = {
+  /** `promise`를 남은 기한 안에서 기다린다. 기한이 지나면 단계의 실패로 거절하고, 그 실패는 그때 기다리던 단계(`stage`)를 밝힌다. */
+  within<T>(promise: Promise<T>, stage: string): Promise<T>;
+  /** 남은 기한(ms, 0 이상). 상한을 숫자로 받는 대기(`lifelines.connected` 등)에 넘긴다. 그 대기도 `within`으로 감싸 단계를 밝힌다. */
+  remainingMs(): number;
+};
+
+/**
+ * `run`을 기한 `ms` 안에서 기다린다. `run`이 받은 기한(`Deadline`)으로 기다리는 대기는 모두 같은 기한 하나에서 끝나므로, 그 차례의 합이
+ * 바깥 상한을 넘지 못한다. 기한이 지나면 `what`과 상한, 그때 기다리던 단계를 밝혀(`"<what> within <ms> ms (<단계>)"`) `run`의 기다림과
+ * 그 단계들의 기다림을 같은 실패로 거절한다. 기한이 지난 뒤 시작한 대기도 곧바로 그 실패로 거절한다. 타이머는 하나이고 실제 시간으로
+ * 잰다(`within`과 같다). 상한은 기다림만 끝낸다: 쥔 자원은 그대로이므로 정리는 부른 쪽이 맡는다.
+ */
+export async function withinDeadline<T>(
+  ms: number,
+  what: string,
+  run: (deadline: Deadline) => Promise<T>
+): Promise<T> {
+  const end = Date.now() + ms;
+  /** 지금 기다리는 단계들(같은 이름이 여럿일 수 있어 항목마다 객체 하나). */
+  const waiting: { stage: string }[] = [];
+  const expired = Promise.withResolvers<never>();
+  /** 기한이 지난 실패. 그 뒤에 시작한 대기는 이미 끝난 대상을 기다려도 이것으로 거절한다. */
+  let passed: Error | undefined;
+  const timer = realSetTimeout(() => {
+    const stages = waiting.map(({ stage }) => stage).join("; ");
+    passed = new Error(
+      `${what} within ${ms} ms${stages ? ` (${stages})` : ""}`
+    );
+    expired.reject(passed);
+  }, ms);
+  const deadline: Deadline = {
+    async within(promise, stage) {
+      if (passed) throw passed;
+      const entry = { stage };
+      waiting.push(entry);
+      try {
+        return await Promise.race([promise, expired.promise]);
+      } finally {
+        waiting.splice(waiting.indexOf(entry), 1);
+      }
+    },
+    remainingMs: () => Math.max(0, end - Date.now()),
+  };
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => run(deadline)),
+      expired.promise,
+    ]);
+  } finally {
+    realClearTimeout(timer);
+  }
+}

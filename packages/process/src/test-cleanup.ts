@@ -18,6 +18,7 @@ import {
   hasErrorCode,
 } from "@babojubot/contracts";
 import type { Lifelines } from "./lifeline-support.ts";
+import type { Acquire } from "./test-folders.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
 import { reportedPid, within } from "./test-support.ts";
@@ -246,8 +247,66 @@ async function endClosable(
   await within(closed, closeMs, `${what} did not close`);
 }
 
-/** `ownedListener`가 듣기를 기다리는 기본 상한. */
+/** `ownedListener`·`acquireListener`가 듣기를 기다리는 기본 상한. */
 const listenerListenMs = 10_000;
+
+/** 서버가 받은 연결. 받는 순간 넣고 닫히면 뺀다. 서버 닫기는 연결이 모두 끝나야 끝나므로 닫기 전에 이것을 끊는다(`closeListening`). */
+function takenConnections(server: net.Server): Set<net.Socket> {
+  const connections = new Set<net.Socket>();
+  server.on("connection", (socket: net.Socket) => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+  });
+  return connections;
+}
+
+/**
+ * 듣기 시도가 끝난 서버를 닫는다: 받은 연결을 먼저 끊고(`connections`) 닫힘을 확인한다. 듣지 못했거나 이미 닫은 서버는 닫을 것이 없다
+ * (`ERR_SERVER_NOT_RUNNING`). 그 밖의 닫기 오류는 거절이다. 듣기 시도가 끝나기 전에 부르지 않는다(`listenAttempt`의 까닭).
+ * `ownedListener`와 `acquireListener`의 닫기다.
+ */
+function closeListening(
+  server: net.Server,
+  connections: Set<net.Socket>
+): Promise<void> {
+  for (const socket of connections) socket.destroy();
+  return new Promise<void>((resolve, reject) =>
+    server.close((error) =>
+      error && !hasErrorCode("ERR_SERVER_NOT_RUNNING")(error)
+        ? reject(error)
+        : resolve()
+    )
+  );
+}
+
+/**
+ * 시험이 띄우는 listener(net·http 서버)를 그 시험 자원의 소유자(`testFolders`)가 얻는다. 소유자가 맡는 것은 서버 객체가 아니라 듣기
+ * 시도부터 닫힘까지의 수명이다: 등록한 뒤 `create`로 서버를 만들고 받은 연결을 듣기 시작한 다음 `at`에서 듣고, 획득은 듣기 시도가
+ * 끝나야(`listenAttempt`: 듣기 시작이면 이행, 듣기 오류면 그 오류로 거절) 끝난다. 놓기는 들은 서버만 받는다: 받은 연결을 끊고 닫힘을
+ * 확인한다(`ownedListener`와 같은 닫기, 상한은 소유자가 놓기마다 주는 기한). 듣지 못한 서버는 놓을 것이 없다. 부른 쪽은 듣기를 상한
+ * (`listenMs`) 안에서 기다린다: 넘기면 그 이유로 실패하고, 그 뒤에 들은 서버는 소유자의 정리가 획득의 끝을 확인한 뒤 닫는다.
+ */
+export function acquireListener<S extends net.Server>(
+  owner: { acquire: Acquire },
+  create: () => S,
+  at: net.ListenOptions,
+  what: string,
+  { listenMs = listenerListenMs }: { listenMs?: number } = {}
+): Promise<S> {
+  const listening = owner.acquire(
+    async () => {
+      const server = create();
+      const connections = takenConnections(server);
+      await listenAttempt(server, () => server.listen(at));
+      return { server, connections };
+    },
+    ({ server, connections }) => closeListening(server, connections),
+    what
+  );
+  return within(listening, listenMs, `${what} did not start listening`).then(
+    ({ server }) => server
+  );
+}
 
 /**
  * 시험이 띄우는 listener(net·http 서버)의 소유. 만든 서버를 받아 곧바로 그 닫기를 `own`(onTestFinished, withCleanup의 defer,
@@ -282,11 +341,7 @@ export async function ownedListener<S extends net.Server>(
     lateFailure?: (failure: Error) => void;
   } = {}
 ): Promise<{ server: S; close: () => Promise<void> }> {
-  const connections = new Set<net.Socket>();
-  server.on("connection", (socket: net.Socket) => {
-    connections.add(socket);
-    socket.once("close", () => connections.delete(socket));
-  });
+  const connections = takenConnections(server);
   // 듣기 시도의 끝(`listenAttempt`: 듣기 시작이면 이행, 듣기 오류면 그 오류로 거절). 듣기는 닫기를 맡긴 뒤에 시작하고(`own`은 닫기를
   // 맡기기만 하고 부르지 않는다), 시도는 그 같은 동기 구간에서 만든다(닫기는 그 뒤에야 불려 `attempt`를 읽는다). 듣기 기다림이 시도가 끝나기 전에 상한으로 끝났는지는 `listenTimedOut`.
   let attemptEnded = false;
@@ -303,14 +358,7 @@ export async function ownedListener<S extends net.Server>(
       );
       // 듣기 기다림이 상한으로 먼저 끝나 아무도 받지 못한 늦은 듣기 오류. 기다림이 받은 오류는 시험이 이미 받았다.
       if (failure !== undefined && listenTimedOut) throw failure;
-      for (const socket of connections) socket.destroy();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) =>
-          error && !hasErrorCode("ERR_SERVER_NOT_RUNNING")(error)
-            ? reject(error)
-            : resolve()
-        )
-      );
+      await closeListening(server, connections);
     })().finally(() => {
       closingEnded = true;
     });

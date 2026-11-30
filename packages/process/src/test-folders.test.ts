@@ -426,10 +426,10 @@ it("takes a folder removal only for an acquisition that yields a folder path", a
   const test = folders();
   // @ts-expect-error -- 경로가 아닌 값의 획득은 폴더 지우기로 놓을 수 없다.
   await test.acquire(async () => 123, "remove folder");
-  // 형을 우회해도 경로로 바꿔 지우지 않는다: 지우기가 그 값을 경로로 받지 않아 정리가 실패한다.
-  await expect(test.cleanup()).rejects.toMatchObject({
-    code: "ERR_INVALID_ARG_TYPE",
-  });
+  // 형을 우회해도 경로로 바꿔 지우지 않고, 지우지 못한 것으로 정리가 실패한다.
+  await expect(test.cleanup()).rejects.toThrow(
+    "a test resource was acquired as number, not a folder path; it is not removed"
+  );
 });
 
 // 만들기의 끝을 정리가 시한 안에 확인하지 못하면 그 정리는 이미 실패를 알렸다. 그 뒤에 끝난 폴더는 어느 정리도 가져가지 않고 남긴다

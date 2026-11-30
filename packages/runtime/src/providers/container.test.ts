@@ -147,7 +147,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     mkdtemp: ((...args: Parameters<typeof actual.mkdtemp>) =>
-      lockCalls.acquire(
+      // 얻는 값은 만든 폴더의 경로다("remove folder"는 경로를 얻는 획득만 받는다). 감싼 대역의 형이 겹친 형으로 추론되지 않게 정한다.
+      lockCalls.acquire<Promise<string>>(
         async (fault) => {
           const made = String(await actual.mkdtemp(...args));
           fault.made.push(made);

@@ -5,21 +5,27 @@ import path from "node:path";
 import { afterEach, beforeEach } from "vitest";
 import { callAttribution } from "./call-arming-support.ts";
 import { removeFolderWithin } from "./test-cleanup.ts";
-import { settledWithin, within } from "./within-support.ts";
+import {
+  settledWithin,
+  withinDeadline,
+  type Deadline,
+} from "./within-support.ts";
 import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
 
 type Hook = (cleanup: () => Promise<void>) => void;
 
 /**
- * 획득한 것을 놓는 방법. 함수는 쓰는 것(프로그램·트리·제품 호출·소켓·서버·DB·handle)을 멈추고 끝을 확인한다. `"remove folder"`는
- * 얻은 값이 폴더이고, 정리가 쓰는 것을 모두 놓은 것을 확인한 뒤에만 지운다는 뜻이다. `"ends by itself"`는 놓을 것이 없고 끝나기만
+ * 획득한 것을 놓는 방법. 함수는 쓰는 것(프로그램·트리·제품 호출·소켓·서버·DB·handle)을 멈추고 끝을 확인한다. 함수는 소유자가 준
+ * 기한(`Deadline`) 하나 안에서 끝나야 하고, 안에서 차례로 기다리는 대기는 저마다 상한을 두지 않고 그 기한을 나눠 쓴다
+ * (`deadline.within(대기, 단계)`): 그래야 그 합이 정리의 상한을 넘지 못하고, 시한이 지나면 그때 기다리던 단계가 실패에 남는다.
+ * `"remove folder"`는 얻은 값이 폴더 경로(문자열)일 때만 쓸 수 있고(형이 막는다), 정리가 쓰는 것을 모두 놓은 것을 확인한 뒤에만 지운다는 뜻이다. `"ends by itself"`는 놓을 것이 없고 끝나기만
  * 하면 되는 획득(멈춤 신호가 없는 제품 호출 등)이다: 정리는 그 끝을 확인하는 첫 단계에서 기다린다. `{ removeFolders }`는 얻은 값이
  * 담은 폴더들(임시 cluster의 dataDir과 주인 기록 폴더 등)을 `"remove folder"`와 같이 맨 나중에, 모두 확인했을 때만 지운다. 폴더를
  * 함수 놓기로 지우지 않는다: 함수 놓기는 확인하지 못한 것이 있어도 돈다.
  */
 export type Release<R> =
-  | ((acquired: R) => Promise<unknown>)
-  | "remove folder"
+  | ((acquired: R, deadline: Deadline) => Promise<unknown>)
+  | ([R] extends [string] ? "remove folder" : never)
   | "ends by itself"
   | { removeFolders: (acquired: R) => readonly string[] };
 
@@ -42,7 +48,8 @@ export type Acquire = <R>(
  * 1. 진행 중인 획득이 끝나기를 시한 안에서 확인한다. 확인하지 못하면 얻은 것으로 확인된 쓰는 것만 놓고, 폴더는 하나도 지우지 않고
  *    실패한다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다: 폴더도, 그 뒤에 뜬 서버·프로그램도 남는다(언제 끝날지 모르는
  *    획득을 놓을 정리가 없다. 그 실패는 이미 알렸고 시험 실행은 실패로 끝난다).
- * 2. 얻은 쓰는 것을 늦게 얻은 것부터 놓고, 끝나기를 시한 안에서 기다린다(하나가 실패해도 나머지를 놓는다).
+ * 2. 얻은 쓰는 것을 늦게 얻은 것부터 놓고, 끝나기를 시한 안에서 기다린다(하나가 실패해도 나머지를 놓는다). 놓기 하나에 기한 하나를
+ *    주고(`Deadline`), 놓기 안의 차례 대기는 그 기한을 나눠 쓴다. 시한이 지나면 그때 기다리던 단계를 밝혀 실패한다.
  * 3. 모두 확인했을 때만 폴더를 지운다(`removeFolderWithin`: Windows의 일시적인 잠김만 정해진 횟수 다시 시도. 지운 항목이 잠시 남는
  *    볼륨(SMB 등)은 `retries`·`retryDelayMs`로 늘린다). 끝나지 않은 것이 있으면 폴더는 지우지 않는다. 지우기가 그 탓에 실패해 원인을
  *    가리지 않도록, 그 실패만 알린다.
@@ -71,7 +78,12 @@ export function testFolders(
   /** 등록한 획득 하나. `outcome`은 획득이 끝난 때 선다(정리가 시한을 넘긴 뒤에 끝난 것은 놓지 않는다). */
   type Entry = {
     acquiring: Promise<unknown>;
-    release: Release<unknown>;
+    // 획득마다 값의 형이 다르다. 등록할 때 형이 맞춘 놓기를 값의 형을 지우고 담는다(`"remove folder"`는 문자열 값만 받았다).
+    release:
+      | ((acquired: unknown, deadline: Deadline) => Promise<unknown>)
+      | "remove folder"
+      | "ends by itself"
+      | { removeFolders: (acquired: unknown) => readonly string[] };
     what: string;
     outcome?: { acquired: true; value: unknown } | { acquired: false };
   };
@@ -101,7 +113,7 @@ export function testFolders(
     const acquired = Promise.withResolvers<R>();
     const entry: Entry = {
       acquiring: acquired.promise,
-      release: release as Release<unknown>,
+      release: release as Entry["release"],
       what,
     };
     acquired.promise.then(
@@ -163,10 +175,10 @@ export function testFolders(
             typeof release === "function"
               ? [
                   () =>
-                    within(
-                      release(value),
+                    withinDeadline(
                       stopTimeoutMs,
-                      `${what} did not stop`
+                      `${what} did not stop`,
+                      (deadline) => release(value, deadline)
                     ),
                 ]
               : []
@@ -179,21 +191,25 @@ export function testFolders(
     // 한 폴더를 지우지 못해도 나머지를 지우고, 지우지 못한 폴더를 모두 알린다.
     await attemptAll(
       taken
-        .flatMap(({ release, value }) =>
+        .flatMap(({ release, value, what }) =>
           release === "remove folder"
-            ? [String(value)]
+            ? [{ folder: value, what }]
             : typeof release === "object"
-              ? release.removeFolders(value)
+              ? release.removeFolders(value).map((folder) => ({ folder, what }))
               : []
         )
-        .map(
-          (folder) => () =>
-            removeFolderWithin(folder, {
-              retries,
-              retryDelayMs,
-              removeTimeoutMs,
-            })
-        )
+        .map(({ folder, what }) => async () => {
+          // 형이 막는 것을 우회한 값은 경로로 바꿔 지우지 않는다.
+          if (typeof folder !== "string")
+            throw new TypeError(
+              `${what} was acquired as ${typeof folder}, not a folder path; it is not removed`
+            );
+          await removeFolderWithin(folder, {
+            retries,
+            retryDelayMs,
+            removeTimeoutMs,
+          });
+        })
     );
   });
   return {
@@ -216,12 +232,15 @@ export function testFolders(
     },
     /**
      * 얻는 것이 없는 정리 단계(판정·기록 확인 등). 이미 얻은 자원을 맡기는 데 쓰지 않는다: 자원은 `acquire`로 얻는다. 쓰는 것을 놓는
-     * 단계에서 늦게 맡긴 것부터 돈다.
+     * 단계에서 늦게 맡긴 것부터 돈다. 함수 놓기와 같이 기한(`Deadline`) 하나를 받아 안의 차례 대기가 그것을 나눠 쓴다.
      */
-    own(step: () => Promise<unknown>, what = "a test cleanup step") {
+    own(
+      step: (deadline: Deadline) => Promise<unknown>,
+      what = "a test cleanup step"
+    ) {
       acquire(
         () => undefined,
-        () => step(),
+        (_, deadline) => step(deadline),
         what
       );
     },
