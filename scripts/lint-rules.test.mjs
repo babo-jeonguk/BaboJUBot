@@ -1015,6 +1015,10 @@ test("test code may not reach a fixed wait or counted turns through a computed n
       `const options = { signal: AbortSignal.timeout(200) };\nawait expect(start(options)).rejects.toMatchObject({ name: "TimeoutError" });\n`,
       "abortAfter",
     ],
+    "a counter that breaks an endless loop": [
+      `let turn = 0;\nwhile (true) {\n  await Promise.resolve();\n  if (++turn > 3) break;\n}\n`,
+      "turns",
+    ],
     // 판정 조건 시험: 고정 차례를 for…in으로 세는 것도 같다.
     "turns counted with for…in": [
       `for (const _ in { a: 1, b: 2 }) await Promise.resolve();\n`,
@@ -1599,6 +1603,8 @@ test("test code may not mark a test as unfinished", async () => {
     "node:test test.todo": `import { test } from "node:test";\ntest.todo("saves", async () => {\n  await save();\n});\n`,
     "node:test it.todo under another name": `import { it as check } from "node:test";\ncheck.todo("saves", async () => {\n  await save();\n});\n`,
     "node:test t.todo()": `import { test } from "node:test";\ntest("saves", async (t) => {\n  t.todo("later");\n  await save();\n});\n`,
+    "a node:test todo option kept in a const": `import { test } from "node:test";\nconst options = { todo: true };\ntest("saves", options, async () => {\n  await save();\n});\n`,
+    "a node:test subtest todo option": `import { test } from "node:test";\ntest("saves", async (t) => {\n  await t.test("first", { todo: true }, async () => {\n    await save();\n  });\n});\n`,
     // Vitest·Playwright의 미완성 표시는 시험을 돌리지 않고 지나간다.
     "Vitest it.todo": `it.todo("saves");\n`,
     "Vitest test.todo imported": `import { test } from "vitest";\ntest.todo("saves");\n`,
@@ -1667,6 +1673,8 @@ test("test code may not share a value two tests set only when it is missing, or 
   const shared = {
     "a lazy value set with ??=": `let server;\ntest("a", async () => {\n  server ??= await start();\n  await server.get();\n});\ntest("b", async () => {\n  server ??= await start();\n  await server.get();\n});\n`,
     "a lazy value set with ||=": `let server;\ntest("a", async () => {\n  server ||= await start();\n  await server.get();\n});\ntest("b", async () => {\n  server ||= await start();\n  await server.get();\n});\n`,
+    "a lazy value set with = and ??": `let server;\ntest("a", async () => {\n  server = server ?? (await start());\n  await server.get();\n});\ntest("b", async () => {\n  server = server ?? (await start());\n  await server.get();\n});\n`,
+    "a lazy value set with = and ||": `let server;\ntest("a", async () => {\n  server = server || (await start());\n  await server.get();\n});\ntest("b", async () => {\n  server = server || (await start());\n  await server.get();\n});\n`,
     "a lazy value set under if": `let server;\ntest("a", async () => {\n  if (!server) server = await start();\n  await server.get();\n});\ntest("b", async () => {\n  if (!server) server = await start();\n  await server.get();\n});\n`,
   };
   for (const [shape, code] of Object.entries(shared))
@@ -2060,6 +2068,8 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     "an awaited empty catch in the middle of a chain": `await p.catch(() => {}).then(() => 1);\n`,
     "an awaited empty catch whose result is dropped": `await p.catch(() => {});\n`,
     "an awaited waitUntil with an empty catch": `import { vi } from "vitest";\nawait vi.waitUntil(() => true).catch(() => {});\n`,
+    "a void around an awaited empty catch": `void (await p.catch(() => {}));\n`,
+    "an empty catch assigned to a let nobody reads": `let _chain;\n_chain = p.catch(() => {});\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of testPlaces)
@@ -2074,6 +2084,11 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     "a then failure handler rethrowing in one branch": `p.then(undefined, (error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
     "a guarded rethrow whose other path passes": `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code !== "ENOENT") throw error;\n});\n`,
     "a used value of a catch rethrowing in one branch": `export const value = await p.catch((error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
+    // 넘기는 조건이 받은 오류를 보지 않으면 그 동안의 모든 거절을 넘긴다.
+    "a return under a condition that does not read the error": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\np.catch((error: unknown) => {\n  if (stopping) return;\n  throw error;\n});\n`,
+    // try/catch의 catch 절도 같다.
+    "a catch clause rethrowing in one branch": `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (error instanceof TypeError) throw error;\n  }\n}\n`,
+    "a catch clause passing under a condition that does not read the error": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\nexport async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (stopping) return;\n    throw error;\n  }\n}\n`,
   };
   for (const [shape, code] of Object.entries(oneBranch))
     for (const place of testPlaces)
@@ -2087,6 +2102,11 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code === "ENOENT") return;\n  throw error;\n});\n`,
     // 읽는 변수에 담은 처리 결과.
     `const settled = p.catch(() => undefined);\nexport const value = await settled;\n`,
+    // 받은 오류에서 만든 const로 판별해도 된다.
+    `p.catch((error: unknown) => {\n  const missing = (error as { code?: string }).code === "ENOENT";\n  if (missing) return;\n  throw error;\n});\n`,
+    // catch 절도 기대한 한 종류만 넘기고 마지막 문에서 다시 던지면 된다. 던지지 않고 처리하는 catch 절은 이 판정이 아니다.
+    `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if ((error as { code?: string }).code === "ENOENT") return;\n    throw error;\n  }\n}\n`,
+    `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    failures.push(error);\n  }\n}\n`,
   ];
   for (const code of allowed)
     for (const place of testPlaces)
@@ -2289,6 +2309,7 @@ test("an E2E may not assert a UI state it read once and handed to a then callbac
   const found = {
     "an expression callback": `await box.count().then((n) => expect(n).toBe(3));\n`,
     "a block callback": `await box.isChecked().then((checked) => {\n  expect(checked).toBe(true);\n});\n`,
+    "a destructured callback parameter": `await box.boundingBox().then(({ width }) => expect(width).toBe(3));\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of e2ePlaces)
@@ -2412,6 +2433,13 @@ test("tests may not make a promise, wait for something else and only then wait f
     // 함수 안에서 넘기지 않고 나중에 도는 콜백(정리 등)만 기다리면 그 사이의 거절은 처리기가 없다.
     "a promise only a cleanup step waits for": `export function start(defer: (step: () => Promise<void>) => void) {\n  const exited = work();\n  defer(async () => {\n    await exited;\n  });\n}\n`,
     "a module promise only a later function waits for": `const started = work();\nexport const stop = async () => {\n  await started;\n};\n`,
+    // 결과를 받지 않는 호출의 인자로 넣는 것은 넘김이 아니다.
+    "a promise passed to a call that does not take its result": `const answer = work();\nconst seen = (value: unknown) => value !== undefined;\nseen(answer);\nawait work();\nawait answer;\n`,
+    "a promise checked with expect before another wait": `const answer = work();\nexpect(answer).toBeDefined();\nawait work();\nawait answer;\n`,
+    // 구조 분해한 이름, 거절할 수 있는 withResolvers도 같다.
+    "a destructured promise": `const [answer] = [work()];\nawait work();\nawait answer;\n`,
+    "a withResolvers whose reject is handed out": `const settle = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => settle.reject(new Error("exit")));\nawait work();\nawait settle.promise;\n`,
+    "a destructured withResolvers with its reject": `const { promise, reject } = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => reject(new Error("exit")));\nawait work();\nawait promise;\n`,
     // 값을 넘긴 Promise.resolve는 그 값의 거절을 따른다.
     "a resolved promise of a promise": `const answer = Promise.resolve(work());\nawait work();\nawait answer;\n`,
     // 자기 생성자를 둔 하위 클래스는 실행기를 어떻게 부르는지 모른다.
@@ -2446,6 +2474,11 @@ test("tests may not make a promise, wait for something else and only then wait f
     `export function start(defer: (step: () => Promise<void>) => void) {\n  const exited = work();\n  defer(async () => {\n    await exited;\n  });\n  return exited;\n}\n`,
     `import { awaitedLater } from "@babojubot/process/test-cleanup";\nexport function start(defer: (step: () => Promise<void>) => void) {\n  const exited = awaitedLater(work());\n  defer(async () => {\n    await exited;\n  });\n}\n`,
     `export function start(defer: (step: () => Promise<void>) => void) {\n  let release = () => {};\n  const gate = new Promise<void>((resolve) => (release = resolve));\n  defer(async () => {\n    release();\n    await gate;\n  });\n}\n`,
+    // reject를 쓰지 않는 withResolvers는 거절할 수 없는 gate다.
+    `const gate = Promise.withResolvers<void>();\nawait work();\ngate.resolve();\nawait gate.promise;\n`,
+    `const { promise, resolve } = Promise.withResolvers<void>();\nawait work();\nresolve();\nawait promise;\n`,
+    // 결과를 받는 호출(Promise.all, expect(…).rejects)로 넘긴 뒤에는 다른 것을 기다려도 된다.
+    `const answer = work();\nconst both = Promise.all([answer, work()]);\nawait both;\n`,
     // 값 없이 이행한 Promise는 거절할 수 없다.
     `let pending = Promise.resolve();\nawait work();\nawait pending;\npending = Promise.resolve();\n`,
     // 생성자를 두지 않은 Promise 하위 클래스의 gate는 전역 Promise의 실행기를 그대로 쓴다.
