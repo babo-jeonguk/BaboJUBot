@@ -274,10 +274,10 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
   onTestFinished(() => granted.mockRestore());
   const grants = () => granted.mock.results.map(({ value }) => value.token);
   /** 중계가 받은 요청을 넘겨받은 뒤 부르는 함수. */
-  const handed: { then?: () => void } = {};
+  const handed: { onHanded?: () => void } = {};
   const relayUrl = await listen((req, res) => {
     relay.handle(req, res);
-    handed.then?.();
+    handed.onHanded?.();
   });
   /** 중계에 그 권한으로 경로 밖 요청을 보낸 응답 코드. 살아 있는 권한이면 403(경로 거절), 거둔 권한이면 401이다. */
   const relayStatus = async (token: string) =>
@@ -527,7 +527,7 @@ describe.each(connections)("$name", (connection) => {
       runId: crypto.randomUUID(),
     });
     const handed = new Promise<void>((resolve) => {
-      env.handed.then = resolve;
+      env.handed.onHanded = resolve;
     });
     let settled = false;
     const answer = fetch(`${env.relayUrl}${connection.route}`, {

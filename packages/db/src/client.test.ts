@@ -1392,13 +1392,15 @@ async function stopPostgres(target: Postgres | undefined) {
   if (target === undefined || stateOf(target) === "ended") return;
   // 이미 끝났으면(ESRCH) 할 일이 없다. 그 밖의 실패는 pid와 함께 알린다.
   if (!killUnlessGone(target.pid, "SIGQUIT")) return;
-  // 시한 안에 끝나지 않으면 아래 강제 정지로 넘어간다. 끝은 신원으로 본다.
+  // 시한이 지났으면(아직 돌거나 막 끝남) 아래 강제 정지로 넘어간다. 조회가 실패해 기다림이 거절됐으면 다시 물어 그 원인으로 실패한다.
   await vi
     .waitUntil(() => stateOf(target) === "ended", {
       timeout: 10_000,
       interval: 50,
     })
-    .catch(() => {});
+    .catch(() => {
+      stateOf(target);
+    });
   await killPostgres(target);
 }
 
@@ -1428,10 +1430,10 @@ async function killPostgres(...targets: Postgres[]) {
           interval: 50,
         })
         .catch(() => {
-          if (stateOf(target) === "running")
-            throw new Error(
-              `Postgres ${target.pid} did not end after SIGKILL; its folder is kept`
-            );
+          if (stateOf(target) === "ended") return;
+          throw new Error(
+            `Postgres ${target.pid} did not end after SIGKILL; its folder is kept`
+          );
         });
     }),
   ]);

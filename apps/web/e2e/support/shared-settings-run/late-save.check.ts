@@ -83,7 +83,8 @@ test("ends while a released settings save is still on its way", async ({
           page.isClosed() &&
           error instanceof Error &&
           /Target page, context or browser has been closed/.test(error.message);
-        if (!closed) throw error;
+        if (closed) return;
+        throw error;
       });
     });
     lateSave.hand(work);

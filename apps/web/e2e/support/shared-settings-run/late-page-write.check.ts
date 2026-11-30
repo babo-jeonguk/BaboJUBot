@@ -24,8 +24,7 @@ async function sendFromPage(page: Page) {
       (error: unknown) => String(error)
     );
   }, path);
-  const request = await sent;
-  await fetched;
+  const [request] = await Promise.all([sent, fetched]);
   const response = await request.response();
   record({
     step: "late page write",

@@ -1586,15 +1586,14 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const { relays } = hub();
       const relay = relays.open({ identity, required: [], inbound: true });
       await ready(relay);
-      let watched: { servers: net.Server[]; result: Promise<string> };
-      let closing: Promise<void>;
-      if (order === "before") {
-        watched = watchLoopback(relays, () => relay.inboundOrigin());
-        closing = relay.close();
-      } else {
-        closing = relay.close();
-        watched = watchLoopback(relays, () => relay.inboundOrigin());
-      }
+      // order가 "before"면 닫기 전에 loopback 감시를 건다.
+      const early =
+        order === "before"
+          ? watchLoopback(relays, () => relay.inboundOrigin())
+          : undefined;
+      const closing = awaitedLater(relay.close());
+      const watched =
+        early ?? watchLoopback(relays, () => relay.inboundOrigin());
       const { servers: loopbacks, result: origin } = watched;
       await expect(
         within(origin, 5_000, "the inbound origin did not end")

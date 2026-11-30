@@ -1134,14 +1134,11 @@ describe("recovery delivery confirmed by the provider's session and counted acro
       title: "경합 작업",
     };
     const eventsBefore = (await api.events(org.id)).length;
-    let retransmission!: ReturnType<typeof api.tool>;
+    const pending: { retransmission?: ReturnType<typeof api.tool> } = {};
     // 재전송의 기존 의도 조회는 지났고 단계 검사는 실행 시도 행 잠금을 기다리는 동안, 앞선 호출의 정산과 단계 변경이 commit된다.
     await whileHoldingRun(db, held.identity.runId, async (tx) => {
-      retransmission = api.tool(
-        held.access.token,
-        "/tasks",
-        body,
-        "k-stage-race"
+      pending.retransmission = awaitedLater(
+        api.tool(held.access.token, "/tasks", body, "k-stage-race")
       );
       await vi.waitFor(async () => expect(await lockWaiters(db)).toBe(1), {
         timeout: 10_000,
@@ -1159,7 +1156,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
       });
       await setOrganizationStage(tx, org.id, "result_review");
     });
-    expect(await retransmission).toEqual({ status: 201, body: result });
+    expect(await pending.retransmission).toEqual({ status: 201, body: result });
     expect(
       (await api.events(org.id))
         .slice(0, (await api.events(org.id)).length - eventsBefore)

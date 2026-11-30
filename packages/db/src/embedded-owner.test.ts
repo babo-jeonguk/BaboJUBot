@@ -184,11 +184,12 @@ async function startOwned(options: EmbeddedOptions, expected?: Error) {
     (started) =>
       stopOnce(started).catch((error: unknown) => {
         if (
-          expected === undefined ||
-          (error !== expected &&
-            !(error instanceof Error && error.cause === expected))
+          expected !== undefined &&
+          (error === expected ||
+            (error instanceof Error && error.cause === expected))
         )
-          throw error;
+          return;
+        throw error;
       }),
     "an embedded cluster"
   );

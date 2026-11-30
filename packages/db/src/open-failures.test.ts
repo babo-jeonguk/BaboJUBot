@@ -266,8 +266,8 @@ describe("closing a database that fails", () => {
       (closing ??= opened.close()).catch((error: unknown) => {
         const failures =
           error instanceof AggregateError ? error.errors : [error];
-        if (!failures.every((failure) => injected.includes(failure)))
-          throw error;
+        if (failures.every((failure) => injected.includes(failure))) return;
+        throw error;
       })
     );
 

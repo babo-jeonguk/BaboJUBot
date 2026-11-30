@@ -15,6 +15,7 @@ import {
   orIfMissing,
 } from "@babojubot/contracts";
 import { fileLinks } from "@babojubot/process/test-support";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { fileLogin, type FileLoginShape } from "./file-login.ts";
 import { readRegularFile } from "./regular-file.ts";
@@ -261,7 +262,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     race.published = published;
     const first = await folders.make("babojubot-attempt-");
     const second = await folders.make("babojubot-attempt-");
-    let secondDone: Promise<unknown> = Promise.resolve();
+    const secondAttempt: { done?: Promise<unknown> } = {};
     let checkedWhilePlacing = false;
     let turnsWhileHeld: string[] = [];
     const opened: string[] = [];
@@ -287,13 +288,15 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
         });
         // 둘째 시도는 정리에 등록한 뒤 시작한다: 시험이 그 끝을 기다리기 전에 실패해도 정리가 그 시도가 돌아온 것을 확인한 뒤에만
         // 폴더를 지운다.
-        secondDone = folders.acquire(
-          () => ({ done: attemptLogin(attemptAt(second), "grant-two") }),
-          async (started) => {
-            await Promise.allSettled([started.done]);
-          },
-          "the second login attempt"
-        ).done;
+        secondAttempt.done = awaitedLater(
+          folders.acquire(
+            () => ({ done: attemptLogin(attemptAt(second), "grant-two") }),
+            async (started) => {
+              await Promise.allSettled([started.done]);
+            },
+            "the second login attempt"
+          ).done
+        );
         await secondArrived;
         turnsWhileHeld = [...turn.requested];
         await write();
@@ -301,7 +304,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     };
 
     const placed = await attemptLogin(attemptAt(first), "grant-one");
-    const other = (await secondDone) as typeof placed;
+    const other = (await secondAttempt.done) as typeof placed;
     expect(checkedWhilePlacing).toBe(false);
     // 첫 쓰기를 붙잡은 동안 둘째 시도가 그 자리의 차례를 청해 기다렸다(붙잡기가 실제로 그 사이를 만들었다).
     expect(turnsWhileHeld).toEqual([place]);

@@ -87,16 +87,22 @@ export async function runToEnd(
     stdout += chunk;
   });
   child.stderr!.on("data", (chunk) => (output += chunk));
-  // 끈 뒤의 확인에 쓰는 끝의 기록. 거절하지 않는다: 출력 오류로 끝나도 출력은 닫힌다.
-  const exited = new Promise<void>((resolve) =>
-    child.once("exit", () => resolve())
-  );
-  const outputClosed = Promise.all(
-    [child.stdout!, child.stderr!].map(
-      (stream) =>
-        new Promise<void>((resolve) => stream.once("close", () => resolve()))
-    )
-  );
+  // 끈 뒤의 확인에 쓰는 끝의 기록. 거절하지 않는다: 출력 오류로 끝나도 stdout·stderr는 각각 닫힌다.
+  let markExited!: () => void;
+  const exited = new Promise<void>((resolve) => {
+    markExited = resolve;
+  });
+  child.once("exit", () => markExited());
+  let markStdoutClosed!: () => void;
+  const stdoutClosed = new Promise<void>((resolve) => {
+    markStdoutClosed = resolve;
+  });
+  child.stdout!.once("close", () => markStdoutClosed());
+  let markStderrClosed!: () => void;
+  const stderrClosed = new Promise<void>((resolve) => {
+    markStderrClosed = resolve;
+  });
+  child.stderr!.once("close", () => markStderrClosed());
   const outcome = await within(
     Promise.all([
       once(child, "exit") as Promise<[number | null]>,
@@ -126,7 +132,7 @@ export async function runToEnd(
           },
           () =>
             within(
-              outputClosed,
+              Promise.all([stdoutClosed, stderrClosed]),
               runToEndStopMs,
               `${what}: the output of the stopped child did not close`
             ),
