@@ -63,10 +63,20 @@ const preparationMs = 10_000;
 
 // 첫 준비가 기록 확인에 늦게 닿아도 순서는 같다. 두 번째 준비는 첫 준비가 gate에 닿았다는 신호(`arrived`) 뒤에 시작한다.
 it("does not mistake a mark just written by another preparation for a missing one", async () => {
+  /** 이 DB를 쓰는 준비(시작한 획득). DB 놓기가 그 끝을 다시 받는다. */
+  const preparations: Promise<unknown>[] = [];
   // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
   const database = await owner.acquire(
     () => createTestDatabase(),
-    (opened) => opened.close(),
+    // 이 DB를 쓰는 준비들의 끝을 다시 받은 뒤에만 닫는다(DB 닫기는 DB를 지운다). 끝 받기와 닫기는 소유자가 이 놓기에 준 기한 하나를
+    // 나눠 쓰고, 끝을 확인하지 못하면 닫지 않고(DB를 남기고) 실패한다(정리 사슬은 준비의 확인이 실패해도 이 놓기를 부른다).
+    async (opened, deadline) => {
+      await deadline.within(
+        Promise.allSettled(preparations),
+        "the preparations using the database to end"
+      );
+      await deadline.within(opened.close(), "the test database to close");
+    },
     "the database the preparations use"
   );
   const root = await owner.make("identity-race-");
@@ -93,8 +103,15 @@ it("does not mistake a mark just written by another preparation for a missing on
   // 준비는 소유자에 등록한 뒤 시작한다. 결과는 소유자가 시작할 때부터 받으므로 gate에 닿기 전에 거절돼도 처리되지 않은 거절로 새지
   // 않고, 아래 대기가 그 실패로 끝난다. 준비를 상한으로 기다리는 곳은 모두 소유자의 `within`이다: 상한이 먼저 끝난 뒤 준비가 실패하면
   // 정리가 그 원인을 알린다. 첫 준비는 gate에 붙잡힌 동안 상한 없이 두고, 도착과 gate를 푼 뒤의 끝을 따로 상한 안에서 기다린다.
-  const prepare = (what: string) =>
-    owner.acquire(() => workspaces.ensure(org.id), "ends by itself", what);
+  const prepare = (what: string) => {
+    const preparing = owner.acquire(
+      () => workspaces.ensure(org.id),
+      "ends by itself",
+      what
+    );
+    preparations.push(preparing);
+    return preparing;
+  };
   const held = prepare("the held first preparation");
   // gate 도착을 기다리는 동안 첫 준비가 실패하면 그 실패로, gate에 닿지 않고 끝나면 그 사실로 끝난다(시한 실패로 바뀌지 않는다).
   await heldOrEnded(

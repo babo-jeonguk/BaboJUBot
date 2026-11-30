@@ -49,10 +49,20 @@ const markOf = (organizationId: string) =>
 
 /** 표식을 둘 조직 폴더가 있는, 아직 표식 기록이 없는 조직 하나. */
 async function organization() {
+  /** 이 DB를 쓰는 준비(시작한 획득). DB 놓기가 그 끝을 다시 받는다. */
+  const preparations: Promise<unknown>[] = [];
   // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
   const database = await owner.acquire(
     () => createTestDatabase(),
-    (opened) => opened.close(),
+    // 이 DB를 쓰는 준비들의 끝을 다시 받은 뒤에만 닫는다(DB 닫기는 DB를 지운다). 끝 받기와 닫기는 소유자가 이 놓기에 준 기한 하나를
+    // 나눠 쓰고, 끝을 확인하지 못하면 닫지 않고(DB를 남기고) 실패한다(정리 사슬은 준비의 확인이 실패해도 이 놓기를 부른다).
+    async (opened, deadline) => {
+      await deadline.within(
+        Promise.allSettled(preparations),
+        "the preparations using the database to end"
+      );
+      await deadline.within(opened.close(), "the test database to close");
+    },
     "the organization's database"
   );
   const root = await owner.make("identity-follow-");
@@ -77,16 +87,19 @@ async function organization() {
     openFlags: () => [...new Set(opened.flags)],
     // 준비는 소유자에 등록한 뒤 시작하고 소유자의 `within`으로 상한 안에서 기다린다. 시한으로 기다림이 끝나도 정리가 그 준비의 끝을
     // 확인한 뒤 DB를 닫고 폴더를 지우고, 그 뒤에 준비가 실패하면 그 원인으로 정리가 실패한다.
-    ensure: () =>
-      owner.within(
-        owner.acquire(
-          () => new Workspaces(root, database.db).ensure(org.id),
-          "ends by itself",
-          "preparing the organization folder"
-        ),
+    ensure: () => {
+      const preparing = owner.acquire(
+        () => new Workspaces(root, database.db).ensure(org.id),
+        "ends by itself",
+        "preparing the organization folder"
+      );
+      preparations.push(preparing);
+      return owner.within(
+        preparing,
         10_000,
         "preparing the organization folder did not finish"
-      ),
+      );
+    },
   };
 }
 
