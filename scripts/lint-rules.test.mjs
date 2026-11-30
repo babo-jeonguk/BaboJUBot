@@ -2409,6 +2409,9 @@ test("tests may not make a promise, wait for something else and only then wait f
     "a let assigned before another wait": `let answer: Promise<void> | undefined;\nanswer = work();\nawait work();\nawait answer;\n`,
     "a promise that can reject": `import { EventEmitter } from "node:events";\nconst emitter = new EventEmitter();\nconst settled = new Promise<void>((resolve, reject) => {\n  emitter.once("done", resolve);\n  emitter.once("error", reject);\n});\nawait work();\nawait settled;\n`,
     "inside a function": `export async function run() {\n  const first = work();\n  await work();\n  await first;\n}\n`,
+    // 함수 안에서 넘기지 않고 나중에 도는 콜백(정리 등)만 기다리면 그 사이의 거절은 처리기가 없다.
+    "a promise only a cleanup step waits for": `export function start(defer: (step: () => Promise<void>) => void) {\n  const exited = work();\n  defer(async () => {\n    await exited;\n  });\n}\n`,
+    "a module promise only a later function waits for": `const started = work();\nexport const stop = async () => {\n  await started;\n};\n`,
     // 값을 넘긴 Promise.resolve는 그 값의 거절을 따른다.
     "a resolved promise of a promise": `const answer = Promise.resolve(work());\nawait work();\nawait answer;\n`,
     // 자기 생성자를 둔 하위 클래스는 실행기를 어떻게 부르는지 모른다.
@@ -2439,6 +2442,10 @@ test("tests may not make a promise, wait for something else and only then wait f
     `let release = () => {};\nconst gate = new Promise<void>((resolve) => {\n  release = resolve;\n});\nawait work();\nrelease();\nawait gate;\n`,
     `const held: { release?: () => void } = {};\nconst gate = new Promise<void>((resolve) => (held.release = resolve));\nawait work();\nawait gate;\n`,
     `const count = 1;\nawait work();\nexport const total = count + 1;\n`,
+    // 같은 함수에서 넘긴 뒤에는 콜백이 다시 기다려도 된다. 표시한 것, 거절할 수 없는 gate도 콜백이 기다려도 된다.
+    `export function start(defer: (step: () => Promise<void>) => void) {\n  const exited = work();\n  defer(async () => {\n    await exited;\n  });\n  return exited;\n}\n`,
+    `import { awaitedLater } from "@babojubot/process/test-cleanup";\nexport function start(defer: (step: () => Promise<void>) => void) {\n  const exited = awaitedLater(work());\n  defer(async () => {\n    await exited;\n  });\n}\n`,
+    `export function start(defer: (step: () => Promise<void>) => void) {\n  let release = () => {};\n  const gate = new Promise<void>((resolve) => (release = resolve));\n  defer(async () => {\n    release();\n    await gate;\n  });\n}\n`,
     // 값 없이 이행한 Promise는 거절할 수 없다.
     `let pending = Promise.resolve();\nawait work();\nawait pending;\npending = Promise.resolve();\n`,
     // 생성자를 두지 않은 Promise 하위 클래스의 gate는 전역 Promise의 실행기를 그대로 쓴다.
