@@ -1103,3 +1103,88 @@ test("product code does not fold an optional call's absent result into an empty 
         `${place}: ${shape}`
       );
 });
+
+// 셋 이상 갈래의 유니온 가르기: 타입 정보가 있는 모든 코드(제품·시험·개발 스크립트)에 건다.
+const unionRules = ["product/no-folded-union-branch"];
+const unionPlaces = [
+  ...productPlaces,
+  ...testPlaces,
+  "apps/server/test/support.ts",
+  "scripts/exit-after-output.ts",
+];
+const unionHead = `type State = "ready" | "busy" | "failed";\ntype Result = { kind: "ok"; value: number } | { kind: "error"; error: Error } | { kind: "timeout" };\nenum Mode {\n  A,\n  B,\n  C,\n}\n`;
+/** [규칙, 메시지 종류]로. 판정은 문구가 아니라 이 둘로 본다. */
+const idsOf = async (code, filePath, rules) =>
+  (await lint(code, filePath, rules)).map((message) => [
+    message.ruleId,
+    message.messageId,
+  ]);
+
+test("typed code does not split a union of three or more members with one === or !==", async () => {
+  const folded = {
+    "a !== guard": `export const label = (state: State) => {\n  if (state !== "ready") return "not ready";\n  return "ready";\n};\n`,
+    "a === conditional": `export const label = (state: State) => (state === "failed" ? "failed" : "fine");\n`,
+    "a discriminant": `export const value = (r: Result) => (r.kind === "ok" ? r.value : 0);\n`,
+    "a boolean value": `export const busy = (state: State) => state === "busy";\n`,
+    "an enum member": `export const first = (mode: Mode) => {\n  if (mode === Mode.A) return 1;\n  return 0;\n};\n`,
+    "an optional union": `export const ready = (state?: State) => {\n  if (state === "ready") return 1;\n  return 0;\n};\n`,
+    "a chain leaving two members together": `type Four = "a" | "b" | "c" | "d";\nexport const pick = (x: Four) => {\n  if (x === "a") return 1;\n  else return 2;\n};\n`,
+    "a condition with another check": `export const go = (state: State, ok: boolean) => {\n  if (ok && state === "ready") return 1;\n  return 0;\n};\n`,
+  };
+  for (const place of unionPlaces)
+    for (const [shape, code] of Object.entries(folded))
+      assert.deepEqual(
+        await idsOf(unionHead + code, place, unionRules),
+        [["product/no-folded-union-branch", "folded"]],
+        `${place}: ${shape}`
+      );
+  const kept = {
+    "a switch": `export const label = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    case "busy":\n      return 2;\n    case "failed":\n      return 3;\n  }\n};\n`,
+    "an if chain that leaves one member": `export const label = (state: State) => {\n  if (state === "ready") return 1;\n  if (state === "busy") return 2;\n  return 3;\n};\n`,
+    "an else-if chain that leaves one member": `export const label = (state: State) => {\n  if (state === "ready") return 1;\n  else if (state === "busy") return 2;\n  else return 3;\n};\n`,
+    "a typeof guard": `export const text = (value: unknown) => typeof value === "string";\n`,
+    "a two-member union": `export const on = (flag: "on" | "off") => flag === "on";\n`,
+    "a nullish check": `export const missing = (state: State | undefined) => state === undefined;\n`,
+    "an array pick": `export const failed = (states: State[]) => states.filter((s) => s === "failed").length + Number(states.some((s) => s === "busy"));\n`,
+    "a type predicate": `export const isOk = (r: Result): r is Extract<Result, { kind: "ok" }> => r.kind === "ok";\n`,
+    "two union values": `export const same = (a: State, b: State) => a === b;\n`,
+    "an operating system": `import os from "node:os";\nexport const windows = process.platform === "win32";\nexport const linux = os.platform() === "linux";\nexport const mac = (platform: NodeJS.Platform) => platform === "darwin";\n`,
+  };
+  for (const place of unionPlaces)
+    for (const [shape, code] of Object.entries(kept))
+      assert.deepEqual(
+        await idsOf(unionHead + code, place, unionRules),
+        [],
+        `${place}: ${shape}`
+      );
+  // JS도 JSDoc 타입으로 갈래를 안다.
+  assert.deepEqual(
+    await idsOf(
+      `/** @param {"a" | "b" | "c"} s */\nexport const first = (s) => (s === "a" ? 1 : 0);\n`,
+      "scripts/verify-changed.mjs",
+      unionRules
+    ),
+    [["product/no-folded-union-branch", "folded"]]
+  );
+});
+
+test("a switch over a union in tests and scripts handles every member", async () => {
+  const missing = `type State = "ready" | "busy" | "failed";\nexport const label = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    case "busy":\n      return 2;\n  }\n  return 0;\n};\n`;
+  for (const place of [
+    "apps/server/test/support.ts",
+    "packages/db/src/client.test.ts",
+    "scripts/exit-after-output.ts",
+  ])
+    assert.deepEqual(
+      await idsOf(missing, place, [
+        "@typescript-eslint/switch-exhaustiveness-check",
+      ]),
+      [
+        [
+          "@typescript-eslint/switch-exhaustiveness-check",
+          "switchIsNotExhaustive",
+        ],
+      ],
+      place
+    );
+});
