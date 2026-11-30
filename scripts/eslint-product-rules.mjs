@@ -2243,20 +2243,28 @@ const transparent = new Set([
   "ChainExpression",
 ]);
 
-/** 나머지 갈래가 그 문에서 아무 일도 하지 않는가: 빈 문·블록, break·continue, 값 없는 return, throw(실패로 드러냄). */
-function skipsOrFails(statement) {
+/**
+ * 나머지 갈래가 그 문에서 아무 일도 하지 않는가: 빈 문·블록, break·continue, 없음을 돌려주는 return(값 없이, `null`·`undefined`·
+ * `void …`), throw(실패로 드러냄). `also`는 문 하나를 더 받는 판정이다(끝나지 않는 호출, 좁힌 값을 그대로 넘기기).
+ * @param {any} statement
+ * @param {(statement: any) => boolean} [also]
+ * @returns {boolean}
+ */
+function skipsOrFails(statement, also = () => false) {
   if (!statement) return false;
   if (statement.type === "BlockStatement")
     return (
       statement.body.length === 0 ||
-      (statement.body.length === 1 && skipsOrFails(statement.body[0]))
+      (statement.body.length === 1 && skipsOrFails(statement.body[0], also))
     );
   return (
     statement.type === "EmptyStatement" ||
     statement.type === "BreakStatement" ||
     statement.type === "ContinueStatement" ||
     statement.type === "ThrowStatement" ||
-    (statement.type === "ReturnStatement" && !statement.argument)
+    (statement.type === "ReturnStatement" &&
+      (!statement.argument || nothing(statement.argument))) ||
+    also(statement)
   );
 }
 
@@ -2286,15 +2294,18 @@ function nothing(node) {
  * 접히고 갈래가 늘어도 그 분기로 조용히 들어간다(CODING_STANDARDS.md#제품-코드). 예: `if (result.kind !== "ok") return "failed"`는
  * `error`와 `timeout`을 한 이유로 접는다.
  * 판정은 이름 없는 갈래가 가는 쪽으로 한다. 그쪽이 아무 일도 하지 않거나(그 갈래만의 한 단계 `if (s === "failed") log(…)`), 건너뛰거나
- * (`continue`, 값 없는 `return`, 아무것도 하지 않는 default), 실패하거나(`throw`), 없음을 주면(`null`·`undefined`, flatMap 술어의
- * `[]`) 갈래 하나를 고른 것이다. 참·거짓 값으로는 "그 갈래인가"(`busy = state === "busy"`, 고르는 술어)가 고르기이고, 나머지 쪽이
- * 참이 되는 부정(`state !== "ready"`를 값으로)은 접기다. 반복 조건은 그 갈래가 될 때까지 기다리는 부정(`while (s !== "ready")`)만
- * 고르기다. 같은 식을 가르는 if 사슬·조건식 사슬이 갈래를 하나 남기고 모두 이름 붙이면 가른 것이다.
+ * (`continue`, 없음을 돌려주는 `return`, 아무것도 하지 않는 default), 실패하거나(`throw`, 반환 타입이 never인 호출), 없음을 주거나
+ * (`null`·`undefined`, flatMap 술어의 `[]`), 좁힌 값(또는 그것을 가진 객체)을 바꾸지 않고 돌려주면(`if (r.kind !== "ok") return r`,
+ * 받는 쪽의 타입 검사가 그 갈래들을 본다) 갈래 하나를 고른 것이다. 참·거짓 값으로는 "그 갈래인가"(`busy = state === "busy"`, 고르는
+ * 술어)가 고르기이고, 나머지 쪽이 참이 되는 부정(`state !== "ready"`를 값으로)은 접기다. 반복의 몸은 조건이 참인 갈래가 하는 일이라
+ * (if의 몸과 같다) 이름 붙인 갈래에서 도는 반복(`while (s === "busy")`)은 고르기이고, 부정으로 도는 반복(`while (s !== "ready")`)은
+ * 실패한 갈래까지 기다리는 몸으로 접는다. 같은 식을 가르는 if 사슬·조건식 사슬이 갈래를 하나 남기고 모두 이름 붙이면 가른 것이다.
  * 같은 판정을 받는 모양: `===`·`!==`·`==`·`!=`, `!`·`&&`·`||`로 묶은 것(같은 식의 `||`·부정의 `&&`는 이름 붙인 갈래를 합친다), 리터럴
  * 배열의 `includes`·리터럴 Set의 `has`(그것을 담은 const 포함), `Object.is`, 타입 술어 함수의 호출(그 인자의 갈래로 셈), 그런 판정을
  * 담은 const, switch의 default(이름 없는 갈래가 둘 이상이면 그 몸으로 판정).
- * 갈래는 값 하나뿐인 것(리터럴·true/false·enum 멤버)만 센다(타입 술어 호출은 객체 갈래도 센다). 받는 것: `typeof x`, 운영체제
- * 이름(Node 자신이 선언한 `NodeJS.Platform`, 좁혀진 뒤에도 그 이름을 선언한 타입으로 봄, CODING_STANDARDS.md#os-차이).
+ * 갈래는 값 하나뿐인 것(리터럴·true/false·enum 멤버)만 센다(타입 술어 호출은 객체 갈래도 센다). 받는 것: `typeof x`(그것을 담은
+ * const 포함, 언어가 정한 집합), Node 실행 환경이 선언한 집합(@types/node의 별칭: 운영체제 `NodeJS.Platform`·신호·인코딩 등. "이것 대
+ * 나머지"가 뜻인 환경의 열린 집합이다. 좁혀진 뒤에도 그 이름을 선언한 타입으로 봄, CODING_STANDARDS.md#os-차이).
  */
 const noFoldedUnionBranch = {
   meta: {
@@ -2308,7 +2319,7 @@ const noFoldedUnionBranch = {
     schema: [],
     messages: {
       folded:
-        "갈래가 {{count}}개인 유니온({{type}})의 이름 없는 갈래 {{unnamed}}개가 `{{test}}`에서 값을 만들거나 일을 하는 분기로 함께 갑니다. 그 갈래들이 한 처리로 접히고, 갈래가 늘어도 그 분기로 조용히 들어갑니다. 갈래마다 처리를 정하는 `switch`로 쓰거나(빠진 갈래는 switch-exhaustiveness-check가 짚습니다), 이름 없는 갈래는 건너뛰기·실패(throw)·없음으로만 보내세요. CODING_STANDARDS.md#제품-코드",
+        "갈래가 {{count}}개인 유니온({{type}})의 이름 없는 갈래 {{unnamed}}개가 `{{test}}`에서 값을 만들거나 일을 하는 분기로 함께 갑니다. 그 갈래들이 한 처리로 접히고, 갈래가 늘어도 그 분기로 조용히 들어갑니다. 갈래마다 처리를 정하는 `switch`로 쓰세요(빠진 갈래는 switch-exhaustiveness-check가 짚습니다). 참·거짓 값으로 쓰는 판정(통과·실패 검사, 고르는 술어)도 switch가 먼저입니다: 나쁜 갈래를 나열해 고르면 새 갈래가 조용히 빠집니다. 분기 문에서는 이름 없는 갈래를 건너뛰기·실패(throw)·없음으로만 보내거나 좁힌 값을 그대로 돌려 넘겨도 됩니다. CODING_STANDARDS.md#제품-코드",
     },
   },
   create(context) {
@@ -2343,8 +2354,11 @@ const noFoldedUnionBranch = {
         ...(symbol ? [checker.getTypeOfSymbol(symbol)] : []),
       ];
     };
-    /** Node 자신이 선언한 운영체제 이름(`NodeJS.Platform`)인가: 그 별칭의 선언이 @types/node에 있다. */
-    const nodePlatform = (node) =>
+    /**
+     * Node 실행 환경이 선언한 집합(운영체제 `NodeJS.Platform`, 신호 `NodeJS.Signals`, 인코딩 `BufferEncoding` 등)인가: 그 별칭의
+     * 선언이 @types/node에 있다. 이 집합들은 "이것 대 나머지"가 뜻인 환경의 열린 집합이라 갈래마다 처리를 정하지 않는다.
+     */
+    const nodeEnvironment = (node) =>
       declaredTypes(node).some((type) =>
         (type.aliasSymbol?.declarations ?? []).some((declaration) =>
           /[\\/]node_modules[\\/]@types[\\/]node[\\/]/.test(
@@ -2354,10 +2368,13 @@ const noFoldedUnionBranch = {
       );
     /** 가르는 식이 셋 이상의 값 하나뿐인 갈래를 가지면 그 갈래 이름들. */
     const subjectUnits = (node) => {
-      if (node.type === "UnaryExpression" && node.operator === "typeof")
+      // typeof는 언어가 정한 집합이다. 그 값을 담은 const도 같다.
+      const value =
+        node.type === "Identifier" ? (constInit(node) ?? node) : node;
+      if (value.type === "UnaryExpression" && value.operator === "typeof")
         return undefined;
       const units = membersOf(typeOf(node)).filter(isUnit).map(nameOf);
-      return units.length >= 3 && !nodePlatform(node) ? units : undefined;
+      return units.length >= 3 && !nodeEnvironment(node) ? units : undefined;
     };
     /** 이름이 같은 파일의 const면 그 초기값. */
     const constInit = (identifier) => {
@@ -2366,10 +2383,18 @@ const noFoldedUnionBranch = {
         ? def.node.init
         : undefined;
     };
-    const resolved = (node) =>
-      node.type === "Identifier" ? (constInit(node) ?? node) : node;
+    /** 단언(`as`·`satisfies`·`!`)을 벗긴 식. */
+    const stripped = (node) =>
+      transparent.has(node.type) ? stripped(node.expression) : node;
+    const resolved = (node) => {
+      const bare = stripped(node);
+      return bare.type === "Identifier"
+        ? stripped(constInit(bare) ?? bare)
+        : bare;
+    };
     /** 리터럴 원소들의 갈래 이름(모두 `units`의 갈래일 때만). */
-    const literalMembers = (array, units) => {
+    const literalMembers = (list, units) => {
+      const array = list && stripped(list);
       if (array?.type !== "ArrayExpression" || array.elements.length === 0)
         return undefined;
       const names = array.elements.map((element) =>
@@ -2579,17 +2604,43 @@ const noFoldedUnionBranch = {
       return found.units - named.size <= 1;
     };
     /** if 뒤로 이어지는 문들이 나머지 갈래에게 아무 일도 하지 않는가. */
-    const continuationSkips = (statement) => {
+    const continuationSkips = (statement, leaves) => {
       const list = statement.parent.body;
       if (!Array.isArray(list)) return false;
       const rest = list.slice(list.indexOf(statement) + 1);
-      if (rest.length) return skipsOrFails(rest[0]);
+      if (rest.length) return leaves(rest[0]);
       // 함수 몸·모듈의 끝이면 값 없이 끝난다.
       return (
         statement.parent.type === "Program" ||
         /Function/.test(statement.parent.parent?.type ?? "")
       );
     };
+    /** 문이 끝나지 않는(반환 타입 never) 호출인가: 실패로 드러내는 도움(`assert.fail`, 던지기만 하는 함수). */
+    const neverCall = (statement) => {
+      if (statement.type !== "ExpressionStatement") return false;
+      const call = stripped(statement.expression);
+      return (
+        call.type === "CallExpression" &&
+        (typeOf(call).flags & ts.TypeFlags.Never) !== 0
+      );
+    };
+    /** 식이 가르는 식이나 그것을 가진 객체(`r.kind`의 `r`)를 바꾸지 않은 것인가: 그 갈래를 받는 쪽에 그대로 넘긴다. */
+    const passedOn = (node, found) => {
+      const text = sourceCode.getText(stripped(node));
+      for (
+        let owner = found.subject;
+        owner;
+        owner =
+          owner.type === "MemberExpression" ? stripped(owner.object) : undefined
+      )
+        if (sourceCode.getText(owner) === text) return true;
+      return false;
+    };
+    /** 문이 좁힌 값을 그대로 돌려주는가(`if (r.kind !== "ok") return r;`). 받는 쪽의 타입 검사가 그 갈래들을 본다. */
+    const handsOn = (statement, found) =>
+      statement.type === "ReturnStatement" &&
+      statement.argument !== null &&
+      passedOn(statement.argument, found);
     /** 조건식의 한쪽이 나머지 갈래에게 없음을 주는가: null·undefined, flatMap에 넘긴 술어의 `[]`. */
     const givesNothing = (side, conditional) => {
       if (nothing(side)) return true;
@@ -2645,6 +2696,11 @@ const noFoldedUnionBranch = {
         break;
       }
       const parent = at.parent;
+      const leaves = (statement) =>
+        skipsOrFails(
+          statement,
+          (each) => neverCall(each) || handsOn(each, found)
+        );
       if (parent.type === "IfStatement" && parent.test === at) {
         if (
           found.positive &&
@@ -2656,10 +2712,11 @@ const noFoldedUnionBranch = {
           return true;
         return [...values].every((value) =>
           value
-            ? skipsOrFails(parent.consequent)
+            ? leaves(parent.consequent)
             : parent.alternate
-              ? skipsOrFails(parent.alternate)
-              : !exitsStatement(parent.consequent) || continuationSkips(parent)
+              ? leaves(parent.alternate)
+              : !exitsStatement(parent.consequent) ||
+                continuationSkips(parent, leaves)
         );
       }
       if (parent.type === "ConditionalExpression" && parent.test === at) {
@@ -2671,17 +2728,19 @@ const noFoldedUnionBranch = {
           )
         )
           return true;
-        return [...values].every((value) =>
-          givesNothing(value ? parent.consequent : parent.alternate, parent)
-        );
+        return [...values].every((value) => {
+          const side = value ? parent.consequent : parent.alternate;
+          return givesNothing(side, parent) || passedOn(side, found);
+        });
       }
+      // 반복의 몸은 조건이 참인 갈래가 하는 일이다(if의 몸과 같다). 거짓인 갈래는 반복 뒤 코드로 간다.
       if (
         ["WhileStatement", "DoWhileStatement", "ForStatement"].includes(
           parent.type
         ) &&
         parent.test === at
       )
-        return !values.has(false);
+        return !values.has(true) || leaves(parent.body);
       // 값으로 쓴 판정(고르는 술어 포함): 이름 없는 갈래에서 거짓이면 "그 갈래인가"를 물은 것이다.
       return !values.has(true);
     };
@@ -2742,10 +2801,15 @@ const noFoldedUnionBranch = {
         );
         if (units.length - named.size < 2) return;
         const body = node.cases[fallback].consequent;
+        const found = { subject: node.discriminant };
         const skips =
           body.length === 0
             ? fallback === node.cases.length - 1
-            : body.length === 1 && skipsOrFails(body[0]);
+            : body.length === 1 &&
+              skipsOrFails(
+                body[0],
+                (each) => neverCall(each) || handsOn(each, found)
+              );
         if (!skips)
           report(node.cases[fallback], {
             subject: node.discriminant,

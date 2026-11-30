@@ -2476,9 +2476,11 @@ const chainedOn = (node) =>
 
 /**
  * 처리기(`catch`·`then`의 거절 처리기 함수, try의 catch 절)가 한 분기에서만 다시 던지는가. 던지지 않는 길은 거절을 조용히 이행으로
- * 바꾸므로, 넘길 것(기대한 한 종류)을 받은 오류로 확인해 일찍 나가고(`return`·`continue`·`break`) 그 밖은 마지막 문에서 모두 다시
- * 던지는 모양만 받는다. 짚는 것: 몸에 throw가 있는데 마지막 문이 throw가 아닌 것, 마지막 문이 throw여도 일찍 나가는 if의 조건이 받은
- * 오류(매개변수, 또는 처리기 맨 위에서 그것으로 만든 const)를 읽지 않는 것(`if (stopping) return;`은 그 동안의 모든 거절을 넘긴다).
+ * 바꾸므로, 던지지 않는 길은 모두 받은 오류(매개변수, 또는 처리기 맨 위에서 그것으로 만든 const)를 긍정으로 확인한 조건, 곧 넘길
+ * 종류를 이름 붙인 조건을 지나야 한다: 일찍 나가는(`return`·`continue`·`break`) if는 그 조건이, 다시 던지는 if는 그 조건의 부정이
+ * 긍정 확인이어야 하고, 그런 다시 던지는 if가 없으면 마지막 문이 throw여야 한다. 짚는 것: 오류를 읽지 않는 조건(`if (stopping)
+ * return;`은 그 동안의 모든 거절을 넘긴다), 부정으로 넘기기(`if (!(error instanceof X)) return;`), 이름 붙인 종류만 다시 던지기
+ * (`if (error instanceof X) throw error;`는 나머지를 삼킨다). 너무 넓은 확인(`error instanceof Error`)은 모양으로 가르지 못한다.
  */
 function throwsInOneBranch(handler, sourceCode) {
   const block =
@@ -2493,7 +2495,6 @@ function throwsInOneBranch(handler, sourceCode) {
     if (node.type === "ThrowStatement") throws = true;
   });
   if (!throws) return false;
-  if (block.body.at(-1)?.type !== "ThrowStatement") return true;
   // 받은 오류와 그것으로 만든 const.
   const errorVariables = sourceCode
     .getDeclaredVariables(handler)
@@ -2515,19 +2516,48 @@ function throwsInOneBranch(handler, sourceCode) {
       if (declarator.init && readsError(declarator.init))
         errorVariables.push(...sourceCode.getDeclaredVariables(declarator));
   }
-  const exits = (statement) => {
-    const last =
-      statement.type === "BlockStatement" ? statement.body.at(-1) : statement;
-    return ["ReturnStatement", "ContinueStatement", "BreakStatement"].includes(
-      last?.type
-    );
+  /**
+   * 조건이 받은 오류를 긍정으로 확인하는가(넘길 종류를 이름 붙인다: `instanceof`, `===`, 판정 호출, 그것을 담은 const). `negated`면
+   * 그 조건의 부정을 본다(`if (!확인) throw`의 던지지 않는 길). `&&`·`||`는 오류를 읽는 쪽이 모두 같은 방향이어야 한다.
+   */
+  const positive = (node, negated) => {
+    if (passThrough.has(node.type)) return positive(node.expression, negated);
+    if (node.type === "UnaryExpression" && node.operator === "!")
+      return positive(node.argument, !negated);
+    if (node.type === "LogicalExpression" && node.operator !== "??") {
+      const reading = [node.left, node.right].filter(readsError);
+      return (
+        reading.length > 0 && reading.every((each) => positive(each, negated))
+      );
+    }
+    if (!readsError(node)) return false;
+    if (
+      node.type === "BinaryExpression" &&
+      ["!==", "!="].includes(node.operator)
+    )
+      return negated;
+    return !negated;
   };
-  return block.body.some(
-    (statement) =>
-      statement.type === "IfStatement" &&
-      exits(statement.consequent) &&
-      !readsError(statement.test)
-  );
+  const lastOf = (statement) =>
+    statement.type === "BlockStatement" ? statement.body.at(-1) : statement;
+  // 던지지 않는 길은 모두 받은 오류를 긍정으로 확인한 조건을 지나야 한다: 넘기는 return의 조건, 다시 던지는 if의 부정.
+  let guarded = false;
+  for (const statement of block.body) {
+    if (statement.type !== "IfStatement") continue;
+    const last = lastOf(statement.consequent)?.type;
+    if (
+      ["ReturnStatement", "ContinueStatement", "BreakStatement"].includes(
+        last
+      ) &&
+      !positive(statement.test, false)
+    )
+      return true;
+    if (last === "ThrowStatement" && !statement.alternate) {
+      if (!positive(statement.test, true)) return true;
+      guarded = true;
+    }
+  }
+  return !guarded && block.body.at(-1)?.type !== "ThrowStatement";
 }
 
 /** `identifier`의 변수(매개변수·지역 변수)를 그 변수를 만든 함수가 그대로 돌려주는가(`function f(p) { …; return p; }`). */
@@ -2550,7 +2580,8 @@ function returnedAsIs(identifier, sourceCode) {
  * 보지 않고 끝나면 짚는다(`() => {}`·`() => undefined`·고정 값, 같은 파일의 그런 함수 이름). 기다린 결과를 버리는 문
  * (`await vi.waitUntil(…).catch(() => {});`), 아무도 읽지 않는 변수에 담기(`const _chain = p.catch(…)`), 삼킨 뒤 사슬을 잇기
  * (`p.catch(() => {}).then(…)`)도 버린 것이다. 처리기가 한 분기에서만 다시 던지면(`if (error instanceof X) throw error;`) 나머지
- * 길에서 거절을 삼키므로 값으로 쓰더라도 짚는다(`throwsInOneBranch`: 마지막 문이 무조건 다시 던지는 모양만 받는다).
+ * 길에서 거절을 삼키므로 값으로 쓰더라도 짚는다(`throwsInOneBranch`: 던지지 않는 길은 모두 받은 오류를 긍정으로 확인한 조건을
+ * 지나야 한다 — 넘기는 `return`의 조건, 또는 다시 던지는 `if`의 부정).
  * 값으로 쓰는 것(`await p.catch(() => undefined)`)과 함수가 같은 Promise를 그대로 돌려주는 것(`awaitedLater`처럼 나중에 기다릴
  * Promise를 표시만 하는 함수)은 짚지 않는다.
  */
@@ -2565,7 +2596,7 @@ const noDroppedRejection = {
     schema: [],
     messages: {
       oneBranch:
-        "거절 처리기가 한 분기에서만 다시 던집니다. 던지지 않는 길은 그 밖의 모든 거절을 조용히 이행으로 바꿉니다. 넘길 것(기대한 한 종류)을 확인해 return하고, 마지막 문에서 그 밖을 모두 다시 던지세요(`if (closed) return; throw error;`). CODING_STANDARDS.md#단언",
+        '거절 처리기가 한 분기에서만 다시 던집니다. 받은 오류를 확인하지 않고 지나는 길은 그 밖의 모든 거절을 조용히 이행으로 바꿉니다. 넘길 것(기대한 한 종류)을 받은 오류에서 긍정으로 확인해 return하고 마지막 문에서 그 밖을 모두 다시 던지거나(`if (hasErrorCode("ENOENT")(error)) return; throw error;`), 그 확인의 부정에서 다시 던지세요(`if (!hasErrorCode("ENOENT")(error)) throw error;`). CODING_STANDARDS.md#단언',
       dropped:
         "기다리지 않는 Promise의 거절을 빈 처리기로 버립니다. 그 작업이 실패해도 시험이 통과하고 실패가 어디에도 남지 않습니다. 결과를 기다려 단언하세요. 시험이 나중에 기다리는 Promise가 그 전에 거절될 수 있으면 awaitedLater(@babojubot/process/test-cleanup)로 감싸 두고 그 Promise를 기다립니다. CODING_STANDARDS.md#단언",
     },
@@ -3030,10 +3061,12 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         child = parent.parent;
         continue;
       }
+      // 대입 식의 값은 대입한 값이다(`stopped ??= stopOnce()`, `return (current = p)`).
       if (
         passThrough.has(parent.type) ||
         (parent.type === "ConditionalExpression" && parent.test !== child) ||
-        parent.type === "LogicalExpression"
+        parent.type === "LogicalExpression" ||
+        (parent.type === "AssignmentExpression" && parent.right === child)
       ) {
         child = parent;
         continue;
@@ -3114,19 +3147,39 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
   };
   const classify = (nodes) => classifyWaits(nodes).kind;
   /**
-   * 호출 `call`이 `index`번째 인자(배열이면 그 원소 `element`)로 넘긴 Promise를 넘겨받는가: Promise 조합(`all`·`allSettled`·`race`·
-   * `any`)은 넣는 자리에서 처리기를 붙이므로 늘 받고, 그 밖은 `callPasses`와 같은 기준(결과를 받는 호출)이다.
+   * 호출 `call`이 `index`번째 인자(배열이면 그 원소 `element`)로 넘긴 Promise를 넘겨받는가: `callPasses`와 같은 기준(결과를 받는
+   * 호출. `race`·`any`는 다른 값이 거절만 할 때만 받는다: 다른 값이 먼저 이행하면 그 Promise의 뒤 거절은 아무도 보지 않는다)에,
+   * 가져온 저장소 함수가 그 자리를 Promise 타입으로 받는 것을 더한다.
    */
   const takes = (call, index, isArray, element) =>
-    (index === 0 &&
-      isArray &&
-      comesFrom(
-        sourceCode,
-        call.callee,
-        ...[...promiseCombinators].map((name) => `global:Promise.${name}`)
-      )) ||
     callPasses(call, index, isArray, new Set(), element, false).kind !==
-      "never";
+      "never" ||
+    (!isArray && promiseParameter(call, index));
+  /**
+   * 가져온 저장소 함수가 그 자리의 인자를 Promise 타입으로 받는가(타입 정보가 있을 때). 그 함수는 자기 파일에서 받은 Promise를
+   * 같은 기준으로 검사받는다(`tests/no-unmarked-later-await`의 매개변수 검사).
+   */
+  const promiseParameter = (call, index) => {
+    const services = sourceCode.parserServices;
+    if (!services?.program) return false;
+    const origin = originOf(sourceCode.getScope(call.callee), call.callee);
+    if (
+      !origin ||
+      !repoModule.test(origin.module ?? "") ||
+      origin.path.some((name) => name.endsWith("()"))
+    )
+      return false;
+    const checker = services.program.getTypeChecker();
+    const node = services.esTreeNodeToTSNodeMap.get(call);
+    const parameter = checker.getResolvedSignature(node)?.getParameters()[
+      index
+    ];
+    if (!parameter) return false;
+    const type = checker.getTypeOfSymbolAtLocation(parameter, node);
+    return (type.isUnion() ? type.types : [type]).some(
+      (each) => each.getProperty("then") !== undefined
+    );
+  };
   /**
    * 기다림까지의 분기 길(바깥부터)들이 모든 길을 덮는가: 분기 없는 기다림이 있거나, 한 분기 자리의 모든 쪽이 다시 덮인다. 부른 함수
    * 안에서 한 분기에서만 기다린 갈래(`conditional`)는 무엇으로도 덮이지 않는다.
@@ -3298,10 +3351,9 @@ function promiseConstructor(sourceCode, callee) {
 
 /**
  * 거절할 수 없는 Promise(gate)인가: 값 없이 이행한 전역 `Promise.resolve()`, 또는 전역 Promise(그 실행기를 그대로 쓰는 하위 클래스
- * 포함)의 실행기가 `reject`를 받지 않고, 몸이 받은 `resolve`를 바깥 변수·속성에 대입하기만 한다
- * (`new Promise((resolve) => { release = resolve; })`), 또는 실행기가 아무것도 받지 않고 아무것도 하지 않는다(끝나지 않는 Promise).
- * 실행기가 던질 일이 없어 거절되지 않는다. 값을 넘긴 `Promise.resolve(x)`는
- * 그 값의 거절을 따른다.
+ * 포함)의 실행기가 `reject`를 받지 않는다(`new Promise((resolve) => child.once("exit", () => resolve()))`). reject가 없으면 그
+ * Promise를 거절할 길은 실행기가 만드는 동안 동기로 던지는 것뿐이다(한계, CODING_STANDARDS.md#단언). 값을 넘긴
+ * `Promise.resolve(x)`는 그 값의 거절을 따른다.
  */
 function neverRejects(init, sourceCode) {
   const value = unwrapped(init) ?? init;
@@ -3317,34 +3369,7 @@ function neverRejects(init, sourceCode) {
   )
     return false;
   const [executor] = value.arguments;
-  if (!isFunction(executor)) return false;
-  // 아무것도 받지 않고 아무것도 하지 않는 실행기: 끝나지 않는 Promise다.
-  if (executor.params.length === 0)
-    return executor.body.type === "BlockStatement"
-      ? executor.body.body.length === 0
-      : executor.body.type === "Identifier" &&
-          executor.body.name === "undefined" &&
-          !bindingOf(sourceCode, executor.body);
-  if (executor.params.length !== 1) return false;
-  const [resolve] = executor.params;
-  if (resolve.type !== "Identifier") return false;
-  const expressions =
-    executor.body.type === "BlockStatement"
-      ? executor.body.body.map((statement) =>
-          statement.type === "ExpressionStatement"
-            ? statement.expression
-            : statement
-        )
-      : [executor.body];
-  return expressions.every(
-    (expression) =>
-      expression.type === "AssignmentExpression" &&
-      expression.operator === "=" &&
-      expression.right.type === "Identifier" &&
-      expression.right.name === resolve.name &&
-      (expression.left.type === "Identifier" ||
-        expression.left.type === "MemberExpression")
-  );
+  return isFunction(executor) && executor.params.length <= 1;
 }
 
 /**
@@ -3410,15 +3435,39 @@ const noUnmarkedLaterAwait = {
       )
         return;
       const fn = owningFunction(made);
+      /**
+       * 결과를 받는 호출에 그 자리에서 넘긴 콜백이 그 Promise를 넘기면(`expect(() => p).rejects`) 그 호출이 받은 것이다: 읽기를
+       * 그 콜백으로 올린다.
+       */
+      const lifted = (read) => {
+        const inner = owningFunction(read);
+        const call = inner?.parent;
+        return inner !== fn &&
+          isFunction(inner) &&
+          call?.type === "CallExpression" &&
+          call.arguments.includes(inner) &&
+          owningFunction(inner) === fn &&
+          handsOver(read, takes) &&
+          handsOver(inner, takes)
+          ? inner
+          : read;
+      };
       const reads = variable.references
         .filter(
           (reference) =>
             reference.isRead() && reference.identifier.range[0] >= made.range[1]
         )
         .map(readOf)
-        .filter(Boolean);
+        .filter(Boolean)
+        .map(lifted);
+      // 한 분기(if·조건식의 한쪽, `&&`·`||`의 오른쪽, 반복의 몸, switch의 case, catch)에서만 넘기면 다른 길에서는 넘기지 않는다.
       const firstHandOver = reads
-        .filter((read) => owningFunction(read) === fn && handsOver(read, takes))
+        .filter(
+          (read) =>
+            owningFunction(read) === fn &&
+            !inBranch(read, fn) &&
+            handsOver(read, takes)
+        )
         .sort((a, b) => a.range[0] - b.range[0])[0];
       // 같은 함수에서 넘기지 않고 안에 정의한 함수(정리 단계, 내보낸 함수)만 읽으면 그 함수가 돌 때까지 처리기가 없다.
       const onlyLater =
@@ -3521,9 +3570,57 @@ const noUnmarkedLaterAwait = {
             holder: node,
           });
       },
+      FunctionDeclaration: parameters,
+      FunctionExpression: parameters,
+      ArrowFunctionExpression: parameters,
     };
+    /** 받은 Promise(매개변수)는 함수가 시작하는 자리에서 만든 것과 같은 검사를 받는다. */
+    function parameters(fn) {
+      for (const variable of sourceCode.getDeclaredVariables(fn)) {
+        const param = variable.defs[0];
+        if (param?.type !== "Parameter" || !fn.params.includes(param.name))
+          continue;
+        check({
+          variable,
+          made: param.name,
+          at: param.name,
+          name: param.name.name,
+        });
+      }
+    }
   },
 };
+
+/** `node`가 `fn` 안에서 한 분기에만 있는가: if·조건식의 한쪽, `&&`·`||`·`??`의 오른쪽, 반복의 몸, switch의 case, catch 절. */
+function inBranch(node, fn) {
+  let child = node;
+  for (
+    let parent = child.parent;
+    parent && child !== fn;
+    parent = child.parent
+  ) {
+    if (
+      ((parent.type === "IfStatement" ||
+        parent.type === "ConditionalExpression") &&
+        parent.test !== child) ||
+      (parent.type === "LogicalExpression" && parent.right === child) ||
+      ([
+        "WhileStatement",
+        "DoWhileStatement",
+        "ForStatement",
+        "ForInStatement",
+        "ForOfStatement",
+      ].includes(parent.type) &&
+        parent.body === child) ||
+      (parent.type === "ForStatement" && parent.update === child) ||
+      (parent.type === "SwitchCase" && parent.test !== child) ||
+      parent.type === "CatchClause"
+    )
+      return true;
+    child = parent;
+  }
+  return false;
+}
 
 /**
  * `awaitedLater`(먼저 만들고 뒤에서 기다리는 Promise의 표시)는 빈 처리기를 붙이므로, 표시한 Promise를 정말 뒤에서 기다려야 한다

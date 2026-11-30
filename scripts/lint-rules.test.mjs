@@ -2625,8 +2625,6 @@ test("tests may not make a promise, wait for something else and only then wait f
     // 돌려주는 객체에 넣어도 그 전에 다른 것을 기다리면 그 사이는 처리기가 없다. 객체를 기다리는 것은 그 속성을 기다리는 것이 아니다.
     "a promise returned in an object after another wait": `export async function start() {\n  const exited = work();\n  await work();\n  return { exited };\n}\n`,
     "a promise put in an awaited object": `const answer = work();\nawait { answer };\nawait work();\nawait answer;\n`,
-    // 무언가를 하는 실행기는 던질 수 있다.
-    "an executor without parameters that does work": `const stuck = new Promise<void>(() => {\n  work();\n});\nawait work();\nawait stuck;\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of promisePlaces)
@@ -2662,10 +2660,11 @@ test("tests may not make a promise, wait for something else and only then wait f
     `const answer = work();\nconst both = Promise.all([answer, work()]);\nawait both;\n`,
     // allSettled는 결과로 받고, 다른 값이 거절만 하는 race(시한)는 그 Promise로 끝난다.
     `const answer = work();\nawait Promise.allSettled([answer, work()]);\nawait work();\n`,
-    `const answer = work();\nawait Promise.race([answer, Promise.reject(new Error("timeout"))]);\nawait work();\n`,
+    `const answer = work();\nawait Promise.race([answer, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 1000))]);\nawait work();\n`,
     // 결과를 받는 호출에 그 자리에서 넘긴 콜백이 돌려주면 그 호출이 받은 것이다.
     `const answer = work();\nawait expect(() => answer).rejects.toThrow("x");\nawait work();\n`,
     // reject를 받지 않는 실행기는 거절할 수 없다(실행기가 동기로 던지는 것만 빼고).
+    `const stuck = new Promise<void>(() => {\n  work();\n});\nawait work();\nawait stuck;\n`,
     `const closed = new Promise<void>((resolve) => process.once("beforeExit", () => resolve()));\nawait work();\nawait closed;\n`,
     // 받은 Promise를 다른 기다림보다 먼저 넘기면 된다.
     `export async function both(exited: Promise<void>) {\n  await Promise.all([exited, work()]);\n  await work();\n}\n`,
