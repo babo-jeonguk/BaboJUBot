@@ -2446,6 +2446,11 @@ test("tests may not make a promise, wait for something else and only then wait f
     "a subclass with its own constructor": `class Watched extends Promise<void> {\n  constructor(executor: (resolve: () => void, reject: (error: unknown) => void) => void) {\n    super(executor);\n  }\n}\nlet release = () => {};\nconst gate = new Watched((resolve) => (release = resolve));\nawait work();\nrelease();\nawait gate;\n`,
     // 기다린 것은 대입의 결과가 아니라 다른 값이다.
     "a let assigned beside another wait": `let answer: Promise<void> | undefined;\nawait [(answer = work())];\nawait work();\nawait answer;\n`,
+    // 돌려주는 객체에 넣어도 그 전에 다른 것을 기다리면 그 사이는 처리기가 없다. 객체를 기다리는 것은 그 속성을 기다리는 것이 아니다.
+    "a promise returned in an object after another wait": `export async function start() {\n  const exited = work();\n  await work();\n  return { exited };\n}\n`,
+    "a promise put in an awaited object": `const answer = work();\nawait { answer };\nawait work();\nawait answer;\n`,
+    // 무언가를 하는 실행기는 던질 수 있다.
+    "an executor without parameters that does work": `const stuck = new Promise<void>(() => {\n  work();\n});\nawait work();\nawait stuck;\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of promisePlaces)
@@ -2487,6 +2492,13 @@ test("tests may not make a promise, wait for something else and only then wait f
     `class Watched extends Promise<void> {}\nlet release = () => {};\nconst gate = new Watched((resolve) => (release = resolve));\nawait work();\nrelease();\nawait gate;\n`,
     // 대입한 그 자리에서 기다리면 넘겨받은 것이다.
     `let answer: Promise<void> | undefined;\nawait (answer = work());\nawait work();\nawait answer;\n`,
+    // 돌려주는 객체(화살표 함수의 몸 포함)에 넣으면 부른 쪽에 넘긴 것이다. 부른 쪽이 받은 이름을 다시 본다.
+    `export function start(defer: (step: () => Promise<void>) => void) {\n  const exited = work();\n  defer(async () => {\n    await exited;\n  });\n  return { exited, other: 1 };\n}\n`,
+    `export const start = () => {\n  const exited = work();\n  const later = () => exited;\n  return { done: { exited }, later } as const;\n};\n`,
+    `export const start = (made: Promise<void>) => ({ made });\n`,
+    // 실행기가 아무것도 받지 않고 아무것도 하지 않으면 끝나지 않는 Promise다. 거절할 수 없다.
+    `const stuck = new Promise<void>(() => undefined);\nawait work();\nawait Promise.race([stuck, work()]);\n`,
+    `const stuck = new Promise<void>(() => {});\nawait work();\nawait Promise.race([stuck, work()]);\n`,
   ];
   for (const code of allowed)
     for (const place of promisePlaces)
