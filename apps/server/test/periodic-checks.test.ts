@@ -6,6 +6,7 @@ import { CompactionScheduler } from "../src/compaction.ts";
 import type { AfterCommitDeps } from "../src/after-commit.ts";
 import { HeartbeatScheduler } from "../src/heartbeat.ts";
 import { unused } from "./stand-ins.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 주기 확인(heartbeat·압축)이 DB를 몇 번 읽는지 센다. 첫 조회를 시험이 붙잡아 느린 확인을 만들고, 그동안 타이머 주기를
 // 여러 번 지나게 한다. 타이머는 가짜(setInterval)로 시험이 돌린다.
@@ -162,12 +163,14 @@ describe.each(["heartbeats", "compactions"] as const)(
       const watched = watch();
       const scheduler = ownedScheduler(kind, watched.db);
       const { release, heldQueries } = holdNext(watched);
-      const first = scheduler.tick();
+      const first = awaitedLater(scheduler.tick());
       await vi.waitFor(() => expect(watched.counted[kind]).toBe(1));
       // 붙잡기는 그 시험 db의 첫 조회에 걸렸다.
       expect(heldQueries).toEqual([`${kind} 1`]);
       let returned = false;
-      const second = scheduler.tick().then(() => (returned = true));
+      const second = awaitedLater(
+        scheduler.tick().then(() => (returned = true))
+      );
       release();
       await first;
       await second;

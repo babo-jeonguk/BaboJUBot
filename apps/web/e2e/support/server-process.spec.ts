@@ -15,6 +15,7 @@ import {
   waitForReadyLine,
 } from "./server-process.ts";
 import { attemptAll } from "@babojubot/contracts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // E2E 서버 프로세스 helper의 실패 경로. 고장 난 가짜 서버(misbehaving-server.mjs)로 만든다. 어느 경우든 helper는 시한 안에
 // 실패를 알리고, 그 서버와 서버가 자기 임시 폴더에 띄운 Postgres를 끝내고, 그 임시 폴더를 지운다. 끝나지 않은 프로세스가 있거나
@@ -255,13 +256,15 @@ function fakeOutput() {
 // (CODING_STANDARDS.md, #288의 readyLine과 같은 기준, #291 parent 점검).
 test("takes a ready line that reaches the pipe after the server exited, before its output ended", async () => {
   const { stdout, text } = fakeOutput();
-  const ready = waitForReadyLine(
-    { stdout },
-    Promise.resolve({ code: 0, signal: null }),
-    text,
-    "fake server",
-    text,
-    { readyTimeoutMs: 10_000 }
+  const ready = awaitedLater(
+    waitForReadyLine(
+      { stdout },
+      Promise.resolve({ code: 0, signal: null }),
+      text,
+      "fake server",
+      text,
+      { readyTimeoutMs: 10_000 }
+    )
   );
   await new Promise((resolve) => setImmediate(resolve));
   stdout.end("BaboJUBot server on http://127.0.0.1:1234 (fake)\n");
@@ -270,13 +273,15 @@ test("takes a ready line that reaches the pipe after the server exited, before i
 
 test("fails as ended before start when the output ends after the exit without a ready line", async () => {
   const { stdout, text } = fakeOutput();
-  const ready = waitForReadyLine(
-    { stdout },
-    Promise.resolve({ code: 3, signal: null }),
-    text,
-    "fake server",
-    text,
-    { readyTimeoutMs: 10_000 }
+  const ready = awaitedLater(
+    waitForReadyLine(
+      { stdout },
+      Promise.resolve({ code: 3, signal: null }),
+      text,
+      "fake server",
+      text,
+      { readyTimeoutMs: 10_000 }
+    )
   );
   await new Promise((resolve) => setImmediate(resolve));
   stdout.end("starting\n");

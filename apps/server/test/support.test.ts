@@ -23,6 +23,7 @@ import {
   type StopEnded,
   type TestServer,
 } from "./support.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 시험 서버 helper가 서버를 넘기기 전에 실패하면, 자기가 만든 것(서버·DB·작업 폴더)을 치우고 원래 오류로 실패한다.
 // 작업 폴더는 운영체제 임시 폴더에 만들므로, 이 시험만의 임시 폴더를 운영체제 임시 폴더로 정해 남은 것을 본다.
@@ -202,13 +203,15 @@ describe("an Event stream subscription", () => {
       onTestFinished,
       "the local Event stream server"
     );
-    const peer = new Promise<WebSocket>((resolve) =>
-      new WebSocketServer({ server }).once("connection", (socket) => {
-        socket.send(JSON.stringify({ type: "ready" }));
-        socket.send(JSON.stringify({ type: "event", event }));
-        socket.send(JSON.stringify({ type: "settings_changed" }));
-        resolve(socket);
-      })
+    const peer = awaitedLater(
+      new Promise<WebSocket>((resolve) =>
+        new WebSocketServer({ server }).once("connection", (socket) => {
+          socket.send(JSON.stringify({ type: "ready" }));
+          socket.send(JSON.stringify({ type: "event", event }));
+          socket.send(JSON.stringify({ type: "settings_changed" }));
+          resolve(socket);
+        })
+      )
     );
     const { port } = server.address() as net.AddressInfo;
     const { subscription } = await openEventStream(`ws://127.0.0.1:${port}`, {

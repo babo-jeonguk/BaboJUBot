@@ -15,6 +15,7 @@ import { containerOwner, IsolationGate } from "./isolation.ts";
 import { ownedListener } from "@babojubot/process/test-cleanup";
 import { insideFolder } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 /**
  * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir. 제품은 그 이름으로 경로를 만든다) 안에 링크를
@@ -238,7 +239,7 @@ describe("IsolationGate", () => {
       hostUrl: () => "http://127.0.0.1:1",
     });
     const waiting = vi.fn();
-    const placing = gate.place(verified, waiting);
+    const placing = awaitedLater(gate.place(verified, waiting));
     await vi.waitFor(() => expect(waiting).toHaveBeenCalledTimes(1));
     // 닫으면 확인이 끝나 격리 환경 없음이 된다.
     await gate.close();
@@ -312,7 +313,7 @@ describe("IsolationGate", () => {
       readIsolated: async () => true,
       hostUrl: () => "http://127.0.0.1:1",
     });
-    const pending = gate.readiness(verified);
+    const pending = awaitedLater(gate.readiness(verified));
     await calledCheck;
     await gate.close();
     // 닫으면 진행 중인 확인은 결과를 기다리지 않고 끝난다.

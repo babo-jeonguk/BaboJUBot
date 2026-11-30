@@ -6,6 +6,7 @@ import { testFolders } from "./test-folders.ts";
 import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
 import { fakeDeclarations } from "../testing.ts";
 import { request } from "./test-support.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. hook을 바꿔 끼워 정리를 시험이 직접 부른다.
 // 폴더·프로그램 정리 자체의 시험은 @babojubot/process의 test-folders.test.ts에 있고, 여기는 프로바이더 연결 맡기기만 본다.
@@ -84,7 +85,7 @@ it("stops a provider run a failed test left in progress and removes the folder o
   const order: string[] = [];
   const provider = test.ownProvider(heldProvider(order, root));
   // 시험이 실행을 시작한 뒤 결과를 기다리기 전에 단언·시한으로 실패했다.
-  const run = provider.adapter.execute(request(), runOptions());
+  const run = awaitedLater(provider.adapter.execute(request(), runOptions()));
   await test.cleanup();
   expect(order).toEqual(["run ended with folder"]);
   expect(existsSync(root)).toBe(false);
@@ -99,7 +100,9 @@ it("keeps the folder and fails by name when a provider run does not end after th
   onTestFinished(() => endHeldRun(letGo, held, root));
   const order: string[] = [];
   const provider = test.ownProvider(heldProvider(order, root, stuck));
-  const run = (held.run = provider.adapter.execute(request(), runOptions()));
+  const run = awaitedLater(
+    (held.run = provider.adapter.execute(request(), runOptions()))
+  );
   await expect(test.cleanup()).rejects.toThrow(
     "provider run did not stop within 50 ms"
   );
@@ -151,7 +154,9 @@ it("owns a provider once even when it is handed to cleanup twice", async () => {
   // owning으로 묶은 factory가 만든 연결을 다시 ownProvider로 감싸도 실행은 정리에 한 번만 맡겨진다.
   const create = test.owning(() => heldProvider([], root, stuck));
   const provider = test.ownProvider(create());
-  const run = (held.run = provider.adapter.execute(request(), runOptions()));
+  const run = awaitedLater(
+    (held.run = provider.adapter.execute(request(), runOptions()))
+  );
   const failure = await test.cleanup().catch((error: unknown) => error);
   expect(failure).not.toBeInstanceOf(AggregateError);
   expect(failure).toMatchObject({

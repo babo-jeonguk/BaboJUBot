@@ -44,6 +44,7 @@ import {
   withCleanup,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // #150 실행 의도 복구. 모든 조직 쓰기 도구 호출은 효과보다 먼저 실행 의도(도구·입력·원본 자료)로 남고, 효과와 최초 결과는 함께 정산된다.
 // 서버가 멈추면 다음 실행 시도가 모델을 부르기 전에 남은 의도를 정산하고 그 결과를 깨우기 사유로 받는다. 정산이 막히면 에이전트는
@@ -1301,7 +1302,9 @@ describe("file artifact preparation outside the locks and its settlement through
           return { ok: false, refusal: "file_not_found" };
         throw new WorkspaceIdentityError("조직 폴더 표식이 다릅니다.");
       });
-      const loser = api.tool(held.access.token, "/artifacts", input, "k-race");
+      const loser = awaitedLater(
+        api.tool(held.access.token, "/artifacts", input, "k-race")
+      );
       await reader.reached;
       const winner = await api.tool(
         held.access.token,
@@ -1340,14 +1343,16 @@ describe("file artifact preparation outside the locks and its settlement through
     const internal = { status: 500, body: { error: { code: "internal" } } };
     // 같은 키의 다른 호출이 없으면 원래 오류이며 의도도 효과도 남기지 않는다.
     let reader = holdReads(crash);
-    const alone = api.tool(token, "/artifacts", input, "k-alone");
+    const alone = awaitedLater(api.tool(token, "/artifacts", input, "k-alone"));
     await reader.reached;
     reader.release();
     expect(await alone).toEqual(internal);
     expect(await findIntentByKey(db, org.lead.id, "k-alone")).toBe(undefined);
     // 키가 다른 호출의 성공은 쓰지 않는다.
     reader = holdReads(crash);
-    const otherKey = api.tool(token, "/artifacts", input, "k-mine");
+    const otherKey = awaitedLater(
+      api.tool(token, "/artifacts", input, "k-mine")
+    );
     await reader.reached;
     const theirs = await api.tool(token, "/artifacts", input, "k-theirs");
     expect(theirs.status).toBe(201);
@@ -1356,11 +1361,8 @@ describe("file artifact preparation outside the locks and its settlement through
     expect(await findIntentByKey(db, org.lead.id, "k-mine")).toBe(undefined);
     // 같은 키라도 입력이 다르면 충돌이다.
     reader = holdReads(crash);
-    const otherInput = api.tool(
-      token,
-      "/artifacts",
-      { ...input, title: "다른 입력" },
-      "k-input"
+    const otherInput = awaitedLater(
+      api.tool(token, "/artifacts", { ...input, title: "다른 입력" }, "k-input")
     );
     await reader.reached;
     expect((await api.tool(token, "/artifacts", input, "k-input")).status).toBe(
@@ -1373,12 +1375,16 @@ describe("file artifact preparation outside the locks and its settlement through
     });
     // 같은 키의 성공이 있어도 그사이 사용자가 실행을 중단했으면 거부한다. 입력이 달라도 충돌보다 실행 신원이 먼저다.
     reader = holdReads(crash, 2);
-    const cancelled = api.tool(token, "/artifacts", input, "k-cancelled");
-    const cancelledOther = api.tool(
-      token,
-      "/artifacts",
-      { ...input, title: "다른 입력" },
-      "k-cancelled"
+    const cancelled = awaitedLater(
+      api.tool(token, "/artifacts", input, "k-cancelled")
+    );
+    const cancelledOther = awaitedLater(
+      api.tool(
+        token,
+        "/artifacts",
+        { ...input, title: "다른 입력" },
+        "k-cancelled"
+      )
     );
     await reader.reached;
     expect(
@@ -1400,7 +1406,9 @@ describe("file artifact preparation outside the locks and its settlement through
         await heldLead("제어 우선 조직");
       const input = await fileOf(held, task.id, "느린.md", "# 느린 읽기");
       const reader = holdReads();
-      const call = api.tool(held.access.token, "/artifacts", input, "k-slow");
+      const call = awaitedLater(
+        api.tool(held.access.token, "/artifacts", input, "k-slow")
+      );
       await reader.reached;
       // 읽기가 멈춰 있는 동안 제어가 끝난다(DB 잠금을 쥔 채 읽지 않는다).
       if (control === "run end") {

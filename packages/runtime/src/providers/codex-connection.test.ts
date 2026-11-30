@@ -10,6 +10,7 @@ import {
 import { testFolders } from "./test-folders.ts";
 import { openLifelines, type Lifelines } from "@babojubot/process/lifelines";
 import { lifelineHolder } from "@babojubot/process/test-cleanup";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 합성 peer(replay.mjs)로 응답·종료를 정한다. 모델·네트워크는 쓰지 않는다.
 // 시험이 연 연결은 정리가 닫고 프로그램 정리(done)까지 기다린 뒤에 폴더를 지운다. 단언이 실패하거나 시한을 넘긴 시험도 같다.
@@ -81,7 +82,9 @@ describe("a Codex app-server connection", () => {
       { input: { id: 3, method: "third" } },
       { frame: { id: 3, result: { which: "third" } } },
     ]);
-    const first = connection.request("first", {}, { timeoutMs: 5_000 });
+    const first = awaitedLater(
+      connection.request("first", {}, { timeoutMs: 5_000 })
+    );
     const second = connection.request("second", {}, { timeoutMs: 5_000 });
     expect(await second).toEqual({ which: "second" });
     expect(await first).toEqual({ which: "first" });
@@ -188,10 +191,12 @@ describe("a Codex app-server connection", () => {
         order.push("request");
         return error;
       });
-    const cleaned = connection.done.then((exit) => {
-      order.push("cleanup");
-      return exit;
-    });
+    const cleaned = awaitedLater(
+      connection.done.then((exit) => {
+        order.push("cleanup");
+        return exit;
+      })
+    );
     expect(await waiting).toBeInstanceOf(ProtocolClosed);
     expect(connection.closed).toBe(true);
     await expect(
@@ -282,7 +287,9 @@ describe("a Codex app-server connection", () => {
 
       await childStarted;
       const waiting = connection.request("waiting", {}, { timeoutMs: 15_000 });
-      const failure = expect(waiting).rejects.toBeInstanceOf(ProtocolClosed);
+      const failure = awaitedLater(
+        expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
+      );
       expect(
         await connection.request("answered", {}, { timeoutMs: 15_000 })
       ).toEqual({ which: "answered" });
@@ -324,7 +331,9 @@ describe("a Codex app-server connection", () => {
 
     await childStarted;
     const waiting = connection.request("waiting", {}, { timeoutMs: 15_000 });
-    const failure = expect(waiting).rejects.toBeInstanceOf(ProtocolClosed);
+    const failure = awaitedLater(
+      expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
+    );
     expect(
       await connection.request("answered", {}, { timeoutMs: 15_000 })
     ).toEqual({ which: "answered" });

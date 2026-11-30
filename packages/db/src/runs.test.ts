@@ -34,6 +34,7 @@ import {
   type TestDatabase,
 } from "./testing.ts";
 import { testFolders } from "@babojubot/process/testing";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 let t: TestDatabase;
 beforeAll(async () => {
@@ -345,32 +346,36 @@ describe("admission and organization stage", () => {
     let markLocked!: () => void;
     const locked = new Promise<void>((r) => (markLocked = r));
     // 단계 전이처럼 조직 행을 잠근 채, 같은 에이전트를 가리키는 기록(FK로 에이전트 행 KEY SHARE)을 남기고 완료로 넘긴다.
-    const transition = ownedCall(
-      () =>
-        t.db.transaction(async (tx) => {
-          await lockOrganization(tx, lead.organizationId);
-          markLocked();
-          await released;
-          await insertEvent(tx, {
-            organizationId: lead.organizationId,
-            type: "message.created",
-            payload: {
-              messageId: randomUUID(),
-              agentId: lead.id,
-              conversationId: randomUUID(),
-              author: "owner",
-              runId: null,
-            },
-          });
-          await tx
-            .update(organizations)
-            .set({ stage: "completed" })
-            .where(eq(organizations.id, lead.organizationId));
-        }),
-      "a stage transition holding the organization"
+    const transition = awaitedLater(
+      ownedCall(
+        () =>
+          t.db.transaction(async (tx) => {
+            await lockOrganization(tx, lead.organizationId);
+            markLocked();
+            await released;
+            await insertEvent(tx, {
+              organizationId: lead.organizationId,
+              type: "message.created",
+              payload: {
+                messageId: randomUUID(),
+                agentId: lead.id,
+                conversationId: randomUUID(),
+                author: "owner",
+                runId: null,
+              },
+            });
+            await tx
+              .update(organizations)
+              .set({ stage: "completed" })
+              .where(eq(organizations.id, lead.organizationId));
+          }),
+        "a stage transition holding the organization"
+      )
     );
     await locked;
-    const claiming = ownedCall(claim, "a claim waiting behind the lock");
+    const claiming = awaitedLater(
+      ownedCall(claim, "a claim waiting behind the lock")
+    );
     await someoneWaitsForALock();
     release();
 
@@ -407,39 +412,47 @@ describe("control commands", () => {
     let markLocked!: () => void;
     const locked = new Promise<void>((r) => (markLocked = r));
     // 제어 명령처럼 조직 행을 잠근 채, 도구 쓰기가 기다리기 시작한 뒤 실행 시도 행에 취소를 요청한다.
-    const cancelling = ownedCall(
-      () =>
-        t.db.transaction(async (tx) => {
-          await lockOrganization(tx, lead.organizationId);
-          markLocked();
-          await released;
-          await tx
-            .update(runs)
-            .set({ cancelReason: "organization_paused" })
-            .where(eq(runs.id, runId));
-        }),
-      "a cancellation holding the organization"
+    const cancelling = awaitedLater(
+      ownedCall(
+        () =>
+          t.db.transaction(async (tx) => {
+            await lockOrganization(tx, lead.organizationId);
+            markLocked();
+            await released;
+            await tx
+              .update(runs)
+              .set({ cancelReason: "organization_paused" })
+              .where(eq(runs.id, runId));
+          }),
+        "a cancellation holding the organization"
+      )
     );
     await locked;
     let wrote = false;
-    const writing = ownedCall(
-      () =>
-        toolWrite(
-          t.db,
-          { id: runId, agentRole: "lead" },
-          "record_goal",
-          {
-            activity: {
-              source: "control_plane",
-              activity: { type: "org_tool", tool: "record_goal", summary: "x" },
+    const writing = awaitedLater(
+      ownedCall(
+        () =>
+          toolWrite(
+            t.db,
+            { id: runId, agentRole: "lead" },
+            "record_goal",
+            {
+              activity: {
+                source: "control_plane",
+                activity: {
+                  type: "org_tool",
+                  tool: "record_goal",
+                  summary: "x",
+                },
+              },
             },
-          },
-          async () => {
-            wrote = true;
-            return { kind: "ok", value: null, events: [] };
-          }
-        ),
-      "a tool write waiting behind the lock"
+            async () => {
+              wrote = true;
+              return { kind: "ok", value: null, events: [] };
+            }
+          ),
+        "a tool write waiting behind the lock"
+      )
     );
     await someoneWaitsForALock();
     release();

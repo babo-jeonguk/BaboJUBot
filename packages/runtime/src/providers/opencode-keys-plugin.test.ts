@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { organizationKeysPluginSource } from "./opencode-keys-plugin.ts";
 import { answering } from "../testing.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 제품이 OpenCode 설정 폴더에 써 넣는 plugin을 OpenCode 없이 그 공개 API 모양(ctx.tool.transform·editor.update)의 가짜로 돌린다.
 // 실제 OpenCode 2.2.6에서의 동작은 apps/server/test/opencode-real-cli.test.ts가 본다.
@@ -157,8 +158,8 @@ describe("OpenCode organization call key plugin", () => {
       context("call_b"),
       context("call_a", "msg-2"),
     ];
-    const sending = Promise.all(
-      calls.map((call) => send({ body: "같은 내용" }, call))
+    const sending = awaitedLater(
+      Promise.all(calls.map((call) => send({ body: "같은 내용" }, call)))
     );
     await allChecking;
     // 권한 확인이 끝나기 전에는 아무것도 보내지 않는다.

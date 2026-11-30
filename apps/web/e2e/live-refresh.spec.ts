@@ -2,6 +2,7 @@ import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { firstApprovalId, goalInput, leadRun } from "./support/organization.ts";
 import { isReadyFrame, pageLoad } from "./support/live-events.ts";
 import { within } from "@babojubot/process/test-support";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 /**
  * 탭이 `under`로 시작하는 주소에 보내는 GET을 지켜본다. 주소별 최대 동시 진행 수와 경로별 요청 수를 센다.
@@ -268,7 +269,7 @@ test("after the Event stream drops and reconnects, another tab shows what change
     });
     connection = ws;
   });
-  const first = nextReady();
+  const first = awaitedLater(nextReady());
   await watcher.goto(`/orgs/${org.id}/settings`);
   await first;
   const policy = watcher

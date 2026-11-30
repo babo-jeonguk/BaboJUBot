@@ -9,6 +9,7 @@ import {
   watchPrograms,
   watchProcessPackage,
 } from "./program-watch-support.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 계약 시험(runtime-contract.ts)의 반환 뒤 판정이 실패해야 할 때 실패하는지 본다. 판정, 활동 기록, 띄운 것의 수집과 그것을 띄운
 // 실행 시도로의 귀속을 계약 시험 밖의 작은 단위로 떼어, 결함 사례를 넣으면 정확한 이유로 걸리는지 고정한다
@@ -156,7 +157,7 @@ describe("counting the programs a run actually started", () => {
       () => Promise.resolve({ started: false })
     );
     const tree = runAs(owner, () => watched.launchTree());
-    const command = runAs(owner, () => watched.runTree());
+    const command = awaitedLater(runAs(owner, () => watched.runTree()));
     await tree.started;
     await command;
     const stopping = tree.stop();
@@ -239,8 +240,8 @@ describe("tying each launch to the run that made it", () => {
       () => fakeTree(Promise.resolve({ kind: "running" })).tree
     );
     const later = deferred();
-    const launching = runAs(first, () =>
-      later.promise.then(() => watched.runTree())
+    const launching = awaitedLater(
+      runAs(first, () => later.promise.then(() => watched.runTree()))
     );
     first.markReturned();
     // 다음 실행 시도가 일하는 동안 앞 실행 시도의 미룬 일이 프로그램을 띄운다.

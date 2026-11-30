@@ -1657,7 +1657,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         held: release,
       };
       await ready(relay);
-      const closing = relay.close();
+      const closing = awaitedLater(relay.close());
       connected(
         () => net.connect(socketOf(relay, relaySockets.inbound)),
         "a late inbound connection"
@@ -2000,7 +2000,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         "the tools connection did not connect"
       );
       const { held, caught } = holdFirstClose(holds, first);
-      const closing = relays.close();
+      const closing = awaitedLater(relays.close());
       await caught();
       tools.write("GET /api/tools/mcp HTTP/1.1\r\nHost: tools\r\n\r\n");
       await within(
@@ -2037,7 +2037,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       socket.on("data", received);
       await asked();
       const { held, caught } = holdFirstClose(holds, first);
-      const closing = relays.close();
+      const closing = awaitedLater(relays.close());
       await caught();
       lookup.open();
       await within(

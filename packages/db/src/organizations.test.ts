@@ -22,6 +22,7 @@ import { updateProviderLimit } from "./providers.ts";
 import { listAgentsWithPendingWakes } from "./runs.ts";
 import { agents, organizations, wakes } from "./schema.ts";
 import { withCleanup } from "@babojubot/process/test-cleanup";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 let t: TestDatabase;
 beforeAll(async () => {
@@ -329,9 +330,11 @@ describe("agent names", () => {
         "Statistician",
         worker.id,
       ]);
-      const renaming = updateAgentProfile(t.db, orgId, lead.id, {
-        name: "statistician",
-      });
+      const renaming = awaitedLater(
+        updateAgentProfile(t.db, orgId, lead.id, {
+          name: "statistician",
+        })
+      );
       // 이름 변경이 unique index에서 기다리기 시작할 때까지. 상한은 느린 실행기에서 질의가 잠금에 닿기까지를 감당한다(#215).
       await expect
         .poll(

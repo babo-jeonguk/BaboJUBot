@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { withCleanup } from "@babojubot/process/test-cleanup";
 import { within } from "@babojubot/process/test-support";
 import { matchingPids, pidsFromPgrep, stillRunning } from "./processes.mjs";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 const pattern = "busy\\.mjs [0-9]+ marker$";
 const finished = (fields) => ({
@@ -68,7 +69,7 @@ test(
         ["-e", "setInterval(() => {}, 1000)", marker],
         { stdio: "ignore" }
       );
-      const exited = once(child, "exit");
+      const exited = awaitedLater(once(child, "exit"));
       // 시험이 띄운 자식은 자식 객체로 끈다: Node는 끝을 본 자식에는 신호를 보내지 않아, 끝난 자식의 번호가 다른 프로세스에 다시
       // 쓰였어도 그쪽으로 가지 않는다(#287 리뷰 STD-4). 띄우지 못했으면 보낼 곳이 없고 `exited`가 그 실패로 거절한다.
       defer(async () => {

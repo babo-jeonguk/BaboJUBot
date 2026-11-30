@@ -5,6 +5,7 @@ import type {
 import { createGate, fakeDeclarations } from "@babojubot/runtime/testing";
 import { describe, expect, it } from "vitest";
 import { ReadinessMonitor } from "./readiness.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 const ready: ProviderReadinessCheck = { status: "ready", reason: null };
 const notReady: ProviderReadinessCheck = {
@@ -71,12 +72,12 @@ describe("ReadinessMonitor", () => {
       now: () => new Date("2026-10-31T00:00:00.000Z"),
     });
 
-    const a = monitor.check("p");
+    const a = awaitedLater(monitor.check("p"));
     await f.gate.reached;
-    const b = monitor.check("p");
+    const b = awaitedLater(monitor.check("p"));
     // B와 같은 길을 거치는 다른 연결의 확인을 B 뒤에 시작해, 그 저장이 시작된 것을 B의 도착 신호로 쓴다. 그때 B는 A의
     // 저장을 기다리고 있어야 한다.
-    const other = monitor.check("q");
+    const other = awaitedLater(monitor.check("q"));
     await f.otherSaving;
     expect(f.calls).toEqual(["start A", "start Q", "end Q"]);
     expect(monitor.checking("p")).toBe(true);
@@ -156,7 +157,7 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       reached();
       return new Promise(() => {});
     });
-    const check = monitor.check("p");
+    const check = awaitedLater(monitor.check("p"));
     // 안전 확인이 도는 중에 닫는다.
     await safetyCheckRunning;
     await monitor.close();

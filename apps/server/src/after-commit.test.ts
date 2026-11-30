@@ -4,6 +4,7 @@ import type { RunCancellation } from "@babojubot/core";
 import { refused, stored, type AfterCommit } from "@babojubot/db";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { applyAfterCommit, completeStored } from "./after-commit.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 const event = (id: number): Event => ({
   id,
@@ -74,12 +75,14 @@ describe("applyAfterCommit", () => {
   it("publishes, cancels, waits for the resumed organization, then kicks", async () => {
     fakeClock();
     const f = fakes();
-    const applied = applyAfterCommit(f.deps, {
-      events: [event(1), event(2)],
-      cancellation: { reason: "owner_interrupt", runIds: ["r1"] },
-      resumedOrganizationId: "A",
-      woken: ["lead", "worker"],
-    });
+    const applied = awaitedLater(
+      applyAfterCommit(f.deps, {
+        events: [event(1), event(2)],
+        cancellation: { reason: "owner_interrupt", runIds: ["r1"] },
+        resumedOrganizationId: "A",
+        woken: ["lead", "worker"],
+      })
+    );
     // 재개 처리를 풀기 전에 가짜 시계의 타이머와 microtask를 다 돌린다. 재개를 기다리지 않고 microtask나 가짜 시계의 타이머로 촉진하는
     // 틀린 구현이면 이때 이미 촉진이 있다. 실제 시계나 입출력으로 미루는 틀린 구현은 이 판정이 잡지 못한다.
     await vi.runAllTimersAsync();

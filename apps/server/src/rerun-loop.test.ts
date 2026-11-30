@@ -9,6 +9,7 @@ import {
 } from "vitest";
 import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
 import { AsyncCallbackError, RerunLoop, RerunLoops } from "./rerun-loop.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 /** 풀거나 거절할 수 있는 Promise. 시험이 회차의 시작과 끝을 정한다. */
 function gate() {
@@ -122,7 +123,9 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(1);
     loop.request();
-    const settled = loop.settled().then(() => checks.log.push("settled"));
+    const settled = awaitedLater(
+      loop.settled().then(() => checks.log.push("settled"))
+    );
     checks.finish(1);
     await checks.entered(2);
     await vi.runAllTimersAsync();
@@ -151,7 +154,7 @@ describe("RerunLoop", () => {
     const checks = heldChecks();
     const loop = new RerunLoop(checks.check, failures().onError);
 
-    const ran = loop.runNow().then(() => checks.log.push("ran"));
+    const ran = awaitedLater(loop.runNow().then(() => checks.log.push("ran")));
     await checks.entered(1);
     await vi.runAllTimersAsync();
     checks.finish(1);
@@ -167,7 +170,7 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(1);
     // 이미 도는 회차는 이 호출 전에 읽은 상태로 돌 수 있으므로, 호출 뒤에 시작한 회차를 기다린다.
-    const ran = loop.runNow().then(() => checks.log.push("ran"));
+    const ran = awaitedLater(loop.runNow().then(() => checks.log.push("ran")));
     checks.finish(1);
     await checks.entered(2);
     await vi.runAllTimersAsync();
@@ -183,9 +186,9 @@ describe("RerunLoop", () => {
 
     loop.request();
     await checks.entered(1);
-    const ran = loop.runNow();
+    const ran = awaitedLater(loop.runNow());
     loop.request();
-    const ranToo = loop.runNow();
+    const ranToo = awaitedLater(loop.runNow());
     checks.finish(1);
     await checks.entered(2);
     checks.finish(2);
@@ -213,7 +216,7 @@ describe("RerunLoop", () => {
     expect(checks.log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
 
     // 실패한 뒤에도 새 요청을 받고, 기다리는 쪽에 실패를 던지지 않는다.
-    const ran = loop.runNow();
+    const ran = awaitedLater(loop.runNow());
     await checks.entered(3);
     checks.fail(3, failure);
     await expect(ran).resolves.toBeUndefined();
@@ -245,7 +248,9 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(1);
     loop.request();
-    const closed = loop.close().then(() => checks.log.push("closed"));
+    const closed = awaitedLater(
+      loop.close().then(() => checks.log.push("closed"))
+    );
     await vi.runAllTimersAsync();
     checks.finish(1);
     await closed;
@@ -271,7 +276,9 @@ describe("RerunLoop", () => {
     loop.request();
     await checks.entered(1);
     expect(checks.passes()).toBe(1);
-    const settled = loop.settled().then(() => checks.log.push("settled"));
+    const settled = awaitedLater(
+      loop.settled().then(() => checks.log.push("settled"))
+    );
     checks.finish(1);
     await checks.entered(2);
     await vi.runAllTimersAsync();
@@ -552,9 +559,9 @@ describe("RerunLoops", () => {
     loops.request("a");
     expect(loops.busy("a")).toBe(true);
     await checks.of("a").entered(3);
-    const settled = loops
-      .settled("a")
-      .then(() => checks.of("a").log.push("settled"));
+    const settled = awaitedLater(
+      loops.settled("a").then(() => checks.of("a").log.push("settled"))
+    );
     await vi.runAllTimersAsync();
     checks.of("a").finish(3);
     await settled;
@@ -585,9 +592,9 @@ describe("RerunLoops", () => {
     loops.request("a");
     await checks.of("a").entered(1);
     expect(checks.of("a").passes()).toBe(1);
-    const settled = loops
-      .settled("a")
-      .then(() => checks.of("a").log.push("settled"));
+    const settled = awaitedLater(
+      loops.settled("a").then(() => checks.of("a").log.push("settled"))
+    );
     checks.of("a").finish(1);
     await checks.of("a").entered(2);
     expect(loops.busy("a")).toBe(true);
@@ -620,9 +627,9 @@ describe("RerunLoops", () => {
 
     loops.request("a");
     await checks.of("a").entered(1);
-    const settled = loops
-      .settled("a")
-      .then(() => checks.of("a").log.push("settled"));
+    const settled = awaitedLater(
+      loops.settled("a").then(() => checks.of("a").log.push("settled"))
+    );
     checks.of("a").finish(1);
     await checks.of("a").entered(2);
     expect(forgotten).toEqual(["a"]);
@@ -671,7 +678,9 @@ describe("RerunLoops", () => {
     }, failures().onError);
 
     loops.request("a");
-    const settled = loops.settledAll().then(() => order.push("settled"));
+    const settled = awaitedLater(
+      loops.settledAll().then(() => order.push("settled"))
+    );
     aDone.resolve();
     await bEntered.promise;
     await vi.runAllTimersAsync();
@@ -709,7 +718,9 @@ describe("RerunLoops", () => {
     await checks.of("a").entered(1);
     await checks.of("b").entered(1);
     loops.request("a");
-    const closed = loops.close().then(() => checks.of("a").log.push("closed"));
+    const closed = awaitedLater(
+      loops.close().then(() => checks.of("a").log.push("closed"))
+    );
     await vi.runAllTimersAsync();
     checks.of("a").finish(1);
     checks.of("b").finish(1);

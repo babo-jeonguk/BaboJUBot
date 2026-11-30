@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { goalInput } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 type Copy = { id: string; path: string; content: string; revision: number };
 
@@ -81,7 +82,7 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
 
   // 새로고침·탭 닫기는 브라우저 확인 창을 띄우고, 머무르면 편집 내용이 그대로다.
   // runBeforeUnload이면 close는 페이지가 닫히기를 기다리지 않는다. 확인 창은 그 뒤에 받아 닫는다.
-  const prompt = page.waitForEvent("dialog");
+  const prompt = awaitedLater(page.waitForEvent("dialog"));
   await page.close({ runBeforeUnload: true });
   const dialog = await prompt;
   expect(dialog.type()).toBe("beforeunload");

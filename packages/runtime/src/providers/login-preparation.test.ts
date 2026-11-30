@@ -24,6 +24,7 @@ import { acquireListener } from "@babojubot/process/test-cleanup";
 import { callArming } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { testFolders } from "./test-folders.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 로그인을 파일로 같이 쓰는 Codex·Antigravity의 실행 준비(#146). 조직 신원 확인 → 연결 로그인 준비 → 격리 실행이면 흔적 검사·
 // 실행 시도 전용 로그인 파일, 격리를 끈 실행이면 조직 자리 링크 → 돌 제품 폴더 → 프로세스 시작. 준비 중에 취소하면 시작한
@@ -399,9 +400,11 @@ describe.each(connections)("$name", (connection) => {
       insideFolder(env.organization(a), file)
     );
     const cancel = new AbortController();
-    const running = env.provider.adapter.execute(
-      await env.requestFor(a),
-      control(cancel.signal)
+    const running = awaitedLater(
+      env.provider.adapter.execute(
+        await env.requestFor(a),
+        control(cancel.signal)
+      )
     );
     await held.reached;
     cancel.abort();
@@ -441,10 +444,12 @@ describe.each(connections)("$name", (connection) => {
       );
       const cancel = new AbortController();
       const input = await env.requestFor(a, "container");
-      const running = runCalls.run(
-        thisRun,
-        () => env.provider.adapter.execute(input, control(cancel.signal)),
-        folders
+      const running = awaitedLater(
+        runCalls.run(
+          thisRun,
+          () => env.provider.adapter.execute(input, control(cancel.signal)),
+          folders
+        )
       );
       const attemptFile = await held.reached;
       expect(env.grants()).toHaveLength(1);
@@ -576,9 +581,11 @@ describe.each(connections)("$name", (connection) => {
       },
       onRead: recordReads(env, events),
     };
-    const running = env.provider.adapter.execute(
-      await env.requestFor(crypto.randomUUID()),
-      control()
+    const running = awaitedLater(
+      env.provider.adapter.execute(
+        await env.requestFor(crypto.randomUUID()),
+        control()
+      )
     );
     await first.reached;
     const request = relayRequest(env);
@@ -616,9 +623,11 @@ describe.each(connections)("$name", (connection) => {
       onRead: recordReads(env, events),
     };
     const organizationId = crypto.randomUUID();
-    const running = env.provider.adapter.execute(
-      await env.requestFor(organizationId),
-      control()
+    const running = awaitedLater(
+      env.provider.adapter.execute(
+        await env.requestFor(organizationId),
+        control()
+      )
     );
     await held.reached;
     const request = relayRequest(env);

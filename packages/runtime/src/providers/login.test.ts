@@ -13,6 +13,7 @@ import {
   commandFailure,
   probeEnvironment,
 } from "@babojubot/process/test-support";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 const folders = testFolders();
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
@@ -36,7 +37,9 @@ it("runs the login with the connection's environment and saves a pasted token pr
   });
   const input = new PassThrough();
   const { output, text } = recordedOutput(false);
-  const done = runLogin(provider, { input, output, stdio: "ignore" });
+  const done = awaitedLater(
+    runLogin(provider, { input, output, stdio: "ignore" })
+  );
   // 로그인 프로그램이 끝나고 토큰을 묻는 프롬프트가 나온 뒤에 붙여 넣는다.
   await typeAfterPrompt(input, text, ["pasted-token\n"]);
   input.end();
@@ -126,7 +129,9 @@ it.each([
     const connection = stubConnection(dir);
     const { input, modes } = fakeTerminalInput();
     const { output, text, rawAtPrompt } = recordedOutput(outputIsTTY, input);
-    const done = runLogin(connection, { input, output, stdio: "ignore" });
+    const done = awaitedLater(
+      runLogin(connection, { input, output, stdio: "ignore" })
+    );
     await typeAfterPrompt(input, text, ["  synthetic-", "token-123  \r"]);
     await done;
     expect(text()).toContain("Paste the token");
@@ -147,7 +152,9 @@ it("skips on an empty terminal line and restores the terminal", async () => {
   const connection = stubConnection(dir);
   const { input, modes } = fakeTerminalInput();
   const { output, text } = recordedOutput(true);
-  const done = runLogin(connection, { input, output, stdio: "ignore" });
+  const done = awaitedLater(
+    runLogin(connection, { input, output, stdio: "ignore" })
+  );
   await typeAfterPrompt(input, text, ["\r"]);
   await done;
   expect(modes).toContain(true);
@@ -163,9 +170,11 @@ it("cancels on Ctrl-C without saving and restores the terminal", async () => {
   const { input, modes } = fakeTerminalInput();
   const { output, text } = recordedOutput(true);
   const done = runLogin(connection, { input, output, stdio: "ignore" });
-  const settled = done.then(
-    () => undefined,
-    (error: unknown) => error
+  const settled = awaitedLater(
+    done.then(
+      () => undefined,
+      (error: unknown) => error
+    )
   );
   await typeAfterPrompt(input, text, ["partial-secret", "\x03"]);
   expect(await settled).toMatchObject({ name: "AbortError" });
@@ -183,9 +192,11 @@ it("restores the terminal when the input fails", async () => {
   const { input, modes } = fakeTerminalInput();
   const { output, text } = recordedOutput(true);
   const done = runLogin(connection, { input, output, stdio: "ignore" });
-  const settled = done.then(
-    () => undefined,
-    (error: unknown) => error
+  const settled = awaitedLater(
+    done.then(
+      () => undefined,
+      (error: unknown) => error
+    )
   );
   await typeAfterPrompt(input, text, [
     "partial-secret",
@@ -205,7 +216,9 @@ it("leaves a terminal that was already in raw mode in raw mode", async () => {
   const { input, modes } = fakeTerminalInput();
   input.isRaw = true;
   const { output, text } = recordedOutput(true);
-  const done = runLogin(connection, { input, output, stdio: "ignore" });
+  const done = awaitedLater(
+    runLogin(connection, { input, output, stdio: "ignore" })
+  );
   await typeAfterPrompt(input, text, ["synthetic-token\r"]);
   await done;
   expect(modes.at(-1)).toBe(true);

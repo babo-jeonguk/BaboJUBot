@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createLiveRefresh } from "./live-refresh.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 /**
  * 조회 하나의 가짜 서버. 응답 내용(`version`)은 요청이 시작될 때 고정되고, 응답은 `release`로 하나씩 돌려준다.
@@ -140,7 +141,7 @@ describe("live refresh", () => {
     observe(key, server.queryFn);
     await server.release();
     // 화면 이동·focus 등으로 Event 이전에 시작된 조회.
-    const earlier = client.refetchQueries({ queryKey: key });
+    const earlier = awaitedLater(client.refetchQueries({ queryKey: key }));
     await flush();
     const live = startLiveRefresh();
 
@@ -291,7 +292,7 @@ describe("live refresh", () => {
     await flush();
     expect(catchUps).toBe(1);
     // 이어 받는 동안 화면이 스스로 불러오기 시작하면(더 오래된 쪽) 그 결과가 덮어쓸 수 있으므로 끝난 뒤 한 번 더 이어 받는다.
-    const own = client.refetchQueries({ queryKey: key });
+    const own = awaitedLater(client.refetchQueries({ queryKey: key }));
     await flush();
     finishCatchUp();
     await flush();
@@ -361,7 +362,7 @@ describe("live refresh", () => {
     await flush();
     // mutation 성공의 직접 갱신은 기본값대로 진행 중 조회를 취소하고 새로 시작한다.
     server.version = 2;
-    const mutated = client.invalidateQueries({ queryKey: key });
+    const mutated = awaitedLater(client.invalidateQueries({ queryKey: key }));
     await flush();
     server.version = 3;
     live.refresh({ queryKey: key });
@@ -379,7 +380,7 @@ describe("live refresh", () => {
     const key = ["organizations", "a"];
     const leave = observe(key, server.queryFn);
     await server.release();
-    const earlier = client.refetchQueries({ queryKey: key });
+    const earlier = awaitedLater(client.refetchQueries({ queryKey: key }));
     await flush();
     leave();
     const live = startLiveRefresh();

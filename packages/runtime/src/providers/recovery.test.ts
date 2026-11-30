@@ -435,7 +435,7 @@ it("keeps the record of a live process whose start cannot be read", async () => 
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
     stdio: "ignore",
   });
-  const closed = once(child, "close");
+  const closed = awaitedLater(once(child, "close"));
   // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
   await once(child, "spawn");
   const file = `${child.pid}.json`;

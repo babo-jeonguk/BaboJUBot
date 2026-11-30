@@ -16,6 +16,7 @@ import {
   type ScrollSituation,
   type TranscriptData,
 } from "./transcript-window.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 맨 아래를 따라가는 동안 불러 둔 메시지는 가장 최근 창만 남기고, 덜어 낸 쪽은 커서로 다시 받는다.
 
@@ -169,10 +170,10 @@ test("a catch-up whose response comes back after a later one's keeps the deliver
     pageParams: [null],
   });
   const server = fakeCatchUpServer(102);
-  const first = catchUpConversation(client, "org");
+  const first = awaitedLater(catchUpConversation(client, "org"));
   await vi.waitFor(() => expect(server.requests).toHaveLength(1));
   server.newest = 103;
-  const second = catchUpConversation(client, "org");
+  const second = awaitedLater(catchUpConversation(client, "org"));
   await vi.waitFor(() => expect(server.requests).toHaveLength(2));
 
   // 늦게 시작한 쪽(101~103)이 먼저 오고, 먼저 시작한 쪽(101~102)이 나중에 온다.
@@ -202,10 +203,10 @@ test("an empty conversation's first page that comes back after another catch-up 
     pageParams: [null],
   });
   const server = fakeCatchUpServer(1);
-  const first = catchUpConversation(client, "org");
+  const first = awaitedLater(catchUpConversation(client, "org"));
   await vi.waitFor(() => expect(server.requests).toHaveLength(1));
   server.newest = 2;
-  const second = catchUpConversation(client, "org");
+  const second = awaitedLater(catchUpConversation(client, "org"));
   await vi.waitFor(() => expect(server.requests).toHaveLength(2));
 
   // 먼저 시작한 쪽(m1)이 먼저 채운다. 늦게 시작한 쪽(m1·m2)은 기준이 지났지만 버리면 m2를 잃으므로 m1 뒤를 다시 받는다.
