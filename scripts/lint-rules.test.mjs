@@ -2309,7 +2309,7 @@ test("an E2E may not assert a UI state it read once and handed to a then callbac
   const found = {
     "an expression callback": `await box.count().then((n) => expect(n).toBe(3));\n`,
     "a block callback": `await box.isChecked().then((checked) => {\n  expect(checked).toBe(true);\n});\n`,
-    "a destructured callback parameter": `await box.boundingBox().then(({ width }) => expect(width).toBe(3));\n`,
+    "a destructured callback parameter": `await box.allTextContents().then(([first]) => expect(first).toBe("저장"));\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of e2ePlaces)

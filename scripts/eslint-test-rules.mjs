@@ -340,7 +340,8 @@ function waitsOneTurn(statement, sourceCode) {
  * - 정해진 횟수만큼 차례 넘기기: `for (…) await new Promise((r) => setTimeout(r, 0))`처럼 반복의 몸이 이벤트 루프 차례를 기다리기만
  *   하는 것(`setTimeout(r)`·`setImmediate(r)`·`queueMicrotask(r)`·`process.nextTick(r)`·`Promise.resolve()`), 그런 기다림을
  *   두 번 이상 잇달아 쓰는 것. 수를 세어 끝나는 `while`·`do…while`(조건이 숫자 리터럴과 견주는 변수를 반복이 늘리거나 줄이고, 몸은
- *   차례 기다림과 그 변수 세기뿐)도 같다. 처리에 차례가 더 걸리면 끝나기 전에 본다. 조건을 다시 확인하는 `while`·`do…while`과
+ *   차례 기다림과 그 변수 세기뿐)도 같다. 끝없는 반복(`while (true)`·`for (;;)`)이 그런 조건으로 빠져나가는 것(`if (++i > 3) break;`)도
+ *   같다. 처리에 차례가 더 걸리면 끝나기 전에 본다. 조건을 다시 확인하는 `while`·`do…while`과
  *   도움 함수를 부르는 반복은 짚지 않는다.
  */
 // 중단 시한이 낸 거절의 이름.
@@ -388,6 +389,18 @@ function countedTest(test) {
   return undefined;
 }
 
+/** 인자가 옵션 객체면 그 객체: 그 자리에 쓴 객체, 그런 객체를 담은 `const`. */
+function optionsObjectOf(sourceCode, argument) {
+  if (argument.type === "ObjectExpression") return argument;
+  if (argument.type !== "Identifier") return undefined;
+  const def = bindingOf(sourceCode, argument)?.defs[0];
+  return def?.type === "Variable" &&
+    def.parent.kind === "const" &&
+    def.node.init?.type === "ObjectExpression"
+    ? def.node.init
+    : undefined;
+}
+
 const noFixedTimeWait = {
   meta: {
     /** @type {"problem"} */
@@ -413,16 +426,34 @@ const noFixedTimeWait = {
       if (waitsOneTurn(onlyStatement(node.body), sourceCode))
         context.report({ node, messageId: "turns" });
     };
-    /** 수를 세어 끝나는 while·do…while의 몸이 차례 기다림과 그 변수 세기뿐이면 짚는다. */
+    /**
+     * 수를 세어 끝나는 반복의 몸이 차례 기다림과 그 변수 세기뿐이면 짚는다. 세는 조건은 반복 조건(`while (turn < 3)`)이거나, 끝없는
+     * 반복(`while (true)`·`for (;;)`)의 몸에서 수를 세는 조건으로 빠져나가기(`if (++turn > 3) break;`)다.
+     */
     const countedLoop = (node) => {
-      const counted = countedTest(node.test);
-      if (!counted) return;
       const body =
         node.body.type === "BlockStatement" ? node.body.body : [node.body];
+      /** `if (세는 조건) break;`면 그 세는 조건. */
+      const breaksOn = (statement) =>
+        statement.type === "IfStatement" &&
+        !statement.alternate &&
+        onlyStatement(statement.consequent)?.type === "BreakStatement" &&
+        !onlyStatement(statement.consequent).label
+          ? countedTest(statement.test)
+          : undefined;
+      const endless =
+        !node.test ||
+        (node.test.type === "Literal" && node.test.value === true);
+      const counted = endless
+        ? body.map(breaksOn).find(Boolean)
+        : countedTest(node.test);
+      if (!counted) return;
       const counts = (statement) =>
         statement.type === "ExpressionStatement" &&
         steps(statement.expression, counted.name);
-      const waits = body.filter((statement) => !counts(statement));
+      const waits = body.filter(
+        (statement) => !counts(statement) && !breaksOn(statement)
+      );
       if (
         (counted.stepsInTest || body.some(counts)) &&
         waits.length === 1 &&
@@ -449,17 +480,7 @@ const noFixedTimeWait = {
     /** 전역 `AbortSignal.timeout(…)`이 돌려준 값인가(별칭으로 부른 것, 그 값을 담은 변수 포함). 호출 결과의 출처는 끝에 `()`가 붙는다. */
     const timedSignal = (node) =>
       comesFrom(sourceCode, node, "global:AbortSignal.timeout()");
-    /** 인자가 옵션 객체면 그 객체: 그 자리에 쓴 객체, 그런 객체를 담은 `const`. */
-    const optionsObject = (argument) => {
-      if (argument.type === "ObjectExpression") return argument;
-      if (argument.type !== "Identifier") return undefined;
-      const def = bindingOf(sourceCode, argument)?.defs[0];
-      return def?.type === "Variable" &&
-        def.parent.kind === "const" &&
-        def.node.init?.type === "ObjectExpression"
-        ? def.node.init
-        : undefined;
-    };
+    const optionsObject = (argument) => optionsObjectOf(sourceCode, argument);
     /** 호출이 중단 시한을 받는가: 인자 자체이거나 옵션 객체(그것을 담은 `const` 포함)의 속성 값. */
     const takesTimedSignal = (call) =>
       call.arguments.some(
@@ -495,7 +516,10 @@ const noFixedTimeWait = {
       );
     };
     return {
-      ForStatement: loop,
+      ForStatement(node) {
+        loop(node);
+        if (!node.test) countedLoop(node);
+      },
       ForOfStatement: loop,
       ForInStatement: loop,
       WhileStatement: countedLoop,
@@ -810,7 +834,7 @@ const noOneShotUiRead = {
           (parent.type === "ArrowFunctionExpression" && parent.body === child)
         )
           return callsReach(returningFunction(parent), seen);
-        // `read().then((n) => expect(n)…)`: 읽은 값은 처리기의 첫 매개변수로 간다.
+        // `read().then((n) => expect(n)…)`: 읽은 값은 처리기의 첫 매개변수(구조 분해한 이름들 포함)로 간다.
         if (
           memberName(parent) === "then" &&
           parent.object === child &&
@@ -820,12 +844,12 @@ const noOneShotUiRead = {
           const handler = parent.parent.arguments[0];
           const param = isFunction(handler) ? handler.params[0] : undefined;
           if (
-            param?.type === "Identifier" &&
+            param &&
             sourceCode
               .getDeclaredVariables(handler)
               .some(
                 (variable) =>
-                  variable.name === param.name &&
+                  variable.defs.some((def) => contains(param, def.name)) &&
                   readsReach(variable, seen, origin)
               )
           )
@@ -1963,38 +1987,42 @@ const noExpectedFailure = {
           isTestOrGroup({ ...origin, path: origin.path.slice(0, marked) })
         )
           return report();
-        // node:test의 todo 선택(`test(이름, { todo: true }, fn)`). `todo: false`는 표시가 아니다.
+        /** `identifier`가 시험 본문이 받은 문맥(첫 매개변수, node:test의 `t`)인가. */
+        const testContext = (identifier) => {
+          if (identifier?.type !== "Identifier") return false;
+          const def = bindingOf(sourceCode, identifier)?.defs[0];
+          return (
+            def?.type === "Parameter" &&
+            def.node.params[0] === def.name &&
+            def.node.parent?.type === "CallExpression" &&
+            testBody(def.node.parent, sourceCode) === def.node
+          );
+        };
+        // node:test의 todo 선택(`test(이름, { todo: true }, fn)`, 그 객체를 담은 const, 문맥의 하위 시험 `t.test(…)`). `todo: false`는
+        // 표시가 아니다.
         if (
-          isTestOrGroup(origin) &&
-          node.arguments.some(
-            (argument) =>
-              argument.type === "ObjectExpression" &&
-              argument.properties.some(
-                (property) =>
-                  property.type === "Property" &&
-                  keyName(property) === "todo" &&
-                  !(
-                    property.value.type === "Literal" &&
-                    property.value.value === false
-                  )
-              )
+          (isTestOrGroup(origin) ||
+            (memberName(node.callee) === "test" &&
+              testContext(node.callee.object))) &&
+          node.arguments.some((argument) =>
+            optionsObjectOf(sourceCode, argument)?.properties.some(
+              (property) =>
+                property.type === "Property" &&
+                keyName(property) === "todo" &&
+                !(
+                  property.value.type === "Literal" &&
+                  property.value.value === false
+                )
+            )
           )
         )
           return report();
         // 시험 본문이 받은 문맥(첫 매개변수)의 `t.todo(…)`.
         if (
           memberName(node.callee) === "todo" &&
-          node.callee.object.type === "Identifier"
-        ) {
-          const def = bindingOf(sourceCode, node.callee.object)?.defs[0];
-          if (
-            def?.type === "Parameter" &&
-            def.node.params[0] === def.name &&
-            def.node.parent?.type === "CallExpression" &&
-            testBody(def.node.parent, sourceCode) === def.node
-          )
-            report();
-        }
+          testContext(node.callee.object)
+        )
+          report();
       },
     };
   },
@@ -2176,7 +2204,8 @@ const noStateBetweenTests = {
             }
             if (!writers.size) continue;
             // 자기 값을 쓰는 시험: 그 본문에서 이 변수를 처음 만나는 곳이 그 자리를 품은 함수(본문이나 본문 안의 콜백)의 맨 위 문인
-            // 그냥 대입(`x = …`)이다. 없을 때만 넣기(`x ??= …`·`if (!x) x = …`)나 대입 전에 읽기는 다른 시험이 남긴 값을 읽는다.
+            // 그냥 대입(`x = …`, 오른쪽에서 자기를 읽지 않음)이다. 없을 때만 넣기(`x ??= …`·`x = x ?? …`·`if (!x) x = …`)나 대입 전에
+            // 읽기는 다른 시험이 남긴 값을 읽는다.
             const owners = new Set(
               [...writers].filter((body) => {
                 const first = variable.references.find(
@@ -2189,7 +2218,14 @@ const noStateBetweenTests = {
                   !first.isRead() &&
                   assignment?.type === "AssignmentExpression" &&
                   assignment.parent.type === "ExpressionStatement" &&
-                  assignment.parent.parent === owningFunction(assignment)?.body
+                  assignment.parent.parent ===
+                    owningFunction(assignment)?.body &&
+                  // 오른쪽에서 같은 변수를 읽으면(`x = x ?? make()`) 없을 때만 넣기와 같다.
+                  !variable.references.some(
+                    (reference) =>
+                      reference.isRead() &&
+                      contains(assignment.right, reference.identifier)
+                  )
                 );
               })
             );
@@ -2390,19 +2426,36 @@ function dropsRejection(handler, sourceCode) {
 }
 
 /**
- * 식의 값이 버려지는가: 문 자체이거나 `void`로 버린 문, 기다린 결과를 버린 문(`await p.catch(…);`), 아무도 읽지 않는 변수에 담은 것
- * (`const _chain = p.catch(…)`, 내보내지 않음).
+ * 식의 값이 버려지는가: 문 자체이거나 `void`로 버린 문, 기다린 결과를 버린 문(`await p.catch(…);`, `void (await …)`), 아무도 읽지
+ * 않는 변수에 담거나 대입한 것(`const _chain = p.catch(…)`, `_chain = p.catch(…)`, 내보내지 않음).
  */
 function discarded(node, sourceCode) {
   let child = node;
-  if (child.parent.type === "ChainExpression") child = child.parent;
-  if (
-    child.parent.type === "UnaryExpression" &&
-    child.parent.operator === "void"
+  while (
+    child.parent.type === "ChainExpression" ||
+    child.parent.type === "AwaitExpression" ||
+    (child.parent.type === "UnaryExpression" &&
+      child.parent.operator === "void")
   )
     child = child.parent;
-  if (child.parent.type === "AwaitExpression") child = child.parent;
   if (child.parent.type === "ExpressionStatement") return true;
+  // 아무도 읽지 않는 변수에 대입하기(`_chain = p.catch(…)`).
+  if (
+    child.parent.type === "AssignmentExpression" &&
+    child.parent.operator === "=" &&
+    child.parent.right === child &&
+    child.parent.left.type === "Identifier"
+  ) {
+    const variable = bindingOf(sourceCode, child.parent.left);
+    return (
+      variable !== undefined &&
+      variable.scope.type !== "global" &&
+      !variable.defs.some(
+        (def) => def.node.parent?.parent?.type === "ExportNamedDeclaration"
+      ) &&
+      !variable.references.some((reference) => reference.isRead())
+    );
+  }
   const declarator = child.parent;
   if (
     declarator.type !== "VariableDeclarator" ||
@@ -2422,17 +2475,59 @@ const chainedOn = (node) =>
   ["then", "finally", "catch"].includes(memberName(node.parent) ?? "");
 
 /**
- * 처리기가 한 분기에서만 다시 던지는가: 몸에 throw가 있는데 마지막 문이 무조건 던지지 않는다. 던지지 않는 길은 거절을 조용히 이행으로
- * 바꾸므로, 넘길 것(기대한 한 종류)을 확인해 return하고 그 밖은 마지막 문에서 모두 다시 던지는 모양만 받는다.
+ * 처리기(`catch`·`then`의 거절 처리기 함수, try의 catch 절)가 한 분기에서만 다시 던지는가. 던지지 않는 길은 거절을 조용히 이행으로
+ * 바꾸므로, 넘길 것(기대한 한 종류)을 받은 오류로 확인해 일찍 나가고(`return`·`continue`·`break`) 그 밖은 마지막 문에서 모두 다시
+ * 던지는 모양만 받는다. 짚는 것: 몸에 throw가 있는데 마지막 문이 throw가 아닌 것, 마지막 문이 throw여도 일찍 나가는 if의 조건이 받은
+ * 오류(매개변수, 또는 처리기 맨 위에서 그것으로 만든 const)를 읽지 않는 것(`if (stopping) return;`은 그 동안의 모든 거절을 넘긴다).
  */
-function throwsInOneBranch(handler) {
-  if (!isFunction(handler) || handler.body.type !== "BlockStatement")
-    return false;
+function throwsInOneBranch(handler, sourceCode) {
+  const block =
+    handler?.type === "CatchClause"
+      ? handler.body
+      : isFunction(handler) && handler.body.type === "BlockStatement"
+        ? handler.body
+        : undefined;
+  if (!block) return false;
   let throws = false;
-  walkBody(handler, (node) => {
+  walkBody(handler.type === "CatchClause" ? block : handler, (node) => {
     if (node.type === "ThrowStatement") throws = true;
   });
-  return throws && handler.body.body.at(-1)?.type !== "ThrowStatement";
+  if (!throws) return false;
+  if (block.body.at(-1)?.type !== "ThrowStatement") return true;
+  // 받은 오류와 그것으로 만든 const.
+  const errorVariables = sourceCode
+    .getDeclaredVariables(handler)
+    .filter(
+      (variable) =>
+        variable.defs[0]?.type === "Parameter" ||
+        variable.defs[0]?.type === "CatchClause"
+    );
+  const readsError = (node) =>
+    errorVariables.some((variable) =>
+      variable.references.some((reference) =>
+        contains(node, reference.identifier)
+      )
+    );
+  for (const statement of block.body) {
+    if (statement.type !== "VariableDeclaration" || statement.kind !== "const")
+      continue;
+    for (const declarator of statement.declarations)
+      if (declarator.init && readsError(declarator.init))
+        errorVariables.push(...sourceCode.getDeclaredVariables(declarator));
+  }
+  const exits = (statement) => {
+    const last =
+      statement.type === "BlockStatement" ? statement.body.at(-1) : statement;
+    return ["ReturnStatement", "ContinueStatement", "BreakStatement"].includes(
+      last?.type
+    );
+  };
+  return block.body.some(
+    (statement) =>
+      statement.type === "IfStatement" &&
+      exits(statement.consequent) &&
+      !readsError(statement.test)
+  );
 }
 
 /** `identifier`의 변수(매개변수·지역 변수)를 그 변수를 만든 함수가 그대로 돌려주는가(`function f(p) { …; return p; }`). */
@@ -2486,7 +2581,7 @@ const noDroppedRejection = {
             : method === "then"
               ? node.arguments[1]
               : undefined;
-        if (throwsInOneBranch(handler))
+        if (throwsInOneBranch(handler, sourceCode))
           return context.report({ node, messageId: "oneBranch" });
         if (
           !dropsRejection(handler, sourceCode) ||
@@ -2497,6 +2592,10 @@ const noDroppedRejection = {
         if (promise.type === "Identifier" && returnedAsIs(promise, sourceCode))
           return;
         context.report({ node, messageId: "dropped" });
+      },
+      CatchClause(node) {
+        if (throwsInOneBranch(node, sourceCode))
+          context.report({ node, messageId: "oneBranch" });
       },
     };
   },
@@ -3014,6 +3113,10 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     };
   };
   const classify = (nodes) => classifyWaits(nodes).kind;
+  /** 호출 `call`이 `index`번째 인자(배열이면 그 원소 `element`)로 넘긴 Promise의 결과를 받는가(`callPasses`와 같은 기준). */
+  const takes = (call, index, isArray, element) =>
+    callPasses(call, index, isArray, new Set(), element, false).kind !==
+    "never";
   /**
    * 기다림까지의 분기 길(바깥부터)들이 모든 길을 덮는가: 분기 없는 기다림이 있거나, 한 분기 자리의 모든 쪽이 다시 덮인다. 부른 함수
    * 안에서 한 분기에서만 기다린 갈래(`conditional`)는 무엇으로도 덮이지 않는다.
@@ -3057,7 +3160,7 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         return true;
     return false;
   };
-  return { classify };
+  return { classify, takes };
 }
 
 /**
@@ -3100,19 +3203,25 @@ function waitsIn(fn) {
 }
 
 /**
- * 읽은 Promise를 넘겨받는 자리인가: 기다림·반환, 호출의 인자(배열 안 포함), `then`·`catch`·`finally`, 화살표 함수의 식 몸. 배열은
- * 그것을 받는 호출(`Promise.all` 등)을 거쳐야 하고, 배열을 그대로 기다리거나 돌려주면(`await [p]`) 넘겨받기가 아니다.
+ * 읽은 Promise를 넘겨받는 자리인가: 기다림·반환, `then`·`catch`·`finally`, 화살표 함수의 식 몸, 결과를 받는 호출의 인자(`takes`:
+ * `Promise.all` 등 조합, `expect(…).rejects`, 받은 인자를 기다리는 같은 파일의 함수, 저장소의 시험 도움). 결과를 받지 않는 호출
+ * (`Boolean(p)`, `expect(p).toBeDefined()`)의 인자는 넘김이 아니다. 배열은 그것을 받는 호출을 거쳐야 하고, 배열을 그대로 기다리거나
+ * 돌려주면(`await [p]`) 넘겨받기가 아니다.
  */
-function handsOver(read) {
+function handsOver(read, takes) {
   let child = read;
   let parent = child.parent;
-  let inArray = false;
+  let element;
   while (passThrough.has(parent.type) || parent.type === "ArrayExpression") {
-    if (parent.type === "ArrayExpression") inArray = true;
+    if (parent.type === "ArrayExpression" && element === undefined)
+      element = child;
     child = parent;
     parent = child.parent;
   }
-  if (inArray && parent.type !== "CallExpression") return false;
+  const inArray = element !== undefined;
+  if (parent.type === "CallExpression" && parent.arguments.includes(child))
+    return takes(parent, parent.arguments.indexOf(child), inArray, element);
+  if (inArray) return false;
   switch (parent.type) {
     case "AwaitExpression":
     case "ReturnStatement":
@@ -3120,8 +3229,6 @@ function handsOver(read) {
       return true;
     case "ArrowFunctionExpression":
       return parent.body === child;
-    case "CallExpression":
-      return parent.arguments.includes(child);
     case "MemberExpression":
       return (
         parent.object === child &&
@@ -3238,38 +3345,43 @@ const noUnmarkedLaterAwait = {
     const marked = (init) =>
       init?.type === "CallExpression" &&
       awaitedLaterOrigin(context, init.callee);
+    const { takes } = waiting(sourceCode);
     /**
      * `made`(만든 식)를 담은 `variable`을 같은 함수에서 넘겨받기 전에 다른 기다림이 오면 짚는다. 담는 식 자체를 그 자리에서 넘기면
-     * (`await (starting = start())`) 다른 기다림보다 먼저 넘겨받은 것이다.
+     * (`await (starting = start())`) 다른 기다림보다 먼저 넘겨받은 것이다. `readOf`는 변수를 읽은 자리에서 그 Promise를 읽은 식을
+     * 고른다(`withResolvers`의 결과는 `g.promise`). `known`이면 타입을 다시 보지 않는다.
      */
-    const check = (variable, made, at, name, holder) => {
+    const check = ({
+      variable,
+      made,
+      at,
+      name,
+      holder,
+      readOf = (reference) => reference.identifier,
+      known = false,
+    }) => {
       if (
         marked(made) ||
         neverRejects(made, sourceCode) ||
-        !promiseLike(at) ||
-        (holder && handsOver(holder))
+        (!known && !promiseLike(at)) ||
+        (holder && handsOver(holder, takes))
       )
         return;
       const fn = owningFunction(made);
-      const firstHandOver = variable.references
+      const reads = variable.references
         .filter(
           (reference) =>
-            reference.isRead() &&
-            reference.identifier.range[0] >= made.range[1] &&
-            owningFunction(reference.identifier) === fn &&
-            handsOver(reference.identifier)
+            reference.isRead() && reference.identifier.range[0] >= made.range[1]
         )
-        .map((reference) => reference.identifier)
+        .map(readOf)
+        .filter(Boolean);
+      const firstHandOver = reads
+        .filter((read) => owningFunction(read) === fn && handsOver(read, takes))
         .sort((a, b) => a.range[0] - b.range[0])[0];
       // 같은 함수에서 넘기지 않고 안에 정의한 함수(정리 단계, 내보낸 함수)만 읽으면 그 함수가 돌 때까지 처리기가 없다.
       const onlyLater =
         !firstHandOver &&
-        variable.references.some(
-          (reference) =>
-            reference.isRead() &&
-            owningFunction(reference.identifier) !== fn &&
-            contains(fn, reference.identifier)
-        );
+        reads.some((read) => owningFunction(read) !== fn && contains(fn, read));
       const end = firstHandOver?.range[0] ?? fn.range[1];
       const between =
         onlyLater ||
@@ -3282,17 +3394,90 @@ const noUnmarkedLaterAwait = {
       if (between)
         context.report({ node: at, messageId: "unmarked", data: { name } });
     };
+    /** `Promise.withResolvers()`를 부른 식인가. */
+    const resolvers = (init) =>
+      init?.type === "CallExpression" &&
+      comesFrom(sourceCode, init.callee, "global:Promise.withResolvers");
+    /** 변수를 읽은 자리가 `g.promise`면 그 식. */
+    const promiseOf = (reference) => {
+      const { parent } = reference.identifier;
+      return parent.type === "MemberExpression" &&
+        parent.object === reference.identifier &&
+        memberName(parent) === "promise"
+        ? parent
+        : undefined;
+    };
     return {
       VariableDeclarator(node) {
-        if (node.id.type !== "Identifier" || !node.init) return;
-        const [variable] = sourceCode.getDeclaredVariables(node);
-        check(variable, node.init, node.id, node.id.name);
+        if (!node.init) return;
+        const declared = sourceCode.getDeclaredVariables(node);
+        // withResolvers: reject를 쓰지 않으면 거절할 수 없는 gate다. 쓰면 그 promise를 변수처럼 따라간다.
+        if (resolvers(node.init)) {
+          if (node.id.type === "Identifier") {
+            const [variable] = declared;
+            const rejects = variable.references.some(
+              (reference) =>
+                reference.isRead() &&
+                promiseOf(reference) === undefined &&
+                !(
+                  reference.identifier.parent.type === "MemberExpression" &&
+                  reference.identifier.parent.object === reference.identifier &&
+                  memberName(reference.identifier.parent) === "resolve"
+                )
+            );
+            if (rejects)
+              check({
+                variable,
+                made: node.init,
+                at: node.id,
+                name: `${node.id.name}.promise`,
+                readOf: promiseOf,
+                known: true,
+              });
+            return;
+          }
+          if (node.id.type !== "ObjectPattern") return;
+          const rejects = node.id.properties.some(
+            (property) =>
+              property.type === "RestElement" || keyName(property) === "reject"
+          );
+          const promise = node.id.properties.find(
+            (property) =>
+              property.type === "Property" &&
+              keyName(property) === "promise" &&
+              property.value.type === "Identifier"
+          );
+          if (rejects && promise) {
+            const variable = declared.find((each) =>
+              each.defs.some((def) => def.name === promise.value)
+            );
+            check({
+              variable,
+              made: node.init,
+              at: promise.value,
+              name: promise.value.name,
+              known: true,
+            });
+          }
+          return;
+        }
+        // 구조 분해한 이름도 저마다 같은 검사를 받는다.
+        for (const variable of declared) {
+          const at = variable.defs[0].name;
+          check({ variable, made: node.init, at, name: at.name });
+        }
       },
       AssignmentExpression(node) {
         if (node.operator !== "=" || node.left.type !== "Identifier") return;
         const variable = bindingOf(sourceCode, node.left);
         if (variable)
-          check(variable, node.right, node.left, node.left.name, node);
+          check({
+            variable,
+            made: node.right,
+            at: node.left,
+            name: node.left.name,
+            holder: node,
+          });
       },
     };
   },
