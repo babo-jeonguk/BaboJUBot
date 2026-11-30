@@ -405,12 +405,16 @@ async function supervise(
       });
       // 끝남은 exit로 본다. spawn 직후에 붙여 한 번만 오는 사건을 놓치지 않는다. close는 stdout/stderr를 끝까지 읽은 뒤
       // 오지만, 끝난 프로세스가 남긴 자식이 출력 통로를 물려받아 잡고 있으면 오지 않는다(그 자식은 남은 것이다).
+      // 거절하지 않는 gate다(아래 출력 닫힘과 같은 모양): 실행기는 resolve를 넘기기만 하고 사건은 밖에서 건다.
+      /** @type {(exit: { code: number | null; signal: NodeJS.Signals | null; error?: Error }) => void} */
+      let markExited = () => {};
       const exited = new Promise((resolve) => {
-        child.once("exit", (code, signal) => resolve({ code, signal }));
-        child.once("error", (error) =>
-          resolve({ code: null, signal: null, error })
-        );
+        markExited = resolve;
       });
+      child.once("exit", (code, signal) => markExited({ code, signal }));
+      child.once("error", (error) =>
+        markExited({ code: null, signal: null, error })
+      );
       // 출력이 닫힌 때. 거절하지 않는 gate다: 실행기는 resolve를 넘기기만 하고 사건은 밖에서 건다.
       /** @type {(closed: boolean) => void} */
       let markClosed = () => {};
@@ -546,7 +550,8 @@ function signalGroup(child, signal) {
   try {
     process.kill(-child.pid, signal);
   } catch (error) {
-    if (!hasErrorCode("ESRCH")(error)) throw error;
+    if (hasErrorCode("ESRCH")(error)) return;
+    throw error;
   }
 }
 
