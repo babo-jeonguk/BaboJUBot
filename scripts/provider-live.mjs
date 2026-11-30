@@ -11,6 +11,7 @@ import {
   createOpenCodeProvider,
   createKiroProvider,
   createGrokProvider,
+  createCursorProvider,
 } from "@babojubot/runtime";
 import { openEphemeralDatabase } from "@babojubot/db";
 import { agentSessions } from "@babojubot/db/admin";
@@ -36,6 +37,7 @@ const factories = {
   antigravity: createAntigravityProvider,
   kiro: createKiroProvider,
   grok: createGrokProvider,
+  cursor: createCursorProvider,
 };
 const defaultCommand = {
   claude: "claude",
@@ -44,6 +46,7 @@ const defaultCommand = {
   antigravity: "agy",
   kiro: "kiro-cli",
   grok: "grok",
+  cursor: "agent",
 };
 if (
   provider === undefined ||
@@ -52,7 +55,7 @@ if (
   !process.env.BABOJUBOT_HOME
 ) {
   console.error(
-    "Usage: BABOJUBOT_HOME=/absolute/product/home node scripts/provider-live.mjs <claude|codex|opencode|antigravity|kiro|grok> --allow-live [--record] [--scenes=a,b]"
+    "Usage: BABOJUBOT_HOME=/absolute/product/home node scripts/provider-live.mjs <claude|codex|opencode|antigravity|kiro|grok|cursor> --allow-live [--record] [--scenes=a,b]"
   );
   process.exit(await afterOutput(2));
 }
