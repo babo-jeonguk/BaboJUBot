@@ -1120,16 +1120,27 @@ const idsOf = async (code, filePath, rules) =>
     message.messageId,
   ]);
 
-test("typed code does not split a union of three or more members with one === or !==", async () => {
+test("typed code does not send two or more unnamed members of a union of three or more to a branch that does work", async () => {
   const folded = {
     "a !== guard": `export const label = (state: State) => {\n  if (state !== "ready") return "not ready";\n  return "ready";\n};\n`,
     "a === conditional": `export const label = (state: State) => (state === "failed" ? "failed" : "fine");\n`,
     "a discriminant": `export const value = (r: Result) => (r.kind === "ok" ? r.value : 0);\n`,
-    "a boolean value": `export const busy = (state: State) => state === "busy";\n`,
     "an enum member": `export const first = (mode: Mode) => {\n  if (mode === Mode.A) return 1;\n  return 0;\n};\n`,
     "an optional union": `export const ready = (state?: State) => {\n  if (state === "ready") return 1;\n  return 0;\n};\n`,
     "a chain leaving two members together": `type Four = "a" | "b" | "c" | "d";\nexport const pick = (x: Four) => {\n  if (x === "a") return 1;\n  else return 2;\n};\n`,
     "a condition with another check": `export const go = (state: State, ok: boolean) => {\n  if (ok && state === "ready") return 1;\n  return 0;\n};\n`,
+    // 나머지 갈래가 가는 쪽이 일을 하면 접은 것이다: 한 갈래를 먼저 내보낸 뒤의 일, 부정한 판별값·술어, 부정한 비교의 값.
+    "a guard for one member before the work": `export const run = (state: State, work: () => number) => {\n  if (state === "failed") return 0;\n  return work();\n};\n`,
+    "a negated value": `export const notReady = (state: State) => state !== "ready";\n`,
+    "a negated pick": `export const others = (states: State[]) => states.filter((s) => s !== "ready");\n`,
+    "a negated const": `export const go = (state: State) => {\n  const ready = state === "ready";\n  if (!ready) return 0;\n  return 1;\n};\n`,
+    // 같은 판정을 다른 모양으로 쓴 것.
+    "a literal list includes": `export const go = (state: State) => {\n  if (!["ready"].includes(state)) return 0;\n  return 1;\n};\n`,
+    "a Set of members": `const fine = new Set(["ready"]);\nexport const go = (state: State) => (fine.has(state) ? 1 : 0);\n`,
+    "Object.is": `export const go = (state: State) => (Object.is(state, "ready") ? 1 : 0);\n`,
+    "a negated type predicate": `const isOk = (r: Result): r is Extract<Result, { kind: "ok" }> => r.kind === "ok";\nexport const go = (r: Result) => {\n  if (!isOk(r)) return "failed";\n  return "ok";\n};\n`,
+    // default가 이름 없는 둘 이상의 갈래를 받아 일을 한다.
+    "a switch default that does work": `export const go = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    default:\n      return 0;\n  }\n};\n`,
   };
   for (const place of unionPlaces)
     for (const [shape, code] of Object.entries(folded))
@@ -1149,6 +1160,24 @@ test("typed code does not split a union of three or more members with one === or
     "a type predicate": `export const isOk = (r: Result): r is Extract<Result, { kind: "ok" }> => r.kind === "ok";\n`,
     "two union values": `export const same = (a: State, b: State) => a === b;\n`,
     "an operating system": `import os from "node:os";\nexport const windows = process.platform === "win32";\nexport const linux = os.platform() === "linux";\nexport const mac = (platform: NodeJS.Platform) => platform === "darwin";\n`,
+    // 앞 if가 좁힌 뒤의 운영체제 비교도 Node 자신의 타입이다.
+    "an operating system after a narrowing if": `export const name = () => {\n  if (process.platform === "win32") return "windows";\n  if (process.platform === "linux") return "linux";\n  return "other";\n};\n`,
+    // 값 하나뿐인 갈래만 센다. 객체 갈래는 그 안의 판별자로 가른다.
+    "a union with one unit member": `type Parsed = "denied" | { a: 1 } | { b: 2 } | { c: 3 };\nexport const denied = (p: Parsed) => (p === "denied" ? 0 : 1);\n`,
+    // 나머지 갈래가 가는 쪽이 아무것도 하지 않거나 건너뛰거나 실패하면 고른 것이다.
+    "a question about one member": `export const busy = (state: State) => state === "busy";\n`,
+    "a step only for one member": `export const note = (state: State, log: string[]) => {\n  if (state === "failed") log.push("failed");\n  return log;\n};\n`,
+    "a guard that skips the others": `export const note = (state: State, log: string[]) => {\n  if (state !== "ready") return;\n  log.push("ready");\n};\n`,
+    "a guard that fails for the others": `export const ready = (state: State) => {\n  if (state !== "ready") throw new Error(state);\n  return 1;\n};\n`,
+    "a wait until one member": `export const settle = async (next: () => Promise<State>) => {\n  let state = await next();\n  while (state !== "ready") state = await next();\n  return state;\n};\n`,
+    "a switch default that skips": `export const note = (state: State, log: string[]) => {\n  switch (state) {\n    case "failed":\n      log.push("failed");\n      break;\n    default:\n      break;\n  }\n};\n`,
+    "a switch default that fails": `export const go = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    default:\n      throw new Error(state);\n  }\n};\n`,
+    "nothing for the others": `export const reason = (state: State) => (state === "failed" ? "실패" : undefined);\n`,
+    "an or of members in a pick": `export const fine = (states: State[]) => states.filter((s) => s === "ready" || s === "busy");\n`,
+    "a flatMap pick": `export const values = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [r.value] : []));\n`,
+    "a pick passed to any call": `export const until = (wait: (match: (s: State) => boolean) => void) => wait((s) => s === "ready");\n`,
+    "a conditional chain that leaves one member": `export const label = (state: State) => (state === "ready" ? 1 : state === "busy" ? 2 : 3);\n`,
+    "a step joined with && for one member": `export const note = (state: State, log: string[]) => {\n  state === "failed" && log.push("failed");\n};\n`,
   };
   for (const place of unionPlaces)
     for (const [shape, code] of Object.entries(kept))
