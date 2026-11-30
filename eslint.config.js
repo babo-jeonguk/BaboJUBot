@@ -90,14 +90,14 @@ function runnerSetupFiles() {
         ts.isPropertyAssignment(node) &&
         node.name.getText(source) === "setupFiles"
       ) {
-        if (
-          !ts.isArrayLiteralExpression(node.initializer) ||
-          !node.initializer.elements.every(ts.isStringLiteralLike)
-        )
-          throw new Error(
-            `${config}: setupFiles must be a list of literal paths for the setup-file lint (tests/no-static-import-in-setup)`
-          );
-        values.push(...node.initializer.elements.map((each) => each.text));
+        const literal = new Error(
+          `${config}: setupFiles must be a list of literal paths for the setup-file lint (tests/no-static-import-in-setup)`
+        );
+        if (!ts.isArrayLiteralExpression(node.initializer)) throw literal;
+        for (const each of node.initializer.elements) {
+          if (!ts.isStringLiteralLike(each)) throw literal;
+          values.push(each.text);
+        }
       }
       ts.forEachChild(node, visit);
     };
