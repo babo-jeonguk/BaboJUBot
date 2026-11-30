@@ -117,6 +117,21 @@ describe("withinDeadline", () => {
       })
     ).resolves.toBe(3);
   });
+
+  // 남은 기한을 벽시계(`Date.now`)로 재면, 시험이 시각을 옮기거나(가짜 Date) 시스템 시각이 바뀔 때 만료 타이머(실제 시간)와 기준이
+  // 갈렸다(#286 PR 3b-3b-2 외부 리뷰 5회차 권고 A). 남은 기한도 타이머와 같은 실제 시간으로 잰다.
+  it("measures the time left in real time while a test moves the clock", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    await expect(
+      withinDeadline(5_000, "the step did not end", async (deadline) => {
+        vi.setSystemTime(Date.now() + 60_000);
+        return deadline.remainingMs();
+      })
+    ).resolves.toBeGreaterThan(0);
+  });
 });
 
 // 다른 프로세스가 알린 번호는 신호의 대상이 된다. 빈 글자·잘린 글자를 숫자로 바꾸면 0(프로세스 그룹 전체)이나 NaN이 되어, 정리가

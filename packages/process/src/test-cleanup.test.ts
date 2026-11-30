@@ -545,6 +545,87 @@ describe("acquireListener", () => {
     expect(second.closes).toBe(0);
     expect(held.listening).toBe(false);
   });
+
+  // 부른 쪽의 듣기 기다림이 상한으로 먼저 끝난 뒤 듣기가 실패하면 그 오류를 아무도 받지 않았다: 획득의 실패로만 남고 정리는 이행한
+  // 획득만 보았다(#286 PR 3b-3b-2 외부 리뷰 5회차 STD-1-R5). `ownedListener`의 같은 장면처럼 정리가 그 오류로 실패한다.
+  it("fails the owner's cleanup with a listen failure that came after the caller's listen bound", async () => {
+    const folders = owner();
+    const held = await acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the port holder"
+    );
+    const { port } = held.address() as net.AddressInfo;
+    const server = new GatedListen();
+    await expect(
+      acquireListener(
+        folders,
+        () => server,
+        { port, host: "127.0.0.1" },
+        "the late listener",
+        { listenMs: 50 }
+      )
+    ).rejects.toMatchObject({
+      message: "the late listener did not start listening within 50 ms",
+    });
+    server.open();
+    await expect(
+      within(folders.cleanup(), 5_000, "the cleanup did not end")
+    ).rejects.toMatchObject({
+      message: "the late listener failed after the wait for it timed out",
+      cause: { code: "EADDRINUSE" },
+    });
+    expect(held.listening).toBe(false);
+  });
+
+  // 정리의 확인 시한까지 지난 뒤 듣기가 실패하면 그 원인도 버리지 않는다(`ownedListener`의 같은 장면). 정리는 이미 시한으로 실패했으므로
+  // 그 실패를 원인과 함께 소유자의 늦은 실패 자리(`lateFailure`)로 드러낸다.
+  it("reports, with the cause, a listen failure that came after the cleanup's bound", async () => {
+    const holder = owner();
+    const held = await acquireListener(
+      holder,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the port holder"
+    );
+    const { port } = held.address() as net.AddressInfo;
+    let report!: (failure: Error) => void;
+    const reported = new Promise<Error>((resolve) => (report = resolve));
+    let cleanup!: () => Promise<void>;
+    // 정리를 이 시험이 부르고 그 실패를 받는다. 이 서버는 듣기에 실패하므로(이미 쓰는 포트) 남는 것이 없다.
+    const folders = testFolders(
+      (run) => {
+        cleanup = run;
+      },
+      { stopTimeoutMs: 50, lateFailure: report }
+    );
+    const server = new GatedListen();
+    await expect(
+      acquireListener(
+        folders,
+        () => server,
+        { port, host: "127.0.0.1" },
+        "the late listener",
+        { listenMs: 50 }
+      )
+    ).rejects.toMatchObject({
+      message: "the late listener did not start listening within 50 ms",
+    });
+    await expect(
+      within(cleanup(), 5_000, "the cleanup did not end")
+    ).rejects.toMatchObject({
+      message: "a test resource being acquired did not end within 50 ms",
+    });
+    server.open();
+    expect(
+      await within(reported, 5_000, "the late failure was not reported")
+    ).toMatchObject({
+      message:
+        "the late listener failed after the cleanup stopped waiting for it",
+      cause: { code: "EADDRINUSE" },
+    });
+  });
 });
 
 describe("ownedListener", () => {
