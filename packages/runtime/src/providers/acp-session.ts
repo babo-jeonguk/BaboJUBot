@@ -1,7 +1,8 @@
 import { mkdir, realpath } from "node:fs/promises";
 import os from "node:os";
+import { z } from "zod";
 import type { ModelOption, RunRequest, RunResult } from "@babojubot/contracts";
-import { failureCode } from "@babojubot/contracts";
+import { failureCode, modelIdSchema } from "@babojubot/contracts";
 import { TreeLaunchRefused } from "@babojubot/process";
 import { connectionFolders } from "./folders.ts";
 import { dedupeModelOptions, isAuthProblem } from "./host-cli.ts";
@@ -21,6 +22,17 @@ class AcpRejection extends Error {
     super(message);
     this.name = "AcpRejection";
     this.code = code;
+  }
+}
+
+/**
+ * JSON-RPC 응답이 규약 밖의 모양이다: `result`와 `error`가 둘 다 있거나 둘 다 없음, 객체가 아닌 `error`,
+ * 협상 결과가 아닌 `initialize` 답. 성공도 거절도 아니라 판정할 수 없는 답이다. 메서드 이름만 남기고 답 내용은 남기지 않는다.
+ */
+class AcpProtocolError extends Error {
+  constructor(method: string) {
+    super(`ACP peer answered ${method} outside the protocol`);
+    this.name = "AcpProtocolError";
   }
 }
 
@@ -78,76 +90,67 @@ type ModelListParseResult =
   | { status: "absent" }
   | { status: "invalid" };
 
-function parseSelectModelOption(
-  rawOption: unknown
-): { id: string; label: string } | undefined {
-  if (
-    rawOption === null ||
-    typeof rawOption !== "object" ||
-    Array.isArray(rawOption)
-  )
-    return undefined;
-  const option = record(rawOption);
-  if (
-    typeof option.value !== "string" ||
-    option.value.trim().length === 0 ||
-    typeof option.name !== "string"
-  )
-    return undefined;
-  return { id: option.value, label: option.name };
-}
+/**
+ * ACP 모델 선택지 하나(`SessionConfigSelectOption`, Cursor 확장 목록의 항목). ID는 계약(`modelIdSchema`)의 범위여야 한다.
+ * 묶음 필드(`group`·`options`)를 함께 가진 항목은 선택지도 묶음도 아니라 받지 않는다.
+ */
+const acpModelChoiceSchema = z.object({
+  value: modelIdSchema,
+  name: z.string(),
+  group: z.never().optional(),
+  options: z.never().optional(),
+});
+/** ACP 모델 선택지 묶음(`SessionConfigSelectGroup`). */
+const acpModelGroupSchema = z.object({
+  group: z.string(),
+  name: z.string(),
+  options: z.array(acpModelChoiceSchema),
+  value: z.never().optional(),
+});
+/** 모델 설정 항목의 `options`: 선택지나 묶음의 목록. */
+const acpModelChoicesSchema = z.array(
+  z.union([acpModelChoiceSchema, acpModelGroupSchema])
+);
+/**
+ * `configOptions`의 모든 항목(`SessionConfigOption`). 항목마다 식별자가 있어야 "모델 항목이 없음"을 믿고 다음 목록으로 넘어갈 수 있다.
+ * 모델 항목을 가르는 `category`와 선택지 `options`는 아래에서 따로 검증한다.
+ */
+const acpConfigOptionsSchema = z.array(
+  z.looseObject({ id: z.string().trim().min(1) })
+);
+/** 구형 `session/new`의 `models.availableModels`(`ModelInfo`). */
+const acpAvailableModelsSchema = z.array(
+  z.object({ modelId: modelIdSchema, name: z.string() })
+);
+/** 프로바이더 확장 모델 목록 응답(`{ models: [...] }`). 묶음은 없다. */
+const acpCatalogSchema = z.object({ models: z.array(acpModelChoiceSchema) });
 
 /**
  * `session/new`·`config_option_update`의 `configOptions`에서 모델 선택 목록을 3상태로 읽는다(fail-closed).
- * 외부 응답 경계에서 배열 원소 구조·모델 항목의 `id` 유효성·중복 모델 항목 여부까지 함께 검증하며,
- * 명확하게 모델 항목이 없을 때만 `"absent"`, 구조·항목이 하나라도 어긋나면 `"invalid"`다.
+ * 값이 없을 때(`undefined`·`null`)와 모든 항목이 유효하면서 모델 항목이 없을 때만 `"absent"`이고,
+ * 항목·모델 항목·선택지가 하나라도 어긋나거나 모델 항목이 둘 이상이면 `"invalid"`다.
  */
 function modelsFromConfigOptions(configOptions: unknown): ModelListParseResult {
   if (configOptions === undefined || configOptions === null)
     return { status: "absent" };
-  if (!Array.isArray(configOptions)) return { status: "invalid" };
-  const modelEntries: Record<string, unknown>[] = [];
-  for (const rawEntry of configOptions) {
-    if (
-      rawEntry === null ||
-      typeof rawEntry !== "object" ||
-      Array.isArray(rawEntry)
-    )
-      return { status: "invalid" };
-    const entry = record(rawEntry);
-    if (entry.category === "model" || entry.id === "model") {
-      if (typeof entry.id !== "string" || entry.id.trim().length === 0)
-        return { status: "invalid" };
-      modelEntries.push(entry);
-    }
-  }
+  const entries = acpConfigOptionsSchema.safeParse(configOptions);
+  if (!entries.success) return { status: "invalid" };
+  const modelEntries = entries.data.filter(
+    (entry) => entry.category === "model" || entry.id === "model"
+  );
   if (modelEntries.length === 0) return { status: "absent" };
   if (modelEntries.length > 1) return { status: "invalid" };
-  const entry = modelEntries[0];
-  if (!entry || !Array.isArray(entry.options)) return { status: "invalid" };
-  const validated: { id: string; label: string }[] = [];
-  for (const rawOption of entry.options) {
-    if (
-      rawOption === null ||
-      typeof rawOption !== "object" ||
-      Array.isArray(rawOption)
-    )
-      return { status: "invalid" };
-    const option = record(rawOption);
-    if (Object.hasOwn(option, "options")) {
-      if (!Array.isArray(option.options)) return { status: "invalid" };
-      for (const nested of option.options) {
-        const parsed = parseSelectModelOption(nested);
-        if (!parsed) return { status: "invalid" };
-        validated.push(parsed);
-      }
-    } else {
-      const parsed = parseSelectModelOption(option);
-      if (!parsed) return { status: "invalid" };
-      validated.push(parsed);
-    }
-  }
-  return { status: "ok", models: dedupeModelOptions(validated) };
+  const choices = acpModelChoicesSchema.safeParse(modelEntries[0]?.options);
+  if (!choices.success) return { status: "invalid" };
+  const flat = choices.data.flatMap((choice) =>
+    choice.group === undefined ? [choice] : choice.options
+  );
+  return {
+    status: "ok",
+    models: dedupeModelOptions(
+      flat.map((choice) => ({ id: choice.value, label: choice.name }))
+    ),
+  };
 }
 
 /**
@@ -162,25 +165,14 @@ function modelsFromAvailableModels(modelsField: unknown): ModelListParseResult {
   const state = record(modelsField);
   if (state.availableModels === undefined || state.availableModels === null)
     return { status: "absent" };
-  if (!Array.isArray(state.availableModels)) return { status: "invalid" };
-  const validated: { id: string; label: string }[] = [];
-  for (const rawModel of state.availableModels) {
-    if (
-      rawModel === null ||
-      typeof rawModel !== "object" ||
-      Array.isArray(rawModel)
-    )
-      return { status: "invalid" };
-    const item = record(rawModel);
-    if (
-      typeof item.modelId !== "string" ||
-      item.modelId.trim().length === 0 ||
-      typeof item.name !== "string"
-    )
-      return { status: "invalid" };
-    validated.push({ id: item.modelId, label: item.name });
-  }
-  return { status: "ok", models: dedupeModelOptions(validated) };
+  const available = acpAvailableModelsSchema.safeParse(state.availableModels);
+  if (!available.success) return { status: "invalid" };
+  return {
+    status: "ok",
+    models: dedupeModelOptions(
+      available.data.map((item) => ({ id: item.modelId, label: item.name }))
+    ),
+  };
 }
 
 type SessionConfigUpdateRecord = {
@@ -211,23 +203,17 @@ function modelsFromSessionResponse(
   return [];
 }
 
-/**
- * 프로바이더 ACP 확장 모델 목록 응답(`{ models: [{ value, name, ... }] }`)을 검증하고 읽는다(fail-closed).
- * 일반·그룹 모델 옵션과 같은 `parseSelectModelOption` 검증을 공유한다.
- */
-function parseExtensionCatalogModels(
-  response: Record<string, unknown>
-): ModelOption[] {
-  if (!Array.isArray(response.models))
+/** 프로바이더 ACP 확장 모델 목록 응답(`{ models: [{ value, name, ... }] }`)을 검증하고 읽는다(fail-closed). */
+function parseExtensionCatalogModels(response: unknown): ModelOption[] {
+  const catalog = acpCatalogSchema.safeParse(response);
+  if (!catalog.success)
     throw new Error("ACP model catalog returned an unexpected shape");
-  const validated: { id: string; label: string }[] = [];
-  for (const rawModel of response.models) {
-    const parsed = parseSelectModelOption(rawModel);
-    if (!parsed)
-      throw new Error("ACP model catalog returned an unexpected shape");
-    validated.push(parsed);
-  }
-  return dedupeModelOptions(validated);
+  return dedupeModelOptions(
+    catalog.data.models.map((choice) => ({
+      id: choice.value,
+      label: choice.name,
+    }))
+  );
 }
 
 /** `session/request_permission` 선택지에서 `allow_once`를 우선 고르고, 없으면 다른 `allow*` 선택을 고른다. */
@@ -290,6 +276,7 @@ function openAcpStdio(options: {
   const pending = new Map<
     number,
     {
+      method: string;
       resolve: (value: Record<string, unknown>) => void;
       reject: (error: Error) => void;
     }
@@ -306,7 +293,18 @@ function openAcpStdio(options: {
         const waiter = pending.get(frame.id);
         if (!waiter) return;
         pending.delete(frame.id);
-        if (frame.error) {
+        // JSON-RPC 2.0: 응답은 `result`와 `error` 가운데 정확히 하나를 갖고, `error`는 객체다. 그 밖은 판정할 수 없는 답이다.
+        const answered = Object.hasOwn(frame, "result");
+        if (answered === Object.hasOwn(frame, "error"))
+          waiter.reject(new AcpProtocolError(waiter.method));
+        else if (answered) waiter.resolve(record(frame.result));
+        else if (
+          frame.error === null ||
+          typeof frame.error !== "object" ||
+          Array.isArray(frame.error)
+        )
+          waiter.reject(new AcpProtocolError(waiter.method));
+        else {
           const errObj = record(frame.error);
           const rawCode = errObj.code;
           waiter.reject(
@@ -315,7 +313,7 @@ function openAcpStdio(options: {
               typeof rawCode === "number" ? rawCode : undefined
             )
           );
-        } else waiter.resolve(record(frame.result));
+        }
         return;
       }
       if (frame.method === "session/update") {
@@ -356,7 +354,7 @@ function openAcpStdio(options: {
   const rpc = (method: string, params: unknown) =>
     new Promise<Record<string, unknown>>((resolve, reject) => {
       const id = ++sequence;
-      pending.set(id, { resolve, reject });
+      pending.set(id, { method, resolve, reject });
       if (!child.write({ jsonrpc: "2.0", id, method, params })) {
         pending.delete(id);
         reject(new AcpProtocolClosed());
@@ -364,14 +362,19 @@ function openAcpStdio(options: {
     });
   return {
     rpc,
-    initialize: () =>
-      rpc("initialize", {
+    // ACP v1만 말한다. 에이전트가 협상 결과로 다른 판을 답하거나 판을 답하지 않으면 세션을 열지 않는다(ACP `initialize`).
+    initialize: async () => {
+      const initialized = await rpc("initialize", {
         protocolVersion: 1,
         clientCapabilities: buildClientCapabilities(
           options.clientCapabilityMeta
         ),
         clientInfo: { name: "babojubot", version: "0.0.0" },
-      }),
+      });
+      if (initialized.protocolVersion !== 1)
+        throw new AcpProtocolError("initialize");
+      return initialized;
+    },
     write: child.write,
     end: child.end,
     done: child.done,
@@ -717,7 +720,7 @@ export async function probeAcpModels(
 
   let models: ModelOption[] | undefined;
   let failure: unknown;
-  let done: Awaited<ReturnType<typeof startProcess>["done"]> | undefined;
+  let done: Awaited<ReturnType<typeof startProcess>["done"]>;
   try {
     if (deadline.aborted) throw new AcpProtocolClosed();
     await conn.initialize();
@@ -755,35 +758,57 @@ export async function probeAcpModels(
     done = await conn.done;
   }
 
-  if (signal.aborted) throw new Error(`${options.logName} model probe aborted`);
-  if (deadline.aborted)
-    throw new Error(
-      `${options.logName} model probe timed out after ${probeTimeoutMs}ms`
-    );
-  if (done && !done.ended) {
-    const detail =
-      done.causes.length > 0 ? done.causes.join(", ") : "cleanup_unconfirmed";
-    throw new Error(
-      `${options.logName} model probe cleanup failed (${detail})`
-    );
-  }
-  if (models !== undefined) return models;
-  if (failure instanceof AcpRejection)
-    throw new Error(
-      `${options.logName} model probe rejected (code ${failure.code ?? "unknown"})`
-    );
-  if (failure instanceof AcpProtocolClosed) {
-    if (done && done.causes.length > 0)
-      throw new Error(
-        `${options.logName} model probe failed (${done.causes.join(", ")})`
+  /**
+   * 프로브 프로그램이 정상으로 끝났는가. 끝을 확인했고(`ended`), 실패한 시작·입력·정리가 없고, 실패 코드로 끝나지 않았어야 한다.
+   * 신호로 끝난 것(`code: null`)은 입력을 닫아도 끝나지 않아 이쪽이 끈 끝과 같은 모양이라 정상으로 본다.
+   */
+  const ending = ((): Error | undefined => {
+    if (!done.ended)
+      return new Error(
+        `${options.logName} model probe cleanup failed (${done.causes.join(", ") || "cleanup_unconfirmed"})`
       );
-    if (done && done.code !== null && done.code !== 0)
-      throw new Error(
+    if (done.broken || done.causes.length > 0)
+      return new Error(
+        `${options.logName} model probe failed (${done.causes.join(", ") || "broken"})`
+      );
+    if (done.code !== null && done.code !== 0)
+      return new Error(
         `${options.logName} model probe exited with code ${done.code}`
       );
-    throw new Error(`${options.logName} model probe closed unexpectedly`);
+    return undefined;
+  })();
+  /** 프로브를 멈춘 첫 원인: 취소, 시한, 요청 실패. 원시 peer 문구는 담지 않는다. */
+  const first = ((): Error | undefined => {
+    if (signal.aborted)
+      return new Error(`${options.logName} model probe aborted`);
+    if (deadline.aborted)
+      return new Error(
+        `${options.logName} model probe timed out after ${probeTimeoutMs}ms`
+      );
+    if (failure === undefined) return undefined;
+    if (failure instanceof AcpRejection)
+      return new Error(
+        `${options.logName} model probe rejected (code ${failure.code ?? "unknown"})`
+      );
+    // 응답 전에 닫힌 연결은 프로그램의 끝이 그 원인을 말한다.
+    if (failure instanceof AcpProtocolClosed)
+      return (
+        ending ??
+        new Error(`${options.logName} model probe closed unexpectedly`)
+      );
+    return failure instanceof Error
+      ? failure
+      : new Error(`${options.logName} model probe failed`);
+  })();
+  if (first !== undefined) {
+    // 끝의 실패는 따로 남기고 첫 원인을 덮지 않는다.
+    if (ending !== undefined && ending !== first)
+      console.warn(`[provider] the ${ending.message}`);
+    throw first;
   }
-  throw failure instanceof Error
-    ? failure
-    : new Error(`${options.logName} model probe failed`);
+  // 목록은 유효한 답을 낸 뒤 정상으로 끝난 프로브의 것만 돌려준다.
+  if (ending !== undefined) throw ending;
+  if (models === undefined)
+    throw new Error(`${options.logName} model probe failed`);
+  return models;
 }

@@ -28,25 +28,28 @@ export const isExplicitlySignedOut = (text: string): boolean =>
   );
 
 /**
- * 종료 코드 0인 평문 한 줄이 명확한 로그인 확인 문구를 담았는지 판단한다.
- * 줄 머리에 오는 확인 문구만 인정하고, 조건절(`if`·`when`)·의문문·부정·요구·만료 문맥이나
- * `401`·`unauthorized`·`failed`·`error`가 같은 줄에 섞인 문장은 거짓이다.
+ * 로그인 확인 줄의 대상 한 단어(계정·주소·로그인 방식 이름). 공백 없이 글자·숫자로 시작하고 끝나므로
+ * 자리표시(`?`·`<account>`·`[user]`)와 문장 꼬리(`an example only`)는 대상이 아니다.
  */
-export const isPositiveLoginLine = (text: string): boolean => {
-  const clean = stripVTControlCharacters(text).trim();
-  if (
-    !clean ||
-    clean.endsWith("?") ||
-    isExplicitlySignedOut(clean) ||
-    /\b(?:401|unauthori[sz]ed|failed|error|expired|invalid|revoked|previously)\b/i.test(
-      clean
-    )
-  )
-    return false;
-  return /^(?:you are (?:logged|signed) in(?:\.?|\s+(?:with|as|to)\s+\S.*)|(?:logged|signed) in (?:with|as|to)\s+\S.*|authenticated (?:with|as)\s+\S.*)$/i.test(
-    clean
-  );
-};
+const loginSubject = String.raw`[A-Za-z0-9](?:[A-Za-z0-9._%+@:/-]*[A-Za-z0-9])?`;
+/** 여러 단어로 된 로그인 방식 가운데 확인된 이름(Kiro `whoami`). */
+const loginMethods = String.raw`IAM Identity Center|Builder ID`;
+/**
+ * 확인된 로그인 확인 줄의 전체 모양. 줄 전체가 이 모양일 때만 로그인으로 본다.
+ * `You are logged in.`(Cursor), `You are logged in with grok.com.`(Grok), `Logged in as <계정>`(Cursor),
+ * `Authenticated with IAM Identity Center`·`Logged in with Builder ID`(Kiro).
+ */
+const positiveLoginLine = new RegExp(
+  String.raw`^(?:you are (?:logged|signed) in|(?:you are )?(?:(?:logged|signed) in|authenticated) (?:as|with) (?:${loginMethods}|${loginSubject}))\.?$`,
+  "i"
+);
+
+/**
+ * 평문 한 줄 전체가 확인된 로그인 확인 모양인지 판단한다(`positiveLoginLine`).
+ * 조건절·예시 문장·자리표시·오류가 섞인 줄은 모양이 달라 거짓이다.
+ */
+export const isPositiveLoginLine = (text: string): boolean =>
+  positiveLoginLine.test(stripVTControlCharacters(text).trim());
 
 /** 여러 줄 출력 중 하나라도 명확한 로그인 확인 줄을 담았는지 줄 단위로 판단한다. */
 export const hasPositiveLoginLine = (text: string): boolean =>
@@ -87,24 +90,24 @@ export function probeErrorFields(error: unknown): {
 }
 
 /**
- * 구버전 CLI가 `--format` 옵션 자체를 알지 못해 거절한 알려진 오류 형태만 인정한다.
- * 같은 줄에 무관한 `invalid`·`unknown`이 섞인 오류나 `Usage:` 안내는 옵션 미지원으로 보지 않는다.
+ * 옵션 해석기가 `--format` 옵션 하나를 거절한 오류 줄의 전체 모양.
+ * commander(`error: unknown option '--format'`), clap 4(`error: unexpected argument '--format' found`),
+ * clap 2·3(`error: Found argument '--format' which wasn't expected, or isn't valid in this context`).
+ */
+const formatFlagRejection =
+  /^error: (?:(?:unknown|unexpected|unrecognized) (?:option|argument) (['"`]?)--format\1(?: found)?|found argument (['"`]?)--format\2 which wasn't expected(?:, or isn't valid in this context)?)\.?$/i;
+
+/**
+ * 구버전 CLI가 `--format` 옵션 자체를 알지 못해 거절했는지 판단한다.
+ * 종료 코드로 끝난 실행의 stderr 한 줄 전체가 `formatFlagRejection` 모양일 때만 인정한다.
+ * `--format-*` 다른 옵션, `Usage:` 안내·JSON 메시지에 인용된 문구, 취소·시한·신호로 끊긴 실행은 거절이 아니다.
  */
 export const rejectedFormatFlag = (error: unknown): boolean => {
   const detail = probeErrorFields(error);
-  if (detail.code === "ENOENT") return false;
-  const clean = stripVTControlCharacters(`${detail.stdout}\n${detail.stderr}`);
-  return clean.split("\n").some((line) => {
-    const trimmed = line.trim();
-    return (
-      /\b(?:unexpected|unknown|unrecognized|invalid)\s+(?:option|flag|argument)s?:?\s+['"`]?--format\b/i.test(
-        trimmed
-      ) ||
-      /\bfound argument\s+['"`]?--format['"`]?\s+which wasn't expected\b/i.test(
-        trimmed
-      )
-    );
-  });
+  if (typeof detail.code !== "number") return false;
+  return stripVTControlCharacters(detail.stderr)
+    .split("\n")
+    .some((line) => formatFlagRejection.test(line.trim()));
 };
 
 /**
@@ -164,22 +167,6 @@ export function parseJsonValue(
   const parsed = orIfUnreadable((): unknown => JSON.parse(trimmed), sentinel);
   if (parsed === sentinel) return { ok: false };
   return { ok: true, value: parsed };
-}
-
-/**
- * 출력 전체가 JSON 객체(`{...}`) 하나인지 `JSON.parse`로만 판정해 읽는다.
- * 배열·중첩 조각·평문이 섞인 출력은 자체 경계 탐색으로 잘라내지 않고 `undefined`를 돌려준다.
- */
-export function parseJsonObject(
-  text: string
-): Record<string, unknown> | undefined {
-  const parsed = parseJsonValue(text);
-  return parsed.ok &&
-    parsed.value !== null &&
-    typeof parsed.value === "object" &&
-    !Array.isArray(parsed.value)
-    ? record(parsed.value)
-    : undefined;
 }
 
 /** 검증된 모델 후보 목록을 공백 정리·중복 제거해 `ModelOption[]`로 정규화한다. */

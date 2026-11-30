@@ -12,6 +12,7 @@ import {
 } from "./process.ts";
 import {
   hostProviderEnvironment,
+  isPositiveLoginLine,
   parseJsonValue,
   probeErrorFields,
   probeWithFormatFallback,
@@ -28,33 +29,18 @@ const cursorClientCapabilityMeta = {
 };
 
 /**
- * 단일 스트림(`stdout` 또는 `stderr`)의 준비 상태 분류.
- * - `ready`: 알려진 인증 성공 형식(JSON 또는 정확한 평문 상태 줄)
- * - `signed_out`: 알려진 로그아웃·인증 필요 형식
- * - `invalid`: 구조화 출력이지만 형식이 어긋나거나 충돌함(평문으로 fallback하지 않음)
- * - `neutral`: 비어 있거나 인증 상태를 주장하지 않는 일반 안내·경고 줄
+ * 한 스트림(`stdout` 또는 `stderr`) 전체의 준비 상태 분류.
+ * - `empty`: 아무것도 내지 않음
+ * - `ready`·`signed_out`: 스트림 전체가 확인된 상태 응답 하나(JSON 객체 하나 또는 상태 줄 하나)
+ * - `unknown`: 그 밖의 모든 출력(여러 줄, 섞인 줄, 모르는 JSON·문구)
  */
-type CursorStreamVerdict = "ready" | "signed_out" | "invalid" | "neutral";
+type CursorStreamVerdict = "empty" | "ready" | "signed_out" | "unknown";
 
 /**
- * Cursor 평문 `agent status`에서 확인된 로그인 완료 줄 형식만 인정한다.
- * - `You are logged in.` / `You are signed in.`
- * - `Logged in as <계정토큰>` / `Signed in as <계정토큰>` / `Authenticated as <계정토큰>`
- * 다단어 일반 문장(`You are logged in if ...`, `Logged in as an example only.`)은 인정하지 않는다.
+ * Cursor `agent status`의 로그아웃·인증 필요 줄 전체 모양만 인정한다.
+ * 종료 코드가 0이 아닐 때만 HTTP 401·인증 실패 오류 줄을 더 인정한다.
  */
-function isExactCursorReadyLine(line: string): boolean {
-  return (
-    /^you are (?:logged|signed) in\.?$/i.test(line) ||
-    /^(?:logged in|signed in|authenticated)\s+as\s+\S+\.?$/i.test(line)
-  );
-}
-
-/**
- * Cursor `agent status` 출력에서 확인된 로그아웃·인증 필요 줄 형식만 인정한다.
- * 비정상 종료(`exitZero: false`)에서만 HTTP 401/인증 실패 오류 줄을 추가로 인정하며,
- * `"Authentication cache refreshed"` 같은 정상 보조 문구나 JSON 안의 숫자(`401`)는 매칭하지 않는다.
- */
-function isExactCursorSignedOutLine(
+function isCursorSignedOutLine(
   line: string,
   options: { exitZero: boolean }
 ): boolean {
@@ -72,63 +58,60 @@ function isExactCursorSignedOutLine(
 }
 
 /**
- * `agent status --format json`의 전체 JSON 객체를 3상태로 판정한다(fail-closed).
- * 알려진 인증 필드(`isAuthenticated`, `status`)의 타입이 틀리거나 서로 충돌하거나,
- * 인증 성공 값과 명시적 로그아웃 문구가 함께 있으면 `"invalid"`로 닫는다.
+ * `agent status --format json`의 JSON 객체 하나를 판정한다(fail-closed).
+ * 인증 필드(`isAuthenticated`, `status`)는 아는 타입·값이고 서로 맞아야 한다.
+ * 문구 필드(`message`, `error`)는 있으면 한 줄 문자열이어야 하고, 인증 성공에는 `error`나 로그아웃 문구가 없어야 한다.
+ * 인증 필드가 없으면 `error`나 `message`가 로그아웃 줄 하나일 때만 `signed_out`이다.
  */
 function classifyStatusJson(
   parsed: Record<string, unknown>,
   options: { exitZero: boolean }
-): "ready" | "signed_out" | "invalid" {
+): CursorStreamVerdict {
   let boolAuth: boolean | undefined;
-  if (
-    Object.hasOwn(parsed, "isAuthenticated") &&
-    parsed.isAuthenticated !== undefined
-  ) {
-    if (typeof parsed.isAuthenticated !== "boolean") return "invalid";
+  if (parsed.isAuthenticated !== undefined) {
+    if (typeof parsed.isAuthenticated !== "boolean") return "unknown";
     boolAuth = parsed.isAuthenticated;
   }
   let statusAuth: boolean | undefined;
-  if (Object.hasOwn(parsed, "status") && parsed.status !== undefined) {
+  if (parsed.status !== undefined) {
     if (parsed.status === "authenticated") statusAuth = true;
     else if (parsed.status === "unauthenticated") statusAuth = false;
-    else return "invalid";
+    else return "unknown";
   }
   if (
     boolAuth !== undefined &&
     statusAuth !== undefined &&
     boolAuth !== statusAuth
   )
-    return "invalid";
-  const resolved = boolAuth ?? statusAuth;
+    return "unknown";
+  const authenticated = boolAuth ?? statusAuth;
 
-  let textSignedOut = false;
+  let saysSignedOut = false;
   for (const field of [parsed.message, parsed.error]) {
-    if (typeof field !== "string") continue;
-    const trimmed = stripVTControlCharacters(field).trim();
-    if (isExactCursorSignedOutLine(trimmed, options)) {
-      textSignedOut = true;
-      break;
-    }
+    if (field === undefined || field === null) continue;
+    if (typeof field !== "string") return "unknown";
+    const line = stripVTControlCharacters(field).trim();
+    if (line.includes("\n")) return "unknown";
+    if (isCursorSignedOutLine(line, options)) saysSignedOut = true;
   }
+  const hasError = parsed.error !== undefined && parsed.error !== null;
 
-  if (resolved === true) return textSignedOut ? "invalid" : "ready";
-  if (resolved === false) return "signed_out";
-  return textSignedOut ? "signed_out" : "invalid";
+  if (authenticated === true)
+    return saysSignedOut || hasError ? "unknown" : "ready";
+  if (authenticated === false) return "signed_out";
+  return saysSignedOut ? "signed_out" : "unknown";
 }
 
 /**
- * 한 스트림(`stdout` 또는 `stderr`)을 구조화 JSON 또는 평문으로 한 번에 분류한다.
- * JSON 값(배열·원시값·알 수 없는 객체 포함)이거나 `{`/`[`로 시작하는 깨진·혼합 JSON은
- * 평문 판정으로 넘기지 않고 즉시 `"invalid"`로 닫는다.
+ * 한 스트림 전체를 상태 응답 하나로 분류한다. 전체가 JSON이면 그 값으로만 보고(평문 판정으로 넘기지 않음),
+ * 아니면 한 줄일 때만 상태 줄로 본다. 여러 줄·섞인 출력은 `unknown`이다.
  */
 function classifyCursorStream(
   raw: string,
   options: { allowJson: boolean; exitZero: boolean }
 ): CursorStreamVerdict {
   const clean = stripVTControlCharacters(raw).trim();
-  if (!clean) return "neutral";
-
+  if (!clean) return "empty";
   const json = parseJsonValue(clean);
   if (json.ok) {
     if (
@@ -137,80 +120,43 @@ function classifyCursorStream(
       typeof json.value !== "object" ||
       Array.isArray(json.value)
     )
-      return "invalid";
-    return classifyStatusJson(record(json.value), {
-      exitZero: options.exitZero,
-    });
+      return "unknown";
+    return classifyStatusJson(record(json.value), options);
   }
-
-  const lines = clean
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  if (lines.some((line) => line.startsWith("{") || line.startsWith("[")))
-    return "invalid";
-
-  let sawReady = false;
-  let sawSignedOut = false;
-  for (const line of lines) {
-    if (isExactCursorSignedOutLine(line, { exitZero: options.exitZero })) {
-      sawSignedOut = true;
-    } else if (isExactCursorReadyLine(line)) {
-      sawReady = true;
-    }
-  }
-  if (sawReady && sawSignedOut) return "invalid";
-  if (sawSignedOut) return "signed_out";
-  if (sawReady) return "ready";
-  return "neutral";
+  if (clean.includes("\n")) return "unknown";
+  if (isCursorSignedOutLine(clean, options)) return "signed_out";
+  if (isPositiveLoginLine(clean)) return "ready";
+  return "unknown";
 }
 
 /**
- * 두 스트림의 분류와 종료 상태를 하나의 결정 지점에서 대칭적으로 합쳐 최종 준비 상태를 결정한다.
- * 충돌·`invalid`·비정상 종료의 `ready`·`stderr` 단독 `ready`는 모두 `check_failed`다.
+ * 종료 코드로 끝난 `agent status` 한 번의 두 스트림을 함께 판정한다.
+ * - `ready`: 종료 코드 0, stdout이 로그인 응답 하나, stderr는 비어 있음
+ * - `product_login_missing`: 두 스트림이 비었거나 로그아웃 응답이고, 하나 이상이 로그아웃 응답
+ * - 그 밖(충돌·섞임·모르는 출력·비정상 종료의 로그인 응답·stderr의 로그인 응답): 경고 후 `check_failed`
  */
 function decideCursorReadiness(
-  stdout: CursorStreamVerdict,
-  stderr: CursorStreamVerdict,
-  options:
-    | { exitZero: true; connectionId: string }
-    | { exitZero: false; connectionId: string; ending: string }
+  stdout: string,
+  stderr: string,
+  options: { allowJson: boolean; exitCode: number; connectionId: string }
 ): ProviderReadinessCheck {
-  if (!options.exitZero) {
-    if (
-      stdout !== "ready" &&
-      stderr !== "ready" &&
-      stdout !== "invalid" &&
-      stderr !== "invalid" &&
-      (stdout === "signed_out" || stderr === "signed_out")
-    )
-      return { status: "not_ready", reason: "product_login_missing" };
-    console.warn(
-      `[provider] the ${options.connectionId} readiness check failed (${options.ending})`
-    );
-    return { status: "not_ready", reason: "check_failed" };
-  }
-
-  if (stdout === "invalid" || stderr === "invalid") {
-    console.warn(
-      `[provider] the ${options.connectionId} readiness check returned an unexpected status payload`
-    );
-    return { status: "not_ready", reason: "check_failed" };
-  }
+  const exitZero = options.exitCode === 0;
+  const verdicts = [stdout, stderr].map((text) =>
+    classifyCursorStream(text, { allowJson: options.allowJson, exitZero })
+  );
   if (
-    (stdout === "ready" && stderr === "signed_out") ||
-    (stdout === "signed_out" && stderr === "ready")
-  ) {
-    console.warn(
-      `[provider] the ${options.connectionId} readiness check returned conflicting stdout and stderr status`
-    );
-    return { status: "not_ready", reason: "check_failed" };
-  }
-  if (stdout === "ready") return { status: "ready", reason: null };
-  if (stdout === "signed_out" || stderr === "signed_out")
+    verdicts.every(
+      (verdict) => verdict === "empty" || verdict === "signed_out"
+    ) &&
+    verdicts.includes("signed_out")
+  )
     return { status: "not_ready", reason: "product_login_missing" };
+  if (exitZero && verdicts[0] === "ready" && verdicts[1] === "empty")
+    return { status: "ready", reason: null };
   console.warn(
-    `[provider] the ${options.connectionId} readiness check returned an unexpected response`
+    exitZero
+      ? `[provider] the ${options.connectionId} readiness check returned an unexpected response`
+      : `[provider] the ${options.connectionId} readiness check failed (exit ${options.exitCode})`
   );
   return { status: "not_ready", reason: "check_failed" };
 }
@@ -259,27 +205,27 @@ export function createCursorProvider(options: {
           ["status"],
           signal
         );
-        const allowJson = !result.usedPlain;
-        return decideCursorReadiness(
-          classifyCursorStream(result.stdout, { allowJson, exitZero: true }),
-          classifyCursorStream(result.stderr, { allowJson, exitZero: true }),
-          { exitZero: true, connectionId }
-        );
+        return decideCursorReadiness(result.stdout, result.stderr, {
+          allowJson: !result.usedPlain,
+          exitCode: 0,
+          connectionId,
+        });
       } catch (error) {
         const detail = probeErrorFields(error);
         if (detail.code === "ENOENT")
           return { status: "not_ready", reason: "program_missing" };
-        return decideCursorReadiness(
-          classifyCursorStream(detail.stdout, {
-            allowJson: true,
-            exitZero: false,
-          }),
-          classifyCursorStream(detail.stderr, {
-            allowJson: true,
-            exitZero: false,
-          }),
-          { exitZero: false, connectionId, ending: probeEnding(error) }
-        );
+        // 취소·시한·신호·끝 확인 실패로 끊긴 실행의 출력은 끝까지 낸 응답이 아니다. 그 끝난 이유를 상태보다 앞세운다.
+        if (typeof detail.code !== "number") {
+          console.warn(
+            `[provider] the ${connectionId} readiness check failed (${probeEnding(error)})`
+          );
+          return { status: "not_ready", reason: "check_failed" };
+        }
+        return decideCursorReadiness(detail.stdout, detail.stderr, {
+          allowJson: true,
+          exitCode: detail.code,
+          connectionId,
+        });
       }
     },
     execute(request, control) {

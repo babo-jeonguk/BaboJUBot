@@ -505,12 +505,8 @@ export function startProcess(options: {
           ...(inputFailure === undefined ? [] : [inputFailure]),
           ...failures.map(failureCode),
         ];
-        if (code)
-          console.warn(
-            `[provider] program exited with code ${code}: ${stderr
-              .slice(-500)
-              .replace(/\S{32,}/g, "<hidden>")}`
-          );
+        // 오류 출력은 계정·자격 증명이 섞일 수 있어 서버 로그에 옮기지 않는다. 판단은 `done.stderr`로 호출자가 한다.
+        if (code) console.warn(`[provider] program exited with code ${code}`);
         resolve({
           code,
           broken,
