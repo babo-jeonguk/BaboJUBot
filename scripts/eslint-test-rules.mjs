@@ -3356,7 +3356,7 @@ const noUnmarkedLaterAwait = {
       made,
       at,
       name,
-      holder,
+      holder = undefined,
       readOf = (reference) => reference.identifier,
       known = false,
     }) => {
