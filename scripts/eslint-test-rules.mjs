@@ -2096,8 +2096,8 @@ function enclosingTestBody(node, bodies) {
 /**
  * 시험끼리 상태를 넘기면 앞 시험이 실패하거나 한 시험만 이름으로 돌릴 때 엉뚱한 곳에서 실패한다(CODING_STANDARDS.md#격리).
  * 두 모양을 짚는다.
- * - 시험 밖(파일·describe)에 선언한 변수를 한 시험 본문이 대입하고, 다른 시험 본문이 읽는 것. 읽는 시험이 그 변수를 본문 맨 위
- *   문에서 먼저 그냥 대입하면(`x = …`) 자기 값을 쓰는 것이라 짚지 않는다. 없을 때만 넣기(`x ??= …`·`x ||= …`·`if (!x) x = …`)와
+ * - 시험 밖(파일·describe)에 선언한 변수를 한 시험 본문이 대입하고, 다른 시험 본문이 읽는 것. 읽는 시험이 그 변수를 처음 만나는
+ *   곳이 그 자리를 품은 함수의 맨 위 문인 그냥 대입(`x = …`)이면 자기 값을 쓰는 것이라 짚지 않는다. 없을 때만 넣기(`x ??= …`·`x ||= …`·`if (!x) x = …`)와
  *   대입하기 전에 읽기는 다른 시험이 남긴 값을 읽는다. 본문 안에 정의한 함수(route
  *   callback 등)도 그 시험으로 본다. hook의 대입·읽기는 준비·정리하는 모양이라 짚지 않고, `beforeEach`·`afterEach`가 대입하는
  *   변수(시험마다 만들거나 비우는 값)는 시험이 대입해도 다음 시험에 남지 않으므로 짚지 않는다. 시험 밖에 정의한 도움 함수가 대입하거나 읽는 것과 객체 속성·배열 내용을 바꾸는 것(`state.x = …`·`push`)은
@@ -2175,8 +2175,8 @@ const noStateBetweenTests = {
               if (body) writers.add(body);
             }
             if (!writers.size) continue;
-            // 자기 값을 쓰는 시험: 그 본문에서 이 변수를 처음 만나는 곳이 본문 맨 위 문의 그냥 대입(`x = …`)이다. 없을 때만 넣기
-            // (`x ??= …`·`if (!x) x = …`)나 대입 전에 읽기는 다른 시험이 남긴 값을 읽는다.
+            // 자기 값을 쓰는 시험: 그 본문에서 이 변수를 처음 만나는 곳이 그 자리를 품은 함수(본문이나 본문 안의 콜백)의 맨 위 문인
+            // 그냥 대입(`x = …`)이다. 없을 때만 넣기(`x ??= …`·`if (!x) x = …`)나 대입 전에 읽기는 다른 시험이 남긴 값을 읽는다.
             const owners = new Set(
               [...writers].filter((body) => {
                 const first = variable.references.find(
@@ -2189,7 +2189,7 @@ const noStateBetweenTests = {
                   !first.isRead() &&
                   assignment?.type === "AssignmentExpression" &&
                   assignment.parent.type === "ExpressionStatement" &&
-                  assignment.parent.parent === body.body
+                  assignment.parent.parent === owningFunction(assignment)?.body
                 );
               })
             );
@@ -2422,8 +2422,8 @@ const chainedOn = (node) =>
   ["then", "finally", "catch"].includes(memberName(node.parent) ?? "");
 
 /**
- * 처리기가 한 분기에서만 다시 던지는가: 몸에 throw가 있는데 마지막 문이 무조건 던지지 않고, 받은 오류를 견주는
- * `if (… !== 값) throw …` 하나(기대한 한 종류만 넘기고 나머지는 던짐)도 아니다. 나머지 길은 거절을 조용히 이행으로 바꾼다.
+ * 처리기가 한 분기에서만 다시 던지는가: 몸에 throw가 있는데 마지막 문이 무조건 던지지 않는다. 던지지 않는 길은 거절을 조용히 이행으로
+ * 바꾸므로, 넘길 것(기대한 한 종류)을 확인해 return하고 그 밖은 마지막 문에서 모두 다시 던지는 모양만 받는다.
  */
 function throwsInOneBranch(handler) {
   if (!isFunction(handler) || handler.body.type !== "BlockStatement")
@@ -2432,37 +2432,7 @@ function throwsInOneBranch(handler) {
   walkBody(handler, (node) => {
     if (node.type === "ThrowStatement") throws = true;
   });
-  if (!throws) return false;
-  const statements = handler.body.body;
-  if (statements.at(-1)?.type === "ThrowStatement") return false;
-  const [only] = statements;
-  const error = handler.params[0];
-  const throwsOnly = (statement) =>
-    statement.type === "ThrowStatement" ||
-    (statement.type === "BlockStatement" &&
-      statement.body.length === 1 &&
-      statement.body[0].type === "ThrowStatement");
-  const readsError = (node) => {
-    let found = false;
-    walkBody(node, (inner) => {
-      if (
-        inner.type === "Identifier" &&
-        error?.type === "Identifier" &&
-        inner.name === error.name
-      )
-        found = true;
-    });
-    return found;
-  };
-  return !(
-    statements.length === 1 &&
-    only.type === "IfStatement" &&
-    !only.alternate &&
-    throwsOnly(only.consequent) &&
-    only.test.type === "BinaryExpression" &&
-    (only.test.operator === "!==" || only.test.operator === "!=") &&
-    readsError(only.test)
-  );
+  return throws && handler.body.body.at(-1)?.type !== "ThrowStatement";
 }
 
 /** `identifier`의 변수(매개변수·지역 변수)를 그 변수를 만든 함수가 그대로 돌려주는가(`function f(p) { …; return p; }`). */
@@ -2485,7 +2455,7 @@ function returnedAsIs(identifier, sourceCode) {
  * 보지 않고 끝나면 짚는다(`() => {}`·`() => undefined`·고정 값, 같은 파일의 그런 함수 이름). 기다린 결과를 버리는 문
  * (`await vi.waitUntil(…).catch(() => {});`), 아무도 읽지 않는 변수에 담기(`const _chain = p.catch(…)`), 삼킨 뒤 사슬을 잇기
  * (`p.catch(() => {}).then(…)`)도 버린 것이다. 처리기가 한 분기에서만 다시 던지면(`if (error instanceof X) throw error;`) 나머지
- * 길에서 거절을 삼키므로 값으로 쓰더라도 짚는다(`throwsInOneBranch`).
+ * 길에서 거절을 삼키므로 값으로 쓰더라도 짚는다(`throwsInOneBranch`: 마지막 문이 무조건 다시 던지는 모양만 받는다).
  * 값으로 쓰는 것(`await p.catch(() => undefined)`)과 함수가 같은 Promise를 그대로 돌려주는 것(`awaitedLater`처럼 나중에 기다릴
  * Promise를 표시만 하는 함수)은 짚지 않는다.
  */
@@ -2499,6 +2469,8 @@ const noDroppedRejection = {
     },
     schema: [],
     messages: {
+      oneBranch:
+        "거절 처리기가 한 분기에서만 다시 던집니다. 던지지 않는 길은 그 밖의 모든 거절을 조용히 이행으로 바꿉니다. 넘길 것(기대한 한 종류)을 확인해 return하고, 마지막 문에서 그 밖을 모두 다시 던지세요(`if (closed) return; throw error;`). CODING_STANDARDS.md#단언",
       dropped:
         "기다리지 않는 Promise의 거절을 빈 처리기로 버립니다. 그 작업이 실패해도 시험이 통과하고 실패가 어디에도 남지 않습니다. 결과를 기다려 단언하세요. 시험이 나중에 기다리는 Promise가 그 전에 거절될 수 있으면 awaitedLater(@babojubot/process/test-cleanup)로 감싸 두고 그 Promise를 기다립니다. CODING_STANDARDS.md#단언",
     },
@@ -2515,7 +2487,7 @@ const noDroppedRejection = {
               ? node.arguments[1]
               : undefined;
         if (throwsInOneBranch(handler))
-          return context.report({ node, messageId: "dropped" });
+          return context.report({ node, messageId: "oneBranch" });
         if (
           !dropsRejection(handler, sourceCode) ||
           !(discarded(node, sourceCode) || chainedOn(node))

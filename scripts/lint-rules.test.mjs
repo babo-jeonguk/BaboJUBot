@@ -1697,6 +1697,8 @@ test("test code may prepare state in hooks and keep each test's own values", asy
     `let server;\nbeforeAll(async () => {\n  server = await start();\n});\nafterAll(() => server.close());\nit("a", async () => {\n  await server.get();\n});\nit("b", async () => {\n  await server.get();\n});\n`,
     // 시험마다 자기 서버를 대입하고 afterEach가 닫고 비운다. 도움 함수가 대입하는 시험도 같다.
     `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nasync function session() {\n  t = await startTestServer();\n  return t;\n}\nit("a", async () => {\n  t = await startTestServer();\n  await t.get();\n});\nit("b", async () => {\n  await session();\n  await t.get();\n});\n`,
+    // 본문 안 콜백의 맨 위에서 먼저 그냥 대입하는 시험도 자기 값을 쓴다.
+    `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nit("a", async () => {\n  await withCleanup(async () => {\n    t = await start();\n    await t.get();\n  });\n});\nit("b", async () => {\n  t = await start();\n  await t.get();\n});\n`,
     // 시험이 남긴 것을 afterEach가 쓴다(본문이 끝난 뒤 보내기).
     `let sendLate;\ntest.afterEach(() => {\n  sendLate?.();\n  sendLate = undefined;\n});\ntest("a", async () => {\n  sendLate = () => send();\n});\n`,
     // 시험 안의 변수, 한 시험이 쓰고 읽는 바깥 변수, 다른 모드.
@@ -2058,8 +2060,6 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     "an awaited empty catch in the middle of a chain": `await p.catch(() => {}).then(() => 1);\n`,
     "an awaited empty catch whose result is dropped": `await p.catch(() => {});\n`,
     "an awaited waitUntil with an empty catch": `import { vi } from "vitest";\nawait vi.waitUntil(() => true).catch(() => {});\n`,
-    "a catch rethrowing in one branch": `p.catch((error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
-    "a then failure handler rethrowing in one branch": `p.then(undefined, (error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of testPlaces)
@@ -2068,9 +2068,22 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
         [["tests/no-dropped-rejection", "dropped"]],
         `${place}: ${shape}`
       );
+  // 던지지 않는 길이 그 밖의 거절을 이행으로 바꾼다. 값으로 써도 같다. 넘길 것을 확인해 return하고 마지막 문에서 다시 던지는 모양만 받는다.
+  const oneBranch = {
+    "a catch rethrowing in one branch": `p.catch((error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
+    "a then failure handler rethrowing in one branch": `p.then(undefined, (error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
+    "a guarded rethrow whose other path passes": `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code !== "ENOENT") throw error;\n});\n`,
+    "a used value of a catch rethrowing in one branch": `export const value = await p.catch((error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
+  };
+  for (const [shape, code] of Object.entries(oneBranch))
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await idsOf(droppedHead + code, place, droppedRules),
+        [["tests/no-dropped-rejection", "oneBranch"]],
+        `${place}: ${shape}`
+      );
   const allowed = [
-    // 기대한 한 종류만 넘기고 나머지는 다시 던진다.
-    `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code !== "ENOENT") throw error;\n});\n`,
+    // 기대한 한 종류만 넘기고 나머지는 마지막 문에서 다시 던진다.
     `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code === "ENOENT") return;\n  throw error;\n});\n`,
     // 읽는 변수에 담은 처리 결과.
     `const settled = p.catch(() => undefined);\nexport const value = await settled;\n`,
