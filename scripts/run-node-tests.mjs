@@ -63,8 +63,9 @@ export function runNodeTests(name, files) {
   });
   stream.on("test:pass", (data) => record(data, false));
   stream.on("test:fail", (data) => {
-    // `node --test`처럼 todo 시험의 실패는 실행을 실패시키지 않는다.
-    if (!marked(data.todo)) process.exitCode = 1;
+    // `node --test`와 달리 todo 시험의 실패도 실행을 실패시킨다. 미완성 표시는 실패를 감추는 표시라 받지 않는다(보고서의 todo는
+    // check-test-reports.mjs가 거부한다).
+    process.exitCode = 1;
     record(data, true);
   });
   stream.on("end", () => {
