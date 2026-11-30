@@ -2666,25 +2666,35 @@ const noFoldedUnionBranch = {
         propertyName(call.callee) === "flatMap"
       );
     };
-    /** 식 `side`가 가르는 값이나 그것을 가진 객체(`r.kind`의 `r`)를 읽는가. */
+    /**
+     * 식 `side`가 가르는 값을 읽거나 그것을 가진 객체(`r.kind`의 `r`)를 통째로 읽는가(`"error" in r`, `isOk(r)`). 그 객체의 다른 속성
+     * (`r.retry`)은 다른 값이다.
+     */
     const looksAt = (side, found) => {
       const subject = stripped(found.subject);
-      const texts = new Set(
-        [
-          subject,
-          ...(subject.type === "MemberExpression"
-            ? [stripped(subject.object)]
-            : []),
-        ].map((each) => sourceCode.getText(each))
-      );
+      const owner =
+        subject.type === "MemberExpression"
+          ? stripped(subject.object)
+          : undefined;
+      const subjectText = sourceCode.getText(subject);
+      const ownerText = owner && sourceCode.getText(owner);
       let seen = false;
       walk(side, (inner) => {
         if (
-          !seen &&
-          ["Identifier", "MemberExpression", "ThisExpression"].includes(
+          seen ||
+          !["Identifier", "MemberExpression", "ThisExpression"].includes(
             inner.type
-          ) &&
-          texts.has(sourceCode.getText(inner))
+          )
+        )
+          return;
+        const text = sourceCode.getText(inner);
+        if (text === subjectText) seen = true;
+        else if (
+          text === ownerText &&
+          !(
+            inner.parent?.type === "MemberExpression" &&
+            inner.parent.object === inner
+          )
         )
           seen = true;
       });
