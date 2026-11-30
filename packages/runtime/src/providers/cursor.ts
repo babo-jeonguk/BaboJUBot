@@ -1,4 +1,5 @@
 import os from "node:os";
+import { stripVTControlCharacters } from "node:util";
 import type {
   ProviderConnection,
   ProviderReadinessCheck,
@@ -11,13 +12,12 @@ import {
 } from "./process.ts";
 import {
   classifyPlainLogin,
-  extractJsonObject,
   hostProviderEnvironment,
-  isAuthProblem,
   isExplicitlySignedOut,
+  isPositiveLoginLine,
+  parseJsonObject,
   probeErrorFields,
   probeWithFormatFallback,
-  stripJsonObjects,
 } from "./host-cli.ts";
 import { probeAcpModels, runAcpSession } from "./acp-session.ts";
 
@@ -30,25 +30,72 @@ const cursorClientCapabilityMeta = {
 };
 
 /**
- * `agent status --format json`을 3상태로 판정한다(fail-closed).
- * `isAuthenticated`가 있으면 그 값만 보고, 없을 때만 status·문구로 가른다.
- * 종료 코드 0에서는 `isExplicitlySignedOut`만 적용하고(`allowAuthHeuristic: false`),
- * 비정상 종료에서만 넓은 인증 오류 휴리스틱(`isAuthProblem`)을 허용한다.
+ * 비정상 종료의 평문 출력이 명확한 인증 거부·로그인 누락을 뜻하는지 줄 단위로 판정한다.
+ * `"Authentication cache refreshed"` 같은 정상 보조 문구는 로그인 누락으로 접지 않는다.
+ */
+function isCursorAuthFailure(text: string): boolean {
+  const clean = stripVTControlCharacters(text);
+  for (const line of clean.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || isPositiveLoginLine(trimmed)) continue;
+    if (
+      isExplicitlySignedOut(trimmed) ||
+      /\b(?:401|unauthori[sz]ed|unauthenticated)\b/i.test(trimmed) ||
+      /\b(?:authenticat(?:ion|ing)|auth|log ?in|sign ?in)\s+(?:failed|error|required|expired|invalid|missing)\b/i.test(
+        trimmed
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
+/**
+ * `agent status --format json`의 전체 JSON 객체를 3상태로 판정한다(fail-closed).
+ * 알려진 인증 필드(`isAuthenticated`, `status`)의 타입이 틀리거나 서로 충돌하거나,
+ * 인증 성공 값과 명시적 로그아웃 문구가 함께 있으면 `"unknown"`(`check_failed`)으로 닫는다.
  */
 function classifyStatusJson(
   parsed: Record<string, unknown>,
-  options: { allowAuthHeuristic: boolean }
+  options: { allowAuthFailure: boolean }
 ): "ready" | "signed_out" | "unknown" {
-  if (parsed.isAuthenticated === true) return "ready";
-  if (parsed.isAuthenticated === false) return "signed_out";
-  if (parsed.status === "authenticated") return "ready";
-  if (parsed.status === "unauthenticated") return "signed_out";
+  let boolAuth: boolean | undefined;
+  if (
+    Object.hasOwn(parsed, "isAuthenticated") &&
+    parsed.isAuthenticated !== undefined
+  ) {
+    if (typeof parsed.isAuthenticated !== "boolean") return "unknown";
+    boolAuth = parsed.isAuthenticated;
+  }
+  let statusAuth: boolean | undefined;
+  if (Object.hasOwn(parsed, "status") && parsed.status !== undefined) {
+    if (parsed.status === "authenticated") statusAuth = true;
+    else if (parsed.status === "unauthenticated") statusAuth = false;
+    else return "unknown";
+  }
+  if (
+    boolAuth !== undefined &&
+    statusAuth !== undefined &&
+    boolAuth !== statusAuth
+  )
+    return "unknown";
+  const resolved = boolAuth ?? statusAuth;
+
+  let textSignedOut = false;
   for (const field of [parsed.message, parsed.error]) {
     if (typeof field !== "string") continue;
-    if (isExplicitlySignedOut(field)) return "signed_out";
-    if (options.allowAuthHeuristic && isAuthProblem(field)) return "signed_out";
+    if (
+      isExplicitlySignedOut(field) ||
+      (options.allowAuthFailure && isCursorAuthFailure(field))
+    ) {
+      textSignedOut = true;
+      break;
+    }
   }
-  return "unknown";
+
+  if (resolved === true) return textSignedOut ? "unknown" : "ready";
+  if (resolved === false) return "signed_out";
+  return textSignedOut ? "signed_out" : "unknown";
 }
 
 function classifyProbeFailure(
@@ -58,20 +105,22 @@ function classifyProbeFailure(
   const detail = probeErrorFields(error);
   if (detail.code === "ENOENT")
     return { status: "not_ready", reason: "program_missing" };
-  const parsedStdout = extractJsonObject(detail.stdout);
-  const parsedStderr = extractJsonObject(detail.stderr);
+  const parsedStdout = parseJsonObject(detail.stdout);
+  const parsedStderr = parseJsonObject(detail.stderr);
   if (
     (parsedStdout &&
-      classifyStatusJson(parsedStdout, { allowAuthHeuristic: true }) ===
+      classifyStatusJson(parsedStdout, { allowAuthFailure: true }) ===
         "signed_out") ||
     (parsedStderr &&
-      classifyStatusJson(parsedStderr, { allowAuthHeuristic: true }) ===
+      classifyStatusJson(parsedStderr, { allowAuthFailure: true }) ===
         "signed_out")
   )
     return { status: "not_ready", reason: "product_login_missing" };
-  // JSON 키(`isAuthenticated`)의 오탐을 막기 위해 JSON 객체 구간만 제거하고 같은 스트림의 평문 오류 줄은 검사한다.
-  const plainText = `${stripJsonObjects(detail.stdout)}\n${stripJsonObjects(detail.stderr)}`;
-  if (isAuthProblem(plainText))
+  const plainText = [
+    parsedStdout ? "" : detail.stdout,
+    parsedStderr ? "" : detail.stderr,
+  ].join("\n");
+  if (isCursorAuthFailure(plainText))
     return { status: "not_ready", reason: "product_login_missing" };
   console.warn(
     `[provider] the ${connectionId} readiness check failed (${probeEnding(error)})`
@@ -123,13 +172,30 @@ export function createCursorProvider(options: {
           ["status"],
           signal
         );
+        const parsedStderr = !result.usedPlain
+          ? parseJsonObject(result.stderr)
+          : undefined;
+        const stderrSignedOut =
+          (parsedStderr !== undefined &&
+            classifyStatusJson(parsedStderr, { allowAuthFailure: false }) ===
+              "signed_out") ||
+          (parsedStderr === undefined && isExplicitlySignedOut(result.stderr));
+
         if (!result.usedPlain) {
-          const parsedStdout = extractJsonObject(result.stdout);
+          const parsedStdout = parseJsonObject(result.stdout);
           if (parsedStdout) {
             const verdict = classifyStatusJson(parsedStdout, {
-              allowAuthHeuristic: false,
+              allowAuthFailure: false,
             });
-            if (verdict === "ready") return { status: "ready", reason: null };
+            if (verdict === "ready") {
+              if (stderrSignedOut) {
+                console.warn(
+                  `[provider] the ${connectionId} readiness check returned conflicting stdout and stderr status`
+                );
+                return { status: "not_ready", reason: "check_failed" };
+              }
+              return { status: "ready", reason: null };
+            }
             if (verdict === "signed_out")
               return { status: "not_ready", reason: "product_login_missing" };
             console.warn(
@@ -137,12 +203,7 @@ export function createCursorProvider(options: {
             );
             return { status: "not_ready", reason: "check_failed" };
           }
-          const parsedStderr = extractJsonObject(result.stderr);
-          if (
-            parsedStderr &&
-            classifyStatusJson(parsedStderr, { allowAuthHeuristic: false }) ===
-              "signed_out"
-          )
+          if (stderrSignedOut)
             return { status: "not_ready", reason: "product_login_missing" };
         }
         return classifyPlainLogin(result.stdout, result.stderr, connectionId);

@@ -1,7 +1,8 @@
 import { access, writeFile } from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import { createCursorProvider as unownedCursorProvider } from "./cursor.ts";
 import {
   acpOpening,
@@ -14,6 +15,11 @@ import {
 } from "./acp-test-support.ts";
 import { request } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
+
+// `probeAcpModels`의 정리 실패(`done.ended === false`) 경로를 결정적으로 검증하기 위해 `launchTree` 경계 대역을 건다.
+vi.mock("@babojubot/process", async (original) =>
+  (await import("./test-folders.ts")).owningLaunchTree(await original())
+);
 
 // `agent acp` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
 const folders = testFolders();
@@ -76,6 +82,19 @@ async function createStatusFixture(root: string): Promise<string> {
       "  console.log(JSON.stringify({ status: 'unknown' }));",
       "} else if (mode === 'unknown-json-auth-note' && statusJson) {",
       "  console.log(JSON.stringify({ status: 'ok', message: 'Authentication method: oauth' }));",
+      "} else if (mode === 'conflict-bool-status' && statusJson) {",
+      "  console.log(JSON.stringify({ isAuthenticated: true, status: 'unauthenticated' }));",
+      "} else if (mode === 'wrong-type-bool-status' && statusJson) {",
+      "  console.log(JSON.stringify({ isAuthenticated: 'false', status: 'authenticated' }));",
+      "} else if (mode === 'array-wrapped-ready' && statusJson) {",
+      "  console.log(JSON.stringify([{ isAuthenticated: true }]));",
+      "} else if (mode === 'nested-ready' && statusJson) {",
+      "  console.log(JSON.stringify({ outer: { isAuthenticated: true } }));",
+      "} else if (mode === 'conflict-stdout-stderr' && statusJson) {",
+      "  console.log(JSON.stringify({ isAuthenticated: true }));",
+      "  console.error('Not logged in');",
+      "} else if (mode === 'ambiguous-plain-sentence' && statusJson) {",
+      "  console.log('Check whether you are logged in.');",
       "} else if (mode === 'format-rejected' && statusJson) {",
       "  console.error(\"error: unknown option '--format'\");",
       "  process.exitCode = 2;",
@@ -88,11 +107,23 @@ async function createStatusFixture(root: string): Promise<string> {
       "  console.log('You are logged in.');",
       "  console.log('Authentication method: oauth');",
       "  console.error('warning: authentication cache refreshed');",
+      "} else if (mode === 'unrelated-invalid-and-format' && statusJson) {",
+      "  console.error('invalid config');",
+      "  console.error('Usage: agent status [--format json]');",
+      "  process.exitCode = 2;",
+      "} else if (mode === 'unrelated-invalid-and-format' && statusPlain) {",
+      "  console.log('You are logged in.');",
       "} else if (mode === 'signed-out-plain' && statusJson) {",
       "  console.error('Not logged in');",
       "  process.exitCode = 1;",
       "} else if (mode === 'auth-required' && statusJson) {",
       "  console.error('Authentication required.');",
+      "  process.exitCode = 1;",
+      "} else if (mode === 'nonzero-auth-note' && statusJson) {",
+      "  console.error('Authentication cache refreshed');",
+      "  process.exitCode = 2;",
+      "} else if (mode === 'nonzero-multi-json' && statusJson) {",
+      "  console.log(JSON.stringify({ level: 'info' }) + '\\n' + JSON.stringify({ isAuthenticated: false }));",
       "  process.exitCode = 1;",
       "} else if (mode === 'nonzero-positive-json' && statusJson) {",
       "  console.log(JSON.stringify({ isAuthenticated: true }));",
@@ -113,6 +144,25 @@ async function createStatusFixture(root: string): Promise<string> {
     ].join("\n")
   );
   return program;
+}
+
+/** 자식이 요청을 보낼 때 `onHit`을 실행하고 즉시 응답하는 1회용 HTTP 게이트를 연다. */
+async function openHttpGate(onHit: () => void): Promise<string> {
+  const server = await acquireListener(
+    folders,
+    () =>
+      http.createServer((_req, res) => {
+        onHit();
+        res.writeHead(200);
+        res.end("ok");
+      }),
+    { port: 0, host: "127.0.0.1" },
+    "the probe abort gate"
+  );
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw new Error("missing gate port");
+  return `http://127.0.0.1:${address.port}/`;
 }
 
 describe("Cursor Agent ACP", () => {
@@ -377,26 +427,97 @@ describe("Cursor readiness", () => {
     }
   });
 
-  it("fails closed with check_failed on unknown JSON, benign exit-0 auth notes, stderr-only ready JSON, and non-zero exits even with positive output", async () => {
+  it("fails closed with check_failed and exact warnings on conflicting, malformed, ambiguous, or non-zero status output", async () => {
     const root = await folders.make("cursor-fail-closed-");
     const program = await createStatusFixture(root);
     const signal = new AbortController().signal;
     const warnSpy = folders.acquire(
-      () => vi.spyOn(console, "warn").mockImplementation(() => {}),
+      () => vi.spyOn(console, "warn"),
       async (spy) => {
         spy.mockRestore();
       },
-      "console.warn spy"
+      "console.warn observation spy"
     );
 
-    for (const [id, mode] of [
-      ["cursor-unknown", "unknown-json"],
-      ["cursor-unknown-note", "unknown-json-auth-note"],
-      ["cursor-stderr-ready", "stderr-ready-json"],
-      ["cursor-nonzero-json", "nonzero-positive-json"],
-      ["cursor-nonzero-plain", "nonzero-positive-plain"],
-      ["cursor-broken", "broken"],
-    ] as const) {
+    const cases = [
+      [
+        "cursor-unknown",
+        "unknown-json",
+        "[provider] the cursor-unknown readiness check returned an unexpected JSON shape",
+      ],
+      [
+        "cursor-unknown-note",
+        "unknown-json-auth-note",
+        "[provider] the cursor-unknown-note readiness check returned an unexpected JSON shape",
+      ],
+      [
+        "cursor-conflict-bool",
+        "conflict-bool-status",
+        "[provider] the cursor-conflict-bool readiness check returned an unexpected JSON shape",
+      ],
+      [
+        "cursor-wrong-type",
+        "wrong-type-bool-status",
+        "[provider] the cursor-wrong-type readiness check returned an unexpected JSON shape",
+      ],
+      [
+        "cursor-array-ready",
+        "array-wrapped-ready",
+        "[provider] the cursor-array-ready readiness check returned an unexpected response",
+      ],
+      [
+        "cursor-nested-ready",
+        "nested-ready",
+        "[provider] the cursor-nested-ready readiness check returned an unexpected JSON shape",
+      ],
+      [
+        "cursor-conflict-streams",
+        "conflict-stdout-stderr",
+        "[provider] the cursor-conflict-streams readiness check returned conflicting stdout and stderr status",
+      ],
+      [
+        "cursor-ambiguous-plain",
+        "ambiguous-plain-sentence",
+        "[provider] the cursor-ambiguous-plain readiness check returned an unexpected response",
+      ],
+      [
+        "cursor-stderr-ready",
+        "stderr-ready-json",
+        "[provider] the cursor-stderr-ready readiness check returned an unexpected response",
+      ],
+      [
+        "cursor-no-fallback",
+        "unrelated-invalid-and-format",
+        "[provider] the cursor-no-fallback readiness check failed (exit 2)",
+      ],
+      [
+        "cursor-nonzero-auth-note",
+        "nonzero-auth-note",
+        "[provider] the cursor-nonzero-auth-note readiness check failed (exit 2)",
+      ],
+      [
+        "cursor-nonzero-multi-json",
+        "nonzero-multi-json",
+        "[provider] the cursor-nonzero-multi-json readiness check failed (exit 1)",
+      ],
+      [
+        "cursor-nonzero-json",
+        "nonzero-positive-json",
+        "[provider] the cursor-nonzero-json readiness check failed (exit 1)",
+      ],
+      [
+        "cursor-nonzero-plain",
+        "nonzero-positive-plain",
+        "[provider] the cursor-nonzero-plain readiness check failed (exit 2)",
+      ],
+      [
+        "cursor-broken",
+        "broken",
+        "[provider] the cursor-broken readiness check failed (exit 2)",
+      ],
+    ] as const;
+
+    for (const [id, mode] of cases) {
       const provider = createCursorProvider({
         dataDir: root,
         id,
@@ -407,15 +528,9 @@ describe("Cursor readiness", () => {
         reason: "check_failed",
       });
     }
-    const logged = warnSpy.mock.calls.map(([message]) => String(message ?? ""));
-    expect(logged.some((line) => line.includes("cursor-unknown"))).toBe(true);
-    expect(logged.some((line) => line.includes("cursor-unknown-note"))).toBe(
-      true
+    expect(warnSpy.mock.calls).toEqual(
+      cases.map(([, , expectedWarning]) => [expectedWarning])
     );
-    expect(logged.some((line) => line.includes("cursor-nonzero-json"))).toBe(
-      true
-    );
-    expect(logged.some((line) => line.includes("cursor-broken"))).toBe(true);
   });
 
   it("reports program_missing when the binary does not exist", async () => {
@@ -522,6 +637,90 @@ describe("Cursor ACP model discovery", () => {
     ]);
   });
 
+  it("rejects malformed fallback configOptions (flat, grouped, non-array) and malformed availableModels instead of returning partial lists", async () => {
+    const payloads = [
+      [
+        "flat-bad",
+        {
+          sessionId: "probe-flat",
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              options: [
+                { value: "default", name: "Auto" },
+                { value: "", name: "Broken" },
+              ],
+            },
+          ],
+          models: {
+            availableModels: [{ modelId: "default", name: "Auto" }],
+          },
+        },
+      ],
+      [
+        "group-bad",
+        {
+          sessionId: "probe-group",
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              options: [
+                { value: "default", name: "Auto" },
+                { group: "Featured", options: [{ value: "composer-2.5" }] },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        "config-bad-type",
+        {
+          sessionId: "probe-cfg-bad",
+          configOptions: "not-an-array",
+          models: {
+            availableModels: [{ modelId: "default", name: "Auto" }],
+          },
+        },
+      ],
+      [
+        "available-bad",
+        {
+          sessionId: "probe-avail-bad",
+          configOptions: [],
+          models: {
+            availableModels: [
+              { modelId: "default", name: "Auto" },
+              { modelId: 123, name: "Broken" },
+            ],
+          },
+        },
+      ],
+    ] as const;
+
+    for (const [label, sessionResult] of payloads) {
+      const root = await folders.make(`cursor-fallback-${label}-`);
+      const { script } = await writeRecordingAcpPeer(root, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          `  else if (msg.method === 'session/new') out({ id: msg.id, result: ${JSON.stringify(sessionResult)} });`,
+          "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, error: { code: -32601, message: 'Method not found' } });",
+        ].join("\n"),
+      });
+      const listModels = createCursorProvider({
+        dataDir: root,
+        id: `cursor-${label}`,
+        command: [process.execPath, script],
+      }).listModels;
+      if (!listModels) throw new Error("listModels missing");
+      await expect(listModels(new AbortController().signal)).rejects.toThrow(
+        /^ACP session model list returned an unexpected shape$/
+      );
+    }
+  });
+
   it("fails closed without fallback on non--32601 RPC errors and redacts raw peer error messages", async () => {
     const root = await folders.make("cursor-models-rpc-error-");
     const { script } = await writeRecordingAcpPeer(root, {
@@ -559,7 +758,7 @@ describe("Cursor ACP model discovery", () => {
         id: "cursor-malformed",
         command: [process.execPath, malformed.script],
       }).listModels?.(new AbortController().signal)
-    ).rejects.toThrow("ACP model catalog returned an unexpected shape");
+    ).rejects.toThrow(/^ACP model catalog returned an unexpected shape$/);
 
     const emptyRoot = await folders.make("cursor-models-empty-");
     const empty = await writeRecordingAcpPeer(emptyRoot, {
@@ -581,7 +780,7 @@ describe("Cursor ACP model discovery", () => {
         id: "cursor-empty",
         command: [process.execPath, empty.script],
       }).listModels?.(new AbortController().signal)
-    ).rejects.toThrow("Cursor returned no models");
+    ).rejects.toThrow(/^Cursor returned no models$/);
     const emptyFrames = await readRecordedFrames(empty.logFile);
     expect(emptyFrames).toContainEqual({
       jsonrpc: "2.0",
@@ -590,32 +789,83 @@ describe("Cursor ACP model discovery", () => {
     });
   });
 
-  it("reports an abort error and cleans up when the model probe signal aborts in flight", async () => {
-    const root = await folders.make("cursor-models-abort-");
-    const readyFile = path.join(root, "probe-waiting");
-    const { script } = await writeRecordingAcpPeer(root, {
+  it("reports an abort error when cancelled in flight or after receiving models during cleanup", async () => {
+    const inFlightRoot = await folders.make("cursor-models-abort-inflight-");
+    const inFlightController = new AbortController();
+    const inFlightGate = await openHttpGate(() => inFlightController.abort());
+    const inFlight = await writeRecordingAcpPeer(inFlightRoot, {
       expectedArgs: ["acp"],
       body: [
         "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
         "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-wait' } });",
-        `  else if (msg.method === 'cursor/list_available_models') { appendFileSync(${JSON.stringify(readyFile)}, 'ready\\n'); }`,
+        `  else if (msg.method === 'cursor/list_available_models') { await fetch(${JSON.stringify(inFlightGate)}); }`,
       ].join("\n"),
     });
-    const controller = new AbortController();
+    const inFlightList = createCursorProvider({
+      dataDir: inFlightRoot,
+      id: "cursor-abort-inflight",
+      command: [process.execPath, inFlight.script],
+    }).listModels;
+    if (!inFlightList) throw new Error("listModels missing");
+    const pendingInFlight = awaitedLater(
+      inFlightList(inFlightController.signal)
+    );
+    await expect(pendingInFlight).rejects.toThrow(
+      /^Cursor model probe aborted$/
+    );
+
+    const cleanupRoot = await folders.make("cursor-models-abort-cleanup-");
+    const cleanupController = new AbortController();
+    const cleanupGate = await openHttpGate(() => cleanupController.abort());
+    const cleanupPeer = path.join(cleanupRoot, "cleanup-abort-peer.mjs");
+    await writeFile(
+      cleanupPeer,
+      [
+        "import { createInterface } from 'node:readline';",
+        "const out = (v) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n');",
+        "for await (const line of createInterface({ input: process.stdin })) {",
+        "  if (!line.trim()) continue;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-cleanup' } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
+        "}",
+        // `stdin`이 닫힌 뒤(= 클라이언트가 응답을 받고 `finally` 정리 진입) 게이트에 신호해 정리 중 취소를 발생시킨다.
+        `await fetch(${JSON.stringify(cleanupGate)});`,
+        "",
+      ].join("\n")
+    );
+    const cleanupList = createCursorProvider({
+      dataDir: cleanupRoot,
+      id: "cursor-abort-cleanup",
+      command: [process.execPath, cleanupPeer],
+    }).listModels;
+    if (!cleanupList) throw new Error("listModels missing");
+    await expect(cleanupList(cleanupController.signal)).rejects.toThrow(
+      /^Cursor model probe aborted$/
+    );
+  });
+
+  it("rejects the model probe when tree cleanup is not confirmed even after receiving models", async () => {
+    const root = await folders.make("cursor-models-cleanup-fail-");
+    const { script } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-stop-fail' } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
+      ].join("\n"),
+    });
     const listModels = createCursorProvider({
       dataDir: root,
-      id: "cursor-abort",
+      id: "cursor-cleanup-fail",
       command: [process.execPath, script],
     }).listModels;
     if (!listModels) throw new Error("listModels missing");
-    const pending = awaitedLater(listModels(controller.signal));
-    await vi.waitFor(
-      async () => {
-        await access(readyFile);
-      },
-      { timeout: 5_000 }
-    );
-    controller.abort();
-    await expect(pending).rejects.toThrow("Cursor model probe aborted");
+    await expect(
+      folders.treeScene({ failProductStop: "after-stopping" }, () =>
+        listModels(new AbortController().signal)
+      )
+    ).rejects.toThrow(/^Cursor model probe cleanup failed \(TREE_LEFT\)$/);
   });
 });

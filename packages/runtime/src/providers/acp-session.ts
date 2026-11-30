@@ -4,7 +4,7 @@ import type { ModelOption, RunRequest, RunResult } from "@babojubot/contracts";
 import { failureCode } from "@babojubot/contracts";
 import { TreeLaunchRefused } from "@babojubot/process";
 import { connectionFolders } from "./folders.ts";
-import { isAuthProblem } from "./host-cli.ts";
+import { dedupeModelOptions, isAuthProblem } from "./host-cli.ts";
 import { probeTimeoutMs, startProcess, startupLimitMs } from "./process.ts";
 import { record } from "./record.ts";
 
@@ -73,64 +73,97 @@ function buildClientCapabilities(
   return meta && Object.keys(meta).length > 0 ? { ...base, _meta: meta } : base;
 }
 
-/** 후보 `(rawId, rawLabel)` 목록을 공백 정리·중복 제거해 `ModelOption[]`로 정규화한다. */
-function dedupeModelOptions(
-  entries: Iterable<{ id: string; label?: string }>
-): ModelOption[] {
-  const seen = new Set<string>();
-  const models: ModelOption[] = [];
-  for (const entry of entries) {
-    const id = entry.id.trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    const label = entry.label?.trim() ?? "";
-    models.push({ id, label: label || id });
-  }
-  return models;
+type ModelListParseResult =
+  | { status: "ok"; models: ModelOption[] }
+  | { status: "absent" }
+  | { status: "invalid" };
+
+function parseSelectModelOption(
+  rawOption: unknown
+): { id: string; label: string } | undefined {
+  if (
+    rawOption === null ||
+    typeof rawOption !== "object" ||
+    Array.isArray(rawOption)
+  )
+    return undefined;
+  const option = record(rawOption);
+  if (
+    typeof option.value !== "string" ||
+    option.value.trim().length === 0 ||
+    typeof option.name !== "string"
+  )
+    return undefined;
+  return { id: option.value, label: option.name };
 }
 
-function modelsFromConfigOptions(configOptions: unknown): ModelOption[] {
+/**
+ * `session/new`·`config_option_update`의 `configOptions`에서 모델 선택 목록을 3상태로 읽는다(fail-closed).
+ * 모델 항목이 없으면 `"absent"`, 구조·항목이 하나라도 어긋나면 부분 목록 대신 `"invalid"`다.
+ */
+function modelsFromConfigOptions(configOptions: unknown): ModelListParseResult {
+  if (configOptions === undefined || configOptions === null)
+    return { status: "absent" };
+  if (!Array.isArray(configOptions)) return { status: "invalid" };
   const entry = findModelConfigOption(configOptions);
-  if (!entry || !Array.isArray(entry.options)) return [];
-  const flat: Record<string, unknown>[] = [];
+  if (!entry) return { status: "absent" };
+  if (!Array.isArray(entry.options)) return { status: "invalid" };
+  const validated: { id: string; label: string }[] = [];
   for (const rawOption of entry.options) {
+    if (
+      rawOption === null ||
+      typeof rawOption !== "object" ||
+      Array.isArray(rawOption)
+    )
+      return { status: "invalid" };
     const option = record(rawOption);
-    if (Array.isArray(option.options)) {
-      for (const nested of option.options) flat.push(record(nested));
+    if (Object.hasOwn(option, "options")) {
+      if (!Array.isArray(option.options)) return { status: "invalid" };
+      for (const nested of option.options) {
+        const parsed = parseSelectModelOption(nested);
+        if (!parsed) return { status: "invalid" };
+        validated.push(parsed);
+      }
     } else {
-      flat.push(option);
+      const parsed = parseSelectModelOption(option);
+      if (!parsed) return { status: "invalid" };
+      validated.push(parsed);
     }
   }
-  return dedupeModelOptions(
-    flat.flatMap((option) =>
-      typeof option.value === "string"
-        ? [
-            {
-              id: option.value,
-              label: typeof option.name === "string" ? option.name : undefined,
-            },
-          ]
-        : []
-    )
-  );
+  return { status: "ok", models: dedupeModelOptions(validated) };
 }
 
-function modelsFromAvailableModels(modelsField: unknown): ModelOption[] {
+/**
+ * `session/new`의 구형 `models.availableModels`를 3상태로 읽는다(fail-closed).
+ * 필드가 없으면 `"absent"`, 구조·항목이 하나라도 어긋나면 부분 목록 대신 `"invalid"`다.
+ */
+function modelsFromAvailableModels(modelsField: unknown): ModelListParseResult {
+  if (modelsField === undefined || modelsField === null)
+    return { status: "absent" };
+  if (typeof modelsField !== "object" || Array.isArray(modelsField))
+    return { status: "invalid" };
   const state = record(modelsField);
-  if (!Array.isArray(state.availableModels)) return [];
-  return dedupeModelOptions(
-    state.availableModels.flatMap((rawModel) => {
-      const item = record(rawModel);
-      return typeof item.modelId === "string"
-        ? [
-            {
-              id: item.modelId,
-              label: typeof item.name === "string" ? item.name : undefined,
-            },
-          ]
-        : [];
-    })
-  );
+  if (state.availableModels === undefined || state.availableModels === null)
+    return { status: "absent" };
+  if (!Array.isArray(state.availableModels)) return { status: "invalid" };
+  const validated: { id: string; label: string }[] = [];
+  for (const rawModel of state.availableModels) {
+    if (
+      rawModel === null ||
+      typeof rawModel !== "object" ||
+      Array.isArray(rawModel)
+    )
+      return { status: "invalid" };
+    const item = record(rawModel);
+    if (
+      typeof item.modelId !== "string" ||
+      item.modelId.trim().length === 0 ||
+      typeof item.name !== "string"
+    )
+      return { status: "invalid" };
+    validated.push({ id: item.modelId, label: item.name });
+  }
+  return { status: "ok", models: dedupeModelOptions(validated) };
 }
 
 function modelsFromSessionResponse(
@@ -140,8 +173,14 @@ function modelsFromSessionResponse(
   const fromConfig = modelsFromConfigOptions(
     latestConfigOptions ?? opened.configOptions
   );
-  if (fromConfig.length > 0) return fromConfig;
-  return modelsFromAvailableModels(opened.models);
+  if (fromConfig.status === "invalid")
+    throw new Error("ACP session model list returned an unexpected shape");
+  if (fromConfig.status === "ok") return fromConfig.models;
+  const fromAvailable = modelsFromAvailableModels(opened.models);
+  if (fromAvailable.status === "invalid")
+    throw new Error("ACP session model list returned an unexpected shape");
+  if (fromAvailable.status === "ok") return fromAvailable.models;
+  return [];
 }
 
 /**
@@ -695,12 +734,19 @@ export async function probeAcpModels(
     done = await conn.done;
   }
 
-  if (models !== undefined) return models;
   if (signal.aborted) throw new Error(`${options.logName} model probe aborted`);
   if (deadline.aborted)
     throw new Error(
       `${options.logName} model probe timed out after ${probeTimeoutMs}ms`
     );
+  if (done && !done.ended) {
+    const detail =
+      done.causes.length > 0 ? done.causes.join(", ") : "cleanup_unconfirmed";
+    throw new Error(
+      `${options.logName} model probe cleanup failed (${detail})`
+    );
+  }
+  if (models !== undefined) return models;
   if (failure instanceof AcpRejection)
     throw new Error(
       `${options.logName} model probe rejected (code ${failure.code ?? "unknown"})`

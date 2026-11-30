@@ -20,7 +20,9 @@ import {
   isAuthProblem,
   isExplicitlySignedOut,
   isPositiveLoginLine,
+  parseJsonObject,
   parsePlainBulletModels,
+  rejectedFormatFlag,
 } from "./host-cli.ts";
 import { request } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
@@ -637,11 +639,32 @@ describe("Host CLI parsing and login classification helpers", () => {
       isPositiveLoginLine("Session expired (previously logged in as alice)")
     ).toBe(false);
     expect(isPositiveLoginLine("Not authenticated")).toBe(false);
+    expect(isPositiveLoginLine("Check whether you are logged in.")).toBe(false);
+    expect(isPositiveLoginLine("Are you logged in?")).toBe(false);
     expect(isPositiveLoginLine("You must be logged in to continue.")).toBe(
       false
     );
     expect(isPositiveLoginLine("")).toBe(false);
     expect(isPositiveLoginLine("Unexpected banner")).toBe(false);
+  });
+
+  it("parses whole JSON objects strictly and checks --format rejection per line", () => {
+    expect(parseJsonObject('{"isAuthenticated": true}')).toEqual({
+      isAuthenticated: true,
+    });
+    expect(parseJsonObject('[{"isAuthenticated": true}]')).toBeUndefined();
+    expect(parseJsonObject('prefix {"isAuthenticated": true}')).toBeUndefined();
+    expect(
+      parseJsonObject('{"a":1}\n{"isAuthenticated": true}')
+    ).toBeUndefined();
+    expect(
+      rejectedFormatFlag({ stderr: "error: unknown option '--format'" })
+    ).toBe(true);
+    expect(
+      rejectedFormatFlag({
+        stderr: "invalid config\nUsage: agent status [--format json]",
+      })
+    ).toBe(false);
   });
 
   it("ignores bracketed log prefixes like [1] or [2] when extracting JSON objects and model lists", () => {

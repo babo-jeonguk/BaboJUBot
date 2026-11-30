@@ -29,18 +29,21 @@ export const isExplicitlySignedOut = (text: string): boolean =>
 
 /**
  * 종료 코드 0인 평문 한 줄이 명확한 로그인 확인 문구를 담았는지 판단한다.
- * 빈 줄, 부정·요구·만료 문맥, 또는 `401`·`unauthorized`·`failed`·`error`가 같은 줄에 섞인 오류 문장은 거짓이다.
+ * 줄 머리에 오는 확인 문구만 인정하고, 빈 줄·의문문·부정·요구·만료 문맥이나
+ * `401`·`unauthorized`·`failed`·`error`가 같은 줄에 섞인 문장은 거짓이다.
  */
 export const isPositiveLoginLine = (text: string): boolean => {
-  const clean = stripVTControlCharacters(text);
+  const clean = stripVTControlCharacters(text).trim();
   if (
+    !clean ||
+    clean.endsWith("?") ||
     isExplicitlySignedOut(clean) ||
     /\b(?:401|unauthori[sz]ed|failed|error|expired|invalid|revoked|previously)\b/i.test(
       clean
     )
   )
     return false;
-  return /\b(?:you are logged in|you are signed in|logged in (?:with|as|to)\b|signed in (?:with|as|to)\b|authenticated (?:with|as)\b)/i.test(
+  return /^(?:you are (?:logged|signed) in(?:\b|$)|(?:logged|signed) in (?:with|as|to)\b|authenticated (?:with|as)\b)/i.test(
     clean
   );
 };
@@ -83,15 +86,20 @@ export function probeErrorFields(error: unknown): {
   };
 }
 
-/** 구버전 CLI가 `--format` 옵션을 알지 못해 거절했는지 판단한다. */
+/** 구버전 CLI가 `--format` 옵션을 알지 못해 거절했는지 같은 줄 기준으로 판단한다. */
 export const rejectedFormatFlag = (error: unknown): boolean => {
   const detail = probeErrorFields(error);
   if (detail.code === "ENOENT") return false;
   const clean = stripVTControlCharacters(`${detail.stdout}\n${detail.stderr}`);
-  return (
-    /--format\b/i.test(clean) &&
-    /unexpected|unknown|unrecognized|invalid/i.test(clean)
-  );
+  return clean.split("\n").some((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || /^usage\b/i.test(trimmed) || /\[--format\b/i.test(trimmed))
+      return false;
+    return (
+      /--format\b/i.test(trimmed) &&
+      /\b(?:unexpected|unknown|unrecognized|invalid)\b/i.test(trimmed)
+    );
+  });
 };
 
 /**
@@ -139,29 +147,33 @@ export async function probeWithFormatFallback(
 }
 
 /**
- * 출력에서 파싱 가능한 JSON 객체(`{...}`) 구간을 떼어 내고 남은 평문만 돌려준다.
- * 비정상 종료에서 `{"isAuthenticated": true}` 같은 JSON 키가 평문 인증 오류 휴리스틱에 오탐되지 않게 하면서
- * 같은 스트림에 섞인 평문 오류 줄(`Not logged in` 등)은 그대로 보존한다.
+ * 출력 전체가 JSON 객체(`{...}`) 하나인지 `JSON.parse`로만 판정해 읽는다.
+ * 배열·중첩 조각·평문이 섞인 출력은 자체 경계 탐색으로 잘라내지 않고 `undefined`를 돌려준다.
  */
-export function stripJsonObjects(text: string): string {
-  const clean = stripVTControlCharacters(text);
-  let out = "";
-  let i = 0;
-  while (i < clean.length) {
-    if (clean[i] === "{") {
-      const end = findBalancedEnd(clean, i);
-      if (end >= 0) {
-        const parsed = parseJsonContainer(clean.slice(i, end + 1));
-        if (parsed !== undefined && !Array.isArray(parsed)) {
-          i = end + 1;
-          continue;
-        }
-      }
-    }
-    out += clean[i];
-    i += 1;
+export function parseJsonObject(
+  text: string
+): Record<string, unknown> | undefined {
+  const trimmed = stripVTControlCharacters(text).trim();
+  const parsed = parseJsonContainer(trimmed);
+  return parsed !== undefined && !Array.isArray(parsed)
+    ? record(parsed)
+    : undefined;
+}
+
+/** 검증된 모델 후보 목록을 공백 정리·중복 제거해 `ModelOption[]`로 정규화한다. */
+export function dedupeModelOptions(
+  entries: Iterable<{ id: string; label?: string }>
+): ModelOption[] {
+  const seen = new Set<string>();
+  const models: ModelOption[] = [];
+  for (const entry of entries) {
+    const id = entry.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = entry.label?.trim() ?? "";
+    models.push({ id, label: label || id });
   }
-  return out;
+  return models;
 }
 
 /** 문자열 내부 따옴표·이스케이프를 고려해 `start`의 `{` 또는 `[`에 대응하는 닫는 괄호 위치를 찾는다. */
@@ -245,8 +257,7 @@ export function extractJsonObject(
 function modelOptionsFromArray(
   items: readonly unknown[]
 ): ModelOption[] | undefined {
-  const seen = new Set<string>();
-  const models: ModelOption[] = [];
+  const entries: { id: string; label?: string }[] = [];
   for (const item of items) {
     let rawId: string;
     let rawLabel: string | undefined;
@@ -275,12 +286,9 @@ function modelOptionsFromArray(
     } else {
       return undefined;
     }
-    const id = rawId.trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    models.push({ id, label: rawLabel?.trim() || id });
+    entries.push({ id: rawId, label: rawLabel });
   }
-  return models;
+  return dedupeModelOptions(entries);
 }
 
 /**
@@ -311,12 +319,11 @@ export function extractJsonModels(text: string): ModelOption[] | undefined {
  * `* claude-opus (default) - desc`), 또는 2칸 이상 공백 열 설명(`* auto  Automatic selection`)을 읽는다.
  */
 export function parsePlainBulletModels(stdout: string): ModelOption[] {
-  const seen = new Set<string>();
-  const models: ModelOption[] = [];
+  const entries: { id: string }[] = [];
   for (const row of stripVTControlCharacters(stdout).split("\n")) {
     const match = /^\s*[*+-]\s+(\S+)(.*)$/.exec(row);
     const id = match?.[1];
-    if (!id || seen.has(id)) continue;
+    if (!id) continue;
     if (!/^[A-Za-z][A-Za-z0-9._:/-]*[A-Za-z0-9]$/.test(id)) continue;
     const rest = match?.[2] ?? "";
     const trimmedRest = rest.trim();
@@ -328,10 +335,9 @@ export function parsePlainBulletModels(stdout: string): ModelOption[] {
       (hasNoTrailing && (/\d/.test(id) || id === "auto")) ||
       ((hasParenthetical || hasColumnDescription) && isStructuredModelId);
     if (!valid) continue;
-    seen.add(id);
-    models.push({ id, label: id });
+    entries.push({ id });
   }
-  return models;
+  return dedupeModelOptions(entries);
 }
 
 /** JSON 모델 목록을 우선 읽고, JSON이 아니면 평문 글머리 목록을 읽는다. */
