@@ -2244,7 +2244,8 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
   const oneBranch = {
     "a catch rethrowing in one branch": `p.catch((error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
     "a then failure handler rethrowing in one branch": `p.then(undefined, (error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
-    "a guarded rethrow whose other path passes": `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code !== "ENOENT") throw error;\n});\n`,
+    // 넘기는 길의 조건이 받은 오류를 부정으로 보면 이름 붙인 것 밖의 모든 거절을 넘긴다.
+    "a return under a negated check of the error": `p.catch((error: unknown) => {\n  if (!(error instanceof TypeError)) return;\n  throw error;\n});\n`,
     "a used value of a catch rethrowing in one branch": `export const value = await p.catch((error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
     // 넘기는 조건이 받은 오류를 보지 않으면 그 동안의 모든 거절을 넘긴다.
     "a return under a condition that does not read the error": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\np.catch((error: unknown) => {\n  if (stopping) return;\n  throw error;\n});\n`,
@@ -2269,6 +2270,10 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     // catch 절도 기대한 한 종류만 넘기고 마지막 문에서 다시 던지면 된다. 던지지 않고 처리하는 catch 절은 이 판정이 아니다.
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if ((error as { code?: string }).code === "ENOENT") return;\n    throw error;\n  }\n}\n`,
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    failures.push(error);\n  }\n}\n`,
+    // 넘길 것을 이름 붙인 조건의 부정에서 다시 던져도 된다. 던지지 않는 길은 그 종류를 확인한 길이다. catch 뒤의 코드도 그대로 돈다.
+    `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code !== "ENOENT") throw error;\n});\n`,
+    `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (!(error instanceof TypeError)) throw error;\n  }\n  await p;\n}\n`,
+    `export async function read(expected: unknown) {\n  try {\n    await p;\n  } catch (error) {\n    if (expected === undefined || (error !== expected && !(error instanceof Error && error.cause === expected))) throw error;\n  }\n}\n`,
   ];
   for (const code of allowed)
     for (const place of testPlaces)
@@ -2609,6 +2614,12 @@ test("tests may not make a promise, wait for something else and only then wait f
     "a resolved promise of a promise": `const answer = Promise.resolve(work());\nawait work();\nawait answer;\n`,
     // 자기 생성자를 둔 하위 클래스는 실행기를 어떻게 부르는지 모른다.
     "a subclass with its own constructor": `class Watched extends Promise<void> {\n  constructor(executor: (resolve: () => void, reject: (error: unknown) => void) => void) {\n    super(executor);\n  }\n}\nlet release = () => {};\nconst gate = new Watched((resolve) => (release = resolve));\nawait work();\nrelease();\nawait gate;\n`,
+    // 받은 Promise도 함수가 시작할 때 만든 것과 같다.
+    "a promise parameter waited after another wait": `export async function expectExit(exited: Promise<void>) {\n  await work();\n  await exited;\n}\n`,
+    // 다른 값이 먼저 이행할 수 있는 race는 그 Promise의 뒤 거절을 보지 않는다(awaitedLater의 기다림 판정과 같다).
+    "a race another value may win": `const answer = work();\nawait Promise.race([answer, work()]);\nawait work();\n`,
+    // 한 분기에서만 넘기면 다른 길에서는 넘기지 않은 채 다른 것을 기다린다.
+    "a hand-over in one branch": `const answer = work();\nif (Math.random() > 0.5) await answer;\nawait work();\nawait answer;\n`,
     // 기다린 것은 대입의 결과가 아니라 다른 값이다.
     "a let assigned beside another wait": `let answer: Promise<void> | undefined;\nawait [(answer = work())];\nawait work();\nawait answer;\n`,
     // 돌려주는 객체에 넣어도 그 전에 다른 것을 기다리면 그 사이는 처리기가 없다. 객체를 기다리는 것은 그 속성을 기다리는 것이 아니다.
@@ -2649,8 +2660,15 @@ test("tests may not make a promise, wait for something else and only then wait f
     `const { promise, resolve } = Promise.withResolvers<void>();\nawait work();\nresolve();\nawait promise;\n`,
     // 결과를 받는 호출(Promise.all, expect(…).rejects)로 넘긴 뒤에는 다른 것을 기다려도 된다.
     `const answer = work();\nconst both = Promise.all([answer, work()]);\nawait both;\n`,
-    // race·any·allSettled도 넣는 자리에서 처리기를 붙인다. 먼저 끝나는 쪽이 있어도 넘긴 것이다.
-    `const answer = work();\nawait Promise.race([answer, work()]);\nawait work();\n`,
+    // allSettled는 결과로 받고, 다른 값이 거절만 하는 race(시한)는 그 Promise로 끝난다.
+    `const answer = work();\nawait Promise.allSettled([answer, work()]);\nawait work();\n`,
+    `const answer = work();\nawait Promise.race([answer, Promise.reject(new Error("timeout"))]);\nawait work();\n`,
+    // 결과를 받는 호출에 그 자리에서 넘긴 콜백이 돌려주면 그 호출이 받은 것이다.
+    `const answer = work();\nawait expect(() => answer).rejects.toThrow("x");\nawait work();\n`,
+    // reject를 받지 않는 실행기는 거절할 수 없다(실행기가 동기로 던지는 것만 빼고).
+    `const closed = new Promise<void>((resolve) => process.once("beforeExit", () => resolve()));\nawait work();\nawait closed;\n`,
+    // 받은 Promise를 다른 기다림보다 먼저 넘기면 된다.
+    `export async function both(exited: Promise<void>) {\n  await Promise.all([exited, work()]);\n  await work();\n}\n`,
     // 값 없이 이행한 Promise는 거절할 수 없다.
     `let pending = Promise.resolve();\nawait work();\nawait pending;\npending = Promise.resolve();\n`,
     // 생성자를 두지 않은 Promise 하위 클래스의 gate는 전역 Promise의 실행기를 그대로 쓴다.
@@ -2672,6 +2690,15 @@ test("tests may not make a promise, wait for something else and only then wait f
         [],
         `${place}: ${code}`
       );
+  // 저장소의 도움이 Promise 타입으로 받는 인자는 어느 자리든 넘긴 것이다. 그 도움은 자기 파일에서 같은 검사를 받는다.
+  assert.deepEqual(
+    await idsOf(
+      `import { heldOrEnded } from "./support.ts";\ndeclare function work(): Promise<void>;\nconst held = work();\nawait heldOrEnded(work(), held, "the held work");\nawait work();\nawait held;\n`,
+      "apps/server/test/main.test.ts",
+      markRules
+    ),
+    []
+  );
 });
 
 test("JS tests may not leave a promise unawaited either, while node:test's own test calls stay as they are", async () => {
@@ -3054,6 +3081,8 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
     `const later = awaitedLater(p);\nawait use(later.catch(() => undefined));\n`,
     `export function start() {\n  const later = awaitedLater(p);\n  return later;\n}\n`,
     `const later = awaitedLater(p);\nexport const read = () => later;\n`,
+    // 대입 식의 값은 대입한 값이다: 한 번만 만들어 두는 stopped ??= stop()도 그 결과를 돌려준다.
+    `const later = awaitedLater(p);\nlet stopped;\nconst stopOnce = async () => {\n  await Promise.race([later, ${rejectsLate}]);\n};\nexport const stop = () => (stopped ??= stopOnce());\n`,
     // 속성은 같은 파일의 다른 함수에서 읽어 기다려도 된다.
     `child.exited = awaitedLater(p);\nexport async function wait() {\n  return await Promise.race([child.exited, ${rejectsLate}]);\n}\n`,
     `child.exited = awaitedLater(p);\nawait child.exited;\n`,

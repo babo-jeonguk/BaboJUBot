@@ -1139,6 +1139,10 @@ test("typed code does not send two or more unnamed members of a union of three o
     "a Set of members": `const fine = new Set(["ready"]);\nexport const go = (state: State) => (fine.has(state) ? 1 : 0);\n`,
     "Object.is": `export const go = (state: State) => (Object.is(state, "ready") ? 1 : 0);\n`,
     "a negated type predicate": `const isOk = (r: Result): r is Extract<Result, { kind: "ok" }> => r.kind === "ok";\nexport const go = (r: Result) => {\n  if (!isOk(r)) return "failed";\n  return "ok";\n};\n`,
+    // 반복의 몸은 조건이 참인 갈래가 하는 일이다. 부정한 조건이면 이름 없는 갈래가 모두 몸을 돌아(실패한 갈래도 기다린다) 접힌다.
+    "a loop that runs for the unnamed members": `export const settle = async (next: () => Promise<State>) => {\n  let state = await next();\n  while (state !== "ready") state = await next();\n  return state;\n};\n`,
+    // 단언으로 감싼 리터럴 목록도 같은 판정이다.
+    "a list cast before includes": `const fine = ["ready"] as const;\nexport const go = (state: State) => ((fine as readonly State[]).includes(state) ? 1 : 0);\n`,
     // default가 이름 없는 둘 이상의 갈래를 받아 일을 한다.
     "a switch default that does work": `export const go = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    default:\n      return 0;\n  }\n};\n`,
   };
@@ -1169,7 +1173,19 @@ test("typed code does not send two or more unnamed members of a union of three o
     "a step only for one member": `export const note = (state: State, log: string[]) => {\n  if (state === "failed") log.push("failed");\n  return log;\n};\n`,
     "a guard that skips the others": `export const note = (state: State, log: string[]) => {\n  if (state !== "ready") return;\n  log.push("ready");\n};\n`,
     "a guard that fails for the others": `export const ready = (state: State) => {\n  if (state !== "ready") throw new Error(state);\n  return 1;\n};\n`,
-    "a wait until one member": `export const settle = async (next: () => Promise<State>) => {\n  let state = await next();\n  while (state !== "ready") state = await next();\n  return state;\n};\n`,
+    // 이름 붙인 갈래에서 도는 반복은 그 갈래를 고른 것이다. 나머지 갈래는 반복 뒤 코드가 다룬다.
+    "a loop for one member": `export const settle = async (next: () => Promise<State>) => {\n  let state = await next();\n  while (state === "busy") state = await next();\n  return state;\n};\n`,
+    // 없음을 돌려주는 것은 문 자리에서도 없음이다.
+    "a guard that returns nothing": `export const ready = (state: State) => {\n  if (state !== "ready") return null;\n  return 1;\n};\nexport const busy = (state: State) => {\n  if (state !== "busy") return undefined;\n  return 2;\n};\n`,
+    "a switch default that returns nothing": `export const go = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    default:\n      return null;\n  }\n};\n`,
+    // 좁힌 값(또는 그 값을 가진 객체)을 바꾸지 않고 돌려주면 그 갈래를 넘긴 것이다. 받는 쪽의 타입 검사가 그 갈래들을 본다.
+    "a guard that hands the narrowed value on": `export const value = (r: Result) => {\n  if (r.kind !== "ok") return r;\n  return r.value;\n};\nexport const state = (s: State) => (s === "ready" ? 1 : s);\n`,
+    // 끝나지 않는(never) 호출은 실패다.
+    "a call that never returns": `declare function fail(message: string): never;\nexport const go = (state: State) => {\n  if (state !== "ready") fail(state);\n  return 1;\n};\n`,
+    // const에 담은 typeof도 언어가 정한 집합이다.
+    "a typeof kept in a const": `export const text = (value: unknown) => {\n  const kind = typeof value;\n  return kind === "string" ? 1 : 0;\n};\n`,
+    // Node 실행 환경이 선언한 집합(신호 등)은 "이것 대 나머지"가 뜻이다.
+    "a signal": `export const term = (signal: NodeJS.Signals) => (signal === "SIGTERM" ? 1 : 0);\n`,
     "a switch default that skips": `export const note = (state: State, log: string[]) => {\n  switch (state) {\n    case "failed":\n      log.push("failed");\n      break;\n    default:\n      break;\n  }\n};\n`,
     "a switch default that fails": `export const go = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    default:\n      throw new Error(state);\n  }\n};\n`,
     "nothing for the others": `export const reason = (state: State) => (state === "failed" ? "실패" : undefined);\n`,
