@@ -1104,13 +1104,13 @@ test("product code does not fold an optional call's absent result into an empty 
       );
 });
 
-// 셋 이상 갈래의 유니온 가르기: 타입 정보가 있는 모든 코드(제품·시험·개발 스크립트)에 건다.
+// 셋 이상 갈래의 유니온 가르기: 타입 정보가 있는 시험 코드(시험 파일·시험 도움·E2E)에 건다. 제품 코드와 개발 스크립트에는 남은 자리를
+// 고친 뒤 같은 규칙을 건다(#270 PR 4b). 규칙은 시험에만 있는 모양을 가정하지 않는다.
 const unionRules = ["product/no-folded-union-branch"];
 const unionPlaces = [
-  ...productPlaces,
   ...testPlaces,
   "apps/server/test/support.ts",
-  "scripts/exit-after-output.ts",
+  "apps/web/e2e/home.spec.ts",
 ];
 const unionHead = `type State = "ready" | "busy" | "failed";\ntype Result = { kind: "ok"; value: number } | { kind: "error"; error: Error } | { kind: "timeout" };\nenum Mode {\n  A,\n  B,\n  C,\n}\n`;
 /** [규칙, 메시지 종류]로. 판정은 문구가 아니라 이 둘로 본다. */
@@ -1220,7 +1220,7 @@ test("typed code does not send two or more unnamed members of a union of three o
   assert.deepEqual(
     await idsOf(
       `/** @param {"a" | "b" | "c"} s */\nexport const first = (s) => (s === "a" ? 1 : 0);\n`,
-      "scripts/verify-changed.mjs",
+      "scripts/ci-test-gate.test.mjs",
       unionRules
     ),
     [["product/no-folded-union-branch", "folded"]]
