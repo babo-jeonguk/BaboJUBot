@@ -6,7 +6,7 @@ import {
 } from "@babojubot/db/testing";
 import { expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
-import { within, heldOrEnded } from "./support.ts";
+import { heldOrEnded } from "./support.ts";
 import { testFolders } from "@babojubot/process/testing";
 
 // 조직을 만든 직후의 폴더 준비와 실행 시도 준비가 겹칠 수 있다. 겹쳤다고 표식이 없는 것으로 보면 멀쩡한 실행이 실패한다.
@@ -91,13 +91,19 @@ it("does not mistake a mark just written by another preparation for a missing on
   });
   holds.first = hold;
   // 준비는 소유자에 등록한 뒤 시작한다. 결과는 소유자가 시작할 때부터 받으므로 gate에 닿기 전에 거절돼도 처리되지 않은 거절로 새지
-  // 않고, 아래 대기가 그 실패로 끝난다.
+  // 않고, 아래 대기가 그 실패로 끝난다. 준비를 상한으로 기다리는 곳은 모두 소유자의 `within`이다: 상한이 먼저 끝난 뒤 준비가 실패하면
+  // 정리가 그 원인을 알린다. 첫 준비는 gate에 붙잡힌 동안 상한 없이 두고, 도착과 gate를 푼 뒤의 끝을 따로 상한 안에서 기다린다.
   const prepare = (what: string) =>
     owner.acquire(() => workspaces.ensure(org.id), "ends by itself", what);
   const held = prepare("the held first preparation");
   // gate 도착을 기다리는 동안 첫 준비가 실패하면 그 실패로, gate에 닿지 않고 끝나면 그 사실로 끝난다(시한 실패로 바뀌지 않는다).
-  await heldOrEnded(arrived, held, "the first preparation");
-  await within(
+  await heldOrEnded(
+    arrived,
+    held,
+    "the first preparation",
+    (waited, ms, failure) => owner.within(held, ms, failure, waited)
+  );
+  await owner.within(
     prepare("the second preparation"),
     preparationMs,
     "the second preparation while the first is held did not finish"
@@ -105,7 +111,11 @@ it("does not mistake a mark just written by another preparation for a missing on
   hold.release();
 
   await expect(
-    within(held, preparationMs, "the held first preparation did not finish")
+    owner.within(
+      held,
+      preparationMs,
+      "the held first preparation did not finish"
+    )
   ).resolves.toBeDefined();
   expect(hold.heldAt).toEqual([org.id]);
   const marker = path.join(

@@ -18,7 +18,7 @@ import {
   hasErrorCode,
 } from "@babojubot/contracts";
 import type { Lifelines } from "./lifeline-support.ts";
-import type { AcquireWithin } from "./acquire-types.ts";
+import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
 import {
@@ -303,30 +303,30 @@ function closeListening(
  * 시도부터 닫힘까지의 수명이다: 등록한 뒤 `create`로 서버를 만들고 받은 연결을 듣기 시작한 다음 `at`에서 듣고, 획득은 듣기 시도가
  * 끝나야(`listenAttempt`: 듣기 시작이면 이행, 듣기 오류면 그 오류로 거절) 끝난다. 놓기는 들은 서버만 받는다: 받은 연결을 끊고 닫힘을
  * 확인한다(`ownedListener`와 같은 닫기, 상한은 소유자가 놓기마다 주는 기한). 듣지 못한 서버는 놓을 것이 없다. 부른 쪽은 듣기를 상한
- * (`listenMs`) 안에서 기다린다(`acquireWithin`): 넘기면 그 이유로 실패하고, 그 뒤에 들은 서버는 소유자의 정리가 획득의 끝을
+ * (`listenMs`) 안에서 소유자의 `within`으로 기다린다: 넘기면 그 이유로 실패하고, 그 뒤에 들은 서버는 소유자의 정리가 획득의 끝을
  * 상한(`stopTimeoutMs`) 안에서 확인했을 때 닫는다. 그 뒤에 듣기가 실패하면 부른 쪽이 받지 못한 그 오류로 정리가 실패하고, 정리의 확인
  * 시한 뒤에 실패하면 원인과 함께 소유자의 늦은 실패 자리로 드러낸다(`ownedListener`의 늦은 듣기 오류와 같은 계약). 확인 시한보다 늦게
  * 들은 서버는 소유자 계약대로 어느 정리도 가져가지 않고 남긴다(그 실패는 정리가 이미 알렸다).
  */
 export function acquireListener<S extends net.Server>(
-  owner: { acquireWithin: AcquireWithin },
+  owner: { acquire: Acquire; within: AcquiredWithin },
   create: () => S,
   at: net.ListenOptions,
   what: string,
   { listenMs = listenerListenMs }: { listenMs?: number } = {}
 ): Promise<S> {
+  const listening = owner.acquire(
+    async () => {
+      const server = create();
+      const connections = takenConnections(server);
+      await listenAttempt(server, () => server.listen(at));
+      return { server, connections };
+    },
+    ({ server, connections }) => closeListening(server, connections),
+    what
+  );
   return owner
-    .acquireWithin(
-      async () => {
-        const server = create();
-        const connections = takenConnections(server);
-        await listenAttempt(server, () => server.listen(at));
-        return { server, connections };
-      },
-      ({ server, connections }) => closeListening(server, connections),
-      what,
-      { ms: listenMs, failure: `${what} did not start listening` }
-    )
+    .within(listening, listenMs, `${what} did not start listening`)
     .then(({ server }) => server);
 }
 

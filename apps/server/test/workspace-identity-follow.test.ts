@@ -75,17 +75,17 @@ async function organization() {
     marker,
     /** 서버가 이 표식을 연 열기의 flags(겹친 것은 하나로). */
     openFlags: () => [...new Set(opened.flags)],
-    // 준비는 소유자에 등록한 뒤 시작하고 상한 안에서 기다린다(`acquireWithin`). 시한으로 기다림이 끝나도 정리가 그 준비의 끝을 확인한 뒤
-    // DB를 닫고 폴더를 지우고, 그 뒤에 준비가 실패하면 그 원인으로 정리가 실패한다.
+    // 준비는 소유자에 등록한 뒤 시작하고 소유자의 `within`으로 상한 안에서 기다린다. 시한으로 기다림이 끝나도 정리가 그 준비의 끝을
+    // 확인한 뒤 DB를 닫고 폴더를 지우고, 그 뒤에 준비가 실패하면 그 원인으로 정리가 실패한다.
     ensure: () =>
-      owner.acquireWithin(
-        () => new Workspaces(root, database.db).ensure(org.id),
-        "ends by itself",
-        "preparing the organization folder",
-        {
-          ms: 10_000,
-          failure: "preparing the organization folder did not finish",
-        }
+      owner.within(
+        owner.acquire(
+          () => new Workspaces(root, database.db).ensure(org.id),
+          "ends by itself",
+          "preparing the organization folder"
+        ),
+        10_000,
+        "preparing the organization folder did not finish"
       ),
   };
 }

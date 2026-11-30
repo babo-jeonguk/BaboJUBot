@@ -6,10 +6,10 @@ import { afterEach, beforeEach } from "vitest";
 import { callAttribution } from "./call-arming-support.ts";
 import { removeFolderWithin } from "./test-cleanup.ts";
 import { settledWithin, within, withinDeadline } from "./within-support.ts";
-import type { Acquire, AcquireWithin, Release } from "./acquire-types.ts";
+import type { Acquire, AcquiredWithin, Release } from "./acquire-types.ts";
 import type { Deadline } from "./within-support.ts";
 
-export type { Acquire, AcquireWithin, Release } from "./acquire-types.ts";
+export type { Acquire, AcquiredWithin, Release } from "./acquire-types.ts";
 import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
 
 type Hook = (cleanup: () => Promise<void>) => void;
@@ -23,13 +23,14 @@ type Hook = (cleanup: () => Promise<void>) => void;
  * 1. 진행 중인 획득이 끝나기를 시한 안에서 확인한다. 확인하지 못하면 얻은 것으로 확인된 쓰는 것만 놓고, 폴더는 하나도 지우지 않고
  *    실패한다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다: 폴더도, 그 뒤에 뜬 서버·프로그램도 남는다(언제 끝날지 모르는
  *    획득을 놓을 정리가 없다. 그 실패는 이미 알렸고 시험 실행은 실패로 끝난다). 부른 쪽이 상한으로 기다림을 먼저 끝낸 획득
- *    (`acquireWithin`)이 실패했으면 그 실패는 부른 쪽이 받지 못했으므로 정리가 원인과 함께 알린다: 확인 안에 실패했으면 정리의 실패로,
+ *    (`within`)이 실패했으면 그 실패는 부른 쪽이 받지 못했으므로 정리가 원인과 함께 알린다: 확인 안에 실패했으면 정리의 실패로,
  *    확인 시한 뒤에 실패했으면 늦은 실패 자리(`lateFailure`)로.
  * 2. 얻은 쓰는 것을 늦게 얻은 것부터 놓고, 끝나기를 시한 안에서 기다린다(하나가 실패해도 나머지를 놓는다). 놓기 하나에 기한 하나를
  *    주고(`Deadline`), 놓기 안의 차례 대기는 그 기한을 나눠 쓴다. 시한이 지나면 그때 기다리던 단계를 밝혀 실패한다.
  * 3. 모두 확인했을 때만 폴더를 지운다(`removeFolderWithin`: Windows의 일시적인 잠김만 정해진 횟수 다시 시도. 지운 항목이 잠시 남는
- *    볼륨(SMB 등)은 `retries`·`retryDelayMs`로 늘린다). 끝나지 않은 것이 있으면 폴더는 지우지 않는다. 지우기가 그 탓에 실패해 원인을
- *    가리지 않도록, 그 실패만 알린다.
+ *    볼륨(SMB 등)은 `retries`·`retryDelayMs`로 늘린다). 앞 단계의 실패가 하나라도 있으면(무장 끝의 실패, 확인하지 못한 획득, 받지 못한
+ *    획득 실패, 놓기의 실패) 폴더는 지우지 않는다: 정리가 무엇이 남았는지 확인하지 못한 채 지우지 않고, 지우기가 그 탓에 실패해 원인을
+ *    가리지 않도록 그 실패만 알린다.
  * 시험마다 정리하면(hook이 `afterEach`) 닫힌 정리 뒤 다음 시험이 시작할 때(`reopen`, 기본 `beforeEach`) 새로 연다. 다른 hook은 한 번
  * 닫으면 닫힌 채다.
  */
@@ -60,7 +61,7 @@ export function testFolders(
 ) {
   /**
    * 등록한 획득 하나. `outcome`은 획득이 끝난 때 선다(정리가 시한을 넘긴 뒤에 끝난 것은 놓지 않는다). `unreceived`는 부른 쪽의 상한
-   * (`acquireWithin`)이 획득의 끝보다 먼저 끝났다는 표시다: 그 뒤의 획득 실패는 정리가 알린다.
+   * (`within`)이 획득의 끝보다 먼저 끝났다는 표시다: 그 뒤의 획득 실패는 정리가 알린다.
    */
   type Entry = {
     acquiring: Promise<unknown>;
@@ -116,14 +117,11 @@ export function testFolders(
     owning.entries.push(entry);
     return { acquired, owning, entry };
   };
-  /** 등록한 뒤 그 회차의 문맥에서 `start`를 부른다. 시작한 것과 획득의 끝(등록이 먼저 들은 것)을 돌려준다. */
-  const begin = <R>(
-    start: () => R,
-    release: Release<Awaited<R>>,
-    what: string
-  ) => {
+  /** 시작이 Promise를 돌려준 획득과 그 항목. 부른 쪽의 상한 있는 기다림(`within`)이 그 획득을 찾는다. */
+  const byStarted = new WeakMap<Promise<unknown>, Entry>();
+  const acquire: Acquire = (start, release, what = "a test resource") => {
     const { acquired, owning, entry } = register(release, what);
-    let started: R;
+    let started: ReturnType<typeof start>;
     try {
       started = rounds.run(owning, start);
     } catch (error) {
@@ -131,27 +129,36 @@ export function testFolders(
       throw error;
     }
     acquired.resolve(Promise.resolve(started));
-    return { started, acquiring: acquired.promise, entry };
+    if (started instanceof Promise) byStarted.set(started, entry);
+    return started;
   };
-  const acquire: Acquire = (start, release, what = "a test resource") =>
-    begin(start, release, what).started;
-  const acquireWithin: AcquireWithin = (
-    start,
-    release,
-    what,
-    { ms, failure }
-  ) => {
-    const { acquiring, entry } = begin(start, release, what);
-    // 획득의 끝을 기다린다(등록이 같은 Promise를 먼저 들어, 획득이 실패했으면 여기서 받기 전에 `outcome`이 섰다). 받은 것이 그
-    // 획득의 실패가 아니면 상한이 먼저 끝난 것이다: 그 뒤의 획득 실패는 부른 쪽에 닿지 않으므로 정리가 알린다.
-    return within(acquiring, ms, failure).catch((error: unknown) => {
-      if (!(
-        entry.outcome?.acquired === false && entry.outcome.failure === error
-      ))
-        entry.unreceived = true;
+  function acquiredWithin<T, W = T>(
+    acquired: Promise<T>,
+    ms: number,
+    failure: string,
+    waited?: Promise<W>
+  ): Promise<W> {
+    const entry = byStarted.get(acquired);
+    if (!entry)
+      return Promise.reject(
+        new TypeError(
+          `${failure}: the awaited promise is not an acquisition of these test folders`
+        )
+      );
+    // 기다림이 끝났는지는 그 기다림의 반응에서 동기로 선다(상한의 거절보다 먼저). 상한으로 끝났으면 획득의 끝을 받지 못한 것이다:
+    // 그 뒤의 획득 실패는 부른 쪽에 닿지 않으므로 정리가 알린다.
+    let ended = false;
+    // `waited`가 없으면 획득 그 자체를 기다린다(그때 `W`는 형의 기본값 `T`다).
+    const watched = (
+      waited ?? (acquired as Promise<unknown> as Promise<W>)
+    ).finally(() => {
+      ended = true;
+    });
+    return within(watched, ms, failure).catch((error: unknown) => {
+      if (!ended) entry.unreceived = true;
       throw error;
     });
-  };
+  }
   hook(async () => {
     const ending = round;
     ending.closed = true;
@@ -256,10 +263,10 @@ export function testFolders(
      */
     acquire,
     /**
-     * 시험 자원 하나를 얻고 그 획득의 끝을 상한(`wait.ms`) 안에서 기다린다(`AcquireWithin`). 상한이 먼저 끝나면 그 이유로 거절하고, 그
-     * 뒤의 획득 실패는 정리가 원인과 함께 알린다. 얻은 것은 `acquire`와 같이 정리가 놓는다.
+     * 이 소유자가 얻는 중인 획득을 상한 안에서 기다린다(`AcquiredWithin`). 상한이 먼저 끝나면 그 이유로 거절하고, 그 뒤의 획득 실패는
+     * 정리가 원인과 함께 알린다. 획득을 상한으로 기다리는 곳은 `within` 대신 이것을 쓴다.
      */
-    acquireWithin,
+    within: acquiredWithin satisfies AcquiredWithin,
     /** 새 임시 폴더(`base` 아래, 기본은 이 컴퓨터의 임시 폴더). 정리가 쓰는 것을 모두 놓은 뒤에 지운다. */
     make(prefix: string, base = tmpdir()) {
       return acquire(

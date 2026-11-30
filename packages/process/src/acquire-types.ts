@@ -28,14 +28,16 @@ export type Acquire = <R>(
 ) => R;
 
 /**
- * 획득을 상한(`wait.ms`) 안에서 기다리는 입구. 등록·시작은 `Acquire`와 같고, 획득의 끝을 기다려 얻은 값을 돌려준다. 상한이 먼저 끝나면
- * `wait.failure`와 상한으로 거절한다. 그 뒤 획득이 실패하면 그 실패는 부른 쪽이 받지 못했으므로 소유자의 정리가 원인과 함께 알린다
- * (부른 쪽이 이미 받은 획득의 실패는 다시 알리지 않는다). 획득을 상한으로 기다릴 때 `within(acquire(…))`으로 감싸지 않고 이것을 쓴다:
- * 감싸면 상한 뒤의 실패가 아무에게도 닿지 않는다(#286 PR 3b-3b-2 외부 리뷰 5회차 STD-1-R5).
+ * 이 소유자의 `acquire`가 돌려준 획득(`acquired`, 시작이 돌려준 Promise)을 상한(`ms`) 안에서 기다린다. 넘기면 `failure`와 상한으로
+ * 거절하고(`within`과 같은 문구), 그 뒤 획득이 실패하면 그 실패는 부른 쪽이 받지 못했으므로 소유자의 정리가 원인과 함께 알린다(부른
+ * 쪽이 이미 받은 획득의 실패는 다시 알리지 않는다). 획득을 상한으로 기다릴 때는 `within(acquired, …)`으로 감싸지 않고 이것을 쓴다:
+ * 감싸면 상한 뒤의 실패가 아무에게도 닿지 않는다(#286 PR 3b-3b-2 외부 리뷰 5회차 STD-1-R5). 시작부터 기다리든(`within(acquire(…), …)`)
+ * 붙잡아 두었다가 나중에 기다리든 같은 입구다. `waited`는 그 획득에서 이어진 기다림(획득의 끝과 다른 신호의 race 등)을 대신 기다릴 때
+ * 넘긴다: 그 기다림이 상한으로 끝나면 같은 표시를 한다. 이 소유자가 얻은 획득이 아니면 거절한다.
  */
-export type AcquireWithin = <R>(
-  start: () => Promise<R>,
-  release: Release<R>,
-  what: string,
-  wait: { ms: number; failure: string }
-) => Promise<R>;
+export type AcquiredWithin = <T, W = T>(
+  acquired: Promise<T>,
+  ms: number,
+  failure: string,
+  waited?: Promise<W>
+) => Promise<W>;

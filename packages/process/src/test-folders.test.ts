@@ -470,3 +470,46 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   expect(removals).toEqual([]);
   expect(existsSync(late)).toBe(true);
 });
+
+// 획득에서 이어진 기다림(획득의 끝과 다른 신호의 race)이 상한으로 끝난 뒤 획득이 실패하면, 부른 쪽이 그 실패를 받지 못했다. 소유자의
+// `within`은 그 기다림을 넷째 인수로 받아 같은 표시를 하고, 정리가 원인과 함께 알린다(#286 PR 3b-3b-2 외부 리뷰 5회차 변경분 점검:
+// 붙잡아 두었다가 나중에 기다리는 준비).
+it("reports an acquisition's failure that came after a bounded wait derived from it", async () => {
+  const test = folders();
+  const gate = Promise.withResolvers<void>();
+  const failure = new Error("the held work failed");
+  const work = test.acquire(
+    async () => {
+      await gate.promise;
+      throw failure;
+    },
+    "ends by itself",
+    "the held work"
+  );
+  const signal = new Promise<never>(() => {});
+  await expect(
+    test.within(
+      work,
+      50,
+      "the held work was not held",
+      Promise.race([signal, work])
+    )
+  ).rejects.toThrow("the held work was not held within 50 ms");
+  gate.resolve();
+  await expect(
+    within(test.cleanup(), 5_000, "the cleanup did not end")
+  ).rejects.toMatchObject({
+    message: "the held work failed after the wait for it timed out",
+    cause: failure,
+  });
+});
+
+// 이 소유자가 얻지 않은 Promise는 기다리지 않고 거절한다(표시할 획득이 없으면 상한 뒤의 실패를 알릴 곳이 없다).
+it("refuses to wait on a promise that is not one of its acquisitions", async () => {
+  const test = folders();
+  await expect(
+    test.within(Promise.resolve(1), 50, "the stray promise did not end")
+  ).rejects.toThrow(
+    "the stray promise did not end: the awaited promise is not an acquisition of these test folders"
+  );
+});
