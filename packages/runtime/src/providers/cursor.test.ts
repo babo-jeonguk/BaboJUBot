@@ -511,7 +511,8 @@ describe("Cursor readiness that did not end on its own", () => {
     await writeFile(
       program,
       [
-        `process.stdout.write(${JSON.stringify(JSON.stringify({ isAuthenticated: false }))});`,
+        // 출력이 파이프에 다 넘어간 뒤에 취소를 부른다(PR #306 6회차 STD-2).
+        `await new Promise((resolve) => process.stdout.write(${JSON.stringify(JSON.stringify({ isAuthenticated: false }))}, resolve));`,
         `await fetch(${JSON.stringify(gate)});`,
         "setInterval(() => {}, 1000);",
         "",
@@ -670,9 +671,13 @@ describe("Cursor ACP model discovery", () => {
               id: "model",
               category: "model",
               type: "select",
+              // 이름 없는 선택지 하나 말고는 정상인 묶음 목록이다(PR #306 6회차 STD-1).
               options: [
-                { value: "default", name: "Auto" },
-                { group: "Featured", options: [{ value: "composer-2.5" }] },
+                {
+                  group: "featured",
+                  name: "Featured",
+                  options: [{ value: "composer-2.5" }],
+                },
               ],
             },
           ],
@@ -757,12 +762,12 @@ describe("Cursor ACP model discovery", () => {
         },
         undefined,
       ],
-      // 식별자 없는 항목이 섞이면 모델 항목이 없다고 믿을 수 없다(PR #306 3회차 SPEC-2).
+      // 식별자 없는 항목이 섞이면 모델 항목이 없다고 믿을 수 없다(PR #306 3회차 SPEC-2). `id` 말고는 정상인 항목이다(6회차 STD-1).
       [
         "config-entry-without-id",
         {
           sessionId: "probe-no-id",
-          configOptions: [{}],
+          configOptions: [{ category: "thought_level", type: "select" }],
           models: {
             availableModels: [{ modelId: "old-model", name: "Old model" }],
           },
@@ -843,7 +848,7 @@ describe("Cursor ACP model discovery", () => {
           sessionId: "probe-update-no-id",
           update: {
             sessionUpdate: "config_option_update",
-            configOptions: [{}],
+            configOptions: [{ category: "thought_level", type: "select" }],
           },
         },
       ],
