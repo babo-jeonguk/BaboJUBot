@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
+import ts from "typescript";
 import {
   combineVisitors,
   importSites,
@@ -2224,6 +2225,237 @@ const noAbsentCallAsEmpty = {
   },
 };
 
+/** 유니온 갈래 하나(값 하나뿐인 타입)인가: 글자·숫자·bigint 리터럴, true·false, enum 멤버. */
+const unitFlags =
+  ts.TypeFlags.StringLiteral |
+  ts.TypeFlags.NumberLiteral |
+  ts.TypeFlags.BigIntLiteral |
+  ts.TypeFlags.BooleanLiteral |
+  ts.TypeFlags.EnumLiteral;
+const nullishFlags =
+  ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void;
+// 한 번에 골라 담는 배열 메서드: 술어가 참인 원소만 고른다(`items.filter((x) => x.kind === "a")`).
+const pickingMethods = new Set([
+  "filter",
+  "find",
+  "findIndex",
+  "findLast",
+  "findLastIndex",
+  "some",
+  "every",
+]);
+
+/**
+ * 셋 이상 갈래의 유니온을 `===`·`!==` 한 번으로 가르면 나머지 둘 이상의 갈래가 한 분기로 접힌다(CODING_STANDARDS.md#제품-코드).
+ * 예: `if (result.kind !== "ok") return "failed"`는 `error`와 `timeout`을 한 이유로 접고, 갈래가 늘어도 그 분기로 조용히 들어간다.
+ * 비교 한쪽의 타입(null·undefined를 뺀)이 셋 이상 갈래의 유니온이고 다른 쪽이 그 갈래 하나(리터럴·enum 멤버·true/false)이면 짚는다.
+ * 받는 모양:
+ * - 같은 식을 `===`로 가르는 if·else if 사슬(또는 return·throw로 끝나는 if를 잇단 것)이 갈래를 하나 남기고 모두 가른 것.
+ * - 배열에서 고르는 술어 전체가 `===` 비교 하나인 것(`items.filter((x) => x.kind === "a")`), 타입 술어 함수(`(x): x is A => …`)가
+ *   돌려주는 비교 하나. 갈래 하나를 고르는 것이고, 고른 쪽은 그 갈래의 타입을 받는다.
+ * - `typeof x === "string"`: 연산자의 결과가 아니라 `x`의 타입을 좁히는 검사다.
+ * - 운영체제 이름(CODING_STANDARDS.md#os-차이): 갈래가 Node 자신의 타입(`NodeJS.Platform`, `process.platform`·`os.platform()`과 그것을
+ *   받은 매개변수)인 비교. 이름이 아니라 그 타입을 선언한 곳(@types/node)으로 본다.
+ * 그 밖(값으로 쓰는 비교 `busy = state === "busy"`, 단언의 인자 등)은 짚는다. 값으로 받은 쪽이 나중에 어떻게 가르는지 따라갈 수 없다.
+ * 빠짐없이 가르려면 `switch`를 쓴다(빠진 갈래는 `@typescript-eslint/switch-exhaustiveness-check`가 짚는다).
+ */
+const noFoldedUnionBranch = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow splitting a union of three or more members with a single === or !== comparison",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      folded:
+        "갈래가 {{count}}개인 유니온({{type}})을 `{{operator}} {{member}}` 한 번으로 가릅니다. 나머지 갈래가 한 분기로 접히고, 갈래가 늘어도 그 분기로 조용히 들어갑니다. 갈래마다 처리를 정하는 `switch`로 쓰세요(빠진 갈래는 switch-exhaustiveness-check가 짚습니다). CODING_STANDARDS.md#제품-코드",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const services = sourceCode.parserServices;
+    if (!services?.program)
+      throw new Error(
+        "product/no-folded-union-branch needs type information (parserOptions.projectService)"
+      );
+    const checker = services.program.getTypeChecker();
+    /** 식의 갈래들(null·undefined를 뺀). */
+    const branchesOf = (node) => {
+      const type = services.getTypeAtLocation(node);
+      return (type.isUnion() ? type.types : [type]).filter(
+        (each) => !(each.flags & nullishFlags)
+      );
+    };
+    const isUnit = (type) => (type.flags & unitFlags) !== 0;
+    /** 유니온이 Node 자신이 선언한 운영체제 이름(`NodeJS.Platform`)인가: 그 별칭의 선언이 @types/node에 있다. */
+    const nodePlatform = (node) =>
+      (services.getTypeAtLocation(node).aliasSymbol?.declarations ?? []).some(
+        (declaration) =>
+          /[\\/]node_modules[\\/]@types[\\/]node[\\/]/.test(
+            declaration.getSourceFile().fileName
+          )
+      );
+    /** 비교가 타입 술어 함수(`(x): x is A => x.kind === "a"`)가 돌려주는 값 전체인가. */
+    const predicateResult = (node) => {
+      const fn =
+        node.parent.type === "ArrowFunctionExpression" &&
+        node.parent.body === node
+          ? node.parent
+          : node.parent.type === "ReturnStatement"
+            ? node.parent.parent.parent
+            : undefined;
+      return (
+        /Function/.test(fn?.type ?? "") &&
+        fn.returnType?.typeAnnotation.type === "TSTypePredicate"
+      );
+    };
+    const nameOf = (type) => checker.typeToString(type);
+    /** 비교의 유니온 쪽과 갈래 쪽: `{ union, member, branches }`, 셋 이상 갈래의 유니온을 그 갈래 하나와 견주지 않으면 undefined. */
+    const splitOf = (node) => {
+      for (const [union, member] of [
+        [node.left, node.right],
+        [node.right, node.left],
+      ]) {
+        const branches = branchesOf(union);
+        if (branches.length < 3) continue;
+        const [unit, ...more] = branchesOf(member);
+        if (!unit || more.length || !isUnit(unit)) continue;
+        const name = nameOf(unit);
+        if (!branches.some((each) => nameOf(each) === name)) continue;
+        return { union, member, branches };
+      }
+      return undefined;
+    };
+    /**
+     * `if (E === 갈래)`에서 E가 `subject`(글자)와 같으면 그 갈래의 타입 이름. 사슬의 뒤쪽 if는 앞 if가 좁힌 E를 보므로 E의 갈래 수는
+     * 보지 않고 견준 값이 값 하나뿐인 타입인지만 본다.
+     */
+    const comparedMember = (test, subject) => {
+      if (test?.type !== "BinaryExpression" || test.operator !== "===")
+        return undefined;
+      for (const [side, other] of [
+        [test.left, test.right],
+        [test.right, test.left],
+      ]) {
+        if (sourceCode.getText(side) !== subject) continue;
+        const [unit, ...more] = branchesOf(other);
+        if (unit && !more.length && isUnit(unit)) return nameOf(unit);
+      }
+      return undefined;
+    };
+    const exits = (statement) => {
+      const last =
+        statement.type === "BlockStatement" ? statement.body.at(-1) : statement;
+      return (
+        last?.type === "ReturnStatement" ||
+        last?.type === "ThrowStatement" ||
+        last?.type === "ContinueStatement" ||
+        last?.type === "BreakStatement"
+      );
+    };
+    /** if 하나가 놓인 사슬의 if들: else if 사슬과, 같은 문 목록에서 return·throw로 끝나는 if를 잇단 것. */
+    const chainOf = (statement) => {
+      let head = statement;
+      while (
+        head.parent.type === "IfStatement" &&
+        head.parent.alternate === head
+      )
+        head = head.parent;
+      const chain = [];
+      for (let at = head; at?.type === "IfStatement"; at = at.alternate)
+        chain.push(at);
+      const last = chain.at(-1);
+      const tail = last.alternate !== null;
+      const list = head.parent.body;
+      if (tail || !Array.isArray(list) || chain.length > 1) return { chain };
+      // 잇단 if: 앞뒤로 return·throw로 끝나고 else가 없는 if.
+      let start = list.indexOf(head);
+      while (
+        start > 0 &&
+        list[start - 1].type === "IfStatement" &&
+        !list[start - 1].alternate &&
+        exits(list[start - 1].consequent)
+      )
+        start--;
+      let end = list.indexOf(head);
+      while (
+        exits(list[end].consequent) &&
+        list[end + 1]?.type === "IfStatement" &&
+        !list[end + 1].alternate
+      )
+        end++;
+      return { chain: list.slice(start, end + 1) };
+    };
+    /** if 사슬이 같은 식을 `===`로 갈래를 하나 남기고 모두 가르는가. */
+    const coveredByChain = (node, split) => {
+      if (
+        node.operator !== "===" ||
+        node.parent.type !== "IfStatement" ||
+        node.parent.test !== node
+      )
+        return false;
+      const subject = sourceCode.getText(split.union);
+      const members = chainOf(node.parent).chain.map((each) =>
+        comparedMember(each.test, subject)
+      );
+      if (members.some((each) => each === undefined)) return false;
+      return split.branches.length - new Set(members).size <= 1;
+    };
+    /** 배열에서 고르는 술어 전체가 이 `===` 비교인가. */
+    const picks = (node) => {
+      if (node.operator !== "===") return false;
+      const fn = node.parent;
+      const body =
+        fn.type === "ArrowFunctionExpression" && fn.body === node
+          ? fn
+          : fn.type === "ReturnStatement" &&
+              fn.parent.type === "BlockStatement" &&
+              fn.parent.body.length === 1 &&
+              /Function/.test(fn.parent.parent.type)
+            ? fn.parent.parent
+            : undefined;
+      const call = body?.parent;
+      if (
+        call?.type !== "CallExpression" ||
+        call.arguments[0] !== body ||
+        call.callee.type !== "MemberExpression" ||
+        !pickingMethods.has(call.callee.property.name)
+      )
+        return false;
+      const receiver = services.getTypeAtLocation(call.callee.object);
+      return checker.isArrayType(receiver) || checker.isTupleType(receiver);
+    };
+    return {
+      BinaryExpression(node) {
+        if (node.operator !== "===" && node.operator !== "!==") return;
+        const split = splitOf(node);
+        if (!split) return;
+        if (
+          (split.union.type === "UnaryExpression" &&
+            split.union.operator === "typeof") ||
+          nodePlatform(split.union)
+        )
+          return;
+        if (coveredByChain(node, split) || picks(node) || predicateResult(node))
+          return;
+        context.report({
+          node,
+          messageId: "folded",
+          data: {
+            count: String(split.branches.length),
+            type: nameOf(services.getTypeAtLocation(split.union)),
+            operator: node.operator,
+            member: sourceCode.getText(split.member),
+          },
+        });
+      },
+    };
+  },
+};
+
 export default {
   rules: {
     "no-assertion-on-parsed-data": noAssertionOnParsedData,
@@ -2248,5 +2480,6 @@ export default {
     "git-path-list-nul": gitPathListNul,
     "no-server-not-running": noServerNotRunning,
     "no-absent-call-as-empty": noAbsentCallAsEmpty,
+    "no-folded-union-branch": noFoldedUnionBranch,
   },
 };

@@ -3275,6 +3275,27 @@ const originCases = [
     value,
     use: (r) => `${r}(process.env, "SETTING", "1");\n`,
   })),
+  // process 자신의 env를 바꾸는 호출.
+  {
+    rule: "tests/no-process-env-change",
+    value: { global: "process", path: [] },
+    use: (r) => `Reflect.set(${r}, "env", {});\n`,
+  },
+  ...[
+    { global: "Object", path: ["defineProperty"] },
+    { global: "Reflect", path: ["deleteProperty"] },
+  ].map((value) => ({
+    rule: "tests/no-process-env-change",
+    value,
+    use: (r) => `${r}(process, "env", { value: {} });\n`,
+  })),
+  // 중단 시한을 담은 옵션 객체.
+  {
+    rule: "tests/no-fixed-time-wait",
+    value: { global: "AbortSignal", path: ["timeout"] },
+    use: (r) =>
+      `const options = { signal: ${r}(200) };\nawait expect(start(options)).rejects.toMatchObject({ name: "TimeoutError" });\n`,
+  },
   // process.kill의 실패 넘기기·finally의 동기 정리·로그만 남기기.
   ...[
     { global: "process", path: ["kill"] },
@@ -3377,6 +3398,27 @@ const originCases = [
     rule: "tests/no-expected-failure",
     value,
     use: (r) => `${r}("saves", async () => {\n  await save();\n});\n`,
+  })),
+  // 미완성 표시(node:test todo, Vitest todo, Playwright fixme)와 node:test의 todo 선택.
+  ...[
+    { global: "it", path: ["todo"] },
+    { module: "vitest", path: ["test", "todo"] },
+    { module: "node:test", path: ["test", "todo"] },
+    { module: "node:test", path: ["it", "todo"] },
+    { module: "@playwright/test", path: ["test", "fixme"] },
+  ].map((value) => ({
+    rule: "tests/no-expected-failure",
+    value,
+    use: (r) => `${r}("saves", async () => {\n  await save();\n});\n`,
+  })),
+  ...[
+    { module: "node:test", path: ["test"] },
+    { module: "node:test", path: ["describe"] },
+  ].map((value) => ({
+    rule: "tests/no-expected-failure",
+    value,
+    use: (r) =>
+      `${r}("saves", { todo: true }, async () => {\n  await save();\n});\n`,
   })),
   // 시험 사이 상태·직렬 모드, 시험마다 도는 hook의 비우기.
   ...[

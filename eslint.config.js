@@ -1,12 +1,15 @@
 import comments from "@eslint-community/eslint-plugin-eslint-comments/configs";
 import js from "@eslint/js";
-import { globSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { defineConfig, globalIgnores } from "eslint/config";
 import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 import productRules from "./scripts/eslint-product-rules.mjs";
+import { targetOf } from "./scripts/eslint-imports.mjs";
 import testRules from "./scripts/eslint-test-rules.mjs";
+import ts from "typescript";
 import {
   codeFormats,
   testFiles,
@@ -61,6 +64,64 @@ const typedTestFiles = globSync(
     exclude: (entry) => /(^|[\\/])node_modules$/.test(entry),
   }
 ).filter((file) => codeFile.test(file));
+/**
+ * Vitest 설정(`vitest*.config.*`)이 `setupFiles`로 가리키는 파일(저장소 기준 경로). 설정 파일을 TypeScript 파서로 읽어 `setupFiles`
+ * 속성의 값을 본다. 설정을 실행하지 않는다(설정은 CI의 보고 환경 변수를 읽어 lint에서 던질 수 있다). 값은 글자 그대로 적은 경로의
+ * 배열만 받고, 그 밖의 값(변수·계산한 경로)은 읽을 수 없어 lint 설정을 읽을 때 던진다. 경로는 설정 폴더 기준 파일이 있으면 그것,
+ * 아니면 패키지 입구(`@babojubot/process/launcher-setup`, Node 해석기로 푼 `targetOf`)다. 둘 다 아니면 던진다. 펼친 값
+ * (`...suiteTest(…)`)이 넣는 `setupFiles`는 따라가지 않는다.
+ */
+function runnerSetupFiles() {
+  const configs = globSync(`**/vitest*.config.${codeFormats}`, {
+    cwd: import.meta.dirname,
+    exclude: (entry) => /(^|[\\/])node_modules$/.test(entry),
+  });
+  return configs.flatMap((config) => {
+    const file = path.join(import.meta.dirname, config);
+    const source = ts.createSourceFile(
+      file,
+      readFileSync(file, "utf8"),
+      ts.ScriptTarget.Latest,
+      true
+    );
+    const values = [];
+    const visit = (node) => {
+      if (
+        ts.isPropertyAssignment(node) &&
+        node.name.getText(source) === "setupFiles"
+      ) {
+        if (
+          !ts.isArrayLiteralExpression(node.initializer) ||
+          !node.initializer.elements.every(ts.isStringLiteralLike)
+        )
+          throw new Error(
+            `${config}: setupFiles must be a list of literal paths for the setup-file lint (tests/no-static-import-in-setup)`
+          );
+        values.push(...node.initializer.elements.map((each) => each.text));
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return values.map((value) => {
+      const local = path.join(path.dirname(config), value);
+      if (existsSync(path.join(import.meta.dirname, local)))
+        return local.replaceAll("\\", "/");
+      const target = targetOf(file, value)?.file;
+      const found = target
+        ? codeFormats
+            .slice(1, -1)
+            .split(",")
+            .map((format) => `${target}.${format}`)
+            .find((each) => existsSync(path.join(import.meta.dirname, each)))
+        : undefined;
+      if (!found)
+        throw new Error(`${config}: setup file ${value} could not be found`);
+      return found;
+    });
+  });
+}
+const setupFiles = [...new Set(runnerSetupFiles())];
+
 // 타입 정보를 만드는 project service는 lint 실행 하나에 하나뿐이어서 처음 만든 설정을 모두 같이 쓴다. 그래서 타입 정보를 쓰는
 // 설정은 모두 이 값을 넘긴다. 어느 프로젝트에도 들지 않는 파일을 받아 줄 기본 프로젝트 목록은 두지 않는다.
 const projectService = true;
@@ -320,6 +381,13 @@ export default defineConfig([
     },
   },
   {
+    // 시험 준비 파일(setupFiles)은 시험 파일보다 먼저 돌아, 거기서 바로 불러온 저장소 모듈은 시험 파일의 대역을 받지 못한다
+    // (CODING_STANDARDS.md#격리). 러너 설정이 가리키는 파일만 골라야 해서 규칙과 파일 목록을 따로 둔다.
+    files: setupFiles,
+    plugins: { tests: testRules },
+    rules: { "tests/no-static-import-in-setup": "error" },
+  },
+  {
     // 시험 코드는 호출 문맥을 공용 도움(callArming: 결함, callAttribution: 실행 시도 귀속)으로만 쓴다(CODING_STANDARDS.md#정리). 가져오는 모든 모양을 공용 가져오기 판정으로 봐야
     // 해서 규칙을 따로 둔다. 문맥을 담는 곳은 그 도움 파일 하나라 이 규칙에서 뺀다.
     files: testFiles,
@@ -349,7 +417,10 @@ export default defineConfig([
     // 비동기 함수를 반환값을 보지 않는 자리(이벤트 listener, `new Promise` executor)에 넘기면 그 실패가 버려지므로 그것도 막는다.
     // 타입 정보는 디스크에 있는 파일에만 생긴다. lint 시험이 lintText로 넣는 없는 경로는 이 규칙을 받지 않는다.
     // node:test의 `test`·`describe`가 돌려주는 Promise는 러너가 기다린다.
+    // 먼저 만든 Promise를 다른 것을 기다린 뒤에야 기다리면 그 사이의 거절이 처리되지 않는다(CODING_STANDARDS.md#단언). Promise인지는
+    // 타입으로만 알 수 있어 이 묶음에 건다.
     files: typedTestFiles,
+    plugins: { tests: testRules },
     languageOptions: {
       parserOptions: {
         projectService,
@@ -371,6 +442,7 @@ export default defineConfig([
         },
       ],
       "@typescript-eslint/no-misused-promises": "error",
+      "tests/no-unmarked-later-await": "error",
     },
   },
   {
@@ -391,6 +463,26 @@ export default defineConfig([
       },
     },
     rules: {
+      "@typescript-eslint/switch-exhaustiveness-check": [
+        "error",
+        { considerDefaultExhaustiveForUnions: true },
+      ],
+    },
+  },
+  {
+    // 셋 이상 갈래의 유니온은 갈래마다 처리를 정한다(CODING_STANDARDS.md#제품-코드). 갈래 수는 타입으로만 알 수 있어 타입 정보가 있는
+    // 모든 코드(제품·개발 스크립트·시험)에 건다. 빠짐없는 switch는 switch-exhaustiveness-check가 본다.
+    files: [...productFiles, ...scriptsOnDisk, ...typedTestFiles],
+    ignores: scriptIgnores.filter((ignore) => !testFiles.includes(ignore)),
+    plugins: { product: productRules },
+    languageOptions: {
+      parserOptions: {
+        projectService,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      "product/no-folded-union-branch": "error",
       "@typescript-eslint/switch-exhaustiveness-check": [
         "error",
         { considerDefaultExhaustiveForUnions: true },
