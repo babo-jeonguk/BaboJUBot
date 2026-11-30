@@ -127,11 +127,14 @@ async function fixture(kind: "echo" | "http") {
   };
 }
 
-function hub(overrides: Partial<RelayHooks> = {}) {
+function hub(
+  overrides: Partial<RelayHooks> = {},
+  owner: Pick<typeof folders, "acquire"> = folders
+) {
   const refused: { host: string; port: number; reason: string }[] = [];
   let research: Destination[] = [];
-  // hub는 그 시험의 소유자가 얻는다: 정리가 hub를 닫아 연 중계를 모두 닫는다(닫은 hub는 새 중계를 열지 않는다).
-  const relays = folders.acquire(
+  // hub는 그 시험의 소유자(기본: 이 파일의 소유자)가 얻는다: 정리가 hub를 닫아 연 중계를 모두 닫는다(닫은 hub는 새 중계를 열지 않는다).
+  const relays = owner.acquire(
     () => createRelayHub(),
     (made) => within(made.close(), 5_000, "the hub did not close"),
     "the relay hub"
@@ -1303,6 +1306,47 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     expect(failedAt).toEqual([socketOf(relay, relaySockets.egress)]);
     expect(existsSync(relay.directory)).toBe(true);
     expect(warned.mock.calls).toEqual([[keptWarning(relay, "EBUSY")]]);
+  });
+
+  // 닫기 결함이 남긴 폴더의 지우기는 소유자의 마지막 단계가 모든 놓기·판정이 실패 없이 끝났을 때만 한다. 결함의 판정이 맞아도 그 시험의
+  // 다른 놓기가 실패하면 폴더를 남긴다(#286 PR 3b-3b-2 외부 리뷰 5회차 권고 B, SPEC-1-R4의 통합 장면).
+  it("keeps the folders a relay close fault named when another release of the same owner fails", async () => {
+    // 이 시험의 정리 대신, 시험이 직접 부르는 정리를 가진 소유자에 hub·결함·실패하는 놓기를 맡긴다.
+    let cleanup!: () => Promise<void>;
+    const owner = testFolders((run) => {
+      cleanup = run;
+    });
+    // 본문이 정리를 부르기 전에 실패해도 얻은 것이 남지 않게 같은 정리를 시험 끝에도 건다(이미 돈 정리는 다시 돌아도 아무것도 하지 않는다).
+    onTestFinished(() => cleanup());
+    const warned = vi.spyOn(console, "warn");
+    onTestFinished(() => warned.mockRestore());
+    const { relays } = hub({}, owner);
+    const relay = relays.open({ identity, required: [] });
+    await ready(relay);
+    const { failedAt } = failingRelayCloses(
+      owner,
+      (address) => address === socketOf(relay, relaySockets.egress),
+      () => relay.close()
+    );
+    const other = new Error("another release of the test failed");
+    owner.acquire(
+      () => undefined,
+      async () => {
+        throw other;
+      },
+      "a release that fails"
+    );
+    await expect(
+      within(relay.close(), 5_000, "the relay did not close")
+    ).rejects.toMatchObject(keptFolder(relay, "EBUSY"));
+    // 판정은 맞으므로(대역이 실패시킨 닫기만으로 거절) 정리의 실패는 그 놓기의 실패 하나다. 폴더는 남는다.
+    await expect(
+      within(cleanup(), 10_000, "the cleanup did not end")
+    ).rejects.toBe(other);
+    expect(failedAt).toEqual([socketOf(relay, relaySockets.egress)]);
+    expect(existsSync(relay.directory)).toBe(true);
+    // 남긴 폴더는 이 파일의 소유자가 지운다.
+    folders.adopt(relay.directory);
   });
 
   // 닫기가 거절할 수 있게 된 뒤 그 호출자를 함께 점검했다(#264 외부 리뷰 5회차 STD-4). 열지 못해 스스로 닫는 중계는 닫기 실패를
