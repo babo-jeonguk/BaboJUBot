@@ -411,9 +411,13 @@ async function supervise(
           resolve({ code: null, signal: null, error })
         );
       });
+      // 출력이 닫힌 때. 거절하지 않는 gate다: 실행기는 resolve를 넘기기만 하고 사건은 밖에서 건다.
+      /** @type {(closed: boolean) => void} */
+      let markClosed = () => {};
       const closed = new Promise((resolve) => {
-        child.once("close", () => resolve(true));
+        markClosed = resolve;
       });
+      child.once("close", () => markClosed(true));
       let exit = await within(exited, limit);
       const overrun = !exit;
       if (!exit) exit = await forceStop(child, exited, graceMs);
