@@ -6,7 +6,7 @@
 // (https://nodejs.org/api/async_context.html#class-asynclocalstorage). 그래서 앞 시험이 시작한 늦은 일은 앞 시험의 값(또는 없음)을
 // 보고, 이 시험의 값에 걸리지 않는다.
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Acquire, Release } from "./test-folders.ts";
+import type { Acquire, Release } from "./acquire-types.ts";
 
 /** 무장을 맡는 시험 자원의 소유자(`testFolders`): 정리의 첫 동기 단계에서 무장을 끝내고, 무장의 문맥에서 얻는 것을 받는다. */
 export type ArmingOwner = {

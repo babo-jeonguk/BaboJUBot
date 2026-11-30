@@ -76,25 +76,28 @@ export async function withinDeadline<T>(
   const end = Date.now() + ms;
   /** 지금 기다리는 단계들(같은 이름이 여럿일 수 있어 항목마다 객체 하나). */
   const waiting: { stage: string }[] = [];
-  const expired = Promise.withResolvers<never>();
   /** 기한이 지난 실패. 그 뒤에 시작한 대기는 이미 끝난 대상을 기다려도 이것으로 거절한다. */
   let passed: Error | undefined;
-  const timer = realSetTimeout(() => {
-    const stages = waiting.map(({ stage }) => stage).join("; ");
-    passed = new Error(
-      `${what} within ${ms} ms${stages ? ` (${stages})` : ""}`
-    );
-    expired.reject(passed);
-  }, ms);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // 이 파일은 ES2024 API(`Promise.withResolvers`)를 쓰지 않는다: 화면 패키지의 타입 검사(ES2023)가 `/test-support`를 거쳐 읽는다.
+  const expired = new Promise<never>((_, reject) => {
+    timer = realSetTimeout(() => {
+      const stages = waiting.map(({ stage }) => stage).join("; ");
+      passed = new Error(
+        `${what} within ${ms} ms${stages ? ` (${stages})` : ""}`
+      );
+      reject(passed);
+    }, ms);
+  });
   const deadline: Deadline = {
     async within(promise, stage) {
       // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다(나중의 거절이 아무도 받지 않은 거절로
       // 남지 않게). 지난 실패를 앞에 두어, 이미 끝난 `promise`가 있어도 그 실패가 먼저다.
-      if (passed) return Promise.race([expired.promise, promise]);
+      if (passed) return Promise.race([expired, promise]);
       const entry = { stage };
       waiting.push(entry);
       try {
-        return await Promise.race([promise, expired.promise]);
+        return await Promise.race([promise, expired]);
       } finally {
         waiting.splice(waiting.indexOf(entry), 1);
       }
@@ -104,7 +107,7 @@ export async function withinDeadline<T>(
   try {
     return await Promise.race([
       Promise.resolve().then(() => run(deadline)),
-      expired.promise,
+      expired,
     ]);
   } finally {
     realClearTimeout(timer);
