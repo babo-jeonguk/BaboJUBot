@@ -78,12 +78,26 @@ export function gapOutcome(
     ["ENOTSUP", "EOPNOTSUPP", "ENOSYS"].includes(code) ||
     // Windows의 ERROR_INVALID_FUNCTION(libuv EISDIR): FAT32는 링크·hard link·정션을 만들지 못한다.
     (platform === "win32" && code === "EISDIR") ||
-    // symlink(2)의 EPERM은 링크를 지원하지 않는 파일 시스템뿐이다. link(2)의 EPERM은 권한 정책일 수도 있고,
-    // Windows의 EPERM은 링크 권한이 없는 계정이다.
-    (feature === "symlink" && platform !== "win32" && code === "EPERM") ||
-    // SMB 공유: 만든 정션을 운영체제가 보지 못한다.
-    (feature === "junction" && code === "INVISIBLE");
+    absentByFeature(feature, code, platform);
   return absent ? "n/a" : "unverified";
+}
+/** 기능마다 그 기능에만 있는 "없음"의 근거. */
+function absentByFeature(
+  feature: keyof FeatureGaps,
+  code: string,
+  platform: NodeJS.Platform
+): boolean {
+  switch (feature) {
+    // symlink(2)의 EPERM은 링크를 지원하지 않는 파일 시스템뿐이다. Windows의 EPERM은 링크 권한이 없는 계정이다.
+    case "symlink":
+      return platform !== "win32" && code === "EPERM";
+    // link(2)의 EPERM은 권한 정책일 수도 있어 근거가 아니다.
+    case "hardLink":
+      return false;
+    // SMB 공유: 만든 정션을 운영체제가 보지 못한다.
+    case "junction":
+      return code === "INVISIBLE";
+  }
 }
 /**
  * 만든 정션을 lstat한 결과. 링크로 보이면 "", 운영체제가 보지 못하면(ENOENT) INVISIBLE, 그 밖의 오류는 그 코드,
