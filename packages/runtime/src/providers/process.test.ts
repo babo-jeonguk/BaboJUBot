@@ -80,8 +80,14 @@ it("skips lines that are not JSON and keeps reading", async () => {
 });
 
 it("logs only the exit code of a failed run, never its error output", async () => {
-  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-  onTestFinished(() => warned.mockRestore());
+  // 기록만 하고 출력은 그대로 두는 관찰 spy. 복원은 이 시험의 정리(`folders`)가 맡는다(PR #306 4회차 STD-9).
+  const warned = folders.acquire(
+    () => vi.spyOn(console, "warn"),
+    async (spy) => {
+      spy.mockRestore();
+    },
+    "console.warn observation spy"
+  );
   // 32자보다 짧은 계정 식별자·토큰도 서버 로그에 남지 않아야 한다(PR #306 3회차 STD-7). 오류 출력은 판단에만 쓰고 `done.stderr`로만 넘긴다.
   const { exit } = await run(
     `process.stderr.write("account acct-7f3a token sk-short-secret\\n"); process.exitCode = 3;`

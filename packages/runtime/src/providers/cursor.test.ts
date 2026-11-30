@@ -1,4 +1,4 @@
-import { access, writeFile } from "node:fs/promises";
+import { access, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -49,143 +49,113 @@ const allowed = {
   },
 };
 
-/** 정확한 CLI 인자 배열을 검증하는 가짜 `agent status`를 만든다. 출력 직후 `process.exit()` 대신 `process.exitCode`로 자연 종료한다. */
-async function createStatusFixture(root: string): Promise<string> {
+/** 가짜 `agent status --format json`의 답: stdout·stderr와 종료 코드. */
+type StatusAnswer = { stdout?: string; stderr?: string; code?: number };
+const json = (value: unknown) => `${JSON.stringify(value)}\n`;
+const statusAnswers = {
+  "ready-json": {
+    stdout: json({ isAuthenticated: true, email: "user@example.com" }),
+  },
+  "ready-status-field": { stdout: json({ status: "authenticated" }) },
+  "ready-both-fields": {
+    stdout: json({ isAuthenticated: true, status: "authenticated" }),
+  },
+  "signed-out-json": {
+    stdout: json({ isAuthenticated: false, status: "unauthenticated" }),
+  },
+  "signed-out-status-field": { stdout: json({ status: "unauthenticated" }) },
+  "signed-out-json-nonzero": {
+    stdout: json({ isAuthenticated: false }),
+    code: 1,
+  },
+  // 아래는 모두 판정할 수 없는 답이다.
+  "unknown-status": { stdout: json({ status: "unknown" }) },
+  "no-auth-field": { stdout: json({ email: "user@example.com" }) },
+  "conflict-bool-status": {
+    stdout: json({ isAuthenticated: true, status: "unauthenticated" }),
+  },
+  "wrong-type-bool": { stdout: json({ isAuthenticated: "true" }) },
+  "array-wrapped": { stdout: json([{ isAuthenticated: true }]) },
+  "nested-ready": { stdout: json({ outer: { isAuthenticated: true } }) },
+  "ready-with-message": {
+    stdout: json({ isAuthenticated: true, message: "Welcome back" }),
+  },
+  "ready-with-null-error": {
+    stdout: json({ isAuthenticated: true, error: null }),
+  },
+  "signed-out-with-ready-message": {
+    stdout: json({ isAuthenticated: false, message: "You are logged in." }),
+  },
+  "signed-out-with-error": {
+    stdout: json({ isAuthenticated: false, error: "Not logged in" }),
+  },
+  "two-json-lines": {
+    stdout: json({ level: "info" }) + json({ isAuthenticated: true }),
+  },
+  "plain-ready": { stdout: "You are logged in.\n" },
+  "plain-logged-in-as": { stdout: "Logged in as alice@example.com\n" },
+  "false-then-ready": { stdout: "false\nYou are logged in.\n" },
+  "ready-on-stderr": { stderr: json({ isAuthenticated: true }) },
+  "signed-out-on-stderr": { stderr: json({ isAuthenticated: false }) },
+  "ready-with-stderr-401": {
+    stdout: json({ isAuthenticated: true }),
+    stderr: "401 Unauthorized\n",
+  },
+  "ready-with-stderr-notice": {
+    stdout: json({ isAuthenticated: true }),
+    stderr: "warning: authentication cache refreshed\n",
+  },
+  "signed-out-with-stderr": {
+    stdout: json({ isAuthenticated: false }),
+    stderr: "Not logged in\n",
+  },
+  "format-rejected": {
+    stderr: "error: unknown option '--format'\n",
+    code: 2,
+  },
+  "signed-out-plain-nonzero": { stderr: "Not logged in\n", code: 1 },
+  "ready-json-nonzero": { stdout: json({ isAuthenticated: true }), code: 1 },
+  broken: { stderr: "internal failure\n", code: 2 },
+} satisfies Record<string, StatusAnswer>;
+type StatusMode = keyof typeof statusAnswers;
+
+/**
+ * 가짜 `agent status`를 만든다. `status --format json`에는 고른 답을 내고, 그 밖의 인자에는 `You are logged in.`을 내고 끝나
+ * 평문 재시도가 없다는 것을 판정 결과와 호출 기록 양쪽으로 드러낸다. 받은 인자는 모두 `calls`에 한 줄씩 남긴다.
+ * 출력 직후 `process.exit()` 대신 `process.exitCode`로 자연 종료한다.
+ */
+async function createStatusFixture(
+  root: string
+): Promise<{ program: string; calls: string }> {
   const program = path.join(root, "cursor-status.mjs");
+  const calls = path.join(root, "cursor-status-calls.jsonl");
   await writeFile(
     program,
     [
+      "import { appendFileSync } from 'node:fs';",
+      `const answers = ${JSON.stringify(statusAnswers)};`,
       "const [mode, ...args] = process.argv.slice(2);",
-      "const statusJson = JSON.stringify(args) === JSON.stringify(['status','--format','json']);",
-      "const statusPlain = JSON.stringify(args) === JSON.stringify(['status']);",
-      "if (mode === 'ready-json' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: true, email: 'user@example.com' }));",
-      "} else if (mode === 'ready-status-field' && statusJson) {",
-      "  console.log(JSON.stringify({ status: 'authenticated' }));",
-      "} else if (mode === 'ready-plain-logged-in-as' && statusJson) {",
-      "  console.log('Logged in as alice@example.com');",
-      "} else if (mode === 'signed-out-json' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: false, status: 'unauthenticated' }));",
-      "} else if (mode === 'signed-out-json-stderr' && statusJson) {",
-      "  console.error(JSON.stringify({ isAuthenticated: false }));",
-      "} else if (mode === 'signed-out-json-nonzero' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: false }));",
-      "  process.exitCode = 1;",
-      "} else if (mode === 'signed-out-error-json-nonzero' && statusJson) {",
-      "  console.error(JSON.stringify({ error: 'Authentication required' }));",
-      "  process.exitCode = 1;",
-      "} else if (mode === 'unknown-json' && statusJson) {",
-      "  console.log(JSON.stringify({ status: 'unknown' }));",
-      "} else if (mode === 'unknown-json-auth-note' && statusJson) {",
-      "  console.log(JSON.stringify({ status: 'ok', message: 'Authentication method: oauth' }));",
-      "} else if (mode === 'conflict-bool-status' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: true, status: 'unauthenticated' }));",
-      "} else if (mode === 'wrong-type-bool-status' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: 'false', status: 'authenticated' }));",
-      "} else if (mode === 'array-wrapped-ready' && statusJson) {",
-      "  console.log(JSON.stringify([{ isAuthenticated: true }]));",
-      "} else if (mode === 'nested-ready' && statusJson) {",
-      "  console.log(JSON.stringify({ outer: { isAuthenticated: true } }));",
-      "} else if (mode === 'conflict-stdout-stderr' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: true }));",
-      "  console.error('Not logged in');",
-      "} else if (mode === 'conflict-signed-out-vs-ready-stderr' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: false }));",
-      "  console.error(JSON.stringify({ isAuthenticated: true }));",
-      "} else if (mode === 'conflict-ready-vs-invalid-stderr-json' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: true }));",
-      "  console.error(JSON.stringify({ isAuthenticated: true, status: 'unauthenticated' }));",
-      "} else if (mode === 'ambiguous-plain-sentence' && statusJson) {",
-      "  console.log('Check whether you are logged in.');",
-      "} else if (mode === 'ambiguous-conditional-plain' && statusJson) {",
-      "  console.log('You are logged in if the account is configured.');",
-      "} else if (mode === 'ambiguous-example-plain' && statusJson) {",
-      "  console.log('Logged in as an example only.');",
-      "} else if (mode === 'ambiguous-sample-plain' && statusJson) {",
-      "  console.log('Authenticated with a sample account.');",
-      "} else if (mode === 'format-rejected' && statusJson) {",
-      "  console.error(\"error: unknown option '--format'\");",
-      "  process.exitCode = 2;",
-      "} else if (mode === 'format-rejected' && statusPlain) {",
-      "  console.log('You are logged in.');",
-      "} else if (mode === 'format-rejected-auth-note' && statusJson) {",
-      "  console.error(\"error: unknown option '--format'\");",
-      "  process.exitCode = 2;",
-      "} else if (mode === 'format-rejected-auth-note' && statusPlain) {",
-      "  console.log('You are logged in.');",
-      "  console.log('Authentication method: oauth');",
-      "  console.error('warning: authentication cache refreshed');",
-      "} else if (mode === 'unrelated-invalid-and-format' && statusJson) {",
-      "  console.error('invalid config');",
-      "  console.error('Usage: agent status [--format json]');",
-      "  process.exitCode = 2;",
-      "} else if (mode === 'unrelated-invalid-and-format' && statusPlain) {",
-      "  console.log('You are logged in.');",
-      "} else if (mode === 'same-line-non-option-format' && statusJson) {",
-      "  console.error('Invalid configuration while processing --format');",
-      "  process.exitCode = 2;",
-      "} else if (mode === 'same-line-non-option-format' && statusPlain) {",
-      "  console.log('You are logged in.');",
-      "} else if (mode === 'signed-out-plain' && statusJson) {",
-      "  console.error('Not logged in');",
-      "  process.exitCode = 1;",
-      "} else if (mode === 'auth-required' && statusJson) {",
-      "  console.error('Authentication required.');",
-      "  process.exitCode = 1;",
-      "} else if (mode === 'nonzero-array-401' && statusJson) {",
-      "  console.log(JSON.stringify([{ accountId: 401 }]));",
-      "  process.exitCode = 1;",
-      "} else if (mode === 'nonzero-mixed-json-plain' && statusJson) {",
-      "  console.error(JSON.stringify({ level: 'error' }) + '\\nNot logged in');",
-      "  process.exitCode = 1;",
-      "} else if (mode === 'nonzero-auth-note' && statusJson) {",
-      "  console.error('Authentication cache refreshed');",
-      "  process.exitCode = 2;",
-      "} else if (mode === 'nonzero-multi-json' && statusJson) {",
-      "  console.log(JSON.stringify({ level: 'info' }) + '\\n' + JSON.stringify({ isAuthenticated: false }));",
-      "  process.exitCode = 1;",
-      "} else if (mode === 'nonzero-positive-json' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: true }));",
-      "  process.exitCode = 1;",
-      "} else if (mode === 'nonzero-positive-plain' && statusJson) {",
-      "  console.log('You are logged in.');",
-      "  console.error('internal failure');",
-      "  process.exitCode = 2;",
-      "} else if (mode === 'false-then-ready' && statusJson) {",
-      "  console.log('false\\nYou are logged in.');",
-      "} else if (mode === 'placeholder-question' && statusJson) {",
-      "  console.log('Logged in as ?');",
-      "} else if (mode === 'placeholder-angle' && statusJson) {",
-      "  console.log('Logged in as <account>');",
-      "} else if (mode === 'ready-json-stderr-401' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: true }));",
-      "  console.error('401 Unauthorized');",
-      "} else if (mode === 'ready-json-multiline-error' && statusJson) {",
-      "  console.log(JSON.stringify({ isAuthenticated: true, error: 'Not logged in\\nRun agent login' }));",
-      "} else if (mode === 'ready-json-unknown-error' && statusJson) {",
-      "  console.log(JSON.stringify({ error: 'rate limited' }));",
-      "} else if (mode === 'format-version-rejected' && statusJson) {",
-      "  console.error(\"error: unknown option '--format-version'\");",
-      "  process.exitCode = 2;",
-      "} else if (mode === 'format-version-rejected' && statusPlain) {",
-      "  console.log('You are logged in.');",
-      "} else if (mode === 'quoted-format-rejection' && statusJson) {",
-      "  console.error(JSON.stringify({ message: 'unknown option --format' }));",
-      "  process.exitCode = 2;",
-      "} else if (mode === 'quoted-format-rejection' && statusPlain) {",
-      "  console.log('You are logged in.');",
-      "} else if (mode === 'stderr-ready-json' && statusJson) {",
-      "  console.error(JSON.stringify({ isAuthenticated: true }));",
-      "} else if (mode === 'broken' && statusJson) {",
-      "  console.error('internal failure');",
-      "  process.exitCode = 2;",
+      `appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');`,
+      "const answer = Object.hasOwn(answers, mode) ? answers[mode] : undefined;",
+      "if (answer && JSON.stringify(args) === JSON.stringify(['status', '--format', 'json'])) {",
+      "  if (answer.stdout) process.stdout.write(answer.stdout);",
+      "  if (answer.stderr) process.stderr.write(answer.stderr);",
+      "  process.exitCode = answer.code ?? 0;",
       "} else {",
-      "  process.exitCode = 9;",
+      "  process.stdout.write('You are logged in.\\n');",
       "}",
       "",
     ].join("\n")
   );
-  return program;
+  return { program, calls };
+}
+
+/** 가짜가 받은 인자 목록들. */
+async function statusCalls(calls: string): Promise<unknown[]> {
+  return (await readFile(calls, "utf8"))
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line): unknown => JSON.parse(line));
 }
 
 /** 자식이 요청을 보낼 때 `onHit`을 실행하고 즉시 응답하는 1회용 HTTP 게이트를 연다. */
@@ -403,72 +373,54 @@ describe("Cursor Agent ACP", () => {
 });
 
 describe("Cursor readiness", () => {
-  it("accepts verified authenticated JSON and exact single-token plain status lines", async () => {
-    const root = await folders.make("cursor-ready-");
-    const program = await createStatusFixture(root);
-    const signal = new AbortController().signal;
-    for (const [id, mode] of [
-      ["cursor-ready-bool", "ready-json"],
-      ["cursor-ready-status", "ready-status-field"],
-      ["cursor-ready-plain-as", "ready-plain-logged-in-as"],
-    ] as const) {
-      const provider = createCursorProvider({
-        dataDir: root,
-        id,
-        command: [process.execPath, program, mode],
-      });
-      await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-        status: "ready",
-        reason: null,
-      });
-    }
+  /** 모드마다 새 연결로 준비 확인을 돌려 결과를 모은다. */
+  const checkModes = async (
+    prefix: string,
+    modes: readonly StatusMode[]
+  ): Promise<{ results: [string, unknown][]; calls: unknown[] }> => {
+    const root = await folders.make(prefix);
+    const fixture = await createStatusFixture(root);
+    const results: [string, unknown][] = [];
+    for (const mode of modes)
+      results.push([
+        mode,
+        await createCursorProvider({
+          dataDir: root,
+          id: `cursor-${mode}`,
+          command: [process.execPath, fixture.program, mode],
+        }).adapter.checkReadiness(new AbortController().signal),
+      ]);
+    return { results, calls: await statusCalls(fixture.calls) };
+  };
+
+  it("accepts only a known authenticated status object with nothing on stderr", async () => {
+    const modes = [
+      "ready-json",
+      "ready-status-field",
+      "ready-both-fields",
+    ] as const;
+    const { results } = await checkModes("cursor-ready-", modes);
+    expect(results).toEqual(
+      modes.map((mode) => [mode, { status: "ready", reason: null }])
+    );
   });
 
-  it("falls back to plain status when the CLI rejects --format", async () => {
-    const root = await folders.make("cursor-plain-");
-    const program = await createStatusFixture(root);
-    const signal = new AbortController().signal;
-    for (const [id, mode] of [["cursor-plain", "format-rejected"]] as const) {
-      const provider = createCursorProvider({
-        dataDir: root,
-        id,
-        command: [process.execPath, program, mode],
-      });
-      await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-        status: "ready",
-        reason: null,
-      });
-    }
+  it("reports product_login_missing only for a known unauthenticated status object", async () => {
+    const modes = [
+      "signed-out-json",
+      "signed-out-status-field",
+      "signed-out-json-nonzero",
+    ] as const;
+    const { results } = await checkModes("cursor-signed-out-", modes);
+    expect(results).toEqual(
+      modes.map((mode) => [
+        mode,
+        { status: "not_ready", reason: "product_login_missing" },
+      ])
+    );
   });
 
-  it("reports product_login_missing for signed-out JSON (exit 0 and non-zero), plain refusals, and auth errors", async () => {
-    const root = await folders.make("cursor-signed-out-");
-    const program = await createStatusFixture(root);
-    const signal = new AbortController().signal;
-    for (const [id, mode] of [
-      ["cursor-out", "signed-out-json"],
-      ["cursor-out-stderr-json", "signed-out-json-stderr"],
-      ["cursor-out-nonzero", "signed-out-json-nonzero"],
-      ["cursor-out-error-nonzero", "signed-out-error-json-nonzero"],
-      ["cursor-plain-out", "signed-out-plain"],
-      ["cursor-auth", "auth-required"],
-    ] as const) {
-      const provider = createCursorProvider({
-        dataDir: root,
-        id,
-        command: [process.execPath, program, mode],
-      });
-      await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-        status: "not_ready",
-        reason: "product_login_missing",
-      });
-    }
-  });
-
-  it("fails closed with check_failed and exact warnings on conflicting, malformed, ambiguous, or non-zero status output", async () => {
-    const root = await folders.make("cursor-fail-closed-");
-    const program = await createStatusFixture(root);
-    const signal = new AbortController().signal;
+  it("fails closed on every other answer and never retries with plain status", async () => {
     const warnSpy = folders.acquire(
       () => vi.spyOn(console, "warn"),
       async (spy) => {
@@ -476,187 +428,50 @@ describe("Cursor readiness", () => {
       },
       "console.warn observation spy"
     );
-
+    // 예전에는 평문 상태 줄·평문 재시도·stderr의 상태·문구 필드를 해석했다. 리뷰마다 새 모양이 나와 알려진 JSON 상태 객체만 받는다(PR #306 4회차 범위 축소).
     const cases = [
-      [
-        "cursor-unknown",
-        "unknown-json",
-        "[provider] the cursor-unknown readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-unknown-note",
-        "unknown-json-auth-note",
-        "[provider] the cursor-unknown-note readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-conflict-bool",
-        "conflict-bool-status",
-        "[provider] the cursor-conflict-bool readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-wrong-type",
-        "wrong-type-bool-status",
-        "[provider] the cursor-wrong-type readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-array-ready",
-        "array-wrapped-ready",
-        "[provider] the cursor-array-ready readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-nested-ready",
-        "nested-ready",
-        "[provider] the cursor-nested-ready readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-conflict-streams",
-        "conflict-stdout-stderr",
-        "[provider] the cursor-conflict-streams readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-conflict-reverse",
-        "conflict-signed-out-vs-ready-stderr",
-        "[provider] the cursor-conflict-reverse readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-conflict-invalid-stderr",
-        "conflict-ready-vs-invalid-stderr-json",
-        "[provider] the cursor-conflict-invalid-stderr readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-ambiguous-plain",
-        "ambiguous-plain-sentence",
-        "[provider] the cursor-ambiguous-plain readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-ambiguous-conditional",
-        "ambiguous-conditional-plain",
-        "[provider] the cursor-ambiguous-conditional readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-ambiguous-example",
-        "ambiguous-example-plain",
-        "[provider] the cursor-ambiguous-example readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-ambiguous-sample",
-        "ambiguous-sample-plain",
-        "[provider] the cursor-ambiguous-sample readiness check returned an unexpected response",
-      ],
-      // 예전에는 ready였다: 상태 줄 뒤의 안내 줄과 stderr 경고가 섞인 출력은 하나의 확인된 상태 응답이 아니다(PR #306 3회차 SPEC-1).
-      [
-        "cursor-plain-note",
-        "format-rejected-auth-note",
-        "[provider] the cursor-plain-note readiness check returned an unexpected response",
-      ],
-      // 전체 출력 단위의 반례(PR #306 3회차 SPEC-1).
-      [
-        "cursor-false-then-ready",
-        "false-then-ready",
-        "[provider] the cursor-false-then-ready readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-placeholder-question",
-        "placeholder-question",
-        "[provider] the cursor-placeholder-question readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-placeholder-angle",
-        "placeholder-angle",
-        "[provider] the cursor-placeholder-angle readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-ready-stderr-401",
-        "ready-json-stderr-401",
-        "[provider] the cursor-ready-stderr-401 readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-ready-multiline-error",
-        "ready-json-multiline-error",
-        "[provider] the cursor-ready-multiline-error readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-unknown-error",
-        "ready-json-unknown-error",
-        "[provider] the cursor-unknown-error readiness check returned an unexpected response",
-      ],
-      // `--format` 거절이 아닌 첫 실패는 평문 재시도로 덮지 않는다(PR #306 3회차 STD-4·SPEC-1).
-      [
-        "cursor-format-version",
-        "format-version-rejected",
-        "[provider] the cursor-format-version readiness check failed (exit 2)",
-      ],
-      [
-        "cursor-quoted-format",
-        "quoted-format-rejection",
-        "[provider] the cursor-quoted-format readiness check failed (exit 2)",
-      ],
-      [
-        "cursor-stderr-ready",
-        "stderr-ready-json",
-        "[provider] the cursor-stderr-ready readiness check returned an unexpected response",
-      ],
-      [
-        "cursor-no-fallback-lines",
-        "unrelated-invalid-and-format",
-        "[provider] the cursor-no-fallback-lines readiness check failed (exit 2)",
-      ],
-      [
-        "cursor-no-fallback-same-line",
-        "same-line-non-option-format",
-        "[provider] the cursor-no-fallback-same-line readiness check failed (exit 2)",
-      ],
-      [
-        "cursor-nonzero-array-401",
-        "nonzero-array-401",
-        "[provider] the cursor-nonzero-array-401 readiness check failed (exit 1)",
-      ],
-      [
-        "cursor-nonzero-mixed",
-        "nonzero-mixed-json-plain",
-        "[provider] the cursor-nonzero-mixed readiness check failed (exit 1)",
-      ],
-      [
-        "cursor-nonzero-auth-note",
-        "nonzero-auth-note",
-        "[provider] the cursor-nonzero-auth-note readiness check failed (exit 2)",
-      ],
-      [
-        "cursor-nonzero-multi-json",
-        "nonzero-multi-json",
-        "[provider] the cursor-nonzero-multi-json readiness check failed (exit 1)",
-      ],
-      [
-        "cursor-nonzero-json",
-        "nonzero-positive-json",
-        "[provider] the cursor-nonzero-json readiness check failed (exit 1)",
-      ],
-      [
-        "cursor-nonzero-plain",
-        "nonzero-positive-plain",
-        "[provider] the cursor-nonzero-plain readiness check failed (exit 2)",
-      ],
-      [
-        "cursor-broken",
-        "broken",
-        "[provider] the cursor-broken readiness check failed (exit 2)",
-      ],
+      ["unknown-status", 0],
+      ["no-auth-field", 0],
+      ["conflict-bool-status", 0],
+      ["wrong-type-bool", 0],
+      ["array-wrapped", 0],
+      ["nested-ready", 0],
+      ["ready-with-message", 0],
+      ["ready-with-null-error", 0],
+      ["signed-out-with-ready-message", 0],
+      ["signed-out-with-error", 0],
+      ["two-json-lines", 0],
+      ["plain-ready", 0],
+      ["plain-logged-in-as", 0],
+      ["false-then-ready", 0],
+      ["ready-on-stderr", 0],
+      ["signed-out-on-stderr", 0],
+      ["ready-with-stderr-401", 0],
+      ["ready-with-stderr-notice", 0],
+      ["signed-out-with-stderr", 0],
+      ["format-rejected", 2],
+      ["signed-out-plain-nonzero", 1],
+      ["ready-json-nonzero", 1],
+      ["broken", 2],
     ] as const;
-
-    for (const [id, mode] of cases) {
-      const provider = createCursorProvider({
-        dataDir: root,
-        id,
-        command: [process.execPath, program, mode],
-      });
-      await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-        status: "not_ready",
-        reason: "check_failed",
-      });
-    }
-    expect(warnSpy.mock.calls).toEqual(
-      cases.map(([, , expectedWarning]) => [expectedWarning])
+    const { results, calls } = await checkModes(
+      "cursor-fail-closed-",
+      cases.map(([mode]) => mode)
     );
+    expect(results).toEqual(
+      cases.map(([mode]) => [
+        mode,
+        { status: "not_ready", reason: "check_failed" },
+      ])
+    );
+    expect(warnSpy.mock.calls).toEqual(
+      cases.map(([mode, code]) => [
+        code === 0
+          ? `[provider] the cursor-${mode} readiness check returned an unexpected response`
+          : `[provider] the cursor-${mode} readiness check failed (exit ${code})`,
+      ])
+    );
+    expect(calls).toEqual(cases.map(() => ["status", "--format", "json"]));
   });
 
   it("reports program_missing when the binary does not exist", async () => {
@@ -764,7 +579,7 @@ describe("Cursor ACP model discovery", () => {
       body: [
         "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
         "  else if (msg.method === 'session/new') {",
-        "    out({ method: 'session/update', params: { sessionId: 'probe-2', update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'agent', options: [{ value: 'agent', name: 'Agent' }] }, { id: 'model', category: 'model', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Auto' }, { group: 'Featured', name: 'Featured', options: [{ value: 'composer-2.5', name: 'Composer 2.5' }, { value: 'm'.repeat(200), name: 'Longest id' }] }] }] } } });",
+        "    out({ method: 'session/update', params: { sessionId: 'probe-2', update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'agent', options: [{ value: 'agent', name: 'Agent' }] }, { id: 'model', category: 'model', type: 'select', currentValue: 'default', options: [{ group: 'Default', name: 'Default', options: [{ value: 'default', name: 'Auto' }] }, { group: 'Featured', name: 'Featured', options: [{ value: 'composer-2.5', name: 'Composer 2.5' }, { value: 'm'.repeat(200), name: 'Longest id' }] }] }] } } });",
         "    out({ id: msg.id, result: { sessionId: 'probe-2', configOptions: [] } });",
         "  }",
         "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, error: { code: -32601, message: 'Method not found' } });",
@@ -821,6 +636,7 @@ describe("Cursor ACP model discovery", () => {
             {
               id: "model",
               category: "model",
+              type: "select",
               options: [
                 { value: "default", name: "Auto" },
                 { value: "", name: "Broken" },
@@ -841,6 +657,7 @@ describe("Cursor ACP model discovery", () => {
             {
               id: "model",
               category: "model",
+              type: "select",
               options: [
                 { value: "default", name: "Auto" },
                 { group: "Featured", options: [{ value: "composer-2.5" }] },
@@ -868,6 +685,7 @@ describe("Cursor ACP model discovery", () => {
           configOptions: [
             {
               category: "model",
+              type: "select",
               id: 123,
               options: [{ value: "default", name: "Auto" }],
             },
@@ -885,6 +703,7 @@ describe("Cursor ACP model discovery", () => {
           configOptions: [
             {
               category: "model",
+              type: "select",
               options: [{ value: "default", name: "Auto" }],
             },
           ],
@@ -901,11 +720,13 @@ describe("Cursor ACP model discovery", () => {
           configOptions: [
             {
               category: "model",
+              type: "select",
               id: "model-a",
               options: [{ value: "default", name: "Auto" }],
             },
             {
               category: "model",
+              type: "select",
               id: "model-b",
               options: [{ value: "composer-2.5", name: "Composer 2.5" }],
             },
@@ -944,6 +765,7 @@ describe("Cursor ACP model discovery", () => {
             {
               id: "model",
               category: "model",
+              type: "select",
               options: [{ value: "default", name: "Auto", options: [] }],
             },
           ],
@@ -958,6 +780,7 @@ describe("Cursor ACP model discovery", () => {
             {
               id: "model",
               category: "model",
+              type: "select",
               options: [
                 {
                   group: "Featured",
@@ -979,6 +802,7 @@ describe("Cursor ACP model discovery", () => {
             {
               id: "model",
               category: "model",
+              type: "select",
               options: [{ value: "m".repeat(201), name: "Too long" }],
             },
           ],
@@ -1011,6 +835,66 @@ describe("Cursor ACP model discovery", () => {
           },
         },
       ],
+      // 모델 항목을 가르는 필드가 깨진 항목, 고르기가 아닌 모델 항목, 선택지와 묶음을 섞은 목록(PR #306 4회차).
+      [
+        "non-model-entry-bad-category",
+        {
+          sessionId: "probe-bad-category",
+          configOptions: [{ id: "mode", category: 5, type: "select" }],
+          models: {
+            availableModels: [{ modelId: "old-model", name: "Old model" }],
+          },
+        },
+        undefined,
+      ],
+      [
+        "non-model-entry-without-type",
+        {
+          sessionId: "probe-no-type",
+          configOptions: [{ id: "mode", category: "mode" }],
+          models: {
+            availableModels: [{ modelId: "old-model", name: "Old model" }],
+          },
+        },
+        undefined,
+      ],
+      [
+        "model-entry-not-select",
+        {
+          sessionId: "probe-boolean-model",
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              type: "boolean",
+              options: [{ value: "default", name: "Auto" }],
+            },
+          ],
+        },
+        undefined,
+      ],
+      [
+        "choices-and-groups-mixed",
+        {
+          sessionId: "probe-mixed",
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              type: "select",
+              options: [
+                { value: "default", name: "Auto" },
+                {
+                  group: "Featured",
+                  name: "Featured",
+                  options: [{ value: "composer-2.5", name: "Composer 2.5" }],
+                },
+              ],
+            },
+          ],
+        },
+        undefined,
+      ],
       [
         "available-bad",
         {
@@ -1033,6 +917,7 @@ describe("Cursor ACP model discovery", () => {
             {
               id: "model",
               category: "model",
+              type: "select",
               options: [{ value: "default", name: "Auto" }],
             },
           ],
@@ -1094,10 +979,26 @@ describe("Cursor ACP model discovery", () => {
     for (const [label, catalog] of [
       ["empty-id", { models: [{ value: "", name: "Broken" }] }],
       // 계약(`modelIdSchema`)의 200자를 넘는 ID와 선택지·묶음이 섞인 항목(PR #306 3회차 SPEC-2).
-      ["too-long", { models: [{ value: "m".repeat(201), name: "Too long" }] }],
+      [
+        "too-long",
+        {
+          models: [
+            { value: "m".repeat(201), name: "Too long", configOptions: [] },
+          ],
+        },
+      ],
+      // Cursor 확장 목록의 모델은 그 모델의 설정 목록을 함께 낸다(PR #306 4회차 SPEC-2).
+      [
+        "without-config-options",
+        { models: [{ value: "default", name: "Auto" }] },
+      ],
       [
         "choice-with-options",
-        { models: [{ value: "default", name: "Auto", options: [] }] },
+        {
+          models: [
+            { value: "default", name: "Auto", options: [], configOptions: [] },
+          ],
+        },
       ],
     ] as const) {
       const root = await folders.make(`cursor-models-fail-${label}-`);
@@ -1273,13 +1174,13 @@ describe("Cursor ACP model discovery", () => {
       body: [
         "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
         "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-exit-fail' } });",
-        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto' }] } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
       ].join("\n"),
       // 입력이 닫힌 뒤(목록을 보낸 뒤) 실패 코드로 끝난다(PR #306 3회차 SPEC-4).
       afterClose: "process.exitCode = 3;",
     });
     const warnSpy = folders.acquire(
-      () => vi.spyOn(console, "warn").mockImplementation(() => {}),
+      () => vi.spyOn(console, "warn"),
       async (spy) => {
         spy.mockRestore();
       },
@@ -1325,6 +1226,13 @@ describe("Cursor ACP model discovery", () => {
         "{ id: msg.id, result: { models: [] }, error: { code: -32601, message: 'Method not found' } }",
         ["initialize", "session/new", "cursor/list_available_models"],
       ],
+      // `jsonrpc: "2.0"`이 없는 답(PR #306 4회차 SPEC-5).
+      [
+        "initialize-without-jsonrpc",
+        "{ id: msg.id, result: { protocolVersion: 1 }, jsonrpc: undefined }",
+        undefined,
+        ["initialize"],
+      ],
       [
         "catalog-error-not-object",
         "{ id: msg.id, result: { protocolVersion: 1 } }",
@@ -1337,8 +1245,8 @@ describe("Cursor ACP model discovery", () => {
         expectedArgs: ["acp"],
         body: [
           `  if (msg.method === 'initialize') out(${initializeAnswer});`,
-          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-rpc', configOptions: [{ id: 'model', category: 'model', options: [{ value: 'default', name: 'Auto' }] }] } });",
-          `  else if (msg.method === 'cursor/list_available_models') out(${catalogAnswer ?? "{ id: msg.id, result: { models: [{ value: 'default', name: 'Auto' }] } }"});`,
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-rpc', configOptions: [{ id: 'model', category: 'model', type: 'select', options: [{ value: 'default', name: 'Auto' }] }] } });",
+          `  else if (msg.method === 'cursor/list_available_models') out(${catalogAnswer ?? "{ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } }"});`,
         ].join("\n"),
       });
       const method = sent[sent.length - 1];
@@ -1357,5 +1265,130 @@ describe("Cursor ACP model discovery", () => {
         sent,
       ]);
     }
+  });
+
+  it("uses only a well-formed -32601 error to fall back, and always settles the request", async () => {
+    for (const [label, catalogAnswer] of [
+      // 문구가 문자열이 아닌 -32601은 규약 오류가 아니라 fallback 근거가 아니다(PR #306 4회차 SPEC-5).
+      ["no-message", "{ id: msg.id, error: { code: -32601 } }"],
+      // 문자열로 바꿀 수 없는 문구: 예전에는 기다리던 요청을 지운 뒤 처리가 던져 조회가 끝나지 않았다.
+      [
+        "unconvertible-message",
+        "{ id: msg.id, error: { code: -32601, message: { toString: 'x' } } }",
+      ],
+    ] as const) {
+      const root = await folders.make(`cursor-models-error-${label}-`);
+      const { script } = await writeRecordingAcpPeer(root, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-err', configOptions: [{ id: 'model', category: 'model', type: 'select', options: [{ value: 'default', name: 'Auto' }] }] } });",
+          `  else if (msg.method === 'cursor/list_available_models') out(${catalogAnswer});`,
+        ].join("\n"),
+      });
+      await expect(
+        createCursorProvider({
+          dataDir: root,
+          id: `cursor-error-${label}`,
+          command: [process.execPath, script],
+        }).listModels?.(new AbortController().signal)
+      ).rejects.toThrow(/^Cursor model probe rejected \(code unknown\)$/);
+    }
+  });
+
+  it("reads the session list after every update the program sent, including one after the -32601 answer", async () => {
+    const root = await folders.make("cursor-models-late-update-");
+    const { script } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-late', configOptions: [] } });",
+        "  else if (msg.method === 'cursor/list_available_models') {",
+        "    out({ id: msg.id, error: { code: -32601, message: 'Method not found' } });",
+        // 미지원 답 바로 뒤에 같은 출력으로 갱신이 온다(PR #306 4회차 SPEC-2).
+        "    out({ method: 'session/update', params: { sessionId: 'probe-late', update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', category: 'model', type: 'select', options: [{ value: 'composer-2.5', name: 'Composer 2.5' }] }] } } });",
+        "  }",
+      ].join("\n"),
+    });
+    await expect(
+      createCursorProvider({
+        dataDir: root,
+        id: "cursor-late-update",
+        command: [process.execPath, script],
+      }).listModels?.(new AbortController().signal)
+    ).resolves.toEqual([{ id: "composer-2.5", label: "Composer 2.5" }]);
+  });
+
+  it("returns the list when this side stopped a probe that kept running after its input closed", async () => {
+    const root = await folders.make("cursor-models-own-stop-");
+    const { script } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-own-stop' } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
+      ].join("\n"),
+      // 입력이 닫혀도 끝나지 않는다. 이쪽이 상한 뒤 트리를 끈 끝은 정상이다(PR #306 4회차 SPEC-4).
+      afterClose: "setInterval(() => {}, 1000);",
+    });
+    await expect(
+      createCursorProvider({
+        dataDir: root,
+        id: "cursor-own-stop",
+        command: [process.execPath, script],
+      }).listModels?.(new AbortController().signal)
+    ).resolves.toEqual([{ id: "default", label: "Auto" }]);
+  });
+
+  it("does not return the list when the probe program killed itself after sending it", async () => {
+    const root = await folders.make("cursor-models-self-kill-");
+    const { script } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-self-kill' } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
+      ].join("\n"),
+      // 이쪽이 끄지 않은 신호 끝(PR #306 4회차 SPEC-4).
+      afterClose: "process.kill(process.pid, 'SIGKILL');",
+    });
+    // Linux·macOS는 신호로 끝나고, Windows는 신호 없이 종료 코드 1로 끝난다(Node `process.kill`).
+    await expect(
+      createCursorProvider({
+        dataDir: root,
+        id: "cursor-self-kill",
+        command: [process.execPath, script],
+      }).listModels?.(new AbortController().signal)
+    ).rejects.toSatisfy(
+      (error) =>
+        error instanceof Error &&
+        [
+          "Cursor model probe ended by SIGKILL",
+          "Cursor model probe exited with code 1",
+        ].includes(error.message)
+    );
+  });
+
+  it("reports a request failure that happened before a cancel during cleanup", async () => {
+    const root = await folders.make("cursor-models-fail-then-abort-");
+    const controller = new AbortController();
+    const gate = await openHttpGate(() => controller.abort());
+    const { script } = await writeRecordingAcpPeer(root, {
+      expectedArgs: ["acp"],
+      body: [
+        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-fail-abort' } });",
+        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: 'not-a-list' } });",
+      ].join("\n"),
+      // 응답 해석이 실패한 뒤(정리 중) 취소가 온다. 먼저 난 원인을 알린다(PR #306 4회차 STD-7).
+      afterClose: `await fetch(${JSON.stringify(gate)});`,
+    });
+    await expect(
+      createCursorProvider({
+        dataDir: root,
+        id: "cursor-fail-abort",
+        command: [process.execPath, script],
+      }).listModels?.(controller.signal)
+    ).rejects.toThrow(/^ACP model catalog returned an unexpected shape$/);
   });
 });

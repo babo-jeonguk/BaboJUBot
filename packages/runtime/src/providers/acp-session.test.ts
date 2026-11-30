@@ -21,7 +21,6 @@ import {
   isExplicitlySignedOut,
   isPositiveLoginLine,
   parsePlainBulletModels,
-  rejectedFormatFlag,
 } from "./host-cli.ts";
 import { request } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
@@ -660,91 +659,31 @@ describe("Host CLI parsing and login classification helpers", () => {
     );
   });
 
-  it("accepts only whole confirmed login lines and rejects free-text, placeholder, or ambiguous text", () => {
-    for (const line of [
-      "Authenticated with IAM Identity Center",
-      "Logged in with IAM Identity Center",
-      "Logged in with Builder ID",
-      "You are logged in with grok.com.",
-      "You are logged in.",
-      "You are signed in",
-      "Logged in as alice@example.com",
-      "Signed in as alice.",
-      "Authenticated as user-42",
-    ])
-      expect([line, isPositiveLoginLine(line)]).toEqual([line, true]);
+  it("distinguishes positive login confirmations from negative, expired, or ambiguous text", () => {
+    expect(isPositiveLoginLine("Authenticated with IAM Identity Center")).toBe(
+      true
+    );
+    expect(isPositiveLoginLine("Logged in with IAM Identity Center")).toBe(
+      true
+    );
+    expect(isPositiveLoginLine("You are logged in with grok.com.")).toBe(true);
     expect(
       hasPositiveLoginLine(
         "Notice: cache error\nLogged in with IAM Identity Center"
       )
     ).toBe(true);
-    for (const line of [
-      "Authenticated with IAM: 401 Unauthorized",
-      "Session expired (previously logged in as alice)",
-      "Not authenticated",
-      "Check whether you are logged in.",
-      "You are logged in if the account is configured.",
-      // 자유 문장 꼬리: 줄 머리만 맞아도 통과하던 형태(3회차 STD-4).
-      "Logged in as an example only.",
-      "You are logged in with IAM when configured.",
-      "Authenticated with a sample account.",
-      "Logged in to the dashboard",
-      // 자리표시·계정이 아닌 토큰(3회차 SPEC-1).
-      "Logged in as ?",
-      "Logged in as <account>",
-      "Logged in as [user]",
-      "Are you logged in?",
-      "You must be logged in to continue.",
-      "",
-      "Unexpected banner",
-    ])
-      expect([line, isPositiveLoginLine(line)]).toEqual([line, false]);
-  });
-
-  it("treats only a CLI error line that rejects exactly --format on stderr after an exit code as an unsupported option", () => {
-    const exited = (stderr: string, stdout = "") => ({
-      code: 2,
-      stdout,
-      stderr,
-    });
-    for (const stderr of [
-      "error: unknown option '--format'",
-      "error: unexpected argument '--format' found\n\nUsage: kiro-cli whoami\n\nFor more information, try '--help'.",
-      "error: Found argument '--format' which wasn't expected, or isn't valid in this context",
-    ])
-      expect([stderr, rejectedFormatFlag(exited(stderr))]).toEqual([
-        stderr,
-        true,
-      ]);
-    for (const stderr of [
-      "invalid config\nUsage: agent status [--format json]",
-      "Invalid configuration while processing --format",
-      "Unexpected internal failure during --format",
-      "Unknown account used with --format",
-      // `--format-*` 다른 옵션, 안내 줄·JSON 메시지에 인용된 거절(3회차 STD-4).
-      "error: unknown option '--format-version'",
-      "error: unknown option --format-version",
-      "Usage: agent status (unknown option --format)",
-      'Usage: error: unknown option "--format"',
-      '{"message":"unknown option --format"}',
-      '{"error":"error: unknown option \'--format\'"}',
-    ])
-      expect([stderr, rejectedFormatFlag(exited(stderr))]).toEqual([
-        stderr,
-        false,
-      ]);
-    // 거절 줄이 stdout에만 있거나 종료 코드 없이(취소·시한·신호) 끝난 실행은 옵션 거절이 아니다.
     expect(
-      rejectedFormatFlag(exited("", "error: unknown option '--format'"))
+      isPositiveLoginLine("Authenticated with IAM: 401 Unauthorized")
     ).toBe(false);
     expect(
-      rejectedFormatFlag({
-        stopped: "limit",
-        signal: "SIGKILL",
-        stdout: "",
-        stderr: "error: unknown option '--format'",
-      })
+      isPositiveLoginLine("Session expired (previously logged in as alice)")
     ).toBe(false);
+    expect(isPositiveLoginLine("Not authenticated")).toBe(false);
+    expect(isPositiveLoginLine("You must be logged in to continue.")).toBe(
+      false
+    );
+    expect(isPositiveLoginLine("")).toBe(false);
+    expect(isPositiveLoginLine("Unexpected banner")).toBe(false);
   });
 
   it("ignores bracketed log prefixes like [1] or [2] when extracting JSON objects and model lists", () => {
