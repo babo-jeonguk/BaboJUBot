@@ -7,6 +7,7 @@ import {
   createAntigravityProvider,
   createKiroProvider,
   createGrokProvider,
+  createCursorProvider,
 } from "@babojubot/runtime";
 import {
   conversationPageSchema,
@@ -26,6 +27,7 @@ const factories = {
   antigravity: createAntigravityProvider,
   kiro: createKiroProvider,
   grok: createGrokProvider,
+  cursor: createCursorProvider,
 };
 if (
   provider === undefined ||
@@ -34,7 +36,7 @@ if (
   !process.env.BABOJUBOT_HOME
 ) {
   console.error(
-    "Usage: BABOJUBOT_HOME=/absolute/product/home node scripts/provider-smoke.mjs <claude|codex|opencode|antigravity|kiro|grok> --allow-live"
+    "Usage: BABOJUBOT_HOME=/absolute/product/home node scripts/provider-smoke.mjs <claude|codex|opencode|antigravity|kiro|grok|cursor> --allow-live"
   );
   console.error(
     "Requires product login and explicit permission to use subscription/model quota."

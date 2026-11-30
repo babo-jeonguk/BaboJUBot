@@ -79,6 +79,22 @@ export function probeErrorFields(error: unknown): {
   };
 }
 
+/** 검증된 모델 후보 목록을 공백 정리·중복 제거해 `ModelOption[]`로 정규화한다. */
+export function dedupeModelOptions(
+  entries: Iterable<{ id: string; label?: string }>
+): ModelOption[] {
+  const seen = new Set<string>();
+  const models: ModelOption[] = [];
+  for (const entry of entries) {
+    const id = entry.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = entry.label?.trim() ?? "";
+    models.push({ id, label: label || id });
+  }
+  return models;
+}
+
 /** 문자열 내부 따옴표·이스케이프를 고려해 `start`의 `{` 또는 `[`에 대응하는 닫는 괄호 위치를 찾는다. */
 function findBalancedEnd(text: string, start: number): number {
   const open = text[start];
@@ -160,8 +176,7 @@ export function extractJsonObject(
 function modelOptionsFromArray(
   items: readonly unknown[]
 ): ModelOption[] | undefined {
-  const seen = new Set<string>();
-  const models: ModelOption[] = [];
+  const entries: { id: string; label?: string }[] = [];
   for (const item of items) {
     let rawId: string;
     let rawLabel: string | undefined;
@@ -190,12 +205,9 @@ function modelOptionsFromArray(
     } else {
       return undefined;
     }
-    const id = rawId.trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    models.push({ id, label: rawLabel?.trim() || id });
+    entries.push({ id: rawId, label: rawLabel });
   }
-  return models;
+  return dedupeModelOptions(entries);
 }
 
 /**
@@ -226,12 +238,11 @@ export function extractJsonModels(text: string): ModelOption[] | undefined {
  * `* claude-opus (default) - desc`), 또는 2칸 이상 공백 열 설명(`* auto  Automatic selection`)을 읽는다.
  */
 export function parsePlainBulletModels(stdout: string): ModelOption[] {
-  const seen = new Set<string>();
-  const models: ModelOption[] = [];
+  const entries: { id: string }[] = [];
   for (const row of stripVTControlCharacters(stdout).split("\n")) {
     const match = /^\s*[*+-]\s+(\S+)(.*)$/.exec(row);
     const id = match?.[1];
-    if (!id || seen.has(id)) continue;
+    if (!id) continue;
     if (!/^[A-Za-z][A-Za-z0-9._:/-]*[A-Za-z0-9]$/.test(id)) continue;
     const rest = match?.[2] ?? "";
     const trimmedRest = rest.trim();
@@ -243,10 +254,9 @@ export function parsePlainBulletModels(stdout: string): ModelOption[] {
       (hasNoTrailing && (/\d/.test(id) || id === "auto")) ||
       ((hasParenthetical || hasColumnDescription) && isStructuredModelId);
     if (!valid) continue;
-    seen.add(id);
-    models.push({ id, label: id });
+    entries.push({ id });
   }
-  return models;
+  return dedupeModelOptions(entries);
 }
 
 /** JSON 모델 목록을 우선 읽고, JSON이 아니면 평문 글머리 목록을 읽는다. */
