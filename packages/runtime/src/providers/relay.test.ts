@@ -1336,17 +1336,30 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       },
       "a release that fails"
     );
-    await expect(
-      within(relay.close(), 5_000, "the relay did not close")
-    ).rejects.toMatchObject(keptFolder(relay, "EBUSY"));
+    // 닫기와 정리의 결과를 먼저 모두 받고, 남은 폴더를 이 파일의 소유자에 맡긴 뒤 단언한다: 단언이 실패해도 폴더가 남지 않는다.
+    const closing = await within(
+      relay.close(),
+      5_000,
+      "the relay did not close"
+    ).then(
+      () => undefined,
+      (failure: unknown) => failure
+    );
+    const cleaned = await within(
+      cleanup(),
+      10_000,
+      "the cleanup did not end"
+    ).then(
+      () => undefined,
+      (failure: unknown) => failure
+    );
+    const kept = existsSync(relay.directory);
+    if (kept) folders.adopt(relay.directory);
+    expect(closing).toMatchObject(keptFolder(relay, "EBUSY"));
     // 판정은 맞으므로(대역이 실패시킨 닫기만으로 거절) 정리의 실패는 그 놓기의 실패 하나다. 폴더는 남는다.
-    await expect(
-      within(cleanup(), 10_000, "the cleanup did not end")
-    ).rejects.toBe(other);
+    expect(cleaned).toBe(other);
     expect(failedAt).toEqual([socketOf(relay, relaySockets.egress)]);
-    expect(existsSync(relay.directory)).toBe(true);
-    // 남긴 폴더는 이 파일의 소유자가 지운다.
-    folders.adopt(relay.directory);
+    expect(kept).toBe(true);
   });
 
   // 닫기가 거절할 수 있게 된 뒤 그 호출자를 함께 점검했다(#264 외부 리뷰 5회차 STD-4). 열지 못해 스스로 닫는 중계는 닫기 실패를
