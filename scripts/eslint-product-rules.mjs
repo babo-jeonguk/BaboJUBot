@@ -2309,7 +2309,8 @@ function nothing(node) {
  * 실패한 갈래까지 기다리는 몸으로 접는다. 같은 식을 가르는 if 사슬·조건식 사슬이 갈래를 하나 남기고 모두 이름 붙이면 가른 것이다.
  * `&&`·`||`의 다른 쪽이 같은 값(또는 그것을 가진 객체)을 다시 묻는 판정(참·거짓 값)이면 나머지 갈래는 그 판정이 가른다
  * (`s === "ready" || (s === "busy" && ok)`, `e.type.startsWith("task.") || e.type === "artifact.recorded"`). 같은 값을 읽어도 일이나
- * 참·거짓이 아닌 값(`s !== "ready" && log.push(s)`)이면 접기다.
+ * 참·거짓이 아닌 값(`s !== "ready" && log.push(s)`)이면 접기다. 조건식의 나머지 쪽도 같다(`s === "ready" ? ok : s === "busy"`).
+ * flatMap 술어가 좁힌 값을 그대로 하나 남기면(`r.kind === "ok" ? [r, r] : [r]`) 그 갈래들을 넘긴 것이다.
  * 같은 판정을 받는 모양: `===`·`!==`·`==`·`!=`, `!`·`&&`·`||`로 묶은 것(같은 식의 `||`·부정의 `&&`는 이름 붙인 갈래를 합친다), 리터럴
  * 배열의 `includes`·리터럴 Set의 `has`(그것을 담은 const 포함), `Object.is`, 타입 술어 함수의 호출(그 인자의 갈래로 셈), 그런 판정을
  * 담은 const, switch의 default(이름 없는 갈래가 둘 이상이면 그 몸으로 판정).
@@ -2651,10 +2652,8 @@ const noFoldedUnionBranch = {
       statement.type === "ReturnStatement" &&
       statement.argument !== null &&
       passedOn(statement.argument, found);
-    /** 조건식의 한쪽이 나머지 갈래에게 없음을 주는가: null·undefined, flatMap에 넘긴 술어의 `[]`. */
-    const givesNothing = (side, conditional) => {
-      if (nothing(side)) return true;
-      if (side.type !== "ArrayExpression" || side.elements.length) return false;
+    /** 조건식이 flatMap에 넘긴 술어의 결과인가(그 술어의 배열은 남길 원소들이다). */
+    const flatMapResult = (conditional) => {
       let fn = conditional.parent;
       if (fn.type === "ReturnStatement") fn = fn.parent?.parent;
       const call = fn?.parent;
@@ -2666,6 +2665,20 @@ const noFoldedUnionBranch = {
         propertyName(call.callee) === "flatMap"
       );
     };
+    /** 조건식의 한쪽이 나머지 갈래에게 없음을 주는가: null·undefined, flatMap에 넘긴 술어의 `[]`. */
+    const givesNothing = (side, conditional) =>
+      nothing(side) ||
+      (side.type === "ArrayExpression" &&
+        side.elements.length === 0 &&
+        flatMapResult(conditional));
+    /** flatMap 술어의 한쪽이 좁힌 값을 바꾸지 않고 하나만 남기는가(`[r]`): 그 갈래들을 그대로 넘긴다. */
+    const keeps = (side, conditional, found) =>
+      side.type === "ArrayExpression" &&
+      side.elements.length === 1 &&
+      side.elements[0]?.type !== "SpreadElement" &&
+      side.elements[0] !== null &&
+      passedOn(side.elements[0], found) &&
+      flatMapResult(conditional);
     /**
      * 식 `side`가 가르는 값을 읽거나 그것을 가진 객체(`r.kind`의 `r`)를 통째로 읽는가(`"error" in r`, `isOk(r)`). 그 객체의 다른 속성
      * (`r.retry`)은 다른 값이다.
@@ -2780,9 +2793,16 @@ const noFoldedUnionBranch = {
           )
         )
           return true;
+        // 나머지 쪽이 같은 값을 다시 묻는 판정(참·거짓 값)이면 그 판정이 가른다.
         return [...values].every((value) => {
           const side = value ? parent.consequent : parent.alternate;
-          return givesNothing(side, parent) || passedOn(side, found);
+          return (
+            givesNothing(side, parent) ||
+            passedOn(side, found) ||
+            keeps(side, parent, found) ||
+            ((typeOf(side).flags & ts.TypeFlags.BooleanLike) !== 0 &&
+              looksAt(side, found))
+          );
         });
       }
       // 반복의 몸은 조건이 참인 갈래가 하는 일이다(if의 몸과 같다). 거짓인 갈래는 반복 뒤 코드로 간다.
