@@ -7,7 +7,6 @@ import {
 } from "@babojubot/db/testing";
 import { describe, expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
-import { within } from "./support.ts";
 import { testFolders } from "@babojubot/process/testing";
 
 // Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없어 표식을 열 때 링크를 따라가고, 연 뒤 경로 항목이 연 파일인지 대조한다(#242).
@@ -76,16 +75,17 @@ async function organization() {
     marker,
     /** 서버가 이 표식을 연 열기의 flags(겹친 것은 하나로). */
     openFlags: () => [...new Set(opened.flags)],
-    // 준비는 소유자에 등록한 뒤 시작한다. 시한으로 기다림이 끝나도 정리가 그 준비의 끝을 확인한 뒤 DB를 닫고 폴더를 지운다.
+    // 준비는 소유자에 등록한 뒤 시작하고 상한 안에서 기다린다(`acquireWithin`). 시한으로 기다림이 끝나도 정리가 그 준비의 끝을 확인한 뒤
+    // DB를 닫고 폴더를 지우고, 그 뒤에 준비가 실패하면 그 원인으로 정리가 실패한다.
     ensure: () =>
-      within(
-        owner.acquire(
-          () => new Workspaces(root, database.db).ensure(org.id),
-          "ends by itself",
-          "preparing the organization folder"
-        ),
-        10_000,
-        "preparing the organization folder did not finish"
+      owner.acquireWithin(
+        () => new Workspaces(root, database.db).ensure(org.id),
+        "ends by itself",
+        "preparing the organization folder",
+        {
+          ms: 10_000,
+          failure: "preparing the organization folder did not finish",
+        }
       ),
   };
 }

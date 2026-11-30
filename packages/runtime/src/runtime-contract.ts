@@ -107,7 +107,7 @@ export type RuntimeContractOptions = {
  * 연결이 닫힘)도 알린다(`settled`). 실행 시도의 프로그램이 낸 도구 호출이 이 서버에서 끝난 것을 보는 신호다.
  */
 async function startFakeToolServer(
-  owner: Pick<ReturnType<typeof testFolders>, "acquire">
+  owner: Pick<ReturnType<typeof testFolders>, "acquireWithin">
 ) {
   let current: RunRequest | undefined;
   let messages: string[] = [];

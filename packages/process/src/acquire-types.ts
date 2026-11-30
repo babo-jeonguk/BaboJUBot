@@ -26,3 +26,16 @@ export type Acquire = <R>(
   release: Release<Awaited<R>>,
   what?: string
 ) => R;
+
+/**
+ * 획득을 상한(`wait.ms`) 안에서 기다리는 입구. 등록·시작은 `Acquire`와 같고, 획득의 끝을 기다려 얻은 값을 돌려준다. 상한이 먼저 끝나면
+ * `wait.failure`와 상한으로 거절한다. 그 뒤 획득이 실패하면 그 실패는 부른 쪽이 받지 못했으므로 소유자의 정리가 원인과 함께 알린다
+ * (부른 쪽이 이미 받은 획득의 실패는 다시 알리지 않는다). 획득을 상한으로 기다릴 때 `within(acquire(…))`으로 감싸지 않고 이것을 쓴다:
+ * 감싸면 상한 뒤의 실패가 아무에게도 닿지 않는다(#286 PR 3b-3b-2 외부 리뷰 5회차 STD-1-R5).
+ */
+export type AcquireWithin = <R>(
+  start: () => Promise<R>,
+  release: Release<R>,
+  what: string,
+  wait: { ms: number; failure: string }
+) => Promise<R>;
