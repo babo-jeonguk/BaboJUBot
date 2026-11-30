@@ -1133,6 +1133,15 @@ test("typed code does not send two or more unnamed members of a union of three o
     "a step for the others that reads the value": `export const note = (state: State, log: string[]) => {\n  state !== "ready" && log.push(state);\n};\n`,
     "a value for the others that reads the value": `export const label = (state: State, name: (s: State) => string) => state === "ready" || name(state);\n`,
     // 그 값을 가진 객체의 다른 속성은 다른 값이다.
+    // 다시 묻는 판정은 나머지 갈래에서 실제로 돌고, 갈래를 가르는 것이어야 한다(같은 값의 갈래 비교·타입 술어·`in`·값을 통째로 받는 호출).
+    "a question the others never reach": `export const go = (r: Result, isFresh: (r: Result) => boolean, refetch: (r: Result) => number) => {\n  if (r.kind === "ok" && isFresh(r)) return r.value;\n  return refetch(r);\n};\n`,
+    "a question that does not tell members apart": `export const go = (s: State, work: (s: State) => number) => {\n  if (s !== "ready" && typeof s === "string") return work(s);\n  return 0;\n};\n`,
+    "a step after a length check": `export const note = (s: State, log: string[]) => {\n  s !== "ready" && s.length > 0 && log.push(s);\n};\n`,
+    // 실패로 끝나는 블록도 그 앞에서 빠져나가며 일을 하면 접기다.
+    "a failing block that returns work first": `export const go = (s: State, retry: boolean, work: (s: State) => number) => {\n  if (s !== "ready") {\n    if (retry) return work(s);\n    throw new Error(s);\n  }\n  return 1;\n};\n`,
+    "a failing default that returns work first": `export const go = (s: State, retry: boolean, work: (s: State) => number) => {\n  switch (s) {\n    case "ready":\n      return 1;\n    default:\n      if (retry) return work(s);\n      throw new Error(s);\n  }\n};\n`,
+    // 이름 붙인 갈래를 `[]`로 빼고 나머지를 `[r]`로 남기는 flatMap은 부정 filter와 같다.
+    "a flatMap that keeps only the others": `export const others = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [] : [r]));\n`,
     "a flatMap that wraps the others": `export const wrap = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [] : [{ r }]));\n`,
     "a pick or another field of the object": `export const go = (results: Array<Result & { retry: boolean }>) => results.filter((r) => r.kind === "ok" || r.retry);\n`,
     "a pick or another check": `export const go = (states: State[], ok: boolean) => states.filter((s) => s === "ready" || ok);\n`,

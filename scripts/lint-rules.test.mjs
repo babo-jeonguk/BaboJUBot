@@ -2627,6 +2627,13 @@ test("tests may not make a promise, wait for something else and only then wait f
     // 돌려주는 객체에 넣어도 그 전에 다른 것을 기다리면 그 사이는 처리기가 없다. 객체를 기다리는 것은 그 속성을 기다리는 것이 아니다.
     "a promise returned in an object after another wait": `export async function start() {\n  const exited = work();\n  await work();\n  return { exited };\n}\n`,
     "a promise put in an awaited object": `const answer = work();\nawait { answer };\nawait work();\nawait answer;\n`,
+    // if·조건식이 양쪽에서 넘겨도, 조건 안에서 먼저 기다리거나 한쪽이 먼저 다른 것을 기다리면 그 사이는 처리기가 없다.
+    "a wait in the condition of an if that hands over on both sides": `const answer = work();\nif ((await reply) > 0) await answer;\nelse await answer;\n`,
+    "a wait in the condition of a conditional that hands over on both sides": `const answer = work();\nexport const seen = (await reply) > 0 ? await answer : await answer;\n`,
+    "one side waits for something else first": `const answer = work();\nif (Math.random() > 0.5) {\n  await work();\n  await answer;\n} else await answer;\n`,
+    // 같은 파일의 함수는 몸으로 본다: 받은 Promise를 담아 두기만 하면 넘김이 아니다. 함수 타입만 있는 콜백은 무엇을 하는지 모른다.
+    "a same-file function that keeps the promise": `const tasks: Promise<void>[] = [];\nfunction remember(task: Promise<void>) {\n  tasks.push(task);\n}\nconst answer = work();\nremember(answer);\nawait work();\nawait Promise.all(tasks);\n`,
+    "a callback parameter typed as a function": `export async function run(hold: (p: Promise<void>) => void) {\n  const answer = work();\n  hold(answer);\n  await work();\n  await answer;\n}\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of promisePlaces)
