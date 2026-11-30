@@ -437,6 +437,61 @@ describe("ACP session client", () => {
     });
   });
 
+  it("prefers the entry marked as the model category over an entry merely named model", async () => {
+    // 이 PR 전 실행의 우선순위를 지킨다(PR #306 5회차 설계 권고): `category: "model"` 항목이 먼저고, 없을 때만 `id: "model"`이다.
+    const { result } = await runAcpSessionReplay(folders, {
+      prefix: "acp-config-priority-",
+      steps: [
+        { input: { method: "initialize" } },
+        acpRpc(1, { result: { protocolVersion: 1 } }),
+        {
+          input: {
+            method: "session/load",
+            params: { sessionId: "s-3", ...acpOrganizationMcp },
+          },
+        },
+        {
+          frame: {
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "s-3",
+              update: {
+                sessionUpdate: "config_option_update",
+                configOptions: [
+                  { id: "model", category: "other" },
+                  { id: "active_model", category: "model" },
+                ],
+              },
+            },
+          },
+        },
+        acpRpc(2, { result: {} }),
+        {
+          input: {
+            method: "session/set_config_option",
+            params: {
+              sessionId: "s-3",
+              configId: "active_model",
+              value: "custom-model",
+            },
+          },
+        },
+        acpRpc(3, { result: {} }),
+        { input: { method: "session/prompt", params: { sessionId: "s-3" } } },
+        acpRpc(4, { result: { stopReason: "end_turn" } }),
+      ],
+      patch: { previousSession: { id: "s-3" }, model: "custom-model" },
+    });
+    expect(result).toEqual({
+      stopReason: "completed",
+      error: null,
+      summary: null,
+      usage: null,
+      nextSession: { id: "s-3" },
+    });
+  });
+
   it("uses session/set_model directly for transitional agents whose configOptions omit a model entry", async () => {
     const { result } = await runAcpSessionReplay(folders, {
       prefix: "acp-transitional-model-",

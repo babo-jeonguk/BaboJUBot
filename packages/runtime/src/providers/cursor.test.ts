@@ -109,6 +109,15 @@ const statusAnswers = {
     stdout: json({ isAuthenticated: false }),
     stderr: "Not logged in\n",
   },
+  // 공백·줄바꿈만 있어도 stderr에 낸 출력이다(PR #306 5회차 SPEC-4).
+  "ready-with-newline-stderr": {
+    stdout: json({ isAuthenticated: true }),
+    stderr: "\n",
+  },
+  "signed-out-with-blank-stderr": {
+    stdout: json({ isAuthenticated: false }),
+    stderr: " \t\r\n",
+  },
   "format-rejected": {
     stderr: "error: unknown option '--format'\n",
     code: 2,
@@ -449,6 +458,8 @@ describe("Cursor readiness", () => {
       ["ready-with-stderr-401", 0],
       ["ready-with-stderr-notice", 0],
       ["signed-out-with-stderr", 0],
+      ["ready-with-newline-stderr", 0],
+      ["signed-out-with-blank-stderr", 0],
       ["format-rejected", 2],
       ["signed-out-plain-nonzero", 1],
       ["ready-json-nonzero", 1],
@@ -490,16 +501,17 @@ describe("Cursor readiness", () => {
 });
 
 describe("Cursor readiness that did not end on its own", () => {
-  it("reports check_failed when the check was cancelled, even if a signed-out line was already printed", async () => {
+  it("reports check_failed when the check was cancelled, even if a valid signed-out status was already printed", async () => {
     const root = await folders.make("cursor-status-aborted-");
     const controller = new AbortController();
     const gate = await openHttpGate(() => controller.abort());
     const program = path.join(root, "cursor-status-aborted.mjs");
-    // 로그아웃 줄을 낸 뒤 취소를 부르고 끝나지 않는다. 남은 출력은 취소로 끊긴 실행의 것이라 로그인 상태가 아니다(PR #306 3회차 STD-7).
+    // 유효한 로그아웃 상태 객체를 낸 뒤 취소를 부르고 끝나지 않는다. 남은 출력은 취소로 끊긴 실행의 것이라 로그인 상태가 아니다
+    // (PR #306 3회차 STD-7). 출력만으로는 product_login_missing이 되는 답이어야 취소가 앞서는지 확인된다(5회차 STD-2).
     await writeFile(
       program,
       [
-        "console.error('Not logged in');",
+        `process.stdout.write(${JSON.stringify(JSON.stringify({ isAuthenticated: false }))});`,
         `await fetch(${JSON.stringify(gate)});`,
         "setInterval(() => {}, 1000);",
         "",
@@ -977,7 +989,11 @@ describe("Cursor ACP model discovery", () => {
 
   it("rejects malformed or empty catalog responses and cancels unexpected permission requests during probe", async () => {
     for (const [label, catalog] of [
-      ["empty-id", { models: [{ value: "", name: "Broken" }] }],
+      // 빈 ID 말고는 정상인 모델이다. 다른 필수 값이 빠지면 빈 ID 검증 없이도 거절된다(PR #306 5회차 STD-2).
+      [
+        "empty-id",
+        { models: [{ value: "", name: "Broken", configOptions: [] }] },
+      ],
       // 계약(`modelIdSchema`)의 200자를 넘는 ID와 선택지·묶음이 섞인 항목(PR #306 3회차 SPEC-2).
       [
         "too-long",
