@@ -9,6 +9,9 @@ const realSetTimeout: (
   ms: number
 ) => ReturnType<typeof setTimeout> = setTimeout;
 const realClearTimeout = clearTimeout;
+// 모듈을 불러올 때의 실제 단조 시계(ms). 기한의 남은 시간을 만료 타이머와 같은 기준으로 잰다: 벽시계(`Date.now`)는 시험이 가짜 시각을
+// 켜거나(`vi.setSystemTime`) 시스템 시각이 바뀌면 타이머와 갈린다.
+const realNow: () => number = performance.now.bind(performance);
 
 /**
  * `promise`를 `ms` 안에 기다린다. 넘기면 무엇을 기다리다 실패했는지(`what`, 예: "the server did not start")와 상한을 밝혀
@@ -65,15 +68,15 @@ export type Deadline = {
 /**
  * `run`을 기한 `ms` 안에서 기다린다. `run`이 받은 기한(`Deadline`)으로 기다리는 대기는 모두 같은 기한 하나에서 끝나므로, 그 차례의 합이
  * 바깥 상한을 넘지 못한다. 기한이 지나면 `what`과 상한, 그때 기다리던 단계를 밝혀(`"<what> within <ms> ms (<단계>)"`) `run`의 기다림과
- * 그 단계들의 기다림을 같은 실패로 거절한다. 기한이 지난 뒤 시작한 대기도 곧바로 그 실패로 거절한다. 타이머는 하나이고 실제 시간으로
- * 잰다(`within`과 같다). 상한은 기다림만 끝낸다: 쥔 자원은 그대로이므로 정리는 부른 쪽이 맡는다.
+ * 그 단계들의 기다림을 같은 실패로 거절한다. 기한이 지난 뒤 시작한 대기도 곧바로 그 실패로 거절한다. 타이머는 하나이고, 타이머와 남은
+ * 기한 모두 실제 시간으로 잰다(`within`과 같다). 상한은 기다림만 끝낸다: 쥔 자원은 그대로이므로 정리는 부른 쪽이 맡는다.
  */
 export async function withinDeadline<T>(
   ms: number,
   what: string,
   run: (deadline: Deadline) => Promise<T>
 ): Promise<T> {
-  const end = Date.now() + ms;
+  const end = realNow() + ms;
   /** 지금 기다리는 단계들(같은 이름이 여럿일 수 있어 항목마다 객체 하나). */
   const waiting: { stage: string }[] = [];
   /** 기한이 지난 실패. 그 뒤에 시작한 대기는 이미 끝난 대상을 기다려도 이것으로 거절한다. */
@@ -102,7 +105,7 @@ export async function withinDeadline<T>(
         waiting.splice(waiting.indexOf(entry), 1);
       }
     },
-    remainingMs: () => Math.max(0, end - Date.now()),
+    remainingMs: () => Math.max(0, end - realNow()),
   };
   try {
     return await Promise.race([
