@@ -62,9 +62,8 @@ async function createStatusFixture(root: string): Promise<string> {
       "  console.log(JSON.stringify({ isAuthenticated: true, email: 'user@example.com' }));",
       "} else if (mode === 'ready-status-field' && statusJson) {",
       "  console.log(JSON.stringify({ status: 'authenticated' }));",
-      "} else if (mode === 'ready-plain-with-stderr-json-note' && statusJson) {",
-      "  console.log('You are logged in.');",
-      "  console.error(JSON.stringify({ message: 'Authentication cache refreshed' }));",
+      "} else if (mode === 'ready-plain-logged-in-as' && statusJson) {",
+      "  console.log('Logged in as alice@example.com');",
       "} else if (mode === 'signed-out-json' && statusJson) {",
       "  console.log(JSON.stringify({ isAuthenticated: false, status: 'unauthenticated' }));",
       "} else if (mode === 'signed-out-json-stderr' && statusJson) {",
@@ -74,9 +73,6 @@ async function createStatusFixture(root: string): Promise<string> {
       "  process.exitCode = 1;",
       "} else if (mode === 'signed-out-error-json-nonzero' && statusJson) {",
       "  console.error(JSON.stringify({ error: 'Authentication required' }));",
-      "  process.exitCode = 1;",
-      "} else if (mode === 'mixed-json-and-plain-signed-out-nonzero' && statusJson) {",
-      "  console.error(JSON.stringify({ level: 'error' }) + '\\nNot logged in');",
       "  process.exitCode = 1;",
       "} else if (mode === 'unknown-json' && statusJson) {",
       "  console.log(JSON.stringify({ status: 'unknown' }));",
@@ -93,8 +89,20 @@ async function createStatusFixture(root: string): Promise<string> {
       "} else if (mode === 'conflict-stdout-stderr' && statusJson) {",
       "  console.log(JSON.stringify({ isAuthenticated: true }));",
       "  console.error('Not logged in');",
+      "} else if (mode === 'conflict-signed-out-vs-ready-stderr' && statusJson) {",
+      "  console.log(JSON.stringify({ isAuthenticated: false }));",
+      "  console.error(JSON.stringify({ isAuthenticated: true }));",
+      "} else if (mode === 'conflict-ready-vs-invalid-stderr-json' && statusJson) {",
+      "  console.log(JSON.stringify({ isAuthenticated: true }));",
+      "  console.error(JSON.stringify({ isAuthenticated: true, status: 'unauthenticated' }));",
       "} else if (mode === 'ambiguous-plain-sentence' && statusJson) {",
       "  console.log('Check whether you are logged in.');",
+      "} else if (mode === 'ambiguous-conditional-plain' && statusJson) {",
+      "  console.log('You are logged in if the account is configured.');",
+      "} else if (mode === 'ambiguous-example-plain' && statusJson) {",
+      "  console.log('Logged in as an example only.');",
+      "} else if (mode === 'ambiguous-sample-plain' && statusJson) {",
+      "  console.log('Authenticated with a sample account.');",
       "} else if (mode === 'format-rejected' && statusJson) {",
       "  console.error(\"error: unknown option '--format'\");",
       "  process.exitCode = 2;",
@@ -113,11 +121,22 @@ async function createStatusFixture(root: string): Promise<string> {
       "  process.exitCode = 2;",
       "} else if (mode === 'unrelated-invalid-and-format' && statusPlain) {",
       "  console.log('You are logged in.');",
+      "} else if (mode === 'same-line-non-option-format' && statusJson) {",
+      "  console.error('Invalid configuration while processing --format');",
+      "  process.exitCode = 2;",
+      "} else if (mode === 'same-line-non-option-format' && statusPlain) {",
+      "  console.log('You are logged in.');",
       "} else if (mode === 'signed-out-plain' && statusJson) {",
       "  console.error('Not logged in');",
       "  process.exitCode = 1;",
       "} else if (mode === 'auth-required' && statusJson) {",
       "  console.error('Authentication required.');",
+      "  process.exitCode = 1;",
+      "} else if (mode === 'nonzero-array-401' && statusJson) {",
+      "  console.log(JSON.stringify([{ accountId: 401 }]));",
+      "  process.exitCode = 1;",
+      "} else if (mode === 'nonzero-mixed-json-plain' && statusJson) {",
+      "  console.error(JSON.stringify({ level: 'error' }) + '\\nNot logged in');",
       "  process.exitCode = 1;",
       "} else if (mode === 'nonzero-auth-note' && statusJson) {",
       "  console.error('Authentication cache refreshed');",
@@ -361,14 +380,14 @@ describe("Cursor Agent ACP", () => {
 });
 
 describe("Cursor readiness", () => {
-  it("accepts authenticated status JSON, ignores extra account fields, and does not misclassify exit-0 stderr JSON notes", async () => {
+  it("accepts verified authenticated JSON and exact single-token plain status lines", async () => {
     const root = await folders.make("cursor-ready-");
     const program = await createStatusFixture(root);
     const signal = new AbortController().signal;
     for (const [id, mode] of [
       ["cursor-ready-bool", "ready-json"],
       ["cursor-ready-status", "ready-status-field"],
-      ["cursor-ready-stderr-note", "ready-plain-with-stderr-json-note"],
+      ["cursor-ready-plain-as", "ready-plain-logged-in-as"],
     ] as const) {
       const provider = createCursorProvider({
         dataDir: root,
@@ -411,7 +430,6 @@ describe("Cursor readiness", () => {
       ["cursor-out-stderr-json", "signed-out-json-stderr"],
       ["cursor-out-nonzero", "signed-out-json-nonzero"],
       ["cursor-out-error-nonzero", "signed-out-error-json-nonzero"],
-      ["cursor-out-mixed-nonzero", "mixed-json-and-plain-signed-out-nonzero"],
       ["cursor-plain-out", "signed-out-plain"],
       ["cursor-auth", "auth-required"],
     ] as const) {
@@ -443,32 +461,32 @@ describe("Cursor readiness", () => {
       [
         "cursor-unknown",
         "unknown-json",
-        "[provider] the cursor-unknown readiness check returned an unexpected JSON shape",
+        "[provider] the cursor-unknown readiness check returned an unexpected status payload",
       ],
       [
         "cursor-unknown-note",
         "unknown-json-auth-note",
-        "[provider] the cursor-unknown-note readiness check returned an unexpected JSON shape",
+        "[provider] the cursor-unknown-note readiness check returned an unexpected status payload",
       ],
       [
         "cursor-conflict-bool",
         "conflict-bool-status",
-        "[provider] the cursor-conflict-bool readiness check returned an unexpected JSON shape",
+        "[provider] the cursor-conflict-bool readiness check returned an unexpected status payload",
       ],
       [
         "cursor-wrong-type",
         "wrong-type-bool-status",
-        "[provider] the cursor-wrong-type readiness check returned an unexpected JSON shape",
+        "[provider] the cursor-wrong-type readiness check returned an unexpected status payload",
       ],
       [
         "cursor-array-ready",
         "array-wrapped-ready",
-        "[provider] the cursor-array-ready readiness check returned an unexpected response",
+        "[provider] the cursor-array-ready readiness check returned an unexpected status payload",
       ],
       [
         "cursor-nested-ready",
         "nested-ready",
-        "[provider] the cursor-nested-ready readiness check returned an unexpected JSON shape",
+        "[provider] the cursor-nested-ready readiness check returned an unexpected status payload",
       ],
       [
         "cursor-conflict-streams",
@@ -476,9 +494,34 @@ describe("Cursor readiness", () => {
         "[provider] the cursor-conflict-streams readiness check returned conflicting stdout and stderr status",
       ],
       [
+        "cursor-conflict-reverse",
+        "conflict-signed-out-vs-ready-stderr",
+        "[provider] the cursor-conflict-reverse readiness check returned conflicting stdout and stderr status",
+      ],
+      [
+        "cursor-conflict-invalid-stderr",
+        "conflict-ready-vs-invalid-stderr-json",
+        "[provider] the cursor-conflict-invalid-stderr readiness check returned an unexpected status payload",
+      ],
+      [
         "cursor-ambiguous-plain",
         "ambiguous-plain-sentence",
         "[provider] the cursor-ambiguous-plain readiness check returned an unexpected response",
+      ],
+      [
+        "cursor-ambiguous-conditional",
+        "ambiguous-conditional-plain",
+        "[provider] the cursor-ambiguous-conditional readiness check returned an unexpected response",
+      ],
+      [
+        "cursor-ambiguous-example",
+        "ambiguous-example-plain",
+        "[provider] the cursor-ambiguous-example readiness check returned an unexpected response",
+      ],
+      [
+        "cursor-ambiguous-sample",
+        "ambiguous-sample-plain",
+        "[provider] the cursor-ambiguous-sample readiness check returned an unexpected response",
       ],
       [
         "cursor-stderr-ready",
@@ -486,9 +529,24 @@ describe("Cursor readiness", () => {
         "[provider] the cursor-stderr-ready readiness check returned an unexpected response",
       ],
       [
-        "cursor-no-fallback",
+        "cursor-no-fallback-lines",
         "unrelated-invalid-and-format",
-        "[provider] the cursor-no-fallback readiness check failed (exit 2)",
+        "[provider] the cursor-no-fallback-lines readiness check failed (exit 2)",
+      ],
+      [
+        "cursor-no-fallback-same-line",
+        "same-line-non-option-format",
+        "[provider] the cursor-no-fallback-same-line readiness check failed (exit 2)",
+      ],
+      [
+        "cursor-nonzero-array-401",
+        "nonzero-array-401",
+        "[provider] the cursor-nonzero-array-401 readiness check failed (exit 1)",
+      ],
+      [
+        "cursor-nonzero-mixed",
+        "nonzero-mixed-json-plain",
+        "[provider] the cursor-nonzero-mixed readiness check failed (exit 1)",
       ],
       [
         "cursor-nonzero-auth-note",
@@ -637,7 +695,7 @@ describe("Cursor ACP model discovery", () => {
     ]);
   });
 
-  it("rejects malformed fallback configOptions (flat, grouped, non-array) and malformed availableModels instead of returning partial lists", async () => {
+  it("rejects malformed fallback configOptions (entries, ids, duplicates, options), malformed updates, and malformed availableModels", async () => {
     const payloads = [
       [
         "flat-bad",
@@ -657,6 +715,7 @@ describe("Cursor ACP model discovery", () => {
             availableModels: [{ modelId: "default", name: "Auto" }],
           },
         },
+        undefined,
       ],
       [
         "group-bad",
@@ -673,6 +732,7 @@ describe("Cursor ACP model discovery", () => {
             },
           ],
         },
+        undefined,
       ],
       [
         "config-bad-type",
@@ -683,6 +743,70 @@ describe("Cursor ACP model discovery", () => {
             availableModels: [{ modelId: "default", name: "Auto" }],
           },
         },
+        undefined,
+      ],
+      [
+        "model-entry-numeric-id",
+        {
+          sessionId: "probe-num-id",
+          configOptions: [
+            {
+              category: "model",
+              id: 123,
+              options: [{ value: "default", name: "Auto" }],
+            },
+          ],
+          models: {
+            availableModels: [{ modelId: "old-model", name: "Old model" }],
+          },
+        },
+        undefined,
+      ],
+      [
+        "model-entry-missing-id",
+        {
+          sessionId: "probe-missing-id",
+          configOptions: [
+            {
+              category: "model",
+              options: [{ value: "default", name: "Auto" }],
+            },
+          ],
+          models: {
+            availableModels: [{ modelId: "old-model", name: "Old model" }],
+          },
+        },
+        undefined,
+      ],
+      [
+        "duplicate-model-entries",
+        {
+          sessionId: "probe-dup-model",
+          configOptions: [
+            {
+              category: "model",
+              id: "model-a",
+              options: [{ value: "default", name: "Auto" }],
+            },
+            {
+              category: "model",
+              id: "model-b",
+              options: [{ value: "composer-2.5", name: "Composer 2.5" }],
+            },
+          ],
+        },
+        undefined,
+      ],
+      [
+        "non-object-config-entry",
+        {
+          sessionId: "probe-non-obj",
+          configOptions: ["unexpected-entry"],
+          models: {
+            availableModels: [{ modelId: "old-model", name: "Old model" }],
+          },
+        },
+        undefined,
       ],
       [
         "available-bad",
@@ -696,16 +820,37 @@ describe("Cursor ACP model discovery", () => {
             ],
           },
         },
+        undefined,
+      ],
+      [
+        "invalid-update-overrides-session-new",
+        {
+          sessionId: "probe-bad-update",
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              options: [{ value: "default", name: "Auto" }],
+            },
+          ],
+        },
+        {
+          sessionId: "probe-bad-update",
+          update: {
+            sessionUpdate: "config_option_update",
+            configOptions: "not-an-array",
+          },
+        },
       ],
     ] as const;
 
-    for (const [label, sessionResult] of payloads) {
+    for (const [label, sessionResult, updateFrame] of payloads) {
       const root = await folders.make(`cursor-fallback-${label}-`);
       const { script } = await writeRecordingAcpPeer(root, {
         expectedArgs: ["acp"],
         body: [
           "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-          `  else if (msg.method === 'session/new') out({ id: msg.id, result: ${JSON.stringify(sessionResult)} });`,
+          `  else if (msg.method === 'session/new') { out({ id: msg.id, result: ${JSON.stringify(sessionResult)} });${updateFrame ? ` out({ method: 'session/update', params: ${JSON.stringify(updateFrame)} });` : ""} }`,
           "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, error: { code: -32601, message: 'Method not found' } });",
         ].join("\n"),
       });
@@ -817,33 +962,31 @@ describe("Cursor ACP model discovery", () => {
     const cleanupRoot = await folders.make("cursor-models-abort-cleanup-");
     const cleanupController = new AbortController();
     const cleanupGate = await openHttpGate(() => cleanupController.abort());
-    const cleanupPeer = path.join(cleanupRoot, "cleanup-abort-peer.mjs");
-    await writeFile(
-      cleanupPeer,
-      [
-        "import { createInterface } from 'node:readline';",
-        "const out = (v) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n');",
-        "for await (const line of createInterface({ input: process.stdin })) {",
-        "  if (!line.trim()) continue;",
-        "  const msg = JSON.parse(line);",
+    const cleanup = await writeRecordingAcpPeer(cleanupRoot, {
+      expectedArgs: ["acp"],
+      body: [
         "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
         "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-cleanup' } });",
         "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
-        "}",
-        // `stdin`이 닫힌 뒤(= 클라이언트가 응답을 받고 `finally` 정리 진입) 게이트에 신호해 정리 중 취소를 발생시킨다.
-        `await fetch(${JSON.stringify(cleanupGate)});`,
-        "",
-      ].join("\n")
-    );
+      ].join("\n"),
+      // `stdin`이 닫힌 뒤(= 클라이언트가 응답을 받고 `finally` 정리 진입) 게이트에 신호해 정리 중 취소를 발생시킨다.
+      afterClose: `await fetch(${JSON.stringify(cleanupGate)});`,
+    });
     const cleanupList = createCursorProvider({
       dataDir: cleanupRoot,
       id: "cursor-abort-cleanup",
-      command: [process.execPath, cleanupPeer],
+      command: [process.execPath, cleanup.script],
     }).listModels;
     if (!cleanupList) throw new Error("listModels missing");
     await expect(cleanupList(cleanupController.signal)).rejects.toThrow(
       /^Cursor model probe aborted$/
     );
+    const cleanupFrames = await readRecordedFrames(cleanup.logFile);
+    expect(cleanupFrames.map((frame) => frame.method)).toEqual([
+      "initialize",
+      "session/new",
+      "cursor/list_available_models",
+    ]);
   });
 
   it("rejects the model probe when tree cleanup is not confirmed even after receiving models", async () => {

@@ -640,6 +640,9 @@ describe("Host CLI parsing and login classification helpers", () => {
     ).toBe(false);
     expect(isPositiveLoginLine("Not authenticated")).toBe(false);
     expect(isPositiveLoginLine("Check whether you are logged in.")).toBe(false);
+    expect(
+      isPositiveLoginLine("You are logged in if the account is configured.")
+    ).toBe(false);
     expect(isPositiveLoginLine("Are you logged in?")).toBe(false);
     expect(isPositiveLoginLine("You must be logged in to continue.")).toBe(
       false
@@ -648,7 +651,7 @@ describe("Host CLI parsing and login classification helpers", () => {
     expect(isPositiveLoginLine("Unexpected banner")).toBe(false);
   });
 
-  it("parses whole JSON objects strictly and checks --format rejection per line", () => {
+  it("parses whole JSON objects strictly and accepts only known --format option rejections", () => {
     expect(parseJsonObject('{"isAuthenticated": true}')).toEqual({
       isAuthenticated: true,
     });
@@ -662,7 +665,27 @@ describe("Host CLI parsing and login classification helpers", () => {
     ).toBe(true);
     expect(
       rejectedFormatFlag({
+        stderr: "error: unexpected argument '--format' found",
+      })
+    ).toBe(true);
+    expect(
+      rejectedFormatFlag({
         stderr: "invalid config\nUsage: agent status [--format json]",
+      })
+    ).toBe(false);
+    expect(
+      rejectedFormatFlag({
+        stderr: "Invalid configuration while processing --format",
+      })
+    ).toBe(false);
+    expect(
+      rejectedFormatFlag({
+        stderr: "Unexpected internal failure during --format",
+      })
+    ).toBe(false);
+    expect(
+      rejectedFormatFlag({
+        stderr: "Unknown account used with --format",
       })
     ).toBe(false);
   });

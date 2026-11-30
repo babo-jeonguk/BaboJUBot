@@ -29,7 +29,7 @@ export const isExplicitlySignedOut = (text: string): boolean =>
 
 /**
  * 종료 코드 0인 평문 한 줄이 명확한 로그인 확인 문구를 담았는지 판단한다.
- * 줄 머리에 오는 확인 문구만 인정하고, 빈 줄·의문문·부정·요구·만료 문맥이나
+ * 줄 머리에 오는 확인 문구만 인정하고, 조건절(`if`·`when`)·의문문·부정·요구·만료 문맥이나
  * `401`·`unauthorized`·`failed`·`error`가 같은 줄에 섞인 문장은 거짓이다.
  */
 export const isPositiveLoginLine = (text: string): boolean => {
@@ -43,7 +43,7 @@ export const isPositiveLoginLine = (text: string): boolean => {
     )
   )
     return false;
-  return /^(?:you are (?:logged|signed) in(?:\b|$)|(?:logged|signed) in (?:with|as|to)\b|authenticated (?:with|as)\b)/i.test(
+  return /^(?:you are (?:logged|signed) in(?:\.?|\s+(?:with|as|to)\s+\S.*)|(?:logged|signed) in (?:with|as|to)\s+\S.*|authenticated (?:with|as)\s+\S.*)$/i.test(
     clean
   );
 };
@@ -86,18 +86,23 @@ export function probeErrorFields(error: unknown): {
   };
 }
 
-/** 구버전 CLI가 `--format` 옵션을 알지 못해 거절했는지 같은 줄 기준으로 판단한다. */
+/**
+ * 구버전 CLI가 `--format` 옵션 자체를 알지 못해 거절한 알려진 오류 형태만 인정한다.
+ * 같은 줄에 무관한 `invalid`·`unknown`이 섞인 오류나 `Usage:` 안내는 옵션 미지원으로 보지 않는다.
+ */
 export const rejectedFormatFlag = (error: unknown): boolean => {
   const detail = probeErrorFields(error);
   if (detail.code === "ENOENT") return false;
   const clean = stripVTControlCharacters(`${detail.stdout}\n${detail.stderr}`);
   return clean.split("\n").some((line) => {
     const trimmed = line.trim();
-    if (!trimmed || /^usage\b/i.test(trimmed) || /\[--format\b/i.test(trimmed))
-      return false;
     return (
-      /--format\b/i.test(trimmed) &&
-      /\b(?:unexpected|unknown|unrecognized|invalid)\b/i.test(trimmed)
+      /\b(?:unexpected|unknown|unrecognized|invalid)\s+(?:option|flag|argument)s?:?\s+['"`]?--format\b/i.test(
+        trimmed
+      ) ||
+      /\bfound argument\s+['"`]?--format['"`]?\s+which wasn't expected\b/i.test(
+        trimmed
+      )
     );
   });
 };
@@ -147,16 +152,33 @@ export async function probeWithFormatFallback(
 }
 
 /**
+ * 출력 전체가 유효한 JSON 값인지 `JSON.parse`로만 판정한다.
+ * 유효한 JSON이면 `{ ok: true, value }`, JSON이 아니면 `{ ok: false }`를 돌려준다.
+ */
+export function parseJsonValue(
+  text: string
+): { ok: true; value: unknown } | { ok: false } {
+  const trimmed = stripVTControlCharacters(text).trim();
+  if (!trimmed) return { ok: false };
+  const sentinel = Symbol("not-json");
+  const parsed = orIfUnreadable((): unknown => JSON.parse(trimmed), sentinel);
+  if (parsed === sentinel) return { ok: false };
+  return { ok: true, value: parsed };
+}
+
+/**
  * 출력 전체가 JSON 객체(`{...}`) 하나인지 `JSON.parse`로만 판정해 읽는다.
  * 배열·중첩 조각·평문이 섞인 출력은 자체 경계 탐색으로 잘라내지 않고 `undefined`를 돌려준다.
  */
 export function parseJsonObject(
   text: string
 ): Record<string, unknown> | undefined {
-  const trimmed = stripVTControlCharacters(text).trim();
-  const parsed = parseJsonContainer(trimmed);
-  return parsed !== undefined && !Array.isArray(parsed)
-    ? record(parsed)
+  const parsed = parseJsonValue(text);
+  return parsed.ok &&
+    parsed.value !== null &&
+    typeof parsed.value === "object" &&
+    !Array.isArray(parsed.value)
+    ? record(parsed.value)
     : undefined;
 }
 

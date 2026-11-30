@@ -99,15 +99,32 @@ function parseSelectModelOption(
 
 /**
  * `session/new`·`config_option_update`의 `configOptions`에서 모델 선택 목록을 3상태로 읽는다(fail-closed).
- * 모델 항목이 없으면 `"absent"`, 구조·항목이 하나라도 어긋나면 부분 목록 대신 `"invalid"`다.
+ * 외부 응답 경계에서 배열 원소 구조·모델 항목의 `id` 유효성·중복 모델 항목 여부까지 함께 검증하며,
+ * 명확하게 모델 항목이 없을 때만 `"absent"`, 구조·항목이 하나라도 어긋나면 `"invalid"`다.
  */
 function modelsFromConfigOptions(configOptions: unknown): ModelListParseResult {
   if (configOptions === undefined || configOptions === null)
     return { status: "absent" };
   if (!Array.isArray(configOptions)) return { status: "invalid" };
-  const entry = findModelConfigOption(configOptions);
-  if (!entry) return { status: "absent" };
-  if (!Array.isArray(entry.options)) return { status: "invalid" };
+  const modelEntries: Record<string, unknown>[] = [];
+  for (const rawEntry of configOptions) {
+    if (
+      rawEntry === null ||
+      typeof rawEntry !== "object" ||
+      Array.isArray(rawEntry)
+    )
+      return { status: "invalid" };
+    const entry = record(rawEntry);
+    if (entry.category === "model" || entry.id === "model") {
+      if (typeof entry.id !== "string" || entry.id.trim().length === 0)
+        return { status: "invalid" };
+      modelEntries.push(entry);
+    }
+  }
+  if (modelEntries.length === 0) return { status: "absent" };
+  if (modelEntries.length > 1) return { status: "invalid" };
+  const entry = modelEntries[0];
+  if (!entry || !Array.isArray(entry.options)) return { status: "invalid" };
   const validated: { id: string; label: string }[] = [];
   for (const rawOption of entry.options) {
     if (
@@ -166,13 +183,24 @@ function modelsFromAvailableModels(modelsField: unknown): ModelListParseResult {
   return { status: "ok", models: dedupeModelOptions(validated) };
 }
 
+type SessionConfigUpdateRecord = {
+  /** `config_option_update`가 전달한 `configOptions` 원시 값(누락·비배열이면 `invalid` 판정 대상). */
+  configOptions: unknown;
+};
+
 function modelsFromSessionResponse(
   opened: Record<string, unknown>,
-  latestConfigOptions: unknown[] | undefined
+  configUpdate: SessionConfigUpdateRecord | undefined
 ): ModelOption[] {
-  const fromConfig = modelsFromConfigOptions(
-    latestConfigOptions ?? opened.configOptions
-  );
+  let fromConfig: ModelListParseResult;
+  if (configUpdate !== undefined) {
+    // update가 도착했는데 configOptions가 배열이 아니면 이전 목록으로 되돌아가지 않고 실패한다.
+    fromConfig = Array.isArray(configUpdate.configOptions)
+      ? modelsFromConfigOptions(configUpdate.configOptions)
+      : { status: "invalid" };
+  } else {
+    fromConfig = modelsFromConfigOptions(opened.configOptions);
+  }
   if (fromConfig.status === "invalid")
     throw new Error("ACP session model list returned an unexpected shape");
   if (fromConfig.status === "ok") return fromConfig.models;
@@ -185,7 +213,7 @@ function modelsFromSessionResponse(
 
 /**
  * 프로바이더 ACP 확장 모델 목록 응답(`{ models: [{ value, name, ... }] }`)을 검증하고 읽는다(fail-closed).
- * 형식이 어긋나면 빈 목록으로 접지 않고 오류를 던진다.
+ * 일반·그룹 모델 옵션과 같은 `parseSelectModelOption` 검증을 공유한다.
  */
 function parseExtensionCatalogModels(
   response: Record<string, unknown>
@@ -194,20 +222,10 @@ function parseExtensionCatalogModels(
     throw new Error("ACP model catalog returned an unexpected shape");
   const validated: { id: string; label: string }[] = [];
   for (const rawModel of response.models) {
-    if (
-      rawModel === null ||
-      typeof rawModel !== "object" ||
-      Array.isArray(rawModel)
-    )
+    const parsed = parseSelectModelOption(rawModel);
+    if (!parsed)
       throw new Error("ACP model catalog returned an unexpected shape");
-    const item = record(rawModel);
-    if (
-      typeof item.value !== "string" ||
-      item.value.trim().length === 0 ||
-      typeof item.name !== "string"
-    )
-      throw new Error("ACP model catalog returned an unexpected shape");
-    validated.push({ id: item.value, label: item.name });
+    validated.push(parsed);
   }
   return dedupeModelOptions(validated);
 }
@@ -668,7 +686,7 @@ export async function probeAcpModels(
       `${options.logName} model probe timed out after ${probeTimeoutMs}ms`
     );
 
-  const updatesBySession = new Map<string, unknown[]>();
+  const updatesBySession = new Map<string, SessionConfigUpdateRecord>();
   const conn = openAcpStdio({
     stateDir: folders.connection,
     command: options.command,
@@ -680,10 +698,13 @@ export async function probeAcpModels(
       const update = record(params.update);
       if (
         update.sessionUpdate === "config_option_update" &&
-        Array.isArray(update.configOptions) &&
         typeof params.sessionId === "string"
       )
-        updatesBySession.set(params.sessionId, update.configOptions);
+        updatesBySession.set(params.sessionId, {
+          configOptions: Object.hasOwn(update, "configOptions")
+            ? update.configOptions
+            : null,
+        });
     },
     // 모델 조회 프로브는 도구를 실행하지 않으므로 권한 요청을 모두 취소로 거절한다.
     onPermissionRequest: () => undefined,
