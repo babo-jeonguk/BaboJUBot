@@ -1129,6 +1129,7 @@ test("typed code does not send two or more unnamed members of a union of three o
     "an optional union": `export const ready = (state?: State) => {\n  if (state === "ready") return 1;\n  return 0;\n};\n`,
     "a chain leaving two members together": `type Four = "a" | "b" | "c" | "d";\nexport const pick = (x: Four) => {\n  if (x === "a") return 1;\n  else return 2;\n};\n`,
     "a condition with another check": `export const go = (state: State, ok: boolean) => {\n  if (ok && state === "ready") return 1;\n  return 0;\n};\n`,
+    "a pick or another check": `export const go = (states: State[], ok: boolean) => states.filter((s) => s === "ready" || ok);\n`,
     // 나머지 갈래가 가는 쪽이 일을 하면 접은 것이다: 한 갈래를 먼저 내보낸 뒤의 일, 부정한 판별값·술어, 부정한 비교의 값.
     "a guard for one member before the work": `export const run = (state: State, work: () => number) => {\n  if (state === "failed") return 0;\n  return work();\n};\n`,
     "a negated value": `export const notReady = (state: State) => state !== "ready";\n`,
@@ -1193,6 +1194,10 @@ test("typed code does not send two or more unnamed members of a union of three o
     "a flatMap pick": `export const values = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [r.value] : []));\n`,
     "a pick passed to any call": `export const until = (wait: (match: (s: State) => boolean) => void) => wait((s) => s === "ready");\n`,
     "a conditional chain that leaves one member": `export const label = (state: State) => (state === "ready" ? 1 : state === "busy" ? 2 : 3);\n`,
+    // 실패로 끝나는 블록은 알린 뒤에 던져도 실패다.
+    "a guard that reports, then fails": `declare function fail(message: string): never;\nexport const ready = (state: State) => {\n  if (state !== "ready") {\n    console.error(state);\n    throw new Error(state);\n  }\n  return 1;\n};\nexport const busy = (state: State) => {\n  if (state !== "busy") {\n    console.error(state);\n    fail(state);\n  }\n  return 2;\n};\n`,
+    // `||`·`&&`의 다른 쪽이 같은 값(또는 그 값을 가진 객체)을 다시 보면 나머지 갈래는 그 판정이 가른다.
+    "a pick that looks at the others again": `export const picked = (states: State[], ok: boolean) => states.filter((s) => s === "ready" || (s === "busy" && ok));\nexport const named = (states: State[]) => states.filter((s) => s.startsWith("re") || s === "busy");\nexport const owned = (results: Result[]) => results.filter((r) => r.kind === "ok" || "error" in r);\n`,
     "a step joined with && for one member": `export const note = (state: State, log: string[]) => {\n  state === "failed" && log.push("failed");\n};\n`,
   };
   for (const place of unionPlaces)
