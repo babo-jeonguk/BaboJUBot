@@ -3203,7 +3203,7 @@ function neverRejects(init, sourceCode) {
  * 엉뚱한 곳에서 실패), 앞의 기다림이 실패하면 그 Promise는 아무도 보지 않고 버려진다(CODING_STANDARDS.md#단언, #287 STD-2).
  * 변수에 담은(선언·대입) Promise(타입 정보로 봄: `then`이 있는 값)를 같은 함수에서 넘겨받기(기다림·반환·인자·`then`·`catch`) 전에
  * 다른 `await`·`for await`가 오면 짚는다. 안에 정의한 함수(정리 콜백 등)에서의 기다림은 그 사이의 거절을 받지 않으므로 넘겨받기가
- * 아니다. awaitedLater(@babojubot/process/test-cleanup)로 표시한 것과 거절할 수 없는 gate(`neverRejects`)는 짚지 않는다.
+ * 아니다. 같은 함수에서 넘기지 않고 안에 정의한 함수만 읽으면(정리 단계에서만 기다림) 그 함수가 돌 때까지 처리기가 없으므로 짚는다. awaitedLater(@babojubot/process/test-cleanup)로 표시한 것과 거절할 수 없는 gate(`neverRejects`)는 짚지 않는다.
  * 객체 속성에 담은 Promise는 따라가지 않는다.
  */
 const noUnmarkedLaterAwait = {
@@ -3218,7 +3218,7 @@ const noUnmarkedLaterAwait = {
     schema: [],
     messages: {
       unmarked:
-        "`{{name}}`의 Promise를 만든 뒤 다른 것을 먼저 기다립니다. 그 사이에 거절되면 처리되지 않은 거절로 엉뚱한 곳에서 실패하고, 앞의 기다림이 실패하면 이 Promise는 아무도 보지 않고 버려집니다. 바로 기다리거나 Promise.all로 함께 기다리고, 뒤에서 기다려야 하면 awaitedLater(@babojubot/process/test-cleanup)로 감싸 담으세요. CODING_STANDARDS.md#단언",
+        "`{{name}}`의 Promise를 만든 뒤 넘기기 전에 다른 것을 먼저 기다리거나, 나중에 도는 함수(정리 단계 등)만 그것을 기다립니다. 그 사이에 거절되면 처리되지 않은 거절로 엉뚱한 곳에서 실패하고, 앞의 기다림이 실패하면 이 Promise는 아무도 보지 않고 버려집니다. 바로 기다리거나 Promise.all로 함께 기다리고, 뒤에서 기다려야 하면 awaitedLater(@babojubot/process/test-cleanup)로 감싸 담으세요. CODING_STANDARDS.md#단언",
     },
   },
   create(context) {
@@ -3261,13 +3261,24 @@ const noUnmarkedLaterAwait = {
         )
         .map((reference) => reference.identifier)
         .sort((a, b) => a.range[0] - b.range[0])[0];
+      // 같은 함수에서 넘기지 않고 안에 정의한 함수(정리 단계, 내보낸 함수)만 읽으면 그 함수가 돌 때까지 처리기가 없다.
+      const onlyLater =
+        !firstHandOver &&
+        variable.references.some(
+          (reference) =>
+            reference.isRead() &&
+            owningFunction(reference.identifier) !== fn &&
+            contains(fn, reference.identifier)
+        );
       const end = firstHandOver?.range[0] ?? fn.range[1];
-      const between = waitsIn(fn).some(
-        (wait) =>
-          wait.range[0] >= made.range[1] &&
-          wait.range[0] < end &&
-          !(firstHandOver && contains(wait, firstHandOver))
-      );
+      const between =
+        onlyLater ||
+        waitsIn(fn).some(
+          (wait) =>
+            wait.range[0] >= made.range[1] &&
+            wait.range[0] < end &&
+            !(firstHandOver && contains(wait, firstHandOver))
+        );
       if (between)
         context.report({ node: at, messageId: "unmarked", data: { name } });
     };
