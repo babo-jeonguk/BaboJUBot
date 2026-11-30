@@ -1336,7 +1336,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       },
       "a release that fails"
     );
-    // 닫기와 정리의 결과를 먼저 모두 받고, 남은 폴더를 이 파일의 소유자에 맡긴 뒤 단언한다: 단언이 실패해도 폴더가 남지 않는다.
+    // 닫기와 정리의 결과를 먼저 모두 받고, 정리의 실패가 주입한 놓기 실패 하나뿐일 때만(공용 정리가 나머지 놓기와 결함 판정을 모두
+    // 확인했을 때만) 남은 폴더를 이 파일의 소유자에 맡긴 뒤 단언한다. 그 밖의 정리 실패(확인 시한, 실제 닫기 실패)면 확인하지 못한
+    // 폴더이므로 맡기지 않고 남긴다.
     const closing = await within(
       relay.close(),
       5_000,
@@ -1354,7 +1356,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       (failure: unknown) => failure
     );
     const kept = existsSync(relay.directory);
-    if (kept) folders.adopt(relay.directory);
+    if (kept && cleaned === other) folders.adopt(relay.directory);
     expect(closing).toMatchObject(keptFolder(relay, "EBUSY"));
     // 판정은 맞으므로(대역이 실패시킨 닫기만으로 거절) 정리의 실패는 그 놓기의 실패 하나다. 폴더는 남는다.
     expect(cleaned).toBe(other);
