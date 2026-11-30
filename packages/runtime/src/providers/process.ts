@@ -314,12 +314,17 @@ export function startProcess(options: {
       });
   };
   let term: unknown;
+  /** 입력을 닫은 뒤에도 돌아서 이쪽이 트리를 껐다. 그 끝(신호)은 프로그램이 스스로 낸 실패가 아니다. */
+  let stoppedAfterInputClosed = false;
   // 입력을 닫아 스스로 끝날 기회를 준 뒤에도 돌면 트리를 끈다. 대표가 그 전에 끝나면 남은 트리는 finish가 중계를 먼저 닫고 끈다.
   const end = () => {
     if (closed || term) return;
     tree.stdin.end();
     if (leaderExited) return;
-    term = clock.setTimeout(stopTree, 2000);
+    term = clock.setTimeout(() => {
+      stoppedAfterInputClosed = true;
+      stopTree();
+    }, 2000);
   };
   const write = (frame: unknown) => {
     if (closed || tree.stdin.destroyed || tree.stdin.writableEnded)
@@ -380,6 +385,10 @@ export function startProcess(options: {
   ]);
   const done = new Promise<{
     code: number | null;
+    /** 대표를 끝낸 신호(종료 코드로 끝났거나 끄기가 대표의 끝 없이 실패했으면 `null`). */
+    signal: NodeJS.Signals | null;
+    /** 입력을 닫고(`end()`) 기다린 뒤에도 돌아서 이쪽이 끈 끝인가. 그 밖의 신호 끝은 스스로 죽었거나 바깥이 끈 것이다. */
+    stoppedAfterInputClosed: boolean;
     broken: boolean;
     /**
      * 이 실행 시도가 띄운 것의 끝을 확인했는가: 트리 전체가 끝났고(끄기 성공), 출력이 닫혔고(출력을 쥔 자손이 없음), 컨테이너로
@@ -394,7 +403,7 @@ export function startProcess(options: {
      * 프로그램이 끝났거나(`code`) 끄기가 대표의 끝 없이 실패했다(`null`). 남긴 자식이 출력을 쥐고 있어도 출력이 닫히기를 시간으로
      * 기다리지 않는다: 중계를 닫고 트리를 끈 뒤, 트리가 끝나 닫힌 출력을 끝까지 읽는다(#268).
      */
-    const finish = (code: number | null) => {
+    const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (closed) return;
       closed = true;
       clock.clearTimeout(term);
@@ -509,6 +518,8 @@ export function startProcess(options: {
         if (code) console.warn(`[provider] program exited with code ${code}`);
         resolve({
           code,
+          signal,
+          stoppedAfterInputClosed,
           broken,
           ended: stopped && outputClosed && containerGone,
           causes,
@@ -516,10 +527,10 @@ export function startProcess(options: {
         });
       })();
     };
-    finishWithoutLeader = () => finish(null);
-    void tree.exited.then(({ code }) => {
+    finishWithoutLeader = () => finish(null, null);
+    void tree.exited.then(({ code, signal }) => {
       leaderExited = true;
-      finish(code);
+      finish(code, signal);
     });
   });
   return {

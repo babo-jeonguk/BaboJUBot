@@ -1,13 +1,9 @@
 import os from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import type { ModelOption, ProviderReadinessCheck } from "@babojubot/contracts";
+import type { ModelOption } from "@babojubot/contracts";
 import { orIfUnreadable } from "@babojubot/contracts";
-import {
-  probeTimeoutMs,
-  providerEnvironment,
-  saysLoginProblem,
-} from "./process.ts";
+import { providerEnvironment, saysLoginProblem } from "./process.ts";
 import { record } from "./record.ts";
 
 /** 호스트 로그인(XDG 설정·Linux 데스크톱 키링)을 읽을 때 유지할 사용자 환경 변수. 격리 실행에는 쓰지 않는다. */
@@ -28,28 +24,22 @@ export const isExplicitlySignedOut = (text: string): boolean =>
   );
 
 /**
- * 로그인 확인 줄의 대상 한 단어(계정·주소·로그인 방식 이름). 공백 없이 글자·숫자로 시작하고 끝나므로
- * 자리표시(`?`·`<account>`·`[user]`)와 문장 꼬리(`an example only`)는 대상이 아니다.
+ * 종료 코드 0인 평문 한 줄이 명확한 로그인 확인 문구를 담았는지 판단한다.
+ * 빈 줄, 부정·요구·만료 문맥, 또는 `401`·`unauthorized`·`failed`·`error`가 같은 줄에 섞인 오류 문장은 거짓이다.
  */
-const loginSubject = String.raw`[A-Za-z0-9](?:[A-Za-z0-9._%+@:/-]*[A-Za-z0-9])?`;
-/** 여러 단어로 된 로그인 방식 가운데 확인된 이름(Kiro `whoami`). */
-const loginMethods = String.raw`IAM Identity Center|Builder ID`;
-/**
- * 확인된 로그인 확인 줄의 전체 모양. 줄 전체가 이 모양일 때만 로그인으로 본다.
- * `You are logged in.`(Cursor), `You are logged in with grok.com.`(Grok), `Logged in as <계정>`(Cursor),
- * `Authenticated with IAM Identity Center`·`Logged in with Builder ID`(Kiro).
- */
-const positiveLoginLine = new RegExp(
-  String.raw`^(?:you are (?:logged|signed) in|(?:you are )?(?:(?:logged|signed) in|authenticated) (?:as|with) (?:${loginMethods}|${loginSubject}))\.?$`,
-  "i"
-);
-
-/**
- * 평문 한 줄 전체가 확인된 로그인 확인 모양인지 판단한다(`positiveLoginLine`).
- * 조건절·예시 문장·자리표시·오류가 섞인 줄은 모양이 달라 거짓이다.
- */
-export const isPositiveLoginLine = (text: string): boolean =>
-  positiveLoginLine.test(stripVTControlCharacters(text).trim());
+export const isPositiveLoginLine = (text: string): boolean => {
+  const clean = stripVTControlCharacters(text);
+  if (
+    isExplicitlySignedOut(clean) ||
+    /\b(?:401|unauthori[sz]ed|failed|error|expired|invalid|revoked|previously)\b/i.test(
+      clean
+    )
+  )
+    return false;
+  return /\b(?:you are logged in|you are signed in|logged in (?:with|as|to)\b|signed in (?:with|as|to)\b|authenticated (?:with|as)\b)/i.test(
+    clean
+  );
+};
 
 /** 여러 줄 출력 중 하나라도 명확한 로그인 확인 줄을 담았는지 줄 단위로 판단한다. */
 export const hasPositiveLoginLine = (text: string): boolean =>
@@ -87,86 +77,6 @@ export function probeErrorFields(error: unknown): {
     stdout: typeof fields.stdout === "string" ? fields.stdout : "",
     stderr: typeof fields.stderr === "string" ? fields.stderr : "",
   };
-}
-
-/**
- * 옵션 해석기가 `--format` 옵션 하나를 거절한 오류 줄의 전체 모양.
- * commander(`error: unknown option '--format'`), clap 4(`error: unexpected argument '--format' found`),
- * clap 2·3(`error: Found argument '--format' which wasn't expected, or isn't valid in this context`).
- */
-const formatFlagRejection =
-  /^error: (?:(?:unknown|unexpected|unrecognized) (?:option|argument) (['"`]?)--format\1(?: found)?|found argument (['"`]?)--format\2 which wasn't expected(?:, or isn't valid in this context)?)\.?$/i;
-
-/**
- * 구버전 CLI가 `--format` 옵션 자체를 알지 못해 거절했는지 판단한다.
- * 종료 코드로 끝난 실행의 stderr 한 줄 전체가 `formatFlagRejection` 모양일 때만 인정한다.
- * `--format-*` 다른 옵션, `Usage:` 안내·JSON 메시지에 인용된 문구, 취소·시한·신호로 끊긴 실행은 거절이 아니다.
- */
-export const rejectedFormatFlag = (error: unknown): boolean => {
-  const detail = probeErrorFields(error);
-  if (typeof detail.code !== "number") return false;
-  return stripVTControlCharacters(detail.stderr)
-    .split("\n")
-    .some((line) => formatFlagRejection.test(line.trim()));
-};
-
-/**
- * 종료 코드 0인 평문 로그인 상태 출력을 판정한다(fail-closed).
- * 명시적 로그아웃은 `product_login_missing`, 명확한 로그인 확인 줄이 있으면 `ready`, 그 밖은 경고 후 `check_failed`다.
- */
-export function classifyPlainLogin(
-  stdout: string,
-  stderr: string,
-  connectionId: string
-): ProviderReadinessCheck {
-  if (isExplicitlySignedOut(`${stdout}\n${stderr}`))
-    return { status: "not_ready", reason: "product_login_missing" };
-  if (hasPositiveLoginLine(stdout)) return { status: "ready", reason: null };
-  console.warn(
-    `[provider] the ${connectionId} readiness check returned an unexpected response`
-  );
-  return { status: "not_ready", reason: "check_failed" };
-}
-
-/**
- * `--format json`을 우선 시도하고, 구버전 CLI가 `--format`을 거절하면 같은 시한 안에서 평문 인자로 한 번 fallback한다.
- */
-export async function probeWithFormatFallback(
-  run: (
-    args: string[],
-    signal: AbortSignal
-  ) => Promise<{ stdout: string; stderr: string }>,
-  jsonArgs: string[],
-  plainArgs: string[],
-  signal: AbortSignal
-): Promise<{ stdout: string; stderr: string; usedPlain: boolean }> {
-  const deadline = AbortSignal.any([
-    signal,
-    AbortSignal.timeout(probeTimeoutMs),
-  ]);
-  try {
-    const output = await run(jsonArgs, deadline);
-    return { ...output, usedPlain: false };
-  } catch (error) {
-    if (deadline.aborted || !rejectedFormatFlag(error)) throw error;
-    const output = await run(plainArgs, deadline);
-    return { ...output, usedPlain: true };
-  }
-}
-
-/**
- * 출력 전체가 유효한 JSON 값인지 `JSON.parse`로만 판정한다.
- * 유효한 JSON이면 `{ ok: true, value }`, JSON이 아니면 `{ ok: false }`를 돌려준다.
- */
-export function parseJsonValue(
-  text: string
-): { ok: true; value: unknown } | { ok: false } {
-  const trimmed = stripVTControlCharacters(text).trim();
-  if (!trimmed) return { ok: false };
-  const sentinel = Symbol("not-json");
-  const parsed = orIfUnreadable((): unknown => JSON.parse(trimmed), sentinel);
-  if (parsed === sentinel) return { ok: false };
-  return { ok: true, value: parsed };
 }
 
 /** 검증된 모델 후보 목록을 공백 정리·중복 제거해 `ModelOption[]`로 정규화한다. */
