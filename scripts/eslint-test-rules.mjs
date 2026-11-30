@@ -3113,10 +3113,20 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     };
   };
   const classify = (nodes) => classifyWaits(nodes).kind;
-  /** 호출 `call`이 `index`번째 인자(배열이면 그 원소 `element`)로 넘긴 Promise의 결과를 받는가(`callPasses`와 같은 기준). */
+  /**
+   * 호출 `call`이 `index`번째 인자(배열이면 그 원소 `element`)로 넘긴 Promise를 넘겨받는가: Promise 조합(`all`·`allSettled`·`race`·
+   * `any`)은 넣는 자리에서 처리기를 붙이므로 늘 받고, 그 밖은 `callPasses`와 같은 기준(결과를 받는 호출)이다.
+   */
   const takes = (call, index, isArray, element) =>
+    (index === 0 &&
+      isArray &&
+      comesFrom(
+        sourceCode,
+        call.callee,
+        ...[...promiseCombinators].map((name) => `global:Promise.${name}`)
+      )) ||
     callPasses(call, index, isArray, new Set(), element, false).kind !==
-    "never";
+      "never";
   /**
    * 기다림까지의 분기 길(바깥부터)들이 모든 길을 덮는가: 분기 없는 기다림이 있거나, 한 분기 자리의 모든 쪽이 다시 덮인다. 부른 함수
    * 안에서 한 분기에서만 기다린 갈래(`conditional`)는 무엇으로도 덮이지 않는다.
