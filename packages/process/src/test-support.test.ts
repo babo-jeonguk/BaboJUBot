@@ -85,20 +85,28 @@ describe("withinDeadline", () => {
   }, 5_000);
 
   it("gives a stage begun after the deadline no time of its own", async () => {
-    const late = Promise.withResolvers<unknown>();
+    const expired = "the step did not end within 50 ms (the first stage)";
+    // 기한 뒤에 시작한 둘째 대기의 단언. 단계는 기한이 지난 뒤에도 이어 돌므로, 시작한 순간 건 단언을 이것으로 넘겨받아 기다린다.
+    const second = Promise.withResolvers<{ checked: Promise<void> }>();
     await expect(
       withinDeadline(50, "the step did not end", async (deadline) => {
-        await deadline
-          .within(new Promise<never>(() => {}), "the first stage")
-          .catch(() => {});
-        deadline
-          .within(Promise.resolve("late"), "the second stage")
-          .then(late.resolve, late.resolve);
+        await expect(
+          deadline.within(new Promise<never>(() => {}), "the first stage")
+        ).rejects.toThrow(expired);
+        // 이미 끝난 대기라도 기한이 지난 뒤 시작했으면 그 실패로 거절한다.
+        second.resolve({
+          checked: expect(
+            deadline.within(Promise.resolve("late"), "the second stage")
+          ).rejects.toThrow(expired),
+        });
       })
-    ).rejects.toThrow("the step did not end within 50 ms (the first stage)");
-    expect(await late.promise).toMatchObject({
-      message: "the step did not end within 50 ms (the first stage)",
-    });
+    ).rejects.toThrow(expired);
+    const { checked } = await within(
+      second.promise,
+      5_000,
+      "the step did not begin its second stage"
+    );
+    await checked;
   }, 5_000);
 
   it("returns what its stages return when they end in time", async () => {

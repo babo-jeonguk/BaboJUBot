@@ -88,7 +88,9 @@ export async function withinDeadline<T>(
   }, ms);
   const deadline: Deadline = {
     async within(promise, stage) {
-      if (passed) throw passed;
+      // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다(나중의 거절이 아무도 받지 않은 거절로
+      // 남지 않게). 지난 실패를 앞에 두어, 이미 끝난 `promise`가 있어도 그 실패가 먼저다.
+      if (passed) return Promise.race([expired.promise, promise]);
       const entry = { stage };
       waiting.push(entry);
       try {

@@ -431,13 +431,11 @@ describe("the credential relay", () => {
   it("answers 502 and leaves why when the upstream closes the request without an answer", async () => {
     const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
     onTestFinished(() => warned.mockRestore());
-    const answering: net.Socket[] = [];
-    // 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다.
+    // 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다(받은 연결은 그 놓기가 끊는다).
     const switching = await acquireListener(
       owner,
       () =>
         net.createServer((socket) => {
-          answering.push(socket);
           socket.once("data", () =>
             socket.write(
               "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n"

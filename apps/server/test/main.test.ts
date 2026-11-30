@@ -102,7 +102,10 @@ beforeEach(async () => {
     // 서버들의 끝을 다시 받기와 DB 닫기는 소유자가 이 놓기에 준 기한 하나를 나눠 쓴다.
     async (database, deadline) => {
       const unended = await attemptEach(
-        users.map((user) => () => user.stop(deadline))
+        users.map(
+          (user) => () =>
+            deadline.within(user.stop(deadline), `server ${user.pid} to end`)
+        )
       );
       if (unended.length > 0)
         throw combinedFailure(
