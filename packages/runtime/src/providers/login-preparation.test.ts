@@ -20,6 +20,7 @@ import type { ContainerSettings } from "./container.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import { attachedRelayHub, request } from "./test-support.ts";
 import { insideFolder, realPlace } from "@babojubot/process/test-support";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import { callArming } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { testFolders } from "./test-folders.ts";
@@ -139,19 +140,14 @@ function hold() {
   return { held, release };
 }
 const fixture = (name: string) => path.resolve("test-fixtures", name);
-/** 모의 서버. 정리에 등록한 뒤 듣고, 정리가 받은 연결을 끊고 닫힘을 확인한다. */
+/** 모의 서버. 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다(`acquireListener`). */
 const listen = async (handler: http.RequestListener) => {
-  const server = folders.acquire(
+  const server = await acquireListener(
+    folders,
     () => http.createServer(handler),
-    async (made) => {
-      made.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        made.close((error) => (error ? reject(error) : resolve()))
-      );
-    },
+    { port: 0, host: "127.0.0.1" },
     "a mock server"
   );
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
 };
 const control = (signal = new AbortController().signal) => ({

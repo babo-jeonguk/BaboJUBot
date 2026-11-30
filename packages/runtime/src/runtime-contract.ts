@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   orgTools,
@@ -18,6 +18,7 @@ import {
   type SessionState,
 } from "@babojubot/contracts";
 import { within } from "@babojubot/process/test-support";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { probeTimeoutMs } from "./providers/process.ts";
@@ -105,7 +106,9 @@ export type RuntimeContractOptions = {
  * 가짜 도구 서버. 지금 실행 시도의 요청 하나로 답하고, 도구 호출을 받을 때마다 알린다. 받은 요청이 모두 끝났는지(답을 다 쓰거나
  * 연결이 닫힘)도 알린다(`settled`). 실행 시도의 프로그램이 낸 도구 호출이 이 서버에서 끝난 것을 보는 신호다.
  */
-async function startFakeToolServer() {
+async function startFakeToolServer(
+  owner: Pick<ReturnType<typeof testFolders>, "acquire">
+) {
   let current: RunRequest | undefined;
   let messages: string[] = [];
   const onRequest = new Set<() => void>();
@@ -115,67 +118,73 @@ async function startFakeToolServer() {
   // 받았지만 아직 끝나지 않은 요청 수와, 그 수가 0이 되기를 기다리는 쪽.
   let open = 0;
   const onSettled = new Set<() => void>();
-  const server: Server = createServer((req, res) => {
-    open++;
-    res.once("close", () => {
-      open--;
-      if (open === 0) for (const notify of onSettled) notify();
-    });
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => {
-      requests++;
-      for (const notify of onRequest) notify();
-      const reply = (status: number, body: unknown) => {
-        res.writeHead(status, { "content-type": "application/json" });
-        res.end(JSON.stringify(body));
-      };
-      const refuse = (status: number, code: string) =>
-        reply(status, { error: { code } });
-      const request = current;
-      if (
-        !request ||
-        req.headers.authorization !== `Bearer ${request.access.token}`
-      )
-        return refuse(401, "invalid_token");
-      const at = `${req.method} ${new URL(req.url ?? "/", "http://x").pathname}`;
-      if (at === route("get_run_context"))
-        return reply(200, {
-          identity: request.identity,
-          wakeReasons: request.wakeReasons,
-          context: request.context,
+  const server = await acquireListener(
+    owner,
+    () =>
+      createServer((req, res) => {
+        open++;
+        res.once("close", () => {
+          open--;
+          if (open === 0) for (const notify of onSettled) notify();
         });
-      if (at === route("send_message")) {
-        const raw = orIfUnreadable(
-          (): unknown => JSON.parse(Buffer.concat(chunks).toString() || "{}"),
-          undefined
-        );
-        if (raw === undefined) return refuse(422, "invalid_input");
-        const input = orgTools.send_message.input.safeParse(raw);
-        if (!input.success) return refuse(422, "invalid_input");
-        const conversationId =
-          input.data.conversationId ??
-          request.context.conversations.find((c) => c.isDefault)?.id;
-        if (!conversationId) return refuse(404, "not_found");
-        messages.push(input.data.body);
-        return reply(201, {
-          id: crypto.randomUUID(),
-          organizationId: request.identity.organizationId,
-          agentId: request.identity.agentId,
-          conversationId,
-          author: "agent",
-          body: input.data.body,
-          delivery: null,
-          sentByRunId: request.identity.runId,
-          deliveredToRunId: null,
-          deliveredAt: null,
-          createdAt: new Date().toISOString(),
-        } satisfies ConversationMessage);
-      }
-      return refuse(501, "not_implemented");
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          requests++;
+          for (const notify of onRequest) notify();
+          const reply = (status: number, body: unknown) => {
+            res.writeHead(status, { "content-type": "application/json" });
+            res.end(JSON.stringify(body));
+          };
+          const refuse = (status: number, code: string) =>
+            reply(status, { error: { code } });
+          const request = current;
+          if (
+            !request ||
+            req.headers.authorization !== `Bearer ${request.access.token}`
+          )
+            return refuse(401, "invalid_token");
+          const at = `${req.method} ${new URL(req.url ?? "/", "http://x").pathname}`;
+          if (at === route("get_run_context"))
+            return reply(200, {
+              identity: request.identity,
+              wakeReasons: request.wakeReasons,
+              context: request.context,
+            });
+          if (at === route("send_message")) {
+            const raw = orIfUnreadable(
+              (): unknown =>
+                JSON.parse(Buffer.concat(chunks).toString() || "{}"),
+              undefined
+            );
+            if (raw === undefined) return refuse(422, "invalid_input");
+            const input = orgTools.send_message.input.safeParse(raw);
+            if (!input.success) return refuse(422, "invalid_input");
+            const conversationId =
+              input.data.conversationId ??
+              request.context.conversations.find((c) => c.isDefault)?.id;
+            if (!conversationId) return refuse(404, "not_found");
+            messages.push(input.data.body);
+            return reply(201, {
+              id: crypto.randomUUID(),
+              organizationId: request.identity.organizationId,
+              agentId: request.identity.agentId,
+              conversationId,
+              author: "agent",
+              body: input.data.body,
+              delivery: null,
+              sentByRunId: request.identity.runId,
+              deliveredToRunId: null,
+              deliveredAt: null,
+              createdAt: new Date().toISOString(),
+            } satisfies ConversationMessage);
+          }
+          return refuse(501, "not_implemented");
+        });
+      }),
+    { port: 0, host: "127.0.0.1" },
+    "the fake tool server"
+  );
   const { port } = server.address() as AddressInfo;
   return {
     baseUrl: `http://127.0.0.1:${port}`,
@@ -199,12 +208,6 @@ async function startFakeToolServer() {
           resolve();
         };
         onSettled.add(notify);
-      }),
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-        // fetch가 열어 둔 keep-alive 연결도 닫는다.
-        server.closeAllConnections();
       }),
   };
 }
@@ -273,15 +276,11 @@ export function describeRuntimeContract(
     const resources = testFolders(undefined, {
       stopTimeoutMs: 2 * cancelWithinMs,
     });
-    // 이 묶음의 도구 서버는 묶음 수명의 소유자가 얻는다: 등록한 뒤 띄우고, 띄우다 끊겨도 정리가 그 끝을 확인한 뒤 닫는다.
+    // 이 묶음의 도구 서버는 묶음 수명의 소유자가 듣기 시도부터 닫힘까지를 얻는다(`acquireListener`).
     const suite = testFolders(afterAll);
     let tools: Awaited<ReturnType<typeof startFakeToolServer>>;
     beforeAll(async () => {
-      tools = await suite.acquire(
-        () => startFakeToolServer(),
-        (started) => started.close(),
-        "the fake tool server"
-      );
+      tools = await startFakeToolServer(suite);
     });
     // 어느 실행 시도·준비 확인에도 귀속되지 않고 띄운 것은 "없음"으로 접지 않는다. 시험마다 비어 있는지 본다. 그 판정은 그 시험의
     // 정리 사슬에 맨 먼저 맡겨 맨 나중에 돈다(실행 시도와 준비 확인이 돌아온 것을 확인한 뒤).
