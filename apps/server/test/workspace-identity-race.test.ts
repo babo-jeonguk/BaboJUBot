@@ -7,7 +7,6 @@ import {
 import { expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
 import { heldOrEnded } from "./support.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 
 // 조직을 만든 직후의 폴더 준비와 실행 시도 준비가 겹칠 수 있다. 겹쳤다고 표식이 없는 것으로 보면 멀쩡한 실행이 실패한다.
@@ -113,7 +112,7 @@ it("does not mistake a mark just written by another preparation for a missing on
     preparations.push(preparing);
     return preparing;
   };
-  const held = awaitedLater(prepare("the held first preparation"));
+  const held = prepare("the held first preparation");
   // gate 도착을 기다리는 동안 첫 준비가 실패하면 그 실패로, gate에 닿지 않고 끝나면 그 사실로 끝난다(시한 실패로 바뀌지 않는다).
   await heldOrEnded(
     arrived,

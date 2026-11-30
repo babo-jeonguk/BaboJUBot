@@ -1624,9 +1624,11 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const origin = awaitedLater(watched.result);
     await within(began.promise, 5_000, "the inbound server did not listen");
     await fromHook(started.closing, "the relay's close");
-    await expect(
-      within(origin, 5_000, "the inbound origin did not end")
-    ).rejects.toMatchObject(relayClosed);
+    await within(
+      expect(origin).rejects.toMatchObject(relayClosed),
+      5_000,
+      "the inbound origin did not end"
+    );
     expect(loopbacks.map((server) => server.listening)).toEqual([false]);
     expect(existsSync(relay.directory)).toBe(false);
   });
@@ -2050,6 +2052,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         "the CONNECT neither reached the destination nor closed"
       );
       expect(reached).toEqual([]);
+      await within(closed, 5_000, "the CONNECT did not close");
       // 거부의 답도 없다: 판정 전에 hub 닫기가 그 중계를 끊었다.
       expect(received).not.toHaveBeenCalled();
       held.open();
