@@ -118,6 +118,24 @@ describe("withinDeadline", () => {
     ).resolves.toBe(3);
   });
 
+  // 한 차례의 대기들이 나눠 쓰는 끝은 기한의 몫이다. 부른 쪽이 끝 시각을 따로 재면 기한과 다른 시계로 잴 수 있었다(같은 회차 변경분
+  // 점검). 몫은 그 길이와 기한 가운데 먼저 끝나는 쪽에서 끝난다.
+  it("gives a part that ends at its length or at the deadline, whichever comes first", async () => {
+    const [short, long] = await withinDeadline(
+      5_000,
+      "the step did not end",
+      async (deadline) =>
+        [
+          deadline.part(1_000).remainingMs(),
+          deadline.part(60_000).remainingMs(),
+        ] as const
+    );
+    expect(short).toBeLessThanOrEqual(1_000);
+    expect(short).toBeGreaterThan(0);
+    expect(long).toBeLessThanOrEqual(5_000);
+    expect(long).toBeGreaterThan(1_000);
+  });
+
   // 남은 기한을 벽시계(`Date.now`)로 재면, 시험이 시각을 옮기거나(가짜 Date) 시스템 시각이 바뀔 때 만료 타이머(실제 시간)와 기준이
   // 갈렸다(#286 PR 3b-3b-2 외부 리뷰 5회차 권고 A). 남은 기한도 타이머와 같은 실제 시간으로 잰다.
   it("measures the time left in real time while a test moves the clock", async () => {

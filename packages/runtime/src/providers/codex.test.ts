@@ -510,19 +510,15 @@ describe("one app-server connection per call (#145)", () => {
         held.map((name) => () => release(name))
       );
       const mine = programs();
-      // 한 차례의 대기들은 끝 시각 하나(`until`)를 나눠 쓰고, 그 끝은 정리 단계의 기한을 넘지 않는다. 끝 시각은 기한과 같은 실제 단조
-      // 시계(`performance.now`)로 잰다(벽시계는 시각이 바뀌면 기한과 갈린다).
-      const closedBy = (until: number) => (name: string) => () =>
-        deadline.within(
-          lifelines.closed(name, Math.max(1, until - performance.now())),
-          `lifeline ${name} to close`
-        );
+      // 한 차례의 대기들은 끝 하나(`limit`: 기한의 몫이나 기한 그 자체)를 나눠 쓰고, 그 끝은 정리 단계의 기한을 넘지 않는다.
+      const closedBy =
+        (limit: { remainingMs(): number }) => (name: string) => () =>
+          deadline.within(
+            lifelines.closed(name, Math.max(1, limit.remainingMs())),
+            `lifeline ${name} to close`
+          );
       const late = await attemptEach(
-        mine.map(
-          closedBy(
-            performance.now() + Math.min(endingMs, deadline.remainingMs())
-          )
-        )
+        mine.map(closedBy(deadline.part(endingMs)))
       );
       if (late.length === 0) {
         if (unreleased.length > 0)
@@ -540,9 +536,7 @@ describe("one app-server connection per call (#145)", () => {
             );
         })
       );
-      const unclosed = await attemptEach(
-        left.map(closedBy(performance.now() + deadline.remainingMs()))
-      );
+      const unclosed = await attemptEach(left.map(closedBy(deadline)));
       throw combinedFailure(
         [...unreleased, ...late, ...stopping, ...unclosed],
         `scripted programs ${left.join(", ")} still ran after the provider's calls ended; stopped them`
