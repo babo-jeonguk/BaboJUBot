@@ -454,24 +454,10 @@ export default defineConfig([
     },
   },
   {
-    // 계약의 union(깨우기 사유·이벤트·단계 등)에 값이 늘면 그 값을 다루지 않는 switch를 lint가 짚는다.
-    files: productFiles,
-    languageOptions: {
-      parserOptions: {
-        projectService,
-        tsconfigRootDir: import.meta.dirname,
-      },
-    },
-    rules: {
-      "@typescript-eslint/switch-exhaustiveness-check": [
-        "error",
-        { considerDefaultExhaustiveForUnions: true },
-      ],
-    },
-  },
-  {
-    // 셋 이상 갈래의 유니온은 갈래마다 처리를 정한다(CODING_STANDARDS.md#제품-코드). 갈래 수는 타입으로만 알 수 있어 타입 정보가 있는
-    // 모든 코드(제품·개발 스크립트·시험)에 건다. 빠짐없는 switch는 switch-exhaustiveness-check가 본다.
+    // 셋 이상 갈래의 유니온은 이름 없는 둘 이상의 갈래를 일을 하는 한 분기로 보내지 않는다(CODING_STANDARDS.md#제품-코드). 갈래 수는
+    // 타입으로만 알 수 있어 타입 정보가 있는 모든 코드(제품·개발 스크립트·시험)에 건다. 계약의 union(깨우기 사유·이벤트·단계 등)에 값이
+    // 늘면 그 값을 다루지 않는 switch를 switch-exhaustiveness-check가 짚는다. default는 빠짐없음으로 치되, 이름 없는 둘 이상의 갈래를
+    // 받아 일을 하는 default는 no-folded-union-branch가 짚는다.
     files: [...productFiles, ...scriptsOnDisk, ...typedTestFiles],
     ignores: scriptIgnores.filter((ignore) => !testFiles.includes(ignore)),
     plugins: { product: productRules },
