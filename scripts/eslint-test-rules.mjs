@@ -2540,7 +2540,9 @@ function throwsInOneBranch(handler, sourceCode) {
   };
   const lastOf = (statement) =>
     statement.type === "BlockStatement" ? statement.body.at(-1) : statement;
-  // 던지지 않는 길은 모두 받은 오류를 긍정으로 확인한 조건을 지나야 한다: 넘기는 return의 조건, 다시 던지는 if의 부정.
+  // 던지지 않는 길은 모두 받은 오류를 긍정으로 확인한 조건을 지나야 한다: 넘기는 return의 조건, 다시 던지는 if의 부정. 마지막 문이
+  // 늘 던지면 그 앞의 조건부 throw는 던지지 않는 길을 만들지 않는다.
+  const endsInThrow = block.body.at(-1)?.type === "ThrowStatement";
   let guarded = false;
   for (const statement of block.body) {
     if (statement.type !== "IfStatement") continue;
@@ -2552,12 +2554,12 @@ function throwsInOneBranch(handler, sourceCode) {
       !positive(statement.test, false)
     )
       return true;
-    if (last === "ThrowStatement" && !statement.alternate) {
+    if (last === "ThrowStatement" && !statement.alternate && !endsInThrow) {
       if (!positive(statement.test, true)) return true;
       guarded = true;
     }
   }
-  return !guarded && block.body.at(-1)?.type !== "ThrowStatement";
+  return !guarded && !endsInThrow;
 }
 
 /** `identifier`의 변수(매개변수·지역 변수)를 그 변수를 만든 함수가 그대로 돌려주는가(`function f(p) { …; return p; }`). */
@@ -2865,8 +2867,22 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
   /**
    * race·any에서 표시한 Promise와 함께 넘긴 다른 값이 거절만 할 수 있는 Promise인가(`new Promise((_, reject) => …)`, 이행 함수를
    * 받지 않거나 쓰지 않음). 그래야 표시한 Promise가 정해질 때까지 조합이 끝나지 않는다. 시한은 거절로 끝내는 모양이다(공용 within).
+   * 그런 Promise를 받은 const 이름도 같다(`seen`은 지난 이름이다).
    */
-  const onlyRejects = (node) => {
+  const onlyRejects = (node, seen = new Set()) => {
+    if (node?.type === "Identifier") {
+      const variable = bindingOf(sourceCode, node);
+      const def = variable?.defs[0];
+      if (
+        !variable ||
+        seen.has(variable) ||
+        def?.type !== "Variable" ||
+        def.parent.kind !== "const" ||
+        def.node.id !== def.name
+      )
+        return false;
+      return onlyRejects(def.node.init, new Set([...seen, variable]));
+    }
     if (
       node?.type !== "NewExpression" ||
       !comesFrom(sourceCode, node.callee, "global:Promise")
@@ -2920,7 +2936,8 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       if (index !== 0 || !isArray) return never;
       // race·any는 먼저 끝나는 쪽에서 끝난다. 다른 값이 먼저 이행할 수 있으면 표시한 Promise의 거절은 기다리지 않고 지나간다.
       // 다른 값이 모두 거절만 하면(시한) 조합은 표시한 Promise의 결과나 시한의 거절로 끝난다. 시한의 거절로 끝나면 표시한 Promise는
-      // 보지 않았으므로, 그 거절이 시험 실패로 전파되는 자리에서만 센다(propagate).
+      // 보지 않았으므로, 그 거절이 시험 실패로 전파되는 자리에서만 센다(propagate). 거절만 하는 값(시한) 자신은 조합을 끝내려고만
+      // 있으므로, 다른 값이 먼저 끝나 그 뒤의 거절을 보지 않아도 넘긴 것이다.
       if (
         comesFrom(
           sourceCode,
@@ -2929,9 +2946,10 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
           "global:Promise.any"
         )
       )
-        return call.arguments[0].elements.every(
-          (other) => other === element || onlyRejects(other)
-        )
+        return onlyRejects(element) ||
+          call.arguments[0].elements.every(
+            (other) => other === element || onlyRejects(other)
+          )
           ? { kind: "always", propagate: true }
           : never;
       // allSettled는 거절을 결과로 바꾼다. 앞에서 거절의 전파가 필요해졌으면 그 거절을 받아 넘기는 자리다.
@@ -3156,28 +3174,27 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       "never" ||
     (!isArray && promiseParameter(call, index));
   /**
-   * 가져온 저장소 함수가 그 자리의 인자를 Promise 타입으로 받는가(타입 정보가 있을 때). 그 함수는 자기 파일에서 받은 Promise를
-   * 같은 기준으로 검사받는다(`tests/no-unmarked-later-await`의 매개변수 검사).
+   * 부른 함수가 저장소에서 선언한 것이고(타입 정보의 서명 선언이 `node_modules` 밖: 가져온 도움, 그 도움이 돌려준 객체의 메서드, 같은
+   * 파일의 함수) 그 자리의 인자를 Promise 타입으로 받는가. 그 함수는 자기 파일에서 받은 Promise를 같은 기준으로 검사받는다
+   * (`tests/no-unmarked-later-await`의 매개변수 검사. 이 규칙이 걸리지 않는 파일의 함수는 한계다).
    */
   const promiseParameter = (call, index) => {
     const services = sourceCode.parserServices;
     if (!services?.program) return false;
-    const origin = originOf(sourceCode.getScope(call.callee), call.callee);
-    if (
-      !origin ||
-      !repoModule.test(origin.module ?? "") ||
-      origin.path.some((name) => name.endsWith("()"))
-    )
-      return false;
     const checker = services.program.getTypeChecker();
     const node = services.esTreeNodeToTSNodeMap.get(call);
-    const parameter = checker.getResolvedSignature(node)?.getParameters()[
-      index
-    ];
-    if (!parameter) return false;
-    const type = checker.getTypeOfSymbolAtLocation(parameter, node);
-    return (type.isUnion() ? type.types : [type]).some(
-      (each) => each.getProperty("then") !== undefined
+    const signature = checker.getResolvedSignature(node);
+    const declared = signature?.getDeclaration()?.getSourceFile().fileName;
+    if (!declared || declared.split(/[\\/]/).includes("node_modules"))
+      return false;
+    const parameter = signature.getParameters()[index];
+    return (
+      parameter !== undefined &&
+      thenable(
+        checker,
+        checker.getTypeOfSymbolAtLocation(parameter, node),
+        node
+      )
     );
   };
   /**
@@ -3238,6 +3255,20 @@ function awaitedLaterOrigin(context, node) {
     origin.path.length === 1 &&
     origin.path[0] === "awaitedLater"
   );
+}
+
+/**
+ * 타입이 기다릴 수 있는 값인가: 부를 수 있는 `then`이 있다(유니온이면 그런 갈래가 있다). 함수가 아닌 `then` 속성(`then?: "hold"`)은
+ * 기다릴 값이 아니다. `at`은 그 타입을 읽은 TypeScript 노드다.
+ */
+function thenable(checker, type, at) {
+  return (type.isUnion() ? type.types : [type]).some((each) => {
+    const then = each.getProperty("then");
+    return (
+      then !== undefined &&
+      checker.getTypeOfSymbolAtLocation(then, at).getCallSignatures().length > 0
+    );
+  });
 }
 
 /** `node`를 품은 가장 가까운 함수나 프로그램(기다림이 도는 자리). */
@@ -3402,17 +3433,28 @@ const noUnmarkedLaterAwait = {
       throw new Error(
         "tests/no-unmarked-later-await needs type information (parserOptions.projectService)"
       );
-    /** 값이 Promise처럼 기다릴 수 있는가(`then`이 있는 타입, 유니온이면 그런 갈래가 있다). */
-    const promiseLike = (node) => {
-      const type = services.getTypeAtLocation(node);
-      return (type.isUnion() ? type.types : [type]).some(
-        (each) => each.getProperty("then") !== undefined
+    /** 값이 Promise처럼 기다릴 수 있는가(`thenable`). */
+    const promiseLike = (node) =>
+      thenable(
+        services.program.getTypeChecker(),
+        services.getTypeAtLocation(node),
+        services.esTreeNodeToTSNodeMap.get(node)
       );
-    };
     const marked = (init) =>
       init?.type === "CallExpression" &&
       awaitedLaterOrigin(context, init.callee);
     const { takes } = waiting(sourceCode);
+    /** `node`가 도는 함수. Promise의 실행기는 만드는 그 자리에서 돌므로 그 실행기를 품은 함수다. */
+    const runsIn = (node) => {
+      let fn = owningFunction(node);
+      while (
+        fn?.parent?.type === "NewExpression" &&
+        fn.parent.arguments[0] === fn &&
+        promiseConstructor(sourceCode, fn.parent.callee)
+      )
+        fn = owningFunction(fn);
+      return fn;
+    };
     /**
      * `made`(만든 식)를 담은 `variable`을 같은 함수에서 넘겨받기 전에 다른 기다림이 오면 짚는다. 담는 식 자체를 그 자리에서 넘기면
      * (`await (starting = start())`) 다른 기다림보다 먼저 넘겨받은 것이다. `readOf`는 변수를 읽은 자리에서 그 Promise를 읽은 식을
@@ -3434,19 +3476,19 @@ const noUnmarkedLaterAwait = {
         (holder && handsOver(holder, takes))
       )
         return;
-      const fn = owningFunction(made);
+      const fn = runsIn(made);
       /**
        * 결과를 받는 호출에 그 자리에서 넘긴 콜백이 그 Promise를 넘기면(`expect(() => p).rejects`) 그 호출이 받은 것이다: 읽기를
        * 그 콜백으로 올린다.
        */
       const lifted = (read) => {
-        const inner = owningFunction(read);
+        const inner = runsIn(read);
         const call = inner?.parent;
         return inner !== fn &&
           isFunction(inner) &&
           call?.type === "CallExpression" &&
           call.arguments.includes(inner) &&
-          owningFunction(inner) === fn &&
+          runsIn(inner) === fn &&
           handsOver(read, takes) &&
           handsOver(inner, takes)
           ? inner
@@ -3460,23 +3502,67 @@ const noUnmarkedLaterAwait = {
         .map(readOf)
         .filter(Boolean)
         .map(lifted);
-      // 한 분기(if·조건식의 한쪽, `&&`·`||`의 오른쪽, 반복의 몸, switch의 case, catch)에서만 넘기면 다른 길에서는 넘기지 않는다.
-      const firstHandOver = reads
-        .filter(
-          (read) =>
-            owningFunction(read) === fn &&
-            !inBranch(read, fn) &&
-            handsOver(read, takes)
-        )
+      const handOvers = reads.filter(
+        (read) => runsIn(read) === fn && handsOver(read, takes)
+      );
+      const waits = waitsIn(fn);
+      /** `side` 안에서 `at`보다 먼저 다른 것을 기다리는가(`at`을 품은 기다림은 `at`을 넘기는 기다림이다). */
+      const waitedBefore = (side, at) =>
+        waits.some(
+          (wait) =>
+            contains(side, wait) &&
+            wait.range[0] < at.range[0] &&
+            !contains(wait, at)
+        );
+      /**
+       * 넘기는 읽기 `read`가 `top` 안에서 만든 자리부터의 모든 길에 있으면 넘긴 것으로 볼 자리. 만든 자리를 품은 곳에서 멈춘다(같은
+       * 반복의 몸·같은 분기 안에서 만들고 넘기면 그 안에서는 한 길이다). if·조건식의 한쪽이면 다른 쪽도 다른 기다림보다 먼저 넘겨야
+       * 하고, 그때 그 if가 넘긴 자리다. `&&`·`||`·`??`의 오른쪽, 반복의 몸, switch의 case, catch 절은 한 분기다.
+       */
+      const handOverAt = (read, top) => {
+        let at = read;
+        let child = read;
+        for (
+          let parent = child.parent;
+          parent && child !== top && !contains(parent, made);
+          parent = child.parent
+        ) {
+          if (
+            (parent.type === "IfStatement" ||
+              parent.type === "ConditionalExpression") &&
+            parent.test !== child
+          ) {
+            const other =
+              parent.consequent === child
+                ? parent.alternate
+                : parent.consequent;
+            const there = other
+              ? handOvers
+                  .filter((each) => contains(other, each))
+                  .map((each) => handOverAt(each, other))
+                  .filter(Boolean)
+                  .sort((a, b) => a.range[0] - b.range[0])[0]
+              : undefined;
+            if (!there || waitedBefore(child, at) || waitedBefore(other, there))
+              return undefined;
+            at = parent;
+          } else if (oneBranch(parent, child)) return undefined;
+          child = parent;
+        }
+        return at;
+      };
+      const firstHandOver = handOvers
+        .map((read) => handOverAt(read, fn))
+        .filter(Boolean)
         .sort((a, b) => a.range[0] - b.range[0])[0];
       // 같은 함수에서 넘기지 않고 안에 정의한 함수(정리 단계, 내보낸 함수)만 읽으면 그 함수가 돌 때까지 처리기가 없다.
       const onlyLater =
         !firstHandOver &&
-        reads.some((read) => owningFunction(read) !== fn && contains(fn, read));
+        reads.some((read) => runsIn(read) !== fn && contains(fn, read));
       const end = firstHandOver?.range[0] ?? fn.range[1];
       const between =
         onlyLater ||
-        waitsIn(fn).some(
+        waits.some(
           (wait) =>
             wait.range[0] >= made.range[1] &&
             wait.range[0] < end &&
@@ -3591,35 +3677,22 @@ const noUnmarkedLaterAwait = {
   },
 };
 
-/** `node`가 `fn` 안에서 한 분기에만 있는가: if·조건식의 한쪽, `&&`·`||`·`??`의 오른쪽, 반복의 몸, switch의 case, catch 절. */
-function inBranch(node, fn) {
-  let child = node;
-  for (
-    let parent = child.parent;
-    parent && child !== fn;
-    parent = child.parent
-  ) {
-    if (
-      ((parent.type === "IfStatement" ||
-        parent.type === "ConditionalExpression") &&
-        parent.test !== child) ||
-      (parent.type === "LogicalExpression" && parent.right === child) ||
-      ([
-        "WhileStatement",
-        "DoWhileStatement",
-        "ForStatement",
-        "ForInStatement",
-        "ForOfStatement",
-      ].includes(parent.type) &&
-        parent.body === child) ||
-      (parent.type === "ForStatement" && parent.update === child) ||
-      (parent.type === "SwitchCase" && parent.test !== child) ||
-      parent.type === "CatchClause"
-    )
-      return true;
-    child = parent;
-  }
-  return false;
+/** `parent`의 자식 `child`가 `parent` 안에서 한 분기인가: `&&`·`||`·`??`의 오른쪽, 반복의 몸·갱신, switch의 case, catch 절. */
+function oneBranch(parent, child) {
+  return (
+    (parent.type === "LogicalExpression" && parent.right === child) ||
+    ([
+      "WhileStatement",
+      "DoWhileStatement",
+      "ForStatement",
+      "ForInStatement",
+      "ForOfStatement",
+    ].includes(parent.type) &&
+      parent.body === child) ||
+    (parent.type === "ForStatement" && parent.update === child) ||
+    (parent.type === "SwitchCase" && parent.test !== child) ||
+    parent.type === "CatchClause"
+  );
 }
 
 /**
