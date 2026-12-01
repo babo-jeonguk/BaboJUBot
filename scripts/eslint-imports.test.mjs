@@ -525,12 +525,15 @@ test("the setup files of a runner config are found by their static property name
     `export default { test: { setupFiles: ["./a.ts"] } };\n`,
     `export default { test: { "setupFiles": ["./a.ts"] } };\n`,
     `export default { test: { ["setupFiles"]: ["./a.ts"] } };\n`,
+    'export default { test: { [`setupFiles`]: ["./a.ts"] } };\n',
   ])
     assert.deepEqual(read(code), ["./a.ts"], code);
   for (const code of [
     `const setupFiles = ["./a.ts"];\nexport default { test: { setupFiles } };\n`,
     `const a = "./a.ts";\nexport default { test: { setupFiles: [a] } };\n`,
     `export default { test: { "setupFiles": "./a.ts" } };\n`,
+    // 대입으로 넣는 setupFiles도 읽을 수 없다(#307 변경분 점검).
+    `const config = { test: {} as { setupFiles?: string[] } };\nconfig.test.setupFiles = ["./a.ts"];\nexport default config;\n`,
   ])
     assert.throws(
       () => read(code),

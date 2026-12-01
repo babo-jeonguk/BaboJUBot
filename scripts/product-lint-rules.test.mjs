@@ -1147,6 +1147,10 @@ test("typed code does not send two or more unnamed members of a union of three o
     "a guard that returns a voided call": `export const go = (state: State, work: () => void) => {\n  if (state !== "ready") return void work();\n  return 1;\n};\n`,
     // 표준 배열이 아닌 값의 flatMap은 무엇을 하는지 모른다.
     "a flatMap of something that is not an array": `declare const stream: { flatMap(pick: (r: Result) => Result[]): void };\nexport const kept = () => stream.flatMap((r) => (r.kind === "ok" ? [r, r] : [r]));\n`,
+    // 다른 쪽이 같은 값을 다른 이름(const 별칭)·글자 키·선택적 접근으로 읽어도 그 값을 읽는 것이다(#307 변경분 점검).
+    "a pick or the same field through a const": `type Event = { type: State; payload: unknown };\nexport const go = (e: Event) => {\n  const t = e.type;\n  return e.type === "busy" || t !== "ready";\n};\n`,
+    "a pick or the same field by a string key": `type Event = { type: State; payload: unknown };\nexport const go = (e: Event) => e.type === "busy" || e["type"] !== "ready";\n`,
+    "a pick or the same field read optionally": `type Event = { type: State; payload: unknown };\nexport const go = (e: Event | undefined) => e!.type === "busy" || e?.type !== "ready";\n`,
     // 나머지 갈래가 가는 쪽이 일을 하면 접은 것이다: 한 갈래를 먼저 내보낸 뒤의 일, 부정한 판별값·술어, 부정한 비교의 값.
     "a guard for one member before the work": `export const run = (state: State, work: () => number) => {\n  if (state === "failed") return 0;\n  return work();\n};\n`,
     "a negated value": `export const notReady = (state: State) => state !== "ready";\n`,

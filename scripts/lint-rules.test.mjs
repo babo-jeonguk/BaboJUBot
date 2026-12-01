@@ -2219,6 +2219,12 @@ test("tests may not end a rejection handler normally without looking at the erro
     "an empty catch clause": `export async function read() {\n  try {\n    await p;\n  } catch {}\n}\n`,
     "a catch clause calling something without the error": `declare function look(): void;\nexport async function read() {\n  try {\n    await p;\n  } catch (error) {\n    look();\n  }\n}\n`,
     "a catch clause returning a value": `export async function read() {\n  try {\n    return await p;\n  } catch {\n    return 0;\n  }\n}\n`,
+    // 받은 오류를 조건으로만 묻고 다시 던지지 않으면 어느 길이든 정상으로 끝나, 물은 종류 밖의 거절도 이행이 된다(#307 변경분 점검).
+    "a catch that asks the kind and returns": `declare function missing(error: unknown): boolean;\np.catch((error: unknown) => {\n  if (missing(error)) return;\n});\n`,
+    "a catch that turns each kind into a value": `declare function missing(error: unknown): boolean;\nexport const value = await p.catch((error: unknown) => (missing(error) ? "missing" : "other"));\n`,
+    "a catch clause that asks the kind and returns": `declare function missing(error: unknown): boolean;\nexport async function read() {\n  try {\n    return await p;\n  } catch (error) {\n    if (missing(error)) return 0;\n    return 1;\n  }\n}\n`,
+    // console에 남기는 글 안에서 다른 호출로 읽어도 로그로만 남긴 것이다.
+    "a catch that logs the error through a call": `declare function codeOf(error: unknown): string;\np.catch((error: unknown) => {\n  console.warn(\`failed: \${codeOf(error)}\`);\n});\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of testPlaces) {
@@ -2271,6 +2277,12 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     "a nested return before the last throw": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\np.catch((error: unknown) => {\n  if (stopping) {\n    if (error instanceof TypeError) return;\n  }\n  throw error;\n});\n`,
     "a return under a check of the message text": `p.catch((error: unknown) => {\n  if ((error as Error).message.includes("timed out")) return;\n  throw error;\n});\n`,
     "a catch clause passing under a condition that does not read the error": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\nexport async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (stopping) return;\n    throw error;\n  }\n}\n`,
+    // 오류를 받는 호출이라도 이 파일에 정의·선언·import한 판정이 아니면(전역 변환, 메서드) 종류 확인이 아니다. 비교 대상은 비어 있지
+    // 않은 글자뿐이다(`code == null`은 code 없는 모든 오류를 넘긴다).
+    "a return under a conversion of the error": `p.catch((error: unknown) => {\n  if (String(error)) return;\n  throw error;\n});\n`,
+    "a return under a method call taking the error": `p.catch((error: unknown) => {\n  if (failures.push(error)) return;\n  throw error;\n});\n`,
+    "a return when the error has no code": `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code == null) return;\n  throw error;\n});\n`,
+    "a rethrow only when the error has a code": `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code != null) throw error;\n});\n`,
   };
   for (const [shape, code] of Object.entries(oneBranch))
     for (const place of testPlaces)
@@ -2303,6 +2315,10 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code !== "ENOENT") throw error;\n});\n`,
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (!(error instanceof TypeError)) throw error;\n  }\n  await p;\n}\n`,
     `export async function read(expected: unknown) {\n  try {\n    await p;\n  } catch (error) {\n    if (expected === undefined || (error !== expected && !(error instanceof Error && error.cause === expected))) throw error;\n  }\n}\n`,
+    // 글자 목록의 includes로 종류를 확인해도 된다.
+    `declare function endingOf(error: unknown): string;\np.catch((error: unknown) => {\n  if (["stopped: SIGKILL", "stopped: SIGTERM"].includes(endingOf(error))) return;\n  throw error;\n});\n`,
+    // 한 종류를 넘기고 나머지는 받은 오류째 남기면 본 것이다.
+    `declare function missing(error: unknown): boolean;\np.catch((error: unknown) => {\n  if (missing(error)) return;\n  failures.push(error);\n});\n`,
   ];
   for (const code of allowed)
     for (const place of testPlaces)
@@ -2643,6 +2659,9 @@ test("tests may not make a promise, wait for something else and only then wait f
     "a gate resolved with a promise that can reject": `const gate = new Promise<void>((resolve) => resolve(work()));\nawait work();\nawait gate;\n`,
     "a gate whose executor takes the rest of its arguments": `const gate = new Promise<void>((...settle) => process.once("beforeExit", () => settle[1](new Error("exit"))));\nawait work();\nawait gate;\n`,
     "a gate whose resolve goes to a callback that may pass anything": `declare function later(callback: (...values: any[]) => void): void;\nconst gate = new Promise<void>((resolve) => later(resolve));\nawait work();\nawait gate;\n`,
+    // object·{}처럼 무엇이든 담는 타입은 thenable이 아님을 증명하지 못한다. function 실행기는 arguments로 reject에 닿는다.
+    "a gate resolved with an open object": `declare function make(): object;\nconst gate = new Promise<object>((resolve) => resolve(make()));\nawait work();\nawait gate;\n`,
+    "a gate whose function executor reaches its reject through arguments": `const gate = new Promise<void>(function (resolve) {\n  process.once("beforeExit", () => arguments[1](new Error("exit")));\n  process.once("exit", () => resolve());\n});\nawait work();\nawait gate;\n`,
     "a withResolvers resolved with a promise": `const gate = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => gate.resolve(work()));\nawait work();\nawait gate.promise;\n`,
     "a destructured withResolvers resolved with a promise": `const { promise, resolve } = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => resolve(work()));\nawait work();\nawait promise;\n`,
     // 값을 넘긴 Promise.resolve는 그 값의 거절을 따른다.
