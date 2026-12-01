@@ -2225,6 +2225,10 @@ test("tests may not end a rejection handler normally without looking at the erro
     "a catch clause that asks the kind and returns": `declare function missing(error: unknown): boolean;\nexport async function read() {\n  try {\n    return await p;\n  } catch (error) {\n    if (missing(error)) return 0;\n    return 1;\n  }\n}\n`,
     // console에 남기는 글 안에서 다른 호출로 읽어도 로그로만 남긴 것이다.
     "a catch that logs the error through a call": `declare function codeOf(error: unknown): string;\np.catch((error: unknown) => {\n  console.warn(\`failed: \${codeOf(error)}\`);\n});\n`,
+    // 오류를 통째로 받지 않고 구조 분해로 받으면 받은 오류를 다시 던지지 못해, 꺼낸 칸 밖의 거절이 정상으로 끝난다(#307 외부 리뷰 2회차 TH-6).
+    "a catch clause taking the error apart": `export async function read() {\n  try {\n    await p;\n  } catch ({ code }) {\n    if (code === "ENOENT") return;\n  }\n}\n`,
+    "a catch taking the error apart": `export const value = await p.catch(({ code }: { code?: string }) => code);\n`,
+    "a catch clause taking the error apart and throwing anew": `export async function read() {\n  try {\n    await p;\n  } catch ({ code }) {\n    if (code === "ENOENT") return;\n    throw new Error(String(code));\n  }\n}\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of testPlaces) {
@@ -2239,6 +2243,52 @@ test("tests may not end a rejection handler normally without looking at the erro
       assert.match(message.message, /awaitedLater/);
       assert.match(message.message, /CODING_STANDARDS\.md#단언/);
     }
+});
+
+// Playwright의 `behavior: "ignoreErrors"`는 떼어 낸 route 처리기가 그 뒤 낸 오류를 Playwright가 버리게 한다. 오류를 버리는 일을 시험
+// 코드에서 라이브러리 옵션으로 옮긴 것이라 같은 종류다(#307 외부 리뷰 2회차 SPEC-2). Playwright가 선언한 메서드인지는 타입으로 보고,
+// 옵션은 글자 그대로 적은 "wait"·"default"만 받는다(그 밖의 값·변수·펼친 객체·계산한 이름은 판정할 수 없다).
+test("an E2E may not have Playwright drop the errors of the handlers it takes off", async () => {
+  const found = {
+    "a page dropping handler errors": `await page.unrouteAll({ behavior: "ignoreErrors" });\n`,
+    "a context dropping handler errors": `await context.unrouteAll({ behavior: "ignoreErrors" });\n`,
+    "another tab dropping handler errors": `await other.unrouteAll({ behavior: "ignoreErrors" });\n`,
+    "a quoted option name": `await page.unrouteAll({ "behavior": "ignoreErrors" });\n`,
+    "a bracket call": `await page["unrouteAll"]({ behavior: "ignoreErrors" });\n`,
+    "listeners taken off dropping their errors": `await page.removeAllListeners("request", { behavior: "ignoreErrors" });\n`,
+    "a behavior from a variable": `declare const behavior: "wait" | "ignoreErrors";\nawait page.unrouteAll({ behavior });\n`,
+    "options from a variable": `const options = { behavior: "wait" } as const;\nawait page.unrouteAll(options);\n`,
+    "spread options": `const options = { behavior: "wait" } as const;\nawait page.unrouteAll({ ...options });\n`,
+    "a computed option name": `declare const key: "behavior";\nawait page.unrouteAll({ [key]: "wait" });\n`,
+  };
+  for (const [shape, code] of Object.entries(found))
+    for (const place of e2ePlaces) {
+      const [message] = await reportedAs(
+        e2eHead + code,
+        place,
+        droppedRules,
+        [["tests/no-dropped-rejection", "handlerErrorsDropped"]],
+        `${place}: ${shape}`
+      );
+      // 메시지가 대안과 기준 문서의 절을 알려 준다.
+      assert.match(message.message, /wait/);
+      assert.match(message.message, /CODING_STANDARDS\.md#단언/);
+    }
+  const allowed = [
+    `await page.unrouteAll();\n`,
+    `await page.unrouteAll({ behavior: "wait" });\n`,
+    `await context.unrouteAll({ "behavior": "default" });\n`,
+    `await page.unroute("**/api/**");\n`,
+    // Playwright가 선언하지 않은 같은 이름의 메서드는 Playwright 옵션이 아니다.
+    `declare const fake: { unrouteAll(options: { behavior: string }): Promise<void> };\nawait fake.unrouteAll({ behavior: "ignoreErrors" });\n`,
+  ];
+  for (const code of allowed)
+    for (const place of e2ePlaces)
+      assert.deepEqual(
+        await idsOf(e2eHead + code, place, droppedRules),
+        [],
+        `${place}: ${code}`
+      );
 });
 
 test("tests may not drop a rejection through an unread variable, a chain, an awaited empty handler or a handler that throws only in one branch", async () => {
@@ -2283,6 +2333,9 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     "a return under a method call taking the error": `p.catch((error: unknown) => {\n  if (failures.push(error)) return;\n  throw error;\n});\n`,
     "a return when the error has no code": `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code == null) return;\n  throw error;\n});\n`,
     "a rethrow only when the error has a code": `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code != null) throw error;\n});\n`,
+    // 받은 오류를 자기 자신과 견주면 언제나 참이라 종류 확인이 아니다(#307 외부 리뷰 2회차 TH-5).
+    "a return under a comparison of the error with itself": `p.catch((error: unknown) => {\n  if (error === error) return;\n  throw error;\n});\n`,
+    "a rethrow under a comparison of the error with itself": `p.catch((error: unknown) => {\n  if (error !== error) throw error;\n});\n`,
   };
   for (const [shape, code] of Object.entries(oneBranch))
     for (const place of testPlaces)
