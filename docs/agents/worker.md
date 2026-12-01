@@ -71,5 +71,4 @@ node .agents/scripts/run-worker.ts --model <provider/model> --title "pr-<N> <원
 ## 7. 데이터 보호
 
 - brief와 diff는 worker 모델 제공자로 전송됩니다. `.env*`, 자격 증명, 실제 연구 데이터는 넣지 않습니다.
-- DeepSeek V4.1 Flash의 ZDR(보관 안 함) 약정은 2026-11-30까지로 확인했습니다(2026-11-05 회고). 그 전에 갱신을 확인하고, 만료되면 다른 모델로 바꾸거나 worker를 멈춥니다.
 - DeepSeek을 쓰려면 OpenCode Go workspace의 region이 Global이어야 합니다.
