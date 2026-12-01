@@ -7,9 +7,8 @@ import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 import productRules from "./scripts/eslint-product-rules.mjs";
-import { targetOf } from "./scripts/eslint-imports.mjs";
+import { setupFilesIn, targetOf } from "./scripts/eslint-imports.mjs";
 import testRules from "./scripts/eslint-test-rules.mjs";
-import ts from "typescript";
 import {
   codeFormats,
   testFiles,
@@ -66,10 +65,9 @@ const typedTestFiles = globSync(
 ).filter((file) => codeFile.test(file));
 /**
  * Vitest 설정(`vitest*.config.*`)이 `setupFiles`로 가리키는 파일(저장소 기준 경로). 설정 파일을 TypeScript 파서로 읽어 `setupFiles`
- * 속성의 값을 본다. 설정을 실행하지 않는다(설정은 CI의 보고 환경 변수를 읽어 lint에서 던질 수 있다). 값은 글자 그대로 적은 경로의
- * 배열만 받고, 그 밖의 값(변수·계산한 경로)은 읽을 수 없어 lint 설정을 읽을 때 던진다. 경로는 설정 폴더 기준 파일이 있으면 그것,
- * 아니면 패키지 입구(`@babojubot/process/launcher-setup`, Node 해석기로 푼 `targetOf`)다. 둘 다 아니면 던진다. 펼친 값
- * (`...suiteTest(…)`)이 넣는 `setupFiles`는 따라가지 않는다.
+ * 속성의 값을 본다(`setupFilesIn`: 정적 속성 이름, 글자 그대로 적은 경로의 배열만, 그 밖은 lint 설정을 읽을 때 던짐). 설정을 실행하지
+ * 않는다(설정은 CI의 보고 환경 변수를 읽어 lint에서 던질 수 있다). 경로는 설정 폴더 기준 파일이 있으면 그것, 아니면 패키지 입구
+ * (`@babojubot/process/launcher-setup`, Node 해석기로 푼 `targetOf`)다. 둘 다 아니면 던진다.
  */
 function runnerSetupFiles() {
   const configs = globSync(`**/vitest*.config.${codeFormats}`, {
@@ -78,30 +76,12 @@ function runnerSetupFiles() {
   });
   return configs.flatMap((config) => {
     const file = path.join(import.meta.dirname, config);
-    const source = ts.createSourceFile(
-      file,
-      readFileSync(file, "utf8"),
-      ts.ScriptTarget.Latest,
-      true
+    const values = setupFilesIn(
+      tseslint.parser.parseForESLint(readFileSync(file, "utf8"), {
+        filePath: file,
+      }).ast,
+      config
     );
-    const values = [];
-    const visit = (node) => {
-      if (
-        ts.isPropertyAssignment(node) &&
-        node.name.getText(source) === "setupFiles"
-      ) {
-        const literal = new Error(
-          `${config}: setupFiles must be a list of literal paths for the setup-file lint (tests/no-static-import-in-setup)`
-        );
-        if (!ts.isArrayLiteralExpression(node.initializer)) throw literal;
-        for (const each of node.initializer.elements) {
-          if (!ts.isStringLiteralLike(each)) throw literal;
-          values.push(each.text);
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
     return values.map((value) => {
       const local = path.join(path.dirname(config), value);
       if (existsSync(path.join(import.meta.dirname, local)))

@@ -2244,8 +2244,8 @@ const transparent = new Set([
 ]);
 
 /**
- * 나머지 갈래가 그 문에서 아무 일도 하지 않는가: 빈 문·블록, break·continue, 없음을 돌려주는 return(값 없이, `null`·`undefined`·
- * `void …`), throw(실패로 드러냄), 실패로 끝나는 블록(알린 뒤 던지기). `also`는 문 하나를 더 받는 판정이고(끝나지 않는 호출, 좁힌
+ * 나머지 갈래가 그 문에서 아무 일도 하지 않는가: 빈 문·블록, break·continue, 없음을 돌려주는 return(값 없이, `null`·`undefined`),
+ * throw(실패로 드러냄), 실패로 끝나는 블록(알린 뒤 던지기). `also`는 문 하나를 더 받는 판정이고(끝나지 않는 호출, 좁힌
  * 값을 그대로 넘기기), `failing`은 throw처럼 실패로 끝내는 문이다(끝나지 않는 호출).
  * @param {any} statement
  * @param {(statement: any) => boolean} [also]
@@ -2304,12 +2304,11 @@ function exitsStatement(statement) {
   ].includes(last?.type);
 }
 
-/** 값이 없음인가: `null`, `undefined`, `void …`. */
+/** 값이 없음인가: `null`, `undefined`. `void 호출`은 값이 없어도 일을 한다. */
 function nothing(node) {
   return (
     (node.type === "Literal" && node.value === null) ||
-    (node.type === "Identifier" && node.name === "undefined") ||
-    (node.type === "UnaryExpression" && node.operator === "void")
+    (node.type === "Identifier" && node.name === "undefined")
   );
 }
 
@@ -2320,7 +2319,7 @@ function nothing(node) {
  * 판정은 이름 없는 갈래가 가는 쪽으로 한다. 그쪽이 아무 일도 하지 않거나(그 갈래만의 한 단계 `if (s === "failed") log(…)`), 건너뛰거나
  * (`continue`, 없음을 돌려주는 `return`, 아무것도 하지 않는 default), 실패하거나(`throw`, 반환 타입이 never인 호출, 알린 뒤 그것으로
  * 끝나는 블록), 없음을 주거나
- * (`null`·`undefined`, flatMap 술어의 `[]`), 좁힌 값(또는 그것을 가진 객체)을 바꾸지 않고 돌려주면(`if (r.kind !== "ok") return r`,
+ * (`null`·`undefined`, 표준 배열 flatMap 술어의 `[]`), 좁힌 값(또는 그것을 가진 객체)을 바꾸지 않고 돌려주면(`if (r.kind !== "ok") return r`,
  * 받는 쪽의 타입 검사가 그 갈래들을 본다) 갈래 하나를 고른 것이다. 참·거짓 값으로는 "그 갈래인가"(`busy = state === "busy"`, 고르는
  * 술어)가 고르기이고, 나머지 쪽이 참이 되는 부정(`state !== "ready"`를 값으로)은 접기다. 반복의 몸은 조건이 참인 갈래가 하는 일이라
  * (if의 몸과 같다) 이름 붙인 갈래에서 도는 반복(`while (s === "busy")`)은 고르기이고, 부정으로 도는 반복(`while (s !== "ready")`)은
@@ -2328,7 +2327,9 @@ function nothing(node) {
  * `&&`·`||`의 다른 쪽이 갈래를 다시 묻는 판정(참·거짓 값: 같은 값과의 비교, 같은 값이나 그것을 가진 객체에 대한 `in`, 그것을 통째로
  * 받는 호출, 그 값의 메서드 호출)이고 나머지 갈래가 단락되지 않고 그 판정에 닿으면 그 판정이 가른다(`s === "ready" || (s === "busy" &&
  * ok)`, `e.type.startsWith("task.") || e.type === "artifact.recorded"`). 단락되어 닿지 않거나(`r.kind === "ok" && isFresh(r)`), 갈래를
- * 가르지 않는 판정(`typeof s`, `s.length > 0`), 일이나 참·거짓이 아닌 값(`s !== "ready" && log.push(s)`)이면 접기다. 조건식의 나머지
+ * 가르지 않는 판정(`typeof s`, `s.length > 0`), 일이나 참·거짓이 아닌 값(`s !== "ready" && log.push(s)`)이면 접기다. 다른 쪽이 그 값을
+ * 읽지 않으면(무관한 조건, 그 값을 가진 객체의 다른 속성) 나머지 갈래가 가는 쪽은 이 판정이 정한 그대로다(`s === "ready" || ok`는 고른
+ * 갈래와 ok로 고른 것의 합, `s !== "ready" && ok`는 나머지 갈래를 모두 ok로 보내는 접기). 조건식의 나머지
  * 쪽도 같다(`s === "ready" ? ok : s === "busy"`). flatMap 술어가 좁힌 값을 그대로 하나 남기면(`r.kind === "ok" ? [r, r] : [r]`) 그
  * 갈래들을 넘긴 것이다. 이름 붙인 쪽이 `[]`이면 부정 filter와 같아 접기다. 실패로 끝나는 블록도 그 앞에서 return·break·continue로
  * 빠져나가면 일을 한다.
@@ -2673,7 +2674,7 @@ const noFoldedUnionBranch = {
       statement.type === "ReturnStatement" &&
       statement.argument !== null &&
       passedOn(statement.argument, found);
-    /** 조건식이 flatMap에 넘긴 술어의 결과인가(그 술어의 배열은 남길 원소들이다). */
+    /** 조건식이 표준 배열(타입으로 봄)의 flatMap에 넘긴 술어의 결과인가(그 술어의 배열은 남길 원소들이다). */
     const flatMapResult = (conditional) => {
       let fn = conditional.parent;
       if (fn.type === "ReturnStatement") fn = fn.parent?.parent;
@@ -2683,7 +2684,9 @@ const noFoldedUnionBranch = {
         call?.type === "CallExpression" &&
         call.arguments.includes(fn) &&
         call.callee.type === "MemberExpression" &&
-        propertyName(call.callee) === "flatMap"
+        propertyName(call.callee) === "flatMap" &&
+        (checker.isArrayType(typeOf(call.callee.object)) ||
+          checker.isTupleType(typeOf(call.callee.object)))
       );
     };
     /** 조건식의 한쪽이 나머지 갈래에게 없음을 주는가: null·undefined, flatMap에 넘긴 술어의 `[]`. */
@@ -2741,6 +2744,32 @@ const noFoldedUnionBranch = {
       return asks(side);
     };
     /**
+     * 식 `side`가 가르는 값을 읽는가: 그 값 자신(`typeof s`·`s.length`도), 또는 그것을 가진 객체를 통째로(`isFresh(r)`). 그 객체의 다른
+     * 속성(`r.retry`)만 읽거나 그 값과 무관한 조건이면 읽지 않는 것이다.
+     */
+    const readsValue = (side, found) => {
+      const subject = stripped(found.subject);
+      const subjectText = sourceCode.getText(subject);
+      const owner =
+        subject.type === "MemberExpression"
+          ? sourceCode.getText(stripped(subject.object))
+          : undefined;
+      let reads = false;
+      walk(side, (node) => {
+        const text = sourceCode.getText(node);
+        if (
+          text === subjectText ||
+          (text === owner &&
+            !(
+              node.parent.type === "MemberExpression" &&
+              node.parent.object === node
+            ))
+        )
+          reads = true;
+      });
+      return reads;
+    };
+    /**
      * 판정 `node`(갈래 정보 `found`)에서 이름 없는 갈래가 가는 쪽이 아무 일도 하지 않는가. 이름 없는 갈래에서 판정의 값은 positive면
      * 거짓, 아니면 참이고, `!`·`&&`·`||`를 지나며 그 값이 될 수 있는 것들을 따라간다.
      */
@@ -2778,6 +2807,12 @@ const noFoldedUnionBranch = {
             asksAbout(other, found)
           )
             return true;
+          // 다른 쪽이 가르는 값을 읽지 않으면 나머지 갈래가 가는 쪽은 이 판정이 정한 그대로다: `T || A`는 T로 고른 것과 A로 고른 것의
+          // 합이고, A만으로 고르는 것은 갈래를 접지 않는다(`!T && A`는 나머지 갈래를 모두 A로 보내므로 그대로 접기다).
+          if (!readsValue(other, found)) {
+            at = parent;
+            continue;
+          }
           values = new Set(
             [...values].flatMap((value) =>
               value === short ? [value] : [true, false]
