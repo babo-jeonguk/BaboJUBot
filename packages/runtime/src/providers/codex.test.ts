@@ -877,7 +877,7 @@ describe("one app-server connection per call (#145)", () => {
         const t = await steerOnce({
           read: thenCompletes(slowRead(recordWith(null, messageId))),
         });
-        expect((await t.steered()).outcome).toBe("accepted");
+        expect(await t.steered()).toEqual({ outcome: "accepted" });
         expect((await t.run).stopReason).toBe("completed");
         const methods = await t.methods();
         expect(methods.filter((m) => m === "turn/steer")).toHaveLength(1);
@@ -895,7 +895,7 @@ describe("one app-server connection per call (#145)", () => {
         const t = await steerOnce({
           read: thenCompletes(recordWith(messageId, messageId)),
         });
-        expect((await t.steered()).outcome).toBe("accepted");
+        expect(await t.steered()).toEqual({ outcome: "accepted" });
         expect((await t.run).stopReason).toBe("completed");
       });
 
@@ -955,7 +955,7 @@ describe("one app-server connection per call (#145)", () => {
         const t = await steerOnce({
           steer: thenCompletes({ error: { code: -32600, message: "no" } }),
         });
-        expect((await t.steered()).outcome).toBe("rejected");
+        expect(await t.steered()).toEqual({ outcome: "rejected" });
         expect((await t.run).stopReason).toBe("completed");
         expect(await t.methods()).not.toContain("thread/read");
       });

@@ -309,6 +309,10 @@ const send = (
 
 const scope = (signal = new AbortController().signal) => ({ signal });
 
+/** 중계가 연결을 끊어 읽기가 끊긴 것인가: fetch(undici)의 `TypeError`가 감싼 소켓 오류(`UND_ERR_SOCKET`). */
+const cutBySocket = (error: unknown) =>
+  error instanceof TypeError && hasErrorCode("UND_ERR_SOCKET")(error.cause);
+
 /** 응답 본문을 끝까지 읽는다. 중계가 끊으면 그때까지 받은 것과 끊김을 돌려준다. */
 async function received(response: Response) {
   const decoder = new TextDecoder();
@@ -321,11 +325,7 @@ async function received(response: Response) {
       text += decoder.decode(value, { stream: true });
     }
   } catch (error) {
-    if (
-      error instanceof TypeError &&
-      hasErrorCode("UND_ERR_SOCKET")(error.cause)
-    )
-      return { text, cut: true };
+    if (cutBySocket(error)) return { text, cut: true };
     throw error;
   }
 }
@@ -1181,11 +1181,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
       send(url, grant.token).then(
         (response) => response.status,
         (error: unknown) => {
-          if (
-            error instanceof TypeError &&
-            hasErrorCode("UND_ERR_SOCKET")(error.cause)
-          )
-            return "cut";
+          if (cutBySocket(error)) return "cut";
           throw error;
         }
       )
@@ -1260,11 +1256,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
         send(url, grant.token, "/v1/rejected", tag(`initial-${n}`)).then(
           (response) => response.status,
           (error: unknown) => {
-            if (
-              error instanceof TypeError &&
-              hasErrorCode("UND_ERR_SOCKET")(error.cause)
-            )
-              return 0;
+            if (cutBySocket(error)) return 0;
             throw error;
           }
         )
@@ -1318,11 +1310,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
       send(url, b.token, "/v1/rejected", tag("initial-b")).then(
         (response) => response.status,
         (error: unknown) => {
-          if (
-            error instanceof TypeError &&
-            hasErrorCode("UND_ERR_SOCKET")(error.cause)
-          )
-            return "cut";
+          if (cutBySocket(error)) return "cut";
           throw error;
         }
       )
@@ -1367,11 +1355,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
       send(url, b.token).then(
         (response) => response.status,
         (error: unknown) => {
-          if (
-            error instanceof TypeError &&
-            hasErrorCode("UND_ERR_SOCKET")(error.cause)
-          )
-            return "cut";
+          if (cutBySocket(error)) return "cut";
           throw error;
         }
       )

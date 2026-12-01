@@ -1,13 +1,20 @@
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Page,
+  type Route,
+  type WebSocketRoute,
+} from "@playwright/test";
 import { firstApprovalId, goalInput, leadRun } from "./support/organization.ts";
 import { isReadyFrame, pageLoad } from "./support/live-events.ts";
 import { within } from "@babojubot/process/test-support";
 import { awaitedLater, withCleanup } from "@babojubot/process/test-cleanup";
+import { attemptAll, settled } from "@babojubot/contracts";
 
 /**
  * 탭이 `under`로 시작하는 주소에 보내는 GET을 지켜본다. 주소별 최대 동시 진행 수와 경로별 요청 수를 센다.
  * `hold(path)`는 그 경로의 다음 GET을 서버 응답을 받은 뒤(요청 시작 때의 상태로 고정) 붙잡고, 시험이 `release`를 부를 때 탭에 돌려준다.
- * 시험이 실패해도 `end`로 붙잡은 응답을 풀고, 시험 끝 뒤의 route 처리기 오류(탭이 닫혀 응답할 곳이 없음)는 `unrouteAll({ behavior: "ignoreErrors" })`로 Playwright가 버리게 한다.
+ * 처리기의 일은 `end`가 받는다: 시험이 실패해도 붙잡은 응답을 풀고 route를 떼며, 처리기가 끝나기를 상한 안에서 기다린 뒤 그 결과를 확인한다(page가 닫히기 전, 시험 본문의 정리에서).
  */
 async function watchGets(page: Page, under: string) {
   const inFlight = new Map<string, number>();
@@ -16,28 +23,36 @@ async function watchGets(page: Page, under: string) {
   let holding:
     { path: string; held: () => void; released: Promise<void> } | undefined;
   const releases: (() => void)[] = [];
+  /** 처리기마다 그 일의 결과를 돌려주는 단계. `end`가 모두 시도해 실패를 모은다. */
+  const handled: (() => Promise<void>)[] = [];
+  const answer = async (route: Route): Promise<void> => {
+    if (route.request().method() !== "GET") return route.continue();
+    const url = new URL(route.request().url());
+    const key = url.href;
+    const now = (inFlight.get(key) ?? 0) + 1;
+    inFlight.set(key, now);
+    maxInFlight = Math.max(maxInFlight, now);
+    started.set(url.pathname, (started.get(url.pathname) ?? 0) + 1);
+    try {
+      const response = await route.fetch();
+      const hold = holding;
+      if (hold && url.pathname === hold.path) {
+        holding = undefined;
+        hold.held();
+        await hold.released;
+      }
+      await route.fulfill({ response });
+    } finally {
+      inFlight.set(key, inFlight.get(key)! - 1);
+    }
+  };
   await page.route(
     (url) => url.pathname.startsWith(under),
     async (route) => {
-      if (route.request().method() !== "GET") return route.continue();
-      const url = new URL(route.request().url());
-      const key = url.href;
-      const now = (inFlight.get(key) ?? 0) + 1;
-      inFlight.set(key, now);
-      maxInFlight = Math.max(maxInFlight, now);
-      started.set(url.pathname, (started.get(url.pathname) ?? 0) + 1);
-      try {
-        const response = await route.fetch();
-        const hold = holding;
-        if (hold && url.pathname === hold.path) {
-          holding = undefined;
-          hold.held();
-          await hold.released;
-        }
-        await route.fulfill({ response });
-      } finally {
-        inFlight.set(key, inFlight.get(key)! - 1);
-      }
+      // 처리기의 일은 그 결과를 `end`가 받는다. Playwright는 처리기가 던진 오류를 시험 밖의 오류로 다시 던지므로 처리기는 그 끝만 기다린다.
+      const work = answer(route);
+      handled.push(() => work);
+      await settled(work);
     }
   );
   return {
@@ -61,10 +76,15 @@ async function watchGets(page: Page, under: string) {
         release,
       };
     },
-    /** 붙잡은 응답을 모두 풀고, 시험이 끝난 뒤에도 도는 route 처리기의 오류(탭이 닫혀 응답할 곳이 없음)는 Playwright가 버리게 한다. */
+    /** 붙잡은 응답을 모두 풀고 route를 뗀다. 진행 중인 처리기가 끝나기를 상한 안에서 기다린 뒤 모든 처리기의 결과를 본다(실패는 이 시험의 실패). */
     end: async () => {
       releases.forEach((release) => release());
-      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await within(
+        page.unrouteAll({ behavior: "wait" }),
+        leadRun.timeout,
+        "the GET route handlers did not end"
+      );
+      await attemptAll(handled, "a GET route handler failed");
     },
   };
 }

@@ -814,7 +814,7 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   await page.route(`**${org.api("/dashboard*")}`, () => undefined);
   // 붙잡은 요청은 끝내지 않고 버린다.
   await withCleanup(async (defer) => {
-    defer(() => page.unrouteAll({ behavior: "ignoreErrors" }));
+    defer(() => page.unrouteAll({ behavior: "wait" }));
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(`/orgs/${org.id}/dashboard`);
     // 칸마다 숨은 안내가 하나씩 있다. 본문 영역에 하나 이상 있으면 된다.
