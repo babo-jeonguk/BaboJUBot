@@ -139,7 +139,10 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
   const request = awaitedLater(
     fetch(baseUrl + path, { signal: client.signal }).then(
       () => "answered",
-      () => "aborted"
+      (error: unknown) => {
+        if ((error as Error).name === "AbortError") return "aborted";
+        throw error;
+      }
     )
   );
   await within(

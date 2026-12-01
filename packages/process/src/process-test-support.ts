@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { vi } from "vitest";
 import { killUnlessGone, processAlive } from "./test-cleanup.ts";
-import { attemptAll } from "@babojubot/contracts";
+import { attemptAll, hasErrorCode } from "@babojubot/contracts";
 import { psField } from "./ps.ts";
 import { statFields, statRuns } from "./proc-stat.ts";
 import { within } from "./test-support.ts";
@@ -86,8 +86,7 @@ function procFields(pid: number) {
   try {
     stat = readFileSync(file, "utf8");
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ESRCH") return undefined;
+    if (hasErrorCode("ENOENT", "ESRCH")(error)) return undefined;
     throw new Error(`프로세스 ${pid}의 상태(${file})를 읽지 못했다`, {
       cause: error,
     });

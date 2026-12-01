@@ -339,7 +339,13 @@ it("stops a process it recorded itself", async () => {
     async (launched) => {
       const recovered = await (
         recovery.recovered ?? Promise.resolve(false)
-      ).catch(() => false);
+      ).then(
+        (value) => value,
+        async (error: unknown) => {
+          await launched.stop();
+          throw error;
+        }
+      );
       if (!recovered) await launched.stop();
     },
     "the recorded tree"

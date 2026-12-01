@@ -24,6 +24,8 @@ export type Launch = {
   started: "pending" | "yes" | "no";
   /** `running`은 아직 끝을 보지 못함, `ended`는 끝 신호를 봄, `unconfirmed`는 끝 신호가 실패로 끝남(끝난 것으로 치지 않는다). */
   state: "running" | "ended" | "unconfirmed";
+  /** 끝 신호나 시작이 거절한 원인. */
+  failure?: unknown;
   /** 상태가 정해지기를 기다린다(거절하지 않는다). */
   end: Promise<void>;
 };
@@ -132,8 +134,9 @@ function launched(
       () => {
         launch.state = "ended";
       },
-      () => {
+      (error: unknown) => {
         launch.state = "unconfirmed";
+        launch.failure = error;
       }
     ),
   };
@@ -206,8 +209,9 @@ export function watchProcessPackage<
       (start) => {
         launch.started = start.kind === "running" ? "yes" : "no";
       },
-      () => {
+      (error: unknown) => {
         launch.started = "no";
+        launch.failure = error;
       }
     );
     // 받은 트리는 고치지 않는다. 같은 트리에 끄기의 결과만 기록하는 `stop`을 붙인 사본을 돌려준다(원래 `stop`을 그대로 부른다).

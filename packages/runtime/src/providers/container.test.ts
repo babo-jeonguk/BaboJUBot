@@ -367,8 +367,9 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line) as Call);
-    } catch {
-      return [];
+    } catch (error) {
+      if (hasErrorCode("ENOENT")(error)) return [];
+      throw error;
     }
   };
   return {
@@ -2246,7 +2247,10 @@ describe.skipIf(process.platform === "win32")(
           () =>
             stat(`${hold}.reached`).then(
               () => true,
-              () => false
+              (error: unknown) => {
+                if (hasErrorCode("ENOENT")(error)) return false;
+                throw error;
+              }
             ),
           {
             timeout: 10_000,

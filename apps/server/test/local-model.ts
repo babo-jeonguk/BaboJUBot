@@ -39,14 +39,16 @@ export function wakeText(request: ModelRequest) {
             )
             .join("")
         : "";
+  let parsed: { wakeReasons?: { body?: unknown }[] };
   try {
-    const parsed = JSON.parse(text) as { wakeReasons?: { body?: unknown }[] };
-    return (parsed.wakeReasons ?? [])
-      .map((wake) => (typeof wake.body === "string" ? wake.body : ""))
-      .join("\n");
-  } catch {
-    return "";
+    parsed = JSON.parse(text) as { wakeReasons?: { body?: unknown }[] };
+  } catch (error) {
+    if (error instanceof SyntaxError) return "";
+    throw error;
   }
+  return (parsed.wakeReasons ?? [])
+    .map((wake) => (typeof wake.body === "string" ? wake.body : ""))
+    .join("\n");
 }
 /** 거부된 `\0` 표기. JSON 본문에서는 역슬래시가 두 번 나온다. */
 export const refusedPattern = String.raw`"^[^\\0]*$"`;

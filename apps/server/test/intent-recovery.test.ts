@@ -1250,13 +1250,12 @@ describe("file artifact preparation outside the locks and its settlement through
         );
     }
   };
-  /** 이 조직에 산출물 효과가 남았는지: 산출물 기록 Event와 그 도구의 공개 활동 요약. */
+  /** 이 조직에 산출물 효과가 남았는지: 산출물 기록 Event와, payload에 그 도구가 나오는 모든 Event. */
   const artifactEffects = async (api: ReturnType<typeof http>, orgId: string) =>
     (await api.events(orgId)).filter(
       (e) =>
         e.type === "artifact.recorded" ||
-        (e.type === "run.activity" &&
-          JSON.stringify(e.payload).includes("record_artifact"))
+        JSON.stringify(e.payload).includes("record_artifact")
     );
 
   it("refuses a new file artifact for another organization's task or a missing task before reading the file, and checks the task again when settling", async () => {

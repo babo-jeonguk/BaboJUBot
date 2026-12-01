@@ -321,10 +321,8 @@ describe("runProbe", () => {
           controller.abort();
           await started.probing.catch((error: unknown) => {
             if (
-              [
-                "stopped: aborted, signal SIGKILL",
-                "stopped: aborted, signal SIGTERM",
-              ].includes(probeEnding(error))
+              probeEnding(error) === "stopped: aborted, signal SIGKILL" ||
+              probeEnding(error) === "stopped: aborted, signal SIGTERM"
             )
               return;
             throw error;

@@ -14,7 +14,7 @@ import {
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import type { ArtifactFileRead } from "@babojubot/contracts";
+import { hasErrorCode, type ArtifactFileRead } from "@babojubot/contracts";
 import { afterEach, beforeAll, expect, it, type TestContext } from "vitest";
 import { readerExit, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
@@ -228,7 +228,10 @@ beforeAll(async () => {
   await writeFile(path.join(probe, "file"), "x");
   can.caseSensitive = !(await stat(path.join(probe, "FILE")).then(
     () => true,
-    () => false
+    (error: unknown) => {
+      if (hasErrorCode("ENOENT")(error)) return false;
+      throw error;
+    }
   ));
   const korean = "한글.md";
   await writeFile(path.join(probe, korean.normalize("NFC")), "x");
@@ -236,7 +239,10 @@ beforeAll(async () => {
     path.join(probe, korean.normalize("NFD"))
   ).then(
     () => true,
-    () => false
+    (error: unknown) => {
+      if (hasErrorCode("ENOENT")(error)) return false;
+      throw error;
+    }
   );
 });
 
@@ -723,9 +729,8 @@ it("C17 refuses a Unix socket", async (context) => {
     () => "",
     (error: unknown) => {
       // 이 파일 시스템이 socket 파일을 만들지 못한다는 운영체제의 답만 이 환경의 한계다. 그 밖(상한, Node의 인수 오류 등)은 실패다.
-      const code = (error as NodeJS.ErrnoException).code;
-      if (typeof code === "string" && socketRefusals.includes(code))
-        return code;
+      if (hasErrorCode(...socketRefusals)(error))
+        return (error as NodeJS.ErrnoException).code!;
       throw error;
     }
   );

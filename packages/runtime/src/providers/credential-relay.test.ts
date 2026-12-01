@@ -17,6 +17,7 @@ import { removeFolder } from "@babojubot/process/remove-folder";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { permissionDenial, within } from "@babojubot/process/test-support";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { hasErrorCode } from "@babojubot/contracts";
 
 // 인증 중계(#148)를 실제 HTTP로 시험한다. 상류는 이 컴퓨터의 모의 서버이며 받은 요청을 남긴다.
 
@@ -319,8 +320,13 @@ async function received(response: Response) {
       if (done) return { text, cut: false };
       text += decoder.decode(value, { stream: true });
     }
-  } catch {
-    return { text, cut: true };
+  } catch (error) {
+    if (
+      error instanceof TypeError &&
+      hasErrorCode("UND_ERR_SOCKET")(error.cause)
+    )
+      return { text, cut: true };
+    throw error;
   }
 }
 
@@ -744,7 +750,10 @@ describe("the credential relay", () => {
         headers: { authorization: `Bearer ${grant.token}` },
         body: "{}",
         signal: controller.signal,
-      }).catch(() => "aborted")
+      }).catch((error: unknown) => {
+        if ((error as Error).name === "AbortError") return "aborted";
+        throw error;
+      })
     );
     await startedReading;
     controller.abort();
@@ -1171,7 +1180,14 @@ describe("the credential relay with runs that overlap (#148)", () => {
     const request = awaitedLater(
       send(url, grant.token).then(
         (response) => response.status,
-        () => "cut"
+        (error: unknown) => {
+          if (
+            error instanceof TypeError &&
+            hasErrorCode("UND_ERR_SOCKET")(error.cause)
+          )
+            return "cut";
+          throw error;
+        }
       )
     );
     await held.started[0];
@@ -1243,7 +1259,14 @@ describe("the credential relay with runs that overlap (#148)", () => {
       grants.map((grant, n) =>
         send(url, grant.token, "/v1/rejected", tag(`initial-${n}`)).then(
           (response) => response.status,
-          () => 0
+          (error: unknown) => {
+            if (
+              error instanceof TypeError &&
+              hasErrorCode("UND_ERR_SOCKET")(error.cause)
+            )
+              return 0;
+            throw error;
+          }
         )
       )
     );
@@ -1294,7 +1317,14 @@ describe("the credential relay with runs that overlap (#148)", () => {
     const second = awaitedLater(
       send(url, b.token, "/v1/rejected", tag("initial-b")).then(
         (response) => response.status,
-        () => "cut"
+        (error: unknown) => {
+          if (
+            error instanceof TypeError &&
+            hasErrorCode("UND_ERR_SOCKET")(error.cause)
+          )
+            return "cut";
+          throw error;
+        }
       )
     );
     await held.started[1];
@@ -1336,7 +1366,14 @@ describe("the credential relay with runs that overlap (#148)", () => {
     const second = awaitedLater(
       send(url, b.token).then(
         (response) => response.status,
-        () => "cut"
+        (error: unknown) => {
+          if (
+            error instanceof TypeError &&
+            hasErrorCode("UND_ERR_SOCKET")(error.cause)
+          )
+            return "cut";
+          throw error;
+        }
       )
     );
     await held.started[1];

@@ -6,8 +6,9 @@ export function isReadyFrame(payload: string | Buffer) {
   try {
     const frame = streamFrameSchema.safeParse(JSON.parse(String(payload)));
     return frame.success && frame.data.type === "ready";
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
   }
 }
 

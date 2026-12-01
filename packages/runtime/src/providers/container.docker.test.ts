@@ -65,19 +65,12 @@ const docker = (args: string[], timeout = 60_000, input?: string) =>
     ...(input !== undefined ? { input } : {}),
   });
 /**
- * 시험이 띄운 컨테이너를 강제로 지운다. 이미 없으면("No such container") 넘어가고, 그 밖의 실패(데몬 오류·권한)는 컨테이너 ID·
- * 원인과 함께 알린다.
+ * 시험이 띄운 컨테이너를 강제로 지운다. 이미 없으면(조회가 빈 답) 넘어가고, 지우기 실패는 그 원인 그대로 알린다.
  */
 function removeContainer(id: string) {
-  try {
-    docker(["rm", "-f", id]);
-  } catch (error) {
-    const stderr = String((error as { stderr?: unknown }).stderr ?? "");
-    if (/no such container/i.test(stderr)) return;
-    throw new Error(`컨테이너 ${id}를 지우지 못했다: ${stderr.trim()}`, {
-      cause: error,
-    });
-  }
+  if (docker(["ps", "-aq", "--no-trunc", "--filter", `id=${id}`]).trim() === "")
+    return;
+  docker(["rm", "-f", id]);
 }
 const available = probeEnvironment({
   variable: "BABOJUBOT_REQUIRE_DOCKER",
@@ -123,11 +116,8 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
   let root: string;
   let built = false;
   beforeAll(async () => {
-    try {
-      docker(["image", "inspect", base]);
-    } catch {
+    if (docker(["image", "ls", "-q", base]).trim() === "")
       docker(["pull", base], 600_000);
-    }
     docker(
       ["build", "-q", "-t", image, "-f", "-", runnerDir],
       600_000,

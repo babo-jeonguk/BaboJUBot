@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import {
   startServerProcess,
   type ServerProcess,
@@ -46,10 +47,12 @@ export async function startSharedServer({
   try {
     await afterStart?.(server);
   } catch (error) {
-    await server.stop().catch((stopError: unknown) => {
-      console.error("[e2e] 공용 E2E 서버 정리에도 실패했다", stopError);
-    });
-    throw error;
+    // 정리도 실패하면 시작 실패와 함께 알린다(정리 실패를 로그로만 남기면 남은 서버를 알 수 없다).
+    throw combinedFailure(
+      [error, ...(await attemptEach([() => server.stop()]))],
+      "[e2e] 공용 E2E 서버가 시작에 실패했고 정리에도 실패했다",
+      { cause: error }
+    );
   }
   return () => server.stop();
 }

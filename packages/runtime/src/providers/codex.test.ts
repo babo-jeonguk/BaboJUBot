@@ -545,13 +545,13 @@ describe("one app-server connection per call (#145)", () => {
     }, "scripted programs");
     return { provider, sent, methods, allEnded, arrived, release };
   }
-  /** Whether `promise` has settled by now. Settling is a step the test can see; time passing is not. */
+  /**
+   * Whether `promise` has settled by now. A rejection fails `settled` with its own cause (the `race` takes late rejections
+   * too). Settling is a step the test can see; time passing is not.
+   */
   const settled = async (promise: Promise<unknown>) =>
     Promise.race([
-      promise.then(
-        () => true,
-        () => true
-      ),
+      promise.then(() => true),
       new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
     ]);
   /** Starting the program and answering the handshake take longer than the request limit under test (#213 A). */

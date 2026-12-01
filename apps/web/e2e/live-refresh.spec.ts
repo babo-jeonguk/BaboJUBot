@@ -35,8 +35,10 @@ async function watchGets(page: Page, under: string) {
           await hold.released;
         }
         await route.fulfill({ response });
-      } catch {
+      } catch (error) {
         // 탭을 닫는 중에는 응답할 곳이 없다.
+        if ((error as Error).name === "TargetClosedError") return;
+        throw error;
       } finally {
         inFlight.set(key, inFlight.get(key)! - 1);
       }
