@@ -516,11 +516,7 @@ test("resolves workspace package entries with Node's own resolver: invalid targe
 // 경로의 배열만 읽고, 그 밖의 값(줄여 쓴 속성·변수·한 경로)은 읽을 수 없어 던진다(#307 외부 리뷰 1회차 TH-4).
 test("the setup files of a runner config are found by their static property name", () => {
   const read = (code) =>
-    setupFilesIn(
-      tseslint.parser.parseForESLint(code, { filePath: "vitest.config.ts" })
-        .ast,
-      "vitest.config.ts"
-    );
+    setupFilesIn(tseslint.parser.parseForESLint(code).ast, "vitest.config.ts");
   for (const code of [
     `export default { test: { setupFiles: ["./a.ts"] } };\n`,
     `export default { test: { "setupFiles": ["./a.ts"] } };\n`,

@@ -77,9 +77,7 @@ function runnerSetupFiles() {
   return configs.flatMap((config) => {
     const file = path.join(import.meta.dirname, config);
     const values = setupFilesIn(
-      tseslint.parser.parseForESLint(readFileSync(file, "utf8"), {
-        filePath: file,
-      }).ast,
+      tseslint.parser.parseForESLint(readFileSync(file, "utf8")).ast,
       config
     );
     return values.map((value) => {
