@@ -2285,6 +2285,9 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     // 종류는 이름·판정 호출로도 확인한다. 넘기는 길은 값을 돌려줘도 된다.
     `export const value = await p.catch((error: unknown) => {\n  if ((error as Error).name === "AbortError") return "aborted";\n  throw error;\n});\n`,
     `declare function aborted(error: unknown): boolean;\nexport const value = await p.catch((error: unknown) => {\n  if (aborted(error)) return "aborted";\n  throw error;\n});\n`,
+    // 감싼 오류(`cause`)를 판정 호출에 넘기거나, 오류를 받는 호출의 값을 글자와 견줘도 종류 확인이다.
+    `declare function hasCode(...codes: string[]): (error: unknown) => boolean;\np.catch((error: unknown) => {\n  if (hasCode("EPERM")((error as Error).cause)) return;\n  throw error;\n});\n`,
+    `declare function codeOf(error: unknown): string | undefined;\np.catch((error: unknown) => {\n  if (codeOf(error) === "ESRCH") return;\n  throw error;\n});\n`,
     // 반복 안의 catch 절은 확인한 종류에서 다음 차례로 넘어가도 된다.
     `export async function read() {\n  for (const _ of [1, 2]) {\n    try {\n      await p;\n    } catch (error) {\n      if (error instanceof TypeError) continue;\n      throw error;\n    }\n  }\n}\n`,
     // 모든 길에서 던지면 오류를 읽지 않아도 거절을 이행으로 바꾸지 않는다.
@@ -2319,6 +2322,8 @@ test("tests may handle the error they catch or mark a promise they hand back for
     // 같은 Promise를 그대로 돌려줘 나중에 기다리게 한다(awaitedLater).
     `export function awaitedLater<T>(promise: Promise<T>) {\n  promise.catch(() => {});\n  return promise;\n}\n`,
     `export const mark = <T,>(promise: Promise<T>) => {\n  promise.catch(() => {});\n  return promise;\n};\n`,
+    // 돌려주는 객체에 같은 Promise를 넣어도 부른 쪽이 그 거절을 받는다.
+    `export function watch(q: Promise<number>) {\n  let settled = false;\n  const done = () => {\n    settled = true;\n  };\n  q.then(done, done);\n  return { q, settled: () => settled };\n}\n`,
     // 실패를 받지 않는 finally.
     `p.finally(() => {});\n`,
   ];
