@@ -82,22 +82,84 @@ describe("judging a run when it returns", () => {
     fake.close();
     await Promise.all(owner.launches.map((launch) => launch.end));
     expect(settleProblems(owner, "programs")).toEqual([
-      "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+      {
+        problem:
+          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        causes: [],
+      },
     ]);
   });
 
-  it("does not take a failed end signal as an end", async () => {
+  it("does not take a failed end signal as an end, and gives what it failed with", async () => {
     const owner = newOwner("adapter");
     const done = deferred();
     const watched = watchPrograms({
       startProcess: () => ({ done: done.promise }),
     });
     runAs(owner, () => watched.startProcess());
-    done.reject(new Error("cleanup failed"));
+    const failure = new Error("cleanup failed");
+    done.reject(failure);
     await Promise.all(owner.launches.map((launch) => launch.end));
     owner.markReturned();
     expect(settleProblems(owner, "nothing")).toEqual([
-      "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+      {
+        problem:
+          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        causes: [failure],
+      },
+    ]);
+  });
+
+  it("keeps a tree's failed start check and failed stop apart and gives each cause", async () => {
+    const owner = newOwner("adapter");
+    const start = deferred<{ kind: "running" }>();
+    const fake = fakeTree(start.promise);
+    const watched = processPackage(() => fake.tree);
+    const tree = runAs(owner, () => watched.launchTree());
+    const startFailure = new Error("start check failed");
+    const stopFailure = new Error("stop failed");
+    start.reject(startFailure);
+    const stopping = tree.stop();
+    fake.stopped.reject(stopFailure);
+    await expect(stopping).rejects.toBe(stopFailure);
+    fake.close();
+    await Promise.all(owner.launches.map((launch) => launch.end));
+    owner.markReturned();
+    expect(settleProblems(owner)).toEqual([
+      {
+        problem:
+          "the start of 1 of the 1 launches the run made could not be confirmed",
+        causes: [startFailure],
+      },
+      {
+        problem:
+          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        causes: [stopFailure],
+      },
+    ]);
+  });
+
+  it("gives the cause when a short command fails, since neither its start nor its end is known", async () => {
+    const owner = newOwner("adapter");
+    const failure = new Error("the tree's end was not confirmed");
+    const watched = processPackage(
+      () => fakeTree(Promise.resolve({ kind: "running" })).tree,
+      () => Promise.reject(failure)
+    );
+    await expect(runAs(owner, () => watched.runTree())).rejects.toBe(failure);
+    await Promise.all(owner.launches.map((launch) => launch.end));
+    owner.markReturned();
+    expect(settleProblems(owner)).toEqual([
+      {
+        problem:
+          "the start of 1 of the 1 launches the run made could not be confirmed",
+        causes: [failure],
+      },
+      {
+        problem:
+          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        causes: [failure],
+      },
     ]);
   });
 
@@ -114,7 +176,11 @@ describe("judging a run when it returns", () => {
     await stopping;
     owner.markReturned();
     expect(settleProblems(owner, "programs")).toEqual([
-      "2 of the 2 launches the run made had not ended (or their end was not confirmed) when it returned",
+      {
+        problem:
+          "2 of the 2 launches the run made had not ended (or their end was not confirmed) when it returned",
+        causes: [],
+      },
     ]);
   });
 });
@@ -143,7 +209,11 @@ describe("counting the programs a run actually started", () => {
     ]);
     expect(settleProblems(owner, "programs")).toEqual([]);
     expect(settleProblems(owner, "nothing")).toEqual([
-      "declares that it starts nothing, but this run started 1 program",
+      {
+        problem:
+          "declares that it starts nothing, but this run started 1 program",
+        causes: [],
+      },
     ]);
   });
 
@@ -167,11 +237,15 @@ describe("counting the programs a run actually started", () => {
     await Promise.all(owner.launches.map((launch) => launch.end));
     owner.markReturned();
     expect(owner.launches.map((launch) => launch.started)).toEqual([
-      "no",
-      "no",
+      { kind: "no" },
+      { kind: "no" },
     ]);
     expect(settleProblems(owner, "programs")).toEqual([
-      "declares that its runs start programs, but this run started none",
+      {
+        problem:
+          "declares that its runs start programs, but this run started none",
+        causes: [],
+      },
     ]);
     expect(settleProblems(owner, "nothing")).toEqual([]);
   });
@@ -229,7 +303,33 @@ describe("tying each launch to the run that made it", () => {
     await launching;
     expect(owner.launches).toEqual([]);
     expect(lateProblems(owner)).toEqual([
-      "adapter launched 1 program after the run returned",
+      {
+        problem: "adapter launched 1 program after the run returned",
+        causes: [],
+      },
+    ]);
+  });
+
+  it("gives the cause when a launch that came after the run returned failed", async () => {
+    const owner = newOwner("adapter");
+    const failure = new Error("the tree's end was not confirmed");
+    const watched = processPackage(
+      () => fakeTree(Promise.resolve({ kind: "running" })).tree,
+      () => Promise.reject(failure)
+    );
+    const later = deferred();
+    const launching = awaitedLater(
+      runAs(owner, () => later.promise.then(() => watched.runTree()))
+    );
+    owner.markReturned();
+    later.resolve();
+    await expect(launching).rejects.toBe(failure);
+    await Promise.all(owner.lateLaunches.map((launch) => launch.end));
+    expect(lateProblems(owner)).toEqual([
+      {
+        problem: "adapter launched 1 program after the run returned",
+        causes: [failure, failure],
+      },
     ]);
   });
 
@@ -251,7 +351,10 @@ describe("tying each launch to the run that made it", () => {
     });
     expect(second.launches).toEqual([]);
     expect(lateProblems(first)).toEqual([
-      "adapter launched 1 program after the run returned",
+      {
+        problem: "adapter launched 1 program after the run returned",
+        causes: [],
+      },
     ]);
   });
 
@@ -284,7 +387,11 @@ describe("the activity log of a run", () => {
     );
     expect(owner.activities).toEqual([{ type: "progress", text: "before" }]);
     expect(lateProblems(owner)).toEqual([
-      'adapter emitted an activity after the run returned: {"type":"progress","text":"after"}',
+      {
+        problem:
+          'adapter emitted an activity after the run returned: {"type":"progress","text":"after"}',
+        causes: [],
+      },
     ]);
   });
 });
