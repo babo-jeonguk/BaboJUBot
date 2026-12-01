@@ -2,12 +2,12 @@ import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { firstApprovalId, goalInput, leadRun } from "./support/organization.ts";
 import { isReadyFrame, pageLoad } from "./support/live-events.ts";
 import { within } from "@babojubot/process/test-support";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { awaitedLater, withCleanup } from "@babojubot/process/test-cleanup";
 
 /**
  * 탭이 `under`로 시작하는 주소에 보내는 GET을 지켜본다. 주소별 최대 동시 진행 수와 경로별 요청 수를 센다.
  * `hold(path)`는 그 경로의 다음 GET을 서버 응답을 받은 뒤(요청 시작 때의 상태로 고정) 붙잡고, 시험이 `release`를 부를 때 탭에 돌려준다.
- * 시험이 실패해도 `releaseAll`로 붙잡은 응답을 풀어 route callback이 닫힌 page를 기다리지 않게 한다.
+ * 시험이 실패해도 `end`로 붙잡은 응답을 풀고, 시험 끝 뒤의 route 처리기 오류(탭이 닫혀 응답할 곳이 없음)는 `unrouteAll({ behavior: "ignoreErrors" })`로 Playwright가 버리게 한다.
  */
 async function watchGets(page: Page, under: string) {
   const inFlight = new Map<string, number>();
@@ -35,10 +35,6 @@ async function watchGets(page: Page, under: string) {
           await hold.released;
         }
         await route.fulfill({ response });
-      } catch (error) {
-        // 탭을 닫는 중에는 응답할 곳이 없다.
-        if ((error as Error).name === "TargetClosedError") return;
-        throw error;
       } finally {
         inFlight.set(key, inFlight.get(key)! - 1);
       }
@@ -65,7 +61,11 @@ async function watchGets(page: Page, under: string) {
         release,
       };
     },
-    releaseAll: () => releases.forEach((release) => release()),
+    /** 붙잡은 응답을 모두 풀고, 시험이 끝난 뒤에도 도는 route 처리기의 오류(탭이 닫혀 응답할 곳이 없음)는 Playwright가 버리게 한다. */
+    end: async () => {
+      releases.forEach((release) => release());
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    },
   };
 }
 
@@ -149,7 +149,9 @@ test("another tab follows the burst of Events from an initial approval while the
   const watcher = await context.newPage();
   const gets = await watchGets(watcher, api(""));
   const events = await pausableEvents(watcher);
-  try {
+  await withCleanup(async (defer) => {
+    // 시험이 실패해도 붙잡은 응답을 풀고 route를 뗀다.
+    defer(() => gets.end());
     await watcher.goto(`/orgs/${org.id}/agents`);
     await events.ready();
     const team = watcher.getByRole("region", { name: "조직도" });
@@ -172,9 +174,7 @@ test("another tab follows the burst of Events from an initial approval while the
     events.resume();
     await expect(team).toContainText("작업자 2명", leadRun);
     expect(gets.maxInFlight()).toBe(1);
-  } finally {
-    gets.releaseAll();
-  }
+  });
 });
 
 test("another tab editing an agent's copy follows a save elsewhere while its copy responses are slow, keeping its draft and one request in flight", async ({
@@ -199,7 +199,9 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
   const watcher = await context.newPage();
   const gets = await watchGets(watcher, api);
   const events = await pausableEvents(watcher);
-  try {
+  await withCleanup(async (defer) => {
+    // 시험이 실패해도 붙잡은 응답을 풀고 route를 뗀다.
+    defer(() => gets.end());
     await watcher.goto(`/orgs/${org.id}/agents/${leadId}/instructions`);
     await events.ready();
     const section = watcher.getByRole("region", {
@@ -241,9 +243,7 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
     await expect(revisions.first()).toContainText("revision 2");
     await expect(editor).toHaveValue(draft);
     expect(gets.maxInFlight()).toBe(1);
-  } finally {
-    gets.releaseAll();
-  }
+  });
 });
 
 test("after the Event stream drops and reconnects, another tab shows what changed while it was cut off", async ({

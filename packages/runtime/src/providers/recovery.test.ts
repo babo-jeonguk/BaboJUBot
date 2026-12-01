@@ -11,6 +11,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { launchTree } from "@babojubot/process";
 import {
   processRecordPids,
@@ -339,13 +340,13 @@ it("stops a process it recorded itself", async () => {
     async (launched) => {
       const recovered = await (
         recovery.recovered ?? Promise.resolve(false)
-      ).then(
-        (value) => value,
-        async (error: unknown) => {
-          await launched.stop();
-          throw error;
-        }
-      );
+      ).catch(async (error: unknown) => {
+        throw combinedFailure(
+          [error, ...(await attemptEach([() => launched.stop()]))],
+          "복구를 기다리다 실패했고 기록된 트리 정리에도 실패했다",
+          { cause: error }
+        );
+      });
       if (!recovered) await launched.stop();
     },
     "the recorded tree"

@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { failureCode } from "@babojubot/contracts";
+import { continueAfterFailure, failureCode } from "@babojubot/contracts";
 
 import { pinnedReaderFile } from "../src/workspace.ts";
 import {
@@ -120,10 +120,12 @@ export const featureGaps = () =>
       // 만든 직후 정리에 맡긴다. 지우지 못해도(시한 안에 지우지 못한 것 포함) 기능 판정은 맞다. 그 원인 코드를 경고로 남기고 볼륨
       // 정리 단계에 맡긴다. 지우기는 시험 폴더와 같은 시한 안에서 기다린다(`remove`).
       defer(() =>
-        remove(made).catch((error: unknown) =>
-          console.warn(
-            `could not remove the feature probe folder ${made} (${failureCode(error)}: ${error instanceof Error ? error.message : String(error)}); it is left for the volume cleanup`
-          )
+        continueAfterFailure(
+          () => remove(made),
+          (error) =>
+            console.warn(
+              `could not remove the feature probe folder ${made} (${failureCode(error)}: ${error instanceof Error ? error.message : String(error)}); it is left for the volume cleanup`
+            )
         )
       );
       const probe = await realpath(made);

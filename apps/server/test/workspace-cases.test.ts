@@ -730,7 +730,7 @@ it("C17 refuses a Unix socket", async (context) => {
     (error: unknown) => {
       // 이 파일 시스템이 socket 파일을 만들지 못한다는 운영체제의 답만 이 환경의 한계다. 그 밖(상한, Node의 인수 오류 등)은 실패다.
       if (hasErrorCode(...socketRefusals)(error))
-        return (error as NodeJS.ErrnoException).code!;
+        return String((error as NodeJS.ErrnoException).code);
       throw error;
     }
   );

@@ -1,4 +1,4 @@
-import { settled, type ProviderSettings } from "@babojubot/contracts";
+import type { ProviderSettings } from "@babojubot/contracts";
 import type { APIRequestContext } from "@playwright/test";
 import { withCleanup } from "@babojubot/process/test-cleanup";
 import { openWithLiveEvents } from "../live-events.ts";
@@ -10,16 +10,15 @@ import { record, test as base } from "./fixture.ts";
 // 늦은 저장의 응답과 fixture의 되돌리기 PUT은 기록 파일에 차례대로 남아, 바깥 시험이 저장 성공과 그 뒤의 되돌리기를 확인한다.
 let sendLateWrite: (() => void) | undefined;
 
-/** 늦은 저장을 보내는 연결과, 그 저장의 끝(저장·응답 넘기기)을 넘겨받아 기다리는 곳. */
+/** 늦은 저장을 보내는 연결과, 그 저장이 끝나기를 넘겨받아 기다리는 곳. */
 type LateSave = {
   slowServer: APIRequestContext;
   hand: (work: Promise<unknown>) => void;
 };
 
-// Playwright는 route 처리기가 던진 오류를 처리되지 않은 오류로 다시 던져 테스트를 곧바로 끝낸다. 그러면 공용 설정 정리의
-// 되돌리기도 닫힌 연결로 실패한다. 그래서 처리기는 늦은 저장의 끝을 이 fixture에 넘기고, 이 fixture가 공용 설정 정리 뒤에 그 끝을
-// 기다려 실패를 이 테스트의 실패로 남긴 다음 연결을 닫는다. 공용 설정 정리(sharedSettings)가 기대는 `request`를 이 fixture에
-// 기대게 해 정리 순서를 정한다(기대는 쪽이 먼저 정리된다).
+// 늦은 저장의 실패는 이 테스트의 실패로 남기고, 공용 설정 정리의 되돌리기는 그 저장이 끝난 뒤에 한다. 그래서 처리기는 늦은 저장의 끝을
+// 이 fixture에 넘기고, 이 fixture가 공용 설정 정리 뒤에 그 끝을 기다려 실패를 이 테스트의 실패로 남긴 다음 연결을 닫는다. 공용 설정
+// 정리(sharedSettings)가 기대는 `request`를 이 fixture에 기대게 해 정리 순서를 정한다(기대는 쪽이 먼저 정리된다).
 const test = base.extend<{ lateSave: LateSave }>({
   lateSave: async ({ playwright, baseURL }, use) => {
     const slowServer = await playwright.request.newContext({ baseURL });
@@ -40,9 +39,12 @@ const test = base.extend<{ lateSave: LateSave }>({
   },
 });
 
-test.afterEach(() => {
+test.afterEach(async ({ page }) => {
   sendLateWrite?.();
   sendLateWrite = undefined;
+  // 붙잡은 저장의 처리기는 테스트 본문이 끝난 뒤에 돈다. 그 처리기의 오류(page가 먼저 닫혀 응답할 곳이 없음)는 Playwright가 버리게 하고,
+  // 늦은 저장 자체의 실패는 lateSave가 받는다.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 test("ends while a released settings save is still on its way", async ({
@@ -76,18 +78,13 @@ test("ends while a released settings save is still on its way", async ({
         status: response.status(),
         thresholdTokens: saved?.compaction?.thresholdTokens,
       });
-      // 정리가 이 저장을 기다리지 않으면 page가 먼저 닫혀 응답을 넘길 곳이 없다. page가 닫혀 난 그 오류(Playwright의 `TargetClosedError` 이름)만
-      // 넘기고, 그 밖의 오류는 늦은 저장의 실패로 남긴다.
-      await route.fulfill({ response }).catch((error: unknown) => {
-        if (page.isClosed() && (error as Error).name === "TargetClosedError")
-          return;
-        throw error;
-      });
+      return response;
     });
     lateSave.hand(work);
     takeOver();
-    // 처리기는 늦은 저장이 끝날 때까지 머물되 그 실패는 lateSave가 받는다.
-    await settled(work);
+    // 처리기는 늦은 저장이 끝날 때까지 머물고 그 응답을 page에 넘긴다. 저장의 실패는 lateSave가 받는다. 응답 넘기기는 테스트 본문이
+    // 끝난 뒤(afterEach의 unrouteAll 뒤)에 돌아, page가 먼저 닫혀 난 오류는 Playwright가 버린다.
+    await route.fulfill({ response: await work });
   });
   const held = await sharedSettings.holdWrite(
     page,
