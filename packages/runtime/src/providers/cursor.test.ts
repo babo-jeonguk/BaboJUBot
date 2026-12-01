@@ -476,11 +476,19 @@ describe("Cursor readiness", () => {
       ])
     );
     expect(warnSpy.mock.calls).toEqual(
-      cases.map(([mode, code]) => [
-        code === 0
-          ? `[provider] the cursor-${mode} readiness check returned an unexpected response`
-          : `[provider] the cursor-${mode} readiness check failed (exit ${code})`,
-      ])
+      cases.map(([mode, code]) => {
+        switch (code) {
+          case 0:
+            return [
+              `[provider] the cursor-${mode} readiness check returned an unexpected response`,
+            ];
+          case 1:
+          case 2:
+            return [
+              `[provider] the cursor-${mode} readiness check failed (exit ${code})`,
+            ];
+        }
+      })
     );
     expect(calls).toEqual(cases.map(() => ["status", "--format", "json"]));
   });
