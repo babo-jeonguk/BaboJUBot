@@ -139,7 +139,7 @@ describe("judging a run when it returns", () => {
     ]);
   });
 
-  it("gives the cause when a short command fails, since neither its start nor its end is known", async () => {
+  it("gives the cause once when a short command fails, as the end it could not confirm", async () => {
     const owner = newOwner("adapter");
     const failure = new Error("the tree's end was not confirmed");
     const watched = processPackage(
@@ -150,11 +150,6 @@ describe("judging a run when it returns", () => {
     await Promise.all(owner.launches.map((launch) => launch.end));
     owner.markReturned();
     expect(settleProblems(owner)).toEqual([
-      {
-        problem:
-          "the start of 1 of the 1 launches the run made could not be confirmed",
-        causes: [failure],
-      },
       {
         problem:
           "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
@@ -328,7 +323,7 @@ describe("tying each launch to the run that made it", () => {
     expect(lateProblems(owner)).toEqual([
       {
         problem: "adapter launched 1 program after the run returned",
-        causes: [failure, failure],
+        causes: [failure],
       },
     ]);
   });

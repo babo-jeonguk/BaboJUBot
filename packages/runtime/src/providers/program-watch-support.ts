@@ -232,15 +232,15 @@ export function watchProcessPackage<
     const { list } = unowned;
     const at: Attribution = { owner: owners.current(), unowned: list };
     const run = real.runTree(...args);
-    const launch = launched("command", run, { kind: "pending" }, at);
-    // 결과가 거절하면 시작했는지도 모른다(끝을 확인하지 못해 던졌을 수도, 띄우기 전에 던졌을 수도 있다).
-    run.then(
-      (result) => {
+    // 결과 하나가 시작과 끝을 함께 알린다. 이행하면 시작했는지를 적고, 거절하면(끝을 확인하지 못했거나 띄우기 전에 던짐) 그 원인은
+    // 끝에만 담는다. 시작은 모름(`pending`)으로 남아 같은 원인을 두 번 보고하지 않는다.
+    const launch: Launch = launched(
+      "command",
+      run.then((result) => {
         launch.started = result.started ? { kind: "yes" } : { kind: "no" };
-      },
-      (error: unknown) => {
-        launch.started = { kind: "unconfirmed", cause: error };
-      }
+      }),
+      { kind: "pending" },
+      at
     );
     return run;
   }) as M["runTree"];
