@@ -39,35 +39,43 @@ import { codeFormatPattern } from "./test-files.mjs";
 const literalPath = (node) =>
   node?.type === "Literal" && typeof node.value === "string";
 
-/** 속성 이름. 계산한 이름이면 `undefined`, 문자열 그대로면 그 값. */
+/** 글자 그대로 적은 이름(`"todo"`, 값을 끼우지 않은 `` `todo` ``)이면 그 값. */
+const staticText = (node) =>
+  node.type === "Literal"
+    ? String(node.value)
+    : node.type === "TemplateLiteral" && node.expressions.length === 0
+      ? node.quasis[0].value.cooked
+      : undefined;
+
+/** 속성 이름. 계산한 이름이면 `undefined`, 글자 그대로면(`["todo"]`·`` [`todo`] ``) 그 값. */
 export function propertyName(member) {
   if (!member.computed) return member.property.name;
-  return member.property.type === "Literal"
-    ? String(member.property.value)
-    : undefined;
+  return staticText(member.property);
 }
 
-/** 객체·구조 분해 속성의 정적 이름(`todo`·`"todo"`·`["todo"]`). 계산한 이름이면 undefined. */
+/** 객체·구조 분해 속성의 정적 이름(`todo`·`"todo"`·`["todo"]`·`` [`todo`] ``). 계산한 이름이면 undefined. */
 export const keyName = (property) =>
-  property.computed
-    ? property.key.type === "Literal"
-      ? String(property.key.value)
-      : undefined
-    : property.key.type === "Identifier"
-      ? property.key.name
-      : property.key.type === "Literal"
-        ? String(property.key.value)
-        : undefined;
+  !property.computed && property.key.type === "Identifier"
+    ? property.key.name
+    : staticText(property.key);
 
 /**
  * Vitest 설정의 구문 트리(`program`)에서 `setupFiles` 속성이 가리키는 경로들. 속성은 정적 이름(`keyName`)으로 찾고, 값은 글자 그대로
- * 적은 경로의 배열만 읽는다. 그 밖의 값(줄여 쓴 속성·변수·계산한 경로·한 경로)은 읽을 수 없어 설정 파일(`config`)을 밝혀 던진다.
+ * 적은 경로의 배열만 읽는다. 그 밖의 값(줄여 쓴 속성·변수·계산한 경로·한 경로)과 속성 접근으로 넣는 setupFiles(대입)는 읽을 수 없어
+ * 설정 파일(`config`)을 밝혀 던진다.
  * 설정을 실행하지 않으므로 펼친 값(`...suiteTest(…)`)이 넣는 setupFiles는 따라가지 않는다.
  */
 export function setupFilesIn(program, config) {
   const values = [];
+  const unreadable = () =>
+    new Error(
+      `${config}: setupFiles must be a list of literal paths for the setup-file lint (tests/no-static-import-in-setup)`
+    );
   const visit = (node) => {
     if (!node || typeof node.type !== "string") return;
+    // 속성으로 적지 않은 setupFiles(`config.test.setupFiles = […]`)는 읽을 수 없다.
+    if (node.type === "MemberExpression" && propertyName(node) === "setupFiles")
+      throw unreadable();
     if (node.type === "Property" && keyName(node) === "setupFiles") {
       const { value } = node;
       if (
@@ -79,9 +87,7 @@ export function setupFilesIn(program, config) {
           (each) => each?.type === "Literal" && typeof each.value === "string"
         )
       )
-        throw new Error(
-          `${config}: setupFiles must be a list of literal paths for the setup-file lint (tests/no-static-import-in-setup)`
-        );
+        throw unreadable();
       values.push(...value.elements.map((each) => each.value));
     }
     for (const [key, child] of Object.entries(node))

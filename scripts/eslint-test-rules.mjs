@@ -1534,8 +1534,26 @@ const consoleCall = (call, sourceCode) =>
   call?.type === "CallExpression" &&
   /^global:console\.[^.]+$/.test(originName(sourceCode, call.callee) ?? "");
 
-/** catch가 받은 오류를 읽는 자리가 console에 남기거나 `void`로 버리기만 하는가(`console.warn(error)`·`` `${error.message}` ``·`void error`). */
+/** `node`가 같은 함수 안에서 console 호출의 인자 안(몇 겹이든)에 있는가(`` console.warn(`${codeOf(error)}`) ``). */
+function inConsoleArgument(node, sourceCode) {
+  for (
+    let child = node, parent = node.parent;
+    parent &&
+    !isFunction(parent) &&
+    !/(Statement|Declaration)$/.test(parent.type);
+    child = parent, parent = parent.parent
+  )
+    if (consoleCall(parent, sourceCode) && parent.arguments.includes(child))
+      return true;
+  return false;
+}
+
+/**
+ * catch가 받은 오류를 읽는 자리가 console에 남기거나 `void`로 버리기만 하는가(`console.warn(error)`·`` `${error.message}` ``·`void error`).
+ * console에 남기는 글 안에서는 다른 호출로 읽어도(`codeOf(error)`) 로그로만 남긴 것이다.
+ */
 function onlyLogged(identifier, sourceCode) {
+  if (inConsoleArgument(identifier, sourceCode)) return true;
   let child = identifier;
   for (
     let parent = child.parent;
@@ -2419,8 +2437,9 @@ const errorKindFields = new Set(["code", "name"]);
  *     오류가 확인한 종류다(`if (hasErrorCode("ENOENT")(error)) return; throw error;`). 빠져나가는 문이 없으면 모든 길에서 던진다.
  * (나) 첫 문이 다시 던지는 if(else 없음)이고 그 조건이 거짓이면 오류가 확인한 종류다(`if (!(error instanceof TypeError)) throw error;`).
  *     그 뒤는 확인한 종류의 처리다.
- * 종류 확인은 받은 오류를 그 자리에서 읽는 것만이다: `instanceof`, 그 오류(또는 감싼 오류 `error.cause`)를 인자로 받는 판정 호출,
- * 그 오류와의 `===`, 그 오류의 `code`·`name`이나 오류를 받는 호출의 값과 글자의 `===`. `&&`·`||`·`!`는 참·거짓이 확인을 뜻하는지로 따진다(`확인 || stopping`은 참이어도 확인이 아니다).
+ * 종류 확인은 받은 오류를 그 자리에서 읽는 것만이다: `instanceof`, 그 오류(또는 감싼 오류 `error.cause`)를 인자로 받는 판정 호출(이
+ * 파일에 정의·선언·import한 함수, `judgeCallee`), 그 오류와의 `===`·알려진 오류 목록의 `includes`, 그 오류의 `code`·`name`이나 판정
+ * 호출의 값과 비어 있지 않은 글자의 `===`·글자 목록의 `includes`. `&&`·`||`·`!`는 참·거짓이 확인을 뜻하는지로 따진다(`확인 || stopping`은 참이어도 확인이 아니다).
  * 그 밖(const에 담은 확인, 겹친 if 안의 return, 오류 문구 확인)은 판정할 수 없다.
  */
 function knownRethrow(handler, block, sourceCode) {
@@ -2444,28 +2463,71 @@ function knownRethrow(handler, block, sourceCode) {
         propertyName(value) === "cause")
     );
   };
+  /** 이 파일에 정의·선언·import한 함수(또는 그것이 돌려준 함수, `hasErrorCode("ENOENT")`)인가. 전역 변환(`String`)·메서드는 아니다. */
+  const judgeCallee = (callee) => {
+    const value = bare(callee);
+    return value.type === "Identifier"
+      ? bindingOf(sourceCode, value) !== undefined
+      : value.type === "CallExpression" && judgeCallee(value.callee);
+  };
   /** 오류를 받는 판정 호출(`hasErrorCode("ENOENT")(error)`, `codeOf(error.cause)`). */
   const judges = (node) => {
     const call = bare(node);
-    return call.type === "CallExpression" && call.arguments.some(fromError);
+    return (
+      call.type === "CallExpression" &&
+      judgeCallee(call.callee) &&
+      call.arguments.some(fromError)
+    );
   };
-  /** 받은 오류 자신, 또는 그 종류(종류 칸, 오류를 받는 호출의 값)를 글자와 `operators`로 견주는가. */
+  /** 오류의 종류: 종류 칸(`error.code`), 오류를 받는 판정 호출의 값(`codeOf(error)`). */
+  const kindOf = (node) => {
+    const value = bare(node);
+    return (
+      (value.type === "MemberExpression" &&
+        fromError(value.object) &&
+        errorKindFields.has(propertyName(value) ?? "")) ||
+      judges(value)
+    );
+  };
+  /** 비어 있지 않은 글자(`null`·빈 글자는 종류가 아니다). */
+  const kindText = (node) => {
+    const value = bare(node);
+    return (
+      value.type === "Literal" &&
+      typeof value.value === "string" &&
+      value.value !== ""
+    );
+  };
+  /** 받은 오류 자신, 또는 그 종류를 글자와 `operators`로 견주는가. */
   const compares = (binary, operators) =>
     operators.includes(binary.operator) &&
     [
       [binary.left, binary.right],
       [binary.right, binary.left],
-    ].some(([side, other]) => {
-      const member = bare(side);
-      return (
-        isError(side) ||
-        (((member.type === "MemberExpression" &&
-          fromError(member.object) &&
-          errorKindFields.has(propertyName(member) ?? "")) ||
-          judges(member)) &&
-          bare(other).type === "Literal")
-      );
-    });
+    ].some(
+      ([side, other]) => isError(side) || (kindOf(side) && kindText(other))
+    );
+  /**
+   * 목록의 includes로 확인하는가: 알려진 오류들에 그 오류 자신이 있는가(그 오류와의 `===`와 같다, `injected.includes(error)`), 글자
+   * 목록에 그 종류가 있는가(`["ENOENT", "EPERM"].includes(codeOf(error))`).
+   */
+  const listed = (call) => {
+    const callee = bare(call.callee);
+    if (
+      callee.type !== "MemberExpression" ||
+      propertyName(callee) !== "includes" ||
+      call.arguments.length !== 1
+    )
+      return false;
+    if (isError(call.arguments[0])) return true;
+    const list = bare(callee.object);
+    return (
+      list.type === "ArrayExpression" &&
+      list.elements.length > 0 &&
+      list.elements.every((each) => each && kindText(each)) &&
+      kindOf(call.arguments[0])
+    );
+  };
   /** 조건이 참이면 오류가 확인한 종류다. */
   const passes = (node) => {
     const test = bare(node);
@@ -2482,7 +2544,7 @@ function knownRethrow(handler, block, sourceCode) {
           compares(test, ["===", "=="])
         );
       case "CallExpression":
-        return judges(test);
+        return judges(test) || listed(test);
       default:
         return false;
     }
@@ -2535,8 +2597,49 @@ function knownRethrow(handler, block, sourceCode) {
 }
 
 /**
- * 처리기가 거절을 이행으로 바꾸는 모양: `"ignored"`(받은 오류를 보지 않고 정상으로 끝날 수 있다), `"unknown"`(다시 던지는 처리기가
- * 아는 모양이 아니다), 아니면 undefined. 모든 길에서 던지면 오류를 읽지 않아도 거절을 이행으로 바꾸지 않는다.
+ * 받은 오류를 읽는 자리가 판정 자리(if·반복·조건식의 조건)에만 닿는가: 그 오류나 그 칸, 그것을 받는 호출의 값이 비교·부정·
+ * `&&`/`||`를 거쳐 조건이 된다(`if (missing(error)) return;`, `missing(error) ? "missing" : "other"`). 던지지 않는 처리기에서 그렇게만
+ * 읽으면 어느 길이든 정상으로 끝나, 물은 종류 밖의 거절도 이행이 된다.
+ */
+function judgedOnly(identifier) {
+  let child = identifier;
+  for (
+    let parent = child.parent;
+    parent;
+    child = parent, parent = parent.parent
+  ) {
+    switch (parent.type) {
+      case "IfStatement":
+      case "WhileStatement":
+      case "DoWhileStatement":
+      case "ForStatement":
+      case "ConditionalExpression":
+        return parent.test === child;
+      case "MemberExpression":
+        if (parent.object !== child) return false;
+        continue;
+      case "CallExpression":
+        if (!parent.arguments.includes(child)) return false;
+        continue;
+      case "UnaryExpression":
+        if (parent.operator === "void" || parent.operator === "delete")
+          return false;
+        continue;
+      case "BinaryExpression":
+      case "LogicalExpression":
+        continue;
+      default:
+        if (passThrough.has(parent.type)) continue;
+        return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * 처리기가 거절을 이행으로 바꾸는 모양: `"ignored"`(받은 오류를 보지 않고 정상으로 끝날 수 있다. 던지지 않으면서 오류를 조건으로만
+ * 묻는 처리기도 같다, `judgedOnly`), `"unknown"`(다시 던지는 처리기가 아는 모양이 아니다), 아니면 undefined. 모든 길에서 던지면 오류를
+ * 읽지 않아도 거절을 이행으로 바꾸지 않는다.
  */
 function handlerVerdict(handler, sourceCode) {
   const block =
@@ -2548,7 +2651,18 @@ function handlerVerdict(handler, sourceCode) {
     });
   if (throws && knownRethrow(handler, block, sourceCode)) return undefined;
   if (ignoresError(handler, sourceCode)) return "ignored";
-  return throws ? "unknown" : undefined;
+  if (throws) return "unknown";
+  const reads =
+    errorVariable(handler, sourceCode)?.references.map(
+      ({ identifier }) => identifier
+    ) ?? [];
+  return reads.some(judgedOnly) &&
+    reads.every(
+      (identifier) =>
+        judgedOnly(identifier) || onlyLogged(identifier, sourceCode)
+    )
+    ? "ignored"
+    : undefined;
 }
 
 /** 처리기 자리의 값이 함수면 그 함수. 같은 파일의 함수 이름(`const ignore = () => {}`, `function ignore() {}`)이면 그 정의. */
@@ -2606,7 +2720,7 @@ const noDroppedRejection = {
       oneBranch:
         '다시 던지는 거절 처리기의 모양을 판정할 수 없습니다. 던지지 않는 길이 받은 오류의 종류를 확인한 길인지 알 수 없어, 그 밖의 거절을 조용히 이행으로 바꿀 수 있습니다. 아는 모양으로 쓰세요: 받은 오류를 그 자리에서 종류(instanceof·판정 호출·code·name)로 확인한 맨 위 if에서만 return하고 마지막 문에서 다시 던지거나(`if (hasErrorCode("ENOENT")(error)) return; throw error;`), 첫 문에서 그 확인의 부정으로 다시 던지세요(`if (!hasErrorCode("ENOENT")(error)) throw error;`). CODING_STANDARDS.md#단언',
       dropped:
-        '거절 처리기가 받은 오류를 보지 않고(받지 않거나, 읽지 않거나, 로그로만 남기고) 정상으로 끝납니다. 빈 처리기·호출 하나·값으로 바꾸기 모두 그 작업의 어떤 실패도 통과나 그 값으로 바뀌어 시험이 실패를 보지 못합니다. 결과를 기다려 단언하거나, 기대한 한 종류만 받은 오류에서 확인해 넘기고 나머지는 다시 던지세요(`if (hasErrorCode("ENOENT")(error)) return; throw error;`). 나중에 기다릴 Promise가 그 전에 거절될 수 있으면 awaitedLater(@babojubot/process/test-cleanup)로 감싸 두고 그 Promise를 기다립니다. CODING_STANDARDS.md#단언',
+        '거절 처리기가 받은 오류를 보지 않고(받지 않거나, 읽지 않거나, 로그로만 남기거나, 다시 던지지 않으면서 조건으로만 묻고) 정상으로 끝납니다. 빈 처리기·호출 하나·값으로 바꾸기 모두 그 작업의 어떤 실패도 통과나 그 값으로 바뀌어 시험이 실패를 보지 못합니다. 결과를 기다려 단언하거나, 기대한 한 종류만 받은 오류에서 확인해 넘기고 나머지는 다시 던지세요(`if (hasErrorCode("ENOENT")(error)) return; throw error;`). 나중에 기다릴 Promise가 그 전에 거절될 수 있으면 awaitedLater(@babojubot/process/test-cleanup)로 감싸 두고 그 Promise를 기다립니다. CODING_STANDARDS.md#단언',
     },
   },
   create(context) {
@@ -3401,7 +3515,7 @@ function promiseConstructor(sourceCode, callee) {
  * 거절할 수 없는 Promise(gate)인가: 값 없이 이행한 전역 `Promise.resolve()`, 또는 전역 Promise(그 실행기를 그대로 쓰는 하위 클래스
  * 포함)의 실행기가 아무것도 받지 않거나 `resolve` 하나만 이름으로 받고, 그 resolve를 읽은 자리가 모두 거절을 만들 수 없다
  * (`settlesPlainly`: 값 없이 부르기 등, `new Promise((resolve) => child.once("exit", () => resolve()))`). resolve에 thenable을 넘기면
- * 그 거절을 따르고, 나머지 인수(`...settle`)·구조 분해로 받으면 reject에 닿을 수 있다. 그러면 남은 거절의 길은 실행기가 만드는 동안
+ * 그 거절을 따르고, 나머지 인수(`...settle`)·구조 분해로 받거나 function 실행기가 `arguments`를 읽으면 reject에 닿을 수 있다. 그러면 남은 거절의 길은 실행기가 만드는 동안
  * 동기로 던지는 것뿐이다(한계, CODING_STANDARDS.md#단언). 값을 넘긴 `Promise.resolve(x)`는 그 값의 거절을 따른다.
  */
 function neverRejects(init, sourceCode, settlesPlainly) {
@@ -3419,6 +3533,12 @@ function neverRejects(init, sourceCode, settlesPlainly) {
     return false;
   const [executor] = value.arguments;
   if (!isFunction(executor) || executor.params.length > 1) return false;
+  // function 실행기는 arguments로 reject에 닿는다.
+  if (
+    executor.type !== "ArrowFunctionExpression" &&
+    sourceCode.getScope(executor).set.get("arguments")?.references.length
+  )
+    return false;
   const [resolve] = executor.params;
   if (!resolve) return true;
   if (resolve.type !== "Identifier") return false;
@@ -3471,15 +3591,23 @@ const noUnmarkedLaterAwait = {
       init?.type === "CallExpression" &&
       awaitedLaterOrigin(context, init.callee);
     const checker = services.program.getTypeChecker();
-    /** 타입이 thenable일 수 있는가: thenable이거나, 그렇지 않음이 증명되지 않는다(any·unknown·타입 매개변수). */
+    /**
+     * 타입이 thenable일 수 있는가: thenable이거나, 그렇지 않음이 증명되지 않는다(any·unknown·타입 매개변수, 무엇이든 담는 `object`·
+     * 속성 없는 객체 타입 `{}`).
+     */
     const mayBeThenable = (type, at) =>
       (type.isUnion() ? type.types : [type]).some(
         (each) =>
           (each.flags &
             (ts.TypeFlags.Any |
               ts.TypeFlags.Unknown |
-              ts.TypeFlags.TypeParameter)) !==
-          0
+              ts.TypeFlags.TypeParameter |
+              ts.TypeFlags.NonPrimitive)) !==
+            0 ||
+          ((each.flags & ts.TypeFlags.Object) !== 0 &&
+            checker.getPropertiesOfType(each).length === 0 &&
+            each.getCallSignatures().length === 0 &&
+            each.getConstructSignatures().length === 0)
       ) || thenable(checker, type, at);
     /**
      * resolve를 읽은 자리 `read`가 거절을 만들 수 없는가: 값 없이 부르기, thenable이 아님이 타입으로 증명되는 값 하나로 부르기, 그 자리가

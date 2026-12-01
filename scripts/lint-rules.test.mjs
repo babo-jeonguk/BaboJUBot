@@ -2317,6 +2317,8 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     `export async function read(expected: unknown) {\n  try {\n    await p;\n  } catch (error) {\n    if (expected === undefined || (error !== expected && !(error instanceof Error && error.cause === expected))) throw error;\n  }\n}\n`,
     // 글자 목록의 includes로 종류를 확인해도 된다.
     `declare function endingOf(error: unknown): string;\np.catch((error: unknown) => {\n  if (["stopped: SIGKILL", "stopped: SIGTERM"].includes(endingOf(error))) return;\n  throw error;\n});\n`,
+    // 알려진 오류 목록에 그 오류 자신이 있는지 보는 것은 그 오류와의 `===`와 같다.
+    `declare const injected: unknown[];\np.catch((error: unknown) => {\n  if (injected.includes(error)) return;\n  throw error;\n});\n`,
     // 한 종류를 넘기고 나머지는 받은 오류째 남기면 본 것이다.
     `declare function missing(error: unknown): boolean;\np.catch((error: unknown) => {\n  if (missing(error)) return;\n  failures.push(error);\n});\n`,
   ];
@@ -2340,6 +2342,8 @@ test("tests may handle the error they catch or mark a promise they hand back for
     `export const mark = <T,>(promise: Promise<T>) => {\n  promise.catch(() => {});\n  return promise;\n};\n`,
     // 돌려주는 객체에 같은 Promise를 넣어도 부른 쪽이 그 거절을 받는다.
     `export function watch(q: Promise<number>) {\n  let settled = false;\n  const done = () => {\n    settled = true;\n  };\n  q.then(done, done);\n  return { q, settled: () => settled };\n}\n`,
+    // 오류를 남기고 실패 코드로 프로세스를 끝내면 정상으로 끝나지 않는다.
+    `p.then(undefined, (error: unknown) => {\n  console.error("failed", error);\n  process.exit(1);\n});\n`,
     // 실패를 받지 않는 finally.
     `p.finally(() => {});\n`,
   ];

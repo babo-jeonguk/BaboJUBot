@@ -2744,26 +2744,86 @@ const noFoldedUnionBranch = {
       return asks(side);
     };
     /**
-     * 식 `side`가 가르는 값을 읽는가: 그 값 자신(`typeof s`·`s.length`도), 또는 그것을 가진 객체를 통째로(`isFresh(r)`). 그 객체의 다른
-     * 속성(`r.retry`)만 읽거나 그 값과 무관한 조건이면 읽지 않는 것이다.
+     * 식 `side`가 가르는 값을 읽지 않음이 증명되지 않는가. 가르는 값은 이름 하나에서 정적 속성 이름을 따라간 것(`s`, `e.type`)이어야
+     * 하고, `side`가 그 이름을 읽는 자리는 모두 다른 정적 속성으로 갈라져야 한다(`e.payload`). 그 이름 자신이나 그 값까지 이르는 자리
+     * (`isFresh(e)`, `e["type"]`, `e?.type`, 계산한 속성), 그 이름에서 값을 받은 변수(`const t = e.type`), 가르는 값을 담은 const가
+     * 읽은 변수는 그 값을 읽는 것으로 본다. 그 밖(호출의 값을 가르는 것 등)은 증명할 수 없어 읽는 것으로 본다.
      */
     const readsValue = (side, found) => {
-      const subject = stripped(found.subject);
-      const subjectText = sourceCode.getText(subject);
-      const owner =
-        subject.type === "MemberExpression"
-          ? sourceCode.getText(stripped(subject.object))
-          : undefined;
+      const path = [];
+      let base = stripped(found.subject);
+      while (base.type === "MemberExpression") {
+        const name = propertyName(base);
+        if (name === undefined) return true;
+        path.unshift(name);
+        base = stripped(base.object);
+      }
+      if (base.type !== "Identifier") return true;
+      const root = resolveName(sourceCode, base);
+      if (!root) return true;
+      /** `node` 아래(안쪽 함수 포함)에서 읽는 변수들. 속성 이름 자리는 뺀다. */
+      const variablesIn = (node) => {
+        const variables = new Set();
+        walk(node, (inner) => {
+          if (inner.type !== "Identifier") return;
+          const { parent } = inner;
+          if (
+            (parent.type === "MemberExpression" &&
+              parent.property === inner &&
+              !parent.computed) ||
+            (parent.type === "Property" &&
+              parent.key === inner &&
+              !parent.computed &&
+              !parent.shorthand)
+          )
+            return;
+          const variable = resolveName(sourceCode, inner);
+          if (variable) variables.add(variable);
+        });
+        return variables;
+      };
+      const initOf = (variable) =>
+        variable.defs.flatMap((def) =>
+          def.type === "Variable" && def.node.init ? [def.node.init] : []
+        );
+      // 가르는 값을 담은 const가 읽은 변수(`const kind = e.type`이면 e)도 같은 값에 닿는다.
+      const sources = new Set(
+        initOf(root).flatMap((init) => [...variablesIn(init)])
+      );
+      /** `identifier`(가르는 이름)에서 정적 속성을 따라가다 가르는 값과 다른 속성으로 갈라지는가. */
+      const diverges = (identifier) => {
+        let at = identifier;
+        for (const name of path) {
+          while (transparent.has(at.parent.type)) at = at.parent;
+          const up = at.parent;
+          if (up.type !== "MemberExpression" || up.object !== at) return false;
+          const next = propertyName(up);
+          if (next === undefined) return false;
+          if (next !== name) return true;
+          at = up;
+        }
+        return false;
+      };
       let reads = false;
       walk(side, (node) => {
-        const text = sourceCode.getText(node);
+        if (reads || node.type !== "Identifier") return;
+        const { parent } = node;
         if (
-          text === subjectText ||
-          (text === owner &&
-            !(
-              node.parent.type === "MemberExpression" &&
-              node.parent.object === node
-            ))
+          (parent.type === "MemberExpression" &&
+            parent.property === node &&
+            !parent.computed) ||
+          (parent.type === "Property" &&
+            parent.key === node &&
+            !parent.computed &&
+            !parent.shorthand)
+        )
+          return;
+        const variable = resolveName(sourceCode, node);
+        if (!variable) return;
+        if (variable === root) reads = !diverges(node);
+        else if (
+          sources.has(variable) ||
+          initOf(variable).some((init) => variablesIn(init).has(root))
         )
           reads = true;
       });
