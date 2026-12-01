@@ -14,7 +14,10 @@ import { attemptAll, settled } from "@babojubot/contracts";
 /**
  * 탭이 `under`로 시작하는 주소에 보내는 GET을 지켜본다. 주소별 최대 동시 진행 수와 경로별 요청 수를 센다.
  * `hold(path)`는 그 경로의 다음 GET을 서버 응답을 받은 뒤(요청 시작 때의 상태로 고정) 붙잡고, 시험이 `release`를 부를 때 탭에 돌려준다.
- * 처리기의 일은 `end`가 받는다: 시험이 실패해도 붙잡은 응답을 풀고 route를 떼며, 처리기가 끝나기를 상한 안에서 기다린 뒤 그 결과를 확인한다(page가 닫히기 전, 시험 본문의 정리에서).
+ * 처리기의 일은 `end`가 받는다: 시험이 실패해도 붙잡은 응답을 풀고 route를 뗀 뒤, 처리기마다 넘겨받은 결과를 상한 안에서 모두 확인한다(page가
+ * 닫히기 전, 시험 본문의 정리에서). 떼기는 `behavior: "wait"`로 진행 중인 처리기가 요청에 답하기를 기다린다(기다리지 않고 떼면
+ * 가로채기가 꺼져 진행 중인 요청이 서버로 넘어가고 처리기의 응답이 실패한다). 답하기 전에 실패한 처리기는 떼기를 끝내지 않으므로
+ * 처리기 결과를 함께 보아 그 원인으로 곧바로 실패한다.
  */
 async function watchGets(page: Page, under: string) {
   const inFlight = new Map<string, number>();
@@ -76,15 +79,17 @@ async function watchGets(page: Page, under: string) {
         release,
       };
     },
-    /** 붙잡은 응답을 모두 풀고 route를 뗀다. 진행 중인 처리기가 끝나기를 상한 안에서 기다린 뒤 모든 처리기의 결과를 본다(실패는 이 시험의 실패). */
+    /** 붙잡은 응답을 모두 풀고 route를 뗀다(새 처리기는 생기지 않는다). 진행 중인 것까지 모든 처리기의 결과를 상한 안에서 본다(실패는 이 시험의 실패). */
     end: async () => {
       releases.forEach((release) => release());
       await within(
-        page.unrouteAll({ behavior: "wait" }),
+        Promise.all([
+          page.unrouteAll({ behavior: "wait" }),
+          attemptAll(handled, "a GET route handler failed"),
+        ]),
         leadRun.timeout,
         "the GET route handlers did not end"
       );
-      await attemptAll(handled, "a GET route handler failed");
     },
   };
 }
