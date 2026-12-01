@@ -319,7 +319,7 @@ export default defineConfig([
     // process.kill의 실패는 오류 코드를 보고 넘긴다(CODING_STANDARDS.md#정리). catch가 받은 오류를 읽는지 봐야 해서 규칙을 따로 둔다.
     // Node 서버 닫기의 실패를 Promise 이행으로 버리지 않는다(CODING_STANDARDS.md#정리). close 콜백과 서버의 출처를 봐야 해서 규칙을 따로 둔다.
     // 시험은 process.env를 직접 바꾸지 않는다(CODING_STANDARDS.md#격리). 가져오기·구조 분해로 받은 env까지 출처를 따라가야 해서 규칙을 따로 둔다.
-    // 시험의 거절 처리기(`.catch`·`then`의 거절 처리기, `catch` 절)는 받은 오류를 보지 않고 정상으로 끝나지 않는다(CODING_STANDARDS.md#단언). 처리기의 몸과 같은 Promise를 돌려주는지 봐야 해서 규칙을 따로 둔다.
+    // 시험의 거절 처리기(`.catch`·`then`의 거절 처리기, `catch` 절)는 받은 오류를 보지 않고 정상으로 끝나지 않는다(CODING_STANDARDS.md#단언). 처리기의 몸과 같은 Promise를 돌려주는지 봐야 해서 규칙을 따로 둔다. Playwright가 떼어 낸 처리기의 오류를 버리게 하는 옵션(`behavior`)도 같은 규칙이 짚고, Playwright 메서드인지는 타입(디스크의 시험 파일은 위 묶음들이 타입 정보를 준다)으로 본다.
     // awaitedLater로 표시한 Promise는 담아 두고 뒤에서 기다린다(CODING_STANDARDS.md#단언). 출처와 담은 바인딩의 기다림을 따라가야 해서 규칙을 따로 둔다.
     // 모듈 경계 대역은 시험이 바꿔 끼우는 모듈 칸(hoisted 값·모듈 let·그릇)을 불린 순간 잡는다(CODING_STANDARDS.md#정리). 칸의 별칭과 대역 함수의 await·콜백 위치를 봐야 해서 규칙을 따로 둔다.
     files: testFiles,

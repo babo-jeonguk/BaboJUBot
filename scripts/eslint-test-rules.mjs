@@ -2390,7 +2390,8 @@ function errorVariable(handler, sourceCode) {
 }
 
 /**
- * 처리기가 받은 오류를 보지 않는가: 오류를 받지 않거나, 받은 오류를 읽지 않거나, 읽어도 console에 남기거나 `void`로 버리기만 하고
+ * 처리기가 받은 오류를 보지 않는가: 오류를 받지 않거나(통째로 받지 않고 구조 분해로 받기 포함: 받은 오류를 다시 던지지 못한다),
+ * 받은 오류를 읽지 않거나, 읽어도 console에 남기거나 `void`로 버리기만 하고
  * 상수를 돌려주거나 그대로 끝난다. 그 밖의 처리(종류 확인, 모으기, 다른 함수에 넘기기, 값으로 돌려주기)가 있으면 본 것이다. 모아 둔
  * 로그로 나중에 실패시키는 도움 함수가 있을 수 있어, 로그는 전역 console만 본다. 거절 처리기(`tests/no-dropped-rejection`)와
  * `process.kill`의 catch(`tests/no-ignored-kill-error`)가 같은 기준을 쓴다.
@@ -2398,9 +2399,8 @@ function errorVariable(handler, sourceCode) {
 function ignoresError(handler, sourceCode) {
   const param =
     handler.type === "CatchClause" ? handler.param : handler.params[0];
-  if (!param) return true;
-  const error = errorVariable(handler, sourceCode);
-  if (!error) return false;
+  const error = param && errorVariable(handler, sourceCode);
+  if (!error) return true;
   if (error.references.length === 0) return true;
   const statements =
     handler.body.type === "BlockStatement"
@@ -2498,14 +2498,15 @@ function knownRethrow(handler, block, sourceCode) {
       value.value !== ""
     );
   };
-  /** 받은 오류 자신, 또는 그 종류를 글자와 `operators`로 견주는가. */
+  /** 받은 오류 자신을 다른 값과, 또는 그 종류를 글자와 `operators`로 견주는가(자기 자신과 견주기는 언제나 참이다). */
   const compares = (binary, operators) =>
     operators.includes(binary.operator) &&
     [
       [binary.left, binary.right],
       [binary.right, binary.left],
     ].some(
-      ([side, other]) => isError(side) || (kindOf(side) && kindText(other))
+      ([side, other]) =>
+        (isError(side) && !isError(other)) || (kindOf(side) && kindText(other))
     );
   /**
    * 목록의 includes로 확인하는가: 알려진 오류들에 그 오류 자신이 있는가(그 오류와의 `===`와 같다, `injected.includes(error)`), 글자
@@ -2699,13 +2700,51 @@ function returnedAsIs(identifier, sourceCode) {
 }
 
 /**
+ * Playwright가 선언한 메서드(`unrouteAll`·`removeAllListeners`)의 `behavior` 옵션이 떼어 낸 처리기의 오류를 버리게 할 수 있는가
+ * (`"ignoreErrors"`). Playwright 메서드인지는 부른 서명의 선언 파일로, 옵션 자리는 그 인자 타입에 `behavior`가 있는지로 본다. 그 자리는
+ * `behavior`를 글자 그대로 "wait"·"default"로 적거나 적지 않은 객체만 받는다. 그 밖(변수, 펼친 객체, 계산한 이름)은 판정할 수 없다.
+ * 타입 정보가 없으면(디스크에 없는 lint 시험 자리) 보지 않는다.
+ */
+function dropsHandlerErrors(call, services) {
+  if (!services?.program) return false;
+  const checker = services.program.getTypeChecker();
+  const node = services.esTreeNodeToTSNodeMap.get(call);
+  const signature = checker.getResolvedSignature(node);
+  const declared = signature?.getDeclaration()?.getSourceFile().fileName;
+  if (!/[\\/]node_modules[\\/]playwright(-core)?[\\/]/.test(declared ?? ""))
+    return false;
+  /** 아는 칸: 정적 이름의 다른 칸, 글자 그대로 "wait"·"default"인 `behavior`. */
+  const known = (property) => {
+    const name = property.type === "Property" ? keyName(property) : undefined;
+    if (name !== "behavior") return name !== undefined;
+    const { value } = property;
+    return (
+      value.type === "Literal" && ["wait", "default"].includes(value.value)
+    );
+  };
+  return call.arguments.some((argument, index) => {
+    const parameter = signature.getParameters()[index];
+    const type =
+      parameter &&
+      checker.getNonNullableType(
+        checker.getTypeOfSymbolAtLocation(parameter, node)
+      );
+    if (!type?.getProperty("behavior")) return false;
+    return (
+      argument.type !== "ObjectExpression" || !argument.properties.every(known)
+    );
+  });
+}
+
+/**
  * 거절 처리기(`.catch(처리기)`·`then`의 거절 처리기, 시험 코드의 `catch` 절)가 받은 오류를 보지 않고 정상으로 끝나면, 그 작업의 어떤
  * 실패도 통과나 그 값으로 바뀌어 시험이 실패를 보지 못하고 원인도 남지 않는다(CODING_STANDARDS.md#단언). 빈 처리기, 오류를 받지 않고
  * 호출 하나를 하는 처리기, 모든 거절을 값으로 바꾸는 처리기(`.catch(() => "aborted")`)가 같은 종류다. 타입 정보 규칙
  * (`no-floating-promises`)은 `.catch(…)`가 붙은 Promise를 처리한 것으로 보므로 이 모양이 그 검사를 비켜 간다. 자리(문으로 버림·값으로
  * 씀)와 상관없이 짚는다. 보지 않는다는 것은 오류를 받지 않거나, 읽지 않거나, console·`void`로만 남기는 것이다(`ignoresError`). 다시
  * 던지는 처리기는 아는 모양(`knownRethrow`)만 받는다. 같은 Promise를 그대로 돌려주는 함수(`awaitedLater`처럼 나중에 기다릴 Promise를
- * 표시만 하는 함수)의 처리기는 부른 쪽이 그 거절을 받으므로 짚지 않는다.
+ * 표시만 하는 함수)의 처리기는 부른 쪽이 그 거절을 받으므로 짚지 않는다. 오류 버리기를 라이브러리 옵션에 맡기는 것(Playwright가
+ * 떼어 낸 route 처리기의 오류를 버리게 하는 `behavior: "ignoreErrors"`, `dropsHandlerErrors`)도 같은 종류로 짚는다.
  */
 const noDroppedRejection = {
   meta: {
@@ -2714,9 +2753,13 @@ const noDroppedRejection = {
     docs: {
       description:
         "disallow a rejection handler in tests that ends normally without looking at the error it got",
+      // Playwright 메서드인지는 타입으로 본다. 타입 정보가 없으면 그 판정만 하지 않는다.
+      requiresTypeChecking: true,
     },
     schema: [],
     messages: {
+      handlerErrorsDropped:
+        'Playwright가 떼어 낸 처리기의 오류를 버리게 합니다(`behavior: "ignoreErrors"`이거나 판정할 수 없는 옵션 값). 처리기가 실패해도 시험이 보지 못하고, 진행 중인 처리기의 끝도 확인하지 않습니다. 처리기마다 그 일의 결과(Promise)를 시험의 소유자가 받아 두고, 붙잡은 응답을 푼 뒤 `unrouteAll({ behavior: "wait" })`로 처리기가 끝나기를 상한 안에서 기다려 그 결과를 확인하세요. 옵션 값은 글자 그대로 "wait"·"default"로 적습니다. CODING_STANDARDS.md#단언',
       oneBranch:
         '다시 던지는 거절 처리기의 모양을 판정할 수 없습니다. 던지지 않는 길이 받은 오류의 종류를 확인한 길인지 알 수 없어, 그 밖의 거절을 조용히 이행으로 바꿀 수 있습니다. 아는 모양으로 쓰세요: 받은 오류를 그 자리에서 종류(instanceof·판정 호출·code·name)로 확인한 맨 위 if에서만 return하고 마지막 문에서 다시 던지거나(`if (hasErrorCode("ENOENT")(error)) return; throw error;`), 첫 문에서 그 확인의 부정으로 다시 던지세요(`if (!hasErrorCode("ENOENT")(error)) throw error;`). CODING_STANDARDS.md#단언',
       dropped:
@@ -2727,6 +2770,8 @@ const noDroppedRejection = {
     const { sourceCode } = context;
     return {
       CallExpression(node) {
+        if (dropsHandlerErrors(node, sourceCode.parserServices))
+          return context.report({ node, messageId: "handlerErrorsDropped" });
         const method = methodOf(node);
         const handler = handlerFunction(
           method === "catch"
