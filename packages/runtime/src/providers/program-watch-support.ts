@@ -17,18 +17,22 @@ import { callAttribution } from "@babojubot/process/call-arming";
 // 끝만 본다. 띄우는 순간 지금의 실행 시도 문맥(공용 `callAttribution`)에 귀속한다. 타이머·promise 이어짐·입출력 콜백은 그것을
 // 일으킨 실행 시도의 문맥에서 돈다.
 
+/** 확인하지 못함과 그 원인(확인 신호가 거절한 값). 시작과 끝은 따로 들어 한쪽이 다른 쪽을 덮어쓰지 않는다. */
+type Unconfirmed = { kind: "unconfirmed"; cause: unknown };
+
 /** 띄운 것 하나. */
 export type Launch = {
   kind: "run" | "tree" | "command";
-  /** 실제로 시작했는지. `run`은 그 아래 `tree`가 센다(`yes`로 둔다). */
-  started: "pending" | "yes" | "no";
-  /** `running`은 아직 끝을 보지 못함, `ended`는 끝 신호를 봄, `unconfirmed`는 끝 신호가 실패로 끝남(끝난 것으로 치지 않는다). */
-  state: "running" | "ended" | "unconfirmed";
-  /** 끝 신호나 시작이 거절한 원인. */
-  failure?: unknown;
+  /** 실제로 시작했는지. `run`은 그 아래 `tree`가 센다(`yes`로 둔다). `unconfirmed`는 시작 결과가 거절해 시작했는지 모름. */
+  started: { kind: "pending" } | { kind: "yes" } | { kind: "no" } | Unconfirmed;
+  /** `running`은 아직 끝을 보지 못함, `ended`는 끝 신호를 봄, `unconfirmed`는 끝 신호가 거절함(끝난 것으로 치지 않는다). */
+  state: { kind: "running" } | { kind: "ended" } | Unconfirmed;
   /** 상태가 정해지기를 기다린다(거절하지 않는다). */
   end: Promise<void>;
 };
+
+/** 판정이 찾은 문제 하나와 그것이 기댄 원인(확인하지 못한 시작·끝의 원인). 원인이 없는 문제는 빈 목록이다. */
+export type Problem = { problem: string; causes: unknown[] };
 
 /** 실행 시도(또는 준비 확인) 하나: 그것이 띄운 것과 낸 활동. 돌아온 뒤의 것은 따로 둔다. */
 export type Owner = {
@@ -40,17 +44,17 @@ export type Owner = {
   lateLaunches: Launch[];
   activities: unknown[];
   late: unknown[];
-  /** 돌아올 때 끝나지 않았던 것의 수. 돌아오기 전에는 없다. */
-  readonly notEndedAtReturn: number | undefined;
+  /** 돌아올 때 끝나지 않았던 것. 돌아오기 전에는 없다. */
+  readonly notEndedAtReturn: readonly Launch[] | undefined;
   /** 활동 하나를 기록한다. 돌아온 뒤면 `late`에 남기고 거절한다(던짐). */
   record(activity: unknown): void;
-  /** 돌아왔다. 그 순간 끝나지 않은 것을 센다. */
+  /** 돌아왔다. 그 순간 끝나지 않은 것을 잡아 둔다. */
   markReturned(): void;
 };
 
 /** 띄운 것의 상태마다 돌아올 때 끝나지 않은 것으로 세는지. `ended`만 끝난 것이다. */
 function endNotConfirmed(launch: Launch): boolean {
-  switch (launch.state) {
+  switch (launch.state.kind) {
     case "ended":
       return false;
     case "running":
@@ -61,7 +65,7 @@ function endNotConfirmed(launch: Launch): boolean {
 
 export function newOwner(name: string): Owner {
   let returned = false;
-  let notEndedAtReturn: number | undefined;
+  let notEndedAtReturn: readonly Launch[] | undefined;
   const owner: Owner = {
     name,
     get returned() {
@@ -86,7 +90,7 @@ export function newOwner(name: string): Owner {
     },
     markReturned() {
       returned = true;
-      notEndedAtReturn = owner.launches.filter(endNotConfirmed).length;
+      notEndedAtReturn = owner.launches.filter(endNotConfirmed);
     },
   };
   return owner;
@@ -129,14 +133,13 @@ function launched(
   const launch: Launch = {
     kind,
     started,
-    state: "running",
+    state: { kind: "running" },
     end: ending.then(
       () => {
-        launch.state = "ended";
+        launch.state = { kind: "ended" };
       },
       (error: unknown) => {
-        launch.state = "unconfirmed";
-        launch.failure = error;
+        launch.state = { kind: "unconfirmed", cause: error };
       }
     ),
   };
@@ -163,7 +166,7 @@ export function watchPrograms<
     const { list } = unowned;
     const at: Attribution = { owner: owners.current(), unowned: list };
     const started = real.startProcess(...args);
-    launched("run", started.done, "yes", at);
+    launched("run", started.done, { kind: "yes" }, at);
     return started;
   }) as M["startProcess"];
   return { ...real, startProcess };
@@ -202,16 +205,16 @@ export function watchProcessPackage<
     const launch = launched(
       "tree",
       Promise.all([stopped, closed(tree.stdout), closed(tree.stderr)]),
-      "pending",
+      { kind: "pending" },
       at
     );
     tree.started.then(
       (start) => {
-        launch.started = start.kind === "running" ? "yes" : "no";
+        launch.started =
+          start.kind === "running" ? { kind: "yes" } : { kind: "no" };
       },
       (error: unknown) => {
-        launch.started = "no";
-        launch.failure = error;
+        launch.started = { kind: "unconfirmed", cause: error };
       }
     );
     // 받은 트리는 고치지 않는다. 같은 트리에 끄기의 결과만 기록하는 `stop`을 붙인 사본을 돌려준다(원래 `stop`을 그대로 부른다).
@@ -229,13 +232,14 @@ export function watchProcessPackage<
     const { list } = unowned;
     const at: Attribution = { owner: owners.current(), unowned: list };
     const run = real.runTree(...args);
-    const launch = launched("command", run, "pending", at);
+    const launch = launched("command", run, { kind: "pending" }, at);
+    // 결과가 거절하면 시작했는지도 모른다(끝을 확인하지 못해 던졌을 수도, 띄우기 전에 던졌을 수도 있다).
     run.then(
       (result) => {
-        launch.started = result.started ? "yes" : "no";
+        launch.started = result.started ? { kind: "yes" } : { kind: "no" };
       },
-      () => {
-        launch.started = "no";
+      (error: unknown) => {
+        launch.started = { kind: "unconfirmed", cause: error };
       }
     );
     return run;
@@ -257,48 +261,98 @@ function startedProgram(launch: Launch): boolean {
       return false;
     case "command":
     case "tree":
-      return launch.started === "yes";
+      return confirmedStart(launch.started);
   }
 }
 
+function confirmedStart(started: Launch["started"]): boolean {
+  switch (started.kind) {
+    case "yes":
+      return true;
+    case "pending":
+    case "no":
+    case "unconfirmed":
+      return false;
+  }
+}
+
+/** 확인하지 못한 시작·끝이면 그 원인 하나를, 아니면 아무것도 돌려주지 않는다. */
+function causeOf(check: Launch["started"] | Launch["state"]): unknown[] {
+  switch (check.kind) {
+    case "unconfirmed":
+      return [check.cause];
+    case "pending":
+    case "yes":
+    case "no":
+    case "running":
+    case "ended":
+      return [];
+  }
+}
+
+/** 띄운 것들의 확인하지 못한 시작과 끝의 원인. */
+const causesOf = (launches: readonly Launch[]) =>
+  launches.flatMap((launch) => [
+    ...causeOf(launch.started),
+    ...causeOf(launch.state),
+  ]);
+
 /**
- * 돌아온 실행 시도를 판정한다: 선언(`launches`, 주면)과 실제로 시작한 프로그램 수가 맞는지, 돌아올 때 끝나지 않은 것이 있었는지.
- * 문제를 하나씩 문장으로 돌려준다. 없으면 빈 목록이다. 돌아오기 전에 부르면 던진다.
+ * 돌아온 실행 시도를 판정한다: 선언(`launches`, 주면)과 실제로 시작한 프로그램 수가 맞는지, 시작을 확인하지 못한 것이 있는지,
+ * 돌아올 때 끝나지 않은 것이 있었는지. 문제를 하나씩 문장과 원인으로 돌려준다(확인하지 못한 시작·끝은 확인 신호가 거절한 값이
+ * 원인이다). 없으면 빈 목록이다. 돌아오기 전에 부르면 던진다.
  */
 export function settleProblems(
   owner: Owner,
   launches?: "programs" | "nothing"
-): string[] {
+): Problem[] {
   const notEnded = owner.notEndedAtReturn;
   if (notEnded === undefined)
     throw new Error(`${owner.name}: the run has not returned yet`);
+  const total = owner.launches.length;
   const started = owner.launches.filter(startedProgram).length;
-  const problems: string[] = [];
+  const startCauses = owner.launches.flatMap((launch) =>
+    causeOf(launch.started)
+  );
+  const problems: Problem[] = [];
   if (launches === "programs" && started === 0)
-    problems.push(
-      "declares that its runs start programs, but this run started none"
-    );
+    problems.push({
+      problem:
+        "declares that its runs start programs, but this run started none",
+      causes: [],
+    });
   if (launches === "nothing" && started > 0)
-    problems.push(
-      `declares that it starts nothing, but this run started ${programs(started)}`
-    );
-  if (notEnded > 0)
-    problems.push(
-      `${notEnded} of the ${owner.launches.length} launches the run made had not ended (or their end was not confirmed) when it returned`
-    );
+    problems.push({
+      problem: `declares that it starts nothing, but this run started ${programs(started)}`,
+      causes: [],
+    });
+  if (startCauses.length > 0)
+    problems.push({
+      problem: `the start of ${startCauses.length} of the ${total} launches the run made could not be confirmed`,
+      causes: startCauses,
+    });
+  // 돌아올 때 끝나지 않은 것은 지금 상태로 원인을 본다(돌아온 뒤 끝 신호가 거절했으면 그 원인).
+  if (notEnded.length > 0)
+    problems.push({
+      problem: `${notEnded.length} of the ${total} launches the run made had not ended (or their end was not confirmed) when it returned`,
+      causes: notEnded.flatMap((launch) => causeOf(launch.state)),
+    });
   return problems;
 }
 
-/** 돌아온 뒤에 생긴 일(활동, 띄운 것)을 문장으로 돌려준다. 시험이 끝날 때 본다. */
-export function lateProblems(owner: Owner): string[] {
+/** 돌아온 뒤에 생긴 일(활동, 띄운 것)을 문장과 원인으로 돌려준다. 시험이 끝날 때 본다. */
+export function lateProblems(owner: Owner): Problem[] {
   return [
-    ...owner.late.map(
-      (activity) =>
-        `${owner.name} emitted an activity after the run returned: ${JSON.stringify(activity)}`
-    ),
+    ...owner.late.map((activity) => ({
+      problem: `${owner.name} emitted an activity after the run returned: ${JSON.stringify(activity)}`,
+      causes: [],
+    })),
     ...(owner.lateLaunches.length > 0
       ? [
-          `${owner.name} launched ${programs(owner.lateLaunches.length)} after the run returned`,
+          {
+            problem: `${owner.name} launched ${programs(owner.lateLaunches.length)} after the run returned`,
+            causes: causesOf(owner.lateLaunches),
+          },
         ]
       : []),
   ];
