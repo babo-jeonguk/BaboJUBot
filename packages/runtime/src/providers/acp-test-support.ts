@@ -92,6 +92,8 @@ export async function writeRecordingAcpPeer(
   options: {
     expectedArgs?: readonly string[];
     body: string;
+    /** `stdin`이 닫혀 입력 루프가 끝난 뒤 실행할 코드(정리 중 신호·게이트 동기화용). */
+    afterClose?: string;
   }
 ): Promise<{ script: string; logFile: string }> {
   const script = path.join(root, "recording-acp-peer.mjs");
@@ -119,6 +121,7 @@ export async function writeRecordingAcpPeer(
       "  const msg = JSON.parse(line);",
       options.body,
       "}",
+      ...(options.afterClose ? [options.afterClose] : []),
       "",
     ].join("\n")
   );

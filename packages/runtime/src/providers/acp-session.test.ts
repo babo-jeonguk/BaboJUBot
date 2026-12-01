@@ -193,6 +193,48 @@ describe("ACP session client", () => {
     ]);
   });
 
+  it("stops a run whose initialize answer is outside the protocol instead of opening a session", async () => {
+    for (const [label, answer] of [
+      // 공용 전송 계층은 `result`도 `error`도 없는 답을 빈 결과로 읽지 않는다(PR #306 3회차 SPEC-5).
+      ["no-result", "{ id: msg.id }"],
+      [
+        "both",
+        "{ id: msg.id, result: { protocolVersion: 1 }, error: { code: -32603, message: 'x' } }",
+      ],
+      ["no-version", "{ id: msg.id, result: {} }"],
+    ] as const) {
+      const root = await folders.make(`acp-initialize-${label}-`);
+      const { script, logFile } = await writeRecordingAcpPeer(root, {
+        expectedArgs: ["acp"],
+        body: [
+          `  if (msg.method === 'initialize') out(${answer});`,
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 's-open' } });",
+          "  else if (msg.method === 'session/prompt') out({ id: msg.id, result: { stopReason: 'end_turn' } });",
+        ].join("\n"),
+      });
+      const { result } = await runOwnedAcpSession(
+        folders,
+        testAcpSessionOptions(root, [process.execPath, script]),
+        { ...request(), workspace: acpWorkspace(root) }
+      );
+      expect([label, result]).toEqual([
+        label,
+        {
+          stopReason: "failed",
+          error: "프로바이더 실행이 실패했습니다.",
+          summary: null,
+          usage: null,
+          nextSession: null,
+        },
+      ]);
+      const received = await readRecordedFrames(logFile);
+      expect([label, received.map((frame) => frame.method)]).toEqual([
+        label,
+        ["initialize"],
+      ]);
+    }
+  });
+
   it("reports login_required when session/prompt returns a generic RPC error alongside auth failure on stderr", async () => {
     const root = await folders.make("acp-prompt-stderr-auth-");
     const { script } = await writeRecordingAcpPeer(root, {
@@ -392,6 +434,61 @@ describe("ACP session client", () => {
       summary: null,
       usage: null,
       nextSession: { id: "s-2" },
+    });
+  });
+
+  it("prefers the entry marked as the model category over an entry merely named model", async () => {
+    // 이 PR 전 실행의 우선순위를 지킨다(PR #306 5회차 설계 권고): `category: "model"` 항목이 먼저고, 없을 때만 `id: "model"`이다.
+    const { result } = await runAcpSessionReplay(folders, {
+      prefix: "acp-config-priority-",
+      steps: [
+        { input: { method: "initialize" } },
+        acpRpc(1, { result: { protocolVersion: 1 } }),
+        {
+          input: {
+            method: "session/load",
+            params: { sessionId: "s-3", ...acpOrganizationMcp },
+          },
+        },
+        {
+          frame: {
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "s-3",
+              update: {
+                sessionUpdate: "config_option_update",
+                configOptions: [
+                  { id: "model", category: "other" },
+                  { id: "active_model", category: "model" },
+                ],
+              },
+            },
+          },
+        },
+        acpRpc(2, { result: {} }),
+        {
+          input: {
+            method: "session/set_config_option",
+            params: {
+              sessionId: "s-3",
+              configId: "active_model",
+              value: "custom-model",
+            },
+          },
+        },
+        acpRpc(3, { result: {} }),
+        { input: { method: "session/prompt", params: { sessionId: "s-3" } } },
+        acpRpc(4, { result: { stopReason: "end_turn" } }),
+      ],
+      patch: { previousSession: { id: "s-3" }, model: "custom-model" },
+    });
+    expect(result).toEqual({
+      stopReason: "completed",
+      error: null,
+      summary: null,
+      usage: null,
+      nextSession: { id: "s-3" },
     });
   });
 
