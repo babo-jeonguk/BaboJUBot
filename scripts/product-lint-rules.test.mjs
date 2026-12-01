@@ -1143,8 +1143,10 @@ test("typed code does not send two or more unnamed members of a union of three o
     // 이름 붙인 갈래를 `[]`로 빼고 나머지를 `[r]`로 남기는 flatMap은 부정 filter와 같다.
     "a flatMap that keeps only the others": `export const others = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [] : [r]));\n`,
     "a flatMap that wraps the others": `export const wrap = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [] : [{ r }]));\n`,
-    "a pick or another field of the object": `export const go = (results: Array<Result & { retry: boolean }>) => results.filter((r) => r.kind === "ok" || r.retry);\n`,
-    "a pick or another check": `export const go = (states: State[], ok: boolean) => states.filter((s) => s === "ready" || ok);\n`,
+    // `void`를 붙인 호출도 일을 한다. 없음은 값 없는 return·null·undefined뿐이다.
+    "a guard that returns a voided call": `export const go = (state: State, work: () => void) => {\n  if (state !== "ready") return void work();\n  return 1;\n};\n`,
+    // 표준 배열이 아닌 값의 flatMap은 무엇을 하는지 모른다.
+    "a flatMap of something that is not an array": `declare const stream: { flatMap(pick: (r: Result) => Result[]): void };\nexport const kept = () => stream.flatMap((r) => (r.kind === "ok" ? [r, r] : [r]));\n`,
     // 나머지 갈래가 가는 쪽이 일을 하면 접은 것이다: 한 갈래를 먼저 내보낸 뒤의 일, 부정한 판별값·술어, 부정한 비교의 값.
     "a guard for one member before the work": `export const run = (state: State, work: () => number) => {\n  if (state === "failed") return 0;\n  return work();\n};\n`,
     "a negated value": `export const notReady = (state: State) => state !== "ready";\n`,
@@ -1217,6 +1219,11 @@ test("typed code does not send two or more unnamed members of a union of three o
     "a conditional that asks the others again": `export const match = (state: State, ok: boolean) => (state === "ready" ? ok : state === "busy" && !ok);\n`,
     "a flatMap that keeps the others": `export const expand = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [r, r] : [r]));\n`,
     "a step joined with && for one member": `export const note = (state: State, log: string[]) => {\n  state === "failed" && log.push("failed");\n};\n`,
+    // 가르는 값을 읽지 않는 조건(그 값을 가진 객체의 다른 속성 포함)과의 `||`는 고른 갈래와 그 조건으로 고른 것의 합이다. 그 조건만으로
+    // 고르는 것은 갈래를 접지 않으므로, 합도 접지 않는다(#307 외부 리뷰 1회차 SPEC-R1).
+    "a pick or another field of the object": `export const go = (results: Array<Result & { retry: boolean }>) => results.filter((r) => r.kind === "ok" || r.retry);\n`,
+    "a pick or another check": `export const go = (states: State[], ok: boolean) => states.filter((s) => s === "ready" || ok);\n`,
+    "a pick or a look at another field": `type Event = { type: State; payload: unknown };\nexport const effects = (events: Event[]) => events.filter((e) => e.type === "busy" || JSON.stringify(e.payload).includes("record"));\n`,
   };
   for (const place of unionPlaces)
     for (const [shape, code] of Object.entries(kept))

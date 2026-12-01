@@ -2192,7 +2192,7 @@ test("tests may await, return, collect or later await a promise and hand failure
 const droppedRules = ["tests/no-dropped-rejection"];
 const droppedHead = `declare const p: Promise<number>;\ndeclare const failures: unknown[];\nexport {};\n`;
 
-test("tests may not drop the rejection of a promise they do not wait for with an empty handler", async () => {
+test("tests may not end a rejection handler normally without looking at the error it got", async () => {
   const found = {
     "an empty catch": `p.catch(() => {});\n`,
     "an empty catch dropped with void": `void p.catch(() => {});\n`,
@@ -2207,6 +2207,18 @@ test("tests may not drop the rejection of a promise they do not wait for with an
     "a declared empty function": `function ignore() {}\np.catch(ignore);\n`,
     "a catch on a promise another function keeps": `export function keep(q: Promise<number>) {\n  q.catch(() => {});\n  failures.push(q);\n}\n`,
     "a catch on a promise only an inner function returns": `export function keep(q: Promise<number>) {\n  q.catch(() => {});\n  return () => {\n    return q;\n  };\n}\n`,
+    // 값으로 써도 같다: 처리기가 받은 오류를 보지 않고 정상으로 끝나면 모든 거절이 그 값이 된다.
+    "a used catch returning undefined": `export const value = await p.catch(() => undefined);\n`,
+    "a catch turning every rejection into a value": `export const value = await p.catch(() => "aborted");\n`,
+    "a caught value kept in a variable that is read": `const settled = p.catch(() => 0);\nexport const value = await settled;\n`,
+    // 오류를 받지 않은 채 다른 일을 하거나, 받은 오류를 로그로만 남겨도 같다.
+    "a catch calling something without the error": `declare function look(): void;\nawait p.catch(() => {\n  look();\n});\n`,
+    "a catch that only logs the error": `p.catch((error: unknown) => {\n  console.warn(error);\n});\n`,
+    "a catch that logs the error and returns a value": `export const value = await p.catch((error: unknown) => {\n  console.warn(error);\n  return 0;\n});\n`,
+    // try/catch의 catch 절도 같다.
+    "an empty catch clause": `export async function read() {\n  try {\n    await p;\n  } catch {}\n}\n`,
+    "a catch clause calling something without the error": `declare function look(): void;\nexport async function read() {\n  try {\n    await p;\n  } catch (error) {\n    look();\n  }\n}\n`,
+    "a catch clause returning a value": `export async function read() {\n  try {\n    return await p;\n  } catch {\n    return 0;\n  }\n}\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of testPlaces) {
@@ -2251,6 +2263,13 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     "a return under a condition that does not read the error": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\np.catch((error: unknown) => {\n  if (stopping) return;\n  throw error;\n});\n`,
     // try/catch의 catch 절도 같다.
     "a catch clause rethrowing in one branch": `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (error instanceof TypeError) throw error;\n  }\n}\n`,
+    // 판정할 수 있는 모양은 받은 오류를 그 자리에서 종류로 확인한 조건 하나다. 다른 조건과의 `||`, const에 담은 확인(부정이든 긍정이든),
+    // 겹친 if 안의 return, 오류 문구 확인은 판정할 수 없다.
+    "a return under an error check or another condition": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\np.catch((error: unknown) => {\n  if (error instanceof TypeError || stopping) return;\n  throw error;\n});\n`,
+    "a return under a const that negates an error check": `p.catch((error: unknown) => {\n  const ignored = !(error instanceof TypeError);\n  if (ignored) return;\n  throw error;\n});\n`,
+    "a return under a const that names the kind": `p.catch((error: unknown) => {\n  const missing = (error as { code?: string }).code === "ENOENT";\n  if (missing) return;\n  throw error;\n});\n`,
+    "a nested return before the last throw": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\np.catch((error: unknown) => {\n  if (stopping) {\n    if (error instanceof TypeError) return;\n  }\n  throw error;\n});\n`,
+    "a return under a check of the message text": `p.catch((error: unknown) => {\n  if ((error as Error).message.includes("timed out")) return;\n  throw error;\n});\n`,
     "a catch clause passing under a condition that does not read the error": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\nexport async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (stopping) return;\n    throw error;\n  }\n}\n`,
   };
   for (const [shape, code] of Object.entries(oneBranch))
@@ -2263,10 +2282,15 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
   const allowed = [
     // 기대한 한 종류만 넘기고 나머지는 마지막 문에서 다시 던진다.
     `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code === "ENOENT") return;\n  throw error;\n});\n`,
-    // 읽는 변수에 담은 처리 결과.
-    `const settled = p.catch(() => undefined);\nexport const value = await settled;\n`,
-    // 받은 오류에서 만든 const로 판별해도 된다.
-    `p.catch((error: unknown) => {\n  const missing = (error as { code?: string }).code === "ENOENT";\n  if (missing) return;\n  throw error;\n});\n`,
+    // 종류는 이름·판정 호출로도 확인한다. 넘기는 길은 값을 돌려줘도 된다.
+    `export const value = await p.catch((error: unknown) => {\n  if ((error as Error).name === "AbortError") return "aborted";\n  throw error;\n});\n`,
+    `declare function aborted(error: unknown): boolean;\nexport const value = await p.catch((error: unknown) => {\n  if (aborted(error)) return "aborted";\n  throw error;\n});\n`,
+    // 반복 안의 catch 절은 확인한 종류에서 다음 차례로 넘어가도 된다.
+    `export async function read() {\n  for (const _ of [1, 2]) {\n    try {\n      await p;\n    } catch (error) {\n      if (error instanceof TypeError) continue;\n      throw error;\n    }\n  }\n}\n`,
+    // 모든 길에서 던지면 오류를 읽지 않아도 거절을 이행으로 바꾸지 않는다.
+    `p.catch(() => {\n  throw new Error("timed out");\n});\n`,
+    // 받은 오류를 값으로 넘겨 단언한다.
+    `export const outcome = await p.then(\n  () => undefined,\n  (error: unknown) => error\n);\n`,
     // catch 절도 기대한 한 종류만 넘기고 마지막 문에서 다시 던지면 된다. 던지지 않고 처리하는 catch 절은 이 판정이 아니다.
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if ((error as { code?: string }).code === "ENOENT") return;\n    throw error;\n  }\n}\n`,
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    failures.push(error);\n  }\n}\n`,
@@ -2286,11 +2310,8 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
       );
 });
 
-test("tests may use a caught value, handle the error, or mark a promise they hand back for a later wait", async () => {
+test("tests may handle the error they catch or mark a promise they hand back for a later wait", async () => {
   const allowed = [
-    // 값으로 쓴다.
-    `export const value = await p.catch(() => undefined);\nexport const text = await p.catch(() => "");\n`,
-    `export const later = p.catch(() => 0);\n`,
     // 오류를 받아 남기거나 다시 던진다.
     `p.catch((error: unknown) => {\n  failures.push(error);\n});\n`,
     `p.catch((error: unknown) => {\n  throw new Error("failed", { cause: error });\n});\n`,
@@ -2612,6 +2633,13 @@ test("tests may not make a promise, wait for something else and only then wait f
     "a destructured promise": `const [answer] = [work()];\nawait work();\nawait answer;\n`,
     "a withResolvers whose reject is handed out": `const settle = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => settle.reject(new Error("exit")));\nawait work();\nawait settle.promise;\n`,
     "a destructured withResolvers with its reject": `const { promise, reject } = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => reject(new Error("exit")));\nawait work();\nawait promise;\n`,
+    // reject가 없어도 resolve에 거절될 수 있는 값(thenable일 수 있는 값)을 넘기거나, 무엇을 넘길지 모르는 자리에 resolve를 넘기거나,
+    // 실행기가 나머지 인수로 reject까지 받으면 거절될 수 있다.
+    "a gate resolved with a promise that can reject": `const gate = new Promise<void>((resolve) => resolve(work()));\nawait work();\nawait gate;\n`,
+    "a gate whose executor takes the rest of its arguments": `const gate = new Promise<void>((...settle) => process.once("beforeExit", () => settle[1](new Error("exit"))));\nawait work();\nawait gate;\n`,
+    "a gate whose resolve goes to a callback that may pass anything": `declare function later(callback: (...values: any[]) => void): void;\nconst gate = new Promise<void>((resolve) => later(resolve));\nawait work();\nawait gate;\n`,
+    "a withResolvers resolved with a promise": `const gate = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => gate.resolve(work()));\nawait work();\nawait gate.promise;\n`,
+    "a destructured withResolvers resolved with a promise": `const { promise, resolve } = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => resolve(work()));\nawait work();\nawait promise;\n`,
     // 값을 넘긴 Promise.resolve는 그 값의 거절을 따른다.
     "a resolved promise of a promise": `const answer = Promise.resolve(work());\nawait work();\nawait answer;\n`,
     // 자기 생성자를 둔 하위 클래스는 실행기를 어떻게 부르는지 모른다.
@@ -2675,6 +2703,9 @@ test("tests may not make a promise, wait for something else and only then wait f
     // reject를 받지 않는 실행기는 거절할 수 없다(실행기가 동기로 던지는 것만 빼고).
     `const stuck = new Promise<void>(() => {\n  work();\n});\nawait work();\nawait stuck;\n`,
     `const closed = new Promise<void>((resolve) => process.once("beforeExit", () => resolve()));\nawait work();\nawait closed;\n`,
+    // thenable이 아님이 타입으로 증명되는 값으로만 이행해도 거절할 수 없다(값을 넘기는 콜백 자리의 첫 인수 타입도 같다).
+    `const code = new Promise<number>((resolve) => process.once("beforeExit", () => resolve(1)));\nawait work();\nawait code;\n`,
+    `declare function later(callback: (code: number) => void): void;\nconst code = new Promise<number>((resolve) => later(resolve));\nawait work();\nawait code;\n`,
     // 반복의 몸 안에서 만들고 넘기면 그 몸 안에서는 한 길이다.
     `for (const n of [1, 2]) {\n  const answer = work();\n  await answer;\n  await work();\n}\n`,
     // if와 else가 모두 넘기면 그 if가 넘긴 것이다.
