@@ -103,9 +103,13 @@ export function testFolders(
     /** 이 획득의 놓기 실행(한 번만). 시험이 중간에 끝을 청했으면(`end`) 그때 시작하고, 정리는 같은 실행의 결과를 받는다. */
     ending?: Promise<unknown>;
   };
-  /** 정리 한 회차가 맡은 것. `closed`는 그 정리가 시작됐다는 표시다. */
+  /**
+   * 정리 한 회차가 맡은 것. `closed`는 그 정리가 시작됐다는 표시다. `cleaning`은 그 회차의 정리 실행이다: 정리를 다시 부르면 새 실행을
+   * 만들지 않고 그 실행의 끝을 기다린다(결과는 처음 부른 쪽이 받는다).
+   */
   type Round = {
     closed: boolean;
+    cleaning?: Promise<void>;
     entries: Entry[];
     armings: (() => void)[];
   };
@@ -223,6 +227,15 @@ export function testFolders(
   }
   hook(async () => {
     const ending = round;
+    if (!ending.cleaning) {
+      ending.cleaning = clean(ending);
+      return ending.cleaning;
+    }
+    // 앞 실행의 실패는 그것을 부른 쪽이 받는다. 다시 부른 쪽은 그 끝만 기다린다(같은 실패를 두 번 알리지 않는다).
+    await Promise.allSettled([ending.cleaning]);
+  }, 0);
+  /** 한 회차의 정리 사슬. */
+  async function clean(ending: Round) {
     ending.closed = true;
     // 닫는 순간 부를 끝(호출 무장의 끝, 붙잡은 것 풀기)을 무엇을 기다리기 전에 모두 부른다. 하나가 던져도 나머지를 부르고, 그 실패는
     // 정리의 실패로 알린다(폴더는 남긴다).
@@ -308,7 +321,7 @@ export function testFolders(
           });
         })
     );
-  }, 0);
+  }
   return {
     /**
      * 시험 자원 하나를 얻는다: 소유자에 먼저 등록하고 그 뒤에 `start`를 부른다(닫혔으면 부르지 않고 던진다). 정리는 그 획득의 끝을
