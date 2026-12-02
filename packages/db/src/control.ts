@@ -27,7 +27,7 @@ import { refused, stored, type Stored } from "./stored.ts";
 
 export type ControlRefusal = "organization_closed" | "not_found";
 
-/** 조직 명령이 진행 중 실행 시도를 잠그는가. 복구 재시도도 지금처럼 잠근다. 갈래마다 여기서 정한다. */
+/** 조직 명령이 진행 중 실행 시도를 잠그는가: 잠근 실행 시도를 취소 대상으로 쓰는 명령(일시정지·중단)만 잠근다. 갈래마다 여기서 정한다. */
 function locksRunningRuns(command: OrganizationCommand): boolean {
   switch (command) {
     case "resume":

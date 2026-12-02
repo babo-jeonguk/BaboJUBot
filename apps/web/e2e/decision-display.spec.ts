@@ -523,7 +523,8 @@ test("a completed organization locks the decisions that change its stage, like t
         await decision.getByLabel(note).fill("적어도 막힌다");
         for (const name of buttons)
           await expect(decision.getByRole("button", { name })).toBeDisabled();
-        await expect(decision).not.toContainText("결정할 수 없습니다");
+        // 안내 칸(제목 바로 뒤의 문단) 자체가 없다. 중단이면 그 칸에 이유가 보인다.
+        await expect(decision.locator("h2 + p")).toHaveCount(0);
       }
     };
     await lockedWithoutNotice(

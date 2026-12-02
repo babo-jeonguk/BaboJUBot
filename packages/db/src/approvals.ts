@@ -152,7 +152,7 @@ export type DecisionRefusal =
  * 그 종류에 없는 결정(작업자 추가의 수정 요청)은 `decision_not_allowed`, 생길 작업자 수와 다른 프로바이더·모델 목록은
  * `choices_mismatch`, 호출한 쪽이 잠금 밖에서 받아 온 연결별 모델 목록(`connections`)에 없는 값은 `unknown_provider`·`unknown_model`이며
  * 아무것도 남기지 않는다. 이미 결정한 요청은 이 확인 전에 `already_decided`다. 승인하면 작업자마다 정한 프로바이더·모델을 결정에 함께 남긴다.
- * 초기 연구 승인 결정은 단계를 바꾸므로, 일시정지 중이면 조직을 재개하며 결정하고 중단된 조직에서는 `organization_closed`다.
+ * 초기 연구 승인 결정은 단계를 바꾸므로, 일시정지 중이면 조직을 재개하며 결정하고 최종 완료·중단 조직(contracts `isClosedStage`)에서는 `organization_closed`다.
  * 작업자 추가 결정은 단계와 상관없이 받으며 일시정지를 풀지 않는다(#58).
  * commit 뒤에는 재개·결정 Event 순서로 알리고, 재개했으면 그 조직의 대기 깨우기를 다시 처리한 뒤 Lead를 깨운다.
  */
