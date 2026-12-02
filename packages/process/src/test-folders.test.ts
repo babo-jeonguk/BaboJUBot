@@ -68,6 +68,36 @@ describe("an owner whose cleanup the test drives", () => {
   it("had that cleanup run when the earlier test ended", () => {
     expect(released).toEqual(["held"]);
   });
+
+  // 본문이 정리를 부른 뒤 끝나기 전에 실패하면 시험 끝의 정리가 다시 불린다. 그 정리는 진행 중인 정리가 끝날 때까지 기다린다: 바로
+  // 끝나면 시험이 끝난 뒤에도 앞 정리가 돌아, 그 실패가 다른 시험에 붙었다. 앞 정리의 결과는 그것을 부른 쪽이 받는다.
+  it("makes a later call of its cleanup wait for the cleanup already running", async () => {
+    const test = drivenTestFolders();
+    const gate = Promise.withResolvers<void>();
+    const releasing = Promise.withResolvers<void>();
+    await test.acquire(
+      async () => "held",
+      async () => {
+        releasing.resolve();
+        await gate.promise;
+      },
+      "the held value"
+    );
+    const first = awaitedLater(test.cleanup());
+    await releasing.promise;
+    const later = { ended: false };
+    const second = awaitedLater(
+      test.cleanup().then(() => {
+        later.ended = true;
+      })
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(later.ended).toBe(false);
+    gate.resolve();
+    await first;
+    await second;
+    expect(later.ended).toBe(true);
+  });
 });
 
 it("waits for what uses the folder to finish before removing it", async () => {
