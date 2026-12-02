@@ -122,6 +122,35 @@ test("every development script format gets the script rules", async () => {
   );
 });
 
+test("product code in every format and development scripts get the union rules", async () => {
+  // 유니온 갈래 규칙은 타입 정보로 판정해 타입 정보를 받는 파일에 건다(#270 PR 4b). 제품 코드는 자리만으로 정해지고(src 아래에서 시험
+  // 도움 `*-support`를 뺀 곳), 개발 스크립트는 디스크에 있는 파일만 타입 정보를 받으므로 저장소의 스크립트 파일(TypeScript와 JS 형식)로 본다.
+  const rules = [
+    "product/no-folded-union-branch",
+    "@typescript-eslint/switch-exhaustiveness-check",
+  ];
+  assert.deepEqual(
+    await missing(
+      productPlaces.filter(
+        (place) => place.includes("/src/") && !isTestFile(`${place}.ts`)
+      ),
+      rules
+    ),
+    []
+  );
+  const gaps = [];
+  for (const file of [
+    ".agents/scripts/worker-run.ts",
+    "scripts/test-suites.ts",
+    "scripts/provider-smoke.mjs",
+  ]) {
+    const set = await rulesOf(file);
+    for (const rule of rules)
+      if (!isError(set[rule])) gaps.push(`${file} ${rule}`);
+  }
+  assert.deepEqual(gaps, []);
+});
+
 test("runner configs get the test rules", async () => {
   const configs = [
     "packages/core/vitest.config.ts",
