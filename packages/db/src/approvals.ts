@@ -179,7 +179,14 @@ export async function decideApproval(
         )
       );
     if (!current) return refused("not_found");
-    if (current.status !== "pending") return refused("already_decided");
+    switch (current.status) {
+      case "pending":
+        break;
+      case "approved":
+      case "rejected":
+      case "changes_requested":
+        return refused("already_decided");
+    }
     const decisionStage = planDecisionStage(
       org,
       current.kind === "initial_research" ? "awaiting_approval" : null

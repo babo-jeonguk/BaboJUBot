@@ -127,7 +127,13 @@ export async function decideResult(
     if (!org) return refused("not_found");
     const current = await selectSubmission(tx, organizationId, submissionId);
     if (!current) return refused("not_found");
-    if (current.status !== "pending") return refused("already_decided");
+    switch (current.status) {
+      case "pending":
+        break;
+      case "changes_requested":
+      case "completed":
+        return refused("already_decided");
+    }
     const decisionStage = planDecisionStage(org, "result_review");
     if (decisionStage.kind === "organization_closed")
       return refused(decisionStage.kind);

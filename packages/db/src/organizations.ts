@@ -140,6 +140,22 @@ export async function updateNetworkPolicy(
   });
 }
 
+/** 중계가 조직 정책의 연구 목적지를 따르는 단계인지 갈래마다 여기서 정한다. */
+function relaysDestinations(stage: LifecycleStage): boolean {
+  switch (stage) {
+    case "researching":
+    case "result_review":
+      return true;
+    case "goal_setting":
+    case "planning":
+    case "awaiting_approval":
+    case "paused":
+    case "completed":
+    case "stopped":
+      return false;
+  }
+}
+
 /**
  * 중계가 연결마다 읽는 조직 정책. 초기 연구 승인 뒤(연구 중·결과 검토, 그 단계에서 일시정지)에만 연구 목적지를 돌려주고,
  * 그 전(목표 설정·계획 수립·승인 대기)에는 빈 목록이다. 조직이 없으면 `undefined`.
@@ -158,9 +174,8 @@ export async function loadResearchDestinations(
     .from(organizations)
     .where(eq(organizations.id, organizationId));
   if (!row) return undefined;
-  const researching: LifecycleStage[] = ["researching", "result_review"];
   const stage = row.stage === "paused" ? row.pausedFrom : row.stage;
-  return stage && researching.includes(stage)
+  return stage !== null && relaysDestinations(stage)
     ? storedDestinations(row.destinations)
     : [];
 }

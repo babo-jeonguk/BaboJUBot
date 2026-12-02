@@ -1,7 +1,9 @@
 import type {
+  ApprovalStatus,
   InboxItem,
   InboxItemKind,
   InboxItemState,
+  ResultSubmissionStatus,
   UpdateInboxItemInput,
 } from "@babojubot/contracts";
 import { inboxItemTime } from "@babojubot/contracts";
@@ -33,6 +35,40 @@ const stateOf = (
   archived: row.archived ?? false,
 });
 const stateColumns = { read: inboxStates.read, archived: inboxStates.archived };
+
+/** 승인 요청이 결정됐는지 갈래마다 여기서 정한다. */
+function approvalDecided(status: ApprovalStatus): boolean {
+  switch (status) {
+    case "pending":
+      return false;
+    case "approved":
+    case "rejected":
+    case "changes_requested":
+      return true;
+  }
+}
+
+/** 결과 제출이 결정됐는지 갈래마다 여기서 정한다. */
+function submissionDecided(status: ResultSubmissionStatus): boolean {
+  switch (status) {
+    case "pending":
+      return false;
+    case "changes_requested":
+    case "completed":
+      return true;
+  }
+}
+
+/** 도착한 알림을 처음부터 읽음으로 여기는지 갈래마다 여기서 정한다. */
+function readOnArrival(kind: InboxItemKind, awaitsDecision: boolean): boolean {
+  switch (kind) {
+    case "run_failure":
+      return false;
+    case "approval":
+    case "result_submission":
+      return !awaitsDecision;
+  }
+}
 
 /**
  * Inbox: 모든 조직의 승인 요청·결과 제출과 실패한 실행 시도, 각 항목의 읽음·보관. 오래된 것부터.
@@ -97,13 +133,13 @@ export async function listInbox(db: Database): Promise<InboxItem[]> {
     ...approvalRows.map((row) => ({
       kind: "approval" as const,
       organizationName: row.organizationName,
-      ...stateOf(row, row.approval.status !== "pending"),
+      ...stateOf(row, approvalDecided(row.approval.status)),
       approval: toApprovalSummary(row.approval),
     })),
     ...resultRows.map((row) => ({
       kind: "result_submission" as const,
       organizationName: row.organizationName,
-      ...stateOf(row, row.submission.status !== "pending"),
+      ...stateOf(row, submissionDecided(row.submission.status)),
       submission: toResultSubmissionSummary(row.submission),
     })),
     ...failedRuns.map((row) => ({
@@ -200,7 +236,7 @@ export async function updateInboxItem(
         organizationId,
         kind,
         [sourceField[kind]]: sourceId,
-        read: kind !== "run_failure" && !source.awaitsDecision,
+        read: readOnArrival(kind, source.awaitsDecision),
       })
       .onConflictDoNothing({ target: sourceColumn[kind] });
     const [current] = await tx

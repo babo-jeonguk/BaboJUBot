@@ -27,6 +27,28 @@ import { refused, stored, type Stored } from "./stored.ts";
 
 export type ControlRefusal = "organization_closed" | "not_found";
 
+/** 조직 명령이 실행 시도 취소를 요구하는지 갈래마다 여기서 정한다. */
+function cancelsRuns(command: OrganizationCommand): boolean {
+  switch (command) {
+    case "resume":
+      return false;
+    case "pause":
+    case "stop":
+      return true;
+  }
+}
+
+/** 조직 명령이 조직 재개를 알리는지 갈래마다 여기서 정한다. */
+function resumesOrganization(command: OrganizationCommand): boolean {
+  switch (command) {
+    case "resume":
+      return true;
+    case "pause":
+    case "stop":
+      return false;
+  }
+}
+
 /**
  * 조직 일시정지·재개·중단. 값은 명령 뒤의 조직이다. 다른 조직과 없는 조직은 같은 `not_found`다.
  * 재개하면 commit 뒤 그 조직의 대기 깨우기를 다시 처리한다.
@@ -40,13 +62,9 @@ export async function controlOrganization(
   return db.transaction(async (tx) => {
     const org = await lockOrganization(tx, organizationId);
     if (!org) return refused("not_found");
-    const running =
-      command === "resume"
-        ? []
-        : await lockCancellableRuns(
-            tx,
-            eq(runs.organizationId, organizationId)
-          );
+    const running = cancelsRuns(command)
+      ? await lockCancellableRuns(tx, eq(runs.organizationId, organizationId))
+      : [];
     const plan = planOrganizationControl(org, command, running);
     if (plan === "organization_closed") return refused(plan);
     if (plan === "unchanged") return stored(toOrganization(org));
@@ -59,11 +77,35 @@ export async function controlOrganization(
     return stored(toOrganization(updated!), {
       events: [await insertEvent(tx, plan.event)],
       cancellation: plan.cancellation,
-      ...(command === "resume"
+      ...(resumesOrganization(command)
         ? { resumedOrganizationId: organizationId }
         : {}),
     });
   });
+}
+
+/** 에이전트 명령이 실행 시도 취소를 요구하는지 갈래마다 여기서 정한다. */
+function cancelsAgentRun(command: AgentCommand): boolean {
+  switch (command) {
+    case "resume":
+      return false;
+    case "interrupt":
+    case "pause":
+    case "recover":
+      return true;
+  }
+}
+
+/** 에이전트 명령이 에이전트를 깨우는지 갈래마다 여기서 정한다. */
+function wakesAgent(command: AgentCommand): boolean {
+  switch (command) {
+    case "resume":
+    case "recover":
+      return true;
+    case "interrupt":
+    case "pause":
+      return false;
+  }
 }
 
 /**
@@ -95,10 +137,9 @@ export async function controlAgent(
       )
       .for("no key update");
     if (!agent) return refused("not_found");
-    const [running] =
-      command === "resume"
-        ? []
-        : await lockCancellableRuns(tx, eq(runs.agentId, agentId));
+    const [running] = cancelsAgentRun(command)
+      ? await lockCancellableRuns(tx, eq(runs.agentId, agentId))
+      : [];
     const plan = planAgentControl(agent, org.stage, command, running ?? null);
     const detail = async () =>
       (await findAgentDetail(tx, organizationId, agentId))!;
@@ -122,9 +163,7 @@ export async function controlAgent(
     return stored(await detail(), {
       events: [event],
       cancellation: plan.cancellation,
-      ...(command === "resume" || command === "recover"
-        ? { woken: [agentId] }
-        : {}),
+      ...(wakesAgent(command) ? { woken: [agentId] } : {}),
     });
   });
 }

@@ -86,6 +86,22 @@ export type MapCommandValue<C extends MapCommand> = C extends { op: "add_link" }
     ? Task
     : ResearchNode;
 
+/** 작업 연결 명령이 고정할 연구 노드를 갈래마다 여기서 정한다. */
+function linkedResearchNodeId(
+  command: Extract<
+    MapCommand,
+    { op: "link_task" | "relink_task" | "unlink_task" }
+  >
+): string | null {
+  switch (command.op) {
+    case "link_task":
+    case "relink_task":
+      return command.researchNodeId;
+    case "unlink_task":
+      return null;
+  }
+}
+
 /** 명령마다 쓰는 조직 도구. 거부 Event와 공개 활동이 이 이름으로 남는다. */
 export const mapCommandTools = {
   create_node: "create_research_node",
@@ -352,7 +368,7 @@ async function apply<C extends MapCommand>(
         map,
         editor,
         task,
-        c.op === "unlink_task" ? null : c.researchNodeId,
+        linkedResearchNodeId(c),
         c.op,
         source
       );
