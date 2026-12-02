@@ -26,51 +26,62 @@ type SelectionFrame = {
   frames: number;
 };
 
+/** 페이지에 둔 선택 기록: 남긴 상태, 계속 기록하는가, 지금 상태를 한 번 읽어 남기는 표본 함수(매 frame과 끝이 같은 것을 씀). */
+type SelectionRecord = {
+  frames: SelectionFrame[];
+  on: boolean;
+  sample: () => void;
+};
+
 /**
  * 선택 상태를 매 프레임 같은 관찰에서 읽어, 바뀔 때마다 한 줄로 남긴다. 돌려받은 함수가 기록을 멈추고 기록을 준다.
  * 걸린 시간은 재지 않는다(성능 측정의 몫). 기록은 패널이 빈 프레임과 다른 노드를 보인 프레임까지 담는다.
+ * 멈출 때는 같은 표본 함수로 지금 상태를 직접 한 번 더 읽어 남긴다(이 끝 표본도 한 번으로 센다). 시험이 Playwright로 확인한
+ * 최종 상태가 기록의 끝에 반드시 남고, 다음 frame이 그 전에 돌았는지에 기대지 않는다. 끝 표본 없이 멈추면 CPU 감속에서 주소·패널이
+ * frame 사이에 바뀐 뒤 frame 없이 기록이 끝나 최종 상태가 빠졌다(PR #310 CI 46890492153).
  */
 async function watchSelection(page: Page) {
   await page.evaluate(() => {
-    const w = window as typeof window & {
-      selection: { frames: SelectionFrame[]; on: boolean };
-    };
-    const record: { frames: SelectionFrame[]; on: boolean } = {
+    const w = window as typeof window & { selection: SelectionRecord };
+    const record: SelectionRecord = {
       frames: [],
       on: true,
+      sample: () => {
+        const detail = document.querySelector('[data-testid="node-detail"]');
+        const now = {
+          url: new URL(location.href).searchParams.get("node"),
+          panel: detail?.getAttribute("data-node-id") ?? null,
+          heading:
+            detail?.querySelector('[data-testid="node-heading"]')
+              ?.textContent ?? null,
+          status:
+            detail?.querySelector('[data-testid="node-status"]')?.textContent ??
+            null,
+        };
+        const last = record.frames.at(-1);
+        if (
+          last &&
+          last.url === now.url &&
+          last.panel === now.panel &&
+          last.heading === now.heading &&
+          last.status === now.status
+        )
+          last.frames++;
+        else record.frames.push({ ...now, frames: 1 });
+      },
     };
     w.selection = record;
     const tick = () => {
-      const detail = document.querySelector('[data-testid="node-detail"]');
-      const now = {
-        url: new URL(location.href).searchParams.get("node"),
-        panel: detail?.getAttribute("data-node-id") ?? null,
-        heading:
-          detail?.querySelector('[data-testid="node-heading"]')?.textContent ??
-          null,
-        status:
-          detail?.querySelector('[data-testid="node-status"]')?.textContent ??
-          null,
-      };
-      const last = record.frames.at(-1);
-      if (
-        last &&
-        last.url === now.url &&
-        last.panel === now.panel &&
-        last.heading === now.heading &&
-        last.status === now.status
-      )
-        last.frames++;
-      else record.frames.push({ ...now, frames: 1 });
-      if (record.on) requestAnimationFrame(tick);
+      if (!record.on) return;
+      record.sample();
+      requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   });
   return () =>
     page.evaluate(() => {
-      const w = window as typeof window & {
-        selection: { frames: SelectionFrame[]; on: boolean };
-      };
+      const w = window as typeof window & { selection: SelectionRecord };
+      w.selection.sample();
       w.selection.on = false;
       return w.selection.frames;
     });
@@ -173,7 +184,8 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
           : JSON.stringify({ ...frame, frames: undefined })
   );
   const order = ["parent", "url-first", "child"];
-  // 기록이 실제로 있어야 한다. 비어 있으면 아래 확인이 모두 통과한다.
+  // 끝 표본은 시험이 위에서 확인한 최종 상태(새 노드의 주소와 패널)다. 그 앞 frame들은 허용한 상태이고 순서를 어기지 않아야
+  // 한다: 패널이 비거나 다른 노드를 보인 frame, 새 노드에서 부모로 돌아간 frame이 있으면 아래 두 확인이 실패한다.
   expect(states.at(-1)).toBe("child");
   expect(states.filter((state) => !order.includes(state))).toEqual([]);
   expect(states).toEqual(

@@ -115,6 +115,7 @@ E2E가 화면 전체에서 대상을 찾아 Windows에서 실행마다 다른 �
 - 이동 확인은 기대하는 주소 하나만 받아들입니다. 비슷한 이름의 두 링크(`설정`·`전역 설정`)를 모두 받는 주소 패턴은 다른 곳으로 가도 통과합니다.
 - 화면 상태는 다시 시도하며 기다리는 web-first 단언(`toBeChecked`·`toHaveAttribute`·`toHaveCount`·`expect.poll`)으로 확인합니다. 한 번 읽은 값(`isChecked()`·`getAttribute()`·`count()`)을 단언하면 늦게 그려지는 화면에서 실패하고 바뀌기 전의 값으로 통과하기도 하므로 lint(`tests/no-one-shot-ui-read`)가 막습니다. 동작 전후의 순간 값을 비교하는 것이 계약이면 동작 전에 한 번 읽어 기대값 자리에 둡니다(`toBeChecked({ checked: !before })`). 그린 뒤 바뀌지 않는 값(요소의 id)을 기대값으로 쓸 때는 있는 것을 확인한 뒤 읽습니다(`apps/web/e2e/shell-focus.spec.ts`의 `idOf`). `evaluate`로 읽는 값과 다른 파일의 함수가 돌려준 값은 lint가 따라가지 않으므로 리뷰가 봅니다.
 - 레이아웃 값(위치, 크기, 선 경로, `scrollWidth`)은 자리 잡을 때까지 다시 읽어 확인합니다(`apps/web/e2e/support/layout.ts` `settledBoxes`·`settled`·`expectNoHorizontalOverflow`). 연달아 두 번 같은 값은 다음 frame들에서 잡히는 자리만 가립니다. 따로 오는 조회 뒤에 바뀌는 배치는 그 결과가 화면에 보인 것(새 연결이 그려짐 등)을 먼저 기다립니다.
+- 화면 상태를 frame마다 기록하는 기록기(`apps/web/e2e/research-map.spec.ts` `watchSelection`)는 멈출 때 매 frame과 같은 표본 함수로 지금 상태를 직접 한 번 읽어 남기고, 다음 frame을 기다리지 않습니다. 시험이 확인한 최종 상태 뒤에 frame이 돈다고 기대하면, CPU 감속에서 상태가 frame 사이에 바뀐 뒤 frame 없이 기록이 끝나 최종 상태가 빠졌습니다(PR #310 CI 46890492153).
 
 ## OS 차이
 
