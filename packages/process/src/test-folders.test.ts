@@ -48,10 +48,7 @@ vi.mock("node:fs/promises", async (original) => {
 
 // 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. hook을 바꿔 끼워 정리를 시험이 직접 부른다. 본문이 정리를 부르기 전에
 // 실패해도 얻은 것이 남지 않게, 같은 정리를 그 시험의 끝에도 건다(이미 돈 정리는 맡은 것이 없어 다시 돌아도 아무것도 하지 않는다).
-function folders(options?: {
-  stopTimeoutMs?: number;
-  removeTimeoutMs?: number;
-}) {
+function folders(options?: Parameters<typeof testFolders>[1]) {
   let cleanup!: () => Promise<void>;
   const made = testFolders((run) => {
     cleanup = run;
@@ -517,8 +514,41 @@ it("reports an acquisition's failure that came after a bounded wait derived from
 it("refuses to wait on a promise that is not one of its acquisitions", async () => {
   const test = folders();
   await expect(
+    // @ts-expect-error -- 소유자의 상한 있는 기다림은 그 소유자의 획득만 받는다.
     test.within(Promise.resolve(1), 50, "the stray promise did not end")
   ).rejects.toThrow(
     "the stray promise did not end: the awaited promise is not an acquisition of these test folders"
   );
 });
+
+// 소유자 정리는 단계마다 제 상한(획득 확인 시한, 놓기마다의 기한, 폴더 지우기 시한)이 있어 끝이 그 합으로 정해진다. 러너의 hook 시한이
+// 그 위를 감싸면 시한이 먼저 끝나 사슬이 모은 실패가 사라진다(#270 PR 5 감독 결정: 소유자 정리는 러너 시한 밖).
+it("registers its cleanup with no runner limit, since each stage of it has its own", () => {
+  const timeouts: (number | undefined)[] = [];
+  testFolders((_cleanup: () => Promise<void>, timeout?: number) => {
+    timeouts.push(timeout);
+  });
+  expect(timeouts).toEqual([0]);
+});
+
+// 놓기가 기한을 넘기면 정리는 그 기한 오류로 실패하고, 계속 도는 놓기의 뒤 실패는 원인과 함께 늦은 실패 자리로 드러낸다(버리지 않는다).
+it("reports a release that fails after its deadline passed as a late failure", async () => {
+  const late = Promise.withResolvers<Error>();
+  const reported = awaitedLater(late.promise);
+  const test = folders({ stopTimeoutMs: 50, lateFailure: late.resolve });
+  const stopping = Promise.withResolvers<never>();
+  const stopped = awaitedLater(stopping.promise);
+  await test.acquire(
+    async () => "a slow resource",
+    () => stopped,
+    "the slow resource"
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    "the slow resource did not stop within 50 ms"
+  );
+  const failure = new Error("stopping failed late");
+  stopping.reject(failure);
+  await expect(
+    within(reported, 5_000, "the late failure was not reported")
+  ).resolves.toMatchObject({ cause: failure });
+}, 10_000);

@@ -5,6 +5,8 @@ import { testFolders } from "./test-folders.ts";
 import { callArming } from "./call-arming-support.ts";
 import { fileLinks, reportedPid, within } from "./test-support.ts";
 import { withinDeadline } from "./within-support.ts";
+import { awaitedLater } from "./test-cleanup.ts";
+import { attemptEach, combinedFailure } from "@babojubot/contracts";
 
 // 파일 링크 만들기와 지우기를 대신한다(모듈 경계 대역). 실제 링크는 만들지 않아 권한 없는 Windows에서도 같은 결과다. 받은 인수를 남겨
 // 무엇을 만들고 지웠는지 본다. 실제 링크 만들기는 `fileLinks`를 쓰는 링크 시험(CI는 필수)이 본다.
@@ -108,6 +110,56 @@ describe("withinDeadline", () => {
     );
     await checked;
   }, 5_000);
+
+  // 기한이 지나도 그 안에서 이미 확인한 단계의 실패를 버리지 않는다. 단계의 실패를 모으는 몸(`attemptEach`)이 다른 단계를 기다리는 사이
+  // 기한이 지나면, 기한 오류만 남고 먼저 난 실패의 원인이 사라졌다(#270 issuecomment-7333373901, `main.test.ts`의 DB 놓기 등).
+  it("reports a stage failure it already saw together with the deadline that passed", async () => {
+    const failure = new Error("the first stage failed");
+    await expect(
+      withinDeadline(50, "the step did not end", async (deadline) => {
+        const failed = await attemptEach([
+          () => deadline.within(Promise.reject(failure), "the first stage"),
+          () =>
+            deadline.within(new Promise<never>(() => {}), "the second stage"),
+        ]);
+        throw combinedFailure(failed, "the stages failed");
+      })
+    ).rejects.toMatchObject({
+      errors: [
+        new Error("the step did not end within 50 ms (the second stage)"),
+        failure,
+      ],
+    });
+  }, 5_000);
+
+  // 기한이 먼저 끝나도 단계는 계속 돈다. 그 뒤의 실패는 아무도 받지 않고 버려졌다: 원인과 함께 늦은 실패 자리로 드러낸다(`ownedListener`의
+  // `lateFailure`와 같은 계약, #270 issuecomment-7349142811).
+  it("reports a stage that fails after the deadline passed as a late failure", async () => {
+    const late = Promise.withResolvers<Error>();
+    const reported = awaitedLater(late.promise);
+    const stage = Promise.withResolvers<never>();
+    const running = awaitedLater(stage.promise);
+    await expect(
+      withinDeadline(
+        50,
+        "the step did not end",
+        (deadline) => deadline.within(running, "the stage"),
+        { lateFailure: late.resolve }
+      )
+    ).rejects.toThrow(
+      new Error("the step did not end within 50 ms (the stage)")
+    );
+    const failure = new Error("the stage failed late");
+    stage.reject(failure);
+    await expect(
+      within(reported, 5_000, "the late failure was not reported")
+    ).resolves.toMatchObject({
+      message:
+        "the step did not end within 50 ms, and a stage still running failed afterwards",
+      cause: failure,
+    });
+    await expect(running).rejects.toBe(failure);
+  }, 10_000);
 
   it("returns what its stages return when they end in time", async () => {
     await expect(
