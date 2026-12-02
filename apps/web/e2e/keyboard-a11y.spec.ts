@@ -5,8 +5,7 @@ import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
 import { goalInput, railOrganizationLink } from "./support/organization.ts";
 import { test as settingsTest } from "./support/shared-settings.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
-import { attemptAll, settled } from "@babojubot/contracts";
-import { within } from "@babojubot/process/test-support";
+import { routeWork } from "./support/route-work.ts";
 import { withCleanup } from "@babojubot/process/test-cleanup";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
@@ -813,28 +812,16 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   await page.emulateMedia({ reducedMotion: "no-preference" });
   expect(await probe()).toEqual(["spin infinite", "pulse infinite"]);
   // 불러오는 중 자리 표시도 글로 읽힌다.
-  // 대시보드 조회에 답하지 않고 붙잡아 둔다. 정리가 놓아 주면 붙잡은 요청과 그 뒤에 온 요청을 끊고(abort), 처리기마다 그 결과는
-  // 정리가 받는다. 떼기("wait")는 처리기가 요청에 답할 때까지 기다리므로 놓아 준 뒤 떼고, 처리기 결과를 함께 본다.
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => (release = resolve));
-  const handled: (() => Promise<void>)[] = [];
-  await page.route(`**${org.api("/dashboard*")}`, async (route) => {
-    const work = released.then(() => route.abort());
-    handled.push(() => work);
-    await settled(work);
-  });
+  // 대시보드 조회에 답하지 않고 붙잡아 둔다. 정리가 놓아 주면 붙잡은 요청과 그 뒤에 온 요청을 끊는다(abort). 처리기마다 그 결과와
+  // 떼기는 정리가 저마다 상한 안에서 확인하고, 확인된 실패와 끝나지 않은 일을 함께 알린다(support/route-work.ts).
+  const routes = routeWork(page);
+  const held = routes.hold();
+  await page.route(
+    `**${org.api("/dashboard*")}`,
+    routes.handler((route) => held.released().then(() => route.abort()))
+  );
   await withCleanup(async (defer) => {
-    defer(async () => {
-      release();
-      await within(
-        Promise.all([
-          page.unrouteAll({ behavior: "wait" }),
-          attemptAll(handled, "a held dashboard request could not be ended"),
-        ]),
-        pageLoad.timeout,
-        "the held dashboard requests did not end"
-      );
-    });
+    defer(() => routes.end(pageLoad.timeout, "the held dashboard requests"));
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(`/orgs/${org.id}/dashboard`);
     // 칸마다 숨은 안내가 하나씩 있다. 본문 영역에 하나 이상 있으면 된다.

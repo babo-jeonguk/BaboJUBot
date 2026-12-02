@@ -26,12 +26,15 @@ export function routeWork(page: Page) {
         });
         await settled(done);
       },
-    /** 처리기가 요청을 붙잡아 둘 gate. 시험이 `release`를 부르거나 `end`가 놓아 준다. */
+    /**
+     * 처리기가 요청을 붙잡아 둘 gate. 시험이 `release`를 부르거나 `end`가 놓아 준다. 처리기는 `released()`를 그 자리에서 기다린다:
+     * gate는 이 파일에서 만들어 거절할 수 없음이 보이고, 다른 파일이 Promise로 받아 담아 두면 lint가 거절할 수 있는 Promise로 본다.
+     */
     hold() {
       let release!: () => void;
       const released = new Promise<void>((resolve) => (release = resolve));
       releases.push(release);
-      return { released, release };
+      return { released: () => released, release };
     },
     /**
      * 붙잡은 요청을 놓아 주고 route를 뗀 뒤, 떼기와 모든 처리기의 일을 저마다 `ms` 안에 확인한다(실패는 이 시험의 실패). 확인은 같은

@@ -253,16 +253,36 @@ export function startOnDatabaseOf(
 }
 
 /**
- * 시험이 붙잡아 둔 것을 풀고(`open`) 붙잡혀 있던 일(`pending`: transaction, 요청)이 모두 끝나기를 상한 안에서 기다린다. 하나가 실패해도
- * 나머지를 기다리고 실패를 모아 알린다. 상한을 넘기면 그 일은 계속 돌고 이 정리는 실패한다. 그 DB의 정리(서버 끄기, DB 닫기)는
- * 따로 돌며, 그 일이 그 상한들보다 오래 남으면 그 정리도 실패하고 DB를 남긴다(fail closed). 그 안에 끝나면 DB는 닫힌다.
+ * 시험이 붙잡아 둔 것을 풀고(`open`) 붙잡혀 있던 일(`pending`: transaction, 요청)이 모두 끝나기를 기다린다. 일마다 같은 때에 저마다
+ * 상한(`eventuallyMs`)을 두고 기다린 뒤, 확인된 실패(일의 원래 오류)와 상한 안에 끝나지 않은 일을 함께 알린다. 차례로 모은 결과를 바깥
+ * 시한 하나로 감싸면 시한이 먼저 끝나 이미 난 실패를 가렸다(#307 외부 리뷰 3회차 STD-3). 상한을 넘기면 그 일은 계속 돌고 이 정리는
+ * 실패한다. 그 DB의 정리(서버 끄기, DB 닫기)는 따로 돌며, 그 일이 그 상한들보다 오래 남으면 그 정리도 실패하고 DB를 남긴다(fail
+ * closed). 그 안에 끝나면 DB는 닫힌다.
  */
-export const releaseHeld = (
+export async function releaseHeld(
   open: () => unknown,
   pending: (() => unknown)[],
   what: string
-) =>
-  within(attemptAll([open, ...pending]), eventuallyMs, `${what} did not end`);
+) {
+  // 푸는 일이 먼저 돈다(같은 차례의 다음 일들은 그 뒤에 부른다). 일마다 지금 상한을 달고, 모두 끝난 뒤 실패를 함께 모은다.
+  const results = await Promise.allSettled(
+    [open, ...pending].map((step, index) =>
+      within(
+        Promise.resolve().then(step),
+        eventuallyMs,
+        index === 0
+          ? `${what}: letting the held work go did not end`
+          : `${what}: held work ${index} did not end`
+      )
+    )
+  );
+  await attemptAll(
+    results.map((result) => () => {
+      if (result.status === "rejected") throw result.reason;
+    }),
+    `${what} did not end`
+  );
+}
 
 /** 구독이 받은 것: Event frame과 전역 설정 변경 신호(`settings_changed`) 수. */
 export type Received = { events: Event[]; settingsSignals: number };

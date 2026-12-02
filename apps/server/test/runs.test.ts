@@ -165,13 +165,17 @@ function competitors() {
       } finally {
         started = undefined;
       }
-      // 결과를 아래에서 단언하므로 성공·실패를 모두 받되, 끝나지 않는 transaction은 상한에서 그 이유로 실패한다(그 끝은 정리가
-      // 확인한다).
+      // 결과를 아래에서 단언하므로 성공·실패를 모두 받는다. transaction마다 같은 때에 저마다 상한을 두어, 끝나지 않는 것은 그 시한이
+      // 결과에 남고 이미 거절한 것의 원인을 가리지 않는다(그 끝은 정리가 확인한다).
       passes.push(
-        await within(
-          Promise.allSettled(pass),
-          eventuallyMs,
-          "the competitors' transactions did not end"
+        await Promise.allSettled(
+          pass.map((transaction, index) =>
+            within(
+              transaction,
+              eventuallyMs,
+              `the competitors' transaction ${index + 1} did not end`
+            )
+          )
         )
       );
     },

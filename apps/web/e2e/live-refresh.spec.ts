@@ -9,25 +9,22 @@ import { firstApprovalId, goalInput, leadRun } from "./support/organization.ts";
 import { isReadyFrame, pageLoad } from "./support/live-events.ts";
 import { within } from "@babojubot/process/test-support";
 import { awaitedLater, withCleanup } from "@babojubot/process/test-cleanup";
-import { attemptAll, settled } from "@babojubot/contracts";
+import { routeWork } from "./support/route-work.ts";
 
 /**
  * 탭이 `under`로 시작하는 주소에 보내는 GET을 지켜본다. 주소별 최대 동시 진행 수와 경로별 요청 수를 센다.
  * `hold(path)`는 그 경로의 다음 GET을 서버 응답을 받은 뒤(요청 시작 때의 상태로 고정) 붙잡고, 시험이 `release`를 부를 때 탭에 돌려준다.
- * 처리기의 일은 `end`가 받는다: 시험이 실패해도 붙잡은 응답을 풀고 route를 뗀 뒤, 처리기마다 넘겨받은 결과를 상한 안에서 모두 확인한다(page가
- * 닫히기 전, 시험 본문의 정리에서). 떼기는 `behavior: "wait"`로 진행 중인 처리기가 요청에 답하기를 기다린다(기다리지 않고 떼면
- * 가로채기가 꺼져 진행 중인 요청이 서버로 넘어가고 처리기의 응답이 실패한다). 답하기 전에 실패한 처리기는 떼기를 끝내지 않으므로
- * 처리기 결과를 함께 보아 그 원인으로 곧바로 실패한다.
+ * 처리기의 일은 `routeWork`(support/route-work.ts)가 받는다: `end`가 시험이 실패해도 붙잡은 응답을 풀고 route를 뗀 뒤, 떼기와
+ * 처리기마다의 일을 저마다 상한 안에서 확인해 확인된 실패와 끝나지 않은 일을 함께 알린다(page가 닫히기 전, 시험 본문의 정리에서).
  */
 async function watchGets(page: Page, under: string) {
+  const routes = routeWork(page);
   const inFlight = new Map<string, number>();
   const started = new Map<string, number>();
   let maxInFlight = 0;
   let holding:
-    { path: string; held: () => void; released: Promise<void> } | undefined;
-  const releases: (() => void)[] = [];
-  /** 처리기마다 그 일의 결과를 돌려주는 단계. `end`가 모두 시도해 실패를 모은다. */
-  const handled: (() => Promise<void>)[] = [];
+    | { path: string; held: () => void; released: () => Promise<void> }
+    | undefined;
   const answer = async (route: Route): Promise<void> => {
     if (route.request().method() !== "GET") return route.continue();
     const url = new URL(route.request().url());
@@ -42,7 +39,7 @@ async function watchGets(page: Page, under: string) {
       if (hold && url.pathname === hold.path) {
         holding = undefined;
         hold.held();
-        await hold.released;
+        await hold.released();
       }
       await route.fulfill({ response });
     } finally {
@@ -51,12 +48,7 @@ async function watchGets(page: Page, under: string) {
   };
   await page.route(
     (url) => url.pathname.startsWith(under),
-    async (route) => {
-      // 처리기의 일은 그 결과를 `end`가 받는다. Playwright는 처리기가 던진 오류를 시험 밖의 오류로 다시 던지므로 처리기는 그 끝만 기다린다.
-      const work = answer(route);
-      handled.push(() => work);
-      await settled(work);
-    }
+    routes.handler(answer)
   );
   return {
     maxInFlight: () => maxInFlight,
@@ -64,9 +56,7 @@ async function watchGets(page: Page, under: string) {
     hold(path: string) {
       let held!: () => void;
       const reached = new Promise<void>((resolve) => (held = resolve));
-      let release!: () => void;
-      const released = new Promise<void>((resolve) => (release = resolve));
-      releases.push(release);
+      const { released, release } = routes.hold();
       holding = { path, held, released };
       return {
         /** 그 GET을 붙잡을 때까지(상한 `leadRun`). */
@@ -79,18 +69,8 @@ async function watchGets(page: Page, under: string) {
         release,
       };
     },
-    /** 붙잡은 응답을 모두 풀고 route를 뗀다(새 처리기는 생기지 않는다). 진행 중인 것까지 모든 처리기의 결과를 상한 안에서 본다(실패는 이 시험의 실패). */
-    end: async () => {
-      releases.forEach((release) => release());
-      await within(
-        Promise.all([
-          page.unrouteAll({ behavior: "wait" }),
-          attemptAll(handled, "a GET route handler failed"),
-        ]),
-        leadRun.timeout,
-        "the GET route handlers did not end"
-      );
-    },
+    /** 붙잡은 응답을 모두 풀고 route를 뗀 뒤, 떼기와 모든 처리기의 결과를 저마다 상한 안에서 확인한다(확인된 실패와 끝나지 않은 일을 함께 알린다. 실패는 이 시험의 실패). */
+    end: () => routes.end(leadRun.timeout, "the GET routes"),
   };
 }
 
