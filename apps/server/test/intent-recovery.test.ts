@@ -23,6 +23,7 @@ import {
   type Database,
 } from "@babojubot/db";
 import { createGate } from "@babojubot/runtime/testing";
+import { within } from "@babojubot/process/test-support";
 import {
   failArtifactRecord,
   insertCompletedIntent,
@@ -38,7 +39,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { startServer, type RunningServer } from "../src/index.ts";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { calls, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
-import { startTestServer, type TestServer } from "./support.ts";
+import {
+  eventuallyMs,
+  serverStopMs,
+  startTestServer,
+  type TestServer,
+} from "./support.ts";
 import {
   folderCleanup,
   withCleanup,
@@ -82,7 +88,12 @@ vi.mock("@babojubot/db", async (original) => {
 let t: TestServer | undefined;
 let restarted: RunningServer | undefined;
 let root = "";
-afterEach(() => {
+/**
+ * 시험이 제품 콜백(대역) 안에서 기다리게 할 gate. 지금은 본문이 `open`을 불러야만 열린다(본문 성공 길에만 둔 해제).
+ */
+const heldGate = () => createGate();
+/** 이 파일 시험의 정리. afterEach가 부르고, 정리 순서를 보는 시험은 직접 부른다(그 뒤의 afterEach는 할 것이 없다). */
+const closeAll = () => {
   vi.restoreAllMocks();
   vanished.ids.clear();
   vanished.wakeKinds.clear();
@@ -97,7 +108,8 @@ afterEach(() => {
   folder.own(() => first?.close());
   folder.own(() => again?.close());
   return folder.cleanUp();
-});
+};
+afterEach(closeAll);
 
 const http = (base: () => string) => {
   const request = async (
@@ -802,6 +814,36 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       return agentId === leadId ? around(call) : call();
     });
   };
+
+  it("opens a gate the test held in the request assembly before closing the servers, even when the test body never opens it", async () => {
+    const { org, held, restart, db } = await heldLead("열지 않은 gate 조직");
+    await acceptIntent(
+      db,
+      { id: held.identity.runId },
+      draft("send_message", { body: "열지 않은 답장" }, "k-unopened")
+    );
+    const assembling = heldGate();
+    let resumed = false;
+    onLeadAssemble(org.lead.id, async (real) => {
+      await assembling.wait(new AbortController().signal);
+      resumed = true;
+      return real();
+    });
+    await restart(undefined, { drain: false });
+    await within(
+      assembling.reached,
+      eventuallyMs,
+      "the Lead's request assembly was not held"
+    );
+    // 본문이 실패해 gate를 열지 못한 길과 같다. 서버 끄기는 붙잡힌 요청 조립을 기다리므로, 정리가 서버를 닫기 전에 gate를 열어야
+    // 정리가 끝난다(PR #310 외부 리뷰 2회차 STD-1-R2).
+    await within(
+      closeAll(),
+      serverStopMs,
+      "closing the servers with the request assembly held did not finish"
+    );
+    expect(resumed).toBe(true);
+  });
 
   it("keeps the recovery delivery when building the model request fails after settlement, blocks at the limit, and delivers it after the owner's retry", async () => {
     const { agents, org, held, api, restart, db } =
