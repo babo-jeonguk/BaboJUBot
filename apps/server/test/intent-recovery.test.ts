@@ -1023,6 +1023,25 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
     await restarted!.drain();
     // 다시 읽지 못한 사유를 앞서 읽은 값으로 대신하지 않으므로 모델은 불리지 않는다.
     expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
+    // 사용자가 복구 재시도를 골라도 사유를 다시 읽지 못하면 막힘을 풀지 않은 채 다시 막힌다("복구됨" 뒤 "막힘"이 아니다).
+    expect(
+      (
+        await api.request(
+          "POST",
+          `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
+          {}
+        )
+      ).status
+    ).toBe(200);
+    await restarted!.drain();
+    expect((await api.agent(org.id, org.lead.id)).recovery).toMatchObject({
+      state: "blocked",
+      reason: "inconsistent_record",
+    });
+    const types = (await api.events(org.id)).map((e) => e.type);
+    expect(types).toContain("agent.recovery_retried");
+    expect(types).not.toContain("agent.recovery_resolved");
+    expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
   });
 
   it("returns the first result to a concurrent retransmission whose file read starts before the first acceptance and ends after the file is gone", async () => {
