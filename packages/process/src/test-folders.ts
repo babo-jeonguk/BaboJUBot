@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach } from "vitest";
+import { afterEach, beforeEach, onTestFinished } from "vitest";
 import { callAttribution } from "./call-arming-support.ts";
 import { removeFolderWithin } from "./test-cleanup.ts";
 import { settledWithin, within, withinDeadline } from "./within-support.ts";
@@ -421,8 +421,9 @@ export function testFolders(
 export function drivenTestFolders(options?: Parameters<typeof testFolders>[1]) {
   // 소유자는 만들 때 hook을 바로 부른다.
   let cleanup!: () => Promise<void>;
-  const folders = testFolders((run) => {
+  const folders = testFolders((run, timeout) => {
     cleanup = run;
+    onTestFinished(run, timeout);
   }, options);
   return {
     ...folders,
