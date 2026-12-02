@@ -42,8 +42,8 @@ import { calls, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import {
   eventuallyMs,
   heldOrEnded,
-  serverStopMs,
   startTestServer,
+  stopWithin,
   type TestServer,
 } from "./support.ts";
 import {
@@ -142,7 +142,10 @@ const heldGate = () => {
   heldGates.push(gate);
   return gate;
 };
-/** 이 파일 시험의 정리. afterEach가 부르고, 정리 순서를 보는 시험은 직접 부른다(그 뒤의 afterEach는 할 것이 없다). */
+/**
+ * 이 파일 시험의 정리. afterEach가 부르고, 정리 순서를 보는 시험은 본문에서 직접 불러 그 결과를 끝까지 받는다(`withCleanup`, 그 뒤의
+ * afterEach는 할 것이 없다). 실패를 모으는 사슬이라 바깥 시한으로 감싸지 않는다.
+ */
 const closeAll = () => {
   vi.restoreAllMocks();
   vanished.ids.clear();
@@ -156,11 +159,15 @@ const closeAll = () => {
   restarted = undefined;
   root = "";
   // 두 서버가 같은 폴더를 쓴다. 다시 띄운 서버부터 둘 다 닫기를 시도하고, 모두 닫혔을 때만 폴더를 지운다.
+  // 단계마다 제 상한(`stopWithin`, 시험 서버의 `close`, `removeFolderWithin`)을 두고, 이 사슬 전체에는 시한을 씌우지 않는다
+  // (CODING_STANDARDS.md#정리).
   const folder = folderCleanup(async () => {
     if (dir) await removeFolderWithin(dir);
   });
   folder.own(() => first?.close());
-  folder.own(() => again?.close());
+  folder.own(async () => {
+    if (again) await stopWithin(again, "the restarted server");
+  });
   // 붙잡은 gate는 서버 닫기보다 먼저 연다(마지막에 맡겨 역순으로 맨 먼저 돈다). 서버 끄기는 그 gate에 걸린 일을 기다린다.
   folder.own(() => {
     for (const gate of gates) gate.open();
@@ -894,10 +901,10 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       draft("send_message", { body: "열지 않은 답장" }, "k-unopened")
     );
     const assembling = heldGate();
-    let resumed = false;
+    const resumed = Promise.withResolvers<void>();
     onLeadAssemble(org.lead.id, async (real) => {
       await assembling.wait(neverAborted);
-      resumed = true;
+      resumed.resolve();
       return real();
     });
     await restart(undefined, { drain: false });
@@ -907,13 +914,20 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       "the Lead's request assembly was not held"
     );
     // 본문이 실패해 gate를 열지 못한 길과 같다. 서버 끄기는 붙잡힌 요청 조립을 기다리므로, 정리가 서버를 닫기 전에 gate를 열어야
-    // 정리가 끝난다(PR #310 외부 리뷰 2회차 STD-1-R2).
-    await within(
-      closeAll(),
-      serverStopMs,
-      "closing the servers with the request assembly held did not finish"
-    );
-    expect(resumed).toBe(true);
+    // 한다(PR #310 외부 리뷰 2회차 STD-1-R2). 보는 것은 붙잡힌 콜백이 다시 움직이는 신호 하나이고 상한은 거기에만 둔다. 시작한
+    // 정리의 결과는 바깥 시한 없이 이 시험이 끝까지 받는다(단계마다 상한, 외부 리뷰 3회차 STD-1-R3). 관찰이 끝난 뒤 시험도 gate를
+    // 열어, 정리가 열지 못한 길에서도 그 정리가 서버를 닫고 끝난다. 이 열기는 관찰 뒤에만 돌아 정리가 여는지를 가리지 않는다(`defer`는
+    // 역순: 열기 → 정리 결과).
+    await withCleanup(async (defer) => {
+      const closing = awaitedLater(closeAll());
+      defer(() => closing);
+      defer(() => assembling.open());
+      await within(
+        resumed.promise,
+        eventuallyMs,
+        "closing the servers did not let the held request assembly go"
+      );
+    });
   });
 
   it("keeps the recovery delivery when building the model request fails after settlement, blocks at the limit, and delivers it after the owner's retry", async () => {
