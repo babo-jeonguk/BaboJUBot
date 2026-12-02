@@ -270,9 +270,8 @@ export function admitsRuns(stage: LifecycleStage): boolean {
 }
 
 /** `admitsRuns`가 거부하는 단계(db의 SQL 조건이 씀). */
-export const runBlockingStages = lifecycleStages.filter(
-  (stage) => !admitsRuns(stage)
-);
+export const runBlockingStages: readonly LifecycleStage[] =
+  lifecycleStages.filter((stage) => !admitsRuns(stage));
 
 /**
  * 실행 시도 하나가 받을 대기 깨우기(저장 순서). 보통은 대기 깨우기를 모두 합친다.

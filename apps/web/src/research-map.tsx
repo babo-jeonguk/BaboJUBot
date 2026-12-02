@@ -7,7 +7,8 @@ import "@xyflow/react/dist/style.css";
 import "./research-map.css";
 import dagre from "@dagrejs/dagre";
 import {
-  ownerMapEditStages,
+  acceptsOwnerMapEdit,
+  isDiscarded,
   researchNodeWorkStatuses,
   settled,
   type Agent,
@@ -97,7 +98,7 @@ const kindTones = [
 ];
 const linkColors = ["#059669", "#e11d48", "#64748b", "#d97706", "#0284c7"];
 const shortId = (id: string) => id.slice(0, 8);
-const discarded = (n: ResearchNode) => n.status === "discarded";
+const discarded = (n: ResearchNode) => isDiscarded(n.status);
 
 const problemText: Partial<Record<OrgToolErrorCode | "stage_closed", string>> =
   {
@@ -271,7 +272,7 @@ export function ResearchMapScreen({
     <ReactFlowProvider>
       <MapWorkspace
         orgId={orgId}
-        canEdit={(ownerMapEditStages as readonly string[]).includes(stage)}
+        canEdit={acceptsOwnerMapEdit(stage)}
         agents={agents}
         index={index}
       />

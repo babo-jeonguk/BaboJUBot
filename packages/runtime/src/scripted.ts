@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  approves,
   isOrgToolRead,
   resultArtifactsMax,
   type AddWorkerResult,
@@ -557,7 +558,7 @@ export function demoLeadScript(request: RunRequest): Script {
     (r) =>
       r.kind === "approval_decision" &&
       r.approvalKind === "initial_research" &&
-      r.decision === "approve"
+      approves(r.decision)
   );
   const workerRequest = messages
     .map((m) => workerRequestPattern.exec(m))

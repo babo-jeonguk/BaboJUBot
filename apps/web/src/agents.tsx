@@ -2,6 +2,8 @@ import {
   heartbeatIntervalMaxMinutes,
   heartbeatIntervalSchema,
   isClosedStage,
+  isPausedStage,
+  runEnded,
   sameProviderChoice,
   type Agent,
   type AgentDetail,
@@ -9,7 +11,6 @@ import {
   type InstructionKind,
   type IntentOutcome,
   type LifecycleStage,
-  type RunStatus,
   type RunSummary,
   type Usage,
   type WakeReason,
@@ -62,19 +63,6 @@ import {
 } from "./ui.tsx";
 
 export const roleLabel = { lead: "Research Lead", worker: "작업자" } as const;
-
-/** 실행 시도 상태마다 여기서 끝났는지 정한다. 실행 중만 아직 끝나지 않았다. */
-function runEnded(status: RunStatus): boolean {
-  switch (status) {
-    case "running":
-      return false;
-    case "completed":
-    case "failed":
-    case "cancelled":
-    case "server_restart":
-      return true;
-  }
-}
 
 /** 실행 의도의 정산 결과마다 여기서 거절 사유 꼬리를 정한다. 거절만 사유를 붙인다. */
 function refusalNote(outcome: IntentOutcome): string {
@@ -463,7 +451,7 @@ function HeartbeatSettings({
   const changed =
     enabled !== saved.enabled || minutes !== saved.intervalMinutes;
   const closed = stage !== undefined && isClosedStage(stage);
-  const held = agent.paused || stage === "paused";
+  const held = agent.paused || (stage !== undefined && isPausedStage(stage));
   const edit = (next: Partial<{ enabled: boolean; interval: string }>) =>
     setDraft({ enabled, interval, ...next });
   const save = () =>

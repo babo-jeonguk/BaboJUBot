@@ -24,6 +24,20 @@ export const researchNodeStatuses = [
 ] as const;
 export const researchNodeStatusSchema = z.enum(researchNodeStatuses);
 export type ResearchNodeStatus = z.infer<typeof researchNodeStatusSchema>;
+
+/** 폐기된 노드인가. 노드 상태가 늘면 이 switch가 답을 정한다. */
+export function isDiscarded(status: ResearchNodeStatus): boolean {
+  switch (status) {
+    case "discarded":
+      return true;
+    case "proposed":
+    case "in_progress":
+    case "done":
+    case "rejected":
+      return false;
+  }
+}
+
 /** 수정으로 고를 수 있는 상태. 폐기는 폐기 명령으로만 한다. */
 export const researchNodeWorkStatusSchema = researchNodeStatusSchema.exclude([
   "discarded",
@@ -34,14 +48,23 @@ export type ResearchNodeWorkStatus = z.infer<
 export const researchNodeWorkStatuses = researchNodeWorkStatusSchema.options;
 
 /**
- * 사용자가 연구 지도를 편집할 수 있는 조직 단계: 초기 연구 승인 뒤, 최종 완료·중단 전. 에이전트의 지도 쓰기 도구는
- * 다른 쓰기 도구처럼 `연구 진행`에서만 열린다(`orgTools`).
+ * 사용자가 연구 지도를 편집할 수 있는 조직 단계인가: 초기 연구 승인 뒤, 최종 완료·중단 전. 에이전트의 지도 쓰기 도구는
+ * 다른 쓰기 도구처럼 `연구 진행`에서만 열린다(`orgTools`). 단계가 늘면 이 switch가 답을 정한다.
  */
-export const ownerMapEditStages = [
-  "researching",
-  "paused",
-  "result_review",
-] as const satisfies readonly LifecycleStage[];
+export function acceptsOwnerMapEdit(stage: LifecycleStage): boolean {
+  switch (stage) {
+    case "researching":
+    case "paused":
+    case "result_review":
+      return true;
+    case "goal_setting":
+    case "planning":
+    case "awaiting_approval":
+    case "completed":
+    case "stopped":
+      return false;
+  }
+}
 
 /** 노드 생성. 주 부모는 선택이며 같은 조직의 폐기되지 않은 노드여야 한다. */
 export const createResearchNodeInputSchema = z.strictObject({

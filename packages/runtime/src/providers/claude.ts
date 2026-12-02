@@ -321,8 +321,8 @@ export function createClaudeProvider(
   };
 }
 
-/** 이전 세션으로 시작조차 못했는가: 갈래마다 여기서 정한다. */
-function startFailed(stopReason: RunStopReason): boolean {
+/** 실행 시도가 실패로 끝났는가. 시작조차 못 했는지는 부르는 쪽의 `!ready`가 본다. 갈래마다 여기서 정한다. */
+function endedInFailure(stopReason: RunStopReason): boolean {
   switch (stopReason) {
     case "failed":
       return true;
@@ -661,7 +661,7 @@ async function executeClaude(
       // 문구에 기대지 않는다. 이전 세션으로 시작조차 못 했으면 새 세션으로 한 번 다시 시도한다.
       if (
         !ready &&
-        startFailed(result.stopReason) &&
+        endedInFailure(result.stopReason) &&
         request.previousSession &&
         !maintenance &&
         result.errorCode !== "login_required"

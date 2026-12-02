@@ -1,7 +1,6 @@
 import {
-  ownerMapEditStages,
+  isDiscarded,
   type FlowKind,
-  type LifecycleStage,
   type MapActor,
   type NewEvent,
   type ResearchLink,
@@ -28,10 +27,6 @@ export type MapRuleProblem =
   | "primary_parent_exists"
   | "node_discarded"
   | "task_already_linked";
-
-/** 사용자 지도 편집을 받는 단계인가(contracts `ownerMapEditStages`). */
-export const acceptsOwnerMapEdit = (stage: LifecycleStage) =>
-  (ownerMapEditStages as readonly LifecycleStage[]).includes(stage);
 
 /** 편집자. 사용자 편집은 그 조직의 Lead를 깨운다. */
 export type MapEditor =
@@ -340,19 +335,6 @@ export function planTaskNodeLink(
 }
 
 // ---------- 내부 ----------
-
-/** 버린 노드인가. 이 파일의 판정이 같은 물음을 여기서 묻고, 상태가 늘면 이 switch가 답을 정한다. */
-function isDiscarded(status: ResearchNodeStatus): boolean {
-  switch (status) {
-    case "discarded":
-      return true;
-    case "rejected":
-    case "in_progress":
-    case "proposed":
-    case "done":
-      return false;
-  }
-}
 
 /** `candidate`가 `nodeId` 자신이거나 그 후손인가. 주 연결을 위로 따라간다. */
 function isSelfOrDescendant(

@@ -27,8 +27,8 @@ import { refused, stored, type Stored } from "./stored.ts";
 
 export type ControlRefusal = "organization_closed" | "not_found";
 
-/** 조직 명령이 실행 시도 취소를 요구하는지 갈래마다 여기서 정한다. */
-function cancelsRuns(command: OrganizationCommand): boolean {
+/** 조직 명령이 진행 중 실행 시도를 잠그는가. 복구 재시도도 지금처럼 잠근다. 갈래마다 여기서 정한다. */
+function locksRunningRuns(command: OrganizationCommand): boolean {
   switch (command) {
     case "resume":
       return false;
@@ -62,7 +62,7 @@ export async function controlOrganization(
   return db.transaction(async (tx) => {
     const org = await lockOrganization(tx, organizationId);
     if (!org) return refused("not_found");
-    const running = cancelsRuns(command)
+    const running = locksRunningRuns(command)
       ? await lockCancellableRuns(tx, eq(runs.organizationId, organizationId))
       : [];
     const plan = planOrganizationControl(org, command, running);
@@ -84,8 +84,8 @@ export async function controlOrganization(
   });
 }
 
-/** 에이전트 명령이 실행 시도 취소를 요구하는지 갈래마다 여기서 정한다. */
-function cancelsAgentRun(command: AgentCommand): boolean {
+/** 에이전트 명령이 진행 중 실행 시도를 잠그는가. 복구 재시도도 지금처럼 잠근다. 갈래마다 여기서 정한다. */
+function locksRunningRun(command: AgentCommand): boolean {
   switch (command) {
     case "resume":
       return false;
@@ -137,7 +137,7 @@ export async function controlAgent(
       )
       .for("no key update");
     if (!agent) return refused("not_found");
-    const [running] = cancelsAgentRun(command)
+    const [running] = locksRunningRun(command)
       ? await lockCancellableRuns(tx, eq(runs.agentId, agentId))
       : [];
     const plan = planAgentControl(agent, org.stage, command, running ?? null);

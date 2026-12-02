@@ -1,4 +1,4 @@
-import type { OrgToolName } from "@babojubot/contracts";
+import { runEnded, type OrgToolName } from "@babojubot/contracts";
 import {
   hasRunningMaintenance,
   cancelSessionMaintenance,
@@ -12,7 +12,6 @@ import type {
   RunCancelReason,
   RunContextResponse,
   RunResult,
-  RunStatus,
   WakeReason,
 } from "@babojubot/contracts";
 import {
@@ -198,19 +197,6 @@ export async function claimNextRun(
  */
 export type RunEnding = "ended" | "already_ended";
 
-/** 실행 시도가 이미 끝났는지 갈래마다 여기서 정한다. */
-function hasEnded(status: RunStatus): boolean {
-  switch (status) {
-    case "running":
-      return false;
-    case "completed":
-    case "failed":
-    case "cancelled":
-    case "server_restart":
-      return true;
-  }
-}
-
 /**
  * 종료 결과를 저장한다. 상태·사용량·다음 세션·Event를 한 transaction에 남기고 commit 뒤 할 일(Event 알리기·자리가 난 연결 촉진)을 돌려준다.
  * 이미 끝난 실행 시도면 아무것도 바꾸지 않고 Event 없이 자리 촉진만 돌려준다. 없는 실행 시도는 `not_found`다.
@@ -230,7 +216,7 @@ export async function finishRun(
     const locked = await lockEndingRun(tx, runId);
     if (locked === "not_found") return refused(locked);
     const { agent, run } = locked;
-    if (hasEnded(run.status)) return alreadyEnded(run);
+    if (runEnded(run.status)) return alreadyEnded(run);
     const held = await tx
       .select({ id: wakes.id, kind: wakes.kind })
       .from(wakes)
@@ -347,7 +333,7 @@ export async function interruptRun(
     const locked = await lockEndingRun(tx, runId);
     if (locked === "not_found") return refused(locked);
     const { agent, run } = locked;
-    if (hasEnded(run.status)) return alreadyEnded(run);
+    if (runEnded(run.status)) return alreadyEnded(run);
     const held = await tx
       .select({ id: wakes.id, kind: wakes.kind })
       .from(wakes)
@@ -408,7 +394,7 @@ export async function endRunBeforeModel(
     const locked = await lockEndingRun(tx, runId);
     if (locked === "not_found") return refused(locked);
     const { agent, run } = locked;
-    if (hasEnded(run.status)) return alreadyEnded(run);
+    if (runEnded(run.status)) return alreadyEnded(run);
     const held = await tx
       .select({ id: wakes.id, kind: wakes.kind })
       .from(wakes)

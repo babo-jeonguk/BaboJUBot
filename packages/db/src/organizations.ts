@@ -1,5 +1,6 @@
 import {
   defaultAgentAppearance,
+  isPausedStage,
   type Event,
   type Organization,
   type OrganizationDetail,
@@ -174,7 +175,7 @@ export async function loadResearchDestinations(
     .from(organizations)
     .where(eq(organizations.id, organizationId));
   if (!row) return undefined;
-  const stage = row.stage === "paused" ? row.pausedFrom : row.stage;
+  const stage = isPausedStage(row.stage) ? row.pausedFrom : row.stage;
   return stage !== null && relaysDestinations(stage)
     ? storedDestinations(row.destinations)
     : [];

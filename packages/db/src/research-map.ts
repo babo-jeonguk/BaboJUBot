@@ -1,18 +1,18 @@
-import type {
-  CreateResearchNodeInput,
-  Event,
-  MapActor,
-  OrgToolName,
-  ResearchLink,
-  ResearchMap,
-  ResearchMapEdit,
-  ResearchNode,
-  ResearchNodeDetail,
-  Task,
-  UpdateResearchNodeInput,
-} from "@babojubot/contracts";
 import {
   acceptsOwnerMapEdit,
+  type CreateResearchNodeInput,
+  type Event,
+  type MapActor,
+  type OrgToolName,
+  type ResearchLink,
+  type ResearchMap,
+  type ResearchMapEdit,
+  type ResearchNode,
+  type ResearchNodeDetail,
+  type Task,
+  type UpdateResearchNodeInput,
+} from "@babojubot/contracts";
+import {
   findLead,
   planDiscard,
   planLinkAddition,

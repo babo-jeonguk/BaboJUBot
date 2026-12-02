@@ -137,11 +137,14 @@ function addWorkerHttpStatus(
   }
 }
 
-/** 이 도구가 수락 때 원본 자료를 고정하는가: 도구가 늘면 여기서 정한다. */
-function fixesSource(name: OrgToolName): boolean {
+/** 수락 때 원본 자료를 고정하는 도구의 입력. 도구가 늘면 여기서 정한다. */
+function artifactInput(
+  name: OrgToolName,
+  input: unknown
+): OrgToolParsedInput<"record_artifact"> | undefined {
   switch (name) {
     case "record_artifact":
-      return true;
+      return input as OrgToolParsedInput<"record_artifact">;
     case "get_run_context":
     case "send_message":
     case "get_message":
@@ -173,7 +176,7 @@ function fixesSource(name: OrgToolName): boolean {
     case "submit_result":
     case "write_memory":
     case "recall_memory":
-      return false;
+      return undefined;
   }
 }
 
@@ -721,8 +724,8 @@ export function orgToolsRouter({
     run: ActiveRun,
     input: unknown
   ): Promise<Prepared> => {
-    if (!fixesSource(name)) return { kind: "ready", source: null };
-    const artifact = input as OrgToolParsedInput<"record_artifact">;
+    const artifact = artifactInput(name, input);
+    if (artifact === undefined) return { kind: "ready", source: null };
     if (!(await taskInOrganization(db, run.organizationId, artifact.taskId))) {
       return {
         kind: "refused",
@@ -760,8 +763,7 @@ export function orgToolsRouter({
     if (input === undefined)
       return { kind: "blocked", reason: "inconsistent_record" };
     if (
-      fixesSource(name) &&
-      (input as { path?: string }).path !== undefined &&
+      artifactInput(name, input)?.path !== undefined &&
       (intent.source === null || intent.source === undefined)
     )
       return { kind: "blocked", reason: "missing_source" };

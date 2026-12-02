@@ -41,6 +41,19 @@ export const runStatuses = [
 export const runStatusSchema = z.enum(runStatuses);
 export type RunStatus = z.infer<typeof runStatusSchema>;
 
+/** 실행 시도가 끝났는가. 상태가 늘면 이 switch가 답을 정한다. */
+export function runEnded(status: RunStatus): boolean {
+  switch (status) {
+    case "running":
+      return false;
+    case "completed":
+    case "failed":
+    case "cancelled":
+    case "server_restart":
+      return true;
+  }
+}
+
 /** 저장한 실행 시도 종료 사유: 프로바이더의 종료 사유와 서버 재시작. */
 export const runEndReasonSchema = runStatusSchema.exclude(["running"]);
 export type RunEndReason = z.infer<typeof runEndReasonSchema>;

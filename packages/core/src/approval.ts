@@ -1,5 +1,6 @@
 import {
   approvalKindDecisions,
+  approves,
   explicitProposedChoice,
   sameProviderChoice,
   proposedWorkers,
@@ -398,15 +399,4 @@ export function planApprovalDecision(
       },
     },
   };
-}
-
-/** 결정마다 승인인지 갈래마다 여기서 정한다. */
-function approves(decision: ApprovalDecision): boolean {
-  switch (decision) {
-    case "approve":
-      return true;
-    case "reject":
-    case "request_changes":
-      return false;
-  }
 }

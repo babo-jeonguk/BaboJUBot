@@ -167,6 +167,17 @@ export const approvalDecisions = [
 export const approvalDecisionSchema = z.enum(approvalDecisions);
 export type ApprovalDecision = z.infer<typeof approvalDecisionSchema>;
 
+/** 승인하는 결정인가. 결정이 늘면 이 switch가 답을 정한다. */
+export function approves(decision: ApprovalDecision): boolean {
+  switch (decision) {
+    case "approve":
+      return true;
+    case "reject":
+    case "request_changes":
+      return false;
+  }
+}
+
 /** 종류마다 사용자가 내릴 수 있는 결정. 작업자 추가에는 수정 요청이 없다. */
 export const approvalKindDecisions = {
   initial_research: approvalDecisions,
@@ -191,11 +202,11 @@ export const decideApprovalInputSchema = z
       .max(maxProposedWorkers)
       .optional(),
   })
-  .refine((input) => input.decision === "approve" || !!input.note, {
+  .refine((input) => approves(input.decision) || !!input.note, {
     message: "반려와 수정 요청에는 사유가 필요하다",
     path: ["note"],
   })
-  .refine((input) => input.decision === "approve" || !input.choices, {
+  .refine((input) => approves(input.decision) || !input.choices, {
     message: "프로바이더·모델은 승인할 때만 정한다",
     path: ["choices"],
   });

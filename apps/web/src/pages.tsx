@@ -238,7 +238,7 @@ function OrganizationDashboard({ org }: { org: OrganizationDetail }) {
           <span
             data-testid="org-stage"
             title={
-              org.stage === "paused" && org.pausedFrom
+              isPausedStage(org.stage) && org.pausedFrom
                 ? `${stageLabel[org.pausedFrom]}에서 멈춤`
                 : undefined
             }

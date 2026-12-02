@@ -1,6 +1,8 @@
 import {
   approvalKindDecisions,
+  approves,
   decisionNoteMaxLength,
+  isPausedStage,
   proposedWorkers,
   sameProviderChoice,
   type Approval,
@@ -59,17 +61,6 @@ export const approvalKindHint: Record<ApprovalKind, string> = {
   initial_research: "계획·팀·연구 환경 명세를 검토하고 결정하세요.",
   add_worker: "추가할 작업자의 Role과 받을 사본을 검토하고 결정하세요.",
 };
-
-/** 승인 결정마다 여기서 승인하는 결정인지 정한다. 승인만 참이다. */
-function approves(decision: ApprovalDecision): boolean {
-  switch (decision) {
-    case "approve":
-      return true;
-    case "reject":
-    case "request_changes":
-      return false;
-  }
-}
 
 /** 결정한 승인 요청의 상태마다 여기서 결정 뒤 안내를 정한다. 승인되면 팀으로, 아니면 되돌아간 곳을 적는다. */
 function decisionOutcome(approval: Approval, orgId: string): ReactNode {
@@ -628,7 +619,7 @@ function DecisionForm({
   const closed = changesStage && stage === "stopped";
   const notice = closed
     ? closedOrganizationNotice
-    : stage !== "paused"
+    : stage === undefined || !isPausedStage(stage)
       ? null
       : changesStage
         ? "조직이 일시정지 중입니다 · 결정하면 재개"

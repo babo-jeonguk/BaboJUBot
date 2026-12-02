@@ -60,7 +60,7 @@ function receiptNote(status: ResultSubmissionStatus): string {
   }
 }
 
-/** 조직 단계마다 여기서 결과 결정을 거부하는지 정한다. 중단된 조직만 거부한다. */
+/** 결과 결정 폼을 잠그는 단계: 지금 결과를 단계마다 여기서 정한다. */
 function refusesDecision(stage: LifecycleStage | undefined): boolean {
   switch (stage) {
     case "stopped":
