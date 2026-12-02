@@ -18,7 +18,8 @@ export function routeWork(page: Page) {
     handler:
       (work: (route: Route) => Promise<void>) =>
       async (route: Route): Promise<void> => {
-        const done = work(route);
+        // 일이 Promise를 만들기 전에 동기로 던져도 그 실패는 결과로 받는다(처리기가 던지면 Playwright가 시험을 곧바로 끝낸다).
+        const done = Promise.resolve().then(() => work(route));
         const request = route.request();
         works.push({
           work: done,
@@ -27,8 +28,8 @@ export function routeWork(page: Page) {
         await settled(done);
       },
     /**
-     * 처리기가 요청을 붙잡아 둘 gate. 시험이 `release`를 부르거나 `end`가 놓아 준다. 처리기는 `released()`를 그 자리에서 기다린다:
-     * gate는 이 파일에서 만들어 거절할 수 없음이 보이고, 다른 파일이 Promise로 받아 담아 두면 lint가 거절할 수 있는 Promise로 본다.
+     * 처리기가 요청을 붙잡아 둘 gate. 시험이 `release`를 부르거나 `end`가 놓아 준다. 처리기는 기다리는 자리에서 `released()`를 부른다
+     * (`createGate().wait()`처럼 기다리는 쪽이 받는 gate). gate는 resolve만 쓰는 Promise라 거절하지 않는다.
      */
     hold() {
       let release!: () => void;
