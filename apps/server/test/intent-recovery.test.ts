@@ -159,8 +159,9 @@ const closeAll = () => {
   restarted = undefined;
   root = "";
   // 두 서버가 같은 폴더를 쓴다. 다시 띄운 서버부터 둘 다 닫기를 시도하고, 모두 닫혔을 때만 폴더를 지운다.
-  // 단계마다 제 상한(`stopWithin`, 시험 서버의 `close`, `removeFolderWithin`)을 두고, 이 사슬 전체에는 시한을 씌우지 않는다
-  // (CODING_STANDARDS.md#정리).
+  // 이 사슬 전체에는 시한을 씌우지 않는다(CODING_STANDARDS.md#정리). 폴더 지우기는 제 상한(`removeFolderWithin`)이 있고, 두 서버
+  // 끄기는 같은 공용 길(`stopWithin`, 시험 서버의 `close`도 `stopOnce`로 거침)로 끝난다. 제품 서버 `stop`은 단계마다 상한이 없어
+  // `stopWithin`도 모으는 `close`를 감싼다. 그 공용 길은 #270 PR 5가 고친다(상한 뒤의 늦은 실패, 멈춘 단계).
   const folder = folderCleanup(async () => {
     if (dir) await removeFolderWithin(dir);
   });
@@ -311,7 +312,7 @@ async function heldLead(
     between?: () => Promise<void>,
     { drain = true }: { drain?: boolean } = {}
   ) => {
-    if (restarted) await restarted.close();
+    if (restarted) await stopWithin(restarted, "the restarted server");
     else await t!.stopServer();
     await between?.();
     restarted = await startServer({
