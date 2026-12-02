@@ -412,3 +412,20 @@ export function testFolders(
     },
   };
 }
+
+/**
+ * 정리를 시험이 직접 부르는 소유자(소유자 자체나 그 위의 도움을 시험할 때). 본문이 정리를 부르기 전에 실패해도 얻은 것이 남지 않게, 같은
+ * 정리를 그 시험의 끝에도 러너에 건다(이미 돈 정리는 맡은 것이 없어 다시 돌아도 아무것도 하지 않는다). 그 정리를 받는 쪽은 러너이고
+ * 러너 시한은 없다(`Hook`): 다른 소유자의 놓기로 맡기면 모으는 정리 사슬 전체가 그 놓기의 기한 아래에 놓인다.
+ */
+export function drivenTestFolders(options?: Parameters<typeof testFolders>[1]) {
+  // 소유자는 만들 때 hook을 바로 부른다.
+  let cleanup!: () => Promise<void>;
+  const folders = testFolders((run) => {
+    cleanup = run;
+  }, options);
+  return {
+    ...folders,
+    cleanup: () => cleanup(),
+  };
+}
