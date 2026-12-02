@@ -78,6 +78,11 @@ export function testFolders(
     lateFailure?: (failure: Error) => void;
   } = {}
 ) {
+  /** 쓰는 것을 놓는 함수 놓기(폴더 지우기·스스로 끝나는 획득은 놓기 실행이 없다). */
+  type ReleaseFunction = (
+    acquired: unknown,
+    deadline: Deadline
+  ) => Promise<unknown>;
   /**
    * 등록한 획득 하나. `outcome`은 획득이 끝난 때 선다(정리가 시한을 넘긴 뒤에 끝난 것은 놓지 않는다). `unreceived`는 부른 쪽의 상한
    * (`within`)이 획득의 끝보다 먼저 끝났다는 표시다: 그 뒤의 획득 실패는 정리가 알린다.
@@ -86,7 +91,7 @@ export function testFolders(
     acquiring: Promise<unknown>;
     // 획득마다 값의 형이 다르다. 등록할 때 형이 맞춘 놓기를 값의 형을 지우고 담는다(`"remove folder"`는 문자열 값만 받았다).
     release:
-      | ((acquired: unknown, deadline: Deadline) => Promise<unknown>)
+      | ReleaseFunction
       | "remove folder"
       | "ends by itself"
       | { removeFolders: (acquired: unknown) => readonly string[] };
@@ -95,6 +100,8 @@ export function testFolders(
       | { acquired: true; value: unknown }
       | { acquired: false; failure: unknown };
     unreceived?: true;
+    /** 이 획득의 놓기 실행(한 번만). 시험이 중간에 끝을 청했으면(`end`) 그때 시작하고, 정리는 같은 실행의 결과를 받는다. */
+    ending?: Promise<unknown>;
   };
   /** 정리 한 회차가 맡은 것. `closed`는 그 정리가 시작됐다는 표시다. */
   type Round = {
@@ -102,6 +109,10 @@ export function testFolders(
     entries: Entry[];
     armings: (() => void)[];
   };
+  const hasReleaseFunction = (
+    entry: Entry
+  ): entry is Entry & { release: ReleaseFunction } =>
+    typeof entry.release === "function";
   const opened = (): Round => ({ closed: false, entries: [], armings: [] });
   let round = opened();
   // 획득의 시작은 그 회차의 문맥에서 돈다. 그 시작이 일으킨 늦은 일(제품이 늦게 띄운 트리 등)은 다음 회차가 열렸어도 자기 회차를 찾아,
@@ -138,6 +149,19 @@ export function testFolders(
   };
   /** 시작이 Promise를 돌려준 획득과 그 항목. 부른 쪽의 상한 있는 기다림(`within`)이 그 획득을 찾는다. */
   const byStarted = new WeakMap<Promise<unknown>, Entry>();
+  /** 시작이 동기로 돌려준 객체(프로그램·트리 등)와 그 항목. 시험이 그 값으로 끝을 청한다(`end`). */
+  const bySyncValue = new WeakMap<object, Entry>();
+  /** 얻은 것을 놓는다(항목마다 한 번). 놓기 하나에 기한 하나를 준다. 시험의 `end`와 정리가 같은 실행을 받는다. */
+  const releaseOnce = (
+    entry: Entry & { release: ReleaseFunction },
+    value: unknown
+  ) =>
+    (entry.ending ??= withinDeadline(
+      stopTimeoutMs,
+      `${entry.what} did not stop`,
+      (deadline) => entry.release(value, deadline),
+      { lateFailure }
+    ));
   function acquire<V>(
     start: () => Promise<V>,
     release: Release<V>,
@@ -163,6 +187,8 @@ export function testFolders(
     }
     acquired.resolve(Promise.resolve(started));
     if (started instanceof Promise) byStarted.set(started, entry);
+    else if (typeof started === "object" && started !== null)
+      bySyncValue.set(started, entry);
     // 시작이 돌려준 Promise가 이 소유자의 획득이라는 표시(`Acquiring`)는 형에만 있다(겹친 형). 실행 중에는 `byStarted`가 그것을 가린다.
     return started;
   }
@@ -240,7 +266,7 @@ export function testFolders(
               );
           });
     const taken = entries.flatMap((entry) =>
-      entry.outcome?.acquired ? [{ ...entry, value: entry.outcome.value }] : []
+      entry.outcome?.acquired ? [{ entry, value: entry.outcome.value }] : []
     );
     // 쓰는 것을 늦게 얻은 것부터 놓는다. 하나가 실패해도 나머지를 놓는다.
     const failures = [
@@ -249,18 +275,8 @@ export function testFolders(
       ...unreceived,
       ...(await attemptEach(
         taken
-          .flatMap(({ release, value, what }) =>
-            typeof release === "function"
-              ? [
-                  () =>
-                    withinDeadline(
-                      stopTimeoutMs,
-                      `${what} did not stop`,
-                      (deadline) => release(value, deadline),
-                      { lateFailure }
-                    ),
-                ]
-              : []
+          .flatMap(({ entry, value }) =>
+            hasReleaseFunction(entry) ? [() => releaseOnce(entry, value)] : []
           )
           .reverse()
       )),
@@ -270,7 +286,7 @@ export function testFolders(
     // 한 폴더를 지우지 못해도 나머지를 지우고, 지우지 못한 폴더를 모두 알린다.
     await attemptAll(
       taken
-        .flatMap(({ release, value, what }) =>
+        .flatMap(({ entry: { release, what }, value }) =>
           release === "remove folder"
             ? [{ folder: value, what }]
             : typeof release === "object"
@@ -302,6 +318,35 @@ export function testFolders(
      * 정리가 원인과 함께 알린다. 획득을 상한으로 기다리는 곳은 `within` 대신 이것을 쓴다.
      */
     within: acquiredWithin satisfies AcquiredWithin,
+    /**
+     * 시험 중간에 획득 하나를 놓는다(포트 비우기, 닫힘 뒤의 동작 보기). `acquired`는 `acquire`가 돌려준 것(시작의 Promise나 동기로 얻은
+     * 객체)이다. 얻기가 끝나기를 소유자의 상한 있는 기다림으로 확인한 뒤 놓기를 한 번 돌린다. 다시 불러도, 정리가 그 획득을 놓을 때도
+     * 같은 실행의 결과를 받는다(놓기를 두 번 하지 않는다). 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이
+     * 아닌 값은 거절한다.
+     */
+    async end(acquired: object): Promise<void> {
+      const entry =
+        acquired instanceof Promise
+          ? byStarted.get(acquired)
+          : bySyncValue.get(acquired);
+      if (!entry)
+        throw new TypeError(
+          "the value to end is not an acquisition of these test folders"
+        );
+      if (!hasReleaseFunction(entry))
+        throw new TypeError(
+          `${entry.what} has no release to run before the cleanup; the cleanup ends it`
+        );
+      const value =
+        acquired instanceof Promise
+          ? await acquiredWithin(
+              acquired as Acquiring<unknown>,
+              stopTimeoutMs,
+              `${entry.what} was not acquired before its end`
+            )
+          : acquired;
+      await releaseOnce(entry, value);
+    },
     /** 새 임시 폴더(`base` 아래, 기본은 이 컴퓨터의 임시 폴더). 정리가 쓰는 것을 모두 놓은 뒤에 지운다. */
     make(prefix: string, base = tmpdir()) {
       return acquire(
