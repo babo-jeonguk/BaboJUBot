@@ -1,4 +1,4 @@
-import { isClosedStage } from "@babojubot/contracts";
+import { isClosedStage, isPausedStage } from "@babojubot/contracts";
 import { lazy, Suspense } from "react";
 import { Link, useParams } from "react-router";
 import type {
@@ -54,7 +54,7 @@ function OrganizationControl({ org }: { org: OrganizationDetail }) {
   const control = useControlOrganization(org.id);
   const { trigger: stopTrigger, ...stop } = useInlineConfirm(control.isPending);
   const closed = isClosedStage(org.stage);
-  const paused = org.stage === "paused";
+  const paused = isPausedStage(org.stage);
   const busy = closed || control.isPending;
   const send = (command: OrganizationCommand) =>
     control.mutate(command, { onSettled: stop.dismiss });

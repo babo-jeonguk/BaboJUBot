@@ -374,7 +374,15 @@ function RunFailureSummary({ orgId, sourceId }: Props) {
     );
   const r = run.data;
   // Inbox에는 실패한 실행 시도만 오른다. 다른 실행 시도를 이 주소로 열면 없는 항목이다.
-  if (r.status !== "failed") return <NotFound what="실패한 실행 시도" />;
+  switch (r.status) {
+    case "failed":
+      break;
+    case "completed":
+    case "cancelled":
+    case "running":
+    case "server_restart":
+      return <NotFound what="실패한 실행 시도" />;
+  }
   return (
     <Page width="standard">
       <Header

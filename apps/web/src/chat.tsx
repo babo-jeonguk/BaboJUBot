@@ -1209,6 +1209,19 @@ function Composer({
  * 상한이 있다. 항목 버튼은 오른쪽 위에 작게, 마우스를 올리거나 키보드 초점이 항목 안에 있을 때 보이고 마우스가 없는 화면에서는 늘 보인다.
  * 고치는 항목은 그 자리의 입력이 된다.
  */
+/** 메시지 전달 방식마다 여기서 지금 보낼 수 있는지 정한다. 받지 않은 메시지는 지금 보낼 수 있고, 중단하고 보낸 메시지는 아니다. */
+function switchesToNow(delivery: MessageDelivery | null): boolean {
+  switch (delivery) {
+    case null:
+      return true;
+    case "interrupt":
+      return false;
+    case "next_run":
+    case "steer":
+      return true;
+  }
+}
+
 function QueuedMessages({
   messages,
   count,
@@ -1296,7 +1309,7 @@ function QueuedMessages({
                   >
                     <CrossIcon />
                   </QueuedAction>
-                  {canSendNow && m.delivery !== "interrupt" && (
+                  {canSendNow && switchesToNow(m.delivery) && (
                     <QueuedAction
                       label="지금 보내기"
                       tone="danger"

@@ -5,6 +5,7 @@ import type {
   faceColors,
   faceEyes,
   faceMouths,
+  RunStatus,
 } from "@babojubot/contracts";
 import { useEffect, useId, useRef } from "react";
 import "./agent-face.css";
@@ -18,13 +19,50 @@ import "./agent-face.css";
 /** 표정. 대기는 평온, 실행 중은 말하며 들썩임, 마지막 실행 시도 실패는 걱정, 일시정지는 졸음. */
 export type FaceMood = "idle" | "working" | "worried" | "sleepy";
 
+/** 마지막 실행 시도 상태마다 여기서 표정을 정한다. 실패만 걱정, 나머지는 평온. */
+function lastRunMood(status: RunStatus): FaceMood {
+  switch (status) {
+    case "failed":
+      return "worried";
+    case "completed":
+    case "cancelled":
+    case "running":
+    case "server_restart":
+      return "idle";
+  }
+}
+
+/** 기분마다 여기서 포인터를 따라보는지 정한다. 졸음만 따라보지 않는다. */
+function looksAround(mood: FaceMood): boolean {
+  switch (mood) {
+    case "sleepy":
+      return false;
+    case "idle":
+    case "working":
+    case "worried":
+      return true;
+  }
+}
+
+/** 졸음이 아닌 기분마다 여기서 눈동자를 내리는 정도를 정한다. */
+function eyeDrop(mood: "idle" | "working" | "worried"): number {
+  switch (mood) {
+    case "worried":
+      return 1.5;
+    case "idle":
+    case "working":
+      return 0;
+  }
+}
+
 export function faceMoodOf(
   agent: Pick<AgentDetail, "status" | "paused" | "recentRuns"> | undefined
 ): FaceMood {
   if (!agent) return "idle";
   if (agent.paused) return "sleepy";
   if (agent.status === "running") return "working";
-  return agent.recentRuns[0]?.status === "failed" ? "worried" : "idle";
+  const lastRun = agent.recentRuns[0];
+  return lastRun ? lastRunMood(lastRun.status) : "idle";
 }
 
 type FaceColor = (typeof faceColors)[number];
@@ -92,7 +130,7 @@ export function AgentFace({
 }) {
   const ref = useRef<SVGSVGElement>(null);
   const clip = useId();
-  useLookAt(ref, track && mood !== "sleepy", lookRange[appearance.eyes]);
+  useLookAt(ref, track && looksAround(mood), lookRange[appearance.eyes]);
   const color = faceColorStyle[appearance.color];
   const beat = hashOf(seed);
   return (
@@ -235,13 +273,19 @@ export function AgentFace({
 }
 
 function Brows({ mood }: { mood: FaceMood }) {
-  if (mood === "worried")
-    return (
-      <g stroke={ink} strokeWidth="2.6" strokeLinecap="round">
-        <path d="M28 41 L42 37" />
-        <path d="M72 41 L58 37" />
-      </g>
-    );
+  switch (mood) {
+    case "worried":
+      return (
+        <g stroke={ink} strokeWidth="2.6" strokeLinecap="round">
+          <path d="M28 41 L42 37" />
+          <path d="M72 41 L58 37" />
+        </g>
+      );
+    case "idle":
+    case "working":
+    case "sleepy":
+      break;
+  }
   if (mood === "working")
     return (
       <g stroke={ink} strokeWidth="2.4" strokeLinecap="round" opacity="0.8">
@@ -261,17 +305,23 @@ function Eye({
   kind: AgentAppearance["eyes"];
   mood: FaceMood;
 }) {
-  if (mood === "sleepy")
-    return (
-      <path
-        d={`M${x - 6} ${eyeY} Q${x} ${eyeY + 5} ${x + 6} ${eyeY}`}
-        fill="none"
-        stroke={ink}
-        strokeWidth="2.6"
-        strokeLinecap="round"
-      />
-    );
-  const down = mood === "worried" ? 1.5 : 0;
+  switch (mood) {
+    case "sleepy":
+      return (
+        <path
+          d={`M${x - 6} ${eyeY} Q${x} ${eyeY + 5} ${x + 6} ${eyeY}`}
+          fill="none"
+          stroke={ink}
+          strokeWidth="2.6"
+          strokeLinecap="round"
+        />
+      );
+    case "idle":
+    case "working":
+    case "worried":
+      break;
+  }
+  const down = eyeDrop(mood);
   return (
     <g className="face-eye">
       {kind === "round" && (

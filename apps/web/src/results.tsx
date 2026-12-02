@@ -1,9 +1,11 @@
 import {
   decisionNoteMaxLength,
+  isPausedStage,
   type Agent,
   type LifecycleStage,
   type ResultDecision,
   type ResultSubmission,
+  type ResultSubmissionStatus,
 } from "@babojubot/contracts";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
@@ -35,6 +37,45 @@ import {
   StageBadge,
   useInlineConfirm,
 } from "./ui.tsx";
+
+/** 결과 제출 상태마다 여기서 목록 행 강조 class를 정한다. 결정을 기다리는 제출만 강조한다. */
+function pendingRowClass(status: ResultSubmissionStatus): string {
+  switch (status) {
+    case "pending":
+      return "bg-amber-50/40";
+    case "completed":
+    case "changes_requested":
+      return "";
+  }
+}
+
+/** 결과 제출 상태마다 여기서 결정 기록 문장을 정한다. */
+function receiptNote(status: ResultSubmissionStatus): string {
+  switch (status) {
+    case "completed":
+      return "연구를 최종 완료했습니다.";
+    case "pending":
+    case "changes_requested":
+      return "연구 진행으로 돌아갔습니다.";
+  }
+}
+
+/** 조직 단계마다 여기서 결과 결정을 거부하는지 정한다. 중단된 조직만 거부한다. */
+function refusesDecision(stage: LifecycleStage | undefined): boolean {
+  switch (stage) {
+    case "stopped":
+      return true;
+    case undefined:
+    case "goal_setting":
+    case "planning":
+    case "awaiting_approval":
+    case "researching":
+    case "paused":
+    case "result_review":
+    case "completed":
+      return false;
+  }
+}
 
 /**
  * 조직 › 결과 검토: Lead가 제출한 결과 목록. 결정을 기다리는 제출이 맨 위에 강조되고, 각 제출은 별도 페이지에서 검토한다.
@@ -68,7 +109,7 @@ export function ResultReviewScreen({
             <li key={s.id}>
               <Link
                 to={`/orgs/${orgId}/results/${s.id}`}
-                className={`flex items-center gap-3 px-4 py-3 text-sm transition hover:bg-slate-50 ${s.status === "pending" ? "bg-amber-50/40" : ""}`}
+                className={`flex items-center gap-3 px-4 py-3 text-sm transition hover:bg-slate-50 ${pendingRowClass(s.status)}`}
               >
                 <span className="font-medium text-slate-800">
                   결과 제출 {list.data.length - i}
@@ -265,10 +306,10 @@ function DecisionForm({
     decide.isPending
   );
   const trimmed = note.trim();
-  const closed = stage === "stopped";
+  const closed = refusesDecision(stage);
   const notice = closed
     ? closedOrganizationNotice
-    : stage === "paused"
+    : stage !== undefined && isPausedStage(stage)
       ? "조직이 일시정지 중입니다 · 수정 요청하면 재개 · 최종 완료하면 연구 종료"
       : null;
   const send = (decision: ResultDecision) =>
@@ -364,11 +405,7 @@ function DecisionReceipt({
       decidedAt={s.decidedAt}
       note={{ label: "의견", text: s.decisionNote }}
     >
-      <p className="text-slate-500">
-        {s.status === "completed"
-          ? "연구를 최종 완료했습니다."
-          : "연구 진행으로 돌아갔습니다."}
-      </p>
+      <p className="text-slate-500">{receiptNote(s.status)}</p>
     </DecisionRecord>
   );
 }

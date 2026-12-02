@@ -3,6 +3,7 @@
 import {
   inboxOrganizationId,
   isClosedStage,
+  isPausedStage,
   needsAttention,
   type InboxItem,
   type Overview,
@@ -19,7 +20,7 @@ export type RoomMode = "active" | "paused" | "closed";
 export const roomModeOf = (org: Pick<OverviewOrganization, "stage">) =>
   isClosedStage(org.stage)
     ? "closed"
-    : org.stage === "paused"
+    : isPausedStage(org.stage)
       ? "paused"
       : "active";
 
@@ -141,8 +142,13 @@ export function placeOf(
     asking: null,
     ...rest,
   });
-  if (mode === "closed")
-    return at("away", "off", "idle", stageLabel[org.stage]);
+  switch (mode) {
+    case "closed":
+      return at("away", "off", "idle", stageLabel[org.stage]);
+    case "active":
+    case "paused":
+      break;
+  }
   const asking = agent.role === "lead" ? decisionBubble(org) : null;
   if (asking)
     return at("standing", "doc", "idle", `${asking} 기다림`, { asking });

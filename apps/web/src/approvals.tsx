@@ -10,7 +10,7 @@ import {
   type ProposedWorker,
   type ProviderChoice,
 } from "@babojubot/contracts";
-import { useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import {
   ApiError,
@@ -59,6 +59,43 @@ export const approvalKindHint: Record<ApprovalKind, string> = {
   initial_research: "계획·팀·연구 환경 명세를 검토하고 결정하세요.",
   add_worker: "추가할 작업자의 Role과 받을 사본을 검토하고 결정하세요.",
 };
+
+/** 승인 결정마다 여기서 승인하는 결정인지 정한다. 승인만 참이다. */
+function approves(decision: ApprovalDecision): boolean {
+  switch (decision) {
+    case "approve":
+      return true;
+    case "reject":
+    case "request_changes":
+      return false;
+  }
+}
+
+/** 결정한 승인 요청의 상태마다 여기서 결정 뒤 안내를 정한다. 승인되면 팀으로, 아니면 되돌아간 곳을 적는다. */
+function decisionOutcome(approval: Approval, orgId: string): ReactNode {
+  switch (approval.status) {
+    case "approved":
+      return (
+        <>
+          {approval.kind === "initial_research"
+            ? "연구 진행으로 넘어가 팀이 생겼습니다."
+            : "작업자가 팀에 더해졌습니다."}{" "}
+          <Link
+            to={`/orgs/${orgId}/agents`}
+            className="text-brand-600 hover:underline"
+          >
+            팀 보기
+          </Link>
+        </>
+      );
+    case "pending":
+    case "rejected":
+    case "changes_requested":
+      return approval.kind === "initial_research"
+        ? "계획 수립으로 돌아갔습니다."
+        : "작업자를 만들지 않았습니다.";
+  }
+}
 
 /**
  * 승인 요청 상세. 초기 연구 승인은 목표·완료 기준, 계획, 팀 구성, 연구 환경 명세, 연구 흐름 템플릿을,
@@ -645,7 +682,7 @@ function DecisionForm({
             disabled={
               closed ||
               decide.isPending ||
-              (decision === "approve" ? !choices.ready : !trimmed)
+              (approves(decision) ? !choices.ready : !trimmed)
             }
             onClick={() => {
               // 사용자가 바꾼 작업자 칸만 서버가 다시 확인한다(Lead 제안은 요청 때 확인함). 그 칸이 서버가 거부할 값이면
@@ -657,7 +694,7 @@ function DecisionForm({
                     : [{ idPrefix: `${idPrefix}-${i}`, choice }]
                 );
               if (
-                decision === "approve" &&
+                approves(decision) &&
                 settings &&
                 focusFirstChoiceProblem(
                   settings.providers,
@@ -671,7 +708,7 @@ function DecisionForm({
                 {
                   decision,
                   note: trimmed || undefined,
-                  ...(decision === "approve" && choices.send
+                  ...(approves(decision) && choices.send
                     ? { choices: choices.send }
                     : {}),
                 },
@@ -720,25 +757,7 @@ function DecisionReceipt({
       note={{ label: "사유", text: a.decisionNote }}
     >
       <DecidedWorkerTable orgId={orgId} approval={a} />
-      <p className="text-slate-500">
-        {a.status === "approved" ? (
-          <>
-            {a.kind === "initial_research"
-              ? "연구 진행으로 넘어가 팀이 생겼습니다."
-              : "작업자가 팀에 더해졌습니다."}{" "}
-            <Link
-              to={`/orgs/${orgId}/agents`}
-              className="text-brand-600 hover:underline"
-            >
-              팀 보기
-            </Link>
-          </>
-        ) : a.kind === "initial_research" ? (
-          "계획 수립으로 돌아갔습니다."
-        ) : (
-          "작업자를 만들지 않았습니다."
-        )}
-      </p>
+      <p className="text-slate-500">{decisionOutcome(a, orgId)}</p>
     </DecisionRecord>
   );
 }

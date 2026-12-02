@@ -27,6 +27,20 @@ import {
 } from "react";
 import { Link } from "react-router";
 
+type TipSide = "top" | "right" | "bottom" | "left";
+
+/** tooltip 방향마다 여기서 띄울 거리를 정한다. */
+function sideOffsetOf(side: TipSide): number {
+  switch (side) {
+    case "right":
+      return 10;
+    case "top":
+    case "bottom":
+    case "left":
+      return 6;
+  }
+}
+
 /**
  * 아이콘만 있는 버튼 등의 tooltip. 접근성 이름은 버튼의 `aria-label`이 맡고 tooltip은 보이는 이름이다.
  * 셸의 `Tooltip.Provider` 아래에서 쓴다.
@@ -39,7 +53,7 @@ export function Tip({
 }: {
   children: ReactNode;
   content: ReactNode;
-  side?: "top" | "right" | "bottom" | "left";
+  side?: TipSide;
   /** `speech`는 캐릭터 머리 위 말풍선(흰 바탕, 한 줄). */
   tone?: "dark" | "speech";
 }) {
@@ -80,7 +94,7 @@ export function Tip({
         {/* Keep the enter animation on open states only: closed content with an animation can stay mounted, then close itself on re-open. */}
         <Tooltip.Content
           side={side}
-          sideOffset={side === "right" ? 10 : 6}
+          sideOffset={sideOffsetOf(side)}
           collisionPadding={8}
           onEscapeKeyDown={() => {
             keyboardFocus.current = false;
@@ -500,6 +514,19 @@ export const avatarStyle = (id: string) => {
   };
 };
 
+type SaveState = "idle" | "saving" | "saved";
+
+/** 저장 상태마다 여기서 화면 읽기용 이름을 앞에 붙이는지 정한다. 처음 연 화면(유휴)에만 붙이지 않는다. */
+function announcesSave(state: SaveState): boolean {
+  switch (state) {
+    case "idle":
+      return false;
+    case "saving":
+    case "saved":
+      return true;
+  }
+}
+
 /**
  * 누르면 바로 저장하는 칸의 저장 결과. 영역은 늘 있어 바뀐 글을 화면 읽기 프로그램이 읽고, 어느 설정의 결과인지 이름을 함께 읽는다.
  * 저장하는 동안은 `저장하는 중…`, 이번 저장이 끝나면 `저장됨`이다. 처음 연 화면과 실패(칸 아래의 오류 안내)에는 아무것도 없다.
@@ -511,11 +538,11 @@ export function SaveStatus({
 }: {
   id: string;
   label: string;
-  state: "idle" | "saving" | "saved";
+  state: SaveState;
 }) {
   return (
     <span id={id} role="status" className="text-xs text-slate-600">
-      {state !== "idle" && <span className="sr-only">{label} </span>}
+      {announcesSave(state) && <span className="sr-only">{label} </span>}
       {state === "saving" && "저장하는 중…"}
       {state === "saved" && (
         <>
