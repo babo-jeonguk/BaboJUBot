@@ -21,11 +21,17 @@ export async function readRegularFile(
     if (hasErrorCode("ENOTDIR")(error)) return undefined;
     throw error;
   }
-  if (opened === "changed")
-    throw Object.assign(new Error("the file changed while it was opened"), {
-      code: "changed",
-    });
-  if (typeof opened === "string") return undefined;
+  if (typeof opened === "string") {
+    switch (opened) {
+      case "changed":
+        throw Object.assign(new Error("the file changed while it was opened"), {
+          code: "changed",
+        });
+      case "missing":
+      case "not-regular":
+        return undefined;
+    }
+  }
   const { handle } = opened;
   try {
     return await handle.readFile("utf8");

@@ -440,11 +440,14 @@ export async function insertCompletedIntent(
   });
 }
 
-/** 조직 단계를 바로 바꾼다(일시정지 외). 그 단계가 닫은 도구를 만드는 테스트 전용 조작이다. */
+/**
+ * 조직 단계를 바로 바꾼다(일시정지 외). 그 단계가 닫은 도구를 만드는 테스트 전용 조작이다.
+ * 최종 완료 조직에 남은 결정 대기 항목처럼 실제 흐름에서 생기지 않는 상태를 만드는 데도 쓴다.
+ */
 export async function setOrganizationStage(
   tx: Executor,
   organizationId: string,
-  stage: "researching" | "result_review"
+  stage: "researching" | "result_review" | "completed"
 ) {
   await tx
     .update(organizations)

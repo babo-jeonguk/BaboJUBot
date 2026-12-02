@@ -1,9 +1,12 @@
 import {
+  approvalStatusesAwaitingDecision,
   closedStages,
   dashboardDays,
   dashboardRecentEventLimit,
+  endedRunStatuses,
   runEndReasonSchema,
   runStatuses,
+  submissionStatusesAwaitingDecision,
   taskStatuses,
   type DashboardDay,
   type AgentRole,
@@ -22,8 +25,8 @@ import {
   desc,
   eq,
   gte,
+  inArray,
   isNotNull,
-  ne,
   sql,
   type SQL,
 } from "drizzle-orm";
@@ -53,6 +56,13 @@ function knownTimeZones(db: Database) {
 const zeros = <K extends string>(keys: readonly K[]) =>
   Object.fromEntries(keys.map((k) => [k, 0])) as Record<K, number>;
 const endReasons = runEndReasonSchema.options;
+
+/** raw SQL `in (…)`에 넣을 값 목록(값마다 매개변수). */
+const sqlValues = (values: readonly string[]) =>
+  sql.join(
+    values.map((value) => sql`${value}`),
+    sql`, `
+  );
 
 export type DashboardResult =
   | { kind: "not_found" }
@@ -139,7 +149,10 @@ export async function getOrganizationDashboard(
         runs,
         runs.finishedAt,
         sql<RunEndReason>`${runs.status}`,
-        and(ofOrg(runs.organizationId), ne(runs.status, "running")),
+        and(
+          ofOrg(runs.organizationId),
+          inArray(runs.status, [...endedRunStatuses])
+        ),
         (day, status, n) => (day.runsFinished[status] = n)
       );
       await countByDay(
@@ -307,15 +320,16 @@ export async function getOverview(db: Database, now: Date): Promise<Overview> {
       }>(sql`
         select d.organization_id, d.kind, d.created_at
         from (
-          select organization_id, kind, created_at, seq from approvals where status = 'pending'
+          select organization_id, kind, created_at, seq from approvals where status in (${sqlValues(
+            approvalStatusesAwaitingDecision
+          )})
           union all
-          select organization_id, 'result_submission', created_at, seq from result_submissions where status = 'pending'
+          select organization_id, 'result_submission', created_at, seq from result_submissions where status in (${sqlValues(
+            submissionStatusesAwaitingDecision
+          )})
         ) d
         join organizations o on o.id = d.organization_id
-        where o.stage not in (${sql.join(
-          closedStages.map((s) => sql`${s}`),
-          sql`, `
-        )})
+        where o.stage not in (${sqlValues(closedStages)})
         order by d.created_at, d.seq`);
 
       const agentsOf = byOrganization(agentRows);

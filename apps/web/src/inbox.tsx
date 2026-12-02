@@ -442,11 +442,14 @@ function describe(item: InboxItem) {
 /** 결정한 승인 요청·결과 제출의 결정 상태. 결정을 기다리는 항목과 실패에는 없다. */
 function DecidedBadge({ item }: { item: InboxItem }) {
   if (awaitsDecision(item)) return null;
-  if (item.kind === "approval")
-    return <ApprovalStatusBadge status={item.approval.status} />;
-  if (item.kind === "result_submission")
-    return <ResultStatusBadge status={item.submission.status} />;
-  return null;
+  switch (item.kind) {
+    case "approval":
+      return <ApprovalStatusBadge status={item.approval.status} />;
+    case "result_submission":
+      return <ResultStatusBadge status={item.submission.status} />;
+    case "run_failure":
+      return null;
+  }
 }
 
 /**

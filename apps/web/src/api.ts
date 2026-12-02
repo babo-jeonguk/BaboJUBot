@@ -314,6 +314,20 @@ const queuedMessagePath: Record<QueuedMessageCommand, string> = {
   send_now: "send-now",
 };
 
+/** 줄 세운 메시지 명령마다 여기서 요청 본문을 정한다. 고치기만 새 글을 싣는다. */
+function commandBody(
+  command: QueuedMessageCommand,
+  body: string | undefined
+): { body?: string } {
+  switch (command) {
+    case "edit":
+      return { body };
+    case "withdraw":
+    case "send_now":
+      return {};
+  }
+}
+
 /**
  * 줄 세운 메시지 하나를 고치거나 거두거나 지금 보낸다. 고치기는 `body`로 글만 바꾼다. 거두기가 돌려받는 메시지는 거두기 전 모양이라
  * 빈 입력창의 ↑가 그 글을 입력창에 되돌린다. 실행 시도가 먼저 받았으면 409 `message_delivered`이며, 성공하든 실패하든 줄 세운
@@ -341,7 +355,7 @@ export function useQueuedMessageCommand(
           orgId,
           `/messages/${encodeURIComponent(messageId)}/${queuedMessagePath[command]}`
         ),
-        jsonPost(command === "edit" ? { body } : {})
+        jsonPost(commandBody(command, body))
       ),
     onSettled: () =>
       Promise.all([

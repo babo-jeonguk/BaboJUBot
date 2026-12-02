@@ -1,7 +1,7 @@
 import {
-  ownerMapEditStages,
+  isDiscarded,
+  workStatusOf,
   type FlowKind,
-  type LifecycleStage,
   type MapActor,
   type NewEvent,
   type ResearchLink,
@@ -28,10 +28,6 @@ export type MapRuleProblem =
   | "primary_parent_exists"
   | "node_discarded"
   | "task_already_linked";
-
-/** 사용자 지도 편집을 받는 단계인가(contracts `ownerMapEditStages`). */
-export const acceptsOwnerMapEdit = (stage: LifecycleStage) =>
-  (ownerMapEditStages as readonly LifecycleStage[]).includes(stage);
 
 /** 편집자. 사용자 편집은 그 조직의 Lead를 깨운다. */
 export type MapEditor =
@@ -87,7 +83,8 @@ export function planNodeCreation(
     ? map.nodes.get(input.parentNodeId)
     : undefined;
   if (input.parentNodeId && !parent) return "not_found";
-  if (parent?.status === "discarded") return "node_discarded";
+  if (parent !== undefined && isDiscarded(parent.status))
+    return "node_discarded";
   const at = source.now().toISOString();
   const node: ResearchNode = {
     id: source.newId(),
@@ -121,7 +118,7 @@ export function planNodeUpdate(
 ): MapPlan<ResearchNode> {
   const node = map.nodes.get(nodeId);
   if (!node) return "not_found";
-  if (node.status === "discarded") return "node_discarded";
+  if (isDiscarded(node.status)) return "node_discarded";
   const parts: string[] = [];
   if (input.title !== undefined && input.title !== node.title)
     parts.push(`제목 ${quote(node.title)} → ${quote(input.title)}`);
@@ -164,7 +161,10 @@ export function planParentChange(
   const node = map.nodes.get(nodeId);
   const parent = parentNodeId ? map.nodes.get(parentNodeId) : undefined;
   if (!node || (parentNodeId && !parent)) return "not_found";
-  if (node.status === "discarded" || parent?.status === "discarded")
+  if (
+    isDiscarded(node.status) ||
+    (parent !== undefined && isDiscarded(parent.status))
+  )
     return "node_discarded";
   if (node.parentNodeId === parentNodeId)
     return { kind: "unchanged", value: node };
@@ -200,7 +200,7 @@ export function planLinkAddition(
   const to = map.nodes.get(input.targetNodeId);
   if (!from || !to) return "not_found";
   if (from.id === to.id) return "self_link";
-  if (from.status === "discarded" || to.status === "discarded")
+  if (isDiscarded(from.status) || isDiscarded(to.status))
     return "node_discarded";
   const at = source.now().toISOString();
   const link: ResearchLink = {
@@ -230,12 +230,13 @@ export function planDiscard(
 ): MapPlan<ResearchNode> {
   const node = map.nodes.get(nodeId);
   if (!node) return "not_found";
-  if (node.status === "discarded") return { kind: "unchanged", value: node };
+  const before = workStatusOf(node.status);
+  if (before === null) return { kind: "unchanged", value: node };
   const at = source.now().toISOString();
   const updated: ResearchNode = {
     ...node,
     status: "discarded",
-    statusBeforeDiscard: node.status,
+    statusBeforeDiscard: before,
     updatedAt: at,
   };
   return edited(map, editor, source, at, {
@@ -247,7 +248,7 @@ export function planDiscard(
   });
 }
 
-/** 폐기 취소. 폐기 직전 상태로 돌린다. */
+/** 폐기 취소. 폐기 직전 상태로 돌린다. 폐기 전 상태가 없으면 기록 불일치로 던진다. */
 export function planRestore(
   map: MapSnapshot,
   editor: MapEditor,
@@ -256,8 +257,13 @@ export function planRestore(
 ): MapPlan<ResearchNode> {
   const node = map.nodes.get(nodeId);
   if (!node) return "not_found";
-  if (node.status !== "discarded") return { kind: "unchanged", value: node };
-  const status = node.statusBeforeDiscard ?? "proposed";
+  if (!isDiscarded(node.status)) return { kind: "unchanged", value: node };
+  const status = node.statusBeforeDiscard;
+  // 폐기된 노드는 DB 확인 조건상 폐기 전 상태가 있다. 없으면 기록이 어긋난 것이라 기본값으로 접지 않는다.
+  if (status === null)
+    throw new Error(
+      `discarded research node ${node.id} has no status before discard`
+    );
   const at = source.now().toISOString();
   const updated: ResearchNode = {
     ...node,
@@ -279,7 +285,7 @@ export function taskNodeProblem(
   node: Pick<ResearchNode, "status"> | undefined
 ): "not_found" | "node_discarded" | undefined {
   if (!node) return "not_found";
-  if (node.status === "discarded") return "node_discarded";
+  if (isDiscarded(node.status)) return "node_discarded";
   return undefined;
 }
 
@@ -306,8 +312,14 @@ export function planTaskNodeLink(
     if (task.researchNodeId === researchNodeId)
       return { kind: "unchanged", value };
     if (problem) return problem;
-    if (operation === "link_task" && task.researchNodeId !== null)
-      return "task_already_linked";
+    switch (operation) {
+      case "link_task":
+        if (task.researchNodeId !== null) return "task_already_linked";
+        break;
+      case "relink_task":
+      case "unlink_task":
+        break;
+    }
   } else if (task.researchNodeId === null) return { kind: "unchanged", value };
   const describe = (n: ResearchNode | undefined) =>
     n ? quote(n.title) : "없음";

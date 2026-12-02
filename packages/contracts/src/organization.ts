@@ -23,13 +23,45 @@ export const lifecycleStages = [
 export const lifecycleStageSchema = z.enum(lifecycleStages);
 export type LifecycleStage = z.infer<typeof lifecycleStageSchema>;
 
+/** 끝난 단계인가. 제어 명령(일시정지·재개·중단)을 받지 않는 단계이며, 단계가 늘면 이 switch가 답을 정한다. */
+export function isClosedStage(stage: LifecycleStage): boolean {
+  switch (stage) {
+    case "completed":
+    case "stopped":
+      return true;
+    case "goal_setting":
+    case "planning":
+    case "awaiting_approval":
+    case "researching":
+    case "paused":
+    case "result_review":
+      return false;
+  }
+}
+
 /** 끝난 단계. 제어 명령(일시정지·재개·중단)을 받지 않는다. */
-export const closedStages = [
-  "completed",
-  "stopped",
-] as const satisfies readonly LifecycleStage[];
-export const isClosedStage = (stage: LifecycleStage) =>
-  (closedStages as readonly LifecycleStage[]).includes(stage);
+export const closedStages: readonly LifecycleStage[] = lifecycleStages.filter(
+  (stage) => isClosedStage(stage)
+);
+
+/**
+ * 조직이 일시정지 중인가. 재개하면 직전 단계(`pausedFrom`)로 돌아가는 단계는 `paused` 하나다. 제어·메시지·화면이 같은 물음을
+ * 여기서 묻고, 단계가 늘면 이 switch가 그 단계의 답을 정하게 한다.
+ */
+export function isPausedStage(stage: LifecycleStage): boolean {
+  switch (stage) {
+    case "paused":
+      return true;
+    case "goal_setting":
+    case "planning":
+    case "awaiting_approval":
+    case "researching":
+    case "result_review":
+    case "completed":
+    case "stopped":
+      return false;
+  }
+}
 
 /** 조직 제어 명령: 일시정지·재개·중단. 사용자만 내리며 조직 도구가 없다. */
 export const organizationCommands = ["pause", "resume", "stop"] as const;

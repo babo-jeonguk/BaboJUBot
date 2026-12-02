@@ -58,13 +58,14 @@ export function InboxDetailPage() {
   // 항목마다 화면 상태(결정 초안·방금 결정함)가 따로다.
   const key = `${orgId}:${sourceId}`;
   const props = { orgId, sourceId };
-  return kind.data === "approval" ? (
-    <ApprovalSummary key={key} {...props} />
-  ) : kind.data === "result_submission" ? (
-    <ResultSummary key={key} {...props} />
-  ) : (
-    <RunFailureSummary key={key} {...props} />
-  );
+  switch (kind.data) {
+    case "approval":
+      return <ApprovalSummary key={key} {...props} />;
+    case "result_submission":
+      return <ResultSummary key={key} {...props} />;
+    case "run_failure":
+      return <RunFailureSummary key={key} {...props} />;
+  }
 }
 
 type Props = { orgId: string; sourceId: string };
@@ -374,7 +375,15 @@ function RunFailureSummary({ orgId, sourceId }: Props) {
     );
   const r = run.data;
   // Inbox에는 실패한 실행 시도만 오른다. 다른 실행 시도를 이 주소로 열면 없는 항목이다.
-  if (r.status !== "failed") return <NotFound what="실패한 실행 시도" />;
+  switch (r.status) {
+    case "failed":
+      break;
+    case "completed":
+    case "cancelled":
+    case "running":
+    case "server_restart":
+      return <NotFound what="실패한 실행 시도" />;
+  }
   return (
     <Page width="standard">
       <Header

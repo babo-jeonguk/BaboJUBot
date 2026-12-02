@@ -1,6 +1,7 @@
 import {
   type AgentRecovery,
   isClosedStage,
+  isPausedStage,
   messageHeldBy,
   type AgentCommand,
   type ConversationMessage,
@@ -42,11 +43,11 @@ export function planOrganizationControl(
   command: OrganizationCommand,
   runningRunIds: string[]
 ): OrganizationControlPlan | ControlRefusal {
-  if (command === "stop" && org.stage === "stopped") return "unchanged";
-  if (isClosedStage(org.stage)) return "organization_closed";
+  if (isClosedStage(org.stage))
+    return closedOrganizationControl(command, org.stage);
   switch (command) {
     case "pause":
-      if (org.stage === "paused") return "unchanged";
+      if (isPausedStage(org.stage)) return "unchanged";
       return {
         stage: "paused",
         pausedFrom: org.stage,
@@ -62,7 +63,7 @@ export function planOrganizationControl(
         },
       };
     case "resume": {
-      if (org.stage !== "paused") return "unchanged";
+      if (!isPausedStage(org.stage)) return "unchanged";
       const stage = resumeStageOf(org);
       return {
         stage,
@@ -104,7 +105,7 @@ export function planDecisionStage(
   | { kind: "stage_mismatch" } {
   if (decisionStage === null) return { kind: "ready", resumed: null };
   if (isClosedStage(org.stage)) return { kind: "organization_closed" };
-  if (org.stage === "paused" && resumeStageOf(org) === decisionStage)
+  if (isPausedStage(org.stage) && resumeStageOf(org) === decisionStage)
     return { kind: "ready", resumed: resumedEvent(org.id, decisionStage) };
   return org.stage === decisionStage
     ? { kind: "ready", resumed: null }
@@ -136,59 +137,64 @@ export function planAgentControl(
   runningRunId: string | null
 ): AgentControlPlan | ControlRefusal {
   if (isClosedStage(organizationStage)) return "organization_closed";
-  if (command === "recover") {
-    // 막힌 복구만 다시 시도하게 한다. 이미 다시 시도 중이거나 막히지 않았으면 그대로다. 일시정지는 바꾸지 않는다.
-    if (agent.recoveryState !== "blocked") return "unchanged";
-    return {
-      paused: agent.paused,
-      recoveryState: "retrying" satisfies AgentRecovery["state"],
-      cancellation: null,
-      event: {
-        organizationId: agent.organizationId,
-        type: "agent.recovery_retried",
-        payload: { by: "owner", agentId: agent.id },
-      },
-    };
-  }
-  if (command === "interrupt") {
-    if (!runningRunId) return "unchanged";
-    return {
-      paused: agent.paused,
-      cancellation: { reason: "owner_interrupt", runIds: [runningRunId] },
-      event: {
-        organizationId: agent.organizationId,
-        type: "agent.interrupted",
-        payload: {
-          by: "owner",
-          agentId: agent.id,
-          runId: runningRunId,
-          messageId: null,
+  switch (command) {
+    case "recover": {
+      // 막힌 복구만 다시 시도하게 한다. 이미 다시 시도 중이거나 막히지 않았으면 그대로다. 일시정지는 바꾸지 않는다.
+      if (agent.recoveryState !== "blocked") return "unchanged";
+      return {
+        paused: agent.paused,
+        recoveryState: "retrying" satisfies AgentRecovery["state"],
+        cancellation: null,
+        event: {
+          organizationId: agent.organizationId,
+          type: "agent.recovery_retried",
+          payload: { by: "owner", agentId: agent.id },
         },
-      },
-    };
+      };
+    }
+    case "interrupt": {
+      if (!runningRunId) return "unchanged";
+      return {
+        paused: agent.paused,
+        cancellation: { reason: "owner_interrupt", runIds: [runningRunId] },
+        event: {
+          organizationId: agent.organizationId,
+          type: "agent.interrupted",
+          payload: {
+            by: "owner",
+            agentId: agent.id,
+            runId: runningRunId,
+            messageId: null,
+          },
+        },
+      };
+    }
+    case "pause":
+    case "resume": {
+      if (agent.paused === (command === "pause")) return "unchanged";
+      if (command === "resume")
+        return {
+          paused: false,
+          cancellation: null,
+          event: {
+            organizationId: agent.organizationId,
+            type: "agent.resumed",
+            payload: { by: "owner", agentId: agent.id },
+          },
+        };
+      return {
+        paused: true,
+        cancellation: runningRunId
+          ? { reason: "agent_paused", runIds: [runningRunId] }
+          : null,
+        event: {
+          organizationId: agent.organizationId,
+          type: "agent.paused",
+          payload: { by: "owner", agentId: agent.id, runId: runningRunId },
+        },
+      };
+    }
   }
-  if (agent.paused === (command === "pause")) return "unchanged";
-  if (command === "resume")
-    return {
-      paused: false,
-      cancellation: null,
-      event: {
-        organizationId: agent.organizationId,
-        type: "agent.resumed",
-        payload: { by: "owner", agentId: agent.id },
-      },
-    };
-  return {
-    paused: true,
-    cancellation: runningRunId
-      ? { reason: "agent_paused", runIds: [runningRunId] }
-      : null,
-    event: {
-      organizationId: agent.organizationId,
-      type: "agent.paused",
-      payload: { by: "owner", agentId: agent.id, runId: runningRunId },
-    },
-  };
 }
 
 export type InterruptPlan = {
@@ -248,6 +254,31 @@ export function steerTarget(
   if (isClosedStage(state.stage) || messageHeldBy(state)) return null;
   if (!running || running.cancelReason !== null) return null;
   return steerable(running.provider) ? running.id : null;
+}
+
+/** 끝난 조직이 받는 제어 명령의 결과를 갈래마다 여기서 정한다. */
+function closedOrganizationControl(
+  command: OrganizationCommand,
+  stage: LifecycleStage
+): "unchanged" | "organization_closed" {
+  switch (command) {
+    case "pause":
+    case "resume":
+      return "organization_closed";
+    case "stop":
+      switch (stage) {
+        case "stopped":
+          return "unchanged";
+        case "goal_setting":
+        case "planning":
+        case "awaiting_approval":
+        case "researching":
+        case "paused":
+        case "result_review":
+        case "completed":
+          return "organization_closed";
+      }
+  }
 }
 
 const resumeStageOf = (org: OrganizationState) => {

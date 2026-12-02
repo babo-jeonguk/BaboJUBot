@@ -95,8 +95,15 @@ function classifyProbeFailure(
     return { status: "not_ready", reason: "program_missing" };
   const parsed =
     extractJsonObject(detail.stdout) ?? extractJsonObject(detail.stderr);
-  if (parsed && classifyWhoamiJson(parsed) === "signed_out")
-    return { status: "not_ready", reason: "product_login_missing" };
+  if (parsed) {
+    switch (classifyWhoamiJson(parsed)) {
+      case "signed_out":
+        return { status: "not_ready", reason: "product_login_missing" };
+      case "ready":
+      case "unknown":
+        break;
+    }
+  }
   const text = `${detail.stdout}\n${detail.stderr}`;
   if (isAuthProblem(text))
     return { status: "not_ready", reason: "product_login_missing" };
@@ -172,13 +179,17 @@ export function createKiroProvider(options: {
           const parsed = extractJsonObject(result.stdout);
           if (parsed) {
             const verdict = classifyWhoamiJson(parsed);
-            if (verdict === "ready") return { status: "ready", reason: null };
-            if (verdict === "signed_out")
-              return { status: "not_ready", reason: "product_login_missing" };
-            console.warn(
-              `[provider] the ${connectionId} readiness check returned an unexpected JSON shape`
-            );
-            return { status: "not_ready", reason: "check_failed" };
+            switch (verdict) {
+              case "ready":
+                return { status: "ready", reason: null };
+              case "signed_out":
+                return { status: "not_ready", reason: "product_login_missing" };
+              case "unknown":
+                console.warn(
+                  `[provider] the ${connectionId} readiness check returned an unexpected JSON shape`
+                );
+                return { status: "not_ready", reason: "check_failed" };
+            }
           }
         }
         return classifyPlainWhoami(result.stdout, result.stderr, connectionId);

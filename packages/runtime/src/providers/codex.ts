@@ -402,7 +402,14 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     login: { command, args: ["login"], env: environment() },
     models: [],
     async listModels(signal) {
-      if ((await readiness(signal)).status === "not_ready") return [];
+      const { status } = await readiness(signal);
+      switch (status) {
+        case "not_ready":
+          return [];
+        case "ready":
+        case "unknown":
+          break;
+      }
       if (signal.aborted) return [];
       const connection = openAppServer();
       const stop = () => connection.close();

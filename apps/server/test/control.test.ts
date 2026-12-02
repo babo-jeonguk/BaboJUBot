@@ -4,6 +4,7 @@ import {
   organizationDetailSchema,
   organizationSchema,
   orgTools,
+  overviewSchema,
   runSummaryListSchema,
   type AgentCommand,
   type Event,
@@ -20,7 +21,10 @@ import {
 } from "@babojubot/runtime/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { insertLegacyOrganization } from "@babojubot/db/testing";
+import {
+  insertLegacyOrganization,
+  setOrganizationStage,
+} from "@babojubot/db/testing";
 import {
   chatMessages,
   calls,
@@ -31,10 +35,12 @@ import {
   serverHelpers,
 } from "./scenarios.ts";
 import {
+  eventuallyMs,
   startTestServer,
   type TestServer,
   startOnDatabaseOf,
 } from "./support.ts";
+import { within } from "@babojubot/process/test-support";
 import { withCleanup } from "@babojubot/process/test-cleanup";
 
 // 사용자 제어 명령: 조직 일시정지·재개·중단, 에이전트 일시정지·재개·실행 중단, Lead 대화의 `중단하고 보내기`(#59).
@@ -116,7 +122,11 @@ describe("organization pause and resume", () => {
     const gate = createGate();
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "첫 메시지");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     const [running] = await runsOf(org.id);
 
     const paused = await control(org.id, "pause");
@@ -277,7 +287,11 @@ describe("running runs", () => {
       }
     };
     await say(org.id, "긴 작업을 맡겨 주세요");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     await leadRunFinished();
     const [held] = await runsOf(org.id, worker.id);
     // 그 뒤 Lead 실행 시도 50개로 최근 목록에서 작업자의 실행 시도를 밀어낸다.
@@ -367,7 +381,11 @@ describe("agent pause and resume", () => {
     const gate = createGate();
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "긴 일");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     const [running] = await runsOf(org.id);
 
     await control(org.id, "pause", org.lead.id);
@@ -408,7 +426,11 @@ describe("organization stop", () => {
     const gate = createGate();
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "첫 메시지");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     const [running] = await runsOf(org.id);
 
     const stopped = await control(org.id, "stop");
@@ -500,7 +522,11 @@ describe("interrupt and send", () => {
     const gate = createGate();
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "긴 일을 시작해 주세요");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     const [running] = await runsOf(org.id);
     const stream = await t.subscribe({
       kind: "organization",
@@ -595,7 +621,7 @@ describe("interrupt and send", () => {
       t = await startTestServer({ runtime: quietCreation(slow) });
       const org = await createOrganization("정리 중 중단하고 보내기");
       await say(org.id, "긴 일을 시작해 주세요");
-      await holdReached;
+      await within(holdReached, eventuallyMs, "the slow provider was not held");
       const [running] = await runsOf(org.id);
 
       const first = await interrupt(org.id, "방향을 바꿔 주세요");
@@ -640,7 +666,11 @@ describe("stop the current run", () => {
     const gate = createGate();
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "긴 일을 시작해 주세요");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     const [running] = await runsOf(org.id);
     const before = (await chatMessages(t, org.id)).length;
     const stream = await t.subscribe({
@@ -722,7 +752,7 @@ describe("stop the current run", () => {
       ).toEqual([]);
 
       await say(org.id, "긴 일을 시작해 주세요");
-      await holdReached;
+      await within(holdReached, eventuallyMs, "the slow provider was not held");
       expect((await control(org.id, "interrupt", org.lead.id)).status).toBe(
         200
       );
@@ -789,7 +819,7 @@ describe("cancellation boundary", () => {
       t = await startTestServer({ runtime: quietCreation(stubborn) });
       const org = await createOrganization("늦은 결과");
       await say(org.id, "일해 주세요");
-      await holdReached;
+      await within(holdReached, eventuallyMs, "the slow provider was not held");
 
       await control(org.id, "pause");
       release();
@@ -871,6 +901,49 @@ describe("decisions while paused", () => {
       inbox.filter(
         (item: { organizationName: string }) =>
           item.organizationName === "중단 뒤 승인"
+      )
+    ).toEqual([]);
+  });
+
+  it("hides a completed organization's pending initial approval from the Inbox, as the dashboard and the decision refusal already do", async () => {
+    const agents = scriptedAgents();
+    t = await startTestServer({ runtime: agents.runtime });
+    const org = await createOrganization("최종 완료 뒤 승인");
+    const [approval] = await get(`/api/organizations/${org.id}/approvals`);
+    // 양성 대조: 단계를 바꾸기 전에는 그 조직의 승인 요청이 Inbox에 나온다.
+    const before = await get("/api/inbox");
+    expect(
+      before.filter(
+        (item: { organizationName: string; kind: string }) =>
+          item.organizationName === "최종 완료 뒤 승인" &&
+          item.kind === "approval"
+      )
+    ).toHaveLength(1);
+
+    // 실제 흐름에서는 생기지 않는 상태다(최종 완료는 결과 검토에서만 오고 그때 초기 연구 승인은 이미 결정됨).
+    await setOrganizationStage(t.db, org.id, "completed");
+
+    const refused = await t.request(
+      "POST",
+      `/api/organizations/${org.id}/approvals/${approval.id}/decision`,
+      { decision: "approve" }
+    );
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ error: { code: "organization_closed" } });
+
+    // 대시보드 개요도 이미 끝난 조직의 결정 대기 항목을 뺀다(양성 대조).
+    const overview = overviewSchema.parse(await get("/api/overview"));
+    expect(
+      overview.organizations.find((o) => o.organizationId === org.id)!
+        .pendingDecisions
+    ).toEqual([]);
+
+    // 결정할 수 없는 요청은 Inbox에 나오지 않는다(결정한 요청만 기록으로 남는다).
+    const inbox = await get("/api/inbox");
+    expect(
+      inbox.filter(
+        (item: { organizationName: string }) =>
+          item.organizationName === "최종 완료 뒤 승인"
       )
     ).toEqual([]);
   });

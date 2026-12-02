@@ -3,6 +3,7 @@
 import {
   inboxOrganizationId,
   isClosedStage,
+  isPausedStage,
   needsAttention,
   type InboxItem,
   type Overview,
@@ -19,9 +20,31 @@ export type RoomMode = "active" | "paused" | "closed";
 export const roomModeOf = (org: Pick<OverviewOrganization, "stage">) =>
   isClosedStage(org.stage)
     ? "closed"
-    : org.stage === "paused"
+    : isPausedStage(org.stage)
       ? "paused"
       : "active";
+
+/** 끝난 방인가. 방 상태가 늘면 이 switch가 답을 정한다. */
+export function roomClosed(mode: RoomMode): boolean {
+  switch (mode) {
+    case "closed":
+      return true;
+    case "active":
+    case "paused":
+      return false;
+  }
+}
+
+/** 일하는 방인가. 방 상태가 늘면 이 switch가 답을 정한다. */
+export function roomActive(mode: RoomMode): boolean {
+  switch (mode) {
+    case "active":
+      return true;
+    case "paused":
+    case "closed":
+      return false;
+  }
+}
 
 /**
  * 방 순서와 구역. 끝나지 않은 방은 조직을 만든 순서(오래된 것이 먼저)라 새 조직은 맨 뒤에 붙고, 주의·실행 상태가
@@ -141,12 +164,21 @@ export function placeOf(
     asking: null,
     ...rest,
   });
-  if (mode === "closed")
-    return at("away", "off", "idle", stageLabel[org.stage]);
+  let roomPaused: boolean;
+  switch (mode) {
+    case "closed":
+      return at("away", "off", "idle", stageLabel[org.stage]);
+    case "active":
+      roomPaused = false;
+      break;
+    case "paused":
+      roomPaused = true;
+      break;
+  }
   const asking = agent.role === "lead" ? decisionBubble(org) : null;
   if (asking)
     return at("standing", "doc", "idle", `${asking} 기다림`, { asking });
-  if (mode === "paused" || agent.paused)
+  if (roomPaused || agent.paused)
     return at("doze", "off", "sleepy", "일시정지");
   if (agent.status === "running")
     return at("seated", "code", "working", "작업 중", {

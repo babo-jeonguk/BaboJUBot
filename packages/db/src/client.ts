@@ -141,12 +141,17 @@ async function connect(
       closing = "closed";
     }
   };
-  const progress = () =>
-    closing === "connections"
-      ? "closing connections"
-      : closing === "release"
-        ? releasing()
-        : closing;
+  const progress = () => {
+    switch (closing) {
+      case "connections":
+        return "closing connections";
+      case "release":
+        return releasing();
+      case "open":
+      case "closed":
+        return closing;
+    }
+  };
   try {
     await migrateDatabase(db);
   } catch (error) {

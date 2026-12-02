@@ -96,7 +96,13 @@ export function planTaskStart(
   { now }: Pick<RecordSource, "now">
 ): TaskRuleProblem | { startedAt: string; event: NewEvent } {
   if (actor.agentId !== task.assigneeAgentId) return "not_assignee";
-  if (task.status !== "open") return "invalid_transition";
+  switch (task.status) {
+    case "open":
+      break;
+    case "in_progress":
+    case "completed":
+      return "invalid_transition";
+  }
   return {
     startedAt: now().toISOString(),
     event: {
@@ -125,7 +131,13 @@ export function planTaskCompletion(
   | { report: TaskReport; wake: Wake | undefined; event: NewEvent } {
   if (actor.agentId !== task.assigneeAgentId && actor.role !== "lead")
     return "not_assignee";
-  if (task.status === "completed") return "already_completed";
+  switch (task.status) {
+    case "completed":
+      return "already_completed";
+    case "open":
+    case "in_progress":
+      break;
+  }
   const completedAt = now().toISOString();
   const target = completionWakeTarget(task);
   const wake = wakeOther(actor, target, {

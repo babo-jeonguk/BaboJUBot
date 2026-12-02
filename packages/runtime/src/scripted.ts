@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import {
+  approves,
   isOrgToolRead,
   resultArtifactsMax,
   type AddWorkerResult,
+  type ApprovalDecision,
   resultSummaryMaxLength,
   type ConversationMessage,
+  type LifecycleStage,
   type OrgToolInput,
   type OrgToolName,
   type RequestInitialApprovalInput,
@@ -19,8 +22,10 @@ import {
   type Usage,
   type Task,
   type TaskDetail,
+  type WakeKind,
   type WakeReason,
 } from "@babojubot/contracts";
+import { z } from "zod";
 import { createOrgToolClient, OrgToolError } from "./tools-client.ts";
 
 // 가짜 프로바이더. 모델을 부르지 않고 에이전트(Role)와 깨우기 사유에 맞는 시나리오 단계를 실행한다.
@@ -99,6 +104,17 @@ const approvalKindLabel = {
   add_worker: "작업자 추가 승인 요청",
 } as const;
 
+/** 승인 결정이 승인한 계획을 되돌려 보내는지 갈래마다 여기서 정한다. */
+function sendsBack(decision: ApprovalDecision): boolean {
+  switch (decision) {
+    case "approve":
+      return false;
+    case "reject":
+    case "request_changes":
+      return true;
+  }
+}
+
 /** 깨우기 사유 한 줄. */
 export function describeWakeReason(reason: WakeReason): string {
   switch (reason.kind) {
@@ -134,10 +150,27 @@ export const defaultConversationOf = (request: RunRequest) =>
   request.context.conversations.find((c) => c.isDefault)?.id;
 
 /** 깨우기 사유에 답장할 대화: 사용자 메시지는 그 메시지의 대화, 그 밖의 사유는 기본 대화. */
-export const replyConversationOf = (request: RunRequest, reason: WakeReason) =>
-  reason.kind === "owner_message"
-    ? reason.conversationId
-    : defaultConversationOf(request);
+export const replyConversationOf = (
+  request: RunRequest,
+  reason: WakeReason
+) => {
+  switch (reason.kind) {
+    case "owner_message":
+      return reason.conversationId;
+    case "approval_decision":
+    case "task_assigned":
+    case "task_completed":
+    case "task_comment":
+    case "agent_to_agent_message":
+    case "research_map_edit":
+    case "instruction_edit":
+    case "result_changes_requested":
+    case "organization_created":
+    case "heartbeat":
+    case "intent_recovery":
+      return defaultConversationOf(request);
+  }
+};
 
 /** 받은 깨우기 사유를 답장할 대화별로 나눈다. 대화는 처음 나온 순서대로다. */
 function reasonsByConversation(request: RunRequest) {
@@ -272,6 +305,38 @@ export function parseGoalMessage(
   return goal && completionCriteria ? { goal, completionCriteria } : undefined;
 }
 
+/** 이 단계가 계획을 제안하는 흐름인지 갈래마다 여기서 정한다. */
+function proposes(stage: LifecycleStage): boolean {
+  switch (stage) {
+    case "planning":
+    case "awaiting_approval":
+      return true;
+    case "goal_setting":
+    case "researching":
+    case "paused":
+    case "result_review":
+    case "completed":
+    case "stopped":
+      return false;
+  }
+}
+
+/** 이 단계에 초기 연구 승인 요청을 보내는지 갈래마다 여기서 정한다. */
+function requestsApproval(stage: LifecycleStage): boolean {
+  switch (stage) {
+    case "awaiting_approval":
+      return false;
+    case "goal_setting":
+    case "planning":
+    case "researching":
+    case "paused":
+    case "result_review":
+    case "completed":
+    case "stopped":
+      return true;
+  }
+}
+
 /**
  * 가짜 Lead의 데모 흐름. 실제 판단 없이 단계와 깨우기 사유로 정한다.
  * - 계획 수립(조직 생성으로 깨어남): 사용자가 생성 때 적은 목표로 곧바로 초기 연구 승인을 요청한다.
@@ -318,9 +383,10 @@ export function demoLeadScript(request: RunRequest): Script {
     return parsed ? [{ ...parsed, conversationId: r.conversationId }] : [];
   });
   const sentBack = request.wakeReasons.findLast(
-    (r) => r.kind === "approval_decision" && r.decision !== "approve"
+    (r): r is Extract<WakeReason, { kind: "approval_decision" }> =>
+      r.kind === "approval_decision" && sendsBack(r.decision)
   );
-  const proposing = stage === "planning" || stage === "awaiting_approval";
+  const proposing = proposes(stage);
   if (messages.some((m) => failureDrill.test(m)))
     return {
       steps: [
@@ -405,15 +471,28 @@ export function demoLeadScript(request: RunRequest): Script {
 
   // 아래 목표 메시지 흐름은 목표 없이 만든 예전 조직용이다. 목표 설정에서는 마지막 목표 메시지를 기록한다. 계획 수립·승인 대기에서는 받은 목표 메시지 중 이미 기록한 목표가 있으면
   // 그 흐름을 이어 간다. 다시 대기한 깨우기에 새 메시지가 합쳐져도 마지막 메시지와 상관없이 기록한 목표를 찾는다.
-  const goal =
-    stage === "goal_setting"
-      ? goals.at(-1)
-      : proposing && !sentBack
+  let goal: (typeof goals)[number] | undefined;
+  switch (stage) {
+    case "goal_setting":
+      goal = goals.at(-1);
+      break;
+    case "planning":
+    case "awaiting_approval":
+      goal = !sentBack
         ? goals.find(
             (g) =>
               g.goal === recorded && g.completionCriteria === completionCriteria
           )
         : undefined;
+      break;
+    case "researching":
+    case "paused":
+    case "result_review":
+    case "completed":
+    case "stopped":
+      goal = undefined;
+      break;
+  }
   // 기록한 목표와 다른 목표 메시지. 목표 설정이 끝나면 목표를 기록하는 도구가 닫히므로 반영하지 않았다고 알린다.
   const ignoredGoals = goals.filter(
     (g) =>
@@ -436,7 +515,7 @@ export function demoLeadScript(request: RunRequest): Script {
           do: "call",
           tool: "request_initial_approval",
           input: () => demoProposal(goal),
-          when: () => stage !== "awaiting_approval",
+          when: () => requestsApproval(stage),
         },
         {
           do: "send_message",
@@ -454,7 +533,7 @@ export function demoLeadScript(request: RunRequest): Script {
       summary: () => "목표를 기록하고 초기 연구 승인을 요청했습니다.",
     };
 
-  if (proposing && sentBack?.kind === "approval_decision" && recorded)
+  if (proposing && sentBack !== undefined && recorded)
     return {
       steps: [
         { do: "read_context" },
@@ -479,41 +558,56 @@ export function demoLeadScript(request: RunRequest): Script {
     (r) =>
       r.kind === "approval_decision" &&
       r.approvalKind === "initial_research" &&
-      r.decision === "approve"
+      approves(r.decision)
   );
-  if (stage === "researching" && approved) return assignInitialTasks(request);
-
   const workerRequest = messages
     .map((m) => workerRequestPattern.exec(m))
     .findLast(Boolean);
-  if (stage === "researching" && workerRequest)
-    return addWorkerScript(
-      workerRequest[1] ?? "researcher",
-      conversationOfMessage(workerRequest.input)
-    );
 
   const changeRequest = request.wakeReasons.findLast(
     (r): r is Extract<WakeReason, { kind: "result_changes_requested" }> =>
       r.kind === "result_changes_requested"
   );
   const resultMessage = messages.findLast((m) => resultRequest.test(m));
-  if (
-    (stage === "researching" || stage === "result_review") &&
-    (changeRequest || resultMessage !== undefined)
-  )
-    return submitResultScript(
-      request,
-      changeRequest?.note ?? null,
-      conversationOfMessage(resultMessage)
-    );
-
-  if (stage === "goal_setting" && messages.length)
-    return {
-      ...leadReplyScript,
-      steps: leadReplySteps(
-        "목표가 정해지면 `목표: …`와 `완료 기준: …` 줄로 보내 주세요. 기록하고 초기 연구 승인을 요청합니다."
-      ),
-    };
+  switch (stage) {
+    case "researching":
+      if (approved) return assignInitialTasks(request);
+      if (workerRequest)
+        return addWorkerScript(
+          workerRequest[1] ?? "researcher",
+          conversationOfMessage(workerRequest.input)
+        );
+      if (changeRequest || resultMessage !== undefined)
+        return submitResultScript(
+          request,
+          changeRequest?.note ?? null,
+          conversationOfMessage(resultMessage)
+        );
+      break;
+    case "result_review":
+      if (changeRequest || resultMessage !== undefined)
+        return submitResultScript(
+          request,
+          changeRequest?.note ?? null,
+          conversationOfMessage(resultMessage)
+        );
+      break;
+    case "goal_setting":
+      if (messages.length)
+        return {
+          ...leadReplyScript,
+          steps: leadReplySteps(
+            "목표가 정해지면 `목표: …`와 `완료 기준: …` 줄로 보내 주세요. 기록하고 초기 연구 승인을 요청합니다."
+          ),
+        };
+      break;
+    case "planning":
+    case "awaiting_approval":
+    case "paused":
+    case "completed":
+    case "stopped":
+      break;
+  }
   if (request.wakeReasons.every((r) => r.kind === "heartbeat"))
     return heartbeatScript;
   return leadReplyScript;
@@ -687,11 +781,22 @@ function submitResultScript(
         },
       },
     ],
-    summary: ({ calls }) =>
-      stage === "result_review" ||
-      calls.some((c) => c.tool === "submit_result" && c.ok)
-        ? "결과를 제출했습니다."
-        : "근거 산출물이 없어 결과를 제출하지 않았습니다.",
+    summary: ({ calls }) => {
+      switch (stage) {
+        case "result_review":
+          return "결과를 제출했습니다.";
+        case "goal_setting":
+        case "planning":
+        case "awaiting_approval":
+        case "researching":
+        case "paused":
+        case "completed":
+        case "stopped":
+          return calls.some((c) => c.tool === "submit_result" && c.ok)
+            ? "결과를 제출했습니다."
+            : "근거 산출물이 없어 결과를 제출하지 않았습니다.";
+      }
+    },
   };
 }
 
@@ -757,100 +862,115 @@ export function demoWorkerScript(request: RunRequest): Script {
   // 조직 사본 템플릿이 선언한 첫 노드 종류(기본 연구 흐름에서는 연구 문제).
   const firstNodeKind = request.context.researchFlow?.nodeKinds[0]?.name;
   for (const reason of request.wakeReasons) {
-    if (reason.kind === "task_assigned") {
-      const taskId = { taskId: reason.taskId };
-      // 이 작업으로 만든 연구 노드.
-      const recordedNode = ({ calls }: ScriptState) =>
-        (
-          calls.findLast(
+    switch (reason.kind) {
+      case "task_assigned": {
+        const taskId = { taskId: reason.taskId };
+        // 이 작업으로 만든 연구 노드.
+        const recordedNode = ({ calls }: ScriptState) =>
+          (
+            calls.findLast(
+              (c) =>
+                c.tool === "create_research_node" &&
+                c.ok &&
+                (c.output as { title: string }).title === reason.title
+            ) as { output: { id: string } } | undefined
+          )?.output.id;
+        // 착수가 거부되면(Lead가 먼저 완료한 작업 등) 거부만 남기고 이 작업의 산출물·완료는 건너뛴다.
+        const started = ({ calls }: ScriptState) =>
+          calls.some(
             (c) =>
-              c.tool === "create_research_node" &&
+              c.tool === "start_task" &&
               c.ok &&
-              (c.output as { title: string }).title === reason.title
-          ) as { output: { id: string } } | undefined
-        )?.output.id;
-      // 착수가 거부되면(Lead가 먼저 완료한 작업 등) 거부만 남기고 이 작업의 산출물·완료는 건너뛴다.
-      const started = ({ calls }: ScriptState) =>
-        calls.some(
-          (c) =>
-            c.tool === "start_task" &&
-            c.ok &&
-            (c.output as { id: string }).id === reason.taskId
+              (c.output as { id: string }).id === reason.taskId
+          );
+        steps.push(
+          { do: "call", tool: "get_task", input: () => taskId },
+          {
+            do: "call",
+            tool: "start_task",
+            input: () => taskId,
+            allowRefusal: true,
+          },
+          {
+            do: "call",
+            tool: "record_artifact",
+            when: started,
+            input: () => ({
+              taskId: reason.taskId,
+              title: `${reason.title} 메모`,
+              format: "markdown",
+              content: [
+                `# ${reason.title} 메모`,
+                ``,
+                `- 정리한 연구 문제 후보를 적는다.`,
+                `- 다음 단계로 가설·아이디어를 세운다.`,
+                ``,
+                `(가짜 프로바이더가 만든 예시 산출물입니다. 검증된 결과가 아닙니다.)`,
+              ].join("\n"),
+            }),
+          },
+          {
+            do: "call",
+            tool: "create_research_node",
+            when: (state) => started(state) && firstNodeKind !== undefined,
+            input: () => ({
+              kind: firstNodeKind,
+              title: reason.title,
+              body: `작업 ${quote(reason.title)}에서 정리한 연구 문제 후보. 근거는 이 작업의 산출물에 있습니다. (가짜 프로바이더가 만든 예시입니다.)`,
+            }),
+          },
+          {
+            do: "call",
+            tool: "link_task_research_node",
+            when: (state) => recordedNode(state) !== undefined,
+            input: (state) => ({
+              ...taskId,
+              researchNodeId: recordedNode(state),
+            }),
+          },
+          {
+            do: "call",
+            tool: "complete_task",
+            input: () => ({
+              ...taskId,
+              summary: `(가짜 프로바이더) ${quote(reason.title)}을 정리해 메모를 산출물로 남겼습니다.`,
+            }),
+            when: started,
+            // 착수 뒤 Lead가 조정으로 먼저 완료했으면 거부를 남긴다.
+            allowRefusal: true,
+          }
         );
-      steps.push(
-        { do: "call", tool: "get_task", input: () => taskId },
-        {
+        break;
+      }
+      case "task_comment":
+        steps.push({
           do: "call",
-          tool: "start_task",
-          input: () => taskId,
-          allowRefusal: true,
-        },
-        {
-          do: "call",
-          tool: "record_artifact",
-          when: started,
+          tool: "comment_task",
           input: () => ({
             taskId: reason.taskId,
-            title: `${reason.title} 메모`,
-            format: "markdown",
-            content: [
-              `# ${reason.title} 메모`,
-              ``,
-              `- 정리한 연구 문제 후보를 적는다.`,
-              `- 다음 단계로 가설·아이디어를 세운다.`,
-              ``,
-              `(가짜 프로바이더가 만든 예시 산출물입니다. 검증된 결과가 아닙니다.)`,
-            ].join("\n"),
+            body: `(가짜 프로바이더) 댓글을 받았습니다: ${quote(reason.body)} 다음 작업에 반영하겠습니다.`,
           }),
-        },
-        {
-          do: "call",
-          tool: "create_research_node",
-          when: (state) => started(state) && firstNodeKind !== undefined,
-          input: () => ({
-            kind: firstNodeKind,
-            title: reason.title,
-            body: `작업 ${quote(reason.title)}에서 정리한 연구 문제 후보. 근거는 이 작업의 산출물에 있습니다. (가짜 프로바이더가 만든 예시입니다.)`,
-          }),
-        },
-        {
-          do: "call",
-          tool: "link_task_research_node",
-          when: (state) => recordedNode(state) !== undefined,
-          input: (state) => ({
-            ...taskId,
-            researchNodeId: recordedNode(state),
-          }),
-        },
-        {
-          do: "call",
-          tool: "complete_task",
-          input: () => ({
-            ...taskId,
-            summary: `(가짜 프로바이더) ${quote(reason.title)}을 정리해 메모를 산출물로 남겼습니다.`,
-          }),
-          when: started,
-          // 착수 뒤 Lead가 조정으로 먼저 완료했으면 거부를 남긴다.
-          allowRefusal: true,
-        }
-      );
-    } else if (reason.kind === "task_comment")
-      steps.push({
-        do: "call",
-        tool: "comment_task",
-        input: () => ({
-          taskId: reason.taskId,
-          body: `(가짜 프로바이더) 댓글을 받았습니다: ${quote(reason.body)} 다음 작업에 반영하겠습니다.`,
-        }),
-      });
-    else
-      steps.push({
-        do: "emit",
-        activity: {
-          type: "progress",
-          text: `받은 사유를 읽었습니다: ${describeWakeReason(reason)}`,
-        },
-      });
+        });
+        break;
+      case "owner_message":
+      case "approval_decision":
+      case "task_completed":
+      case "agent_to_agent_message":
+      case "research_map_edit":
+      case "instruction_edit":
+      case "result_changes_requested":
+      case "organization_created":
+      case "heartbeat":
+      case "intent_recovery":
+        steps.push({
+          do: "emit",
+          activity: {
+            type: "progress",
+            text: `받은 사유를 읽었습니다: ${describeWakeReason(reason)}`,
+          },
+        });
+        break;
+    }
   }
   return {
     steps,
@@ -906,6 +1026,26 @@ export const defaultFakeUsage: Usage = {
 
 /** 가짜 프로바이더가 이어 가지 못하는 세션. 공통 검사가 이어가기 실패를 재현할 때 넘긴다. */
 export const expiredFakeSession = { turns: 1, expired: true } as const;
+
+/** 이 깨우기 사유가 받은 묶음의 쓰기 키에 들어가는지 갈래마다 여기서 정한다. */
+function countsForBundle(kind: WakeKind): boolean {
+  switch (kind) {
+    case "intent_recovery":
+      return false;
+    case "owner_message":
+    case "approval_decision":
+    case "task_assigned":
+    case "task_completed":
+    case "task_comment":
+    case "agent_to_agent_message":
+    case "research_map_edit":
+    case "instruction_edit":
+    case "result_changes_requested":
+    case "organization_created":
+    case "heartbeat":
+      return true;
+  }
+}
 
 export function createScriptedRuntime({
   select = defaultScriptSelector,
@@ -983,10 +1123,11 @@ export function createScriptedRuntime({
       previous = null;
     }
     const turns = Number(previous?.turns ?? 0);
+    const storedNotes = z.array(z.unknown()).safeParse(previous?.notes);
     const session = {
       turns,
-      notes: Array.isArray(previous?.notes)
-        ? previous.notes.filter((n): n is string => typeof n === "string")
+      notes: storedNotes.success
+        ? storedNotes.data.filter((n): n is string => typeof n === "string")
         : [],
     };
     const end = (
@@ -1031,7 +1172,7 @@ export function createScriptedRuntime({
     const bundle = createHash("sha256")
       .update(
         request.wakeReasons
-          .filter((r) => r.kind !== "intent_recovery")
+          .filter((r) => countsForBundle(r.kind))
           .map((r) => r.wakeId)
           .join(",")
       )

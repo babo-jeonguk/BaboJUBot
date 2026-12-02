@@ -1,6 +1,7 @@
 import {
   conversationTitleMaxLength,
   defaultConversationTitle,
+  lifecycleStages,
   type Agent,
   type AgentRecoveryBlockReason,
   type Conversation,
@@ -12,6 +13,7 @@ import {
   type RunResult,
   type RunEndReason,
   type RunStatus,
+  type RunStopReason,
   type SendOwnerMessageInput,
   type SessionState,
   type Usage,
@@ -248,18 +250,28 @@ export type RunStartPlan = {
 };
 
 /**
- * 새 실행 시도를 시작하지 않는 조직 단계. 깨우기는 남겨 두며 어떤 깨우기 사유도 예외가 없다.
- * 일시정지는 재개 때 남은 깨우기를 실행 시도 하나로 묶어 전달한다. 에이전트 일시정지도 그 에이전트의 admission을 같은 방식으로 막는다.
+ * 이 단계의 조직에서 실행 시도를 시작할 수 있는가(admission). 시작하지 않는 단계(최종 완료·일시정지·중단)에서도 깨우기는 남겨 두며
+ * 어떤 깨우기 사유도 예외가 없다. 일시정지는 재개 때 남은 깨우기를 실행 시도 하나로 묶어 전달한다. 에이전트 일시정지도 그 에이전트의
+ * admission을 같은 방식으로 막는다. 단계가 늘면 이 switch가 답을 정한다.
  */
-export const runBlockingStages = [
-  "paused",
-  "stopped",
-  "completed",
-] as const satisfies readonly LifecycleStage[];
+export function admitsRuns(stage: LifecycleStage): boolean {
+  switch (stage) {
+    case "paused":
+    case "stopped":
+    case "completed":
+      return false;
+    case "goal_setting":
+    case "planning":
+    case "awaiting_approval":
+    case "researching":
+    case "result_review":
+      return true;
+  }
+}
 
-/** 이 단계의 조직에서 실행 시도를 시작할 수 있는가(admission). */
-export const admitsRuns = (stage: LifecycleStage) =>
-  !(runBlockingStages as readonly LifecycleStage[]).includes(stage);
+/** `admitsRuns`가 거부하는 단계(db의 SQL 조건이 씀). */
+export const runBlockingStages: readonly LifecycleStage[] =
+  lifecycleStages.filter((stage) => !admitsRuns(stage));
 
 /**
  * 실행 시도 하나가 받을 대기 깨우기(저장 순서). 보통은 대기 깨우기를 모두 합친다.
@@ -353,6 +365,24 @@ export const recoveryDelivered = (
 ) => status === "completed" || result.nextSession !== null;
 
 /**
+ * 상태마다 남길 세션을 갈래마다 여기서 정한다. 끝나지 못한 실행 시도가 세션을 지우면 다음 실행 시도가 정가로 다시 시작하므로
+ * 받은 세션을 그대로 둔다.
+ */
+function sessionAfterRun(
+  status: RunStopReason,
+  result: Pick<RunResult, "nextSession">,
+  sessionBefore: SessionState | null | undefined
+): SessionState | null {
+  switch (status) {
+    case "completed":
+      return result.nextSession;
+    case "cancelled":
+    case "failed":
+      return result.nextSession ?? sessionBefore ?? null;
+  }
+}
+
+/**
  * 프로바이더가 돌려준 종료 결과로 실행 시도를 끝낸다. 종료는 한 번만 확정된다(저장 쪽이 강제).
  * 사용자 제어가 취소를 요청한 실행 시도는 프로바이더가 무엇을 돌려주든 `cancelled`로 끝난다. 늦게 돌아온 성공이 취소를 덮지 않는다.
  * 완료하지 못했고 다음 세션도 없으면, 이 실행 시도가 쥔 복구 깨우기는 모델에 전해지지 않았으므로 다시 대기시킨다.
@@ -379,11 +409,7 @@ export function planRunFinish(
       summary: result.summary,
       error: result.error,
       usage: result.usage,
-      // 끝나지 못한 실행 시도가 세션을 지우면 다음 실행 시도가 정가로 다시 시작한다. 받은 세션을 그대로 둔다.
-      sessionAfter:
-        status === "completed"
-          ? result.nextSession
-          : (result.nextSession ?? run.sessionBefore ?? null),
+      sessionAfter: sessionAfterRun(status, result, run.sessionBefore),
       finishedAt: now().toISOString(),
     },
     event: {
@@ -438,6 +464,29 @@ const serverRestartError =
   "서버가 멈춰 이 실행 시도를 끝내지 못했습니다. 받은 깨우기는 다음 실행 시도가 다시 받습니다.";
 
 /**
+ * 깨우기마다 다시 대기시킬지 갈래마다 여기서 정한다. 그 사이 새 heartbeat가 대기 중이면 옛 heartbeat는 다시 대기시키지 않고
+ * 그 heartbeat에 합친다.
+ */
+function requeues(kind: WakeKind, pendingHeartbeat: boolean): boolean {
+  switch (kind) {
+    case "heartbeat":
+      return !pendingHeartbeat;
+    case "owner_message":
+    case "approval_decision":
+    case "task_assigned":
+    case "task_completed":
+    case "task_comment":
+    case "agent_to_agent_message":
+    case "research_map_edit":
+    case "instruction_edit":
+    case "result_changes_requested":
+    case "organization_created":
+    case "intent_recovery":
+      return true;
+  }
+}
+
+/**
  * 서버가 멈춰(종료·crash) 프로바이더 결과 없이 끝나는 실행 시도. 서버 시작 때 남은 실행 시도와,
  * 서버 종료 때 프로바이더가 취소로 돌아온 실행 시도에 쓴다. 저장 쪽은 한 transaction으로 종료·깨우기 복원·Event를 남긴다.
  * - 사용자 제어가 이미 취소를 요청했으면 그 취소대로 `cancelled`로 끝나고 깨우기를 되돌리지 않는다. 취소 정리를 마친 뒤 멈춘 것과 같다.
@@ -471,9 +520,8 @@ export function planRunInterruption(
     source
   );
   if (run.cancelReason) return { ...plan, requeueWakeIds: [] };
-  // 그 사이 새 heartbeat가 대기 중이면 옛 heartbeat는 다시 대기시키지 않고 그 heartbeat에 합친다.
   const wakeIds = wakes
-    .filter((w) => !(w.kind === "heartbeat" && pendingHeartbeat))
+    .filter((w) => requeues(w.kind, pendingHeartbeat))
     .map((w) => w.id);
   return {
     update: {

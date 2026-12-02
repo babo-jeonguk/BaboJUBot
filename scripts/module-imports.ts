@@ -119,26 +119,28 @@ export function importedSpecifiers(file: string, text: string): string[] {
         return true;
       };
       const checkValue = (node: Node) => {
-        // Declaration places (patterns, import specifiers) and property names are not values.
-        const parent = field(node, "parent");
-        const type = field(parent, "type");
-        if (
-          node.type === "Identifier" &&
-          ((type === "MemberExpression" &&
-            field(parent, "property") === node &&
-            field(parent, "computed") === false) ||
-            (type === "Property" &&
-              field(field(parent, "parent"), "type") === "ObjectPattern") ||
-            (type === "VariableDeclarator" && field(parent, "id") === node) ||
-            (typeof type === "string" && type.startsWith("Import")))
-        )
-          return;
         const loader: unknown = loaderOf(scopeOf(node), node);
         if (loader === undefined || !handsOn(node)) return;
         refuseAt(
           node,
           `hands on a module loader (${context.sourceCode.getText(node)}) as a value, which this check cannot follow`
         );
+      };
+      /** A name is a value unless it stands in a declaration place (patterns, import specifiers) or is a property name. */
+      const checkName = (node: Node & { type: "Identifier" }) => {
+        const parent = field(node, "parent");
+        const type = field(parent, "type");
+        if (
+          (type === "MemberExpression" &&
+            field(parent, "property") === node &&
+            field(parent, "computed") === false) ||
+          (type === "Property" &&
+            field(field(parent, "parent"), "type") === "ObjectPattern") ||
+          (type === "VariableDeclarator" && field(parent, "id") === node) ||
+          (typeof type === "string" && type.startsWith("Import"))
+        )
+          return;
+        checkValue(node);
       };
       return {
         ...sites,
@@ -160,7 +162,7 @@ export function importedSpecifiers(file: string, text: string): string[] {
             );
           checkValue(node);
         },
-        Identifier: checkValue,
+        Identifier: checkName,
         MemberExpression: checkValue,
       };
     },

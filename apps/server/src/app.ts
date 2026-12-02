@@ -409,11 +409,11 @@ export async function startServer({
   // 조직의 상태 변화 Event마다 그 조직의 열린 중계를 다시 본다(실행 시도 활동 Event는 정책을 바꾸지 않아 건너뛴다).
   const stopRevalidating = relay
     ? hub.subscribe({ kind: "all" }, (event) => {
-        if (event.type === "run.finished") {
-          refusals.finished(event.payload.runId);
+        if (event.type.startsWith("run.")) {
+          if (event.type === "run.finished")
+            refusals.finished(event.payload.runId);
           return;
         }
-        if (event.type.startsWith("run.")) return;
         void inFlight
           .track(
             () => relay.revalidate(event.organizationId),
@@ -903,16 +903,27 @@ export async function startServer({
       async (req, res) => {
         const { id, messageId } = req.params;
         let result;
-        if (path === "edit") {
-          const input = parseInput(res, editQueuedMessageInputSchema, req.body);
-          if (!input) return;
-          result = editQueuedMessage(db, id, messageId, input.body);
-        } else {
-          if (!emptyCommand(req, res)) return;
-          result =
-            path === "withdraw"
-              ? withdrawQueuedMessage(db, id, messageId, { now })
-              : sendQueuedMessageNow(db, id, messageId);
+        switch (path) {
+          case "edit": {
+            const input = parseInput(
+              res,
+              editQueuedMessageInputSchema,
+              req.body
+            );
+            if (!input) return;
+            result = editQueuedMessage(db, id, messageId, input.body);
+            break;
+          }
+          case "withdraw": {
+            if (!emptyCommand(req, res)) return;
+            result = withdrawQueuedMessage(db, id, messageId, { now });
+            break;
+          }
+          case "send-now": {
+            if (!emptyCommand(req, res)) return;
+            result = sendQueuedMessageNow(db, id, messageId);
+            break;
+          }
         }
         respond(res, await complete(result));
       }
@@ -1158,7 +1169,7 @@ export async function startServer({
   /**
    * 승인 결정 제어 명령. 결정은 한 번만 할 수 있고, 이미 결정한 요청은 409 `already_decided`다.
    * 그 종류에 없는 결정(작업자 추가의 수정 요청)은 422 `decision_not_allowed`다.
-   * 일시정지 중의 초기 연구 승인 결정은 조직을 재개하고, 중단된 조직의 초기 연구 승인 결정은 409 `organization_closed`다.
+   * 일시정지 중의 초기 연구 승인 결정은 조직을 재개하고, 최종 완료·중단 조직의 초기 연구 승인 결정은 409 `organization_closed`다.
    * 승인하며 정한 작업자마다의 프로바이더·모델은 이 서버에 없는 연결이나 그 연결의 목록에 없는 모델이면
    * 422 `unknown_provider`·`unknown_model`, 생길 작업자 수와 다르면 422 `invalid_input`이다.
    */
@@ -1196,7 +1207,7 @@ export async function startServer({
   /**
    * 결과 검토 제어 명령: 수정 요청 또는 최종 완료. 최종 완료는 이 사용자 명령으로만 일어나며 조직 도구가 없다.
    * 결정은 한 번만 할 수 있고, 이미 결정한 제출(재제출 뒤의 옛 제출 포함)은 409 `already_decided`다.
-   * 일시정지 중의 결정은 조직을 재개하고(최종 완료는 곧바로 완료), 중단된 조직은 409 `organization_closed`다.
+   * 일시정지 중의 결정은 조직을 재개하고(최종 완료는 곧바로 완료), 최종 완료·중단 조직은 409 `organization_closed`다.
    * 사용자 API에는 아직 인증이 없다(로컬 신뢰 운영, docs/current-implementation.md 참고).
    */
   app.post(

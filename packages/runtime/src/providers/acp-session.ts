@@ -251,12 +251,23 @@ function modelsFromSessionResponse(
   } else {
     fromConfig = modelsFromConfigOptions(opened.configOptions);
   }
-  if (fromConfig.status === "invalid") return undefined;
-  if (fromConfig.status === "ok") return fromConfig.models;
+  switch (fromConfig.status) {
+    case "invalid":
+      return undefined;
+    case "ok":
+      return fromConfig.models;
+    case "absent":
+      break;
+  }
   const fromAvailable = modelsFromAvailableModels(opened.models);
-  if (fromAvailable.status === "invalid") return undefined;
-  if (fromAvailable.status === "ok") return fromAvailable.models;
-  return [];
+  switch (fromAvailable.status) {
+    case "invalid":
+      return undefined;
+    case "ok":
+      return fromAvailable.models;
+    case "absent":
+      return [];
+  }
 }
 
 /** 프로바이더 ACP 확장 모델 목록 응답(`{ models: [{ value, name, ... }] }`)을 검증하고 읽는다(fail-closed). */

@@ -2,11 +2,14 @@ import {
   heartbeatIntervalMaxMinutes,
   heartbeatIntervalSchema,
   isClosedStage,
+  isPausedStage,
+  runEnded,
   sameProviderChoice,
   type Agent,
   type AgentDetail,
   type InstructionEditor,
   type InstructionKind,
+  type IntentOutcome,
   type LifecycleStage,
   type RunSummary,
   type Usage,
@@ -60,6 +63,18 @@ import {
 } from "./ui.tsx";
 
 export const roleLabel = { lead: "Research Lead", worker: "작업자" } as const;
+
+/** 실행 의도의 정산 결과마다 여기서 거절 사유 꼬리를 정한다. 거절만 사유를 붙인다. */
+function refusalNote(outcome: IntentOutcome): string {
+  switch (outcome.status) {
+    case "refused":
+      return ` (${outcome.reason})`;
+    case "completed":
+    case "pending":
+    case "cancelled":
+      return "";
+  }
+}
 
 const OrgChart = lazy(() => import("./org-chart.tsx"));
 
@@ -436,7 +451,7 @@ function HeartbeatSettings({
   const changed =
     enabled !== saved.enabled || minutes !== saved.intervalMinutes;
   const closed = stage !== undefined && isClosedStage(stage);
-  const held = agent.paused || stage === "paused";
+  const held = agent.paused || (stage !== undefined && isPausedStage(stage));
   const edit = (next: Partial<{ enabled: boolean; interval: string }>) =>
     setDraft({ enabled, interval, ...next });
   const save = () =>
@@ -1116,7 +1131,7 @@ export function RunDetailPage() {
         <dl className="card grid grid-cols-[7rem_1fr] gap-x-4 gap-y-2 p-4 text-sm">
           <dt className="text-slate-500">종료 사유</dt>
           <dd data-testid="run-stop-reason">
-            {r.status === "running" ? "아직 실행 중" : runStatusLabel[r.status]}
+            {runEnded(r.status) ? runStatusLabel[r.status] : "아직 실행 중"}
           </dd>
           <dt className="text-slate-500">요약</dt>
           <dd className="min-w-0">
@@ -1135,7 +1150,7 @@ export function RunDetailPage() {
         </dl>
       </section>
 
-      {r.status !== "running" && <UsageTable usage={r.usage} />}
+      {runEnded(r.status) && <UsageTable usage={r.usage} />}
     </Page>
   );
 }
@@ -1290,7 +1305,7 @@ function WakeReasonRow({
         reason.intents
           .map(
             (intent) =>
-              `- ${intent.tool} · ${intentOutcomeLabel[intent.outcome.status]}${intent.outcome.status === "refused" ? ` (${intent.outcome.reason})` : ""}`
+              `- ${intent.tool} · ${intentOutcomeLabel[intent.outcome.status]}${refusalNote(intent.outcome)}`
           )
           .join("\n")
       );

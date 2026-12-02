@@ -1,5 +1,9 @@
 import { maxQueuedMessages } from "./message.ts";
-import { isClosedStage, type LifecycleStage } from "./organization.ts";
+import {
+  isClosedStage,
+  isPausedStage,
+  type LifecycleStage,
+} from "./organization.ts";
 
 // Lead 대화의 사용자 행동 판정. 서버(core 거부 규칙)와 웹 입력창이 같은 판정을 쓴다.
 // 서버는 받는가(받지 않으면 그 이유)를, 화면은 거기에 더해 지금 상태에서 그 버튼을 보이는가를 본다.
@@ -43,9 +47,13 @@ export function queuedMessageRefusal(
   action: QueuedMessageAction,
   state: { stage: LifecycleStage }
 ): "organization_closed" | null {
-  if (action !== "withdraw" && isClosedStage(state.stage))
-    return "organization_closed";
-  return null;
+  switch (action) {
+    case "withdraw":
+      return null;
+    case "edit":
+    case "send_now":
+      return isClosedStage(state.stage) ? "organization_closed" : null;
+  }
 }
 
 /**
@@ -56,7 +64,7 @@ export function messageHeldBy(state: {
   stage: LifecycleStage;
   leadPaused: boolean;
 }): "organization_paused" | "lead_paused" | null {
-  if (state.stage === "paused") return "organization_paused";
+  if (isPausedStage(state.stage)) return "organization_paused";
   if (state.leadPaused) return "lead_paused";
   return null;
 }

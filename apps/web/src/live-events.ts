@@ -41,22 +41,25 @@ export function useLiveEvents() {
           undefined
         );
         if (!frame?.success) return;
-        if (frame.data.type === "ready") {
-          attempt = 0;
-          live.refresh();
-          return;
+        switch (frame.data.type) {
+          case "ready":
+            attempt = 0;
+            live.refresh();
+            return;
+          case "settings_changed":
+            live.refresh({ queryKey: queryKeys.providers, exact: true });
+            return;
+          case "event": {
+            const { event } = frame.data;
+            live.refresh({ queryKey: queryKeys.organizations, exact: true });
+            live.refresh({
+              queryKey: queryKeys.organization(event.organizationId),
+            });
+            live.refresh({ queryKey: queryKeys.inbox });
+            live.refresh({ queryKey: queryKeys.overview });
+            return;
+          }
         }
-        if (frame.data.type === "settings_changed") {
-          live.refresh({ queryKey: queryKeys.providers, exact: true });
-          return;
-        }
-        const { event } = frame.data;
-        live.refresh({ queryKey: queryKeys.organizations, exact: true });
-        live.refresh({
-          queryKey: queryKeys.organization(event.organizationId),
-        });
-        live.refresh({ queryKey: queryKeys.inbox });
-        live.refresh({ queryKey: queryKeys.overview });
       };
       socket.onclose = () => {
         if (stopped) return;

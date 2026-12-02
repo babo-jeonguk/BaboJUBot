@@ -256,6 +256,26 @@ const editorRow = (editor: InstructionEditor) => ({
   editorRunId: editor.author === "agent" ? editor.runId : null,
 });
 
+/** revision을 남긴 편집자를 갈래마다 여기서 정한다. */
+function editorOf(
+  editorAuthor: InstructionEditor["author"],
+  editorAgentId: string | null,
+  editorRunId: string | null
+): InstructionEditor {
+  switch (editorAuthor) {
+    case "agent":
+      return {
+        author: editorAuthor,
+        agentId: editorAgentId!,
+        runId: editorRunId!,
+      };
+    case "owner":
+      return { author: "owner" };
+    case "copy":
+      return { author: "copy" };
+  }
+}
+
 const toRevisionSummary = ({
   editorAuthor,
   editorAgentId,
@@ -267,9 +287,6 @@ const toRevisionSummary = ({
   "content"
 >): InstructionRevisionSummary => ({
   ...row,
-  editor:
-    editorAuthor === "agent"
-      ? { author: editorAuthor, agentId: editorAgentId!, runId: editorRunId! }
-      : { author: editorAuthor },
+  editor: editorOf(editorAuthor, editorAgentId, editorRunId),
   createdAt: createdAt.toISOString(),
 });

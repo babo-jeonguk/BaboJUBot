@@ -5,6 +5,7 @@ import {
   sendOwnerMessageInputSchema,
 } from "./message.ts";
 import {
+  endedRunStatuses,
   runEndReasonSchema,
   runResultSchema,
   runStatuses,
@@ -133,5 +134,7 @@ describe("run status lists", () => {
       "cancelled",
       "server_restart",
     ]);
+    // 종료 사유 스키마는 `exclude`로 따로 정한 집합이라, 끝난 상태 판정(`runEnded`)과 같은 집합인지 여기서 맞춘다.
+    expect(runEndReasonSchema.options).toEqual(endedRunStatuses);
   });
 });

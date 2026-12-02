@@ -131,10 +131,16 @@ export class IsolationGate {
     const checking = this.check();
     if (!this.#settled.has(checking)) waiting?.();
     const safety = await checking;
-    if (safety.status === "safe")
-      return { execution: "container", toolsBaseUrl: safety.toolsBaseUrl };
-    // 확인하지 못한 것은 다음 실행 시도 때 다시 본다. 안전하지 않다는 결과는 다음 준비 확인까지 둔다.
-    if (safety.status === "unavailable") this.invalidate();
+    switch (safety.status) {
+      case "safe":
+        return { execution: "container", toolsBaseUrl: safety.toolsBaseUrl };
+      // 확인하지 못한 것은 다음 실행 시도 때 다시 본다. 안전하지 않다는 결과는 다음 준비 확인까지 둔다.
+      case "unavailable":
+        this.invalidate();
+        break;
+      case "unsafe":
+        break;
+    }
     throw new IsolationError(
       "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다."
     );
@@ -151,14 +157,20 @@ export class IsolationGate {
     const refusal = relayRefusal(target);
     if (refusal) return { status: "not_ready", reason: refusal };
     const safety = await this.check();
-    if (safety.status === "safe") return null;
-    return {
-      status: "not_ready",
-      reason:
-        safety.status === "unsafe"
-          ? "isolation_unsafe"
-          : "isolation_unavailable",
-    };
+    switch (safety.status) {
+      case "safe":
+        return null;
+      case "unsafe":
+        return {
+          status: "not_ready",
+          reason: "isolation_unsafe",
+        };
+      case "unavailable":
+        return {
+          status: "not_ready",
+          reason: "isolation_unavailable",
+        };
+    }
   }
 
   /** 확인의 결과는 시한 안에, 또는 관문을 닫으면 바로 정한다. Docker가 늦게 끝내는 일(시험 컨테이너 제거 등)을 기다리지 않는다. */

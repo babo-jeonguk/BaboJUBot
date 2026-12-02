@@ -214,19 +214,33 @@ const posix = (file: string) => file.replaceAll("\\", "/");
 
 /** 묶음이 고르는 시험 파일(저장소 기준 경로, 정렬). `files`는 저장소의 파일 목록(Git)이다. */
 export function suiteFiles(suite: TestSuite, files: string[]): string[] {
-  // node:test 묶음은 적은 파일 그대로다. 적은 파일이 저장소에 없으면 실행기가 실패하고, 시험(scripts/check-test-reports.test.mjs)도 짚는다.
-  if (suite.runner === "node") return [...suite.files].sort();
-  const prefix = `${suite.folder}/`;
-  const exclude = suite.runner === "vitest" ? (suite.exclude ?? []) : [];
+  switch (suite.runner) {
+    // node:test 묶음은 적은 파일 그대로다. 적은 파일이 저장소에 없으면 실행기가 실패하고, 시험(scripts/check-test-reports.test.mjs)도 짚는다.
+    case "node":
+      return [...suite.files].sort();
+    case "vitest":
+      return matching(files, suite.folder, suite.include, suite.exclude ?? []);
+    case "playwright":
+      return matching(files, suite.folder, suite.include, []);
+  }
+}
+
+/** `files` 중 `folder` 아래에서 `include`에 맞고 `exclude`에 맞지 않는 파일(저장소 기준 경로, 정렬). glob은 그 폴더 기준이다. */
+function matching(
+  files: string[],
+  folder: string,
+  include: string[],
+  exclude: string[]
+): string[] {
+  const prefix = `${folder}/`;
   return files
     .map(posix)
     .filter((file) => file.startsWith(prefix))
     .filter((file) => {
       const inner = file.slice(prefix.length);
       return (
-        suite.include.some((pattern) =>
-          path.posix.matchesGlob(inner, pattern)
-        ) && !exclude.some((pattern) => path.posix.matchesGlob(inner, pattern))
+        include.some((pattern) => path.posix.matchesGlob(inner, pattern)) &&
+        !exclude.some((pattern) => path.posix.matchesGlob(inner, pattern))
       );
     })
     .sort();

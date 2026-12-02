@@ -1,4 +1,4 @@
-import type { OrgToolName } from "@babojubot/contracts";
+import { runEnded, type OrgToolName } from "@babojubot/contracts";
 import {
   hasRunningMaintenance,
   cancelSessionMaintenance,
@@ -216,7 +216,7 @@ export async function finishRun(
     const locked = await lockEndingRun(tx, runId);
     if (locked === "not_found") return refused(locked);
     const { agent, run } = locked;
-    if (run.status !== "running") return alreadyEnded(run);
+    if (runEnded(run.status)) return alreadyEnded(run);
     const held = await tx
       .select({ id: wakes.id, kind: wakes.kind })
       .from(wakes)
@@ -333,7 +333,7 @@ export async function interruptRun(
     const locked = await lockEndingRun(tx, runId);
     if (locked === "not_found") return refused(locked);
     const { agent, run } = locked;
-    if (run.status !== "running") return alreadyEnded(run);
+    if (runEnded(run.status)) return alreadyEnded(run);
     const held = await tx
       .select({ id: wakes.id, kind: wakes.kind })
       .from(wakes)
@@ -394,7 +394,7 @@ export async function endRunBeforeModel(
     const locked = await lockEndingRun(tx, runId);
     if (locked === "not_found") return refused(locked);
     const { agent, run } = locked;
-    if (run.status !== "running") return alreadyEnded(run);
+    if (runEnded(run.status)) return alreadyEnded(run);
     const held = await tx
       .select({ id: wakes.id, kind: wakes.kind })
       .from(wakes)

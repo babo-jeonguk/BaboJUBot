@@ -1,6 +1,10 @@
 import {
+  approvalAwaitsDecision,
   approvalKindDecisions,
+  approves,
   decisionNoteMaxLength,
+  isClosedStage,
+  isPausedStage,
   proposedWorkers,
   sameProviderChoice,
   type Approval,
@@ -10,7 +14,7 @@ import {
   type ProposedWorker,
   type ProviderChoice,
 } from "@babojubot/contracts";
-import { useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import {
   ApiError,
@@ -25,7 +29,7 @@ import {
   refreshChoiceProblem,
 } from "./choice-problems.ts";
 import {
-  closedOrganizationNotice,
+  closedDecisionNotice,
   DecisionArea,
   DecisionFormFrame,
   DecisionRecord,
@@ -59,6 +63,32 @@ export const approvalKindHint: Record<ApprovalKind, string> = {
   initial_research: "계획·팀·연구 환경 명세를 검토하고 결정하세요.",
   add_worker: "추가할 작업자의 Role과 받을 사본을 검토하고 결정하세요.",
 };
+
+/** 결정한 승인 요청의 상태마다 여기서 결정 뒤 안내를 정한다. 승인되면 팀으로, 아니면 되돌아간 곳을 적는다. */
+function decisionOutcome(approval: Approval, orgId: string): ReactNode {
+  switch (approval.status) {
+    case "approved":
+      return (
+        <>
+          {approval.kind === "initial_research"
+            ? "연구 진행으로 넘어가 팀이 생겼습니다."
+            : "작업자가 팀에 더해졌습니다."}{" "}
+          <Link
+            to={`/orgs/${orgId}/agents`}
+            className="text-brand-600 hover:underline"
+          >
+            팀 보기
+          </Link>
+        </>
+      );
+    case "pending":
+    case "rejected":
+    case "changes_requested":
+      return approval.kind === "initial_research"
+        ? "계획 수립으로 돌아갔습니다."
+        : "작업자를 만들지 않았습니다.";
+  }
+}
 
 /**
  * 승인 요청 상세. 초기 연구 승인은 목표·완료 기준, 계획, 팀 구성, 연구 환경 명세, 연구 흐름 템플릿을,
@@ -97,7 +127,7 @@ export function ApprovalDetailPage() {
               </Link>
             </>
           )}
-          {a.status === "pending" && (
+          {approvalAwaitsDecision(a.status) && (
             <>
               {" · "}
               <a href="#decision" className="text-brand-600 hover:underline">
@@ -325,7 +355,7 @@ export function ApprovalDecision({
   const decide = useDecideApproval(orgId, a.id);
   return (
     <DecisionArea
-      pending={a.status === "pending"}
+      pending={approvalAwaitsDecision(a.status)}
       form={(onDecided) => (
         <DecisionForm
           orgId={orgId}
@@ -557,7 +587,7 @@ function DecidedWorkerTable({
  * 결정 폼. 종류마다 내릴 수 있는 결정이 다르고(작업자 추가에는 수정 요청이 없다), 모든 결정이 한 요청 상태를
  * 함께 쓰므로 하나를 보내는 동안 모두 잠근다. 승인 밖의 결정은 사유가 있어야 보낼 수 있고, 사유는 Lead를 깨우는
  * 사유가 된다. 실패하면 사유를 그대로 둔다.
- * 일시정지 중의 초기 연구 승인 결정은 조직을 재개하므로 미리 알린다. 중단된 조직에서는 결정할 수 없다.
+ * 일시정지 중의 초기 연구 승인 결정은 조직을 재개하므로 미리 알린다. 최종 완료·중단 조직에서는 결정할 수 없다(서버와 같은 `isClosedStage`).
  * 작업자 추가 결정은 단계와 상관없이 받으며 일시정지를 풀지 않는다.
  */
 function DecisionForm({
@@ -588,10 +618,10 @@ function DecisionForm({
   const base = decisionChoices(workers, undefined, workerDefault).shown;
   const trimmed = note.trim();
   const changesStage = kind === "initial_research";
-  const closed = changesStage && stage === "stopped";
+  const closed = changesStage && stage !== undefined && isClosedStage(stage);
   const notice = closed
-    ? closedOrganizationNotice
-    : stage !== "paused"
+    ? closedDecisionNotice(stage)
+    : stage === undefined || !isPausedStage(stage)
       ? null
       : changesStage
         ? "조직이 일시정지 중입니다 · 결정하면 재개"
@@ -645,7 +675,7 @@ function DecisionForm({
             disabled={
               closed ||
               decide.isPending ||
-              (decision === "approve" ? !choices.ready : !trimmed)
+              (approves(decision) ? !choices.ready : !trimmed)
             }
             onClick={() => {
               // 사용자가 바꾼 작업자 칸만 서버가 다시 확인한다(Lead 제안은 요청 때 확인함). 그 칸이 서버가 거부할 값이면
@@ -657,7 +687,7 @@ function DecisionForm({
                     : [{ idPrefix: `${idPrefix}-${i}`, choice }]
                 );
               if (
-                decision === "approve" &&
+                approves(decision) &&
                 settings &&
                 focusFirstChoiceProblem(
                   settings.providers,
@@ -671,7 +701,7 @@ function DecisionForm({
                 {
                   decision,
                   note: trimmed || undefined,
-                  ...(decision === "approve" && choices.send
+                  ...(approves(decision) && choices.send
                     ? { choices: choices.send }
                     : {}),
                 },
@@ -720,25 +750,7 @@ function DecisionReceipt({
       note={{ label: "사유", text: a.decisionNote }}
     >
       <DecidedWorkerTable orgId={orgId} approval={a} />
-      <p className="text-slate-500">
-        {a.status === "approved" ? (
-          <>
-            {a.kind === "initial_research"
-              ? "연구 진행으로 넘어가 팀이 생겼습니다."
-              : "작업자가 팀에 더해졌습니다."}{" "}
-            <Link
-              to={`/orgs/${orgId}/agents`}
-              className="text-brand-600 hover:underline"
-            >
-              팀 보기
-            </Link>
-          </>
-        ) : a.kind === "initial_research" ? (
-          "계획 수립으로 돌아갔습니다."
-        ) : (
-          "작업자를 만들지 않았습니다."
-        )}
-      </p>
+      <p className="text-slate-500">{decisionOutcome(a, orgId)}</p>
     </DecisionRecord>
   );
 }

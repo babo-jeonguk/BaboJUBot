@@ -9,10 +9,13 @@ import {
   isWideRoom,
   placeOf,
   relativeTime,
+  roomActive,
+  roomClosed,
   roomModeOf,
   workingCount,
   type HomeRoom,
   type Place,
+  type Pose,
   type RoomMode,
   type Screen,
 } from "./home-model.ts";
@@ -51,7 +54,7 @@ export function Room({
       aria-label={org.name}
       data-org-id={org.organizationId}
       data-mode={mode}
-      data-attention={(mode !== "closed" && attention > 0) || undefined}
+      data-attention={(!roomClosed(mode) && attention > 0) || undefined}
       data-wide={isWideRoom(org) || undefined}
       style={{
         "--wall": `hsl(${h} 70% 95%)`,
@@ -92,7 +95,7 @@ export function Room({
           <Headcount
             working={workingCount(org)}
             total={org.agents.length}
-            closed={mode === "closed"}
+            closed={roomClosed(mode)}
           />
           {org.lastActivityAt && (
             <time
@@ -107,7 +110,7 @@ export function Room({
         </span>
       </Link>
       <div className="room-scene">
-        <Wall night={mode !== "active"} />
+        <Wall night={!roomActive(mode)} />
         <div className="room-floor">
           {lead && (
             <div className="room-lead">
@@ -141,13 +144,38 @@ export function Room({
               ))}
             </div>
           )}
-          {mode === "active" && (
+          {roomActive(mode) && (
             <Lounge orgPath={orgPath} agents={resting} face={small ? 34 : 38} />
           )}
         </div>
       </div>
     </section>
   );
+}
+
+/** 자세마다 여기서 얼굴을 그리는지 정한다. 자리에 없는 갈래만 얼굴이 없다. */
+function showsFace(pose: Pose): boolean {
+  switch (pose) {
+    case "away":
+      return false;
+    case "seated":
+    case "standing":
+    case "doze":
+      return true;
+  }
+}
+
+/** 자세마다 여기서 얼굴의 아래 위치를 정한다. 모니터와 의자 위에 맞춘다. */
+function faceBottomOf(pose: Pose, deskTop: number, face: number): number {
+  switch (pose) {
+    case "standing":
+      return deskTop + 8;
+    case "doze":
+      return deskTop - 10;
+    case "seated":
+    case "away":
+      return deskTop - Math.round(face * 0.09);
+  }
 }
 
 function Headcount({
@@ -229,12 +257,7 @@ function Seat({
   const lead = agent.role === "lead";
   const color = faceColorStyle[agent.appearance.color];
   const deskTop = 6 + d.front + 7;
-  const faceBottom =
-    pose === "standing"
-      ? deskTop + 8
-      : pose === "doze"
-        ? deskTop - 10
-        : deskTop - Math.round(d.face * 0.09);
+  const faceBottom = faceBottomOf(pose, deskTop, d.face);
   const chairW = Math.round(d.face * 0.92);
   const seed = hashOf(agent.id);
   const style: CSSProperties = {
@@ -257,7 +280,7 @@ function Seat({
           "--seat-color": color.fill,
         }}
       />
-      {pose !== "away" && (
+      {showsFace(pose) && (
         <span
           className="seat-face"
           style={{ left: d.faceX, bottom: faceBottom }}
@@ -267,7 +290,7 @@ function Seat({
             mood={mood}
             size={d.face}
             seed={agent.id}
-            track={mode === "active"}
+            track={roomActive(mode)}
           />
         </span>
       )}
@@ -332,7 +355,7 @@ function Seat({
     </Link>
   );
   // 늘 떠 있는 물음표가 있거나 끝난 방이면 hover 말풍선을 따로 띄우지 않는다.
-  return asking || mode === "closed" ? link : <Say text={saying}>{link}</Say>;
+  return asking || roomClosed(mode) ? link : <Say text={saying}>{link}</Say>;
 }
 
 /** hover·keyboard focus 때 머리 위 말풍선. */

@@ -41,7 +41,29 @@ export const runStatuses = [
 export const runStatusSchema = z.enum(runStatuses);
 export type RunStatus = z.infer<typeof runStatusSchema>;
 
-/** 저장한 실행 시도 종료 사유: 프로바이더의 종료 사유와 서버 재시작. */
+/**
+ * 실행 시도가 끝났는가. 상태가 늘면 이 switch가 답을 정한다. SQL 목록(`endedRunStatuses`)은 이 판정에서 만든다. 종료 사유 스키마
+ * (`runEndReasonSchema`)는 같은 집합을 `exclude`로 따로 정하며 계약 시험이 둘이 같은지 단언한다. 상태를 늘릴 때 DB 스키마(확인 조건과
+ * 그 마이그레이션)도 함께 정한다.
+ */
+export function runEnded(status: RunStatus): boolean {
+  switch (status) {
+    case "running":
+      return false;
+    case "completed":
+    case "failed":
+    case "cancelled":
+    case "server_restart":
+      return true;
+  }
+}
+
+/** 끝난 실행 시도 상태(db의 SQL 조건이 씀). `runEnded`에서 만든다. */
+export const endedRunStatuses: readonly RunStatus[] = runStatuses.filter(
+  (status) => runEnded(status)
+);
+
+/** 저장한 실행 시도 종료 사유: 프로바이더의 종료 사유와 서버 재시작. `runEnded`가 참인 상태와 같은 집합이다(계약 시험이 단언). */
 export const runEndReasonSchema = runStatusSchema.exclude(["running"]);
 export type RunEndReason = z.infer<typeof runEndReasonSchema>;
 

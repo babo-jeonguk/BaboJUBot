@@ -1,5 +1,21 @@
 import { settled } from "@babojubot/contracts";
-import type { Query, QueryClient, QueryFilters } from "@tanstack/react-query";
+import type {
+  FetchStatus,
+  Query,
+  QueryClient,
+  QueryFilters,
+} from "@tanstack/react-query";
+
+/** 조회가 아직 응답을 받는 중인지 갈래마다 여기서 정한다. 멈춘 진행도 기다린다. */
+function fetching(status: FetchStatus): boolean {
+  switch (status) {
+    case "fetching":
+    case "paused":
+      return true;
+    case "idle":
+      return false;
+  }
+}
 
 /**
  * Event가 몰려도 조회마다 요청을 하나만 진행하면서 마지막 Event 뒤의 서버 상태를 반드시 다시 불러온다.
@@ -56,7 +72,7 @@ export function createLiveRefresh(
         !disposed &&
         cache.get(query.queryHash) === query
       ) {
-        if (query.state.fetchStatus !== "idle") {
+        if (fetching(query.state.fetchStatus)) {
           await untilIdle(query);
           continue;
         }
@@ -68,7 +84,7 @@ export function createLiveRefresh(
           await settled(
             Promise.resolve().then(custom as () => Promise<unknown>)
           );
-          if (query.state.fetchStatus !== "idle") dirty.add(query);
+          if (fetching(query.state.fetchStatus)) dirty.add(query);
           continue;
         }
         // 진행 중인 조회가 없음을 확인했으므로 취소 없이 새 요청이 시작된다. 보는 화면이 없으면 표시만 한다.
@@ -92,7 +108,7 @@ export function createLiveRefresh(
       let changed = false;
       for (const query of cache.findAll(filters)) {
         dirty.add(query);
-        if (query.state.fetchStatus !== "idle" && !queued.has(query)) {
+        if (fetching(query.state.fetchStatus) && !queued.has(query)) {
           queued.add(query);
           changed = true;
         }

@@ -95,14 +95,22 @@ export function channelInlet({
   return async (reply) => {
     const [notificationId, result] = await receive(reply);
     log(
-      `[channel] ${channel} notification=${notificationId ?? "-"} answer=${reply.answer.kind} ${
-        result.kind === "ok"
-          ? "accepted"
-          : `refused=${result.kind === "refused" ? result.reason : result.kind}`
-      }`
+      `[channel] ${channel} notification=${notificationId ?? "-"} answer=${reply.answer.kind} ${answerText(result)}`
     );
     return result;
   };
+}
+
+/** 받은 답의 로그 글: 갈래마다 여기서 정한다. */
+function answerText(result: ChannelReplyResult): string {
+  switch (result.kind) {
+    case "ok":
+      return "accepted";
+    case "refused":
+      return `refused=${result.reason}`;
+    case "invalid_input":
+      return "refused=invalid_input";
+  }
 }
 
 /**

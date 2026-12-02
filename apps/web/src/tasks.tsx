@@ -4,10 +4,13 @@ import {
   fileSize,
 } from "./artifact-file.tsx";
 import {
+  isDiscarded,
   messageBodyMaxLength,
   settled,
   type Agent,
+  type ArtifactFormat,
   type ArtifactSummary,
+  type ResearchNodeStatus,
   type TaskComment,
   type TaskDetail,
 } from "@babojubot/contracts";
@@ -38,6 +41,22 @@ import {
   TaskStatusBadge,
   Tip,
 } from "./ui.tsx";
+
+/** 연구 노드 상태마다 여기서 제목 class를 정한다. 폐기된 노드만 흐리고 줄을 긋는다. */
+function nodeTitleClass(status: ResearchNodeStatus): string {
+  return isDiscarded(status) ? "text-slate-500 line-through" : "text-brand-700";
+}
+
+/** 산출물 형식마다 여기서 파일 이름을 글로 보이는지 정한다. 파일이 아닌 형식만 글이다. */
+function showsText(format: ArtifactFormat): boolean {
+  switch (format) {
+    case "binary":
+      return false;
+    case "markdown":
+    case "text":
+      return true;
+  }
+}
 
 /** 조직 › 작업: 작업 목록(제목·상태·담당자). 각 작업은 별도 상세 페이지로 열린다. */
 export function TasksScreen({
@@ -193,7 +212,7 @@ function LinkedNode({
             {kind} · {researchNodeStatusLabel[node.data.status]}
           </div>
           <div
-            className={`font-medium break-words ${node.data.status === "discarded" ? "text-slate-500 line-through" : "text-brand-700"}`}
+            className={`font-medium break-words ${nodeTitleClass(node.data.status)}`}
           >
             {node.data.title}
           </div>
@@ -270,7 +289,7 @@ function ArtifactList({
                     {a.file ? (
                       <ArtifactFilename
                         file={a.file}
-                        text={a.format !== "binary"}
+                        text={showsText(a.format)}
                       />
                     ) : (
                       a.title

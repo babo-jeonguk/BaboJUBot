@@ -104,6 +104,17 @@ const setupFiles = [...new Set(runnerSetupFiles())];
 // 설정은 모두 이 값을 넘긴다. 어느 프로젝트에도 들지 않는 파일을 받아 줄 기본 프로젝트 목록은 두지 않는다.
 const projectService = true;
 
+// 유니온 갈래 규칙(타입 정보로 판정). switch의 default는 빠짐없음으로 치고, 이름 없는 둘 이상의 갈래를 받아 일을 하는 default·비교는
+// no-folded-union-branch가 짚는다.
+/** @satisfies {import("eslint").Linter.RulesRecord} */
+const unionRules = {
+  "product/no-folded-union-branch": "error",
+  "@typescript-eslint/switch-exhaustiveness-check": [
+    "error",
+    { considerDefaultExhaustiveForUnions: true },
+  ],
+};
+
 // runtime에서 프로그램을 직접 띄워도 되는 파일. 그 밖의 연결 코드는 process.ts의 실행 함수(startProcess·runProbe)를 거치고,
 // 그 함수들은 공용 실행(@babojubot/process의 launchTree·runTree)으로 띄운다.
 const processOwners = [
@@ -433,25 +444,21 @@ export default defineConfig([
   },
   {
     // 계약의 union(깨우기 사유·이벤트·단계 등)에 값이 늘면 그 값을 다루지 않는 switch를 lint가 짚는다. default는 빠짐없음으로 친다.
+    // 셋 이상 갈래의 유니온은 이름 없는 둘 이상의 갈래를 일을 하는 한 분기로 보내지 않는다(CODING_STANDARDS.md#제품-코드).
+    // 갈래 수는 타입으로만 알 수 있어 타입 정보가 있는 파일에 건다. 제품 코드·개발 스크립트는 이 블록, 시험 코드는 다음 블록이다.
     files: [...productFiles, ...scriptsOnDisk],
     ignores: scriptIgnores,
+    plugins: { product: productRules },
     languageOptions: {
       parserOptions: {
         projectService,
         tsconfigRootDir: import.meta.dirname,
       },
     },
-    rules: {
-      "@typescript-eslint/switch-exhaustiveness-check": [
-        "error",
-        { considerDefaultExhaustiveForUnions: true },
-      ],
-    },
+    rules: unionRules,
   },
   {
-    // 셋 이상 갈래의 유니온은 이름 없는 둘 이상의 갈래를 일을 하는 한 분기로 보내지 않는다(CODING_STANDARDS.md#제품-코드). 갈래 수는
-    // 타입으로만 알 수 있어 타입 정보가 있는 시험 코드에 건다. 같은 규칙을 제품 코드·개발 스크립트에도 남은 자리를 고친 뒤 건다
-    // (#270 PR 4b, issuecomment-7275638583). 이름 없는 둘 이상의 갈래를 받아 일을 하는 default는 no-folded-union-branch가 짚는다.
+    // 시험 코드는 디스크에 있는 파일만 타입 정보를 받아(typedTestFiles) 무시 목록이 제품 블록과 달라 블록을 따로 둔다.
     files: typedTestFiles,
     ignores: scriptIgnores.filter((ignore) => !testFiles.includes(ignore)),
     plugins: { product: productRules },
@@ -461,13 +468,7 @@ export default defineConfig([
         tsconfigRootDir: import.meta.dirname,
       },
     },
-    rules: {
-      "product/no-folded-union-branch": "error",
-      "@typescript-eslint/switch-exhaustiveness-check": [
-        "error",
-        { considerDefaultExhaustiveForUnions: true },
-      ],
-    },
+    rules: unionRules,
   },
   {
     // commit 뒤 할 일(Event 알리기·취소·조직 재개·깨우기)은 저장 결과에 담아 applyAfterCommit 한 곳이 적용한다(#84).

@@ -10,6 +10,7 @@ import {
   orgToolErrorMessages,
   orgToolNames,
   orgTools,
+  type AddWorkerResult,
   type OrgToolErrorCode,
   type OrgToolName,
   type OrgToolParsedInput,
@@ -48,6 +49,7 @@ import {
   writeResearchMap,
   type ActiveRun,
   taskInOrganization,
+  type AddWorkerProblem,
   type Database,
   type MapCommand,
   acceptIntent,
@@ -120,6 +122,63 @@ type ToolHandlers = {
     reply: ToolReply
   ) => Promise<void>;
 };
+
+/** 작업자 추가 응답 상태: 결과 갈래마다 여기서 정한다. */
+function addWorkerHttpStatus(
+  result: ToolWrite<AddWorkerResult, AddWorkerProblem>
+): number {
+  switch (result.kind) {
+    case "ok":
+      return result.value.status === "pending_approval" ? 202 : 201;
+    case "refused":
+    case "run_finished":
+    case "invalid":
+      return 201;
+  }
+}
+
+/** 수락 때 원본 자료를 고정하는 도구의 입력. 도구가 늘면 여기서 정한다. */
+function artifactInput(
+  name: OrgToolName,
+  input: unknown
+): OrgToolParsedInput<"record_artifact"> | undefined {
+  switch (name) {
+    case "record_artifact":
+      return input as OrgToolParsedInput<"record_artifact">;
+    case "get_run_context":
+    case "send_message":
+    case "get_message":
+    case "get_harness_library":
+    case "list_providers":
+    case "record_goal":
+    case "request_initial_approval":
+    case "create_task":
+    case "list_tasks":
+    case "get_task":
+    case "start_task":
+    case "complete_task":
+    case "comment_task":
+    case "get_artifact":
+    case "message_agent":
+    case "add_worker":
+    case "get_research_map":
+    case "get_research_node":
+    case "create_research_node":
+    case "update_research_node":
+    case "assign_research_node_parent":
+    case "change_research_node_parent":
+    case "add_research_link":
+    case "discard_research_node":
+    case "restore_research_node":
+    case "link_task_research_node":
+    case "relink_task_research_node":
+    case "unlink_task_research_node":
+    case "submit_result":
+    case "write_memory":
+    case "recall_memory":
+      return undefined;
+  }
+}
 
 /**
  * 조직 도구 HTTP. 사용자 API와 따로 실행 시도별 토큰으로만 인증하고, 조직·에이전트·실행 시도는 토큰에서만 정한다.
@@ -412,12 +471,7 @@ export function orgToolsRouter({
         source,
         ...call(`작업자 추가: ${input.role}`),
       });
-      await write(
-        result,
-        result.kind === "ok" && result.value.status === "pending_approval"
-          ? 202
-          : 201
-      );
+      await write(result, addWorkerHttpStatus(result));
     },
     async get_research_map(_input, { run, read }) {
       const map = await getResearchMap(db, run.organizationId);
@@ -646,8 +700,13 @@ export function orgToolsRouter({
       digest,
       source: prepared.source,
     });
-    if (accepted.kind === "run_finished") return failure(401, "invalid_token");
-    return settleIntent(accepted.intent);
+    switch (accepted.kind) {
+      case "run_finished":
+        return failure(401, "invalid_token");
+      case "accepted":
+      case "existing":
+        return settleIntent(accepted.intent);
+    }
   };
 
   /** 새 쓰기의 준비 결과: 수락할 때 고정할 원본 자료, 또는 의도 없이 돌려줄 거부. */
@@ -665,8 +724,8 @@ export function orgToolsRouter({
     run: ActiveRun,
     input: unknown
   ): Promise<Prepared> => {
-    if (name !== "record_artifact") return { kind: "ready", source: null };
-    const artifact = input as OrgToolParsedInput<"record_artifact">;
+    const artifact = artifactInput(name, input);
+    if (artifact === undefined) return { kind: "ready", source: null };
     if (!(await taskInOrganization(db, run.organizationId, artifact.taskId))) {
       return {
         kind: "refused",
@@ -685,8 +744,9 @@ export function orgToolsRouter({
   /**
    * 서버 재시작으로 끝난 실행 시도가 수락한 실행 의도를 새 실행 시도(`run`)로 정산한다. 모델을 부르기 전에 dispatcher가 부른다.
    * 지금 Role·단계·승인 규칙과 조직·에이전트 제어를 그대로 거치므로 막힌 쓰기는 효과 없이 확정 거절된다. 입력은 수락 때 고정한 것이고,
-   * 파일 경로 산출물은 그때 읽은 내용이다. 고정한 입력을 읽을 수 없거나 원본 자료가 없거나 기록이 맞지 않으면 `blocked`이며 아무것도 하지 않는다.
-   * 정산 중 실행 시도가 끝나면(사용자 제어 취소) `run_finished`다. 일시적 오류는 던지고 호출자가 다시 시도한다.
+   * 파일 경로 산출물은 그때 읽은 내용이다. 고정한 입력을 읽을 수 없거나 원본 자료가 없거나 기록이 맞지 않으면 정산 전에 `blocked`이며 아무것도
+   * 하지 않는다. 정산 뒤 다시 읽은 의도 기록이 없거나 아직 수락 상태인데 실행 시도가 진행 중이어도 `blocked`·`inconsistent_record`다. 이때는
+   * 정산의 효과가 이미 남았을 수 있다. 정산 중 실행 시도가 끝나면(사용자 제어 취소) `run_finished`다. 일시적 오류는 던지고 호출자가 다시 시도한다.
    */
   const settle: IntentSettler = async (intent, run) => {
     const name = intent.tool as OrgToolName;
@@ -704,8 +764,7 @@ export function orgToolsRouter({
     if (input === undefined)
       return { kind: "blocked", reason: "inconsistent_record" };
     if (
-      name === "record_artifact" &&
-      (input as { path?: string }).path !== undefined &&
+      artifactInput(name, input)?.path !== undefined &&
       (intent.source === null || intent.source === undefined)
     )
       return { kind: "blocked", reason: "missing_source" };
@@ -717,7 +776,16 @@ export function orgToolsRouter({
       throw error;
     }
     const after = await findIntent(db, intent.id);
-    if (after?.status !== "accepted") return { kind: "settled" };
+    if (after === undefined)
+      return { kind: "blocked", reason: "inconsistent_record" };
+    switch (after.status) {
+      case "completed":
+      case "refused":
+      case "abandoned":
+        return { kind: "settled" };
+      case "accepted":
+        break;
+    }
     return (await findActiveRun(db, run.id))
       ? { kind: "blocked", reason: "inconsistent_record" }
       : { kind: "run_finished" };

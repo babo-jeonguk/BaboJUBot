@@ -228,6 +228,21 @@ function presentedTokens(req: http.IncomingMessage): string[] {
   return found;
 }
 
+/** 원본을 읽지 못했거나(`unreadable`), 상류가 원본을 거부했거나(`rejected`), 요청에 넣을 수 없다(`unusable`). */
+type RelayFailure = "unreadable" | "rejected" | "unusable";
+
+/** 중계 실패 갈래가 남기는 문구를 갈래마다 여기서 정한다. */
+function relayFailureMessage(cause: RelayFailure): string {
+  switch (cause) {
+    case "rejected":
+      return "[relay] the upstream rejected the connection's login; isolated runs on it stop";
+    case "unusable":
+      return "[relay] the connection's login could not be put into a request; isolated runs on it stop";
+    case "unreadable":
+      return "[relay] the connection's credential could not be read; isolated runs on it stop";
+  }
+}
+
 export function createCredentialRelay(options: {
   profile: RelayProfile;
   /** 연결의 원본 인증을 읽는다. 던지거나 빈 값이면 중계 실패다. 권한을 확인한 요청에서만 부른다. */
@@ -269,23 +284,13 @@ export function createCredentialRelay(options: {
     for (const request of state.inflight) request.destroy();
     state.inflight.clear();
   };
-  /** 원본을 읽지 못했거나(`unreadable`), 상류가 원본을 거부했거나(`rejected`), 요청에 넣을 수 없다(`unusable`). */
-  const fail = (
-    cause: "unreadable" | "rejected" | "unusable",
-    credential?: string
-  ) => {
+  const fail = (cause: RelayFailure, credential?: string) => {
     if (!failed) {
       failed = true;
       const secrets =
         credential === undefined ? undefined : secretsOf(credential);
       failedWith = secrets ? secretsFingerprint(secrets) : null;
-      console.error(
-        cause === "rejected"
-          ? "[relay] the upstream rejected the connection's login; isolated runs on it stop"
-          : cause === "unusable"
-            ? "[relay] the connection's login could not be put into a request; isolated runs on it stop"
-            : "[relay] the connection's credential could not be read; isolated runs on it stop"
-      );
+      console.error(relayFailureMessage(cause));
     }
     // 권한을 먼저 거둬 프로그램이 다시 시도해도 상류에 닿지 못하게 한 뒤 알린다.
     for (const token of [...grants.keys()]) revoke(token, true);

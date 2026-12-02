@@ -611,21 +611,31 @@ function useTranscriptScroll({
       following: atBottom.current,
       jumping: jumping.current,
     });
-    if (scroll === "restore_anchor") {
-      const target = el.querySelector<HTMLElement>(
-        `[data-message-id="${CSS.escape(anchor.current!.id)}"]`
-      );
-      if (target) {
-        const offset =
-          target.getBoundingClientRect().top - el.getBoundingClientRect().top;
-        scrollTo(el.scrollTop + offset - anchor.current!.offset);
+    switch (scroll) {
+      case "restore_anchor": {
+        const target = el.querySelector<HTMLElement>(
+          `[data-message-id="${CSS.escape(anchor.current!.id)}"]`
+        );
+        if (target) {
+          const offset =
+            target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+          scrollTo(el.scrollTop + offset - anchor.current!.offset);
+        }
+        // 되돌린 자리에서 따라가기를 다시 정한다. 그러지 않으면 크기 변화가 맨 아래로 끌고 간다.
+        atBottom.current =
+          el.scrollHeight - el.scrollTop - el.clientHeight <= followThreshold;
+        anchor.current = null;
+        break;
       }
-      // 되돌린 자리에서 따라가기를 다시 정한다. 그러지 않으면 크기 변화가 맨 아래로 끌고 간다.
-      atBottom.current =
-        el.scrollHeight - el.scrollTop - el.clientHeight <= followThreshold;
-      anchor.current = null;
-    } else if (scroll === "glide_bottom") glideToBottom();
-    else if (scroll === "pin_bottom") pinToBottom();
+      case "glide_bottom":
+        glideToBottom();
+        break;
+      case "pin_bottom":
+        pinToBottom();
+        break;
+      case "stay":
+        break;
+    }
     if (arrivals > 0) setArrivals((n) => n + arrivals);
   }, [messages]);
 
@@ -1204,6 +1214,19 @@ function Composer({
   );
 }
 
+/** 메시지 전달 방식마다 여기서 지금 보낼 수 있는지 정한다. 받지 않은 메시지는 지금 보낼 수 있고, 중단하고 보낸 메시지는 아니다. */
+function switchesToNow(delivery: MessageDelivery | null): boolean {
+  switch (delivery) {
+    case null:
+      return true;
+    case "interrupt":
+      return false;
+    case "next_run":
+    case "steer":
+      return true;
+  }
+}
+
 /**
  * 입력창 바로 위의 줄 세운 메시지 목록. 오래된 것이 위, 가장 최근 것이 입력창 바로 위다. 머리에는 Lead에게 줄 세운 메시지 수와
  * 상한이 있다. 항목 버튼은 오른쪽 위에 작게, 마우스를 올리거나 키보드 초점이 항목 안에 있을 때 보이고 마우스가 없는 화면에서는 늘 보인다.
@@ -1296,7 +1319,7 @@ function QueuedMessages({
                   >
                     <CrossIcon />
                   </QueuedAction>
-                  {canSendNow && m.delivery !== "interrupt" && (
+                  {canSendNow && switchesToNow(m.delivery) && (
                     <QueuedAction
                       label="지금 보내기"
                       tone="danger"

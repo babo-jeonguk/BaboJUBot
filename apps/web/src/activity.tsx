@@ -1,8 +1,11 @@
 import {
   approvalPolicyItems,
+  approves,
   type Agent,
+  type ApprovalDecision,
   type Event,
   type ProviderChoice,
+  type RunEndReason,
 } from "@babojubot/contracts";
 import { Link, useSearchParams } from "react-router";
 import { useEvents } from "./api.ts";
@@ -26,6 +29,23 @@ type Described = { icon: string; title: string; detail?: string };
 
 const cancelledRuns = (count: number) =>
   count ? `, 실행 시도 ${count}개 취소 요청` : "";
+
+/** 실행 시도 종료 사유마다 여기서 아이콘을 정한다. 완료만 ■, 나머지는 ⚠. */
+function runEndIcon(stopReason: RunEndReason): string {
+  switch (stopReason) {
+    case "completed":
+      return "■";
+    case "cancelled":
+    case "failed":
+    case "server_restart":
+      return "⚠";
+  }
+}
+
+/** 승인 결정의 아이콘. 승인하는 결정만 ✅, 나머지는 ↺(contracts `approves`). */
+function decisionIcon(decision: ApprovalDecision): string {
+  return approves(decision) ? "✅" : "↺";
+}
 
 /** Event 하나를 화면 문장으로. 공개 기록에 있는 값만 보이며 내용을 추측하지 않는다. `choiceLabel`은 `프로바이더 · 모델` 이름이다. */
 export function describeEvent(
@@ -83,7 +103,7 @@ export function describeEvent(
     }
     case "run.finished":
       return {
-        icon: event.payload.stopReason === "completed" ? "■" : "⚠",
+        icon: runEndIcon(event.payload.stopReason),
         title: `${agentName} 실행 시도 ${runStatusLabel[event.payload.stopReason]}`,
         detail: event.payload.error ?? event.payload.summary ?? undefined,
       };
@@ -236,7 +256,7 @@ export function describeEvent(
       };
     case "approval.decided":
       return {
-        icon: event.payload.decision === "approve" ? "✅" : "↺",
+        icon: decisionIcon(event.payload.decision),
         title:
           event.payload.kind === "add_worker"
             ? `사용자가 작업자 추가 승인 요청을 ${decisionLabel[event.payload.decision]}했습니다`

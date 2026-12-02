@@ -24,7 +24,8 @@ export const researchNodeStatuses = [
 ] as const;
 export const researchNodeStatusSchema = z.enum(researchNodeStatuses);
 export type ResearchNodeStatus = z.infer<typeof researchNodeStatusSchema>;
-/** 수정으로 고를 수 있는 상태. 폐기는 폐기 명령으로만 한다. */
+
+/** 수정으로 고를 수 있는 상태. 폐기는 폐기 명령으로만 한다. `workStatusOf`가 `null`이 아닌 상태와 같은 집합이다(계약 시험이 단언). */
 export const researchNodeWorkStatusSchema = researchNodeStatusSchema.exclude([
   "discarded",
 ]);
@@ -34,14 +35,51 @@ export type ResearchNodeWorkStatus = z.infer<
 export const researchNodeWorkStatuses = researchNodeWorkStatusSchema.options;
 
 /**
- * 사용자가 연구 지도를 편집할 수 있는 조직 단계: 초기 연구 승인 뒤, 최종 완료·중단 전. 에이전트의 지도 쓰기 도구는
- * 다른 쓰기 도구처럼 `연구 진행`에서만 열린다(`orgTools`).
+ * 폐기되지 않은 노드면 그 상태(폐기할 때 남길 작업 상태), 폐기된 노드면 `null`. 노드 상태가 늘면 이 switch가 답을 정한다.
+ * SQL 목록(`discardedNodeStatuses`)은 이 판정에서 만든다. 작업 상태 스키마(`researchNodeWorkStatusSchema`)는 폐기 제외를 `exclude`로
+ * 따로 정하며 계약 시험이 둘이 같은지 단언한다. 상태를 늘릴 때 DB 스키마(폐기 확인 조건과 그 마이그레이션)도 함께 정한다.
  */
-export const ownerMapEditStages = [
-  "researching",
-  "paused",
-  "result_review",
-] as const satisfies readonly LifecycleStage[];
+export function workStatusOf(
+  status: ResearchNodeStatus
+): ResearchNodeWorkStatus | null {
+  switch (status) {
+    case "discarded":
+      return null;
+    case "proposed":
+    case "in_progress":
+    case "done":
+    case "rejected":
+      return status;
+  }
+}
+
+/** 폐기된 노드인가(`workStatusOf`가 답한다). */
+export function isDiscarded(status: ResearchNodeStatus): boolean {
+  return workStatusOf(status) === null;
+}
+
+/** 폐기된 노드 상태(db의 SQL 조건이 씀). `isDiscarded`에서 만든다. */
+export const discardedNodeStatuses: readonly ResearchNodeStatus[] =
+  researchNodeStatuses.filter((status) => isDiscarded(status));
+
+/**
+ * 사용자가 연구 지도를 편집할 수 있는 조직 단계인가: 초기 연구 승인 뒤, 최종 완료·중단 전. 에이전트의 지도 쓰기 도구는
+ * 다른 쓰기 도구처럼 `연구 진행`에서만 열린다(`orgTools`). 단계가 늘면 이 switch가 답을 정한다.
+ */
+export function acceptsOwnerMapEdit(stage: LifecycleStage): boolean {
+  switch (stage) {
+    case "researching":
+    case "paused":
+    case "result_review":
+      return true;
+    case "goal_setting":
+    case "planning":
+    case "awaiting_approval":
+    case "completed":
+    case "stopped":
+      return false;
+  }
+}
 
 /** 노드 생성. 주 부모는 선택이며 같은 조직의 폐기되지 않은 노드여야 한다. */
 export const createResearchNodeInputSchema = z.strictObject({

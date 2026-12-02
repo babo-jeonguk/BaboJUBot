@@ -127,8 +127,18 @@ export function settleUsage(
   }
   return { usage, anomalies };
 }
-const unitOf = (field: UsageField): UsageUnit =>
-  field === "costUsd" ? "usd" : "tokens";
+/** 항목마다 단위를 갈래마다 여기서 정한다. */
+function unitOf(field: UsageField): UsageUnit {
+  switch (field) {
+    case "costUsd":
+      return "usd";
+    case "inputTokens":
+    case "outputTokens":
+    case "cacheReadTokens":
+    case "cacheWriteTokens":
+      return "tokens";
+  }
+}
 
 /**
  * 종료 경계에서 받은 사용량 값의 숫자 항목만 격리한다. 다섯 항목의 숫자가 범위 밖이면 그 항목만 `null`로 바꾸고 진단을 돌려준다.

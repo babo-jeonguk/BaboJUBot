@@ -5,6 +5,7 @@ import type {
   ResultSubmissionSummary,
   SubmitResultInput,
 } from "@babojubot/contracts";
+import { submissionAwaitsDecision } from "@babojubot/contracts";
 import {
   planDecisionStage,
   planResultDecision,
@@ -109,7 +110,7 @@ export type ResultDecisionRefusal =
  * 사용자의 결과 검토 제어 명령(수정 요청·최종 완료). 조직 행을 잠근 뒤 결정을 기다리는 제출에만 조건부로 결정을 적용하고,
  * 단계·(수정 요청이면) Lead 깨우기·Event를 같은 transaction에 저장한다. 이미 결정한 제출은 같은 결정이라도
  * 다시 적용하지 않는다(재제출 뒤 옛 제출에 대한 결정도 여기서 거부된다). 다른 조직의 제출과 없는 제출은 같은 `not_found`다.
- * 일시정지 중이면 조직을 재개하며 결정하고(최종 완료는 곧바로 완료), 중단된 조직에서는 `organization_closed`다.
+ * 일시정지 중이면 조직을 재개하며 결정하고(최종 완료는 곧바로 완료), 최종 완료·중단 조직(contracts `isClosedStage`)에서는 `organization_closed`다.
  * commit 뒤에는 재개·결정 Event 순서로 알리고, 재개했으면 그 조직의 대기 깨우기를 다시 처리한 뒤 수정 요청이면 Lead를 깨운다.
  * 최종 완료 뒤에는 남은 깨우기가 있어도 admission이 실행 시도를 시작하지 않는다.
  */
@@ -127,7 +128,8 @@ export async function decideResult(
     if (!org) return refused("not_found");
     const current = await selectSubmission(tx, organizationId, submissionId);
     if (!current) return refused("not_found");
-    if (current.status !== "pending") return refused("already_decided");
+    if (!submissionAwaitsDecision(current.status))
+      return refused("already_decided");
     const decisionStage = planDecisionStage(org, "result_review");
     if (decisionStage.kind === "organization_closed")
       return refused(decisionStage.kind);
@@ -145,11 +147,12 @@ export async function decideResult(
         decisionNote: plan.note,
         decidedAt: new Date(plan.decidedAt),
       })
+      // 조직 잠금 아래에서 읽고 결정 대기임을 확인한 행 상태 그대로일 때만 바꾼다(아니면 아래 throw).
       .where(
         and(
           eq(resultSubmissions.organizationId, organizationId),
           eq(resultSubmissions.id, submissionId),
-          eq(resultSubmissions.status, "pending")
+          eq(resultSubmissions.status, current.status)
         )
       )
       .returning();

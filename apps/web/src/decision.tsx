@@ -2,12 +2,35 @@
 // 결정 대기면 폼, 아니면 결정 기록을 보이고, 전송 중·오류 안내와 조직 상태 안내의 자리, 이 화면에서 성공했을 때
 // 결정 기록으로 옮기는 포커스를 맡는다. 허용 결정·사유 조건·결정 가능 여부·안내 문구·작업자 선택·최종 완료 재확인은
 // 각 폼이 정한다. 필드 오류 포커스와 인라인 확인의 취소 복귀도 각 폼과 기존 기능(`useInlineConfirm`·`ProviderChoiceFields`)의 몫이다.
+import type { LifecycleStage } from "@babojubot/contracts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "./api.ts";
 import { focusLost, formatTime } from "./ui.tsx";
 
 /** 중단된 조직에서 결정할 수 없는 종류(초기 연구 승인·결과 검토)의 폼이 보이는 안내. 어느 종류가 막히는지는 폼이 정한다. */
-export const closedOrganizationNotice = "중단된 조직이라 결정할 수 없습니다.";
+const closedOrganizationNotice = "중단된 조직이라 결정할 수 없습니다.";
+
+/**
+ * 끝난 조직에서 잠긴 결정 폼의 안내. 중단만 이유를 말하고 최종 완료는 잠그기만 한다(사용자 결정, 2026-12-02).
+ * 단계가 늘면 이 switch가 답을 정한다.
+ */
+export function closedDecisionNotice(
+  stage: LifecycleStage | undefined
+): string | null {
+  switch (stage) {
+    case "stopped":
+      return closedOrganizationNotice;
+    case undefined:
+    case "completed":
+    case "goal_setting":
+    case "planning":
+    case "awaiting_approval":
+    case "researching":
+    case "paused":
+    case "result_review":
+      return null;
+  }
+}
 
 /**
  * 결정 영역. 이 화면의 결정 성공(`onDecided`)만 결정 기록으로 포커스를 옮긴다. 다른 화면의 결정이 Event로 오거나
@@ -56,8 +79,12 @@ export function DecisionFormFrame({
       className="card scroll-mt-4 p-4 ring-2 ring-amber-200"
     >
       <h2 className="mb-3 text-sm font-semibold">결정</h2>
+      {/* 안내 칸: 결정이 조직 상태로 잠기거나 달라지는 이유. 시험·보조 기술이 역할(note)로 찾는다. */}
       {notice && (
-        <p className="mb-3 rounded-lg bg-slate-100 px-3 py-2 text-xs break-keep text-slate-700">
+        <p
+          role="note"
+          className="mb-3 rounded-lg bg-slate-100 px-3 py-2 text-xs break-keep text-slate-700"
+        >
           {notice}
         </p>
       )}
