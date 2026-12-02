@@ -1,6 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { createSettledOrganization } from "./support/organization.ts";
+import { routeWork } from "./support/route-work.ts";
 import { withCleanup } from "@babojubot/process/test-cleanup";
 
 // 승인 요청·결과 제출의 결정 영역(#144): 이 화면의 성공만 결정 기록으로 포커스를 옮기고, 다른 화면의 결정(Event)과
@@ -485,4 +486,63 @@ test("a result submitted to an organization that is then stopped cannot be decid
     for (const name of ["수정 요청", "최종 완료"])
       await expect(decision.getByRole("button", { name })).toBeDisabled();
   }
+});
+
+test("a completed organization locks the decisions that change its stage, like the server, without a notice", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  // 결정 대기 중에 조직이 최종 완료된 화면: 서버(core `planDecisionStage`)는 끝난 조직의 단계를 바꾸는 결정을 거절하므로 화면도
+  // 같은 물음(contracts `isClosedStage`)으로 잠근다. 잠긴 이유는 보이지 않는다(사용자 결정, 2026-12-02). 실제 흐름에서는 결정
+  // 대기와 최종 완료가 함께 오지 않아, 화면의 조직 조회 응답에서 단계만 `completed`로 바꿔 화면의 판정을 본다. 시험의 API
+  // 요청(`page.request`)은 가로채지 않으므로 조직은 실제로 진행한다.
+  const org = await newOrganization(page, "결정 표시 완료 E2E 조직");
+  const [initial] = await pendingApprovals(page, org, "initial_research");
+  const routes = routeWork(page);
+  await page.route(
+    new RegExp(`/api/organizations/${org.id}$`),
+    routes.handler(async (route) => {
+      const response = await route.fetch();
+      const detail = (await response.json()) as object;
+      await route.fulfill({
+        response,
+        json: { ...detail, stage: "completed", pausedFrom: null },
+      });
+    })
+  );
+  await withCleanup(async (defer) => {
+    defer(() => routes.end(leadWork.timeout, "the completed organization"));
+    const lockedWithoutNotice = async (
+      paths: string[],
+      note: RegExp,
+      buttons: string[]
+    ) => {
+      for (const path of paths) {
+        await page.goto(path);
+        const decision = page.getByRole("region", { name: "결정" });
+        await decision.getByLabel(note).fill("적어도 막힌다");
+        for (const name of buttons)
+          await expect(decision.getByRole("button", { name })).toBeDisabled();
+        await expect(decision).not.toContainText("결정할 수 없습니다");
+      }
+    };
+    await lockedWithoutNotice(
+      [
+        `/orgs/${org.id}/approvals/${initial!.id}`,
+        `/inbox/${org.id}/approval/${initial!.id}`,
+      ],
+      /결정 사유/,
+      ["승인", "수정 요청", "반려"]
+    );
+    await approveInitial(page, org);
+    const submission = await requestResult(page, org);
+    await lockedWithoutNotice(
+      [
+        `/orgs/${org.id}/results/${submission}`,
+        `/inbox/${org.id}/result_submission/${submission}`,
+      ],
+      /의견/,
+      ["수정 요청", "최종 완료"]
+    );
+  });
 });
