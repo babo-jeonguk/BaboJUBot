@@ -9,6 +9,7 @@ import {
   orgToolNames,
   orgTools,
   organizationDetailSchema,
+  type ApprovalStatus,
   type RuntimeAdapter,
   type WakeReason,
 } from "@babojubot/contracts";
@@ -63,6 +64,18 @@ const workerDecisions = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
   reasons(runs).filter(
     (r) => r.kind === "approval_decision" && r.approvalKind === "add_worker"
   );
+
+/** 승인 결과(`status`)마다 새로 고용하는 작업자 수를 정한다. */
+function addedWorkers(status: ApprovalStatus): number {
+  switch (status) {
+    case "approved":
+      return 1;
+    case "pending":
+    case "rejected":
+    case "changes_requested":
+      return 0;
+  }
+}
 
 /** 실행 시도마다 받은 토큰을 에이전트별로 모으는 프로바이더. */
 function capturingTokens(inner: RuntimeAdapter) {
@@ -403,7 +416,7 @@ describe("add_worker approval policy", () => {
       results.find((r) => r.status === 200)!.body
     );
     expect(await workersOf(s.org.id)).toHaveLength(
-      before.length + (winner.status === "approved" ? 1 : 0)
+      before.length + addedWorkers(winner.status)
     );
     expect(workerDecisions(s.agents.of(s.org.lead.id))).toHaveLength(1);
     expect(

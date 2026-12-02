@@ -283,11 +283,16 @@ export function describeRuntimeContract(
       tools = await startFakeToolServer(suite);
     });
     // 어느 실행 시도·준비 확인에도 귀속되지 않고 띄운 것은 "없음"으로 접지 않는다. 시험마다 비어 있는지 본다. 그 판정은 그 시험의
-    // 정리 사슬에 맨 먼저 맡겨 맨 나중에 돈다(실행 시도와 준비 확인이 돌아온 것을 확인한 뒤).
+    // 정리 사슬에 맨 먼저 맡겨 맨 나중에 돈다(실행 시도와 준비 확인이 돌아온 것을 확인한 뒤). 실패 출력에는 종류와 함께 시작·끝의
+    // 확인 결과를 담는다: 귀속되지 않은 것도 시작이나 끝을 확인하지 못한 원인을 가질 수 있다(`Launch`의 `unconfirmed`).
     beforeEach(() => {
       resources.own(async () => {
         expect(
-          takeUnowned().map((launch) => launch.kind),
+          takeUnowned().map(({ kind, started, state }) => ({
+            kind,
+            started,
+            state,
+          })),
           `${name} launched programs outside any run or readiness check`
         ).toEqual([]);
       }, "the check for programs launched outside any run");
@@ -351,13 +356,11 @@ export function describeRuntimeContract(
       if (holding) resources.atClose(holding.view.release);
       // 도구 호출이나 활동이 일을 시작했다는 신호다. 시한을 재는 검사는 이 신호를 `startWithinMs` 안에 기다린 뒤 잰다.
       let showedWork = false;
-      let markWorking!: () => void;
-      const working = new Promise<void>((resolve) => {
-        markWorking = () => {
-          showedWork = true;
-          resolve();
-        };
-      });
+      const working = Promise.withResolvers<void>();
+      const markWorking = () => {
+        showedWork = true;
+        working.resolve();
+      };
       tools.onRequest.add(markWorking);
       // 실행 시도는 그 시험의 정리에 등록한 뒤 시작한다(닫힌 정리면 시작하지 않고 던진다). 시험이 어디서 끝나든(단언 실패·시한 초과
       // 포함) 정리가 붙잡은 활동을 풀고, 실행 시도를 취소하고 돌아오기를 취소 시한 안에서 확인한다. 돌아오지 않은 실행 시도가 다음
@@ -402,7 +405,7 @@ export function describeRuntimeContract(
        */
       const started = async () => {
         await within(
-          Promise.race([working, settled(result)]),
+          Promise.race([working.promise, settled(result)]),
           startWithinMs,
           "did not show that it started working"
         );

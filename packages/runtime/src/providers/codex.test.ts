@@ -18,6 +18,7 @@ import {
 import { openLifelines, type Lifelines } from "@babojubot/process/lifelines";
 import { killUnlessGone } from "@babojubot/process/test-cleanup";
 import { reportedPid } from "@babojubot/process/test-support";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 const folders = testFolders();
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const createCodexProvider = folders.owning(unownedCodexProvider);
@@ -544,13 +545,13 @@ describe("one app-server connection per call (#145)", () => {
     }, "scripted programs");
     return { provider, sent, methods, allEnded, arrived, release };
   }
-  /** Whether `promise` has settled by now. Settling is a step the test can see; time passing is not. */
+  /**
+   * Whether `promise` has settled by now. A rejection fails `settled` with its own cause (the `race` takes late rejections
+   * too). Settling is a step the test can see; time passing is not.
+   */
   const settled = async (promise: Promise<unknown>) =>
     Promise.race([
-      promise.then(
-        () => true,
-        () => true
-      ),
+      promise.then(() => true),
       new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
     ]);
   /** Starting the program and answering the handshake take longer than the request limit under test (#213 A). */
@@ -624,7 +625,9 @@ describe("one app-server connection per call (#145)", () => {
         { modelList: 4_000 },
         clock
       );
-      const listed = t.provider.listModels!(new AbortController().signal);
+      const listed = awaitedLater(
+        t.provider.listModels!(new AbortController().signal)
+      );
       await t.arrived("model/list", 1);
       clock.advance(2_500);
       await t.release("first");
@@ -647,7 +650,7 @@ describe("one app-server connection per call (#145)", () => {
         "model/list": [page(["one"], "next"), { silent: true }],
       });
       const cancel = new AbortController();
-      const listed = t.provider.listModels!(cancel.signal);
+      const listed = awaitedLater(t.provider.listModels!(cancel.signal));
       await t.arrived("model/list", 2);
       cancel.abort();
       // The default limit (60 s) is past the test limit, so returning at all is returning at once.
@@ -710,10 +713,12 @@ describe("one app-server connection per call (#145)", () => {
         { request: 2_000 },
         clock
       );
-      const running = t.provider.adapter.execute(request(), {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      });
+      const running = awaitedLater(
+        t.provider.adapter.execute(request(), {
+          signal: new AbortController().signal,
+          emit: async () => {},
+        })
+      );
       await t.arrived("thread/start");
       // The run waits on the unanswered request until its limit runs out, and fails only then.
       clock.advance(1_999);
@@ -841,20 +846,22 @@ describe("one app-server connection per call (#145)", () => {
         const input = request();
         let steered:
           Promise<{ outcome?: unknown; error?: unknown }> | undefined;
-        const run = t.provider.adapter.execute(input, {
-          signal: cancel.signal,
-          emit: async () => {
-            steered ??= t.provider.adapter.steer!({
-              runId: input.identity.runId,
-              messageId,
-              conversationId: crypto.randomUUID(),
-              body: "추가",
-            }).then(
-              (outcome) => ({ outcome }),
-              (error: unknown) => ({ error })
-            );
-          },
-        });
+        const run = awaitedLater(
+          t.provider.adapter.execute(input, {
+            signal: cancel.signal,
+            emit: async () => {
+              steered ??= t.provider.adapter.steer!({
+                runId: input.identity.runId,
+                messageId,
+                conversationId: crypto.randomUUID(),
+                body: "추가",
+              }).then(
+                (outcome) => ({ outcome }),
+                (error: unknown) => ({ error })
+              );
+            },
+          })
+        );
         await t.arrived("turn/steer");
         if (steer.silent) clock.advance(limits.steer);
         return { ...t, clock, run, steered: () => steered! };
@@ -870,7 +877,7 @@ describe("one app-server connection per call (#145)", () => {
         const t = await steerOnce({
           read: thenCompletes(slowRead(recordWith(null, messageId))),
         });
-        expect((await t.steered()).outcome).toBe("accepted");
+        expect(await t.steered()).toEqual({ outcome: "accepted" });
         expect((await t.run).stopReason).toBe("completed");
         const methods = await t.methods();
         expect(methods.filter((m) => m === "turn/steer")).toHaveLength(1);
@@ -888,7 +895,7 @@ describe("one app-server connection per call (#145)", () => {
         const t = await steerOnce({
           read: thenCompletes(recordWith(messageId, messageId)),
         });
-        expect((await t.steered()).outcome).toBe("accepted");
+        expect(await t.steered()).toEqual({ outcome: "accepted" });
         expect((await t.run).stopReason).toBe("completed");
       });
 
@@ -948,7 +955,7 @@ describe("one app-server connection per call (#145)", () => {
         const t = await steerOnce({
           steer: thenCompletes({ error: { code: -32600, message: "no" } }),
         });
-        expect((await t.steered()).outcome).toBe("rejected");
+        expect(await t.steered()).toEqual({ outcome: "rejected" });
         expect((await t.run).stopReason).toBe("completed");
         expect(await t.methods()).not.toContain("thread/read");
       });
@@ -1041,7 +1048,9 @@ describe("one app-server connection per call (#145)", () => {
           clock
         );
         const w = watch();
-        const running = t.provider.adapter.execute(resumed(), w.control());
+        const running = awaitedLater(
+          t.provider.adapter.execute(resumed(), w.control())
+        );
         await t.arrived("thread/resume");
         // Only the unanswered resume runs out its limit, and fails only then. The one that ends with the program must fail
         // without it.
@@ -1072,9 +1081,8 @@ describe("one app-server connection per call (#145)", () => {
         const t = await scripted({ [method]: [{ silent: true }] });
         const w = watch();
         const cancel = new AbortController();
-        const running = t.provider.adapter.execute(
-          resumed(),
-          w.control(cancel.signal)
+        const running = awaitedLater(
+          t.provider.adapter.execute(resumed(), w.control(cancel.signal))
         );
         await t.arrived(method);
         cancel.abort();

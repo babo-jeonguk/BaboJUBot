@@ -10,7 +10,11 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import type { ProviderConnection, RunRequest } from "@babojubot/contracts";
+import {
+  hasErrorCode,
+  type ProviderConnection,
+  type RunRequest,
+} from "@babojubot/contracts";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
@@ -135,8 +139,9 @@ async function setup() {
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line) as NodeJS.ProcessEnv);
-    } catch {
-      return [];
+    } catch (error) {
+      if (hasErrorCode("ENOENT")(error)) return [];
+      throw error;
     }
   };
   const runMounts = async () =>

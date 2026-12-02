@@ -108,7 +108,7 @@ describe("InFlight.idle", () => {
     const flight = new InFlight();
     const log: string[] = [];
     const first = heldWork(flight, "first", log);
-    const idle = flight.idle().then(() => void log.push("idle"));
+    const idle = awaitedLater(flight.idle().then(() => void log.push("idle")));
     const second = heldWork(flight, "second", log);
     await vi.runAllTimersAsync();
     expect(log).toEqual([]);

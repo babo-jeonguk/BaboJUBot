@@ -5,13 +5,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 test("waits for an opening database before it cleans up on stop", async () => {
   const opening = deferred();
   const { events, ops, stop, reached } = fakeRun({
     open: () => opening.promise,
   });
-  const run = runBootCheckFlow(ops);
+  const run = awaitedLater(runBootCheckFlow(ops));
   await reached("open:start");
 
   stop.request("stop requested");
@@ -35,7 +36,7 @@ test("waits for a closing database before it cleans up on stop", async () => {
   const { events, ops, stop, reached } = fakeRun({
     close: () => closing.promise,
   });
-  const run = runBootCheckFlow(ops);
+  const run = awaitedLater(runBootCheckFlow(ops));
   await reached("close:handle");
 
   stop.request("stop requested");
@@ -58,7 +59,7 @@ test("stops at the next step after a server start and cleans up once", async () 
   const { events, ops, stop, reached } = fakeRun({
     serve: (label) => (label === "first start" ? starting.promise : undefined),
   });
-  const run = runBootCheckFlow(ops);
+  const run = awaitedLater(runBootCheckFlow(ops));
   await reached("serve:first start");
 
   stop.request("stop requested");

@@ -8,6 +8,7 @@ import path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
+import { awaitedLater } from "./test-cleanup.ts";
 
 // 정리가 폴더 지우기를 부른 순서를 남긴다. 지우기는 그대로 한다.
 const removals = vi.hoisted(() => [] as string[]);
@@ -74,7 +75,7 @@ it("waits for what uses the folder to finish before removing it", async () => {
     await finished;
     order.push(existsSync(root) ? "stopped with folder" : "folder gone");
   });
-  const cleaning = test.cleanup();
+  const cleaning = awaitedLater(test.cleanup());
   await stopStarted;
   // 멈춤이 끝나지 않은 동안에는 지우기를 부르지 않는다.
   expect(removals).toEqual([]);
@@ -211,13 +212,13 @@ it("releases only what was acquired, after its acquisition ended", async () => {
   const release = async (acquired: string) => {
     released.push(acquired);
   };
-  const acquiring = test.acquire(() => gate.promise, release);
+  const acquiring = awaitedLater(test.acquire(() => gate.promise, release));
   const failing = test.acquire(
     () => Promise.reject(new Error("could not acquire")),
     release
   );
   await expect(failing).rejects.toThrow("could not acquire");
-  const cleaning = test.cleanup();
+  const cleaning = awaitedLater(test.cleanup());
   expect(released).toEqual([]);
   gate.resolve("server");
   await acquiring;
@@ -256,10 +257,14 @@ it("waits for an acquisition that ends by itself before removing the folders", a
   const root = await test.make("test-folders-");
   const call = Promise.withResolvers<string>();
   const order: string[] = [];
-  const calling = test.acquire(() => call.promise, "ends by itself");
-  const cleaning = test.cleanup().then(() => {
-    order.push(existsSync(root) ? "cleaned with folder" : "cleaned");
-  });
+  const calling = awaitedLater(
+    test.acquire(() => call.promise, "ends by itself")
+  );
+  const cleaning = awaitedLater(
+    test.cleanup().then(() => {
+      order.push(existsSync(root) ? "cleaned with folder" : "cleaned");
+    })
+  );
   await Promise.resolve();
   expect(existsSync(root)).toBe(true);
   call.resolve("answered");
@@ -286,16 +291,18 @@ it("refuses a late acquisition from a closed round's work even after a new round
   onTestFinished(() => cleanup());
   const gate = Promise.withResolvers<void>();
   const started: string[] = [];
-  const { late } = test.acquire(
-    () => ({
-      late: gate.promise.then(() =>
-        test.acquire(() => {
-          started.push("late");
-          return "late";
-        }, "ends by itself")
-      ),
-    }),
-    "ends by itself"
+  const late = awaitedLater(
+    test.acquire(
+      () => ({
+        late: gate.promise.then(() =>
+          test.acquire(() => {
+            started.push("late");
+            return "late";
+          }, "ends by itself")
+        ),
+      }),
+      "ends by itself"
+    ).late
   );
   await cleanup();
   reopen();
@@ -364,11 +371,13 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
   onTestFinished(() => removeFolder(root));
   const gate = Promise.withResolvers<string>();
   const released: string[] = [];
-  const acquiring = test.acquire(
-    () => gate.promise,
-    async (acquired) => {
-      released.push(acquired);
-    }
+  const acquiring = awaitedLater(
+    test.acquire(
+      () => gate.promise,
+      async (acquired) => {
+        released.push(acquired);
+      }
+    )
   );
   await expect(test.cleanup()).rejects.toThrow(
     "a test resource being acquired did not end"
@@ -456,7 +465,7 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
         await within(leftover.made, 10_000, "the late test folder was not made")
       );
   });
-  const made = test.make(path.basename(at), tmpdir());
+  const made = awaitedLater(test.make(path.basename(at), tmpdir()));
   leftover.made = made;
   await reached.promise;
   expect(hold.held).toEqual([at]);

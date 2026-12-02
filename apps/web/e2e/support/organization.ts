@@ -5,6 +5,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 /**
  * API로 조직을 만들 때 쓰는 기본 연구 목표와 완료 기준. 조직을 만들면 가짜 Lead가 이 목표로 곧바로 초기 연구 승인을 요청한다.
@@ -144,15 +145,17 @@ export async function sendingMessage(
   page: Page,
   send: () => Promise<unknown>
 ): Promise<SentMessage> {
-  const posted = page.waitForResponse((res) => {
-    const { pathname } = new URL(res.url());
-    return (
-      res.request().method() === "POST" &&
-      /^\/api\/organizations\/[^/]+\/(messages|conversations|conversations\/[^/]+\/messages)$/.test(
-        pathname
-      )
-    );
-  }, leadRun);
+  const posted = awaitedLater(
+    page.waitForResponse((res) => {
+      const { pathname } = new URL(res.url());
+      return (
+        res.request().method() === "POST" &&
+        /^\/api\/organizations\/[^/]+\/(messages|conversations|conversations\/[^/]+\/messages)$/.test(
+          pathname
+        )
+      );
+    }, leadRun)
+  );
   await send();
   return sentMessage(await posted);
 }

@@ -13,6 +13,7 @@ import {
 } from "./opencode.ts";
 import { request, saying } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 시험 폴더는 정리가 지운다(시험이 실패해도 같다).
 const folders = testFolders();
@@ -372,15 +373,13 @@ describe("one organization folder (#147)", () => {
       signal: AbortSignal,
       emit: (activity: unknown) => Promise<void> = async () => {}
     ) => adapter.execute(input, { signal, emit });
-    const running = run(first, new AbortController().signal);
+    const running = awaitedLater(run(first, new AbortController().signal));
     // 취소할 실행이 뒤 차례가 되게, 앞 실행의 서버가 뜨는 중(gate)에 닿은 뒤에 시작한다.
     await atGate(running);
     const cancel = new AbortController();
     const signal = waitingSignal();
-    const waiting = run(
-      sameOrganization(organizationId),
-      cancel.signal,
-      signal.emit
+    const waiting = awaitedLater(
+      run(sameOrganization(organizationId), cancel.signal, signal.emit)
     );
     // 차례를 기다리는 분기에 들어간 것을 확인한 뒤 취소한다. 앞 서버는 아직 뜨는 중이다(gate가 닫혀 있다).
     await signal.before([running, waiting]);
@@ -390,9 +389,8 @@ describe("one organization folder (#147)", () => {
       error: null,
     });
     // 취소한 실행이 차례를 넘겼으면, 다음 실행은 앞 서버가 뜬 뒤 차례를 받아 끝난다.
-    const after = run(
-      sameOrganization(organizationId),
-      new AbortController().signal
+    const after = awaitedLater(
+      run(sameOrganization(organizationId), new AbortController().signal)
     );
     await openGate();
     expect((await running).stopReason).toBe("completed");

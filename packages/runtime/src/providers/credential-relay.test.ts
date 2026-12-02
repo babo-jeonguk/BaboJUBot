@@ -16,6 +16,8 @@ import { relayIdentityHeaders } from "./relay.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { permissionDenial, within } from "@babojubot/process/test-support";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { hasErrorCode } from "@babojubot/contracts";
 
 // 인증 중계(#148)를 실제 HTTP로 시험한다. 상류는 이 컴퓨터의 모의 서버이며 받은 요청을 남긴다.
 
@@ -307,6 +309,10 @@ const send = (
 
 const scope = (signal = new AbortController().signal) => ({ signal });
 
+/** 중계가 연결을 끊어 읽기가 끊긴 것인가: fetch(undici)의 `TypeError`가 감싼 소켓 오류(`UND_ERR_SOCKET`). */
+const cutBySocket = (error: unknown) =>
+  error instanceof TypeError && hasErrorCode("UND_ERR_SOCKET")(error.cause);
+
 /** 응답 본문을 끝까지 읽는다. 중계가 끊으면 그때까지 받은 것과 끊김을 돌려준다. */
 async function received(response: Response) {
   const decoder = new TextDecoder();
@@ -318,8 +324,9 @@ async function received(response: Response) {
       if (done) return { text, cut: false };
       text += decoder.decode(value, { stream: true });
     }
-  } catch {
-    return { text, cut: true };
+  } catch (error) {
+    if (cutBySocket(error)) return { text, cut: true };
+    throw error;
   }
 }
 
@@ -737,12 +744,17 @@ describe("the credential relay", () => {
     });
     const grant = relay.grant(scope());
     const controller = new AbortController();
-    const request = fetch(`${url}/v1/messages`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${grant.token}` },
-      body: "{}",
-      signal: controller.signal,
-    }).catch(() => "aborted");
+    const request = awaitedLater(
+      fetch(`${url}/v1/messages`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${grant.token}` },
+        body: "{}",
+        signal: controller.signal,
+      }).catch((error: unknown) => {
+        if ((error as Error).name === "AbortError") return "aborted";
+        throw error;
+      })
+    );
     await startedReading;
     controller.abort();
     expect(await request).toBe("aborted");
@@ -1165,9 +1177,14 @@ describe("the credential relay with runs that overlap (#148)", () => {
     const { up, relay, url } = await setup({ credential: held.credential });
     const cancel = new AbortController();
     const grant = relay.grant(scope(cancel.signal));
-    const request = send(url, grant.token).then(
-      (response) => response.status,
-      () => "cut"
+    const request = awaitedLater(
+      send(url, grant.token).then(
+        (response) => response.status,
+        (error: unknown) => {
+          if (cutBySocket(error)) return "cut";
+          throw error;
+        }
+      )
     );
     await held.started[0];
     cancel.abort();
@@ -1238,7 +1255,10 @@ describe("the credential relay with runs that overlap (#148)", () => {
       grants.map((grant, n) =>
         send(url, grant.token, "/v1/rejected", tag(`initial-${n}`)).then(
           (response) => response.status,
-          () => 0
+          (error: unknown) => {
+            if (cutBySocket(error)) return 0;
+            throw error;
+          }
         )
       )
     );
@@ -1282,11 +1302,18 @@ describe("the credential relay with runs that overlap (#148)", () => {
     relay.onFailure(() => notified.push(relay.failed()));
     const a = relay.grant(scope());
     const b = relay.grant(scope());
-    const first = send(url, a.token, "/v1/rejected", tag("initial-a"));
+    const first = awaitedLater(
+      send(url, a.token, "/v1/rejected", tag("initial-a"))
+    );
     await held.started[0];
-    const second = send(url, b.token, "/v1/rejected", tag("initial-b")).then(
-      (response) => response.status,
-      () => "cut"
+    const second = awaitedLater(
+      send(url, b.token, "/v1/rejected", tag("initial-b")).then(
+        (response) => response.status,
+        (error: unknown) => {
+          if (cutBySocket(error)) return "cut";
+          throw error;
+        }
+      )
     );
     await held.started[1];
     held.release(1);
@@ -1322,11 +1349,16 @@ describe("the credential relay with runs that overlap (#148)", () => {
     const { up, relay, url } = await setup({ credential: held.credential });
     const a = relay.grant(scope());
     const b = relay.grant(scope());
-    const first = send(url, a.token, "/v1/rejected");
+    const first = awaitedLater(send(url, a.token, "/v1/rejected"));
     await held.started[0];
-    const second = send(url, b.token).then(
-      (response) => response.status,
-      () => "cut"
+    const second = awaitedLater(
+      send(url, b.token).then(
+        (response) => response.status,
+        (error: unknown) => {
+          if (cutBySocket(error)) return "cut";
+          throw error;
+        }
+      )
     );
     await held.started[1];
     held.release(0);

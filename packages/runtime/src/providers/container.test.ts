@@ -73,6 +73,7 @@ import {
 import { startProcess } from "./process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import { testFolders } from "./test-folders.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 /**
  * 공용 실행(`runTree`)의 결과를 그 시험이 부른 호출의 문맥에서만 갈음한다(`treeCalls`, 문맥 밖이면 실제로 돈다). 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 그 트리를 끝낸 신호를
@@ -366,8 +367,9 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line) as Call);
-    } catch {
-      return [];
+    } catch (error) {
+      if (hasErrorCode("ENOENT")(error)) return [];
+      throw error;
     }
   };
   return {
@@ -2181,9 +2183,9 @@ describe.skipIf(process.platform === "win32")(
         ])
       );
       const cancel = new AbortController();
-      const isolated = t
-        .provider()
-        .adapter.execute(t.input(), control(cancel.signal));
+      const isolated = awaitedLater(
+        t.provider().adapter.execute(t.input(), control(cancel.signal))
+      );
       // 격리 실행의 컨테이너가 조직 제품 폴더를 넣은 채 모델 응답을 기다린다.
       await expect
         .poll(() => t.network.urls.length, { timeout: 10_000 })
@@ -2230,20 +2232,25 @@ describe.skipIf(process.platform === "win32")(
       const hold = path.join(data, "hold-credential");
       await writeFile(hold, "");
       const base = t.input();
-      const host = t.provider().adapter.execute(
-        {
-          ...base,
-          execution: "host",
-          identity: { ...base.identity, runId: crypto.randomUUID() },
-        },
-        control()
+      const host = awaitedLater(
+        t.provider().adapter.execute(
+          {
+            ...base,
+            execution: "host",
+            identity: { ...base.identity, runId: crypto.randomUUID() },
+          },
+          control()
+        )
       );
       await expect
         .poll(
           () =>
             stat(`${hold}.reached`).then(
               () => true,
-              () => false
+              (error: unknown) => {
+                if (hasErrorCode("ENOENT")(error)) return false;
+                throw error;
+              }
             ),
           {
             timeout: 10_000,
@@ -2255,13 +2262,15 @@ describe.skipIf(process.platform === "win32")(
       const waitingForCopy = new Promise<string>((resolve) => {
         waiting = resolve;
       });
-      const isolated = t.provider().adapter.execute(t.input(), {
-        signal: new AbortController().signal,
-        emit: async (activity: unknown) => {
-          const { type, text } = activity as { type: string; text?: string };
-          if (type === "progress" && text) waiting(text);
-        },
-      });
+      const isolated = awaitedLater(
+        t.provider().adapter.execute(t.input(), {
+          signal: new AbortController().signal,
+          emit: async (activity: unknown) => {
+            const { type, text } = activity as { type: string; text?: string };
+            if (type === "progress" && text) waiting(text);
+          },
+        })
+      );
       expect(await waitingForCopy).toBe(
         "로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다."
       );
@@ -2556,7 +2565,9 @@ describe.skipIf(process.platform === "win32")(
         const input = env.isolated();
         input.access = { ...input.access, toolsBaseUrl: network.tools };
         const cancel = new AbortController();
-        const running = provider.adapter.execute(input, control(cancel.signal));
+        const running = awaitedLater(
+          provider.adapter.execute(input, control(cancel.signal))
+        );
         await expect
           .poll(() => network.urls.length, { timeout: 10_000 })
           .toBe(1);
@@ -2578,6 +2589,20 @@ describe.skipIf(process.platform === "win32")(
       },
       30_000
     );
+
+    /** 프로바이더마다 격리 실행이 직접 열어도 되는 모델 목록 주소. OpenCode만 공개 catalog 주소를 연다. */
+    function modelCatalogHosts(
+      id: "claude" | "codex" | "opencode" | "agy"
+    ): string[] {
+      switch (id) {
+        case "opencode":
+          return ["models.opencode.ai"];
+        case "claude":
+        case "codex":
+        case "agy":
+          return [];
+      }
+    }
 
     it.each([
       ["Claude", "claude", "claude-relay.mjs", createClaudeProvider],
@@ -2623,9 +2648,7 @@ describe.skipIf(process.platform === "win32")(
         await provider.adapter.execute(env.isolated(), control(stop.signal));
         expect(opened).toHaveLength(1);
         // OpenCode만 공개 모델 목록(로그인 없이 받는 catalog) 주소를 연다. 모델 통신 주소는 열지 않는다.
-        expect(opened[0]).toEqual(
-          id === "opencode" ? ["models.opencode.ai"] : []
-        );
+        expect(opened[0]).toEqual(modelCatalogHosts(id));
       }
     );
   }

@@ -10,6 +10,7 @@ import {
   withCleanup,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 const leadOf = (org: { agents: { id: string; role: string }[] }) =>
   org.agents.find((a) => a.role === "lead")!.id;
@@ -18,6 +19,18 @@ afterEach(async () => {
   vi.useRealTimers();
   await t?.close();
 });
+/** 예약 시나리오마다 압축을 살피는 시각을 정한다. */
+function reservationNow(
+  scenario: "stopped" | "expired" | "ordinary-run"
+): Date {
+  switch (scenario) {
+    case "expired":
+      return new Date("2026-01-01T01:00:00Z");
+    case "stopped":
+    case "ordinary-run":
+      return new Date("2026-01-01T00:54:00Z");
+  }
+}
 it("persists compaction settings with provider defaults and rejects invalid ranges", async () => {
   t = await startTestServer();
   const before = await t.request("GET", "/api/providers");
@@ -199,7 +212,7 @@ it("keeps a normal wake pending while compaction owns the session and uses the c
   ).body;
   await t.drain();
   now = new Date("2026-01-01T00:54:00Z");
-  const tick = t.tickCompactions();
+  const tick = awaitedLater(t.tickCompactions());
   // 붙잡은 압축을 풀고 그 처리가 끝나기를 기다린 뒤에 다음 실행 시도를 본다.
   await withCleanup(async (defer) => {
     defer(async () => {
@@ -291,7 +304,7 @@ it.each([
     now = new Date("2026-01-01T00:54:00Z");
     // 압축 시한 확인(250ms 간격의 setInterval)을 시험이 돌린다. 제품에서 setInterval은 주기 확인만 쓰고, 그 밖의 타이머는 실제 시간 그대로다.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const tick = t.tickCompactions();
+    const tick = awaitedLater(t.tickCompactions());
     await began;
     expect(
       (
@@ -375,9 +388,7 @@ it.each(["expired", "stopped", "ordinary-run"] as const)(
       });
       await t.drain();
     }
-    now = new Date(
-      scenario === "expired" ? "2026-01-01T01:00:00Z" : "2026-01-01T00:54:00Z"
-    );
+    now = reservationNow(scenario);
     await t.tickCompactions();
     expect(calls).toBe(0);
   }
@@ -425,7 +436,7 @@ it("uses spare provider capacity for another organization while one compaction i
     });
   await t.drain();
   now = new Date("2026-01-01T00:54:00Z");
-  const tick = t.tickCompactions();
+  const tick = awaitedLater(t.tickCompactions());
   // 붙잡은 압축을 풀고, 시험 서버를 닫는 afterEach보다 먼저 그 처리가 끝나기를 기다린다.
   await withCleanup(async (defer) => {
     defer(async () => {

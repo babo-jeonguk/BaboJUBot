@@ -698,6 +698,20 @@ test("each job that runs test suites gives them a report folder and checks their
 
 // 묶음 정의에 있어도 어느 job도 기대하지 않으면 그 묶음의 파일은 CI에서 판정받지 않는다. Linux에서 늘 도는 job이 모든 Vitest·node:test
 // 묶음을 기대하고(같은 파일을 macOS·Windows만 돌리는 묶음은 Linux에서 다른 묶음이 같은 파일을 돈다), E2E는 자기 판정 단계가 있다.
+/**
+ * 묶음이 CI의 시험 단계에서 판정받는가. E2E(Playwright)는 자기 판정 단계가 있다. 실행기마다 여기서 정한다.
+ * @param {import("./test-suites.ts").TestSuite["runner"]} runner
+ */
+const judgedByTestStep = (runner) => {
+  switch (runner) {
+    case "node":
+    case "vitest":
+      return true;
+    case "playwright":
+      return false;
+  }
+};
+
 test("every suite in the suite definition is judged in CI", () => {
   const { expected } = wiringProblems(workflow);
   const judged = new Set(
@@ -708,7 +722,7 @@ test("every suite in the suite definition is judged in CI", () => {
   );
   assert.deepEqual(
     testSuites
-      .filter((suite) => suite.runner !== "playwright")
+      .filter((suite) => judgedByTestStep(suite.runner))
       .map((suite) => suite.name)
       .filter((name) => !judged.has(name)),
     []

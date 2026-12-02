@@ -729,29 +729,28 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
  * 다시 본다. 그 밖의 실패는 확인하지 못한 것이라 다시 묻지 않고 그 실패로 끝난다(`pollUntil`).
  */
 async function groupEnded(child: ChildProcess, deadline: Deadline) {
-  const polling = pollUntil(
-    () => {
-      try {
-        return processAlive(-child.pid!) ? undefined : true;
-      } catch (error) {
-        if (
-          process.platform === "darwin" &&
-          hasErrorCode("EPERM")((error as Error).cause)
-        )
-          return undefined;
-        throw error;
-      }
-    },
-    {
-      // 다시 보기의 상한은 서버의 끝이 나눠 쓰는 기한의 남은 몫이다.
-      timeoutMs: deadline.remainingMs(),
-      intervalMs: 20,
-      timedOut: () =>
-        `the process group of server ${child.pid} still has members after the server ended`,
-    }
-  );
   await deadline.within(
-    polling,
+    pollUntil(
+      () => {
+        try {
+          return processAlive(-child.pid!) ? undefined : true;
+        } catch (error) {
+          if (
+            process.platform === "darwin" &&
+            hasErrorCode("EPERM")((error as Error).cause)
+          )
+            return undefined;
+          throw error;
+        }
+      },
+      {
+        // 다시 보기의 상한은 서버의 끝이 나눠 쓰는 기한의 남은 몫이다.
+        timeoutMs: deadline.remainingMs(),
+        intervalMs: 20,
+        timedOut: () =>
+          `the process group of server ${child.pid} still has members after the server ended`,
+      }
+    ),
     `the process group of server ${child.pid} to empty`
   );
 }

@@ -22,6 +22,7 @@ import { removeFolder } from "./remove-folder.ts";
 import { testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
+import { awaitedLater } from "./test-cleanup.ts";
 
 /** `process.kill`의 신호(번호 또는 이름). */
 type Signal = string | number | undefined;
@@ -222,7 +223,7 @@ describe("folderCleanup", () => {
       });
     });
     const first = folder.cleanUp();
-    const second = folder.cleanUp();
+    const second = awaitedLater(folder.cleanUp());
     // 두 번째 호출은 첫 정지가 끝나기 전에 들어왔다. 정지가 실패하면 둘 다 그 실패를 받고 폴더는 남는다.
     expect(ran).toEqual(["stop"]);
     fail();
@@ -371,7 +372,7 @@ describe("lifelineHolder", () => {
       }
     );
     onTestFinished(() => endChild(program));
-    const exit = once(program, "exit");
+    const exit = awaitedLater(once(program, "exit"));
     const pidFile = path.join(folder, "pid");
     await writeFile(pidFile, String(program.pid));
     let open = true;
@@ -511,7 +512,9 @@ describe("acquireListener", () => {
     const accepted = once(server, "connection");
     const client = net.connect(port, "127.0.0.1");
     // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 정리가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
-    const { closed } = ownClosable(onTestFinished, client, "the client");
+    const closed = awaitedLater(
+      ownClosable(onTestFinished, client, "the client").closed
+    );
     // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
     client.on("error", (error) => {
       if (!isDisconnect(error)) throw error;
@@ -649,7 +652,9 @@ describe("ownedListener", () => {
     const accepted = once(server, "connection");
     const client = net.connect(address.port, "127.0.0.1");
     // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 맡긴 닫기가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
-    const { closed } = ownClosable(onTestFinished, client, "the client");
+    const closed = awaitedLater(
+      ownClosable(onTestFinished, client, "the client").closed
+    );
     // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
     client.on("error", (error) => {
       if (!isDisconnect(error)) throw error;
@@ -703,7 +708,7 @@ describe("ownedListener", () => {
     );
     const order: string[] = [];
     server.once("listening", () => order.push("listening"));
-    const closing = closes[0]!().then(() => order.push("closed"));
+    const closing = awaitedLater(closes[0]!().then(() => order.push("closed")));
     server.open();
     await within(listening, 5_000, "the gated listener did not listen");
     await within(closing, 5_000, "the owner's close did not end");

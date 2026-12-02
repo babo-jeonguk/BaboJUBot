@@ -62,7 +62,7 @@ const docker = "packages/runtime/src/providers/container.docker.test.ts";
 test("accepts reports where every test file passed a test, skips beside passes included", () => {
   const entries = {
     server: report({
-      "apps/server/test/a.test.ts": ["passed", "skipped", "todo"],
+      "apps/server/test/a.test.ts": ["passed", "skipped"],
       "apps/server/test/b.test.ts": ["passed"],
     }),
   };
@@ -73,8 +73,21 @@ test("accepts reports where every test file passed a test, skips beside passes i
   });
   assert.deepEqual(problems, []);
   assert.deepEqual(lines, [
-    "server: 2 files, 4 tests, 2 passed, 1 skipped, 1 todo, 0 failed",
+    "server: 2 files, 3 tests, 2 passed, 1 skipped, 0 todo, 0 failed",
   ]);
+});
+
+// 미완성으로 표시한 시험(node:test·Vitest의 todo)은 실패해도 실행이 통과하거나 돌지 않는다. lint가 시험 코드의 표시를 막고, lint가
+// 보지 못하는 모양(계산한 이름 등)으로 남은 것은 보고서의 todo로 여기서 거부한다.
+test("rejects a todo test even beside passing ones", () => {
+  assert.deepEqual(
+    problemsOf({
+      server: report({ "apps/server/test/a.test.ts": ["passed", "todo"] }),
+    }),
+    [
+      "server: unfinished (todo): apps/server/test/a.test.ts › group case 1; write the test out or leave it in an issue",
+    ]
+  );
 });
 
 test("accepts a test file skipped on purpose on a system listed with its reason", () => {
@@ -144,18 +157,23 @@ test("names each suite once and lists node:test files that exist", () => {
   assert.deepEqual(names, [...new Set(names)]);
   const present = new Set(repositoryFiles);
   for (const suite of testSuites)
-    if (suite.runner === "node") {
-      assert.ok(suite.files.length > 0, suite.name);
-      assert.deepEqual(
-        suite.files.filter((file) => !present.has(file)),
-        [],
-        suite.name
-      );
-    } else
-      assert.ok(
-        suiteFiles(suite, repositoryFiles).length > 0,
-        `${suite.name} selects no test file`
-      );
+    switch (suite.runner) {
+      case "node":
+        assert.ok(suite.files.length > 0, suite.name);
+        assert.deepEqual(
+          suite.files.filter((file) => !present.has(file)),
+          [],
+          suite.name
+        );
+        break;
+      case "vitest":
+      case "playwright":
+        assert.ok(
+          suiteFiles(suite, repositoryFiles).length > 0,
+          `${suite.name} selects no test file`
+        );
+        break;
+    }
 });
 
 test("lists intended exclusions only for files their suite selects", () => {
@@ -194,6 +212,10 @@ const rejected = [
     },
   ],
   ["a report with no test file", { server: report({}) }],
+  [
+    "a todo test beside a passing one",
+    { server: report({ "apps/server/test/a.test.ts": ["passed", "todo"] }) },
+  ],
   [
     "a failed test",
     { server: report({ "apps/server/test/a.test.ts": ["passed", "failed"] }) },
@@ -488,7 +510,6 @@ test("runs node:test files, keeps their exit code and writes a report the checke
           ["adds", "passed"],
           ["group > nested", "passed"],
           ["skipped on purpose", "skipped"],
-          ["later", "todo"],
         ],
       ],
     ]
@@ -499,6 +520,28 @@ test("runs node:test files, keeps their exit code and writes a report the checke
   const failing = run("fixture-fail", "fails.test.mjs");
   assert.equal(failing.status, 1);
   assert.match(failing.stdout, /✖ breaks/);
+  // 미완성 표시(todo)는 lint가 시험 코드에서 막으므로 저장소의 시험 입력에 두지 않고 여기서 만든다. `node --test`와 달리 todo 시험의
+  // 실패도 실행을 실패시키고, 보고서에는 todo로 남겨 검사기가 거부한다.
+  const unfinished = path.join(dir, "unfinished.test.mjs");
+  writeFileSync(
+    unfinished,
+    `import assert from "node:assert/strict";\nimport { test } from "node:test";\ntest("adds", () => {\n  assert.equal(1 + 1, 2);\n});\ntest("breaks while unfinished", { todo: "this check shows a todo" }, () => {\n  assert.equal(1 + 1, 3);\n});\n`
+  );
+  const todo = run("fixture-todo", path.relative(fixtures, unfinished));
+  assert.equal(todo.status, 1, todo.stdout);
+  assert.deepEqual(
+    JSON.parse(
+      readFileSync(path.join(dir, "fixture-todo.json"), "utf8")
+    ).testResults.map((file) =>
+      file.assertionResults.map((t) => [t.fullName, t.status])
+    ),
+    [
+      [
+        ["adds", "passed"],
+        ["breaks while unfinished", "todo"],
+      ],
+    ]
+  );
   const missing = run("fixture-missing", "missing.test.mjs");
   assert.equal(missing.status, 1);
   const judged = JSON.parse(

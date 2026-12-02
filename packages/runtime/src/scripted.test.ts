@@ -18,6 +18,7 @@ import {
   type Script,
 } from "./scripted.ts";
 import { createGate } from "./testing.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 const ids = {
   organizationId: crypto.randomUUID(),
@@ -163,10 +164,12 @@ describe("scripted runtime", () => {
     });
     const c = control();
 
-    const done = runtime.execute(request, {
-      signal: c.controller.signal,
-      emit: c.emit,
-    });
+    const done = awaitedLater(
+      runtime.execute(request, {
+        signal: c.controller.signal,
+        emit: c.emit,
+      })
+    );
     await gate.reached;
     c.controller.abort();
 

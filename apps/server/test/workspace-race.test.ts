@@ -107,9 +107,26 @@ const parallel = async <T>(items: T[], work: (item: T) => Promise<void>) => {
     })
   );
 };
-const known: unknown[] = Object.values(readerExit).filter(
-  (code) => code !== readerExit.failed
-);
+/** 종료 코드 하나가 "아는 거부"인지 정한다: `failed`만 거부가 아니다. */
+function knownReaderExit(
+  code: (typeof readerExit)[keyof typeof readerExit]
+): boolean {
+  switch (code) {
+    case readerExit.changed:
+    case readerExit.notFile:
+    case readerExit.tooLarge:
+    case readerExit.hardLink:
+    case readerExit.identity:
+    case readerExit.notFound:
+    case readerExit.unreadable:
+    case readerExit.linkLoop:
+    case readerExit.outside:
+      return true;
+    case readerExit.failed:
+      return false;
+  }
+}
+const known: unknown[] = Object.values(readerExit).filter(knownReaderExit);
 
 it("reads the file when nothing changes", async () => {
   const { root } = await organizations();

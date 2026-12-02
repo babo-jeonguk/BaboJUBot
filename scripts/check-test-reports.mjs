@@ -136,6 +136,11 @@ function judgeReport(name, report, os, selected) {
     for (const t of tests) {
       if (t.status === "failed")
         problems.push(`${name}: failed: ${file} › ${t.fullName ?? t.title}`);
+      // 미완성 표시(todo)는 실패해도 통과하거나 돌지 않는다. lint가 시험 코드의 표시를 막고, lint가 보지 못한 모양은 여기서 거부한다.
+      else if (t.status === "todo")
+        problems.push(
+          `${name}: unfinished (todo): ${file} › ${t.fullName ?? t.title}; write the test out or leave it in an issue`
+        );
       else if (!statuses.includes(t.status))
         problems.push(
           `${name}: unknown status ${t.status}: ${file} › ${t.fullName ?? t.title}`

@@ -11,6 +11,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { launchTree } from "@babojubot/process";
 import {
   processRecordPids,
@@ -339,7 +340,13 @@ it("stops a process it recorded itself", async () => {
     async (launched) => {
       const recovered = await (
         recovery.recovered ?? Promise.resolve(false)
-      ).catch(() => false);
+      ).catch(async (error: unknown) => {
+        throw combinedFailure(
+          [error, ...(await attemptEach([() => launched.stop()]))],
+          "복구를 기다리다 실패했고 기록된 트리 정리에도 실패했다",
+          { cause: error }
+        );
+      });
       if (!recovered) await launched.stop();
     },
     "the recorded tree"
@@ -435,7 +442,7 @@ it("keeps the record of a live process whose start cannot be read", async () => 
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
     stdio: "ignore",
   });
-  const closed = once(child, "close");
+  const closed = awaitedLater(once(child, "close"));
   // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
   await once(child, "spawn");
   const file = `${child.pid}.json`;

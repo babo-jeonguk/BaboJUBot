@@ -9,7 +9,11 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { removeFolder } from "@babojubot/process/remove-folder";
-import { withCleanup, type CleanupStep } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  withCleanup,
+  type CleanupStep,
+} from "@babojubot/process/test-cleanup";
 import { within } from "@babojubot/process/test-support";
 
 const script = fileURLToPath(new URL("./mock-llm.ts", import.meta.url));
@@ -60,7 +64,7 @@ async function serve(defer: (step: CleanupStep) => void, args: string[]) {
   const child = spawn(process.execPath, [script, "--port", "0", ...args], {
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const exited = once(child, "exit");
+  const exited = awaitedLater(once(child, "exit"));
   defer(async () => {
     // 번호가 아니라 자식 객체로 끈다. Node는 끝을 본 자식에는 신호를 보내지 않아, 끝난 자식의 번호가 다른 프로세스에 다시
     // 쓰였어도 그쪽으로 가지 않는다(#287 리뷰 STD-4). 띄우지 못한 자식에는 보낼 곳이 없다.

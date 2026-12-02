@@ -10,6 +10,7 @@ import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import { request } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 이 파일이 띄우는 트리는 공용 실행 경계 대역이 띄운 직후 정리에 맡긴다. 장면(`treeScene`)으로 제품의 끄기를 실패로 답하게 한다.
 vi.mock("@babojubot/process", async (original) =>
@@ -436,7 +437,7 @@ describe("an attempt folder being removed", () => {
 
   it("starts no program and writes no credential copy once its removal began", async () => {
     const { folder, attempt } = await made();
-    const removing = attempt.remove();
+    const removing = awaitedLater(attempt.remove());
     const start = vi.fn(endedProgram);
     expect(() => attempt.usedBy(start)).toThrow(
       expect.objectContaining(removingCode)
@@ -457,9 +458,11 @@ describe("an attempt folder being removed", () => {
     const { folder, attempt } = await made();
     attempt.usedBy(endedProgram);
     // 결과를 만들 때 바로 값으로 받는다(거절을 처리하지 않은 채 두지 않는다).
-    const writing = attempt.credential("auth.json", "secret").then(
-      (at) => ({ at }),
-      (error: unknown) => ({ error })
+    const writing = awaitedLater(
+      attempt.credential("auth.json", "secret").then(
+        (at) => ({ at }),
+        (error: unknown) => ({ error })
+      )
     );
     const removing = attempt.remove();
     await removing;

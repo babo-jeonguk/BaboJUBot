@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { closeStarted, type Started } from "./shutdown.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 서버 진입점(main.ts)의 정리 순서: 서버를 닫고 DB를 닫는다. 하나가 실패해도 나머지를 닫고, 실패는 알린 뒤 false로 돌려준다
 // (진입점은 그때 1로 끝난다). 실제 서버·DB로는 닫기 실패를 결정적으로 만들 수 없어 이 경계에서 확인한다.
@@ -121,10 +122,12 @@ describe("closeStarted", () => {
       (resolve) => (databaseClosing = resolve)
     );
     let startup!: (started: Started) => void;
-    const closing = closeStarted(
-      new Promise<Started>((resolve) => (startup = resolve)),
-      report,
-      (describe) => (where = describe)
+    const closing = awaitedLater(
+      closeStarted(
+        new Promise<Started>((resolve) => (startup = resolve)),
+        report,
+        (describe) => (where = describe)
+      )
     );
     expect(where()).toMatch(/^the start for \d+\.\ds$/);
     startup({

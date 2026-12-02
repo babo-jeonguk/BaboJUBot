@@ -9,6 +9,7 @@ import {
 import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow, settledBoxes } from "./support/layout.ts";
 import { withCleanup } from "@babojubot/process/test-cleanup";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 const uuidPath = /\/chat\/[0-9a-f-]{36}$/;
 
@@ -175,10 +176,12 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     expect(changed.status()).toBe(200);
     // 옛 목록(읽지 않음)이 붙잡힌 뒤에 대화를 열어, 읽음 기록은 그 목록보다 늦게 서버에 닿는다.
     const staleRequest = await stale;
-    const read = other.waitForResponse(
-      (r) =>
-        r.url().endsWith(`${listPath}/${unseenConversation.id}/read`) &&
-        r.request().method() === "PUT"
+    const read = awaitedLater(
+      other.waitForResponse(
+        (r) =>
+          r.url().endsWith(`${listPath}/${unseenConversation.id}/read`) &&
+          r.request().method() === "PUT"
+      )
     );
     await unseen.click();
     await expect(thread(other).locator('[data-author="agent"]')).toContainText(

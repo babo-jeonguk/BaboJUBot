@@ -40,12 +40,17 @@ vi.mock("@babojubot/db", async (original) => {
   return {
     ...real,
     // 조직 도구 처리기가 읽기 도구의 요약을 실행 활동에 남기는 저장(CI에서 닫힌 DB를 쓴 곳).
-    appendRunActivity: (...args: Parameters<typeof real.appendRunActivity>) =>
-      args[2].activity.type === "org_tool"
-        ? passHeld(held.armed.get("tool_read"), args[0], () =>
+    appendRunActivity: (...args: Parameters<typeof real.appendRunActivity>) => {
+      switch (args[2].activity.type) {
+        case "org_tool":
+          return passHeld(held.armed.get("tool_read"), args[0], () =>
             real.appendRunActivity(...args)
-          )
-        : real.appendRunActivity(...args),
+          );
+        case "progress":
+        case "tool_use":
+          return real.appendRunActivity(...args);
+      }
+    },
     listOrganizations: (...args: Parameters<typeof real.listOrganizations>) =>
       passHeld(held.armed.get("organizations"), args[0], () =>
         real.listOrganizations(...args)
@@ -112,8 +117,8 @@ async function openEventStream(baseUrl: string) {
     baseUrl.replace(/^http/, "ws") + eventStreamPath
   );
   onTestFinished(() => socket.terminate());
-  const closed = new Promise<void>((resolve) =>
-    socket.once("close", () => resolve())
+  const closed = awaitedLater(
+    new Promise<void>((resolve) => socket.once("close", () => resolve()))
   );
   await within(
     new Promise<void>((resolve, reject) => {
@@ -131,9 +136,14 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
   const client = new AbortController();
   // 처리기를 기다리다 시험이 끝나도 요청이 남지 않게 만든 직후 정리에 맡긴다(이미 떠났으면 아무 일도 없다).
   onTestFinished(() => client.abort());
-  const request = fetch(baseUrl + path, { signal: client.signal }).then(
-    () => "answered",
-    () => "aborted"
+  const request = awaitedLater(
+    fetch(baseUrl + path, { signal: client.signal }).then(
+      () => "answered",
+      (error: unknown) => {
+        if ((error as Error).name === "AbortError") return "aborted";
+        throw error;
+      }
+    )
   );
   await within(
     hold.entered.promise,
@@ -153,8 +163,12 @@ async function stopWhileHeld(t: TestServer, hold: Held, waitingFor: string) {
   const errors = vi.spyOn(console, "error");
   const order: string[] = [];
   // 멈춰 둔 저장이 닫힌 DB를 만나면 `handled`가 그 오류로 실패한다.
-  const handled = hold.done.promise.then(() => order.push("handled"));
-  const stopping = t.stopServer().then(() => order.push("stopped"));
+  const handled = awaitedLater(
+    hold.done.promise.then(() => order.push("handled"))
+  );
+  const stopping = awaitedLater(
+    t.stopServer().then(() => order.push("stopped"))
+  );
   try {
     await within(
       stream.closed,
@@ -259,7 +273,7 @@ describe("stopping the server", () => {
     const list = arm("organizations", t);
     await abandon(t.baseUrl, "/api/organizations", list);
     const stream = await openEventStream(t.baseUrl);
-    const stopping = t.stopServer();
+    const stopping = awaitedLater(t.stopServer());
     try {
       await within(
         stream.closed,

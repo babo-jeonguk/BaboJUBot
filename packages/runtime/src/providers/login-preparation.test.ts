@@ -24,6 +24,7 @@ import { acquireListener } from "@babojubot/process/test-cleanup";
 import { callArming } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { testFolders } from "./test-folders.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 로그인을 파일로 같이 쓰는 Codex·Antigravity의 실행 준비(#146). 조직 신원 확인 → 연결 로그인 준비 → 격리 실행이면 흔적 검사·
 // 실행 시도 전용 로그인 파일, 격리를 끈 실행이면 조직 자리 링크 → 돌 제품 폴더 → 프로세스 시작. 준비 중에 취소하면 시작한
@@ -273,10 +274,10 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
   onTestFinished(() => granted.mockRestore());
   const grants = () => granted.mock.results.map(({ value }) => value.token);
   /** 중계가 받은 요청을 넘겨받은 뒤 부르는 함수. */
-  const handed: { then?: () => void } = {};
+  const handed: { onHanded?: () => void } = {};
   const relayUrl = await listen((req, res) => {
     relay.handle(req, res);
-    handed.then?.();
+    handed.onHanded?.();
   });
   /** 중계에 그 권한으로 경로 밖 요청을 보낸 응답 코드. 살아 있는 권한이면 403(경로 거절), 거둔 권한이면 401이다. */
   const relayStatus = async (token: string) =>
@@ -357,7 +358,8 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
 
 /** 그 파일 작업에 들어올 때까지 기다리게 붙잡는다. `release`를 부르면 그 작업을 실제로 한다. */
 function holdAt(operation: Operation, matches: (file: string) => boolean) {
-  const { held, release } = hold();
+  const held = Promise.withResolvers<void>();
+  folders.atClose(() => held.resolve());
   let entered!: (file: string) => void;
   // 준비가 그 작업에 끝내 들어오지 않으면 시험 시한까지 기다리지 않고 바로 실패한다.
   const reached = new Promise<string>((resolve, reject) => {
@@ -376,10 +378,10 @@ function holdAt(operation: Operation, matches: (file: string) => boolean) {
       if (claimed || asked !== operation || !matches(file)) return undefined;
       claimed = true;
       entered(file);
-      return held;
+      return held.promise;
     },
   };
-  return { reached, release };
+  return { reached, release: () => held.resolve() };
 }
 
 /**
@@ -399,9 +401,11 @@ describe.each(connections)("$name", (connection) => {
       insideFolder(env.organization(a), file)
     );
     const cancel = new AbortController();
-    const running = env.provider.adapter.execute(
-      await env.requestFor(a),
-      control(cancel.signal)
+    const running = awaitedLater(
+      env.provider.adapter.execute(
+        await env.requestFor(a),
+        control(cancel.signal)
+      )
     );
     await held.reached;
     cancel.abort();
@@ -441,10 +445,12 @@ describe.each(connections)("$name", (connection) => {
       );
       const cancel = new AbortController();
       const input = await env.requestFor(a, "container");
-      const running = runCalls.run(
-        thisRun,
-        () => env.provider.adapter.execute(input, control(cancel.signal)),
-        folders
+      const running = awaitedLater(
+        runCalls.run(
+          thisRun,
+          () => env.provider.adapter.execute(input, control(cancel.signal)),
+          folders
+        )
       );
       const attemptFile = await held.reached;
       expect(env.grants()).toHaveLength(1);
@@ -522,7 +528,7 @@ describe.each(connections)("$name", (connection) => {
       runId: crypto.randomUUID(),
     });
     const handed = new Promise<void>((resolve) => {
-      env.handed.then = resolve;
+      env.handed.onHanded = resolve;
     });
     let settled = false;
     const answer = fetch(`${env.relayUrl}${connection.route}`, {
@@ -576,9 +582,11 @@ describe.each(connections)("$name", (connection) => {
       },
       onRead: recordReads(env, events),
     };
-    const running = env.provider.adapter.execute(
-      await env.requestFor(crypto.randomUUID()),
-      control()
+    const running = awaitedLater(
+      env.provider.adapter.execute(
+        await env.requestFor(crypto.randomUUID()),
+        control()
+      )
     );
     await first.reached;
     const request = relayRequest(env);
@@ -616,9 +624,11 @@ describe.each(connections)("$name", (connection) => {
       onRead: recordReads(env, events),
     };
     const organizationId = crypto.randomUUID();
-    const running = env.provider.adapter.execute(
-      await env.requestFor(organizationId),
-      control()
+    const running = awaitedLater(
+      env.provider.adapter.execute(
+        await env.requestFor(organizationId),
+        control()
+      )
     );
     await held.reached;
     const request = relayRequest(env);

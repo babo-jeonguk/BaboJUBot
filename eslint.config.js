@@ -1,11 +1,13 @@
 import comments from "@eslint-community/eslint-plugin-eslint-comments/configs";
 import js from "@eslint/js";
-import { globSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { defineConfig, globalIgnores } from "eslint/config";
 import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 import productRules from "./scripts/eslint-product-rules.mjs";
+import { setupFilesIn, targetOf } from "./scripts/eslint-imports.mjs";
 import testRules from "./scripts/eslint-test-rules.mjs";
 import {
   codeFormats,
@@ -61,6 +63,43 @@ const typedTestFiles = globSync(
     exclude: (entry) => /(^|[\\/])node_modules$/.test(entry),
   }
 ).filter((file) => codeFile.test(file));
+/**
+ * Vitest 설정(`vitest*.config.*`)이 `setupFiles`로 가리키는 파일(저장소 기준 경로). 설정 파일을 TypeScript 파서로 읽어 `setupFiles`
+ * 속성의 값을 본다(`setupFilesIn`: 정적 속성 이름, 글자 그대로 적은 경로의 배열만, 그 밖은 lint 설정을 읽을 때 던짐). 설정을 실행하지
+ * 않는다(설정은 CI의 보고 환경 변수를 읽어 lint에서 던질 수 있다). 경로는 설정 폴더 기준 파일이 있으면 그것, 아니면 패키지 입구
+ * (`@babojubot/process/launcher-setup`, Node 해석기로 푼 `targetOf`)다. 둘 다 아니면 던진다.
+ */
+function runnerSetupFiles() {
+  const configs = globSync(`**/vitest*.config.${codeFormats}`, {
+    cwd: import.meta.dirname,
+    exclude: (entry) => /(^|[\\/])node_modules$/.test(entry),
+  });
+  return configs.flatMap((config) => {
+    const file = path.join(import.meta.dirname, config);
+    const values = setupFilesIn(
+      tseslint.parser.parseForESLint(readFileSync(file, "utf8")).ast,
+      config
+    );
+    return values.map((value) => {
+      const local = path.join(path.dirname(config), value);
+      if (existsSync(path.join(import.meta.dirname, local)))
+        return local.replaceAll("\\", "/");
+      const target = targetOf(file, value)?.file;
+      const found = target
+        ? codeFormats
+            .slice(1, -1)
+            .split(",")
+            .map((format) => `${target}.${format}`)
+            .find((each) => existsSync(path.join(import.meta.dirname, each)))
+        : undefined;
+      if (!found)
+        throw new Error(`${config}: setup file ${value} could not be found`);
+      return found;
+    });
+  });
+}
+const setupFiles = [...new Set(runnerSetupFiles())];
+
 // 타입 정보를 만드는 project service는 lint 실행 하나에 하나뿐이어서 처음 만든 설정을 모두 같이 쓴다. 그래서 타입 정보를 쓰는
 // 설정은 모두 이 값을 넘긴다. 어느 프로젝트에도 들지 않는 파일을 받아 줄 기본 프로젝트 목록은 두지 않는다.
 const projectService = true;
@@ -280,7 +319,7 @@ export default defineConfig([
     // process.kill의 실패는 오류 코드를 보고 넘긴다(CODING_STANDARDS.md#정리). catch가 받은 오류를 읽는지 봐야 해서 규칙을 따로 둔다.
     // Node 서버 닫기의 실패를 Promise 이행으로 버리지 않는다(CODING_STANDARDS.md#정리). close 콜백과 서버의 출처를 봐야 해서 규칙을 따로 둔다.
     // 시험은 process.env를 직접 바꾸지 않는다(CODING_STANDARDS.md#격리). 가져오기·구조 분해로 받은 env까지 출처를 따라가야 해서 규칙을 따로 둔다.
-    // 시험은 기다리지 않는 Promise의 거절을 빈 처리기로 버리지 않는다(CODING_STANDARDS.md#단언). 처리기의 몸과 같은 Promise를 돌려주는지 봐야 해서 규칙을 따로 둔다.
+    // 시험의 거절 처리기(`.catch`·`then`의 거절 처리기, `catch` 절)는 받은 오류를 보지 않고 정상으로 끝나지 않는다(CODING_STANDARDS.md#단언). 처리기의 몸과 같은 Promise를 돌려주는지 봐야 해서 규칙을 따로 둔다. Playwright가 떼어 낸 처리기의 오류를 버리게 하는 옵션(`behavior`)도 같은 규칙이 짚고, Playwright 메서드인지는 타입(디스크의 시험 파일은 위 묶음들이 타입 정보를 준다)으로 본다.
     // awaitedLater로 표시한 Promise는 담아 두고 뒤에서 기다린다(CODING_STANDARDS.md#단언). 출처와 담은 바인딩의 기다림을 따라가야 해서 규칙을 따로 둔다.
     // 모듈 경계 대역은 시험이 바꿔 끼우는 모듈 칸(hoisted 값·모듈 let·그릇)을 불린 순간 잡는다(CODING_STANDARDS.md#정리). 칸의 별칭과 대역 함수의 await·콜백 위치를 봐야 해서 규칙을 따로 둔다.
     files: testFiles,
@@ -320,6 +359,13 @@ export default defineConfig([
     },
   },
   {
+    // 시험 준비 파일(setupFiles)은 시험 파일보다 먼저 돌아, 거기서 바로 불러온 저장소 모듈은 시험 파일의 대역을 받지 못한다
+    // (CODING_STANDARDS.md#격리). 러너 설정이 가리키는 파일만 골라야 해서 규칙과 파일 목록을 따로 둔다.
+    files: setupFiles,
+    plugins: { tests: testRules },
+    rules: { "tests/no-static-import-in-setup": "error" },
+  },
+  {
     // 시험 코드는 호출 문맥을 공용 도움(callArming: 결함, callAttribution: 실행 시도 귀속)으로만 쓴다(CODING_STANDARDS.md#정리). 가져오는 모든 모양을 공용 가져오기 판정으로 봐야
     // 해서 규칙을 따로 둔다. 문맥을 담는 곳은 그 도움 파일 하나라 이 규칙에서 뺀다.
     files: testFiles,
@@ -349,7 +395,10 @@ export default defineConfig([
     // 비동기 함수를 반환값을 보지 않는 자리(이벤트 listener, `new Promise` executor)에 넘기면 그 실패가 버려지므로 그것도 막는다.
     // 타입 정보는 디스크에 있는 파일에만 생긴다. lint 시험이 lintText로 넣는 없는 경로는 이 규칙을 받지 않는다.
     // node:test의 `test`·`describe`가 돌려주는 Promise는 러너가 기다린다.
+    // 먼저 만든 Promise를 다른 것을 기다린 뒤에야 기다리면 그 사이의 거절이 처리되지 않는다(CODING_STANDARDS.md#단언). Promise인지는
+    // 타입으로만 알 수 있어 이 묶음에 건다.
     files: typedTestFiles,
+    plugins: { tests: testRules },
     languageOptions: {
       parserOptions: {
         projectService,
@@ -371,6 +420,7 @@ export default defineConfig([
         },
       ],
       "@typescript-eslint/no-misused-promises": "error",
+      "tests/no-unmarked-later-await": "error",
     },
   },
   {
@@ -382,8 +432,9 @@ export default defineConfig([
     },
   },
   {
-    // 계약의 union(깨우기 사유·이벤트·단계 등)에 값이 늘면 그 값을 다루지 않는 switch를 lint가 짚는다.
-    files: productFiles,
+    // 계약의 union(깨우기 사유·이벤트·단계 등)에 값이 늘면 그 값을 다루지 않는 switch를 lint가 짚는다. default는 빠짐없음으로 친다.
+    files: [...productFiles, ...scriptsOnDisk],
+    ignores: scriptIgnores,
     languageOptions: {
       parserOptions: {
         projectService,
@@ -391,6 +442,27 @@ export default defineConfig([
       },
     },
     rules: {
+      "@typescript-eslint/switch-exhaustiveness-check": [
+        "error",
+        { considerDefaultExhaustiveForUnions: true },
+      ],
+    },
+  },
+  {
+    // 셋 이상 갈래의 유니온은 이름 없는 둘 이상의 갈래를 일을 하는 한 분기로 보내지 않는다(CODING_STANDARDS.md#제품-코드). 갈래 수는
+    // 타입으로만 알 수 있어 타입 정보가 있는 시험 코드에 건다. 같은 규칙을 제품 코드·개발 스크립트에도 남은 자리를 고친 뒤 건다
+    // (#270 PR 4b, issuecomment-7275638583). 이름 없는 둘 이상의 갈래를 받아 일을 하는 default는 no-folded-union-branch가 짚는다.
+    files: typedTestFiles,
+    ignores: scriptIgnores.filter((ignore) => !testFiles.includes(ignore)),
+    plugins: { product: productRules },
+    languageOptions: {
+      parserOptions: {
+        projectService,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      "product/no-folded-union-branch": "error",
       "@typescript-eslint/switch-exhaustiveness-check": [
         "error",
         { considerDefaultExhaustiveForUnions: true },

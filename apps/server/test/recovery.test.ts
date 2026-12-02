@@ -248,10 +248,20 @@ describe("server restart recovery", () => {
       const { http, org, old, next } = await crashAndRestart(stopAfter, {
         legacy,
         say: legacy ? goalMessage : undefined,
-        committed: async (http, orgId) =>
-          (await http.organization(orgId)).stage === stageAtCrash &&
-          (stopAfter !== "send_message" ||
-            (await http.conversation(orgId)).length === owner.length + 1),
+        committed: async (http, orgId) => {
+          const stageMatches =
+            (await http.organization(orgId)).stage === stageAtCrash;
+          switch (stopAfter) {
+            case "send_message":
+              return (
+                stageMatches &&
+                (await http.conversation(orgId)).length === owner.length + 1
+              );
+            case "request_initial_approval":
+            case "record_goal":
+              return stageMatches;
+          }
+        },
       });
       const detail = await http.organization(org.id);
       expect(detail).toMatchObject({
@@ -268,9 +278,17 @@ describe("server restart recovery", () => {
       expect(conversation.map((m) => m.author)).toEqual([...owner, "agent"]);
       const reply = conversation.at(-1)!;
       expect(reply.body).toContain("초기 연구 승인을 요청했습니다");
-      expect(reply.sentByRunId).toBe(
-        stopAfter === "send_message" ? old.id : next.id
-      );
+      /** 시나리오마다 답장을 보낸 실행 시도를 정한다: `send_message`는 죽기 전 실행, 나머지는 이어 간 실행. */
+      const sentBy = () => {
+        switch (stopAfter) {
+          case "send_message":
+            return old.id;
+          case "request_initial_approval":
+          case "record_goal":
+            return next.id;
+        }
+      };
+      expect(reply.sentByRunId).toBe(sentBy());
       // 목표 기록·승인 요청·답장은 한 번씩만 남고, 새 실행 시도는 끝난 단계의 도구를 부르다 거부되지 않는다.
       const types = (await http.events(org.id)).map((e) => e.type);
       expect(types.filter((t) => t === "approval.requested")).toHaveLength(1);
@@ -722,7 +740,7 @@ describe("server start recovery barrier", () => {
     // 붙잡기 전에 그 자리를 등록해 두고, 서버를 띄우는 즉시 채운다.
     const serverEnd: { stop?: () => Promise<void> } = {};
     databaseUsers.push(() => serverEnd.stop?.());
-    const holding = holdRow(database.db, late!.runId, held);
+    const holding = awaitedLater(holdRow(database.db, late!.runId, held));
     databaseUsers.push(() =>
       releaseHeld(() => held.open(), [() => holding], "the row hold")
     );
@@ -764,11 +782,8 @@ describe("server start recovery barrier", () => {
     // `held`가 열기 전에는 끝나지 않으므로, 그 알림도 이때까지 나갈 수 없다.
     const beforeRecovery = await stream.received();
     expect(runtime.executions()).toEqual([]);
-    expect(
-      beforeRecovery.events
-        .map((e) => e.type)
-        .filter((t) => t !== "message.created")
-    ).toEqual([]);
+    for (const event of beforeRecovery.events)
+      expect(event.type).toBe("message.created");
     expect(await runStatus(late!.runId)).toBe("running");
     held.open();
     const running = await within(
@@ -785,11 +800,14 @@ describe("server start recovery barrier", () => {
     expect(runtime.executions().sort()).toEqual(
       [early!.leadId, late!.leadId].sort()
     );
-    const types = afterRecovery.events
-      .map((e) => e.type)
-      .filter((t) => t !== "message.created");
-    expect(types.slice(0, 2)).toEqual(["run.finished", "run.finished"]);
-    expect(types.filter((t) => t === "run.finished")).toHaveLength(4);
+    const types = afterRecovery.events.map((e) => e.type);
+    const finished = types.flatMap((type, at) =>
+      type === "run.finished" ? [at] : []
+    );
+    expect(finished).toHaveLength(4);
+    // 복구된 두 실행의 끝이 복구 뒤 첫 Event들이다(그 앞에는 대화 메시지만 있다).
+    for (const type of types.slice(0, finished[1]))
+      expect(["message.created", "run.finished"]).toContain(type);
     expect(
       (await http.runs(early!.organizationId)).map((r) => [
         r.status,

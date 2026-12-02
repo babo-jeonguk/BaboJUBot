@@ -35,6 +35,7 @@ import {
   folderCleanup,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
+import { hasErrorCode } from "@babojubot/contracts";
 
 // #147: 실제 OpenCode CLI + 이 컴퓨터의 가짜 모델로, 조직 도구 MCP → OpenCode가 모델에 보내는 도구 정의 → 실행 시도 종료·저장·API까지를 본다.
 // 가짜 모델은 대상 upstream이 거부한 `\0` 표기의 도구 정의를 400으로 거부한다. 실제 모델 호출·로그인·모델 목록 다운로드는 없다.
@@ -62,8 +63,9 @@ const program = (() => {
         `[opencode] 실제 CLI 검사: ${candidate} ${version(candidate)}`
       );
       return candidate;
-    } catch {
-      /* 다음 후보 */
+    } catch (error) {
+      if (hasErrorCode("ENOENT")(error)) continue;
+      throw error;
     }
   }
   console.log(

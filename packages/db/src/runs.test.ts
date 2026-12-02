@@ -34,6 +34,7 @@ import {
   type TestDatabase,
 } from "./testing.ts";
 import { testFolders } from "@babojubot/process/testing";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 let t: TestDatabase;
 beforeAll(async () => {
@@ -50,13 +51,6 @@ afterAll(async () => {
  * 정리의 첫 동기 단계에 맡기고(`atClose`), 정리는 그 뒤 붙잡힌 일들이 끝난 것을 시한 안에서 확인한다(연결과 잠금을 남기지 않는다).
  */
 const owner = testFolders();
-
-/** 시험이 거는 gate. 해제는 거는 순간 정리의 첫 동기 단계에 맡긴다(시험이 놓기 전에 실패해도 정리가 놓는다). */
-function ownedGate() {
-  const gate = Promise.withResolvers<void>();
-  owner.atClose(() => gate.resolve());
-  return { released: gate.promise, release: () => gate.resolve() };
-}
 
 /** 정리가 끝을 확인하는 제품 호출. 소유자에 등록한 뒤 시작한다. 끝나면 쓰던 연결을 스스로 돌려주므로 놓을 것은 없다. */
 const ownedCall = <T>(call: () => Promise<T>, what: string) =>
@@ -341,38 +335,44 @@ describe("admission and organization stage", () => {
   it("serializes a claim behind a stage transition that wakes the same agent, and refuses it once the organization is completed", async () => {
     const { lead, send, claim } = await organization();
     await send("완료 직전 메시지");
-    const { released, release } = ownedGate();
+    const gate = Promise.withResolvers<void>();
+    // 해제는 거는 순간 정리의 첫 동기 단계에 맡긴다(시험이 놓기 전에 실패해도 정리가 놓는다).
+    owner.atClose(() => gate.resolve());
     let markLocked!: () => void;
     const locked = new Promise<void>((r) => (markLocked = r));
     // 단계 전이처럼 조직 행을 잠근 채, 같은 에이전트를 가리키는 기록(FK로 에이전트 행 KEY SHARE)을 남기고 완료로 넘긴다.
-    const transition = ownedCall(
-      () =>
-        t.db.transaction(async (tx) => {
-          await lockOrganization(tx, lead.organizationId);
-          markLocked();
-          await released;
-          await insertEvent(tx, {
-            organizationId: lead.organizationId,
-            type: "message.created",
-            payload: {
-              messageId: randomUUID(),
-              agentId: lead.id,
-              conversationId: randomUUID(),
-              author: "owner",
-              runId: null,
-            },
-          });
-          await tx
-            .update(organizations)
-            .set({ stage: "completed" })
-            .where(eq(organizations.id, lead.organizationId));
-        }),
-      "a stage transition holding the organization"
+    const transition = awaitedLater(
+      ownedCall(
+        () =>
+          t.db.transaction(async (tx) => {
+            await lockOrganization(tx, lead.organizationId);
+            markLocked();
+            await gate.promise;
+            await insertEvent(tx, {
+              organizationId: lead.organizationId,
+              type: "message.created",
+              payload: {
+                messageId: randomUUID(),
+                agentId: lead.id,
+                conversationId: randomUUID(),
+                author: "owner",
+                runId: null,
+              },
+            });
+            await tx
+              .update(organizations)
+              .set({ stage: "completed" })
+              .where(eq(organizations.id, lead.organizationId));
+          }),
+        "a stage transition holding the organization"
+      )
     );
     await locked;
-    const claiming = ownedCall(claim, "a claim waiting behind the lock");
+    const claiming = awaitedLater(
+      ownedCall(claim, "a claim waiting behind the lock")
+    );
     await someoneWaitsForALock();
-    release();
+    gate.resolve();
 
     // 에이전트 행을 먼저 잠그는 admission이면 여기서 교착(40P01)한다.
     await transition;
@@ -403,46 +403,55 @@ describe("control commands", () => {
     await send("x");
     const digest = randomUUID();
     const runId = (await claim(digest))!.run.id;
-    const { released, release } = ownedGate();
+    const gate = Promise.withResolvers<void>();
+    owner.atClose(() => gate.resolve());
     let markLocked!: () => void;
     const locked = new Promise<void>((r) => (markLocked = r));
     // 제어 명령처럼 조직 행을 잠근 채, 도구 쓰기가 기다리기 시작한 뒤 실행 시도 행에 취소를 요청한다.
-    const cancelling = ownedCall(
-      () =>
-        t.db.transaction(async (tx) => {
-          await lockOrganization(tx, lead.organizationId);
-          markLocked();
-          await released;
-          await tx
-            .update(runs)
-            .set({ cancelReason: "organization_paused" })
-            .where(eq(runs.id, runId));
-        }),
-      "a cancellation holding the organization"
+    const cancelling = awaitedLater(
+      ownedCall(
+        () =>
+          t.db.transaction(async (tx) => {
+            await lockOrganization(tx, lead.organizationId);
+            markLocked();
+            await gate.promise;
+            await tx
+              .update(runs)
+              .set({ cancelReason: "organization_paused" })
+              .where(eq(runs.id, runId));
+          }),
+        "a cancellation holding the organization"
+      )
     );
     await locked;
     let wrote = false;
-    const writing = ownedCall(
-      () =>
-        toolWrite(
-          t.db,
-          { id: runId, agentRole: "lead" },
-          "record_goal",
-          {
-            activity: {
-              source: "control_plane",
-              activity: { type: "org_tool", tool: "record_goal", summary: "x" },
+    const writing = awaitedLater(
+      ownedCall(
+        () =>
+          toolWrite(
+            t.db,
+            { id: runId, agentRole: "lead" },
+            "record_goal",
+            {
+              activity: {
+                source: "control_plane",
+                activity: {
+                  type: "org_tool",
+                  tool: "record_goal",
+                  summary: "x",
+                },
+              },
             },
-          },
-          async () => {
-            wrote = true;
-            return { kind: "ok", value: null, events: [] };
-          }
-        ),
-      "a tool write waiting behind the lock"
+            async () => {
+              wrote = true;
+              return { kind: "ok", value: null, events: [] };
+            }
+          ),
+        "a tool write waiting behind the lock"
+      )
     );
     await someoneWaitsForALock();
-    release();
+    gate.resolve();
 
     // 실행 시도 행을 먼저 잠그는 도구 쓰기면 여기서 교착(40P01)한다.
     await cancelling;

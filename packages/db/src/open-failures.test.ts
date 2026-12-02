@@ -264,10 +264,13 @@ describe("closing a database that fails", () => {
     const injected: unknown[] = [poolError, stopError];
     const handle = await opened(fault, (opened) =>
       (closing ??= opened.close()).catch((error: unknown) => {
-        const failures =
-          error instanceof AggregateError ? error.errors : [error];
-        if (!failures.every((failure) => injected.includes(failure)))
-          throw error;
+        if (
+          injected.includes(error) ||
+          (error instanceof AggregateError &&
+            error.errors.every((failure) => injected.includes(failure)))
+        )
+          return;
+        throw error;
       })
     );
 

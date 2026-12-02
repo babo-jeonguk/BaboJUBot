@@ -164,8 +164,9 @@ function launchFaulted(
       try {
         await tree.stop();
       } catch (error) {
-        if (!(error instanceof TreeStopFailure && error.code === expectStop))
-          throw error;
+        if (error instanceof TreeStopFailure && error.code === expectStop)
+          return;
+        throw error;
       }
     },
     "a tree under a faulty supervisor"

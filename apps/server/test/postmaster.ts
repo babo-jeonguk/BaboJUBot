@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { hasErrorCode } from "@babojubot/contracts";
 import { pollUntil } from "./support.ts";
 
 /** 서버 자식 프로세스에서 Postgres 준비를 기다리는 데 필요한 관찰만 모은다. */
@@ -53,10 +54,9 @@ function readPid(pidFile: string, read: (file: string) => string) {
   try {
     text = read(pidFile);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return undefined;
+    if (hasErrorCode("ENOENT")(error)) return undefined;
     throw new Error(
-      `could not read ${pidFile} while waiting for Postgres (${code}): ${(error as Error).message}`,
+      `could not read ${pidFile} while waiting for Postgres (${(error as NodeJS.ErrnoException).code}): ${(error as Error).message}`,
       { cause: error }
     );
   }

@@ -12,11 +12,8 @@ const shot = async (page: Page, name: string) => {
     () =>
       document
         .getAnimations()
-        .every(
-          (a) =>
-            a.playState !== "running" ||
-            a.effect?.getComputedTiming().iterations === Infinity
-        ),
+        .filter((a) => a.playState === "running")
+        .every((a) => a.effect?.getComputedTiming().iterations === Infinity),
     null,
     { timeout: 5_000 }
   );

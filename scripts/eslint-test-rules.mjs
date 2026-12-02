@@ -3,6 +3,7 @@
 import ts from "typescript";
 import {
   importSites,
+  keyName,
   originName,
   originOf,
   propertyName,
@@ -339,8 +340,10 @@ function waitsOneTurn(statement, sourceCode) {
  *   객체의 속성(`{ signal: AbortSignal.timeout(N) }`)도 본다. 다른 이유의 거절이나 성공을 기다리는 상한은 짚지 않는다.
  * - 정해진 횟수만큼 차례 넘기기: `for (…) await new Promise((r) => setTimeout(r, 0))`처럼 반복의 몸이 이벤트 루프 차례를 기다리기만
  *   하는 것(`setTimeout(r)`·`setImmediate(r)`·`queueMicrotask(r)`·`process.nextTick(r)`·`Promise.resolve()`), 그런 기다림을
- *   두 번 이상 잇달아 쓰는 것. 처리에 차례가 더 걸리면 끝나기 전에 본다. 조건을 다시 확인하는 `while`·`do…while`과 도움 함수를
- *   부르는 반복은 짚지 않는다.
+ *   두 번 이상 잇달아 쓰는 것. 수를 세어 끝나는 `while`·`do…while`(조건이 숫자 리터럴과 견주는 변수를 반복이 늘리거나 줄이고, 몸은
+ *   차례 기다림과 그 변수 세기뿐)도 같다. 끝없는 반복(`while (true)`·`for (;;)`)이 그런 조건으로 빠져나가는 것(`if (++i > 3) break;`)도
+ *   같다. 처리에 차례가 더 걸리면 끝나기 전에 본다. 조건을 다시 확인하는 `while`·`do…while`과
+ *   도움 함수를 부르는 반복은 짚지 않는다.
  */
 // 중단 시한이 낸 거절의 이름.
 const abortNames = /TimeoutError|AbortError/;
@@ -352,6 +355,51 @@ function namesAbort(node) {
     node.type === "ObjectExpression" &&
     node.properties.some((p) => p.type === "Property" && namesAbort(p.value))
   );
+}
+
+const relations = new Set(["<", "<=", ">", ">=", "!==", "!="]);
+/** `node`가 `name` 변수를 늘리거나 줄이는가: `i++`·`--i`·`i += 1`·`i -= 1`. */
+const steps = (node, name) =>
+  (node?.type === "UpdateExpression" &&
+    node.argument.type === "Identifier" &&
+    node.argument.name === name) ||
+  (node?.type === "AssignmentExpression" &&
+    (node.operator === "+=" || node.operator === "-=") &&
+    node.left.type === "Identifier" &&
+    node.left.name === name);
+/**
+ * 반복 조건이 수를 세는 변수와 숫자 리터럴의 비교면 그 변수 이름과, 조건 안에서 그 변수를 늘리거나 줄이는지(`left-- > 0`).
+ * 아니면 undefined.
+ */
+function countedTest(test) {
+  if (test?.type !== "BinaryExpression" || !relations.has(test.operator))
+    return undefined;
+  for (const [counter, limit] of [
+    [test.left, test.right],
+    [test.right, test.left],
+  ]) {
+    if (limit.type !== "Literal" || typeof limit.value !== "number") continue;
+    if (counter.type === "Identifier")
+      return { name: counter.name, stepsInTest: false };
+    if (
+      counter.type === "UpdateExpression" &&
+      counter.argument.type === "Identifier"
+    )
+      return { name: counter.argument.name, stepsInTest: true };
+  }
+  return undefined;
+}
+
+/** 인자가 옵션 객체면 그 객체: 그 자리에 쓴 객체, 그런 객체를 담은 `const`. */
+function optionsObjectOf(sourceCode, argument) {
+  if (argument.type === "ObjectExpression") return argument;
+  if (argument.type !== "Identifier") return undefined;
+  const def = bindingOf(sourceCode, argument)?.defs[0];
+  return def?.type === "Variable" &&
+    def.parent.kind === "const" &&
+    def.node.init?.type === "ObjectExpression"
+    ? def.node.init
+    : undefined;
 }
 
 const noFixedTimeWait = {
@@ -379,6 +427,41 @@ const noFixedTimeWait = {
       if (waitsOneTurn(onlyStatement(node.body), sourceCode))
         context.report({ node, messageId: "turns" });
     };
+    /**
+     * 수를 세어 끝나는 반복의 몸이 차례 기다림과 그 변수 세기뿐이면 짚는다. 세는 조건은 반복 조건(`while (turn < 3)`)이거나, 끝없는
+     * 반복(`while (true)`·`for (;;)`)의 몸에서 수를 세는 조건으로 빠져나가기(`if (++turn > 3) break;`)다.
+     */
+    const countedLoop = (node) => {
+      const body =
+        node.body.type === "BlockStatement" ? node.body.body : [node.body];
+      /** `if (세는 조건) break;`면 그 세는 조건. */
+      const breaksOn = (statement) =>
+        statement.type === "IfStatement" &&
+        !statement.alternate &&
+        onlyStatement(statement.consequent)?.type === "BreakStatement" &&
+        !onlyStatement(statement.consequent).label
+          ? countedTest(statement.test)
+          : undefined;
+      const endless =
+        !node.test ||
+        (node.test.type === "Literal" && node.test.value === true);
+      const counted = endless
+        ? body.map(breaksOn).find(Boolean)
+        : countedTest(node.test);
+      if (!counted) return;
+      const counts = (statement) =>
+        statement.type === "ExpressionStatement" &&
+        steps(statement.expression, counted.name);
+      const waits = body.filter(
+        (statement) => !counts(statement) && !breaksOn(statement)
+      );
+      if (
+        (counted.stepsInTest || body.some(counts)) &&
+        waits.length === 1 &&
+        waitsOneTurn(waits[0], sourceCode)
+      )
+        context.report({ node, messageId: "turns" });
+    };
     /** 차례 넘기기를 잇달아 쓴 문 목록. 이어진 묶음마다 처음 문에서 한 번 알린다. */
     const consecutive = (statements) => {
       for (let i = 0; i + 1 < statements.length; i++) {
@@ -398,16 +481,17 @@ const noFixedTimeWait = {
     /** 전역 `AbortSignal.timeout(…)`이 돌려준 값인가(별칭으로 부른 것, 그 값을 담은 변수 포함). 호출 결과의 출처는 끝에 `()`가 붙는다. */
     const timedSignal = (node) =>
       comesFrom(sourceCode, node, "global:AbortSignal.timeout()");
-    /** 호출이 중단 시한을 받는가: 인자 자체이거나 옵션 객체의 속성 값. */
+    const optionsObject = (argument) => optionsObjectOf(sourceCode, argument);
+    /** 호출이 중단 시한을 받는가: 인자 자체이거나 옵션 객체(그것을 담은 `const` 포함)의 속성 값. */
     const takesTimedSignal = (call) =>
       call.arguments.some(
         (argument) =>
           timedSignal(argument) ||
-          (argument.type === "ObjectExpression" &&
-            argument.properties.some(
-              (property) =>
-                property.type === "Property" && timedSignal(property.value)
-            ))
+          (optionsObject(argument)?.properties.some(
+            (property) =>
+              property.type === "Property" && timedSignal(property.value)
+          ) ??
+            false)
       );
     /** 호출이 중단 시한의 이유(`TimeoutError`·`AbortError`)로 거절되기를 기대하는가: `expect(call).rejects.…(이유)`, `assert.rejects(call, 이유)`. */
     const expectsAbort = (call) => {
@@ -433,21 +517,22 @@ const noFixedTimeWait = {
       );
     };
     return {
-      ForStatement: loop,
+      ForStatement(node) {
+        loop(node);
+        if (!node.test) countedLoop(node);
+      },
       ForOfStatement: loop,
       ForInStatement: loop,
+      WhileStatement: countedLoop,
+      DoWhileStatement: countedLoop,
       Program: (node) => consecutive(node.body),
       BlockStatement: (node) => consecutive(node.body),
       CallExpression(node) {
         const { callee } = node;
         if (takesTimedSignal(node) && expectsAbort(node))
           return context.report({ node, messageId: "abortAfter" });
-        if (
-          callee.type === "MemberExpression" &&
-          !callee.computed &&
-          callee.property.name === "waitForTimeout"
-        )
-          return report(node);
+        // `page.waitForTimeout(…)`·`page["waitForTimeout"](…)`(Playwright).
+        if (memberName(callee) === "waitForTimeout") return report(node);
         // 지연을 기다리는 timers/promises 함수(Node 문서: setTimeout·setInterval·scheduler.wait). 출처로 본다.
         const name = originName(sourceCode, callee) ?? "";
         if (delayWaits.has(name)) return report(node);
@@ -719,7 +804,7 @@ const noOneShotUiRead = {
     /**
      * `node`의 값이 단언 대상에 닿는지 위로 따라간다. 변수에 담기면 그 변수를 읽는 곳마다, 함수가 돌려주면 그 함수를 부른 곳마다
      * 다시 따라간다. `origin`은 값을 얻는 자리(읽기 또는 도움 함수 호출)다. 그 자리와 단언이 함께 다시 시도하는 함수
-     * (`expect.poll`·`toPass`) 안에 있으면 다시 읽으므로 한 번 읽기가 아니다.
+     * (`expect.poll`·`toPass`) 안에 있으면 다시 읽으므로 한 번 읽기가 아니다. `then`에 넘긴 처리기는 읽은 값을 첫 매개변수로 받는다.
      */
     function reachesSubject(node, seen, origin = node) {
       let child = node;
@@ -750,6 +835,27 @@ const noOneShotUiRead = {
           (parent.type === "ArrowFunctionExpression" && parent.body === child)
         )
           return callsReach(returningFunction(parent), seen);
+        // `read().then((n) => expect(n)…)`: 읽은 값은 처리기의 첫 매개변수(구조 분해한 이름들 포함)로 간다.
+        if (
+          memberName(parent) === "then" &&
+          parent.object === child &&
+          parent.parent.type === "CallExpression" &&
+          parent.parent.callee === parent
+        ) {
+          const handler = parent.parent.arguments[0];
+          const param = isFunction(handler) ? handler.params[0] : undefined;
+          if (
+            param &&
+            sourceCode
+              .getDeclaredVariables(handler)
+              .some(
+                (variable) =>
+                  variable.defs.some((def) => contains(param, def.name)) &&
+                  readsReach(variable, seen, origin)
+              )
+          )
+            return true;
+        }
         if (!carriesRead(parent, child, sourceCode)) return false;
         child = parent;
       }
@@ -1428,8 +1534,26 @@ const consoleCall = (call, sourceCode) =>
   call?.type === "CallExpression" &&
   /^global:console\.[^.]+$/.test(originName(sourceCode, call.callee) ?? "");
 
-/** catch가 받은 오류를 읽는 자리가 console에 남기거나 `void`로 버리기만 하는가(`console.warn(error)`·`` `${error.message}` ``·`void error`). */
+/** `node`가 같은 함수 안에서 console 호출의 인자 안(몇 겹이든)에 있는가(`` console.warn(`${codeOf(error)}`) ``). */
+function inConsoleArgument(node, sourceCode) {
+  for (
+    let child = node, parent = node.parent;
+    parent &&
+    !isFunction(parent) &&
+    !/(Statement|Declaration)$/.test(parent.type);
+    child = parent, parent = parent.parent
+  )
+    if (consoleCall(parent, sourceCode) && parent.arguments.includes(child))
+      return true;
+  return false;
+}
+
+/**
+ * catch가 받은 오류를 읽는 자리가 console에 남기거나 `void`로 버리기만 하는가(`console.warn(error)`·`` `${error.message}` ``·`void error`).
+ * console에 남기는 글 안에서는 다른 호출로 읽어도(`codeOf(error)`) 로그로만 남긴 것이다.
+ */
 function onlyLogged(identifier, sourceCode) {
+  if (inConsoleArgument(identifier, sourceCode)) return true;
   let child = identifier;
   for (
     let parent = child.parent;
@@ -1485,26 +1609,6 @@ function loggingStatement(statement, sourceCode) {
 }
 
 /**
- * catch가 오류를 넘기는가: 오류를 받지 않거나 읽지 않거나, 읽어도 console에 남기거나 `void`로 버리기만 하고 상수를 돌려주거나 그대로
- * 끝난다. 그 밖의 처리(코드 비교, 모으기, 다른 함수에 넘기기)가 있으면 넘기지 않는 것으로 본다. 모아 둔 로그로 나중에 실패시키는
- * 도움 함수가 있을 수 있어, 로그는 전역 console만 본다.
- */
-function passesOver(handler, sourceCode) {
-  if (!handler.param) return true;
-  if (handler.param.type !== "Identifier") return false;
-  const [error] = sourceCode.getDeclaredVariables(handler);
-  if (error.references.length === 0) return true;
-  return (
-    error.references.every(({ identifier }) =>
-      onlyLogged(identifier, sourceCode)
-    ) &&
-    handler.body.body.every((statement) =>
-      loggingStatement(statement, sourceCode)
-    )
-  );
-}
-
-/**
  * `process.kill`의 실패를 오류 코드를 보지 않고 넘기면 권한·I/O 오류가 "이미 끝남"으로 숨는다(CODING_STANDARDS.md#정리).
  * 남은 프로그램의 폴더를 지우거나, 끄지 못한 프로그램을 끈 것으로 본다. `process.kill`을 부르는 try의 catch가 오류를 받지
  * 않거나 받은 오류를 읽지 않으면 짚고, 읽어도 console에 남기거나 `void`로 버리기만 하고 상수를 돌려주거나 그대로 끝나면 짚는다.
@@ -1531,7 +1635,7 @@ const noIgnoredKillError = {
     const { sourceCode } = context;
     return {
       TryStatement(node) {
-        if (!node.handler || !passesOver(node.handler, sourceCode)) return;
+        if (!node.handler || !ignoresError(node.handler, sourceCode)) return;
         const kills = killsIn(node.block, sourceCode);
         if (kills.length === 0) return;
         const probe = kills.some(
@@ -1805,11 +1909,28 @@ function testBody(call, sourceCode) {
   return isFunction(body) ? body : undefined;
 }
 
+const groupNames = new Set(["describe", "suite"]);
+/** 출처가 시험 함수 값(`isTestOrigin`)이거나 시험 묶음(vitest·node:test의 `describe`·`suite`, 시험 함수 값의 `test.describe`, 전역 `describe`)인가. */
+function isTestOrGroup(origin) {
+  if (isTestOrigin(origin, true)) return true;
+  if (!origin) return false;
+  if (origin.global !== undefined)
+    return origin.path.length === 0 && groupNames.has(origin.global);
+  if (!groupNames.has(origin.path.at(-1))) return false;
+  const base = { ...origin, path: origin.path.slice(0, -1) };
+  return (
+    (base.path.length === 0 && hookModules.has(base.module)) ||
+    isTestOrigin(base, true)
+  );
+}
+
 /**
  * 시험이 실패할 것으로 표시하면(Playwright `test.fail`, Vitest `it.fails`) 어떤 이유로 실패해도 기대한 실패로 통과한다
  * (CODING_STANDARDS.md#단언). 설정 변경이 앞서 실패하거나 정리가 실패해도 드러나지 않는다. 시험 함수 이름(`it`·`test`·`…Test`)에
  * 붙은 `fail`·`fails`를 모두 짚는다(`test.fail(…)`·`test.fail.only(…)`·본문 안의 `test.fail(조건, 이유)`). `assert.fail`처럼 다른 값의
  * `fail`은 짚지 않는다.
+ * 미완성으로 표시한 시험도 짚는다: node:test의 todo(`{ todo: … }` 선택, `test.todo(…)`, 시험 본문이 받은 문맥의 `t.todo()`)는 실패해도
+ * 실행이 통과하고, Vitest의 `it.todo`와 Playwright의 `test.fixme`는 시험을 돌리지 않고 지나간다. 시험·묶음 함수는 출처로 본다.
  */
 const noExpectedFailure = {
   meta: {
@@ -1821,6 +1942,8 @@ const noExpectedFailure = {
     },
     schema: [],
     messages: {
+      unfinished:
+        "시험을 미완성으로 표시합니다(node:test의 todo, Vitest의 todo, Playwright의 fixme). node:test의 todo 시험은 실패해도 실행이 통과하고, Vitest todo·Playwright fixme는 시험을 돌리지 않고 지나가 결함이 있어도 아무것도 드러나지 않습니다. 시험을 끝까지 써서 넣고, 아직 쓰지 않은 시험은 이슈에 남기세요. 운영체제 등 이유가 있는 건너뜀은 그 조건과 이유를 적은 skip으로 씁니다. CODING_STANDARDS.md#단언",
       expected:
         "시험을 실패할 것으로 표시합니다(test.fail·it.fails). 어떤 이유로 실패해도 기대한 실패로 통과해, 준비가 앞서 실패하거나 정리가 실패해도 드러나지 않습니다. 의도된 실패는 그 실패를 내는 실행을 따로 돌려 종료 코드와 고유한 오류 문구만 실패로 인정하세요(Playwright는 apps/web/e2e/support/playwright-run.ts의 runPlaywright, 거절은 expect(…).rejects.toThrow(문구)). CODING_STANDARDS.md#단언",
     },
@@ -1840,8 +1963,126 @@ const noExpectedFailure = {
           isTestOrigin({ ...origin, path: origin.path.slice(0, at) }, true)
         )
           context.report({ node, messageId: "expected" });
+        const report = () => context.report({ node, messageId: "unfinished" });
+        // 시험·묶음 함수의 `todo`·`fixme`(`test.todo(…)`, `test.fixme(…)`, 본문 안의 `test.fixme(조건)`).
+        const marked =
+          origin?.path.findIndex((name) =>
+            /^(todo|fixme)(\(\))?$/.test(name)
+          ) ?? -1;
+        if (
+          marked >= 0 &&
+          isTestOrGroup({ ...origin, path: origin.path.slice(0, marked) })
+        )
+          return report();
+        /** `identifier`가 시험 본문이 받은 문맥(첫 매개변수, node:test의 `t`)인가. */
+        const testContext = (identifier) => {
+          if (identifier?.type !== "Identifier") return false;
+          const def = bindingOf(sourceCode, identifier)?.defs[0];
+          return (
+            def?.type === "Parameter" &&
+            def.node.params[0] === def.name &&
+            def.node.parent?.type === "CallExpression" &&
+            testBody(def.node.parent, sourceCode) === def.node
+          );
+        };
+        // node:test의 todo 선택(`test(이름, { todo: true }, fn)`, 그 객체를 담은 const, 문맥의 하위 시험 `t.test(…)`). `todo: false`는
+        // 표시가 아니다.
+        if (
+          (isTestOrGroup(origin) ||
+            (memberName(node.callee) === "test" &&
+              testContext(node.callee.object))) &&
+          node.arguments.some((argument) =>
+            optionsObjectOf(sourceCode, argument)?.properties.some(
+              (property) =>
+                property.type === "Property" &&
+                keyName(property) === "todo" &&
+                !(
+                  property.value.type === "Literal" &&
+                  property.value.value === false
+                )
+            )
+          )
+        )
+          return report();
+        // 시험 본문이 받은 문맥(첫 매개변수)의 `t.todo(…)`.
+        if (
+          memberName(node.callee) === "todo" &&
+          testContext(node.callee.object)
+        )
+          report();
       },
     };
+  },
+};
+
+// 준비·정리 hook: 시험 파일이 읽히고 대역(`vi.mock`)이 등록된 뒤에 돈다.
+const setupHookNames = new Set([
+  "beforeAll",
+  "beforeEach",
+  "afterAll",
+  "afterEach",
+  "before",
+  "after",
+]);
+
+/**
+ * 시험 준비 파일(Vitest `setupFiles`, eslint.config.js가 러너 설정에서 읽은 파일)은 시험 파일보다 먼저 돈다. 거기서 바로 불러온
+ * 저장소 모듈(workspace 패키지·상대 경로, 그 모듈이 따라 불러오는 제품 모듈)은 시험 파일의 대역(`vi.mock`)이 등록되기 전에 읽혀 그
+ * 대역을 받지 못하고, 대역을 쓴다고 믿는 시험이 진짜 코드로 통과한다(#274, CODING_STANDARDS.md#격리). 저장소 모듈을 불러오는 자리는
+ * 모두 짚는다(정적 가져오기·다시 내보내기·require·동적 가져오기, 공용 가져오기 판정 `importSites`). 타입만 가져오기는 실행되지
+ * 않아 받는다. 준비·정리 hook(`beforeAll` 등, 출처로 봄)에 넘긴 함수 안의 동적 가져오기·require만 받는다.
+ */
+const noStaticImportInSetup = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "allow a test setup file to load repository modules only inside its setup and cleanup hooks",
+    },
+    schema: [],
+    messages: {
+      staticImport:
+        "시험 준비 파일(setupFiles)이 저장소 모듈 `{{source}}`을(를) hook 밖에서 불러옵니다. 준비 파일은 시험 파일보다 먼저 돌아, 여기서 읽힌 모듈은 시험 파일의 대역(vi.mock)을 받지 못하고 대역을 쓴다고 믿는 시험이 진짜 코드로 통과합니다. beforeAll·afterAll 같은 hook 안에서 `await import(…)`로 불러오고, 타입은 `import type`으로 가져오세요(packages/process/src/launcher-setup-support.ts). CODING_STANDARDS.md#격리",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    /** 불러오는 자리가 준비·정리 hook에 넘긴 함수 안인가. */
+    const inHook = (node) => {
+      for (let parent = node.parent; parent; parent = parent.parent) {
+        if (!isFunction(parent) && parent.type !== "FunctionDeclaration")
+          continue;
+        const call = parent.parent;
+        return (
+          call?.type === "CallExpression" &&
+          call.arguments.includes(parent) &&
+          hookOf(
+            originOf(sourceCode.getScope(call.callee), call.callee),
+            setupHookNames
+          ) !== undefined
+        );
+      }
+      return false;
+    };
+    return importSites(context, (site) => {
+      if (site.typeOnly || site.kind === "resolve") return;
+      if (
+        !site.source.startsWith(".") &&
+        targetOf(context.filename, site.source) === undefined
+      )
+        return;
+      if (
+        (site.kind === "dynamic" || site.kind === "require") &&
+        inHook(site.node)
+      )
+        return;
+      context.report({
+        node: site.node,
+        messageId: "staticImport",
+        data: { source: site.source },
+      });
+    });
   },
 };
 
@@ -1870,7 +2111,9 @@ function enclosingTestBody(node, bodies) {
 /**
  * 시험끼리 상태를 넘기면 앞 시험이 실패하거나 한 시험만 이름으로 돌릴 때 엉뚱한 곳에서 실패한다(CODING_STANDARDS.md#격리).
  * 두 모양을 짚는다.
- * - 시험 밖(파일·describe)에 선언한 변수를 한 시험 본문이 대입하고, 그 변수를 대입하지 않는 다른 시험 본문이 읽는 것. 본문 안에 정의한 함수(route
+ * - 시험 밖(파일·describe)에 선언한 변수를 한 시험 본문이 대입하고, 다른 시험 본문이 읽는 것. 읽는 시험이 그 변수를 처음 만나는
+ *   곳이 그 자리를 품은 함수의 맨 위 문인 그냥 대입(`x = …`)이면 자기 값을 쓰는 것이라 짚지 않는다. 없을 때만 넣기(`x ??= …`·`x ||= …`·`if (!x) x = …`)와
+ *   대입하기 전에 읽기는 다른 시험이 남긴 값을 읽는다. 본문 안에 정의한 함수(route
  *   callback 등)도 그 시험으로 본다. hook의 대입·읽기는 준비·정리하는 모양이라 짚지 않고, `beforeEach`·`afterEach`가 대입하는
  *   변수(시험마다 만들거나 비우는 값)는 시험이 대입해도 다음 시험에 남지 않으므로 짚지 않는다. 시험 밖에 정의한 도움 함수가 대입하거나 읽는 것과 객체 속성·배열 내용을 바꾸는 것(`state.x = …`·`push`)은
  *   따라가지 않는다.
@@ -1947,12 +2190,44 @@ const noStateBetweenTests = {
               if (body) writers.add(body);
             }
             if (!writers.size) continue;
+            // 자기 값을 쓰는 시험: 그 본문에서 이 변수를 처음 만나는 곳이 그 자리를 품은 함수(본문이나 본문 안의 콜백)의 맨 위 문인
+            // 그냥 대입(`x = …`, 오른쪽에서 자기를 읽지 않음)이다. 없을 때만 넣기(`x ??= …`·`x = x ?? …`·`if (!x) x = …`)나 대입 전에
+            // 읽기는 다른 시험이 남긴 값을 읽는다.
+            const owners = new Set(
+              [...writers].filter((body) => {
+                const first = variable.references.find(
+                  (reference) =>
+                    enclosingTestBody(reference.identifier, bodies) === body
+                );
+                const assignment = first?.identifier.parent;
+                return (
+                  first.isWrite() &&
+                  !first.isRead() &&
+                  assignment?.type === "AssignmentExpression" &&
+                  assignment.parent.type === "ExpressionStatement" &&
+                  assignment.parent.parent ===
+                    owningFunction(assignment)?.body &&
+                  // 오른쪽에서 같은 변수를 읽으면(`x = x ?? make()`) 없을 때만 넣기와 같다.
+                  !variable.references.some(
+                    (reference) =>
+                      reference.isRead() &&
+                      contains(assignment.right, reference.identifier)
+                  )
+                );
+              })
+            );
             const reported = new Set();
             for (const reference of variable.references) {
               if (!reference.isRead()) continue;
               const body = enclosingTestBody(reference.identifier, bodies);
-              // 자기 본문에서도 대입하는 시험은 자기 값을 쓴다(시험마다 대입하고 afterEach가 정리하는 모양).
-              if (!body || writers.has(body) || reported.has(body)) continue;
+              // 자기 값을 쓰는 시험은 시험마다 대입하고 afterEach가 정리하는 모양이다. 읽는 값을 대입한 시험이 자기뿐이면 넘겨받지 않는다.
+              if (
+                !body ||
+                owners.has(body) ||
+                reported.has(body) ||
+                ![...writers].some((writer) => writer !== body)
+              )
+                continue;
               {
                 reported.add(body);
                 context.report({
@@ -1985,10 +2260,48 @@ const envChangingCalls = [
   "global:Reflect.defineProperty",
 ];
 
+// process 자신의 속성을 이름으로 바꾸는 호출: (대상, 이름, …).
+const propertyChangingCalls = [
+  "global:Reflect.set",
+  "global:Reflect.deleteProperty",
+  "global:Reflect.defineProperty",
+  "global:Object.defineProperty",
+];
+// process 자신의 속성을 객체로 바꾸는 호출: (대상, { 이름: … }).
+const objectChangingCalls = [
+  "global:Object.assign",
+  "global:Object.defineProperties",
+];
+
+/** 대입 자리(`=`의 왼쪽, 반복의 대상)가 구조 분해면 그 안의 대입 대상들, 아니면 그 자리 자신. */
+function assignedTargets(target) {
+  switch (target?.type) {
+    case "ArrayPattern":
+      return target.elements.flatMap(assignedTargets);
+    case "ObjectPattern":
+      return target.properties.flatMap((property) =>
+        assignedTargets(
+          property.type === "RestElement" ? property.argument : property.value
+        )
+      );
+    case "AssignmentPattern":
+      return assignedTargets(target.left);
+    case "RestElement":
+      return assignedTargets(target.argument);
+    case undefined:
+      return [];
+    default:
+      return [target];
+  }
+}
+
 /**
  * 시험이 프로세스 환경을 직접 바꾸면 원래 값을 잃고, 복원을 빠뜨리거나 다른 정리 뒤에 두면 뒤 시험·같은 프로세스의 다른 파일이
  * 그 값을 물려받는다(CODING_STANDARDS.md#격리). `process.env`의 항목 대입·복합 대입·증감·`delete`, `process.env` 자체의 대입,
- * `Object.assign`·`Reflect.set` 같은 호출로 바꾸기를 짚는다. `process.env`는 이름이 아니라 출처로 본다(`isProcessEnv`).
+ * `Object.assign`·`Reflect.set` 같은 호출로 바꾸기를 짚는다. 대입 자리는 반복의 대상(`for (process.env.A of …)`)과 구조 분해
+ * 대입 안(`[process.env.A] = …`)도 같다. process 자신의 `env`를 바꾸는 호출(`Reflect.set(process, "env", …)`,
+ * `Object.defineProperties(process, { env: … })`)과, 어떤 속성을 넣을지 모르는 `Object.assign(process, 값)`도 짚는다.
+ * `process`·`process.env`는 이름이 아니라 출처로 본다(`isProcessEnv`).
  */
 const noProcessEnvChange = {
   meta: {
@@ -2009,9 +2322,29 @@ const noProcessEnvChange = {
       (isProcessEnv(target.object, sourceCode) ||
         isProcessEnv(target, sourceCode));
     const report = (node) => context.report({ node, messageId: "change" });
+    const isProcess = (node) => comesFrom(sourceCode, node, "global:process");
+    /** 대입 자리 안에 `process.env`(의 항목)가 있으면 짚는다. */
+    const assigns = (node, target) => {
+      if (assignedTargets(target).some(changesEnv)) report(node);
+    };
+    /** 객체 인자가 `env` 속성을 넣을 수 있는가: 그 이름의 속성, 계산한 이름, 펼친 값, 객체 리터럴이 아닌 값. */
+    const mayCarryEnv = (argument) =>
+      argument?.type !== "ObjectExpression" ||
+      argument.properties.some(
+        (property) =>
+          property.type !== "Property" ||
+          keyName(property) === undefined ||
+          keyName(property) === "env"
+      );
     return {
       AssignmentExpression(node) {
-        if (changesEnv(node.left)) report(node);
+        assigns(node, node.left);
+      },
+      ForOfStatement(node) {
+        assigns(node, node.left);
+      },
+      ForInStatement(node) {
+        assigns(node, node.left);
       },
       UpdateExpression(node) {
         if (changesEnv(node.argument)) report(node);
@@ -2028,77 +2361,390 @@ const noProcessEnvChange = {
           target &&
           isProcessEnv(target, sourceCode)
         )
+          return report(node);
+        if (!target || !isProcess(target)) return;
+        const [, key] = node.arguments;
+        if (
+          comesFrom(sourceCode, callee, ...propertyChangingCalls) &&
+          !(key?.type === "Literal" && key.value !== "env")
+        )
+          return report(node);
+        if (
+          comesFrom(sourceCode, callee, ...objectChangingCalls) &&
+          node.arguments.slice(1).some(mayCarryEnv)
+        )
           report(node);
       },
     };
   },
 };
 
-/** 식이 값을 남기지 않는가: `undefined`, `void …`, 글자·숫자 같은 고정 값. */
-const constantValue = (node) =>
-  node.type === "Literal" ||
-  (node.type === "Identifier" && node.name === "undefined") ||
-  (node.type === "UnaryExpression" && node.operator === "void");
+/** 처리기(`catch` 절, `.catch`·`then`의 거절 처리기 함수)가 받은 오류의 변수. 받지 않거나 구조 분해로 받으면 undefined. */
+function errorVariable(handler, sourceCode) {
+  const param =
+    handler.type === "CatchClause" ? handler.param : handler.params[0];
+  if (param?.type !== "Identifier") return undefined;
+  return sourceCode
+    .getDeclaredVariables(handler)
+    .find((variable) => variable.defs.some((def) => def.name === param));
+}
 
-/** 함수가 받은 것을 보지 않고 끝나는가: 빈 몸, 고정 값만 돌려주는 몸(`() => {}`·`() => undefined`·`() => { return false; }`). */
-function dropsArgument(fn) {
-  if (!isFunction(fn) && fn?.type !== "FunctionDeclaration") return false;
-  const { body } = fn;
-  if (body.type !== "BlockStatement") return constantValue(body);
-  if (body.body.length === 0) return true;
-  const [only] = body.body;
+/**
+ * 처리기가 받은 오류를 보지 않는가: 오류를 받지 않거나(통째로 받지 않고 구조 분해로 받기 포함: 받은 오류를 다시 던지지 못한다),
+ * 받은 오류를 읽지 않거나, 읽어도 console에 남기거나 `void`로 버리기만 하고
+ * 상수를 돌려주거나 그대로 끝난다. 그 밖의 처리(종류 확인, 모으기, 다른 함수에 넘기기, 값으로 돌려주기)가 있으면 본 것이다. 모아 둔
+ * 로그로 나중에 실패시키는 도움 함수가 있을 수 있어, 로그는 전역 console만 본다. 거절 처리기(`tests/no-dropped-rejection`)와
+ * `process.kill`의 catch(`tests/no-ignored-kill-error`)가 같은 기준을 쓴다.
+ */
+function ignoresError(handler, sourceCode) {
+  const param =
+    handler.type === "CatchClause" ? handler.param : handler.params[0];
+  const error = param && errorVariable(handler, sourceCode);
+  if (!error) return true;
+  if (error.references.length === 0) return true;
+  const statements =
+    handler.body.type === "BlockStatement"
+      ? handler.body.body
+      : [{ type: "ExpressionStatement", expression: handler.body }];
   return (
-    body.body.length === 1 &&
-    only.type === "ReturnStatement" &&
-    (!only.argument || constantValue(only.argument))
+    error.references.every(({ identifier }) =>
+      onlyLogged(identifier, sourceCode)
+    ) &&
+    statements.every((statement) => loggingStatement(statement, sourceCode))
   );
 }
 
-/** 처리기 자리의 값이 받은 오류를 버리는 함수인가. 같은 파일의 함수 이름(`const noop = () => {}`)이면 그 정의를 본다. */
-function dropsRejection(handler, sourceCode) {
-  if (!handler) return false;
-  if (handler.type !== "Identifier") return dropsArgument(handler);
-  const def = bindingOf(sourceCode, handler)?.defs[0];
-  if (def?.type === "FunctionName") return dropsArgument(def.node);
-  return (
-    def?.type === "Variable" &&
-    def.parent.kind === "const" &&
-    dropsArgument(def.node.init)
-  );
+/** 블록 안(안쪽 함수 밖)에서 그 자리를 빠져나가는 문: return·break·continue. */
+function exitsIn(block) {
+  const exits = [];
+  walkBody(block, (node) => {
+    if (
+      ["ReturnStatement", "BreakStatement", "ContinueStatement"].includes(
+        node.type
+      )
+    )
+      exits.push(node);
+  });
+  return exits;
 }
 
-/** 식의 값이 버려지는가: 문 자체이거나 `void`로 버린 문. */
-function discarded(node) {
-  let child = node;
-  if (child.parent.type === "ChainExpression") child = child.parent;
+/** 오류의 종류를 담는 칸(Node·DOM 오류의 `code`·`name`). 문구(`message`)는 종류가 아니다. */
+const errorKindFields = new Set(["code", "name"]);
+
+/**
+ * 다시 던지는 처리기가 아는 모양인가. 던지지 않는 길이 모두 받은 오류를 그 자리에서 종류로 확인한 길이어야 한다. 아는 모양은 둘이다.
+ * (가) 마지막 문이 throw이고, 빠져나가는 문(return·break·continue)은 모두 맨 위 if(else 없음)의 몸 하나이며 그 if의 조건이 참이면
+ *     오류가 확인한 종류다(`if (hasErrorCode("ENOENT")(error)) return; throw error;`). 빠져나가는 문이 없으면 모든 길에서 던진다.
+ * (나) 첫 문이 다시 던지는 if(else 없음)이고 그 조건이 거짓이면 오류가 확인한 종류다(`if (!(error instanceof TypeError)) throw error;`).
+ *     그 뒤는 확인한 종류의 처리다.
+ * 종류 확인은 받은 오류를 그 자리에서 읽는 것만이다: `instanceof`, 그 오류(또는 감싼 오류 `error.cause`)를 인자로 받는 판정 호출(이
+ * 파일에 정의·선언·import한 함수, `judgeCallee`), 그 오류와의 `===`·알려진 오류 목록의 `includes`, 그 오류의 `code`·`name`이나 판정
+ * 호출의 값과 비어 있지 않은 글자의 `===`·글자 목록의 `includes`. `&&`·`||`·`!`는 참·거짓이 확인을 뜻하는지로 따진다(`확인 || stopping`은 참이어도 확인이 아니다).
+ * 그 밖(const에 담은 확인, 겹친 if 안의 return, 오류 문구 확인)은 판정할 수 없다.
+ */
+function knownRethrow(handler, block, sourceCode) {
+  const error = errorVariable(handler, sourceCode);
+  if (!error)
+    return (
+      block.body.at(-1)?.type === "ThrowStatement" &&
+      exitsIn(block).length === 0
+    );
+  const bare = (node) =>
+    passThrough.has(node.type) ? bare(node.expression) : node;
+  const isError = (node) =>
+    error.references.some((reference) => reference.identifier === bare(node));
+  /** 받은 오류나 그것이 감싼 오류(`error.cause`). */
+  const fromError = (node) => {
+    const value = bare(node);
+    return (
+      isError(value) ||
+      (value.type === "MemberExpression" &&
+        isError(value.object) &&
+        propertyName(value) === "cause")
+    );
+  };
+  /** 이 파일에 정의·선언·import한 함수(또는 그것이 돌려준 함수, `hasErrorCode("ENOENT")`)인가. 전역 변환(`String`)·메서드는 아니다. */
+  const judgeCallee = (callee) => {
+    const value = bare(callee);
+    return value.type === "Identifier"
+      ? bindingOf(sourceCode, value) !== undefined
+      : value.type === "CallExpression" && judgeCallee(value.callee);
+  };
+  /** 오류를 받는 판정 호출(`hasErrorCode("ENOENT")(error)`, `codeOf(error.cause)`). */
+  const judges = (node) => {
+    const call = bare(node);
+    return (
+      call.type === "CallExpression" &&
+      judgeCallee(call.callee) &&
+      call.arguments.some(fromError)
+    );
+  };
+  /** 오류의 종류: 종류 칸(`error.code`), 오류를 받는 판정 호출의 값(`codeOf(error)`). */
+  const kindOf = (node) => {
+    const value = bare(node);
+    return (
+      (value.type === "MemberExpression" &&
+        fromError(value.object) &&
+        errorKindFields.has(propertyName(value) ?? "")) ||
+      judges(value)
+    );
+  };
+  /** 비어 있지 않은 글자(`null`·빈 글자는 종류가 아니다). */
+  const kindText = (node) => {
+    const value = bare(node);
+    return (
+      value.type === "Literal" &&
+      typeof value.value === "string" &&
+      value.value !== ""
+    );
+  };
+  /** 받은 오류 자신을 다른 값과, 또는 그 종류를 글자와 `operators`로 견주는가(자기 자신과 견주기는 언제나 참이다). */
+  const compares = (binary, operators) =>
+    operators.includes(binary.operator) &&
+    [
+      [binary.left, binary.right],
+      [binary.right, binary.left],
+    ].some(
+      ([side, other]) =>
+        (isError(side) && !isError(other)) || (kindOf(side) && kindText(other))
+    );
+  /**
+   * 목록의 includes로 확인하는가: 알려진 오류들에 그 오류 자신이 있는가(그 오류와의 `===`와 같다, `injected.includes(error)`), 글자
+   * 목록에 그 종류가 있는가(`["ENOENT", "EPERM"].includes(codeOf(error))`).
+   */
+  const listed = (call) => {
+    const callee = bare(call.callee);
+    if (
+      callee.type !== "MemberExpression" ||
+      propertyName(callee) !== "includes" ||
+      call.arguments.length !== 1
+    )
+      return false;
+    if (isError(call.arguments[0])) return true;
+    const list = bare(callee.object);
+    return (
+      list.type === "ArrayExpression" &&
+      list.elements.length > 0 &&
+      list.elements.every((each) => each && kindText(each)) &&
+      kindOf(call.arguments[0])
+    );
+  };
+  /** 조건이 참이면 오류가 확인한 종류다. */
+  const passes = (node) => {
+    const test = bare(node);
+    switch (test.type) {
+      case "UnaryExpression":
+        return test.operator === "!" && fails(test.argument);
+      case "LogicalExpression":
+        return test.operator === "&&"
+          ? passes(test.left) || passes(test.right)
+          : test.operator === "||" && passes(test.left) && passes(test.right);
+      case "BinaryExpression":
+        return (
+          (test.operator === "instanceof" && isError(test.left)) ||
+          compares(test, ["===", "=="])
+        );
+      case "CallExpression":
+        return judges(test) || listed(test);
+      default:
+        return false;
+    }
+  };
+  /** 조건이 거짓이면 오류가 확인한 종류다. */
+  const fails = (node) => {
+    const test = bare(node);
+    switch (test.type) {
+      case "UnaryExpression":
+        return test.operator === "!" && passes(test.argument);
+      case "LogicalExpression":
+        return test.operator === "||"
+          ? fails(test.left) || fails(test.right)
+          : test.operator === "&&" && fails(test.left) && fails(test.right);
+      case "BinaryExpression":
+        return compares(test, ["!==", "!="]);
+      default:
+        return false;
+    }
+  };
+  /** if의 몸이 문 하나면 그 문. */
+  const only = (statement) =>
+    statement.type === "BlockStatement"
+      ? statement.body.length === 1 && statement.body[0]
+      : statement;
+  const [first] = block.body;
   if (
-    child.parent.type === "UnaryExpression" &&
-    child.parent.operator === "void"
+    first?.type === "IfStatement" &&
+    !first.alternate &&
+    (first.consequent.type === "BlockStatement"
+      ? first.consequent.body.at(-1)
+      : first.consequent
+    )?.type === "ThrowStatement" &&
+    exitsIn(first.consequent).length === 0 &&
+    fails(first.test)
   )
-    child = child.parent;
-  return child.parent.type === "ExpressionStatement";
+    return true;
+  return (
+    block.body.at(-1)?.type === "ThrowStatement" &&
+    exitsIn(block).every((exit) =>
+      block.body.some(
+        (statement) =>
+          statement.type === "IfStatement" &&
+          !statement.alternate &&
+          only(statement.consequent) === exit &&
+          passes(statement.test)
+      )
+    )
+  );
 }
 
-/** `identifier`의 변수(매개변수·지역 변수)를 그 변수를 만든 함수가 그대로 돌려주는가(`function f(p) { …; return p; }`). */
+/**
+ * 받은 오류를 읽는 자리가 판정 자리(if·반복·조건식의 조건)에만 닿는가: 그 오류나 그 칸, 그것을 받는 호출의 값이 비교·부정·
+ * `&&`/`||`를 거쳐 조건이 된다(`if (missing(error)) return;`, `missing(error) ? "missing" : "other"`). 던지지 않는 처리기에서 그렇게만
+ * 읽으면 어느 길이든 정상으로 끝나, 물은 종류 밖의 거절도 이행이 된다.
+ */
+function judgedOnly(identifier) {
+  let child = identifier;
+  for (
+    let parent = child.parent;
+    parent;
+    child = parent, parent = parent.parent
+  ) {
+    switch (parent.type) {
+      case "IfStatement":
+      case "WhileStatement":
+      case "DoWhileStatement":
+      case "ForStatement":
+      case "ConditionalExpression":
+        return parent.test === child;
+      case "MemberExpression":
+        if (parent.object !== child) return false;
+        continue;
+      case "CallExpression":
+        if (!parent.arguments.includes(child)) return false;
+        continue;
+      case "UnaryExpression":
+        if (parent.operator === "void" || parent.operator === "delete")
+          return false;
+        continue;
+      case "BinaryExpression":
+      case "LogicalExpression":
+        continue;
+      default:
+        if (passThrough.has(parent.type)) continue;
+        return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * 처리기가 거절을 이행으로 바꾸는 모양: `"ignored"`(받은 오류를 보지 않고 정상으로 끝날 수 있다. 던지지 않으면서 오류를 조건으로만
+ * 묻는 처리기도 같다, `judgedOnly`), `"unknown"`(다시 던지는 처리기가 아는 모양이 아니다), 아니면 undefined. 모든 길에서 던지면 오류를
+ * 읽지 않아도 거절을 이행으로 바꾸지 않는다.
+ */
+function handlerVerdict(handler, sourceCode) {
+  const block =
+    handler.body.type === "BlockStatement" ? handler.body : undefined;
+  let throws = false;
+  if (block)
+    walkBody(block, (node) => {
+      if (node.type === "ThrowStatement") throws = true;
+    });
+  if (throws && knownRethrow(handler, block, sourceCode)) return undefined;
+  if (ignoresError(handler, sourceCode)) return "ignored";
+  if (throws) return "unknown";
+  const reads =
+    errorVariable(handler, sourceCode)?.references.map(
+      ({ identifier }) => identifier
+    ) ?? [];
+  return reads.some(judgedOnly) &&
+    reads.every(
+      (identifier) =>
+        judgedOnly(identifier) || onlyLogged(identifier, sourceCode)
+    )
+    ? "ignored"
+    : undefined;
+}
+
+/** 처리기 자리의 값이 함수면 그 함수. 같은 파일의 함수 이름(`const ignore = () => {}`, `function ignore() {}`)이면 그 정의. */
+function handlerFunction(handler, sourceCode) {
+  if (handler?.type !== "Identifier")
+    return isFunction(handler) ? handler : undefined;
+  const def = bindingOf(sourceCode, handler)?.defs[0];
+  if (def?.type === "FunctionName") return def.node;
+  return def?.type === "Variable" &&
+    def.parent.kind === "const" &&
+    isFunction(def.node.init)
+    ? def.node.init
+    : undefined;
+}
+
+/**
+ * `identifier`의 변수(매개변수·지역 변수)를 그 변수를 만든 함수가 그대로 돌려주는가: 반환값(`function f(p) { …; return p; }`)이나 그
+ * 함수가 돌려주는 객체의 속성(`return { p, settled }`, `returnedObject`).
+ */
 function returnedAsIs(identifier, sourceCode) {
   const variable = bindingOf(sourceCode, identifier);
   if (!variable) return false;
   return variable.references.some((reference) => {
     const { parent } = reference.identifier;
+    if (parent.type === "ReturnStatement")
+      return returningFunction(parent) === variable.scope.block;
     return (
-      parent.type === "ReturnStatement" &&
-      returningFunction(parent) === variable.scope.block
+      parent.type === "Property" &&
+      parent.value === reference.identifier &&
+      returnedObject(parent.parent) &&
+      owningFunction(parent) === variable.scope.block
     );
   });
 }
 
 /**
- * 시험이 기다리지 않는 Promise의 거절을 빈 처리기로 버리면, 그 작업이 실패해도 시험이 통과하고 실패는 어디에도 남지 않는다
- * (CODING_STANDARDS.md#단언). 타입 정보 규칙(`no-floating-promises`)은 `.catch(…)`가 붙은 Promise를 처리한 것으로 보므로,
- * 이 모양이 그 검사를 비켜 가는 길이 된다. 문으로 버린(`void` 포함) `p.catch(처리기)`·`p.then(…, 처리기)`에서 처리기가 받은 오류를
- * 보지 않고 끝나면 짚는다(`() => {}`·`() => undefined`·고정 값, 같은 파일의 그런 함수 이름).
- * 값으로 쓰는 것(`await p.catch(() => undefined)`)과 함수가 같은 Promise를 그대로 돌려주는 것(`awaitedLater`처럼 나중에 기다릴
- * Promise를 표시만 하는 함수)은 짚지 않는다.
+ * Playwright가 선언한 메서드(`unrouteAll`·`removeAllListeners`)의 `behavior` 옵션이 떼어 낸 처리기의 오류를 버리게 할 수 있는가
+ * (`"ignoreErrors"`). Playwright 메서드인지는 부른 서명의 선언 파일로, 옵션 자리는 그 인자 타입에 `behavior`가 있는지로 본다. 그 자리는
+ * `behavior`를 글자 그대로 "wait"·"default"로 적거나 적지 않은 객체만 받는다. 그 밖(변수, 펼친 객체, 계산한 이름)은 판정할 수 없다.
+ * 타입 정보가 없으면(디스크에 없는 lint 시험 자리) 보지 않는다.
+ */
+function dropsHandlerErrors(call, services) {
+  if (!services?.program) return false;
+  const checker = services.program.getTypeChecker();
+  const node = services.esTreeNodeToTSNodeMap.get(call);
+  const signature = checker.getResolvedSignature(node);
+  const declared = signature?.getDeclaration()?.getSourceFile().fileName;
+  if (!/[\\/]node_modules[\\/]playwright(-core)?[\\/]/.test(declared ?? ""))
+    return false;
+  /** 아는 칸: 정적 이름의 다른 칸, 글자 그대로 "wait"·"default"인 `behavior`. */
+  const known = (property) => {
+    const name = property.type === "Property" ? keyName(property) : undefined;
+    if (name !== "behavior") return name !== undefined;
+    const { value } = property;
+    return (
+      value.type === "Literal" && ["wait", "default"].includes(value.value)
+    );
+  };
+  return call.arguments.some((argument, index) => {
+    const parameter = signature.getParameters()[index];
+    const type =
+      parameter &&
+      checker.getNonNullableType(
+        checker.getTypeOfSymbolAtLocation(parameter, node)
+      );
+    if (!type?.getProperty("behavior")) return false;
+    return (
+      argument.type !== "ObjectExpression" || !argument.properties.every(known)
+    );
+  });
+}
+
+/**
+ * 거절 처리기(`.catch(처리기)`·`then`의 거절 처리기, 시험 코드의 `catch` 절)가 받은 오류를 보지 않고 정상으로 끝나면, 그 작업의 어떤
+ * 실패도 통과나 그 값으로 바뀌어 시험이 실패를 보지 못하고 원인도 남지 않는다(CODING_STANDARDS.md#단언). 빈 처리기, 오류를 받지 않고
+ * 호출 하나를 하는 처리기, 모든 거절을 값으로 바꾸는 처리기(`.catch(() => "aborted")`)가 같은 종류다. 타입 정보 규칙
+ * (`no-floating-promises`)은 `.catch(…)`가 붙은 Promise를 처리한 것으로 보므로 이 모양이 그 검사를 비켜 간다. 자리(문으로 버림·값으로
+ * 씀)와 상관없이 짚는다. 보지 않는다는 것은 오류를 받지 않거나, 읽지 않거나, console·`void`로만 남기는 것이다(`ignoresError`). 다시
+ * 던지는 처리기는 아는 모양(`knownRethrow`)만 받는다. 같은 Promise를 그대로 돌려주는 함수(`awaitedLater`처럼 나중에 기다릴 Promise를
+ * 표시만 하는 함수)의 처리기는 부른 쪽이 그 거절을 받으므로 짚지 않는다. 오류 버리기를 라이브러리 옵션에 맡기는 것(Playwright가
+ * 떼어 낸 route 처리기의 오류를 버리게 하는 `behavior: "ignoreErrors"`, `dropsHandlerErrors`)도 같은 종류로 짚는다.
  */
 const noDroppedRejection = {
   meta: {
@@ -2106,30 +2752,51 @@ const noDroppedRejection = {
     type: "problem",
     docs: {
       description:
-        "disallow dropping the rejection of a promise a test does not wait for with an empty handler",
+        "disallow a rejection handler in tests that ends normally without looking at the error it got",
+      // Playwright 메서드인지는 타입으로 본다. 타입 정보가 없으면 그 판정만 하지 않는다.
+      requiresTypeChecking: true,
     },
     schema: [],
     messages: {
+      handlerErrorsDropped:
+        'Playwright가 떼어 낸 처리기의 오류를 버리게 합니다(`behavior: "ignoreErrors"`이거나 판정할 수 없는 옵션 값). 처리기가 실패해도 시험이 보지 못하고, 진행 중인 처리기의 끝도 확인하지 않습니다. 처리기마다 그 일의 결과(Promise)를 시험의 소유자가 받아 두고, 붙잡은 응답을 푼 뒤 `unrouteAll({ behavior: "wait" })`로 처리기가 끝나기를 상한 안에서 기다려 그 결과를 확인하세요. 옵션 값은 글자 그대로 "wait"·"default"로 적습니다. CODING_STANDARDS.md#단언',
+      oneBranch:
+        '다시 던지는 거절 처리기의 모양을 판정할 수 없습니다. 던지지 않는 길이 받은 오류의 종류를 확인한 길인지 알 수 없어, 그 밖의 거절을 조용히 이행으로 바꿀 수 있습니다. 아는 모양으로 쓰세요: 받은 오류를 그 자리에서 종류(instanceof·판정 호출·code·name)로 확인한 맨 위 if에서만 return하고 마지막 문에서 다시 던지거나(`if (hasErrorCode("ENOENT")(error)) return; throw error;`), 첫 문에서 그 확인의 부정으로 다시 던지세요(`if (!hasErrorCode("ENOENT")(error)) throw error;`). CODING_STANDARDS.md#단언',
       dropped:
-        "기다리지 않는 Promise의 거절을 빈 처리기로 버립니다. 그 작업이 실패해도 시험이 통과하고 실패가 어디에도 남지 않습니다. 결과를 기다려 단언하세요. 시험이 나중에 기다리는 Promise가 그 전에 거절될 수 있으면 awaitedLater(@babojubot/process/test-cleanup)로 감싸 두고 그 Promise를 기다립니다. CODING_STANDARDS.md#단언",
+        '거절 처리기가 받은 오류를 보지 않고(받지 않거나, 읽지 않거나, 로그로만 남기거나, 다시 던지지 않으면서 조건으로만 묻고) 정상으로 끝납니다. 빈 처리기·호출 하나·값으로 바꾸기 모두 그 작업의 어떤 실패도 통과나 그 값으로 바뀌어 시험이 실패를 보지 못합니다. 결과를 기다려 단언하거나, 기대한 한 종류만 받은 오류에서 확인해 넘기고 나머지는 다시 던지세요(`if (hasErrorCode("ENOENT")(error)) return; throw error;`). 나중에 기다릴 Promise가 그 전에 거절될 수 있으면 awaitedLater(@babojubot/process/test-cleanup)로 감싸 두고 그 Promise를 기다립니다. CODING_STANDARDS.md#단언',
     },
   },
   create(context) {
     const { sourceCode } = context;
     return {
       CallExpression(node) {
+        if (dropsHandlerErrors(node, sourceCode.parserServices))
+          return context.report({ node, messageId: "handlerErrorsDropped" });
         const method = methodOf(node);
-        const handler =
+        const handler = handlerFunction(
           method === "catch"
             ? node.arguments[0]
             : method === "then"
               ? node.arguments[1]
-              : undefined;
-        if (!dropsRejection(handler, sourceCode) || !discarded(node)) return;
+              : undefined,
+          sourceCode
+        );
+        const verdict = handler && handlerVerdict(handler, sourceCode);
+        if (verdict === "unknown")
+          return context.report({ node, messageId: "oneBranch" });
+        if (verdict !== "ignored") return;
         const promise = node.callee.object;
         if (promise.type === "Identifier" && returnedAsIs(promise, sourceCode))
           return;
         context.report({ node, messageId: "dropped" });
+      },
+      CatchClause(node) {
+        const verdict = handlerVerdict(node, sourceCode);
+        if (verdict)
+          context.report({
+            node,
+            messageId: verdict === "unknown" ? "oneBranch" : "dropped",
+          });
       },
     };
   },
@@ -2165,6 +2832,21 @@ function walkAll(node, found) {
     if (Array.isArray(value)) value.forEach((item) => walkAll(item, found));
     else if (value && typeof value.type === "string") walkAll(value, found);
   }
+}
+
+/**
+ * 처리기(함수나 catch 절)가 모든 길에서 다시 던지는가: 몸의 마지막 문이 throw이고 안에 return이 없다(원인을 `cause`로 감싸 던지기
+ * 포함). 받은 거절은 그대로 전파된다.
+ */
+function alwaysThrows(handler) {
+  const body = handler?.body;
+  if (body?.type !== "BlockStatement") return false;
+  if (body.body.at(-1)?.type !== "ThrowStatement") return false;
+  let returns = false;
+  walkBody(isFunction(handler) ? handler : body, (node) => {
+    if (node.type === "ReturnStatement") returns = true;
+  });
+  return !returns;
 }
 
 /** 값이 그대로 지나가는 감싸기. */
@@ -2353,8 +3035,22 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
   /**
    * race·any에서 표시한 Promise와 함께 넘긴 다른 값이 거절만 할 수 있는 Promise인가(`new Promise((_, reject) => …)`, 이행 함수를
    * 받지 않거나 쓰지 않음). 그래야 표시한 Promise가 정해질 때까지 조합이 끝나지 않는다. 시한은 거절로 끝내는 모양이다(공용 within).
+   * 그런 Promise를 받은 const 이름도 같다(`seen`은 지난 이름이다).
    */
-  const onlyRejects = (node) => {
+  const onlyRejects = (node, seen = new Set()) => {
+    if (node?.type === "Identifier") {
+      const variable = bindingOf(sourceCode, node);
+      const def = variable?.defs[0];
+      if (
+        !variable ||
+        seen.has(variable) ||
+        def?.type !== "Variable" ||
+        def.parent.kind !== "const" ||
+        def.node.id !== def.name
+      )
+        return false;
+      return onlyRejects(def.node.init, new Set([...seen, variable]));
+    }
     if (
       node?.type !== "NewExpression" ||
       !comesFrom(sourceCode, node.callee, "global:Promise")
@@ -2408,7 +3104,8 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       if (index !== 0 || !isArray) return never;
       // race·any는 먼저 끝나는 쪽에서 끝난다. 다른 값이 먼저 이행할 수 있으면 표시한 Promise의 거절은 기다리지 않고 지나간다.
       // 다른 값이 모두 거절만 하면(시한) 조합은 표시한 Promise의 결과나 시한의 거절로 끝난다. 시한의 거절로 끝나면 표시한 Promise는
-      // 보지 않았으므로, 그 거절이 시험 실패로 전파되는 자리에서만 센다(propagate).
+      // 보지 않았으므로, 그 거절이 시험 실패로 전파되는 자리에서만 센다(propagate). 거절만 하는 값(시한) 자신은 조합을 끝내려고만
+      // 있으므로, 다른 값이 먼저 끝나 그 뒤의 거절을 보지 않아도 넘긴 것이다.
       if (
         comesFrom(
           sourceCode,
@@ -2417,9 +3114,10 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
           "global:Promise.any"
         )
       )
-        return call.arguments[0].elements.every(
-          (other) => other === element || onlyRejects(other)
-        )
+        return onlyRejects(element) ||
+          call.arguments[0].elements.every(
+            (other) => other === element || onlyRejects(other)
+          )
           ? { kind: "always", propagate: true }
           : never;
       // allSettled는 거절을 결과로 바꾼다. 앞에서 거절의 전파가 필요해졌으면 그 거절을 받아 넘기는 자리다.
@@ -2512,10 +3210,12 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         if (inArray) return undefined;
         // 시한으로 끝날 수 있는 조합의 거절을 try/catch로 받으면, 그 기다림은 거절이 나지 않은 길만 덮는다. 거절이 catch로 간
         // 길은 catch 안에서 표시한 Promise를 따로 기다려야 덮인다.
-        const caught =
+        // catch가 모든 길에서 다시 던지면 거절은 그대로 전파된다.
+        const catching =
           mustPropagate && parent.type === "AwaitExpression"
             ? caughtBy(parent)
             : undefined;
+        const caught = alwaysThrows(catching?.handler) ? undefined : catching;
         // 실행되지 않는 기다림은 기다림이 아니다: 도달할 수 없는 코드(조기 return 뒤 등), 아무도 부르지 않는 함수 안. 기다림까지의
         // 길은 함수를 부르는 자리의 분기까지 이어 본다(pathsTo). try/catch가 받지 않은 거절은 그 함수의 결과로 나가므로, 거절이
         // 전파되어야 하면 부르는 자리에서도 전파되어야 한다.
@@ -2536,10 +3236,23 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         child = parent;
         continue;
       }
+      // 돌려주는 객체 식의 속성 값은 돌려준 것이다(받은 쪽이 기다린다). 돌려주지 않은 객체(담아 두기, 기다리기)는 기다림이 아니다.
+      if (
+        !inArray &&
+        parent.type === "Property" &&
+        parent.value === child &&
+        parent.parent.type === "ObjectExpression" &&
+        returnOf(child)
+      ) {
+        child = parent.parent;
+        continue;
+      }
+      // 대입 식의 값은 대입한 값이다(`stopped ??= stopOnce()`, `return (current = p)`).
       if (
         passThrough.has(parent.type) ||
         (parent.type === "ConditionalExpression" && parent.test !== child) ||
-        parent.type === "LogicalExpression"
+        parent.type === "LogicalExpression" ||
+        (parent.type === "AssignmentExpression" && parent.right === child)
       ) {
         child = parent;
         continue;
@@ -2552,12 +3265,16 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
           parent.parent.callee === parent;
         if (original && !settles) return undefined;
         // 시한으로 끝날 수 있는 조합의 거절을 처리기로 받으면(catch, then의 둘째 인자) 표시한 Promise를 보지 않고 지나간다.
+        // 그 처리기가 모든 길에서 다시 던지면 거절은 그대로 전파된다.
         if (
           mustPropagate &&
           settles &&
           (memberName(parent) === "catch" ||
             (memberName(parent) === "then" &&
-              parent.parent.arguments.length > 1))
+              parent.parent.arguments.length > 1)) &&
+          !alwaysThrows(
+            parent.parent.arguments[memberName(parent) === "catch" ? 0 : 1]
+          )
         )
           return undefined;
         child = parent;
@@ -2616,6 +3333,47 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
   };
   const classify = (nodes) => classifyWaits(nodes).kind;
   /**
+   * 호출 `call`이 `index`번째 인자(배열이면 그 원소 `element`)로 넘긴 Promise를 넘겨받는가: `callPasses`와 같은 기준(결과를 받는
+   * 호출. `race`·`any`는 다른 값이 거절만 할 때만 받는다: 다른 값이 먼저 이행하면 그 Promise의 뒤 거절은 아무도 보지 않는다)에,
+   * 가져온 저장소 함수가 그 자리를 Promise 타입으로 받는 것을 더한다.
+   */
+  const takes = (call, index, isArray, element) =>
+    callPasses(call, index, isArray, new Set(), element, false).kind !==
+      "never" ||
+    (!isArray && promiseParameter(call, index));
+  /**
+   * 부른 함수가 다른 저장소 파일에 몸과 함께 선언한 구현이고(타입 정보의 서명 선언이 `node_modules` 밖의 다른 파일에 있고 몸이 있다:
+   * 가져온 도움, 그 도움이 돌려준 객체의 메서드) 그 자리의 인자를 Promise 타입으로 받는가. 그 함수는 자기 파일에서 받은 Promise를 같은
+   * 기준으로 검사받는다(`tests/no-unmarked-later-await`의 매개변수 검사). 같은 파일의 함수는 몸으로 보고(`callPasses`), 함수 타입만
+   * 있는 콜백은 무엇을 하는지 모른다. 받은 Promise를 담아 두기만 하는 구현과 이 규칙이 걸리지 않는 파일의 구현은 한계다.
+   */
+  const promiseParameter = (call, index) => {
+    const services = sourceCode.parserServices;
+    if (!services?.program) return false;
+    const checker = services.program.getTypeChecker();
+    const node = services.esTreeNodeToTSNodeMap.get(call);
+    const signature = checker.getResolvedSignature(node);
+    const declaration = signature?.getDeclaration();
+    const declared = declaration?.getSourceFile().fileName;
+    if (
+      !declared ||
+      declared.split(/[\\/]/).includes("node_modules") ||
+      declared === node.getSourceFile().fileName ||
+      !("body" in declaration) ||
+      !declaration.body
+    )
+      return false;
+    const parameter = signature.getParameters()[index];
+    return (
+      parameter !== undefined &&
+      thenable(
+        checker,
+        checker.getTypeOfSymbolAtLocation(parameter, node),
+        node
+      )
+    );
+  };
+  /**
    * 기다림까지의 분기 길(바깥부터)들이 모든 길을 덮는가: 분기 없는 기다림이 있거나, 한 분기 자리의 모든 쪽이 다시 덮인다. 부른 함수
    * 안에서 한 분기에서만 기다린 갈래(`conditional`)는 무엇으로도 덮이지 않는다.
    */
@@ -2658,7 +3416,557 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         return true;
     return false;
   };
-  return { classify };
+  return { classify, takes };
+}
+
+/**
+ * 식이 test-cleanup의 awaitedLater인가. 이름이 아니라 출처로 본다(공용 판정 `originOf`): 다른 이름으로 가져오기, 이름공간의
+ * `x.awaitedLater`, 그것을 받은 const·구조 분해, 동적 가져오기·require에서 꺼낸 것, 그 별칭. 같은 이름의 매개변수는 아니다.
+ */
+function awaitedLaterOrigin(context, node) {
+  const origin = originOf(context.sourceCode.getScope(node), node);
+  return (
+    origin?.module !== undefined &&
+    targetOf(context.filename, origin.module)?.file === cleanupFile &&
+    origin.path.length === 1 &&
+    origin.path[0] === "awaitedLater"
+  );
+}
+
+/**
+ * 타입이 기다릴 수 있는 값인가: 부를 수 있는 `then`이 있다(유니온이면 그런 갈래가 있다). 함수가 아닌 `then` 속성(`then?: "hold"`)은
+ * 기다릴 값이 아니다. `at`은 그 타입을 읽은 TypeScript 노드다.
+ */
+function thenable(checker, type, at) {
+  return (type.isUnion() ? type.types : [type]).some((each) => {
+    const then = each.getProperty("then");
+    return (
+      then !== undefined &&
+      checker.getTypeOfSymbolAtLocation(then, at).getCallSignatures().length > 0
+    );
+  });
+}
+
+/** `node`를 품은 가장 가까운 함수나 프로그램(기다림이 도는 자리). */
+function owningFunction(node) {
+  for (let parent = node.parent; parent; parent = parent.parent)
+    if (
+      isFunction(parent) ||
+      parent.type === "FunctionDeclaration" ||
+      parent.type === "Program"
+    )
+      return parent;
+  return undefined;
+}
+
+/** `fn`의 몸에서(안에 정의한 함수는 빼고) 기다리는 자리: `await`, `for await`. */
+function waitsIn(fn) {
+  const waits = [];
+  walkBody(fn, (node) => {
+    if (
+      node.type === "AwaitExpression" ||
+      (node.type === "ForOfStatement" && node.await)
+    )
+      waits.push(node);
+  });
+  return waits;
+}
+
+/**
+ * 읽은 Promise를 넘겨받는 자리인가: 기다림·반환, `then`·`catch`·`finally`, 화살표 함수의 식 몸, 결과를 받는 호출의 인자(`takes`:
+ * `Promise.all` 등 조합, `expect(…).rejects`, 받은 인자를 기다리는 같은 파일의 함수, 저장소의 시험 도움). 결과를 받지 않는 호출
+ * (`Boolean(p)`, `expect(p).toBeDefined()`)의 인자는 넘김이 아니다. 배열은 그것을 받는 호출을 거쳐야 하고, 배열을 그대로 기다리거나
+ * 돌려주면(`await [p]`) 넘겨받기가 아니다.
+ */
+function handsOver(read, takes) {
+  let child = read;
+  let parent = child.parent;
+  let element;
+  while (passThrough.has(parent.type) || parent.type === "ArrayExpression") {
+    if (parent.type === "ArrayExpression" && element === undefined)
+      element = child;
+    child = parent;
+    parent = child.parent;
+  }
+  const inArray = element !== undefined;
+  if (parent.type === "CallExpression" && parent.arguments.includes(child))
+    return takes(parent, parent.arguments.indexOf(child), inArray, element);
+  if (inArray) return false;
+  switch (parent.type) {
+    case "AwaitExpression":
+    case "ReturnStatement":
+    case "YieldExpression":
+      return true;
+    case "ArrowFunctionExpression":
+      return parent.body === child;
+    case "MemberExpression":
+      return (
+        parent.object === child &&
+        ["then", "catch", "finally"].includes(memberName(parent) ?? "")
+      );
+    case "Property":
+      return parent.value === child && returnedObject(parent.parent);
+    default:
+      return false;
+  }
+}
+
+/**
+ * 객체 식 `object`(속성 값으로 넣은 객체 포함)를 함수가 돌려주는가: return의 값이나 화살표 함수의 몸. 돌려준 객체에 넣은 Promise는
+ * 부른 쪽에 넘긴 것이고, 부른 쪽이 받은 이름을 다시 본다. 기다리거나 인자로 넘긴 객체는 그 속성의 결과를 받지 않는다.
+ */
+function returnedObject(object) {
+  let child = object;
+  let parent = child.parent;
+  while (
+    passThrough.has(parent.type) ||
+    (parent.type === "Property" && parent.value === child) ||
+    (parent.type === "ObjectExpression" && child.type === "Property")
+  ) {
+    child = parent;
+    parent = child.parent;
+  }
+  return (
+    parent.type === "ReturnStatement" ||
+    (parent.type === "ArrowFunctionExpression" && parent.body === child)
+  );
+}
+
+/**
+ * `callee`가 전역 Promise의 실행기를 그대로 쓰는 생성자인가: 전역 Promise, 또는 전역 Promise를 잇고 자기 생성자를 두지 않은 같은
+ * 파일의 클래스(`class Watched extends Promise<T> { then(…) {…} }`). 자기 생성자를 두면 실행기를 어떻게 부르는지 모른다.
+ */
+function promiseConstructor(sourceCode, callee) {
+  if (comesFrom(sourceCode, callee, "global:Promise")) return true;
+  if (callee.type !== "Identifier") return false;
+  const node = bindingOf(sourceCode, callee)?.defs[0]?.node;
+  const declared =
+    node?.type === "VariableDeclarator"
+      ? (unwrapped(node.init) ?? node.init)
+      : node;
+  return (
+    (declared?.type === "ClassDeclaration" ||
+      declared?.type === "ClassExpression") &&
+    declared.superClass !== null &&
+    comesFrom(sourceCode, declared.superClass, "global:Promise") &&
+    !declared.body.body.some(
+      (member) =>
+        member.type === "MethodDefinition" && member.kind === "constructor"
+    )
+  );
+}
+
+/**
+ * 거절할 수 없는 Promise(gate)인가: 값 없이 이행한 전역 `Promise.resolve()`, 또는 전역 Promise(그 실행기를 그대로 쓰는 하위 클래스
+ * 포함)의 실행기가 아무것도 받지 않거나 `resolve` 하나만 이름으로 받고, 그 resolve를 읽은 자리가 모두 거절을 만들 수 없다
+ * (`settlesPlainly`: 값 없이 부르기 등, `new Promise((resolve) => child.once("exit", () => resolve()))`). resolve에 thenable을 넘기면
+ * 그 거절을 따르고, 나머지 인수(`...settle`)·구조 분해로 받거나 function 실행기가 `arguments`를 읽으면 reject에 닿을 수 있다. 그러면 남은 거절의 길은 실행기가 만드는 동안
+ * 동기로 던지는 것뿐이다(한계, CODING_STANDARDS.md#단언). 값을 넘긴 `Promise.resolve(x)`는 그 값의 거절을 따른다.
+ */
+function neverRejects(init, sourceCode, settlesPlainly) {
+  const value = unwrapped(init) ?? init;
+  if (
+    value?.type === "CallExpression" &&
+    value.arguments.length === 0 &&
+    comesFrom(sourceCode, value.callee, "global:Promise.resolve")
+  )
+    return true;
+  if (
+    value?.type !== "NewExpression" ||
+    !promiseConstructor(sourceCode, value.callee)
+  )
+    return false;
+  const [executor] = value.arguments;
+  if (!isFunction(executor) || executor.params.length > 1) return false;
+  // function 실행기는 arguments로 reject에 닿는다.
+  if (
+    executor.type !== "ArrowFunctionExpression" &&
+    sourceCode.getScope(executor).set.get("arguments")?.references.length
+  )
+    return false;
+  const [resolve] = executor.params;
+  if (!resolve) return true;
+  if (resolve.type !== "Identifier") return false;
+  return sourceCode
+    .getDeclaredVariables(executor)
+    .find((variable) => variable.defs.some((def) => def.name === resolve))
+    .references.every(
+      (reference) => reference.isRead() && settlesPlainly(reference.identifier)
+    );
+}
+
+/**
+ * 먼저 만든 Promise를 다른 것을 기다린 뒤에야 기다리면, 그 사이에 거절될 때 처리기가 없어 처리되지 않은 거절이 되고(실행 전체가
+ * 엉뚱한 곳에서 실패), 앞의 기다림이 실패하면 그 Promise는 아무도 보지 않고 버려진다(CODING_STANDARDS.md#단언, #287 STD-2).
+ * 변수에 담은(선언·대입) Promise(타입 정보로 봄: `then`이 있는 값)를 같은 함수에서 넘겨받기(기다림·반환·인자·`then`·`catch`) 전에
+ * 다른 `await`·`for await`가 오면 짚는다. 안에 정의한 함수(정리 콜백 등)에서의 기다림은 그 사이의 거절을 받지 않으므로 넘겨받기가
+ * 아니다. 같은 함수에서 넘기지 않고 안에 정의한 함수만 읽으면(정리 단계에서만 기다림) 그 함수가 돌 때까지 처리기가 없으므로 짚는다. awaitedLater(@babojubot/process/test-cleanup)로 표시한 것과 거절할 수 없는 gate(`neverRejects`)는 짚지 않는다.
+ * 객체 속성에 담은 Promise는 따라가지 않는다.
+ */
+const noUnmarkedLaterAwait = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "require a promise made before another wait to be marked with awaitedLater",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      unmarked:
+        "`{{name}}`의 Promise를 만든 뒤 넘기기 전에 다른 것을 먼저 기다리거나, 나중에 도는 함수(정리 단계 등)만 그것을 기다립니다. 그 사이에 거절되면 처리되지 않은 거절로 엉뚱한 곳에서 실패하고, 앞의 기다림이 실패하면 이 Promise는 아무도 보지 않고 버려집니다. 바로 기다리거나 Promise.all로 함께 기다리고, 뒤에서 기다려야 하면 awaitedLater(@babojubot/process/test-cleanup)로 감싸 담으세요. CODING_STANDARDS.md#단언",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const services = sourceCode.parserServices;
+    if (!services?.program)
+      throw new Error(
+        "tests/no-unmarked-later-await needs type information (parserOptions.projectService)"
+      );
+    /** 값이 Promise처럼 기다릴 수 있는가(`thenable`). */
+    const promiseLike = (node) =>
+      thenable(
+        services.program.getTypeChecker(),
+        services.getTypeAtLocation(node),
+        services.esTreeNodeToTSNodeMap.get(node)
+      );
+    const marked = (init) =>
+      init?.type === "CallExpression" &&
+      awaitedLaterOrigin(context, init.callee);
+    const checker = services.program.getTypeChecker();
+    /**
+     * 타입이 thenable일 수 있는가: thenable이거나, 그렇지 않음이 증명되지 않는다(any·unknown·타입 매개변수, 무엇이든 담는 `object`·
+     * 속성 없는 객체 타입 `{}`).
+     */
+    const mayBeThenable = (type, at) =>
+      (type.isUnion() ? type.types : [type]).some(
+        (each) =>
+          (each.flags &
+            (ts.TypeFlags.Any |
+              ts.TypeFlags.Unknown |
+              ts.TypeFlags.TypeParameter |
+              ts.TypeFlags.NonPrimitive)) !==
+            0 ||
+          ((each.flags & ts.TypeFlags.Object) !== 0 &&
+            checker.getPropertiesOfType(each).length === 0 &&
+            each.getCallSignatures().length === 0 &&
+            each.getConstructSignatures().length === 0)
+      ) || thenable(checker, type, at);
+    /**
+     * resolve를 읽은 자리 `read`가 거절을 만들 수 없는가: 값 없이 부르기, thenable이 아님이 타입으로 증명되는 값 하나로 부르기, 그 자리가
+     * 바라는 함수 타입(넘기는 인자·대입하는 자리)이 인수를 받지 않거나 첫 인수가 thenable이 아님이 증명될 때 넘기기. 그 밖(무엇을
+     * 넘길지 모르는 자리, 나머지 인수)은 thenable을 넘겨 거절될 수 있다.
+     */
+    const settlesPlainly = (read) => {
+      const { parent } = read;
+      if (parent.type === "CallExpression" && parent.callee === read) {
+        const [value, ...more] = parent.arguments;
+        return (
+          value === undefined ||
+          (more.length === 0 &&
+            value.type !== "SpreadElement" &&
+            !mayBeThenable(
+              services.getTypeAtLocation(value),
+              services.esTreeNodeToTSNodeMap.get(value)
+            ))
+        );
+      }
+      const at = services.esTreeNodeToTSNodeMap.get(read);
+      const expected = checker.getContextualType(at);
+      const signatures = expected
+        ? checker.getNonNullableType(expected).getCallSignatures()
+        : [];
+      return (
+        signatures.length > 0 &&
+        signatures.every((signature) => {
+          const [first] = signature.getParameters();
+          if (!first) return true;
+          const declaration = first.valueDeclaration;
+          return (
+            !(
+              declaration &&
+              ts.isParameter(declaration) &&
+              declaration.dotDotDotToken
+            ) &&
+            !mayBeThenable(checker.getTypeOfSymbolAtLocation(first, at), at)
+          );
+        })
+      );
+    };
+    const { takes } = waiting(sourceCode);
+    /** `node`가 도는 함수. Promise의 실행기는 만드는 그 자리에서 돌므로 그 실행기를 품은 함수다. */
+    const runsIn = (node) => {
+      let fn = owningFunction(node);
+      while (
+        fn?.parent?.type === "NewExpression" &&
+        fn.parent.arguments[0] === fn &&
+        promiseConstructor(sourceCode, fn.parent.callee)
+      )
+        fn = owningFunction(fn);
+      return fn;
+    };
+    /**
+     * `made`(만든 식)를 담은 `variable`을 같은 함수에서 넘겨받기 전에 다른 기다림이 오면 짚는다. 담는 식 자체를 그 자리에서 넘기면
+     * (`await (starting = start())`) 다른 기다림보다 먼저 넘겨받은 것이다. `readOf`는 변수를 읽은 자리에서 그 Promise를 읽은 식을
+     * 고른다(`withResolvers`의 결과는 `g.promise`). `known`이면 타입을 다시 보지 않는다.
+     */
+    const check = ({
+      variable,
+      made,
+      at,
+      name,
+      holder = undefined,
+      readOf = (reference) => reference.identifier,
+      known = false,
+    }) => {
+      if (
+        marked(made) ||
+        neverRejects(made, sourceCode, settlesPlainly) ||
+        (!known && !promiseLike(at)) ||
+        (holder && handsOver(holder, takes))
+      )
+        return;
+      const fn = runsIn(made);
+      /**
+       * 결과를 받는 호출에 그 자리에서 넘긴 콜백이 그 Promise를 넘기면(`expect(() => p).rejects`) 그 호출이 받은 것이다: 읽기를
+       * 그 콜백으로 올린다.
+       */
+      const lifted = (read) => {
+        const inner = runsIn(read);
+        const call = inner?.parent;
+        return inner !== fn &&
+          isFunction(inner) &&
+          call?.type === "CallExpression" &&
+          call.arguments.includes(inner) &&
+          runsIn(inner) === fn &&
+          handsOver(read, takes) &&
+          handsOver(inner, takes)
+          ? inner
+          : read;
+      };
+      const reads = variable.references
+        .filter(
+          (reference) =>
+            reference.isRead() && reference.identifier.range[0] >= made.range[1]
+        )
+        .map(readOf)
+        .filter(Boolean)
+        .map(lifted);
+      const handOvers = reads.filter(
+        (read) => runsIn(read) === fn && handsOver(read, takes)
+      );
+      const waits = waitsIn(fn);
+      /** `side` 안에서 `at`보다 먼저 다른 것을 기다리는가(`at`을 품은 기다림은 `at`을 넘기는 기다림이다). */
+      const waitedBefore = (side, at) =>
+        waits.some(
+          (wait) =>
+            contains(side, wait) &&
+            wait.range[0] < at.range[0] &&
+            !contains(wait, at)
+        );
+      /**
+       * 넘기는 읽기 `read`가 `top` 안에서 만든 자리부터의 모든 길에 있으면 넘긴 것으로 볼 자리. 만든 자리를 품은 곳에서 멈춘다(같은
+       * 반복의 몸·같은 분기 안에서 만들고 넘기면 그 안에서는 한 길이다). if·조건식의 한쪽이면 다른 쪽도 다른 기다림보다 먼저 넘겨야
+       * 하고, 그때 그 if가 넘긴 자리다. `&&`·`||`·`??`의 오른쪽, 반복의 몸, switch의 case, catch 절은 한 분기다.
+       */
+      const handOverAt = (read, top) => {
+        let at = read;
+        let child = read;
+        for (
+          let parent = child.parent;
+          parent && child !== top && !contains(parent, made);
+          parent = child.parent
+        ) {
+          if (
+            (parent.type === "IfStatement" ||
+              parent.type === "ConditionalExpression") &&
+            parent.test !== child
+          ) {
+            const other =
+              parent.consequent === child
+                ? parent.alternate
+                : parent.consequent;
+            const there = other
+              ? handOvers
+                  .filter((each) => contains(other, each))
+                  .map((each) => handOverAt(each, other))
+                  .filter(Boolean)
+                  .sort((a, b) => a.range[0] - b.range[0])[0]
+              : undefined;
+            // 조건 안의 기다림은 두 쪽보다 먼저 돈다.
+            if (
+              !there ||
+              waits.some((wait) => contains(parent.test, wait)) ||
+              waitedBefore(child, at) ||
+              waitedBefore(other, there)
+            )
+              return undefined;
+            at = parent;
+          } else if (oneBranch(parent, child)) return undefined;
+          child = parent;
+        }
+        return at;
+      };
+      const firstHandOver = handOvers
+        .map((read) => handOverAt(read, fn))
+        .filter(Boolean)
+        .sort((a, b) => a.range[0] - b.range[0])[0];
+      // 같은 함수에서 넘기지 않고 안에 정의한 함수(정리 단계, 내보낸 함수)만 읽으면 그 함수가 돌 때까지 처리기가 없다.
+      const onlyLater =
+        !firstHandOver &&
+        reads.some((read) => runsIn(read) !== fn && contains(fn, read));
+      const end = firstHandOver?.range[0] ?? fn.range[1];
+      const between =
+        onlyLater ||
+        waits.some(
+          (wait) =>
+            wait.range[0] >= made.range[1] &&
+            wait.range[0] < end &&
+            !(firstHandOver && contains(wait, firstHandOver))
+        );
+      if (between)
+        context.report({ node: at, messageId: "unmarked", data: { name } });
+    };
+    /** `Promise.withResolvers()`를 부른 식인가. */
+    const resolvers = (init) =>
+      init?.type === "CallExpression" &&
+      comesFrom(sourceCode, init.callee, "global:Promise.withResolvers");
+    /** 변수를 읽은 자리가 `g.promise`면 그 식. */
+    const promiseOf = (reference) => {
+      const { parent } = reference.identifier;
+      return parent.type === "MemberExpression" &&
+        parent.object === reference.identifier &&
+        memberName(parent) === "promise"
+        ? parent
+        : undefined;
+    };
+    return {
+      VariableDeclarator(node) {
+        if (!node.init) return;
+        const declared = sourceCode.getDeclaredVariables(node);
+        // withResolvers: reject를 쓰지 않고 resolve가 거절을 만들 수 없으면(`settlesPlainly`) 거절할 수 없는 gate다. 아니면 그
+        // promise를 변수처럼 따라간다.
+        if (resolvers(node.init)) {
+          if (node.id.type === "Identifier") {
+            const [variable] = declared;
+            const rejects = variable.references.some((reference) => {
+              if (!reference.isRead() || promiseOf(reference)) return false;
+              const { parent } = reference.identifier;
+              return !(
+                parent.type === "MemberExpression" &&
+                parent.object === reference.identifier &&
+                memberName(parent) === "resolve" &&
+                settlesPlainly(parent)
+              );
+            });
+            if (rejects)
+              check({
+                variable,
+                made: node.init,
+                at: node.id,
+                name: `${node.id.name}.promise`,
+                readOf: promiseOf,
+                known: true,
+              });
+            return;
+          }
+          if (node.id.type !== "ObjectPattern") return;
+          const rejects = node.id.properties.some(
+            (property) =>
+              property.type === "RestElement" ||
+              keyName(property) === "reject" ||
+              (keyName(property) === "resolve" &&
+                (property.value.type !== "Identifier" ||
+                  declared
+                    .find((each) =>
+                      each.defs.some((def) => def.name === property.value)
+                    )
+                    .references.some(
+                      (reference) =>
+                        !reference.init &&
+                        !(
+                          reference.isRead() &&
+                          settlesPlainly(reference.identifier)
+                        )
+                    )))
+          );
+          const promise = node.id.properties.find(
+            (property) =>
+              property.type === "Property" &&
+              keyName(property) === "promise" &&
+              property.value.type === "Identifier"
+          );
+          if (rejects && promise) {
+            const variable = declared.find((each) =>
+              each.defs.some((def) => def.name === promise.value)
+            );
+            check({
+              variable,
+              made: node.init,
+              at: promise.value,
+              name: promise.value.name,
+              known: true,
+            });
+          }
+          return;
+        }
+        // 구조 분해한 이름도 저마다 같은 검사를 받는다.
+        for (const variable of declared) {
+          const at = variable.defs[0].name;
+          check({ variable, made: node.init, at, name: at.name });
+        }
+      },
+      AssignmentExpression(node) {
+        if (node.operator !== "=" || node.left.type !== "Identifier") return;
+        const variable = bindingOf(sourceCode, node.left);
+        if (variable)
+          check({
+            variable,
+            made: node.right,
+            at: node.left,
+            name: node.left.name,
+            holder: node,
+          });
+      },
+      FunctionDeclaration: parameters,
+      FunctionExpression: parameters,
+      ArrowFunctionExpression: parameters,
+    };
+    /** 받은 Promise(매개변수)는 함수가 시작하는 자리에서 만든 것과 같은 검사를 받는다. */
+    function parameters(fn) {
+      for (const variable of sourceCode.getDeclaredVariables(fn)) {
+        const param = variable.defs[0];
+        if (param?.type !== "Parameter" || !fn.params.includes(param.name))
+          continue;
+        check({
+          variable,
+          made: param.name,
+          at: param.name,
+          name: param.name.name,
+        });
+      }
+    }
+  },
+};
+
+/** `parent`의 자식 `child`가 `parent` 안에서 한 분기인가: `&&`·`||`·`??`의 오른쪽, 반복의 몸·갱신, switch의 case, catch 절. */
+function oneBranch(parent, child) {
+  return (
+    (parent.type === "LogicalExpression" && parent.right === child) ||
+    ([
+      "WhileStatement",
+      "DoWhileStatement",
+      "ForStatement",
+      "ForInStatement",
+      "ForOfStatement",
+    ].includes(parent.type) &&
+      parent.body === child) ||
+    (parent.type === "ForStatement" && parent.update === child) ||
+    (parent.type === "SwitchCase" && parent.test !== child) ||
+    parent.type === "CatchClause"
+  );
 }
 
 /**
@@ -2725,15 +4033,7 @@ const noUnawaitedLater = {
      * 식이 test-cleanup의 awaitedLater인가. 이름이 아니라 출처로 본다(공용 판정 `originOf`): 다른 이름으로 가져오기, 이름공간의
      * `x.awaitedLater`, 그것을 받은 const·구조 분해, 동적 가져오기·require에서 꺼낸 것, 그 별칭. 같은 이름의 매개변수는 아니다.
      */
-    const isLaterOrigin = (node) => {
-      const origin = originOf(sourceCode.getScope(node), node);
-      return (
-        origin?.module !== undefined &&
-        fromCleanup(origin.module) &&
-        origin.path.length === 1 &&
-        origin.path[0] === "awaitedLater"
-      );
-    };
+    const isLaterOrigin = (node) => awaitedLaterOrigin(context, node);
     const isAwaitedLater = (identifier) => isLaterOrigin(identifier);
     /** `x.awaitedLater`의 x가 test-cleanup의 모듈 객체(그 별칭 포함)인가. */
     const namespaceMember = (member) => isLaterOrigin(member);
@@ -3697,6 +4997,7 @@ export default {
     "no-cleanup-in-finally": noCleanupInFinally,
     "no-dropped-rejection": noDroppedRejection,
     "no-unawaited-later": noUnawaitedLater,
+    "no-unmarked-later-await": noUnmarkedLaterAwait,
     "no-elapsed-time-assertion": noElapsedTimeAssertion,
     "no-expected-failure": noExpectedFailure,
     "no-fixed-time-wait": noFixedTimeWait,
@@ -3709,5 +5010,6 @@ export default {
     "no-process-env-change": noProcessEnvChange,
     "no-skipped-cleanup": noSkippedCleanup,
     "no-state-between-tests": noStateBetweenTests,
+    "no-static-import-in-setup": noStaticImportInSetup,
   },
 };

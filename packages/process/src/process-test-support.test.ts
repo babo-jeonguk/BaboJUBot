@@ -572,7 +572,7 @@ describe("untilExited", () => {
       ["-e", "setInterval(() => {}, 1000)"],
       { stdio: "ignore" }
     );
-    const exit = once(child, "exit");
+    const exit = awaitedLater(once(child, "exit"));
     onTestFinished(() => endChild(child));
     const refused = running();
     const cause = failure("EPERM");

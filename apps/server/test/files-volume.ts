@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { failureCode } from "@babojubot/contracts";
+import { continueAfterFailure, failureCode } from "@babojubot/contracts";
 
 import { pinnedReaderFile } from "../src/workspace.ts";
 import {
@@ -78,12 +78,26 @@ export function gapOutcome(
     ["ENOTSUP", "EOPNOTSUPP", "ENOSYS"].includes(code) ||
     // Windows의 ERROR_INVALID_FUNCTION(libuv EISDIR): FAT32는 링크·hard link·정션을 만들지 못한다.
     (platform === "win32" && code === "EISDIR") ||
-    // symlink(2)의 EPERM은 링크를 지원하지 않는 파일 시스템뿐이다. link(2)의 EPERM은 권한 정책일 수도 있고,
-    // Windows의 EPERM은 링크 권한이 없는 계정이다.
-    (feature === "symlink" && platform !== "win32" && code === "EPERM") ||
-    // SMB 공유: 만든 정션을 운영체제가 보지 못한다.
-    (feature === "junction" && code === "INVISIBLE");
+    absentByFeature(feature, code, platform);
   return absent ? "n/a" : "unverified";
+}
+/** 기능마다 그 기능에만 있는 "없음"의 근거. */
+function absentByFeature(
+  feature: keyof FeatureGaps,
+  code: string,
+  platform: NodeJS.Platform
+): boolean {
+  switch (feature) {
+    // symlink(2)의 EPERM은 링크를 지원하지 않는 파일 시스템뿐이다. Windows의 EPERM은 링크 권한이 없는 계정이다.
+    case "symlink":
+      return platform !== "win32" && code === "EPERM";
+    // link(2)의 EPERM은 권한 정책일 수도 있어 근거가 아니다.
+    case "hardLink":
+      return false;
+    // SMB 공유: 만든 정션을 운영체제가 보지 못한다.
+    case "junction":
+      return code === "INVISIBLE";
+  }
 }
 /**
  * 만든 정션을 lstat한 결과. 링크로 보이면 "", 운영체제가 보지 못하면(ENOENT) INVISIBLE, 그 밖의 오류는 그 코드,
@@ -106,10 +120,12 @@ export const featureGaps = () =>
       // 만든 직후 정리에 맡긴다. 지우지 못해도(시한 안에 지우지 못한 것 포함) 기능 판정은 맞다. 그 원인 코드를 경고로 남기고 볼륨
       // 정리 단계에 맡긴다. 지우기는 시험 폴더와 같은 시한 안에서 기다린다(`remove`).
       defer(() =>
-        remove(made).catch((error: unknown) =>
-          console.warn(
-            `could not remove the feature probe folder ${made} (${failureCode(error)}: ${error instanceof Error ? error.message : String(error)}); it is left for the volume cleanup`
-          )
+        continueAfterFailure(
+          () => remove(made),
+          (error) =>
+            console.warn(
+              `could not remove the feature probe folder ${made} (${failureCode(error)}: ${error instanceof Error ? error.message : String(error)}); it is left for the volume cleanup`
+            )
         )
       );
       const probe = await realpath(made);

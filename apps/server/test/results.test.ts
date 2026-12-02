@@ -9,6 +9,8 @@ import {
   runSummaryListSchema,
   type Event,
   type OrganizationCommand,
+  type OrgToolMethod,
+  type ResultSubmissionStatus,
   type RuntimeAdapter,
   type WakeReason,
 } from "@babojubot/contracts";
@@ -50,6 +52,30 @@ const submission = async (orgId: string, submissionId: string) =>
   resultSubmissionSchema.parse(
     await get(`/api/organizations/${orgId}/results/${submissionId}`)
   );
+/** 결과 제출 결정(`status`)마다 조직이 도달하는 단계와 수정 요청 수를 정한다. */
+function resultEffects(status: ResultSubmissionStatus): {
+  stage: "completed" | "researching";
+  changes: number;
+} {
+  switch (status) {
+    case "completed":
+      return { stage: "completed", changes: 0 };
+    case "pending":
+      return { stage: "researching", changes: 0 };
+    case "changes_requested":
+      return { stage: "researching", changes: 1 };
+  }
+}
+/** 도구 메서드마다 보낼 본문을 정한다: GET은 본문이 없고 POST·PATCH는 받은 본문을 보낸다. */
+function requestBody(method: OrgToolMethod, body: unknown) {
+  switch (method) {
+    case "GET":
+      return undefined;
+    case "POST":
+    case "PATCH":
+      return body;
+  }
+}
 const runsOf = async (orgId: string) =>
   runSummaryListSchema.parse(await get(`/api/organizations/${orgId}/runs`));
 /** Inbox의 결과 제출 항목. 앞서 결정한 초기 연구 승인 요청은 결정 기록으로 남아 있다. */
@@ -536,7 +562,7 @@ describe("result submission and final completion", () => {
         token,
         method,
         path,
-        method === "GET" ? undefined : attempt
+        requestBody(method, attempt)
       );
       expect(res.status, name).not.toBe(500);
     }
@@ -668,10 +694,10 @@ describe("result submission and final completion", () => {
       winner.status
     );
     expect((await organization(org.id)).stage).toBe(
-      winner.status === "completed" ? "completed" : "researching"
+      resultEffects(winner.status).stage
     );
     expect(changesRequested(agents.of(org.lead.id))).toHaveLength(
-      winner.status === "changes_requested" ? 1 : 0
+      resultEffects(winner.status).changes
     );
   });
 

@@ -35,7 +35,11 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
-import { reportedPid, within } from "@babojubot/process/test-support";
+import {
+  reportedPid,
+  within,
+  withinDeadline,
+} from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 
 /**
@@ -1240,16 +1244,15 @@ async function runningPostgresIn(
  */
 function testConnection(url: string) {
   const socket = new net.Socket();
-  const closed = new Promise<void>((resolve) =>
-    socket.once("close", () => resolve())
-  );
+  const closed = Promise.withResolvers<void>();
+  socket.once("close", () => closed.resolve());
   const client = new pg.Client({ connectionString: url, stream: () => socket });
   return {
     client,
     close: (limitMs: number, what: string) => {
       const ended = client.end();
       socket.destroy();
-      return within(Promise.all([ended, closed]), limitMs, what);
+      return within(Promise.all([ended, closed.promise]), limitMs, what);
     },
   };
 }
@@ -1381,24 +1384,38 @@ it("signals every leftover Postgres even when one of them refuses its signal", a
   ).toEqual([
     [`프로세스 ${refused.pid}에 ${first}을 보내지 못했다`, failure],
     [
-      `Postgres ${refused.pid} did not end after SIGKILL; its folder is kept`,
+      `Postgres ${refused.pid} did not end within 10000 ms after SIGKILL; its folder is kept`,
       undefined,
     ],
   ]);
 });
+
+/**
+ * `target`이 `ms` 안에 끝나는지 기한의 몫(`deadline.part`)으로 기다린다. 끝났으면 true, 몫이 다 지나도록 같은 신원으로 돌면
+ * false(확인된 시한 초과). 끝을 묻는 조회(`stateOf`)가 실패하면 `vi.waitUntil`이 그 오류로 바로 거절하므로 그 원인 그대로 실패한다.
+ */
+async function endsWithin(target: Postgres, ms: number): Promise<boolean> {
+  return withinDeadline(
+    ms + 5_000,
+    `Postgres ${target.pid} did not answer whether it ended`,
+    async (deadline) => {
+      const share = deadline.part(ms);
+      await vi.waitUntil(
+        () => stateOf(target) === "ended" || share.remainingMs() === 0,
+        { timeout: deadline.remainingMs(), interval: 50 }
+      );
+      return stateOf(target) === "ended";
+    }
+  );
+}
 
 /** 남은 postgres를 즉시 정지로 멈추고 끝날 때까지 기다린다. 신호는 같은 신원으로 도는 것을 본 직후에만 보낸다. */
 async function stopPostgres(target: Postgres | undefined) {
   if (target === undefined || stateOf(target) === "ended") return;
   // 이미 끝났으면(ESRCH) 할 일이 없다. 그 밖의 실패는 pid와 함께 알린다.
   if (!killUnlessGone(target.pid, "SIGQUIT")) return;
-  // 시한 안에 끝나지 않으면 아래 강제 정지로 넘어간다. 끝은 신원으로 본다.
-  await vi
-    .waitUntil(() => stateOf(target) === "ended", {
-      timeout: 10_000,
-      interval: 50,
-    })
-    .catch(() => {});
+  // 즉시 정지 뒤 시한이 지나도록 돌 때만(확인된 시한 초과) 강제로 끈다. 끝을 묻는 조회가 실패하면 그 원인 그대로 실패한다.
+  if (await endsWithin(target, 10_000)) return;
   await killPostgres(target);
 }
 
@@ -1421,18 +1438,11 @@ async function killPostgres(...targets: Postgres[]) {
       killUnlessGone(target.pid);
     }),
     ...targets.map((target) => async () => {
-      // 시한이 지났으면 남은 것으로, 조회가 실패했으면 다시 물어 그 원인으로 알린다.
-      await vi
-        .waitUntil(() => stateOf(target) === "ended", {
-          timeout: 10_000,
-          interval: 50,
-        })
-        .catch(() => {
-          if (stateOf(target) === "running")
-            throw new Error(
-              `Postgres ${target.pid} did not end after SIGKILL; its folder is kept`
-            );
-        });
+      // SIGKILL 뒤 시한 안에 끝나지 않았으면 남은 것으로 알린다. 끝을 묻는 조회가 실패하면 그 원인 그대로 알린다.
+      if (!(await endsWithin(target, 10_000)))
+        throw new Error(
+          `Postgres ${target.pid} did not end within 10000 ms after SIGKILL; its folder is kept`
+        );
     }),
   ]);
 }

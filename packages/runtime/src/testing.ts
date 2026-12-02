@@ -65,13 +65,23 @@ export function holdAfter(
   until: (signal: AbortSignal) => Promise<void>
 ): Script {
   const insert = (steps: ScriptStep[]): ScriptStep[] =>
-    steps.flatMap((step): ScriptStep[] =>
-      step.do === "then"
-        ? [{ do: "then", steps: (state) => insert(step.steps(state)) }]
-        : stops(step)
-          ? [step, { do: "hold", until }]
-          : [step]
-    );
+    steps.flatMap((step): ScriptStep[] => {
+      // 단계 종류마다 넣을 것을 정한다: `then`은 그 안을 이어 넣고, 나머지는 `stops`에 맞을 때만 `hold`를 뒤에 둔다.
+      switch (step.do) {
+        case "then":
+          return [{ do: "then", steps: (state) => insert(step.steps(state)) }];
+        case "read_context":
+        case "emit":
+        case "send_message":
+        case "read_message":
+        case "call":
+        case "hold":
+        case "until_steered":
+        case "note":
+        case "fail":
+          return stops(step) ? [step, { do: "hold", until }] : [step];
+      }
+    });
   return { ...script, steps: insert(script.steps) };
 }
 

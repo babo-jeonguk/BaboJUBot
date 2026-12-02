@@ -76,15 +76,9 @@ test("ends while a released settings save is still on its way", async ({
         status: response.status(),
         thresholdTokens: saved?.compaction?.thresholdTokens,
       });
-      // 정리가 이 저장을 기다리지 않으면 page가 먼저 닫혀 응답을 넘길 곳이 없다. page가 닫혀 난 그 오류(Playwright의 닫힘 문구)만
-      // 넘기고, 그 밖의 오류는 늦은 저장의 실패로 남긴다.
-      await route.fulfill({ response }).catch((error: unknown) => {
-        const closed =
-          page.isClosed() &&
-          error instanceof Error &&
-          /Target page, context or browser has been closed/.test(error.message);
-        if (!closed) throw error;
-      });
+      // 공용 설정 정리(sharedSettings)는 page보다 먼저 정리되고 이 PUT의 응답을 기다린 뒤 되돌리므로, 응답을 넘길 때 page는 열려 있다.
+      // page가 먼저 닫혀 넘기지 못하면 정리가 이 저장을 기다리지 않은 것이라 그 실패를 lateSave가 이 테스트의 실패로 남긴다.
+      await route.fulfill({ response });
     });
     lateSave.hand(work);
     takeOver();

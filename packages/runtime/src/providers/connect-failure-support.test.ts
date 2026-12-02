@@ -3,6 +3,7 @@ import { within } from "@babojubot/process/test-support";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { holdingConnectsDuring } from "./connect-failure-support.ts";
 import { testFolders } from "./test-folders.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 연결 붙잡기 대역(`holdingConnectsDuring`)이 붙잡은 연결은 그 무장을 맡은 시험 자원 소유자가 얻고 놓는다. 모듈 칸에 담아 다른
 // hook(afterEach)이 끊던 것은 그 hook과 무장 끝의 순서에 기대, 끝나지 않은 무장의 늦은 연결이 다음 시험의 묶음에 들어갔다.
@@ -27,11 +28,11 @@ it("hands a held connect to the owner of its arming, whose cleanup ends it and c
   const [socket] = held;
   if (!socket) throw new Error("the connect was not held");
   // 끊길 때의 오류와 닫힘을 따로 듣는다(닫힘을 기다리는 `events.once`는 그 전의 `error`로 거절된다).
-  const failure = new Promise<unknown>((resolve) =>
-    socket.once("error", resolve)
+  const failure = awaitedLater(
+    new Promise<unknown>((resolve) => socket.once("error", resolve))
   );
-  const closed = new Promise<void>((resolve) =>
-    socket.once("close", () => resolve())
+  const closed = awaitedLater(
+    new Promise<void>((resolve) => socket.once("close", () => resolve()))
   );
   expect(socket.destroyed).toBe(false);
   await cleanup();

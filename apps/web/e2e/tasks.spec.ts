@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { firstApprovalId, goalInput } from "./support/organization.ts";
 import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 test("the owner watches tasks appear and complete live, reads the self-report and artifact, and comments to wake the worker", async ({
   page,
@@ -118,11 +119,13 @@ test("shows a missing task or artifact as not found", async ({ page }) => {
   // 서버가 404로 답했는지 보고, 새로 연 화면이 그것을 처음 그리기까지는 화면 로드 상한으로 기다린다(#215).
   const notFound = async (kind: "tasks" | "artifacts", text: string) => {
     const id = crypto.randomUUID();
-    const answered = page.waitForResponse(
-      (res) =>
-        res.url().endsWith(`/api/organizations/${org.id}/${kind}/${id}`) &&
-        res.status() === 404,
-      pageLoad
+    const answered = awaitedLater(
+      page.waitForResponse(
+        (res) =>
+          res.url().endsWith(`/api/organizations/${org.id}/${kind}/${id}`) &&
+          res.status() === 404,
+        pageLoad
+      )
     );
     await page.goto(`/orgs/${org.id}/${kind}/${id}`, pageLoad);
     await answered;

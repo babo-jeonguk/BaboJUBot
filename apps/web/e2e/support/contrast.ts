@@ -25,7 +25,13 @@ export function lowContrastTexts(page: Page): Promise<LowContrast[]> {
         document
           .getAnimations()
           .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-          .map((a) => a.finished.catch(() => undefined))
+          .map((a) =>
+            a.finished.catch((error: unknown) => {
+              if (error instanceof DOMException && error.name === "AbortError")
+                return undefined;
+              throw error;
+            })
+          )
       ),
       new Promise((resolve) => setTimeout(resolve, 2_000)),
     ]);

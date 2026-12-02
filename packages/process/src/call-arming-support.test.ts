@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished } from "vitest";
 import { callArming } from "./call-arming-support.ts";
+import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 
 // 호출 문맥으로 고르는 결함의 무장(`@babojubot/process/call-arming`)의 계약. 무장은 감싼 호출과 그것이 일으킨 일에만 보이고, 끝은 그
@@ -40,10 +41,12 @@ it("finds no arming in a call's late work once its owner ended the arming", asyn
   const calls = callArming<{ name: string }>();
   const { owner: own, end } = owner();
   const later = Promise.withResolvers<void>();
-  const { late } = calls.run(
-    { name: "a" },
-    () => ({ late: later.promise.then(() => calls.current()) }),
-    own
+  const late = awaitedLater(
+    calls.run(
+      { name: "a" },
+      () => ({ late: later.promise.then(() => calls.current()) }),
+      own
+    ).late
   );
   await end();
   later.resolve();
@@ -65,7 +68,7 @@ it("keeps one call's arming apart from another's", async () => {
     );
   const [a, b] = [run("a"), run("b")];
   later.resolve();
-  expect([await a, await b]).toEqual(["a", "b"]);
+  expect(await Promise.all([a, b])).toEqual(["a", "b"]);
 });
 
 it("refuses an acquisition that starts in an ended arming's context, without starting it", async () => {
@@ -73,20 +76,22 @@ it("refuses an acquisition that starts in an ended arming's context, without sta
   const { owner: own, end } = owner();
   const later = Promise.withResolvers<void>();
   const arming = { made: [] as string[] };
-  const { late } = calls.run(
-    arming,
-    () => ({
-      late: later.promise.then(() =>
-        calls.acquire(
-          async (armed) => {
-            armed.made.push("late");
-            return "late";
-          },
-          async () => {}
-        )
-      ),
-    }),
-    own
+  const late = awaitedLater(
+    calls.run(
+      arming,
+      () => ({
+        late: later.promise.then(() =>
+          calls.acquire(
+            async (armed) => {
+              armed.made.push("late");
+              return "late";
+            },
+            async () => {}
+          )
+        ),
+      }),
+      own
+    ).late
   );
   await end();
   later.resolve();

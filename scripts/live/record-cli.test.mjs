@@ -234,12 +234,14 @@ async function openToProxy(defer, target) {
   // 연결의 끝은 처음부터 기록한다(연결 직후의 닫힘도 놓치지 않는다). 기록은 거절하지 않고 끝난 까닭(오류)을 값으로 담는다. 판정은
   // 닫힘을 기다리는 쪽(`closed`)이 그때 한다. 그래서 연결이 실패하면 그 실패는 연결 대기가 알리고, 아무도 받지 않는 거절이 남지
   // 않는다(#287 리뷰 STD-2).
-  const ended = new Promise((resolve) => {
-    /** @type {Error | undefined} */
-    let failure;
-    socket.on("error", (error) => (failure = error));
-    socket.once("close", () => resolve(failure));
-  });
+  const ended = awaitedLater(
+    new Promise((resolve) => {
+      /** @type {Error | undefined} */
+      let failure;
+      socket.on("error", (error) => (failure = error));
+      socket.once("close", () => resolve(failure));
+    })
+  );
   await within(
     once(socket, "connect"),
     eventMs,

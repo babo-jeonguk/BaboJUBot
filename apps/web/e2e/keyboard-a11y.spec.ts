@@ -1,11 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { launchZoomed } from "./support/browser-zoom.ts";
 import { lowContrastTexts } from "./support/contrast.ts";
-import { openWithLiveEvents } from "./support/live-events.ts";
+import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
 import { goalInput, railOrganizationLink } from "./support/organization.ts";
 import { test as settingsTest } from "./support/shared-settings.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { routeWork } from "./support/route-work.ts";
 import { withCleanup } from "@babojubot/process/test-cleanup";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 키보드·포커스·접근 이름과 상태·실패 복구·실제 대비(#152). 실제 화면 읽기 프로그램은 실행하지 않고 Chromium 접근성 트리로 확인한다.
 
@@ -716,8 +718,10 @@ test("a policy switch's saving or saved state stays with its organization when h
     defer(() => release());
     await policy.click();
     await expect(policy).toHaveAccessibleDescription(/저장하는 중…$/);
-    const saved = page.waitForResponse(
-      (r) => r.url().endsWith(a.api("/approval-policy")) && r.ok()
+    const saved = awaitedLater(
+      page.waitForResponse(
+        (r) => r.url().endsWith(a.api("/approval-policy")) && r.ok()
+      )
     );
     await jumpToOther();
     await expect(policy).not.toBeChecked();
@@ -808,10 +812,16 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   await page.emulateMedia({ reducedMotion: "no-preference" });
   expect(await probe()).toEqual(["spin infinite", "pulse infinite"]);
   // 불러오는 중 자리 표시도 글로 읽힌다.
-  await page.route(`**${org.api("/dashboard*")}`, () => undefined);
-  // 붙잡은 요청은 끝내지 않고 버린다.
+  // 대시보드 조회에 답하지 않고 붙잡아 둔다. 정리가 놓아 주면 붙잡은 요청과 그 뒤에 온 요청을 끊는다(abort). 처리기마다 그 결과와
+  // 떼기는 정리가 저마다 상한 안에서 확인하고, 확인된 실패와 끝나지 않은 일을 함께 알린다(support/route-work.ts).
+  const routes = routeWork(page);
+  const held = routes.hold();
+  await page.route(
+    `**${org.api("/dashboard*")}`,
+    routes.handler((route) => held.released().then(() => route.abort()))
+  );
   await withCleanup(async (defer) => {
-    defer(() => page.unrouteAll({ behavior: "ignoreErrors" }));
+    defer(() => routes.end(pageLoad.timeout, "the held dashboard requests"));
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(`/orgs/${org.id}/dashboard`);
     // 칸마다 숨은 안내가 하나씩 있다. 본문 영역에 하나 이상 있으면 된다.

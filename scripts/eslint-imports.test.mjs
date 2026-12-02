@@ -13,6 +13,7 @@ import {
   originOf,
   packageEntry,
   workspacePackage,
+  setupFilesIn,
 } from "./eslint-imports.mjs";
 
 /** `code`의 가져오는 자리를 `{ kind, source, loader, typeOnly, names }`로 모은다. 이름은 `imported>local` 문자열. */
@@ -509,4 +510,30 @@ test("resolves workspace package entries with Node's own resolver: invalid targe
       order
     );
   }
+});
+
+// 러너 설정의 setupFiles는 정적 속성 이름으로 찾는다: 식별자, 글자 그대로 적은 이름(`"setupFiles"`·`["setupFiles"]`). 값은 글자 그대로 적은
+// 경로의 배열만 읽고, 그 밖의 값(줄여 쓴 속성·변수·한 경로)은 읽을 수 없어 던진다(#307 외부 리뷰 1회차 TH-4).
+test("the setup files of a runner config are found by their static property name", () => {
+  const read = (code) =>
+    setupFilesIn(tseslint.parser.parseForESLint(code).ast, "vitest.config.ts");
+  for (const code of [
+    `export default { test: { setupFiles: ["./a.ts"] } };\n`,
+    `export default { test: { "setupFiles": ["./a.ts"] } };\n`,
+    `export default { test: { ["setupFiles"]: ["./a.ts"] } };\n`,
+    'export default { test: { [`setupFiles`]: ["./a.ts"] } };\n',
+  ])
+    assert.deepEqual(read(code), ["./a.ts"], code);
+  for (const code of [
+    `const setupFiles = ["./a.ts"];\nexport default { test: { setupFiles } };\n`,
+    `const a = "./a.ts";\nexport default { test: { setupFiles: [a] } };\n`,
+    `export default { test: { "setupFiles": "./a.ts" } };\n`,
+    // 대입으로 넣는 setupFiles도 읽을 수 없다(#307 변경분 점검).
+    `const config = { test: {} as { setupFiles?: string[] } };\nconfig.test.setupFiles = ["./a.ts"];\nexport default config;\n`,
+  ])
+    assert.throws(
+      () => read(code),
+      /vitest\.config\.ts: setupFiles must be a list of literal paths/,
+      code
+    );
 });

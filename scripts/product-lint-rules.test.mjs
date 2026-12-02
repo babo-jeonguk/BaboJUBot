@@ -1103,3 +1103,168 @@ test("product code does not fold an optional call's absent result into an empty 
         `${place}: ${shape}`
       );
 });
+
+// 셋 이상 갈래의 유니온 가르기: 타입 정보가 있는 시험 코드(시험 파일·시험 도움·E2E)에 건다. 제품 코드와 개발 스크립트에는 남은 자리를
+// 고친 뒤 같은 규칙을 건다(#270 PR 4b). 규칙은 시험에만 있는 모양을 가정하지 않는다.
+const unionRules = ["product/no-folded-union-branch"];
+const unionPlaces = [
+  ...testPlaces,
+  "apps/server/test/support.ts",
+  "apps/web/e2e/home.spec.ts",
+];
+const unionHead = `type State = "ready" | "busy" | "failed";\ntype Result = { kind: "ok"; value: number } | { kind: "error"; error: Error } | { kind: "timeout" };\nenum Mode {\n  A,\n  B,\n  C,\n}\n`;
+/** [규칙, 메시지 종류]로. 판정은 문구가 아니라 이 둘로 본다. */
+const idsOf = async (code, filePath, rules) =>
+  (await lint(code, filePath, rules)).map((message) => [
+    message.ruleId,
+    message.messageId,
+  ]);
+
+test("typed code does not send two or more unnamed members of a union of three or more to a branch that does work", async () => {
+  const folded = {
+    "a !== guard": `export const label = (state: State) => {\n  if (state !== "ready") return "not ready";\n  return "ready";\n};\n`,
+    "a === conditional": `export const label = (state: State) => (state === "failed" ? "failed" : "fine");\n`,
+    "a discriminant": `export const value = (r: Result) => (r.kind === "ok" ? r.value : 0);\n`,
+    "an enum member": `export const first = (mode: Mode) => {\n  if (mode === Mode.A) return 1;\n  return 0;\n};\n`,
+    "an optional union": `export const ready = (state?: State) => {\n  if (state === "ready") return 1;\n  return 0;\n};\n`,
+    "a chain leaving two members together": `type Four = "a" | "b" | "c" | "d";\nexport const pick = (x: Four) => {\n  if (x === "a") return 1;\n  else return 2;\n};\n`,
+    "a condition with another check": `export const go = (state: State, ok: boolean) => {\n  if (ok && state === "ready") return 1;\n  return 0;\n};\n`,
+    // 같은 값을 읽어도 판정이 아니라 일이면 나머지 갈래가 그 일로 간다.
+    "a step for the others that reads the value": `export const note = (state: State, log: string[]) => {\n  state !== "ready" && log.push(state);\n};\n`,
+    "a value for the others that reads the value": `export const label = (state: State, name: (s: State) => string) => state === "ready" || name(state);\n`,
+    // 그 값을 가진 객체의 다른 속성은 다른 값이다.
+    // 다시 묻는 판정은 나머지 갈래에서 실제로 돌고, 갈래를 가르는 것이어야 한다(같은 값의 갈래 비교·타입 술어·`in`·값을 통째로 받는 호출).
+    "a question the others never reach": `export const go = (r: Result, isFresh: (r: Result) => boolean, refetch: (r: Result) => number) => {\n  if (r.kind === "ok" && isFresh(r)) return r.value;\n  return refetch(r);\n};\n`,
+    "a question that does not tell members apart": `export const go = (s: State, work: (s: State) => number) => {\n  if (s !== "ready" && typeof s === "string") return work(s);\n  return 0;\n};\n`,
+    "a step after a length check": `export const note = (s: State, log: string[]) => {\n  s !== "ready" && s.length > 0 && log.push(s);\n};\n`,
+    // 실패로 끝나는 블록도 그 앞에서 빠져나가며 일을 하면 접기다.
+    "a failing block that returns work first": `export const go = (s: State, retry: boolean, work: (s: State) => number) => {\n  if (s !== "ready") {\n    if (retry) return work(s);\n    throw new Error(s);\n  }\n  return 1;\n};\n`,
+    "a failing default that returns work first": `export const go = (s: State, retry: boolean, work: (s: State) => number) => {\n  switch (s) {\n    case "ready":\n      return 1;\n    default:\n      if (retry) return work(s);\n      throw new Error(s);\n  }\n};\n`,
+    // 이름 붙인 갈래를 `[]`로 빼고 나머지를 `[r]`로 남기는 flatMap은 부정 filter와 같다.
+    "a flatMap that keeps only the others": `export const others = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [] : [r]));\n`,
+    "a flatMap that wraps the others": `export const wrap = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [] : [{ r }]));\n`,
+    // `void`를 붙인 호출도 일을 한다. 없음은 값 없는 return·null·undefined뿐이다.
+    "a guard that returns a voided call": `export const go = (state: State, work: () => void) => {\n  if (state !== "ready") return void work();\n  return 1;\n};\n`,
+    // 표준 배열이 아닌 값의 flatMap은 무엇을 하는지 모른다.
+    "a flatMap of something that is not an array": `declare const stream: { flatMap(pick: (r: Result) => Result[]): void };\nexport const kept = () => stream.flatMap((r) => (r.kind === "ok" ? [r, r] : [r]));\n`,
+    // 다른 쪽이 같은 값을 다른 이름(const 별칭)·글자 키·선택적 접근으로 읽으면 그 값을 읽지 않음도, 같은 값을 다시 묻는 판정임도 증명할
+    // 수 없어 짚는다(#307 변경분 점검). 같은 글자로 다시 물으면(`isReady(e.type)`) 다시 묻는 판정이다.
+    "a pick or the same field through a const": `type Event = { type: State; payload: unknown };\ndeclare function isReady(s: State | undefined): boolean;\nexport const go = (e: Event) => {\n  const t = e.type;\n  return e.type === "busy" || isReady(t);\n};\n`,
+    "a pick or the same field by a string key": `type Event = { type: State; payload: unknown };\ndeclare function isReady(s: State | undefined): boolean;\nexport const go = (e: Event) => e.type === "busy" || isReady(e["type"]);\n`,
+    "a pick or the same field read optionally": `type Event = { type: State; payload: unknown };\ndeclare function isReady(s: State | undefined): boolean;\nexport const go = (e: Event | undefined) => e!.type === "busy" || isReady(e?.type);\n`,
+    // 나머지 갈래가 가는 쪽이 일을 하면 접은 것이다: 한 갈래를 먼저 내보낸 뒤의 일, 부정한 판별값·술어, 부정한 비교의 값.
+    "a guard for one member before the work": `export const run = (state: State, work: () => number) => {\n  if (state === "failed") return 0;\n  return work();\n};\n`,
+    "a negated value": `export const notReady = (state: State) => state !== "ready";\n`,
+    "a negated pick": `export const others = (states: State[]) => states.filter((s) => s !== "ready");\n`,
+    "a negated const": `export const go = (state: State) => {\n  const ready = state === "ready";\n  if (!ready) return 0;\n  return 1;\n};\n`,
+    // 같은 판정을 다른 모양으로 쓴 것.
+    "a literal list includes": `export const go = (state: State) => {\n  if (!["ready"].includes(state)) return 0;\n  return 1;\n};\n`,
+    "a Set of members": `const fine = new Set(["ready"]);\nexport const go = (state: State) => (fine.has(state) ? 1 : 0);\n`,
+    "Object.is": `export const go = (state: State) => (Object.is(state, "ready") ? 1 : 0);\n`,
+    "a negated type predicate": `const isOk = (r: Result): r is Extract<Result, { kind: "ok" }> => r.kind === "ok";\nexport const go = (r: Result) => {\n  if (!isOk(r)) return "failed";\n  return "ok";\n};\n`,
+    // 반복의 몸은 조건이 참인 갈래가 하는 일이다. 부정한 조건이면 이름 없는 갈래가 모두 몸을 돌아(실패한 갈래도 기다린다) 접힌다.
+    "a loop that runs for the unnamed members": `export const settle = async (next: () => Promise<State>) => {\n  let state = await next();\n  while (state !== "ready") state = await next();\n  return state;\n};\n`,
+    // 단언으로 감싼 리터럴 목록도 같은 판정이다.
+    "a list cast before includes": `const fine = ["ready"] as const;\nexport const go = (state: State) => ((fine as readonly State[]).includes(state) ? 1 : 0);\n`,
+    // default가 이름 없는 둘 이상의 갈래를 받아 일을 한다.
+    "a switch default that does work": `export const go = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    default:\n      return 0;\n  }\n};\n`,
+  };
+  for (const place of unionPlaces)
+    for (const [shape, code] of Object.entries(folded))
+      assert.deepEqual(
+        await idsOf(unionHead + code, place, unionRules),
+        [["product/no-folded-union-branch", "folded"]],
+        `${place}: ${shape}`
+      );
+  const kept = {
+    "a switch": `export const label = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    case "busy":\n      return 2;\n    case "failed":\n      return 3;\n  }\n};\n`,
+    "an if chain that leaves one member": `export const label = (state: State) => {\n  if (state === "ready") return 1;\n  if (state === "busy") return 2;\n  return 3;\n};\n`,
+    "an else-if chain that leaves one member": `export const label = (state: State) => {\n  if (state === "ready") return 1;\n  else if (state === "busy") return 2;\n  else return 3;\n};\n`,
+    "a typeof guard": `export const text = (value: unknown) => typeof value === "string";\n`,
+    "a two-member union": `export const on = (flag: "on" | "off") => flag === "on";\n`,
+    "a nullish check": `export const missing = (state: State | undefined) => state === undefined;\n`,
+    "an array pick": `export const failed = (states: State[]) => states.filter((s) => s === "failed").length + Number(states.some((s) => s === "busy"));\n`,
+    "a type predicate": `export const isOk = (r: Result): r is Extract<Result, { kind: "ok" }> => r.kind === "ok";\n`,
+    "two union values": `export const same = (a: State, b: State) => a === b;\n`,
+    "an operating system": `import os from "node:os";\nexport const windows = process.platform === "win32";\nexport const linux = os.platform() === "linux";\nexport const mac = (platform: NodeJS.Platform) => platform === "darwin";\n`,
+    // 앞 if가 좁힌 뒤의 운영체제 비교도 Node 자신의 타입이다.
+    "an operating system after a narrowing if": `export const name = () => {\n  if (process.platform === "win32") return "windows";\n  if (process.platform === "linux") return "linux";\n  return "other";\n};\n`,
+    // 값 하나뿐인 갈래만 센다. 객체 갈래는 그 안의 판별자로 가른다.
+    "a union with one unit member": `type Parsed = "denied" | { a: 1 } | { b: 2 } | { c: 3 };\nexport const denied = (p: Parsed) => (p === "denied" ? 0 : 1);\n`,
+    // 나머지 갈래가 가는 쪽이 아무것도 하지 않거나 건너뛰거나 실패하면 고른 것이다.
+    "a question about one member": `export const busy = (state: State) => state === "busy";\n`,
+    "a step only for one member": `export const note = (state: State, log: string[]) => {\n  if (state === "failed") log.push("failed");\n  return log;\n};\n`,
+    "a guard that skips the others": `export const note = (state: State, log: string[]) => {\n  if (state !== "ready") return;\n  log.push("ready");\n};\n`,
+    "a guard that fails for the others": `export const ready = (state: State) => {\n  if (state !== "ready") throw new Error(state);\n  return 1;\n};\n`,
+    // 이름 붙인 갈래에서 도는 반복은 그 갈래를 고른 것이다. 나머지 갈래는 반복 뒤 코드가 다룬다.
+    "a loop for one member": `export const settle = async (next: () => Promise<State>) => {\n  let state = await next();\n  while (state === "busy") state = await next();\n  return state;\n};\n`,
+    // 없음을 돌려주는 것은 문 자리에서도 없음이다.
+    "a guard that returns nothing": `export const ready = (state: State) => {\n  if (state !== "ready") return null;\n  return 1;\n};\nexport const busy = (state: State) => {\n  if (state !== "busy") return undefined;\n  return 2;\n};\n`,
+    "a switch default that returns nothing": `export const go = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    default:\n      return null;\n  }\n};\n`,
+    // 좁힌 값(또는 그 값을 가진 객체)을 바꾸지 않고 돌려주면 그 갈래를 넘긴 것이다. 받는 쪽의 타입 검사가 그 갈래들을 본다.
+    "a guard that hands the narrowed value on": `export const value = (r: Result) => {\n  if (r.kind !== "ok") return r;\n  return r.value;\n};\nexport const state = (s: State) => (s === "ready" ? 1 : s);\n`,
+    // 끝나지 않는(never) 호출은 실패다.
+    "a call that never returns": `declare function fail(message: string): never;\nexport const go = (state: State) => {\n  if (state !== "ready") fail(state);\n  return 1;\n};\n`,
+    // const에 담은 typeof도 언어가 정한 집합이다.
+    "a typeof kept in a const": `export const text = (value: unknown) => {\n  const kind = typeof value;\n  return kind === "string" ? 1 : 0;\n};\n`,
+    // Node 실행 환경이 선언한 집합(신호 등)은 "이것 대 나머지"가 뜻이다.
+    "a signal": `export const term = (signal: NodeJS.Signals) => (signal === "SIGTERM" ? 1 : 0);\n`,
+    "a switch default that skips": `export const note = (state: State, log: string[]) => {\n  switch (state) {\n    case "failed":\n      log.push("failed");\n      break;\n    default:\n      break;\n  }\n};\n`,
+    "a switch default that fails": `export const go = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    default:\n      throw new Error(state);\n  }\n};\n`,
+    "nothing for the others": `export const reason = (state: State) => (state === "failed" ? "실패" : undefined);\n`,
+    "an or of members in a pick": `export const fine = (states: State[]) => states.filter((s) => s === "ready" || s === "busy");\n`,
+    "a flatMap pick": `export const values = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [r.value] : []));\n`,
+    "a pick passed to any call": `export const until = (wait: (match: (s: State) => boolean) => void) => wait((s) => s === "ready");\n`,
+    "a conditional chain that leaves one member": `export const label = (state: State) => (state === "ready" ? 1 : state === "busy" ? 2 : 3);\n`,
+    // 실패로 끝나는 블록은 알린 뒤에 던져도 실패다.
+    "a guard that reports, then fails": `declare function fail(message: string): never;\nexport const ready = (state: State) => {\n  if (state !== "ready") {\n    console.error(state);\n    throw new Error(state);\n  }\n  return 1;\n};\nexport const busy = (state: State) => {\n  if (state !== "busy") {\n    console.error(state);\n    fail(state);\n  }\n  return 2;\n};\n`,
+    // `||`·`&&`의 다른 쪽이 같은 값(또는 그 값을 가진 객체)을 다시 보면 나머지 갈래는 그 판정이 가른다.
+    "a pick that looks at the others again": `export const picked = (states: State[], ok: boolean) => states.filter((s) => s === "ready" || (s === "busy" && ok));\nexport const named = (states: State[]) => states.filter((s) => s.startsWith("re") || s === "busy");\nexport const owned = (results: Result[]) => results.filter((r) => r.kind === "ok" || "error" in r);\n`,
+    // 조건식의 나머지 쪽이 같은 값을 다시 묻는 판정이거나, flatMap 술어가 그 값을 그대로 `[x]`로 남기면 그 갈래들을 가르거나 넘긴 것이다.
+    "a conditional that asks the others again": `export const match = (state: State, ok: boolean) => (state === "ready" ? ok : state === "busy" && !ok);\n`,
+    "a flatMap that keeps the others": `export const expand = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [r, r] : [r]));\n`,
+    "a step joined with && for one member": `export const note = (state: State, log: string[]) => {\n  state === "failed" && log.push("failed");\n};\n`,
+    // 가르는 값을 읽지 않는 조건(그 값을 가진 객체의 다른 속성 포함)과의 `||`는 고른 갈래와 그 조건으로 고른 것의 합이다. 그 조건만으로
+    // 고르는 것은 갈래를 접지 않으므로, 합도 접지 않는다(#307 외부 리뷰 1회차 SPEC-R1).
+    "a pick or another field of the object": `export const go = (results: Array<Result & { retry: boolean }>) => results.filter((r) => r.kind === "ok" || r.retry);\n`,
+    "a pick or another check": `export const go = (states: State[], ok: boolean) => states.filter((s) => s === "ready" || ok);\n`,
+    "a pick or a look at another field": `type Event = { type: State; payload: unknown };\nexport const effects = (events: Event[]) => events.filter((e) => e.type === "busy" || JSON.stringify(e.payload).includes("record"));\n`,
+  };
+  for (const place of unionPlaces)
+    for (const [shape, code] of Object.entries(kept))
+      assert.deepEqual(
+        await idsOf(unionHead + code, place, unionRules),
+        [],
+        `${place}: ${shape}`
+      );
+  // JS도 JSDoc 타입으로 갈래를 안다.
+  assert.deepEqual(
+    await idsOf(
+      `/** @param {"a" | "b" | "c"} s */\nexport const first = (s) => (s === "a" ? 1 : 0);\n`,
+      "scripts/ci-test-gate.test.mjs",
+      unionRules
+    ),
+    [["product/no-folded-union-branch", "folded"]]
+  );
+});
+
+test("a switch over a union in tests and scripts handles every member", async () => {
+  const missing = `type State = "ready" | "busy" | "failed";\nexport const label = (state: State) => {\n  switch (state) {\n    case "ready":\n      return 1;\n    case "busy":\n      return 2;\n  }\n  return 0;\n};\n`;
+  for (const place of [
+    "apps/server/test/support.ts",
+    "packages/db/src/client.test.ts",
+    "scripts/exit-after-output.ts",
+  ])
+    assert.deepEqual(
+      await idsOf(missing, place, [
+        "@typescript-eslint/switch-exhaustiveness-check",
+      ]),
+      [
+        [
+          "@typescript-eslint/switch-exhaustiveness-check",
+          "switchIsNotExhaustive",
+        ],
+      ],
+      place
+    );
+});

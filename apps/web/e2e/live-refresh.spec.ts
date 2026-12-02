@@ -1,45 +1,54 @@
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Page,
+  type Route,
+  type WebSocketRoute,
+} from "@playwright/test";
 import { firstApprovalId, goalInput, leadRun } from "./support/organization.ts";
 import { isReadyFrame, pageLoad } from "./support/live-events.ts";
 import { within } from "@babojubot/process/test-support";
+import { awaitedLater, withCleanup } from "@babojubot/process/test-cleanup";
+import { routeWork } from "./support/route-work.ts";
 
 /**
  * 탭이 `under`로 시작하는 주소에 보내는 GET을 지켜본다. 주소별 최대 동시 진행 수와 경로별 요청 수를 센다.
  * `hold(path)`는 그 경로의 다음 GET을 서버 응답을 받은 뒤(요청 시작 때의 상태로 고정) 붙잡고, 시험이 `release`를 부를 때 탭에 돌려준다.
- * 시험이 실패해도 `releaseAll`로 붙잡은 응답을 풀어 route callback이 닫힌 page를 기다리지 않게 한다.
+ * 처리기의 일은 `routeWork`(support/route-work.ts)가 받는다: `end`가 시험이 실패해도 붙잡은 응답을 풀고 route를 뗀 뒤, 떼기와
+ * 처리기마다의 일을 저마다 상한 안에서 확인해 확인된 실패와 끝나지 않은 일을 함께 알린다(page가 닫히기 전, 시험 본문의 정리에서).
  */
 async function watchGets(page: Page, under: string) {
+  const routes = routeWork(page);
   const inFlight = new Map<string, number>();
   const started = new Map<string, number>();
   let maxInFlight = 0;
   let holding:
-    { path: string; held: () => void; released: Promise<void> } | undefined;
-  const releases: (() => void)[] = [];
+    | { path: string; held: () => void; released: () => Promise<void> }
+    | undefined;
+  const answer = async (route: Route): Promise<void> => {
+    if (route.request().method() !== "GET") return route.continue();
+    const url = new URL(route.request().url());
+    const key = url.href;
+    const now = (inFlight.get(key) ?? 0) + 1;
+    inFlight.set(key, now);
+    maxInFlight = Math.max(maxInFlight, now);
+    started.set(url.pathname, (started.get(url.pathname) ?? 0) + 1);
+    try {
+      const response = await route.fetch();
+      const hold = holding;
+      if (hold && url.pathname === hold.path) {
+        holding = undefined;
+        hold.held();
+        await hold.released();
+      }
+      await route.fulfill({ response });
+    } finally {
+      inFlight.set(key, inFlight.get(key)! - 1);
+    }
+  };
   await page.route(
     (url) => url.pathname.startsWith(under),
-    async (route) => {
-      if (route.request().method() !== "GET") return route.continue();
-      const url = new URL(route.request().url());
-      const key = url.href;
-      const now = (inFlight.get(key) ?? 0) + 1;
-      inFlight.set(key, now);
-      maxInFlight = Math.max(maxInFlight, now);
-      started.set(url.pathname, (started.get(url.pathname) ?? 0) + 1);
-      try {
-        const response = await route.fetch();
-        const hold = holding;
-        if (hold && url.pathname === hold.path) {
-          holding = undefined;
-          hold.held();
-          await hold.released;
-        }
-        await route.fulfill({ response });
-      } catch {
-        // 탭을 닫는 중에는 응답할 곳이 없다.
-      } finally {
-        inFlight.set(key, inFlight.get(key)! - 1);
-      }
-    }
+    routes.handler(answer)
   );
   return {
     maxInFlight: () => maxInFlight,
@@ -47,9 +56,7 @@ async function watchGets(page: Page, under: string) {
     hold(path: string) {
       let held!: () => void;
       const reached = new Promise<void>((resolve) => (held = resolve));
-      let release!: () => void;
-      const released = new Promise<void>((resolve) => (release = resolve));
-      releases.push(release);
+      const { released, release } = routes.hold();
       holding = { path, held, released };
       return {
         /** 그 GET을 붙잡을 때까지(상한 `leadRun`). */
@@ -62,7 +69,8 @@ async function watchGets(page: Page, under: string) {
         release,
       };
     },
-    releaseAll: () => releases.forEach((release) => release()),
+    /** 붙잡은 응답을 모두 풀고 route를 뗀 뒤, 떼기와 모든 처리기의 결과를 저마다 상한 안에서 확인한다(확인된 실패와 끝나지 않은 일을 함께 알린다. 실패는 이 시험의 실패). */
+    end: () => routes.end(leadRun.timeout, "the GET routes"),
   };
 }
 
@@ -146,7 +154,9 @@ test("another tab follows the burst of Events from an initial approval while the
   const watcher = await context.newPage();
   const gets = await watchGets(watcher, api(""));
   const events = await pausableEvents(watcher);
-  try {
+  await withCleanup(async (defer) => {
+    // 시험이 실패해도 붙잡은 응답을 풀고 route를 뗀다.
+    defer(() => gets.end());
     await watcher.goto(`/orgs/${org.id}/agents`);
     await events.ready();
     const team = watcher.getByRole("region", { name: "조직도" });
@@ -169,9 +179,7 @@ test("another tab follows the burst of Events from an initial approval while the
     events.resume();
     await expect(team).toContainText("작업자 2명", leadRun);
     expect(gets.maxInFlight()).toBe(1);
-  } finally {
-    gets.releaseAll();
-  }
+  });
 });
 
 test("another tab editing an agent's copy follows a save elsewhere while its copy responses are slow, keeping its draft and one request in flight", async ({
@@ -196,7 +204,9 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
   const watcher = await context.newPage();
   const gets = await watchGets(watcher, api);
   const events = await pausableEvents(watcher);
-  try {
+  await withCleanup(async (defer) => {
+    // 시험이 실패해도 붙잡은 응답을 풀고 route를 뗀다.
+    defer(() => gets.end());
     await watcher.goto(`/orgs/${org.id}/agents/${leadId}/instructions`);
     await events.ready();
     const section = watcher.getByRole("region", {
@@ -238,9 +248,7 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
     await expect(revisions.first()).toContainText("revision 2");
     await expect(editor).toHaveValue(draft);
     expect(gets.maxInFlight()).toBe(1);
-  } finally {
-    gets.releaseAll();
-  }
+  });
 });
 
 test("after the Event stream drops and reconnects, another tab shows what changed while it was cut off", async ({
@@ -268,7 +276,7 @@ test("after the Event stream drops and reconnects, another tab shows what change
     });
     connection = ws;
   });
-  const first = nextReady();
+  const first = awaitedLater(nextReady());
   await watcher.goto(`/orgs/${org.id}/settings`);
   await first;
   const policy = watcher

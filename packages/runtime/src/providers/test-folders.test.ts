@@ -6,6 +6,7 @@ import { testFolders } from "./test-folders.ts";
 import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
 import { fakeDeclarations } from "../testing.ts";
 import { request } from "./test-support.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. hook을 바꿔 끼워 정리를 시험이 직접 부른다.
 // 폴더·프로그램 정리 자체의 시험은 @babojubot/process의 test-folders.test.ts에 있고, 여기는 프로바이더 연결 맡기기만 본다.
@@ -20,10 +21,14 @@ function folders(options?: { stopTimeoutMs?: number }) {
 }
 
 /**
- * 멈춤 신호를 받아야 끝나는 실행 시도. `stuck`을 주면 신호를 받아도 끝나지 않고, 시험이 `stuck`을 풀어야 끝난다.
+ * 멈춤 신호를 받아야 끝나는 실행 시도. `stuck`이면 신호를 받아도 끝나지 않고, 시험이 `letGo`로 풀어야 끝난다.
  * 끝날 때 그 폴더가 아직 있었는지 `order`에 남긴다.
  */
-function heldProvider(order: string[], root: string, stuck?: Promise<void>) {
+function heldProvider(
+  order: string[],
+  root: string,
+  { stuck = false }: { stuck?: boolean } = {}
+) {
   const end = (): RunResult => {
     order.push(existsSync(root) ? "run ended with folder" : "folder gone");
     return {
@@ -34,9 +39,10 @@ function heldProvider(order: string[], root: string, stuck?: Promise<void>) {
       nextSession: null,
     };
   };
+  const gate = Promise.withResolvers<void>();
   const execute: RuntimeAdapter["execute"] = (_request, { signal }) =>
     stuck
-      ? stuck.then(end)
+      ? gate.promise.then(end)
       : new Promise<RunResult>((resolve) => {
           signal.addEventListener("abort", () =>
             setTimeout(() => resolve(end()), 20)
@@ -44,14 +50,8 @@ function heldProvider(order: string[], root: string, stuck?: Promise<void>) {
         });
   return {
     adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter,
+    letGo: () => gate.resolve(),
   };
-}
-
-/** 시험이 풀 때까지 끝나지 않게 붙잡는 문. */
-function stuckRun() {
-  let letGo!: () => void;
-  const stuck = new Promise<void>((resolve) => (letGo = resolve));
-  return { stuck, letGo };
 }
 
 /**
@@ -84,7 +84,7 @@ it("stops a provider run a failed test left in progress and removes the folder o
   const order: string[] = [];
   const provider = test.ownProvider(heldProvider(order, root));
   // 시험이 실행을 시작한 뒤 결과를 기다리기 전에 단언·시한으로 실패했다.
-  const run = provider.adapter.execute(request(), runOptions());
+  const run = awaitedLater(provider.adapter.execute(request(), runOptions()));
   await test.cleanup();
   expect(order).toEqual(["run ended with folder"]);
   expect(existsSync(root)).toBe(false);
@@ -94,18 +94,20 @@ it("stops a provider run a failed test left in progress and removes the folder o
 it("keeps the folder and fails by name when a provider run does not end after the stop", async () => {
   const test = folders({ stopTimeoutMs: 50 });
   const root = await test.make("test-folders-");
-  const { stuck, letGo } = stuckRun();
   const held: { run?: Promise<RunResult> } = {};
-  onTestFinished(() => endHeldRun(letGo, held, root));
   const order: string[] = [];
-  const provider = test.ownProvider(heldProvider(order, root, stuck));
-  const run = (held.run = provider.adapter.execute(request(), runOptions()));
+  const made = heldProvider(order, root, { stuck: true });
+  onTestFinished(() => endHeldRun(made.letGo, held, root));
+  const provider = test.ownProvider(made);
+  const run = awaitedLater(
+    (held.run = provider.adapter.execute(request(), runOptions()))
+  );
   await expect(test.cleanup()).rejects.toThrow(
     "provider run did not stop within 50 ms"
   );
   expect(existsSync(root)).toBe(true);
   // 남긴 폴더 안에서 실행이 늦게 끝난다.
-  letGo();
+  made.letGo();
   await expect(run).resolves.toMatchObject({ stopReason: "cancelled" });
   expect(order).toEqual(["run ended with folder"]);
 });
@@ -145,19 +147,21 @@ it("owns the runs of providers made by a factory passed around as a value", asyn
 it("owns a provider once even when it is handed to cleanup twice", async () => {
   const test = folders({ stopTimeoutMs: 50 });
   const root = await test.make("test-folders-");
-  const { stuck, letGo } = stuckRun();
   const held: { run?: Promise<RunResult> } = {};
-  onTestFinished(() => endHeldRun(letGo, held, root));
+  const made = heldProvider([], root, { stuck: true });
+  onTestFinished(() => endHeldRun(made.letGo, held, root));
   // owning으로 묶은 factory가 만든 연결을 다시 ownProvider로 감싸도 실행은 정리에 한 번만 맡겨진다.
-  const create = test.owning(() => heldProvider([], root, stuck));
+  const create = test.owning(() => made);
   const provider = test.ownProvider(create());
-  const run = (held.run = provider.adapter.execute(request(), runOptions()));
+  const run = awaitedLater(
+    (held.run = provider.adapter.execute(request(), runOptions()))
+  );
   const failure = await test.cleanup().catch((error: unknown) => error);
   expect(failure).not.toBeInstanceOf(AggregateError);
   expect(failure).toMatchObject({
     message: "provider run did not stop within 50 ms",
   });
-  letGo();
+  made.letGo();
   await expect(run).resolves.toMatchObject({ stopReason: "cancelled" });
 });
 

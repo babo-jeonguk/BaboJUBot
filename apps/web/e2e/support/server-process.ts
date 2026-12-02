@@ -10,7 +10,12 @@ import {
   processAlive,
 } from "@babojubot/process/test-cleanup";
 import { within } from "@babojubot/process/test-support";
-import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
+import {
+  attemptAll,
+  attemptEach,
+  combinedFailure,
+  hasErrorCode,
+} from "@babojubot/contracts";
 
 // E2E가 직접 띄우고 멈추는 서버 프로세스. 공용 서버(e2e/global-setup.ts)와 테스트마다의 자기 서버(isolated-server.ts)가 같이 쓴다.
 // - 제품 폴더와 임시 폴더(TMP)를 새 임시 폴더 하나 안에 만들어 넘긴다. 임시 내장 Postgres(BABOJUBOT_EPHEMERAL_DB)의 dataDir도
@@ -156,9 +161,10 @@ export async function startServerProcess({
         async () => {
           if (child.exitCode === null && child.signalCode === null)
             child.kill("SIGKILL");
-          // 끝나기를 시한 안에 확인하지 못하면 그 이유로 실패를 남긴다(아래 남은 프로세스 확인과 별도로).
+          // 끝나기를 시한 안에 확인하지 못하면 그 이유로 실패를 남긴다(아래 남은 프로세스 확인과 별도로). 자식의 `error`로 거절하면
+          // 그 원인을 남긴다(시작 실패로 이미 받은 같은 오류는 아래에서 한 번만 알린다).
           await within(
-            exited.catch(() => undefined),
+            exited,
             killWaitMs,
             `${label} did not end after SIGKILL`
           );
@@ -227,7 +233,11 @@ export async function startServerProcess({
         )
       );
     else failures.push(...(await attemptEach([removeTemp])));
-    throw combinedFailure(failures, `${label} could not be cleaned up`);
+    // 시작 실패로 받은 오류를 종료 확인이 다시 받았으면(자식의 `error`) 한 번만 알린다.
+    throw combinedFailure(
+      [...new Set(failures)],
+      `${label} could not be cleaned up`
+    );
   }
 
   let stopping: Promise<void> | undefined;
@@ -463,11 +473,13 @@ function lockedPostgresPids(temp: string) {
       pid = Number(readFileSync(file, "utf8").split(/\r?\n/)[0]);
     } catch (error) {
       // 잠금 파일이 없다: 정상 정지했거나 아직 쓰지 않았다. 읽지 못한 것은 남은 Postgres를 모르는 것이라 알린다.
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT") continue;
-      throw new Error(`잠금 파일을 읽지 못했다(${code}): ${file}`, {
-        cause: error,
-      });
+      if (hasErrorCode("ENOENT")(error)) continue;
+      throw new Error(
+        `잠금 파일을 읽지 못했다(${(error as NodeJS.ErrnoException).code}): ${file}`,
+        {
+          cause: error,
+        }
+      );
     }
     if (pid > 0) pids.push(pid);
   }

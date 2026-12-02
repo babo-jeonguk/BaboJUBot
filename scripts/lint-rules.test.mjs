@@ -16,6 +16,29 @@ const repository = path.resolve(
 /** `filePath` 자리에 둔 `code`의 lint 결과 중 `rules`의 메시지(빼면 모든 메시지). 파일은 만들지 않는다. */
 const lint = ruleLinter(repository);
 
+/** `filePath` 자리에 둔 `code`의 `rules` 메시지를 [규칙, 메시지 종류]로. 판정은 문구가 아니라 이 둘로 본다. */
+const idsOf = async (code, filePath, rules) =>
+  (await lint(code, filePath, rules)).map((message) => [
+    message.ruleId,
+    message.messageId,
+  ]);
+
+/**
+ * `filePath` 자리에 둔 `code`의 `rules` 메시지가 정확히 `expected`([규칙, 메시지 종류]의 목록)인지 단언하고 그 메시지들을 돌려준다.
+ * 판정은 종류로 하고, 안내 문구(대안·기준 문서의 절)는 돌려받은 메시지에 따로 단언한다.
+ */
+const reportedAs = async (code, filePath, rules, expected, label) => {
+  const messages = await lint(code, filePath, rules);
+  assert.deepEqual(
+    messages.map((message) => [message.ruleId, message.messageId]),
+    expected,
+    label
+  );
+  return messages;
+};
+/** 같은 [규칙, 메시지 종류]가 `count`번. */
+const times = (count, id) => Array.from({ length: count }, () => id);
+
 /** 시험 코드로 보는 자리들. 규칙은 이 모든 자리에 걸려야 한다. */
 const testPlaces = [
   "apps/server/test/lint-sample.test.ts",
@@ -47,9 +70,13 @@ const removalRules = ["no-restricted-syntax"];
 for (const [shape, code] of Object.entries(folderRemovals))
   test(`test code may not remove a folder by ${shape}`, async () => {
     for (const place of testPlaces) {
-      const [message, ...rest] = await lint(code, place, removalRules);
-      assert.ok(message, `${place}: not reported`);
-      assert.deepEqual(rest, [], place);
+      const [message] = await reportedAs(
+        code,
+        place,
+        removalRules,
+        [["no-restricted-syntax", "restrictedSyntax"]],
+        place
+      );
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(
         message.message,
@@ -65,12 +92,13 @@ test("test code may not import a remover from fs under another name", async () =
     `import { rmSync as wipe } from "fs";\nwipe("dir", { recursive: true });\n`,
     `import { rmdir as drop } from "node:fs";\ndrop("dir", () => {});\n`,
   ]) {
-    const messages = await lint(
+    const messages = await reportedAs(
       code,
       "apps/server/test/lint-sample.test.ts",
-      removalRules
+      removalRules,
+      [["no-restricted-syntax", "restrictedSyntax"]],
+      code
     );
-    assert.equal(messages.length, 1, code);
     assert.match(messages[0].message, /이름 그대로 가져오세요/);
     assert.match(messages[0].message, /CODING_STANDARDS\.md#정리/);
   }
@@ -117,9 +145,13 @@ const scriptPlaces = [
 for (const [shape, code] of Object.entries(folderRemovals))
   test(`a script may not remove a folder by ${shape}`, async () => {
     for (const place of scriptPlaces) {
-      const [message, ...rest] = await lint(code, place, removalRules);
-      assert.ok(message, `${place}: not reported`);
-      assert.deepEqual(rest, [], place);
+      const [message] = await reportedAs(
+        code,
+        place,
+        removalRules,
+        [["no-restricted-syntax", "restrictedSyntax"]],
+        place
+      );
       assert.match(
         message.message,
         /removeFolderWithin\(@babojubot\/process\/test-cleanup\)/
@@ -130,12 +162,13 @@ for (const [shape, code] of Object.entries(folderRemovals))
 
 test("a script may not import a remover from fs under another name", async () => {
   for (const place of scriptPlaces) {
-    const messages = await lint(
+    const messages = await reportedAs(
       `import { rm as remove } from "node:fs/promises";\nawait remove("dir", { recursive: true });\n`,
       place,
-      removalRules
+      removalRules,
+      [["no-restricted-syntax", "restrictedSyntax"]],
+      place
     );
-    assert.equal(messages.length, 1, place);
     assert.match(messages[0].message, /이름 그대로 가져오세요/);
   }
 });
@@ -289,9 +322,11 @@ test("a Playwright fixture may take its dependencies as an empty pattern in test
     );
   // 매개변수가 아닌 빈 분해는 그대로 짚는다.
   for (const place of testPlaces)
-    assert.equal(
-      (await lint("const {} = {};\n", place, ["no-empty-pattern"])).length,
-      1,
+    await reportedAs(
+      "const {} = {};\n",
+      place,
+      ["no-empty-pattern"],
+      times(1, ["no-empty-pattern", "unexpected"]),
       place
     );
 });
@@ -315,9 +350,11 @@ test("a regex may hold a control character only as the NUL-free pattern itself",
     "scripts/lint-sample.mjs",
     ...testPlaces,
   ])
-    assert.equal(
-      (await lint(nulFreeDeclaration, place, controlRegexRules)).length,
-      1,
+    await reportedAs(
+      nulFreeDeclaration,
+      place,
+      controlRegexRules,
+      times(1, ["no-control-regex", "unexpected"]),
       place
     );
 });
@@ -366,9 +403,13 @@ test("test code may not assert real elapsed time", async () => {
   };
   for (const [shape, code] of Object.entries(asserted))
     for (const place of testPlaces) {
-      const [message, ...rest] = await lint(code, place, elapsedRules);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
+      const [message] = await reportedAs(
+        code,
+        place,
+        elapsedRules,
+        [["tests/no-elapsed-time-assertion", "elapsed"]],
+        `${place}: ${shape}`
+      );
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /manualClock/);
       assert.match(message.message, /순서·상태/);
@@ -569,8 +610,13 @@ test("a module double may not look up state the tests swap after an await or in 
   };
   for (const [shape, [double, count]] of Object.entries(late))
     for (const place of testPlaces) {
-      const messages = await lint(mocked(double), place, hoistedRules);
-      assert.equal(messages.length, count, `${place}: ${shape}`);
+      const messages = await reportedAs(
+        mocked(double),
+        place,
+        hoistedRules,
+        times(count, ["tests/hoisted-state-at-call", "late"]),
+        `${place}: ${shape}`
+      );
       // 메시지가 맞는 모양과 기준 문서의 절을 알려 준다.
       assert.match(messages[0].message, /첫 await 전에 칸을 지역 값으로 잡고/);
       assert.match(messages[0].message, /CODING_STANDARDS\.md#정리/);
@@ -637,6 +683,8 @@ test("a module double may not look up state the tests swap after an await or in 
     "a factory declared outside the call": [
       `${hoistedHead}const factory = async (importOriginal) => {\n  const real = await importOriginal();\n  return { ...real, open: async (file) => {\n    await real.open(file);\n    state.seen.push(file);\n  } };\n};\nvi.mock("node:fs/promises", factory);\n`,
       1,
+      // 밖에 선언한 factory는 그 자체를 알린다.
+      "factory",
     ],
     // 모듈 값이 다른 모듈 값을 거쳐도(간접·별칭) 대역 쪽 자리다.
     "a module helper reached through a module function": [
@@ -652,11 +700,15 @@ test("a module double may not look up state the tests swap after an await or in 
       1,
     ],
   };
-  for (const [shape, [code, count]] of Object.entries(otherState))
+  for (const [shape, [code, count, kind = "late"]] of Object.entries(
+    otherState
+  ))
     for (const place of testPlaces)
-      assert.equal(
-        (await lint(code, place, hoistedRules)).length,
-        count,
+      await reportedAs(
+        code,
+        place,
+        hoistedRules,
+        times(count, ["tests/hoisted-state-at-call", kind]),
         `${place}: ${shape}`
       );
   // 판정은 그 파일 안에서만 한다(감독 결정 2026-11-26). 공용 대역 파일은 시험 코드 범위에서 자기 차례에 같은 규칙으로 판정받고, 그
@@ -687,9 +739,11 @@ test("a module double may not look up state the tests swap after an await or in 
   };
   for (const place of testPlaces)
     for (const [shape, [code, count]] of Object.entries(supportCases))
-      assert.equal(
-        (await lint(code, place, hoistedRules)).length,
-        count,
+      await reportedAs(
+        code,
+        place,
+        hoistedRules,
+        times(count, ["tests/hoisted-state-at-call", "late"]),
         `${place}: ${shape}`
       );
   // 칸에 담긴 함수(같은 파일의 묶음)는 도움이라 꺼내 두었다가 await 뒤에 불러도 그 안의 칸 읽기가 걸린다.
@@ -697,10 +751,11 @@ test("a module double may not look up state the tests swap after an await or in 
     const head = `import { vi } from "vitest";\n`;
     const kitHere = (body) =>
       `${head}const faults = vi.hoisted(() => ({ fails: undefined }));\nconst kit = { ${body} };\nvi.mock("node:fs/promises", async (importOriginal) => {\n  const real = await importOriginal();\n  return {\n    ...real,\n    open: async (file) => {\n      const { current } = kit;\n      const handle = await real.open(file);\n      if (current()) throw new Error("failed");\n      return handle;\n    },\n  };\n});\n`;
-    assert.equal(
-      (await lint(kitHere("current: () => faults.fails"), place, hoistedRules))
-        .length,
-      1,
+    await reportedAs(
+      kitHere("current: () => faults.fails"),
+      place,
+      hoistedRules,
+      times(1, ["tests/hoisted-state-at-call", "late"]),
       `${place}: a kit's function in the same file`
     );
     assert.deepEqual(
@@ -712,9 +767,11 @@ test("a module double may not look up state the tests swap after an await or in 
   // 대역 쪽 자리가 쓰는 hoisted 콜백의 지역 칸: 콜백 안의 함수(대역이 부르는 도움)가 읽거나 쓰면 짚는다(감독 결정 2026-11-26).
   const hoistedLocal = `import { vi } from "vitest";\nconst queries = vi.hoisted(() => {\n  let held = false;\n  return {\n    hold: () => {\n      held = true;\n    },\n    query: async () => {\n      if (!held) return;\n      held = false;\n    },\n  };\n});\nvi.mock("m", async () => ({ run: async () => {\n  const { query } = queries;\n  await query();\n} }));\n`;
   for (const place of testPlaces)
-    assert.equal(
-      (await lint(hoistedLocal, place, hoistedRules)).length,
-      3,
+    await reportedAs(
+      hoistedLocal,
+      place,
+      hoistedRules,
+      times(3, ["tests/hoisted-state-at-call", "late"]),
       `${place}: hoisted locals read in its functions`
     );
   // TS로 감싼 그릇·비동기 hoisted도 칸이다(TS 자리만).
@@ -724,9 +781,11 @@ test("a module double may not look up state the tests swap after an await or in 
   };
   for (const [shape, code] of Object.entries(wrapped))
     for (const place of testPlaces.filter((place) => place.endsWith(".ts")))
-      assert.equal(
-        (await lint(code, place, hoistedRules)).length,
-        1,
+      await reportedAs(
+        code,
+        place,
+        hoistedRules,
+        times(1, ["tests/hoisted-state-at-call", "late"]),
         `${place}: ${shape}`
       );
 });
@@ -783,9 +842,11 @@ test("a module double may take the state the tests swap before its first await a
       [],
       `${place}: a let taken as a local value`
     );
-    assert.equal(
-      (await lint(aliasedContainer, place, hoistedRules)).length,
-      1,
+    await reportedAs(
+      aliasedContainer,
+      place,
+      hoistedRules,
+      times(1, ["tests/hoisted-state-at-call", "late"]),
       `${place}: a container aliased inside the double`
     );
   }
@@ -846,9 +907,13 @@ test("test code may not wait a fixed time", async () => {
   };
   for (const [shape, code] of Object.entries(waits))
     for (const place of testPlaces) {
-      const [message, ...rest] = await lint(code, place, waitRules);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
+      const [message] = await reportedAs(
+        code,
+        place,
+        waitRules,
+        [["tests/no-fixed-time-wait", "fixed"]],
+        `${place}: ${shape}`
+      );
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /vi\.waitFor·expect\.poll/);
       assert.match(message.message, /manualClock/);
@@ -907,55 +972,58 @@ test("code outside tests may wait a fixed time", async () => {
 });
 
 test("test code may not abort after a fixed time or count event loop turns as the end of the work", async () => {
-  /** @type {Record<string, [string, RegExp]>} */
+  /** @type {Record<string, [string, string, number?]>} */
   const ordered = {
     // 정해진 시간 뒤 중단.
-    "an abort timer": [
-      `setTimeout(() => cancel.abort(), 50);\n`,
-      /정해진 시간 뒤에 중단/,
-    ],
+    "an abort timer": [`setTimeout(() => cancel.abort(), 50);\n`, "abortAfter"],
     "an abort timer block with a reason": [
       `setTimeout(() => {\n  stop.abort(new Error("stop"));\n}, 100);\n`,
-      /정해진 시간 뒤에 중단/,
+      "abortAfter",
     ],
     "an abort timer with a variable delay": [
       `setTimeout(() => controller.abort(), delay);\n`,
-      /정해진 시간 뒤에 중단/,
+      "abortAfter",
     ],
     // 정해진 횟수만큼 차례 넘기기.
     "a counted zero timer": [
       `for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));\n`,
-      /정해진 횟수/,
+      "turns",
     ],
     "a counted timer without a delay": [
       `for (let i = 0; i < 2; i++) await new Promise((r) => setTimeout(() => r()));\n`,
-      /정해진 횟수/,
+      "turns",
     ],
     "a counted setImmediate block": [
       `for (let i = 0; i < 3; i++) {\n  await new Promise((resolve) => setImmediate(resolve));\n}\n`,
-      /정해진 횟수/,
+      "turns",
     ],
     "counted microtasks": [
       `for (const _ of [1, 2]) await Promise.resolve();\nfor (let i = 0; i < 2; i++) await new Promise((r) => queueMicrotask(r));\nfor (let i = 0; i < 2; i++) await new Promise((r) => process.nextTick(r));\n`,
-      /정해진 횟수/,
+      "turns",
+      3,
     ],
     // 차례 예약도 출처로 본다: 이름을 바꿔 가져온 node:timers의 setImmediate(#266 리뷰 SPEC-2).
     "a counted setImmediate under another name": [
       `import { setImmediate as soon } from "node:timers";\nfor (let i = 0; i < 3; i++) await new Promise((resolve) => soon(resolve));\n`,
-      /정해진 횟수/,
+      "turns",
     ],
     // timers/promises의 차례 넘기기도 횟수를 세면 같다(#266 리뷰 SPEC-4).
     "counted timers/promises turns": [
       `import { setImmediate as soon, scheduler } from "node:timers/promises";\nfor (let i = 0; i < 3; i++) await soon();\nawait scheduler.yield();\nawait scheduler.yield();\n`,
-      /정해진 횟수/,
+      "turns",
+      2,
     ],
   };
-  for (const [shape, [code, kind]] of Object.entries(ordered))
+  for (const [shape, [code, kind, count = 1]] of Object.entries(ordered))
     for (const place of testPlaces) {
-      const messages = await lint(code, place, waitRules);
-      assert.ok(messages.length, `${place}: ${shape} not reported`);
+      const messages = await reportedAs(
+        code,
+        place,
+        waitRules,
+        times(count, ["tests/no-fixed-time-wait", kind]),
+        `${place}: ${shape}`
+      );
       for (const message of messages) {
-        assert.match(message.message, kind, `${place}: ${shape}`);
         // 메시지가 대안과 기준 문서의 절을 알려 준다.
         assert.match(message.message, /신호/);
         assert.match(message.message, /CODING_STANDARDS\.md#순서/);
@@ -964,7 +1032,13 @@ test("test code may not abort after a fixed time or count event loop turns as th
   // 한 반복은 한 번만 알린다.
   const microtasks = ordered["counted microtasks"];
   assert.ok(microtasks, "no counted microtasks case");
-  assert.equal((await lint(microtasks[0], testPlaces[0], waitRules)).length, 3);
+  await reportedAs(
+    microtasks[0],
+    testPlaces[0],
+    waitRules,
+    times(3, ["tests/no-fixed-time-wait", "turns"]),
+    "counted microtasks"
+  );
 });
 
 test("test code may abort on a signal, keep an abort timer as a bound and repeat a turn until a condition holds", async () => {
@@ -985,6 +1059,48 @@ test("test code may abort on a signal, keep an abort timer as a bound and repeat
       assert.deepEqual(await lint(code, place, waitRules), [], code);
 });
 
+test("test code may not reach a fixed wait or counted turns through a computed name, a counting while or a kept options object", async () => {
+  /** @type {Record<string, [string, string]>} */
+  const found = {
+    "a computed waitForTimeout": [
+      `await page["waitForTimeout"](300);\n`,
+      "fixed",
+    ],
+    "a counting while": [
+      `let turn = 0;\nwhile (turn < 3) {\n  await Promise.resolve();\n  turn++;\n}\n`,
+      "turns",
+    ],
+    "a counting while in its condition": [
+      `let left = 3;\nwhile (left-- > 0) await new Promise((r) => setImmediate(r));\n`,
+      "turns",
+    ],
+    "a counting do-while": [
+      `let turn = 0;\ndo {\n  await new Promise((r) => setTimeout(r, 0));\n  turn += 1;\n} while (turn < 2);\n`,
+      "turns",
+    ],
+    "an options object kept in a const": [
+      `const options = { signal: AbortSignal.timeout(200) };\nawait expect(start(options)).rejects.toMatchObject({ name: "TimeoutError" });\n`,
+      "abortAfter",
+    ],
+    "a counter that breaks an endless loop": [
+      `let turn = 0;\nwhile (true) {\n  await Promise.resolve();\n  if (++turn > 3) break;\n}\n`,
+      "turns",
+    ],
+    // 판정 조건 시험: 고정 차례를 for…in으로 세는 것도 같다.
+    "turns counted with for…in": [
+      `for (const _ in { a: 1, b: 2 }) await Promise.resolve();\n`,
+      "turns",
+    ],
+  };
+  for (const [shape, [code, kind]] of Object.entries(found))
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await idsOf(code, place, waitRules),
+        [["tests/no-fixed-time-wait", kind]],
+        `${place}: ${shape}`
+      );
+});
+
 /** 화면 전체 검색 규칙의 메시지만. */
 const locatorRules = ["tests/no-page-wide-locator"];
 
@@ -997,63 +1113,62 @@ const e2ePlaces = [
 const e2eHead = `import type { BrowserContext, Locator, Page } from "@playwright/test";\ndeclare const page: Page;\ndeclare const context: BrowserContext;\ndeclare const area: Locator;\nconst other = await context.newPage();\nexport {};\n`;
 
 test("an E2E may not search the whole page by text or pick by position among page-wide or same-name matches", async () => {
-  /** @type {Record<string, [string, RegExp]>} */
+  /** @type {Record<string, [string, string]>} */
   const found = {
     // 화면 전체에서 글자로 찾기.
-    "page text": [`await page.getByText("대기").click();\n`, /글자로/],
+    "page text": [`await page.getByText("대기").click();\n`, "pageText"],
     "another tab's text": [
       `await other.getByText("조직이 일시정지 중입니다").isVisible();\n`,
-      /글자로/,
+      "pageText",
     ],
     "page text in an or": [
       `await area.or(page.getByText("실패")).waitFor();\n`,
-      /글자로/,
+      "pageText",
     ],
     // 화면 전체 검색에서 순서로 고르기.
     "page role first": [
       `await page.getByRole("link", { name: "설정" }).first().click();\n`,
-      /화면 전체에서 찾은/,
+      "pagePosition",
     ],
     "page filter last": [
       `await page.getByRole("status").filter({ hasText: "불러오는 중" }).last().waitFor();\n`,
-      /화면 전체에서 찾은/,
+      "pagePosition",
     ],
     "page locator nth": [
       `await page.locator("[data-author]").nth(1).click();\n`,
-      /화면 전체에서 찾은/,
+      "pagePosition",
     ],
     // 이름·글자로 찾은 것 중 순서로 고르기(영역 안이어도).
     "area text first": [
       `await area.getByText("실행 시도 완료").first().waitFor();\n`,
-      /이름·글자로 찾은/,
+      "namePosition",
     ],
     "area named role nth": [
       `await area.getByRole("button", { name: "취소" }).nth(1).click();\n`,
-      /이름·글자로 찾은/,
+      "namePosition",
     ],
     "area label last": [
       `await area.getByLabel("제목").last().fill("x");\n`,
-      /이름·글자로 찾은/,
+      "namePosition",
     ],
     "a text filter then first": [
       `await area.getByRole("listitem").filter({ hasText: "완료" }).first().click();\n`,
-      /이름·글자로 찾은/,
+      "namePosition",
     ],
     "an and after a named match": [
       `await area.getByRole("link", { name: /^실행 시도/ }).and(area.locator("a")).first().click();\n`,
-      /이름·글자로 찾은/,
+      "namePosition",
     ],
   };
   for (const [shape, [code, kind]] of Object.entries(found))
     for (const place of e2ePlaces) {
-      const [message, ...rest] = await lint(
+      const [message] = await reportedAs(
         e2eHead + code,
         place,
-        locatorRules
+        locatorRules,
+        [["tests/no-page-wide-locator", kind]],
+        `${place}: ${shape}`
       );
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, kind, shape);
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /영역|ID/);
       assert.match(message.message, /CODING_STANDARDS\.md#화면/);
@@ -1128,15 +1243,19 @@ test("test code may not wait or call a failing cleanup in finally", async () => 
   };
   /** @type {Array<[string, Record<string, string>, RegExp]>} */
   const kinds = [
-    ["await", awaited, /onTestFinished/],
-    ["sync", thrown, /이미 사라진 대상/],
+    ["awaited", awaited, /onTestFinished/],
+    ["thrown", thrown, /이미 사라진 대상/],
   ];
   for (const [kind, shapes, pattern] of kinds)
     for (const [shape, code] of Object.entries(shapes))
       for (const place of testPlaces) {
-        const [message, ...rest] = await lint(code, place, finallyRules);
-        assert.ok(message, `${place}: ${shape} not reported`);
-        assert.deepEqual(rest, [], `${place}: ${shape}`);
+        const [message] = await reportedAs(
+          code,
+          place,
+          finallyRules,
+          [["tests/no-cleanup-in-finally", kind]],
+          `${place}: ${shape}`
+        );
         // 메시지가 원래 실패를 가리는 까닭, 대안과 기준 문서의 절을 알려 준다.
         assert.match(
           message.message,
@@ -1203,10 +1322,13 @@ test("a shared cleanup hook may not stop at the first failing cleanup", async ()
   };
   for (const [shape, code] of Object.entries(shapes))
     for (const place of testPlaces) {
-      const [message, ...rest] = await lint(code, place, skippedCleanupRules);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.equal(message.messageId, "skipped", shape);
+      const [message] = await reportedAs(
+        code,
+        place,
+        skippedCleanupRules,
+        [["tests/no-skipped-cleanup", "skipped"]],
+        `${place}: ${shape}`
+      );
       assertCleanupAdvice(message);
     }
 });
@@ -1230,10 +1352,13 @@ test("catching every cleanup in one try still skips the later ones", async () =>
   };
   for (const [shape, code] of Object.entries(shapes))
     for (const place of testPlaces) {
-      const [message, ...rest] = await lint(code, place, skippedCleanupRules);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.equal(message.messageId, "caught", shape);
+      const [message] = await reportedAs(
+        code,
+        place,
+        skippedCleanupRules,
+        [["tests/no-skipped-cleanup", "caught"]],
+        `${place}: ${shape}`
+      );
       assert.match(message.message, /한 try…catch/);
       assertCleanupAdvice(message);
     }
@@ -1241,25 +1366,59 @@ test("catching every cleanup in one try still skips the later ones", async () =>
 
 test("cleanup hooks are told by where they come from, and the same check covers a hook's helper and a fixture", async () => {
   const shapes = {
-    "a Vitest hook under another name": `import { afterAll as atLast } from "vitest";\natLast(async () => {\n  await server.close();\n  await model.close();\n});\n`,
-    "a node:test hook under another name": `import { after as atEnd } from "node:test";\natEnd(async () => {\n  await server.close();\n  await model.close();\n});\n`,
-    "node:test's default export": `import nodeTest from "node:test";\nnodeTest.after(async () => {\n  await server.close();\n  await model.close();\n});\n`,
+    "a Vitest hook under another name": [
+      `import { afterAll as atLast } from "vitest";\natLast(async () => {\n  await server.close();\n  await model.close();\n});\n`,
+      "skipped",
+    ],
+    "a node:test hook under another name": [
+      `import { after as atEnd } from "node:test";\natEnd(async () => {\n  await server.close();\n  await model.close();\n});\n`,
+      "skipped",
+    ],
+    "node:test's default export": [
+      `import nodeTest from "node:test";\nnodeTest.after(async () => {\n  await server.close();\n  await model.close();\n});\n`,
+      "skipped",
+    ],
     // 저장소 지원 파일이 넓혀 다시 내보낸 Playwright test(apps/web/e2e/support/shared-settings-run/fixture.ts).
-    "a Playwright test a support file re-exports": `import { test } from "./fixture.ts";\ntest.afterAll(async () => {\n  await server.stop();\n  await relays.close();\n});\n`,
-    "a test extended in the same file": `import { test as base } from "@playwright/test";\nconst settingsTest = base.extend({});\nsettingsTest.afterEach(async () => {\n  await server.stop();\n  await relays.close();\n});\n`,
-    "Promises that each close a server, in a loop": `afterEach(async () => {\n  for (const server of servers.splice(0))\n    await new Promise((resolve, reject) =>\n      server.close((error) => (error ? reject(error) : resolve()))\n    );\n});\n`,
+    "a Playwright test a support file re-exports": [
+      `import { test } from "./fixture.ts";\ntest.afterAll(async () => {\n  await server.stop();\n  await relays.close();\n});\n`,
+      "skipped",
+    ],
+    "a test extended in the same file": [
+      `import { test as base } from "@playwright/test";\nconst settingsTest = base.extend({});\nsettingsTest.afterEach(async () => {\n  await server.stop();\n  await relays.close();\n});\n`,
+      "skipped",
+    ],
+    "Promises that each close a server, in a loop": [
+      `afterEach(async () => {\n  for (const server of servers.splice(0))\n    await new Promise((resolve, reject) =>\n      server.close((error) => (error ? reject(error) : resolve()))\n    );\n});\n`,
+      "skipped",
+    ],
     // hook만 부르는 같은 파일 함수 한 단계.
-    "a helper only the hook calls": `async function finish() {\n  await server.close();\n  await model.close();\n}\nafterAll(async () => {\n  await finish();\n});\n`,
-    "a helper given as the hook": `const finish = async () => {\n  await server.close();\n  await model.close();\n};\nafterEach(finish);\n`,
+    "a helper only the hook calls": [
+      `async function finish() {\n  await server.close();\n  await model.close();\n}\nafterAll(async () => {\n  await finish();\n});\n`,
+      "skipped",
+    ],
+    "a helper given as the hook": [
+      `const finish = async () => {\n  await server.close();\n  await model.close();\n};\nafterEach(finish);\n`,
+      "skipped",
+    ],
     // fixture의 use 뒤 정리도 hook과 같다.
-    "cleanups after use in a Playwright fixture": `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  servers: async ({ page }, provide) => {\n    await provide(page);\n    await server.close();\n    await model.close();\n  },\n});\n`,
-    "a fixture given with options": `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  servers: [\n    async ({ page }, use) => {\n      await use(page);\n      try {\n        await server.close();\n        await model.close();\n      } catch (error) {\n        failures.push(error);\n      }\n    },\n    { auto: true },\n  ],\n});\n`,
+    "cleanups after use in a Playwright fixture": [
+      `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  servers: async ({ page }, provide) => {\n    await provide(page);\n    await server.close();\n    await model.close();\n  },\n});\n`,
+      "skipped",
+    ],
+    "a fixture given with options": [
+      `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  servers: [\n    async ({ page }, use) => {\n      await use(page);\n      try {\n        await server.close();\n        await model.close();\n      } catch (error) {\n        failures.push(error);\n      }\n    },\n    { auto: true },\n  ],\n});\n`,
+      "caught",
+    ],
   };
-  for (const [shape, code] of Object.entries(shapes))
+  for (const [shape, [code, kind]] of Object.entries(shapes))
     for (const place of testPlaces) {
-      const [message, ...rest] = await lint(code, place, skippedCleanupRules);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
+      const [message] = await reportedAs(
+        code,
+        place,
+        skippedCleanupRules,
+        [["tests/no-skipped-cleanup", kind]],
+        `${place}: ${shape}`
+      );
       assertCleanupAdvice(message);
     }
 });
@@ -1363,10 +1522,13 @@ test("test code may not ignore the error of process.kill", async () => {
   };
   for (const [shape, [code, kind]] of Object.entries(shapes))
     for (const place of testPlaces) {
-      const [message, ...rest] = await lint(code, place, killErrorRules);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.equal(message.messageId, kind, shape);
+      const [message] = await reportedAs(
+        code,
+        place,
+        killErrorRules,
+        [["tests/no-ignored-kill-error", kind]],
+        `${place}: ${shape}`
+      );
       // 메시지가 이유, 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /EPERM/);
       assert.match(
@@ -1410,7 +1572,7 @@ const closeErrorRules = ["tests/no-ignored-close-error"];
 const typedPlaces = testPlaces.filter((place) => place.endsWith(".ts"));
 
 test("test code may not fulfil a Promise with the error of a Node server's close", async () => {
-  /** @type {Record<string, [string, string[]]>} */
+  /** @type {Record<string, [string, string[], number?]>} */
   const shapes = {
     // 열리지 않았거나 이미 닫힌 서버면 오류 객체로 이행한다.
     "resolve given to close": [
@@ -1446,12 +1608,18 @@ test("test code may not fulfil a Promise with the error of a Node server's close
     "servers from a typed list": [
       `import http from "node:http";\nimport type { Server } from "node:net";\nconst servers: http.Server[] = [];\nconst wires: { server: Server }[] = [];\nfor (const wire of wires.splice(0)) await new Promise((resolve) => wire.server.close(resolve));\nawait attemptAll(servers.map((server) => () => new Promise((resolve) => server.close(resolve))));\n`,
       typedPlaces,
+      2,
     ],
   };
-  for (const [shape, [code, places]] of Object.entries(shapes))
+  for (const [shape, [code, places, count = 1]] of Object.entries(shapes))
     for (const place of places) {
-      const messages = await lint(code, place, closeErrorRules);
-      assert.ok(messages.length > 0, `${place}: ${shape} not reported`);
+      const messages = await reportedAs(
+        code,
+        place,
+        closeErrorRules,
+        times(count, ["tests/no-ignored-close-error", "dropped"]),
+        `${place}: ${shape}`
+      );
       for (const message of messages) {
         // 메시지가 이유, 대안과 기준 문서의 절을 알려 준다.
         assert.match(message.message, /Promise가 이행/);
@@ -1462,9 +1630,12 @@ test("test code may not fulfil a Promise with the error of a Node server's close
     }
   const typedList = shapes["servers from a typed list"];
   assert.ok(typedList, "no typed list case");
-  assert.equal(
-    (await lint(typedList[0], typedPlaces[0], closeErrorRules)).length,
-    2
+  await reportedAs(
+    typedList[0],
+    typedPlaces[0],
+    closeErrorRules,
+    times(2, ["tests/no-ignored-close-error", "dropped"]),
+    "the typed list"
   );
 });
 
@@ -1520,9 +1691,13 @@ test("test code may not mark a test as expected to fail", async () => {
   };
   for (const [shape, code] of Object.entries(shapes))
     for (const place of testPlaces) {
-      const [message, ...rest] = await lint(code, place, expectedFailureRules);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
+      const [message] = await reportedAs(
+        code,
+        place,
+        expectedFailureRules,
+        [["tests/no-expected-failure", "expected"]],
+        `${place}: ${shape}`
+      );
       // 메시지가 까닭, 대안(따로 돌린 실행의 종료 코드·고유 문구)과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /어떤 이유로 실패해도/);
       assert.match(message.message, /runPlaywright/);
@@ -1545,6 +1720,43 @@ test("test code may fail on purpose through other values and check a failure by 
       assert.deepEqual(await lint(code, place, expectedFailureRules), [], code);
 });
 
+test("test code may not mark a test as unfinished", async () => {
+  const shapes = {
+    // node:test의 todo 시험은 실패해도 실행이 통과한다.
+    "a node:test todo option": `import { test } from "node:test";\ntest("saves", { todo: true }, async () => {\n  await save();\n});\n`,
+    "a node:test todo reason": `import { test } from "node:test";\ntest("saves", { todo: "later" }, async () => {\n  await save();\n});\n`,
+    "a node:test describe todo": `import { describe } from "node:test";\ndescribe("saving", { todo: true }, () => {});\n`,
+    "node:test test.todo": `import { test } from "node:test";\ntest.todo("saves", async () => {\n  await save();\n});\n`,
+    "node:test it.todo under another name": `import { it as check } from "node:test";\ncheck.todo("saves", async () => {\n  await save();\n});\n`,
+    "node:test t.todo()": `import { test } from "node:test";\ntest("saves", async (t) => {\n  t.todo("later");\n  await save();\n});\n`,
+    "a node:test todo option kept in a const": `import { test } from "node:test";\nconst options = { todo: true };\ntest("saves", options, async () => {\n  await save();\n});\n`,
+    "a node:test subtest todo option": `import { test } from "node:test";\ntest("saves", async (t) => {\n  await t.test("first", { todo: true }, async () => {\n    await save();\n  });\n});\n`,
+    // Vitest·Playwright의 미완성 표시는 시험을 돌리지 않고 지나간다.
+    "Vitest it.todo": `it.todo("saves");\n`,
+    "Vitest test.todo imported": `import { test } from "vitest";\ntest.todo("saves");\n`,
+    "Playwright test.fixme": `import { test } from "@playwright/test";\ntest.fixme("saves", async () => {\n  await save();\n});\n`,
+    "Playwright test.fixme in the body": `import { test } from "@playwright/test";\ntest("saves", async () => {\n  test.fixme(true, "later");\n  await save();\n});\n`,
+  };
+  for (const [shape, code] of Object.entries(shapes))
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await idsOf(code, place, expectedFailureRules),
+        [["tests/no-expected-failure", "unfinished"]],
+        `${place}: ${shape}`
+      );
+  const allowed = [
+    `import { test } from "node:test";\ntest("saves", { todo: false, timeout: 1000 }, async () => {\n  await save();\n});\n`,
+    `const todo = [];\ntodo.push(1);\nexport function mark(t) {\n  return t.todo;\n}\n`,
+  ];
+  for (const code of allowed)
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await idsOf(code, place, expectedFailureRules),
+        [],
+        code
+      );
+});
+
 /** 시험 사이 상태 규칙의 메시지만. */
 const stateRules = ["tests/no-state-between-tests"];
 
@@ -1565,22 +1777,53 @@ test("test code may not pass state from one test to another", async () => {
     "serial mode": `test.describe.configure({ mode: "serial" });\ntest("a", () => {});\n`,
     "a serial group": `test.describe.serial("steps", () => {\n  test("a", () => {});\n});\n`,
   };
-  /** @type {Array<[string, Record<string, string>, RegExp]>} */
+  /** @type {Array<[string, Record<string, string>]>} */
   const kinds = [
-    ["shared", shared, /다른 시험이 대입한 값/],
-    ["serial", serial, /차례대로 묶습니다/],
+    ["shared", shared],
+    ["serial", serial],
   ];
-  for (const [kind, shapes, pattern] of kinds)
+  for (const [kind, shapes] of kinds)
     for (const [shape, code] of Object.entries(shapes))
       for (const place of testPlaces) {
-        const [message, ...rest] = await lint(code, place, stateRules);
-        assert.ok(message, `${place}: ${shape} not reported`);
-        assert.deepEqual(rest, [], `${place}: ${shape}`);
-        assert.match(message.message, pattern, `${kind}: ${shape}`);
+        const [message] = await reportedAs(
+          code,
+          place,
+          stateRules,
+          [["tests/no-state-between-tests", kind]],
+          `${place}: ${shape}`
+        );
         // 메시지가 혼자 돌릴 때 실패하는 까닭, 대안과 기준 문서의 절을 알려 준다.
         assert.match(message.message, /beforeEach·fixture/, shape);
         assert.match(message.message, /CODING_STANDARDS\.md#격리/);
       }
+});
+
+test("test code may not share a value two tests set only when it is missing, or read a value before setting it", async () => {
+  const shared = {
+    "a lazy value set with ??=": `let server;\ntest("a", async () => {\n  server ??= await start();\n  await server.get();\n});\ntest("b", async () => {\n  server ??= await start();\n  await server.get();\n});\n`,
+    "a lazy value set with ||=": `let server;\ntest("a", async () => {\n  server ||= await start();\n  await server.get();\n});\ntest("b", async () => {\n  server ||= await start();\n  await server.get();\n});\n`,
+    "a lazy value set with = and ??": `let server;\ntest("a", async () => {\n  server = server ?? (await start());\n  await server.get();\n});\ntest("b", async () => {\n  server = server ?? (await start());\n  await server.get();\n});\n`,
+    "a lazy value set with = and ||": `let server;\ntest("a", async () => {\n  server = server || (await start());\n  await server.get();\n});\ntest("b", async () => {\n  server = server || (await start());\n  await server.get();\n});\n`,
+    "a lazy value set under if": `let server;\ntest("a", async () => {\n  if (!server) server = await start();\n  await server.get();\n});\ntest("b", async () => {\n  if (!server) server = await start();\n  await server.get();\n});\n`,
+  };
+  for (const [shape, code] of Object.entries(shared))
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await idsOf(code, place, stateRules),
+        [
+          ["tests/no-state-between-tests", "shared"],
+          ["tests/no-state-between-tests", "shared"],
+        ],
+        `${place}: ${shape}`
+      );
+  // 대입하기 전에 읽는 시험은 다른 시험이 남긴 값을 읽는다.
+  const readFirst = `let last;\ntest("a", () => {\n  expect(last).toBeUndefined();\n  last = 1;\n});\ntest("b", () => {\n  last = 2;\n  expect(last).toBe(2);\n});\n`;
+  for (const place of testPlaces)
+    assert.deepEqual(
+      await idsOf(readFirst, place, stateRules),
+      [["tests/no-state-between-tests", "shared"]],
+      place
+    );
 });
 
 test("test code may prepare state in hooks and keep each test's own values", async () => {
@@ -1591,6 +1834,8 @@ test("test code may prepare state in hooks and keep each test's own values", asy
     `let server;\nbeforeAll(async () => {\n  server = await start();\n});\nafterAll(() => server.close());\nit("a", async () => {\n  await server.get();\n});\nit("b", async () => {\n  await server.get();\n});\n`,
     // 시험마다 자기 서버를 대입하고 afterEach가 닫고 비운다. 도움 함수가 대입하는 시험도 같다.
     `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nasync function session() {\n  t = await startTestServer();\n  return t;\n}\nit("a", async () => {\n  t = await startTestServer();\n  await t.get();\n});\nit("b", async () => {\n  await session();\n  await t.get();\n});\n`,
+    // 본문 안 콜백의 맨 위에서 먼저 그냥 대입하는 시험도 자기 값을 쓴다.
+    `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nit("a", async () => {\n  await withCleanup(async () => {\n    t = await start();\n    await t.get();\n  });\n});\nit("b", async () => {\n  t = await start();\n  await t.get();\n});\n`,
     // 시험이 남긴 것을 afterEach가 쓴다(본문이 끝난 뒤 보내기).
     `let sendLate;\ntest.afterEach(() => {\n  sendLate?.();\n  sendLate = undefined;\n});\ntest("a", async () => {\n  sendLate = () => send();\n});\n`,
     // 시험 안의 변수, 한 시험이 쓰고 읽는 바깥 변수, 다른 모드.
@@ -1648,11 +1893,13 @@ const fixtureAssertions = {
 for (const [shape, code] of Object.entries(fixtureAssertions))
   test(`test code may not build data with ${shape}`, async () => {
     for (const place of typedTestPlaces) {
-      const [message, ...rest] = fixtureMessages(
-        await lint(code, place, fixtureRules)
+      const messages = fixtureMessages(await lint(code, place, fixtureRules));
+      assert.deepEqual(
+        messages.map((message) => [message.ruleId, message.messageId]),
+        [["no-restricted-syntax", "restrictedSyntax"]],
+        place
       );
-      assert.ok(message, `${place}: not reported`);
-      assert.deepEqual(rest, [], place);
+      const [message] = messages;
       // 메시지가 이유와 대안(satisfies·완전한 값·좁은 매개변수 타입)을 알려 준다.
       assert.match(message.message, /필드/);
       assert.match(message.message, /satisfies T/);
@@ -1740,14 +1987,31 @@ const envChanges = {
   "a renamed destructured env from globalThis": `const { env: variables } = globalThis.process;\nconst name = "SETTING";\ndelete variables[name];\n`,
   "a variable holding process.env": `const env = process.env;\nReflect.set(env, "SETTING", "1");\n`,
   "a variable holding process": `const proc = process;\nproc.env.SETTING = "1";\n`,
+  // 대입 자리가 되는 다른 문법: 반복의 대상, 구조 분해 대입.
+  "a for-of target": `for (process.env.SETTING of ["1"]) break;\n`,
+  "a for-in target": `for (process.env.SETTING in { a: 1 }) break;\n`,
+  "an array destructuring target": `[process.env.SETTING] = ["1"];\n`,
+  "an object destructuring target": `({ value: process.env.SETTING } = { value: "1" });\n`,
+  // process 자신의 env 속성을 바꾸는 호출.
+  "Reflect.set on process": `Reflect.set(process, "env", {});\n`,
+  "Reflect.deleteProperty on process": `Reflect.deleteProperty(process, "env");\n`,
+  "Object.defineProperty on process": `Object.defineProperty(process, "env", { value: {} });\n`,
+  "Object.defineProperties on process": `Object.defineProperties(process, { env: { value: {} } });\n`,
+  "Object.assign on process": `Object.assign(process, { env: {} });\n`,
+  // 판정 조건 시험: 여러 항목을 한 번에 정의하는 호출.
+  "Object.defineProperties on env": `Object.defineProperties(process.env, { SETTING: { value: "1" } });\n`,
 };
 
 for (const [shape, code] of Object.entries(envChanges))
   test(`test code may not change process.env with ${shape}`, async () => {
     for (const place of testPlaces) {
-      const [message, ...rest] = await lint(code, place, envRules);
-      assert.ok(message, `${place}: not reported`);
-      assert.deepEqual(rest, [], place);
+      const [message] = await reportedAs(
+        code,
+        place,
+        envRules,
+        [["tests/no-process-env-change", "change"]],
+        place
+      );
       // 메시지가 이유와 대안(stub과 복원, 자식 환경, globalSetup이 넘기는 값)을 알려 준다.
       assert.match(message.message, /원래 값을 잃고/);
       assert.match(message.message, /vi\.stubEnv/);
@@ -1777,6 +2041,8 @@ test("test code may read process.env, stub it, build a child's environment from 
     `const { argv } = process;\nargv[0] = "node";\ndelete argv[1];\n`,
     // 바꾸지 않는 메서드는 계산된 이름이어도 짚지 않는다.
     `export const keys = Object["keys"](process.env);\nexport const has = Reflect["has"](process.env, "PATH");\n`,
+    // process의 다른 속성을 바꾸거나 env를 읽기만 하는 호출.
+    `Reflect.set(process, "exitCode", 1);\nObject.assign(process, { title: "x" });\nexport const env = Reflect.get(process, "env");\n`,
     // 새 값을 다시 받은 변수는 더는 process.env가 아니다.
     `let env = process.env;\nenv = { ...env };\nenv.SETTING = "1";\n`,
   ];
@@ -1823,25 +2089,52 @@ const e2eOnly = `import type { Locator } from "@playwright/test";\ndeclare const
 
 test("tests may not leave a promise unawaited, drop it with void, or hand an async function to a callback that ignores its result", async () => {
   const found = {
-    "an unawaited resolves assertion": `expect(reply).resolves.toBe(1);\n`,
-    "an unawaited rejects assertion": `expect(reply).rejects.toThrow("x");\n`,
-    "an unawaited poll": `expect.poll(() => 1).toBe(1);\n`,
-    "background work left running": `work();\n`,
-    "a then without a failure handler": `reply.then((value) => value + 1);\n`,
-    "work dropped with void": `void work();\n`,
-    "an assertion dropped with void": `void expect(reply).resolves.toBe(1);\n`,
-    "an async request handler": `http.createServer(async (_req, res) => {\n  await work();\n  res.end();\n});\n`,
-    "an async listener": `process.once("beforeExit", async () => {\n  await work();\n});\n`,
+    "an unawaited resolves assertion": [
+      `expect(reply).resolves.toBe(1);\n`,
+      ["@typescript-eslint/no-floating-promises", "floating"],
+    ],
+    "an unawaited rejects assertion": [
+      `expect(reply).rejects.toThrow("x");\n`,
+      ["@typescript-eslint/no-floating-promises", "floating"],
+    ],
+    "an unawaited poll": [
+      `expect.poll(() => 1).toBe(1);\n`,
+      ["@typescript-eslint/no-floating-promises", "floating"],
+    ],
+    "background work left running": [
+      `work();\n`,
+      ["@typescript-eslint/no-floating-promises", "floating"],
+    ],
+    "a then without a failure handler": [
+      `reply.then((value) => value + 1);\n`,
+      ["@typescript-eslint/no-floating-promises", "floating"],
+    ],
+    "work dropped with void": [
+      `void work();\n`,
+      ["@typescript-eslint/no-floating-promises", "floating"],
+    ],
+    "an assertion dropped with void": [
+      `void expect(reply).resolves.toBe(1);\n`,
+      ["@typescript-eslint/no-floating-promises", "floating"],
+    ],
+    "an async request handler": [
+      `http.createServer(async (_req, res) => {\n  await work();\n  res.end();\n});\n`,
+      ["@typescript-eslint/no-misused-promises", "voidReturnArgument"],
+    ],
+    "an async listener": [
+      `process.once("beforeExit", async () => {\n  await work();\n});\n`,
+      ["@typescript-eslint/no-misused-promises", "voidReturnArgument"],
+    ],
   };
-  for (const [shape, code] of Object.entries(found))
+  for (const [shape, [code, id]] of Object.entries(found))
     for (const place of promisePlaces) {
-      const [message, ...rest] = await lint(
+      await reportedAs(
         promiseHead(place) + code,
         place,
-        promiseRules
+        promiseRules,
+        [id],
+        `${place}: ${shape}`
       );
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
     }
   // Playwright의 web-first 단언을 기다리지 않은 모양.
   for (const place of promisePlaces.filter(isE2E))
@@ -1850,13 +2143,13 @@ test("tests may not leave a promise unawaited, drop it with void, or hand an asy
       `expect(status).not.toBeVisible();\n`,
       `void expect(status).toBeChecked();\n`,
     ]) {
-      const [message, ...rest] = await lint(
+      await reportedAs(
         promiseHead(place) + e2eOnly + code,
         place,
-        promiseRules
+        promiseRules,
+        [["@typescript-eslint/no-floating-promises", "floating"]],
+        `${place}: ${code}`
       );
-      assert.ok(message, `${place}: ${code} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${code}`);
     }
 });
 
@@ -1899,7 +2192,7 @@ test("tests may await, return, collect or later await a promise and hand failure
 const droppedRules = ["tests/no-dropped-rejection"];
 const droppedHead = `declare const p: Promise<number>;\ndeclare const failures: unknown[];\nexport {};\n`;
 
-test("tests may not drop the rejection of a promise they do not wait for with an empty handler", async () => {
+test("tests may not end a rejection handler normally without looking at the error it got", async () => {
   const found = {
     "an empty catch": `p.catch(() => {});\n`,
     "an empty catch dropped with void": `void p.catch(() => {});\n`,
@@ -1914,27 +2207,185 @@ test("tests may not drop the rejection of a promise they do not wait for with an
     "a declared empty function": `function ignore() {}\np.catch(ignore);\n`,
     "a catch on a promise another function keeps": `export function keep(q: Promise<number>) {\n  q.catch(() => {});\n  failures.push(q);\n}\n`,
     "a catch on a promise only an inner function returns": `export function keep(q: Promise<number>) {\n  q.catch(() => {});\n  return () => {\n    return q;\n  };\n}\n`,
+    // 값으로 써도 같다: 처리기가 받은 오류를 보지 않고 정상으로 끝나면 모든 거절이 그 값이 된다.
+    "a used catch returning undefined": `export const value = await p.catch(() => undefined);\n`,
+    "a catch turning every rejection into a value": `export const value = await p.catch(() => "aborted");\n`,
+    "a caught value kept in a variable that is read": `const settled = p.catch(() => 0);\nexport const value = await settled;\n`,
+    // 오류를 받지 않은 채 다른 일을 하거나, 받은 오류를 로그로만 남겨도 같다.
+    "a catch calling something without the error": `declare function look(): void;\nawait p.catch(() => {\n  look();\n});\n`,
+    "a catch that only logs the error": `p.catch((error: unknown) => {\n  console.warn(error);\n});\n`,
+    "a catch that logs the error and returns a value": `export const value = await p.catch((error: unknown) => {\n  console.warn(error);\n  return 0;\n});\n`,
+    // try/catch의 catch 절도 같다.
+    "an empty catch clause": `export async function read() {\n  try {\n    await p;\n  } catch {}\n}\n`,
+    "a catch clause calling something without the error": `declare function look(): void;\nexport async function read() {\n  try {\n    await p;\n  } catch (error) {\n    look();\n  }\n}\n`,
+    "a catch clause returning a value": `export async function read() {\n  try {\n    return await p;\n  } catch {\n    return 0;\n  }\n}\n`,
+    // 받은 오류를 조건으로만 묻고 다시 던지지 않으면 어느 길이든 정상으로 끝나, 물은 종류 밖의 거절도 이행이 된다(#307 변경분 점검).
+    "a catch that asks the kind and returns": `declare function missing(error: unknown): boolean;\np.catch((error: unknown) => {\n  if (missing(error)) return;\n});\n`,
+    "a catch that turns each kind into a value": `declare function missing(error: unknown): boolean;\nexport const value = await p.catch((error: unknown) => (missing(error) ? "missing" : "other"));\n`,
+    "a catch clause that asks the kind and returns": `declare function missing(error: unknown): boolean;\nexport async function read() {\n  try {\n    return await p;\n  } catch (error) {\n    if (missing(error)) return 0;\n    return 1;\n  }\n}\n`,
+    // console에 남기는 글 안에서 다른 호출로 읽어도 로그로만 남긴 것이다.
+    "a catch that logs the error through a call": `declare function codeOf(error: unknown): string;\np.catch((error: unknown) => {\n  console.warn(\`failed: \${codeOf(error)}\`);\n});\n`,
+    // 오류를 통째로 받지 않고 구조 분해로 받으면 받은 오류를 다시 던지지 못해, 꺼낸 칸 밖의 거절이 정상으로 끝난다(#307 외부 리뷰 2회차 TH-6).
+    "a catch clause taking the error apart": `export async function read() {\n  try {\n    await p;\n  } catch ({ code }) {\n    if (code === "ENOENT") return;\n  }\n}\n`,
+    "a catch taking the error apart": `export const value = await p.catch(({ code }: { code?: string }) => code);\n`,
+    "a catch clause taking the error apart and throwing anew": `export async function read() {\n  try {\n    await p;\n  } catch ({ code }) {\n    if (code === "ENOENT") return;\n    throw new Error(String(code));\n  }\n}\n`,
   };
   for (const [shape, code] of Object.entries(found))
     for (const place of testPlaces) {
-      const [message, ...rest] = await lint(
+      const [message] = await reportedAs(
         droppedHead + code,
         place,
-        droppedRules
+        droppedRules,
+        [["tests/no-dropped-rejection", "dropped"]],
+        `${place}: ${shape}`
       );
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /awaitedLater/);
       assert.match(message.message, /CODING_STANDARDS\.md#단언/);
     }
 });
 
-test("tests may use a caught value, handle the error, or mark a promise they hand back for a later wait", async () => {
+// Playwright의 `behavior: "ignoreErrors"`는 떼어 낸 route 처리기가 그 뒤 낸 오류를 Playwright가 버리게 한다. 오류를 버리는 일을 시험
+// 코드에서 라이브러리 옵션으로 옮긴 것이라 같은 종류다(#307 외부 리뷰 2회차 SPEC-2). Playwright가 선언한 메서드인지는 타입으로 보고,
+// 옵션은 글자 그대로 적은 "wait"·"default"만 받는다(그 밖의 값·변수·펼친 객체·계산한 이름은 판정할 수 없다).
+test("an E2E may not have Playwright drop the errors of the handlers it takes off", async () => {
+  const found = {
+    "a page dropping handler errors": `await page.unrouteAll({ behavior: "ignoreErrors" });\n`,
+    "a context dropping handler errors": `await context.unrouteAll({ behavior: "ignoreErrors" });\n`,
+    "another tab dropping handler errors": `await other.unrouteAll({ behavior: "ignoreErrors" });\n`,
+    "a quoted option name": `await page.unrouteAll({ "behavior": "ignoreErrors" });\n`,
+    "a bracket call": `await page["unrouteAll"]({ behavior: "ignoreErrors" });\n`,
+    "listeners taken off dropping their errors": `await page.removeAllListeners("request", { behavior: "ignoreErrors" });\n`,
+    "a behavior from a variable": `declare const behavior: "wait" | "ignoreErrors";\nawait page.unrouteAll({ behavior });\n`,
+    "options from a variable": `const options = { behavior: "wait" } as const;\nawait page.unrouteAll(options);\n`,
+    "spread options": `const options = { behavior: "wait" } as const;\nawait page.unrouteAll({ ...options });\n`,
+    "a computed option name": `declare const key: "behavior";\nawait page.unrouteAll({ [key]: "wait" });\n`,
+  };
+  for (const [shape, code] of Object.entries(found))
+    for (const place of e2ePlaces) {
+      const [message] = await reportedAs(
+        e2eHead + code,
+        place,
+        droppedRules,
+        [["tests/no-dropped-rejection", "handlerErrorsDropped"]],
+        `${place}: ${shape}`
+      );
+      // 메시지가 대안과 기준 문서의 절을 알려 준다.
+      assert.match(message.message, /wait/);
+      assert.match(message.message, /CODING_STANDARDS\.md#단언/);
+    }
   const allowed = [
-    // 값으로 쓴다.
-    `export const value = await p.catch(() => undefined);\nexport const text = await p.catch(() => "");\n`,
-    `export const later = p.catch(() => 0);\n`,
+    `await page.unrouteAll();\n`,
+    `await page.unrouteAll({ behavior: "wait" });\n`,
+    `await context.unrouteAll({ "behavior": "default" });\n`,
+    `await page.unroute("**/api/**");\n`,
+    // Playwright가 선언하지 않은 같은 이름의 메서드는 Playwright 옵션이 아니다.
+    `declare const fake: { unrouteAll(options: { behavior: string }): Promise<void> };\nawait fake.unrouteAll({ behavior: "ignoreErrors" });\n`,
+  ];
+  for (const code of allowed)
+    for (const place of e2ePlaces)
+      assert.deepEqual(
+        await idsOf(e2eHead + code, place, droppedRules),
+        [],
+        `${place}: ${code}`
+      );
+});
+
+test("tests may not drop a rejection through an unread variable, a chain, an awaited empty handler or a handler that throws only in one branch", async () => {
+  const found = {
+    "a catch kept in a variable nobody reads": `const _chain = p.catch(() => {});\n`,
+    "an empty catch in the middle of a chain": `p.catch(() => {}).then(() => 1);\n`,
+    "an awaited empty catch in the middle of a chain": `await p.catch(() => {}).then(() => 1);\n`,
+    "an awaited empty catch whose result is dropped": `await p.catch(() => {});\n`,
+    "an awaited waitUntil with an empty catch": `import { vi } from "vitest";\nawait vi.waitUntil(() => true).catch(() => {});\n`,
+    "a void around an awaited empty catch": `void (await p.catch(() => {}));\n`,
+    "an empty catch assigned to a let nobody reads": `let _chain;\n_chain = p.catch(() => {});\n`,
+  };
+  for (const [shape, code] of Object.entries(found))
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await idsOf(droppedHead + code, place, droppedRules),
+        [["tests/no-dropped-rejection", "dropped"]],
+        `${place}: ${shape}`
+      );
+  // 던지지 않는 길이 그 밖의 거절을 이행으로 바꾼다. 값으로 써도 같다. 넘길 것을 확인해 return하고 마지막 문에서 다시 던지는 모양만 받는다.
+  const oneBranch = {
+    "a catch rethrowing in one branch": `p.catch((error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
+    "a then failure handler rethrowing in one branch": `p.then(undefined, (error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
+    // 넘기는 길의 조건이 받은 오류를 부정으로 보면 이름 붙인 것 밖의 모든 거절을 넘긴다.
+    "a return under a negated check of the error": `p.catch((error: unknown) => {\n  if (!(error instanceof TypeError)) return;\n  throw error;\n});\n`,
+    "a used value of a catch rethrowing in one branch": `export const value = await p.catch((error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
+    // 넘기는 조건이 받은 오류를 보지 않으면 그 동안의 모든 거절을 넘긴다.
+    "a return under a condition that does not read the error": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\np.catch((error: unknown) => {\n  if (stopping) return;\n  throw error;\n});\n`,
+    // try/catch의 catch 절도 같다.
+    "a catch clause rethrowing in one branch": `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (error instanceof TypeError) throw error;\n  }\n}\n`,
+    // 판정할 수 있는 모양은 받은 오류를 그 자리에서 종류로 확인한 조건 하나다. 다른 조건과의 `||`, const에 담은 확인(부정이든 긍정이든),
+    // 겹친 if 안의 return, 오류 문구 확인은 판정할 수 없다.
+    "a return under an error check or another condition": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\np.catch((error: unknown) => {\n  if (error instanceof TypeError || stopping) return;\n  throw error;\n});\n`,
+    "a return under a const that negates an error check": `p.catch((error: unknown) => {\n  const ignored = !(error instanceof TypeError);\n  if (ignored) return;\n  throw error;\n});\n`,
+    "a return under a const that names the kind": `p.catch((error: unknown) => {\n  const missing = (error as { code?: string }).code === "ENOENT";\n  if (missing) return;\n  throw error;\n});\n`,
+    "a nested return before the last throw": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\np.catch((error: unknown) => {\n  if (stopping) {\n    if (error instanceof TypeError) return;\n  }\n  throw error;\n});\n`,
+    "a return under a check of the message text": `p.catch((error: unknown) => {\n  if ((error as Error).message.includes("timed out")) return;\n  throw error;\n});\n`,
+    "a catch clause passing under a condition that does not read the error": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\nexport async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (stopping) return;\n    throw error;\n  }\n}\n`,
+    // 오류를 받는 호출이라도 이 파일에 정의·선언·import한 판정이 아니면(전역 변환, 메서드) 종류 확인이 아니다. 비교 대상은 비어 있지
+    // 않은 글자뿐이다(`code == null`은 code 없는 모든 오류를 넘긴다).
+    "a return under a conversion of the error": `p.catch((error: unknown) => {\n  if (String(error)) return;\n  throw error;\n});\n`,
+    "a return under a method call taking the error": `p.catch((error: unknown) => {\n  if (failures.push(error)) return;\n  throw error;\n});\n`,
+    "a return when the error has no code": `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code == null) return;\n  throw error;\n});\n`,
+    "a rethrow only when the error has a code": `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code != null) throw error;\n});\n`,
+    // 받은 오류를 자기 자신과 견주면 언제나 참이라 종류 확인이 아니다(#307 외부 리뷰 2회차 TH-5).
+    "a return under a comparison of the error with itself": `p.catch((error: unknown) => {\n  if (error === error) return;\n  throw error;\n});\n`,
+    "a rethrow under a comparison of the error with itself": `p.catch((error: unknown) => {\n  if (error !== error) throw error;\n});\n`,
+  };
+  for (const [shape, code] of Object.entries(oneBranch))
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await idsOf(droppedHead + code, place, droppedRules),
+        [["tests/no-dropped-rejection", "oneBranch"]],
+        `${place}: ${shape}`
+      );
+  const allowed = [
+    // 기대한 한 종류만 넘기고 나머지는 마지막 문에서 다시 던진다.
+    `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code === "ENOENT") return;\n  throw error;\n});\n`,
+    // 종류는 이름·판정 호출로도 확인한다. 넘기는 길은 값을 돌려줘도 된다.
+    `export const value = await p.catch((error: unknown) => {\n  if ((error as Error).name === "AbortError") return "aborted";\n  throw error;\n});\n`,
+    `declare function aborted(error: unknown): boolean;\nexport const value = await p.catch((error: unknown) => {\n  if (aborted(error)) return "aborted";\n  throw error;\n});\n`,
+    // 감싼 오류(`cause`)를 판정 호출에 넘기거나, 오류를 받는 호출의 값을 글자와 견줘도 종류 확인이다.
+    `declare function hasCode(...codes: string[]): (error: unknown) => boolean;\np.catch((error: unknown) => {\n  if (hasCode("EPERM")((error as Error).cause)) return;\n  throw error;\n});\n`,
+    `declare function codeOf(error: unknown): string | undefined;\np.catch((error: unknown) => {\n  if (codeOf(error) === "ESRCH") return;\n  throw error;\n});\n`,
+    // 반복 안의 catch 절은 확인한 종류에서 다음 차례로 넘어가도 된다.
+    `export async function read() {\n  for (const _ of [1, 2]) {\n    try {\n      await p;\n    } catch (error) {\n      if (error instanceof TypeError) continue;\n      throw error;\n    }\n  }\n}\n`,
+    // 모든 길에서 던지면 오류를 읽지 않아도 거절을 이행으로 바꾸지 않는다.
+    `p.catch(() => {\n  throw new Error("timed out");\n});\n`,
+    // 받은 오류를 값으로 넘겨 단언한다.
+    `export const outcome = await p.then(\n  () => undefined,\n  (error: unknown) => error\n);\n`,
+    // catch 절도 기대한 한 종류만 넘기고 마지막 문에서 다시 던지면 된다. 던지지 않고 처리하는 catch 절은 이 판정이 아니다.
+    `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if ((error as { code?: string }).code === "ENOENT") return;\n    throw error;\n  }\n}\n`,
+    `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    failures.push(error);\n  }\n}\n`,
+    // 마지막 문이 늘 다시 던지면 그 앞의 조건부 throw는 던지지 않는 길을 만들지 않는다.
+    `p.catch((error: unknown) => {\n  if (Math.random() > 0.5) throw error;\n  throw new Error("wrapped", { cause: error });\n});\n`,
+    // 넘길 것을 이름 붙인 조건의 부정에서 다시 던져도 된다. 던지지 않는 길은 그 종류를 확인한 길이다. catch 뒤의 코드도 그대로 돈다.
+    `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code !== "ENOENT") throw error;\n});\n`,
+    `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (!(error instanceof TypeError)) throw error;\n  }\n  await p;\n}\n`,
+    `export async function read(expected: unknown) {\n  try {\n    await p;\n  } catch (error) {\n    if (expected === undefined || (error !== expected && !(error instanceof Error && error.cause === expected))) throw error;\n  }\n}\n`,
+    // 글자 목록의 includes로 종류를 확인해도 된다.
+    `declare function endingOf(error: unknown): string;\np.catch((error: unknown) => {\n  if (["stopped: SIGKILL", "stopped: SIGTERM"].includes(endingOf(error))) return;\n  throw error;\n});\n`,
+    // 알려진 오류 목록에 그 오류 자신이 있는지 보는 것은 그 오류와의 `===`와 같다.
+    `declare const injected: unknown[];\np.catch((error: unknown) => {\n  if (injected.includes(error)) return;\n  throw error;\n});\n`,
+    // 한 종류를 넘기고 나머지는 받은 오류째 남기면 본 것이다.
+    `declare function missing(error: unknown): boolean;\np.catch((error: unknown) => {\n  if (missing(error)) return;\n  failures.push(error);\n});\n`,
+  ];
+  for (const code of allowed)
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await idsOf(droppedHead + code, place, droppedRules),
+        [],
+        `${place}: ${code}`
+      );
+});
+
+test("tests may handle the error they catch or mark a promise they hand back for a later wait", async () => {
+  const allowed = [
     // 오류를 받아 남기거나 다시 던진다.
     `p.catch((error: unknown) => {\n  failures.push(error);\n});\n`,
     `p.catch((error: unknown) => {\n  throw new Error("failed", { cause: error });\n});\n`,
@@ -1942,6 +2393,10 @@ test("tests may use a caught value, handle the error, or mark a promise they han
     // 같은 Promise를 그대로 돌려줘 나중에 기다리게 한다(awaitedLater).
     `export function awaitedLater<T>(promise: Promise<T>) {\n  promise.catch(() => {});\n  return promise;\n}\n`,
     `export const mark = <T,>(promise: Promise<T>) => {\n  promise.catch(() => {});\n  return promise;\n};\n`,
+    // 돌려주는 객체에 같은 Promise를 넣어도 부른 쪽이 그 거절을 받는다.
+    `export function watch(q: Promise<number>) {\n  let settled = false;\n  const done = () => {\n    settled = true;\n  };\n  q.then(done, done);\n  return { q, settled: () => settled };\n}\n`,
+    // 오류를 남기고 실패 코드로 프로세스를 끝내면 정상으로 끝나지 않는다.
+    `p.then(undefined, (error: unknown) => {\n  console.error("failed", error);\n  process.exit(1);\n});\n`,
     // 실패를 받지 않는 finally.
     `p.finally(() => {});\n`,
   ];
@@ -2103,19 +2558,34 @@ test("an E2E may not assert a UI state it read once from a locator", async () =>
   };
   for (const [shape, [code, method, matcher]] of Object.entries(found))
     for (const place of e2ePlaces) {
-      const [message, ...rest] = await lint(
+      const [message] = await reportedAs(
         oneShotHead + code,
         place,
-        oneShotRules
+        oneShotRules,
+        [["tests/no-one-shot-ui-read", "once"]],
+        `${place}: ${shape}`
       );
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
       assert.match(message.message, new RegExp(`${method}\\(\\)`), shape);
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, new RegExp(matcher), shape);
       assert.match(message.message, /expect\.poll/);
       assert.match(message.message, /CODING_STANDARDS\.md#화면/);
     }
+});
+
+test("an E2E may not assert a UI state it read once and handed to a then callback", async () => {
+  const found = {
+    "an expression callback": `await box.count().then((n) => expect(n).toBe(3));\n`,
+    "a block callback": `await box.isChecked().then((checked) => {\n  expect(checked).toBe(true);\n});\n`,
+    "a destructured callback parameter": `await box.allTextContents().then(([first]) => expect(first).toBe("저장"));\n`,
+  };
+  for (const [shape, code] of Object.entries(found))
+    for (const place of e2ePlaces)
+      assert.deepEqual(
+        await idsOf(oneShotHead + code, place, oneShotRules),
+        [["tests/no-one-shot-ui-read", "once"]],
+        `${place}: ${shape}`
+      );
 });
 
 test("an E2E may wait with web-first assertions, compare against a value read before an action, and read inside a retried block", async () => {
@@ -2147,41 +2617,44 @@ test("an E2E may wait with web-first assertions, compare against a value read be
 });
 
 test("test code may not end a start on a fixed time or count event loop turns in a row", async () => {
-  /** @type {Record<string, [string, RegExp]>} */
+  /** @type {Record<string, [string, string]>} */
   const found = {
     // 중단 시한의 이유로 거절되기를 기대한다.
     "an expected timeout": [
       `await expect(server.start(AbortSignal.timeout(200))).rejects.toMatchObject({ name: "TimeoutError" });\n`,
-      /정해진 시간 뒤에 중단/,
+      "abortAfter",
     ],
     "an expected abort in an options object": [
       `await expect(run({ signal: AbortSignal.timeout(50) })).rejects.toThrow(/AbortError/);\n`,
-      /정해진 시간 뒤에 중단/,
+      "abortAfter",
     ],
     "a timed signal kept in a const": [
       `const signal = AbortSignal.timeout(100);\nawait expect(server.start(signal)).rejects.toHaveProperty("name", "TimeoutError");\n`,
-      /정해진 시간 뒤에 중단/,
+      "abortAfter",
     ],
     "assert.rejects with the abort's name": [
       `await assert.rejects(server.start(AbortSignal.timeout(200)), { name: "AbortError" });\n`,
-      /정해진 시간 뒤에 중단/,
+      "abortAfter",
     ],
     // 잇달아 차례 넘기기.
     "two zero timers in a row": [
       `await new Promise((r) => setTimeout(r, 0));\nawait new Promise((r) => setTimeout(r, 0));\n`,
-      /정해진 횟수/,
+      "turns",
     ],
     "mixed turns in a block": [
       `{\n  await Promise.resolve();\n  await new Promise((r) => setImmediate(r));\n  await new Promise((r) => process.nextTick(r));\n}\n`,
-      /정해진 횟수/,
+      "turns",
     ],
   };
   for (const [shape, [code, kind]] of Object.entries(found))
     for (const place of testPlaces) {
-      const [message, ...rest] = await lint(code, place, waitRules);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, kind, shape);
+      const [message] = await reportedAs(
+        code,
+        place,
+        waitRules,
+        [["tests/no-fixed-time-wait", kind]],
+        `${place}: ${shape}`
+      );
       assert.match(message.message, /신호/);
       assert.match(message.message, /CODING_STANDARDS\.md#순서/);
     }
@@ -2217,22 +2690,179 @@ const jsPromisePlaces = [
 ];
 const jsPromiseHead = `import assert from "node:assert/strict";\nimport { describe, test } from "node:test";\nasync function work() {}\n`;
 
-test("JS tests may not leave a promise unawaited either, while node:test's own test calls stay as they are", async () => {
-  const found = [
-    `work();\n`,
-    `void work();\n`,
-    `assert.rejects(work());\n`,
-    `process.once("beforeExit", async () => {\n  await work();\n});\n`,
+/** 다른 기다림보다 먼저 만든 Promise 규칙(타입 정보)의 메시지만. */
+const markRules = ["tests/no-unmarked-later-await"];
+
+test("tests may not make a promise, wait for something else and only then wait for it, unless they mark it with awaitedLater", async () => {
+  const found = {
+    "an exit event taken before another wait": `import { once } from "node:events";\nimport { spawn } from "node:child_process";\nconst child = spawn("node");\nconst exited = once(child, "exit");\nawait work();\nawait exited;\n`,
+    "a promise kept while a loop waits": `const answer = reply.then((n) => n);\nfor (const _ of [1, 2]) await work();\nawait answer;\n`,
+    "a promise only a later callback waits for": `const answer = work();\nconst later = async () => {\n  await answer;\n};\nawait work();\nawait later();\n`,
+    "a let assigned before another wait": `let answer: Promise<void> | undefined;\nanswer = work();\nawait work();\nawait answer;\n`,
+    "a promise that can reject": `import { EventEmitter } from "node:events";\nconst emitter = new EventEmitter();\nconst settled = new Promise<void>((resolve, reject) => {\n  emitter.once("done", resolve);\n  emitter.once("error", reject);\n});\nawait work();\nawait settled;\n`,
+    "inside a function": `export async function run() {\n  const first = work();\n  await work();\n  await first;\n}\n`,
+    // 함수 안에서 넘기지 않고 나중에 도는 콜백(정리 등)만 기다리면 그 사이의 거절은 처리기가 없다.
+    "a promise only a cleanup step waits for": `export function start(defer: (step: () => Promise<void>) => void) {\n  const exited = work();\n  defer(async () => {\n    await exited;\n  });\n}\n`,
+    "a module promise only a later function waits for": `const started = work();\nexport const stop = async () => {\n  await started;\n};\n`,
+    // 결과를 받지 않는 호출의 인자로 넣는 것은 넘김이 아니다.
+    "a promise passed to a call that does not take its result": `const answer = work();\nconst seen = (value: unknown) => value !== undefined;\nseen(answer);\nawait work();\nawait answer;\n`,
+    "a promise checked with expect before another wait": `const answer = work();\nexpect(answer).toBeDefined();\nawait work();\nawait answer;\n`,
+    // 구조 분해한 이름, 거절할 수 있는 withResolvers도 같다.
+    "a destructured promise": `const [answer] = [work()];\nawait work();\nawait answer;\n`,
+    "a withResolvers whose reject is handed out": `const settle = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => settle.reject(new Error("exit")));\nawait work();\nawait settle.promise;\n`,
+    "a destructured withResolvers with its reject": `const { promise, reject } = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => reject(new Error("exit")));\nawait work();\nawait promise;\n`,
+    // reject가 없어도 resolve에 거절될 수 있는 값(thenable일 수 있는 값)을 넘기거나, 무엇을 넘길지 모르는 자리에 resolve를 넘기거나,
+    // 실행기가 나머지 인수로 reject까지 받으면 거절될 수 있다.
+    "a gate resolved with a promise that can reject": `const gate = new Promise<void>((resolve) => resolve(work()));\nawait work();\nawait gate;\n`,
+    "a gate whose executor takes the rest of its arguments": `const gate = new Promise<void>((...settle) => process.once("beforeExit", () => settle[1](new Error("exit"))));\nawait work();\nawait gate;\n`,
+    "a gate whose resolve goes to a callback that may pass anything": `declare function later(callback: (...values: any[]) => void): void;\nconst gate = new Promise<void>((resolve) => later(resolve));\nawait work();\nawait gate;\n`,
+    // object·{}처럼 무엇이든 담는 타입은 thenable이 아님을 증명하지 못한다. function 실행기는 arguments로 reject에 닿는다.
+    "a gate resolved with an open object": `declare function make(): object;\nconst gate = new Promise<object>((resolve) => resolve(make()));\nawait work();\nawait gate;\n`,
+    "a gate whose function executor reaches its reject through arguments": `const gate = new Promise<void>(function (resolve) {\n  process.once("beforeExit", () => arguments[1](new Error("exit")));\n  process.once("exit", () => resolve());\n});\nawait work();\nawait gate;\n`,
+    "a withResolvers resolved with a promise": `const gate = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => gate.resolve(work()));\nawait work();\nawait gate.promise;\n`,
+    "a destructured withResolvers resolved with a promise": `const { promise, resolve } = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => resolve(work()));\nawait work();\nawait promise;\n`,
+    // 값을 넘긴 Promise.resolve는 그 값의 거절을 따른다.
+    "a resolved promise of a promise": `const answer = Promise.resolve(work());\nawait work();\nawait answer;\n`,
+    // 자기 생성자를 둔 하위 클래스는 실행기를 어떻게 부르는지 모른다.
+    "a subclass with its own constructor": `class Watched extends Promise<void> {\n  constructor(executor: (resolve: () => void, reject: (error: unknown) => void) => void) {\n    super(executor);\n  }\n}\nlet release = () => {};\nconst gate = new Watched((resolve) => (release = resolve));\nawait work();\nrelease();\nawait gate;\n`,
+    // 받은 Promise도 함수가 시작할 때 만든 것과 같다.
+    "a promise parameter waited after another wait": `export async function expectExit(exited: Promise<void>) {\n  await work();\n  await exited;\n}\n`,
+    // 다른 값이 먼저 이행할 수 있는 race는 그 Promise의 뒤 거절을 보지 않는다(awaitedLater의 기다림 판정과 같다).
+    "a race another value may win": `const answer = work();\nawait Promise.race([answer, work()]);\nawait work();\n`,
+    // 한 분기에서만 넘기면 다른 길에서는 넘기지 않은 채 다른 것을 기다린다.
+    "a hand-over in one branch": `const answer = work();\nif (Math.random() > 0.5) await answer;\nawait work();\nawait answer;\n`,
+    // 기다린 것은 대입의 결과가 아니라 다른 값이다.
+    "a let assigned beside another wait": `let answer: Promise<void> | undefined;\nawait [(answer = work())];\nawait work();\nawait answer;\n`,
+    // 돌려주는 객체에 넣어도 그 전에 다른 것을 기다리면 그 사이는 처리기가 없다. 객체를 기다리는 것은 그 속성을 기다리는 것이 아니다.
+    "a promise returned in an object after another wait": `export async function start() {\n  const exited = work();\n  await work();\n  return { exited };\n}\n`,
+    "a promise put in an awaited object": `const answer = work();\nawait { answer };\nawait work();\nawait answer;\n`,
+    // if·조건식이 양쪽에서 넘겨도, 조건 안에서 먼저 기다리거나 한쪽이 먼저 다른 것을 기다리면 그 사이는 처리기가 없다.
+    "a wait in the condition of an if that hands over on both sides": `const answer = work();\nif ((await reply) > 0) await answer;\nelse await answer;\n`,
+    "a wait in the condition of a conditional that hands over on both sides": `const answer = work();\nexport const seen = (await reply) > 0 ? await answer : await answer;\n`,
+    "one side waits for something else first": `const answer = work();\nif (Math.random() > 0.5) {\n  await work();\n  await answer;\n} else await answer;\n`,
+    // 같은 파일의 함수는 몸으로 본다: 받은 Promise를 담아 두기만 하면 넘김이 아니다. 함수 타입만 있는 콜백은 무엇을 하는지 모른다.
+    "a same-file function that keeps the promise": `const tasks: Promise<void>[] = [];\nfunction remember(task: Promise<void>) {\n  tasks.push(task);\n}\nconst answer = work();\nremember(answer);\nawait work();\nawait Promise.all(tasks);\n`,
+    "a callback parameter typed as a function": `export async function run(hold: (p: Promise<void>) => void) {\n  const answer = work();\n  hold(answer);\n  await work();\n  await answer;\n}\n`,
+  };
+  for (const [shape, code] of Object.entries(found))
+    for (const place of promisePlaces)
+      assert.deepEqual(
+        await idsOf(promiseHead(place) + code, place, markRules),
+        [["tests/no-unmarked-later-await", "unmarked"]],
+        `${place}: ${shape}`
+      );
+  // JS 시험도 타입 정보로 본다.
+  assert.deepEqual(
+    await idsOf(
+      `import { once } from "node:events";\nimport { spawn } from "node:child_process";\nconst child = spawn("node");\nconst exited = once(child, "exit");\nawait once(child, "spawn");\nawait exited;\n`,
+      "scripts/live/processes.test.mjs",
+      markRules
+    ),
+    [["tests/no-unmarked-later-await", "unmarked"]]
+  );
+  const allowed = [
+    `const a = work();\nconst b = work();\nawait Promise.all([a, b]);\nawait work();\n`,
+    `import { awaitedLater } from "@babojubot/process/test-cleanup";\nconst a = awaitedLater(work());\nawait work();\nawait a;\n`,
+    // 거절할 수 없는 gate: 실행기가 reject를 받지 않고 resolve만 밖에 넘긴다.
+    `let release = () => {};\nconst gate = new Promise<void>((resolve) => {\n  release = resolve;\n});\nawait work();\nrelease();\nawait gate;\n`,
+    `const held: { release?: () => void } = {};\nconst gate = new Promise<void>((resolve) => (held.release = resolve));\nawait work();\nawait gate;\n`,
+    `const count = 1;\nawait work();\nexport const total = count + 1;\n`,
+    // 같은 함수에서 넘긴 뒤에는 콜백이 다시 기다려도 된다. 표시한 것, 거절할 수 없는 gate도 콜백이 기다려도 된다.
+    `export function start(defer: (step: () => Promise<void>) => void) {\n  const exited = work();\n  defer(async () => {\n    await exited;\n  });\n  return exited;\n}\n`,
+    `import { awaitedLater } from "@babojubot/process/test-cleanup";\nexport function start(defer: (step: () => Promise<void>) => void) {\n  const exited = awaitedLater(work());\n  defer(async () => {\n    await exited;\n  });\n}\n`,
+    `export function start(defer: (step: () => Promise<void>) => void) {\n  let release = () => {};\n  const gate = new Promise<void>((resolve) => (release = resolve));\n  defer(async () => {\n    release();\n    await gate;\n  });\n}\n`,
+    // reject를 쓰지 않는 withResolvers는 거절할 수 없는 gate다.
+    `const gate = Promise.withResolvers<void>();\nawait work();\ngate.resolve();\nawait gate.promise;\n`,
+    `const { promise, resolve } = Promise.withResolvers<void>();\nawait work();\nresolve();\nawait promise;\n`,
+    // 결과를 받는 호출(Promise.all, expect(…).rejects)로 넘긴 뒤에는 다른 것을 기다려도 된다.
+    `const answer = work();\nconst both = Promise.all([answer, work()]);\nawait both;\n`,
+    // allSettled는 결과로 받고, 다른 값이 거절만 하는 race(시한)는 그 Promise로 끝난다.
+    `const answer = work();\nawait Promise.allSettled([answer, work()]);\nawait work();\n`,
+    `const answer = work();\nawait Promise.race([answer, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 1000))]);\nawait work();\n`,
+    // 결과를 받는 호출에 그 자리에서 넘긴 콜백이 돌려주면 그 호출이 받은 것이다.
+    `const answer = work();\nawait expect(() => answer).rejects.toThrow("x");\nawait work();\n`,
+    // reject를 받지 않는 실행기는 거절할 수 없다(실행기가 동기로 던지는 것만 빼고).
+    `const stuck = new Promise<void>(() => {\n  work();\n});\nawait work();\nawait stuck;\n`,
+    `const closed = new Promise<void>((resolve) => process.once("beforeExit", () => resolve()));\nawait work();\nawait closed;\n`,
+    // thenable이 아님이 타입으로 증명되는 값으로만 이행해도 거절할 수 없다(값을 넘기는 콜백 자리의 첫 인수 타입도 같다).
+    `const code = new Promise<number>((resolve) => process.once("beforeExit", () => resolve(1)));\nawait work();\nawait code;\n`,
+    `declare function later(callback: (code: number) => void): void;\nconst code = new Promise<number>((resolve) => later(resolve));\nawait work();\nawait code;\n`,
+    // 반복의 몸 안에서 만들고 넘기면 그 몸 안에서는 한 길이다.
+    `for (const n of [1, 2]) {\n  const answer = work();\n  await answer;\n  await work();\n}\n`,
+    // if와 else가 모두 넘기면 그 if가 넘긴 것이다.
+    `const answer = work();\nif (Math.random() > 0.5) await expect(answer).rejects.toThrow("x");\nelse await answer;\nawait work();\n`,
+    // then이 함수가 아닌 속성은 Promise가 아니다.
+    `type Scene = { then?: "hold" | "stop" };\nexport async function start(scene: Scene) {\n  await work();\n  return scene;\n}\n`,
+    // 거절만 하는 시한은 const에 담아도 시한이고, race에 넣은 시한 자신도 넘긴 것이다(시한은 경주를 끝내려고만 있다).
+    `const expired = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("late")), 1000));\nconst answer = work();\nawait Promise.race([answer, expired]);\nawait work();\n`,
+    // Promise의 실행기는 그 자리에서 돈다.
+    `export function unless<T>(until: Promise<T>) {\n  return new Promise<T>((resolve, reject) => {\n    until.then(resolve, reject);\n  });\n}\n`,
+    // 받은 Promise를 다른 기다림보다 먼저 넘기면 된다.
+    `export async function both(exited: Promise<void>) {\n  await Promise.all([exited, work()]);\n  await work();\n}\n`,
+    // 값 없이 이행한 Promise는 거절할 수 없다.
+    `let pending = Promise.resolve();\nawait work();\nawait pending;\npending = Promise.resolve();\n`,
+    // 생성자를 두지 않은 Promise 하위 클래스의 gate는 전역 Promise의 실행기를 그대로 쓴다.
+    `class Watched extends Promise<void> {}\nlet release = () => {};\nconst gate = new Watched((resolve) => (release = resolve));\nawait work();\nrelease();\nawait gate;\n`,
+    // 대입한 그 자리에서 기다리면 넘겨받은 것이다.
+    `let answer: Promise<void> | undefined;\nawait (answer = work());\nawait work();\nawait answer;\n`,
+    // 돌려주는 객체(화살표 함수의 몸 포함)에 넣으면 부른 쪽에 넘긴 것이다. 부른 쪽이 받은 이름을 다시 본다.
+    `export function start(defer: (step: () => Promise<void>) => void) {\n  const exited = work();\n  defer(async () => {\n    await exited;\n  });\n  return { exited, other: 1 };\n}\n`,
+    `export const start = () => {\n  const exited = work();\n  const later = () => exited;\n  return { done: { exited }, later } as const;\n};\n`,
+    `export const start = (made: Promise<void>) => ({ made });\n`,
+    // 실행기가 아무것도 받지 않고 아무것도 하지 않으면 끝나지 않는 Promise다. 거절할 수 없다.
+    `const stuck = new Promise<void>(() => undefined);\nawait work();\nawait Promise.race([stuck, work()]);\n`,
+    `const stuck = new Promise<void>(() => {});\nawait work();\nawait Promise.race([stuck, work()]);\n`,
   ];
-  for (const code of found)
+  for (const code of allowed)
+    for (const place of promisePlaces)
+      assert.deepEqual(
+        await idsOf(promiseHead(place) + code, place, markRules),
+        [],
+        `${place}: ${code}`
+      );
+  // 저장소에서 선언한 메서드가 Promise 타입으로 받는 인자도 같다.
+  assert.deepEqual(
+    await idsOf(
+      `import { testFolders } from "@babojubot/process/testing";\ndeclare function work(): Promise<void>;\nconst owner = testFolders();\nconst held = work();\nawait owner.within(held, 10, "the held work");\nawait work();\n`,
+      "apps/server/test/main.test.ts",
+      markRules
+    ),
+    []
+  );
+  // 저장소의 도움이 Promise 타입으로 받는 인자는 어느 자리든 넘긴 것이다. 그 도움은 자기 파일에서 같은 검사를 받는다.
+  assert.deepEqual(
+    await idsOf(
+      `import { heldOrEnded } from "./support.ts";\ndeclare function work(): Promise<void>;\nconst held = work();\nawait heldOrEnded(work(), held, "the held work");\nawait work();\nawait held;\n`,
+      "apps/server/test/main.test.ts",
+      markRules
+    ),
+    []
+  );
+});
+
+test("JS tests may not leave a promise unawaited either, while node:test's own test calls stay as they are", async () => {
+  /** @type {Array<[string, [string, string]]>} */
+  const found = [
+    [`work();\n`, ["@typescript-eslint/no-floating-promises", "floating"]],
+    [`void work();\n`, ["@typescript-eslint/no-floating-promises", "floating"]],
+    [
+      `assert.rejects(work());\n`,
+      ["@typescript-eslint/no-floating-promises", "floating"],
+    ],
+    [
+      `process.once("beforeExit", async () => {\n  await work();\n});\n`,
+      ["@typescript-eslint/no-misused-promises", "voidReturnArgument"],
+    ],
+  ];
+  for (const [code, id] of found)
     for (const place of jsPromisePlaces) {
-      const [message, ...rest] = await lint(
+      await reportedAs(
         jsPromiseHead + code,
         place,
-        promiseRules
+        promiseRules,
+        [id],
+        `${place}: ${code}`
       );
-      assert.ok(message, `${place}: ${code} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${code}`);
     }
   const allowed = `await work();\nawait assert.rejects(work());\ntest("runs", async () => {\n  await work();\n});\ndescribe("group", () => {\n  test("inside", () => {});\n});\n`;
   for (const place of jsPromisePlaces)
@@ -2273,6 +2903,15 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
     ],
     "a const only chained": [
       `${laterImport}${laterHead}const later = awaitedLater(p);\nlater.then(() => 1);\n`,
+      "notAwaited",
+    ],
+    // 돌려주지 않은 객체 식에 넣기, 객체를 기다리기는 기다림이 아니다.
+    "a const put in an object kept": [
+      `${laterImport}${laterHead}const later = awaitedLater(p);\nexport const kept = { later };\n`,
+      "notAwaited",
+    ],
+    "a const put in an awaited object": [
+      `${laterImport}${laterHead}const later = awaitedLater(p);\nawait { later };\n`,
       "notAwaited",
     ],
     "a property never awaited": [
@@ -2547,6 +3186,28 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
     }
 });
 
+test("a deadline wait whose rejection is wrapped with its cause and thrown again on every path still waits", async () => {
+  const allowed = [
+    `import { within } from "./support.ts";\nconst later = awaitedLater(p);\nawait within(later, 1000).catch((error) => {\n  throw new Error("the work did not end", { cause: error });\n});\n`,
+    `import { within } from "./support.ts";\nconst later = awaitedLater(p);\ntry {\n  await within(later, 1000);\n} catch (error) {\n  throw new Error("the work did not end", { cause: error });\n}\n`,
+  ];
+  for (const code of allowed)
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await idsOf(laterImport + laterHead + code, place, laterRules),
+        [],
+        `${place}: ${code}`
+      );
+  // 한 분기에서만 다시 던지면 나머지 길에서 시한의 거절을 삼킨다.
+  const oneBranch = `import { within } from "./support.ts";\nconst later = awaitedLater(p);\nawait within(later, 1000).catch((error) => {\n  if (error instanceof TypeError) throw new Error("failed", { cause: error });\n});\n`;
+  for (const place of testPlaces)
+    assert.deepEqual(
+      await idsOf(laterImport + laterHead + oneBranch, place, laterRules),
+      [["tests/no-unawaited-later", "notAwaited"]],
+      place
+    );
+});
+
 /** 거절만 할 수 있는 Promise(시한). race·any에서 표시한 Promise보다 먼저 이행할 수 없다. */
 const rejectsLate =
   'new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 1000))';
@@ -2559,6 +3220,8 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
     `const later = awaitedLater(p);\nawait use(later.catch(() => undefined));\n`,
     `export function start() {\n  const later = awaitedLater(p);\n  return later;\n}\n`,
     `const later = awaitedLater(p);\nexport const read = () => later;\n`,
+    // 대입 식의 값은 대입한 값이다: 한 번만 만들어 두는 stopped ??= stop()도 그 결과를 돌려준다.
+    `const later = awaitedLater(p);\nlet stopped;\nconst stopOnce = async () => {\n  await Promise.race([later, ${rejectsLate}]);\n};\nexport const stop = () => (stopped ??= stopOnce());\n`,
     // 속성은 같은 파일의 다른 함수에서 읽어 기다려도 된다.
     `child.exited = awaitedLater(p);\nexport async function wait() {\n  return await Promise.race([child.exited, ${rejectsLate}]);\n}\n`,
     `child.exited = awaitedLater(p);\nawait child.exited;\n`,
@@ -2580,6 +3243,9 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
     `const later = awaitedLater(p);\ntry {\n  await Promise.race([later, ${rejectsLate}]);\n} catch {\n  await later.catch(() => undefined);\n}\n`,
     // 돌려준 함수(반환값, 반환하는 객체 식의 속성 값)는 내보내기처럼 받은 쪽이 부른다.
     `export function start() {\n  const later = awaitedLater(p);\n  const stop = async () => {\n    await later;\n  };\n  return { stop };\n}\n`,
+    // 돌려주는 객체 식의 속성 값은 돌려준 것이다(받은 쪽이 기다린다).
+    `export async function open() {\n  const later = awaitedLater(p);\n  await use(1);\n  return { later };\n}\n`,
+    `export async function open() {\n  const later = awaitedLater(p);\n  await use(1);\n  return { ...child, closed: later };\n}\n`,
     // 함수를 부르는 자리가 모든 분기를 덮으면 된다(#291 외부 리뷰 2회차 STD-3).
     `const later = awaitedLater(p);\nconst wait = async () => {\n  await later;\n};\nif (Math.random() > 0.5) await wait();\nelse await wait();\n`,
     // 경계(CODING_STANDARDS.md#단언): 이름 없는 콜백은 넘겨받은 함수가 부른다고 본다. 그 함수가 부르지 않아도 lint는 세고, 리뷰가 본다.
@@ -3040,6 +3706,27 @@ const originCases = [
     value,
     use: (r) => `${r}(process.env, "SETTING", "1");\n`,
   })),
+  // process 자신의 env를 바꾸는 호출.
+  {
+    rule: "tests/no-process-env-change",
+    value: { global: "process", path: [] },
+    use: (r) => `Reflect.set(${r}, "env", {});\n`,
+  },
+  ...[
+    { global: "Object", path: ["defineProperty"] },
+    { global: "Reflect", path: ["deleteProperty"] },
+  ].map((value) => ({
+    rule: "tests/no-process-env-change",
+    value,
+    use: (r) => `${r}(process, "env", { value: {} });\n`,
+  })),
+  // 중단 시한을 담은 옵션 객체.
+  {
+    rule: "tests/no-fixed-time-wait",
+    value: { global: "AbortSignal", path: ["timeout"] },
+    use: (r) =>
+      `const options = { signal: ${r}(200) };\nawait expect(start(options)).rejects.toMatchObject({ name: "TimeoutError" });\n`,
+  },
   // process.kill의 실패 넘기기·finally의 동기 정리·로그만 남기기.
   ...[
     { global: "process", path: ["kill"] },
@@ -3143,6 +3830,27 @@ const originCases = [
     value,
     use: (r) => `${r}("saves", async () => {\n  await save();\n});\n`,
   })),
+  // 미완성 표시(node:test todo, Vitest todo, Playwright fixme)와 node:test의 todo 선택.
+  ...[
+    { global: "it", path: ["todo"] },
+    { module: "vitest", path: ["test", "todo"] },
+    { module: "node:test", path: ["test", "todo"] },
+    { module: "node:test", path: ["it", "todo"] },
+    { module: "@playwright/test", path: ["test", "fixme"] },
+  ].map((value) => ({
+    rule: "tests/no-expected-failure",
+    value,
+    use: (r) => `${r}("saves", async () => {\n  await save();\n});\n`,
+  })),
+  ...[
+    { module: "node:test", path: ["test"] },
+    { module: "node:test", path: ["describe"] },
+  ].map((value) => ({
+    rule: "tests/no-expected-failure",
+    value,
+    use: (r) =>
+      `${r}("saves", { todo: true }, async () => {\n  await save();\n});\n`,
+  })),
   // 시험 사이 상태·직렬 모드, 시험마다 도는 hook의 비우기.
   ...[
     { global: "test", path: [] },
@@ -3219,6 +3927,52 @@ test("every test rule that judges by origin sees its tool through every access s
   assert.deepEqual(wrong, []);
 });
 
+/** 시험 준비 파일(setupFiles)의 가져오기 규칙의 메시지만. */
+const setupRules = ["tests/no-static-import-in-setup"];
+
+test("a setup file a runner config names loads repository modules only inside its hooks", async () => {
+  // 러너 설정이 setupFiles로 가리키는 파일(상대 경로와 패키지 입구 모두).
+  const setupPlaces = [
+    "apps/server/test/product-home.ts",
+    "packages/process/src/launcher-setup-support.ts",
+  ];
+  const found = {
+    "a workspace package": `import { folderCleanup } from "@babojubot/process/test-cleanup";\nfolderCleanup(() => undefined);\n`,
+    "a relative module": `import { start } from "./support.ts";\nstart();\n`,
+    "a side-effect import": `import "../src/app.ts";\n`,
+    "a re-export": `export { start } from "./support.ts";\n`,
+    "a top-level dynamic import": `const { start } = await import("./support.ts");\nstart();\n`,
+    "a dynamic import in a function that is not a hook": `export const load = () => import("./support.ts");\n`,
+  };
+  for (const [shape, code] of Object.entries(found))
+    for (const place of setupPlaces)
+      assert.deepEqual(
+        await idsOf(code, place, setupRules),
+        [["tests/no-static-import-in-setup", "staticImport"]],
+        `${place}: ${shape}`
+      );
+  const allowed = [
+    `import type { Acquire } from "@babojubot/process/testing";\nexport type Owner = Acquire;\n`,
+    `import path from "node:path";\nimport { afterAll, beforeAll, vi } from "vitest";\nbeforeAll(async () => {\n  const { testFolders } = await import("@babojubot/process/testing");\n  testFolders();\n});\nafterAll(async () => {\n  await import("./support.ts");\n});\nvi.stubEnv("HOME", path.join("a", "b"));\n`,
+  ];
+  for (const code of allowed)
+    for (const place of setupPlaces)
+      assert.deepEqual(
+        await idsOf(code, place, setupRules),
+        [],
+        `${place}: ${code}`
+      );
+  // 준비 파일이 아닌 시험 도움은 바로 가져와도 된다.
+  assert.deepEqual(
+    await idsOf(
+      found["a workspace package"],
+      "apps/server/test/support.ts",
+      setupRules
+    ),
+    []
+  );
+});
+
 /** awaitedLater는 경로 철자가 아니라 대상 파일(@babojubot/process의 test-cleanup.ts)로 본다(#266 리뷰 SPEC-5). */
 test("awaitedLater is told by the file it comes from, not by how the path is spelled", async () => {
   const marked = (source) =>
@@ -3277,8 +4031,13 @@ const callContextShapes = {
 for (const [shape, code] of Object.entries(callContextShapes))
   test(`test code takes a call's context only through callArming, not with ${shape}`, async () => {
     for (const place of testPlaces) {
-      const messages = await callContextMessages(code, place);
-      assert.equal(messages.length, 1, `${place}: ${code}`);
+      const messages = await reportedAs(
+        code,
+        place,
+        ["tests/call-context-through-arming"],
+        [["tests/call-context-through-arming", "own"]],
+        `${place}: ${code}`
+      );
       assert.match(messages[0].message, /@babojubot\/process\/call-arming/);
     }
   });
@@ -3347,9 +4106,11 @@ test("a module const whose type can change, or whose type is unknown, is state t
   };
   for (const [shape, [declaration, use]] of Object.entries(changeable))
     for (const place of typedConstPlaces)
-      assert.equal(
-        (await lint(constRead(declaration, use), place, hoistedRules)).length,
-        1,
+      await reportedAs(
+        constRead(declaration, use),
+        place,
+        hoistedRules,
+        times(1, ["tests/hoisted-state-at-call", "late"]),
         `${place}: ${shape}`
       );
   // 타입 정보가 없으면 바뀔 수 없음을 증명할 수 없어 칸이다.
@@ -3364,10 +4125,11 @@ test("a module const whose type can change, or whose type is unknown, is state t
     ],
   };
   for (const [shape, [declaration, use]] of Object.entries(withoutTypes))
-    assert.equal(
-      (await lint(constRead(declaration, use), untypedConstPlace, hoistedRules))
-        .length,
-      1,
+    await reportedAs(
+      constRead(declaration, use),
+      untypedConstPlace,
+      hoistedRules,
+      times(1, ["tests/hoisted-state-at-call", "late"]),
       `${untypedConstPlace}: ${shape}`
     );
 });
@@ -3391,9 +4153,11 @@ test("state is judged the same whether it is declared with let, kept in a hoiste
   };
   for (const [shape, code] of Object.entries(reported))
     for (const place of typedConstPlaces)
-      assert.equal(
-        (await lint(code, place, hoistedRules)).length,
-        1,
+      await reportedAs(
+        code,
+        place,
+        hoistedRules,
+        times(1, ["tests/hoisted-state-at-call", "late"]),
         `${place}: ${shape}`
       );
 });
@@ -3401,18 +4165,22 @@ test("state is judged the same whether it is declared with let, kept in a hoiste
 test("an exported double the factory hands over and a let alias behind an assertion or a default are judged like the plain shapes", async () => {
   const exportedDouble = `${hoistedHead}export async function open(file) {\n  await work();\n  state.seen.push(file);\n}\nvi.mock("node:fs/promises", async (importOriginal) => ({ ...(await importOriginal()), open }));\n`;
   for (const place of testPlaces)
-    assert.equal(
-      (await lint(exportedDouble, place, hoistedRules)).length,
-      1,
+    await reportedAs(
+      exportedDouble,
+      place,
+      hoistedRules,
+      times(1, ["tests/hoisted-state-at-call", "late"]),
       `${place}: an exported double the factory hands over`
     );
   const letAlias = (capture) =>
     `import { vi } from "vitest";\nlet race: { afterRename?: () => Promise<void> } | undefined;\nexport function setRace(next: typeof race) {\n  race = next;\n}\nvi.mock("node:fs/promises", async (importOriginal) => {\n  const real = await importOriginal<typeof import("node:fs/promises")>();\n  return {\n    ...real,\n    rename: async (from: string, to: string) => {\n      const current = ${capture};\n      await real.rename(from, to);\n      await current?.afterRename?.();\n    },\n  };\n});\n`;
   for (const capture of ["race as typeof race", "race ?? undefined", "race!"])
     for (const place of typedConstPlaces)
-      assert.equal(
-        (await lint(letAlias(capture), place, hoistedRules)).length,
-        1,
+      await reportedAs(
+        letAlias(capture),
+        place,
+        hoistedRules,
+        times(1, ["tests/hoisted-state-at-call", "late"]),
         `${place}: a let alias through ${capture}`
       );
 });

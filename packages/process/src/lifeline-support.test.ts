@@ -4,6 +4,7 @@ import { isDisconnect } from "@babojubot/contracts";
 import { expect, onTestFinished, test } from "vitest";
 import { openLifelines } from "./lifeline-support.ts";
 import { within } from "./test-support.ts";
+import { awaitedLater } from "./test-cleanup.ts";
 
 /** 시험이 끝나면 끊는, 연결 서버로의 연결. 연결이 실패하면 그 실패로 거절한다. */
 async function connect(port: number) {
@@ -14,11 +15,13 @@ async function connect(port: number) {
   // 연결의 끝은 처음부터 기록한다(연결 직후의 닫힘도 놓치지 않는다). 기록은 거절하지 않고 끝난 까닭(오류)을 값으로 담는다. 판정은
   // 닫힘을 기다리는 쪽(`closed`)이 그때 한다. 그래서 연결이 실패하면 그 실패는 연결 대기가 알리고, 아무도 받지 않는 거절이 남지
   // 않는다(#287 리뷰 STD-2).
-  const ended = new Promise<Error | undefined>((resolve) => {
-    let failure: Error | undefined;
-    socket.on("error", (error) => (failure = error));
-    socket.once("close", () => resolve(failure));
-  });
+  const ended = awaitedLater(
+    new Promise<Error | undefined>((resolve) => {
+      let failure: Error | undefined;
+      socket.on("error", (error) => (failure = error));
+      socket.once("close", () => resolve(failure));
+    })
+  );
   // 서버의 답(`ok`)을 읽어 둔다. 읽지 않은 데이터가 남으면 서버가 끊어도 이쪽의 끝(`end`)과 닫힘이 오지 않는다.
   socket.resume();
   await within(

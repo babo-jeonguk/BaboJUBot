@@ -9,6 +9,7 @@ import {
   watchPrograms,
   watchProcessPackage,
 } from "./program-watch-support.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 계약 시험(runtime-contract.ts)의 반환 뒤 판정이 실패해야 할 때 실패하는지 본다. 판정, 활동 기록, 띄운 것의 수집과 그것을 띄운
 // 실행 시도로의 귀속을 계약 시험 밖의 작은 단위로 떼어, 결함 사례를 넣으면 정확한 이유로 걸리는지 고정한다
@@ -81,22 +82,79 @@ describe("judging a run when it returns", () => {
     fake.close();
     await Promise.all(owner.launches.map((launch) => launch.end));
     expect(settleProblems(owner, "programs")).toEqual([
-      "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+      {
+        problem:
+          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        causes: [],
+      },
     ]);
   });
 
-  it("does not take a failed end signal as an end", async () => {
+  it("does not take a failed end signal as an end, and gives what it failed with", async () => {
     const owner = newOwner("adapter");
     const done = deferred();
     const watched = watchPrograms({
       startProcess: () => ({ done: done.promise }),
     });
     runAs(owner, () => watched.startProcess());
-    done.reject(new Error("cleanup failed"));
+    const failure = new Error("cleanup failed");
+    done.reject(failure);
     await Promise.all(owner.launches.map((launch) => launch.end));
     owner.markReturned();
     expect(settleProblems(owner, "nothing")).toEqual([
-      "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+      {
+        problem:
+          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        causes: [failure],
+      },
+    ]);
+  });
+
+  it("keeps a tree's failed start check and failed stop apart and gives each cause", async () => {
+    const owner = newOwner("adapter");
+    const start = deferred<{ kind: "running" }>();
+    const fake = fakeTree(start.promise);
+    const watched = processPackage(() => fake.tree);
+    const tree = runAs(owner, () => watched.launchTree());
+    const startFailure = new Error("start check failed");
+    const stopFailure = new Error("stop failed");
+    start.reject(startFailure);
+    const stopping = tree.stop();
+    fake.stopped.reject(stopFailure);
+    await expect(stopping).rejects.toBe(stopFailure);
+    fake.close();
+    await Promise.all(owner.launches.map((launch) => launch.end));
+    owner.markReturned();
+    expect(settleProblems(owner)).toEqual([
+      {
+        problem:
+          "the start of 1 of the 1 launches the run made could not be confirmed",
+        causes: [startFailure],
+      },
+      {
+        problem:
+          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        causes: [stopFailure],
+      },
+    ]);
+  });
+
+  it("gives the cause once when a short command fails, as the end it could not confirm", async () => {
+    const owner = newOwner("adapter");
+    const failure = new Error("the tree's end was not confirmed");
+    const watched = processPackage(
+      () => fakeTree(Promise.resolve({ kind: "running" })).tree,
+      () => Promise.reject(failure)
+    );
+    await expect(runAs(owner, () => watched.runTree())).rejects.toBe(failure);
+    await Promise.all(owner.launches.map((launch) => launch.end));
+    owner.markReturned();
+    expect(settleProblems(owner)).toEqual([
+      {
+        problem:
+          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        causes: [failure],
+      },
     ]);
   });
 
@@ -113,7 +171,11 @@ describe("judging a run when it returns", () => {
     await stopping;
     owner.markReturned();
     expect(settleProblems(owner, "programs")).toEqual([
-      "2 of the 2 launches the run made had not ended (or their end was not confirmed) when it returned",
+      {
+        problem:
+          "2 of the 2 launches the run made had not ended (or their end was not confirmed) when it returned",
+        causes: [],
+      },
     ]);
   });
 });
@@ -142,7 +204,11 @@ describe("counting the programs a run actually started", () => {
     ]);
     expect(settleProblems(owner, "programs")).toEqual([]);
     expect(settleProblems(owner, "nothing")).toEqual([
-      "declares that it starts nothing, but this run started 1 program",
+      {
+        problem:
+          "declares that it starts nothing, but this run started 1 program",
+        causes: [],
+      },
     ]);
   });
 
@@ -156,7 +222,7 @@ describe("counting the programs a run actually started", () => {
       () => Promise.resolve({ started: false })
     );
     const tree = runAs(owner, () => watched.launchTree());
-    const command = runAs(owner, () => watched.runTree());
+    const command = awaitedLater(runAs(owner, () => watched.runTree()));
     await tree.started;
     await command;
     const stopping = tree.stop();
@@ -166,11 +232,15 @@ describe("counting the programs a run actually started", () => {
     await Promise.all(owner.launches.map((launch) => launch.end));
     owner.markReturned();
     expect(owner.launches.map((launch) => launch.started)).toEqual([
-      "no",
-      "no",
+      { kind: "no" },
+      { kind: "no" },
     ]);
     expect(settleProblems(owner, "programs")).toEqual([
-      "declares that its runs start programs, but this run started none",
+      {
+        problem:
+          "declares that its runs start programs, but this run started none",
+        causes: [],
+      },
     ]);
     expect(settleProblems(owner, "nothing")).toEqual([]);
   });
@@ -228,7 +298,33 @@ describe("tying each launch to the run that made it", () => {
     await launching;
     expect(owner.launches).toEqual([]);
     expect(lateProblems(owner)).toEqual([
-      "adapter launched 1 program after the run returned",
+      {
+        problem: "adapter launched 1 program after the run returned",
+        causes: [],
+      },
+    ]);
+  });
+
+  it("gives the cause when a launch that came after the run returned failed", async () => {
+    const owner = newOwner("adapter");
+    const failure = new Error("the tree's end was not confirmed");
+    const watched = processPackage(
+      () => fakeTree(Promise.resolve({ kind: "running" })).tree,
+      () => Promise.reject(failure)
+    );
+    const later = deferred();
+    const launching = awaitedLater(
+      runAs(owner, () => later.promise.then(() => watched.runTree()))
+    );
+    owner.markReturned();
+    later.resolve();
+    await expect(launching).rejects.toBe(failure);
+    await Promise.all(owner.lateLaunches.map((launch) => launch.end));
+    expect(lateProblems(owner)).toEqual([
+      {
+        problem: "adapter launched 1 program after the run returned",
+        causes: [failure],
+      },
     ]);
   });
 
@@ -239,8 +335,8 @@ describe("tying each launch to the run that made it", () => {
       () => fakeTree(Promise.resolve({ kind: "running" })).tree
     );
     const later = deferred();
-    const launching = runAs(first, () =>
-      later.promise.then(() => watched.runTree())
+    const launching = awaitedLater(
+      runAs(first, () => later.promise.then(() => watched.runTree()))
     );
     first.markReturned();
     // 다음 실행 시도가 일하는 동안 앞 실행 시도의 미룬 일이 프로그램을 띄운다.
@@ -250,7 +346,10 @@ describe("tying each launch to the run that made it", () => {
     });
     expect(second.launches).toEqual([]);
     expect(lateProblems(first)).toEqual([
-      "adapter launched 1 program after the run returned",
+      {
+        problem: "adapter launched 1 program after the run returned",
+        causes: [],
+      },
     ]);
   });
 
@@ -283,7 +382,11 @@ describe("the activity log of a run", () => {
     );
     expect(owner.activities).toEqual([{ type: "progress", text: "before" }]);
     expect(lateProblems(owner)).toEqual([
-      'adapter emitted an activity after the run returned: {"type":"progress","text":"after"}',
+      {
+        problem:
+          'adapter emitted an activity after the run returned: {"type":"progress","text":"after"}',
+        causes: [],
+      },
     ]);
   });
 });

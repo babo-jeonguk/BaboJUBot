@@ -6,6 +6,7 @@ import {
   leadComposer,
   railOrganizationLink,
 } from "./support/organization.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 /** 레일의 Inbox 버튼으로 Inbox 패널을 연다. 이미 열려 있으면 그대로 둔다(버튼은 여닫기). */
 async function openInbox(page: Page) {
@@ -178,10 +179,12 @@ test("the demo scenario walks one organization from creation with a goal through
       .getByRole("checkbox", { name: /작업자 추가/ });
     await expect(policy).not.toBeChecked();
     // 저장 확정은 서버의 성공 응답이다. `저장하는 중…`이 없다는 것은 저장을 시작하기 전에도 참이라 확정이 아니다(#215).
-    const saved = page.waitForResponse(
-      (res) =>
-        res.url().endsWith("/approval-policy") &&
-        res.request().method() !== "GET"
+    const saved = awaitedLater(
+      page.waitForResponse(
+        (res) =>
+          res.url().endsWith("/approval-policy") &&
+          res.request().method() !== "GET"
+      )
     );
     await policy.check();
     expect((await saved).ok()).toBe(true);

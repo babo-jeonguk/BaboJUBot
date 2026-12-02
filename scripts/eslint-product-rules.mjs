@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
+import ts from "typescript";
 import {
   combineVisitors,
   importSites,
@@ -2224,6 +2225,801 @@ const noAbsentCallAsEmpty = {
   },
 };
 
+/** 유니온 갈래 하나(값 하나뿐인 타입)인가: 글자·숫자·bigint 리터럴, true·false, enum 멤버. */
+const unitFlags =
+  ts.TypeFlags.StringLiteral |
+  ts.TypeFlags.NumberLiteral |
+  ts.TypeFlags.BigIntLiteral |
+  ts.TypeFlags.BooleanLiteral |
+  ts.TypeFlags.EnumLiteral;
+const nullishFlags =
+  ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void;
+const equalities = new Set(["===", "!==", "==", "!="]);
+// 결과의 참·거짓을 넘기기만 하는 식(그 값이 그대로 위로 간다).
+const transparent = new Set([
+  "TSAsExpression",
+  "TSNonNullExpression",
+  "TSSatisfiesExpression",
+  "ChainExpression",
+]);
+
+/**
+ * 나머지 갈래가 그 문에서 아무 일도 하지 않는가: 빈 문·블록, break·continue, 없음을 돌려주는 return(값 없이, `null`·`undefined`),
+ * throw(실패로 드러냄), 실패로 끝나는 블록(알린 뒤 던지기). `also`는 문 하나를 더 받는 판정이고(끝나지 않는 호출, 좁힌
+ * 값을 그대로 넘기기), `failing`은 throw처럼 실패로 끝내는 문이다(끝나지 않는 호출).
+ * @param {any} statement
+ * @param {(statement: any) => boolean} [also]
+ * @param {(statement: any) => boolean} [failing]
+ * @returns {boolean}
+ */
+function skipsOrFails(statement, also = () => false, failing = () => false) {
+  if (!statement) return false;
+  if (statement.type === "BlockStatement") {
+    const last = statement.body.at(-1);
+    return (
+      last === undefined ||
+      (statement.body.length === 1 && skipsOrFails(last, also, failing)) ||
+      ((last.type === "ThrowStatement" || failing(last)) &&
+        !statement.body.slice(0, -1).some(exitsEarly))
+    );
+  }
+  return (
+    statement.type === "EmptyStatement" ||
+    statement.type === "BreakStatement" ||
+    statement.type === "ContinueStatement" ||
+    statement.type === "ThrowStatement" ||
+    (statement.type === "ReturnStatement" &&
+      (!statement.argument || nothing(statement.argument))) ||
+    also(statement)
+  );
+}
+
+/** 문 안(안쪽 함수 밖)에 그 자리를 빠져나가는 return·break·continue가 있는가. 실패로 끝나는 블록도 그 앞에서 빠져나가면 일을 한다. */
+function exitsEarly(statement) {
+  if (/Function/.test(statement.type)) return false;
+  if (
+    ["ReturnStatement", "BreakStatement", "ContinueStatement"].includes(
+      statement.type
+    )
+  )
+    return true;
+  return Object.entries(statement).some(
+    ([key, value]) =>
+      key !== "parent" &&
+      (Array.isArray(value) ? value : [value]).some(
+        (child) => typeof child?.type === "string" && exitsEarly(child)
+      )
+  );
+}
+
+/** 문이 return·throw·continue·break로 끝나 뒤로 이어지지 않는가. */
+function exitsStatement(statement) {
+  const last =
+    statement.type === "BlockStatement" ? statement.body.at(-1) : statement;
+  return [
+    "ReturnStatement",
+    "ThrowStatement",
+    "ContinueStatement",
+    "BreakStatement",
+  ].includes(last?.type);
+}
+
+/** 값이 없음인가: `null`, `undefined`. `void 호출`은 값이 없어도 일을 한다. */
+function nothing(node) {
+  return (
+    (node.type === "Literal" && node.value === null) ||
+    (node.type === "Identifier" && node.name === "undefined")
+  );
+}
+
+/**
+ * 셋 이상 갈래의 유니온에서 이름 없는 둘 이상의 갈래를 한 분기로 보내 그 분기가 값을 만들거나 일을 하면, 그 갈래들이 한 처리로
+ * 접히고 갈래가 늘어도 그 분기로 조용히 들어간다(CODING_STANDARDS.md#제품-코드). 예: `if (result.kind !== "ok") return "failed"`는
+ * `error`와 `timeout`을 한 이유로 접는다.
+ * 판정은 이름 없는 갈래가 가는 쪽으로 한다. 그쪽이 아무 일도 하지 않거나(그 갈래만의 한 단계 `if (s === "failed") log(…)`), 건너뛰거나
+ * (`continue`, 없음을 돌려주는 `return`, 아무것도 하지 않는 default), 실패하거나(`throw`, 반환 타입이 never인 호출, 알린 뒤 그것으로
+ * 끝나는 블록), 없음을 주거나
+ * (`null`·`undefined`, 표준 배열 flatMap 술어의 `[]`), 좁힌 값(또는 그것을 가진 객체)을 바꾸지 않고 돌려주면(`if (r.kind !== "ok") return r`,
+ * 받는 쪽의 타입 검사가 그 갈래들을 본다) 갈래 하나를 고른 것이다. 참·거짓 값으로는 "그 갈래인가"(`busy = state === "busy"`, 고르는
+ * 술어)가 고르기이고, 나머지 쪽이 참이 되는 부정(`state !== "ready"`를 값으로)은 접기다. 반복의 몸은 조건이 참인 갈래가 하는 일이라
+ * (if의 몸과 같다) 이름 붙인 갈래에서 도는 반복(`while (s === "busy")`)은 고르기이고, 부정으로 도는 반복(`while (s !== "ready")`)은
+ * 실패한 갈래까지 기다리는 몸으로 접는다. 같은 식을 가르는 if 사슬·조건식 사슬이 갈래를 하나 남기고 모두 이름 붙이면 가른 것이다.
+ * `&&`·`||`의 다른 쪽이 갈래를 다시 묻는 판정(참·거짓 값: 같은 값과의 비교, 같은 값이나 그것을 가진 객체에 대한 `in`, 그것을 통째로
+ * 받는 호출, 그 값의 메서드 호출)이고 나머지 갈래가 단락되지 않고 그 판정에 닿으면 그 판정이 가른다(`s === "ready" || (s === "busy" &&
+ * ok)`, `e.type.startsWith("task.") || e.type === "artifact.recorded"`). 단락되어 닿지 않거나(`r.kind === "ok" && isFresh(r)`), 갈래를
+ * 가르지 않는 판정(`typeof s`, `s.length > 0`), 일이나 참·거짓이 아닌 값(`s !== "ready" && log.push(s)`)이면 접기다. 다른 쪽이 그 값을
+ * 읽지 않으면(무관한 조건, 그 값을 가진 객체의 다른 속성) 나머지 갈래가 가는 쪽은 이 판정이 정한 그대로다(`s === "ready" || ok`는 고른
+ * 갈래와 ok로 고른 것의 합, `s !== "ready" && ok`는 나머지 갈래를 모두 ok로 보내는 접기). 조건식의 나머지
+ * 쪽도 같다(`s === "ready" ? ok : s === "busy"`). flatMap 술어가 좁힌 값을 그대로 하나 남기면(`r.kind === "ok" ? [r, r] : [r]`) 그
+ * 갈래들을 넘긴 것이다. 이름 붙인 쪽이 `[]`이면 부정 filter와 같아 접기다. 실패로 끝나는 블록도 그 앞에서 return·break·continue로
+ * 빠져나가면 일을 한다.
+ * 같은 판정을 받는 모양: `===`·`!==`·`==`·`!=`, `!`·`&&`·`||`로 묶은 것(같은 식의 `||`·부정의 `&&`는 이름 붙인 갈래를 합친다), 리터럴
+ * 배열의 `includes`·리터럴 Set의 `has`(그것을 담은 const 포함), `Object.is`, 타입 술어 함수의 호출(그 인자의 갈래로 셈), 그런 판정을
+ * 담은 const, switch의 default(이름 없는 갈래가 둘 이상이면 그 몸으로 판정).
+ * 갈래는 값 하나뿐인 것(리터럴·true/false·enum 멤버)만 센다(타입 술어 호출은 객체 갈래도 센다). 받는 것: `typeof x`(그것을 담은
+ * const 포함, 언어가 정한 집합), Node 실행 환경이 선언한 집합(@types/node의 별칭: 운영체제 `NodeJS.Platform`·신호·인코딩 등. "이것 대
+ * 나머지"가 뜻인 환경의 열린 집합이다. 좁혀진 뒤에도 그 이름을 선언한 타입으로 봄, CODING_STANDARDS.md#os-차이).
+ */
+const noFoldedUnionBranch = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow sending two or more unnamed members of a union of three or more to a branch that does work",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      folded:
+        "갈래가 {{count}}개인 유니온({{type}})의 이름 없는 갈래 {{unnamed}}개가 `{{test}}`에서 값을 만들거나 일을 하는 분기로 함께 갑니다. 그 갈래들이 한 처리로 접히고, 갈래가 늘어도 그 분기로 조용히 들어갑니다. 갈래마다 처리를 정하는 `switch`로 쓰세요(빠진 갈래는 switch-exhaustiveness-check가 짚습니다). 참·거짓 값으로 쓰는 판정(통과·실패 검사, 고르는 술어)도 switch가 먼저입니다: 나쁜 갈래를 나열해 고르면 새 갈래가 조용히 빠집니다. 분기 문에서는 이름 없는 갈래를 건너뛰기·실패(throw)·없음으로만 보내거나 좁힌 값을 그대로 돌려 넘겨도 됩니다. CODING_STANDARDS.md#제품-코드",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const services = sourceCode.parserServices;
+    if (!services?.program)
+      throw new Error(
+        "product/no-folded-union-branch needs type information (parserOptions.projectService)"
+      );
+    const checker = services.program.getTypeChecker();
+    const typeOf = (node) => services.getTypeAtLocation(node);
+    const nameOf = (type) => checker.typeToString(type);
+    /** 타입의 갈래들(null·undefined를 뺀). */
+    const membersOf = (type) =>
+      (type.isUnion() ? type.types : [type]).filter(
+        (each) => !(each.flags & nullishFlags)
+      );
+    const isUnit = (type) => (type.flags & unitFlags) !== 0;
+    /** 식이 값 하나뿐인 갈래면 그 이름. */
+    const unitName = (node) => {
+      const [unit, ...more] = membersOf(typeOf(node));
+      return unit && !more.length && isUnit(unit) ? nameOf(unit) : undefined;
+    };
+    /** 식의 타입과, 이름을 가리키면 그 이름이 선언된 타입(앞 if가 좁히기 전). */
+    const declaredTypes = (node) => {
+      const tsNode = services.esTreeNodeToTSNodeMap.get(node);
+      const symbol = checker.getSymbolAtLocation(
+        ts.isPropertyAccessExpression(tsNode) ? tsNode.name : tsNode
+      );
+      return [
+        typeOf(node),
+        ...(symbol ? [checker.getTypeOfSymbol(symbol)] : []),
+      ];
+    };
+    /**
+     * Node 실행 환경이 선언한 집합(운영체제 `NodeJS.Platform`, 신호 `NodeJS.Signals`, 인코딩 `BufferEncoding` 등)인가: 그 별칭의
+     * 선언이 @types/node에 있다. 이 집합들은 "이것 대 나머지"가 뜻인 환경의 열린 집합이라 갈래마다 처리를 정하지 않는다.
+     */
+    const nodeEnvironment = (node) =>
+      declaredTypes(node).some((type) =>
+        (type.aliasSymbol?.declarations ?? []).some((declaration) =>
+          /[\\/]node_modules[\\/]@types[\\/]node[\\/]/.test(
+            declaration.getSourceFile().fileName
+          )
+        )
+      );
+    /** 가르는 식이 셋 이상의 값 하나뿐인 갈래를 가지면 그 갈래 이름들. */
+    const subjectUnits = (node) => {
+      // typeof는 언어가 정한 집합이다. 그 값을 담은 const도 같다.
+      const value =
+        node.type === "Identifier" ? (constInit(node) ?? node) : node;
+      if (value.type === "UnaryExpression" && value.operator === "typeof")
+        return undefined;
+      const units = membersOf(typeOf(node)).filter(isUnit).map(nameOf);
+      return units.length >= 3 && !nodeEnvironment(node) ? units : undefined;
+    };
+    /** 이름이 같은 파일의 const면 그 초기값. */
+    const constInit = (identifier) => {
+      const def = resolveName(sourceCode, identifier)?.defs[0];
+      return def?.type === "Variable" && def.parent.kind === "const"
+        ? def.node.init
+        : undefined;
+    };
+    /** 단언(`as`·`satisfies`·`!`)을 벗긴 식. */
+    const stripped = (node) =>
+      transparent.has(node.type) ? stripped(node.expression) : node;
+    const resolved = (node) => {
+      const bare = stripped(node);
+      return bare.type === "Identifier"
+        ? stripped(constInit(bare) ?? bare)
+        : bare;
+    };
+    /** 리터럴 원소들의 갈래 이름(모두 `units`의 갈래일 때만). */
+    const literalMembers = (list, units) => {
+      const array = list && stripped(list);
+      if (array?.type !== "ArrayExpression" || array.elements.length === 0)
+        return undefined;
+      const names = array.elements.map((element) =>
+        element && element.type !== "SpreadElement"
+          ? unitName(element)
+          : undefined
+      );
+      return names.every((name) => name !== undefined && units.includes(name))
+        ? new Set(names)
+        : undefined;
+    };
+    /**
+     * `test`가 `subject`와 같은 식을 `positive` 방향으로 갈래와 견주는 것(같은 방향의 `||`·`&&`로 이은 것 포함)이면 그 갈래 이름들.
+     * 앞 판정이 좁힌 뒤라 갈래 수는 보지 않는다.
+     */
+    const sameSubjectNames = (test, subject, positive) => {
+      const text = sourceCode.getText(subject);
+      if (test.type === "LogicalExpression" && test.operator !== "??") {
+        if ((test.operator === "||") !== positive) return undefined;
+        const left = sameSubjectNames(test.left, subject, positive);
+        const right = left && sameSubjectNames(test.right, subject, positive);
+        return right && [...left, ...right];
+      }
+      if (
+        test.type !== "BinaryExpression" ||
+        !equalities.has(test.operator) ||
+        test.operator.startsWith("=") !== positive
+      )
+        return undefined;
+      const side = [test.left, test.right].find(
+        (each) => sourceCode.getText(each) === text
+      );
+      const name =
+        side && unitName(side === test.left ? test.right : test.left);
+      return name ? [name] : undefined;
+    };
+    /**
+     * 식이 갈래를 고르는 판정이면 `{ subject, units, named, positive, test }`: 가르는 식, 그 갈래 수, 이름 붙인 갈래들, 이름 붙인
+     * 갈래일 때 참인지. 아니면 undefined.
+     */
+    const membership = (node) => {
+      const test = sourceCode.getText(node);
+      if (transparent.has(node.type)) return membership(node.expression);
+      if (node.type === "BinaryExpression" && equalities.has(node.operator)) {
+        for (const [subject, member] of [
+          [node.left, node.right],
+          [node.right, node.left],
+        ]) {
+          const units = subjectUnits(subject);
+          const name = units && unitName(member);
+          if (!name || !units.includes(name)) continue;
+          return {
+            subject,
+            units: units.length,
+            named: new Set([name]),
+            positive: node.operator.startsWith("="),
+            test,
+          };
+        }
+        return undefined;
+      }
+      if (node.type === "UnaryExpression" && node.operator === "!") {
+        const inner = membership(node.argument);
+        return inner && { ...inner, positive: !inner.positive, test };
+      }
+      if (node.type === "LogicalExpression" && node.operator !== "??") {
+        const left = membership(node.left);
+        // 오른쪽은 왼쪽이 좁힌 식을 본다. 같은 식을 같은 방향으로 견준 갈래 이름만 본다.
+        const right =
+          left && sameSubjectNames(node.right, left.subject, left.positive);
+        if (!right || (node.operator === "||") !== left.positive)
+          return undefined;
+        return {
+          ...left,
+          named: new Set([...left.named, ...right]),
+          test,
+        };
+      }
+      if (node.type === "Identifier") {
+        const init = constInit(node);
+        const inner = init && membership(init);
+        return inner && { ...inner, test };
+      }
+      if (node.type !== "CallExpression") return undefined;
+      const callee = node.callee;
+      if (originName(sourceCode, callee) === "global:Object.is") {
+        const [a, b] = node.arguments;
+        for (const [subject, member] of [
+          [a, b],
+          [b, a],
+        ]) {
+          const units = subject && subjectUnits(subject);
+          const name = units && member && unitName(member);
+          if (name && units.includes(name))
+            return {
+              subject,
+              units: units.length,
+              named: new Set([name]),
+              positive: true,
+              test,
+            };
+        }
+        return undefined;
+      }
+      const method =
+        callee.type === "MemberExpression" ? propertyName(callee) : undefined;
+      const [argument] = node.arguments;
+      if ((method === "includes" || method === "has") && argument) {
+        const units = subjectUnits(argument);
+        if (!units) return undefined;
+        const holder = resolved(callee.object);
+        const array =
+          method === "includes"
+            ? holder
+            : holder.type === "NewExpression" &&
+                originName(sourceCode, holder.callee) === "global:Set"
+              ? holder.arguments[0]
+              : undefined;
+        const named = literalMembers(array, units);
+        return (
+          named && {
+            subject: argument,
+            units: units.length,
+            named,
+            positive: true,
+            test,
+          }
+        );
+      }
+      // 타입 술어 함수의 호출: 술어가 가리키는 인자의 갈래(객체 갈래 포함)를 센다.
+      const signature = checker.getResolvedSignature(
+        services.esTreeNodeToTSNodeMap.get(node)
+      );
+      const predicate =
+        signature && checker.getTypePredicateOfSignature(signature);
+      const subject =
+        predicate?.kind === ts.TypePredicateKind.Identifier
+          ? node.arguments[predicate.parameterIndex]
+          : undefined;
+      if (!subject || !predicate.type) return undefined;
+      const members = membersOf(typeOf(subject)).map(nameOf);
+      if (members.length < 3) return undefined;
+      return {
+        subject,
+        units: members.length,
+        named: new Set(membersOf(predicate.type).map(nameOf)),
+        positive: true,
+        test,
+      };
+    };
+    /** if 문이 놓인 사슬의 if들: else if 사슬과, 같은 문 목록에서 나가는(return·throw 등) if를 잇단 것. */
+    const ifChain = (statement) => {
+      let head = statement;
+      while (
+        head.parent.type === "IfStatement" &&
+        head.parent.alternate === head
+      )
+        head = head.parent;
+      const chain = [];
+      for (let at = head; at?.type === "IfStatement"; at = at.alternate)
+        chain.push(at);
+      const list = head.parent.body;
+      if (chain.at(-1).alternate || !Array.isArray(list) || chain.length > 1)
+        return chain;
+      let start = list.indexOf(head);
+      while (
+        start > 0 &&
+        list[start - 1].type === "IfStatement" &&
+        !list[start - 1].alternate &&
+        exitsStatement(list[start - 1].consequent)
+      )
+        start--;
+      let end = list.indexOf(head);
+      while (
+        exitsStatement(list[end].consequent) &&
+        list[end + 1]?.type === "IfStatement" &&
+        !list[end + 1].alternate
+      )
+        end++;
+      return list.slice(start, end + 1);
+    };
+    /** 조건식이 놓인 사슬(`a ? 1 : b ? 2 : 3`)의 조건식들. */
+    const conditionalChain = (conditional) => {
+      let head = conditional;
+      while (
+        head.parent.type === "ConditionalExpression" &&
+        head.parent.alternate === head
+      )
+        head = head.parent;
+      const chain = [];
+      for (
+        let at = head;
+        at.type === "ConditionalExpression";
+        at = at.alternate
+      )
+        chain.push(at);
+      return chain;
+    };
+    /** 사슬의 판정들이 같은 식의 갈래를 하나 남기고 모두 이름 붙이는가(사슬 뒤쪽은 앞이 좁힌 식을 본다). */
+    const covers = (tests, found) => {
+      const named = new Set();
+      for (const test of tests) {
+        const names = sameSubjectNames(test, found.subject, true);
+        if (!names) return false;
+        names.forEach((name) => named.add(name));
+      }
+      return found.units - named.size <= 1;
+    };
+    /** if 뒤로 이어지는 문들이 나머지 갈래에게 아무 일도 하지 않는가. */
+    const continuationSkips = (statement, leaves) => {
+      const list = statement.parent.body;
+      if (!Array.isArray(list)) return false;
+      const rest = list.slice(list.indexOf(statement) + 1);
+      if (rest.length) return leaves(rest[0]);
+      // 함수 몸·모듈의 끝이면 값 없이 끝난다.
+      return (
+        statement.parent.type === "Program" ||
+        /Function/.test(statement.parent.parent?.type ?? "")
+      );
+    };
+    /** 문이 끝나지 않는(반환 타입 never) 호출인가: 실패로 드러내는 도움(`assert.fail`, 던지기만 하는 함수). */
+    const neverCall = (statement) => {
+      if (statement.type !== "ExpressionStatement") return false;
+      const call = stripped(statement.expression);
+      return (
+        call.type === "CallExpression" &&
+        (typeOf(call).flags & ts.TypeFlags.Never) !== 0
+      );
+    };
+    /** 식이 가르는 식이나 그것을 가진 객체(`r.kind`의 `r`)를 바꾸지 않은 것인가: 그 갈래를 받는 쪽에 그대로 넘긴다. */
+    const passedOn = (node, found) => {
+      const text = sourceCode.getText(stripped(node));
+      for (
+        let owner = found.subject;
+        owner;
+        owner =
+          owner.type === "MemberExpression" ? stripped(owner.object) : undefined
+      )
+        if (sourceCode.getText(owner) === text) return true;
+      return false;
+    };
+    /** 문이 좁힌 값을 그대로 돌려주는가(`if (r.kind !== "ok") return r;`). 받는 쪽의 타입 검사가 그 갈래들을 본다. */
+    const handsOn = (statement, found) =>
+      statement.type === "ReturnStatement" &&
+      statement.argument !== null &&
+      passedOn(statement.argument, found);
+    /** 조건식이 표준 배열(타입으로 봄)의 flatMap에 넘긴 술어의 결과인가(그 술어의 배열은 남길 원소들이다). */
+    const flatMapResult = (conditional) => {
+      let fn = conditional.parent;
+      if (fn.type === "ReturnStatement") fn = fn.parent?.parent;
+      const call = fn?.parent;
+      return (
+        /Function/.test(fn?.type ?? "") &&
+        call?.type === "CallExpression" &&
+        call.arguments.includes(fn) &&
+        call.callee.type === "MemberExpression" &&
+        propertyName(call.callee) === "flatMap" &&
+        (checker.isArrayType(typeOf(call.callee.object)) ||
+          checker.isTupleType(typeOf(call.callee.object)))
+      );
+    };
+    /** 조건식의 한쪽이 나머지 갈래에게 없음을 주는가: null·undefined, flatMap에 넘긴 술어의 `[]`. */
+    const givesNothing = (side, conditional) =>
+      nothing(side) ||
+      (side.type === "ArrayExpression" &&
+        side.elements.length === 0 &&
+        flatMapResult(conditional));
+    /** flatMap 술어의 한쪽이 좁힌 값을 바꾸지 않고 하나만 남기는가(`[r]`): 그 갈래들을 그대로 넘긴다. */
+    const keeps = (side, conditional, found) =>
+      side.type === "ArrayExpression" &&
+      side.elements.length === 1 &&
+      side.elements[0]?.type !== "SpreadElement" &&
+      side.elements[0] !== null &&
+      passedOn(side.elements[0], found) &&
+      flatMapResult(conditional);
+    /**
+     * 식 `side`가 가르는 값의 갈래를 다시 묻는가: `!`·`&&`·`||`로 묶은 것 중 하나가 같은 값의 갈래 비교(`s === "busy"`), 같은 값이나
+     * 그것을 가진 객체(`r.kind`의 `r`)를 오른쪽에 둔 `in`, 그것을 통째로 받는 호출(`isOk(r)`, `ts.isIdentifier(node.expression)`),
+     * 그 값의 메서드 호출(`s.startsWith("re")`)이다. 그 객체의 다른 속성(`r.retry`), 갈래를 가르지 않는 판정(`typeof s`,
+     * `s.length > 0`)은 묻는 것이 아니다.
+     */
+    const asksAbout = (side, found) => {
+      const subject = stripped(found.subject);
+      const subjectText = sourceCode.getText(subject);
+      const wholes = new Set([
+        subjectText,
+        ...(subject.type === "MemberExpression"
+          ? [sourceCode.getText(stripped(subject.object))]
+          : []),
+      ]);
+      const asks = (node) => {
+        const bare = stripped(node);
+        if (bare.type === "UnaryExpression" && bare.operator === "!")
+          return asks(bare.argument);
+        if (bare.type === "LogicalExpression" && bare.operator !== "??")
+          return asks(bare.left) || asks(bare.right);
+        // 앞 판정이 좁힌 뒤라 남은 갈래가 둘일 수 있어 갈래 수가 아니라 같은 값과의 비교인지로 본다.
+        if (bare.type === "BinaryExpression" && equalities.has(bare.operator))
+          return [bare.left, bare.right].some(
+            (each) => sourceCode.getText(stripped(each)) === subjectText
+          );
+        if (bare.type === "BinaryExpression" && bare.operator === "in")
+          return wholes.has(sourceCode.getText(stripped(bare.right)));
+        if (bare.type !== "CallExpression") return false;
+        const callee = stripped(bare.callee);
+        return (
+          bare.arguments.some((argument) =>
+            wholes.has(sourceCode.getText(stripped(argument)))
+          ) ||
+          (callee.type === "MemberExpression" &&
+            sourceCode.getText(stripped(callee.object)) === subjectText)
+        );
+      };
+      return asks(side);
+    };
+    /**
+     * 식 `side`가 가르는 값을 읽지 않음이 증명되지 않는가. 가르는 값은 이름 하나에서 정적 속성 이름을 따라간 것(`s`, `e.type`)이어야
+     * 하고, `side`가 그 이름을 읽는 자리는 모두 다른 정적 속성으로 갈라져야 한다(`e.payload`). 그 이름 자신이나 그 값까지 이르는 자리
+     * (`isFresh(e)`, `e["type"]`, `e?.type`, 계산한 속성), 그 이름에서 값을 받은 변수(`const t = e.type`), 가르는 값을 담은 const가
+     * 읽은 변수는 그 값을 읽는 것으로 본다. 그 밖(호출의 값을 가르는 것 등)은 증명할 수 없어 읽는 것으로 본다.
+     */
+    const readsValue = (side, found) => {
+      const path = [];
+      let base = stripped(found.subject);
+      while (base.type === "MemberExpression") {
+        const name = propertyName(base);
+        if (name === undefined) return true;
+        path.unshift(name);
+        base = stripped(base.object);
+      }
+      if (base.type !== "Identifier") return true;
+      const root = resolveName(sourceCode, base);
+      if (!root) return true;
+      /** `node` 아래(안쪽 함수 포함)에서 읽는 변수들. 속성 이름 자리는 뺀다. */
+      const variablesIn = (node) => {
+        const variables = new Set();
+        walk(node, (inner) => {
+          if (inner.type !== "Identifier") return;
+          const { parent } = inner;
+          if (
+            (parent.type === "MemberExpression" &&
+              parent.property === inner &&
+              !parent.computed) ||
+            (parent.type === "Property" &&
+              parent.key === inner &&
+              !parent.computed &&
+              !parent.shorthand)
+          )
+            return;
+          const variable = resolveName(sourceCode, inner);
+          if (variable) variables.add(variable);
+        });
+        return variables;
+      };
+      const initOf = (variable) =>
+        variable.defs.flatMap((def) =>
+          def.type === "Variable" && def.node.init ? [def.node.init] : []
+        );
+      // 가르는 값을 담은 const가 읽은 변수(`const kind = e.type`이면 e)도 같은 값에 닿는다.
+      const sources = new Set(
+        initOf(root).flatMap((init) => [...variablesIn(init)])
+      );
+      /** `identifier`(가르는 이름)에서 정적 속성을 따라가다 가르는 값과 다른 속성으로 갈라지는가. */
+      const diverges = (identifier) => {
+        let at = identifier;
+        for (const name of path) {
+          while (transparent.has(at.parent.type)) at = at.parent;
+          const up = at.parent;
+          if (up.type !== "MemberExpression" || up.object !== at) return false;
+          const next = propertyName(up);
+          if (next === undefined) return false;
+          if (next !== name) return true;
+          at = up;
+        }
+        return false;
+      };
+      let reads = false;
+      walk(side, (node) => {
+        if (reads || node.type !== "Identifier") return;
+        const { parent } = node;
+        if (
+          (parent.type === "MemberExpression" &&
+            parent.property === node &&
+            !parent.computed) ||
+          (parent.type === "Property" &&
+            parent.key === node &&
+            !parent.computed &&
+            !parent.shorthand)
+        )
+          return;
+        const variable = resolveName(sourceCode, node);
+        if (!variable) return;
+        if (variable === root) reads = !diverges(node);
+        else if (
+          sources.has(variable) ||
+          initOf(variable).some((init) => variablesIn(init).has(root))
+        )
+          reads = true;
+      });
+      return reads;
+    };
+    /**
+     * 판정 `node`(갈래 정보 `found`)에서 이름 없는 갈래가 가는 쪽이 아무 일도 하지 않는가. 이름 없는 갈래에서 판정의 값은 positive면
+     * 거짓, 아니면 참이고, `!`·`&&`·`||`를 지나며 그 값이 될 수 있는 것들을 따라간다.
+     */
+    const others = (node, found) => {
+      let at = node;
+      let values = new Set([!found.positive]);
+      for (;;) {
+        const parent = at.parent;
+        if (transparent.has(parent.type)) {
+          at = parent;
+          continue;
+        }
+        if (parent.type === "UnaryExpression" && parent.operator === "!") {
+          values = new Set([...values].map((value) => !value));
+          at = parent;
+          continue;
+        }
+        if (parent.type === "LogicalExpression" && parent.operator !== "??") {
+          // 문이나 JSX 자식으로 쓴 `판정 && 일`: 이름 없는 갈래에서 오른쪽이 도는가.
+          if (
+            parent.left === at &&
+            (parent.parent.type === "ExpressionStatement" ||
+              parent.parent.type === "JSXExpressionContainer")
+          )
+            return parent.operator === "&&"
+              ? !values.has(true)
+              : !values.has(false);
+          const short = parent.operator === "&&" ? false : true;
+          // 다른 쪽이 갈래를 다시 묻는 판정(참·거짓 값)이고 나머지 갈래가 그 판정에 닿으면(왼쪽이면 단락되지 않는 값만) 그 판정이 가른다.
+          const other = parent.left === at ? parent.right : parent.left;
+          if (
+            (parent.right === at ||
+              [...values].every((value) => value !== short)) &&
+            (typeOf(other).flags & ts.TypeFlags.BooleanLike) !== 0 &&
+            asksAbout(other, found)
+          )
+            return true;
+          // 다른 쪽이 가르는 값을 읽지 않으면 나머지 갈래가 가는 쪽은 이 판정이 정한 그대로다: `T || A`는 T로 고른 것과 A로 고른 것의
+          // 합이고, A만으로 고르는 것은 갈래를 접지 않는다(`!T && A`는 나머지 갈래를 모두 A로 보내므로 그대로 접기다).
+          if (!readsValue(other, found)) {
+            at = parent;
+            continue;
+          }
+          values = new Set(
+            [...values].flatMap((value) =>
+              value === short ? [value] : [true, false]
+            )
+          );
+          at = parent;
+          continue;
+        }
+        break;
+      }
+      const parent = at.parent;
+      const leaves = (statement) =>
+        skipsOrFails(
+          statement,
+          (each) => neverCall(each) || handsOn(each, found),
+          neverCall
+        );
+      if (parent.type === "IfStatement" && parent.test === at) {
+        if (
+          found.positive &&
+          covers(
+            ifChain(parent).map((each) => each.test),
+            found
+          )
+        )
+          return true;
+        return [...values].every((value) =>
+          value
+            ? leaves(parent.consequent)
+            : parent.alternate
+              ? leaves(parent.alternate)
+              : !exitsStatement(parent.consequent) ||
+                continuationSkips(parent, leaves)
+        );
+      }
+      if (parent.type === "ConditionalExpression" && parent.test === at) {
+        if (
+          found.positive &&
+          covers(
+            conditionalChain(parent).map((each) => each.test),
+            found
+          )
+        )
+          return true;
+        // 나머지 쪽이 갈래를 다시 묻는 판정(참·거짓 값)이면 그 판정이 가른다. flatMap에서 나머지를 그대로 남기는 `[r]`은 이름 붙인
+        // 쪽이 없음(`[]`)이 아닐 때만 넘김이다(그러면 부정 filter와 같다).
+        return [...values].every((value) => {
+          const side = value ? parent.consequent : parent.alternate;
+          const named = value ? parent.alternate : parent.consequent;
+          return (
+            givesNothing(side, parent) ||
+            passedOn(side, found) ||
+            (keeps(side, parent, found) && !givesNothing(named, parent)) ||
+            ((typeOf(side).flags & ts.TypeFlags.BooleanLike) !== 0 &&
+              asksAbout(side, found))
+          );
+        });
+      }
+      // 반복의 몸은 조건이 참인 갈래가 하는 일이다(if의 몸과 같다). 거짓인 갈래는 반복 뒤 코드로 간다.
+      if (
+        ["WhileStatement", "DoWhileStatement", "ForStatement"].includes(
+          parent.type
+        ) &&
+        parent.test === at
+      )
+        return !values.has(true) || leaves(parent.body);
+      // 값으로 쓴 판정(고르는 술어 포함): 이름 없는 갈래에서 거짓이면 "그 갈래인가"를 물은 것이다.
+      return !values.has(true);
+    };
+    const report = (node, found) =>
+      context.report({
+        node,
+        messageId: "folded",
+        data: {
+          count: String(found.units),
+          type: nameOf(typeOf(found.subject)),
+          unnamed: String(found.units - found.named.size),
+          test: found.test,
+        },
+      });
+    const check = (node) => {
+      const found = membership(node);
+      if (!found || found.units - found.named.size < 2) return;
+      // 더 큰 판정(`!`, 같은 식의 `||`, const)의 일부면 그쪽에서 본다.
+      if (membership(node.parent)) return;
+      if (!others(node, found)) report(node, found);
+    };
+    /** 이름이 판정 자리(if·조건식·반복의 조건, `!`·`&&`·`||`의 한쪽)에 있는가. */
+    const inTest = (node) =>
+      ((parent) =>
+        ([
+          "IfStatement",
+          "WhileStatement",
+          "DoWhileStatement",
+          "ForStatement",
+          "ConditionalExpression",
+        ].includes(parent.type) &&
+          parent.test === node) ||
+        (parent.type === "UnaryExpression" && parent.operator === "!") ||
+        (parent.type === "LogicalExpression" && parent.operator !== "??"))(
+        node.parent
+      );
+    return {
+      BinaryExpression: check,
+      LogicalExpression: check,
+      UnaryExpression: check,
+      CallExpression: check,
+      Identifier(node) {
+        if (!inTest(node)) return;
+        // 부정한 판정을 담은 const는 그 초기값에서 짚는다.
+        const init = constInit(node);
+        if (init && membership(init)?.positive === false) return;
+        check(node);
+      },
+      SwitchStatement(node) {
+        const units = subjectUnits(node.discriminant);
+        const fallback = node.cases.findIndex((each) => each.test === null);
+        if (!units || fallback < 0) return;
+        const named = new Set(
+          node.cases
+            .filter((each) => each.test)
+            .map((each) => unitName(each.test))
+            .filter((name) => name && units.includes(name))
+        );
+        if (units.length - named.size < 2) return;
+        const body = node.cases[fallback].consequent;
+        const found = { subject: node.discriminant };
+        const skips =
+          body.length === 0
+            ? fallback === node.cases.length - 1
+            : skipsOrFails(
+                { type: "BlockStatement", body },
+                (each) => neverCall(each) || handsOn(each, found),
+                neverCall
+              );
+        if (!skips)
+          report(node.cases[fallback], {
+            subject: node.discriminant,
+            units: units.length,
+            named,
+            test: "default",
+          });
+      },
+    };
+  },
+};
+
 export default {
   rules: {
     "no-assertion-on-parsed-data": noAssertionOnParsedData,
@@ -2248,5 +3044,6 @@ export default {
     "git-path-list-nul": gitPathListNul,
     "no-server-not-running": noServerNotRunning,
     "no-absent-call-as-empty": noAbsentCallAsEmpty,
+    "no-folded-union-branch": noFoldedUnionBranch,
   },
 };
