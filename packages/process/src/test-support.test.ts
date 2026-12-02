@@ -163,6 +163,34 @@ describe("withinDeadline", () => {
     await expect(running).rejects.toBe(failure);
   }, 10_000);
 
+  // 값 없는 거절(`reject()`)도 실패다. 이미 알린 실패인지는 실패한 단계의 실패와만 견주어, 실패하지 않은 단계와 같다고 보지 않는다.
+  it("reports a failure without a value that comes after the deadline", async () => {
+    const late = Promise.withResolvers<Error>();
+    const reported = awaitedLater(late.promise);
+    const body = Promise.withResolvers<never>();
+    const running = awaitedLater(body.promise);
+    await expect(
+      withinDeadline(
+        50,
+        "the step did not end",
+        async (deadline) => {
+          await deadline.within(Promise.resolve(), "a stage that ended");
+          return running;
+        },
+        { lateFailure: late.resolve }
+      )
+    ).rejects.toThrow(new Error("the step did not end within 50 ms"));
+    body.reject(undefined);
+    await expect(
+      within(reported, 5_000, "the late failure was not reported")
+    ).resolves.toMatchObject({
+      message:
+        "the step did not end within 50 ms, and a stage still running failed afterwards",
+      cause: undefined,
+    });
+    await expect(running).rejects.toBeUndefined();
+  }, 10_000);
+
   it("returns what its stages return when they end in time", async () => {
     await expect(
       withinDeadline(5_000, "the step did not end", async (deadline) => {
