@@ -556,6 +556,18 @@ export async function runDocker(
   };
 }
 
+/** docker 명령이 실패로 남긴 갈래가 말하는 끝(종료 코드·멈춤·신호가 없을 때)을 갈래마다 여기서 정한다. */
+function failureEnding(failure: DockerResult["failure"]): string {
+  switch (failure) {
+    case "not-started":
+      return "not started";
+    case "not-confirmed-stopped":
+      return "not confirmed stopped";
+    case undefined:
+      return "no exit code or signal";
+  }
+}
+
 /** docker 명령이 어떻게 끝났는지: 종료 코드(없으면 띄우지 못했거나 시한·취소·출력 상한에 멈춤, 바깥 신호로 끝남, 끝났음을 확인하지 못함과 그 이유)와 오류 출력의 끝(`runDocker`는 띄우지 못한 이유를 여기 담는다). 진단에만 쓴다. */
 function dockerEnding(
   result: Pick<
@@ -570,10 +582,7 @@ function dockerEnding(
   else if (result.stopped)
     ending = `stopped: ${result.stopped}${result.signal ? `, signal ${result.signal}` : ""}`;
   else if (result.signal) ending = `signal ${result.signal}`;
-  else if (result.failure === "not-started") ending = "not started";
-  else if (result.failure === "not-confirmed-stopped")
-    ending = "not confirmed stopped";
-  else ending = "no exit code or signal";
+  else ending = failureEnding(result.failure);
   return `${ending}${reported ? `: ${reported}` : ""}`;
 }
 
