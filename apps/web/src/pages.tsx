@@ -1,4 +1,9 @@
-import { isClosedStage, isPausedStage } from "@babojubot/contracts";
+import {
+  approvalAwaitsDecision,
+  isClosedStage,
+  isPausedStage,
+  submissionAwaitsDecision,
+} from "@babojubot/contracts";
 import { lazy, Suspense } from "react";
 import { Link, useParams } from "react-router";
 import type {
@@ -227,8 +232,12 @@ export function OrganizationScreen({ section: fixed }: { section?: string }) {
 function OrganizationDashboard({ org }: { org: OrganizationDetail }) {
   const approvals = useApprovals(org.id);
   const results = useResultSubmissions(org.id);
-  const pending = (approvals.data ?? []).filter((a) => a.status === "pending");
-  const pendingResult = results.data?.find((r) => r.status === "pending");
+  const pending = (approvals.data ?? []).filter((a) =>
+    approvalAwaitsDecision(a.status)
+  );
+  const pendingResult = results.data?.find((r) =>
+    submissionAwaitsDecision(r.status)
+  );
   const workers = org.agents.filter((a) => a.role === "worker").length;
   return (
     <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">

@@ -1,12 +1,14 @@
 import type {
-  ApprovalStatus,
   InboxItem,
   InboxItemKind,
   InboxItemState,
-  ResultSubmissionStatus,
   UpdateInboxItemInput,
 } from "@babojubot/contracts";
-import { inboxItemTime } from "@babojubot/contracts";
+import {
+  approvalAwaitsDecision,
+  inboxItemTime,
+  submissionAwaitsDecision,
+} from "@babojubot/contracts";
 import { and, asc, eq, ne, or } from "drizzle-orm";
 import { toApprovalSummary } from "./approvals.ts";
 import type { Database } from "./client.ts";
@@ -35,29 +37,6 @@ const stateOf = (
   archived: row.archived ?? false,
 });
 const stateColumns = { read: inboxStates.read, archived: inboxStates.archived };
-
-/** 승인 요청이 결정됐는지 갈래마다 여기서 정한다. */
-function approvalDecided(status: ApprovalStatus): boolean {
-  switch (status) {
-    case "pending":
-      return false;
-    case "approved":
-    case "rejected":
-    case "changes_requested":
-      return true;
-  }
-}
-
-/** 결과 제출이 결정됐는지 갈래마다 여기서 정한다. */
-function submissionDecided(status: ResultSubmissionStatus): boolean {
-  switch (status) {
-    case "pending":
-      return false;
-    case "changes_requested":
-    case "completed":
-      return true;
-  }
-}
 
 /** 도착한 알림을 처음부터 읽음으로 여기는지 갈래마다 여기서 정한다. */
 function readOnArrival(kind: InboxItemKind, awaitsDecision: boolean): boolean {
@@ -133,13 +112,13 @@ export async function listInbox(db: Database): Promise<InboxItem[]> {
     ...approvalRows.map((row) => ({
       kind: "approval" as const,
       organizationName: row.organizationName,
-      ...stateOf(row, approvalDecided(row.approval.status)),
+      ...stateOf(row, !approvalAwaitsDecision(row.approval.status)),
       approval: toApprovalSummary(row.approval),
     })),
     ...resultRows.map((row) => ({
       kind: "result_submission" as const,
       organizationName: row.organizationName,
-      ...stateOf(row, submissionDecided(row.submission.status)),
+      ...stateOf(row, !submissionAwaitsDecision(row.submission.status)),
       submission: toResultSubmissionSummary(row.submission),
     })),
     ...failedRuns.map((row) => ({
@@ -174,38 +153,49 @@ async function findSource(
   kind: InboxItemKind,
   sourceId: string
 ): Promise<{ awaitsDecision: boolean } | null> {
-  const [row] =
-    kind === "approval"
-      ? await tx
-          .select({ status: approvals.status })
-          .from(approvals)
-          .where(
-            and(
-              eq(approvals.organizationId, organizationId),
-              eq(approvals.id, sourceId)
-            )
+  switch (kind) {
+    case "approval": {
+      const [row] = await tx
+        .select({ status: approvals.status })
+        .from(approvals)
+        .where(
+          and(
+            eq(approvals.organizationId, organizationId),
+            eq(approvals.id, sourceId)
           )
-      : kind === "result_submission"
-        ? await tx
-            .select({ status: resultSubmissions.status })
-            .from(resultSubmissions)
-            .where(
-              and(
-                eq(resultSubmissions.organizationId, organizationId),
-                eq(resultSubmissions.id, sourceId)
-              )
-            )
-        : await tx
-            .select({ status: runs.status })
-            .from(runs)
-            .where(
-              and(
-                eq(runs.organizationId, organizationId),
-                eq(runs.id, sourceId),
-                eq(runs.status, "failed")
-              )
-            );
-  return row ? { awaitsDecision: row.status === "pending" } : null;
+        );
+      return row
+        ? { awaitsDecision: approvalAwaitsDecision(row.status) }
+        : null;
+    }
+    case "result_submission": {
+      const [row] = await tx
+        .select({ status: resultSubmissions.status })
+        .from(resultSubmissions)
+        .where(
+          and(
+            eq(resultSubmissions.organizationId, organizationId),
+            eq(resultSubmissions.id, sourceId)
+          )
+        );
+      return row
+        ? { awaitsDecision: submissionAwaitsDecision(row.status) }
+        : null;
+    }
+    case "run_failure": {
+      const [row] = await tx
+        .select({ status: runs.status })
+        .from(runs)
+        .where(
+          and(
+            eq(runs.organizationId, organizationId),
+            eq(runs.id, sourceId),
+            eq(runs.status, "failed")
+          )
+        );
+      return row ? { awaitsDecision: false } : null;
+    }
+  }
 }
 
 /**

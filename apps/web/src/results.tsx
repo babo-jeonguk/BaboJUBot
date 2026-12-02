@@ -1,6 +1,7 @@
 import {
   decisionNoteMaxLength,
   isPausedStage,
+  submissionAwaitsDecision,
   type Agent,
   type LifecycleStage,
   type ResultDecision,
@@ -180,7 +181,7 @@ export function ResultSubmissionPage() {
               </Link>
             </>
           )}
-          {s.status === "pending" && (
+          {submissionAwaitsDecision(s.status) && (
             <>
               {" · "}
               <a href="#decision" className="text-brand-600 hover:underline">
@@ -277,7 +278,7 @@ export function ResultDecision({
   const decide = useDecideResult(orgId, s.id);
   return (
     <DecisionArea
-      pending={s.status === "pending"}
+      pending={submissionAwaitsDecision(s.status)}
       form={(onDecided) => (
         <DecisionForm stage={stage} decide={decide} onDecided={onDecided} />
       )}

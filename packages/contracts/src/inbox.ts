@@ -1,6 +1,9 @@
 import { z } from "zod";
-import { approvalSummarySchema } from "./approval.ts";
-import { resultSubmissionSummarySchema } from "./result.ts";
+import { approvalAwaitsDecision, approvalSummarySchema } from "./approval.ts";
+import {
+  resultSubmissionSummarySchema,
+  submissionAwaitsDecision,
+} from "./result.ts";
 import { runSummarySchema } from "./run.ts";
 
 /** Inbox 항목 종류. 승인 요청·결과 제출은 결정한 뒤에도 남고, 실패한 실행 시도는 실행 시도마다 남는다. */
@@ -86,9 +89,9 @@ export const inboxItemTime = (item: InboxItem) =>
 /** 결정을 기다리는 항목: `pending`인 승인 요청·결과 제출. 실패한 실행 시도에는 결정할 것이 없다. */
 export const awaitsDecision = (item: InboxItem) =>
   item.kind === "approval"
-    ? item.approval.status === "pending"
+    ? approvalAwaitsDecision(item.approval.status)
     : item.kind === "result_submission"
-      ? item.submission.status === "pending"
+      ? submissionAwaitsDecision(item.submission.status)
       : false;
 
 /**

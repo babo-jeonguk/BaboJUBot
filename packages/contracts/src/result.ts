@@ -34,6 +34,19 @@ export type ResultSubmissionStatus = z.infer<
   typeof resultSubmissionStatusSchema
 >;
 
+/** 결과 제출이 결정을 기다리는가. 상태가 늘면 이 switch가 답을 정한다. */
+export function submissionAwaitsDecision(
+  status: ResultSubmissionStatus
+): boolean {
+  switch (status) {
+    case "pending":
+      return true;
+    case "changes_requested":
+    case "completed":
+      return false;
+  }
+}
+
 /** 결과 검토의 사용자 결정. 수정 요청은 연구 진행으로 돌리고, 최종 완료는 연구를 닫는다. */
 export const resultDecisions = ["request_changes", "complete"] as const;
 export const resultDecisionSchema = z.enum(resultDecisions);

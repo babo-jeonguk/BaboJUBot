@@ -1,4 +1,5 @@
 import {
+  approvalAwaitsDecision,
   approvalKindDecisions,
   approves,
   decisionNoteMaxLength,
@@ -125,7 +126,7 @@ export function ApprovalDetailPage() {
               </Link>
             </>
           )}
-          {a.status === "pending" && (
+          {approvalAwaitsDecision(a.status) && (
             <>
               {" · "}
               <a href="#decision" className="text-brand-600 hover:underline">
@@ -353,7 +354,7 @@ export function ApprovalDecision({
   const decide = useDecideApproval(orgId, a.id);
   return (
     <DecisionArea
-      pending={a.status === "pending"}
+      pending={approvalAwaitsDecision(a.status)}
       form={(onDecided) => (
         <DecisionForm
           orgId={orgId}

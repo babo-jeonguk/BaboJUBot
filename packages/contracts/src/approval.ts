@@ -158,6 +158,18 @@ export const approvalStatuses = [
 export const approvalStatusSchema = z.enum(approvalStatuses);
 export type ApprovalStatus = z.infer<typeof approvalStatusSchema>;
 
+/** 승인 요청이 결정을 기다리는가. 상태가 늘면 이 switch가 답을 정한다. */
+export function approvalAwaitsDecision(status: ApprovalStatus): boolean {
+  switch (status) {
+    case "pending":
+      return true;
+    case "approved":
+    case "rejected":
+    case "changes_requested":
+      return false;
+  }
+}
+
 /** 사용자의 결정. 결정마다 승인 요청 상태 하나가 된다. */
 export const approvalDecisions = [
   "approve",
