@@ -138,11 +138,15 @@ test("product code in every format and development scripts get the union rules",
     ),
     []
   );
+  // 설정의 스크립트 glob마다 실제 파일: scripts 바로 아래와 하위 폴더, .agents/scripts, .agents/skills/*/scripts.
   const gaps = [];
   for (const file of [
     ".agents/scripts/worker-run.ts",
     "scripts/test-suites.ts",
     "scripts/provider-smoke.mjs",
+    "scripts/live/chaos-interrupt.ts",
+    "scripts/live/chaos-run.mjs",
+    ".agents/skills/reference-first/scripts/mock-llm.ts",
   ]) {
     const set = await rulesOf(file);
     for (const rule of rules)
