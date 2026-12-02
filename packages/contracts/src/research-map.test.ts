@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  isDiscarded,
   researchNodeStatuses,
   researchNodeWorkStatuses,
   researchNodeWorkStatusSchema,
@@ -22,5 +23,9 @@ it("offers every research node status except discarded, in the same order", () =
   ]);
   expect(researchNodeWorkStatusSchema.safeParse("discarded").success).toBe(
     false
+  );
+  // 작업 상태 스키마는 `exclude`로 따로 정한 집합이라, 폐기 판정(`isDiscarded`)이 거짓인 상태와 같은 집합인지 여기서 맞춘다.
+  expect(researchNodeWorkStatuses).toEqual(
+    researchNodeStatuses.filter((status) => !isDiscarded(status))
   );
 });

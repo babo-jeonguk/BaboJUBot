@@ -129,10 +129,13 @@ let t: TestServer | undefined;
 let restarted: RunningServer | undefined;
 let root = "";
 let heldGates: Gate[] = [];
+/** 시험 끝에 취소 신호가 없는 대역 콜백 안의 gate 기다림에 넘기는 신호. */
+const neverAborted = new AbortController().signal;
 /**
  * 시험이 제품 콜백(대역) 안에서 기다리게 할 gate. 만드는 순간 이 파일의 정리에 맡겨, 정리가 서버를 닫기 전에 연다(본문이 실패해
  * `open`을 부르지 못해도). 본문은 붙잡은 일을 보낼 때 `open`을 부른다. 대역 콜백에는 시험 끝에 신호가 없으므로 `wait`에는 취소되지
- * 않는 신호를 넘긴다.
+ * 않는 신호(`neverAborted`)를 넘긴다. 시험 본문에서 동기로만 부른다: 콜백 안에서 부르면 앞 시험의 늦은 콜백이 다음 시험의 목록에
+ * 등록된다(지금 열린 소유자를 찾는 모양). 이 등록은 파일 정리(`folderCleanup`)와 함께 #270 PR 5가 시험 문맥 소유자로 옮긴다.
  */
 const heldGate = () => {
   const gate = createGate();
@@ -893,7 +896,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
     const assembling = heldGate();
     let resumed = false;
     onLeadAssemble(org.lead.id, async (real) => {
-      await assembling.wait(new AbortController().signal);
+      await assembling.wait(neverAborted);
       resumed = true;
       return real();
     });
@@ -971,7 +974,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
     onLeadAssemble(org.lead.id, async (real) => {
       if (armed) {
         armed = false;
-        await assembling.wait(new AbortController().signal);
+        await assembling.wait(neverAborted);
       }
       return real();
     });
@@ -1031,7 +1034,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       if (mode === "fail") throw new Error("요청 조립 실패");
       if (armed) {
         armed = false;
-        await assembling.wait(new AbortController().signal);
+        await assembling.wait(neverAborted);
       }
       return real();
     });
@@ -1257,10 +1260,10 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
     // 뒤의 호출은 앞의 호출이 정산되고 파일이 사라진 뒤에 읽는다.
     workspaceDoubles.readArtifact = async (real) => {
       const n = ++reads;
-      if (n === 1) await secondReading.wait(new AbortController().signal);
+      if (n === 1) await secondReading.wait(neverAborted);
       if (n === 2) {
         secondReading.open();
-        await firstSettled.wait(new AbortController().signal);
+        await firstSettled.wait(neverAborted);
       }
       return real();
     };
@@ -1506,7 +1509,7 @@ describe("file artifact preparation outside the locks and its settlement through
       // 앞의 `held`개 읽기만 gate가 있다. 그 뒤의 읽기는 실제로 읽는다.
       const gate = gates[reads.length - 1];
       if (!gate) return real();
-      await gate.wait(new AbortController().signal);
+      await gate.wait(neverAborted);
       return finish(real);
     };
     return {

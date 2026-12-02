@@ -35,10 +35,12 @@ import {
   serverHelpers,
 } from "./scenarios.ts";
 import {
+  eventuallyMs,
   startTestServer,
   type TestServer,
   startOnDatabaseOf,
 } from "./support.ts";
+import { within } from "@babojubot/process/test-support";
 import { withCleanup } from "@babojubot/process/test-cleanup";
 
 // 사용자 제어 명령: 조직 일시정지·재개·중단, 에이전트 일시정지·재개·실행 중단, Lead 대화의 `중단하고 보내기`(#59).
@@ -120,7 +122,11 @@ describe("organization pause and resume", () => {
     const gate = createGate();
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "첫 메시지");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     const [running] = await runsOf(org.id);
 
     const paused = await control(org.id, "pause");
@@ -281,7 +287,11 @@ describe("running runs", () => {
       }
     };
     await say(org.id, "긴 작업을 맡겨 주세요");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     await leadRunFinished();
     const [held] = await runsOf(org.id, worker.id);
     // 그 뒤 Lead 실행 시도 50개로 최근 목록에서 작업자의 실행 시도를 밀어낸다.
@@ -371,7 +381,11 @@ describe("agent pause and resume", () => {
     const gate = createGate();
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "긴 일");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     const [running] = await runsOf(org.id);
 
     await control(org.id, "pause", org.lead.id);
@@ -412,7 +426,11 @@ describe("organization stop", () => {
     const gate = createGate();
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "첫 메시지");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     const [running] = await runsOf(org.id);
 
     const stopped = await control(org.id, "stop");
@@ -504,7 +522,11 @@ describe("interrupt and send", () => {
     const gate = createGate();
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "긴 일을 시작해 주세요");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     const [running] = await runsOf(org.id);
     const stream = await t.subscribe({
       kind: "organization",
@@ -599,7 +621,7 @@ describe("interrupt and send", () => {
       t = await startTestServer({ runtime: quietCreation(slow) });
       const org = await createOrganization("정리 중 중단하고 보내기");
       await say(org.id, "긴 일을 시작해 주세요");
-      await holdReached;
+      await within(holdReached, eventuallyMs, "the slow provider was not held");
       const [running] = await runsOf(org.id);
 
       const first = await interrupt(org.id, "방향을 바꿔 주세요");
@@ -644,7 +666,11 @@ describe("stop the current run", () => {
     const gate = createGate();
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "긴 일을 시작해 주세요");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the held run did not reach its hold"
+    );
     const [running] = await runsOf(org.id);
     const before = (await chatMessages(t, org.id)).length;
     const stream = await t.subscribe({
@@ -726,7 +752,7 @@ describe("stop the current run", () => {
       ).toEqual([]);
 
       await say(org.id, "긴 일을 시작해 주세요");
-      await holdReached;
+      await within(holdReached, eventuallyMs, "the slow provider was not held");
       expect((await control(org.id, "interrupt", org.lead.id)).status).toBe(
         200
       );
@@ -793,7 +819,7 @@ describe("cancellation boundary", () => {
       t = await startTestServer({ runtime: quietCreation(stubborn) });
       const org = await createOrganization("늦은 결과");
       await say(org.id, "일해 주세요");
-      await holdReached;
+      await within(holdReached, eventuallyMs, "the slow provider was not held");
 
       await control(org.id, "pause");
       release();
