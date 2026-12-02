@@ -8,6 +8,7 @@ import type {
   ProviderConnection,
   RunResult,
   RunRequest,
+  RunStopReason,
   RuntimeAdapter,
   SteerMessage,
   SteerOutcome,
@@ -318,6 +319,17 @@ export function createClaudeProvider(
       },
     },
   };
+}
+
+/** 이전 세션으로 시작조차 못했는가: 갈래마다 여기서 정한다. */
+function startFailed(stopReason: RunStopReason): boolean {
+  switch (stopReason) {
+    case "failed":
+      return true;
+    case "completed":
+    case "cancelled":
+      return false;
+  }
 }
 
 async function executeClaude(
@@ -649,7 +661,7 @@ async function executeClaude(
       // 문구에 기대지 않는다. 이전 세션으로 시작조차 못 했으면 새 세션으로 한 번 다시 시도한다.
       if (
         !ready &&
-        result.stopReason === "failed" &&
+        startFailed(result.stopReason) &&
         request.previousSession &&
         !maintenance &&
         result.errorCode !== "login_required"

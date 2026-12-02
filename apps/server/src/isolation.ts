@@ -151,14 +151,20 @@ export class IsolationGate {
     const refusal = relayRefusal(target);
     if (refusal) return { status: "not_ready", reason: refusal };
     const safety = await this.check();
-    if (safety.status === "safe") return null;
-    return {
-      status: "not_ready",
-      reason:
-        safety.status === "unsafe"
-          ? "isolation_unsafe"
-          : "isolation_unavailable",
-    };
+    switch (safety.status) {
+      case "safe":
+        return null;
+      case "unsafe":
+        return {
+          status: "not_ready",
+          reason: "isolation_unsafe",
+        };
+      case "unavailable":
+        return {
+          status: "not_ready",
+          reason: "isolation_unavailable",
+        };
+    }
   }
 
   /** 확인의 결과는 시한 안에, 또는 관문을 닫으면 바로 정한다. Docker가 늦게 끝내는 일(시험 컨테이너 제거 등)을 기다리지 않는다. */

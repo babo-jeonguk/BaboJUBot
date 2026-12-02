@@ -409,11 +409,11 @@ export async function startServer({
   // 조직의 상태 변화 Event마다 그 조직의 열린 중계를 다시 본다(실행 시도 활동 Event는 정책을 바꾸지 않아 건너뛴다).
   const stopRevalidating = relay
     ? hub.subscribe({ kind: "all" }, (event) => {
-        if (event.type === "run.finished") {
-          refusals.finished(event.payload.runId);
+        if (event.type.startsWith("run.")) {
+          if (event.type === "run.finished")
+            refusals.finished(event.payload.runId);
           return;
         }
-        if (event.type.startsWith("run.")) return;
         void inFlight
           .track(
             () => relay.revalidate(event.organizationId),
@@ -903,16 +903,27 @@ export async function startServer({
       async (req, res) => {
         const { id, messageId } = req.params;
         let result;
-        if (path === "edit") {
-          const input = parseInput(res, editQueuedMessageInputSchema, req.body);
-          if (!input) return;
-          result = editQueuedMessage(db, id, messageId, input.body);
-        } else {
-          if (!emptyCommand(req, res)) return;
-          result =
-            path === "withdraw"
-              ? withdrawQueuedMessage(db, id, messageId, { now })
-              : sendQueuedMessageNow(db, id, messageId);
+        switch (path) {
+          case "edit": {
+            const input = parseInput(
+              res,
+              editQueuedMessageInputSchema,
+              req.body
+            );
+            if (!input) return;
+            result = editQueuedMessage(db, id, messageId, input.body);
+            break;
+          }
+          case "withdraw": {
+            if (!emptyCommand(req, res)) return;
+            result = withdrawQueuedMessage(db, id, messageId, { now });
+            break;
+          }
+          case "send-now": {
+            if (!emptyCommand(req, res)) return;
+            result = sendQueuedMessageNow(db, id, messageId);
+            break;
+          }
         }
         respond(res, await complete(result));
       }

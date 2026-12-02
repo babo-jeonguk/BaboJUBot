@@ -543,20 +543,22 @@ export function superviseTree(
         return;
       }
       phase = next;
-      if (message.kind === "hello" && message.protocol !== supervisorProtocol) {
-        breakProtocol(
-          `the supervisor speaks protocol ${message.protocol}, this server needs ${supervisorProtocol}; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
-        );
-        return;
+      if (message.kind === "hello") {
+        if (message.protocol !== supervisorProtocol) {
+          breakProtocol(
+            `the supervisor speaks protocol ${message.protocol}, this server needs ${supervisorProtocol}; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
+          );
+          return;
+        }
+        // 시작 시각을 알리지 않는 실행기를 쓰면 기록이 시작 시각 없이 남아 복구가 그 프로세스를 확인하지 못한다.
+        if (message.withoutStart) {
+          breakProtocol(
+            `the supervisor does not report its start, which this server records; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
+          );
+          return;
+        }
+        reportSupervisorStart(message.start);
       }
-      // 시작 시각을 알리지 않는 실행기를 쓰면 기록이 시작 시각 없이 남아 복구가 그 프로세스를 확인하지 못한다.
-      if (message.kind === "hello" && message.withoutStart) {
-        breakProtocol(
-          `the supervisor does not report its start, which this server records; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
-        );
-        return;
-      }
-      if (message.kind === "hello") reportSupervisorStart(message.start);
       // 정리만 청한 실행기는 판 다음에 정리의 답만 쓴다. 정리 요청도 표의 사건이다(끄기와 같다).
       if (message.kind === "hello" && clean) phase = nextPhase(phase, "clean")!;
       if (message.kind === "ok") reportStart({ kind: "running" });

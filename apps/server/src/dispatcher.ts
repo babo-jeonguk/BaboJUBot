@@ -354,22 +354,27 @@ export class RunDispatcher {
         controller.signal,
         adapter
       );
-      if (prepared.kind !== "ok") {
-        // 모델은 아무것도 받지 않았다. 서버 종료면 받은 깨우기를 모두 다시 넘기고, 아니면 막힘이나 사용자 취소대로 끝낸다.
-        this.#active.delete(run.id);
-        this.#pendingFinishes.set(run.agentId, {
-          runId: run.id,
-          result: isShutdown(controller.signal)
-            ? "server_restart"
-            : {
-                beforeModel:
-                  prepared.kind === "blocked"
-                    ? { blocked: prepared.reason }
-                    : "cancelled",
-              },
-        });
-        await this.#settle(run.agentId);
-        return;
+      switch (prepared.kind) {
+        case "blocked":
+        case "run_finished": {
+          // 모델은 아무것도 받지 않았다. 서버 종료면 받은 깨우기를 모두 다시 넘기고, 아니면 막힘이나 사용자 취소대로 끝낸다.
+          this.#active.delete(run.id);
+          this.#pendingFinishes.set(run.agentId, {
+            runId: run.id,
+            result: isShutdown(controller.signal)
+              ? "server_restart"
+              : {
+                  beforeModel:
+                    prepared.kind === "blocked"
+                      ? { blocked: prepared.reason }
+                      : "cancelled",
+                },
+          });
+          await this.#settle(run.agentId);
+          return;
+        }
+        case "ok":
+          break;
       }
       const raw = adapter
         ? await adapter.execute(prepared.request, {

@@ -144,10 +144,7 @@ async function inFolderByPath<T>(
   options: { create?: boolean }
 ): Promise<InFolder<T>> {
   const rootMiss = await folderMissAt(root);
-  if (rootMiss !== undefined)
-    return rootMiss === "absent"
-      ? { state: "absent" }
-      : { state: "unverifiable", found: rootMiss };
+  if (rootMiss !== undefined) return missedFolder(rootMiss);
   let at = root;
   for (const part of parts) {
     at = path.join(at, part);
@@ -160,10 +157,7 @@ async function inFolderByPath<T>(
       }
     }
     const miss = await folderMissAt(at);
-    if (miss !== undefined)
-      return miss === "absent"
-        ? { state: "absent" }
-        : { state: "unverifiable", found: miss };
+    if (miss !== undefined) return missedFolder(miss);
   }
   const folder: Folder = {
     path: at,
@@ -173,6 +167,20 @@ async function inFolderByPath<T>(
     },
   };
   return { state: "reached", value: await use(folder) };
+}
+
+/** 확인하지 못한 칸: 갈래마다 여기서 정한다. */
+function missedFolder(
+  miss: "absent" | Unverifiable
+): { state: "absent" } | { state: "unverifiable"; found: Unverifiable } {
+  switch (miss) {
+    case "absent":
+      return { state: "absent" };
+    case "link":
+    case "not_folder":
+    case "changed":
+      return { state: "unverifiable", found: miss };
+  }
 }
 
 /** 경로 하나가 폴더인가. 없음(상위가 파일인 것 포함)·링크·폴더 아님을 돌려주고, 그 밖의 오류는 던진다. */

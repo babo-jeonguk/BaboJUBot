@@ -34,9 +34,6 @@ const outputProblems: Record<OutputProblem, string> = {
   missing_output: "no reasons given",
   incomplete_run: "the script did not finish",
 };
-const isOutputProblem = (
-  reason: ScriptCleanupReason | OutputProblem
-): reason is OutputProblem => Object.hasOwn(outputProblems, reason);
 
 /** 정리 스크립트가 지우지 못한 까닭. 스크립트의 정해진 값과 직렬화한 이름만 담는다(사람이 읽을 글은 옮기지 않는다). */
 export type CleanupReason = {
@@ -61,13 +58,30 @@ export class ConfigNotCleared extends Error {
   }
 }
 
+/** 정리하지 못한 까닭의 글. 출력 문제는 정해진 글, 스크립트 까닭은 까닭과 이름이다. 까닭이 늘면 이 switch가 정한다. */
+function reasonText(reason: CleanupReason): string {
+  switch (reason.reason) {
+    case "unreadable_output":
+    case "truncated_output":
+    case "missing_output":
+    case "incomplete_run":
+      return outputProblems[reason.reason];
+    case "not_checkable":
+    case "unmarked":
+    case "not_regular":
+    case "changed":
+    case "restored":
+    case "kept_aside":
+    case "handle_not_closed":
+      return `${reason.reason} ${JSON.stringify(reason.name)}`;
+  }
+}
+
 /** 정리하지 못한 까닭을 한 문장으로 적는다. 정해진 까닭과 직렬화한 이름만 쓴다. */
 export function describeCleanup(reasons: CleanupReason[]): string {
   return reasons
     .map((reason) => {
-      let text = isOutputProblem(reason.reason)
-        ? outputProblems[reason.reason]
-        : `${reason.reason} ${JSON.stringify(reason.name)}`;
+      let text = reasonText(reason);
       if (reason.keptAs !== undefined)
         text += ` as ${JSON.stringify(reason.keptAs)}`;
       if (reason.keptCode !== undefined) text += ` because ${reason.keptCode}`;

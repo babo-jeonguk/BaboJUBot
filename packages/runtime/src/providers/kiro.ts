@@ -95,8 +95,15 @@ function classifyProbeFailure(
     return { status: "not_ready", reason: "program_missing" };
   const parsed =
     extractJsonObject(detail.stdout) ?? extractJsonObject(detail.stderr);
-  if (parsed && classifyWhoamiJson(parsed) === "signed_out")
-    return { status: "not_ready", reason: "product_login_missing" };
+  if (parsed) {
+    switch (classifyWhoamiJson(parsed)) {
+      case "signed_out":
+        return { status: "not_ready", reason: "product_login_missing" };
+      case "ready":
+      case "unknown":
+        break;
+    }
+  }
   const text = `${detail.stdout}\n${detail.stderr}`;
   if (isAuthProblem(text))
     return { status: "not_ready", reason: "product_login_missing" };
