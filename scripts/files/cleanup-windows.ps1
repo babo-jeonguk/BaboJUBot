@@ -7,7 +7,9 @@ $failed = $false
 
 try {
   if (Test-Path -LiteralPath $statePath) {
-    $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable
+    $recovery = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
+    if ($recovery -isnot [hashtable]) { throw 'Recovery state must be a JSON object' }
+    $state = $recovery
   }
 } catch {
   $failed = $true
@@ -64,13 +66,17 @@ try {
   Write-Warning "Could not restore system 8.3 mode to $($state.originalShortNameMode): $_"
 }
 
+if ($failed) {
+  Write-Warning "Preserving work folder $work and recovery state $statePath after cleanup failure"
+  exit 1
+}
+
 try {
   if (Test-Path -LiteralPath $work) {
     Remove-Item -LiteralPath $work -Recurse -Force
     Write-Host "Removed $work"
   }
 } catch {
-  $failed = $true
   Write-Warning "Could not remove ${work}: $_"
+  exit 1
 }
-if ($failed) { exit 1 }

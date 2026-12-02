@@ -76,23 +76,18 @@ Invoke-Native 'fsutil.exe' @('8dot3name', 'set', "${ntfsLetter}:", '0')
 Invoke-Native 'fsutil.exe' @('8dot3name', 'query', "${ntfsLetter}:")
 Invoke-Native 'fsutil.exe' @('behavior', 'query', 'SymlinkEvaluation')
 
+# 시험 폴더 밖의 탐침은 전용 VHDX와 함께 정리한다.
 $probeFile = "${ntfsLetter}:\long file name.txt"
 $probeFolder = "${ntfsLetter}:\long folder name"
-try {
-  New-Item -ItemType File -Path $probeFile | Out-Null
-  New-Item -ItemType Directory -Path $probeFolder | Out-Null
-  $fso = New-Object -ComObject Scripting.FileSystemObject
-  $shortFile = $fso.GetFile($probeFile).ShortName
-  $shortFolder = $fso.GetFolder($probeFolder).ShortName
-  if ($shortFile -notlike '*~*' -or $shortFolder -notlike '*~*') {
-    throw "NTFS test volume ${ntfsLetter}: did not create 8.3 names (file: '$shortFile', folder: '$shortFolder')"
-  }
-  Write-Host "NTFS 8.3 probe: $shortFile, $shortFolder"
-} finally {
-  foreach ($probe in @($probeFile, $probeFolder)) {
-    if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Force }
-  }
+New-Item -ItemType File -Path $probeFile | Out-Null
+New-Item -ItemType Directory -Path $probeFolder | Out-Null
+$fso = New-Object -ComObject Scripting.FileSystemObject
+$shortFile = $fso.GetFile($probeFile).ShortName
+$shortFolder = $fso.GetFolder($probeFolder).ShortName
+if ($shortFile -notlike '*~*' -or $shortFolder -notlike '*~*') {
+  throw "NTFS test volume ${ntfsLetter}: did not create 8.3 names (file: '$shortFile', folder: '$shortFolder')"
 }
+Write-Host "NTFS 8.3 probe: $shortFile, $shortFolder"
 
 $ntfs = "${ntfsLetter}:\files"
 $fat32 = "${fat32Letter}:\files"

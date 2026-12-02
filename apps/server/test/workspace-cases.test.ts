@@ -163,7 +163,7 @@ const shortName = (target: string) =>
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      "$f = New-Object -ComObject Scripting.FileSystemObject; $p = $env:BABO_TARGET; if (Test-Path -LiteralPath $p -PathType Container) { $f.GetFolder($p).ShortName } else { $f.GetFile($p).ShortName }",
+      "$ErrorActionPreference = 'Stop'; $f = New-Object -ComObject Scripting.FileSystemObject; $p = $env:BABO_TARGET; if (Test-Path -LiteralPath $p -PathType Container) { $f.GetFolder($p).ShortName } else { $f.GetFile($p).ShortName }",
     ],
     { BABO_TARGET: target }
   );
@@ -218,6 +218,24 @@ it("counts a junction as missing only when the operating system cannot see the o
     "unverified"
   );
 });
+function c34ShortName(
+  kind: "파일" | "폴더" | "정션",
+  result: Ran | { gap: string }
+): { value: string } | { missing: string } {
+  if ("gap" in result) {
+    const { gap } = result;
+    return gapOutcome("junction", gap, "win32") === "n/a"
+      ? { value: `정션 없음(${gap})` }
+      : { missing: `정션 지원을 확인하지 못함(${gap})` };
+  }
+  if (!result.ok)
+    throw new Error(`${kind} 짧은 이름 조회 실패: ${result.output}`);
+  return result.output.includes("~")
+    ? { value: result.output }
+    : {
+        missing: `이 볼륨이 ${kind} 짧은 이름을 만들지 않음(${result.output})`,
+      };
+}
 it("accepts Windows 8.3 names for a file, folder and junction", () => {
   expect(c34ShortName("파일", { ok: true, output: "LONGFI~1.MD" })).toEqual({
     value: "LONGFI~1.MD",
@@ -1258,6 +1276,22 @@ it("C33 treats an absolute path through another link to the working folder as ou
   );
 });
 
+function checkedShortName(
+  context: TestContext,
+  kind: Parameters<typeof c34ShortName>[0],
+  probe: Parameters<typeof c34ShortName>[1]
+) {
+  const result = c34ShortName(kind, probe);
+  probeEnvironment({
+    variable: requireWindowsShortNames,
+    what: "Windows 8.3 짧은 이름",
+    probe: () => result,
+  });
+  if ("missing" in result)
+    return without(context, "C34", "unverified", result.missing);
+  return result.value;
+}
+
 it("C34 registers a Windows 8.3 short name of an inside file or folder and refuses one of a junction leading out", async (context) => {
   if (!windows) without(context, "C34", "n/a", "Windows 짧은 이름");
   const { read, shared, root } = await world();
@@ -1267,22 +1301,16 @@ it("C34 registers a Windows 8.3 short name of an inside file or folder and refus
     path.join(shared, "long folder name", "a.md"),
     "A:long folder"
   );
-  const fileProbe = await shortName(path.join(shared, "long file name.md"));
-  const folderProbe = await shortName(path.join(shared, "long folder name"));
-  const missing = `이 볼륨이 짧은 이름을 만들지 않음(${fileProbe.output}, ${folderProbe.output})`;
-  const shortNames = probeEnvironment({
-    variable: requireWindowsShortNames,
-    what: "Windows 8.3 짧은 이름",
-    probe: () =>
-      fileProbe.ok &&
-      folderProbe.ok &&
-      fileProbe.output.includes("~") &&
-      folderProbe.output.includes("~")
-        ? { value: [fileProbe.output, folderProbe.output] as const }
-        : { missing },
-  });
-  if (!shortNames) return without(context, "C34", "unverified", missing);
-  const [file, folder] = shortNames;
+  const file = checkedShortName(
+    context,
+    "파일",
+    await shortName(path.join(shared, "long file name.md"))
+  );
+  const folder = checkedShortName(
+    context,
+    "폴더",
+    await shortName(path.join(shared, "long folder name"))
+  );
   expect(await read(file)).toMatchObject({
     ok: true,
     snapshot: { content: "A:long", file: { name: file } },
@@ -1291,22 +1319,18 @@ it("C34 registers a Windows 8.3 short name of an inside file or folder and refus
     ok: true,
     snapshot: { content: "A:long folder" },
   });
-  let junction = `정션 없음(${lacks.junction})`;
-  if (!lacks.junction) {
-    await symlink(
-      path.join(root, "outside-dir"),
-      path.join(shared, "long junction name"),
-      "junction"
-    );
-    const short = await shortName(path.join(shared, "long junction name"));
-    if (short.ok && short.output.includes("~")) {
-      expect(await read(`${short.output}\\a.md`)).toEqual(
-        refusal("path_outside_folder")
-      );
-      junction = `정션 ${short.output} 거부`;
-    } else junction = `정션 짧은 이름 없음(${short.output})`;
+  if (lacks.junction) {
+    const junction = checkedShortName(context, "정션", { gap: lacks.junction });
+    note(context, "C34", "pass", `${file}, ${folder}; ${junction}`);
+    return;
   }
-  note(context, "C34", "pass", `${file}, ${folder}; ${junction}`);
+  const target = path.join(shared, "long junction name");
+  await symlink(path.join(root, "outside-dir"), target, "junction");
+  const junction = checkedShortName(context, "정션", await shortName(target));
+  expect(await read(`${junction}\\a.md`)).toEqual(
+    refusal("path_outside_folder")
+  );
+  note(context, "C34", "pass", `${file}, ${folder}; 정션 ${junction} 거부`);
 });
 
 it("C35 refuses a Windows junction leading out and follows one inside", async (context) => {
