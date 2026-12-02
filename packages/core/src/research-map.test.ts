@@ -259,6 +259,18 @@ describe("planDiscard and planRestore", () => {
       "node_discarded"
     );
   });
+
+  it("throws on restoring a discarded node that has no status before discard, instead of restoring it as proposed", () => {
+    // DB 확인 조건이 막는 기록 불일치를 snapshot으로 만든다.
+    const inconsistent = map(
+      node("Z", {
+        parentNodeId: "P",
+        status: "discarded",
+        statusBeforeDiscard: null,
+      })
+    );
+    expect(() => planRestore(inconsistent, owner, "Z", source)).toThrow(/Z/);
+  });
 });
 
 describe("planNodeUpdate", () => {
