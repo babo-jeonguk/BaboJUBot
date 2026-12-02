@@ -3,6 +3,7 @@ import {
   approvalKindDecisions,
   approves,
   decisionNoteMaxLength,
+  isClosedStage,
   isPausedStage,
   proposedWorkers,
   sameProviderChoice,
@@ -28,7 +29,7 @@ import {
   refreshChoiceProblem,
 } from "./choice-problems.ts";
 import {
-  closedOrganizationNotice,
+  closedDecisionNotice,
   DecisionArea,
   DecisionFormFrame,
   DecisionRecord,
@@ -586,7 +587,7 @@ function DecidedWorkerTable({
  * 결정 폼. 종류마다 내릴 수 있는 결정이 다르고(작업자 추가에는 수정 요청이 없다), 모든 결정이 한 요청 상태를
  * 함께 쓰므로 하나를 보내는 동안 모두 잠근다. 승인 밖의 결정은 사유가 있어야 보낼 수 있고, 사유는 Lead를 깨우는
  * 사유가 된다. 실패하면 사유를 그대로 둔다.
- * 일시정지 중의 초기 연구 승인 결정은 조직을 재개하므로 미리 알린다. 중단된 조직에서는 결정할 수 없다.
+ * 일시정지 중의 초기 연구 승인 결정은 조직을 재개하므로 미리 알린다. 최종 완료·중단 조직에서는 결정할 수 없다(서버와 같은 `isClosedStage`).
  * 작업자 추가 결정은 단계와 상관없이 받으며 일시정지를 풀지 않는다.
  */
 function DecisionForm({
@@ -617,9 +618,9 @@ function DecisionForm({
   const base = decisionChoices(workers, undefined, workerDefault).shown;
   const trimmed = note.trim();
   const changesStage = kind === "initial_research";
-  const closed = changesStage && stage === "stopped";
+  const closed = changesStage && stage !== undefined && isClosedStage(stage);
   const notice = closed
-    ? closedOrganizationNotice
+    ? closedDecisionNotice(stage)
     : stage === undefined || !isPausedStage(stage)
       ? null
       : changesStage

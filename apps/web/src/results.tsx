@@ -1,5 +1,6 @@
 import {
   decisionNoteMaxLength,
+  isClosedStage,
   isPausedStage,
   submissionAwaitsDecision,
   type Agent,
@@ -18,7 +19,7 @@ import {
   useResultSubmissions,
 } from "./api.ts";
 import {
-  closedOrganizationNotice,
+  closedDecisionNotice,
   DecisionArea,
   DecisionFormFrame,
   DecisionRecord,
@@ -58,23 +59,6 @@ function receiptNote(status: ResultSubmissionStatus): string {
     case "pending":
     case "changes_requested":
       return "연구 진행으로 돌아갔습니다.";
-  }
-}
-
-/** 결과 결정 폼을 잠그는 단계: 지금 결과를 단계마다 여기서 정한다. */
-function refusesDecision(stage: LifecycleStage | undefined): boolean {
-  switch (stage) {
-    case "stopped":
-      return true;
-    case undefined:
-    case "goal_setting":
-    case "planning":
-    case "awaiting_approval":
-    case "researching":
-    case "paused":
-    case "result_review":
-    case "completed":
-      return false;
   }
 }
 
@@ -291,7 +275,7 @@ export function ResultDecision({
  * 결과 검토 결정 폼. 두 결정이 한 제출 상태를 함께 쓰므로 하나를 보내는 동안 모두 잠근다.
  * 수정 요청은 의견이 있어야 보낼 수 있고 의견과 함께 Lead를 깨운다. 최종 완료는 되돌릴 수 없어 한 번 더 확인한다.
  * 실패하면 의견을 그대로 둔다. 일시정지 중의 수정 요청은 조직을 재개하고 최종 완료는 연구를 끝내므로 미리 알린다.
- * 중단된 조직에서는 결정할 수 없다.
+ * 최종 완료·중단 조직에서는 결정할 수 없다(서버와 같은 `isClosedStage`).
  */
 function DecisionForm({
   stage,
@@ -307,9 +291,9 @@ function DecisionForm({
     decide.isPending
   );
   const trimmed = note.trim();
-  const closed = refusesDecision(stage);
+  const closed = stage !== undefined && isClosedStage(stage);
   const notice = closed
-    ? closedOrganizationNotice
+    ? closedDecisionNotice(stage)
     : stage !== undefined && isPausedStage(stage)
       ? "조직이 일시정지 중입니다 · 수정 요청하면 재개 · 최종 완료하면 연구 종료"
       : null;
