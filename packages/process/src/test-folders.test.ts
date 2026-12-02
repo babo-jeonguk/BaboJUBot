@@ -552,3 +552,53 @@ it("reports a release that fails after its deadline passed as a late failure", a
     within(reported, 5_000, "the late failure was not reported")
   ).resolves.toMatchObject({ cause: failure });
 }, 10_000);
+
+// 시험 중간에 놓아야 하는 자원(포트 비우기, 닫힘 뒤의 동작 보기)은 그 획득의 놓기를 지금 한 번 돌린다. 정리는 놓기를 다시 돌리지 않고 같은
+// 실행의 결과를 받는다. 자리마다 "한 번만 닫기"를 손으로 짜면 같은 모양이 파일마다 복사됐다(#270 PR 5).
+it("ends an acquisition once when the test asks, and its cleanup receives that same end", async () => {
+  const test = folders();
+  const releases: string[] = [];
+  const server = test.acquire(
+    async () => "a server",
+    async (value) => {
+      releases.push(value);
+    },
+    "the server"
+  );
+  const child = test.acquire(
+    () => ({ name: "a program" }),
+    async (value) => {
+      releases.push(value.name);
+    },
+    "the program"
+  );
+  await server;
+  await test.end(server);
+  await test.end(child);
+  await test.end(server);
+  expect(releases).toEqual(["a server", "a program"]);
+  await test.cleanup();
+  expect(releases).toEqual(["a server", "a program"]);
+});
+
+it("hands its cleanup the failure of an end the test asked for", async () => {
+  const test = folders();
+  const failure = new Error("the close failed");
+  const server = test.acquire(
+    async () => "a server",
+    async () => {
+      throw failure;
+    },
+    "the server"
+  );
+  await server;
+  await expect(test.end(server)).rejects.toBe(failure);
+  await expect(test.cleanup()).rejects.toBe(failure);
+});
+
+it("refuses to end what is not one of its acquisitions", async () => {
+  const test = folders();
+  await expect(test.end({})).rejects.toThrow(
+    "the value to end is not an acquisition of these test folders"
+  );
+});
