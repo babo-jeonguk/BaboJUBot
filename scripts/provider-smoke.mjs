@@ -168,8 +168,23 @@ async function check(server) {
       2
     )
   );
-  process.exitCode =
-    run.status === "completed" && reply && contextCalled ? 0 : 1;
+  process.exitCode = succeeded(run.status) && reply && contextCalled ? 0 : 1;
+}
+
+/**
+ * Whether the smoke run ended as a success. Each run status decides here.
+ * @param {import("@babojubot/contracts").RunStatus} status
+ */
+function succeeded(status) {
+  switch (status) {
+    case "completed":
+      return true;
+    case "running":
+    case "cancelled":
+    case "failed":
+    case "server_restart":
+      return false;
+  }
 }
 
 await withCheckServer(

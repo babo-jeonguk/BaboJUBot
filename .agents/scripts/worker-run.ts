@@ -45,6 +45,21 @@ const isStopSignal = (reason: string | undefined): reason is StopSignal =>
 /** Why an attempt was being stopped: the start check, --limit, its worker ending on its own, or a signal to the runner. */
 export type StopReason = "start-check" | "limit" | "exit" | StopSignal;
 
+/** Whether an attempt was stopped by --limit: no new attempt starts and the call reports the limit. Each reason decides here. */
+function stoppedAtLimit(stopped: StopReason | undefined): boolean {
+  switch (stopped) {
+    case "limit":
+      return true;
+    case "start-check":
+    case "exit":
+    case "SIGHUP":
+    case "SIGINT":
+    case "SIGTERM":
+    case undefined:
+      return false;
+  }
+}
+
 /** How one attempt ended. */
 export interface AttemptResult {
   /** What the attempt was being stopped for; absent when its worker ended on its own and the stop went through. */
@@ -175,7 +190,7 @@ export function createWorkerRun({
         !requested &&
         !result.spawnError &&
         !result.stopFailure &&
-        result.stopped !== "limit" &&
+        !stoppedAtLimit(result.stopped) &&
         clock.now() < deadlineAt &&
         !hasSession()
       );
@@ -229,7 +244,7 @@ export function outcome({
   if (result.sendFailure)
     return [`could not send the brief: ${result.sendFailure}`, 4];
   if (errors.length) return ["error", 2];
-  if (result.stopped === "limit" || (!session && now >= deadlineAt))
+  if (stoppedAtLimit(result.stopped) || (!session && now >= deadlineAt))
     return [`stopped after the ${limitMs / 60_000}-minute limit`, 4];
   if (!session) return ["no session started", 3];
   if (result.exit?.code !== 0)
