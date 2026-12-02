@@ -1,4 +1,10 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type Route,
+} from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { createSettledOrganization } from "./support/organization.ts";
 import { routeWork } from "./support/route-work.ts";
@@ -29,6 +35,12 @@ async function post(page: Page, path: string, data: object = {}) {
   const res = await page.request.post(path, { data });
   expect(res.ok(), path).toBe(true);
 }
+
+/**
+ * 결정 영역의 안내 칸(조직 상태로 결정이 잠기거나 달라지는 이유, 역할 note). 안내가 없다는 단언과 이유가 보인다는 단언이 같은 칸을
+ * 찾게 한다. 중단 조직 시험이 이 칸에 이유가 보임을 단언하므로, 칸을 찾는 법이 어긋나면 그 시험이 실패한다.
+ */
+const noticeOf = (decision: Locator) => decision.getByRole("note");
 
 const stage = (page: Page, org: Org) =>
   get<{ stage: string }>(page, org.api("")).then((o) => o.stage);
@@ -174,7 +186,7 @@ test("a stopped organization refuses initial approval decisions but still takes 
   ]) {
     await page.goto(path);
     const decision = page.getByRole("region", { name: "결정" });
-    await expect(decision).toContainText(closedNotice);
+    await expect(noticeOf(decision)).toHaveText(closedNotice);
     await decision.getByLabel(/결정 사유/).fill("사유가 있어도 막힌다");
     for (const name of ["승인", "수정 요청", "반려"])
       await expect(decision.getByRole("button", { name })).toBeDisabled();
@@ -243,7 +255,7 @@ test("a stopped organization refuses initial approval decisions but still takes 
   await page.goto(`/orgs/${org.id}/approvals/${second!.id}`);
   const reject = decision.getByRole("button", { name: "반려" });
   await expect(reject).toBeVisible();
-  await expect(decision).not.toContainText(closedNotice);
+  await expect(noticeOf(decision)).toHaveCount(0);
   await decision.getByLabel(/결정 사유/).fill("중단해서 필요 없습니다");
   await reject.click();
   await expect(decision).toContainText("반려됨");
@@ -481,7 +493,9 @@ test("a result submitted to an organization that is then stopped cannot be decid
   ]) {
     await page.goto(path);
     const decision = page.getByRole("region", { name: "결정" });
-    await expect(decision).toContainText("중단된 조직이라 결정할 수 없습니다.");
+    await expect(noticeOf(decision)).toHaveText(
+      "중단된 조직이라 결정할 수 없습니다."
+    );
     await decision.getByLabel(/의견/).fill("의견이 있어도 막힌다");
     for (const name of ["수정 요청", "최종 완료"])
       await expect(decision.getByRole("button", { name })).toBeDisabled();
@@ -523,8 +537,8 @@ test("a completed organization locks the decisions that change its stage, like t
         await decision.getByLabel(note).fill("적어도 막힌다");
         for (const name of buttons)
           await expect(decision.getByRole("button", { name })).toBeDisabled();
-        // 안내 칸(제목 바로 뒤의 문단) 자체가 없다. 중단이면 그 칸에 이유가 보인다.
-        await expect(decision.locator("h2 + p")).toHaveCount(0);
+        // 안내 칸 자체가 없다. 중단이면 같은 칸에 이유가 보인다(위 중단 조직 시험).
+        await expect(noticeOf(decision)).toHaveCount(0);
       }
     };
     await lockedWithoutNotice(

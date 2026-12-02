@@ -79,8 +79,12 @@ export function DecisionFormFrame({
       className="card scroll-mt-4 p-4 ring-2 ring-amber-200"
     >
       <h2 className="mb-3 text-sm font-semibold">결정</h2>
+      {/* 안내 칸: 결정이 조직 상태로 잠기거나 달라지는 이유. 시험·보조 기술이 역할(note)로 찾는다. */}
       {notice && (
-        <p className="mb-3 rounded-lg bg-slate-100 px-3 py-2 text-xs break-keep text-slate-700">
+        <p
+          role="note"
+          className="mb-3 rounded-lg bg-slate-100 px-3 py-2 text-xs break-keep text-slate-700"
+        >
           {notice}
         </p>
       )}
