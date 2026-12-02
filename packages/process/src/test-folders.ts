@@ -6,13 +6,28 @@ import { afterEach, beforeEach } from "vitest";
 import { callAttribution } from "./call-arming-support.ts";
 import { removeFolderWithin } from "./test-cleanup.ts";
 import { settledWithin, within, withinDeadline } from "./within-support.ts";
-import type { Acquire, AcquiredWithin, Release } from "./acquire-types.ts";
+import type {
+  Acquire,
+  AcquiredWithin,
+  Acquiring,
+  Release,
+} from "./acquire-types.ts";
 import type { Deadline } from "./within-support.ts";
 
-export type { Acquire, AcquiredWithin, Release } from "./acquire-types.ts";
+export type {
+  Acquire,
+  AcquiredWithin,
+  Acquiring,
+  Release,
+} from "./acquire-types.ts";
 import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
 
-type Hook = (cleanup: () => Promise<void>) => void;
+/**
+ * 정리를 거는 러너 hook(`afterEach`·`afterAll`). 소유자는 시한 0(러너 시한 없음)을 넘긴다: 정리의 단계마다 제 상한(획득 확인 시한, 놓기마다의
+ * 기한, 폴더 지우기 시한)이 있어 정리의 끝은 그 합으로 정해진다. 러너의 hook 시한이 그 위를 감싸면 시한이 먼저 끝나 사슬이 모은 실패가
+ * 사라졌다(#270 PR 5 감독 결정: 소유자 정리는 러너 시한 밖, 시험 본문의 러너 시한은 그대로).
+ */
+type Hook = (cleanup: () => Promise<void>, timeout: number) => void;
 
 /**
  * 시험 자원의 소유자. 시험 폴더를 만들고, 시험이 얻는 자원(폴더 안에서 도는 프로그램, 제품 호출, 소켓·서버, 호출 무장이 만든 폴더)을
@@ -26,7 +41,8 @@ type Hook = (cleanup: () => Promise<void>) => void;
  *    (`within`)이 실패했으면 그 실패는 부른 쪽이 받지 못했으므로 정리가 원인과 함께 알린다: 확인 안에 실패했으면 정리의 실패로,
  *    확인 시한 뒤에 실패했으면 늦은 실패 자리(`lateFailure`)로.
  * 2. 얻은 쓰는 것을 늦게 얻은 것부터 놓고, 끝나기를 시한 안에서 기다린다(하나가 실패해도 나머지를 놓는다). 놓기 하나에 기한 하나를
- *    주고(`Deadline`), 놓기 안의 차례 대기는 그 기한을 나눠 쓴다. 시한이 지나면 그때 기다리던 단계를 밝혀 실패한다.
+ *    주고(`Deadline`), 놓기 안의 차례 대기는 그 기한을 나눠 쓴다. 시한이 지나면 그때 기다리던 단계와 그 기한 안에서 이미 난 단계의
+ *    실패를 함께 밝혀 실패하고, 계속 도는 놓기가 그 뒤에 낸 실패는 원인과 함께 늦은 실패 자리(`lateFailure`)로 드러낸다(`withinDeadline`).
  * 3. 모두 확인했을 때만 폴더를 지운다(`removeFolderWithin`: Windows의 일시적인 잠김만 정해진 횟수 다시 시도. 지운 항목이 잠시 남는
  *    볼륨(SMB 등)은 `retries`·`retryDelayMs`로 늘린다). 앞 단계의 실패가 하나라도 있으면(무장 끝의 실패, 확인하지 못한 획득, 받지 못한
  *    획득 실패, 놓기의 실패) 폴더는 지우지 않는다: 정리가 무엇이 남았는지 확인하지 못한 채 지우지 않고, 지우기가 그 탓에 실패해 원인을
@@ -55,7 +71,10 @@ export function testFolders(
     removeTimeoutMs?: number;
     // 닫힌 정리 뒤 새 회차를 여는 hook. 정리 hook을 바꿔 끼우는 시험이 다시 열기도 직접 부를 때 넘긴다.
     reopen?: (open: () => void) => void;
-    /** 정리가 확인 시한으로 끝난 뒤 실패한, 부른 쪽이 받지 못한 획득의 실패를 받는 곳(기본: 러너의 잡히지 않은 오류). */
+    /**
+     * 정리가 시한으로 기다림을 끝낸 뒤에 난 실패를 받는 곳(기본: 러너의 잡히지 않은 오류): 확인 시한 뒤에 실패한, 부른 쪽이 받지 못한
+     * 획득의 실패와, 기한이 지난 뒤에도 돌던 놓기의 실패.
+     */
     lateFailure?: (failure: Error) => void;
   } = {}
 ) {
@@ -119,7 +138,21 @@ export function testFolders(
   };
   /** 시작이 Promise를 돌려준 획득과 그 항목. 부른 쪽의 상한 있는 기다림(`within`)이 그 획득을 찾는다. */
   const byStarted = new WeakMap<Promise<unknown>, Entry>();
-  const acquire: Acquire = (start, release, what = "a test resource") => {
+  function acquire<V>(
+    start: () => Promise<V>,
+    release: Release<V>,
+    what?: string
+  ): Acquiring<V>;
+  function acquire<R>(
+    start: () => R,
+    release: Release<Awaited<R>>,
+    what?: string
+  ): R;
+  function acquire<R>(
+    start: () => R,
+    release: Release<Awaited<R>>,
+    what = "a test resource"
+  ): R {
     const { acquired, owning, entry } = register(release, what);
     let started: ReturnType<typeof start>;
     try {
@@ -130,10 +163,11 @@ export function testFolders(
     }
     acquired.resolve(Promise.resolve(started));
     if (started instanceof Promise) byStarted.set(started, entry);
+    // 시작이 돌려준 Promise가 이 소유자의 획득이라는 표시(`Acquiring`)는 형에만 있다(겹친 형). 실행 중에는 `byStarted`가 그것을 가린다.
     return started;
-  };
+  }
   function acquiredWithin<T, W = T>(
-    acquired: Promise<T>,
+    acquired: Acquiring<T>,
     ms: number,
     failure: string,
     waited?: Promise<W>
@@ -222,7 +256,8 @@ export function testFolders(
                     withinDeadline(
                       stopTimeoutMs,
                       `${what} did not stop`,
-                      (deadline) => release(value, deadline)
+                      (deadline) => release(value, deadline),
+                      { lateFailure }
                     ),
                 ]
               : []
@@ -255,13 +290,13 @@ export function testFolders(
           });
         })
     );
-  });
+  }, 0);
   return {
     /**
      * 시험 자원 하나를 얻는다: 소유자에 먼저 등록하고 그 뒤에 `start`를 부른다(닫혔으면 부르지 않고 던진다). 정리는 그 획득의 끝을
      * 확인한 뒤 얻었을 때만 `release`로 놓는다. `start`의 결과를 돌려준다.
      */
-    acquire,
+    acquire: acquire satisfies Acquire,
     /**
      * 이 소유자가 얻는 중인 획득을 상한 안에서 기다린다(`AcquiredWithin`). 상한이 먼저 끝나면 그 이유로 거절하고, 그 뒤의 획득 실패는
      * 정리가 원인과 함께 알린다. 획득을 상한으로 기다리는 곳은 `within` 대신 이것을 쓴다.

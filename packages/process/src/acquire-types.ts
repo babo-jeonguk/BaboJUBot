@@ -17,15 +17,29 @@ export type Release<R> =
   | "ends by itself"
   | { removeFolders: (acquired: R) => readonly string[] };
 
+/** `Acquiring`의 표시. 형에만 있는 기호라 값으로 만들 수 없다: 소유자의 `acquire`가 돌려준 Promise만 이 형을 가진다. */
+declare const acquiring: unique symbol;
+
+/**
+ * 소유자의 `acquire`가 돌려준 획득(시작이 돌려준 Promise). 소유자의 상한 있는 기다림(`AcquiredWithin`)은 이 형만 받는다: 그 소유자가
+ * 얻지 않은 Promise는 상한 뒤의 실패를 알릴 곳이 없어, 넘기면 형 검사가 막는다(실행 중에도 거절한다).
+ */
+export type Acquiring<T> = Promise<T> & { readonly [acquiring]: true };
+
 /**
  * 자원 소유자의 획득 입구. 등록이 먼저(동기)이고, 닫혔으면 `start`를 부르지 않고 던진다. `start`가 돌려준 것을 그대로 돌려준다:
  * 동기로 얻는 것(제품이 동기로 받는 트리·프로그램)은 값을, 비동기로 얻는 것은 그 Promise를. 놓기는 얻은 값(이행 값)을 받는다.
  */
-export type Acquire = <R>(
-  start: () => R,
-  release: Release<Awaited<R>>,
-  what?: string
-) => R;
+export type Acquire = {
+  /** 비동기로 얻는 것: 시작이 돌려준 Promise를 이 소유자의 획득(`Acquiring`)으로 돌려준다. */
+  <V>(
+    start: () => Promise<V>,
+    release: Release<V>,
+    what?: string
+  ): Acquiring<V>;
+  /** 동기로 얻는 것(과 형으로 Promise인지 알 수 없는 시작): 시작이 돌려준 것을 그대로 돌려준다. */
+  <R>(start: () => R, release: Release<Awaited<R>>, what?: string): R;
+};
 
 /**
  * 이 소유자의 `acquire`가 돌려준 획득(`acquired`, 시작이 돌려준 Promise)을 상한(`ms`) 안에서 기다린다. 넘기면 `failure`와 상한으로
@@ -36,7 +50,7 @@ export type Acquire = <R>(
  * 넘긴다: 그 기다림이 상한으로 끝나면 같은 표시를 한다. 이 소유자가 얻은 획득이 아니면 거절한다.
  */
 export type AcquiredWithin = <T, W = T>(
-  acquired: Promise<T>,
+  acquired: Acquiring<T>,
   ms: number,
   failure: string,
   waited?: Promise<W>
