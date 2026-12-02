@@ -1,14 +1,76 @@
-# prepare-windows.ps1이 만든 SMB 공유와 가상 디스크를 정리한다. 실패·취소 뒤에도 돌며, 남은 것은 runner VM과 함께 폐기된다.
-$ErrorActionPreference = 'Continue'
+# 준비가 어디서 끝났든 이번 실행에 기록된 공유·디스크·설정을 정리한다.
+$ErrorActionPreference = 'Stop'
 $work = Join-Path $env:RUNNER_TEMP 'file-volumes'
-if (Get-SmbShare -Name 'babojubot-files' -ErrorAction SilentlyContinue) {
-  Remove-SmbShare -Name 'babojubot-files' -Force
+$statePath = Join-Path $work 'state.json'
+$state = @{}
+$failed = $false
+
+try {
+  if (Test-Path -LiteralPath $statePath) {
+    $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable
+  }
+} catch {
+  $failed = $true
+  Write-Warning "Could not read recovery state: $_"
 }
-$vhd = Join-Path $work 'fat32.vhdx'
-if (Test-Path $vhd) {
-  $script = Join-Path $work 'detach.txt'
-  "select vdisk file=`"$vhd`"`ndetach vdisk" | Set-Content -Encoding ascii $script
-  diskpart /s $script | Write-Host
+
+try {
+  if ($state.share) {
+    $share = Get-SmbShare | Where-Object { $_.Name -eq $state.share -and $_.Path -eq $state.sharePath }
+    if ($share) {
+      $share | Remove-SmbShare -Force
+      Write-Host "Removed SMB share $($state.share)"
+    }
+  }
+} catch {
+  $failed = $true
+  Write-Warning "Could not remove SMB share $($state.share): $_"
 }
-Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
-exit 0
+
+foreach ($image in @($state.ntfsImage, $state.fat32Image)) {
+  try {
+    if ($image -and (Test-Path -LiteralPath $image)) {
+      if ((Get-DiskImage -ImagePath $image).Attached) {
+        try {
+          Dismount-DiskImage -ImagePath $image
+        } catch {
+          # 공유를 막 해제했다면 SMB 핸들이 닫힐 시간을 준다.
+          Write-Warning "Retrying dismount of ${image}: $_"
+          Start-Sleep -Seconds 1
+          if ((Get-DiskImage -ImagePath $image).Attached) {
+            Dismount-DiskImage -ImagePath $image
+          }
+        }
+        if ((Get-DiskImage -ImagePath $image).Attached) {
+          throw 'Disk image is still attached'
+        }
+        Write-Host "Detached $image"
+      }
+    }
+  } catch {
+    $failed = $true
+    Write-Warning "Could not detach ${image}: $_"
+  }
+}
+
+try {
+  if ($state.Contains('originalShortNameMode')) {
+    fsutil.exe 8dot3name set $state.originalShortNameMode | Write-Host
+    if ($LASTEXITCODE -ne 0) { throw "fsutil 8dot3name set exited with $LASTEXITCODE" }
+    Write-Host "Restored system 8.3 mode: $($state.originalShortNameMode)"
+  }
+} catch {
+  $failed = $true
+  Write-Warning "Could not restore system 8.3 mode to $($state.originalShortNameMode): $_"
+}
+
+try {
+  if (Test-Path -LiteralPath $work) {
+    Remove-Item -LiteralPath $work -Recurse -Force
+    Write-Host "Removed $work"
+  }
+} catch {
+  $failed = $true
+  Write-Warning "Could not remove ${work}: $_"
+}
+if ($failed) { exit 1 }

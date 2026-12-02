@@ -158,16 +158,16 @@ test("runs the macOS and Windows suites on their own systems", () => {
     assert.equal(job.if, "needs.changes.outputs.code == 'true'");
   }
   // 일반 Windows 파일 시험은 8.3 확인을 필수로 두고, 나머지 단계는 macOS와 같다.
-  const windows = workflow.jobs["test-windows"].steps.map((step) => {
-    if (
-      step.run !==
+  const windows = [...workflow.jobs["test-windows"].steps];
+  const fileStepIndex = windows.findIndex(
+    (step) =>
+      step.run ===
       "pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts"
-    )
-      return step;
-    const { env, ...shared } = step;
-    assert.deepEqual(env, { BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1" });
-    return shared;
-  });
+  );
+  assert.ok(fileStepIndex >= 0, "Missing the default Windows file suite");
+  const { env, ...fileStep } = windows[fileStepIndex];
+  assert.deepEqual(env, { BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1" });
+  windows[fileStepIndex] = fileStep;
   assert.deepEqual(windows, workflow.jobs["test-macos"].steps);
 });
 

@@ -523,10 +523,12 @@ jobs:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
           BABOJUBOT_REQUIRE_FILE_LINKS: "1"
         run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime test
-      # 조직 경계의 파일 읽기는 시스템마다 파일 식별이 달라 실제로 돌려 본다. 파일 시스템별 전체 검증이 도는 변경이면
-      # 그 job이 이 시스템의 기본 볼륨을 포함해 같은 시험을 돌므로 여기서는 거듭하지 않는다.
+      # 파일 시스템별 전체 검증이 선택되면 전용 볼륨에서 같은 시험을 돈다. 일반 Windows 경로는
+      # 기본 임시 폴더에서 실행하며 짧은 이름(C34)을 확인할 수 없으면 실패한다.
       - if: needs.changes.outputs.files != 'true'
         timeout-minutes: 4
+        env:
+          BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1"
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts
       # 기본 설정의 서버가 이 시스템에서 실제로 뜨는지 본다. 내장 DB와 migration, 강제 종료 뒤 남은 DB의 정상 정지까지 포함한다.
       # 내장 DB는 pg_ctl로 켜므로 Windows CI의 관리자 계정에서도 뜬다. 부모 설정 격리와 시한에서의 정리(Windows는 묶음 실행기로
