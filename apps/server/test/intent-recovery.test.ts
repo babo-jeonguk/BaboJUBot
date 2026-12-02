@@ -22,7 +22,7 @@ import {
   findIntentByKey,
   type Database,
 } from "@babojubot/db";
-import { createGate } from "@babojubot/runtime/testing";
+import { createGate, type Gate } from "@babojubot/runtime/testing";
 import { within } from "@babojubot/process/test-support";
 import {
   failArtifactRecord,
@@ -41,6 +41,7 @@ import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { calls, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import {
   eventuallyMs,
+  heldOrEnded,
   serverStopMs,
   startTestServer,
   type TestServer,
@@ -85,19 +86,69 @@ vi.mock("@babojubot/db", async (original) => {
   };
 });
 
+type ForRun = Workspaces["forRun"];
+type ReadArtifact = Workspaces["readArtifact"];
+/**
+ * 시험이 바꾸는 조직 폴더 동작: 요청 조립의 작업 폴더 준비(`forRun`)와 산출물 파일 읽기(`readArtifact`). 비어 있으면 실제 동작이다.
+ * 각 대역은 실제 호출(`real`)을 받아 그 앞뒤를 정한다. 정리(`closeAll`)가 비운다.
+ */
+const workspaceDoubles = vi.hoisted(() => ({
+  forRun: undefined as
+    | undefined
+    | ((
+        real: () => ReturnType<ForRun>,
+        organizationId: string,
+        agentId: string
+      ) => ReturnType<ForRun>),
+  readArtifact: undefined as
+    | undefined
+    | ((
+        real: () => Promise<ArtifactFileRead>,
+        organizationId: string,
+        requested: string
+      ) => Promise<ArtifactFileRead>),
+}));
+vi.mock("../src/workspace.ts", async (original) => {
+  const real = await original<typeof import("../src/workspace.ts")>();
+  class Workspaces extends real.Workspaces {
+    override forRun(...args: Parameters<ForRun>) {
+      const around = workspaceDoubles.forRun;
+      const call = () => super.forRun(...args);
+      return around ? around(call, args[0], args[1]) : call();
+    }
+    override readArtifact(...args: Parameters<ReadArtifact>) {
+      const around = workspaceDoubles.readArtifact;
+      const call = () => super.readArtifact(...args);
+      return around ? around(call, args[0], args[1]) : call();
+    }
+  }
+  return { ...real, Workspaces };
+});
+
 let t: TestServer | undefined;
 let restarted: RunningServer | undefined;
 let root = "";
+let heldGates: Gate[] = [];
 /**
- * 시험이 제품 콜백(대역) 안에서 기다리게 할 gate. 지금은 본문이 `open`을 불러야만 열린다(본문 성공 길에만 둔 해제).
+ * 시험이 제품 콜백(대역) 안에서 기다리게 할 gate. 만드는 순간 이 파일의 정리에 맡겨, 정리가 서버를 닫기 전에 연다(본문이 실패해
+ * `open`을 부르지 못해도). 본문은 붙잡은 일을 보낼 때 `open`을 부른다. 대역 콜백에는 시험 끝에 신호가 없으므로 `wait`에는 취소되지
+ * 않는 신호를 넘긴다.
  */
-const heldGate = () => createGate();
+const heldGate = () => {
+  const gate = createGate();
+  heldGates.push(gate);
+  return gate;
+};
 /** 이 파일 시험의 정리. afterEach가 부르고, 정리 순서를 보는 시험은 직접 부른다(그 뒤의 afterEach는 할 것이 없다). */
 const closeAll = () => {
   vi.restoreAllMocks();
   vanished.ids.clear();
   vanished.wakeKinds.clear();
+  workspaceDoubles.forRun = undefined;
+  workspaceDoubles.readArtifact = undefined;
   const [first, again, dir] = [t, restarted, root];
+  const gates = heldGates;
+  heldGates = [];
   t = undefined;
   restarted = undefined;
   root = "";
@@ -107,6 +158,10 @@ const closeAll = () => {
   });
   folder.own(() => first?.close());
   folder.own(() => again?.close());
+  // 붙잡은 gate는 서버 닫기보다 먼저 연다(마지막에 맡겨 역순으로 맨 먼저 돈다). 서버 끄기는 그 gate에 걸린 일을 기다린다.
+  folder.own(() => {
+    for (const gate of gates) gate.open();
+  });
   return folder.cleanUp();
 };
 afterEach(closeAll);
@@ -235,7 +290,11 @@ async function heldLead(
     return { steps: [{ do: "hold", until: gate.wait }] };
   });
   await say(org.id, "멈출 실행");
-  await gate.reached;
+  await within(
+    gate.reached,
+    eventuallyMs,
+    "the held run did not reach its hold"
+  );
   const api = http(() => restarted?.url ?? t!.baseUrl);
   const task = (await api.tasks(org.id))[0]!;
   const restart = async (
@@ -320,7 +379,11 @@ describe("execution intent recovery across a server restart (#150)", () => {
       return { steps: [{ do: "hold", until: gate.wait }] };
     });
     await api.say(org.id, "다시 확인");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the retransmission run did not reach its hold"
+    );
     const again = await api.tool(
       third.access.token,
       "/messages",
@@ -358,7 +421,11 @@ describe("execution intent recovery across a server restart (#150)", () => {
       return { steps: [{ do: "hold", until: gate.wait }] };
     });
     await restart(undefined, { drain: false });
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the recovering run did not reach its hold"
+    );
     expect(outcomes(recoveries(second.wakeReasons)[0]!.intents)).toEqual([
       ["send_message", "completed"],
     ]);
@@ -695,7 +762,11 @@ describe("execution intent recovery across a server restart (#150)", () => {
       return { steps: [{ do: "hold", until: gate.wait }] };
     });
     await api.say(org.id, "다음");
-    await gate.reached;
+    await within(
+      gate.reached,
+      eventuallyMs,
+      "the next run did not reach its hold"
+    );
     expect(recoveries(next.wakeReasons)).toEqual([]);
     expect(
       await api.tool(
@@ -779,7 +850,11 @@ async function heldOtherOrganization(
     return { steps: [{ do: "hold", until: gate.wait }] };
   });
   await api.say(created.id, "답장해 줘");
-  await gate.reached;
+  await within(
+    gate.reached,
+    eventuallyMs,
+    "the other organization's run did not reach its hold"
+  );
   const reply = await api.tool(
     held.access.token,
     "/messages",
@@ -804,15 +879,8 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       real: () => ReturnType<Workspaces["forRun"]>
     ) => ReturnType<Workspaces["forRun"]>
   ) => {
-    const real = Workspaces.prototype.forRun;
-    vi.spyOn(Workspaces.prototype, "forRun").mockImplementation(function (
-      this: Workspaces,
-      orgId: string,
-      agentId: string
-    ) {
-      const call = () => real.call(this, orgId, agentId);
-      return agentId === leadId ? around(call) : call();
-    });
+    workspaceDoubles.forRun = (real, _organizationId, agentId) =>
+      agentId === leadId ? around(real) : real();
   };
 
   it("opens a gate the test held in the request assembly before closing the servers, even when the test body never opens it", async () => {
@@ -898,23 +966,23 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       { id: held.identity.runId },
       draft("send_message", { body: "취소 전 답장" }, "k-boundary")
     );
-    let enter!: () => void;
-    const entered = new Promise<void>((resolve) => (enter = resolve));
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
+    const assembling = heldGate();
     let armed = true;
     onLeadAssemble(org.lead.id, async (real) => {
       if (armed) {
         armed = false;
-        enter();
-        await released;
+        await assembling.wait(new AbortController().signal);
       }
       return real();
     });
     const modelRuns = agents.of(org.lead.id).length;
     agents.queue(org.lead.id, idle);
     await restart(undefined, { drain: false });
-    await entered;
+    await within(
+      assembling.reached,
+      eventuallyMs,
+      "the Lead's request assembly was not held"
+    );
     expect(
       (
         await api.request(
@@ -924,7 +992,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         )
       ).status
     ).toBe(200);
-    release();
+    assembling.open();
     await restarted!.drain();
     // 취소된 실행 시도는 모델을 부르지 않았고, 사용자 취소는 막힘이 아니다. 취소한 사용자 메시지는 버리고
     // 복구 깨우기만 다시 대기해 바로 다음 실행 시도가 그 결과를 받는다.
@@ -957,17 +1025,13 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       draft("send_message", { body: "재시도 전 답장" }, "k-retry-cancel")
     );
     let mode: "fail" | "hold" = "fail";
-    let enter!: () => void;
-    const entered = new Promise<void>((resolve) => (enter = resolve));
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
+    const assembling = heldGate();
     let armed = false;
     onLeadAssemble(org.lead.id, async (real) => {
       if (mode === "fail") throw new Error("요청 조립 실패");
       if (armed) {
         armed = false;
-        enter();
-        await released;
+        await assembling.wait(new AbortController().signal);
       }
       return real();
     });
@@ -990,7 +1054,11 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         )
       ).status
     ).toBe(200);
-    await entered;
+    await within(
+      assembling.reached,
+      eventuallyMs,
+      "the Lead's request assembly was not held"
+    );
     expect(
       (
         await api.request(
@@ -1000,7 +1068,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         )
       ).status
     ).toBe(200);
-    release();
+    assembling.open();
     await restarted!.drain();
 
     // 막힘을 푼 뒤 취소가 오면 실행 시도는 취소로 끝나고 복구 깨우기는 다시 대기하며, 막힘은 풀린 채
@@ -1182,32 +1250,31 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
     const folder = held.workspace!.cwd;
     await writeFile(path.join(folder, "동시.md"), "# 처음 내용");
     const input = { taskId: task.id, title: "동시 산출물", path: "동시.md" };
-    const real = Workspaces.prototype.readArtifact;
+    const secondReading = heldGate();
+    const firstSettled = heldGate();
     let reads = 0;
-    let secondReading!: () => void;
-    const second = new Promise<void>((resolve) => (secondReading = resolve));
-    let firstSettled!: () => void;
-    const settled = new Promise<void>((resolve) => (firstSettled = resolve));
     // 먼저 읽기에 닿은 호출은 다른 호출이 기존 의도 조회를 지나 파일 읽기에 닿을 때까지 기다린다.
     // 뒤의 호출은 앞의 호출이 정산되고 파일이 사라진 뒤에 읽는다.
-    vi.spyOn(Workspaces.prototype, "readArtifact").mockImplementation(
-      async function (this: Workspaces, orgId: string, requested: string) {
-        const n = ++reads;
-        if (n === 1) await second;
-        if (n === 2) {
-          secondReading();
-          await settled;
-        }
-        return real.call(this, orgId, requested);
+    workspaceDoubles.readArtifact = async (real) => {
+      const n = ++reads;
+      if (n === 1) await secondReading.wait(new AbortController().signal);
+      if (n === 2) {
+        secondReading.open();
+        await firstSettled.wait(new AbortController().signal);
       }
-    );
+      return real();
+    };
     const calls = [1, 2].map(() =>
       api.tool(held.access.token, "/artifacts", input, "k-race")
     );
-    const first = await Promise.race(calls);
+    const first = await within(
+      Promise.race(calls),
+      eventuallyMs,
+      "neither concurrent call ended"
+    );
     expect(first.status).toBe(201);
     await rm(path.join(folder, "동시.md"));
-    firstSettled();
+    firstSettled.open();
     expect(await Promise.all(calls)).toEqual([first, first]);
     expect(reads).toBe(2);
     const detail = taskDetailSchema.parse(
@@ -1419,7 +1486,8 @@ describe("file artifact preparation outside the locks and its settlement through
 
   /**
    * 조직 폴더 reader 대역(앞서 건 대역을 바꾼다). 읽은 경로를 `reads`에 남긴다. 앞의 `held`개 읽기는 모두 들어오면 `reached`로 알리고
-   * `release`까지 기다린 뒤 `finish`대로 끝낸다(실제 읽기를 넘겨받음). 나머지 읽기는 실제로 읽는다.
+   * `release`까지 기다린 뒤 `finish`대로 끝낸다(실제 읽기를 넘겨받음). 나머지 읽기는 실제로 읽는다. 각 gate는 만드는 순간 이 파일의 정리에
+   * 맡겨져, 본문이 `release`를 부르지 못해도 정리가 서버를 닫기 전에 연다.
    */
   const holdReads = (
     finish: (
@@ -1427,24 +1495,27 @@ describe("file artifact preparation outside the locks and its settlement through
     ) => Promise<ArtifactFileRead> = (read) => read(),
     held = 1
   ) => {
-    vi.restoreAllMocks();
-    const real = Workspaces.prototype.readArtifact;
     const reads: string[] = [];
-    let entered!: () => void;
-    const reached = new Promise<void>((resolve) => (entered = resolve));
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
-    vi.spyOn(Workspaces.prototype, "readArtifact").mockImplementation(
-      async function (this: Workspaces, orgId: string, requested: string) {
-        const read = () => real.call(this, orgId, requested);
-        reads.push(requested);
-        if (reads.length > held) return read();
-        if (reads.length === held) entered();
-        await released;
-        return finish(read);
-      }
-    );
-    return { reads, reached, release };
+    const gates = Array.from({ length: held }, () => heldGate());
+    workspaceDoubles.readArtifact = async (
+      real,
+      _organizationId,
+      requested
+    ) => {
+      reads.push(requested);
+      // 앞의 `held`개 읽기만 gate가 있다. 그 뒤의 읽기는 실제로 읽는다.
+      const gate = gates[reads.length - 1];
+      if (!gate) return real();
+      await gate.wait(new AbortController().signal);
+      return finish(real);
+    };
+    return {
+      reads,
+      reached: Promise.all(gates.map((gate) => gate.reached)).then(() => {}),
+      release: () => {
+        for (const gate of gates) gate.open();
+      },
+    };
   };
   /** 실제로 읽으며 읽은 경로만 남긴다. */
   const countReads = () => holdReads(undefined, 0).reads;
@@ -1552,7 +1623,7 @@ describe("file artifact preparation outside the locks and its settlement through
       const loser = awaitedLater(
         api.tool(held.access.token, "/artifacts", input, "k-race")
       );
-      await reader.reached;
+      await heldOrEnded(reader.reached, loser, "the held file read");
       const winner = await api.tool(
         held.access.token,
         "/artifacts",
@@ -1591,7 +1662,7 @@ describe("file artifact preparation outside the locks and its settlement through
     // 같은 키의 다른 호출이 없으면 원래 오류이며 의도도 효과도 남기지 않는다.
     let reader = holdReads(crash);
     const alone = awaitedLater(api.tool(token, "/artifacts", input, "k-alone"));
-    await reader.reached;
+    await heldOrEnded(reader.reached, alone, "the held file read");
     reader.release();
     expect(await alone).toEqual(internal);
     expect(await findIntentByKey(db, org.lead.id, "k-alone")).toBe(undefined);
@@ -1600,7 +1671,7 @@ describe("file artifact preparation outside the locks and its settlement through
     const otherKey = awaitedLater(
       api.tool(token, "/artifacts", input, "k-mine")
     );
-    await reader.reached;
+    await heldOrEnded(reader.reached, otherKey, "the held file read");
     const theirs = await api.tool(token, "/artifacts", input, "k-theirs");
     expect(theirs.status).toBe(201);
     reader.release();
@@ -1611,7 +1682,7 @@ describe("file artifact preparation outside the locks and its settlement through
     const otherInput = awaitedLater(
       api.tool(token, "/artifacts", { ...input, title: "다른 입력" }, "k-input")
     );
-    await reader.reached;
+    await heldOrEnded(reader.reached, otherInput, "the held file read");
     expect((await api.tool(token, "/artifacts", input, "k-input")).status).toBe(
       201
     );
@@ -1633,7 +1704,11 @@ describe("file artifact preparation outside the locks and its settlement through
         "k-cancelled"
       )
     );
-    await reader.reached;
+    await heldOrEnded(
+      reader.reached,
+      Promise.race([cancelled, cancelledOther]),
+      "the two held file reads"
+    );
     expect(
       (await api.tool(token, "/artifacts", input, "k-cancelled")).status
     ).toBe(201);
@@ -1656,7 +1731,7 @@ describe("file artifact preparation outside the locks and its settlement through
       const call = awaitedLater(
         api.tool(held.access.token, "/artifacts", input, "k-slow")
       );
-      await reader.reached;
+      await heldOrEnded(reader.reached, call, "the held file read");
       // 읽기가 멈춰 있는 동안 제어가 끝난다(DB 잠금을 쥔 채 읽지 않는다).
       switch (control) {
         case "run end": {
