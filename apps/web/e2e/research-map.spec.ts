@@ -29,6 +29,8 @@ type SelectionFrame = {
 /** 페이지에 둔 선택 기록: 남긴 상태, 계속 기록하는가, 지금 상태를 한 번 읽어 남기는 표본 함수(매 frame과 끝이 같은 것을 씀). */
 type SelectionRecord = {
   frames: SelectionFrame[];
+  /** `requestAnimationFrame`이 찍은 표본 수. 멈출 때의 끝 표본은 세지 않는다. */
+  ticks: number;
   on: boolean;
   sample: () => void;
 };
@@ -38,13 +40,15 @@ type SelectionRecord = {
  * 걸린 시간은 재지 않는다(성능 측정의 몫). 기록은 패널이 빈 프레임과 다른 노드를 보인 프레임까지 담는다.
  * 멈출 때는 같은 표본 함수로 지금 상태를 직접 한 번 더 읽어 남긴다(이 끝 표본도 한 번으로 센다). 시험이 Playwright로 확인한
  * 최종 상태가 기록의 끝에 반드시 남고, 다음 frame이 그 전에 돌았는지에 기대지 않는다. 끝 표본 없이 멈추면 CPU 감속에서 주소·패널이
- * frame 사이에 바뀐 뒤 frame 없이 기록이 끝나 최종 상태가 빠졌다(PR #310 CI 46890492153).
+ * frame 사이에 바뀐 뒤 frame 없이 기록이 끝나 최종 상태가 빠졌다(PR #310 CI 46890492153). 기록은 실제 frame 표본 수(`ticks`)도 함께
+ * 준다(끝 표본은 세지 않음).
  */
 async function watchSelection(page: Page) {
   await page.evaluate(() => {
     const w = window as typeof window & { selection: SelectionRecord };
     const record: SelectionRecord = {
       frames: [],
+      ticks: 0,
       on: true,
       sample: () => {
         const detail = document.querySelector('[data-testid="node-detail"]');
@@ -73,6 +77,7 @@ async function watchSelection(page: Page) {
     w.selection = record;
     const tick = () => {
       if (!record.on) return;
+      record.ticks++;
       record.sample();
       requestAnimationFrame(tick);
     };
@@ -83,7 +88,7 @@ async function watchSelection(page: Page) {
       const w = window as typeof window & { selection: SelectionRecord };
       w.selection.sample();
       w.selection.on = false;
-      return w.selection.frames;
+      return { frames: w.selection.frames, ticks: w.selection.ticks };
     });
 }
 
@@ -162,7 +167,9 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
     runs
   );
   await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
-  const frames = await selection();
+  const { frames, ticks } = await selection();
+  // 끝 표본만으로 통과하지 않게 실제 frame 표본이 적어도 하나 있었는지 본다(수는 재지 않음, PR #310 외부 리뷰 3회차 STD-REC-1-R3).
+  expect(ticks).toBeGreaterThan(0);
   const childId = new URL(page.url()).searchParams.get("node")!;
   expect(childId).not.toBe(parentId);
   // 프레임마다 허용한 상태 중 하나다: 고르기 전(부모), 주소만 새 노드, 패널도 새 노드. 상태는 뒤로 가지 않고 새 노드에서 끝난다.
