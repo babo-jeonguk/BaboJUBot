@@ -52,10 +52,14 @@ import { awaitedLater } from "@babojubot/process/test-cleanup";
 // 중단 지점은 진행 중 실행 시도의 토큰으로 직접 부른 도구 호출(효과 commit 뒤)과, 같은 입력 표기로 수락만 한 의도(효과 commit 전)로 고정한다.
 
 /**
- * 정산 뒤 다시 읽을 때 없는 것으로 보일 실행 의도 ID. 실제로는 의도 기록을 지우는 경로가 없어, 기록이 맞지 않는 순간을 이 표식으로
- * 만든다. 그 밖의 의도는 그대로 읽는다.
+ * 정산 뒤 다시 읽을 때 없는 것으로 보일 실행 의도 ID와 깨우기 사유 종류. 의도 기록을 지우는 경로가 없고 깨우기 사유가 빠지는 실행
+ * 종료는 취소로 모델 전에 끝나, 기록이 맞지 않는 순간을 이 표식으로 만든다. 그 밖의 의도·사유는 그대로 읽는다.
  */
-const vanished = vi.hoisted(() => ({ ids: new Set<string>() }));
+const vanished = vi.hoisted(() => ({
+  ids: new Set<string>(),
+  /** 정산 뒤 실행 시도의 깨우기 사유를 다시 읽을 때 빠질 사유 종류. */
+  wakeKinds: new Set<string>(),
+}));
 vi.mock("@babojubot/db", async (original) => {
   const real = await original<typeof import("@babojubot/db")>();
   return {
@@ -63,6 +67,14 @@ vi.mock("@babojubot/db", async (original) => {
     findIntent: async (...args: Parameters<typeof real.findIntent>) => {
       const [, intentId] = args;
       return vanished.ids.has(intentId) ? undefined : real.findIntent(...args);
+    },
+    loadRunWakeReasons: async (
+      ...args: Parameters<typeof real.loadRunWakeReasons>
+    ) => {
+      const hidden = new Set(vanished.wakeKinds);
+      return (await real.loadRunWakeReasons(...args)).filter(
+        (reason) => !hidden.has(reason.kind)
+      );
     },
   };
 });
@@ -73,6 +85,7 @@ let root = "";
 afterEach(() => {
   vi.restoreAllMocks();
   vanished.ids.clear();
+  vanished.wakeKinds.clear();
   const [first, again, dir] = [t, restarted, root];
   t = undefined;
   restarted = undefined;
@@ -985,6 +998,30 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
     );
     await restarted!.drain();
     // 확인하지 못한 정산을 성공으로 세지 않으므로 모델은 불리지 않는다.
+    expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
+  });
+
+  it("blocks a recovery whose wake reason is gone when read back after settling, instead of handing the model the reason read before", async () => {
+    const { agents, org, held, api, restart, db } =
+      await heldLead("사유 다시 읽기 실패 조직");
+    await acceptIntent(
+      db,
+      { id: held.identity.runId },
+      draft("send_message", { body: "사유를 다시 읽지 못한 답장" }, "k-wake")
+    );
+    vanished.wakeKinds.add("intent_recovery");
+    const modelRuns = agents.of(org.lead.id).length;
+    await restart(undefined, { drain: false });
+    await vi.waitFor(
+      async () =>
+        expect((await api.agent(org.id, org.lead.id)).recovery).toMatchObject({
+          state: "blocked",
+          reason: "inconsistent_record",
+        }),
+      { timeout: 10_000, interval: 100 }
+    );
+    await restarted!.drain();
+    // 다시 읽지 못한 사유를 앞서 읽은 값으로 대신하지 않으므로 모델은 불리지 않는다.
     expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
   });
 
