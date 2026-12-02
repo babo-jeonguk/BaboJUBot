@@ -315,19 +315,51 @@ export function acquireListener<S extends net.Server>(
   what: string,
   { listenMs = listenerListenMs }: { listenMs?: number } = {}
 ): Promise<S> {
+  // 받은 연결은 서버를 만든 순간부터 모은다. 놓기는 얻은 서버(획득의 값)를 받고 그 연결을 먼저 끊는다.
+  let connections = new Set<net.Socket>();
   const listening = owner.acquire(
     async () => {
       const server = create();
-      const connections = takenConnections(server);
+      connections = takenConnections(server);
       await listenAttempt(server, () => server.listen(at));
-      return { server, connections };
+      return server;
     },
-    ({ server, connections }) => closeListening(server, connections),
+    (server, deadline) =>
+      deadline.within(closeListening(server, connections), `${what} to close`),
     what
   );
-  return owner
-    .within(listening, listenMs, `${what} did not start listening`)
-    .then(({ server }) => server);
+  return owner.within(listening, listenMs, `${what} did not start listening`);
+}
+
+/**
+ * 시험이 만드는 소켓·HTTP 요청을 그 시험 자원의 소유자(`testFolders`)가 얻는다: 등록한 뒤 `create`로 만들고 만든 순간부터 닫힘을 듣는다.
+ * 놓기는 끊고(`destroy`) 그 닫힘을 소유자가 준 기한 안에서 확인한다. 시험 중간에 끊으려면 소유자의 `end(자원)`을 부르고, 정리는 같은
+ * 끝의 결과를 받는다. 자원의 `error`는 듣지 않는다: 그 처리는 자원을 쓰는 시험이 맡고, 아무도 듣지 않으면 러너가 실패로 알린다.
+ * 이미 만든 자원을 받아 뒤에 등록하던 옛 도움(`ownedClosable`)을 대신한다.
+ */
+export function acquireClosable<T extends Closable>(
+  owner: { acquire: Acquire },
+  create: () => T,
+  what: string
+): T {
+  // 닫힘은 만든 순간부터 듣는다. 놓기는 획득이 이행한 뒤에만 돌므로 그때는 늘 있다.
+  let closed: Promise<void> | undefined;
+  return owner.acquire(
+    () => {
+      const resource = create();
+      closed = new Promise<void>((resolve) =>
+        resource.once("close", () => resolve())
+      );
+      return resource;
+    },
+    async (resource, deadline) => {
+      if (!closed)
+        throw new Error(`${what} was released before its close was heard`);
+      resource.destroy();
+      await deadline.within(closed, `${what} to close`);
+    },
+    what
+  );
 }
 
 /**

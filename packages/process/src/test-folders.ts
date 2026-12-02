@@ -139,6 +139,8 @@ export function testFolders(
     acquired.promise.then(
       (value) => {
         entry.outcome = { acquired: true, value };
+        if (typeof value === "object" && value !== null)
+          byValue.set(value, entry);
       },
       (failure: unknown) => {
         entry.outcome = { acquired: false, failure };
@@ -149,8 +151,8 @@ export function testFolders(
   };
   /** 시작이 Promise를 돌려준 획득과 그 항목. 부른 쪽의 상한 있는 기다림(`within`)이 그 획득을 찾는다. */
   const byStarted = new WeakMap<Promise<unknown>, Entry>();
-  /** 시작이 동기로 돌려준 객체(프로그램·트리 등)와 그 항목. 시험이 그 값으로 끝을 청한다(`end`). */
-  const bySyncValue = new WeakMap<object, Entry>();
+  /** 얻은 객체(동기로 얻은 프로그램·트리, 비동기로 얻은 서버·소켓 등)와 그 항목. 시험이 그 값으로 끝을 청한다(`end`). */
+  const byValue = new WeakMap<object, Entry>();
   /** 얻은 것을 놓는다(항목마다 한 번). 놓기 하나에 기한 하나를 준다. 시험의 `end`와 정리가 같은 실행을 받는다. */
   const releaseOnce = (
     entry: Entry & { release: ReleaseFunction },
@@ -188,7 +190,7 @@ export function testFolders(
     acquired.resolve(Promise.resolve(started));
     if (started instanceof Promise) byStarted.set(started, entry);
     else if (typeof started === "object" && started !== null)
-      bySyncValue.set(started, entry);
+      byValue.set(started, entry);
     // 시작이 돌려준 Promise가 이 소유자의 획득이라는 표시(`Acquiring`)는 형에만 있다(겹친 형). 실행 중에는 `byStarted`가 그것을 가린다.
     return started;
   }
@@ -320,7 +322,7 @@ export function testFolders(
     within: acquiredWithin satisfies AcquiredWithin,
     /**
      * 시험 중간에 획득 하나를 놓는다(포트 비우기, 닫힘 뒤의 동작 보기). `acquired`는 `acquire`가 돌려준 것(시작의 Promise나 동기로 얻은
-     * 객체)이다. 얻기가 끝나기를 소유자의 상한 있는 기다림으로 확인한 뒤 놓기를 한 번 돌린다. 다시 불러도, 정리가 그 획득을 놓을 때도
+     * 객체)이나 획득이 이행한 객체(듣는 서버 등)다. 얻기가 끝나기를 소유자의 상한 있는 기다림으로 확인한 뒤 놓기를 한 번 돌린다. 다시 불러도, 정리가 그 획득을 놓을 때도
      * 같은 실행의 결과를 받는다(놓기를 두 번 하지 않는다). 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이
      * 아닌 값은 거절한다.
      */
@@ -328,7 +330,7 @@ export function testFolders(
       const entry =
         acquired instanceof Promise
           ? byStarted.get(acquired)
-          : bySyncValue.get(acquired);
+          : byValue.get(acquired);
       if (!entry)
         throw new TypeError(
           "the value to end is not an acquisition of these test folders"
