@@ -12,6 +12,7 @@ import {
   type RuntimeAdapter,
   type SteerMessage,
   type SteerOutcome,
+  type WakeReason,
 } from "@babojubot/contracts";
 import type { RunCancellation } from "@babojubot/core";
 import {
@@ -427,7 +428,7 @@ export class RunDispatcher {
    * 안에서 다시 시도하고 한도에 닿으면 `retry_exhausted`로 막으며, 그사이 사용자 제어가 취소했으면 모델을 부르기 전에 실행 시도를 끝내
    * 복구 깨우기를 다시 대기시킨다. 일시적 오류는 다시 시도하되, 복구가 나르는 모든 의도(정산 여부와 상관없음)마다 DB에 센 복구 전달 시도가
    * 서버 재시작을 넘어 한도(db `intentSettleAttemptLimit`)에 닿거나 같은 실행 시도 안에서 {@link recoveryAttempts}번 실패하거나
-   * 원본 자료가 없거나 기록이 맞지 않으면 `blocked`다. 그래서 모델보다 먼저(준비 중이나 프로바이더가 모델을 부르기 전) 실패하거나
+   * 원본 자료가 없거나 기록이 맞지 않으면(정산 뒤 다시 읽은 깨우기 사유가 빠졌을 때 포함) `blocked`다. 그래서 모델보다 먼저(준비 중이나 프로바이더가 모델을 부르기 전) 실패하거나
    * 서버가 다시 시작해도 한도가 되돌아가지 않는다. 사용자 제어가 그사이 취소했으면 `run_finished`다.
    * 정산에 성공하고 에이전트가 사용자가 고른 복구 재시도 중이면 막힘을 푼다.
    */
@@ -476,9 +477,13 @@ export class RunDispatcher {
         const current = new Map(
           (await loadRunWakeReasons(this.#db, run.id)).map((r) => [r.wakeId, r])
         );
-        const wakeReasons = claimed.wakeReasons.map(
-          (r) => current.get(r.wakeId) ?? r
-        );
+        const wakeReasons: WakeReason[] = [];
+        for (const claimedReason of claimed.wakeReasons) {
+          const reread = current.get(claimedReason.wakeId);
+          if (reread === undefined)
+            return { kind: "blocked", reason: "inconsistent_record" };
+          wakeReasons.push(reread);
+        }
         const request = await this.#assemble(
           { ...claimed, wakeReasons },
           token,
