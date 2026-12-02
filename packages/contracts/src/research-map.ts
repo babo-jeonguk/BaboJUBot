@@ -56,6 +56,10 @@ export function isDiscarded(status: ResearchNodeStatus): boolean {
   return workStatusOf(status) === null;
 }
 
+/** 폐기된 노드 상태(db의 SQL 조건이 씀). `isDiscarded`에서 만든다. */
+export const discardedNodeStatuses: readonly ResearchNodeStatus[] =
+  researchNodeStatuses.filter((status) => isDiscarded(status));
+
 /**
  * 사용자가 연구 지도를 편집할 수 있는 조직 단계인가: 초기 연구 승인 뒤, 최종 완료·중단 전. 에이전트의 지도 쓰기 도구는
  * 다른 쓰기 도구처럼 `연구 진행`에서만 열린다(`orgTools`). 단계가 늘면 이 switch가 답을 정한다.

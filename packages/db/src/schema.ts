@@ -4,6 +4,7 @@ import {
   approvalKinds,
   artifactFormats,
   approvalStatuses,
+  approvalStatusesAwaitingDecision,
   defaultHeartbeatMinutes,
   inboxItemKinds,
   notificationKinds,
@@ -15,12 +16,14 @@ import {
   messageDeliveries,
   providerReadinessReasons,
   providerReadinessStatuses,
+  discardedNodeStatuses,
   researchMapOperations,
   researchNodeStatuses,
   researchNodeWorkStatuses,
   resultSubmissionStatuses,
   runCancelReasons,
   runStatuses,
+  submissionStatusesAwaitingDecision,
   taskStatuses,
   type AgentAppearance,
   type ApprovalProposal,
@@ -455,7 +458,7 @@ export const approvals = pgTable(
     ),
     check(
       "approvals_decided_check",
-      sql`(${t.status} = 'pending') = (${t.decidedAt} is null)`
+      sql`(${t.status} in (${inList(approvalStatusesAwaitingDecision)})) = (${t.decidedAt} is null)`
     ),
     foreignKey({
       columns: [t.organizationId, t.requestedByAgentId],
@@ -472,7 +475,9 @@ export const approvals = pgTable(
     unique("approvals_organization_id_id_unique").on(t.organizationId, t.id),
     uniqueIndex("approvals_one_pending_initial_per_organization")
       .on(t.organizationId)
-      .where(sql`${t.status} = 'pending' and ${t.kind} = 'initial_research'`),
+      .where(
+        sql`${t.status} in (${inList(approvalStatusesAwaitingDecision)}) and ${t.kind} = 'initial_research'`
+      ),
     index("approvals_organization_idx").on(t.organizationId, t.seq),
   ]
 );
@@ -553,7 +558,7 @@ export const researchNodes = pgTable(
       "research_nodes_status_check",
       sql`${t.status} in (${inList(researchNodeStatuses)})
         and (${t.statusBeforeDiscard} is null or ${t.statusBeforeDiscard} in (${inList(researchNodeWorkStatuses)}))
-        and (${t.status} = 'discarded') = (${t.statusBeforeDiscard} is not null)`
+        and (${t.status} in (${inList(discardedNodeStatuses)})) = (${t.statusBeforeDiscard} is not null)`
     ),
     check(
       "research_nodes_parent_check",
@@ -928,7 +933,7 @@ export const resultSubmissions = pgTable(
     ),
     check(
       "result_submissions_decided_check",
-      sql`(${t.status} = 'pending') = (${t.decidedAt} is null)`
+      sql`(${t.status} in (${inList(submissionStatusesAwaitingDecision)})) = (${t.decidedAt} is null)`
     ),
     foreignKey({
       columns: [t.organizationId, t.submittedByAgentId],
@@ -948,7 +953,9 @@ export const resultSubmissions = pgTable(
     ),
     uniqueIndex("result_submissions_one_pending_per_organization")
       .on(t.organizationId)
-      .where(sql`${t.status} = 'pending'`),
+      .where(
+        sql`${t.status} in (${inList(submissionStatusesAwaitingDecision)})`
+      ),
     index("result_submissions_organization_idx").on(t.organizationId, t.seq),
   ]
 );
