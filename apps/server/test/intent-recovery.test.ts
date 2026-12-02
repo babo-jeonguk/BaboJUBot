@@ -906,6 +906,97 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
     ).toEqual(["취소 전 답장"]);
   });
 
+  it("keeps the owner's recovery retry resolved when the owner cancels while the retried run builds the request, and the next run receives the result", async () => {
+    const { agents, org, held, api, restart, db } =
+      await heldLead("재시도 중 취소 조직");
+    await acceptIntent(
+      db,
+      { id: held.identity.runId },
+      draft("send_message", { body: "재시도 전 답장" }, "k-retry-cancel")
+    );
+    let mode: "fail" | "hold" = "fail";
+    let enter!: () => void;
+    const entered = new Promise<void>((resolve) => (enter = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let armed = false;
+    onLeadAssemble(org.lead.id, async (real) => {
+      if (mode === "fail") throw new Error("요청 조립 실패");
+      if (armed) {
+        armed = false;
+        enter();
+        await released;
+      }
+      return real();
+    });
+    const modelRuns = agents.of(org.lead.id).length;
+    await restart();
+    expect((await api.agent(org.id, org.lead.id)).recovery).toMatchObject({
+      state: "blocked",
+      reason: "retry_exhausted",
+    });
+
+    mode = "hold";
+    armed = true;
+    agents.queue(org.lead.id, idle);
+    expect(
+      (
+        await api.request(
+          "POST",
+          `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
+          {}
+        )
+      ).status
+    ).toBe(200);
+    await entered;
+    expect(
+      (
+        await api.request(
+          "POST",
+          `/api/organizations/${org.id}/agents/${org.lead.id}/interrupt`,
+          {}
+        )
+      ).status
+    ).toBe(200);
+    release();
+    await restarted!.drain();
+
+    // 막힘을 푼 뒤 취소가 오면 실행 시도는 취소로 끝나고 복구 깨우기는 다시 대기하며, 막힘은 풀린 채
+    // 다음 실행 시도가 정산된 결과를 이어 받는다(dispatcher `#prepare`).
+    const [after, cancelled] = await api.runs(org.id, org.lead.id);
+    expect([after!.status, cancelled!.status]).toEqual([
+      "completed",
+      "cancelled",
+    ]);
+    expect((await api.agent(org.id, org.lead.id)).recovery).toBeNull();
+    const events = await api.events(org.id);
+    const resolvedAt = events.findIndex(
+      (e) => e.type === "agent.recovery_resolved"
+    );
+    const cancelledAt = events.findIndex(
+      (e) => e.type === "run.finished" && e.payload.runId === cancelled!.id
+    );
+    expect(resolvedAt).toBeGreaterThanOrEqual(0);
+    expect(resolvedAt).toBeLessThan(cancelledAt);
+    const cancelledFinish = events[cancelledAt];
+    if (cancelledFinish?.type !== "run.finished")
+      throw new Error("the cancelled run has no run.finished event");
+    expect(cancelledFinish.payload.stopReason).toBe("cancelled");
+    expect(cancelledFinish.payload.requeuedWakeIds?.length).toBeGreaterThan(0);
+    const resumed = agents.of(org.lead.id).slice(modelRuns);
+    expect(resumed).toHaveLength(1);
+    expect(resumed[0]!.request.identity.runId).toBe(after!.id);
+    expect(resumed[0]!.request.wakeReasons.map((r) => r.kind)).toEqual([
+      "intent_recovery",
+    ]);
+    expect(
+      outcomes(recoveries(resumed[0]!.request.wakeReasons)[0]!.intents)
+    ).toEqual([["send_message", "completed"]]);
+    expect(
+      (await api.agentReplies(org.id, "재시도 전 답장")).map((m) => m.body)
+    ).toEqual(["재시도 전 답장"]);
+  });
+
   it("marks the original input as unknown instead of an empty input when a completed record has none", async () => {
     const { agents, org, held, api, restart, db } =
       await heldLead("입력 없는 기록 조직");
