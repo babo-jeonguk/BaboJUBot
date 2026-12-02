@@ -160,8 +160,14 @@ export function planInstructionEdit(
   const { copy, stage, leadAgentId } = target;
   if (isClosedStage(stage)) return "organization_closed";
   if (input.expectedRevision !== copy.revision) return "revision_conflict";
-  if (copy.kind === "skill" && !isLoadableSkill(copy.path, input.content))
-    return "invalid_skill";
+  switch (copy.kind) {
+    case "skill":
+      if (!isLoadableSkill(copy.path, input.content)) return "invalid_skill";
+      break;
+    case "role":
+    case "soul":
+      break;
+  }
   const createdAt = now().toISOString();
   const number = copy.revision + 1;
   const revision: InstructionRevision = {

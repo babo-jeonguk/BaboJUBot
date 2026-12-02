@@ -293,7 +293,7 @@ export function planApprovalDecision(
   const allowed: readonly ApprovalDecision[] =
     approvalKindDecisions[approval.kind];
   if (!allowed.includes(input.decision)) return "decision_not_allowed";
-  const approved = input.decision === "approve";
+  const approved = approves(input.decision);
   const proposed = proposedWorkers(approval);
   if (input.choices && (!approved || input.choices.length !== proposed.length))
     return "choices_mismatch";
@@ -398,4 +398,15 @@ export function planApprovalDecision(
       },
     },
   };
+}
+
+/** 결정마다 승인인지 갈래마다 여기서 정한다. */
+function approves(decision: ApprovalDecision): boolean {
+  switch (decision) {
+    case "approve":
+      return true;
+    case "reject":
+    case "request_changes":
+      return false;
+  }
 }

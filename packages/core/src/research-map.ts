@@ -87,7 +87,8 @@ export function planNodeCreation(
     ? map.nodes.get(input.parentNodeId)
     : undefined;
   if (input.parentNodeId && !parent) return "not_found";
-  if (parent?.status === "discarded") return "node_discarded";
+  if (parent !== undefined && isDiscarded(parent.status))
+    return "node_discarded";
   const at = source.now().toISOString();
   const node: ResearchNode = {
     id: source.newId(),
@@ -121,7 +122,7 @@ export function planNodeUpdate(
 ): MapPlan<ResearchNode> {
   const node = map.nodes.get(nodeId);
   if (!node) return "not_found";
-  if (node.status === "discarded") return "node_discarded";
+  if (isDiscarded(node.status)) return "node_discarded";
   const parts: string[] = [];
   if (input.title !== undefined && input.title !== node.title)
     parts.push(`제목 ${quote(node.title)} → ${quote(input.title)}`);
@@ -164,7 +165,10 @@ export function planParentChange(
   const node = map.nodes.get(nodeId);
   const parent = parentNodeId ? map.nodes.get(parentNodeId) : undefined;
   if (!node || (parentNodeId && !parent)) return "not_found";
-  if (node.status === "discarded" || parent?.status === "discarded")
+  if (
+    isDiscarded(node.status) ||
+    (parent !== undefined && isDiscarded(parent.status))
+  )
     return "node_discarded";
   if (node.parentNodeId === parentNodeId)
     return { kind: "unchanged", value: node };
@@ -200,7 +204,7 @@ export function planLinkAddition(
   const to = map.nodes.get(input.targetNodeId);
   if (!from || !to) return "not_found";
   if (from.id === to.id) return "self_link";
-  if (from.status === "discarded" || to.status === "discarded")
+  if (isDiscarded(from.status) || isDiscarded(to.status))
     return "node_discarded";
   const at = source.now().toISOString();
   const link: ResearchLink = {
@@ -230,7 +234,15 @@ export function planDiscard(
 ): MapPlan<ResearchNode> {
   const node = map.nodes.get(nodeId);
   if (!node) return "not_found";
-  if (node.status === "discarded") return { kind: "unchanged", value: node };
+  switch (node.status) {
+    case "discarded":
+      return { kind: "unchanged", value: node };
+    case "rejected":
+    case "in_progress":
+    case "proposed":
+    case "done":
+      break;
+  }
   const at = source.now().toISOString();
   const updated: ResearchNode = {
     ...node,
@@ -256,7 +268,7 @@ export function planRestore(
 ): MapPlan<ResearchNode> {
   const node = map.nodes.get(nodeId);
   if (!node) return "not_found";
-  if (node.status !== "discarded") return { kind: "unchanged", value: node };
+  if (!isDiscarded(node.status)) return { kind: "unchanged", value: node };
   const status = node.statusBeforeDiscard ?? "proposed";
   const at = source.now().toISOString();
   const updated: ResearchNode = {
@@ -279,7 +291,7 @@ export function taskNodeProblem(
   node: Pick<ResearchNode, "status"> | undefined
 ): "not_found" | "node_discarded" | undefined {
   if (!node) return "not_found";
-  if (node.status === "discarded") return "node_discarded";
+  if (isDiscarded(node.status)) return "node_discarded";
   return undefined;
 }
 
@@ -306,8 +318,14 @@ export function planTaskNodeLink(
     if (task.researchNodeId === researchNodeId)
       return { kind: "unchanged", value };
     if (problem) return problem;
-    if (operation === "link_task" && task.researchNodeId !== null)
-      return "task_already_linked";
+    switch (operation) {
+      case "link_task":
+        if (task.researchNodeId !== null) return "task_already_linked";
+        break;
+      case "relink_task":
+      case "unlink_task":
+        break;
+    }
   } else if (task.researchNodeId === null) return { kind: "unchanged", value };
   const describe = (n: ResearchNode | undefined) =>
     n ? quote(n.title) : "없음";
@@ -322,6 +340,19 @@ export function planTaskNodeLink(
 }
 
 // ---------- 내부 ----------
+
+/** 버린 노드인가. 이 파일의 판정이 같은 물음을 여기서 묻고, 상태가 늘면 이 switch가 답을 정한다. */
+function isDiscarded(status: ResearchNodeStatus): boolean {
+  switch (status) {
+    case "discarded":
+      return true;
+    case "rejected":
+    case "in_progress":
+    case "proposed":
+    case "done":
+      return false;
+  }
+}
 
 /** `candidate`가 `nodeId` 자신이거나 그 후손인가. 주 연결을 위로 따라간다. */
 function isSelfOrDescendant(
