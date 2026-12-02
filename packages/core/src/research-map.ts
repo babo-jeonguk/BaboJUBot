@@ -248,7 +248,7 @@ export function planDiscard(
   });
 }
 
-/** 폐기 취소. 폐기 직전 상태로 돌린다. */
+/** 폐기 취소. 폐기 직전 상태로 돌린다. 폐기 전 상태가 없으면 기록 불일치로 던진다. */
 export function planRestore(
   map: MapSnapshot,
   editor: MapEditor,
@@ -258,7 +258,12 @@ export function planRestore(
   const node = map.nodes.get(nodeId);
   if (!node) return "not_found";
   if (!isDiscarded(node.status)) return { kind: "unchanged", value: node };
-  const status = node.statusBeforeDiscard ?? "proposed";
+  const status = node.statusBeforeDiscard;
+  // 폐기된 노드는 DB 확인 조건상 폐기 전 상태가 있다. 없으면 기록이 어긋난 것이라 기본값으로 접지 않는다.
+  if (status === null)
+    throw new Error(
+      `discarded research node ${node.id} has no status before discard`
+    );
   const at = source.now().toISOString();
   const updated: ResearchNode = {
     ...node,
