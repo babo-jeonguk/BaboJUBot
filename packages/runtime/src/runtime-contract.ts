@@ -283,11 +283,16 @@ export function describeRuntimeContract(
       tools = await startFakeToolServer(suite);
     });
     // 어느 실행 시도·준비 확인에도 귀속되지 않고 띄운 것은 "없음"으로 접지 않는다. 시험마다 비어 있는지 본다. 그 판정은 그 시험의
-    // 정리 사슬에 맨 먼저 맡겨 맨 나중에 돈다(실행 시도와 준비 확인이 돌아온 것을 확인한 뒤).
+    // 정리 사슬에 맨 먼저 맡겨 맨 나중에 돈다(실행 시도와 준비 확인이 돌아온 것을 확인한 뒤). 실패 출력에는 종류와 함께 시작·끝의
+    // 확인 결과를 담는다: 귀속되지 않은 것도 시작이나 끝을 확인하지 못한 원인을 가질 수 있다(`Launch`의 `unconfirmed`).
     beforeEach(() => {
       resources.own(async () => {
         expect(
-          takeUnowned().map((launch) => launch.kind),
+          takeUnowned().map(({ kind, started, state }) => ({
+            kind,
+            started,
+            state,
+          })),
           `${name} launched programs outside any run or readiness check`
         ).toEqual([]);
       }, "the check for programs launched outside any run");
