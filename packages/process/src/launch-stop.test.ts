@@ -1,7 +1,15 @@
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { callArming } from "./call-arming-support.ts";
 import { lifelineHolder } from "./test-cleanup.ts";
 import { launchTree, runTree } from "./launch.ts";
@@ -10,7 +18,7 @@ import {
   type TreeLaunch,
   type TreeStopCode,
 } from "./supervised.ts";
-import { openLifelines, type Lifelines } from "./lifeline-support.ts";
+import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
 
 // 끄기가 실패하는 길(#263 외부 리뷰 1회차 S2·SP1·SP2). 실제 감독 실행기로는 그룹을 끄지 못한 답, 시작 응답 전에 멈춘 실행기를 만들 수
@@ -53,17 +61,16 @@ vi.mock("./supervisor.ts", async (original) => {
   };
 });
 
-const folders = testFolders();
+// 트리 끄기(`stop`)는 단계마다 제 상한이 있는 사슬이다(시작 응답 10초, 유예 2초 + 실행기 답 20초, 대표 끝 10초: `supervised.ts`).
+// 놓기의 기한이 그 합보다 짧으면 제대로 끝날 끄기를 정리가 먼저 시한으로 실패시키고 제품이 낸 원인은 늦은 실패로만 남으므로, 그 합보다
+// 넉넉히 둔다(획득마다의 놓기 기한은 #270 PR 5b).
+const treeStopMs = 60_000;
+const folders = testFolders(afterEach, { stopTimeoutMs: treeStopMs });
 // lifelines는 파일의 시험이 함께 쓴다. 파일 소유자가 hook 안에서 얻고 파일이 끝나면 닫는다(모듈을 불러오는 단계에서 얻지 않는다).
 const files = testFolders(afterAll);
-let lifelines: Lifelines;
+let lifelines: LifelineWatch;
 beforeAll(async () => {
-  lifelines = await files.acquire(
-    () => openLifelines(),
-    (opened, deadline) =>
-      deadline.within(opened.close(), "the lifelines to close"),
-    "the lifelines"
-  );
+  lifelines = await acquireLifelines(files);
 });
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;

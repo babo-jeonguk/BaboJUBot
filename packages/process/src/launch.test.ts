@@ -4,9 +4,17 @@ import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { launchTree, prepareSupervisor, runTree } from "./launch.ts";
-import { openLifelines, type Lifelines } from "./lifeline-support.ts";
+import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
 import { supervisorProtocol } from "./supervisor.ts";
 import { lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
@@ -20,18 +28,17 @@ const launchModule = JSON.stringify(
 );
 // 시험 스크립트를 둔 폴더는 파일의 모든 시험이 함께 쓴다. 트리는 시험마다 끈다.
 const folders = testFolders(afterAll);
+// 트리 끄기(`stop`)는 단계마다 제 상한이 있는 사슬이다(시작 응답 10초, 유예 2초 + 실행기 답 20초, 대표 끝 10초: `supervised.ts`).
+// 놓기의 기한이 그 합보다 짧으면 제대로 끝날 끄기를 정리가 먼저 시한으로 실패시키고 제품이 낸 원인은 늦은 실패로만 남으므로, 그 합보다
+// 넉넉히 둔다(획득마다의 놓기 기한은 #270 PR 5b).
+const treeStopMs = 60_000;
 /** 시험마다 띄운 트리의 소유자. */
-const each = testFolders();
-let lifelines: Lifelines;
+const each = testFolders(afterEach, { stopTimeoutMs: treeStopMs });
+let lifelines: LifelineWatch;
 let dataDir = "";
 
 beforeAll(async () => {
-  lifelines = await folders.acquire(
-    () => openLifelines(),
-    (opened, deadline) =>
-      deadline.within(opened.close(), "the lifelines to close"),
-    "the lifelines"
-  );
+  lifelines = await acquireLifelines(folders);
   dataDir = await folders.make("babojubot-launch-");
 }, 180_000);
 
