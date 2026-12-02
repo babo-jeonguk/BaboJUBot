@@ -15,7 +15,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { hasErrorCode, type ArtifactFileRead } from "@babojubot/contracts";
-import { afterEach, beforeAll, expect, it, type TestContext } from "vitest";
+import { afterEach, beforeAll, expect, it, vi, type TestContext } from "vitest";
 import { readerExit, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
 import {
@@ -218,6 +218,62 @@ it("counts a junction as missing only when the operating system cannot see the o
     "unverified"
   );
 });
+it("accepts Windows 8.3 names for a file, folder and junction", () => {
+  expect(c34ShortName("파일", { ok: true, output: "LONGFI~1.MD" })).toEqual({
+    value: "LONGFI~1.MD",
+  });
+  expect(c34ShortName("폴더", { ok: true, output: "LONGFO~1" })).toEqual({
+    value: "LONGFO~1",
+  });
+  expect(c34ShortName("정션", { ok: true, output: "LONGJU~1" })).toEqual({
+    value: "LONGJU~1",
+  });
+});
+it.each(["EISDIR", "INVISIBLE"])(
+  "allows C34 to omit a junction when its volume lacks junctions (%s)",
+  (gap) => {
+    expect(c34ShortName("정션", { gap })).toEqual({
+      value: `정션 없음(${gap})`,
+    });
+  }
+);
+it.each(["파일", "폴더", "정션"] as const)(
+  "fails C34 on a short-name command error (%s)",
+  (kind) => {
+    expect(() =>
+      c34ShortName(kind, { ok: false, output: "COM unavailable" })
+    ).toThrow(`${kind} 짧은 이름 조회 실패: COM unavailable`);
+  }
+);
+it.for([
+  [
+    { ok: true, output: "long junction name" },
+    "이 볼륨이 정션 짧은 이름을 만들지 않음(long junction name)",
+  ],
+  [{ gap: "EACCES" }, "정션 지원을 확인하지 못함(EACCES)"],
+  [{ gap: "NOT_A_LINK" }, "정션 지원을 확인하지 못함(NOT_A_LINK)"],
+] as const)(
+  "marks C34 unverified when the junction probe is %j",
+  ([result, missing], { onTestFinished }) => {
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const probe = () => c34ShortName("정션", result);
+    expect(probe()).toEqual({ missing });
+    const check = () =>
+      probeEnvironment({
+        variable: requireWindowsShortNames,
+        what: "Windows 8.3 짧은 이름",
+        probe,
+      });
+    vi.stubEnv(requireWindowsShortNames, "");
+    expect(check()).toBeUndefined();
+    vi.stubEnv(requireWindowsShortNames, "1");
+    expect(check).toThrow(
+      `${requireWindowsShortNames}=1이라 Windows 8.3 짧은 이름 시험은 필수인데 쓸 수 없다: ${missing}`
+    );
+  }
+);
 /** 이 파일 시스템이 이름을 다루는 방식. */
 const can = {
   caseSensitive: false,
