@@ -2,7 +2,7 @@ import { once } from "node:events";
 import net from "node:net";
 import { isDisconnect } from "@babojubot/contracts";
 import { expect, test } from "vitest";
-import { openLifelines } from "./lifeline-support.ts";
+import { acquireLifelines } from "./lifeline-support.ts";
 import { within } from "./test-support.ts";
 import {
   acquireClosable,
@@ -48,22 +48,18 @@ async function connect(owner: ReturnType<typeof testFolders>, port: number) {
   };
 }
 
-// 연결한 뒤 첫 줄(자기 이름)을 보내기 전에 멈춘 프로그램의 연결도 정리 대상이다(#286 항목 33). 이름을 받은 연결만 쥐면 `close()`가
-// 그 연결을 닫지 않아, 서버 닫기가 그 프로그램이 끝날 때까지 기다리고 시험이 끝난 뒤에도 서버가 남는다.
+// 연결한 뒤 첫 줄(자기 이름)을 보내기 전에 멈춘 프로그램의 연결도 정리 대상이다(#286 항목 33). 이름을 받은 연결만 쥐면 닫기가
+// 그 연결을 닫지 않아, 서버 닫기가 그 프로그램이 끝날 때까지 기다리고 시험이 끝난 뒤에도 서버가 남는다. lifelines의 서버는 소유자가
+// 듣기 시도부터 닫힘까지를 얻어(`acquireLifelines`), 듣기를 기다리는 상한이 먼저 끝나도 그 뒤에 들은 서버를 정리가 닫는다(#270 PR 5).
 test("closing the lifelines also closes a connection that never sent its name", async () => {
-  const lifelines = await folders.acquire(
-    () => openLifelines(),
-    (opened, deadline) =>
-      deadline.within(opened.close(), "the lifelines to close"),
-    "the lifelines"
-  );
+  const lifelines = await acquireLifelines(folders);
   const silent = await connect(folders, lifelines.port);
   // 서버는 연결을 온 차례대로 받는다. 뒤에 연 연결의 이름이 닿았으면 앞의 연결도 이미 받은 것이다.
   const named = await connect(folders, lifelines.port);
   named.socket.write("named\n");
   await lifelines.connected("named");
   // 닫기가 이 시험의 대상이다. 시험 중간에 닫고, 정리는 같은 결과를 받는다.
-  await folders.end(lifelines);
+  await folders.end(lifelines.server);
   await within(
     silent.closed(),
     10_000,
