@@ -57,7 +57,7 @@ test("a handler that failed before answering is reported with the handler that d
         failure,
         expect.objectContaining({
           message: expect.stringContaining(
-            `GET ${probe}/stuck did not end within 1000 ms`
+            `the handler of GET ${probe}/stuck did not end within 1000 ms`
           ),
         }),
       ]),
