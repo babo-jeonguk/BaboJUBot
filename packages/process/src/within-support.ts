@@ -113,7 +113,9 @@ export async function withinDeadline<T>(
   /** 이미 알린 실패인가: 기한 오류 자체, 단계가 낸 실패(기한과 함께나 늦은 실패로 알렸다), 그것들만 묶은 실패. */
   const known = (failure: unknown): boolean =>
     failure === passed ||
-    stages.some((entry) => entry.failure?.error === failure) ||
+    stages.some(
+      (entry) => entry.failure !== undefined && entry.failure.error === failure
+    ) ||
     (failure instanceof AggregateError &&
       failure.errors.length > 0 &&
       failure.errors.every(known));
