@@ -4,6 +4,7 @@ import {
   isOrgToolRead,
   resultArtifactsMax,
   type AddWorkerResult,
+  type ApprovalDecision,
   resultSummaryMaxLength,
   type ConversationMessage,
   type LifecycleStage,
@@ -102,6 +103,17 @@ const approvalKindLabel = {
   initial_research: "초기 연구 승인 요청",
   add_worker: "작업자 추가 승인 요청",
 } as const;
+
+/** 승인 결정이 승인한 계획을 되돌려 보내는지 갈래마다 여기서 정한다. */
+function sendsBack(decision: ApprovalDecision): boolean {
+  switch (decision) {
+    case "approve":
+      return false;
+    case "reject":
+    case "request_changes":
+      return true;
+  }
+}
 
 /** 깨우기 사유 한 줄. */
 export function describeWakeReason(reason: WakeReason): string {
@@ -372,7 +384,7 @@ export function demoLeadScript(request: RunRequest): Script {
   });
   const sentBack = request.wakeReasons.findLast(
     (r): r is Extract<WakeReason, { kind: "approval_decision" }> =>
-      r.kind === "approval_decision" && !approves(r.decision)
+      r.kind === "approval_decision" && sendsBack(r.decision)
   );
   const proposing = proposes(stage);
   if (messages.some((m) => failureDrill.test(m)))
