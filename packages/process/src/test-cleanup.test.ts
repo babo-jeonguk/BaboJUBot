@@ -16,6 +16,7 @@ import {
   processAlive,
   removeFolderWithin,
   withCleanup,
+  acquireClosable,
 } from "./test-cleanup.ts";
 import { endChild } from "./process-test-support.ts";
 import { removeFolder } from "./remove-folder.ts";
@@ -525,6 +526,20 @@ describe("acquireListener", () => {
     await within(closed, 5_000, "the client was not cut");
   });
 
+  // 시험 중간에 포트를 비우거나 닫힘 뒤를 보는 시험은 소유자에게 그 듣기의 놓기를 지금 청한다. 정리는 같은 닫기의 결과를 받는다.
+  it("ends a listener early through its owner, and the cleanup receives that same close", async () => {
+    const folders = owner();
+    const server = await acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the early listener"
+    );
+    await folders.end(server);
+    expect(server.listening).toBe(false);
+    await folders.cleanup();
+  });
+
   it("rejects the acquisition with the listen failure and releases nothing for it", async () => {
     const folders = owner();
     const held = await acquireListener(
@@ -799,3 +814,61 @@ class GatedListen extends net.Server {
     super.listen(...this.asked);
   }
 }
+
+// 시험이 만든 소켓·요청은 소유자의 획득 입구로 얻는다: 만든 순간부터 닫힘을 듣고, 놓기는 끊은 뒤 닫힘을 소유자가 준 기한 안에서 확인한다.
+// own 함수를 받던 옛 도움(`ownedClosable`)은 이미 시작한 자원을 받아 등록이 늦을 수 있었다(#270 PR 5).
+describe("acquireClosable", () => {
+  /** 정리를 시험이 직접 부르는 소유자. */
+  const owner = () => {
+    let cleanup!: () => Promise<void>;
+    const folders = testFolders((run) => {
+      cleanup = run;
+    });
+    onTestFinished(() => cleanup());
+    return { ...folders, cleanup: () => cleanup() };
+  };
+  /** 연결을 받는 서버. 시험이 끝나면 소유자가 닫는다. */
+  const listening = (folders: ReturnType<typeof owner>) =>
+    acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the test listener"
+    );
+
+  it("acquires a socket whose release cuts it and confirms it closed", async () => {
+    const folders = owner();
+    const server = await listening(folders);
+    const { port } = server.address() as net.AddressInfo;
+    const accepted = once(server, "connection");
+    const client = acquireClosable(
+      folders,
+      () => net.connect(port, "127.0.0.1"),
+      "the client"
+    );
+    client.on("error", (error) => {
+      if (!isDisconnect(error)) throw error;
+    });
+    await within(accepted, 5_000, "the listener did not take the connection");
+    await folders.cleanup();
+    expect(client.destroyed).toBe(true);
+    expect(client.closed).toBe(true);
+  });
+
+  it("ends a socket early through its owner, and the cleanup receives that same end", async () => {
+    const folders = owner();
+    const server = await listening(folders);
+    const { port } = server.address() as net.AddressInfo;
+    const client = acquireClosable(
+      folders,
+      () => net.connect(port, "127.0.0.1"),
+      "the client"
+    );
+    client.on("error", (error) => {
+      if (!isDisconnect(error)) throw error;
+    });
+    await folders.end(client);
+    expect(client.closed).toBe(true);
+    await folders.cleanup();
+  });
+});
