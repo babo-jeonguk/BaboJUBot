@@ -25,7 +25,7 @@ export const researchNodeStatuses = [
 export const researchNodeStatusSchema = z.enum(researchNodeStatuses);
 export type ResearchNodeStatus = z.infer<typeof researchNodeStatusSchema>;
 
-/** 수정으로 고를 수 있는 상태. 폐기는 폐기 명령으로만 한다. */
+/** 수정으로 고를 수 있는 상태. 폐기는 폐기 명령으로만 한다. `workStatusOf`가 `null`이 아닌 상태와 같은 집합이다(상태를 늘릴 때 함께 정함). */
 export const researchNodeWorkStatusSchema = researchNodeStatusSchema.exclude([
   "discarded",
 ]);
@@ -36,6 +36,8 @@ export const researchNodeWorkStatuses = researchNodeWorkStatusSchema.options;
 
 /**
  * 폐기되지 않은 노드면 그 상태(폐기할 때 남길 작업 상태), 폐기된 노드면 `null`. 노드 상태가 늘면 이 switch가 답을 정한다.
+ * 작업 상태 스키마(`researchNodeWorkStatusSchema`)는 폐기 제외를 `exclude`로 따로 정하므로, 상태를 늘릴 때 이 판정·그 스키마·SQL
+ * 목록(`discardedNodeStatuses`)·DB 스키마(폐기 확인 조건)를 함께 정한다.
  */
 export function workStatusOf(
   status: ResearchNodeStatus
