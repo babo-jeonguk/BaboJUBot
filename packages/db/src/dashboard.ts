@@ -1,9 +1,12 @@
 import {
+  approvalStatusesAwaitingDecision,
   closedStages,
   dashboardDays,
   dashboardRecentEventLimit,
+  endedRunStatuses,
   runEndReasonSchema,
   runStatuses,
+  submissionStatusesAwaitingDecision,
   taskStatuses,
   type DashboardDay,
   type AgentRole,
@@ -22,8 +25,8 @@ import {
   desc,
   eq,
   gte,
+  inArray,
   isNotNull,
-  ne,
   sql,
   type SQL,
 } from "drizzle-orm";
@@ -139,7 +142,10 @@ export async function getOrganizationDashboard(
         runs,
         runs.finishedAt,
         sql<RunEndReason>`${runs.status}`,
-        and(ofOrg(runs.organizationId), ne(runs.status, "running")),
+        and(
+          ofOrg(runs.organizationId),
+          inArray(runs.status, [...endedRunStatuses])
+        ),
         (day, status, n) => (day.runsFinished[status] = n)
       );
       await countByDay(
@@ -307,9 +313,15 @@ export async function getOverview(db: Database, now: Date): Promise<Overview> {
       }>(sql`
         select d.organization_id, d.kind, d.created_at
         from (
-          select organization_id, kind, created_at, seq from approvals where status = 'pending'
+          select organization_id, kind, created_at, seq from approvals where status in (${sql.join(
+            approvalStatusesAwaitingDecision.map((s) => sql`${s}`),
+            sql`, `
+          )})
           union all
-          select organization_id, 'result_submission', created_at, seq from result_submissions where status = 'pending'
+          select organization_id, 'result_submission', created_at, seq from result_submissions where status in (${sql.join(
+            submissionStatusesAwaitingDecision.map((s) => sql`${s}`),
+            sql`, `
+          )})
         ) d
         join organizations o on o.id = d.organization_id
         where o.stage not in (${sql.join(

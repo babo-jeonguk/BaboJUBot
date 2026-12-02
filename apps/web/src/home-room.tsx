@@ -9,6 +9,8 @@ import {
   isWideRoom,
   placeOf,
   relativeTime,
+  roomActive,
+  roomClosed,
   roomModeOf,
   workingCount,
   type HomeRoom,
@@ -52,7 +54,7 @@ export function Room({
       aria-label={org.name}
       data-org-id={org.organizationId}
       data-mode={mode}
-      data-attention={(mode !== "closed" && attention > 0) || undefined}
+      data-attention={(!roomClosed(mode) && attention > 0) || undefined}
       data-wide={isWideRoom(org) || undefined}
       style={{
         "--wall": `hsl(${h} 70% 95%)`,
@@ -93,7 +95,7 @@ export function Room({
           <Headcount
             working={workingCount(org)}
             total={org.agents.length}
-            closed={mode === "closed"}
+            closed={roomClosed(mode)}
           />
           {org.lastActivityAt && (
             <time
@@ -108,7 +110,7 @@ export function Room({
         </span>
       </Link>
       <div className="room-scene">
-        <Wall night={isNight(mode)} />
+        <Wall night={!roomActive(mode)} />
         <div className="room-floor">
           {lead && (
             <div className="room-lead">
@@ -142,24 +144,13 @@ export function Room({
               ))}
             </div>
           )}
-          {mode === "active" && (
+          {roomActive(mode) && (
             <Lounge orgPath={orgPath} agents={resting} face={small ? 34 : 38} />
           )}
         </div>
       </div>
     </section>
   );
-}
-
-/** 방 상태마다 여기서 밤인지 정한다. 일하는 방만 낮이다. */
-function isNight(mode: RoomMode): boolean {
-  switch (mode) {
-    case "active":
-      return false;
-    case "paused":
-    case "closed":
-      return true;
-  }
 }
 
 /** 자세마다 여기서 얼굴을 그리는지 정한다. 자리에 없는 갈래만 얼굴이 없다. */
@@ -171,17 +162,6 @@ function showsFace(pose: Pose): boolean {
     case "standing":
     case "doze":
       return true;
-  }
-}
-
-/** 방 상태마다 여기서 끝난 방인지 정한다. */
-function roomClosed(mode: RoomMode): boolean {
-  switch (mode) {
-    case "closed":
-      return true;
-    case "active":
-    case "paused":
-      return false;
   }
 }
 
@@ -310,7 +290,7 @@ function Seat({
             mood={mood}
             size={d.face}
             seed={agent.id}
-            track={mode === "active"}
+            track={roomActive(mode)}
           />
         </span>
       )}

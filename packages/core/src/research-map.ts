@@ -1,5 +1,6 @@
 import {
   isDiscarded,
+  workStatusOf,
   type FlowKind,
   type MapActor,
   type NewEvent,
@@ -229,20 +230,13 @@ export function planDiscard(
 ): MapPlan<ResearchNode> {
   const node = map.nodes.get(nodeId);
   if (!node) return "not_found";
-  switch (node.status) {
-    case "discarded":
-      return { kind: "unchanged", value: node };
-    case "rejected":
-    case "in_progress":
-    case "proposed":
-    case "done":
-      break;
-  }
+  const before = workStatusOf(node.status);
+  if (before === null) return { kind: "unchanged", value: node };
   const at = source.now().toISOString();
   const updated: ResearchNode = {
     ...node,
     status: "discarded",
-    statusBeforeDiscard: node.status,
+    statusBeforeDiscard: before,
     updatedAt: at,
   };
   return edited(map, editor, source, at, {

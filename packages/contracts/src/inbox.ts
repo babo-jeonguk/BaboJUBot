@@ -57,12 +57,17 @@ export type InboxItem = z.infer<typeof inboxItemSchema>;
 export const inboxSchema = z.array(inboxItemSchema);
 
 /** 항목의 원본 ID. 정리 명령의 주소이며, 같은 종류 안에서만 유일하다. */
-export const inboxSourceId = (item: InboxItem) =>
-  item.kind === "approval"
-    ? item.approval.id
-    : item.kind === "result_submission"
-      ? item.submission.id
-      : item.run.id;
+export function inboxSourceId(item: InboxItem): string {
+  switch (item.kind) {
+    case "approval":
+      return item.approval.id;
+    case "result_submission":
+      return item.submission.id;
+    case "run_failure":
+      return item.run.id;
+  }
+}
+
 /**
  * Inbox 상세(요약)의 대시보드 경로. 항목은 자기 ID가 없고 원본 ID는 종류 안에서만 유일하며 원본은 조직 범위로 찾으므로
  * 조직·종류·원본 ID를 함께 쓴다. 결정한 뒤에도 같은 경로가 그 항목을 보인다.
@@ -72,27 +77,44 @@ export const inboxDetailPath = (
   kind: InboxItemKind,
   sourceId: string
 ) => `/inbox/${organizationId}/${kind}/${sourceId}`;
-export const inboxOrganizationId = (item: InboxItem) =>
-  item.kind === "approval"
-    ? item.approval.organizationId
-    : item.kind === "result_submission"
-      ? item.submission.organizationId
-      : item.run.organizationId;
-/** 항목이 생긴 때. 실패한 실행 시도는 끝난 때다. */
-export const inboxItemTime = (item: InboxItem) =>
-  item.kind === "approval"
-    ? item.approval.createdAt
-    : item.kind === "result_submission"
-      ? item.submission.createdAt
-      : (item.run.finishedAt ?? item.run.startedAt);
 
-/** 결정을 기다리는 항목: `pending`인 승인 요청·결과 제출. 실패한 실행 시도에는 결정할 것이 없다. */
-export const awaitsDecision = (item: InboxItem) =>
-  item.kind === "approval"
-    ? approvalAwaitsDecision(item.approval.status)
-    : item.kind === "result_submission"
-      ? submissionAwaitsDecision(item.submission.status)
-      : false;
+export function inboxOrganizationId(item: InboxItem): string {
+  switch (item.kind) {
+    case "approval":
+      return item.approval.organizationId;
+    case "result_submission":
+      return item.submission.organizationId;
+    case "run_failure":
+      return item.run.organizationId;
+  }
+}
+
+/** 항목이 생긴 때. 실패한 실행 시도는 끝난 때다. */
+export function inboxItemTime(item: InboxItem): string {
+  switch (item.kind) {
+    case "approval":
+      return item.approval.createdAt;
+    case "result_submission":
+      return item.submission.createdAt;
+    case "run_failure":
+      return item.run.finishedAt ?? item.run.startedAt;
+  }
+}
+
+/**
+ * 결정을 기다리는 항목. 실패한 실행 시도에는 결정할 것이 없다. 종류가 늘면 이 switch가 답을 정한다
+ * (`canArchiveInboxItem`·`needsAttention`이 이 답을 쓴다).
+ */
+export function awaitsDecision(item: InboxItem): boolean {
+  switch (item.kind) {
+    case "approval":
+      return approvalAwaitsDecision(item.approval.status);
+    case "result_submission":
+      return submissionAwaitsDecision(item.submission.status);
+    case "run_failure":
+      return false;
+  }
+}
 
 /**
  * 보관할 수 있는 항목: 결정을 기다리지 않는 모든 항목(결정한 승인 요청·결과 제출, 실패한 실행 시도).

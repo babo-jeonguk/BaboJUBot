@@ -6,6 +6,7 @@ import type {
   RecordGoalInput,
   RequestInitialApprovalInput,
 } from "@babojubot/contracts";
+import { approvalAwaitsDecision } from "@babojubot/contracts";
 import {
   buildInitialResearchProposal,
   planApprovalDecision,
@@ -179,14 +180,8 @@ export async function decideApproval(
         )
       );
     if (!current) return refused("not_found");
-    switch (current.status) {
-      case "pending":
-        break;
-      case "approved":
-      case "rejected":
-      case "changes_requested":
-        return refused("already_decided");
-    }
+    if (!approvalAwaitsDecision(current.status))
+      return refused("already_decided");
     const decisionStage = planDecisionStage(
       org,
       current.kind === "initial_research" ? "awaiting_approval" : null
@@ -220,11 +215,12 @@ export async function decideApproval(
         decidedWorkers: plan.decidedWorkers,
         decidedAt: new Date(plan.decidedAt),
       })
+      // 조직 잠금 아래에서 읽고 결정 대기임을 확인한 행 상태 그대로일 때만 바꾼다(아니면 아래 throw).
       .where(
         and(
           eq(approvals.organizationId, organizationId),
           eq(approvals.id, approvalId),
-          eq(approvals.status, "pending")
+          eq(approvals.status, current.status)
         )
       )
       .returning();

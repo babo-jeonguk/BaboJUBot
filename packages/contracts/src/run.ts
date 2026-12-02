@@ -54,6 +54,11 @@ export function runEnded(status: RunStatus): boolean {
   }
 }
 
+/** 끝난 실행 시도 상태(db의 SQL 조건이 씀). `runEnded`에서 만든다. */
+export const endedRunStatuses: readonly RunStatus[] = runStatuses.filter(
+  (status) => runEnded(status)
+);
+
 /** 저장한 실행 시도 종료 사유: 프로바이더의 종료 사유와 서버 재시작. */
 export const runEndReasonSchema = runStatusSchema.exclude(["running"]);
 export type RunEndReason = z.infer<typeof runEndReasonSchema>;

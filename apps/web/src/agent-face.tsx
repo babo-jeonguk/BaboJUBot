@@ -281,19 +281,17 @@ function Brows({ mood }: { mood: FaceMood }) {
           <path d="M72 41 L58 37" />
         </g>
       );
-    case "idle":
     case "working":
+      return (
+        <g stroke={ink} strokeWidth="2.4" strokeLinecap="round" opacity="0.8">
+          <path d="M29 39 Q36 36 43 39" />
+          <path d="M57 39 Q64 36 71 39" />
+        </g>
+      );
+    case "idle":
     case "sleepy":
-      break;
+      return null;
   }
-  if (mood === "working")
-    return (
-      <g stroke={ink} strokeWidth="2.4" strokeLinecap="round" opacity="0.8">
-        <path d="M29 39 Q36 36 43 39" />
-        <path d="M57 39 Q64 36 71 39" />
-      </g>
-    );
-  return null;
 }
 
 function Eye({
@@ -373,35 +371,45 @@ function Mouth({
     strokeWidth: 2.8,
     strokeLinecap: "round" as const,
   };
-  if (mood === "working")
-    return (
-      <ellipse
-        className="face-talk"
-        cx="50"
-        cy="74"
-        rx="5.5"
-        ry="4.5"
-        fill={ink}
-      />
-    );
-  if (mood === "worried")
-    return <path d="M41 77 Q45.5 72 50 75 Q54.5 72 59 77" {...line} />;
-  if (mood === "sleepy")
-    return <path d="M46 75 Q50 77.5 54 75" {...line} strokeWidth={2.4} />;
-  switch (kind) {
-    case "smile":
-      return <path d="M40 71 Q50 80 60 71" {...line} />;
-    case "grin":
+  switch (mood) {
+    case "working":
       return (
-        <g>
-          <path d="M38 69 Q50 86 62 69 Z" fill={ink} strokeLinejoin="round" />
-          <path d="M44 77.5 Q50 74 56 77.5 Q50 81.5 44 77.5 Z" fill="#ff8fa3" />
-        </g>
+        <ellipse
+          className="face-talk"
+          cx="50"
+          cy="74"
+          rx="5.5"
+          ry="4.5"
+          fill={ink}
+        />
       );
-    case "flat":
-      return <path d="M42 74 L58 74" {...line} />;
-    case "small":
-      return <ellipse cx="50" cy="74" rx="3.4" ry="3.8" fill={ink} />;
+    case "worried":
+      return <path d="M41 77 Q45.5 72 50 75 Q54.5 72 59 77" {...line} />;
+    case "sleepy":
+      return <path d="M46 75 Q50 77.5 54 75" {...line} strokeWidth={2.4} />;
+    case "idle":
+      switch (kind) {
+        case "smile":
+          return <path d="M40 71 Q50 80 60 71" {...line} />;
+        case "grin":
+          return (
+            <g>
+              <path
+                d="M38 69 Q50 86 62 69 Z"
+                fill={ink}
+                strokeLinejoin="round"
+              />
+              <path
+                d="M44 77.5 Q50 74 56 77.5 Q50 81.5 44 77.5 Z"
+                fill="#ff8fa3"
+              />
+            </g>
+          );
+        case "flat":
+          return <path d="M42 74 L58 74" {...line} />;
+        case "small":
+          return <ellipse cx="50" cy="74" rx="3.4" ry="3.8" fill={ink} />;
+      }
   }
 }
 

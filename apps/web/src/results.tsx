@@ -40,15 +40,9 @@ import {
   useInlineConfirm,
 } from "./ui.tsx";
 
-/** 결과 제출 상태마다 여기서 목록 행 강조 class를 정한다. 결정을 기다리는 제출만 강조한다. */
+/** 결과 제출 상태마다 여기서 목록 행 강조 class를 정한다. 결정을 기다리는 제출만 강조한다(contracts 판정). */
 function pendingRowClass(status: ResultSubmissionStatus): string {
-  switch (status) {
-    case "pending":
-      return "bg-amber-50/40";
-    case "completed":
-    case "changes_requested":
-      return "";
-  }
+  return submissionAwaitsDecision(status) ? "bg-amber-50/40" : "";
 }
 
 /** 결과 제출 상태마다 여기서 결정 기록 문장을 정한다. */

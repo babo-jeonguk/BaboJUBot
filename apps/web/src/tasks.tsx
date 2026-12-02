@@ -4,6 +4,7 @@ import {
   fileSize,
 } from "./artifact-file.tsx";
 import {
+  isDiscarded,
   messageBodyMaxLength,
   settled,
   type Agent,
@@ -43,15 +44,7 @@ import {
 
 /** 연구 노드 상태마다 여기서 제목 class를 정한다. 폐기된 노드만 흐리고 줄을 긋는다. */
 function nodeTitleClass(status: ResearchNodeStatus): string {
-  switch (status) {
-    case "discarded":
-      return "text-slate-500 line-through";
-    case "proposed":
-    case "in_progress":
-    case "done":
-    case "rejected":
-      return "text-brand-700";
-  }
+  return isDiscarded(status) ? "text-slate-500 line-through" : "text-brand-700";
 }
 
 /** 산출물 형식마다 여기서 파일 이름을 글로 보이는지 정한다. 파일이 아닌 형식만 글이다. */

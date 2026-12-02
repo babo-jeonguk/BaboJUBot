@@ -6,10 +6,13 @@ import type {
 } from "@babojubot/contracts";
 import {
   approvalAwaitsDecision,
+  approvalStatusesAwaitingDecision,
+  closedStages,
   inboxItemTime,
   submissionAwaitsDecision,
+  submissionStatusesAwaitingDecision,
 } from "@babojubot/contracts";
-import { and, asc, eq, ne, or } from "drizzle-orm";
+import { and, asc, eq, notInArray, or } from "drizzle-orm";
 import { toApprovalSummary } from "./approvals.ts";
 import type { Database } from "./client.ts";
 import { refused, stored, type Stored } from "./stored.ts";
@@ -52,7 +55,7 @@ function readOnArrival(kind: InboxItemKind, awaitsDecision: boolean): boolean {
 /**
  * Inbox: 모든 조직의 승인 요청·결과 제출과 실패한 실행 시도, 각 항목의 읽음·보관. 오래된 것부터.
  * 승인 요청·결과 제출은 원본 기록에서 바로 읽으므로 알림 전송 여부와 상관없이 나오고, 결정한 뒤에도 결정 상태와 함께 남는다.
- * 중단된 조직의 결정을 기다리는 초기 연구 승인 요청·결과 제출은 결정을 받지 않으므로 빠진다(결정한 것은 남는다).
+ * 끝난 조직(최종 완료·중단, contracts `closedStages`)의 결정을 기다리는 초기 연구 승인 요청·결과 제출은 결정을 받지 않으므로 빠진다(결정한 것은 남는다).
  * 작업자 추가 요청은 단계와 상관없이 결정하므로 남는다. 실패한 실행 시도는 실행 시도마다 남는다. 보관한 항목은 보관됨에 남는다.
  */
 export async function listInbox(db: Database): Promise<InboxItem[]> {
@@ -67,9 +70,9 @@ export async function listInbox(db: Database): Promise<InboxItem[]> {
     .leftJoin(inboxStates, eq(inboxStates.approvalId, approvals.id))
     .where(
       or(
-        ne(approvals.status, "pending"),
+        notInArray(approvals.status, [...approvalStatusesAwaitingDecision]),
         eq(approvals.kind, "add_worker"),
-        ne(organizations.stage, "stopped")
+        notInArray(organizations.stage, [...closedStages])
       )
     )
     .orderBy(asc(approvals.seq));
@@ -90,8 +93,10 @@ export async function listInbox(db: Database): Promise<InboxItem[]> {
     )
     .where(
       or(
-        ne(resultSubmissions.status, "pending"),
-        ne(organizations.stage, "stopped")
+        notInArray(resultSubmissions.status, [
+          ...submissionStatusesAwaitingDecision,
+        ]),
+        notInArray(organizations.stage, [...closedStages])
       )
     )
     .orderBy(asc(resultSubmissions.seq));

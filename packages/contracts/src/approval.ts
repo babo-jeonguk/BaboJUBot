@@ -170,6 +170,10 @@ export function approvalAwaitsDecision(status: ApprovalStatus): boolean {
   }
 }
 
+/** 결정을 기다리는 승인 요청 상태(db의 SQL 조건이 씀). `approvalAwaitsDecision`에서 만든다. */
+export const approvalStatusesAwaitingDecision: readonly ApprovalStatus[] =
+  approvalStatuses.filter((status) => approvalAwaitsDecision(status));
+
 /** 사용자의 결정. 결정마다 승인 요청 상태 하나가 된다. */
 export const approvalDecisions = [
   "approve",

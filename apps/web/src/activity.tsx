@@ -1,5 +1,6 @@
 import {
   approvalPolicyItems,
+  approves,
   type Agent,
   type ApprovalDecision,
   type Event,
@@ -41,15 +42,9 @@ function runEndIcon(stopReason: RunEndReason): string {
   }
 }
 
-/** 승인 결정마다 여기서 아이콘을 정한다. 승인만 ✅, 나머지는 ↺. */
+/** 승인 결정의 아이콘. 승인하는 결정만 ✅, 나머지는 ↺(contracts `approves`). */
 function decisionIcon(decision: ApprovalDecision): string {
-  switch (decision) {
-    case "approve":
-      return "✅";
-    case "reject":
-    case "request_changes":
-      return "↺";
-  }
+  return approves(decision) ? "✅" : "↺";
 }
 
 /** Event 하나를 화면 문장으로. 공개 기록에 있는 값만 보이며 내용을 추측하지 않는다. `choiceLabel`은 `프로바이더 · 모델` 이름이다. */

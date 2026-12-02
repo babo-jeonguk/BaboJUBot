@@ -25,19 +25,6 @@ export const researchNodeStatuses = [
 export const researchNodeStatusSchema = z.enum(researchNodeStatuses);
 export type ResearchNodeStatus = z.infer<typeof researchNodeStatusSchema>;
 
-/** 폐기된 노드인가. 노드 상태가 늘면 이 switch가 답을 정한다. */
-export function isDiscarded(status: ResearchNodeStatus): boolean {
-  switch (status) {
-    case "discarded":
-      return true;
-    case "proposed":
-    case "in_progress":
-    case "done":
-    case "rejected":
-      return false;
-  }
-}
-
 /** 수정으로 고를 수 있는 상태. 폐기는 폐기 명령으로만 한다. */
 export const researchNodeWorkStatusSchema = researchNodeStatusSchema.exclude([
   "discarded",
@@ -46,6 +33,28 @@ export type ResearchNodeWorkStatus = z.infer<
   typeof researchNodeWorkStatusSchema
 >;
 export const researchNodeWorkStatuses = researchNodeWorkStatusSchema.options;
+
+/**
+ * 폐기되지 않은 노드면 그 상태(폐기할 때 남길 작업 상태), 폐기된 노드면 `null`. 노드 상태가 늘면 이 switch가 답을 정한다.
+ */
+export function workStatusOf(
+  status: ResearchNodeStatus
+): ResearchNodeWorkStatus | null {
+  switch (status) {
+    case "discarded":
+      return null;
+    case "proposed":
+    case "in_progress":
+    case "done":
+    case "rejected":
+      return status;
+  }
+}
+
+/** 폐기된 노드인가(`workStatusOf`가 답한다). */
+export function isDiscarded(status: ResearchNodeStatus): boolean {
+  return workStatusOf(status) === null;
+}
 
 /**
  * 사용자가 연구 지도를 편집할 수 있는 조직 단계인가: 초기 연구 승인 뒤, 최종 완료·중단 전. 에이전트의 지도 쓰기 도구는
