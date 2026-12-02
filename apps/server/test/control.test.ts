@@ -4,6 +4,7 @@ import {
   organizationDetailSchema,
   organizationSchema,
   orgTools,
+  overviewSchema,
   runSummaryListSchema,
   type AgentCommand,
   type Event,
@@ -20,7 +21,10 @@ import {
 } from "@babojubot/runtime/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { insertLegacyOrganization } from "@babojubot/db/testing";
+import {
+  insertLegacyOrganization,
+  setOrganizationStage,
+} from "@babojubot/db/testing";
 import {
   chatMessages,
   calls,
@@ -871,6 +875,49 @@ describe("decisions while paused", () => {
       inbox.filter(
         (item: { organizationName: string }) =>
           item.organizationName === "중단 뒤 승인"
+      )
+    ).toEqual([]);
+  });
+
+  it("hides a completed organization's pending initial approval from the Inbox, as the dashboard and the decision refusal already do", async () => {
+    const agents = scriptedAgents();
+    t = await startTestServer({ runtime: agents.runtime });
+    const org = await createOrganization("최종 완료 뒤 승인");
+    const [approval] = await get(`/api/organizations/${org.id}/approvals`);
+    // 양성 대조: 단계를 바꾸기 전에는 그 조직의 승인 요청이 Inbox에 나온다.
+    const before = await get("/api/inbox");
+    expect(
+      before.filter(
+        (item: { organizationName: string; kind: string }) =>
+          item.organizationName === "최종 완료 뒤 승인" &&
+          item.kind === "approval"
+      )
+    ).toHaveLength(1);
+
+    // 실제 흐름에서는 생기지 않는 상태다(최종 완료는 결과 검토에서만 오고 그때 초기 연구 승인은 이미 결정됨).
+    await setOrganizationStage(t.db, org.id, "completed");
+
+    const refused = await t.request(
+      "POST",
+      `/api/organizations/${org.id}/approvals/${approval.id}/decision`,
+      { decision: "approve" }
+    );
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ error: { code: "organization_closed" } });
+
+    // 대시보드 개요도 이미 끝난 조직의 결정 대기 항목을 뺀다(양성 대조).
+    const overview = overviewSchema.parse(await get("/api/overview"));
+    expect(
+      overview.organizations.find((o) => o.organizationId === org.id)!
+        .pendingDecisions
+    ).toEqual([]);
+
+    // 결정할 수 없는 요청은 Inbox에 나오지 않는다(결정한 요청만 기록으로 남는다).
+    const inbox = await get("/api/inbox");
+    expect(
+      inbox.filter(
+        (item: { organizationName: string }) =>
+          item.organizationName === "최종 완료 뒤 승인"
       )
     ).toEqual([]);
   });
