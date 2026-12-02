@@ -424,13 +424,13 @@ export class RunDispatcher {
   /**
    * 실행 시도가 받은 실행 의도 복구 깨우기의 남은 의도를 모델을 부르기 전에 정산하고(`settleIntent`) 프로바이더에 넘길 요청까지 준비한다.
    * 정산한 결과는 깨우기 사유에 실려 모델이 받는 맥락이 된다. 복구 깨우기를 실은 실행 시도에서 정산부터 프로바이더에 요청을 넘기기 직전까지
-   * (막힘 풀기, 깨우기 사유 다시 읽기, 요청 조립, 프로바이더 연결 찾기, 취소 관찰)가 모델을 부르기 전의 경계다. 그 경계에서 실패하면 실행 시도
+   * (깨우기 사유 다시 읽기, 요청 조립, 프로바이더 연결 찾기, 막힘 풀기, 취소 관찰)가 모델을 부르기 전의 경계다. 그 경계에서 실패하면 실행 시도
    * 안에서 다시 시도하고 한도에 닿으면 `retry_exhausted`로 막으며, 그사이 사용자 제어가 취소했으면 모델을 부르기 전에 실행 시도를 끝내
    * 복구 깨우기를 다시 대기시킨다. 일시적 오류는 다시 시도하되, 복구가 나르는 모든 의도(정산 여부와 상관없음)마다 DB에 센 복구 전달 시도가
    * 서버 재시작을 넘어 한도(db `intentSettleAttemptLimit`)에 닿거나 같은 실행 시도 안에서 {@link recoveryAttempts}번 실패하거나
    * 원본 자료가 없거나 기록이 맞지 않으면(정산 뒤 다시 읽은 깨우기 사유가 빠졌을 때 포함) `blocked`다. 그래서 모델보다 먼저(준비 중이나 프로바이더가 모델을 부르기 전) 실패하거나
    * 서버가 다시 시작해도 한도가 되돌아가지 않는다. 사용자 제어가 그사이 취소했으면 `run_finished`다.
-   * 정산에 성공하고 에이전트가 사용자가 고른 복구 재시도 중이면 막힘을 푼다.
+   * 에이전트가 사용자가 고른 복구 재시도 중이면 정산과 요청 준비(사유 다시 읽기·조립·연결 찾기)가 모두 성공한 뒤에만 막힘을 푼다. 그 전에 막히면 막힘을 풀지 않는다.
    */
   async #prepare(
     claimed: ClaimedRun,
@@ -473,7 +473,6 @@ export class RunDispatcher {
           const settled = await this.#settleIntent!(intent, active);
           if (settled.kind !== "settled") return settled;
         }
-        await this.#afterCommit(await resolveAgentRecovery(this.#db, run));
         const current = new Map(
           (await loadRunWakeReasons(this.#db, run.id)).map((r) => [r.wakeId, r])
         );
@@ -490,6 +489,7 @@ export class RunDispatcher {
           progress
         );
         if (!adapter) throw new Error("provider connection is missing");
+        await this.#afterCommit(await resolveAgentRecovery(this.#db, run));
         if (signal.aborted) return { kind: "run_finished" };
         return { kind: "ok", request };
       } catch (error) {
