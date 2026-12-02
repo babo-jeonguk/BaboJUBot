@@ -157,11 +157,18 @@ test("runs the macOS and Windows suites on their own systems", () => {
     assert.equal(job.name, `runtime on ${os}-latest`);
     assert.equal(job.if, "needs.changes.outputs.code == 'true'");
   }
-  // 두 시스템은 같은 검사를 돈다. 한쪽만 고치면 그 시스템의 검사가 빠진다.
-  assert.deepEqual(
-    workflow.jobs["test-windows"].steps,
-    workflow.jobs["test-macos"].steps
-  );
+  // 일반 Windows 파일 시험은 8.3 확인을 필수로 두고, 나머지 단계는 macOS와 같다.
+  const windows = workflow.jobs["test-windows"].steps.map((step) => {
+    if (
+      step.run !==
+      "pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts"
+    )
+      return step;
+    const { env, ...shared } = step;
+    assert.deepEqual(env, { BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1" });
+    return shared;
+  });
+  assert.deepEqual(windows, workflow.jobs["test-macos"].steps);
 });
 
 // Windows E2E는 두 job으로 나눠(Playwright shard) 동시에 돌고, 판정 job이 두 보고서를 합쳐 결과 수·예상 spec을 판정한다.
