@@ -14,7 +14,7 @@ BaboJUBot의 아래 세 Windows 작업 로그에는 이미지 `windows-2025-vs20
 | 12월 2일 05:45, `main` | NTFS | 준비 및 NTFS·FAT32·SMB 시험 통과. [작업 로그](https://github.com/babo-jeonguk/BaboJUBot/actions/runs/46819285758/job/143248775975) |
 | 12월 2일 07:31, PR #310 세 번째 시도 | ReFS | `D: is ReFS, expected NTFS`로 준비 실패. [작업 로그](https://github.com/babo-jeonguk/BaboJUBot/actions/runs/46830856319/job/143295214649) · [CI 집계](https://github.com/babo-jeonguk/BaboJUBot/actions/runs/46830856319/job/143295838077) |
 
-현재 [준비 스크립트](../../scripts/files/prepare-windows.ps1)는 `RUNNER_TEMP` 아래에 NTFS 시험 폴더와 SMB 공유의 원본 폴더를 만든다. 첫 `Assert-FileSystem`에서 임시 볼륨이 ReFS이면 FAT32 가상 디스크를 만들기 전에 종료한다. [워크플로](../../.github/workflows/scaffold.yml)는 파일 경계 전체 검증이 선택된 실행에서 `files / windows` 결과를 `ci / test`에 반영한다. [#153 검증 기록](issue-153-file-boundary-verification.md)은 이전 NTFS·FAT32·SMB 환경과 8.3 짧은 이름을 사용하는 C34의 기준 결과를 제공한다.
+수정 전(#311 조사 시점) [준비 스크립트](../../scripts/files/prepare-windows.ps1)는 `RUNNER_TEMP` 아래에 NTFS 시험 폴더와 SMB 공유의 원본 폴더를 만들었다. 첫 `Assert-FileSystem`에서 임시 볼륨이 ReFS이면 FAT32 가상 디스크를 만들기 전에 종료했다. [워크플로](../../.github/workflows/scaffold.yml)는 파일 경계 전체 검증이 선택된 실행에서 `files / windows` 결과를 `ci / test`에 반영한다. [#153 검증 기록](issue-153-file-boundary-verification.md)은 이전 NTFS·FAT32·SMB 환경과 8.3 짧은 이름을 사용하는 C34의 기준 결과를 제공한다.
 
 ## 외부 프로젝트의 대응
 
@@ -35,4 +35,10 @@ BaboJUBot의 아래 세 Windows 작업 로그에는 이미지 `windows-2025-vs20
 
 러너를 재배정받는 재시도는 배포 중 일시적으로 통과할 수 있다. `windows-2022` 고정도 적용 대상이므로 지속적인 해결책이 될 수 없다. `SystemDrive`로 옮기는 우회는 그 볼륨의 NTFS 형식과 8.3 동작을 확인해야 한다. 전용 VHDX가 기존 시험 계약을 가장 직접적으로 보존한다.
 
-이번 조사에서는 기존 Actions 로그와 상류 공지·코드를 확인했다. 전용 NTFS 및 FAT32 VHDX를 실제 GitHub ReFS 러너에서 동시에 연결하는 작업과 일반 Windows CI 경로의 ReFS 실행은 수정 후 검증 항목으로 남는다.
+이번 조사에서는 기존 Actions 로그와 상류 공지·코드를 확인했다. 조사 시점에 미검증이던 ReFS 호스트 위 두 VHDX 동시 연결과 일반 Windows CI 경로는 [PR #312](https://github.com/babo-jeonguk/BaboJUBot/pull/312)에서 구현·검증했다.
+
+## 적용 결과 (PR #312)
+
+- **전용 볼륨 준비·정리:** [준비 스크립트](../../scripts/files/prepare-windows.ps1)는 단일 DiskPart 호출로 동적 NTFS·FAT32 VHDX를 만들고 `FILES_NTFS`와 SMB 공유 원본을 같은 NTFS VHDX에 두며, `RUNNER_TEMP`에는 이미지·DiskPart 스크립트·복구 기록(`state.json`)을 보관한다. [정리 스크립트](../../scripts/files/cleanup-windows.ps1)는 `state.json` 기준으로 공유 해제·Storage cmdlet(`Get-DiskImage`/`Dismount-DiskImage`) 분리·임시 변경한 시스템 8.3 모드 복원을 각각 독립 시도하며, 선행 정리가 모두 성공한 경우에만 작업 폴더를 삭제하고 실패하면 복구 기록을 보존한 채 종료 코드 1로 끝낸다.
+- **ReFS 러너 검증:** `RUNNER_TEMP`가 ReFS(`D:`)인 GitHub 호스팅 러너에서 전용 NTFS·FAT32·SMB 3.1.1 준비, 세 볼륨 보고서와 C34, 정상 정리, `ci / test` 통과를 확인했다. [Windows 작업](https://github.com/babo-jeonguk/BaboJUBot/actions/runs/46873107328/job/143437492373) · [CI 집계](https://github.com/babo-jeonguk/BaboJUBot/actions/runs/46873107328/job/143441121382)
+- **일반 Windows 경로·실패 주입:** `files=false` 일반 경로에서 `D:`는 ReFS였으나 Node의 `os.tmpdir()`는 `C:`(NTFS)였고 `BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES=1` 아래 C34가 통과해 전용 VHDX를 추가하지 않았다. 준비 실패와 정리 실패 주입에서도 자원 정리와 복구 기록 보존을 확인했다. [일반 Windows 경로](https://github.com/babo-jeonguk/BaboJUBot/actions/runs/46873289793/job/143433064962) · [실패 주입](https://github.com/babo-jeonguk/BaboJUBot/actions/runs/46873118751)
