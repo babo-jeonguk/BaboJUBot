@@ -8,7 +8,6 @@ import {
   folderCleanup,
   killUnlessGone,
   lifelineHolder,
-  ownClosable,
   ownedClosable,
   ownedListener,
   acquireListener,
@@ -404,10 +403,10 @@ describe("lifelineHolder", () => {
 // 시험이 만든 소켓·요청은 만든 직후 정리에 맡긴다. 정리는 끊고, 실제 닫힘을 상한 안에서 확인한다(#286 3b-3).
 describe("ownedClosable", () => {
   it("ends an open socket and returns once it closed", async () => {
-    const { server } = await ownedListener(
-      net.createServer(),
+    const server = await acquireListener(
+      programs,
+      () => net.createServer(),
       { port: 0, host: "127.0.0.1" },
-      onTestFinished,
       "the test server"
     );
     const address = server.address();
@@ -518,13 +517,14 @@ describe("acquireListener", () => {
     const folders = owner();
     const server = await acquireListener(
       folders,
-      () => net.createServer(),
+      () => new CountedClose(),
       { port: 0, host: "127.0.0.1" },
       "the early listener"
     );
     await folders.end(server);
     expect(server.listening).toBe(false);
     await folders.cleanup();
+    expect(server.closes).toBe(1);
   });
 
   it("rejects the acquisition with the listen failure and releases nothing for it", async () => {
@@ -647,11 +647,13 @@ describe("ownedListener", () => {
     if (address === null || typeof address === "string")
       throw new Error(`the listener is not on a TCP port (${address})`);
     const accepted = once(server, "connection");
-    const client = net.connect(address.port, "127.0.0.1");
-    // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 맡긴 닫기가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
-    const closed = awaitedLater(
-      ownClosable(onTestFinished, client, "the client").closed
+    const client = acquireClosable(
+      programs,
+      () => net.connect(address.port, "127.0.0.1"),
+      "the client"
     );
+    // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 맡긴 닫기가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
+    const closed = awaitedLater(once(client, "close"));
     // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
     client.on("error", (error) => {
       if (!isDisconnect(error)) throw error;
@@ -830,7 +832,7 @@ describe("acquireClosable", () => {
     expect(client.closed).toBe(true);
   });
 
-  it("ends a socket early through its owner, and the cleanup receives that same end", async () => {
+  it("ends a socket early through its owner", async () => {
     const folders = owner();
     const server = await listening(folders);
     const { port } = server.address() as net.AddressInfo;

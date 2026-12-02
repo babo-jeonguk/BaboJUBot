@@ -312,7 +312,6 @@ async function lateReadyLine(
   }, "the connection with the descendant");
   // (b) 받은 연결은 받는 즉시 정리 대상이다(#288 리뷰 2회차 STD-2). 연결의 정보(무엇을 보냈는지)를 기다리지 않는다. 서버는
   // 듣기를 시작하기 전에 소유자에 맡겨지고, 놓기는 받은 연결을 끊고 닫는다.
-  const connected = Promise.withResolvers<Socket>();
   const server = await acquireListener(
     folders,
     () => {
@@ -321,12 +320,15 @@ async function lateReadyLine(
         socket.on("error", (error) => {
           if (!isDisconnect(error)) socketFailure ??= error;
         });
-        connected.resolve(socket);
       });
       return server;
     },
     { port: 0, host: "127.0.0.1" },
     "the test's server"
+  );
+  // 연결하는 쪽(자손)은 아래에서 띄우므로, 듣기 시작한 뒤에 연결을 기다려도 놓치지 않는다.
+  const connected = awaitedLater(
+    new Promise<Socket>((resolve) => server.once("connection", resolve))
   );
   const { port } = server.address() as AddressInfo;
   // (c) 프로그램은 자손을 띄운 즉시 그 번호를 오류 출력에 한 줄로 남긴다. 자손의 끝은 띄운 쪽이 알린 이 번호로 확인한다(연결과 무관).
@@ -358,7 +360,7 @@ async function lateReadyLine(
   );
   const { child, holder } = started;
   const output = await within(
-    connected.promise,
+    connected,
     limitMs,
     "the descendant did not connect"
   );
@@ -389,11 +391,15 @@ async function lateReadyLine(
   await within(ready, limitMs, "readyLine did not take the late ready line");
   // 답한 자손은 연결을 닫고 스스로 끝난다. 그 끝을 본 뒤에 정리로 넘어간다.
   await holder.ended();
-  return within(
+  const descendantPid = await within(
     started.descendantPid,
     limitMs,
     "the program did not report its descendant"
   );
+  // 자손을 끄는 정리가 끝난 자손에 신호하지 않는지가 이 도움을 쓰는 시험의 대상이다. 돌려주기 전에 그 놓기를 지금 돌려, 시험이 그
+  // 정리가 보낸 신호까지 보고 단언한다(정리는 같은 놓기의 결과를 받는다).
+  await folders.end(started);
+  return descendantPid;
 }
 
 // 프로그램이 끝나고 출력도 끝났는데 준비 줄이 없으면, 그때 바로 준비 전에 끝난 것으로 실패한다.
