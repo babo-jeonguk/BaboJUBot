@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import net from "node:net";
@@ -18,9 +17,7 @@ import {
   withCleanup,
   acquireClosable,
 } from "./test-cleanup.ts";
-import { endChild } from "./process-test-support.ts";
-import { removeFolder } from "./remove-folder.ts";
-import { testFolders } from "./test-folders.ts";
+import { drivenTestFolders, testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { awaitedLater } from "./test-cleanup.ts";
@@ -276,10 +273,10 @@ function failKill(pid: number, signal: Signal, code: string) {
     cause: Object.assign(new Error(`kill ${code}`), { code }),
     failedAt: [] as Sent[],
   };
-  signals.fault = fault;
-  onTestFinished(() => {
+  programs.own(async () => {
     signals.fault = undefined;
-  });
+  }, "restoring the signal failure");
+  signals.fault = fault;
   return fault;
 }
 
@@ -363,16 +360,12 @@ describe("killUnlessGone", () => {
 // 직후 다음 기다림에서 닫히게 해, 신호가 그보다 먼저(열린 동안) 갔는지 본다.
 describe("lifelineHolder", () => {
   it("signals the holder right after it sees the connection open, with nothing awaited in between", async () => {
-    const folder = await mkdtemp(path.join(os.tmpdir(), "babojubot-holder-"));
-    onTestFinished(() => removeFolder(folder));
-    const program = spawn(
-      process.execPath,
-      ["-e", "setInterval(() => {}, 1000)"],
-      {
+    const folder = await programs.make("babojubot-holder-");
+    const program = programs.ownChild(() =>
+      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
         stdio: "ignore",
-      }
+      })
     );
-    onTestFinished(() => endChild(program));
     const exit = awaitedLater(once(program, "exit"));
     const pidFile = path.join(folder, "pid");
     await writeFile(pidFile, String(program.pid));
@@ -395,12 +388,12 @@ describe("lifelineHolder", () => {
     );
     // 그 프로그램에 보낸 신호마다 그 순간 연결이 열려 있었는지 남긴다.
     const sentToProgram: [...Sent, boolean][] = [];
+    programs.own(async () => {
+      signals.heard = undefined;
+    }, "restoring the signal listener");
     signals.heard = (pid, signal) => {
       if (pid === program.pid) sentToProgram.push([pid, signal, open]);
     };
-    onTestFinished(() => {
-      signals.heard = undefined;
-    });
 
     await holder.end();
 
@@ -482,14 +475,7 @@ describe("removeFolderWithin", () => {
 // 끝나고, 놓기는 들은 서버만 받은 연결을 끊고 닫는다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-2-R4).
 describe("acquireListener", () => {
   /** 정리를 시험이 직접 부르는 소유자. 본문이 부르기 전에 실패해도 시험 끝에 같은 정리가 돈다. */
-  const owner = () => {
-    let cleanup!: () => Promise<void>;
-    const folders = testFolders((run) => {
-      cleanup = run;
-    });
-    onTestFinished(() => cleanup());
-    return { ...folders, cleanup: () => cleanup() };
-  };
+  const owner = () => drivenTestFolders();
 
   /** 닫기를 부른 횟수를 세는 서버. 듣지 못한 서버를 놓기가 닫으려 했는지 본다. */
   class CountedClose extends net.Server {
@@ -511,10 +497,11 @@ describe("acquireListener", () => {
     expect(server.listening).toBe(true);
     const { port } = server.address() as net.AddressInfo;
     const accepted = once(server, "connection");
-    const client = net.connect(port, "127.0.0.1");
     // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 정리가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
-    const closed = awaitedLater(
-      ownClosable(onTestFinished, client, "the client").closed
+    const client = acquireClosable(
+      folders,
+      () => net.connect(port, "127.0.0.1"),
+      "the client"
     );
     // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
     client.on("error", (error) => {
@@ -523,7 +510,7 @@ describe("acquireListener", () => {
     await within(accepted, 5_000, "the listener did not take the connection");
     await folders.cleanup();
     expect(server.listening).toBe(false);
-    await within(closed, 5_000, "the client was not cut");
+    expect(client.closed).toBe(true);
   });
 
   // 시험 중간에 포트를 비우거나 닫힘 뒤를 보는 시험은 소유자에게 그 듣기의 놓기를 지금 청한다. 정리는 같은 닫기의 결과를 받는다.
@@ -587,9 +574,8 @@ describe("acquireListener", () => {
       message: "the late listener did not start listening within 50 ms",
     });
     server.open();
-    await expect(
-      within(folders.cleanup(), 5_000, "the cleanup did not end")
-    ).rejects.toMatchObject({
+    // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
+    await expect(folders.cleanup()).rejects.toMatchObject({
       message: "the late listener failed after the wait for it timed out",
       cause: { code: "EADDRINUSE" },
     });
@@ -609,14 +595,11 @@ describe("acquireListener", () => {
     const { port } = held.address() as net.AddressInfo;
     let report!: (failure: Error) => void;
     const reported = new Promise<Error>((resolve) => (report = resolve));
-    let cleanup!: () => Promise<void>;
     // 정리를 이 시험이 부르고 그 실패를 받는다. 이 서버는 듣기에 실패하므로(이미 쓰는 포트) 남는 것이 없다.
-    const folders = testFolders(
-      (run) => {
-        cleanup = run;
-      },
-      { stopTimeoutMs: 50, lateFailure: report }
-    );
+    const folders = drivenTestFolders({
+      stopTimeoutMs: 50,
+      lateFailure: report,
+    });
     const server = new GatedListen();
     await expect(
       acquireListener(
@@ -629,9 +612,8 @@ describe("acquireListener", () => {
     ).rejects.toMatchObject({
       message: "the late listener did not start listening within 50 ms",
     });
-    await expect(
-      within(cleanup(), 5_000, "the cleanup did not end")
-    ).rejects.toMatchObject({
+    // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
+    await expect(folders.cleanup()).rejects.toMatchObject({
       message: "a test resource being acquired did not end within 50 ms",
     });
     server.open();
@@ -819,14 +801,7 @@ class GatedListen extends net.Server {
 // own 함수를 받던 옛 도움(`ownedClosable`)은 이미 시작한 자원을 받아 등록이 늦을 수 있었다(#270 PR 5).
 describe("acquireClosable", () => {
   /** 정리를 시험이 직접 부르는 소유자. */
-  const owner = () => {
-    let cleanup!: () => Promise<void>;
-    const folders = testFolders((run) => {
-      cleanup = run;
-    });
-    onTestFinished(() => cleanup());
-    return { ...folders, cleanup: () => cleanup() };
-  };
+  const owner = () => drivenTestFolders();
   /** 연결을 받는 서버. 시험이 끝나면 소유자가 닫는다. */
   const listening = (folders: ReturnType<typeof owner>) =>
     acquireListener(

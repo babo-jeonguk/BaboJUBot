@@ -54,12 +54,16 @@ vi.mock("./supervisor.ts", async (original) => {
 });
 
 const folders = testFolders();
+// lifelines는 파일의 시험이 함께 쓴다. 파일 소유자가 hook 안에서 얻고 파일이 끝나면 닫는다(모듈을 불러오는 단계에서 얻지 않는다).
+const files = testFolders(afterAll);
 let lifelines: Lifelines;
 beforeAll(async () => {
-  lifelines = await openLifelines();
-});
-afterAll(async () => {
-  await lifelines.close();
+  lifelines = await files.acquire(
+    () => openLifelines(),
+    (opened, deadline) =>
+      deadline.within(opened.close(), "the lifelines to close"),
+    "the lifelines"
+  );
 });
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;

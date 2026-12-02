@@ -1,14 +1,16 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { psField } from "./ps.ts";
 import { testFolders } from "./test-folders.ts";
 
 // ps 한 칸 조회의 "대상 없음" 계약: 대상이 없으면 ps는 아무것도 쓰지 않고 1로 끝난다(macOS·procps). 그때만 없음이고,
 // 다른 종료 코드·오류 출력·빈 성공은 pid와 원인을 담아 던진다. 끝남을 정하는 가짜 ps를 PATH 앞에 둔다.
 const folders = testFolders();
-afterEach(() => {
-  vi.unstubAllEnvs();
+beforeEach(() => {
+  folders.own(async () => {
+    vi.unstubAllEnvs();
+  }, "restoring the environment");
 });
 
 /** `script`를 몸으로 하는 가짜 ps를 PATH 맨 앞에 둔다. */

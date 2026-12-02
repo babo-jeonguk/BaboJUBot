@@ -14,12 +14,16 @@ import { awaitedLater } from "./test-cleanup.ts";
 // 공용 실행 위에 놓을 수 없는 짧은 명령도 시한에 끝을 보장한다(#262). Node.js의 timeout은 신호만 보내고 기다리므로, 신호를 무시하는
 // 조회나 출력을 물려받은 자손이 남은 조회에서 끝나지 않았다. 남았는지는 번호가 아니라 그 프로세스가 쥔 연결로 본다(#259).
 const folders = testFolders();
+// lifelines는 파일의 시험이 함께 쓴다. 파일 소유자가 hook 안에서 얻고 파일이 끝나면 닫는다(모듈을 불러오는 단계에서 얻지 않는다).
+const files = testFolders(afterAll);
 let lifelines: Lifelines;
 beforeAll(async () => {
-  lifelines = await openLifelines();
-});
-afterAll(async () => {
-  await lifelines.close();
+  lifelines = await files.acquire(
+    () => openLifelines(),
+    (opened, deadline) =>
+      deadline.within(opened.close(), "the lifelines to close"),
+    "the lifelines"
+  );
 });
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;

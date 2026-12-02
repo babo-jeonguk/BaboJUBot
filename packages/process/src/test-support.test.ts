@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { testFolders } from "./test-folders.ts";
 import { callArming } from "./call-arming-support.ts";
 import { fileLinks, reportedPid, within } from "./test-support.ts";
@@ -53,19 +53,21 @@ vi.mock("node:fs", async (importOriginal) => {
     default: { ...real, symlinkSync, unlinkSync },
   };
 });
-afterEach(() => {
-  linking.made = [];
-  linking.removed = [];
-  vi.unstubAllEnvs();
+beforeEach(() => {
+  owner.own(async () => {
+    linking.made = [];
+    linking.removed = [];
+    vi.unstubAllEnvs();
+  }, "restoring the link records and the environment");
 });
 
 // 상한은 실제 시간으로 잰다. 시험이 가짜 시계를 켜도(`vi.useFakeTimers`) 그 시험의 기다림은 상한에서 실패해야 한다. 가짜 시계에 묶이면
 // 시험이 시간을 옮기지 않는 한 상한이 지나지 않아, 상한 없는 기다림이 된다.
 it("measures its limit in real time while a test fakes the clock", async () => {
-  vi.useFakeTimers();
-  onTestFinished(() => {
+  owner.own(async () => {
     vi.useRealTimers();
-  });
+  }, "restoring the real clock");
+  vi.useFakeTimers();
 
   await expect(
     within(new Promise<never>(() => {}), 50, "nothing arrived")
@@ -191,10 +193,10 @@ describe("withinDeadline", () => {
   // 남은 기한을 벽시계(`Date.now`)로 재면, 시험이 시각을 옮기거나(가짜 Date) 시스템 시각이 바뀔 때 만료 타이머(실제 시간)와 기준이
   // 갈렸다(#286 PR 3b-3b-2 외부 리뷰 5회차 권고 A). 남은 기한도 타이머와 같은 실제 시간으로 잰다.
   it("measures the time left in real time while a test moves the clock", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    onTestFinished(() => {
+    owner.own(async () => {
       vi.useRealTimers();
-    });
+    }, "restoring the real clock");
+    vi.useFakeTimers({ toFake: ["Date"] });
     await expect(
       withinDeadline(5_000, "the step did not end", async (deadline) => {
         vi.setSystemTime(Date.now() + 60_000);
@@ -265,8 +267,10 @@ describe("fileLinks", () => {
   it("skips saying why when it may not make links and CI does not require them", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "");
     const refusal = { refuse: "EPERM", failedAt: [] as string[] };
+    owner.own(async () => {
+      said.mockRestore();
+    }, "restoring the console log");
     const said = vi.spyOn(console, "log").mockImplementation(() => {});
-    onTestFinished(() => said.mockRestore());
     expect(linkCalls.run(refusal, () => fileLinks(), owner)).toBe(false);
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);
