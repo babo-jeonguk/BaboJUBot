@@ -64,6 +64,7 @@
 - [#144 구현 기록](research/issue-144-implementation.md): 결정 표시·캐시 갱신 공통화의 권고 적용, 원문 확인, 검증 범위.
 - [#154 실모델 장애 검사 기록](research/issue-154-chaos-verification.md): 대상 커밋·환경·명령·결과·미실행 범위, 발견한 결함.
 - [#153 파일 경로 격리 검증 기록](research/issue-153-file-boundary-verification.md): 파일 시스템 여덟 곳의 환경 식별·사례별 결과·CI 시간·미검증 범위.
+- [#311 Windows CI의 ReFS 전환과 NTFS 시험 볼륨](research/issue-311-references.md): 러너 전환 근거와 Windows 파일 경계 검증 조건.
 - [OpenCode 2.x 지침 주입 조사](research/opencode-2-instructions.md): 기본 지침 보존과 세션 지침 API 추가.
 - [#205 Windows 후손 정리 조사](research/issue-205-references.md): 로컬 C# 묶음 실행기·백신 차단·libuv 소유권 연쇄의 선례와 미검증 조건.
 - [#205 구현 기록](research/issue-205-implementation.md): 묶음 실행기의 원문 확인, 사용자 결정, Windows CI 첫 단계 확인과 시험 결과·미검증 범위.
