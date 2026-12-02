@@ -611,21 +611,31 @@ function useTranscriptScroll({
       following: atBottom.current,
       jumping: jumping.current,
     });
-    if (scroll === "restore_anchor") {
-      const target = el.querySelector<HTMLElement>(
-        `[data-message-id="${CSS.escape(anchor.current!.id)}"]`
-      );
-      if (target) {
-        const offset =
-          target.getBoundingClientRect().top - el.getBoundingClientRect().top;
-        scrollTo(el.scrollTop + offset - anchor.current!.offset);
+    switch (scroll) {
+      case "restore_anchor": {
+        const target = el.querySelector<HTMLElement>(
+          `[data-message-id="${CSS.escape(anchor.current!.id)}"]`
+        );
+        if (target) {
+          const offset =
+            target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+          scrollTo(el.scrollTop + offset - anchor.current!.offset);
+        }
+        // 되돌린 자리에서 따라가기를 다시 정한다. 그러지 않으면 크기 변화가 맨 아래로 끌고 간다.
+        atBottom.current =
+          el.scrollHeight - el.scrollTop - el.clientHeight <= followThreshold;
+        anchor.current = null;
+        break;
       }
-      // 되돌린 자리에서 따라가기를 다시 정한다. 그러지 않으면 크기 변화가 맨 아래로 끌고 간다.
-      atBottom.current =
-        el.scrollHeight - el.scrollTop - el.clientHeight <= followThreshold;
-      anchor.current = null;
-    } else if (scroll === "glide_bottom") glideToBottom();
-    else if (scroll === "pin_bottom") pinToBottom();
+      case "glide_bottom":
+        glideToBottom();
+        break;
+      case "pin_bottom":
+        pinToBottom();
+        break;
+      case "stay":
+        break;
+    }
     if (arrivals > 0) setArrivals((n) => n + arrivals);
   }, [messages]);
 

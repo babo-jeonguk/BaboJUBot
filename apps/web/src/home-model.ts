@@ -164,17 +164,21 @@ export function placeOf(
     asking: null,
     ...rest,
   });
+  let roomPaused: boolean;
   switch (mode) {
     case "closed":
       return at("away", "off", "idle", stageLabel[org.stage]);
     case "active":
+      roomPaused = false;
+      break;
     case "paused":
+      roomPaused = true;
       break;
   }
   const asking = agent.role === "lead" ? decisionBubble(org) : null;
   if (asking)
     return at("standing", "doc", "idle", `${asking} 기다림`, { asking });
-  if (mode === "paused" || agent.paused)
+  if (roomPaused || agent.paused)
     return at("doze", "off", "sleepy", "일시정지");
   if (agent.status === "running")
     return at("seated", "code", "working", "작업 중", {

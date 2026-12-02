@@ -57,6 +57,13 @@ const zeros = <K extends string>(keys: readonly K[]) =>
   Object.fromEntries(keys.map((k) => [k, 0])) as Record<K, number>;
 const endReasons = runEndReasonSchema.options;
 
+/** raw SQL `in (…)`에 넣을 값 목록(값마다 매개변수). */
+const sqlValues = (values: readonly string[]) =>
+  sql.join(
+    values.map((value) => sql`${value}`),
+    sql`, `
+  );
+
 export type DashboardResult =
   | { kind: "not_found" }
   | { kind: "invalid_time_zone" }
@@ -313,21 +320,16 @@ export async function getOverview(db: Database, now: Date): Promise<Overview> {
       }>(sql`
         select d.organization_id, d.kind, d.created_at
         from (
-          select organization_id, kind, created_at, seq from approvals where status in (${sql.join(
-            approvalStatusesAwaitingDecision.map((s) => sql`${s}`),
-            sql`, `
+          select organization_id, kind, created_at, seq from approvals where status in (${sqlValues(
+            approvalStatusesAwaitingDecision
           )})
           union all
-          select organization_id, 'result_submission', created_at, seq from result_submissions where status in (${sql.join(
-            submissionStatusesAwaitingDecision.map((s) => sql`${s}`),
-            sql`, `
+          select organization_id, 'result_submission', created_at, seq from result_submissions where status in (${sqlValues(
+            submissionStatusesAwaitingDecision
           )})
         ) d
         join organizations o on o.id = d.organization_id
-        where o.stage not in (${sql.join(
-          closedStages.map((s) => sql`${s}`),
-          sql`, `
-        )})
+        where o.stage not in (${sqlValues(closedStages)})
         order by d.created_at, d.seq`);
 
       const agentsOf = byOrganization(agentRows);
