@@ -5,7 +5,8 @@ import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
 import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ephemeralCluster, startEmbeddedCluster } from "./embedded.ts";
+import { ephemeralCluster } from "./embedded.ts";
+import { acquireEmbeddedCluster, embeddedTestTimeoutMs } from "./testing.ts";
 
 // 임시 cluster를 만들다 실패한 뒤 그 폴더를 지우는 정리까지 실패하게 한다. 지우기·주인 기록 폴더 만들기·주인 기록 읽기를 그 시험의
 // 경로에서만 실패시킨다(#286).
@@ -135,37 +136,39 @@ beforeEach(() => {
 });
 
 describe("a temporary cluster whose cleanup fails after a failed start", () => {
-  it("keeps the creation error and records the removal failure", async () => {
-    // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 정리는 그 폴더를 쓰는 시작 호출의 끝을 확인하고 실패 주입을 끈 뒤에 지운다.
-    const options = await owner.acquire(
-      () => ephemeralCluster(),
-      { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
-      "a temporary cluster folder"
-    );
-    // 비어 있지 않은 폴더에는 initdb가 cluster를 만들지 않는다.
-    fs.writeFileSync(path.join(options.dataDir, "unrelated"), "");
-    const removeError = Object.assign(
-      new Error("injected: removing the folder failed"),
-      { code: "EACCES" }
-    );
-    const logs = logged();
-    const removeFails = {
-      at: options.dataDir,
-      error: removeError,
-      failedAt: [] as string[],
-    };
-    injectUntilCleanup("removeFails", removeFails);
-    await expect(
-      owner.acquire(
-        () => startEmbeddedCluster(options),
-        (started) => started.stop(),
-        "a cluster start that should fail"
-      )
-    ).rejects.toThrow("could not create embedded Postgres");
-    // 지우기 실패는 그 시험의 cluster 폴더에서 났다.
-    expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);
-    expectLoggedCode(logs(), "EACCES");
-  }, 60_000);
+  it(
+    "keeps the creation error and records the removal failure",
+    async () => {
+      // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 정리는 그 폴더를 쓰는 시작 호출의 끝을 확인하고 실패 주입을 끈 뒤에 지운다.
+      const options = await owner.acquire(
+        () => ephemeralCluster(),
+        { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
+        "a temporary cluster folder"
+      );
+      // 비어 있지 않은 폴더에는 initdb가 cluster를 만들지 않는다.
+      fs.writeFileSync(path.join(options.dataDir, "unrelated"), "");
+      const removeError = Object.assign(
+        new Error("injected: removing the folder failed"),
+        { code: "EACCES" }
+      );
+      const logs = logged();
+      const removeFails = {
+        at: options.dataDir,
+        error: removeError,
+        failedAt: [] as string[],
+      };
+      injectUntilCleanup("removeFails", removeFails);
+      await expect(
+        acquireEmbeddedCluster(owner, options, {
+          what: "a cluster start that should fail",
+        })
+      ).rejects.toThrow("could not create embedded Postgres");
+      // 지우기 실패는 그 시험의 cluster 폴더에서 났다.
+      expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);
+      expectLoggedCode(logs(), "EACCES");
+    },
+    embeddedTestTimeoutMs
+  );
 
   it("keeps the ownership error and records the removal failure", async () => {
     const ownerError = Object.assign(
@@ -203,45 +206,53 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
 
 // 주인 기록을 읽지 못한 것은 주인이 없는 것과 다르다. 주인 없음으로 보면 살아 있는 다른 주인의 cluster를 다음 세대로 가져간다.
 describe("an owner record that cannot be read", () => {
-  it("fails the start with the read error and does not take ownership", async () => {
-    const root = owner.acquire(
-      () => fs.mkdtempSync(path.join(os.tmpdir(), "babojubot-owner-")),
-      "remove folder",
-      "the test folder"
-    );
-    // dataDir 자리에 파일을 두어, 주인을 잘못 가져가더라도 Postgres를 띄우기 전에 실패하게 한다.
-    const dataDir = path.join(root, "data");
-    fs.writeFileSync(dataDir, "");
-    const owners = `${dataDir}.owner`;
-    fs.mkdirSync(owners);
-    fs.writeFileSync(
-      path.join(owners, "1"),
-      JSON.stringify({ pid: process.pid, persistent: true })
-    );
-    const denied = Object.assign(
-      new Error("injected: the owner record could not be read"),
-      { code: "EACCES" }
-    );
-    const ownerReadFails = {
-      in: owners,
-      error: denied,
-      failedAt: [] as string[],
-    };
-    injectUntilCleanup("ownerReadFails", ownerReadFails);
-    logged();
+  it(
+    "fails the start with the read error and does not take ownership",
+    async () => {
+      const root = owner.acquire(
+        () => fs.mkdtempSync(path.join(os.tmpdir(), "babojubot-owner-")),
+        "remove folder",
+        "the test folder"
+      );
+      // dataDir에 cluster가 아닌 폴더(PG_VERSION만 있음)를 두어, 주인을 잘못 가져가더라도 Postgres가 준비 전에 끝나게 한다. 파일을
+      // 두면 Postgres는 뜨지 않지만 그 폴더에 Postgres가 없는지를 `pg_ctl status`가 답하지 못해(exit 1) 거절된 시작의 끝을 확인할 수 없다.
+      const dataDir = path.join(root, "data");
+      fs.mkdirSync(dataDir);
+      fs.writeFileSync(path.join(dataDir, "PG_VERSION"), "0\n");
+      const owners = `${dataDir}.owner`;
+      fs.mkdirSync(owners);
+      fs.writeFileSync(
+        path.join(owners, "1"),
+        JSON.stringify({ pid: process.pid, persistent: true })
+      );
+      const denied = Object.assign(
+        new Error("injected: the owner record could not be read"),
+        { code: "EACCES" }
+      );
+      const ownerReadFails = {
+        in: owners,
+        error: denied,
+        failedAt: [] as string[],
+      };
+      injectUntilCleanup("ownerReadFails", ownerReadFails);
+      logged();
 
-    // 주입을 겪는 시작도 소유자에 등록한 뒤 부른다. 정리는 그 끝을 확인한 뒤에 주입을 끄고 폴더를 지운다.
-    await expect(
-      owner.acquire(
-        () => startEmbeddedCluster({ dataDir, persistent: true }),
-        (cluster) => cluster.stop(),
-        "a cluster start that should fail"
-      )
-    ).rejects.toBe(denied);
-    inject.ownerReadFails = undefined;
-    expect(ownerReadFails.failedAt).toEqual([path.join(owners, "1")]);
-    expect(fs.readdirSync(owners).sort()).toEqual(["1"]);
-  });
+      // 주입을 겪는 시작도 소유자에 등록한 뒤 부른다. 정리는 그 끝을 확인한 뒤에 주입을 끄고 폴더를 지운다.
+      await expect(
+        acquireEmbeddedCluster(
+          owner,
+          { dataDir, persistent: true },
+          {
+            what: "a cluster start that should fail",
+          }
+        )
+      ).rejects.toBe(denied);
+      inject.ownerReadFails = undefined;
+      expect(ownerReadFails.failedAt).toEqual([path.join(owners, "1")]);
+      expect(fs.readdirSync(owners).sort()).toEqual(["1"]);
+    },
+    embeddedTestTimeoutMs
+  );
 });
 
 // 남은 임시 cluster를 치우는 것은 덤이다. 그중 하나의 주인 기록을 읽지 못해도 새 임시 cluster는 뜨고, 그 항목은 손대지 않고 남긴다.

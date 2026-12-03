@@ -1,9 +1,10 @@
 import { callArming } from "@babojubot/process/call-arming";
-import { ownedListener } from "@babojubot/process/test-cleanup";
+import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
+import type { Deadline } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import net from "node:net";
 import type pg from "pg";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase, withClient } from "./client.ts";
 import { clusterUrl, type EmbeddedCluster } from "./embedded.ts";
 import { testClusterPort } from "./testing.ts";
@@ -30,6 +31,11 @@ type Fault = {
 const faultCalls = callArming<Fault>();
 /** 시험이 얻는 것(연 DB, 듣는 서버, 결함 무장)의 소유자. 정리는 무장을 끝내고 진행 중인 열기의 끝을 확인한 뒤 연 것을 닫는다. */
 const owner = testFolders();
+beforeEach(() => {
+  owner.own(async () => {
+    vi.restoreAllMocks();
+  }, "restoring the console doubles");
+});
 
 vi.mock("./embedded.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("./embedded.ts")>();
@@ -117,16 +123,17 @@ function fakeCluster(failedAt: unknown[], port: number, stopFails?: Error) {
  */
 async function droppingListener() {
   const dropped: (number | undefined)[] = [];
-  const { server } = await ownedListener(
-    // 연결의 첫 내용(시작 메시지)을 받은 뒤 끊는다. 쓰기 전에 끊기면 실패가 쓰기(EPIPE)로 날 수 있어 읽기의 실패(ECONNRESET)로 고정한다.
-    net.createServer((socket) =>
-      socket.once("data", () => {
-        dropped.push(socket.localPort);
-        socket.resetAndDestroy();
-      })
-    ),
+  const server = await acquireListener(
+    owner,
+    () =>
+      // 연결의 첫 내용(시작 메시지)을 받은 뒤 끊는다. 쓰기 전에 끊기면 실패가 쓰기(EPIPE)로 날 수 있어 읽기의 실패(ECONNRESET)로 고정한다.
+      net.createServer((socket) =>
+        socket.once("data", () => {
+          dropped.push(socket.localPort);
+          socket.resetAndDestroy();
+        })
+      ),
     { port: 0, host: "127.0.0.1" },
-    (close) => owner.own(close, "the connection-dropping listener"),
     "the connection-dropping listener"
   );
   const address = server.address();
@@ -143,12 +150,26 @@ type Opened = Awaited<ReturnType<typeof openDatabase>>;
  */
 function opened(
   fault: Fault,
-  release: (handle: Opened) => Promise<unknown> = (handle) => handle.close()
+  {
+    release = (handle, deadline) =>
+      deadline.within(handle.close(), "the database to close", {
+        progress: handle.progress,
+      }),
+    failedRelease,
+  }: {
+    release?: (handle: Opened, deadline: Deadline) => Promise<unknown>;
+    failedRelease?: (
+      failure: unknown,
+      handle: Opened,
+      deadline: Deadline
+    ) => Promise<unknown>;
+  } = {}
 ) {
   return owner.acquire(
     () => faultCalls.run(fault, () => openDatabase(embedded), owner),
     release,
-    "the opened database"
+    "the opened database",
+    { failedRelease }
   );
 }
 
@@ -166,10 +187,6 @@ function expectLoggedCode(values: unknown[], code: string) {
 }
 
 const embedded = { embedded: { dataDir: "unused", persistent: true } };
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
 
 describe("opening a database that fails", () => {
   it("passes the start error through without stopping anything", async () => {
@@ -258,23 +275,23 @@ describe("closing a database that fails", () => {
       poolEndFails: poolError,
       failedAt,
     };
-    // 닫기는 한 번만 한다. 시험이 닫기를 시작했으면 정리는 다시 닫지 않고 그 닫기의 끝을 받는다. 주입한 실패로만 끝난 닫기는 닫은
-    // 것으로 받는다(pool은 실제로 닫은 뒤 실패하고, 가짜 cluster의 정지는 늘 그 실패를 낸다).
-    let closing: Promise<void> | undefined;
-    const injected: unknown[] = [poolError, stopError];
-    const handle = await opened(fault, (opened) =>
-      (closing ??= opened.close()).catch((error: unknown) => {
+    // 닫기는 소유자의 `end`로 한 번만 한다. 닫기는 주입한 실패로 끝나므로, 정리는 그 끝을 다른 길로 확인한다: pool이 실제로 닫힌
+    // 뒤에 남는 기록(`pool end …`, 대역은 실제 닫기가 끝난 뒤에 실패한다)이 있고 가짜 cluster의 정지를 한 번 불렀다(실패의 종류는
+    // 보지 않는다).
+    const handle = await opened(fault, {
+      failedRelease: async (_failure, closed) => {
         if (
-          injected.includes(error) ||
-          (error instanceof AggregateError &&
-            error.errors.every((failure) => injected.includes(failure)))
+          !failedAt.includes(`pool end ${closed.url}`) ||
+          cluster.stop.mock.calls.length !== 1
         )
-          return;
-        throw error;
-      })
+          throw new Error(
+            "the database did not close its pool and stop its cluster"
+          );
+      },
+    });
+    const closing = awaitedLater(
+      faultCalls.run(fault, () => owner.end(handle), owner)
     );
-
-    closing ??= faultCalls.run(fault, () => handle.close(), owner);
 
     await expect(closing).rejects.toBeInstanceOf(AggregateError);
     await expect(closing).rejects.toMatchObject({
