@@ -21,7 +21,13 @@ import {
 import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
-import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
+import {
+  outerMarginMs,
+  stopGraceMs,
+  supervisorStartLimitMs,
+  treeRunEndMs,
+  treeStopMs,
+} from "./tree-limits-support.ts";
 
 // 끄기가 실패하는 길(#263 외부 리뷰 1회차 S2·SP1·SP2). 실제 감독 실행기로는 그룹을 끄지 못한 답, 시작 응답 전에 멈춘 실행기를 만들 수
 // 없어, 실행기만 같은 약속으로 답하는 가짜(Node.js 프로그램)로 바꾸고 나머지는 실제 프로세스로 본다(#268).
@@ -69,8 +75,11 @@ vi.mock("./supervisor.ts", async (original) => {
 const folders = testFolders(afterEach, {
   stopTimeoutMs: treeRunEndMs + outerMarginMs,
 });
-/** 본문에서 트리를 끄는 시험의 러너 시한: 본문의 기다림 하나 가운데 가장 긴 트리 끄기·실행(`treeRunEndMs`)보다 길다. */
-const treeTestMs = treeRunEndMs + outerMarginMs;
+/** 본문에서 트리를 끄는 시험의 러너 시한: 본문의 기다림 하나 가운데 가장 긴 트리 끄기(`treeStopMs`)보다 길다. */
+const treeStopTestMs = treeStopMs + outerMarginMs;
+/** 실행이 스스로 끝나기를 기다리는 상한과, 그 실행을 기다리는 시험의 러너 시한(실행의 상한과 그 뒤 끄기의 상한 합보다 길다). */
+const runLimitMs = 500;
+const runTestMs = runLimitMs + treeRunEndMs + outerMarginMs;
 // lifelines는 파일의 시험이 함께 쓴다. 파일 소유자가 hook 안에서 얻고 파일이 끝나면 닫는다(모듈을 불러오는 단계에서 얻지 않는다).
 const files = testFolders(afterAll);
 let lifelines: LifelineWatch;
@@ -106,7 +115,8 @@ const stubbornSupervisor = (
   {
     reply = "left: 1 (the process group did not end)",
     code = 1,
-  }: { reply?: string; code?: number } = {}
+    echoStop = false,
+  }: { reply?: string; code?: number; echoStop?: boolean } = {}
 ) => `
   const net = require("node:net");
   const fs = require("node:fs");
@@ -151,7 +161,7 @@ const stubbornSupervisor = (
         env[pair.slice(0, pair.indexOf("="))] = pair.slice(pair.indexOf("=") + 1);
       } else if (message === "start" && !started) start();
       else if (message.startsWith("stop"))
-        control.write(frame(${JSON.stringify(reply)}), () => setTimeout(() => process.exit(${code}), ${linger}));
+        control.write(frame(${JSON.stringify(reply)}${echoStop ? ' + " after " + message' : ""}), () => setTimeout(() => process.exit(${code}), ${linger}));
     }
   });
   control.on("end", () => process.exit(1));
@@ -176,9 +186,9 @@ function launchFaulted(
 ) {
   return folders.acquire(
     () => supervisorCalls.run(fault, () => launchTree(options), folders),
-    async (tree) => {
+    async (tree, deadline) => {
       try {
-        await tree.stop();
+        await deadline.within(tree.stop(), "the faulted tree to stop");
       } catch (error) {
         if (error instanceof TreeStopFailure && error.code === expectStop)
           return;
@@ -205,7 +215,9 @@ describe.skipIf(process.platform === "win32")(
           `${leader.script} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(moved.script)}], { stdio: "ignore", detached: true });`,
         ];
         const fault: SupervisorFault = {
-          supervisor: await fakeSupervisor(stubbornSupervisor(0)),
+          supervisor: await fakeSupervisor(
+            stubbornSupervisor(0, { echoStop: true })
+          ),
           replaced: [],
         };
         const tree = launchFaulted(
@@ -225,14 +237,15 @@ describe.skipIf(process.platform === "win32")(
         await expect(tree.stop()).rejects.toMatchObject({
           name: "TreeStopFailure",
           code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
+          // 실행기는 받은 끄기 요청을 답에 붙인다: 서버는 기본 유예로 끄기를 청한다.
+          left: `1 (the process group did not end) after stop ${stopGraceMs}`,
           message: expect.stringMatching(/process group did not end/),
         });
         expect(lifelines.open(moved.name)).toBe(true);
         expect(lifelines.open(leader.name)).toBe(true);
         expect(fault.replaced).toEqual([command]);
       },
-      treeTestMs
+      treeStopTestMs
     );
 
     // #274 외부 리뷰 1회차 STD-1/SPEC-1: 감독 실행기는 트리의 관리자다. 실행기가 트리의 끝을 확인하지 못했다고 답하고 아직 끝나지
@@ -270,7 +283,7 @@ describe.skipIf(process.platform === "win32")(
         expect(fault.replaced).toEqual([command]);
         expect(existsSync(termLog)).toBe(false);
       },
-      treeTestMs
+      treeStopTestMs
     );
 
     // #274 외부 리뷰 2회차 SPEC-4: 트리가 끝났다는 답(`ended`)은 프로그램의 끝(`exit`)이 온 뒤에만 받는다. 프로그램의 끝 없이 온 답은
@@ -310,7 +323,7 @@ describe.skipIf(process.platform === "win32")(
         });
         expect(fault.replaced).toEqual([command]);
       },
-      treeTestMs
+      treeStopTestMs
     );
 
     // #274 외부 리뷰 2회차 SPEC-4: 실행기가 프로그램의 끝을 알리지 않고 끝나면, 프로그램의 끝은 모르는 것이다. 실행기 자신의 종료
@@ -350,7 +363,7 @@ describe.skipIf(process.platform === "win32")(
         ).toEqual({ code: null, signal: null });
         expect(fault.replaced).toEqual([command]);
       },
-      treeTestMs
+      treeStopTestMs
     );
 
     // SP1: 끄기를 시작한 뒤의 끝은 끄기의 결과로 정한다. 트리가 끝나지 않으면 끄기는 원인과 함께 실패하고, 그 실패로 끝나야 한다.
@@ -381,7 +394,7 @@ describe.skipIf(process.platform === "win32")(
                     args: [],
                     cwd: process.cwd(),
                     env: { PATH: process.env.PATH },
-                    limitMs: 500,
+                    limitMs: runLimitMs,
                     signal,
                     maxOutputBytes: 1024,
                     overflow: "stop",
@@ -396,7 +409,7 @@ describe.skipIf(process.platform === "win32")(
         });
         expect(fault.replaced).toEqual([command]);
       },
-      treeTestMs
+      runTestMs
     );
   }
 );
@@ -426,7 +439,8 @@ describe.runIf(process.platform === "linux")("stopping a tree on Linux", () => {
             env: { PATH: process.env.PATH },
             stdio: ["ignore", "ignore", "ignore"],
           }),
-        (launched) => launched.stop(),
+        (launched, deadline) =>
+          deadline.within(launched.stop(), "the tree to stop"),
         "a tree"
       );
       await lifelines.connected(leader.name);
@@ -435,7 +449,7 @@ describe.runIf(process.platform === "linux")("stopping a tree on Linux", () => {
       await lifelines.closed(leader.name);
       await lifelines.closed(moved.name);
     },
-    treeTestMs
+    treeStopTestMs
   );
 });
 
@@ -462,10 +476,12 @@ describe("stopping a tree whose supervisor never reports its start", () => {
         "SUPERVISOR_START_UNREPORTED"
       );
       await lifelines.connected(silent.name);
-      await expect(tree.stop()).rejects.toThrow(/did not report its start/);
+      await expect(tree.stop()).rejects.toThrow(
+        `did not report its start within ${supervisorStartLimitMs} ms`
+      );
       await lifelines.closed(silent.name);
       expect(fault.replaced).toEqual([[process.execPath]]);
     },
-    treeTestMs
+    treeStopTestMs
   );
 });

@@ -4,12 +4,15 @@ import { endLimitMs, supervisorStopLimitMs } from "./supervised.ts";
 // (소유자의 놓기 기한, 러너의 시험 시한)보다 크면, 작업이 원인과 함께 끝나기 전에 바깥 시한이 끊어 원인을 잃는다(#270 PR 5a 외부 리뷰
 // 2회차 STD-1-R2, CODING_STANDARDS.md「시간」).
 
-/** 실행기의 시작 응답을 기다리는 상한. `supervised.ts`의 같은 이름 상수와 같은 값이며, 제품은 이 값을 내보내지 않는다. */
-const supervisorStartLimitMs = 10_000;
-/** 실행기 준비의 시험 실행 시한. `supervisor.ts`의 `trialLimitMs`와 같은 값이며, 제품은 이 값을 내보내지 않는다. */
-const supervisorTrialLimitMs = 15_000;
-/** 트리 끄기의 기본 유예. `supervised.ts` `stop()`의 기본값과 같은 값이며, 제품은 이 값을 내보내지 않는다. */
-const stopGraceMs = 2_000;
+/**
+ * 실행기의 시작 응답을 기다리는 상한. `supervised.ts`의 같은 이름 상수와 같은 값이다. 제품은 이 값을 내보내지 않으므로, 제품이 그 값을
+ * 담아 내는 실패 문구를 시험이 이 값으로 단언해 값이 갈라지면 실패한다(`launch-stop.test.ts`).
+ */
+export const supervisorStartLimitMs = 10_000;
+/** 실행기 준비의 시험 실행 시한. `supervisor.ts`의 `trialLimitMs`와 같은 값이다(실패 문구로 단언한다: `launch.test.ts`). */
+export const supervisorTrialLimitMs = 15_000;
+/** 트리 끄기의 기본 유예. `supervised.ts` `stop()`의 기본값과 같은 값이다(실행기가 받는 끄기 요청으로 단언한다: `launch-stop.test.ts`). */
+export const stopGraceMs = 2_000;
 
 /**
  * 트리 끄기(`tree.stop()`)가 끝나거나 원인과 함께 던지기까지의 상한 합(`supervised.ts` `stopTree`). 가장 긴 길은 시작 응답을 기다린

@@ -21,6 +21,7 @@ import { testFolders } from "./test-folders.ts";
 import {
   outerMarginMs,
   preparingProcessMs,
+  supervisorTrialLimitMs,
   treeRunEndMs,
   treeStopMs,
 } from "./tree-limits-support.ts";
@@ -43,7 +44,10 @@ const each = testFolders(afterEach, {
   stopTimeoutMs: treeRunEndMs + outerMarginMs,
 });
 /** 본문에서 트리를 끄는 시험의 러너 시한: 본문의 기다림 하나 가운데 가장 긴 트리 끄기(`treeStopMs`)보다 길다. */
-const treeTestMs = treeStopMs + outerMarginMs;
+const treeStopTestMs = treeStopMs + outerMarginMs;
+/** 실행기를 준비하는 프로세스를 따로 띄우는 시험(`separately`)의 상한과 그 시험의 러너 시한. 동기 호출의 상한이 그 시험의 기다림이다. */
+const separatelyMs = preparingProcessMs + outerMarginMs;
+const separatelyTestMs = separatelyMs + outerMarginMs;
 let lifelines: LifelineWatch;
 let dataDir = "";
 
@@ -121,7 +125,7 @@ describe("launchTree", () => {
       await lifelines.closed(leader);
       await lifelines.closed(stubborn);
     },
-    treeTestMs
+    treeStopTestMs
   );
 
   it(
@@ -137,7 +141,7 @@ describe("launchTree", () => {
       await lifelines.closed(leader);
       await lifelines.closed(moved);
     },
-    treeTestMs
+    treeStopTestMs
   );
 
   // 대표가 먼저 끝나도 그 자손은 stop()까지 돈다(모든 시스템이 같다). Windows에서 대표가 끝나며 남긴 자손도 stop()이 끈다.
@@ -157,7 +161,7 @@ describe("launchTree", () => {
       await tree.stop();
       await lifelines.closed(left);
     },
-    treeTestMs
+    treeStopTestMs
   );
 
   it(
@@ -177,7 +181,7 @@ describe("launchTree", () => {
       await tree.stop();
       await lifelines.closed(left);
     },
-    treeTestMs
+    treeStopTestMs
   );
 
   it(
@@ -199,7 +203,7 @@ describe("launchTree", () => {
       await other.stop();
       await lifelines.closed(theirs);
     },
-    treeTestMs
+    treeStopTestMs
   );
 
   // 트리 안에서 다시 띄운 트리(작업자가 돌리는 시험 등)가 새 세션·새 묶음으로 나가도, 바깥 트리의 stop()이 닿는다.
@@ -233,7 +237,7 @@ describe("launchTree", () => {
       await tree.stop();
       await lifelines.closed(inner);
     },
-    treeTestMs
+    treeStopTestMs
   );
 
   it("reports a program that cannot start, and stops at once", async () => {
@@ -292,7 +296,7 @@ describe("launchTree", () => {
       await lifelines.closed(leader);
       await lifelines.closed(stubborn);
     },
-    treeTestMs
+    treeStopTestMs
   );
 
   // #268 PR 2: 서버가 죽으면 서버 쪽 정리는 돌지 못한다. 트리 밖(다른 subreaper 아래, systemd-run 등)으로 나가 이 실행 시도의
@@ -346,7 +350,7 @@ describe("launchTree", () => {
       await lifelines.closed(leader);
       await lifelines.closed(outside, 30_000);
     },
-    treeTestMs
+    treeStopTestMs
   );
 
   // 감독 실행기는 트리의 관리자다. 실행 시도의 표식은 실행기가 띄우는 프로그램에만 주고 실행기 자신은 지니지 않는다. 그래야 표식
@@ -371,7 +375,7 @@ describe("launchTree", () => {
       ).toBe(true);
       expect(marked(tree.pid!)).toBe(false);
     },
-    treeTestMs
+    treeStopTestMs
   );
 
   // 프로그램이 끝나면 그 출력은 감독 실행기가 살아 있는 동안에도 닫힌다. 실행기는 물려준 표준 입력·출력·오류의 자기 사본을 쥐지 않고,
@@ -413,7 +417,7 @@ describe("launchTree", () => {
       ).toMatchObject({ code: 0 });
       await tree.stop();
     },
-    treeTestMs
+    treeStopTestMs
   );
 });
 
@@ -425,7 +429,7 @@ function separately(module: string, env: NodeJS.ProcessEnv = process.env) {
   const result = spawnSync(
     process.execPath,
     ["--input-type=module", "-e", module],
-    { encoding: "utf8", timeout: preparingProcessMs + outerMarginMs, env }
+    { encoding: "utf8", timeout: separatelyMs, env }
   );
   expect(result.status, result.stderr).toBe(0);
   return result.stdout.trim().split("\n");
@@ -440,33 +444,41 @@ const tryLaunch = `try {
 describe("launchTree without a supervisor", () => {
   // 감독 실행기를 준비하지 않은 프로세스에서는 실행기 없이 띄우지 않고 이유와 함께 거절한다(작업자 실행기의 쓰임). Node.js가 직접
   // 띄우는 길은 없다(#268).
-  it("refuses to start when no supervisor was prepared", () => {
-    expect(
-      separately(`import { launchTree } from ${launchModule};
+  it(
+    "refuses to start when no supervisor was prepared",
+    () => {
+      expect(
+        separately(`import { launchTree } from ${launchModule};
         ${tryLaunch}`)
-    ).toEqual([
-      "TreeLaunchRefused: 감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다. 이유: the supervisor was not prepared in this process (prepareSupervisor)",
-    ]);
-  });
+      ).toEqual([
+        "TreeLaunchRefused: 감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다. 이유: the supervisor was not prepared in this process (prepareSupervisor)",
+      ]);
+    },
+    separatelyTestMs
+  );
 
   // 실행기 파일이 없으면(빌드하지 않음, 설치에서 빠짐) 준비는 던지지 않고 그 이유를 돌려주며, 실행은 그 이유로 거절한다.
-  it("names a supervisor program that is not there, and refuses with that reason", () => {
-    const missing = path.join(dataDir, "no-such-supervisor");
-    const [prepared, launched] = separately(
-      `import { launchTree, prepareSupervisor } from ${launchModule};
+  it(
+    "names a supervisor program that is not there, and refuses with that reason",
+    () => {
+      const missing = path.join(dataDir, "no-such-supervisor");
+      const [prepared, launched] = separately(
+        `import { launchTree, prepareSupervisor } from ${launchModule};
        console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(missing)} })));
        ${tryLaunch}`
-    );
-    expect(JSON.parse(prepared!)).toEqual({
-      ok: false,
-      reason: expect.stringContaining(
-        `the supervisor program was not found at ${missing}`
-      ),
-    });
-    expect(launched).toMatch(
-      /^TreeLaunchRefused: 감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다\. 이유: the supervisor program was not found at /
-    );
-  });
+      );
+      expect(JSON.parse(prepared!)).toEqual({
+        ok: false,
+        reason: expect.stringContaining(
+          `the supervisor program was not found at ${missing}`
+        ),
+      });
+      expect(launched).toMatch(
+        /^TreeLaunchRefused: 감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다\. 이유: the supervisor program was not found at /
+      );
+    },
+    separatelyTestMs
+  );
 
   /**
    * 가짜 실행기가 제어 통로에 쓰는 셸 명령. 약속 판 3부터는 메시지 하나가 netstring 하나다(`[길이]:[내용],`), 그 전에는 한 줄이다.
@@ -516,7 +528,8 @@ describe("launchTree without a supervisor", () => {
         ok: false,
         reason: expect.stringContaining("broke the protocol"),
       });
-    }
+    },
+    separatelyTestMs
   );
 
   // 준비의 시험 실행 전체에 시한이 하나 있다(#274 외부 리뷰 1회차 STD-2). 잘못 만든 실행기가 제어 통로를 자손에게 넘기고 끝나 통로가
@@ -532,10 +545,12 @@ describe("launchTree without a supervisor", () => {
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual({
         ok: false,
-        reason: expect.stringMatching(/within \d+ ms/),
+        reason: expect.stringContaining(
+          `did not finish within ${supervisorTrialLimitMs} ms`
+        ),
       });
     },
-    treeTestMs
+    separatelyTestMs
   );
 
   // #274 외부 리뷰 2회차 STD-3: 시험 실행이 시한을 넘기면 실행기를 강제로 끝낸 뒤 그 끝까지 상한 안에서 확인한다. 끝을 확인하지
@@ -550,33 +565,45 @@ describe("launchTree without a supervisor", () => {
         "stuck-supervisor",
         `${say(`babojubot-supervisor ${supervisorProtocol} -`)}\n${child} &\nexec ${supervisor}\n`
       );
-      each.own(async () => {
+      each.own(async (deadline) => {
         vi.restoreAllMocks();
-        expect(await prepareSupervisor()).toMatchObject({ ok: true });
+        expect(
+          await deadline.within(
+            prepareSupervisor(),
+            "the supervisor to prepare"
+          )
+        ).toMatchObject({ ok: true });
       }, "restoring the child kill");
       vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(() => true);
       expect(await prepareSupervisor({ file })).toEqual({
         ok: false,
         reason: expect.stringMatching(
-          /did not finish within \d+ ms.*could not be confirmed/s
+          new RegExp(
+            `did not finish within ${supervisorTrialLimitMs} ms.*could not be confirmed`,
+            "s"
+          )
         ),
       });
     },
-    treeTestMs
+    treeStopTestMs
   );
 
   // #274 외부 리뷰 2회차 SPEC-3: 물려받은 표식이 이 제품이 만든 모양이 아니면(개행 등) 제어 통로로 넘기지 않고 실행을 거절한다.
   // 그 값을 그대로 넘기면 새 실행 시도의 표식이 빠진 채 프로그램이 돌아, 표식 정리가 그 자손을 놓친다.
-  it("refuses to pass on an inherited marker that this product did not make", () => {
-    const lines = separately(
-      `import { launchTree, prepareSupervisor } from ${launchModule};
+  it(
+    "refuses to pass on an inherited marker that this product did not make",
+    () => {
+      const lines = separately(
+        `import { launchTree, prepareSupervisor } from ${launchModule};
        const supervisor = await prepareSupervisor();
        if (!supervisor.ok) throw new Error(supervisor.reason);
        ${tryLaunch}`,
-      { ...process.env, BABOJUBOT_PROCESS_LEASE: "outer\nstart" }
-    );
-    expect(lines.at(-1)).toMatch(/^TreeLaunchRefused: 실행 시도의 표식이 /);
-  });
+        { ...process.env, BABOJUBOT_PROCESS_LEASE: "outer\nstart" }
+      );
+      expect(lines.at(-1)).toMatch(/^TreeLaunchRefused: 실행 시도의 표식이 /);
+    },
+    separatelyTestMs
+  );
 
   // 다른 판의 실행기(예전에 빌드한 것, 다른 판의 패키지)는 약속이 달라 쓰지 않는다. 실행기가 첫 줄로 알리는 약속 판으로 가린다.
   // 그 판만 알리는 가짜 실행기는 셸 스크립트로 만든다(Windows에는 넷째 핸들에 쓰는 셸 스크립트가 없다).
@@ -599,7 +626,8 @@ describe("launchTree without a supervisor", () => {
         reason: expect.stringContaining("speaks protocol 99"),
       });
       expect(launched).toMatch(/speaks protocol 99/);
-    }
+    },
+    separatelyTestMs
   );
 
   // #283 외부 리뷰 4회차 SPEC-4: 같은 판 4라도 첫 메시지에 시작 시각 칸이 없는 실행기(그 칸을 더하기 전에 빌드한 것)는 쓰지 않는다.
@@ -626,7 +654,8 @@ describe("launchTree without a supervisor", () => {
         ),
       });
       expect(launched).toMatch(/does not report its start/);
-    }
+    },
+    separatelyTestMs
   );
 });
 
