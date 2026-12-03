@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { removeFolder } from "./remove-folder.ts";
@@ -702,4 +702,325 @@ it("refuses to end what is not one of its acquisitions", async () => {
   await expect(test.end({})).rejects.toThrow(
     "the value to end is not an acquisition of these test folders"
   );
+});
+
+// 획득마다 정하는 시한(#270 PR 5b). 소유자 하나가 시작·놓기에 걸리는 시간이 다른 자원(시험 DB, 내장 Postgres, 폴더)을 함께 얻는다. 소유자
+// 단위 시한 하나로는 짧은 자원에 맞추면 긴 자원의 끝을 확인하기 전에 정리가 포기하고, 긴 자원에 맞추면 짧은 자원의 멈춤을 늦게 알렸다.
+
+it("confirms each acquisition in progress within its own start limit and names the one that did not end", async () => {
+  const test = drivenTestFolders({ stopTimeoutMs: 10_000 });
+  const root = await test.make("test-folders-");
+  outer.adopt(root);
+  void test.acquire(
+    () => new Promise<never>(() => {}),
+    "ends by itself",
+    "the stuck start",
+    { startMs: 50 }
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    new Error("the stuck start being acquired did not end within 50 ms")
+  );
+  expect(existsSync(root)).toBe(true);
+}, 5_000);
+
+it("gives a release its own deadline instead of the owner's", async () => {
+  const test = drivenTestFolders({ stopTimeoutMs: 10_000 });
+  await test.acquire(
+    async () => "a slow resource",
+    (_, deadline) =>
+      deadline.within(new Promise<never>(() => {}), "the slow stop"),
+    "the slow resource",
+    { releaseMs: 50 }
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    new Error("the slow resource did not stop within 50 ms (the slow stop)")
+  );
+}, 5_000);
+
+// 확인 뒤 놓기(`whenEnded`, #270 PR 5b). 다른 자원이 쓰는 것(시험 DB)을 지우는 일은 그것을 쓰는 것이 모두 멈춘 것을 확인한 뒤에만 한다.
+// 함수 놓기는 앞 놓기가 실패해도 돌므로(쓰는 서버를 끄지 못했어도 DB를 지웠다), 지우기는 폴더 지우기와 같은 조건에서 돈다.
+
+it("runs a release after the end only once every release confirmed its end, latest first, before removing the folders", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const order: string[] = [];
+  await test.acquire(async () => "the first database", {
+    whenEnded: async (name) => {
+      order.push(
+        `${name} dropped, folder ${existsSync(root) ? "kept" : "gone"}`
+      );
+    },
+  });
+  await test.acquire(async () => "the second database", {
+    whenEnded: async (name) => {
+      order.push(`${name} dropped`);
+    },
+  });
+  await test.acquire(
+    async () => "the server",
+    async (name) => {
+      order.push(`${name} stopped`);
+    }
+  );
+  await test.cleanup();
+  expect(order).toEqual([
+    "the server stopped",
+    "the second database dropped",
+    "the first database dropped, folder kept",
+  ]);
+  expect(existsSync(root)).toBe(false);
+});
+
+it("keeps what a release after the end would remove, and the folders, when a release did not confirm its end", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  outer.adopt(root);
+  const dropped: string[] = [];
+  await test.acquire(async () => "the database", {
+    whenEnded: async (name) => {
+      dropped.push(name);
+    },
+  });
+  const failure = new Error("the server did not stop");
+  await test.acquire(
+    async () => "the server",
+    async () => {
+      throw failure;
+    }
+  );
+  await expect(test.cleanup()).rejects.toBe(failure);
+  expect(dropped).toEqual([]);
+  expect(existsSync(root)).toBe(true);
+});
+
+it("tries every release after the end and the folder removals even when one fails, and reports each failure", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const dropped: string[] = [];
+  const failure = new Error("the database was not dropped");
+  await test.acquire(async () => "the first database", {
+    whenEnded: async (name) => {
+      dropped.push(name);
+    },
+  });
+  await test.acquire(async () => "the second database", {
+    whenEnded: async () => {
+      throw failure;
+    },
+  });
+  await expect(test.cleanup()).rejects.toBe(failure);
+  expect(dropped).toEqual(["the first database"]);
+  expect(existsSync(root)).toBe(false);
+});
+
+it("gives a release after the end its own deadline and names its stage when it passes", async () => {
+  const test = drivenTestFolders();
+  await test.acquire(
+    async () => "the database",
+    {
+      whenEnded: (_, deadline) =>
+        deadline.within(new Promise<never>(() => {}), "the drop"),
+    },
+    "the database",
+    { releaseMs: 50 }
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    new Error("the database was not released within 50 ms (the drop)")
+  );
+}, 5_000);
+
+it("runs no release after the end for a start that failed, since nothing was acquired", async () => {
+  const test = drivenTestFolders();
+  const failure = new Error("the database was not created");
+  const dropped: unknown[] = [];
+  await expect(
+    test.acquire(() => Promise.reject(failure), {
+      whenEnded: async (name) => {
+        dropped.push(name);
+      },
+    })
+  ).rejects.toBe(failure);
+  await test.cleanup();
+  expect(dropped).toEqual([]);
+});
+
+it("refuses to end early a release that waits for everything to end", async () => {
+  const test = drivenTestFolders();
+  const database = test.acquire(() => ({ name: "the database" }), {
+    whenEnded: async () => undefined,
+  });
+  await expect(test.end(database)).rejects.toThrow(
+    "a test resource has no release to run before the cleanup; the cleanup ends it"
+  );
+  await test.cleanup();
+});
+
+// 시작이 거절됐을 때의 판정(`failedStart`, #270 PR 5b). 시작이 실패한 뒤 자기 정리(켠 것 끄기)의 실패를 로그로만 남기고 원래 오류로
+// 거절하는 제품(내장 Postgres)은, 거절만으로는 켠 것이 끝났는지 모른다. 그 거절을 "얻지 못함"으로 읽으면 아직 쓰는 폴더를 지웠다.
+// 판정은 오류를 가려 넘기는 것이 아니라 그 끝을 다른 길로 확인하는 단계다: 확인하면 정리가 이어지고, 확인하지 못하면 남긴다.
+
+it("confirms the end of a failed start another way, then cleans up as usual", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const failure = new Error("the cluster did not start");
+  const judged: unknown[] = [];
+  await expect(
+    test.acquire(
+      () => Promise.reject(failure),
+      "ends by itself",
+      "the cluster",
+      {
+        failedStart: async (rejected) => {
+          judged.push(rejected);
+        },
+      }
+    )
+  ).rejects.toBe(failure);
+  await test.cleanup();
+  expect(judged).toEqual([failure]);
+  expect(existsSync(root)).toBe(false);
+});
+
+it("keeps the folders and reports both failures when the end of a failed start is not confirmed", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  outer.adopt(root);
+  const failure = new Error("the cluster did not start");
+  const unconfirmed = new Error("Postgres may still run in the folder");
+  const dropped: string[] = [];
+  await test.acquire(async () => "the database", {
+    whenEnded: async (name) => {
+      dropped.push(name);
+    },
+  });
+  await expect(
+    test.acquire(
+      () => Promise.reject(failure),
+      "ends by itself",
+      "the cluster",
+      {
+        failedStart: async () => {
+          throw unconfirmed;
+        },
+      }
+    )
+  ).rejects.toBe(failure);
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the cluster did not confirm its end after its start failed",
+    cause: { errors: [failure, unconfirmed] },
+  });
+  expect(dropped).toEqual([]);
+  expect(existsSync(root)).toBe(true);
+});
+
+it("gives the judgement of a failed start a deadline and names its stage when it passes", async () => {
+  const test = drivenTestFolders();
+  await expect(
+    test.acquire(
+      () => Promise.reject(new Error("the cluster did not start")),
+      "ends by itself",
+      "the cluster",
+      {
+        releaseMs: 50,
+        failedStart: (_, deadline) =>
+          deadline.within(new Promise<never>(() => {}), "Postgres to end"),
+      }
+    )
+  ).rejects.toThrow("the cluster did not start");
+  await expect(test.cleanup()).rejects.toThrow(
+    "the cluster did not confirm its end after its start failed within 50 ms (Postgres to end)"
+  );
+}, 5_000);
+
+it("reports a judged start that fails after the cleanup stopped waiting for it", async () => {
+  const late = new EventEmitter();
+  const reported = awaitedLater(once(late, "reported"));
+  const test = drivenTestFolders({
+    lateFailure: (failure) => late.emit("reported", failure),
+  });
+  const failing = new EventEmitter();
+  const failure = new Error("the cluster did not start");
+  const starting = awaitedLater(
+    test.acquire(
+      async () => {
+        await once(failing, "fail");
+        throw failure;
+      },
+      "ends by itself",
+      "the cluster",
+      { startMs: 50, failedStart: async () => undefined }
+    )
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    "the cluster being acquired did not end within 50 ms"
+  );
+  failing.emit("fail");
+  await expect(starting).rejects.toBe(failure);
+  const [reportedFailure] = await within(
+    reported,
+    5_000,
+    "the late start failure was not reported"
+  );
+  expect(reportedFailure).toMatchObject({
+    message: "the cluster failed after the cleanup stopped waiting for it",
+    cause: failure,
+  });
+}, 10_000);
+
+// 놓기가 거절됐을 때의 판정(`failedRelease`, #270 PR 5b). 끄기가 일부러 주입한 실패로 끝나는 시험은 그 끝을 다른 길(닫힌 연결 등)로
+// 확인한다. 확인하면 그 놓기는 끝난 것이라 뒤 지우기를 막지 않고, 본문이 청한 끝은 그 실패를 그대로 받는다.
+
+it("takes a failed release as ended when its end is confirmed another way, while the test still receives the failure", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const failure = new Error("injected: the owner connection did not close");
+  const judged: unknown[] = [];
+  const dropped: string[] = [];
+  await test.acquire(async () => "the database", {
+    whenEnded: async (name) => {
+      dropped.push(name);
+    },
+  });
+  const cluster = test.acquire(
+    () => ({ name: "the cluster" }),
+    async () => {
+      throw failure;
+    },
+    "the cluster",
+    {
+      failedRelease: async (rejected, acquired) => {
+        judged.push([rejected, acquired.name]);
+      },
+    }
+  );
+  await expect(test.end(cluster)).rejects.toBe(failure);
+  await test.cleanup();
+  expect(judged).toEqual([[failure, "the cluster"]]);
+  expect(dropped).toEqual(["the database"]);
+  expect(existsSync(root)).toBe(false);
+});
+
+it("keeps the folders and reports both failures when the end of a failed release is not confirmed", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  outer.adopt(root);
+  const failure = new Error("injected: the owner connection did not close");
+  const unconfirmed = new Error("the owner connection still answers");
+  await test.acquire(
+    async () => "the cluster",
+    async () => {
+      throw failure;
+    },
+    "the cluster",
+    {
+      failedRelease: async () => {
+        throw unconfirmed;
+      },
+    }
+  );
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the cluster did not confirm its end after its release failed",
+    cause: { errors: [failure, unconfirmed] },
+  });
+  expect(existsSync(root)).toBe(true);
 });

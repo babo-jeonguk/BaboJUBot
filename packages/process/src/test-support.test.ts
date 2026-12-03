@@ -88,6 +88,24 @@ describe("withinDeadline", () => {
     );
   }, 5_000);
 
+  // 모으는 정리(`handle.close()`처럼 안에서 단계를 차례로 도는 일)를 한 단계로 기다리면, 기한 오류는 그 단계 이름만 남겨 그 안의 어디에서
+  // 멈췄는지 가렸다. 단계가 지금 하는 일을 알리는 함수(`progress`)를 넘기면 기한이 지난 그때 그 일을 함께 밝힌다(#270 issuecomment-7349142811).
+  it("names what a stage was doing when the deadline passed, from the progress it reports", async () => {
+    let doing = "opening";
+    await expect(
+      withinDeadline(50, "the step did not end", async (deadline) => {
+        doing = "closing connections";
+        await deadline.within(new Promise<never>(() => {}), "the close", {
+          progress: () => doing,
+        });
+      })
+    ).rejects.toThrow(
+      new Error(
+        "the step did not end within 50 ms (the close: closing connections)"
+      )
+    );
+  }, 5_000);
+
   it("gives a stage begun after the deadline no time of its own", async () => {
     const expired = "the step did not end within 50 ms (the first stage)";
     // 기한 뒤에 시작한 둘째 대기의 단언. 단계는 기한이 지난 뒤에도 이어 돌므로, 시작한 순간 건 단언을 이것으로 넘겨받아 기다린다.
