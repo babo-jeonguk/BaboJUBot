@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
+import { getBinaries } from "embedded-postgres";
 import type { testFolders } from "@babojubot/process/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
@@ -21,7 +23,14 @@ import {
   type Database,
   type DatabaseHandle,
 } from "./client.ts";
-import { pgCtlMarginMs, pgCtlQuickMs, stopSeconds } from "./embedded.ts";
+import {
+  isRunning,
+  pgCtlMarginMs,
+  pgCtlQuickMs,
+  stopSeconds,
+  type EmbeddedCluster,
+  type EmbeddedOptions,
+} from "./embedded.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import { conversationRow } from "./conversations.ts";
 import {
@@ -43,7 +52,11 @@ import {
   combinedFailure,
   failureCode,
 } from "@babojubot/contracts";
-import { outerMarginMs, within } from "@babojubot/process/test-support";
+import {
+  outerMarginMs,
+  within,
+  type Deadline,
+} from "@babojubot/process/test-support";
 
 export type TestDatabase = DatabaseHandle;
 /**
@@ -103,6 +116,141 @@ const embeddedStopMs = (persistent: boolean) =>
  */
 export const embeddedReleaseMs = (persistent: boolean) =>
   embeddedStopMs(persistent) + outerMarginMs;
+
+/**
+ * 본문이 내장 Postgres 시작(`acquireEmbeddedCluster`·`acquireEmbeddedDatabase`)을 기다리는 상한. 제품 시작에는 전체 상한이 없어
+ * (initdb에 시한이 없다) 계산하지 못하고 시험이 정한 값이다: 제품의 `pg_ctl start` 대기(60초)에 initdb와 주인 연결의 여유 30초를 더했다.
+ * 넘기면 그 이유로 실패하고, 정리는 진행 중인 시작의 끝을 같은 시한(`startMs`) 안에서 확인한다.
+ */
+export const embeddedStartWaitMs = 90_000;
+
+/**
+ * 내장 Postgres를 시작하고 본문에서 끝내는 시험의 러너 시한. 시작 대기와 임시 cluster 놓기 기한을 두 번 담는다(한 시험이 cluster를
+ * 둘까지 차례로 켜고 끈다). 본문의 기다림(`within`·소유자의 `end`)이 원인과 함께 끝나기 전에 러너가 끊지 않게 한다.
+ */
+export const embeddedTestTimeoutMs =
+  2 * (embeddedStartWaitMs + embeddedReleaseMs(false)) + outerMarginMs;
+
+/**
+ * 내장 Postgres를 켠 시작·놓기가 거절됐을 때 그 끝을 다른 길로 확인하는 판정(`failedStart`·`failedRelease`의 몸, #270 PR 5b). 제품의
+ * 확인(`isRunning`: 제품과 같은 패키지의 `pg_ctl`로 `pg_ctl status`)으로 `dataDir`에 Postgres가 돌지 않음을 본다. 돌면 끝을 확인하지
+ * 못한 것이라 던지고, `pg_ctl status`가 알 수 없다고 끝나면 제품 함수가 던진다(둘 다 정리가 폴더를 남긴다). 거절의 종류는 보지 않는다.
+ */
+export async function confirmPostgresEnded(
+  dataDir: string,
+  deadline: Deadline
+) {
+  const running = await deadline.within(
+    getBinaries().then(({ pg_ctl }) => isRunning(pg_ctl, dataDir)),
+    `pg_ctl status in ${dataDir}`
+  );
+  if (running) throw new Error(`a Postgres still runs in ${dataDir}`);
+}
+
+/**
+ * 내장 Postgres 입구의 선택. `start`는 제품 시작을 감싼 시험의 시작(호출 무장 등, 기본은 제품 시작 그대로). `failedStop`이 `"judged"`면
+ * 일부러 실패시킨 정지(주입한 끄기 실패)도 그 끝을 같은 판정으로 확인한다: 확인하면 정리는 그 정지를 끝난 것으로 받고 폴더를 지운다(본문이
+ * 청한 끝은 그 실패를 그대로 받는다). 정하지 않으면 정지의 실패는 정리 실패다. `alsoConfirm`은 폴더 확인 뒤에 더 볼 끝(그 시작이 연
+ * 주인 연결의 닫힘 등)이다.
+ */
+type EmbeddedAcquireOptions<T> = {
+  start?: () => Promise<T>;
+  what?: string;
+  failedStop?: "judged";
+  alsoConfirm?: (deadline: Deadline) => Promise<unknown>;
+};
+
+/** 내장 Postgres 입구가 소유자에 넘기는 선택: 시한과, `dataDir`의 끝을 확인하는 판정. */
+function embeddedAcquireOptions<T>(
+  { dataDir, persistent }: EmbeddedOptions,
+  { failedStop, alsoConfirm }: EmbeddedAcquireOptions<T>
+) {
+  const confirm = async (deadline: Deadline) => {
+    await confirmPostgresEnded(dataDir, deadline);
+    await alsoConfirm?.(deadline);
+  };
+  return {
+    startMs: embeddedStartWaitMs,
+    releaseMs: embeddedReleaseMs(persistent),
+    failedStart: (_failure: unknown, deadline: Deadline) => confirm(deadline),
+    ...(failedStop === "judged" && {
+      failedRelease: (_failure: unknown, _acquired: T, deadline: Deadline) =>
+        confirm(deadline),
+    }),
+  };
+}
+
+/**
+ * 내장 cluster(`startEmbeddedCluster`)를 그 시험 자원의 소유자가 얻는다. 등록한 뒤 시작하고, 놓기는 정지를 제품 정지 상한의 합
+ * (`embeddedReleaseMs`) 안에서 기다리며 기한이 지나면 그때 하던 일(`stopping`)을 밝힌다. 시작이 거절되면 그 폴더에 Postgres가 돌지
+ * 않음을 확인한 뒤에만 놓을 것이 없다고 보고, 확인하지 못하면 정리가 실패하고 폴더를 남긴다(`confirmPostgresEnded`). 본문은 시작을
+ * `embeddedStartWaitMs` 안에서 기다린다. 시험 중간에 멈추려면 소유자의 `end(cluster)`를 부른다(같은 정지를 한 번 돌리고 정리는 그
+ * 결과를 받는다).
+ */
+export function acquireEmbeddedCluster(
+  owner: DatabaseOwner,
+  options: EmbeddedOptions,
+  choices: EmbeddedAcquireOptions<EmbeddedCluster> = {}
+): Promise<EmbeddedCluster> {
+  const {
+    start = () => startEmbeddedCluster(options),
+    what = "an embedded cluster",
+  } = choices;
+  return owner.within(
+    owner.acquire(
+      start,
+      (cluster, deadline) =>
+        deadline.within(cluster.stop(), "Postgres to stop", {
+          progress: cluster.stopping,
+        }),
+      what,
+      embeddedAcquireOptions(options, choices)
+    ),
+    embeddedStartWaitMs,
+    `${what} did not start`
+  );
+}
+
+/**
+ * 내장 Postgres로 연 DB(`openDatabase({ embedded })`)를 그 시험 자원의 소유자가 얻는다. `acquireEmbeddedCluster`와 같은 계약이고, 놓기는
+ * 닫기(연결 정리, 정지)를 기다리며 기한이 지나면 그때 하던 일(`progress`)을 밝힌다. 돌려주는 값에는 닫기가 없다: 시험 중간에 닫으려면
+ * 소유자의 `end(handle)`를 부른다.
+ */
+export function acquireEmbeddedDatabase(
+  owner: DatabaseOwner,
+  embedded: EmbeddedOptions,
+  choices: EmbeddedAcquireOptions<DatabaseHandle> = {}
+): Promise<OwnedTestDatabase> {
+  const {
+    start = () => openDatabase({ embedded }),
+    what = "an embedded database",
+  } = choices;
+  return owner.within(
+    owner.acquire(
+      start,
+      (handle, deadline) =>
+        deadline.within(handle.close(), "the database to close", {
+          progress: handle.progress,
+        }),
+      what,
+      embeddedAcquireOptions(embedded, choices)
+    ),
+    embeddedStartWaitMs,
+    `${what} did not open`
+  );
+}
+
+/**
+ * 시험의 cluster 폴더(이 프로세스 임시 폴더 아래 `babojubot-pg-…`)를 소유자가 얻는다. 그 폴더와 옆의 주인 기록 폴더(`<dataDir>.owner`)는
+ * 그 안에서 돈 것을 모두 멈춘 것을 정리가 확인했을 때만 지운다(`removeFolders`).
+ */
+export function acquireClusterFolder(owner: DatabaseOwner, base = os.tmpdir()) {
+  return owner.acquire(
+    () => fsp.mkdtemp(path.join(base, "babojubot-pg-")),
+    { removeFolders: (dataDir) => [dataDir, `${dataDir}.owner`] },
+    "a cluster folder"
+  );
+}
 
 declare module "vitest" {
   export interface ProvidedContext {

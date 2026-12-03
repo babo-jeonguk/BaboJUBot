@@ -417,7 +417,7 @@ export function processIdentity(
 }
 
 /** pg_ctl status: 0이면 그 dataDir의 잠금 파일에 적힌 프로세스가 살아 있고, 3(돌지 않음)·4(dataDir 없음)면 아니다. 그 밖의 끝남은 확인하지 못한 것이므로 던진다. */
-async function isRunning(pgCtl: string, dataDir: string) {
+export async function isRunning(pgCtl: string, dataDir: string) {
   const code = await run(pgCtl, ["status", "-D", dataDir], pgCtlQuickMs);
   if (code === 0) return true;
   if (code === 3 || code === 4) return false;
