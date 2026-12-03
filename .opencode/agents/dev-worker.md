@@ -55,6 +55,9 @@ permissions:
     resource: "*packages/process/src/*-support.*"
     effect: deny
   - action: edit
+    resource: "*packages/process/src/*.check.*"
+    effect: deny
+  - action: edit
     resource: "*packages/process/src/*/*"
     effect: allow
   - action: edit

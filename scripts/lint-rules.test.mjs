@@ -1572,7 +1572,7 @@ const closeErrorRules = ["tests/no-ignored-close-error"];
 const typedPlaces = testPlaces.filter((place) => place.endsWith(".ts"));
 
 test("test code may not fulfil a Promise with the error of a Node server's close", async () => {
-  /** @type {Record<string, [string, string[], number?]>} */
+  /** @type {Record<string, [string, readonly string[], number?]>} */
   const shapes = {
     // 열리지 않았거나 이미 닫힌 서버면 오류 객체로 이행한다.
     "resolve given to close": [
