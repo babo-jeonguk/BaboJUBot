@@ -256,8 +256,17 @@ export function testFolders(
       throw error;
     }
     acquired.resolve(Promise.resolve(started));
-    if (started instanceof Promise) byStarted.set(started, entry);
-    else if (typeof started === "object" && started !== null)
+    if (started instanceof Promise) {
+      byStarted.set(started, entry);
+      // 얻은 값은 시작이 이행한 그 차례에 등록한다(부른 쪽이 받기 전에): 받자마자 그 값으로 끝을 청해도 찾는다. 거절은 등록이 받는다.
+      started.then(
+        (value: unknown) => {
+          if (typeof value === "object" && value !== null)
+            byValue.set(value, entry);
+        },
+        () => undefined
+      );
+    } else if (typeof started === "object" && started !== null)
       byValue.set(started, entry);
     // 시작이 돌려준 Promise가 이 소유자의 획득이라는 표시(`Acquiring`)는 형에만 있다(겹친 형). 실행 중에는 `byStarted`가 그것을 가린다.
     return started;
