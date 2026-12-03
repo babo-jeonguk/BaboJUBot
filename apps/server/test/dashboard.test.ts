@@ -8,6 +8,7 @@ import {
   taskDetailSchema,
   taskStatuses,
 } from "@babojubot/contracts";
+import { within } from "@babojubot/process/test-support";
 import { leadReplyScript, type Script } from "@babojubot/runtime";
 import { createGate } from "@babojubot/runtime/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -208,7 +209,7 @@ describe("organization dashboard", () => {
     } satisfies Script);
     at("2026-10-27T23:00:00.000Z"); // 서울 10/28 08:00, UTC 10/27
     await say(org.id, "오래 걸리는 일");
-    await gate.reached;
+    await within(gate.reached, 10_000, "the lead did not reach the held step");
     at("2026-10-28T01:00:00.000Z"); // 서울 10/28 10:00, UTC 10/28
     gate.open();
     await t.drain();
@@ -323,7 +324,11 @@ describe("running runs on the dashboard and home", () => {
       );
       await say(a.id, "긴 작업을 맡겨 주세요");
       await say(b.id, "오래 걸리는 일");
-      await Promise.all([stuck.reached, held.reached, heldB.reached]);
+      await within(
+        Promise.all([stuck.reached, held.reached, heldB.reached]),
+        10_000,
+        "the three held runs did not all reach their held step"
+      );
       // Lead 실행 시도가 끝날 때까지 기다린다.
       await expect
         .poll(async () => (await runningRuns(a.id)).length, eventually)
@@ -478,7 +483,11 @@ describe("rooms on the home", () => {
         )
       );
       await say(room.id, "작업을 맡겨 주세요");
-      await held.reached;
+      await within(
+        held.reached,
+        10_000,
+        "the worker did not reach its held step"
+      );
       await expect
         .poll(
           async () =>
@@ -590,7 +599,11 @@ describe("rooms on the home", () => {
           )
         ).status
       ).toBe(201);
-      await heldComment.reached;
+      await within(
+        heldComment.reached,
+        10_000,
+        "the second worker did not reach its held step"
+      );
       const retried = (await overview()).organizations
         .find((o) => o.organizationId === room.id)!
         .agents.find((a) => a.id === second.id);
