@@ -682,6 +682,24 @@ it("ends an acquisition once when the test asks, and its cleanup receives that s
   expect(releases).toEqual(["a server", "a program"]);
 });
 
+// 시험은 비동기로 얻은 값을 받자마자 그 값으로 끝을 청할 수 있다. 소유자가 값을 획득의 끝보다 늦게(몇 차례 뒤에) 등록하면, 받은 직후의
+// 끝은 그 값을 모른다며 거절됐다(#270 PR 5b).
+it("ends a value the test asks to end right after receiving it", async () => {
+  const test = drivenTestFolders();
+  const releases: string[] = [];
+  const handle = await test.acquire(
+    async () => ({ name: "a database" }),
+    async (value) => {
+      releases.push(value.name);
+    },
+    "the database"
+  );
+  await test.end(handle);
+  expect(releases).toEqual(["a database"]);
+  await test.cleanup();
+  expect(releases).toEqual(["a database"]);
+});
+
 it("hands its cleanup the failure of an end the test asked for", async () => {
   const test = drivenTestFolders();
   const failure = new Error("the close failed");
