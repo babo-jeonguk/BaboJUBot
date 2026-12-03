@@ -1022,7 +1022,7 @@ describe("acquireRun", () => {
       acquireRun(folders, () => finish.promise, "the run")
     );
     await expect(folders.cleanup()).rejects.toThrow(
-      "the run had not ended when its end was judged"
+      "judging the end of the run did not stop within 50 ms (the run to end)"
     );
     expect(existsSync(root)).toBe(true);
     finish.resolve("ended");
@@ -1054,8 +1054,11 @@ describe("acquireRun", () => {
     const failure = new Error("the run could not confirm its end");
     fail(failure);
     await expect(run).rejects.toBe(failure);
+    // 늦은 실패는 판정의 실패(끝을 확인하지 못함)를 원인으로, 그 원인은 실행의 실패를 원인으로 단다.
     expect(late).toHaveLength(1);
-    expect(late[0]!.cause).toBe(failure);
+    const judged = late[0]!.cause as Error;
+    expect(judged.message).toBe("the run did not confirm its end");
+    expect(judged.cause).toBe(failure);
     expect(existsSync(root)).toBe(true);
   });
 
