@@ -284,7 +284,11 @@ describe("processAlive", () => {
   it("answers true for a running process and false for a finished one", async () => {
     expect(processAlive(process.pid)).toBe(true);
     const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-    const [code] = await once(child, "exit");
+    const [code] = await within(
+      once(child, "exit"),
+      10_000,
+      "the program did not exit"
+    );
     expect(code).toBe(0);
     expect(processAlive(child.pid!)).toBe(false);
   });
@@ -320,7 +324,7 @@ describe("killUnlessGone", () => {
     );
     const exit = once(running, "exit");
     expect(killUnlessGone(running.pid!)).toBe(true);
-    await exit;
+    await within(exit, 10_000, "the signalled program did not exit");
   });
 
   // 끝난 대상(ESRCH)은 넘어간다. 끝난 프로세스의 번호에 실제로 신호하면 그 번호를 받은 다른 프로그램에 갈 수 있어(#288 parent 점검),

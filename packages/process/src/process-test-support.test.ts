@@ -458,7 +458,7 @@ describe("exited", () => {
     const exit = once(child, "exit");
     expect(exited(child.pid!)).toBe(false);
     child.kill("SIGKILL");
-    await exit;
+    await within(exit, 10_000, "the killed program did not exit");
     expect(exited(child.pid!)).toBe(true);
   });
 
@@ -526,7 +526,7 @@ describe("exited", () => {
         ["ps", ["-o", "stat=", "-p", String(child.pid)]],
       ]);
       child.kill("SIGKILL");
-      await exit;
+      await within(exit, 10_000, "the killed program did not exit");
       expect(exited(child.pid!)).toBe(true);
     });
 
@@ -626,7 +626,7 @@ describe("untilExited", () => {
       ])
     ).toBe("still waiting");
     child.kill("SIGKILL");
-    await exit;
+    await within(exit, 10_000, "the killed program did not exit");
     expect(await waiting).toMatchObject({
       message: `프로세스 ${refused}가 있는지 확인하지 못했다`,
       cause,

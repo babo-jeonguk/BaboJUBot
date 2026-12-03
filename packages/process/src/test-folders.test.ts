@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { once } from "node:events";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { removeFolder } from "./remove-folder.ts";
@@ -138,7 +139,8 @@ it("waits for what uses the folder to finish before removing it", async () => {
   const test = drivenTestFolders();
   const root = await test.make("test-folders-");
   const order: string[] = [];
-  removals.length = 0;
+  // 이 시험의 지우기만 본다: 앞 시험들의 정리가 남긴 기록은 그대로 둔다.
+  const before = removals.length;
   // 맡긴 것은 시험이 풀어 줄 때까지 끝나지 않는다.
   let stopping!: () => void;
   const stopStarted = new Promise<void>((resolve) => (stopping = resolve));
@@ -150,13 +152,13 @@ it("waits for what uses the folder to finish before removing it", async () => {
     order.push(existsSync(root) ? "stopped with folder" : "folder gone");
   });
   const cleaning = awaitedLater(test.cleanup());
-  await stopStarted;
+  await within(stopStarted, 5_000, "the stop did not begin");
   // 멈춤이 끝나지 않은 동안에는 지우기를 부르지 않는다.
-  expect(removals).toEqual([]);
+  expect(removals.slice(before)).toEqual([]);
   finish();
   await cleaning;
   expect(order).toEqual(["stopped with folder"]);
-  expect(removals).toEqual([root]);
+  expect(removals.slice(before)).toEqual([root]);
   expect(existsSync(root)).toBe(false);
 });
 
@@ -181,7 +183,7 @@ it("stops a program still running in the folder and waits until it has ended and
       stdio: ["ignore", "pipe", "pipe"],
     })
   );
-  await new Promise((resolve) => child.once("spawn", resolve));
+  await within(once(child, "spawn"), 10_000, "the program did not start");
   await test.cleanup();
   expect(child.signalCode ?? child.exitCode).not.toBeNull();
   expect(child.stdout!.destroyed && child.stderr!.destroyed).toBe(true);
@@ -194,7 +196,7 @@ it("counts a program that already ended as stopped", async () => {
   const child = test.ownChild(() =>
     spawn(process.execPath, ["-e", ""], { cwd: root, stdio: "pipe" })
   );
-  await new Promise((resolve) => child.once("close", resolve));
+  await within(once(child, "close"), 10_000, "the program did not close");
   await test.cleanup();
   expect(existsSync(root)).toBe(false);
 });
@@ -535,16 +537,16 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   }, "the held folder making");
   const made = awaitedLater(test.make(path.basename(at), tmpdir()));
   leftover.made = made;
-  await reached.promise;
+  await within(reached.promise, 5_000, "the folder making was not held");
   expect(hold.held).toEqual([at]);
   await expect(test.cleanup()).rejects.toThrow(
     "a test resource being acquired did not end"
   );
   gate.resolve();
   const late = await made;
-  removals.length = 0;
+  const before = removals.length;
   await test.cleanup();
-  expect(removals).toEqual([]);
+  expect(removals.slice(before)).toEqual([]);
   expect(existsSync(late)).toBe(true);
 });
 

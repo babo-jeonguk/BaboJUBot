@@ -18,6 +18,7 @@ import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
 import { supervisorProtocol } from "./supervisor.ts";
 import { lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
+import { within } from "./test-support.ts";
 import { reportedPid } from "./test-support.ts";
 
 // 공용 실행(#262): 띄운 트리를 stop()이 모두 끄고 확인한다. 실제 프로세스로 보고, 남았는지는 번호가 아니라 각 프로세스가 쥔 연결로
@@ -100,7 +101,9 @@ describe("launchTree", () => {
     const tree = launch(
       `${lifelines.hold(leader)} ${child(stubborn, '{ stdio: "ignore" }', ignoreTerm)} ${keep}`
     );
-    expect(await tree.started).toEqual({ kind: "running" });
+    expect(
+      await within(tree.started, 30_000, "the tree did not report its start")
+    ).toEqual({ kind: "running" });
     await lifelines.connected(leader);
     await lifelines.connected(stubborn);
     await tree.stop();
@@ -128,7 +131,9 @@ describe("launchTree", () => {
       `${child(left, '{ stdio: "ignore", detached: true }')} setTimeout(() => process.exit(3), 200);`
     );
     await lifelines.connected(left);
-    expect(await tree.exited).toMatchObject({ code: 3 });
+    expect(
+      await within(tree.exited, 10_000, "the leader did not exit by itself")
+    ).toMatchObject({ code: 3 });
     expect(lifelines.open(left)).toBe(true);
     await tree.stop();
     await lifelines.closed(left);
@@ -143,7 +148,7 @@ describe("launchTree", () => {
     await lifelines.connected(leader);
     await lifelines.connected(left);
     tree.killLeader();
-    await tree.exited;
+    await within(tree.exited, 10_000, "the killed leader did not exit");
     await lifelines.closed(leader);
     expect(lifelines.open(left)).toBe(true);
     await tree.stop();
@@ -207,7 +212,9 @@ describe("launchTree", () => {
       stdio: ["ignore", "ignore", "ignore"],
     });
     // 시작 오류는 Node.js의 spawn과 같은 이름(ENOENT)으로 남는다. 실행기가 띄우지 못한 프로그램도 마찬가지다.
-    expect(await tree.started).toMatchObject({
+    expect(
+      await within(tree.started, 30_000, "the tree did not report its start")
+    ).toMatchObject({
       kind: "failed",
       error: expect.objectContaining({ code: "ENOENT" }),
     });
@@ -246,7 +253,7 @@ describe("launchTree", () => {
     await lifelines.connected(leader, 30_000);
     await lifelines.connected(stubborn);
     server.killLeader();
-    await server.exited;
+    await within(server.exited, 10_000, "the killed leader did not exit");
     await lifelines.closed(leader);
     await lifelines.closed(stubborn);
   }, 60_000);
@@ -298,7 +305,7 @@ describe("launchTree", () => {
       );
       await lifelines.connected(outside);
       server.killLeader();
-      await server.exited;
+      await within(server.exited, 10_000, "the killed leader did not exit");
       await lifelines.closed(leader);
       await lifelines.closed(outside, 30_000);
     },
@@ -354,7 +361,9 @@ describe("launchTree", () => {
     ]);
     expect(Buffer.concat(out).toString()).toBe("tail");
     expect(Buffer.concat(err).toString()).toBe("err");
-    expect(await tree.exited).toMatchObject({ code: 0 });
+    expect(
+      await within(tree.exited, 10_000, "the leader did not exit by itself")
+    ).toMatchObject({ code: 0 });
     await tree.stop();
   }, 60_000);
 });
