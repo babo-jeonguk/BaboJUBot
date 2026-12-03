@@ -64,6 +64,25 @@ export type TestDatabase = DatabaseHandle;
  * `end`를 부른다(같은 닫기를 한 번 돌리고 정리는 그 결과를 받는다). 손으로 닫으면 정리가 같은 풀을 다시 닫다 실패해 DB를 남겼다.
  */
 export type OwnedTestDatabase = Omit<DatabaseHandle, "close">;
+/**
+ * 소유자가 얻는 DB 하나의 시작과 놓기. 시작은 핸들을 열어 닫기를 뺀 값을 돌려주고(본문과 `end`가 쓰는 값, 본문은 닫지 못한다), 놓기는
+ * 그 핸들을 닫으며 기한이 지나면 그때 닫기가 하던 일(`progress`)을 밝힌다. 핸들은 이 획득 하나의 것이다.
+ */
+function ownedOpening(open: () => Promise<DatabaseHandle>, stage: string) {
+  let opened: DatabaseHandle | undefined;
+  return {
+    start: async (): Promise<OwnedTestDatabase> => {
+      opened = await open();
+      return { db: opened.db, url: opened.url, progress: opened.progress };
+    },
+    release: (_value: OwnedTestDatabase, deadline: Deadline) =>
+      opened
+        ? deadline.within(opened.close(), stage, { progress: opened.progress })
+        : Promise.reject(
+            new TypeError("the database to close was never opened")
+          ),
+  };
+}
 /** 시험 자원의 소유자(`testFolders`의 결과)에서 시험 DB 입구가 쓰는 것. */
 type DatabaseOwner = Pick<
   ReturnType<typeof testFolders>,
@@ -118,9 +137,11 @@ export const embeddedReleaseMs = (persistent: boolean) =>
   embeddedStopMs(persistent) + outerMarginMs;
 
 /**
- * 본문이 내장 Postgres 시작(`acquireEmbeddedCluster`·`acquireEmbeddedDatabase`)을 기다리는 상한. 제품 시작에는 전체 상한이 없어
- * (initdb에 시한이 없다) 계산하지 못하고 시험이 정한 값이다: 제품의 `pg_ctl start` 대기(60초)에 initdb와 주인 연결의 여유 30초를 더했다.
- * 넘기면 그 이유로 실패하고, 정리는 진행 중인 시작의 끝을 같은 시한(`startMs`) 안에서 확인한다.
+ * 본문이 내장 Postgres 시작(`acquireEmbeddedCluster`·`acquireEmbeddedDatabase`)을 기다리는 상한. 시험이 정한 값이다: 제품 시작에는
+ * 전체 상한이 없어 안쪽 합을 셀 수 없다(initdb·주인 확인에 시한이 없고, `pg_ctl start` 한 번이 `startSeconds` + `pgCtlMarginMs`,
+ * 실패하면 그 안에서 정지 상한 합까지 더 기다리며, port를 고르면 몇 번 다시 켠다). 이 시험들의 시작은 한 번에 켜지거나 곧 거절되는
+ * 것이라 그 몇 배를 둔다. 넘기면 그 이유로 실패하고, 정리는 진행 중인 시작의 끝을 같은 시한(`startMs`) 안에서 확인하며, 확인하지 못하면
+ * 폴더를 남긴다(fail closed).
  */
 export const embeddedStartWaitMs = 90_000;
 
@@ -151,27 +172,34 @@ export async function confirmPostgresEnded(
  * 내장 Postgres 입구의 선택. `start`는 제품 시작을 감싼 시험의 시작(호출 무장 등, 기본은 제품 시작 그대로). `failedStop`이 `"judged"`면
  * 일부러 실패시킨 정지(주입한 끄기 실패)도 그 끝을 같은 판정으로 확인한다: 확인하면 정리는 그 정지를 끝난 것으로 받고 폴더를 지운다(본문이
  * 청한 끝은 그 실패를 그대로 받는다). 정하지 않으면 정지의 실패는 정리 실패다. `alsoConfirm`은 폴더 확인 뒤에 더 볼 끝(그 시작이 연
- * 주인 연결의 닫힘 등)이다.
+ * 주인 연결의 닫힘 등)과 그 상한이다. 판정이 있는 정지의 기한은 정지 상한 합에 판정의 상한을 더한다.
  */
 type EmbeddedAcquireOptions<T> = {
   start?: () => Promise<T>;
   what?: string;
   failedStop?: "judged";
-  alsoConfirm?: (deadline: Deadline) => Promise<unknown>;
+  alsoConfirm?: {
+    confirm: (deadline: Deadline) => Promise<unknown>;
+    /** `confirm`의 안쪽 상한 합(판정이 받는 기한에 더한다). */
+    withinMs: number;
+  };
 };
 
 /** 내장 Postgres 입구가 소유자에 넘기는 선택: 시한과, `dataDir`의 끝을 확인하는 판정. */
 function embeddedAcquireOptions<T>(
   { dataDir, persistent }: EmbeddedOptions,
-  { failedStop, alsoConfirm }: EmbeddedAcquireOptions<T>
+  { failedStop, alsoConfirm }: EmbeddedAcquireOptions<unknown>
 ) {
   const confirm = async (deadline: Deadline) => {
     await confirmPostgresEnded(dataDir, deadline);
-    await alsoConfirm?.(deadline);
+    await alsoConfirm?.confirm(deadline);
   };
+  // 판정이 받는 몫: `pg_ctl status`(제품 상한 `pgCtlQuickMs`)와 더 볼 끝의 상한. 판정이 있는 정지는 정지와 판정이 기한 하나를 나눠 쓴다.
+  const confirmMs = pgCtlQuickMs + (alsoConfirm?.withinMs ?? 0) + outerMarginMs;
   return {
     startMs: embeddedStartWaitMs,
-    releaseMs: embeddedReleaseMs(persistent),
+    releaseMs:
+      embeddedReleaseMs(persistent) + (failedStop === "judged" ? confirmMs : 0),
     failedStart: (_failure: unknown, deadline: Deadline) => confirm(deadline),
     ...(failedStop === "judged" && {
       failedRelease: (_failure: unknown, _acquired: T, deadline: Deadline) =>
@@ -225,13 +253,11 @@ export function acquireEmbeddedDatabase(
     start = () => openDatabase({ embedded }),
     what = "an embedded database",
   } = choices;
+  const opening = ownedOpening(start, "the database to close");
   return owner.within(
     owner.acquire(
-      start,
-      (handle, deadline) =>
-        deadline.within(handle.close(), "the database to close", {
-          progress: handle.progress,
-        }),
+      opening.start,
+      opening.release,
       what,
       embeddedAcquireOptions(embedded, choices)
     ),
@@ -358,30 +384,28 @@ export async function acquireTestDatabase(
 ): Promise<OwnedTestDatabase> {
   const port = testClusterPort();
   const name = reserveDatabase(owner, "test", releaseMs);
+  const { start, release } = ownedOpening(async () => {
+    await createDatabase(name, templateName);
+    return openDatabase({ url: clusterUrl(port, name) });
+  }, "the connections to close");
   const opening = owner.acquire(
-    async () => {
-      await createDatabase(name, templateName);
-      return openDatabase({ url: clusterUrl(port, name) });
-    },
-    (handle, deadline) =>
-      deadline.within(handle.close(), "the connections to close", {
-        progress: handle.progress,
-      }),
+    start,
+    release,
     "the test database connections",
     { startMs: testDatabaseStartMs, releaseMs }
   );
-  const { db, url, progress } = await owner.within(
+  return owner.within(
     opening,
     testDatabaseStartMs,
     "the test database did not open"
   );
-  return { db, url, progress };
 }
 
 /**
  * `tag` 직전까지만 적용한 DB(곁 DB)를 같은 cluster에 따로 만들어 그 풀과, 끝까지 올리는 함수(`migrateAll`)를 돌려준다. 시험은 옛 모양의
  * 행을 넣고 `migrateAll`로 올린다. 소유자가 얻는 것: 옮긴 마이그레이션 폴더(폴더 지우기), 곁 DB 이름 예약(확인 뒤 놓기로 DB 지우기),
- * 곁 DB 만들기와 `tag` 직전까지 migrate(스스로 끝남), 풀(놓기가 닫음). 정리는 풀을 닫은 것을 확인한 뒤에만 곁 DB를 지우고 폴더를 지운다.
+ * 곁 DB 만들기(스스로 끝남), 풀(놓기가 닫음), `tag` 직전까지 migrate(스스로 끝남, 그 풀을 쓴다). 만들기와 migrate는 본문이
+ * `testDatabaseStartMs` 안에서 기다린다. 정리는 풀을 닫은 것을 확인한 뒤에만 곁 DB를 지우고 폴더를 지운다.
  */
 export async function databaseBefore(
   owner: DatabaseOwner,
@@ -432,7 +456,16 @@ export async function databaseBefore(
     { releaseMs }
   );
   const db = drizzle(pool);
-  await migrate(db, { migrationsFolder: before });
+  await owner.within(
+    owner.acquire(
+      () => migrate(db, { migrationsFolder: before }),
+      "ends by itself",
+      "the side database being migrated",
+      { startMs: testDatabaseStartMs }
+    ),
+    testDatabaseStartMs,
+    "the side database was not migrated"
+  );
   return {
     pool,
     migrateAll: () => migrate(db, { migrationsFolder: migrations }),

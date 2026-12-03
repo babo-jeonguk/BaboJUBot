@@ -175,7 +175,7 @@ const ownedEphemeralCluster = () =>
 async function startOwned(options: EmbeddedOptions, failedStop?: "judged") {
   const cluster = await acquireEmbeddedCluster(owner, options, {
     failedStop,
-    alsoConfirm: ownerConnectionsClosed,
+    alsoConfirm: { confirm: ownerConnectionsClosed, withinMs: ownerAnswerMs },
   });
   return { cluster, stop: () => owner.end(cluster) };
 }
@@ -185,6 +185,8 @@ async function startOwned(options: EmbeddedOptions, failedStop?: "judged") {
  * "closed"다. 그 밖의 오류나 상한 초과는 닫힘이 아니라 확인하지 못한 것이라 시험을 실패시킨다. 어느 후보 폴더에서 들었든 그 자리를
  * 본다(폴더를 훑지 않는다).
  */
+/** 주인 연결 하나가 연결 시도에 답하기를 기다리는 상한(`listenedStates`). */
+const ownerAnswerMs = 10_000;
 const listenedStates = () =>
   Promise.all(
     inject.listened.map(async (handle) => {
@@ -199,7 +201,7 @@ const listenedStates = () =>
               else reject(error);
             });
           }),
-          10_000,
+          ownerAnswerMs,
           `the owner connection ${handle} did not answer`
         );
       } finally {
