@@ -24,6 +24,7 @@ import {
   type Database,
   type DatabaseHandle,
 } from "./client.ts";
+import { pgCtlMarginMs, pgCtlQuickMs, stopSeconds } from "./embedded.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import { conversationRow } from "./conversations.ts";
 import {
@@ -45,7 +46,7 @@ import {
   combinedFailure,
   failureCode,
 } from "@babojubot/contracts";
-import { within } from "@babojubot/process/test-support";
+import { outerMarginMs, within } from "@babojubot/process/test-support";
 
 export type TestDatabase = DatabaseHandle;
 /**
@@ -88,6 +89,23 @@ export async function closeThenDrop(
   );
   await within(drop(), stepMs, `database ${name} was not dropped`);
 }
+
+/**
+ * 내장 Postgres 정지(`EmbeddedCluster.stop`, 그것을 부르는 `DatabaseHandle.close`)의 안쪽 상한 합. 제품 `stopCluster`는 정지 방식마다
+ * 돌고 있는지 묻고(`pg_ctl status`, `pgCtlQuickMs`) 멈추기를 기다린 뒤(`stopSeconds` + `pgCtlMarginMs`), 끝에 한 번 더 묻는다. 영구
+ * cluster는 정상 정지 하나, 임시 cluster는 즉시 정지까지 둘이다. 한계: 그 앞뒤의 연결 닫기(`pool.end`)·주인 기록 정리·임시 폴더 지우기는
+ * 제품에 상한이 없어 이 합에 들지 않는다. 정지 방식의 차례를 제품이 바꾸면 이 식도 함께 고친다.
+ */
+const embeddedStopMs = (persistent: boolean) =>
+  (persistent ? 1 : 2) * (pgCtlQuickMs + stopSeconds * 1_000 + pgCtlMarginMs) +
+  pgCtlQuickMs;
+
+/**
+ * 시험이 내장 Postgres(`startEmbeddedCluster`·`openDatabase({ embedded })`)를 놓는 기한(`releaseMs`)과, 그 정지를 본문에서 기다리는
+ * 시험의 러너 시한에 쓸 값. 안쪽 상한 합에 여유(`outerMarginMs`)를 더해 정지가 원인과 함께 끝나기 전에 바깥 시한이 끊지 않게 한다.
+ */
+export const embeddedReleaseMs = (persistent: boolean) =>
+  embeddedStopMs(persistent) + outerMarginMs;
 
 declare module "vitest" {
   export interface ProvidedContext {

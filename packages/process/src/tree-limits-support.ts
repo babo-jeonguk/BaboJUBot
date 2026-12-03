@@ -27,8 +27,4 @@ export const treeRunEndMs = treeStopMs + endLimitMs;
  */
 export const preparingProcessMs = trialLimitMs + treeStopMs;
 
-/**
- * 안쪽 상한이 먼저 끝나 원인과 함께 실패하도록 감싸는 시한(놓기 기한, 러너 시한)에 더하는 여유. 타이머는 정한 때보다 늦게 돌 수 있다
- * (느린 실행기).
- */
-export const outerMarginMs = 5_000;
+export { outerMarginMs } from "./within-support.ts";

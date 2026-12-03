@@ -16,6 +16,12 @@ const realClearTimeout = clearTimeout;
 const realNow: () => number = performance.now.bind(performance);
 
 /**
+ * 안쪽 상한이 먼저 끝나 원인과 함께 실패하도록 감싸는 시한(놓기 기한, 러너 시한)에 더하는 여유. 타이머는 정한 때보다 늦게 돌 수 있다
+ * (느린 실행기). 시한을 제품의 단계 상한에서 계산하는 시험 도움(`tree-limits-support.ts`, db `testing.ts`)이 함께 쓴다.
+ */
+export const outerMarginMs = 5_000;
+
+/**
  * `promise`를 `ms` 안에 기다린다. 넘기면 무엇을 기다리다 실패했는지(`what`, 예: "the server did not start")와 상한을 밝혀
  * 던진다. 시험의 대기마다 상한과 실패 원인을 두는 공용 도움이다(CODING_STANDARDS 「시간」). vi를 불러오지 않아 vitest·node:test·
  * Playwright 모두에서 쓴다. 상한은 시험이 가짜 시계를 켜도 실제 시간으로 잰다. 상한이 지나도 `promise`가 쥔 자원은 그대로이므로
