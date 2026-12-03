@@ -9,8 +9,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { runTree } from "./launch.ts";
-import { drivenTestFolders, testFolders } from "./test-folders.ts";
-import { within } from "./test-support.ts";
+import {
+  drivenTestFolders,
+  drivenTestFoldersOn,
+  testFolders,
+} from "./test-folders.ts";
+import { manualClock, within } from "./test-support.ts";
 import { acquireRun, awaitedLater } from "./test-cleanup.ts";
 import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
 
@@ -754,32 +758,44 @@ it("gives a release its own deadline instead of the owner's", async () => {
   );
 }, 5_000);
 
+// 패키지 안 seam(#315 외부 리뷰 2회차 STD-2-R2): 정리의 확인 시한(`startMs`)은 받은 시계로 잰다. 놓기·지우기 기한은 실제 시간이다.
+it("measures the cleanup's confirmation limits on the clock it was given", async () => {
+  const clock = manualClock();
+  const test = drivenTestFoldersOn(clock, { stopTimeoutMs: 10_000 });
+  const stuck = Promise.withResolvers<string>();
+  const acquiring = awaitedLater(
+    test.acquire(
+      () => stuck.promise,
+      async () => undefined,
+      "the stuck start",
+      {
+        startMs: 1,
+      }
+    )
+  );
+  const cleaning = awaitedLater(test.cleanup());
+  expect(clock.scheduled()).toEqual([1]);
+  clock.advance(1);
+  await expect(cleaning).rejects.toThrow(
+    "the acquisition of the stuck start did not end within 1 ms"
+  );
+  stuck.resolve("late");
+  expect(await acquiring).toBe("late");
+}, 5_000);
+
 // 확인 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다(#315 외부 리뷰 1회차 STD-3). 정리는 모든 획득의 확인을 함께 기다리므로, 시한이
 // 짧은 획득의 확인을 포기한 뒤에도 다른 획득을 기다린다. 그 사이 늦게 끝난 획득을 다시 읽어, 확인하지 못한 것을 놓거나 그 거절을 판정했다.
-// 느린 시작은 본문이 정리를 부른 뒤에 여는 gate를 기다렸다가 1 ms 타이머로 응답한다. 정리는 부르는 그 동기 구간에 빠른 획득의 확인
-// 타이머(1 ms)를 건다. 길이가 같은 Node 타이머는 건 차례대로 울리고 타이머 사이에 microtask를 비우므로, 빠른 획득의 확인 포기가 실제
-// 경과 시간과 상관없이 느린 시작의 응답보다 먼저다. 느린 획득의 확인 상한은 소유자 시한(`stopTimeoutMs: 10_000`)이라 러너 시한(`15_000`)은
-// 그보다 길다.
-
-/** 본문이 `opened`를 풀면 1 ms 타이머로 응답하는 느린 시작. 응답하는 그때 `settle`로 다른 획득을 끝낸다. */
-const slowStartSettling = (opened: Promise<void>, settle: () => void) => {
-  // 받은 gate는 시작이 나중에 기다린다: 그 사이 거절돼도 처리되지 않은 거절이 되지 않게 표시한다.
-  const gate = awaitedLater(opened);
-  return async () => {
-    await gate;
-    return new Promise<string>((resolve) => {
-      setTimeout(() => {
-        settle();
-        resolve("the slow resource");
-      }, 1);
-    });
-  };
-};
+// 순서는 시험의 문장 순서로만 선다(#315 외부 리뷰 2회차 STD-2-R2: 같은 길이 타이머의 차례는 Node가 보장하지 않는다). 확인 시한은 시험이
+// 옮기는 시계(`manualClock`, 패키지 안 seam `drivenTestFoldersOn`)로 잰다. `clock.advance(1)`이 빠른 획득의 확인 포기를 그 자리에서
+// 동기로 정하고, 빠른 획득은 그 뒤에 끝난다: 확인의 경쟁(race)은 먼저 정해진 시한 쪽으로 선다(먼저 정해진 쪽의 반응이 먼저 job 큐에
+// 들어가고 큐는 넣은 차례대로 돈다, ECMAScript 명세). 늦게 끝난 결과의 기록은 본문이 그 끝을 받은 뒤 느린 획득을 끝내기 전에 이미 큐에
+// 있다. 느린 획득의 확인 시한(10초)은 시계를 옮기지 않으므로 울리지 않는다.
 
 it("does not release an acquisition that ended only after its confirmation gave up, while the cleanup waited for another", async () => {
-  const test = drivenTestFolders({ stopTimeoutMs: 10_000 });
-  const opened = Promise.withResolvers<void>();
+  const clock = manualClock();
+  const test = drivenTestFoldersOn(clock, { stopTimeoutMs: 10_000 });
   const quick = Promise.withResolvers<string>();
+  const slow = Promise.withResolvers<string>();
   const released: string[] = [];
   const late = awaitedLater(
     test.acquire(
@@ -791,35 +807,38 @@ it("does not release an acquisition that ended only after its confirmation gave 
       { startMs: 1 }
     )
   );
-  const slow = awaitedLater(
+  const slowStart = awaitedLater(
     test.acquire(
-      slowStartSettling(opened.promise, () =>
-        quick.resolve("the quick resource")
-      ),
+      () => slow.promise,
       async () => undefined,
       "the slow start"
     )
   );
   const cleaning = awaitedLater(test.cleanup());
-  opened.resolve();
+  // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
+  expect(clock.scheduled()).toEqual([1, 10_000]);
+  clock.advance(1);
+  quick.resolve("the quick resource");
+  expect(await late).toBe("the quick resource");
+  slow.resolve("the slow resource");
   await expect(cleaning).rejects.toThrow(
     "the acquisition of the quick start did not end within 1 ms"
   );
-  expect(await late).toBe("the quick resource");
-  expect(await slow).toBe("the slow resource");
+  expect(await slowStart).toBe("the slow resource");
   expect(released).toEqual([]);
-}, 15_000);
+}, 5_000);
 
 it("does not judge a start that failed only after its confirmation gave up, and reports that failure late", async () => {
   const late = Promise.withResolvers<Error>();
   const reported = awaitedLater(late.promise);
-  const test = drivenTestFolders({
+  const clock = manualClock();
+  const test = drivenTestFoldersOn(clock, {
     stopTimeoutMs: 10_000,
     lateFailure: late.resolve,
   });
-  const opened = Promise.withResolvers<void>();
   const quick = Promise.withResolvers<string>();
   const quickStart = awaitedLater(quick.promise);
+  const slow = Promise.withResolvers<string>();
   const failure = new Error("the quick start failed late");
   const judged: unknown[] = [];
   const started = awaitedLater(
@@ -835,21 +854,25 @@ it("does not judge a start that failed only after its confirmation gave up, and 
       }
     )
   );
-  const slow = awaitedLater(
+  const slowStart = awaitedLater(
     test.acquire(
-      slowStartSettling(opened.promise, () => quick.reject(failure)),
+      () => slow.promise,
       async () => undefined,
       "the slow start"
     )
   );
   const cleaning = awaitedLater(test.cleanup());
-  opened.resolve();
+  // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
+  expect(clock.scheduled()).toEqual([1, 10_000]);
+  clock.advance(1);
+  quick.reject(failure);
+  await expect(started).rejects.toBe(failure);
+  slow.resolve("the slow resource");
   await expect(cleaning).rejects.toThrow(
     "the acquisition of the quick start did not end within 1 ms"
   );
   await expect(quickStart).rejects.toBe(failure);
-  await expect(started).rejects.toBe(failure);
-  expect(await slow).toBe("the slow resource");
+  expect(await slowStart).toBe("the slow resource");
   expect(
     await within(reported, 2_000, "the late start failure was not reported")
   ).toMatchObject({
@@ -857,7 +880,7 @@ it("does not judge a start that failed only after its confirmation gave up, and 
     cause: failure,
   });
   expect(judged).toEqual([]);
-}, 15_000);
+}, 5_000);
 
 // 확인 뒤 놓기(`whenEnded`, #270 PR 5b). 다른 자원이 쓰는 것(시험 DB)을 지우는 일은 그것을 쓰는 것이 모두 멈춘 것을 확인한 뒤에만 한다.
 // 함수 놓기는 앞 놓기가 실패해도 돌므로(쓰는 서버를 끄지 못했어도 DB를 지웠다), 지우기는 폴더 지우기와 같은 조건에서 돈다.

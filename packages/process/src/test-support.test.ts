@@ -3,8 +3,8 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { testFolders } from "./test-folders.ts";
 import { callArming } from "./call-arming-support.ts";
-import { fileLinks, reportedPid, within } from "./test-support.ts";
-import { withinDeadline } from "./within-support.ts";
+import { fileLinks, manualClock, reportedPid, within } from "./test-support.ts";
+import { withinDeadline, withinOn } from "./within-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
 
@@ -73,6 +73,23 @@ it("measures its limit in real time while a test fakes the clock", async () => {
     within(new Promise<never>(() => {}), 50, "nothing arrived")
   ).rejects.toThrow(new Error("nothing arrived within 50 ms"));
 }, 5_000);
+
+// 패키지 안 seam(#315 외부 리뷰 2회차 STD-2-R2): 상한을 받은 타이머로 잰다. 시험이 시계를 옮겨 상한이 끝나는 때를 상태로 정한다.
+it("measures its limit on the timers it was given", async () => {
+  const clock = manualClock();
+  const waiting = awaitedLater(
+    withinOn(clock, new Promise<never>(() => {}), 50, "nothing arrived")
+  );
+  expect(clock.scheduled()).toEqual([50]);
+  clock.advance(50);
+  await expect(waiting).rejects.toThrow(
+    new Error("nothing arrived within 50 ms")
+  );
+  expect(
+    await withinOn(clock, Promise.resolve("arrived"), 50, "nothing arrived")
+  ).toBe("arrived");
+  expect(clock.scheduled()).toEqual([]);
+});
 
 // 한 정리 단계 안의 차례 대기는 그 단계의 기한 하나를 나눠 쓴다. 대기마다 상한을 따로 두면 그 합이 바깥 상한을 넘어, 정상으로 끝날
 // 정리가 바깥 시한으로 실패하고 무엇을 기다리다 멈췄는지 가려졌다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
