@@ -83,7 +83,19 @@ it("keeps the test database and reports why when its connections do not close", 
       expect(await exists(name)).toBe(true);
     })(),
   ]);
-}, 30_000);
+});
+
+it("closes the test database mid-test through its owner and drops it at the cleanup", async () => {
+  const test = drivenTestFolders();
+  const database = await acquireTestDatabase(test);
+  const name = nameOf(database.url);
+  await test.end(database);
+  // 닫힌 풀은 질의를 받지 않는다. DB는 정리가 지운다(확인 뒤 놓기).
+  await expect(database.db.execute(sql`select 1`)).rejects.toThrow();
+  expect(await exists(name)).toBe(true);
+  await test.cleanup();
+  expect(await exists(name)).toBe(false);
+});
 
 it("hands back the database without its close, so only its owner closes it", async () => {
   const test = drivenTestFolders();
