@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -845,18 +846,32 @@ describe("acquireClosable", () => {
 // 시험이 시작하는 실행(트리를 끝까지 돌리는 `runTree` 등, 스스로 끝나는 일)은 소유자의 획득 입구로 시작한다: 등록한 뒤 시작하고, 소유자가
 // 닫히는 순간 취소하며, 정리가 그 끝과 실패를 놓기 기한 안에서 받는다. 소유자 밖에서 띄운 실행은 본문이 먼저 실패하면 정리가 그 끝을
 // 확인하지 않은 채 폴더를 지웠고, 실행의 실패는 정리 밖에 남았다(#270 PR 5a 외부 리뷰 2회차 STD-1-R2).
+// 실행의 거절은 "얻지 못함"이 아니라 "끝을 확인하지 못함"이다(트리 실행은 트리의 끝을 확인한 뒤에만 돌려준다): 시험이 받았든 아니든 정리는
+// 그 실패로 실패하고 폴더를 남긴다. 그 실행의 끝을 확인하는 다른 단계를 시험이 넘겼으면 그 단계가 끝을 확인한다(#270 PR 5a 외부 리뷰
+// 3회차 STD-1-R3).
 describe("acquireRun", () => {
-  /** 취소될 때까지 끝나지 않고, 취소된 뒤 다음 차례(macrotask)에 끝을 남기고 그 이유로 실패하는 실행. */
+  /** 취소될 때까지 끝나지 않고, 취소된 뒤 다음 차례(macrotask)에 끝을 확인하고(끝을 남기고) 이행하는 실행. */
   const untilCancelled = (ended: string[]) => (signal: AbortSignal) =>
-    new Promise<never>((_, reject) =>
+    new Promise<string>((resolve) =>
       signal.addEventListener(
         "abort",
         () =>
           setImmediate(() => {
             ended.push("the run");
-            reject(new Error("the run was stopped by its cancel"));
+            resolve("stopped by its cancel");
           }),
         { once: true }
+      )
+    );
+  /** 취소될 때까지 끝나지 않고, 취소된 뒤 다음 차례에 끝을 확인하지 못했다고 거절하는 실행(트리를 끄지 못한 트리 실행과 같다). */
+  const unconfirmedWhenCancelled = (failure: Error) => (signal: AbortSignal) =>
+    new Promise<never>((_, reject) =>
+      signal.addEventListener(
+        "abort",
+        () => setImmediate(() => reject(failure)),
+        {
+          once: true,
+        }
       )
     );
 
@@ -869,7 +884,91 @@ describe("acquireRun", () => {
     await folders.cleanup();
     ended.push("the cleanup");
     expect(ended).toEqual(["the run", "the cleanup"]);
-    await expect(run).rejects.toThrow("the run was stopped by its cancel");
+    expect(await run).toBe("stopped by its cancel");
+  });
+
+  it("keeps the folders and fails the cleanup with the run's failure when a run the test did not receive cannot confirm its end", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.make("acquire-run-");
+    programs.adopt(root);
+    const failure = new Error("the run could not confirm its end");
+    awaitedLater(
+      acquireRun(folders, unconfirmedWhenCancelled(failure), "the run")
+    );
+    await expect(folders.cleanup()).rejects.toMatchObject({
+      message: "the run did not confirm its end",
+      cause: failure,
+    });
+    expect(existsSync(root)).toBe(true);
+  });
+
+  it("keeps the folders and fails the cleanup when a run the test received could not confirm its end", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.make("acquire-run-");
+    programs.adopt(root);
+    const failure = new Error("the run could not confirm its end");
+    await expect(
+      acquireRun(
+        folders,
+        async () => {
+          throw failure;
+        },
+        "the run"
+      )
+    ).rejects.toBe(failure);
+    await expect(folders.cleanup()).rejects.toMatchObject({
+      message: "the run did not confirm its end",
+      cause: failure,
+    });
+    expect(existsSync(root)).toBe(true);
+  });
+
+  it("lets the step the test names confirm the end of a run that failed as the test expected, and reports the failure once", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.make("acquire-run-");
+    programs.adopt(root);
+    const failure = new Error("the run could not confirm its end");
+    const confirmed: string[] = [];
+    await expect(
+      acquireRun(
+        folders,
+        async () => {
+          throw failure;
+        },
+        "the run",
+        {
+          endConfirmedBy: async () => {
+            confirmed.push("the holder confirmed the end");
+          },
+        }
+      )
+    ).rejects.toBe(failure);
+    await folders.cleanup();
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("keeps the folders and reports the failure when the step that confirms the run's end fails", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.make("acquire-run-");
+    programs.adopt(root);
+    const run = acquireRun(
+      folders,
+      async () => {
+        throw new Error("the run could not confirm its end");
+      },
+      "the run",
+      {
+        endConfirmedBy: async () => {
+          throw new Error("the holder's program did not end");
+        },
+      }
+    );
+    await expect(run).rejects.toThrow("the run could not confirm its end");
+    await expect(folders.cleanup()).rejects.toThrow(
+      "the holder's program did not end"
+    );
+    expect(existsSync(root)).toBe(true);
   });
 
   it("gives the run's result to the test and leaves nothing for the cleanup to stop", async () => {
