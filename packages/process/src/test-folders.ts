@@ -43,7 +43,8 @@ type Hook = (cleanup: () => Promise<void>, timeout: number) => void;
  * 0. 첫 동기 단계에서 자기를 닫고(그 뒤의 `acquire`·`make`·`adopt`·`ownChild`·`own`·`atClose`는 시작하지 않고 던진다) 맡은 호출
  *    무장을 끝낸다(끝난 무장의 늦은 일은 무장을 찾지 못하고, 그 문맥의 획득은 시작하지 않고 던진다).
  * 1. 진행 중인 획득이 끝나기를 획득마다의 시한(`startMs`, 기본 `stopTimeoutMs`) 안에서 확인한다. 확인하지 못하면 얻은 것으로 확인된 쓰는 것만 놓고, 폴더는 하나도 지우지 않고
- *    실패한다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다: 폴더도, 그 뒤에 뜬 서버·프로그램도 남는다(언제 끝날지 모르는
+ *    실패한다. 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다: 다른 획득을 기다리는 사이 끝나도 확인하지 못한 것이고, 그 거절은
+ *    판정(`failedStart`)하지 않는다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다: 폴더도, 그 뒤에 뜬 서버·프로그램도 남는다(언제 끝날지 모르는
  *    획득을 놓을 정리가 없다. 그 실패는 이미 알렸고 시험 실행은 실패로 끝난다). 부른 쪽이 상한으로 기다림을 먼저 끝낸 획득
  *    (`within`)이 실패했으면 그 실패는 부른 쪽이 받지 못했으므로 정리가 원인과 함께 알린다: 확인 안에 실패했으면 정리의 실패로,
  *    확인 시한 뒤에 실패했으면 늦은 실패 자리(`lateFailure`)로.
@@ -321,20 +322,40 @@ export function testFolders(
       }
     });
     const entries = ending.entries.splice(0);
-    // 진행 중인 획득의 끝을 획득마다의 시한 안에서 함께 확인한다(같은 때에 시한을 달아 모두 받는다). 이 때까지 끝난 것만 정리가 가져간다.
-    const unconfirmedFailures = (
-      await Promise.allSettled(
-        entries.map(({ acquiring, startMs, what }) =>
-          // 끝남만 본다. 획득의 결과와 실패는 등록이 받아 둔다(`outcome`).
-          within(
-            settled(acquiring),
-            startMs,
-            `the acquisition of ${what} did not end`
-          )
-        )
-      )
-    ).flatMap((result) =>
-      result.status === "rejected" ? [result.reason as unknown] : []
+    // 진행 중인 획득의 끝을 획득마다의 시한 안에서 함께 확인한다(같은 때에 시한을 달아 모두 받는다). 결과는 획득마다 그 확인이 끝나는
+    // 자리에서 한 번 정하고, 뒤 사슬은 그 값만 쓴다(#315 외부 리뷰 1회차 STD-3): 다른 획득을 기다리는 사이 확인을 포기한 획득이 끝나도
+    // 정리는 그것을 가져가지 않고(놓지 않고), 그 거절을 판정하지 않는다. 확인 안에 끝난 것만 정리가 가져간다.
+    const confirmations = await Promise.all(
+      entries.map(async (entry) => {
+        try {
+          // 끝남만 본다. 획득의 결과와 실패는 등록이 받아 둔다(`outcome`, 등록이 먼저 단 반응이라 이 확인보다 먼저 선다).
+          await within(
+            settled(entry.acquiring),
+            entry.startMs,
+            `the acquisition of ${entry.what} did not end`
+          );
+          const { outcome } = entry;
+          // 등록이 결과를 받지 못했으면 끝을 확인하지 못한 것이다(지우지 않는다).
+          if (outcome === undefined)
+            throw new Error(
+              `the acquisition of ${entry.what} ended without a recorded outcome`
+            );
+          return {
+            entry,
+            confirmed: true as const,
+            outcome,
+            unreceived: entry.unreceived === true,
+          };
+        } catch (failure) {
+          return { entry, confirmed: false as const, failure };
+        }
+      })
+    );
+    const confirmed = confirmations.flatMap((confirmation) =>
+      confirmation.confirmed ? [confirmation] : []
+    );
+    const unconfirmedFailures = confirmations.flatMap((confirmation) =>
+      confirmation.confirmed ? [] : [confirmation.failure]
     );
     const unconfirmed = unconfirmedFailures.length
       ? combinedFailure(
@@ -344,45 +365,43 @@ export function testFolders(
       : undefined;
     // 부른 쪽의 상한이 먼저 끝나 아무도 받지 못한 획득의 실패. 확인 안에 끝난 것은 정리의 실패로 알리고, 확인 시한 뒤에 끝나는 것은
     // 그때 늦은 실패 자리로 드러낸다(부른 쪽이 받았는지는 그 실패가 난 때에 본다).
-    const unreceived = entries.flatMap(({ outcome, unreceived, what }) =>
-      unreceived && outcome?.acquired === false
+    const unreceived = confirmed.flatMap(({ entry, outcome, unreceived }) =>
+      unreceived && !outcome.acquired
         ? [
-            new Error(`${what} failed after the wait for it timed out`, {
+            new Error(`${entry.what} failed after the wait for it timed out`, {
               cause: outcome.failure,
             }),
           ]
         : []
     );
-    if (unconfirmed !== undefined)
-      for (const entry of entries)
-        if (entry.outcome === undefined)
-          entry.acquiring.catch((late: unknown) => {
-            // 판정이 있는 시작은 확인을 포기한 뒤의 거절을 판정할 수 없다: 그 끝을 확인하지 못한 것이라 원인과 함께 알린다.
-            if (entry.unreceived || entry.failedStart)
-              lateFailure(
-                new Error(
-                  `${entry.what} failed after the cleanup stopped waiting for it`,
-                  { cause: late }
-                )
-              );
-          });
-    const taken = entries.flatMap((entry) =>
-      entry.outcome?.acquired ? [{ entry, value: entry.outcome.value }] : []
+    for (const confirmation of confirmations)
+      if (!confirmation.confirmed) {
+        const { entry } = confirmation;
+        entry.acquiring.catch((late: unknown) => {
+          // 판정이 있는 시작은 확인을 포기한 뒤의 거절을 판정할 수 없다: 그 끝을 확인하지 못한 것이라 원인과 함께 알린다.
+          if (entry.unreceived || entry.failedStart)
+            lateFailure(
+              new Error(
+                `${entry.what} failed after the cleanup stopped waiting for it`,
+                { cause: late }
+              )
+            );
+        });
+      }
+    const taken = confirmed.flatMap(({ entry, outcome }) =>
+      outcome.acquired ? [{ entry, value: outcome.value }] : []
     );
     // 쓰는 것을 늦게 얻은 것부터 놓는다. 시작이 거절된 획득의 판정은 그 뒤에(늦게 등록한 것부터) 돈다: 그 시작보다 먼저 얻어 같은 것을
     // 쓰던 것(폴더의 Postgres를 쥔 프로그램 등)이 놓인 뒤에야, 거절된 시작이 남긴 것이 있는지 가를 수 있다. 하나가 실패해도 나머지를 한다.
-    const releases = entries
-      .flatMap((entry) => {
-        const { outcome } = entry;
-        return outcome?.acquired === true && hasReleaseFunction(entry)
-          ? [() => releaseOnce(entry, outcome.value)]
-          : [];
-      })
+    const releases = taken
+      .flatMap(({ entry, value }) =>
+        hasReleaseFunction(entry) ? [() => releaseOnce(entry, value)] : []
+      )
       .reverse();
-    const judgements = entries
-      .flatMap((entry) => {
-        const { outcome, failedStart } = entry;
-        if (outcome?.acquired !== false || !failedStart) return [];
+    const judgements = confirmed
+      .flatMap(({ entry, outcome }) => {
+        const { failedStart } = entry;
+        if (outcome.acquired || !failedStart) return [];
         const what = `${entry.what} did not confirm its end after its start failed`;
         return [
           () =>
