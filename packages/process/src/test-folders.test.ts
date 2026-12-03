@@ -758,60 +758,85 @@ it("gives a release its own deadline instead of the owner's", async () => {
   );
 }, 5_000);
 
-// 패키지 안 seam(#315 외부 리뷰 2회차 STD-2-R2): 정리의 확인 시한(`startMs`)은 받은 시계로 잰다. 놓기·지우기 기한은 실제 시간이다.
-it("measures the cleanup's confirmation limits on the clock it was given", async () => {
-  const clock = manualClock();
-  const test = drivenTestFoldersOn(clock, { stopTimeoutMs: 10_000 });
-  const stuck = Promise.withResolvers<string>();
-  const acquiring = awaitedLater(
-    test.acquire(
-      () => stuck.promise,
-      async () => undefined,
-      "the stuck start",
-      {
-        startMs: 1,
-      }
-    )
-  );
-  const cleaning = awaitedLater(test.cleanup());
-  expect(clock.scheduled()).toEqual([1]);
-  clock.advance(1);
-  await expect(cleaning).rejects.toThrow(
-    "the acquisition of the stuck start did not end within 1 ms"
-  );
-  stuck.resolve("late");
-  expect(await acquiring).toBe("late");
-}, 5_000);
+/**
+ * 시계 seam 시험의 소유자 시한(`stopTimeoutMs`). seam은 확인마다 이 값을 실제 시간 안전망으로 두므로, 그 시험들의 러너 시한은 이것에서
+ * 계산한다(#315 외부 리뷰 3회차 STD-2-R3: 손 숫자 러너 시한 5초가 안전망 10초보다 짧았다).
+ */
+const seamStopTimeoutMs = 10_000;
+/** 시계 seam 시험의 러너 시한: 안전망이 먼저 끝나 원인과 함께 실패하도록 그 위에 여유를 둔다. */
+const seamTestMs = seamStopTimeoutMs + outerMarginMs;
 
+// 패키지 안 seam(#315 외부 리뷰 2회차 STD-2-R2): 정리의 확인 시한(`startMs`)은 받은 시계로 잰다. 놓기·지우기 기한은 실제 시간이다.
+it(
+  "measures the cleanup's confirmation limits on the clock it was given",
+  async () => {
+    const clock = manualClock();
+    const test = drivenTestFoldersOn(clock, {
+      stopTimeoutMs: seamStopTimeoutMs,
+    });
+    const stuck = Promise.withResolvers<string>();
+    const acquiring = awaitedLater(
+      test.acquire(
+        () => stuck.promise,
+        async () => undefined,
+        "the stuck start",
+        {
+          startMs: 1,
+        }
+      )
+    );
+    const cleaning = awaitedLater(test.cleanup());
+    expect(clock.scheduled()).toEqual([1]);
+    clock.advance(1);
+    await expect(cleaning).rejects.toThrow(
+      "the acquisition of the stuck start did not end within 1 ms"
+    );
+    stuck.resolve("late");
+    expect(await acquiring).toBe("late");
+  },
+  seamTestMs
+);
+
+/** 아래 시험의 소유자 시한이자 seam의 실제 시간 안전망. */
+const backstopMs = 50;
 // 시계를 옮기지 않아도 정리는 끝난다: 확인마다 실제 시간 상한(소유자의 `stopTimeoutMs`)이 있다(#315 외부 리뷰 2회차 변경분 점검 F1).
 // 없으면 시계를 옮기기 전에 실패한 본문 뒤의 정리가 옮겨지지 않는 시계를 기다리며 끝나지 않고, 그 실패도 알리지 못했다.
-it("ends the cleanup on the real clock when the test never moves the clock it gave", async () => {
-  const clock = manualClock();
-  const test = drivenTestFoldersOn(clock, { stopTimeoutMs: 50 });
-  const stuck = Promise.withResolvers<string>();
-  const acquiring = awaitedLater(
-    test.acquire(
-      () => stuck.promise,
-      async () => undefined,
-      "the stuck start",
-      {
-        startMs: 1,
-      }
-    )
-  );
-  const cleaning = test.cleanup();
-  try {
-    await expect(
-      within(cleaning, 2_000, "the cleanup did not end on the real clock")
-    ).rejects.toThrow(
-      "the acquisition of the stuck start did not end on the real clock within 50 ms"
+// 시험 상한은 안전망 위에 여유를 두고, 러너 시한은 그 위에 다시 여유를 둔다.
+it(
+  "ends the cleanup on the real clock when the test never moves the clock it gave",
+  async () => {
+    const clock = manualClock();
+    const test = drivenTestFoldersOn(clock, { stopTimeoutMs: backstopMs });
+    const stuck = Promise.withResolvers<string>();
+    const acquiring = awaitedLater(
+      test.acquire(
+        () => stuck.promise,
+        async () => undefined,
+        "the stuck start",
+        {
+          startMs: 1,
+        }
+      )
     );
-  } finally {
-    // 붙잡은 시작을 풀어, 위 단언이 실패해도 시험 끝의 정리가 끝나게 한다.
-    stuck.resolve("late");
-  }
-  expect(await acquiring).toBe("late");
-}, 5_000);
+    const cleaning = test.cleanup();
+    try {
+      await expect(
+        within(
+          cleaning,
+          backstopMs + outerMarginMs,
+          "the cleanup did not end on the real clock"
+        )
+      ).rejects.toThrow(
+        `the acquisition of the stuck start did not end on the real clock within ${backstopMs} ms`
+      );
+    } finally {
+      // 붙잡은 시작을 풀어, 위 단언이 실패해도 시험 끝의 정리가 끝나게 한다.
+      stuck.resolve("late");
+    }
+    expect(await acquiring).toBe("late");
+  },
+  backstopMs + 2 * outerMarginMs
+);
 
 // 확인 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다(#315 외부 리뷰 1회차 STD-3). 정리는 모든 획득의 확인을 함께 기다리므로, 시한이
 // 짧은 획득의 확인을 포기한 뒤에도 다른 획득을 기다린다. 그 사이 늦게 끝난 획득을 다시 읽어, 확인하지 못한 것을 놓거나 그 거절을 판정했다.
@@ -819,99 +844,110 @@ it("ends the cleanup on the real clock when the test never moves the clock it ga
 // 옮기는 시계(`manualClock`, 패키지 안 seam `drivenTestFoldersOn`)로 잰다. `clock.advance(1)`은 빠른 획득의 확인 시한을 그 자리에서
 // 동기로 거절하고, 빠른 획득은 그 뒤에 끝난다. 확인의 경쟁(race)을 정하는 job은 먼저 정해진 시한 쪽 것이 먼저 job 큐에 들어가고 큐는 넣은
 // 차례대로 돌므로(ECMAScript 명세), 경쟁은 시한 쪽으로 선다. 늦게 끝난 결과를 기록하는 job은 본문이 그 끝을 받아 느린 획득을 끝내기 전에
-// 생겨, 느린 획득의 확인보다 먼저 돈다. 느린 획득의 확인 시한(10초)은 시계를 옮기지 않으므로 울리지 않는다(실제 시간 상한도 소유자 시한
-// 10초라 그 전에 끝난다).
+// 생겨, 느린 획득의 확인보다 먼저 돈다. 느린 획득의 확인 시한(10초)은 시계를 옮기지 않으므로 울리지 않는다(실제 시간 상한은
+// `seamStopTimeoutMs`라 러너 시한 `seamTestMs`보다 먼저 끝난다).
 
-it("does not release an acquisition that ended only after its confirmation gave up, while the cleanup waited for another", async () => {
-  const clock = manualClock();
-  const test = drivenTestFoldersOn(clock, { stopTimeoutMs: 10_000 });
-  const quick = Promise.withResolvers<string>();
-  const slow = Promise.withResolvers<string>();
-  const released: string[] = [];
-  const late = awaitedLater(
-    test.acquire(
-      () => quick.promise,
-      async (value) => {
-        released.push(value);
-      },
-      "the quick start",
-      { startMs: 1 }
-    )
-  );
-  const slowStart = awaitedLater(
-    test.acquire(
-      () => slow.promise,
-      async () => undefined,
-      "the slow start"
-    )
-  );
-  const cleaning = awaitedLater(test.cleanup());
-  // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
-  expect(clock.scheduled()).toEqual([1, 10_000]);
-  clock.advance(1);
-  quick.resolve("the quick resource");
-  expect(await late).toBe("the quick resource");
-  slow.resolve("the slow resource");
-  await expect(cleaning).rejects.toThrow(
-    "the acquisition of the quick start did not end within 1 ms"
-  );
-  expect(await slowStart).toBe("the slow resource");
-  expect(released).toEqual([]);
-}, 5_000);
-
-it("does not judge a start that failed only after its confirmation gave up, and reports that failure late", async () => {
-  const late = Promise.withResolvers<Error>();
-  const reported = awaitedLater(late.promise);
-  const clock = manualClock();
-  const test = drivenTestFoldersOn(clock, {
-    stopTimeoutMs: 10_000,
-    lateFailure: late.resolve,
-  });
-  const quick = Promise.withResolvers<string>();
-  const quickStart = awaitedLater(quick.promise);
-  const slow = Promise.withResolvers<string>();
-  const failure = new Error("the quick start failed late");
-  const judged: unknown[] = [];
-  const started = awaitedLater(
-    test.acquire(
-      () => quickStart,
-      async () => undefined,
-      "the quick start",
-      {
-        startMs: 1,
-        failedStart: async (rejected) => {
-          judged.push(rejected);
+it(
+  "does not release an acquisition that ended only after its confirmation gave up, while the cleanup waited for another",
+  async () => {
+    const clock = manualClock();
+    const test = drivenTestFoldersOn(clock, {
+      stopTimeoutMs: seamStopTimeoutMs,
+    });
+    const quick = Promise.withResolvers<string>();
+    const slow = Promise.withResolvers<string>();
+    const released: string[] = [];
+    const late = awaitedLater(
+      test.acquire(
+        () => quick.promise,
+        async (value) => {
+          released.push(value);
         },
-      }
-    )
-  );
-  const slowStart = awaitedLater(
-    test.acquire(
-      () => slow.promise,
-      async () => undefined,
-      "the slow start"
-    )
-  );
-  const cleaning = awaitedLater(test.cleanup());
-  // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
-  expect(clock.scheduled()).toEqual([1, 10_000]);
-  clock.advance(1);
-  quick.reject(failure);
-  await expect(started).rejects.toBe(failure);
-  slow.resolve("the slow resource");
-  await expect(cleaning).rejects.toThrow(
-    "the acquisition of the quick start did not end within 1 ms"
-  );
-  await expect(quickStart).rejects.toBe(failure);
-  expect(await slowStart).toBe("the slow resource");
-  expect(
-    await within(reported, 2_000, "the late start failure was not reported")
-  ).toMatchObject({
-    message: "the quick start failed after the cleanup stopped waiting for it",
-    cause: failure,
-  });
-  expect(judged).toEqual([]);
-}, 5_000);
+        "the quick start",
+        { startMs: 1 }
+      )
+    );
+    const slowStart = awaitedLater(
+      test.acquire(
+        () => slow.promise,
+        async () => undefined,
+        "the slow start"
+      )
+    );
+    const cleaning = awaitedLater(test.cleanup());
+    // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
+    expect(clock.scheduled()).toEqual([1, seamStopTimeoutMs]);
+    clock.advance(1);
+    quick.resolve("the quick resource");
+    expect(await late).toBe("the quick resource");
+    slow.resolve("the slow resource");
+    await expect(cleaning).rejects.toThrow(
+      "the acquisition of the quick start did not end within 1 ms"
+    );
+    expect(await slowStart).toBe("the slow resource");
+    expect(released).toEqual([]);
+  },
+  seamTestMs
+);
+
+it(
+  "does not judge a start that failed only after its confirmation gave up, and reports that failure late",
+  async () => {
+    const late = Promise.withResolvers<Error>();
+    const reported = awaitedLater(late.promise);
+    const clock = manualClock();
+    const test = drivenTestFoldersOn(clock, {
+      stopTimeoutMs: seamStopTimeoutMs,
+      lateFailure: late.resolve,
+    });
+    const quick = Promise.withResolvers<string>();
+    const quickStart = awaitedLater(quick.promise);
+    const slow = Promise.withResolvers<string>();
+    const failure = new Error("the quick start failed late");
+    const judged: unknown[] = [];
+    const started = awaitedLater(
+      test.acquire(
+        () => quickStart,
+        async () => undefined,
+        "the quick start",
+        {
+          startMs: 1,
+          failedStart: async (rejected) => {
+            judged.push(rejected);
+          },
+        }
+      )
+    );
+    const slowStart = awaitedLater(
+      test.acquire(
+        () => slow.promise,
+        async () => undefined,
+        "the slow start"
+      )
+    );
+    const cleaning = awaitedLater(test.cleanup());
+    // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
+    expect(clock.scheduled()).toEqual([1, seamStopTimeoutMs]);
+    clock.advance(1);
+    quick.reject(failure);
+    await expect(started).rejects.toBe(failure);
+    slow.resolve("the slow resource");
+    await expect(cleaning).rejects.toThrow(
+      "the acquisition of the quick start did not end within 1 ms"
+    );
+    await expect(quickStart).rejects.toBe(failure);
+    expect(await slowStart).toBe("the slow resource");
+    expect(
+      await within(reported, 2_000, "the late start failure was not reported")
+    ).toMatchObject({
+      message:
+        "the quick start failed after the cleanup stopped waiting for it",
+      cause: failure,
+    });
+    expect(judged).toEqual([]);
+  },
+  seamTestMs
+);
 
 // 확인 뒤 놓기(`whenEnded`, #270 PR 5b). 다른 자원이 쓰는 것(시험 DB)을 지우는 일은 그것을 쓰는 것이 모두 멈춘 것을 확인한 뒤에만 한다.
 // 함수 놓기는 앞 놓기가 실패해도 돌므로(쓰는 서버를 끄지 못했어도 DB를 지웠다), 지우기는 폴더 지우기와 같은 조건에서 돈다.
