@@ -1012,6 +1012,35 @@ describe("acquireRun", () => {
     expect(cancelled).toEqual([false]);
   });
 
+  it("fails the judgement of a run that had not ended when the cleanup stopped waiting for it, and keeps the folders", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const root = await folders.make("acquire-run-");
+    programs.adopt(root);
+    // 취소를 듣지 않고 시험이 끝낼 때까지 도는 실행.
+    const finish = Promise.withResolvers<string>();
+    const run = awaitedLater(
+      acquireRun(folders, () => finish.promise, "the run")
+    );
+    await expect(folders.cleanup()).rejects.toThrow(
+      "the run had not ended when its end was judged"
+    );
+    expect(existsSync(root)).toBe(true);
+    finish.resolve("ended");
+    expect(await run).toBe("ended");
+  });
+
+  it("gives the run to the test to await directly, not through the owner's bounded wait", async () => {
+    const folders = drivenTestFolders();
+    const run = acquireRun(folders, async () => "done", "the run");
+    // 실행의 거절은 정리가 판정해 알린다. 소유자의 상한 있는 기다림(상한 뒤의 실패를 정리가 알림)으로 감싸면 같은 실패를 두 길로
+    // 알리게 되므로, 돌려준 형이 그 기다림에 들어가지 않는다.
+    // @ts-expect-error -- 소유자의 상한 있는 기다림은 소유자의 획득(`Acquiring`)만 받는다.
+    expect(await folders.within(run, 1_000, "the run did not end")).toBe(
+      "done"
+    );
+    await folders.cleanup();
+  });
+
   it("starts no run once its owner closed", async () => {
     const folders = drivenTestFolders();
     await folders.cleanup();

@@ -373,8 +373,9 @@ export function acquireClosable<T extends Closable>(
  * 그래서 실행이 거절했으면, 시험이 그 거절을 받았든 아니든, 정리가 실행의 실패를 원인으로 실패하고 폴더를 남긴다. 오류 종류로 가르지
  * 않는다. 시험이 받은 예상 밖 거절은 시험의 실패와 정리의 실패로 두 번 보인다(버리지 않는 쪽). 일부러 끝을 확인하지 못하게 한 실행(가짜
  * 실행기)의 시험은 그 실행의 끝을 실제로 확인하는 단계(`endConfirmedBy`: 실행이 띄운 프로그램을 쥔 holder의 정리 등)를 넘긴다. 소유자가
- * 그 단계를 실행보다 먼저 맡으므로(늦게 맡긴 것부터 놓는다) 실행의 판정 뒤에 돌고, 실행의 거절 대신 그 단계의 결과가 끝을 정한다:
- * 실패하면 정리가 알리고 폴더를 남긴다(#270 PR 5a 외부 리뷰 3회차 STD-1-R3).
+ * 그 단계를 실행보다 먼저 맡고, 정리가 실행의 끝을 확인한 뒤에 그 단계를 돌린다. 그때는 본문이 기다려 받은 실행의 거절 대신 그 단계의
+ * 결과가 끝을 정한다: 실패하면 정리가 알리고 폴더를 남긴다. 본문이 받지 못한 거절(정리의 취소로 끝난 실행의 거절)은 그 단계를 넘겼어도
+ * 정리가 원인과 함께 알린다(#270 PR 5a 외부 리뷰 3회차 STD-1-R3).
  *
  * 결과와 실패는 돌려준 Promise를 곧바로 기다려 받는다. 소유자의 `within`으로 감싸지 않는다(형이 막는다): 거절은 정리가 이미 알린다.
  */
@@ -394,12 +395,20 @@ export function acquireRun<T>(
   }: { endConfirmedBy?: (deadline: Deadline) => Promise<unknown> } = {}
 ): Promise<T> {
   const cancel = new AbortController();
+  let closed = false;
   // 닫는 순간 취소한다. 닫힌 소유자는 여기서 던지므로 실행을 시작하지 않는다.
-  owner.atClose(() => cancel.abort());
-  // 끝을 확인하는 단계는 실행보다 먼저 맡긴다: 정리는 늦게 맡긴 것부터 놓으므로 실행의 판정 뒤에 돈다.
+  owner.atClose(() => {
+    closed = true;
+    cancel.abort();
+  });
+  // 끝을 확인하는 단계는 실행보다 먼저 맡긴다(같은 소유자, 실행 전): 다른 소유자의 단계나 실행 뒤에 맡긴 단계는 넘길 수 없다. 그 단계는
+  // 정리의 첫 단계가 실행의 끝을 확인한 뒤에 돈다(진행 중인 획득의 끝을 확인한 뒤에 놓기를 돌린다).
   if (endConfirmedBy) owner.own(endConfirmedBy, `the end of ${what}`);
+  // 실행의 끝. 거절이 소유자가 닫힌 뒤에 났으면(정리의 취소로 끝남) 본문은 그 거절을 받기 전에 끝났다.
   let ended:
-    { confirmed: true } | { confirmed: false; failure: unknown } | undefined;
+    | { confirmed: true }
+    | { confirmed: false; failure: unknown; afterClose: boolean }
+    | undefined;
   const running = owner.acquire(
     () => run(cancel.signal),
     "ends by itself",
@@ -410,15 +419,16 @@ export function acquireRun<T>(
       ended = { confirmed: true };
     },
     (failure: unknown) => {
-      ended = { confirmed: false, failure };
+      ended = { confirmed: false, failure, afterClose: closed };
     }
   );
   // 실행의 끝을 판정하는 단계. 정리는 진행 중인 획득(이 실행)의 끝을 확인한 뒤에 놓기를 돌리므로 이때 실행은 끝나 있다. 끝나지 않았으면
-  // 정리가 이미 그 이유로 실패했고, 여기서도 실패로 센다(버리지 않는 쪽).
+  // 정리가 이미 그 이유로 실패했고, 여기서도 실패로 센다(버리지 않는 쪽). 끝을 확인하는 단계를 넘겼어도, 본문이 받지 못한 거절(닫힌 뒤의
+  // 거절)은 아무도 받지 않았으므로 알린다.
   owner.own(async () => {
     if (!ended)
       throw new Error(`${what} had not ended when its end was judged`);
-    if (!ended.confirmed && !endConfirmedBy)
+    if (!ended.confirmed && (!endConfirmedBy || ended.afterClose))
       throw new Error(`${what} did not confirm its end`, {
         cause: ended.failure,
       });
