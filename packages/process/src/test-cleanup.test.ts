@@ -1029,6 +1029,36 @@ describe("acquireRun", () => {
     expect(await run).toBe("ended");
   });
 
+  it("reports once, with its cause, a run that failed after the cleanup stopped waiting for its end", async () => {
+    const late: Error[] = [];
+    const folders = drivenTestFolders({
+      stopTimeoutMs: 50,
+      lateFailure: (failure) => late.push(failure),
+    });
+    const root = await folders.make("acquire-run-");
+    programs.adopt(root);
+    // 취소를 듣지 않고, 정리가 기다림을 끝낸 뒤에야 끝을 확인하지 못했다고 거절하는 실행.
+    let fail!: (failure: Error) => void;
+    const run = awaitedLater(
+      acquireRun(
+        folders,
+        () =>
+          new Promise<never>((_, reject) => {
+            fail = reject;
+          }),
+        "the run"
+      )
+    );
+    await expect(folders.cleanup()).rejects.toThrow("the run");
+    expect(late).toEqual([]);
+    const failure = new Error("the run could not confirm its end");
+    fail(failure);
+    await expect(run).rejects.toBe(failure);
+    expect(late).toHaveLength(1);
+    expect(late[0]!.cause).toBe(failure);
+    expect(existsSync(root)).toBe(true);
+  });
+
   it("gives the run to the test to await directly, not through the owner's bounded wait", async () => {
     const folders = drivenTestFolders();
     const run = acquireRun(folders, async () => "done", "the run");
