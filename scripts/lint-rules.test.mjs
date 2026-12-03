@@ -1809,7 +1809,7 @@ test("test code may not read an outer container whose contents another test chan
     "a property a test sets": `const state = { last: undefined };\ntest("sets", () => {\n  state.last = 1;\n});\ntest("reads", () => {\n  expect(state.last).toBe(1);\n});\n`,
     "a property a test counts up": `const state = { calls: 0 };\ntest("counts", () => {\n  state.calls++;\n});\ntest("reads", () => {\n  expect(state.calls).toBe(1);\n});\n`,
     "a property a test deletes": `const state = { last: 1 };\ntest("deletes", () => {\n  delete state.last;\n});\ntest("reads", () => {\n  expect(state.last).toBeUndefined();\n});\n`,
-    "a map a test fills": `const seen = new Map();\ntest("fills", () => {\n  seen.set("a", 1);\n});\ntest("reads", () => {\n  expect(seen.get("a")).toBe(1);\n});\n`,
+    "a map a test fills": `const seen = new Map();\ntest("fills", () => {\n  seen.set("a", 1);\n});\ntest("reads", () => {\n  expect(seen.size).toBe(1);\n});\n`,
     // 얕게 얼린 그릇의 속성은 얼지 않았다.
     "a map inside a frozen object": `const seen = Object.freeze({ all: new Map() });\ntest("fills", () => {\n  seen.all.set("a", 1);\n});\ntest("reads", () => {\n  expect(seen.all.size).toBe(1);\n});\n`,
   };

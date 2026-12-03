@@ -2108,15 +2108,95 @@ function enclosingTestBody(node, bodies) {
   return undefined;
 }
 
+/** 형 표기만 덧붙인 식(`x as T`·`x!`·`x satisfies T`)의 안쪽. */
+function unwrapType(node) {
+  while (
+    node &&
+    (node.type === "TSAsExpression" ||
+      node.type === "TSSatisfiesExpression" ||
+      node.type === "TSNonNullExpression")
+  )
+    node = node.expression;
+  return node;
+}
+
+/** 그 파일이 새로 만든 그릇: 배열·객체 글자, `new`. */
+const isMadeContainer = (node) =>
+  node?.type === "ArrayExpression" ||
+  node?.type === "ObjectExpression" ||
+  node?.type === "NewExpression";
+
+/**
+ * 변수가 그 파일이 만든 그릇(배열·객체 글자, `new`)으로 시작하면 그 종류: 읽기 전용으로 만든 그릇(`[…] as const`,
+ * `Object.freeze(…)`)은 `"frozen"`, 나머지 그릇은 `"open"`. 그 밖의 값(함수가 돌려준 소유자·도움 객체, 매개변수)은 undefined:
+ * 그 상태는 만든 함수가 정하므로 모양으로 보지 않는다.
+ */
+function containerKind(variable, sourceCode) {
+  const def = variable.defs[0];
+  if (def?.type !== "Variable" || !def.node.init) return undefined;
+  let init = def.node.init;
+  let frozen = false;
+  while (
+    init.type === "TSAsExpression" ||
+    init.type === "TSSatisfiesExpression" ||
+    init.type === "TSNonNullExpression"
+  ) {
+    if (
+      init.type === "TSAsExpression" &&
+      init.typeAnnotation.type === "TSTypeReference" &&
+      init.typeAnnotation.typeName.type === "Identifier" &&
+      init.typeAnnotation.typeName.name === "const"
+    )
+      frozen = true;
+    init = init.expression;
+  }
+  if (
+    init.type === "CallExpression" &&
+    comesFrom(sourceCode, init.callee, "global:Object.freeze")
+  ) {
+    frozen = true;
+    init = unwrapType(init.arguments[0]);
+  }
+  if (!isMadeContainer(init)) return undefined;
+  return frozen ? "frozen" : "open";
+}
+
+/**
+ * 그릇을 가리키는 `identifier`의 쓰임이 그 내용을 바꾸지 않는다고 아는 모양인가. 아는 모양은 속성 읽기(`x.length`·`x.a.b`),
+ * 그릇 자체를 값으로 쓰기(반복·펼치기·단언·함수에 넘기기 — 넘겨받은 함수가 하는 일은 따라가지 않는다), 읽기 전용으로 만든
+ * 그릇(`frozen`)의 메서드 부르기다. 그 밖의 쓰임, 곧 그릇과 그 속성의 메서드 부르기(`x.push(…)`·`x.a.add(…)`)와 속성 대입·증감·
+ * 지우기는 내용을 바꾸는지 모양으로 알 수 없어(메서드 이름으로 가르지 않는다) 바꾼 것으로 본다.
+ */
+function knownUnchanged(identifier, kind) {
+  let node = identifier;
+  while (
+    node.parent?.type === "MemberExpression" &&
+    node.parent.object === node
+  )
+    node = node.parent;
+  if (node === identifier) return true;
+  const parent = node.parent;
+  if (parent.type === "CallExpression" && parent.callee === node)
+    return kind === "frozen" && node.object === identifier;
+  return !(
+    (parent.type === "AssignmentExpression" && parent.left === node) ||
+    parent.type === "UpdateExpression" ||
+    (parent.type === "UnaryExpression" && parent.operator === "delete")
+  );
+}
+
 /**
  * 시험끼리 상태를 넘기면 앞 시험이 실패하거나 한 시험만 이름으로 돌릴 때 엉뚱한 곳에서 실패한다(CODING_STANDARDS.md#격리).
- * 두 모양을 짚는다.
+ * 세 모양을 짚는다.
  * - 시험 밖(파일·describe)에 선언한 변수를 한 시험 본문이 대입하고, 다른 시험 본문이 읽는 것. 읽는 시험이 그 변수를 처음 만나는
  *   곳이 그 자리를 품은 함수의 맨 위 문인 그냥 대입(`x = …`)이면 자기 값을 쓰는 것이라 짚지 않는다. 없을 때만 넣기(`x ??= …`·`x ||= …`·`if (!x) x = …`)와
  *   대입하기 전에 읽기는 다른 시험이 남긴 값을 읽는다. 본문 안에 정의한 함수(route
  *   callback 등)도 그 시험으로 본다. hook의 대입·읽기는 준비·정리하는 모양이라 짚지 않고, `beforeEach`·`afterEach`가 대입하는
- *   변수(시험마다 만들거나 비우는 값)는 시험이 대입해도 다음 시험에 남지 않으므로 짚지 않는다. 시험 밖에 정의한 도움 함수가 대입하거나 읽는 것과 객체 속성·배열 내용을 바꾸는 것(`state.x = …`·`push`)은
- *   따라가지 않는다.
+ *   변수(시험마다 만들거나 비우는 값)는 시험이 대입해도 다음 시험에 남지 않으므로 짚지 않는다. 시험 밖에 정의한 도움 함수가 대입하거나
+ *   읽는 것은 따라가지 않는다.
+ * - 시험 밖에 그 파일이 만든 그릇(배열·객체 글자, `new`)의 내용을 한 시험 본문(본문 안의 콜백 포함)이 바꾸고, 다른 시험 본문이 그
+ *   그릇을 쓰는 것(`knownUnchanged`). 바꾸는 시험이 자기뿐이면 짚지 않고, 시험마다 도는 hook이 새 그릇을 대입하는 변수도 짚지 않는다.
+ *   그릇을 함수에 넘기거나 다른 이름에 담은 뒤의 일과 함수가 돌려준 값(소유자·도움 객체)의 상태는 따라가지 않는다.
  * - 시험을 차례대로 묶는 것: `describe.configure({ mode: "serial" })`, `describe.serial(…)`.
  */
 const noStateBetweenTests = {
@@ -2130,7 +2210,7 @@ const noStateBetweenTests = {
     schema: [],
     messages: {
       shared:
-        "다른 시험이 대입한 값을 이 시험이 읽습니다(`{{name}}`). 앞 시험이 실패하거나 이 시험만 이름으로 돌리면 값이 없어 엉뚱한 곳에서 실패합니다. 준비는 beforeEach·fixture가 시험마다 만들고, 한 동작과 그 뒤의 확인은 한 시험 안에 두세요. 시험이 끝난 뒤(fixture 정리 뒤)의 상태는 그 시험을 따로 실행해 확인합니다(apps/web/e2e/support/playwright-run.ts). CODING_STANDARDS.md#격리",
+        "다른 시험이 대입하거나 바꾼 값을 이 시험이 읽습니다(`{{name}}`). 앞 시험이 실패하거나 이 시험만 이름으로 돌리면 값이 없어 엉뚱한 곳에서 실패합니다. 준비는 beforeEach·fixture가 시험마다 만들고, 한 동작과 그 뒤의 확인은 한 시험 안에 두세요. 시험이 끝난 뒤(fixture 정리 뒤)의 상태는 그 시험을 따로 실행해 확인합니다(apps/web/e2e/support/playwright-run.ts). CODING_STANDARDS.md#격리",
       serial:
         "시험을 차례대로 묶습니다. 앞 시험이 실패하면 뒤 시험이 돌지 않고, 뒤 시험이 앞 시험이 남긴 상태에 기대게 됩니다. 시험마다 혼자 돌아도 통과하게 준비를 각 시험·beforeEach·fixture에 두세요. CODING_STANDARDS.md#격리",
     },
@@ -2184,6 +2264,33 @@ const noStateBetweenTests = {
               )
             )
               continue;
+            // 그 파일이 만든 그릇은 내용을 바꾼 시험(본문 안의 콜백 포함)과 다른 시험이 읽으면 넘겨받은 것이다. 바꾸는 시험이 자기
+            // 혼자면 넘겨받지 않는다. 대입으로 넘기는 것은 아래에서 본다.
+            const reported = new Set();
+            const kind = containerKind(variable, sourceCode);
+            if (kind) {
+              const changers = new Set();
+              for (const reference of variable.references) {
+                const body = enclosingTestBody(reference.identifier, bodies);
+                if (body && !knownUnchanged(reference.identifier, kind))
+                  changers.add(body);
+              }
+              for (const reference of variable.references) {
+                const body = enclosingTestBody(reference.identifier, bodies);
+                if (
+                  !body ||
+                  reported.has(body) ||
+                  ![...changers].some((changer) => changer !== body)
+                )
+                  continue;
+                reported.add(body);
+                context.report({
+                  node: reference.identifier,
+                  messageId: "shared",
+                  data: { name: variable.name },
+                });
+              }
+            }
             const writers = new Set();
             for (const reference of writes) {
               const body = enclosingTestBody(reference.identifier, bodies);
@@ -2216,7 +2323,6 @@ const noStateBetweenTests = {
                 );
               })
             );
-            const reported = new Set();
             for (const reference of variable.references) {
               if (!reference.isRead()) continue;
               const body = enclosingTestBody(reference.identifier, bodies);
