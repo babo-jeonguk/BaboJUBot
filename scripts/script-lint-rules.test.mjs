@@ -25,12 +25,12 @@ const scriptPlaces = [
   ".agents/skills/reference-first/scripts/mock-llm.ts",
 ];
 // 시험 파일, 시험이 부르는 가짜 프로그램, 일부러 실패하는 시험 묶음은 스크립트 규칙을 받지 않는다.
-const scriptTestPlaces = [
+const scriptTestPlaces = Object.freeze([
   "scripts/gh-post.test.mjs",
   "scripts/test-fixtures/stuck-run.mjs",
   "scripts/fixtures/test-exit-code/broken-setup.mjs",
   ".agents/scripts/check-worker-change.test.ts",
-];
+]);
 
 const scriptRules = {
   "@typescript-eslint/no-floating-promises": {

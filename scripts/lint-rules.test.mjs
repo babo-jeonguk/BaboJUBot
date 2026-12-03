@@ -40,14 +40,14 @@ const reportedAs = async (code, filePath, rules, expected, label) => {
 const times = (count, id) => Array.from({ length: count }, () => id);
 
 /** 시험 코드로 보는 자리들. 규칙은 이 모든 자리에 걸려야 한다. */
-const testPlaces = [
+const testPlaces = Object.freeze([
   "apps/server/test/lint-sample.test.ts",
   "apps/server/test/lint-sample-support.ts",
   // src 안과 E2E는 타입 정보로 검사하므로(TypeScript 프로젝트에 든 파일만) 있는 파일 자리를 빌린다.
   "apps/web/e2e/support/organization.ts",
   "packages/db/src/client.test.ts",
   "scripts/lint-sample.test.mjs",
-];
+]);
 
 const folderRemovals = {
   "rm with recursive": `import { rm } from "node:fs/promises";\nawait rm("dir", { recursive: true, force: true });\n`,
@@ -2120,14 +2120,14 @@ const promiseRules = [
 ];
 
 // 타입 정보는 TypeScript 프로젝트에 든 파일에만 생기므로 있는 시험 파일 자리를 빌린다. 서버·화면·패키지·E2E.
-const promisePlaces = [
+const promisePlaces = Object.freeze([
   "apps/server/test/main.test.ts",
   "apps/web/src/live-refresh.test.ts",
   "packages/runtime/src/providers/process.test.ts",
   "packages/db/src/client.test.ts",
   "apps/web/e2e/home.spec.ts",
   "apps/web/e2e/support/organization.ts",
-];
+]);
 const isE2E = (place) => place.startsWith("apps/web/e2e/");
 // 러너마다 같은 모양을 쓴다. E2E는 Playwright, 나머지는 Vitest의 expect다.
 const promiseHead = (place) =>

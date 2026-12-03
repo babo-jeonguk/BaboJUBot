@@ -13,7 +13,7 @@ import {
 } from "./approval.ts";
 import type { HarnessLibraryContents } from "./harness.ts";
 
-const connections = [
+const connections = () => [
   {
     id: "fake",
     models: [
@@ -178,7 +178,7 @@ describe("planApprovalDecision", () => {
     stage: "awaiting_approval" as const,
     agentNames: [],
     workerDefault: { provider: "fake-2", model: "fake-2-mini" },
-    connections,
+    connections: connections(),
   };
   const decide = (input: Parameters<typeof planApprovalDecision>[1]) => {
     const plan = planApprovalDecision(approval, input, awaiting, source);
@@ -253,7 +253,7 @@ describe("planApprovalDecision", () => {
     // Lead 제안(fake·fake-large)이 지금 목록에 없어도, 그대로 둔 작업자는 다시 확인하지 않는다.
     const listsWithoutLead = [
       { id: "fake", models: [{ id: "fake-other", label: "다른 모델" }] },
-      ...connections.slice(1),
+      ...connections().slice(1),
     ];
     const plan = planApprovalDecision(
       approval,
@@ -309,7 +309,7 @@ describe("planApprovalDecision", () => {
         stage: "awaiting_approval",
         agentNames: ["연구원 1"],
         workerDefault: { provider: "fake-2", model: "fake-2-mini" },
-        connections,
+        connections: connections(),
       },
       source
     );
@@ -370,7 +370,7 @@ describe("planApprovalDecision", () => {
 });
 
 describe("buildInitialResearchProposal", () => {
-  const library: HarnessLibraryContents = {
+  const library = (): HarnessLibraryContents => ({
     roles: new Map([
       [
         "researcher",
@@ -397,7 +397,7 @@ describe("buildInitialResearchProposal", () => {
         },
       ],
     ]),
-  };
+  });
   const input = {
     plan: "계획",
     environment: "환경",
@@ -407,6 +407,7 @@ describe("buildInitialResearchProposal", () => {
   const workerDefault = { provider: "fake-2", model: "fake-2-mini" };
 
   it("fixes each team line's provider and model, the worker default when the Lead left it out", () => {
+    const base = library();
     const built = buildInitialResearchProposal(
       { goal: "목표", completionCriteria: "사용자 기준" },
       {
@@ -418,15 +419,15 @@ describe("buildInitialResearchProposal", () => {
         ],
       },
       {
-        ...library,
+        ...base,
         roles: new Map([
-          ...library.roles,
+          ...base.roles,
           ...["analyst", "writer"].map(
-            (name) => [name, library.roles.get("researcher")!] as const
+            (name) => [name, base.roles.get("researcher")!] as const
           ),
         ]),
       },
-      { workerDefault, connections }
+      { workerDefault, connections: connections() }
     );
     if (typeof built === "string") throw new Error(built);
     expect(built.team.map((m) => m.choice)).toEqual([
@@ -441,8 +442,8 @@ describe("buildInitialResearchProposal", () => {
       buildInitialResearchProposal(
         { goal: "목표", completionCriteria: null },
         input,
-        library,
-        { workerDefault, connections }
+        library(),
+        { workerDefault, connections: connections() }
       )
     ).toBe("completion_criteria_required");
   });
@@ -452,8 +453,8 @@ describe("buildInitialResearchProposal", () => {
       buildInitialResearchProposal(
         { goal: "목표", completionCriteria: null },
         { ...input, completionCriteria: "Lead 기준" },
-        library,
-        { workerDefault, connections }
+        library(),
+        { workerDefault, connections: connections() }
       )
     ).toMatchObject({
       goal: "목표",
@@ -464,9 +465,9 @@ describe("buildInitialResearchProposal", () => {
 
   it("keeps the owner's criteria and refuses a request that tries to replace them", () => {
     const owner = { goal: "목표", completionCriteria: "사용자 기준" };
-    const built = buildInitialResearchProposal(owner, input, library, {
+    const built = buildInitialResearchProposal(owner, input, library(), {
       workerDefault,
-      connections,
+      connections: connections(),
     });
     expect(built).toMatchObject({ completionCriteria: "사용자 기준" });
     expect(built).not.toHaveProperty("completionCriteriaProposed");
@@ -474,8 +475,8 @@ describe("buildInitialResearchProposal", () => {
       buildInitialResearchProposal(
         owner,
         { ...input, completionCriteria: "Lead 기준" },
-        library,
-        { workerDefault, connections }
+        library(),
+        { workerDefault, connections: connections() }
       )
     ).toBe("completion_criteria_set");
   });
@@ -485,8 +486,8 @@ describe("buildInitialResearchProposal", () => {
       buildInitialResearchProposal(
         { goal: null, completionCriteria: null },
         { ...input, completionCriteria: "Lead 기준" },
-        library,
-        { workerDefault, connections }
+        library(),
+        { workerDefault, connections: connections() }
       )
     ).toBe("goal_missing");
   });

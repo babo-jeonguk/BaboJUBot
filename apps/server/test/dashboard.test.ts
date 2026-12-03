@@ -10,7 +10,7 @@ import {
 } from "@babojubot/contracts";
 import { leadReplyScript, type Script } from "@babojubot/runtime";
 import { createGate } from "@babojubot/runtime/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { calls, goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import { eventually, startTestServer, type TestServer } from "./support.ts";
 
@@ -24,7 +24,11 @@ afterEach(async () => {
 
 const { get, say, tasksOf, eventsOf, researching } = serverHelpers(() => t!);
 
-let clock = new Date("2026-10-27T03:00:00Z");
+const startTime = "2026-10-27T03:00:00Z";
+let clock: Date;
+beforeEach(() => {
+  clock = new Date(startTime);
+});
 const at = (iso: string) => {
   clock = new Date(iso);
 };
