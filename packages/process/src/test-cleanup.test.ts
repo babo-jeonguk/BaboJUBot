@@ -15,6 +15,7 @@ import {
   removeFolderWithin,
   withCleanup,
   acquireClosable,
+  acquireRun,
 } from "./test-cleanup.ts";
 import { drivenTestFolders, testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
@@ -851,5 +852,60 @@ describe("acquireClosable", () => {
     await folders.end(client);
     expect(client.closed).toBe(true);
     await folders.cleanup();
+  });
+});
+
+// 시험이 시작하는 실행(트리를 끝까지 돌리는 `runTree` 등, 스스로 끝나는 일)은 소유자의 획득 입구로 시작한다: 등록한 뒤 시작하고, 소유자가
+// 닫히는 순간 취소하며, 정리가 그 끝과 실패를 놓기 기한 안에서 받는다. 소유자 밖에서 띄운 실행은 본문이 먼저 실패하면 정리가 그 끝을
+// 확인하지 않은 채 폴더를 지웠고, 실행의 실패는 정리 밖에 남았다(#270 PR 5a 외부 리뷰 2회차 STD-1-R2).
+describe("acquireRun", () => {
+  /** 취소될 때까지 끝나지 않고, 취소되면 그 이유로 실패하는 실행. */
+  const untilCancelled = (signal: AbortSignal) =>
+    new Promise<never>((_, reject) =>
+      signal.addEventListener(
+        "abort",
+        () => reject(new Error("the run was stopped by its cancel")),
+        { once: true }
+      )
+    );
+
+  it("cancels a run its owner holds when the owner closes, and reports the run's failure from the cleanup", async () => {
+    const folders = drivenTestFolders();
+    acquireRun(folders, untilCancelled, "the run");
+    await expect(folders.cleanup()).rejects.toThrow(
+      "the run was stopped by its cancel"
+    );
+  });
+
+  it("gives the run's result to the test and leaves nothing for the cleanup to stop", async () => {
+    const folders = drivenTestFolders();
+    const cancelled: boolean[] = [];
+    const run = acquireRun(
+      folders,
+      async (signal) => {
+        cancelled.push(signal.aborted);
+        return "done";
+      },
+      "the run"
+    );
+    expect(await run.result).toBe("done");
+    await folders.cleanup();
+    expect(cancelled).toEqual([false]);
+  });
+
+  it("starts no run once its owner closed", async () => {
+    const folders = drivenTestFolders();
+    await folders.cleanup();
+    const started: string[] = [];
+    expect(() =>
+      acquireRun(
+        folders,
+        async () => {
+          started.push("run");
+        },
+        "the run"
+      )
+    ).toThrow("the test folders were already cleaned up");
+    expect(started).toEqual([]);
   });
 });
