@@ -756,20 +756,29 @@ it("gives a release its own deadline instead of the owner's", async () => {
 
 // 확인 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다(#315 외부 리뷰 1회차 STD-3). 정리는 모든 획득의 확인을 함께 기다리므로, 시한이
 // 짧은 획득의 확인을 포기한 뒤에도 다른 획득을 기다린다. 그 사이 늦게 끝난 획득을 다시 읽어, 확인하지 못한 것을 놓거나 그 거절을 판정했다.
-// 두 시험의 차례: 느린 가짜의 응답 타이머(50 ms, 획득에서)와 빠른 획득의 확인 타이머(1 ms, 정리를 부를 때)를 같은 차례에 건다. 같은
-// 차례에 건 Node 타이머는 끝 시각 순서로 울리므로 빠른 획득의 확인 포기가 먼저이고, 느린 가짜는 응답하며 빠른 획득을 그제야 끝낸다.
+// 느린 시작은 본문이 정리를 부른 뒤에 여는 gate를 기다렸다가 1 ms 타이머로 응답한다. 정리는 부르는 그 동기 구간에 빠른 획득의 확인
+// 타이머(1 ms)를 건다. 길이가 같은 Node 타이머는 건 차례대로 울리고 타이머 사이에 microtask를 비우므로, 빠른 획득의 확인 포기가 실제
+// 경과 시간과 상관없이 느린 시작의 응답보다 먼저다. 느린 획득의 확인 상한은 소유자 시한(`stopTimeoutMs: 10_000`)이라 러너 시한(`15_000`)은
+// 그보다 길다.
 
-/** 50 ms 뒤에 응답하는 느린 시작. 응답하는 그때 `settle`로 다른 획득을 끝낸다. */
-const slowStartSettling = (settle: () => void) => () =>
-  new Promise<string>((resolve) => {
-    setTimeout(() => {
-      settle();
-      resolve("the slow resource");
-    }, 50);
-  });
+/** 본문이 `opened`를 풀면 1 ms 타이머로 응답하는 느린 시작. 응답하는 그때 `settle`로 다른 획득을 끝낸다. */
+const slowStartSettling = (opened: Promise<void>, settle: () => void) => {
+  // 받은 gate는 시작이 나중에 기다린다: 그 사이 거절돼도 처리되지 않은 거절이 되지 않게 표시한다.
+  const gate = awaitedLater(opened);
+  return async () => {
+    await gate;
+    return new Promise<string>((resolve) => {
+      setTimeout(() => {
+        settle();
+        resolve("the slow resource");
+      }, 1);
+    });
+  };
+};
 
 it("does not release an acquisition that ended only after its confirmation gave up, while the cleanup waited for another", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 10_000 });
+  const opened = Promise.withResolvers<void>();
   const quick = Promise.withResolvers<string>();
   const released: string[] = [];
   const late = awaitedLater(
@@ -784,18 +793,22 @@ it("does not release an acquisition that ended only after its confirmation gave 
   );
   const slow = awaitedLater(
     test.acquire(
-      slowStartSettling(() => quick.resolve("the quick resource")),
+      slowStartSettling(opened.promise, () =>
+        quick.resolve("the quick resource")
+      ),
       async () => undefined,
       "the slow start"
     )
   );
-  await expect(test.cleanup()).rejects.toThrow(
+  const cleaning = awaitedLater(test.cleanup());
+  opened.resolve();
+  await expect(cleaning).rejects.toThrow(
     "the acquisition of the quick start did not end within 1 ms"
   );
   expect(await late).toBe("the quick resource");
   expect(await slow).toBe("the slow resource");
   expect(released).toEqual([]);
-}, 5_000);
+}, 15_000);
 
 it("does not judge a start that failed only after its confirmation gave up, and reports that failure late", async () => {
   const late = Promise.withResolvers<Error>();
@@ -804,6 +817,7 @@ it("does not judge a start that failed only after its confirmation gave up, and 
     stopTimeoutMs: 10_000,
     lateFailure: late.resolve,
   });
+  const opened = Promise.withResolvers<void>();
   const quick = Promise.withResolvers<string>();
   const quickStart = awaitedLater(quick.promise);
   const failure = new Error("the quick start failed late");
@@ -823,12 +837,14 @@ it("does not judge a start that failed only after its confirmation gave up, and 
   );
   const slow = awaitedLater(
     test.acquire(
-      slowStartSettling(() => quick.reject(failure)),
+      slowStartSettling(opened.promise, () => quick.reject(failure)),
       async () => undefined,
       "the slow start"
     )
   );
-  await expect(test.cleanup()).rejects.toThrow(
+  const cleaning = awaitedLater(test.cleanup());
+  opened.resolve();
+  await expect(cleaning).rejects.toThrow(
     "the acquisition of the quick start did not end within 1 ms"
   );
   await expect(quickStart).rejects.toBe(failure);
@@ -841,7 +857,7 @@ it("does not judge a start that failed only after its confirmation gave up, and 
     cause: failure,
   });
   expect(judged).toEqual([]);
-}, 5_000);
+}, 15_000);
 
 // 확인 뒤 놓기(`whenEnded`, #270 PR 5b). 다른 자원이 쓰는 것(시험 DB)을 지우는 일은 그것을 쓰는 것이 모두 멈춘 것을 확인한 뒤에만 한다.
 // 함수 놓기는 앞 놓기가 실패해도 돌므로(쓰는 서버를 끄지 못했어도 DB를 지웠다), 지우기는 폴더 지우기와 같은 조건에서 돈다.

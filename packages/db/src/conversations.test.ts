@@ -379,7 +379,7 @@ describe("migration 0014_lead_conversations", () => {
       `select payload from events where organization_id = $1 and type = 'message.created'`,
       [orgA]
     );
-    expect(events[0].payload).toMatchObject({
+    expect(events[0]!.payload).toMatchObject({
       messageId: messageA,
       conversationId: defaultA.id,
     });

@@ -4,7 +4,7 @@
 import { sql } from "drizzle-orm";
 import type pg from "pg";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
-import { expect, expectTypeOf, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { clusterUrl, withClient } from "./client.ts";
 import {
   acquireTestDatabase,
@@ -136,7 +136,8 @@ it("starts the side database's later migration through its owner and hands back 
     test,
     "0017_agent_name_unique"
   );
-  expectTypeOf(pool).not.toHaveProperty("end");
+  // @ts-expect-error -- 곁 DB의 풀은 소유자만 닫는다. 시험은 질의만 받는다.
+  expect(pool.end).toBeUndefined();
   await test.cleanup();
   await expect(migrateAll()).rejects.toThrow(
     "the test folders were already cleaned up"
