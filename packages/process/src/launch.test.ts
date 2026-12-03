@@ -20,6 +20,7 @@ import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import {
   outerMarginMs,
+  preparingProcessMs,
   treeRunEndMs,
   treeStopMs,
 } from "./tree-limits-support.ts";
@@ -345,7 +346,7 @@ describe("launchTree", () => {
       await lifelines.closed(leader);
       await lifelines.closed(outside, 30_000);
     },
-    90_000
+    treeTestMs
   );
 
   // 감독 실행기는 트리의 관리자다. 실행 시도의 표식은 실행기가 띄우는 프로그램에만 주고 실행기 자신은 지니지 않는다. 그래야 표식
@@ -424,7 +425,7 @@ function separately(module: string, env: NodeJS.ProcessEnv = process.env) {
   const result = spawnSync(
     process.execPath,
     ["--input-type=module", "-e", module],
-    { encoding: "utf8", timeout: 60_000, env }
+    { encoding: "utf8", timeout: preparingProcessMs + outerMarginMs, env }
   );
   expect(result.status, result.stderr).toBe(0);
   return result.stdout.trim().split("\n");
@@ -534,7 +535,7 @@ describe("launchTree without a supervisor", () => {
         reason: expect.stringMatching(/within \d+ ms/),
       });
     },
-    90_000
+    treeTestMs
   );
 
   // #274 외부 리뷰 2회차 STD-3: 시험 실행이 시한을 넘기면 실행기를 강제로 끝낸 뒤 그 끝까지 상한 안에서 확인한다. 끝을 확인하지
@@ -561,7 +562,7 @@ describe("launchTree without a supervisor", () => {
         ),
       });
     },
-    90_000
+    treeTestMs
   );
 
   // #274 외부 리뷰 2회차 SPEC-3: 물려받은 표식이 이 제품이 만든 모양이 아니면(개행 등) 제어 통로로 넘기지 않고 실행을 거절한다.

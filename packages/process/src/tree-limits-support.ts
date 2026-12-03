@@ -6,6 +6,8 @@ import { endLimitMs, supervisorStopLimitMs } from "./supervised.ts";
 
 /** 실행기의 시작 응답을 기다리는 상한. `supervised.ts`의 같은 이름 상수와 같은 값이며, 제품은 이 값을 내보내지 않는다. */
 const supervisorStartLimitMs = 10_000;
+/** 실행기 준비의 시험 실행 시한. `supervisor.ts`의 `trialLimitMs`와 같은 값이며, 제품은 이 값을 내보내지 않는다. */
+const supervisorTrialLimitMs = 15_000;
 /** 트리 끄기의 기본 유예. `supervised.ts` `stop()`의 기본값과 같은 값이며, 제품은 이 값을 내보내지 않는다. */
 const stopGraceMs = 2_000;
 
@@ -19,6 +21,12 @@ export const treeStopMs =
 
 /** `runTree`가 상한·취소에 닿은 뒤 돌려주거나 던지기까지의 상한 합: 트리 끄기와 그 뒤 출력이 닫히기를 기다리는 상한(`endLimitMs`). */
 export const treeRunEndMs = treeStopMs + endLimitMs;
+
+/**
+ * 실행기 준비(`prepareSupervisor`)를 부른 프로세스가 끝나기까지의 상한 합. 준비는 시험 실행 시한(`supervisorTrialLimitMs`) 뒤 실행기를
+ * 강제로 끝내고 답하지만, 시험 실행의 트리 끄기(`treeStopMs`)는 그 뒤에도 돌아 프로세스는 그것이 끝날 때 끝난다.
+ */
+export const preparingProcessMs = supervisorTrialLimitMs + treeStopMs;
 
 /**
  * 안쪽 상한이 먼저 끝나 원인과 함께 실패하도록 감싸는 시한(놓기 기한, 러너 시한)에 더하는 여유. 타이머는 정한 때보다 늦게 돌 수 있다
