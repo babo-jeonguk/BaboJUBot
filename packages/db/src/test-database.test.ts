@@ -80,18 +80,28 @@ it("keeps the test database and reports why when its connections do not close", 
   // (#315 외부 리뷰 1회차 STD-2).
   // 연결 하나를 잠금으로 붙잡는다: 붙잡은 질의는 시험이 잠금을 풀 때까지 끝나지 않고, 시험은 정리가 거절된 뒤에야 푼다. 닫기 기한(100 ms)과
   // 질의 길이의 시간 창에 기대지 않는다(#315 외부 리뷰 2회차 STD-2-R2). advisory lock은 DB마다 따로라(이 시험만의 DB) 다른 시험과
-  // 겹치지 않고, 키도 이 시험에서 새로 뽑는다. 잠금 쥔 연결과 붙잡은 질의는 파일 소유자가 얻는다: 본문이 먼저 실패하면 그 정리가 잠금
-  // 연결을 닫아 잠금이 풀린다.
+  // 겹치지 않고, 키도 이 시험에서 새로 뽑는다.
+  // 잠금 쥔 연결과 붙잡은 질의는 파일 소유자가 얻는다. 본문이 먼저 실패하면 파일 소유자의 정리가 붙잡은 질의의 끝을 그 확인 시한(15초) 동안
+  // 기다리다 확인하지 못함으로 알리고(원래 실패도 함께 남는다), 그 뒤 잠금 연결을 닫아 잠금을 푼다. 시험 DB의 지우기(시험 소유자)는 풀을
+  // 닫은 것을 확인한 뒤에만 도는데, 잠금 연결이 잠금을 쥔 동안에는 붙잡은 질의가 풀의 연결을 돌려주지 않아 그 확인이 서지 않는다: 지우기는
+  // 잠금 연결보다 먼저 돌 수 없다.
   const key = randomInt(1, 2 ** 31 - 1);
-  const holder = await outer.acquire(
-    async () => {
-      const client = new pg.Client({ connectionString: database.url });
-      await client.connect();
-      return client;
-    },
-    (client, deadline) =>
-      deadline.within(client.end(), "the connection holding the lock to close"),
-    "the connection holding the lock"
+  const holder = await outer.within(
+    outer.acquire(
+      async () => {
+        const client = new pg.Client({ connectionString: database.url });
+        await client.connect();
+        return client;
+      },
+      (client, deadline) =>
+        deadline.within(
+          client.end(),
+          "the connection holding the lock to close"
+        ),
+      "the connection holding the lock"
+    ),
+    10_000,
+    "the connection holding the lock did not connect"
   );
   await within(
     holder.query("select pg_advisory_lock($1)", [key]),

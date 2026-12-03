@@ -2,9 +2,10 @@
 // 실패를 로그로만 남기고 원래 오류로 거절하므로, 거절만으로는 켠 Postgres가 끝났는지 모른다. 입구는 거절된 시작의 끝을 다른 길(제품의
 // `isRunning`: 그 폴더의 `pg_ctl status`)로 확인하고, 그 폴더에 Postgres가 돌면 정리가 실패하고 폴더를 남긴다(fail closed). 정리를
 // 시험이 부르고(`drivenTestFolders`), 같은 폴더에서 Postgres를 돌리는 앞 시작은 파일 소유자가 맡는다. 두 소유자가 함께 쓰는 폴더는
-// 만들기만 하고 지우기를 맡기지 않다가, 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 파일 소유자에게 맡긴다. 파일 소유자는
-// 자기 Postgres의 정지를 확인했을 때만 지우므로, 어느 소유자도 다른 소유자의 Postgres가 쓰는 폴더를 그 끝 확인 전에 지우지 않는다
-// (#315 외부 리뷰 2회차 STD-1-R2).
+// 만들기만 하고 지우기를 맡기지 않다가, 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 파일 소유자에게 맡긴다. 한 데이터
+// 폴더에는 postmaster가 하나만 돌고 정지(`pg_ctl stop`)는 그 폴더 기준이라, 파일 소유자의 정지 확인이 그 폴더에 Postgres가 없음까지
+// 확인한다(거절된 둘째 시작은 Postgres를 띄우지 않았다). 파일 소유자는 자기 Postgres의 정지를 확인했을 때만 지우므로, 어느 소유자도
+// 다른 소유자의 Postgres가 쓰는 폴더를 그 끝 확인 전에 지우지 않는다(#315 외부 리뷰 2회차 STD-1-R2).
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -26,10 +27,14 @@ const outer = testFolders();
  * 모두 확인한 뒤에 `outer.adopt`로 맡긴다.
  */
 const sharedClusterFolder = () =>
-  outer.acquire(
-    () => fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-pg-")),
-    "ends by itself",
-    "a cluster folder both owners use"
+  outer.within(
+    outer.acquire(
+      () => fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-pg-")),
+      "ends by itself",
+      "a cluster folder both owners use"
+    ),
+    10_000,
+    "the shared cluster folder was not made"
   );
 
 it(

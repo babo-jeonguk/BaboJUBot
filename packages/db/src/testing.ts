@@ -107,6 +107,11 @@ const sideDatabaseStepMs = 10_000;
  */
 const migrationsFolderPrepMs = 10_000;
 /**
+ * 시험의 cluster 폴더 하나(로컬 임시 폴더)를 만드는 일을 기다리는 상한. 시험이 정한 값이다: 로컬 `mkdtemp`라 보통 바로 끝나고, 부르는 시험의
+ * 러너 시한보다 짧아 무엇을 기다렸는지 알린다(#315 외부 리뷰 2회차 변경분 점검: 만들기를 상한 없이 기다렸다).
+ */
+const clusterFolderMs = 10_000;
+/**
  * 시험이 따로 만든 DB(곁 DB)를 정리한다. 그 DB로 연 연결(풀·handle)을 상한 안에서 닫은 뒤에만 DB를 지운다. 닫지 못하면 지우지
  * 않고 DB를 남긴 채 그 원인으로 실패한다. 지우기도 상한 안에서 기다린다. 상한은 기다림만 끝내므로, 넘긴 단계는 그 원인과 함께
  * 실패로 남는다(그 연결·지우기를 대신 끝내지는 않는다). `stepMs`는 단계마다의 상한이고, 그 차례를 직접 보는 시험만 줄인다.
@@ -283,13 +288,18 @@ export function acquireEmbeddedDatabase(
 
 /**
  * 시험의 cluster 폴더(이 프로세스 임시 폴더 아래 `babojubot-pg-…`)를 소유자가 얻는다. 그 폴더와 옆의 주인 기록 폴더(`<dataDir>.owner`)는
- * 그 안에서 돈 것을 모두 멈춘 것을 정리가 확인했을 때만 지운다(`removeFolders`).
+ * 그 안에서 돈 것을 모두 멈춘 것을 정리가 확인했을 때만 지운다(`removeFolders`). 만들기는 `clusterFolderMs` 안에서 기다린다.
  */
 export function acquireClusterFolder(owner: DatabaseOwner, base = os.tmpdir()) {
-  return owner.acquire(
-    () => fsp.mkdtemp(path.join(base, "babojubot-pg-")),
-    { removeFolders: (dataDir) => [dataDir, `${dataDir}.owner`] },
-    "a cluster folder"
+  return owner.within(
+    owner.acquire(
+      () => fsp.mkdtemp(path.join(base, "babojubot-pg-")),
+      { removeFolders: (dataDir) => [dataDir, `${dataDir}.owner`] },
+      "a cluster folder",
+      { startMs: clusterFolderMs }
+    ),
+    clusterFolderMs,
+    "the cluster folder was not made"
   );
 }
 
