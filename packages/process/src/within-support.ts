@@ -77,7 +77,10 @@ export type Deadline = {
     stage: string,
     options?: { progress?: () => string }
   ): Promise<T>;
-  /** 남은 기한(ms, 0 이상). 상한을 숫자로 받는 대기(`lifelines.connected` 등)에 넘긴다. 그 대기도 `within`으로 감싸 단계를 밝힌다. */
+  /**
+   * 남은 기한(ms, 0 이상). 상한을 숫자로 받는 대기(`lifelines.connected` 등)에 넘긴다. 그 대기도 `within`으로 감싸 단계를 밝힌다.
+   * 기한이 지났으면(타이머가 울렸으면) 시계와 상관없이 0이다: 타이머는 같은 시계로 재도 1 ms 안쪽만큼 일찍 울릴 수 있다.
+   */
   remainingMs(): number;
   /**
    * 이 기한 안에서 `ms` 뒤에(기한이 먼저면 기한에) 끝나는 몫. 한 차례의 대기들이 끝 시각 하나를 나눠 쓸 때 부른 쪽이 시각을 따로 재지
@@ -191,10 +194,12 @@ export async function withinDeadline<T>(
         entry.waiting = false;
       }
     },
-    remainingMs: () => Math.max(0, end - realNow()),
+    remainingMs: () => (passed ? 0 : Math.max(0, end - realNow())),
     part: (ms) => {
       const partEnd = Math.min(end, realNow() + ms);
-      return { remainingMs: () => Math.max(0, partEnd - realNow()) };
+      return {
+        remainingMs: () => (passed ? 0 : Math.max(0, partEnd - realNow())),
+      };
     },
   };
   const running = Promise.resolve().then(() => run(deadline));
