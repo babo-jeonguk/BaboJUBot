@@ -1,10 +1,12 @@
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { testFolders } from "./test-folders.ts";
 import { callArming } from "./call-arming-support.ts";
 import { fileLinks, reportedPid, within } from "./test-support.ts";
 import { withinDeadline } from "./within-support.ts";
+import { awaitedLater } from "./test-cleanup.ts";
+import { attemptEach, combinedFailure } from "@babojubot/contracts";
 
 // 파일 링크 만들기와 지우기를 대신한다(모듈 경계 대역). 실제 링크는 만들지 않아 권한 없는 Windows에서도 같은 결과다. 받은 인수를 남겨
 // 무엇을 만들고 지웠는지 본다. 실제 링크 만들기는 `fileLinks`를 쓰는 링크 시험(CI는 필수)이 본다.
@@ -51,19 +53,21 @@ vi.mock("node:fs", async (importOriginal) => {
     default: { ...real, symlinkSync, unlinkSync },
   };
 });
-afterEach(() => {
-  linking.made = [];
-  linking.removed = [];
-  vi.unstubAllEnvs();
+beforeEach(() => {
+  owner.own(async () => {
+    linking.made = [];
+    linking.removed = [];
+    vi.unstubAllEnvs();
+  }, "restoring the link records and the environment");
 });
 
 // 상한은 실제 시간으로 잰다. 시험이 가짜 시계를 켜도(`vi.useFakeTimers`) 그 시험의 기다림은 상한에서 실패해야 한다. 가짜 시계에 묶이면
 // 시험이 시간을 옮기지 않는 한 상한이 지나지 않아, 상한 없는 기다림이 된다.
 it("measures its limit in real time while a test fakes the clock", async () => {
-  vi.useFakeTimers();
-  onTestFinished(() => {
+  owner.own(async () => {
     vi.useRealTimers();
-  });
+  }, "restoring the real clock");
+  vi.useFakeTimers();
 
   await expect(
     within(new Promise<never>(() => {}), 50, "nothing arrived")
@@ -107,7 +111,85 @@ describe("withinDeadline", () => {
       "the step did not begin its second stage"
     );
     await checked;
+  });
+
+  // 기한이 지나도 그 안에서 이미 확인한 단계의 실패를 버리지 않는다. 단계의 실패를 모으는 몸(`attemptEach`)이 다른 단계를 기다리는 사이
+  // 기한이 지나면, 기한 오류만 남고 먼저 난 실패의 원인이 사라졌다(#270 issuecomment-7333373901, `main.test.ts`의 DB 놓기 등).
+  it("reports a stage failure it already saw together with the deadline that passed", async () => {
+    const failure = new Error("the first stage failed");
+    await expect(
+      withinDeadline(50, "the step did not end", async (deadline) => {
+        const failed = await attemptEach([
+          () => deadline.within(Promise.reject(failure), "the first stage"),
+          () =>
+            deadline.within(new Promise<never>(() => {}), "the second stage"),
+        ]);
+        throw combinedFailure(failed, "the stages failed");
+      })
+    ).rejects.toMatchObject({
+      errors: [
+        new Error("the step did not end within 50 ms (the second stage)"),
+        failure,
+      ],
+    });
   }, 5_000);
+
+  // 기한이 먼저 끝나도 단계는 계속 돈다. 그 뒤의 실패는 아무도 받지 않고 버려졌다: 원인과 함께 늦은 실패 자리로 드러낸다(`ownedListener`의
+  // `lateFailure`와 같은 계약, #270 issuecomment-7349142811).
+  it("reports a stage that fails after the deadline passed as a late failure", async () => {
+    const late = Promise.withResolvers<Error>();
+    const reported = awaitedLater(late.promise);
+    const stage = Promise.withResolvers<never>();
+    const running = awaitedLater(stage.promise);
+    await expect(
+      withinDeadline(
+        50,
+        "the step did not end",
+        (deadline) => deadline.within(running, "the stage"),
+        { lateFailure: late.resolve }
+      )
+    ).rejects.toThrow(
+      new Error("the step did not end within 50 ms (the stage)")
+    );
+    const failure = new Error("the stage failed late");
+    stage.reject(failure);
+    await expect(
+      within(reported, 5_000, "the late failure was not reported")
+    ).resolves.toMatchObject({
+      message:
+        "the step did not end within 50 ms, and a stage still running failed afterwards",
+      cause: failure,
+    });
+    await expect(running).rejects.toBe(failure);
+  }, 10_000);
+
+  // 값 없는 거절(`reject()`)도 실패다. 이미 알린 실패인지는 실패한 단계의 실패와만 견주어, 실패하지 않은 단계와 같다고 보지 않는다.
+  it("reports a failure without a value that comes after the deadline", async () => {
+    const late = Promise.withResolvers<Error>();
+    const reported = awaitedLater(late.promise);
+    const body = Promise.withResolvers<never>();
+    const running = awaitedLater(body.promise);
+    await expect(
+      withinDeadline(
+        50,
+        "the step did not end",
+        async (deadline) => {
+          await deadline.within(Promise.resolve(), "a stage that ended");
+          return running;
+        },
+        { lateFailure: late.resolve }
+      )
+    ).rejects.toThrow(new Error("the step did not end within 50 ms"));
+    body.reject(undefined);
+    await expect(
+      within(reported, 5_000, "the late failure was not reported")
+    ).resolves.toMatchObject({
+      message:
+        "the step did not end within 50 ms, and a stage still running failed afterwards",
+      cause: undefined,
+    });
+    await expect(running).rejects.toBeUndefined();
+  }, 10_000);
 
   it("returns what its stages return when they end in time", async () => {
     await expect(
@@ -139,10 +221,10 @@ describe("withinDeadline", () => {
   // 남은 기한을 벽시계(`Date.now`)로 재면, 시험이 시각을 옮기거나(가짜 Date) 시스템 시각이 바뀔 때 만료 타이머(실제 시간)와 기준이
   // 갈렸다(#286 PR 3b-3b-2 외부 리뷰 5회차 권고 A). 남은 기한도 타이머와 같은 실제 시간으로 잰다.
   it("measures the time left in real time while a test moves the clock", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    onTestFinished(() => {
+    owner.own(async () => {
       vi.useRealTimers();
-    });
+    }, "restoring the real clock");
+    vi.useFakeTimers({ toFake: ["Date"] });
     await expect(
       withinDeadline(5_000, "the step did not end", async (deadline) => {
         vi.setSystemTime(Date.now() + 60_000);
@@ -213,8 +295,10 @@ describe("fileLinks", () => {
   it("skips saying why when it may not make links and CI does not require them", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "");
     const refusal = { refuse: "EPERM", failedAt: [] as string[] };
+    owner.own(async () => {
+      said.mockRestore();
+    }, "restoring the console log");
     const said = vi.spyOn(console, "log").mockImplementation(() => {});
-    onTestFinished(() => said.mockRestore());
     expect(linkCalls.run(refusal, () => fileLinks(), owner)).toBe(false);
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);

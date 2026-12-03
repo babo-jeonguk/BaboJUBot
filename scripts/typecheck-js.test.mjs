@@ -50,7 +50,7 @@ test("pnpm typecheck runs the JS check after the package type checks", () => {
 });
 
 // TypeScript로 옮긴 영역(#270 PR 3b). 다시 JS로 돌아가지 못한다. 새 JS 파일은 어디서든 받지 않는다(scripts/javascript-files.ts).
-const typeScriptAreas = [".agents/"];
+const typeScriptAreas = Object.freeze([".agents/"]);
 
 test("an area moved to TypeScript has no JS file", () => {
   const javaScript = git(

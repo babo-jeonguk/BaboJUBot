@@ -2,6 +2,8 @@
 // 경계를 대역하는 `vi.mock` factory가 불러오는 지원 파일(runtime `os-failure-support.ts` 등)도 이것을 쓰고, 그 대역이 만들어지기 전에
 // 자기 자신을 기다리면 시험이 불러오는 단계에서 멈춘다. `@babojubot/process/test-support`가 다시 내보낸다.
 
+import { combinedFailure } from "@babojubot/contracts/failure";
+
 // 모듈을 불러올 때의 진짜 타이머. 시험이 가짜 시계를 켜도(`vi.useFakeTimers`) `within`의 상한은 실제 시간으로 잰다.
 // 쓰는 모양(콜백·시간)의 함수 타입으로만 받는다. Node의 `setTimeout`에 붙은 이름공간 값(`__promisify__`)은 바꿀 수 있는 속성이다.
 const realSetTimeout: (
@@ -75,39 +77,95 @@ export type Deadline = {
  * 바깥 상한을 넘지 못한다. 기한이 지나면 `what`과 상한, 그때 기다리던 단계를 밝혀(`"<what> within <ms> ms (<단계>)"`) `run`의 기다림과
  * 그 단계들의 기다림을 같은 실패로 거절한다. 기한이 지난 뒤 시작한 대기도 곧바로 그 실패로 거절한다. 타이머는 하나이고, 타이머와 남은
  * 기한 모두 실제 시간으로 잰다(`within`과 같다). 상한은 기다림만 끝낸다: 쥔 자원은 그대로이므로 정리는 부른 쪽이 맡는다.
+ * 기한은 실패를 버리지 않는다. 기한 안에서 이미 거절된 단계의 실패는 기한 오류와 함께 알린다(`combinedFailure`, 기한 오류가 첫 자리):
+ * 단계의 실패를 모으는 몸이 다른 단계를 기다리는 사이 기한이 지나면, 먼저 난 실패의 원인이 사라졌다(#270 issuecomment-7333373901).
+ * 몸이 받아 넘긴 거절도 함께 실린다(과잉 보고, 버리지 않음). 기한이 지난 뒤에도 도는 단계와 `run`이 그 뒤에 내는 실패는 원인과 함께
+ * `lateFailure`(기본: 러너의 잡히지 않은 오류)로 한 번씩 드러낸다. 이미 알린 실패와 기한 오류 자체, 그것들만 묶은 실패는 다시 알리지 않는다.
  */
 export async function withinDeadline<T>(
   ms: number,
   what: string,
-  run: (deadline: Deadline) => Promise<T>
+  run: (deadline: Deadline) => Promise<T>,
+  {
+    lateFailure = (failure) =>
+      queueMicrotask(() => {
+        throw failure;
+      }),
+  }: {
+    /** 기한이 지난 뒤에 난 단계·`run`의 실패를 받는 곳(기본: 러너의 잡히지 않은 오류). */
+    lateFailure?: (failure: Error) => void;
+  } = {}
 ): Promise<T> {
   const end = realNow() + ms;
-  /** 지금 기다리는 단계들(같은 이름이 여럿일 수 있어 항목마다 객체 하나). */
-  const waiting: { stage: string }[] = [];
+  /**
+   * 기다린 단계 하나(같은 이름이 여럿일 수 있어 항목마다 객체 하나). `waiting`은 지금 기다리는 중인지, `failure`는 그 단계의 대기가
+   * 거절된 이유다(기한 안이든 뒤든). 기한이 지나면 기다리던 단계의 이름과, 그때까지 거절된 단계의 실패를 함께 알린다.
+   */
+  type Stage = {
+    stage: string;
+    waiting: boolean;
+    failure?: { error: unknown };
+  };
+  const stages: Stage[] = [];
   /** 기한이 지난 실패. 그 뒤에 시작한 대기는 이미 끝난 대상을 기다려도 이것으로 거절한다. */
   let passed: Error | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** 이미 알린 실패인가: 기한 오류 자체, 단계가 낸 실패(기한과 함께나 늦은 실패로 알렸다), 그것들만 묶은 실패. */
+  const known = (failure: unknown): boolean =>
+    failure === passed ||
+    stages.some(
+      (entry) => entry.failure !== undefined && entry.failure.error === failure
+    ) ||
+    (failure instanceof AggregateError &&
+      failure.errors.length > 0 &&
+      failure.errors.every(known));
+  /** 기한이 지난 뒤의 실패를 원인과 함께 드러낸다. */
+  const late = (failure: unknown) =>
+    lateFailure(
+      new Error(
+        `${what} within ${ms} ms, and a stage still running failed afterwards`,
+        { cause: failure }
+      )
+    );
+  /** 기한이 지난 뒤에도 도는 단계의 거절을 받아 한 번 드러낸다. */
+  const watchLate = (entry: Stage, promise: Promise<unknown>) => {
+    promise.catch((failure: unknown) => {
+      if (!known(failure)) late(failure);
+      entry.failure = { error: failure };
+    });
+  };
   // 이 파일은 ES2024 API(`Promise.withResolvers`)를 쓰지 않는다: 화면 패키지의 타입 검사(ES2023)가 `/test-support`를 거쳐 읽는다.
   const expired = new Promise<never>((_, reject) => {
     timer = realSetTimeout(() => {
-      const stages = waiting.map(({ stage }) => stage).join("; ");
+      const names = stages
+        .filter(({ waiting }) => waiting)
+        .map(({ stage }) => stage)
+        .join("; ");
       passed = new Error(
-        `${what} within ${ms} ms${stages ? ` (${stages})` : ""}`
+        `${what} within ${ms} ms${names ? ` (${names})` : ""}`
       );
       reject(passed);
     }, ms);
   });
   const deadline: Deadline = {
     async within(promise, stage) {
-      // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다(나중의 거절이 아무도 받지 않은 거절로
-      // 남지 않게). 지난 실패를 앞에 두어, 이미 끝난 `promise`가 있어도 그 실패가 먼저다.
-      if (passed) return Promise.race([expired, promise]);
-      const entry = { stage };
-      waiting.push(entry);
+      const entry: Stage = { stage, waiting: !passed };
+      stages.push(entry);
+      // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다: 그 뒤의 거절은 늦은 실패로 드러낸다.
+      // 지난 실패를 앞에 두어, 이미 끝난 `promise`가 있어도 그 실패가 먼저다.
+      if (passed) {
+        watchLate(entry, promise);
+        return Promise.race([expired, promise]);
+      }
       try {
         return await Promise.race([promise, expired]);
+      } catch (error) {
+        // 기한 안에 난 단계의 실패는 항목에 남긴다. 기한이 먼저 끝났으면 그 단계는 아직 돈다: 그 뒤의 실패를 늦은 실패로 받는다.
+        if (error === passed) watchLate(entry, promise);
+        else entry.failure = { error };
+        throw error;
       } finally {
-        waiting.splice(waiting.indexOf(entry), 1);
+        entry.waiting = false;
       }
     },
     remainingMs: () => Math.max(0, end - realNow()),
@@ -116,11 +174,23 @@ export async function withinDeadline<T>(
       return { remainingMs: () => Math.max(0, partEnd - realNow()) };
     },
   };
+  const running = Promise.resolve().then(() => run(deadline));
   try {
-    return await Promise.race([
-      Promise.resolve().then(() => run(deadline)),
-      expired,
-    ]);
+    return await Promise.race([running, expired]);
+  } catch (error) {
+    if (error !== passed) throw error;
+    // 기한이 먼저 지났다. 기한 안에서 거절된 단계의 실패는 지금 함께 알리고, 계속 도는 `run`의 실패는 아직 알리지 않은 것만 늦은 실패로
+    // 받는다.
+    running.catch((failure: unknown) => {
+      if (!known(failure)) late(failure);
+    });
+    throw combinedFailure(
+      [
+        passed,
+        ...stages.flatMap(({ failure }) => (failure ? [failure.error] : [])),
+      ],
+      `${what} within ${ms} ms`
+    );
   } finally {
     realClearTimeout(timer);
   }

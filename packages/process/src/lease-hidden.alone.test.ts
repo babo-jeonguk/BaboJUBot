@@ -1,36 +1,35 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { leaseVariable, processStartTicks } from "./lease.ts";
-import { attemptAll } from "@babojubot/contracts";
-import { endChild, exited, readyLine } from "./process-test-support.ts";
+import { exited, readyLine } from "./process-test-support.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
 import {
   commandFailure,
   probeEnvironment,
   reportedPid,
+  within,
 } from "./test-support.ts";
+import { testFolders } from "./test-folders.ts";
 
 // 환경을 읽을 수 없게 막은 프로그램(gpg-agent·ssh-agent처럼 PR_SET_DUMPABLE 0)은 표식을 확인할 수 없다(#219, PR #220 외부 리뷰 SPEC-2).
 // 이 실행 시도가 시작한 뒤 실행기와 같은 cgroup에 생긴 같은 사용자의 산 프로그램이면 우리 것일 수 있어, 감독 실행기는 신호하지 않고
 // "확인하지 못함"으로 답한다(#268 PR 2). 여기서는 재시작 복구의 정리(`cleanThroughSupervisor`)로 본다.
 // 이 시험이 띄운 프로그램은 같은 시각의 다른 시험 실행 시도에도 그렇게 보이므로, 이 파일은 다른 시험과 겹치지 않게 따로 돈다.
 // 띄운 프로그램은 Node 자식 객체로 끝낸다(끝을 본 자식에는 신호하지 않는다, #288 parent 점검: 번호 신원).
-const children: ChildProcess[] = [];
-afterEach(async () => {
-  await attemptAll(children.splice(0).map((child) => () => endChild(child)));
-});
+const folders = testFolders();
 
 const hide =
   'import ctypes, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); print("ready", flush=True); time.sleep(60)';
 async function hidden(lease: string, prefix: string[] = []) {
   const [command, ...args] = [...prefix, "python3", "-c", hide];
-  const child = spawn(command!, args, {
-    detached: true,
-    stdio: ["ignore", "pipe", "ignore"],
-    env: { ...process.env, [leaseVariable]: lease },
-  });
-  children.push(child);
+  const child = folders.ownChild(() =>
+    spawn(command!, args, {
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, [leaseVariable]: lease },
+    })
+  );
   await readyLine(child);
   return child.pid!;
 }
@@ -92,20 +91,32 @@ describe.runIf(process.platform === "linux")(
     // 끝났지만 거두어지지 않은 프로그램(좀비)은 산 것이 아니다. 확인하지 못한 것으로 세지 않는다.
     it("do not count a zombie as unverified", async () => {
       const since = String(processStartTicks(process.pid)!);
-      const parent = spawn(
-        "python3",
-        [
-          "-c",
-          "import os, time\npid = os.fork()\nif pid == 0: os._exit(0)\nprint(pid, flush=True)\ntime.sleep(60)",
-        ],
-        { detached: true, stdio: ["ignore", "pipe", "ignore"] }
+      const parent = folders.ownChild(() =>
+        spawn(
+          "python3",
+          [
+            "-c",
+            "import os, time\npid = os.fork()\nif pid == 0: os._exit(0)\nprint(pid, flush=True)\ntime.sleep(60)",
+          ],
+          { detached: true, stdio: ["ignore", "pipe", "ignore"] }
+        )
       );
-      children.push(parent);
-      let line = "";
-      for await (const chunk of parent.stdout!) {
-        line += String(chunk);
-        if (line.includes("\n")) break;
-      }
+      // 첫 줄을 읽는다. 출력이 그 전에 끝나면 원인과 함께 거절한다(띄우기 실패가 빈 줄로 넘어가지 않게).
+      const firstLine = async () => {
+        let line = "";
+        for await (const chunk of parent.stdout!) {
+          line += String(chunk);
+          if (line.includes("\n")) return line;
+        }
+        throw new Error(
+          `python ended its output before reporting its forked child (${JSON.stringify(line)})`
+        );
+      };
+      const line = await within(
+        firstLine(),
+        10_000,
+        "python did not report its forked child"
+      );
       const zombie = reportedPid(
         line,
         "the pid Python reported for its forked child"

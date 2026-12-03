@@ -315,19 +315,131 @@ export function acquireListener<S extends net.Server>(
   what: string,
   { listenMs = listenerListenMs }: { listenMs?: number } = {}
 ): Promise<S> {
+  // 받은 연결은 서버를 만든 순간부터 모은다. 놓기는 얻은 서버(획득의 값)를 받고 그 연결을 먼저 끊는다.
+  let connections = new Set<net.Socket>();
   const listening = owner.acquire(
     async () => {
       const server = create();
-      const connections = takenConnections(server);
+      connections = takenConnections(server);
       await listenAttempt(server, () => server.listen(at));
-      return { server, connections };
+      return server;
     },
-    ({ server, connections }) => closeListening(server, connections),
+    (server, deadline) =>
+      deadline.within(closeListening(server, connections), `${what} to close`),
     what
   );
-  return owner
-    .within(listening, listenMs, `${what} did not start listening`)
-    .then(({ server }) => server);
+  return owner.within(listening, listenMs, `${what} did not start listening`);
+}
+
+/**
+ * 시험이 만드는 소켓·HTTP 요청을 그 시험 자원의 소유자(`testFolders`)가 얻는다: 등록한 뒤 `create`로 만들고 만든 순간부터 닫힘을 듣는다.
+ * 놓기는 끊고(`destroy`) 그 닫힘을 소유자가 준 기한 안에서 확인한다. 시험 중간에 끊으려면 소유자의 `end(자원)`을 부르고, 정리는 같은
+ * 끝의 결과를 받는다. 자원의 `error`는 듣지 않는다: 그 처리는 자원을 쓰는 시험이 맡고, 아무도 듣지 않으면 러너가 실패로 알린다.
+ * 이미 만든 자원을 받아 뒤에 등록하던 옛 도움(`ownedClosable`)을 대신한다.
+ */
+export function acquireClosable<T extends Closable>(
+  owner: { acquire: Acquire },
+  create: () => T,
+  what: string
+): T {
+  // 닫힘은 만든 순간부터 듣는다. 놓기는 획득이 이행한 뒤에만 돌므로 그때는 늘 있다.
+  let closed: Promise<void> | undefined;
+  return owner.acquire(
+    () => {
+      const resource = create();
+      closed = new Promise<void>((resolve) =>
+        resource.once("close", () => resolve())
+      );
+      return resource;
+    },
+    async (resource, deadline) => {
+      if (!closed)
+        throw new Error(`${what} was released before its close was heard`);
+      resource.destroy();
+      await deadline.within(closed, `${what} to close`);
+    },
+    what
+  );
+}
+
+/**
+ * 시험이 시작하는 실행 하나(트리를 끝까지 돌리는 `runTree` 등, 취소 신호를 받고 스스로 끝나는 일)를 그 시험 자원의 소유자가 얻는다.
+ * 등록한 뒤 시작하고(닫힌 소유자는 시작하지 않고 던진다), 소유자가 닫히는 순간(`atClose`) 취소한다. 실행은 진행 중인 획득이라 정리가
+ * 그 끝을 확인 시한(`stopTimeoutMs`) 안에서 확인한 뒤에야 폴더를 지운다: 본문이 결과를 받기 전에 실패해도 실행이 쓰던 폴더를 끝나기 전에
+ * 지우지 않는다. 소유자의 확인 시한은 취소 뒤 실행이 끝나기까지의 상한 합(트리 실행이면 `tree-limits-support.ts`의 `treeRunEndMs`)보다
+ * 커야 한다: 작으면 실행이 원인과 함께 끝나기 전에 정리가 확인을 포기한다.
+ *
+ * 실행의 거절은 "얻지 못함"이 아니라 "끝을 확인하지 못함"이다(트리 실행은 트리의 끝을 확인한 뒤에만 돌려주고, 확인하지 못하면 던진다).
+ * 그래서 실행이 거절했으면, 시험이 그 거절을 받았든 아니든, 정리가 실행의 실패를 원인으로 실패하고 폴더를 남긴다. 오류 종류로 가르지
+ * 않는다. 시험이 받은 예상 밖 거절은 시험의 실패와 정리의 실패로 두 번 보인다(버리지 않는 쪽). 일부러 끝을 확인하지 못하게 한 실행(가짜
+ * 실행기)의 시험은 그 실행의 끝을 실제로 확인하는 단계(`endConfirmedBy`: 실행이 띄운 프로그램을 쥔 holder의 정리 등)를 넘긴다. 소유자가
+ * 그 단계를 실행보다 먼저 맡고, 정리가 실행의 끝을 확인한 뒤에 그 단계를 돌린다. 그때는 본문이 기다려 받은 실행의 거절 대신 그 단계의
+ * 결과가 끝을 정한다: 실패하면 정리가 알리고 폴더를 남긴다. 본문이 받지 못한 거절(정리의 취소로 끝난 실행의 거절)은 그 단계를 넘겼어도
+ * 정리가 원인과 함께 알린다. 정리가 실행의 끝을 기다리다 시한으로 멈춘 뒤에 실행이 거절하면, 그 원인은 소유자의 늦은 실패 자리로 한 번
+ * 드러난다(#270 PR 5a 외부 리뷰 3회차 STD-1-R3).
+ *
+ * 결과와 실패는 돌려준 Promise를 곧바로 기다려 받는다. 소유자의 `within`으로 감싸지 않는다(형이 막는다): 거절은 정리가 이미 알린다.
+ */
+export function acquireRun<T>(
+  owner: {
+    acquire: Acquire;
+    atClose: (end: () => void) => void;
+    own: (
+      step: (deadline: Deadline) => Promise<unknown>,
+      what?: string
+    ) => void;
+  },
+  run: (signal: AbortSignal) => Promise<T>,
+  what: string,
+  {
+    endConfirmedBy,
+  }: { endConfirmedBy?: (deadline: Deadline) => Promise<unknown> } = {}
+): Promise<T> {
+  const cancel = new AbortController();
+  let closed = false;
+  // 닫는 순간 취소한다. 닫힌 소유자는 여기서 던지므로 실행을 시작하지 않는다.
+  owner.atClose(() => {
+    closed = true;
+    cancel.abort();
+  });
+  // 끝을 확인하는 단계는 실행보다 먼저 맡긴다(같은 소유자, 실행 전): 다른 소유자의 단계나 실행 뒤에 맡긴 단계는 넘길 수 없다. 그 단계는
+  // 정리의 첫 단계가 실행의 끝을 확인한 뒤에 돈다(진행 중인 획득의 끝을 확인한 뒤에 놓기를 돌린다).
+  if (endConfirmedBy) owner.own(endConfirmedBy, `the end of ${what}`);
+  const running = owner.acquire(
+    () => run(cancel.signal),
+    "ends by itself",
+    what
+  );
+  // 거절이 소유자가 닫히기 전에 났는가(본문이 그 실행을 기다리던 중). 닫힌 뒤의 거절은 정리의 취소로 끝난 것이라 본문이 받지 못했다.
+  let rejectedWhileOpen = false;
+  running.then(
+    () => undefined,
+    () => {
+      rejectedWhileOpen = !closed;
+    }
+  );
+  // 실행의 끝을 판정하는 단계. 정리는 진행 중인 획득(이 실행)의 끝을 확인 시한 안에서 확인한 뒤에 놓기를 돌리므로 대개 실행은 이미
+  // 끝나 있다. 확인하지 못했으면(정리는 이미 그 이유로 실패했다) 이 단계의 기한 안에서 더 기다리고, 그 기한도 지나면 기한이 그 이유로
+  // 실패한다. 그 뒤에 실행이 거절하면 기한이 그 원인을 소유자의 늦은 실패 자리로 한 번 드러낸다(`withinDeadline`, 기한 뒤의 실패를
+  // 버리지 않음). 거절은 끝을 확인하지 못한 것이라 원인과 함께 실패로 센다. 끝을 확인하는 단계를 넘겼고 본문이 기다려 받은 거절이면
+  // 끝은 그 단계가 정한다. 그 단계를 넘겼어도 본문이 받지 못한 거절(닫힌 뒤의 거절)은 아무도 받지 않았으므로 알린다.
+  owner.own((deadline) => {
+    // 본문이 기다려 받은 거절이고 끝을 확인하는 단계를 넘겼으면 끝은 그 단계가 정한다. 이때 실행은 이미 끝났다(아직 돌면 그 거절은
+    // 닫힌 뒤에 나므로 본문이 받지 못한다).
+    if (endConfirmedBy && rejectedWhileOpen) return Promise.resolve();
+    return deadline.within(
+      running.then(
+        () => undefined,
+        (failure: unknown) => {
+          throw new Error(`${what} did not confirm its end`, {
+            cause: failure,
+          });
+        }
+      ),
+      `${what} to end`
+    );
+  }, `judging the end of ${what}`);
+  return running;
 }
 
 /**

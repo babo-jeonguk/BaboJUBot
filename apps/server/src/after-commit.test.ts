@@ -142,7 +142,7 @@ describe("applyAfterCommit when an effect fails", () => {
     "kick worker",
     "kick waiting for fake",
     "kick waiting for fake-2",
-  ];
+  ] as const;
 
   it.each([
     ["publish", "publish 5", "publishing events 5"],

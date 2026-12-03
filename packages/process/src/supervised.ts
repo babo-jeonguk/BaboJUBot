@@ -222,11 +222,13 @@ export function readSupervisorLine(
 }
 
 /** 실행기가 시작 응답(`ok`·`failed`·`not-started`)을 쓸 때까지의 상한. 실행기는 프로그램을 띄운 직후 답한다. */
-const supervisorStartLimitMs = 10_000;
+export const supervisorStartLimitMs = 10_000;
 /** 실행기가 끄기를 받고 트리가 끝났다고 답할 때까지의 상한(유예 뒤). 실행기가 마지막 신호 뒤 끝을 기다리는 10초에 여유를 둔다. */
 export const supervisorStopLimitMs = 20_000;
 /** 실행기가 끝나거나 대표의 끝이 전달되기를 기다리는 상한. 트리가 끝나 출력이 닫히기를 기다리는 상한도 같다. */
 export const endLimitMs = 10_000;
+/** 끄기에서 SIGTERM 뒤 트리가 스스로 끝나기를 기다리는 기본 유예. 실행기의 기본 유예(`protocol.rs` `DEFAULT_GRACE`)와 같다. */
+export const stopGraceMs = 2000;
 
 const windows = () => process.platform === "win32";
 
@@ -748,7 +750,7 @@ export function superviseTree(
     },
     stop: (stopOptions) => {
       if (!stopping) {
-        stopping = stopTree(stopOptions?.graceMs ?? 2000);
+        stopping = stopTree(stopOptions?.graceMs ?? stopGraceMs);
         // 부른 쪽이 결과를 받는다. 끄기를 먼저 시작하고 결과는 나중에 받는 쪽(제품의 정리)도 있어 처리되지 않은 거부로 두지 않는다.
         void settled(stopping);
       }

@@ -31,6 +31,8 @@ export const testFiles = [
   `packages/runtime/src/{testing,runtime-contract}.${codeFormats}`,
   `packages/runtime/src/providers/{test-folders,*-support}.${codeFormats}`,
   `packages/process/src/{testing,test-cleanup,test-connect,test-folders,*-support}.${codeFormats}`,
+  // 시험이 따로 띄우는 안쪽 vitest 실행(설정과 `*.check.*`, 예: driven-end-run/).
+  "packages/process/src/*-run/**",
   `packages/db/src/{testing,test-cluster}.${codeFormats}`,
 ];
 

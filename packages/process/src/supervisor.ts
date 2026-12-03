@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
   resolvedCommand,
   superviseTree,
+  stopGraceMs,
   supervisorStopLimitMs,
   TreeStopFailure,
   windowsLaunch,
@@ -25,7 +26,8 @@ export { supervisorProtocol } from "./supervised.ts";
  * (`pnpm --filter @babojubot/process run build`). 실행 파일은 Git에 넣지 않는다.
  */
 
-const trialLimitMs = 15_000;
+/** 준비의 시험 실행 전체(띄우기부터 끄기의 답까지)의 시한. */
+export const trialLimitMs = 15_000;
 const windows = () => process.platform === "win32";
 
 /**
@@ -73,9 +75,6 @@ export function supervisorProblem() {
   return supervisor.ok ? undefined : supervisor.reason;
 }
 
-/** 정리만 청한 실행기의 유예: 서버가 사라져 통로가 끊길 때와 같은 기본 유예(`protocol.rs` `DEFAULT_GRACE`)다. */
-const cleanGraceMs = 2000;
-
 /**
  * 재시작 복구(#268 PR 2): 실행 시도의 서버와 실행기가 함께 죽었으면, 그 실행 시도의 표식(`lease`)을 가진 프로그램과 기록한
  * 프로세스(`recorded`: 그 실행 시도의 실행기, 감독 실행기 전의 기록은 프로그램 대표)를 실행기로 찾아 끈다. 실행기는 프로그램을 띄우지
@@ -117,7 +116,8 @@ export async function cleanThroughSupervisor({
     lease ?? "",
     { inherited: {}, clean: { since, recorded } }
   );
-  await answered(cleanGraceMs + supervisorStopLimitMs);
+  // 정리만 청한 실행기는 기본 유예(`stopGraceMs`, 실행기의 `DEFAULT_GRACE`)로 끈다.
+  await answered(stopGraceMs + supervisorStopLimitMs);
 }
 
 /** 프로그램을 실행기로 띄우는 방법. */

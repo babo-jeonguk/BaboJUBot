@@ -1,14 +1,40 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { removeFolder } from "./remove-folder.ts";
 import path from "node:path";
-import { expect, it, onTestFinished, vi } from "vitest";
-import { testFolders } from "./test-folders.ts";
+import { fileURLToPath } from "node:url";
+import { afterEach, expect, it, vi } from "vitest";
+import { runTree } from "./launch.ts";
+import { drivenTestFolders, testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
-import { awaitedLater } from "./test-cleanup.ts";
+import { acquireRun, awaitedLater } from "./test-cleanup.ts";
+import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
+
+/** 시험이 남긴 폴더를 맡는 파일 소유자. */
+const outer = testFolders();
+
+/** vitest 명령 파일과 따로 실행하는 시험(driven-end-run/)의 설정. */
+const vitestCli = path.join(
+  path.dirname(createRequire(import.meta.url).resolve("vitest/package.json")),
+  "vitest.mjs"
+);
+const drivenEndConfig = fileURLToPath(
+  new URL("./driven-end-run/vitest.config.ts", import.meta.url)
+);
+/** 따로 실행하는 vitest가 끝나기를 기다리는 상한. 넘기면 트리를 끄고 그 이유(`stopped`)와 출력을 남긴다. */
+const drivenEndLimitMs = 40_000;
+/**
+ * 따로 실행하는 vitest와 그것이 쓰는 폴더의 소유자. 실행은 폴더보다 뒤에 얻어 정리가 실행을 먼저 끄고 그 끝을 확인한 뒤에 폴더를
+ * 지운다. 확인 시한은 끄기 뒤 실행이 끝나기까지의 상한 합(`treeRunEndMs`)보다 크다.
+ */
+const runs = testFolders(afterEach, {
+  stopTimeoutMs: treeRunEndMs + outerMarginMs,
+});
 
 // 정리가 폴더 지우기를 부른 순서를 남긴다. 지우기는 그대로 한다.
 const removals = vi.hoisted(() => [] as string[]);
@@ -46,25 +72,101 @@ vi.mock("node:fs/promises", async (original) => {
   return { ...actual, mkdtemp, default: { ...actual, mkdtemp } };
 });
 
-// 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. hook을 바꿔 끼워 정리를 시험이 직접 부른다. 본문이 정리를 부르기 전에
-// 실패해도 얻은 것이 남지 않게, 같은 정리를 그 시험의 끝에도 건다(이미 돈 정리는 맡은 것이 없어 다시 돌아도 아무것도 하지 않는다).
-function folders(options?: {
-  stopTimeoutMs?: number;
-  removeTimeoutMs?: number;
-}) {
-  let cleanup!: () => Promise<void>;
-  const made = testFolders((run) => {
-    cleanup = run;
-  }, options);
-  onTestFinished(() => cleanup());
-  return { ...made, cleanup: () => cleanup() };
-}
+// 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. 정리를 시험이 직접 부른다(`drivenTestFolders`).
+
+// 정리를 시험이 직접 부르는 소유자도, 본문이 정리를 부르지 않고 끝나면 같은 정리가 그 시험의 끝에 돈다. 그 정리를 받는 쪽은 러너다
+// (다른 소유자의 놓기로 맡기면 모으는 정리 사슬이 그 놓기의 기한 아래에 놓인다). 시험 끝의 정리는 그 시험이 끝난 뒤에야 보이므로,
+// 그런 시험 하나(driven-end-run/)를 따로 실행하고 이 시험이 그 실행의 결과와 놓기가 남긴 흔적을 본다(CODING_STANDARDS.md#격리).
+// 앞 시험의 놓기가 describe의 배열에 넣고 다음 시험이 그 배열을 단언하던 모양은 뒤 시험만 돌리면 결함 없이 실패했다(#270 PR 5a 외부
+// 리뷰 1회차 STD-1).
+it(
+  "runs the cleanup of an owner the test drives when a test ends without calling it",
+  async () => {
+    const folder = await runs.make("driven-end-");
+    const report = path.join(folder, "report.json");
+    const trace = path.join(folder, "released");
+    // 실행은 상한(`drivenEndLimitMs`)과 그 뒤 끄기의 상한 합(`treeRunEndMs`) 안에서 스스로 끝난다(`runTree`).
+    const run = await acquireRun(
+      runs,
+      (signal) =>
+        runTree({
+          command: [
+            process.execPath,
+            vitestCli,
+            "run",
+            "--config",
+            drivenEndConfig,
+          ],
+          args: [],
+          cwd: path.dirname(drivenEndConfig),
+          env: {
+            PATH: process.env.PATH,
+            SystemRoot: process.env.SystemRoot,
+            DRIVEN_END_REPORT: report,
+            DRIVEN_END_TRACE: trace,
+          },
+          limitMs: drivenEndLimitMs,
+          signal,
+          maxOutputBytes: 1_000_000,
+          overflow: "truncate",
+        }),
+      "the separate vitest run"
+    );
+    const output = run.started
+      ? `${run.stdout.toString()}${run.stderr.toString()}`
+      : run.reason;
+    expect(run, output).toMatchObject({ started: true, code: 0 });
+    const result = JSON.parse(await readFile(report, "utf8")) as {
+      testResults: { assertionResults: { title: string; status: string }[] }[];
+    };
+    expect(
+      result.testResults.flatMap(({ assertionResults }) =>
+        assertionResults.map(({ title, status }) => ({ title, status }))
+      ),
+      output
+    ).toEqual([
+      { title: "leaves its cleanup uncalled in the body", status: "passed" },
+    ]);
+    expect(await readFile(trace, "utf8"), output).toBe("held");
+  },
+  drivenEndLimitMs + treeRunEndMs + outerMarginMs
+);
+
+// 본문이 정리를 부른 뒤 끝나기 전에 실패하면 시험 끝의 정리가 다시 불린다. 그 정리는 진행 중인 정리가 끝날 때까지 기다린다: 바로
+// 끝나면 시험이 끝난 뒤에도 앞 정리가 돌아, 그 실패가 다른 시험에 붙었다. 앞 정리의 결과는 그것을 부른 쪽이 받는다.
+// 놓기는 늦게 얻은 것부터 차례로 돈다. 끝나지 않는 놓기는 소유자의 놓기 기한(50 ms)에서 끊기고, 그 뒤에야 먼저 얻은 것의 놓기가
+// 돈다. 다시 부른 정리가 끝났을 때 그 놓기가 이미 돌았으면 앞 정리가 마지막 놓기를 마칠 때까지 기다린 것이다(이 소유자는 폴더를
+// 얻지 않아 놓기 뒤의 폴더 지우기 단계는 비어 있다). 시험이 여는 문을 두지 않아, 본문이 먼저
+// 실패해도 정리는 그 기한에서 끝난다.
+it("makes a later call of its cleanup wait for the cleanup already running", async () => {
+  const test = drivenTestFolders({ stopTimeoutMs: 50 });
+  const releasedLast = vi.fn();
+  await test.acquire(
+    async () => "released last",
+    async () => {
+      releasedLast();
+    },
+    "the value released last"
+  );
+  await test.acquire(
+    async () => "held",
+    () => new Promise<never>(() => {}),
+    "the held value"
+  );
+  const first = awaitedLater(test.cleanup());
+  await test.cleanup();
+  expect(releasedLast).toHaveBeenCalledOnce();
+  await expect(first).rejects.toThrow(
+    "the held value did not stop within 50 ms"
+  );
+});
 
 it("waits for what uses the folder to finish before removing it", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const root = await test.make("test-folders-");
   const order: string[] = [];
-  removals.length = 0;
+  // 이 시험의 지우기만 본다: 앞 시험들의 정리가 남긴 기록은 그대로 둔다.
+  const before = removals.length;
   // 맡긴 것은 시험이 풀어 줄 때까지 끝나지 않는다.
   let stopping!: () => void;
   const stopStarted = new Promise<void>((resolve) => (stopping = resolve));
@@ -76,20 +178,20 @@ it("waits for what uses the folder to finish before removing it", async () => {
     order.push(existsSync(root) ? "stopped with folder" : "folder gone");
   });
   const cleaning = awaitedLater(test.cleanup());
-  await stopStarted;
+  await within(stopStarted, 5_000, "the stop did not begin");
   // 멈춤이 끝나지 않은 동안에는 지우기를 부르지 않는다.
-  expect(removals).toEqual([]);
+  expect(removals.slice(before)).toEqual([]);
   finish();
   await cleaning;
   expect(order).toEqual(["stopped with folder"]);
-  expect(removals).toEqual([root]);
+  expect(removals.slice(before)).toEqual([root]);
   expect(existsSync(root)).toBe(false);
 });
 
 it("keeps the folder and reports the failure when something using it does not stop", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  onTestFinished(() => removeFolder(root));
+  outer.adopt(root);
   test.own(async () => {
     throw new Error("did not stop");
   });
@@ -98,7 +200,7 @@ it("keeps the folder and reports the failure when something using it does not st
 });
 
 it("stops a program still running in the folder and waits until it has ended and closed its output", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const root = await test.make("test-folders-");
   await writeFile(path.join(root, "a.txt"), "");
   const child = test.ownChild(() =>
@@ -107,7 +209,7 @@ it("stops a program still running in the folder and waits until it has ended and
       stdio: ["ignore", "pipe", "pipe"],
     })
   );
-  await new Promise((resolve) => child.once("spawn", resolve));
+  await within(once(child, "spawn"), 10_000, "the program did not start");
   await test.cleanup();
   expect(child.signalCode ?? child.exitCode).not.toBeNull();
   expect(child.stdout!.destroyed && child.stderr!.destroyed).toBe(true);
@@ -115,12 +217,12 @@ it("stops a program still running in the folder and waits until it has ended and
 });
 
 it("counts a program that already ended as stopped", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const root = await test.make("test-folders-");
   const child = test.ownChild(() =>
     spawn(process.execPath, ["-e", ""], { cwd: root, stdio: "pipe" })
   );
-  await new Promise((resolve) => child.once("close", resolve));
+  await within(once(child, "close"), 10_000, "the program did not close");
   await test.cleanup();
   expect(existsSync(root)).toBe(false);
 });
@@ -128,7 +230,7 @@ it("counts a program that already ended as stopped", async () => {
 // 정리의 첫 동기 단계는 자기를 닫고 맡은 호출 무장을 끝내는 것이다(시험 자원의 공용 소유 계약). 무장의 끝 표시는 정리가 무엇을
 // 기다리기 전에 선다.
 it("ends the call armings it owns as the first synchronous step of its cleanup", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const order: string[] = [];
   test.own(async () => {
     order.push("stopped");
@@ -144,7 +246,7 @@ it("ends the call armings it owns as the first synchronous step of its cleanup",
 
 // 정리가 시작된 뒤 맡기는 것은 그 정리가 보지 못한다. 받지 않고 던진다.
 it("refuses what is handed to it once its cleanup began", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const cleaning = test.cleanup();
   expect(() => test.own(async () => {})).toThrow(
     "the test folders were already cleaned up"
@@ -164,7 +266,7 @@ it("refuses what is handed to it once its cleanup began", async () => {
 // 획득 입구 하나(`acquire(start, release)`): 등록이 먼저이고, 닫혔으면 시작하지 않는다. 정리는 진행 중인 획득의 끝을 상한 안에서
 // 확인하고, 얻은 것만 놓는다(쓰는 것을 모두 놓은 뒤에만 폴더를 지운다). 끝을 확인하지 못하면 아무것도 지우지 않고 실패한다.
 it("does not start an acquisition or a program once its cleanup began", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const cleaning = test.cleanup();
   const started: string[] = [];
   expect(() =>
@@ -186,7 +288,7 @@ it("does not start an acquisition or a program once its cleanup began", async ()
 });
 
 it("registers an acquisition before starting it, so a cleanup that begins meanwhile waits for it and releases it", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const gate = Promise.withResolvers<string>();
   const released: string[] = [];
   let cleaning: Promise<void> | undefined;
@@ -206,7 +308,7 @@ it("registers an acquisition before starting it, so a cleanup that begins meanwh
 });
 
 it("releases only what was acquired, after its acquisition ended", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const gate = Promise.withResolvers<string>();
   const released: string[] = [];
   const release = async (acquired: string) => {
@@ -229,7 +331,7 @@ it("releases only what was acquired, after its acquisition ended", async () => {
 // 제품이 동기로 받는 것(트리·프로그램)은 획득 입구가 그 값을 그대로 돌려준다(Promise로 감싸면 경계 대역이 제품에 돌려줄 값을 잃는다).
 // 시작이 던지면 등록한 획득은 얻지 못한 것으로 끝나고 그 실패를 그대로 던진다.
 it("hands back what a synchronous start returned, releases it, and throws what a synchronous start threw", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const released: { name: string }[] = [];
   const tree = { name: "tree" };
   const got = test.acquire(
@@ -253,7 +355,7 @@ it("hands back what a synchronous start returned, releases it, and throws what a
 
 // 놓을 것 없이 끝나기만 하면 되는 것(제품 호출)은 `"ends by itself"`로 맡긴다: 정리는 그 끝을 확인한 뒤에만 폴더를 지운다.
 it("waits for an acquisition that ends by itself before removing the folders", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const root = await test.make("test-folders-");
   const call = Promise.withResolvers<string>();
   const order: string[] = [];
@@ -276,19 +378,13 @@ it("waits for an acquisition that ends by itself before removing the folders", a
 // 획득이 시작한 일은 그 획득의 회차에 묶인다. 앞 시험의 획득이 남긴 늦은 일이 다음 시험이 새로 연 회차에 등록되면, 끝난 시험의 것이
 // 다음 시험에서 뜨고 그 시험의 정리 결과를 흐린다. 그래서 닫힌 회차의 늦은 획득은 새 회차가 열렸어도 시작하지 않고 던진다.
 it("refuses a late acquisition from a closed round's work even after a new round opened", async () => {
-  let cleanup!: () => Promise<void>;
   let reopen!: () => void;
-  const test = testFolders(
-    (run) => {
-      cleanup = run;
+  const test = drivenTestFolders({
+    reopen: (open) => {
+      reopen = open;
     },
-    {
-      reopen: (open) => {
-        reopen = open;
-      },
-    }
-  );
-  onTestFinished(() => cleanup());
+  });
+  const cleanup = test.cleanup;
   const gate = Promise.withResolvers<void>();
   const started: string[] = [];
   const late = awaitedLater(
@@ -316,9 +412,9 @@ it("refuses a late acquisition from a closed round's work even after a new round
 // 닫는 순간 부르는 끝(`atClose`) 하나가 던져도 정리는 멈추지 않는다. 나머지 끝을 부르고 얻은 것을 놓은 뒤, 그 실패로 실패하고
 // 폴더는 남긴다.
 it("keeps cleaning when an end called at close throws, then fails with it and keeps the folders", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  onTestFinished(() => removeFolder(root));
+  outer.adopt(root);
   const ended: string[] = [];
   const released: string[] = [];
   test.atClose(() => {
@@ -342,7 +438,7 @@ it("keeps cleaning when an end called at close throws, then fails with it and ke
 // 얻은 값이 폴더가 아니어도(임시 cluster의 설정처럼 폴더 여럿을 담은 값) 그 폴더들은 `removeFolders`로 맡긴다: 정리는 쓰는 것을 모두
 // 놓은 것을 확인한 뒤에만 지운다. 함수 놓기로 지우면 확인하지 못한 것이 있어도 지워진다.
 it("removes the folders an acquisition names only after everything it owns ended", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const order: string[] = [];
   const cluster = await test.acquire(
     async () => {
@@ -366,9 +462,9 @@ it("removes the folders an acquisition names only after everything it owns ended
 });
 
 it("keeps every folder, releases nothing it did not see acquired, and fails when an acquisition does not end in time", async () => {
-  const test = folders({ stopTimeoutMs: 1, removeTimeoutMs: 10_000 });
+  const test = drivenTestFolders({ stopTimeoutMs: 1, removeTimeoutMs: 10_000 });
   const root = await test.make("test-folders-");
-  onTestFinished(() => removeFolder(root));
+  outer.adopt(root);
   const gate = Promise.withResolvers<string>();
   const released: string[] = [];
   const acquiring = awaitedLater(
@@ -389,9 +485,9 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
 });
 
 it("releases what uses the folders before removing them, and keeps the folders when a release fails", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  onTestFinished(() => removeFolder(root));
+  outer.adopt(root);
   const order: string[] = [];
   await test.acquire(
     async () => "first",
@@ -414,9 +510,9 @@ it("releases what uses the folders before removing them, and keeps the folders w
 // 놓기 하나는 소유자가 주는 기한 하나 안에서 끝난다. 놓기 안의 차례 대기는 그 기한을 나눠 쓰므로 그 합이 바깥 상한을 넘지 못하고,
 // 시한이 지나면 그때 기다리던 단계를 밝혀 실패한다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
 it("gives each release one deadline that its stages share, and names the stage still waiting when it passes", async () => {
-  const test = folders({ stopTimeoutMs: 50 });
+  const test = drivenTestFolders({ stopTimeoutMs: 50 });
   const root = await test.make("test-folders-");
-  onTestFinished(() => removeFolder(root));
+  outer.adopt(root);
   const stages: string[] = [];
   test.own(async (deadline) => {
     await deadline.within(Promise.resolve(), "the first stage");
@@ -432,7 +528,7 @@ it("gives each release one deadline that its stages share, and names the stage s
 
 // "remove folder"는 폴더 경로를 얻는 획득만 받는다. 다른 값을 문자열로 바꿔 지우지 않는다(외부 리뷰 4회차 권고 A).
 it("takes a folder removal only for an acquisition that yields a folder path", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   // @ts-expect-error -- 경로가 아닌 값의 획득은 폴더 지우기로 놓을 수 없다.
   await test.acquire(async () => 123, "remove folder");
   // 형을 우회해도 경로로 바꿔 지우지 않고, 지우지 못한 것으로 정리가 실패한다.
@@ -444,7 +540,7 @@ it("takes a folder removal only for an acquisition that yields a folder path", a
 // 만들기의 끝을 정리가 시한 안에 확인하지 못하면 그 정리는 이미 실패를 알렸다. 그 뒤에 끝난 폴더는 어느 정리도 가져가지 않고 남긴다
 // (그 폴더를 쓰는 시험 몸이 아직 돌 수 있다).
 it("leaves a folder whose making ended only after its cleanup gave up on it", async () => {
-  const test = folders({ stopTimeoutMs: 1, removeTimeoutMs: 10_000 });
+  const test = drivenTestFolders({ stopTimeoutMs: 1, removeTimeoutMs: 10_000 });
   const at = path.join(tmpdir(), `test-folders-late-${randomUUID()}-`);
   const reached = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<void>();
@@ -457,26 +553,26 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   making.hold = hold;
   // 붙잡은 만들기를 풀고, 정리가 남긴 늦은 폴더를 지우는 일은 한 정리 단계에서 차례로 한다(다른 정리의 등록 순서에 기대지 않는다).
   const leftover: { made?: Promise<string> } = {};
-  onTestFinished(async () => {
+  outer.own(async (deadline) => {
     making.hold = undefined;
     gate.resolve();
     if (leftover.made)
       await removeFolder(
-        await within(leftover.made, 10_000, "the late test folder was not made")
+        await deadline.within(leftover.made, "the late test folder to be made")
       );
-  });
+  }, "the held folder making");
   const made = awaitedLater(test.make(path.basename(at), tmpdir()));
   leftover.made = made;
-  await reached.promise;
+  await within(reached.promise, 5_000, "the folder making was not held");
   expect(hold.held).toEqual([at]);
   await expect(test.cleanup()).rejects.toThrow(
     "a test resource being acquired did not end"
   );
   gate.resolve();
   const late = await made;
-  removals.length = 0;
+  const before = removals.length;
   await test.cleanup();
-  expect(removals).toEqual([]);
+  expect(removals.slice(before)).toEqual([]);
   expect(existsSync(late)).toBe(true);
 });
 
@@ -484,7 +580,7 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
 // `within`은 그 기다림을 넷째 인수로 받아 같은 표시를 하고, 정리가 원인과 함께 알린다(#286 PR 3b-3b-2 외부 리뷰 5회차 변경분 점검:
 // 붙잡아 두었다가 나중에 기다리는 준비).
 it("reports an acquisition's failure that came after a bounded wait derived from it", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   const gate = Promise.withResolvers<void>();
   const failure = new Error("the held work failed");
   const work = test.acquire(
@@ -505,9 +601,8 @@ it("reports an acquisition's failure that came after a bounded wait derived from
     )
   ).rejects.toThrow("the held work was not held within 50 ms");
   gate.resolve();
-  await expect(
-    within(test.cleanup(), 5_000, "the cleanup did not end")
-  ).rejects.toMatchObject({
+  // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
+  await expect(test.cleanup()).rejects.toMatchObject({
     message: "the held work failed after the wait for it timed out",
     cause: failure,
   });
@@ -515,10 +610,96 @@ it("reports an acquisition's failure that came after a bounded wait derived from
 
 // 이 소유자가 얻지 않은 Promise는 기다리지 않고 거절한다(표시할 획득이 없으면 상한 뒤의 실패를 알릴 곳이 없다).
 it("refuses to wait on a promise that is not one of its acquisitions", async () => {
-  const test = folders();
+  const test = drivenTestFolders();
   await expect(
+    // @ts-expect-error -- 소유자의 상한 있는 기다림은 그 소유자의 획득만 받는다.
     test.within(Promise.resolve(1), 50, "the stray promise did not end")
   ).rejects.toThrow(
     "the stray promise did not end: the awaited promise is not an acquisition of these test folders"
+  );
+});
+
+// 소유자 정리는 단계마다 제 상한(획득 확인 시한, 놓기마다의 기한, 폴더 지우기 시한)이 있어 끝이 그 합으로 정해진다. 러너의 hook 시한이
+// 그 위를 감싸면 시한이 먼저 끝나 사슬이 모은 실패가 사라진다(#270 PR 5 감독 결정: 소유자 정리는 러너 시한 밖).
+it("registers its cleanup with no runner limit, since each stage of it has its own", () => {
+  const timeouts: (number | undefined)[] = [];
+  testFolders((_cleanup: () => Promise<void>, timeout?: number) => {
+    timeouts.push(timeout);
+  });
+  expect(timeouts).toEqual([0]);
+});
+
+// 놓기가 기한을 넘기면 정리는 그 기한 오류로 실패하고, 계속 도는 놓기의 뒤 실패는 원인과 함께 늦은 실패 자리로 드러낸다(버리지 않는다).
+it("reports a release that fails after its deadline passed as a late failure", async () => {
+  const late = Promise.withResolvers<Error>();
+  const reported = awaitedLater(late.promise);
+  const test = drivenTestFolders({
+    stopTimeoutMs: 50,
+    lateFailure: late.resolve,
+  });
+  const stopping = Promise.withResolvers<never>();
+  const stopped = awaitedLater(stopping.promise);
+  await test.acquire(
+    async () => "a slow resource",
+    () => stopped,
+    "the slow resource"
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    "the slow resource did not stop within 50 ms"
+  );
+  const failure = new Error("stopping failed late");
+  stopping.reject(failure);
+  await expect(
+    within(reported, 5_000, "the late failure was not reported")
+  ).resolves.toMatchObject({ cause: failure });
+}, 10_000);
+
+// 시험 중간에 놓아야 하는 자원(포트 비우기, 닫힘 뒤의 동작 보기)은 그 획득의 놓기를 지금 한 번 돌린다. 정리는 놓기를 다시 돌리지 않고 같은
+// 실행의 결과를 받는다. 자리마다 "한 번만 닫기"를 손으로 짜면 같은 모양이 파일마다 복사됐다(#270 PR 5).
+it("ends an acquisition once when the test asks, and its cleanup receives that same end", async () => {
+  const test = drivenTestFolders();
+  const releases: string[] = [];
+  const server = test.acquire(
+    async () => "a server",
+    async (value) => {
+      releases.push(value);
+    },
+    "the server"
+  );
+  const child = test.acquire(
+    () => ({ name: "a program" }),
+    async (value) => {
+      releases.push(value.name);
+    },
+    "the program"
+  );
+  await server;
+  await test.end(server);
+  await test.end(child);
+  await test.end(server);
+  expect(releases).toEqual(["a server", "a program"]);
+  await test.cleanup();
+  expect(releases).toEqual(["a server", "a program"]);
+});
+
+it("hands its cleanup the failure of an end the test asked for", async () => {
+  const test = drivenTestFolders();
+  const failure = new Error("the close failed");
+  const server = test.acquire(
+    async () => "a server",
+    async () => {
+      throw failure;
+    },
+    "the server"
+  );
+  await server;
+  await expect(test.end(server)).rejects.toBe(failure);
+  await expect(test.cleanup()).rejects.toBe(failure);
+});
+
+it("refuses to end what is not one of its acquisitions", async () => {
+  const test = drivenTestFolders();
+  await expect(test.end({})).rejects.toThrow(
+    "the value to end is not an acquisition of these test folders"
   );
 });

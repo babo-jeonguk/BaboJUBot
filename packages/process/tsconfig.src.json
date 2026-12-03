@@ -8,6 +8,7 @@
     "src/test-cleanup.*",
     "src/test-connect.*",
     "src/test-folders.*",
-    "src/*-support.*"
+    "src/*-support.*",
+    "src/*-run/**/*"
   ]
 }

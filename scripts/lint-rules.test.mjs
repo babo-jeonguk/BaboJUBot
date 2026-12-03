@@ -40,14 +40,14 @@ const reportedAs = async (code, filePath, rules, expected, label) => {
 const times = (count, id) => Array.from({ length: count }, () => id);
 
 /** 시험 코드로 보는 자리들. 규칙은 이 모든 자리에 걸려야 한다. */
-const testPlaces = [
+const testPlaces = Object.freeze([
   "apps/server/test/lint-sample.test.ts",
   "apps/server/test/lint-sample-support.ts",
   // src 안과 E2E는 타입 정보로 검사하므로(TypeScript 프로젝트에 든 파일만) 있는 파일 자리를 빌린다.
   "apps/web/e2e/support/organization.ts",
   "packages/db/src/client.test.ts",
   "scripts/lint-sample.test.mjs",
-];
+]);
 
 const folderRemovals = {
   "rm with recursive": `import { rm } from "node:fs/promises";\nawait rm("dir", { recursive: true, force: true });\n`,
@@ -1572,7 +1572,7 @@ const closeErrorRules = ["tests/no-ignored-close-error"];
 const typedPlaces = testPlaces.filter((place) => place.endsWith(".ts"));
 
 test("test code may not fulfil a Promise with the error of a Node server's close", async () => {
-  /** @type {Record<string, [string, string[], number?]>} */
+  /** @type {Record<string, [string, readonly string[], number?]>} */
   const shapes = {
     // 열리지 않았거나 이미 닫힌 서버면 오류 객체로 이행한다.
     "resolve given to close": [
@@ -1796,6 +1796,67 @@ test("test code may not pass state from one test to another", async () => {
         assert.match(message.message, /beforeEach·fixture/, shape);
         assert.match(message.message, /CODING_STANDARDS\.md#격리/);
       }
+});
+
+// 시험 밖 그릇(배열·객체·`new`)의 내용을 한 시험이 바꾸고 다른 시험이 읽는 것도 넘겨받은 상태다. 대입이 아니라 내용 바꾸기라 앞 규칙이
+// 놓쳤다: 한 시험의 놓기 콜백이 describe의 배열에 넣고 다음 시험이 그 배열을 단언해, 뒤 시험만 이름으로 돌리면 결함 없이 실패했다
+// (#270 PR 5a 외부 리뷰 1회차 STD-1). 바꾸는지는 메서드 이름으로 가르지 않는다: 그릇과 그 속성의 메서드 부르기, 속성 대입·증감·지우기는
+// 모두 바꾼 것으로 보고, 읽기 전용으로 만든 그릇(`Object.freeze`·`as const`)의 메서드만 읽기로 안다.
+test("test code may not read an outer container whose contents another test changes", async () => {
+  const changed = {
+    "an array a test's callback adds to": `const released = [];\ntest("leaves", async () => {\n  await owner.acquire(async () => "held", async (value) => {\n    released.push(value);\n  });\n});\ntest("checks", () => {\n  expect(released).toEqual(["held"]);\n});\n`,
+    "a describe-level array": `describe("owner", () => {\n  const released = [];\n  it("leaves", () => {\n    released.push("held");\n  });\n  it("checks", () => {\n    expect(released).toEqual(["held"]);\n  });\n});\n`,
+    "a property a test sets": `const state = { last: undefined };\ntest("sets", () => {\n  state.last = 1;\n});\ntest("reads", () => {\n  expect(state.last).toBe(1);\n});\n`,
+    "a property a test counts up": `const state = { calls: 0 };\ntest("counts", () => {\n  state.calls++;\n});\ntest("reads", () => {\n  expect(state.calls).toBe(1);\n});\n`,
+    "a property a test deletes": `const state = { last: 1 };\ntest("deletes", () => {\n  delete state.last;\n});\ntest("reads", () => {\n  expect(state.last).toBeUndefined();\n});\n`,
+    "a map a test fills": `const seen = new Map();\ntest("fills", () => {\n  seen.set("a", 1);\n});\ntest("reads", () => {\n  expect(seen.size).toBe(1);\n});\n`,
+    // 얕게 얼린 그릇의 속성은 얼지 않았다.
+    // 얼려도 Map·Set의 안 상태는 바뀐다: `new`로 만든 그릇은 얼려도 읽기 전용이 아니다.
+    "a frozen map": `const seen = Object.freeze(new Map());\ntest("fills", () => {\n  seen.set("a", 1);\n});\ntest("reads", () => {\n  expect(seen.size).toBe(1);\n});\n`,
+    // 구조 분해·반복의 대입 대상도 속성 대입이다.
+    "a property a destructuring sets": `const state = { last: 0 };\ntest("sets", () => {\n  [state.last] = [1];\n});\ntest("reads", () => {\n  expect(state.last).toBe(1);\n});\n`,
+    "a property an object pattern sets": `const state = { last: 0 };\ntest("sets", () => {\n  ({ value: state.last } = { value: 1 });\n});\ntest("reads", () => {\n  expect(state.last).toBe(1);\n});\n`,
+    "a property a loop sets": `const state = { last: 0 };\ntest("sets", () => {\n  for (state.last of [1, 2]) use(state.last);\n});\ntest("reads", () => {\n  expect(state.last).toBe(2);\n});\n`,
+    "a map inside a frozen object": `const seen = Object.freeze({ all: new Map() });\ntest("fills", () => {\n  seen.all.set("a", 1);\n});\ntest("reads", () => {\n  expect(seen.all.size).toBe(1);\n});\n`,
+  };
+  for (const [shape, code] of Object.entries(changed))
+    for (const place of testPlaces) {
+      const [message] = await reportedAs(
+        code,
+        place,
+        stateRules,
+        [["tests/no-state-between-tests", "shared"]],
+        `${place}: ${shape}`
+      );
+      assert.match(message.message, /바꾼 값/, shape);
+    }
+  const allowed = [
+    // 그릇을 바꾸고 읽는 시험이 하나뿐이다.
+    `const seen = [];\ntest("a", () => {\n  seen.push(1);\n  expect(seen).toEqual([1]);\n});\ntest("b", () => {\n  expect(1).toBe(1);\n});\n`,
+    // 얼린 표를 여러 시험이 읽는다(메서드도 읽기).
+    `const places = Object.freeze(["a", "b"]);\ntest("a", () => {\n  for (const place of places.filter(Boolean)) use(place);\n});\ntest("b", () => {\n  use(places.map(String), places.length);\n});\n`,
+    // 그릇을 값으로 넘기고 읽기만 한다(넘겨받은 함수가 하는 일은 따라가지 않는다).
+    `const options = { cwd: "." };\ntest("a", () => run(options));\ntest("b", () => {\n  for (const key of Object.keys(options)) use(key, options.cwd);\n  use([...Object.values(options)]);\n});\n`,
+    // 시험마다 도는 hook이 새 그릇을 대입한다.
+    `let calls = [];\nbeforeEach(() => {\n  calls = [];\n});\ntest("a", () => {\n  calls.push(1);\n});\ntest("b", () => {\n  expect(calls).toEqual([]);\n});\n`,
+    // 함수가 돌려준 값(소유자·도움 객체)은 그 상태를 만든 함수가 정한다.
+    `const folders = testFolders();\ntest("a", async () => {\n  await folders.make("a-");\n});\ntest("b", async () => {\n  await folders.make("b-");\n});\n`,
+  ];
+  for (const code of allowed)
+    for (const place of testPlaces)
+      assert.deepEqual(await lint(code, place, stateRules), [], code);
+  // 형 표기(`x!`·`x as T`)를 거친 바꾸기도 같은 그릇을 바꾼다.
+  const typed = `const seen: string[] = [];\ntest("adds", () => {\n  seen!.push("a");\n  (seen as string[]).push("b");\n});\ntest("reads", () => {\n  expect(seen.length).toBe(2);\n});\n`;
+  for (const place of testPlaces.filter((p) => p.endsWith(".ts")))
+    assert.deepEqual(
+      await idsOf(typed, place, stateRules),
+      [["tests/no-state-between-tests", "shared"]],
+      place
+    );
+  // TypeScript의 읽기 전용 그릇(`as const`)도 메서드를 읽기로 안다.
+  const constTable = `const places = ["a", "b"] as const;\ntest("a", () => {\n  use(places.filter(Boolean));\n});\ntest("b", () => {\n  use(places.map(String));\n});\n`;
+  for (const place of testPlaces.filter((p) => p.endsWith(".ts")))
+    assert.deepEqual(await lint(constTable, place, stateRules), [], place);
 });
 
 test("test code may not share a value two tests set only when it is missing, or read a value before setting it", async () => {
@@ -2073,14 +2134,14 @@ const promiseRules = [
 ];
 
 // 타입 정보는 TypeScript 프로젝트에 든 파일에만 생기므로 있는 시험 파일 자리를 빌린다. 서버·화면·패키지·E2E.
-const promisePlaces = [
+const promisePlaces = Object.freeze([
   "apps/server/test/main.test.ts",
   "apps/web/src/live-refresh.test.ts",
   "packages/runtime/src/providers/process.test.ts",
   "packages/db/src/client.test.ts",
   "apps/web/e2e/home.spec.ts",
   "apps/web/e2e/support/organization.ts",
-];
+]);
 const isE2E = (place) => place.startsWith("apps/web/e2e/");
 // 러너마다 같은 모양을 쓴다. E2E는 Playwright, 나머지는 Vitest의 expect다.
 const promiseHead = (place) =>

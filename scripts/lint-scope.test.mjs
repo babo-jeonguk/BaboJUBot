@@ -33,7 +33,16 @@ const tseslint = require("typescript-eslint");
 const ts = require("typescript");
 
 /** vitest·Playwright가 기본으로 모으는 형식. */
-const runnerFormats = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
+const runnerFormats = Object.freeze([
+  "ts",
+  "tsx",
+  "mts",
+  "cts",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+]);
 /** 시험 파일·시험 도움이 놓이는 자리(확장자 앞까지). */
 const testPlaces = [
   "packages/core/src/sample.test",
@@ -41,6 +50,8 @@ const testPlaces = [
   "packages/runtime/src/providers/sample.test",
   "apps/server/test/sample.test",
   "apps/server/test/sample-support",
+  // 따로 실행하는 시험 묶음(설정과 그 시험)은 그 폴더째 시험 코드다.
+  "packages/process/src/sample-run/sample.check",
   "apps/web/src/sample.test",
   "apps/web/e2e/sample.spec",
   "apps/web/e2e/support/sample",
@@ -57,9 +68,10 @@ const runnerConfigPlaces = [
   "apps/server/vitest.sample.config",
   "apps/web/vitest.sample.config",
   "apps/web/playwright.sample.config",
+  "packages/process/src/sample-run/vitest.config",
 ];
 /** 제품 코드와 그 밖의 자리. lint 설정이 영역(패키지 경계·프로그램 띄우기·db·서버)마다 규칙을 거는 곳을 모두 담는다. */
-const productPlaces = [
+const productPlaces = Object.freeze([
   "packages/contracts/src/sample",
   "packages/core/src/sample",
   "packages/db/src/sample",
@@ -72,7 +84,7 @@ const productPlaces = [
   "apps/web/src/sample",
   "packages/runtime/test-fixtures/sample",
   "sample",
-];
+]);
 
 const rulesOf = async (file) =>
   (await eslint.calculateConfigForFile(file))?.rules ?? {};
