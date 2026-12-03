@@ -50,6 +50,8 @@ const testPlaces = [
   "packages/runtime/src/providers/sample.test",
   "apps/server/test/sample.test",
   "apps/server/test/sample-support",
+  // 따로 실행하는 시험 묶음(설정과 그 시험)은 그 폴더째 시험 코드다.
+  "packages/process/src/sample-run/sample.check",
   "apps/web/src/sample.test",
   "apps/web/e2e/sample.spec",
   "apps/web/e2e/support/sample",
@@ -66,6 +68,7 @@ const runnerConfigPlaces = [
   "apps/server/vitest.sample.config",
   "apps/web/vitest.sample.config",
   "apps/web/playwright.sample.config",
+  "packages/process/src/sample-run/vitest.config",
 ];
 /** 제품 코드와 그 밖의 자리. lint 설정이 영역(패키지 경계·프로그램 띄우기·db·서버)마다 규칙을 거는 곳을 모두 담는다. */
 const productPlaces = Object.freeze([
