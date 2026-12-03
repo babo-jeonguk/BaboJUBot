@@ -9,6 +9,6 @@
     "src/test-connect.*",
     "src/test-folders.*",
     "src/*-support.*",
-    "src/*.check.*"
+    "src/*-run/**/*"
   ]
 }

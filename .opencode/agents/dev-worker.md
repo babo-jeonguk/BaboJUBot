@@ -55,11 +55,12 @@ permissions:
     resource: "*packages/process/src/*-support.*"
     effect: deny
   - action: edit
-    resource: "*packages/process/src/*.check.*"
-    effect: deny
-  - action: edit
     resource: "*packages/process/src/*/*"
     effect: allow
+  # 안쪽 vitest 실행 폴더(설정과 `*.check.*`)는 시험 코드다. 위 allow가 다시 연 하위 폴더 가운데 이것만 다시 막는다.
+  - action: edit
+    resource: "*packages/process/src/*-run/*"
+    effect: deny
   - action: edit
     resource: "*packages/db/src/testing.*"
     effect: deny

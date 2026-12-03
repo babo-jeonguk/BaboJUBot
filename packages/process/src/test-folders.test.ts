@@ -16,13 +16,13 @@ import { awaitedLater } from "./test-cleanup.ts";
 /** 시험이 남긴 폴더를 맡는 파일 소유자. */
 const outer = testFolders();
 
-/** vitest 명령 파일과 따로 실행하는 시험(driven-end.check.ts)의 설정. */
+/** vitest 명령 파일과 따로 실행하는 시험(driven-end-run/)의 설정. */
 const vitestCli = path.join(
   path.dirname(createRequire(import.meta.url).resolve("vitest/package.json")),
   "vitest.mjs"
 );
 const drivenEndConfig = fileURLToPath(
-  new URL("../vitest.driven-end.config.ts", import.meta.url)
+  new URL("./driven-end-run/vitest.config.ts", import.meta.url)
 );
 
 // 정리가 폴더 지우기를 부른 순서를 남긴다. 지우기는 그대로 한다.
@@ -65,7 +65,7 @@ vi.mock("node:fs/promises", async (original) => {
 
 // 정리를 시험이 직접 부르는 소유자도, 본문이 정리를 부르지 않고 끝나면 같은 정리가 그 시험의 끝에 돈다. 그 정리를 받는 쪽은 러너다
 // (다른 소유자의 놓기로 맡기면 모으는 정리 사슬이 그 놓기의 기한 아래에 놓인다). 시험 끝의 정리는 그 시험이 끝난 뒤에야 보이므로,
-// 그런 시험 하나(driven-end.check.ts)를 따로 실행하고 이 시험이 그 실행의 결과와 놓기가 남긴 흔적을 본다(CODING_STANDARDS.md#격리).
+// 그런 시험 하나(driven-end-run/)를 따로 실행하고 이 시험이 그 실행의 결과와 놓기가 남긴 흔적을 본다(CODING_STANDARDS.md#격리).
 // 앞 시험의 놓기가 describe의 배열에 넣고 다음 시험이 그 배열을 단언하던 모양은 뒤 시험만 돌리면 결함 없이 실패했다(#270 PR 5a 외부
 // 리뷰 1회차 STD-1).
 it("runs the cleanup of an owner the test drives when a test ends without calling it", async () => {
