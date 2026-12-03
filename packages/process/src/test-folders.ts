@@ -36,6 +36,9 @@ import {
  */
 type Hook = (cleanup: () => Promise<void>, timeout: number) => void;
 
+/** 소유자가 정리 단계마다 두는 기본 시한(`stopTimeoutMs`). */
+const defaultStopTimeoutMs = 10_000;
+
 /**
  * 시험 자원의 소유자. 시험 폴더를 만들고, 시험이 얻는 자원(폴더 안에서 도는 프로그램, 제품 호출, 소켓·서버, 호출 무장이 만든 폴더)을
  * 모두 같은 입구(`acquire(start, release)`)로 받아 정리까지 맡는다. 정리는 hook(기본: 시험마다) 하나 안의 사슬이며, 시험이 성공했든
@@ -59,16 +62,13 @@ type Hook = (cleanup: () => Promise<void>, timeout: number) => void;
  * 시험마다 정리하면(hook이 `afterEach`) 닫힌 정리 뒤 다음 시험이 시작할 때(`reopen`, 기본 `beforeEach`) 새로 연다. 다른 hook은 한 번
  * 닫으면 닫힌 채다.
  */
-/** 소유자가 정리 단계마다 두는 기본 시한(`stopTimeoutMs`). */
-const defaultStopTimeoutMs = 10_000;
-
 export function testFolders(hook?: Hook, options?: TestFoldersOptions) {
   return foldersConfirmingWith(within, hook, options);
 }
 
 /**
  * 정리가 진행 중인 획득의 끝을 확인하는 시한(`startMs`)을 재는 기다림. 공개 소유자는 실제 타이머의 `within`이고, 패키지 안 seam
- * (`drivenTestFoldersOn`)은 받은 시계의 `withinOn`이다. 이 기다림 말고는(놓기·지우기 기한, 본문의 상한 있는 기다림) 모두 실제 시간이다.
+ * (`drivenTestFoldersOn`)은 받은 시계의 `withinOn`이다(그 안쪽에 소유자 `stopTimeoutMs`의 실제 시간 상한). 이 기다림 말고는(놓기·지우기 기한, 본문의 상한 있는 기다림) 모두 실제 시간이다.
  */
 type ConfirmWithin = (
   promise: Promise<unknown>,
