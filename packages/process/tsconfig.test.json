@@ -8,6 +8,7 @@
     "src/test-connect.*",
     "src/test-folders.*",
     "src/*-support.*",
+    "src/*.check.*",
     "vitest.config.*",
     "vitest.*.config.*"
   ]

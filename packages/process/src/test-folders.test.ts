@@ -1,17 +1,29 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { removeFolder } from "./remove-folder.ts";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { fileURLToPath } from "node:url";
+import { expect, it, vi } from "vitest";
+import { runTree } from "./launch.ts";
 import { drivenTestFolders, testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 
 /** 시험이 남긴 폴더를 맡는 파일 소유자. */
 const outer = testFolders();
+
+/** vitest 명령 파일과 따로 실행하는 시험(driven-end.check.ts)의 설정. */
+const vitestCli = path.join(
+  path.dirname(createRequire(import.meta.url).resolve("vitest/package.json")),
+  "vitest.mjs"
+);
+const drivenEndConfig = fileURLToPath(
+  new URL("../vitest.driven-end.config.ts", import.meta.url)
+);
 
 // 정리가 폴더 지우기를 부른 순서를 남긴다. 지우기는 그대로 한다.
 const removals = vi.hoisted(() => [] as string[]);
@@ -52,52 +64,73 @@ vi.mock("node:fs/promises", async (original) => {
 // 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. 정리를 시험이 직접 부른다(`drivenTestFolders`).
 
 // 정리를 시험이 직접 부르는 소유자도, 본문이 정리를 부르지 않고 끝나면 같은 정리가 그 시험의 끝에 돈다. 그 정리를 받는 쪽은 러너다
-// (다른 소유자의 놓기로 맡기면 모으는 정리 사슬이 그 놓기의 기한 아래에 놓인다).
-describe("an owner whose cleanup the test drives", () => {
-  const released: string[] = [];
-  it("leaves its cleanup uncalled in the body", async () => {
-    const test = drivenTestFolders();
-    await test.acquire(
-      async () => "held",
-      async (value) => {
-        released.push(value);
-      },
-      "the held value"
-    );
+// (다른 소유자의 놓기로 맡기면 모으는 정리 사슬이 그 놓기의 기한 아래에 놓인다). 시험 끝의 정리는 그 시험이 끝난 뒤에야 보이므로,
+// 그런 시험 하나(driven-end.check.ts)를 따로 실행하고 이 시험이 그 실행의 결과와 놓기가 남긴 흔적을 본다(CODING_STANDARDS.md#격리).
+// 앞 시험의 놓기가 describe의 배열에 넣고 다음 시험이 그 배열을 단언하던 모양은 뒤 시험만 돌리면 결함 없이 실패했다(#270 PR 5a 외부
+// 리뷰 1회차 STD-1).
+it("runs the cleanup of an owner the test drives when a test ends without calling it", async () => {
+  const folder = await outer.make("driven-end-");
+  const report = path.join(folder, "report.json");
+  const trace = path.join(folder, "released");
+  const run = await runTree({
+    command: [process.execPath, vitestCli, "run", "--config", drivenEndConfig],
+    args: [],
+    cwd: path.dirname(drivenEndConfig),
+    env: {
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      DRIVEN_END_REPORT: report,
+      DRIVEN_END_TRACE: trace,
+    },
+    // 안쪽 실행의 끝을 기다리는 상한. 넘기면 트리를 끄고 그 이유(`stopped`)와 출력을 남긴다.
+    limitMs: 40_000,
+    maxOutputBytes: 1_000_000,
+    overflow: "truncate",
   });
-  it("had that cleanup run when the earlier test ended", () => {
-    expect(released).toEqual(["held"]);
-  });
+  const output = run.started
+    ? `${run.stdout.toString()}${run.stderr.toString()}`
+    : run.reason;
+  expect(run, output).toMatchObject({ started: true, code: 0 });
+  const result = JSON.parse(await readFile(report, "utf8")) as {
+    testResults: { assertionResults: { title: string; status: string }[] }[];
+  };
+  expect(
+    result.testResults.flatMap(({ assertionResults }) =>
+      assertionResults.map(({ title, status }) => ({ title, status }))
+    ),
+    output
+  ).toEqual([
+    { title: "leaves its cleanup uncalled in the body", status: "passed" },
+  ]);
+  expect(await readFile(trace, "utf8"), output).toBe("held");
+}, 60_000);
 
-  // 본문이 정리를 부른 뒤 끝나기 전에 실패하면 시험 끝의 정리가 다시 불린다. 그 정리는 진행 중인 정리가 끝날 때까지 기다린다: 바로
-  // 끝나면 시험이 끝난 뒤에도 앞 정리가 돌아, 그 실패가 다른 시험에 붙었다. 앞 정리의 결과는 그것을 부른 쪽이 받는다.
-  it("makes a later call of its cleanup wait for the cleanup already running", async () => {
-    const test = drivenTestFolders();
-    const gate = Promise.withResolvers<void>();
-    const releasing = Promise.withResolvers<void>();
-    await test.acquire(
-      async () => "held",
-      async () => {
-        releasing.resolve();
-        await gate.promise;
-      },
-      "the held value"
-    );
-    const first = awaitedLater(test.cleanup());
-    await releasing.promise;
-    const later = { ended: false };
-    const second = awaitedLater(
-      test.cleanup().then(() => {
-        later.ended = true;
-      })
-    );
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(later.ended).toBe(false);
-    gate.resolve();
-    await first;
-    await second;
-    expect(later.ended).toBe(true);
-  });
+// 본문이 정리를 부른 뒤 끝나기 전에 실패하면 시험 끝의 정리가 다시 불린다. 그 정리는 진행 중인 정리가 끝날 때까지 기다린다: 바로
+// 끝나면 시험이 끝난 뒤에도 앞 정리가 돌아, 그 실패가 다른 시험에 붙었다. 앞 정리의 결과는 그것을 부른 쪽이 받는다.
+// 놓기는 늦게 얻은 것부터 차례로 돈다. 끝나지 않는 놓기는 소유자의 놓기 기한(50 ms)에서 끊기고, 그 뒤에야 먼저 얻은 것의 놓기가
+// 돈다. 다시 부른 정리가 끝났을 때 그 놓기가 이미 돌았으면 앞 정리의 끝까지 기다린 것이다. 시험이 여는 문을 두지 않아, 본문이 먼저
+// 실패해도 정리는 그 기한에서 끝난다.
+it("makes a later call of its cleanup wait for the cleanup already running", async () => {
+  const test = drivenTestFolders({ stopTimeoutMs: 50 });
+  const releasedLast = vi.fn();
+  await test.acquire(
+    async () => "released last",
+    async () => {
+      releasedLast();
+    },
+    "the value released last"
+  );
+  await test.acquire(
+    async () => "held",
+    () => new Promise<never>(() => {}),
+    "the held value"
+  );
+  const first = awaitedLater(test.cleanup());
+  await test.cleanup();
+  expect(releasedLast).toHaveBeenCalledOnce();
+  await expect(first).rejects.toThrow(
+    "the held value did not stop within 50 ms"
+  );
 });
 
 it("waits for what uses the folder to finish before removing it", async () => {
