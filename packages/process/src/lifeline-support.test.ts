@@ -9,49 +9,34 @@ import {
   acquireListener,
   awaitedLater,
 } from "./test-cleanup.ts";
+import { GatedListen } from "./gated-listen-support.ts";
 import { drivenTestFolders, testFolders } from "./test-folders.ts";
 
 /** 이 파일의 시험 자원 소유자. 시험마다 정리한다. */
 const folders = testFolders();
 
 /**
- * 다음에 만드는 net 서버의 듣기를 시험이 열 때까지 미루는 무장. 시험이 `hold`를 걸면 대역은 서버를 만드는 순간 그것을 가져가고, 듣기를
- * 청받으면 `hold(open, server)`를 불러 듣기 시작을 시험에 맡긴다. 공용 prototype·전역은 바꾸지 않고 하위 클래스 인스턴스를 만든다.
+ * 다음에 만드는 net 서버로 시험이 만든 서버(`next`)를 돌려주는 무장. lifelines 서버는 인수 없이 만들므로 대역은 인수를 받으면 던진다.
+ * 듣기를 미루는 것은 그 서버(`GatedListen`)가 맡는다. 공용 prototype·전역은 바꾸지 않는다.
  */
 const gating = vi.hoisted(() => ({
-  hold: undefined as
-    ((open: () => void, server: import("node:net").Server) => void) | undefined,
+  next: undefined as import("node:net").Server | undefined,
 }));
 vi.mock("node:net", async (original) => {
   const actual = await original<typeof import("node:net")>();
-  type Hold = (open: () => void, server: import("node:net").Server) => void;
-  class GatedListen extends actual.Server {
-    readonly #hold: Hold;
-    constructor(hold: Hold) {
-      super();
-      this.#hold = hold;
-    }
-    override listen(...args: unknown[]): this {
-      this.#hold(
-        () =>
-          super.listen(
-            ...(args as Parameters<import("node:net").Server["listen"]>)
-          ),
-        this
-      );
-      return this;
-    }
-  }
   const createServer = ((...args: Parameters<typeof actual.createServer>) => {
-    const hold = gating.hold;
-    gating.hold = undefined;
-    return hold ? new GatedListen(hold) : actual.createServer(...args);
+    const next = gating.next;
+    gating.next = undefined;
+    if (!next) return actual.createServer(...args);
+    if (args.length)
+      throw new Error("the armed server is made without arguments");
+    return next;
   }) as typeof actual.createServer;
   return { ...actual, createServer, default: { ...actual, createServer } };
 });
 beforeEach(() => {
   folders.own(async () => {
-    gating.hold = undefined;
+    gating.next = undefined;
   }, "disarming the gated listen");
 });
 
@@ -114,15 +99,15 @@ test("closing the lifelines also closes a connection that never sent its name", 
 // `listen(…, resolve)`로 기다려, 상한이 끝난 순간 듣지 않은 서버는 닫지 않고 던졌고 그 뒤에 들은 서버가 남았다(#270 PR 5 변경분 점검 F4).
 test("closes a lifeline server that began listening only after the wait for it ended", async () => {
   const owner = drivenTestFolders();
-  const hold = vi.fn<(open: () => void, server: net.Server) => void>();
-  gating.hold = hold;
+  const server = new GatedListen();
+  gating.next = server;
   await expect(acquireLifelines(owner, { listenMs: 50 })).rejects.toThrow(
     "the lifeline server did not start listening within 50 ms"
   );
-  expect(hold).toHaveBeenCalledOnce();
-  const [[open, server]] = hold.mock.calls as [[() => void, net.Server]];
+  // lifelines가 그 서버를 가져갔다. 듣기를 청받지 않았으면 열기가 던진다.
+  expect(gating.next).toBeUndefined();
   const listening = once(server, "listening");
-  open();
+  server.open();
   await within(listening, 5_000, "the late server did not start listening");
   await owner.cleanup();
   expect(server.listening).toBe(false);

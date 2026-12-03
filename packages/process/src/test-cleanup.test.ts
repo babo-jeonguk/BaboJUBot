@@ -17,6 +17,7 @@ import {
   acquireClosable,
   acquireRun,
 } from "./test-cleanup.ts";
+import { GatedListen } from "./gated-listen-support.ts";
 import { drivenTestFolders, testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
@@ -789,22 +790,6 @@ describe("ownedListener", () => {
     });
   });
 });
-
-/** 듣기를 시험이 열 때까지(`open`) 미루는 서버. 시험이 만들어 인자로 넘기는 인스턴스다(공용 prototype·전역을 바꾸지 않는다). */
-class GatedListen extends net.Server {
-  private asked: Parameters<net.Server["listen"]> | undefined;
-
-  override listen(...args: unknown[]): this {
-    this.asked = args as Parameters<net.Server["listen"]>;
-    return this;
-  }
-
-  open() {
-    if (!this.asked)
-      throw new Error("the gated server was not asked to listen");
-    super.listen(...this.asked);
-  }
-}
 
 // 시험이 만든 소켓·요청은 소유자의 획득 입구로 얻는다: 만든 순간부터 닫힘을 듣고, 놓기는 끊은 뒤 닫힘을 소유자가 준 기한 안에서 확인한다.
 // own 함수를 받던 옛 도움(`ownedClosable`)은 이미 시작한 자원을 받아 등록이 늦을 수 있었다(#270 PR 5).
