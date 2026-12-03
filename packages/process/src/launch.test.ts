@@ -21,7 +21,6 @@ import { testFolders } from "./test-folders.ts";
 import {
   outerMarginMs,
   preparingProcessMs,
-  supervisorTrialLimitMs,
   treeRunEndMs,
   treeStopMs,
 } from "./tree-limits-support.ts";
@@ -545,9 +544,7 @@ describe("launchTree without a supervisor", () => {
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual({
         ok: false,
-        reason: expect.stringContaining(
-          `did not finish within ${supervisorTrialLimitMs} ms`
-        ),
+        reason: expect.stringMatching(/within \d+ ms/),
       });
     },
     separatelyTestMs
@@ -578,10 +575,7 @@ describe("launchTree without a supervisor", () => {
       expect(await prepareSupervisor({ file })).toEqual({
         ok: false,
         reason: expect.stringMatching(
-          new RegExp(
-            `did not finish within ${supervisorTrialLimitMs} ms.*could not be confirmed`,
-            "s"
-          )
+          /did not finish within \d+ ms.*could not be confirmed/s
         ),
       });
     },

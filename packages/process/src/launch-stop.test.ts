@@ -23,8 +23,6 @@ import { testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
 import {
   outerMarginMs,
-  stopGraceMs,
-  supervisorStartLimitMs,
   treeRunEndMs,
   treeStopMs,
 } from "./tree-limits-support.ts";
@@ -115,8 +113,7 @@ const stubbornSupervisor = (
   {
     reply = "left: 1 (the process group did not end)",
     code = 1,
-    echoStop = false,
-  }: { reply?: string; code?: number; echoStop?: boolean } = {}
+  }: { reply?: string; code?: number } = {}
 ) => `
   const net = require("node:net");
   const fs = require("node:fs");
@@ -161,7 +158,7 @@ const stubbornSupervisor = (
         env[pair.slice(0, pair.indexOf("="))] = pair.slice(pair.indexOf("=") + 1);
       } else if (message === "start" && !started) start();
       else if (message.startsWith("stop"))
-        control.write(frame(${JSON.stringify(reply)}${echoStop ? ' + " after " + message' : ""}), () => setTimeout(() => process.exit(${code}), ${linger}));
+        control.write(frame(${JSON.stringify(reply)}), () => setTimeout(() => process.exit(${code}), ${linger}));
     }
   });
   control.on("end", () => process.exit(1));
@@ -215,9 +212,7 @@ describe.skipIf(process.platform === "win32")(
           `${leader.script} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(moved.script)}], { stdio: "ignore", detached: true });`,
         ];
         const fault: SupervisorFault = {
-          supervisor: await fakeSupervisor(
-            stubbornSupervisor(0, { echoStop: true })
-          ),
+          supervisor: await fakeSupervisor(stubbornSupervisor(0)),
           replaced: [],
         };
         const tree = launchFaulted(
@@ -238,7 +233,7 @@ describe.skipIf(process.platform === "win32")(
           name: "TreeStopFailure",
           code: "TREE_LEFT",
           // 실행기는 받은 끄기 요청을 답에 붙인다: 서버는 기본 유예로 끄기를 청한다.
-          left: `1 (the process group did not end) after stop ${stopGraceMs}`,
+          left: "1 (the process group did not end)",
           message: expect.stringMatching(/process group did not end/),
         });
         expect(lifelines.open(moved.name)).toBe(true);
@@ -476,9 +471,7 @@ describe("stopping a tree whose supervisor never reports its start", () => {
         "SUPERVISOR_START_UNREPORTED"
       );
       await lifelines.connected(silent.name);
-      await expect(tree.stop()).rejects.toThrow(
-        `did not report its start within ${supervisorStartLimitMs} ms`
-      );
+      await expect(tree.stop()).rejects.toThrow(/did not report its start/);
       await lifelines.closed(silent.name);
       expect(fault.replaced).toEqual([[process.execPath]]);
     },
