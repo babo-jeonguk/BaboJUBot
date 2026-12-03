@@ -759,6 +759,95 @@ it("gives a release its own deadline instead of the owner's", async () => {
   );
 }, 5_000);
 
+// 확인 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다(#315 외부 리뷰 1회차 STD-3). 정리는 모든 획득의 확인을 함께 기다리므로, 시한이
+// 짧은 획득의 확인을 포기한 뒤에도 다른 획득을 기다린다. 그 사이 늦게 끝난 획득을 다시 읽어, 확인하지 못한 것을 놓거나 그 거절을 판정했다.
+// 두 시험의 차례: 느린 가짜의 응답 타이머(50 ms, 획득에서)와 빠른 획득의 확인 타이머(1 ms, 정리를 부를 때)를 같은 차례에 건다. 같은
+// 차례에 건 Node 타이머는 끝 시각 순서로 울리므로 빠른 획득의 확인 포기가 먼저이고, 느린 가짜는 응답하며 빠른 획득을 그제야 끝낸다.
+
+/** 50 ms 뒤에 응답하는 느린 시작. 응답하는 그때 `settle`로 다른 획득을 끝낸다. */
+const slowStartSettling = (settle: () => void) => () =>
+  new Promise<string>((resolve) => {
+    setTimeout(() => {
+      settle();
+      resolve("the slow resource");
+    }, 50);
+  });
+
+it("does not release an acquisition that ended only after its confirmation gave up, while the cleanup waited for another", async () => {
+  const test = drivenTestFolders({ stopTimeoutMs: 10_000 });
+  const quick = Promise.withResolvers<string>();
+  const released: string[] = [];
+  const late = awaitedLater(
+    test.acquire(
+      () => quick.promise,
+      async (value) => {
+        released.push(value);
+      },
+      "the quick start",
+      { startMs: 1 }
+    )
+  );
+  const slow = awaitedLater(
+    test.acquire(
+      slowStartSettling(() => quick.resolve("the quick resource")),
+      async () => undefined,
+      "the slow start"
+    )
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    "the acquisition of the quick start did not end within 1 ms"
+  );
+  expect(await late).toBe("the quick resource");
+  expect(await slow).toBe("the slow resource");
+  expect(released).toEqual([]);
+}, 5_000);
+
+it("does not judge a start that failed only after its confirmation gave up, and reports that failure late", async () => {
+  const late = Promise.withResolvers<Error>();
+  const reported = awaitedLater(late.promise);
+  const test = drivenTestFolders({
+    stopTimeoutMs: 10_000,
+    lateFailure: late.resolve,
+  });
+  const quick = Promise.withResolvers<string>();
+  const quickStart = awaitedLater(quick.promise);
+  const failure = new Error("the quick start failed late");
+  const judged: unknown[] = [];
+  const started = awaitedLater(
+    test.acquire(
+      () => quickStart,
+      async () => undefined,
+      "the quick start",
+      {
+        startMs: 1,
+        failedStart: async (rejected) => {
+          judged.push(rejected);
+        },
+      }
+    )
+  );
+  const slow = awaitedLater(
+    test.acquire(
+      slowStartSettling(() => quick.reject(failure)),
+      async () => undefined,
+      "the slow start"
+    )
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    "the acquisition of the quick start did not end within 1 ms"
+  );
+  await expect(quickStart).rejects.toBe(failure);
+  await expect(started).rejects.toBe(failure);
+  expect(await slow).toBe("the slow resource");
+  expect(
+    await within(reported, 2_000, "the late start failure was not reported")
+  ).toMatchObject({
+    message: "the quick start failed after the cleanup stopped waiting for it",
+    cause: failure,
+  });
+  expect(judged).toEqual([]);
+}, 5_000);
+
 // 확인 뒤 놓기(`whenEnded`, #270 PR 5b). 다른 자원이 쓰는 것(시험 DB)을 지우는 일은 그것을 쓰는 것이 모두 멈춘 것을 확인한 뒤에만 한다.
 // 함수 놓기는 앞 놓기가 실패해도 돌므로(쓰는 서버를 끄지 못했어도 DB를 지웠다), 지우기는 폴더 지우기와 같은 조건에서 돈다.
 
