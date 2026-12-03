@@ -154,9 +154,15 @@ export async function withinDeadline<T>(
     timer = realSetTimeout(() => {
       const names = stages
         .filter(({ waiting }) => waiting)
-        .map(({ stage, progress }) =>
-          progress ? `${stage}: ${progress()}` : stage
-        )
+        .map(({ stage, progress }) => {
+          if (!progress) return stage;
+          // 진행을 읽지 못해도 기한은 선다(읽기의 실패는 그 단계의 설명에 남긴다).
+          try {
+            return `${stage}: ${progress()}`;
+          } catch (error) {
+            return `${stage}: its progress could not be read: ${error instanceof Error ? error.message : String(error)}`;
+          }
+        })
         .join("; ");
       passed = new Error(
         `${what} within ${ms} ms${names ? ` (${names})` : ""}`

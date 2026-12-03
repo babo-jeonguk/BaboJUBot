@@ -211,8 +211,10 @@ export function testFolders(
           (failure: unknown) => ({ failure })
         );
         if (failed === undefined) return undefined;
+        // 기한이 지난 뒤의 거절은 판정할 자리가 없다: 그대로 던져 원인과 함께 늦은 실패로 드러낸다.
+        if (!entry.failedRelease || deadline.remainingMs() === 0)
+          throw failed.failure;
         released = failed;
-        if (!entry.failedRelease) throw failed.failure;
         await entry.failedRelease(failed.failure, value, deadline);
         return { judged: failed.failure };
       },
