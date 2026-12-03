@@ -1036,6 +1036,44 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
   });
 }, 10_000);
 
+// 기한이 지난 뒤에 거절한 놓기는 판정할 자리가 없다(판정의 기한도 지났다). 그 거절은 원인과 함께 늦은 실패로 드러낸다: 판정이 그 거절을
+// 받아 끝난 것으로 바꾸면 기한 뒤의 실패가 사라졌다.
+it("reports a release that fails after its deadline, even when it has a judgement", async () => {
+  const late = new EventEmitter();
+  const reported = awaitedLater(once(late, "reported"));
+  const test = drivenTestFolders({
+    lateFailure: (failure) => late.emit("reported", failure),
+  });
+  const failing = new EventEmitter();
+  const failure = new Error("the stop failed late");
+  const judged: unknown[] = [];
+  await test.acquire(
+    async () => "the cluster",
+    async () => {
+      await once(failing, "fail");
+      throw failure;
+    },
+    "the cluster",
+    {
+      releaseMs: 50,
+      failedRelease: async (rejected) => {
+        judged.push(rejected);
+      },
+    }
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    "the cluster did not stop within 50 ms"
+  );
+  failing.emit("fail");
+  const [reportedFailure] = await within(
+    reported,
+    5_000,
+    "the late release failure was not reported"
+  );
+  expect(reportedFailure).toMatchObject({ cause: failure });
+  expect(judged).toEqual([]);
+}, 10_000);
+
 // 놓기가 거절됐을 때의 판정(`failedRelease`, #270 PR 5b). 끄기가 일부러 주입한 실패로 끝나는 시험은 그 끝을 다른 길(닫힌 연결 등)로
 // 확인한다. 확인하면 그 놓기는 끝난 것이라 뒤 지우기를 막지 않고, 본문이 청한 끝은 그 실패를 그대로 받는다.
 

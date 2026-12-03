@@ -106,6 +106,23 @@ describe("withinDeadline", () => {
     );
   }, 5_000);
 
+  // 단계가 알리는 진행이 기한에 읽히지 않아도 기한은 선다. 읽기가 던져 기한의 실패를 만들지 못하면, 기한이 지난 정리가 끝없이 기다렸다.
+  it("still ends at the deadline when a stage's progress cannot be read", async () => {
+    await expect(
+      withinDeadline(50, "the step did not end", async (deadline) => {
+        await deadline.within(new Promise<never>(() => {}), "the close", {
+          progress: () => {
+            throw new Error("the handle is gone");
+          },
+        });
+      })
+    ).rejects.toThrow(
+      new Error(
+        "the step did not end within 50 ms (the close: its progress could not be read: the handle is gone)"
+      )
+    );
+  }, 5_000);
+
   it("gives a stage begun after the deadline no time of its own", async () => {
     const expired = "the step did not end within 50 ms (the first stage)";
     // 기한 뒤에 시작한 둘째 대기의 단언. 단계는 기한이 지난 뒤에도 이어 돌므로, 시작한 순간 건 단언을 이것으로 넘겨받아 기다린다.
