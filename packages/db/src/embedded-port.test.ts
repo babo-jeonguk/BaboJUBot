@@ -79,10 +79,18 @@ describe("embedded Postgres port", () => {
       // 한 번 더 골랐을 수 있어 가운데는 정하지 않는다.
       expect(arming.picked[0]).toBe(taken.port);
       expect(arming.picked.at(-1)).toBe(cluster.port);
-      const { rows } = await withClient(
-        clusterUrl(cluster.port, "postgres"),
-        (client) =>
-          client.query<{ data_directory: string }>("show data_directory")
+      // 묻기는 소유자가 얻는다(상한이 먼저 끝나도 정리가 그 끝을 확인한다).
+      const { rows } = await folders.within(
+        folders.acquire(
+          () =>
+            withClient(clusterUrl(cluster.port, "postgres"), (client) =>
+              client.query<{ data_directory: string }>("show data_directory")
+            ),
+          "ends by itself",
+          "the question of its data directory"
+        ),
+        10_000,
+        "the cluster did not tell its data directory"
       );
       expect(fs.realpathSync(rows[0]!.data_directory)).toBe(
         fs.realpathSync(dataDir)

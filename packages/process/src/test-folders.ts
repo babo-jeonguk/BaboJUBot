@@ -177,8 +177,6 @@ export function testFolders(
     acquired.promise.then(
       (value) => {
         entry.outcome = { acquired: true, value };
-        if (typeof value === "object" && value !== null)
-          byValue.set(value, entry);
       },
       (failure: unknown) => {
         entry.outcome = { acquired: false, failure };

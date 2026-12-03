@@ -2,7 +2,7 @@
 // 뒤에만 지운다(확인 뒤 놓기). 연결을 닫지 못하면 지우지 않고 그 원인으로 실패한다. 정리를 시험이 부르고(`drivenTestFolders`) DB가
 // 남았는지는 시험 cluster의 관리 연결로 본다.
 import { sql } from "drizzle-orm";
-import { within } from "@babojubot/process/test-support";
+import type pg from "pg";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import { clusterUrl, withClient } from "./client.ts";
@@ -11,15 +11,37 @@ import { acquireTestDatabase, testClusterPort } from "./testing.ts";
 /** 시험이 남긴 DB와 붙잡은 질의를 맡는 파일 소유자. */
 const outer = testFolders();
 
-/** 시험 cluster에 그 이름의 DB가 있는가. */
-const exists = (name: string) =>
-  within(
-    withClient(clusterUrl(testClusterPort(), "postgres"), (client) =>
-      client.query("select 1 from pg_database where datname = $1", [name])
+/**
+ * 시험 cluster의 관리 연결로 묻는다. 묻기는 파일 소유자가 얻어(상한이 먼저 끝나도 정리가 그 끝을 확인한다) `limitMs` 안에서 기다린다.
+ */
+const askCluster = <R extends pg.QueryResultRow>(
+  text: string,
+  values: unknown[],
+  what: string,
+  limitMs = 10_000
+) =>
+  outer.within(
+    outer.acquire(
+      () =>
+        withClient(clusterUrl(testClusterPort(), "postgres"), (client) =>
+          client.query<R>(text, values)
+        ),
+      "ends by itself",
+      "a question to the test cluster"
     ),
-    10_000,
-    `the cluster did not tell whether database ${name} exists`
-  ).then(({ rowCount }) => rowCount === 1);
+    limitMs,
+    what
+  );
+
+/** 시험 cluster에 그 이름의 DB가 있는가. */
+const exists = async (name: string) =>
+  (
+    await askCluster(
+      "select 1 from pg_database where datname = $1",
+      [name],
+      `the cluster did not tell whether database ${name} exists`
+    )
+  ).rowCount === 1;
 
 /** 시험 DB의 이름(연결 주소의 경로). */
 const nameOf = (url: string) => new URL(url).pathname.slice(1);
@@ -28,7 +50,16 @@ it("drops the test database only after its connections closed", async () => {
   const test = drivenTestFolders();
   const database = await acquireTestDatabase(test);
   const name = nameOf(database.url);
-  await database.db.execute(sql`select 1`);
+  await outer.within(
+    // drizzle의 질의는 Promise가 아닌 thenable이라 async로 감싸 소유자가 그 획득을 알아보게 한다.
+    outer.acquire(
+      async () => database.db.execute(sql`select 1`),
+      "ends by itself",
+      "a query on the test database"
+    ),
+    10_000,
+    "the test database did not answer"
+  );
   expect(await exists(name)).toBe(true);
   await test.cleanup();
   expect(await exists(name)).toBe(false);
@@ -64,15 +95,11 @@ it("keeps the test database and reports why when its connections do not close", 
       await vi.waitUntil(
         async () =>
           (
-            await within(
-              withClient(clusterUrl(testClusterPort(), "postgres"), (client) =>
-                client.query<{ n: number }>(
-                  "select count(*)::int as n from pg_stat_activity where datname = $1 and query like 'select pg_sleep%' and state = 'active'",
-                  [name]
-                )
-              ),
-              10_000,
-              "the cluster did not tell whether the query holds a connection"
+            await askCluster<{ n: number }>(
+              "select count(*)::int as n from pg_stat_activity where datname = $1 and query like 'select pg_sleep%' and state = 'active'",
+              [name],
+              "the cluster did not tell whether the query holds a connection",
+              5_000
             )
           ).rows[0]!.n === 1,
         { timeout: 10_000, interval: 20 }
