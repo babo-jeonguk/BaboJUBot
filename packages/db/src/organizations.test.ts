@@ -17,6 +17,7 @@ import { findAgentInstructions } from "./harness.ts";
 import {
   acquireTestDatabase,
   databaseBefore,
+  databaseTestTimeoutMs,
   type OwnedTestDatabase,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
@@ -361,67 +362,71 @@ describe("agent names", () => {
     expect(await namesOf(orgId)).toEqual(["Research Lead", "Statistician"]);
   });
 
-  it("migration 0017 renames existing case-insensitive duplicates, keeping the oldest name", async () => {
-    // 0017 직전까지만 적용한 DB를 같은 cluster에 따로 만들어, 옛 모양의 행을 넣고 끝까지 올린다.
-    const { pool, migrateAll } = await databaseBefore(
-      owner,
-      "0017_agent_name_unique"
-    );
-    const orgA = randomUUID();
-    const orgB = randomUUID();
-    await pool.query(
-      `insert into organizations (id, name, goal, stage, created_at) values
-      ($1, 'A', '목표', 'researching', now()), ($2, 'B', '목표', 'researching', now())`,
-      [orgA, orgB]
-    );
-    // A: Lead를 "연구원 1"로 바꾼 뒤 팀을 승인해 겹친 이름, 대소문자만 다른 이름, 붙일 이름 " 2"를 이미 쓰는 이름.
-    // B: 다른 조직의 같은 이름은 그대로다.
-    const agentsOf = [
-      [orgA, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
-      [orgA, "worker", "연구원 1", "2026-01-02T00:00:00Z"],
-      [orgA, "worker", "연구원 2", "2026-01-02T00:00:00.001Z"],
-      [orgA, "worker", "Analyst", "2026-01-03T00:00:00Z"],
-      [orgA, "worker", "analyst", "2026-01-04T00:00:00Z"],
-      [orgA, "worker", "ANALYST", "2026-01-05T00:00:00Z"],
-      [orgA, "worker", "analyst 2", "2026-01-06T00:00:00Z"],
-      [orgB, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
-    ] as const;
-    for (const [org, role, agentName, at] of agentsOf)
-      await pool.query(
-        `insert into agents (id, organization_id, role, name, created_at) values ($1, $2, $3, $4, $5)`,
-        [randomUUID(), org, role, agentName, at]
+  it(
+    "migration 0017 renames existing case-insensitive duplicates, keeping the oldest name",
+    async () => {
+      // 0017 직전까지만 적용한 DB를 같은 cluster에 따로 만들어, 옛 모양의 행을 넣고 끝까지 올린다.
+      const { pool, migrateAll } = await databaseBefore(
+        owner,
+        "0017_agent_name_unique"
       );
+      const orgA = randomUUID();
+      const orgB = randomUUID();
+      await pool.query(
+        `insert into organizations (id, name, goal, stage, created_at) values
+      ($1, 'A', '목표', 'researching', now()), ($2, 'B', '목표', 'researching', now())`,
+        [orgA, orgB]
+      );
+      // A: Lead를 "연구원 1"로 바꾼 뒤 팀을 승인해 겹친 이름, 대소문자만 다른 이름, 붙일 이름 " 2"를 이미 쓰는 이름.
+      // B: 다른 조직의 같은 이름은 그대로다.
+      const agentsOf = [
+        [orgA, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
+        [orgA, "worker", "연구원 1", "2026-01-02T00:00:00Z"],
+        [orgA, "worker", "연구원 2", "2026-01-02T00:00:00.001Z"],
+        [orgA, "worker", "Analyst", "2026-01-03T00:00:00Z"],
+        [orgA, "worker", "analyst", "2026-01-04T00:00:00Z"],
+        [orgA, "worker", "ANALYST", "2026-01-05T00:00:00Z"],
+        [orgA, "worker", "analyst 2", "2026-01-06T00:00:00Z"],
+        [orgB, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
+      ] as const;
+      for (const [org, role, agentName, at] of agentsOf)
+        await pool.query(
+          `insert into agents (id, organization_id, role, name, created_at) values ($1, $2, $3, $4, $5)`,
+          [randomUUID(), org, role, agentName, at]
+        );
 
-    await migrateAll();
+      await migrateAll();
 
-    const { rows } = await pool.query<{
-      organization_id: string;
-      name: string;
-    }>(
-      `select organization_id, name from agents order by organization_id = $1 desc, created_at`,
-      [orgA]
-    );
-    expect(rows.map((r) => r.name)).toEqual([
-      "연구원 1",
-      "연구원 1 2",
-      "연구원 2",
-      "Analyst",
-      "analyst 3",
-      "ANALYST 4",
-      "analyst 2",
-      "연구원 1",
-    ]);
-    // migration 0021: 프로바이더 열 전에 생긴 에이전트는 가짜 프로바이더·기본 모델로 채워진다.
-    const { rows: providers } = await pool.query(
-      `select distinct provider, model from agents`
-    );
-    expect(providers).toEqual([{ provider: "fake", model: null }]);
-    // index가 생겨 이제 겹치는 이름을 받지 않는다.
-    await expect(
-      pool.query(
-        `insert into agents (id, organization_id, role, name, provider, created_at) values ($1, $2, 'worker', 'ANALYST', 'fake', now())`,
-        [randomUUID(), orgA]
-      )
-    ).rejects.toMatchObject({ code: "23505" });
-  });
+      const { rows } = await pool.query<{
+        organization_id: string;
+        name: string;
+      }>(
+        `select organization_id, name from agents order by organization_id = $1 desc, created_at`,
+        [orgA]
+      );
+      expect(rows.map((r) => r.name)).toEqual([
+        "연구원 1",
+        "연구원 1 2",
+        "연구원 2",
+        "Analyst",
+        "analyst 3",
+        "ANALYST 4",
+        "analyst 2",
+        "연구원 1",
+      ]);
+      // migration 0021: 프로바이더 열 전에 생긴 에이전트는 가짜 프로바이더·기본 모델로 채워진다.
+      const { rows: providers } = await pool.query(
+        `select distinct provider, model from agents`
+      );
+      expect(providers).toEqual([{ provider: "fake", model: null }]);
+      // index가 생겨 이제 겹치는 이름을 받지 않는다.
+      await expect(
+        pool.query(
+          `insert into agents (id, organization_id, role, name, provider, created_at) values ($1, $2, 'worker', 'ANALYST', 'fake', now())`,
+          [randomUUID(), orgA]
+        )
+      ).rejects.toMatchObject({ code: "23505" });
+    },
+    databaseTestTimeoutMs
+  );
 });

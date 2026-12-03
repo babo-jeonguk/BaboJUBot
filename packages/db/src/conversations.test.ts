@@ -29,6 +29,7 @@ import { conversations, organizations, wakes } from "./schema.ts";
 import {
   acquireTestDatabase,
   databaseBefore,
+  databaseTestTimeoutMs,
   type OwnedTestDatabase,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
@@ -311,87 +312,91 @@ describe("Lead conversations", () => {
 });
 
 describe("migration 0014_lead_conversations", () => {
-  it("gives every existing organization a default conversation holding its earlier messages", async () => {
-    const { pool, migrateAll } = await databaseBefore(
-      owner,
-      "0014_lead_conversations"
-    );
-    const orgA = randomUUID();
-    const orgB = randomUUID();
-    const leadA = randomUUID();
-    const leadB = randomUUID();
-    const messageA = randomUUID();
-    await pool.query(
-      `insert into organizations (id, name, stage, created_at) values
+  it(
+    "gives every existing organization a default conversation holding its earlier messages",
+    async () => {
+      const { pool, migrateAll } = await databaseBefore(
+        owner,
+        "0014_lead_conversations"
+      );
+      const orgA = randomUUID();
+      const orgB = randomUUID();
+      const leadA = randomUUID();
+      const leadB = randomUUID();
+      const messageA = randomUUID();
+      await pool.query(
+        `insert into organizations (id, name, stage, created_at) values
       ($1, 'A', 'goal_setting', now()), ($2, 'B', 'goal_setting', now())`,
-      [orgA, orgB]
-    );
-    await pool.query(
-      `insert into agents (id, organization_id, role, name, created_at) values
+        [orgA, orgB]
+      );
+      await pool.query(
+        `insert into agents (id, organization_id, role, name, created_at) values
       ($1, $2, 'lead', 'Research Lead', now()), ($3, $4, 'lead', 'Research Lead', now())`,
-      [leadA, orgA, leadB, orgB]
-    );
-    await pool.query(
-      `insert into messages (id, organization_id, agent_id, author, body, delivery, created_at)
-      values ($1, $2, $3, 'owner', '예전 메시지', 'next_run', now())`,
-      [messageA, orgA, leadA]
-    );
-    await pool.query(
-      `insert into events (organization_id, type, payload) values
-      ($1, 'message.created', $2)`,
-      [
-        orgA,
-        JSON.stringify({
-          messageId: messageA,
-          agentId: leadA,
-          author: "owner",
-          runId: null,
-        }),
-      ]
-    );
-
-    await migrateAll();
-
-    const { rows: created } = await pool.query<{
-      id: string;
-      organization_id: string;
-      title: string;
-      is_default: boolean;
-      read_message_seq: string | null;
-    }>(
-      `select id, organization_id, title, is_default, read_message_seq from conversations order by title, organization_id`
-    );
-    expect(created).toHaveLength(2);
-    expect(created.every((c) => c.is_default && c.title === "기본 대화")).toBe(
-      true
-    );
-    const defaultA = created.find((c) => c.organization_id === orgA)!;
-    const defaultB = created.find((c) => c.organization_id === orgB)!;
-    // 예전 메시지는 이미 본 것으로 두고, 메시지가 없던 조직은 본 위치가 없다.
-    expect(defaultA.read_message_seq).not.toBeNull();
-    expect(defaultB.read_message_seq).toBeNull();
-    const { rows: moved } = await pool.query(
-      `select conversation_id from messages where id = $1`,
-      [messageA]
-    );
-    expect(moved).toEqual([{ conversation_id: defaultA.id }]);
-    const { rows: events } = await pool.query(
-      `select payload from events where organization_id = $1 and type = 'message.created'`,
-      [orgA]
-    );
-    expect(events[0]!.payload).toMatchObject({
-      messageId: messageA,
-      conversationId: defaultA.id,
-    });
-    // 옮긴 뒤에는 대화 없는 메시지를 남길 수 없다.
-    await expect(
-      pool.query(
+        [leadA, orgA, leadB, orgB]
+      );
+      await pool.query(
         `insert into messages (id, organization_id, agent_id, author, body, delivery, created_at)
+      values ($1, $2, $3, 'owner', '예전 메시지', 'next_run', now())`,
+        [messageA, orgA, leadA]
+      );
+      await pool.query(
+        `insert into events (organization_id, type, payload) values
+      ($1, 'message.created', $2)`,
+        [
+          orgA,
+          JSON.stringify({
+            messageId: messageA,
+            agentId: leadA,
+            author: "owner",
+            runId: null,
+          }),
+        ]
+      );
+
+      await migrateAll();
+
+      const { rows: created } = await pool.query<{
+        id: string;
+        organization_id: string;
+        title: string;
+        is_default: boolean;
+        read_message_seq: string | null;
+      }>(
+        `select id, organization_id, title, is_default, read_message_seq from conversations order by title, organization_id`
+      );
+      expect(created).toHaveLength(2);
+      expect(
+        created.every((c) => c.is_default && c.title === "기본 대화")
+      ).toBe(true);
+      const defaultA = created.find((c) => c.organization_id === orgA)!;
+      const defaultB = created.find((c) => c.organization_id === orgB)!;
+      // 예전 메시지는 이미 본 것으로 두고, 메시지가 없던 조직은 본 위치가 없다.
+      expect(defaultA.read_message_seq).not.toBeNull();
+      expect(defaultB.read_message_seq).toBeNull();
+      const { rows: moved } = await pool.query(
+        `select conversation_id from messages where id = $1`,
+        [messageA]
+      );
+      expect(moved).toEqual([{ conversation_id: defaultA.id }]);
+      const { rows: events } = await pool.query(
+        `select payload from events where organization_id = $1 and type = 'message.created'`,
+        [orgA]
+      );
+      expect(events[0]!.payload).toMatchObject({
+        messageId: messageA,
+        conversationId: defaultA.id,
+      });
+      // 옮긴 뒤에는 대화 없는 메시지를 남길 수 없다.
+      await expect(
+        pool.query(
+          `insert into messages (id, organization_id, agent_id, author, body, delivery, created_at)
         values ($1, $2, $3, 'owner', 'x', 'next_run', now())`,
-        [randomUUID(), orgB, leadB]
-      )
-    ).rejects.toThrow();
-  });
+          [randomUUID(), orgB, leadB]
+        )
+      ).rejects.toThrow();
+    },
+    databaseTestTimeoutMs
+  );
 });
 
 // 대화는 Lead가 받은 순서다. 먼저 보냈어도 나중에 받은 사용자 메시지는 그사이 받은 메시지와 Lead 답장 뒤에 온다.

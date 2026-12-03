@@ -18,6 +18,7 @@ import {
   acquireEmbeddedCluster,
   acquireEmbeddedDatabase,
   acquireTestDatabase,
+  databaseTestTimeoutMs,
   embeddedReleaseMs,
   embeddedStartWaitMs,
   embeddedTestTimeoutMs,
@@ -678,6 +679,7 @@ describe("a Postgres left by a killed process", () => {
   // 거두지 않은 채(좀비) 남아 "살아 있음"으로 보일 수 있다. 연결은 주인이 죽으면 OS가 닫는다. 기록한 번호의 프로그램이 돌아도
   // 연결이 없으면 주인이 죽은 것이다. 주인 기록과 연결은 제품이 만든다(#286 항목 11): 그 기록으로 주인이 살아 있는 동안은 거부되고,
   // 같은 기록을 둔 채 주인이 죽은 뒤에야 넘겨받는다. 손으로 쓴 기록이면 해석기가 그 기록을 버려도 같은 결과라 인과를 보지 못한다.
+  // 시작을 셋(자식, 거절되는 열기, 넘겨받는 열기) 기다려 러너 시한에 시작 대기 하나를 더한다.
   it(
     "takes over a folder whose recorded owner no longer holds its connection, even when its process id belongs to a running program",
     async () => {
@@ -734,7 +736,7 @@ describe("a Postgres left by a killed process", () => {
       await owner.end(handle);
       expect(isAlive(unrelated.pid!)).toBe(true);
     },
-    embeddedTestTimeoutMs
+    embeddedTestTimeoutMs + embeddedStartWaitMs
   );
 
   // 주인 연결의 소켓 경로는 OS 한도(Linux 107, macOS 103) 안이어야 한다. 임시 폴더를 깊게 바꿔도(boot-check처럼) 이 사용자 전용
@@ -1608,71 +1610,75 @@ async function holdDatabase(open: string) {
 
 // 쓰는 중인 연결이 끊기면(Postgres 재시작·종료) 그 일만 실패하고 프로세스는 살아 있어야 한다.
 // 서버 종료 때 Postgres가 먼저 멈추면 처리되지 않은 오류로 죽어 임시 DB 폴더를 지우지 못했다.
-it("fails only the work on a connection cut while in use, without crashing the process", async () => {
-  const database = await acquireTestDatabase(owner);
-  // 준비(backend 번호 묻기, 끊기, 끊긴 것 확인)는 성공해야 한다. 끊긴 연결에서 낸 마지막 질의만 기대한 실패다.
-  let lastQuery: Promise<unknown> | undefined;
-  const work = database.db.transaction(async (tx) => {
-    const { rows } = await tx.execute<{ pid: number }>(
-      sql`select pg_backend_pid() as pid`
+it(
+  "fails only the work on a connection cut while in use, without crashing the process",
+  async () => {
+    const database = await acquireTestDatabase(owner);
+    // 준비(backend 번호 묻기, 끊기, 끊긴 것 확인)는 성공해야 한다. 끊긴 연결에서 낸 마지막 질의만 기대한 실패다.
+    let lastQuery: Promise<unknown> | undefined;
+    const work = database.db.transaction(async (tx) => {
+      const { rows } = await tx.execute<{ pid: number }>(
+        sql`select pg_backend_pid() as pid`
+      );
+      await askServer(
+        database.url,
+        (client) =>
+          client.query("select pg_terminate_backend($1)", [rows[0]!.pid]),
+        10_000,
+        "Postgres did not end the backend"
+      );
+      // 끊은 backend가 끝날 때까지 기다린 뒤 같은 연결로 쓴다.
+      await expect
+        .poll(
+          () =>
+            askServer(
+              database.url,
+              async (client) => {
+                const { rowCount } = await client.query(
+                  "select 1 from pg_stat_activity where pid = $1",
+                  [rows[0]!.pid]
+                );
+                return rowCount;
+              },
+              5_000,
+              "Postgres did not tell whether the backend still runs"
+            ),
+          { timeout: 15_000, interval: 20 }
+        )
+        .toBe(0);
+      lastQuery = tx.execute(sql`select 1`);
+      await lastQuery;
+    });
+    const failure = await work.then(
+      () => new Error("the work on the cut connection did not fail"),
+      (error: unknown) => error
     );
-    await askServer(
-      database.url,
-      (client) =>
-        client.query("select pg_terminate_backend($1)", [rows[0]!.pid]),
-      10_000,
-      "Postgres did not end the backend"
+    // 마지막 질의에 닿지 않았으면 준비가 실패한 것이다. 그 실패가 이 시험의 실패다.
+    if (!lastQuery) throw failure;
+    // 끊긴 연결의 pg Client는 질의를 받지 않는다(pg 8.23 `lib/client.js` `query`: "Client has encountered a connection error and is
+    // not queryable"). drizzle은 그 실패를 질의와 함께 감싸고(drizzle-orm 0.45 `errors.js` `DrizzleQueryError`), transaction은
+    // 실패한 뒤 rollback을 부르는데 그것도 같은 이유로 실패해 그 실패로 거절된다(`node-postgres/session.js` `transaction`).
+    const lastError = await lastQuery.then(
+      () => new Error("the last query on the cut connection did not fail"),
+      (error: unknown) => error
     );
-    // 끊은 backend가 끝날 때까지 기다린 뒤 같은 연결로 쓴다.
-    await expect
-      .poll(
-        () =>
-          askServer(
-            database.url,
-            async (client) => {
-              const { rowCount } = await client.query(
-                "select 1 from pg_stat_activity where pid = $1",
-                [rows[0]!.pid]
-              );
-              return rowCount;
-            },
-            5_000,
-            "Postgres did not tell whether the backend still runs"
-          ),
-        { timeout: 15_000, interval: 20 }
-      )
-      .toBe(0);
-    lastQuery = tx.execute(sql`select 1`);
-    await lastQuery;
-  });
-  const failure = await work.then(
-    () => new Error("the work on the cut connection did not fail"),
-    (error: unknown) => error
-  );
-  // 마지막 질의에 닿지 않았으면 준비가 실패한 것이다. 그 실패가 이 시험의 실패다.
-  if (!lastQuery) throw failure;
-  // 끊긴 연결의 pg Client는 질의를 받지 않는다(pg 8.23 `lib/client.js` `query`: "Client has encountered a connection error and is
-  // not queryable"). drizzle은 그 실패를 질의와 함께 감싸고(drizzle-orm 0.45 `errors.js` `DrizzleQueryError`), transaction은
-  // 실패한 뒤 rollback을 부르는데 그것도 같은 이유로 실패해 그 실패로 거절된다(`node-postgres/session.js` `transaction`).
-  const lastError = await lastQuery.then(
-    () => new Error("the last query on the cut connection did not fail"),
-    (error: unknown) => error
-  );
-  expect(lastError).toBeInstanceOf(DrizzleQueryError);
-  expect(failure).toBeInstanceOf(DrizzleQueryError);
-  expect(
-    [lastError, failure].map((error) => [
-      (error as Error).message,
-      ((error as Error).cause as Error).message,
-    ])
-  ).toEqual([
-    [
-      "Failed query: select 1\nparams: ",
-      "Client has encountered a connection error and is not queryable",
-    ],
-    [
-      "Failed query: rollback\nparams: ",
-      "Client has encountered a connection error and is not queryable",
-    ],
-  ]);
-});
+    expect(lastError).toBeInstanceOf(DrizzleQueryError);
+    expect(failure).toBeInstanceOf(DrizzleQueryError);
+    expect(
+      [lastError, failure].map((error) => [
+        (error as Error).message,
+        ((error as Error).cause as Error).message,
+      ])
+    ).toEqual([
+      [
+        "Failed query: select 1\nparams: ",
+        "Client has encountered a connection error and is not queryable",
+      ],
+      [
+        "Failed query: rollback\nparams: ",
+        "Client has encountered a connection error and is not queryable",
+      ],
+    ]);
+  },
+  databaseTestTimeoutMs
+);

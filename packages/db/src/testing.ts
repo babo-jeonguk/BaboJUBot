@@ -114,6 +114,21 @@ const migrationsFolderPrepMs = 10_000;
  * 러너 시한보다 짧아 무엇을 기다렸는지 알린다(#315 외부 리뷰 2회차 변경분 점검: 만들기를 상한 없이 기다렸다).
  */
 const clusterFolderMs = 10_000;
+
+/**
+ * 시험 cluster의 DB(`acquireTestDatabase`·`databaseBefore`)를 쓰고 그 정리를 본문에서 기다리는 시험의 러너 시한(보고 없이 끊는 시한). 시험 DB
+ * 입구 하나의 보고하는 시한(마이그레이션 폴더 준비, 열기·만들기, 연결 닫기와 DB 지우기)과 본문의 짧은 질의 하나(`sideDatabaseStepMs`)를 두 번
+ * 담는다(한 시험이 곁 DB와 그 뒤 마이그레이션, 또는 시험 DB와 그 정리를 차례로 기다린다). 이것을 쓰는 시험은 본문의 보고하는 시한 합이 이
+ * 값 안에 들어야 한다.
+ */
+export const databaseTestTimeoutMs =
+  2 *
+    (migrationsFolderPrepMs +
+      testDatabaseStartMs +
+      2 * testDatabaseReleaseMs +
+      sideDatabaseStepMs) +
+  outerMarginMs;
+
 /**
  * 시험이 따로 만든 DB(곁 DB)를 정리한다. 그 DB로 연 연결(풀·handle)을 상한 안에서 닫은 뒤에만 DB를 지운다. 닫지 못하면 지우지
  * 않고 DB를 남긴 채 그 원인으로 실패한다. 지우기도 상한 안에서 기다린다. 상한은 기다림만 끝내므로, 넘긴 단계는 그 원인과 함께
