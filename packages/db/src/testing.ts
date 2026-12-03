@@ -416,10 +416,6 @@ export async function acquireTestDatabase(
   );
 }
 
-/**
- * 마이그레이션 폴더 하나를 `db`에 적용하는 일을 소유자가 얻고(스스로 끝남) `testDatabaseStartMs` 안에서 기다린다. 곁 DB의 이전·최종
- * 마이그레이션이 모두 이것으로 시작한다: 정리가 시작된 뒤에는 시작하지 않고 던지고, 상한 뒤의 실패는 정리가 알린다.
- */
 /** 곁 DB 풀에서 시험이 쓰는 것: 질의만. 닫기(`end`)는 돌려주지 않는다. */
 type SideDatabaseQueries = {
   query<R extends pg.QueryResultRow = pg.QueryResultRow>(
@@ -428,6 +424,10 @@ type SideDatabaseQueries = {
   ): Promise<pg.QueryResult<R>>;
 };
 
+/**
+ * 마이그레이션 폴더 하나를 `db`에 적용하는 일을 소유자가 얻고(스스로 끝남) `testDatabaseStartMs` 안에서 기다린다. 곁 DB의 이전·최종
+ * 마이그레이션이 모두 이것으로 시작한다: 정리가 시작된 뒤에는 시작하지 않고 던지고, 상한 뒤의 실패는 정리가 알린다.
+ */
 async function migrated(
   owner: DatabaseOwner,
   db: Parameters<typeof migrate>[0],
