@@ -476,7 +476,7 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
     )
   );
   await expect(test.cleanup()).rejects.toThrow(
-    "a test resource being acquired did not end"
+    "the acquisition of a test resource did not end"
   );
   gate.resolve("late");
   expect(await acquiring).toBe("late");
@@ -566,7 +566,7 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   await within(reached.promise, 5_000, "the folder making was not held");
   expect(hold.held).toEqual([at]);
   await expect(test.cleanup()).rejects.toThrow(
-    "a test resource being acquired did not end"
+    "the acquisition of a test folder being made did not end"
   );
   gate.resolve();
   const late = await made;
@@ -711,14 +711,18 @@ it("confirms each acquisition in progress within its own start limit and names t
   const test = drivenTestFolders({ stopTimeoutMs: 10_000 });
   const root = await test.make("test-folders-");
   outer.adopt(root);
-  void test.acquire(
+  // 본문은 그 획득을 제 상한으로 기다리다 포기한다. 정리도 소유자 시한(10초, 시험 시한 5초보다 긺)이 아니라 그 획득의 시한에서 포기한다.
+  const stuck = test.acquire(
     () => new Promise<never>(() => {}),
     "ends by itself",
     "the stuck start",
     { startMs: 50 }
   );
+  await expect(
+    test.within(stuck, 10, "the stuck start did not start")
+  ).rejects.toThrow("the stuck start did not start within 10 ms");
   await expect(test.cleanup()).rejects.toThrow(
-    new Error("the stuck start being acquired did not end within 50 ms")
+    new Error("the acquisition of the stuck start did not end within 50 ms")
   );
   expect(existsSync(root)).toBe(true);
 }, 5_000);
@@ -927,9 +931,17 @@ it("gives the judgement of a failed start a deadline and names its stage when it
       }
     )
   ).rejects.toThrow("the cluster did not start");
-  await expect(test.cleanup()).rejects.toThrow(
-    "the cluster did not confirm its end after its start failed within 50 ms (Postgres to end)"
-  );
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the cluster did not confirm its end after its start failed",
+    cause: {
+      errors: [
+        new Error("the cluster did not start"),
+        new Error(
+          "the cluster did not confirm its end after its start failed within 50 ms (Postgres to end)"
+        ),
+      ],
+    },
+  });
 }, 5_000);
 
 it("reports a judged start that fails after the cleanup stopped waiting for it", async () => {
@@ -952,7 +964,7 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
     )
   );
   await expect(test.cleanup()).rejects.toThrow(
-    "the cluster being acquired did not end within 50 ms"
+    "the acquisition of the cluster did not end within 50 ms"
   );
   failing.emit("fail");
   await expect(starting).rejects.toBe(failure);

@@ -623,7 +623,7 @@ describe("acquireListener", () => {
     });
     // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
     await expect(folders.cleanup()).rejects.toMatchObject({
-      message: "a test resource being acquired did not end within 50 ms",
+      message: "the acquisition of the late listener did not end within 50 ms",
     });
     server.open();
     expect(

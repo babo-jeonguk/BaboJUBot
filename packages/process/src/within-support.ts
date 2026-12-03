@@ -61,8 +61,16 @@ export function settledWithin<T extends readonly unknown[] | []>(
  * 그 합이 단계의 상한을 넘어, 바깥 시한이 먼저 끝나고 무엇을 기다리다 멈췄는지 가렸다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
  */
 export type Deadline = {
-  /** `promise`를 남은 기한 안에서 기다린다. 기한이 지나면 단계의 실패로 거절하고, 그 실패는 그때 기다리던 단계(`stage`)를 밝힌다. */
-  within<T>(promise: Promise<T>, stage: string): Promise<T>;
+  /**
+   * `promise`를 남은 기한 안에서 기다린다. 기한이 지나면 단계의 실패로 거절하고, 그 실패는 그때 기다리던 단계(`stage`)를 밝힌다.
+   * `progress`는 그 단계가 지금 하는 일을 알린다(모으는 `close`가 단계를 차례로 도는 일, `handle.progress()` 등): 기한이 지나면 그때
+   * 그 답을 단계 이름 뒤에 붙인다(`"<단계>: <하는 일>"`). 없으면 단계 이름만 밝혀, 단계 안의 어디에서 멈췄는지 가렸다.
+   */
+  within<T>(
+    promise: Promise<T>,
+    stage: string,
+    options?: { progress?: () => string }
+  ): Promise<T>;
   /** 남은 기한(ms, 0 이상). 상한을 숫자로 받는 대기(`lifelines.connected` 등)에 넘긴다. 그 대기도 `within`으로 감싸 단계를 밝힌다. */
   remainingMs(): number;
   /**
@@ -103,6 +111,7 @@ export async function withinDeadline<T>(
    */
   type Stage = {
     stage: string;
+    progress?: () => string;
     waiting: boolean;
     failure?: { error: unknown };
   };
@@ -139,7 +148,9 @@ export async function withinDeadline<T>(
     timer = realSetTimeout(() => {
       const names = stages
         .filter(({ waiting }) => waiting)
-        .map(({ stage }) => stage)
+        .map(({ stage, progress }) =>
+          progress ? `${stage}: ${progress()}` : stage
+        )
         .join("; ");
       passed = new Error(
         `${what} within ${ms} ms${names ? ` (${names})` : ""}`
@@ -148,8 +159,8 @@ export async function withinDeadline<T>(
     }, ms);
   });
   const deadline: Deadline = {
-    async within(promise, stage) {
-      const entry: Stage = { stage, waiting: !passed };
+    async within(promise, stage, { progress } = {}) {
+      const entry: Stage = { stage, progress, waiting: !passed };
       stages.push(entry);
       // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다: 그 뒤의 거절은 늦은 실패로 드러낸다.
       // 지난 실패를 앞에 두어, 이미 끝난 `promise`가 있어도 그 실패가 먼저다.

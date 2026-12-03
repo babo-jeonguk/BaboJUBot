@@ -10,12 +10,44 @@ import type { Deadline } from "./within-support.ts";
  * 하면 되는 획득(멈춤 신호가 없는 제품 호출 등)이다: 정리는 그 끝을 확인하는 첫 단계에서 기다린다. `{ removeFolders }`는 얻은 값이
  * 담은 폴더들(임시 cluster의 dataDir과 주인 기록 폴더 등)을 `"remove folder"`와 같이 맨 나중에, 모두 확인했을 때만 지운다. 폴더를
  * 함수 놓기로 지우지 않는다: 함수 놓기는 확인하지 못한 것이 있어도 돈다.
+ * `{ whenEnded }`는 확인 뒤 놓기다: 다른 자원이 쓰는 것(시험 DB 지우기 등)을 놓는 함수로, 폴더 지우기와 같은 조건(정리가 쓰는 것을
+ * 모두 놓은 것을 확인했을 때)에서만 늦게 얻은 것부터 폴더 지우기 앞에 돈다. 쓰는 것을 끄지 못했으면 돌지 않고 남긴다(그 실패를 정리가
+ * 알린다). 확인 뒤 놓기끼리는 서로 기대지 않는다: 하나가 실패해도 나머지와 폴더 지우기를 하고 실패를 함께 알린다(앞 단계에 기대는 일은
+ * 함수 놓기로 앞에서 확인한다). 함수 놓기처럼 기한(`Deadline`) 하나를 받는다. 시험 중간에 끝낼 수 없다(`end`가 거절한다).
  */
 export type Release<R> =
   | ((acquired: R, deadline: Deadline) => Promise<unknown>)
   | ([R] extends [string] ? "remove folder" : never)
   | "ends by itself"
-  | { removeFolders: (acquired: R) => readonly string[] };
+  | { removeFolders: (acquired: R) => readonly string[] }
+  | { whenEnded: (acquired: R, deadline: Deadline) => Promise<unknown> };
+
+/**
+ * 획득 하나의 선택(#270 PR 5b). 소유자 하나가 시작·놓기에 걸리는 시간이 다른 자원을 함께 얻으므로 시한을 획득마다 정한다. 정하지 않으면
+ * 소유자의 시한(`stopTimeoutMs`)이다.
+ * - `startMs`: 정리가 진행 중인 이 획득의 끝을 확인하는 시한(그리고 `end`가 이 획득을 기다리는 시한). 시작의 안쪽 상한 합보다 커야
+ *   한다. 본문이 이 획득을 기다리는 상한은 아니다(그것은 소유자의 `within`).
+ * - `releaseMs`: 이 획득의 놓기(함수 놓기, 확인 뒤 놓기)와 판정이 받는 기한. 놓기의 안쪽 상한 합보다 커야 한다.
+ * - `failedStart`: 시작이 거절됐을 때 그 시작이 켠 것의 끝을 다른 길로 확인하는 판정. 거절을 넘기는 판단이 아니다(오류 종류로 가르지
+ *   않는다): 시작이 실패 뒤 자기 정리의 실패를 로그로만 남기고 원래 오류로 거절하면, 거절만으로는 켠 것이 끝났는지 모른다. 정리는 그
+ *   획득의 놓기 자리에서 판정을 기한 안에 돌리고, 판정이 던지거나 기한을 넘기면 정리 실패로 알리고 폴더와 확인 뒤 놓기를 남긴다. 판정이
+ *   없는 획득의 거절은 "얻지 못함"(놓을 것 없음)이다. 정리가 확인을 포기한 뒤 거절한 시작은 판정할 수 없어 원인과 함께 늦은 실패로 알린다.
+ * - `failedRelease`: 함수 놓기가 거절됐을 때 끝을 다른 길로 확인하는 판정(일부러 주입한 끄기 실패 등). 확인하면 그 놓기는 끝난 것이라
+ *   확인 뒤 놓기와 폴더 지우기를 막지 않는다. 본문이 청한 끝(`end`)은 놓기의 실패를 그대로 받는다. 판정이 던지면 두 실패를 함께 알린다.
+ * 5a의 실행 획득(`acquireRun`)의 `endConfirmedBy`도 "거절 뒤 끝을 다른 길로 확인"하는 같은 개념이다. 그것만 따로 둔 까닭은 그 실행을
+ * 소유자가 닫히며 스스로 취소해, 거절이 본문이 받은 것(닫히기 전)인지 취소로 난 것(닫힌 뒤)인지에 따라 판정을 맡길지가 갈리기 때문이다.
+ * 취소하지 않는 시작의 거절은 늘 그 시작 자신의 끝이라 `failedStart` 하나로 판정한다.
+ */
+export type AcquireOptions<R> = {
+  startMs?: number;
+  releaseMs?: number;
+  failedStart?: (failure: unknown, deadline: Deadline) => Promise<unknown>;
+  failedRelease?: (
+    failure: unknown,
+    acquired: R,
+    deadline: Deadline
+  ) => Promise<unknown>;
+};
 
 /** `Acquiring`의 표시. 형에만 있는 기호라 값으로 만들 수 없다: 소유자(어느 소유자든)의 `acquire`가 돌려준 Promise만 이 형을 가진다. */
 declare const acquiring: unique symbol;
@@ -36,10 +68,16 @@ export type Acquire = {
   <V>(
     start: () => Promise<V>,
     release: Release<V>,
-    what?: string
+    what?: string,
+    options?: AcquireOptions<V>
   ): Acquiring<V>;
   /** 동기로 얻는 것(과 형으로 Promise인지 알 수 없는 시작): 시작이 돌려준 것을 그대로 돌려준다. */
-  <R>(start: () => R, release: Release<Awaited<R>>, what?: string): R;
+  <R>(
+    start: () => R,
+    release: Release<Awaited<R>>,
+    what?: string,
+    options?: AcquireOptions<Awaited<R>>
+  ): R;
 };
 
 /**
