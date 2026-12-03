@@ -2127,8 +2127,8 @@ const isMadeContainer = (node) =>
   node?.type === "NewExpression";
 
 /**
- * 변수가 그 파일이 만든 그릇(배열·객체 글자, `new`)으로 시작하면 그 종류: 읽기 전용으로 만든 그릇(`[…] as const`,
- * `Object.freeze(…)`)은 `"frozen"`, 나머지 그릇은 `"open"`. 그 밖의 값(함수가 돌려준 소유자·도움 객체, 매개변수)은 undefined:
+ * 변수가 그 파일이 만든 그릇(배열·객체 글자, `new`)으로 시작하면 그 종류: 읽기 전용으로 만든 배열·객체 글자(`[…] as const`,
+ * `Object.freeze([…])`)는 `"frozen"`, 나머지 그릇(얼린 `new` 그릇 포함)은 `"open"`. 그 밖의 값(함수가 돌려준 소유자·도움 객체, 매개변수)은 undefined:
  * 그 상태는 만든 함수가 정하므로 모양으로 보지 않는다.
  */
 function containerKind(variable, sourceCode) {
@@ -2158,31 +2158,73 @@ function containerKind(variable, sourceCode) {
     init = unwrapType(init.arguments[0]);
   }
   if (!isMadeContainer(init)) return undefined;
-  return frozen ? "frozen" : "open";
+  // 얼림은 글자로 만든 배열·객체에만 읽기 전용이다: `new`로 만든 그릇(Map·Set·Date)은 얼려도 안 상태가 바뀐다.
+  return frozen && init.type !== "NewExpression" ? "frozen" : "open";
+}
+
+/** 형 표기(`x!`·`x as T`·`x satisfies T`)로 감싼 식이면 그 표기의 바깥(`node`가 그 안쪽일 때). */
+const typeNoteAround = (node) =>
+  (node.parent?.type === "TSNonNullExpression" ||
+    node.parent?.type === "TSAsExpression" ||
+    node.parent?.type === "TSSatisfiesExpression") &&
+  node.parent.expression === node
+    ? node.parent
+    : undefined;
+
+/** `node`가 대입되는 자리인가: 대입·증감·지우기의 대상, 구조 분해(배열·객체 패턴, 나머지, 기본값)의 대상, `for … of`·`for … in`의 대상. */
+function isWriteTarget(node) {
+  const parent = node.parent;
+  switch (parent.type) {
+    case "AssignmentExpression":
+    case "AssignmentPattern":
+      return parent.left === node;
+    case "UpdateExpression":
+      return true;
+    case "UnaryExpression":
+      return parent.operator === "delete";
+    case "ArrayPattern":
+    case "RestElement":
+      return true;
+    case "Property":
+      return parent.value === node && parent.parent.type === "ObjectPattern";
+    case "ForOfStatement":
+    case "ForInStatement":
+      return parent.left === node;
+    default:
+      return false;
+  }
 }
 
 /**
  * 그릇을 가리키는 `identifier`의 쓰임이 그 내용을 바꾸지 않는다고 아는 모양인가. 아는 모양은 속성 읽기(`x.length`·`x.a.b`),
  * 그릇 자체를 값으로 쓰기(반복·펼치기·단언·함수에 넘기기 — 넘겨받은 함수가 하는 일은 따라가지 않는다), 읽기 전용으로 만든
- * 그릇(`frozen`)의 메서드 부르기다. 그 밖의 쓰임, 곧 그릇과 그 속성의 메서드 부르기(`x.push(…)`·`x.a.add(…)`)와 속성 대입·증감·
- * 지우기는 내용을 바꾸는지 모양으로 알 수 없어(메서드 이름으로 가르지 않는다) 바꾼 것으로 본다.
+ * 그릇(`frozen`)의 메서드 부르기다. 그 밖의 쓰임, 곧 그릇과 그 속성의 메서드 부르기(`x.push(…)`·`x.a.add(…)`)와 속성을 대입하는
+ * 모든 자리(대입·증감·지우기, 구조 분해·반복의 대상)는 내용을 바꾸는지 모양으로 알 수 없어(메서드 이름으로 가르지 않는다) 바꾼 것으로
+ * 본다. 형 표기(`x!.push(…)`·`(x as T).push(…)`)는 건너뛰고 본다.
  */
 function knownUnchanged(identifier, kind) {
   let node = identifier;
-  while (
-    node.parent?.type === "MemberExpression" &&
-    node.parent.object === node
-  )
-    node = node.parent;
-  if (node === identifier) return true;
+  let member = false;
+  for (;;) {
+    const around = typeNoteAround(node);
+    if (around) node = around;
+    else if (
+      node.parent?.type === "MemberExpression" &&
+      node.parent.object === node
+    ) {
+      node = node.parent;
+      member = true;
+    } else break;
+  }
+  if (!member) return true;
   const parent = node.parent;
   if (parent.type === "CallExpression" && parent.callee === node)
-    return kind === "frozen" && node.object === identifier;
-  return !(
-    (parent.type === "AssignmentExpression" && parent.left === node) ||
-    parent.type === "UpdateExpression" ||
-    (parent.type === "UnaryExpression" && parent.operator === "delete")
-  );
+    return (
+      kind === "frozen" &&
+      node.type === "MemberExpression" &&
+      unwrapType(node.object) === identifier
+    );
+  return !isWriteTarget(node);
 }
 
 /**
