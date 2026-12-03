@@ -17,12 +17,13 @@ export type Release<R> =
   | "ends by itself"
   | { removeFolders: (acquired: R) => readonly string[] };
 
-/** `Acquiring`의 표시. 형에만 있는 기호라 값으로 만들 수 없다: 소유자의 `acquire`가 돌려준 Promise만 이 형을 가진다. */
+/** `Acquiring`의 표시. 형에만 있는 기호라 값으로 만들 수 없다: 소유자(어느 소유자든)의 `acquire`가 돌려준 Promise만 이 형을 가진다. */
 declare const acquiring: unique symbol;
 
 /**
- * 소유자의 `acquire`가 돌려준 획득(시작이 돌려준 Promise). 소유자의 상한 있는 기다림(`AcquiredWithin`)은 이 형만 받는다: 그 소유자가
- * 얻지 않은 Promise는 상한 뒤의 실패를 알릴 곳이 없어, 넘기면 형 검사가 막는다(실행 중에도 거절한다).
+ * 소유자의 `acquire`가 돌려준 획득(시작이 돌려준 Promise). 소유자의 상한 있는 기다림(`AcquiredWithin`)은 이 형만 받는다: 획득 입구를
+ * 거치지 않은 Promise는 상한 뒤의 실패를 알릴 곳이 없어, 넘기면 형 검사가 막는다. 형은 어느 소유자의 획득인지는 가르지 않는다: 다른
+ * 소유자가 얻은 획득은 형 검사를 지나고, 실행 중에 그 소유자가 자기 획득이 아니라고 거절한다.
  */
 export type Acquiring<T> = Promise<T> & { readonly [acquiring]: true };
 
