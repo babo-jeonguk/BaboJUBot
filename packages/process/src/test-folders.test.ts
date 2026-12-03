@@ -917,6 +917,45 @@ it("keeps the folders and reports both failures when the end of a failed start i
   expect(existsSync(root)).toBe(true);
 });
 
+// 판정은 그 폴더를 먼저 쓰던 것(앞서 얻은 서버·프로그램)이 놓인 뒤에 돈다. 시작이 거절된 자리에서 돌면 앞서 얻어 아직 도는 것을
+// 거절된 시작이 남긴 것과 가르지 못해, 끝난 것도 확인하지 못한 것으로 보았다.
+it("judges a failed start after releasing everything, including what was acquired before it", async () => {
+  const test = drivenTestFolders();
+  const order: string[] = [];
+  await test.acquire(
+    async () => "the running cluster",
+    async () => {
+      order.push("stop the running cluster");
+    },
+    "the running cluster"
+  );
+  await expect(
+    test.acquire(
+      () => Promise.reject(new Error("the folder is in use")),
+      "ends by itself",
+      "the second start",
+      {
+        failedStart: async () => {
+          order.push("judge the second start");
+        },
+      }
+    )
+  ).rejects.toThrow("the folder is in use");
+  await test.acquire(
+    async () => "a later connection",
+    async () => {
+      order.push("close the later connection");
+    },
+    "the later connection"
+  );
+  await test.cleanup();
+  expect(order).toEqual([
+    "close the later connection",
+    "stop the running cluster",
+    "judge the second start",
+  ]);
+});
+
 it("gives the judgement of a failed start a deadline and names its stage when it passes", async () => {
   const test = drivenTestFolders();
   await expect(
