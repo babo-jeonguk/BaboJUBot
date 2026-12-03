@@ -59,6 +59,9 @@ type Hook = (cleanup: () => Promise<void>, timeout: number) => void;
  * 시험마다 정리하면(hook이 `afterEach`) 닫힌 정리 뒤 다음 시험이 시작할 때(`reopen`, 기본 `beforeEach`) 새로 연다. 다른 hook은 한 번
  * 닫으면 닫힌 채다.
  */
+/** 소유자가 정리 단계마다 두는 기본 시한(`stopTimeoutMs`). */
+const defaultStopTimeoutMs = 10_000;
+
 export function testFolders(hook?: Hook, options?: TestFoldersOptions) {
   return foldersConfirmingWith(within, hook, options);
 }
@@ -81,7 +84,7 @@ function foldersConfirmingWith(
   // 정리에서 기다리는 시한. 넘으면 그것이 끝나지 않은 채로 시험이 실패한다. `retries`·`retryDelayMs`는 폴더 지우기의 다시 시도다.
   // `removeTimeoutMs`는 폴더 하나를 지우기를 기다리는 시한이다(`removeFolderWithin`, 기본은 정리 단계의 시한).
   {
-    stopTimeoutMs = 10_000,
+    stopTimeoutMs = defaultStopTimeoutMs,
     retries,
     retryDelayMs,
     removeTimeoutMs = stopTimeoutMs,
@@ -598,7 +601,8 @@ export function drivenTestFolders(options?: TestFoldersOptions) {
 
 /**
  * 패키지 안 seam: `drivenTestFolders`와 같되 정리의 확인 시한(진행 중인 획득의 끝을 확인하는 `startMs`)만 받은 시계
- * (`confirmationClock`)로 잰다. 놓기·지우기 기한과 본문의 상한 있는 기다림(`within`)은 실제 시간이다. 소유자 확인 시한의 순서를 시험이
+ * (`confirmationClock`)로 잰다. 확인마다 실제 시간 상한(소유자의 `stopTimeoutMs`)도 있어 시계를 옮기지 않아도 정리는 끝난다. 놓기·지우기
+ * 기한과 본문의 상한 있는 기다림(`within`)은 실제 시간이다. 소유자 확인 시한의 순서를 시험이
  * 상태로 정하려고 시계를 받는다(CODING_STANDARDS 「시간」 `manualClock`, 제품 `Clock`과 같은 길). 공개 `testFolders`·
  * `drivenTestFolders`는 실제 타이머다. 패키지 exports(`./testing`)에 넣지 않고 다시 내보내지 않는다(#315 외부 리뷰 2회차 STD-2-R2).
  */
@@ -606,8 +610,17 @@ export function drivenTestFoldersOn(
   confirmationClock: Timers,
   options?: TestFoldersOptions
 ) {
+  // 확인마다 실제 시간 상한(소유자의 단계 시한)도 둔다: 시험이 시계를 옮기기 전에 본문이 실패하면, 시험 끝의 정리가 옮겨지지 않는 시계를
+  // 기다리며 끝나지 않고 그 실패도 알리지 못했다(#315 외부 리뷰 2회차 변경분 점검 F1). 순서는 받은 시계가 정하고, 실제 상한은 실패 길을 끝낸다.
+  const backstopMs = options?.stopTimeoutMs ?? defaultStopTimeoutMs;
   return drivenConfirmingWith(
-    (promise, ms, what) => withinOn(confirmationClock, promise, ms, what),
+    (promise, ms, what) =>
+      withinOn(
+        confirmationClock,
+        within(promise, backstopMs, `${what} on the real clock`),
+        ms,
+        what
+      ),
     options
   );
 }
