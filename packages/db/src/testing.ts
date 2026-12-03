@@ -25,8 +25,11 @@ import {
 } from "./client.ts";
 import {
   isRunning,
+  leftoverStopSeconds,
   pgCtlMarginMs,
   pgCtlQuickMs,
+  portAttempts,
+  startSeconds,
   stopSeconds,
   type EmbeddedCluster,
   type EmbeddedOptions,
@@ -132,12 +135,13 @@ export async function closeThenDrop(
 
 /**
  * 내장 Postgres 정지(`EmbeddedCluster.stop`, 그것을 부르는 `DatabaseHandle.close`)의 안쪽 상한 합. 제품 `stopCluster`는 정지 방식마다
- * 돌고 있는지 묻고(`pg_ctl status`, `pgCtlQuickMs`) 멈추기를 기다린 뒤(`stopSeconds` + `pgCtlMarginMs`), 끝에 한 번 더 묻는다. 영구
- * cluster는 정상 정지 하나, 임시 cluster는 즉시 정지까지 둘이다. 한계: 그 앞뒤의 연결 닫기(`pool.end`)·주인 기록 정리·임시 폴더 지우기는
- * 제품에 상한이 없어 이 합에 들지 않는다. 정지 방식의 차례를 제품이 바꾸면 이 식도 함께 고친다.
+ * 돌고 있는지 묻고(`pg_ctl status`, `pgCtlQuickMs`) 멈추기를 기다린 뒤(정지 시한 `seconds` + `pgCtlMarginMs`), 끝에 한 번 더 묻는다. 영구
+ * cluster는 정상 정지 하나, 임시 cluster는 즉시 정지까지 둘이다. `seconds`는 정상 정지가 `stopSeconds`, 다음 시작이 남은 Postgres를 멈출
+ * 때가 `leftoverStopSeconds`다. 한계: 그 앞뒤의 연결 닫기(`pool.end`)·주인 기록 정리·임시 폴더 지우기는 제품에 상한이 없어 이 합에 들지
+ * 않는다. 정지 방식의 차례를 제품이 바꾸면 이 식도 함께 고친다.
  */
-const embeddedStopMs = (persistent: boolean) =>
-  (persistent ? 1 : 2) * (pgCtlQuickMs + stopSeconds * 1_000 + pgCtlMarginMs) +
+const embeddedStopMs = (persistent: boolean, seconds = stopSeconds) =>
+  (persistent ? 1 : 2) * (pgCtlQuickMs + seconds * 1_000 + pgCtlMarginMs) +
   pgCtlQuickMs;
 
 /**
@@ -147,18 +151,68 @@ const embeddedStopMs = (persistent: boolean) =>
 export const embeddedReleaseMs = (persistent: boolean) =>
   embeddedStopMs(persistent) + outerMarginMs;
 
-/**
- * 본문이 내장 Postgres 시작(`acquireEmbeddedCluster`·`acquireEmbeddedDatabase`)을 기다리는 상한. 시험이 정한 값이다: 제품 시작에는
- * 전체 상한이 없어 안쪽 합을 셀 수 없다(initdb·주인 확인에 시한이 없고, `pg_ctl start` 한 번이 `startSeconds` + `pgCtlMarginMs`,
- * 실패하면 그 안에서 정지 상한 합까지 더 기다리며, port를 고르면 몇 번 다시 켠다). 이 시험들의 시작은 한 번에 켜지거나 곧 거절되는
- * 것이라 그 몇 배를 둔다. 넘기면 그 이유로 실패하고, 정리는 진행 중인 시작의 끝을 같은 시한(`startMs`) 안에서 확인하며, 확인하지 못하면
- * 폴더를 남긴다(fail closed).
+/*
+ * 시작을 기다리는 시한은 정리가 끊고 보고하는 시한이다(진행 중인 시작의 끝을 확인하지 못하면 폴더를 남기고 알린다). 그래서 아래 합은 시작의
+ * 정상 길(시험이 설계상 거치는 단계)만 센다: 새 폴더의 initdb나 남은 Postgres의 정상 정지, `pg_ctl start` 한 번, 시험이 일부러 만드는 port
+ * 충돌의 다시 켜기. 고장 길(시작이 실패한 뒤의 정지, 정상 정지가 시한을 넘겨 즉시 정지까지 가는 것, 다시 켜기가 매번 시한까지 걸리는 것)은
+ * 세지 않는다: 이 시한이 끊고 보고한다.
  */
-export const embeddedStartWaitMs = 90_000;
+/**
+ * initdb 몫. 셀 수 없음: 제품은 새 cluster를 만드는 initdb(embedded-postgres `initialise`)를 시한 없이 기다린다.
+ * 덮는 것: 새 폴더 하나의 initdb(로컬 디스크에서 수 초).
+ */
+const initdbAllowanceMs = 30_000;
+/**
+ * 주인 확인 몫. 셀 수 없음: 제품의 주인 연결 확인 상한(`ownerCheckMs`)과 그 다시 하기를 내보내지 않는다.
+ * 덮는 것: 기록된 앞 주인 하나의 연결 확인 한 번(같은 컴퓨터 연결이라 곧 답한다).
+ */
+const ownerCheckAllowanceMs = 5_000;
+/**
+ * 로컬 질의 몫. 셀 수 없음: 제품이 막 켠 cluster에 묻는 질의(`servesDataDir`의 data_directory, `openDatabase`의 DB 만들기)에 시한이 없다.
+ * 덮는 것: 같은 컴퓨터 cluster에 대한 짧은 질의 하나.
+ */
+const localQueryAllowanceMs = 5_000;
+/** `pg_ctl start` 한 번의 상한(제품: `-t startSeconds`에 `pgCtlMarginMs`). */
+const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
+/**
+ * 남은 Postgres를 멈추는 정상 길의 상한 합(`stopLeftover`, `ephemeralCluster`의 남은 임시 cluster 치우기): 돌고 있는지 묻기, 그 폴더의
+ * 서버인지 묻는 질의, 남은 것 시한의 정상 정지 한 번(즉시 정지까지 가는 것은 고장 길).
+ */
+const leftoverStopMs =
+  pgCtlQuickMs +
+  localQueryAllowanceMs +
+  embeddedStopMs(true, leftoverStopSeconds);
+/**
+ * port를 고르는 시작이 시험이 일부러 잡아 둔 port에 막혀 다시 켜는 몫(embedded-port 시험). 그 시도는 Postgres가 port를 잡지 못해 곧
+ * 실패하는 정상 길이라, 시도마다 세는 것은 그 뒤 돌고 있는지 묻기(`pgCtlQuickMs`)다. 선택 칸 없이 모든 시작의 합에 둔다.
+ */
+const portConflictMs = (portAttempts - 1) * pgCtlQuickMs;
 
 /**
- * 내장 Postgres를 시작하고 본문에서 끝내는 시험의 러너 시한. 시작 대기와 임시 cluster 놓기 기한을 두 번 담는다(한 시험이 cluster를
- * 둘까지 차례로 켜고 끈다). 본문의 기다림(`within`·소유자의 `end`)이 원인과 함께 끝나기 전에 러너가 끊지 않게 한다.
+ * 본문이 내장 Postgres 시작(`acquireEmbeddedCluster`·`acquireEmbeddedDatabase`)을 기다리는 상한이자, 정리가 진행 중인 시작의 끝을 확인하는
+ * 시한(`startMs`). 정상 길의 안쪽 상한 합에 여유를 더한다. 넘기면 그 이유로 실패하고, 정리가 끝을 확인하지 못하면 폴더를 남긴다(fail closed).
+ */
+export const embeddedStartWaitMs =
+  ownerCheckAllowanceMs +
+  // initdb는 새 폴더(PG_VERSION 없음)에서만 돌고, 막 만든 폴더에는 잠금 파일이 없어 남은 것 정지가 돌지 않는다. 둘 중 하나만이다.
+  Math.max(initdbAllowanceMs, leftoverStopMs) +
+  pgCtlStartMs +
+  portConflictMs +
+  localQueryAllowanceMs +
+  outerMarginMs;
+
+/**
+ * 본문이 임시 cluster 폴더(`ephemeralCluster`)를 얻기를 기다리는 상한이자 정리가 그 끝을 확인하는 시한. 제품은 새 폴더를 만들기 전에 공용
+ * tmp에서 죽은 주인이 남긴 임시 cluster를 치운다. 정상 길은 시험이 남긴 것 하나(주인 확인과 남은 것 정지)와 새 폴더의 주인 되기다. 다른
+ * 프로세스가 tmp에 남긴 것을 치우는 데 걸리는 시간은 고장 길이라 이 시한이 끊고 보고한다.
+ */
+export const ephemeralClusterWaitMs =
+  2 * ownerCheckAllowanceMs + leftoverStopMs + outerMarginMs;
+
+/**
+ * 내장 Postgres를 시작하고 본문에서 끝내는 시험의 러너 시한(보고 없이 끊는 시한). 시작 대기와 임시 cluster 놓기 기한을 두 번 담는다.
+ * 이것을 쓰는 시험은 본문이 차례로 기다리는 보고하는 시한의 합이 이 값 안에 들어야 죽이기 전에 소유자가 보고한다(넘는 시험은 제 합으로
+ * 러너 시한을 계산한다).
  */
 export const embeddedTestTimeoutMs =
   2 * (embeddedStartWaitMs + embeddedReleaseMs(false)) + outerMarginMs;
@@ -194,13 +248,20 @@ type EmbeddedAcquireOptions<T> = {
     /** `confirm`의 안쪽 상한 합(판정이 받는 기한에 더한다). */
     withinMs: number;
   };
+  /**
+   * 본문이 놓기 안에서 단계를 붙잡는 시간 — 놓기 기한에 더한다. `alsoConfirm.withinMs`와 같은 뜻의 묶음이다: 놓기 기한이 도는 동안의
+   * 본문 대기를 기한 안에 센다. 0 이상, 기본 0(더하지 않음).
+   */
+  heldMs?: number;
 };
 
 /** 내장 Postgres 입구가 소유자에 넘기는 선택: 시한과, `dataDir`의 끝을 확인하는 판정. */
 function embeddedAcquireOptions<T>(
   { dataDir, persistent }: EmbeddedOptions,
-  { failedStop, alsoConfirm }: EmbeddedAcquireOptions<unknown>
+  { failedStop, alsoConfirm, heldMs = 0 }: EmbeddedAcquireOptions<unknown>
 ) {
+  if (!(heldMs >= 0))
+    throw new RangeError(`heldMs must be 0 or more, got ${heldMs}`);
   const confirm = async (deadline: Deadline) => {
     await confirmPostgresEnded(dataDir, deadline);
     await alsoConfirm?.confirm(deadline);
@@ -210,7 +271,9 @@ function embeddedAcquireOptions<T>(
   return {
     startMs: embeddedStartWaitMs,
     releaseMs:
-      embeddedReleaseMs(persistent) + (failedStop === "judged" ? confirmMs : 0),
+      embeddedReleaseMs(persistent) +
+      heldMs +
+      (failedStop === "judged" ? confirmMs : 0),
     failedStart: (_failure: unknown, deadline: Deadline) => confirm(deadline),
     ...(failedStop === "judged" && {
       failedRelease: (_failure: unknown, _acquired: T, deadline: Deadline) =>

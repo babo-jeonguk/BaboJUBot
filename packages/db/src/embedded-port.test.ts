@@ -5,7 +5,7 @@ import { acquireListener } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { withClient } from "./client.ts";
-import { clusterUrl, startEmbeddedCluster } from "./embedded.ts";
+import { clusterUrl, portAttempts, startEmbeddedCluster } from "./embedded.ts";
 import {
   acquireClusterFolder,
   acquireEmbeddedCluster,
@@ -121,7 +121,7 @@ describe("embedded Postgres port", () => {
       // 빈 port 후보가 계속 남에게 잡혀 있으면 정한 횟수만 다시 켜고 실패한다.
       const taken = await occupyPort();
       const arming: PortArming = {
-        candidates: Array.from({ length: 6 }, () => taken.port),
+        candidates: Array.from({ length: portAttempts + 1 }, () => taken.port),
         picked: [],
       };
       const dataDir = await temporaryDataDir();
@@ -129,7 +129,7 @@ describe("embedded Postgres port", () => {
         startArmed(arming, { dataDir, persistent: false })
       ).rejects.toThrow("embedded Postgres exited before it was ready");
       expect(arming.picked).toEqual(
-        Array.from({ length: 5 }, () => taken.port)
+        Array.from({ length: portAttempts }, () => taken.port)
       );
     },
     embeddedTestTimeoutMs

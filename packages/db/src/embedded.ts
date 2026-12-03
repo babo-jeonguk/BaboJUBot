@@ -85,14 +85,17 @@ const temporarySettings = [
   "synchronous_commit=off",
   "full_page_writes=off",
 ];
-const startSeconds = 60;
+// 켜기를 기다리는 시한(port 시도 하나의 `pg_ctl start -t`). 시험은 시작을 기다리는 시한을 이것으로 계산한다(내보내기만, 값은 그대로).
+export const startSeconds = 60;
 // 정상 종료 때의 정지 시한. 서버 정리 시한(main.ts)이 먼저 지나면 프로세스 종료 때 즉시 정지가 따른다. 시험은 정지를 기다리는 시한을
 // 이것으로 계산한다(내보내기만, 값은 그대로).
 export const stopSeconds = 30;
-// 다음 시작 때 남은 Postgres를 멈추는 시한.
-const leftoverStopSeconds = 10;
+// 다음 시작 때 남은 Postgres를 멈추는 시한. 시험은 시작을 기다리는 시한을 이것으로 계산한다(내보내기만, 값은 그대로).
+export const leftoverStopSeconds = 10;
 /** 프로세스 종료 때 즉시 정지에 쓰는 기본 최대 시간. 서버는 정리 시한에서 이 몫을 남긴다(apps/server/src/shutdown-budget.ts). */
 export const emergencyStopMs = 1_500;
+// port를 고를 때 켜 보는 최대 횟수(`startEmbeddedCluster`). 시험은 시작을 기다리는 시한과 다시 켜기 횟수를 이것으로 센다(내보내기만, 값은 그대로).
+export const portAttempts = 5;
 const temporaryPrefix = "babojubot-pg-";
 const ownerSuffix = ".owner";
 const logName = "postgres.log";
@@ -188,8 +191,7 @@ export async function startEmbeddedCluster(
   };
   process.on("exit", stopOnExit);
   const log = path.join(dataDir, logName);
-  // port를 고르는 경우(`port` 없음) 그 후보를 127.0.0.1에서 잡지 못했으면(남이 먼저 잡았거나 그 port만 막힘) 다른 후보로 다시 켠다. 그 밖의 실패는 다시 하지 않는다.
-  const portAttempts = 5;
+  // port를 고르는 경우(`port` 없음) 그 후보를 127.0.0.1에서 잡지 못했으면(남이 먼저 잡았거나 그 port만 막힘) 다른 후보로 다시 켠다(`portAttempts`). 그 밖의 실패는 다시 하지 않는다.
   try {
     for (let attempt = 1; ; attempt++) {
       const chosen = port ?? (await candidatePort());

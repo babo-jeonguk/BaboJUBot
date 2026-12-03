@@ -12,7 +12,11 @@ import { within, type Deadline } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ephemeralCluster, type EmbeddedOptions } from "./embedded.ts";
-import { acquireEmbeddedCluster, embeddedTestTimeoutMs } from "./testing.ts";
+import {
+  acquireEmbeddedCluster,
+  embeddedTestTimeoutMs,
+  ephemeralClusterWaitMs,
+} from "./testing.ts";
 
 // 내장 DB 폴더 주인의 연결(#268, #275 외부 리뷰 1·2회차). 주인 연결은 이 사용자 전용 폴더에만 두고, 다른 프로세스는 기록의 자리로
 // 연결만 해 볼 뿐 지우지 않는다. 연 연결은 실패한 길에서도 닫는다. 소켓 경로 한도는 바이트로 잰다. Windows는 named pipe라
@@ -168,12 +172,18 @@ const folderIn = (base: string, prefix = "babojubot-pg-") =>
 /**
  * 제품이 만드는 임시 cluster 폴더(TMPDIR를 시험 폴더로 둔 채라 그 안에 생긴다). 소유자에 등록한 뒤 만들고, 그 폴더를 쓰는 cluster를
  * 멈춘 것을 모두 확인한 뒤에만 그 폴더와 주인 기록 폴더를 지운다(`removeFolders`).
+ * 만들기는 `ephemeralClusterWaitMs` 안에서 기다린다.
  */
 const ownedEphemeralCluster = () =>
-  owner.acquire(
-    () => ephemeralCluster(),
-    { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
-    "a temporary cluster folder"
+  owner.within(
+    owner.acquire(
+      () => ephemeralCluster(),
+      { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
+      "a temporary cluster folder",
+      { startMs: ephemeralClusterWaitMs }
+    ),
+    ephemeralClusterWaitMs,
+    "a temporary cluster folder was not made"
   );
 
 /**

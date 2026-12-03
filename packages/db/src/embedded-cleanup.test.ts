@@ -6,7 +6,11 @@ import { callArming } from "@babojubot/process/call-arming";
 import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ephemeralCluster } from "./embedded.ts";
-import { acquireEmbeddedCluster, embeddedTestTimeoutMs } from "./testing.ts";
+import {
+  acquireEmbeddedCluster,
+  embeddedTestTimeoutMs,
+  ephemeralClusterWaitMs,
+} from "./testing.ts";
 
 // 임시 cluster를 만들다 실패한 뒤 그 폴더를 지우는 정리까지 실패하게 한다. 지우기·주인 기록 폴더 만들기·주인 기록 읽기를 그 시험의
 // 경로에서만 실패시킨다(#286).
@@ -147,10 +151,15 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
     "keeps the creation error and records the removal failure",
     async () => {
       // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 정리는 그 폴더를 쓰는 시작 호출의 끝을 확인하고 실패 주입을 끈 뒤에 지운다.
-      const options = await owner.acquire(
-        () => ephemeralCluster(),
-        { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
-        "a temporary cluster folder"
+      const options = await owner.within(
+        owner.acquire(
+          () => ephemeralCluster(),
+          { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
+          "a temporary cluster folder",
+          { startMs: ephemeralClusterWaitMs }
+        ),
+        ephemeralClusterWaitMs,
+        "a temporary cluster folder was not made"
       );
       // 비어 있지 않은 폴더에는 initdb가 cluster를 만들지 않는다.
       fs.writeFileSync(path.join(options.dataDir, "unrelated"), "");
@@ -177,38 +186,47 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
     embeddedTestTimeoutMs
   );
 
-  it("keeps the ownership error and records the removal failure", async () => {
-    const ownerError = Object.assign(
-      new Error("injected: the owner record folder could not be made"),
-      { code: "EACCES" }
-    );
-    const removeError = Object.assign(
-      new Error("injected: removing the folder failed"),
-      { code: "EBUSY" }
-    );
-    const arming = {
-      made: [] as string[],
-      ownerFolderFails: ownerError,
-      removeFails: removeError,
-      failedAt: [] as string[],
-    };
-    const logs = logged();
-    // 호출을 소유자에 등록한 뒤 무장의 문맥에서 시작한다. 정리는 무장을 끝내고, 이 호출과 그 안의 폴더 만들기가 끝난 것을 확인한 뒤
-    // 만든 폴더를 지운다(같은 사슬).
-    await expect(
-      owner.acquire(
-        () => madeCalls.run(arming, () => ephemeralCluster(), owner),
-        { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
-        "a temporary cluster creation that should fail"
-      )
-    ).rejects.toBe(ownerError);
-    // 그 호출이 만든 폴더 하나에서 두 실패가 났다: 주인 기록 폴더 만들기, 그다음 그 폴더 지우기.
-    expect(arming.made).toHaveLength(1);
-    const [made] = arming.made;
-    expect([...new Set(arming.failedAt)]).toEqual([`${made}.owner`, made]);
-    // 지우기 실패는 소유 오류와 다른 원인 코드로 남는다.
-    expectLoggedCode(logs(), "EBUSY");
-  });
+  it(
+    "keeps the ownership error and records the removal failure",
+    async () => {
+      const ownerError = Object.assign(
+        new Error("injected: the owner record folder could not be made"),
+        { code: "EACCES" }
+      );
+      const removeError = Object.assign(
+        new Error("injected: removing the folder failed"),
+        { code: "EBUSY" }
+      );
+      const arming = {
+        made: [] as string[],
+        ownerFolderFails: ownerError,
+        removeFails: removeError,
+        failedAt: [] as string[],
+      };
+      const logs = logged();
+      // 호출을 소유자에 등록한 뒤 무장의 문맥에서 시작한다. 정리는 무장을 끝내고, 이 호출과 그 안의 폴더 만들기가 끝난 것을 확인한 뒤
+      // 만든 폴더를 지운다(같은 사슬).
+      await expect(
+        owner.within(
+          owner.acquire(
+            () => madeCalls.run(arming, () => ephemeralCluster(), owner),
+            { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
+            "a temporary cluster creation that should fail",
+            { startMs: ephemeralClusterWaitMs }
+          ),
+          ephemeralClusterWaitMs,
+          "a temporary cluster creation that should fail was not made"
+        )
+      ).rejects.toBe(ownerError);
+      // 그 호출이 만든 폴더 하나에서 두 실패가 났다: 주인 기록 폴더 만들기, 그다음 그 폴더 지우기.
+      expect(arming.made).toHaveLength(1);
+      const [made] = arming.made;
+      expect([...new Set(arming.failedAt)]).toEqual([`${made}.owner`, made]);
+      // 지우기 실패는 소유 오류와 다른 원인 코드로 남는다.
+      expectLoggedCode(logs(), "EBUSY");
+    },
+    embeddedTestTimeoutMs
+  );
 });
 
 // 주인 기록을 읽지 못한 것은 주인이 없는 것과 다르다. 주인 없음으로 보면 살아 있는 다른 주인의 cluster를 다음 세대로 가져간다.
@@ -267,57 +285,66 @@ describe("an owner record that cannot be read", () => {
 
 // 남은 임시 cluster를 치우는 것은 덤이다. 그중 하나의 주인 기록을 읽지 못해도 새 임시 cluster는 뜨고, 그 항목은 손대지 않고 남긴다.
 describe("a leftover temporary cluster whose owner record cannot be read", () => {
-  it("is left with a warning while a new temporary cluster still starts", async () => {
-    // 기록만 남은 남은 cluster. 주인은 살아 있는 이 시험 프로세스라 동시에 도는 다른 시험 프로세스는 치우지 않는다.
-    const leftover = path.join(os.tmpdir(), `babojubot-pg-${randomUUID()}`);
-    const owners = owner.acquire(
-      () => {
-        fs.mkdirSync(`${leftover}.owner`);
-        return `${leftover}.owner`;
-      },
-      "remove folder",
-      "the leftover cluster's owner records"
-    );
-    fs.writeFileSync(
-      path.join(owners, "1"),
-      JSON.stringify({ pid: process.pid, persistent: false })
-    );
-    const ownerReadFails = {
-      in: owners,
-      error: Object.assign(
-        new Error("injected: the leftover owner record could not be read"),
-        { code: "EACCES" }
-      ),
-      failedAt: [] as string[],
-    };
-    const ownerReadFailsInjection = injectUntilCleanup(
-      "ownerReadFails",
-      ownerReadFails
-    );
-    const logs = logged();
+  it(
+    "is left with a warning while a new temporary cluster still starts",
+    async () => {
+      // 기록만 남은 남은 cluster. 주인은 살아 있는 이 시험 프로세스라 동시에 도는 다른 시험 프로세스는 치우지 않는다.
+      const leftover = path.join(os.tmpdir(), `babojubot-pg-${randomUUID()}`);
+      const owners = owner.acquire(
+        () => {
+          fs.mkdirSync(`${leftover}.owner`);
+          return `${leftover}.owner`;
+        },
+        "remove folder",
+        "the leftover cluster's owner records"
+      );
+      fs.writeFileSync(
+        path.join(owners, "1"),
+        JSON.stringify({ pid: process.pid, persistent: false })
+      );
+      const ownerReadFails = {
+        in: owners,
+        error: Object.assign(
+          new Error("injected: the leftover owner record could not be read"),
+          { code: "EACCES" }
+        ),
+        failedAt: [] as string[],
+      };
+      const ownerReadFailsInjection = injectUntilCleanup(
+        "ownerReadFails",
+        ownerReadFails
+      );
+      const logs = logged();
 
-    const options = await owner.acquire(
-      () => ephemeralCluster(),
-      { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
-      "a new temporary cluster folder"
-    );
-    await owner.end(ownerReadFailsInjection);
+      const options = await owner.within(
+        owner.acquire(
+          () => ephemeralCluster(),
+          { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
+          "a new temporary cluster folder",
+          { startMs: ephemeralClusterWaitMs }
+        ),
+        ephemeralClusterWaitMs,
+        "a new temporary cluster folder was not made"
+      );
+      await owner.end(ownerReadFailsInjection);
 
-    // 읽기 실패는 그 남은 cluster의 주인 기록에서 났다.
-    expect([...new Set(ownerReadFails.failedAt)]).toEqual([
-      path.join(owners, "1"),
-    ]);
-    expect(fs.existsSync(options.dataDir)).toBe(true);
-    expect(fs.readdirSync(owners)).toEqual(["1"]);
-    // 남긴 줄이 그 남은 cluster와 원인 코드를 함께 담는다.
-    expect(
-      logs().filter(
-        (value) =>
-          typeof value === "string" &&
-          value.includes(leftover) &&
-          value.includes("(EACCES)")
-      )
-    ).toHaveLength(1);
-    expectLoggedCode(logs(), "EACCES");
-  });
+      // 읽기 실패는 그 남은 cluster의 주인 기록에서 났다.
+      expect([...new Set(ownerReadFails.failedAt)]).toEqual([
+        path.join(owners, "1"),
+      ]);
+      expect(fs.existsSync(options.dataDir)).toBe(true);
+      expect(fs.readdirSync(owners)).toEqual(["1"]);
+      // 남긴 줄이 그 남은 cluster와 원인 코드를 함께 담는다.
+      expect(
+        logs().filter(
+          (value) =>
+            typeof value === "string" &&
+            value.includes(leftover) &&
+            value.includes("(EACCES)")
+        )
+      ).toHaveLength(1);
+      expectLoggedCode(logs(), "EACCES");
+    },
+    embeddedTestTimeoutMs
+  );
 });

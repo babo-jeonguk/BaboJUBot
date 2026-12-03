@@ -18,7 +18,10 @@ import {
   acquireEmbeddedCluster,
   acquireEmbeddedDatabase,
   acquireTestDatabase,
+  embeddedReleaseMs,
+  embeddedStartWaitMs,
   embeddedTestTimeoutMs,
+  ephemeralClusterWaitMs,
 } from "./testing.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
@@ -176,11 +179,17 @@ describe("embedded Postgres lifetime", () => {
   it(
     "reports what closing is doing, from the connections to stopping Postgres",
     async () => {
+      // 본문이 놓기 안에서 빌린 연결을 쥔 채 닫기가 연결 정리에 머문 것을 보는 상한. 놓기 기한에 더한다(`heldMs`).
+      const closingSeenMs = 10_000;
       const dataDir = await acquireClusterFolder(owner);
-      const handle = await acquireEmbeddedDatabase(owner, {
-        dataDir,
-        persistent: false,
-      });
+      const handle = await acquireEmbeddedDatabase(
+        owner,
+        {
+          dataDir,
+          persistent: false,
+        },
+        { heldMs: closingSeenMs }
+      );
       const stop = holdNext("stop", dataDir);
       const remove = holdNext("remove", dataDir);
       // 닫기는 이 시험의 대상이다. 시험이 닫기 전에 실패해도 정리가 붙잡은 단계를 놓고 닫은 뒤에 폴더를 지운다(닫기는 소유자의 `end`로 한 번만).
@@ -207,7 +216,7 @@ describe("embedded Postgres lifetime", () => {
       const closed = awaitedLater(owner.end(handle));
       // 소유자의 `end`는 닫기를 몇 차례 뒤에 시작한다. 빌린 연결을 돌려주기 전까지 닫기는 연결 정리에 머문다.
       await expect
-        .poll(() => handle.progress(), { timeout: 10_000, interval: 10 })
+        .poll(() => handle.progress(), { timeout: closingSeenMs, interval: 10 })
         .toBe("closing connections");
       giveBack();
       await within(
@@ -221,7 +230,7 @@ describe("embedded Postgres lifetime", () => {
       stop.release();
       await within(
         remove.reached,
-        30_000,
+        embeddedReleaseMs(false),
         "closing did not remove its temporary folder"
       );
       expect(handle.progress()).toBe("removing its temporary folder");
@@ -339,7 +348,11 @@ describe("embedded Postgres lifetime", () => {
       // 이 시험을 만들 때 가르던 것(embedded-postgres가 등록한 exit-hook이 멈춘 종료 hook을 5초 뒤에야 강제로 끝냄)은 그
       // 등록을 지운 pnpm 패치(patches/embedded-postgres@18.6.0-beta.19.patch)로 없어졌다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#시간).
       expect(
-        await within(exited, 30_000, `child ${child.pid} did not exit`)
+        await within(
+          exited,
+          embeddedStartWaitMs,
+          `child ${child.pid} did not exit`
+        )
       ).toEqual({ code: 0, signal: null });
       await within(outputEnded, 10_000, "the child's output did not end");
 
@@ -515,7 +528,11 @@ describe("embedded Postgres lifetime", () => {
       child.stdout!.on("data", (chunk) => (output += chunk));
       // `exit` 때 출력은 아직 열려 있을 수 있다. 출력의 끝은 따로 기다린 뒤 읽는다(#286).
       const outputEnded = awaitedLater(finished(child.stdout!));
-      await within(exited, 30_000, `child ${child.pid} did not exit`);
+      await within(
+        exited,
+        embeddedStartWaitMs + embeddedReleaseMs(false),
+        `child ${child.pid} did not exit`
+      );
       await within(outputEnded, 10_000, "the child's output did not end");
       const none = {
         SIGINT: 0,
@@ -911,10 +928,15 @@ describe("a Postgres left by a killed process", () => {
       await owner.end(held.child);
       expect(isAlive(postmaster)).toBe(true);
 
-      await owner.acquire(
-        () => ephemeralCluster(),
-        { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
-        "the next temporary cluster folder"
+      await owner.within(
+        owner.acquire(
+          () => ephemeralCluster(),
+          { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
+          "the next temporary cluster folder",
+          { startMs: ephemeralClusterWaitMs }
+        ),
+        ephemeralClusterWaitMs,
+        "the next temporary cluster folder was not made"
       );
       expect(isAlive(postmaster)).toBe(false);
       expect(fs.existsSync(dataDir)).toBe(false);
@@ -969,7 +991,9 @@ describe("a Postgres left by a killed process", () => {
         )
       );
       const exits = children.map(exitOf);
-      const readers = children.map((child) => lineReader(child, 45_000));
+      const readers = children.map((child) =>
+        lineReader(child, embeddedStartWaitMs)
+      );
       for (const child of children) child.stdin!.on("error", () => {});
       const lines = await Promise.all(readers.map((reader) => reader.next()));
       expect(lines.filter((line) => line === "opened")).toHaveLength(1);
@@ -991,7 +1015,7 @@ describe("a Postgres left by a killed process", () => {
       expect(await readers[winnerIndex]!.next()).toBe("query 1");
       await within(
         exits[winnerIndex]!,
-        30_000,
+        embeddedReleaseMs(true),
         `child ${children[winnerIndex]!.pid} did not exit`
       );
       expect(winner.exitCode).toBe(0);
@@ -1080,10 +1104,15 @@ describe("a Postgres left by a killed process", () => {
   it(
     "removes a temporary cluster with its owner record when it cannot be created",
     async () => {
-      const options = await owner.acquire(
-        () => ephemeralCluster(),
-        { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
-        "a temporary cluster folder"
+      const options = await owner.within(
+        owner.acquire(
+          () => ephemeralCluster(),
+          { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
+          "a temporary cluster folder",
+          { startMs: ephemeralClusterWaitMs }
+        ),
+        ephemeralClusterWaitMs,
+        "a temporary cluster folder was not made"
       );
       // 비어 있지 않은 폴더에는 initdb가 cluster를 만들지 않는다.
       fs.writeFileSync(path.join(options.dataDir, "unrelated"), "");
@@ -1096,66 +1125,88 @@ describe("a Postgres left by a killed process", () => {
     embeddedTestTimeoutMs
   );
 
-  it("removes a temporary owner record left without its folder", async () => {
-    const dataDir = path.join(
-      os.tmpdir(),
-      `babojubot-pg-left-${process.pid}-${Date.now()}`
-    );
-    const leftover = owner.acquire(
-      () => {
-        fs.mkdirSync(`${dataDir}.owner`);
-        return `${dataDir}.owner`;
-      },
-      "remove folder",
-      "the leftover owner record"
-    );
-    fs.writeFileSync(
-      path.join(leftover, "1"),
-      JSON.stringify({ released: true })
-    );
-    await owner.acquire(
-      () => ephemeralCluster(),
-      { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
-      "a new temporary cluster folder"
-    );
-    expect(fs.existsSync(`${dataDir}.owner`)).toBe(false);
-  });
+  it(
+    "removes a temporary owner record left without its folder",
+    async () => {
+      const dataDir = path.join(
+        os.tmpdir(),
+        `babojubot-pg-left-${process.pid}-${Date.now()}`
+      );
+      const leftover = owner.acquire(
+        () => {
+          fs.mkdirSync(`${dataDir}.owner`);
+          return `${dataDir}.owner`;
+        },
+        "remove folder",
+        "the leftover owner record"
+      );
+      fs.writeFileSync(
+        path.join(leftover, "1"),
+        JSON.stringify({ released: true })
+      );
+      await owner.within(
+        owner.acquire(
+          () => ephemeralCluster(),
+          { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
+          "a new temporary cluster folder",
+          { startMs: ephemeralClusterWaitMs }
+        ),
+        ephemeralClusterWaitMs,
+        "a new temporary cluster folder was not made"
+      );
+      expect(fs.existsSync(`${dataDir}.owner`)).toBe(false);
+    },
+    embeddedTestTimeoutMs
+  );
 
   // tmp는 다른 프로그램도 쓴다. 임시 주인 기록 이름을 한 링크가 tmp 밖 폴더를 가리켜도 그 폴더를 건드리면 안 된다.
-  it("does not follow a link named like a temporary owner record", async () => {
-    const outside = await owner.acquire(
-      () => fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-outside-")),
-      "remove folder",
-      "the folder outside the temporary folder"
-    );
-    const gone = owner.ownChild(() =>
-      spawn(process.execPath, ["-e", ""], { stdio: "ignore" })
-    );
-    await within(exitOf(gone), 10_000, "the short-lived program did not exit");
-    fs.writeFileSync(
-      path.join(outside, "1"),
-      JSON.stringify({ pid: gone.pid, persistent: false })
-    );
-    const link = owner.acquire(
-      () => {
-        const link = path.join(
-          os.tmpdir(),
-          `babojubot-pg-link-${process.pid}-${Date.now()}.owner`
-        );
-        fs.symlinkSync(outside, link, "dir");
-        return link;
-      },
-      "remove folder",
-      "a link named like a temporary owner record"
-    );
-    await owner.acquire(
-      () => ephemeralCluster(),
-      { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
-      "a new temporary cluster folder"
-    );
-    expect(fs.readdirSync(outside)).toEqual(["1"]);
-    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
-  });
+  it(
+    "does not follow a link named like a temporary owner record",
+    async () => {
+      const outside = await owner.acquire(
+        () => fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-outside-")),
+        "remove folder",
+        "the folder outside the temporary folder"
+      );
+      const gone = owner.ownChild(() =>
+        spawn(process.execPath, ["-e", ""], { stdio: "ignore" })
+      );
+      await within(
+        exitOf(gone),
+        10_000,
+        "the short-lived program did not exit"
+      );
+      fs.writeFileSync(
+        path.join(outside, "1"),
+        JSON.stringify({ pid: gone.pid, persistent: false })
+      );
+      const link = owner.acquire(
+        () => {
+          const link = path.join(
+            os.tmpdir(),
+            `babojubot-pg-link-${process.pid}-${Date.now()}.owner`
+          );
+          fs.symlinkSync(outside, link, "dir");
+          return link;
+        },
+        "remove folder",
+        "a link named like a temporary owner record"
+      );
+      await owner.within(
+        owner.acquire(
+          () => ephemeralCluster(),
+          { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
+          "a new temporary cluster folder",
+          { startMs: ephemeralClusterWaitMs }
+        ),
+        ephemeralClusterWaitMs,
+        "a new temporary cluster folder was not made"
+      );
+      expect(fs.readdirSync(outside)).toEqual(["1"]);
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    },
+    embeddedTestTimeoutMs
+  );
 });
 
 const isAlive = processAlive;
@@ -1552,7 +1603,7 @@ async function holdDatabase(open: string) {
       stdio: ["ignore", "pipe", "inherit"],
     })
   );
-  return { child, line: await lineReader(child).next() };
+  return { child, line: await lineReader(child).next(embeddedStartWaitMs) };
 }
 
 // 쓰는 중인 연결이 끊기면(Postgres 재시작·종료) 그 일만 실패하고 프로세스는 살아 있어야 한다.

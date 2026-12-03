@@ -11,7 +11,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   acquireClusterFolder,
   acquireEmbeddedCluster,
@@ -114,29 +114,50 @@ it(
 
 // 내장 cluster 입구가 돌려주는 값은 정지를 뺀 새 값이다: 정지는 소유자의 놓기(시험 중간이면 `owner.end(cluster)`)만 한다(#315 외부 리뷰
 // 1회차 STD-1과 같은 종류).
-it("hands back the cluster without its stop, so only its owner stops it", async () => {
+it(
+  "hands back the cluster without its stop, so only its owner stops it",
+  async () => {
+    const test = drivenTestFolders();
+    const stopped: string[] = [];
+    // 가짜 시작: Postgres를 띄우지 않고 cluster 모양만 돌려준다(입구가 돌려주는 값과 놓기만 본다).
+    const cluster = await acquireEmbeddedCluster(
+      test,
+      { dataDir: "an unused folder", persistent: true },
+      {
+        start: async () => ({
+          port: 1,
+          stop: async () => {
+            stopped.push("stopped");
+          },
+          stopping: () => "stopping",
+        }),
+        what: "a fake cluster",
+      }
+    );
+    // @ts-expect-error -- 정지는 소유자만 한다. 시험 중간에 멈추려면 소유자의 `end`를 부른다.
+    expect(cluster.stop).toBeUndefined();
+    expect(cluster.port).toBe(1);
+    await test.end(cluster);
+    expect(stopped).toEqual(["stopped"]);
+    await test.cleanup();
+    expect(stopped).toEqual(["stopped"]);
+  },
+  embeddedTestTimeoutMs
+);
+
+// 본문이 놓기 안에서 붙잡는 시간(`heldMs`)은 놓기 기한에 더하는 몫이라 0 이상만 받는다. 음수는 시작하지 않고 거절한다.
+it("refuses a negative held time without starting the cluster", async () => {
   const test = drivenTestFolders();
-  const stopped: string[] = [];
-  // 가짜 시작: Postgres를 띄우지 않고 cluster 모양만 돌려준다(입구가 돌려주는 값과 놓기만 본다).
-  const cluster = await acquireEmbeddedCluster(
-    test,
-    { dataDir: "an unused folder", persistent: true },
-    {
-      start: async () => ({
-        port: 1,
-        stop: async () => {
-          stopped.push("stopped");
-        },
-        stopping: () => "stopping",
-      }),
-      what: "a fake cluster",
-    }
-  );
-  // @ts-expect-error -- 정지는 소유자만 한다. 시험 중간에 멈추려면 소유자의 `end`를 부른다.
-  expect(cluster.stop).toBeUndefined();
-  expect(cluster.port).toBe(1);
-  await test.end(cluster);
-  expect(stopped).toEqual(["stopped"]);
+  const start = vi.fn(async () => {
+    throw new Error("the cluster must not start");
+  });
+  expect(() =>
+    acquireEmbeddedCluster(
+      test,
+      { dataDir: "/nonexistent-babojubot-held", persistent: true },
+      { start, heldMs: -1 }
+    )
+  ).toThrow(RangeError);
+  expect(start).not.toHaveBeenCalled();
   await test.cleanup();
-  expect(stopped).toEqual(["stopped"]);
 });
