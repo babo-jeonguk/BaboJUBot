@@ -1811,6 +1811,12 @@ test("test code may not read an outer container whose contents another test chan
     "a property a test deletes": `const state = { last: 1 };\ntest("deletes", () => {\n  delete state.last;\n});\ntest("reads", () => {\n  expect(state.last).toBeUndefined();\n});\n`,
     "a map a test fills": `const seen = new Map();\ntest("fills", () => {\n  seen.set("a", 1);\n});\ntest("reads", () => {\n  expect(seen.size).toBe(1);\n});\n`,
     // 얕게 얼린 그릇의 속성은 얼지 않았다.
+    // 얼려도 Map·Set의 안 상태는 바뀐다: `new`로 만든 그릇은 얼려도 읽기 전용이 아니다.
+    "a frozen map": `const seen = Object.freeze(new Map());\ntest("fills", () => {\n  seen.set("a", 1);\n});\ntest("reads", () => {\n  expect(seen.size).toBe(1);\n});\n`,
+    // 구조 분해·반복의 대입 대상도 속성 대입이다.
+    "a property a destructuring sets": `const state = { last: 0 };\ntest("sets", () => {\n  [state.last] = [1];\n});\ntest("reads", () => {\n  expect(state.last).toBe(1);\n});\n`,
+    "a property an object pattern sets": `const state = { last: 0 };\ntest("sets", () => {\n  ({ value: state.last } = { value: 1 });\n});\ntest("reads", () => {\n  expect(state.last).toBe(1);\n});\n`,
+    "a property a loop sets": `const state = { last: 0 };\ntest("sets", () => {\n  for (state.last of [1, 2]) use(state.last);\n});\ntest("reads", () => {\n  expect(state.last).toBe(2);\n});\n`,
     "a map inside a frozen object": `const seen = Object.freeze({ all: new Map() });\ntest("fills", () => {\n  seen.all.set("a", 1);\n});\ntest("reads", () => {\n  expect(seen.all.size).toBe(1);\n});\n`,
   };
   for (const [shape, code] of Object.entries(changed))
@@ -1839,6 +1845,14 @@ test("test code may not read an outer container whose contents another test chan
   for (const code of allowed)
     for (const place of testPlaces)
       assert.deepEqual(await lint(code, place, stateRules), [], code);
+  // 형 표기(`x!`·`x as T`)를 거친 바꾸기도 같은 그릇을 바꾼다.
+  const typed = `const seen: string[] = [];\ntest("adds", () => {\n  seen!.push("a");\n  (seen as string[]).push("b");\n});\ntest("reads", () => {\n  expect(seen.length).toBe(2);\n});\n`;
+  for (const place of testPlaces.filter((p) => p.endsWith(".ts")))
+    assert.deepEqual(
+      await idsOf(typed, place, stateRules),
+      [["tests/no-state-between-tests", "shared"]],
+      place
+    );
   // TypeScript의 읽기 전용 그릇(`as const`)도 메서드를 읽기로 안다.
   const constTable = `const places = ["a", "b"] as const;\ntest("a", () => {\n  use(places.filter(Boolean));\n});\ntest("b", () => {\n  use(places.map(String));\n});\n`;
   for (const place of testPlaces.filter((p) => p.endsWith(".ts")))
