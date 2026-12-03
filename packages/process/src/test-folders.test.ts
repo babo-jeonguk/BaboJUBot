@@ -5,7 +5,6 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { EventEmitter, once } from "node:events";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { removeFolder } from "./remove-folder.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
@@ -191,11 +190,12 @@ it("waits for what uses the folder to finish before removing it", async () => {
 it("keeps the folder and reports the failure when something using it does not stop", async () => {
   const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   test.own(async () => {
     throw new Error("did not stop");
   });
   await expect(test.cleanup()).rejects.toThrow("did not stop");
+  // 시험 소유자가 남긴 폴더는 그 정리 결과를 받은 뒤에 파일 소유자가 넘겨받는다(러너의 정리 차례에 기대지 않는다).
+  outer.adopt(root);
   expect(existsSync(root)).toBe(true);
 });
 
@@ -414,7 +414,6 @@ it("refuses a late acquisition from a closed round's work even after a new round
 it("keeps cleaning when an end called at close throws, then fails with it and keeps the folders", async () => {
   const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   const ended: string[] = [];
   const released: string[] = [];
   test.atClose(() => {
@@ -430,6 +429,7 @@ it("keeps cleaning when an end called at close throws, then fails with it and ke
     }
   );
   await expect(test.cleanup()).rejects.toThrow("an end failed");
+  outer.adopt(root);
   expect(ended).toEqual(["second end"]);
   expect(released).toEqual(["server"]);
   expect(existsSync(root)).toBe(true);
@@ -464,7 +464,6 @@ it("removes the folders an acquisition names only after everything it owns ended
 it("keeps every folder, releases nothing it did not see acquired, and fails when an acquisition does not end in time", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 1, removeTimeoutMs: 10_000 });
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   const gate = Promise.withResolvers<string>();
   const released: string[] = [];
   const acquiring = awaitedLater(
@@ -478,6 +477,7 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
   await expect(test.cleanup()).rejects.toThrow(
     "the acquisition of a test resource did not end"
   );
+  outer.adopt(root);
   gate.resolve("late");
   expect(await acquiring).toBe("late");
   expect(existsSync(root)).toBe(true);
@@ -487,7 +487,6 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
 it("releases what uses the folders before removing them, and keeps the folders when a release fails", async () => {
   const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   const order: string[] = [];
   await test.acquire(
     async () => "first",
@@ -503,6 +502,7 @@ it("releases what uses the folders before removing them, and keeps the folders w
     }
   );
   await expect(test.cleanup()).rejects.toThrow("did not stop");
+  outer.adopt(root);
   expect(order).toEqual(["second release failed", "first released"]);
   expect(existsSync(root)).toBe(true);
 });
@@ -512,7 +512,6 @@ it("releases what uses the folders before removing them, and keeps the folders w
 it("gives each release one deadline that its stages share, and names the stage still waiting when it passes", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 50 });
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   const stages: string[] = [];
   test.own(async (deadline) => {
     await deadline.within(Promise.resolve(), "the first stage");
@@ -522,6 +521,7 @@ it("gives each release one deadline that its stages share, and names the stage s
   await expect(test.cleanup()).rejects.toThrow(
     "the staged step did not stop within 50 ms (the second stage)"
   );
+  outer.adopt(root);
   expect(stages).toEqual(["first ended"]);
   expect(existsSync(root)).toBe(true);
 });
@@ -551,18 +551,12 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
     reached: reached.resolve,
   };
   making.hold = hold;
-  // 붙잡은 만들기를 풀고, 정리가 남긴 늦은 폴더를 지우는 일은 한 정리 단계에서 차례로 한다(다른 정리의 등록 순서에 기대지 않는다).
-  const leftover: { made?: Promise<string> } = {};
-  outer.own(async (deadline) => {
+  // 붙잡은 만들기는 정리 단계가 푼다. 정리가 남긴 늦은 폴더는 받은 뒤에 파일 소유자가 넘겨받는다(러너의 정리 차례에 기대지 않는다).
+  outer.own(async () => {
     making.hold = undefined;
     gate.resolve();
-    if (leftover.made)
-      await removeFolder(
-        await deadline.within(leftover.made, "the late test folder to be made")
-      );
   }, "the held folder making");
   const made = awaitedLater(test.make(path.basename(at), tmpdir()));
-  leftover.made = made;
   await within(reached.promise, 5_000, "the folder making was not held");
   expect(hold.held).toEqual([at]);
   await expect(test.cleanup()).rejects.toThrow(
@@ -570,6 +564,7 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   );
   gate.resolve();
   const late = await made;
+  outer.adopt(late);
   const before = removals.length;
   await test.cleanup();
   expect(removals.slice(before)).toEqual([]);
@@ -728,7 +723,6 @@ it("refuses to end what is not one of its acquisitions", async () => {
 it("confirms each acquisition in progress within its own start limit and names the one that did not end", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 10_000 });
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   // 본문은 그 획득을 제 상한으로 기다리다 포기한다. 정리도 소유자 시한(10초, 시험 시한 5초보다 긺)이 아니라 그 획득의 시한에서 포기한다.
   const stuck = test.acquire(
     () => new Promise<never>(() => {}),
@@ -742,6 +736,7 @@ it("confirms each acquisition in progress within its own start limit and names t
   await expect(test.cleanup()).rejects.toThrow(
     new Error("the acquisition of the stuck start did not end within 50 ms")
   );
+  outer.adopt(root);
   expect(existsSync(root)).toBe(true);
 }, 5_000);
 
@@ -885,7 +880,6 @@ it("runs a release after the end only once every release confirmed its end, late
 it("keeps what a release after the end would remove, and the folders, when a release did not confirm its end", async () => {
   const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   const dropped: string[] = [];
   await test.acquire(async () => "the database", {
     whenEnded: async (name) => {
@@ -900,6 +894,7 @@ it("keeps what a release after the end would remove, and the folders, when a rel
     }
   );
   await expect(test.cleanup()).rejects.toBe(failure);
+  outer.adopt(root);
   expect(dropped).toEqual([]);
   expect(existsSync(root)).toBe(true);
 });
@@ -995,7 +990,6 @@ it("confirms the end of a failed start another way, then cleans up as usual", as
 it("keeps the folders and reports both failures when the end of a failed start is not confirmed", async () => {
   const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   const failure = new Error("the cluster did not start");
   const unconfirmed = new Error("Postgres may still run in the folder");
   const dropped: string[] = [];
@@ -1020,6 +1014,7 @@ it("keeps the folders and reports both failures when the end of a failed start i
     message: "the cluster did not confirm its end after its start failed",
     cause: { errors: [failure, unconfirmed] },
   });
+  outer.adopt(root);
   expect(dropped).toEqual([]);
   expect(existsSync(root)).toBe(true);
 });
@@ -1199,7 +1194,6 @@ it("takes a failed release as ended when its end is confirmed another way, while
 it("keeps the folders and reports both failures when the end of a failed release is not confirmed", async () => {
   const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   const failure = new Error("injected: the owner connection did not close");
   const unconfirmed = new Error("the owner connection still answers");
   await test.acquire(
@@ -1218,5 +1212,6 @@ it("keeps the folders and reports both failures when the end of a failed release
     message: "the cluster did not confirm its end after its release failed",
     cause: { errors: [failure, unconfirmed] },
   });
+  outer.adopt(root);
   expect(existsSync(root)).toBe(true);
 });

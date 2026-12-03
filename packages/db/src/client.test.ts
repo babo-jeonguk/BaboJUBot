@@ -153,20 +153,17 @@ const leftoverFolderMs = () =>
 
 /**
  * 그 폴더에 남는 Postgres(자식이 띄우고 정리 없이 끝난 것 등)를 끄는 일을 소유자에 맡긴다. 그 Postgres를 띄울 자식보다 먼저 맡겨,
- * 자식을 끝낸 뒤에 돈다(늦게 얻은 것부터). 돌려주는 값으로 시험 중간에 `owner.end`를 불러 그 자리에서 끌 수 있다(정리는 그 결과를 받는다).
- * 폴더 여럿을 차례로 보는 단계는 `folders`로 그 수를 넘긴다.
+ * 자식을 끝낸 뒤에 돈다(늦게 얻은 것부터). 돌려주는 값은 시험 중간에 `owner.end`로 넘기는 표지이고 끄는 함수를 담지 않는다(끄기는
+ * 소유자의 놓기만 한다). 폴더 여럿을 차례로 보는 단계는 `folders`로 그 수를 넘긴다.
  */
 function ownLeftoverStop(
   stop: () => Promise<unknown>,
   { folders = 1 }: { folders?: number } = {}
 ) {
   return owner.acquire(
-    () => ({ stop }),
-    (leftover, deadline) =>
-      deadline.within(
-        leftover.stop(),
-        "the Postgres left in the folder to end"
-      ),
+    () => ({ leftover: "the Postgres left in the folder" }),
+    (_leftover, deadline) =>
+      deadline.within(stop(), "the Postgres left in the folder to end"),
     "the Postgres left in the folder",
     { releaseMs: folders * leftoverFolderMs() + outerMarginMs }
   );

@@ -12,7 +12,7 @@ import {
   testClusterPort,
 } from "./testing.ts";
 
-/** 시험이 남긴 DB와 붙잡은 질의를 맡는 파일 소유자. */
+/** 붙잡은 질의와 시험 cluster에 묻는 질문(모두 스스로 끝남)만 맡는 파일 소유자. 지우는 것은 맡지 않는다. */
 const outer = testFolders();
 
 /**
@@ -73,17 +73,9 @@ it("keeps the test database and reports why when its connections do not close", 
   const test = drivenTestFolders();
   const database = await acquireTestDatabase(test, { releaseMs: 100 });
   const name = nameOf(database.url);
-  // 시험이 남긴 DB는 파일 소유자가 맨 나중에 지운다(붙잡은 질의가 끝난 뒤).
-  outer.own(
-    (deadline) =>
-      deadline.within(
-        withClient(clusterUrl(testClusterPort(), "postgres"), (client) =>
-          client.query(`drop database if exists ${name} with (force)`)
-        ),
-        `dropping the kept database ${name}`
-      ),
-    "the kept test database"
-  );
+  // 남긴 DB는 지우지 않는다. 시험 cluster는 시험 실행마다 임시로 띄우고 실행이 끝나면 globalSetup(`startTestCluster`가 돌려준 정지)이
+  // 폴더째 지우며, 이름이 시험마다 새로 지어져 다른 시험에 닿지 않는다. 시험 소유자의 정리 전에 둘째 소유자가 지우는 길을 없앤다
+  // (#315 외부 리뷰 1회차 STD-2).
   // 연결 하나를 정리의 닫기 기한(100 ms)보다 훨씬 오래(5초) 쥔다. 닫기는 그 연결이 돌아올 때까지 끝나지 않는다.
   // 쥔 질의는 파일 소유자가 얻는다. 시험은 그 질의가 쥔 동안 정리를 부르고, 질의의 끝을 함께 기다린다.
   const held = outer.acquire(

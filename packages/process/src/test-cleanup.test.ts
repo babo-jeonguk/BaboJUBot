@@ -890,7 +890,6 @@ describe("acquireRun", () => {
   it("keeps the folders and fails the cleanup with the run's failure when a run the test did not receive cannot confirm its end", async () => {
     const folders = drivenTestFolders();
     const root = await folders.make("acquire-run-");
-    programs.adopt(root);
     const failure = new Error("the run could not confirm its end");
     // 본문은 실행을 정리가 끝난 뒤에야 받는다(정리 전에 실패한 본문과 같다).
     const run = awaitedLater(
@@ -900,6 +899,8 @@ describe("acquireRun", () => {
       message: "the run did not confirm its end",
       cause: failure,
     });
+    // 시험 소유자가 남긴 폴더는 그 정리 결과를 받은 뒤에 파일 소유자가 넘겨받는다(러너의 정리 차례에 기대지 않는다).
+    programs.adopt(root);
     expect(existsSync(root)).toBe(true);
     await expect(run).rejects.toBe(failure);
   });
@@ -907,7 +908,6 @@ describe("acquireRun", () => {
   it("keeps the folders and fails the cleanup when a run the test received could not confirm its end", async () => {
     const folders = drivenTestFolders();
     const root = await folders.make("acquire-run-");
-    programs.adopt(root);
     const failure = new Error("the run could not confirm its end");
     await expect(
       acquireRun(
@@ -922,13 +922,13 @@ describe("acquireRun", () => {
       message: "the run did not confirm its end",
       cause: failure,
     });
+    programs.adopt(root);
     expect(existsSync(root)).toBe(true);
   });
 
   it("lets the step the test names confirm the end of a run that failed as the test expected, and reports the failure once", async () => {
     const folders = drivenTestFolders();
     const root = await folders.make("acquire-run-");
-    programs.adopt(root);
     const failure = new Error("the run could not confirm its end");
     const confirmed: string[] = [];
     await expect(
@@ -946,6 +946,7 @@ describe("acquireRun", () => {
       )
     ).rejects.toBe(failure);
     await folders.cleanup();
+    programs.adopt(root);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
     expect(existsSync(root)).toBe(false);
   });
@@ -953,7 +954,6 @@ describe("acquireRun", () => {
   it("reports the failure of a run with a step that confirms its end when the test did not receive it", async () => {
     const folders = drivenTestFolders();
     const root = await folders.make("acquire-run-");
-    programs.adopt(root);
     const failure = new Error("the run could not confirm its end");
     const confirmed: string[] = [];
     // 본문은 실행을 정리가 끝난 뒤에야 받는다: 정리의 취소로 끝난 실행의 실패는 본문이 받지 못했으므로 정리가 알린다.
@@ -968,6 +968,7 @@ describe("acquireRun", () => {
       message: "the run did not confirm its end",
       cause: failure,
     });
+    programs.adopt(root);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
     expect(existsSync(root)).toBe(true);
     await expect(run).rejects.toBe(failure);
@@ -976,7 +977,6 @@ describe("acquireRun", () => {
   it("keeps the folders and reports the failure when the step that confirms the run's end fails", async () => {
     const folders = drivenTestFolders();
     const root = await folders.make("acquire-run-");
-    programs.adopt(root);
     const run = acquireRun(
       folders,
       async () => {
@@ -993,6 +993,7 @@ describe("acquireRun", () => {
     await expect(folders.cleanup()).rejects.toThrow(
       "the holder's program did not end"
     );
+    programs.adopt(root);
     expect(existsSync(root)).toBe(true);
   });
 
@@ -1015,7 +1016,6 @@ describe("acquireRun", () => {
   it("fails the judgement of a run that had not ended when the cleanup stopped waiting for it, and keeps the folders", async () => {
     const folders = drivenTestFolders({ stopTimeoutMs: 50 });
     const root = await folders.make("acquire-run-");
-    programs.adopt(root);
     // 취소를 듣지 않고 시험이 끝낼 때까지 도는 실행.
     const finish = Promise.withResolvers<string>();
     const run = awaitedLater(
@@ -1024,6 +1024,7 @@ describe("acquireRun", () => {
     await expect(folders.cleanup()).rejects.toThrow(
       "judging the end of the run did not stop within 50 ms (the run to end)"
     );
+    programs.adopt(root);
     expect(existsSync(root)).toBe(true);
     finish.resolve("ended");
     expect(await run).toBe("ended");
@@ -1036,7 +1037,6 @@ describe("acquireRun", () => {
       lateFailure: (failure) => late.push(failure),
     });
     const root = await folders.make("acquire-run-");
-    programs.adopt(root);
     // 취소를 듣지 않고, 정리가 기다림을 끝낸 뒤에야 끝을 확인하지 못했다고 거절하는 실행.
     let fail!: (failure: Error) => void;
     const run = awaitedLater(
@@ -1050,6 +1050,7 @@ describe("acquireRun", () => {
       )
     );
     await expect(folders.cleanup()).rejects.toThrow("the run");
+    programs.adopt(root);
     expect(late).toEqual([]);
     const failure = new Error("the run could not confirm its end");
     fail(failure);

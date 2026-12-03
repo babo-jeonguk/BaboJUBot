@@ -1,7 +1,8 @@
 // 내장 Postgres 소유 입구(`acquireEmbeddedCluster`·`acquireEmbeddedDatabase`)의 판정 계약(#270 PR 5b). 제품 시작은 실패 뒤 자기 정지의
 // 실패를 로그로만 남기고 원래 오류로 거절하므로, 거절만으로는 켠 Postgres가 끝났는지 모른다. 입구는 거절된 시작의 끝을 다른 길(제품의
 // `isRunning`: 그 폴더의 `pg_ctl status`)로 확인하고, 그 폴더에 Postgres가 돌면 정리가 실패하고 폴더를 남긴다(fail closed). 정리를
-// 시험이 부르고(`drivenTestFolders`), 같은 폴더에서 Postgres를 돌리는 앞 시작은 파일 소유자가 맡는다.
+// 시험이 부르고(`drivenTestFolders`), 같은 폴더에서 Postgres를 돌리는 앞 시작은 파일 소유자가 맡는다. 파일 소유자는 앞 시작만 맡고
+// 시험 소유자의 정리 뒤 남은 폴더를 넘겨받으므로, 러너가 두 정리를 어느 차례로 불러도 폴더 지우기는 끝 확인 뒤다.
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -14,15 +15,16 @@ import {
   embeddedTestTimeoutMs,
 } from "./testing.ts";
 
-/** 앞 시작(같은 폴더에서 도는 Postgres)과 그 폴더를 맡는 파일 소유자. 시험의 정리가 끝난 뒤 Postgres를 멈추고 폴더를 지운다. */
+/** 앞 시작(같은 폴더에서 도는 Postgres)만 맡는 파일 소유자. 시험 소유자의 정리 뒤 넘겨받은 폴더를 지운다(그 전에는 지우지 않는다). */
 const outer = testFolders();
 
 it(
   "keeps the folder and reports a refused start while Postgres still runs in it",
   async () => {
-    const dataDir = await acquireClusterFolder(outer);
-    await acquireEmbeddedCluster(outer, { dataDir, persistent: true });
     const test = drivenTestFolders();
+    // 폴더는 시험 소유자가 얻는다. 앞 시작(같은 폴더에서 도는 Postgres)은 파일 소유자가 맡되 멈추기만 한다(지우지 않는다).
+    const dataDir = await acquireClusterFolder(test);
+    await acquireEmbeddedCluster(outer, { dataDir, persistent: true });
     // 같은 폴더의 둘째 시작은 앞 시작이 도는 동안 거절된다. 그 폴더에는 Postgres가 돌아 거절된 시작의 끝을 확인하지 못한다.
     const refused = await acquireEmbeddedCluster(test, {
       dataDir,
@@ -39,6 +41,9 @@ it(
         errors: [refused, new Error(`a Postgres still runs in ${dataDir}`)],
       },
     });
+    // 시험 소유자가 남긴 폴더는 그 정리 결과를 받은 뒤에야 파일 소유자가 넘겨받는다: 파일 소유자는 앞 시작을 멈춘 것을 확인한 뒤 지운다.
+    outer.adopt(dataDir);
+    outer.adopt(`${dataDir}.owner`);
   },
   embeddedTestTimeoutMs
 );
@@ -46,9 +51,10 @@ it(
 it(
   "keeps the folder and reports a refused database open while Postgres still runs in it",
   async () => {
-    const dataDir = await acquireClusterFolder(outer);
-    await acquireEmbeddedCluster(outer, { dataDir, persistent: true });
     const test = drivenTestFolders();
+    // 폴더는 시험 소유자가 얻는다. 앞 시작(같은 폴더에서 도는 Postgres)은 파일 소유자가 맡되 멈추기만 한다(지우지 않는다).
+    const dataDir = await acquireClusterFolder(test);
+    await acquireEmbeddedCluster(outer, { dataDir, persistent: true });
     const refused = await acquireEmbeddedDatabase(test, {
       dataDir,
       persistent: true,
@@ -64,6 +70,9 @@ it(
         errors: [refused, new Error(`a Postgres still runs in ${dataDir}`)],
       },
     });
+    // 시험 소유자가 남긴 폴더는 그 정리 결과를 받은 뒤에야 파일 소유자가 넘겨받는다: 파일 소유자는 앞 시작을 멈춘 것을 확인한 뒤 지운다.
+    outer.adopt(dataDir);
+    outer.adopt(`${dataDir}.owner`);
   },
   embeddedTestTimeoutMs
 );
