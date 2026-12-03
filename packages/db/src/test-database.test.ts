@@ -52,7 +52,8 @@ it("keeps the test database and reports why when its connections do not close", 
   // 연결 하나를 정리의 닫기 기한(100 ms)보다 훨씬 오래(5초) 쥔다. 닫기는 그 연결이 돌아올 때까지 끝나지 않는다.
   // 쥔 질의는 파일 소유자가 얻는다. 시험은 그 질의가 쥔 동안 정리를 부르고, 질의의 끝을 함께 기다린다.
   const held = outer.acquire(
-    () => database.db.execute(sql`select pg_sleep(5)`),
+    // drizzle의 질의는 Promise가 아닌 thenable이라 async로 감싸 소유자가 그 획득을 알아보게 한다.
+    async () => database.db.execute(sql`select pg_sleep(5)`),
     "ends by itself",
     "the held connection",
     { startMs: 15_000 }

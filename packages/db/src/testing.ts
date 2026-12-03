@@ -8,6 +8,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { withCleanup } from "@babojubot/process/test-cleanup";
+import type { testFolders } from "@babojubot/process/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
 import {
@@ -39,10 +40,33 @@ import {
   runs,
   toolOperations,
 } from "./schema.ts";
-import { attemptEach, combinedFailure } from "@babojubot/contracts";
+import {
+  attemptEach,
+  combinedFailure,
+  failureCode,
+} from "@babojubot/contracts";
 import { within } from "@babojubot/process/test-support";
 
 export type TestDatabase = DatabaseHandle;
+/**
+ * 소유자가 얻은 시험 DB(`acquireTestDatabase`). 닫기(`close`)가 없다: 연결은 그 소유자의 정리만 닫는다. 시험 중간에 닫으려면 소유자의
+ * `end`를 부른다(같은 닫기를 한 번 돌리고 정리는 그 결과를 받는다). 손으로 닫으면 정리가 같은 풀을 다시 닫다 실패해 DB를 남겼다.
+ */
+export type OwnedTestDatabase = Omit<DatabaseHandle, "close">;
+/** 시험 자원의 소유자(`testFolders`의 결과)에서 시험 DB 입구가 쓰는 것. */
+type DatabaseOwner = Pick<
+  ReturnType<typeof testFolders>,
+  "acquire" | "within" | "make"
+>;
+
+/**
+ * 시험 DB를 만들고 여는(원본 복제, 연결, migration 확인) 상한. 제품의 열기에는 시한이 없어 시험이 정한 상한이다: 시험 cluster 하나를
+ * 시험 파일들이 함께 쓰는 부하에서도 원본 복제와 연결이 끝나는 시간이고, 부르는 곳의 러너 시한(db·server 시험 60초, hook 120초)보다
+ * 짧아 무엇을 기다렸는지 알린다. 정리가 진행 중인 열기의 끝을 확인하는 시한도 같은 값이다.
+ */
+const testDatabaseStartMs = 30_000;
+/** 시험 DB의 연결 닫기와 DB 지우기가 각각 받는 기한. 옛 곁 DB 정리의 단계 상한(`sideDatabaseStepMs`)과 같다. */
+const testDatabaseReleaseMs = 10_000;
 
 /** 곁 DB 정리의 단계마다 기다리는 상한. */
 const sideDatabaseStepMs = 10_000;
@@ -156,21 +180,155 @@ export async function withDatabaseBefore(
   });
 }
 
+/** 시험 cluster의 관리 연결 주소(DB 만들기·지우기). */
+const adminUrl = () => clusterUrl(testClusterPort(), "postgres");
+/** 시험이 쓰는 새 DB 이름(`prefix`_무작위). */
+const databaseName = (prefix: string) =>
+  `${prefix}_${randomUUID().replaceAll("-", "")}`;
+/** 시험 cluster에 DB `name`을 만든다(`template`이 있으면 그 원본을 복제). */
+const createDatabase = (name: string, template?: string) =>
+  withClient(adminUrl(), (client) =>
+    client.query(
+      `create database ${name}${template ? ` template ${template}` : ""}`
+    )
+  );
+/**
+ * 시험 cluster의 DB `name`을 지운다. 없으면 할 일이 없고(만들기 전에 실패했거나 만들기가 거절됐어도 만든 뒤일 수 있다), 남은 연결은
+ * 서버 쪽에서 끊는다(`with (force)`). 그 DB의 연결을 쥔 자원의 끝은 부르는 쪽이 먼저 확인한다(확인 뒤 놓기).
+ */
+const dropDatabase = (name: string) =>
+  withClient(adminUrl(), (client) =>
+    client.query(`drop database if exists ${name} with (force)`)
+  );
+
+/**
+ * 시험 DB 이름 하나를 소유자에 예약한다. 놓기는 확인 뒤 놓기(`whenEnded`)로 그 이름의 DB를 지운다: 그 DB를 쓰는 것(연결, 서버,
+ * 붙잡은 질의)을 모두 끈 것을 정리가 확인했을 때만 지우고, 끄지 못한 것이 있으면 DB를 남기고 그 실패를 알린다. 예약은 동기라 늘 얻으므로,
+ * 뒤의 만들기·열기가 어디서 거절되든(만든 뒤 관리 연결 닫기 실패 등) 만든 DB는 이 놓기가 지운다.
+ */
+const reserveDatabase = (
+  owner: DatabaseOwner,
+  prefix: string,
+  releaseMs: number
+) =>
+  owner.acquire(
+    () => databaseName(prefix),
+    {
+      whenEnded: (name, deadline) =>
+        deadline.within(dropDatabase(name), `database ${name} to be dropped`),
+    },
+    "a test database name",
+    { releaseMs }
+  );
+
+/**
+ * 시험 DB(`OwnedTestDatabase`)를 그 시험 자원의 소유자가 얻는다. 테스트 실행이 띄운 cluster(`startTestCluster`)에 원본 DB를 복제해 연다.
+ * 획득 둘이다: (1) DB 이름 예약 — 놓기가 DB를 지운다(확인 뒤 놓기) (2) 만들기와 열기 — 놓기가 연결을 닫는다. 정리는 늦게 얻은 연결을
+ * 먼저 닫고, 그 DB를 쓰는 것(이 뒤에 얻은 서버 등)까지 모두 끈 것을 확인한 뒤에만 DB를 지운다. 닫지 못하면 DB를 남기고 그 원인으로
+ * 실패한다(옛 `closeThenDrop`의 "닫지 못하면 지우지 않음"이 소유자 계약에서 나온다).
+ * 열기의 거절은 "얻지 못함"이다. 핸들을 내주기 전에 그 DB를 쓰는 것은 열기 안의 풀 하나뿐이고(제품은 migration 실패 뒤 그 풀 닫기의
+ * 실패를 로그로만 남긴다), 이름 예약의 놓기가 `with (force)`로 그 연결을 서버 쪽에서 끊고 지운다. 핸들을 내준 뒤에는 본문과 다른
+ * 자원이 썼을 수 있어 닫기를 확인한다.
+ * 열기는 `testDatabaseStartMs` 안에서 기다린다(소유자의 `within`): 넘기면 그 이유로 실패하고, 그 뒤 열기의 실패는 정리가 원인과 함께
+ * 알린다. 연결 닫기와 DB 지우기는 각각 `releaseMs`(기본 10초) 안에서 기다린다. 닫기의 기한이 지나면 그때 닫기가 하던 일
+ * (`progress`)을 밝힌다.
+ */
+export async function acquireTestDatabase(
+  owner: DatabaseOwner,
+  { releaseMs = testDatabaseReleaseMs }: { releaseMs?: number } = {}
+): Promise<OwnedTestDatabase> {
+  const port = testClusterPort();
+  const name = reserveDatabase(owner, "test", releaseMs);
+  const opening = owner.acquire(
+    async () => {
+      await createDatabase(name, templateName);
+      return openDatabase({ url: clusterUrl(port, name) });
+    },
+    (handle, deadline) =>
+      deadline.within(handle.close(), "the connections to close", {
+        progress: handle.progress,
+      }),
+    "the test database connections",
+    { startMs: testDatabaseStartMs, releaseMs }
+  );
+  const { db, url, progress } = await owner.within(
+    opening,
+    testDatabaseStartMs,
+    "the test database did not open"
+  );
+  return { db, url, progress };
+}
+
+/**
+ * `tag` 직전까지만 적용한 DB(곁 DB)를 같은 cluster에 따로 만들어 그 풀과, 끝까지 올리는 함수(`migrateAll`)를 돌려준다. 시험은 옛 모양의
+ * 행을 넣고 `migrateAll`로 올린다. 소유자가 얻는 것: 옮긴 마이그레이션 폴더(폴더 지우기), 곁 DB 이름 예약(확인 뒤 놓기로 DB 지우기),
+ * 곁 DB 만들기와 `tag` 직전까지 migrate(스스로 끝남), 풀(놓기가 닫음). 정리는 풀을 닫은 것을 확인한 뒤에만 곁 DB를 지우고 폴더를 지운다.
+ */
+export async function databaseBefore(
+  owner: DatabaseOwner,
+  tag: string,
+  { releaseMs = testDatabaseReleaseMs }: { releaseMs?: number } = {}
+) {
+  const migrations = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../migrations"
+  );
+  const before = await owner.make("babojubot-mig-");
+  await fsp.cp(migrations, before, { recursive: true });
+  const journalPath = path.join(before, "meta/_journal.json");
+  const journal = JSON.parse(await fsp.readFile(journalPath, "utf8")) as {
+    entries: { tag: string }[];
+  };
+  const index = journal.entries.findIndex((e) => e.tag === tag);
+  journal.entries = journal.entries.slice(0, index);
+  await fsp.writeFile(journalPath, JSON.stringify(journal));
+
+  const name = reserveDatabase(owner, "before", releaseMs);
+  await owner.within(
+    owner.acquire(
+      () => createDatabase(name),
+      "ends by itself",
+      "the side database being created",
+      { startMs: testDatabaseStartMs }
+    ),
+    testDatabaseStartMs,
+    "the side database was not created"
+  );
+  // 풀은 만들 때 연결하지 않는다. 쉬는 연결이 서버 쪽에서 끊기면(곁 DB 지우기의 force) 풀이 그 연결을 버리고 원인을 남긴다.
+  const pool = owner.acquire(
+    () => {
+      const created = new pg.Pool({
+        connectionString: clusterUrl(testClusterPort(), name),
+      });
+      created.on("error", (error) =>
+        console.error(
+          `[db test] an idle side connection failed (${failureCode(error)})`
+        )
+      );
+      return created;
+    },
+    (created, deadline) =>
+      deadline.within(created.end(), "the side database connections to close"),
+    "the side database connections",
+    { releaseMs }
+  );
+  const db = drizzle(pool);
+  await migrate(db, { migrationsFolder: before });
+  return {
+    pool,
+    migrateAll: () => migrate(db, { migrationsFolder: migrations }),
+  };
+}
+
 /**
  * 테스트마다 따로 쓰는 DB. 테스트 실행이 띄운 cluster(`startTestCluster`)에 원본 DB를 복제하며,
  * `close`가 연결을 닫고 그 DB를 지운다.
  */
 export async function createTestDatabase(): Promise<DatabaseHandle> {
   const port = testClusterPort();
-  const admin = clusterUrl(port, "postgres");
-  const name = `test_${randomUUID().replaceAll("-", "")}`;
-  await withClient(admin, (client) =>
-    client.query(`create database ${name} template ${templateName}`)
-  );
-  const drop = () =>
-    withClient(admin, (client) =>
-      client.query(`drop database if exists ${name} with (force)`)
-    );
+  const name = databaseName("test");
+  await createDatabase(name, templateName);
+  const drop = () => dropDatabase(name);
   let handle: DatabaseHandle;
   try {
     handle = await openDatabase({ url: clusterUrl(port, name) });
