@@ -4,9 +4,13 @@
 import { sql } from "drizzle-orm";
 import type pg from "pg";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
-import { expect, it, vi } from "vitest";
+import { expect, expectTypeOf, it, vi } from "vitest";
 import { clusterUrl, withClient } from "./client.ts";
-import { acquireTestDatabase, testClusterPort } from "./testing.ts";
+import {
+  acquireTestDatabase,
+  databaseBefore,
+  testClusterPort,
+} from "./testing.ts";
 
 /** 시험이 남긴 DB와 붙잡은 질의를 맡는 파일 소유자. */
 const outer = testFolders();
@@ -130,4 +134,19 @@ it("hands back the database without its close, so only its owner closes it", asy
   // @ts-expect-error -- 시험 DB는 소유자만 닫는다. 시험 중간에 닫으려면 소유자의 `end`를 부른다.
   expect(database.close).toBeUndefined();
   await test.cleanup();
+});
+
+// 곁 DB 도움이 돌려주는 작업도 소유자 입구로 시작한다(#315 외부 리뷰 1회차 STD-1·SPEC-1). 끝까지 올리는 함수가 소유자 밖에서 상한 없이
+// migrate를 불렀고, 돌려준 풀은 본문이 닫을 수 있었다.
+it("starts the side database's later migration through its owner and hands back its pool without its close", async () => {
+  const test = drivenTestFolders();
+  const { pool, migrateAll } = await databaseBefore(
+    test,
+    "0017_agent_name_unique"
+  );
+  expectTypeOf(pool).not.toHaveProperty("end");
+  await test.cleanup();
+  await expect(migrateAll()).rejects.toThrow(
+    "the test folders were already cleaned up"
+  );
 });

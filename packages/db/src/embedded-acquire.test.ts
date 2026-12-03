@@ -6,7 +6,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
-import { expect, it } from "vitest";
+import { expect, expectTypeOf, it } from "vitest";
 import {
   acquireClusterFolder,
   acquireEmbeddedCluster,
@@ -83,3 +83,11 @@ it(
   },
   embeddedTestTimeoutMs
 );
+
+// 내장 cluster 입구가 돌려주는 값에는 정지가 없다: 정지는 소유자의 놓기(시험 중간이면 `owner.end(cluster)`)만 한다(#315 외부 리뷰 1회차
+// STD-1과 같은 종류).
+it("hands back the cluster without its stop, so only its owner stops it", () => {
+  expectTypeOf(acquireEmbeddedCluster).returns.resolves.not.toHaveProperty(
+    "stop"
+  );
+});
