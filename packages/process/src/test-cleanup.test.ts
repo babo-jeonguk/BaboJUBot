@@ -950,6 +950,29 @@ describe("acquireRun", () => {
     expect(existsSync(root)).toBe(false);
   });
 
+  it("reports the failure of a run with a step that confirms its end when the test did not receive it", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.make("acquire-run-");
+    programs.adopt(root);
+    const failure = new Error("the run could not confirm its end");
+    const confirmed: string[] = [];
+    // 본문은 실행을 정리가 끝난 뒤에야 받는다: 정리의 취소로 끝난 실행의 실패는 본문이 받지 못했으므로 정리가 알린다.
+    const run = awaitedLater(
+      acquireRun(folders, unconfirmedWhenCancelled(failure), "the run", {
+        endConfirmedBy: async () => {
+          confirmed.push("the holder confirmed the end");
+        },
+      })
+    );
+    await expect(folders.cleanup()).rejects.toMatchObject({
+      message: "the run did not confirm its end",
+      cause: failure,
+    });
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
+    expect(existsSync(root)).toBe(true);
+    await expect(run).rejects.toBe(failure);
+  });
+
   it("keeps the folders and reports the failure when the step that confirms the run's end fails", async () => {
     const folders = drivenTestFolders();
     const root = await folders.make("acquire-run-");
