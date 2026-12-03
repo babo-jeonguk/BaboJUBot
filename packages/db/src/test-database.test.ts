@@ -1,9 +1,11 @@
 // 시험 DB 입구(`acquireTestDatabase`)의 소유 계약(#270 PR 5b). 시험 DB는 소유자에 등록한 뒤 만들고, 그 연결을 모두 닫은 것을 확인한
 // 뒤에만 지운다(확인 뒤 놓기). 연결을 닫지 못하면 지우지 않고 그 원인으로 실패한다. 정리를 시험이 부르고(`drivenTestFolders`) DB가
 // 남았는지는 시험 cluster의 관리 연결로 본다.
+import { randomInt } from "node:crypto";
 import { sql } from "drizzle-orm";
-import type pg from "pg";
+import pg from "pg";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import { within } from "@babojubot/process/test-support";
 import { expect, it, vi } from "vitest";
 import { clusterUrl, withClient } from "./client.ts";
 import {
@@ -76,11 +78,29 @@ it("keeps the test database and reports why when its connections do not close", 
   // 남긴 DB는 지우지 않는다. 시험 cluster는 시험 실행마다 임시로 띄우고 실행이 끝나면 globalSetup(`startTestCluster`가 돌려준 정지)이
   // 폴더째 지우며, 이름이 시험마다 새로 지어져 다른 시험에 닿지 않는다. 시험 소유자의 정리 전에 둘째 소유자가 지우는 길을 없앤다
   // (#315 외부 리뷰 1회차 STD-2).
-  // 연결 하나를 정리의 닫기 기한(100 ms)보다 훨씬 오래(5초) 쥔다. 닫기는 그 연결이 돌아올 때까지 끝나지 않는다.
-  // 쥔 질의는 파일 소유자가 얻는다. 시험은 그 질의가 쥔 동안 정리를 부르고, 질의의 끝을 함께 기다린다.
+  // 연결 하나를 잠금으로 붙잡는다: 붙잡은 질의는 시험이 잠금을 풀 때까지 끝나지 않고, 시험은 정리가 거절된 뒤에야 푼다. 닫기 기한(100 ms)과
+  // 질의 길이의 시간 창에 기대지 않는다(#315 외부 리뷰 2회차 STD-2-R2). advisory lock은 DB마다 따로라(이 시험만의 DB) 다른 시험과
+  // 겹치지 않고, 키도 이 시험에서 새로 뽑는다. 잠금 쥔 연결과 붙잡은 질의는 파일 소유자가 얻는다: 본문이 먼저 실패하면 그 정리가 잠금
+  // 연결을 닫아 잠금이 풀린다.
+  const key = randomInt(1, 2 ** 31 - 1);
+  const holder = await outer.acquire(
+    async () => {
+      const client = new pg.Client({ connectionString: database.url });
+      await client.connect();
+      return client;
+    },
+    (client, deadline) =>
+      deadline.within(client.end(), "the connection holding the lock to close"),
+    "the connection holding the lock"
+  );
+  await within(
+    holder.query("select pg_advisory_lock($1)", [key]),
+    10_000,
+    "the lock was not taken"
+  );
   const held = outer.acquire(
     // drizzle의 질의는 Promise가 아닌 thenable이라 async로 감싸 소유자가 그 획득을 알아보게 한다.
-    async () => database.db.execute(sql`select pg_sleep(5)`),
+    async () => database.db.execute(sql`select pg_advisory_xact_lock(${key})`),
     "ends by itself",
     "the held connection",
     { startMs: 15_000 }
@@ -92,9 +112,9 @@ it("keeps the test database and reports why when its connections do not close", 
         async () =>
           (
             await askCluster<{ n: number }>(
-              "select count(*)::int as n from pg_stat_activity where datname = $1 and query like 'select pg_sleep%' and state = 'active'",
+              "select count(*)::int as n from pg_stat_activity where datname = $1 and wait_event_type = 'Lock' and wait_event = 'advisory'",
               [name],
-              "the cluster did not tell whether the query holds a connection",
+              "the cluster did not tell whether the query waits for the lock",
               5_000
             )
           ).rows[0]!.n === 1,
@@ -104,6 +124,12 @@ it("keeps the test database and reports why when its connections do not close", 
         "the test database connections did not stop within 100 ms (the connections to close: closing connections)"
       );
       expect(await exists(name)).toBe(true);
+      // 정리가 거절된 뒤에 잠금을 푼다: 붙잡은 질의가 끝나고 그 연결이 돌아온다.
+      await within(
+        holder.query("select pg_advisory_unlock($1)", [key]),
+        10_000,
+        "the lock was not released"
+      );
     })(),
   ]);
 });
