@@ -18,8 +18,7 @@ import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
 import { supervisorProtocol } from "./supervisor.ts";
 import { lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
-import { within } from "./test-support.ts";
-import { reportedPid } from "./test-support.ts";
+import { reportedPid, within } from "./test-support.ts";
 
 // 공용 실행(#262): 띄운 트리를 stop()이 모두 끄고 확인한다. 실제 프로세스로 보고, 남았는지는 번호가 아니라 각 프로세스가 쥔 연결로
 // 본다(#259). 세 OS 모두 실행 시도마다 감독 실행기로 띄우고(#268), 시험 파일마다 준비한다(launcher-setup-support.ts).
@@ -356,8 +355,16 @@ describe("launchTree", () => {
     tree.stdout!.on("data", (chunk: Buffer) => out.push(chunk));
     tree.stderr!.on("data", (chunk: Buffer) => err.push(chunk));
     await Promise.all([
-      once(tree.stdout!, "close", { signal: AbortSignal.timeout(10_000) }),
-      once(tree.stderr!, "close", { signal: AbortSignal.timeout(10_000) }),
+      within(
+        once(tree.stdout!, "close"),
+        10_000,
+        "the program's stdout did not close"
+      ),
+      within(
+        once(tree.stderr!, "close"),
+        10_000,
+        "the program's stderr did not close"
+      ),
     ]);
     expect(Buffer.concat(out).toString()).toBe("tail");
     expect(Buffer.concat(err).toString()).toBe("err");

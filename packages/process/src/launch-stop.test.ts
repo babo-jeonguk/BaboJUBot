@@ -20,6 +20,7 @@ import {
 } from "./supervised.ts";
 import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
+import { within } from "./test-support.ts";
 
 // 끄기가 실패하는 길(#263 외부 리뷰 1회차 S2·SP1·SP2). 실제 감독 실행기로는 그룹을 끄지 못한 답, 시작 응답 전에 멈춘 실행기를 만들 수
 // 없어, 실행기만 같은 약속으로 답하는 가짜(Node.js 프로그램)로 바꾸고 나머지는 실제 프로세스로 본다(#268).
@@ -322,7 +323,13 @@ describe.skipIf(process.platform === "win32")(
       );
       await lifelines.connected(leader.name);
       await expect(tree.stop()).rejects.toThrow(/process group did not end/);
-      expect(await tree.exited).toEqual({ code: null, signal: null });
+      expect(
+        await within(
+          tree.exited,
+          10_000,
+          "the tree did not report its leader's end"
+        )
+      ).toEqual({ code: null, signal: null });
       expect(fault.replaced).toEqual([command]);
     }, 60_000);
 

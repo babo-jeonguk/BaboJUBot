@@ -111,7 +111,7 @@ describe("withinDeadline", () => {
       "the step did not begin its second stage"
     );
     await checked;
-  }, 5_000);
+  });
 
   // 기한이 지나도 그 안에서 이미 확인한 단계의 실패를 버리지 않는다. 단계의 실패를 모으는 몸(`attemptEach`)이 다른 단계를 기다리는 사이
   // 기한이 지나면, 기한 오류만 남고 먼저 난 실패의 원인이 사라졌다(#270 issuecomment-7333373901, `main.test.ts`의 DB 놓기 등).

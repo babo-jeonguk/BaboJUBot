@@ -8,6 +8,7 @@ import {
   commandFailure,
   probeEnvironment,
   reportedPid,
+  within,
 } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
 
@@ -100,11 +101,22 @@ describe.runIf(process.platform === "linux")(
           { detached: true, stdio: ["ignore", "pipe", "ignore"] }
         )
       );
-      let line = "";
-      for await (const chunk of parent.stdout!) {
-        line += String(chunk);
-        if (line.includes("\n")) break;
-      }
+      // 첫 줄을 읽는다. 출력이 그 전에 끝나면 원인과 함께 거절한다(띄우기 실패가 빈 줄로 넘어가지 않게).
+      const firstLine = async () => {
+        let line = "";
+        for await (const chunk of parent.stdout!) {
+          line += String(chunk);
+          if (line.includes("\n")) return line;
+        }
+        throw new Error(
+          `python ended its output before reporting its forked child (${JSON.stringify(line)})`
+        );
+      };
+      const line = await within(
+        firstLine(),
+        10_000,
+        "python did not report its forked child"
+      );
       const zombie = reportedPid(
         line,
         "the pid Python reported for its forked child"
