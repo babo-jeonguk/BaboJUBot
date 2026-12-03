@@ -100,6 +100,8 @@ const testDatabaseReleaseMs = 10_000;
 
 /** 곁 DB 정리의 단계마다 기다리는 상한. */
 const sideDatabaseStepMs = 10_000;
+/** 곁 DB의 마이그레이션 폴더 준비(이 저장소의 마이그레이션 파일 복사와 journal 쓰기)를 기다리는 상한. 시험이 정한 값이다. */
+const migrationsFolderPrepMs = 10_000;
 /**
  * 시험이 따로 만든 DB(곁 DB)를 정리한다. 그 DB로 연 연결(풀·handle)을 상한 안에서 닫은 뒤에만 DB를 지운다. 닫지 못하면 지우지
  * 않고 DB를 남긴 채 그 원인으로 실패한다. 지우기도 상한 안에서 기다린다. 상한은 기다림만 끝내므로, 넘긴 단계는 그 원인과 함께
@@ -212,14 +214,14 @@ function embeddedAcquireOptions<T>(
  * 내장 cluster(`startEmbeddedCluster`)를 그 시험 자원의 소유자가 얻는다. 등록한 뒤 시작하고, 놓기는 정지를 제품 정지 상한의 합
  * (`embeddedReleaseMs`) 안에서 기다리며 기한이 지나면 그때 하던 일(`stopping`)을 밝힌다. 시작이 거절되면 그 폴더에 Postgres가 돌지
  * 않음을 확인한 뒤에만 놓을 것이 없다고 보고, 확인하지 못하면 정리가 실패하고 폴더를 남긴다(`confirmPostgresEnded`). 본문은 시작을
- * `embeddedStartWaitMs` 안에서 기다린다. 시험 중간에 멈추려면 소유자의 `end(cluster)`를 부른다(같은 정지를 한 번 돌리고 정리는 그
- * 결과를 받는다).
+ * `embeddedStartWaitMs` 안에서 기다린다. 돌려주는 값에는 정지가 없다(형): 시험 중간에 멈추려면 소유자의 `end(cluster)`를 부른다(같은
+ * 정지를 한 번 돌리고 정리는 그 결과를 받는다).
  */
 export function acquireEmbeddedCluster(
   owner: DatabaseOwner,
   options: EmbeddedOptions,
   choices: EmbeddedAcquireOptions<EmbeddedCluster> = {}
-): Promise<EmbeddedCluster> {
+): Promise<Omit<EmbeddedCluster, "stop">> {
   const {
     start = () => startEmbeddedCluster(options),
     what = "an embedded cluster",
@@ -402,29 +404,65 @@ export async function acquireTestDatabase(
 }
 
 /**
+ * 마이그레이션 폴더 하나를 `db`에 적용하는 일을 소유자가 얻고(스스로 끝남) `testDatabaseStartMs` 안에서 기다린다. 곁 DB의 이전·최종
+ * 마이그레이션이 모두 이것으로 시작한다: 정리가 시작된 뒤에는 시작하지 않고 던지고, 상한 뒤의 실패는 정리가 알린다.
+ */
+async function migrated(
+  owner: DatabaseOwner,
+  db: Parameters<typeof migrate>[0],
+  migrationsFolder: string,
+  what: string
+) {
+  return owner.within(
+    owner.acquire(
+      () => migrate(db, { migrationsFolder }),
+      "ends by itself",
+      what,
+      { startMs: testDatabaseStartMs }
+    ),
+    testDatabaseStartMs,
+    `${what} did not finish`
+  );
+}
+
+/**
  * `tag` 직전까지만 적용한 DB(곁 DB)를 같은 cluster에 따로 만들어 그 풀과, 끝까지 올리는 함수(`migrateAll`)를 돌려준다. 시험은 옛 모양의
- * 행을 넣고 `migrateAll`로 올린다. 소유자가 얻는 것: 옮긴 마이그레이션 폴더(폴더 지우기), 곁 DB 이름 예약(확인 뒤 놓기로 DB 지우기),
- * 곁 DB 만들기(스스로 끝남), 풀(놓기가 닫음), `tag` 직전까지 migrate(스스로 끝남, 그 풀을 쓴다). 만들기와 migrate는 본문이
- * `testDatabaseStartMs` 안에서 기다린다. 정리는 풀을 닫은 것을 확인한 뒤에만 곁 DB를 지우고 폴더를 지운다.
+ * 행을 넣고 `migrateAll`로 올린다. 곁 DB의 작업은 모두 소유자가 얻는다: 옮긴 마이그레이션 폴더(폴더 지우기)와 그 준비(스스로 끝남),
+ * 곁 DB 이름 예약(확인 뒤 놓기로 DB 지우기), 곁 DB 만들기(스스로 끝남), 풀(놓기가 닫음), 이전·최종 마이그레이션(`migrated`). 본문은
+ * 각 작업을 상한 안에서 기다린다. 돌려주는 풀에는 닫기가 없다(형): 정리는 풀을 닫은 것을 확인한 뒤에만 곁 DB를 지우고 폴더를 지운다.
  */
 export async function databaseBefore(
   owner: DatabaseOwner,
   tag: string,
   { releaseMs = testDatabaseReleaseMs }: { releaseMs?: number } = {}
-) {
+): Promise<{
+  pool: Pick<pg.Pool, "query">;
+  migrateAll: () => Promise<void>;
+}> {
   const migrations = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
     "../migrations"
   );
   const before = await owner.make("babojubot-mig-");
-  await fsp.cp(migrations, before, { recursive: true });
-  const journalPath = path.join(before, "meta/_journal.json");
-  const journal = JSON.parse(await fsp.readFile(journalPath, "utf8")) as {
-    entries: { tag: string }[];
-  };
-  const index = journal.entries.findIndex((e) => e.tag === tag);
-  journal.entries = journal.entries.slice(0, index);
-  await fsp.writeFile(journalPath, JSON.stringify(journal));
+  await owner.within(
+    owner.acquire(
+      async () => {
+        await fsp.cp(migrations, before, { recursive: true });
+        const journalPath = path.join(before, "meta/_journal.json");
+        const journal = JSON.parse(await fsp.readFile(journalPath, "utf8")) as {
+          entries: { tag: string }[];
+        };
+        const index = journal.entries.findIndex((e) => e.tag === tag);
+        journal.entries = journal.entries.slice(0, index);
+        await fsp.writeFile(journalPath, JSON.stringify(journal));
+      },
+      "ends by itself",
+      "the migrations folder being prepared",
+      { startMs: migrationsFolderPrepMs }
+    ),
+    migrationsFolderPrepMs,
+    "the migrations folder was not prepared"
+  );
 
   const name = reserveDatabase(owner, "before", releaseMs);
   await owner.within(
@@ -456,19 +494,16 @@ export async function databaseBefore(
     { releaseMs }
   );
   const db = drizzle(pool);
-  await owner.within(
-    owner.acquire(
-      () => migrate(db, { migrationsFolder: before }),
-      "ends by itself",
-      "the side database being migrated",
-      { startMs: testDatabaseStartMs }
-    ),
-    testDatabaseStartMs,
-    "the side database was not migrated"
-  );
+  await migrated(owner, db, before, "the side database being migrated");
   return {
     pool,
-    migrateAll: () => migrate(db, { migrationsFolder: migrations }),
+    migrateAll: () =>
+      migrated(
+        owner,
+        db,
+        migrations,
+        "the side database being migrated to the latest"
+      ),
   };
 }
 
