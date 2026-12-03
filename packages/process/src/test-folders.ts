@@ -49,7 +49,7 @@ type Hook = (cleanup: () => Promise<void>, timeout: number) => void;
  *    확인 시한 뒤에 실패했으면 늦은 실패 자리(`lateFailure`)로.
  * 2. 얻은 쓰는 것을 늦게 얻은 것부터 놓고, 끝나기를 시한 안에서 기다린다(하나가 실패해도 나머지를 놓는다). 놓기 하나에 기한 하나
  *    (`releaseMs`, 기본 `stopTimeoutMs`)를 주고(`Deadline`), 놓기 안의 차례 대기는 그 기한을 나눠 쓴다. 시작이 거절된 획득에 판정
- *    (`failedStart`)이 있으면 그 자리에서 판정을 돌리고, 놓기가 거절되면 그 판정(`failedRelease`)을 같은 기한 안에서 돌린다. 시한이 지나면 그때 기다리던 단계와 그 기한 안에서 이미 난 단계의
+ *    (`failedStart`)이 있으면 놓기를 모두 한 뒤에 판정을 돌리고(그 시작보다 먼저 얻어 같은 것을 쓰던 것도 놓인 뒤), 놓기가 거절되면 그 판정(`failedRelease`)을 같은 기한 안에서 돌린다. 시한이 지나면 그때 기다리던 단계와 그 기한 안에서 이미 난 단계의
  *    실패를 함께 밝혀 실패하고, 계속 도는 놓기가 그 뒤에 낸 실패는 원인과 함께 늦은 실패 자리(`lateFailure`)로 드러낸다(`withinDeadline`).
  * 3. 모두 확인했을 때만 확인 뒤 놓기(`{ whenEnded }`, 늦게 얻은 것부터, 획득마다 기한 하나)를 하고 폴더를 지운다(`removeFolderWithin`: Windows의 일시적인 잠김만 정해진 횟수 다시 시도. 지운 항목이 잠시 남는
  *    볼륨(SMB 등)은 `retries`·`retryDelayMs`로 늘린다). 앞 단계의 실패가 하나라도 있으면(무장 끝의 실패, 확인하지 못한 획득, 받지 못한
@@ -360,37 +360,39 @@ export function testFolders(
     const taken = entries.flatMap((entry) =>
       entry.outcome?.acquired ? [{ entry, value: entry.outcome.value }] : []
     );
-    // 쓰는 것을 늦게 얻은 것부터 놓는다. 시작이 거절된 획득의 판정도 그 자리에서 돈다. 하나가 실패해도 나머지를 놓는다.
+    // 쓰는 것을 늦게 얻은 것부터 놓는다. 시작이 거절된 획득의 판정은 그 뒤에(늦게 등록한 것부터) 돈다: 그 시작보다 먼저 얻어 같은 것을
+    // 쓰던 것(폴더의 Postgres를 쥔 프로그램 등)이 놓인 뒤에야, 거절된 시작이 남긴 것이 있는지 가를 수 있다. 하나가 실패해도 나머지를 한다.
+    const releases = entries
+      .flatMap((entry) => {
+        const { outcome } = entry;
+        return outcome?.acquired === true && hasReleaseFunction(entry)
+          ? [() => releaseOnce(entry, outcome.value)]
+          : [];
+      })
+      .reverse();
+    const judgements = entries
+      .flatMap((entry) => {
+        const { outcome, failedStart } = entry;
+        if (outcome?.acquired !== false || !failedStart) return [];
+        const what = `${entry.what} did not confirm its end after its start failed`;
+        return [
+          () =>
+            withinDeadline(
+              entry.releaseMs,
+              what,
+              (deadline) => failedStart(outcome.failure, deadline),
+              { lateFailure }
+            ).catch((error: unknown) => {
+              throw unconfirmedEnd(what, outcome.failure, error);
+            }),
+        ];
+      })
+      .reverse();
     const failures = [
       ...endFailures,
       ...(unconfirmed === undefined ? [] : [unconfirmed]),
       ...unreceived,
-      ...(await attemptEach(
-        entries
-          .flatMap((entry) => {
-            const { outcome, failedStart } = entry;
-            if (outcome?.acquired === true)
-              return hasReleaseFunction(entry)
-                ? [() => releaseOnce(entry, outcome.value)]
-                : [];
-            if (outcome?.acquired === false && failedStart) {
-              const what = `${entry.what} did not confirm its end after its start failed`;
-              return [
-                () =>
-                  withinDeadline(
-                    entry.releaseMs,
-                    what,
-                    (deadline) => failedStart(outcome.failure, deadline),
-                    { lateFailure }
-                  ).catch((error: unknown) => {
-                    throw unconfirmedEnd(what, outcome.failure, error);
-                  }),
-              ];
-            }
-            return [];
-          })
-          .reverse()
-      )),
+      ...(await attemptEach([...releases, ...judgements])),
     ];
     // 끝나지 않은 것이 있으면 확인 뒤 놓기도 폴더 지우기도 하지 않고 남긴다.
     if (failures.length) throw combinedFailure(failures, "test cleanup failed");
