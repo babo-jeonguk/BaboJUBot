@@ -248,8 +248,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 단계 시한의 합(DB 시험 18 + 종료 코드 3 + boot 5분)과 준비·빌드(평소 1분 안쪽)를 덮는다.
-    timeout-minutes: 28
+    # 아래 단계 시한의 합(DB 시험 18 + 종료 코드 3 + boot 5분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
+    timeout-minutes: 31
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
