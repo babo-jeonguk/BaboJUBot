@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { RunResult, Usage, WakeReason } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
 import { eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   insertOwnerMessage,
   listConversationMessages,
@@ -29,28 +29,25 @@ import {
 import { organizations, runs } from "./schema.ts";
 import { toolWrite } from "./tool-calls.ts";
 import {
-  createTestDatabase,
+  acquireTestDatabase,
   failRunEnd,
-  type TestDatabase,
+  type OwnedTestDatabase,
 } from "./testing.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-let t: TestDatabase;
-beforeAll(async () => {
-  t = await createTestDatabase();
-  // 이 파일의 검사들은 한 DB에 진행 중인 실행 시도를 남긴다. 가짜 연결의 동시 실행 상한을 풀어 서로 막지 않게 한다.
-  await updateProviderLimit(t.db, "fake", 0);
-});
-afterAll(async () => {
-  await t?.close();
-});
-
 /**
- * 시험이 붙잡는 일(행을 잠근 채 gate를 기다리는 transaction, 그 잠금 뒤에서 기다리는 제품 호출)의 소유자. gate의 해제는 거는 순간
- * 정리의 첫 동기 단계에 맡기고(`atClose`), 정리는 그 뒤 붙잡힌 일들이 끝난 것을 시한 안에서 확인한다(연결과 잠금을 남기지 않는다).
+ * 시험이 얻는 것(DB, 행을 잠근 채 gate를 기다리는 transaction, 그 잠금 뒤에서 기다리는 제품 호출)의 소유자. 정리는 늦게 얻은 것부터
+ * 놓고, DB는 그 연결과 쓰는 것을 모두 끈 것을 확인한 뒤에 지운다. gate의 해제는 거는 순간 정리의 첫 동기 단계에 맡기고(`atClose`),
+ * 정리는 그 뒤 붙잡힌 일들이 끝난 것을 시한 안에서 확인한다(연결과 잠금을 남기지 않는다).
  */
 const owner = testFolders();
+let t: OwnedTestDatabase;
+beforeEach(async () => {
+  t = await acquireTestDatabase(owner);
+  // 한 검사가 진행 중인 실행 시도를 여럿 남긴다. 가짜 연결의 동시 실행 상한을 풀어 서로 막지 않게 한다.
+  await updateProviderLimit(t.db, "fake", 0);
+});
 
 /** 정리가 끝을 확인하는 제품 호출. 소유자에 등록한 뒤 시작한다. 끝나면 쓰던 연결을 스스로 돌려주므로 놓을 것은 없다. */
 const ownedCall = <T>(call: () => Promise<T>, what: string) =>
@@ -721,16 +718,15 @@ async function failingRunFinishedEvents(
   during: () => Promise<void>
 ): Promise<number> {
   // 결함은 소유자에 등록한 뒤 건다. 시험은 `during` 뒤 곧바로 걷고(뒤의 저장은 결함 없이 돈다), 시험이 그 전에 실패하면 정리가 걷는다.
-  // 걷기는 한 번만 한다(정리는 시험이 시작한 걷기의 결과를 받는다).
-  let removing: Promise<void> | undefined;
+  // 걷기는 소유자의 `end`로 한 번만 한다(정리는 그 결과를 받는다).
   const fault = await owner.acquire(
     () => failRunEnd(t.db, runId),
-    (made) => (removing ??= made.remove()),
+    (made) => made.remove(),
     "the run end fault"
   );
   await during();
   const failed = await fault.failed();
-  await (removing ??= fault.remove());
+  await owner.end(fault);
   return failed;
 }
 

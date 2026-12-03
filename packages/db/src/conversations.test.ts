@@ -4,8 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunResult } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
+import { testFolders } from "@babojubot/process/testing";
 import { eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   findConversation,
   insertAgentMessage,
@@ -26,21 +27,19 @@ import {
 } from "./runs.ts";
 import { conversations, organizations, wakes } from "./schema.ts";
 import {
-  createTestDatabase,
-  type TestDatabase,
-  withDatabaseBefore,
+  acquireTestDatabase,
+  databaseBefore,
+  type OwnedTestDatabase,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
-import { withCleanup } from "@babojubot/process/test-cleanup";
 
-let t: TestDatabase;
-beforeAll(async () => {
-  t = await createTestDatabase();
-  // 이 파일의 검사들은 한 DB에 진행 중인 실행 시도를 남긴다. 가짜 연결의 동시 실행 상한을 풀어 서로 막지 않게 한다.
+/** 시험이 얻는 것(DB, …)의 소유자. 정리는 늦게 얻은 것부터 놓고, DB는 그 연결과 쓰는 것을 모두 끈 것을 확인한 뒤에 지운다. */
+const owner = testFolders();
+let t: OwnedTestDatabase;
+beforeEach(async () => {
+  t = await acquireTestDatabase(owner);
+  // 한 검사가 진행 중인 실행 시도를 여럿 남긴다. 가짜 연결의 동시 실행 상한을 풀어 서로 막지 않게 한다.
   await updateProviderLimit(t.db, "fake", 0);
-});
-afterAll(async () => {
-  await t?.close();
 });
 
 const source = { newId: randomUUID, now: () => new Date() };
@@ -313,87 +312,85 @@ describe("Lead conversations", () => {
 
 describe("migration 0014_lead_conversations", () => {
   it("gives every existing organization a default conversation holding its earlier messages", async () => {
-    await withDatabaseBefore(
-      t,
-      "0014_lead_conversations",
-      async (pool, migrateAll) => {
-        const orgA = randomUUID();
-        const orgB = randomUUID();
-        const leadA = randomUUID();
-        const leadB = randomUUID();
-        const messageA = randomUUID();
-        await pool.query(
-          `insert into organizations (id, name, stage, created_at) values
-          ($1, 'A', 'goal_setting', now()), ($2, 'B', 'goal_setting', now())`,
-          [orgA, orgB]
-        );
-        await pool.query(
-          `insert into agents (id, organization_id, role, name, created_at) values
-          ($1, $2, 'lead', 'Research Lead', now()), ($3, $4, 'lead', 'Research Lead', now())`,
-          [leadA, orgA, leadB, orgB]
-        );
-        await pool.query(
-          `insert into messages (id, organization_id, agent_id, author, body, delivery, created_at)
-          values ($1, $2, $3, 'owner', '예전 메시지', 'next_run', now())`,
-          [messageA, orgA, leadA]
-        );
-        await pool.query(
-          `insert into events (organization_id, type, payload) values
-          ($1, 'message.created', $2)`,
-          [
-            orgA,
-            JSON.stringify({
-              messageId: messageA,
-              agentId: leadA,
-              author: "owner",
-              runId: null,
-            }),
-          ]
-        );
-
-        await migrateAll();
-
-        const { rows: created } = await pool.query<{
-          id: string;
-          organization_id: string;
-          title: string;
-          is_default: boolean;
-          read_message_seq: string | null;
-        }>(
-          `select id, organization_id, title, is_default, read_message_seq from conversations order by title, organization_id`
-        );
-        expect(created).toHaveLength(2);
-        expect(
-          created.every((c) => c.is_default && c.title === "기본 대화")
-        ).toBe(true);
-        const defaultA = created.find((c) => c.organization_id === orgA)!;
-        const defaultB = created.find((c) => c.organization_id === orgB)!;
-        // 예전 메시지는 이미 본 것으로 두고, 메시지가 없던 조직은 본 위치가 없다.
-        expect(defaultA.read_message_seq).not.toBeNull();
-        expect(defaultB.read_message_seq).toBeNull();
-        const { rows: moved } = await pool.query(
-          `select conversation_id from messages where id = $1`,
-          [messageA]
-        );
-        expect(moved).toEqual([{ conversation_id: defaultA.id }]);
-        const { rows: events } = await pool.query(
-          `select payload from events where organization_id = $1 and type = 'message.created'`,
-          [orgA]
-        );
-        expect(events[0].payload).toMatchObject({
-          messageId: messageA,
-          conversationId: defaultA.id,
-        });
-        // 옮긴 뒤에는 대화 없는 메시지를 남길 수 없다.
-        await expect(
-          pool.query(
-            `insert into messages (id, organization_id, agent_id, author, body, delivery, created_at)
-            values ($1, $2, $3, 'owner', 'x', 'next_run', now())`,
-            [randomUUID(), orgB, leadB]
-          )
-        ).rejects.toThrow();
-      }
+    const { pool, migrateAll } = await databaseBefore(
+      owner,
+      "0014_lead_conversations"
     );
+    const orgA = randomUUID();
+    const orgB = randomUUID();
+    const leadA = randomUUID();
+    const leadB = randomUUID();
+    const messageA = randomUUID();
+    await pool.query(
+      `insert into organizations (id, name, stage, created_at) values
+      ($1, 'A', 'goal_setting', now()), ($2, 'B', 'goal_setting', now())`,
+      [orgA, orgB]
+    );
+    await pool.query(
+      `insert into agents (id, organization_id, role, name, created_at) values
+      ($1, $2, 'lead', 'Research Lead', now()), ($3, $4, 'lead', 'Research Lead', now())`,
+      [leadA, orgA, leadB, orgB]
+    );
+    await pool.query(
+      `insert into messages (id, organization_id, agent_id, author, body, delivery, created_at)
+      values ($1, $2, $3, 'owner', '예전 메시지', 'next_run', now())`,
+      [messageA, orgA, leadA]
+    );
+    await pool.query(
+      `insert into events (organization_id, type, payload) values
+      ($1, 'message.created', $2)`,
+      [
+        orgA,
+        JSON.stringify({
+          messageId: messageA,
+          agentId: leadA,
+          author: "owner",
+          runId: null,
+        }),
+      ]
+    );
+
+    await migrateAll();
+
+    const { rows: created } = await pool.query<{
+      id: string;
+      organization_id: string;
+      title: string;
+      is_default: boolean;
+      read_message_seq: string | null;
+    }>(
+      `select id, organization_id, title, is_default, read_message_seq from conversations order by title, organization_id`
+    );
+    expect(created).toHaveLength(2);
+    expect(created.every((c) => c.is_default && c.title === "기본 대화")).toBe(
+      true
+    );
+    const defaultA = created.find((c) => c.organization_id === orgA)!;
+    const defaultB = created.find((c) => c.organization_id === orgB)!;
+    // 예전 메시지는 이미 본 것으로 두고, 메시지가 없던 조직은 본 위치가 없다.
+    expect(defaultA.read_message_seq).not.toBeNull();
+    expect(defaultB.read_message_seq).toBeNull();
+    const { rows: moved } = await pool.query(
+      `select conversation_id from messages where id = $1`,
+      [messageA]
+    );
+    expect(moved).toEqual([{ conversation_id: defaultA.id }]);
+    const { rows: events } = await pool.query(
+      `select payload from events where organization_id = $1 and type = 'message.created'`,
+      [orgA]
+    );
+    expect(events[0].payload).toMatchObject({
+      messageId: messageA,
+      conversationId: defaultA.id,
+    });
+    // 옮긴 뒤에는 대화 없는 메시지를 남길 수 없다.
+    await expect(
+      pool.query(
+        `insert into messages (id, organization_id, agent_id, author, body, delivery, created_at)
+        values ($1, $2, $3, 'owner', 'x', 'next_run', now())`,
+        [randomUUID(), orgB, leadB]
+      )
+    ).rejects.toThrow();
   });
 });
 
@@ -841,20 +838,16 @@ async function migrationStatement(prefix: string, index: number) {
 
 /**
  * 받은 위치와 받은 시각이 함께 있어야 한다는 제약을 잠시 빼고 `fn`을 돌린다(backfill 문만 다시 돌릴 때). 끝나면 제약을 되살리므로
- * backfill 결과가 제약을 지키는지도 확인한다. 이 파일의 검사는 차례로 돌아 다른 검사와 겹치지 않는다.
+ * backfill 결과가 제약을 지키는지도 확인한다. DB는 시험마다 따로라 제약을 되살리는 것은 정리가 아니라 backfill 결과의 확인이다.
  */
 async function withoutDeliveredAtCheck(fn: () => Promise<void>) {
-  await withCleanup(async (defer) => {
-    await t.db.execute(
-      sql`alter table messages drop constraint messages_delivered_at_check`
-    );
-    defer(() =>
-      t.db.execute(
-        sql`alter table messages add constraint messages_delivered_at_check check ((delivered_seq is null) = (delivered_at is null))`
-      )
-    );
-    await fn();
-  });
+  await t.db.execute(
+    sql`alter table messages drop constraint messages_delivered_at_check`
+  );
+  await fn();
+  await t.db.execute(
+    sql`alter table messages add constraint messages_delivered_at_check check ((delivered_seq is null) = (delivered_at is null))`
+  );
 }
 
 // 조직의 기본 대화는 하나뿐이다.

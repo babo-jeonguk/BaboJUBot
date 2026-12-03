@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { defaultAgentAppearance, faceColors } from "@babojubot/contracts";
 import { planOrganizationCreation } from "@babojubot/core";
+import { testFolders } from "@babojubot/process/testing";
 import { sql } from "drizzle-orm";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   findOrganization,
   insertOrganizationCreation,
@@ -14,24 +15,22 @@ import { migrateDatabase } from "./client.ts";
 import { updateAgentProfile } from "./agents.ts";
 import { findAgentInstructions } from "./harness.ts";
 import {
-  createTestDatabase,
-  type TestDatabase,
-  withDatabaseBefore,
+  acquireTestDatabase,
+  databaseBefore,
+  type OwnedTestDatabase,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 import { listAgentsWithPendingWakes } from "./runs.ts";
 import { agents, organizations, wakes } from "./schema.ts";
-import { withCleanup } from "@babojubot/process/test-cleanup";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-let t: TestDatabase;
-beforeAll(async () => {
-  t = await createTestDatabase();
-  // 이 파일의 검사들은 한 DB에 진행 중인 실행 시도를 남긴다. 가짜 연결의 동시 실행 상한을 풀어 서로 막지 않게 한다.
+/** 시험이 얻는 것(DB, …)의 소유자. 정리는 늦게 얻은 것부터 놓고, DB는 그 연결과 쓰는 것을 모두 끈 것을 확인한 뒤에 지운다. */
+const owner = testFolders();
+let t: OwnedTestDatabase;
+beforeEach(async () => {
+  t = await acquireTestDatabase(owner);
+  // 한 검사가 진행 중인 실행 시도를 여럿 남긴다. 가짜 연결의 동시 실행 상한을 풀어 서로 막지 않게 한다.
   await updateProviderLimit(t.db, "fake", 0);
-});
-afterAll(async () => {
-  await t?.close();
 });
 
 const plan = (name: string, completionCriteria?: string) =>
@@ -321,102 +320,108 @@ describe("agent names", () => {
     );
     // 조직 행을 잠그지 않는 쓰기가 같은 이름을 먼저 잡고 아직 commit하지 않았다. 이름 변경은 그 이름을 보지 못한 채
     // 저장하다 unique index에서 기다리고, 그 쓰기가 commit하면 index 위반을 같은 name_taken으로 돌려준다.
-    await withCleanup(async (defer) => {
-      const other = new pg.Client({ connectionString: t.url });
-      await other.connect();
-      defer(() => other.end());
-      await other.query("begin");
-      await other.query("update agents set name = $1 where id = $2", [
-        "Statistician",
-        worker.id,
-      ]);
-      const renaming = awaitedLater(
-        updateAgentProfile(t.db, orgId, lead.id, {
-          name: "statistician",
-        })
-      );
-      // 이름 변경이 unique index에서 기다리기 시작할 때까지. 상한은 느린 실행기에서 질의가 잠금에 닿기까지를 감당한다(#215).
-      await expect
-        .poll(
-          async () =>
-            (
-              await t.db.execute<{ waiting: number }>(
-                sql`select count(*)::int as waiting from pg_stat_activity
-                  where wait_event_type = 'Lock' and query like 'update "agents"%'`
-              )
-            ).rows[0]!.waiting,
-          { timeout: 15_000, interval: 20 }
-        )
-        .toBeGreaterThan(0);
-      await other.query("commit");
-      expect(await renaming).toEqual({ kind: "refused", reason: "name_taken" });
-    });
+    const other = await owner.acquire(
+      async () => {
+        const client = new pg.Client({ connectionString: t.url });
+        await client.connect();
+        return client;
+      },
+      (client, deadline) =>
+        deadline.within(
+          client.end(),
+          "the connection writing outside the lock to close"
+        ),
+      "the connection writing outside the organization lock"
+    );
+    await other.query("begin");
+    await other.query("update agents set name = $1 where id = $2", [
+      "Statistician",
+      worker.id,
+    ]);
+    const renaming = awaitedLater(
+      updateAgentProfile(t.db, orgId, lead.id, {
+        name: "statistician",
+      })
+    );
+    // 이름 변경이 unique index에서 기다리기 시작할 때까지. 상한은 느린 실행기에서 질의가 잠금에 닿기까지를 감당한다(#215).
+    await expect
+      .poll(
+        async () =>
+          (
+            await t.db.execute<{ waiting: number }>(
+              sql`select count(*)::int as waiting from pg_stat_activity
+                where wait_event_type = 'Lock' and query like 'update "agents"%'`
+            )
+          ).rows[0]!.waiting,
+        { timeout: 15_000, interval: 20 }
+      )
+      .toBeGreaterThan(0);
+    await other.query("commit");
+    expect(await renaming).toEqual({ kind: "refused", reason: "name_taken" });
     expect(await namesOf(orgId)).toEqual(["Research Lead", "Statistician"]);
   });
 
   it("migration 0017 renames existing case-insensitive duplicates, keeping the oldest name", async () => {
     // 0017 직전까지만 적용한 DB를 같은 cluster에 따로 만들어, 옛 모양의 행을 넣고 끝까지 올린다.
-    await withDatabaseBefore(
-      t,
-      "0017_agent_name_unique",
-      async (pool, migrateAll) => {
-        const orgA = randomUUID();
-        const orgB = randomUUID();
-        await pool.query(
-          `insert into organizations (id, name, goal, stage, created_at) values
-          ($1, 'A', '목표', 'researching', now()), ($2, 'B', '목표', 'researching', now())`,
-          [orgA, orgB]
-        );
-        // A: Lead를 "연구원 1"로 바꾼 뒤 팀을 승인해 겹친 이름, 대소문자만 다른 이름, 붙일 이름 " 2"를 이미 쓰는 이름.
-        // B: 다른 조직의 같은 이름은 그대로다.
-        const agentsOf = [
-          [orgA, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
-          [orgA, "worker", "연구원 1", "2026-01-02T00:00:00Z"],
-          [orgA, "worker", "연구원 2", "2026-01-02T00:00:00.001Z"],
-          [orgA, "worker", "Analyst", "2026-01-03T00:00:00Z"],
-          [orgA, "worker", "analyst", "2026-01-04T00:00:00Z"],
-          [orgA, "worker", "ANALYST", "2026-01-05T00:00:00Z"],
-          [orgA, "worker", "analyst 2", "2026-01-06T00:00:00Z"],
-          [orgB, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
-        ] as const;
-        for (const [org, role, agentName, at] of agentsOf)
-          await pool.query(
-            `insert into agents (id, organization_id, role, name, created_at) values ($1, $2, $3, $4, $5)`,
-            [randomUUID(), org, role, agentName, at]
-          );
-
-        await migrateAll();
-
-        const { rows } = await pool.query<{
-          organization_id: string;
-          name: string;
-        }>(
-          `select organization_id, name from agents order by organization_id = $1 desc, created_at`,
-          [orgA]
-        );
-        expect(rows.map((r) => r.name)).toEqual([
-          "연구원 1",
-          "연구원 1 2",
-          "연구원 2",
-          "Analyst",
-          "analyst 3",
-          "ANALYST 4",
-          "analyst 2",
-          "연구원 1",
-        ]);
-        // migration 0021: 프로바이더 열 전에 생긴 에이전트는 가짜 프로바이더·기본 모델로 채워진다.
-        const { rows: providers } = await pool.query(
-          `select distinct provider, model from agents`
-        );
-        expect(providers).toEqual([{ provider: "fake", model: null }]);
-        // index가 생겨 이제 겹치는 이름을 받지 않는다.
-        await expect(
-          pool.query(
-            `insert into agents (id, organization_id, role, name, provider, created_at) values ($1, $2, 'worker', 'ANALYST', 'fake', now())`,
-            [randomUUID(), orgA]
-          )
-        ).rejects.toMatchObject({ code: "23505" });
-      }
+    const { pool, migrateAll } = await databaseBefore(
+      owner,
+      "0017_agent_name_unique"
     );
+    const orgA = randomUUID();
+    const orgB = randomUUID();
+    await pool.query(
+      `insert into organizations (id, name, goal, stage, created_at) values
+      ($1, 'A', '목표', 'researching', now()), ($2, 'B', '목표', 'researching', now())`,
+      [orgA, orgB]
+    );
+    // A: Lead를 "연구원 1"로 바꾼 뒤 팀을 승인해 겹친 이름, 대소문자만 다른 이름, 붙일 이름 " 2"를 이미 쓰는 이름.
+    // B: 다른 조직의 같은 이름은 그대로다.
+    const agentsOf = [
+      [orgA, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
+      [orgA, "worker", "연구원 1", "2026-01-02T00:00:00Z"],
+      [orgA, "worker", "연구원 2", "2026-01-02T00:00:00.001Z"],
+      [orgA, "worker", "Analyst", "2026-01-03T00:00:00Z"],
+      [orgA, "worker", "analyst", "2026-01-04T00:00:00Z"],
+      [orgA, "worker", "ANALYST", "2026-01-05T00:00:00Z"],
+      [orgA, "worker", "analyst 2", "2026-01-06T00:00:00Z"],
+      [orgB, "lead", "연구원 1", "2026-01-01T00:00:00Z"],
+    ] as const;
+    for (const [org, role, agentName, at] of agentsOf)
+      await pool.query(
+        `insert into agents (id, organization_id, role, name, created_at) values ($1, $2, $3, $4, $5)`,
+        [randomUUID(), org, role, agentName, at]
+      );
+
+    await migrateAll();
+
+    const { rows } = await pool.query<{
+      organization_id: string;
+      name: string;
+    }>(
+      `select organization_id, name from agents order by organization_id = $1 desc, created_at`,
+      [orgA]
+    );
+    expect(rows.map((r) => r.name)).toEqual([
+      "연구원 1",
+      "연구원 1 2",
+      "연구원 2",
+      "Analyst",
+      "analyst 3",
+      "ANALYST 4",
+      "analyst 2",
+      "연구원 1",
+    ]);
+    // migration 0021: 프로바이더 열 전에 생긴 에이전트는 가짜 프로바이더·기본 모델로 채워진다.
+    const { rows: providers } = await pool.query(
+      `select distinct provider, model from agents`
+    );
+    expect(providers).toEqual([{ provider: "fake", model: null }]);
+    // index가 생겨 이제 겹치는 이름을 받지 않는다.
+    await expect(
+      pool.query(
+        `insert into agents (id, organization_id, role, name, provider, created_at) values ($1, $2, 'worker', 'ANALYST', 'fake', now())`,
+        [randomUUID(), orgA]
+      )
+    ).rejects.toMatchObject({ code: "23505" });
   });
 });

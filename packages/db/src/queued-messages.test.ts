@@ -6,6 +6,7 @@ import {
   type WakeReason,
 } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
+import { testFolders } from "@babojubot/process/testing";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -35,19 +36,18 @@ import {
 import { findAgentDetail, findRunDetail } from "./run-views.ts";
 import { organizations } from "./schema.ts";
 import { refused } from "./stored.ts";
-import { createTestDatabase, type TestDatabase } from "./testing.ts";
+import { acquireTestDatabase, type OwnedTestDatabase } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 
 // 줄 세운 메시지: `중단하고 보내기` 실행 시도의 깨우기 묶음, 거두기·지금 보내기와 admission의 직렬화.
 
-let t: TestDatabase;
+/** 이 파일의 시험이 함께 쓰는 DB의 소유자. 파일이 끝날 때 연결을 닫은 것을 확인한 뒤 DB를 지운다. */
+const fileOwner = testFolders(afterAll);
+let t: OwnedTestDatabase;
 beforeAll(async () => {
-  t = await createTestDatabase();
+  t = await acquireTestDatabase(fileOwner);
   // 이 파일의 검사들은 한 DB에 진행 중인 실행 시도를 남긴다. 가짜 연결의 동시 실행 상한을 풀어 서로 막지 않게 한다.
   await updateProviderLimit(t.db, "fake", 0);
-});
-afterAll(async () => {
-  await t?.close();
 });
 
 const source = { newId: randomUUID, now: () => new Date() };
