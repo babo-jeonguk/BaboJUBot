@@ -115,17 +115,24 @@ const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
  */
 const owner = testFolders();
 /**
- * 실패 주입을 거는 시험은 걸기 전에 끄기를 소유자의 사슬에 맡긴다. 그 주입을 겪는 호출이 끝난 것을 확인한 뒤에 끈다. 주입이 지우기를
- * 막는 폴더는 이보다 먼저 얻어, 끈 뒤에 지운다(놓기는 늦게 맡긴 것부터).
+ * 실패 주입을 거는 시험은 걸기를 소유자의 획득으로 한다(등록한 뒤 걸고, 놓기가 끈다). 그 주입을 겪는 호출이 끝난 것을 확인한 뒤에 끈다.
+ * 시험 중간에 끄려면 돌려받은 값으로 소유자의 `end`를 부른다(정리는 그 결과를 받는다). 주입이 지우기를 막는 폴더는 이보다 먼저 얻어,
+ * 끈 뒤에 지운다(놓기는 늦게 맡긴 것부터).
  */
 function injectUntilCleanup<K extends keyof typeof inject>(
   key: K,
   fault: (typeof inject)[K]
 ) {
-  owner.own(async () => {
-    inject[key] = undefined;
-  }, "turning the injected failure off");
-  inject[key] = fault;
+  return owner.acquire(
+    () => {
+      inject[key] = fault;
+      return { key };
+    },
+    async () => {
+      inject[key] = undefined;
+    },
+    "the injected failure"
+  );
 }
 
 // 기록을 보는 대역(console)은 시험마다 맨 먼저 맡겨 맨 나중에 되돌린다(그 시험의 호출이 끝난 뒤, 다른 hook의 순서에 기대지 않는다).
@@ -234,7 +241,10 @@ describe("an owner record that cannot be read", () => {
         error: denied,
         failedAt: [] as string[],
       };
-      injectUntilCleanup("ownerReadFails", ownerReadFails);
+      const ownerReadFailsInjection = injectUntilCleanup(
+        "ownerReadFails",
+        ownerReadFails
+      );
       logged();
 
       // 주입을 겪는 시작도 소유자에 등록한 뒤 부른다. 정리는 그 끝을 확인한 뒤에 주입을 끄고 폴더를 지운다.
@@ -247,7 +257,7 @@ describe("an owner record that cannot be read", () => {
           }
         )
       ).rejects.toBe(denied);
-      inject.ownerReadFails = undefined;
+      await owner.end(ownerReadFailsInjection);
       expect(ownerReadFails.failedAt).toEqual([path.join(owners, "1")]);
       expect(fs.readdirSync(owners).sort()).toEqual(["1"]);
     },
@@ -280,7 +290,10 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
       ),
       failedAt: [] as string[],
     };
-    injectUntilCleanup("ownerReadFails", ownerReadFails);
+    const ownerReadFailsInjection = injectUntilCleanup(
+      "ownerReadFails",
+      ownerReadFails
+    );
     const logs = logged();
 
     const options = await owner.acquire(
@@ -288,7 +301,7 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
       { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
       "a new temporary cluster folder"
     );
-    inject.ownerReadFails = undefined;
+    await owner.end(ownerReadFailsInjection);
 
     // 읽기 실패는 그 남은 cluster의 주인 기록에서 났다.
     expect([...new Set(ownerReadFails.failedAt)]).toEqual([

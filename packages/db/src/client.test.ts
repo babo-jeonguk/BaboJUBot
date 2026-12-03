@@ -144,16 +144,22 @@ function holdNext(step: "stop" | "remove", target: string) {
 }
 
 /**
- * 시험이 본(또는 그 폴더에 남은) Postgres를 끄는 정리 단계의 기한: 그 폴더의 서버에 묻기(10초), 즉시 정지 뒤 끝 대기와 강제 정지 뒤
- * 끝 대기(각 10초 + 묻기 여유)에 여유를 더한다(`stopPostgres`·`killPostgres`).
+ * 그 폴더에 남은 Postgres를 끄는 정리 단계가 폴더 하나에 받는 몫: 서버에 묻기와 그 연결 닫기(`leftoverAskMs` 둘), 즉시 정지 뒤와
+ * 강제 정지 뒤 끝 대기(`postgresEndMs` + `endAnswerMs` 둘). 대상 둘을 끄는 자리(backend와 postmaster)도 묻기 뒤 강제 정지 대기 둘로
+ * 합이 같다.
  */
-const leftoverStopMs = 10_000 + 2 * (10_000 + outerMarginMs) + outerMarginMs;
+const leftoverFolderMs = () =>
+  2 * leftoverAskMs + 2 * (postgresEndMs + endAnswerMs);
 
 /**
  * 그 폴더에 남는 Postgres(자식이 띄우고 정리 없이 끝난 것 등)를 끄는 일을 소유자에 맡긴다. 그 Postgres를 띄울 자식보다 먼저 맡겨,
  * 자식을 끝낸 뒤에 돈다(늦게 얻은 것부터). 돌려주는 값으로 시험 중간에 `owner.end`를 불러 그 자리에서 끌 수 있다(정리는 그 결과를 받는다).
+ * 폴더 여럿을 차례로 보는 단계는 `folders`로 그 수를 넘긴다.
  */
-function ownLeftoverStop(stop: () => Promise<unknown>) {
+function ownLeftoverStop(
+  stop: () => Promise<unknown>,
+  { folders = 1 }: { folders?: number } = {}
+) {
   return owner.acquire(
     () => ({ stop }),
     (leftover, deadline) =>
@@ -162,7 +168,7 @@ function ownLeftoverStop(stop: () => Promise<unknown>) {
         "the Postgres left in the folder to end"
       ),
     "the Postgres left in the folder",
-    { releaseMs: leftoverStopMs }
+    { releaseMs: folders * leftoverFolderMs() + outerMarginMs }
   );
 }
 
@@ -876,22 +882,25 @@ describe("a Postgres left by a killed process", () => {
       for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, base);
       const seen: { postgres?: Postgres } = {};
       let dataDir = "";
-      ownLeftoverStop(() =>
-        attemptAll(
-          fs
-            .readdirSync(base)
-            .filter((name) => name.startsWith("babojubot-pg-"))
-            .map((name) => path.join(base, name))
-            .map(
-              (folder) => async () =>
-                stopPostgres(
-                  await postgresIn(
-                    folder,
-                    folder === dataDir ? seen.postgres : undefined
+      // 이 폴더 안의 임시 cluster는 둘까지다(자식이 띄운 것과 다음 임시 cluster).
+      ownLeftoverStop(
+        () =>
+          attemptAll(
+            fs
+              .readdirSync(base)
+              .filter((name) => name.startsWith("babojubot-pg-"))
+              .map((name) => path.join(base, name))
+              .map(
+                (folder) => async () =>
+                  stopPostgres(
+                    await postgresIn(
+                      folder,
+                      folder === dataDir ? seen.postgres : undefined
+                    )
                   )
-                )
-            )
-        )
+              )
+          ),
+        { folders: 2 }
       );
       const held = await holdDatabase(`
       const options = await db.ephemeralCluster();
@@ -1263,7 +1272,7 @@ async function runningPostgresIn(
           throw new Error(`the parent of backend ${pid} could not be read`);
         return identified(parent);
       },
-      10_000,
+      leftoverAskMs,
       `the server on port ${port} did not answer`
     );
   } catch (error) {
@@ -1427,13 +1436,20 @@ it("signals every leftover Postgres even when one of them refuses its signal", a
   ]);
 });
 
+/** 폴더의 서버에 묻는 상한(`runningPostgresIn`). 묻기와 그 연결 닫기 확인이 각각 받는다(`askServer`). */
+const leftoverAskMs = 10_000;
+/** 신호 뒤 Postgres가 끝나기를 기다리는 몫(`stopPostgres`·`killPostgres`). */
+const postgresEndMs = 10_000;
+/** 끝을 묻는 조회가 몫 뒤에 답할 여유(`endsWithin`). */
+const endAnswerMs = 5_000;
+
 /**
  * `target`이 `ms` 안에 끝나는지 기한의 몫(`deadline.part`)으로 기다린다. 끝났으면 true, 몫이 다 지나도록 같은 신원으로 돌면
  * false(확인된 시한 초과). 끝을 묻는 조회(`stateOf`)가 실패하면 `vi.waitUntil`이 그 오류로 바로 거절하므로 그 원인 그대로 실패한다.
  */
 async function endsWithin(target: Postgres, ms: number): Promise<boolean> {
   return withinDeadline(
-    ms + 5_000,
+    ms + endAnswerMs,
     `Postgres ${target.pid} did not answer whether it ended`,
     async (deadline) => {
       const share = deadline.part(ms);
@@ -1452,7 +1468,7 @@ async function stopPostgres(target: Postgres | undefined) {
   // 이미 끝났으면(ESRCH) 할 일이 없다. 그 밖의 실패는 pid와 함께 알린다.
   if (!killUnlessGone(target.pid, "SIGQUIT")) return;
   // 즉시 정지 뒤 시한이 지나도록 돌 때만(확인된 시한 초과) 강제로 끈다. 끝을 묻는 조회가 실패하면 그 원인 그대로 실패한다.
-  if (await endsWithin(target, 10_000)) return;
+  if (await endsWithin(target, postgresEndMs)) return;
   await killPostgres(target);
 }
 
@@ -1476,9 +1492,9 @@ async function killPostgres(...targets: Postgres[]) {
     }),
     ...targets.map((target) => async () => {
       // SIGKILL 뒤 시한 안에 끝나지 않았으면 남은 것으로 알린다. 끝을 묻는 조회가 실패하면 그 원인 그대로 알린다.
-      if (!(await endsWithin(target, 10_000)))
+      if (!(await endsWithin(target, postgresEndMs)))
         throw new Error(
-          `Postgres ${target.pid} did not end within 10000 ms after SIGKILL; its folder is kept`
+          `Postgres ${target.pid} did not end within ${postgresEndMs} ms after SIGKILL; its folder is kept`
         );
     }),
   ]);

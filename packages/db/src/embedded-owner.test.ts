@@ -127,14 +127,23 @@ beforeEach(() => {
  */
 const owner = testFolders();
 
-/** 실패 주입을 거는 시험은 걸기 전에 끄기를 소유자의 사슬에 맡긴다. 그 뒤에 얻은 것을 놓은 뒤, 그 전에 얻은 것을 놓기 전에 끈다. */
+/**
+ * 실패 주입을 거는 시험은 걸기를 소유자의 획득으로 한다(등록한 뒤 걸고, 놓기가 끈다). 그 뒤에 얻은 것을 놓은 뒤, 그 전에 얻은 것을 놓기
+ * 전에 끈다. 시험 중간에 끄려면 돌려받은 값으로 소유자의 `end`를 부른다(정리는 그 결과를 받는다).
+ */
 function injectUntilCleanup<
   K extends "recordFails" | "removeFails" | "listenFails" | "closeFails",
 >(key: K, fault: (typeof inject)[K]) {
-  owner.own(async () => {
-    inject[key] = undefined;
-  }, "turning the injected failure off");
-  inject[key] = fault;
+  return owner.acquire(
+    () => {
+      inject[key] = fault;
+      return { key };
+    },
+    async () => {
+      inject[key] = undefined;
+    },
+    "the injected failure"
+  );
 }
 
 /**
@@ -237,7 +246,7 @@ describe.runIf(posix)(
           { code: "EIO" }
         );
         const dataDir = await folderIn(base);
-        injectUntilCleanup("recordFails", {
+        const recordFailsInjection = injectUntilCleanup("recordFails", {
           in: `${dataDir}.owner`,
           error: failure,
         });
@@ -245,7 +254,7 @@ describe.runIf(posix)(
         await expect(startOwned({ dataDir, persistent: true })).rejects.toBe(
           failure
         );
-        inject.recordFails = undefined;
+        await owner.end(recordFailsInjection);
         expect(await listenedStates()).toEqual(["closed"]);
       },
       embeddedTestTimeoutMs
@@ -303,9 +312,12 @@ describe.runIf(posix)(
           error: failure,
           failedAt: [] as string[],
         };
-        injectUntilCleanup("removeFails", removeFails);
+        const removeFailsInjection = injectUntilCleanup(
+          "removeFails",
+          removeFails
+        );
         await expect(stop()).rejects.toThrow(failure.message);
-        inject.removeFails = undefined;
+        await owner.end(removeFailsInjection);
         // 지우기 실패는 그 시험의 임시 cluster 폴더에서 났다.
         expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);
         expect(await listenedStates()).toEqual(["closed"]);
@@ -334,12 +346,15 @@ describe.runIf(posix)(
           error: failure,
           failedAt: [] as string[],
         };
-        injectUntilCleanup("closeFails", closeFails);
+        const closeFailsInjection = injectUntilCleanup(
+          "closeFails",
+          closeFails
+        );
         await expect(stop()).rejects.toMatchObject({
           code: "EMBEDDED_OWNER_CLOSE_FAILED",
           cause: failure,
         });
-        inject.closeFails = undefined;
+        await owner.end(closeFailsInjection);
         // 닫기 실패는 이 cluster가 연 그 주인 연결에서 났다.
         expect(inject.listened).toHaveLength(1);
         expect(closeFails.failedAt).toEqual(inject.listened);
@@ -407,12 +422,15 @@ describe.runIf(posix)(
           error: failure,
           failedAt: [] as string[],
         };
-        injectUntilCleanup("closeFails", closeFails);
+        const closeFailsInjection = injectUntilCleanup(
+          "closeFails",
+          closeFails
+        );
         await expect(stop()).rejects.toMatchObject({
           code: "EMBEDDED_OWNER_CLOSE_FAILED",
           cause: failure,
         });
-        inject.closeFails = undefined;
+        await owner.end(closeFailsInjection);
         // 닫기 실패는 이 cluster가 연 그 주인 연결에서 났다.
         expect(inject.listened).toHaveLength(1);
         expect(closeFails.failedAt).toEqual(inject.listened);
@@ -443,7 +461,10 @@ describe.runIf(posix)(
           ),
           failedAt: [] as string[],
         };
-        injectUntilCleanup("closeFails", closeFails);
+        const closeFailsInjection = injectUntilCleanup(
+          "closeFails",
+          closeFails
+        );
         const logged = vi.spyOn(console, "error").mockImplementation(() => {});
         owner.own(async () => {
           logged.mockRestore();
@@ -455,7 +476,7 @@ describe.runIf(posix)(
         expect(logged.mock.calls).toEqual([
           [expect.stringContaining("(EMBEDDED_OWNER_CLOSE_FAILED)")],
         ]);
-        inject.closeFails = undefined;
+        await owner.end(closeFailsInjection);
         // 닫기 실패는 이번에 연 그 연결에서 났다.
         expect(inject.listened).toHaveLength(1);
         expect(closeFails.failedAt).toEqual(inject.listened);
