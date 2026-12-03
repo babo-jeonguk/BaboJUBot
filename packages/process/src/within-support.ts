@@ -3,6 +3,7 @@
 // 자기 자신을 기다리면 시험이 불러오는 단계에서 멈춘다. `@babojubot/process/test-support`가 다시 내보낸다.
 
 import { combinedFailure } from "@babojubot/contracts/failure";
+import type { Clock } from "./clock.ts";
 
 // 모듈을 불러올 때의 진짜 타이머. 시험이 가짜 시계를 켜도(`vi.useFakeTimers`) `within`의 상한은 실제 시간으로 잰다.
 // 쓰는 모양(콜백·시간)의 함수 타입으로만 받는다. Node의 `setTimeout`에 붙은 이름공간 값(`__promisify__`)은 바꿀 수 있는 속성이다.
@@ -28,24 +29,48 @@ export const outerMarginMs = 5_000;
  * 정리는 부른 쪽이 맡는다(`withCleanup` 등).
  * 제품 코드는 시험 도움을 부르지 않아 같은 모양을 따로 둔다(supervised.ts `within`).
  */
-export async function within<T>(
+export function within<T>(
   promise: Promise<T>,
   ms: number,
   what: string
 ): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  return withinOn(realTimers, promise, ms, what);
+}
+
+/** 상한을 재는 타이머(제품 `Clock`의 타이머 부분과 같은 모양). `manualClock()`도 이 모양이다. */
+export type Timers = Pick<Clock, "setTimeout" | "clearTimeout">;
+
+/** 모듈을 불러올 때의 진짜 타이머(`within`이 쓴다). */
+const realTimers = {
+  setTimeout: realSetTimeout,
+  clearTimeout: (handle: unknown) =>
+    realClearTimeout(handle as ReturnType<typeof setTimeout>),
+} as const satisfies Timers;
+
+/**
+ * 패키지 안 seam: `within`과 같되 상한을 받은 타이머(`timers`)로 잰다. 시험 자원 소유자의 확인 시한 순서를 시험이 상태로 정하려고 시계를
+ * 받는다(CODING_STANDARDS 「시간」 `manualClock`, 제품 `Clock`과 같은 길). 공개 `within`은 실제 타이머다. 패키지 exports
+ * (`./test-support`)에 넣지 않고 다시 내보내지 않는다(#315 외부 리뷰 2회차 STD-2-R2).
+ */
+export async function withinOn<T>(
+  timers: Timers,
+  promise: Promise<T>,
+  ms: number,
+  what: string
+): Promise<T> {
+  let timer: unknown;
   try {
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = realSetTimeout(
+        timer = timers.setTimeout(
           () => reject(new Error(`${what} within ${ms} ms`)),
           ms
         );
       }),
     ]);
   } finally {
-    realClearTimeout(timer);
+    timers.clearTimeout(timer);
   }
 }
 

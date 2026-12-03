@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, onTestFinished } from "vitest";
 import { callAttribution } from "./call-arming-support.ts";
 import { removeFolderWithin } from "./test-cleanup.ts";
-import { within, withinDeadline } from "./within-support.ts";
+import { within, withinDeadline, withinOn } from "./within-support.ts";
 import type {
   Acquire,
   AcquiredWithin,
@@ -13,7 +13,7 @@ import type {
   Acquiring,
   Release,
 } from "./acquire-types.ts";
-import type { Deadline } from "./within-support.ts";
+import type { Deadline, Timers } from "./within-support.ts";
 
 export type {
   Acquire,
@@ -59,7 +59,24 @@ type Hook = (cleanup: () => Promise<void>, timeout: number) => void;
  * 시험마다 정리하면(hook이 `afterEach`) 닫힌 정리 뒤 다음 시험이 시작할 때(`reopen`, 기본 `beforeEach`) 새로 연다. 다른 hook은 한 번
  * 닫으면 닫힌 채다.
  */
-export function testFolders(
+export function testFolders(hook?: Hook, options?: TestFoldersOptions) {
+  return foldersConfirmingWith(within, hook, options);
+}
+
+/**
+ * 정리가 진행 중인 획득의 끝을 확인하는 시한(`startMs`)을 재는 기다림. 공개 소유자는 실제 타이머의 `within`이고, 패키지 안 seam
+ * (`drivenTestFoldersOn`)은 받은 시계의 `withinOn`이다. 이 기다림 말고는(놓기·지우기 기한, 본문의 상한 있는 기다림) 모두 실제 시간이다.
+ */
+type ConfirmWithin = (
+  promise: Promise<unknown>,
+  ms: number,
+  what: string
+) => Promise<unknown>;
+type TestFoldersOptions = Parameters<typeof foldersConfirmingWith>[2];
+
+/** `testFolders`의 몸. 정리의 확인 시한만 `confirmWithin`으로 잰다. */
+function foldersConfirmingWith(
+  confirmWithin: ConfirmWithin,
   hook: Hook = afterEach,
   // 정리에서 기다리는 시한. 넘으면 그것이 끝나지 않은 채로 시험이 실패한다. `retries`·`retryDelayMs`는 폴더 지우기의 다시 시도다.
   // `removeTimeoutMs`는 폴더 하나를 지우기를 기다리는 시한이다(`removeFolderWithin`, 기본은 정리 단계의 시한).
@@ -329,7 +346,7 @@ export function testFolders(
       entries.map(async (entry) => {
         try {
           // 끝남만 본다. 획득의 결과와 실패는 등록이 받아 둔다(`outcome`, 등록이 먼저 단 반응이라 이 확인보다 먼저 선다).
-          await within(
+          await confirmWithin(
             settled(entry.acquiring),
             entry.startMs,
             `the acquisition of ${entry.what} did not end`
@@ -575,13 +592,40 @@ export function testFolders(
  * 정리를 그 시험의 끝에도 러너에 건다(이미 돈 정리는 맡은 것이 없어 다시 돌아도 아무것도 하지 않는다). 그 정리를 받는 쪽은 러너이고
  * 러너 시한은 없다(`Hook`): 다른 소유자의 놓기로 맡기면 모으는 정리 사슬 전체가 그 놓기의 기한 아래에 놓인다.
  */
-export function drivenTestFolders(options?: Parameters<typeof testFolders>[1]) {
+export function drivenTestFolders(options?: TestFoldersOptions) {
+  return drivenConfirmingWith(within, options);
+}
+
+/**
+ * 패키지 안 seam: `drivenTestFolders`와 같되 정리의 확인 시한(진행 중인 획득의 끝을 확인하는 `startMs`)만 받은 시계
+ * (`confirmationClock`)로 잰다. 놓기·지우기 기한과 본문의 상한 있는 기다림(`within`)은 실제 시간이다. 소유자 확인 시한의 순서를 시험이
+ * 상태로 정하려고 시계를 받는다(CODING_STANDARDS 「시간」 `manualClock`, 제품 `Clock`과 같은 길). 공개 `testFolders`·
+ * `drivenTestFolders`는 실제 타이머다. 패키지 exports(`./testing`)에 넣지 않고 다시 내보내지 않는다(#315 외부 리뷰 2회차 STD-2-R2).
+ */
+export function drivenTestFoldersOn(
+  confirmationClock: Timers,
+  options?: TestFoldersOptions
+) {
+  return drivenConfirmingWith(
+    (promise, ms, what) => withinOn(confirmationClock, promise, ms, what),
+    options
+  );
+}
+
+function drivenConfirmingWith(
+  confirmWithin: ConfirmWithin,
+  options: TestFoldersOptions
+) {
   // 소유자는 만들 때 hook을 바로 부른다.
   let cleanup!: () => Promise<void>;
-  const folders = testFolders((run, timeout) => {
-    cleanup = run;
-    onTestFinished(run, timeout);
-  }, options);
+  const folders = foldersConfirmingWith(
+    confirmWithin,
+    (run, timeout) => {
+      cleanup = run;
+      onTestFinished(run, timeout);
+    },
+    options
+  );
   return {
     ...folders,
     cleanup: () => cleanup(),
