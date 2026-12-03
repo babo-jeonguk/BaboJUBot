@@ -248,7 +248,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # 아래 단계 시한의 합(DB 시험 15 + 종료 코드 3 + boot 5분)과 준비·빌드(평소 1분 안쪽)를 덮는다.
+    timeout-minutes: 25
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -267,8 +268,10 @@ jobs:
       # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
+      # 보고 없이 끊는 시한이라 안의 시험 하나의 러너 시한(packages/db/src/testing.ts `embeddedTestTimeoutMs`, 약 12.3분)과 평소 묶음
+      # 시간(2분 안쪽)을 덮는다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#315).
       - name: Run DB tests
-        timeout-minutes: 7
+        timeout-minutes: 15
         run: pnpm --filter @babojubot/db run test
       # DB 테스트가 실패 코드를 0으로 덮어쓰지 않는지, 실패한 서버 테스트와 실패한 DB 준비도 실패로 끝나는지 본다.
       - name: Check test exit codes
