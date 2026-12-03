@@ -18,7 +18,7 @@ import {
   hasErrorCode,
 } from "@babojubot/contracts";
 import type { Lifelines } from "./lifeline-support.ts";
-import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
+import type { Acquire, AcquiredWithin, Acquiring } from "./acquire-types.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
 import {
@@ -360,6 +360,25 @@ export function acquireClosable<T extends Closable>(
     },
     what
   );
+}
+
+/**
+ * 시험이 시작하는 실행 하나(트리를 끝까지 돌리는 `runTree` 등, 취소 신호를 받고 스스로 끝나는 일)를 그 시험 자원의 소유자가 얻는다.
+ * 등록한 뒤 시작하고(닫힌 소유자는 시작하지 않고 던진다), 소유자가 닫히는 순간(`atClose`) 취소한다. 실행은 진행 중인 획득이라 정리가
+ * 그 끝을 확인 시한(`stopTimeoutMs`) 안에서 확인한 뒤에야 폴더를 지운다: 본문이 결과를 받기 전에 실패해도 실행이 쓰던 폴더를 끝나기 전에
+ * 지우지 않는다. 결과와 실패는 돌려준 획득을 기다려 받는다(소유자의 `within`으로 기다리다 상한이 먼저 끝나면 그 뒤의 실패는 정리가
+ * 알린다). 소유자의 확인 시한은 취소 뒤 실행이 끝나기까지의 상한 합(트리 실행이면 `tree-limits-support.ts`의 `treeRunEndMs`)보다
+ * 커야 한다: 작으면 실행이 원인과 함께 끝나기 전에 정리가 확인을 포기한다.
+ */
+export function acquireRun<T>(
+  owner: { acquire: Acquire; atClose: (end: () => void) => void },
+  run: (signal: AbortSignal) => Promise<T>,
+  what: string
+): Acquiring<T> {
+  const cancel = new AbortController();
+  // 닫는 순간 취소한다. 닫힌 소유자는 여기서 던지므로 실행을 시작하지 않는다.
+  owner.atClose(() => cancel.abort());
+  return owner.acquire(() => run(cancel.signal), "ends by itself", what);
 }
 
 /**

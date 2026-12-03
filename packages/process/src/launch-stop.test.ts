@@ -11,7 +11,7 @@ import {
   vi,
 } from "vitest";
 import { callArming } from "./call-arming-support.ts";
-import { lifelineHolder } from "./test-cleanup.ts";
+import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
 import { launchTree, runTree } from "./launch.ts";
 import {
   TreeStopFailure,
@@ -21,6 +21,7 @@ import {
 import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
+import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
 
 // 끄기가 실패하는 길(#263 외부 리뷰 1회차 S2·SP1·SP2). 실제 감독 실행기로는 그룹을 끄지 못한 답, 시작 응답 전에 멈춘 실행기를 만들 수
 // 없어, 실행기만 같은 약속으로 답하는 가짜(Node.js 프로그램)로 바꾸고 나머지는 실제 프로세스로 본다(#268).
@@ -62,11 +63,14 @@ vi.mock("./supervisor.ts", async (original) => {
   };
 });
 
-// 트리 끄기(`stop`)는 단계마다 제 상한이 있는 사슬이다(시작 응답 10초, 유예 2초 + 실행기 답 20초, 대표 끝 10초: `supervised.ts`).
-// 놓기의 기한이 그 합보다 짧으면 제대로 끝날 끄기를 정리가 먼저 시한으로 실패시키고 제품이 낸 원인은 늦은 실패로만 남으므로, 그 합보다
-// 넉넉히 둔다(획득마다의 놓기 기한은 #270 PR 5b).
-const treeStopMs = 60_000;
-const folders = testFolders(afterEach, { stopTimeoutMs: treeStopMs });
+// 시험마다 띄운 트리와 실행의 소유자. 놓기(트리 끄기)와 진행 중인 실행의 확인은 제품 단계 상한의 합(`treeStopMs`, 실행은
+// `treeRunEndMs`)보다 긴 기한을 받는다: 짧으면 제대로 끝날 끄기를 정리가 먼저 시한으로 실패시키고 제품이 낸 원인은 늦은 실패로만
+// 남는다(획득마다의 놓기 기한은 #270 PR 5b).
+const folders = testFolders(afterEach, {
+  stopTimeoutMs: treeRunEndMs + outerMarginMs,
+});
+/** 본문에서 트리를 끄는 시험의 러너 시한: 본문의 기다림 하나 가운데 가장 긴 트리 끄기·실행(`treeRunEndMs`)보다 길다. */
+const treeTestMs = treeRunEndMs + outerMarginMs;
 // lifelines는 파일의 시험이 함께 쓴다. 파일 소유자가 hook 안에서 얻고 파일이 끝나면 닫는다(모듈을 불러오는 단계에서 얻지 않는다).
 const files = testFolders(afterAll);
 let lifelines: LifelineWatch;
@@ -190,243 +194,278 @@ describe.skipIf(process.platform === "win32")(
   () => {
     // #268 PR 2: 표식으로 찾아 끄는 일은 실행기 안에서 한다(신호는 표식을 확인한 바로 그 프로세스에만). 실행기가 트리를 끄지 못했다고
     // 답하면 서버는 그 실패로 끝내고, 번호로 따로 찾아 신호하지 않는다. 남은 것은 기록에 남아 다음 시작의 복구가 실행기로 정리한다.
-    it("fails with the supervisor's answer and signals nothing by number itself", async () => {
-      const leader = await holder("leader");
-      const moved = await holder("moved");
-      const command: [string, ...string[]] = [
-        process.execPath,
-        "-e",
-        `${leader.script} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(moved.script)}], { stdio: "ignore", detached: true });`,
-      ];
-      const fault: SupervisorFault = {
-        supervisor: await fakeSupervisor(stubbornSupervisor(0)),
-        replaced: [],
-      };
-      const tree = launchFaulted(
-        fault,
-        {
-          command,
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH },
-          stdio: ["ignore", "ignore", "ignore"],
-        },
-        "TREE_LEFT"
-      );
-      await lifelines.connected(leader.name);
-      await lifelines.connected(moved.name);
-      // 진단은 문구가 아니라 원인 코드와 실행기의 답(그대로)으로 남는다(#286, failureCode).
-      await expect(tree.stop()).rejects.toMatchObject({
-        name: "TreeStopFailure",
-        code: "TREE_LEFT",
-        left: "1 (the process group did not end)",
-        message: expect.stringMatching(/process group did not end/),
-      });
-      expect(lifelines.open(moved.name)).toBe(true);
-      expect(lifelines.open(leader.name)).toBe(true);
-      expect(fault.replaced).toEqual([command]);
-    }, 60_000);
+    it(
+      "fails with the supervisor's answer and signals nothing by number itself",
+      async () => {
+        const leader = await holder("leader");
+        const moved = await holder("moved");
+        const command: [string, ...string[]] = [
+          process.execPath,
+          "-e",
+          `${leader.script} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(moved.script)}], { stdio: "ignore", detached: true });`,
+        ];
+        const fault: SupervisorFault = {
+          supervisor: await fakeSupervisor(stubbornSupervisor(0)),
+          replaced: [],
+        };
+        const tree = launchFaulted(
+          fault,
+          {
+            command,
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            stdio: ["ignore", "ignore", "ignore"],
+          },
+          "TREE_LEFT"
+        );
+        await lifelines.connected(leader.name);
+        await lifelines.connected(moved.name);
+        // 진단은 문구가 아니라 원인 코드와 실행기의 답(그대로)으로 남는다(#286, failureCode).
+        await expect(tree.stop()).rejects.toMatchObject({
+          name: "TreeStopFailure",
+          code: "TREE_LEFT",
+          left: "1 (the process group did not end)",
+          message: expect.stringMatching(/process group did not end/),
+        });
+        expect(lifelines.open(moved.name)).toBe(true);
+        expect(lifelines.open(leader.name)).toBe(true);
+        expect(fault.replaced).toEqual([command]);
+      },
+      treeTestMs
+    );
 
     // #274 외부 리뷰 1회차 STD-1/SPEC-1: 감독 실행기는 트리의 관리자다. 실행기가 트리의 끝을 확인하지 못했다고 답하고 아직 끝나지
     // 않았어도, 서버의 끄기는 실행기에 TERM을 보내지 않는다(실행기의 끝을 기다리고, 상한을 넘기면 강제로 끝낸다). 표식 정리는
     // 실행기 안에서 하고 실행기 자신은 표식을 지니지 않는다(#268 PR 2).
-    it("never signals the supervisor with SIGTERM while it answers the stop", async () => {
-      const leader = await holder("leader");
-      const folder = await folders.make("babojubot-launch-stop-term-");
-      const termLog = path.join(folder, "term");
-      const command: [string, ...string[]] = [
-        process.execPath,
-        "-e",
-        leader.script,
-      ];
-      const fault: SupervisorFault = {
-        supervisor: await fakeSupervisor(stubbornSupervisor(1500)),
-        termLog,
-        replaced: [],
-      };
-      const tree = launchFaulted(
-        fault,
-        {
-          command,
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH },
-          stdio: ["ignore", "ignore", "ignore"],
-        },
-        "TREE_LEFT"
-      );
-      await lifelines.connected(leader.name);
-      await expect(tree.stop()).rejects.toThrow(/process group did not end/);
-      expect(fault.replaced).toEqual([command]);
-      expect(existsSync(termLog)).toBe(false);
-    }, 60_000);
+    it(
+      "never signals the supervisor with SIGTERM while it answers the stop",
+      async () => {
+        const leader = await holder("leader");
+        const folder = await folders.make("babojubot-launch-stop-term-");
+        const termLog = path.join(folder, "term");
+        const command: [string, ...string[]] = [
+          process.execPath,
+          "-e",
+          leader.script,
+        ];
+        const fault: SupervisorFault = {
+          supervisor: await fakeSupervisor(stubbornSupervisor(1500)),
+          termLog,
+          replaced: [],
+        };
+        const tree = launchFaulted(
+          fault,
+          {
+            command,
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            stdio: ["ignore", "ignore", "ignore"],
+          },
+          "TREE_LEFT"
+        );
+        await lifelines.connected(leader.name);
+        await expect(tree.stop()).rejects.toThrow(/process group did not end/);
+        expect(fault.replaced).toEqual([command]);
+        expect(existsSync(termLog)).toBe(false);
+      },
+      treeTestMs
+    );
 
     // #274 외부 리뷰 2회차 SPEC-4: 트리가 끝났다는 답(`ended`)은 프로그램의 끝(`exit`)이 온 뒤에만 받는다. 프로그램의 끝 없이 온 답은
     // 약속 위반이라 끄기를 성공으로 보지 않는다.
-    it("refuses an end reply that comes without the program's end", async () => {
-      const leader = await holder("leader");
-      const command: [string, ...string[]] = [
-        process.execPath,
-        "-e",
-        leader.script,
-      ];
-      const fault: SupervisorFault = {
-        supervisor: await fakeSupervisor(
-          stubbornSupervisor(0, { reply: "ended", code: 0 })
-        ),
-        replaced: [],
-      };
-      const tree = launchFaulted(
-        fault,
-        {
-          command,
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH },
-          stdio: ["ignore", "ignore", "ignore"],
-        },
-        "TREE_END_UNCONFIRMED"
-      );
-      await lifelines.connected(leader.name);
-      await expect(tree.stop()).rejects.toMatchObject({
-        name: "TreeStopFailure",
-        code: "TREE_END_UNCONFIRMED",
-        protocolFailure: expect.stringContaining("broke the protocol"),
-        message: expect.stringMatching(/broke the protocol/),
-      });
-      expect(fault.replaced).toEqual([command]);
-    }, 60_000);
+    it(
+      "refuses an end reply that comes without the program's end",
+      async () => {
+        const leader = await holder("leader");
+        const command: [string, ...string[]] = [
+          process.execPath,
+          "-e",
+          leader.script,
+        ];
+        const fault: SupervisorFault = {
+          supervisor: await fakeSupervisor(
+            stubbornSupervisor(0, { reply: "ended", code: 0 })
+          ),
+          replaced: [],
+        };
+        const tree = launchFaulted(
+          fault,
+          {
+            command,
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            stdio: ["ignore", "ignore", "ignore"],
+          },
+          "TREE_END_UNCONFIRMED"
+        );
+        await lifelines.connected(leader.name);
+        await expect(tree.stop()).rejects.toMatchObject({
+          name: "TreeStopFailure",
+          code: "TREE_END_UNCONFIRMED",
+          protocolFailure: expect.stringContaining("broke the protocol"),
+          message: expect.stringMatching(/broke the protocol/),
+        });
+        expect(fault.replaced).toEqual([command]);
+      },
+      treeTestMs
+    );
 
     // #274 외부 리뷰 2회차 SPEC-4: 실행기가 프로그램의 끝을 알리지 않고 끝나면, 프로그램의 끝은 모르는 것이다. 실행기 자신의 종료
     // 코드를 프로그램의 끝으로 대신 쓰지 않는다.
-    it("does not report the supervisor's own exit code as the program's end", async () => {
-      const leader = await holder("leader");
-      const command: [string, ...string[]] = [
-        process.execPath,
-        "-e",
-        leader.script,
-      ];
-      const fault: SupervisorFault = {
-        supervisor: await fakeSupervisor(stubbornSupervisor(0, { code: 5 })),
-        replaced: [],
-      };
-      const tree = launchFaulted(
-        fault,
-        {
-          command,
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH },
-          stdio: ["ignore", "ignore", "ignore"],
-        },
-        "TREE_LEFT"
-      );
-      await lifelines.connected(leader.name);
-      await expect(tree.stop()).rejects.toThrow(/process group did not end/);
-      expect(
-        await within(
-          tree.exited,
-          10_000,
-          "the tree did not report its leader's end"
-        )
-      ).toEqual({ code: null, signal: null });
-      expect(fault.replaced).toEqual([command]);
-    }, 60_000);
+    it(
+      "does not report the supervisor's own exit code as the program's end",
+      async () => {
+        const leader = await holder("leader");
+        const command: [string, ...string[]] = [
+          process.execPath,
+          "-e",
+          leader.script,
+        ];
+        const fault: SupervisorFault = {
+          supervisor: await fakeSupervisor(stubbornSupervisor(0, { code: 5 })),
+          replaced: [],
+        };
+        const tree = launchFaulted(
+          fault,
+          {
+            command,
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            stdio: ["ignore", "ignore", "ignore"],
+          },
+          "TREE_LEFT"
+        );
+        await lifelines.connected(leader.name);
+        await expect(tree.stop()).rejects.toThrow(/process group did not end/);
+        expect(
+          await within(
+            tree.exited,
+            10_000,
+            "the tree did not report its leader's end"
+          )
+        ).toEqual({ code: null, signal: null });
+        expect(fault.replaced).toEqual([command]);
+      },
+      treeTestMs
+    );
 
     // SP1: 끄기를 시작한 뒤의 끝은 끄기의 결과로 정한다. 트리가 끝나지 않으면 끄기는 원인과 함께 실패하고, 그 실패로 끝나야 한다.
     // 대표의 끝만 기다리면 끝나지 않는다.
-    it("ends a run at its limit with the stop failure when the leader does not end", async () => {
-      const leader = await holder("stuck-run");
-      const command: [string, ...string[]] = [
-        process.execPath,
-        "-e",
-        leader.script,
-      ];
-      const fault: SupervisorFault = {
-        supervisor: await fakeSupervisor(stubbornSupervisor(0)),
-        replaced: [],
-      };
-      await expect(
-        supervisorCalls.run(
-          fault,
-          () =>
-            runTree({
-              command,
-              args: [],
-              cwd: process.cwd(),
-              env: { PATH: process.env.PATH },
-              limitMs: 500,
-              maxOutputBytes: 1024,
-              overflow: "stop",
-            }),
-          folders
-        )
-      ).rejects.toMatchObject({
-        code: "TREE_LEFT",
-        message: expect.stringMatching(/process group did not end/),
-      });
-      expect(fault.replaced).toEqual([command]);
-    }, 60_000);
+    it(
+      "ends a run at its limit with the stop failure when the leader does not end",
+      async () => {
+        const leader = await holder("stuck-run");
+        const command: [string, ...string[]] = [
+          process.execPath,
+          "-e",
+          leader.script,
+        ];
+        const fault: SupervisorFault = {
+          supervisor: await fakeSupervisor(stubbornSupervisor(0)),
+          replaced: [],
+        };
+        // 실행은 시험의 소유자가 얻는다: 본문이 먼저 실패하면 정리가 실행을 끄고 그 끝을 확인한다.
+        await expect(
+          acquireRun(
+            folders,
+            (signal) =>
+              supervisorCalls.run(
+                fault,
+                () =>
+                  runTree({
+                    command,
+                    args: [],
+                    cwd: process.cwd(),
+                    env: { PATH: process.env.PATH },
+                    limitMs: 500,
+                    signal,
+                    maxOutputBytes: 1024,
+                    overflow: "stop",
+                  }),
+                folders
+              ),
+            "a tree run"
+          )
+        ).rejects.toMatchObject({
+          code: "TREE_LEFT",
+          message: expect.stringMatching(/process group did not end/),
+        });
+        expect(fault.replaced).toEqual([command]);
+      },
+      treeTestMs
+    );
   }
 );
 
 // Linux의 감독 실행기는 트리의 고아를 거두는 부모(subreaper)다. 그룹을 끈 뒤 새 세션으로 나간 자손도 자기 자식이 되므로 직접 끄고
 // 끝까지 확인한다. 거두지 않은 자식이라 그 번호는 다른 프로세스에 가지 않는다. macOS에는 subreaper가 없어 실행기의 표식 정리가 맡는다.
 describe.runIf(process.platform === "linux")("stopping a tree on Linux", () => {
-  it("ends what left for a new session through the supervisor alone", async () => {
-    const leader = await holder("leader");
-    const moved = await holder(
-      "moved",
-      `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`
-    );
-    // 트리는 띄우기 전에 폴더 정리에 맡긴다(본문이 끄기 전에 실패해도 정리가 같은 끄기의 결과를 받는다).
-    const tree = folders.acquire(
-      () =>
-        launchTree({
-          command: [
-            process.execPath,
-            "-e",
-            `${leader.script} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(moved.script)}], { stdio: "ignore", detached: true });`,
-          ],
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH },
-          stdio: ["ignore", "ignore", "ignore"],
-        }),
-      (launched) => launched.stop(),
-      "a tree"
-    );
-    await lifelines.connected(leader.name);
-    await lifelines.connected(moved.name);
-    await tree.stop();
-    await lifelines.closed(leader.name);
-    await lifelines.closed(moved.name);
-  }, 60_000);
+  it(
+    "ends what left for a new session through the supervisor alone",
+    async () => {
+      const leader = await holder("leader");
+      const moved = await holder(
+        "moved",
+        `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`
+      );
+      // 트리는 띄우기 전에 폴더 정리에 맡긴다(본문이 끄기 전에 실패해도 정리가 같은 끄기의 결과를 받는다).
+      const tree = folders.acquire(
+        () =>
+          launchTree({
+            command: [
+              process.execPath,
+              "-e",
+              `${leader.script} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(moved.script)}], { stdio: "ignore", detached: true });`,
+            ],
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            stdio: ["ignore", "ignore", "ignore"],
+          }),
+        (launched) => launched.stop(),
+        "a tree"
+      );
+      await lifelines.connected(leader.name);
+      await lifelines.connected(moved.name);
+      await tree.stop();
+      await lifelines.closed(leader.name);
+      await lifelines.closed(moved.name);
+    },
+    treeTestMs
+  );
 });
 
 // SP2: 끄기는 시작 응답을 상한 없이 기다리지 않는다. 시작 응답 전에 멈춘 감독 실행기는 그 프로세스를 끄고 끝을 확인한 뒤, 트리의 끝을
 // 확인하지 못했다는 원인과 함께 실패한다. 세 OS가 같은 길이다.
 describe("stopping a tree whose supervisor never reports its start", () => {
-  it("ends the supervisor and fails with the cause within its limit", async () => {
-    const silent = await holder("silent-supervisor");
-    const fault: SupervisorFault = {
-      supervisor: await fakeSupervisor(silent.script),
-      replaced: [],
-    };
-    const tree = launchFaulted(
-      fault,
-      {
-        command: [process.execPath],
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH },
-        stdio: ["ignore", "ignore", "ignore"],
-      },
-      "SUPERVISOR_START_UNREPORTED"
-    );
-    await lifelines.connected(silent.name);
-    await expect(tree.stop()).rejects.toThrow(/did not report its start/);
-    await lifelines.closed(silent.name);
-    expect(fault.replaced).toEqual([[process.execPath]]);
-  }, 60_000);
+  it(
+    "ends the supervisor and fails with the cause within its limit",
+    async () => {
+      const silent = await holder("silent-supervisor");
+      const fault: SupervisorFault = {
+        supervisor: await fakeSupervisor(silent.script),
+        replaced: [],
+      };
+      const tree = launchFaulted(
+        fault,
+        {
+          command: [process.execPath],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", "ignore"],
+        },
+        "SUPERVISOR_START_UNREPORTED"
+      );
+      await lifelines.connected(silent.name);
+      await expect(tree.stop()).rejects.toThrow(/did not report its start/);
+      await lifelines.closed(silent.name);
+      expect(fault.replaced).toEqual([[process.execPath]]);
+    },
+    treeTestMs
+  );
 });

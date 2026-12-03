@@ -284,7 +284,9 @@ function failKill(pid: number, signal: Signal, code: string) {
 describe("processAlive", () => {
   it("answers true for a running process and false for a finished one", async () => {
     expect(processAlive(process.pid)).toBe(true);
-    const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+    const child = programs.ownChild(() =>
+      spawn(process.execPath, ["-e", ""], { stdio: "ignore" })
+    );
     const [code] = await within(
       once(child, "exit"),
       10_000,
@@ -318,10 +320,10 @@ describe("processAlive", () => {
 
 describe("killUnlessGone", () => {
   it("signals a running process", async () => {
-    const running = spawn(
-      process.execPath,
-      ["-e", "setInterval(() => {}, 1000)"],
-      { stdio: "ignore" }
+    const running = programs.ownChild(() =>
+      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        stdio: "ignore",
+      })
     );
     const exit = once(running, "exit");
     expect(killUnlessGone(running.pid!)).toBe(true);
@@ -859,22 +861,30 @@ describe("acquireClosable", () => {
 // 닫히는 순간 취소하며, 정리가 그 끝과 실패를 놓기 기한 안에서 받는다. 소유자 밖에서 띄운 실행은 본문이 먼저 실패하면 정리가 그 끝을
 // 확인하지 않은 채 폴더를 지웠고, 실행의 실패는 정리 밖에 남았다(#270 PR 5a 외부 리뷰 2회차 STD-1-R2).
 describe("acquireRun", () => {
-  /** 취소될 때까지 끝나지 않고, 취소되면 그 이유로 실패하는 실행. */
-  const untilCancelled = (signal: AbortSignal) =>
+  /** 취소될 때까지 끝나지 않고, 취소된 뒤 다음 차례(macrotask)에 끝을 남기고 그 이유로 실패하는 실행. */
+  const untilCancelled = (ended: string[]) => (signal: AbortSignal) =>
     new Promise<never>((_, reject) =>
       signal.addEventListener(
         "abort",
-        () => reject(new Error("the run was stopped by its cancel")),
+        () =>
+          setImmediate(() => {
+            ended.push("the run");
+            reject(new Error("the run was stopped by its cancel"));
+          }),
         { once: true }
       )
     );
 
-  it("cancels a run its owner holds when the owner closes, and reports the run's failure from the cleanup", async () => {
+  it("cancels a run its owner holds when the owner closes, and ends the cleanup only after the run ended", async () => {
     const folders = drivenTestFolders();
-    acquireRun(folders, untilCancelled, "the run");
-    await expect(folders.cleanup()).rejects.toThrow(
-      "the run was stopped by its cancel"
+    const ended: string[] = [];
+    const run = awaitedLater(
+      acquireRun(folders, untilCancelled(ended), "the run")
     );
+    await folders.cleanup();
+    ended.push("the cleanup");
+    expect(ended).toEqual(["the run", "the cleanup"]);
+    await expect(run).rejects.toThrow("the run was stopped by its cancel");
   });
 
   it("gives the run's result to the test and leaves nothing for the cleanup to stop", async () => {
@@ -888,7 +898,7 @@ describe("acquireRun", () => {
       },
       "the run"
     );
-    expect(await run.result).toBe("done");
+    expect(await run).toBe("done");
     await folders.cleanup();
     expect(cancelled).toEqual([false]);
   });

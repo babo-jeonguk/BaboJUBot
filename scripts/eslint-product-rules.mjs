@@ -651,7 +651,7 @@ export const processLaunchers = new Map([
 /**
  * 프로세스 패키지가 내보내지만 프로그램을 띄우지 않는 함수: 준비·조회(실행기 준비, 띄운 자식 받기, 그룹·표식·시작 시각 조회, 실행기에
  * 청하는 정리), 폴더 지우기, 시험 도움(정리·기다림·시계·환경 확인, 띄운 자식의 끝 기다리기와 끄기, 연결을 쥔 시험 프로그램의 시작 문장과 정리, 다른 프로세스가 알린 번호 확인,
- * 시험이 만든 소켓·요청·listener의 소유와 닫힘 확인, 파일 시스템 경계 대역의 경로 바꿔치기, 제품 호출에 시험의 무장을 묶기).
+ * 시험이 만든 소켓·요청·listener의 소유와 닫힘 확인, 시험이 시작하는 실행(넘긴 함수가 띄운다)의 소유와 취소, 파일 시스템 경계 대역의 경로 바꿔치기, 제품 호출에 시험의 무장을 묶기).
  */
 export const processNonLaunchers = [
   "prepareSupervisor",
@@ -679,6 +679,7 @@ export const processNonLaunchers = [
   "ownedListener",
   "acquireListener",
   "acquireClosable",
+  "acquireRun",
   "awaitedLater",
   "openLifelines",
   "acquireLifelines",

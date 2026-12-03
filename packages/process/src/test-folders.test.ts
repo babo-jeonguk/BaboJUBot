@@ -8,11 +8,12 @@ import { tmpdir } from "node:os";
 import { removeFolder } from "./remove-folder.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { runTree } from "./launch.ts";
 import { drivenTestFolders, testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
-import { awaitedLater } from "./test-cleanup.ts";
+import { acquireRun, awaitedLater } from "./test-cleanup.ts";
+import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
 
 /** 시험이 남긴 폴더를 맡는 파일 소유자. */
 const outer = testFolders();
@@ -25,6 +26,15 @@ const vitestCli = path.join(
 const drivenEndConfig = fileURLToPath(
   new URL("./driven-end-run/vitest.config.ts", import.meta.url)
 );
+/** 따로 실행하는 vitest가 끝나기를 기다리는 상한. 넘기면 트리를 끄고 그 이유(`stopped`)와 출력을 남긴다. */
+const drivenEndLimitMs = 40_000;
+/**
+ * 따로 실행하는 vitest와 그것이 쓰는 폴더의 소유자. 실행은 폴더보다 뒤에 얻어 정리가 실행을 먼저 끄고 그 끝을 확인한 뒤에 폴더를
+ * 지운다. 확인 시한은 끄기 뒤 실행이 끝나기까지의 상한 합(`treeRunEndMs`)보다 크다.
+ */
+const runs = testFolders(afterEach, {
+  stopTimeoutMs: treeRunEndMs + outerMarginMs,
+});
 
 // 정리가 폴더 지우기를 부른 순서를 남긴다. 지우기는 그대로 한다.
 const removals = vi.hoisted(() => [] as string[]);
@@ -69,42 +79,58 @@ vi.mock("node:fs/promises", async (original) => {
 // 그런 시험 하나(driven-end-run/)를 따로 실행하고 이 시험이 그 실행의 결과와 놓기가 남긴 흔적을 본다(CODING_STANDARDS.md#격리).
 // 앞 시험의 놓기가 describe의 배열에 넣고 다음 시험이 그 배열을 단언하던 모양은 뒤 시험만 돌리면 결함 없이 실패했다(#270 PR 5a 외부
 // 리뷰 1회차 STD-1).
-it("runs the cleanup of an owner the test drives when a test ends without calling it", async () => {
-  const folder = await outer.make("driven-end-");
-  const report = path.join(folder, "report.json");
-  const trace = path.join(folder, "released");
-  const run = await runTree({
-    command: [process.execPath, vitestCli, "run", "--config", drivenEndConfig],
-    args: [],
-    cwd: path.dirname(drivenEndConfig),
-    env: {
-      PATH: process.env.PATH,
-      SystemRoot: process.env.SystemRoot,
-      DRIVEN_END_REPORT: report,
-      DRIVEN_END_TRACE: trace,
-    },
-    // 안쪽 실행의 끝을 기다리는 상한. 넘기면 트리를 끄고 그 이유(`stopped`)와 출력을 남긴다.
-    limitMs: 40_000,
-    maxOutputBytes: 1_000_000,
-    overflow: "truncate",
-  });
-  const output = run.started
-    ? `${run.stdout.toString()}${run.stderr.toString()}`
-    : run.reason;
-  expect(run, output).toMatchObject({ started: true, code: 0 });
-  const result = JSON.parse(await readFile(report, "utf8")) as {
-    testResults: { assertionResults: { title: string; status: string }[] }[];
-  };
-  expect(
-    result.testResults.flatMap(({ assertionResults }) =>
-      assertionResults.map(({ title, status }) => ({ title, status }))
-    ),
-    output
-  ).toEqual([
-    { title: "leaves its cleanup uncalled in the body", status: "passed" },
-  ]);
-  expect(await readFile(trace, "utf8"), output).toBe("held");
-}, 60_000);
+it(
+  "runs the cleanup of an owner the test drives when a test ends without calling it",
+  async () => {
+    const folder = await runs.make("driven-end-");
+    const report = path.join(folder, "report.json");
+    const trace = path.join(folder, "released");
+    // 실행은 상한(`drivenEndLimitMs`)과 그 뒤 끄기의 상한 합(`treeRunEndMs`) 안에서 스스로 끝난다(`runTree`).
+    const run = await acquireRun(
+      runs,
+      (signal) =>
+        runTree({
+          command: [
+            process.execPath,
+            vitestCli,
+            "run",
+            "--config",
+            drivenEndConfig,
+          ],
+          args: [],
+          cwd: path.dirname(drivenEndConfig),
+          env: {
+            PATH: process.env.PATH,
+            SystemRoot: process.env.SystemRoot,
+            DRIVEN_END_REPORT: report,
+            DRIVEN_END_TRACE: trace,
+          },
+          limitMs: drivenEndLimitMs,
+          signal,
+          maxOutputBytes: 1_000_000,
+          overflow: "truncate",
+        }),
+      "the separate vitest run"
+    );
+    const output = run.started
+      ? `${run.stdout.toString()}${run.stderr.toString()}`
+      : run.reason;
+    expect(run, output).toMatchObject({ started: true, code: 0 });
+    const result = JSON.parse(await readFile(report, "utf8")) as {
+      testResults: { assertionResults: { title: string; status: string }[] }[];
+    };
+    expect(
+      result.testResults.flatMap(({ assertionResults }) =>
+        assertionResults.map(({ title, status }) => ({ title, status }))
+      ),
+      output
+    ).toEqual([
+      { title: "leaves its cleanup uncalled in the body", status: "passed" },
+    ]);
+    expect(await readFile(trace, "utf8"), output).toBe("held");
+  },
+  drivenEndLimitMs + treeRunEndMs + outerMarginMs
+);
 
 // 본문이 정리를 부른 뒤 끝나기 전에 실패하면 시험 끝의 정리가 다시 불린다. 그 정리는 진행 중인 정리가 끝날 때까지 기다린다: 바로
 // 끝나면 시험이 끝난 뒤에도 앞 정리가 돌아, 그 실패가 다른 시험에 붙었다. 앞 정리의 결과는 그것을 부른 쪽이 받는다.
