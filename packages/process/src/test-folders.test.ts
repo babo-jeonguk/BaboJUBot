@@ -108,7 +108,8 @@ it("runs the cleanup of an owner the test drives when a test ends without callin
 // 본문이 정리를 부른 뒤 끝나기 전에 실패하면 시험 끝의 정리가 다시 불린다. 그 정리는 진행 중인 정리가 끝날 때까지 기다린다: 바로
 // 끝나면 시험이 끝난 뒤에도 앞 정리가 돌아, 그 실패가 다른 시험에 붙었다. 앞 정리의 결과는 그것을 부른 쪽이 받는다.
 // 놓기는 늦게 얻은 것부터 차례로 돈다. 끝나지 않는 놓기는 소유자의 놓기 기한(50 ms)에서 끊기고, 그 뒤에야 먼저 얻은 것의 놓기가
-// 돈다. 다시 부른 정리가 끝났을 때 그 놓기가 이미 돌았으면 앞 정리의 끝까지 기다린 것이다. 시험이 여는 문을 두지 않아, 본문이 먼저
+// 돈다. 다시 부른 정리가 끝났을 때 그 놓기가 이미 돌았으면 앞 정리가 마지막 놓기를 마칠 때까지 기다린 것이다(이 소유자는 폴더를
+// 얻지 않아 놓기 뒤의 폴더 지우기 단계는 비어 있다). 시험이 여는 문을 두지 않아, 본문이 먼저
 // 실패해도 정리는 그 기한에서 끝난다.
 it("makes a later call of its cleanup wait for the cleanup already running", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 50 });

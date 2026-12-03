@@ -89,12 +89,15 @@ function watchLifelines(server: net.Server) {
 /**
  * 소유자의 획득 입구로 얻는 lifelines(`watchLifelines`). 서버는 듣기 시도부터 닫힘까지를 소유자가 얻는다(`acquireListener`): 듣기를
  * 기다리는 상한이 먼저 끝나도 그 뒤에 들은 서버는 정리가 닫고, 놓기는 받은 연결(이름을 보내지 않은 연결 포함)을 먼저 끊는다. 시험
- * 중간에 닫으려면 소유자의 `end(lifelines.server)`(#270 PR 5).
+ * 중간에 닫으려면 소유자의 `end(lifelines.server)`(#270 PR 5). 듣기를 기다리는 상한은 `acquireListener`의 것(`listening.listenMs`)이다.
  */
-export async function acquireLifelines(owner: {
-  acquire: Acquire;
-  within: AcquiredWithin;
-}) {
+export async function acquireLifelines(
+  owner: {
+    acquire: Acquire;
+    within: AcquiredWithin;
+  },
+  listening?: Parameters<typeof acquireListener>[4]
+) {
   let watch!: ReturnType<typeof watchLifelines>;
   const server = await acquireListener(
     owner,
@@ -104,7 +107,8 @@ export async function acquireLifelines(owner: {
       return created;
     },
     { port: 0, host: "127.0.0.1" },
-    "the lifeline server"
+    "the lifeline server",
+    listening
   );
   const address = server.address();
   if (address === null || typeof address === "string")

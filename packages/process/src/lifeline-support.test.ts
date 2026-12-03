@@ -116,8 +116,8 @@ test("closes a lifeline server that began listening only after the wait for it e
   const owner = drivenTestFolders();
   const hold = vi.fn<(open: () => void, server: net.Server) => void>();
   gating.hold = hold;
-  await expect(acquireLifelines(owner)).rejects.toThrow(
-    "the lifeline server did not start listening within 10000 ms"
+  await expect(acquireLifelines(owner, { listenMs: 50 })).rejects.toThrow(
+    "the lifeline server did not start listening within 50 ms"
   );
   expect(hold).toHaveBeenCalledOnce();
   const [[open, server]] = hold.mock.calls as [[() => void, net.Server]];
@@ -126,7 +126,7 @@ test("closes a lifeline server that began listening only after the wait for it e
   await within(listening, 5_000, "the late server did not start listening");
   await owner.cleanup();
   expect(server.listening).toBe(false);
-}, 30_000);
+});
 
 /** 아무것도 듣지 않는 127.0.0.1의 포트. 운영체제가 고른 빈 포트를 잠깐 들은 뒤 닫는다. */
 async function refusingPort(owner: ReturnType<typeof testFolders>) {
