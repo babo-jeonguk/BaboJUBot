@@ -94,12 +94,18 @@ const keep = "setInterval(() => {}, 1000);";
  * 그 번호의 프로세스는 아직 그 프로그램이다.
  */
 async function holder(label: string, body = keep) {
+  const held = await heldProgram(label, body);
+  folders.own(held.end, held.name);
+  return held;
+}
+
+/** `holder`와 같은 프로그램이지만 그 정리(`end`)를 맡기지 않고 돌려준다: 그 끝을 확인하는 단계로 다른 획득에 넘길 때 쓴다. */
+async function heldProgram(label: string, body = keep) {
   const name = unique(label);
   const folder = await folders.make("babojubot-launch-stop-");
   const pidFile = path.join(folder, "pid");
   const held = lifelineHolder(lifelines, name, pidFile);
-  folders.own(held.end, name);
-  return { name, script: `${held.code} ${body}` };
+  return { name, script: `${held.code} ${body}`, end: held.end };
 }
 
 /**
@@ -232,7 +238,6 @@ describe.skipIf(process.platform === "win32")(
         await expect(tree.stop()).rejects.toMatchObject({
           name: "TreeStopFailure",
           code: "TREE_LEFT",
-          // 실행기는 받은 끄기 요청을 답에 붙인다: 서버는 기본 유예로 끄기를 청한다.
           left: "1 (the process group did not end)",
           message: expect.stringMatching(/process group did not end/),
         });
@@ -366,7 +371,9 @@ describe.skipIf(process.platform === "win32")(
     it(
       "ends a run at its limit with the stop failure when the leader does not end",
       async () => {
-        const leader = await holder("stuck-run");
+        // 가짜 실행기는 끄지 않고 "끝나지 않았다"고 답하므로 실행은 끝을 확인하지 못하고 거절한다. 그 프로그램의 끝은 holder의 정리가
+        // 확인한다: 그 정리를 실행의 끝을 확인하는 단계로 넘겨, 정리가 실행의 거절 대신 그 확인으로 끝을 정한다(`acquireRun`).
+        const leader = await heldProgram("stuck-run");
         const command: [string, ...string[]] = [
           process.execPath,
           "-e",
@@ -396,7 +403,8 @@ describe.skipIf(process.platform === "win32")(
                   }),
                 folders
               ),
-            "a tree run"
+            "a tree run",
+            { endConfirmedBy: leader.end }
           )
         ).rejects.toMatchObject({
           code: "TREE_LEFT",

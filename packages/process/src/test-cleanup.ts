@@ -18,7 +18,7 @@ import {
   hasErrorCode,
 } from "@babojubot/contracts";
 import type { Lifelines } from "./lifeline-support.ts";
-import type { Acquire, AcquiredWithin, Acquiring } from "./acquire-types.ts";
+import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
 import {
@@ -366,19 +366,64 @@ export function acquireClosable<T extends Closable>(
  * 시험이 시작하는 실행 하나(트리를 끝까지 돌리는 `runTree` 등, 취소 신호를 받고 스스로 끝나는 일)를 그 시험 자원의 소유자가 얻는다.
  * 등록한 뒤 시작하고(닫힌 소유자는 시작하지 않고 던진다), 소유자가 닫히는 순간(`atClose`) 취소한다. 실행은 진행 중인 획득이라 정리가
  * 그 끝을 확인 시한(`stopTimeoutMs`) 안에서 확인한 뒤에야 폴더를 지운다: 본문이 결과를 받기 전에 실패해도 실행이 쓰던 폴더를 끝나기 전에
- * 지우지 않는다. 결과와 실패는 돌려준 획득을 기다려 받는다(소유자의 `within`으로 기다리다 상한이 먼저 끝나면 그 뒤의 실패는 정리가
- * 알린다). 소유자의 확인 시한은 취소 뒤 실행이 끝나기까지의 상한 합(트리 실행이면 `tree-limits-support.ts`의 `treeRunEndMs`)보다
+ * 지우지 않는다. 소유자의 확인 시한은 취소 뒤 실행이 끝나기까지의 상한 합(트리 실행이면 `tree-limits-support.ts`의 `treeRunEndMs`)보다
  * 커야 한다: 작으면 실행이 원인과 함께 끝나기 전에 정리가 확인을 포기한다.
+ *
+ * 실행의 거절은 "얻지 못함"이 아니라 "끝을 확인하지 못함"이다(트리 실행은 트리의 끝을 확인한 뒤에만 돌려주고, 확인하지 못하면 던진다).
+ * 그래서 실행이 거절했으면, 시험이 그 거절을 받았든 아니든, 정리가 실행의 실패를 원인으로 실패하고 폴더를 남긴다. 오류 종류로 가르지
+ * 않는다. 시험이 받은 예상 밖 거절은 시험의 실패와 정리의 실패로 두 번 보인다(버리지 않는 쪽). 일부러 끝을 확인하지 못하게 한 실행(가짜
+ * 실행기)의 시험은 그 실행의 끝을 실제로 확인하는 단계(`endConfirmedBy`: 실행이 띄운 프로그램을 쥔 holder의 정리 등)를 넘긴다. 소유자가
+ * 그 단계를 실행보다 먼저 맡으므로(늦게 맡긴 것부터 놓는다) 실행의 판정 뒤에 돌고, 실행의 거절 대신 그 단계의 결과가 끝을 정한다:
+ * 실패하면 정리가 알리고 폴더를 남긴다(#270 PR 5a 외부 리뷰 3회차 STD-1-R3).
+ *
+ * 결과와 실패는 돌려준 Promise를 곧바로 기다려 받는다. 소유자의 `within`으로 감싸지 않는다(형이 막는다): 거절은 정리가 이미 알린다.
  */
 export function acquireRun<T>(
-  owner: { acquire: Acquire; atClose: (end: () => void) => void },
+  owner: {
+    acquire: Acquire;
+    atClose: (end: () => void) => void;
+    own: (
+      step: (deadline: Deadline) => Promise<unknown>,
+      what?: string
+    ) => void;
+  },
   run: (signal: AbortSignal) => Promise<T>,
-  what: string
-): Acquiring<T> {
+  what: string,
+  {
+    endConfirmedBy,
+  }: { endConfirmedBy?: (deadline: Deadline) => Promise<unknown> } = {}
+): Promise<T> {
   const cancel = new AbortController();
   // 닫는 순간 취소한다. 닫힌 소유자는 여기서 던지므로 실행을 시작하지 않는다.
   owner.atClose(() => cancel.abort());
-  return owner.acquire(() => run(cancel.signal), "ends by itself", what);
+  // 끝을 확인하는 단계는 실행보다 먼저 맡긴다: 정리는 늦게 맡긴 것부터 놓으므로 실행의 판정 뒤에 돈다.
+  if (endConfirmedBy) owner.own(endConfirmedBy, `the end of ${what}`);
+  let ended:
+    { confirmed: true } | { confirmed: false; failure: unknown } | undefined;
+  const running = owner.acquire(
+    () => run(cancel.signal),
+    "ends by itself",
+    what
+  );
+  running.then(
+    () => {
+      ended = { confirmed: true };
+    },
+    (failure: unknown) => {
+      ended = { confirmed: false, failure };
+    }
+  );
+  // 실행의 끝을 판정하는 단계. 정리는 진행 중인 획득(이 실행)의 끝을 확인한 뒤에 놓기를 돌리므로 이때 실행은 끝나 있다. 끝나지 않았으면
+  // 정리가 이미 그 이유로 실패했고, 여기서도 실패로 센다(버리지 않는 쪽).
+  owner.own(async () => {
+    if (!ended)
+      throw new Error(`${what} had not ended when its end was judged`);
+    if (!ended.confirmed && !endConfirmedBy)
+      throw new Error(`${what} did not confirm its end`, {
+        cause: ended.failure,
+      });
+  }, `judging the end of ${what}`);
+  return running;
 }
 
 /**

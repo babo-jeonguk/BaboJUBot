@@ -892,7 +892,8 @@ describe("acquireRun", () => {
     const root = await folders.make("acquire-run-");
     programs.adopt(root);
     const failure = new Error("the run could not confirm its end");
-    awaitedLater(
+    // 본문은 실행을 정리가 끝난 뒤에야 받는다(정리 전에 실패한 본문과 같다).
+    const run = awaitedLater(
       acquireRun(folders, unconfirmedWhenCancelled(failure), "the run")
     );
     await expect(folders.cleanup()).rejects.toMatchObject({
@@ -900,6 +901,7 @@ describe("acquireRun", () => {
       cause: failure,
     });
     expect(existsSync(root)).toBe(true);
+    await expect(run).rejects.toBe(failure);
   });
 
   it("keeps the folders and fails the cleanup when a run the test received could not confirm its end", async () => {
