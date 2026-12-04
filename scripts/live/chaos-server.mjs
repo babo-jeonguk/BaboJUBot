@@ -217,36 +217,53 @@ export function chaosServer({
     const pgDir = path.join(home, "postgres");
     // 서버 멈춤, 남은 DB·기록의 제품 정리, 띄운 모든 서버 트리 끄기. 앞 단계가 실패해도 트리는 끄고, 실패를 모아 알린다(홈은 남긴다).
     await cleanUpScene({
-      stopServer: () => stop(),
+      stopServer: reportedStep(
+        (error) => `stopping the scene server failed (${failureCode(error)})`,
+        () => stop()
+      ),
       cleanLeftovers: [
-        async () => {
-          if (
-            database === "persistent" &&
-            existsSync(path.join(pgDir, "postmaster.pid"))
-          ) {
-            leftovers.postgres = true;
-            // 남은 DB는 제품 경로로 열면 정상 정지하고 다시 띄운다. 닫으면 정상 정지한다.
-            const handle = await openDatabase({
-              embedded: { dataDir: pgDir, persistent: true },
-            });
-            await handle.close();
+        reportedStep(
+          (error) =>
+            `cleaning up the scene's leftover database failed (${failureCode(error)})`,
+          async () => {
+            if (
+              database === "persistent" &&
+              existsSync(path.join(pgDir, "postmaster.pid"))
+            ) {
+              leftovers.postgres = true;
+              // 남은 DB는 제품 경로로 열면 정상 정지하고 다시 띄운다. 닫으면 정상 정지한다.
+              const handle = await openDatabase({
+                embedded: { dataDir: pgDir, persistent: true },
+              });
+              await handle.close();
+            }
+            if (database === "ephemeral" && forced) {
+              // 강제로 끝난 프로세스의 임시 DB는 다음 임시 DB를 열 때 제품이 정리한다.
+              const handle = await openEphemeralDatabase();
+              await handle.close();
+            }
           }
-          if (database === "ephemeral" && forced) {
-            // 강제로 끝난 프로세스의 임시 DB는 다음 임시 DB를 열 때 제품이 정리한다.
-            const handle = await openEphemeralDatabase();
-            await handle.close();
+        ),
+        reportedStep(
+          (error) =>
+            `recovering the scene's provider process records failed (${failureCode(error)})`,
+          async () => {
+            leftovers.providerRecordsFound = processRecordPids(home).length;
+            await recoverProviderProcesses(home);
+            leftovers.providerRecordsLeft = processRecordPids(home).length;
           }
-        },
-        async () => {
-          leftovers.providerRecordsFound = processRecordPids(home).length;
-          await recoverProviderProcesses(home);
-          leftovers.providerRecordsLeft = processRecordPids(home).length;
-        },
+        ),
       ],
-      // 제품 정리가 놓친 것도 여기서 끈다. 확인하지 못한 트리가 있으면 실패한다.
+      // 제품 정리가 놓친 것도 여기서 끈다. 확인하지 못한 트리가 있으면 실패한다(트리마다 터미널에 알린다).
       stopTrees: () =>
         attemptAll(
-          trees.map((tree) => () => tree.stop()),
+          trees.map((tree, index) =>
+            reportedStep(
+              (error) =>
+                `server tree ${index + 1} of ${trees.length} could not be confirmed stopped (${failureCode(error)})`,
+              () => tree.stop()
+            )
+          ),
           "[chaos] server trees could not be confirmed stopped"
         ),
       message: `[chaos] the scene server could not be cleaned up; kept ${home}`,
@@ -338,6 +355,20 @@ export function folderOutcome(end) {
     }
   }
 }
+
+/**
+ * 정리 단계 하나를 터미널에 알리며 돈다: 실패하면 `[chaos] <describe(error)>`를 한 줄 남기고 그 실패를 그대로 던진다(증거에는 남기지 않는다).
+ * 여러 일을 모아 던지는 정리(`attemptAll`)는 원소마다 이것으로 감싼다: 모은 실패의 원인 코드는 하나("AggregateError")라, 원소를 아는 자리에서
+ * 남기지 않으면 어느 명령·폴더·단계가 실패했는지 터미널에 남지 않았다(#270 PR 5c-1 외부 리뷰 2회차 SPEC-1-R2).
+ */
+export const reportedStep = (describe, work) => async () => {
+  try {
+    await work();
+  } catch (error) {
+    console.error(`[chaos] ${describe(error)}`);
+    throw error;
+  }
+};
 
 /**
  * 장면 서버의 마지막 정리 순서. 남은 DB·기록의 제품 정리(`cleanLeftovers`, 서로 독립)는 서버가 멈춘 뒤에만 한다: 살아 있는 서버의 DB를

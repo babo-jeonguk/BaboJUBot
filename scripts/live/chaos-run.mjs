@@ -30,6 +30,7 @@ import {
   maxServerStarts,
   readyPollMs,
   removeEndedFolder,
+  reportedStep,
   serverKillWaitMs,
   serverStopGraceMs,
 } from "./chaos-server.mjs";
@@ -461,8 +462,18 @@ export async function prepareScene(ready, root = tmpdir()) {
     ready();
     return { home, harnessDir };
   } catch (error) {
+    // 폴더마다 터미널에 알린다(`reportedStep`). 모은 실패의 코드는 하나라 폴더를 밝히지 못한다.
     await continueAfterFailure(
-      () => attemptAll(made.map((dir) => () => removeFolderWithin(dir))),
+      () =>
+        attemptAll(
+          made.map((dir) =>
+            reportedStep(
+              (cleanupError) =>
+                `could not confirm the removal of scene folder ${dir} after a failed start (${failureCode(cleanupError)})`,
+              () => removeFolderWithin(dir)
+            )
+          )
+        ),
       (cleanupError) =>
         console.error(
           `[chaos] the removal of scene folders after a failed start was not confirmed (${failureCode(cleanupError)})`
@@ -472,22 +483,34 @@ export async function prepareScene(ready, root = tmpdir()) {
   }
 }
 
+/**
+ * 시험용 명령들(`pids`)에 SIGKILL을 보낸다(`signal`, 기본 `killUnlessGone`: 이미 끝난 명령은 넘어간다). 모두 시도하고, 보내지 못한 명령은
+ * 명령마다 번호와 원인 코드를 터미널에 한 줄씩 남긴 뒤 모아 거절한다. 모은 실패의 원인 코드는 하나("AggregateError")라, 원소를 아는 이
+ * 자리에서 남기지 않으면 어느 명령인지 잃었다(#270 PR 5c-1 외부 리뷰 2회차 SPEC-1-R2). `signal`은 이 파일의 시험이 거절을 낼 때만 바꾼다.
+ */
+export function signalCommands(pids, signal = killUnlessGone) {
+  return attemptAll(
+    pids.map((pid) =>
+      reportedStep(
+        (error) =>
+          `could not stop test command ${pid} (${failureCode(error.cause ?? error)})`,
+        () => signal(pid)
+      )
+    ),
+    "[chaos] test commands could not be signalled"
+  );
+}
+
 export async function cleanupScene({ server, harnessDir, marker }) {
-  /** 정리 단계 하나. 실패하면 터미널에만 짧게 알리고(증거에는 남기지 않는다) 실패로 돌려준다. 실패 수는 `attemptEach`의 목록이다. */
-  const step = (describe, work) => async () => {
-    try {
-      await work();
-    } catch (error) {
-      console.error(`[chaos] ${describe(error)}`);
-      throw error;
-    }
-  };
+  /** 정리 단계 하나(`reportedStep`). 실패 수는 `attemptEach`의 목록이다. */
+  const step = reportedStep;
   const code = (error) => failureCode(error.cause ?? error);
   /** @type {Awaited<ReturnType<typeof server.dispose>> | undefined} */
   let leftovers;
   /** @type {ReturnType<typeof busyPids> | undefined} */
   let left;
   const serverAndList = await attemptEach([
+    // 서버 정리(`dispose`)는 원소마다 터미널에 알린다(`reportedStep`). 모은 실패면 이 줄의 코드는 하나("AggregateError")다.
     step(
       (error) => `scene server cleanup failed (${failureCode(error)})`,
       async () => {
@@ -509,17 +532,13 @@ export async function cleanupScene({ server, harnessDir, marker }) {
     // 정리를 기다렸으므로, 그 번호가 아직 이 장면의 명령인지(명령줄의 장면 표시) 신호 바로 앞에서 한 번 다시 본다. 신호는 동기라 보기와
     // 신호 사이에 I/O 기다림이 없다. 다른 프로세스에 다시 쓰인 번호에는 보내지 않는다. 다시 보기는 한 번이라 `pgrep`은 명령 수와 상관없이
     // 두 번이다(정리 상한이 명령 수로 늘지 않는다).
+    // 신호를 못 보낸 명령은 명령마다 한 줄씩 남는다(`signalCommands`). 문제 수는 이 단계 하나로 센다.
     step(
       (error) => `could not stop the test commands (${code(error)})`,
       async () => {
         if (!left?.length) return;
         const current = busyPids(marker);
-        await attemptAll(
-          left
-            .filter((pid) => current.includes(pid))
-            .map((pid) => () => killUnlessGone(pid)),
-          "[chaos] test commands could not be signalled"
-        );
+        await signalCommands(left.filter((pid) => current.includes(pid)));
       }
     ),
     // 신호만 보내고 떠나지 않는다. 끈 명령이 실제로 끝났는지 상한 안에서 확인하고, 남은 것은 세고 알린다.
