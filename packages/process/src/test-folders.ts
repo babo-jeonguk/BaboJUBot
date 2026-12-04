@@ -5,22 +5,29 @@ import path from "node:path";
 import { afterEach, beforeEach, onTestFinished } from "vitest";
 import { callAttribution } from "./call-arming-support.ts";
 import { removeFolderWithin } from "./test-cleanup.ts";
-import { settledWithin, within, withinDeadline } from "./within-support.ts";
+import { within, withinDeadline, withinOn } from "./within-support.ts";
 import type {
   Acquire,
   AcquiredWithin,
+  AcquireOptions,
   Acquiring,
   Release,
 } from "./acquire-types.ts";
-import type { Deadline } from "./within-support.ts";
+import type { Deadline, Timers } from "./within-support.ts";
 
 export type {
   Acquire,
   AcquiredWithin,
+  AcquireOptions,
   Acquiring,
   Release,
 } from "./acquire-types.ts";
-import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
+import {
+  attemptAll,
+  attemptEach,
+  combinedFailure,
+  settled,
+} from "@babojubot/contracts";
 
 /**
  * 정리를 거는 러너 hook(`afterEach`·`afterAll`). 소유자는 시한 0(러너 시한 없음)을 넘긴다: 정리의 단계마다 제 상한(획득 확인 시한, 놓기마다의
@@ -29,33 +36,55 @@ import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
  */
 type Hook = (cleanup: () => Promise<void>, timeout: number) => void;
 
+/** 소유자가 정리 단계마다 두는 기본 시한(`stopTimeoutMs`). */
+const defaultStopTimeoutMs = 10_000;
+
 /**
  * 시험 자원의 소유자. 시험 폴더를 만들고, 시험이 얻는 자원(폴더 안에서 도는 프로그램, 제품 호출, 소켓·서버, 호출 무장이 만든 폴더)을
  * 모두 같은 입구(`acquire(start, release)`)로 받아 정리까지 맡는다. 정리는 hook(기본: 시험마다) 하나 안의 사슬이며, 시험이 성공했든
  * 중간에 실패했든 같은 순서다.
  * 0. 첫 동기 단계에서 자기를 닫고(그 뒤의 `acquire`·`make`·`adopt`·`ownChild`·`own`·`atClose`는 시작하지 않고 던진다) 맡은 호출
  *    무장을 끝낸다(끝난 무장의 늦은 일은 무장을 찾지 못하고, 그 문맥의 획득은 시작하지 않고 던진다).
- * 1. 진행 중인 획득이 끝나기를 시한 안에서 확인한다. 확인하지 못하면 얻은 것으로 확인된 쓰는 것만 놓고, 폴더는 하나도 지우지 않고
- *    실패한다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다: 폴더도, 그 뒤에 뜬 서버·프로그램도 남는다(언제 끝날지 모르는
+ * 1. 진행 중인 획득이 끝나기를 획득마다의 시한(`startMs`, 기본 `stopTimeoutMs`) 안에서 확인한다. 확인하지 못하면 얻은 것으로 확인된 쓰는 것만 놓고, 폴더는 하나도 지우지 않고
+ *    실패한다. 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다: 다른 획득을 기다리는 사이 끝나도 확인하지 못한 것이고, 그 거절은
+ *    판정(`failedStart`)하지 않는다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다: 폴더도, 그 뒤에 뜬 서버·프로그램도 남는다(언제 끝날지 모르는
  *    획득을 놓을 정리가 없다. 그 실패는 이미 알렸고 시험 실행은 실패로 끝난다). 부른 쪽이 상한으로 기다림을 먼저 끝낸 획득
  *    (`within`)이 실패했으면 그 실패는 부른 쪽이 받지 못했으므로 정리가 원인과 함께 알린다: 확인 안에 실패했으면 정리의 실패로,
  *    확인 시한 뒤에 실패했으면 늦은 실패 자리(`lateFailure`)로.
- * 2. 얻은 쓰는 것을 늦게 얻은 것부터 놓고, 끝나기를 시한 안에서 기다린다(하나가 실패해도 나머지를 놓는다). 놓기 하나에 기한 하나를
- *    주고(`Deadline`), 놓기 안의 차례 대기는 그 기한을 나눠 쓴다. 시한이 지나면 그때 기다리던 단계와 그 기한 안에서 이미 난 단계의
+ * 2. 얻은 쓰는 것을 늦게 얻은 것부터 놓고, 끝나기를 시한 안에서 기다린다(하나가 실패해도 나머지를 놓는다). 놓기 하나에 기한 하나
+ *    (`releaseMs`, 기본 `stopTimeoutMs`)를 주고(`Deadline`), 놓기 안의 차례 대기는 그 기한을 나눠 쓴다. 시작이 거절된 획득에 판정
+ *    (`failedStart`)이 있으면 놓기를 모두 한 뒤에 판정을 돌리고(그 시작보다 먼저 얻어 같은 것을 쓰던 것도 놓인 뒤), 놓기가 거절되면 그 판정(`failedRelease`)을 같은 기한 안에서 돌린다. 시한이 지나면 그때 기다리던 단계와 그 기한 안에서 이미 난 단계의
  *    실패를 함께 밝혀 실패하고, 계속 도는 놓기가 그 뒤에 낸 실패는 원인과 함께 늦은 실패 자리(`lateFailure`)로 드러낸다(`withinDeadline`).
- * 3. 모두 확인했을 때만 폴더를 지운다(`removeFolderWithin`: Windows의 일시적인 잠김만 정해진 횟수 다시 시도. 지운 항목이 잠시 남는
+ * 3. 모두 확인했을 때만 확인 뒤 놓기(`{ whenEnded }`, 늦게 얻은 것부터, 획득마다 기한 하나)를 하고 폴더를 지운다(`removeFolderWithin`: Windows의 일시적인 잠김만 정해진 횟수 다시 시도. 지운 항목이 잠시 남는
  *    볼륨(SMB 등)은 `retries`·`retryDelayMs`로 늘린다). 앞 단계의 실패가 하나라도 있으면(무장 끝의 실패, 확인하지 못한 획득, 받지 못한
  *    획득 실패, 놓기의 실패) 폴더는 지우지 않는다: 정리가 무엇이 남았는지 확인하지 못한 채 지우지 않고, 지우기가 그 탓에 실패해 원인을
  *    가리지 않도록 그 실패만 알린다.
  * 시험마다 정리하면(hook이 `afterEach`) 닫힌 정리 뒤 다음 시험이 시작할 때(`reopen`, 기본 `beforeEach`) 새로 연다. 다른 hook은 한 번
  * 닫으면 닫힌 채다.
  */
-export function testFolders(
+export function testFolders(hook?: Hook, options?: TestFoldersOptions) {
+  return foldersConfirmingWith(within, hook, options);
+}
+
+/**
+ * 정리가 진행 중인 획득의 끝을 확인하는 시한(`startMs`)을 재는 기다림. 공개 소유자는 실제 타이머의 `within`이고, 패키지 안 seam
+ * (`drivenTestFoldersOn`)은 받은 시계의 `withinOn`이다(그 안쪽에 소유자 `stopTimeoutMs`의 실제 시간 상한). 이 기다림 말고는(놓기·지우기 기한, 본문의 상한 있는 기다림) 모두 실제 시간이다.
+ */
+type ConfirmWithin = (
+  promise: Promise<unknown>,
+  ms: number,
+  what: string
+) => Promise<unknown>;
+type TestFoldersOptions = Parameters<typeof foldersConfirmingWith>[2];
+
+/** `testFolders`의 몸. 정리의 확인 시한만 `confirmWithin`으로 잰다. */
+function foldersConfirmingWith(
+  confirmWithin: ConfirmWithin,
   hook: Hook = afterEach,
   // 정리에서 기다리는 시한. 넘으면 그것이 끝나지 않은 채로 시험이 실패한다. `retries`·`retryDelayMs`는 폴더 지우기의 다시 시도다.
   // `removeTimeoutMs`는 폴더 하나를 지우기를 기다리는 시한이다(`removeFolderWithin`, 기본은 정리 단계의 시한).
   {
-    stopTimeoutMs = 10_000,
+    stopTimeoutMs = defaultStopTimeoutMs,
     retries,
     retryDelayMs,
     removeTimeoutMs = stopTimeoutMs,
@@ -83,6 +112,8 @@ export function testFolders(
     acquired: unknown,
     deadline: Deadline
   ) => Promise<unknown>;
+  /** 놓기의 끝. 놓기가 거절됐지만 그 판정(`failedRelease`)이 끝을 확인했으면 그 거절(`judged`)을 담는다: 본문이 청한 끝은 그것을 받는다. */
+  type Ending = { judged: unknown } | undefined;
   /**
    * 등록한 획득 하나. `outcome`은 획득이 끝난 때 선다(정리가 시한을 넘긴 뒤에 끝난 것은 놓지 않는다). `unreceived`는 부른 쪽의 상한
    * (`within`)이 획득의 끝보다 먼저 끝났다는 표시다: 그 뒤의 획득 실패는 정리가 알린다.
@@ -94,14 +125,24 @@ export function testFolders(
       | ReleaseFunction
       | "remove folder"
       | "ends by itself"
-      | { removeFolders: (acquired: unknown) => readonly string[] };
+      | { removeFolders: (acquired: unknown) => readonly string[] }
+      | { whenEnded: ReleaseFunction };
     what: string;
+    /** 획득마다의 시한·판정(`AcquireOptions`). 시한은 정하지 않았으면 소유자의 `stopTimeoutMs`다. */
+    startMs: number;
+    releaseMs: number;
+    failedStart?: (failure: unknown, deadline: Deadline) => Promise<unknown>;
+    failedRelease?: (
+      failure: unknown,
+      acquired: unknown,
+      deadline: Deadline
+    ) => Promise<unknown>;
     outcome?:
       | { acquired: true; value: unknown }
       | { acquired: false; failure: unknown };
     unreceived?: true;
     /** 이 획득의 놓기 실행(한 번만). 시험이 중간에 끝을 청했으면(`end`) 그때 시작하고, 정리는 같은 실행의 결과를 받는다. */
-    ending?: Promise<unknown>;
+    ending?: Promise<Ending>;
   };
   /**
    * 정리 한 회차가 맡은 것. `closed`는 그 정리가 시작됐다는 표시다. `cleaning`은 그 회차의 정리 실행이다: 정리를 다시 부르면 새 실행을
@@ -132,19 +173,31 @@ export function testFolders(
     if (round.closed) round = opened();
   });
   /** 획득을 시작 전에 등록한다. 돌려준 `settle`이 시작한 획득(동기 값이나 Promise)을 받는다. */
-  const register = <R>(release: Release<R>, what: string) => {
+  const register = <R>(
+    release: Release<R>,
+    what: string,
+    {
+      startMs = stopTimeoutMs,
+      releaseMs = stopTimeoutMs,
+      failedStart,
+      failedRelease,
+    }: AcquireOptions<R>
+  ) => {
     const owning = open();
     const acquired = Promise.withResolvers<R>();
     const entry: Entry = {
       acquiring: acquired.promise,
       release: release as Entry["release"],
       what,
+      startMs,
+      releaseMs,
+      failedStart,
+      // 획득마다 값의 형이 다르다. 등록할 때 형이 맞춘 판정을 값의 형을 지우고 담는다.
+      failedRelease: failedRelease as Entry["failedRelease"],
     };
     acquired.promise.then(
       (value) => {
         entry.outcome = { acquired: true, value };
-        if (typeof value === "object" && value !== null)
-          byValue.set(value, entry);
       },
       (failure: unknown) => {
         entry.outcome = { acquired: false, failure };
@@ -157,33 +210,65 @@ export function testFolders(
   const byStarted = new WeakMap<Promise<unknown>, Entry>();
   /** 얻은 객체(동기로 얻은 프로그램·트리, 비동기로 얻은 서버·소켓 등)와 그 항목. 시험이 그 값으로 끝을 청한다(`end`). */
   const byValue = new WeakMap<object, Entry>();
-  /** 얻은 것을 놓는다(항목마다 한 번). 놓기 하나에 기한 하나를 준다. 시험의 `end`와 정리가 같은 실행을 받는다. */
+  /**
+   * 얻은 것을 놓는다(항목마다 한 번). 놓기 하나에 기한 하나를 준다. 시험의 `end`와 정리가 같은 실행을 받는다. 놓기가 거절되면 그 판정
+   * (`failedRelease`)이 같은 기한 안에서 끝을 다른 길로 확인한다: 확인하면 끝난 것이고(거절은 `judged`로 본문의 `end`에 넘긴다),
+   * 판정이 던지거나 기한이 지나면 놓기의 실패와 함께 알린다. 판정의 거절은 기한 안에서 그대로 던진다: 기한이 지나 난 거절은 기한이 자기
+   * 실패로 알아보고 늦은 실패로 다시 알리지 않는다.
+   */
   const releaseOnce = (
     entry: Entry & { release: ReleaseFunction },
     value: unknown
-  ) =>
-    (entry.ending ??= withinDeadline(
-      stopTimeoutMs,
+  ) => {
+    let released: { failure: unknown } | undefined;
+    return (entry.ending ??= withinDeadline(
+      entry.releaseMs,
       `${entry.what} did not stop`,
-      (deadline) => entry.release(value, deadline),
+      async (deadline): Promise<Ending> => {
+        const failed = await entry.release(value, deadline).then(
+          () => undefined,
+          (failure: unknown) => ({ failure })
+        );
+        if (failed === undefined) return undefined;
+        // 기한이 지난 뒤의 거절은 판정할 자리가 없다: 그대로 던져 원인과 함께 늦은 실패로 드러낸다.
+        if (!entry.failedRelease || deadline.remainingMs() === 0)
+          throw failed.failure;
+        released = failed;
+        await entry.failedRelease(failed.failure, value, deadline);
+        return { judged: failed.failure };
+      },
       { lateFailure }
-    ));
+    ).catch((error: unknown) => {
+      if (released === undefined || !entry.failedRelease) throw error;
+      throw unconfirmedEnd(
+        `${entry.what} did not confirm its end after its release failed`,
+        released.failure,
+        error
+      );
+    }));
+  };
+  /** 판정이 끝을 확인하지 못함: 원래 실패와 판정의 실패(또는 판정의 기한 초과)를 함께 원인으로 둔다. */
+  const unconfirmedEnd = (what: string, failure: unknown, judgement: unknown) =>
+    new Error(what, { cause: combinedFailure([failure, judgement], what) });
   function acquire<V>(
     start: () => Promise<V>,
     release: Release<V>,
-    what?: string
+    what?: string,
+    options?: AcquireOptions<V>
   ): Acquiring<V>;
   function acquire<R>(
     start: () => R,
     release: Release<Awaited<R>>,
-    what?: string
+    what?: string,
+    options?: AcquireOptions<Awaited<R>>
   ): R;
   function acquire<R>(
     start: () => R,
     release: Release<Awaited<R>>,
-    what = "a test resource"
+    what = "a test resource",
+    options: AcquireOptions<Awaited<R>> = {}
   ): R {
-    const { acquired, owning, entry } = register(release, what);
+    const { acquired, owning, entry } = register(release, what, options);
     let started: ReturnType<typeof start>;
     try {
       started = rounds.run(owning, start);
@@ -192,8 +277,17 @@ export function testFolders(
       throw error;
     }
     acquired.resolve(Promise.resolve(started));
-    if (started instanceof Promise) byStarted.set(started, entry);
-    else if (typeof started === "object" && started !== null)
+    if (started instanceof Promise) {
+      byStarted.set(started, entry);
+      // 얻은 값은 시작이 이행한 그 차례에 등록한다(부른 쪽이 받기 전에): 받자마자 그 값으로 끝을 청해도 찾는다. 거절은 등록이 받는다.
+      started.then(
+        (value: unknown) => {
+          if (typeof value === "object" && value !== null)
+            byValue.set(value, entry);
+        },
+        () => undefined
+      );
+    } else if (typeof started === "object" && started !== null)
       byValue.set(started, entry);
     // 시작이 돌려준 Promise가 이 소유자의 획득이라는 표시(`Acquiring`)는 형에만 있다(겹친 형). 실행 중에는 `byStarted`가 그것을 가린다.
     return started;
@@ -248,63 +342,131 @@ export function testFolders(
       }
     });
     const entries = ending.entries.splice(0);
-    // 진행 중인 획득의 끝을 상한 안에서 확인한다. 이 때까지 끝난 것만 정리가 가져간다.
-    const unconfirmed = await settledWithin(
-      entries.map(({ acquiring }) => acquiring),
-      stopTimeoutMs,
-      "a test resource being acquired did not end"
-    ).then(
-      () => undefined,
-      (error: unknown) => error
+    // 진행 중인 획득의 끝을 획득마다의 시한 안에서 함께 확인한다(같은 때에 시한을 달아 모두 받는다). 결과는 획득마다 그 확인이 끝나는
+    // 자리에서 한 번 정하고, 뒤 사슬은 그 값만 쓴다(#315 외부 리뷰 1회차 STD-3): 다른 획득을 기다리는 사이 확인을 포기한 획득이 끝나도
+    // 정리는 그것을 가져가지 않고(놓지 않고), 그 거절을 판정하지 않는다. 확인 안에 끝난 것만 정리가 가져간다.
+    const confirmations = await Promise.all(
+      entries.map(async (entry) => {
+        try {
+          // 끝남만 본다. 획득의 결과와 실패는 등록이 받아 둔다(`outcome`, 등록이 먼저 단 반응이라 이 확인보다 먼저 선다).
+          await confirmWithin(
+            settled(entry.acquiring),
+            entry.startMs,
+            `the acquisition of ${entry.what} did not end`
+          );
+          const { outcome } = entry;
+          // 등록이 결과를 받지 못했으면 끝을 확인하지 못한 것이다(지우지 않는다).
+          if (outcome === undefined)
+            throw new Error(
+              `the acquisition of ${entry.what} ended without a recorded outcome`
+            );
+          return {
+            entry,
+            confirmed: true as const,
+            outcome,
+            unreceived: entry.unreceived === true,
+          };
+        } catch (failure) {
+          return { entry, confirmed: false as const, failure };
+        }
+      })
     );
+    const confirmed = confirmations.flatMap((confirmation) =>
+      confirmation.confirmed ? [confirmation] : []
+    );
+    const unconfirmedFailures = confirmations.flatMap((confirmation) =>
+      confirmation.confirmed ? [] : [confirmation.failure]
+    );
+    const unconfirmed = unconfirmedFailures.length
+      ? combinedFailure(
+          unconfirmedFailures,
+          "test resources being acquired did not end"
+        )
+      : undefined;
     // 부른 쪽의 상한이 먼저 끝나 아무도 받지 못한 획득의 실패. 확인 안에 끝난 것은 정리의 실패로 알리고, 확인 시한 뒤에 끝나는 것은
     // 그때 늦은 실패 자리로 드러낸다(부른 쪽이 받았는지는 그 실패가 난 때에 본다).
-    const unreceived = entries.flatMap(({ outcome, unreceived, what }) =>
-      unreceived && outcome?.acquired === false
+    const unreceived = confirmed.flatMap(({ entry, outcome, unreceived }) =>
+      unreceived && !outcome.acquired
         ? [
-            new Error(`${what} failed after the wait for it timed out`, {
+            new Error(`${entry.what} failed after the wait for it timed out`, {
               cause: outcome.failure,
             }),
           ]
         : []
     );
-    if (unconfirmed !== undefined)
-      for (const entry of entries)
-        if (entry.outcome === undefined)
-          entry.acquiring.catch((late: unknown) => {
-            if (entry.unreceived)
-              lateFailure(
-                new Error(
-                  `${entry.what} failed after the cleanup stopped waiting for it`,
-                  { cause: late }
-                )
-              );
-          });
-    const taken = entries.flatMap((entry) =>
-      entry.outcome?.acquired ? [{ entry, value: entry.outcome.value }] : []
+    for (const confirmation of confirmations)
+      if (!confirmation.confirmed) {
+        const { entry } = confirmation;
+        entry.acquiring.catch((late: unknown) => {
+          // 판정이 있는 시작은 확인을 포기한 뒤의 거절을 판정할 수 없다: 그 끝을 확인하지 못한 것이라 원인과 함께 알린다.
+          if (entry.unreceived || entry.failedStart)
+            lateFailure(
+              new Error(
+                `${entry.what} failed after the cleanup stopped waiting for it`,
+                { cause: late }
+              )
+            );
+        });
+      }
+    const taken = confirmed.flatMap(({ entry, outcome }) =>
+      outcome.acquired ? [{ entry, value: outcome.value }] : []
     );
-    // 쓰는 것을 늦게 얻은 것부터 놓는다. 하나가 실패해도 나머지를 놓는다.
+    // 쓰는 것을 늦게 얻은 것부터 놓는다. 시작이 거절된 획득의 판정은 그 뒤에(늦게 등록한 것부터) 돈다: 그 시작보다 먼저 얻어 같은 것을
+    // 쓰던 것(폴더의 Postgres를 쥔 프로그램 등)이 놓인 뒤에야, 거절된 시작이 남긴 것이 있는지 가를 수 있다. 하나가 실패해도 나머지를 한다.
+    const releases = taken
+      .flatMap(({ entry, value }) =>
+        hasReleaseFunction(entry) ? [() => releaseOnce(entry, value)] : []
+      )
+      .reverse();
+    const judgements = confirmed
+      .flatMap(({ entry, outcome }) => {
+        const { failedStart } = entry;
+        if (outcome.acquired || !failedStart) return [];
+        const what = `${entry.what} did not confirm its end after its start failed`;
+        return [
+          () =>
+            withinDeadline(
+              entry.releaseMs,
+              what,
+              (deadline) => failedStart(outcome.failure, deadline),
+              { lateFailure }
+            ).catch((error: unknown) => {
+              throw unconfirmedEnd(what, outcome.failure, error);
+            }),
+        ];
+      })
+      .reverse();
     const failures = [
       ...endFailures,
       ...(unconfirmed === undefined ? [] : [unconfirmed]),
       ...unreceived,
-      ...(await attemptEach(
-        taken
-          .flatMap(({ entry, value }) =>
-            hasReleaseFunction(entry) ? [() => releaseOnce(entry, value)] : []
-          )
-          .reverse()
-      )),
+      ...(await attemptEach([...releases, ...judgements])),
     ];
-    // 끝나지 않은 것이 있으면 폴더는 지우지 않고 남긴다.
+    // 끝나지 않은 것이 있으면 확인 뒤 놓기도 폴더 지우기도 하지 않고 남긴다.
     if (failures.length) throw combinedFailure(failures, "test cleanup failed");
-    // 한 폴더를 지우지 못해도 나머지를 지우고, 지우지 못한 폴더를 모두 알린다.
-    await attemptAll(
-      taken
+    // 확인 뒤 놓기를 늦게 얻은 것부터 하고 폴더를 지운다. 하나를 하지 못해도 나머지를 하고, 하지 못한 것을 모두 알린다.
+    await attemptAll([
+      ...taken
+        .flatMap(({ entry, value }) => {
+          const { release, releaseMs, what } = entry;
+          if (typeof release !== "object" || !("whenEnded" in release))
+            return [];
+          return [
+            () =>
+              withinDeadline(
+                releaseMs,
+                `${what} was not released`,
+                (deadline) => release.whenEnded(value, deadline),
+                { lateFailure }
+              ),
+          ];
+        })
+        .reverse(),
+      ...taken
         .flatMap(({ entry: { release, what }, value }) =>
           release === "remove folder"
             ? [{ folder: value, what }]
-            : typeof release === "object"
+            : typeof release === "object" && "removeFolders" in release
               ? release.removeFolders(value).map((folder) => ({ folder, what }))
               : []
         )
@@ -319,8 +481,8 @@ export function testFolders(
             retryDelayMs,
             removeTimeoutMs,
           });
-        })
-    );
+        }),
+    ]);
   }
   return {
     /**
@@ -356,11 +518,13 @@ export function testFolders(
         acquired instanceof Promise
           ? await acquiredWithin(
               acquired as Acquiring<unknown>,
-              stopTimeoutMs,
+              entry.startMs,
               `${entry.what} was not acquired before its end`
             )
           : acquired;
-      await releaseOnce(entry, value);
+      const ended = await releaseOnce(entry, value);
+      // 판정이 끝을 확인한 놓기의 실패도 본문은 그대로 받는다(일부러 주입한 끄기 실패를 시험이 단언한다).
+      if (ended) throw ended.judged;
     },
     /** 새 임시 폴더(`base` 아래, 기본은 이 컴퓨터의 임시 폴더). 정리가 쓰는 것을 모두 놓은 뒤에 지운다. */
     make(prefix: string, base = tmpdir()) {
@@ -431,13 +595,50 @@ export function testFolders(
  * 정리를 그 시험의 끝에도 러너에 건다(이미 돈 정리는 맡은 것이 없어 다시 돌아도 아무것도 하지 않는다). 그 정리를 받는 쪽은 러너이고
  * 러너 시한은 없다(`Hook`): 다른 소유자의 놓기로 맡기면 모으는 정리 사슬 전체가 그 놓기의 기한 아래에 놓인다.
  */
-export function drivenTestFolders(options?: Parameters<typeof testFolders>[1]) {
+export function drivenTestFolders(options?: TestFoldersOptions) {
+  return drivenConfirmingWith(within, options);
+}
+
+/**
+ * 패키지 안 seam: `drivenTestFolders`와 같되 정리의 확인 시한(진행 중인 획득의 끝을 확인하는 `startMs`)만 받은 시계
+ * (`confirmationClock`)로 잰다. 확인마다 실제 시간 상한(소유자의 `stopTimeoutMs`)도 있어 시계를 옮기지 않아도 정리는 끝난다. 놓기·지우기
+ * 기한과 본문의 상한 있는 기다림(`within`)은 실제 시간이다. 소유자 확인 시한의 순서를 시험이
+ * 상태로 정하려고 시계를 받는다(CODING_STANDARDS 「시간」 `manualClock`, 제품 `Clock`과 같은 길). 공개 `testFolders`·
+ * `drivenTestFolders`는 실제 타이머다. 패키지 exports(`./testing`)에 넣지 않고 다시 내보내지 않는다(#315 외부 리뷰 2회차 STD-2-R2).
+ */
+export function drivenTestFoldersOn(
+  confirmationClock: Timers,
+  options?: TestFoldersOptions
+) {
+  // 확인마다 실제 시간 상한(소유자의 단계 시한)도 둔다: 시험이 시계를 옮기기 전에 본문이 실패하면, 시험 끝의 정리가 옮겨지지 않는 시계를
+  // 기다리며 끝나지 않고 그 실패도 알리지 못했다(#315 외부 리뷰 2회차 변경분 점검 F1). 순서는 받은 시계가 정하고, 실제 상한은 실패 길을 끝낸다.
+  const backstopMs = options?.stopTimeoutMs ?? defaultStopTimeoutMs;
+  return drivenConfirmingWith(
+    (promise, ms, what) =>
+      withinOn(
+        confirmationClock,
+        within(promise, backstopMs, `${what} on the real clock`),
+        ms,
+        what
+      ),
+    options
+  );
+}
+
+function drivenConfirmingWith(
+  confirmWithin: ConfirmWithin,
+  options: TestFoldersOptions
+) {
   // 소유자는 만들 때 hook을 바로 부른다.
   let cleanup!: () => Promise<void>;
-  const folders = testFolders((run, timeout) => {
-    cleanup = run;
-    onTestFinished(run, timeout);
-  }, options);
+  const folders = foldersConfirmingWith(
+    confirmWithin,
+    (run, timeout) => {
+      cleanup = run;
+      onTestFinished(run, timeout);
+    },
+    options
+  );
   return {
     ...folders,
     cleanup: () => cleanup(),

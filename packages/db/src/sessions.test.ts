@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RunResult, SessionState } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
+import { testFolders } from "@babojubot/process/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { insertOwnerMessage } from "./conversations.ts";
 import {
@@ -12,16 +13,15 @@ import { insertOrganizationCreation } from "./organizations.ts";
 import { updateAgentProvider, updateProviderLimit } from "./providers.ts";
 import { claimNextRun, finishRun, recoverInterruptedRuns } from "./runs.ts";
 import { taskComments, tasks, wakes } from "./schema.ts";
-import { createTestDatabase, type TestDatabase } from "./testing.ts";
+import { acquireTestDatabase, type OwnedTestDatabase } from "./testing.ts";
 
-let t: TestDatabase;
+/** 이 파일의 시험이 함께 쓰는 DB의 소유자. 파일이 끝날 때 연결을 닫은 것을 확인한 뒤 DB를 지운다. */
+const fileOwner = testFolders(afterAll);
+let t: OwnedTestDatabase;
 beforeAll(async () => {
-  t = await createTestDatabase();
+  t = await acquireTestDatabase(fileOwner);
   for (const provider of ["fake", "fake-2"])
     await updateProviderLimit(t.db, provider, 0);
-});
-afterAll(async () => {
-  await t?.close();
 });
 
 const source = { newId: randomUUID, now: () => new Date() };

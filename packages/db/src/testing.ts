@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { getBinaries } from "embedded-postgres";
+import type { testFolders } from "@babojubot/process/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
 import {
@@ -23,6 +23,17 @@ import {
   type Database,
   type DatabaseHandle,
 } from "./client.ts";
+import {
+  isRunning,
+  leftoverStopSeconds,
+  pgCtlMarginMs,
+  pgCtlQuickMs,
+  portAttempts,
+  startSeconds,
+  stopSeconds,
+  type EmbeddedCluster,
+  type EmbeddedOptions,
+} from "./embedded.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import { conversationRow } from "./conversations.ts";
 import {
@@ -39,13 +50,85 @@ import {
   runs,
   toolOperations,
 } from "./schema.ts";
-import { attemptEach, combinedFailure } from "@babojubot/contracts";
-import { within } from "@babojubot/process/test-support";
+import {
+  attemptEach,
+  combinedFailure,
+  failureCode,
+} from "@babojubot/contracts";
+import {
+  outerMarginMs,
+  within,
+  type Deadline,
+} from "@babojubot/process/test-support";
 
 export type TestDatabase = DatabaseHandle;
+/**
+ * 소유자가 얻은 시험 DB(`acquireTestDatabase`). 닫기(`close`)가 없다: 연결은 그 소유자의 정리만 닫는다. 시험 중간에 닫으려면 소유자의
+ * `end`를 부른다(같은 닫기를 한 번 돌리고 정리는 그 결과를 받는다). 손으로 닫으면 정리가 같은 풀을 다시 닫다 실패해 DB를 남겼다.
+ */
+export type OwnedTestDatabase = Omit<DatabaseHandle, "close">;
+/**
+ * 소유자가 얻는 DB 하나의 시작과 놓기. 시작은 핸들을 열어 닫기를 뺀 값을 돌려주고(본문과 `end`가 쓰는 값, 본문은 닫지 못한다), 놓기는
+ * 그 핸들을 닫으며 기한이 지나면 그때 닫기가 하던 일(`progress`)을 밝힌다. 핸들은 이 획득 하나의 것이다.
+ */
+function ownedOpening(open: () => Promise<DatabaseHandle>, stage: string) {
+  let opened: DatabaseHandle | undefined;
+  return {
+    start: async (): Promise<OwnedTestDatabase> => {
+      opened = await open();
+      return { db: opened.db, url: opened.url, progress: opened.progress };
+    },
+    release: (_value: OwnedTestDatabase, deadline: Deadline) =>
+      opened
+        ? deadline.within(opened.close(), stage, { progress: opened.progress })
+        : Promise.reject(
+            new TypeError("the database to close was never opened")
+          ),
+  };
+}
+/** 시험 자원의 소유자(`testFolders`의 결과)에서 시험 DB 입구가 쓰는 것. */
+type DatabaseOwner = Pick<
+  ReturnType<typeof testFolders>,
+  "acquire" | "within" | "make"
+>;
+
+/**
+ * 시험 DB를 만들고 여는(원본 복제, 연결, migration 확인) 상한. 제품의 열기에는 시한이 없어 셀 수 없는 몫이라 시험이 정한 값이다. 덮는
+ * 것: 시험 cluster 하나를 시험 파일들이 함께 쓰는 부하에서도 원본 복제와 연결이 끝나는 정상 길. 넘기면 무엇을 기다렸는지 알리는 보고하는
+ * 시한이고, 러너 시한은 이것을 담아 계산한다(`databaseTestTimeoutMs`). 정리가 진행 중인 열기의 끝을 확인하는 시한도 같은 값이다.
+ */
+const testDatabaseStartMs = 30_000;
+/** 시험 DB의 연결 닫기와 DB 지우기가 각각 받는 기한. 옛 곁 DB 정리의 단계 상한(`sideDatabaseStepMs`)과 같다. */
+const testDatabaseReleaseMs = 10_000;
 
 /** 곁 DB 정리의 단계마다 기다리는 상한. */
 const sideDatabaseStepMs = 10_000;
+/**
+ * 곁 DB의 마이그레이션 폴더 준비(이 저장소의 마이그레이션 파일 수십 개를 임시 폴더로 복사하고 journal 하나를 고쳐 쓰기)를 기다리는 상한.
+ * 셀 수 없는 몫이라 시험이 정한 값이다(제품 쪽 상한 없음). 덮는 것: 로컬 파일 복사(보통 1초 안쪽)를 시험 파일들이 함께 도는 부하에서. 넘기면
+ * 무엇을 기다렸는지 알리는 보고하는 시한이고, 러너 시한은 이것을 담아 계산한다(`databaseTestTimeoutMs`).
+ */
+const migrationsFolderPrepMs = 10_000;
+/**
+ * 시험의 cluster 폴더 하나(로컬 임시 폴더)를 만드는 일을 기다리는 상한. 셀 수 없는 몫이라 시험이 정한 값이다. 덮는 것: 로컬
+ * `mkdtemp`(보통 바로 끝남). 넘기면 무엇을 기다렸는지 알리는 보고하는 시한이다(#315 외부 리뷰 2회차 변경분 점검: 만들기를 상한 없이 기다렸다).
+ */
+const clusterFolderMs = 10_000;
+
+/**
+ * 시험 cluster의 DB(`acquireTestDatabase`·`databaseBefore`)를 쓰고 그 정리를 본문에서 기다리는 시험의 러너 시한(보고 없이 끊는 시한). 시험 DB
+ * 입구 하나의 보고하는 시한(마이그레이션 폴더 준비, 열기·만들기, 연결 닫기와 DB 지우기)과 본문의 짧은 질의 하나(`sideDatabaseStepMs`)를 두 번
+ * 담는다(한 시험이 곁 DB와 그 뒤 마이그레이션, 또는 시험 DB와 그 정리를 차례로 기다린다). 이것을 쓰는 시험은 본문의 보고하는 시한 합이 이
+ * 값 안에 들어야 한다.
+ */
+export const databaseTestTimeoutMs =
+  2 *
+    (migrationsFolderPrepMs +
+      testDatabaseStartMs +
+      2 * testDatabaseReleaseMs +
+      sideDatabaseStepMs) +
+  outerMarginMs;
+
 /**
  * 시험이 따로 만든 DB(곁 DB)를 정리한다. 그 DB로 연 연결(풀·handle)을 상한 안에서 닫은 뒤에만 DB를 지운다. 닫지 못하면 지우지
  * 않고 DB를 남긴 채 그 원인으로 실패한다. 지우기도 상한 안에서 기다린다. 상한은 기다림만 끝내므로, 넘긴 단계는 그 원인과 함께
@@ -63,6 +146,241 @@ export async function closeThenDrop(
     `the connections to database ${name} did not close`
   );
   await within(drop(), stepMs, `database ${name} was not dropped`);
+}
+
+/**
+ * 내장 Postgres 정지(`EmbeddedCluster.stop`, 그것을 부르는 `DatabaseHandle.close`)의 안쪽 상한 합. 제품 `stopCluster`는 정지 방식마다
+ * 돌고 있는지 묻고(`pg_ctl status`, `pgCtlQuickMs`) 멈추기를 기다린 뒤(정지 시한 `seconds` + `pgCtlMarginMs`), 끝에 한 번 더 묻는다. 영구
+ * cluster는 정상 정지 하나, 임시 cluster는 즉시 정지까지 둘이다. `seconds`는 정상 정지가 `stopSeconds`, 다음 시작이 남은 Postgres를 멈출
+ * 때가 `leftoverStopSeconds`다. 한계: 그 앞뒤의 연결 닫기(`pool.end`)·주인 기록 정리·임시 폴더 지우기는 제품에 상한이 없어 이 합에 들지
+ * 않는다. 정지 방식의 차례를 제품이 바꾸면 이 식도 함께 고친다.
+ */
+const embeddedStopMs = (persistent: boolean, seconds = stopSeconds) =>
+  (persistent ? 1 : 2) * (pgCtlQuickMs + seconds * 1_000 + pgCtlMarginMs) +
+  pgCtlQuickMs;
+
+/**
+ * 시험이 내장 Postgres(`startEmbeddedCluster`·`openDatabase({ embedded })`)를 놓는 기한(`releaseMs`)과, 그 정지를 본문에서 기다리는
+ * 시험의 러너 시한에 쓸 값. 안쪽 상한 합에 여유(`outerMarginMs`)를 더해 정지가 원인과 함께 끝나기 전에 바깥 시한이 끊지 않게 한다.
+ */
+export const embeddedReleaseMs = (persistent: boolean) =>
+  embeddedStopMs(persistent) + outerMarginMs;
+
+/*
+ * 시작을 기다리는 시한은 정리가 끊고 보고하는 시한이다(진행 중인 시작의 끝을 확인하지 못하면 폴더를 남기고 알린다). 그래서 아래 합은 시작의
+ * 정상 길(시험이 설계상 거치는 단계)만 센다: 새 폴더의 initdb나 남은 Postgres의 정상 정지, `pg_ctl start` 한 번, 시험이 일부러 만드는 port
+ * 충돌의 다시 켜기. 고장 길(시작이 실패한 뒤의 정지, 정상 정지가 시한을 넘겨 즉시 정지까지 가는 것, 다시 켜기가 매번 시한까지 걸리는 것)은
+ * 세지 않는다: 이 시한이 끊고 보고한다.
+ */
+/**
+ * initdb 몫. 셀 수 없음: 제품은 새 cluster를 만드는 initdb(embedded-postgres `initialise`)를 시한 없이 기다린다.
+ * 덮는 것: 새 폴더 하나의 initdb(로컬 디스크에서 수 초).
+ */
+const initdbAllowanceMs = 30_000;
+/**
+ * 주인 확인 몫. 셀 수 없음: 제품의 주인 연결 확인 상한(`ownerCheckMs`)과 그 다시 하기를 내보내지 않는다.
+ * 덮는 것: 기록된 앞 주인 하나의 연결 확인 한 번(같은 컴퓨터 연결이라 곧 답한다).
+ */
+const ownerCheckAllowanceMs = 5_000;
+/**
+ * 로컬 질의 몫. 셀 수 없음: 제품이 막 켠 cluster에 묻는 질의(`servesDataDir`의 data_directory, `openDatabase`의 DB 만들기)에 시한이 없다.
+ * 덮는 것: 같은 컴퓨터 cluster에 대한 짧은 질의 하나.
+ */
+const localQueryAllowanceMs = 5_000;
+/** `pg_ctl start` 한 번의 상한(제품: `-t startSeconds`에 `pgCtlMarginMs`). */
+const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
+/**
+ * 남은 Postgres를 멈추는 정상 길의 상한 합(`stopLeftover`, `ephemeralCluster`의 남은 임시 cluster 치우기): 돌고 있는지 묻기, 그 폴더의
+ * 서버인지 묻는 질의, 남은 것 시한의 정상 정지 한 번(즉시 정지까지 가는 것은 고장 길).
+ */
+const leftoverStopMs =
+  pgCtlQuickMs +
+  localQueryAllowanceMs +
+  embeddedStopMs(true, leftoverStopSeconds);
+/**
+ * port를 고르는 시작이 시험이 일부러 잡아 둔 port에 막혀 다시 켜는 몫(embedded-port 시험). 그 시도는 Postgres가 port를 잡지 못해 곧
+ * 실패하는 정상 길이라, 시도마다 세는 것은 그 뒤 돌고 있는지 묻기(`pgCtlQuickMs`)다. 선택 칸 없이 모든 시작의 합에 둔다.
+ */
+const portConflictMs = (portAttempts - 1) * pgCtlQuickMs;
+
+/**
+ * 본문이 내장 Postgres 시작(`acquireEmbeddedCluster`·`acquireEmbeddedDatabase`)을 기다리는 상한이자, 정리가 진행 중인 시작의 끝을 확인하는
+ * 시한(`startMs`). 정상 길의 안쪽 상한 합에 여유를 더한다. 넘기면 그 이유로 실패하고, 정리가 끝을 확인하지 못하면 폴더를 남긴다(fail closed).
+ */
+export const embeddedStartWaitMs =
+  ownerCheckAllowanceMs +
+  // initdb는 새 폴더(PG_VERSION 없음)에서만 돌고, 막 만든 폴더에는 잠금 파일이 없어 남은 것 정지가 돌지 않는다. 둘 중 하나만이다.
+  Math.max(initdbAllowanceMs, leftoverStopMs) +
+  pgCtlStartMs +
+  portConflictMs +
+  localQueryAllowanceMs +
+  outerMarginMs;
+
+/**
+ * 본문이 임시 cluster 폴더(`ephemeralCluster`)를 얻기를 기다리는 상한이자 정리가 그 끝을 확인하는 시한. 제품은 새 폴더를 만들기 전에 공용
+ * tmp에서 죽은 주인이 남긴 임시 cluster를 치운다. 정상 길은 시험이 남긴 것 하나(주인 확인과 남은 것 정지)와 새 폴더의 주인 되기다. 다른
+ * 프로세스가 tmp에 남긴 것을 치우는 데 걸리는 시간은 고장 길이라 이 시한이 끊고 보고한다.
+ */
+export const ephemeralClusterWaitMs =
+  2 * ownerCheckAllowanceMs + leftoverStopMs + outerMarginMs;
+
+/**
+ * 내장 Postgres를 시작하고 본문에서 끝내는 시험의 러너 시한(보고 없이 끊는 시한). 시작 대기와 임시 cluster 놓기 기한을 두 번 담는다.
+ * 이것을 쓰는 시험은 본문이 차례로 기다리는 보고하는 시한의 합이 이 값 안에 들어야 죽이기 전에 소유자가 보고한다(넘는 시험은 제 합으로
+ * 러너 시한을 계산한다).
+ */
+export const embeddedTestTimeoutMs =
+  2 * (embeddedStartWaitMs + embeddedReleaseMs(false)) + outerMarginMs;
+
+/**
+ * 내장 Postgres를 켠 시작·놓기가 거절됐을 때 그 끝을 다른 길로 확인하는 판정(`failedStart`·`failedRelease`의 몸, #270 PR 5b). 제품의
+ * 확인(`isRunning`: 제품과 같은 패키지의 `pg_ctl`로 `pg_ctl status`)으로 `dataDir`에 Postgres가 돌지 않음을 본다. 돌면 끝을 확인하지
+ * 못한 것이라 던지고, `pg_ctl status`가 알 수 없다고 끝나면 제품 함수가 던진다(둘 다 정리가 폴더를 남긴다). 거절의 종류는 보지 않는다.
+ */
+export async function confirmPostgresEnded(
+  dataDir: string,
+  deadline: Deadline
+) {
+  const running = await deadline.within(
+    getBinaries().then(({ pg_ctl }) => isRunning(pg_ctl, dataDir)),
+    `pg_ctl status in ${dataDir}`
+  );
+  if (running) throw new Error(`a Postgres still runs in ${dataDir}`);
+}
+
+/**
+ * 내장 Postgres 입구의 선택. `start`는 제품 시작을 감싼 시험의 시작(호출 무장 등, 기본은 제품 시작 그대로). `failedStop`이 `"judged"`면
+ * 일부러 실패시킨 정지(주입한 끄기 실패)도 그 끝을 같은 판정으로 확인한다: 확인하면 정리는 그 정지를 끝난 것으로 받고 폴더를 지운다(본문이
+ * 청한 끝은 그 실패를 그대로 받는다). 정하지 않으면 정지의 실패는 정리 실패다. `alsoConfirm`은 폴더 확인 뒤에 더 볼 끝(그 시작이 연
+ * 주인 연결의 닫힘 등)과 그 상한이다. 판정이 있는 정지의 기한은 정지 상한 합에 판정의 상한을 더한다.
+ */
+type EmbeddedAcquireOptions<T> = {
+  start?: () => Promise<T>;
+  what?: string;
+  failedStop?: "judged";
+  alsoConfirm?: {
+    confirm: (deadline: Deadline) => Promise<unknown>;
+    /** `confirm`의 안쪽 상한 합(판정이 받는 기한에 더한다). */
+    withinMs: number;
+  };
+  /**
+   * 본문이 놓기 안에서 단계를 붙잡는 시간 — 놓기 기한에 더한다. `alsoConfirm.withinMs`와 같은 뜻의 묶음이다: 놓기 기한이 도는 동안의
+   * 본문 대기를 기한 안에 센다. 유한한 0 이상, 기본 0(더하지 않음). 무한은 타이머가 받지 못해 1 ms로 바뀌므로 거절한다.
+   */
+  heldMs?: number;
+};
+
+/** 내장 Postgres 입구가 소유자에 넘기는 선택: 시한과, `dataDir`의 끝을 확인하는 판정. */
+function embeddedAcquireOptions<T>(
+  { dataDir, persistent }: EmbeddedOptions,
+  { failedStop, alsoConfirm, heldMs = 0 }: EmbeddedAcquireOptions<unknown>
+) {
+  if (!Number.isFinite(heldMs) || heldMs < 0)
+    throw new RangeError(
+      `heldMs must be a finite number 0 or more, got ${heldMs}`
+    );
+  const confirm = async (deadline: Deadline) => {
+    await confirmPostgresEnded(dataDir, deadline);
+    await alsoConfirm?.confirm(deadline);
+  };
+  // 판정이 받는 몫: `pg_ctl status`(제품 상한 `pgCtlQuickMs`)와 더 볼 끝의 상한. 판정이 있는 정지는 정지와 판정이 기한 하나를 나눠 쓴다.
+  const confirmMs = pgCtlQuickMs + (alsoConfirm?.withinMs ?? 0) + outerMarginMs;
+  return {
+    startMs: embeddedStartWaitMs,
+    releaseMs:
+      embeddedReleaseMs(persistent) +
+      heldMs +
+      (failedStop === "judged" ? confirmMs : 0),
+    failedStart: (_failure: unknown, deadline: Deadline) => confirm(deadline),
+    ...(failedStop === "judged" && {
+      failedRelease: (_failure: unknown, _acquired: T, deadline: Deadline) =>
+        confirm(deadline),
+    }),
+  };
+}
+
+/**
+ * 내장 cluster(`startEmbeddedCluster`)를 그 시험 자원의 소유자가 얻는다. 등록한 뒤 시작하고, 놓기는 정지를 제품 정지 상한의 합
+ * (`embeddedReleaseMs`) 안에서 기다리며 기한이 지나면 그때 하던 일(`stopping`)을 밝힌다. 시작이 거절되면 그 폴더에 Postgres가 돌지
+ * 않음을 확인한 뒤에만 놓을 것이 없다고 보고, 확인하지 못하면 정리가 실패하고 폴더를 남긴다(`confirmPostgresEnded`). 본문은 시작을
+ * `embeddedStartWaitMs` 안에서 기다린다. 돌려주는 값은 정지를 뺀 새 값이다: 시험 중간에 멈추려면 소유자의 `end(cluster)`를 부른다(같은
+ * 정지를 한 번 돌리고 정리는 그 결과를 받는다).
+ */
+export function acquireEmbeddedCluster(
+  owner: DatabaseOwner,
+  options: EmbeddedOptions,
+  choices: EmbeddedAcquireOptions<EmbeddedCluster> = {}
+): Promise<Omit<EmbeddedCluster, "stop">> {
+  const {
+    start = () => startEmbeddedCluster(options),
+    what = "an embedded cluster",
+  } = choices;
+  // 정지는 이 획득의 놓기만 부른다: 시작이 돌려준 cluster는 이 클로저가 쥐고, 본문에는 정지를 뺀 새 값을 돌려준다.
+  let started: EmbeddedCluster | undefined;
+  return owner.within(
+    owner.acquire(
+      async (): Promise<Omit<EmbeddedCluster, "stop">> => {
+        started = await start();
+        return { port: started.port, stopping: started.stopping };
+      },
+      (_cluster, deadline) =>
+        started
+          ? deadline.within(started.stop(), "Postgres to stop", {
+              progress: started.stopping,
+            })
+          : Promise.reject(
+              new TypeError("the cluster to stop was never started")
+            ),
+      what,
+      embeddedAcquireOptions(options, choices)
+    ),
+    embeddedStartWaitMs,
+    `${what} did not start`
+  );
+}
+
+/**
+ * 내장 Postgres로 연 DB(`openDatabase({ embedded })`)를 그 시험 자원의 소유자가 얻는다. `acquireEmbeddedCluster`와 같은 계약이고, 놓기는
+ * 닫기(연결 정리, 정지)를 기다리며 기한이 지나면 그때 하던 일(`progress`)을 밝힌다. 돌려주는 값에는 닫기가 없다: 시험 중간에 닫으려면
+ * 소유자의 `end(handle)`를 부른다.
+ */
+export function acquireEmbeddedDatabase(
+  owner: DatabaseOwner,
+  embedded: EmbeddedOptions,
+  choices: EmbeddedAcquireOptions<DatabaseHandle> = {}
+): Promise<OwnedTestDatabase> {
+  const {
+    start = () => openDatabase({ embedded }),
+    what = "an embedded database",
+  } = choices;
+  const opening = ownedOpening(start, "the database to close");
+  return owner.within(
+    owner.acquire(
+      opening.start,
+      opening.release,
+      what,
+      embeddedAcquireOptions(embedded, choices)
+    ),
+    embeddedStartWaitMs,
+    `${what} did not open`
+  );
+}
+
+/**
+ * 시험의 cluster 폴더(이 프로세스 임시 폴더 아래 `babojubot-pg-…`)를 소유자가 얻는다. 그 폴더와 옆의 주인 기록 폴더(`<dataDir>.owner`)는
+ * 그 안에서 돈 것을 모두 멈춘 것을 정리가 확인했을 때만 지운다(`removeFolders`). 만들기는 `clusterFolderMs` 안에서 기다린다.
+ */
+export function acquireClusterFolder(owner: DatabaseOwner, base = os.tmpdir()) {
+  return owner.within(
+    owner.acquire(
+      () => fsp.mkdtemp(path.join(base, "babojubot-pg-")),
+      { removeFolders: (dataDir) => [dataDir, `${dataDir}.owner`] },
+      "a cluster folder",
+      { startMs: clusterFolderMs }
+    ),
+    clusterFolderMs,
+    "the cluster folder was not made"
+  );
 }
 
 declare module "vitest" {
@@ -112,48 +430,198 @@ export function testClusterPort() {
   return port;
 }
 
+/** 시험 cluster의 관리 연결 주소(DB 만들기·지우기). */
+const adminUrl = () => clusterUrl(testClusterPort(), "postgres");
+/** 시험이 쓰는 새 DB 이름(`prefix`_무작위). */
+const databaseName = (prefix: string) =>
+  `${prefix}_${randomUUID().replaceAll("-", "")}`;
+/** 시험 cluster에 DB `name`을 만든다(`template`이 있으면 그 원본을 복제). */
+const createDatabase = (name: string, template?: string) =>
+  withClient(adminUrl(), (client) =>
+    client.query(
+      `create database ${name}${template ? ` template ${template}` : ""}`
+    )
+  );
 /**
- * `tag` 직전까지만 적용한 DB를 같은 cluster에 따로 만들어 `fn`에 넘긴다. `fn`은 옛 모양의 행을 넣고 `migrateAll`로 끝까지 올린다.
- * 정리(`fn`이 끝나거나 실패한 뒤)는 풀을 닫은 뒤에만 그 DB를 지우고(`closeThenDrop`), 그 뒤 옮긴 마이그레이션 폴더를 지운다.
+ * 시험 cluster의 DB `name`을 지운다. 없으면 할 일이 없고(만들기 전에 실패했거나 만들기가 거절됐어도 만든 뒤일 수 있다), 남은 연결은
+ * 서버 쪽에서 끊는다(`with (force)`). 그 DB의 연결을 쥔 자원의 끝은 부르는 쪽이 먼저 확인한다(확인 뒤 놓기).
  */
-export async function withDatabaseBefore(
-  t: TestDatabase,
-  tag: string,
-  fn: (pool: pg.Pool, migrateAll: () => Promise<void>) => Promise<void>
+const dropDatabase = (name: string) =>
+  withClient(adminUrl(), (client) =>
+    client.query(`drop database if exists ${name} with (force)`)
+  );
+
+/**
+ * 시험 DB 이름 하나를 소유자에 예약한다. 놓기는 확인 뒤 놓기(`whenEnded`)로 그 이름의 DB를 지운다: 그 DB를 쓰는 것(연결, 서버,
+ * 붙잡은 질의)을 모두 끈 것을 정리가 확인했을 때만 지우고, 끄지 못한 것이 있으면 DB를 남기고 그 실패를 알린다. 예약은 동기라 늘 얻으므로,
+ * 뒤의 만들기·열기가 어디서 거절되든(만든 뒤 관리 연결 닫기 실패 등) 만든 DB는 이 놓기가 지운다.
+ */
+const reserveDatabase = (
+  owner: DatabaseOwner,
+  prefix: string,
+  releaseMs: number
+) =>
+  owner.acquire(
+    () => databaseName(prefix),
+    {
+      whenEnded: (name, deadline) =>
+        deadline.within(dropDatabase(name), `database ${name} to be dropped`),
+    },
+    "a test database name",
+    { releaseMs }
+  );
+
+/**
+ * 시험 DB(`OwnedTestDatabase`)를 그 시험 자원의 소유자가 얻는다. 테스트 실행이 띄운 cluster(`startTestCluster`)에 원본 DB를 복제해 연다.
+ * 획득 둘이다: (1) DB 이름 예약 — 놓기가 DB를 지운다(확인 뒤 놓기) (2) 만들기와 열기 — 놓기가 연결을 닫는다. 정리는 늦게 얻은 연결을
+ * 먼저 닫고, 그 DB를 쓰는 것(이 뒤에 얻은 서버 등)까지 모두 끈 것을 확인한 뒤에만 DB를 지운다. 닫지 못하면 DB를 남기고 그 원인으로
+ * 실패한다(옛 `closeThenDrop`의 "닫지 못하면 지우지 않음"이 소유자 계약에서 나온다).
+ * 열기의 거절은 "얻지 못함"이다. 핸들을 내주기 전에 그 DB를 쓰는 것은 열기 안의 풀 하나뿐이고(제품은 migration 실패 뒤 그 풀 닫기의
+ * 실패를 로그로만 남긴다), 이름 예약의 놓기가 `with (force)`로 그 연결을 서버 쪽에서 끊고 지운다. 핸들을 내준 뒤에는 본문과 다른
+ * 자원이 썼을 수 있어 닫기를 확인한다.
+ * 열기는 `testDatabaseStartMs` 안에서 기다린다(소유자의 `within`): 넘기면 그 이유로 실패하고, 그 뒤 열기의 실패는 정리가 원인과 함께
+ * 알린다. 연결 닫기와 DB 지우기는 각각 `releaseMs`(기본 10초) 안에서 기다린다. 닫기의 기한이 지나면 그때 닫기가 하던 일
+ * (`progress`)을 밝힌다.
+ */
+export async function acquireTestDatabase(
+  owner: DatabaseOwner,
+  { releaseMs = testDatabaseReleaseMs }: { releaseMs?: number } = {}
+): Promise<OwnedTestDatabase> {
+  const port = testClusterPort();
+  const name = reserveDatabase(owner, "test", releaseMs);
+  const { start, release } = ownedOpening(async () => {
+    await createDatabase(name, templateName);
+    return openDatabase({ url: clusterUrl(port, name) });
+  }, "the connections to close");
+  const opening = owner.acquire(
+    start,
+    release,
+    "the test database connections",
+    { startMs: testDatabaseStartMs, releaseMs }
+  );
+  return owner.within(
+    opening,
+    testDatabaseStartMs,
+    "the test database did not open"
+  );
+}
+
+/** 곁 DB 풀에서 시험이 쓰는 것: 질의만. 닫기(`end`)는 돌려주지 않는다. */
+type SideDatabaseQueries = {
+  query<R extends pg.QueryResultRow = pg.QueryResultRow>(
+    text: string,
+    values?: unknown[]
+  ): Promise<pg.QueryResult<R>>;
+};
+
+/**
+ * 마이그레이션 폴더 하나를 `db`에 적용하는 일을 소유자가 얻고(스스로 끝남) `testDatabaseStartMs` 안에서 기다린다. 곁 DB의 이전·최종
+ * 마이그레이션이 모두 이것으로 시작한다: 정리가 시작된 뒤에는 시작하지 않고 던지고, 상한 뒤의 실패는 정리가 알린다.
+ */
+async function migrated(
+  owner: DatabaseOwner,
+  db: Parameters<typeof migrate>[0],
+  migrationsFolder: string,
+  what: string
 ) {
+  return owner.within(
+    owner.acquire(
+      () => migrate(db, { migrationsFolder }),
+      "ends by itself",
+      what,
+      { startMs: testDatabaseStartMs }
+    ),
+    testDatabaseStartMs,
+    `${what} did not finish`
+  );
+}
+
+/**
+ * `tag` 직전까지만 적용한 DB(곁 DB)를 같은 cluster에 따로 만들어 그 풀과, 끝까지 올리는 함수(`migrateAll`)를 돌려준다. 시험은 옛 모양의
+ * 행을 넣고 `migrateAll`로 올린다. 곁 DB의 작업은 모두 소유자가 얻는다: 옮긴 마이그레이션 폴더(폴더 지우기)와 그 준비(스스로 끝남),
+ * 곁 DB 이름 예약(확인 뒤 놓기로 DB 지우기), 곁 DB 만들기(스스로 끝남), 풀(놓기가 닫음), 이전·최종 마이그레이션(`migrated`). 본문은
+ * 각 작업을 상한 안에서 기다린다. 풀은 질의만 돌려준다(닫기 없음): 정리는 풀을 닫은 것을 확인한 뒤에만 곁 DB를 지우고 폴더를 지운다.
+ */
+export async function databaseBefore(
+  owner: DatabaseOwner,
+  tag: string,
+  { releaseMs = testDatabaseReleaseMs }: { releaseMs?: number } = {}
+): Promise<{
+  pool: SideDatabaseQueries;
+  migrateAll: () => Promise<void>;
+}> {
   const migrations = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
     "../migrations"
   );
-  await withCleanup(async (defer) => {
-    const before = await fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-mig-"));
-    defer(() => removeFolder(before));
-    await fsp.cp(migrations, before, { recursive: true });
-    const journalPath = path.join(before, "meta/_journal.json");
-    const journal = JSON.parse(await fsp.readFile(journalPath, "utf8")) as {
-      entries: { tag: string }[];
-    };
-    const index = journal.entries.findIndex((e) => e.tag === tag);
-    journal.entries = journal.entries.slice(0, index);
-    await fsp.writeFile(journalPath, JSON.stringify(journal));
+  const before = await owner.make("babojubot-mig-");
+  await owner.within(
+    owner.acquire(
+      async () => {
+        await fsp.cp(migrations, before, { recursive: true });
+        const journalPath = path.join(before, "meta/_journal.json");
+        const journal = JSON.parse(await fsp.readFile(journalPath, "utf8")) as {
+          entries: { tag: string }[];
+        };
+        const index = journal.entries.findIndex((e) => e.tag === tag);
+        journal.entries = journal.entries.slice(0, index);
+        await fsp.writeFile(journalPath, JSON.stringify(journal));
+      },
+      "ends by itself",
+      "the migrations folder being prepared",
+      { startMs: migrationsFolderPrepMs }
+    ),
+    migrationsFolderPrepMs,
+    "the migrations folder was not prepared"
+  );
 
-    const name = `before_${randomUUID().replaceAll("-", "")}`;
-    await t.db.execute(sql.raw(`create database ${name}`));
-    const url = new URL(t.url);
-    url.pathname = `/${name}`;
-    // 풀은 만들 때 연결하지 않는다. 정리는 풀을 닫은 뒤에만 DB를 지운다(`closeThenDrop`).
-    const pool = new pg.Pool({ connectionString: url.toString() });
-    defer(() =>
-      closeThenDrop(
-        name,
-        () => pool.end(),
-        () => t.db.execute(sql.raw(`drop database ${name}`))
-      )
-    );
-    const db = drizzle(pool);
-    await migrate(db, { migrationsFolder: before });
-    await fn(pool, () => migrate(db, { migrationsFolder: migrations }));
-  });
+  const name = reserveDatabase(owner, "before", releaseMs);
+  await owner.within(
+    owner.acquire(
+      () => createDatabase(name),
+      "ends by itself",
+      "the side database being created",
+      { startMs: testDatabaseStartMs }
+    ),
+    testDatabaseStartMs,
+    "the side database was not created"
+  );
+  // 풀은 만들 때 연결하지 않는다. 쉬는 연결이 서버 쪽에서 끊기면(곁 DB 지우기의 force) 풀이 그 연결을 버리고 원인을 남긴다.
+  const pool = owner.acquire(
+    () => {
+      const created = new pg.Pool({
+        connectionString: clusterUrl(testClusterPort(), name),
+      });
+      created.on("error", (error) =>
+        console.error(
+          `[db test] an idle side connection failed (${failureCode(error)})`
+        )
+      );
+      return created;
+    },
+    (created, deadline) =>
+      deadline.within(created.end(), "the side database connections to close"),
+    "the side database connections",
+    { releaseMs }
+  );
+  const db = drizzle(pool);
+  await migrated(owner, db, before, "the side database being migrated");
+  return {
+    // 풀 그 자체가 아니라 질의만 돌려준다: 풀 닫기는 소유자의 놓기만 한다.
+    pool: {
+      query: <R extends pg.QueryResultRow = pg.QueryResultRow>(
+        text: string,
+        values?: unknown[]
+      ) => pool.query<R>(text, values),
+    },
+    migrateAll: () =>
+      migrated(
+        owner,
+        db,
+        migrations,
+        "the side database being migrated to the latest"
+      ),
+  };
 }
 
 /**
@@ -162,15 +630,9 @@ export async function withDatabaseBefore(
  */
 export async function createTestDatabase(): Promise<DatabaseHandle> {
   const port = testClusterPort();
-  const admin = clusterUrl(port, "postgres");
-  const name = `test_${randomUUID().replaceAll("-", "")}`;
-  await withClient(admin, (client) =>
-    client.query(`create database ${name} template ${templateName}`)
-  );
-  const drop = () =>
-    withClient(admin, (client) =>
-      client.query(`drop database if exists ${name} with (force)`)
-    );
+  const name = databaseName("test");
+  await createDatabase(name, templateName);
+  const drop = () => dropDatabase(name);
   let handle: DatabaseHandle;
   try {
     handle = await openDatabase({ url: clusterUrl(port, name) });

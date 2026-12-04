@@ -2,16 +2,19 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { removeFolder } from "./remove-folder.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { runTree } from "./launch.ts";
-import { drivenTestFolders, testFolders } from "./test-folders.ts";
-import { within } from "./test-support.ts";
+import {
+  drivenTestFolders,
+  drivenTestFoldersOn,
+  testFolders,
+} from "./test-folders.ts";
+import { manualClock, within } from "./test-support.ts";
 import { acquireRun, awaitedLater } from "./test-cleanup.ts";
 import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
 
@@ -191,11 +194,12 @@ it("waits for what uses the folder to finish before removing it", async () => {
 it("keeps the folder and reports the failure when something using it does not stop", async () => {
   const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   test.own(async () => {
     throw new Error("did not stop");
   });
   await expect(test.cleanup()).rejects.toThrow("did not stop");
+  // 시험 소유자가 남긴 폴더는 그 정리 결과를 받은 뒤에 파일 소유자가 넘겨받는다(러너의 정리 차례에 기대지 않는다).
+  outer.adopt(root);
   expect(existsSync(root)).toBe(true);
 });
 
@@ -414,7 +418,6 @@ it("refuses a late acquisition from a closed round's work even after a new round
 it("keeps cleaning when an end called at close throws, then fails with it and keeps the folders", async () => {
   const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   const ended: string[] = [];
   const released: string[] = [];
   test.atClose(() => {
@@ -430,6 +433,7 @@ it("keeps cleaning when an end called at close throws, then fails with it and ke
     }
   );
   await expect(test.cleanup()).rejects.toThrow("an end failed");
+  outer.adopt(root);
   expect(ended).toEqual(["second end"]);
   expect(released).toEqual(["server"]);
   expect(existsSync(root)).toBe(true);
@@ -464,7 +468,6 @@ it("removes the folders an acquisition names only after everything it owns ended
 it("keeps every folder, releases nothing it did not see acquired, and fails when an acquisition does not end in time", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 1, removeTimeoutMs: 10_000 });
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   const gate = Promise.withResolvers<string>();
   const released: string[] = [];
   const acquiring = awaitedLater(
@@ -476,8 +479,9 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
     )
   );
   await expect(test.cleanup()).rejects.toThrow(
-    "a test resource being acquired did not end"
+    "the acquisition of a test resource did not end"
   );
+  outer.adopt(root);
   gate.resolve("late");
   expect(await acquiring).toBe("late");
   expect(existsSync(root)).toBe(true);
@@ -487,7 +491,6 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
 it("releases what uses the folders before removing them, and keeps the folders when a release fails", async () => {
   const test = drivenTestFolders();
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   const order: string[] = [];
   await test.acquire(
     async () => "first",
@@ -503,6 +506,7 @@ it("releases what uses the folders before removing them, and keeps the folders w
     }
   );
   await expect(test.cleanup()).rejects.toThrow("did not stop");
+  outer.adopt(root);
   expect(order).toEqual(["second release failed", "first released"]);
   expect(existsSync(root)).toBe(true);
 });
@@ -512,7 +516,6 @@ it("releases what uses the folders before removing them, and keeps the folders w
 it("gives each release one deadline that its stages share, and names the stage still waiting when it passes", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 50 });
   const root = await test.make("test-folders-");
-  outer.adopt(root);
   const stages: string[] = [];
   test.own(async (deadline) => {
     await deadline.within(Promise.resolve(), "the first stage");
@@ -522,6 +525,7 @@ it("gives each release one deadline that its stages share, and names the stage s
   await expect(test.cleanup()).rejects.toThrow(
     "the staged step did not stop within 50 ms (the second stage)"
   );
+  outer.adopt(root);
   expect(stages).toEqual(["first ended"]);
   expect(existsSync(root)).toBe(true);
 });
@@ -551,25 +555,20 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
     reached: reached.resolve,
   };
   making.hold = hold;
-  // 붙잡은 만들기를 풀고, 정리가 남긴 늦은 폴더를 지우는 일은 한 정리 단계에서 차례로 한다(다른 정리의 등록 순서에 기대지 않는다).
-  const leftover: { made?: Promise<string> } = {};
-  outer.own(async (deadline) => {
+  // 붙잡은 만들기는 정리 단계가 푼다. 정리가 남긴 늦은 폴더는 받은 뒤에 파일 소유자가 넘겨받는다(러너의 정리 차례에 기대지 않는다).
+  outer.own(async () => {
     making.hold = undefined;
     gate.resolve();
-    if (leftover.made)
-      await removeFolder(
-        await deadline.within(leftover.made, "the late test folder to be made")
-      );
   }, "the held folder making");
   const made = awaitedLater(test.make(path.basename(at), tmpdir()));
-  leftover.made = made;
   await within(reached.promise, 5_000, "the folder making was not held");
   expect(hold.held).toEqual([at]);
   await expect(test.cleanup()).rejects.toThrow(
-    "a test resource being acquired did not end"
+    "the acquisition of a test folder being made did not end"
   );
   gate.resolve();
   const late = await made;
+  outer.adopt(late);
   const before = removals.length;
   await test.cleanup();
   expect(removals.slice(before)).toEqual([]);
@@ -682,6 +681,24 @@ it("ends an acquisition once when the test asks, and its cleanup receives that s
   expect(releases).toEqual(["a server", "a program"]);
 });
 
+// 시험은 비동기로 얻은 값을 받자마자 그 값으로 끝을 청할 수 있다. 소유자가 값을 획득의 끝보다 늦게(몇 차례 뒤에) 등록하면, 받은 직후의
+// 끝은 그 값을 모른다며 거절됐다(#270 PR 5b).
+it("ends a value the test asks to end right after receiving it", async () => {
+  const test = drivenTestFolders();
+  const releases: string[] = [];
+  const handle = await test.acquire(
+    async () => ({ name: "a database" }),
+    async (value) => {
+      releases.push(value.name);
+    },
+    "the database"
+  );
+  await test.end(handle);
+  expect(releases).toEqual(["a database"]);
+  await test.cleanup();
+  expect(releases).toEqual(["a database"]);
+});
+
 it("hands its cleanup the failure of an end the test asked for", async () => {
   const test = drivenTestFolders();
   const failure = new Error("the close failed");
@@ -702,4 +719,640 @@ it("refuses to end what is not one of its acquisitions", async () => {
   await expect(test.end({})).rejects.toThrow(
     "the value to end is not an acquisition of these test folders"
   );
+});
+
+// 획득마다 정하는 시한(#270 PR 5b). 소유자 하나가 시작·놓기에 걸리는 시간이 다른 자원(시험 DB, 내장 Postgres, 폴더)을 함께 얻는다. 소유자
+// 단위 시한 하나로는 짧은 자원에 맞추면 긴 자원의 끝을 확인하기 전에 정리가 포기하고, 긴 자원에 맞추면 짧은 자원의 멈춤을 늦게 알렸다.
+
+it("confirms each acquisition in progress within its own start limit and names the one that did not end", async () => {
+  const test = drivenTestFolders({ stopTimeoutMs: 10_000 });
+  const root = await test.make("test-folders-");
+  // 본문은 그 획득을 제 상한으로 기다리다 포기한다. 정리도 소유자 시한(10초, 시험 시한 5초보다 긺)이 아니라 그 획득의 시한에서 포기한다.
+  const stuck = test.acquire(
+    () => new Promise<never>(() => {}),
+    "ends by itself",
+    "the stuck start",
+    { startMs: 50 }
+  );
+  await expect(
+    test.within(stuck, 10, "the stuck start did not start")
+  ).rejects.toThrow("the stuck start did not start within 10 ms");
+  await expect(test.cleanup()).rejects.toThrow(
+    new Error("the acquisition of the stuck start did not end within 50 ms")
+  );
+  outer.adopt(root);
+  expect(existsSync(root)).toBe(true);
+}, 5_000);
+
+it("gives a release its own deadline instead of the owner's", async () => {
+  const test = drivenTestFolders({ stopTimeoutMs: 10_000 });
+  await test.acquire(
+    async () => "a slow resource",
+    (_, deadline) =>
+      deadline.within(new Promise<never>(() => {}), "the slow stop"),
+    "the slow resource",
+    { releaseMs: 50 }
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    new Error("the slow resource did not stop within 50 ms (the slow stop)")
+  );
+}, 5_000);
+
+/**
+ * 시계 seam 시험의 소유자 시한(`stopTimeoutMs`). seam은 확인마다 이 값을 실제 시간 안전망으로 두므로, 그 시험들의 러너 시한은 이것에서
+ * 계산한다(#315 외부 리뷰 3회차 STD-2-R3: 손 숫자 러너 시한 5초가 안전망 10초보다 짧았다).
+ */
+const seamStopTimeoutMs = 10_000;
+/** 시계 seam 시험이 정리 뒤 늦은 실패의 보고를 기다리는 상한. */
+const seamLateReportMs = 2_000;
+/**
+ * 시계 seam 시험의 러너 시한(보고 없이 끊는 시한): 그 안에서 차례로 도는 보고하는 시한 값의 합에 여유를 더한다. 사슬은 세 시험 가운데 가장
+ * 긴 것이다: 정리의 확인(획득들을 함께 기다리고 실제 시간 안전망 `seamStopTimeoutMs`), 확인된 획득 하나의 놓기 기한(소유자 `stopTimeoutMs`),
+ * 정리 뒤 본문이 늦은 실패의 보고를 기다리는 상한(`seamLateReportMs`). 폴더를 얻지 않아 지우기 기한은 없다(#315 외부 리뷰 4회차 감독 결정:
+ * 안전망만 덮던 15초는 놓기 기한을 빠뜨렸다).
+ */
+const seamTestMs = 2 * seamStopTimeoutMs + seamLateReportMs + outerMarginMs;
+
+// 패키지 안 seam(#315 외부 리뷰 2회차 STD-2-R2): 정리의 확인 시한(`startMs`)은 받은 시계로 잰다. 놓기·지우기 기한은 실제 시간이다.
+it(
+  "measures the cleanup's confirmation limits on the clock it was given",
+  async () => {
+    const clock = manualClock();
+    const test = drivenTestFoldersOn(clock, {
+      stopTimeoutMs: seamStopTimeoutMs,
+    });
+    const stuck = Promise.withResolvers<string>();
+    const acquiring = awaitedLater(
+      test.acquire(
+        () => stuck.promise,
+        async () => undefined,
+        "the stuck start",
+        {
+          startMs: 1,
+        }
+      )
+    );
+    const cleaning = awaitedLater(test.cleanup());
+    try {
+      expect(clock.scheduled()).toEqual([1]);
+      clock.advance(1);
+      await expect(cleaning).rejects.toThrow(
+        "the acquisition of the stuck start did not end within 1 ms"
+      );
+    } finally {
+      // 붙잡은 시작을 풀어, 위 단언이 실패해도 시작이 끝나게 한다.
+      stuck.resolve("late");
+    }
+    expect(await acquiring).toBe("late");
+  },
+  seamTestMs
+);
+
+/** 아래 시험의 소유자 시한이자 seam의 실제 시간 안전망. */
+const backstopMs = 50;
+// 시계를 옮기지 않아도 정리는 끝난다: 확인마다 실제 시간 상한(소유자의 `stopTimeoutMs`)이 있다(#315 외부 리뷰 2회차 변경분 점검 F1).
+// 없으면 시계를 옮기기 전에 실패한 본문 뒤의 정리가 옮겨지지 않는 시계를 기다리며 끝나지 않고, 그 실패도 알리지 못했다.
+// 시험 상한은 안전망 위에 여유를 두고, 러너 시한은 그 위에 다시 여유를 둔다.
+it(
+  "ends the cleanup on the real clock when the test never moves the clock it gave",
+  async () => {
+    const clock = manualClock();
+    const test = drivenTestFoldersOn(clock, { stopTimeoutMs: backstopMs });
+    const stuck = Promise.withResolvers<string>();
+    const acquiring = awaitedLater(
+      test.acquire(
+        () => stuck.promise,
+        async () => undefined,
+        "the stuck start",
+        {
+          startMs: 1,
+        }
+      )
+    );
+    const cleaning = test.cleanup();
+    try {
+      await expect(
+        within(
+          cleaning,
+          backstopMs + outerMarginMs,
+          "the cleanup did not end on the real clock"
+        )
+      ).rejects.toThrow(
+        `the acquisition of the stuck start did not end on the real clock within ${backstopMs} ms`
+      );
+    } finally {
+      // 붙잡은 시작을 풀어, 위 단언이 실패해도 시험 끝의 정리가 끝나게 한다.
+      stuck.resolve("late");
+    }
+    expect(await acquiring).toBe("late");
+  },
+  backstopMs + 2 * outerMarginMs
+);
+
+// 확인 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다(#315 외부 리뷰 1회차 STD-3). 정리는 모든 획득의 확인을 함께 기다리므로, 시한이
+// 짧은 획득의 확인을 포기한 뒤에도 다른 획득을 기다린다. 그 사이 늦게 끝난 획득을 다시 읽어, 확인하지 못한 것을 놓거나 그 거절을 판정했다.
+// 순서는 시험의 문장 순서로만 선다(#315 외부 리뷰 2회차 STD-2-R2: 같은 길이 타이머의 차례는 Node가 보장하지 않는다). 확인 시한은 시험이
+// 옮기는 시계(`manualClock`, 패키지 안 seam `drivenTestFoldersOn`)로 잰다. `clock.advance(1)`은 빠른 획득의 확인 시한을 그 자리에서
+// 동기로 거절하고, 빠른 획득은 그 뒤에 끝난다. 확인의 경쟁(race)을 정하는 job은 먼저 정해진 시한 쪽 것이 먼저 job 큐에 들어가고 큐는 넣은
+// 차례대로 돌므로(ECMAScript 명세), 경쟁은 시한 쪽으로 선다. 늦게 끝난 결과를 기록하는 job은 본문이 그 끝을 받아 느린 획득을 끝내기 전에
+// 생겨, 느린 획득의 확인보다 먼저 돈다. 느린 획득의 확인 시한(10초)은 시계를 옮기지 않으므로 울리지 않는다(실제 시간 상한은
+// `seamStopTimeoutMs`라 러너 시한 `seamTestMs`보다 먼저 끝난다).
+
+it(
+  "does not release an acquisition that ended only after its confirmation gave up, while the cleanup waited for another",
+  async () => {
+    const clock = manualClock();
+    const test = drivenTestFoldersOn(clock, {
+      stopTimeoutMs: seamStopTimeoutMs,
+    });
+    const quick = Promise.withResolvers<string>();
+    const slow = Promise.withResolvers<string>();
+    const released: string[] = [];
+    const late = awaitedLater(
+      test.acquire(
+        () => quick.promise,
+        async (value) => {
+          released.push(value);
+        },
+        "the quick start",
+        { startMs: 1 }
+      )
+    );
+    const slowStart = awaitedLater(
+      test.acquire(
+        () => slow.promise,
+        async () => undefined,
+        "the slow start"
+      )
+    );
+    const cleaning = awaitedLater(test.cleanup());
+    try {
+      // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
+      expect(clock.scheduled()).toEqual([1, seamStopTimeoutMs]);
+      clock.advance(1);
+      quick.resolve("the quick resource");
+      expect(await late).toBe("the quick resource");
+      slow.resolve("the slow resource");
+      await expect(cleaning).rejects.toThrow(
+        "the acquisition of the quick start did not end within 1 ms"
+      );
+      expect(await slowStart).toBe("the slow resource");
+      expect(released).toEqual([]);
+    } finally {
+      // 앞 단언이 실패해도 두 시작이 끝나게 한다(이미 정해진 Promise는 그대로다).
+      quick.resolve("the quick resource");
+      slow.resolve("the slow resource");
+    }
+  },
+  seamTestMs
+);
+
+it(
+  "does not judge a start that failed only after its confirmation gave up, and reports that failure late",
+  async () => {
+    const late = Promise.withResolvers<Error>();
+    const reported = awaitedLater(late.promise);
+    const clock = manualClock();
+    const test = drivenTestFoldersOn(clock, {
+      stopTimeoutMs: seamStopTimeoutMs,
+      lateFailure: late.resolve,
+    });
+    const quick = Promise.withResolvers<string>();
+    const quickStart = awaitedLater(quick.promise);
+    const slow = Promise.withResolvers<string>();
+    const failure = new Error("the quick start failed late");
+    const judged: unknown[] = [];
+    const started = awaitedLater(
+      test.acquire(
+        () => quickStart,
+        async () => undefined,
+        "the quick start",
+        {
+          startMs: 1,
+          failedStart: async (rejected) => {
+            judged.push(rejected);
+          },
+        }
+      )
+    );
+    const slowStart = awaitedLater(
+      test.acquire(
+        () => slow.promise,
+        async () => undefined,
+        "the slow start"
+      )
+    );
+    const cleaning = awaitedLater(test.cleanup());
+    try {
+      // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
+      expect(clock.scheduled()).toEqual([1, seamStopTimeoutMs]);
+      clock.advance(1);
+      quick.reject(failure);
+      await expect(started).rejects.toBe(failure);
+      slow.resolve("the slow resource");
+      await expect(cleaning).rejects.toThrow(
+        "the acquisition of the quick start did not end within 1 ms"
+      );
+      await expect(quickStart).rejects.toBe(failure);
+      expect(await slowStart).toBe("the slow resource");
+      expect(
+        await within(
+          reported,
+          seamLateReportMs,
+          "the late start failure was not reported"
+        )
+      ).toMatchObject({
+        message:
+          "the quick start failed after the cleanup stopped waiting for it",
+        cause: failure,
+      });
+      expect(judged).toEqual([]);
+    } finally {
+      // 앞 단언이 실패해도 두 시작이 끝나게 한다(이미 정해진 Promise는 그대로다).
+      quick.reject(failure);
+      slow.resolve("the slow resource");
+    }
+  },
+  seamTestMs
+);
+
+// 확인 뒤 놓기(`whenEnded`, #270 PR 5b). 다른 자원이 쓰는 것(시험 DB)을 지우는 일은 그것을 쓰는 것이 모두 멈춘 것을 확인한 뒤에만 한다.
+// 함수 놓기는 앞 놓기가 실패해도 돌므로(쓰는 서버를 끄지 못했어도 DB를 지웠다), 지우기는 폴더 지우기와 같은 조건에서 돈다.
+
+it("runs a release after the end only once every release confirmed its end, latest first, before removing the folders", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const order: string[] = [];
+  await test.acquire(async () => "the first database", {
+    whenEnded: async (name) => {
+      order.push(
+        `${name} dropped, folder ${existsSync(root) ? "kept" : "gone"}`
+      );
+    },
+  });
+  await test.acquire(async () => "the second database", {
+    whenEnded: async (name) => {
+      order.push(`${name} dropped`);
+    },
+  });
+  await test.acquire(
+    async () => "the server",
+    async (name) => {
+      order.push(`${name} stopped`);
+    }
+  );
+  await test.cleanup();
+  expect(order).toEqual([
+    "the server stopped",
+    "the second database dropped",
+    "the first database dropped, folder kept",
+  ]);
+  expect(existsSync(root)).toBe(false);
+});
+
+it("keeps what a release after the end would remove, and the folders, when a release did not confirm its end", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const dropped: string[] = [];
+  await test.acquire(async () => "the database", {
+    whenEnded: async (name) => {
+      dropped.push(name);
+    },
+  });
+  const failure = new Error("the server did not stop");
+  await test.acquire(
+    async () => "the server",
+    async () => {
+      throw failure;
+    }
+  );
+  await expect(test.cleanup()).rejects.toBe(failure);
+  outer.adopt(root);
+  expect(dropped).toEqual([]);
+  expect(existsSync(root)).toBe(true);
+});
+
+it("tries every release after the end and the folder removals even when one fails, and reports each failure", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const dropped: string[] = [];
+  const failure = new Error("the database was not dropped");
+  await test.acquire(async () => "the first database", {
+    whenEnded: async (name) => {
+      dropped.push(name);
+    },
+  });
+  await test.acquire(async () => "the second database", {
+    whenEnded: async () => {
+      throw failure;
+    },
+  });
+  await expect(test.cleanup()).rejects.toBe(failure);
+  expect(dropped).toEqual(["the first database"]);
+  expect(existsSync(root)).toBe(false);
+});
+
+it("gives a release after the end its own deadline and names its stage when it passes", async () => {
+  const test = drivenTestFolders();
+  await test.acquire(
+    async () => "the database",
+    {
+      whenEnded: (_, deadline) =>
+        deadline.within(new Promise<never>(() => {}), "the drop"),
+    },
+    "the database",
+    { releaseMs: 50 }
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    new Error("the database was not released within 50 ms (the drop)")
+  );
+}, 5_000);
+
+it("runs no release after the end for a start that failed, since nothing was acquired", async () => {
+  const test = drivenTestFolders();
+  const failure = new Error("the database was not created");
+  const dropped: unknown[] = [];
+  await expect(
+    test.acquire(() => Promise.reject(failure), {
+      whenEnded: async (name) => {
+        dropped.push(name);
+      },
+    })
+  ).rejects.toBe(failure);
+  await test.cleanup();
+  expect(dropped).toEqual([]);
+});
+
+it("refuses to end early a release that waits for everything to end", async () => {
+  const test = drivenTestFolders();
+  const database = test.acquire(() => ({ name: "the database" }), {
+    whenEnded: async () => undefined,
+  });
+  await expect(test.end(database)).rejects.toThrow(
+    "a test resource has no release to run before the cleanup; the cleanup ends it"
+  );
+  await test.cleanup();
+});
+
+// 시작이 거절됐을 때의 판정(`failedStart`, #270 PR 5b). 시작이 실패한 뒤 자기 정리(켠 것 끄기)의 실패를 로그로만 남기고 원래 오류로
+// 거절하는 제품(내장 Postgres)은, 거절만으로는 켠 것이 끝났는지 모른다. 그 거절을 "얻지 못함"으로 읽으면 아직 쓰는 폴더를 지웠다.
+// 판정은 오류를 가려 넘기는 것이 아니라 그 끝을 다른 길로 확인하는 단계다: 확인하면 정리가 이어지고, 확인하지 못하면 남긴다.
+
+it("confirms the end of a failed start another way, then cleans up as usual", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const failure = new Error("the cluster did not start");
+  const judged: unknown[] = [];
+  await expect(
+    test.acquire(
+      () => Promise.reject(failure),
+      "ends by itself",
+      "the cluster",
+      {
+        failedStart: async (rejected) => {
+          judged.push(rejected);
+        },
+      }
+    )
+  ).rejects.toBe(failure);
+  await test.cleanup();
+  expect(judged).toEqual([failure]);
+  expect(existsSync(root)).toBe(false);
+});
+
+it("keeps the folders and reports both failures when the end of a failed start is not confirmed", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const failure = new Error("the cluster did not start");
+  const unconfirmed = new Error("Postgres may still run in the folder");
+  const dropped: string[] = [];
+  await test.acquire(async () => "the database", {
+    whenEnded: async (name) => {
+      dropped.push(name);
+    },
+  });
+  await expect(
+    test.acquire(
+      () => Promise.reject(failure),
+      "ends by itself",
+      "the cluster",
+      {
+        failedStart: async () => {
+          throw unconfirmed;
+        },
+      }
+    )
+  ).rejects.toBe(failure);
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the cluster did not confirm its end after its start failed",
+    cause: { errors: [failure, unconfirmed] },
+  });
+  outer.adopt(root);
+  expect(dropped).toEqual([]);
+  expect(existsSync(root)).toBe(true);
+});
+
+// 판정은 그 폴더를 먼저 쓰던 것(앞서 얻은 서버·프로그램)이 놓인 뒤에 돈다. 시작이 거절된 자리에서 돌면 앞서 얻어 아직 도는 것을
+// 거절된 시작이 남긴 것과 가르지 못해, 끝난 것도 확인하지 못한 것으로 보았다.
+it("judges a failed start after releasing everything, including what was acquired before it", async () => {
+  const test = drivenTestFolders();
+  const order: string[] = [];
+  await test.acquire(
+    async () => "the running cluster",
+    async () => {
+      order.push("stop the running cluster");
+    },
+    "the running cluster"
+  );
+  await expect(
+    test.acquire(
+      () => Promise.reject(new Error("the folder is in use")),
+      "ends by itself",
+      "the second start",
+      {
+        failedStart: async () => {
+          order.push("judge the second start");
+        },
+      }
+    )
+  ).rejects.toThrow("the folder is in use");
+  await test.acquire(
+    async () => "a later connection",
+    async () => {
+      order.push("close the later connection");
+    },
+    "the later connection"
+  );
+  await test.cleanup();
+  expect(order).toEqual([
+    "close the later connection",
+    "stop the running cluster",
+    "judge the second start",
+  ]);
+});
+
+it("gives the judgement of a failed start a deadline and names its stage when it passes", async () => {
+  const test = drivenTestFolders();
+  await expect(
+    test.acquire(
+      () => Promise.reject(new Error("the cluster did not start")),
+      "ends by itself",
+      "the cluster",
+      {
+        releaseMs: 50,
+        failedStart: (_, deadline) =>
+          deadline.within(new Promise<never>(() => {}), "Postgres to end"),
+      }
+    )
+  ).rejects.toThrow("the cluster did not start");
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the cluster did not confirm its end after its start failed",
+    cause: {
+      errors: [
+        new Error("the cluster did not start"),
+        new Error(
+          "the cluster did not confirm its end after its start failed within 50 ms (Postgres to end)"
+        ),
+      ],
+    },
+  });
+}, 5_000);
+
+it("reports a judged start that fails after the cleanup stopped waiting for it", async () => {
+  const late = new EventEmitter();
+  const reported = awaitedLater(once(late, "reported"));
+  const test = drivenTestFolders({
+    lateFailure: (failure) => late.emit("reported", failure),
+  });
+  const failing = new EventEmitter();
+  const failure = new Error("the cluster did not start");
+  const starting = awaitedLater(
+    test.acquire(
+      async () => {
+        await once(failing, "fail");
+        throw failure;
+      },
+      "ends by itself",
+      "the cluster",
+      { startMs: 50, failedStart: async () => undefined }
+    )
+  );
+  try {
+    await expect(test.cleanup()).rejects.toThrow(
+      "the acquisition of the cluster did not end within 50 ms"
+    );
+  } finally {
+    // 붙잡은 시작을 풀어, 위 단언이 실패해도 시작이 끝나게 한다.
+    failing.emit("fail");
+  }
+  await expect(starting).rejects.toBe(failure);
+  const [reportedFailure] = await within(
+    reported,
+    5_000,
+    "the late start failure was not reported"
+  );
+  expect(reportedFailure).toMatchObject({
+    message: "the cluster failed after the cleanup stopped waiting for it",
+    cause: failure,
+  });
+}, 10_000);
+
+// 기한이 지난 뒤에 거절한 놓기는 판정할 자리가 없다(판정의 기한도 지났다). 그 거절은 원인과 함께 늦은 실패로 드러낸다: 판정이 그 거절을
+// 받아 끝난 것으로 바꾸면 기한 뒤의 실패가 사라졌다.
+it("reports a release that fails after its deadline, even when it has a judgement", async () => {
+  const late = new EventEmitter();
+  const reported = awaitedLater(once(late, "reported"));
+  const test = drivenTestFolders({
+    lateFailure: (failure) => late.emit("reported", failure),
+  });
+  const failing = new EventEmitter();
+  const failure = new Error("the stop failed late");
+  const judged: unknown[] = [];
+  await test.acquire(
+    async () => "the cluster",
+    async () => {
+      await once(failing, "fail");
+      throw failure;
+    },
+    "the cluster",
+    {
+      releaseMs: 50,
+      failedRelease: async (rejected) => {
+        judged.push(rejected);
+      },
+    }
+  );
+  try {
+    await expect(test.cleanup()).rejects.toThrow(
+      "the cluster did not stop within 50 ms"
+    );
+  } finally {
+    // 붙잡은 놓기를 풀어, 위 단언이 실패해도 놓기가 끝나게 한다.
+    failing.emit("fail");
+  }
+  const [reportedFailure] = await within(
+    reported,
+    5_000,
+    "the late release failure was not reported"
+  );
+  expect(reportedFailure).toMatchObject({ cause: failure });
+  expect(judged).toEqual([]);
+}, 10_000);
+
+// 놓기가 거절됐을 때의 판정(`failedRelease`, #270 PR 5b). 끄기가 일부러 주입한 실패로 끝나는 시험은 그 끝을 다른 길(닫힌 연결 등)로
+// 확인한다. 확인하면 그 놓기는 끝난 것이라 뒤 지우기를 막지 않고, 본문이 청한 끝은 그 실패를 그대로 받는다.
+
+it("takes a failed release as ended when its end is confirmed another way, while the test still receives the failure", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const failure = new Error("injected: the owner connection did not close");
+  const judged: unknown[] = [];
+  const dropped: string[] = [];
+  await test.acquire(async () => "the database", {
+    whenEnded: async (name) => {
+      dropped.push(name);
+    },
+  });
+  const cluster = test.acquire(
+    () => ({ name: "the cluster" }),
+    async () => {
+      throw failure;
+    },
+    "the cluster",
+    {
+      failedRelease: async (rejected, acquired) => {
+        judged.push([rejected, acquired.name]);
+      },
+    }
+  );
+  await expect(test.end(cluster)).rejects.toBe(failure);
+  await test.cleanup();
+  expect(judged).toEqual([[failure, "the cluster"]]);
+  expect(dropped).toEqual(["the database"]);
+  expect(existsSync(root)).toBe(false);
+});
+
+it("keeps the folders and reports both failures when the end of a failed release is not confirmed", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const failure = new Error("injected: the owner connection did not close");
+  const unconfirmed = new Error("the owner connection still answers");
+  await test.acquire(
+    async () => "the cluster",
+    async () => {
+      throw failure;
+    },
+    "the cluster",
+    {
+      failedRelease: async () => {
+        throw unconfirmed;
+      },
+    }
+  );
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the cluster did not confirm its end after its release failed",
+    cause: { errors: [failure, unconfirmed] },
+  });
+  outer.adopt(root);
+  expect(existsSync(root)).toBe(true);
 });

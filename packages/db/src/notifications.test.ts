@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { NewEvent } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
+import { testFolders } from "@babojubot/process/testing";
 import { and, eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   claimNotifications,
   findRepliedNotification,
@@ -16,15 +17,15 @@ import { insertOrganizationCreation } from "./organizations.ts";
 import { claimNextRun } from "./runs.ts";
 import { insertEvent } from "./rows.ts";
 import { events, notificationOutbox } from "./schema.ts";
-import { createTestDatabase, type TestDatabase } from "./testing.ts";
+import { acquireTestDatabase, type OwnedTestDatabase } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 
 // claim은 DB 전체에서 보낼 항목을 가져가므로, 검사마다 자기 DB에서 자기가 만든 항목만 본다.
-let t: TestDatabase;
+/** 시험이 얻는 것(DB, …)의 소유자. 정리는 늦게 얻은 것부터 놓고, DB는 그 연결과 쓰는 것을 모두 끈 것을 확인한 뒤에 지운다. */
+const owner = testFolders();
+let t: OwnedTestDatabase;
 beforeEach(async () => {
-  const database = await createTestDatabase();
-  onTestFinished(() => database.close());
-  t = database;
+  t = await acquireTestDatabase(owner);
   // 한 검사가 조직 여럿의 실행 시도를 열어 둔다. 가짜 연결의 동시 실행 상한을 풀어 서로 막지 않게 한다.
   await updateProviderLimit(t.db, "fake", 0);
 });

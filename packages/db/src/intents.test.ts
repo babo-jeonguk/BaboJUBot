@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { WakeReason } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
+import { testFolders } from "@babojubot/process/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { controlAgent } from "./control.ts";
 import { insertOwnerMessage } from "./conversations.ts";
@@ -20,17 +21,16 @@ import {
   interruptRun,
   listAgentsWithPendingWakes,
 } from "./runs.ts";
-import { createTestDatabase, type TestDatabase } from "./testing.ts";
+import { acquireTestDatabase, type OwnedTestDatabase } from "./testing.ts";
 
 // 실행 의도 복구 깨우기와 모델을 부르기 전에 끝나는 실행 시도(#150).
 
-let t: TestDatabase;
+/** 이 파일의 시험이 함께 쓰는 DB의 소유자. 파일이 끝날 때 연결을 닫은 것을 확인한 뒤 DB를 지운다. */
+const fileOwner = testFolders(afterAll);
+let t: OwnedTestDatabase;
 beforeAll(async () => {
-  t = await createTestDatabase();
+  t = await acquireTestDatabase(fileOwner);
   await updateProviderLimit(t.db, "fake", 0);
-});
-afterAll(async () => {
-  await t?.close();
 });
 
 const source = { newId: randomUUID, now: () => new Date() };

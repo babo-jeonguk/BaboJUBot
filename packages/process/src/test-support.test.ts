@@ -3,8 +3,8 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { testFolders } from "./test-folders.ts";
 import { callArming } from "./call-arming-support.ts";
-import { fileLinks, reportedPid, within } from "./test-support.ts";
-import { withinDeadline } from "./within-support.ts";
+import { fileLinks, manualClock, reportedPid, within } from "./test-support.ts";
+import { withinDeadline, withinOn } from "./within-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
 
@@ -74,6 +74,23 @@ it("measures its limit in real time while a test fakes the clock", async () => {
   ).rejects.toThrow(new Error("nothing arrived within 50 ms"));
 }, 5_000);
 
+// 패키지 안 seam(#315 외부 리뷰 2회차 STD-2-R2): 상한을 받은 타이머로 잰다. 시험이 시계를 옮겨 상한이 끝나는 때를 상태로 정한다.
+it("measures its limit on the timers it was given", async () => {
+  const clock = manualClock();
+  const waiting = awaitedLater(
+    withinOn(clock, new Promise<never>(() => {}), 50, "nothing arrived")
+  );
+  expect(clock.scheduled()).toEqual([50]);
+  clock.advance(50);
+  await expect(waiting).rejects.toThrow(
+    new Error("nothing arrived within 50 ms")
+  );
+  expect(
+    await withinOn(clock, Promise.resolve("arrived"), 50, "nothing arrived")
+  ).toBe("arrived");
+  expect(clock.scheduled()).toEqual([]);
+});
+
 // 한 정리 단계 안의 차례 대기는 그 단계의 기한 하나를 나눠 쓴다. 대기마다 상한을 따로 두면 그 합이 바깥 상한을 넘어, 정상으로 끝날
 // 정리가 바깥 시한으로 실패하고 무엇을 기다리다 멈췄는지 가려졌다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
 describe("withinDeadline", () => {
@@ -85,6 +102,41 @@ describe("withinDeadline", () => {
       })
     ).rejects.toThrow(
       new Error("the step did not end within 50 ms (the second stage)")
+    );
+  }, 5_000);
+
+  // 모으는 정리(`handle.close()`처럼 안에서 단계를 차례로 도는 일)를 한 단계로 기다리면, 기한 오류는 그 단계 이름만 남겨 그 안의 어디에서
+  // 멈췄는지 가렸다. 단계가 지금 하는 일을 알리는 함수(`progress`)를 넘기면 기한이 지난 그때 그 일을 함께 밝힌다(#270 issuecomment-7349142811).
+  it("names what a stage was doing when the deadline passed, from the progress it reports", async () => {
+    let doing = "opening";
+    await expect(
+      withinDeadline(50, "the step did not end", async (deadline) => {
+        doing = "closing connections";
+        await deadline.within(new Promise<never>(() => {}), "the close", {
+          progress: () => doing,
+        });
+      })
+    ).rejects.toThrow(
+      new Error(
+        "the step did not end within 50 ms (the close: closing connections)"
+      )
+    );
+  }, 5_000);
+
+  // 단계가 알리는 진행이 기한에 읽히지 않아도 기한은 선다. 읽기가 던져 기한의 실패를 만들지 못하면, 기한이 지난 정리가 끝없이 기다렸다.
+  it("still ends at the deadline when a stage's progress cannot be read", async () => {
+    await expect(
+      withinDeadline(50, "the step did not end", async (deadline) => {
+        await deadline.within(new Promise<never>(() => {}), "the close", {
+          progress: () => {
+            throw new Error("the handle is gone");
+          },
+        });
+      })
+    ).rejects.toThrow(
+      new Error(
+        "the step did not end within 50 ms (the close: its progress could not be read: the handle is gone)"
+      )
     );
   }, 5_000);
 

@@ -3,6 +3,7 @@
 // 자기 자신을 기다리면 시험이 불러오는 단계에서 멈춘다. `@babojubot/process/test-support`가 다시 내보낸다.
 
 import { combinedFailure } from "@babojubot/contracts/failure";
+import type { Clock } from "./clock.ts";
 
 // 모듈을 불러올 때의 진짜 타이머. 시험이 가짜 시계를 켜도(`vi.useFakeTimers`) `within`의 상한은 실제 시간으로 잰다.
 // 쓰는 모양(콜백·시간)의 함수 타입으로만 받는다. Node의 `setTimeout`에 붙은 이름공간 값(`__promisify__`)은 바꿀 수 있는 속성이다.
@@ -16,30 +17,60 @@ const realClearTimeout = clearTimeout;
 const realNow: () => number = performance.now.bind(performance);
 
 /**
+ * 안쪽 상한이 먼저 끝나 원인과 함께 실패하도록 감싸는 시한(놓기 기한, 러너 시한)에 더하는 여유. 타이머는 정한 때보다 늦게 돌 수 있다
+ * (느린 실행기). 시한을 제품의 단계 상한에서 계산하는 시험 도움(`tree-limits-support.ts`, db `testing.ts`)이 함께 쓴다.
+ */
+export const outerMarginMs = 5_000;
+
+/**
  * `promise`를 `ms` 안에 기다린다. 넘기면 무엇을 기다리다 실패했는지(`what`, 예: "the server did not start")와 상한을 밝혀
  * 던진다. 시험의 대기마다 상한과 실패 원인을 두는 공용 도움이다(CODING_STANDARDS 「시간」). vi를 불러오지 않아 vitest·node:test·
  * Playwright 모두에서 쓴다. 상한은 시험이 가짜 시계를 켜도 실제 시간으로 잰다. 상한이 지나도 `promise`가 쥔 자원은 그대로이므로
  * 정리는 부른 쪽이 맡는다(`withCleanup` 등).
  * 제품 코드는 시험 도움을 부르지 않아 같은 모양을 따로 둔다(supervised.ts `within`).
  */
-export async function within<T>(
+export function within<T>(
   promise: Promise<T>,
   ms: number,
   what: string
 ): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  return withinOn(realTimers, promise, ms, what);
+}
+
+/** 상한을 재는 타이머(제품 `Clock`의 타이머 부분과 같은 모양). `manualClock()`도 이 모양이다. */
+export type Timers = Pick<Clock, "setTimeout" | "clearTimeout">;
+
+/** 모듈을 불러올 때의 진짜 타이머(`within`이 쓴다). */
+const realTimers = {
+  setTimeout: realSetTimeout,
+  clearTimeout: (handle: unknown) =>
+    realClearTimeout(handle as ReturnType<typeof setTimeout>),
+} as const satisfies Timers;
+
+/**
+ * 패키지 안 seam: `within`과 같되 상한을 받은 타이머(`timers`)로 잰다. 시험 자원 소유자의 확인 시한 순서를 시험이 상태로 정하려고 시계를
+ * 받는다(CODING_STANDARDS 「시간」 `manualClock`, 제품 `Clock`과 같은 길). 공개 `within`은 실제 타이머다. 패키지 exports
+ * (`./test-support`)에 넣지 않고 다시 내보내지 않는다(#315 외부 리뷰 2회차 STD-2-R2).
+ */
+export async function withinOn<T>(
+  timers: Timers,
+  promise: Promise<T>,
+  ms: number,
+  what: string
+): Promise<T> {
+  let timer: unknown;
   try {
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = realSetTimeout(
+        timer = timers.setTimeout(
           () => reject(new Error(`${what} within ${ms} ms`)),
           ms
         );
       }),
     ]);
   } finally {
-    realClearTimeout(timer);
+    timers.clearTimeout(timer);
   }
 }
 
@@ -61,9 +92,20 @@ export function settledWithin<T extends readonly unknown[] | []>(
  * 그 합이 단계의 상한을 넘어, 바깥 시한이 먼저 끝나고 무엇을 기다리다 멈췄는지 가렸다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
  */
 export type Deadline = {
-  /** `promise`를 남은 기한 안에서 기다린다. 기한이 지나면 단계의 실패로 거절하고, 그 실패는 그때 기다리던 단계(`stage`)를 밝힌다. */
-  within<T>(promise: Promise<T>, stage: string): Promise<T>;
-  /** 남은 기한(ms, 0 이상). 상한을 숫자로 받는 대기(`lifelines.connected` 등)에 넘긴다. 그 대기도 `within`으로 감싸 단계를 밝힌다. */
+  /**
+   * `promise`를 남은 기한 안에서 기다린다. 기한이 지나면 단계의 실패로 거절하고, 그 실패는 그때 기다리던 단계(`stage`)를 밝힌다.
+   * `progress`는 그 단계가 지금 하는 일을 알린다(모으는 `close`가 단계를 차례로 도는 일, `handle.progress()` 등): 기한이 지나면 그때
+   * 그 답을 단계 이름 뒤에 붙인다(`"<단계>: <하는 일>"`). 없으면 단계 이름만 밝혀, 단계 안의 어디에서 멈췄는지 가렸다.
+   */
+  within<T>(
+    promise: Promise<T>,
+    stage: string,
+    options?: { progress?: () => string }
+  ): Promise<T>;
+  /**
+   * 남은 기한(ms, 0 이상). 상한을 숫자로 받는 대기(`lifelines.connected` 등)에 넘긴다. 그 대기도 `within`으로 감싸 단계를 밝힌다.
+   * 기한이 지났으면(타이머가 울렸으면) 시계와 상관없이 0이다: 타이머는 같은 시계로 재도 1 ms 안쪽만큼 일찍 울릴 수 있다.
+   */
   remainingMs(): number;
   /**
    * 이 기한 안에서 `ms` 뒤에(기한이 먼저면 기한에) 끝나는 몫. 한 차례의 대기들이 끝 시각 하나를 나눠 쓸 때 부른 쪽이 시각을 따로 재지
@@ -103,6 +145,7 @@ export async function withinDeadline<T>(
    */
   type Stage = {
     stage: string;
+    progress?: () => string;
     waiting: boolean;
     failure?: { error: unknown };
   };
@@ -139,7 +182,15 @@ export async function withinDeadline<T>(
     timer = realSetTimeout(() => {
       const names = stages
         .filter(({ waiting }) => waiting)
-        .map(({ stage }) => stage)
+        .map(({ stage, progress }) => {
+          if (!progress) return stage;
+          // 진행을 읽지 못해도 기한은 선다(읽기의 실패는 그 단계의 설명에 남긴다).
+          try {
+            return `${stage}: ${progress()}`;
+          } catch (error) {
+            return `${stage}: its progress could not be read: ${error instanceof Error ? error.message : String(error)}`;
+          }
+        })
         .join("; ");
       passed = new Error(
         `${what} within ${ms} ms${names ? ` (${names})` : ""}`
@@ -148,8 +199,8 @@ export async function withinDeadline<T>(
     }, ms);
   });
   const deadline: Deadline = {
-    async within(promise, stage) {
-      const entry: Stage = { stage, waiting: !passed };
+    async within(promise, stage, { progress } = {}) {
+      const entry: Stage = { stage, progress, waiting: !passed };
       stages.push(entry);
       // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다: 그 뒤의 거절은 늦은 실패로 드러낸다.
       // 지난 실패를 앞에 두어, 이미 끝난 `promise`가 있어도 그 실패가 먼저다.
@@ -168,10 +219,12 @@ export async function withinDeadline<T>(
         entry.waiting = false;
       }
     },
-    remainingMs: () => Math.max(0, end - realNow()),
+    remainingMs: () => (passed ? 0 : Math.max(0, end - realNow())),
     part: (ms) => {
       const partEnd = Math.min(end, realNow() + ms);
-      return { remainingMs: () => Math.max(0, partEnd - realNow()) };
+      return {
+        remainingMs: () => (passed ? 0 : Math.max(0, partEnd - realNow())),
+      };
     },
   };
   const running = Promise.resolve().then(() => run(deadline));
