@@ -626,6 +626,16 @@ it("refuses to wait on a promise that is not one of its acquisitions", async () 
   );
 });
 
+// 획득은 그 소유자의 상한 있는 기다림으로만 기다린다. 일반 `within`은 상한이 먼저 끝나면 그 뒤 획득의 실패를 알릴 곳이 없다(소유자가
+// 받지 않은 획득으로 표시하지 않는다). 그래서 형 검사가 막는다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
+it("leaves an acquisition to its owner's bounded wait, not the plain one", async () => {
+  const test = drivenTestFolders();
+  const call = test.acquire(async () => 1, "ends by itself", "the call");
+  // @ts-expect-error -- 일반 within은 획득을 받지 않는다. 소유자의 within으로 기다린다.
+  expect(await within(call, 50, "the call did not end")).toBe(1);
+  await test.cleanup();
+});
+
 // 소유자 정리는 단계마다 제 상한(획득 확인 시한, 놓기마다의 기한, 폴더 지우기 시한)이 있어 끝이 그 합으로 정해진다. 러너의 hook 시한이
 // 그 위를 감싸면 시한이 먼저 끝나 사슬이 모은 실패가 사라진다(#270 PR 5 감독 결정: 소유자 정리는 러너 시한 밖).
 it("registers its cleanup with no runner limit, since each stage of it has its own", () => {
