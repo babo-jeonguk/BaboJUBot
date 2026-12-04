@@ -786,12 +786,16 @@ it(
       )
     );
     const cleaning = awaitedLater(test.cleanup());
-    expect(clock.scheduled()).toEqual([1]);
-    clock.advance(1);
-    await expect(cleaning).rejects.toThrow(
-      "the acquisition of the stuck start did not end within 1 ms"
-    );
-    stuck.resolve("late");
+    try {
+      expect(clock.scheduled()).toEqual([1]);
+      clock.advance(1);
+      await expect(cleaning).rejects.toThrow(
+        "the acquisition of the stuck start did not end within 1 ms"
+      );
+    } finally {
+      // 붙잡은 시작을 풀어, 위 단언이 실패해도 시작이 끝나게 한다.
+      stuck.resolve("late");
+    }
     expect(await acquiring).toBe("late");
   },
   seamTestMs
@@ -875,17 +879,23 @@ it(
       )
     );
     const cleaning = awaitedLater(test.cleanup());
-    // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
-    expect(clock.scheduled()).toEqual([1, seamStopTimeoutMs]);
-    clock.advance(1);
-    quick.resolve("the quick resource");
-    expect(await late).toBe("the quick resource");
-    slow.resolve("the slow resource");
-    await expect(cleaning).rejects.toThrow(
-      "the acquisition of the quick start did not end within 1 ms"
-    );
-    expect(await slowStart).toBe("the slow resource");
-    expect(released).toEqual([]);
+    try {
+      // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
+      expect(clock.scheduled()).toEqual([1, seamStopTimeoutMs]);
+      clock.advance(1);
+      quick.resolve("the quick resource");
+      expect(await late).toBe("the quick resource");
+      slow.resolve("the slow resource");
+      await expect(cleaning).rejects.toThrow(
+        "the acquisition of the quick start did not end within 1 ms"
+      );
+      expect(await slowStart).toBe("the slow resource");
+      expect(released).toEqual([]);
+    } finally {
+      // 앞 단언이 실패해도 두 시작이 끝나게 한다(이미 정해진 Promise는 그대로다).
+      quick.resolve("the quick resource");
+      slow.resolve("the slow resource");
+    }
   },
   seamTestMs
 );
@@ -926,25 +936,31 @@ it(
       )
     );
     const cleaning = awaitedLater(test.cleanup());
-    // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
-    expect(clock.scheduled()).toEqual([1, seamStopTimeoutMs]);
-    clock.advance(1);
-    quick.reject(failure);
-    await expect(started).rejects.toBe(failure);
-    slow.resolve("the slow resource");
-    await expect(cleaning).rejects.toThrow(
-      "the acquisition of the quick start did not end within 1 ms"
-    );
-    await expect(quickStart).rejects.toBe(failure);
-    expect(await slowStart).toBe("the slow resource");
-    expect(
-      await within(reported, 2_000, "the late start failure was not reported")
-    ).toMatchObject({
-      message:
-        "the quick start failed after the cleanup stopped waiting for it",
-      cause: failure,
-    });
-    expect(judged).toEqual([]);
+    try {
+      // 정리가 두 획득의 확인 시한을 받은 시계에 걸었다.
+      expect(clock.scheduled()).toEqual([1, seamStopTimeoutMs]);
+      clock.advance(1);
+      quick.reject(failure);
+      await expect(started).rejects.toBe(failure);
+      slow.resolve("the slow resource");
+      await expect(cleaning).rejects.toThrow(
+        "the acquisition of the quick start did not end within 1 ms"
+      );
+      await expect(quickStart).rejects.toBe(failure);
+      expect(await slowStart).toBe("the slow resource");
+      expect(
+        await within(reported, 2_000, "the late start failure was not reported")
+      ).toMatchObject({
+        message:
+          "the quick start failed after the cleanup stopped waiting for it",
+        cause: failure,
+      });
+      expect(judged).toEqual([]);
+    } finally {
+      // 앞 단언이 실패해도 두 시작이 끝나게 한다(이미 정해진 Promise는 그대로다).
+      quick.reject(failure);
+      slow.resolve("the slow resource");
+    }
   },
   seamTestMs
 );
