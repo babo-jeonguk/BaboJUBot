@@ -8,7 +8,7 @@ import {
 import { outerMarginMs } from "@babojubot/process/test-support";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
-import { startServer } from "../src/index.ts";
+import { FailedStartCleanup, startServer } from "../src/index.ts";
 import {
   confirmFailedStartEnded,
   eventuallyMs,
@@ -162,9 +162,17 @@ it(
     const { driven, starting, announced, dataDir } = await keptFailingStart({
       notificationChannels: [channel],
     });
-    await expect(
-      driven.within(starting, failedStartMs, "the failed start did not end")
-    ).rejects.toThrow("the channel refused to listen");
+    // 끄기의 실패는 시작의 거절에 담긴다: 원래 오류는 원인(`cause`), 끄기의 실패는 `stopFailure`다.
+    const failed = driven.within(
+      starting,
+      failedStartMs,
+      "the failed start did not end"
+    );
+    await expect(failed).rejects.toBeInstanceOf(FailedStartCleanup);
+    await expect(failed).rejects.toMatchObject({
+      cause: { message: "the channel refused to listen" },
+      stopFailure: refused,
+    });
     expect(announced).toHaveLength(1);
     await expect(
       within(announced[0]!, serverStopMs, "the announced close did not end")

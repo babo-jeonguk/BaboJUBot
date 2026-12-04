@@ -1,1 +1,6 @@
-export { startServer, type RunningServer, type ServerOptions } from "./app.ts";
+export {
+  FailedStartCleanup,
+  startServer,
+  type RunningServer,
+  type ServerOptions,
+} from "./app.ts";

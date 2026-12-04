@@ -198,6 +198,22 @@ export type ServerOptions = {
   onFailedStartClose?: (closing: Promise<void>) => void | PromiseLike<unknown>;
 };
 
+/**
+ * 듣기 뒤에 실패한 시작이 연 것을 끄다가 그 끄기도 실패했다. 시작은 연 것을 끈 뒤에만 거절하므로, 이 형이 아닌 거절은 끄기를 마친
+ * 것이다. `cause`는 시작을 막은 원래 오류, `stopFailure`는 끄기의 실패다. 정리를 보고하는 쪽(main.ts)은 두 원인 코드를 함께 남긴다.
+ */
+export class FailedStartCleanup extends Error {
+  override readonly name = "FailedStartCleanup";
+  readonly stopFailure: unknown;
+  constructor(startFailure: unknown, stopFailure: unknown) {
+    super(
+      `the server did not start (${failureCode(startFailure)}) and stopping what it opened failed (${failureCode(stopFailure)})`,
+      { cause: startFailure }
+    );
+    this.stopFailure = stopFailure;
+  }
+}
+
 export type RunningServer = {
   url: string;
   /** 깨우기 대기열이 비고 실행 중인 실행 시도가 모두 끝날 때까지 기다린다. 테스트 helper. */
