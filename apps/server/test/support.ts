@@ -609,8 +609,25 @@ export async function startTestServer({
 /** 시험 자원의 소유자(`testFolders`의 결과)에서 시험 서버 입구가 쓰는 것. */
 type ServerOwner = Pick<
   ReturnType<typeof testFolders>,
-  "acquire" | "within" | "make" | "end"
+  "acquire" | "within" | "make" | "end" | "own"
 >;
+
+/**
+ * 시험이 전역의 메서드를 엿보거나 바꾸는 동안(`vi.spyOn`) 그 되돌리기를 바꾸기 전에 소유자에 맡기고 엿보기를 돌려준다. 먼저 맡긴 것이라
+ * 정리에서 그 뒤에 얻은 것(서버)을 끈 뒤에 되돌린다: 본문이 중간에 실패해도 남지 않고, 끄는 서버가 바뀐 메서드를 그대로 본다. 본문이 일찍
+ * 되돌려도(`mockRestore`) 정리가 다시 되돌리는 것은 아무 일도 하지 않는다.
+ */
+export function ownedSpy<S extends { mockRestore(): void }>(
+  owner: Pick<ServerOwner, "own">,
+  spy: () => S
+): S {
+  let made: S | undefined;
+  owner.own(async () => {
+    made?.mockRestore();
+  }, "restoring a spied method");
+  made = spy();
+  return made;
+}
 
 /** 소유자가 얻은 서버. 끄기(`close`)가 없다: 서버는 그 소유자의 정리가 끈다. 시험 중간에 끄려면 소유자의 `end`를 부른다. */
 export type OwnedServer = Omit<RunningServer, "close">;

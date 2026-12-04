@@ -10,20 +10,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createTestDatabase, type TestDatabase } from "@babojubot/db/testing";
-import { listOrganizations } from "@babojubot/db";
 import {
-  attemptEach,
-  combinedFailure,
-  hasErrorCode,
-  orIfMissing,
-} from "@babojubot/contracts";
+  acquireTestDatabase,
+  type OwnedTestDatabase,
+} from "@babojubot/db/testing";
+import { listOrganizations } from "@babojubot/db";
+import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { beforeEach, expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPostmaster } from "./postmaster.ts";
 import { pollUntil } from "./support.ts";
-import { ownHome } from "./product-home.ts";
 import { psField } from "@babojubot/process";
 import {
   reportedPid,
@@ -32,10 +29,10 @@ import {
   type Deadline,
 } from "@babojubot/process/test-support";
 import {
+  acquireListener,
   awaitedLater,
   killUnlessGone,
   processAlive,
-  ownedListener,
 } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 
@@ -88,34 +85,9 @@ const owner = testFolders();
 
 // 외부 DB는 시험마다 새로 만든다. 같이 쓰면 앞 시험이 남긴 일(예: 조직 생성의 Lead 깨우기)을 뒤 시험의 서버가 이어받아
 // 그 시험의 결과가 실행 순서에 달린다.
-let external: TestDatabase;
-/**
- * 그 시험의 DB를 쓰는 서버(`startMain`이 띄운 것 모두). DB는 시험의 서버보다 먼저 얻으므로 서버보다 나중에 놓는다. 놓을 때 이 서버들의
- * 끝을 다시 받아, 끄지 못한 서버가 있으면 DB를 닫지 않고 그 실패를 알린다(정리 사슬은 앞 놓기가 실패해도 뒤 놓기를 부른다).
- */
-let databaseUsers: MainProcess[];
+let external: OwnedTestDatabase;
 beforeEach(async () => {
-  const users: MainProcess[] = [];
-  databaseUsers = users;
-  external = await owner.acquire(
-    () => createTestDatabase(),
-    // 서버들의 끝을 다시 받기와 DB 닫기는 소유자가 이 놓기에 준 기한 하나를 나눠 쓴다.
-    async (database, deadline) => {
-      const unended = await attemptEach(
-        users.map(
-          (user) => () =>
-            deadline.within(user.stop(deadline), `server ${user.pid} to end`)
-        )
-      );
-      if (unended.length > 0)
-        throw combinedFailure(
-          unended,
-          "a server using the test database did not end, so the database is not closed"
-        );
-      await deadline.within(database.close(), "the test database to close");
-    },
-    "the test's database"
-  );
+  external = await acquireTestDatabase(owner);
 });
 
 it("starts against an external Postgres URL and leaves that Postgres running on shutdown", async () => {
@@ -157,11 +129,11 @@ it("ignores the parent's server settings that the test did not choose", async ()
 it("lists only this product folder's leftover containers at startup", async () => {
   const child = startMain({ DATABASE_URL: external.url });
   await child.ready();
-  const owner = containerOwner(path.resolve(process.env.BABOJUBOT_HOME!));
+  const label = containerOwner(path.resolve(child.home));
   expect(child.dockerCalls()).toEqual(
     process.platform === "win32"
       ? []
-      : [["ps", "-aq", "--filter", `label=babojubot.owner=${owner}`]]
+      : [["ps", "-aq", "--filter", `label=babojubot.owner=${label}`]]
   );
 });
 
@@ -271,10 +243,10 @@ it.each(stopRequests)(
 
 // HTTP 서버가 시작하지 못하면 그 오류로 실패한다. 뒤이어 DB를 닫다 난 오류는 원래 오류를 덮지 않고 따로 남는다.
 it("ends with the HTTP start error and records the database close failure when both fail", async () => {
-  const { server: taken } = await ownedListener(
-    createServer(),
+  const taken = await acquireListener(
+    owner,
+    () => createServer(),
     { port: 0, host: "127.0.0.1" },
-    (close) => owner.own(close, "the port-taking server"),
     "the port-taking server"
   );
   const { port } = taken.address() as { port: number };
@@ -451,13 +423,15 @@ type MainProcess = ChildProcess & {
    * 기한(정리는 소유자가 준 것, 본문은 `killWaitMs`) 하나를 그 끝의 단계들이 나눠 쓴다.
    */
   stop: (deadline?: Deadline) => Promise<void>;
+  /** 이 서버의 제품 폴더(BABOJUBOT_HOME). */
+  home: string;
   /** 가짜 docker가 받은 명령의 인수. 받은 차례대로다. */
   dockerCalls: () => unknown[];
 };
 
 /**
  * 부모 셸의 서버 설정이 테스트가 고른 환경을 이기지 않게 지운다. 서버가 읽는 설정은 `BABOJUBOT_*`와 아래 이름이다.
- * 목록으로 지우면 서버에 설정이 늘 때마다 빠진다. BABOJUBOT_HOME은 테스트 setup(product-home.ts)이 정한 값을 남긴다.
+ * 목록으로 지우면 서버에 설정이 늘 때마다 빠진다. BABOJUBOT_HOME은 `startMain`이 서버마다 정한다.
  */
 const serverSettings = [
   "DATABASE_URL",
@@ -472,10 +446,7 @@ function inheritedEnv() {
   // Windows는 환경 변수 이름의 대소문자를 가리지 않으므로 대문자로 바꿔 비교한다.
   for (const name of Object.keys(env)) {
     const upper = name.toUpperCase();
-    if (
-      (upper.startsWith("BABOJUBOT_") && upper !== "BABOJUBOT_HOME") ||
-      serverSettings.includes(upper)
-    )
+    if (upper.startsWith("BABOJUBOT_") || serverSettings.includes(upper))
       delete env[name];
   }
   return env;
@@ -494,9 +465,7 @@ function startMain(
     ? ["--import", pathToFileURL(preload).href, main]
     : [main];
   const inherited = inheritedEnv();
-  const home = env.BABOJUBOT_HOME ?? inherited.BABOJUBOT_HOME;
-  if (home === undefined)
-    throw new Error("BABOJUBOT_HOME is not set (test/product-home.ts sets it)");
+  const home = env.BABOJUBOT_HOME ?? testFolder("babojubot-main-home-");
   // 서버는 docker 클라이언트에 자기 환경을 넘기지 않고 Docker 설정 폴더(DOCKER_CONFIG)만 넘긴다. 서버마다 그 폴더를 따로 두어
   // 가짜 docker에 이 서버의 주인 표식을 알리고, 가짜가 받은 명령을 그 폴더에서 읽는다. 폴더는 모든 끝(이 서버 포함)을 확인한 뒤에만
   // 지운다. 끄지 못하면 폴더(가짜가 받은 명령의 기록)를 남기고 그 실패를 알린다.
@@ -509,9 +478,8 @@ function startMain(
     path.join(dockerConfig, "fake-docker.json"),
     JSON.stringify({ owner: containerOwner(path.resolve(home)) })
   );
-  // 서버는 띄우기 전에 소유자에 맡긴다. 정리는 그 끝(`stop`)을 확인한 뒤에야 이 서버가 쓰는 폴더를 지우고, 그 시험의 DB는 이 서버의
-  // 끝을 다시 받은 뒤에 닫는다(`databaseUsers`).
-  const users = databaseUsers;
+  // 서버는 띄우기 전에 소유자에 맡긴다. 정리는 그 끝(`stop`)을 확인한 뒤에야 이 서버가 쓰는 폴더를 지우고, 그 시험의 DB는 이 서버를 끈
+  // 것을 확인한 뒤에만 지운다(소유자 정리).
   const server = owner.acquire(
     () => {
       const child = spawn(process.execPath, args, {
@@ -524,6 +492,7 @@ function startMain(
           BABOJUBOT_FAKE_PROVIDER_SETTINGS: "{}",
           BABOJUBOT_DOCKER_COMMAND: fakeDocker,
           DOCKER_CONFIG: dockerConfig,
+          BABOJUBOT_HOME: home,
           ...env,
         },
         stdio: ipc
@@ -537,6 +506,7 @@ function startMain(
       child.stderr!.on("data", (chunk) => (stderr += chunk));
       child.stdoutText = () => stdout;
       child.stderrText = () => stderr;
+      child.home = home;
       // 시험이 실패하면 그때 이 서버의 종료 상태와 출력 끝을 남긴다. 대기 시한뿐 아니라 이 서버가 있는 모든 실패에서 남는다.
       onTestFailed(() => {
         console.error(
@@ -587,14 +557,11 @@ function startMain(
               `server ${child.pid} did not end`,
               (own) => endServer(child, { group }, own)
             ));
-      users.push(child);
       return child;
     },
     (started, deadline) => started.stop(deadline),
     "the server"
   );
-  // 시험이 제품 폴더를 주지 않은 서버는 파일의 제품 폴더(test/product-home.ts)를 쓴다. 그 폴더는 이 서버의 끝을 확인한 뒤에만 지운다.
-  if (env.BABOJUBOT_HOME === undefined) ownHome(server.stop);
   return server;
 }
 

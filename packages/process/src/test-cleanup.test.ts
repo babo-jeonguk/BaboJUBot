@@ -20,7 +20,7 @@ import {
 } from "./test-cleanup.ts";
 import { GatedListen } from "./gated-listen-support.ts";
 import { drivenTestFolders, testFolders } from "./test-folders.ts";
-import { within } from "./test-support.ts";
+import { outerMarginMs, within } from "./test-support.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { awaitedLater } from "./test-cleanup.ts";
 
@@ -28,6 +28,8 @@ import { awaitedLater } from "./test-cleanup.ts";
 type Signal = string | number | undefined;
 /** 보낸 신호 하나: `[번호, 신호]`. */
 type Sent = [number, Signal];
+/** 옛 소유 도움(`ownedClosable`·`ownedListener`)에 시험이 주는 닫기 상한. 그 닫기를 기다리는 바깥 상한은 이 값에 여유를 더한다. */
+const ownedCloseMs = 5_000;
 // 이 모듈은 신호를 `node:process`의 `kill`로 보낸다. 그 모듈 경계에서 대역하고, 전역 `process.kill`은 바꾸지 않는다(#286).
 const signals = vi.hoisted(() => ({
   /**
@@ -387,8 +389,10 @@ describe("lifelineHolder", () => {
           queueMicrotask(() => (open = false));
           return seen;
         },
-        closed: async () => {
-          await within(exit, 10_000, "the holder program did not end");
+        closed: async (_name: string, ms?: number) => {
+          if (ms === undefined)
+            throw new Error("the holder did not pass its deadline to closed");
+          await within(exit, ms, "the holder program did not end");
         },
       },
       "holder",
@@ -429,11 +433,16 @@ describe("ownedClosable", () => {
         onTestFinished(step);
       },
       net.connect(address.port, "127.0.0.1"),
-      "the test socket"
+      "the test socket",
+      ownedCloseMs
     );
     await within(once(socket, "connect"), 5_000, "the socket did not connect");
     expect(steps).toHaveLength(1);
-    await within(steps[0]!(), 5_000, "the cleanup did not end");
+    await within(
+      steps[0]!(),
+      ownedCloseMs + outerMarginMs,
+      "the cleanup did not end"
+    );
     expect(socket.destroyed).toBe(true);
     expect(socket.closed).toBe(true);
   });
@@ -648,7 +657,8 @@ describe("ownedListener", () => {
         owned.push({ listening: server.listening, close: step });
         onTestFinished(step);
       },
-      "the test listener"
+      "the test listener",
+      { closeMs: ownedCloseMs }
     );
     expect(owned.map(({ listening }) => listening)).toEqual([false]);
     expect(server.listening).toBe(true);
@@ -668,7 +678,11 @@ describe("ownedListener", () => {
       if (!isDisconnect(error)) throw error;
     });
     await within(accepted, 5_000, "the listener did not take the connection");
-    await within(owned[0]!.close(), 5_000, "the owner's close did not end");
+    await within(
+      owned[0]!.close(),
+      ownedCloseMs + outerMarginMs,
+      "the owner's close did not end"
+    );
     expect(server.listening).toBe(false);
     await within(closed, 5_000, "the client was not cut");
     // 시험이 이미 닫았으면 맡긴 닫기는 닫을 것이 없다.
@@ -693,11 +707,16 @@ describe("ownedListener", () => {
           closes.push(step);
           onTestFinished(step);
         },
-        "the second listener"
+        "the second listener",
+        { closeMs: ownedCloseMs }
       )
     ).rejects.toMatchObject({ code: "EADDRINUSE" });
     expect(closes).toHaveLength(1);
-    await within(closes[0]!(), 5_000, "the close did not end");
+    await within(
+      closes[0]!(),
+      ownedCloseMs + outerMarginMs,
+      "the close did not end"
+    );
   });
 
   // 맡긴 닫기가 듣기 시도가 끝나기 전에 불리면 "닫을 것 없음"으로 이행했고, 그 뒤 듣기가 끝난 서버는 아무도 닫지 않았다
@@ -712,14 +731,19 @@ describe("ownedListener", () => {
         closes.push(step);
         onTestFinished(step);
       },
-      "the gated listener"
+      "the gated listener",
+      { closeMs: ownedCloseMs }
     );
     const order: string[] = [];
     server.once("listening", () => order.push("listening"));
     const closing = awaitedLater(closes[0]!().then(() => order.push("closed")));
     server.open();
     await within(listening, 5_000, "the gated listener did not listen");
-    await within(closing, 5_000, "the owner's close did not end");
+    await within(
+      closing,
+      ownedCloseMs + outerMarginMs,
+      "the owner's close did not end"
+    );
     expect(order).toEqual(["listening", "closed"]);
     expect(server.listening).toBe(false);
   });
@@ -742,14 +766,18 @@ describe("ownedListener", () => {
         { port, host: "127.0.0.1" },
         (step) => closes.push(step),
         "the late listener",
-        { listenMs: 50 }
+        { listenMs: 50, closeMs: ownedCloseMs }
       )
     ).rejects.toMatchObject({
       message: "the late listener did not start listening within 50 ms",
     });
     server.open();
     await expect(
-      within(closes[0]!(), 5_000, "the owner's close did not end")
+      within(
+        closes[0]!(),
+        ownedCloseMs + outerMarginMs,
+        "the owner's close did not end"
+      )
     ).rejects.toMatchObject({ code: "EADDRINUSE" });
   });
 

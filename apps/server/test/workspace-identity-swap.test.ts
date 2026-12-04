@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  createTestDatabase,
+  acquireTestDatabase,
   insertLegacyOrganization,
 } from "@babojubot/db/testing";
 import { describe, expect, it, vi } from "vitest";
@@ -54,27 +54,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
  */
 const owner = testFolders();
 
+/** 준비 하나가 끝나기를 기다리는 상한. 막힌 준비는 이 안에 끝나지 않으면 무엇을 기다렸는지 밝혀 실패한다. */
+const preparationMs = 10_000;
+
 const markOf = (organizationId: string, padding = 0) =>
   JSON.stringify({ version: 1, organizationId }) + " ".repeat(padding);
 
 /** 표식을 둘 조직 폴더가 있는, 아직 표식 기록이 없는 조직 하나. */
 async function organization() {
-  /** 이 DB를 쓰는 준비(시작한 획득). DB 놓기가 그 끝을 다시 받는다. */
-  const preparations: Promise<unknown>[] = [];
   // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
-  const database = await owner.acquire(
-    () => createTestDatabase(),
-    // 이 DB를 쓰는 준비들의 끝을 다시 받은 뒤에만 닫는다(DB 닫기는 DB를 지운다). 끝 받기와 닫기는 소유자가 이 놓기에 준 기한 하나를
-    // 나눠 쓰고, 끝을 확인하지 못하면 닫지 않고(DB를 남기고) 실패한다(정리 사슬은 준비의 확인이 실패해도 이 놓기를 부른다).
-    async (opened, deadline) => {
-      await deadline.within(
-        Promise.allSettled(preparations),
-        "the preparations using the database to end"
-      );
-      await deadline.within(opened.close(), "the test database to close");
-    },
-    "the organization's database"
-  );
+  const database = await acquireTestDatabase(owner);
   const root = await owner.make("identity-swap-");
   // 시험이 거는 쓰기 결함은 그것을 쓰는 준비가 끝난 것을 확인한 뒤에 끈다(끄기를 준비보다 먼저 맡긴다). 바꿔치기 무장의 끝은 같은
   // 소유자가 정리의 첫 동기 단계에서 정한다(`armSwap(owner, …)`).
@@ -97,10 +86,9 @@ async function organization() {
         "ends by itself",
         "preparing the organization folder"
       );
-      preparations.push(preparing);
       return owner.within(
         preparing,
-        10_000,
+        preparationMs,
         "preparing the organization folder did not finish"
       );
     },
