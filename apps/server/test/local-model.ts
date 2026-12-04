@@ -1,7 +1,8 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { answering } from "@babojubot/runtime/testing";
-import { ownedListener } from "@babojubot/process/test-cleanup";
+import { acquireListener } from "@babojubot/process/test-cleanup";
+import { eventuallyMs } from "./support.ts";
 
 /**
  * 실제 OpenCode가 부르는 OpenAI 호환 가짜 모델(#147). 받은 요청 본문을 모두 남기고, 계정·실제 모델 없이 답한다.
@@ -57,10 +58,10 @@ export const refusedPattern = String.raw`"^[^\\0]*$"`;
 export type ModelToolCall = { id: string; name: string; arguments: unknown };
 
 /**
- * 로컬 가짜 모델 서버를 띄운다. listener의 닫기는 띄운 직후 `own`(그 서버를 소유하는 정리)에 맡긴다(`ownedListener`).
+ * 로컬 가짜 모델 서버를 띄운다. 듣기 시도부터 닫힘까지 소유자가 얻는다(`acquireListener`). 시험이 끝나면 소유자가 받은 연결을 끊고 닫는다.
  */
 export async function startLocalModel(
-  own: (close: () => Promise<void>) => void
+  owner: Parameters<typeof acquireListener>[0]
 ) {
   const requests: ModelRequest[] = [];
   /**
@@ -186,11 +187,12 @@ export async function startLocalModel(
       res.end("data: [DONE]\n\n");
     })
   );
-  await ownedListener(
-    server,
+  await acquireListener(
+    owner,
+    () => server,
     { port: 0, host: "127.0.0.1" },
-    own,
-    "the local model server"
+    "the local model server",
+    { listenMs: eventuallyMs }
   );
   const { port } = server.address() as AddressInfo;
   return {

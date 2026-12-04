@@ -3,10 +3,9 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   LaunchRefused,
   claimLiveRun,
@@ -38,22 +37,31 @@ import {
   scrubEnvironment,
 } from "../../../scripts/live/chaos-server.mjs";
 import { attemptAll } from "@babojubot/contracts";
-import { removeFolder } from "@babojubot/process/remove-folder";
 import { runCommand } from "@babojubot/process";
-import { openLifelines } from "@babojubot/process/lifelines";
-import { testFolders } from "@babojubot/process/testing";
-import { within } from "@babojubot/process/test-support";
+import { acquireLifelines } from "@babojubot/process/lifelines";
+import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import {
+  outerMarginMs,
+  treeStopMs,
+  within,
+} from "@babojubot/process/test-support";
 import {
   awaitedLater,
-  folderCleanup,
+  folderRemoveMs,
   lifelineHolder,
-  withCleanup,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
+import { embeddedReleaseMs, embeddedStartWaitMs } from "@babojubot/db/testing";
+
+/** 이 파일의 시험 자원(폴더·lifelines·프로세스·장면 서버) 소유자. 시험마다 정리한다. */
+const owner = testFolders();
 
 const ids = scenes.map((s) => s.id);
 const launchAll = { scenes: ids, maxLiveRuns: 24 };
 const sceneById = (id) => scenes.find((s) => s.id === id);
+
+/** 장면 홈의 Postgres가 남았는지 묻는 `pgrep`의 상한. */
+const postgresCheckMs = 10_000;
 
 /**
  * 이 홈의 내장 Postgres 프로세스가 남았는지. pgrep은 찾았으면 0, 찾은 것이 없으면 1로 끝난다. 그 밖의 끝남(다른 종료 코드, 시한에
@@ -62,7 +70,7 @@ const sceneById = (id) => scenes.find((s) => s.id === id);
  */
 const postgresAlive = async (home) => {
   const result = await runCommand("pgrep", ["-f", `${home}/postgres`], {
-    limitMs: 10_000,
+    limitMs: postgresCheckMs,
     maxOutputBytes: 64 * 1024,
   });
   if (!result.killed && result.code === 0) return true;
@@ -73,58 +81,48 @@ const postgresAlive = async (home) => {
 };
 
 /**
- * 장면 서버의 정리를 `defer`에 독립인 두 단계로 맡기고, 서버의 정리(`dispose`)를 맡기는 함수를 돌려준다. 등록 역순으로 1 → 2가 돈다.
- * 1. 폴더 정리(`folderCleanup`): 맡긴 dispose의 끝(서버의 끝, dispose가 확인)만 기다린 뒤 harness 폴더를 지운다. 홈의 결과로 막지
- *    않는다: dispose는 홈 지우기를 확인하지 못해도 거절하지 않고 그 끝(`home`)을 돌려주므로, 그것을 이 단계의 실패로 하면 서버가
- *    끝났는데도 harness 폴더를 남긴다.
- * 2. 홈 결과 확인(`sceneHomeEnded`): dispose가 돌려준 홈의 끝과 남은 Postgres를 본다. 본문이나 1이 실패한 길에서도 돈다(그 확인을
- *    `withCleanup` 뒤 본문에 두면 그 길에서 돌지 않았다, #286 PR #300 외부 리뷰 2회차 STD-3).
- * @param {(step: () => unknown) => void} defer
- * @param {() => Promise<unknown>} removeHarness
- * @returns {(home: string, dispose: () => Promise<{ home: FolderEnd }>) => void}
+ * 마이그레이션 몫. 셀 수 없음: 제품은 DB를 열 때 마이그레이션을 시한 없이 돌린다. 덮는 것: 이미 마이그레이션된 DB의 확인(같은 컴퓨터
+ * 연결이라 곧 끝난다).
  */
-function sceneServerCleanup(defer, removeHarness) {
-  /** @type {SceneDisposal} */
-  let disposal = { state: "unowned" };
-  defer(() => sceneHomeEnded(disposal));
-  const folder = folderCleanup(removeHarness);
-  defer(folder.cleanUp);
-  return (home, dispose) =>
-    folder.own(async () => {
-      disposal = { state: "disposing" };
-      try {
-        const { home: end } = await dispose();
-        disposal = { state: "ended", home, end };
-      } catch (error) {
-        disposal = { state: "rejected" };
-        throw error;
-      }
-    });
-}
+const migrationAllowanceMs = 30_000;
+
+/**
+ * 장면 서버 정리(`dispose`, `scripts/live/chaos-server.mjs`)를 기다리는 놓기 기한. 이 파일의 장면 서버는 중단된 시작 하나만 띄우고 그
+ * 시작이 대표를 이미 끝냈으므로 서버 정지는 바로 돌아온다. 나머지는 dispose가 쓰는 상한의 이름으로 센다: 남은 영구 DB를 제품 경로로 열기
+ * (`embeddedStartWaitMs`: 남은 Postgres 멈추기와 `pg_ctl start`) + 마이그레이션 몫 + 닫기(`embeddedReleaseMs(true)`) + 띄운 트리 하나
+ * 끄기(`treeStopMs`) + 홈 지우기(`removeEndedFolder`의 기본 `folderRemoveMs`) + 홈 확인(`postgresCheckMs`) + 여유. 남은 프로바이더 기록
+ * 정리는 가짜 연결이라 기록이 없어 세지 않는다. 넘기면 끝을 확인하지 못한 것으로 실패하고 폴더를 남긴다(fail closed).
+ */
+const sceneServerReleaseMs =
+  embeddedStartWaitMs +
+  migrationAllowanceMs +
+  embeddedReleaseMs(true) +
+  treeStopMs +
+  folderRemoveMs +
+  postgresCheckMs +
+  outerMarginMs;
 
 /**
  * @typedef {import("../../../scripts/live/chaos-server.mjs").FolderEnd} FolderEnd
- * @typedef {{ state: "unowned" } | { state: "disposing" } | { state: "rejected" } | { state: "ended", home: string, end: FolderEnd }} SceneDisposal
  */
 
 /**
- * 장면 서버 정리가 끝난 뒤의 홈 확인. dispose가 이행했으면 서로 기대지 않는 두 확인을 모두 한다(`attemptAll`): 홈의 끝이 지움이고
- * 실제로 없는가, 그 홈의 Postgres가 남지 않았는가. dispose를 맡기지 않았으면(서버를 만들기 전에 본문이 실패) 볼 것이 없고, dispose
- * 자체가 거절했으면 그 실패는 폴더 정리가 이미 알렸으므로 새 실패를 만들지 않는다. dispose가 끝나지 않은 채 여기 닿으면(폴더 정리가
- * dispose를 상한 안에서 기다리므로 닿을 길이 없다) 끝을 모르는 것으로 실패한다.
- * @param {SceneDisposal} disposal
+ * 장면 서버를 소유자가 얻는다(`create`는 서버를 만들기만 하고 띄우지 않는다). 놓기는 서버 정리(`dispose`)를 기한 안에서 기다린 뒤 dispose가
+ * 돌려준 홈의 끝과 그 홈의 Postgres를 함께 본다(`attemptAll`). dispose가 거절하거나 홈을 지웠다고 확인하지 못하면 놓기가 실패하고, 소유자는
+ * 폴더(harness 폴더 포함)를 하나도 지우지 않는다. 본문이 실패해도 놓기는 돈다(#286 PR #300 외부 리뷰 2회차 STD-3의 요구를 소유자가 맡는다).
+ * @template {{ dispose: () => Promise<{ home: FolderEnd }> }} S
+ * @param {Pick<ReturnType<typeof testFolders>, "acquire">} by 장면 서버를 얻는 소유자
+ * @param {string} home
+ * @param {() => S} create
  */
-async function sceneHomeEnded(disposal) {
-  switch (disposal.state) {
-    case "unowned":
-    case "rejected":
-      return;
-    case "disposing":
-      throw new Error(
-        "the scene server's dispose had not ended when its home was checked"
+function acquireSceneServer(by, home, create) {
+  return by.acquire(
+    async () => create(),
+    async (server, deadline) => {
+      const { home: end } = await deadline.within(
+        server.dispose(),
+        "disposing the scene server"
       );
-    case "ended": {
-      const { home, end } = disposal;
       await attemptAll([
         () => {
           if (!folderOutcome(end).removed)
@@ -143,14 +141,10 @@ async function sceneHomeEnded(disposal) {
             );
         },
       ]);
-      return;
-    }
-    default: {
-      /** @type {never} */
-      const unknown = disposal;
-      throw new Error(`unknown scene disposal ${JSON.stringify(unknown)}`);
-    }
-  }
+    },
+    "the scene server",
+    { releaseMs: sceneServerReleaseMs }
+  );
 }
 
 describe("chaos harness launch", () => {
@@ -232,9 +226,8 @@ describe("chaos harness budget gate", () => {
    * @param {{ status: string, reason: string | null }} [readiness]
    */
   async function gated(budget, readiness = { status: "ready", reason: null }) {
-    const dir = await mkdtemp(path.join(tmpdir(), "chaos-gate-"));
-    // 시험이 중간에 실패해도 지운다.
-    onTestFinished(() => removeFolder(dir));
+    const dir = await owner.make("chaos-gate-");
+    // 소유자가 시험 끝에 지운다(중간에 실패해도).
     const files = {
       ledgerFile: path.join(dir, "ledger.jsonl"),
       budgetFile: path.join(dir, "budget.json"),
@@ -368,9 +361,8 @@ describe("chaos harness budget gate", () => {
   it("ends a run cancelled during the free-model check as cancelled, not as a refusal", async () => {
     // 서버 재시작 장면은 다시 대기한 깨우기를 받은 실행을 확인하자마자 중단한다. 그 중단이 준비 확인 중에 오면
     // 확인은 실패로 돌아오지만, 그것은 비용 경계의 거절이 아니라 시작 전 취소다.
-    const dir = await mkdtemp(path.join(tmpdir(), "chaos-gate-"));
-    // 시험이 중간에 실패해도 지운다.
-    onTestFinished(() => removeFolder(dir));
+    const dir = await owner.make("chaos-gate-");
+    // 소유자가 시험 끝에 지운다(중간에 실패해도).
     const files = {
       ledgerFile: path.join(dir, "ledger.jsonl"),
       budgetFile: path.join(dir, "budget.json"),
@@ -636,8 +628,7 @@ describe("chaos harness evidence", () => {
   });
 
   it("writes the evidence file readable by the owner only", async () => {
-    const parent = await mkdtemp(path.join(tmpdir(), "chaos-evidence-"));
-    onTestFinished(() => removeFolder(parent));
+    const parent = await owner.make("chaos-evidence-");
     const dir = path.join(parent, "run");
     const { file } = await writeEvidence(dir, { outcome: "passed" }, new Set());
     expect(statSync(dir).mode & 0o777).toBe(0o700);
@@ -872,18 +863,16 @@ describe("chaos harness on a fake connection", () => {
     // 구성원은 연결을 쥐고 돈다. 정리는 그 연결이 열려 있음을 본 직후에만 그 번호로 끄고, 끝은 연결의 닫힘으로 본다(`lifelineHolder`).
     // 대표가 거두어진 뒤의 그룹 번호로는 신호하지 않는다. 구성원이 끝난 뒤에는 그 번호가 다른 그룹에 쓰였을 수 있다(#286).
     // 대표와 구성원은 띄우기 전에 정리에 맡긴다: 대표는 아직 돌면 끄고 닫힘을 기다리며(`ownChild`가 띄우는 함수를 받음), 구성원은 `lifelineHolder`로 끈다.
-    // 둘이 끝난 뒤에만 구성원의 번호 파일 폴더를 지우고, 연결 서버는 그 뒤에 닫는다(정리는 등록 역순).
-    const lifelines = await openLifelines();
-    onTestFinished(() => lifelines.close());
-    const folders = testFolders((cleanup) => onTestFinished(cleanup));
-    const memberFolder = await folders.make("chaos-member-");
+    // 둘이 끝난 뒤에만 구성원의 번호 파일 폴더를 지우고, 연결 서버는 그 뒤에 닫는다(소유자는 늦게 얻은 것부터 놓는다).
+    const lifelines = await acquireLifelines(owner);
+    const memberFolder = await owner.make("chaos-member-");
     const member = lifelineHolder(
       lifelines,
       "member",
       path.join(memberFolder, "pid")
     );
-    folders.own(member.end, "the group member");
-    const leader = folders.ownChild(() =>
+    owner.own(member.end, "the group member");
+    const leader = owner.ownChild(() =>
       spawn(
         process.execPath,
         [
@@ -897,12 +886,8 @@ describe("chaos harness on a fake connection", () => {
     const group = leader.pid;
     if (group === undefined) throw new Error("the leader did not start");
     await lifelines.connected("member");
-    /** @type {string | undefined} */
     let home;
-    // 남은 구성원은 시험의 작업 폴더에서 돌고 출력도 받지 않아 홈의 파일을 쥐지 않는다. 그래서 그 끝과 따로 홈을 지운다.
-    onTestFinished(async () => {
-      if (home) await removeFolderWithin(home);
-    });
+    // 남은 구성원은 시험의 작업 폴더에서 돌고 출력도 받지 않아 홈의 파일을 쥐지 않는다. 홈은 얻는 즉시 소유자가 맡아, 구성원을 끈 뒤 지운다.
     const planted = {
       id: "a",
       title: "남은 프로세스",
@@ -911,6 +896,7 @@ describe("chaos harness on a fake connection", () => {
       async run(ctx) {
         const sceneHome = ctx.home;
         home = sceneHome;
+        await owner.adopt(sceneHome);
         const dir = path.join(sceneHome, "providers/opencode/processes");
         await mkdir(dir, { recursive: true });
         await writeFile(
@@ -948,150 +934,87 @@ describe("chaos harness on a fake connection", () => {
     ).toBe(true);
   }, 120_000);
 
-  /**
-   * 장면 서버 정리(`dispose`)를 기다리는 시한. 이 시험에서는 중단된 시작이 대표를 이미 끝냈으므로 서버 정지는 바로 돌아오고, 정리는 남은
-   * DB를 제품 경로로 다시 열고 닫은 뒤 서버 트리를 끈다(`scripts/live/chaos-server.mjs` `dispose`). 시한은 그 길의 큰 단계 상한을 더한 값이다
-   * (`packages/db/src/embedded.ts`, `packages/process/src/supervised.ts`): 남은 Postgres 멈추기 10초 + 시작 60초 + 닫기 30초에 `pg_ctl`마다
-   * 여유 15초씩(`leftoverStopSeconds`·`startSeconds`·`stopSeconds`·`pgCtlMarginMs`), 그리고 트리 정지(유예 2초 + 감독 실행기 정지 20초
-   * `supervisorStopLimitMs` + 끝 확인 10초 `endLimitMs`). 모든 단계의 보장은 아니다: 여러 번 도는 상태 확인(`pg_ctl status` 15초씩),
-   * 남은 프로바이더 기록 정리, 상한이 없는 단계(마이그레이션)와 홈 지우기(`removeFolderWithin` 10초)는 더하지 않았다. 넘기면 끝을 확인하지 못한 것으로 실패하고
-   * 폴더를 남긴다(fail closed).
-   */
-  const disposeMs =
-    10_000 +
-    15_000 +
-    (60_000 + 15_000) +
-    (30_000 + 15_000) +
-    2_000 +
-    20_000 +
-    10_000;
   it(
     "stops waiting for a server start when the scene is aborted",
     async () => {
-      // 실패해도 띄운 서버·DB·홈을 남기지 않는다. 폴더는 만든 직후 정리에 맡기고, 서버를 끈 뒤에 지운다. 홈은 서버 정리(`dispose`)가
-      // 서버를 끈 뒤 지운다(확인하지 못한 기록이 남으면 사람이 보도록 남긴다). 그래서 홈을 만든 직후 서버를 만들어 그 정리를 맡긴다.
-      await withCleanup(async (defer) => {
-        const harnessDir = await mkdtemp(path.join(tmpdir(), "chaos-abort-"));
-        const ownServer = sceneServerCleanup(defer, () =>
-          removeFolderWithin(harnessDir)
-        );
-        const home = await mkdtemp(path.join(tmpdir(), "chaos-abort-home-"));
-        const server = chaosServer({
+      // 홈과 harness 폴더는 소유자가 만들어 맡고, 장면 서버는 그 뒤에 얻는다. 정리는 서버를 정리(`dispose`: 서버를 끄고 홈을 지움)하고 그
+      // 결과를 본 뒤, 모두 확인했을 때만 폴더를 지운다.
+      const harnessDir = await owner.make("chaos-abort-");
+      const home = await owner.make("chaos-abort-home-");
+      const server = await acquireSceneServer(owner, home, () =>
+        chaosServer({
           home,
           harnessDir,
           connection: "fake-live",
           database: "persistent",
-        });
-        // 홈의 끝과 남은 Postgres는 정리 단계(`sceneServerCleanup`)가 본다. 본문이나 harness 정리가 실패해도 돈다.
-        ownServer(home, () =>
-          within(server.dispose(), disposeMs, "disposing the scene server")
-        );
-        // 서버 프로그램을 띄워 준비를 기다리기 시작한 뒤(시작 횟수가 는 뒤) 중단한다. 멈춘 이유는 시작 실패가 아니라 그 중단의
-        // 이유 그대로다. 시작 대기(180s)까지 갔다면 시작 실패("not ready in time")로 끝나므로 이유가 다르다.
-        const scene = new AbortController();
-        const starting = awaitedLater(server.start(scene.signal));
-        await vi.waitUntil(() => server.starts === 1, {
-          timeout: 30_000,
-          interval: 10,
-        });
-        const reason = new Error("scene aborted");
-        scene.abort(reason);
-        await expect(starting).rejects.toBe(reason);
-        expect(server.running).toBe(false);
+        })
+      );
+      // 서버 프로그램을 띄워 준비를 기다리기 시작한 뒤(시작 횟수가 는 뒤) 중단한다. 멈춘 이유는 시작 실패가 아니라 그 중단의
+      // 이유 그대로다. 시작 대기(180s)까지 갔다면 시작 실패("not ready in time")로 끝나므로 이유가 다르다.
+      const scene = new AbortController();
+      const starting = awaitedLater(server.start(scene.signal));
+      await vi.waitUntil(() => server.starts === 1, {
+        timeout: 30_000,
+        interval: 10,
       });
-      // 시험 시한은 본문과 정리의 상한을 더한 값이다: 시작 대기 확인 30초(위 `waitUntil`) + 중단된 시작의 끝 확인 30초(`chaos-server.mjs`
-      // `kill`) + 정리 `disposeMs` + Postgres 확인 10초(`postgresAlive`의 `limitMs`).
+      const reason = new Error("scene aborted");
+      scene.abort(reason);
+      await expect(starting).rejects.toBe(reason);
+      expect(server.running).toBe(false);
     },
-    30_000 + 30_000 + disposeMs + 10_000
+    // 시험 시한은 본문의 보고하는 시한 합이다: 시작 대기 확인 30초(위 `waitUntil`) + 중단된 시작의 끝 확인 30초(`chaos-server.mjs` `kill`) +
+    // 여유. 장면 서버 정리는 소유자의 놓기 기한(`sceneServerReleaseMs`)이 따로 보고한다(정리 hook에는 러너 시한이 없다).
+    30_000 + 30_000 + outerMarginMs
   );
 });
 
-// 장면 서버 정리가 돌려준 홈의 끝은 정리 단계가 확인한다(#286 PR #300 외부 리뷰 2회차 STD-3). dispose는 홈 지우기를 확인하지 못해도
-// 거절하지 않고 `home: "unconfirmed"`를 돌려주므로, 그 확인을 `withCleanup` 뒤 본문에 두면 본문이나 다른 정리가 실패한 길에서 돌지
-// 않았다. 실제 서버 없이 가짜 dispose·harness 지우기로 본다. 홈은 이 시험이 소유한 임시 폴더다(이 시험은 `withCleanup`의 거절을
-// 단언하므로 그 정리는 바깥 `onTestFinished`에 둔다).
+// 장면 서버 놓기(`acquireSceneServer`)의 계약. dispose는 홈 지우기를 확인하지 못해도 거절하지 않고 `home: "unconfirmed"`를 돌려주므로
+// 놓기가 그 끝을 보고 실패해야 한다(#286 PR #300 외부 리뷰 2회차 STD-3). 실제 서버 없이 가짜 dispose로 본다. 정리를 시험이 부르는
+// 소유자(`drivenTestFolders`)로 그 실패와 남긴 폴더를 보고, 남긴 폴더는 파일 소유자가 넘겨받아 지운다. 본문의 실패와 정리의 실패는
+// 러너가 따로 알리므로(소유자의 정리는 본문과 따로 돈다) 둘을 묶는 옛 시험은 두지 않는다.
 describe("scene server cleanup", () => {
-  const ownedHome = async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "chaos-cleanup-home-"));
-    onTestFinished(() => removeFolderWithin(home));
-    return home;
+  /** 시험이 정리를 부르는 소유자와 그 harness 폴더·홈. */
+  const drivenScene = async () => {
+    const driven = drivenTestFolders();
+    const harnessDir = await driven.make("chaos-cleanup-harness-");
+    const home = await driven.make("chaos-cleanup-home-");
+    return { driven, harnessDir, home };
   };
-  /** 정리가 홈을 지우지 않았다고 알리는 실패. */
-  const homeNotRemoved = (home, end) =>
-    new Error(`the scene server did not remove its home ${home} (${end})`);
-  /** `withCleanup`의 거절(이행하면 `undefined`). */
-  const failureOf = (cleaning) =>
-    cleaning.then(
-      () => undefined,
-      (error) => error
-    );
 
-  it("reports both the body's failure and a home whose removal was not confirmed", async () => {
-    const home = await ownedHome();
-    const removeHarness = vi.fn(async () => {});
-    const bodyFailure = new Error("the scene failed");
-    const failure = await failureOf(
-      withCleanup(async (defer) => {
-        const ownServer = sceneServerCleanup(defer, removeHarness);
-        ownServer(home, async () => ({ home: "unconfirmed" }));
-        throw bodyFailure;
-      })
+  it("fails the cleanup and keeps the folders when the scene server did not confirm its home's removal", async () => {
+    const { driven, harnessDir, home } = await drivenScene();
+    await acquireSceneServer(driven, home, () => ({
+      dispose: async () => ({ home: /** @type {FolderEnd} */ ("unconfirmed") }),
+    }));
+    await expect(driven.cleanup()).rejects.toThrow(
+      `the scene server did not remove its home ${home} (unconfirmed)`
     );
-    expect(failure).toBeInstanceOf(AggregateError);
-    expect(failure.errors).toEqual([
-      bodyFailure,
-      homeNotRemoved(home, "unconfirmed"),
-    ]);
-    expect(failure.errors[0]).toBe(bodyFailure);
-    expect(removeHarness).toHaveBeenCalledTimes(1);
+    expect(existsSync(harnessDir)).toBe(true);
+    await owner.adopt(harnessDir);
+    await owner.adopt(home);
   });
 
-  it("reports both a failed harness removal and a home whose removal was not confirmed", async () => {
-    const home = await ownedHome();
-    const harnessFailure = new Error("the harness folder was not removed");
-    const removeHarness = vi.fn(async () => {
-      throw harnessFailure;
-    });
-    const failure = await failureOf(
-      withCleanup(async (defer) => {
-        const ownServer = sceneServerCleanup(defer, removeHarness);
-        ownServer(home, async () => ({ home: "unconfirmed" }));
-      })
-    );
-    expect(failure).toBeInstanceOf(AggregateError);
-    expect(failure.errors).toEqual([
-      harnessFailure,
-      homeNotRemoved(home, "unconfirmed"),
-    ]);
-    expect(failure.errors[0]).toBe(harnessFailure);
-  });
-
-  it("removes the harness folder once the server's end is confirmed, even when the home's removal was not", async () => {
-    const home = await ownedHome();
-    const removeHarness = vi.fn(async () => {});
-    const failure = await failureOf(
-      withCleanup(async (defer) => {
-        const ownServer = sceneServerCleanup(defer, removeHarness);
-        ownServer(home, async () => ({ home: "unconfirmed" }));
-      })
-    );
-    expect(failure).toEqual(homeNotRemoved(home, "unconfirmed"));
-    expect(removeHarness).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the harness folder and adds no failure of its own when dispose itself fails", async () => {
-    const home = await ownedHome();
-    const removeHarness = vi.fn(async () => {});
+  it("fails the cleanup with the dispose failure and keeps the folders when dispose itself fails", async () => {
+    const { driven, harnessDir, home } = await drivenScene();
     const disposeFailure = new Error("the scene server did not stop");
-    const failure = await failureOf(
-      withCleanup(async (defer) => {
-        const ownServer = sceneServerCleanup(defer, removeHarness);
-        ownServer(home, async () => {
-          throw disposeFailure;
-        });
-      })
-    );
-    expect(failure).toBe(disposeFailure);
-    expect(removeHarness).not.toHaveBeenCalled();
+    await acquireSceneServer(driven, home, () => ({
+      dispose: () => Promise.reject(disposeFailure),
+    }));
+    await expect(driven.cleanup()).rejects.toBe(disposeFailure);
+    expect(existsSync(harnessDir)).toBe(true);
+    await owner.adopt(harnessDir);
+    await owner.adopt(home);
+  });
+
+  it("removes the folders once the scene server removed its home", async () => {
+    const { driven, harnessDir, home } = await drivenScene();
+    await acquireSceneServer(driven, home, () => ({
+      dispose: async () => {
+        await removeFolderWithin(home);
+        return { home: /** @type {FolderEnd} */ ("removed") };
+      },
+    }));
+    await driven.cleanup();
+    expect(existsSync(harnessDir)).toBe(false);
   });
 });

@@ -1,9 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import path from "node:path";
 import {
-  attemptAll,
   conversationPageSchema,
   organizationDetailSchema,
   runSummaryListSchema,
@@ -26,15 +24,13 @@ import {
   type ModelRequest,
 } from "./local-model.ts";
 import {
-  startTestServer,
-  type TestServer,
-  ownStart,
-  helperStartEnded,
+  eventuallyMs,
+  serveTest,
+  serveTestMs,
+  workspaceFolderMs,
+  type ServedTest,
 } from "./support.ts";
-import {
-  folderCleanup,
-  removeFolderWithin,
-} from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 import { hasErrorCode } from "@babojubot/contracts";
 
 // #147: 실제 OpenCode CLI + 이 컴퓨터의 가짜 모델로, 조직 도구 MCP → OpenCode가 모델에 보내는 도구 정의 → 실행 시도 종료·저장·API까지를 본다.
@@ -90,23 +86,24 @@ const userText = (request: ModelRequest) =>
 describe.skipIf(!program)(
   "real OpenCode CLI with a local fake model (#147)",
   () => {
-    let t: TestServer;
+    /** 이 describe의 시험 자원(모델 서버·OpenCode dataDir·시험 서버) 소유자. 모든 시험이 끝난 뒤 늦게 얻은 것부터 놓는다: 서버(OpenCode를 띄움)를 끈 뒤에 dataDir를 지우고 모델 서버를 닫는다. */
+    const owner = testFolders(afterAll);
+    let t: ServedTest;
     let model: Awaited<ReturnType<typeof startLocalModel>>;
-    /** 모델 서버의 닫기. 아래 afterAll의 한 단계가 서버·폴더 정리 뒤에 부른다. */
-    let closeModel: (() => Promise<void>) | undefined;
-    let folder: ReturnType<typeof folderCleanup> | undefined;
     const agents = scriptedAgents();
     const { get, researching, create, say } = serverHelpers(() => t);
-    beforeAll(async () => {
-      model = await startLocalModel((close) => (closeModel = close));
-      const dataDir = await mkdtemp(path.join(tmpdir(), "opencode-real-"));
-      // OpenCode가 아직 쓰는 dataDir는 서버가 닫힌 뒤에만 지운다.
-      folder = folderCleanup(() => removeFolderWithin(dataDir));
-      const [fake] = createFakeProviders(1, { adapter: () => agents.runtime });
-      // 시험 서버(OpenCode를 띄움)는 시작하는 즉시 폴더 정리가 소유한다. 넘기기 전에 실패하면 helper가 자기 정리를 마쳤을 때만 끝으로 본다.
-      t = await ownStart(
-        folder.own,
-        startTestServer({
+    beforeAll(
+      async () => {
+        model = await startLocalModel(owner);
+        const dataDir = await owner.within(
+          owner.make("opencode-real-"),
+          workspaceFolderMs,
+          "the OpenCode data folder was not made"
+        );
+        const [fake] = createFakeProviders(1, {
+          adapter: () => agents.runtime,
+        });
+        t = await serveTest(owner, {
           providers: [
             fake!,
             createOpenCodeProvider({
@@ -119,19 +116,10 @@ describe.skipIf(!program)(
               ],
             }),
           ],
-        }),
-        "the test server",
-        helperStartEnded
-      ).started;
-    });
-    // 모델 서버는 그것을 부르는 OpenCode(서버가 띄움)가 끝난 뒤에만 닫는다. 서버·폴더 정리가 실패하면 닫지 않고 그 실패를 알린다.
-    afterAll(() =>
-      attemptAll([
-        async () => {
-          await folder?.cleanUp();
-          await closeModel?.();
-        },
-      ])
+        });
+      },
+      // 준비의 시한: 모델 서버 듣기(eventuallyMs) + dataDir 만들기 + 시험 서버(serveTestMs, 여유 포함).
+      eventuallyMs + workspaceFolderMs + serveTestMs
     );
 
     const useOpenCode = async (orgId: string, agentId: string) => {
