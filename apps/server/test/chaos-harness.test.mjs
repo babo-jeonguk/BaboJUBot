@@ -16,6 +16,7 @@ import {
   writeBudget,
 } from "../../../scripts/live/chaos-budget.mjs";
 import {
+  chaosTestRun,
   exitCodeOf,
   runChaos,
   sanitizeEvidence,
@@ -37,13 +38,14 @@ import {
   scrubEnvironment,
 } from "../../../scripts/live/chaos-server.mjs";
 import { attemptAll } from "@babojubot/contracts";
-import { runCommand } from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import {
   outerMarginMs,
+  preparingProcessMs,
   treeStopMs,
   within,
+  withinDeadline,
 } from "@babojubot/process/test-support";
 import {
   awaitedLater,
@@ -51,7 +53,16 @@ import {
   lifelineHolder,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
-import { embeddedReleaseMs, embeddedStartWaitMs } from "@babojubot/db/testing";
+import {
+  confirmPostgresEnded,
+  embeddedReleaseMs,
+  embeddedStartWaitMs,
+  ephemeralClusterWaitMs,
+  postgresEndConfirmMs,
+  testRunFolder,
+} from "@babojubot/db/testing";
+import { recordRecoveryMs } from "@babojubot/runtime/testing";
+import { nodeLoadMs, serverStartMs } from "./support.ts";
 
 /** 이 파일의 시험 자원(폴더·lifelines·프로세스·장면 서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
@@ -60,25 +71,14 @@ const ids = scenes.map((s) => s.id);
 const launchAll = { scenes: ids, maxLiveRuns: 24 };
 const sceneById = (id) => scenes.find((s) => s.id === id);
 
-/** 장면 홈의 Postgres가 남았는지 묻는 `pgrep`의 상한. */
-const postgresCheckMs = 10_000;
-
 /**
- * 이 홈의 내장 Postgres 프로세스가 남았는지. pgrep은 찾았으면 0, 찾은 것이 없으면 1로 끝난다. 그 밖의 끝남(다른 종료 코드, 시한에
- * 끊김)과 띄우지 못함은 남았는지 모르는 것이므로 그 이유로 실패한다. 모든 실패를 "없음"으로 세면 확인하지 못한 홈을 깨끗하다고
- * 보았다(#286). 명령은 공용 실행(`runCommand`)으로 돌려 시한에 끝을 보장한다.
+ * 장면 홈의 내장 Postgres가 돌지 않음을 확인한다(db 시험 도움 `confirmPostgresEnded`: 제품과 같은 `pg_ctl status`). 돌거나 알 수 없으면
+ * 던진다. 임시 DB 장면의 홈에는 Postgres 폴더가 없어 돌지 않는 것으로 나온다.
+ * @param {string} home
+ * @param {import("@babojubot/process/test-support").Deadline} deadline
  */
-const postgresAlive = async (home) => {
-  const result = await runCommand("pgrep", ["-f", `${home}/postgres`], {
-    limitMs: postgresCheckMs,
-    maxOutputBytes: 64 * 1024,
-  });
-  if (!result.killed && result.code === 0) return true;
-  if (!result.killed && result.code === 1) return false;
-  throw new Error(
-    `pgrep could not tell whether Postgres of ${home} is left (code ${result.code}, signal ${result.signal}, killed ${result.killed}): ${result.stderr.trim()}`
-  );
-};
+const confirmHomePostgresEnded = (home, deadline) =>
+  confirmPostgresEnded(path.join(home, "postgres"), deadline);
 
 /**
  * 마이그레이션 몫. 셀 수 없음: 제품은 DB를 열 때 마이그레이션을 시한 없이 돌린다. 덮는 것: 이미 마이그레이션된 DB의 확인(같은 컴퓨터
@@ -87,10 +87,39 @@ const postgresAlive = async (home) => {
 const migrationAllowanceMs = 30_000;
 
 /**
+ * harness가 들일 수 없는 시험 상한(이름 합). 장면 서버 하나의 준비는 자식 node 불러오기, 임시 cluster 얻기, 내장 Postgres 시작,
+ * 마이그레이션, 서버 시작이고, 남은 DB 다시 열기는 영구 DB(시작·마이그레이션·닫기)와 임시 DB(cluster 얻기·시작·마이그레이션·닫기) 중 긴
+ * 쪽이다. 기록 하나의 복구는 runtime 시험 도움(`recordRecoveryMs`)이다. 러너 시한의 바깥 여유는 `outerMarginMs`다.
+ */
+const chaosBounds = {
+  prepareMs: preparingProcessMs,
+  serverReadyMs:
+    nodeLoadMs +
+    ephemeralClusterWaitMs +
+    embeddedStartWaitMs +
+    migrationAllowanceMs +
+    serverStartMs,
+  treeStopMs,
+  databaseReopenMs: Math.max(
+    embeddedStartWaitMs + migrationAllowanceMs + embeddedReleaseMs(true),
+    ephemeralClusterWaitMs +
+      embeddedStartWaitMs +
+      migrationAllowanceMs +
+      embeddedReleaseMs(false)
+  ),
+  recordRecoveryMs,
+  marginMs: outerMarginMs,
+};
+/** 장면 하나를 시작하는 시험의 시간 adapter와 러너 시한. */
+const chaosRun = chaosTestRun(chaosBounds, { scenes: 1 });
+/** 서버 시작 횟수가 늘기를 기다리는 상한: 시작은 실행기 준비(`prepareMs`)를 마친 뒤에야 띄우고 센다. */
+const startedWithinMs = chaosBounds.prepareMs;
+
+/**
  * 장면 서버 정리(`dispose`, `scripts/live/chaos-server.mjs`)를 기다리는 놓기 기한. 이 파일의 장면 서버는 중단된 시작 하나만 띄우고 그
  * 시작이 대표를 이미 끝냈으므로 서버 정지는 바로 돌아온다. 나머지는 dispose가 쓰는 상한의 이름으로 센다: 남은 영구 DB를 제품 경로로 열기
  * (`embeddedStartWaitMs`: 남은 Postgres 멈추기와 `pg_ctl start`) + 마이그레이션 몫 + 닫기(`embeddedReleaseMs(true)`) + 띄운 트리 하나
- * 끄기(`treeStopMs`) + 홈 지우기(`removeEndedFolder`의 기본 `folderRemoveMs`) + 홈 확인(`postgresCheckMs`) + 여유. 남은 프로바이더 기록
+ * 끄기(`treeStopMs`) + 홈 지우기(`removeEndedFolder`의 기본 `folderRemoveMs`) + 홈 확인(`postgresEndConfirmMs`) + 여유. 남은 프로바이더 기록
  * 정리는 가짜 연결이라 기록이 없어 세지 않는다. 넘기면 끝을 확인하지 못한 것으로 실패하고 폴더를 남긴다(fail closed).
  */
 const sceneServerReleaseMs =
@@ -99,7 +128,7 @@ const sceneServerReleaseMs =
   embeddedReleaseMs(true) +
   treeStopMs +
   folderRemoveMs +
-  postgresCheckMs +
+  postgresEndConfirmMs +
   outerMarginMs;
 
 /**
@@ -140,12 +169,7 @@ function acquireSceneServer(
               `the scene home ${home} is still there although the scene server removed it`
             );
         },
-        async () => {
-          if (await postgresAlive(home))
-            throw new Error(
-              `Postgres of ${home} is left after the scene server was disposed`
-            );
-        },
+        () => confirmHomePostgresEnded(home, deadline),
       ]);
     },
     "the scene server",
@@ -642,18 +666,77 @@ describe("chaos harness evidence", () => {
   });
 });
 
+/** 남은 프로세스 시험에서 그룹 대표가 끝나기를 기다리는 상한. 셀 수 없음: 자식 하나를 띄우고 바로 끝나는 node. 덮는 것: 그 node의 시작과 끝. */
+const leaderEndMs = 10_000;
+/** 남은 프로세스 시험에서 그룹 구성원의 연결을 기다리는 상한. 셀 수 없음: 대표가 띄운 node의 시작과 연결. 덮는 것: 같은 컴퓨터의 루프백 연결. */
+const memberConnectMs = 10_000;
+/** 시간 초과 시험의 장면 시한: 시간 초과를 내려고 정상 길보다 짧게 둔 값이다(판정 값이 아님). */
+const hangSceneMs = 30_000;
+/** 시간 초과 시험의 시간 adapter와 러너 시한. */
+const hangRun = chaosTestRun(chaosBounds, { scenes: 1, sceneMs: hangSceneMs });
+
+// 시험마다 장면 하나를 시작한다(건너뛸 장면은 시작 전 검사가 정한다). 러너 시한은 그 장면의 정상 길로 센 시한 합이다(`chaosRun`).
 describe("chaos harness on a fake connection", () => {
-  it("kills the separate server with SIGKILL, restarts it on the same home and database, and checks recovery, the same key, and steered messages", async () => {
-    const { summary, secrets } = await runChaos({
-      launch: { ...launchAll, scenes: ["b", "c", "g"] },
-      connection: "fake-live",
-      scenes: [sceneById("b"), sceneById("c"), sceneById("g")],
-    });
-    const [b, c, g] = summary.scenes;
-    // 가짜 연결은 프로그램을 띄우지 않으므로 프로세스 정리 검사만 미실행이다.
-    for (const scene of [b, c, g]) {
-      expect(scene.serverStarts).toBe(scene.id === "g" ? 3 : 2);
-      // 전달 중 강제 종료는 30ms 뒤에 끝내므로 서버가 메시지를 저장하기 전에 끝날 수 있다. 그때는 미실행이고 실패는 아니다.
+  // 강제 종료·재시작 장면을 하나씩 돌린다. 가짜 연결은 프로그램을 띄우지 않으므로 b의 프로세스 정리 검사만 미실행이다. 장면은 서버를 끝내거나
+  // 실행을 멈추기 전에 그 실행이 실행기에 닿을 때까지 기다린다. 그래서 실제 실행 수는 장면 구성으로 정해진다: b는 첫 실행과 복구 뒤 실행(2),
+  // c도 2, g는 첫 실행·복구 뒤 실행·두 번째 재시작 뒤 실행(3). 가짜 연결의 준비 확인에 시간이 들어, 기다리지 않으면 그 실행은 세지 않아
+  // 수가 줄어든다.
+  it.each([
+    {
+      id: "b",
+      serverStarts: 2,
+      liveRuns: 2,
+      notPassed: [
+        ["old_run_processes_cleaned_after_restart", "not_run", "fake"],
+        [
+          "old_provider_process_and_record_cleaned_after_restart",
+          "not_run",
+          "fake",
+        ],
+      ],
+      passed: [],
+      outcomes: ["partial"],
+      summaryOutcomes: ["incomplete"],
+    },
+    {
+      id: "c",
+      serverStarts: 2,
+      liveRuns: 2,
+      notPassed: [],
+      passed: [],
+      outcomes: ["passed"],
+      summaryOutcomes: ["passed"],
+    },
+    {
+      id: "g",
+      serverStarts: 3,
+      liveRuns: 3,
+      notPassed: [],
+      // 수락 직후 강제 종료에도 메시지는 복구 뒤 실행이 받는다(수락된 메시지가 줄로 돌아오지 않던 결함의 회귀 검사).
+      passed: ["accepted_then_killed_steer_reaches_run_after_restart"],
+      outcomes: ["passed", "partial"],
+      summaryOutcomes: ["passed", "incomplete"],
+    },
+  ])(
+    "kills the separate server with SIGKILL, restarts it on the same home and database, and checks scene $id",
+    async ({
+      id,
+      serverStarts,
+      liveRuns,
+      notPassed,
+      passed,
+      outcomes,
+      summaryOutcomes,
+    }) => {
+      const { summary, secrets } = await runChaos({
+        launch: { ...launchAll, scenes: [id] },
+        connection: "fake-live",
+        scenes: [sceneById(id)],
+        limits: chaosRun.limits,
+      });
+      const [scene] = summary.scenes;
+      expect(scene.serverStarts).toBe(serverStarts);
+      // 전달 중 강제 종료는 요청 뒤 곧 끝내므로 서버가 메시지를 저장하기 전에 끝날 수 있다. 그때는 미실행이고 실패는 아니다.
       expect(
         scene.checks
           .filter((x) => x.outcome !== "passed")
@@ -665,18 +748,11 @@ describe("chaos harness on a fake connection", () => {
               )
           )
           .map((x) => [x.name, x.outcome, x.source])
-      ).toEqual(
-        scene.id === "b"
-          ? [
-              ["old_run_processes_cleaned_after_restart", "not_run", "fake"],
-              [
-                "old_provider_process_and_record_cleaned_after_restart",
-                "not_run",
-                "fake",
-              ],
-            ]
-          : []
-      );
+      ).toEqual(notPassed);
+      for (const name of passed)
+        expect(scene.checks).toContainEqual(
+          expect.objectContaining({ name, outcome: "passed" })
+        );
       expect(scene.cleanup).toMatchObject({
         serverStopped: true,
         home: "removed",
@@ -684,273 +760,315 @@ describe("chaos harness on a fake connection", () => {
         commandPidsLeft: 0,
         problems: 0,
       });
-    }
-    expect(b.outcome).toBe("partial");
-    expect(c.outcome).toBe("passed");
-    // 수락 직후 강제 종료에도 메시지는 복구 뒤 실행이 받는다(수락된 메시지가 줄로 돌아오지 않던 결함의 회귀 검사).
-    expect(g.checks).toContainEqual(
-      expect.objectContaining({
-        name: "accepted_then_killed_steer_reaches_run_after_restart",
-        outcome: "passed",
-      })
-    );
-    expect(["passed", "partial"]).toContain(g.outcome);
-    expect(summary.outcome).toBe("incomplete");
-    expect(summary).toMatchObject({
-      overrunSeconds: 0,
-      timeLimitExceeded: false,
-    });
-    // 장면은 서버를 끝내거나 실행을 멈추기 전에 그 실행이 실행기에 닿을 때까지 기다린다. 그래서 실제 실행 수는
-    // 장면 구성으로 정해진다: b는 첫 실행과 복구 뒤 실행(2), c도 2, g는 첫 실행·복구 뒤 실행·두 번째 재시작 뒤 실행(3).
-    // 가짜 연결의 준비 확인에 시간이 들어, 기다리지 않으면 그 실행은 세지 않아 수가 줄어든다.
-    expect(summary.scenes.map((scene) => [scene.id, scene.liveRuns])).toEqual([
-      ["b", 2],
-      ["c", 2],
-      ["g", 3],
-    ]);
-    expect(summary.liveRuns).toBe(7);
-    // 등록된 비밀값(토큰·메시지 본문·DB 주소)은 증거에 남지 않는다.
-    expect(secrets.size).toBeGreaterThan(0);
-    expect(sanitizeEvidence(summary, secrets).evidenceCheck.clean).toBe(true);
-  }, 180_000);
+      expect(outcomes).toContain(scene.outcome);
+      expect(summaryOutcomes).toContain(summary.outcome);
+      expect(summary).toMatchObject({
+        overrunSeconds: 0,
+        timeLimitExceeded: false,
+      });
+      expect(scene.liveRuns).toBe(liveRuns);
+      expect(summary.liveRuns).toBe(liveRuns);
+      // 등록된 비밀값(토큰·메시지 본문·DB 주소)은 증거에 남지 않는다.
+      expect(secrets.size).toBeGreaterThan(0);
+      expect(sanitizeEvidence(summary, secrets).evidenceCheck.clean).toBe(true);
+    },
+    chaosRun.runnerMs
+  );
 
-  it("stops a scene at its time limit after a forced kill and cleans the server, database, and home", async () => {
-    /** @type {string | undefined} */
-    let home;
-    const hang = {
-      id: "a",
-      title: "시간 초과",
-      minLiveRuns: 1,
-      database: "persistent",
-      async run(ctx) {
-        home = ctx.home;
-        const org = await sceneTools.setupOrg(ctx, "Chaos hang");
-        await sceneTools.startLongRun(ctx, org);
-        // 서버만 강제로 끝낸다. 내장 DB는 남는다.
-        await ctx.server.kill();
-        await new Promise(() => {});
-      },
-    };
-    const { summary } = await runChaos({
-      launch: { ...launchAll, scenes: ["a"] },
-      connection: "fake-live",
-      scenes: [hang],
-      // 장면 시한은 장면 전체(서버 시작·내장 DB 초기화·조직 생성·실행 시작 포함)에 걸리는 하네스의 계약이라 준비와
-      // 떼어 잴 수 없다. 이 장면은 시한까지 끝나지 않으므로 시한이 곧 시험 시간이다. 느린 실행기에서도 준비(실행 1회)가
-      // 시한 안에 들게 준비 시간의 여러 배를 두고, 나머지는 시험 시한(120s) 안에 정리할 몫으로 남긴다(#215).
-      sceneMs: 30_000,
-    });
-    if (home === undefined) throw new Error("the scene did not run");
-    const [scene] = summary.scenes;
-    expect(scene).toMatchObject({
-      outcome: "failed",
-      reason: "장면 시간 초과",
-      liveRuns: 1,
-    });
-    expect(scene.cleanup).toMatchObject({
-      serverStopped: true,
-      home: "removed",
-      postgresLeft: true,
-      problems: 0,
-    });
-    expect(await postgresAlive(home)).toBe(false);
-    expect(existsSync(home)).toBe(false);
-  }, 120_000);
-
-  it("stops new live runs once the budget is used and leaves later scenes not run", async () => {
-    const twoRuns = {
-      id: "a",
-      title: "예산",
-      minLiveRuns: 1,
-      database: "ephemeral",
-      async run(ctx) {
-        const org = await sceneTools.setupOrg(ctx, "Chaos budget");
-        for (const n of [1, 2]) {
-          const known = (await sceneTools.runsOf(ctx, org)).map((r) => r.id);
-          await sceneTools.say(ctx, org, `Reply ${n}.`);
-          await sceneTools.newRun(ctx, org, known);
-          await sceneTools.settled(ctx, org);
-        }
-        return { checks: [check("unreachable", true)], observations: {} };
-      },
-    };
-    const { summary } = await runChaos({
-      launch: { ...launchAll, scenes: ["a", "b"], maxLiveRuns: 1 },
-      connection: "fake-live",
-      scenes: [twoRuns, sceneById("b")],
-    });
-    const [first, second] = summary.scenes;
-    expect(first).toMatchObject({
-      outcome: "not_run",
-      liveRuns: 1,
-      refusedRuns: 1,
-    });
-    expect(first.reason).toMatch(/예산/);
-    expect(second).toMatchObject({ outcome: "not_run" });
-    expect(second.reason).toMatch(/예산 부족/);
-    expect(summary.outcome).toBe("incomplete");
-    expect(first.cleanup).toMatchObject({
-      serverStopped: true,
-      home: "removed",
-    });
-  }, 120_000);
-
-  it("cleans up and leaves every remaining scene not run when the owner interrupts", async () => {
-    const stop = new AbortController();
-    const interrupted = {
-      id: "a",
-      title: "중단",
-      minLiveRuns: 1,
-      database: "ephemeral",
-      async run(ctx) {
-        const org = await sceneTools.setupOrg(ctx, "Chaos interrupt");
-        await sceneTools.startLongRun(ctx, org);
-        stop.abort(new Error("user interrupt"));
-        await new Promise(() => {});
-      },
-    };
-    const { summary } = await runChaos({
-      launch: { ...launchAll, scenes: ["a", "b"] },
-      connection: "fake-live",
-      scenes: [interrupted, sceneById("b")],
-      signal: stop.signal,
-    });
-    expect(summary.scenes.map((s) => [s.outcome, s.reason])).toEqual([
-      ["not_run", "사용자 중단"],
-      ["not_run", "사용자 중단"],
-    ]);
-    expect(summary.scenes[0].cleanup).toMatchObject({
-      serverStopped: true,
-      home: "removed",
-      problems: 0,
-    });
-  }, 120_000);
-
-  it("reports a product invariant that times out as failed and a missing precondition as not run", async () => {
-    const waiting = (id, wait) => ({
-      id,
-      title: id,
-      minLiveRuns: 0,
-      database: "ephemeral",
-      async run(ctx) {
-        await wait(ctx);
-        return { checks: [check("unreachable", true)], observations: {} };
-      },
-    });
-    const { summary } = await runChaos({
-      launch: { ...launchAll, scenes: ["a", "b"] },
-      connection: "fake-live",
-      scenes: [
-        waiting("a", (ctx) =>
-          sceneTools.expectWithin(
-            ctx,
-            "복구된 깨우기가 실행됨",
-            async () => false,
-            {
-              ms: 300,
-            }
-          )
-        ),
-        waiting("b", (ctx) =>
-          sceneTools.waitFor(ctx, "모델이 명령을 시작함", async () => false, {
-            ms: 300,
-          })
-        ),
-      ],
-    });
-    expect(summary.scenes.map((s) => [s.outcome, s.reason])).toEqual([
-      ["failed", "불변 조건 위반: 복구된 깨우기가 실행됨"],
-      ["not_run", "모델이 명령을 시작함: 제한 시간 안에 관찰하지 못함"],
-    ]);
-  }, 120_000);
-
-  it("keeps the home and fails the scene when a provider process record cannot be recovered", async () => {
-    // 대표는 끝나고 그룹의 구성원 하나만 남았다. 제품 복구는 우리 것인지 확인할 수 없어 기록을 남긴다.
-    // 구성원은 연결을 쥐고 돈다. 정리는 그 연결이 열려 있음을 본 직후에만 그 번호로 끄고, 끝은 연결의 닫힘으로 본다(`lifelineHolder`).
-    // 대표가 거두어진 뒤의 그룹 번호로는 신호하지 않는다. 구성원이 끝난 뒤에는 그 번호가 다른 그룹에 쓰였을 수 있다(#286).
-    // 대표와 구성원은 띄우기 전에 정리에 맡긴다: 대표는 아직 돌면 끄고 닫힘을 기다리며(`ownChild`가 띄우는 함수를 받음), 구성원은 `lifelineHolder`로 끈다.
-    // 둘이 끝난 뒤에만 구성원의 번호 파일 폴더를 지우고, 연결 서버는 그 뒤에 닫는다(소유자는 늦게 얻은 것부터 놓는다).
-    const lifelines = await acquireLifelines(owner);
-    const memberFolder = await owner.make("chaos-member-");
-    const member = lifelineHolder(
-      lifelines,
-      "member",
-      path.join(memberFolder, "pid")
-    );
-    owner.own(member.end, "the group member");
-    const leader = owner.ownChild(() =>
-      spawn(
-        process.execPath,
-        [
-          "-e",
-          `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(`${member.code} setInterval(() => {}, 1000);`)}], { stdio: "ignore" }); process.exit(0);`,
-        ],
-        { detached: true, stdio: "ignore" }
-      )
-    );
-    await within(once(leader, "exit"), 10_000, "the group leader did not end");
-    const group = leader.pid;
-    if (group === undefined) throw new Error("the leader did not start");
-    await lifelines.connected("member");
-    let home;
-    // 남은 구성원은 시험의 작업 폴더에서 돌고 출력도 받지 않아 홈의 파일을 쥐지 않는다. 홈은 장면 서버를 쓰던 harness의 결과를 받은 뒤에만
-    // 소유자가 넘겨받아, 구성원을 끈 뒤 지운다.
-    const planted = {
-      id: "a",
-      title: "남은 프로세스",
-      minLiveRuns: 0,
-      database: "ephemeral",
-      async run(ctx) {
-        const sceneHome = ctx.home;
-        home = sceneHome;
-        const dir = path.join(sceneHome, "providers/opencode/processes");
-        await mkdir(dir, { recursive: true });
-        await writeFile(
-          path.join(dir, `${group}.json`),
-          JSON.stringify({
-            pid: group,
-            start: "0",
-            group,
-            boot: readFileSync(
-              "/proc/sys/kernel/random/boot_id",
-              "utf8"
-            ).trim(),
-          })
-        );
-        return { checks: [check("ran", true)], observations: {} };
-      },
-    };
-    const { summary } = await runChaos({
-      launch: { ...launchAll, scenes: ["a"] },
-      connection: "fake-live",
-      scenes: [planted],
-    });
-    if (home === undefined) throw new Error("the scene did not run");
-    const [scene] = summary.scenes;
-    // harness는 장면 서버의 정리(`dispose`)가 거절해도 이행하고 그 결과를 장면의 정리 칸에 적는다. 그래서 홈은 그 칸이 장면 서버의 정지와
-    // harness 폴더 지우기(서버·시험용 명령의 끝을 모두 확인했을 때만 지운다)를 보이고, 홈의 Postgres가 없음을 다른 길(프로세스 목록)로도
-    // 확인한 뒤에만 넘겨받는다. 확인하지 못하면 홈을 남긴다.
-    if (
-      scene.cleanup.serverStopped !== true ||
-      scene.cleanup.harness !== "removed" ||
-      (await postgresAlive(home))
-    )
-      throw new Error(
-        `the scene server using ${home} was not confirmed ended (${JSON.stringify(scene.cleanup)}), so its home is kept`
+  it(
+    "stops a scene at its time limit after a forced kill and cleans the server, database, and home",
+    async () => {
+      /** @type {string | undefined} */
+      let home;
+      const hang = {
+        id: "a",
+        title: "시간 초과",
+        minLiveRuns: 1,
+        database: "persistent",
+        async run(ctx) {
+          home = ctx.home;
+          const org = await sceneTools.setupOrg(ctx, "Chaos hang");
+          await sceneTools.startLongRun(ctx, org);
+          // 서버만 강제로 끝낸다. 내장 DB는 남는다.
+          await ctx.server.kill();
+          await new Promise(() => {});
+        },
+      };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["a"] },
+        connection: "fake-live",
+        scenes: [hang],
+        // 장면 시한은 장면 전체(서버 시작·내장 DB 초기화·조직 생성·실행 시작 포함)에 걸리는 하네스의 계약이라 준비와 떼어 잴 수 없다. 이
+        // 장면은 시한까지 끝나지 않으므로 시한이 곧 본문 시간이다(`hangSceneMs`). 러너 시한은 그 뒤의 넘침과 정리를 더한 합이다(`hangRun`).
+        limits: hangRun.limits,
+      });
+      if (home === undefined) throw new Error("the scene did not run");
+      const [scene] = summary.scenes;
+      expect(scene).toMatchObject({
+        outcome: "failed",
+        reason: "장면 시간 초과",
+        liveRuns: 1,
+      });
+      expect(scene.cleanup).toMatchObject({
+        serverStopped: true,
+        home: "removed",
+        postgresLeft: true,
+        problems: 0,
+      });
+      const sceneHome = home;
+      await withinDeadline(
+        postgresEndConfirmMs,
+        `confirming that no Postgres runs in ${sceneHome}`,
+        (deadline) => confirmHomePostgresEnded(sceneHome, deadline)
       );
-    await owner.adopt(home);
-    expect(scene.outcome).toBe("failed");
-    expect(scene.cleanup).toMatchObject({
-      home: "kept",
-      providerRecordsLeft: 1,
-    });
-    // 사람이 정리할 수 있게 기록을 지우지 않는다.
-    expect(
-      existsSync(
-        path.join(home, "providers/opencode/processes", `${group}.json`)
+      expect(existsSync(home)).toBe(false);
+    },
+    hangRun.runnerMs + postgresEndConfirmMs
+  );
+
+  it(
+    "stops new live runs once the budget is used and leaves later scenes not run",
+    async () => {
+      const twoRuns = {
+        id: "a",
+        title: "예산",
+        minLiveRuns: 1,
+        database: "ephemeral",
+        async run(ctx) {
+          const org = await sceneTools.setupOrg(ctx, "Chaos budget");
+          for (const n of [1, 2]) {
+            const known = (await sceneTools.runsOf(ctx, org)).map((r) => r.id);
+            await sceneTools.say(ctx, org, `Reply ${n}.`);
+            await sceneTools.newRun(ctx, org, known);
+            await sceneTools.settled(ctx, org);
+          }
+          return { checks: [check("unreachable", true)], observations: {} };
+        },
+      };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["a", "b"], maxLiveRuns: 1 },
+        connection: "fake-live",
+        scenes: [twoRuns, sceneById("b")],
+        limits: chaosRun.limits,
+      });
+      const [first, second] = summary.scenes;
+      expect(first).toMatchObject({
+        outcome: "not_run",
+        liveRuns: 1,
+        refusedRuns: 1,
+      });
+      expect(first.reason).toMatch(/예산/);
+      expect(second).toMatchObject({ outcome: "not_run" });
+      expect(second.reason).toMatch(/예산 부족/);
+      expect(summary.outcome).toBe("incomplete");
+      expect(first.cleanup).toMatchObject({
+        serverStopped: true,
+        home: "removed",
+      });
+      // 두 번째 장면은 시작 전 검사(예산 부족)가 건너뛰므로 시작하는 장면은 하나다.
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "cleans up and leaves every remaining scene not run when the owner interrupts",
+    async () => {
+      const stop = new AbortController();
+      const interrupted = {
+        id: "a",
+        title: "중단",
+        minLiveRuns: 1,
+        database: "ephemeral",
+        async run(ctx) {
+          const org = await sceneTools.setupOrg(ctx, "Chaos interrupt");
+          await sceneTools.startLongRun(ctx, org);
+          stop.abort(new Error("user interrupt"));
+          await new Promise(() => {});
+        },
+      };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["a", "b"] },
+        connection: "fake-live",
+        scenes: [interrupted, sceneById("b")],
+        signal: stop.signal,
+        limits: chaosRun.limits,
+      });
+      expect(summary.scenes.map((s) => [s.outcome, s.reason])).toEqual([
+        ["not_run", "사용자 중단"],
+        ["not_run", "사용자 중단"],
+      ]);
+      expect(summary.scenes[0].cleanup).toMatchObject({
+        serverStopped: true,
+        home: "removed",
+        problems: 0,
+      });
+      // 두 번째 장면은 시작 전 검사(사용자 중단)가 건너뛰므로 시작하는 장면은 하나다.
+    },
+    chaosRun.runnerMs
+  );
+
+  /** 본문에서 `wait`만 하는 장면. 기다림이 결과를 내지 않으면 장면은 그 기다림의 결과로 끝난다. */
+  const waiting = (id, wait) => ({
+    id,
+    title: id,
+    minLiveRuns: 0,
+    database: "ephemeral",
+    async run(ctx) {
+      await wait(ctx);
+      return { checks: [check("unreachable", true)], observations: {} };
+    },
+  });
+
+  // 판정 창(`ms`)이 지나면 제품이 지켜야 할 일은 실패, 전제는 미실행이다. 장면 둘을 한 시험에서 차례로 돌리면 러너가 두 장면 몫이라 나눈다.
+  it(
+    "reports a product invariant that times out as failed",
+    async () => {
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["a"] },
+        connection: "fake-live",
+        scenes: [
+          waiting("a", (ctx) =>
+            sceneTools.expectWithin(
+              ctx,
+              "복구된 깨우기가 실행됨",
+              async () => false,
+              { ms: 300 }
+            )
+          ),
+        ],
+        limits: chaosRun.limits,
+      });
+      expect(summary.scenes.map((s) => [s.outcome, s.reason])).toEqual([
+        ["failed", "불변 조건 위반: 복구된 깨우기가 실행됨"],
+      ]);
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "reports a missing precondition as not run",
+    async () => {
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["b"] },
+        connection: "fake-live",
+        scenes: [
+          waiting("b", (ctx) =>
+            sceneTools.waitFor(ctx, "모델이 명령을 시작함", async () => false, {
+              ms: 300,
+            })
+          ),
+        ],
+        limits: chaosRun.limits,
+      });
+      expect(summary.scenes.map((s) => [s.outcome, s.reason])).toEqual([
+        ["not_run", "모델이 명령을 시작함: 제한 시간 안에 관찰하지 못함"],
+      ]);
+    },
+    chaosRun.runnerMs
+  );
+
+  it(
+    "keeps the home and fails the scene when a provider process record cannot be recovered",
+    async () => {
+      // 대표는 끝나고 그룹의 구성원 하나만 남았다. 제품 복구는 우리 것인지 확인할 수 없어 기록을 남긴다.
+      // 구성원은 연결을 쥐고 돈다. 정리는 그 연결이 열려 있음을 본 직후에만 그 번호로 끄고, 끝은 연결의 닫힘으로 본다(`lifelineHolder`).
+      // 대표가 거두어진 뒤의 그룹 번호로는 신호하지 않는다. 구성원이 끝난 뒤에는 그 번호가 다른 그룹에 쓰였을 수 있다(#286).
+      // 대표와 구성원은 띄우기 전에 정리에 맡긴다: 대표는 아직 돌면 끄고 닫힘을 기다리며(`ownChild`가 띄우는 함수를 받음), 구성원은 `lifelineHolder`로 끈다.
+      // 둘이 끝난 뒤에만 구성원의 번호 파일 폴더를 지우고, 연결 서버는 그 뒤에 닫는다(소유자는 늦게 얻은 것부터 놓는다).
+      const lifelines = await acquireLifelines(owner);
+      const memberFolder = await owner.make("chaos-member-");
+      const member = lifelineHolder(
+        lifelines,
+        "member",
+        path.join(memberFolder, "pid")
+      );
+      owner.own(member.end, "the group member");
+      const leader = owner.ownChild(() =>
+        spawn(
+          process.execPath,
+          [
+            "-e",
+            `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(`${member.code} setInterval(() => {}, 1000);`)}], { stdio: "ignore" }); process.exit(0);`,
+          ],
+          { detached: true, stdio: "ignore" }
+        )
+      );
+      await within(
+        once(leader, "exit"),
+        leaderEndMs,
+        "the group leader did not end"
+      );
+      const group = leader.pid;
+      if (group === undefined) throw new Error("the leader did not start");
+      await lifelines.connected("member", memberConnectMs);
+      let home;
+      // 남은 구성원은 시험의 작업 폴더에서 돌고 출력도 받지 않아 홈의 파일을 쥐지 않는다. 홈은 장면 서버를 쓰던 harness의 결과를 받은 뒤에만
+      // 소유자가 넘겨받아, 구성원을 끈 뒤 지운다.
+      const planted = {
+        id: "a",
+        title: "남은 프로세스",
+        minLiveRuns: 0,
+        database: "ephemeral",
+        async run(ctx) {
+          const sceneHome = ctx.home;
+          home = sceneHome;
+          const dir = path.join(sceneHome, "providers/opencode/processes");
+          await mkdir(dir, { recursive: true });
+          await writeFile(
+            path.join(dir, `${group}.json`),
+            JSON.stringify({
+              pid: group,
+              start: "0",
+              group,
+              boot: readFileSync(
+                "/proc/sys/kernel/random/boot_id",
+                "utf8"
+              ).trim(),
+            })
+          );
+          return { checks: [check("ran", true)], observations: {} };
+        },
+      };
+      const { summary } = await runChaos({
+        launch: { ...launchAll, scenes: ["a"] },
+        connection: "fake-live",
+        scenes: [planted],
+        limits: chaosRun.limits,
+      });
+      if (home === undefined) throw new Error("the scene did not run");
+      const [scene] = summary.scenes;
+      // harness는 장면 서버의 정리(`dispose`)가 거절해도 이행하고 그 결과를 장면의 정리 칸에 적는다. 그래서 홈은 그 칸이 장면 서버의 정지와
+      // harness 폴더 지우기(서버·시험용 명령의 끝을 모두 확인했을 때만 지운다)를 보이고, 홈의 Postgres가 없음을 다른 길(프로세스 목록)로도
+      // 확인한 뒤에만 넘겨받는다. 확인하지 못하면 홈을 남긴다.
+      if (
+        scene.cleanup.serverStopped !== true ||
+        scene.cleanup.harness !== "removed"
       )
-    ).toBe(true);
-  }, 120_000);
+        throw new Error(
+          `the scene server using ${home} was not confirmed ended (${JSON.stringify(scene.cleanup)}), so its home is kept`
+        );
+      const sceneHome = home;
+      await withinDeadline(
+        postgresEndConfirmMs,
+        `confirming that no Postgres runs in ${sceneHome}, so its home is kept`,
+        (deadline) => confirmHomePostgresEnded(sceneHome, deadline)
+      );
+      await owner.adopt(home);
+      expect(scene.outcome).toBe("failed");
+      expect(scene.cleanup).toMatchObject({
+        home: "kept",
+        providerRecordsLeft: 1,
+      });
+      // 사람이 정리할 수 있게 기록을 지우지 않는다.
+      expect(
+        existsSync(
+          path.join(home, "providers/opencode/processes", `${group}.json`)
+        )
+      ).toBe(true);
+      // 러너 시한: 장면 하나의 몫에 본문 앞 단계(대표의 끝, 구성원의 연결)와 홈의 Postgres 확인을 더한다.
+    },
+    chaosRun.runnerMs + leaderEndMs + memberConnectMs + postgresEndConfirmMs
+  );
 
   it(
     "stops waiting for a server start when the scene is aborted",
@@ -965,14 +1083,15 @@ describe("chaos harness on a fake connection", () => {
           harnessDir,
           connection: "fake-live",
           database: "persistent",
+          readyMs: chaosBounds.serverReadyMs,
         })
       );
       // 서버 프로그램을 띄워 준비를 기다리기 시작한 뒤(시작 횟수가 는 뒤) 중단한다. 멈춘 이유는 시작 실패가 아니라 그 중단의
-      // 이유 그대로다. 시작 대기(180s)까지 갔다면 시작 실패("not ready in time")로 끝나므로 이유가 다르다.
+      // 이유 그대로다. 준비 대기(`readyMs`)까지 갔다면 시작 실패("not ready in time")로 끝나므로 이유가 다르다.
       const scene = new AbortController();
       const starting = awaitedLater(server.start(scene.signal));
       await vi.waitUntil(() => server.starts === 1, {
-        timeout: 30_000,
+        timeout: startedWithinMs,
         interval: 10,
       });
       const reason = new Error("scene aborted");
@@ -980,24 +1099,32 @@ describe("chaos harness on a fake connection", () => {
       await expect(starting).rejects.toBe(reason);
       expect(server.running).toBe(false);
     },
-    // 시험 시한은 본문의 보고하는 시한 합이다: 시작 대기 확인 30초(위 `waitUntil`) + 중단된 시작의 끝 확인 30초(`chaos-server.mjs` `kill`) +
-    // 여유. 장면 서버 정리는 소유자의 놓기 기한(`sceneServerReleaseMs`)이 따로 보고한다(정리 hook에는 러너 시한이 없다).
-    30_000 + 30_000 + outerMarginMs
+    // 시험 시한은 본문의 보고하는 시한 합이다: 시작 횟수가 늘기를 기다리는 상한(`startedWithinMs`) + 중단된 시작이 기한 뒤에 넘칠 수 있는
+    // 상한(`startOverrunMs`: 준비, 조회 간격 하나, 강제 종료 대기) + 여유. 장면 서버 정리는 소유자의 놓기 기한(`sceneServerReleaseMs`)이
+    // 따로 보고한다(정리 hook에는 러너 시한이 없다).
+    startedWithinMs + chaosRun.startOverrunMs + outerMarginMs
   );
 });
 
 // 장면 서버 놓기(`acquireSceneServer`)의 계약. dispose는 홈 지우기를 확인하지 못해도 거절하지 않고 `home: "unconfirmed"`를 돌려주므로
 // 놓기가 그 끝을 보고 실패해야 한다(#286 PR #300 외부 리뷰 2회차 STD-3). 실제 서버 없이 가짜 dispose로 본다. 정리를 시험이 부르는
-// 소유자(`drivenTestFolders`)로 그 실패와 남긴 폴더를 보고, 남길 폴더는 파일 소유자가 미리 넘겨받아 시험 끝에 지운다. 본문의 실패와 정리의 실패는
+// 소유자(`drivenTestFolders`)로 그 실패와 남긴 폴더를 보고, 남길 폴더는 실행 단위 폴더 아래에 만들어 시험 cluster의 정리가 지운다. 본문의 실패와 정리의 실패는
 // 러너가 따로 알리므로(소유자의 정리는 본문과 따로 돈다) 둘을 묶는 옛 시험은 두지 않는다.
-/** 가짜 dispose의 놓기 기한: 홈 지우기(`folderRemoveMs`, 지우는 가짜만)와 남은 Postgres 묻기(`postgresCheckMs`)에 여유. */
-const fakeDisposeReleaseMs = folderRemoveMs + postgresCheckMs + outerMarginMs;
+/** 가짜 dispose의 놓기 기한: 홈 지우기(`folderRemoveMs`, 지우는 가짜만)와 남은 Postgres 확인(`postgresEndConfirmMs`)에 여유. */
+const fakeDisposeReleaseMs =
+  folderRemoveMs + postgresEndConfirmMs + outerMarginMs;
 describe("scene server cleanup", () => {
-  /** 시험이 정리를 부르는 소유자와 그 harness 폴더·홈. */
+  /**
+   * 시험이 정리를 부르는 소유자와 그 harness 폴더·홈. 폴더는 실행 단위 폴더(`testRunFolder()`) 아래에 만든다: 정리가 남긴 폴더는 모든
+   * worker가 끝난 뒤 시험 cluster의 정리가 지운다.
+   */
   const drivenScene = async () => {
     const driven = drivenTestFolders();
-    const harnessDir = await driven.make("chaos-cleanup-harness-");
-    const home = await driven.make("chaos-cleanup-home-");
+    const harnessDir = await driven.make(
+      "chaos-cleanup-harness-",
+      testRunFolder()
+    );
+    const home = await driven.make("chaos-cleanup-home-", testRunFolder());
     return { driven, harnessDir, home };
   };
 
@@ -1013,9 +1140,6 @@ describe("scene server cleanup", () => {
       }),
       fakeDisposeReleaseMs
     );
-    // 남길 폴더는 정리를 부르기 전에 이 파일의 소유자가 넘겨받는다: 아래 단언이 실패해도 시험 끝에 지운다.
-    await owner.adopt(harnessDir);
-    await owner.adopt(home);
     await expect(driven.cleanup()).rejects.toThrow(
       `the scene server did not remove its home ${home} (unconfirmed)`
     );
@@ -1033,9 +1157,6 @@ describe("scene server cleanup", () => {
       }),
       fakeDisposeReleaseMs
     );
-    // 남길 폴더는 정리를 부르기 전에 이 파일의 소유자가 넘겨받는다: 아래 단언이 실패해도 시험 끝에 지운다.
-    await owner.adopt(harnessDir);
-    await owner.adopt(home);
     await expect(driven.cleanup()).rejects.toBe(disposeFailure);
     expect(existsSync(harnessDir)).toBe(true);
   });
