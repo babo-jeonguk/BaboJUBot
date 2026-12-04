@@ -149,10 +149,7 @@ async function observedEventStream(baseUrl: string) {
   return { closed: stream.closed };
 }
 
-/**
- * `abandon`이 차례로 기다리는 서버 작업 수: 처리기에 닿기와 떠난 요청의 끝. 떠난 요청의 끝은 끊은 뒤라 따로 상한이 없어(셀 수 없음) 한
- * 단계로 넉넉히 센다.
- */
+/** `abandon`이 차례로 기다리는 서버 작업 수: 처리기에 닿기와 떠난 요청의 끝(끊은 뒤 `eventuallyMs`). */
 const abandonSteps = 2;
 
 /** 요청을 보내고 곧바로 떠난다(실행 시도가 멈춰 도구 요청을 끊는 것과 같다). 서버 처리기가 멈춘 뒤에 떠난다. */
@@ -175,12 +172,20 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
       `the abandoned request to ${path}`
     )
   );
+  // 처리기에 닿기 전에 요청이 실패하면 도착을 기다리지 않고 그 실패로 끝난다(`arrived(…, unless)`).
   await hold.gate.arrived(
     eventuallyMs,
-    `the handler of ${path} did not finish`
+    `the handler of ${path} did not finish`,
+    request
   );
   client.abort();
-  expect(await request).toBe("aborted");
+  expect(
+    await owner.within(
+      request,
+      eventuallyMs,
+      `the abandoned request to ${path} did not end`
+    )
+  ).toBe("aborted");
 }
 
 /**
@@ -310,19 +315,21 @@ describe("stopping the server", () => {
       // 끝나지 않은 요청까지 이 agent의 연결을 모두 끊는다.
       owner.atClose(() => agent.destroy());
       const inbox = arm("inbox", t);
-      // 처리기를 붙잡은 동안 기다리는 요청이다. 실제 요청을 소유자가 얻고(정리가 서버를 끄기 전에 그 끝을 확인한다), 상한은 붙잡는 시간과
-      // 답 하나다. 시험이 먼저 실패해 agent가 끊어도 처리하지 않은 거절로 남지 않는다.
+      // 처리기를 붙잡은 동안 기다리는 요청이다. 실제 요청을 소유자가 얻고(정리가 서버를 끄기 전에 그 끝을 확인한다, 그 시한은 붙잡는
+      // 시간과 답 하나), 처리기에 닿기 전에 실패하면 도착을 기다리지 않고 그 실패로 끝난다(`arrived(…, unless)`). 처리기를 푼 뒤에는
+      // 소유자의 `within`으로 받는다. 시험이 먼저 실패해 agent가 끊어도 처리하지 않은 거절로 남지 않는다.
       const first = awaitedLater(
-        ownedStep(
-          owner,
-          "the Inbox request over the kept connection",
+        owner.acquire(
           () => getOver(agent, t.baseUrl + "/api/inbox"),
-          heldMs + eventuallyMs
+          "ends by itself",
+          "the Inbox request over the kept connection",
+          { startMs: heldMs + eventuallyMs }
         )
       );
       await inbox.gate.arrived(
         eventuallyMs,
-        "the Inbox handler did not finish"
+        "the Inbox handler did not finish",
+        first
       );
       // 다른 처리기 하나를 더 멈춰 두어 끄기가 처리기를 기다리는 동안 이 연결로 다음 요청을 보낸다.
       const list = arm("organizations", t);
@@ -335,7 +342,11 @@ describe("stopping the server", () => {
         "the HTTP step of stopping did not finish"
       );
       inbox.gate.open();
-      await first;
+      await owner.within(
+        first,
+        eventuallyMs,
+        "the Inbox request over the kept connection did not end"
+      );
       const second = await ownedStep(owner, "the answer while stopping", () =>
         getOver(agent, t.baseUrl + "/api/health")
       );
