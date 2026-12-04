@@ -356,6 +356,52 @@ describe("an Event stream subscription", () => {
     }
   );
 
+  // 시험이 닫은 연결 위의 기다림이 제 상한까지 남았다가 늦게 거절하면, 그 기다림을 기한으로 감싼 쪽(시험 서버의 준비 대기)에서 기한의
+  // 늦은 실패가 되어 시험 실행을 깨뜨렸다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2 (B)). 닫힘은 걸린 기다림과 그 뒤의 기다림을 곧바로 끝낸다.
+  it("ends the waits on it as soon as the test closes it, and refuses new ones", async () => {
+    const { subscription } = await subscribed(owner);
+    const waiting = awaitedLater(subscription.settingsChanged(1));
+    subscription.close();
+    expect(
+      await within(
+        waiting.then(
+          () => "ended without a failure",
+          (error: unknown) => error
+        ),
+        eventuallyMs,
+        "the wait did not end at the close"
+      )
+    ).toMatchObject({ message: "the test closed the Event stream" });
+    await expect(
+      within(
+        subscription.received(),
+        eventuallyMs,
+        "a wait after the close did not end"
+      )
+    ).rejects.toThrow("the test closed the Event stream");
+  });
+
+  // 기다리는 쪽의 기한이 지나면 그 기한의 실패로 기다림을 끝낸다(`signal`): 기한이 던진 그 실패라 기한이 다시 알리지 않는다.
+  it("ends a wait with the reason of the signal that stopped it", async () => {
+    const { subscription } = await subscribed(owner);
+    const stopped = new AbortController();
+    const waiting = awaitedLater(
+      subscription.settingsChanged(1, stopped.signal)
+    );
+    const reason = new Error("the deadline passed");
+    stopped.abort(reason);
+    expect(
+      await within(
+        waiting.then(
+          () => "ended without a failure",
+          (error: unknown) => error
+        ),
+        eventuallyMs,
+        "the wait did not end at the abort"
+      )
+    ).toBe(reason);
+  });
+
   it("is closed by its owner's cleanup, which confirms the close", async () => {
     const driven = drivenTestFolders();
     const { peer } = await subscribed(driven);
