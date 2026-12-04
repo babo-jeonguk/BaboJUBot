@@ -270,8 +270,8 @@ async function endClosable(
   await within(closed, closeMs, `${what} did not close`);
 }
 
-/** `ownedListener`·`acquireListener`가 듣기를 기다리는 기본 상한. */
-const listenerListenMs = 10_000;
+/** `ownedListener`·`acquireListener`가 듣기를 기다리는 기본 상한. 그것을 기다리는 시험의 러너 시한이 더한다. */
+export const listenerListenMs = 10_000;
 
 /** 서버가 받은 연결. 받는 순간 넣고 닫히면 뺀다. 서버 닫기는 연결이 모두 끝나야 끝나므로 닫기 전에 이것을 끊는다(`closeListening`). */
 function takenConnections(server: net.Server): Set<net.Socket> {

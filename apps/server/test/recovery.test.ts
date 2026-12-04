@@ -38,6 +38,7 @@ import {
   goal,
   idle,
   quietCreation,
+  researchingSteps,
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
@@ -157,6 +158,8 @@ const api = (base: () => string) => {
   };
 };
 type Api = ReturnType<typeof api>;
+/** `api`의 `conversation`이 차례로 기다리는 서버 작업 수: 메시지 쪽 조회와 대기 메시지 조회. 나머지 조회 도움은 요청 하나라 1로 센다. */
+const conversationSteps = 2;
 
 describe("server restart recovery", () => {
   it(
@@ -215,7 +218,7 @@ describe("server restart recovery", () => {
         ["agent", null],
       ]);
     },
-    recoveryTestMs(2, 8)
+    recoveryTestMs(2, 8 + conversationSteps)
   );
 
   it(
@@ -245,7 +248,10 @@ describe("server restart recovery", () => {
         (await http.events(org.id)).filter((e) => e.type === "message.created")
       ).toHaveLength(1);
     },
-    recoveryTestMs(1, 8) + crashReadyMs + crashCommitMs + crashExitMs
+    recoveryTestMs(1, crashAndRestartSteps + conversationSteps + 2) +
+      crashReadyMs +
+      crashCommitMs +
+      crashExitMs
   );
 
   // 단계를 바꾸는 쓰기 뒤에 죽으면 새 실행 시도는 바뀐 단계에서 시작한다. 그래도 초기 연구 승인 흐름의 남은 단계를 이어 간다.
@@ -471,9 +477,16 @@ describe("accepted steer across a restart (#159)", () => {
       await again.drain();
       expect(await http.runs(org.id)).toHaveLength(3);
     },
-    recoveryTestMs(3, 15)
+    recoveryTestMs(3, 13 + conversationSteps)
   );
 });
+
+/**
+ * `crashAndRestart`가 차례로 기다리는 서버 작업 수(자식 서버의 준비·commit·종료와 다시 띄우기는 따로 센다): 조직 만들기, 목표 메시지
+ * (`say`), 함께 보낼 메시지(`alsoSay`), 다시 띄운 서버의 `drain`, 실행 시도 목록, 새 실행 시도 조회. 옵션에 따라 빠지는 것(예전 조직은
+ * 만들기 요청 대신 DB에 넣는다)이 있지만 최대로 센다.
+ */
+const crashAndRestartSteps = 6;
 
 async function crashAndRestart(
   stopAfter: string,
@@ -643,6 +656,11 @@ async function crashAndRestart(
 // 같은 원인의 인접 흐름: 반려 뒤 재요청과 결과 제출도 단계를 바꾸는 쓰기 뒤에 서버가 멈추면 남은 단계부터 이어 간다.
 describe("demo Lead flows across a restart right after a stage-changing write", () => {
   /**
+   * `restartAfter`가 차례로 기다리는 서버 작업 수(`trigger` 안의 작업과 서버 끄기·다시 띄우기는 따로 센다): 붙잡힌 실행에 닿기와 다시
+   * 띄운 서버의 `drain`.
+   */
+  const restartAfterSteps = 2;
+  /**
    * Lead의 다음 실행 시도를 `stopAfter` 쓰기 뒤에 멈추고 `trigger`로 깨운 뒤, 서버를 정상 종료하고 같은 DB로 다시 띄워
    * 재처리를 끝낸다. 다시 띄운 서버의 API를 돌려준다.
    */
@@ -720,7 +738,9 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
         "tool.refused"
       );
     },
-    serverTestMs(10) + serverStopMs + serverStartMs
+    serverTestMs(restartAfterSteps + 8 + conversationSteps) +
+      serverStopMs +
+      serverStartMs
   );
 
   it(
@@ -767,7 +787,9 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
         "tool.refused"
       );
     },
-    serverTestMs(10) + serverStopMs + serverStartMs
+    serverTestMs(researchingSteps + restartAfterSteps + 7 + conversationSteps) +
+      serverStopMs +
+      serverStartMs
   );
 });
 
@@ -865,7 +887,7 @@ describe("server start recovery barrier", () => {
         ["server_restart", 1],
       ]);
     },
-    recoveryTestMs(1, 8)
+    recoveryTestMs(1, 9)
   );
 
   it(

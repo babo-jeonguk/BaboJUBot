@@ -11,7 +11,12 @@ import path from "node:path";
 import { runSummaryListSchema } from "@babojubot/contracts";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { expect, it } from "vitest";
-import { scriptedAgents, serverHelpers, idle } from "./scenarios.ts";
+import {
+  idle,
+  researchingSteps,
+  scriptedAgents,
+  serverHelpers,
+} from "./scenarios.ts";
 import { serveTest, serverTestMs, workspaceFolderMs } from "./support.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
@@ -49,7 +54,7 @@ it(
     const org = await researching(agents, "표식 조직");
     expect(await claimed(org.id)).toBe(org.id);
   },
-  serverTestMs(1)
+  serverTestMs(researchingSteps)
 );
 
 it(
@@ -75,7 +80,7 @@ it(
     await t.drain();
     expect((await latestRun(three.id)).status).toBe("completed");
   },
-  serverTestMs(9)
+  serverTestMs(3 * researchingSteps + 6)
 );
 
 it(
@@ -91,7 +96,7 @@ it(
     expect(failed.error).toContain("workspace-identity.json");
     await expect(readFile(marker(org.id))).rejects.toThrow();
   },
-  serverTestMs(4)
+  serverTestMs(researchingSteps + 3)
 );
 
 it(
@@ -129,7 +134,7 @@ it.each([
     expect((await latestRun(org.id)).status).toBe("failed");
     expect(await readFile(marker(org.id), "utf8")).toBe(content);
   },
-  serverTestMs(4)
+  serverTestMs(researchingSteps + 3)
 );
 
 it(
@@ -173,7 +178,7 @@ it(
     expect((await latestRun(org.id)).status).toBe("completed");
     expect(await claimed(org.id)).toBe(org.id);
   },
-  serverTestMs(4)
+  serverTestMs(researchingSteps + 3)
 );
 
 it(
@@ -190,7 +195,7 @@ it(
     await t.drain();
     expect((await latestRun(org.id)).status).toBe("completed");
   },
-  serverTestMs(4)
+  serverTestMs(researchingSteps + 3)
 );
 
 // 표식을 읽거나 쓰지 못하는 원인도 어디를 봐야 하는지 알려야 한다. 일반 오류 문구로는 찾을 수 없다.
@@ -208,7 +213,7 @@ it(
     expect(failed.error).toContain("workspace-identity.json");
     expect(failed.error).toContain("ENOTDIR");
   },
-  serverTestMs(4)
+  serverTestMs(researchingSteps + 3)
 );
 
 // root는 권한을 넘어 쓰고, Windows는 POSIX 권한 비트로 쓰기를 막지 않는다. CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 필수로 정한다.

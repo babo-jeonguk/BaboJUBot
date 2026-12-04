@@ -21,6 +21,8 @@ import {
 import { expect } from "vitest";
 import type { TestServerClient } from "./support.ts";
 
+/** `chatMessages`가 차례로 기다리는 서버 작업 수: 메시지 쪽 조회와 대기 메시지 조회. */
+export const chatMessagesSteps = 2;
 /**
  * 처음 연 대화 화면이 보는 메시지: 대화에 놓인 메시지의 가장 최근 쪽(받은 순서) 뒤에 줄 세운 메시지 전부.
  * `conversationId`를 비우면 기본 대화다.
@@ -164,6 +166,14 @@ export const ok = (record: ToolCallRecord | undefined) => {
     throw new Error(`tool call failed: ${JSON.stringify(record)}`);
   return record.output as { id: string };
 };
+
+/**
+ * `serverHelpers`의 `create`가 차례로 기다리는 서버 작업 수: 조직 만들기 요청과 생성 깨우기의 `drain`. 나머지 helper(`get`·`say`·
+ * `tasksOf`·`taskDetail`·`eventsOf`)는 요청 하나라 1로 센다.
+ */
+export const createSteps = 2;
+/** `serverHelpers`의 `researching`이 차례로 기다리는 서버 작업 수: `create`, 승인 목록 조회, 승인 결정 요청, `drain`, 조직 조회. */
+export const researchingSteps = createSteps + 4;
 
 /** 지금 서버에 묶은 조회·메시지 helper. */
 export function serverHelpers(t: () => TestServerClient) {

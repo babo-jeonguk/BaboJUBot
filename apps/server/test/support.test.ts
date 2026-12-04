@@ -75,8 +75,8 @@ it(
       acquireServer(driven, { db: served.db, dataDir: served.dataDir })
     ).toThrow("the test folders were already cleaned up");
   },
-  // 끝을 보는 단계 하나(`confirmPortRefuses`, `eventuallyMs`)를 더한다.
-  servedTestMs + eventuallyMs
+  // 본문의 서버 작업 둘(요청 하나와 끝을 보는 `confirmPortRefuses`, 하나마다 `eventuallyMs`)을 더한다.
+  servedTestMs + 2 * eventuallyMs
 );
 
 it(

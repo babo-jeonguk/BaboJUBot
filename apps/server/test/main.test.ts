@@ -20,9 +20,10 @@ import { beforeEach, expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPostmaster } from "./postmaster.ts";
-import { pollUntil, serverCalls } from "./support.ts";
+import { eventuallyMs, pollUntil, serverCalls } from "./support.ts";
 import { psField } from "@babojubot/process";
 import {
+  outerMarginMs,
   reportedPid,
   within,
   withinDeadline,
@@ -32,6 +33,7 @@ import {
   acquireListener,
   awaitedLater,
   killUnlessGone,
+  listenerListenMs,
   processAlive,
 } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
@@ -55,6 +57,21 @@ const shutdownWaitMs = 35_000;
 // SIGKILL 뒤 종료가 보고되기까지. 시험 본문이 서버를 끌 때 그 끝(종료·출력 닫힘·그룹 비움)이 나눠 쓰는 기한이다. 정리가 끌 때는 소유자가
 // 그 놓기에 주는 기한을 나눠 쓴다.
 const killWaitMs = 10_000;
+/**
+ * 부모 채널로 메시지 하나를 보내고 그 전달 확인(send 콜백)을 받기까지의 상한. 셀 수 없음: Node IPC 쓰기에 제품 상한이 없다. 덮는 것: 같은
+ * 컴퓨터에서 자식의 채널에 메시지 하나를 쓰는 일.
+ */
+const messageSendMs = 10_000;
+/** `ps` 한 번의 시한. */
+const psWaitMs = 5_000;
+/** 멈춘 Postgres가 사라지기를 다시 보는 기본 상한(`expectGone`). */
+const goneWaitMs = 5_000;
+/** 다시 움직인 Postgres가 받아 둔 정지 신호로 사라지기를 다시 보는 상한. */
+const resumedGoneWaitMs = 15_000;
+/** `expectGone` 하나의 끝: 다시 보기 상한(`waitMs`)과 그때 돌던 `ps` 하나(동기라 다시 보기의 상한이 끊지 못한다). */
+const goneMs = (waitMs: number) => waitMs + psWaitMs;
+/** 멈춤 요청이 아닌 메시지들. 서버가 받고도 계속 응답하는지 본다. */
+const notStopMessages = ["shutdown", { type: "stop" }, { id: 1 }];
 // Windows의 `kill(신호)`는 정리를 맡기지 않고 강제로 끝낸다. 신호·프로세스 그룹·SIGSTOP 시험은 POSIX에서만 돈다.
 // 모든 OS에서 같은 정리 경로는 부모의 멈춤 메시지(IPC) 시험이 확인한다.
 const posix = process.platform === "win32" ? it.skip : it;
@@ -149,7 +166,7 @@ posix.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
     expect(code, child.stderrText()).toBe(0);
     expect(child.stderrText()).toBe("");
   },
-  60_000
+  readyTimeoutMs + shutdownWaitMs + outerMarginMs
 );
 
 // 터미널의 Ctrl+C와 창 닫힘은 서버와 같은 프로세스 그룹 전체에 간다. 내장 Postgres가 그 신호로 따로 멈추면
@@ -171,7 +188,7 @@ posix.each(["SIGINT", "SIGHUP"] as const)(
     expect(code, child.stderrText()).toBe(0);
     expect(child.stderrText()).toBe("");
   },
-  60_000
+  readyTimeoutMs + psWaitMs + shutdownWaitMs + outerMarginMs
 );
 
 // 시작하는 동안 온 멈춤 요청에도 서버가 띄운 내장 Postgres를 멈추고 끝난다. 남으면 다음 시작이 그 폴더를 못 쓴다.
@@ -201,7 +218,11 @@ it.each(stopRequests)(
     await expectGone(postgres);
     expect(existsSync(pidFile)).toBe(false);
   },
-  60_000
+  readyTimeoutMs +
+    psWaitMs +
+    shutdownWaitMs +
+    goneMs(goneWaitMs) +
+    outerMarginMs
 );
 
 // 시작이 실패하면 그 사이 멈춤 요청이 왔어도 실패로 끝나야 서비스 관리자가 알 수 있다.
@@ -238,42 +259,48 @@ it.each(stopRequests)(
     ]);
     postgresEnded.seen = true;
   },
-  60_000
+  readyTimeoutMs + shutdownWaitMs + killWaitMs + outerMarginMs
 );
 
 // HTTP 서버가 시작하지 못하면 그 오류로 실패한다. 뒤이어 DB를 닫다 난 오류는 원래 오류를 덮지 않고 따로 남는다.
-it("ends with the HTTP start error and records the database close failure when both fail", async () => {
-  const taken = await acquireListener(
-    owner,
-    () => createServer(),
-    { port: 0, host: "127.0.0.1" },
-    "the port-taking server"
-  );
-  const { port } = taken.address() as { port: number };
-  // 결함이 실패시킨 닫기의 기록은 이 시험의 폴더에 남는다. 폴더는 만들기 전에 소유자에 맡기고, 서버의 끝을 확인한 뒤에만 지운다.
-  const records = testFolder();
-  const closeRecord = path.join(records, "failed-closes.txt");
-  const child = startMain(
-    {
-      DATABASE_URL: external.url,
-      PORT: String(port),
-      FAIL_DATABASE_CLOSE_RECORD: closeRecord,
-    },
-    { preload: failDatabaseClose }
-  );
-  const { code } = await waitExit(child, shutdownWaitMs);
-  expect(code, child.stderrText()).toBe(1);
-  expect(child.stderrText()).toContain("EADDRINUSE");
-  // 닫기 실패는 오류 문구 대신 원인 코드로 따로 남는다. 주입한 실패는 code가 없는 Error다.
-  expect(stderrLines(child)).toContain(
-    "[server] closing the database after a failed start failed (Error)"
-  );
-  // 그 실패는 이 시험의 DB를 닫은 pool 하나에서 났다.
-  expect(readFileSync(closeRecord, "utf8")).toBe(`pool end ${external.url}\n`);
-  expect(child.stderrText()).not.toContain(
-    "injected: closing the database failed"
-  );
-}, 60_000);
+it(
+  "ends with the HTTP start error and records the database close failure when both fail",
+  async () => {
+    const taken = await acquireListener(
+      owner,
+      () => createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the port-taking server"
+    );
+    const { port } = taken.address() as { port: number };
+    // 결함이 실패시킨 닫기의 기록은 이 시험의 폴더에 남는다. 폴더는 만들기 전에 소유자에 맡기고, 서버의 끝을 확인한 뒤에만 지운다.
+    const records = testFolder();
+    const closeRecord = path.join(records, "failed-closes.txt");
+    const child = startMain(
+      {
+        DATABASE_URL: external.url,
+        PORT: String(port),
+        FAIL_DATABASE_CLOSE_RECORD: closeRecord,
+      },
+      { preload: failDatabaseClose }
+    );
+    const { code } = await waitExit(child, shutdownWaitMs);
+    expect(code, child.stderrText()).toBe(1);
+    expect(child.stderrText()).toContain("EADDRINUSE");
+    // 닫기 실패는 오류 문구 대신 원인 코드로 따로 남는다. 주입한 실패는 code가 없는 Error다.
+    expect(stderrLines(child)).toContain(
+      "[server] closing the database after a failed start failed (Error)"
+    );
+    // 그 실패는 이 시험의 DB를 닫은 pool 하나에서 났다.
+    expect(readFileSync(closeRecord, "utf8")).toBe(
+      `pool end ${external.url}\n`
+    );
+    expect(child.stderrText()).not.toContain(
+      "injected: closing the database failed"
+    );
+  },
+  listenerListenMs + shutdownWaitMs + outerMarginMs
+);
 
 // 정리가 멈추면 정해진 시한(BABOJUBOT_SHUTDOWN_TIMEOUT_MS)에 실패로 끝난다. 서버를 감싼 실행기(Playwright·Docker·
 // Kubernetes)는 그보다 긴 시한을 두어, 서버가 스스로 끝나며 내장 Postgres를 멈출 기회를 갖는다.
@@ -307,88 +334,120 @@ posix.each(posixStopRequests)(
 
     // 멈춰 둔 Postgres는 끝날 수 없으므로 그대로 그 프로세스다. 다시 움직이면 받아 둔 정지 신호로 끝난다.
     expect(signalPostgres(postgres, "SIGCONT")).toBe(true);
-    await expectGone(postgres, 15_000);
+    await expectGone(postgres, resumedGoneWaitMs);
   },
-  60_000
+  readyTimeoutMs +
+    3 * psWaitMs +
+    shutdownWaitMs +
+    goneMs(resumedGoneWaitMs) +
+    outerMarginMs
 );
 
 // 서버를 IPC 채널로 띄운 부모는 멈춤 메시지로 정리를 맡긴다(Windows에서도 정상 정리하는 길). 서버는 정리를 끝내고 0으로 끝나며
 // 임시 내장 Postgres를 멈추고 그 dataDir를 지운다. 임시 폴더(TMP)를 이 시험의 폴더로 바꿔 서버가 만든 임시 DB만 본다.
-it("finishes its own shutdown on a stop request from the parent and leaves no temporary Postgres behind", async () => {
-  const temp = temporaryFolder();
-  const leftover = observedPostgres();
-  const child = startMain(
-    { BABOJUBOT_EPHEMERAL_DB: "1", ...temp.env },
-    { ipc: true }
-  );
-  await child.ready();
-  const postgres = (leftover.postgres = temporaryPostgres(temp.dir));
-  expect(running(postgres)).toBe(true);
-  child.send(stopRequest);
-  const { code } = await waitExit(child, shutdownWaitMs);
-  expect(code, child.stderrText()).toBe(0);
-  expect(child.stderrText()).toBe("");
-  await expectGone(postgres);
-  expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
-}, 60_000);
+it(
+  "finishes its own shutdown on a stop request from the parent and leaves no temporary Postgres behind",
+  async () => {
+    const temp = temporaryFolder();
+    const leftover = observedPostgres();
+    const child = startMain(
+      { BABOJUBOT_EPHEMERAL_DB: "1", ...temp.env },
+      { ipc: true }
+    );
+    await child.ready();
+    const postgres = (leftover.postgres = temporaryPostgres(temp.dir));
+    expect(running(postgres)).toBe(true);
+    child.send(stopRequest);
+    const { code } = await waitExit(child, shutdownWaitMs);
+    expect(code, child.stderrText()).toBe(0);
+    expect(child.stderrText()).toBe("");
+    await expectGone(postgres);
+    expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
+  },
+  readyTimeoutMs +
+    2 * psWaitMs +
+    shutdownWaitMs +
+    goneMs(goneWaitMs) +
+    outerMarginMs
+);
 
 // 부모가 사라져 채널이 끊겨도 서버를 챙길 쪽이 없으므로 같은 정리를 하고 끝난다. 부모와 서버가 함께 강제로 끝나는 경우는
 // 정리할 기회가 없어 다음 시작이 남은 Postgres를 멈춘다(db/embedded.ts).
-it("finishes its own shutdown when the parent's channel closes", async () => {
-  const temp = temporaryFolder();
-  const leftover = observedPostgres();
-  const child = startMain(
-    { BABOJUBOT_EPHEMERAL_DB: "1", ...temp.env },
-    { ipc: true }
-  );
-  await child.ready();
-  const postgres = (leftover.postgres = temporaryPostgres(temp.dir));
-  child.disconnect();
-  const { code } = await waitExit(child, shutdownWaitMs);
-  expect(code, child.stderrText()).toBe(0);
-  expect(child.stderrText()).toBe("");
-  await expectGone(postgres);
-  expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
-}, 60_000);
+it(
+  "finishes its own shutdown when the parent's channel closes",
+  async () => {
+    const temp = temporaryFolder();
+    const leftover = observedPostgres();
+    const child = startMain(
+      { BABOJUBOT_EPHEMERAL_DB: "1", ...temp.env },
+      { ipc: true }
+    );
+    await child.ready();
+    const postgres = (leftover.postgres = temporaryPostgres(temp.dir));
+    child.disconnect();
+    const { code } = await waitExit(child, shutdownWaitMs);
+    expect(code, child.stderrText()).toBe(0);
+    expect(child.stderrText()).toBe("");
+    await expectGone(postgres);
+    expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
+  },
+  readyTimeoutMs +
+    psWaitMs +
+    shutdownWaitMs +
+    goneMs(goneWaitMs) +
+    outerMarginMs
+);
 
 // 멈춤 요청이 겹쳐도(같은 메시지 여러 번, 신호와 메시지) 정리는 한 번이다. 두 번 닫으면 DB 연결 닫기가 오류를 낸다.
-it("cleans up once when stop requests repeat", async () => {
-  const child = startMain({ DATABASE_URL: external.url }, { ipc: true });
-  await child.ready();
-  child.send(stopRequest);
-  child.send(stopRequest);
-  if (process.platform !== "win32") child.kill("SIGTERM");
-  child.send(stopRequest);
-  const { code } = await waitExit(child, shutdownWaitMs);
-  expect(code, child.stderrText()).toBe(0);
-  expect(child.stderrText()).toBe("");
-}, 60_000);
+it(
+  "cleans up once when stop requests repeat",
+  async () => {
+    const child = startMain({ DATABASE_URL: external.url }, { ipc: true });
+    await child.ready();
+    child.send(stopRequest);
+    child.send(stopRequest);
+    if (process.platform !== "win32") child.kill("SIGTERM");
+    child.send(stopRequest);
+    const { code } = await waitExit(child, shutdownWaitMs);
+    expect(code, child.stderrText()).toBe(0);
+    expect(child.stderrText()).toBe("");
+  },
+  readyTimeoutMs + shutdownWaitMs + outerMarginMs
+);
 
 // 멈춤 메시지가 아닌 메시지로는 멈추지 않는다. 어떤 메시지가 요청인지는 단위 시험(src/stop-request.test.ts)이 정하고,
 // 여기서는 실제 채널로 받은 다른 메시지 뒤에도 API가 응답하고 마지막 멈춤 메시지로 정상 종료하는지 본다.
-it("keeps serving after messages that are not a stop request", async () => {
-  const child = startMain({ DATABASE_URL: external.url }, { ipc: true });
-  await child.ready();
-  const url = child.stdoutText().match(/BaboJUBot server on (\S+)/)![1]!;
-  for (const message of ["shutdown", { type: "stop" }, { id: 1 }])
-    await within(
-      new Promise<void>((resolve, reject) =>
-        child.send(message, (error) => (error ? reject(error) : resolve()))
-      ),
-      10_000,
-      `the server did not take the message ${JSON.stringify(message)}`
+it(
+  "keeps serving after messages that are not a stop request",
+  async () => {
+    const child = startMain({ DATABASE_URL: external.url }, { ipc: true });
+    await child.ready();
+    const url = child.stdoutText().match(/BaboJUBot server on (\S+)/)![1]!;
+    for (const message of notStopMessages)
+      await within(
+        new Promise<void>((resolve, reject) =>
+          child.send(message, (error) => (error ? reject(error) : resolve()))
+        ),
+        messageSendMs,
+        `the server did not take the message ${JSON.stringify(message)}`
+      );
+    const res = await serverCalls(owner, () => url).request(
+      "POST",
+      "/api/organizations",
+      { name: "메시지 뒤 조직", goal: "계속 응답" }
     );
-  const res = await serverCalls(owner, () => url).request(
-    "POST",
-    "/api/organizations",
-    { name: "메시지 뒤 조직", goal: "계속 응답" }
-  );
-  expect(res.status).toBe(201);
-  expect(child.exitCode).toBeNull();
-  child.send(stopRequest);
-  const { code } = await waitExit(child, shutdownWaitMs);
-  expect(code, child.stderrText()).toBe(0);
-}, 60_000);
+    expect(res.status).toBe(201);
+    expect(child.exitCode).toBeNull();
+    child.send(stopRequest);
+    const { code } = await waitExit(child, shutdownWaitMs);
+    expect(code, child.stderrText()).toBe(0);
+  },
+  readyTimeoutMs +
+    notStopMessages.length * messageSendMs +
+    eventuallyMs +
+    shutdownWaitMs +
+    outerMarginMs
+);
 
 // 정리 시한이 잘못 설정되면 시작하지 않고 설정 오류로 알린다. Node 타이머는 1ms 미만이나 2147483647ms 초과를
 // 1ms로 바꾸므로, 그대로 쓰면 첫 종료 신호에 정리가 바로 끊긴다.
@@ -407,7 +466,7 @@ it.each(["-1", "0", "1.5", "Infinity", "2147483648", "soon"])(
       `Error: BABOJUBOT_SHUTDOWN_TIMEOUT_MS must be a whole number of milliseconds from 1 to 2147483647, got "${value}"`
     );
   },
-  60_000
+  shutdownWaitMs + outerMarginMs
 );
 
 type Exit = { code: number | null; signal: NodeJS.Signals | null };
@@ -753,8 +812,6 @@ function temporaryPostgres(temp: string): ObservedPostgres {
  * 본다. Windows는 시작 시각을 읽지 못해 `started`가 없고, 번호로 신호하지 않는다. `ended`는 시험이 끝남을 확인했는지다.
  */
 type ObservedPostgres = { pid: number; started?: string; ended: boolean };
-/** `ps` 한 번의 시한. */
-const psWaitMs = 5_000;
 
 function observePostgres(pid: number): ObservedPostgres {
   if (process.platform === "win32") return { pid, ended: false };
@@ -805,7 +862,7 @@ function temporaryPostgresEntries(temp: string) {
  * 서버가 멈춘 Postgres 프로세스가 사라졌다. pg_ctl의 정지 대기는 postmaster.pid가 지워지면 끝나고 프로세스는 그 뒤 잠시
  * 남을 수 있어(Windows는 완전히 끝날 때까지 살아 있다고 답함) 짧은 시한 안에서 기다린다.
  */
-async function expectGone(postgres: ObservedPostgres, timeout = 5_000) {
+async function expectGone(postgres: ObservedPostgres, timeout = goneWaitMs) {
   // 확인이 실패하면(`ps`·신호 0을 읽지 못함) 다시 묻지 않고 그 실패로 끝난다(`pollUntil`).
   await pollUntil(() => (running(postgres) ? undefined : true), {
     timeoutMs: timeout,

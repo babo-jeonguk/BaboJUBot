@@ -19,9 +19,12 @@ import { acquireTestDatabase } from "@babojubot/db/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chatMessages,
+  chatMessagesSteps,
   calls,
+  createSteps,
   goal,
   proposeScript,
+  researchingSteps,
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
@@ -91,6 +94,8 @@ const failing = (error: string) => ({
   steps: [{ do: "fail" as const, error }],
 });
 
+/** `awaitingApproval`이 차례로 기다리는 서버 작업 수: `create`와 승인 목록 조회. */
+const awaitingApprovalSteps = createSteps + 1;
 /** 사용자가 목표를 적어 조직을 만들고, 생성으로 깨어난 Lead가 초기 연구 승인을 요청한 상태. 결정에는 Lead가 답장만 한다. */
 async function awaitingApproval(
   agents: ReturnType<typeof scriptedAgents>,
@@ -239,7 +244,7 @@ describe("notification outbox and fake channel", () => {
       await t.deliverNotifications();
       expect(await channelOf(org.id)).toHaveLength(channel.length);
     },
-    serverTestMs(23)
+    serverTestMs(researchingSteps + chatMessagesSteps + 21)
   );
 
   it(
@@ -291,7 +296,7 @@ describe("notification outbox and fake channel", () => {
         sentAt: now.toISOString(),
       });
     },
-    serverTestMs(7)
+    serverTestMs(awaitingApprovalSteps + 5)
   );
 
   it(
@@ -340,7 +345,7 @@ describe("notification outbox and fake channel", () => {
         ["approval_request", org.approvalId],
       ]);
     },
-    serverTestMs(6) + serverStopMs + serverStartMs
+    serverTestMs(awaitingApprovalSteps + 3) + serverStopMs + serverStartMs
   );
 
   it(
@@ -421,7 +426,7 @@ describe("notification outbox and fake channel", () => {
       ).toBe(409);
       expect(await effects(viaChannel)).toEqual(expected);
     },
-    serverTestMs(17)
+    serverTestMs(2 * awaitingApprovalSteps + 13)
   );
 
   it(
@@ -481,7 +486,7 @@ describe("notification outbox and fake channel", () => {
           .map((r) => r.kind === "approval_decision" && r.decision)
       ).toEqual(["approve"]);
     },
-    serverTestMs(15)
+    serverTestMs(researchingSteps + 11)
   );
 
   it(
@@ -531,11 +536,13 @@ describe("notification outbox and fake channel", () => {
       expect((await organization(org.id)).stage).toBe("awaiting_approval");
       expect((await approvalsOf(org.id))[0]!.status).toBe("pending");
     },
-    serverTestMs(12)
+    serverTestMs(awaitingApprovalSteps + 11)
   );
 });
 
 describe("channel replies", () => {
+  /** `leadAnsweredInNewConversation`이 차례로 기다리는 서버 작업 수: `researching`, 새 대화 요청, `drain`, 알림 보내기, 채널 기록 조회. */
+  const leadAnsweredInNewConversationSteps = researchingSteps + 4;
   /** 사용자가 새 대화로 말을 걸고 Lead가 그 대화에 답한 상태. 그 답의 가짜 채널 기록을 돌려준다. */
   async function leadAnsweredInNewConversation(
     agents: ReturnType<typeof scriptedAgents>,
@@ -602,7 +609,7 @@ describe("channel replies", () => {
         })
       ).toMatchObject({ status: 201, body: { delivery: "interrupt" } });
     },
-    serverTestMs(11)
+    serverTestMs(leadAnsweredInNewConversationSteps + 3 * chatMessagesSteps + 3)
   );
 
   it(
@@ -658,7 +665,7 @@ describe("channel replies", () => {
         body: { error: { code: "already_decided" } },
       });
     },
-    serverTestMs(16)
+    serverTestMs(researchingSteps + 15)
   );
 
   it(
@@ -724,7 +731,7 @@ describe("channel replies", () => {
         winner.status === "completed" ? 0 : 1
       );
     },
-    serverTestMs(16)
+    serverTestMs(researchingSteps + 12)
   );
 
   it(
@@ -781,7 +788,7 @@ describe("channel replies", () => {
       expect((await eventsOf(org.id)).length).toBe(events);
       expect((await chatMessages(t, org.id)).length).toBe(messages);
     },
-    serverTestMs(19)
+    serverTestMs(awaitingApprovalSteps + 2 * chatMessagesSteps + 15)
   );
 
   it(
@@ -817,7 +824,7 @@ describe("channel replies", () => {
       });
       expect((await organization(org.id)).stage).toBe("stopped");
     },
-    serverTestMs(10)
+    serverTestMs(researchingSteps + 9)
   );
 
   it(
@@ -901,7 +908,7 @@ describe("channel replies", () => {
       await t.drain();
       expect((await organization(org.id)).stage).toBe("researching");
     },
-    serverTestMs(7)
+    serverTestMs(awaitingApprovalSteps + 9)
   );
 
   it(
@@ -1003,7 +1010,10 @@ describe("channel replies", () => {
       vi.useRealTimers();
       expect(closed).toBe(1);
     },
-    serverTestMs(3) + serverStopMs + serverStartMs + serverStopMs
+    serverTestMs(awaitingApprovalSteps) +
+      serverStopMs +
+      serverStartMs +
+      serverStopMs
   );
 
   // 끄기가 실패하면 시작은 원래 오류(원인)와 끄기의 실패를 함께 담아(`FailedStartCleanup`) 거절하고, 정리는 시작의 끝을 확인하지 못한
@@ -1168,7 +1178,7 @@ describe("Inbox", () => {
         (await tidy(org.id, "run_failure", first, { read: "yes" })).status
       ).toBe(422);
     },
-    serverTestMs(25)
+    serverTestMs(2 * researchingSteps + 23)
   );
 
   it(
@@ -1280,7 +1290,7 @@ describe("Inbox", () => {
         }),
       ]);
     },
-    serverTestMs(20)
+    serverTestMs(awaitingApprovalSteps + 18)
   );
 
   it(
@@ -1311,6 +1321,6 @@ describe("Inbox", () => {
         await tidy(org.id, "approval", org.approvalId, { archived: true })
       ).toMatchObject({ status: 200, body: { read: true, archived: true } });
     },
-    serverTestMs(6)
+    serverTestMs(awaitingApprovalSteps + 4)
   );
 });

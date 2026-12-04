@@ -149,6 +149,12 @@ async function observedEventStream(baseUrl: string) {
   return { closed: stream.closed };
 }
 
+/**
+ * `abandon`이 차례로 기다리는 서버 작업 수: 처리기에 닿기와 떠난 요청의 끝. 떠난 요청의 끝은 끊은 뒤라 따로 상한이 없어(셀 수 없음) 한
+ * 단계로 넉넉히 센다.
+ */
+const abandonSteps = 2;
+
 /** 요청을 보내고 곧바로 떠난다(실행 시도가 멈춰 도구 요청을 끊는 것과 같다). 서버 처리기가 멈춘 뒤에 떠난다. */
 async function abandon(baseUrl: string, path: string, hold: Held) {
   const client = new AbortController();
@@ -182,6 +188,11 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
  * 알림, 두 단계(`eventuallyMs`씩). 그 시험 서버의 놓기 기한에 더한다(`heldMs`).
  */
 const stopWhileHeldMs = 2 * eventuallyMs;
+/**
+ * `stopWhileHeld`가 차례로 기다리는 서버 작업 수: Event stream 열기, 끄기를 시작한 뒤 붙잡는 두 단계(`stopWhileHeldMs`), 붙잡힌 저장의
+ * 끝. 끄기의 기한(`serverStopMs`)은 부른 쪽이 더한다.
+ */
+const stopWhileHeldSteps = 4;
 
 /**
  * 처리기를 멈춰 둔 채 서버를 끈다. HTTP 단계가 시작하면 처리기를 풀고, 그 저장이 열린 DB에서 끝난 뒤에야
@@ -261,7 +272,8 @@ describe("stopping the server", () => {
       );
       await stopWhileHeld(t, read, "GET /api/tools/run-context");
     },
-    serverTestMs(6) + serverStopMs
+    // 조직 만들기, 처리기에 닿기, `stopWhileHeld`.
+    serverTestMs(2 + stopWhileHeldSteps) + serverStopMs
   );
 
   it(
@@ -272,7 +284,7 @@ describe("stopping the server", () => {
       await abandon(t.baseUrl, "/api/organizations", list);
       await stopWhileHeld(t, list, "GET /api/organizations");
     },
-    serverTestMs(6) + serverStopMs
+    serverTestMs(abandonSteps + stopWhileHeldSteps) + serverStopMs
   );
 
   it(
@@ -283,7 +295,7 @@ describe("stopping the server", () => {
       await abandon(t.baseUrl, "/api/channels/fake/messages", messages);
       await stopWhileHeld(t, messages, "GET /api/channels/fake/messages");
     },
-    serverTestMs(6) + serverStopMs
+    serverTestMs(abandonSteps + stopWhileHeldSteps) + serverStopMs
   );
 
   // 끄기를 시작할 때 처리 중이던 연결은 서버가 바로 닫지 않는다. 그 연결로 끄는 중에 들어온 요청은 처리하되
@@ -332,6 +344,7 @@ describe("stopping the server", () => {
       // 끄기의 기한은 소유자의 서버 놓기 기한(`serverStopMs` + `heldMs`) 하나다.
       await stopping;
     },
-    serverTestMs(7) + serverStopMs
+    // Inbox 처리기에 닿기, `abandon`, Event stream 열기, 끄기를 시작한 뒤 붙잡는 세 단계(`heldMs`, 끝의 첫 답과 끄는 중의 답 포함).
+    serverTestMs(2 + abandonSteps + 3) + serverStopMs
   );
 });

@@ -37,7 +37,13 @@ import { within } from "@babojubot/process/test-support";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
-import { calls, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
+import {
+  calls,
+  idle,
+  researchingSteps,
+  scriptedAgents,
+  serverHelpers,
+} from "./scenarios.ts";
 import {
   acquireServer,
   eventuallyMs,
@@ -57,11 +63,12 @@ import { awaitedLater } from "@babojubot/process/test-cleanup";
 const owner = testFolders();
 
 /**
- * 이 파일의 시험 러너 시한(보고 없이 끊는 시한): 시험 서버 하나(`serverTestMs`, 본문의 서버 작업 `steps`개 포함)와 서버를 끄고 다시 띄우기
- * `restarts`번의 보고하는 시한 합.
+ * 이 파일의 시험 러너 시한(보고 없이 끊는 시한): 시험 서버 하나(`serverTestMs`, 본문과 본문이 부르는 도움의 서버 작업 `steps`개 포함)와
+ * 서버를 끄고 다시 띄우기 `restarts`번(`heldLead`의 `restart`: 끄기, 시작, `restartSteps`)의 보고하는 시한 합.
  */
 const intentTestMs = (restarts: number, steps: number) =>
-  serverTestMs(steps) + restarts * (serverStopMs + serverStartMs);
+  serverTestMs(steps) +
+  restarts * (serverStopMs + serverStartMs + restartSteps * eventuallyMs);
 
 type ServerOwner = ReturnType<typeof testFolders>;
 /** 붙잡힌 읽기에 닿을 호출: 소유자의 획득. */
@@ -243,6 +250,18 @@ const recoveries = (reasons: WakeReason[]) =>
 const outcomes = (intents: RecoveredIntent[]) =>
   intents.map((i) => [i.tool, i.outcome.status]);
 
+/** `heldLead`의 `withTask`가 차례로 기다리는 서버 작업 수: `researching`, 작업 만들기 메시지(`say`), `drain`. */
+const withTaskSteps = researchingSteps + 2;
+/** `heldLead`가 차례로 기다리는 서버 작업 수(서버 띄우기 밖): `withTask`, 멈출 실행 메시지, 멈춤 도착(`gate.arrived`), 작업 조회. */
+const heldLeadSteps = withTaskSteps + 3;
+/** `heldLead`의 `otherOrganization` 옵션이 더 기다리는 서버 작업 수: 다른 조직의 `withTask`와 그 작업 조회(`tasksOf`). */
+const otherOrganizationSteps = withTaskSteps + 1;
+/**
+ * `heldLead`의 `restart` 하나가 끄기·시작 밖에서 기다리는 서버 작업 수: 대기 깨우기의 `drain`(`drain: false`면 없지만 넉넉하게 센다).
+ * `between` 안의 작업은 부른 시험이 센다.
+ */
+const restartSteps = 1;
+
 /**
  * 연구 진행 중인 조직과, Lead가 실행 시도 안에서 멈춘 상태. 멈춘 실행 시도의 요청(토큰 포함)을 돌려준다.
  * `restart`는 서버를 멈추고 같은 DB·폴더로 다시 띄운 뒤 대기 깨우기를 모두 처리한다.
@@ -327,6 +346,52 @@ async function heldLead(
   };
 }
 
+/**
+ * `heldOtherOrganization`이 차례로 기다리는 서버 작업 수: 조직 만들기, `drain`, 메시지, 멈춤 도착, 도구 호출, `drain`, 답장 조회.
+ */
+const heldOtherOrganizationSteps = 7;
+/** 같은 서버에 조직을 하나 더 만들어 그 Lead가 같은 키 문자열로 답장한다. */
+async function heldOtherOrganization(
+  api: ReturnType<typeof http>,
+  agents: ReturnType<typeof scriptedAgents>,
+  current: () => Pick<OwnedServer, "drain">
+) {
+  const created = (
+    await api.request("POST", "/api/organizations", {
+      name: "다른 조직",
+      goal: "다른 목표",
+      completionCriteria: "다른 기준",
+    })
+  ).body as { id: string; agents: { id: string; role: string }[] };
+  const lead = created.agents.find((a) => a.role === "lead")!;
+  await current().drain();
+  const gate = owner.gate();
+  let held!: RunRequest;
+  agents.queue(lead.id, (request) => {
+    held = request;
+    return { steps: [{ do: "hold", until: gate.wait }] };
+  });
+  await api.say(created.id, "답장해 줘");
+  await gate.arrived(
+    eventuallyMs,
+    "the other organization's run did not reach its hold"
+  );
+  const reply = await api.tool(
+    held.access.token,
+    "/messages",
+    { body: "다른 조직 답장" },
+    "k-shared"
+  );
+  expect(reply.status).toBe(201);
+  gate.open();
+  await current().drain();
+  return {
+    replies: (await api.agentReplies(created.id))
+      .map((m) => m.body)
+      .filter((b) => b === "다른 조직 답장"),
+  };
+}
+
 describe("execution intent recovery across a server restart (#150)", () => {
   it(
     "returns the first result of a write committed before the response was lost, both to the next run before the model and to a retransmission with a new token",
@@ -407,7 +472,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
         ).length;
       expect(agentMessages(await api.events(org.id))).toBe(messagesBefore);
     },
-    intentTestMs(1, 11)
+    intentTestMs(1, heldLeadSteps + 11)
   );
 
   it(
@@ -463,7 +528,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
         "server_restart",
       ]);
     },
-    intentTestMs(2, 5)
+    intentTestMs(2, heldLeadSteps + 5)
   );
 
   it(
@@ -578,7 +643,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
         ])
       );
     },
-    intentTestMs(2, 19)
+    intentTestMs(2, heldLeadSteps + 19)
   );
 
   it(
@@ -636,7 +701,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
       ).toEqual(["한도 뒤 답장"]);
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns + 1);
     },
-    intentTestMs(2, 11)
+    intentTestMs(2, heldLeadSteps + 11)
   );
 
   it(
@@ -674,7 +739,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
         (await api.agentReplies(org.id, "같은 의도")).map((m) => m.body)
       ).toEqual(["같은 의도", "같은 의도", "같은 의도"]);
     },
-    intentTestMs(0, 6)
+    intentTestMs(0, heldLeadSteps + 6)
   );
 
   it(
@@ -763,7 +828,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
         "끝난 쓰기",
       ]);
     },
-    intentTestMs(1, 7)
+    intentTestMs(1, heldLeadSteps + 7)
   );
 
   it(
@@ -810,7 +875,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
       await current().drain();
       expect(await api.agentReplies(org.id, "취소된 답장")).toEqual([]);
     },
-    intentTestMs(0, 9)
+    intentTestMs(0, heldLeadSteps + 9)
   );
 
   it(
@@ -862,51 +927,9 @@ describe("execution intent recovery across a server restart (#150)", () => {
         (await api.agentReplies(org.id, "재개 뒤 답장")).map((m) => m.body)
       ).toEqual(["재개 뒤 답장"]);
     },
-    intentTestMs(1, 8)
+    intentTestMs(1, heldLeadSteps + heldOtherOrganizationSteps + 5)
   );
 });
-
-/** 같은 서버에 조직을 하나 더 만들어 그 Lead가 같은 키 문자열로 답장한다. */
-async function heldOtherOrganization(
-  api: ReturnType<typeof http>,
-  agents: ReturnType<typeof scriptedAgents>,
-  current: () => Pick<OwnedServer, "drain">
-) {
-  const created = (
-    await api.request("POST", "/api/organizations", {
-      name: "다른 조직",
-      goal: "다른 목표",
-      completionCriteria: "다른 기준",
-    })
-  ).body as { id: string; agents: { id: string; role: string }[] };
-  const lead = created.agents.find((a) => a.role === "lead")!;
-  await current().drain();
-  const gate = owner.gate();
-  let held!: RunRequest;
-  agents.queue(lead.id, (request) => {
-    held = request;
-    return { steps: [{ do: "hold", until: gate.wait }] };
-  });
-  await api.say(created.id, "답장해 줘");
-  await gate.arrived(
-    eventuallyMs,
-    "the other organization's run did not reach its hold"
-  );
-  const reply = await api.tool(
-    held.access.token,
-    "/messages",
-    { body: "다른 조직 답장" },
-    "k-shared"
-  );
-  expect(reply.status).toBe(201);
-  gate.open();
-  await current().drain();
-  return {
-    replies: (await api.agentReplies(created.id))
-      .map((m) => m.body)
-      .filter((b) => b === "다른 조직 답장"),
-  };
-}
 
 describe("recovery delivery and stored records at the edges (#150 PR #164 review)", () => {
   /** 다음 Lead 요청 조립의 작업 폴더 준비(`Workspaces.forRun`)를 바꾼다. 정산과 모델 호출 사이의 경계를 고정한다. */
@@ -961,7 +984,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         "the held request assembly was not let go by the cleanup"
       );
     },
-    intentTestMs(1, 3) + servedReleaseMs
+    intentTestMs(1, heldLeadSteps + 3) + servedReleaseMs
   );
 
   it(
@@ -1010,7 +1033,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         (await api.agentReplies(org.id, "조립 전 답장")).map((m) => m.body)
       ).toEqual(["조립 전 답장"]);
     },
-    intentTestMs(1, 7)
+    intentTestMs(1, heldLeadSteps + 7)
   );
 
   it(
@@ -1071,7 +1094,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         (await api.agentReplies(org.id, "취소 전 답장")).map((m) => m.body)
       ).toEqual(["취소 전 답장"]);
     },
-    intentTestMs(1, 7)
+    intentTestMs(1, heldLeadSteps + 7)
   );
 
   it(
@@ -1167,7 +1190,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         (await api.agentReplies(org.id, "재시도 전 답장")).map((m) => m.body)
       ).toEqual(["재시도 전 답장"]);
     },
-    intentTestMs(1, 10)
+    intentTestMs(1, heldLeadSteps + 10)
   );
 
   it(
@@ -1199,7 +1222,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         },
       ]);
     },
-    intentTestMs(1, 2)
+    intentTestMs(1, heldLeadSteps + 2)
   );
 
   it(
@@ -1249,7 +1272,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         [null, "pending"],
       ]);
     },
-    intentTestMs(1, 7)
+    intentTestMs(1, heldLeadSteps + 7)
   );
 
   it(
@@ -1280,7 +1303,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       // 확인하지 못한 정산을 성공으로 세지 않으므로 모델은 불리지 않는다.
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
     },
-    intentTestMs(1, 3)
+    intentTestMs(1, heldLeadSteps + 3)
   );
 
   it(
@@ -1329,7 +1352,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       expect(types).not.toContain("agent.recovery_resolved");
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
     },
-    intentTestMs(1, 7)
+    intentTestMs(1, heldLeadSteps + 7)
   );
 
   it(
@@ -1388,7 +1411,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       );
       expect(detail.artifacts.map((a) => a.title)).toEqual(["동시 산출물"]);
     },
-    intentTestMs(0, 4)
+    intentTestMs(0, heldLeadSteps + 4)
   );
 });
 
@@ -1459,7 +1482,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
         (await api.agentReplies(org.id, "준비 실패 전 답장")).map((m) => m.body)
       ).toEqual(["준비 실패 전 답장"]);
     },
-    intentTestMs(1, 5)
+    intentTestMs(1, heldLeadSteps + 5)
   );
 
   it(
@@ -1511,7 +1534,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
       ]);
       expect((await api.agent(org.id, org.lead.id)).recovery).toBeNull();
     },
-    intentTestMs(2, 6)
+    intentTestMs(2, heldLeadSteps + 6)
   );
 
   it(
@@ -1539,7 +1562,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
         reason: "retry_exhausted",
       });
     },
-    intentTestMs(1, 3)
+    intentTestMs(1, heldLeadSteps + 3)
   );
 
   it(
@@ -1591,7 +1614,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
           .map((e) => e.type)
       ).not.toContain("tool.refused");
     },
-    intentTestMs(0, 6)
+    intentTestMs(0, heldLeadSteps + 6)
   );
 });
 
@@ -1750,7 +1773,7 @@ describe("file artifact preparation outside the locks and its settlement through
         (await api.events(other!.org.id)).map((e) => e.type)
       ).not.toContain("artifact.recorded");
     },
-    intentTestMs(0, 6)
+    intentTestMs(0, heldLeadSteps + otherOrganizationSteps + 6)
   );
 
   it.each([
@@ -1803,7 +1826,7 @@ describe("file artifact preparation outside the locks and its settlement through
         (await artifactEffects(api, org.id)).map((e) => e.type).sort()
       ).toEqual(["artifact.recorded", "run.activity"]);
     },
-    intentTestMs(0, 5)
+    intentTestMs(0, heldLeadSteps + 5)
   );
 
   it(
@@ -1914,7 +1937,7 @@ describe("file artifact preparation outside the locks and its settlement through
         (await artifactsOf(api, org.id, task.id)).map((a) => a.title)
       ).toEqual(["거부.md", "거부.md", "거부.md"]);
     },
-    intentTestMs(0, 15)
+    intentTestMs(0, heldLeadSteps + 15)
   );
 
   it.each(["pause", "stop", "interrupt", "run end"] as const)(
@@ -1961,7 +1984,7 @@ describe("file artifact preparation outside the locks and its settlement through
       expect(await artifactsOf(api, org.id, task.id)).toEqual([]);
       expect(await artifactEffects(api, org.id)).toEqual([]);
     },
-    intentTestMs(0, 6)
+    intentTestMs(0, heldLeadSteps + 6)
   );
 
   it(
@@ -2011,6 +2034,6 @@ describe("file artifact preparation outside the locks and its settlement through
         (await artifactEffects(api, org.id)).map((e) => e.type).sort()
       ).toEqual(["artifact.recorded", "run.activity"]);
     },
-    intentTestMs(2, 7)
+    intentTestMs(2, heldLeadSteps + 7)
   );
 });
