@@ -19,9 +19,13 @@ import {
   createTestDatabase,
   testDatabaseReleaseMs,
   testDatabaseStartMs,
+  testRunFolder,
   type TestDatabase,
 } from "@babojubot/db/testing";
-import type { testFolders } from "@babojubot/process/testing";
+import {
+  drivenTestFolders,
+  type testFolders,
+} from "@babojubot/process/testing";
 import { onTestFinished, vi } from "vitest";
 import {
   outerMarginMs,
@@ -94,6 +98,17 @@ export const serverStartMs =
  * 값과 까닭). 소유자가 폴더를 지우는 기한(`removeTimeoutMs`)으로도 준다.
  */
 export const workspaceFolderMs = 10_000;
+/**
+ * 조직 폴더 준비(제품 `Workspaces`의 준비) 하나가 끝나기를 기다리는 상한(보고하는 시한). 셀 수 없음: 제품 준비에는 시한이 없다(폴더
+ * 만들기·식별 표식 쓰기와 확인 몇 개). 덮는 것: 공유 시험 컴퓨터의 디스크 부하에서 준비 하나의 정상 길. 막힌 준비는 이 안에 끝나지 않으면
+ * 무엇을 기다렸는지 밝혀 실패한다.
+ */
+export const workspacePreparationMs = 10_000;
+/**
+ * 자식 node가 시험 fixture·harness(TypeScript)를 불러오는 몫. 셀 수 없음: 제품 상한이 없다. 덮는 것: 같은 컴퓨터의 node 시작과 모듈
+ * 불러오기. 자식 서버를 띄우는 시험(recovery의 crash 서버, chaos 장면 서버)이 함께 쓴다.
+ */
+export const nodeLoadMs = 15_000;
 /**
  * 시험 서버 하나(`serveTest`)를 띄워 넘기기까지의 러너 시한 몫(보고 없이 끊는 시한): 시험 DB 열기, 작업 폴더 만들기, 서버 시작, 준비
  * 확인의 보고하는 시한 합과 여유. 이것을 쓰는 시험의 러너 시한은 여기에 그 본문의 보고하는 시한을 더한다.
@@ -369,8 +384,12 @@ export type TestServerOptions = {
 };
 
 /** 시험 서버의 HTTP 요청. 응답 본문은 JSON으로 읽는다(빈 본문은 `undefined`). */
-function requester(url: string): TestServer["request"] {
-  return async (method, path, body, headers = {}) => {
+/**
+ * 시험 서버에 요청 하나를 보내고 답을 읽는다. `limitMs`를 주면 답을 그 안에서 기다리고, 넘기면 그 요청(`<METHOD> <path>`)을 밝히며
+ * 실패한다(보고하는 시한). 러너는 요청마다 한 단계(`eventuallyMs`)로 세므로 새 입구는 그 값을 준다. 옛 입구는 주지 않는다(#270 PR 5c-2).
+ */
+function requester(url: string, limitMs?: number): TestServer["request"] {
+  const answer = (async (method, path, body, headers = {}) => {
     const res = await fetch(url + path, {
       method,
       headers: {
@@ -386,7 +405,14 @@ function requester(url: string): TestServer["request"] {
     });
     const text = await res.text();
     return { status: res.status, body: text ? JSON.parse(text) : undefined };
-  };
+  }) satisfies TestServer["request"];
+  if (limitMs === undefined) return answer;
+  return (method, path, body, headers) =>
+    within(
+      answer(method, path, body, headers),
+      limitMs,
+      `${method} ${path} did not answer`
+    );
 }
 
 /**
@@ -484,7 +510,9 @@ const eventStreamUrl = (baseUrl: string, scope: StreamScope) =>
 function servedView(
   server: OwnedServer,
   db: TestDatabase["db"],
-  request: TestServer["request"]
+  request: TestServer["request"],
+  /** 주면 `drain`을 그 안에서 기다린다(새 입구, 러너의 한 단계). */
+  drainMs?: number
 ) {
   return {
     baseUrl: server.url,
@@ -502,7 +530,10 @@ function servedView(
         body,
         token === undefined ? {} : { authorization: `Bearer ${token}` }
       ),
-    drain: () => server.drain(),
+    drain: () =>
+      drainMs === undefined
+        ? server.drain()
+        : within(server.drain(), drainMs, "the server's work did not drain"),
     kickHandled: (agentId: string) => server.kickHandled(agentId),
     tickHeartbeats: () => server.tickHeartbeats(),
     tickCompactions: () => server.tickCompactions(),
@@ -612,6 +643,24 @@ export function ownedSpy<S extends { mockRestore(): void }>(
   }, "restoring a spied method");
   made.spy = spy();
   return made.spy;
+}
+
+/**
+ * 정리를 직접 부르는 소유자(`drivenTestFolders`)와 그 소유자가 만든 작업 폴더(`prefix`). 폴더 지우기는 작업 폴더 상한 안에서 기다린다
+ * (`servedReleaseMs`가 담는 값). `kept`면 폴더를 실행 단위 폴더(`testRunFolder()`) 아래에 만든다: 끝을 일부러 확인할 수 없게 한 시험이
+ * 남긴 폴더를 모든 worker가 끝난 뒤 시험 cluster의 정리가 지운다.
+ */
+export async function drivenWorkspace(
+  prefix: string,
+  { kept = false }: { kept?: boolean } = {}
+) {
+  const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
+  const dataDir = await driven.within(
+    driven.make(prefix, kept ? testRunFolder() : undefined),
+    workspaceFolderMs,
+    "the workspace folder was not made"
+  );
+  return { driven, dataDir };
 }
 
 /** 소유자가 얻은 서버. 끄기(`close`)가 없다: 서버는 그 소유자의 정리가 끈다. 시험 중간에 끄려면 소유자의 `end`를 부른다. */
@@ -862,7 +911,7 @@ export async function serveTest(
     startMayFail ? serverStartMs + serverStopMs : serverStartMs,
     "the test server did not start"
   );
-  const request = requester(server.url);
+  const request = requester(server.url, eventuallyMs);
   // 준비 확인은 설정 신호로 기다린다. 그 연결은 기다림이 끝나면 닫고(본문의 구독과 섞이지 않는다), 실패하면 소유자의 정리가 끊는다.
   const signals = await openEventStream(
     owner,
@@ -873,7 +922,7 @@ export async function serveTest(
   /** 연 Event stream의 즉시 끊기. 본문이 서버를 끄기 전에 모두 끊는다(시험이 청한 닫힘이다). */
   const sockets = new Set<() => void>();
   return {
-    ...servedView(server, database, request),
+    ...servedView(server, database, request, eventuallyMs),
     dataDir: folder,
     stopServer: () => {
       for (const terminate of sockets) terminate();

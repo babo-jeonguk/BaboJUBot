@@ -10,6 +10,7 @@ import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
+import { workspacePreparationMs } from "./support.ts";
 
 // 조직 폴더 표식은 확인한 파일과 내용을 읽은 파일이 같아야 한다(#242). 경로로 종류·크기를 본 뒤 같은 경로를 다시 열면,
 // 그 사이 바뀐 파일(다른 곳을 가리키는 링크, 상한보다 큰 파일)의 내용으로 조직을 판정한다.
@@ -54,9 +55,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
  */
 const owner = testFolders();
 
-/** 준비 하나가 끝나기를 기다리는 상한. 막힌 준비는 이 안에 끝나지 않으면 무엇을 기다렸는지 밝혀 실패한다. */
-const preparationMs = 10_000;
-
 const markOf = (organizationId: string, padding = 0) =>
   JSON.stringify({ version: 1, organizationId }) + " ".repeat(padding);
 
@@ -88,7 +86,7 @@ async function organization() {
       );
       return owner.within(
         preparing,
-        preparationMs,
+        workspacePreparationMs,
         "preparing the organization folder did not finish"
       );
     },

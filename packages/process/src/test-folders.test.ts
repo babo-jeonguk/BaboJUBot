@@ -21,6 +21,12 @@ import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
 /** 시험이 남긴 폴더를 맡는 파일 소유자. */
 const outer = testFolders();
 
+/**
+ * 시험 안의 일이 문·신호에 닿거나, 정리가 늦은 실패를 보고하거나, 열린 문이 기다림을 풀기까지의 상한(보고하는 시한). 셀 수 없음: 같은
+ * 프로세스 안 Promise와 타이머 몇 개라 제품 상한이 없다. 덮는 것: 공유 시험 컴퓨터 부하에서 이벤트 루프 몇 바퀴.
+ */
+const arrivalMs = 5_000;
+
 /** vitest 명령 파일과 따로 실행하는 시험(driven-end-run/)의 설정. */
 const vitestCli = path.join(
   path.dirname(createRequire(import.meta.url).resolve("vitest/package.json")),
@@ -181,7 +187,7 @@ it("waits for what uses the folder to finish before removing it", async () => {
     order.push(existsSync(root) ? "stopped with folder" : "folder gone");
   });
   const cleaning = awaitedLater(test.cleanup());
-  await within(stopStarted, 5_000, "the stop did not begin");
+  await within(stopStarted, arrivalMs, "the stop did not begin");
   // 멈춤이 끝나지 않은 동안에는 지우기를 부르지 않는다.
   expect(removals.slice(before)).toEqual([]);
   finish();
@@ -561,7 +567,7 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
     gate.resolve();
   }, "the held folder making");
   const made = awaitedLater(test.make(path.basename(at), tmpdir()));
-  await within(reached.promise, 5_000, "the folder making was not held");
+  await within(reached.promise, arrivalMs, "the folder making was not held");
   expect(hold.held).toEqual([at]);
   await expect(test.cleanup()).rejects.toThrow(
     "the acquisition of a test folder being made did not end"
@@ -649,7 +655,7 @@ it("reports a release that fails after its deadline passed as a late failure", a
   const failure = new Error("stopping failed late");
   stopping.reject(failure);
   await expect(
-    within(reported, 5_000, "the late failure was not reported")
+    within(reported, arrivalMs, "the late failure was not reported")
   ).resolves.toMatchObject({ cause: failure });
 }, 10_000);
 
@@ -1248,7 +1254,7 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
   await expect(starting).rejects.toBe(failure);
   const [reportedFailure] = await within(
     reported,
-    5_000,
+    arrivalMs,
     "the late start failure was not reported"
   );
   expect(reportedFailure).toMatchObject({
@@ -1292,7 +1298,7 @@ it("reports a release that fails after its deadline, even when it has a judgemen
   }
   const [reportedFailure] = await within(
     reported,
-    5_000,
+    arrivalMs,
     "the late release failure was not reported"
   );
   expect(reportedFailure).toMatchObject({ cause: failure });
@@ -1372,7 +1378,7 @@ it("opens a gate it made as the first step of its cleanup, before what waits on 
     "ends by itself",
     "the held work"
   );
-  await gate.arrived(5_000, "the held work did not reach the gate", held);
+  await gate.arrived(arrivalMs, "the held work did not reach the gate", held);
   // 본문은 gate를 열지 않는다(본문이 실패한 길과 같다). 정리가 열어 일이 끝나고, 정리는 그 끝을 확인한다.
   await test.cleanup();
   expect(order).toEqual(["passed the gate"]);
@@ -1407,7 +1413,7 @@ it("fails an arrival with the failure of the work it waits on when that work fai
   const failure = new Error("the work failed before the gate");
   await expect(
     gate.arrived(
-      5_000,
+      arrivalMs,
       "the work did not reach the gate",
       test.acquire(
         async () => {
@@ -1425,9 +1431,10 @@ it("fails an arrival with the failure of the work it waits on when that work fai
 it("fails an arrival when the work it waits on ends without arriving", async () => {
   const test = drivenTestFolders();
   const signal = test.signal();
+  // 이 파일의 거절 단언: 거절은 오류 인스턴스라(stack·형) 값 전체를 견줄 수 없어 문구와 담긴 원인만 본다.
   await expect(
     signal.arrived(
-      5_000,
+      arrivalMs,
       "the callback did not run",
       test.acquire(async () => "done", "ends by itself", "the work")
     )
@@ -1480,11 +1487,11 @@ it("lets an arrival through once the gate was reached or the signal fired, and l
   const gate = test.gate();
   const signal = test.signal();
   const passing = awaitedLater(gate.wait(new AbortController().signal));
-  await gate.arrived(5_000, "the wait did not reach the gate");
+  await gate.arrived(arrivalMs, "the wait did not reach the gate");
   signal.fire();
-  await signal.arrived(5_000, "the signal did not fire");
+  await signal.arrived(arrivalMs, "the signal did not fire");
   gate.open();
-  await within(passing, 5_000, "the opened gate did not let the wait go");
+  await within(passing, arrivalMs, "the opened gate did not let the wait go");
   // 도착은 상한 있는 기다림만 있다. 날 Promise는 내주지 않고, 셋째 인수(`unless`)는 소유자의 획득만 받는다.
   // @ts-expect-error -- gate에는 날 도착 Promise가 없다.
   expect(gate.reached).toBeUndefined();

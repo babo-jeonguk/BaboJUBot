@@ -7,6 +7,7 @@ import {
 import { expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
 import { testFolders } from "@babojubot/process/testing";
+import { workspacePreparationMs } from "./support.ts";
 
 // 조직을 만든 직후의 폴더 준비와 실행 시도 준비가 겹칠 수 있다. 겹쳤다고 표식이 없는 것으로 보면 멀쩡한 실행이 실패한다.
 // 첫 준비가 기록을 확인하는 동안 다른 준비가 표식을 쓰고 기록까지 남기는 순간을 만든다.
@@ -55,9 +56,6 @@ vi.mock("@babojubot/db", async (original) => {
  */
 const owner = testFolders();
 
-/** 준비 하나가 끝나기를 기다리는 상한. 막힌 준비는 이 안에 끝나지 않으면 무엇을 기다렸는지 밝혀 실패한다. */
-const preparationMs = 10_000;
-
 // 첫 준비가 기록 확인에 늦게 닿아도 순서는 같다. 두 번째 준비는 첫 준비가 gate에 닿았다는 신호(`arrived`) 뒤에 시작한다.
 it("does not mistake a mark just written by another preparation for a missing one", async () => {
   // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
@@ -90,10 +88,14 @@ it("does not mistake a mark just written by another preparation for a missing on
     return preparing;
   };
   const held = prepare("the held first preparation");
-  await gate.arrived(preparationMs, "the first preparation was not held", held);
+  await gate.arrived(
+    workspacePreparationMs,
+    "the first preparation was not held",
+    held
+  );
   await owner.within(
     prepare("the second preparation"),
-    preparationMs,
+    workspacePreparationMs,
     "the second preparation while the first is held did not finish"
   );
   gate.open();
@@ -101,7 +103,7 @@ it("does not mistake a mark just written by another preparation for a missing on
   await expect(
     owner.within(
       held,
-      preparationMs,
+      workspacePreparationMs,
       "the held first preparation did not finish"
     )
   ).resolves.toBeDefined();

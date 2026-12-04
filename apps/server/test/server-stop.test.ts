@@ -153,13 +153,19 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
   const client = new AbortController();
   // 처리기를 기다리다 시험이 끝나도 요청이 남지 않게 만든 직후 정리의 첫 단계에 맡긴다(이미 떠났으면 아무 일도 없다).
   owner.atClose(() => client.abort());
+  // 요청은 소유자가 얻는다(스스로 끝나는 획득): 정리는 그 끝을 확인한 뒤에야 다음 단계로 간다.
   const request = awaitedLater(
-    fetch(baseUrl + path, { signal: client.signal }).then(
-      () => "answered",
-      (error: unknown) => {
-        if ((error as Error).name === "AbortError") return "aborted";
-        throw error;
-      }
+    owner.acquire(
+      () =>
+        fetch(baseUrl + path, { signal: client.signal }).then(
+          () => "answered",
+          (error: unknown) => {
+            if ((error as Error).name === "AbortError") return "aborted";
+            throw error;
+          }
+        ),
+      "ends by itself",
+      `the abandoned request to ${path}`
     )
   );
   await hold.gate.arrived(
@@ -202,7 +208,8 @@ async function stopWhileHeld(t: ServedTest, hold: Held, waitingFor: string) {
     eventually
   );
   hold.gate.open();
-  await within(stopping, serverStopMs, "stopping the server did not finish");
+  // 끄기의 기한은 소유자의 서버 놓기 기한(`serverStopMs` + 붙잡은 시간 `heldMs`) 하나다. 기한이 지나면 그 놓기가 멈춘 단계와 함께 알린다.
+  await stopping;
   await within(handled, eventuallyMs, "the held save did not finish");
   expect(order).toEqual(["handled", "stopped"]);
   // 멈추는 동안 끝난 요청은 실패하지 않는다. 서버는 어떤 진단도 남기지 않는다.
@@ -314,11 +321,8 @@ describe("stopping the server", () => {
       );
       expect(second).toEqual({ connection: "close", reused: true });
       list.gate.open();
-      await within(
-        stopping,
-        serverStopMs,
-        "stopping the server did not finish"
-      );
+      // 끄기의 기한은 소유자의 서버 놓기 기한(`serverStopMs` + `heldMs`) 하나다.
+      await stopping;
     },
     serverTestMs(7) + serverStopMs
   );

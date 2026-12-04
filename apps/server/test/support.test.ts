@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   acquireServer,
+  drivenWorkspace,
   confirmPortRefuses,
   eventuallyMs,
   openEventStream,
@@ -40,28 +41,6 @@ const owner = testFolders();
 const servedTestMs = serveTestMs + servedReleaseMs;
 /** 실패할 수 있는 시작(`startMayFail`)의 시험 서버로 같은 일을 하는 시험의 러너 시한: 그 시작은 끄기 몫(`serverStopMs`)을 더 기다린다. */
 const failingServedTestMs = servedTestMs + serverStopMs;
-
-/** 정리를 직접 부르는 소유자와 그 소유자가 만든 작업 폴더. 폴더 지우기는 작업 폴더 상한 안에서 기다린다(`servedReleaseMs`가 담는 값). */
-async function drivenWorkspace() {
-  const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
-  const dataDir = await driven.within(
-    driven.make("babojubot-support-"),
-    workspaceFolderMs,
-    "the workspace folder was not made"
-  );
-  return { driven, dataDir };
-}
-
-/** 끝을 확인할 수 없게 한 시험의 소유자와 작업 폴더. 폴더는 실행 단위 폴더 아래에 만들어, 남긴 폴더를 시험 실행의 정리가 지운다. */
-async function keptWorkspace() {
-  const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
-  const dataDir = await driven.within(
-    driven.make("babojubot-support-kept-", testRunFolder()),
-    workspaceFolderMs,
-    "the workspace folder was not made"
-  );
-  return { driven, dataDir };
-}
 
 /** 닫기가 시험이 정한 결과로 끝나는 알림 채널. 닫기가 몇 번 불렸는지 센다. */
 function closingChannel(close: () => Promise<void>) {
@@ -123,7 +102,10 @@ it(
 it(
   "rejects with the start error and keeps the folder when a start that may fail fails before listening",
   async () => {
-    const { driven, dataDir } = await keptWorkspace();
+    const { driven, dataDir } = await drivenWorkspace(
+      "babojubot-support-kept-",
+      { kept: true }
+    );
     // 알림 채널이 하나가 아니면 서버는 아무것도 띄우기 전에 거절한다.
     await expect(
       serveTest(driven, {
@@ -132,6 +114,7 @@ it(
         startMayFail: true,
       })
     ).rejects.toThrow("exactly one notification channel is supported, got 0");
+    // 이 파일의 거절 단언: 거절은 오류 인스턴스라(stack·형) 값 전체를 견줄 수 없어 문구와 담긴 원인만 본다. 원인 목록(`errors`)은 길이까지 견준다.
     await expect(driven.cleanup()).rejects.toMatchObject({
       message: "the test server did not confirm its end after its start failed",
       cause: {
@@ -152,7 +135,7 @@ it(
 it(
   "confirms a failed start after listening by its rejection and the refused connection to the address it heard",
   async () => {
-    const { driven, dataDir } = await drivenWorkspace();
+    const { driven, dataDir } = await drivenWorkspace("babojubot-support-");
     const channel = {
       ...closingChannel(() => Promise.resolve()),
       listen: () => {
@@ -176,7 +159,10 @@ it(
 it(
   "keeps the folder and fails the cleanup when a start that was not expected to fail fails",
   async () => {
-    const { driven, dataDir } = await keptWorkspace();
+    const { driven, dataDir } = await drivenWorkspace(
+      "babojubot-support-kept-",
+      { kept: true }
+    );
     await expect(
       serveTest(driven, { dataDir, notificationChannels: [] })
     ).rejects.toThrow("exactly one notification channel is supported, got 0");
@@ -200,7 +186,7 @@ it(
 it(
   "fails naming what it waited for and cleans up when the startup readiness check does not finish within its limit",
   async () => {
-    const { driven, dataDir } = await drivenWorkspace();
+    const { driven, dataDir } = await drivenWorkspace("babojubot-support-");
     // 준비 확인을 시험이 붙잡아 끝나지 않게 한다. 상한 0이면 첫 확인에서 상한이 지나므로 실행기 속도와 상관없이 상한에 걸린다.
     const [fake] = createFakeProviders(1);
     const held: ProviderConnection = {
@@ -236,8 +222,13 @@ it(
 it(
   "leaves a data folder it was given to the owner that made it",
   async () => {
-    const dataDir = await within(
-      fsp.mkdtemp(path.join(testRunFolder(), "babojubot-given-")),
+    // 넘겨줄 폴더는 이 파일의 소유자가 만들기만 한다(스스로 끝나는 획득). 지우기는 시험 소유자의 정리가 끝을 확인한 뒤에 넘겨받는다.
+    const dataDir = await owner.within(
+      owner.acquire(
+        () => fsp.mkdtemp(path.join(testRunFolder(), "babojubot-given-")),
+        "ends by itself",
+        "the given folder"
+      ),
       workspaceFolderMs,
       "the given folder was not made"
     );
@@ -270,7 +261,10 @@ it(
   "keeps the folder and fails the cleanup when the server's stop fails",
   async () => {
     const refused = new Error("the notification channel did not close");
-    const { driven, dataDir } = await keptWorkspace();
+    const { driven, dataDir } = await drivenWorkspace(
+      "babojubot-support-kept-",
+      { kept: true }
+    );
     const served = await serveTest(driven, {
       dataDir,
       notificationChannels: [closingChannel(() => Promise.reject(refused))],

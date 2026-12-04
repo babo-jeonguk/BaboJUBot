@@ -3,14 +3,14 @@ import { existsSync } from "node:fs";
 import {
   acquireTestDatabase,
   testDatabaseStartMs,
-  testRunFolder,
 } from "@babojubot/db/testing";
 import { outerMarginMs } from "@babojubot/process/test-support";
-import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import { FailedStartCleanup } from "../src/index.ts";
 import {
   acquireServer,
+  drivenWorkspace,
   servedReleaseMs,
   serverStartMs,
   serverStopMs,
@@ -54,45 +54,48 @@ function refusingChannel(close: () => Promise<void> = async () => {}) {
 
 /**
  * 시험 DB와 작업 폴더 위에서 실패할 서버 시작을 `resources`가 얻는다(시험 서버 입구 `acquireServer`, 실패를 기대함). 정리는 입구의
- * 판정으로 시작의 끝을 확인한다. `base`는 작업 폴더를 만들 곳이다(기본은 이 컴퓨터의 임시 폴더).
+ * 판정으로 시작의 끝을 확인한다. 작업 폴더(`dataDir`)를 주지 않으면 `resources`가 이 컴퓨터의 임시 폴더 아래에 만든다.
  */
 async function failingStart(
   options: Omit<ServerStart, "db" | "dataDir">,
   {
     resources = owner,
-    base,
+    dataDir,
   }: {
     resources?: Pick<typeof owner, "acquire" | "make" | "within">;
-    base?: string;
+    dataDir?: string;
   } = {}
 ) {
   const database = await acquireTestDatabase(resources);
-  const dataDir = await resources.within(
-    resources.make("babojubot-failed-start-", base),
-    workspaceFolderMs,
-    "the workspace folder was not made"
-  );
+  const folder =
+    dataDir ??
+    (await resources.within(
+      resources.make("babojubot-failed-start-"),
+      workspaceFolderMs,
+      "the workspace folder was not made"
+    ));
   const starting = resources.within(
     acquireServer(
       resources,
-      { ...options, db: database.db, dataDir },
+      { ...options, db: database.db, dataDir: folder },
       { what: "the server whose start fails", startMayFail: true }
     ),
     failedStartMs,
     "the failed start did not end"
   );
-  return { starting, dataDir };
+  return { starting, dataDir: folder };
 }
 
-/** 끝을 확인할 수 없는 시험의 소유자와, 실행 단위 폴더 아래에 작업 폴더를 만드는 실패할 시작. */
+/** 끝을 확인할 수 없는 시험의 소유자와, 실행 단위 폴더 아래에 만든 작업 폴더 위의 실패할 시작. */
 async function keptFailingStart(options: Parameters<typeof failingStart>[0]) {
-  const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
+  const { driven, dataDir } = await drivenWorkspace("babojubot-failed-start-", {
+    kept: true,
+  });
   return {
     driven,
-    ...(await failingStart(options, {
-      resources: driven,
-      base: testRunFolder(),
-    })),
+    dataDir,
+    starting: (await failingStart(options, { resources: driven, dataDir }))
+      .starting,
   };
 }
 
@@ -123,6 +126,7 @@ it(
       notificationChannels: [channel],
     });
     await expect(starting).rejects.toBeInstanceOf(FailedStartCleanup);
+    // 이 파일의 거절 단언: 거절은 오류 인스턴스라(stack·형) 값 전체를 견줄 수 없어 문구와 담긴 원인만 본다. 원인 목록(`errors`)은 길이까지 견준다.
     await expect(starting).rejects.toMatchObject({
       cause: { message: "the channel refused to listen" },
       stopFailure: refused,

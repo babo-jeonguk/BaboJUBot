@@ -102,11 +102,13 @@ type DatabaseOwner = Pick<
  * 시한이고, 러너 시한은 이것을 담아 계산한다(`databaseTestTimeoutMs`). 정리가 진행 중인 열기의 끝을 확인하는 시한도 같은 값이다.
  */
 export const testDatabaseStartMs = 30_000;
-/** 시험 DB의 연결 닫기와 DB 지우기가 각각 받는 기한. 옛 곁 DB 정리의 단계 상한(`sideDatabaseStepMs`)과 같다. */
-export const testDatabaseReleaseMs = 10_000;
-
-/** 곁 DB 정리의 단계마다 기다리는 상한. */
+/**
+ * 곁 DB 정리의 단계마다 기다리는 상한(보고하는 시한). 셀 수 없음: 연결 풀 닫기와 `DROP DATABASE`에는 제품 상한이 없다. 덮는 것: 시험
+ * 파일들이 함께 쓰는 시험 cluster 부하에서 풀 닫기·DB 지우기 하나의 정상 길.
+ */
 const sideDatabaseStepMs = 10_000;
+/** 시험 DB의 연결 닫기와 DB 지우기가 각각 받는 기한. 같은 단계(풀 닫기·DB 지우기)라 곁 DB 정리의 단계 상한을 쓴다. */
+export const testDatabaseReleaseMs = sideDatabaseStepMs;
 /**
  * 곁 DB의 마이그레이션 폴더 준비(이 저장소의 마이그레이션 파일 수십 개를 임시 폴더로 복사하고 journal 하나를 고쳐 쓰기)를 기다리는 상한.
  * 셀 수 없는 몫이라 시험이 정한 값이다(제품 쪽 상한 없음). 덮는 것: 로컬 파일 복사(보통 1초 안쪽)를 시험 파일들이 함께 도는 부하에서. 넘기면

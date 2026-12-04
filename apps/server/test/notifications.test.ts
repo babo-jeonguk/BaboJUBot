@@ -15,7 +15,7 @@ import {
   type WakeReason,
 } from "@babojubot/contracts";
 import { leadReplyScript } from "@babojubot/runtime";
-import { acquireTestDatabase, testRunFolder } from "@babojubot/db/testing";
+import { acquireTestDatabase } from "@babojubot/db/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chatMessages,
@@ -27,6 +27,7 @@ import {
 } from "./scenarios.ts";
 import {
   acquireServer,
+  drivenWorkspace,
   ownedSpy,
   serverStartMs,
   serverStopMs,
@@ -35,24 +36,9 @@ import {
   serveTest,
   confirmPortRefuses,
   type ServedTest,
-  workspaceFolderMs,
 } from "./support.ts";
 import { FailedStartCleanup } from "../src/index.ts";
-import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
-
-/**
- * 끝을 확인할 수 없는 시작(듣기 전 실패, 끄기가 거절함)을 맡을, 정리를 직접 부르는 소유자와 작업 폴더. 폴더는 실행 단위 폴더 아래에
- * 만들어, 정리가 남긴 폴더를 모든 worker가 끝난 뒤 시험 cluster의 정리가 지운다.
- */
-async function keptWorkspace() {
-  const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
-  const dataDir = await driven.within(
-    driven.make("babojubot-workspaces-", testRunFolder()),
-    workspaceFolderMs,
-    "the workspace folder was not made"
-  );
-  return { driven, dataDir };
-}
+import { testFolders } from "@babojubot/process/testing";
 
 /** 이 파일의 시험 자원(DB·작업 폴더·서버·엿보기) 소유자. */
 const owner = testFolders();
@@ -863,9 +849,8 @@ describe("channel replies", () => {
       );
 
       const fetched = ownedSpy(owner, () => vi.spyOn(globalThis, "fetch"));
-      const logged = ownedSpy(owner, () =>
-        vi.spyOn(console, "info").mockImplementation(() => {})
-      );
+      // 기록만 보는 엿보기다(출력을 바꾸지 않는다).
+      const logged = ownedSpy(owner, () => vi.spyOn(console, "info"));
       // 어느 알림도 가리키지 않는 글은 받지 않는다.
       expect(
         await inlet!({
@@ -925,7 +910,10 @@ describe("channel replies", () => {
         close: async () => {},
       });
       // 거절을 기대한다. 그 시작은 아무것도 열기 전에 거절한다. 듣기 전 실패라 정리는 끝을 확인하지 못하고 폴더를 남긴다(fail closed).
-      const { driven, dataDir } = await keptWorkspace();
+      const { driven, dataDir } = await drivenWorkspace(
+        "babojubot-workspaces-",
+        { kept: true }
+      );
       await expect(
         serveTest(driven, {
           dataDir,
@@ -1019,7 +1007,10 @@ describe("channel replies", () => {
   it(
     "still frees the port and reports the start error when closing the failed channel also throws",
     async () => {
-      const { driven, dataDir } = await keptWorkspace();
+      const { driven, dataDir } = await drivenWorkspace(
+        "babojubot-workspaces-",
+        { kept: true }
+      );
       const database = await acquireTestDatabase(driven);
       const refused = Object.assign(new Error("끊기 실패"), {
         code: "CHANNEL_CLOSE_FAILED",
@@ -1051,6 +1042,7 @@ describe("channel replies", () => {
         "the failed start did not end"
       );
       await expect(starting).rejects.toBeInstanceOf(FailedStartCleanup);
+      // 이 파일의 거절 단언: 거절은 오류 인스턴스라(stack·형) 값 전체를 견줄 수 없어 문구와 담긴 원인만 본다. 원인 목록(`errors`)은 길이까지 견준다.
       await expect(starting).rejects.toMatchObject({
         cause: { message: "토큰 거부" },
         stopFailure: refused,

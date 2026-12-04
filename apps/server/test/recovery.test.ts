@@ -49,6 +49,7 @@ import {
   serverStartMs,
   serverStopMs,
   serverTestMs,
+  nodeLoadMs,
   serveTest,
   type ServerStart,
   type ServedTest,
@@ -92,13 +93,17 @@ const recoveryTestMs = (starts: number, steps: number) =>
   steps * eventuallyMs +
   outerMarginMs;
 
-/** 자식 node가 시험 fixture(TypeScript)를 불러오는 몫. 셀 수 없음: 제품 상한이 없다. 덮는 것: 같은 컴퓨터의 node 시작과 모듈 불러오기. */
-const crashLoadMs = 15_000;
-/** 자식 서버의 시작 줄을 기다리는 상한: fixture 불러오기와 서버 시작(`serverStartMs`, 실행기 준비 포함). */
-const crashReadyMs = crashLoadMs + serverStartMs;
-/** 멈출 쓰기가 commit되기를 기다리는 상한. */
+/** 자식 서버의 시작 줄을 기다리는 상한: fixture 불러오기(`nodeLoadMs`)와 서버 시작(`serverStartMs`, 실행기 준비 포함). */
+const crashReadyMs = nodeLoadMs + serverStartMs;
+/**
+ * 멈출 쓰기가 commit되기를 기다리는 상한. 셀 수 없음: 제품의 쓰기에는 시한이 없다(트랜잭션 하나). 덮는 것: 시험 파일들이 함께 쓰는 시험
+ * cluster 부하에서 트랜잭션 하나의 정상 길.
+ */
 const crashCommitMs = 5_000;
-/** SIGKILL 뒤 자식의 종료가 보고되기를 기다리는 상한. */
+/**
+ * SIGKILL 뒤 자식의 종료가 보고되기를 기다리는 상한. 셀 수 없음: OS가 끝낸 프로세스를 거두고 Node가 `exit`를 전하는 시간이라 제품 상한이
+ * 없다. 덮는 것: 공유 시험 컴퓨터에서 끝난 자식의 종료 전달.
+ */
 const crashExitMs = 10_000;
 
 const api = (base: () => string) => {
@@ -805,10 +810,11 @@ describe("server start recovery barrier", () => {
           (await runStatus(data.db, early!.runId)) === "server_restart" ||
           undefined,
         {
-          timeoutMs: 10_000,
+          // 본문의 한 단계(`eventuallyMs`, 러너가 `recoveryTestMs`로 세는 값)다.
+          timeoutMs: eventuallyMs,
           intervalMs: 25,
           timedOut: () =>
-            "waited 10000ms for the early run to end with server_restart",
+            `waited ${eventuallyMs}ms for the early run to end with server_restart`,
         }
       );
       const stream = await listen(base);

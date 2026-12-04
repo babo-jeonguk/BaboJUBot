@@ -8,6 +8,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
 import { testFolders } from "@babojubot/process/testing";
+import { workspacePreparationMs } from "./support.ts";
 
 // Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없어 표식을 열 때 링크를 따라가고, 연 뒤 경로 항목이 연 파일인지 대조한다(#242).
 // 서버 시험은 Linux CI에서만 도므로 두 값을 지운 node:fs로 그 길을 돌린다. 링크를 따라가는 열기는 대상이 없는 링크에서도
@@ -43,9 +44,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
  * 끄고 DB를 닫고, 모두 확인했을 때만 폴더를 지운다.
  */
 const owner = testFolders();
-
-/** 준비 하나가 끝나기를 기다리는 상한. 막힌 준비는 이 안에 끝나지 않으면 무엇을 기다렸는지 밝혀 실패한다. */
-const preparationMs = 10_000;
 
 const markOf = (organizationId: string) =>
   JSON.stringify({ version: 1, organizationId });
@@ -84,7 +82,7 @@ async function organization() {
       );
       return owner.within(
         preparing,
-        preparationMs,
+        workspacePreparationMs,
         "preparing the organization folder did not finish"
       );
     },

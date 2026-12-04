@@ -14,6 +14,7 @@ import {
   type RecoveredIntent,
   type RunRequest,
   type WakeReason,
+  attemptAll,
 } from "@babojubot/contracts";
 import {
   acceptIntent,
@@ -21,7 +22,6 @@ import {
   findIntentByKey,
   type Database,
 } from "@babojubot/db";
-import { within } from "@babojubot/process/test-support";
 import {
   failArtifactRecord,
   insertCompletedIntent,
@@ -33,6 +33,7 @@ import {
   setIntentSettleAttempts,
   setIntentSource,
 } from "@babojubot/db/testing";
+import { within } from "@babojubot/process/test-support";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
@@ -941,14 +942,19 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       // 본문이 실패해 gate를 열지 못한 길과 같다. 서버 끄기는 붙잡힌 요청 조립을 기다리므로, 정리가 서버를 닫기 전에 gate를 열어야
       // 한다(PR #310 외부 리뷰 2회차 STD-1-R2). 소유자 gate는 정리의 첫 단계에서 열린다. 보는 것은 붙잡힌 콜백이 다시 움직이는 신호
       // 하나이고 상한은 거기에만 둔다. 정리의 결과는 이 시험이 끝까지 받는다.
+      // 둘 다 본다: 신호가 오지 않아도 정리의 결과를 받고, 두 실패는 함께 알린다.
       const closing = awaitedLater(driven.cleanup());
-      await Promise.all([
-        resumed.arrived(
-          eventuallyMs,
-          "closing the servers did not let the held request assembly go"
-        ),
-        closing,
-      ]);
+      await attemptAll(
+        [
+          () =>
+            resumed.arrived(
+              eventuallyMs,
+              "closing the servers did not let the held request assembly go"
+            ),
+          () => closing,
+        ],
+        "the held request assembly was not let go by the cleanup"
+      );
     },
     intentTestMs(1, 3) + servedReleaseMs
   );
@@ -1342,18 +1348,32 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         }
         return real();
       };
-      const calls = [1, 2].map(() =>
-        api.tool(held.access.token, "/artifacts", input, "k-race")
+      // 두 호출은 소유자가 얻는다(스스로 끝나는 획득). 본문은 소유자의 `within`으로 기다린다.
+      // `Promise.race`가 두 획득에 처리기를 바로 붙이므로 뒤에서 기다리는 표시(`awaitedLater`)가 필요 없다.
+      const calls = [1, 2].map((n) =>
+        owner.acquire(
+          () => api.tool(held.access.token, "/artifacts", input, "k-race"),
+          "ends by itself",
+          `concurrent artifact call ${n}`
+        )
       );
-      const first = await within(
-        Promise.race(calls),
+      const first = await owner.within(
+        calls[0]!,
         eventuallyMs,
-        "neither concurrent call ended"
+        "neither concurrent call ended",
+        Promise.race(calls)
       );
       expect(first.status).toBe(201);
       await rm(path.join(folder, "동시.md"));
       firstSettled.open();
-      expect(await Promise.all(calls)).toEqual([first, first]);
+      expect(
+        await owner.within(
+          calls[0]!,
+          eventuallyMs,
+          "the concurrent calls did not both end",
+          Promise.all(calls)
+        )
+      ).toEqual([first, first]);
       expect(reads).toBe(2);
       const detail = taskDetailSchema.parse(
         (
