@@ -27,6 +27,7 @@ import {
   outerMarginMs,
   preparingProcessMs,
   within,
+  withinDeadline,
   type Deadline,
 } from "@babojubot/process/test-support";
 import WebSocket from "ws";
@@ -101,6 +102,8 @@ export const serveTestMs =
   testDatabaseStartMs +
   workspaceFolderMs +
   serverStartMs +
+  // 준비 확인의 설정 신호를 받을 Event stream 연결의 준비(`ready`)
+  eventuallyMs +
   readinessSettleMs +
   outerMarginMs;
 /**
@@ -295,6 +298,11 @@ export type Subscription = {
   received: () => Promise<Received>;
   /** 이 구독이 받은 Event가 `since`개(기본 0)에서 늘지 않았는지 `received`로 확인한다. */
   expectNoEvents: (since?: number) => Promise<void>;
+  /**
+   * 이 연결로 받은 설정 신호(`settings_changed`)가 `seen`개보다 많아지기를 기다린다(이미 많으면 바로 끝난다). 상한은 부른 쪽이 둔다.
+   * 연결이 실패하면 그 실패로 끝난다.
+   */
+  settingsChanged: (seen: number) => Promise<void>;
   /** 시험이 청한 닫힘. 그 뒤의 닫힘은 실패가 아니다. */
   close: () => void;
 };
@@ -382,8 +390,9 @@ function requester(url: string): TestServer["request"] {
 }
 
 /**
- * 서버 시작의 준비 확인이 끝나기를 `settleMs` 안에서 기다린다. 그래야 그 확인의 설정 변경 신호가 검사가 센 신호에 섞이지 않는다. 조회가
- * 실패하면(응답이 깨짐 등) 다시 묻지 않고 그 오류로 실패한다.
+ * 옛 시험 서버 helper(`startTestServer`)의 준비 대기: 서버 시작의 준비 확인이 끝나기를 `settleMs` 안에서 시간 간격으로 다시 물어
+ * 기다린다. 그래야 그 확인의 설정 변경 신호가 검사가 센 신호에 섞이지 않는다. 조회가 실패하면(응답이 깨짐 등) 다시 묻지 않고 그 오류로
+ * 실패한다. 새 입구(`serveTest`)는 설정 신호로 기다린다(`readinessSignalled`). 옛 helper와 함께 지운다(#270 PR 5c-2).
  */
 async function readinessSettled(
   request: TestServer["request"],
@@ -411,6 +420,54 @@ async function readinessSettled(
       intervalMs: 10,
       timedOut: () =>
         `the test server's providers did not finish their startup readiness check in ${settleMs}ms: ${unsettled ? unsettled.join(", ") : "no answer from GET /api/providers yet"}`,
+    }
+  );
+}
+
+/** 시작 준비 확인이 끝나지 않은 연결(확인 중이거나 아직 확인하지 않음)을 `GET /api/providers`의 답에서 고른다. */
+function unsettledProviders(body: {
+  providers: {
+    id: string;
+    readiness: { checking: boolean; reason: string | null };
+  }[];
+}) {
+  return body.providers
+    .filter((p) => p.readiness.checking || p.readiness.reason === "not_checked")
+    .map(
+      (p) => `${p.id} (${p.readiness.checking ? "checking" : "not_checked"})`
+    );
+}
+
+/**
+ * 시험 서버의 시작 준비 확인이 끝나기를 설정 신호(`settings_changed`)로 기다린다: 이 연결로 받은 신호 수를 센 뒤 연결 목록을 한 번
+ * 읽고, 끝나지 않은 연결이 남았으면 그 뒤의 신호를 기다려 다시 읽는다. 제품은 확인을 시작할 때와 끝낼 때 신호를 보낸다
+ * (`readiness.ts`). 시간 간격으로 다시 묻지 않는다. 전체를 `settleMs` 안에서 기다리고, 넘기면 그때 기다리던 단계(남은 연결)를 밝힌다.
+ */
+async function readinessSignalled(
+  stream: Subscription,
+  request: TestServer["request"],
+  settleMs: number
+) {
+  await withinDeadline(
+    settleMs,
+    "the test server's providers did not finish their startup readiness check",
+    async (deadline) => {
+      for (;;) {
+        const { settingsSignals } = await deadline.within(
+          stream.received(),
+          "the settings signals received so far"
+        );
+        const { body } = await deadline.within(
+          request("GET", "/api/providers"),
+          "GET /api/providers"
+        );
+        const unsettled = unsettledProviders(body);
+        if (unsettled.length === 0) return;
+        await deadline.within(
+          stream.settingsChanged(settingsSignals),
+          `a settings signal while ${unsettled.join(", ")} settle`
+        );
+      }
     }
   );
 }
@@ -806,7 +863,13 @@ export async function serveTest(
     "the test server did not start"
   );
   const request = requester(server.url);
-  await readinessSettled(request, settleMs);
+  // 준비 확인은 설정 신호로 기다린다. 그 연결은 기다림이 끝나면 닫고(본문의 구독과 섞이지 않는다), 실패하면 소유자의 정리가 끊는다.
+  const signals = await openEventStream(
+    owner,
+    eventStreamUrl(server.url, { kind: "all" })
+  );
+  await readinessSignalled(signals, request, settleMs);
+  signals.close();
   /** 연 Event stream의 즉시 끊기. 본문이 서버를 끄기 전에 모두 끊는다(시험이 청한 닫힘이다). */
   const sockets = new Set<() => void>();
   return {
@@ -939,6 +1002,8 @@ function eventStreamOn(socket: WebSocket): {
   });
   const events: Event[] = [];
   let settingsSignals = 0;
+  /** 설정 신호를 기다리는 쪽. 신호마다 모두 다시 본다. */
+  const settingsHeard = new Set<() => void>();
   let arrived: (() => void) | undefined;
   let ready!: () => void;
   const readied = new Promise<void>((resolve) => (ready = resolve));
@@ -948,6 +1013,7 @@ function eventStreamOn(socket: WebSocket): {
       if (frame.type === "ready") return ready();
       if (frame.type === "settings_changed") {
         settingsSignals++;
+        for (const heard of settingsHeard) heard();
         return;
       }
       events.push(frame.event);
@@ -988,6 +1054,18 @@ function eventStreamOn(socket: WebSocket): {
         "no Event arrived"
       ),
     received,
+    settingsChanged: (seen) =>
+      unlessFailed(
+        new Promise<void>((resolve) => {
+          const heard = () => {
+            if (settingsSignals <= seen) return;
+            settingsHeard.delete(heard);
+            resolve();
+          };
+          settingsHeard.add(heard);
+          heard();
+        })
+      ),
     async expectNoEvents(since = 0) {
       const { events } = await received();
       if (events.length > since)

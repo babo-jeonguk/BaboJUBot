@@ -220,7 +220,8 @@ it(
     await expect(
       serveTest(driven, { dataDir, providers: [held], readinessSettleMs: 0 })
     ).rejects.toThrow(
-      /^the test server's providers did not finish their startup readiness check in 0ms: (held \((checking|not_checked)\)|no answer from GET \/api\/providers yet)$/
+      // 상한이 지난 때 기다리던 단계를 밝힌다: 신호 수 읽기, 연결 목록 읽기, 남은 연결의 다음 신호 가운데 하나다.
+      /^the test server's providers did not finish their startup readiness check within 0 ms \((the settings signals received so far|GET \/api\/providers|a settings signal while held \((checking|not_checked)\) settle)\)$/
     );
     // 서버는 얻은 것이라 정리가 끈다. 끈 것을 확인한 뒤에만 폴더를 지운다.
     await driven.cleanup();
