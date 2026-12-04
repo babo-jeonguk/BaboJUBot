@@ -36,7 +36,8 @@ import {
   writes,
   type Gate,
 } from "@babojubot/runtime/testing";
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { testFolders } from "@babojubot/process/testing";
+import { afterEach, describe, expect, it } from "vitest";
 import { startServer, type RunningServer } from "../src/index.ts";
 import {
   calls,
@@ -924,14 +925,13 @@ function holdRow(db: Database, runId: string, gate: Gate) {
   });
 }
 
+/** 이 파일의 시험 자원 소유자(Event stream 연결). */
+const owner = testFolders();
+
 /**
- * 전체 Event stream을 구독한다. 서버가 듣기 시작한 뒤(`onListening`)에 부르므로 다시 시도하지 않는다(`openEventStream`). 연결은 만든 직후
- * 시험 정리에 맡겨, 시험이 중간에 실패해도 끊는다(시험이 청한 닫힘이라 실패가 아니다).
+ * 전체 Event stream을 구독한다. 서버가 듣기 시작한 뒤(`onListening`)에 부르므로 다시 시도하지 않는다(`openEventStream`). 연결은 이
+ * 파일의 소유자가 얻어, 시험이 중간에 실패해도 정리가 끊고 그 닫힘을 확인한다(시험이 청한 닫힘이라 실패가 아니다).
  */
-async function listen(base: string) {
-  const { subscription } = await openEventStream(
-    base.replace(/^http/, "ws") + eventStreamPath,
-    { opened: (terminate) => onTestFinished(terminate) }
-  );
-  return subscription;
+function listen(base: string) {
+  return openEventStream(owner, base.replace(/^http/, "ws") + eventStreamPath);
 }

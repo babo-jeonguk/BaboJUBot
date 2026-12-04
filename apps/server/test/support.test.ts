@@ -147,9 +147,18 @@ it(
     await expect(
       serveTest(driven, { dataDir, notificationChannels: [] })
     ).rejects.toThrow("exactly one notification channel is supported, got 0");
-    await expect(driven.cleanup()).rejects.toThrow(
-      "the test server was not expected to fail its start, so its end is not confirmed"
-    );
+    await expect(driven.cleanup()).rejects.toMatchObject({
+      message: "the test server did not confirm its end after its start failed",
+      cause: {
+        errors: [
+          { message: "exactly one notification channel is supported, got 0" },
+          {
+            message:
+              "the test server was not expected to fail its start, so its end is not confirmed",
+          },
+        ],
+      },
+    });
     expect(existsSync(dataDir)).toBe(true);
     owner.adopt(dataDir);
   },
