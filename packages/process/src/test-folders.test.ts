@@ -668,6 +668,17 @@ it("takes an expected failure of an acquisition, so its cleanup does not report 
   await expect(
     test.rejection(accepted, arrivalMs, "the call was not refused")
   ).rejects.toThrow("the call was not refused: it was acquired");
+  const refusedAgain = test.acquire(
+    async () => {
+      throw failure;
+    },
+    "ends by itself",
+    "the refused call again"
+  );
+  expect(
+    // @ts-expect-error -- 기대한 거절은 획득 하나만 받는다(다른 Promise를 대신 기다리는 넷째 인수가 없다).
+    await test.rejection(refusedAgain, arrivalMs, "the call", refused)
+  ).toBe(failure);
   await expect(
     // @ts-expect-error -- 기대한 거절은 그 소유자의 획득에서만 받는다.
     test.rejection(Promise.resolve(1), arrivalMs, "the stray promise")
@@ -710,8 +721,8 @@ it("refuses to wait on a promise that is not one of its acquisitions", async () 
   );
 });
 
-// 획득은 그 소유자의 상한 있는 기다림으로만 기다린다. 일반 `within`은 상한이 먼저 끝나면 그 뒤 획득의 실패를 알릴 곳이 없다(소유자가
-// 받지 않은 획득으로 표시하지 않는다). 그래서 형 검사가 막는다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
+// 획득은 그 소유자의 상한 있는 기다림으로만 기다린다. 소유자의 `within`은 획득의 거절을 정리에서 알리는 입구라, 일반 `within`으로
+// 감싼 획득을 lint가 기다림으로 세면 그 입구를 거치지 않은 자리가 생긴다. 그래서 형 검사가 막는다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
 it("leaves an acquisition to its owner's bounded wait, not the plain one", async () => {
   const test = drivenTestFolders();
   const call = test.acquire(async () => 1, "ends by itself", "the call");
@@ -1224,6 +1235,37 @@ it("confirms the end of a failed start another way, then cleans up as usual", as
   await test.cleanup();
   expect(judged).toEqual([failure]);
   expect(existsSync(root)).toBe(false);
+});
+
+// 시험이 기대한 거절을 `rejection`으로 받아도 판정은 건너뛰지 않는다: 받은 거절은 끝을 확인한 것이 아니다. 판정이 끝을 확인하지
+// 못하면 정리가 실패하고 폴더를 남긴다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
+it("still judges the end of a failed start the test took as expected, and keeps the folders when it is not confirmed", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const failure = new Error("the cluster did not start");
+  const unconfirmed = new Error("Postgres may still run in the folder");
+  expect(
+    await test.rejection(
+      test.acquire(
+        () => Promise.reject(failure),
+        "ends by itself",
+        "the cluster",
+        {
+          failedStart: async () => {
+            throw unconfirmed;
+          },
+        }
+      ),
+      arrivalMs,
+      "the cluster started"
+    )
+  ).toBe(failure);
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the cluster did not confirm its end after its start failed",
+    cause: { errors: [failure, unconfirmed] },
+  });
+  outer.adopt(root);
+  expect(existsSync(root)).toBe(true);
 });
 
 it("keeps the folders and reports both failures when the end of a failed start is not confirmed", async () => {

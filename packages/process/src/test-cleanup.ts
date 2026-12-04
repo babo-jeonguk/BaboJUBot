@@ -414,7 +414,15 @@ export function acquireRun<T>(
   // 거절이 소유자가 닫히기 전에 났는가(본문이 그 실행을 기다리던 중). 닫힌 뒤의 거절은 정리의 취소로 끝난 것이라 본문이 받지 못했다.
   let rejectedWhileOpen = false;
   const running = owner.acquire(
-    () => run(cancel.signal),
+    () => {
+      try {
+        return run(cancel.signal);
+      } catch (error) {
+        // 동기로 던진 실행은 소유자가 열린 채로 던졌다(닫힌 소유자는 시작하지 않는다).
+        rejectedWhileOpen = true;
+        throw error;
+      }
+    },
     "ends by itself",
     what,
     {

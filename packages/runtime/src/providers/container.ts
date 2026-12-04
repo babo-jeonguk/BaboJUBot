@@ -494,6 +494,9 @@ type DockerResult = {
   failure?: "not-started" | "not-confirmed-stopped";
 };
 
+/** docker 클라이언트 명령 하나의 기본 상한. 닿으면 그 트리를 끄고 끝난 것을 확인한다. */
+export const dockerCommandLimitMs = 30_000;
+
 /**
  * docker 클라이언트 명령 하나를 공용 실행으로 끝까지 돌린다. 상한·취소에 닿으면 그 트리를 끄고 확인한다. 실패해도 던지지 않고
  * `code: null`로 돌려준다(띄우지 못함, 상한·취소·출력 상한, 끝났음을 확인하지 못함). 바깥 신호로 끝났으면 그 신호를 함께 돌려준다.
@@ -501,7 +504,7 @@ type DockerResult = {
 export async function runDocker(
   settings: ContainerSettings,
   args: string[],
-  timeoutMs = 30_000,
+  timeoutMs = dockerCommandLimitMs,
   signal?: AbortSignal
 ): Promise<DockerResult> {
   let run: Awaited<ReturnType<typeof runTree>>;

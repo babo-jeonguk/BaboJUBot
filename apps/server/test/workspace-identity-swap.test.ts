@@ -211,10 +211,9 @@ it("leaves no temporary file in the organization folder when writing the mark fa
   };
   swap.failWrite = failure;
   // 결함이 그 조직 폴더의 쓰기에서 실제로 났다: 주입한 오류 그대로가 실패의 원인이고, 실패시킨 쓰기는 그 폴더 안의 한 파일이다.
-  expect(await org.refusal()).toMatchObject({
-    message: expect.stringMatching(/ENOSPC/),
-    cause: failure.error,
-  });
+  const refused = await org.refusal();
+  expect(refused).toMatchObject({ message: expect.stringMatching(/ENOSPC/) });
+  expect((refused as Error).cause).toBe(failure.error);
   expect(failure.failedAt.map((file) => path.dirname(file))).toEqual([
     org.folder,
   ]);

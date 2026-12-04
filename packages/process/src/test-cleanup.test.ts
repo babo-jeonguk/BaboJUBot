@@ -1104,13 +1104,60 @@ describe("acquireRun", () => {
   it("gives the run to the test to await directly, not through the owner's bounded wait", async () => {
     const folders = drivenTestFolders();
     const run = acquireRun(folders, async () => "done", "the run");
-    // 실행의 거절은 정리가 판정해 알린다. 소유자의 상한 있는 기다림(상한 뒤의 실패를 정리가 알림)으로 감싸면 같은 실패를 두 길로
-    // 알리게 되므로, 돌려준 형이 그 기다림에 들어가지 않는다.
+    // 실행의 끝은 소유자의 시작 판정이 정한다(거절은 끝을 확인하지 못한 것). 본문은 돌려준 Promise를 곧바로 기다리고, 돌려준 형은
+    // 소유자의 기다림(`within`·`rejection`)에 들어가지 않는다.
     // @ts-expect-error -- 소유자의 상한 있는 기다림은 소유자의 획득(`Acquiring`)만 받는다.
     expect(await folders.within(run, 1_000, "the run did not end")).toBe(
       "done"
     );
     await folders.cleanup();
+  });
+
+  // 형을 우회해 실행의 거절을 기대한 거절로 받아도 판정이 끝을 정한다: 끝을 확인하는 단계가 없으면 정리가 실패하고 폴더를 남긴다
+  // (#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
+  it("keeps the folders when the test takes a run's failure as expected, since its end was not confirmed", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.make("acquire-run-");
+    const failure = new Error("the run could not confirm its end");
+    const run = acquireRun(
+      folders,
+      async () => {
+        throw failure;
+      },
+      "the run"
+    );
+    expect(
+      // @ts-expect-error -- 실행의 결과는 곧바로 기다린다(소유자의 기다림으로 받지 않는다).
+      await folders.rejection(run, outerMarginMs, "the run did not fail")
+    ).toBe(failure);
+    await expect(folders.cleanup()).rejects.toMatchObject(
+      unconfirmedRun(failure, "the run has no step that confirms its end")
+    );
+    programs.adopt(root);
+    expect(existsSync(root)).toBe(true);
+  });
+
+  // 실행이 동기로 던지면 소유자가 열린 채로 던진 것이다: 끝을 확인하는 단계를 넘겼으면 그 단계가 끝을 정한다.
+  it("lets the step the test names confirm the end of a run that threw before it returned", async () => {
+    const folders = drivenTestFolders();
+    const failure = new Error("the run could not start");
+    const confirmed: string[] = [];
+    expect(() =>
+      acquireRun(
+        folders,
+        () => {
+          throw failure;
+        },
+        "the run",
+        {
+          endConfirmedBy: async () => {
+            confirmed.push("the holder confirmed the end");
+          },
+        }
+      )
+    ).toThrow(failure);
+    await folders.cleanup();
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
   });
 
   it("starts no run once its owner closed", async () => {

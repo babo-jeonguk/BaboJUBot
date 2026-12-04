@@ -50,6 +50,7 @@ import { createAntigravityProvider as unownedAntigravityProvider } from "./antig
 import {
   createDockerEnvironment,
   type ContainerSettings,
+  dockerCommandLimitMs,
   removeContainer,
   runDocker,
 } from "./container.ts";
@@ -3395,47 +3396,55 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     return { environment, removals };
   }
 
+  // 확인 호출에 준 신호의 상한(제품은 이 신호로 확인 컨테이너 실행을 멈춘다)과, 그 확인이 끝나기를 기다리는 상한. 실행 뒤 제품은 연
+  // 중계를 닫고(같은 프로세스 안 서버 닫기, 셀 수 없어 여유 `outerMarginMs`에 담음) 확인 컨테이너를 지운다: 정상 길은 docker 명령
+  // 둘(`rm -f`, 사라졌는지 보는 `container inspect`)이고 저마다 제품 상한(`dockerCommandLimitMs`)이 있다.
+  const probeSignalMs = 10_000;
+  const probeEndMs = probeSignalMs + 2 * dockerCommandLimitMs + outerMarginMs;
   // 중계 닫기와 확인 컨테이너 지우기는 서로 독립인 정리다. 한쪽이 실패해도 다른 쪽을 하고, 실패는 확인의 실패로 드러난다
   // (#264 외부 리뷰 5회차 STD-4). 확인이 실패하면 관문은 격리 환경 없음으로 본다.
-  it("still removes its container when the relay does not close, and fails the check", async () => {
-    // 확인 호출에 준 신호의 상한(제품은 이 신호로 확인을 멈춘다)과, 그 확인이 끝나기를 기다리는 상한. 끝은 연 중계를 닫은 뒤라 여유
-    // (`outerMarginMs`: 같은 프로세스 안 서버 닫기 몇 개, 셀 수 없음)를 더한다.
-    const probeSignalMs = 10_000;
-    const probeEndMs = probeSignalMs + outerMarginMs;
-    const { environment, removals } = await cleanProbe();
-    // 확인이 연 중계의 egress 서버 닫기가 실패를 알린다(서버는 실제로 닫힌다). 중계 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 이
-    // 시험만의 경로로 고를 수 없으므로, 결함을 이 시험이 부른 확인 호출에 묶는다(`failingRelayClosesDuring`). 닫힘을 확인하지 못한
-    // 중계는 폴더를 남기므로, 그 폴더는 확인(그 중계 닫기 전부)이 끝난 뒤 정리가 지운다.
-    const { failedAt, result: probing } = failingRelayClosesDuring(
-      folders,
-      (address) => path.basename(address) === relaySockets.egress,
-      () =>
-        environment.probe(
-          { blocked: [], forbidden: [] },
-          AbortSignal.timeout(probeSignalMs)
-        )
-    );
-    // 거절을 먼저 받는다(시험이 기대한 거절이라 소유자의 `rejection`으로 받는다). 남긴 폴더의 위치는 대역이 실패시킨 닫기 뒤에야 안다.
-    const failure = await folders.rejection(
-      probing,
-      probeEndMs,
-      "the check did not fail"
-    );
-    expect(failedAt.map((address) => path.basename(address))).toEqual([
-      relaySockets.egress,
-    ]);
-    expect(failure).toMatchObject({
-      message: `the relay could not be closed; its folder ${path.dirname(failedAt[0]!)} is kept`,
-      code: "relay_folder_kept",
-      cause: { message: "a relay server did not close (EBUSY)", code: "EBUSY" },
-    });
-    expect(await removals()).toEqual([
-      {
-        args: ["rm", "-f", expect.stringMatching(/^babojubot-probe-/)],
-        relayOpen: false,
-      },
-    ]);
-  });
+  it(
+    "still removes its container when the relay does not close, and fails the check",
+    async () => {
+      const { environment, removals } = await cleanProbe();
+      // 확인이 연 중계의 egress 서버 닫기가 실패를 알린다(서버는 실제로 닫힌다). 중계 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 이
+      // 시험만의 경로로 고를 수 없으므로, 결함을 이 시험이 부른 확인 호출에 묶는다(`failingRelayClosesDuring`). 닫힘을 확인하지 못한
+      // 중계는 폴더를 남기므로, 그 폴더는 확인(그 중계 닫기 전부)이 끝난 뒤 정리가 지운다.
+      const { failedAt, result: probing } = failingRelayClosesDuring(
+        folders,
+        (address) => path.basename(address) === relaySockets.egress,
+        () =>
+          environment.probe(
+            { blocked: [], forbidden: [] },
+            AbortSignal.timeout(probeSignalMs)
+          )
+      );
+      // 거절을 먼저 받는다(시험이 기대한 거절이라 소유자의 `rejection`으로 받는다). 남긴 폴더의 위치는 대역이 실패시킨 닫기 뒤에야 안다.
+      const failure = await folders.rejection(
+        probing,
+        probeEndMs,
+        "the check did not fail"
+      );
+      expect(failedAt.map((address) => path.basename(address))).toEqual([
+        relaySockets.egress,
+      ]);
+      expect(failure).toMatchObject({
+        message: `the relay could not be closed; its folder ${path.dirname(failedAt[0]!)} is kept`,
+        code: "relay_folder_kept",
+        cause: {
+          message: "a relay server did not close (EBUSY)",
+          code: "EBUSY",
+        },
+      });
+      expect(await removals()).toEqual([
+        {
+          args: ["rm", "-f", expect.stringMatching(/^babojubot-probe-/)],
+          relayOpen: false,
+        },
+      ]);
+    },
+    probeEndMs + outerMarginMs
+  );
 
   it("fails the check when its container cannot be removed, after closing the relay", async () => {
     const { environment, removals } = await cleanProbe({ "rm-fails": "" });
