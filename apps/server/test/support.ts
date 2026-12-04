@@ -79,10 +79,12 @@ const serverStartUncountedMs = 30_000;
 /**
  * 서버 시작(`startServer`)이 돌려주기까지의 상한(보고하는 시한, `acquireServer`의 `startMs`와 본문의 기다림). 제품 상한이 있는 몫은 감독
  * 실행기 준비(`preparingProcessMs`: 시험 실행 시한을 넘기면 실행기를 끄고 그 끝을 확인한 뒤 "실행기 없음"으로 답하고 서버는 뜬다)이고,
- * 나머지는 셀 수 없는 몫(`serverStartUncountedMs`)이다. 실패를 기대하는 시작은 제품이 스스로 끈 뒤에 거절하므로 끄기 몫(`serverStopMs`)을
- * 더 기다린다(`startMayFail`).
+ * 나머지는 셀 수 없는 몫(`serverStartUncountedMs`)과 타이머 여유다. 시험 실행 시한을 넘긴 길도 서버가 성공으로 뜨는 제품의 대체 길이라
+ * 정상 길로 덮는다(`trialLimitMs`만이 아니라 그 뒤 트리 끄기까지). 실패를 기대하는 시작은 제품이 스스로 끈 뒤에 거절하므로 끄기
+ * 몫(`serverStopMs`)을 더 기다린다(`startMayFail`).
  */
-export const serverStartMs = preparingProcessMs + serverStartUncountedMs;
+export const serverStartMs =
+  preparingProcessMs + serverStartUncountedMs + outerMarginMs;
 /**
  * 작업 폴더 하나(로컬 임시 폴더)를 만들거나 지우기를 기다리는 상한. 셀 수 없는 몫이라 시험이 정한 값이다(db `clusterFolderMs`와 같은
  * 값과 까닭). 소유자가 폴더를 지우는 기한(`removeTimeoutMs`)으로도 준다.
