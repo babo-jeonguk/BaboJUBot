@@ -1226,10 +1226,14 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
       { startMs: 50, failedStart: async () => undefined }
     )
   );
-  await expect(test.cleanup()).rejects.toThrow(
-    "the acquisition of the cluster did not end within 50 ms"
-  );
-  failing.emit("fail");
+  try {
+    await expect(test.cleanup()).rejects.toThrow(
+      "the acquisition of the cluster did not end within 50 ms"
+    );
+  } finally {
+    // 붙잡은 시작을 풀어, 위 단언이 실패해도 시작이 끝나게 한다.
+    failing.emit("fail");
+  }
   await expect(starting).rejects.toBe(failure);
   const [reportedFailure] = await within(
     reported,
@@ -1267,10 +1271,14 @@ it("reports a release that fails after its deadline, even when it has a judgemen
       },
     }
   );
-  await expect(test.cleanup()).rejects.toThrow(
-    "the cluster did not stop within 50 ms"
-  );
-  failing.emit("fail");
+  try {
+    await expect(test.cleanup()).rejects.toThrow(
+      "the cluster did not stop within 50 ms"
+    );
+  } finally {
+    // 붙잡은 놓기를 풀어, 위 단언이 실패해도 놓기가 끝나게 한다.
+    failing.emit("fail");
+  }
   const [reportedFailure] = await within(
     reported,
     5_000,
