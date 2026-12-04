@@ -300,13 +300,14 @@ it(
     );
     if (heard === undefined) throw new Error("the server did not listen");
     // 끈 서버의 포트는 연결을 거부한다(`ECONNREFUSED`). 시한이 끊은 기다림이나 연결을 받고 답하지 않는 서버는 이 결과가 아니다.
+    // 요청은 이 기다림이 끝나면 끊는다(시험이 끝난 뒤까지 연결이 남지 않는다).
+    const probe = new AbortController();
     await expect(
       within(
-        // 요청은 같은 상한에 스스로 끊긴다(시험이 끝난 뒤까지 연결이 남지 않는다).
-        fetch(heard, { signal: AbortSignal.timeout(eventuallyMs) }),
+        fetch(heard, { signal: probe.signal }),
         eventuallyMs,
         "the request to the stopped server did not end"
-      )
+      ).finally(() => probe.abort())
     ).rejects.toMatchObject({ cause: { code: "ECONNREFUSED" } });
   },
   failedStartTestMs

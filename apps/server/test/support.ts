@@ -653,11 +653,15 @@ export async function confirmFailedStartEnded(
             `${heard} still answers after ${what}'s failed start`
           );
         },
+        // 끊긴 요청(`AbortError`)은 이 기다림이 먼저 끝난(기한) 뒤에만 온다: 판정은 이미 그 기한으로 실패했으므로 서버의 탓으로 다시 알리지
+        // 않는다. 그 밖에는 연결 거부만 받는다.
         (failure: unknown) => {
           if (
             !(failure instanceof Error) ||
-            !(failure.cause instanceof Error) ||
-            (failure.cause as NodeJS.ErrnoException).code !== "ECONNREFUSED"
+            (failure.name !== "AbortError" &&
+              (!(failure.cause instanceof Error) ||
+                (failure.cause as NodeJS.ErrnoException).code !==
+                  "ECONNREFUSED"))
           )
             throw new Error(
               `${heard} did not refuse the connection after ${what}'s failed start`,
