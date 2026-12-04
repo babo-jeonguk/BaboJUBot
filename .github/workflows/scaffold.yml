@@ -313,7 +313,7 @@ jobs:
       - name: Run server tests
         # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/intent-recovery.test.ts
         # `intentTestMs(2, heldLeadSteps + 19)`, 약 17.2분: 시험 서버 하나 `serveTestMs`, 단계 30개(`heldLead` 11 포함), 다시
-        # 띄우기 두 번), 평소 묶음 시간(5분 안쪽)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다. 그 러너 시한이
+        # 띄우기 두 번), 평소 묶음 시간(최근 4.4분이라 5분으로 셈)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다. 그 러너 시한이
         # 바뀌면 이 값도 다시 계산한다(#270 PR 5c-1).
         timeout-minutes: 25
         # 권한으로 막은 표식 파일 시험(workspace-identity.test.ts)은 필수다. root로 돌면 건너뛰지 않고 실패한다.
@@ -375,7 +375,9 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP/opencode" opencode
           "$RUNNER_TEMP/opencode/opencode" --version
           echo "BABOJUBOT_TEST_OPENCODE=$RUNNER_TEMP/opencode/opencode" >> "$GITHUB_ENV"
-      # 서버 시험 설정을 펼쳐 받아 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)도 이 단계에서 돈다. 그 몫을 더한다.
+      # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/opencode-real-cli.test.ts 첫 시험
+      # `sharedServerTestMs(createSteps + 2 * researchingSteps + 19)`, 약 8.3분), 평소 묶음 시간(1분 안쪽)과 시험 cluster의 정리
+      # (`testRunTeardownMs`, 2.5분, 서버 시험 설정을 펼쳐 받아 이 단계에서 돈다)를 덮는다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다.
       - name: Run real OpenCode CLI tests
         timeout-minutes: 13
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.opencode.config.ts
