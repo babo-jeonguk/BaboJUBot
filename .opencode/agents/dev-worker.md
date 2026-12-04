@@ -701,6 +701,12 @@ permissions:
     resource: "*/packages/process/src/test-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/tree-limits-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/tree-limits-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/within-support.ts"
     effect: deny
   - action: edit
