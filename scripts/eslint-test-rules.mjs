@@ -3292,8 +3292,9 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         : { kind: "always", propagate: false };
     }
     // 가져온 도움이 돌려준 객체의 메서드(소유자의 `within`)는 출처로 구현을 알 수 없어, 타입 정보로 다른 저장소 파일에 몸과 함께
-    // 선언했고 첫 인자를 Promise 타입으로 받는 것만 가져온 저장소 도움처럼 센다(`promiseParameter`, `takes`와 같은 기준). 첫 인자만이다:
-    // 뒤 인자로 받는 Promise(gate의 `arrived(…, unless)`)는 도착과 겨루기만 한다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
+    // 선언했고 첫 인자를 Promise 타입으로 받는 것만 가져온 저장소 도움처럼 센다(`promiseParameter`: `takes`와 같은 선언·형 판정이다.
+    // `takes`는 처리기를 붙였는지 보아 모든 인자 자리를 세고, 여기는 결과를 받았는지 보아 첫 인자만 센다). 뒤 인자로 받는
+    // Promise(gate의 `arrived(…, unless)`)는 도착과 겨루기만 한다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
     if (
       !isArray &&
       index === 0 &&

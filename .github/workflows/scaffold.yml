@@ -376,7 +376,7 @@ jobs:
           "$RUNNER_TEMP/opencode/opencode" --version
           echo "BABOJUBOT_TEST_OPENCODE=$RUNNER_TEMP/opencode/opencode" >> "$GITHUB_ENV"
       # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/opencode-real-cli.test.ts 첫 시험
-      # `sharedServerTestMs(createSteps + 2 * researchingSteps + 19)`, 약 8.3분), 평소 묶음 시간(1분 안쪽)과 시험 cluster의 정리
+      # `sharedServerTestMs(createSteps + 2 * researchingSteps + 19)`, 약 8.3분), 평소 묶음 시간(최근 30초, 1분으로 셈)과 시험 cluster의 정리
       # (`testRunTeardownMs`, 2.5분, 서버 시험 설정을 펼쳐 받아 이 단계에서 돈다)를 덮는다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다.
       - name: Run real OpenCode CLI tests
         timeout-minutes: 13
