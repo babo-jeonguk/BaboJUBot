@@ -20,6 +20,7 @@ import {
   confirmPortRefuses,
   eventuallyMs,
   openEventStream,
+  ownedStep,
   serveTest,
   serveTestMs,
   servedReleaseMs,
@@ -56,6 +57,30 @@ function closingChannel(close: () => Promise<void>) {
   } satisfies NotificationChannel & { closes: number };
   return channel;
 }
+
+// 시험 서버 작업 하나(`ownedStep`)는 소유자가 상한 걸린 감싼 Promise가 아니라 실제 일을 얻는다. 그래서 상한이 먼저 끝난 뒤 그 일이
+// 실패하면 소유자의 정리가 원인과 함께 알린다. 감싼 것을 얻으면 그 실패가 아무에게도 닿지 않았다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
+it("owns the real work of a server step, so its failure after the limit reaches the cleanup", async () => {
+  const driven = drivenTestFolders();
+  const held = driven.gate();
+  const failure = new Error("the held step failed late");
+  await expect(
+    ownedStep(
+      driven,
+      "the held step",
+      async () => {
+        await held.wait(new AbortController().signal);
+        throw failure;
+      },
+      50
+    )
+  ).rejects.toThrow("the held step did not end within 50 ms");
+  held.open();
+  await expect(driven.cleanup()).rejects.toMatchObject({
+    message: "the held step failed after the wait for it timed out",
+    cause: failure,
+  });
+});
 
 it(
   "serves a test server on a database and a workspace folder of its owner, whose cleanup stops it before removing them",
