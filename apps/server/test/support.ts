@@ -642,25 +642,32 @@ export async function confirmFailedStartEnded(
     announced[0]!,
     `the close after ${what}'s failed start`
   );
-  await deadline.within(
-    fetch(heard).then(
-      () => {
-        throw new Error(`${heard} still answers after ${what}'s failed start`);
-      },
-      (failure: unknown) => {
-        if (
-          !(failure instanceof Error) ||
-          !(failure.cause instanceof Error) ||
-          (failure.cause as NodeJS.ErrnoException).code !== "ECONNREFUSED"
-        )
+  // 요청은 이 기다림이 끝나면(이행·거절·기한) 끊는다(답이 왔으면 본문도 버린다). 시험이 끝난 뒤까지 연결이 남지 않는다.
+  const probe = new AbortController();
+  await deadline
+    .within(
+      fetch(heard, { signal: probe.signal }).then(
+        async (response) => {
+          await response.body?.cancel();
           throw new Error(
-            `${heard} did not refuse the connection after ${what}'s failed start`,
-            { cause: failure }
+            `${heard} still answers after ${what}'s failed start`
           );
-      }
-    ),
-    `the refused connection to ${what}`
-  );
+        },
+        (failure: unknown) => {
+          if (
+            !(failure instanceof Error) ||
+            !(failure.cause instanceof Error) ||
+            (failure.cause as NodeJS.ErrnoException).code !== "ECONNREFUSED"
+          )
+            throw new Error(
+              `${heard} did not refuse the connection after ${what}'s failed start`,
+              { cause: failure }
+            );
+        }
+      ),
+      `the refused connection to ${what}`
+    )
+    .finally(() => probe.abort());
 }
 
 /**

@@ -302,7 +302,8 @@ it(
     // 끈 서버의 포트는 연결을 거부한다(`ECONNREFUSED`). 시한이 끊은 기다림이나 연결을 받고 답하지 않는 서버는 이 결과가 아니다.
     await expect(
       within(
-        fetch(heard),
+        // 요청은 같은 상한에 스스로 끊긴다(시험이 끝난 뒤까지 연결이 남지 않는다).
+        fetch(heard, { signal: AbortSignal.timeout(eventuallyMs) }),
         eventuallyMs,
         "the request to the stopped server did not end"
       )

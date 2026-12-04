@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { getBinaries } from "embedded-postgres";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import { removeFolderWithin } from "@babojubot/process/test-cleanup";
 import type { testFolders } from "@babojubot/process/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
@@ -410,15 +410,16 @@ export async function startTestCluster(
   const { port, stop } = await startEmbeddedCluster(options, [...testSettings]);
   let runFolder: string | undefined;
   /*
-   * 실행 단위 폴더는 이 실행의 모든 시험 파일이 끝난 뒤(vitest가 globalSetup의 teardown을 부를 때) 지운다. 그때는 그 안의 폴더를 쓰는 것이
-   * 모두 끝났다: 그 폴더를 쓰는 시험(끝을 일부러 확인할 수 없게 한 시험)의 서버는 worker 프로세스 안에서 돌아 worker와 함께 끝나고, 그
-   * 시험의 대역에는 자식 프로세스가 없다. 그래서 끝을 확인하지 못해 시험 소유자가 남긴 폴더도 이 실행 안에서 치워진다(남긴 시험 DB가 이 cluster와 함께
-   * 치워지는 것과 같다). 멈추기가 실패해도 폴더는 지우고 두 실패를 함께 알린다.
+   * 실행 단위 폴더는 vitest가 globalSetup의 teardown을 부를 때 지운다. vitest는 이 실행의 모든 시험 파일이 끝난 뒤 teardown을 부르고(worker
+   * pool은 그 뒤에 닫는다), 이 globalSetup을 쓰는 설정은 시험 파일마다 worker를 따로 쓴다(`isolate` 기본값, 바꾸는 설정 없음). 이 폴더를 쓰는
+   * 시험(끝을 일부러 확인할 수 없게 한 시험)의 서버는 그 worker 안에서 돌고 끄기를 이미 시도했으며, 그 시험의 대역에는 자식 프로세스가 없다.
+   * 그래서 그때는 그 안의 폴더를 쓰는 것이 없고, 시험 소유자가 남긴 폴더도 이 실행 안에서 치워진다(남긴 시험 DB가 이 cluster와 함께 치워지는
+   * 것과 같다). 지우기는 폴더 지우기 상한(`removeFolderWithin`) 안에서 기다린다. 멈추기가 실패해도 폴더는 지우고 두 실패를 함께 알린다.
    */
   const teardown = async () => {
     const failures = await attemptEach([
       stop,
-      () => runFolder && removeFolder(runFolder),
+      () => runFolder && removeFolderWithin(runFolder),
     ]);
     if (failures.length > 0)
       throw combinedFailure(failures, "the test run was not cleaned up");

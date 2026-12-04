@@ -250,9 +250,20 @@ it(
 it.each([-1, Number.POSITIVE_INFINITY, Number.NaN])(
   "refuses a held time of %s before acquiring anything",
   async (heldMs) => {
+    // 작업 폴더를 만들 곳을 비워 두고, 거절 뒤에도 비어 있음(작업 폴더를 만들지 않음)을 본다. 시험 DB는 작업 폴더보다 먼저 얻는다.
+    const base = await within(
+      fsp.mkdtemp(path.join(testRunFolder(), "babojubot-held-")),
+      workspaceFolderMs,
+      "the workspace base was not made"
+    );
     const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
-    await expect(serveTest(driven, { heldMs })).rejects.toThrow(RangeError);
+    await expect(
+      serveTest(driven, { heldMs, workspaceBase: base })
+    ).rejects.toThrow(RangeError);
+    expect(await fsp.readdir(base)).toEqual([]);
     await driven.cleanup();
+    // 만들 곳은 시험 소유자의 정리 결과를 받은 뒤에 넘겨받는다. 그 전에 실패하면 실행 단위 폴더 아래에 남는다.
+    owner.adopt(base);
   },
   servedTestMs
 );
