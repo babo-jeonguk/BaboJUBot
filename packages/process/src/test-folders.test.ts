@@ -581,34 +581,38 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   expect(existsSync(late)).toBe(true);
 });
 
-// 획득에서 이어진 기다림(획득의 끝과 다른 신호의 race)이 상한으로 끝난 뒤 획득이 실패하면, 부른 쪽이 그 실패를 받지 못했다. 소유자의
-// `within`은 그 기다림을 넷째 인수로 받아 같은 표시를 하고, 정리가 원인과 함께 알린다(#286 PR 3b-3b-2 외부 리뷰 5회차 변경분 점검:
-// 붙잡아 두었다가 나중에 기다리는 준비).
-it("reports an acquisition's failure that came after a bounded wait derived from it", async () => {
+// 소유자의 상한 있는 기다림은 획득 하나를 그 자체로만 기다린다. 다른 Promise를 대신 기다리는 넷째 인수가 있으면 첫 획득만 표시한 채
+// 다른 획득의 끝을 기다릴 수 있어, 그 획득의 늦은 실패가 아무에게도 닿지 않았다(#270 PR 5c-1 외부 리뷰 2회차 STD-2-R2). 여러 획득은
+// 획득마다 기다리고 표준 조합으로 묶는다: 기다림마다 제 획득을 표시한다. 다른 신호와의 race는 `gate`·`signal`의 `arrived(…, unless)`다.
+it("marks each acquisition a race waited on, so a later failure of the one it did not take is reported", async () => {
   const test = drivenTestFolders();
+  const first = test.acquire(
+    async () => "first",
+    "ends by itself",
+    "the first call"
+  );
   const gate = Promise.withResolvers<void>();
-  const failure = new Error("the held work failed");
-  const work = test.acquire(
+  const failure = new Error("the second call failed");
+  const second = test.acquire(
     async () => {
       await gate.promise;
       throw failure;
     },
     "ends by itself",
-    "the held work"
+    "the second call"
   );
-  const signal = new Promise<never>(() => {});
-  await expect(
-    test.within(
-      work,
-      50,
-      "the held work was not held",
-      Promise.race([signal, work])
-    )
-  ).rejects.toThrow("the held work was not held within 50 ms");
+  const waits = [first, second].map((call) =>
+    test.within(call, 50, "the call did not end")
+  );
+  expect(await Promise.race(waits)).toBe("first");
+  // race가 받지 않은 둘째 기다림도 제 상한으로 끝나며 제 획득을 표시한다(본문은 그 기다림을 다시 보지 않는다).
+  await expect(waits[1]).rejects.toThrow("the call did not end within 50 ms");
+  // @ts-expect-error -- 소유자의 상한 있는 기다림은 다른 Promise를 대신 기다리지 않는다(넷째 인수가 없다).
+  await test.within(first, 50, "the first call did not end", first);
   gate.resolve();
   // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
   await expect(test.cleanup()).rejects.toMatchObject({
-    message: "the held work failed after the wait for it timed out",
+    message: "the second call failed after the wait for it timed out",
     cause: failure,
   });
 });
