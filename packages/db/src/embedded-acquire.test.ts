@@ -145,8 +145,8 @@ it(
   embeddedTestTimeoutMs
 );
 
-// 본문이 놓기 안에서 붙잡는 시간(`heldMs`)은 놓기 기한에 더하는 몫이라 0 이상만 받는다. 음수는 시작하지 않고 거절한다.
-it("refuses a negative held time without starting the cluster", async () => {
+// 본문이 놓기 안에서 붙잡는 시간(`heldMs`)은 놓기 기한에 더하는 몫이라 유한한 0 이상만 받는다. 음수·무한은 시작하지 않고 거절한다.
+it("refuses a negative or infinite held time without starting the cluster", async () => {
   const test = drivenTestFolders();
   const start = vi.fn(async () => {
     throw new Error("the cluster must not start");
@@ -156,6 +156,13 @@ it("refuses a negative held time without starting the cluster", async () => {
       test,
       { dataDir: "/nonexistent-babojubot-held", persistent: true },
       { start, heldMs: -1 }
+    )
+  ).toThrow(RangeError);
+  expect(() =>
+    acquireEmbeddedCluster(
+      test,
+      { dataDir: "/nonexistent-babojubot-held", persistent: true },
+      { start, heldMs: Number.POSITIVE_INFINITY }
     )
   ).toThrow(RangeError);
   expect(start).not.toHaveBeenCalled();
