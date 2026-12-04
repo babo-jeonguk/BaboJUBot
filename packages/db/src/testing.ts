@@ -7,7 +7,10 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { getBinaries } from "embedded-postgres";
-import { removeFolderWithin } from "@babojubot/process/test-cleanup";
+import {
+  folderRemoveMs,
+  removeFolderWithin,
+} from "@babojubot/process/test-cleanup";
 import type { testFolders } from "@babojubot/process/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
@@ -398,6 +401,14 @@ declare module "vitest" {
 const templateName = "babojubot_template";
 // 서버 테스트 파일들이 동시에 연결을 연다. 임시 cluster라 디스크 확정 기록은 startEmbeddedCluster가 끈다.
 const testSettings: readonly string[] = ["max_connections=500"];
+
+/**
+ * 테스트 실행의 정리(`startTestCluster`가 돌려준 teardown)를 기다리는 vitest 시한(`teardownTimeout`, 보고 없이 끊는 시한). 안쪽 상한의
+ * 합이다: 임시 cluster 멈추기(`embeddedReleaseMs(false)`, 여유 포함) + 실행 단위 폴더 지우기(`removeFolderWithin`의 기본 `folderRemoveMs`).
+ * vitest 기본값(10 s)은 멈추기의 상한보다 짧아, 넘기면 vitest가 먼저 끝내고 정리의 실패가 보고되지 않았다. 이 globalSetup을 쓰는 vitest
+ * 설정은 모두 이 값을 넣는다.
+ */
+export const testRunTeardownMs = embeddedReleaseMs(false) + folderRemoveMs;
 
 /**
  * 테스트 실행 하나가 같이 쓰는 embedded Postgres를 띄우고, migration을 적용한 원본 DB를 만든다. 실행 단위 임시 폴더(`testRunFolder`)도
