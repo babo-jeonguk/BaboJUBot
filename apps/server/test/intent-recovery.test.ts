@@ -1585,10 +1585,32 @@ describe("recovery delivery confirmed by the provider's session and counted acro
         pending.retransmission = awaitedLater(
           api.sendTool(held.access.token, "/tasks", body, "k-stage-race")
         );
-        await vi.waitFor(async () => expect(await lockWaiters(db)).toBe(1), {
-          timeout: 10_000,
-          interval: 20,
-        });
+        try {
+          await vi.waitFor(async () => expect(await lockWaiters(db)).toBe(1), {
+            timeout: 10_000,
+            interval: 20,
+          });
+        } catch (waitFailure) {
+          // 재전송이 잠금에 닿기 전에 끝났으면(답했거나 실패) 그 결과를 잠금 기다림의 실패와 함께 알린다. 쥔 획득의 결과를 잃지 않는다.
+          await attemptAll(
+            [
+              () => {
+                throw waitFailure;
+              },
+              async () => {
+                const answer = await owner.within(
+                  pending.retransmission!,
+                  eventuallyMs,
+                  "the retransmission did not answer"
+                );
+                throw new Error(
+                  `the retransmission answered ${JSON.stringify(answer)}`
+                );
+              },
+            ],
+            "the retransmission did not wait on the run's row lock"
+          );
+        }
         await insertCompletedIntent(tx, {
           organizationId: org.id,
           agentId: org.lead.id,
