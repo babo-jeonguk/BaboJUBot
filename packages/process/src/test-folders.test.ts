@@ -763,8 +763,15 @@ it("gives a release its own deadline instead of the owner's", async () => {
  * 계산한다(#315 외부 리뷰 3회차 STD-2-R3: 손 숫자 러너 시한 5초가 안전망 10초보다 짧았다).
  */
 const seamStopTimeoutMs = 10_000;
-/** 시계 seam 시험의 러너 시한: 안전망이 먼저 끝나 원인과 함께 실패하도록 그 위에 여유를 둔다. */
-const seamTestMs = seamStopTimeoutMs + outerMarginMs;
+/** 시계 seam 시험이 정리 뒤 늦은 실패의 보고를 기다리는 상한. */
+const seamLateReportMs = 2_000;
+/**
+ * 시계 seam 시험의 러너 시한(보고 없이 끊는 시한): 그 안에서 차례로 도는 보고하는 시한 값의 합에 여유를 더한다. 사슬은 세 시험 가운데 가장
+ * 긴 것이다: 정리의 확인(획득들을 함께 기다리고 실제 시간 안전망 `seamStopTimeoutMs`), 확인된 획득 하나의 놓기 기한(소유자 `stopTimeoutMs`),
+ * 정리 뒤 본문이 늦은 실패의 보고를 기다리는 상한(`seamLateReportMs`). 폴더를 얻지 않아 지우기 기한은 없다(#315 외부 리뷰 4회차 감독 결정:
+ * 안전망만 덮던 15초는 놓기 기한을 빠뜨렸다).
+ */
+const seamTestMs = 2 * seamStopTimeoutMs + seamLateReportMs + outerMarginMs;
 
 // 패키지 안 seam(#315 외부 리뷰 2회차 STD-2-R2): 정리의 확인 시한(`startMs`)은 받은 시계로 잰다. 놓기·지우기 기한은 실제 시간이다.
 it(
@@ -949,7 +956,11 @@ it(
       await expect(quickStart).rejects.toBe(failure);
       expect(await slowStart).toBe("the slow resource");
       expect(
-        await within(reported, 2_000, "the late start failure was not reported")
+        await within(
+          reported,
+          seamLateReportMs,
+          "the late start failure was not reported"
+        )
       ).toMatchObject({
         message:
           "the quick start failed after the cleanup stopped waiting for it",
