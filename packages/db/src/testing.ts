@@ -99,7 +99,7 @@ type DatabaseOwner = Pick<
  */
 export const testDatabaseStartMs = 30_000;
 /** 시험 DB의 연결 닫기와 DB 지우기가 각각 받는 기한. 옛 곁 DB 정리의 단계 상한(`sideDatabaseStepMs`)과 같다. */
-const testDatabaseReleaseMs = 10_000;
+export const testDatabaseReleaseMs = 10_000;
 
 /** 곁 DB 정리의 단계마다 기다리는 상한. */
 const sideDatabaseStepMs = 10_000;

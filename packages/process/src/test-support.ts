@@ -40,6 +40,9 @@ export {
   type Deadline,
 } from "./within-support.ts";
 
+// 실행기 준비(`prepareSupervisor`)를 부르는 다른 패키지의 시험(서버 시작)이 그 상한을 이름으로 셈한다.
+export { preparingProcessMs } from "./tree-limits-support.ts";
+
 /**
  * A clock that moves only when the test says (#215). Limits on it measure only the step under test (starting a program takes
  * no time on it however slow the machine is), and the order of timers and program events is set by state, not by real time.
