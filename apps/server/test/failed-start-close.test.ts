@@ -234,14 +234,14 @@ it(
       "the announced close did not end"
     );
     if (heard === undefined) throw new Error("the server did not listen");
-    // 끈 서버의 포트는 연결을 받지 않는다.
+    // 끈 서버의 포트는 연결을 거부한다(`ECONNREFUSED`). 시한이 끊은 기다림이나 연결을 받고 답하지 않는 서버는 이 결과가 아니다.
     await expect(
       within(
         fetch(heard),
         eventuallyMs,
         "the request to the stopped server did not end"
       )
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ cause: { code: "ECONNREFUSED" } });
   },
   failedStartTestMs
 );
