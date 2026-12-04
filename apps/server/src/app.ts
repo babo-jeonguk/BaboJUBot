@@ -195,7 +195,7 @@ export type ServerOptions = {
    * 실패(설정 검사, 듣기 실패)는 연 것이 없어 이미 끝난 일이다. 부른 쪽은 이것으로 실패한 시작의 끝을 확인한다. 받는 쪽이 던지거나
    * 거절해도 시작의 거절과 끄기는 그대로이고, 그 실패는 진단으로 남는다.
    */
-  onFailedStartClose?: (closing: Promise<void>) => void | Promise<unknown>;
+  onFailedStartClose?: (closing: Promise<void>) => void | PromiseLike<unknown>;
 };
 
 export type RunningServer = {
@@ -247,16 +247,15 @@ export async function startServer(
   /** 실패한 시작의 닫기를 한 번 알린다. 받는 쪽의 실패는 시작과 끄기에 닿지 않게 진단으로만 남긴다. */
   const announceClose = (closing: Promise<void>) => {
     announced = true;
-    const observerFailed = (error: unknown) =>
+    // 받는 쪽은 지금 부른다(executor는 동기로 돈다). 동기 던짐·Promise·thenable·다른 realm의 Promise가 모두 이 Promise 하나의 거절로
+    // 모여 진단으로만 남는다.
+    new Promise<unknown>((resolve) => {
+      resolve(options.onFailedStartClose?.(closing));
+    }).catch((error: unknown) =>
       console.error(
         `[server] the observer of a failed start's close failed (${failureCode(error)})`
-      );
-    try {
-      const observed = options.onFailedStartClose?.(closing);
-      if (observed instanceof Promise) observed.catch(observerFailed);
-    } catch (error) {
-      observerFailed(error);
-    }
+      )
+    );
   };
   try {
     return await openServer(options, announceClose);
