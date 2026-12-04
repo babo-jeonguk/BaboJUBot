@@ -4,15 +4,20 @@ import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { processAlive } from "@babojubot/process/test-cleanup";
 
+/** `pgrep` 한 번의 상한. 넘기면 끊고 원인과 함께 던진다. */
+export const pgrepLimitMs = 10_000;
+/** 신호를 보낸 명령의 끝을 다시 보는 간격. */
+const endPollMs = 100;
+
 /**
  * 명령줄이 `pattern`(확장 정규식)에 맞는 프로세스의 pid. 맞는 것이 없으면 빈 목록이다.
- * `pgrep`을 띄우지 못하거나 시한(10초) 안에 끝나지 않거나 다른 이유로 실패하면 "없음"으로 바꾸지 않고 원인과 함께 던진다.
+ * `pgrep`을 띄우지 못하거나 시한(`pgrepLimitMs`) 안에 끝나지 않거나 다른 이유로 실패하면 "없음"으로 바꾸지 않고 원인과 함께 던진다.
  */
 export function matchingPids(pattern) {
   return pidsFromPgrep(
     spawnSync("pgrep", ["-f", pattern], {
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: pgrepLimitMs,
       killSignal: "SIGKILL",
     }),
     pattern
@@ -45,7 +50,7 @@ export async function stillRunning(pids, withinMs) {
   const deadline = Date.now() + withinMs;
   let running = pids.filter((pid) => processAlive(pid));
   while (running.length > 0 && Date.now() < deadline) {
-    await sleep(100);
+    await sleep(endPollMs);
     running = running.filter((pid) => processAlive(pid));
   }
   return running;

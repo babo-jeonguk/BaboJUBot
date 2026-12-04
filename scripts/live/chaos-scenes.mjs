@@ -151,6 +151,47 @@ const sameSet = (a, b) =>
 
 // ---------- 장면 공통 도구 ----------
 
+// 판정 창: 장면이 제품의 일이나 전제를 관찰하기를 기다리는 시간이다. 넘기면 그 검사가 실패(제품이 지켜야 할 일)나 미실행(전제)으로
+// 끝나고, 그 결과를 받고 장면을 이어 가는 자리도 있다. 정상 길에서는 곧 끝나는 판정 값이라 장면 기한·러너 시한의 셈에 들지 않는다
+// (장면 기한이 판정 창보다 먼저 오면 장면은 "장면 시간 초과"로 끝난다).
+/** 일반 관찰(새 실행 시작, 명령 시작, 끼워 넣던 전달)의 판정 창. */
+const observeWindowMs = 120_000;
+/** 실행 시도 토큰 파일이 생기기를 보는 판정 창. */
+const tokenWindowMs = 30_000;
+/** 실행이 실행기(실행 관문)에 닿기를 보는 판정 창. */
+const providerReachWindowMs = 30_000;
+/** 취소한 실행이 끝나기를 보는 판정 창. */
+const cancelEndWindowMs = 60_000;
+/** 실행이 모두 끝나 조용해지기를 보는 판정 창. */
+const settleWindowMs = 300_000;
+/** 동시 실행 제한 장면의 세 조직 실행이 모두 끝나기를 보는 판정 창. */
+const overlapRunsWindowMs = 420_000;
+/** 끼워 넣은 실행이 끝나기를 보는 판정 창. */
+const insertedRunWindowMs = 180_000;
+/** 수락된 메시지가 복구 뒤 실행에 전달되기를 보는 판정 창. */
+const acceptedDeliveryWindowMs = 45_000;
+/** 조용함 판정: 실행 중인 실행과 줄 선 메시지가 이만큼 이어서 없어야 끝난 것으로 본다. */
+const quietMs = 1500;
+/** 관찰의 조회 간격. */
+const pollEveryMs = 300;
+/** 조용함 판정의 조회 간격. */
+const quietPollMs = 500;
+/** 동시 실행 수를 표본으로 세는 간격(판정에 쓰는 표본). */
+const overlapSampleMs = 250;
+/** 동시 실행 제한 장면이 거는 상한. */
+const overlapLimit = 2;
+/** 두 번째 강제 종료를 끼워 넣기 요청이 가는 중에 맞추려고 요청 뒤 두는 시간. */
+const inFlightKillDelayMs = 30;
+/** 가짜 연결은 장면 지시의 명령 길이를 이만큼 나눠 쓴다. */
+const fakeRunScale = 10;
+/** 가짜 연결 명령의 가장 짧은 길이(초). */
+const fakeRunMinSeconds = 2;
+/** 가짜 연결 명령의 가장 긴 길이(초): 장면 지시의 명령 길이는 긴 명령 상한(`longCommandSeconds`) 안이다. */
+export const fakeRunMaxSeconds = Math.max(
+  fakeRunMinSeconds,
+  Math.round(limits.longCommandSeconds / fakeRunScale)
+);
+
 export const sleep = (ms, signal) =>
   new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
@@ -166,7 +207,12 @@ export const sleep = (ms, signal) =>
   });
 
 /** `fn`이 참 값을 낼 때까지 기다린다. 시간이 지나면 `timedOut`을 던진다. 예산이 소진되면 미실행으로 멈춘다. */
-async function poll(ctx, fn, { ms = 120_000, every = 300 } = {}, timedOut) {
+async function poll(
+  ctx,
+  fn,
+  { ms = observeWindowMs, every = pollEveryMs } = {},
+  timedOut
+) {
   const deadline = Date.now() + ms;
   for (;;) {
     ctx.signal.throwIfAborted();
@@ -198,7 +244,7 @@ const unlessBroken = (fallback) => (error) => {
 const seconds = (ctx, n) =>
   Math.min(
     limits.longCommandSeconds,
-    ctx.fake ? Math.max(2, Math.round(n / 10)) : n
+    ctx.fake ? Math.max(fakeRunMinSeconds, Math.round(n / fakeRunScale)) : n
   );
 
 const longCommand = (ctx, n) =>
@@ -310,7 +356,7 @@ async function setupOrg(ctx, name) {
 }
 
 /** 실행 중인 실행이 없고 줄 선 메시지도 없는 상태가 이어질 때까지 기다린다. */
-async function settled(ctx, org, ms = 300_000) {
+async function settled(ctx, org, ms = settleWindowMs) {
   let quietSince = null;
   await waitFor(
     ctx,
@@ -326,14 +372,14 @@ async function settled(ctx, org, ms = 300_000) {
         running.length === 0 && (queued.messages ?? queued).length === 0;
       if (!quiet) quietSince = null;
       else quietSince ??= Date.now();
-      return quiet && Date.now() - quietSince >= 1500;
+      return quiet && Date.now() - quietSince >= quietMs;
     },
-    { ms, every: 500 }
+    { ms, every: quietPollMs }
   );
 }
 
 /** `known`에 없는 새 실행 시도가 생길 때까지 기다린다(이미 끝났을 수도 있다). 제품이 지켜야 할 일이므로 오지 않으면 실패다. */
-const newRun = (ctx, org, known, ms) =>
+const newRun = (ctx, org, known, ms = observeWindowMs) =>
   expectWithin(
     ctx,
     "새 실행 시작",
@@ -378,7 +424,7 @@ const reachedProvider = (ctx, runId) =>
             e.kind
           )
       ),
-    { ms: 30_000 }
+    { ms: providerReachWindowMs }
   );
 
 const processCheck = (ctx, name, ok) =>
@@ -406,7 +452,7 @@ async function cancelScene(ctx) {
     ctx,
     "실행 시도 토큰",
     async () => tokenOf(ctx, run.id),
-    { ms: 30_000 }
+    { ms: tokenWindowMs }
   );
   // 정리 중에 기다리는 깨우기가 있어야 "정리 전에 다음 실행 없음"을 볼 수 있다.
   await say(
@@ -424,10 +470,10 @@ async function cancelScene(ctx) {
     ctx,
     "취소된 실행이 끝남",
     async () => (await runOf(ctx, org, run.id)).status !== "running",
-    { ms: 60_000 }
+    { ms: cancelEndWindowMs }
   );
   const pidsAfterEnd = pids.filter((pid) => processAlive(pid));
-  const next = await newRun(ctx, org, [...known, run.id], 120_000).catch(
+  const next = await newRun(ctx, org, [...known, run.id]).catch(
     unlessBroken(null)
   );
   await settled(ctx, org);
@@ -527,7 +573,7 @@ async function restartScene(ctx) {
   const first = await startLongRun(ctx, org);
   const recordsBefore = ctx.processRecordPids();
   await killAndRestart(ctx);
-  const next = await newRun(ctx, org, first.known, 120_000);
+  const next = await newRun(ctx, org, first.known);
   // 멈추기 전에 새 실행이 실행기에 닿을 때까지 기다린다. 그래야 이 장면의 실제 실행 수가 정해진다.
   await reachedProvider(ctx, next.id);
   // 다시 대기한 깨우기를 받은 실행은 확인했으니 긴 명령을 기다리지 않고 끝낸다.
@@ -585,7 +631,7 @@ async function idempotencyScene(ctx) {
     ctx,
     "실행 시도 토큰",
     async () => tokenOf(ctx, first.run.id),
-    { ms: 30_000 }
+    { ms: tokenWindowMs }
   );
   const key = `chaos-${ctx.marker}`;
   const input = { body: `IDEMPOTENT ${ctx.marker}` };
@@ -615,12 +661,12 @@ async function idempotencyScene(ctx) {
     };
   };
   await killAndRestart(ctx);
-  const next = await newRun(ctx, org, first.known, 120_000);
+  const next = await newRun(ctx, org, first.known);
   const newToken = await waitFor(
     ctx,
     "새 실행 시도 토큰",
     async () => tokenOf(ctx, next.id),
-    { ms: 30_000 }
+    { ms: tokenWindowMs }
   );
   const before = await counts();
   const replay = await tool(ctx, newToken, "POST", "/messages", input, key);
@@ -695,7 +741,7 @@ async function idempotencyScene(ctx) {
 
 /** d. 조직 간 동시 실행 제한: 상한 2에서 세 조직이 요청한다. */
 async function concurrencyScene(ctx) {
-  const limit = 2;
+  const limit = overlapLimit;
   const orgs = [];
   for (const name of ["Chaos limit 1", "Chaos limit 2", "Chaos limit 3"])
     orgs.push(await setupOrg(ctx, name));
@@ -736,7 +782,7 @@ async function concurrencyScene(ctx) {
       sampledMax = Math.max(sampledMax, running);
       return done === orgs.length;
     },
-    { ms: 420_000, every: 250 }
+    { ms: overlapRunsWindowMs, every: overlapSampleMs }
   );
   for (const org of orgs) await settled(ctx, org);
   const intervals = [];
@@ -810,7 +856,7 @@ async function steerScene(ctx) {
     ctx,
     "끼워 넣은 실행이 끝남",
     async () => (await runOf(ctx, org, first.id)).status !== "running",
-    { ms: 180_000 }
+    { ms: insertedRunWindowMs }
   );
   await settled(ctx, org);
   let runs = await runsOf(ctx, org);
@@ -1084,7 +1130,7 @@ async function steerKillScene(ctx) {
     "steer"
   );
   await killAndRestart(ctx);
-  const second = await newRun(ctx, org, first.known, 120_000);
+  const second = await newRun(ctx, org, first.known);
   await reachedProvider(ctx, second.id);
   await commandStarted(ctx).catch(unlessTimeout([]));
   // 메시지의 깨우기를 마지막으로 받은 실행. 재시작 전 실행이 아니면 복구 뒤 실행이 받은 것이다.
@@ -1099,7 +1145,7 @@ async function steerKillScene(ctx) {
     ctx,
     "수락된 메시지가 복구 뒤 실행에 전달됨",
     () => deliveredAfterRestart(accepted.id, [first.run.id]),
-    { ms: 45_000 }
+    { ms: acceptedDeliveryWindowMs }
   ).catch(unlessBroken(null));
   const facts = {
     source,
@@ -1137,12 +1183,12 @@ async function steerKillScene(ctx) {
           `[chaos] the steer sent across the forced kill got no answer (${failureCode(error instanceof Error ? (error.cause ?? error) : error)})`
         )
     );
-    await sleep(30, ctx.signal);
+    await sleep(inFlightKillDelayMs, ctx.signal);
     await killAndRestart(ctx);
     await inFlight;
     // 두 번째 재시작이 일하던 실행을 끝냈으므로 그 깨우기를 받은 새 실행이 생긴다. 두 번째 강제 종료 전에 찍은 실행 목록과 비교해
     // 찾으므로, 조직 준비 때 끝난 실행 같은 이전 실행을 새 실행으로 잘못 잡지 않는다. 멈추기 전에 실행기에 닿을 때까지 기다린다.
-    const third = await newRun(ctx, org, beforeSecondKill, 120_000);
+    const third = await newRun(ctx, org, beforeSecondKill);
     await reachedProvider(ctx, third.id);
     const id = (await messagesOf(ctx, org)).find((m) => m.body === body)?.id;
     // 강제 종료 전에 끼워 넣기 결과가 정해졌는지(정해졌으면 "전달 중" 시점을 잡지 못한 것이다).
@@ -1156,7 +1202,7 @@ async function steerKillScene(ctx) {
           ctx,
           "끼워 넣던 메시지가 복구 뒤 실행에 전달됨",
           () => deliveredAfterRestart(id, beforeSecondKill),
-          { ms: 120_000 }
+          { ms: observeWindowMs }
         ).catch(unlessBroken(null))
       : null;
     facts.inFlightSaved = !!id;

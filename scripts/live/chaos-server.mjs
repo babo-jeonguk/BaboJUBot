@@ -24,6 +24,20 @@ import { afterOutput } from "../exit-after-output.ts";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
 
+/**
+ * 장면 하나가 서버를 띄우는 횟수의 상한. 재시작을 가장 많이 하는 장면(g: 처음 시작과 강제 종료 뒤 두 번)이 정한다. 실행기는 이 수로
+ * 장면 기한과 정리 상한을 세므로(chaos-run.mjs `chaosTestRun`) 넘는 시작은 오류로 멈춘다.
+ */
+export const maxServerStarts = 3;
+/** 서버가 준비 파일을 남겼는지 다시 보는 간격. */
+export const readyPollMs = 200;
+/** 강제로 끝낸(SIGKILL) 서버의 끝을 기다리는 상한. 넘기면 pid와 함께 실패한다. */
+export const serverKillWaitMs = 30_000;
+/** 정상 종료(SIGTERM) 뒤 서버가 진행 중인 실행을 취소·정리할 유예. 그 뒤에도 돌면 강제로 끝낸다. */
+export const serverStopGraceMs = 30_000;
+/** 시작 실패를 알릴 때 보일 서버 출력의 끝 글자 수. */
+const outputTailChars = 3000;
+
 /** 서버 자식에 넘기는 환경. 네트워크·인증서·언어·임시 폴더와 PATH만 넘기고, 제품 설정·자격 증명은 넘기지 않는다. */
 export function chaosEnvironment(env, home) {
   const picked = Object.fromEntries(
@@ -47,8 +61,10 @@ export function scrubEnvironment(env) {
  * - `connection`: `opencode`(실제) 또는 `fake-live`(자동 검사용 가짜. 실제처럼 예산·토큰 관문을 지난다)
  * - `database`: `ephemeral`(임시 DB) 또는 `persistent`(홈 아래 일회용 영속 내장 DB, 재시작 장면)
  * - `brief`: 실제 실행에 AGENTS.md로 넘길 지침(없으면 null)
+ * - `readyMs`: 시작 하나가 서버의 준비를 기다리는 상한(실행기가 `limits.serverReadyMs`를 넘긴다)
+ * 시작은 `maxServerStarts`번까지다. 넘으면 띄우지 않고 던진다.
  * @param {{ home: string, harnessDir: string, connection: string, database: string, brief?: string | null,
- *   ledgerFile?: string, budgetFile?: string }} options
+ *   ledgerFile?: string, budgetFile?: string, readyMs: number }} options
  */
 export function chaosServer({
   home,
@@ -58,7 +74,13 @@ export function chaosServer({
   brief = null,
   ledgerFile = path.join(harnessDir, "ledger.jsonl"),
   budgetFile = path.join(harnessDir, "budget.json"),
+  readyMs,
 }) {
+  // 상한이 없으면 준비 대기가 끝나지 않는다(`Date.now() + undefined`는 NaN이라 넘었음을 보지 못함).
+  if (!Number.isFinite(readyMs) || readyMs <= 0)
+    throw new RangeError(
+      `chaos server: readyMs must be a positive number, got ${readyMs}`
+    );
   const files = {
     config: path.join(harnessDir, "server.json"),
     info: path.join(harnessDir, "server-info.json"),
@@ -79,6 +101,10 @@ export function chaosServer({
 
   async function start(signal) {
     if (signal?.aborted) throw signal.reason;
+    if (starts >= maxServerStarts)
+      throw new Error(
+        `chaos server: start ${starts + 1} exceeds the ${maxServerStarts} starts a scene may make`
+      );
     await mkdir(files.tokens, { recursive: true, mode: 0o700 });
     writeSecretFile(
       files.config,
@@ -101,7 +127,7 @@ export function chaosServer({
     // 서버 출력은 증거에 남기지 않는다. 시작 실패를 알릴 때만 끝부분을 보인다.
     let tail = "";
     const keep = (chunk) => {
-      tail = (tail + chunk).slice(-3000);
+      tail = (tail + chunk).slice(-outputTailChars);
     };
     // 출력을 pipe로 띄웠으므로 둘 다 있다. 없으면 시작이 설정과 다르게 된 것이다(트리는 trees에 있어 정리가 끈다).
     const { stdout, stderr } = child;
@@ -115,7 +141,7 @@ export function chaosServer({
       gone = true;
       leaderGone = true;
     });
-    const deadline = Date.now() + 180_000;
+    const deadline = Date.now() + readyMs;
     while (!existsSync(files.info)) {
       if (signal?.aborted) {
         await kill();
@@ -127,7 +153,7 @@ export function chaosServer({
         await kill();
         throw startFailure("chaos server was not ready in time", tail);
       }
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, readyPollMs));
     }
     info = JSON.parse(readFileSync(files.info, "utf8"));
     return info;
@@ -135,7 +161,7 @@ export function chaosServer({
 
   /**
    * 사고 재현: 서버 프로세스만 강제로 끝낸다. 내장 DB와 프로바이더 프로세스는 남는다(다음 시작의 제품 복구가 정리하고, 마지막 정리가
-   * 그 트리를 끈다). 끝나지 않으면 기다림을 30초에서 끊고 pid와 함께 실패한다.
+   * 그 트리를 끈다). 끝나지 않으면 기다림을 `serverKillWaitMs`에서 끊고 pid와 함께 실패한다.
    */
   async function kill() {
     if (!child || leaderGone) return;
@@ -148,10 +174,10 @@ export function chaosServer({
         () =>
           reject(
             new Error(
-              `chaos server ${pid} did not exit within 30s after SIGKILL`
+              `chaos server ${pid} did not exit within ${serverKillWaitMs / 1000}s after SIGKILL`
             )
           ),
-        30_000
+        serverKillWaitMs
       );
     });
     try {
@@ -165,7 +191,7 @@ export function chaosServer({
    * 정상 종료. 서버 트리를 끈다: SIGTERM을 받은 서버가 진행 중인 실행을 취소·정리할 시간(`withinMs`)을 두고, 그 뒤에도 돌면 강제로
    * 끝내며, 트리 전체가 끝난 것을 확인한다(Windows는 바로 끈다). 이미 강제로 끝난 서버의 남은 것은 그대로 둔다(다음 시작이 정리).
    */
-  async function stop(withinMs = 30_000) {
+  async function stop(withinMs = serverStopGraceMs) {
     if (!child || leaderGone) return;
     await child.stop({ graceMs: withinMs });
   }
