@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   acquireServer,
+  confirmPortRefuses,
   eventuallyMs,
   openEventStream,
   serveTest,
@@ -87,14 +88,16 @@ it(
     // @ts-expect-error the served test server has no close
     expect(served.close).toBeUndefined();
     await driven.cleanup();
-    expect(served.stopProgress()).toBe("stopped");
+    // 끝은 서버의 자기 보고가 아니라 들었던 주소의 연결 거부로 본다(정리가 끝난 소유자 대신 파일 소유자가 확인 소켓을 맡는다).
+    await confirmPortRefuses(owner, served.baseUrl, "the cleaned up server");
     expect(existsSync(served.dataDir)).toBe(false);
     // 닫힌 소유자는 서버를 시작하지 않는다.
     expect(() =>
       acquireServer(driven, { db: served.db, dataDir: served.dataDir })
     ).toThrow("the test folders were already cleaned up");
   },
-  servedTestMs
+  // 끝을 보는 단계 하나(`confirmPortRefuses`, `eventuallyMs`)를 더한다.
+  servedTestMs + eventuallyMs
 );
 
 it(
@@ -106,16 +109,17 @@ it(
       notificationChannels: [channel],
     });
     await served.stopServer();
-    expect(served.stopProgress()).toBe("stopped");
+    await confirmPortRefuses(driven, served.baseUrl, "the stopped server");
     await served.stopServer();
     await driven.cleanup();
     expect(channel.closes).toBe(1);
     expect(existsSync(served.dataDir)).toBe(false);
   },
-  servedTestMs
+  // 끝을 보는 단계 하나(`confirmPortRefuses`, `eventuallyMs`)를 더한다.
+  servedTestMs + eventuallyMs
 );
 
-// 듣기 전 실패는 다른 길로 볼 주소가 없다. 제품이 알린 "이미 끝난 닫기"는 자기 보고라 끝을 확인하지 못한 것으로 둔다(fail closed).
+// 듣기 전 실패는 다른 길로 볼 주소가 없어 끝을 확인하지 못한 것으로 둔다(fail closed).
 it(
   "rejects with the start error and keeps the folder when a start that may fail fails before listening",
   async () => {
@@ -146,7 +150,7 @@ it(
 );
 
 it(
-  "confirms a failed start after listening by the close the product announced",
+  "confirms a failed start after listening by its rejection and the refused connection to the address it heard",
   async () => {
     const { driven, dataDir } = await drivenWorkspace();
     const channel = {

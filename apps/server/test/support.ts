@@ -1,4 +1,5 @@
 import { mkdtemp } from "node:fs/promises";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -30,6 +31,7 @@ import {
 } from "@babojubot/process/test-support";
 import WebSocket from "ws";
 import {
+  FailedStartCleanup,
   startServer,
   type RunningServer,
   type ServerOptions,
@@ -560,13 +562,12 @@ export type OwnedServer = Omit<RunningServer, "close">;
 
 /**
  * 소유자가 얻는 서버 시작의 선택. `dataDir`은 늘 밝힌다: 시험 자원 소유자의 폴더를 준다. 제품 기본 폴더(`BABOJUBOT_HOME`)를 쓰는
- * 시작(`undefined`)은 그 환경 변수를 그 시험의 소유자 폴더로 정한 시험만 쓴다(시험 사이에 제품 폴더를 함께 쓰지 않는다). 시작이 거절된
- * 끄기의 알림(`onFailedStartClose`)은 입구가 판정에 쓴다.
+ * 시작(`undefined`)은 그 환경 변수를 그 시험의 소유자 폴더로 정한 시험만 쓴다(시험 사이에 제품 폴더를 함께 쓰지 않는다).
  */
-export type ServerStart = Omit<
-  ServerOptions,
-  "port" | "dataDir" | "onFailedStartClose"
-> & { port?: number; dataDir: string | undefined };
+export type ServerStart = Omit<ServerOptions, "port" | "dataDir"> & {
+  port?: number;
+  dataDir: string | undefined;
+};
 
 /** 소유자가 얻는 서버의 이름과 끝 판정. */
 type ServerAcquireOptions = {
@@ -594,84 +595,100 @@ function checkedHeldMs(heldMs: number) {
 }
 
 /**
- * 거절된 서버 시작의 끝을 다른 길로 확인하는 판정(소유자의 `failedStart`). 판정표:
+ * `url`의 포트가 연결을 거부하는지(`ECONNREFUSED`) 본다: 끈 서버의 끝을 자기 보고 없이 바깥에서 보는 길이다. 연결되면 바로 끊고 그
+ * 주소가 아직 답한다고 거절하며, 다른 오류도 거절한다. 소켓은 어느 결과든 스스로 끝나고(거부·오류는 닫힘, 연결은 바로 끊음) 돌려준
+ * Promise는 그 닫힘에서 끝난다. 기다리는 쪽이 상한을 둔다: 판정은 소유자가 준 기한(`deadline.within`), 본문은 소유자에게 맡긴
+ * 끝(`"ends by itself"`)을 소유자의 `within`으로 기다린다.
+ */
+function refusedConnection(url: string, what: string): Promise<void> {
+  const { hostname, port } = new URL(url);
+  const socket = net.connect({ host: hostname, port: Number(port) });
+  return new Promise<void>((resolve, reject) => {
+    /** 닫힘에서 알릴 실패. 연결 거부면 없다. */
+    let failure: Error | undefined;
+    socket.once("connect", () => {
+      failure = new Error(`${url} still answers after ${what}`);
+      socket.destroy();
+    });
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ECONNREFUSED")
+        failure = new Error(
+          `${url} did not refuse the connection after ${what}`,
+          {
+            cause: error,
+          }
+        );
+    });
+    socket.once("close", () => (failure ? reject(failure) : resolve()));
+  });
+}
+
+/**
+ * 본문이 끈 서버(또는 끈 뒤 거절한 시작)의 끝을 들었던 주소의 연결 거부로 본다(`refusedConnection`). 확인 소켓은 스스로 끝나며, 그 끝을
+ * `owner`가 본다(`"ends by itself"`, 상한 `eventuallyMs`). 서버의 자기 보고(`stopProgress`)로 끝을 보지 않는다.
+ */
+export function confirmPortRefuses(
+  owner: Pick<ServerOwner, "acquire" | "within">,
+  url: string,
+  what: string
+): Promise<void> {
+  return owner.within(
+    owner.acquire(
+      () => refusedConnection(url, what),
+      "ends by itself",
+      `the refused connection to ${what}`
+    ),
+    eventuallyMs,
+    `the connection to ${what} did not end`
+  );
+}
+
+/**
+ * 거절된 서버 시작의 끝을 다른 길로 확인하는 판정(소유자의 `failedStart`). 제품은 듣기 뒤에 실패한 시작이 연 것을 끈 뒤에만 거절하고, 그
+ * 끄기가 실패하면 그 형(`FailedStartCleanup`, 제품이 선언한 계약)으로 거절한다. 판정표:
  *
  * | 경우 | 판정 |
  * | --- | --- |
- * | 실패를 기대한 시작이 듣기 뒤에 실패했고, 제품이 알린 끄기 하나가 이행했고, 들었던 주소가 연결을 거부한다(`ECONNREFUSED`) | 확인됨 |
+ * | 실패를 기대한 시작이 듣기 뒤에 실패했고, 거절이 `FailedStartCleanup`이 아니며, 들었던 주소가 연결을 거부한다(`ECONNREFUSED`) | 확인됨 |
+ * | 거절이 `FailedStartCleanup`(끄기가 실패함) | 확인하지 못함: 끄기는 모든 단계를 시도하고 실패를 모아 던지므로 남은 단계는 오류 정체로만 가를 수 있고, 프로세스 안 단계(타이머·대기열·준비 확인·알림)는 바깥에서 볼 길이 없다 |
  * | 실패를 기대하지 않은 시작 | 확인하지 못함 |
- * | 알린 끄기가 하나가 아님 | 확인하지 못함 |
- * | 듣기 전 실패(주소가 없다) | 확인하지 못함: 다른 길로 볼 주소가 없고, 제품이 알린 "이미 끝난 닫기"는 자기 보고다 |
- * | 알린 끄기가 거절함 | 확인하지 못함: 끄기는 모든 단계를 시도하고 실패를 모아 던지므로 어느 단계가 남았는지는 오류 정체로만 가를 수 있고, 프로세스 안 단계(타이머·대기열·준비 확인·알림)는 바깥에서 볼 길이 없다 |
+ * | 듣기 전 실패(주소가 없다) | 확인하지 못함: 다른 길로 볼 주소가 없다 |
  * | 들었던 주소가 연결을 받거나 다른 이유로 실패함 | 확인하지 못함 |
  *
- * 알린 끄기의 이행은 소유자의 보통 놓기(이행한 `close`)와 같은 수준이지만, 어느 끄기를 알릴지는 제품 콜백이 정한다. 그래서 들었던 주소의
- * 연결 거부를 함께 본다. 서버가 쓰던 시험 DB는 이 판정이 아니라 그 DB의 놓기(풀 닫기)가 확인한다. 확인하지 못하면 던진다: 정리가 실패하고
- * 폴더·DB를 남긴다. 끝을 일부러 확인할 수 없게 한 시험은 폴더를 실행 단위 폴더(`testRunFolder()`) 아래에 만든다.
+ * 서버가 쓰던 시험 DB는 이 판정이 아니라 그 DB의 놓기(풀 닫기)가 확인한다. 확인하지 못하면 던진다: 정리가 실패하고 폴더·DB를 남긴다.
+ * 끝을 일부러 확인할 수 없게 한 시험은 폴더를 실행 단위 폴더(`testRunFolder()`) 아래에 만든다.
  */
-export async function confirmFailedStartEnded(
+async function confirmFailedStartEnded(
   {
     what,
     expected,
-    announced,
     heard,
   }: {
     what: string;
     /** 그 시험이 시작의 실패를 기대했는가(`startMayFail`). */
     expected: boolean;
-    /** 제품이 알린 끄기(`onFailedStartClose`). */
-    announced: readonly Promise<void>[];
     /** 서버가 듣기 시작한 주소(`onListening`). 듣기 전 실패면 없다. */
     heard: string | undefined;
   },
+  failure: unknown,
   deadline: Deadline
 ) {
   if (!expected)
     throw new Error(
       `${what} was not expected to fail its start, so its end is not confirmed`
     );
-  if (announced.length !== 1)
+  if (failure instanceof FailedStartCleanup)
     throw new Error(
-      `${what}'s failed start announced ${announced.length} closes, not one`
+      `${what} failed to stop what its failed start opened, so its end is not confirmed`
     );
   if (heard === undefined)
     throw new Error(
       `${what} failed before listening, so there is no address to confirm its end another way`
     );
   await deadline.within(
-    announced[0]!,
-    `the close after ${what}'s failed start`
+    refusedConnection(heard, `${what}'s failed start`),
+    `the refused connection to ${what}`
   );
-  // 요청은 이 기다림이 끝나면(이행·거절·기한) 끊는다(답이 왔으면 본문도 버린다). 시험이 끝난 뒤까지 연결이 남지 않는다.
-  const probe = new AbortController();
-  await deadline
-    .within(
-      fetch(heard, { signal: probe.signal }).then(
-        async (response) => {
-          await response.body?.cancel();
-          throw new Error(
-            `${heard} still answers after ${what}'s failed start`
-          );
-        },
-        // 끊긴 요청(`AbortError`)은 이 기다림이 먼저 끝난(기한) 뒤에만 온다: 판정은 이미 그 기한으로 실패했으므로 서버의 탓으로 다시 알리지
-        // 않는다. 그 밖에는 연결 거부만 받는다.
-        (failure: unknown) => {
-          if (
-            !(failure instanceof Error) ||
-            (failure.name !== "AbortError" &&
-              (!(failure.cause instanceof Error) ||
-                (failure.cause as NodeJS.ErrnoException).code !==
-                  "ECONNREFUSED"))
-          )
-            throw new Error(
-              `${heard} did not refuse the connection after ${what}'s failed start`,
-              { cause: failure }
-            );
-        }
-      ),
-      `the refused connection to ${what}`
-    )
-    .finally(() => probe.abort());
 }
 
 /**
@@ -691,8 +708,6 @@ export function acquireServer(
   }: ServerAcquireOptions = {}
 ) {
   const releaseMs = serverStopMs + checkedHeldMs(heldMs);
-  /** 제품이 알린, 거절된 시작의 끄기. */
-  const announced: Promise<void>[] = [];
   /** 서버가 듣기 시작한 주소. */
   let heard: string | undefined;
   let close: (() => Promise<void>) | undefined;
@@ -705,9 +720,6 @@ export function acquireServer(
         onListening: (url) => {
           heard = url;
           onListening?.(url);
-        },
-        onFailedStartClose: (closing) => {
-          announced.push(closing);
         },
       });
       close = stop;
@@ -724,9 +736,10 @@ export function acquireServer(
       startMs: startMayFail ? serverStartMs + serverStopMs : serverStartMs,
       releaseMs,
       // 거절(시작의 오류)은 소유자가 판정의 실패와 함께 알린다.
-      failedStart: (_failure, deadline) =>
+      failedStart: (failure, deadline) =>
         confirmFailedStartEnded(
-          { what, expected: startMayFail === true, announced, heard },
+          { what, expected: startMayFail === true, heard },
+          failure,
           deadline
         ),
     }

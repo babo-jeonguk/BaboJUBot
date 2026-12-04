@@ -58,6 +58,7 @@ import {
   type StreamFrame,
   type StreamScope,
   attemptAll,
+  attemptEach,
 } from "@babojubot/contracts";
 import {
   controlAgent,
@@ -189,13 +190,6 @@ export type ServerOptions = {
   isolation?: { docker: DockerEnvironment; protectedPorts: number[] };
   /** 듣기 시작한 순간 그 주소(`url`)로 한 번 부른다. 시작은 그 뒤 남은 실행 시도의 복구까지 기다렸다가 돌아온다. */
   onListening?: (url: string) => void;
-  /**
-   * 시작이 실패했을 때 그 시작이 연 것을 닫는 일(`closing`)을 시작이 거절하기 전에 한 번 알린다. 듣기 뒤의 실패면 시작이 스스로 시작한
-   * 끄기(`close`와 같은 일)이고 그 끄기의 실패로 거절한다(시작의 거절은 원래 오류 그대로이고 끄기의 실패는 진단에도 남는다). 듣기 전의
-   * 실패(설정 검사, 듣기 실패)는 연 것이 없어 이미 끝난 일이다. 부른 쪽은 이것으로 실패한 시작의 끝을 확인한다. 받는 쪽이 던지거나
-   * 거절해도 시작의 거절과 끄기는 그대로이고, 그 실패는 진단으로 남는다.
-   */
-  onFailedStartClose?: (closing: Promise<void>) => void | PromiseLike<unknown>;
 };
 
 /**
@@ -256,58 +250,28 @@ const serverErrors: ErrorRequestHandler = (error, _req, res, _next) => {
   res.status(500).json({ error: { code: "internal" } });
 };
 
-export async function startServer(
-  options: ServerOptions
-): Promise<RunningServer> {
-  let announced = false;
-  /** 실패한 시작의 닫기를 한 번 알린다. 받는 쪽의 실패는 시작과 끄기에 닿지 않게 진단으로만 남긴다. */
-  const announceClose = (closing: Promise<void>) => {
-    announced = true;
-    // 받는 쪽은 지금 부른다(executor는 동기로 돈다). 동기 던짐·Promise·thenable·다른 realm의 Promise가 모두 이 Promise 하나의 거절로
-    // 모여 진단으로만 남는다.
-    new Promise<unknown>((resolve) => {
-      resolve(options.onFailedStartClose?.(closing));
-    }).catch((error: unknown) =>
-      console.error(
-        `[server] the observer of a failed start's close failed (${failureCode(error)})`
-      )
-    );
-  };
-  try {
-    return await openServer(options, announceClose);
-  } catch (error) {
-    // 듣기 전의 실패: 그때까지는 객체를 만들기만 하고 아무것도 열지 않으므로(입출력 없음) 닫을 것이 없다.
-    if (!announced) announceClose(Promise.resolve());
-    throw error;
-  }
-}
-
-/** 서버를 열고 시작한다(`startServer`의 몸). 듣기 뒤에 실패하면 연 것을 끄고 그 끄기를 `announceClose`로 알린 뒤 원래 오류로 거절한다. */
-async function openServer(
-  {
-    db,
-    port,
-    host = "127.0.0.1",
-    webDistDir,
-    providers,
-    runtime,
-    now = () => new Date(),
-    harnessDir = defaultHarnessDir,
-    dataDir = path.resolve(process.env.BABOJUBOT_HOME ?? ".babojubot"),
-    heartbeatPollMs = 5_000,
-    notificationChannels = [
-      createFakeChannel({
-        record: (n) => recordFakeChannelMessage(db, n),
-        list: () => listFakeChannelMessages(db),
-        respond: fakeChannelResponse,
-      }),
-    ],
-    notificationPollMs = 5_000,
-    isolation,
-    onListening,
-  }: ServerOptions,
-  announceClose: (closing: Promise<void>) => void
-): Promise<RunningServer> {
+export async function startServer({
+  db,
+  port,
+  host = "127.0.0.1",
+  webDistDir,
+  providers,
+  runtime,
+  now = () => new Date(),
+  harnessDir = defaultHarnessDir,
+  dataDir = path.resolve(process.env.BABOJUBOT_HOME ?? ".babojubot"),
+  heartbeatPollMs = 5_000,
+  notificationChannels = [
+    createFakeChannel({
+      record: (n) => recordFakeChannelMessage(db, n),
+      list: () => listFakeChannelMessages(db),
+      respond: fakeChannelResponse,
+    }),
+  ],
+  notificationPollMs = 5_000,
+  isolation,
+  onListening,
+}: ServerOptions): Promise<RunningServer> {
   if (notificationChannels.length !== 1)
     throw new Error(
       `exactly one notification channel is supported, got ${notificationChannels.length}`
@@ -1420,7 +1384,7 @@ async function openServer(
     }
   };
   try {
-    // 듣기 뒤의 실패다: 부른 쪽의 콜백이 던져도 연 것을 끄고 그 끄기를 알린다(아래 `catch`).
+    // 듣기 뒤의 실패다: 부른 쪽의 콜백이 던져도 연 것을 끈 뒤 거절한다(아래 `catch`).
     onListening?.(url);
     // 실행 시도의 프로그램을 띄우고 그 트리를 쥐는 감독 실행기를 준비한다(#268). 준비하지 못해도 서버는 뜨지만, 실행 시도는
     // 띄우지 않고 그 이유로 실패한다(#262·#268 사용자 결정). 남은 실행 시도의 복구도 표식 정리를 실행기로 하므로 먼저 준비한다.
@@ -1455,14 +1419,11 @@ async function openServer(
       },
     });
   } catch (error) {
-    // 끄다가 난 오류는 남기고, 호출자에게는 시작을 막은 원래 오류를 돌려준다. 그 끄기는 거절하기 전에 알린다(`onFailedStartClose`).
-    const closing = stop();
-    announceClose(closing);
-    await closing.catch((stopError: unknown) =>
-      console.error(
-        `[server] stopping after a failed start failed (${failureCode(stopError)})`
-      )
-    );
+    // 연 것을 끈 뒤에만 거절한다: 거절을 받은 쪽은 끄기가 끝났음을 안다. 끄기가 실패하면 원래 오류(원인)와 끄기의 실패를 함께
+    // 담아(`FailedStartCleanup`) 거절하고, 끄기를 마쳤으면 시작을 막은 원래 오류 그대로 거절한다.
+    const stopFailures = await attemptEach([stop]);
+    if (stopFailures.length)
+      throw new FailedStartCleanup(error, stopFailures[0]);
     throw error;
   }
 

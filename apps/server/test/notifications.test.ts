@@ -27,17 +27,17 @@ import {
 } from "./scenarios.ts";
 import {
   acquireServer,
-  eventuallyMs,
   ownedSpy,
   serverStartMs,
   serverStopMs,
   serverTestMs,
   servedReleaseMs,
   serveTest,
+  confirmPortRefuses,
   type ServedTest,
-  within,
   workspaceFolderMs,
 } from "./support.ts";
+import { FailedStartCleanup } from "../src/index.ts";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 
 /**
@@ -1014,15 +1014,13 @@ describe("channel replies", () => {
     serverTestMs(3) + serverStopMs + serverStartMs + serverStopMs
   );
 
-  // 끄기가 거절하면 정리는 시작의 끝을 확인하지 못한 것으로 둔다(fail closed). 포트가 비었는지는 본문이 들었던 주소의 연결 거부로 본다.
+  // 끄기가 실패하면 시작은 원래 오류(원인)와 끄기의 실패를 함께 담아(`FailedStartCleanup`) 거절하고, 정리는 시작의 끝을 확인하지 못한
+  // 것으로 둔다(fail closed). 포트가 비었는지는 본문이 들었던 주소의 연결 거부로 본다.
   it(
     "still frees the port and reports the start error when closing the failed channel also throws",
     async () => {
       const { driven, dataDir } = await keptWorkspace();
       const database = await acquireTestDatabase(driven);
-      const errors = ownedSpy(driven, () =>
-        vi.spyOn(console, "error").mockImplementation(() => {})
-      );
       const refused = Object.assign(new Error("끊기 실패"), {
         code: "CHANNEL_CLOSE_FAILED",
       });
@@ -1052,26 +1050,26 @@ describe("channel replies", () => {
         serverStartMs + serverStopMs,
         "the failed start did not end"
       );
-      await expect(starting).rejects.toThrow("토큰 거부");
-      // 끄다 난 오류는 원래 오류를 덮지 않고 원인 코드로 따로 남는다(CODING_STANDARDS.md#제품-코드).
-      expect(errors.mock.calls).toContainEqual([
-        "[server] stopping after a failed start failed (CHANNEL_CLOSE_FAILED)",
-      ]);
+      await expect(starting).rejects.toBeInstanceOf(FailedStartCleanup);
+      await expect(starting).rejects.toMatchObject({
+        cause: { message: "토큰 거부" },
+        stopFailure: refused,
+      });
       if (heard === undefined) throw new Error("the server did not listen");
-      // 끈 서버의 포트는 연결을 거부한다(`ECONNREFUSED`). 시한이 끊은 기다림이나 연결을 받고 답하지 않는 서버는 이 결과가 아니다.
-      // 요청은 이 기다림이 끝나면 끊는다(시험이 끝난 뒤까지 연결이 남지 않는다).
-      const probe = new AbortController();
-      await expect(
-        within(
-          fetch(heard, { signal: probe.signal }),
-          eventuallyMs,
-          "the request to the stopped server did not end"
-        ).finally(() => probe.abort())
-      ).rejects.toMatchObject({ cause: { code: "ECONNREFUSED" } });
+      // 끈 서버의 포트는 연결을 거부한다(`ECONNREFUSED`).
+      await confirmPortRefuses(driven, heard, "the failed start");
       await expect(driven.cleanup()).rejects.toMatchObject({
         message:
           "the server whose start should fail did not confirm its end after its start failed",
-        cause: { errors: [{ message: "토큰 거부" }, refused] },
+        cause: {
+          errors: [
+            expect.any(FailedStartCleanup),
+            {
+              message:
+                "the server whose start should fail failed to stop what its failed start opened, so its end is not confirmed",
+            },
+          ],
+        },
       });
       expect(existsSync(dataDir)).toBe(true);
     },
