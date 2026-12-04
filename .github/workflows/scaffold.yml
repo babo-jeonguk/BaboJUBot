@@ -576,8 +576,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    # 아래 단계 시한의 합(멈춤 시험 14 + Chromium 5 + E2E 25분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
-    timeout-minutes: 49
+    # 아래 단계 시한의 합(멈춤 시험 15 + Chromium 5 + E2E 25분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
+    timeout-minutes: 50
     # 서버 멈춤 시험이 보고서를 남겨 그 실행·통과 수를 판정한다(vitest.reports.ts).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -596,12 +596,12 @@ jobs:
       # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
-      # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/main.test.ts의 부모 멈춤 요청 시험: 임시 내장 DB 자식의 준비
-      # `childServerReadyMs("ephemeral")`와 종료·Postgres 사라짐 확인, 약 10.2분), 평소 묶음 시간(최근 62초라 1분으로 셈)과 시험
+      # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/main.test.ts의 멈춤 요청이 아닌 메시지 시험: 자식 준비
+      # `childServerReadyMs("ephemeral")`, 메시지 셋, 요청 하나와 종료, 약 10.6분), 평소 묶음 시간(최근 62초라 1분으로 셈)과 시험
       # cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다(서버 시험 설정을 펼쳐 받아 그 정리도 이 단계에서 돈다). 그 러너 시한이
       # 바뀌면 이 값도 다시 계산한다(#270 PR 5c-1).
       - name: Check server stop on this system
-        timeout-minutes: 14
+        timeout-minutes: 15
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.stop.config.ts
       - name: Check server stop test counts
         if: ${{ !cancelled() }}
