@@ -31,18 +31,22 @@ export type Release<R> =
  * - `failedStart`: 시작이 거절됐을 때 그 시작이 켠 것의 끝을 다른 길로 확인하는 판정. 거절을 넘기는 판단이 아니다(오류 종류로 가르지
  *   않는다): 시작이 실패 뒤 자기 정리의 실패를 로그로만 남기고 원래 오류로 거절하면, 거절만으로는 켠 것이 끝났는지 모른다. 정리는 그
  *   획득들의 놓기를 모두 한 뒤에(그 시작보다 먼저 얻어 같은 것을 쓰던 것도 놓인 뒤) 판정을 기한 안에 돌리고, 판정이 던지거나 기한을 넘기면 정리 실패로 알리고 폴더와 확인 뒤 놓기를 남긴다. 판정이
- *   있는 획득은 시험이 그 거절을 받았어도(`rejection`) 판정이 끝을 정한다. 판정이 없는 획득의 거절은 시험이 받았다고 표시하지 않았으면
+ *   있는 획득은 시험이 그 거절을 받았어도(`rejection`) 판정이 끝을 정한다. 판정은 시험이 그 거절을 받았는지(`received`)를 함께 받는다. 판정이 없는 획득의 거절은 시험이 받았다고 표시하지 않았으면
  *   정리가 원인과 함께 알린다(`AcquiredRejection`). 정리가 확인을 포기한 뒤 거절한 시작은 판정할 수 없어 원인과 함께 늦은 실패로 알린다.
  * - `failedRelease`: 함수 놓기가 거절됐을 때 끝을 다른 길로 확인하는 판정(일부러 주입한 끄기 실패 등). 확인하면 그 놓기는 끝난 것이라
  *   확인 뒤 놓기와 폴더 지우기를 막지 않는다. 본문이 청한 끝(`end`)은 놓기의 실패를 그대로 받는다. 판정이 던지면 두 실패를 함께 알린다.
  * 5a의 실행 획득(`acquireRun`)은 이 판정으로 실행의 거절을 맡는다: `endConfirmedBy`("거절 뒤 끝을 다른 길로 확인"하는 같은 개념)를
- * 넘겼고 거절이 본문이 받은 것(소유자가 닫히기 전)이면 그 단계가 끝을 정하고, 아니면 끝을 확인하지 못한 것이다. 소유자가 닫히며 실행을
- * 스스로 취소하므로, 거절의 때(닫히기 전·뒤)로 맡길지가 갈린다.
+ * 넘겼고 시험이 그 거절을 `rejection`으로 받았으면(`received`) 그 단계가 끝을 정하고, 아니면 원인과 함께 알린다. 거절의 때(소유자가
+ * 열린 동안인지)로 가르지 않는다: 열린 동안 거절했다고 본문이 그 거절을 받은 것은 아니다.
  */
 export type AcquireOptions<R> = {
   startMs?: number;
   releaseMs?: number;
-  failedStart?: (failure: unknown, deadline: Deadline) => Promise<unknown>;
+  failedStart?: (
+    failure: unknown,
+    deadline: Deadline,
+    start: { received: boolean }
+  ) => Promise<unknown>;
   failedRelease?: (
     failure: unknown,
     acquired: R,

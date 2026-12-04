@@ -18,7 +18,7 @@ import {
   hasErrorCode,
 } from "@babojubot/contracts";
 import type { Lifelines } from "./lifeline-support.ts";
-import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
+import type { Acquire, AcquiredWithin, Acquiring } from "./acquire-types.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
 import {
@@ -377,14 +377,16 @@ export function acquireClosable<T extends Closable>(
  * 그래서 실행이 거절했으면, 시험이 그 거절을 받았든 아니든, 정리가 실행의 실패를 원인으로 실패하고 폴더를 남긴다. 오류 종류로 가르지
  * 않는다. 시험이 받은 예상 밖 거절은 시험의 실패와 정리의 실패로 두 번 보인다(버리지 않는 쪽). 일부러 끝을 확인하지 못하게 한 실행(가짜
  * 실행기)의 시험은 그 실행의 끝을 실제로 확인하는 단계(`endConfirmedBy`: 실행이 띄운 프로그램을 쥔 holder의 정리 등)를 넘긴다. 소유자가
- * 그 단계를 실행보다 먼저 맡고, 정리가 실행의 끝을 확인한 뒤에 그 단계를 돌린다. 그때는 본문이 기다려 받은 실행의 거절 대신 그 단계의
- * 결과가 끝을 정한다: 실패하면 정리가 알리고 폴더를 남긴다. 본문이 받지 못한 거절(정리의 취소로 끝난 실행의 거절)은 그 단계를 넘겼어도
- * 정리가 원인과 함께 알린다. 정리가 실행의 끝을 기다리다 시한으로 멈춘 뒤에 실행이 거절하면, 그 원인은 소유자의 늦은 실패 자리로 한 번
+ * 그 단계를 실행보다 먼저 맡고, 정리가 실행의 끝을 확인한 뒤에 그 단계를 돌린다. 그때는 실행의 거절 대신 그 단계의
+ * 결과가 끝을 정한다: 실패하면 정리가 알리고 폴더를 남긴다. 그 단계가 끝을 정하는 것은 시험이 실행의 거절을 기대한 거절로 받았을
+ * 때(소유자의 `rejection`, 상한 안)뿐이다. 시험이 받지 않은 거절(정리의 취소로 끝난 실행의 거절, 본문이 다른 일로 실패하는 사이 소유자가
+ * 열린 채 거절한 실행)은 그 단계를 넘겼어도 정리가 원인과 함께 알린다(#270 PR 5c-1 외부 리뷰 3회차: 거절의 때로 "받음"을 짐작하지
+ * 않는다). 정리가 실행의 끝을 기다리다 시한으로 멈춘 뒤에 실행이 거절하면, 그 원인은 소유자의 늦은 실패 자리로 한 번
  * 드러난다(#270 PR 5a 외부 리뷰 3회차 STD-1-R3). 이 판정은 소유자의 시작 판정(`failedStart`)으로 맡긴다: 판정이 있는 획득은 소유자가
  * 거절을 따로 알리지 않고 판정이 끝을 정하므로, 같은 거절을 두 번 알리지 않고, 시험이 그 거절을 받았다고 표시해도 판정을 건너뛰지 않는다
  * (#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
  *
- * 결과와 실패는 돌려준 Promise를 곧바로 기다려 받는다. 소유자의 `within`으로 감싸지 않는다(형이 막는다): 거절은 정리가 이미 알린다.
+ * 돌려준 Promise는 소유자의 획득이다: 결과는 곧바로 기다리거나 `within`으로 받고, 기대한 거절은 `rejection`으로 받는다.
  */
 export function acquireRun<T>(
   owner: {
@@ -400,51 +402,25 @@ export function acquireRun<T>(
   {
     endConfirmedBy,
   }: { endConfirmedBy?: (deadline: Deadline) => Promise<unknown> } = {}
-): Promise<T> {
+): Acquiring<T> {
   const cancel = new AbortController();
-  let closed = false;
   // 닫는 순간 취소한다. 닫힌 소유자는 여기서 던지므로 실행을 시작하지 않는다.
-  owner.atClose(() => {
-    closed = true;
-    cancel.abort();
-  });
+  owner.atClose(() => cancel.abort());
   // 끝을 확인하는 단계는 실행보다 먼저 맡긴다(같은 소유자, 실행 전): 다른 소유자의 단계나 실행 뒤에 맡긴 단계는 넘길 수 없다. 그 단계는
   // 정리의 첫 단계가 실행의 끝을 확인한 뒤에 돈다(진행 중인 획득의 끝을 확인한 뒤에 놓기를 돌린다).
   if (endConfirmedBy) owner.own(endConfirmedBy, `the end of ${what}`);
-  // 거절이 소유자가 닫히기 전에 났는가(본문이 그 실행을 기다리던 중). 닫힌 뒤의 거절은 정리의 취소로 끝난 것이라 본문이 받지 못했다.
-  let rejectedWhileOpen = false;
-  const running = owner.acquire(
-    () => {
-      try {
-        return run(cancel.signal);
-      } catch (error) {
-        // 동기로 던진 실행도 비동기 거절과 같은 규칙으로 가른다(닫힌 뒤의 던짐은 본문이 받지 못했다).
-        rejectedWhileOpen = !closed;
-        throw error;
-      }
+  return owner.acquire(() => run(cancel.signal), "ends by itself", what, {
+    // 실행의 거절은 끝을 확인하지 못한 것이다. 끝을 확인하는 단계를 넘겼고 시험이 그 거절을 기대한 거절로 받았으면(`rejection`) 끝은 그
+    // 단계가 정한다. 시험이 받지 않은 거절은 그 단계가 끝을 확인해도 원인과 함께 알린다.
+    failedStart: async (_failure, _deadline, { received }) => {
+      if (endConfirmedBy && received) return;
+      throw new Error(
+        endConfirmedBy
+          ? `${what} failed and the test did not take its failure`
+          : `${what} has no step that confirms its end`
+      );
     },
-    "ends by itself",
-    what,
-    {
-      // 실행의 거절은 끝을 확인하지 못한 것이다. 끝을 확인하는 단계를 넘겼고 본문이 기다려 받은 거절이면 끝은 그 단계가 정한다(이때
-      // 실행은 이미 끝났다: 아직 돌면 그 거절은 닫힌 뒤에 나므로 본문이 받지 못한다).
-      failedStart: async () => {
-        if (endConfirmedBy && rejectedWhileOpen) return;
-        throw new Error(
-          endConfirmedBy
-            ? `${what} failed after its owner closed, so the step that confirms its end does not decide it`
-            : `${what} has no step that confirms its end`
-        );
-      },
-    }
-  );
-  running.then(
-    () => undefined,
-    () => {
-      rejectedWhileOpen = !closed;
-    }
-  );
-  return running;
+  });
 }
 
 /**

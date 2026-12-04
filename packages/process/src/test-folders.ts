@@ -138,7 +138,11 @@ function foldersConfirmingWith(
     /** 획득마다의 시한·판정(`AcquireOptions`). 시한은 정하지 않았으면 소유자의 `stopTimeoutMs`다. */
     startMs: number;
     releaseMs: number;
-    failedStart?: (failure: unknown, deadline: Deadline) => Promise<unknown>;
+    failedStart?: (
+      failure: unknown,
+      deadline: Deadline,
+      start: { received: boolean }
+    ) => Promise<unknown>;
     failedRelease?: (
       failure: unknown,
       acquired: unknown,
@@ -479,7 +483,10 @@ function foldersConfirmingWith(
             withinDeadline(
               entry.releaseMs,
               what,
-              (deadline) => failedStart(outcome.failure, deadline),
+              (deadline) =>
+                failedStart(outcome.failure, deadline, {
+                  received: entry.received === true,
+                }),
               { lateFailure }
             ).catch((error: unknown) => {
               throw unconfirmedEnd(what, outcome.failure, error);

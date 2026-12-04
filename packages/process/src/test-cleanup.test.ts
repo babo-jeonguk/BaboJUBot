@@ -966,20 +966,25 @@ describe("acquireRun", () => {
     const root = await folders.make("acquire-run-");
     const failure = new Error("the run could not confirm its end");
     const confirmed: string[] = [];
-    await expect(
-      acquireRun(
-        folders,
-        async () => {
-          throw failure;
-        },
-        "the run",
-        {
-          endConfirmedBy: async () => {
-            confirmed.push("the holder confirmed the end");
+    // 시험은 기대한 거절을 소유자의 `rejection`으로 받는다: 그래야 끝을 그 단계가 정한다.
+    expect(
+      await folders.rejection(
+        acquireRun(
+          folders,
+          async () => {
+            throw failure;
           },
-        }
+          "the run",
+          {
+            endConfirmedBy: async () => {
+              confirmed.push("the holder confirmed the end");
+            },
+          }
+        ),
+        outerMarginMs,
+        "the run did not fail"
       )
-    ).rejects.toBe(failure);
+    ).toBe(failure);
     await folders.cleanup();
     programs.adopt(root);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
@@ -991,7 +996,7 @@ describe("acquireRun", () => {
     const root = await folders.make("acquire-run-");
     const failure = new Error("the run could not confirm its end");
     const confirmed: string[] = [];
-    // 본문은 실행을 정리가 끝난 뒤에야 받는다: 정리의 취소로 끝난 실행의 실패는 본문이 받지 못했으므로 정리가 알린다.
+    // 본문은 실행을 정리가 끝난 뒤에야 받는다: 정리의 취소로 끝난 실행의 실패는 시험이 받지 않았으므로 정리가 알린다.
     const run = awaitedLater(
       acquireRun(folders, unconfirmedWhenCancelled(failure), "the run", {
         endConfirmedBy: async () => {
@@ -1002,7 +1007,7 @@ describe("acquireRun", () => {
     await expect(folders.cleanup()).rejects.toMatchObject(
       unconfirmedRun(
         failure,
-        "the run failed after its owner closed, so the step that confirms its end does not decide it"
+        "the run failed and the test did not take its failure"
       )
     );
     programs.adopt(root);
@@ -1011,14 +1016,52 @@ describe("acquireRun", () => {
     await expect(run).rejects.toBe(failure);
   });
 
+  // 소유자가 열린 동안 거절했다고 본문이 그 거절을 받은 것은 아니다: 본문이 다른 일을 하다 실패하는 사이 실행이 거절하면 아무도 그
+  // 원인을 보지 않는다. 끝은 그 단계가 확인해도, 시험이 `rejection`으로 받지 않은 거절은 정리가 원인과 함께 알린다(#270 PR 5c-1 외부
+  // 리뷰 3회차 STD-1-R3와 같은 원인).
+  it("reports the failure of a run with a step that confirms its end when the test did not take it, though its owner was open", async () => {
+    const folders = drivenTestFolders();
+    const failure = new Error(
+      "the run failed while the test did something else"
+    );
+    const confirmed: string[] = [];
+    const thrown = Promise.withResolvers<void>();
+    // 본문은 실행을 받지 않고 다른 일을 한다. 실행은 소유자가 열린 동안 거절한다.
+    const run = awaitedLater(
+      acquireRun(
+        folders,
+        async () => {
+          thrown.resolve();
+          throw failure;
+        },
+        "the run",
+        {
+          endConfirmedBy: async () => {
+            confirmed.push("the holder confirmed the end");
+          },
+        }
+      )
+    );
+    await within(thrown.promise, 5_000, "the run did not fail");
+    await expect(folders.cleanup()).rejects.toMatchObject(
+      unconfirmedRun(
+        failure,
+        "the run failed and the test did not take its failure"
+      )
+    );
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
+    await expect(run).rejects.toBe(failure);
+  });
+
   it("keeps the folders and reports the failure when the step that confirms the run's end fails", async () => {
     const folders = drivenTestFolders();
     const root = await folders.make("acquire-run-");
     const unended = new Error("the holder's program did not end");
+    const failure = new Error("the run could not confirm its end");
     const run = acquireRun(
       folders,
       async () => {
-        throw new Error("the run could not confirm its end");
+        throw failure;
       },
       "the run",
       {
@@ -1027,8 +1070,10 @@ describe("acquireRun", () => {
         },
       }
     );
-    await expect(run).rejects.toThrow("the run could not confirm its end");
-    // 정리의 실패는 그 단계의 실패 하나다: 본문이 받은 실행의 거절은 그 단계가 끝을 정하므로 따로 알리지 않는다(판정이 맡는다).
+    expect(
+      await folders.rejection(run, outerMarginMs, "the run did not fail")
+    ).toBe(failure);
+    // 정리의 실패는 그 단계의 실패 하나다: 시험이 받은 실행의 거절은 그 단계가 끝을 정하므로 따로 알리지 않는다(판정이 맡는다).
     await expect(folders.cleanup()).rejects.toBe(unended);
     programs.adopt(root);
     expect(existsSync(root)).toBe(true);
@@ -1101,19 +1146,17 @@ describe("acquireRun", () => {
     expect(existsSync(root)).toBe(true);
   });
 
-  it("gives the run to the test to await directly, not through the owner's bounded wait", async () => {
+  it("gives the run's result to the test through the owner's bounded wait", async () => {
     const folders = drivenTestFolders();
     const run = acquireRun(folders, async () => "done", "the run");
-    // 실행의 끝은 소유자의 시작 판정이 정한다(거절은 끝을 확인하지 못한 것). 본문은 돌려준 Promise를 곧바로 기다리고, 돌려준 형은
-    // 소유자의 기다림(`within`·`rejection`)에 들어가지 않는다.
-    // @ts-expect-error -- 소유자의 상한 있는 기다림은 소유자의 획득(`Acquiring`)만 받는다.
+    // 돌려준 Promise는 소유자의 획득이라 소유자의 기다림(`within`)으로 받을 수 있다.
     expect(await folders.within(run, 1_000, "the run did not end")).toBe(
       "done"
     );
     await folders.cleanup();
   });
 
-  // 형을 우회해 실행의 거절을 기대한 거절로 받아도 판정이 끝을 정한다: 끝을 확인하는 단계가 없으면 정리가 실패하고 폴더를 남긴다
+  // 실행의 거절을 기대한 거절로 받아도 판정이 끝을 정한다: 끝을 확인하는 단계가 없으면 정리가 실패하고 폴더를 남긴다
   // (#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
   it("keeps the folders when the test takes a run's failure as expected, since its end was not confirmed", async () => {
     const folders = drivenTestFolders();
@@ -1127,7 +1170,6 @@ describe("acquireRun", () => {
       "the run"
     );
     expect(
-      // @ts-expect-error -- 실행의 결과는 곧바로 기다린다(소유자의 기다림으로 받지 않는다).
       await folders.rejection(run, outerMarginMs, "the run did not fail")
     ).toBe(failure);
     await expect(folders.cleanup()).rejects.toMatchObject(
@@ -1137,7 +1179,7 @@ describe("acquireRun", () => {
     expect(existsSync(root)).toBe(true);
   });
 
-  // 실행이 동기로 던지면 소유자가 열린 채로 던진 것이다: 끝을 확인하는 단계를 넘겼으면 그 단계가 끝을 정한다.
+  // 실행이 동기로 던지면 시험이 그 던짐을 곧바로 받는다(소유자가 받음으로 표시한다): 끝을 확인하는 단계를 넘겼으면 그 단계가 끝을 정한다.
   it("lets the step the test names confirm the end of a run that threw before it returned", async () => {
     const folders = drivenTestFolders();
     const failure = new Error("the run could not start");

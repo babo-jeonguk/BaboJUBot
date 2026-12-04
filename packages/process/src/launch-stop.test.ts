@@ -75,9 +75,10 @@ const folders = testFolders(afterEach, {
 });
 /** 본문에서 트리를 끄는 시험의 러너 시한: 본문의 기다림 하나 가운데 가장 긴 트리 끄기(`treeStopMs`)보다 길다. */
 const treeStopTestMs = treeStopMs + outerMarginMs;
-/** 실행이 스스로 끝나기를 기다리는 상한과, 그 실행을 기다리는 시험의 러너 시한(실행의 상한과 그 뒤 끄기의 상한 합보다 길다). */
+/** 실행이 스스로 끝나기를 기다리는 상한, 실행의 결과를 받는 상한(실행의 상한과 그 뒤 끄기의 상한 합), 그 실행을 기다리는 시험의 러너 시한. */
 const runLimitMs = 500;
-const runTestMs = runLimitMs + treeRunEndMs + outerMarginMs;
+const runEndMs = runLimitMs + treeRunEndMs;
+const runTestMs = runEndMs + outerMarginMs;
 // lifelines는 파일의 시험이 함께 쓴다. 파일 소유자가 hook 안에서 얻고 파일이 끝나면 닫는다(모듈을 불러오는 단계에서 얻지 않는다).
 const files = testFolders(afterAll);
 let lifelines: LifelineWatch;
@@ -383,30 +384,35 @@ describe.skipIf(process.platform === "win32")(
           supervisor: await fakeSupervisor(stubbornSupervisor(0)),
           replaced: [],
         };
-        // 실행은 시험의 소유자가 얻는다: 본문이 먼저 실패하면 정리가 실행을 끄고 그 끝을 확인한다.
-        await expect(
-          acquireRun(
-            folders,
-            (signal) =>
-              supervisorCalls.run(
-                fault,
-                () =>
-                  runTree({
-                    command,
-                    args: [],
-                    cwd: process.cwd(),
-                    env: { PATH: process.env.PATH },
-                    limitMs: runLimitMs,
-                    signal,
-                    maxOutputBytes: 1024,
-                    overflow: "stop",
-                  }),
-                folders
-              ),
-            "a tree run",
-            { endConfirmedBy: leader.end }
+        // 실행은 시험의 소유자가 얻는다: 본문이 먼저 실패하면 정리가 실행을 끄고 그 끝을 확인한다. 기대한 거절은 소유자의
+        // `rejection`으로 받는다: 그래야 끝을 holder의 정리가 정한다.
+        expect(
+          await folders.rejection(
+            acquireRun(
+              folders,
+              (signal) =>
+                supervisorCalls.run(
+                  fault,
+                  () =>
+                    runTree({
+                      command,
+                      args: [],
+                      cwd: process.cwd(),
+                      env: { PATH: process.env.PATH },
+                      limitMs: runLimitMs,
+                      signal,
+                      maxOutputBytes: 1024,
+                      overflow: "stop",
+                    }),
+                  folders
+                ),
+              "a tree run",
+              { endConfirmedBy: leader.end }
+            ),
+            runEndMs,
+            "the tree run did not fail at its limit"
           )
-        ).rejects.toMatchObject({
+        ).toMatchObject({
           code: "TREE_LEFT",
           message: expect.stringMatching(/process group did not end/),
         });
