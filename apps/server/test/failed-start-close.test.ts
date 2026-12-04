@@ -212,6 +212,35 @@ it.each([
   failedStartTestMs
 );
 
+// 관찰자가 Promise가 아닌 thenable을 돌려줘도 제품은 그 결과를 받는다(동기 던짐·Promise·thenable·다른 realm의 Promise가 한 길). 받지 않으면
+// 그 거절은 아무 데도 닿지 않는다.
+it(
+  "takes the result of an observer of the close that returns a thenable",
+  async () => {
+    let taken = false;
+    const channel = refusingChannel();
+    const { starting, announced } = await failingStart({
+      notificationChannels: [channel],
+      onFailedStartClose: () => ({
+        then: (_fulfilled: unknown, rejected: (error: unknown) => void) => {
+          taken = true;
+          rejected(new Error("the observer failed"));
+        },
+      }),
+    });
+    await expect(
+      owner.within(starting, failedStartMs, "the failed start did not end")
+    ).rejects.toThrow("the channel refused to listen");
+    await within(
+      announced[0]!,
+      serverStopMs,
+      "the announced close did not end"
+    );
+    expect(taken).toBe(true);
+  },
+  failedStartTestMs
+);
+
 // 듣기 뒤 시작을 부른 쪽의 콜백(`onListening`)이 던져도 듣기 뒤의 실패다: 제품은 연 것을 끄고 그 끄기를 알린 뒤 그 오류로 거절한다.
 // 듣기 전 실패로 보면 이미 끝난 닫기를 알려, 부른 쪽은 아직 듣는 서버를 끝난 것으로 보고 그 DB와 폴더를 지웠다.
 it(

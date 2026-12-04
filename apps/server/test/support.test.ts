@@ -215,6 +215,18 @@ it(
   servedTestMs
 );
 
+// 본문이 끄기를 시작한 뒤 붙잡는 시간(`heldMs`)은 서버 놓기 기한에 더하는 몫이라 유한한 0 이상만 받는다(5b `heldMs`와 같다). 음수·무한·NaN은
+// 아무것도 얻지 않고 거절한다.
+it.each([-1, Number.POSITIVE_INFINITY, Number.NaN])(
+  "refuses a held time of %s before acquiring anything",
+  async (heldMs) => {
+    const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
+    await expect(serveTest(driven, { heldMs })).rejects.toThrow(RangeError);
+    await driven.cleanup();
+  },
+  servedTestMs
+);
+
 // 서버 끄기는 모든 단계를 시도하고 실패를 모아 던지며 실패가 하나면 그 오류를 그대로 던진다. 그래서 끄기가 정확히 넣은 실패로 끝났고, 끄기
 // 차례가 끝까지 돌았고("stopped"), 대역의 닫기가 한 번 불렸으면 나머지 단계는 실패 없이 끝난 것이다. 그 판정(`failedRelease`)이 없으면
 // 끄기의 실패는 끝을 확인하지 못한 것이라 정리가 실패하고 폴더를 남긴다.
