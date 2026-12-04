@@ -8,7 +8,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
 import { testFolders } from "@babojubot/process/testing";
-import { workspacePreparationMs } from "./support.ts";
+import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
 
 // Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없어 표식을 열 때 링크를 따라가고, 연 뒤 경로 항목이 연 파일인지 대조한다(#242).
 // 서버 시험은 Linux CI에서만 도므로 두 값을 지운 node:fs로 그 길을 돌린다. 링크를 따라가는 열기는 대상이 없는 링크에서도
@@ -52,7 +52,11 @@ const markOf = (organizationId: string) =>
 async function organization() {
   // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
   const database = await acquireTestDatabase(owner);
-  const root = await owner.make("identity-follow-");
+  const root = await owner.within(
+    owner.make("identity-follow-"),
+    workspaceFolderMs,
+    "the workspace folder was not made"
+  );
   const org = await insertLegacyOrganization(
     database.db,
     "링크를 따라가는 열기"

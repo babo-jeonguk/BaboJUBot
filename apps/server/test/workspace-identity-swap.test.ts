@@ -10,7 +10,7 @@ import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
-import { workspacePreparationMs } from "./support.ts";
+import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
 
 // 조직 폴더 표식은 확인한 파일과 내용을 읽은 파일이 같아야 한다(#242). 경로로 종류·크기를 본 뒤 같은 경로를 다시 열면,
 // 그 사이 바뀐 파일(다른 곳을 가리키는 링크, 상한보다 큰 파일)의 내용으로 조직을 판정한다.
@@ -62,7 +62,11 @@ const markOf = (organizationId: string, padding = 0) =>
 async function organization() {
   // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
   const database = await acquireTestDatabase(owner);
-  const root = await owner.make("identity-swap-");
+  const root = await owner.within(
+    owner.make("identity-swap-"),
+    workspaceFolderMs,
+    "the workspace folder was not made"
+  );
   // 시험이 거는 쓰기 결함은 그것을 쓰는 준비가 끝난 것을 확인한 뒤에 끈다(끄기를 준비보다 먼저 맡긴다). 바꿔치기 무장의 끝은 같은
   // 소유자가 정리의 첫 동기 단계에서 정한다(`armSwap(owner, …)`).
   owner.own(async () => {
