@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import net from "node:net";
+import { existsSync } from "node:fs";
 import {
   type ChannelInlet,
   type NotificationChannel,
@@ -15,7 +15,7 @@ import {
   type WakeReason,
 } from "@babojubot/contracts";
 import { leadReplyScript } from "@babojubot/runtime";
-import { acquireTestDatabase } from "@babojubot/db/testing";
+import { acquireTestDatabase, testRunFolder } from "@babojubot/db/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chatMessages,
@@ -27,18 +27,34 @@ import {
 } from "./scenarios.ts";
 import {
   acquireServer,
+  eventuallyMs,
   ownedSpy,
   serverStartMs,
   serverStopMs,
   serverTestMs,
+  servedReleaseMs,
   serveTest,
   type ServedTest,
+  within,
   workspaceFolderMs,
 } from "./support.ts";
-import { acquireListener } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버·엿보기·포트) 소유자. */
+/**
+ * 끝을 확인할 수 없는 시작(듣기 전 실패, 끄기가 거절함)을 맡을, 정리를 직접 부르는 소유자와 작업 폴더. 폴더는 실행 단위 폴더 아래에
+ * 만들어, 정리가 남긴 폴더를 모든 worker가 끝난 뒤 시험 cluster의 정리가 지운다.
+ */
+async function keptWorkspace() {
+  const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
+  const dataDir = await driven.within(
+    driven.make("babojubot-workspaces-", testRunFolder()),
+    workspaceFolderMs,
+    "the workspace folder was not made"
+  );
+  return { driven, dataDir };
+}
+
+/** 이 파일의 시험 자원(DB·작업 폴더·서버·엿보기) 소유자. */
 const owner = testFolders();
 
 let t: ServedTest | undefined;
@@ -908,15 +924,21 @@ describe("channel replies", () => {
         listen: () => {},
         close: async () => {},
       });
-      // 거절을 기대한다. 그 시작은 아무것도 열기 전에 거절하고, 제품은 이미 끝난 끄기를 알린다.
+      // 거절을 기대한다. 그 시작은 아무것도 열기 전에 거절한다. 듣기 전 실패라 정리는 끝을 확인하지 못하고 폴더를 남긴다(fail closed).
+      const { driven, dataDir } = await keptWorkspace();
       await expect(
-        serveTest(owner, {
+        serveTest(driven, {
+          dataDir,
           notificationChannels: [quiet("a"), quiet("b")],
           startMayFail: true,
         })
       ).rejects.toThrow("exactly one notification channel");
+      await expect(driven.cleanup()).rejects.toThrow(
+        "the test server did not confirm its end after its start failed"
+      );
+      expect(existsSync(dataDir)).toBe(true);
     },
-    serverTestMs(0)
+    serverTestMs(0) + serverStopMs + servedReleaseMs
   );
 
   it(
@@ -992,40 +1014,28 @@ describe("channel replies", () => {
     serverTestMs(3) + serverStopMs + serverStartMs + serverStopMs
   );
 
+  // 끄기가 거절하면 정리는 시작의 끝을 확인하지 못한 것으로 둔다(fail closed). 포트가 비었는지는 본문이 들었던 주소의 연결 거부로 본다.
   it(
     "still frees the port and reports the start error when closing the failed channel also throws",
     async () => {
-      const database = await acquireTestDatabase(owner);
-      const dataDir = await owner.within(
-        owner.make("babojubot-workspaces-"),
-        workspaceFolderMs,
-        "the workspace folder was not made"
-      );
-      /** 그 port를 듣는 listener. 시험 정리가 소유하고, 돌려준 `end`로 시험 중간에 포트를 비운다. */
-      const listening = (port: number) =>
-        acquireListener(
-          owner,
-          () => net.createServer(),
-          { port, host: "127.0.0.1" },
-          `the port probe on ${port}`
-        );
-      const probe = await listening(0);
-      const { port } = probe.address() as net.AddressInfo;
-      await owner.end(probe);
-      const errors = ownedSpy(owner, () =>
+      const { driven, dataDir } = await keptWorkspace();
+      const database = await acquireTestDatabase(driven);
+      const errors = ownedSpy(driven, () =>
         vi.spyOn(console, "error").mockImplementation(() => {})
       );
       const refused = Object.assign(new Error("끊기 실패"), {
         code: "CHANNEL_CLOSE_FAILED",
       });
-      // 거절을 기대한다. 끄기는 넣은 끊기 실패 하나로 끝나야 한다(끄기는 모든 단계를 시도하고 실패가 하나면 그 오류를 그대로 던진다).
-      const starting = owner.within(
+      let heard: string | undefined;
+      const starting = driven.within(
         acquireServer(
-          owner,
+          driven,
           {
             db: database.db,
             dataDir,
-            port,
+            onListening: (url) => {
+              heard = url;
+            },
             notificationChannels: [
               {
                 name: "broken",
@@ -1037,24 +1047,7 @@ describe("channel replies", () => {
               },
             ],
           },
-          {
-            what: "the server whose start should fail",
-            startMayFail: (closing) =>
-              closing.then(
-                () => {
-                  throw new Error(
-                    "the close ended without the refused channel close"
-                  );
-                },
-                (failure: unknown) => {
-                  if (failure !== refused)
-                    throw new Error(
-                      "the close did not end with only the refused channel close",
-                      { cause: failure }
-                    );
-                }
-              ),
-          }
+          { what: "the server whose start should fail", startMayFail: true }
         ),
         serverStartMs + serverStopMs,
         "the failed start did not end"
@@ -1064,9 +1057,23 @@ describe("channel replies", () => {
       expect(errors.mock.calls).toContainEqual([
         "[server] stopping after a failed start failed (CHANNEL_CLOSE_FAILED)",
       ]);
-      await owner.end(await listening(port));
+      if (heard === undefined) throw new Error("the server did not listen");
+      // 끈 서버의 포트는 연결을 거부한다(`ECONNREFUSED`). 시한이 끊은 기다림이나 연결을 받고 답하지 않는 서버는 이 결과가 아니다.
+      await expect(
+        within(
+          fetch(heard),
+          eventuallyMs,
+          "the request to the stopped server did not end"
+        )
+      ).rejects.toMatchObject({ cause: { code: "ECONNREFUSED" } });
+      await expect(driven.cleanup()).rejects.toMatchObject({
+        message:
+          "the server whose start should fail did not confirm its end after its start failed",
+        cause: { errors: [{ message: "토큰 거부" }, refused] },
+      });
+      expect(existsSync(dataDir)).toBe(true);
     },
-    serverTestMs(3)
+    serverTestMs(1) + serverStopMs + servedReleaseMs
   );
 });
 

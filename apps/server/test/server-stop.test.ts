@@ -1,7 +1,7 @@
 import http from "node:http";
 import { eventStreamPath } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { acquireClosable, awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import WebSocket from "ws";
 import { goal, quietCreation } from "./scenarios.ts";
@@ -117,8 +117,10 @@ function arm(at: At, server: ServedTest): Held {
 
 /** Event stream 연결. 서버를 끄는 HTTP 단계가 시작하면 서버가 이 연결을 끊는다. 소유자가 얻어, 시험이 그 전에 끝나도 정리가 끊고 닫힘을 확인한다. */
 async function observedEventStream(baseUrl: string) {
-  // 닫힘은 거절하지 않는다(`close`만 듣는다). 그래서 놓기와 시험이 뒤에서 기다려도 처리되지 않은 거절이 없다.
-  const stream = owner.acquire(
+  // 연결은 공용 소켓 획득(`acquireClosable`)으로 얻는다. WebSocket에는 `destroy`가 없어 놓기의 끊기는 즉시 끊기(`terminate`)로 둔다. 닫힘은
+  // 거절하지 않는다(`close`만 듣는다). 그래서 놓기와 시험이 뒤에서 기다려도 처리되지 않은 거절이 없다.
+  const stream = acquireClosable(
+    owner,
     () => {
       const socket = new WebSocket(
         baseUrl.replace(/^http/, "ws") + eventStreamPath
@@ -128,11 +130,10 @@ async function observedEventStream(baseUrl: string) {
         closed: new Promise<void>((resolve) =>
           socket.once("close", () => resolve())
         ),
+        destroy: () => socket.terminate(),
+        once: (event: "close", listener: () => void) =>
+          socket.once(event, listener),
       };
-    },
-    async ({ socket, closed }, deadline) => {
-      socket.terminate();
-      await deadline.within(closed, "the Event stream to close");
     },
     "the Event stream"
   );
@@ -168,6 +169,12 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
   client.abort();
   expect(await request).toBe("aborted");
 }
+
+/**
+ * `stopWhileHeld`가 끄기를 시작한 뒤 처리기를 풀기까지 기다리는 시간: HTTP 단계의 시작(Event stream 닫힘)과 끄기가 처리기를 기다린다는
+ * 알림, 두 단계(`eventuallyMs`씩). 그 시험 서버의 놓기 기한에 더한다(`heldMs`).
+ */
+const stopWhileHeldMs = 2 * eventuallyMs;
 
 /**
  * 처리기를 멈춰 둔 채 서버를 끈다. HTTP 단계가 시작하면 처리기를 풀고, 그 저장이 열린 DB에서 끝난 뒤에야
@@ -229,7 +236,10 @@ describe("stopping the server", () => {
   it(
     "waits for a tool request the stopped run left behind before closing",
     async () => {
-      const t = await serveTest(owner, { runtime: quietCreation() });
+      const t = await serveTest(owner, {
+        runtime: quietCreation(),
+        heldMs: stopWhileHeldMs,
+      });
       const read = arm("tool_read", t);
       const created = await t.request("POST", "/api/organizations", {
         name: "종료 대기 조직",
@@ -249,7 +259,7 @@ describe("stopping the server", () => {
   it(
     "waits for a user request whose client left before closing",
     async () => {
-      const t = await serveTest(owner);
+      const t = await serveTest(owner, { heldMs: stopWhileHeldMs });
       const list = arm("organizations", t);
       await abandon(t.baseUrl, "/api/organizations", list);
       await stopWhileHeld(t, list, "GET /api/organizations");
@@ -260,7 +270,7 @@ describe("stopping the server", () => {
   it(
     "waits for a channel request registered after the server started",
     async () => {
-      const t = await serveTest(owner);
+      const t = await serveTest(owner, { heldMs: stopWhileHeldMs });
       const messages = arm("channel_messages", t);
       await abandon(t.baseUrl, "/api/channels/fake/messages", messages);
       await stopWhileHeld(t, messages, "GET /api/channels/fake/messages");
@@ -273,7 +283,8 @@ describe("stopping the server", () => {
   it(
     "closes a kept-alive connection after answering a request that arrived while stopping",
     async () => {
-      const t = await serveTest(owner);
+      // 끄기를 시작한 뒤 붙잡은 처리기를 풀기까지 세 단계(Event stream 닫힘, 첫 답, 끄는 중의 답)를 기다린다.
+      const t = await serveTest(owner, { heldMs: 3 * eventuallyMs });
       const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
       // 끝나지 않은 요청까지 이 agent의 연결을 모두 끊는다.
       owner.atClose(() => agent.destroy());

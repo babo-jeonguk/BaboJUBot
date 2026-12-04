@@ -1,11 +1,14 @@
 import { existsSync } from "node:fs";
+import fsp from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
+import path from "node:path";
 import type {
   Event,
   NotificationChannel,
   ProviderConnection,
 } from "@babojubot/contracts";
+import { testRunFolder } from "@babojubot/db/testing";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import { createFakeProviders } from "@babojubot/runtime";
@@ -18,26 +21,41 @@ import {
   serveTest,
   serveTestMs,
   servedReleaseMs,
+  serverStopMs,
   workspaceFolderMs,
   within,
 } from "./support.ts";
 
 // 시험 서버 입구(`serveTest`·`acquireServer`)는 시험 DB·작업 폴더·서버를 시험 자원 소유자 하나가 얻게 한다. 정리는 그 소유자의 사슬이다:
-// 서버를 끈 것을 확인한 뒤에만 DB를 지우고 폴더를 지운다. 시작이 거절되면 제품이 알린 그 끄기(`onFailedStartClose`)로 끝을 확인하고, 실패를
-// 기대하지 않은 시작이면 확인하지 못한 것으로 남긴다. 정리 순서를 보는 시험은 정리를 직접 부르는 소유자(`drivenTestFolders`) 하나에 모든
-// 자원을 맡긴다. 다른 소유자(이 파일의 소유자)는 그 소유자가 남긴 폴더를 넘겨받는 일과 이 시험의 로컬 서버만 맡는다.
+// 서버를 끈 것을 확인한 뒤에만 DB를 지우고 폴더를 지운다. 시작이 거절되면 판정표(`confirmFailedStartEnded`)대로 끝을 확인하고, 확인하지
+// 못하면 남긴다(fail closed). 정리 순서를 보는 시험은 정리를 직접 부르는 소유자(`drivenTestFolders`) 하나에 모든 자원을 맡긴다. 끝을 일부러
+// 확인할 수 없게 한 시험은 그 폴더를 실행 단위 폴더(`testRunFolder()`) 아래에 만들어, 남긴 폴더를 모든 worker가 끝난 뒤 시험 cluster의
+// 정리가 지운다. 이 파일의 소유자는 이 시험의 로컬 서버와, 다른 소유자의 결과를 받은 뒤 넘겨받는 폴더만 맡는다.
 
-/** 이 파일의 시험 자원 소유자(로컬 Event stream 서버, 정리를 확인하지 못해 남긴 폴더 넘겨받기). */
+/** 이 파일의 시험 자원 소유자(로컬 Event stream 서버, 결과를 받은 뒤 넘겨받는 폴더). */
 const owner = testFolders();
 
 /** 시험 서버를 띄우고 그 정리를 본문에서 기다리는 시험의 러너 시한(보고 없이 끊는 시한). */
 const servedTestMs = serveTestMs + servedReleaseMs;
+/** 실패할 수 있는 시작(`startMayFail`)의 시험 서버로 같은 일을 하는 시험의 러너 시한: 그 시작은 끄기 몫(`serverStopMs`)을 더 기다린다. */
+const failingServedTestMs = servedTestMs + serverStopMs;
 
 /** 정리를 직접 부르는 소유자와 그 소유자가 만든 작업 폴더. 폴더 지우기는 작업 폴더 상한 안에서 기다린다(`servedReleaseMs`가 담는 값). */
 async function drivenWorkspace() {
   const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
   const dataDir = await driven.within(
     driven.make("babojubot-support-"),
+    workspaceFolderMs,
+    "the workspace folder was not made"
+  );
+  return { driven, dataDir };
+}
+
+/** 끝을 확인할 수 없게 한 시험의 소유자와 작업 폴더. 폴더는 실행 단위 폴더 아래에 만들어, 남긴 폴더를 시험 실행의 정리가 지운다. */
+async function keptWorkspace() {
+  const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
+  const dataDir = await driven.within(
+    driven.make("babojubot-support-kept-", testRunFolder()),
     workspaceFolderMs,
     "the workspace folder was not made"
   );
@@ -97,11 +115,12 @@ it(
   servedTestMs
 );
 
+// 듣기 전 실패는 다른 길로 볼 주소가 없다. 제품이 알린 "이미 끝난 닫기"는 자기 보고라 끝을 확인하지 못한 것으로 둔다(fail closed).
 it(
-  "rejects with the start error and removes the folder when a start that may fail fails before listening",
+  "rejects with the start error and keeps the folder when a start that may fail fails before listening",
   async () => {
-    const { driven, dataDir } = await drivenWorkspace();
-    // 알림 채널이 하나가 아니면 서버는 아무것도 띄우기 전에 거절한다. 제품은 끝난 끄기를 알린다.
+    const { driven, dataDir } = await keptWorkspace();
+    // 알림 채널이 하나가 아니면 서버는 아무것도 띄우기 전에 거절한다.
     await expect(
       serveTest(driven, {
         dataDir,
@@ -109,10 +128,21 @@ it(
         startMayFail: true,
       })
     ).rejects.toThrow("exactly one notification channel is supported, got 0");
-    await driven.cleanup();
-    expect(existsSync(dataDir)).toBe(false);
+    await expect(driven.cleanup()).rejects.toMatchObject({
+      message: "the test server did not confirm its end after its start failed",
+      cause: {
+        errors: [
+          { message: "exactly one notification channel is supported, got 0" },
+          {
+            message:
+              "the test server failed before listening, so there is no address to confirm its end another way",
+          },
+        ],
+      },
+    });
+    expect(existsSync(dataDir)).toBe(true);
   },
-  servedTestMs
+  failingServedTestMs
 );
 
 it(
@@ -135,20 +165,17 @@ it(
     await driven.cleanup();
     expect(existsSync(dataDir)).toBe(false);
   },
-  servedTestMs
+  failingServedTestMs
 );
 
-// 실패를 기대하지 않은 시작이 거절되면 그 끝을 확인하지 않는다(fail closed): 정리는 실패하고 폴더를 남긴다. 남긴 폴더는 이 파일의
-// 소유자가 미리 넘겨받아 시험 끝에 지운다.
+// 실패를 기대하지 않은 시작이 거절되면 그 끝을 확인하지 않는다(fail closed): 정리는 실패하고 폴더를 남긴다.
 it(
   "keeps the folder and fails the cleanup when a start that was not expected to fail fails",
   async () => {
-    const { driven, dataDir } = await drivenWorkspace();
+    const { driven, dataDir } = await keptWorkspace();
     await expect(
       serveTest(driven, { dataDir, notificationChannels: [] })
     ).rejects.toThrow("exactly one notification channel is supported, got 0");
-    // 남길 폴더는 정리를 부르기 전에 이 파일의 소유자가 넘겨받는다: 아래 단언이 실패해도 시험 끝에 지운다.
-    owner.adopt(dataDir);
     await expect(driven.cleanup()).rejects.toMatchObject({
       message: "the test server did not confirm its end after its start failed",
       cause: {
@@ -199,17 +226,20 @@ it(
 );
 
 // 넘겨받은 데이터 폴더는 넘긴 쪽이 치운다. 시험 서버의 소유자는 그 폴더를 지우지 않는다(다른 소유자가 만든 폴더를 여러 서버가 차례로 쓴다).
+// 폴더를 쓰는 서버는 시험 소유자의 것이라, 이 파일의 소유자는 그 정리가 끝을 확인한 뒤에만 폴더를 넘겨받는다. 그 전에 실패하면 실행 단위
+// 폴더 아래에 남고 시험 실행의 정리가 지운다.
 it(
   "leaves a data folder it was given to the owner that made it",
   async () => {
-    const dataDir = await owner.within(
-      owner.make("babojubot-given-"),
+    const dataDir = await within(
+      fsp.mkdtemp(path.join(testRunFolder(), "babojubot-given-")),
       workspaceFolderMs,
       "the given folder was not made"
     );
     const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
     await serveTest(driven, { dataDir });
     await driven.cleanup();
+    owner.adopt(dataDir);
     expect(existsSync(dataDir)).toBe(true);
   },
   servedTestMs
@@ -227,57 +257,24 @@ it.each([-1, Number.POSITIVE_INFINITY, Number.NaN])(
   servedTestMs
 );
 
-// 서버 끄기는 모든 단계를 시도하고 실패를 모아 던지며 실패가 하나면 그 오류를 그대로 던진다. 그래서 끄기가 정확히 넣은 실패로 끝났고, 끄기
-// 차례가 끝까지 돌았고("stopped"), 대역의 닫기가 한 번 불렸으면 나머지 단계는 실패 없이 끝난 것이다. 그 판정(`failedRelease`)이 없으면
-// 끄기의 실패는 끝을 확인하지 못한 것이라 정리가 실패하고 폴더를 남긴다.
-describe("a server whose stop fails", () => {
-  const refused = new Error("the notification channel did not close");
-
-  it(
-    "is confirmed ended by the judgement of the stop failure, so the cleanup removes the folder",
-    async () => {
-      const { driven, dataDir } = await drivenWorkspace();
-      const channel = closingChannel(() => Promise.reject(refused));
-      const served = await serveTest(driven, {
-        dataDir,
-        notificationChannels: [channel],
-        failedRelease: async (failure, server) => {
-          if (
-            failure !== refused ||
-            channel.closes !== 1 ||
-            server.progress() !== "stopped"
-          )
-            throw new Error(
-              `the server's end was not confirmed (channel closed ${channel.closes} times, progress "${server.progress()}")`,
-              { cause: failure }
-            );
-        },
-      });
-      // 본문이 청한 끝은 끄기의 실패를 그대로 받는다.
-      await expect(served.stopServer()).rejects.toBe(refused);
-      await driven.cleanup();
-      expect(existsSync(dataDir)).toBe(false);
-    },
-    servedTestMs
-  );
-
-  it(
-    "keeps the folder and fails the cleanup without that judgement",
-    async () => {
-      const { driven, dataDir } = await drivenWorkspace();
-      const served = await serveTest(driven, {
-        dataDir,
-        notificationChannels: [closingChannel(() => Promise.reject(refused))],
-      });
-      await expect(served.stopServer()).rejects.toBe(refused);
-      // 남길 폴더는 정리를 부르기 전에 이 파일의 소유자가 넘겨받는다: 아래 단언이 실패해도 시험 끝에 지운다.
-      owner.adopt(dataDir);
-      await expect(driven.cleanup()).rejects.toBe(refused);
-      expect(existsSync(dataDir)).toBe(true);
-    },
-    servedTestMs
-  );
-});
+// 서버 끄기가 거절하면 끝을 확인하지 못한 것이다(fail closed): 끄기는 모든 단계를 시도하고 실패를 모아 던지므로 어느 단계가 남았는지는
+// 오류 정체로만 가를 수 있고, 프로세스 안 단계는 바깥에서 볼 길이 없다. 정리는 실패하고 폴더를 남긴다.
+it(
+  "keeps the folder and fails the cleanup when the server's stop fails",
+  async () => {
+    const refused = new Error("the notification channel did not close");
+    const { driven, dataDir } = await keptWorkspace();
+    const served = await serveTest(driven, {
+      dataDir,
+      notificationChannels: [closingChannel(() => Promise.reject(refused))],
+    });
+    // 본문이 청한 끝은 끄기의 실패를 그대로 받고, 정리는 같은 끝을 받는다.
+    await expect(served.stopServer()).rejects.toBe(refused);
+    await expect(driven.cleanup()).rejects.toBe(refused);
+    expect(existsSync(dataDir)).toBe(true);
+  },
+  servedTestMs
+);
 
 // Event stream 구독은 받은 것을 연결이 실패하지 않았을 때만 관측 결과로 내준다(#298 외부 리뷰 2회차 SPEC-2-R1). 실제 로컬 WebSocket
 // 서버가 정상 frame(준비·Event·설정 신호) 뒤 연결을 깨뜨린다. 받은 원본을 그대로 읽게 두면 끊긴 연결에서 마지막 값을 정상 관측값으로 본다.

@@ -41,6 +41,7 @@ import {
   shutdownBudget,
 } from "../src/shutdown-budget.ts";
 import {
+  acquireClosable,
   awaitedLater,
   folderCleanup,
   removeFolderWithin,
@@ -572,39 +573,117 @@ type ServerAcquireOptions = {
   /** 보고에 쓰는 이름. 기본은 `the test server`다. */
   what?: string;
   /**
-   * 시작이 거절될 수 있다(그 시험이 시작을 일부러 실패시킨다). 거절되면 제품이 알린 끄기(`onFailedStartClose`)로 끝을 확인한다: `true`면
-   * 그 끄기가 끝나는 것, 함수면 그 끄기로 시험이 정한 확인(일부러 끄기를 실패시킨 시작 등). 없으면 거절된 시작은 끝을 확인하지 못한 것이다
-   * (fail closed): 정리가 실패하고 작업 폴더와 DB를 남긴다.
+   * 시작이 거절될 수 있다(그 시험이 시작을 일부러 실패시킨다). 거절된 시작의 끝은 `confirmFailedStartEnded`의 판정표대로 확인한다. 없으면
+   * 거절된 시작은 끝을 확인하지 못한 것이다(fail closed): 정리가 실패하고 작업 폴더와 DB를 남긴다.
    */
-  startMayFail?: true | ((closing: Promise<void>) => Promise<unknown>);
+  startMayFail?: true;
   /**
-   * 끄기가 거절됐을 때 끝을 다른 길로 확인하는 판정(소유자의 `failedRelease`, 일부러 끄기를 실패시킨 시험). 없으면 끄기의 거절은 끝을
-   * 확인하지 못한 것이다.
+   * 본문이 끄기를 시작한 뒤 붙잡는 시간(gate를 열기까지 기다리는 보고하는 시한의 이름 붙인 합). 서버 놓기 기한(`serverStopMs`)에 더한다:
+   * 놓기 기한은 끄기를 시작한 때부터 재므로, 붙잡은 동안에도 흐른다. 유한한 0 이상만 받는다(5b 내장 Postgres 입구의 `heldMs`와 같다).
    */
-  failedRelease?: (
-    failure: unknown,
-    server: OwnedServer,
-    deadline: Deadline
-  ) => Promise<unknown>;
+  heldMs?: number;
 };
+
+/** 본문이 붙잡는 시간(`heldMs`)을 검사한다. 놓기 기한에 더하는 몫이라 유한한 0 이상만 받고, 아니면 아무것도 얻기 전에 던진다. */
+function checkedHeldMs(heldMs: number) {
+  if (!Number.isFinite(heldMs) || heldMs < 0)
+    throw new RangeError(
+      `heldMs must be a finite number 0 or more, got ${heldMs}`
+    );
+  return heldMs;
+}
+
+/**
+ * 거절된 서버 시작의 끝을 다른 길로 확인하는 판정(소유자의 `failedStart`). 판정표:
+ *
+ * | 경우 | 판정 |
+ * | --- | --- |
+ * | 실패를 기대한 시작이 듣기 뒤에 실패했고, 제품이 알린 끄기 하나가 이행했고, 들었던 주소가 연결을 거부한다(`ECONNREFUSED`) | 확인됨 |
+ * | 실패를 기대하지 않은 시작 | 확인하지 못함 |
+ * | 알린 끄기가 하나가 아님 | 확인하지 못함 |
+ * | 듣기 전 실패(주소가 없다) | 확인하지 못함: 다른 길로 볼 주소가 없고, 제품이 알린 "이미 끝난 닫기"는 자기 보고다 |
+ * | 알린 끄기가 거절함 | 확인하지 못함: 끄기는 모든 단계를 시도하고 실패를 모아 던지므로 어느 단계가 남았는지는 오류 정체로만 가를 수 있고, 프로세스 안 단계(타이머·대기열·준비 확인·알림)는 바깥에서 볼 길이 없다 |
+ * | 들었던 주소가 연결을 받거나 다른 이유로 실패함 | 확인하지 못함 |
+ *
+ * 알린 끄기의 이행은 소유자의 보통 놓기(이행한 `close`)와 같은 수준이지만, 어느 끄기를 알릴지는 제품 콜백이 정한다. 그래서 들었던 주소의
+ * 연결 거부를 함께 본다. 서버가 쓰던 시험 DB는 이 판정이 아니라 그 DB의 놓기(풀 닫기)가 확인한다. 확인하지 못하면 던진다: 정리가 실패하고
+ * 폴더·DB를 남긴다. 끝을 일부러 확인할 수 없게 한 시험은 폴더를 실행 단위 폴더(`testRunFolder()`) 아래에 만든다.
+ */
+export async function confirmFailedStartEnded(
+  {
+    what,
+    expected,
+    announced,
+    heard,
+  }: {
+    what: string;
+    /** 그 시험이 시작의 실패를 기대했는가(`startMayFail`). */
+    expected: boolean;
+    /** 제품이 알린 끄기(`onFailedStartClose`). */
+    announced: readonly Promise<void>[];
+    /** 서버가 듣기 시작한 주소(`onListening`). 듣기 전 실패면 없다. */
+    heard: string | undefined;
+  },
+  deadline: Deadline
+) {
+  if (!expected)
+    throw new Error(
+      `${what} was not expected to fail its start, so its end is not confirmed`
+    );
+  if (announced.length !== 1)
+    throw new Error(
+      `${what}'s failed start announced ${announced.length} closes, not one`
+    );
+  if (heard === undefined)
+    throw new Error(
+      `${what} failed before listening, so there is no address to confirm its end another way`
+    );
+  await deadline.within(
+    announced[0]!,
+    `the close after ${what}'s failed start`
+  );
+  await deadline.within(
+    fetch(heard).then(
+      () => {
+        throw new Error(`${heard} still answers after ${what}'s failed start`);
+      },
+      (failure: unknown) => {
+        if (
+          !(failure instanceof Error) ||
+          !(failure.cause instanceof Error) ||
+          (failure.cause as NodeJS.ErrnoException).code !== "ECONNREFUSED"
+        )
+          throw new Error(
+            `${heard} did not refuse the connection after ${what}'s failed start`,
+            { cause: failure }
+          );
+      }
+    ),
+    `the refused connection to ${what}`
+  );
+}
 
 /**
  * 제품 서버 하나(`startServer`)를 시험 자원의 소유자가 얻는다: 등록한 뒤 시작한다(닫힌 소유자는 시작하지 않고 던진다). 놓기는 서버를 끄고
- * 그 끝을 기한(`serverStopMs`) 안에서 확인하며, 기한이 지나면 그때 끄기가 하던 단계를 밝힌다. 같은 소유자가 뒤에 얻은 것(Event stream
+ * 그 끝을 기한(`serverStopMs`, 본문이 붙잡으면 `heldMs`를 더해) 안에서 확인하며, 기한이 지나면 그때 끄기가 하던 단계를 밝힌다. 끄기가
+ * 거절하면 끝을 확인하지 못한 것이다(판정 없음, `confirmFailedStartEnded`의 판정표와 같은 까닭). 같은 소유자가 뒤에 얻은 것(Event stream
  * 연결, 같은 DB를 쓰는 다음 서버)은 먼저 놓이고, 먼저 얻은 DB·폴더는 끈 것을 확인한 뒤에만 놓인다. 시작의 끝은 `serverStartMs`(실패할 수
  * 있는 시작은 끄기 몫을 더해) 안에서 확인한다. 돌려준 획득은 본문이 소유자의 `within`으로 기다린다.
  */
 export function acquireServer(
   owner: Pick<ServerOwner, "acquire">,
-  { port = 0, dataDir, ...options }: ServerStart,
+  { port = 0, dataDir, onListening, ...options }: ServerStart,
   {
     what = "the test server",
     startMayFail,
-    failedRelease,
+    heldMs = 0,
   }: ServerAcquireOptions = {}
 ) {
+  const releaseMs = serverStopMs + checkedHeldMs(heldMs);
   /** 제품이 알린, 거절된 시작의 끄기. */
   const announced: Promise<void>[] = [];
+  /** 서버가 듣기 시작한 주소. */
+  let heard: string | undefined;
   let close: (() => Promise<void>) | undefined;
   return owner.acquire(
     async (): Promise<OwnedServer> => {
@@ -612,6 +691,10 @@ export function acquireServer(
         ...options,
         port,
         dataDir,
+        onListening: (url) => {
+          heard = url;
+          onListening?.(url);
+        },
         onFailedStartClose: (closing) => {
           announced.push(closing);
         },
@@ -628,23 +711,13 @@ export function acquireServer(
     what,
     {
       startMs: startMayFail ? serverStartMs + serverStopMs : serverStartMs,
-      releaseMs: serverStopMs,
+      releaseMs,
       // 거절(시작의 오류)은 소유자가 판정의 실패와 함께 알린다.
-      failedStart: async (_failure, deadline) => {
-        if (!startMayFail)
-          throw new Error(
-            `${what} was not expected to fail its start, so its end is not confirmed`
-          );
-        if (announced.length !== 1)
-          throw new Error(
-            `${what}'s failed start announced ${announced.length} closes, not one`
-          );
-        await deadline.within(
-          startMayFail === true ? announced[0]! : startMayFail(announced[0]!),
-          `the close after ${what}'s failed start`
-        );
-      },
-      ...(failedRelease && { failedRelease }),
+      failedStart: (_failure, deadline) =>
+        confirmFailedStartEnded(
+          { what, expected: startMayFail === true, announced, heard },
+          deadline
+        ),
     }
   );
 }
@@ -663,7 +736,7 @@ export type ServedTest = TestServerClient & {
 
 /** 시험 서버 하나의 선택. */
 type ServeTestOptions = Omit<TestServerOptions, "dataDir"> &
-  Pick<ServerAcquireOptions, "startMayFail" | "failedRelease"> & {
+  Pick<ServerAcquireOptions, "startMayFail" | "heldMs"> & {
     /** 쓸 DB. 없으면 소유자가 시험 DB를 얻는다(`acquireTestDatabase`). */
     db?: TestDatabase["db"];
     /** 쓸 작업 폴더. 없으면 소유자가 `workspaceBase`(기본은 이 컴퓨터의 임시 폴더) 아래에 만든다. */
@@ -685,10 +758,12 @@ export async function serveTest(
     dataDir,
     workspaceBase,
     startMayFail,
-    failedRelease,
+    heldMs = 0,
     ...options
   }: ServeTestOptions = {}
 ): Promise<ServedTest> {
+  // 붙잡는 시간은 아무것도 얻기 전에 검사한다.
+  checkedHeldMs(heldMs);
   const database = db ?? (await acquireTestDatabase(owner)).db;
   const folder =
     dataDir ??
@@ -701,7 +776,7 @@ export async function serveTest(
     acquireServer(
       owner,
       { ...options, db: database, dataDir: folder },
-      { startMayFail, failedRelease }
+      { startMayFail, heldMs }
     ),
     startMayFail ? serverStartMs + serverStopMs : serverStartMs,
     "the test server did not start"
@@ -739,23 +814,22 @@ function ownedEventStream(
   url: string,
   origin: string | undefined
 ) {
-  const { stream } = owner.acquire(
+  // 연결은 공용 소켓 획득(`acquireClosable`)으로 얻는다. WebSocket에는 `destroy`가 없어, 놓기의 끊기는 구독의 즉시 끊기(`terminate`, 시험이
+  // 청한 닫힘이라 구독이 실패로 보지 않는다)로 둔다.
+  return acquireClosable(
+    owner,
     () => {
       const socket = new WebSocket(url, { origin });
+      const stream = eventStreamOn(socket);
       return {
-        closed: new Promise<void>((resolve) =>
-          socket.once("close", () => resolve())
-        ),
-        stream: eventStreamOn(socket),
+        stream,
+        destroy: stream.terminate,
+        once: (event: "close", listener: () => void) =>
+          socket.once(event, listener),
       };
     },
-    async ({ closed, stream }, deadline) => {
-      stream.terminate();
-      await deadline.within(closed, "the Event stream to close");
-    },
     "an Event stream connection"
-  );
-  return stream;
+  ).stream;
 }
 
 /**
