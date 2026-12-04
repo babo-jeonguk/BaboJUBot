@@ -168,9 +168,10 @@ export const embeddedReleaseMs = (persistent: boolean) =>
 
 /*
  * 시작을 기다리는 시한은 정리가 끊고 보고하는 시한이다(진행 중인 시작의 끝을 확인하지 못하면 폴더를 남기고 알린다). 그래서 아래 합은 시작의
- * 정상 길(시험이 설계상 거치는 단계)만 센다: 새 폴더의 initdb나 남은 Postgres의 정상 정지, `pg_ctl start` 한 번, 시험이 일부러 만드는 port
- * 충돌의 다시 켜기. 고장 길(시작이 실패한 뒤의 정지, 정상 정지가 시한을 넘겨 즉시 정지까지 가는 것, 다시 켜기가 매번 시한까지 걸리는 것)은
- * 세지 않는다: 이 시한이 끊고 보고한다.
+ * 정상 길(그 시작이 설계상 성공으로 끝나는 길 전부, 제품의 대체 길 포함)을 센다: 새 폴더의 initdb나 남은 Postgres 정지(임시 cluster는
+ * 정상 정지가 시한을 넘기면 제품이 즉시 정지로 넘어가 성공한다), `pg_ctl start` 한 번, 시험이 일부러 만드는 port 충돌의 다시 켜기. 고장
+ * 길(그 시작이 실패로 끝나는 길: 시작이 실패한 뒤의 정지, 영구 cluster의 정상 정지가 시한을 넘김(제품이 던짐), 다시 켜기가 매번 시한까지
+ * 걸리는 것(제품은 port를 잡지 못한 시도만 다시 하고 시작 시한을 넘긴 시도는 실패로 끝낸다))은 세지 않는다: 이 시한이 끊고 보고한다.
  */
 /**
  * initdb 몫. 셀 수 없음: 제품은 새 cluster를 만드는 initdb(embedded-postgres `initialise`)를 시한 없이 기다린다.
@@ -191,12 +192,14 @@ const localQueryAllowanceMs = 5_000;
 const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
 /**
  * 남은 Postgres를 멈추는 정상 길의 상한 합(`stopLeftover`, `ephemeralCluster`의 남은 임시 cluster 치우기): 돌고 있는지 묻기, 그 폴더의
- * 서버인지 묻는 질의, 남은 것 시한의 정상 정지 한 번(즉시 정지까지 가는 것은 고장 길).
+ * 서버인지 묻는 질의, 남은 것 시한의 정지. 임시 cluster의 남은 것은 제품이 정상 정지가 시한을 넘기면 즉시 정지로 넘어가(`stopCluster`의
+ * `escalate`) 성공하는 대체 길이 있어 두 방식을 센다(`embeddedStopMs(false, …)`). 영구 cluster는 정상 정지 하나만 하고 넘기면 던지므로 그
+ * 합 안에 든다. 시작 대기 하나가 두 cluster를 다 덮으므로 임시 cluster 쪽 합을 쓴다(#270 PR 5c-1).
  */
 const leftoverStopMs =
   pgCtlQuickMs +
   localQueryAllowanceMs +
-  embeddedStopMs(true, leftoverStopSeconds);
+  embeddedStopMs(false, leftoverStopSeconds);
 /**
  * port를 고르는 시작이 시험이 일부러 잡아 둔 port에 막혀 다시 켜는 몫(embedded-port 시험). 그 시도는 Postgres가 port를 잡지 못해 곧
  * 실패하는 정상 길이라, 시도마다 세는 것은 그 뒤 돌고 있는지 묻기(`pgCtlQuickMs`)다. 선택 칸 없이 모든 시작의 합에 둔다.
