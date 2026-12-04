@@ -290,8 +290,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 시험 단계 시한의 합(서버 21 + 장애 검사 61분)에 보고 단계의 몫 5분과 준비·빌드(평소 2분 안쪽)를 더해 덮는다.
-    timeout-minutes: 89
+    # 아래 시험 단계 시한의 합(서버 21 + 장애 검사 62분)에 보고 단계의 몫 5분과 준비·빌드(평소 2분 안쪽)를 더해 덮는다.
+    timeout-minutes: 90
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -320,11 +320,12 @@ jobs:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
         run: pnpm --filter @babojubot/server exec vitest run
       # 실모델 장애 검사의 자동 검사(가짜 연결, 묶음 server-chaos). 서버 시험이 실패해도 돌아 그 결과를 남긴다. 보고 없이 끊는 시한이라
-      # 안의 가장 긴 러너 시한(apps/server/test/chaos-harness.test.mjs 장면 하나의 `chaosRun.runnerMs`, 약 54.2분: 서버 시작 세 번과
-      # 정리), 평소 묶음 시간(4분 안쪽)과 시험 cluster의 정리(2.5분)를 덮는다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-1).
+      # 안의 가장 긴 러너 시한(apps/server/test/chaos-harness.test.mjs 남은 프로세스 시험: 장면 하나의 `chaosRun.runnerMs` 약 54.2분(서버
+      # 시작 세 번과 정리)에 본문 앞 단계와 홈 확인을 더한 약 54.7분), 평소 묶음 시간(4분 안쪽)과 시험 cluster의 정리(2.5분)를 덮는다. 그
+      # 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-1).
       - name: Run chaos harness tests
         if: ${{ !cancelled() }}
-        timeout-minutes: 61
+        timeout-minutes: 62
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.chaos.config.ts
       # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
       - name: Check test counts

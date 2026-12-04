@@ -37,6 +37,10 @@ import {
   folderOutcome,
   scrubEnvironment,
 } from "../../../scripts/live/chaos-server.mjs";
+import {
+  matchingPids,
+  pgrepLimitMs,
+} from "../../../scripts/live/processes.mjs";
 import { attemptAll } from "@babojubot/contracts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
@@ -45,7 +49,6 @@ import {
   preparingProcessMs,
   treeStopMs,
   within,
-  withinDeadline,
 } from "@babojubot/process/test-support";
 import {
   awaitedLater,
@@ -54,11 +57,9 @@ import {
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
 import {
-  confirmPostgresEnded,
   embeddedReleaseMs,
   embeddedStartWaitMs,
   ephemeralClusterWaitMs,
-  postgresEndConfirmMs,
   testRunFolder,
 } from "@babojubot/db/testing";
 import { recordRecoveryMs } from "@babojubot/runtime/testing";
@@ -72,13 +73,20 @@ const launchAll = { scenes: ids, maxLiveRuns: 24 };
 const sceneById = (id) => scenes.find((s) => s.id === id);
 
 /**
- * 장면 홈의 내장 Postgres가 돌지 않음을 확인한다(db 시험 도움 `confirmPostgresEnded`: 제품과 같은 `pg_ctl status`). 돌거나 알 수 없으면
- * 던진다. 임시 DB 장면의 홈에는 Postgres 폴더가 없어 돌지 않는 것으로 나온다.
+ * 장면 홈을 데이터 폴더로 쓰는 Postgres 프로세스가 남지 않았음을 명령줄로 확인한다(`matchingPids`: `pgrep -f`, 상한 `pgrepLimitMs`,
+ * 모르는 결과는 던짐). 남았으면 그 pid와 함께 던진다. 홈을 지운 뒤에도 쓴다: `pg_ctl status`는 데이터 폴더가 없으면 "돌지 않음"으로 답해,
+ * 지운 폴더를 쥔 채 도는 postmaster를 놓쳤다.
  * @param {string} home
- * @param {import("@babojubot/process/test-support").Deadline} deadline
  */
-const confirmHomePostgresEnded = (home, deadline) =>
-  confirmPostgresEnded(path.join(home, "postgres"), deadline);
+const confirmHomePostgresEnded = (home) => {
+  const left = matchingPids(
+    path.join(home, "postgres").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  );
+  if (left.length)
+    throw new Error(
+      `Postgres of ${home} is still running (${left.join(", ")})`
+    );
+};
 
 /**
  * 마이그레이션 몫. 셀 수 없음: 제품은 DB를 열 때 마이그레이션을 시한 없이 돌린다. 덮는 것: 이미 마이그레이션된 DB의 확인(같은 컴퓨터
@@ -119,7 +127,7 @@ const startedWithinMs = chaosBounds.prepareMs;
  * 장면 서버 정리(`dispose`, `scripts/live/chaos-server.mjs`)를 기다리는 놓기 기한. 이 파일의 장면 서버는 중단된 시작 하나만 띄우고 그
  * 시작이 대표를 이미 끝냈으므로 서버 정지는 바로 돌아온다. 나머지는 dispose가 쓰는 상한의 이름으로 센다: 남은 영구 DB를 제품 경로로 열기
  * (`embeddedStartWaitMs`: 남은 Postgres 멈추기와 `pg_ctl start`) + 마이그레이션 몫 + 닫기(`embeddedReleaseMs(true)`) + 띄운 트리 하나
- * 끄기(`treeStopMs`) + 홈 지우기(`removeEndedFolder`의 기본 `folderRemoveMs`) + 홈 확인(`postgresEndConfirmMs`) + 여유. 남은 프로바이더 기록
+ * 끄기(`treeStopMs`) + 홈 지우기(`removeEndedFolder`의 기본 `folderRemoveMs`) + 홈의 Postgres 확인(`pgrepLimitMs`) + 여유. 남은 프로바이더 기록
  * 정리는 가짜 연결이라 기록이 없어 세지 않는다. 넘기면 끝을 확인하지 못한 것으로 실패하고 폴더를 남긴다(fail closed).
  */
 const sceneServerReleaseMs =
@@ -128,7 +136,7 @@ const sceneServerReleaseMs =
   embeddedReleaseMs(true) +
   treeStopMs +
   folderRemoveMs +
-  postgresEndConfirmMs +
+  pgrepLimitMs +
   outerMarginMs;
 
 /**
@@ -169,7 +177,7 @@ function acquireSceneServer(
               `the scene home ${home} is still there although the scene server removed it`
             );
         },
-        () => confirmHomePostgresEnded(home, deadline),
+        () => confirmHomePostgresEnded(home),
       ]);
     },
     "the scene server",
@@ -815,15 +823,10 @@ describe("chaos harness on a fake connection", () => {
         postgresLeft: true,
         problems: 0,
       });
-      const sceneHome = home;
-      await withinDeadline(
-        postgresEndConfirmMs,
-        `confirming that no Postgres runs in ${sceneHome}`,
-        (deadline) => confirmHomePostgresEnded(sceneHome, deadline)
-      );
+      confirmHomePostgresEnded(home);
       expect(existsSync(home)).toBe(false);
     },
-    hangRun.runnerMs + postgresEndConfirmMs
+    hangRun.runnerMs + pgrepLimitMs
   );
 
   it(
@@ -907,6 +910,8 @@ describe("chaos harness on a fake connection", () => {
     chaosRun.runnerMs
   );
 
+  /** 판정 창이 지나게 하려고 짧게 둔 창(판정 값이 아님). 조건은 늘 거짓이라 창이 곧 지난다. */
+  const expiredWindowMs = 300;
   /** 본문에서 `wait`만 하는 장면. 기다림이 결과를 내지 않으면 장면은 그 기다림의 결과로 끝난다. */
   const waiting = (id, wait) => ({
     id,
@@ -932,7 +937,7 @@ describe("chaos harness on a fake connection", () => {
               ctx,
               "복구된 깨우기가 실행됨",
               async () => false,
-              { ms: 300 }
+              { ms: expiredWindowMs }
             )
           ),
         ],
@@ -954,7 +959,7 @@ describe("chaos harness on a fake connection", () => {
         scenes: [
           waiting("b", (ctx) =>
             sceneTools.waitFor(ctx, "모델이 명령을 시작함", async () => false, {
-              ms: 300,
+              ms: expiredWindowMs,
             })
           ),
         ],
@@ -1047,12 +1052,7 @@ describe("chaos harness on a fake connection", () => {
         throw new Error(
           `the scene server using ${home} was not confirmed ended (${JSON.stringify(scene.cleanup)}), so its home is kept`
         );
-      const sceneHome = home;
-      await withinDeadline(
-        postgresEndConfirmMs,
-        `confirming that no Postgres runs in ${sceneHome}, so its home is kept`,
-        (deadline) => confirmHomePostgresEnded(sceneHome, deadline)
-      );
+      confirmHomePostgresEnded(home);
       await owner.adopt(home);
       expect(scene.outcome).toBe("failed");
       expect(scene.cleanup).toMatchObject({
@@ -1067,7 +1067,7 @@ describe("chaos harness on a fake connection", () => {
       ).toBe(true);
       // 러너 시한: 장면 하나의 몫에 본문 앞 단계(대표의 끝, 구성원의 연결)와 홈의 Postgres 확인을 더한다.
     },
-    chaosRun.runnerMs + leaderEndMs + memberConnectMs + postgresEndConfirmMs
+    chaosRun.runnerMs + leaderEndMs + memberConnectMs + pgrepLimitMs
   );
 
   it(
@@ -1110,9 +1110,8 @@ describe("chaos harness on a fake connection", () => {
 // 놓기가 그 끝을 보고 실패해야 한다(#286 PR #300 외부 리뷰 2회차 STD-3). 실제 서버 없이 가짜 dispose로 본다. 정리를 시험이 부르는
 // 소유자(`drivenTestFolders`)로 그 실패와 남긴 폴더를 보고, 남길 폴더는 실행 단위 폴더 아래에 만들어 시험 cluster의 정리가 지운다. 본문의 실패와 정리의 실패는
 // 러너가 따로 알리므로(소유자의 정리는 본문과 따로 돈다) 둘을 묶는 옛 시험은 두지 않는다.
-/** 가짜 dispose의 놓기 기한: 홈 지우기(`folderRemoveMs`, 지우는 가짜만)와 남은 Postgres 확인(`postgresEndConfirmMs`)에 여유. */
-const fakeDisposeReleaseMs =
-  folderRemoveMs + postgresEndConfirmMs + outerMarginMs;
+/** 가짜 dispose의 놓기 기한: 홈 지우기(`folderRemoveMs`, 지우는 가짜만)와 남은 Postgres 확인(`pgrepLimitMs`)에 여유. */
+const fakeDisposeReleaseMs = folderRemoveMs + pgrepLimitMs + outerMarginMs;
 describe("scene server cleanup", () => {
   /**
    * 시험이 정리를 부르는 소유자와 그 harness 폴더·홈. 폴더는 실행 단위 폴더(`testRunFolder()`) 아래에 만든다: 정리가 남긴 폴더는 모든
