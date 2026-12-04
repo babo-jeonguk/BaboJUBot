@@ -383,9 +383,8 @@ export type TestServerOptions = {
   readinessSettleMs?: number;
 };
 
-/** 시험 서버의 HTTP 요청. 응답 본문은 JSON으로 읽는다(빈 본문은 `undefined`). */
 /**
- * 시험 서버에 요청 하나를 보내고 답을 읽는다. `limitMs`를 주면 답을 그 안에서 기다리고, 넘기면 그 요청(`<METHOD> <path>`)을 밝히며
+ * 시험 서버에 요청 하나를 보내고 답을 읽는다(응답 본문은 JSON, 빈 본문은 `undefined`). `limitMs`를 주면 답을 그 안에서 기다리고, 넘기면 그 요청(`<METHOD> <path>`)을 밝히며
  * 실패한다(보고하는 시한). 러너는 요청마다 한 단계(`eventuallyMs`)로 세므로 새 입구는 그 값을 준다. 옛 입구는 주지 않는다(#270 PR 5c-2).
  */
 function requester(url: string, limitMs?: number): TestServer["request"] {
@@ -701,24 +700,37 @@ function checkedHeldMs(heldMs: number) {
 }
 
 /**
+ * 연결 확인 하나가 답(연결이나 거부)을 기다리는 상한. 셀 수 없음: 루프백 연결 시도. 덮는 것: 끈 포트의 즉시 거부. 이 확인을 기다리는
+ * 바깥 상한(`eventuallyMs`, 실패한 시작 판정의 기한)보다 짧아, 답이 없는 연결 시도도 바깥 상한 안에서 소켓을 끊고 끝난다.
+ */
+const refusalWaitMs = 10_000;
+
+/**
  * `url`의 포트가 연결을 거부하는지(`ECONNREFUSED`) 본다: 끈 서버의 끝을 자기 보고 없이 바깥에서 보는 길이다. 연결되면 바로 끊고 그
- * 주소가 아직 답한다고 거절하며, 다른 오류도 거절한다. 소켓은 어느 결과든 스스로 끝나고(거부·오류는 닫힘, 연결은 바로 끊음) 돌려준
- * Promise는 그 닫힘에서 끝난다. 기다리는 쪽이 상한을 둔다: 판정은 소유자가 준 기한(`deadline.within`), 본문은 소유자에게 맡긴
+ * 주소가 아직 답한다고 거절하며, 다른 오류와 `refusalWaitMs` 안에 답이 없는 것도 거절한다. 소켓은 어느 결과든 스스로 끝나고(거부·오류는
+ * 닫힘, 연결과 답 없음은 바로 끊음) 돌려준 Promise는 그 닫힘에서 끝난다. 처음 정한 실패를 뒤의 사건이 덮지 않는다. 기다리는 쪽이 상한을 둔다: 판정은 소유자가 준 기한(`deadline.within`), 본문은 소유자에게 맡긴
  * 끝(`"ends by itself"`)을 소유자의 `within`으로 기다린다.
  */
 function refusedConnection(url: string, what: string): Promise<void> {
   const { hostname, port } = new URL(url);
   const socket = net.connect({ host: hostname, port: Number(port) });
+  socket.setTimeout(refusalWaitMs);
   return new Promise<void>((resolve, reject) => {
     /** 닫힘에서 알릴 실패. 연결 거부면 없다. */
     let failure: Error | undefined;
     socket.once("connect", () => {
-      failure = new Error(`${url} still answers after ${what}`);
+      failure ??= new Error(`${url} still answers after ${what}`);
+      socket.destroy();
+    });
+    socket.once("timeout", () => {
+      failure ??= new Error(
+        `${url} neither answered nor refused within ${refusalWaitMs} ms after ${what}`
+      );
       socket.destroy();
     });
     socket.once("error", (error: NodeJS.ErrnoException) => {
       if (error.code !== "ECONNREFUSED")
-        failure = new Error(
+        failure ??= new Error(
           `${url} did not refuse the connection after ${what}`,
           {
             cause: error,
