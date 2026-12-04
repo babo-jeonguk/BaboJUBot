@@ -123,10 +123,12 @@ function foldersConfirmingWith(
   /**
    * 등록한 획득 하나. `outcome`은 획득이 끝난 때 선다(정리가 시한을 넘긴 뒤에 끝난 것은 놓지 않는다). `received`는 시험이 그 획득의
    * 거절을 받았다는 표시다: 기대한 거절을 `rejection`으로 받았거나, 시작이 동기로 던져 부른 쪽이 그 자리에서 받았다. 표시가 없는 획득의
-   * 거절은 정리가 알린다(기다림이 끝났다고 부른 쪽이 그 결과를 받은 것은 아니다).
+   * 거절은 정리가 알린다(기다림이 끝났다고 부른 쪽이 그 결과를 받은 것은 아니다). `owning`은 그 획득을 맡은 정리 회차다: 그 회차가
+   * 닫힌 뒤에 받은 거절은 표시하지 않는다(러너가 버린 본문의 기다림도 받는다).
    */
   type Entry = {
     acquiring: Promise<unknown>;
+    owning: Round;
     // 획득마다 값의 형이 다르다. 등록할 때 형이 맞춘 놓기를 값의 형을 지우고 담는다(`"remove folder"`는 문자열 값만 받았다).
     release:
       | ReleaseFunction
@@ -198,6 +200,7 @@ function foldersConfirmingWith(
     const acquired = Promise.withResolvers<R>();
     const entry: Entry = {
       acquiring: acquired.promise,
+      owning,
       release: release as Entry["release"],
       what,
       startMs,
@@ -353,7 +356,9 @@ function foldersConfirmingWith(
       ms,
       failure
     ).then(({ reason }) => {
-      entry.received = true;
+      // 정리가 시작된 뒤에 받은 거절은 시험이 받은 것으로 치지 않는다: 러너가 시한으로 버린 본문의 기다림이 정리가 일으킨 거절을
+      // 받아도 정리가 원인과 함께 알린다.
+      if (!entry.owning.closed) entry.received = true;
       return reason;
     });
   }

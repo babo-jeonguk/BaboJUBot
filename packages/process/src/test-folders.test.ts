@@ -710,6 +710,32 @@ it("reports an expected failure that came only after the wait for it timed out",
   });
 });
 
+// 러너가 시한으로 본문을 버리면 본문의 기다림은 남은 채 정리가 돈다. 정리가 닫으며 끝낸 획득의 거절은 버려진 기다림이 받아도 시험이
+// 받은 것이 아니다: 표시는 소유자가 열린 동안 받은 거절에만 선다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3와 같은 원인).
+it("reports a failure the cleanup caused even when a wait the body left behind takes it", async () => {
+  const test = drivenTestFolders();
+  const failure = new Error("the call was cut off by the cleanup");
+  let cutOff!: (failure: Error) => void;
+  const call = test.acquire(
+    () =>
+      new Promise<never>((_, reject) => {
+        cutOff = reject;
+      }),
+    "ends by itself",
+    "the call"
+  );
+  test.atClose(() => cutOff(failure));
+  // 본문은 기대한 거절을 기다리다 버려진다(러너 시한).
+  const left = awaitedLater(
+    test.rejection(call, arrivalMs, "the call was not refused")
+  );
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the call failed",
+    cause: failure,
+  });
+  expect(await left).toBe(failure);
+});
+
 // 이 소유자가 얻지 않은 Promise는 기다리지 않고 거절한다(표시할 획득이 없으면 상한 뒤의 실패를 알릴 곳이 없다).
 it("refuses to wait on a promise that is not one of its acquisitions", async () => {
   const test = drivenTestFolders();

@@ -991,7 +991,7 @@ describe("acquireRun", () => {
     expect(existsSync(root)).toBe(false);
   });
 
-  it("reports the failure of a run with a step that confirms its end when the test did not receive it", async () => {
+  it("reports the failure of a run with a step that confirms its end when the test did not take it", async () => {
     const folders = drivenTestFolders();
     const root = await folders.make("acquire-run-");
     const failure = new Error("the run could not confirm its end");
