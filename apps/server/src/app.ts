@@ -1337,7 +1337,6 @@ async function openServer(
   });
   const address = server.address() as net.AddressInfo;
   url = `http://${host}:${address.port}`;
-  onListening?.(url);
   /** 끄기의 지금 단계. 정리 시한이 지나면 `progress`가 이것으로 어디서 멈췄는지 알린다. */
   let stopStep: string | undefined;
   /**
@@ -1406,6 +1405,8 @@ async function openServer(
     }
   };
   try {
+    // 듣기 뒤의 실패다: 부른 쪽의 콜백이 던져도 연 것을 끄고 그 끄기를 알린다(아래 `catch`).
+    onListening?.(url);
     // 실행 시도의 프로그램을 띄우고 그 트리를 쥐는 감독 실행기를 준비한다(#268). 준비하지 못해도 서버는 뜨지만, 실행 시도는
     // 띄우지 않고 그 이유로 실패한다(#262·#268 사용자 결정). 남은 실행 시도의 복구도 표식 정리를 실행기로 하므로 먼저 준비한다.
     await prepareSupervisor();
