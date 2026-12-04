@@ -700,10 +700,11 @@ function checkedHeldMs(heldMs: number) {
 }
 
 /**
- * 연결 확인 하나가 답(연결이나 거부)을 기다리는 상한. 셀 수 없음: 루프백 연결 시도. 덮는 것: 끈 포트의 즉시 거부. 이 확인을 기다리는
- * 바깥 상한(`eventuallyMs`, 실패한 시작 판정의 기한)보다 짧아, 답이 없는 연결 시도도 바깥 상한 안에서 소켓을 끊고 끝난다.
+ * 연결 확인 하나가 답(연결이나 거부)을 기다리는 상한. 덮는 것: 끈 포트의 즉시 거부(루프백). 이 확인을 기다리는 바깥 상한 가운데 짧은
+ * 쪽(`confirmPortRefuses`의 `eventuallyMs`. 실패한 시작 판정의 기한 `serverStopMs`는 더 길다)에서 타이머 여유를 뺀 값이라, 답이 없는
+ * 연결 시도도 바깥 상한 안에서 소켓을 끊고 끝난다.
  */
-const refusalWaitMs = 10_000;
+const refusalWaitMs = eventuallyMs - outerMarginMs;
 
 /**
  * `url`의 포트가 연결을 거부하는지(`ECONNREFUSED`) 본다: 끈 서버의 끝을 자기 보고 없이 바깥에서 보는 길이다. 연결되면 바로 끊고 그
