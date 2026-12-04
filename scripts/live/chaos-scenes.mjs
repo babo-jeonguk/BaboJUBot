@@ -299,7 +299,7 @@ function tokenOf(ctx, runId) {
   return token;
 }
 
-/** 조직 도구를 실행 시도 토큰으로 직접 부른다(같은 호출 키 재생). */
+/** 조직 도구를 실행 시도 토큰으로 직접 부른다(같은 호출 키 재생). 상한은 `ctx.api`와 같은 장면 기한 신호(`ctx.signal`)다. */
 async function tool(ctx, token, method, route, body, key) {
   const response = await fetch(`${ctx.server.info.url}/api/tools${route}`, {
     method,
@@ -309,6 +309,7 @@ async function tool(ctx, token, method, route, body, key) {
       ...(key ? { "idempotency-key": key } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal: ctx.signal,
   });
   const text = await response.text();
   return { status: response.status, body: text ? JSON.parse(text) : null };
