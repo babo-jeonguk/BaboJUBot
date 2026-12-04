@@ -290,8 +290,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 시험 단계 시한의 합(서버 21 + 장애 검사 62분)에 보고 단계의 몫 5분과 준비·빌드(평소 2분 안쪽)를 더해 덮는다.
-    timeout-minutes: 90
+    # 아래 시험 단계 시한의 합(서버 25 + 장애 검사 62분)에 보고 단계의 몫 5분과 준비·빌드(평소 2분 안쪽)를 더해 덮는다.
+    timeout-minutes: 94
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -311,10 +311,11 @@ jobs:
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
       - name: Run server tests
-        # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/intent-recovery.test.ts `intentTestMs(2, 19)`, 약 14분:
-        # 시험 서버 하나 `serveTestMs`, 단계 19개, 다시 띄우기 두 번), 평소 묶음 시간(4분 안쪽)과 시험 cluster의 정리
-        # (`testRunTeardownMs`, 2.5분)를 덮는다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-1).
-        timeout-minutes: 21
+        # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/intent-recovery.test.ts
+        # `intentTestMs(2, heldLeadSteps + 19)`, 약 17.2분: 시험 서버 하나 `serveTestMs`, 단계 30개(`heldLead` 11 포함), 다시
+        # 띄우기 두 번), 평소 묶음 시간(5분 안쪽)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다. 그 러너 시한이
+        # 바뀌면 이 값도 다시 계산한다(#270 PR 5c-1).
+        timeout-minutes: 25
         # 권한으로 막은 표식 파일 시험(workspace-identity.test.ts)은 필수다. root로 돌면 건너뛰지 않고 실패한다.
         env:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
