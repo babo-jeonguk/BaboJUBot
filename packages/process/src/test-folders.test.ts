@@ -1356,3 +1356,136 @@ it("keeps the folders and reports both failures when the end of a failed release
   outer.adopt(root);
   expect(existsSync(root)).toBe(true);
 });
+
+// 시험이 연 gate·신호는 소유자가 만든다(#270 PR 5c-1). gate는 제품 콜백이 기다리는 문이라 만드는 순간 정리 첫 동기 단계에 열기를 맡기고
+// (본문이 실패해 열지 못해도 정리가 서버·일을 놓기 전에 연다), 도착은 상한 있는 기다림만 내준다(날 `reached` 없음). 기다리는 일이 먼저
+// 끝나면(실패든 성공이든) 도착은 그 끝으로 실패한다. 신호는 시험이 기다리는 쪽이라 열 것이 없고 도착만 같다.
+it("opens a gate it made as the first step of its cleanup, before what waits on the gate is released", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const order: string[] = [];
+  const held = test.acquire(
+    async () => {
+      await gate.wait(new AbortController().signal);
+      order.push("passed the gate");
+    },
+    "ends by itself",
+    "the held work"
+  );
+  await gate.arrived(5_000, "the held work did not reach the gate", {
+    unless: held,
+  });
+  // 본문은 gate를 열지 않는다(본문이 실패한 길과 같다). 정리가 열어 일이 끝나고, 정리는 그 끝을 확인한다.
+  await test.cleanup();
+  expect(order).toEqual(["passed the gate"]);
+});
+
+it("refuses to make a gate or a signal once its cleanup began", async () => {
+  const test = drivenTestFolders();
+  const cleaning = test.cleanup();
+  expect(() => test.gate()).toThrow("the test folders were already cleaned up");
+  expect(() => test.signal()).toThrow(
+    "the test folders were already cleaned up"
+  );
+  await cleaning;
+});
+
+it("fails an arrival that does not come within its bound, naming what it waited for", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const signal = test.signal();
+  await expect(
+    gate.arrived(50, "the work did not reach the gate")
+  ).rejects.toThrow("the work did not reach the gate within 50 ms");
+  await expect(signal.arrived(50, "the callback did not run")).rejects.toThrow(
+    "the callback did not run within 50 ms"
+  );
+  await test.cleanup();
+});
+
+it("fails an arrival with the failure of the work it waits on when that work fails first", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const failure = new Error("the work failed before the gate");
+  const work = test.acquire(
+    async () => {
+      throw failure;
+    },
+    "ends by itself",
+    "the failing work"
+  );
+  await expect(
+    gate.arrived(5_000, "the work did not reach the gate", { unless: work })
+  ).rejects.toBe(failure);
+  // 본문이 그 실패를 받았으므로 정리는 다시 알리지 않는다.
+  await test.cleanup();
+});
+
+it("fails an arrival when the work it waits on ends without arriving", async () => {
+  const test = drivenTestFolders();
+  const signal = test.signal();
+  const work = test.acquire(async () => "done", "ends by itself", "the work");
+  await expect(
+    signal.arrived(5_000, "the callback did not run", { unless: work })
+  ).rejects.toMatchObject({
+    message: "the callback did not run: the work ended before it arrived",
+    cause: "done",
+  });
+  await test.cleanup();
+});
+
+it("reports the failure of the work an arrival gave up waiting on", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const late = Promise.withResolvers<void>();
+  const failure = new Error("the work failed after the wait");
+  const work = test.acquire(
+    async () => {
+      await late.promise;
+      throw failure;
+    },
+    "ends by itself",
+    "the slow work"
+  );
+  await expect(
+    gate.arrived(50, "the work did not reach the gate", { unless: work })
+  ).rejects.toThrow("the work did not reach the gate within 50 ms");
+  late.resolve();
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the slow work failed after the wait for it timed out",
+    cause: failure,
+  });
+});
+
+it("ends a wait at its gate with the reason of the signal that aborted it", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const cancel = new AbortController();
+  const waiting = gate.wait(cancel.signal);
+  const reason = new Error("the run was cancelled");
+  cancel.abort(reason);
+  await expect(waiting).rejects.toBe(reason);
+  await test.cleanup();
+});
+
+it("lets an arrival through once the gate was reached or the signal fired, and lets the test open the gate", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const signal = test.signal();
+  const passing = gate.wait(new AbortController().signal);
+  await gate.arrived(5_000, "the wait did not reach the gate");
+  signal.fire();
+  await signal.arrived(5_000, "the signal did not fire");
+  gate.open();
+  await within(passing, 5_000, "the opened gate did not let the wait go");
+  // 도착은 상한 있는 기다림만 있다. 날 Promise는 내주지 않고, `unless`는 소유자의 획득만 받는다.
+  // @ts-expect-error -- gate에는 날 도착 Promise가 없다.
+  expect(gate.reached).toBeUndefined();
+  await expect(
+    // @ts-expect-error -- `unless`는 소유자의 획득(`Acquiring`)만 받는다.
+    signal.arrived(50, "the stray work", { unless: Promise.resolve() })
+  ).rejects.toThrow(
+    "the stray work: the awaited promise is not an acquisition of these test folders"
+  );
+  await test.cleanup();
+});
