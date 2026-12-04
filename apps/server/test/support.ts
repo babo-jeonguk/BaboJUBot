@@ -17,6 +17,8 @@ import {
 import {
   acquireTestDatabase,
   createTestDatabase,
+  embeddedStartWaitMs,
+  ephemeralClusterWaitMs,
   testDatabaseReleaseMs,
   testDatabaseStartMs,
   testRunFolder,
@@ -109,6 +111,29 @@ export const workspacePreparationMs = 10_000;
  * 불러오기. 자식 서버를 띄우는 시험(recovery의 crash 서버, chaos 장면 서버)이 함께 쓴다.
  */
 export const nodeLoadMs = 15_000;
+/**
+ * 마이그레이션 몫. 셀 수 없음: 제품은 DB를 열 때 마이그레이션을 시한 없이 돌린다. 덮는 것: 이미 마이그레이션된 DB의 확인(같은 컴퓨터
+ * 연결이라 곧 끝난다).
+ */
+export const migrationAllowanceMs = 30_000;
+/**
+ * 제품 진입점(main.ts)이나 fixture를 돌리는 자식 서버가 시작 줄을 내기까지의 상한(보고하는 시한). 정상 길은 자식 node 불러오기
+ * (`nodeLoadMs`), 그 자식이 여는 DB(`database`), 마이그레이션(`migrationAllowanceMs`), 서버 시작(`serverStartMs`)이다. 여는 DB는 외부
+ * Postgres(연결뿐), 임시 내장 DB(임시 cluster 얻기와 내장 Postgres 시작), 제품 폴더의 영구 내장 DB(내장 Postgres 시작) 가운데 하나다.
+ * 어느 DB를 여는지 자식의 설정으로 정해지는 자리(main.ts `openConfiguredDatabase`)는 그 설정을 시험이 다시 해석하지 않고 가장 긴 쪽
+ * (`"ephemeral"`)으로 센다: 정상 길을 모두 덮고, 늦어지는 것은 실패의 보고뿐이다.
+ */
+export const childServerReadyMs = (
+  database: "external" | "ephemeral" | "persistent"
+) =>
+  nodeLoadMs +
+  {
+    external: 0,
+    ephemeral: ephemeralClusterWaitMs + embeddedStartWaitMs,
+    persistent: embeddedStartWaitMs,
+  }[database] +
+  migrationAllowanceMs +
+  serverStartMs;
 /**
  * 시험 서버 하나(`serveTest`)를 띄워 넘기기까지의 러너 시한 몫(보고 없이 끊는 시한): 시험 DB 열기, 작업 폴더 만들기, 서버 시작, 준비
  * 확인의 보고하는 시한 합과 여유. 이것을 쓰는 시험의 러너 시한은 여기에 그 본문의 보고하는 시한을 더한다.

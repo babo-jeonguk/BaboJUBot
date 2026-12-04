@@ -63,7 +63,7 @@ import {
   testRunFolder,
 } from "@babojubot/db/testing";
 import { recordRecoveryMs } from "@babojubot/runtime/testing";
-import { nodeLoadMs, serverStartMs } from "./support.ts";
+import { childServerReadyMs, migrationAllowanceMs } from "./support.ts";
 
 /** 이 파일의 시험 자원(폴더·lifelines·프로세스·장면 서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
@@ -89,24 +89,14 @@ const confirmHomePostgresEnded = (home) => {
 };
 
 /**
- * 마이그레이션 몫. 셀 수 없음: 제품은 DB를 열 때 마이그레이션을 시한 없이 돌린다. 덮는 것: 이미 마이그레이션된 DB의 확인(같은 컴퓨터
- * 연결이라 곧 끝난다).
- */
-const migrationAllowanceMs = 30_000;
-
-/**
  * harness가 들일 수 없는 시험 상한(이름 합). 장면 서버 하나의 준비는 자식 node 불러오기, 임시 cluster 얻기, 내장 Postgres 시작,
  * 마이그레이션, 서버 시작이고, 남은 DB 다시 열기는 영구 DB(시작·마이그레이션·닫기)와 임시 DB(cluster 얻기·시작·마이그레이션·닫기) 중 긴
  * 쪽이다. 기록 하나의 복구는 runtime 시험 도움(`recordRecoveryMs`)이다. 러너 시한의 바깥 여유는 `outerMarginMs`다.
  */
 const chaosBounds = {
   prepareMs: preparingProcessMs,
-  serverReadyMs:
-    nodeLoadMs +
-    ephemeralClusterWaitMs +
-    embeddedStartWaitMs +
-    migrationAllowanceMs +
-    serverStartMs,
+  // 장면 서버는 임시 DB와 영구 DB를 모두 쓴다. 장면마다 가르지 않고 가장 긴 쪽(임시 DB)으로 센다.
+  serverReadyMs: childServerReadyMs("ephemeral"),
   treeStopMs,
   databaseReopenMs: Math.max(
     embeddedStartWaitMs + migrationAllowanceMs + embeddedReleaseMs(true),

@@ -20,7 +20,16 @@ import { beforeEach, expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPostmaster } from "./postmaster.ts";
-import { eventuallyMs, pollUntil, serverCalls } from "./support.ts";
+import { embeddedStartWaitMs } from "@babojubot/db/testing";
+import { defaultShutdownDeadlineMs } from "../src/shutdown-budget.ts";
+import {
+  childServerReadyMs,
+  eventuallyMs,
+  migrationAllowanceMs,
+  nodeLoadMs,
+  pollUntil,
+  serverCalls,
+} from "./support.ts";
 import { psField } from "@babojubot/process";
 import {
   outerMarginMs,
@@ -51,9 +60,20 @@ const fakeDocker = fileURLToPath(
 const failDatabaseClose = fileURLToPath(
   new URL("./fixtures/fail-database-close.ts", import.meta.url)
 );
-const readyTimeoutMs = 45_000;
-// 종료 신호 뒤 서버가 끝나기까지. 서버의 기본 종료 시한(30초)보다 길게 둔다.
-const shutdownWaitMs = 35_000;
+/**
+ * 자식 서버(제품 main.ts)가 시작 줄을 내기까지. 자식이 여는 DB는 시험이 준 설정으로 main.ts가 고르므로, 그 설정을 다시 해석하지 않고 가장
+ * 긴 쪽(임시 내장 DB)으로 센다(`childServerReadyMs`): 정상 길을 모두 덮고, 늦어지는 것은 실패의 보고뿐이다.
+ */
+const childReadyMs = childServerReadyMs("ephemeral");
+/** 자식이 제품 폴더의 내장 Postgres를 시작하는 것(postmaster.pid, `home/postgres` 폴더)을 보기까지: 자식 node 불러오기와 내장 Postgres 시작. */
+const embeddedStartObservedMs = nodeLoadMs + embeddedStartWaitMs;
+// 종료 신호·멈춤 요청 뒤 서버가 끝나기까지. 서버는 요청을 받는 즉시 종료 시한(기본 30초)을 걸어 남은 시작·정리가 길어도 그 안에 끝난다.
+const shutdownWaitMs = defaultShutdownDeadlineMs + outerMarginMs;
+/**
+ * 멈춤 요청 없이 시작에 실패한 서버가 스스로 끝나기까지(종료 시한이 걸리지 않는다). 자식 node 불러오기, 외부 DB 마이그레이션, 듣기 실패
+ * 뒤 DB 닫기(서버의 종료 몫 안)다.
+ */
+const failedStartExitMs = nodeLoadMs + migrationAllowanceMs + shutdownWaitMs;
 // SIGKILL 뒤 종료가 보고되기까지. 시험 본문이 서버를 끌 때 그 끝(종료·출력 닫힘·그룹 비움)이 나눠 쓰는 기한이다. 정리가 끌 때는 소유자가
 // 그 놓기에 주는 기한을 나눠 쓴다.
 const killWaitMs = 10_000;
@@ -107,52 +127,64 @@ beforeEach(async () => {
   external = await acquireTestDatabase(owner);
 });
 
-it("starts against an external Postgres URL and leaves that Postgres running on shutdown", async () => {
-  // 서버를 끈 뒤에 외부 DB가 남았는지 본다. 본문이 먼저 실패하면 소유자의 정리가 서버를 끈다.
-  const child = startMain({ DATABASE_URL: external.url });
-  await child.ready();
-  expect(child.stdoutText()).toContain("external Postgres");
-  const url = child.stdoutText().match(/BaboJUBot server on (\S+)/)![1]!;
+it(
+  "starts against an external Postgres URL and leaves that Postgres running on shutdown",
+  async () => {
+    // 서버를 끈 뒤에 외부 DB가 남았는지 본다. 본문이 먼저 실패하면 소유자의 정리가 서버를 끈다.
+    const child = startMain({ DATABASE_URL: external.url });
+    await child.ready();
+    expect(child.stdoutText()).toContain("external Postgres");
+    const url = child.stdoutText().match(/BaboJUBot server on (\S+)/)![1]!;
 
-  const res = await serverCalls(owner, () => url).request(
-    "POST",
-    "/api/organizations",
-    { name: "외부 DB 조직", goal: "외부 DB 목표" }
-  );
-  expect(res.status).toBe(201);
-  await child.stop();
+    const res = await serverCalls(owner, () => url).request(
+      "POST",
+      "/api/organizations",
+      { name: "외부 DB 조직", goal: "외부 DB 목표" }
+    );
+    expect(res.status).toBe(201);
+    await child.stop();
 
-  // The server only owned its connections: the external database still answers.
-  expect((await listOrganizations(external.db)).map((o) => o.name)).toContain(
-    "외부 DB 조직"
-  );
-});
+    // The server only owned its connections: the external database still answers.
+    expect((await listOrganizations(external.db)).map((o) => o.name)).toContain(
+      "외부 DB 조직"
+    );
+  },
+  childReadyMs + eventuallyMs + killWaitMs + outerMarginMs
+);
 
 // 부모 셸의 서버 설정(BABOJUBOT_*)은 이 파일의 서버 시험에 새지 않는다. 시험이 고르지 않은 설정이 고장 나 있어도
 // 서버는 그 설정과 무관하게 뜬다. 고장 난 모델 목적지 설정으로 확인한다(서버가 시작할 때 JSON으로 읽는다).
-it("ignores the parent's server settings that the test did not choose", async () => {
-  // 되돌리기는 바꾸기 전에 맡긴다. 먼저 맡겨 서버의 끝 뒤에 돈다.
-  owner.own(async () => {
-    vi.unstubAllEnvs();
-  }, "the stubbed server settings");
-  vi.stubEnv("BABOJUBOT_MODEL_DESTINATIONS", "not json");
-  const child = startMain({ DATABASE_URL: external.url });
-  await child.ready();
-});
+it(
+  "ignores the parent's server settings that the test did not choose",
+  async () => {
+    // 되돌리기는 바꾸기 전에 맡긴다. 먼저 맡겨 서버의 끝 뒤에 돈다.
+    owner.own(async () => {
+      vi.unstubAllEnvs();
+    }, "the stubbed server settings");
+    vi.stubEnv("BABOJUBOT_MODEL_DESTINATIONS", "not json");
+    const child = startMain({ DATABASE_URL: external.url });
+    await child.ready();
+  },
+  childReadyMs + outerMarginMs
+);
 
 // 서버 시작은 지난 실행이 남긴 컨테이너 가운데 이 제품 폴더의 것(주인 표식)만 골라 지운다. 같은 Docker를 쓰는 다른 제품 폴더의
 // 컨테이너는 건드리지 않는다. 가짜 docker가 받은 명령을 그대로 본다. 시작 정리는 듣기 전에 끝나므로 시작 줄 뒤에는 기록이 다 있다.
 // Windows는 격리 실행이 컨테이너를 띄우지 않아 그 정리가 Docker를 부르지 않는다(isolation.ts `removeOrphans`).
-it("lists only this product folder's leftover containers at startup", async () => {
-  const child = startMain({ DATABASE_URL: external.url });
-  await child.ready();
-  const label = containerOwner(path.resolve(child.home));
-  expect(child.dockerCalls()).toEqual(
-    process.platform === "win32"
-      ? []
-      : [["ps", "-aq", "--filter", `label=babojubot.owner=${label}`]]
-  );
-});
+it(
+  "lists only this product folder's leftover containers at startup",
+  async () => {
+    const child = startMain({ DATABASE_URL: external.url });
+    await child.ready();
+    const label = containerOwner(path.resolve(child.home));
+    expect(child.dockerCalls()).toEqual(
+      process.platform === "win32"
+        ? []
+        : [["ps", "-aq", "--filter", `label=babojubot.owner=${label}`]]
+    );
+  },
+  childReadyMs + outerMarginMs
+);
 
 // 종료 신호는 서버 진입점 하나가 받아, 서버 정리를 끝낸 뒤 DB를 닫고 성공으로 끝난다.
 // 라이브러리가 같은 신호로 먼저 프로세스를 끝내면 서버 정리가 잘리고 종료 코드가 128+신호 번호가 된다.
@@ -166,7 +198,7 @@ posix.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
     expect(code, child.stderrText()).toBe(0);
     expect(child.stderrText()).toBe("");
   },
-  readyTimeoutMs + shutdownWaitMs + outerMarginMs
+  childReadyMs + shutdownWaitMs + outerMarginMs
 );
 
 // 터미널의 Ctrl+C와 창 닫힘은 서버와 같은 프로세스 그룹 전체에 간다. 내장 Postgres가 그 신호로 따로 멈추면
@@ -188,7 +220,7 @@ posix.each(["SIGINT", "SIGHUP"] as const)(
     expect(code, child.stderrText()).toBe(0);
     expect(child.stderrText()).toBe("");
   },
-  readyTimeoutMs + psWaitMs + shutdownWaitMs + outerMarginMs
+  childReadyMs + psWaitMs + shutdownWaitMs + outerMarginMs
 );
 
 // 시작하는 동안 온 멈춤 요청에도 서버가 띄운 내장 Postgres를 멈추고 끝난다. 남으면 다음 시작이 그 폴더를 못 쓴다.
@@ -207,7 +239,7 @@ it.each(stopRequests)(
       child,
       pidFile,
       {
-        timeoutMs: readyTimeoutMs,
+        timeoutMs: embeddedStartObservedMs,
         observe: observePostgres,
       }
     ));
@@ -218,7 +250,7 @@ it.each(stopRequests)(
     await expectGone(postgres);
     expect(existsSync(pidFile)).toBe(false);
   },
-  readyTimeoutMs +
+  embeddedStartObservedMs +
     psWaitMs +
     shutdownWaitMs +
     goneMs(goneWaitMs) +
@@ -259,7 +291,7 @@ it.each(stopRequests)(
     ]);
     postgresEnded.seen = true;
   },
-  readyTimeoutMs + shutdownWaitMs + killWaitMs + outerMarginMs
+  embeddedStartObservedMs + shutdownWaitMs + killWaitMs + outerMarginMs
 );
 
 // HTTP 서버가 시작하지 못하면 그 오류로 실패한다. 뒤이어 DB를 닫다 난 오류는 원래 오류를 덮지 않고 따로 남는다.
@@ -284,7 +316,7 @@ it(
       },
       { preload: failDatabaseClose }
     );
-    const { code } = await waitExit(child, shutdownWaitMs);
+    const { code } = await waitExit(child, failedStartExitMs);
     expect(code, child.stderrText()).toBe(1);
     expect(child.stderrText()).toContain("EADDRINUSE");
     // 닫기 실패는 오류 문구 대신 원인 코드로 따로 남는다. 주입한 실패는 code가 없는 Error다.
@@ -299,7 +331,7 @@ it(
       "injected: closing the database failed"
     );
   },
-  listenerListenMs + shutdownWaitMs + outerMarginMs
+  listenerListenMs + failedStartExitMs + outerMarginMs
 );
 
 // 정리가 멈추면 정해진 시한(BABOJUBOT_SHUTDOWN_TIMEOUT_MS)에 실패로 끝난다. 서버를 감싼 실행기(Playwright·Docker·
@@ -336,7 +368,7 @@ posix.each(posixStopRequests)(
     expect(signalPostgres(postgres, "SIGCONT")).toBe(true);
     await expectGone(postgres, resumedGoneWaitMs);
   },
-  readyTimeoutMs +
+  childReadyMs +
     3 * psWaitMs +
     shutdownWaitMs +
     goneMs(resumedGoneWaitMs) +
@@ -364,7 +396,7 @@ it(
     await expectGone(postgres);
     expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
   },
-  readyTimeoutMs +
+  childReadyMs +
     2 * psWaitMs +
     shutdownWaitMs +
     goneMs(goneWaitMs) +
@@ -391,11 +423,7 @@ it(
     await expectGone(postgres);
     expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
   },
-  readyTimeoutMs +
-    psWaitMs +
-    shutdownWaitMs +
-    goneMs(goneWaitMs) +
-    outerMarginMs
+  childReadyMs + psWaitMs + shutdownWaitMs + goneMs(goneWaitMs) + outerMarginMs
 );
 
 // 멈춤 요청이 겹쳐도(같은 메시지 여러 번, 신호와 메시지) 정리는 한 번이다. 두 번 닫으면 DB 연결 닫기가 오류를 낸다.
@@ -412,7 +440,7 @@ it(
     expect(code, child.stderrText()).toBe(0);
     expect(child.stderrText()).toBe("");
   },
-  readyTimeoutMs + shutdownWaitMs + outerMarginMs
+  childReadyMs + shutdownWaitMs + outerMarginMs
 );
 
 // 멈춤 메시지가 아닌 메시지로는 멈추지 않는다. 어떤 메시지가 요청인지는 단위 시험(src/stop-request.test.ts)이 정하고,
@@ -442,7 +470,7 @@ it(
     const { code } = await waitExit(child, shutdownWaitMs);
     expect(code, child.stderrText()).toBe(0);
   },
-  readyTimeoutMs +
+  childReadyMs +
     notStopMessages.length * messageSendMs +
     eventuallyMs +
     shutdownWaitMs +
@@ -659,11 +687,11 @@ function waitForReady(
         finish(() =>
           reject(
             new Error(
-              `server did not become ready in ${readyTimeoutMs}ms: stdout=${JSON.stringify(stdout())} stderr=${JSON.stringify(stderr())}`
+              `server did not become ready in ${childReadyMs}ms: stdout=${JSON.stringify(stdout())} stderr=${JSON.stringify(stderr())}`
             )
           )
         ),
-      readyTimeoutMs
+      childReadyMs
     );
     child.stdout!.on("data", onData);
     child.once("exit", onExit);
@@ -729,10 +757,10 @@ async function waitForPath(child: MainProcess, target: string) {
       return undefined;
     },
     {
-      timeoutMs: readyTimeoutMs,
+      timeoutMs: embeddedStartObservedMs,
       intervalMs: 10,
       timedOut: () =>
-        `${target} did not appear in ${readyTimeoutMs}ms: ${child.stderrText()}`,
+        `${target} did not appear in ${embeddedStartObservedMs}ms: ${child.stderrText()}`,
     }
   );
 }

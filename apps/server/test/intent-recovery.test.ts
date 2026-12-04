@@ -1254,7 +1254,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
               reason: "inconsistent_record",
             }
           ),
-        { timeout: 10_000, interval: 100 }
+        { timeout: eventuallyMs, interval: 100 }
       );
       await current().drain();
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
@@ -1297,7 +1297,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
               reason: "inconsistent_record",
             }
           ),
-        { timeout: 10_000, interval: 100 }
+        { timeout: eventuallyMs, interval: 100 }
       );
       await current().drain();
       // 확인하지 못한 정산을 성공으로 세지 않으므로 모델은 불리지 않는다.
@@ -1327,7 +1327,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
               reason: "inconsistent_record",
             }
           ),
-        { timeout: 10_000, interval: 100 }
+        { timeout: eventuallyMs, interval: 100 }
       );
       await current().drain();
       // 다시 읽지 못한 사유를 앞서 읽은 값으로 대신하지 않으므로 모델은 불리지 않는다.
@@ -1587,8 +1587,9 @@ describe("recovery delivery confirmed by the provider's session and counted acro
           api.sendTool(held.access.token, "/tasks", body, "k-stage-race")
         );
         try {
+          // 재전송 요청 하나의 앞부분(기존 의도 조회 뒤 잠금에 닿기)이라 서버 작업 하나의 상한으로 기다린다.
           await vi.waitFor(async () => expect(await lockWaiters(db)).toBe(1), {
-            timeout: 10_000,
+            timeout: eventuallyMs,
             interval: 20,
           });
         } catch (waitFailure) {
@@ -1983,7 +1984,7 @@ describe("file artifact preparation outside the locks and its settlement through
               expect(
                 (await api.run(org.id, held.identity.runId)).status
               ).not.toBe("running"),
-            { timeout: 10_000, interval: 20 }
+            { timeout: eventuallyMs, interval: 20 }
           );
           break;
         }

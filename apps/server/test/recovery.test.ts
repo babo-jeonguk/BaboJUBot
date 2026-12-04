@@ -44,13 +44,13 @@ import {
 } from "./scenarios.ts";
 import {
   acquireServer,
+  childServerReadyMs,
   eventuallyMs,
   openEventStream,
   pollUntil,
   serverStartMs,
   serverStopMs,
   serverTestMs,
-  nodeLoadMs,
   serveTest,
   serverCalls,
   type ServerStart,
@@ -95,8 +95,8 @@ const recoveryTestMs = (starts: number, steps: number) =>
   steps * eventuallyMs +
   outerMarginMs;
 
-/** 자식 서버의 시작 줄을 기다리는 상한: fixture 불러오기(`nodeLoadMs`)와 서버 시작(`serverStartMs`, 실행기 준비 포함). */
-const crashReadyMs = nodeLoadMs + serverStartMs;
+/** 자식 서버의 시작 줄을 기다리는 상한. fixture는 시험이 준 외부 DB를 스스로 열고 마이그레이션한 뒤 서버를 띄운다(crash-server.ts). */
+const crashReadyMs = childServerReadyMs("external");
 /**
  * 멈출 쓰기가 commit되기를 기다리는 상한. 셀 수 없음: 제품의 쓰기에는 시한이 없다(트랜잭션 하나). 덮는 것: 시험 파일들이 함께 쓰는 시험
  * cluster 부하에서 트랜잭션 하나의 정상 길.
