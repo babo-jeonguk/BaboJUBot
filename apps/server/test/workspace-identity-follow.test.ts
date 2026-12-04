@@ -70,6 +70,13 @@ async function organization() {
     opens.watched = undefined;
   }, "turning the open record off");
   opens.watched = opened;
+  // 조직 폴더 준비 하나를 소유자에 등록한 뒤 시작한다(스스로 끝나는 획득, 정리가 그 끝을 확인한다).
+  const preparing = () =>
+    owner.acquire(
+      () => new Workspaces(root, database.db).ensure(org.id),
+      "ends by itself",
+      "preparing the organization folder"
+    );
   return {
     id: org.id,
     root,
@@ -77,19 +84,20 @@ async function organization() {
     /** 서버가 이 표식을 연 열기의 flags(겹친 것은 하나로). */
     openFlags: () => [...new Set(opened.flags)],
     // 준비는 소유자에 등록한 뒤 시작하고 소유자의 `within`으로 상한 안에서 기다린다. 시한으로 기다림이 끝나도 정리가 그 준비의 끝을
-    // 확인한 뒤 DB를 닫고 폴더를 지우고, 그 뒤에 준비가 실패하면 그 원인으로 정리가 실패한다.
-    ensure: () => {
-      const preparing = owner.acquire(
-        () => new Workspaces(root, database.db).ensure(org.id),
-        "ends by itself",
-        "preparing the organization folder"
-      );
-      return owner.within(
-        preparing,
+    // 확인한 뒤 DB를 닫고 폴더를 지운다. 준비가 거절하면 정리가 그 원인으로 실패한다.
+    ensure: () =>
+      owner.within(
+        preparing(),
         workspacePreparationMs,
         "preparing the organization folder did not finish"
-      );
-    },
+      ),
+    // 시험이 기대한 준비의 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받은 거절은 정리가 다시 알리지 않는다).
+    refusal: () =>
+      owner.rejection(
+        preparing(),
+        workspacePreparationMs,
+        "preparing the organization folder did not fail"
+      ),
   };
 }
 
@@ -112,7 +120,9 @@ describe.skipIf(process.platform === "win32")(
       const elsewhere = path.join(org.root, "elsewhere.json");
       await writeFile(elsewhere, markOf(org.id));
       await symlink(elsewhere, org.marker);
-      await expect(org.ensure()).rejects.toThrow(/표식이 이 조직과 다릅니다/);
+      expect(await org.refusal()).toMatchObject({
+        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+      });
       expect(org.openFlags()).toEqual([readOnly]);
     });
 
@@ -121,7 +131,9 @@ describe.skipIf(process.platform === "win32")(
       const org = await organization();
       const missing = path.join(org.root, "missing.json");
       await symlink(missing, org.marker);
-      await expect(org.ensure()).rejects.toThrow(/표식이 이 조직과 다릅니다/);
+      expect(await org.refusal()).toMatchObject({
+        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+      });
       expect(await readlink(org.marker)).toBe(missing);
       expect(org.openFlags()).toEqual([readOnly]);
     });
@@ -132,7 +144,9 @@ describe.skipIf(process.platform === "win32")(
       await org.ensure();
       await rm(org.marker);
       await symlink(path.join(org.root, "missing.json"), org.marker);
-      await expect(org.ensure()).rejects.toThrow(/표식이 이 조직과 다릅니다/);
+      expect(await org.refusal()).toMatchObject({
+        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+      });
       expect(org.openFlags()).toEqual([readOnly]);
     });
   }

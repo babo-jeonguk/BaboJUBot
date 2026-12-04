@@ -206,8 +206,9 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
       const logs = logged();
       // 호출을 소유자에 등록한 뒤 무장의 문맥에서 시작한다. 정리는 무장을 끝내고, 이 호출과 그 안의 폴더 만들기가 끝난 것을 확인한 뒤
       // 만든 폴더를 지운다(같은 사슬).
-      await expect(
-        owner.within(
+      // 기대한 거절은 소유자의 `rejection`으로 받는다(받은 거절은 정리가 다시 알리지 않는다).
+      expect(
+        await owner.rejection(
           owner.acquire(
             () => madeCalls.run(arming, () => ephemeralCluster(), owner),
             { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
@@ -215,9 +216,9 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
             { startMs: ephemeralClusterWaitMs }
           ),
           ephemeralClusterWaitMs,
-          "a temporary cluster creation that should fail was not made"
+          "a temporary cluster creation that should fail did not fail"
         )
-      ).rejects.toBe(ownerError);
+      ).toBe(ownerError);
       // 그 호출이 만든 폴더 하나에서 두 실패가 났다: 주인 기록 폴더 만들기, 그다음 그 폴더 지우기.
       expect(arming.made).toHaveLength(1);
       const [made] = arming.made;

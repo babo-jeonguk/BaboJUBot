@@ -563,7 +563,11 @@ describe("acquireListener", () => {
         "the second listener"
       )
     ).rejects.toMatchObject({ code: "EADDRINUSE" });
-    await folders.cleanup();
+    // 도움이 안에서 기다려 돌려준 거절은 본문이 받아도 정리가 원인과 함께 다시 알린다(소유자는 본문이 받았는지 알 수 없다).
+    await expect(folders.cleanup()).rejects.toMatchObject({
+      message: "the second listener failed",
+      cause: { code: "EADDRINUSE" },
+    });
     expect(second.closes).toBe(0);
     expect(held.listening).toBe(false);
   });
@@ -594,7 +598,7 @@ describe("acquireListener", () => {
     server.open();
     // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
     await expect(folders.cleanup()).rejects.toMatchObject({
-      message: "the late listener failed after the wait for it timed out",
+      message: "the late listener failed",
       cause: { code: "EADDRINUSE" },
     });
     expect(held.listening).toBe(false);
@@ -892,6 +896,11 @@ describe("acquireRun", () => {
       )
     );
   /** 취소될 때까지 끝나지 않고, 취소된 뒤 다음 차례에 끝을 확인하지 못했다고 거절하는 실행(트리를 끄지 못한 트리 실행과 같다). */
+  // 실행의 거절을 소유자의 시작 판정이 끝을 확인하지 못한 것으로 정한 정리 실패: 실행의 실패와 판정이 든 까닭을 함께 원인으로 둔다.
+  const unconfirmedRun = (failure: Error, judged: string) => ({
+    message: "the run did not confirm its end after its start failed",
+    cause: { errors: [failure, { message: judged }] },
+  });
   const unconfirmedWhenCancelled = (failure: Error) => (signal: AbortSignal) =>
     new Promise<never>((_, reject) =>
       signal.addEventListener(
@@ -923,10 +932,9 @@ describe("acquireRun", () => {
     const run = awaitedLater(
       acquireRun(folders, unconfirmedWhenCancelled(failure), "the run")
     );
-    await expect(folders.cleanup()).rejects.toMatchObject({
-      message: "the run did not confirm its end",
-      cause: failure,
-    });
+    await expect(folders.cleanup()).rejects.toMatchObject(
+      unconfirmedRun(failure, "the run has no step that confirms its end")
+    );
     // 시험 소유자가 남긴 폴더는 그 정리 결과를 받은 뒤에 파일 소유자가 넘겨받는다(러너의 정리 차례에 기대지 않는다).
     programs.adopt(root);
     expect(existsSync(root)).toBe(true);
@@ -946,10 +954,9 @@ describe("acquireRun", () => {
         "the run"
       )
     ).rejects.toBe(failure);
-    await expect(folders.cleanup()).rejects.toMatchObject({
-      message: "the run did not confirm its end",
-      cause: failure,
-    });
+    await expect(folders.cleanup()).rejects.toMatchObject(
+      unconfirmedRun(failure, "the run has no step that confirms its end")
+    );
     programs.adopt(root);
     expect(existsSync(root)).toBe(true);
   });
@@ -992,10 +999,12 @@ describe("acquireRun", () => {
         },
       })
     );
-    await expect(folders.cleanup()).rejects.toMatchObject({
-      message: "the run did not confirm its end",
-      cause: failure,
-    });
+    await expect(folders.cleanup()).rejects.toMatchObject(
+      unconfirmedRun(
+        failure,
+        "the run failed after its owner closed, so the step that confirms its end does not decide it"
+      )
+    );
     programs.adopt(root);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
     expect(existsSync(root)).toBe(true);
@@ -1005,6 +1014,7 @@ describe("acquireRun", () => {
   it("keeps the folders and reports the failure when the step that confirms the run's end fails", async () => {
     const folders = drivenTestFolders();
     const root = await folders.make("acquire-run-");
+    const unended = new Error("the holder's program did not end");
     const run = acquireRun(
       folders,
       async () => {
@@ -1013,14 +1023,13 @@ describe("acquireRun", () => {
       "the run",
       {
         endConfirmedBy: async () => {
-          throw new Error("the holder's program did not end");
+          throw unended;
         },
       }
     );
     await expect(run).rejects.toThrow("the run could not confirm its end");
-    await expect(folders.cleanup()).rejects.toThrow(
-      "the holder's program did not end"
-    );
+    // 정리의 실패는 그 단계의 실패 하나다: 본문이 받은 실행의 거절은 그 단계가 끝을 정하므로 따로 알리지 않는다(판정이 맡는다).
+    await expect(folders.cleanup()).rejects.toBe(unended);
     programs.adopt(root);
     expect(existsSync(root)).toBe(true);
   });
@@ -1050,7 +1059,7 @@ describe("acquireRun", () => {
       acquireRun(folders, () => finish.promise, "the run")
     );
     await expect(folders.cleanup()).rejects.toThrow(
-      "judging the end of the run did not stop within 50 ms (the run to end)"
+      "the acquisition of the run did not end within 50 ms"
     );
     programs.adopt(root);
     expect(existsSync(root)).toBe(true);
@@ -1083,11 +1092,12 @@ describe("acquireRun", () => {
     const failure = new Error("the run could not confirm its end");
     fail(failure);
     await expect(run).rejects.toBe(failure);
-    // 늦은 실패는 판정의 실패(끝을 확인하지 못함)를 원인으로, 그 원인은 실행의 실패를 원인으로 단다.
+    // 판정은 확인을 포기한 뒤의 거절을 판정할 수 없다: 소유자의 늦은 실패 자리가 실행의 실패를 원인으로 한 번 알린다.
     expect(late).toHaveLength(1);
-    const judged = late[0]!.cause as Error;
-    expect(judged.message).toBe("the run did not confirm its end");
-    expect(judged.cause).toBe(failure);
+    expect(late[0]).toMatchObject({
+      message: "the run failed after the cleanup stopped waiting for it",
+      cause: failure,
+    });
     expect(existsSync(root)).toBe(true);
   });
 

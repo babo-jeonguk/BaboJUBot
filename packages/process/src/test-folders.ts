@@ -8,6 +8,7 @@ import { removeFolderWithin } from "./test-cleanup.ts";
 import { within, withinDeadline, withinOn } from "./within-support.ts";
 import type {
   Acquire,
+  AcquiredRejection,
   AcquiredWithin,
   AcquireOptions,
   Acquiring,
@@ -19,6 +20,7 @@ import type { Deadline, Timers } from "./within-support.ts";
 
 export type {
   Acquire,
+  AcquiredRejection,
   AcquiredWithin,
   AcquireOptions,
   Acquiring,
@@ -119,8 +121,9 @@ function foldersConfirmingWith(
   /** 놓기의 끝. 놓기가 거절됐지만 그 판정(`failedRelease`)이 끝을 확인했으면 그 거절(`judged`)을 담는다: 본문이 청한 끝은 그것을 받는다. */
   type Ending = { judged: unknown } | undefined;
   /**
-   * 등록한 획득 하나. `outcome`은 획득이 끝난 때 선다(정리가 시한을 넘긴 뒤에 끝난 것은 놓지 않는다). `unreceived`는 부른 쪽의 상한
-   * (`within`)이 획득의 끝보다 먼저 끝났다는 표시다: 그 뒤의 획득 실패는 정리가 알린다.
+   * 등록한 획득 하나. `outcome`은 획득이 끝난 때 선다(정리가 시한을 넘긴 뒤에 끝난 것은 놓지 않는다). `received`는 시험이 그 획득의
+   * 거절을 받았다는 표시다: 기대한 거절을 `rejection`으로 받았거나, 시작이 동기로 던져 부른 쪽이 그 자리에서 받았다. 표시가 없는 획득의
+   * 거절은 정리가 알린다(기다림이 끝났다고 부른 쪽이 그 결과를 받은 것은 아니다).
    */
   type Entry = {
     acquiring: Promise<unknown>;
@@ -144,7 +147,7 @@ function foldersConfirmingWith(
     outcome?:
       | { acquired: true; value: unknown }
       | { acquired: false; failure: unknown };
-    unreceived?: true;
+    received?: true;
     /** 이 획득의 놓기 실행(한 번만). 시험이 중간에 끝을 청했으면(`end`) 그때 시작하고, 정리는 같은 실행의 결과를 받는다. */
     ending?: Promise<Ending>;
   };
@@ -277,6 +280,8 @@ function foldersConfirmingWith(
     try {
       started = rounds.run(owning, start);
     } catch (error) {
+      // 동기로 던진 시작은 부른 쪽이 그 자리에서 받는다(묶거나 버릴 Promise가 없다).
+      entry.received = true;
       acquired.reject(error);
       throw error;
     }
@@ -297,8 +302,10 @@ function foldersConfirmingWith(
     return started;
   }
   /**
-   * 획득(`acquired`)에서 이어진 기다림(`waited`, 없으면 획득 그 자체)을 상한 안에서 기다리고, 상한이 먼저 끝나면 그 획득을 표시한다.
-   * `waited`는 이 안의 도착 기다림(`arrivalWithin`)만 넘긴다: 공개 칸(`within`)은 획득 하나만 받는다(`AcquiredWithin`).
+   * 획득(`acquired`)에서 이어진 기다림(`waited`, 없으면 획득 그 자체)을 상한 안에서 기다린다. 이 소유자의 획득이 아니면 거절한다.
+   * `waited`는 이 안의 도착 기다림(`arrivalWithin`)만 넘긴다: 공개 칸(`within`)은 획득 하나만 받는다(`AcquiredWithin`). 기다림이
+   * 끝났는지는 표시하지 않는다: 끝난 기다림의 결과를 부른 쪽이 받았는지는 알 수 없어(race가 받지 않은 기다림, 본문이 실패해 버린
+   * 기다림), 거절로 끝난 획득은 정리가 늘 알린다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
    */
   function acquiredWithin<T, W = T>(
     acquired: Acquiring<T>,
@@ -306,30 +313,49 @@ function foldersConfirmingWith(
     failure: string,
     waited?: Promise<W>
   ): Promise<W> {
-    const entry = byStarted.get(acquired);
-    if (!entry)
-      return Promise.reject(
-        new TypeError(
-          `${failure}: the awaited promise is not an acquisition of these test folders`
-        )
-      );
-    // 기다림이 끝났는지는 그 기다림의 반응에서 동기로 선다(상한의 거절보다 먼저). 상한으로 끝났으면 획득의 끝을 받지 못한 것이다:
-    // 그 뒤의 획득 실패는 부른 쪽에 닿지 않으므로 정리가 알린다.
-    let ended = false;
+    if (!byStarted.has(acquired)) return notAcquisition(failure);
     // `waited`가 없으면 획득 그 자체를 기다린다(그때 `W`는 형의 기본값 `T`다).
-    const watched = (
-      waited ?? (acquired as Promise<unknown> as Promise<W>)
-    ).finally(() => {
-      ended = true;
-    });
-    return within(watched, ms, failure).catch((error: unknown) => {
-      if (!ended) entry.unreceived = true;
-      throw error;
+    return within(
+      waited ?? (acquired as Promise<unknown> as Promise<W>),
+      ms,
+      failure
+    );
+  }
+  /** 이 소유자의 획득이 아닌 Promise를 받은 기다림의 거절. */
+  const notAcquisition = (failure: string) =>
+    Promise.reject(
+      new TypeError(
+        `${failure}: the awaited promise is not an acquisition of these test folders`
+      )
+    );
+  /**
+   * 기대한 거절을 받는다(`AcquiredRejection`). 획득이 상한 안에 거절하면 그 이유로 이행하고 받았다고 표시한다. 표시는 상한 안에 받은
+   * 때만 한다: 상한이 먼저 끝난 뒤의 거절은 아무도 받지 않았으므로 정리가 알린다.
+   */
+  function acquiredRejection(
+    acquired: Acquiring<unknown>,
+    ms: number,
+    failure: string
+  ): Promise<unknown> {
+    const entry = byStarted.get(acquired);
+    if (!entry) return notAcquisition(failure);
+    return within(
+      acquired.then(
+        (value: unknown) => {
+          throw new Error(`${failure}: it was acquired`, { cause: value });
+        },
+        (reason: unknown) => ({ reason })
+      ),
+      ms,
+      failure
+    ).then(({ reason }) => {
+      entry.received = true;
+      return reason;
     });
   }
   /**
-   * 도착(`arrival`)을 상한 안에서 기다린다. `unless`의 일이 먼저 끝나면 그 끝으로 거절하고, 상한이 먼저 끝나면 그 일의 늦은 실패를 정리가
-   * 알린다(`acquiredWithin`의 표시).
+   * 도착(`arrival`)을 상한 안에서 기다린다. `unless`의 일이 먼저 끝나면 그 끝으로 거절한다. 그 일의 거절은 본문이 받았든 아니든 정리가
+   * 알린다(`acquiredWithin`과 같음).
    */
   const arrivalWithin = (
     arrival: Promise<void>,
@@ -393,12 +419,7 @@ function foldersConfirmingWith(
             throw new Error(
               `the acquisition of ${entry.what} ended without a recorded outcome`
             );
-          return {
-            entry,
-            confirmed: true as const,
-            outcome,
-            unreceived: entry.unreceived === true,
-          };
+          return { entry, confirmed: true as const, outcome };
         } catch (failure) {
           return { entry, confirmed: false as const, failure };
         }
@@ -416,15 +437,12 @@ function foldersConfirmingWith(
           "test resources being acquired did not end"
         )
       : undefined;
-    // 부른 쪽의 상한이 먼저 끝나 아무도 받지 못한 획득의 실패. 확인 안에 끝난 것은 정리의 실패로 알리고, 확인 시한 뒤에 끝나는 것은
-    // 그때 늦은 실패 자리로 드러낸다(부른 쪽이 받았는지는 그 실패가 난 때에 본다).
-    const unreceived = confirmed.flatMap(({ entry, outcome, unreceived }) =>
-      unreceived && !outcome.acquired
-        ? [
-            new Error(`${entry.what} failed after the wait for it timed out`, {
-              cause: outcome.failure,
-            }),
-          ]
+    // 거절로 끝난 획득의 실패. 기다림이 끝났다고 부른 쪽이 그 결과를 받은 것은 아니라서(race가 받지 않은 기다림, 본문이 실패해 버린
+    // 기다림) 시험이 받았다고 표시한 것(`received`)만 빼고 알린다. 판정이 있는 시작은 판정이 끝을 정한다. 확인 안에 끝난 것은 정리의
+    // 실패로 알리고, 확인 시한 뒤에 끝나는 것은 그때 늦은 실패 자리로 드러낸다. 본문도 같은 실패로 끝났으면 두 번 보인다(잃지 않는 쪽).
+    const failedAcquisitions = confirmed.flatMap(({ entry, outcome }) =>
+      !outcome.acquired && !entry.failedStart && !entry.received
+        ? [new Error(`${entry.what} failed`, { cause: outcome.failure })]
         : []
     );
     for (const confirmation of confirmations)
@@ -432,7 +450,7 @@ function foldersConfirmingWith(
         const { entry } = confirmation;
         entry.acquiring.catch((late: unknown) => {
           // 판정이 있는 시작은 확인을 포기한 뒤의 거절을 판정할 수 없다: 그 끝을 확인하지 못한 것이라 원인과 함께 알린다.
-          if (entry.unreceived || entry.failedStart)
+          if (!entry.received || entry.failedStart)
             lateFailure(
               new Error(
                 `${entry.what} failed after the cleanup stopped waiting for it`,
@@ -472,7 +490,7 @@ function foldersConfirmingWith(
     const failures = [
       ...endFailures,
       ...(unconfirmed === undefined ? [] : [unconfirmed]),
-      ...unreceived,
+      ...failedAcquisitions,
       ...(await attemptEach([...releases, ...judgements])),
     ];
     // 끝나지 않은 것이 있으면 확인 뒤 놓기도 폴더 지우기도 하지 않고 남긴다.
@@ -524,11 +542,16 @@ function foldersConfirmingWith(
      */
     acquire: acquire satisfies Acquire,
     /**
-     * 이 소유자가 얻는 중인 획득을 상한 안에서 기다린다(`AcquiredWithin`). 상한이 먼저 끝나면 그 이유로 거절하고, 그 뒤의 획득 실패는
-     * 정리가 원인과 함께 알린다. 획득을 상한으로 기다리는 곳은 `within` 대신 이것을 쓴다.
+     * 이 소유자가 얻는 중인 획득을 상한 안에서 기다린다(`AcquiredWithin`). 상한이 먼저 끝나면 그 이유로 거절한다. 획득이 거절로 끝나면
+     * 부른 쪽이 받았든 아니든 정리가 원인과 함께 알린다(거절을 기대하면 `rejection`으로 받는다). 획득을 상한으로 기다리는 곳은 `within`
+     * 대신 이것을 쓴다.
      */
     within: ((acquired, ms, failure) =>
       acquiredWithin(acquired, ms, failure)) satisfies AcquiredWithin,
+    /**
+     * 이 소유자가 얻는 중인 획득의 기대한 거절을 상한 안에서 받는다(`AcquiredRejection`). 받은 거절은 정리가 다시 알리지 않는다.
+     */
+    rejection: acquiredRejection satisfies AcquiredRejection,
     /**
      * 시험 중간에 획득 하나를 놓는다(포트 비우기, 닫힘 뒤의 동작 보기). `acquired`는 `acquire`가 돌려준 것(시작의 Promise나 동기로 얻은
      * 객체)이나 획득이 이행한 객체(듣는 서버 등)다. 얻기가 끝나기를 소유자의 상한 있는 기다림으로 확인한 뒤 놓기를 한 번 돌린다. 다시 불러도, 정리가 그 획득을 놓을 때도

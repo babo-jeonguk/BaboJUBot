@@ -77,9 +77,61 @@ it("owns the real work of a server step, so its failure after the limit reaches 
   ).rejects.toThrow("the held step did not end within 50 ms");
   held.open();
   await expect(driven.cleanup()).rejects.toMatchObject({
-    message: "the held step failed after the wait for it timed out",
+    message: "the held step failed",
     cause: failure,
   });
+});
+
+// 기대한 거절은 소유자의 획득에서만 받는다. 서버 작업(`ownedStep`)이 돌려준 것은 그 작업을 상한 안에서 기다린 결과라, 받으면 그
+// 기다림 자신의 거절(작업의 상한)이 갈 곳이 없다. 그래서 형이 막고 실행 중에도 거절하며, 작업의 거절은 정리가 알린다.
+it("takes an expected failure only from an acquisition, not from a server step's own wait", async () => {
+  const driven = drivenTestFolders();
+  const failure = new Error("the step was refused");
+  const step = ownedStep(driven, "the refused step", () =>
+    Promise.reject(failure)
+  );
+  await expect(
+    // @ts-expect-error -- 서버 작업이 돌려준 기다림은 획득이 아니다.
+    driven.rejection(step, eventuallyMs, "the step was not refused")
+  ).rejects.toThrow(
+    "the step was not refused: the awaited promise is not an acquisition of these test folders"
+  );
+  await expect(step).rejects.toBe(failure);
+  await expect(driven.cleanup()).rejects.toMatchObject({
+    message: "the refused step failed",
+    cause: failure,
+  });
+});
+
+// 서버 작업 여럿을 함께 기다리다 앞 작업의 거절로 본문이 나가도, 남은 작업이 제 상한 안에 거절한 원인은 정리가 알린다: 그 작업의
+// 기다림은 끝났지만 본문은 그 결과를 받지 않았다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
+it("reports the failure of a server step the body left when another step failed first", async () => {
+  const driven = drivenTestFolders();
+  const held = driven.gate();
+  const first = new Error("the first refusal");
+  const second = new Error("the second refusal");
+  await expect(
+    Promise.all([
+      ownedStep(driven, "the first step", () => Promise.reject(first)),
+      ownedStep(driven, "the second step", async () => {
+        await held.wait(new AbortController().signal);
+        throw second;
+      }),
+    ])
+  ).rejects.toBe(first);
+  held.open();
+  const cleaned = await driven.cleanup().then(
+    () => undefined,
+    (failure: unknown) => failure
+  );
+  expect(cleaned).toBeInstanceOf(AggregateError);
+  expect((cleaned as AggregateError).errors).toEqual([
+    expect.objectContaining({ message: "the first step failed", cause: first }),
+    expect.objectContaining({
+      message: "the second step failed",
+      cause: second,
+    }),
+  ]);
 });
 
 it(

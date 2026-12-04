@@ -55,6 +55,9 @@ function identityBlocked(action: string, file: string, error: unknown) {
   );
 }
 
+/** 파일 하나를 읽는 프로세스의 상한. 닿으면 그 트리를 끄고 끝난 것을 확인한 뒤 서버 쪽 문제로 던진다. */
+export const pinnedReadLimitMs = 30_000;
+
 /**
  * 고정한 폴더에서 파일 하나를 읽는 Node.js 프로세스(workspace-reader.ts)를 공용 실행으로 끝까지 돌린다. Node에는 폴더 핸들로 여는
  * 기능이 없어, 작업 폴더로 폴더를 붙드는 그 프로세스가 한 칸씩 확인하며 들어가 고정된 폴더 안에서 연다(자세한 것은 그 파일). 상한(30초)이나 출력 상한에 닿으면 그 트리를 끄고
@@ -67,7 +70,7 @@ async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
     cwd: start,
     // 서버의 실행 옵션(NODE_OPTIONS 등)을 넘기지 않는다. Windows는 시스템 폴더 위치만 있으면 된다.
     env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
-    limitMs: 30_000,
+    limitMs: pinnedReadLimitMs,
     maxOutputBytes: artifactFileMaxBytes + 64 * 1024,
     overflow: "stop",
   });

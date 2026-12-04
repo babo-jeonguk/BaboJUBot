@@ -13,8 +13,13 @@ import { keepAppending } from "./appending-writer.ts";
 import { featureGaps, filesBase, removeRetries } from "./files-volume.ts";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { WorkspaceIdentityError, Workspaces } from "../src/workspace.ts";
+import {
+  pinnedReadLimitMs,
+  WorkspaceIdentityError,
+  Workspaces,
+} from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
+import { eventuallyMs } from "./support.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
 
@@ -81,6 +86,16 @@ const read = (root: string, relative: string) =>
     "ends by itself",
     "a read of the data folder"
   );
+/**
+ * 읽기가 기대한 대로 거절하기를 소유자의 `rejection`으로 받는다(받은 거절은 정리가 다시 알리지 않는다). 상한은 읽는 프로세스의 제품
+ * 상한(`pinnedReadLimitMs`)에, 상한에서 끈 트리의 끝을 확인하는 몫(`eventuallyMs`)을 더한 것이다.
+ */
+const refusedRead = (root: string, relative: string) =>
+  folders.rejection(
+    read(root, relative),
+    pinnedReadLimitMs + eventuallyMs,
+    "the read did not fail"
+  );
 /** 받은 파일의 본문. 거부됐으면 실패한다. */
 const content = async (root: string, relative: string) => {
   const result = await read(root, relative);
@@ -142,7 +157,7 @@ withLinks.each(["shared", "."])(
       await removeFolder(path.dirname(shared));
       await symlink(path.dirname(other), path.dirname(shared));
     }
-    await expect(read(root, "secret.md")).rejects.toThrow(
+    expect(await refusedRead(root, "secret.md")).toBeInstanceOf(
       WorkspaceIdentityError
     );
   }
@@ -158,9 +173,11 @@ it("names both why the file reader was stopped and the signal that ended it", as
     ranAt: [] as string[],
   };
   tree.fault = fault;
-  await expect(read(root, "notes.md")).rejects.toThrow(
-    "file reader was stopped at its limit limit (signal SIGKILL)"
-  );
+  expect(await refusedRead(root, "notes.md")).toMatchObject({
+    message: expect.stringContaining(
+      "file reader was stopped at its limit limit (signal SIGKILL)"
+    ),
+  });
   expect(fault.ranAt).toEqual([fault.at]);
 });
 
@@ -176,7 +193,9 @@ it("refuses another organization's real folder moved to this organization's name
   await writeFile(path.join(other, "shared", "secret.md"), "다른 조직");
   await rename(mine, `${mine}-kept`);
   await rename(other, mine);
-  await expect(read(root, "secret.md")).rejects.toThrow(WorkspaceIdentityError);
+  expect(await refusedRead(root, "secret.md")).toBeInstanceOf(
+    WorkspaceIdentityError
+  );
 });
 
 it.each([
@@ -189,7 +208,9 @@ it.each([
   const marker = path.join(shared, "..", "workspace-identity.json");
   if (content === null) await rm(marker);
   else await writeFile(marker, content);
-  await expect(read(root, "a.md")).rejects.toThrow(WorkspaceIdentityError);
+  expect(await refusedRead(root, "a.md")).toBeInstanceOf(
+    WorkspaceIdentityError
+  );
 });
 
 withLinks("refuses a mark reached through a link", async () => {
@@ -202,7 +223,9 @@ withLinks("refuses a mark reached through a link", async () => {
   );
   await rm(marker);
   await symlink(path.join(root, "elsewhere.json"), marker);
-  await expect(read(root, "a.md")).rejects.toThrow(WorkspaceIdentityError);
+  expect(await refusedRead(root, "a.md")).toBeInstanceOf(
+    WorkspaceIdentityError
+  );
 });
 
 it("accepts a folder restored by copying, and a data folder that moved", async () => {

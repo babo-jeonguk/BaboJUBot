@@ -1376,8 +1376,9 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         }
         return real();
       };
-      // 두 호출은 소유자가 얻는다(스스로 끝나는 획득). 본문은 획득마다 소유자의 `within`으로 기다려 묶는다: 기다림마다 제 획득을
-      // 표시하므로, 상한이 먼저 끝난 뒤의 어느 호출 실패든 정리가 알린다. race가 받지 않은 호출은 뒤의 `Promise.all`이 다시 기다린다.
+      // 두 호출은 소유자가 얻는다(스스로 끝나는 획득). 본문은 획득마다 소유자의 `within`으로 기다려 묶는다. 어느 호출의 거절이든
+      // 본문이 어느 길로 나가든(단언·`rm` 실패, race의 거절) 정리가 원인과 함께 알린다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3). 뒤의
+      // `Promise.all`은 둘째 호출이 첫 호출과 같은 답을 받았는지 보는 단언이다.
       const calls = [1, 2].map(() =>
         api.sendTool(held.access.token, "/artifacts", input, "k-race")
       );

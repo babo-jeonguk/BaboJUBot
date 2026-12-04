@@ -59,6 +59,7 @@ import { lifelineHolder } from "@babojubot/process/test-cleanup";
 import {
   insideFolder,
   manualClock,
+  outerMarginMs,
   probeEnvironment,
   realPlace,
   within,
@@ -3397,6 +3398,10 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
   // 중계 닫기와 확인 컨테이너 지우기는 서로 독립인 정리다. 한쪽이 실패해도 다른 쪽을 하고, 실패는 확인의 실패로 드러난다
   // (#264 외부 리뷰 5회차 STD-4). 확인이 실패하면 관문은 격리 환경 없음으로 본다.
   it("still removes its container when the relay does not close, and fails the check", async () => {
+    // 확인 호출에 준 신호의 상한(제품은 이 신호로 확인을 멈춘다)과, 그 확인이 끝나기를 기다리는 상한. 끝은 연 중계를 닫은 뒤라 여유
+    // (`outerMarginMs`: 같은 프로세스 안 서버 닫기 몇 개, 셀 수 없음)를 더한다.
+    const probeSignalMs = 10_000;
+    const probeEndMs = probeSignalMs + outerMarginMs;
     const { environment, removals } = await cleanProbe();
     // 확인이 연 중계의 egress 서버 닫기가 실패를 알린다(서버는 실제로 닫힌다). 중계 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 이
     // 시험만의 경로로 고를 수 없으므로, 결함을 이 시험이 부른 확인 호출에 묶는다(`failingRelayClosesDuring`). 닫힘을 확인하지 못한
@@ -3407,13 +3412,14 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       () =>
         environment.probe(
           { blocked: [], forbidden: [] },
-          AbortSignal.timeout(10_000)
+          AbortSignal.timeout(probeSignalMs)
         )
     );
-    // 거절을 먼저 받는다. 남긴 폴더의 위치는 대역이 실패시킨 닫기 뒤에야 안다.
-    const failure = await probing.then(
-      () => undefined,
-      (error: unknown) => error
+    // 거절을 먼저 받는다(시험이 기대한 거절이라 소유자의 `rejection`으로 받는다). 남긴 폴더의 위치는 대역이 실패시킨 닫기 뒤에야 안다.
+    const failure = await folders.rejection(
+      probing,
+      probeEndMs,
+      "the check did not fail"
     );
     expect(failedAt.map((address) => path.basename(address))).toEqual([
       relaySockets.egress,
