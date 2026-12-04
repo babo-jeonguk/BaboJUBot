@@ -44,6 +44,7 @@ export {
 // 서버 시작은 `trialLimitMs`가 아니라 `preparingProcessMs`를 쓴다: 시험 실행이 시한을 넘기면 준비가 실행기를 끄고(`abandon`, supervisor.ts
 // `prepareSupervisor`) 그 끝을 확인한 뒤 답하며 서버는 정상으로 뜨므로, 그 대체 길도 정상 길이다(tree-limits-support.ts 정의).
 export { preparingProcessMs, treeStopMs } from "./tree-limits-support.ts";
+export { cleanupAnswerMs } from "./supervisor.ts";
 
 /**
  * A clock that moves only when the test says (#215). Limits on it measure only the step under test (starting a program takes

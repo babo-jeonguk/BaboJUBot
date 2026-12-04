@@ -241,6 +241,9 @@ export const ephemeralClusterWaitMs =
 export const embeddedTestTimeoutMs =
   2 * (embeddedStartWaitMs + embeddedReleaseMs(false)) + outerMarginMs;
 
+/** `confirmPostgresEnded` 하나를 기다리는 기한: `pg_ctl status`(제품 상한 `pgCtlQuickMs`)에 여유. */
+export const postgresEndConfirmMs = pgCtlQuickMs + outerMarginMs;
+
 /**
  * 내장 Postgres를 켠 시작·놓기가 거절됐을 때 그 끝을 다른 길로 확인하는 판정(`failedStart`·`failedRelease`의 몸, #270 PR 5b). 제품의
  * 확인(`isRunning`: 제품과 같은 패키지의 `pg_ctl`로 `pg_ctl status`)으로 `dataDir`에 Postgres가 돌지 않음을 본다. 돌면 끝을 확인하지

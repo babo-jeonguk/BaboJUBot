@@ -111,7 +111,7 @@ type Recorded = {
 };
 const nothingLeft: Recorded = { settle: async () => {} };
 /** 기록한 프로세스가 끝나기를 기다리는 상한. 살아 있는 실행기의 끄기(유예 2초, 마지막 확인 10초, 확인하지 못한 것 2초)보다 길다. */
-const recordedEndLimitMs = 20_000;
+export const recordedEndLimitMs = 20_000;
 /** `running`이 거짓이 될 때까지 상한 안에서 기다린다. 그래도 돌면 사람이 정리해야 한다고 던진다. */
 const untilEnded = (
   running: () => boolean,

@@ -76,6 +76,12 @@ export function supervisorProblem() {
 }
 
 /**
+ * 정리만 청한 실행기(`cleanThroughSupervisor`)의 답을 기다리는 상한. 그 실행기는 기본 유예(`stopGraceMs`, 실행기의 `DEFAULT_GRACE`)로
+ * 끄고 끄기의 답 상한(`supervisorStopLimitMs`) 안에 답한다.
+ */
+export const cleanupAnswerMs = stopGraceMs + supervisorStopLimitMs;
+
+/**
  * 재시작 복구(#268 PR 2): 실행 시도의 서버와 실행기가 함께 죽었으면, 그 실행 시도의 표식(`lease`)을 가진 프로그램과 기록한
  * 프로세스(`recorded`: 그 실행 시도의 실행기, 감독 실행기 전의 기록은 프로그램 대표)를 실행기로 찾아 끈다. 실행기는 프로그램을 띄우지
  * 않고 정리만 하고 답한다(`clean`). 신호는 표식이나 시작 시각을 확인한 바로 그 프로세스에만 간다(Linux는 프로세스 핸들, macOS는
@@ -116,8 +122,7 @@ export async function cleanThroughSupervisor({
     lease ?? "",
     { inherited: {}, clean: { since, recorded } }
   );
-  // 정리만 청한 실행기는 기본 유예(`stopGraceMs`, 실행기의 `DEFAULT_GRACE`)로 끈다.
-  await answered(stopGraceMs + supervisorStopLimitMs);
+  await answered(cleanupAnswerMs);
 }
 
 /** 프로그램을 실행기로 띄우는 방법. */
