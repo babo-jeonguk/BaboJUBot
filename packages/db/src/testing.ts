@@ -265,7 +265,7 @@ type EmbeddedAcquireOptions<T> = {
   };
   /**
    * 본문이 놓기 안에서 단계를 붙잡는 시간 — 놓기 기한에 더한다. `alsoConfirm.withinMs`와 같은 뜻의 묶음이다: 놓기 기한이 도는 동안의
-   * 본문 대기를 기한 안에 센다. 0 이상, 기본 0(더하지 않음).
+   * 본문 대기를 기한 안에 센다. 유한한 0 이상, 기본 0(더하지 않음). 무한은 타이머가 받지 못해 1 ms로 바뀌므로 거절한다.
    */
   heldMs?: number;
 };
@@ -275,8 +275,10 @@ function embeddedAcquireOptions<T>(
   { dataDir, persistent }: EmbeddedOptions,
   { failedStop, alsoConfirm, heldMs = 0 }: EmbeddedAcquireOptions<unknown>
 ) {
-  if (!(heldMs >= 0))
-    throw new RangeError(`heldMs must be 0 or more, got ${heldMs}`);
+  if (!Number.isFinite(heldMs) || heldMs < 0)
+    throw new RangeError(
+      `heldMs must be a finite number 0 or more, got ${heldMs}`
+    );
   const confirm = async (deadline: Deadline) => {
     await confirmPostgresEnded(dataDir, deadline);
     await alsoConfirm?.confirm(deadline);
