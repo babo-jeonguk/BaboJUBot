@@ -1,5 +1,4 @@
 import { mkdtemp } from "node:fs/promises";
-import { isDeepStrictEqual } from "node:util";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -114,96 +113,29 @@ export const servedReleaseMs =
   serverStopMs + 2 * testDatabaseReleaseMs + workspaceFolderMs;
 
 /** 시험이 띄운 서버(`startServer`의 결과)를 끄고 그 끝을 `serverStopMs` 안에서 기다린다. 넘기면 실패하고 끄기는 멈추지 않는다. */
-export const stopWithin = (server: { close(): Promise<void> }, what: string) =>
+const stopWithin = (server: { close(): Promise<void> }, what: string) =>
   within(server.close(), serverStopMs, `stopping ${what} did not finish`);
 
 /**
- * 시작이 거절됐을 때 그 시작이 연 것을 모두 정리했는지 판정한다. 확인했으면 돌아오고, 확인하지 못하면 원인과 함께 던진다.
- * 판정은 시작이 거절되는 순간 한 번 한다(`ownStart`).
+ * 옛 입구(`startTestServer`·`startOnDatabaseOf`)가 거절된 시작을 받는 판정. 그 입구는 실패할 시작을 받지 않으므로(실패할 시작은
+ * `serveTest`·`acquireServer`의 `startMayFail`) 거절된 시작의 끝을 확인할 수 없어 실패한다(fail closed).
  */
-export type StartEnded = (error: unknown) => void;
-
-/** 판정 근거가 없는 시작. 시작이 거절되면 끝을 확인할 수 없으므로 실패한다(fail closed). */
-const unconfirmedStart: StartEnded = (error) => {
+const unconfirmedStart = (error: unknown) => {
   throw new Error(
     "a failed start was not expected, so its cleanup cannot be confirmed",
-    {
-      cause: error,
-    }
+    { cause: error }
   );
 };
 
 /**
- * 시험 서버 helper(`startTestServer`)의 계약: helper는 자기 정리가 모두 끝났을 때만 원래 오류 하나로 거절하고, 정리가 실패하면 그 실패를
- * 원래 오류 뒤에 묶어(`combinedFailure`, AggregateError) 거절한다. 묶인 거절이면 확인하지 못한 것이다(원래 오류가 처음부터 묶인 것이어서
- * 가를 수 없을 때도, fail closed).
+ * 시작 중인 서버(`starting`)를 곧바로 `own`(그 서버를 소유하는 정리)에 맡긴다(옛 입구 `startOnDatabaseOf`만 쓴다). 맡긴 끝(`stop`)은
+ * 한 번만 돌고 같은 결과를 돌려준다: 시작이 끝나기를 `serverStopMs` 안에서 기다려(시작 자체에는 제품 상한이 없다) 넘겨받았으면
+ * 끄고(`stopWithin`, 거절되면 그 거절로 실패), 거절됐으면 그 끝을 확인할 수 없어 실패한다(`unconfirmedStart`, fail closed).
  */
-export const helperStartEnded: StartEnded = (error) => {
-  if (error instanceof AggregateError)
-    throw new Error("the test server helper did not confirm its cleanup", {
-      cause: error,
-    });
-};
-
-/** 시험이 받은 서버 진단: `console.error`·`console.warn` 호출의 인수 목록. */
-export type Diagnostics = { error: unknown[][]; warn: unknown[][] };
-
-/**
- * 지금부터 이 시험이 받는 서버 진단(`console.error`·`console.warn`)을 기록한다(출력은 그대로 둔다). 시험 정리가 기록을 되돌린다.
- * 제품은 시작 실패 뒤 정리가 실패하면 그 실패를 진단으로 따로 남기고 원래 오류를 던진다(`CODING_STANDARDS.md` 「제품 코드」의 정리 규칙,
- * `app.ts` `startServer`). 그래서 실패해야 하는 시작의 정리는 그 시작 동안의 진단 전체가 기대한 목록과 정확히 같은지로 확인한다
- * (`endedWith`). 다르면(정리 실패 진단이 있거나 다른 진단이 섞이면) 그 목록을 원인으로 확인하지 못한 것이다.
- */
-export function startDiagnostics() {
-  const error = vi.spyOn(console, "error");
-  const warn = vi.spyOn(console, "warn");
-  onTestFinished(() => {
-    error.mockRestore();
-    warn.mockRestore();
-  });
-  const received = (): Diagnostics => ({
-    error: [...error.mock.calls],
-    warn: [...warn.mock.calls],
-  });
-  return {
-    received,
-    endedWith:
-      (expected: Diagnostics): StartEnded =>
-      (failure) => {
-        const diagnostics = received();
-        if (!isDeepStrictEqual(diagnostics, expected))
-          throw new Error(
-            "the diagnostics of the failed start were not the expected ones, so its cleanup cannot be confirmed",
-            { cause: { failure, diagnostics, expected } }
-          );
-      },
-  };
-}
-
-/**
- * 넘겨받은 서버의 끄기가 거절됐을 때 그 서버의 끝을 확인했는지 판정한다(`StartEnded`의 짝). 확인했으면 돌아오고, 확인하지 못하면 원인과
- * 함께 던진다. 기다리지 않는다: 끄기와 그 상한은 `ownStart`가 맡는다.
- */
-export type StopEnded<S> = (failure: unknown, server: S) => void;
-
-/** 끄기가 거절되면 그 거절로 실패한다(fail closed). */
-const unconfirmedStop: StopEnded<unknown> = (failure) => {
-  throw failure;
-};
-
-/**
- * 시작 중인 서버(`starting`)를 곧바로 `own`(그 서버를 소유하는 정리)에 맡긴다. 맡긴 끝(`stop`)은 한 번만 돌고 같은 결과를 돌려준다:
- * 시작이 끝나기를 `serverStopMs` 안에서 기다려(시작 자체에는 제품 상한이 없다) 넘겨받았으면 끄고(`stopWithin`), 거절됐으면 그 순간
- * `ended`가 내린 판정을 따른다(확인하지 못했으면 그 원인으로 실패, fail closed). `ended`가 없으면 거절된 시작은 확인할 수 없다.
- * 끄기가 성공하면 끝난 것이다. 끄기가 거절되면(상한을 넘긴 것 포함) 그 거절을 `stopEnded`의 판정에 넘긴다. `stopEnded`가 없으면 그 거절로
- * 실패한다. 시험 본문이 중간에 끄려면 같은 `stop`을 부른다.
- */
-export function ownStart<S extends { close(): Promise<void> }>(
+function ownStart<S extends { close(): Promise<void> }>(
   own: (stop: () => Promise<void>) => void,
   starting: Promise<S>,
-  what: string,
-  ended: StartEnded = unconfirmedStart,
-  stopEnded: StopEnded<S> = unconfirmedStop
+  what: string
 ) {
   // 거절되는 순간 판정한다. 그 뒤의 진단이 판정에 섞이지 않는다.
   const outcome = awaitedLater(
@@ -211,7 +143,7 @@ export function ownStart<S extends { close(): Promise<void> }>(
       (server) => ({ server }),
       (error: unknown) => {
         try {
-          ended(error);
+          unconfirmedStart(error);
           return {};
         } catch (unconfirmed) {
           return { unconfirmed };
@@ -229,9 +161,7 @@ export function ownStart<S extends { close(): Promise<void> }>(
       );
       if ("server" in settled) {
         const { server } = settled;
-        return stopWithin(server, what).catch((failure: unknown) =>
-          stopEnded(failure, server)
-        );
+        return stopWithin(server, what);
       }
       if ("unconfirmed" in settled) throw settled.unconfirmed;
     })());
@@ -269,7 +199,7 @@ export const heldOrEnded = (
  * 그것을 쓰는 것(돌려준 정리의 `own`)이 모두 끝난 뒤에만 `close`를 하는 정리(`folderCleanup`). 시험 정리와 파일의 제품 폴더 정리
  * (`ownHome`) 둘 다에 같은 결과로 맡긴다: 그것을 쓰는 서버가 데이터 폴더 없이 뜨면 제품 폴더도 쓴다.
  */
-export function closedAfterUsers(close: () => Promise<void>) {
+function closedAfterUsers(close: () => Promise<void>) {
   const users = homeUsers(close);
   onTestFinished(users.cleanUp);
   return users;
@@ -279,7 +209,7 @@ export function closedAfterUsers(close: () => Promise<void>) {
  * `closedAfterUsers`에서 시험 정리 등록만 뺀 것: 쓰는 것이 모두 끝난 뒤에만 `close`를 하는 정리를 파일의 제품 폴더 정리(`ownHome`)에
  * 맡긴다. 시험 정리는 부른 쪽이 맞는 hook(afterEach 등)에서 `cleanUp`으로 돌린다.
  */
-export function homeUsers(close: () => Promise<void>) {
+function homeUsers(close: () => Promise<void>) {
   const users = folderCleanup(close);
   ownHome(users.cleanUp);
   return users;
@@ -299,15 +229,13 @@ export const handOver = (server: TestServer) =>
 export function startOnDatabaseOf(
   first: TestServer,
   options: Omit<ServerOptions, "db" | "port">,
-  what: string,
-  ended?: StartEnded
+  what: string
 ) {
   const users = handOver(first);
   return ownStart(
     users.own,
     startServer({ db: first.db, port: 0, ...options }),
-    what,
-    ended
+    what
   );
 }
 
@@ -425,11 +353,6 @@ export type TestServerOptions = {
   webDistDir?: string;
   /** 서버 시작의 준비 확인을 기다리는 상한. 기본은 `readinessSettleMs`이며 서버에는 넘기지 않는다. */
   readinessSettleMs?: number;
-  /**
-   * 서버 시작(`startServer`)이 거절될 때 그 정리를 확인하는 판정(`StartEnded`). 서버를 띄우지 못하게 하는 시험만 준다(`startDiagnostics`의
-   * `endedWith`). 없으면 거절된 시작의 정리를 확인할 수 없어 DB와 작업 폴더를 남기고 실패한다.
-   */
-  startEnded?: StartEnded;
 };
 
 /** 시험 서버의 HTTP 요청. 응답 본문은 JSON으로 읽는다(빈 본문은 `undefined`). */
@@ -529,7 +452,6 @@ function servedView(
 /** 같은 프로세스에서 embedded Postgres와 서버를 띄우고 HTTP·Event stream으로만 검증한다. 옛 입구다(새 입구는 `serveTest`, #270 PR 5c-2가 지운다). */
 export async function startTestServer({
   readinessSettleMs: settleMs = readinessSettleMs,
-  startEnded = unconfirmedStart,
   ...options
 }: TestServerOptions = {}): Promise<TestServer> {
   const database = await createTestDatabase();
@@ -574,10 +496,10 @@ export async function startTestServer({
     // 원래 실패를 그대로 알린다. 서버가 닫힌 것을 확인한 뒤에만 그 서버가 쓰는 DB와 폴더를 닫고 지운다. 확인하지 못하면 둘 다
     // 남긴다(`folderCleanup`). 치우기가 실패하면 그 실패를 원래 실패와 함께 알린다.
     const closing = folderCleanup(release);
-    // 넘겨받은 서버는 끈다. 서버 시작이 거절됐으면 그 시작이 연 것을 정리했는지 판정한다(`startEnded`). 시작 전에 실패했으면 확인할 것이 없다.
+    // 넘겨받은 서버는 끈다. 서버 시작이 거절됐으면 그 끝을 확인할 수 없어 실패한다(`unconfirmedStart`). 시작 전에 실패했으면 확인할 것이 없다.
     closing.own(() => {
       if (server) return stopOnce(server);
-      if (starting) startEnded(error);
+      if (starting) unconfirmedStart(error);
     });
     const failures = await attemptEach([closing.cleanUp]);
     if (failures.length > 0)
@@ -621,12 +543,13 @@ export function ownedSpy<S extends { mockRestore(): void }>(
   owner: Pick<ServerOwner, "own">,
   spy: () => S
 ): S {
-  let made: S | undefined;
+  // 되돌리기는 엿보기를 만들기 전에 맡긴다. 만들기가 던지면 되돌릴 것이 없다.
+  const made: { spy?: S } = {};
   owner.own(async () => {
-    made?.mockRestore();
+    made.spy?.mockRestore();
   }, "restoring a spied method");
-  made = spy();
-  return made;
+  made.spy = spy();
+  return made.spy;
 }
 
 /** 소유자가 얻은 서버. 끄기(`close`)가 없다: 서버는 그 소유자의 정리가 끈다. 시험 중간에 끄려면 소유자의 `end`를 부른다. */
@@ -737,10 +660,7 @@ export type ServedTest = TestServerClient & {
 };
 
 /** 시험 서버 하나의 선택. */
-export type ServeTestOptions = Omit<
-  TestServerOptions,
-  "dataDir" | "startEnded"
-> &
+export type ServeTestOptions = Omit<TestServerOptions, "dataDir"> &
   Pick<ServerAcquireOptions, "startMayFail" | "failedRelease"> & {
     /** 쓸 DB. 없으면 소유자가 시험 DB를 얻는다(`acquireTestDatabase`). */
     db?: TestDatabase["db"];
