@@ -97,7 +97,7 @@ type DatabaseOwner = Pick<
  * 것: 시험 cluster 하나를 시험 파일들이 함께 쓰는 부하에서도 원본 복제와 연결이 끝나는 정상 길. 넘기면 무엇을 기다렸는지 알리는 보고하는
  * 시한이고, 러너 시한은 이것을 담아 계산한다(`databaseTestTimeoutMs`). 정리가 진행 중인 열기의 끝을 확인하는 시한도 같은 값이다.
  */
-const testDatabaseStartMs = 30_000;
+export const testDatabaseStartMs = 30_000;
 /** 시험 DB의 연결 닫기와 DB 지우기가 각각 받는 기한. 옛 곁 DB 정리의 단계 상한(`sideDatabaseStepMs`)과 같다. */
 const testDatabaseReleaseMs = 10_000;
 

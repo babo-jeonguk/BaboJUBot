@@ -55,6 +55,9 @@ type Safety =
   | { status: "safe"; toolsBaseUrl: string }
   | { status: "unsafe" | "unavailable" };
 
+/** 격리 안전 확인 하나를 기다리는 시한의 기본값(ms). `IsolationGate`에 `timeoutMs`를 주지 않으면 이 값이다. */
+export const isolationCheckTimeoutMs = 60_000;
+
 /**
  * 격리 실행의 관문(#102, #149). 실행 시도 컨테이너에는 네트워크가 없고 실행 시도 밖의 중계(runtime relay)만 바깥·조직 도구로 잇는다.
  * 확인은 같은 컴퓨터의 Linux Docker Engine·이 제품 판의 이미지인지 본 뒤, 실행 시도와 같은 권한·중계의 시험 컨테이너로
@@ -94,7 +97,7 @@ export class IsolationGate {
     this.#protectedPorts = options.protectedPorts;
     this.#readIsolated = options.readIsolated;
     this.#hostUrl = options.hostUrl;
-    this.#timeoutMs = options.timeoutMs ?? 60_000;
+    this.#timeoutMs = options.timeoutMs ?? isolationCheckTimeoutMs;
     this.#windows = (options.platform ?? process.platform) === "win32";
   }
 

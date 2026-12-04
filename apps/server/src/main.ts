@@ -24,7 +24,10 @@ import {
 import { z } from "zod";
 import { startServer } from "./app.ts";
 import { containerOwner } from "./isolation.ts";
-import { shutdownBudget } from "./shutdown-budget.ts";
+import {
+  defaultShutdownDeadlineMs,
+  shutdownBudget,
+} from "./shutdown-budget.ts";
 import { closeStarted } from "./shutdown.ts";
 import { onStopRequest } from "./stop-request.ts";
 
@@ -203,7 +206,7 @@ async function shutdown(reason: string) {
 
 /** 정리 시한. Node 타이머는 1ms 미만이나 2147483647ms 초과를 1ms로 바꾸므로 그 범위의 정수만 받는다. */
 function readShutdownDeadline(value: string | undefined): number {
-  if (value === undefined || value === "") return 30_000;
+  if (value === undefined || value === "") return defaultShutdownDeadlineMs;
   const ms = Number(value);
   if (!Number.isInteger(ms) || ms < 1 || ms > 2_147_483_647)
     throw new Error(
