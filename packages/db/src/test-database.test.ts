@@ -6,7 +6,7 @@ import { sql } from "drizzle-orm";
 import type pg from "pg";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { within } from "@babojubot/process/test-support";
+import { outerMarginMs, within } from "@babojubot/process/test-support";
 import { expect, it, vi } from "vitest";
 import { clusterUrl, withClient } from "./client.ts";
 import {
@@ -81,7 +81,13 @@ it(
   "keeps the test database and reports why when its connections do not close",
   async () => {
     const test = drivenTestFolders();
-    const database = await acquireTestDatabase(test, { releaseMs: 100 });
+    // 닫기 기한: 정리가 이 안에 연결을 닫지 못해 거절하는 것을 본다.
+    const releaseMs = 100;
+    // 본문의 상한 있는 기다림 하나(잠금 도착, 대기 신호, 트랜잭션·붙잡은 질의의 끝)의 상한.
+    const answerMs = 10_000;
+    // 트랜잭션이 잠금을 쥔 채 gate를 기다리는 상한: 잠금 뒤 본문의 정상 길(대기 신호 확인, 기한이 지나 거절되는 정리)을 덮는다.
+    const lockHeldMs = answerMs + releaseMs + outerMarginMs;
+    const database = await acquireTestDatabase(test, { releaseMs });
     const name = nameOf(database.url);
     // 남긴 DB는 지우지 않는다. 시험 cluster는 시험 실행마다 임시로 띄우고 실행이 끝나면 globalSetup(`startTestCluster`가 돌려준 정지)이
     // 폴더째 지우며, 이름이 시험마다 새로 지어져 다른 시험에 닿지 않는다. 시험 소유자의 정리 전에 둘째 소유자가 지우는 길을 없앤다
@@ -91,7 +97,10 @@ it(
     // 시험과 겹치지 않고, 키도 이 시험에서 새로 뽑는다.
     // 시험 DB에 닿는 것은 모두 그 풀을 쓴다(얻은 자원의 사용, #315 외부 리뷰 3회차 STD-1-R3): 잠금은 풀에서 빌린 트랜잭션이 쥐고, 붙잡은
     // 질의와 대기 신호 질의도 같은 풀이다. 풀 닫기는 빌린 연결이 모두 돌아오기를 기다리므로 그 끝이 모두 시험 DB 지우기의 판정에 든다.
-    // 본문이 잠금을 풀기 전에 실패하면 풀 닫기가 확인되지 않아 DB는 남는다(fail closed). 시험 cluster는 실행마다 임시다.
+    // 정리가 잠금을 쥔 채 돌면 풀 닫기가 확인되지 않아 DB는 남는다(fail closed). 시험 cluster는 실행마다 임시다.
+    // gate(unlock)는 이 본문이 연다: 정상 길은 정리가 거절된 것을 본 뒤, 실패 길은 실패한 자리에서 finally가 연다(#315 외부 리뷰 4회차 STD-1-R4).
+    // 정리 중에는 잠금이 유지돼야 하므로 정리(`atClose`)에 맡기지 않는다. 본문이 정리 전에 실패하면 finally가 먼저 풀고, 뒤따르는 정리가 닫기 기한 안에 연결을 닫으면 DB를 지운다(못 닫으면 남긴다).
+    // 잠금 전에 트랜잭션이 거절하면 그 원인이 잠금 도착 대기의 실패로 나온다.
     const key = randomInt(1, 2 ** 31 - 1);
     const locked = Promise.withResolvers<void>();
     const unlock = Promise.withResolvers<void>();
@@ -99,35 +108,49 @@ it(
       database.db.transaction(async (tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(${key})`);
         locked.resolve();
-        await unlock.promise;
+        await within(
+          unlock.promise,
+          lockHeldMs,
+          "the test did not release the lock"
+        );
       })
     );
-    await within(locked.promise, 10_000, "the lock was not taken");
+    // 붙잡힐 질의: 잠금이 잡힌 뒤 같은 풀의 다른 연결로 같은 잠금을 묻는다. 잠금이 잡히지 않으면 시작하지 않는다.
+    // drizzle의 질의는 Promise가 아닌 thenable이라 then의 돌려준 값으로 넘겨 실행한다.
     const held = awaitedLater(
-      // drizzle의 질의는 Promise가 아닌 thenable이라 async로 감싼다.
-      (async () =>
-        database.db.execute(sql`select pg_advisory_xact_lock(${key})`))()
+      locked.promise.then(() =>
+        database.db.execute(sql`select pg_advisory_xact_lock(${key})`)
+      )
     );
-    await vi.waitUntil(
-      async () =>
-        (
-          await database.db.execute(
-            sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`
-          )
-        ).rows[0]!.n === 1,
-      { timeout: 10_000, interval: 20 }
-    );
-    await expect(test.cleanup()).rejects.toThrow(
-      "the test database connections did not stop within 100 ms (the connections to close: closing connections)"
-    );
-    // 정리가 거절된 것을 본 뒤에 잠금을 푼다: 트랜잭션이 끝나 빌린 연결이 돌아오고, 붙잡은 질의가 끝나고, 기한이 지난 풀 닫기가 그 뒤에 끝난다.
-    unlock.resolve();
+    try {
+      await within(
+        Promise.race([locked.promise, holding]),
+        answerMs,
+        "the lock was not taken"
+      );
+      await vi.waitUntil(
+        async () =>
+          (
+            await database.db.execute(
+              sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`
+            )
+          ).rows[0]!.n === 1,
+        { timeout: answerMs, interval: 20 }
+      );
+      await expect(test.cleanup()).rejects.toThrow(
+        `the test database connections did not stop within ${releaseMs} ms (the connections to close: closing connections)`
+      );
+    } finally {
+      // 정상 길은 정리가 거절된 것을 본 뒤, 실패 길은 그 자리에서 잠금을 푼다: 트랜잭션이 끝나 빌린 연결이 돌아오고, 붙잡은 질의가 끝나고,
+      // 기한이 지난 풀 닫기가 그 뒤에 끝난다.
+      unlock.resolve();
+    }
     await within(
       holding,
-      10_000,
+      answerMs,
       "the transaction holding the lock did not end"
     );
-    await within(held, 10_000, "the held query did not end");
+    await within(held, answerMs, "the held query did not end");
     // 관리 질의는 잠금을 푼 뒤에 묻는다(잠금 해제의 선행 조건에서 뺀다).
     expect(await exists(name)).toBe(true);
   },
