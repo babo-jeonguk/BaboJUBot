@@ -11,6 +11,8 @@ import type {
   AcquiredWithin,
   AcquireOptions,
   Acquiring,
+  OwnedGate,
+  OwnedSignal,
   Release,
 } from "./acquire-types.ts";
 import type { Deadline, Timers } from "./within-support.ts";
@@ -20,6 +22,8 @@ export type {
   AcquiredWithin,
   AcquireOptions,
   Acquiring,
+  OwnedGate,
+  OwnedSignal,
   Release,
 } from "./acquire-types.ts";
 import {
@@ -319,6 +323,31 @@ function foldersConfirmingWith(
       throw error;
     });
   }
+  /**
+   * 도착(`arrival`)을 상한 안에서 기다린다. `unless`의 일이 먼저 끝나면 그 끝으로 거절하고, 상한이 먼저 끝나면 그 일의 늦은 실패를 정리가
+   * 알린다(`acquiredWithin`의 표시).
+   */
+  const arrivalWithin = (
+    arrival: Promise<void>,
+    ms: number,
+    failure: string,
+    unless?: Acquiring<unknown>
+  ): Promise<void> =>
+    unless
+      ? acquiredWithin(
+          unless,
+          ms,
+          failure,
+          Promise.race([
+            arrival,
+            unless.then((value: unknown) => {
+              throw new Error(`${failure}: the work ended before it arrived`, {
+                cause: value,
+              });
+            }),
+          ])
+        )
+      : within(arrival, ms, failure);
   hook(async () => {
     const ending = round;
     if (!ending.cleaning) {
@@ -525,6 +554,45 @@ function foldersConfirmingWith(
       const ended = await releaseOnce(entry, value);
       // 판정이 끝을 확인한 놓기의 실패도 본문은 그대로 받는다(일부러 주입한 끄기 실패를 시험이 단언한다).
       if (ended) throw ended.judged;
+    },
+    /**
+     * 제품 코드가 기다리는 문(`OwnedGate`). 만드는 순간 정리의 첫 동기 단계(`atClose`)에 열기를 맡겨, 본문이 열지 못하고 실패해도
+     * 정리가 그 문에 걸린 일을 놓기 전에 연다. 닫혔으면 던진다. 시험 본문에서 동기로 부른다.
+     */
+    gate() {
+      const owning = open();
+      const reached = Promise.withResolvers<void>();
+      const opened = Promise.withResolvers<void>();
+      owning.armings.push(() => opened.resolve());
+      return {
+        async wait(signal: AbortSignal) {
+          reached.resolve();
+          signal.throwIfAborted();
+          let abort!: () => void;
+          try {
+            await new Promise<void>((resolve, reject) => {
+              abort = () => reject(signal.reason);
+              signal.addEventListener("abort", abort, { once: true });
+              opened.promise.then(resolve, reject);
+            });
+          } finally {
+            signal.removeEventListener("abort", abort);
+          }
+        },
+        open: () => opened.resolve(),
+        arrived: (ms: number, failure: string, unless?: Acquiring<unknown>) =>
+          arrivalWithin(reached.promise, ms, failure, unless),
+      } satisfies OwnedGate;
+    },
+    /** 시험이 기다리는 신호(`OwnedSignal`). 제품 콜백이 `fire`로 알린다. 닫혔으면 던진다. */
+    signal() {
+      open();
+      const fired = Promise.withResolvers<void>();
+      return {
+        fire: () => fired.resolve(),
+        arrived: (ms: number, failure: string, unless?: Acquiring<unknown>) =>
+          arrivalWithin(fired.promise, ms, failure, unless),
+      } satisfies OwnedSignal;
     },
     /** 새 임시 폴더(`base` 아래, 기본은 이 컴퓨터의 임시 폴더). 정리가 쓰는 것을 모두 놓은 뒤에 지운다. */
     make(prefix: string, base = tmpdir()) {

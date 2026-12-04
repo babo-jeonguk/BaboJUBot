@@ -1372,9 +1372,7 @@ it("opens a gate it made as the first step of its cleanup, before what waits on 
     "ends by itself",
     "the held work"
   );
-  await gate.arrived(5_000, "the held work did not reach the gate", {
-    unless: held,
-  });
+  await gate.arrived(5_000, "the held work did not reach the gate", held);
   // 본문은 gate를 열지 않는다(본문이 실패한 길과 같다). 정리가 열어 일이 끝나고, 정리는 그 끝을 확인한다.
   await test.cleanup();
   expect(order).toEqual(["passed the gate"]);
@@ -1407,15 +1405,18 @@ it("fails an arrival with the failure of the work it waits on when that work fai
   const test = drivenTestFolders();
   const gate = test.gate();
   const failure = new Error("the work failed before the gate");
-  const work = test.acquire(
-    async () => {
-      throw failure;
-    },
-    "ends by itself",
-    "the failing work"
-  );
   await expect(
-    gate.arrived(5_000, "the work did not reach the gate", { unless: work })
+    gate.arrived(
+      5_000,
+      "the work did not reach the gate",
+      test.acquire(
+        async () => {
+          throw failure;
+        },
+        "ends by itself",
+        "the failing work"
+      )
+    )
   ).rejects.toBe(failure);
   // 본문이 그 실패를 받았으므로 정리는 다시 알리지 않는다.
   await test.cleanup();
@@ -1424,9 +1425,12 @@ it("fails an arrival with the failure of the work it waits on when that work fai
 it("fails an arrival when the work it waits on ends without arriving", async () => {
   const test = drivenTestFolders();
   const signal = test.signal();
-  const work = test.acquire(async () => "done", "ends by itself", "the work");
   await expect(
-    signal.arrived(5_000, "the callback did not run", { unless: work })
+    signal.arrived(
+      5_000,
+      "the callback did not run",
+      test.acquire(async () => "done", "ends by itself", "the work")
+    )
   ).rejects.toMatchObject({
     message: "the callback did not run: the work ended before it arrived",
     cause: "done",
@@ -1439,16 +1443,19 @@ it("reports the failure of the work an arrival gave up waiting on", async () => 
   const gate = test.gate();
   const late = Promise.withResolvers<void>();
   const failure = new Error("the work failed after the wait");
-  const work = test.acquire(
-    async () => {
-      await late.promise;
-      throw failure;
-    },
-    "ends by itself",
-    "the slow work"
-  );
   await expect(
-    gate.arrived(50, "the work did not reach the gate", { unless: work })
+    gate.arrived(
+      50,
+      "the work did not reach the gate",
+      test.acquire(
+        async () => {
+          await late.promise;
+          throw failure;
+        },
+        "ends by itself",
+        "the slow work"
+      )
+    )
   ).rejects.toThrow("the work did not reach the gate within 50 ms");
   late.resolve();
   await expect(test.cleanup()).rejects.toMatchObject({
@@ -1461,8 +1468,8 @@ it("ends a wait at its gate with the reason of the signal that aborted it", asyn
   const test = drivenTestFolders();
   const gate = test.gate();
   const cancel = new AbortController();
-  const waiting = gate.wait(cancel.signal);
   const reason = new Error("the run was cancelled");
+  const waiting = gate.wait(cancel.signal);
   cancel.abort(reason);
   await expect(waiting).rejects.toBe(reason);
   await test.cleanup();
@@ -1472,18 +1479,18 @@ it("lets an arrival through once the gate was reached or the signal fired, and l
   const test = drivenTestFolders();
   const gate = test.gate();
   const signal = test.signal();
-  const passing = gate.wait(new AbortController().signal);
+  const passing = awaitedLater(gate.wait(new AbortController().signal));
   await gate.arrived(5_000, "the wait did not reach the gate");
   signal.fire();
   await signal.arrived(5_000, "the signal did not fire");
   gate.open();
   await within(passing, 5_000, "the opened gate did not let the wait go");
-  // 도착은 상한 있는 기다림만 있다. 날 Promise는 내주지 않고, `unless`는 소유자의 획득만 받는다.
+  // 도착은 상한 있는 기다림만 있다. 날 Promise는 내주지 않고, 셋째 인수(`unless`)는 소유자의 획득만 받는다.
   // @ts-expect-error -- gate에는 날 도착 Promise가 없다.
   expect(gate.reached).toBeUndefined();
   await expect(
-    // @ts-expect-error -- `unless`는 소유자의 획득(`Acquiring`)만 받는다.
-    signal.arrived(50, "the stray work", { unless: Promise.resolve() })
+    // @ts-expect-error -- 셋째 인수(`unless`)는 소유자의 획득(`Acquiring`)만 받는다.
+    signal.arrived(50, "the stray work", Promise.resolve())
   ).rejects.toThrow(
     "the stray work: the awaited promise is not an acquisition of these test folders"
   );

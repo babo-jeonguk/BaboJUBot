@@ -94,3 +94,31 @@ export type AcquiredWithin = <T, W = T>(
   failure: string,
   waited?: Promise<W>
 ) => Promise<W>;
+
+/**
+ * 도착을 상한(`ms`) 안에서 기다린다. 넘기면 `failure`와 상한으로 거절한다(`within`과 같은 문구). `unless`의 일이 도착보다 먼저 끝나면
+ * 그 끝으로 거절한다(`unless`는 그 도착에 닿을 일, 소유자의 획득만 받는다. 실패면 그 오류, 성공이면 `<failure>: the work ended before it arrived`). 상한이 먼저 끝난 뒤의 그 일의 실패는 소유자의
+ * 정리가 원인과 함께 알린다(`AcquiredWithin`과 같은 계약).
+ */
+export type Arrived = (
+  ms: number,
+  failure: string,
+  unless?: Acquiring<unknown>
+) => Promise<void>;
+
+/**
+ * 제품 코드(대역·시나리오의 `hold`)가 기다리는 문. 소유자가 만들고, 만드는 순간 정리의 첫 동기 단계에 열기를 맡긴다: 본문이 실패해 열지
+ * 못해도 정리는 그 문에 걸린 일(서버 끄기가 기다리는 일)을 놓기 전에 연다. `wait`는 제품 쪽에 넘기고(닿은 순간 도착을 알림, 받은
+ * 신호가 멈추면 그 이유로 거절), 시험은 `arrived`로 도착을 상한 안에서 확인한 뒤 `open`으로 보낸다. 날 도착 Promise는 내주지 않는다.
+ */
+export type OwnedGate = {
+  wait: (signal: AbortSignal) => Promise<void>;
+  open: () => void;
+  arrived: Arrived;
+};
+
+/** 시험이 기다리는 신호(제품 콜백이 `fire`로 알림). 열 것이 없고 도착은 상한 있는 기다림만 내준다. */
+export type OwnedSignal = {
+  fire: () => void;
+  arrived: Arrived;
+};
