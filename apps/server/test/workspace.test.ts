@@ -89,7 +89,7 @@ const read = (root: string, relative: string) =>
 /**
  * 읽기가 기대한 대로 거절하기를 소유자의 `rejection`으로 받는다(받은 거절은 정리가 다시 알리지 않는다). 기대한 길은 읽는 프로세스가 제품
  * 상한(`pinnedReadLimitMs`) 안에 끝나 서버가 거절하는 것이고, 그 끝을 받아 거절하기까지의 몫(서버 작업 하나, `eventuallyMs`)을 더한다.
- * 상한에 닿은 읽기는 다른 거절이라 시험이 그 문구로 실패하고, 끝나지 않은 트리는 정리가 확인한다.
+ * 실제 읽는 프로세스가 상한에 닿는 길은 기대한 거절이 아니라 시험이 그 문구로 실패하고, 끝나지 않은 트리는 정리가 확인한다.
  */
 const refusedRead = (root: string, relative: string) =>
   folders.rejection(

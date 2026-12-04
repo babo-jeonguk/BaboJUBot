@@ -418,8 +418,8 @@ export function acquireRun<T>(
       try {
         return run(cancel.signal);
       } catch (error) {
-        // 동기로 던진 실행은 소유자가 열린 채로 던졌다(닫힌 소유자는 시작하지 않는다).
-        rejectedWhileOpen = true;
+        // 동기로 던진 실행도 비동기 거절과 같은 규칙으로 가른다(닫힌 뒤의 던짐은 본문이 받지 못했다).
+        rejectedWhileOpen = !closed;
         throw error;
       }
     },
