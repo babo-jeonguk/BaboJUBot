@@ -926,14 +926,19 @@ describe("chaos harness on a fake connection", () => {
       scenes: [planted],
     });
     if (home === undefined) throw new Error("the scene did not run");
-    // harness가 이행했으면 장면 서버의 정리(`dispose`)가 끝났다. 홈의 Postgres가 없음을 다른 길(프로세스 목록)로도 확인한 뒤에만
-    // 넘겨받는다. 확인하지 못하면 홈을 남긴다.
-    if (await postgresAlive(home))
+    const [scene] = summary.scenes;
+    // harness는 장면 서버의 정리(`dispose`)가 거절해도 이행하고 그 결과를 장면의 정리 칸에 적는다. 그래서 홈은 그 칸이 장면 서버의 정지와
+    // harness 폴더 지우기(서버·시험용 명령의 끝을 모두 확인했을 때만 지운다)를 보이고, 홈의 Postgres가 없음을 다른 길(프로세스 목록)로도
+    // 확인한 뒤에만 넘겨받는다. 확인하지 못하면 홈을 남긴다.
+    if (
+      scene.cleanup.serverStopped !== true ||
+      scene.cleanup.harness !== "removed" ||
+      (await postgresAlive(home))
+    )
       throw new Error(
-        `the scene's Postgres still runs in ${home}, so its home is kept`
+        `the scene server using ${home} was not confirmed ended (${JSON.stringify(scene.cleanup)}), so its home is kept`
       );
     await owner.adopt(home);
-    const [scene] = summary.scenes;
     expect(scene.outcome).toBe("failed");
     expect(scene.cleanup).toMatchObject({
       home: "kept",
