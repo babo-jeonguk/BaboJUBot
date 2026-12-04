@@ -100,6 +100,13 @@ export const serveTestMs =
   readinessSettleMs +
   outerMarginMs;
 /**
+ * 시험 서버 하나(`serveTest`)를 띄우고 본문에서 서버 작업 `steps`개(요청·`drain`·Event 기다림 등, 하나마다 `eventuallyMs`)를 차례로
+ * 기다리는 시험·hook의 러너 시한(보고 없이 끊는 시한). 정리는 소유자의 hook이 따로 기한을 두고 돌므로 담지 않는다(정리를 본문에서
+ * 기다리면 `servedReleaseMs`를 더한다).
+ */
+export const serverTestMs = (steps: number) =>
+  serveTestMs + steps * eventuallyMs;
+/**
  * 소유자의 정리가 시험 서버 하나(`serveTest`)를 놓기까지의 기한 합: 서버 끄기, 시험 DB의 연결 닫기와 지우기, 작업 폴더 지우기(소유자가
  * `workspaceFolderMs`로 지울 때). 정리를 본문에서 기다리는 시험의 러너 시한이 담는다.
  */
@@ -700,8 +707,14 @@ export function acquireServer(
   );
 }
 
+/**
+ * 시험 서버를 쓰는 쪽(시나리오·조회 helper)이 받는 것: 옛 입구(`startTestServer`)와 새 입구(`serveTest`)의 서버가 다 들어간다. 닫기는
+ * 쓰는 쪽이 하지 않는다.
+ */
+export type TestServerClient = Omit<TestServer, "close">;
+
 /** 소유자가 띄운 시험 서버(`serveTest`). 닫기가 없다: 소유자의 정리가 끄고 DB와 작업 폴더를 놓는다. */
-export type ServedTest = Omit<TestServer, "close"> & {
+export type ServedTest = TestServerClient & {
   /** 서버가 쓰는 작업 폴더(다음 서버가 같은 폴더로 뜰 때 넘긴다). */
   dataDir: string;
 };

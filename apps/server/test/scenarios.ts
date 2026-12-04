@@ -19,14 +19,14 @@ import {
   type ToolCallRecord,
 } from "@babojubot/runtime";
 import { expect } from "vitest";
-import type { TestServer } from "./support.ts";
+import type { TestServerClient } from "./support.ts";
 
 /**
  * 처음 연 대화 화면이 보는 메시지: 대화에 놓인 메시지의 가장 최근 쪽(받은 순서) 뒤에 줄 세운 메시지 전부.
  * `conversationId`를 비우면 기본 대화다.
  */
 export async function chatMessages(
-  server: TestServer,
+  server: TestServerClient,
   orgId: string,
   conversationId?: string
 ) {
@@ -166,7 +166,7 @@ export const ok = (record: ToolCallRecord | undefined) => {
 };
 
 /** 지금 서버에 묶은 조회·메시지 helper. */
-export function serverHelpers(t: () => TestServer) {
+export function serverHelpers(t: () => TestServerClient) {
   const get = async (path: string) => {
     const res = await t().request("GET", path);
     expect(res.status, path).toBe(200);
