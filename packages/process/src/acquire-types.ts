@@ -85,15 +85,16 @@ export type Acquire = {
  * 거절하고(`within`과 같은 문구), 그 뒤 획득이 실패하면 그 실패는 부른 쪽이 받지 못했으므로 소유자의 정리가 원인과 함께 알린다(부른
  * 쪽이 이미 받은 획득의 실패는 다시 알리지 않는다). 획득을 상한으로 기다릴 때는 `within(acquired, …)`으로 감싸지 않고 이것을 쓴다:
  * 감싸면 상한 뒤의 실패가 아무에게도 닿지 않는다(#286 PR 3b-3b-2 외부 리뷰 5회차 STD-1-R5). 시작부터 기다리든(`within(acquire(…), …)`)
- * 붙잡아 두었다가 나중에 기다리든 같은 입구다. `waited`는 그 획득에서 이어진 기다림(획득의 끝과 다른 신호의 race 등)을 대신 기다릴 때
- * 넘긴다: 그 기다림이 상한으로 끝나면 같은 표시를 한다. 이 소유자가 얻은 획득이 아니면 거절한다.
+ * 붙잡아 두었다가 나중에 기다리든 같은 입구다. 획득 하나를 그 자체로만 기다린다: 여러 획득은 획득마다 이것으로 기다려 표준 조합
+ * (`Promise.race`·`Promise.all`)으로 묶고(race가 받지 않은 획득은 뒤에서 다시 기다린다), 다른 신호와의 race는 `gate`·`signal`의 `arrived(…, unless)`로 쓴다. 다른 Promise를 대신
+ * 기다리는 인수를 두면 첫 획득만 표시한 채 다른 획득을 기다릴 수 있어 그 획득의 늦은 실패가 버려졌다(#270 PR 5c-1 외부 리뷰 2회차
+ * STD-2-R2). 이 소유자가 얻은 획득이 아니면 거절한다.
  */
-export type AcquiredWithin = <T, W = T>(
+export type AcquiredWithin = <T>(
   acquired: Acquiring<T>,
   ms: number,
-  failure: string,
-  waited?: Promise<W>
-) => Promise<W>;
+  failure: string
+) => Promise<T>;
 
 /**
  * 도착을 상한(`ms`) 안에서 기다린다. 넘기면 `failure`와 상한으로 거절한다(`within`과 같은 문구). `unless`의 일이 도착보다 먼저 끝나면

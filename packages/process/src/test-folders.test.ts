@@ -586,29 +586,27 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
 // 획득마다 기다리고 표준 조합으로 묶는다: 기다림마다 제 획득을 표시한다. 다른 신호와의 race는 `gate`·`signal`의 `arrived(…, unless)`다.
 it("marks each acquisition a race waited on, so a later failure of the one it did not take is reported", async () => {
   const test = drivenTestFolders();
-  const first = test.acquire(
-    async () => "first",
-    "ends by itself",
-    "the first call"
-  );
   const gate = Promise.withResolvers<void>();
   const failure = new Error("the second call failed");
-  const second = test.acquire(
-    async () => {
-      await gate.promise;
-      throw failure;
-    },
-    "ends by itself",
-    "the second call"
-  );
-  const waits = [first, second].map((call) =>
+  const calls = [
+    test.acquire(async () => "first", "ends by itself", "the first call"),
+    test.acquire(
+      async () => {
+        await gate.promise;
+        throw failure;
+      },
+      "ends by itself",
+      "the second call"
+    ),
+  ];
+  const waits = calls.map((call) =>
     test.within(call, 50, "the call did not end")
   );
   expect(await Promise.race(waits)).toBe("first");
   // race가 받지 않은 둘째 기다림도 제 상한으로 끝나며 제 획득을 표시한다(본문은 그 기다림을 다시 보지 않는다).
   await expect(waits[1]).rejects.toThrow("the call did not end within 50 ms");
   // @ts-expect-error -- 소유자의 상한 있는 기다림은 다른 Promise를 대신 기다리지 않는다(넷째 인수가 없다).
-  await test.within(first, 50, "the first call did not end", first);
+  await test.within(calls[0]!, 50, "the first call did not end", calls[0]);
   gate.resolve();
   // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
   await expect(test.cleanup()).rejects.toMatchObject({

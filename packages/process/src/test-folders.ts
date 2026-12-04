@@ -296,6 +296,10 @@ function foldersConfirmingWith(
     // 시작이 돌려준 Promise가 이 소유자의 획득이라는 표시(`Acquiring`)는 형에만 있다(겹친 형). 실행 중에는 `byStarted`가 그것을 가린다.
     return started;
   }
+  /**
+   * 획득(`acquired`)에서 이어진 기다림(`waited`, 없으면 획득 그 자체)을 상한 안에서 기다리고, 상한이 먼저 끝나면 그 획득을 표시한다.
+   * `waited`는 이 안의 도착 기다림(`arrivalWithin`)만 넘긴다: 공개 칸(`within`)은 획득 하나만 받는다(`AcquiredWithin`).
+   */
   function acquiredWithin<T, W = T>(
     acquired: Acquiring<T>,
     ms: number,
@@ -523,7 +527,8 @@ function foldersConfirmingWith(
      * 이 소유자가 얻는 중인 획득을 상한 안에서 기다린다(`AcquiredWithin`). 상한이 먼저 끝나면 그 이유로 거절하고, 그 뒤의 획득 실패는
      * 정리가 원인과 함께 알린다. 획득을 상한으로 기다리는 곳은 `within` 대신 이것을 쓴다.
      */
-    within: acquiredWithin satisfies AcquiredWithin,
+    within: ((acquired, ms, failure) =>
+      acquiredWithin(acquired, ms, failure)) satisfies AcquiredWithin,
     /**
      * 시험 중간에 획득 하나를 놓는다(포트 비우기, 닫힘 뒤의 동작 보기). `acquired`는 `acquire`가 돌려준 것(시작의 Promise나 동기로 얻은
      * 객체)이나 획득이 이행한 객체(듣는 서버 등)다. 얻기가 끝나기를 소유자의 상한 있는 기다림으로 확인한 뒤 놓기를 한 번 돌린다. 다시 불러도, 정리가 그 획득을 놓을 때도

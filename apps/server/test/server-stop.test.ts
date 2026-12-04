@@ -9,6 +9,7 @@ import {
   eventually,
   eventuallyMs,
   ownedSpy,
+  ownedStep,
   serveTest,
   serverStopMs,
   serverTestMs,
@@ -217,8 +218,8 @@ async function stopWhileHeld(t: ServedTest, hold: Held, waitingFor: string) {
 }
 
 /**
- * 연결 하나를 다시 쓰는 GET. 응답 header와 재사용 여부를 돌려준다. 상한은 기다리는 쪽이 정하고(처리기를 붙잡은 동안 기다리는 요청이 있다),
- * 끝나지 않은 요청은 `agent`를 만든 직후 정리에 맡긴 `destroy`가 끊는다.
+ * 연결 하나를 다시 쓰는 GET. 응답 header와 재사용 여부를 돌려준다. 부르는 쪽이 소유한 서버 작업(`ownedStep`)으로 얻고 상한을 정한다(처리기를
+ * 붙잡은 동안 기다리는 요청이 있다). 끝나지 않은 요청은 `agent`를 만든 직후 정리에 맡긴 `destroy`가 끊고, 정리는 그 끝을 확인한다.
  */
 function getOver(agent: http.Agent, url: string) {
   return new Promise<{ connection?: string; reused: boolean }>(
@@ -291,13 +292,22 @@ describe("stopping the server", () => {
     "closes a kept-alive connection after answering a request that arrived while stopping",
     async () => {
       // 끄기를 시작한 뒤 붙잡은 처리기를 풀기까지 세 단계(Event stream 닫힘, 첫 답, 끄는 중의 답)를 기다린다.
-      const t = await serveTest(owner, { heldMs: 3 * eventuallyMs });
+      const heldMs = 3 * eventuallyMs;
+      const t = await serveTest(owner, { heldMs });
       const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
       // 끝나지 않은 요청까지 이 agent의 연결을 모두 끊는다.
       owner.atClose(() => agent.destroy());
       const inbox = arm("inbox", t);
-      // 처리기를 붙잡은 동안 기다리는 요청이다. 시험이 먼저 실패해 agent가 끊어도 처리하지 않은 거절로 남지 않는다.
-      const first = awaitedLater(getOver(agent, t.baseUrl + "/api/inbox"));
+      // 처리기를 붙잡은 동안 기다리는 요청이다. 실제 요청을 소유자가 얻고(정리가 서버를 끄기 전에 그 끝을 확인한다), 상한은 붙잡는 시간과
+      // 답 하나다. 시험이 먼저 실패해 agent가 끊어도 처리하지 않은 거절로 남지 않는다.
+      const first = awaitedLater(
+        ownedStep(
+          owner,
+          "the Inbox request over the kept connection",
+          () => getOver(agent, t.baseUrl + "/api/inbox"),
+          heldMs + eventuallyMs
+        )
+      );
       await inbox.gate.arrived(
         eventuallyMs,
         "the Inbox handler did not finish"
@@ -313,11 +323,9 @@ describe("stopping the server", () => {
         "the HTTP step of stopping did not finish"
       );
       inbox.gate.open();
-      await within(first, eventuallyMs, "the Inbox answer did not finish");
-      const second = await within(
-        getOver(agent, t.baseUrl + "/api/health"),
-        eventuallyMs,
-        "the answer while stopping did not finish"
+      await first;
+      const second = await ownedStep(owner, "the answer while stopping", () =>
+        getOver(agent, t.baseUrl + "/api/health")
       );
       expect(second).toEqual({ connection: "close", reused: true });
       list.gate.open();

@@ -14,8 +14,8 @@ import { goal } from "./scenarios.ts";
 import {
   acquireServer,
   eventuallyMs,
+  serverCalls,
   serverStartMs,
-  within,
   workspaceFolderMs,
 } from "./support.ts";
 
@@ -55,23 +55,17 @@ it(
       serverStartMs,
       "the server did not start"
     );
-    const res = await within(
-      fetch(`${server.url}/api/organizations`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: "임시 폴더 조직", ...goal }),
-      }),
-      eventuallyMs,
-      "creating the organization did not answer"
+    const { body } = await serverCalls(owner, () => server.url).request(
+      "POST",
+      "/api/organizations",
+      { name: "임시 폴더 조직", ...goal }
     );
-    const org = organizationDetailSchema.parse(
-      await within(res.json(), eventuallyMs, "the answer was not read")
-    );
+    const org = organizationDetailSchema.parse(body);
     expect(existsSync(path.join(home, "organizations", org.id))).toBe(true);
   },
   workspaceFolderMs +
     testDatabaseStartMs +
     serverStartMs +
-    2 * eventuallyMs +
+    eventuallyMs +
     outerMarginMs
 );

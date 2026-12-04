@@ -44,6 +44,7 @@ import {
   ownedSpy,
   serveTest,
   servedReleaseMs,
+  serverCalls,
   serverStartMs,
   serverStopMs,
   serverTestMs,
@@ -151,33 +152,37 @@ beforeEach(() => {
   owner.atClose(resetDoubles);
 });
 
+/**
+ * 이 파일의 조회·도구 도움. HTTP 요청은 공용 시험 서버 요청(`serverCalls`)이다: 일반 요청은 소유한 서버 작업 하나(상한 `eventuallyMs`),
+ * 붙잡는 도구 호출(`sendTool`)은 실제 요청의 획득을 돌려주고 부른 쪽이 소유자의 `within`으로 기다린다. `base`는 지금 서버 주소다.
+ */
 const http = (base: () => string) => {
-  const request = async (
-    method: string,
+  const { request, send } = serverCalls(owner, base);
+  /** 그 실행 시도의 토큰과 키로 조직 도구를 부르는 요청(경로·본문·header). */
+  const toolRequest = (
+    token: string,
     route: string,
-    body?: unknown,
-    headers: Record<string, string> = {}
-  ) => {
-    const res = await fetch(base() + route, {
-      method,
-      headers: {
-        ...headers,
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
+    body: unknown,
+    key?: string
+  ) =>
+    [
+      "POST",
+      `/api/tools${route}`,
+      body,
+      {
+        authorization: `Bearer ${token}`,
+        ...(key ? { "idempotency-key": key } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const text = await res.text();
-    return { status: res.status, body: text ? JSON.parse(text) : undefined };
-  };
+    ] as const;
   const get = async (route: string) => (await request("GET", route)).body;
   return {
     request,
     /** 그 실행 시도의 토큰으로 조직 도구를 부른다. 키를 주면 같은 호출 키 header로 보낸다. */
     tool: (token: string, route: string, body: unknown, key?: string) =>
-      request("POST", `/api/tools${route}`, body, {
-        authorization: `Bearer ${token}`,
-        ...(key ? { "idempotency-key": key } : {}),
-      }),
+      request(...toolRequest(token, route, body, key)),
+    /** 붙잡는 도구 호출: 실제 요청의 획득을 돌려준다(부른 쪽이 소유자의 `within`으로 기다린다). */
+    sendTool: (token: string, route: string, body: unknown, key?: string) =>
+      send(...toolRequest(token, route, body, key)),
     events: async (orgId: string) =>
       eventListSchema.parse(await get(`/api/organizations/${orgId}/events`)),
     runs: async (orgId: string, agentId: string) =>
@@ -1348,30 +1353,28 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         }
         return real();
       };
-      // 두 호출은 소유자가 얻는다(스스로 끝나는 획득). 본문은 소유자의 `within`으로 기다린다.
-      // `Promise.race`가 두 획득에 처리기를 바로 붙이므로 뒤에서 기다리는 표시(`awaitedLater`)가 필요 없다.
-      const calls = [1, 2].map((n) =>
-        owner.acquire(
-          () => api.tool(held.access.token, "/artifacts", input, "k-race"),
-          "ends by itself",
-          `concurrent artifact call ${n}`
-        )
+      // 두 호출은 소유자가 얻는다(스스로 끝나는 획득). 본문은 획득마다 소유자의 `within`으로 기다려 묶는다: 기다림마다 제 획득을
+      // 표시하므로, 상한이 먼저 끝난 뒤의 어느 호출 실패든 정리가 알린다. race가 받지 않은 호출은 뒤의 `Promise.all`이 다시 기다린다.
+      const calls = [1, 2].map(() =>
+        api.sendTool(held.access.token, "/artifacts", input, "k-race")
       );
-      const first = await owner.within(
-        calls[0]!,
-        eventuallyMs,
-        "neither concurrent call ended",
-        Promise.race(calls)
+      const first = await Promise.race(
+        calls.map((call) =>
+          owner.within(call, eventuallyMs, "neither concurrent call ended")
+        )
       );
       expect(first.status).toBe(201);
       await rm(path.join(folder, "동시.md"));
       firstSettled.open();
       expect(
-        await owner.within(
-          calls[0]!,
-          eventuallyMs,
-          "the concurrent calls did not both end",
-          Promise.all(calls)
+        await Promise.all(
+          calls.map((call) =>
+            owner.within(
+              call,
+              eventuallyMs,
+              "the concurrent calls did not both end"
+            )
+          )
         )
       ).toEqual([first, first]);
       expect(reads).toBe(2);
@@ -1557,11 +1560,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
       // 재전송의 기존 의도 조회는 지났고 단계 검사는 실행 시도 행 잠금을 기다리는 동안, 앞선 호출의 정산과 단계 변경이 commit된다.
       await whileHoldingRun(db, held.identity.runId, async (tx) => {
         pending.retransmission = awaitedLater(
-          owner.acquire(
-            () => api.tool(held.access.token, "/tasks", body, "k-stage-race"),
-            "ends by itself",
-            "the retransmission of the settled call"
-          )
+          api.sendTool(held.access.token, "/tasks", body, "k-stage-race")
         );
         await vi.waitFor(async () => expect(await lockWaiters(db)).toBe(1), {
           timeout: 10_000,
@@ -1770,11 +1769,7 @@ describe("file artifact preparation outside the locks and its settlement through
         throw new WorkspaceIdentityError("조직 폴더 표식이 다릅니다.");
       });
       const loser = awaitedLater(
-        owner.acquire(
-          () => api.tool(held.access.token, "/artifacts", input, "k-race"),
-          "ends by itself",
-          "the losing artifact call"
-        )
+        api.sendTool(held.access.token, "/artifacts", input, "k-race")
       );
       await reader.arrived("the held file read was not reached", loser);
       const winner = await api.tool(
@@ -1824,11 +1819,7 @@ describe("file artifact preparation outside the locks and its settlement through
       // 같은 키의 다른 호출이 없으면 원래 오류이며 의도도 효과도 남기지 않는다.
       let reader = holdReads(crash);
       const alone = awaitedLater(
-        owner.acquire(
-          () => api.tool(token, "/artifacts", input, "k-alone"),
-          "ends by itself",
-          "the lone artifact call"
-        )
+        api.sendTool(token, "/artifacts", input, "k-alone")
       );
       await reader.arrived("the held file read was not reached", alone);
       reader.release();
@@ -1843,11 +1834,7 @@ describe("file artifact preparation outside the locks and its settlement through
       // 키가 다른 호출의 성공은 쓰지 않는다.
       reader = holdReads(crash);
       const otherKey = awaitedLater(
-        owner.acquire(
-          () => api.tool(token, "/artifacts", input, "k-mine"),
-          "ends by itself",
-          "the other key's call"
-        )
+        api.sendTool(token, "/artifacts", input, "k-mine")
       );
       await reader.arrived("the held file read was not reached", otherKey);
       const theirs = await api.tool(token, "/artifacts", input, "k-theirs");
@@ -1864,16 +1851,11 @@ describe("file artifact preparation outside the locks and its settlement through
       // 같은 키라도 입력이 다르면 충돌이다.
       reader = holdReads(crash);
       const otherInput = awaitedLater(
-        owner.acquire(
-          () =>
-            api.tool(
-              token,
-              "/artifacts",
-              { ...input, title: "다른 입력" },
-              "k-input"
-            ),
-          "ends by itself",
-          "the other input's call"
+        api.sendTool(
+          token,
+          "/artifacts",
+          { ...input, title: "다른 입력" },
+          "k-input"
         )
       );
       await reader.arrived("the held file read was not reached", otherInput);
@@ -1894,23 +1876,14 @@ describe("file artifact preparation outside the locks and its settlement through
       // 같은 키의 성공이 있어도 그사이 사용자가 실행을 중단했으면 거부한다. 입력이 달라도 충돌보다 실행 신원이 먼저다.
       reader = holdReads(crash, 2);
       const cancelled = awaitedLater(
-        owner.acquire(
-          () => api.tool(token, "/artifacts", input, "k-cancelled"),
-          "ends by itself",
-          "the cancelled call"
-        )
+        api.sendTool(token, "/artifacts", input, "k-cancelled")
       );
       const cancelledOther = awaitedLater(
-        owner.acquire(
-          () =>
-            api.tool(
-              token,
-              "/artifacts",
-              { ...input, title: "다른 입력" },
-              "k-cancelled"
-            ),
-          "ends by itself",
-          "the cancelled call with another input"
+        api.sendTool(
+          token,
+          "/artifacts",
+          { ...input, title: "다른 입력" },
+          "k-cancelled"
         )
       );
       await reader.arrived(
@@ -1952,11 +1925,7 @@ describe("file artifact preparation outside the locks and its settlement through
       const input = await fileOf(held, task.id, "느린.md", "# 느린 읽기");
       const reader = holdReads();
       const call = awaitedLater(
-        owner.acquire(
-          () => api.tool(held.access.token, "/artifacts", input, "k-slow"),
-          "ends by itself",
-          "the slow artifact call"
-        )
+        api.sendTool(held.access.token, "/artifacts", input, "k-slow")
       );
       await reader.arrived("the held file read was not reached", call);
       // 읽기가 멈춰 있는 동안 제어가 끝난다(DB 잠금을 쥔 채 읽지 않는다).

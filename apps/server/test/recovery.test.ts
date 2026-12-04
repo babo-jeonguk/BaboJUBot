@@ -51,6 +51,7 @@ import {
   serverTestMs,
   nodeLoadMs,
   serveTest,
+  serverCalls,
   type ServerStart,
   type ServedTest,
   within,
@@ -106,15 +107,14 @@ const crashCommitMs = 5_000;
  */
 const crashExitMs = 10_000;
 
+/**
+ * 이 파일의 조회 도움. HTTP 요청은 공용 시험 서버 요청(`serverCalls`)이다: 요청마다 소유한 서버 작업 하나(상한 `eventuallyMs`).
+ * `base`는 지금 서버 주소다(다시 띄우면 바뀐다).
+ */
 const api = (base: () => string) => {
-  const call = async (method: string, path: string, body?: unknown) => {
-    const res = await fetch(base() + path, {
-      method,
-      headers: body === undefined ? {} : { "content-type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    return { status: res.status, body: await res.json() };
-  };
+  const { request } = serverCalls(owner, base);
+  const call = (method: string, path: string, body?: unknown) =>
+    request(method, path, body);
   return {
     call,
     /** 사용자가 목표를 적어 만든 조직. 생성으로 깨어난 Lead의 실행 시도를 기다리지 않는다. */
@@ -790,21 +790,25 @@ describe("server start recovery barrier", () => {
       );
       // 행을 잠그기 전에 transaction이 끝나면 그 끝으로 실패한다. 문은 소유자가 정리의 첫 단계에서 연다(서버를 끄기 전).
       await held.arrived(eventuallyMs, "the row hold was not held", holding);
-      // 서버는 복구가 끝나기 전에 듣기 시작하므로, 포트 0에서 듣게 하고 듣기 시작할 때 알리는 주소를 받는다.
-      let heard!: (url: string) => void;
-      const listening = new Promise<string>((resolve) => (heard = resolve));
+      // 서버는 복구가 끝나기 전에 듣기 시작하므로, 포트 0에서 듣게 하고 듣기 시작할 때 알리는 주소를 받는다(소유자의 신호). 듣기 전에
+      // 시작이 끝나면 그 끝으로 실패하고, 상한이 먼저 끝난 뒤의 시작 실패는 정리가 알린다.
+      const listening = owner.signal();
+      let heard: string | undefined;
       const starting = acquireServer(owner, {
         db: data.db,
         dataDir: data.dataDir,
         runtime: runtime.adapter,
-        onListening: heard,
+        onListening: (url) => {
+          heard = url;
+          listening.fire();
+        },
       });
-      base = await owner.within(
-        starting,
+      await listening.arrived(
         eventuallyMs,
         "the server did not start listening",
-        Promise.race([listening, starting.then(() => listening)])
+        starting
       );
+      base = heard!;
       await pollUntil(
         async () =>
           (await runStatus(data.db, early!.runId)) === "server_restart" ||

@@ -20,7 +20,7 @@ import { beforeEach, expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPostmaster } from "./postmaster.ts";
-import { pollUntil } from "./support.ts";
+import { pollUntil, serverCalls } from "./support.ts";
 import { psField } from "@babojubot/process";
 import {
   reportedPid,
@@ -97,11 +97,11 @@ it("starts against an external Postgres URL and leaves that Postgres running on 
   expect(child.stdoutText()).toContain("external Postgres");
   const url = child.stdoutText().match(/BaboJUBot server on (\S+)/)![1]!;
 
-  const res = await fetch(`${url}/api/organizations`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name: "외부 DB 조직", goal: "외부 DB 목표" }),
-  });
+  const res = await serverCalls(owner, () => url).request(
+    "POST",
+    "/api/organizations",
+    { name: "외부 DB 조직", goal: "외부 DB 목표" }
+  );
   expect(res.status).toBe(201);
   await child.stop();
 
@@ -378,11 +378,11 @@ it("keeps serving after messages that are not a stop request", async () => {
       10_000,
       `the server did not take the message ${JSON.stringify(message)}`
     );
-  const res = await fetch(`${url}/api/organizations`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name: "메시지 뒤 조직", goal: "계속 응답" }),
-  });
+  const res = await serverCalls(owner, () => url).request(
+    "POST",
+    "/api/organizations",
+    { name: "메시지 뒤 조직", goal: "계속 응답" }
+  );
   expect(res.status).toBe(201);
   expect(child.exitCode).toBeNull();
   child.send(stopRequest);

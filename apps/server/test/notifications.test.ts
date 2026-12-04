@@ -34,6 +34,7 @@ import {
   serverTestMs,
   servedReleaseMs,
   serveTest,
+  serverCalls,
   confirmPortRefuses,
   type ServedTest,
 } from "./support.ts";
@@ -328,9 +329,12 @@ describe("notification outbox and fake channel", () => {
         "the restarted server did not start"
       );
       await restarted.deliverNotifications();
-      const res = await fetch(`${restarted.url}/api/channels/fake/messages`);
+      const { body } = await serverCalls(owner, () => restarted.url).request(
+        "GET",
+        "/api/channels/fake/messages"
+      );
       const records = fakeChannelMessagesSchema
-        .parse(await res.json())
+        .parse(body)
         .filter((m) => m.organizationId === org.id);
       expect(records.map((m) => [m.kind, m.sourceId])).toEqual([
         ["approval_request", org.approvalId],
