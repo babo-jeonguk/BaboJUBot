@@ -566,7 +566,7 @@ export type ServerStart = Omit<
 > & { port?: number; dataDir: string | undefined };
 
 /** 소유자가 얻는 서버의 이름과 끝 판정. */
-export type ServerAcquireOptions = {
+type ServerAcquireOptions = {
   /** 보고에 쓰는 이름. 기본은 `the test server`다. */
   what?: string;
   /**
@@ -660,7 +660,7 @@ export type ServedTest = TestServerClient & {
 };
 
 /** 시험 서버 하나의 선택. */
-export type ServeTestOptions = Omit<TestServerOptions, "dataDir"> &
+type ServeTestOptions = Omit<TestServerOptions, "dataDir"> &
   Pick<ServerAcquireOptions, "startMayFail" | "failedRelease"> & {
     /** 쓸 DB. 없으면 소유자가 시험 DB를 얻는다(`acquireTestDatabase`). */
     db?: TestDatabase["db"];

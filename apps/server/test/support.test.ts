@@ -138,8 +138,8 @@ it(
   servedTestMs
 );
 
-// 실패를 기대하지 않은 시작이 거절되면 그 끝을 확인하지 않는다(fail closed): 정리는 실패하고 폴더를 남긴다. 남긴 폴더는 그 확인을 본 뒤
-// 이 파일의 소유자가 넘겨받아 지운다.
+// 실패를 기대하지 않은 시작이 거절되면 그 끝을 확인하지 않는다(fail closed): 정리는 실패하고 폴더를 남긴다. 남긴 폴더는 이 파일의
+// 소유자가 미리 넘겨받아 시험 끝에 지운다.
 it(
   "keeps the folder and fails the cleanup when a start that was not expected to fail fails",
   async () => {
@@ -147,6 +147,8 @@ it(
     await expect(
       serveTest(driven, { dataDir, notificationChannels: [] })
     ).rejects.toThrow("exactly one notification channel is supported, got 0");
+    // 남길 폴더는 정리를 부르기 전에 이 파일의 소유자가 넘겨받는다: 아래 단언이 실패해도 시험 끝에 지운다.
+    owner.adopt(dataDir);
     await expect(driven.cleanup()).rejects.toMatchObject({
       message: "the test server did not confirm its end after its start failed",
       cause: {
@@ -160,7 +162,6 @@ it(
       },
     });
     expect(existsSync(dataDir)).toBe(true);
-    owner.adopt(dataDir);
   },
   servedTestMs
 );
@@ -193,6 +194,23 @@ it(
     // 서버는 얻은 것이라 정리가 끈다. 끈 것을 확인한 뒤에만 폴더를 지운다.
     await driven.cleanup();
     expect(existsSync(dataDir)).toBe(false);
+  },
+  servedTestMs
+);
+
+// 넘겨받은 데이터 폴더는 넘긴 쪽이 치운다. 시험 서버의 소유자는 그 폴더를 지우지 않는다(다른 소유자가 만든 폴더를 여러 서버가 차례로 쓴다).
+it(
+  "leaves a data folder it was given to the owner that made it",
+  async () => {
+    const dataDir = await owner.within(
+      owner.make("babojubot-given-"),
+      workspaceFolderMs,
+      "the given folder was not made"
+    );
+    const driven = drivenTestFolders({ removeTimeoutMs: workspaceFolderMs });
+    await serveTest(driven, { dataDir });
+    await driven.cleanup();
+    expect(existsSync(dataDir)).toBe(true);
   },
   servedTestMs
 );
@@ -240,9 +258,10 @@ describe("a server whose stop fails", () => {
         notificationChannels: [closingChannel(() => Promise.reject(refused))],
       });
       await expect(served.stopServer()).rejects.toBe(refused);
-      await expect(driven.cleanup()).rejects.toThrow();
-      expect(existsSync(dataDir)).toBe(true);
+      // 남길 폴더는 정리를 부르기 전에 이 파일의 소유자가 넘겨받는다: 아래 단언이 실패해도 시험 끝에 지운다.
       owner.adopt(dataDir);
+      await expect(driven.cleanup()).rejects.toBe(refused);
+      expect(existsSync(dataDir)).toBe(true);
     },
     servedTestMs
   );

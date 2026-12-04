@@ -100,7 +100,7 @@ export type AcquiredWithin = <T, W = T>(
  * 그 끝으로 거절한다(`unless`는 그 도착에 닿을 일, 소유자의 획득만 받는다. 실패면 그 오류, 성공이면 `<failure>: the work ended before it arrived`). 상한이 먼저 끝난 뒤의 그 일의 실패는 소유자의
  * 정리가 원인과 함께 알린다(`AcquiredWithin`과 같은 계약).
  */
-export type Arrived = (
+type Arrived = (
   ms: number,
   failure: string,
   unless?: Acquiring<unknown>

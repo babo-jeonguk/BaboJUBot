@@ -92,8 +92,10 @@ const recoveryTestMs = (starts: number, steps: number) =>
   steps * eventuallyMs +
   outerMarginMs;
 
-/** 자식 서버의 시작 줄을 기다리는 상한(셀 수 없는 몫: 자식 프로세스 띄우기와 서버 시작). */
-const crashReadyMs = 15_000;
+/** 자식 node가 시험 fixture(TypeScript)를 불러오는 몫. 셀 수 없음: 제품 상한이 없다. 덮는 것: 같은 컴퓨터의 node 시작과 모듈 불러오기. */
+const crashLoadMs = 15_000;
+/** 자식 서버의 시작 줄을 기다리는 상한: fixture 불러오기와 서버 시작(`serverStartMs`, 실행기 준비 포함). */
+const crashReadyMs = crashLoadMs + serverStartMs;
 /** 멈출 쓰기가 commit되기를 기다리는 상한. */
 const crashCommitMs = 5_000;
 /** SIGKILL 뒤 자식의 종료가 보고되기를 기다리는 상한. */

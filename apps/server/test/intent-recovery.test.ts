@@ -42,6 +42,7 @@ import {
   eventuallyMs,
   ownedSpy,
   serveTest,
+  servedReleaseMs,
   serverStartMs,
   serverStopMs,
   serverTestMs,
@@ -949,7 +950,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         closing,
       ]);
     },
-    intentTestMs(1, 3) + serverStopMs
+    intentTestMs(1, 3) + servedReleaseMs
   );
 
   it(

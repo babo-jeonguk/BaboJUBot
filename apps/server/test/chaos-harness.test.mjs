@@ -114,8 +114,14 @@ const sceneServerReleaseMs =
  * @param {Pick<ReturnType<typeof testFolders>, "acquire">} by 장면 서버를 얻는 소유자
  * @param {string} home
  * @param {() => S} create
+ * @param {number} [releaseMs] 놓기 기한. 기본은 실제 장면 서버 정리의 기한(`sceneServerReleaseMs`)이다.
  */
-function acquireSceneServer(by, home, create) {
+function acquireSceneServer(
+  by,
+  home,
+  create,
+  releaseMs = sceneServerReleaseMs
+) {
   return by.acquire(
     async () => create(),
     async (server, deadline) => {
@@ -143,7 +149,7 @@ function acquireSceneServer(by, home, create) {
       ]);
     },
     "the scene server",
-    { releaseMs: sceneServerReleaseMs }
+    { releaseMs }
   );
 }
 
@@ -970,8 +976,10 @@ describe("chaos harness on a fake connection", () => {
 
 // 장면 서버 놓기(`acquireSceneServer`)의 계약. dispose는 홈 지우기를 확인하지 못해도 거절하지 않고 `home: "unconfirmed"`를 돌려주므로
 // 놓기가 그 끝을 보고 실패해야 한다(#286 PR #300 외부 리뷰 2회차 STD-3). 실제 서버 없이 가짜 dispose로 본다. 정리를 시험이 부르는
-// 소유자(`drivenTestFolders`)로 그 실패와 남긴 폴더를 보고, 남긴 폴더는 파일 소유자가 넘겨받아 지운다. 본문의 실패와 정리의 실패는
+// 소유자(`drivenTestFolders`)로 그 실패와 남긴 폴더를 보고, 남길 폴더는 파일 소유자가 미리 넘겨받아 시험 끝에 지운다. 본문의 실패와 정리의 실패는
 // 러너가 따로 알리므로(소유자의 정리는 본문과 따로 돈다) 둘을 묶는 옛 시험은 두지 않는다.
+/** 가짜 dispose의 놓기 기한: 홈 지우기(`folderRemoveMs`, 지우는 가짜만)와 남은 Postgres 묻기(`postgresCheckMs`)에 여유. */
+const fakeDisposeReleaseMs = folderRemoveMs + postgresCheckMs + outerMarginMs;
 describe("scene server cleanup", () => {
   /** 시험이 정리를 부르는 소유자와 그 harness 폴더·홈. */
   const drivenScene = async () => {
@@ -983,37 +991,56 @@ describe("scene server cleanup", () => {
 
   it("fails the cleanup and keeps the folders when the scene server did not confirm its home's removal", async () => {
     const { driven, harnessDir, home } = await drivenScene();
-    await acquireSceneServer(driven, home, () => ({
-      dispose: async () => ({ home: /** @type {FolderEnd} */ ("unconfirmed") }),
-    }));
+    await acquireSceneServer(
+      driven,
+      home,
+      () => ({
+        dispose: async () => ({
+          home: /** @type {FolderEnd} */ ("unconfirmed"),
+        }),
+      }),
+      fakeDisposeReleaseMs
+    );
+    // 남길 폴더는 정리를 부르기 전에 이 파일의 소유자가 넘겨받는다: 아래 단언이 실패해도 시험 끝에 지운다.
+    await owner.adopt(harnessDir);
+    await owner.adopt(home);
     await expect(driven.cleanup()).rejects.toThrow(
       `the scene server did not remove its home ${home} (unconfirmed)`
     );
     expect(existsSync(harnessDir)).toBe(true);
-    await owner.adopt(harnessDir);
-    await owner.adopt(home);
   });
 
   it("fails the cleanup with the dispose failure and keeps the folders when dispose itself fails", async () => {
     const { driven, harnessDir, home } = await drivenScene();
     const disposeFailure = new Error("the scene server did not stop");
-    await acquireSceneServer(driven, home, () => ({
-      dispose: () => Promise.reject(disposeFailure),
-    }));
-    await expect(driven.cleanup()).rejects.toBe(disposeFailure);
-    expect(existsSync(harnessDir)).toBe(true);
+    await acquireSceneServer(
+      driven,
+      home,
+      () => ({
+        dispose: () => Promise.reject(disposeFailure),
+      }),
+      fakeDisposeReleaseMs
+    );
+    // 남길 폴더는 정리를 부르기 전에 이 파일의 소유자가 넘겨받는다: 아래 단언이 실패해도 시험 끝에 지운다.
     await owner.adopt(harnessDir);
     await owner.adopt(home);
+    await expect(driven.cleanup()).rejects.toBe(disposeFailure);
+    expect(existsSync(harnessDir)).toBe(true);
   });
 
   it("removes the folders once the scene server removed its home", async () => {
     const { driven, harnessDir, home } = await drivenScene();
-    await acquireSceneServer(driven, home, () => ({
-      dispose: async () => {
-        await removeFolderWithin(home);
-        return { home: /** @type {FolderEnd} */ ("removed") };
-      },
-    }));
+    await acquireSceneServer(
+      driven,
+      home,
+      () => ({
+        dispose: async () => {
+          await removeFolderWithin(home);
+          return { home: /** @type {FolderEnd} */ ("removed") };
+        },
+      }),
+      fakeDisposeReleaseMs
+    );
     await driven.cleanup();
     expect(existsSync(harnessDir)).toBe(false);
   });
