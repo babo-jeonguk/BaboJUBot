@@ -1154,31 +1154,62 @@ function eventStreamOn(socket: WebSocket): {
   };
   const terminate = () => closeByTest(() => socket.terminate());
   /**
-   * `until`이 끝나거나 연결이 실패하거나 시험이 닫거나 `signal`이 멈출 때까지. 이미 그렇게 됐으면 바로 그 이유다. 멈춘 신호의 거절은
-   * 그 이유(`signal.reason`) 그대로다.
+   * 안쪽 듣기(`listen`: 듣기를 걸고 그것을 떼는 함수를 돌려준다)가 값을 낼 때까지. 연결이 실패하거나 시험이 닫거나 `signal`이 멈추면
+   * 그 이유로 끝난다(이미 그렇게 됐으면 바로, 멈춘 신호의 거절은 그 이유 `signal.reason` 그대로). 어느 길로 끝나든 한 자리(`done`)가
+   * 기다림 목록·멈춤 듣기·안쪽 듣기를 함께 뗀다: 바깥이 끝난 뒤에도 안쪽 듣기가 남아 다음 사건을 받지 않는다(#270 PR 5c-1 외부 리뷰
+   * 3회차 STD-A-R3).
    */
-  const unlessFailed = <T>(until: Promise<T>, signal?: AbortSignal) =>
+  const waitOn = <T>(
+    listen: (resolve: (value: T) => void) => () => void,
+    signal?: AbortSignal
+  ) =>
     new Promise<T>((resolve, reject) => {
       if (failure) return reject(failure.error);
       if (signal?.aborted) return reject(signal.reason);
-      const stop = () => reject(signal!.reason);
-      signal?.addEventListener("abort", stop, { once: true });
+      let ended = false;
+      let unlisten: (() => void) | undefined;
       const done = () => {
-        waiting.delete(reject);
+        ended = true;
+        waiting.delete(failed);
         signal?.removeEventListener("abort", stop);
+        unlisten?.();
       };
-      waiting.add(reject);
-      until.then(
-        (value) => {
+      const failed = (error: unknown) => {
+        done();
+        reject(error);
+      };
+      const stop = () => failed(signal!.reason);
+      waiting.add(failed);
+      signal?.addEventListener("abort", stop, { once: true });
+      try {
+        const release = listen((value) => {
           done();
           resolve(value);
-        },
-        (error: unknown) => {
-          done();
-          reject(error);
-        }
-      );
+        });
+        // 듣기가 거는 자리에서 곧바로 값을 냈으면 이미 끝났다: 돌려받은 떼기를 바로 부른다.
+        if (ended) release();
+        else unlisten = release;
+      } catch (error) {
+        failed(error);
+      }
     });
+  /** `waitOn`을 상한(`ms`) 안에서 기다린다. 상한이 먼저 끝나도 안쪽 듣기를 뗀다(그 기다림만의 신호를 끝낸다). */
+  const waitWithin = <T>(
+    listen: (resolve: (value: T) => void) => () => void,
+    ms: number,
+    what: string,
+    signal?: AbortSignal
+  ) => {
+    const ended = new AbortController();
+    return within(
+      waitOn(
+        listen,
+        signal ? AbortSignal.any([signal, ended.signal]) : ended.signal
+      ),
+      ms,
+      what
+    ).finally(() => ended.abort());
+  };
   socket.on("error", (error) => fail(error));
   socket.once("unexpected-response", (_req, res) =>
     fail(new Error(`upgrade refused: ${res.statusCode}`))
@@ -1196,12 +1227,17 @@ function eventStreamOn(socket: WebSocket): {
   /** 설정 신호를 기다리는 쪽. 신호마다 모두 다시 본다. */
   const settingsHeard = new Set<() => void>();
   let arrived: (() => void) | undefined;
-  let ready!: () => void;
-  const readied = new Promise<void>((resolve) => (ready = resolve));
+  /** 준비 신호(`ready` frame)를 받았는가와, 그것을 기다리는 쪽. */
+  let isReady = false;
+  const readyHeard = new Set<() => void>();
   socket.on("message", (data) => {
     try {
       const frame = streamFrameSchema.parse(JSON.parse(String(data)));
-      if (frame.type === "ready") return ready();
+      if (frame.type === "ready") {
+        isReady = true;
+        for (const heard of readyHeard) heard();
+        return;
+      }
       if (frame.type === "settings_changed") {
         settingsSignals++;
         for (const heard of settingsHeard) heard();
@@ -1214,51 +1250,47 @@ function eventStreamOn(socket: WebSocket): {
     }
   });
   const received = async (signal?: AbortSignal): Promise<Received> => {
-    await within(
-      unlessFailed(
-        new Promise<void>((resolve) => {
-          socket.once("pong", () => resolve());
-          socket.ping();
-        }),
-        signal
-      ),
+    await waitWithin<void>(
+      (resolve) => {
+        const pong = () => resolve();
+        socket.once("pong", pong);
+        socket.ping();
+        return () => socket.off("pong", pong);
+      },
       eventuallyMs,
-      "the Event stream's pong did not finish"
+      "the Event stream's pong did not finish",
+      signal
     );
     return { events: [...events], settingsSignals };
   };
   let taken = 0;
   const subscription: Subscription = {
     next: (timeoutMs = eventuallyMs) =>
-      within(
-        unlessFailed(
-          new Promise<Event>((resolve) => {
-            const take = () => {
-              if (taken >= events.length) return;
-              arrived = undefined;
-              resolve(events[taken++]!);
-            };
-            arrived = take;
-            take();
-          })
-        ),
+      waitWithin<Event>(
+        (resolve) => {
+          const take = () => {
+            if (taken >= events.length) return;
+            resolve(events[taken++]!);
+          };
+          arrived = take;
+          take();
+          return () => {
+            if (arrived === take) arrived = undefined;
+          };
+        },
         timeoutMs,
         "no Event arrived"
       ),
     received,
     settingsChanged: (seen, signal) =>
-      unlessFailed(
-        new Promise<void>((resolve) => {
-          const heard = () => {
-            if (settingsSignals <= seen) return;
-            settingsHeard.delete(heard);
-            resolve();
-          };
-          settingsHeard.add(heard);
-          heard();
-        }),
-        signal
-      ),
+      waitOn<void>((resolve) => {
+        const heard = () => {
+          if (settingsSignals > seen) resolve();
+        };
+        settingsHeard.add(heard);
+        heard();
+        return () => settingsHeard.delete(heard);
+      }, signal),
     async expectNoEvents(since = 0) {
       const { events } = await received();
       if (events.length > since)
@@ -1270,8 +1302,13 @@ function eventStreamOn(socket: WebSocket): {
   };
   return {
     terminate,
-    subscribed: within(
-      unlessFailed(readied),
+    subscribed: waitWithin<void>(
+      (resolve) => {
+        const heard = () => resolve();
+        if (isReady) heard();
+        else readyHeard.add(heard);
+        return () => readyHeard.delete(heard);
+      },
       eventuallyMs,
       "the Event stream did not get ready"
     ).then(() => subscription),
