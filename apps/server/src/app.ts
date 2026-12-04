@@ -189,6 +189,13 @@ export type ServerOptions = {
   isolation?: { docker: DockerEnvironment; protectedPorts: number[] };
   /** 듣기 시작한 순간 그 주소(`url`)로 한 번 부른다. 시작은 그 뒤 남은 실행 시도의 복구까지 기다렸다가 돌아온다. */
   onListening?: (url: string) => void;
+  /**
+   * 시작이 실패했을 때 그 시작이 연 것을 닫는 일(`closing`)을 시작이 거절하기 전에 한 번 알린다. 듣기 뒤의 실패면 시작이 스스로 시작한
+   * 끄기(`close`와 같은 일)이고 그 끄기의 실패로 거절한다(시작의 거절은 원래 오류 그대로이고 끄기의 실패는 진단에도 남는다). 듣기 전의
+   * 실패(설정 검사, 듣기 실패)는 연 것이 없어 이미 끝난 일이다. 부른 쪽은 이것으로 실패한 시작의 끝을 확인한다. 받는 쪽이 던지거나
+   * 거절해도 시작의 거절과 끄기는 그대로이고, 그 실패는 진단으로 남는다.
+   */
+  onFailedStartClose?: (closing: Promise<void>) => void | Promise<unknown>;
 };
 
 export type RunningServer = {
@@ -233,28 +240,59 @@ const serverErrors: ErrorRequestHandler = (error, _req, res, _next) => {
   res.status(500).json({ error: { code: "internal" } });
 };
 
-export async function startServer({
-  db,
-  port,
-  host = "127.0.0.1",
-  webDistDir,
-  providers,
-  runtime,
-  now = () => new Date(),
-  harnessDir = defaultHarnessDir,
-  dataDir = path.resolve(process.env.BABOJUBOT_HOME ?? ".babojubot"),
-  heartbeatPollMs = 5_000,
-  notificationChannels = [
-    createFakeChannel({
-      record: (n) => recordFakeChannelMessage(db, n),
-      list: () => listFakeChannelMessages(db),
-      respond: fakeChannelResponse,
-    }),
-  ],
-  notificationPollMs = 5_000,
-  isolation,
-  onListening,
-}: ServerOptions): Promise<RunningServer> {
+export async function startServer(
+  options: ServerOptions
+): Promise<RunningServer> {
+  let announced = false;
+  /** 실패한 시작의 닫기를 한 번 알린다. 받는 쪽의 실패는 시작과 끄기에 닿지 않게 진단으로만 남긴다. */
+  const announceClose = (closing: Promise<void>) => {
+    announced = true;
+    const observerFailed = (error: unknown) =>
+      console.error(
+        `[server] the observer of a failed start's close failed (${failureCode(error)})`
+      );
+    try {
+      const observed = options.onFailedStartClose?.(closing);
+      if (observed instanceof Promise) observed.catch(observerFailed);
+    } catch (error) {
+      observerFailed(error);
+    }
+  };
+  try {
+    return await openServer(options, announceClose);
+  } catch (error) {
+    // 듣기 전의 실패: 그때까지는 객체를 만들기만 하고 아무것도 열지 않으므로(입출력 없음) 닫을 것이 없다.
+    if (!announced) announceClose(Promise.resolve());
+    throw error;
+  }
+}
+
+/** 서버를 열고 시작한다(`startServer`의 몸). 듣기 뒤에 실패하면 연 것을 끄고 그 끄기를 `announceClose`로 알린 뒤 원래 오류로 거절한다. */
+async function openServer(
+  {
+    db,
+    port,
+    host = "127.0.0.1",
+    webDistDir,
+    providers,
+    runtime,
+    now = () => new Date(),
+    harnessDir = defaultHarnessDir,
+    dataDir = path.resolve(process.env.BABOJUBOT_HOME ?? ".babojubot"),
+    heartbeatPollMs = 5_000,
+    notificationChannels = [
+      createFakeChannel({
+        record: (n) => recordFakeChannelMessage(db, n),
+        list: () => listFakeChannelMessages(db),
+        respond: fakeChannelResponse,
+      }),
+    ],
+    notificationPollMs = 5_000,
+    isolation,
+    onListening,
+  }: ServerOptions,
+  announceClose: (closing: Promise<void>) => void
+): Promise<RunningServer> {
   if (notificationChannels.length !== 1)
     throw new Error(
       `exactly one notification channel is supported, got ${notificationChannels.length}`
@@ -1401,8 +1439,10 @@ export async function startServer({
       },
     });
   } catch (error) {
-    // 끄다가 난 오류는 남기고, 호출자에게는 시작을 막은 원래 오류를 돌려준다.
-    await stop().catch((stopError: unknown) =>
+    // 끄다가 난 오류는 남기고, 호출자에게는 시작을 막은 원래 오류를 돌려준다. 그 끄기는 거절하기 전에 알린다(`onFailedStartClose`).
+    const closing = stop();
+    announceClose(closing);
+    await closing.catch((stopError: unknown) =>
       console.error(
         `[server] stopping after a failed start failed (${failureCode(stopError)})`
       )

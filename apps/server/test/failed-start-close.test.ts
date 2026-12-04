@@ -35,7 +35,9 @@ function refusingChannel(close: () => Promise<void> = async () => {}) {
  * 확인한다(알림이 오지 않았으면 확인하지 못한 것이다).
  */
 async function failingStart(
-  options: Omit<Parameters<typeof startServer>[0], "db" | "port" | "dataDir">
+  options: Omit<Parameters<typeof startServer>[0], "db" | "port" | "dataDir">,
+  /** 알림이 넘긴 닫기로 끝을 확인한다. 기본은 그 닫기가 끝나는 것이다. */
+  confirmed: (closing: Promise<void>) => Promise<unknown> = (closing) => closing
 ) {
   const database = await acquireTestDatabase(owner);
   const dataDir = await owner.within(
@@ -52,9 +54,10 @@ async function failingStart(
         db: database.db,
         port: 0,
         dataDir,
+        // 시험이 준 관찰자가 있으면 그 결과(던짐·거절 포함)를 그대로 제품에 돌려준다.
         onFailedStartClose: (closing) => {
           announced.push(closing);
-          observe?.(closing);
+          return observe?.(closing);
         },
       }),
     (server, deadline) => deadline.within(server.close(), "the server to stop"),
@@ -68,7 +71,7 @@ async function failingStart(
             `the failed start announced ${announced.length} closes, not one`
           );
         await deadline.within(
-          announced[0]!,
+          confirmed(announced[0]!),
           "the close after the failed start"
         );
       },
@@ -93,9 +96,24 @@ it("announces the close it started once its start failed after listening, and re
 it("announces a close that fails with the stop failure, while the start still rejects with its own error", async () => {
   const refused = new Error("the channel did not close");
   const channel = refusingChannel(() => Promise.reject(refused));
-  const { starting, announced } = await failingStart({
-    notificationChannels: [channel],
-  });
+  // 끄기는 모든 단계를 시도하고 실패를 모아 던지며 실패가 하나면 그 오류를 그대로 던진다. 그래서 닫기가 정확히 넣은 실패로 끝났고 채널
+  // 닫기가 한 번 불렸으면 나머지 단계는 실패 없이 끝난 것이다. 그것을 확인한 뒤에만 정리가 폴더를 지운다.
+  const { starting, announced } = await failingStart(
+    { notificationChannels: [channel] },
+    (closing) =>
+      closing.then(
+        () => {
+          throw new Error("the close ended without the refused channel close");
+        },
+        (failure: unknown) => {
+          if (failure !== refused || channel.closes !== 1)
+            throw new Error(
+              `the close did not end with only the refused channel close (closed ${channel.closes} times)`,
+              { cause: failure }
+            );
+        }
+      )
+  );
   await expect(
     owner.within(starting, 2 * serverStopMs, "the failed start did not end")
   ).rejects.toThrow("the channel refused to listen");
