@@ -33,7 +33,6 @@ import {
   setIntentSettleAttempts,
   setIntentSource,
 } from "@babojubot/db/testing";
-import { within } from "@babojubot/process/test-support";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
@@ -162,9 +161,10 @@ beforeEach(() => {
 /**
  * 이 파일의 조회·도구 도움. HTTP 요청은 공용 시험 서버 요청(`serverCalls`)이다: 일반 요청은 소유한 서버 작업 하나(상한 `eventuallyMs`),
  * 붙잡는 도구 호출(`sendTool`)은 실제 요청의 획득을 돌려주고 부른 쪽이 소유자의 `within`으로 기다린다. `base`는 지금 서버 주소다.
+ * 요청은 그 서버를 얻은 소유자(`by`)가 얻는다: 서버보다 늦게 얻은 요청의 끝을 그 소유자의 정리가 서버를 끄기 전에 확인한다.
  */
-const http = (base: () => string) => {
-  const { request, send } = serverCalls(owner, base);
+const http = (base: () => string, by: ServerOwner = owner) => {
+  const { request, send } = serverCalls(by, base);
   /** 그 실행 시도의 토큰과 키로 조직 도구를 부르는 요청(경로·본문·header). */
   const toolRequest = (
     token: string,
@@ -308,7 +308,7 @@ async function heldLead(
   await say(org.id, "멈출 실행");
   await gate.arrived(eventuallyMs, "the held run did not reach its hold");
   let restarted: OwnedServer | undefined;
-  const api = http(() => restarted?.url ?? t.baseUrl);
+  const api = http(() => restarted?.url ?? t.baseUrl, by);
   const task = (await api.tasks(org.id))[0]!;
   const restart = async (
     between?: () => Promise<void>,
@@ -1578,7 +1578,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
       };
       const eventsBefore = (await api.events(org.id)).length;
       const pending: {
-        retransmission?: Promise<{ status: number; body: unknown }>;
+        retransmission?: ReturnType<ReturnType<typeof http>["sendTool"]>;
       } = {};
       // 재전송의 기존 의도 조회는 지났고 단계 검사는 실행 시도 행 잠금을 기다리는 동안, 앞선 호출의 정산과 단계 변경이 commit된다.
       await whileHoldingRun(db, held.identity.runId, async (tx) => {
@@ -1602,7 +1602,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
         await setOrganizationStage(tx, org.id, "result_review");
       });
       expect(
-        await within(
+        await owner.within(
           pending.retransmission!,
           eventuallyMs,
           "the retransmission of the settled call did not answer"
@@ -1804,7 +1804,7 @@ describe("file artifact preparation outside the locks and its settlement through
       expect(winner.status).toBe(201);
       reader.release();
       expect(
-        await within(
+        await owner.within(
           loser,
           eventuallyMs,
           "the losing artifact call did not answer"
@@ -1847,7 +1847,7 @@ describe("file artifact preparation outside the locks and its settlement through
       await reader.arrived("the held file read was not reached", alone);
       reader.release();
       expect(
-        await within(
+        await owner.within(
           alone,
           eventuallyMs,
           "the lone artifact call did not answer"
@@ -1864,7 +1864,7 @@ describe("file artifact preparation outside the locks and its settlement through
       expect(theirs.status).toBe(201);
       reader.release();
       expect(
-        await within(
+        await owner.within(
           otherKey,
           eventuallyMs,
           "the other key's call did not answer"
@@ -1887,7 +1887,7 @@ describe("file artifact preparation outside the locks and its settlement through
       ).toBe(201);
       reader.release();
       expect(
-        await within(
+        await owner.within(
           otherInput,
           eventuallyMs,
           "the other input's call did not answer"
@@ -1920,14 +1920,14 @@ describe("file artifact preparation outside the locks and its settlement through
       expect((await interrupt(api, org.id, org.lead.id)).status).toBe(200);
       reader.release();
       expect(
-        await within(
+        await owner.within(
           cancelled,
           eventuallyMs,
           "the cancelled call did not answer"
         )
       ).toEqual(invalidToken);
       expect(
-        await within(
+        await owner.within(
           cancelledOther,
           eventuallyMs,
           "the cancelled call with another input did not answer"
@@ -1974,7 +1974,7 @@ describe("file artifact preparation outside the locks and its settlement through
       }
       reader.release();
       expect(
-        await within(
+        await owner.within(
           call,
           eventuallyMs,
           "the slow artifact call did not answer"

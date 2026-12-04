@@ -3063,7 +3063,8 @@ function branchesOf(node, caught = undefined) {
  * `waitOf(node)`: `node`의 값이 기다려지는 길이면 `{ edges, conditional }`(그 기다림까지 지난 분기, 넘긴 함수 안에서 한 분기에서만
  * 기다렸는지), 아니면 undefined. 기다림은 `await`·`return`(화살표 식 몸 포함)이다. 그 사이에 값을 넘기는 자리는 결과를 받는 것만이다:
  * 그 값의 `then`·`catch`·`finally`, 배열을 받는 `Promise.all`·`race`·`allSettled`·`any`, `expect(x).rejects`·`.resolves`, 같은 파일의
- * 함수 중 받은 인자를 기다리는 것, 이 저장소의 다른 파일(상대 경로·`@babojubot/…`)에서 가져온 함수(따라갈 수 없다). 전역 함수
+ * 함수 중 받은 인자를 기다리는 것, 이 저장소의 다른 파일(상대 경로·`@babojubot/…`)에서 가져온 함수(따라갈 수 없다), 타입 정보가
+ * 있으면 다른 저장소 파일에 몸과 함께 선언하고 첫 인자를 Promise 타입으로 받는 메서드(소유자의 `within`, `promiseParameter`). 전역 함수
  * (`Boolean`·`console.log`), 내장·외부 패키지의 함수(`node:util`의 `inspect`), 받은 인자를 기다리지 않는 같은 파일의 함수는 결과를
  * 받지 않는다. 배열은 그것을 받는 `Promise.all` 등을 거쳐야 하고, 배열을 그대로 기다리면(`await [p]`) 기다림이 아니다.
  * `classify(nodes)`: 여러 읽기 자리를 모아 "always"(분기 없이 기다리거나, if·조건식의 두 쪽 또는 default가 있는 switch의 모든 case에서
@@ -3290,6 +3291,16 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         ? never
         : { kind: "always", propagate: false };
     }
+    // 가져온 도움이 돌려준 객체의 메서드(소유자의 `within`)는 출처로 구현을 알 수 없어, 타입 정보로 다른 저장소 파일에 몸과 함께
+    // 선언했고 첫 인자를 Promise 타입으로 받는 것만 가져온 저장소 도움처럼 센다(`promiseParameter`, `takes`와 같은 기준). 첫 인자만이다:
+    // 뒤 인자로 받는 Promise(gate의 `arrived(…, unless)`)는 도착과 겨루기만 한다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
+    if (
+      !isArray &&
+      index === 0 &&
+      callee.type === "MemberExpression" &&
+      promiseParameter(call, index)
+    )
+      return { kind: "always", propagate: true };
     const origin = originOf(sourceCode.getScope(callee), callee);
     // 가져온 저장소 도움(시한 도움 within 등)은 따라갈 수 없어 기다림으로 보되, 그 안이 시한으로 끝내는 race일 수 있으므로 결과의
     // 거절이 전파되는 자리에서만 센다.
@@ -4124,7 +4135,8 @@ function oneBranch(parent, child) {
  * 가져오기(그것을 받은 const 포함)의 `x.awaitedLater`, 그것을 받은 `const`, 이름공간·동적 가져오기에서 구조 분해한 이름. 짚는 모양:
  * - 부른 결과를 `const` 변수나 객체 속성(`child.exited = …`)에 바로 담지 않는 것(`awaitedLater(p);`, `await awaitedLater(p)`, 인자로 넘기기).
  * - 담은 `const`를 같은 파일 어디서도 기다리지 않는 것. 기다림의 판정은 `waiting`이 한다: 결과를 받는 호출(`Promise.all`,
- *   `expect(x).rejects`, 받은 인자를 기다리는 같은 파일의 함수, 가져온 함수)만 값을 넘기고, 무관한 호출(`await Boolean(x)`)은 아니다.
+ *   `expect(x).rejects`, 받은 인자를 기다리는 같은 파일의 함수, 가져온 함수, 타입 정보로 본 저장소 메서드의 첫 인자)만 값을 넘기고,
+ *   무관한 호출(`await Boolean(x)`)은 아니다.
  * - 한 분기(if·조건식의 한쪽, `&&`의 오른쪽, 반복의 몸, catch)에서만 기다리는 것. 두 쪽에서 모두 기다리면 된다.
  * - 담은 속성을 같은 파일에서 같은 경로(루트 식별자·`this`의 이름과 속성 이름들, `child.exited`)로 읽어 기다리는 곳이 없는 것.
  *   경로로 따라갈 수 없는 자리(계산된 이름, 호출 결과의 속성)와 같은 객체를 다른 이름으로 읽는 것은 기다리지 않은 것으로 본다.

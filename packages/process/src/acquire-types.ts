@@ -60,6 +60,13 @@ declare const acquiring: unique symbol;
 export type Acquiring<T> = Promise<T> & { readonly [acquiring]: true };
 
 /**
+ * 획득이 아닌 Promise. 일반 상한(`within`)이 받는 형이다: 그 상한이 먼저 끝나면 그 뒤 획득의 실패를 소유자가 알지 못해 아무에게도
+ * 닿지 않는다(소유자가 받지 않은 획득으로 표시하지 않는다). 획득은 그 소유자의 `within`(`AcquiredWithin`)으로 기다린다(#270 PR 5c-1
+ * 외부 리뷰 2회차 STD-1-R2).
+ */
+export type NotAcquiring<T> = Promise<T> & { readonly [acquiring]?: never };
+
+/**
  * 자원 소유자의 획득 입구. 등록이 먼저(동기)이고, 닫혔으면 `start`를 부르지 않고 던진다. `start`가 돌려준 것을 그대로 돌려준다:
  * 동기로 얻는 것(제품이 동기로 받는 트리·프로그램)은 값을, 비동기로 얻는 것은 그 Promise를. 놓기는 얻은 값(이행 값)을 받는다.
  */

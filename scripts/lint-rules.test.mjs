@@ -3350,12 +3350,14 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
 // `arrived(…, unless)`: 도착과 겨루기만 한다)는 세지 않는다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
 test("a marked promise counts as awaited by the first argument of a repository helper's method, and only there", async () => {
   const place = "apps/server/test/main.test.ts";
+  // 타입 정보를 쓰는 규칙과 함께 걸어 실제 lint처럼 타입 정보가 있는 자리로 검사한다(표시한 Promise라 그 규칙은 짚지 않는다).
+  const rules = [...laterRules, ...markRules];
   const head = `${laterImport}import { testFolders } from "@babojubot/process/testing";\ndeclare function work(): Promise<void>;\nconst owner = testFolders();\nconst later = awaitedLater(work());\nawait work();\n`;
   assert.deepEqual(
     await idsOf(
       `${head}await owner.within(later, 10, "the held work did not end");\n`,
       place,
-      laterRules
+      rules
     ),
     []
   );
@@ -3363,7 +3365,7 @@ test("a marked promise counts as awaited by the first argument of a repository h
     await idsOf(
       `${head}await owner.gate().arrived(10, "the hold was not reached", later);\n`,
       place,
-      laterRules
+      rules
     ),
     [["tests/no-unawaited-later", "notAwaited"]]
   );
