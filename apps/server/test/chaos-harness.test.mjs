@@ -893,7 +893,8 @@ describe("chaos harness on a fake connection", () => {
     if (group === undefined) throw new Error("the leader did not start");
     await lifelines.connected("member");
     let home;
-    // 남은 구성원은 시험의 작업 폴더에서 돌고 출력도 받지 않아 홈의 파일을 쥐지 않는다. 홈은 얻는 즉시 소유자가 맡아, 구성원을 끈 뒤 지운다.
+    // 남은 구성원은 시험의 작업 폴더에서 돌고 출력도 받지 않아 홈의 파일을 쥐지 않는다. 홈은 장면 서버를 쓰던 harness의 결과를 받은 뒤에만
+    // 소유자가 넘겨받아, 구성원을 끈 뒤 지운다.
     const planted = {
       id: "a",
       title: "남은 프로세스",
@@ -902,7 +903,6 @@ describe("chaos harness on a fake connection", () => {
       async run(ctx) {
         const sceneHome = ctx.home;
         home = sceneHome;
-        await owner.adopt(sceneHome);
         const dir = path.join(sceneHome, "providers/opencode/processes");
         await mkdir(dir, { recursive: true });
         await writeFile(
@@ -926,6 +926,13 @@ describe("chaos harness on a fake connection", () => {
       scenes: [planted],
     });
     if (home === undefined) throw new Error("the scene did not run");
+    // harness가 이행했으면 장면 서버의 정리(`dispose`)가 끝났다. 홈의 Postgres가 없음을 다른 길(프로세스 목록)로도 확인한 뒤에만
+    // 넘겨받는다. 확인하지 못하면 홈을 남긴다.
+    if (await postgresAlive(home))
+      throw new Error(
+        `the scene's Postgres still runs in ${home}, so its home is kept`
+      );
+    await owner.adopt(home);
     const [scene] = summary.scenes;
     expect(scene.outcome).toBe("failed");
     expect(scene.cleanup).toMatchObject({
