@@ -1,14 +1,19 @@
 import http from "node:http";
 import { eventStreamPath } from "@babojubot/contracts";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 import WebSocket from "ws";
 import { goal, quietCreation } from "./scenarios.ts";
 import {
   eventually,
-  startTestServer,
+  eventuallyMs,
+  ownedSpy,
+  serveTest,
+  serverStopMs,
+  serverTestMs,
+  type ServedTest,
   within,
-  type TestServer,
 } from "./support.ts";
 
 /**
@@ -24,16 +29,15 @@ type Deferred<T> = {
 type Held = {
   /** 붙잡을 호출의 DB(그 시험 서버의 것). 다른 DB로 온 호출(앞 시험 서버의 늦은 처리기)은 붙잡지 않는다(#286). */
   db: unknown;
-  entered: Deferred<void>;
-  release: Deferred<void>;
+  /** 처리기가 기다리는 문. 소유자가 만들어 정리의 첫 단계에서도 연다. 처리기가 닿으면 도착이 온다. */
+  gate: ReturnType<ReturnType<typeof testFolders>["gate"]>;
   done: Deferred<unknown>;
   /** 처음 닿은 호출 하나만 붙잡아 풀릴 때까지 기다린 뒤 실제로 돌리고 그 결과를 `done`에 남긴다. 붙잡기는 이 객체가 한 번만 한다. */
   pass<T>(call: () => Promise<T>): Promise<T>;
 };
-/** 걸어 둔 곳(`armed`)과 걸어 둔 모든 것(`all`, 정리가 푼다). 대역은 불린 순간 그 자리의 것을 잡고 그 객체에만 묻는다. */
+/** 걸어 둔 곳(`armed`)의 대역. 대역은 불린 순간 그 자리의 것을 잡고 그 객체에만 묻는다. */
 const held = vi.hoisted(() => ({
   armed: new Map<string, Held>(),
-  all: new Set<Held>(),
 }));
 vi.mock("@babojubot/db", async (original) => {
   const real = await original<typeof import("@babojubot/db")>();
@@ -67,6 +71,9 @@ vi.mock("@babojubot/db", async (original) => {
   };
 });
 
+/** 이 파일의 시험 자원(시험 서버·Event stream·요청·gate) 소유자. */
+const owner = testFolders();
+
 const deferred = <T>(): Deferred<T> => {
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   return { promise, resolve, reject };
@@ -78,18 +85,18 @@ const passHeld = <T>(
   call: () => Promise<T>
 ) => (hold && hold.db === db ? hold.pass(call) : call());
 /** 그 시험 서버(`server`)의 `at` 첫 호출을 멈춰 둔다. */
-function arm(at: At, server: TestServer): Held {
+function arm(at: At, server: ServedTest): Held {
   let used = false;
+  const gate = owner.gate();
   const hold: Held = {
     db: server.db,
-    entered: deferred<void>(),
-    release: deferred<void>(),
+    gate,
     done: deferred<unknown>(),
     async pass(call) {
       if (used) return call();
       used = true;
-      hold.entered.resolve();
-      await hold.release.promise;
+      // 처리기에는 멈춤 신호가 없다. 문은 시험이나 소유자가 연다.
+      await gate.wait(new AbortController().signal);
       try {
         const value = await call();
         hold.done.resolve(value);
@@ -101,41 +108,50 @@ function arm(at: At, server: TestServer): Held {
     },
   };
   held.armed.set(at, hold);
-  held.all.add(hold);
+  // 걸어 둔 자리는 정리의 첫 단계에서 비운다(앞 시험의 것을 다음 시험의 대역이 보지 않게).
+  owner.atClose(() => {
+    if (held.armed.get(at) === hold) held.armed.delete(at);
+  });
   return hold;
 }
-/** 걸어 둔 것을 모두 풀고 지운다. 시험이 중간에 실패해도 멈춘 처리기가 남지 않게 한다. */
-function releaseAll() {
-  for (const hold of held.all) hold.release.resolve();
-  held.all.clear();
-  held.armed.clear();
-}
 
-/** Event stream 연결. 서버를 끄는 HTTP 단계가 시작하면 서버가 이 연결을 끊는다. 시험이 그 전에 끝나도 끊기게 만든 직후 정리에 맡긴다. */
-async function openEventStream(baseUrl: string) {
-  const socket = new WebSocket(
-    baseUrl.replace(/^http/, "ws") + eventStreamPath
-  );
-  onTestFinished(() => socket.terminate());
-  const closed = awaitedLater(
-    new Promise<void>((resolve) => socket.once("close", () => resolve()))
+/** Event stream 연결. 서버를 끄는 HTTP 단계가 시작하면 서버가 이 연결을 끊는다. 소유자가 얻어, 시험이 그 전에 끝나도 정리가 끊고 닫힘을 확인한다. */
+async function observedEventStream(baseUrl: string) {
+  // 닫힘은 거절하지 않는다(`close`만 듣는다). 그래서 놓기와 시험이 뒤에서 기다려도 처리되지 않은 거절이 없다.
+  const stream = owner.acquire(
+    () => {
+      const socket = new WebSocket(
+        baseUrl.replace(/^http/, "ws") + eventStreamPath
+      );
+      return {
+        socket,
+        closed: new Promise<void>((resolve) =>
+          socket.once("close", () => resolve())
+        ),
+      };
+    },
+    async ({ socket, closed }, deadline) => {
+      socket.terminate();
+      await deadline.within(closed, "the Event stream to close");
+    },
+    "the Event stream"
   );
   await within(
     new Promise<void>((resolve, reject) => {
-      socket.once("open", () => resolve());
-      socket.once("error", reject);
+      stream.socket.once("open", () => resolve());
+      stream.socket.once("error", reject);
     }),
-    10_000,
+    eventuallyMs,
     "the Event stream did not open"
   );
-  return { closed };
+  return { closed: stream.closed };
 }
 
 /** 요청을 보내고 곧바로 떠난다(실행 시도가 멈춰 도구 요청을 끊는 것과 같다). 서버 처리기가 멈춘 뒤에 떠난다. */
 async function abandon(baseUrl: string, path: string, hold: Held) {
   const client = new AbortController();
-  // 처리기를 기다리다 시험이 끝나도 요청이 남지 않게 만든 직후 정리에 맡긴다(이미 떠났으면 아무 일도 없다).
-  onTestFinished(() => client.abort());
+  // 처리기를 기다리다 시험이 끝나도 요청이 남지 않게 만든 직후 정리의 첫 단계에 맡긴다(이미 떠났으면 아무 일도 없다).
+  owner.atClose(() => client.abort());
   const request = awaitedLater(
     fetch(baseUrl + path, { signal: client.signal }).then(
       () => "answered",
@@ -145,9 +161,8 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
       }
     )
   );
-  await within(
-    hold.entered.promise,
-    10_000,
+  await hold.gate.arrived(
+    eventuallyMs,
     `the handler of ${path} did not finish`
   );
   client.abort();
@@ -158,9 +173,9 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
  * 처리기를 멈춰 둔 채 서버를 끈다. HTTP 단계가 시작하면 처리기를 풀고, 그 저장이 열린 DB에서 끝난 뒤에야
  * 끄기가 끝나는지 순서로 본다. 고치기 전의 끄기는 연결만 닫고 곧바로 끝나 저장보다 먼저 끝난다.
  */
-async function stopWhileHeld(t: TestServer, hold: Held, waitingFor: string) {
-  const stream = await openEventStream(t.baseUrl);
-  const errors = vi.spyOn(console, "error");
+async function stopWhileHeld(t: ServedTest, hold: Held, waitingFor: string) {
+  const stream = await observedEventStream(t.baseUrl);
+  const errors = ownedSpy(owner, () => vi.spyOn(console, "error"));
   const order: string[] = [];
   // 멈춰 둔 저장이 닫힌 DB를 만나면 `handled`가 그 오류로 실패한다.
   const handled = awaitedLater(
@@ -169,23 +184,19 @@ async function stopWhileHeld(t: TestServer, hold: Held, waitingFor: string) {
   const stopping = awaitedLater(
     t.stopServer().then(() => order.push("stopped"))
   );
-  try {
-    await within(
-      stream.closed,
-      10_000,
-      "the HTTP step of stopping did not finish"
-    );
-    // 정리 시한이 지나면 이 값이 무엇을 기다리다 멈췄는지 알린다.
-    await vi.waitFor(
-      () =>
-        expect(t.stopProgress()).toBe(`waiting for requests: ${waitingFor}`),
-      eventually
-    );
-  } finally {
-    releaseAll();
-  }
-  await within(stopping, 10_000, "stopping the server did not finish");
-  await within(handled, 10_000, "the held save did not finish");
+  await within(
+    stream.closed,
+    eventuallyMs,
+    "the HTTP step of stopping did not finish"
+  );
+  // 정리 시한이 지나면 이 값이 무엇을 기다리다 멈췄는지 알린다.
+  await vi.waitFor(
+    () => expect(t.stopProgress()).toBe(`waiting for requests: ${waitingFor}`),
+    eventually
+  );
+  hold.gate.open();
+  await within(stopping, serverStopMs, "stopping the server did not finish");
+  await within(handled, eventuallyMs, "the held save did not finish");
   expect(order).toEqual(["handled", "stopped"]);
   // 멈추는 동안 끝난 요청은 실패하지 않는다. 서버는 어떤 진단도 남기지 않는다.
   expect(errors.mock.calls).toEqual([]);
@@ -215,82 +226,89 @@ function getOver(agent: http.Agent, url: string) {
 }
 
 describe("stopping the server", () => {
-  let t: TestServer | undefined;
-  afterEach(async () => {
-    releaseAll();
-    vi.restoreAllMocks();
-    await t?.close();
-    t = undefined;
-  });
+  it(
+    "waits for a tool request the stopped run left behind before closing",
+    async () => {
+      const t = await serveTest(owner, { runtime: quietCreation() });
+      const read = arm("tool_read", t);
+      const created = await t.request("POST", "/api/organizations", {
+        name: "종료 대기 조직",
+        ...goal,
+      });
+      expect(created.status).toBe(201);
+      // 생성으로 깨어난 Lead가 맥락을 읽는 도구 요청. 끄기가 실행 시도를 멈추면 요청을 보낸 쪽이 먼저 떠난다.
+      await read.gate.arrived(
+        eventuallyMs,
+        "the Lead's context read did not finish"
+      );
+      await stopWhileHeld(t, read, "GET /api/tools/run-context");
+    },
+    serverTestMs(6) + serverStopMs
+  );
 
-  it("waits for a tool request the stopped run left behind before closing", async () => {
-    t = await startTestServer({ runtime: quietCreation() });
-    const read = arm("tool_read", t);
-    const created = await t.request("POST", "/api/organizations", {
-      name: "종료 대기 조직",
-      ...goal,
-    });
-    expect(created.status).toBe(201);
-    // 생성으로 깨어난 Lead가 맥락을 읽는 도구 요청. 끄기가 실행 시도를 멈추면 요청을 보낸 쪽이 먼저 떠난다.
-    await within(
-      read.entered.promise,
-      10_000,
-      "the Lead's context read did not finish"
-    );
-    await stopWhileHeld(t, read, "GET /api/tools/run-context");
-  });
+  it(
+    "waits for a user request whose client left before closing",
+    async () => {
+      const t = await serveTest(owner);
+      const list = arm("organizations", t);
+      await abandon(t.baseUrl, "/api/organizations", list);
+      await stopWhileHeld(t, list, "GET /api/organizations");
+    },
+    serverTestMs(6) + serverStopMs
+  );
 
-  it("waits for a user request whose client left before closing", async () => {
-    t = await startTestServer();
-    const list = arm("organizations", t);
-    await abandon(t.baseUrl, "/api/organizations", list);
-    await stopWhileHeld(t, list, "GET /api/organizations");
-  });
-
-  it("waits for a channel request registered after the server started", async () => {
-    t = await startTestServer();
-    const messages = arm("channel_messages", t);
-    await abandon(t.baseUrl, "/api/channels/fake/messages", messages);
-    await stopWhileHeld(t, messages, "GET /api/channels/fake/messages");
-  });
+  it(
+    "waits for a channel request registered after the server started",
+    async () => {
+      const t = await serveTest(owner);
+      const messages = arm("channel_messages", t);
+      await abandon(t.baseUrl, "/api/channels/fake/messages", messages);
+      await stopWhileHeld(t, messages, "GET /api/channels/fake/messages");
+    },
+    serverTestMs(6) + serverStopMs
+  );
 
   // 끄기를 시작할 때 처리 중이던 연결은 서버가 바로 닫지 않는다. 그 연결로 끄는 중에 들어온 요청은 처리하되
   // 응답 뒤 연결을 닫아, 같은 연결로 요청이 이어져 처리기 기다리기가 끝나지 않는 일이 없게 한다.
-  it("closes a kept-alive connection after answering a request that arrived while stopping", async () => {
-    t = await startTestServer();
-    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
-    // 끝나지 않은 요청까지 이 agent의 연결을 모두 끊는다.
-    onTestFinished(() => agent.destroy());
-    const inbox = arm("inbox", t);
-    // 처리기를 붙잡은 동안 기다리는 요청이다. 시험이 먼저 실패해 agent가 끊어도 처리하지 않은 거절로 남지 않는다.
-    const first = awaitedLater(getOver(agent, t.baseUrl + "/api/inbox"));
-    await within(
-      inbox.entered.promise,
-      10_000,
-      "the Inbox handler did not finish"
-    );
-    // 다른 처리기 하나를 더 멈춰 두어 끄기가 처리기를 기다리는 동안 이 연결로 다음 요청을 보낸다.
-    const list = arm("organizations", t);
-    await abandon(t.baseUrl, "/api/organizations", list);
-    const stream = await openEventStream(t.baseUrl);
-    const stopping = awaitedLater(t.stopServer());
-    try {
+  it(
+    "closes a kept-alive connection after answering a request that arrived while stopping",
+    async () => {
+      const t = await serveTest(owner);
+      const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+      // 끝나지 않은 요청까지 이 agent의 연결을 모두 끊는다.
+      owner.atClose(() => agent.destroy());
+      const inbox = arm("inbox", t);
+      // 처리기를 붙잡은 동안 기다리는 요청이다. 시험이 먼저 실패해 agent가 끊어도 처리하지 않은 거절로 남지 않는다.
+      const first = awaitedLater(getOver(agent, t.baseUrl + "/api/inbox"));
+      await inbox.gate.arrived(
+        eventuallyMs,
+        "the Inbox handler did not finish"
+      );
+      // 다른 처리기 하나를 더 멈춰 두어 끄기가 처리기를 기다리는 동안 이 연결로 다음 요청을 보낸다.
+      const list = arm("organizations", t);
+      await abandon(t.baseUrl, "/api/organizations", list);
+      const stream = await observedEventStream(t.baseUrl);
+      const stopping = awaitedLater(t.stopServer());
       await within(
         stream.closed,
-        10_000,
+        eventuallyMs,
         "the HTTP step of stopping did not finish"
       );
-      inbox.release.resolve();
-      await within(first, 10_000, "the Inbox answer did not finish");
+      inbox.gate.open();
+      await within(first, eventuallyMs, "the Inbox answer did not finish");
       const second = await within(
         getOver(agent, t.baseUrl + "/api/health"),
-        10_000,
+        eventuallyMs,
         "the answer while stopping did not finish"
       );
       expect(second).toEqual({ connection: "close", reused: true });
-    } finally {
-      releaseAll();
-    }
-    await within(stopping, 10_000, "stopping the server did not finish");
-  });
+      list.gate.open();
+      await within(
+        stopping,
+        serverStopMs,
+        "stopping the server did not finish"
+      );
+    },
+    serverTestMs(7) + serverStopMs
+  );
 });

@@ -31,8 +31,11 @@ import {
 /** 정리 단계. 동기로 던지든 거절하든 실패로 모은다. 모두 시도하기는 `attemptAll`(`@babojubot/contracts`)이 한다. */
 export type CleanupStep = () => unknown;
 
-/** `removeFolderWithin`이 폴더 지우기를 기다리는 기본 상한. 지우기는 Windows의 일시적인 잠김만 몇 번 다시 시도한다(`removeFolder`). */
-const folderRemoveMs = 10_000;
+/**
+ * `removeFolderWithin`이 폴더 지우기를 기다리는 기본 상한. 지우기는 Windows의 일시적인 잠김만 몇 번 다시 시도한다(`removeFolder`). 기본
+ * 상한으로 지우는 정리를 기다리는 시험이 그 시한을 이름으로 셈한다.
+ */
+export const folderRemoveMs = 10_000;
 
 /**
  * 시험 정리가 폴더 하나를 상한 안에서 지운다(`removeFolder`, 다시 시도 포함). 넘기면 어느 폴더를 지우다 멈췄는지 알리고 실패한다.
@@ -158,8 +161,9 @@ export function killUnlessGone(
  * 알리지 않는다. 거절은 나중에 기다리는 곳이 받는다(그 전에 시험이 실패해 정리로 끝나면 시험의 실패가 보고된다).
  * 시작하자마자 거절될 수 있는 대기(자식 프로그램의 `exit`·`error`, 붙잡은 요청의 응답)를 먼저 만들고 다른 단계를 거쳐 기다릴 때
  * 쓴다. 결과를 끝내 보지 않는 Promise에는 쓰지 않는다. 그런 작업은 기다려 결과를 단언한다(CODING_STANDARDS.md#단언).
+ * 받은 Promise의 형을 그대로 돌려준다(소유자의 획득 `Acquiring`은 표시한 뒤에도 소유자의 `within`에 넘길 수 있다).
  */
-export function awaitedLater<T>(promise: Promise<T>): Promise<T> {
+export function awaitedLater<P extends Promise<unknown>>(promise: P): P {
   promise.catch(() => {});
   return promise;
 }
