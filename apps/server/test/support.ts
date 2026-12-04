@@ -467,8 +467,12 @@ function unsettledProviders(body: {
  * 시험 서버의 시작 준비 확인이 끝나기를 설정 신호(`settings_changed`)로 기다린다: 이 연결로 받은 신호 수를 센 뒤 연결 목록을 한 번
  * 읽고, 끝나지 않은 연결이 남았으면 그 뒤의 신호를 기다려 다시 읽는다. 제품은 확인을 시작할 때와 끝낼 때 신호를 보낸다
  * (`readiness.ts`). 시간 간격으로 다시 묻지 않는다. 전체를 `settleMs` 안에서 기다리고, 넘기면 그때 기다리던 단계(남은 연결)를 밝힌다.
+ * 연결 목록 읽기는 `owner`가 얻는다(`"ends by itself"`): 기한이 읽기 도중에 지나도 그 요청은 서버보다 늦게 얻은 것이라 정리가 그 끝을
+ * 서버를 끄기 전에 기다린다. 얻지 않으면 정리가 서버를 끄는 사이 요청이 연결 끊김으로 실패해, 기한 뒤의 실패(`withinDeadline`의 늦은
+ * 실패)로 시험 실행을 깨뜨렸다.
  */
 async function readinessSignalled(
+  owner: Pick<ServerOwner, "acquire">,
   stream: Subscription,
   request: TestServer["request"],
   settleMs: number
@@ -483,7 +487,11 @@ async function readinessSignalled(
           "the settings signals received so far"
         );
         const { body } = await deadline.within(
-          request("GET", "/api/providers"),
+          owner.acquire(
+            () => request("GET", "/api/providers"),
+            "ends by itself",
+            "GET /api/providers for the startup readiness check"
+          ),
           "GET /api/providers"
         );
         const unsettled = unsettledProviders(body);
@@ -932,7 +940,7 @@ export async function serveTest(
     owner,
     eventStreamUrl(server.url, { kind: "all" })
   );
-  await readinessSignalled(signals, request, settleMs);
+  await readinessSignalled(owner, signals, request, settleMs);
   signals.close();
   /** 연 Event stream의 즉시 끊기. 본문이 서버를 끄기 전에 모두 끊는다(시험이 청한 닫힘이다). */
   const sockets = new Set<() => void>();
