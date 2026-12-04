@@ -1254,7 +1254,13 @@ function eventStreamOn(socket: WebSocket): {
       (resolve) => {
         const pong = () => resolve();
         socket.once("pong", pong);
-        socket.ping();
+        try {
+          socket.ping();
+        } catch (error) {
+          // 걸고 던지면 떼는 함수를 돌려주지 못하므로 여기서 뗀다.
+          socket.off("pong", pong);
+          throw error;
+        }
         return () => socket.off("pong", pong);
       },
       eventuallyMs,
