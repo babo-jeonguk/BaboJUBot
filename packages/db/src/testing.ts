@@ -7,6 +7,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { getBinaries } from "embedded-postgres";
+import { removeFolder } from "@babojubot/process/remove-folder";
 import type { testFolders } from "@babojubot/process/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
@@ -390,6 +391,8 @@ declare module "vitest" {
   export interface ProvidedContext {
     /** 테스트 실행이 띄운 cluster의 port. vitest globalSetup(`startTestCluster`)이 넘기고 시험이 `inject`로 받는다. */
     testClusterPort: number;
+    /** 테스트 실행 단위 임시 폴더. globalSetup(`startTestCluster`)이 만들고 실행이 끝나면 지운다. 시험은 `testRunFolder()`로 받는다. */
+    testRunFolder: string;
   }
 }
 const templateName = "babojubot_template";
@@ -397,30 +400,62 @@ const templateName = "babojubot_template";
 const testSettings: readonly string[] = ["max_connections=500"];
 
 /**
- * 테스트 실행 하나가 같이 쓰는 embedded Postgres를 띄우고, migration을 적용한 원본 DB를 만든다.
- * vitest globalSetup용이다. 돌려준 함수가 cluster를 멈추고 dataDir를 지운다.
+ * 테스트 실행 하나가 같이 쓰는 embedded Postgres를 띄우고, migration을 적용한 원본 DB를 만든다. 실행 단위 임시 폴더(`testRunFolder`)도
+ * 만든다. vitest globalSetup용이다. 돌려준 함수가 cluster를 멈추고 dataDir를 지운 뒤 실행 단위 폴더를 지운다.
  */
 export async function startTestCluster(
   project: Pick<TestProject, "provide">
 ): Promise<() => Promise<void>> {
   const options = await ephemeralCluster();
   const { port, stop } = await startEmbeddedCluster(options, [...testSettings]);
+  let runFolder: string | undefined;
+  /*
+   * 실행 단위 폴더는 이 실행의 모든 시험 파일이 끝난 뒤(vitest가 globalSetup의 teardown을 부를 때) 지운다. 그때는 그 안의 폴더를 쓰는 것이
+   * 모두 끝났다: 그 폴더를 쓰는 시험(끝을 일부러 확인할 수 없게 한 시험)의 서버는 worker 프로세스 안에서 돌아 worker와 함께 끝나고, 그
+   * 시험의 대역에는 자식 프로세스가 없다. 그래서 끝을 확인하지 못해 시험 소유자가 남긴 폴더도 이 실행 안에서 치워진다(남긴 시험 DB가 이 cluster와 함께
+   * 치워지는 것과 같다). 멈추기가 실패해도 폴더는 지우고 두 실패를 함께 알린다.
+   */
+  const teardown = async () => {
+    const failures = await attemptEach([
+      stop,
+      () => runFolder && removeFolder(runFolder),
+    ]);
+    if (failures.length > 0)
+      throw combinedFailure(failures, "the test run was not cleaned up");
+  };
   try {
+    runFolder = await fsp.mkdtemp(
+      path.join(os.tmpdir(), "babojubot-test-run-")
+    );
     await withClient(clusterUrl(port, "postgres"), (client) =>
       client.query(`create database ${templateName}`)
     );
     // 원본에 연결이 남으면 복제할 수 없으므로 migration 뒤 바로 닫는다.
     await (await openDatabase({ url: clusterUrl(port, templateName) })).close();
     project.provide("testClusterPort", port);
-    return stop;
+    project.provide("testRunFolder", runFolder);
+    return teardown;
   } catch (error) {
-    // 준비 실패를 그대로 알린다. 멈추기가 실패하면 그 실패를 함께 알린다.
+    // 준비 실패를 그대로 알린다. 멈추기나 폴더 지우기가 실패하면 그 실패를 함께 알린다.
     throw combinedFailure(
-      [error, ...(await attemptEach([stop]))],
+      [error, ...(await attemptEach([teardown]))],
       "the test cluster was not prepared and stopping it failed",
       { cause: error }
     );
   }
+}
+
+/**
+ * 테스트 실행이 만든 실행 단위 임시 폴더(`startTestCluster`). 끝을 일부러 확인할 수 없게 한 시험이 그 소유자의 폴더를 이 아래에 만든다
+ * (`make(prefix, testRunFolder())`): 소유자가 확인하지 못해 남긴 폴더는 실행이 끝날 때 이 폴더와 함께 지워진다.
+ */
+export function testRunFolder() {
+  const folder = inject("testRunFolder");
+  if (!folder)
+    throw new Error(
+      "테스트 실행 폴더가 없습니다. vitest 설정의 globalSetup에 packages/db/src/test-cluster.ts를 넣으세요."
+    );
+  return folder;
 }
 
 /** 테스트 실행이 띄운 cluster(`startTestCluster`)의 port. */
