@@ -8,6 +8,7 @@ import { goal, quietCreation } from "./scenarios.ts";
 import {
   eventually,
   eventuallyMs,
+  neverAborted,
   ownedSpy,
   ownedStep,
   serveTest,
@@ -97,7 +98,7 @@ function arm(at: At, server: ServedTest): Held {
       if (used) return call();
       used = true;
       // 처리기에는 멈춤 신호가 없다. 문은 시험이나 소유자가 연다.
-      await gate.wait(new AbortController().signal);
+      await gate.wait(neverAborted);
       try {
         const value = await call();
         hold.done.resolve(value);

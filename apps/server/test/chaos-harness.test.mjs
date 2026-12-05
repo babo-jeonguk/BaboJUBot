@@ -63,7 +63,11 @@ import {
   testRunFolder,
 } from "@babojubot/db/testing";
 import { recordRecoveryMs } from "@babojubot/runtime/testing";
-import { childServerReadyMs, migrationAllowanceMs } from "./support.ts";
+import {
+  childServerReadyMs,
+  migrationAllowanceMs,
+  workspaceFolderMs,
+} from "./support.ts";
 
 /** 이 파일의 시험 자원(폴더·lifelines·프로세스·장면 서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
@@ -254,7 +258,11 @@ describe("chaos harness budget gate", () => {
    * @param {{ status: string, reason: string | null }} [readiness]
    */
   async function gated(budget, readiness = { status: "ready", reason: null }) {
-    const dir = await owner.make("chaos-gate-");
+    const dir = await owner.within(
+      owner.make("chaos-gate-"),
+      workspaceFolderMs,
+      "the gate folder was not made"
+    );
     // 소유자가 시험 끝에 지운다(중간에 실패해도).
     const files = {
       ledgerFile: path.join(dir, "ledger.jsonl"),
@@ -389,7 +397,11 @@ describe("chaos harness budget gate", () => {
   it("ends a run cancelled during the free-model check as cancelled, not as a refusal", async () => {
     // 서버 재시작 장면은 다시 대기한 깨우기를 받은 실행을 확인하자마자 중단한다. 그 중단이 준비 확인 중에 오면
     // 확인은 실패로 돌아오지만, 그것은 비용 경계의 거절이 아니라 시작 전 취소다.
-    const dir = await owner.make("chaos-gate-");
+    const dir = await owner.within(
+      owner.make("chaos-gate-"),
+      workspaceFolderMs,
+      "the gate folder was not made"
+    );
     // 소유자가 시험 끝에 지운다(중간에 실패해도).
     const files = {
       ledgerFile: path.join(dir, "ledger.jsonl"),
@@ -656,7 +668,11 @@ describe("chaos harness evidence", () => {
   });
 
   it("writes the evidence file readable by the owner only", async () => {
-    const parent = await owner.make("chaos-evidence-");
+    const parent = await owner.within(
+      owner.make("chaos-evidence-"),
+      workspaceFolderMs,
+      "the evidence folder was not made"
+    );
     const dir = path.join(parent, "run");
     const { file } = await writeEvidence(dir, { outcome: "passed" }, new Set());
     expect(statSync(dir).mode & 0o777).toBe(0o700);
@@ -971,7 +987,11 @@ describe("chaos harness on a fake connection", () => {
       // 대표와 구성원은 띄우기 전에 정리에 맡긴다: 대표는 아직 돌면 끄고 닫힘을 기다리며(`ownChild`가 띄우는 함수를 받음), 구성원은 `lifelineHolder`로 끈다.
       // 둘이 끝난 뒤에만 구성원의 번호 파일 폴더를 지우고, 연결 서버는 그 뒤에 닫는다(소유자는 늦게 얻은 것부터 놓는다).
       const lifelines = await acquireLifelines(owner);
-      const memberFolder = await owner.make("chaos-member-");
+      const memberFolder = await owner.within(
+        owner.make("chaos-member-"),
+        workspaceFolderMs,
+        "the member folder was not made"
+      );
       const member = lifelineHolder(
         lifelines,
         "member",
@@ -1065,8 +1085,16 @@ describe("chaos harness on a fake connection", () => {
     async () => {
       // 홈과 harness 폴더는 소유자가 만들어 맡고, 장면 서버는 그 뒤에 얻는다. 정리는 서버를 정리(`dispose`: 서버를 끄고 홈을 지움)하고 그
       // 결과를 본 뒤, 모두 확인했을 때만 폴더를 지운다.
-      const harnessDir = await owner.make("chaos-abort-");
-      const home = await owner.make("chaos-abort-home-");
+      const harnessDir = await owner.within(
+        owner.make("chaos-abort-"),
+        workspaceFolderMs,
+        "the harness folder was not made"
+      );
+      const home = await owner.within(
+        owner.make("chaos-abort-home-"),
+        workspaceFolderMs,
+        "the home folder was not made"
+      );
       const server = await acquireSceneServer(owner, home, () =>
         chaosServer({
           home,
@@ -1109,11 +1137,16 @@ describe("scene server cleanup", () => {
    */
   const drivenScene = async () => {
     const driven = drivenTestFolders();
-    const harnessDir = await driven.make(
-      "chaos-cleanup-harness-",
-      testRunFolder()
+    const harnessDir = await driven.within(
+      driven.make("chaos-cleanup-harness-", testRunFolder()),
+      workspaceFolderMs,
+      "the harness folder was not made"
     );
-    const home = await driven.make("chaos-cleanup-home-", testRunFolder());
+    const home = await driven.within(
+      driven.make("chaos-cleanup-home-", testRunFolder()),
+      workspaceFolderMs,
+      "the home folder was not made"
+    );
     return { driven, harnessDir, home };
   };
 

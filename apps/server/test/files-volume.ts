@@ -3,21 +3,17 @@ import {
   link,
   lstat,
   mkdir,
-  mkdtemp,
   realpath,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { continueAfterFailure, failureCode } from "@babojubot/contracts";
 
 import { pinnedReaderFile } from "../src/workspace.ts";
-import {
-  removeFolderWithin,
-  withCleanup,
-} from "@babojubot/process/test-cleanup";
+import { removeFolderWithin } from "@babojubot/process/test-cleanup";
 import type { testFolders } from "@babojubot/process/testing";
+import { workspaceFolderMs } from "./support.ts";
 
 /**
  * 파일 경계 시험이 임시 폴더를 만드는 곳. 환경별 전체 검증(CI `files-*` job)은 시험용 디스크·공유의 폴더를
@@ -44,7 +40,11 @@ export type Folders = ReturnType<typeof testFolders>;
  * 않으면 남기고 실패).
  */
 export const scratch = (folders: Folders, prefix: string) =>
-  folders.make(prefix, filesBase());
+  folders.within(
+    folders.make(prefix, filesBase()),
+    workspaceFolderMs,
+    `the ${prefix} folder was not made`
+  );
 /**
  * 지우기의 다시 시도. SMB 등에서는 지운 항목이 잠시 남아 폴더를 바로 지우지 못하므로 기본보다 길게 다시 시도한다. 시험 파일의 폴더
  * 정리(`testFolders(afterEach, removeRetries)`)와 `remove`가 함께 쓴다.
@@ -113,57 +113,49 @@ export function junctionSeen(
   return result.isSymbolicLink() ? "" : "NOT_A_LINK";
 }
 let gaps: Promise<FeatureGaps> | undefined;
-export const featureGaps = () =>
+export const featureGaps = (folders: Folders) =>
   (gaps ??= (async () => {
-    const made = await mkdtemp(path.join(filesBase(), "bjc-probe-"));
-    return withCleanup(async (defer) => {
-      // 만든 직후 정리에 맡긴다. 지우지 못해도(시한 안에 지우지 못한 것 포함) 기능 판정은 맞다. 그 원인 코드를 경고로 남기고 볼륨
-      // 정리 단계에 맡긴다. 지우기는 시험 폴더와 같은 시한 안에서 기다린다(`remove`).
-      defer(() =>
-        continueAfterFailure(
-          () => remove(made),
-          (error) =>
-            console.warn(
-              `could not remove the feature probe folder ${made} (${failureCode(error)}: ${error instanceof Error ? error.message : String(error)}); it is left for the volume cleanup`
+    // 만든 폴더의 지우기는 소유자(시험 파일의 폴더 정리)가 맡는다(그 시한은 `removeRetries`의 `removeTimeoutMs`).
+    const made = await folders.within(
+      folders.make("bjc-probe-", filesBase()),
+      workspaceFolderMs,
+      "the feature probe folder was not made"
+    );
+    const probe = await realpath(made);
+    const attempt = async (work: () => Promise<unknown>) => {
+      try {
+        await work();
+        return "";
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code ?? String(error);
+      }
+    };
+    await writeFile(path.join(probe, "file"), "x");
+    await mkdir(path.join(probe, "folder"));
+    return {
+      symlink: await attempt(async () => {
+        await symlink("file", path.join(probe, "link"), "file");
+        await symlink("folder", path.join(probe, "folder-link"), "dir");
+      }),
+      hardLink: await attempt(() =>
+        link(path.join(probe, "file"), path.join(probe, "hard"))
+      ),
+      // SMB 공유에 만든 정션은 만들어져도 운영체제가 보지 못한다(lstat ENOENT). 보이는 정션만 있다고 본다.
+      junction: windows
+        ? (await attempt(() =>
+            symlink(
+              path.join(probe, "folder"),
+              path.join(probe, "junction"),
+              "junction"
             )
-        )
-      );
-      const probe = await realpath(made);
-      const attempt = async (work: () => Promise<unknown>) => {
-        try {
-          await work();
-          return "";
-        } catch (error) {
-          return (error as NodeJS.ErrnoException).code ?? String(error);
-        }
-      };
-      await writeFile(path.join(probe, "file"), "x");
-      await mkdir(path.join(probe, "folder"));
-      return {
-        symlink: await attempt(async () => {
-          await symlink("file", path.join(probe, "link"), "file");
-          await symlink("folder", path.join(probe, "folder-link"), "dir");
-        }),
-        hardLink: await attempt(() =>
-          link(path.join(probe, "file"), path.join(probe, "hard"))
-        ),
-        // SMB 공유에 만든 정션은 만들어져도 운영체제가 보지 못한다(lstat ENOENT). 보이는 정션만 있다고 본다.
-        junction: windows
-          ? (await attempt(() =>
-              symlink(
-                path.join(probe, "folder"),
-                path.join(probe, "junction"),
-                "junction"
-              )
-            )) ||
-            junctionSeen(
-              await lstat(path.join(probe, "junction")).catch(
-                (error: NodeJS.ErrnoException) => error
-              )
+          )) ||
+          junctionSeen(
+            await lstat(path.join(probe, "junction")).catch(
+              (error: NodeJS.ErrnoException) => error
             )
-          : "not Windows",
-      };
-    });
+          )
+        : "not Windows",
+    };
   })());
 
 export const windows = process.platform === "win32";

@@ -10,7 +10,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
-import { acquireTreeCall } from "./support.ts";
+import { acquireTreeCall, workspaceFolderMs } from "./support.ts";
 import { testFolders } from "@babojubot/process/testing";
 
 // 서버 프로세스가 경로를 풀면서 본 위치를 남기고, 본 바로 뒤에 바꿔치기를 넣는다.
@@ -55,7 +55,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const folders = testFolders();
 const org = "organization-one";
 async function folder() {
-  const root = await realpath(await folders.make("babojubot-resolve-"));
+  const root = await realpath(
+    await folders.within(
+      folders.make("babojubot-resolve-"),
+      workspaceFolderMs,
+      "the resolve folder was not made"
+    )
+  );
   // 시험이 거는 바꿔치기는 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 끈다(끄기를 읽기보다 먼저 맡긴다).
   folders.own(async () => {
     probe.after = undefined;

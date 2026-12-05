@@ -11,14 +11,14 @@ import { afterEach, expect, it } from "vitest";
 import { readerExit, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
 
-// 링크로 바꿔치는 시험은 링크를 만들 수 없는 파일 시스템(FAT32)에서 건너뛴다. 폴더째 옮겨 바꾸는 시험은 그대로 돈다.
-const lacks = await featureGaps();
-const withLinks = it.skipIf(lacks.symlink !== "");
-
 // 경로를 확인하는 사이에 폴더나 파일을 바꿔치기해도 다른 조직의 파일을 읽지 않는다.
 // 읽는 프로세스의 파일 작업 앞뒤 모든 시점에 바꿔치기(필요하면 원상 복구까지)를 넣어 본다.
 /** 시험마다의 폴더 정리. 폴더와 그 안에서 도는 읽는 프로세스의 끝을 함께 맡는다(`files-volume.ts` `runPinned`). */
 const folders = testFolders(afterEach, removeRetries);
+
+// 링크로 바꿔치는 시험은 링크를 만들 수 없는 파일 시스템(FAT32)에서 건너뛴다. 폴더째 옮겨 바꾸는 시험은 그대로 돈다.
+const lacks = await featureGaps(folders);
+const withLinks = it.skipIf(lacks.symlink !== "");
 async function organizations() {
   const root = await realScratch(folders, "babojubot-race-");
   const base = path.join(root, "organizations");

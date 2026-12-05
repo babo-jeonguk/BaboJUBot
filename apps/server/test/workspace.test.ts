@@ -19,7 +19,7 @@ import {
   Workspaces,
 } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
-import { acquireTreeCall, eventuallyMs } from "./support.ts";
+import { acquireTreeCall, eventuallyMs, workspaceFolderMs } from "./support.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
 
@@ -55,18 +55,22 @@ const stoppedBySignal = () => ({
   stopped: "limit",
 });
 
-// 링크를 만들 수 없는 파일 시스템(FAT32)에서는 링크가 필요한 시험을 건너뛴다. 그 볼륨의 링크 없는 경계 사례는
-// workspace-cases.test.ts가 같은 볼륨에서 돌고, 링크 사례는 적용 불가로 결과표에 남는다.
-const lacks = await featureGaps();
-const withLinks = it.skipIf(lacks.symlink !== "");
-const withHardLinks = it.skipIf(lacks.hardLink !== "");
-
 // 진행 중인 덧붙이기와 읽기(`acquire`)가 모두 끝난 것을 확인한 뒤에만 폴더를 지운다. 확인하지 못하면 폴더를 남기고 그 실패를 알린다.
 // 정리 실패는 hook 오류로 따로 보고되어 시험의 단언 실패를 가리지 않는다.
 const folders = testFolders(afterEach, removeRetries);
+
+// 링크를 만들 수 없는 파일 시스템(FAT32)에서는 링크가 필요한 시험을 건너뛴다. 그 볼륨의 링크 없는 경계 사례는
+// workspace-cases.test.ts가 같은 볼륨에서 돌고, 링크 사례는 적용 불가로 결과표에 남는다.
+const lacks = await featureGaps(folders);
+const withLinks = it.skipIf(lacks.symlink !== "");
+const withHardLinks = it.skipIf(lacks.hardLink !== "");
 const org = "organization-one";
 async function folder() {
-  const root = await folders.make("babojubot-workspace-", filesBase());
+  const root = await folders.within(
+    folders.make("babojubot-workspace-", filesBase()),
+    workspaceFolderMs,
+    "the workspace folder was not made"
+  );
   // 시험이 거는 읽는 프로세스 결함은 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 끈다(끄기를 읽기보다 먼저 맡긴다).
   folders.own(async () => {
     tree.fault = undefined;
@@ -274,11 +278,7 @@ it("takes what a file holds now even if it is still being written", async () => 
   const { root, shared } = await folder();
   const file = path.join(shared, "run.log");
   await writeFile(file, "시작\n");
-  folders.acquire(
-    () => keepAppending(file, "더\n"),
-    (writer) => writer.stop(),
-    "appending to the file"
-  );
+  keepAppending(folders, file, "더\n");
   for (let i = 0; i < 20; i++)
     expect((await content(root, "run.log")).length).toBeGreaterThan(0);
 });

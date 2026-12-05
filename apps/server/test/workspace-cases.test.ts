@@ -169,7 +169,7 @@ const shortName = (target: string) =>
   );
 
 /** 이 파일 시스템에 없는 기능. 없으면 그 사례는 적용 불가로 남긴다. */
-const lacks = await featureGaps();
+const lacks = await featureGaps(folders);
 /** 기능을 만들지 못한 이유에 따라 이 사례를 적용 불가(FAT32의 링크 등) 또는 미검증으로 남기고 건너뛴다. */
 const needs = (
   context: TestContext,
@@ -272,10 +272,10 @@ it.for([
   [{ gap: "NOT_A_LINK" }, "정션 지원을 확인하지 못함(NOT_A_LINK)"],
 ] as const)(
   "marks C34 unverified when the junction probe is %j",
-  ([result, missing], { onTestFinished }) => {
-    onTestFinished(() => {
+  ([result, missing]) => {
+    folders.own(async () => {
       vi.unstubAllEnvs();
-    });
+    }, "restoring the stubbed environment");
     const probe = () => c34ShortName("정션", result);
     expect(probe()).toEqual({ missing });
     const check = () =>
