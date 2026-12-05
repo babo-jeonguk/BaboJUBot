@@ -248,8 +248,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 단계 시한의 합(DB 시험 23 + 종료 코드 3 + boot 5분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
-    timeout-minutes: 36
+    # 아래 단계 시한의 합(DB 시험 27 + 종료 코드 3 + boot 5분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
+    timeout-minutes: 40
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -269,10 +269,11 @@ jobs:
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
       # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(packages/db/src/client.test.ts 넘겨받기 시험의 `embeddedTestTimeoutMs` +
-      # `embeddedStartWaitMs`, 18분), 평소 묶음 시간(2분 안쪽)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다. 그 러너 시한이
-      # 바뀌면 이 값도 다시 계산한다(#315, #270 PR 5c-1).
+      # `embeddedStartWaitMs`, 18분)과 그 시험 소유자의 정리 기한 합(내장 DB 놓기 둘·자식·남은 Postgres 끄기·폴더, 약 4분), 평소 묶음
+      # 시간(2분 안쪽)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#315,
+      # #270 PR 5c-2).
       - name: Run DB tests
-        timeout-minutes: 23
+        timeout-minutes: 27
         run: pnpm --filter @babojubot/db run test
       # DB 테스트가 실패 코드를 0으로 덮어쓰지 않는지, 실패한 서버 테스트와 실패한 DB 준비도 실패로 끝나는지 본다.
       - name: Check test exit codes
@@ -290,8 +291,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 시험 단계 시한의 합(서버 25 + 장애 검사 62분)에 보고 단계의 몫 5분과 준비·빌드(평소 2분 안쪽)를 더해 덮는다.
-    timeout-minutes: 94
+    # 아래 시험 단계 시한의 합(서버 41 + 장애 검사 62분)에 보고 단계의 몫 5분과 준비·빌드(평소 2분 안쪽)를 더해 덮는다.
+    timeout-minutes: 110
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -311,11 +312,11 @@ jobs:
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
       - name: Run server tests
-        # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/intent-recovery.test.ts
-        # `intentTestMs(2, heldLeadSteps + 19)`, 약 17.2분: 시험 서버 하나 `serveTestMs`, 단계 30개(`heldLead` 11 포함), 다시
-        # 띄우기 두 번), 평소 묶음 시간(최근 4.4분이라 5분으로 셈)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다. 그 러너 시한이
-        # 바뀌면 이 값도 다시 계산한다(#270 PR 5c-1).
-        timeout-minutes: 25
+        # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/control.test.ts 실행 중 목록 시험
+        # `serverTestMs(researchingSteps + 4 + 50 * 2 + 2)`, 약 32.5분: 시험 서버 하나 `serveTestMs`, 단계 112개(Lead 실행 51번)), 그
+        # 시험 소유자의 정리(`servedReleaseMs`, 1분), 평소 묶음 시간(최근 4.4분이라 5분으로 셈)과 시험 cluster의 정리(`testRunTeardownMs`,
+        # 2.5분)를 덮는다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-2).
+        timeout-minutes: 41
         # 권한으로 막은 표식 파일 시험(workspace-identity.test.ts)은 필수다. root로 돌면 건너뛰지 않고 실패한다.
         env:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
@@ -337,8 +338,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 단계 시한의 합(설치 10 + 시험 13분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
-    timeout-minutes: 28
+    # 아래 단계 시한의 합(설치 10 + 시험 18분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
+    timeout-minutes: 33
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -375,11 +376,12 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP/opencode" opencode
           "$RUNNER_TEMP/opencode/opencode" --version
           echo "BABOJUBOT_TEST_OPENCODE=$RUNNER_TEMP/opencode/opencode" >> "$GITHUB_ENV"
-      # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/opencode-real-cli.test.ts 첫 시험
-      # `sharedServerTestMs(createSteps + 2 * researchingSteps + 19)`, 약 8.3분), 평소 묶음 시간(최근 30초, 1분으로 셈)과 시험 cluster의 정리
-      # (`testRunTeardownMs`, 2.5분, 서버 시험 설정을 펼쳐 받아 이 단계에서 돈다)를 덮는다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다.
+      # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/opencode-real-cli.test.ts 첫 시험 `eventuallyMs +
+      # workspaceFolderMs + serverTestMs(createSteps + 2 * researchingSteps + 19)`, 약 13.1분), 그 시험 소유자의 정리(`servedReleaseMs` +
+      # `workspaceFolderMs`, 약 1.2분), 평소 묶음 시간(최근 30초, 1분으로 셈)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분, 서버 시험
+      # 설정을 펼쳐 받아 이 단계에서 돈다)를 덮는다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-2).
       - name: Run real OpenCode CLI tests
-        timeout-minutes: 13
+        timeout-minutes: 18
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.opencode.config.ts
       # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
       - name: Check test counts
@@ -576,8 +578,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    # 아래 단계 시한의 합(멈춤 시험 15 + Chromium 5 + E2E 25분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
-    timeout-minutes: 50
+    # 아래 단계 시한의 합(멈춤 시험 16 + Chromium 5 + E2E 25분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
+    timeout-minutes: 51
     # 서버 멈춤 시험이 보고서를 남겨 그 실행·통과 수를 판정한다(vitest.reports.ts).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -597,11 +599,11 @@ jobs:
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
       # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/main.test.ts의 멈춤 요청이 아닌 메시지 시험: 자식 준비
-      # `childServerReadyMs("ephemeral")`, 메시지 셋, 요청 하나와 종료, 약 10.6분), 평소 묶음 시간(최근 62초라 1분으로 셈)과 시험
-      # cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다(서버 시험 설정을 펼쳐 받아 그 정리도 이 단계에서 돈다). 그 러너 시한이
-      # 바뀌면 이 값도 다시 계산한다(#270 PR 5c-1).
+      # `childServerReadyMs("ephemeral")`, 메시지 셋, 요청 하나와 종료, 약 10.6분)과 그 시험 소유자의 정리(자식 서버·폴더, 약 0.5분),
+      # 평소 묶음 시간(최근 62초라 1분으로 셈)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다(서버 시험 설정을 펼쳐 받아 그
+      # 정리도 이 단계에서 돈다). 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-2).
       - name: Check server stop on this system
-        timeout-minutes: 15
+        timeout-minutes: 16
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.stop.config.ts
       - name: Check server stop test counts
         if: ${{ !cancelled() }}
