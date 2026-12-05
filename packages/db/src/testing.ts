@@ -59,11 +59,7 @@ import {
   combinedFailure,
   failureCode,
 } from "@babojubot/contracts";
-import {
-  outerMarginMs,
-  within,
-  type Deadline,
-} from "@babojubot/process/test-support";
+import { outerMarginMs, type Deadline } from "@babojubot/process/test-support";
 
 export type TestDatabase = DatabaseHandle;
 /**
@@ -119,7 +115,7 @@ const migrationsFolderPrepMs = 10_000;
  * 시험의 cluster 폴더 하나(로컬 임시 폴더)를 만드는 일을 기다리는 상한. 셀 수 없는 몫이라 시험이 정한 값이다. 덮는 것: 로컬
  * `mkdtemp`(보통 바로 끝남). 넘기면 무엇을 기다렸는지 알리는 보고하는 시한이다(#315 외부 리뷰 2회차 변경분 점검: 만들기를 상한 없이 기다렸다).
  */
-const clusterFolderMs = 10_000;
+export const clusterFolderMs = 10_000;
 
 /**
  * 시험 cluster의 DB(`acquireTestDatabase`·`databaseBefore`)를 쓰고 그 정리를 본문에서 기다리는 시험의 러너 시한(보고 없이 끊는 시한). 시험 DB
@@ -134,25 +130,6 @@ export const databaseTestTimeoutMs =
       2 * testDatabaseReleaseMs +
       sideDatabaseStepMs) +
   outerMarginMs;
-
-/**
- * 시험이 따로 만든 DB(곁 DB)를 정리한다. 그 DB로 연 연결(풀·handle)을 상한 안에서 닫은 뒤에만 DB를 지운다. 닫지 못하면 지우지
- * 않고 DB를 남긴 채 그 원인으로 실패한다. 지우기도 상한 안에서 기다린다. 상한은 기다림만 끝내므로, 넘긴 단계는 그 원인과 함께
- * 실패로 남는다(그 연결·지우기를 대신 끝내지는 않는다). `stepMs`는 단계마다의 상한이고, 그 차례를 직접 보는 시험만 줄인다.
- */
-export async function closeThenDrop(
-  name: string,
-  close: () => Promise<unknown>,
-  drop: () => Promise<unknown>,
-  stepMs = sideDatabaseStepMs
-) {
-  await within(
-    close(),
-    stepMs,
-    `the connections to database ${name} did not close`
-  );
-  await within(drop(), stepMs, `database ${name} was not dropped`);
-}
 
 /**
  * 내장 Postgres 정지(`EmbeddedCluster.stop`, 그것을 부르는 `DatabaseHandle.close`)의 안쪽 상한 합. 제품 `stopCluster`는 정지 방식마다
@@ -527,7 +504,7 @@ const reserveDatabase = (
  * 시험 DB(`OwnedTestDatabase`)를 그 시험 자원의 소유자가 얻는다. 테스트 실행이 띄운 cluster(`startTestCluster`)에 원본 DB를 복제해 연다.
  * 획득 둘이다: (1) DB 이름 예약 — 놓기가 DB를 지운다(확인 뒤 놓기) (2) 만들기와 열기 — 놓기가 연결을 닫는다. 정리는 늦게 얻은 연결을
  * 먼저 닫고, 그 DB를 쓰는 것(이 뒤에 얻은 서버 등)까지 모두 끈 것을 확인한 뒤에만 DB를 지운다. 닫지 못하면 DB를 남기고 그 원인으로
- * 실패한다(옛 `closeThenDrop`의 "닫지 못하면 지우지 않음"이 소유자 계약에서 나온다).
+ * 실패한다("닫지 못하면 지우지 않음"은 소유자 계약에서 나온다).
  * 열기의 거절은 "얻지 못함"이다. 핸들을 내주기 전에 그 DB를 쓰는 것은 열기 안의 풀 하나뿐이고(제품은 migration 실패 뒤 그 풀 닫기의
  * 실패를 로그로만 남긴다), 이름 예약의 놓기가 `with (force)`로 그 연결을 서버 쪽에서 끊고 지운다. 핸들을 내준 뒤에는 본문과 다른
  * 자원이 썼을 수 있어 닫기를 확인한다.
@@ -606,7 +583,11 @@ export async function databaseBefore(
     path.dirname(fileURLToPath(import.meta.url)),
     "../migrations"
   );
-  const before = await owner.make("babojubot-mig-");
+  const before = await owner.within(
+    owner.make("babojubot-mig-"),
+    clusterFolderMs,
+    "the migrations folder was not made"
+  );
   await owner.within(
     owner.acquire(
       async () => {
@@ -673,32 +654,6 @@ export async function databaseBefore(
         migrations,
         "the side database being migrated to the latest"
       ),
-  };
-}
-
-/**
- * 테스트마다 따로 쓰는 DB. 테스트 실행이 띄운 cluster(`startTestCluster`)에 원본 DB를 복제하며,
- * `close`가 연결을 닫고 그 DB를 지운다.
- */
-export async function createTestDatabase(): Promise<DatabaseHandle> {
-  const port = testClusterPort();
-  const name = databaseName("test");
-  await createDatabase(name, templateName);
-  const drop = () => dropDatabase(name);
-  let handle: DatabaseHandle;
-  try {
-    handle = await openDatabase({ url: clusterUrl(port, name) });
-  } catch (error) {
-    throw combinedFailure(
-      [error, ...(await attemptEach([drop]))],
-      "the test database did not open and dropping it failed",
-      { cause: error }
-    );
-  }
-  return {
-    ...handle,
-    // 연결을 닫은 뒤에만 DB를 지운다. 닫지 못하면 DB를 남기고 그 원인으로 실패한다(`closeThenDrop`).
-    close: () => closeThenDrop(name, () => handle.close(), drop),
   };
 }
 
