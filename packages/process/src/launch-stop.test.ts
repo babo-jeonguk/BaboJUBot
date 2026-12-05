@@ -413,6 +413,8 @@ describe.skipIf(process.platform === "win32")(
             "the tree run did not fail at its limit"
           )
         ).toMatchObject({
+          // 끝을 확인하지 못한 실행은 트리 끄기의 실패 형으로 거절한다(`runTree`의 계약, 시험의 끝 판정이 이 형을 쓴다).
+          name: "TreeStopFailure",
           code: "TREE_LEFT",
           message: expect.stringMatching(/process group did not end/),
         });
