@@ -2,12 +2,13 @@ import { mkdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import {
-  createTestDatabase,
+  acquireTestDatabase,
   insertLegacyOrganization,
 } from "@babojubot/db/testing";
 import { describe, expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
 import { testFolders } from "@babojubot/process/testing";
+import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
 
 // Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없어 표식을 열 때 링크를 따라가고, 연 뒤 경로 항목이 연 파일인지 대조한다(#242).
 // 서버 시험은 Linux CI에서만 도므로 두 값을 지운 node:fs로 그 길을 돌린다. 링크를 따라가는 열기는 대상이 없는 링크에서도
@@ -49,23 +50,13 @@ const markOf = (organizationId: string) =>
 
 /** 표식을 둘 조직 폴더가 있는, 아직 표식 기록이 없는 조직 하나. */
 async function organization() {
-  /** 이 DB를 쓰는 준비(시작한 획득). DB 놓기가 그 끝을 다시 받는다. */
-  const preparations: Promise<unknown>[] = [];
   // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
-  const database = await owner.acquire(
-    () => createTestDatabase(),
-    // 이 DB를 쓰는 준비들의 끝을 다시 받은 뒤에만 닫는다(DB 닫기는 DB를 지운다). 끝 받기와 닫기는 소유자가 이 놓기에 준 기한 하나를
-    // 나눠 쓰고, 끝을 확인하지 못하면 닫지 않고(DB를 남기고) 실패한다(정리 사슬은 준비의 확인이 실패해도 이 놓기를 부른다).
-    async (opened, deadline) => {
-      await deadline.within(
-        Promise.allSettled(preparations),
-        "the preparations using the database to end"
-      );
-      await deadline.within(opened.close(), "the test database to close");
-    },
-    "the organization's database"
+  const database = await acquireTestDatabase(owner);
+  const root = await owner.within(
+    owner.make("identity-follow-"),
+    workspaceFolderMs,
+    "the workspace folder was not made"
   );
-  const root = await owner.make("identity-follow-");
   const org = await insertLegacyOrganization(
     database.db,
     "링크를 따라가는 열기"
@@ -79,6 +70,13 @@ async function organization() {
     opens.watched = undefined;
   }, "turning the open record off");
   opens.watched = opened;
+  // 조직 폴더 준비 하나를 소유자에 등록한 뒤 시작한다(스스로 끝나는 획득, 정리가 그 끝을 확인한다).
+  const preparing = () =>
+    owner.acquire(
+      () => new Workspaces(root, database.db).ensure(org.id),
+      "ends by itself",
+      "preparing the organization folder"
+    );
   return {
     id: org.id,
     root,
@@ -86,20 +84,20 @@ async function organization() {
     /** 서버가 이 표식을 연 열기의 flags(겹친 것은 하나로). */
     openFlags: () => [...new Set(opened.flags)],
     // 준비는 소유자에 등록한 뒤 시작하고 소유자의 `within`으로 상한 안에서 기다린다. 시한으로 기다림이 끝나도 정리가 그 준비의 끝을
-    // 확인한 뒤 DB를 닫고 폴더를 지우고, 그 뒤에 준비가 실패하면 그 원인으로 정리가 실패한다.
-    ensure: () => {
-      const preparing = owner.acquire(
-        () => new Workspaces(root, database.db).ensure(org.id),
-        "ends by itself",
-        "preparing the organization folder"
-      );
-      preparations.push(preparing);
-      return owner.within(
-        preparing,
-        10_000,
+    // 확인한 뒤 DB를 닫고 폴더를 지운다. 준비가 거절하면 정리가 그 원인으로 실패한다.
+    ensure: () =>
+      owner.within(
+        preparing(),
+        workspacePreparationMs,
         "preparing the organization folder did not finish"
-      );
-    },
+      ),
+    // 시험이 기대한 준비의 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받은 거절은 정리가 다시 알리지 않는다).
+    refusal: () =>
+      owner.rejection(
+        preparing(),
+        workspacePreparationMs,
+        "preparing the organization folder did not fail"
+      ),
   };
 }
 
@@ -122,7 +120,9 @@ describe.skipIf(process.platform === "win32")(
       const elsewhere = path.join(org.root, "elsewhere.json");
       await writeFile(elsewhere, markOf(org.id));
       await symlink(elsewhere, org.marker);
-      await expect(org.ensure()).rejects.toThrow(/표식이 이 조직과 다릅니다/);
+      expect(await org.refusal()).toMatchObject({
+        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+      });
       expect(org.openFlags()).toEqual([readOnly]);
     });
 
@@ -131,7 +131,9 @@ describe.skipIf(process.platform === "win32")(
       const org = await organization();
       const missing = path.join(org.root, "missing.json");
       await symlink(missing, org.marker);
-      await expect(org.ensure()).rejects.toThrow(/표식이 이 조직과 다릅니다/);
+      expect(await org.refusal()).toMatchObject({
+        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+      });
       expect(await readlink(org.marker)).toBe(missing);
       expect(org.openFlags()).toEqual([readOnly]);
     });
@@ -142,7 +144,9 @@ describe.skipIf(process.platform === "win32")(
       await org.ensure();
       await rm(org.marker);
       await symlink(path.join(org.root, "missing.json"), org.marker);
-      await expect(org.ensure()).rejects.toThrow(/표식이 이 조직과 다릅니다/);
+      expect(await org.refusal()).toMatchObject({
+        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+      });
       expect(org.openFlags()).toEqual([readOnly]);
     });
   }

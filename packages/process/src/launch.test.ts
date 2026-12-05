@@ -8,6 +8,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -32,7 +33,7 @@ const windows = process.platform === "win32";
 const launchModule = JSON.stringify(
   pathToFileURL(path.join(import.meta.dirname, "launch.ts")).href
 );
-// 시험 스크립트를 둔 폴더는 파일의 모든 시험이 함께 쓴다. 트리는 시험마다 끈다.
+// 연결 감시(lifelines)는 파일의 모든 시험이 함께 쓴다(닫기만 하는 자원이라 지우는 폴더가 없다). 트리는 시험마다 끈다.
 const folders = testFolders(afterAll);
 /**
  * 시험마다 띄운 트리와 실행의 소유자. 놓기(트리 끄기)와 진행 중인 실행의 확인은 제품 단계 상한의 합(`treeStopMs`, 실행은
@@ -52,8 +53,11 @@ let dataDir = "";
 
 beforeAll(async () => {
   lifelines = await acquireLifelines(folders);
-  dataDir = await folders.make("babojubot-launch-");
 }, 180_000);
+// 시험 스크립트 폴더는 시험마다 그 시험의 트리 소유자가 만든다. 트리를 끈 것을 확인한 뒤에만 지운다.
+beforeEach(async () => {
+  dataDir = await each.make("babojubot-launch-");
+});
 
 const keep = "setInterval(() => {}, 1000);";
 const ignoreTerm = 'process.on("SIGTERM", () => {});';

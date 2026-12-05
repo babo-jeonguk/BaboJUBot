@@ -19,7 +19,7 @@ import {
   ownedListener,
 } from "@babojubot/process/test-cleanup";
 import { ownedConnect } from "@babojubot/process/testing";
-import { within } from "@babojubot/process/test-support";
+import { outerMarginMs, within } from "@babojubot/process/test-support";
 import {
   answeringNamesDuring,
   failingConnectsDuring,
@@ -1245,7 +1245,10 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         throw failure;
       }
     );
-    await expect(result).rejects.toBe(failure);
+    // 기대한 거절은 소유자의 `rejection`으로 받는다. 호출이 곧바로 던지므로 상한은 여유(`outerMarginMs`)뿐이다.
+    expect(
+      await owner.rejection(result, outerMarginMs, "the call did not fail")
+    ).toBe(failure);
     // 정리(남긴 폴더 정리와 무장의 끝)는 대역과 무관한 그 실패만 알리고, 다른 실패를 덧붙이지 않는다.
     await expect(cleanup()).rejects.toBe(failure);
     expect(failedAt).toEqual([]);

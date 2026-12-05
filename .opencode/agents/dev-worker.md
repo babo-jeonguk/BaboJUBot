@@ -683,10 +683,28 @@ permissions:
     resource: "*/apps/web/e2e/support/server-process.ts"
     effect: deny
   - action: edit
+    resource: "packages/db/src/testing.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/db/src/testing.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/call-arming-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/call-arming-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/lifeline-support.ts"
     effect: deny
   - action: edit
     resource: "*/packages/process/src/lifeline-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/process-test-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/process-test-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/test-cleanup.ts"
@@ -695,10 +713,34 @@ permissions:
     resource: "*/packages/process/src/test-cleanup.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/test-connect.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/test-connect.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/test-folders.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/test-folders.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/test-support.ts"
     effect: deny
   - action: edit
     resource: "*/packages/process/src/test-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/testing.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/testing.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/tree-limits-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/tree-limits-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/within-support.ts"

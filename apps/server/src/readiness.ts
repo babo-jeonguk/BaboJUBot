@@ -7,6 +7,9 @@ import {
 } from "@babojubot/contracts";
 import type { EventHub } from "./event-hub.ts";
 
+/** 연결 하나의 준비 확인을 기다리는 시한의 기본값(ms). `ReadinessMonitor`에 `timeoutMs`를 주지 않으면 이 값이다. */
+export const readinessCheckTimeoutMs = 30_000;
+
 /**
  * 프로바이더 연결의 준비 확인(#96). 모델을 부르지 않는 연결의 확인(`checkReadiness`)을 돌려 결과와 시각을 저장하고,
  * 확인을 시작할 때와 끝낼 때 전역 설정 변경 신호를 보내 화면이 확인 중 표시와 결과를 다시 불러오게 한다.
@@ -66,7 +69,7 @@ export class ReadinessMonitor {
     this.#connections = new Map(options.connections.map((c) => [c.id, c]));
     this.#hub = options.hub;
     this.#now = options.now;
-    this.#timeoutMs = options.timeoutMs ?? 30_000;
+    this.#timeoutMs = options.timeoutMs ?? readinessCheckTimeoutMs;
     this.#before = options.before;
   }
 

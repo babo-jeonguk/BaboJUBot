@@ -84,6 +84,9 @@ function readinessOf(readiness) {
   }
 }
 
+/** 실제 호출 전 확인(장면 밖)의 준비 확인 상한. 라이브 전용이다. */
+const checkInMs = 60_000;
+
 /**
  * 임시 홈에서 준비 확인을 하고, 그 확인이 띄운 프로그램이 끝났는지 본다. 서버의 끝은 제품 복구 뒤 남은 복구 기록이 없는 것으로 본다
  * (제품은 트리가 멈춘 것을 확인했을 때만 기록을 지운다). 한계: 제품이 기록을 저장하지 못한 길과, 트리는 멈췄지만 출력을 쥔 자손이
@@ -91,7 +94,7 @@ function readinessOf(readiness) {
  */
 async function checkIn(home) {
   const connection = createOpenCodeProvider({ dataDir: home });
-  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(60_000)]);
+  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(checkInMs)]);
   const readiness = await connection.adapter.checkReadiness(signal);
   await recoverProviderProcesses(home);
   return {

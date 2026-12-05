@@ -215,6 +215,46 @@ describe("withinDeadline", () => {
     await expect(running).rejects.toBe(failure);
   }, 10_000);
 
+  // 기한이 던진 오류(기한 오류, 또는 그것과 이미 알린 실패만 묶은 것)로 도는 단계를 끝내도 늦은 실패가 아니다. 부른 쪽은 그 오류를
+  // 이미 받았다. 그래서 부른 쪽이 그 오류를 이유로 남은 기다림을 끊으면(취소 신호의 이유) 같은 실패를 두 번 알리지 않는다(#270 PR 5c-1
+  // 외부 리뷰 2회차 STD-1-R2 (B): 준비 대기가 기한의 실패로 구독 기다림을 끝낸다). 그 밖의 늦은 실패는 그대로 알린다.
+  it("does not report a stage ended late with the very failure the deadline threw", async () => {
+    const late = Promise.withResolvers<Error>();
+    const reported = awaitedLater(late.promise);
+    const cancelled = Promise.withResolvers<never>();
+    const cancelledStage = awaitedLater(cancelled.promise);
+    const other = Promise.withResolvers<never>();
+    const otherStage = awaitedLater(other.promise);
+    const thrown = await withinDeadline(
+      50,
+      "the step did not end",
+      (deadline) =>
+        Promise.all([
+          deadline.within(cancelledStage, "the cancelled stage"),
+          deadline.within(otherStage, "the other stage"),
+        ]),
+      { lateFailure: late.resolve }
+    ).then(
+      () => {
+        throw new Error("the step ended before its deadline");
+      },
+      (error: unknown) => error
+    );
+    expect(thrown).toMatchObject({
+      message:
+        "the step did not end within 50 ms (the cancelled stage; the other stage)",
+    });
+    // 먼저 끝낸 단계가 기한의 실패로 끝난다. 알렸다면 늦은 실패 자리가 그것을 먼저 받는다(거절의 차례대로 받는다).
+    cancelled.reject(thrown);
+    const failure = new Error("the other stage failed late");
+    other.reject(failure);
+    await expect(
+      within(reported, 5_000, "the late failure was not reported")
+    ).resolves.toMatchObject({ cause: failure });
+    await expect(cancelledStage).rejects.toBe(thrown);
+    await expect(otherStage).rejects.toBe(failure);
+  }, 10_000);
+
   // 값 없는 거절(`reject()`)도 실패다. 이미 알린 실패인지는 실패한 단계의 실패와만 견주어, 실패하지 않은 단계와 같다고 보지 않는다.
   it("reports a failure without a value that comes after the deadline", async () => {
     const late = Promise.withResolvers<Error>();

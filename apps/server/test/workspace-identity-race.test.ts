@@ -1,16 +1,17 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  createTestDatabase,
+  acquireTestDatabase,
   insertLegacyOrganization,
 } from "@babojubot/db/testing";
 import { expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
-import { heldOrEnded } from "./support.ts";
 import { testFolders } from "@babojubot/process/testing";
+import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
 
 // 조직을 만든 직후의 폴더 준비와 실행 시도 준비가 겹칠 수 있다. 겹쳤다고 표식이 없는 것으로 보면 멀쩡한 실행이 실패한다.
 // 첫 준비가 기록을 확인하는 동안 다른 준비가 표식을 쓰고 기록까지 남기는 순간을 만든다.
+type OwnedGate = ReturnType<ReturnType<typeof testFolders>["gate"]>;
 /**
  * 붙잡을 기록 확인. 그 시험의 db(`db`, 시험이 만든 객체)에서 그 조직(`organizationId`)의 기록을 처음 확인하는 호출 하나를 gate에서
  * 붙잡는다. 다른 db·조직의 확인(앞 시험의 늦은 준비 등)은 붙잡지 않는다(#286). 붙잡은 조직은 `heldAt`에 남는다.
@@ -18,9 +19,8 @@ import { testFolders } from "@babojubot/process/testing";
 type Hold = {
   db: unknown;
   organizationId: string;
-  /** 첫 호출이 gate에 들어서면 풀린다. 두 번째 준비는 이 신호 뒤에 시작해야 경합 순서가 성립한다. */
-  arrived: () => void;
-  release: () => void;
+  /** 첫 호출이 기다리는 문. 시험이 도착을 확인한 뒤 연다. 소유자가 만들어 정리의 첫 단계에서도 연다. */
+  gate: OwnedGate;
   heldAt: string[];
 };
 const holds = vi.hoisted(() => ({ first: undefined as Hold | undefined }));
@@ -38,14 +38,12 @@ vi.mock("@babojubot/db", async (original) => {
         first?.db === db && first.organizationId === organizationId
           ? first
           : undefined;
-      const gate = held && Promise.withResolvers<void>();
-      if (held && gate) {
+      if (held) {
         holds.first = undefined;
         held.heldAt.push(organizationId);
-        held.release = gate.resolve;
-        held.arrived();
       }
-      await gate?.promise;
+      // 문은 멈춤 신호 없이 기다린다(이 호출에는 멈춤 신호가 없다). 소유자가 정리의 첫 단계에서 연다.
+      await held?.gate.wait(new AbortController().signal);
       return real.hasWorkspaceIdentity(...args);
     },
   };
@@ -58,46 +56,28 @@ vi.mock("@babojubot/db", async (original) => {
  */
 const owner = testFolders();
 
-/** 준비 하나가 끝나기를 기다리는 상한. 막힌 준비는 이 안에 끝나지 않으면 무엇을 기다렸는지 밝혀 실패한다. */
-const preparationMs = 10_000;
-
 // 첫 준비가 기록 확인에 늦게 닿아도 순서는 같다. 두 번째 준비는 첫 준비가 gate에 닿았다는 신호(`arrived`) 뒤에 시작한다.
 it("does not mistake a mark just written by another preparation for a missing one", async () => {
-  /** 이 DB를 쓰는 준비(시작한 획득). DB 놓기가 그 끝을 다시 받는다. */
-  const preparations: Promise<unknown>[] = [];
   // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
-  const database = await owner.acquire(
-    () => createTestDatabase(),
-    // 이 DB를 쓰는 준비들의 끝을 다시 받은 뒤에만 닫는다(DB 닫기는 DB를 지운다). 끝 받기와 닫기는 소유자가 이 놓기에 준 기한 하나를
-    // 나눠 쓰고, 끝을 확인하지 못하면 닫지 않고(DB를 남기고) 실패한다(정리 사슬은 준비의 확인이 실패해도 이 놓기를 부른다).
-    async (opened, deadline) => {
-      await deadline.within(
-        Promise.allSettled(preparations),
-        "the preparations using the database to end"
-      );
-      await deadline.within(opened.close(), "the test database to close");
-    },
-    "the database the preparations use"
+  const database = await acquireTestDatabase(owner);
+  const root = await owner.within(
+    owner.make("identity-race-"),
+    workspaceFolderMs,
+    "the workspace folder was not made"
   );
-  const root = await owner.make("identity-race-");
   const org = await insertLegacyOrganization(database.db, "겹친 준비");
   const workspaces = new Workspaces(root, database.db);
 
+  const gate = owner.gate();
   const hold: Hold = {
     db: database.db,
     organizationId: org.id,
-    arrived: () => {},
-    release: () => {},
+    gate,
     heldAt: [],
   };
-  const arrived = new Promise<void>((resolve) => {
-    hold.arrived = resolve;
-  });
-  // 붙잡을 칸을 비우고 막아 둔 첫 준비를 푸는 일은 거는 순간 정리의 첫 동기 단계에 맡긴다(그 준비는 gate를 풀어야 끝난다. 이미
-  // 풀었으면 다시 풀어도 그대로다).
+  // 붙잡을 칸은 거는 순간 정리의 첫 동기 단계에서 비운다(막아 둔 첫 준비의 문은 소유자가 연다).
   owner.atClose(() => {
     holds.first = undefined;
-    hold.release();
   });
   holds.first = hold;
   // 준비는 소유자에 등록한 뒤 시작한다. 결과는 소유자가 시작할 때부터 받으므로 gate에 닿기 전에 거절돼도 처리되지 않은 거절로 새지
@@ -109,28 +89,25 @@ it("does not mistake a mark just written by another preparation for a missing on
       "ends by itself",
       what
     );
-    preparations.push(preparing);
     return preparing;
   };
   const held = prepare("the held first preparation");
-  // gate 도착을 기다리는 동안 첫 준비가 실패하면 그 실패로, gate에 닿지 않고 끝나면 그 사실로 끝난다(시한 실패로 바뀌지 않는다).
-  await heldOrEnded(
-    arrived,
-    held,
-    "the first preparation",
-    (waited, ms, failure) => owner.within(held, ms, failure, waited)
+  await gate.arrived(
+    workspacePreparationMs,
+    "the first preparation was not held",
+    held
   );
   await owner.within(
     prepare("the second preparation"),
-    preparationMs,
+    workspacePreparationMs,
     "the second preparation while the first is held did not finish"
   );
-  hold.release();
+  gate.open();
 
   await expect(
     owner.within(
       held,
-      preparationMs,
+      workspacePreparationMs,
       "the held first preparation did not finish"
     )
   ).resolves.toBeDefined();

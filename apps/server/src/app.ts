@@ -58,6 +58,7 @@ import {
   type StreamFrame,
   type StreamScope,
   attemptAll,
+  attemptEach,
 } from "@babojubot/contracts";
 import {
   controlAgent,
@@ -190,6 +191,22 @@ export type ServerOptions = {
   /** 듣기 시작한 순간 그 주소(`url`)로 한 번 부른다. 시작은 그 뒤 남은 실행 시도의 복구까지 기다렸다가 돌아온다. */
   onListening?: (url: string) => void;
 };
+
+/**
+ * 듣기 뒤에 실패한 시작이 연 것을 끄다가 그 끄기도 실패했다. 시작은 연 것을 끈 뒤에만 거절하므로, 이 형이 아닌 거절은 끄기를 마친
+ * 것이다. `cause`는 시작을 막은 원래 오류, `stopFailure`는 끄기의 실패다. 정리를 보고하는 쪽(main.ts)은 두 원인 코드를 함께 남긴다.
+ */
+export class FailedStartCleanup extends Error {
+  override readonly name = "FailedStartCleanup";
+  readonly stopFailure: unknown;
+  constructor(startFailure: unknown, stopFailure: unknown) {
+    super(
+      `the server did not start (${failureCode(startFailure)}) and stopping what it opened failed (${failureCode(stopFailure)})`,
+      { cause: startFailure }
+    );
+    this.stopFailure = stopFailure;
+  }
+}
 
 export type RunningServer = {
   url: string;
@@ -1299,7 +1316,6 @@ export async function startServer({
   });
   const address = server.address() as net.AddressInfo;
   url = `http://${host}:${address.port}`;
-  onListening?.(url);
   /** 끄기의 지금 단계. 정리 시한이 지나면 `progress`가 이것으로 어디서 멈췄는지 알린다. */
   let stopStep: string | undefined;
   /**
@@ -1368,6 +1384,8 @@ export async function startServer({
     }
   };
   try {
+    // 듣기 뒤의 실패다: 부른 쪽의 콜백이 던져도 연 것을 끈 뒤 거절한다(아래 `catch`).
+    onListening?.(url);
     // 실행 시도의 프로그램을 띄우고 그 트리를 쥐는 감독 실행기를 준비한다(#268). 준비하지 못해도 서버는 뜨지만, 실행 시도는
     // 띄우지 않고 그 이유로 실패한다(#262·#268 사용자 결정). 남은 실행 시도의 복구도 표식 정리를 실행기로 하므로 먼저 준비한다.
     await prepareSupervisor();
@@ -1401,12 +1419,11 @@ export async function startServer({
       },
     });
   } catch (error) {
-    // 끄다가 난 오류는 남기고, 호출자에게는 시작을 막은 원래 오류를 돌려준다.
-    await stop().catch((stopError: unknown) =>
-      console.error(
-        `[server] stopping after a failed start failed (${failureCode(stopError)})`
-      )
-    );
+    // 연 것을 끈 뒤에만 거절한다: 거절을 받은 쪽은 끄기가 끝났음을 안다. 끄기가 실패하면 원래 오류(원인)와 끄기의 실패를 함께
+    // 담아(`FailedStartCleanup`) 거절하고, 끄기를 마쳤으면 시작을 막은 원래 오류 그대로 거절한다.
+    const stopFailures = await attemptEach([stop]);
+    if (stopFailures.length)
+      throw new FailedStartCleanup(error, stopFailures[0]);
     throw error;
   }
 

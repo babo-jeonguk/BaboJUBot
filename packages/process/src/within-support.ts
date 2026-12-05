@@ -3,6 +3,7 @@
 // 자기 자신을 기다리면 시험이 불러오는 단계에서 멈춘다. `@babojubot/process/test-support`가 다시 내보낸다.
 
 import { combinedFailure } from "@babojubot/contracts/failure";
+import type { NotAcquiring } from "./acquire-types.ts";
 import type { Clock } from "./clock.ts";
 
 // 모듈을 불러올 때의 진짜 타이머. 시험이 가짜 시계를 켜도(`vi.useFakeTimers`) `within`의 상한은 실제 시간으로 잰다.
@@ -26,11 +27,12 @@ export const outerMarginMs = 5_000;
  * `promise`를 `ms` 안에 기다린다. 넘기면 무엇을 기다리다 실패했는지(`what`, 예: "the server did not start")와 상한을 밝혀
  * 던진다. 시험의 대기마다 상한과 실패 원인을 두는 공용 도움이다(CODING_STANDARDS 「시간」). vi를 불러오지 않아 vitest·node:test·
  * Playwright 모두에서 쓴다. 상한은 시험이 가짜 시계를 켜도 실제 시간으로 잰다. 상한이 지나도 `promise`가 쥔 자원은 그대로이므로
- * 정리는 부른 쪽이 맡는다(`withCleanup` 등).
+ * 정리는 부른 쪽이 맡는다(`withCleanup` 등). 시험 자원 소유자의 획득은 받지 않는다(형 검사가 막는다, `NotAcquiring`): 상한 뒤
+ * 획득의 실패는 그 소유자의 `within`만 알린다.
  * 제품 코드는 시험 도움을 부르지 않아 같은 모양을 따로 둔다(supervised.ts `within`).
  */
 export function within<T>(
-  promise: Promise<T>,
+  promise: NotAcquiring<T>,
   ms: number,
   what: string
 ): Promise<T> {
@@ -123,6 +125,7 @@ export type Deadline = {
  * 단계의 실패를 모으는 몸이 다른 단계를 기다리는 사이 기한이 지나면, 먼저 난 실패의 원인이 사라졌다(#270 issuecomment-7333373901).
  * 몸이 받아 넘긴 거절도 함께 실린다(과잉 보고, 버리지 않음). 기한이 지난 뒤에도 도는 단계와 `run`이 그 뒤에 내는 실패는 원인과 함께
  * `lateFailure`(기본: 러너의 잡히지 않은 오류)로 한 번씩 드러낸다. 이미 알린 실패와 기한 오류 자체, 그것들만 묶은 실패는 다시 알리지 않는다.
+ * 그래서 부른 쪽이 기한이 던진 그 오류를 이유로 남은 단계를 끝내도(취소 신호의 이유 등) 같은 실패를 다시 알리지 않는다(계약, 시험이 고정).
  */
 export async function withinDeadline<T>(
   ms: number,

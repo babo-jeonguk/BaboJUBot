@@ -66,8 +66,18 @@ export const testSuites: TestSuite[] = [
     folder: "apps/server",
     config: "vitest.config.ts",
     include: [allTests],
-    // 실제 OpenCode CLI가 있어야 하는 시험은 그 CLI를 설치하는 CI job이 따로 돈다(server-opencode).
-    exclude: ["test/opencode-real-cli.test.ts"],
+    // 실제 OpenCode CLI가 있어야 하는 시험은 그 CLI를 설치하는 CI job이 따로 돈다(server-opencode). 실모델 장애 검사의 자동 검사는
+    // 러너 시한이 길어 CI의 따로 된 단계에서 돈다(server-chaos).
+    exclude: ["test/opencode-real-cli.test.ts", "test/chaos-harness.test.mjs"],
+  },
+  // 실모델 장애 검사의 자동 검사(가짜 연결). 시험 하나의 러너 시한이 장면 하나의 정상 길(서버 시작 세 번과 정리)이라 길어, CI 단계의
+  // 시한을 server 묶음과 따로 센다.
+  {
+    name: "server-chaos",
+    runner: "vitest",
+    folder: "apps/server",
+    config: "vitest.chaos.config.ts",
+    include: ["test/chaos-harness.test.mjs"],
   },
   {
     name: "server-opencode",

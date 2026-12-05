@@ -7,7 +7,7 @@ import type pg from "pg";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase, withClient } from "./client.ts";
 import { clusterUrl, type EmbeddedCluster } from "./embedded.ts";
-import { testClusterPort } from "./testing.ts";
+import { testClusterPort, testDatabaseStartMs } from "./testing.ts";
 
 // DB를 여는 단계(cluster 시작 → DB 연결 → migration)와 닫는 단계에서 실패를 일부러 일으킨다. cluster는 시험 실행이 띄운
 // 공용 cluster(globalSetup)를 가리키는 가짜로 바꿔 정지 횟수와 정지 실패를 시험이 정한다.
@@ -173,6 +173,18 @@ function opened(
   );
 }
 
+/**
+ * 결함을 건 열기가 실패하기를 소유자의 `rejection`으로 받는다(시험이 기대한 거절이라 정리는 다시 알리지 않는다). 상한은 시험 cluster에서
+ * DB를 여는 상한(`testDatabaseStartMs`, 연결과 migration)이다.
+ */
+function refusedOpen(fault: Fault) {
+  return owner.rejection(
+    opened(fault),
+    testDatabaseStartMs,
+    "the database opened despite the injected failure"
+  );
+}
+
 /** console.error·warn으로 남긴 값들. 정리 실패가 원래 오류와 따로 기록됐는지 본다. */
 function logged() {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -193,7 +205,7 @@ describe("opening a database that fails", () => {
     const startError = new Error("injected: Postgres did not start");
     const fault: Fault = { start: startError, failedAt: [] };
 
-    await expect(opened(fault)).rejects.toBe(startError);
+    expect(await refusedOpen(fault)).toBe(startError);
     expect(fault.failedAt).toEqual([`start ${embedded.embedded.dataDir}`]);
   });
 
@@ -202,7 +214,7 @@ describe("opening a database that fails", () => {
     const listener = await droppingListener();
     const cluster = fakeCluster(failedAt, listener.port);
 
-    await expect(opened({ start: cluster, failedAt })).rejects.toMatchObject({
+    expect(await refusedOpen({ start: cluster, failedAt })).toMatchObject({
       code: "ECONNRESET",
     });
     expect(listener.dropped).toEqual([listener.port]);
@@ -220,7 +232,7 @@ describe("opening a database that fails", () => {
     const cluster = fakeCluster(failedAt, listener.port, stopError);
     const logs = logged();
 
-    await expect(opened({ start: cluster, failedAt })).rejects.toMatchObject({
+    expect(await refusedOpen({ start: cluster, failedAt })).toMatchObject({
       code: "ECONNRESET",
     });
     expect(listener.dropped).toEqual([listener.port]);
@@ -234,9 +246,9 @@ describe("opening a database that fails", () => {
     const failedAt: unknown[] = [];
     const cluster = fakeCluster(failedAt, testClusterPort());
 
-    await expect(
-      opened({ start: cluster, migration: migrationError, failedAt })
-    ).rejects.toBe(migrationError);
+    expect(
+      await refusedOpen({ start: cluster, migration: migrationError, failedAt })
+    ).toBe(migrationError);
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual(["migrate"]);
   });
@@ -251,9 +263,9 @@ describe("opening a database that fails", () => {
     const cluster = fakeCluster(failedAt, testClusterPort(), stopError);
     const logs = logged();
 
-    await expect(
-      opened({ start: cluster, migration: migrationError, failedAt })
-    ).rejects.toBe(migrationError);
+    expect(
+      await refusedOpen({ start: cluster, migration: migrationError, failedAt })
+    ).toBe(migrationError);
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual(["migrate", `stop ${cluster.port}`]);
     expectLoggedCode(logs(), "EMBEDDED_STOP_TIMEOUT");

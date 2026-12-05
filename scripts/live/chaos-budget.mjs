@@ -21,7 +21,10 @@ import {
 
 /**
  * 이슈 #154에서 합의한 상한. 여기보다 크게 실행하지 않는다. 시험은 더 짧은 시한을 넘기므로 값은 숫자로 둔다.
- * @type {Readonly<{ maxLiveRuns: number, totalMs: number, sceneMs: number, longCommandSeconds: number, inputTokenAdvisory: number, sceneRuns: Readonly<Record<string, number> & { default: number }> }>}
+ * 시간 칸(`totalMs`·`sceneMs`·`serverReadyMs`·`cleanupMs`·`minSceneMs`)은 실행기(`runChaos`)가 받는 `limits`의 라이브 값이다. 자동 검사는
+ * 시간 칸만 그 시험의 정상 길로 센 값으로 바꿔 넘긴다(`chaosTestRun`, chaos-run.mjs).
+ * @typedef {Readonly<{ maxLiveRuns: number, totalMs: number, sceneMs: number, serverReadyMs: number, cleanupMs: number, minSceneMs: number, longCommandSeconds: number, inputTokenAdvisory: number, sceneRuns: Readonly<Record<string, number> & { default: number }> }>} ChaosLimits
+ * @type {ChaosLimits}
  */
 export const limits = Object.freeze({
   /** 전체 실제 모델 실행 수(자동 재실행·실패·서버 복구로 시작한 실행 포함). */
@@ -30,6 +33,12 @@ export const limits = Object.freeze({
   totalMs: 35 * 60_000,
   /** 장면 하나의 시한. */
   sceneMs: 480_000,
+  /** 장면 서버 하나가 준비되기를 기다리는 상한. 넘기면 시작 실패다. */
+  serverReadyMs: 180_000,
+  /** 전체 시간 안에 마지막 장면의 정리(서버 정지·DB 정지·홈 삭제)까지 끝내도록 남겨 두는 시간. */
+  cleanupMs: 90_000,
+  /** 남은 시간이 이보다 적으면 새 장면을 시작하지 않는다. */
+  minSceneMs: 60_000,
   /** 시험용 긴 명령의 최대 길이(초). */
   longCommandSeconds: 90,
   /** 입력 토큰 권고 기준. 넘어도 막지 않고 보고한다. */
@@ -40,6 +49,9 @@ export const limits = Object.freeze({
 
 export const sceneRunCap = (sceneId) =>
   limits.sceneRuns[sceneId] ?? limits.sceneRuns.default;
+
+/** 실행 관문이 준비됨 결과를 다시 쓰는 시간. 지나면 준비를 새로 확인한다. */
+const readyReuseMs = 60_000;
 
 export class LaunchRefused extends Error {}
 
@@ -271,7 +283,7 @@ export function gateConnection(
       // 예산이 없거나 깨졌으면 아래에서 실제 실행을 시작하지 않는다. 읽기 오류는 그대로 드러난다.
       const budget = readBudget(budgetFile);
       if (live) {
-        // 준비됨 결과는 60초 다시 쓴다. 지난 결과가 없거나 오래됐으면 새로 확인한다.
+        // 준비됨 결과는 `readyReuseMs` 동안 다시 쓴다. 지난 결과가 없거나 오래됐으면 새로 확인한다.
         let ready = { status: "ready", reason: null };
         if (Date.now() >= readyUntil) {
           // 확인이 실패하면 그 원인을 남기고 준비되지 않은 것으로 본다. 아래에서 시작하지 않는다.
@@ -282,7 +294,7 @@ export function gateConnection(
                 `[chaos] readiness check failed (${failureCode(error)}); the live run is not started`
               )
           );
-          if (ready?.status === "ready") readyUntil = Date.now() + 60_000;
+          if (ready?.status === "ready") readyUntil = Date.now() + readyReuseMs;
         }
         // 취소된 실행은 시작하지 않고 취소로 끝낸다. 준비 확인을 새로 했든 지난 결과를 썼든 같고, 비용 경계의 거절도 아니다.
         if (ctl.signal.aborted) {

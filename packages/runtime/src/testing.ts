@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OrgToolName, RuntimeAdapter } from "@babojubot/contracts";
+import { cleanupAnswerMs } from "@babojubot/process/test-support";
+import { recordedEndLimitMs } from "./providers/recovery.ts";
 import {
   createScriptedRuntime,
   type FakeProviderSettings,
@@ -133,3 +135,9 @@ export function answering(
     });
   };
 }
+
+/**
+ * 남은 실행 기록 하나의 제품 복구(`recoverProviderProcesses`)가 끝나기까지의 상한 합: 감독 실행기를 거친 정리의 답 기다림
+ * (`cleanupAnswerMs`)과 그 기록 프로세스의 끝 기다림(`recordedEndLimitMs`). 기록을 복구하는 정리를 기다리는 시험이 기록 수만큼 센다.
+ */
+export const recordRecoveryMs = cleanupAnswerMs + recordedEndLimitMs;

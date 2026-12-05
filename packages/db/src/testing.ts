@@ -7,6 +7,10 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { getBinaries } from "embedded-postgres";
+import {
+  folderRemoveMs,
+  removeFolderWithin,
+} from "@babojubot/process/test-cleanup";
 import type { testFolders } from "@babojubot/process/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
@@ -97,12 +101,14 @@ type DatabaseOwner = Pick<
  * 것: 시험 cluster 하나를 시험 파일들이 함께 쓰는 부하에서도 원본 복제와 연결이 끝나는 정상 길. 넘기면 무엇을 기다렸는지 알리는 보고하는
  * 시한이고, 러너 시한은 이것을 담아 계산한다(`databaseTestTimeoutMs`). 정리가 진행 중인 열기의 끝을 확인하는 시한도 같은 값이다.
  */
-const testDatabaseStartMs = 30_000;
-/** 시험 DB의 연결 닫기와 DB 지우기가 각각 받는 기한. 옛 곁 DB 정리의 단계 상한(`sideDatabaseStepMs`)과 같다. */
-const testDatabaseReleaseMs = 10_000;
-
-/** 곁 DB 정리의 단계마다 기다리는 상한. */
+export const testDatabaseStartMs = 30_000;
+/**
+ * 곁 DB 정리의 단계마다 기다리는 상한(보고하는 시한). 셀 수 없음: 연결 풀 닫기와 `DROP DATABASE`에는 제품 상한이 없다. 덮는 것: 시험
+ * 파일들이 함께 쓰는 시험 cluster 부하에서 풀 닫기·DB 지우기 하나의 정상 길.
+ */
 const sideDatabaseStepMs = 10_000;
+/** 시험 DB의 연결 닫기와 DB 지우기가 각각 받는 기한. 같은 단계(풀 닫기·DB 지우기)라 곁 DB 정리의 단계 상한을 쓴다. */
+export const testDatabaseReleaseMs = sideDatabaseStepMs;
 /**
  * 곁 DB의 마이그레이션 폴더 준비(이 저장소의 마이그레이션 파일 수십 개를 임시 폴더로 복사하고 journal 하나를 고쳐 쓰기)를 기다리는 상한.
  * 셀 수 없는 몫이라 시험이 정한 값이다(제품 쪽 상한 없음). 덮는 것: 로컬 파일 복사(보통 1초 안쪽)를 시험 파일들이 함께 도는 부하에서. 넘기면
@@ -168,9 +174,10 @@ export const embeddedReleaseMs = (persistent: boolean) =>
 
 /*
  * 시작을 기다리는 시한은 정리가 끊고 보고하는 시한이다(진행 중인 시작의 끝을 확인하지 못하면 폴더를 남기고 알린다). 그래서 아래 합은 시작의
- * 정상 길(시험이 설계상 거치는 단계)만 센다: 새 폴더의 initdb나 남은 Postgres의 정상 정지, `pg_ctl start` 한 번, 시험이 일부러 만드는 port
- * 충돌의 다시 켜기. 고장 길(시작이 실패한 뒤의 정지, 정상 정지가 시한을 넘겨 즉시 정지까지 가는 것, 다시 켜기가 매번 시한까지 걸리는 것)은
- * 세지 않는다: 이 시한이 끊고 보고한다.
+ * 정상 길(그 시작이 설계상 성공으로 끝나는 길 전부, 제품의 대체 길 포함)을 센다: 새 폴더의 initdb나 남은 Postgres 정지(임시 cluster는
+ * 정상 정지가 시한을 넘기면 제품이 즉시 정지로 넘어가 성공한다), `pg_ctl start` 한 번, 시험이 일부러 만드는 port 충돌의 다시 켜기. 고장
+ * 길(그 시작이 실패로 끝나는 길: 시작이 실패한 뒤의 정지, 영구 cluster의 정상 정지가 시한을 넘김(제품이 던짐), 다시 켜기가 매번 시한까지
+ * 걸리는 것(제품은 port를 잡지 못한 시도만 다시 하고 시작 시한을 넘긴 시도는 실패로 끝낸다))은 세지 않는다: 이 시한이 끊고 보고한다.
  */
 /**
  * initdb 몫. 셀 수 없음: 제품은 새 cluster를 만드는 initdb(embedded-postgres `initialise`)를 시한 없이 기다린다.
@@ -191,12 +198,14 @@ const localQueryAllowanceMs = 5_000;
 const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
 /**
  * 남은 Postgres를 멈추는 정상 길의 상한 합(`stopLeftover`, `ephemeralCluster`의 남은 임시 cluster 치우기): 돌고 있는지 묻기, 그 폴더의
- * 서버인지 묻는 질의, 남은 것 시한의 정상 정지 한 번(즉시 정지까지 가는 것은 고장 길).
+ * 서버인지 묻는 질의, 남은 것 시한의 정지. 임시 cluster의 남은 것은 제품이 정상 정지가 시한을 넘기면 즉시 정지로 넘어가(`stopCluster`의
+ * `escalate`) 성공하는 대체 길이 있어 두 방식을 센다(`embeddedStopMs(false, …)`). 영구 cluster는 정상 정지 하나만 하고 넘기면 던지므로 그
+ * 합 안에 든다. 시작 대기 하나가 두 cluster를 다 덮으므로 임시 cluster 쪽 합을 쓴다(#270 PR 5c-1).
  */
 const leftoverStopMs =
   pgCtlQuickMs +
   localQueryAllowanceMs +
-  embeddedStopMs(true, leftoverStopSeconds);
+  embeddedStopMs(false, leftoverStopSeconds);
 /**
  * port를 고르는 시작이 시험이 일부러 잡아 둔 port에 막혀 다시 켜는 몫(embedded-port 시험). 그 시도는 Postgres가 port를 잡지 못해 곧
  * 실패하는 정상 길이라, 시도마다 세는 것은 그 뒤 돌고 있는지 묻기(`pgCtlQuickMs`)다. 선택 칸 없이 모든 시작의 합에 둔다.
@@ -387,6 +396,8 @@ declare module "vitest" {
   export interface ProvidedContext {
     /** 테스트 실행이 띄운 cluster의 port. vitest globalSetup(`startTestCluster`)이 넘기고 시험이 `inject`로 받는다. */
     testClusterPort: number;
+    /** 테스트 실행 단위 임시 폴더. globalSetup(`startTestCluster`)이 만들고 실행이 끝나면 지운다. 시험은 `testRunFolder()`로 받는다. */
+    testRunFolder: string;
   }
 }
 const templateName = "babojubot_template";
@@ -394,30 +405,71 @@ const templateName = "babojubot_template";
 const testSettings: readonly string[] = ["max_connections=500"];
 
 /**
- * 테스트 실행 하나가 같이 쓰는 embedded Postgres를 띄우고, migration을 적용한 원본 DB를 만든다.
- * vitest globalSetup용이다. 돌려준 함수가 cluster를 멈추고 dataDir를 지운다.
+ * 테스트 실행의 정리(`startTestCluster`가 돌려준 teardown)를 기다리는 vitest 시한(`teardownTimeout`, 보고 없이 끊는 시한). 안쪽 상한의
+ * 합이다: 임시 cluster 멈추기(`embeddedReleaseMs(false)`, 여유 포함) + 실행 단위 폴더 지우기(`removeFolderWithin`의 기본 `folderRemoveMs`).
+ * vitest 기본값(10 s)은 멈추기의 상한보다 짧아, 넘기면 vitest가 먼저 끝내고 정리의 실패가 보고되지 않았다. 이 globalSetup을 쓰는 vitest
+ * 설정은 모두 이 값을 넣는다.
+ */
+export const testRunTeardownMs = embeddedReleaseMs(false) + folderRemoveMs;
+
+/**
+ * 테스트 실행 하나가 같이 쓰는 embedded Postgres를 띄우고, migration을 적용한 원본 DB를 만든다. 실행 단위 임시 폴더(`testRunFolder`)도
+ * 만든다. vitest globalSetup용이다. 돌려준 함수가 cluster를 멈추고 dataDir를 지운 뒤 실행 단위 폴더를 지운다.
  */
 export async function startTestCluster(
   project: Pick<TestProject, "provide">
 ): Promise<() => Promise<void>> {
   const options = await ephemeralCluster();
   const { port, stop } = await startEmbeddedCluster(options, [...testSettings]);
+  let runFolder: string | undefined;
+  /*
+   * 실행 단위 폴더는 vitest가 globalSetup의 teardown을 부를 때 지운다. vitest는 이 실행의 모든 시험 파일이 끝난 뒤 teardown을 부르고(worker
+   * pool은 그 뒤에 닫는다), 이 globalSetup을 쓰는 설정은 시험 파일마다 worker를 따로 쓴다(`isolate` 기본값, 바꾸는 설정 없음). 이 폴더를 쓰는
+   * 시험(끝을 일부러 확인할 수 없게 한 시험)의 서버는 그 worker 안에서 돌고 끄기를 이미 시도했으며, 그 시험의 대역에는 자식 프로세스가 없다.
+   * 그래서 그때는 그 안의 폴더를 쓰는 것이 없고, 시험 소유자가 남긴 폴더도 이 실행 안에서 치워진다(남긴 시험 DB가 이 cluster와 함께 치워지는
+   * 것과 같다). 지우기는 폴더 지우기 상한(`removeFolderWithin`) 안에서 기다린다. 멈추기가 실패해도 폴더는 지우고 두 실패를 함께 알린다.
+   */
+  const teardown = async () => {
+    const failures = await attemptEach([
+      stop,
+      () => runFolder && removeFolderWithin(runFolder),
+    ]);
+    if (failures.length > 0)
+      throw combinedFailure(failures, "the test run was not cleaned up");
+  };
   try {
+    runFolder = await fsp.mkdtemp(
+      path.join(os.tmpdir(), "babojubot-test-run-")
+    );
     await withClient(clusterUrl(port, "postgres"), (client) =>
       client.query(`create database ${templateName}`)
     );
     // 원본에 연결이 남으면 복제할 수 없으므로 migration 뒤 바로 닫는다.
     await (await openDatabase({ url: clusterUrl(port, templateName) })).close();
     project.provide("testClusterPort", port);
-    return stop;
+    project.provide("testRunFolder", runFolder);
+    return teardown;
   } catch (error) {
-    // 준비 실패를 그대로 알린다. 멈추기가 실패하면 그 실패를 함께 알린다.
+    // 준비 실패를 그대로 알린다. 멈추기나 폴더 지우기가 실패하면 그 실패를 함께 알린다.
     throw combinedFailure(
-      [error, ...(await attemptEach([stop]))],
+      [error, ...(await attemptEach([teardown]))],
       "the test cluster was not prepared and stopping it failed",
       { cause: error }
     );
   }
+}
+
+/**
+ * 테스트 실행이 만든 실행 단위 임시 폴더(`startTestCluster`). 끝을 일부러 확인할 수 없게 한 시험이 그 소유자의 폴더를 이 아래에 만든다
+ * (`make(prefix, testRunFolder())`): 소유자가 확인하지 못해 남긴 폴더는 실행이 끝날 때 이 폴더와 함께 지워진다.
+ */
+export function testRunFolder() {
+  const folder = inject("testRunFolder");
+  if (!folder)
+    throw new Error(
+      "테스트 실행 폴더가 없습니다. vitest 설정의 globalSetup에 packages/db/src/test-cluster.ts를 넣으세요."
+    );
+  return folder;
 }
 
 /** 테스트 실행이 띄운 cluster(`startTestCluster`)의 port. */

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  createTestDatabase,
+  acquireTestDatabase,
   insertLegacyOrganization,
 } from "@babojubot/db/testing";
 import { describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
+import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
 
 // 조직 폴더 표식은 확인한 파일과 내용을 읽은 파일이 같아야 한다(#242). 경로로 종류·크기를 본 뒤 같은 경로를 다시 열면,
 // 그 사이 바뀐 파일(다른 곳을 가리키는 링크, 상한보다 큰 파일)의 내용으로 조직을 판정한다.
@@ -59,23 +60,13 @@ const markOf = (organizationId: string, padding = 0) =>
 
 /** 표식을 둘 조직 폴더가 있는, 아직 표식 기록이 없는 조직 하나. */
 async function organization() {
-  /** 이 DB를 쓰는 준비(시작한 획득). DB 놓기가 그 끝을 다시 받는다. */
-  const preparations: Promise<unknown>[] = [];
   // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
-  const database = await owner.acquire(
-    () => createTestDatabase(),
-    // 이 DB를 쓰는 준비들의 끝을 다시 받은 뒤에만 닫는다(DB 닫기는 DB를 지운다). 끝 받기와 닫기는 소유자가 이 놓기에 준 기한 하나를
-    // 나눠 쓰고, 끝을 확인하지 못하면 닫지 않고(DB를 남기고) 실패한다(정리 사슬은 준비의 확인이 실패해도 이 놓기를 부른다).
-    async (opened, deadline) => {
-      await deadline.within(
-        Promise.allSettled(preparations),
-        "the preparations using the database to end"
-      );
-      await deadline.within(opened.close(), "the test database to close");
-    },
-    "the organization's database"
+  const database = await acquireTestDatabase(owner);
+  const root = await owner.within(
+    owner.make("identity-swap-"),
+    workspaceFolderMs,
+    "the workspace folder was not made"
   );
-  const root = await owner.make("identity-swap-");
   // 시험이 거는 쓰기 결함은 그것을 쓰는 준비가 끝난 것을 확인한 뒤에 끈다(끄기를 준비보다 먼저 맡긴다). 바꿔치기 무장의 끝은 같은
   // 소유자가 정리의 첫 동기 단계에서 정한다(`armSwap(owner, …)`).
   owner.own(async () => {
@@ -84,26 +75,33 @@ async function organization() {
   const org = await insertLegacyOrganization(database.db, "표식 바꿔치기");
   const folder = path.join(root, "organizations", org.id);
   await mkdir(folder, { recursive: true });
+  // 조직 폴더 준비 하나를 소유자에 등록한 뒤 시작한다(스스로 끝나는 획득, 정리가 그 끝을 확인한다).
+  const preparing = () =>
+    owner.acquire(
+      () => new Workspaces(root, database.db).ensure(org.id),
+      "ends by itself",
+      "preparing the organization folder"
+    );
   return {
     id: org.id,
     root,
     folder,
     marker: path.join(folder, "workspace-identity.json"),
     // 준비는 소유자에 등록한 뒤 시작하고 소유자의 `within`으로 상한 안에서 기다린다. 시한으로 기다림이 끝나도 정리가 그 준비의 끝을
-    // 확인한 뒤 DB를 닫고 폴더를 지우고, 그 뒤에 준비가 실패하면 그 원인으로 정리가 실패한다.
-    ensure: () => {
-      const preparing = owner.acquire(
-        () => new Workspaces(root, database.db).ensure(org.id),
-        "ends by itself",
-        "preparing the organization folder"
-      );
-      preparations.push(preparing);
-      return owner.within(
-        preparing,
-        10_000,
+    // 확인한 뒤 DB를 닫고 폴더를 지운다. 준비가 거절하면 정리가 그 원인으로 실패한다.
+    ensure: () =>
+      owner.within(
+        preparing(),
+        workspacePreparationMs,
         "preparing the organization folder did not finish"
-      );
-    },
+      ),
+    // 시험이 기대한 준비의 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받은 거절은 정리가 다시 알리지 않는다).
+    refusal: () =>
+      owner.rejection(
+        preparing(),
+        workspacePreparationMs,
+        "preparing the organization folder did not fail"
+      ),
   };
 }
 
@@ -134,7 +132,7 @@ describe.skipIf(process.platform === "win32")(
         replacement: oversized,
       });
 
-      const refused = await org.ensure().catch((error: unknown) => error);
+      const refused = await org.refusal();
       expect(refused).toBeInstanceOf(WorkspaceIdentityError);
       expect((refused as Error).message).toMatch(/표식이 이 조직과 다릅니다/);
       expect(swapped.used).toBe(true);
@@ -147,13 +145,17 @@ describe("refusing what is not a mark", () => {
   it("refuses an oversized mark even if it names this organization", async () => {
     const org = await organization();
     await writeFile(org.marker, markOf(org.id, 8192));
-    await expect(org.ensure()).rejects.toThrow(/표식이 이 조직과 다릅니다/);
+    expect(await org.refusal()).toMatchObject({
+      message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+    });
   });
 
   it("refuses a folder in the mark's place", async () => {
     const org = await organization();
     await mkdir(org.marker);
-    await expect(org.ensure()).rejects.toThrow(/표식이 이 조직과 다릅니다/);
+    expect(await org.refusal()).toMatchObject({
+      message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+    });
   });
 
   it.skipIf(process.platform === "win32")(
@@ -163,7 +165,9 @@ describe("refusing what is not a mark", () => {
       const elsewhere = path.join(org.root, "elsewhere.json");
       await writeFile(elsewhere, markOf(org.id));
       await symlink(elsewhere, org.marker);
-      await expect(org.ensure()).rejects.toThrow(/표식이 이 조직과 다릅니다/);
+      expect(await org.refusal()).toMatchObject({
+        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+      });
     }
   );
 
@@ -175,9 +179,9 @@ describe("refusing what is not a mark", () => {
       const org = await organization();
       await removeFolder(org.folder);
       await symlink(org.folder, org.folder);
-      await expect(org.ensure()).rejects.toThrow(
-        /표식을 읽을 수 없습니다\(ELOOP\)/
-      );
+      expect(await org.refusal()).toMatchObject({
+        message: expect.stringMatching(/표식을 읽을 수 없습니다\(ELOOP\)/),
+      });
     }
   );
 
@@ -190,7 +194,9 @@ describe("refusing what is not a mark", () => {
         timeout: 10_000,
         killSignal: "SIGKILL",
       });
-      await expect(org.ensure()).rejects.toThrow(/표식이 이 조직과 다릅니다/);
+      expect(await org.refusal()).toMatchObject({
+        message: expect.stringMatching(/표식이 이 조직과 다릅니다/),
+      });
     }
   );
 });
@@ -204,12 +210,10 @@ it("leaves no temporary file in the organization folder when writing the mark fa
     failedAt: [] as string[],
   };
   swap.failWrite = failure;
-  const refused = org.ensure();
-  await expect(refused).rejects.toThrow(/ENOSPC/);
   // 결함이 그 조직 폴더의 쓰기에서 실제로 났다: 주입한 오류 그대로가 실패의 원인이고, 실패시킨 쓰기는 그 폴더 안의 한 파일이다.
-  expect(await refused.catch((refusal: Error) => refusal.cause)).toBe(
-    failure.error
-  );
+  const refused = await org.refusal();
+  expect(refused).toMatchObject({ message: expect.stringMatching(/ENOSPC/) });
+  expect((refused as Error).cause).toBe(failure.error);
   expect(failure.failedAt.map((file) => path.dirname(file))).toEqual([
     org.folder,
   ]);

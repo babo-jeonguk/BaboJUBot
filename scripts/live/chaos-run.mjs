@@ -11,6 +11,7 @@ import {
   settled,
 } from "@babojubot/contracts";
 import {
+  folderRemoveMs,
   killUnlessGone,
   removeFolderWithin,
   withCleanup,
@@ -26,41 +27,125 @@ import {
 import {
   chaosServer,
   folderOutcome,
+  maxServerStarts,
+  readyPollMs,
   removeEndedFolder,
+  reportedStep,
+  serverKillWaitMs,
+  serverStopGraceMs,
 } from "./chaos-server.mjs";
-import { stillRunning } from "./processes.mjs";
+import { pgrepLimitMs, stillRunning } from "./processes.mjs";
 import {
   brief,
   busyPids,
   check,
+  fakeRunMaxSeconds,
   InvariantBroken,
   NotRun,
   sceneOutcome,
 } from "./chaos-scenes.mjs";
 
-/** 남은 시간이 이보다 적으면 새 장면을 시작하지 않는다. */
-const minSceneMs = 60_000;
-/** 전체 시간 안에 마지막 장면의 정리(서버 정지·DB 정지·홈 삭제)까지 끝내도록 남겨 두는 시간. */
-const cleanupReserveMs = 90_000;
+/** 장면 정리가 끈 시험용 명령의 끝을 확인하는 상한. */
+const commandEndWaitMs = 10_000;
+/**
+ * 가짜 연결 장면 본문의 API 호출 몫. 셀 수 없음: 루프백 API 왕복, 조용함 판정(`quietMs`), 가짜 준비 확인. 덮는 것: 가짜 연결 장면
+ * 본문에서 가짜 명령 밖의 시간.
+ */
+const fakeSceneCallsMs = 30_000;
+/**
+ * 가짜 연결 장면 본문의 몫: 장면의 실행 수 상한(가장 큰 장면 몫 `sceneRuns`) × 가짜 명령의 가장 긴 길이(`fakeRunMaxSeconds`) + 본문의
+ * API 호출 몫(`fakeSceneCallsMs`).
+ */
+const fakeSceneBodyMs =
+  Math.max(...Object.values(limits.sceneRuns)) * fakeRunMaxSeconds * 1000 +
+  fakeSceneCallsMs;
+
+/** `chaosTestRun`이 시험에서 받는 상한의 이름. */
+const boundNames = [
+  "prepareMs",
+  "serverReadyMs",
+  "treeStopMs",
+  "databaseReopenMs",
+  "recordRecoveryMs",
+  "marginMs",
+];
+/**
+ * 자동 검사의 시간 adapter. 시험이 시작할 장면 수(`scenes`)와 harness가 들일 수 없는 시험 상한(`bounds`, 시험 상수의 이름 합)으로
+ * 그 시험의 정상 길을 센 `limits`(`runChaos`에 넘김)와 러너 시한을 돌려준다. 건너뛸 장면은 세지 않는다(시작 전 검사가 건너뜀을 정한다).
+ * - 장면 기한: 서버 시작 `maxServerStarts`번(준비 `prepareMs` + 서버 준비 `serverReadyMs`)과 그 사이 강제 종료 대기, 가짜 본문 몫.
+ *   `sceneMs`를 주면 그 값이다(시간 초과를 내려고 정상 길보다 짧게 두는 시험만 준다).
+ * - 기한 뒤 넘침(`startOverrunMs`): 준비(`prepareSupervisor`)는 중단할 수 없어, 기한이 시작 중에 오면 준비·한 번의 조회 간격·강제
+ *   종료 대기만큼 넘칠 수 있다.
+ * - 장면 정리: `cleanupScene`이 차례로 도는 상한의 합(서버 정지, 남은 DB 다시 열기, 기록마다의 제품 복구, 띄운 트리 끄기, 홈 지우기,
+ *   명령 목록과 신호 직전 다시 보기의 `pgrep` 두 번, 명령 끝 확인, harness 폴더 지우기). 기록 복구는 기본 장면 몫(`sceneRuns.default`)
+ *   만큼 센다: 이 자동 검사는 몫이 더 큰 장면(d)을 돌리지 않는다.
+ * - `runnerMs`: 장면마다 (기한 + 넘침 + 정리)의 합에 실행 폴더 지우기와 바깥 여유(`marginMs`)를 더한 러너 시한(보고 없이 끊는 시한).
+ * - `limits.totalMs`: 모든 장면이 시작 검사(`minSceneMs`)와 전체 한도에 걸리지 않을 만큼(장면 몫의 합 + `minSceneMs`).
+ * @param {{ prepareMs: number, serverReadyMs: number, treeStopMs: number, databaseReopenMs: number, recordRecoveryMs: number, marginMs: number }} bounds
+ * @param {{ scenes: number, sceneMs?: number }} run
+ */
+export function chaosTestRun(bounds, { scenes, sceneMs }) {
+  // 빠진 상한은 NaN 시한이 되어 아무것도 끊지 못한다. 모든 상한과, 준 장면 시한은 양수여야 한다.
+  const given = { ...bounds, ...(sceneMs === undefined ? {} : { sceneMs }) };
+  for (const name of [...boundNames, ...Object.keys(given)]) {
+    const ms = given[name];
+    if (!(Number.isFinite(ms) && ms > 0))
+      throw new RangeError(`${name} must be a positive number, got ${ms}`);
+  }
+  if (!Number.isInteger(scenes) || scenes < 1)
+    throw new RangeError(
+      `scenes must be a whole number 1 or more, got ${scenes}`
+    );
+  const startMs = bounds.prepareMs + bounds.serverReadyMs;
+  const deadlineMs =
+    sceneMs ??
+    maxServerStarts * startMs +
+      (maxServerStarts - 1) * serverKillWaitMs +
+      fakeSceneBodyMs;
+  const startOverrunMs = bounds.prepareMs + readyPollMs + serverKillWaitMs;
+  const sceneCleanupMs =
+    serverStopGraceMs +
+    bounds.treeStopMs +
+    bounds.databaseReopenMs +
+    limits.sceneRuns.default * bounds.recordRecoveryMs +
+    maxServerStarts * bounds.treeStopMs +
+    folderRemoveMs +
+    2 * pgrepLimitMs +
+    commandEndWaitMs +
+    folderRemoveMs;
+  const sceneShareMs = deadlineMs + startOverrunMs + sceneCleanupMs;
+  return {
+    /** @type {import("./chaos-budget.mjs").ChaosLimits} */
+    limits: Object.freeze({
+      ...limits,
+      totalMs: scenes * sceneShareMs + limits.minSceneMs,
+      sceneMs: deadlineMs,
+      serverReadyMs: bounds.serverReadyMs,
+      cleanupMs: startOverrunMs + sceneCleanupMs,
+    }),
+    runnerMs: scenes * sceneShareMs + folderRemoveMs + bounds.marginMs,
+    startOverrunMs,
+  };
+}
 
 /**
  * 선택한 장면을 순서대로 돌린다. 결과 요약을 돌려준다(쓰기는 `writeEvidence`).
  * - `connection`: `opencode` 또는 `fake-live`(자동 검사)
  * - `scenes`: 장면 정의 전체(chaos-scenes.mjs `scenes`). `launch.scenes`에 없는 장면은 미실행(선택하지 않음)이다.
  * - `signal`: 사용자 중단. 지금 장면을 멈추고 정리한 뒤 나머지는 미실행으로 남긴다.
+ * - `limits`: 예산과 시간 칸. 주지 않으면 라이브 값(chaos-budget.mjs `limits`)이고, 자동 검사는 `chaosTestRun`의 값을 준다.
  */
 export async function runChaos({
   launch,
   connection,
   scenes,
   signal = new AbortController().signal,
-  totalMs = limits.totalMs,
-  sceneMs = limits.sceneMs,
+  limits: run = limits,
   log = (_line) => {},
   /** 전체 시간의 시작. 실제 호출 전 확인을 먼저 했으면 그 시작 시각을 준다. */
   startedAt = Date.now(),
 }) {
-  const deadlineAt = startedAt + totalMs - cleanupReserveMs;
+  const deadlineAt = startedAt + run.totalMs - run.cleanupMs;
   const secrets = new Set();
   const results = [];
   const fake = connection !== "opencode";
@@ -102,7 +187,7 @@ export async function runChaos({
         skip("사용자 중단");
         continue;
       }
-      if (deadlineAt - Date.now() < minSceneMs) {
+      if (deadlineAt - Date.now() < run.minSceneMs) {
         skip("전체 시간 한도");
         continue;
       }
@@ -127,7 +212,8 @@ export async function runChaos({
           budgetFile,
           secrets,
           signal,
-          sceneDeadlineAt: Math.min(Date.now() + sceneMs, deadlineAt),
+          sceneDeadlineAt: Math.min(Date.now() + run.sceneMs, deadlineAt),
+          serverReadyMs: run.serverReadyMs,
           globalDeadlineAt: deadlineAt,
         })
       );
@@ -141,7 +227,10 @@ export async function runChaos({
   const liveRuns = results.reduce((n, r) => n + (r.liveRuns ?? 0), 0);
   const inputTokens = results.reduce((n, r) => n + (r.inputTokens ?? 0), 0);
   const allChecks = results.flatMap((r) => r.checks);
-  const overrunSeconds = Math.max(0, (Date.now() - startedAt - totalMs) / 1000);
+  const overrunSeconds = Math.max(
+    0,
+    (Date.now() - startedAt - run.totalMs) / 1000
+  );
   const outcome =
     overrunSeconds > 0 || results.some((r) => r.outcome === "failed")
       ? "failed"
@@ -159,14 +248,14 @@ export async function runChaos({
       timeLimitExceeded: overrunSeconds > 0,
       limits: {
         maxLiveRuns: launch.maxLiveRuns,
-        totalSeconds: totalMs / 1000,
-        sceneSeconds: sceneMs / 1000,
-        longCommandSeconds: limits.longCommandSeconds,
-        inputTokenAdvisory: limits.inputTokenAdvisory,
+        totalSeconds: run.totalMs / 1000,
+        sceneSeconds: run.sceneMs / 1000,
+        longCommandSeconds: run.longCommandSeconds,
+        inputTokenAdvisory: run.inputTokenAdvisory,
       },
       liveRuns,
       inputTokens,
-      inputTokenAdvisoryExceeded: inputTokens > limits.inputTokenAdvisory,
+      inputTokenAdvisoryExceeded: inputTokens > run.inputTokenAdvisory,
       checks: {
         passed: allChecks.filter((c) => c.outcome === "passed").length,
         failed: allChecks.filter((c) => c.outcome === "failed").length,
@@ -190,6 +279,7 @@ async function runScene({
   signal,
   sceneDeadlineAt,
   globalDeadlineAt,
+  serverReadyMs,
 }) {
   const at = Date.now();
   const { home, harnessDir } = await prepareScene(() =>
@@ -208,6 +298,7 @@ async function runScene({
     brief,
     ledgerFile: ledger.file,
     budgetFile,
+    readyMs: serverReadyMs,
   });
   const marker = `chaos${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const timeout = AbortSignal.timeout(
@@ -371,8 +462,18 @@ export async function prepareScene(ready, root = tmpdir()) {
     ready();
     return { home, harnessDir };
   } catch (error) {
+    // 폴더마다 터미널에 알린다(`reportedStep`). 모은 실패의 코드는 하나라 폴더를 밝히지 못한다.
     await continueAfterFailure(
-      () => attemptAll(made.map((dir) => () => removeFolderWithin(dir))),
+      () =>
+        attemptAll(
+          made.map((dir) =>
+            reportedStep(
+              (cleanupError) =>
+                `could not confirm the removal of scene folder ${dir} after a failed start (${failureCode(cleanupError)})`,
+              () => removeFolderWithin(dir)
+            )
+          )
+        ),
       (cleanupError) =>
         console.error(
           `[chaos] the removal of scene folders after a failed start was not confirmed (${failureCode(cleanupError)})`
@@ -382,22 +483,34 @@ export async function prepareScene(ready, root = tmpdir()) {
   }
 }
 
+/**
+ * 시험용 명령들(`pids`)에 SIGKILL을 보낸다(`signal`, 기본 `killUnlessGone`: 이미 끝난 명령은 넘어간다). 모두 시도하고, 보내지 못한 명령은
+ * 명령마다 번호와 원인 코드를 터미널에 한 줄씩 남긴 뒤 모아 거절한다. 모은 실패의 원인 코드는 하나("AggregateError")라, 원소를 아는 이
+ * 자리에서 남기지 않으면 어느 명령인지 잃었다(#270 PR 5c-1 외부 리뷰 2회차 SPEC-1-R2). `signal`은 이 파일의 시험이 거절을 낼 때만 바꾼다.
+ */
+export function signalCommands(pids, signal = killUnlessGone) {
+  return attemptAll(
+    pids.map((pid) =>
+      reportedStep(
+        (error) =>
+          `could not stop test command ${pid} (${failureCode(error.cause ?? error)})`,
+        () => signal(pid)
+      )
+    ),
+    "[chaos] test commands could not be signalled"
+  );
+}
+
 export async function cleanupScene({ server, harnessDir, marker }) {
-  /** 정리 단계 하나. 실패하면 터미널에만 짧게 알리고(증거에는 남기지 않는다) 실패로 돌려준다. 실패 수는 `attemptEach`의 목록이다. */
-  const step = (describe, work) => async () => {
-    try {
-      await work();
-    } catch (error) {
-      console.error(`[chaos] ${describe(error)}`);
-      throw error;
-    }
-  };
+  /** 정리 단계 하나(`reportedStep`). 실패 수는 `attemptEach`의 목록이다. */
+  const step = reportedStep;
   const code = (error) => failureCode(error.cause ?? error);
   /** @type {Awaited<ReturnType<typeof server.dispose>> | undefined} */
   let leftovers;
   /** @type {ReturnType<typeof busyPids> | undefined} */
   let left;
   const serverAndList = await attemptEach([
+    // 서버 정리(`dispose`)는 원소마다 터미널에 알린다(`reportedStep`). 모은 실패면 이 줄의 코드는 하나("AggregateError")다.
     step(
       (error) => `scene server cleanup failed (${failureCode(error)})`,
       async () => {
@@ -415,22 +528,24 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   ]);
   let survivors = [];
   const commands = await attemptEach([
-    // 이미 끝난 명령(ESRCH)은 넘어가고, 끄지 못한 명령은 세고 알린 뒤 나머지 정리를 이어 간다. 목록을 만든 뒤 다른 정리를
-    // 기다렸으므로, 그 번호가 아직 이 장면의 명령인지(명령줄의 장면 표시) 신호 바로 앞에서 다시 보고, 보기와 신호 사이에 기다림을
-    // 두지 않는다. 다른 프로세스에 다시 쓰인 번호에는 보내지 않는다.
-    ...(left ?? []).map((pid) =>
-      step(
-        (error) => `could not stop test command ${pid} (${code(error)})`,
-        () => {
-          if (busyPids(marker).includes(pid)) killUnlessGone(pid);
-        }
-      )
+    // 이미 끝난 명령(ESRCH)은 넘어가고, 끄지 못한 명령은 모두 시도한 뒤 함께 알리고 나머지 정리를 이어 간다. 목록을 만든 뒤 다른
+    // 정리를 기다렸으므로, 그 번호가 아직 이 장면의 명령인지(명령줄의 장면 표시) 신호 바로 앞에서 한 번 다시 본다. 신호는 동기라 보기와
+    // 신호 사이에 I/O 기다림이 없다. 다른 프로세스에 다시 쓰인 번호에는 보내지 않는다. 다시 보기는 한 번이라 `pgrep`은 명령 수와 상관없이
+    // 두 번이다(정리 상한이 명령 수로 늘지 않는다).
+    // 신호를 못 보낸 명령은 명령마다 한 줄씩 남는다(`signalCommands`). 문제 수는 이 단계 하나로 센다.
+    step(
+      (error) => `could not stop the test commands (${code(error)})`,
+      async () => {
+        if (!left?.length) return;
+        const current = busyPids(marker);
+        await signalCommands(left.filter((pid) => current.includes(pid)));
+      }
     ),
     // 신호만 보내고 떠나지 않는다. 끈 명령이 실제로 끝났는지 상한 안에서 확인하고, 남은 것은 세고 알린다.
     step(
       (error) => `could not confirm the test commands ended (${code(error)})`,
       async () => {
-        survivors = await stillRunning(left ?? [], 10_000);
+        survivors = await stillRunning(left ?? [], commandEndWaitMs);
       }
     ),
     step(

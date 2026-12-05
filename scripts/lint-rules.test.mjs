@@ -3345,6 +3345,32 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
       );
 });
 
+// 가져온 도움이 돌려준 객체의 메서드(소유자의 `within`)도 다른 저장소 파일에 몸과 함께 선언했고 첫 인자를 Promise 타입으로 받으면
+// 가져온 도움처럼 기다림으로 센다(`tests/no-unmarked-later-await`와 같은 기준, 타입 정보가 있는 자리). 첫 인자가 아닌 자리(gate의
+// `arrived(…, unless)`: 도착과 겨루기만 한다)는 세지 않는다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
+test("a marked promise counts as awaited by the first argument of a repository helper's method, and only there", async () => {
+  const place = "apps/server/test/main.test.ts";
+  // 타입 정보를 쓰는 규칙과 함께 걸어 실제 lint처럼 타입 정보가 있는 자리로 검사한다(표시한 Promise라 그 규칙은 짚지 않는다).
+  const rules = [...laterRules, ...markRules];
+  const head = `${laterImport}import { testFolders } from "@babojubot/process/testing";\ndeclare function work(): Promise<void>;\nconst owner = testFolders();\nconst later = awaitedLater(work());\nawait work();\n`;
+  assert.deepEqual(
+    await idsOf(
+      `${head}await owner.within(later, 10, "the held work did not end");\n`,
+      place,
+      rules
+    ),
+    []
+  );
+  assert.deepEqual(
+    await idsOf(
+      `${head}await owner.gate().arrived(10, "the hold was not reached", later);\n`,
+      place,
+      rules
+    ),
+    [["tests/no-unawaited-later", "notAwaited"]]
+  );
+});
+
 // 시한으로 끝날 수 있는 조합(다른 값이 거절만 하는 race·any, 가져온 저장소 도움)의 기다림은 함수로 뽑아도 직접 쓴 것과 같은
 // 판정이다(#291 외부 리뷰 3회차 SPEC-1): 함수 안의 기다림은 그 함수의 결과가 거절되는 것이라, 부르는 자리에서 그 결과를 받는 모양
 // (expect(…).rejects·.catch·then의 거절 처리기·allSettled·try/catch)까지 본다. 여러 단계로 감싼 함수, 그 자리에서 부르는 이름 없는

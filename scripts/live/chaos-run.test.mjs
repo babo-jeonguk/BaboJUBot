@@ -9,7 +9,7 @@ import {
   withCleanup,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
-import { cleanupScene, prepareScene } from "./chaos-run.mjs";
+import { cleanupScene, prepareScene, signalCommands } from "./chaos-run.mjs";
 import { removeEndedFolder } from "./chaos-server.mjs";
 
 test("a failing scene preparation removes the folders it made and keeps its error", async () => {
@@ -186,4 +186,30 @@ test("removing an ended folder is removed when the removal ends and unconfirmed 
     assert.deepEqual(await removeEndedFolder(folder), { end: "removed" });
     assert.equal(existsSync(folder), false);
   });
+});
+
+// 신호를 못 보낸 명령이 여럿이면 모은 실패의 원인 코드는 하나("AggregateError")라, 그 줄만 남기면 어느 명령인지 잃었다(#270 PR 5c-1 외부
+// 리뷰 2회차 SPEC-1-R2). 명령마다 번호와 원인 코드를 한 줄씩 남기고, 모은 실패로 거절한다(정리는 이 단계 하나를 문제 하나로 센다).
+test("names every test command it could not signal, each with its cause code", async (t) => {
+  const refused = (pid) =>
+    Object.assign(new Error(`프로세스 ${pid}에 SIGKILL을 보내지 못했다`), {
+      cause: Object.assign(new Error("operation not permitted"), {
+        code: "EPERM",
+      }),
+    });
+  const reported = t.mock.method(console, "error", () => {});
+  await assert.rejects(
+    signalCommands([4101, 4202], (pid) => {
+      throw refused(pid);
+    }),
+    (error) => error instanceof AggregateError && error.errors.length === 2
+  );
+  reported.mock.restore();
+  assert.deepEqual(
+    reported.mock.calls.map((call) => call.arguments),
+    [
+      ["[chaos] could not stop test command 4101 (EPERM)"],
+      ["[chaos] could not stop test command 4202 (EPERM)"],
+    ]
+  );
 });

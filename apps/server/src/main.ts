@@ -22,9 +22,12 @@ import {
   type ContainerSettings,
 } from "@babojubot/runtime";
 import { z } from "zod";
-import { startServer } from "./app.ts";
+import { FailedStartCleanup, startServer } from "./app.ts";
 import { containerOwner } from "./isolation.ts";
-import { shutdownBudget } from "./shutdown-budget.ts";
+import {
+  defaultShutdownDeadlineMs,
+  shutdownBudget,
+} from "./shutdown-budget.ts";
 import { closeStarted } from "./shutdown.ts";
 import { onStopRequest } from "./stop-request.ts";
 
@@ -194,8 +197,18 @@ async function shutdown(reason: string) {
   }, budget.cleanupMs).unref();
   const ok = await closeStarted(
     startup,
-    // 진단에는 오류 문구 대신 원인 코드를 남긴다. 문구에는 바깥 출력(내장 Postgres가 시작 전에 끝나면 그 로그 끝)이 섞인다.
-    (message, error) => console.error(`${message} (${failureCode(error)})`),
+    // 진단에는 오류 문구 대신 원인 코드를 남긴다. 문구에는 바깥 출력(내장 Postgres가 시작 전에 끝나면 그 로그 끝)이 섞인다. 실패한
+    // 시작을 끄다가 그 끄기도 실패했으면(`FailedStartCleanup`) 시작을 막은 원인과 끄기의 원인을 따로 남긴다.
+    (message, error) => {
+      if (error instanceof FailedStartCleanup) {
+        console.error(`${message} (${failureCode(error.cause)})`);
+        console.error(
+          `[server] stopping after a failed start failed (${failureCode(error.stopFailure)})`
+        );
+        return;
+      }
+      console.error(`${message} (${failureCode(error)})`);
+    },
     (where) => (closing = where)
   );
   process.exit(ok ? 0 : 1);
@@ -203,7 +216,7 @@ async function shutdown(reason: string) {
 
 /** 정리 시한. Node 타이머는 1ms 미만이나 2147483647ms 초과를 1ms로 바꾸므로 그 범위의 정수만 받는다. */
 function readShutdownDeadline(value: string | undefined): number {
-  if (value === undefined || value === "") return 30_000;
+  if (value === undefined || value === "") return defaultShutdownDeadlineMs;
   const ms = Number(value);
   if (!Number.isInteger(ms) || ms < 1 || ms > 2_147_483_647)
     throw new Error(

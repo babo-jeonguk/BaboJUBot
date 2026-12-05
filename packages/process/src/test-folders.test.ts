@@ -21,6 +21,12 @@ import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
 /** 시험이 남긴 폴더를 맡는 파일 소유자. */
 const outer = testFolders();
 
+/**
+ * 시험 안의 일이 문·신호에 닿거나, 정리가 늦은 실패를 보고하거나, 열린 문이 기다림을 풀기까지의 상한(보고하는 시한). 셀 수 없음: 같은
+ * 프로세스 안 Promise와 타이머 몇 개라 제품 상한이 없다. 덮는 것: 공유 시험 컴퓨터 부하에서 이벤트 루프 몇 바퀴.
+ */
+const arrivalMs = 5_000;
+
 /** vitest 명령 파일과 따로 실행하는 시험(driven-end-run/)의 설정. */
 const vitestCli = path.join(
   path.dirname(createRequire(import.meta.url).resolve("vitest/package.json")),
@@ -181,7 +187,7 @@ it("waits for what uses the folder to finish before removing it", async () => {
     order.push(existsSync(root) ? "stopped with folder" : "folder gone");
   });
   const cleaning = awaitedLater(test.cleanup());
-  await within(stopStarted, 5_000, "the stop did not begin");
+  await within(stopStarted, arrivalMs, "the stop did not begin");
   // 멈춤이 끝나지 않은 동안에는 지우기를 부르지 않는다.
   expect(removals.slice(before)).toEqual([]);
   finish();
@@ -323,7 +329,10 @@ it("releases only what was acquired, after its acquisition ended", async () => {
     () => Promise.reject(new Error("could not acquire")),
     release
   );
-  await expect(failing).rejects.toThrow("could not acquire");
+  // 거절을 기대하는 획득은 소유자의 `rejection`으로 받는다(받은 거절은 정리가 다시 알리지 않는다).
+  expect(
+    await test.rejection(failing, arrivalMs, "the acquisition was not refused")
+  ).toMatchObject({ message: "could not acquire" });
   const cleaning = awaitedLater(test.cleanup());
   expect(released).toEqual([]);
   gate.resolve("server");
@@ -561,7 +570,7 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
     gate.resolve();
   }, "the held folder making");
   const made = awaitedLater(test.make(path.basename(at), tmpdir()));
-  await within(reached.promise, 5_000, "the folder making was not held");
+  await within(reached.promise, arrivalMs, "the folder making was not held");
   expect(hold.held).toEqual([at]);
   await expect(test.cleanup()).rejects.toThrow(
     "the acquisition of a test folder being made did not end"
@@ -575,36 +584,156 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   expect(existsSync(late)).toBe(true);
 });
 
-// 획득에서 이어진 기다림(획득의 끝과 다른 신호의 race)이 상한으로 끝난 뒤 획득이 실패하면, 부른 쪽이 그 실패를 받지 못했다. 소유자의
-// `within`은 그 기다림을 넷째 인수로 받아 같은 표시를 하고, 정리가 원인과 함께 알린다(#286 PR 3b-3b-2 외부 리뷰 5회차 변경분 점검:
-// 붙잡아 두었다가 나중에 기다리는 준비).
-it("reports an acquisition's failure that came after a bounded wait derived from it", async () => {
+// 소유자의 상한 있는 기다림은 획득 하나를 그 자체로만 기다린다. 다른 Promise를 대신 기다리는 넷째 인수가 있으면 첫 획득만 표시한 채
+// 다른 획득의 끝을 기다릴 수 있어, 그 획득의 늦은 실패가 아무에게도 닿지 않았다(#270 PR 5c-1 외부 리뷰 2회차 STD-2-R2). 여러 획득은
+// 획득마다 기다리고 표준 조합으로 묶는다: 기다림마다 제 획득을 표시한다. 다른 신호와의 race는 `gate`·`signal`의 `arrived(…, unless)`다.
+it("marks each acquisition a race waited on, so a later failure of the one it did not take is reported", async () => {
   const test = drivenTestFolders();
   const gate = Promise.withResolvers<void>();
-  const failure = new Error("the held work failed");
-  const work = test.acquire(
+  const failure = new Error("the second call failed");
+  const calls = [
+    test.acquire(async () => "first", "ends by itself", "the first call"),
+    test.acquire(
+      async () => {
+        await gate.promise;
+        throw failure;
+      },
+      "ends by itself",
+      "the second call"
+    ),
+  ];
+  const waits = calls.map((call) =>
+    test.within(call, 50, "the call did not end")
+  );
+  expect(await Promise.race(waits)).toBe("first");
+  // race가 받지 않은 둘째 기다림도 제 상한으로 끝나며 제 획득을 표시한다(본문은 그 기다림을 다시 보지 않는다).
+  await expect(waits[1]).rejects.toThrow("the call did not end within 50 ms");
+  // @ts-expect-error -- 소유자의 상한 있는 기다림은 다른 Promise를 대신 기다리지 않는다(넷째 인수가 없다).
+  await test.within(calls[0]!, 50, "the first call did not end", calls[0]);
+  gate.resolve();
+  // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the second call failed",
+    cause: failure,
+  });
+});
+
+// 기다림이 끝났다고 부른 쪽이 그 결과를 받은 것은 아니다: race가 받지 않은 기다림, 본문이 단언에서 실패해 버린 기다림의 끝은 아무도
+// 보지 않는다. 그래서 정리는 거절로 끝난 획득을 기다림과 상관없이 원인과 함께 알린다. race 뒤 본문이 남은 획득을 다시 기다리지 않고
+// 나가도(단언 실패와 같은 길), 그 획득이 제 상한 안에 거절한 원인이 정리에 닿는다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
+it("reports the failure of an acquisition the body left after a race, though its wait ended with that failure", async () => {
+  const test = drivenTestFolders();
+  const gate = Promise.withResolvers<void>();
+  const failure = new Error("the second call failed");
+  const calls = [
+    test.acquire(async () => "first", "ends by itself", "the first call"),
+    test.acquire(
+      async () => {
+        await gate.promise;
+        throw failure;
+      },
+      "ends by itself",
+      "the second call"
+    ),
+  ];
+  expect(
+    await Promise.race(
+      calls.map((call) => test.within(call, arrivalMs, "the call did not end"))
+    )
+  ).toBe("first");
+  // 둘째 획득은 제 기다림의 상한보다 먼저 거절한다. 본문은 그 기다림을 다시 보지 않고 나간다.
+  gate.resolve();
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the second call failed",
+    cause: failure,
+  });
+});
+
+// 거절을 기대하는 시험은 그 거절을 소유자의 `rejection`으로 받는다: 받은 거절은 정리가 다시 알리지 않는다. 이행하면 기대가 틀린
+// 것이라 거절하고, 상한이 먼저 끝나면 그 뒤의 거절은 아무도 받지 않았으므로 정리가 알린다.
+it("takes an expected failure of an acquisition, so its cleanup does not report it again", async () => {
+  const test = drivenTestFolders();
+  const failure = new Error("the call was refused");
+  const refused = test.acquire(
+    async () => {
+      throw failure;
+    },
+    "ends by itself",
+    "the refused call"
+  );
+  expect(
+    await test.rejection(refused, arrivalMs, "the call was not refused")
+  ).toBe(failure);
+  const accepted = test.acquire(async () => 1, "ends by itself", "the call");
+  await expect(
+    test.rejection(accepted, arrivalMs, "the call was not refused")
+  ).rejects.toThrow("the call was not refused: it was acquired");
+  const refusedAgain = test.acquire(
+    async () => {
+      throw failure;
+    },
+    "ends by itself",
+    "the refused call again"
+  );
+  expect(
+    // @ts-expect-error -- 기대한 거절은 획득 하나만 받는다(다른 Promise를 대신 기다리는 넷째 인수가 없다).
+    await test.rejection(refusedAgain, arrivalMs, "the call", refused)
+  ).toBe(failure);
+  await expect(
+    // @ts-expect-error -- 기대한 거절은 그 소유자의 획득에서만 받는다.
+    test.rejection(Promise.resolve(1), arrivalMs, "the stray promise")
+  ).rejects.toThrow(
+    "the stray promise: the awaited promise is not an acquisition of these test folders"
+  );
+  await test.cleanup();
+});
+
+it("reports an expected failure that came only after the wait for it timed out", async () => {
+  const test = drivenTestFolders();
+  const gate = Promise.withResolvers<void>();
+  const failure = new Error("the slow call was refused");
+  const slow = test.acquire(
     async () => {
       await gate.promise;
       throw failure;
     },
     "ends by itself",
-    "the held work"
+    "the slow call"
   );
-  const signal = new Promise<never>(() => {});
   await expect(
-    test.within(
-      work,
-      50,
-      "the held work was not held",
-      Promise.race([signal, work])
-    )
-  ).rejects.toThrow("the held work was not held within 50 ms");
+    test.rejection(slow, 50, "the slow call was not refused")
+  ).rejects.toThrow("the slow call was not refused within 50 ms");
   gate.resolve();
-  // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
   await expect(test.cleanup()).rejects.toMatchObject({
-    message: "the held work failed after the wait for it timed out",
+    message: "the slow call failed",
     cause: failure,
   });
+});
+
+// 러너가 시한으로 본문을 버리면 본문의 기다림은 남은 채 정리가 돈다. 정리가 닫으며 끝낸 획득의 거절은 버려진 기다림이 받아도 시험이
+// 받은 것이 아니다: 표시는 소유자가 열린 동안 받은 거절에만 선다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3와 같은 원인).
+it("reports a failure the cleanup caused even when a wait the body left behind takes it", async () => {
+  const test = drivenTestFolders();
+  const failure = new Error("the call was cut off by the cleanup");
+  let cutOff!: (failure: Error) => void;
+  const call = test.acquire(
+    () =>
+      new Promise<never>((_, reject) => {
+        cutOff = reject;
+      }),
+    "ends by itself",
+    "the call"
+  );
+  test.atClose(() => cutOff(failure));
+  // 본문은 기대한 거절을 기다리다 버려진다(러너 시한).
+  const left = awaitedLater(
+    test.rejection(call, arrivalMs, "the call was not refused")
+  );
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the call failed",
+    cause: failure,
+  });
+  expect(await left).toBe(failure);
 });
 
 // 이 소유자가 얻지 않은 Promise는 기다리지 않고 거절한다(표시할 획득이 없으면 상한 뒤의 실패를 알릴 곳이 없다).
@@ -616,6 +745,16 @@ it("refuses to wait on a promise that is not one of its acquisitions", async () 
   ).rejects.toThrow(
     "the stray promise did not end: the awaited promise is not an acquisition of these test folders"
   );
+});
+
+// 획득은 그 소유자의 상한 있는 기다림으로만 기다린다. 소유자의 `within`은 획득의 거절을 정리에서 알리는 입구라, 일반 `within`으로
+// 감싼 획득을 lint가 기다림으로 세면 그 입구를 거치지 않은 자리가 생긴다. 그래서 형 검사가 막는다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
+it("leaves an acquisition to its owner's bounded wait, not the plain one", async () => {
+  const test = drivenTestFolders();
+  const call = test.acquire(async () => 1, "ends by itself", "the call");
+  // @ts-expect-error -- 일반 within은 획득을 받지 않는다. 소유자의 within으로 기다린다.
+  expect(await within(call, 50, "the call did not end")).toBe(1);
+  await test.cleanup();
 });
 
 // 소유자 정리는 단계마다 제 상한(획득 확인 시한, 놓기마다의 기한, 폴더 지우기 시한)이 있어 끝이 그 합으로 정해진다. 러너의 hook 시한이
@@ -649,7 +788,7 @@ it("reports a release that fails after its deadline passed as a late failure", a
   const failure = new Error("stopping failed late");
   stopping.reject(failure);
   await expect(
-    within(reported, 5_000, "the late failure was not reported")
+    within(reported, arrivalMs, "the late failure was not reported")
   ).resolves.toMatchObject({ cause: failure });
 }, 10_000);
 
@@ -1072,13 +1211,17 @@ it("runs no release after the end for a start that failed, since nothing was acq
   const test = drivenTestFolders();
   const failure = new Error("the database was not created");
   const dropped: unknown[] = [];
-  await expect(
-    test.acquire(() => Promise.reject(failure), {
-      whenEnded: async (name) => {
-        dropped.push(name);
-      },
-    })
-  ).rejects.toBe(failure);
+  expect(
+    await test.rejection(
+      test.acquire(() => Promise.reject(failure), {
+        whenEnded: async (name) => {
+          dropped.push(name);
+        },
+      }),
+      arrivalMs,
+      "the database was not refused"
+    )
+  ).toBe(failure);
   await test.cleanup();
   expect(dropped).toEqual([]);
 });
@@ -1118,6 +1261,37 @@ it("confirms the end of a failed start another way, then cleans up as usual", as
   await test.cleanup();
   expect(judged).toEqual([failure]);
   expect(existsSync(root)).toBe(false);
+});
+
+// 시험이 기대한 거절을 `rejection`으로 받아도 판정은 건너뛰지 않는다: 받은 거절은 끝을 확인한 것이 아니다. 판정이 끝을 확인하지
+// 못하면 정리가 실패하고 폴더를 남긴다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
+it("still judges the end of a failed start the test took as expected, and keeps the folders when it is not confirmed", async () => {
+  const test = drivenTestFolders();
+  const root = await test.make("test-folders-");
+  const failure = new Error("the cluster did not start");
+  const unconfirmed = new Error("Postgres may still run in the folder");
+  expect(
+    await test.rejection(
+      test.acquire(
+        () => Promise.reject(failure),
+        "ends by itself",
+        "the cluster",
+        {
+          failedStart: async () => {
+            throw unconfirmed;
+          },
+        }
+      ),
+      arrivalMs,
+      "the cluster started"
+    )
+  ).toBe(failure);
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the cluster did not confirm its end after its start failed",
+    cause: { errors: [failure, unconfirmed] },
+  });
+  outer.adopt(root);
+  expect(existsSync(root)).toBe(true);
 });
 
 it("keeps the folders and reports both failures when the end of a failed start is not confirmed", async () => {
@@ -1248,7 +1422,7 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
   await expect(starting).rejects.toBe(failure);
   const [reportedFailure] = await within(
     reported,
-    5_000,
+    arrivalMs,
     "the late start failure was not reported"
   );
   expect(reportedFailure).toMatchObject({
@@ -1292,7 +1466,7 @@ it("reports a release that fails after its deadline, even when it has a judgemen
   }
   const [reportedFailure] = await within(
     reported,
-    5_000,
+    arrivalMs,
     "the late release failure was not reported"
   );
   expect(reportedFailure).toMatchObject({ cause: failure });
@@ -1355,4 +1529,149 @@ it("keeps the folders and reports both failures when the end of a failed release
   });
   outer.adopt(root);
   expect(existsSync(root)).toBe(true);
+});
+
+// 시험이 연 gate·신호는 소유자가 만든다(#270 PR 5c-1). gate는 제품 콜백이 기다리는 문이라 만드는 순간 정리 첫 동기 단계에 열기를 맡기고
+// (본문이 실패해 열지 못해도 정리가 서버·일을 놓기 전에 연다), 도착은 상한 있는 기다림만 내준다(날 `reached` 없음). 기다리는 일이 먼저
+// 끝나면(실패든 성공이든) 도착은 그 끝으로 실패한다. 신호는 시험이 기다리는 쪽이라 열 것이 없고 도착만 같다.
+it("opens a gate it made as the first step of its cleanup, before what waits on the gate is released", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const order: string[] = [];
+  const held = test.acquire(
+    async () => {
+      await gate.wait(new AbortController().signal);
+      order.push("passed the gate");
+    },
+    "ends by itself",
+    "the held work"
+  );
+  await gate.arrived(arrivalMs, "the held work did not reach the gate", held);
+  // 본문은 gate를 열지 않는다(본문이 실패한 길과 같다). 정리가 열어 일이 끝나고, 정리는 그 끝을 확인한다.
+  await test.cleanup();
+  expect(order).toEqual(["passed the gate"]);
+});
+
+it("refuses to make a gate or a signal once its cleanup began", async () => {
+  const test = drivenTestFolders();
+  const cleaning = test.cleanup();
+  expect(() => test.gate()).toThrow("the test folders were already cleaned up");
+  expect(() => test.signal()).toThrow(
+    "the test folders were already cleaned up"
+  );
+  await cleaning;
+});
+
+it("fails an arrival that does not come within its bound, naming what it waited for", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const signal = test.signal();
+  await expect(
+    gate.arrived(50, "the work did not reach the gate")
+  ).rejects.toThrow("the work did not reach the gate within 50 ms");
+  await expect(signal.arrived(50, "the callback did not run")).rejects.toThrow(
+    "the callback did not run within 50 ms"
+  );
+  await test.cleanup();
+});
+
+it("fails an arrival with the failure of the work it waits on when that work fails first", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const failure = new Error("the work failed before the gate");
+  await expect(
+    gate.arrived(
+      arrivalMs,
+      "the work did not reach the gate",
+      test.acquire(
+        async () => {
+          throw failure;
+        },
+        "ends by itself",
+        "the failing work"
+      )
+    )
+  ).rejects.toBe(failure);
+  // 본문이 도착 기다림으로 그 실패를 받았어도 정리가 원인과 함께 다시 알린다: 끝난 기다림의 결과를 본문이 받았는지 소유자는 알 수
+  // 없다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the failing work failed",
+    cause: failure,
+  });
+});
+
+it("fails an arrival when the work it waits on ends without arriving", async () => {
+  const test = drivenTestFolders();
+  const signal = test.signal();
+  // 이 파일의 거절 단언: 거절은 오류 인스턴스라(stack·형) 값 전체를 견줄 수 없어 문구와 담긴 원인만 본다.
+  await expect(
+    signal.arrived(
+      arrivalMs,
+      "the callback did not run",
+      test.acquire(async () => "done", "ends by itself", "the work")
+    )
+  ).rejects.toMatchObject({
+    message: "the callback did not run: the work ended before it arrived",
+    cause: "done",
+  });
+  await test.cleanup();
+});
+
+it("reports the failure of the work an arrival gave up waiting on", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const late = Promise.withResolvers<void>();
+  const failure = new Error("the work failed after the wait");
+  await expect(
+    gate.arrived(
+      50,
+      "the work did not reach the gate",
+      test.acquire(
+        async () => {
+          await late.promise;
+          throw failure;
+        },
+        "ends by itself",
+        "the slow work"
+      )
+    )
+  ).rejects.toThrow("the work did not reach the gate within 50 ms");
+  late.resolve();
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "the slow work failed",
+    cause: failure,
+  });
+});
+
+it("ends a wait at its gate with the reason of the signal that aborted it", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const cancel = new AbortController();
+  const reason = new Error("the run was cancelled");
+  const waiting = gate.wait(cancel.signal);
+  cancel.abort(reason);
+  await expect(waiting).rejects.toBe(reason);
+  await test.cleanup();
+});
+
+it("lets an arrival through once the gate was reached or the signal fired, and lets the test open the gate", async () => {
+  const test = drivenTestFolders();
+  const gate = test.gate();
+  const signal = test.signal();
+  const passing = awaitedLater(gate.wait(new AbortController().signal));
+  await gate.arrived(arrivalMs, "the wait did not reach the gate");
+  signal.fire();
+  await signal.arrived(arrivalMs, "the signal did not fire");
+  gate.open();
+  await within(passing, arrivalMs, "the opened gate did not let the wait go");
+  // 도착은 상한 있는 기다림만 있다. 날 Promise는 내주지 않고, 셋째 인수(`unless`)는 소유자의 획득만 받는다.
+  // @ts-expect-error -- gate에는 날 도착 Promise가 없다.
+  expect(gate.reached).toBeUndefined();
+  await expect(
+    // @ts-expect-error -- 셋째 인수(`unless`)는 소유자의 획득(`Acquiring`)만 받는다.
+    signal.arrived(50, "the stray work", Promise.resolve())
+  ).rejects.toThrow(
+    "the stray work: the awaited promise is not an acquisition of these test folders"
+  );
+  await test.cleanup();
 });
