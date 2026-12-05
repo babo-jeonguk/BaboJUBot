@@ -860,6 +860,18 @@ export function confirmPortRefuses(
 }
 
 /**
+ * 안에서 공용 실행(`runTree`)으로 트리를 돌리는 제품 호출 하나(작업 폴더 읽기·준비)를 시험 자원의 소유자가 얻는다(스스로 끝나는 획득).
+ * 돌려준 획득은 본문이 소유자의 `within`으로 기다리거나, 기대한 거절이면 `rejection`으로 받는다.
+ */
+export function acquireTreeCall<T>(
+  owner: Pick<ServerOwner, "acquire">,
+  call: () => Promise<T>,
+  what: string
+) {
+  return owner.acquire(call, "ends by itself", what);
+}
+
+/**
  * 거절된 서버 시작의 끝을 다른 길로 확인하는 판정(소유자의 `failedStart`). 제품은 듣기 뒤에 실패한 시작이 연 것을 끈 뒤에만 거절하고, 그
  * 끄기가 실패하면 그 형(`FailedStartCleanup`, 제품이 선언한 계약)으로 거절한다. 그래서 듣기 뒤 실패의 거절이 그 형이 아니면 끄기를 마쳤다는
  * 제품의 보고이고(오류 종류로 끝을 짐작하는 것이 아니라, 보통 놓기가 `close()`의 이행을 받는 것과 같은 수준), 들었던 주소의 연결 거부가

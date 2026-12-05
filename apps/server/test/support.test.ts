@@ -11,11 +11,13 @@ import type {
 import { testRunFolder } from "@babojubot/db/testing";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import { TreeStopFailure } from "@babojubot/process";
 import { createFakeProviders } from "@babojubot/runtime";
 import { describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   acquireServer,
+  acquireTreeCall,
   drivenWorkspace,
   confirmPortRefuses,
   eventuallyMs,
@@ -132,6 +134,68 @@ it("reports the failure of a server step the body left when another step failed 
       cause: second,
     }),
   ]);
+});
+
+// 안에서 트리를 돌리는 제품 호출의 거절이 트리 끝을 확인하지 못한 것(`TreeStopFailure`, `runTree`의 계약)이면, 시험이 그 거절을 기대한
+// 거절로 받았어도 정리는 끝을 확인하지 못한 것으로 실패하고 폴더를 남긴다. 받은 거절로만 치면 아직 돌 수 있는 트리 밑에서 폴더를
+// 지웠다(#270 issuecomment-7372815283). 트리가 끝난 뒤의 거절(제품의 거부)은 받으면 그대로 끝난 것이다.
+describe("a product call that runs a tree", () => {
+  const unconfirmed = new Error("the file reader could not be read", {
+    cause: new TreeStopFailure(
+      "TREE_END_UNCONFIRMED",
+      "the supervisor ended without confirming the tree's end"
+    ),
+  });
+
+  it("keeps the folder when the failure it took says the tree's end was not confirmed", async () => {
+    const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-", {
+      kept: true,
+    });
+    const call = acquireTreeCall(
+      driven,
+      () => Promise.reject(unconfirmed),
+      "the read"
+    );
+    expect(
+      await driven.rejection(call, eventuallyMs, "the read did not fail")
+    ).toBe(unconfirmed);
+    await expect(driven.cleanup()).rejects.toMatchObject({
+      cause: unconfirmed,
+    });
+    expect(existsSync(dataDir)).toBe(true);
+  });
+
+  it("removes the folder when the failure it took came after the tree ended", async () => {
+    const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-");
+    const refused = new Error("the organization folder is not this one");
+    const call = acquireTreeCall(
+      driven,
+      () => Promise.reject(refused),
+      "the read"
+    );
+    expect(
+      await driven.rejection(call, eventuallyMs, "the read did not fail")
+    ).toBe(refused);
+    await driven.cleanup();
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it("reports a failure the test did not take, though the tree ended", async () => {
+    const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-", {
+      kept: true,
+    });
+    const refused = new Error("the organization folder is not this one");
+    const call = acquireTreeCall(
+      driven,
+      () => Promise.reject(refused),
+      "the read"
+    );
+    await expect(
+      driven.within(call, eventuallyMs, "the read did not end")
+    ).rejects.toBe(refused);
+    await expect(driven.cleanup()).rejects.toMatchObject({ cause: refused });
+    expect(existsSync(dataDir)).toBe(true);
+  });
 });
 
 it(
