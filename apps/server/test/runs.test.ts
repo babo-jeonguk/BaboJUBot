@@ -17,6 +17,7 @@ import { chatMessages, createSteps, goal, quietCreation } from "./scenarios.ts";
 import {
   eventuallyMs,
   serveTest,
+  serverStopMs,
   serverTestMs,
   within,
   type ServedTest,
@@ -347,7 +348,7 @@ describe("Lead conversation", () => {
         "completed",
       ]);
     },
-    serverTestMs(createSteps + 3)
+    serverTestMs(createSteps + 2) + serverStopMs
   );
 
   it(
@@ -986,6 +987,6 @@ describe("run activity", () => {
         )
       ).toEqual(["owner"]);
     },
-    serverTestMs(createSteps + 3)
+    serverTestMs(createSteps + 2) + serverStopMs
   );
 });

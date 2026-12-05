@@ -38,6 +38,7 @@ import {
   neverAborted,
   serveTest,
   serveTestMs,
+  serverStopMs,
   serverTestMs,
   type ServedTest,
 } from "./support.ts";
@@ -568,7 +569,7 @@ describe("organization stop", () => {
       // 생성 깨우기를 받은 실행 시도와 중단으로 취소된 실행 시도뿐이다.
       expect(await listRuns(t.db, org.id)).toHaveLength(2);
     },
-    serverTestMs(createSteps + 19) + serveTestMs
+    serverTestMs(createSteps + 18) + serverStopMs + serveTestMs
   );
 
   it(

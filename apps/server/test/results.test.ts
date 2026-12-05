@@ -29,6 +29,7 @@ import {
 import {
   eventuallyMs,
   serveTest,
+  serverStopMs,
   serverTestMs,
   serveTestMs,
   type ServedTest,
@@ -471,7 +472,7 @@ describe("result submission and final completion", () => {
       const { listRuns } = await import("@babojubot/db");
       expect(await listRuns(t.db, org.id)).toEqual(runsAfterCompletion);
     },
-    serverTestMs(29) + serveTestMs
+    serverTestMs(27) + serverStopMs + serveTestMs
   );
 
   it(

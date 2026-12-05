@@ -328,7 +328,7 @@ describe("tasks and worker runs", () => {
         )
       ).toEqual([]);
     },
-    serverTestMs(researchingSteps + 4)
+    serverTestMs(researchingSteps + 6)
   );
 
   it(

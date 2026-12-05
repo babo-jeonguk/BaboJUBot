@@ -36,6 +36,7 @@ import {
   ownedStep,
   serveTest,
   serveTestMs,
+  serverStopMs,
   serverTestMs,
   within,
   workspaceFolderMs,
@@ -138,7 +139,7 @@ describe("isolation switch", () => {
       const res = await again.request("GET", "/api/providers");
       expect(providerSettingsSchema.parse(res.body).isolated).toBe(true);
     },
-    serverTestMs(3) + serveTestMs
+    serverTestMs(2) + serverStopMs + serveTestMs
   );
 });
 
@@ -667,7 +668,7 @@ describe("isolated runs", () => {
           ])
         );
     },
-    serverTestMs(9)
+    serverTestMs(10)
   );
 
   // #148: 로그인 원본을 컨테이너에 넣지 않으므로, 기존 구독으로 검증된 인증 중계가 없는 연결은 격리를 켜면 준비안됨이고 실행 시도를 시작하지 않는다.

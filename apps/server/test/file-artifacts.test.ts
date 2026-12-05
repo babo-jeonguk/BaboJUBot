@@ -19,6 +19,7 @@ import {
   eventuallyMs,
   serveTest,
   serveTestMs,
+  serverStopMs,
   serverTestMs,
 } from "./support.ts";
 
@@ -306,7 +307,7 @@ it(
       true
     );
   },
-  serverTestMs(researchingSteps + 34) + serveTestMs
+  serverTestMs(researchingSteps + 33) + serverStopMs + serveTestMs
 );
 
 it(
@@ -373,5 +374,5 @@ it(
       true
     );
   },
-  serverTestMs(2 * researchingSteps + 8) + serveTestMs
+  serverTestMs(2 * researchingSteps + 7) + serverStopMs + serveTestMs
 );

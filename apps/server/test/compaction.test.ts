@@ -5,6 +5,7 @@ import {
   fakeClock,
   neverAborted,
   serveTest,
+  serverStopMs,
   serverTestMs,
   serveTestMs,
 } from "./support.ts";
@@ -585,5 +586,5 @@ it.each([
     await restarted.tickCompactions();
     expect(calls).toBe(expected);
   },
-  serverTestMs(5) + serveTestMs
+  serverTestMs(4) + serverStopMs + serveTestMs
 );

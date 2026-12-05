@@ -11,7 +11,7 @@ import { DrizzleQueryError, sql } from "drizzle-orm";
 import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { clusterUrl, ephemeralCluster, processIdentity } from "./client.ts";
-import { pgCtlQuickMs } from "./embedded.ts";
+import { emergencyStopMs } from "./embedded.ts";
 import { candidatePort } from "./ports.ts";
 import { psField } from "@babojubot/process";
 import {
@@ -151,8 +151,16 @@ const postgresGoneMs = postgresEndMs + endAnswerMs;
  * `SIGKILL_CHILDREN_AFTER_SECS`).
  */
 const stoppedChildKillMs = 5_000;
-/** 자식 프로그램이 끝나기를 기다리는 정상 길(프로세스 종료와 그때 보내는 정지 요청). */
-const childExitMs = pgCtlQuickMs + outerMarginMs;
+/**
+ * Postgres를 켜지 않은 프로그램(짧은 node·`sleep`, 신호를 받은 프로그램)이 끝나기까지. 제품에 상한이 없는 프로세스 종료라 셀 수 없는 몫이며
+ * 시험이 정한 값이다(예전에 이 자리들이 쓰던 10 s).
+ */
+const programExitMs = 10_000;
+/**
+ * 내장 Postgres를 켠 자식이 끝나기까지: 종료 때의 즉시 정지(`stopNow`, 상한 `emergencyStopMs`)와 그 뒤 프로세스 종료(`programExitMs`),
+ * 여유(`outerMarginMs`).
+ */
+const childExitMs = emergencyStopMs + programExitMs + outerMarginMs;
 /** 자식의 출력(stdio)이 끝나기를 기다리는 정상 길(프로세스가 끝난 뒤 남은 쓰기). */
 const childOutputEndMs = outerMarginMs;
 /** `ps`로 읽은 프로세스 상태(SIGSTOP 뒤)가 바뀌기를 기다리는 정상 길. */
@@ -868,7 +876,7 @@ describe("a Postgres left by a killed process", () => {
         );
         await within(
           exitOf(gone),
-          childExitMs,
+          programExitMs,
           "the short-lived program did not exit"
         );
         await recordOwner(dataDir, { pid: gone.pid!, persistent: true });
@@ -1033,7 +1041,7 @@ describe("a Postgres left by a killed process", () => {
       );
       await within(
         exitOf(gone),
-        childExitMs,
+        programExitMs,
         "the short-lived program did not exit"
       );
       await recordOwner(dataDir, { pid: gone.pid!, persistent: true });
@@ -1079,7 +1087,7 @@ describe("a Postgres left by a killed process", () => {
         expect(line).toContain("in use by a running process");
         await within(
           exits[index]!,
-          childExitMs,
+          programExitMs,
           `child ${children[index]!.pid} did not exit`
         );
       }
@@ -1153,7 +1161,7 @@ describe("a Postgres left by a killed process", () => {
       expect(
         await within(
           unrelatedExit,
-          childExitMs,
+          programExitMs,
           "the unrelated program did not exit"
         )
       ).toEqual({
@@ -1164,7 +1172,8 @@ describe("a Postgres left by a killed process", () => {
     clusterFolderMs +
       embeddedStartWaitMs +
       postgresEndMs +
-      2 * childExitMs +
+      childExitMs +
+      programExitMs +
       outerMarginMs
   );
 
@@ -1266,7 +1275,7 @@ describe("a Postgres left by a killed process", () => {
       );
       await within(
         exitOf(gone),
-        childExitMs,
+        programExitMs,
         "the short-lived program did not exit"
       );
       fs.writeFileSync(
@@ -1493,7 +1502,7 @@ describe("the line a child reports its Postgres on", () => {
         "-e",
         `const pid = ${pid}; const processIdentity = () => ${identity}; console.log(${reportPostgres});`,
       ],
-      { encoding: "utf8", timeout: childExitMs }
+      { encoding: "utf8", timeout: programExitMs }
     );
     expect(result.status, result.stderr).toBe(0);
     return result.stdout.replace(/\n$/, "");
@@ -1566,7 +1575,7 @@ it("signals every leftover Postgres even when one of them refuses its signal", a
         ]
   );
   expect(
-    await within(otherExit, childExitMs, "the other program did not exit")
+    await within(otherExit, programExitMs, "the other program did not exit")
   ).toEqual({
     code: null,
     signal: "SIGKILL",

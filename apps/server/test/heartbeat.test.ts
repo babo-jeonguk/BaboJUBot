@@ -18,6 +18,7 @@ import {
 import {
   eventuallyMs,
   serveTest,
+  serverStopMs,
   serverTestMs,
   serveTestMs,
   type ServedTest,
@@ -241,7 +242,7 @@ describe("heartbeat", () => {
         (await findAgentDetail(t.db, org.id, org.lead.id))?.heartbeat.nextAt
       ).toBe(time.iso(minutes(10)));
     },
-    serverTestMs(8) + serveTestMs
+    serverTestMs(6) + serverStopMs + serveTestMs
   );
 
   it(
