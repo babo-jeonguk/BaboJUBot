@@ -31,6 +31,7 @@ import {
 } from "./files-volume.ts";
 
 import { testFolders } from "@babojubot/process/testing";
+import { acquireTreeCall, pinnedReadMs } from "./support.ts";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { probeEnvironment } from "@babojubot/process/test-support";
 
@@ -103,7 +104,17 @@ async function world() {
   const workspaces = new Workspaces(root, unused("db"));
   /** 서버와 같은 읽기. 성공한 응답의 실제 바이트에 다른 조직·밖의 내용이 없는지도 본다. */
   const read = async (requested: string): Promise<ArtifactFileRead> => {
-    const result = await workspaces.readArtifact(A, requested);
+    // 읽기는 안에서 읽는 프로세스 트리를 돌린다: 소유자가 얻고(`acquireTreeCall`) 같은 이름의 상한으로 기다린다.
+    const result = await folders.within(
+      acquireTreeCall(
+        folders,
+        () => workspaces.readArtifact(A, requested),
+        `the read of ${requested}`,
+        pinnedReadMs
+      ),
+      pinnedReadMs,
+      `the read of ${requested} did not end`
+    );
     if (result.ok)
       expect(
         Buffer.from(result.snapshot.bytes, "base64").toString("latin1"),
@@ -1470,9 +1481,19 @@ it("C36 matches the working folder part with its exact case and names inside the
     await writeFile(path.join(twin, "a.md"), outsideBytes);
     expect(await osOpen(path.join(twin, "a.md"))).toBe(outsideBytes);
     expect(
-      await new Workspaces(parent, unused("db")).readArtifact(
-        A,
-        path.join(twin, "a.md")
+      await folders.within(
+        acquireTreeCall(
+          folders,
+          () =>
+            new Workspaces(parent, unused("db")).readArtifact(
+              A,
+              path.join(twin, "a.md")
+            ),
+          "the read of the other-case folder",
+          pinnedReadMs
+        ),
+        pinnedReadMs,
+        "the read of the other-case folder did not end"
       )
     ).toEqual(refusal("path_outside_folder"));
     details.push("대소문자 구분 부모 폴더의 다른 대소문자 폴더 거부(F4)");

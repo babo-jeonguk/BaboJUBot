@@ -45,11 +45,13 @@ import {
 } from "./scenarios.ts";
 import {
   acquireServer,
+  acquireTreeCall,
   eventuallyMs,
   ownedSpy,
   serveTest,
   servedReleaseMs,
   neverAborted,
+  pinnedReadMs,
   serverCalls,
   serverStartMs,
   serverStopMs,
@@ -145,6 +147,26 @@ vi.mock("../src/workspace.ts", async (original) => {
   }
   return { ...real, Workspaces };
 });
+
+/**
+ * 시험이 직접 하는 조직 폴더 파일 읽기(고정할 원본 자료). 안에서 읽는 프로세스 트리를 돌리므로 파일 소유자가 얻고(`acquireTreeCall`) 같은
+ * 이름의 상한으로 기다린다.
+ */
+const ownedRead = (
+  workspaces: Workspaces,
+  organizationId: string,
+  requested: string
+) =>
+  owner.within(
+    acquireTreeCall(
+      owner,
+      () => workspaces.readArtifact(organizationId, requested),
+      `the read of ${requested}`,
+      pinnedReadMs
+    ),
+    pinnedReadMs,
+    `the read of ${requested} did not end`
+  );
 
 /** 시험이 바꾼 대역 상태(사라진 의도·깨우기, 조직 폴더 대역). 정리의 첫 동기 단계에서 비운다(서버를 끄기 전, 지금까지와 같은 차례). */
 const resetDoubles = () => {
@@ -539,7 +561,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
       const folder = held.workspace!.cwd;
       await writeFile(path.join(folder, "보고서.md"), "# 수락 때 원문");
       const input = { taskId: task.id, title: "보고서", path: "보고서.md" };
-      const source = await workspaces.readArtifact(org.id, "보고서.md");
+      const source = await ownedRead(workspaces, org.id, "보고서.md");
       await acceptIntent(
         db,
         { id: held.identity.runId },
@@ -1782,7 +1804,7 @@ describe("file artifact preparation outside the locks and its settlement through
           "record_artifact",
           input,
           "k-settle-owner",
-          await workspaces.readArtifact(org.id, "소속.md")
+          await ownedRead(workspaces, org.id, "소속.md")
         )
       );
       expect(

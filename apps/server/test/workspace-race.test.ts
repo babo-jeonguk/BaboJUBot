@@ -10,6 +10,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { readerExit, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
+import { acquireTreeCall, pinnedReadMs } from "./support.ts";
 
 // 경로를 확인하는 사이에 폴더나 파일을 바꿔치기해도 다른 조직의 파일을 읽지 않는다.
 // 읽는 프로세스의 파일 작업 앞뒤 모든 시점에 바꿔치기(필요하면 원상 복구까지)를 넣어 본다.
@@ -130,10 +131,21 @@ const known: unknown[] = Object.values(readerExit).filter(knownReaderExit);
 
 it("reads the file when nothing changes", async () => {
   const { root } = await organizations();
+  // 읽기는 안에서 읽는 프로세스 트리를 돌린다: 소유자가 얻고(`acquireTreeCall`) 같은 이름의 상한으로 기다린다.
   const read = (relative: string) =>
-    new Workspaces(root, unused("db")).readArtifact(
-      "organization-one",
-      relative
+    folders.within(
+      acquireTreeCall(
+        folders,
+        () =>
+          new Workspaces(root, unused("db")).readArtifact(
+            "organization-one",
+            relative
+          ),
+        `the read of ${relative}`,
+        pinnedReadMs
+      ),
+      pinnedReadMs,
+      `the read of ${relative} did not end`
     );
   expect(await read("dir/a.md")).toMatchObject({
     ok: true,
