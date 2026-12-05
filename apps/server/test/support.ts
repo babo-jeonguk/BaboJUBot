@@ -84,7 +84,7 @@ const serverStartUncountedMs = 30_000;
 export const serverStartMs =
   preparingProcessMs + serverStartUncountedMs + outerMarginMs;
 /**
- * 작업 폴더 하나(로컬 임시 폴더)를 만들거나 지우기를 기다리는 상한. 셀 수 없는 몫이라 시험이 정한 값이다(db `clusterFolderMs`와 같은
+ * 작업 폴더 하나(로컬 임시 폴더)를 만들거나 지우기를 기다리는 상한. 셀 수 없는 몫이라 시험이 정한 값이다(process `folderMakeMs`와 같은
  * 값과 까닭). 소유자가 폴더를 지우는 기한(`removeTimeoutMs`)으로도 준다.
  */
 export const workspaceFolderMs = 10_000;
@@ -578,11 +578,12 @@ export function confirmPortRefuses(
   );
 }
 
-/** 거절의 원인 사슬(`cause`)에 트리 끄기의 실패(`TreeStopFailure`)가 있는가. */
-function stoppedTreeUnconfirmed(failure: unknown) {
-  for (let at = failure; at instanceof Error; at = at.cause)
-    if (at instanceof TreeStopFailure) return true;
-  return false;
+/** 거절의 원인 사슬(`cause`)이나 묶인 실패(`AggregateError`의 `errors`)에 트리 끄기의 실패(`TreeStopFailure`)가 있는가. */
+function stoppedTreeUnconfirmed(failure: unknown): boolean {
+  if (failure instanceof TreeStopFailure) return true;
+  if (!(failure instanceof Error)) return false;
+  const inner = failure instanceof AggregateError ? failure.errors : [];
+  return [failure.cause, ...inner].some(stoppedTreeUnconfirmed);
 }
 
 /**
@@ -1121,11 +1122,8 @@ export function fakeClock(
   vi.useFakeTimers(config);
 }
 
-/**
- * 받은 취소 신호가 없는 기다림(대역 콜백·DB 트랜잭션 안의 gate)과, 취소를 받고도 늦게 끝나야 성립하는 장면이 소유자 gate의 `wait`에
- * 넘기는 신호. 멈추지 않는다: 소유자 gate는 정리의 첫 동기 단계에서 열리므로 이 기다림도 본문이 어디서 실패하든 풀린다.
- */
-export const neverAborted = new AbortController().signal;
+/** 소유자 gate의 `wait`에 넘기는 멈추지 않는 신호(`@babojubot/process/testing`). 서버 시험은 이 지원 파일에서 함께 가져온다. */
+export { neverAborted } from "@babojubot/process/testing";
 
 /** 가짜 시계의 타이머와 microtask가 다 돈 뒤 `promise`의 결과. */
 export type DrainedOutcome = "pending" | "resolved" | { rejected: unknown };

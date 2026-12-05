@@ -753,3 +753,9 @@ function drivenConfirmingWith(
     cleanup: () => cleanup(),
   };
 }
+
+/**
+ * 받은 취소 신호가 없는 기다림(대역 콜백·DB 트랜잭션 안의 gate)과, 취소를 받고도 늦게 끝나야 성립하는 장면이 소유자 gate의 `wait`에
+ * 넘기는 신호. 멈추지 않는다: 소유자 gate는 정리의 첫 동기 단계에서 열리므로 이 기다림도 본문이 어디서 실패하든 풀린다.
+ */
+export const neverAborted = new AbortController().signal;

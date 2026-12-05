@@ -19,7 +19,6 @@ import {
   acquireEmbeddedCluster,
   acquireEmbeddedDatabase,
   acquireTestDatabase,
-  clusterFolderMs,
   databaseTestTimeoutMs,
   embeddedReleaseMs,
   embeddedStartWaitMs,
@@ -30,6 +29,7 @@ import {
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   awaitedLater,
+  folderMakeMs,
   killUnlessGone,
   processAlive,
 } from "@babojubot/process/test-cleanup";
@@ -40,7 +40,7 @@ import {
   within,
   withinDeadline,
 } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
 
 /**
  * 붙잡을 단계(#286). 놓기 전까지 그 단계는 끝나지 않는다. `stop`은 그 폴더(`target`, 그 시험의 dataDir)의 다음 `pg_ctl stop` 호출,
@@ -131,9 +131,6 @@ vi.mock("node:fs/promises", async (original) => {
  */
 const owner = testFolders();
 
-/** 멈추지 않는 신호. 소유자 gate 는 정리 첫 단계에서 열리므로 이 기다림도 풀린다. */
-const neverAborted = new AbortController().signal;
-
 /**
  * 시험이 열린 시험 DB에서 트랜잭션 하나를 빌려 쥐는 정상 길(풀에서 연결 하나를 얻어 트랜잭션을 연다). DB를 여는 시한을 그대로 쓴다.
  */
@@ -198,7 +195,7 @@ const leftoverFolderMs = () =>
 
 /** 시험이 폴더를 만들고 그 폴더의 남은 Postgres를 끄는 일을 보고 시한으로 차례로 기다리는 합(러너 시한이 이것을 덮는다). */
 const folderAndLeftoverStopMs =
-  clusterFolderMs + leftoverFolderMs() + outerMarginMs;
+  folderMakeMs + leftoverFolderMs() + outerMarginMs;
 
 /**
  * 그 폴더에 남는 Postgres(자식이 띄우고 정리 없이 끝난 것 등)를 끄는 일을 소유자에 맡긴다. 그 Postgres를 띄울 자식보다 먼저 맡겨,
@@ -821,7 +818,7 @@ describe("a Postgres left by a killed process", () => {
       const dataDir = await acquireClusterFolder(owner);
       const long = await owner.within(
         owner.make(`babojubot-long-${"x".repeat(90)}-`),
-        clusterFolderMs,
+        folderMakeMs,
         "the long temporary folder was not made"
       );
       owner.own(async () => {
@@ -971,7 +968,7 @@ describe("a Postgres left by a killed process", () => {
       // 정리가 이 폴더 안의 임시 cluster마다 켜진 Postgres를 찾아 끈다(#288 리뷰 2회차 STD-2와 같은 모양).
       const base = await owner.within(
         owner.make("babojubot-ephemeral-"),
-        clusterFolderMs,
+        folderMakeMs,
         "the temporary base folder was not made"
       );
       owner.own(async () => {
@@ -1169,7 +1166,7 @@ describe("a Postgres left by a killed process", () => {
         signal: "SIGTERM",
       });
     },
-    clusterFolderMs +
+    folderMakeMs +
       embeddedStartWaitMs +
       postgresEndMs +
       childExitMs +
@@ -1722,42 +1719,52 @@ it(
     const database = await acquireTestDatabase(owner);
     // 준비(backend 번호 묻기, 끊기, 끊긴 것 확인)는 성공해야 한다. 끊긴 연결에서 낸 마지막 질의만 기대한 실패다.
     let lastQuery: Promise<unknown> | undefined;
-    const work = database.db.transaction(async (tx) => {
-      const { rows } = await tx.execute<{ pid: number }>(
-        sql`select pg_backend_pid() as pid`
-      );
-      await askServer(
-        database.url,
-        (client) =>
-          client.query("select pg_terminate_backend($1)", [rows[0]!.pid]),
-        serverAskMs,
-        "Postgres did not end the backend"
-      );
-      // 끊은 backend가 끝날 때까지 기다린 뒤 같은 연결로 쓴다.
-      await expect
-        .poll(
-          () =>
-            askServer(
-              database.url,
-              async (client) => {
-                const { rowCount } = await client.query(
-                  "select 1 from pg_stat_activity where pid = $1",
-                  [rows[0]!.pid]
-                );
-                return rowCount;
-              },
-              endAnswerMs,
-              "Postgres did not tell whether the backend still runs"
-            ),
-          { timeout: postgresGoneMs, interval: 20 }
-        )
-        .toBe(0);
-      lastQuery = tx.execute(sql`select 1`);
-      await lastQuery;
-    });
-    const failure = await work.then(
-      () => new Error("the work on the cut connection did not fail"),
-      (error: unknown) => error
+    // 끊기는 일(트랜잭션)은 소유자가 얻는다: 본문이 그 거절을 받기 전에 실패해도 정리가 그 끝을 확인한 뒤에 연결을 닫는다. 상한은 그 안의
+    // 차례 기다림(끊기 묻기와 그 연결 닫기, 끊긴 것 확인)과 마지막 질의·rollback의 답이다.
+    const cutWorkMs = 2 * serverAskMs + postgresGoneMs + endAnswerMs;
+    const work = owner.acquire(
+      () =>
+        database.db.transaction(async (tx) => {
+          const { rows } = await tx.execute<{ pid: number }>(
+            sql`select pg_backend_pid() as pid`
+          );
+          await askServer(
+            database.url,
+            (client) =>
+              client.query("select pg_terminate_backend($1)", [rows[0]!.pid]),
+            serverAskMs,
+            "Postgres did not end the backend"
+          );
+          // 끊은 backend가 끝날 때까지 기다린 뒤 같은 연결로 쓴다.
+          await expect
+            .poll(
+              () =>
+                askServer(
+                  database.url,
+                  async (client) => {
+                    const { rowCount } = await client.query(
+                      "select 1 from pg_stat_activity where pid = $1",
+                      [rows[0]!.pid]
+                    );
+                    return rowCount;
+                  },
+                  endAnswerMs,
+                  "Postgres did not tell whether the backend still runs"
+                ),
+              { timeout: postgresGoneMs, interval: 20 }
+            )
+            .toBe(0);
+          lastQuery = tx.execute(sql`select 1`);
+          await lastQuery;
+        }),
+      "ends by itself",
+      "the work on the cut connection",
+      { startMs: cutWorkMs }
+    );
+    const failure = await owner.rejection(
+      work,
+      cutWorkMs,
+      "the work on the cut connection did not fail"
     );
     // 마지막 질의에 닿지 않았으면 준비가 실패한 것이다. 그 실패가 이 시험의 실패다.
     if (!lastQuery) throw failure;

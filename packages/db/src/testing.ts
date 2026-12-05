@@ -8,6 +8,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { getBinaries } from "embedded-postgres";
 import {
+  folderMakeMs,
   folderRemoveMs,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
@@ -111,12 +112,6 @@ export const testDatabaseReleaseMs = sideDatabaseStepMs;
  * 무엇을 기다렸는지 알리는 보고하는 시한이고, 러너 시한은 이것을 담아 계산한다(`databaseTestTimeoutMs`).
  */
 const migrationsFolderPrepMs = 10_000;
-/**
- * 시험의 cluster 폴더 하나(로컬 임시 폴더)를 만드는 일을 기다리는 상한. 셀 수 없는 몫이라 시험이 정한 값이다. 덮는 것: 로컬
- * `mkdtemp`(보통 바로 끝남). 넘기면 무엇을 기다렸는지 알리는 보고하는 시한이다(#315 외부 리뷰 2회차 변경분 점검: 만들기를 상한 없이 기다렸다).
- */
-export const clusterFolderMs = 10_000;
-
 /**
  * 시험 cluster의 DB(`acquireTestDatabase`·`databaseBefore`)를 쓰고 그 정리를 본문에서 기다리는 시험의 러너 시한(보고 없이 끊는 시한). 시험 DB
  * 입구 하나의 보고하는 시한(마이그레이션 폴더 준비, 열기·만들기, 연결 닫기와 DB 지우기)과 본문의 짧은 질의 하나(`sideDatabaseStepMs`)를 두 번
@@ -354,7 +349,7 @@ export function acquireEmbeddedDatabase(
 
 /**
  * 시험의 cluster 폴더(이 프로세스 임시 폴더 아래 `babojubot-pg-…`)를 소유자가 얻는다. 그 폴더와 옆의 주인 기록 폴더(`<dataDir>.owner`)는
- * 그 안에서 돈 것을 모두 멈춘 것을 정리가 확인했을 때만 지운다(`removeFolders`). 만들기는 `clusterFolderMs` 안에서 기다린다.
+ * 그 안에서 돈 것을 모두 멈춘 것을 정리가 확인했을 때만 지운다(`removeFolders`). 만들기는 `folderMakeMs` 안에서 기다린다.
  */
 export function acquireClusterFolder(owner: DatabaseOwner, base = os.tmpdir()) {
   return owner.within(
@@ -362,9 +357,9 @@ export function acquireClusterFolder(owner: DatabaseOwner, base = os.tmpdir()) {
       () => fsp.mkdtemp(path.join(base, "babojubot-pg-")),
       { removeFolders: (dataDir) => [dataDir, `${dataDir}.owner`] },
       "a cluster folder",
-      { startMs: clusterFolderMs }
+      { startMs: folderMakeMs }
     ),
-    clusterFolderMs,
+    folderMakeMs,
     "the cluster folder was not made"
   );
 }
@@ -585,7 +580,7 @@ export async function databaseBefore(
   );
   const before = await owner.within(
     owner.make("babojubot-mig-"),
-    clusterFolderMs,
+    folderMakeMs,
     "the migrations folder was not made"
   );
   await owner.within(

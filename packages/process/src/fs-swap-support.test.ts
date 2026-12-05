@@ -3,16 +3,13 @@ import { open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { armSwap, swapAfter } from "./fs-swap-support.ts";
-import { awaitedLater, folderMakeMs } from "./test-cleanup.ts";
-import { testFolders } from "./test-folders.ts";
-import { within } from "./test-support.ts";
+import { folderMakeMs } from "./test-cleanup.ts";
+import { neverAborted, testFolders } from "./test-folders.ts";
 
 // 공용 바꿔치기 대역(`@babojubot/process/fs-swap`)을 진짜 파일 시스템 위에서 본다. 시험 파일의 vi.mock factory는 진짜 모듈을 넘기므로
 // 여기서도 진짜 모듈을 넘긴다.
 // 무장의 끝은 이 소유자가 정리의 첫 동기 단계에서 정한다.
 const folders = testFolders();
-// 소유자 gate 는 정리 첫 단계에서 열리므로 이 기다림도 풀린다.
-const neverAborted = new AbortController().signal;
 
 async function scene() {
   const root = await folders.within(
@@ -119,14 +116,22 @@ it("uses the arming it found when called, even after that arming ended and a new
     },
     { path: file, replacement }
   );
-  const reading = awaitedLater(swapped.readFile(file, "utf8"));
-  await reached.arrived(5_000, "the held read did not start");
+  // 붙잡힌 읽기는 시험이 시작한 일이라 소유자가 얻는다: 본문이 풀기 전에 실패해도 정리가 gate를 연 뒤 그 끝을 확인하고 나서 폴더를 지운다.
+  // 붙잡힌 읽기가 닿기와 풀린 뒤 끝나기를 기다리는 상한(로컬 파일 읽기 하나, 이 자리가 쓰던 값).
+  const heldReadMs = 5_000;
+  const reading = folders.acquire(
+    () => swapped.readFile(file, "utf8"),
+    "ends by itself",
+    "the held read",
+    { startMs: heldReadMs }
+  );
+  await reached.arrived(heldReadMs, "the held read did not start", reading);
   ending.end?.();
   const second = armSwap(folders, { path: file, replacement: later });
   release.open();
-  expect(await within(reading, 5_000, "the held read did not end")).toBe(
-    "opened"
-  );
+  expect(
+    await folders.within(reading, heldReadMs, "the held read did not end")
+  ).toBe("opened");
   expect(first.used).toBe(true);
   expect(second.used).toBe(false);
   expect(await readFile(file, "utf8")).toBe("replaced");

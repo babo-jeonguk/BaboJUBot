@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { callArming } from "./call-arming-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
-import { drivenTestFolders } from "./test-folders.ts";
+import { drivenTestFolders, neverAborted } from "./test-folders.ts";
 
 // 호출 문맥으로 고르는 결함의 무장(`@babojubot/process/call-arming`)의 계약. 무장은 감싼 호출과 그것이 일으킨 일에만 보이고, 끝은 그
 // 시험의 자원 소유자(`testFolders`)가 정리의 첫 동기 단계에서 정한다. 끝난 뒤에는 그 호출이 남긴 늦은 일도 무장을 찾지 못해 결함이
@@ -13,9 +13,6 @@ function owner() {
   const folders = drivenTestFolders();
   return { owner: folders, end: () => folders.cleanup() };
 }
-
-// 소유자 gate 는 정리 첫 단계에서 열리므로 이 기다림도 풀린다.
-const neverAborted = new AbortController().signal;
 
 it("gives a call and the work it starts its arming, and nothing outside it", async () => {
   const calls = callArming<{ name: string }>();
