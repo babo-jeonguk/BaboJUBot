@@ -17,7 +17,7 @@ import {
 import { launchTree, prepareSupervisor, runTree } from "./launch.ts";
 import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
 import { supervisorProtocol } from "./supervisor.ts";
-import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
+import { acquireRun, folderMakeMs, lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import {
   outerMarginMs,
@@ -56,7 +56,11 @@ beforeAll(async () => {
 }, 180_000);
 // 시험 스크립트 폴더는 시험마다 그 시험의 트리 소유자가 만든다. 트리를 끈 것을 확인한 뒤에만 지운다.
 beforeEach(async () => {
-  dataDir = await each.make("babojubot-launch-");
+  dataDir = await each.within(
+    each.make("babojubot-launch-"),
+    folderMakeMs,
+    "the launch script folder was not made"
+  );
 });
 
 const keep = "setInterval(() => {}, 1000);";

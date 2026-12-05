@@ -14,68 +14,71 @@ function owner() {
   return { owner: folders, end: () => folders.cleanup() };
 }
 
+// 소유자 gate 는 정리 첫 단계에서 열리므로 이 기다림도 풀린다.
+const neverAborted = new AbortController().signal;
+
 it("gives a call and the work it starts its arming, and nothing outside it", async () => {
   const calls = callArming<{ name: string }>();
   const { owner: own } = owner();
-  const later = Promise.withResolvers<void>();
+  const later = own.gate();
   const seen = calls.run(
     { name: "a" },
     async () => {
       const first = calls.current();
-      await later.promise;
+      await later.wait(neverAborted);
       return [first, calls.current()];
     },
     own
   );
   expect(calls.current()).toBeUndefined();
-  later.resolve();
+  later.open();
   expect(await seen).toEqual([{ name: "a" }, { name: "a" }]);
 });
 
 it("finds no arming in a call's late work once its owner ended the arming", async () => {
   const calls = callArming<{ name: string }>();
   const { owner: own, end } = owner();
-  const later = Promise.withResolvers<void>();
+  const later = own.gate();
   const late = awaitedLater(
     calls.run(
       { name: "a" },
-      () => ({ late: later.promise.then(() => calls.current()) }),
+      () => ({ late: later.wait(neverAborted).then(() => calls.current()) }),
       own
     ).late
   );
   await end();
-  later.resolve();
+  later.open();
   expect(await late).toBeUndefined();
 });
 
 it("keeps one call's arming apart from another's", async () => {
   const calls = callArming<{ name: string }>();
   const { owner: own } = owner();
-  const later = Promise.withResolvers<void>();
+  const later = own.gate();
   const run = (name: string) =>
     calls.run(
       { name },
       async () => {
-        await later.promise;
+        await later.wait(neverAborted);
         return calls.current()?.name;
       },
       own
     );
   const [a, b] = [run("a"), run("b")];
-  later.resolve();
+  later.open();
   expect(await Promise.all([a, b])).toEqual(["a", "b"]);
 });
 
 it("refuses an acquisition that starts in an ended arming's context, without starting it", async () => {
   const calls = callArming<{ made: string[] }>();
   const { owner: own, end } = owner();
-  const later = Promise.withResolvers<void>();
+  const later = own.gate();
   const arming = { made: [] as string[] };
   const late = awaitedLater(
     calls.run(
       arming,
       () => ({
-        late: later.promise.then(() =>
+        late: later.wait(neverAborted).then(() =>
           calls.acquire(
             async (armed) => {
               armed.made.push("late");
@@ -89,7 +92,7 @@ it("refuses an acquisition that starts in an ended arming's context, without sta
     ).late
   );
   await end();
-  later.resolve();
+  later.open();
   await expect(late).rejects.toThrow("ended");
   expect(arming.made).toEqual([]);
 });

@@ -38,6 +38,12 @@ export type CleanupStep = () => unknown;
 export const folderRemoveMs = 10_000;
 
 /**
+ * 시험이 소유자로 폴더 하나(로컬 임시 폴더)를 만드는 일(`make`)을 기다리는 상한. 셀 수 없는 몫이라 시험이 정한 값이다. 덮는 것: 로컬
+ * `mkdtemp`(보통 바로 끝남). 시험은 `owner.within(owner.make(…), folderMakeMs, …)`로 기다려, 넘기면 무엇을 기다렸는지 알린다.
+ */
+export const folderMakeMs = 10_000;
+
+/**
  * 시험 정리가 폴더 하나를 상한 안에서 지운다(`removeFolder`, 다시 시도 포함). 넘기면 어느 폴더를 지우다 멈췄는지 알리고 실패한다.
  * 기본 상한 10초는 기본 다시 시도(3회, 대기 합 0.6초)를 담는다. 다시 시도를 늘리면 그 대기의 합보다 긴 `removeTimeoutMs`를 함께 준다.
  * 나머지 선택(`retries`·`retryDelayMs`·`rm`·`wait`)은 `removeFolder`에 그대로 넘긴다.

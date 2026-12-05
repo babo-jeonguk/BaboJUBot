@@ -11,7 +11,7 @@ import {
   vi,
 } from "vitest";
 import { callArming } from "./call-arming-support.ts";
-import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
+import { acquireRun, folderMakeMs, lifelineHolder } from "./test-cleanup.ts";
 import { launchTree, runTree } from "./launch.ts";
 import {
   TreeStopFailure,
@@ -103,7 +103,11 @@ async function holder(label: string, body = keep) {
 /** `holder`와 같은 프로그램이지만 그 정리(`end`)를 맡기지 않고 돌려준다: 그 끝을 확인하는 단계로 다른 획득에 넘길 때 쓴다. */
 async function heldProgram(label: string, body = keep) {
   const name = unique(label);
-  const folder = await folders.make("babojubot-launch-stop-");
+  const folder = await folders.within(
+    folders.make("babojubot-launch-stop-"),
+    folderMakeMs,
+    "the held program's folder was not made"
+  );
   const pidFile = path.join(folder, "pid");
   const held = lifelineHolder(lifelines, name, pidFile);
   return { name, script: `${held.code} ${body}`, end: held.end };
@@ -172,7 +176,11 @@ const stubbornSupervisor = (
 `;
 
 async function fakeSupervisor(body: string) {
-  const folder = await folders.make("babojubot-fake-supervisor-");
+  const folder = await folders.within(
+    folders.make("babojubot-fake-supervisor-"),
+    folderMakeMs,
+    "the fake supervisor folder was not made"
+  );
   const file = path.join(folder, "supervisor.cjs");
   await writeFile(file, body);
   return file;
@@ -256,7 +264,11 @@ describe.skipIf(process.platform === "win32")(
       "never signals the supervisor with SIGTERM while it answers the stop",
       async () => {
         const leader = await holder("leader");
-        const folder = await folders.make("babojubot-launch-stop-term-");
+        const folder = await folders.within(
+          folders.make("babojubot-launch-stop-term-"),
+          folderMakeMs,
+          "the term log folder was not made"
+        );
         const termLog = path.join(folder, "term");
         const command: [string, ...string[]] = [
           process.execPath,

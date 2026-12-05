@@ -8,7 +8,7 @@ import {
 } from "./bounded-command.ts";
 import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
-import { lifelineHolder } from "./test-cleanup.ts";
+import { folderMakeMs, lifelineHolder } from "./test-cleanup.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 
 // 공용 실행 위에 놓을 수 없는 짧은 명령도 시한에 끝을 보장한다(#262). Node.js의 timeout은 신호만 보내고 기다리므로, 신호를 무시하는
@@ -52,7 +52,11 @@ describe("runCommand", () => {
 
   // 끝난 프로그램의 출력을 물려받은 자손이 남아도 기다림은 끝난다. 그 자손은 이 실행이 끄지 않으므로(트리 끄기가 아님) 시험이 끈다.
   it("does not wait for output that a child keeps open", async () => {
-    const folder = await folders.make("babojubot-bounded-");
+    const folder = await folders.within(
+      folders.make("babojubot-bounded-"),
+      folderMakeMs,
+      "the output-holding folder was not made"
+    );
     const pidFile = path.join(folder, "child.pid");
     const name = unique("holder");
     // 폴더를 지우기 전에 그 자식을 끄고 끝나기를 기다린다(`lifelineHolder`).

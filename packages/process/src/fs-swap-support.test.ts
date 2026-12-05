@@ -3,7 +3,7 @@ import { open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { armSwap, swapAfter } from "./fs-swap-support.ts";
-import { awaitedLater } from "./test-cleanup.ts";
+import { awaitedLater, folderMakeMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { within } from "./test-support.ts";
 
@@ -11,9 +11,15 @@ import { within } from "./test-support.ts";
 // 여기서도 진짜 모듈을 넘긴다.
 // 무장의 끝은 이 소유자가 정리의 첫 동기 단계에서 정한다.
 const folders = testFolders();
+// 소유자 gate 는 정리 첫 단계에서 열리므로 이 기다림도 풀린다.
+const neverAborted = new AbortController().signal;
 
 async function scene() {
-  const root = await folders.make("babojubot-fs-swap-");
+  const root = await folders.within(
+    folders.make("babojubot-fs-swap-"),
+    folderMakeMs,
+    "the fs-swap folder was not made"
+  );
   const file = path.join(root, "mark.json");
   const replacement = path.join(root, "replacement.json");
   await writeFile(file, "opened");
@@ -92,13 +98,13 @@ it("uses the arming it found when called, even after that arming ended and a new
   const { root, file, replacement } = await scene();
   const later = path.join(root, "later.json");
   await writeFile(later, "armed later");
-  const reached = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const reached = folders.signal();
+  const release = folders.gate();
   const held = {
     rename: fsPromises.rename,
     readFile: async (...args: Parameters<typeof readFile>) => {
-      reached.resolve();
-      await release.promise;
+      reached.fire();
+      await release.wait(neverAborted);
       return readFile(...args);
     },
   };
@@ -114,10 +120,10 @@ it("uses the arming it found when called, even after that arming ended and a new
     { path: file, replacement }
   );
   const reading = awaitedLater(swapped.readFile(file, "utf8"));
-  await within(reached.promise, 5_000, "the held read did not start");
+  await reached.arrived(5_000, "the held read did not start");
   ending.end?.();
   const second = armSwap(folders, { path: file, replacement: later });
-  release.resolve();
+  release.open();
   expect(await within(reading, 5_000, "the held read did not end")).toBe(
     "opened"
   );
