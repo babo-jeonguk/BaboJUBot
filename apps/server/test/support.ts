@@ -606,7 +606,7 @@ const eventStreamUrl = (baseUrl: string, scope: StreamScope) =>
  * 소유한 요청(`serverCalls`)을 넘기므로 작업마다 상한이 있다. 옛 입구는 제품 서버와 상한 없는 요청을 넘긴다(#270 PR 5c-2).
  */
 function servedView(
-  server: OwnedServer,
+  server: Omit<OwnedServer, "startCompactionTick">,
   db: TestDatabase["db"],
   request: TestServer["request"]
 ) {
@@ -761,7 +761,14 @@ export async function drivenWorkspace(
  * 부른다. 작업(`drain`·`kickHandled`·`tick*`·`deliverNotifications`)은 하나마다 소유한 서버 작업이다(`ownedStep`, 상한 `eventuallyMs`):
  * 제품 서버를 직접 내주지 않아 상한 없는 기다림이 시험에 닿지 않는다. 옛 입구는 같은 모양의 제품 서버를 그대로 쓴다(#270 PR 5c-2).
  */
-export type OwnedServer = Omit<RunningServer, "close">;
+export type OwnedServer = Omit<RunningServer, "close"> & {
+  /**
+   * 압축 처리(`tickCompactions`와 같은 서버 작업)를 시작하고 그 획득을 돌려준다. 시험이 압축을 gate로 붙잡은 채 다른 서버 작업을 할
+   * 때 쓴다: 붙잡힌 동안은 그 작업들의 상한이 덮고, 부른 쪽은 gate를 연 뒤 소유자의 `within`으로 기다리며, 끝은 정리가 확인한다
+   * (HTTP 요청의 `serverCalls(...).send`와 같은 모양). 붙잡지 않으면 `tickCompactions`를 쓴다.
+   */
+  startCompactionTick: () => ReturnType<typeof acquiredStep<void>>;
+};
 
 /**
  * 소유자가 얻는 서버 시작의 선택. `dataDir`은 늘 밝힌다: 시험 자원 소유자의 폴더를 준다. 제품 기본 폴더(`BABOJUBOT_HOME`)를 쓰는
@@ -985,6 +992,7 @@ export function acquireServer(
       // 작업은 소유한 서버 작업으로 내준다. 놓기의 진행 읽기(`progress`)는 기다림이 아니라 그대로 둔다.
       const step = (name: string, work: () => Promise<void>) =>
         ownedStep(owner, `${what}: ${name}`, work);
+      const compactionTick = `${what}: compaction tick`;
       return {
         url: server.url,
         progress: server.progress,
@@ -994,7 +1002,15 @@ export function acquireServer(
             server.kickHandled(agentId)
           ),
         tickHeartbeats: () => step("heartbeat tick", server.tickHeartbeats),
-        tickCompactions: () => step("compaction tick", server.tickCompactions),
+        tickCompactions: () =>
+          ownedStep(owner, compactionTick, server.tickCompactions),
+        startCompactionTick: () =>
+          acquiredStep(
+            owner,
+            compactionTick,
+            server.tickCompactions,
+            eventuallyMs
+          ),
         deliverNotifications: () =>
           step("notification delivery", server.deliverNotifications),
       };
@@ -1027,10 +1043,11 @@ export function acquireServer(
 export type TestServerClient = Omit<TestServer, "close">;
 
 /** 소유자가 띄운 시험 서버(`serveTest`). 닫기가 없다: 소유자의 정리가 끄고 DB와 작업 폴더를 놓는다. */
-export type ServedTest = TestServerClient & {
-  /** 서버가 쓰는 작업 폴더(다음 서버가 같은 폴더로 뜰 때 넘긴다). */
-  dataDir: string;
-};
+export type ServedTest = TestServerClient &
+  Pick<OwnedServer, "startCompactionTick"> & {
+    /** 서버가 쓰는 작업 폴더(다음 서버가 같은 폴더로 뜰 때 넘긴다). */
+    dataDir: string;
+  };
 
 /** 시험 서버 하나의 선택. */
 type ServeTestOptions = Omit<TestServerOptions, "dataDir"> &
@@ -1092,6 +1109,7 @@ export async function serveTest(
   return {
     ...servedView(server, database, calls.request),
     dataDir: folder,
+    startCompactionTick: server.startCompactionTick,
     stopServer: () => {
       for (const terminate of sockets) terminate();
       return owner.end(server);
