@@ -1263,10 +1263,15 @@ describe("a Postgres left by a killed process", () => {
   it(
     "does not follow a link named like a temporary owner record",
     async () => {
-      const outside = await owner.acquire(
-        () => fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-outside-")),
-        "remove folder",
-        "the folder outside the temporary folder"
+      const outside = await owner.within(
+        owner.acquire(
+          () => fsp.mkdtemp(path.join(os.tmpdir(), "babojubot-outside-")),
+          "remove folder",
+          "the folder outside the temporary folder",
+          { startMs: folderMakeMs }
+        ),
+        folderMakeMs,
+        "the folder outside the temporary folder was not made"
       );
       const gone = owner.ownChild(() =>
         spawn(process.execPath, ["-e", ""], { stdio: "ignore" })
