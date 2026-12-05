@@ -244,6 +244,13 @@ async function connectOver(
   };
 }
 
+/**
+ * 연결·HTTP 파서가 낸 오류인가: Node의 시스템 오류와 파서 오류는 `code`를 단다. 시험 장치의 실패(닫힌 소유자가 연결을 만들지 않음, 답의
+ * 상한)는 코드가 없어 중계의 답으로 바꾸지 않는다.
+ */
+const fromConnection = (error: unknown) =>
+  typeof (error as { code?: unknown } | null)?.code === "string";
+
 /** 중계가 한 요청에 답한 것. 답 머리를 받았으면 상태(CONNECT는 거부 이유 머리도), 받기 전에 끝났으면 그 오류의 원인 코드다. */
 type RelayAnswer =
   { status: number; refusal?: string | string[] } | { failed: string };
@@ -299,10 +306,12 @@ function fakeDocker(
         eventuallyMs,
         "the isolation probe's relay session was not ready"
       );
-      // 답 전에 끝난 오류는 접지 않고 원인 코드로 남긴다.
-      const failed = (error: unknown): RelayAnswer => ({
-        failed: failureCode(error),
-      });
+      // 답 전에 끝난 연결 오류(코드가 있는 시스템·파서 오류)는 접지 않고 원인 코드로 답한다. 코드가 없는 실패(닫힌 소유자가 연결을
+      // 만들지 않음, 답의 상한)는 중계의 답이 아니라 시험 장치의 실패라 값으로 바꾸지 않고 다시 던진다.
+      const failed = (error: unknown): RelayAnswer => {
+        if (!fromConnection(error)) throw error;
+        return { failed: failureCode(error) };
+      };
       const tools = await overSocket(
         owner,
         path.join(session.directory, "tools.sock"),
