@@ -8,9 +8,9 @@ import {
 import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { Workspaces } from "../src/workspace.ts";
+import { pinnedReadLimitMs, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
-import { acquireTreeCall, workspaceFolderMs } from "./support.ts";
+import { acquireTreeCall, eventuallyMs, workspaceFolderMs } from "./support.ts";
 import { testFolders } from "@babojubot/process/testing";
 
 // 서버 프로세스가 경로를 풀면서 본 위치를 남기고, 본 바로 뒤에 바꿔치기를 넣는다.
@@ -82,10 +82,15 @@ async function folder() {
 async function read(root: string, requested: string) {
   probe.seen = [];
   // 읽기는 소유자에 등록한 뒤 시작한다. 시험이 끊겨도 정리가 그 끝(읽는 프로세스 포함)을 확인한 뒤 폴더를 지운다.
-  const result = await acquireTreeCall(
-    folders,
-    () => new Workspaces(root, unused("db")).readArtifact(org, requested),
-    "a read of the organization folder"
+  // 읽는 프로세스는 제품 상한(`pinnedReadLimitMs`) 안에 끝나고, 서버가 그 끝을 받아 답하기까지 서버 작업 하나(`eventuallyMs`)다.
+  const result = await folders.within(
+    acquireTreeCall(
+      folders,
+      () => new Workspaces(root, unused("db")).readArtifact(org, requested),
+      "a read of the organization folder"
+    ),
+    pinnedReadLimitMs + eventuallyMs,
+    "the read did not end"
   );
   const organization = path.join(root, "organizations", org);
   const looked = probe.seen.filter((seen) => {

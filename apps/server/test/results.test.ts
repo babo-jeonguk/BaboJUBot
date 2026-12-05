@@ -707,12 +707,8 @@ describe("result submission and final completion", () => {
       const control = (orgId: string, command: OrganizationCommand) =>
         t.request("POST", `/api/organizations/${orgId}/${command}`, {});
 
-      // 세 조직을 결과 검토까지 준비하는 일은 서로 독립이라(차례는 시험의 주제가 아니다) 함께 기다린다.
-      const [changing, completing, stopped] = await Promise.all([
-        submitted(agents, "멈춘 채 수정 요청"),
-        submitted(agents, "멈춘 채 최종 완료"),
-        submitted(agents, "중단 뒤 결정"),
-      ]);
+      // 세 조직의 준비는 차례로 한다: 준비마다 서버 전체를 기다리는 `drain`을 부르므로 함께 돌리면 서로의 실행 시도를 기다려 독립이 아니다.
+      const changing = await submitted(agents, "멈춘 채 수정 요청");
       await control(changing.id, "pause");
       const changed = await decide(changing.id, changing.submissionId, {
         decision: "request_changes",
@@ -734,6 +730,8 @@ describe("result submission and final completion", () => {
       await t.drain();
       expect(changesRequested(agents.of(changing.lead.id))).toHaveLength(1);
 
+      const completing = await submitted(agents, "멈춘 채 최종 완료");
+
       await control(completing.id, "pause");
       expect(
         (
@@ -753,6 +751,7 @@ describe("result submission and final completion", () => {
         expect(res.body).toEqual({ error: { code: "organization_closed" } });
       }
 
+      const stopped = await submitted(agents, "중단 뒤 결정");
       await control(stopped.id, "stop");
       const refused = await decide(stopped.id, stopped.submissionId, {
         decision: "complete",
@@ -770,8 +769,8 @@ describe("result submission and final completion", () => {
         )
       ).toEqual([]);
     },
-    // 준비 셋은 함께 기다리므로 `submitted` 하나(researching 6 + 7)로 센다.
-    serverTestMs(13 + 14)
+    // 준비 셋(`submitted` 하나 = researching 6 + 7)은 차례로 기다린다.
+    serverTestMs(3 * 13 + 14)
   );
 
   it(

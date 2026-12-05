@@ -103,7 +103,12 @@ const refusedRead = (root: string, relative: string) =>
   );
 /** 받은 파일의 본문. 거부됐으면 실패한다. */
 const content = async (root: string, relative: string) => {
-  const result = await read(root, relative);
+  // 받는 길도 거절 길(`refusedRead`)과 같은 상한으로 기다린다.
+  const result = await folders.within(
+    read(root, relative),
+    pinnedReadLimitMs + eventuallyMs,
+    "the read did not end"
+  );
   if (!result.ok) throw new Error(`refused: ${result.refusal}`);
   return result.snapshot.content;
 };
