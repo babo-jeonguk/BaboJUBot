@@ -1,14 +1,6 @@
 import { testFolders } from "@babojubot/process/testing";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
-import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fakeClock, outcomeAfterDrain, ownedSpy } from "../test/support.ts";
 import { AsyncCallbackError, RerunLoop, RerunLoops } from "./rerun-loop.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
@@ -73,7 +65,9 @@ function failures() {
  * 어느 오류가 남았는지 가리려고 시험의 오류마다 다른 코드를 둔다(`coded`).
  */
 function serverLog() {
-  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const logged = ownedSpy(owner, () =>
+    vi.spyOn(console, "error").mockImplementation(() => {})
+  );
   return { lines: () => logged.mock.calls };
 }
 
@@ -83,9 +77,6 @@ const coded = (code: string) => Object.assign(new Error(code), { code });
 // 가짜 시계 위에서, 그 타이머와 microtask가 다 돈 뒤를 판정한다(`outcomeAfterDrain`).
 beforeEach(() => {
   fakeClock(owner);
-});
-afterEach(() => {
-  vi.restoreAllMocks();
 });
 
 describe("RerunLoop", () => {
@@ -427,10 +418,10 @@ describe("RerunLoop", () => {
   it("hands the rejection of a promise a callback returned to the same report, leaving no rejection unhandled", async () => {
     const unhandled: unknown[] = [];
     const listener = (reason: unknown) => unhandled.push(reason);
-    process.on("unhandledRejection", listener);
-    onTestFinished(() => {
+    owner.own(async () => {
       process.off("unhandledRejection", listener);
-    });
+    }, "removing the unhandled rejection listener");
+    process.on("unhandledRejection", listener);
     const log = serverLog();
     const { errors, onError } = failures();
     const idleBroken = new Error("onIdle work failed");

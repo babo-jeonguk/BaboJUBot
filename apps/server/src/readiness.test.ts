@@ -2,10 +2,15 @@ import type {
   ProviderConnection,
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
-import { createGate, fakeDeclarations } from "@babojubot/runtime/testing";
+import { fakeDeclarations } from "@babojubot/runtime/testing";
+import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { ReadinessMonitor } from "./readiness.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { eventuallyMs, neverAborted } from "../test/support.ts";
+
+/** 이 파일의 시험 자원 소유자(대역의 gate·signal). 시험마다 정리한다. */
+const owner = testFolders();
 
 const ready: ProviderReadinessCheck = { status: "ready", reason: null };
 const notReady: ProviderReadinessCheck = {
@@ -18,13 +23,12 @@ const notReady: ProviderReadinessCheck = {
  * 않으므로, 그 저장이 시작되면(`otherSaving`) 그보다 먼저 시작한 `p`의 확인도 저장 차례를 정하는 자리까지 왔다.
  */
 const fakes = () => {
-  const gate = createGate();
+  const gate = owner.gate();
   const stored = new Map<string, ProviderReadinessCheck>();
   const calls: string[] = [];
   const results = [ready, notReady];
   let saves = 0;
-  let otherSaved!: () => void;
-  const otherSaving = new Promise<void>((resolve) => (otherSaved = resolve));
+  const otherSaving = owner.signal();
   const connection = (
     id: string,
     checkReadiness: () => Promise<ProviderReadinessCheck>
@@ -43,8 +47,8 @@ const fakes = () => {
   const save = async (provider: string, check: ProviderReadinessCheck) => {
     const name = provider === "q" ? "Q" : ++saves === 1 ? "A" : "B";
     calls.push(`start ${name}`);
-    if (name === "A") await gate.wait(new AbortController().signal);
-    if (name === "Q") otherSaved();
+    if (name === "A") await gate.wait(neverAborted);
+    if (name === "Q") otherSaving.fire();
     stored.set(provider, check);
     calls.push(`end ${name}`);
     return check;
@@ -73,12 +77,15 @@ describe("ReadinessMonitor", () => {
     });
 
     const a = awaitedLater(monitor.check("p"));
-    await f.gate.reached;
+    await f.gate.arrived(eventuallyMs, "the first save was not reached");
     const b = awaitedLater(monitor.check("p"));
     // B와 같은 길을 거치는 다른 연결의 확인을 B 뒤에 시작해, 그 저장이 시작된 것을 B의 도착 신호로 쓴다. 그때 B는 A의
     // 저장을 기다리고 있어야 한다.
     const other = awaitedLater(monitor.check("q"));
-    await f.otherSaving;
+    await f.otherSaving.arrived(
+      eventuallyMs,
+      "the other connection's save did not start"
+    );
     expect(f.calls).toEqual(["start A", "start Q", "end Q"]);
     expect(monitor.checking("p")).toBe(true);
 
@@ -151,15 +158,17 @@ describe("ReadinessMonitor with the isolation safety check", () => {
   });
 
   it("closes without waiting for a safety check that is still running", async () => {
-    let reached!: () => void;
-    const safetyCheckRunning = new Promise<void>((r) => (reached = r));
+    const safetyCheckRunning = owner.signal();
     const { monitor, stored } = monitorWith(() => {
-      reached();
+      safetyCheckRunning.fire();
       return new Promise(() => {});
     });
     const check = awaitedLater(monitor.check("p"));
     // 안전 확인이 도는 중에 닫는다.
-    await safetyCheckRunning;
+    await safetyCheckRunning.arrived(
+      eventuallyMs,
+      "the safety check did not start"
+    );
     await monitor.close();
     await check;
     expect(stored.has("p")).toBe(false);
