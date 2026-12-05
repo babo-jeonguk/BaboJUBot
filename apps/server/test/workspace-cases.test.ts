@@ -31,7 +31,7 @@ import {
 } from "./files-volume.ts";
 
 import { testFolders } from "@babojubot/process/testing";
-import { ownedListener } from "@babojubot/process/test-cleanup";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import { probeEnvironment } from "@babojubot/process/test-support";
 
 // #153: 파일 경로 격리의 사례 표(C01–C37, F1–F6)를 지금 이 파일 시스템에서 확인한다. 같은 파일이 일반 PR의 세 OS와
@@ -811,10 +811,10 @@ it("C17 refuses a Unix socket", async (context) => {
   // 서버를 닫은 뒤에만 폴더를 지운다(닫기가 원래 자리의 socket 파일을 지우려 해도 그 자리는 이미 비어 있다). 옮긴 파일은 조직 폴더의
   // 정리가 지운다.
   const short = await realScratch(folders, "bjs-");
-  const listening = await ownedListener(
-    createServer(),
+  const listening = await acquireListener(
+    folders,
+    () => createServer(),
     { path: path.join(short, "s") },
-    folders.own,
     "the socket file server"
   ).then(
     () => "",
