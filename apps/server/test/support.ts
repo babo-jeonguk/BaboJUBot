@@ -98,6 +98,13 @@ export const serverStartMs =
  */
 export const workspaceFolderMs = 10_000;
 /**
+ * 작업 폴더를 읽는 시험(서버 없이 `Workspaces`를 바로 부름)의 러너 시한(보고 없이 끊는 시한): 폴더 만들기·링크 같은 폴더 단계
+ * `folderSteps`개(하나마다 `workspaceFolderMs`)와 읽기 단계 `readSteps`개(하나마다 `pinnedReadMs`, 함께 기다린 읽기 묶음은 한 단계)와
+ * 타이머 여유. 정리는 소유자의 hook이 따로 기한을 두고 돌므로 담지 않는다.
+ */
+export const readTestMs = (readSteps: number, folderSteps = 1) =>
+  folderSteps * workspaceFolderMs + readSteps * pinnedReadMs + outerMarginMs;
+/**
  * 조직 폴더 준비(제품 `Workspaces`의 준비) 하나가 끝나기를 기다리는 상한(보고하는 시한). 셀 수 없음: 제품 준비에는 시한이 없다(폴더
  * 만들기·식별 표식 쓰기와 확인 몇 개). 덮는 것: 공유 시험 컴퓨터의 디스크 부하에서 준비 하나의 정상 길. 막힌 준비는 이 안에 끝나지 않으면
  * 무엇을 기다렸는지 밝혀 실패한다.
@@ -641,6 +648,42 @@ export function acquireTreeCall<T>(
 }
 
 /**
+ * 트리를 도는 제품 호출 하나를 얻고(`acquireTreeCall`) 그 끝을 같은 상한 `ms`로 기다려 결과를 돌려준다: 정리가 끝을 확인하는 시한과
+ * 본문의 기다림이 한 값이다(서버 작업의 `ownedStep`과 같은 모양, 작업 폴더 읽기는 `pinnedReadMs`). 넘기면 `<what> did not end`로
+ * 실패한다. 기대한 거절은 `acquireTreeCall`의 획득을 소유자의 `rejection`으로 받는다. 서로 기대지 않는 호출 여럿은 함께 기다리는 한
+ * 단계로 셀 수 있다(`readTestMs`).
+ */
+export function ownedTreeCall<T>(
+  owner: Pick<ServerOwner, "acquire" | "within">,
+  call: () => Promise<T>,
+  what: string,
+  ms: number
+): Promise<T> {
+  return owner.within(
+    acquireTreeCall(owner, call, what, ms),
+    ms,
+    `${what} did not end`
+  );
+}
+
+/**
+ * 서로 기대지 않는 소유한 기다림 여럿(`ownedTreeCall`·`ownedStep`·`owner.end`)을 함께 기다리는 한 단계. 모두 끝난 뒤 결과를 받은
+ * 차례대로 돌려주고, 실패가 있으면 먼저 난 하나만이 아니라 모두 함께 알린다(`attemptAll`). 기다림마다 자기 상한이 있으므로 이 단계는
+ * 그 가장 긴 상한 안에 끝난다.
+ */
+export async function allOwned<T>(waits: readonly Promise<T>[]): Promise<T[]> {
+  const ended = await Promise.allSettled(waits);
+  await attemptAll(
+    ended.map((outcome) => () => {
+      if (outcome.status === "rejected") throw outcome.reason;
+    })
+  );
+  return ended.flatMap((outcome) =>
+    outcome.status === "fulfilled" ? [outcome.value] : []
+  );
+}
+
+/**
  * 거절된 서버 시작의 끝을 다른 길로 확인하는 판정(소유자의 `failedStart`). 제품은 듣기 뒤에 실패한 시작이 연 것을 끈 뒤에만 거절하고, 그
  * 끄기가 실패하면 그 형(`FailedStartCleanup`, 제품이 선언한 계약)으로 거절한다. 그래서 듣기 뒤 실패의 거절이 그 형이 아니면 끄기를 마쳤다는
  * 제품의 보고이고(오류 종류로 끝을 짐작하는 것이 아니라, 보통 놓기가 `close()`의 이행을 받는 것과 같은 수준), 들었던 주소의 연결 거부가
@@ -840,15 +883,10 @@ export async function serveTest(
     stopServer: async () => {
       // 구독의 끝을 서버보다 먼저 청한다: 구독의 놓기는 첫 동기 단계에서 연결을 끊어 서버 끄기가 그 연결을 기다리지 않는다(이미 끝을
       // 청한 구독은 그 결과를 받는다). 모두 함께 기다리고, 하나가 실패해도 나머지의 끝을 본 뒤 실패를 함께 알린다.
-      const ended = await Promise.allSettled([
+      await allOwned([
         ...[...streams].map((stream) => owner.end(stream)),
         owner.end(server),
       ]);
-      await attemptAll(
-        ended.map((outcome) => () => {
-          if (outcome.status === "rejected") throw outcome.reason;
-        })
-      );
     },
     subscribe: (scope, { origin } = {}) => {
       const stream = ownedEventStream(

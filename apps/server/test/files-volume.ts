@@ -208,6 +208,11 @@ export const preloadArgs = (code: string) =>
         )}`,
       ];
 /**
+ * 바꿔치기를 넣은 읽는 프로세스 하나(`runPinned`)의 상한(보고하는 시한): 넘기면 SIGKILL로 끝내고 그 끝을 결과(`code`)로 돌려준다. 그것을
+ * 기다리는 시험의 러너 시한이 더한다.
+ */
+export const pinnedRunMs = 30_000;
+/**
  * 서버와 같은 읽는 프로세스(`pinnedReaderFile`)를 띄우되 `preload` 코드를 먼저 돌려 파일 작업 사이에 바꿔치기를 넣는다.
  * `cwd`는 서버처럼 `organizations` 폴더의 실제 경로다.
  */
@@ -244,7 +249,7 @@ export const runPinned = (
         {
           cwd,
           encoding: "buffer",
-          timeout: 30_000,
+          timeout: pinnedRunMs,
           env: {
             ...(process.env.SystemRoot
               ? { SystemRoot: process.env.SystemRoot }
