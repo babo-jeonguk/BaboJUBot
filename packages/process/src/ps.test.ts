@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { psField } from "./ps.ts";
+import { folderMakeMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 
 // ps 한 칸 조회의 "대상 없음" 계약: 대상이 없으면 ps는 아무것도 쓰지 않고 1로 끝난다(macOS·procps). 그때만 없음이고,
@@ -15,7 +16,11 @@ beforeEach(() => {
 
 /** `script`를 몸으로 하는 가짜 ps를 PATH 맨 앞에 둔다. */
 async function fakePs(script: string) {
-  const folder = await folders.make("babojubot-fake-ps-");
+  const folder = await folders.within(
+    folders.make("babojubot-fake-ps-"),
+    folderMakeMs,
+    "the fake ps folder was not made"
+  );
   await writeFile(
     path.join(folder, "ps"),
     `#!${process.execPath}\n${script}\n`,

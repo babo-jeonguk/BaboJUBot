@@ -1,11 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { testFolders } from "@babojubot/process/testing";
+import { describe, expect, it, vi } from "vitest";
 import { RefusalLog } from "../src/refusal-log.ts";
+import { ownedSpy } from "./support.ts";
 
 // 격리 실행의 외부 연결 거부를 실행 활동에 남기는 기록. 같은 거부는 실행 시도마다 한 번, 많아도 정해진 수까지 남긴다.
 // 실행 시도가 끝나면 그 실행 시도의 상태를 버려 서버 메모리가 실행 이력에 비례해 늘지 않는다.
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+/** 이 파일의 시험 자원(엿보기 되돌리기) 소유자. 시험마다 정리한다. */
+const owner = testFolders();
 
 function log({
   running = () => true,
@@ -82,8 +83,8 @@ describe("refusals of a run", () => {
         return true;
       },
     });
-    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const errored = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    const errored = ownedSpy(owner, () => vi.spyOn(console, "error"));
 
     await refusals.record("run", "example.invalid:443 not_allowed", "거부");
     await refusals.record("run", "example.invalid:443 not_allowed", "거부");

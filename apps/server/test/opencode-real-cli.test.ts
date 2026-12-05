@@ -12,7 +12,7 @@ import {
   createOpenCodeProvider,
 } from "@babojubot/runtime";
 import { intentsOf } from "@babojubot/db/testing";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   calls,
   createSteps,
@@ -32,12 +32,10 @@ import {
 import {
   eventuallyMs,
   serveTest,
-  serveTestMs,
+  serverTestMs,
   workspaceFolderMs,
-  type ServedTest,
 } from "./support.ts";
 import { testFolders } from "@babojubot/process/testing";
-import { outerMarginMs } from "@babojubot/process/test-support";
 import { hasErrorCode } from "@babojubot/contracts";
 
 // #147: 실제 OpenCode CLI + 이 컴퓨터의 가짜 모델로, 조직 도구 MCP → OpenCode가 모델에 보내는 도구 정의 → 실행 시도 종료·저장·API까지를 본다.
@@ -77,13 +75,6 @@ const program = (() => {
   return null;
 })();
 
-/**
- * 준비(`beforeAll`)가 띄운 시험 서버를 함께 쓰는 시험의 러너 시한(보고 없이 끊는 시한): 본문에서 차례로 기다리는 서버 작업 `steps`개의
- * 상한(`eventuallyMs`) 합과 여유. 서버를 띄우는 몫은 준비의 시한이 담는다.
- */
-const sharedServerTestMs = (steps: number) =>
-  steps * eventuallyMs + outerMarginMs;
-
 const toolNames = (request: ModelRequest) =>
   (request.body.tools ?? []).map((tool) => tool.function.name);
 const artifactPath = (request: ModelRequest) =>
@@ -97,79 +88,99 @@ const mainRequests = (requests: ModelRequest[]) =>
 const userText = (request: ModelRequest) =>
   JSON.stringify(request.body.messages?.filter((m) => m.role === "user") ?? []);
 
+/** 이 파일의 시험 자원(모델 서버·OpenCode dataDir·시험 서버) 소유자. 시험마다 정리한다. */
+const owner = testFolders();
+
+/** 시험마다 새 가짜 모델·OpenCode dataDir·시험 서버를 띄우고 그 서버에 묶은 helper를 돌려준다. */
+async function served() {
+  const agents = scriptedAgents();
+  const model = await startLocalModel(owner);
+  const dataDir = await owner.within(
+    owner.make("opencode-real-"),
+    workspaceFolderMs,
+    "the OpenCode data folder was not made"
+  );
+  const [fake] = createFakeProviders(1, {
+    adapter: () => agents.runtime,
+  });
+  const t = await serveTest(owner, {
+    providers: [
+      fake!,
+      createOpenCodeProvider({
+        dataDir,
+        command: [
+          process.execPath,
+          path.resolve("test/fixtures/opencode-local-model.mjs"),
+          program!,
+          model.url,
+        ],
+      }),
+    ],
+  });
+  const { get, researching, create, say } = serverHelpers(() => t);
+  const useOpenCode = async (orgId: string, agentId: string) => {
+    const res = await t.request(
+      "PUT",
+      `/api/organizations/${orgId}/agents/${agentId}/provider`,
+      { provider: "opencode", model: "fixture/test" }
+    );
+    expect(res.status).toBe(200);
+  };
+  const runsOf = async (orgId: string, agentId: string) =>
+    runSummaryListSchema
+      .parse(await get(`/api/organizations/${orgId}/runs?agentId=${agentId}`))
+      .filter((run) => run.provider === "opencode");
+  const comment = async (orgId: string, taskId: string, body: string) => {
+    const res = await t.request(
+      "POST",
+      `/api/organizations/${orgId}/tasks/${taskId}/comments`,
+      { body }
+    );
+    expect(res.status).toBe(201);
+  };
+  /** 그 조직 ID만 나오는 본 실행 요청. 다른 조직의 ID가 섞이면 실패한다. */
+  const requestsOf = (orgId: string, others: string[]) => {
+    const own = mainRequests(model.requests).filter((request) =>
+      userText(request).includes(orgId)
+    );
+    for (const request of own)
+      for (const other of others)
+        expect(userText(request)).not.toContain(other);
+    return own;
+  };
+  return {
+    t,
+    model,
+    agents,
+    get,
+    researching,
+    create,
+    say,
+    useOpenCode,
+    runsOf,
+    comment,
+    requestsOf,
+  };
+}
+
 describe.skipIf(!program)(
   "real OpenCode CLI with a local fake model (#147)",
   () => {
-    /** 이 describe의 시험 자원(모델 서버·OpenCode dataDir·시험 서버) 소유자. 모든 시험이 끝난 뒤 늦게 얻은 것부터 놓는다: 서버(OpenCode를 띄움)를 끈 뒤에 dataDir를 지우고 모델 서버를 닫는다. */
-    const owner = testFolders(afterAll);
-    let t: ServedTest;
-    let model: Awaited<ReturnType<typeof startLocalModel>>;
-    const agents = scriptedAgents();
-    const { get, researching, create, say } = serverHelpers(() => t);
-    beforeAll(
-      async () => {
-        model = await startLocalModel(owner);
-        const dataDir = await owner.within(
-          owner.make("opencode-real-"),
-          workspaceFolderMs,
-          "the OpenCode data folder was not made"
-        );
-        const [fake] = createFakeProviders(1, {
-          adapter: () => agents.runtime,
-        });
-        t = await serveTest(owner, {
-          providers: [
-            fake!,
-            createOpenCodeProvider({
-              dataDir,
-              command: [
-                process.execPath,
-                path.resolve("test/fixtures/opencode-local-model.mjs"),
-                program!,
-                model.url,
-              ],
-            }),
-          ],
-        });
-      },
-      // 준비의 시한: 모델 서버 듣기(eventuallyMs) + dataDir 만들기 + 시험 서버(serveTestMs, 여유 포함).
-      eventuallyMs + workspaceFolderMs + serveTestMs
-    );
-
-    const useOpenCode = async (orgId: string, agentId: string) => {
-      const res = await t.request(
-        "PUT",
-        `/api/organizations/${orgId}/agents/${agentId}/provider`,
-        { provider: "opencode", model: "fixture/test" }
-      );
-      expect(res.status).toBe(200);
-    };
-    const runsOf = async (orgId: string, agentId: string) =>
-      runSummaryListSchema
-        .parse(await get(`/api/organizations/${orgId}/runs?agentId=${agentId}`))
-        .filter((run) => run.provider === "opencode");
-    const comment = async (orgId: string, taskId: string, body: string) => {
-      const res = await t.request(
-        "POST",
-        `/api/organizations/${orgId}/tasks/${taskId}/comments`,
-        { body }
-      );
-      expect(res.status).toBe(201);
-    };
-    /** 그 조직 ID만 나오는 본 실행 요청. 다른 조직의 ID가 섞이면 실패한다. */
-    const requestsOf = (orgId: string, others: string[]) => {
-      const own = mainRequests(model.requests).filter((request) =>
-        userText(request).includes(orgId)
-      );
-      for (const request of own)
-        for (const other of others)
-          expect(userText(request)).not.toContain(other);
-      return own;
-    };
-
     it(
       "sends the planning tools without record_artifact and the research tools with the accepted NUL rule, resumes the session, and keeps organizations apart under concurrency",
       async () => {
+        const {
+          t,
+          agents,
+          get,
+          researching,
+          create,
+          say,
+          useOpenCode,
+          runsOf,
+          comment,
+          requestsOf,
+        } = await served();
         // 연구 진행 전: 초기 연구 승인을 기다리는 조직의 Lead가 실제 OpenCode로 돈다.
         const planning = await create("계획 조직");
         const planningLead = planning.agents.find((a) => a.role === "lead")!;
@@ -293,8 +304,10 @@ describe.skipIf(!program)(
           ).stage
         ).toBe("awaiting_approval");
       },
-      // 계획 조직(`create`와 4), 연구 조직 둘, 작업 분담 3, 연결 바꾸기·동시 한도 4, 동시 실행 두 차례 4, 실행 목록 1, 조직 조회 3.
-      sharedServerTestMs(createSteps + 2 * researchingSteps + 19)
+      // 모델 서버 듣기 + OpenCode 폴더 + 시험 서버와 본문 단계: 계획 조직(`create`와 4), 연구 조직 둘, 작업 분담 3, 연결 바꾸기·동시 한도 4, 동시 실행 두 차례 4, 실행 목록 1, 조직 조회 3.
+      eventuallyMs +
+        workspaceFolderMs +
+        serverTestMs(createSteps + 2 * researchingSteps + 19)
     );
 
     // #150: 실제 OpenCode가 이 제품의 plugin으로 조직 쓰기 도구 호출마다 같은 호출 키를 MCP `params._meta`에 넣는다.
@@ -302,6 +315,8 @@ describe.skipIf(!program)(
     it(
       "injects a separate call key into every organization write call without touching the tool input, also for parallel calls and a resumed session",
       async () => {
+        const { t, model, agents, get, researching, say, useOpenCode, runsOf } =
+          await served();
         const org = await researching(agents, "호출 키 조직");
         await useOpenCode(org.id, org.lead.id);
         const marker = "#150-keys";
@@ -368,13 +383,15 @@ describe.skipIf(!program)(
             request.body.messages!.filter((m) => m.role === "tool").length
           ).toBeGreaterThanOrEqual(2);
       },
-      // 연구 조직, 연결 바꾸기, 메시지·`drain` 두 차례 4, 실행 목록, 메시지 조회.
-      sharedServerTestMs(researchingSteps + 7)
+      // 모델 서버 듣기 + OpenCode 폴더 + 시험 서버와 본문 단계: 연구 조직, 연결 바꾸기, 메시지·`drain` 두 차례 4, 실행 목록, 메시지 조회.
+      eventuallyMs + workspaceFolderMs + serverTestMs(researchingSteps + 7)
     );
 
     it(
       "ends a refused request as a failed attempt with a safe reason, once, and an authentication refusal as login required",
       async () => {
+        const { t, model, agents, get, researching, say, useOpenCode, runsOf } =
+          await served();
         const org = await researching(agents, "거부 조직");
         await useOpenCode(org.id, org.lead.id);
         const secretInput = "비공개 연구 입력";
@@ -421,8 +438,8 @@ describe.skipIf(!program)(
           status: "completed",
         });
       },
-      // 연구 조직, 연결 바꾸기, 메시지·`drain`·실행 목록 세 차례 9, 공개 기록 조회 4.
-      sharedServerTestMs(researchingSteps + 14)
+      // 모델 서버 듣기 + OpenCode 폴더 + 시험 서버와 본문 단계: 연구 조직, 연결 바꾸기, 메시지·`drain`·실행 목록 세 차례 9, 공개 기록 조회 4.
+      eventuallyMs + workspaceFolderMs + serverTestMs(researchingSteps + 14)
     );
   }
 );

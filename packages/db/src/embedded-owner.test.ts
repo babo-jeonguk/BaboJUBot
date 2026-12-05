@@ -5,9 +5,9 @@ import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { isDisconnect } from "@babojubot/contracts";
+import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { callArming } from "@babojubot/process/call-arming";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { awaitedLater, folderMakeMs } from "@babojubot/process/test-cleanup";
 import { within, type Deadline } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -156,7 +156,11 @@ function injectUntilCleanup<
  * 지운다. 환경은 그 안에서 띄운 cluster를 멈춘 뒤에 되돌린다(되돌리기를 그보다 먼저 맡긴다).
  */
 async function ownTemporaryFolder(name = "babojubot-owner-tmp-") {
-  const base = await owner.make(name);
+  const base = await owner.within(
+    owner.make(name),
+    folderMakeMs,
+    "the temporary folder was not made"
+  );
   owner.own(async () => {
     vi.unstubAllEnvs();
   }, "restoring the environment");
@@ -165,9 +169,15 @@ async function ownTemporaryFolder(name = "babojubot-owner-tmp-") {
   return { base };
 }
 
-/** 임시 폴더(`base`) 안의 새 폴더. 소유자에 등록한 뒤 만든다. */
+/**
+ * 임시 폴더(`base`) 안의 새 폴더. 소유자에 등록한 뒤 만들고, 부르는 쪽이 기다릴 수 있게 만들기를 여기서 `folderMakeMs` 안에서 기다린다.
+ */
 const folderIn = (base: string, prefix = "babojubot-pg-") =>
-  owner.make(prefix, base);
+  owner.within(
+    owner.make(prefix, base),
+    folderMakeMs,
+    "a folder inside the temporary folder was not made"
+  );
 
 /**
  * 제품이 만드는 임시 cluster 폴더(TMPDIR를 시험 폴더로 둔 채라 그 안에 생긴다). 소유자에 등록한 뒤 만들고, 그 폴더를 쓰는 cluster를
@@ -199,40 +209,64 @@ async function startOwned(options: EmbeddedOptions, failedStop?: "judged") {
   return { cluster, stop: () => owner.end(cluster) };
 }
 
+/** 주인 연결 하나가 연결 시도에 답하기를 기다리는 상한(`listenedStates`의 본문 기다림). */
+const ownerAnswerMs = 10_000;
+
+/** 그 연결이 연결되면 "open", 자리가 없거나 거부되면 "closed"로 답한다. 그 밖의 오류는 그대로 던진다. */
+const connectionState = (client: net.Socket) =>
+  new Promise<"open" | "closed">((resolve, reject) => {
+    client.once("connect", () => resolve("open"));
+    client.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ECONNREFUSED")
+        resolve("closed");
+      else reject(error);
+    });
+  });
+
 /**
  * 제품이 들었던 자리마다 지금 연결을 받는지(#286 항목 12). 연결되면 "open", 그 자리가 없거나(ENOENT) 듣는 쪽이 없으면(ECONNREFUSED)
  * "closed"다. 그 밖의 오류나 상한 초과는 닫힘이 아니라 확인하지 못한 것이라 시험을 실패시킨다. 어느 후보 폴더에서 들었든 그 자리를
- * 본다(폴더를 훑지 않는다).
+ * 본다(폴더를 훑지 않는다). 기다림(`wait`)은 본문이면 `ownerAnswerMs` 상한, 정리 판정이면 그 기한이다. 연결은 이 안에서 끝낸다: 답을
+ * 받았든 못 받았든 끊고 그 닫힘을 같은 기다림으로 확인한 뒤 두 실패를 함께 알린다(`attemptAll`). 자리마다의 확인은 모두 끝까지 받아
+ * 실패를 함께 알린다(하나의 실패가 다른 자리의 실패나 닫힘 확인을 가리지 않는다). 정리 판정(`ownerConnectionsClosed`, 소유자가 이미
+ * 닫힌 때)도 이것으로 보므로 소유자에 맡기지 않는다.
  */
-/** 주인 연결 하나가 연결 시도에 답하기를 기다리는 상한(`listenedStates`). */
-const ownerAnswerMs = 10_000;
-const listenedStates = () =>
-  Promise.all(
-    inject.listened.map(async (handle) => {
-      const client = net.connect(handle);
-      try {
-        return await within(
-          new Promise<"open" | "closed">((resolve, reject) => {
-            client.once("connect", () => resolve("open"));
-            client.once("error", (error: NodeJS.ErrnoException) => {
-              if (error.code === "ENOENT" || error.code === "ECONNREFUSED")
-                resolve("closed");
-              else reject(error);
-            });
-          }),
-          ownerAnswerMs,
-          `the owner connection ${handle} did not answer`
-        );
-      } finally {
-        client.destroy();
-      }
-    })
+async function listenedStates(
+  wait: <T>(work: Promise<T>, what: string) => Promise<T> = (work, what) =>
+    within(work, ownerAnswerMs, `${what} did not answer`)
+) {
+  const checks = inject.listened.map(async (handle) => {
+    const what = `the owner connection ${handle}`;
+    const client = net.connect(handle);
+    const closed = new Promise<void>((resolve) =>
+      client.once("close", () => resolve())
+    );
+    const state = awaitedLater(wait(connectionState(client), what));
+    await Promise.allSettled([state]);
+    client.destroy();
+    await attemptAll(
+      [() => state, () => wait(closed, `${what} to close`)],
+      `${what} was not checked`
+    );
+    return state;
+  });
+  const settled = await Promise.allSettled(checks);
+  await attemptAll(
+    settled.map((result) => () => {
+      if (result.status === "rejected") throw result.reason;
+    }),
+    "the owner connections were not checked"
   );
+  // 위에서 거절이 없음을 확인했으므로 모두 이행한 값이다.
+  return settled.flatMap((result) =>
+    result.status === "fulfilled" ? [result.value] : []
+  );
+}
 
 /** 제품이 들었던 주인 연결이 모두 닫혔는지 판정한다(`listenedStates`). 하나라도 열려 있으면 끝을 확인하지 못한 것이다. */
 async function ownerConnectionsClosed(deadline: Deadline) {
   const states = await deadline.within(
-    listenedStates(),
+    listenedStates((work, what) => deadline.within(work, what)),
     "the owner connections to answer"
   );
   if (states.some((state) => state !== "closed"))
@@ -475,10 +509,13 @@ describe.runIf(posix)(
           "closeFails",
           closeFails
         );
-        const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+        // 되돌리기는 엿보기를 만들기 전에 맡긴다(맡기기가 던지면 바꾼 것이 없다).
+        const spied: { logged?: { mockRestore(): void } } = {};
         owner.own(async () => {
-          logged.mockRestore();
+          spied.logged?.mockRestore();
         }, "restoring the console");
+        const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+        spied.logged = logged;
         // 실패를 기대하는 시작도 시작하기 전에 그 멈춤을 맡긴다(잘못 켜지면 정리가 멈춘다).
         await expect(startOwned({ dataDir, persistent: true })).rejects.toBe(
           failure

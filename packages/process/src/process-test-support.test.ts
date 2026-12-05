@@ -602,10 +602,9 @@ describe("untilExited", () => {
     const cause = failure("EPERM");
     // 남은 대상을 두 번째로 확인하면, 조회 실패 뒤에도 기다리고 있다는 도착 신호다.
     let lookups = 0;
-    let lookedAgain!: () => void;
-    const lookedUpAgain = new Promise<void>(
-      (resolve) => (lookedAgain = resolve)
-    );
+    const lookedUpAgain = folders.signal();
+    // 남은 대상의 끝을 기다리는 상한(`untilExited`). 두 번째 확인은 그 기다림 안에서 온다.
+    const exitsWaitMs = 30_000;
     const fault = { pid: refused, signal: 0, cause, failedAt: [] as Sent[] };
     folders.own(async () => {
       injected.kill = undefined;
@@ -613,15 +612,18 @@ describe("untilExited", () => {
     }, "restoring the signal failure and listener");
     injected.kill = fault;
     injected.heard = (pid, signal) => {
-      if (signal === 0 && pid === child.pid && ++lookups === 2) lookedAgain();
+      if (signal === 0 && pid === child.pid && ++lookups === 2)
+        lookedUpAgain.fire();
     };
-    const waiting = untilExited([refused, child.pid!], 30_000).then(
+    const waiting = untilExited([refused, child.pid!], exitsWaitMs).then(
       () => undefined,
       (error: unknown) => error
     );
     expect(
       await Promise.race([
-        lookedUpAgain.then(() => "still waiting"),
+        lookedUpAgain
+          .arrived(exitsWaitMs, "the remaining target was not looked up again")
+          .then(() => "still waiting"),
         waiting.then(() => "ended"),
       ])
     ).toBe("still waiting");

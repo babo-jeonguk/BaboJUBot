@@ -1,7 +1,5 @@
-import { mkdtemp } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   eventListSchema,
@@ -13,7 +11,6 @@ import {
   combinedFailure,
   failureCode,
   isDisconnect,
-  attemptAll,
 } from "@babojubot/contracts";
 import {
   containerToolsOrigin,
@@ -23,98 +20,132 @@ import {
   type DockerEnvironment,
   type IsolationProbe,
 } from "@babojubot/runtime";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { jsonBodyLimitBytes } from "../src/app.ts";
 
-import { goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
+import {
+  createSteps,
+  goal,
+  researchingSteps,
+  scriptedAgents,
+  serverHelpers,
+} from "./scenarios.ts";
 import {
   eventually,
   eventuallyMs,
-  startTestServer,
+  ownedStep,
+  serveTest,
+  serveTestMs,
+  serverStopMs,
+  serverTestMs,
   within,
-  type TestServer,
-  startOnDatabaseOf,
+  workspaceFolderMs,
+  type ServedTest,
 } from "./support.ts";
 import {
-  folderCleanup,
-  ownedClosable,
-  ownedListener,
-  removeFolderWithin,
-  withCleanup,
+  acquireClosable,
+  acquireListener,
 } from "@babojubot/process/test-cleanup";
-import { ownedConnect } from "@babojubot/process/testing";
+import { ownedConnect, testFolders } from "@babojubot/process/testing";
 
-let t: TestServer | undefined;
-afterEach(async () => {
-  await t?.close();
-  t = undefined;
-});
+/** 이 파일의 시험 자원(DB·작업 폴더·서버·중계·listener) 소유자. 시험마다 정리한다. */
+const owner = testFolders();
 
-const settings = async () => {
-  const res = await t!.request("GET", "/api/providers");
-  expect(res.status).toBe(200);
-  return providerSettingsSchema.parse(res.body);
-};
+/** 이 파일의 시험 자원 소유자 형. */
+type TestOwner = ReturnType<typeof testFolders>;
+
+/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
+function helpers(t: ServedTest) {
+  const served = serverHelpers(() => t);
+  const settings = async () => {
+    const res = await t.request("GET", "/api/providers");
+    expect(res.status).toBe(200);
+    return providerSettingsSchema.parse(res.body);
+  };
+  const createOrganization = async (provider: string) => {
+    const res = await t.request("POST", "/api/organizations", {
+      name: `격리 ${crypto.randomUUID().slice(0, 8)}`,
+      ...goal,
+      lead: { provider, model: null },
+    });
+    expect(res.status).toBe(201);
+    return organizationDetailSchema.parse(res.body);
+  };
+  const runsOf = async (orgId: string) =>
+    runSummaryListSchema.parse(
+      (await t.request("GET", `/api/organizations/${orgId}/runs`)).body
+    );
+  const readinessOf = async (id: string) =>
+    (await settings()).providers.find((p) => p.id === id)!.readiness;
+  return { ...served, settings, createOrganization, runsOf, readinessOf };
+}
 
 describe("isolation switch", () => {
-  it("is off by default and is saved at once when the owner turns it on and off", async () => {
-    t = await startTestServer({ providers: createFakeProviders(1) });
-    expect((await settings()).isolated).toBe(false);
+  it(
+    "is off by default and is saved at once when the owner turns it on and off",
+    async () => {
+      const t = await serveTest(owner, { providers: createFakeProviders(1) });
+      const { settings } = helpers(t);
+      expect((await settings()).isolated).toBe(false);
 
-    const watcher = await t.subscribe({ kind: "all" });
-    const on = await t.request("PUT", "/api/providers/isolation", {
-      isolated: true,
-    });
-    expect(on.status).toBe(200);
-    expect(providerSettingsSchema.parse(on.body).isolated).toBe(true);
-    expect((await settings()).isolated).toBe(true);
-    // 다른 탭은 전역 설정 변경 신호로 다시 불러온다.
-    expect((await watcher.received()).settingsSignals).toBeGreaterThan(0);
-    watcher.close();
+      const watcher = await t.subscribe({ kind: "all" });
+      const on = await t.request("PUT", "/api/providers/isolation", {
+        isolated: true,
+      });
+      expect(on.status).toBe(200);
+      expect(providerSettingsSchema.parse(on.body).isolated).toBe(true);
+      expect((await settings()).isolated).toBe(true);
+      // 다른 탭은 전역 설정 변경 신호로 다시 불러온다.
+      expect((await watcher.received()).settingsSignals).toBeGreaterThan(0);
+      watcher.close();
 
-    const off = await t.request("PUT", "/api/providers/isolation", {
-      isolated: false,
-    });
-    expect(off.status).toBe(200);
-    expect((await settings()).isolated).toBe(false);
-  });
+      const off = await t.request("PUT", "/api/providers/isolation", {
+        isolated: false,
+      });
+      expect(off.status).toBe(200);
+      expect((await settings()).isolated).toBe(false);
+    },
+    serverTestMs(7)
+  );
 
-  it("refuses a value that is not on or off", async () => {
-    t = await startTestServer({ providers: createFakeProviders(1) });
-    for (const body of [{ isolated: "yes" }, {}, { isolated: true, extra: 1 }])
-      expect(
-        (await t.request("PUT", "/api/providers/isolation", body)).status
-      ).toBe(422);
-    expect((await settings()).isolated).toBe(false);
-  });
+  it(
+    "refuses a value that is not on or off",
+    async () => {
+      const t = await serveTest(owner, { providers: createFakeProviders(1) });
+      const { settings } = helpers(t);
+      for (const body of [
+        { isolated: "yes" },
+        {},
+        { isolated: true, extra: 1 },
+      ])
+        expect(
+          (await t.request("PUT", "/api/providers/isolation", body)).status
+        ).toBe(422);
+      expect((await settings()).isolated).toBe(false);
+    },
+    serverTestMs(4)
+  );
 
-  it("keeps the saved value across a server restart", async () => {
-    // 다시 띄운 서버는 시험 서버의 DB와 이 폴더를 쓴다. 시험 서버(DB)도 이 폴더도 다시 띄운 서버의 끝(한 번만 도는 같은 끝)을 확인한
-    // 뒤에만 닫거나 지운다(`startOnDatabaseOf`, `folderCleanup`).
-    const dataDir = await mkdtemp(path.join(tmpdir(), "babojubot-isolation-"));
-    const folder = folderCleanup(() => removeFolderWithin(dataDir));
-    onTestFinished(folder.cleanUp);
-    t = await startTestServer({ providers: createFakeProviders(1) });
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
-    await t.stopServer();
-    const first = t;
-    const restarted = startOnDatabaseOf(
-      first,
-      { dataDir, providers: createFakeProviders(1) },
-      "the restarted server"
-    );
-    t = undefined;
-    // 다시 띄운 서버의 폴더도 그 서버의 끝(같은 결과)을 확인한 뒤에만 지운다.
-    folder.own(restarted.stop);
-    const again = await restarted.started;
-    const res = await fetch(again.url + "/api/providers");
-    expect(providerSettingsSchema.parse(await res.json()).isolated).toBe(true);
-  });
+  it(
+    "keeps the saved value across a server restart",
+    async () => {
+      const t = await serveTest(owner, { providers: createFakeProviders(1) });
+      await t.request("PUT", "/api/providers/isolation", { isolated: true });
+      await t.stopServer();
+      const again = await serveTest(owner, {
+        db: t.db,
+        providers: createFakeProviders(1),
+      });
+      const res = await again.request("GET", "/api/providers");
+      expect(providerSettingsSchema.parse(res.body).isolated).toBe(true);
+    },
+    serverTestMs(2) + serverStopMs + serveTestMs
+  );
 });
 
 /**
  * 중계 소켓으로 보낸 요청 하나의 답을 상한 안에서 기다린다. `answered`가 답을 받는 법을 정하고, 요청 오류·상한은 실패다. 요청은
- * 만든 직후 정리에 맡겨져 있어(`ownedClosable`), 상한이 지나도 그 정리가 끊고 닫힘을 확인한다.
+ * 만든 직후 소유자가 얻어(`acquireClosable`), 상한이 지나도 그 정리가 끊고 닫힘을 확인한다.
  */
 async function untilAnswered<T>(
   request: http.ClientRequest,
@@ -138,8 +169,8 @@ async function untilAnswered<T>(
  * 중계 폴더의 파일 소켓으로 HTTP 요청을 보낸다(컨테이너 안 시작 프로그램이 잇는 길과 같다). 답을 끝까지 받는다(`untilAnswered`). 응답 도중
  * 끊기면 `end` 대신 오류가 오므로 받은 데까지의 본문을 답으로 내주지 않는다.
  */
-function overSocket(
-  own: (step: () => Promise<void>) => void,
+async function overSocket(
+  owner: TestOwner,
   socketPath: string,
   route: string,
   init: {
@@ -150,18 +181,23 @@ function overSocket(
 ) {
   const method = init.method ?? "GET";
   // 연결을 다시 쓰지 않는다(`agent: false`). 답을 받으면 연결도 닫혀 중계 소켓에 남지 않는다.
-  const request = ownedClosable(
-    own,
-    http.request({
-      socketPath,
-      path: route,
-      method,
-      headers: init.headers ?? {},
-      agent: false,
-    }),
+  const request = acquireClosable(
+    owner,
+    () =>
+      http.request({
+        socketPath,
+        path: route,
+        method,
+        headers: init.headers ?? {},
+        agent: false,
+      }),
     `${method} ${route} over the relay socket`
   );
-  return untilAnswered<{ status: number; type: string; body: string }>(
+  const answer = await untilAnswered<{
+    status: number;
+    type: string;
+    body: string;
+  }>(
     request,
     (resolve, reject) => {
       request.on("response", (res) => {
@@ -180,6 +216,8 @@ function overSocket(
     },
     `${method} ${route}`
   );
+  await owner.end(request);
+  return answer;
 }
 
 /**
@@ -189,12 +227,12 @@ function overSocket(
  * 그 실패다.
  */
 async function connectOver(
-  own: (step: () => Promise<void>) => void,
+  owner: TestOwner,
   directory: string,
   target: string
 ) {
   const { response, socket, closed } = await ownedConnect(
-    own,
+    (step) => owner.own(step, "a CONNECT over the relay socket"),
     path.join(directory, "egress.sock"),
     target,
     { answerMs: eventuallyMs, what: `CONNECT ${target} over the relay socket` }
@@ -247,46 +285,54 @@ function fakeDocker(
     },
     async probe(input) {
       probes.push(input);
-      return withCleanup(async (defer) => {
-        const opened = relay.open({
-          identity: { organizationId: "isolation-probe" },
-          required: input.forbidden.map(({ host, port }) => ({ host, port })),
-        });
-        defer(() => opened.close());
-        await opened.ready;
-        // 답 전에 끝난 오류는 접지 않고 원인 코드로 남긴다.
-        const failed = (error: unknown): RelayAnswer => ({
-          failed: failureCode(error),
-        });
-        const tools = await overSocket(
-          defer,
-          path.join(opened.directory, "tools.sock"),
-          "/api/tools/mcp",
-          { method: "POST" }
-        ).then(({ status }): RelayAnswer => ({ status }), failed);
-        const forbidden: (typeof answers)[number]["forbidden"] = [];
-        for (const target of input.forbidden)
-          forbidden.push({
-            target,
-            answer: await connectOver(
-              defer,
-              opened.directory,
-              `${target.host.includes(":") ? `[${target.host}]` : target.host}:${target.port}`
-            ).then(({ status, refusal, tunnel }): RelayAnswer => {
-              tunnel.socket.destroy();
-              return { status, refusal };
-            }, failed),
-          });
-        answers.push({ tools, forbidden });
-        // 시험이 정한 값이다. 위의 답에서 판정하지 않는다.
-        return {
-          interfaces: options.interfaces ?? [],
-          reached: options.reached ?? [],
-          proxied: [],
-          toolsReached: true,
-          unverified: options.unverified ?? [],
-        };
+      const session = owner.acquire(
+        () =>
+          relay.open({
+            identity: { organizationId: "isolation-probe" },
+            required: input.forbidden.map(({ host, port }) => ({ host, port })),
+          }),
+        (opened) => opened.close(),
+        "the isolation probe's relay session"
+      );
+      await within(
+        session.ready,
+        eventuallyMs,
+        "the isolation probe's relay session was not ready"
+      );
+      // 답 전에 끝난 오류는 접지 않고 원인 코드로 남긴다.
+      const failed = (error: unknown): RelayAnswer => ({
+        failed: failureCode(error),
       });
+      const tools = await overSocket(
+        owner,
+        path.join(session.directory, "tools.sock"),
+        "/api/tools/mcp",
+        { method: "POST" }
+      ).then(({ status }): RelayAnswer => ({ status }), failed);
+      const forbidden: (typeof answers)[number]["forbidden"] = [];
+      for (const target of input.forbidden)
+        forbidden.push({
+          target,
+          answer: await connectOver(
+            owner,
+            session.directory,
+            `${target.host.includes(":") ? `[${target.host}]` : target.host}:${target.port}`
+          ).then(({ status, refusal, tunnel }): RelayAnswer => {
+            tunnel.socket.destroy();
+            return { status, refusal };
+          }, failed),
+        });
+      answers.push({ tools, forbidden });
+      // 시험이 정한 값이다. 위의 답에서 판정하지 않는다.
+      const result = {
+        interfaces: options.interfaces ?? [],
+        reached: options.reached ?? [],
+        proxied: [],
+        toolsReached: true,
+        unverified: options.unverified ?? [],
+      };
+      await owner.end(session);
+      return result;
     },
     async removeOrphans() {},
   };
@@ -336,24 +382,43 @@ function realConnection(
           await onRequest?.(request);
           if (request.execution !== "container" || !relay)
             return fake!.adapter.execute(request, control);
-          return withCleanup(async (defer) => {
-            const own = relay().open({
-              identity: request.identity,
-              required: [],
-            });
-            defer(() => own.close());
-            await own.ready;
-            // 컨테이너 안 시작 프로그램처럼 loopback 포트를 tools.sock에 잇는다. 이 실행 시도의 정리가 소유한다.
-            // 다리가 받은 오류 가운데 상대가 떠난 끊김(`isDisconnect`)이 아닌 것은 기록해 두고, 다리를 닫는 같은 정리 단계가 그것들을
-            // 원인으로 실패한다. 다리는 오류에 반대쪽을 끊으므로 연결을 쓰는 쪽에는 끊김만 보이고 원인은 여기에만 남는다.
-            const unexpected = vi.fn<(error: Error) => void>();
-            const noted = (error: Error) => {
-              if (!isDisconnect(error)) unexpected(error);
-            };
-            const { server: bridge } = await ownedListener(
+          const session = owner.acquire(
+            () =>
+              relay().open({
+                identity: request.identity,
+                required: [],
+              }),
+            (opened) => opened.close(),
+            "the run's relay session"
+          );
+          await within(
+            session.ready,
+            eventuallyMs,
+            "the run's relay session was not ready"
+          );
+          // 컨테이너 안 시작 프로그램처럼 loopback 포트를 tools.sock에 잇는다. 이 실행 시도의 정리가 소유한다.
+          // 다리가 받은 오류 가운데 상대가 떠난 끊김(`isDisconnect`)이 아닌 것은 기록해 두고, 다리를 닫는 같은 정리 단계가 그것들을
+          // 원인으로 실패한다. 다리는 오류에 반대쪽을 끊으므로 연결을 쓰는 쪽에는 끊김만 보이고 원인은 여기에만 남는다.
+          const unexpected = vi.fn<(error: Error) => void>();
+          const noted = (error: Error) => {
+            if (!isDisconnect(error)) unexpected(error);
+          };
+          owner.own(async () => {
+            const errors = unexpected.mock.calls.map(([error]) => error);
+            if (errors.length)
+              throw new Error("the tools bridge got connection errors", {
+                cause: combinedFailure(
+                  errors,
+                  "the tools bridge got connection errors"
+                ),
+              });
+          }, "the tools bridge's connection errors");
+          const bridge = await acquireListener(
+            owner,
+            () =>
               net.createServer((client) => {
                 const upstream = net.connect(
-                  path.join(own.directory, "tools.sock")
+                  path.join(session.directory, "tools.sock")
                 );
                 // 한쪽이 끝나면 다른 쪽도 끊는다. 다리를 닫을 때 받은 연결(`client`)을 끊으면 그 상류도 함께 끝난다.
                 client.once("close", () => upstream.destroy());
@@ -368,83 +433,51 @@ function realConnection(
                 });
                 client.pipe(upstream).pipe(client);
               }),
-              { port: 0, host: "127.0.0.1" },
-              (close) =>
-                // 다리 닫기와 기록한 오류 알리기는 서로 무관하다. 닫기가 실패해도 기록한 오류를 함께 알린다.
-                defer(() =>
-                  attemptAll([
-                    close,
-                    () => {
-                      const errors = unexpected.mock.calls.map(
-                        ([error]) => error
-                      );
-                      if (errors.length)
-                        throw new Error(
-                          "the tools bridge got connection errors",
-                          {
-                            cause: combinedFailure(
-                              errors,
-                              "the tools bridge got connection errors"
-                            ),
-                          }
-                        );
-                    },
-                  ])
-                ),
-              "the tools bridge"
-            );
-            const port = (bridge.address() as net.AddressInfo).port;
-            return await fake!.adapter.execute(
-              {
-                ...request,
-                access: {
-                  ...request.access,
-                  toolsBaseUrl: `http://127.0.0.1:${port}`,
-                },
+            { port: 0, host: "127.0.0.1" },
+            "the tools bridge"
+          );
+          const port = (bridge.address() as net.AddressInfo).port;
+          const result = await fake!.adapter.execute(
+            {
+              ...request,
+              access: {
+                ...request.access,
+                toolsBaseUrl: `http://127.0.0.1:${port}`,
               },
-              control
-            );
-          });
+            },
+            control
+          );
+          await owner.end(bridge);
+          await owner.end(session);
+          return result;
         },
       },
     },
   };
 }
 
-const createOrganization = async (provider: string) => {
-  const res = await t!.request("POST", "/api/organizations", {
-    name: `격리 ${crypto.randomUUID().slice(0, 8)}`,
-    ...goal,
-    lead: { provider, model: null },
-  });
-  expect(res.status).toBe(201);
-  return organizationDetailSchema.parse(res.body);
-};
-const runsOf = async (orgId: string) =>
-  runSummaryListSchema.parse(
-    (await t!.request("GET", `/api/organizations/${orgId}/runs`)).body
-  );
-const readinessOf = async (id: string) =>
-  (await settings()).providers.find((p) => p.id === id)!.readiness;
-
 // 중계의 CONNECT 답은 손으로 읽거나 정규식으로 접지 않고 node:http가 읽은 그대로(상태·거부 이유 머리) 돌려준다(#298 외부 리뷰 3회차
 // SPEC-4). 실제 로컬 서버가 중계 소켓 자리에서 제품 중계와 같은 답을 보낸다. 200만 열림으로 읽으면 502(정책은 열었지만 목적지 연결 실패)와
 // 주소 확인이 아닌 이유의 403이 "막힘"으로 접혔다.
 describe("a CONNECT over the relay socket", () => {
   /**
-   * `egress.sock` 자리에서 CONNECT마다 `answer`를 보내는 로컬 서버의 폴더. 폴더는 만든 직후, 서버 닫기는 서버를 만든 직후 시험 정리에
-   * 맡긴다. 폴더는 그 안의 소켓 서버가 닫힌 것을 확인한 뒤에만 지운다(`folderCleanup`). 닫지 못하면 폴더를 남기고 그 실패를 알린다.
+   * `egress.sock` 자리에서 CONNECT마다 `answer`를 보내는 로컬 서버의 폴더. 폴더와 서버 닫기는 만든 직후 시험 소유자에 맡긴다(서버가 늦게
+   * 얻은 것이라 먼저 닫히고, 폴더는 그 닫힘을 확인한 뒤에만 지워진다). 닫지 못하면 폴더를 남기고 그 실패를 알린다.
    */
   async function answering(answer: string) {
-    const directory = await mkdtemp(path.join(tmpdir(), "babojubot-egress-"));
-    const folder = folderCleanup(() => removeFolderWithin(directory));
-    onTestFinished(folder.cleanUp);
-    const server = http.createServer();
-    server.on("connect", (_req, socket: net.Socket) => socket.end(answer));
-    await ownedListener(
-      server,
+    const directory = await owner.within(
+      owner.make("babojubot-egress-"),
+      workspaceFolderMs,
+      "the stand-in relay folder was not made"
+    );
+    await acquireListener(
+      owner,
+      () => {
+        const server = http.createServer();
+        server.on("connect", (_req, socket: net.Socket) => socket.end(answer));
+        return server;
+      },
       { path: path.join(directory, "egress.sock") },
-      folder.own,
       "the stand-in relay socket"
     );
     return directory;
@@ -468,44 +501,65 @@ describe("a CONNECT over the relay socket", () => {
     async ({ answer, expected }) => {
       const directory = await answering(answer);
       const { tunnel, ...answered } = await connectOver(
-        onTestFinished,
+        owner,
         directory,
         "example.invalid:443"
       );
       tunnel.socket.destroy();
       expect(answered).toEqual(expected);
-    }
+    },
+    serverTestMs(3)
   );
 });
 
 describe("isolated runs", () => {
-  it("runs real connections in a container whose organization tools go only through that run's relay, not the user API", async () => {
-    const fake = fakeDocker();
-    const checks: Record<string, number>[] = [];
-    const { connection, received } = realConnection(
-      async (request) => {
-        if (request.execution !== "container") return;
-        // 컨테이너 안 시작 프로그램처럼 이 실행 시도의 중계 소켓으로 조직 도구를 부른다.
-        await withCleanup(async (defer) => {
-          const own = fake.relay.open({
-            identity: request.identity,
-            required: [],
-          });
-          defer(() => own.close());
-          const other = fake.relay.open({
-            identity: {
-              organizationId: crypto.randomUUID(),
-              agentId: crypto.randomUUID(),
-              runId: crypto.randomUUID(),
-            },
-            required: [],
-          });
-          defer(() => other.close());
-          await Promise.all([own.ready, other.ready]);
+  it(
+    "runs real connections in a container whose organization tools go only through that run's relay, not the user API",
+    async () => {
+      const fake = fakeDocker();
+      const checks: Record<string, number>[] = [];
+      const { connection, received } = realConnection(
+        async (request) => {
+          if (request.execution !== "container") return;
+          // 컨테이너 안 시작 프로그램처럼 이 실행 시도의 중계 소켓으로 조직 도구를 부른다.
+          const session = owner.acquire(
+            () =>
+              fake.relay.open({
+                identity: request.identity,
+                required: [],
+              }),
+            (opened) => opened.close(),
+            "the run's relay session"
+          );
+          const other = owner.acquire(
+            () =>
+              fake.relay.open({
+                identity: {
+                  organizationId: crypto.randomUUID(),
+                  agentId: crypto.randomUUID(),
+                  runId: crypto.randomUUID(),
+                },
+                required: [],
+              }),
+            (opened) => opened.close(),
+            "another organization's relay session"
+          );
+          await Promise.all([
+            within(
+              session.ready,
+              eventuallyMs,
+              "the run's relay session was not ready"
+            ),
+            within(
+              other.ready,
+              eventuallyMs,
+              "another organization's relay session was not ready"
+            ),
+          ]);
           const auth = { authorization: `Bearer ${request.access.token}` };
           const mcp = (directory: string) =>
             overSocket(
-              defer,
+              owner,
               path.join(directory, "tools.sock"),
               "/api/tools/mcp",
               {
@@ -518,172 +572,202 @@ describe("isolated runs", () => {
                 }),
               }
             );
-          const tools = path.join(own.directory, "tools.sock");
+          const tools = path.join(session.directory, "tools.sock");
           checks.push({
-            health: (await overSocket(defer, tools, "/api/health")).status,
-            settings: (await overSocket(defer, tools, "/api/providers")).status,
-            tools: (await mcp(own.directory)).status,
+            health: (await overSocket(owner, tools, "/api/health")).status,
+            settings: (await overSocket(owner, tools, "/api/providers")).status,
+            tools: (await mcp(session.directory)).status,
             // 다른 조직·실행 시도의 중계로는 이 실행 시도의 토큰을 쓰지 못한다.
             otherRelay: (await mcp(other.directory)).status,
             // 인증 중계도 이 경로에 있고, 실행 시도 권한이 없는 요청은 상류 전에 거부한다(#148).
             credentialRelay: (
-              await overSocket(defer, tools, "/api/relay/real/v1/messages", {
+              await overSocket(owner, tools, "/api/relay/real/v1/messages", {
                 method: "POST",
                 headers: auth,
               })
             ).status,
           });
-        });
-      },
-      () => fake.relay
-    );
-    t = await startTestServer({
-      providers: [...createFakeProviders(1), connection],
-      isolation: { docker: fake.docker, protectedPorts: [54329] },
-    });
+          await owner.end(other);
+          await owner.end(session);
+        },
+        () => fake.relay
+      );
+      const t = await serveTest(owner, {
+        providers: [...createFakeProviders(1), connection],
+        isolation: { docker: fake.docker, protectedPorts: [54329] },
+      });
+      const { createOrganization, readinessOf, runsOf } = helpers(t);
 
-    // 꺼져 있으면 지금처럼 이 컴퓨터에서 돌고 조직 도구는 사용자 API 주소다.
-    const before = await createOrganization("real");
-    await t.drain();
-    expect(received).toHaveLength(1);
-    expect(received[0]!.execution ?? "host").toBe("host");
-    expect(new URL(received[0]!.access.toolsBaseUrl).origin).toBe(t.baseUrl);
-    expect((await runsOf(before.id))[0]!.status).toBe("completed");
+      // 꺼져 있으면 지금처럼 이 컴퓨터에서 돌고 조직 도구는 사용자 API 주소다.
+      const before = await createOrganization("real");
+      await t.drain();
+      expect(received).toHaveLength(1);
+      expect(received[0]!.execution ?? "host").toBe("host");
+      expect(new URL(received[0]!.access.toolsBaseUrl).origin).toBe(t.baseUrl);
+      expect((await runsOf(before.id))[0]!.status).toBe("completed");
 
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
-    await expect
-      .poll(() => readinessOf("real"), eventually)
-      .toMatchObject({ checking: false });
-    expect((await readinessOf("real")).reason ?? "").not.toMatch(/^isolation_/);
+      await t.request("PUT", "/api/providers/isolation", { isolated: true });
+      await expect
+        .poll(() => readinessOf("real"), eventually)
+        .toMatchObject({ checking: false });
+      expect((await readinessOf("real")).reason ?? "").not.toMatch(
+        /^isolation_/
+      );
 
-    const org = await createOrganization("real");
-    await t.drain();
-    expect(received).toHaveLength(2);
-    const isolated = received[1]!;
-    expect(isolated.execution).toBe("container");
-    // 컨테이너 안에서 본 주소다. 이 컴퓨터에는 조직 도구 listener가 따로 없다.
-    expect(isolated.access.toolsBaseUrl).toBe(containerToolsOrigin);
-    // 중계에는 조직 도구만 있다. 사용자 경로는 없다.
-    expect(checks).toEqual([
-      {
-        health: 404,
-        settings: 404,
-        tools: 200,
-        otherRelay: 401,
-        credentialRelay: 401,
-      },
-    ]);
-    // 사용자 API에는 인증 중계가 없다.
-    expect(
-      (
-        await fetch(new URL("/api/relay/real/v1/messages", t.baseUrl), {
-          method: "POST",
+      const org = await createOrganization("real");
+      await t.drain();
+      expect(received).toHaveLength(2);
+      const isolated = received[1]!;
+      expect(isolated.execution).toBe("container");
+      // 컨테이너 안에서 본 주소다. 이 컴퓨터에는 조직 도구 listener가 따로 없다.
+      expect(isolated.access.toolsBaseUrl).toBe(containerToolsOrigin);
+      // 중계에는 조직 도구만 있다. 사용자 경로는 없다.
+      expect(checks).toEqual([
+        {
+          health: 404,
+          settings: 404,
+          tools: 200,
+          otherRelay: 401,
+          credentialRelay: 401,
+        },
+      ]);
+      // 사용자 API에는 인증 중계가 없다.
+      expect(
+        await ownedStep(owner, "POST /api/relay/real/v1/messages", async () => {
+          const res = await fetch(
+            new URL("/api/relay/real/v1/messages", t.baseUrl),
+            { method: "POST" }
+          );
+          await res.body?.cancel();
+          return res.status;
         })
-      ).status
-    ).toBe(404);
-    expect((await runsOf(org.id))[0]!.status).toBe("completed");
+      ).toBe(404);
+      expect((await runsOf(org.id))[0]!.status).toBe("completed");
 
-    // 안전 확인은 사용자 API와 DB 포트를 직접·중계 양쪽에서 막혀야 할 곳으로 시험했다.
-    expect(fake.probes.length).toBeGreaterThan(0);
-    // 그때 서버가 붙인 중계는 금지 목적지마다 주소 확인으로 거부했고(502·다른 이유의 거부가 아님), 조직 도구는 HTTP로 답했다.
-    // 가짜 Docker가 서버에 돌려준 확인 결과는 시험이 정한 값이라, 중계의 실제 답은 여기서 기대값과 직접 비교한다.
-    expect(fake.answers).toHaveLength(fake.probes.length);
-    for (const [index, { tools, forbidden }] of fake.answers.entries()) {
-      expect(tools).toEqual({ status: 401 });
-      expect(forbidden).toEqual(
-        fake.probes[index]!.forbidden.map((target) => ({
-          target,
-          answer: { status: 403, refusal: "address_not_allowed" },
-        }))
-      );
-    }
-    const probe = fake.probes.at(-1)!;
-    const apiPort = Number(new URL(t.baseUrl).port);
-    for (const list of [probe.blocked, probe.forbidden])
-      expect(list).toEqual(
-        expect.arrayContaining([
-          { host: "127.0.0.1", port: apiPort },
-          { host: "127.0.0.1", port: 54329 },
-        ])
-      );
-  });
+      // 안전 확인은 사용자 API와 DB 포트를 직접·중계 양쪽에서 막혀야 할 곳으로 시험했다.
+      expect(fake.probes.length).toBeGreaterThan(0);
+      // 그때 서버가 붙인 중계는 금지 목적지마다 주소 확인으로 거부했고(502·다른 이유의 거부가 아님), 조직 도구는 HTTP로 답했다.
+      // 가짜 Docker가 서버에 돌려준 확인 결과는 시험이 정한 값이라, 중계의 실제 답은 여기서 기대값과 직접 비교한다.
+      expect(fake.answers).toHaveLength(fake.probes.length);
+      for (const [index, { tools, forbidden }] of fake.answers.entries()) {
+        expect(tools).toEqual({ status: 401 });
+        expect(forbidden).toEqual(
+          fake.probes[index]!.forbidden.map((target) => ({
+            target,
+            answer: { status: 403, refusal: "address_not_allowed" },
+          }))
+        );
+      }
+      const probe = fake.probes.at(-1)!;
+      const apiPort = Number(new URL(t.baseUrl).port);
+      for (const list of [probe.blocked, probe.forbidden])
+        expect(list).toEqual(
+          expect.arrayContaining([
+            { host: "127.0.0.1", port: apiPort },
+            { host: "127.0.0.1", port: 54329 },
+          ])
+        );
+    },
+    serverTestMs(10)
+  );
 
   // #148: 로그인 원본을 컨테이너에 넣지 않으므로, 기존 구독으로 검증된 인증 중계가 없는 연결은 격리를 켜면 준비안됨이고 실행 시도를 시작하지 않는다.
-  it("shows a real connection without a verified credential relay as not ready under isolation and starts none of its runs", async () => {
-    const fake = fakeDocker();
-    const { connection, received } = realConnection(
-      undefined,
-      () => fake.relay,
-      { verified: false }
-    );
-    t = await startTestServer({
-      providers: [...createFakeProviders(1), connection],
-      isolation: { docker: fake.docker, protectedPorts: [54329] },
-    });
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
-    await expect
-      .poll(() => readinessOf("real"), eventually)
-      .toMatchObject({
-        status: "not_ready",
-        reason: "credential_relay_unverified",
-        checking: false,
+  it(
+    "shows a real connection without a verified credential relay as not ready under isolation and starts none of its runs",
+    async () => {
+      const fake = fakeDocker();
+      const { connection, received } = realConnection(
+        undefined,
+        () => fake.relay,
+        { verified: false }
+      );
+      const t = await serveTest(owner, {
+        providers: [...createFakeProviders(1), connection],
+        isolation: { docker: fake.docker, protectedPorts: [54329] },
       });
-    const org = await createOrganization("real");
-    await t.drain();
-    expect(received).toEqual([]);
-    const [run] = await runsOf(org.id);
-    expect(run!.status).toBe("failed");
-  });
+      const { createOrganization, readinessOf, runsOf } = helpers(t);
+      await t.request("PUT", "/api/providers/isolation", { isolated: true });
+      await expect
+        .poll(() => readinessOf("real"), eventually)
+        .toMatchObject({
+          status: "not_ready",
+          reason: "credential_relay_unverified",
+          checking: false,
+        });
+      const org = await createOrganization("real");
+      await t.drain();
+      expect(received).toEqual([]);
+      const [run] = await runsOf(org.id);
+      expect(run!.status).toBe("failed");
+    },
+    serverTestMs(5)
+  );
 
   // 중계의 조직 도구도 사용자 API와 같은 서버 오류 처리를 거쳐 JSON 오류 계약으로 답한다(PR #131 리뷰 2회차 P4).
-  it("answers a broken request through the relay with the same JSON error as the user API", async () => {
-    const fake = fakeDocker();
-    const answers: Record<
-      string,
-      { status: number; type: string; body: string }[]
-    > = {};
-    const { connection } = realConnection(async (request) => {
-      const { token, toolsBaseUrl } = request.access;
-      const headers = {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      };
-      const bodies = [
-        "{",
-        JSON.stringify({ x: "가".repeat(jsonBodyLimitBytes) }),
-      ];
-      if (request.execution !== "container") {
-        answers.host = [];
-        for (const body of bodies) {
-          const res = await fetch(
-            new URL("/api/tools/artifacts", toolsBaseUrl),
-            {
-              method: "POST",
-              headers,
-              body,
-            }
-          );
-          answers.host.push({
-            status: res.status,
-            type: res.headers.get("content-type") ?? "",
-            body: await res.text(),
-          });
+  it(
+    "answers a broken request through the relay with the same JSON error as the user API",
+    async () => {
+      const fake = fakeDocker();
+      const answers: Record<
+        string,
+        { status: number; type: string; body: string }[]
+      > = {};
+      const { connection } = realConnection(async (request) => {
+        const { token, toolsBaseUrl } = request.access;
+        const headers = {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        };
+        const bodies = [
+          "{",
+          JSON.stringify({ x: "가".repeat(jsonBodyLimitBytes) }),
+        ];
+        if (request.execution !== "container") {
+          answers.host = [];
+          for (const body of bodies)
+            answers.host.push(
+              await ownedStep(
+                owner,
+                "POST /api/tools/artifacts from the host run",
+                async () => {
+                  const res = await fetch(
+                    new URL("/api/tools/artifacts", toolsBaseUrl),
+                    {
+                      method: "POST",
+                      headers,
+                      body,
+                    }
+                  );
+                  return {
+                    status: res.status,
+                    type: res.headers.get("content-type") ?? "",
+                    body: await res.text(),
+                  };
+                }
+              )
+            );
+          return;
         }
-        return;
-      }
-      await withCleanup(async (defer) => {
-        const own = fake.relay.open({
-          identity: request.identity,
-          required: [],
-        });
-        defer(() => own.close());
-        await own.ready;
+        const session = owner.acquire(
+          () =>
+            fake.relay.open({
+              identity: request.identity,
+              required: [],
+            }),
+          (opened) => opened.close(),
+          "the run's relay session"
+        );
+        await within(
+          session.ready,
+          eventuallyMs,
+          "the run's relay session was not ready"
+        );
         answers.container = [];
         for (const body of bodies)
           answers.container.push(
             await overSocket(
-              defer,
-              path.join(own.directory, "tools.sock"),
+              owner,
+              path.join(session.directory, "tools.sock"),
               "/api/tools/artifacts",
               {
                 method: "POST",
@@ -692,36 +776,39 @@ describe("isolated runs", () => {
               }
             )
           );
+        await owner.end(session);
       });
-    });
-    t = await startTestServer({
-      providers: [...createFakeProviders(1), connection],
-      isolation: { docker: fake.docker, protectedPorts: [54329] },
-    });
-    await createOrganization("real");
-    await t.drain();
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
-    await expect
-      .poll(() => readinessOf("real"), eventually)
-      .toMatchObject({ checking: false });
-    await createOrganization("real");
-    await t.drain();
+      const t = await serveTest(owner, {
+        providers: [...createFakeProviders(1), connection],
+        isolation: { docker: fake.docker, protectedPorts: [54329] },
+      });
+      const { createOrganization, readinessOf } = helpers(t);
+      await createOrganization("real");
+      await t.drain();
+      await t.request("PUT", "/api/providers/isolation", { isolated: true });
+      await expect
+        .poll(() => readinessOf("real"), eventually)
+        .toMatchObject({ checking: false });
+      await createOrganization("real");
+      await t.drain();
 
-    const json = expect.stringContaining("application/json");
-    expect(answers.host).toEqual([
-      {
-        status: 400,
-        type: json,
-        body: JSON.stringify({ error: { code: "invalid_json" } }),
-      },
-      {
-        status: 413,
-        type: json,
-        body: JSON.stringify({ error: { code: "body_too_large" } }),
-      },
-    ]);
-    expect(answers.container).toEqual(answers.host);
-  });
+      const json = expect.stringContaining("application/json");
+      expect(answers.host).toEqual([
+        {
+          status: 400,
+          type: json,
+          body: JSON.stringify({ error: { code: "invalid_json" } }),
+        },
+        {
+          status: 413,
+          type: json,
+          body: JSON.stringify({ error: { code: "body_too_large" } }),
+        },
+      ]);
+      expect(answers.container).toEqual(answers.host);
+    },
+    serverTestMs(6)
+  );
 
   it.each([
     {
@@ -756,12 +843,13 @@ describe("isolated runs", () => {
     async ({ docker, reason }) => {
       const { connection, received } = realConnection();
       const environment = docker();
-      t = await startTestServer({
+      const t = await serveTest(owner, {
         providers: [...createFakeProviders(1), connection],
         ...(environment && {
           isolation: { docker: environment, protectedPorts: [] },
         }),
       });
+      const { createOrganization, readinessOf, runsOf } = helpers(t);
       await t.request("PUT", "/api/providers/isolation", { isolated: true });
       await expect
         .poll(() => readinessOf("real"), eventually)
@@ -777,285 +865,329 @@ describe("isolated runs", () => {
       expect(received).toEqual([]);
       const [run] = await runsOf(org.id);
       expect(run!.status).toBe("failed");
-    }
+    },
+    serverTestMs(6)
   );
 
-  it("turning isolation off runs on this machine again without a safety check", async () => {
-    const { connection, received } = realConnection();
-    t = await startTestServer({
-      providers: [...createFakeProviders(1), connection],
-      isolation: {
-        docker: fakeDocker({ broken: true }).docker,
-        protectedPorts: [],
-      },
-    });
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
-    await expect
-      .poll(() => readinessOf("real"), eventually)
-      .toMatchObject({ reason: "isolation_unavailable", checking: false });
-    await t.request("PUT", "/api/providers/isolation", { isolated: false });
-    await expect
-      .poll(async () => (await readinessOf("real")).reason ?? "", eventually)
-      .not.toMatch(/^isolation_/);
-    const org = await createOrganization("real");
-    await t.drain();
-    expect(received).toHaveLength(1);
-    expect(received[0]!.execution ?? "host").toBe("host");
-    expect((await runsOf(org.id))[0]!.status).toBe("completed");
-  });
+  it(
+    "turning isolation off runs on this machine again without a safety check",
+    async () => {
+      const { connection, received } = realConnection();
+      const t = await serveTest(owner, {
+        providers: [...createFakeProviders(1), connection],
+        isolation: {
+          docker: fakeDocker({ broken: true }).docker,
+          protectedPorts: [],
+        },
+      });
+      const { createOrganization, readinessOf, runsOf } = helpers(t);
+      await t.request("PUT", "/api/providers/isolation", { isolated: true });
+      await expect
+        .poll(() => readinessOf("real"), eventually)
+        .toMatchObject({ reason: "isolation_unavailable", checking: false });
+      await t.request("PUT", "/api/providers/isolation", { isolated: false });
+      await expect
+        .poll(async () => (await readinessOf("real")).reason ?? "", eventually)
+        .not.toMatch(/^isolation_/);
+      const org = await createOrganization("real");
+      await t.drain();
+      expect(received).toHaveLength(1);
+      expect(received[0]!.execution ?? "host").toBe("host");
+      expect((await runsOf(org.id))[0]!.status).toBe("completed");
+    },
+    serverTestMs(7)
+  );
 });
 
 describe("organization network allow list", () => {
-  const { get, create, researching } = serverHelpers(() => t!);
-
-  /** 연결 수를 세는 loopback echo listener. 시험 정리가 소유한다. */
+  /** 연결 수를 세는 loopback echo listener. 시험 소유자가 얻고 정리가 닫는다. */
   async function echo() {
     const accepted: net.Socket[] = [];
-    const { server } = await ownedListener(
-      net.createServer((socket) => {
-        accepted.push(socket);
-        socket.pipe(socket);
-      }),
+    const server = await acquireListener(
+      owner,
+      () =>
+        net.createServer((socket) => {
+          accepted.push(socket);
+          socket.pipe(socket);
+        }),
       { port: 0, host: "127.0.0.1" },
-      onTestFinished,
       "the echo listener"
     );
     return { port: (server.address() as net.AddressInfo).port, accepted };
   }
 
-  it("is empty for a new organization and only the owner replaces it, normalized, leaving an Event", async () => {
-    t = await startTestServer({ runtime: scriptedAgents().runtime });
-    const org = await create("허용 목록 조직");
-    expect(await get(`/api/organizations/${org.id}/network-policy`)).toEqual({
-      destinations: [],
-    });
-    const put = (body: unknown) =>
-      t!.request("PUT", `/api/organizations/${org.id}/network-policy`, body);
-    const saved = await put({
-      destinations: [
-        { host: "API.Example.com.", port: 443 },
-        { host: "api.example.com", port: 443 },
-        { host: "models.lan", port: 8000, addresses: ["10.0.0.5", "10.0.0.5"] },
-      ],
-    });
-    expect(saved.status).toBe(200);
-    const expected = {
-      destinations: [
-        { host: "api.example.com", port: 443 },
-        { host: "models.lan", port: 8000, addresses: ["10.0.0.5"] },
-      ],
-    };
-    expect(saved.body).toEqual(expected);
-    expect(await get(`/api/organizations/${org.id}/network-policy`)).toEqual(
-      expected
-    );
-    // 그대로인 명령은 Event를 남기지 않는다.
-    expect((await put(expected)).status).toBe(200);
-    const changes = eventListSchema
-      .parse(await get(`/api/organizations/${org.id}/events`))
-      .filter((event) => event.type === "organization.network_policy_changed");
-    expect(changes).toHaveLength(1);
-    expect(changes[0]!.payload).toEqual({
-      by: "owner",
-      previous: [],
-      ...expected,
-    });
-
-    for (const body of [
-      { destinations: [{ host: "*.com", port: 443 }] },
-      { destinations: [{ host: "a.com", port: 0 }] },
-      {
-        destinations: [
-          { host: "a.com", port: 443, addresses: ["10.0.0.0/33"] },
-        ],
-      },
-      {
-        destinations: [{ host: "a.com", port: 443, addresses: ["0.0.0.0/0"] }],
-      },
-      {
-        destinations: [{ host: "a.com", port: 443, addresses: ["10.0.0.0/8"] }],
-      },
-      { destinations: [{ host: "a.com" }] },
-      {},
-    ])
-      expect((await put(body)).status, JSON.stringify(body)).toBe(422);
-    expect(
-      (
-        await t.request(
-          "PUT",
-          `/api/organizations/${crypto.randomUUID()}/network-policy`,
-          {
-            destinations: [],
-          }
-        )
-      ).status
-    ).toBe(404);
-    // 조직 도구에는 허용 목록을 바꾸는 길이 없다.
-    expect(
-      (await t.tool("no-token", "PUT", `/network-policy`, { destinations: [] }))
-        .status
-    ).not.toBe(200);
-  });
-
-  it("opens research destinations only after initial research approval, and closes connections the owner removes or the stage no longer allows", async () => {
-    const agents = scriptedAgents();
-    const fake = fakeDocker();
-    t = await startTestServer({
-      runtime: agents.runtime,
-      isolation: { docker: fake.docker, protectedPorts: [] },
-    });
-    const target = await echo();
-    const entry = {
-      host: "localhost",
-      port: target.port,
-      addresses: ["127.0.0.1", "::1"],
-    };
-    // 연 중계는 바로 시험 정리에 맡긴다. 시험 안에서 먼저 닫아도 된다(닫기는 한 번만 돈다).
-    const relayFor = (organizationId: string, agentId: string) => {
-      const opened = fake.relay.open({
-        identity: { organizationId, agentId, runId: crypto.randomUUID() },
-        required: [],
+  it(
+    "is empty for a new organization and only the owner replaces it, normalized, leaving an Event",
+    async () => {
+      const t = await serveTest(owner, { runtime: scriptedAgents().runtime });
+      const { get, create } = helpers(t);
+      const org = await create("허용 목록 조직");
+      expect(await get(`/api/organizations/${org.id}/network-policy`)).toEqual({
+        destinations: [],
       });
-      onTestFinished(() => opened.close());
-      return opened;
-    };
+      const put = (body: unknown) =>
+        t.request("PUT", `/api/organizations/${org.id}/network-policy`, body);
+      const saved = await put({
+        destinations: [
+          { host: "API.Example.com.", port: 443 },
+          { host: "api.example.com", port: 443 },
+          {
+            host: "models.lan",
+            port: 8000,
+            addresses: ["10.0.0.5", "10.0.0.5"],
+          },
+        ],
+      });
+      expect(saved.status).toBe(200);
+      const expected = {
+        destinations: [
+          { host: "api.example.com", port: 443 },
+          { host: "models.lan", port: 8000, addresses: ["10.0.0.5"] },
+        ],
+      };
+      expect(saved.body).toEqual(expected);
+      expect(await get(`/api/organizations/${org.id}/network-policy`)).toEqual(
+        expected
+      );
+      // 그대로인 명령은 Event를 남기지 않는다.
+      expect((await put(expected)).status).toBe(200);
+      const changes = eventListSchema
+        .parse(await get(`/api/organizations/${org.id}/events`))
+        .filter(
+          (event) => event.type === "organization.network_policy_changed"
+        );
+      expect(changes).toHaveLength(1);
+      expect(changes[0]!.payload).toEqual({
+        by: "owner",
+        previous: [],
+        ...expected,
+      });
 
-    // 계획 수립 중에는 목록에 있어도 연구 목적지를 열지 않는다.
-    const planning = await create("승인 전 조직");
-    await t.request("PUT", `/api/organizations/${planning.id}/network-policy`, {
-      destinations: [entry],
-    });
-    const early = relayFor(planning.id, planning.agents[0]!.id);
-    await early.ready;
-    const { tunnel: beforeApprovalTunnel, ...beforeApproval } =
-      await connectOver(
-        onTestFinished,
-        early.directory,
+      for (const body of [
+        { destinations: [{ host: "*.com", port: 443 }] },
+        { destinations: [{ host: "a.com", port: 0 }] },
+        {
+          destinations: [
+            { host: "a.com", port: 443, addresses: ["10.0.0.0/33"] },
+          ],
+        },
+        {
+          destinations: [
+            { host: "a.com", port: 443, addresses: ["0.0.0.0/0"] },
+          ],
+        },
+        {
+          destinations: [
+            { host: "a.com", port: 443, addresses: ["10.0.0.0/8"] },
+          ],
+        },
+        { destinations: [{ host: "a.com" }] },
+        {},
+      ])
+        expect((await put(body)).status, JSON.stringify(body)).toBe(422);
+      expect(
+        (
+          await t.request(
+            "PUT",
+            `/api/organizations/${crypto.randomUUID()}/network-policy`,
+            {
+              destinations: [],
+            }
+          )
+        ).status
+      ).toBe(404);
+      // 조직 도구에는 허용 목록을 바꾸는 길이 없다.
+      expect(
+        (
+          await t.tool("no-token", "PUT", `/network-policy`, {
+            destinations: [],
+          })
+        ).status
+      ).not.toBe(200);
+    },
+    serverTestMs(createSteps + 14)
+  );
+
+  it(
+    "opens research destinations only after initial research approval, and closes connections the owner removes or the stage no longer allows",
+    async () => {
+      const agents = scriptedAgents();
+      const fake = fakeDocker();
+      const t = await serveTest(owner, {
+        runtime: agents.runtime,
+        isolation: { docker: fake.docker, protectedPorts: [] },
+      });
+      const { create, researching } = helpers(t);
+      const target = await echo();
+      const entry = {
+        host: "localhost",
+        port: target.port,
+        addresses: ["127.0.0.1", "::1"],
+      };
+      // 연 중계는 바로 시험 소유자가 맡는다. 시험 안에서 먼저 닫아도 된다(닫기는 한 번만 돈다).
+      const relayFor = (organizationId: string, agentId: string) =>
+        owner.acquire(
+          () =>
+            fake.relay.open({
+              identity: { organizationId, agentId, runId: crypto.randomUUID() },
+              required: [],
+            }),
+          (opened) => opened.close(),
+          "a relay session"
+        );
+
+      // 계획 수립 중에는 목록에 있어도 연구 목적지를 열지 않는다.
+      const planning = await create("승인 전 조직");
+      await t.request(
+        "PUT",
+        `/api/organizations/${planning.id}/network-policy`,
+        { destinations: [entry] }
+      );
+      const early = relayFor(planning.id, planning.agents[0]!.id);
+      await within(
+        early.ready,
+        eventuallyMs,
+        "the planning organization's relay session was not ready"
+      );
+      const { tunnel: beforeApprovalTunnel, ...beforeApproval } =
+        await connectOver(owner, early.directory, `localhost:${target.port}`);
+      beforeApprovalTunnel.socket.destroy();
+      expect(beforeApproval).toEqual({
+        status: 403,
+        refusal: "destination_not_allowed",
+      });
+      await owner.end(early);
+
+      const org = await researching(agents, "연구 조직");
+      await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
+        destinations: [entry],
+      });
+      const relay = relayFor(org.id, org.lead.id);
+      await within(
+        relay.ready,
+        eventuallyMs,
+        "the researching organization's relay session was not ready"
+      );
+      // 열린 터널은 이 시험의 정리가 소유한다(`connectOver`). 중계가 끊기를 기다리다 시험이 끝나도 남지 않는다.
+      const open = await connectOver(
+        owner,
+        relay.directory,
         `localhost:${target.port}`
       );
-    beforeApprovalTunnel.socket.destroy();
-    expect(beforeApproval).toEqual({
-      status: 403,
-      refusal: "destination_not_allowed",
-    });
-    await early.close();
+      expect(open.status).toBe(200);
+      // 다른 조직의 목록은 이 조직의 중계에 쓰이지 않는다.
+      const other = relayFor(planning.id, planning.agents[0]!.id);
+      await within(
+        other.ready,
+        eventuallyMs,
+        "another organization's relay session was not ready"
+      );
+      const { tunnel: otherListTunnel, ...otherList } = await connectOver(
+        owner,
+        other.directory,
+        `localhost:${target.port}`
+      );
+      otherListTunnel.socket.destroy();
+      expect(otherList).toEqual({
+        status: 403,
+        refusal: "destination_not_allowed",
+      });
+      await owner.end(other);
 
-    const org = await researching(agents, "연구 조직");
-    await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
-      destinations: [entry],
-    });
-    const relay = relayFor(org.id, org.lead.id);
-    await relay.ready;
-    // 열린 터널은 이 시험의 정리가 소유한다(`connectOver`). 중계가 끊기를 기다리다 시험이 끝나도 남지 않는다.
-    const open = await connectOver(
-      onTestFinished,
-      relay.directory,
-      `localhost:${target.port}`
-    );
-    expect(open.status).toBe(200);
-    // 다른 조직의 목록은 이 조직의 중계에 쓰이지 않는다.
-    const other = relayFor(planning.id, planning.agents[0]!.id);
-    await other.ready;
-    const { tunnel: otherListTunnel, ...otherList } = await connectOver(
-      onTestFinished,
-      other.directory,
-      `localhost:${target.port}`
-    );
-    otherListTunnel.socket.destroy();
-    expect(otherList).toEqual({
-      status: 403,
-      refusal: "destination_not_allowed",
-    });
-    await other.close();
+      // 목적지를 지우기 전에는 터널이 아직 열려 있다. 중계가 일찍 닫았으면 그 이유로 실패한다.
+      expect(open.tunnel.socket.closed).toBe(false);
+      expect(
+        (
+          await t.request(
+            "PUT",
+            `/api/organizations/${org.id}/network-policy`,
+            {
+              destinations: [],
+            }
+          )
+        ).status
+      ).toBe(200);
+      await within(
+        open.tunnel.closed,
+        eventuallyMs,
+        "the relay did not close the connection the owner removed"
+      );
+      const { tunnel: removedTunnel, ...removed } = await connectOver(
+        owner,
+        relay.directory,
+        `localhost:${target.port}`
+      );
+      removedTunnel.socket.destroy();
+      expect(removed).toEqual({
+        status: 403,
+        refusal: "destination_not_allowed",
+      });
+      expect(target.accepted).toHaveLength(1);
 
-    // 목적지를 지우기 전에는 터널이 아직 열려 있다. 중계가 일찍 닫았으면 그 이유로 실패한다.
-    expect(open.tunnel.socket.closed).toBe(false);
-    expect(
-      (
-        await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
-          destinations: [],
-        })
-      ).status
-    ).toBe(200);
-    await within(
-      open.tunnel.closed,
-      eventuallyMs,
-      "the relay did not close the connection the owner removed"
-    );
-    const { tunnel: removedTunnel, ...removed } = await connectOver(
-      onTestFinished,
-      relay.directory,
-      `localhost:${target.port}`
-    );
-    removedTunnel.socket.destroy();
-    expect(removed).toEqual({
-      status: 403,
-      refusal: "destination_not_allowed",
-    });
-    expect(target.accepted).toHaveLength(1);
+      // 단계가 바뀌어 연구 목적지가 닫혀도(중단) 열린 연결을 끊는다.
+      await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
+        destinations: [entry],
+      });
+      const again = await connectOver(
+        owner,
+        relay.directory,
+        `localhost:${target.port}`
+      );
+      expect(again.status).toBe(200);
+      // 멈추기 전에는 터널이 아직 열려 있다.
+      expect(again.tunnel.socket.closed).toBe(false);
+      expect(
+        (await t.request("POST", `/api/organizations/${org.id}/stop`, {}))
+          .status
+      ).toBe(200);
+      await within(
+        again.tunnel.closed,
+        eventuallyMs,
+        "the relay did not close the connection after the stop"
+      );
+      const { tunnel: afterStopTunnel, ...afterStop } = await connectOver(
+        owner,
+        relay.directory,
+        `localhost:${target.port}`
+      );
+      afterStopTunnel.socket.destroy();
+      expect(afterStop).toEqual({
+        status: 403,
+        refusal: "destination_not_allowed",
+      });
+      await owner.end(relay);
+    },
+    serverTestMs(researchingSteps + createSteps + 20)
+  );
 
-    // 단계가 바뀌어 연구 목적지가 닫혀도(중단) 열린 연결을 끊는다.
-    await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
-      destinations: [entry],
-    });
-    const again = await connectOver(
-      onTestFinished,
-      relay.directory,
-      `localhost:${target.port}`
-    );
-    expect(again.status).toBe(200);
-    // 멈추기 전에는 터널이 아직 열려 있다.
-    expect(again.tunnel.socket.closed).toBe(false);
-    expect(
-      (await t.request("POST", `/api/organizations/${org.id}/stop`, {})).status
-    ).toBe(200);
-    await within(
-      again.tunnel.closed,
-      eventuallyMs,
-      "the relay did not close the connection after the stop"
-    );
-    const { tunnel: afterStopTunnel, ...afterStop } = await connectOver(
-      onTestFinished,
-      relay.directory,
-      `localhost:${target.port}`
-    );
-    afterStopTunnel.socket.destroy();
-    expect(afterStop).toEqual({
-      status: 403,
-      refusal: "destination_not_allowed",
-    });
-    await relay.close();
-  });
-
-  it("shows a refused destination in the run's activity with the reason and how to allow it", async () => {
-    const fake = fakeDocker();
-    const answers: { status: number; refusal?: string | string[] }[] = [];
-    const progressOf = async (orgId: string) =>
-      eventListSchema
-        .parse(await get(`/api/organizations/${orgId}/events`))
-        .flatMap((event) =>
-          event.type === "run.activity" &&
-          event.payload.activity.source === "runtime" &&
-          event.payload.activity.activity.type === "progress"
-            ? [event.payload.activity.activity.text]
-            : []
-        );
-    const refusal = expect.stringMatching(
-      /^외부 연결 거부: example\.invalid:443\. .*네트워크 허용 목록/
-    );
-    const { connection } = realConnection(
-      async (request) => {
-        if (request.execution !== "container") return;
-        await withCleanup(async (defer) => {
-          const own = fake.relay.open({
-            identity: request.identity,
-            required: [],
-          });
-          defer(() => own.close());
-          await own.ready;
+  it(
+    "shows a refused destination in the run's activity with the reason and how to allow it",
+    async () => {
+      const fake = fakeDocker();
+      const answers: { status: number; refusal?: string | string[] }[] = [];
+      const refusal = expect.stringMatching(
+        /^외부 연결 거부: example\.invalid:443\. .*네트워크 허용 목록/
+      );
+      const { connection } = realConnection(
+        async (request) => {
+          if (request.execution !== "container") return;
+          const session = owner.acquire(
+            () =>
+              fake.relay.open({
+                identity: request.identity,
+                required: [],
+              }),
+            (opened) => opened.close(),
+            "the refused destination's relay session"
+          );
+          await within(
+            session.ready,
+            eventuallyMs,
+            "the refused destination's relay session was not ready"
+          );
           const { tunnel, ...answer } = await connectOver(
-            defer,
-            own.directory,
+            owner,
+            session.directory,
             "example.invalid:443"
           );
           tunnel.socket.destroy();
@@ -1064,23 +1196,36 @@ describe("organization network allow list", () => {
           await expect
             .poll(() => progressOf(request.identity.organizationId), eventually)
             .toContainEqual(refusal);
-        });
-      },
-      () => fake.relay
-    );
-    t = await startTestServer({
-      providers: [...createFakeProviders(1), connection],
-      isolation: { docker: fake.docker, protectedPorts: [] },
-    });
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
-    await expect
-      .poll(() => readinessOf("real"), eventually)
-      .toMatchObject({ checking: false });
-    const org = await createOrganization("real");
-    await t.drain();
-    expect(answers).toEqual([
-      { status: 403, refusal: "destination_not_allowed" },
-    ]);
-    expect(await progressOf(org.id)).toContainEqual(refusal);
-  });
+          await owner.end(session);
+        },
+        () => fake.relay
+      );
+      const t = await serveTest(owner, {
+        providers: [...createFakeProviders(1), connection],
+        isolation: { docker: fake.docker, protectedPorts: [] },
+      });
+      const { get, createOrganization, readinessOf } = helpers(t);
+      const progressOf = async (orgId: string) =>
+        eventListSchema
+          .parse(await get(`/api/organizations/${orgId}/events`))
+          .flatMap((event) =>
+            event.type === "run.activity" &&
+            event.payload.activity.source === "runtime" &&
+            event.payload.activity.activity.type === "progress"
+              ? [event.payload.activity.activity.text]
+              : []
+          );
+      await t.request("PUT", "/api/providers/isolation", { isolated: true });
+      await expect
+        .poll(() => readinessOf("real"), eventually)
+        .toMatchObject({ checking: false });
+      const org = await createOrganization("real");
+      await t.drain();
+      expect(answers).toEqual([
+        { status: 403, refusal: "destination_not_allowed" },
+      ]);
+      expect(await progressOf(org.id)).toContainEqual(refusal);
+    },
+    serverTestMs(5)
+  );
 });

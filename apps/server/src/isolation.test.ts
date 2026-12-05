@@ -12,10 +12,15 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
 import { containerOwner, IsolationGate } from "./isolation.ts";
-import { ownedListener } from "@babojubot/process/test-cleanup";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import { insideFolder } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import {
+  eventuallyMs,
+  neverAborted,
+  workspaceFolderMs,
+} from "../test/support.ts";
 
 /**
  * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir. 제품은 그 이름으로 경로를 만든다) 안에 링크를
@@ -281,21 +286,15 @@ describe("IsolationGate", () => {
 
   it("ends a safety check still running when it closes and checks nothing afterwards", async () => {
     let asked = 0;
-    let finish!: () => void;
-    const finished = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    let called!: () => void;
-    const calledCheck = new Promise<void>((resolve) => {
-      called = resolve;
-    });
+    const finished = owner.gate();
+    const calledCheck = owner.signal();
     // 받은 중단 신호를 따르지 않고 늦게 끝나는 Docker.
     const slow: DockerEnvironment = {
       ...unresponsive,
       async checkDaemon() {
         asked++;
-        called();
-        await finished;
+        calledCheck.fire();
+        await finished.wait(neverAborted);
       },
       async probe() {
         return {
@@ -314,14 +313,14 @@ describe("IsolationGate", () => {
       hostUrl: () => "http://127.0.0.1:1",
     });
     const pending = awaitedLater(gate.readiness(verified));
-    await calledCheck;
+    await calledCheck.arrived(eventuallyMs, "the daemon check was not called");
     await gate.close();
     // 닫으면 진행 중인 확인은 결과를 기다리지 않고 끝난다.
     await expect(pending).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
     });
-    finish();
+    finished.open();
     // 닫은 관문은 새 확인을 하지 않는다.
     gate.invalidate();
     await expect(gate.readiness(verified)).resolves.toEqual({
@@ -469,20 +468,29 @@ describe.each([
     const checkedReadiness = (provider: {
       adapter: { checkReadiness(signal: AbortSignal): Promise<unknown> };
     }) =>
-      owner.acquire(
-        () => provider.adapter.checkReadiness(AbortSignal.timeout(10_000)),
-        "ends by itself",
-        "the readiness check"
+      owner.within(
+        owner.acquire(
+          () => provider.adapter.checkReadiness(neverAborted),
+          "ends by itself",
+          "the readiness check",
+          { startMs: eventuallyMs }
+        ),
+        eventuallyMs,
+        "the readiness check did not end"
       );
     async function failedRelay() {
       // 폴더는 소유자에 등록한 뒤 만들고, 그것을 쓰는 것(서버·관문·확인)을 모두 놓은 뒤에 지운다. 놓지 못한 것이 있으면 폴더를 남기고
       // 알린다. 링크 거절은 그 폴더를 쓰는 것을 모두 놓은 뒤에 끈다(끄기를 그보다 먼저 맡긴다).
-      const dataDir = await owner.make("babojubot-gate-");
+      const dataDir = await owner.within(
+        owner.make("babojubot-gate-"),
+        workspaceFolderMs,
+        "the workspace folder was not made"
+      );
       // 서버의 닫기는 듣기 전에 폴더 정리에 맡긴다.
-      const { server } = await ownedListener(
-        http.createServer((_req, res) => res.writeHead(200).end()),
+      const server = await acquireListener(
+        owner,
+        () => http.createServer((_req, res) => res.writeHead(200).end()),
         { port: 0, host: "127.0.0.1" },
-        (close) => owner.own(close, "the upstream server"),
         "the upstream server"
       );
       const provider = connection.create({
@@ -526,10 +534,10 @@ describe.each([
       // 로그인이 어디에도 없다. 격리 실행의 모델 요청이 중계 실패로 끝난다. 아래 세 단언(중계 503, 관문의 credential_relay_failed,
       // 배치 거절)은 이 로그인 없음을 본다. 링크 거절 때문에 나는 것이 아니다(거절은 옮길 로그인이 없어 바꾼 것이 없다). 서버의 닫기는
       // 듣기 전에 폴더 정리에 맡긴다(받은 연결을 먼저 끊는다).
-      const { server: relayServer } = await ownedListener(
-        http.createServer((req, res) => relay.handle(req, res)),
+      const relayServer = await acquireListener(
+        owner,
+        () => http.createServer((req, res) => relay.handle(req, res)),
         { port: 0, host: "127.0.0.1" },
-        (close) => owner.own(close, "the relay server"),
         "the relay server"
       );
       const { token } = relay.grant({

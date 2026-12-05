@@ -525,8 +525,7 @@ async function crashAndRestart(
   let readyError: Error | undefined;
   let spawnError: Error | undefined;
   // 완전한 준비 줄(또는 읽지 못한 줄)을 받으면 알린다.
-  let lineRead!: () => void;
-  const startLine = new Promise<void>((resolve) => (lineRead = resolve));
+  const startLine = owner.signal();
   child.stdout!.setEncoding("utf8");
   child.stderr!.setEncoding("utf8");
   // 준비 줄을 읽기 전부터 stdout을 끝까지 비우고, exit/error는 spawn 직후에 붙여 한 번만 오는 사건을 놓치지 않는다.
@@ -547,11 +546,11 @@ async function crashAndRestart(
           `crash server wrote an unreadable start line: ${JSON.stringify(line)}`,
           { cause: error }
         );
-        lineRead();
+        startLine.fire();
         break;
       }
       if (readyUrl) {
-        lineRead();
+        startLine.fire();
         break;
       }
     }
@@ -596,14 +595,12 @@ async function crashAndRestart(
       );
     });
   // 준비 줄은 조각나서 온다. 완전한 줄이 모이거나 프로세스가 끝나기를 기다리되 `crashReadyMs`에서 멈춘다.
-  const readyResult = await within(
-    Promise.race([
-      startLine.then(() => "line" as const),
-      exited.then(() => "exited" as const),
-    ]),
-    crashReadyMs,
-    "crash server was not ready"
-  ).catch((error: unknown) => {
+  const readyResult = await Promise.race([
+    startLine
+      .arrived(crashReadyMs, "crash server was not ready")
+      .then(() => "line" as const),
+    exited.then(() => "exited" as const),
+  ]).catch((error: unknown) => {
     throw new Error(
       `${error instanceof Error ? error.message : String(error)}: stdout=${JSON.stringify(stdout)} stderr=${JSON.stringify(stderr)}`,
       { cause: error }

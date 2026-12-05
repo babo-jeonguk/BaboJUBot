@@ -31,7 +31,7 @@ import {
 } from "./files-volume.ts";
 
 import { testFolders } from "@babojubot/process/testing";
-import { ownedListener } from "@babojubot/process/test-cleanup";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import { probeEnvironment } from "@babojubot/process/test-support";
 
 // #153: 파일 경로 격리의 사례 표(C01–C37, F1–F6)를 지금 이 파일 시스템에서 확인한다. 같은 파일이 일반 PR의 세 OS와
@@ -169,7 +169,7 @@ const shortName = (target: string) =>
   );
 
 /** 이 파일 시스템에 없는 기능. 없으면 그 사례는 적용 불가로 남긴다. */
-const lacks = await featureGaps();
+const lacks = await featureGaps(folders);
 /** 기능을 만들지 못한 이유에 따라 이 사례를 적용 불가(FAT32의 링크 등) 또는 미검증으로 남기고 건너뛴다. */
 const needs = (
   context: TestContext,
@@ -272,10 +272,10 @@ it.for([
   [{ gap: "NOT_A_LINK" }, "정션 지원을 확인하지 못함(NOT_A_LINK)"],
 ] as const)(
   "marks C34 unverified when the junction probe is %j",
-  ([result, missing], { onTestFinished }) => {
-    onTestFinished(() => {
+  ([result, missing]) => {
+    folders.own(async () => {
       vi.unstubAllEnvs();
-    });
+    }, "restoring the stubbed environment");
     const probe = () => c34ShortName("정션", result);
     expect(probe()).toEqual({ missing });
     const check = () =>
@@ -811,10 +811,10 @@ it("C17 refuses a Unix socket", async (context) => {
   // 서버를 닫은 뒤에만 폴더를 지운다(닫기가 원래 자리의 socket 파일을 지우려 해도 그 자리는 이미 비어 있다). 옮긴 파일은 조직 폴더의
   // 정리가 지운다.
   const short = await realScratch(folders, "bjs-");
-  const listening = await ownedListener(
-    createServer(),
+  const listening = await acquireListener(
+    folders,
+    () => createServer(),
     { path: path.join(short, "s") },
-    folders.own,
     "the socket file server"
   ).then(
     () => "",

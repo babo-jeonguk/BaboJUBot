@@ -11,6 +11,7 @@ import { DrizzleQueryError, sql } from "drizzle-orm";
 import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { clusterUrl, ephemeralCluster, processIdentity } from "./client.ts";
+import { emergencyStopMs } from "./embedded.ts";
 import { candidatePort } from "./ports.ts";
 import { psField } from "@babojubot/process";
 import {
@@ -23,13 +24,14 @@ import {
   embeddedStartWaitMs,
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,
+  testDatabaseStartMs,
 } from "./testing.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   awaitedLater,
+  folderMakeMs,
   killUnlessGone,
   processAlive,
-  withCleanup,
 } from "@babojubot/process/test-cleanup";
 import { attemptAll, hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import {
@@ -38,7 +40,7 @@ import {
   within,
   withinDeadline,
 } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
 
 /**
  * 붙잡을 단계(#286). 놓기 전까지 그 단계는 끝나지 않는다. `stop`은 그 폴더(`target`, 그 시험의 dataDir)의 다음 `pg_ctl stop` 호출,
@@ -130,30 +132,70 @@ vi.mock("node:fs/promises", async (original) => {
 const owner = testFolders();
 
 /**
- * 그 폴더(`target`)의 다음 그 단계를 붙잡는다. `reached`는 그 단계에 닿았을 때, `release`는 놓는다(여러 번 불러도 된다). `heldAt`은
- * 붙잡은 대상이다.
+ * 시험이 열린 시험 DB에서 트랜잭션 하나를 빌려 쥐는 정상 길(풀에서 연결 하나를 얻어 트랜잭션을 연다). DB를 여는 시한을 그대로 쓴다.
+ */
+const borrowConnectionMs = testDatabaseStartMs;
+/** 시험이 서버에 연결해 한 질의의 답을 받는 정상 길(같은 컴퓨터의 내장 Postgres). 묻기와 그 연결 닫기 확인이 각각 받는다(`askServer`). */
+const serverAskMs = 10_000;
+/** 신호 뒤 Postgres가 끝나기를 기다리는 몫(`stopPostgres`·`killPostgres`, 그 끝을 보는 `expect.poll`). */
+const postgresEndMs = 10_000;
+/** 끝을 묻는 조회가 몫 뒤에 답할 여유(`endsWithin`), 끝을 묻는 한 질의의 상한. */
+const endAnswerMs = 5_000;
+/** 신호 뒤 Postgres가 끝나 그 끝을 묻는 조회가 답하기까지(`expect.poll`로 끝을 보는 자리). */
+const postgresGoneMs = postgresEndMs + endAnswerMs;
+/**
+ * 즉시 정지에서 멈춘(SIGSTOP) 자식이 남으면 Postgres가 그 자식을 SIGKILL로 끝내기까지 기다리는 시간(postmaster.c
+ * `SIGKILL_CHILDREN_AFTER_SECS`).
+ */
+const stoppedChildKillMs = 5_000;
+/**
+ * Postgres를 켜지 않은 프로그램(짧은 node·`sleep`, 신호를 받은 프로그램)이 끝나기까지. 제품에 상한이 없는 프로세스 종료라 셀 수 없는 몫이며
+ * 시험이 정한 값이다(예전에 이 자리들이 쓰던 10 s).
+ */
+const programExitMs = 10_000;
+/**
+ * 내장 Postgres를 켠 자식이 끝나기까지: 종료 때의 즉시 정지(`stopNow`, 상한 `emergencyStopMs`)와 그 뒤 프로세스 종료(`programExitMs`),
+ * 여유(`outerMarginMs`).
+ */
+const childExitMs = emergencyStopMs + programExitMs + outerMarginMs;
+/** 자식의 출력(stdio)이 끝나기를 기다리는 정상 길(프로세스가 끝난 뒤 남은 쓰기). */
+const childOutputEndMs = outerMarginMs;
+/** `ps`로 읽은 프로세스 상태(SIGSTOP 뒤)가 바뀌기를 기다리는 정상 길. */
+const processStateMs = 10_000;
+/** 벽시계가 다음 초로 넘어가기를 기다리는 정상 길(`ps`의 시작 시각은 초 단위다). */
+const clockSecondMs = 2_000;
+
+/**
+ * 그 폴더(`target`)의 다음 그 단계를 붙잡는다. `reached`는 그 단계에 닿았을 때(시험이 `arrived`로 기다리는 신호), `release`는 놓는다
+ * (여러 번 불러도 된다. 대역은 소유자 gate가 정리 첫 단계에서 열리므로 시험이 실패해도 풀린다). `heldAt`은 붙잡은 대상이다.
  */
 function holdNext(step: "stop" | "remove", target: string) {
-  let reach!: () => void;
-  let release!: () => void;
-  const reached = new Promise<void>((resolve) => (reach = resolve));
-  const released = new Promise<void>((resolve) => (release = resolve));
+  const reached = owner.signal();
+  const released = owner.gate();
   const heldAt: string[] = [];
-  holds[step] = { target, reached: reach, released, heldAt };
+  holds[step] = {
+    target,
+    reached: reached.fire,
+    released: released.wait(neverAborted),
+    heldAt,
+  };
   owner.atClose(() => {
     holds[step] = undefined;
-    release();
   });
-  return { reached, release, heldAt };
+  return { reached, release: released.open, heldAt };
 }
 
 /**
- * 그 폴더에 남은 Postgres를 끄는 정리 단계가 폴더 하나에 받는 몫: 서버에 묻기와 그 연결 닫기(`leftoverAskMs` 둘), 즉시 정지 뒤와
+ * 그 폴더에 남은 Postgres를 끄는 정리 단계가 폴더 하나에 받는 몫: 서버에 묻기와 그 연결 닫기(`serverAskMs` 둘), 즉시 정지 뒤와
  * 강제 정지 뒤 끝 대기(`postgresEndMs` + `endAnswerMs` 둘). 대상 둘을 끄는 자리(backend와 postmaster)도 묻기 뒤 강제 정지 대기 둘로
  * 합이 같다.
  */
 const leftoverFolderMs = () =>
-  2 * leftoverAskMs + 2 * (postgresEndMs + endAnswerMs);
+  2 * serverAskMs + 2 * (postgresEndMs + endAnswerMs);
+
+/** 시험이 폴더를 만들고 그 폴더의 남은 Postgres를 끄는 일을 보고 시한으로 차례로 기다리는 합(러너 시한이 이것을 덮는다). */
+const folderAndLeftoverStopMs =
+  folderMakeMs + leftoverFolderMs() + outerMarginMs;
 
 /**
  * 그 폴더에 남는 Postgres(자식이 띄우고 정리 없이 끝난 것 등)를 끄는 일을 소유자에 맡긴다. 그 Postgres를 띄울 자식보다 먼저 맡겨,
@@ -194,50 +236,55 @@ describe("embedded Postgres lifetime", () => {
       const stop = holdNext("stop", dataDir);
       const remove = holdNext("remove", dataDir);
       // 닫기는 이 시험의 대상이다. 시험이 닫기 전에 실패해도 정리가 붙잡은 단계를 놓고 닫은 뒤에 폴더를 지운다(닫기는 소유자의 `end`로 한 번만).
-      // 연결 하나를 트랜잭션으로 빌려 둔다. 놓을 때까지 연결 닫기(pool.end)는 끝나지 않는다.
-      let giveBack!: () => void;
-      const given = new Promise<void>((resolve) => (giveBack = resolve));
-      let borrowedConnection!: () => void;
-      const connectionBorrowed = new Promise<void>(
-        (resolve) => (borrowedConnection = resolve)
-      );
-      owner.atClose(() => {
-        giveBack();
-        stop.release();
-        remove.release();
-      });
+      // 연결 하나를 트랜잭션으로 빌려 둔다. 놓을 때까지 연결 닫기(pool.end)는 끝나지 않는다. 트랜잭션도 소유자가 얻는다(그 끝을 정리가 확인한다).
+      const given = owner.gate();
+      const connectionBorrowed = owner.signal();
       expect(handle.progress()).toBe("open");
-      const borrowed = awaitedLater(
-        handle.db.transaction(async () => {
-          borrowedConnection();
-          await given;
-        })
+      const borrowed = owner.acquire(
+        () =>
+          handle.db.transaction(async () => {
+            connectionBorrowed.fire();
+            await given.wait(neverAborted);
+          }),
+        "ends by itself",
+        "the borrowing transaction",
+        { startMs: borrowConnectionMs }
       );
-      await within(connectionBorrowed, 30_000, "no connection was borrowed");
+      await connectionBorrowed.arrived(
+        borrowConnectionMs,
+        "no connection was borrowed",
+        borrowed
+      );
       const closed = awaitedLater(owner.end(handle));
       // 소유자의 `end`는 닫기를 몇 차례 뒤에 시작한다. 빌린 연결을 돌려주기 전까지 닫기는 연결 정리에 머문다.
       await expect
         .poll(() => handle.progress(), { timeout: closingSeenMs, interval: 10 })
         .toBe("closing connections");
-      giveBack();
-      await within(
+      given.open();
+      await owner.within(
         borrowed,
-        30_000,
+        borrowConnectionMs,
         "the borrowed connection was not given back"
       );
-      await within(stop.reached, 30_000, "closing did not stop Postgres");
+      await stop.reached.arrived(
+        embeddedReleaseMs(false),
+        "closing did not stop Postgres"
+      );
       expect(handle.progress()).toBe("stopping Postgres (fast)");
       expect(stop.heldAt).toEqual([dataDir]);
       stop.release();
-      await within(
-        remove.reached,
+      await remove.reached.arrived(
         embeddedReleaseMs(false),
         "closing did not remove its temporary folder"
       );
       expect(handle.progress()).toBe("removing its temporary folder");
       expect(remove.heldAt).toEqual([dataDir]);
       remove.release();
-      await within(closed, 30_000, "closing the database did not finish");
+      await within(
+        closed,
+        embeddedReleaseMs(false),
+        "closing the database did not finish"
+      );
       expect(handle.progress()).toBe("closed");
     },
     embeddedTestTimeoutMs
@@ -262,7 +309,7 @@ describe("embedded Postgres lifetime", () => {
           client.query<{ name: string; setting: string }>(
             "select name, setting from pg_settings where name in ('fsync', 'synchronous_commit', 'full_page_writes') order by name"
           ),
-        10_000,
+        serverAskMs,
         "Postgres did not tell its settings"
       );
       expect(rows).toEqual([
@@ -300,7 +347,7 @@ describe("embedded Postgres lifetime", () => {
               );
               return rows[0]!.pid;
             },
-            10_000,
+            serverAskMs,
             "the server did not tell its pid"
           ),
           "the pid the server read from its lock file"
@@ -310,7 +357,10 @@ describe("embedded Postgres lifetime", () => {
 
       process.kill(started.pid, "SIGKILL");
       await expect
-        .poll(() => stateOf(started), { timeout: 15_000, interval: 50 })
+        .poll(() => stateOf(started), {
+          timeout: postgresGoneMs,
+          interval: 50,
+        })
         .toBe("ended");
 
       await owner.end(handle);
@@ -355,7 +405,11 @@ describe("embedded Postgres lifetime", () => {
           `child ${child.pid} did not exit`
         )
       ).toEqual({ code: 0, signal: null });
-      await within(outputEnded, 10_000, "the child's output did not end");
+      await within(
+        outputEnded,
+        childOutputEndMs,
+        "the child's output did not end"
+      );
 
       // 왜 끝났는지 알 수 있어야 한다. 시스템마다 이유가 달라 Postgres가 남긴 말을 그대로 보인다.
       expect(output).toMatch(
@@ -408,16 +462,19 @@ describe("embedded Postgres lifetime", () => {
         })
       );
       const exited = awaitedLater(exitOf(child));
-      const lines = lineReader(child);
+      const lines = lineReader(child, embeddedStartWaitMs);
       const started = postgresReport(await lines.next());
       seen.postgres = started;
       await lines.next();
       if (signal) child.kill(signal);
-      await within(exited, 30_000, `child ${child.pid} did not exit`);
+      await within(exited, childExitMs, `child ${child.pid} did not exit`);
       expect(child.exitCode).toBe(code);
 
       await expect
-        .poll(() => stateOf(started), { timeout: 15_000, interval: 50 })
+        .poll(() => stateOf(started), {
+          timeout: postgresGoneMs,
+          interval: 50,
+        })
         .toBe("ended");
 
       const handle = await acquireEmbeddedDatabase(owner, {
@@ -480,7 +537,7 @@ describe("embedded Postgres lifetime", () => {
       );
       child.stdin!.on("error", () => {});
       const exited = awaitedLater(exitOf(child));
-      const lines = lineReader(child);
+      const lines = lineReader(child, embeddedStartWaitMs);
       // 자식이 연결을 쥐고 기다리는 동안이라 둘 다 돈다. 그때 신원을 잡는다.
       const stopped = identified(
         reportedPid(await lines.next(), "the backend pid the child reported")
@@ -490,11 +547,14 @@ describe("embedded Postgres lifetime", () => {
       seen.postmaster = started;
       process.kill(stopped.pid, "SIGSTOP");
       child.stdin!.write("end\n");
-      await within(exited, 30_000, `child ${child.pid} did not exit`);
+      await within(exited, childExitMs, `child ${child.pid} did not exit`);
       expect(child.exitCode).toBe(1);
 
       await expect
-        .poll(() => stateOf(started), { timeout: 20_000, interval: 50 })
+        .poll(() => stateOf(started), {
+          timeout: postgresGoneMs + stoppedChildKillMs,
+          interval: 50,
+        })
         .toBe("ended");
     },
     embeddedTestTimeoutMs
@@ -534,7 +594,11 @@ describe("embedded Postgres lifetime", () => {
         embeddedStartWaitMs + embeddedReleaseMs(false),
         `child ${child.pid} did not exit`
       );
-      await within(outputEnded, 10_000, "the child's output did not end");
+      await within(
+        outputEnded,
+        childOutputEndMs,
+        "the child's output did not end"
+      );
       const none = {
         SIGINT: 0,
         SIGTERM: 0,
@@ -643,37 +707,44 @@ describe("a Postgres left by a killed process", () => {
 
   // #288 parent 점검(번호 신원): Postgres가 이미 죽고 잠금 파일만 남은 뒤 그 번호를 무관한 프로그램이 받았으면, 정리는 그 번호로
   // 신호하지 않고 확인하지 못한 이유로 실패한다. 잠금 파일의 번호만 믿으면 남의 프로그램에 신호한다.
-  it("does not signal the pid of a lock file left behind when an unrelated program has that pid", async () => {
-    const dataDir = await acquireClusterFolder(owner);
-    const unrelated = owner.ownChild(() =>
-      spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-        stdio: "ignore",
-      })
-    );
-    // 듣는 쪽이 없는 port를 적은 남은 잠금 파일. 번호는 지금 도는 무관한 프로그램의 것이다.
-    fs.writeFileSync(
-      path.join(dataDir, "postmaster.pid"),
-      `${unrelated.pid}\n${dataDir}\n0\n${await candidatePort()}\n`
-    );
-    // 무관한 프로그램의 번호로 간 것은 조회(신호 0)까지 모두 남긴다.
-    const sentToUnrelated: Sent[] = [];
-    signals.heard = (pid, signal) => {
-      if (pid === unrelated.pid) sentToUnrelated.push([pid, signal]);
-    };
-    owner.atClose(() => {
-      signals.heard = undefined;
-    });
-    const stopping: unknown = await (async () =>
-      stopPostgres(await postgresIn(dataDir, undefined)))().then(
-      () => new Error("the cleanup passed without confirming the Postgres"),
-      (error: unknown) => error
-    );
-    // 정리 도움이 보내는 신호는 이 대역이 듣는다(같은 파일 "signals every leftover Postgres…"가 그 목록을 정확히 단언한다).
-    expect(sentToUnrelated).toEqual([]);
-    expect(stopping).toMatchObject({
-      message: expect.stringContaining("could not be confirmed"),
-    });
-  }, 60_000);
+  it(
+    "does not signal the pid of a lock file left behind when an unrelated program has that pid",
+    async () => {
+      const dataDir = await acquireClusterFolder(owner);
+      const unrelated = owner.ownChild(() =>
+        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+          stdio: "ignore",
+        })
+      );
+      // 듣는 쪽이 없는 port를 적은 남은 잠금 파일. 번호는 지금 도는 무관한 프로그램의 것이다.
+      fs.writeFileSync(
+        path.join(dataDir, "postmaster.pid"),
+        `${unrelated.pid}\n${dataDir}\n0\n${await candidatePort()}\n`
+      );
+      // 무관한 프로그램의 번호로 간 것은 조회(신호 0)까지 모두 남긴다.
+      const sentToUnrelated: Sent[] = [];
+      signals.heard = (pid, signal) => {
+        if (pid === unrelated.pid) sentToUnrelated.push([pid, signal]);
+      };
+      owner.atClose(() => {
+        signals.heard = undefined;
+      });
+      const stopping: unknown = await within(
+        (async () => stopPostgres(await postgresIn(dataDir, undefined)))(),
+        leftoverFolderMs() + outerMarginMs,
+        "the leftover Postgres did not stop"
+      ).then(
+        () => new Error("the cleanup passed without confirming the Postgres"),
+        (error: unknown) => error
+      );
+      // 정리 도움이 보내는 신호는 이 대역이 듣는다(같은 파일 "signals every leftover Postgres…"가 그 목록을 정확히 단언한다).
+      expect(sentToUnrelated).toEqual([]);
+      expect(stopping).toMatchObject({
+        message: expect.stringContaining("could not be confirmed"),
+      });
+    },
+    folderAndLeftoverStopMs + outerMarginMs
+  );
 
   // 주인이 살아 있는지는 기록한 번호가 아니라 주인이 쥔 연결로 본다(#268). 번호는 주인이 죽은 뒤 다른 프로그램에 다시 주어지거나,
   // 거두지 않은 채(좀비) 남아 "살아 있음"으로 보일 수 있다. 연결은 주인이 죽으면 OS가 닫는다. 기록한 번호의 프로그램이 돌아도
@@ -745,7 +816,11 @@ describe("a Postgres left by a killed process", () => {
     "keeps its owner connection under the socket path limit when the temporary folder has a long path",
     async () => {
       const dataDir = await acquireClusterFolder(owner);
-      const long = await owner.make(`babojubot-long-${"x".repeat(90)}-`);
+      const long = await owner.within(
+        owner.make(`babojubot-long-${"x".repeat(90)}-`),
+        folderMakeMs,
+        "the long temporary folder was not made"
+      );
       owner.own(async () => {
         vi.unstubAllEnvs();
       }, "restoring the environment");
@@ -798,7 +873,7 @@ describe("a Postgres left by a killed process", () => {
         );
         await within(
           exitOf(gone),
-          10_000,
+          programExitMs,
           "the short-lived program did not exit"
         );
         await recordOwner(dataDir, { pid: gone.pid!, persistent: true });
@@ -851,7 +926,7 @@ describe("a Postgres left by a killed process", () => {
               "select pg_backend_pid() as pid"
             )
           ),
-        10_000,
+        serverAskMs,
         "Postgres did not tell the backend of the test's connection"
       );
       // 연결이 열려 있어 그 backend는 돈다. 그때 신원을 잡는다.
@@ -866,7 +941,7 @@ describe("a Postgres left by a killed process", () => {
       // 그 Postgres를 멈추지 못하고 포기하는 것은 제품의 정지 시한(10초, 아래 실패 문구)이 정하고, 그 거절이 기다림의 끝이다.
       await vi.waitUntil(
         () => psField(backend.pid, "state", 5_000)?.startsWith("T") === true,
-        { timeout: 10_000, interval: 20 }
+        { timeout: processStateMs, interval: 20 }
       );
       await owner.end(held.child);
 
@@ -891,7 +966,11 @@ describe("a Postgres left by a killed process", () => {
     async () => {
       // 자식과 이 시험의 임시 폴더를 이 시험 소유 폴더로 둔다. 자식은 임시 cluster의 자리를 준비 줄로 알리므로, 그 줄 전에 실패해도
       // 정리가 이 폴더 안의 임시 cluster마다 켜진 Postgres를 찾아 끈다(#288 리뷰 2회차 STD-2와 같은 모양).
-      const base = await owner.make("babojubot-ephemeral-");
+      const base = await owner.within(
+        owner.make("babojubot-ephemeral-"),
+        folderMakeMs,
+        "the temporary base folder was not made"
+      );
       owner.own(async () => {
         vi.unstubAllEnvs();
       }, "restoring the environment");
@@ -959,7 +1038,7 @@ describe("a Postgres left by a killed process", () => {
       );
       await within(
         exitOf(gone),
-        10_000,
+        programExitMs,
         "the short-lived program did not exit"
       );
       await recordOwner(dataDir, { pid: gone.pid!, persistent: true });
@@ -1005,7 +1084,7 @@ describe("a Postgres left by a killed process", () => {
         expect(line).toContain("in use by a running process");
         await within(
           exits[index]!,
-          30_000,
+          programExitMs,
           `child ${children[index]!.pid} did not exit`
         );
       }
@@ -1027,55 +1106,73 @@ describe("a Postgres left by a killed process", () => {
 
   // 프로세스 종료 때의 즉시 정지는 이 프로세스가 켠 Postgres에만 보낸다. 그 Postgres가 밖에서 끝나고 잠금 파일이
   // 다른 프로세스를 가리키게 되면(pid 재사용·교체) 그 프로세스에 신호를 보내면 안 된다.
-  it("sends its exit-time stop only to the Postgres it started", async () => {
-    const dataDir = await acquireClusterFolder(owner);
-    const seen: { postgres?: Postgres } = {};
-    ownLeftoverStop(async () =>
-      stopPostgres(await postgresIn(dataDir, seen.postgres))
-    );
-    const clientModule = fileURLToPath(new URL("./client.ts", import.meta.url));
-    const script = `
+  it(
+    "sends its exit-time stop only to the Postgres it started",
+    async () => {
+      const dataDir = await acquireClusterFolder(owner);
+      const seen: { postgres?: Postgres } = {};
+      ownLeftoverStop(async () =>
+        stopPostgres(await postgresIn(dataDir, seen.postgres))
+      );
+      const clientModule = fileURLToPath(
+        new URL("./client.ts", import.meta.url)
+      );
+      const script = `
       const db = await import(${JSON.stringify(clientModule)});
       await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
       console.log("ready");
       process.stdin.once("data", () => process.exit(1));
     `;
-    const child = owner.ownChild(() =>
-      spawn(process.execPath, ["--input-type=module", "-e", script], {
-        stdio: ["pipe", "pipe", "inherit"],
-      })
-    );
-    child.stdin!.on("error", () => {});
-    // Node는 SIGQUIT를 무시하므로 기본 동작으로 끝나는 프로세스를 쓴다.
-    const unrelated = owner.ownChild(() =>
-      spawn("sleep", ["60"], { stdio: "ignore" })
-    );
-    const lines = lineReader(child);
-    await lines.next();
-    const postgres = identified(readPostmaster(dataDir));
-    seen.postgres = postgres;
-    const postmaster = postgres.pid;
-    process.kill(postmaster, "SIGKILL");
-    await expect
-      .poll(() => isAlive(postmaster), { timeout: 10_000, interval: 50 })
-      .toBe(false);
-    fs.writeFileSync(
-      path.join(dataDir, "postmaster.pid"),
-      `${unrelated.pid}\n${dataDir}\n0\n0\n`
-    );
-    const exited = exitOf(child);
-    child.stdin!.write("end\n");
-    await within(exited, 30_000, `child ${child.pid} did not exit`);
-    // 즉시 정지는 프로세스가 끝나기 전에(exit에서 동기로) 보낸다. 끝난 뒤 시험이 보낸 SIGTERM으로 끝났으면 그 전에 받은 신호가 없다.
-    const unrelatedExit = exitOf(unrelated);
-    unrelated.kill("SIGTERM");
-    expect(
-      await within(unrelatedExit, 10_000, "the unrelated program did not exit")
-    ).toEqual({
-      code: null,
-      signal: "SIGTERM",
-    });
-  }, 60_000);
+      const child = owner.ownChild(() =>
+        spawn(process.execPath, ["--input-type=module", "-e", script], {
+          stdio: ["pipe", "pipe", "inherit"],
+        })
+      );
+      child.stdin!.on("error", () => {});
+      // Node는 SIGQUIT를 무시하므로 기본 동작으로 끝나는 프로세스를 쓴다.
+      const unrelated = owner.ownChild(() =>
+        spawn("sleep", ["60"], { stdio: "ignore" })
+      );
+      const lines = lineReader(child, embeddedStartWaitMs);
+      await lines.next();
+      const postgres = identified(readPostmaster(dataDir));
+      seen.postgres = postgres;
+      const postmaster = postgres.pid;
+      process.kill(postmaster, "SIGKILL");
+      await expect
+        .poll(() => isAlive(postmaster), {
+          timeout: postgresEndMs,
+          interval: 50,
+        })
+        .toBe(false);
+      fs.writeFileSync(
+        path.join(dataDir, "postmaster.pid"),
+        `${unrelated.pid}\n${dataDir}\n0\n0\n`
+      );
+      const exited = exitOf(child);
+      child.stdin!.write("end\n");
+      await within(exited, childExitMs, `child ${child.pid} did not exit`);
+      // 즉시 정지는 프로세스가 끝나기 전에(exit에서 동기로) 보낸다. 끝난 뒤 시험이 보낸 SIGTERM으로 끝났으면 그 전에 받은 신호가 없다.
+      const unrelatedExit = exitOf(unrelated);
+      unrelated.kill("SIGTERM");
+      expect(
+        await within(
+          unrelatedExit,
+          programExitMs,
+          "the unrelated program did not exit"
+        )
+      ).toEqual({
+        code: null,
+        signal: "SIGTERM",
+      });
+    },
+    folderMakeMs +
+      embeddedStartWaitMs +
+      postgresEndMs +
+      childExitMs +
+      programExitMs +
+      outerMarginMs
+  );
 
   // 같은 pid가 다른 프로세스에 다시 쓰이면 pid만으로는 켠 Postgres와 구별할 수 없다. 프로세스 종료 때의 즉시 정지는
   // OS가 매긴 생성 신원까지 같을 때만 보낸다. pid 재사용 자체는 만들 수 없으므로 그 판단의 재료를 확인한다:
@@ -1090,7 +1187,7 @@ describe("a Postgres left by a killed process", () => {
     // ps의 시작 시각은 초 단위이므로 벽시계가 다음 초로 넘어간 뒤에 시작한다.
     const startedIn = Math.floor(Date.now() / 1000);
     await vi.waitUntil(() => Math.floor(Date.now() / 1000) > startedIn, {
-      timeout: 2_000,
+      timeout: clockSecondMs,
       interval: 20,
     });
     const second = owner.ownChild(() =>
@@ -1175,7 +1272,7 @@ describe("a Postgres left by a killed process", () => {
       );
       await within(
         exitOf(gone),
-        10_000,
+        programExitMs,
         "the short-lived program did not exit"
       );
       fs.writeFileSync(
@@ -1322,7 +1419,7 @@ async function runningPostgresIn(
           throw new Error(`the parent of backend ${pid} could not be read`);
         return identified(parent);
       },
-      leftoverAskMs,
+      serverAskMs,
       `the server on port ${port} did not answer`
     );
   } catch (error) {
@@ -1356,23 +1453,33 @@ function testConnection(url: string) {
 
 /**
  * 시험이 서버(`url`)에 `ask`로 묻는다(`testConnection`). 연결과 묻기를 합쳐 `limitMs` 안에 끝나지 않으면 `what`으로 실패하고, 성공·실패
- * 모두 그 연결을 끝내고 끝난 것을 확인한다(CODING_STANDARDS 「정리」). 상한이 거절만 하면 연결 시도나 묻기가 그대로 돌아 연결이 남는다.
+ * 모두 그 연결을 끝내고 끝난 것을 `limitMs` 안에서 확인한 뒤 두 실패를 함께 알린다(`attemptAll`, CODING_STANDARDS 「정리」). 상한이 거절만
+ * 하면 연결 시도나 묻기가 그대로 돌아 연결이 남는다. 연결은 이 안에서 끝내고 소유자에 맡기지 않는다: 남은 Postgres를 끄는 정리
+ * (`ownLeftoverStop`의 놓기, 소유자가 이미 닫힌 때)도 이것으로 묻는다.
  */
-function askServer<T>(
+async function askServer<T>(
   url: string,
   ask: (client: pg.Client) => Promise<T>,
   limitMs: number,
   what: string
 ) {
-  return withCleanup(async (defer) => {
-    const { client, close } = testConnection(url);
-    defer(() => close(limitMs, `${what}, and its connection did not close`));
-    return await within(
+  const { client, close } = testConnection(url);
+  const asked = awaitedLater(
+    within(
       client.connect().then(() => ask(client)),
       limitMs,
       what
-    );
-  });
+    )
+  );
+  await Promise.allSettled([asked]);
+  await attemptAll(
+    [
+      () => asked,
+      () => close(limitMs, `${what}, and its connection did not close`),
+    ],
+    what
+  );
+  return asked;
 }
 
 /** 이미 잡았으면 그것, 아니면 그 폴더에 남은 것(`runningPostgresIn`). */
@@ -1392,7 +1499,7 @@ describe("the line a child reports its Postgres on", () => {
         "-e",
         `const pid = ${pid}; const processIdentity = () => ${identity}; console.log(${reportPostgres});`,
       ],
-      { encoding: "utf8", timeout: 10_000 }
+      { encoding: "utf8", timeout: programExitMs }
     );
     expect(result.status, result.stderr).toBe(0);
     return result.stdout.replace(/\n$/, "");
@@ -1465,7 +1572,7 @@ it("signals every leftover Postgres even when one of them refuses its signal", a
         ]
   );
   expect(
-    await within(otherExit, 10_000, "the other program did not exit")
+    await within(otherExit, programExitMs, "the other program did not exit")
   ).toEqual({
     code: null,
     signal: "SIGKILL",
@@ -1485,13 +1592,6 @@ it("signals every leftover Postgres even when one of them refuses its signal", a
     ],
   ]);
 });
-
-/** 폴더의 서버에 묻는 상한(`runningPostgresIn`). 묻기와 그 연결 닫기 확인이 각각 받는다(`askServer`). */
-const leftoverAskMs = 10_000;
-/** 신호 뒤 Postgres가 끝나기를 기다리는 몫(`stopPostgres`·`killPostgres`). */
-const postgresEndMs = 10_000;
-/** 끝을 묻는 조회가 몫 뒤에 답할 여유(`endsWithin`). */
-const endAnswerMs = 5_000;
 
 /**
  * `target`이 `ms` 안에 끝나는지 기한의 몫(`deadline.part`)으로 기다린다. 끝났으면 true, 몫이 다 지나도록 같은 신원으로 돌면
@@ -1556,7 +1656,7 @@ type Spawned = ReturnType<typeof spawn>;
  * 자식의 stdout을 줄 단위로 나눈다. `next`는 `within`으로 정한 시한 안에서 다음 줄을 기다리고, 줄이 오기 전에 자식이 끝나면
  * 그 사실을 알린다.
  */
-function lineReader(child: Spawned, timeoutMs = 45_000) {
+function lineReader(child: Spawned, timeoutMs: number) {
   const lines = createInterface({ input: child.stdout! });
   const iterator = lines[Symbol.asyncIterator]();
   return {
@@ -1605,7 +1705,10 @@ async function holdDatabase(open: string) {
       stdio: ["ignore", "pipe", "inherit"],
     })
   );
-  return { child, line: await lineReader(child).next(embeddedStartWaitMs) };
+  return {
+    child,
+    line: await lineReader(child, embeddedStartWaitMs).next(),
+  };
 }
 
 // 쓰는 중인 연결이 끊기면(Postgres 재시작·종료) 그 일만 실패하고 프로세스는 살아 있어야 한다.
@@ -1616,42 +1719,54 @@ it(
     const database = await acquireTestDatabase(owner);
     // 준비(backend 번호 묻기, 끊기, 끊긴 것 확인)는 성공해야 한다. 끊긴 연결에서 낸 마지막 질의만 기대한 실패다.
     let lastQuery: Promise<unknown> | undefined;
-    const work = database.db.transaction(async (tx) => {
-      const { rows } = await tx.execute<{ pid: number }>(
-        sql`select pg_backend_pid() as pid`
-      );
-      await askServer(
-        database.url,
-        (client) =>
-          client.query("select pg_terminate_backend($1)", [rows[0]!.pid]),
-        10_000,
-        "Postgres did not end the backend"
-      );
-      // 끊은 backend가 끝날 때까지 기다린 뒤 같은 연결로 쓴다.
-      await expect
-        .poll(
-          () =>
-            askServer(
-              database.url,
-              async (client) => {
-                const { rowCount } = await client.query(
-                  "select 1 from pg_stat_activity where pid = $1",
-                  [rows[0]!.pid]
-                );
-                return rowCount;
-              },
-              5_000,
-              "Postgres did not tell whether the backend still runs"
-            ),
-          { timeout: 15_000, interval: 20 }
-        )
-        .toBe(0);
-      lastQuery = tx.execute(sql`select 1`);
-      await lastQuery;
-    });
-    const failure = await work.then(
-      () => new Error("the work on the cut connection did not fail"),
-      (error: unknown) => error
+    // 끊기는 일(트랜잭션)은 소유자가 얻는다: 본문이 그 거절을 받기 전에 실패해도 정리가 그 끝을 확인한 뒤에 연결을 닫는다. 상한은 그 안의
+    // 차례 기다림이다: 트랜잭션을 여는 일(`borrowConnectionMs`), 질의 답 셋(backend 번호, 끊기 묻기와 그 연결 닫기), 끊긴 것 확인,
+    // 마지막 질의·rollback의 답.
+    const cutWorkMs =
+      borrowConnectionMs + 3 * serverAskMs + postgresGoneMs + endAnswerMs;
+    const work = owner.acquire(
+      () =>
+        database.db.transaction(async (tx) => {
+          const { rows } = await tx.execute<{ pid: number }>(
+            sql`select pg_backend_pid() as pid`
+          );
+          await askServer(
+            database.url,
+            (client) =>
+              client.query("select pg_terminate_backend($1)", [rows[0]!.pid]),
+            serverAskMs,
+            "Postgres did not end the backend"
+          );
+          // 끊은 backend가 끝날 때까지 기다린 뒤 같은 연결로 쓴다.
+          await expect
+            .poll(
+              () =>
+                askServer(
+                  database.url,
+                  async (client) => {
+                    const { rowCount } = await client.query(
+                      "select 1 from pg_stat_activity where pid = $1",
+                      [rows[0]!.pid]
+                    );
+                    return rowCount;
+                  },
+                  endAnswerMs,
+                  "Postgres did not tell whether the backend still runs"
+                ),
+              { timeout: postgresGoneMs, interval: 20 }
+            )
+            .toBe(0);
+          lastQuery = tx.execute(sql`select 1`);
+          await lastQuery;
+        }),
+      "ends by itself",
+      "the work on the cut connection",
+      { startMs: cutWorkMs }
+    );
+    const failure = await owner.rejection(
+      work,
+      cutWorkMs,
+      "the work on the cut connection did not fail"
     );
     // 마지막 질의에 닿지 않았으면 준비가 실패한 것이다. 그 실패가 이 시험의 실패다.
     if (!lastQuery) throw failure;

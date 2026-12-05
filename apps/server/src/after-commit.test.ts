@@ -1,10 +1,14 @@
+import { testFolders } from "@babojubot/process/testing";
 import type { Event } from "@babojubot/contracts";
-import { fakeClock } from "../test/support.ts";
+import { fakeClock, neverAborted, ownedSpy } from "../test/support.ts";
 import type { RunCancellation } from "@babojubot/core";
 import { refused, stored, type AfterCommit } from "@babojubot/db";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { applyAfterCommit, completeStored } from "./after-commit.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+
+/** 이 파일의 시험 자원 소유자(가짜 시계 되돌리기). 시험마다 정리한다. */
+const owner = testFolders();
 
 const event = (id: number): Event => ({
   id,
@@ -21,11 +25,10 @@ const event = (id: number): Event => ({
  */
 const fakes = () => {
   const calls: string[] = [];
-  let release = () => {};
-  const resumed = new Promise<void>((resolve) => (release = resolve));
+  const resumed = owner.gate();
   return {
     calls,
-    release: () => release(),
+    release: () => resumed.open(),
     deps: {
       hub: {
         publish: (...events: Event[]) =>
@@ -37,7 +40,7 @@ const fakes = () => {
           calls.push(`cancel ${cancellation?.runIds.join(",") ?? "none"}`),
         kickOrganization: async (organizationId: string) => {
           calls.push(`resume ${organizationId}`);
-          await resumed;
+          await resumed.wait(neverAborted);
           calls.push(`resumed ${organizationId}`);
         },
         kick: (agentId: string) => calls.push(`kick ${agentId}`),
@@ -52,8 +55,9 @@ const fakes = () => {
 describe("applyAfterCommit", () => {
   it("preserves committed results and delivers events and wakes when workspace preparation fails", async () => {
     const f = fakes();
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    onTestFinished(() => errors.mockRestore());
+    const errors = ownedSpy(owner, () =>
+      vi.spyOn(console, "error").mockImplementation(() => {})
+    );
     const result = await completeStored(
       {
         ...f.deps,
@@ -73,7 +77,7 @@ describe("applyAfterCommit", () => {
     ]);
   });
   it("publishes, cancels, waits for the resumed organization, then kicks", async () => {
-    fakeClock();
+    fakeClock(owner);
     const f = fakes();
     const applied = awaitedLater(
       applyAfterCommit(f.deps, {
@@ -123,7 +127,6 @@ describe("applyAfterCommit", () => {
 });
 
 describe("applyAfterCommit when an effect fails", () => {
-  afterEach(() => vi.restoreAllMocks());
   const everything: AfterCommit = {
     events: [event(5)],
     settingsChanged: true,
@@ -160,7 +163,9 @@ describe("applyAfterCommit when an effect fails", () => {
     async (_name, failing, what) => {
       const f = fakes();
       f.release();
-      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      const errors = ownedSpy(owner, () =>
+        vi.spyOn(console, "error").mockImplementation(() => {})
+      );
       const fail = (call: string) => {
         f.calls.push(call);
         if (call === failing) throw new Error("effect failed");
@@ -197,7 +202,7 @@ describe("applyAfterCommit when an effect fails", () => {
   it("keeps going when reporting a failure fails too", async () => {
     const f = fakes();
     f.release();
-    vi.spyOn(console, "error").mockImplementation(() => {
+    ownedSpy(owner, () => vi.spyOn(console, "error")).mockImplementation(() => {
       throw new Error("log sink unavailable");
     });
     await applyAfterCommit(

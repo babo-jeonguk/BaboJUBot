@@ -1,6 +1,4 @@
 import { existsSync } from "node:fs";
-import { realpath } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { organizationDetailSchema } from "@babojubot/contracts";
 import {
@@ -21,17 +19,6 @@ import {
 
 /** 이 파일의 시험 자원(제품 폴더·DB·서버) 소유자. */
 const owner = testFolders();
-
-// 이 파일의 제품 폴더(test/product-home.ts)는 저장소 밖 임시 폴더다. 데이터 폴더 없이 뜨는 옛 입구의 서버가 쓴다(#270 PR 5c-2가 지운다).
-it("keeps the product folder of this test file outside the repository", async () => {
-  const home = process.env.BABOJUBOT_HOME;
-  expect(home).toBeDefined();
-  const relative = path.relative(
-    await realpath(tmpdir()),
-    await realpath(home!)
-  );
-  expect(relative.startsWith("..") || path.isAbsolute(relative)).toBe(false);
-});
 
 // 데이터 폴더를 넘기지 않은 서버는 제품 기본 폴더(BABOJUBOT_HOME)를 쓴다. 시험은 그 값을 이 시험 소유자의 폴더로 정해, 다른 시험과
 // 제품 폴더를 함께 쓰지 않는다. 폴더는 그 서버의 끝을 확인한 뒤에만 지운다.

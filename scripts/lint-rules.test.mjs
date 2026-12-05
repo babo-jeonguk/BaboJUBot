@@ -2893,8 +2893,8 @@ test("tests may not make a promise, wait for something else and only then wait f
   // 저장소의 도움이 Promise 타입으로 받는 인자는 어느 자리든 넘긴 것이다. 그 도움은 자기 파일에서 같은 검사를 받는다.
   assert.deepEqual(
     await idsOf(
-      `import { heldOrEnded } from "./support.ts";\ndeclare function work(): Promise<void>;\nconst held = work();\nawait heldOrEnded(work(), held, "the held work");\nawait work();\nawait held;\n`,
-      "apps/server/test/main.test.ts",
+      `import { withinOn, type Timers } from "./within-support.ts";\ndeclare function work(): Promise<void>;\ndeclare const timers: Timers;\nconst held = work();\nawait withinOn(timers, held, 10, "the held work");\nawait work();\nawait held;\n`,
+      "packages/process/src/main.test.ts",
       markRules
     ),
     []
@@ -4019,10 +4019,7 @@ const setupRules = ["tests/no-static-import-in-setup"];
 
 test("a setup file a runner config names loads repository modules only inside its hooks", async () => {
   // 러너 설정이 setupFiles로 가리키는 파일(상대 경로와 패키지 입구 모두).
-  const setupPlaces = [
-    "apps/server/test/product-home.ts",
-    "packages/process/src/launcher-setup-support.ts",
-  ];
+  const setupPlaces = ["packages/process/src/launcher-setup-support.ts"];
   const found = {
     "a workspace package": `import { folderCleanup } from "@babojubot/process/test-cleanup";\nfolderCleanup(() => undefined);\n`,
     "a relative module": `import { start } from "./support.ts";\nstart();\n`,

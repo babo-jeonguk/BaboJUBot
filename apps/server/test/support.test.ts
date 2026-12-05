@@ -11,11 +11,14 @@ import type {
 import { testRunFolder } from "@babojubot/db/testing";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import { combinedFailure } from "@babojubot/contracts";
+import { TreeStopFailure } from "@babojubot/process";
 import { createFakeProviders } from "@babojubot/runtime";
 import { describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   acquireServer,
+  acquireTreeCall,
   drivenWorkspace,
   confirmPortRefuses,
   eventuallyMs,
@@ -132,6 +135,102 @@ it("reports the failure of a server step the body left when another step failed 
       cause: second,
     }),
   ]);
+});
+
+// 안에서 트리를 돌리는 제품 호출의 거절이 트리 끝을 확인하지 못한 것(`TreeStopFailure`, `runTree`의 계약)이면, 시험이 그 거절을 기대한
+// 거절로 받았어도 정리는 끝을 확인하지 못한 것으로 실패하고 폴더를 남긴다. 받은 거절로만 치면 아직 돌 수 있는 트리 밑에서 폴더를
+// 지웠다(#270 issuecomment-7372815283). 트리가 끝난 뒤의 거절(제품의 거부)은 받으면 그대로 끝난 것이다.
+describe("a product call that runs a tree", () => {
+  const stopFailure = () =>
+    new TreeStopFailure(
+      "TREE_END_UNCONFIRMED",
+      "the supervisor ended without confirming the tree's end"
+    );
+
+  it.each([
+    [
+      "its cause",
+      new Error("the file reader could not be read", { cause: stopFailure() }),
+    ],
+    [
+      "one of the failures it joins",
+      combinedFailure(
+        [new Error("the read failed"), stopFailure()],
+        "the read and its stop failed"
+      ),
+    ],
+  ])(
+    "keeps the folder when %s says the tree's end was not confirmed",
+    async (_where, unconfirmed) => {
+      const { driven, dataDir } = await drivenWorkspace(
+        "babojubot-tree-call-",
+        {
+          kept: true,
+        }
+      );
+      const call = acquireTreeCall(
+        driven,
+        () => Promise.reject(unconfirmed),
+        "the read"
+      );
+      expect(
+        await driven.rejection(call, eventuallyMs, "the read did not fail")
+      ).toBe(unconfirmed);
+      await expect(driven.cleanup()).rejects.toMatchObject({
+        message: "the read did not confirm its end after its start failed",
+        cause: {
+          errors: [
+            unconfirmed,
+            {
+              message:
+                "the read failed without confirming the end of the tree it ran",
+            },
+          ],
+        },
+      });
+      expect(existsSync(dataDir)).toBe(true);
+    }
+  );
+
+  it("removes the folder when the failure it took came after the tree ended", async () => {
+    const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-");
+    const refused = new Error("the organization folder is not this one");
+    const call = acquireTreeCall(
+      driven,
+      () => Promise.reject(refused),
+      "the read"
+    );
+    expect(
+      await driven.rejection(call, eventuallyMs, "the read did not fail")
+    ).toBe(refused);
+    await driven.cleanup();
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it("reports a failure the test did not take, though the tree ended", async () => {
+    const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-", {
+      kept: true,
+    });
+    const refused = new Error("the organization folder is not this one");
+    const call = acquireTreeCall(
+      driven,
+      () => Promise.reject(refused),
+      "the read"
+    );
+    await expect(
+      driven.within(call, eventuallyMs, "the read did not end")
+    ).rejects.toBe(refused);
+    await expect(driven.cleanup()).rejects.toMatchObject({
+      message: "the read did not confirm its end after its start failed",
+      cause: {
+        errors: [
+          refused,
+          { message: "the read failed and the test did not take it" },
+        ],
+      },
+    });
+    expect(existsSync(dataDir)).toBe(true);
+  });
 });
 
 it(
@@ -477,6 +576,21 @@ describe("an Event stream subscription", () => {
         "the wait did not end at the abort"
       )
     ).toBe(reason);
+  });
+
+  // 상한으로 끝난 `next()`가 다음 Event 듣기를 남기면, 그 뒤에 온 Event를 끝난 기다림이 가져가 다음 `next()`가 받지 못했다(#270 PR 5c-1
+  // 외부 리뷰 3회차 대응에서 고침, 4회차 권고로 고정). 받은 것(`received`)의 순서 표시로 Event가 이 연결에 온 것을 확인한 뒤 묻는다.
+  // 상한 0의 기다림은 받은 Event가 없으면 곧바로 끝난다.
+  it("leaves an Event that came after a timed-out wait to the next wait", async () => {
+    const { subscription, peer } = await subscribed(owner);
+    expect(await subscription.next()).toEqual(event);
+    await expect(subscription.next(0)).rejects.toThrow(
+      "no Event arrived within 0 ms"
+    );
+    const later: Event = { ...event, id: 2 };
+    peer.send(JSON.stringify({ type: "event", event: later }));
+    expect((await subscription.received()).events).toEqual([event, later]);
+    expect(await subscription.next()).toEqual(later);
   });
 
   it("is closed by its owner's cleanup, which confirms the close", async () => {

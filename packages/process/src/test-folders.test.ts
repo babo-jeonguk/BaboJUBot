@@ -15,7 +15,7 @@ import {
   testFolders,
 } from "./test-folders.ts";
 import { manualClock, within } from "./test-support.ts";
-import { acquireRun, awaitedLater } from "./test-cleanup.ts";
+import { acquireRun, awaitedLater, folderMakeMs } from "./test-cleanup.ts";
 import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
 
 /** 시험이 남긴 폴더를 맡는 파일 소유자. */
@@ -91,7 +91,11 @@ vi.mock("node:fs/promises", async (original) => {
 it(
   "runs the cleanup of an owner the test drives when a test ends without calling it",
   async () => {
-    const folder = await runs.make("driven-end-");
+    const folder = await runs.within(
+      runs.make("driven-end-"),
+      folderMakeMs,
+      "the driven-end folder was not made"
+    );
     const report = path.join(folder, "report.json");
     const trace = path.join(folder, "released");
     // 실행은 상한(`drivenEndLimitMs`)과 그 뒤 끄기의 상한 합(`treeRunEndMs`) 안에서 스스로 끝난다(`runTree`).
@@ -172,7 +176,11 @@ it("makes a later call of its cleanup wait for the cleanup already running", asy
 
 it("waits for what uses the folder to finish before removing it", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const order: string[] = [];
   // 이 시험의 지우기만 본다: 앞 시험들의 정리가 남긴 기록은 그대로 둔다.
   const before = removals.length;
@@ -199,7 +207,11 @@ it("waits for what uses the folder to finish before removing it", async () => {
 
 it("keeps the folder and reports the failure when something using it does not stop", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   test.own(async () => {
     throw new Error("did not stop");
   });
@@ -211,7 +223,11 @@ it("keeps the folder and reports the failure when something using it does not st
 
 it("stops a program still running in the folder and waits until it has ended and closed its output", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   await writeFile(path.join(root, "a.txt"), "");
   const child = test.ownChild(() =>
     spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
@@ -228,7 +244,11 @@ it("stops a program still running in the folder and waits until it has ended and
 
 it("counts a program that already ended as stopped", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const child = test.ownChild(() =>
     spawn(process.execPath, ["-e", ""], { cwd: root, stdio: "pipe" })
   );
@@ -369,7 +389,11 @@ it("hands back what a synchronous start returned, releases it, and throws what a
 // 놓을 것 없이 끝나기만 하면 되는 것(제품 호출)은 `"ends by itself"`로 맡긴다: 정리는 그 끝을 확인한 뒤에만 폴더를 지운다.
 it("waits for an acquisition that ends by itself before removing the folders", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const call = Promise.withResolvers<string>();
   const order: string[] = [];
   const calling = awaitedLater(
@@ -426,7 +450,11 @@ it("refuses a late acquisition from a closed round's work even after a new round
 // 폴더는 남긴다.
 it("keeps cleaning when an end called at close throws, then fails with it and keeps the folders", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const ended: string[] = [];
   const released: string[] = [];
   test.atClose(() => {
@@ -476,7 +504,11 @@ it("removes the folders an acquisition names only after everything it owns ended
 
 it("keeps every folder, releases nothing it did not see acquired, and fails when an acquisition does not end in time", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 1, removeTimeoutMs: 10_000 });
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const gate = Promise.withResolvers<string>();
   const released: string[] = [];
   const acquiring = awaitedLater(
@@ -499,7 +531,11 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
 
 it("releases what uses the folders before removing them, and keeps the folders when a release fails", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const order: string[] = [];
   await test.acquire(
     async () => "first",
@@ -524,7 +560,11 @@ it("releases what uses the folders before removing them, and keeps the folders w
 // 시한이 지나면 그때 기다리던 단계를 밝혀 실패한다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
 it("gives each release one deadline that its stages share, and names the stage still waiting when it passes", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 50 });
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const stages: string[] = [];
   test.own(async (deadline) => {
     await deadline.within(Promise.resolve(), "the first stage");
@@ -584,10 +624,11 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   expect(existsSync(late)).toBe(true);
 });
 
-// 소유자의 상한 있는 기다림은 획득 하나를 그 자체로만 기다린다. 다른 Promise를 대신 기다리는 넷째 인수가 있으면 첫 획득만 표시한 채
-// 다른 획득의 끝을 기다릴 수 있어, 그 획득의 늦은 실패가 아무에게도 닿지 않았다(#270 PR 5c-1 외부 리뷰 2회차 STD-2-R2). 여러 획득은
-// 획득마다 기다리고 표준 조합으로 묶는다: 기다림마다 제 획득을 표시한다. 다른 신호와의 race는 `gate`·`signal`의 `arrived(…, unless)`다.
-it("marks each acquisition a race waited on, so a later failure of the one it did not take is reported", async () => {
+// 소유자의 상한 있는 기다림은 획득 하나를 그 자체로만 기다린다. 다른 Promise를 대신 기다리는 넷째 인수가 있으면 한 획득을 기다린다며
+// 다른 획득의 끝을 기다릴 수 있었다(#270 PR 5c-1 외부 리뷰 2회차 STD-2-R2). 여러 획득은 획득마다 기다리고 표준 조합으로 묶는다.
+// 기다림은 그 획득의 거절을 받았다고 치지 않으므로, race가 받지 않은 획득이 뒤에 거절해도 정리가 원인과 함께 알린다. 다른 신호와의
+// race는 `gate`·`signal`의 `arrived(…, unless)`다.
+it("waits on one acquisition at a time, and reports the later failure of the one a race did not take", async () => {
   const test = drivenTestFolders();
   const gate = Promise.withResolvers<void>();
   const failure = new Error("the second call failed");
@@ -606,7 +647,7 @@ it("marks each acquisition a race waited on, so a later failure of the one it di
     test.within(call, 50, "the call did not end")
   );
   expect(await Promise.race(waits)).toBe("first");
-  // race가 받지 않은 둘째 기다림도 제 상한으로 끝나며 제 획득을 표시한다(본문은 그 기다림을 다시 보지 않는다).
+  // race가 받지 않은 둘째 기다림도 제 상한으로 끝난다. 그 상한은 획득의 거절을 받은 것이 아니라서 뒤의 거절은 정리가 알린다.
   await expect(waits[1]).rejects.toThrow("the call did not end within 50 ms");
   // @ts-expect-error -- 소유자의 상한 있는 기다림은 다른 Promise를 대신 기다리지 않는다(넷째 인수가 없다).
   await test.within(calls[0]!, 50, "the first call did not end", calls[0]);
@@ -865,7 +906,11 @@ it("refuses to end what is not one of its acquisitions", async () => {
 
 it("confirms each acquisition in progress within its own start limit and names the one that did not end", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 10_000 });
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   // 본문은 그 획득을 제 상한으로 기다리다 포기한다. 정리도 소유자 시한(10초, 시험 시한 5초보다 긺)이 아니라 그 획득의 시한에서 포기한다.
   const stuck = test.acquire(
     () => new Promise<never>(() => {}),
@@ -1120,7 +1165,11 @@ it(
 
 it("runs a release after the end only once every release confirmed its end, latest first, before removing the folders", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const order: string[] = [];
   await test.acquire(async () => "the first database", {
     whenEnded: async (name) => {
@@ -1151,7 +1200,11 @@ it("runs a release after the end only once every release confirmed its end, late
 
 it("keeps what a release after the end would remove, and the folders, when a release did not confirm its end", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const dropped: string[] = [];
   await test.acquire(async () => "the database", {
     whenEnded: async (name) => {
@@ -1173,7 +1226,11 @@ it("keeps what a release after the end would remove, and the folders, when a rel
 
 it("tries every release after the end and the folder removals even when one fails, and reports each failure", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const dropped: string[] = [];
   const failure = new Error("the database was not dropped");
   await test.acquire(async () => "the first database", {
@@ -1243,7 +1300,11 @@ it("refuses to end early a release that waits for everything to end", async () =
 
 it("confirms the end of a failed start another way, then cleans up as usual", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const failure = new Error("the cluster did not start");
   const judged: unknown[] = [];
   await expect(
@@ -1267,7 +1328,11 @@ it("confirms the end of a failed start another way, then cleans up as usual", as
 // 못하면 정리가 실패하고 폴더를 남긴다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
 it("still judges the end of a failed start the test took as expected, and keeps the folders when it is not confirmed", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const failure = new Error("the cluster did not start");
   const unconfirmed = new Error("Postgres may still run in the folder");
   expect(
@@ -1296,7 +1361,11 @@ it("still judges the end of a failed start the test took as expected, and keeps 
 
 it("keeps the folders and reports both failures when the end of a failed start is not confirmed", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const failure = new Error("the cluster did not start");
   const unconfirmed = new Error("Postgres may still run in the folder");
   const dropped: string[] = [];
@@ -1478,7 +1547,11 @@ it("reports a release that fails after its deadline, even when it has a judgemen
 
 it("takes a failed release as ended when its end is confirmed another way, while the test still receives the failure", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const failure = new Error("injected: the owner connection did not close");
   const judged: unknown[] = [];
   const dropped: string[] = [];
@@ -1508,7 +1581,11 @@ it("takes a failed release as ended when its end is confirmed another way, while
 
 it("keeps the folders and reports both failures when the end of a failed release is not confirmed", async () => {
   const test = drivenTestFolders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const failure = new Error("injected: the owner connection did not close");
   const unconfirmed = new Error("the owner connection still answers");
   await test.acquire(
