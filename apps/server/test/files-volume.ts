@@ -12,9 +12,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { pinnedReaderFile } from "../src/workspace.ts";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { removeFolderWithin } from "@babojubot/process/test-cleanup";
-import type { testFolders } from "@babojubot/process/testing";
+import {
+  removeFolderWithin,
+  withCleanup,
+} from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 import { workspaceFolderMs } from "./support.ts";
 
 /**
@@ -115,68 +117,73 @@ export function junctionSeen(
   return result.isSymbolicLink() ? "" : "NOT_A_LINK";
 }
 let gaps: Promise<FeatureGaps> | undefined;
-export const featureGaps = (folders: Folders) =>
+export const featureGaps = () =>
   (gaps ??= (async () => {
-    // 이 탐지가 정션을 만들었는데 운영체제가 보지 못한다고 쟀는가(`junctionSeen`의 INVISIBLE). 탐지 폴더의 놓기가 읽는다.
-    let junctionInvisible = false;
-    // 탐지 폴더는 소유자(시험 파일의 폴더 정리)가 얻고 놓을 때 지운다. 하나만 예외다: 이 탐지가 정션을 만들었는데 보이지 않는다고 잰
-    // 폴더(SMB 공유)는 그 정션을 클라이언트가 지울 수 없어(rmdir ENOTEMPTY) 볼륨의 주인에게 넘긴다. CI의 볼륨 정리
-    // (`scripts/files/cleanup-windows.ps1`, always)가 공유를 해제하고 디스크 이미지를 떼며 함께 없앤다. 그 밖의 지우기 실패는 정리의
-    // 실패다(main은 모든 지우기 실패를 경고로 넘겼다).
-    const made = await folders.within(
-      folders.acquire(
-        () => mkdtemp(path.join(filesBase(), "bjc-probe-")),
-        async (folder, deadline) => {
-          if (junctionInvisible) return;
-          await deadline.within(
-            removeFolder(folder, removeRetries),
-            `removing the feature probe folder ${folder}`
-          );
-        },
-        "the feature probe folder"
-      ),
-      workspaceFolderMs,
-      "the feature probe folder was not made"
-    );
-    const probe = await realpath(made);
-    const attempt = async (work: () => Promise<unknown>) => {
-      try {
-        await work();
-        return "";
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code ?? String(error);
-      }
-    };
-    await writeFile(path.join(probe, "file"), "x");
-    await mkdir(path.join(probe, "folder"));
-    const symlinkGap = await attempt(async () => {
-      await symlink("file", path.join(probe, "link"), "file");
-      await symlink("folder", path.join(probe, "folder-link"), "dir");
+    // 탐지는 모듈을 읽는 때(수집 시점) 한 번 돈다. 시험마다 도는 소유자와 수명이 맞지 않아 탐지가 자기 소유자를 갖고, 몸이 끝나면(성공이든
+    // 실패든) 그 정리를 직접 부른다(`withCleanup`: 몸의 실패와 정리의 실패를 함께 알린다). 러너 hook은 시험 밖에서 부를 수 없어, 정리를
+    // 받기만 하는 hook을 넘긴다(러너 hook이 아니라 다시 열지도 않는다).
+    let cleanup!: () => Promise<void>;
+    const probeFolders = testFolders((run) => {
+      cleanup = run;
+    }, removeRetries);
+    return withCleanup(async (defer) => {
+      defer(() => cleanup());
+      // 이 탐지가 정션을 만들었는데 운영체제가 보지 못한다고 쟀는가(`junctionSeen`의 INVISIBLE). 탐지 폴더의 지우기 목록이 읽는다.
+      let junctionInvisible = false;
+      // 탐지 폴더는 소유자가 얻고, 쓰는 것이 모두 끝난 것을 확인한 뒤 폴더 단계에서 지운다(앞 단계의 실패가 있으면 남긴다). 하나만
+      // 예외다: 이 탐지가 정션을 만들었는데 보이지 않는다고 잰 폴더(SMB 공유)는 그 정션을 클라이언트가 지울 수 없어(rmdir ENOTEMPTY)
+      // 지우기 목록에서 빼고 볼륨의 주인에게 넘긴다. CI의 볼륨 정리(`scripts/files/cleanup-windows.ps1`, always)가 공유를 해제하고 디스크
+      // 이미지를 떼며 함께 없앤다. 그 밖의 지우기 실패는 정리의 실패다(main은 모든 지우기 실패를 경고로 넘겼다).
+      const made = await probeFolders.within(
+        probeFolders.acquire(
+          () => mkdtemp(path.join(filesBase(), "bjc-probe-")),
+          { removeFolders: (folder) => (junctionInvisible ? [] : [folder]) },
+          "the feature probe folder",
+          { startMs: workspaceFolderMs }
+        ),
+        workspaceFolderMs,
+        "the feature probe folder was not made"
+      );
+      const probe = await realpath(made);
+      const attempt = async (work: () => Promise<unknown>) => {
+        try {
+          await work();
+          return "";
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code ?? String(error);
+        }
+      };
+      await writeFile(path.join(probe, "file"), "x");
+      await mkdir(path.join(probe, "folder"));
+      const symlinkGap = await attempt(async () => {
+        await symlink("file", path.join(probe, "link"), "file");
+        await symlink("folder", path.join(probe, "folder-link"), "dir");
+      });
+      const hardLinkGap = await attempt(() =>
+        link(path.join(probe, "file"), path.join(probe, "hard"))
+      );
+      // SMB 공유에 만든 정션은 만들어져도 운영체제가 보지 못한다(lstat ENOENT). 보이는 정션만 있다고 본다.
+      const junctionGap = windows
+        ? (await attempt(() =>
+            symlink(
+              path.join(probe, "folder"),
+              path.join(probe, "junction"),
+              "junction"
+            )
+          )) ||
+          junctionSeen(
+            await lstat(path.join(probe, "junction")).catch(
+              (error: NodeJS.ErrnoException) => error
+            )
+          )
+        : "not Windows";
+      junctionInvisible = junctionGap === "INVISIBLE";
+      return {
+        symlink: symlinkGap,
+        hardLink: hardLinkGap,
+        junction: junctionGap,
+      };
     });
-    const hardLinkGap = await attempt(() =>
-      link(path.join(probe, "file"), path.join(probe, "hard"))
-    );
-    // SMB 공유에 만든 정션은 만들어져도 운영체제가 보지 못한다(lstat ENOENT). 보이는 정션만 있다고 본다.
-    const junctionGap = windows
-      ? (await attempt(() =>
-          symlink(
-            path.join(probe, "folder"),
-            path.join(probe, "junction"),
-            "junction"
-          )
-        )) ||
-        junctionSeen(
-          await lstat(path.join(probe, "junction")).catch(
-            (error: NodeJS.ErrnoException) => error
-          )
-        )
-      : "not Windows";
-    junctionInvisible = junctionGap === "INVISIBLE";
-    return {
-      symlink: symlinkGap,
-      hardLink: hardLinkGap,
-      junction: junctionGap,
-    };
   })());
 
 export const windows = process.platform === "win32";

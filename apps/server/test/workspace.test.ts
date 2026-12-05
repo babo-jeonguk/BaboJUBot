@@ -57,7 +57,7 @@ const folders = testFolders(afterEach, removeRetries);
 
 // 링크를 만들 수 없는 파일 시스템(FAT32)에서는 링크가 필요한 시험을 건너뛴다. 그 볼륨의 링크 없는 경계 사례는
 // workspace-cases.test.ts가 같은 볼륨에서 돌고, 링크 사례는 적용 불가로 결과표에 남는다.
-const lacks = await featureGaps(folders);
+const lacks = await featureGaps();
 const withLinks = it.skipIf(lacks.symlink !== "");
 const withHardLinks = it.skipIf(lacks.hardLink !== "");
 const org = "organization-one";

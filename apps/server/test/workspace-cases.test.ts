@@ -15,7 +15,15 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { hasErrorCode, type ArtifactFileRead } from "@babojubot/contracts";
-import { afterEach, beforeAll, expect, it, vi, type TestContext } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  expect,
+  it,
+  vi,
+  type TestContext,
+} from "vitest";
 import { readerExit, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
 import {
@@ -180,7 +188,7 @@ const shortName = (target: string) =>
   );
 
 /** 이 파일 시스템에 없는 기능. 없으면 그 사례는 적용 불가로 남긴다. */
-const lacks = await featureGaps(folders);
+const lacks = await featureGaps();
 /** 기능을 만들지 못한 이유에 따라 이 사례를 적용 불가(FAT32의 링크 등) 또는 미검증으로 남기고 건너뛴다. */
 const needs = (
   context: TestContext,
@@ -309,8 +317,13 @@ const can = {
   /** NFC로 만든 이름을 NFD로 열 수 있는가. */
   normalizationInsensitive: false,
 };
+/**
+ * 파일 단위 폴더 정리: 파일을 시작할 때(`beforeAll`) 만드는 이름 탐지 폴더만 맡는다. 시험마다의 정리(`folders`)는 그 폴더를 만든 때와
+ * 수명이 맞지 않는다. vitest는 `beforeAll`이 실패해도 `afterAll`을 부르므로 탐지가 중간에 실패해도 정리가 돈다.
+ */
+const fileFolders = testFolders(afterAll, removeRetries);
 beforeAll(async () => {
-  const probe = await realScratch(folders, "bjc-probe-");
+  const probe = await realScratch(fileFolders, "bjc-probe-");
   await writeFile(path.join(probe, "file"), "x");
   can.caseSensitive = !(await stat(path.join(probe, "FILE")).then(
     () => true,

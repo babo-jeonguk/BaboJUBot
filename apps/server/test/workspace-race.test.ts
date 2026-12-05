@@ -18,7 +18,7 @@ import { acquireTreeCall, pinnedReadMs } from "./support.ts";
 const folders = testFolders(afterEach, removeRetries);
 
 // 링크로 바꿔치는 시험은 링크를 만들 수 없는 파일 시스템(FAT32)에서 건너뛴다. 폴더째 옮겨 바꾸는 시험은 그대로 돈다.
-const lacks = await featureGaps(folders);
+const lacks = await featureGaps();
 const withLinks = it.skipIf(lacks.symlink !== "");
 async function organizations() {
   const root = await realScratch(folders, "babojubot-race-");
