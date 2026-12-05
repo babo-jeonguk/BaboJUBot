@@ -247,7 +247,8 @@ export function ownedClosable<T extends Closable>(
 
 /**
  * `ownedClosable`과 같은 소유(만든 직후 `own`에 맡기고 정리가 끊은 뒤 닫힘을 상한 안에서 확인)를 하고, 맡는 순간부터 들은 닫힘(`closed`,
- * 거절하지 않음)을 돌려준다. 그 닫힘을 시험이 기다려야 하는 도움이 쓴다(`ownedConnect`, `@babojubot/process/testing`).
+ * 거절하지 않음)을 돌려준다. 만든 뒤에 맡기는 옛 모양이라 새 코드는 등록한 뒤 만드는 `acquireClosable`을 쓴다(CONNECT를 태울 연결도
+ * 그것으로 얻는다, `ownedConnect`).
  */
 export function ownClosable(
   own: (step: () => Promise<void>) => void,
@@ -264,8 +265,7 @@ export function ownClosable(
 
 /**
  * 자원을 끊고(`destroy`) 그 닫힘(`closed`, 자원을 얻은 순간부터 들은 것)을 상한 안에서 확인한다. 닫히지 않으면 `what`과 상한으로
- * 실패한다. `ownedClosable`의 정리다. CONNECT 터널처럼 나중에 생기는 소켓도 따로 맡지 않는다: 그 요청을 태울 연결을 먼저 만들어
- * 맡기고 요청은 그 위에 태운다(`ownedConnect`, `@babojubot/process/testing`). 터널은 그 연결 그 자체다.
+ * 실패한다. `ownedClosable`·`ownClosable`의 정리다.
  */
 async function endClosable(
   resource: { destroy(): unknown },

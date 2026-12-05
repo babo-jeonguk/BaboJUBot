@@ -10,6 +10,7 @@ import {
   type RunRequest,
   combinedFailure,
   failureCode,
+  hasErrorCode,
   isDisconnect,
 } from "@babojubot/contracts";
 import {
@@ -245,11 +246,16 @@ async function connectOver(
 }
 
 /**
- * 연결·HTTP 파서가 낸 오류인가: Node의 시스템 오류와 파서 오류는 `code`를 단다. 시험 장치의 실패(닫힌 소유자가 연결을 만들지 않음, 답의
- * 상한)는 코드가 없어 중계의 답으로 바꾸지 않는다.
+ * 중계가 답 전에 연결을 받지 않거나 끊어 난 오류인가(파일 소켓이 없음·거부, 상대가 끊음). 이것만 중계의 답(원인 코드)이다. 시험 장치의
+ * 실패(닫힌 소유자가 연결을 만들지 않음, 답의 상한)와 그 밖의 오류는 답으로 바꾸지 않고 다시 던진다.
  */
-const fromConnection = (error: unknown) =>
-  typeof (error as { code?: unknown } | null)?.code === "string";
+const fromConnection = hasErrorCode(
+  "ENOENT",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ECONNABORTED",
+  "EPIPE"
+);
 
 /** 중계가 한 요청에 답한 것. 답 머리를 받았으면 상태(CONNECT는 거부 이유 머리도), 받기 전에 끝났으면 그 오류의 원인 코드다. */
 type RelayAnswer =
