@@ -320,28 +320,18 @@ describe("running runs", () => {
           input: { title: "긴 작업", assigneeAgentId: worker.id },
         })
       );
-      const stream = await t.subscribe({
-        kind: "organization",
-        organizationId: org.id,
-      });
-      const leadRunFinished = async () => {
-        // 작업자는 멈춰 있으므로 끝나는 실행 시도는 Lead의 것뿐이다.
-        // Lead 답장 실행 시도 하나가 남기는 Event: 사용자 message.created·run.started·run.activity 셋(맥락·진행·도구)·
-        // 답장 message.created·run.finished = 최대 7. 이 실행은 모두 51번(처음 1 + 반복 50)이다.
-        while ((await stream.next()).type !== "run.finished") {
-          /* 완료 barrier */
-        }
-      };
+      // Lead 실행 시도 하나의 끝은 그 촉진의 처리 끝으로 본다(`kickHandled`: 요청 뒤에 부르면 그 요청이 시작한 실행 시도의 끝까지
+      // 기다린다). 작업자는 멈춰 있으므로 drain은 쓰지 않는다. Lead 실행 시도는 모두 51번(처음 1 + 반복 50)이다.
       await say(org.id, "긴 작업을 맡겨 주세요");
       await gate.arrived(eventuallyMs, "the held run did not reach its hold");
-      await leadRunFinished();
+      await t.kickHandled(org.lead.id);
       const [held] = await runsOf(org.id, worker.id);
-      // 그 뒤 Lead 실행 시도 50개로 최근 목록에서 작업자의 실행 시도를 밀어낸다.
+      // 그 뒤 Lead 실행 시도 50개로 최근 목록에서 작업자의 실행 시도를 밀어낸다. 실행 시도마다 앞의 것이 끝난 뒤에 보내야 하나로
+      // 합쳐지지 않는다.
       for (let i = 0; i < 50; i++) {
         await say(org.id, `메시지 ${i}`);
-        await leadRunFinished();
+        await t.kickHandled(org.lead.id);
       }
-      stream.close();
       expect((await runsOf(org.id)).map((r) => r.id)).not.toContain(held!.id);
 
       expect(
@@ -356,7 +346,7 @@ describe("running runs", () => {
         }),
       ]);
     },
-    serverTestMs(researchingSteps + 51 * 7 + 51 + 5)
+    serverTestMs(researchingSteps + 4 + 50 * 2 + 2)
   );
 });
 

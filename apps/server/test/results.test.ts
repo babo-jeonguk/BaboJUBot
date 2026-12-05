@@ -635,18 +635,23 @@ describe("result submission and final completion", () => {
         approvalPolicy: {},
       };
       const id = pending!.id;
-      for (const name of orgToolNames) {
-        const { method } = orgTools[name];
-        const path = orgTools[name].path.replace(/:\w+/g, id);
-        const res = await t.tool(
-          token,
-          method,
-          path,
-          requestBody(method, attempt)
-        );
-        expect(res.status, name).not.toBe(500);
-      }
-      for (const path of [
+      // 아래 두 확인 묶음은 도구마다·경로마다 서로 독립이다(차례는 시험의 주제가 아니다). 묶음마다 소유한 요청을 함께 보내고 한 단계로
+      // 기다리며, 답마다 도구 이름이나 메서드·경로를 붙여 비교한다.
+      const toolAnswers = await Promise.all(
+        orgToolNames.map(async (name) => {
+          const { method } = orgTools[name];
+          const path = orgTools[name].path.replace(/:\w+/g, id);
+          const res = await t.tool(
+            token,
+            method,
+            path,
+            requestBody(method, attempt)
+          );
+          return { name, status: res.status };
+        })
+      );
+      expect(toolAnswers.filter(({ status }) => status === 500)).toEqual([]);
+      const routes = [
         `/results/${id}/decision`,
         `/results/${id}/complete`,
         "/organization",
@@ -654,9 +659,19 @@ describe("result submission and final completion", () => {
         "/complete",
         "/approval-policy",
         "/approvals/decision",
-      ])
-        for (const method of ["POST", "PATCH", "PUT"])
-          expect((await t.tool(token, method, path, attempt)).status).toBe(404);
+      ].flatMap((path) =>
+        ["POST", "PATCH", "PUT"].map((method) => ({ method, path }))
+      );
+      const routeAnswers = await Promise.all(
+        routes.map(async ({ method, path }) => [
+          method,
+          path,
+          (await t.tool(token, method, path, attempt)).status,
+        ])
+      );
+      expect(routeAnswers).toEqual(
+        routes.map(({ method, path }) => [method, path, 404])
+      );
       gate.open();
       await t.drain();
       expect((await organization(org.id)).stage).toBe("result_review");
@@ -679,7 +694,7 @@ describe("result submission and final completion", () => {
       );
       expect(await submissions(org.id)).toHaveLength(1);
     },
-    serverTestMs(79)
+    serverTestMs(28)
   );
 
   it(
@@ -692,7 +707,12 @@ describe("result submission and final completion", () => {
       const control = (orgId: string, command: OrganizationCommand) =>
         t.request("POST", `/api/organizations/${orgId}/${command}`, {});
 
-      const changing = await submitted(agents, "멈춘 채 수정 요청");
+      // 세 조직을 결과 검토까지 준비하는 일은 서로 독립이라(차례는 시험의 주제가 아니다) 함께 기다린다.
+      const [changing, completing, stopped] = await Promise.all([
+        submitted(agents, "멈춘 채 수정 요청"),
+        submitted(agents, "멈춘 채 최종 완료"),
+        submitted(agents, "중단 뒤 결정"),
+      ]);
       await control(changing.id, "pause");
       const changed = await decide(changing.id, changing.submissionId, {
         decision: "request_changes",
@@ -714,7 +734,6 @@ describe("result submission and final completion", () => {
       await t.drain();
       expect(changesRequested(agents.of(changing.lead.id))).toHaveLength(1);
 
-      const completing = await submitted(agents, "멈춘 채 최종 완료");
       await control(completing.id, "pause");
       expect(
         (
@@ -734,7 +753,6 @@ describe("result submission and final completion", () => {
         expect(res.body).toEqual({ error: { code: "organization_closed" } });
       }
 
-      const stopped = await submitted(agents, "중단 뒤 결정");
       await control(stopped.id, "stop");
       const refused = await decide(stopped.id, stopped.submissionId, {
         decision: "complete",
@@ -752,7 +770,8 @@ describe("result submission and final completion", () => {
         )
       ).toEqual([]);
     },
-    serverTestMs(53)
+    // 준비 셋은 함께 기다리므로 `submitted` 하나(researching 6 + 7)로 센다.
+    serverTestMs(13 + 14)
   );
 
   it(

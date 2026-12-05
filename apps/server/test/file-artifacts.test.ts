@@ -165,7 +165,8 @@ it(
     );
     await mkdir(path.join(workspace.cwd, "directory"));
     // #124: 거부 응답만 보고 에이전트가 원인을 가른다. 이유마다 코드가 다르고 고칠 방법을 담은 문장이 붙는다.
-    for (const [invalid, code] of [
+    // 거부는 서로 독립이라(어느 것도 상태를 바꾸지 않는다) 소유한 요청을 함께 보내고 한 단계로 기다린다. 답마다 경로를 붙여 비교한다.
+    const refusals = [
       // 작업 폴더(shared)에서 세 칸 올라가면 데이터 폴더의 outside.txt다.
       ["../../../outside.txt", "path_outside_folder"],
       // 작업 폴더 밖은 거기 무엇이 있든 같은 응답이다(PR #131 리뷰 S1).
@@ -176,15 +177,25 @@ it(
       ["shared/보고서.md", "file_not_found"],
       ["link.txt", "path_outside_folder"],
       ["directory", "not_regular_file"],
-    ] as const) {
-      const result = await t.tool(request.access.token, "POST", "/artifacts", {
-        ...input,
-        path: invalid,
-      });
-      expect(result.status, invalid).toBe(422);
-      expect(result.body.error.code, invalid).toBe(code);
-      expect(result.body.error.message, invalid).toEqual(expect.any(String));
-    }
+    ] as const;
+    const refused = await Promise.all(
+      refusals.map(async ([invalid]) => {
+        const result = await t.tool(
+          request.access.token,
+          "POST",
+          "/artifacts",
+          { ...input, path: invalid }
+        );
+        return [invalid, result.status, result.body.error];
+      })
+    );
+    expect(refused).toEqual(
+      refusals.map(([invalid, code]) => [
+        invalid,
+        422,
+        { code, message: expect.any(String) },
+      ])
+    );
     // MCP도 같은 거부를 같은 모양으로 돌려준다.
     const refusedMcp = await t.request(
       "POST",
@@ -307,7 +318,8 @@ it(
       true
     );
   },
-  serverTestMs(researchingSteps + 33) + serverStopMs + serveTestMs
+  // 거부 여덟은 함께 기다리는 한 단계다.
+  serverTestMs(researchingSteps + 26) + serverStopMs + serveTestMs
 );
 
 it(

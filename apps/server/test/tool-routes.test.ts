@@ -79,19 +79,6 @@ const successStatus: Record<OrgToolName, 200 | 201> = {
 /** 계약 밖의 호출 키(200자 초과). 쓰기 도구는 이 키를 무엇보다 먼저 보고 효과 없이 거절한다. */
 const badKey = "k".repeat(201);
 const methods = ["GET", "POST", "PUT", "PATCH", "DELETE"];
-/** 경로마다 목록에 없는 메서드로 한 번씩 불러 보는 요청 수(경로마다 `methods` 중 그 경로가 받는 메서드를 뺀 수). */
-const undeclaredRouteChecks = (() => {
-  const served = new Map<string, string[]>();
-  for (const tool of orgToolNames) {
-    const path = orgTools[tool].path;
-    served.set(path, [...(served.get(path) ?? []), orgTools[tool].method]);
-  }
-  return [...served.values()].reduce(
-    (total, servedMethods) =>
-      total + methods.length - new Set(servedMethods).size,
-    0
-  );
-})();
 
 it(
   "serves each organization tool at its method and path, and nothing else there",
@@ -283,16 +270,27 @@ it(
         orgTools[tool].method,
       ]);
     }
-    for (const [path, served] of declared)
-      for (const method of methods.filter((m) => !served.includes(m))) {
+    // 확인끼리는 서로 독립이라(어느 것도 상태를 바꾸지 않는다) 소유한 요청을 함께 보내고 한 단계로 기다린다. 답마다 메서드·경로를 붙여
+    // 비교하므로 어긋난 답은 그 메서드·경로로 드러난다.
+    const undeclared = [...declared].flatMap(([path, served]) =>
+      methods
+        .filter((method) => !served.includes(method))
+        .map((method) => ({ method, path }))
+    );
+    const answers = await Promise.all(
+      undeclared.map(async ({ method, path }) => {
         const res = await send(method, path, method === "GET" ? undefined : {});
-        expect([method, path, res.status, res.body]).toEqual([
-          method,
-          path,
-          404,
-          { error: { code: "not_found" } },
-        ]);
-      }
+        return [method, path, res.status, res.body];
+      })
+    );
+    expect(answers).toEqual(
+      undeclared.map(({ method, path }) => [
+        method,
+        path,
+        404,
+        { error: { code: "not_found" } },
+      ])
+    );
 
     agents.queue(org.lead.id, idle, idle, idle);
     gate.open();
@@ -307,5 +305,6 @@ it(
     );
     expect(handled).toEqual(called);
   },
-  serverTestMs(43 + undeclaredRouteChecks)
+  // 목록 밖 메서드 확인은 함께 기다리는 한 단계다.
+  serverTestMs(43 + 1)
 );
