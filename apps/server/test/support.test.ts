@@ -24,6 +24,7 @@ import {
   eventuallyMs,
   openEventStream,
   ownedStep,
+  pinnedReadMs,
   serveTest,
   serveTestMs,
   servedReleaseMs,
@@ -141,6 +142,22 @@ it("reports the failure of a server step the body left when another step failed 
 // 거절로 받았어도 정리는 끝을 확인하지 못한 것으로 실패하고 폴더를 남긴다. 받은 거절로만 치면 아직 돌 수 있는 트리 밑에서 폴더를
 // 지웠다(#270 issuecomment-7372815283). 트리가 끝난 뒤의 거절(제품의 거부)은 받으면 그대로 끝난 것이다.
 describe("a product call that runs a tree", () => {
+  // 본문이 읽기를 기다리는 이름 값(`pinnedReadMs`)이 정리가 그 끝을 확인하는 시한이다. 소유자 기본값(10초)으로 확인하면 본문이 먼저 실패한
+  // 길에서 정상 길의 읽기(제품 상한 30초 + 서버 작업 하나)를 끝나지 않았다고 알린다(#270 PR 5c-2 외부 리뷰 1회차 STD-4).
+  it("confirms the call's end within the named limit the test waits with", async () => {
+    const { driven } = await drivenWorkspace("babojubot-tree-call-");
+    const call = acquireTreeCall(
+      driven,
+      async () => "read",
+      "the read",
+      pinnedReadMs
+    );
+    expect(
+      await driven.within(call, pinnedReadMs, "the read did not end")
+    ).toBe("read");
+    await driven.cleanup();
+  });
+
   const stopFailure = () =>
     new TreeStopFailure(
       "TREE_END_UNCONFIRMED",
@@ -171,7 +188,8 @@ describe("a product call that runs a tree", () => {
       const call = acquireTreeCall(
         driven,
         () => Promise.reject(unconfirmed),
-        "the read"
+        "the read",
+        eventuallyMs
       );
       expect(
         await driven.rejection(call, eventuallyMs, "the read did not fail")
@@ -198,7 +216,8 @@ describe("a product call that runs a tree", () => {
     const call = acquireTreeCall(
       driven,
       () => Promise.reject(refused),
-      "the read"
+      "the read",
+      eventuallyMs
     );
     expect(
       await driven.rejection(call, eventuallyMs, "the read did not fail")
@@ -215,7 +234,8 @@ describe("a product call that runs a tree", () => {
     const call = acquireTreeCall(
       driven,
       () => Promise.reject(refused),
-      "the read"
+      "the read",
+      eventuallyMs
     );
     await expect(
       driven.within(call, eventuallyMs, "the read did not end")

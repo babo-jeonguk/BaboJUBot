@@ -13,13 +13,9 @@ import { keepAppending } from "./appending-writer.ts";
 import { featureGaps, filesBase, removeRetries } from "./files-volume.ts";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  pinnedReadLimitMs,
-  WorkspaceIdentityError,
-  Workspaces,
-} from "../src/workspace.ts";
+import { WorkspaceIdentityError, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
-import { acquireTreeCall, eventuallyMs, workspaceFolderMs } from "./support.ts";
+import { acquireTreeCall, pinnedReadMs, workspaceFolderMs } from "./support.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
 
@@ -88,17 +84,19 @@ const read = (root: string, relative: string) =>
   acquireTreeCall(
     folders,
     () => new Workspaces(root, unused("db")).readArtifact(org, relative),
-    "a read of the data folder"
+    "a read of the data folder",
+    pinnedReadMs
   );
 /**
  * 읽기가 기대한 대로 거절하기를 소유자의 `rejection`으로 받는다(받은 거절은 정리가 다시 알리지 않는다). 기대한 길은 읽는 프로세스가 제품
- * 상한(`pinnedReadLimitMs`) 안에 끝나 서버가 거절하는 것이고, 그 끝을 받아 거절하기까지의 몫(서버 작업 하나, `eventuallyMs`)을 더한다.
+ * 상한(`pinnedReadLimitMs`) 안에 끝나 서버가 거절하는 것이고, 그 끝을 받아 거절하기까지의 몫(서버 작업 하나, `eventuallyMs`)을 더한다
+ * (`pinnedReadMs`, 읽기 획득의 끝 확인 시한과 같은 이름).
  * 실제 읽는 프로세스가 상한에 닿는 길은 기대한 거절이 아니라 시험이 그 문구로 실패하고, 끝나지 않은 트리는 정리가 확인한다.
  */
 const refusedRead = (root: string, relative: string) =>
   folders.rejection(
     read(root, relative),
-    pinnedReadLimitMs + eventuallyMs,
+    pinnedReadMs,
     "the read did not fail"
   );
 /** 받은 파일의 본문. 거부됐으면 실패한다. */
@@ -106,7 +104,7 @@ const content = async (root: string, relative: string) => {
   // 받는 길도 거절 길(`refusedRead`)과 같은 상한으로 기다린다.
   const result = await folders.within(
     read(root, relative),
-    pinnedReadLimitMs + eventuallyMs,
+    pinnedReadMs,
     "the read did not end"
   );
   if (!result.ok) throw new Error(`refused: ${result.refusal}`);

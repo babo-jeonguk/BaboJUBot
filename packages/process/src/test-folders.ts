@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, onTestFinished } from "vitest";
 import { callAttribution } from "./call-arming-support.ts";
-import { removeFolderWithin } from "./test-cleanup.ts";
+import { folderMakeMs, removeFolderWithin } from "./test-cleanup.ts";
 import { within, withinDeadline, withinOn } from "./within-support.ts";
 import type {
   Acquire,
@@ -53,7 +53,8 @@ const defaultStopTimeoutMs = 10_000;
  *    무장을 끝낸다(끝난 무장의 늦은 일은 무장을 찾지 못하고, 그 문맥의 획득은 시작하지 않고 던진다).
  * 1. 진행 중인 획득이 끝나기를 획득마다의 시한(`startMs`, 기본 `stopTimeoutMs`) 안에서 확인한다. 확인하지 못하면 얻은 것으로 확인된 쓰는 것만 놓고, 폴더는 하나도 지우지 않고
  *    실패한다. 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다: 다른 획득을 기다리는 사이 끝나도 확인하지 못한 것이고, 그 거절은
- *    판정(`failedStart`)하지 않는다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다: 폴더도, 그 뒤에 뜬 서버·프로그램도 남는다(언제 끝날지 모르는
+ *    판정(`failedStart`)하지 않는다. 본문이 그 획득을 기다리는 상한(`within`·`rejection`)은 이 시한을 넘지 못한다(넘으면 기다리지 않고
+ *    거절한다): 본문이 먼저 실패한 길에서 정리가 정상 길의 끝을 기다리지 못하는 어긋남이다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다: 폴더도, 그 뒤에 뜬 서버·프로그램도 남는다(언제 끝날지 모르는
  *    획득을 놓을 정리가 없다. 그 실패는 이미 알렸고 시험 실행은 실패로 끝난다). 거절로 끝난 획득은 부른 쪽이 기다렸든 아니든
  *    정리가 원인과 함께 알린다(기다림이 끝났다고 부른 쪽이 그 결과를 받은 것은 아니다): 확인 안에 실패했으면 정리의 실패로, 확인
  *    시한 뒤에 실패했으면 늦은 실패 자리(`lateFailure`)로. 빼는 것은 시험이 받은 거절뿐이다: 기대한 거절을 `rejection`으로 받았거나,
@@ -337,6 +338,37 @@ function foldersConfirmingWith(
       )
     );
   /**
+   * 본문의 상한 있는 기다림(`within`·`rejection`)이 그 획득의 끝 확인 시한(`startMs`)보다 길면 기다리지 않고 거절한다(fail closed).
+   * 본문이 더 오래 기다리면 본문이 먼저 실패한 길에서 정리가 정상 길의 끝을 기다리지 못하고 실패로 알린다. 고치는 법은 본문이 기다리는
+   * 이름 값을 그 획득의 `startMs`로 주는 것이다(#270 PR 5c-2 외부 리뷰 1회차 STD-4). gate·signal의 도착 기다림(`arrivalWithin`)과 `end`는
+   * 대조하지 않는다: 도착은 끝을 기다리는 것이 아니고(정리가 첫 단계에서 gate를 연다), `end`는 그 획득의 `startMs`로 기다린다.
+   */
+  const waitLongerThanConfirmed = (
+    entry: Entry,
+    ms: number,
+    failure: string
+  ): Promise<never> | undefined =>
+    ms > entry.startMs
+      ? Promise.reject(
+          new TypeError(
+            `${failure}: the test waits ${ms} ms for ${entry.what}, longer than its owner confirms its end (${entry.startMs} ms); give the acquisition the named limit the test waits with as its startMs`
+          )
+        )
+      : undefined;
+  /** 공개 칸 `within`: 끝 확인 시한과 대조한 뒤 `acquiredWithin`으로 기다린다. */
+  function bodyWithin<T>(
+    acquired: Acquiring<T>,
+    ms: number,
+    failure: string
+  ): Promise<T> {
+    const entry = byStarted.get(acquired);
+    if (!entry) return notAcquisition(failure);
+    return (
+      waitLongerThanConfirmed(entry, ms, failure) ??
+      acquiredWithin(acquired, ms, failure)
+    );
+  }
+  /**
    * 기대한 거절을 받는다(`AcquiredRejection`). 획득이 상한 안에 거절하면 그 이유로 이행하고 받았다고 표시한다. 표시는 상한 안에 받은
    * 때만 한다: 상한이 먼저 끝난 뒤의 거절은 아무도 받지 않았으므로 정리가 알린다.
    */
@@ -347,6 +379,8 @@ function foldersConfirmingWith(
   ): Promise<unknown> {
     const entry = byStarted.get(acquired);
     if (!entry) return notAcquisition(failure);
+    const longer = waitLongerThanConfirmed(entry, ms, failure);
+    if (longer) return longer;
     return within(
       acquired.then(
         (value: unknown) => {
@@ -557,12 +591,12 @@ function foldersConfirmingWith(
     /**
      * 이 소유자가 얻는 중인 획득을 상한 안에서 기다린다(`AcquiredWithin`). 상한이 먼저 끝나면 그 이유로 거절한다. 획득이 거절로 끝나면
      * 부른 쪽이 받았든 아니든 정리가 원인과 함께 알린다(거절을 기대하면 `rejection`으로 받는다). 획득을 상한으로 기다리는 곳은 `within`
-     * 대신 이것을 쓴다.
+     * 대신 이것을 쓴다. 상한(`ms`)이 그 획득의 끝 확인 시한(`startMs`)보다 길면 기다리지 않고 거절한다(`waitLongerThanConfirmed`).
      */
-    within: ((acquired, ms, failure) =>
-      acquiredWithin(acquired, ms, failure)) satisfies AcquiredWithin,
+    within: bodyWithin satisfies AcquiredWithin,
     /**
      * 이 소유자가 얻는 중인 획득의 기대한 거절을 상한 안에서 받는다(`AcquiredRejection`). 받은 거절은 정리가 다시 알리지 않는다.
+     * 상한은 `within`과 같이 그 획득의 끝 확인 시한을 넘지 못한다.
      */
     rejection: acquiredRejection satisfies AcquiredRejection,
     /**
@@ -637,10 +671,13 @@ function foldersConfirmingWith(
     },
     /** 새 임시 폴더(`base` 아래, 기본은 이 컴퓨터의 임시 폴더). 정리가 쓰는 것을 모두 놓은 뒤에 지운다. */
     make(prefix: string, base = tmpdir()) {
+      // 끝 확인 시한은 폴더 하나를 만드는 상한(`folderMakeMs`)이다: 시험이 그 이름으로 기다리고, 소유자의 단계 시한(`stopTimeoutMs`)은
+      // 폴더 만들기와 무관하다(짧은 소유자로 다른 획득의 시한을 재는 시험도 같은 폴더 기다림을 쓴다).
       return acquire(
         () => mkdtemp(path.join(base, prefix)),
         "remove folder",
-        "a test folder being made"
+        "a test folder being made",
+        { startMs: folderMakeMs }
       );
     },
     /** 다른 곳(다른 기준 폴더·realpath)에서 이미 만든 폴더의 지우기를 맡는다. */

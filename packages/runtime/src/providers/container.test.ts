@@ -3417,7 +3417,8 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
           environment.probe(
             { blocked: [], forbidden: [] },
             AbortSignal.timeout(probeSignalMs)
-          )
+          ),
+        probeEndMs
       );
       // 거절을 먼저 받는다(시험이 기대한 거절이라 소유자의 `rejection`으로 받는다). 남긴 폴더의 위치는 대역이 실패시킨 닫기 뒤에야 안다.
       const failure = await folders.rejection(

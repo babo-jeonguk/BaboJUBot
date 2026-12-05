@@ -151,7 +151,9 @@ function competitors(t: ServedTest) {
           const result = owner.acquire(
             () => transaction(...args),
             "ends by itself",
-            "a competitor's transaction"
+            "a competitor's transaction",
+            // 본문이 그 끝을 기다리는 상한과 같은 이름이다.
+            { startMs: eventuallyMs }
           );
           started.push(result);
           return result;

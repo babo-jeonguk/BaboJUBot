@@ -39,6 +39,7 @@ import {
 } from "../src/index.ts";
 import { isolationCheckTimeoutMs } from "../src/isolation.ts";
 import { readinessCheckTimeoutMs } from "../src/readiness.ts";
+import { pinnedReadLimitMs } from "../src/workspace.ts";
 import {
   defaultShutdownDeadlineMs,
   shutdownBudget,
@@ -50,6 +51,13 @@ import { acquireClosable } from "@babojubot/process/test-cleanup";
  * 늘지 않는다. 느린 실행기(Windows 2 vCPU)에서는 서버 작업 하나가 기본 1~2초를 넘길 수 있어 그것을 감당하는 값이다.
  */
 export const eventuallyMs = 15_000;
+
+/**
+ * 작업 폴더 읽기 하나(`Workspaces.readArtifact`, 안에서 읽는 프로세스 트리를 돌림)가 끝나기까지의 상한: 읽는 프로세스의 제품 상한
+ * (`pinnedReadLimitMs`) 안에 끝나고, 서버가 그 끝을 받아 답하거나 거절하기까지 서버 작업 하나(`eventuallyMs`)다. 읽기 획득
+ * (`acquireTreeCall`)의 끝 확인 시한과 본문의 기다림이 함께 쓴다.
+ */
+export const pinnedReadMs = pinnedReadLimitMs + eventuallyMs;
 export const eventually = { timeout: eventuallyMs };
 /**
  * 서버 시작의 준비 확인이 끝나기를 기다리는 상한(보고하는 시한). 제품의 준비 확인은 격리 안전 확인 시한(`isolationCheckTimeoutMs`)과
@@ -571,7 +579,8 @@ export function confirmPortRefuses(
     owner.acquire(
       () => refusedConnection(url, what),
       "ends by itself",
-      `the refused connection to ${what}`
+      `the refused connection to ${what}`,
+      { startMs: eventuallyMs }
     ),
     eventuallyMs,
     `the connection to ${what} did not end`
@@ -588,7 +597,8 @@ function stoppedTreeUnconfirmed(failure: unknown): boolean {
 
 /**
  * 안에서 공용 실행(`runTree`)으로 트리를 돌리는 제품 호출 하나(작업 폴더 읽기·준비)를 시험 자원의 소유자가 얻는다(스스로 끝나는 획득).
- * 돌려준 획득은 본문이 소유자의 `within`으로 기다리거나, 기대한 거절이면 `rejection`으로 받는다. 거절된 호출의 끝은 시작 판정
+ * 돌려준 획득은 본문이 소유자의 `within`으로 기다리거나, 기대한 거절이면 `rejection`으로 받는다. `ms`는 그 호출이 끝나기까지의 상한이다:
+ * 정리가 그 끝을 확인하는 시한이고, 본문은 같은 이름 값으로 기다린다(`acquiredStep`과 같은 모양, 작업 폴더 읽기는 `pinnedReadMs`). 거절된 호출의 끝은 시작 판정
  * (`failedStart`)이 `runTree`의 계약으로 정한다. 그 계약은 트리의 끝을 확인하지 못하면 `TreeStopFailure`로 던지고, 그 밖의 거절은 끝을
  * 확인한 뒤에만 난다는 것이다. 판정표:
  *
@@ -604,9 +614,11 @@ function stoppedTreeUnconfirmed(failure: unknown): boolean {
 export function acquireTreeCall<T>(
   owner: Pick<ServerOwner, "acquire">,
   call: () => Promise<T>,
-  what: string
+  what: string,
+  ms: number
 ) {
   return owner.acquire(call, "ends by itself", what, {
+    startMs: ms,
     failedStart: async (failure, _deadline, { received }) => {
       // 정리가 원래 거절과 이 판정의 실패를 함께 알린다.
       if (!received)

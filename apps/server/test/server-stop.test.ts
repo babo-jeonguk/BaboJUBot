@@ -170,7 +170,8 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
           }
         ),
       "ends by itself",
-      `the abandoned request to ${path}`
+      `the abandoned request to ${path}`,
+      { startMs: eventuallyMs }
     )
   );
   // 처리기에 닿기 전에 요청이 실패하면 도착을 기다리지 않고 그 실패로 끝난다(`arrived(…, unless)`).

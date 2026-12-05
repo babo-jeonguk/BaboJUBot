@@ -788,6 +788,45 @@ it("refuses to wait on a promise that is not one of its acquisitions", async () 
   );
 });
 
+// 본문이 획득을 기다리는 시한은 정리가 그 끝을 확인하는 시한(`startMs`, 생략하면 소유자의 `stopTimeoutMs`)을 넘지 않는다. 넘으면 본문이
+// 먼저 실패한 길에서 정리가 정상 길의 끝을 기다리지 못하고 실패로 알린다. 그 어긋남을 기다리기 전에 거절한다. gate·signal의 도착
+// 기다림은 끝을 기다리는 것이 아니라(정리가 첫 단계에서 gate를 연다) 대조하지 않는다(#270 PR 5c-2 외부 리뷰 1회차 STD-4).
+it("refuses a bounded wait longer than its owner confirms the acquisition's end, and takes one as long or shorter", async () => {
+  const test = drivenTestFolders({ stopTimeoutMs: 100 });
+  const call = test.acquire(async () => 1, "ends by itself", "the call");
+  await expect(test.within(call, 101, "the call did not end")).rejects.toThrow(
+    "the call did not end: the test waits 101 ms for the call, longer than its owner confirms its end (100 ms); give the acquisition the named limit the test waits with as its startMs"
+  );
+  expect(await test.within(call, 100, "the call did not end")).toBe(1);
+  expect(await test.within(call, 50, "the call did not end")).toBe(1);
+  const failure = new Error("the call was refused");
+  const refused = test.acquire(
+    async () => {
+      throw failure;
+    },
+    "ends by itself",
+    "the refused call",
+    { startMs: 200 }
+  );
+  await expect(
+    test.rejection(refused, 201, "the call was not refused")
+  ).rejects.toThrow(
+    "the call was not refused: the test waits 201 ms for the refused call, longer than its owner confirms its end (200 ms); give the acquisition the named limit the test waits with as its startMs"
+  );
+  expect(await test.rejection(refused, 200, "the call was not refused")).toBe(
+    failure
+  );
+  const gate = test.gate();
+  const held = test.acquire(
+    () => gate.wait(new AbortController().signal),
+    "ends by itself",
+    "the held work"
+  );
+  await gate.arrived(arrivalMs, "the held work did not reach the gate", held);
+  gate.open();
+  await test.cleanup();
+});
+
 // 획득은 그 소유자의 상한 있는 기다림으로만 기다린다. 소유자의 `within`은 획득의 거절을 정리에서 알리는 입구라, 일반 `within`으로
 // 감싼 획득을 lint가 기다림으로 세면 그 입구를 거치지 않은 자리가 생긴다. 그래서 형 검사가 막는다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
 it("leaves an acquisition to its owner's bounded wait, not the plain one", async () => {

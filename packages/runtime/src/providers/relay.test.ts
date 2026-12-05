@@ -1243,7 +1243,8 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       () => true,
       () => {
         throw failure;
-      }
+      },
+      outerMarginMs
     );
     // 기대한 거절은 소유자의 `rejection`으로 받는다. 호출이 곧바로 던지므로 상한은 여유(`outerMarginMs`)뿐이다.
     expect(

@@ -39,7 +39,8 @@ export const folderRemoveMs = 10_000;
 
 /**
  * 시험이 소유자로 폴더 하나(로컬 임시 폴더)를 만드는 일(`make`)을 기다리는 상한. 셀 수 없는 몫이라 시험이 정한 값이다. 덮는 것: 로컬
- * `mkdtemp`(보통 바로 끝남). 시험은 `owner.within(owner.make(…), folderMakeMs, …)`로 기다려, 넘기면 무엇을 기다렸는지 알린다.
+ * `mkdtemp`(보통 바로 끝남). 시험은 `owner.within(owner.make(…), folderMakeMs, …)`로 기다려, 넘기면 무엇을 기다렸는지 알린다. 소유자의
+ * `make`도 이것을 그 획득의 끝 확인 시한(`startMs`)으로 쓴다(본문의 기다림과 같은 이름).
  */
 export const folderMakeMs = 10_000;
 
@@ -336,7 +337,9 @@ export function acquireListener<S extends net.Server>(
     },
     (server, deadline) =>
       deadline.within(closeListening(server, connections), `${what} to close`),
-    what
+    what,
+    // 정리가 듣기 시도의 끝을 확인하는 시한은 본문이 그것을 기다리는 상한과 같은 값이다.
+    { startMs: listenMs }
   );
   return owner.within(listening, listenMs, `${what} did not start listening`);
 }
