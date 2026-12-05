@@ -1419,15 +1419,19 @@ export async function pollUntil<T>(
 }
 
 /**
- * 이 시험 동안 가짜 시계를 켜고 시험 자원의 소유자(`owner`)가 정리에서 되돌린다. 대상 코드가 microtask와 타이머로 움직이는 시험에서 쓴다. 그 위에서는
+ * 이 시험 동안 가짜 시계를 켜고(`config`는 `vi.useFakeTimers`의 선택: 일부 타이머만 가짜로 둘 때) 시험 자원의 소유자(`owner`)가 정리에서
+ * 되돌린다. 대상 코드가 microtask와 타이머로 움직이는 시험에서 쓴다. 그 위에서는
  * `vi.runAllTimersAsync()`나 `outcomeAfterDrain`으로 가짜 시계의 타이머와 microtask가 다 돈 뒤를 판정할 수 있다(#286).
  */
-export function fakeClock(owner: Pick<ServerOwner, "own">) {
+export function fakeClock(
+  owner: Pick<ServerOwner, "own">,
+  config?: Parameters<typeof vi.useFakeTimers>[0]
+) {
   // 되돌리기를 켜기 전에 맡긴다(소유자의 되돌리기는 그 뒤에 얻은 것을 놓은 다음에 돈다). 소유자의 상한은 실제 시계로 잰다.
   owner.own(async () => {
     vi.useRealTimers();
   }, "restoring the real clock");
-  vi.useFakeTimers();
+  vi.useFakeTimers(config);
 }
 
 /**
