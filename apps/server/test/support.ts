@@ -181,11 +181,17 @@ export type Subscription = {
    * 연결이 실패하면 그 실패로 끝난다.
    */
   settingsChanged: (seen: number, signal?: AbortSignal) => Promise<void>;
-  /**
-   * 시험이 청한 닫힘. 그 뒤의 닫힘은 실패가 아니다. 걸린 기다림은 모두 곧바로 끝나고(닫혔다는 거절), 그 뒤에 시작한 기다림도 곧바로
-   * 그렇게 끝난다: 닫은 연결 위의 기다림이 제 상한까지 남지 않는다.
-   */
-  close: () => void;
+};
+
+/**
+ * 소유자가 얻는 Event stream 연결: 구독 그 자체에 놓기가 쓰는 끊기(`destroy`, 즉시 끊기)와 닫힘 듣기(`once`)를 더한 것이다. 얻은 값과
+ * 본문이 받는 구독이 같은 객체라 본문은 `owner.end(구독)`으로 끊기를 청한다. 본문에는 끊기를 뺀 형(`Subscription`)으로 돌려준다
+ * (소유자가 놓는 것의 닫기를 돌려주지 않는다, #270 PR 5c-2 외부 리뷰 1회차 STD-5). 끊은 뒤의 닫힘은 실패가 아니고, 걸린 기다림과 그
+ * 뒤에 시작한 기다림은 곧바로 닫혔다는 거절로 끝난다: 닫은 연결 위의 기다림이 제 상한까지 남지 않는다.
+ */
+type OwnedStream = Subscription & {
+  destroy: () => void;
+  once: (event: "close", listener: () => void) => void;
 };
 
 /** 시험 서버를 쓰는 쪽(시나리오·조회 helper)이 받는 것. 닫기는 쓰는 쪽이 하지 않는다: 소유자의 정리가 끄고 놓는다. */
@@ -821,7 +827,7 @@ export async function serveTest(
     eventStreamUrl(server.url, { kind: "all" })
   );
   await readinessSignalled(signals, calls, settleMs);
-  signals.close();
+  await owner.end(signals);
   /** 연 Event stream의 즉시 끊기. 본문이 서버를 끄기 전에 모두 끊는다(시험이 청한 닫힘이다). */
   const sockets = new Set<() => void>();
   return {
@@ -838,7 +844,7 @@ export async function serveTest(
         eventStreamUrl(server.url, scope),
         origin
       );
-      sockets.add(stream.terminate);
+      sockets.add(stream.destroy);
       return stream.subscribed;
     },
   };
@@ -847,29 +853,30 @@ export async function serveTest(
 /**
  * Event stream 연결 하나(`openEventStream`)를 시험 자원의 소유자가 얻는다: 등록한 뒤 연결을 만들고 만든 순간부터 닫힘을 듣는다. 놓기는
  * 즉시 끊고(시험이 청한 닫힘이라 실패가 아니다) 그 닫힘을 소유자가 준 기한 안에서 확인한다. 같은 소유자가 먼저 얻은 서버보다 먼저 놓인다.
- * 연결이 준비되기를 기다리는 구독(`subscribed`)과 시험이 청하는 즉시 끊기(`terminate`)를 돌려준다.
+ * 연결이 준비되기를 기다리는 구독(`subscribed`, 얻은 값 그 자체)과 즉시 끊기(`destroy`, 시험 서버를 끄기 전에 그 도움 안에서만 쓴다)를
+ * 돌려준다.
  */
 function ownedEventStream(
   owner: Pick<ServerOwner, "acquire">,
   url: string,
   origin: string | undefined
 ) {
-  // 연결은 공용 소켓 획득(`acquireClosable`)으로 얻는다. WebSocket에는 `destroy`가 없어, 놓기의 끊기는 구독의 즉시 끊기(`terminate`, 시험이
-  // 청한 닫힘이라 구독이 실패로 보지 않는다)로 둔다.
-  return acquireClosable(
+  // 연결은 공용 소켓 획득(`acquireClosable`)으로 얻는다. WebSocket에는 `destroy`가 없어, 놓기의 끊기는 구독의 즉시 끊기(시험이 청한
+  // 닫힘이라 구독이 실패로 보지 않는다)로 둔다.
+  let ready!: Promise<void>;
+  const stream = acquireClosable(
     owner,
     () => {
-      const socket = new WebSocket(url, { origin });
-      const stream = eventStreamOn(socket);
-      return {
-        stream,
-        destroy: stream.terminate,
-        once: (event: "close", listener: () => void) =>
-          socket.once(event, listener),
-      };
+      const opened = eventStreamOn(new WebSocket(url, { origin }));
+      ready = opened.ready;
+      return opened.stream;
     },
     "an Event stream connection"
-  ).stream;
+  );
+  return {
+    destroy: stream.destroy,
+    subscribed: ready.then((): Subscription => stream),
+  };
 }
 
 /**
@@ -888,12 +895,12 @@ export function openEventStream(
  * 연결을 만든 소켓 하나에 구독을 붙인다(듣기는 동기로 붙인다). 연결의 실패는 하나로 모은다: 연결 오류, 거절된 연결(업그레이드 응답),
  * 시험이 청하지 않은 닫힘, 읽지 못한 frame 가운데 먼저 온 것이다. 준비·다음 Event·받은 것(`received`) 대기가 모두 그 실패로 끝난다.
  * 준비 뒤의 실패를 버리면 연결이 끊겨도 다음 대기가 시한까지 기다리거나 받은 Event가 모자란 채 단언했다(#298 리뷰 1회차 SPEC-2).
- * `close`와 `terminate`는 시험이 청한 닫힘이라 실패가 아니다. 준비(`ready`)를 `eventuallyMs` 안에서 기다리는 구독(`subscribed`)과
- * 즉시 끊기(`terminate`)를 돌려준다.
+ * 끊기(`destroy`)는 시험이 청한 닫힘이라 실패가 아니다. 소유자가 얻을 연결(`stream`: 구독과 그 끊기·닫힘 듣기)과 준비 frame을
+ * `eventuallyMs` 안에서 기다리는 것(`ready`)을 돌려준다.
  */
 function eventStreamOn(socket: WebSocket): {
-  terminate: () => void;
-  subscribed: Promise<Subscription>;
+  stream: OwnedStream;
+  ready: Promise<void>;
 } {
   let failure: { error: unknown } | undefined;
   /** 지금 기다리는 쪽의 거절. 연결이 실패하거나 시험이 닫으면 모두 그 이유로 끝난다. */
@@ -902,16 +909,15 @@ function eventStreamOn(socket: WebSocket): {
     failure ??= { error };
     for (const reject of waiting) reject(failure.error);
   };
-  /** 시험이 청한 닫힘(`close`·`terminate`): 그 뒤의 닫힘은 실패가 아니고, 걸린 기다림과 그 뒤의 기다림은 닫혔다는 거절로 끝난다. */
+  /** 시험이 청한 닫힘(`destroy`, 즉시 끊기): 그 뒤의 닫힘은 실패가 아니고, 걸린 기다림과 그 뒤의 기다림은 닫혔다는 거절로 끝난다. */
   let closing = false;
-  const closeByTest = (close: () => void) => {
+  const destroy = () => {
     if (!closing) {
       closing = true;
       fail(new Error("the test closed the Event stream"));
     }
-    close();
+    socket.terminate();
   };
-  const terminate = () => closeByTest(() => socket.terminate());
   /**
    * 안쪽 듣기(`listen`: 듣기를 걸고 그것을 떼는 함수를 돌려준다)가 값을 낼 때까지. 연결이 실패하거나 시험이 닫거나 `signal`이 멈추면
    * 그 이유로 끝난다(이미 그렇게 됐으면 바로, 멈춘 신호의 거절은 그 이유 `signal.reason` 그대로). 어느 길로 끝나든 한 자리(`done`)가
@@ -1029,7 +1035,7 @@ function eventStreamOn(socket: WebSocket): {
     return { events: [...events], settingsSignals };
   };
   let taken = 0;
-  const subscription: Subscription = {
+  const stream: OwnedStream = {
     next: (timeoutMs = eventuallyMs) =>
       waitWithin<Event>(
         (resolve) => {
@@ -1063,11 +1069,12 @@ function eventStreamOn(socket: WebSocket): {
           `unexpected Event: ${JSON.stringify(events.slice(since))}`
         );
     },
-    close: () => closeByTest(() => socket.close()),
+    destroy,
+    once: (event, listener) => void socket.once(event, listener),
   };
   return {
-    terminate,
-    subscribed: waitWithin<void>(
+    stream,
+    ready: waitWithin<void>(
       (resolve) => {
         const heard = () => resolve();
         if (isReady) heard();
@@ -1076,7 +1083,7 @@ function eventStreamOn(socket: WebSocket): {
       },
       eventuallyMs,
       "the Event stream did not get ready"
-    ).then(() => subscription),
+    ),
   };
 }
 

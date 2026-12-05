@@ -860,7 +860,7 @@ describe("server start recovery barrier", () => {
       await running.drain();
       // 끝난 실행 시도가 보낸 Event를 모두 받은 뒤에 닫는다. 그사이 연결이 실패했으면 그 실패로 끝난다.
       const afterRecovery = await stream.received();
-      stream.close();
+      await owner.end(stream);
 
       // 복구된 깨우기는 다시 처리되고, 복구 중에 보낸 메시지는 같은 조직의 다음 실행 시도가 받는다.
       expect(runtime.executions().sort()).toEqual(

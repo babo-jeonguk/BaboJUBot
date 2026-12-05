@@ -94,7 +94,7 @@ describe("agent profile", () => {
           appearance: chosen,
         },
       });
-      stream.close();
+      await owner.end(stream);
 
       // 저장된 이름·얼굴은 조직 상세에도 보이고, 다른 조직의 에이전트는 그대로다.
       const after = await organization(org.id);

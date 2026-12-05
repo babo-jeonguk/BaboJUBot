@@ -1221,7 +1221,7 @@ describe("Inbox", () => {
       ).toMatchObject({ status: 200, body: { read: true, archived: true } });
       // 앞의 두 변경이 남긴 Event 둘 뒤로 늘지 않았다.
       await stream.expectNoEvents(2);
-      stream.close();
+      await owner.end(stream);
 
       const [archived, unread] = (await inboxOf(org.id)).filter(
         (i) => i.kind === "run_failure"

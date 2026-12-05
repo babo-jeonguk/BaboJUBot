@@ -320,7 +320,6 @@ describe("Lead conversation", () => {
       expect(
         (await runDetail(org.id, run!.id)).wakeReasons.map(bodyOf)
       ).toEqual(["한 번만 보낼 메시지"]);
-      stream.close();
     },
     serverTestMs(createSteps + 13)
   );
@@ -415,7 +414,6 @@ describe("Lead conversation", () => {
       expect(
         (await runDetail(org.id, second!.id)).wakeReasons.map(bodyOf)
       ).toEqual(["다음 메시지"]);
-      stream.close();
     },
     serverTestMs(createSteps + 24)
   );
@@ -477,7 +475,7 @@ describe("Lead conversation", () => {
       while ((await watchB.next()).type !== "run.finished") {
         /* drain 없이 B의 실행 시도가 끝난다. */
       }
-      watchB.close();
+      await owner.end(watchB);
       await t.drain();
 
       // 응답을 잃은 저장은 실행 시도를 실제로 끝내고 commit했다.
@@ -560,7 +558,6 @@ describe("Lead conversation", () => {
           },
         })
       );
-      stream.close();
     },
     serverTestMs(createSteps + 7)
   );
@@ -708,7 +705,6 @@ describe("organization tools", () => {
         expect((await t.tool(bad, "GET", "/run-context")).status).toBe(401);
       expect(await conversation(org.id)).toEqual(before);
       await stream.expectNoEvents();
-      stream.close();
     },
     serverTestMs(createSteps + 18)
   );
@@ -781,7 +777,7 @@ describe("organization tools", () => {
           .status
       ).toBe(404);
       await streamB.expectNoEvents();
-      streamB.close();
+      await owner.end(streamB);
       holdA.open();
     },
     serverTestMs(createSteps + 23)

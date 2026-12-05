@@ -164,7 +164,7 @@ describe("Role·Soul·Skill copy editing", () => {
         type: "instruction_copy.edited",
         payload,
       });
-      stream.close();
+      await owner.end(stream);
       expect(await editEvents(org.id)).toEqual([
         expect.objectContaining({ organizationId: org.id, payload }),
       ]);

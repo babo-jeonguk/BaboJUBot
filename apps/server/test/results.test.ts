@@ -281,7 +281,6 @@ describe("result submission and final completion", () => {
       while ((await stream.next()).type !== "result.submitted") {
         /* 전체 구독에도 온다 */
       }
-      stream.close();
     },
     serverTestMs(21)
   );

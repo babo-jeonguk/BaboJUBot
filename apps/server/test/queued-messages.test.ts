@@ -200,7 +200,7 @@ describe("withdrawing a queued message", () => {
           conversationId: dropped.conversationId,
         },
       });
-      stream.close();
+      await owner.end(stream);
       expect((await conversation(org.id)).map((m) => m.body)).toEqual([
         "긴 일을 시작해 주세요",
         "남길 말",
@@ -466,7 +466,7 @@ describe("editing a queued message", () => {
         type: "message.edited",
         payload: { messageId: middle.id, previousBody: "둘", body: "둘 고침" },
       });
-      stream.close();
+      await owner.end(stream);
       expect((await conversation(org.id)).map((m) => m.body)).toEqual([
         "하나",
         "둘 고침",
@@ -562,7 +562,7 @@ describe("sending a queued message now", () => {
           payload: { runId: running.id, messageId: now.id },
         },
       ]);
-      stream.close();
+      await owner.end(stream);
 
       await t.drain();
       expect(received()).toEqual([

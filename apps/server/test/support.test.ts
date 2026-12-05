@@ -554,10 +554,13 @@ describe("an Event stream subscription", () => {
 
   // 시험이 닫은 연결 위의 기다림이 제 상한까지 남았다가 늦게 거절하면, 그 기다림을 기한으로 감싼 쪽(시험 서버의 준비 대기)에서 기한의
   // 늦은 실패가 되어 시험 실행을 깨뜨렸다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2 (B)). 닫힘은 걸린 기다림과 그 뒤의 기다림을 곧바로 끝낸다.
-  it("ends the waits on it as soon as the test closes it, and refuses new ones", async () => {
+  it("ends the waits on it as soon as the test ends it through its owner, and refuses new ones", async () => {
     const { subscription } = await subscribed(owner);
+    // 끊기는 소유자가 쥔다: 구독은 소유자가 얻은 그 값이라 본문은 `owner.end(구독)`으로 청한다(#270 PR 5c-2 외부 리뷰 1회차 STD-5).
+    // @ts-expect-error -- 구독은 닫기(`close`)를 드러내지 않는다.
+    expect(subscription.close).toBeUndefined();
     const waiting = awaitedLater(subscription.settingsChanged(1));
-    subscription.close();
+    await owner.end(subscription);
     expect(
       await within(
         waiting.then(

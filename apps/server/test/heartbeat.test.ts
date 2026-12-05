@@ -159,7 +159,6 @@ describe("heartbeat", () => {
       await t.tickHeartbeats();
       await t.drain();
       expect(await runs(org.id)).toHaveLength(1);
-      stream.close();
     },
     serverTestMs(19)
   );
@@ -329,7 +328,7 @@ describe("heartbeat", () => {
         ).status
       ).toBe(200);
       await stream.expectNoEvents();
-      stream.close();
+      await owner.end(stream);
 
       expect(
         (await t.request("POST", `/api/organizations/${org.id}/stop`, {}))

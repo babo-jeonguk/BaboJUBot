@@ -229,7 +229,7 @@ describe("organization pause and resume", () => {
       while ((await stream.next()).type !== "run.finished") {
         /* 완료 barrier */
       }
-      stream.close();
+      await owner.end(stream);
       expect(await runsOf(org.id)).toEqual([
         expect.objectContaining({ status: "completed", wakeCount: 1 }),
       ]);
@@ -629,7 +629,7 @@ describe("interrupt and send", () => {
           },
         },
       ]);
-      stream.close();
+      await owner.end(stream);
 
       await t.drain();
       const [next, cancelled] = await runsOf(org.id);
@@ -771,7 +771,7 @@ describe("stop the current run", () => {
           messageId: null,
         },
       });
-      stream.close();
+      await owner.end(stream);
 
       await t.drain();
       // 취소된 실행 시도 뒤에 새 실행 시도는 없고, 메시지도 남지 않는다.

@@ -124,7 +124,6 @@ describe("creating an organization", () => {
       const runs = (await t.request("GET", `/api/organizations/${org.id}/runs`))
         .body as { wakeReasons?: unknown }[];
       expect(runs).toHaveLength(1);
-      all.close();
     },
     serverTestMs(6)
   );
@@ -155,7 +154,6 @@ describe("creating an organization", () => {
         before
       );
       await all.expectNoEvents();
-      all.close();
     },
     serverTestMs(11)
   );
@@ -213,7 +211,6 @@ describe("Event stream scopes", () => {
       ).toBe(true);
       await onlyA.expectNoEvents();
       await onlyB.expectNoEvents();
-      for (const s of [all, onlyA, onlyB]) s.close();
     },
     serverTestMs(12)
   );
@@ -242,11 +239,8 @@ describe("Event stream scopes", () => {
       await expect(
         t.subscribe({ kind: "all" }, { origin: "http://evil.example" })
       ).rejects.toThrow(/403/);
-      const sameOrigin = await t.subscribe(
-        { kind: "all" },
-        { origin: t.baseUrl }
-      );
-      sameOrigin.close();
+      // 같은 출처는 연결된다(그 연결은 정리가 끊는다).
+      await t.subscribe({ kind: "all" }, { origin: t.baseUrl });
     },
     serverTestMs(2)
   );

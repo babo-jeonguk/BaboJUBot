@@ -168,7 +168,7 @@ describe("Lead conversations", () => {
           }),
         }),
       ]);
-      stream.close();
+      await owner.end(stream);
 
       // 목록: 기본 대화가 맨 위, 새 대화는 Lead 답장을 아직 보지 않았다.
       const listed = await conversationsOf(org.id);
