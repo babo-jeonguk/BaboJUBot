@@ -10,6 +10,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
+import { acquireTreeCall } from "./support.ts";
 import { testFolders } from "@babojubot/process/testing";
 
 // 서버 프로세스가 경로를 풀면서 본 위치를 남기고, 본 바로 뒤에 바꿔치기를 넣는다.
@@ -75,9 +76,9 @@ async function folder() {
 async function read(root: string, requested: string) {
   probe.seen = [];
   // 읽기는 소유자에 등록한 뒤 시작한다. 시험이 끊겨도 정리가 그 끝(읽는 프로세스 포함)을 확인한 뒤 폴더를 지운다.
-  const result = await folders.acquire(
+  const result = await acquireTreeCall(
+    folders,
     () => new Workspaces(root, unused("db")).readArtifact(org, requested),
-    "ends by itself",
     "a read of the organization folder"
   );
   const organization = path.join(root, "organizations", org);

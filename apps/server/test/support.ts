@@ -36,6 +36,7 @@ import {
   withinDeadline,
   type Deadline,
 } from "@babojubot/process/test-support";
+import { TreeStopFailure } from "@babojubot/process";
 import WebSocket from "ws";
 import {
   FailedStartCleanup,
@@ -859,16 +860,44 @@ export function confirmPortRefuses(
   );
 }
 
+/** 거절의 원인 사슬(`cause`)에 트리 끄기의 실패(`TreeStopFailure`)가 있는가. */
+function stoppedTreeUnconfirmed(failure: unknown) {
+  for (let at = failure; at instanceof Error; at = at.cause)
+    if (at instanceof TreeStopFailure) return true;
+  return false;
+}
+
 /**
  * 안에서 공용 실행(`runTree`)으로 트리를 돌리는 제품 호출 하나(작업 폴더 읽기·준비)를 시험 자원의 소유자가 얻는다(스스로 끝나는 획득).
- * 돌려준 획득은 본문이 소유자의 `within`으로 기다리거나, 기대한 거절이면 `rejection`으로 받는다.
+ * 돌려준 획득은 본문이 소유자의 `within`으로 기다리거나, 기대한 거절이면 `rejection`으로 받는다. 거절된 호출의 끝은 시작 판정
+ * (`failedStart`)이 `runTree`의 계약으로 정한다. 그 계약은 트리의 끝을 확인하지 못하면 `TreeStopFailure`로 던지고, 그 밖의 거절은 끝을
+ * 확인한 뒤에만 난다는 것이다. 판정표:
+ *
+ * | 경우 | 판정 |
+ * | --- | --- |
+ * | 시험이 그 거절을 받지 않았다(`rejection`이 아님) | 실패: 받지 않은 거절을 원인과 함께 알린다 |
+ * | 받은 거절의 원인 사슬에 `TreeStopFailure`가 있다 | 확인하지 못함: 트리가 아직 돌 수 있다 |
+ * | 받은 거절에 그것이 없다(제품의 거부, 트리를 띄우기 전의 실패) | 확인됨 |
+ *
+ * 오류 정체로 끝을 짐작하는 것이 아니라, 공용 실행이 선언한 실패 형으로 가른다(`confirmFailedStartEnded`의 `FailedStartCleanup`과 같은
+ * 수준). 확인하지 못하면 정리가 실패하고 폴더를 남긴다(#270 issuecomment-7372815283).
  */
 export function acquireTreeCall<T>(
   owner: Pick<ServerOwner, "acquire">,
   call: () => Promise<T>,
   what: string
 ) {
-  return owner.acquire(call, "ends by itself", what);
+  return owner.acquire(call, "ends by itself", what, {
+    failedStart: async (failure, _deadline, { received }) => {
+      // 정리가 원래 거절과 이 판정의 실패를 함께 알린다.
+      if (!received)
+        throw new Error(`${what} failed and the test did not take it`);
+      if (stoppedTreeUnconfirmed(failure))
+        throw new Error(
+          `${what} failed without confirming the end of the tree it ran`
+        );
+    },
+  });
 }
 
 /**

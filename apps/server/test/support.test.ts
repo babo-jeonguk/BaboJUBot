@@ -160,7 +160,16 @@ describe("a product call that runs a tree", () => {
       await driven.rejection(call, eventuallyMs, "the read did not fail")
     ).toBe(unconfirmed);
     await expect(driven.cleanup()).rejects.toMatchObject({
-      cause: unconfirmed,
+      message: "the read did not confirm its end after its start failed",
+      cause: {
+        errors: [
+          unconfirmed,
+          {
+            message:
+              "the read failed without confirming the end of the tree it ran",
+          },
+        ],
+      },
     });
     expect(existsSync(dataDir)).toBe(true);
   });
@@ -193,7 +202,15 @@ describe("a product call that runs a tree", () => {
     await expect(
       driven.within(call, eventuallyMs, "the read did not end")
     ).rejects.toBe(refused);
-    await expect(driven.cleanup()).rejects.toMatchObject({ cause: refused });
+    await expect(driven.cleanup()).rejects.toMatchObject({
+      message: "the read did not confirm its end after its start failed",
+      cause: {
+        errors: [
+          refused,
+          { message: "the read failed and the test did not take it" },
+        ],
+      },
+    });
     expect(existsSync(dataDir)).toBe(true);
   });
 });

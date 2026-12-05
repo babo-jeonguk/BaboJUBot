@@ -19,7 +19,7 @@ import {
   Workspaces,
 } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
-import { eventuallyMs } from "./support.ts";
+import { acquireTreeCall, eventuallyMs } from "./support.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
 
@@ -81,9 +81,9 @@ async function folder() {
 }
 /** 읽기. 소유자에 등록한 뒤 시작해, 시험이 끊겨도 정리가 그 끝(읽는 프로세스 포함)을 확인한 뒤 폴더를 지운다. */
 const read = (root: string, relative: string) =>
-  folders.acquire(
+  acquireTreeCall(
+    folders,
     () => new Workspaces(root, unused("db")).readArtifact(org, relative),
-    "ends by itself",
     "a read of the data folder"
   );
 /**
