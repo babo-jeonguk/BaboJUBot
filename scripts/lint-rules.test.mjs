@@ -4019,10 +4019,7 @@ const setupRules = ["tests/no-static-import-in-setup"];
 
 test("a setup file a runner config names loads repository modules only inside its hooks", async () => {
   // 러너 설정이 setupFiles로 가리키는 파일(상대 경로와 패키지 입구 모두).
-  const setupPlaces = [
-    "apps/server/test/product-home.ts",
-    "packages/process/src/launcher-setup-support.ts",
-  ];
+  const setupPlaces = ["packages/process/src/launcher-setup-support.ts"];
   const found = {
     "a workspace package": `import { folderCleanup } from "@babojubot/process/test-cleanup";\nfolderCleanup(() => undefined);\n`,
     "a relative module": `import { start } from "./support.ts";\nstart();\n`,
