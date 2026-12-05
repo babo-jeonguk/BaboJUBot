@@ -1,5 +1,6 @@
 import net from "node:net";
 import {
+  attemptAll,
   eventStreamPath,
   streamFrameSchema,
   type Event,
@@ -828,15 +829,24 @@ export async function serveTest(
   );
   await readinessSignalled(signals, calls, settleMs);
   await owner.end(signals);
-  /** 연 Event stream의 즉시 끊기. 본문이 서버를 끄기 전에 모두 끊는다(시험이 청한 닫힘이다). */
-  const sockets = new Set<() => void>();
+  /** 연 Event stream 구독(소유자가 얻은 값). 본문이 서버를 끄기 전에 모두 끊는다(시험이 청한 닫힘이다). */
+  const streams = new Set<Subscription>();
   return {
     ...servedView(server, database, calls.request),
     dataDir: folder,
     startCompactionTick: server.startCompactionTick,
-    stopServer: () => {
-      for (const terminate of sockets) terminate();
-      return owner.end(server);
+    stopServer: async () => {
+      // 구독의 끝을 서버보다 먼저 청한다: 구독의 놓기는 첫 동기 단계에서 연결을 끊어 서버 끄기가 그 연결을 기다리지 않는다(이미 끝을
+      // 청한 구독은 그 결과를 받는다). 모두 함께 기다리고, 하나가 실패해도 나머지의 끝을 본 뒤 실패를 함께 알린다.
+      const ended = await Promise.allSettled([
+        ...[...streams].map((stream) => owner.end(stream)),
+        owner.end(server),
+      ]);
+      await attemptAll(
+        ended.map((outcome) => () => {
+          if (outcome.status === "rejected") throw outcome.reason;
+        })
+      );
     },
     subscribe: (scope, { origin } = {}) => {
       const stream = ownedEventStream(
@@ -844,7 +854,7 @@ export async function serveTest(
         eventStreamUrl(server.url, scope),
         origin
       );
-      sockets.add(stream.destroy);
+      streams.add(stream.stream);
       return stream.subscribed;
     },
   };
@@ -853,8 +863,7 @@ export async function serveTest(
 /**
  * Event stream 연결 하나(`openEventStream`)를 시험 자원의 소유자가 얻는다: 등록한 뒤 연결을 만들고 만든 순간부터 닫힘을 듣는다. 놓기는
  * 즉시 끊고(시험이 청한 닫힘이라 실패가 아니다) 그 닫힘을 소유자가 준 기한 안에서 확인한다. 같은 소유자가 먼저 얻은 서버보다 먼저 놓인다.
- * 연결이 준비되기를 기다리는 구독(`subscribed`, 얻은 값 그 자체)과 즉시 끊기(`destroy`, 시험 서버를 끄기 전에 그 도움 안에서만 쓴다)를
- * 돌려준다.
+ * 얻은 구독(`stream`, 끝은 소유자의 `end`로 청한다)과 그것이 준비되기를 기다리는 것(`subscribed`)을 돌려준다.
  */
 function ownedEventStream(
   owner: Pick<ServerOwner, "acquire">,
@@ -873,9 +882,10 @@ function ownedEventStream(
     },
     "an Event stream connection"
   );
+  const subscription: Subscription = stream;
   return {
-    destroy: stream.destroy,
-    subscribed: ready.then((): Subscription => stream),
+    stream: subscription,
+    subscribed: ready.then(() => subscription),
   };
 }
 

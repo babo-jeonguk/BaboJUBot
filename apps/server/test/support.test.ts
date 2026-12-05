@@ -144,7 +144,7 @@ it("reports the failure of a server step the body left when another step failed 
 describe("a product call that runs a tree", () => {
   // 본문이 읽기를 기다리는 이름 값(`pinnedReadMs`)이 정리가 그 끝을 확인하는 시한이다. 소유자 기본값(10초)으로 확인하면 본문이 먼저 실패한
   // 길에서 정상 길의 읽기(제품 상한 30초 + 서버 작업 하나)를 끝나지 않았다고 알린다(#270 PR 5c-2 외부 리뷰 1회차 STD-4).
-  it("confirms the call's end within the named limit the test waits with", async () => {
+  it("takes a wait as long as the named limit it confirms the call's end within", async () => {
     const { driven } = await drivenWorkspace("babojubot-tree-call-");
     const call = acquireTreeCall(
       driven,
@@ -559,6 +559,8 @@ describe("an Event stream subscription", () => {
     // 끊기는 소유자가 쥔다: 구독은 소유자가 얻은 그 값이라 본문은 `owner.end(구독)`으로 청한다(#270 PR 5c-2 외부 리뷰 1회차 STD-5).
     // @ts-expect-error -- 구독은 닫기(`close`)를 드러내지 않는다.
     expect(subscription.close).toBeUndefined();
+    // @ts-expect-error -- 소유자의 놓기가 쓰는 끊기(`destroy`)도 형이 감춘다(실행 값에는 있다).
+    void subscription.destroy;
     const waiting = awaitedLater(subscription.settingsChanged(1));
     await owner.end(subscription);
     expect(
