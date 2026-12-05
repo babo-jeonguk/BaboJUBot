@@ -24,6 +24,7 @@ import { drivenTestFolders, testFolders } from "./test-folders.ts";
 import { outerMarginMs, within } from "./test-support.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { awaitedLater } from "./test-cleanup.ts";
+import { ownedConnect } from "./test-connect.ts";
 
 /** `process.kill`의 신호(번호 또는 이름). */
 type Signal = string | number | undefined;
@@ -877,6 +878,24 @@ describe("acquireClosable", () => {
     await folders.end(client);
     expect(client.closed).toBe(true);
     await folders.cleanup();
+  });
+});
+
+// CONNECT를 태울 연결은 소유자에 등록한 뒤 만든다. 만든 뒤 맡기던 옛 모양은 정리가 시작된 소유자가 맡기를 거절해도 이미 만든 연결이
+// 정리 밖에 남았다(#270 PR 5c-2 외부 리뷰 1회차 STD-2).
+describe("ownedConnect", () => {
+  it("opens no connection once its owner's cleanup began", async () => {
+    // 되돌리기를 먼저 맡기고 그 뒤에 바꾼다.
+    const spied: { connect?: { mockRestore(): void } } = {};
+    programs.own(async () => spied.connect?.mockRestore());
+    const connect = vi.spyOn(net, "connect");
+    spied.connect = connect;
+    const folders = drivenTestFolders();
+    await folders.cleanup();
+    await expect(
+      ownedConnect(folders, "egress.sock", "example.com:443")
+    ).rejects.toThrow("the test folders were already cleaned up");
+    expect(connect).not.toHaveBeenCalled();
   });
 });
 

@@ -931,12 +931,13 @@ describe("a Postgres left by a killed process", () => {
       );
       // 연결이 열려 있어 그 backend는 돈다. 그때 신원을 잡는다.
       const backend = identified(rows[0]!.pid);
-      process.kill(backend.pid, "SIGSTOP");
-      // 멈춘 연결 프로세스를 먼저 풀어야 Postgres가 정지한다. 같은 신원으로 돌 때만 그 번호로 신호한다.
+      // 멈춘 연결 프로세스를 먼저 풀어야 Postgres가 정지한다. 같은 신원으로 돌 때만 그 번호로 신호한다. 되돌리기를 먼저 맡기고 그 뒤에
+      // 멈춘다: 닫힌 소유자가 맡기를 거절하면 멈추지 않는다(멈춘 backend가 정리 밖에 남지 않는다).
       owner.own(async () => {
         if (stateOf(backend) === "running")
           killUnlessGone(backend.pid, "SIGCONT");
       }, "resuming the stopped backend");
+      process.kill(backend.pid, "SIGSTOP");
       // 멈춤은 OS가 보이는 그 프로세스의 상태(T: 멈춤)로 확인한 뒤 다음으로 간다. 이 뒤로 시험은 멈춘 backend에 묻지 않는다. 시작이
       // 그 Postgres를 멈추지 못하고 포기하는 것은 제품의 정지 시한(10초, 아래 실패 문구)이 정하고, 그 거절이 기다림의 끝이다.
       await vi.waitUntil(

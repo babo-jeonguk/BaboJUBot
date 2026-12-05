@@ -169,12 +169,12 @@ const identity = {
 };
 
 /**
- * 컨테이너 쪽처럼 egress.sock에 CONNECT를 보내 터널을 연다(`ownedConnect`: 연결을 만든 직후 이 시험의 정리에 맡기고 그 위에 CONNECT를
- * 태운다. 터널은 그 연결이다). 응답 머리는 node:http 클라이언트의 파서가 다 읽은 것이고, `head`는 머리 뒤에 함께 온 바이트, `closed`는
+ * 컨테이너 쪽처럼 egress.sock에 CONNECT를 보내 터널을 연다(`ownedConnect`: 연결을 이 파일의 소유자에 등록한 뒤 만들고 그 위에 CONNECT를
+ * 태운다. 터널은 그 연결이고, 시험이 먼저 끊으려면 `folders.end(터널)`). 응답 머리는 node:http 클라이언트의 파서가 다 읽은 것이고, `head`는 머리 뒤에 함께 온 바이트, `closed`는
  * 연결을 만든 순간부터 들은 닫힘이다. 터널이 아닌 답(거부)의 전체는 `answerVia`가 본다.
  */
 const openTunnel = (directory: string, target: string) =>
-  ownedConnect(onTestFinished, path.join(directory, "egress.sock"), target, {
+  ownedConnect(folders, path.join(directory, "egress.sock"), target, {
     headers: { host: target },
     what: `CONNECT ${target} to the relay`,
   });
@@ -401,7 +401,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     const ok = await openTunnel(relay.directory, `localhost:${target.port}`);
     expectEstablished(ok);
     expect(await roundTrip(ok.socket, "ping")).toBe("ping");
-    ok.socket.destroy();
+    await folders.end(ok.socket);
 
     const before = target.accepted.length;
     expect(await answerVia(relay.directory, `127.0.0.1:${target.port}`)).toBe(

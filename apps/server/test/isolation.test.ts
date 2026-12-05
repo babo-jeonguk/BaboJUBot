@@ -222,8 +222,8 @@ async function overSocket(
 
 /**
  * 컨테이너 쪽처럼 egress.sock에 CONNECT를 보내고 중계의 답을 판정하지 않고 그대로 돌려준다: node:http가 읽은 상태와 거부 이유
- * 머리(`x-babojubot-refusal`), 그 연결(`tunnel`). 연결은 만든 직후 `own`에 맡기고 CONNECT는 그 위에 탄다(`ownedConnect`, 터널은 그
- * 연결이다). `tunnel.closed`는 연결을 만든 순간부터 들은 닫힘이다(거절하지 않음). 답 머리를 다 읽기 전에 끊기거나 형식이 틀리면
+ * 머리(`x-babojubot-refusal`), 그 연결(`tunnel`). 연결은 소유자가 얻고(등록한 뒤 만듦) CONNECT는 그 위에 탄다(`ownedConnect`, 터널은
+ * 그 연결이다). 시험이 먼저 끊으려면 `owner.end(tunnel.socket)`. `tunnel.closed`는 연결을 만든 순간부터 들은 닫힘이다(거절하지 않음). 답 머리를 다 읽기 전에 끊기거나 형식이 틀리면
  * 그 실패다.
  */
 async function connectOver(
@@ -232,7 +232,7 @@ async function connectOver(
   target: string
 ) {
   const { response, socket, closed } = await ownedConnect(
-    (step) => owner.own(step, "a CONNECT over the relay socket"),
+    owner,
     path.join(directory, "egress.sock"),
     target,
     { answerMs: eventuallyMs, what: `CONNECT ${target} over the relay socket` }
@@ -317,8 +317,8 @@ function fakeDocker(
             owner,
             session.directory,
             `${target.host.includes(":") ? `[${target.host}]` : target.host}:${target.port}`
-          ).then(({ status, refusal, tunnel }): RelayAnswer => {
-            tunnel.socket.destroy();
+          ).then(async ({ status, refusal, tunnel }): Promise<RelayAnswer> => {
+            await owner.end(tunnel.socket);
             return { status, refusal };
           }, failed),
         });
@@ -505,7 +505,7 @@ describe("a CONNECT over the relay socket", () => {
         directory,
         "example.invalid:443"
       );
-      tunnel.socket.destroy();
+      await owner.end(tunnel.socket);
       expect(answered).toEqual(expected);
     },
     serverTestMs(3)
@@ -1051,7 +1051,7 @@ describe("organization network allow list", () => {
       );
       const { tunnel: beforeApprovalTunnel, ...beforeApproval } =
         await connectOver(owner, early.directory, `localhost:${target.port}`);
-      beforeApprovalTunnel.socket.destroy();
+      await owner.end(beforeApprovalTunnel.socket);
       expect(beforeApproval).toEqual({
         status: 403,
         refusal: "destination_not_allowed",
@@ -1087,7 +1087,7 @@ describe("organization network allow list", () => {
         other.directory,
         `localhost:${target.port}`
       );
-      otherListTunnel.socket.destroy();
+      await owner.end(otherListTunnel.socket);
       expect(otherList).toEqual({
         status: 403,
         refusal: "destination_not_allowed",
@@ -1117,7 +1117,7 @@ describe("organization network allow list", () => {
         relay.directory,
         `localhost:${target.port}`
       );
-      removedTunnel.socket.destroy();
+      await owner.end(removedTunnel.socket);
       expect(removed).toEqual({
         status: 403,
         refusal: "destination_not_allowed",
@@ -1150,7 +1150,7 @@ describe("organization network allow list", () => {
         relay.directory,
         `localhost:${target.port}`
       );
-      afterStopTunnel.socket.destroy();
+      await owner.end(afterStopTunnel.socket);
       expect(afterStop).toEqual({
         status: 403,
         refusal: "destination_not_allowed",
@@ -1190,7 +1190,7 @@ describe("organization network allow list", () => {
             session.directory,
             "example.invalid:443"
           );
-          tunnel.socket.destroy();
+          await owner.end(tunnel.socket);
           answers.push(answer);
           // 거부 기록은 끝나지 않은 실행 시도에만 남는다. 기록이 실행 활동에 저장된 뒤에 실행을 끝낸다.
           await expect
