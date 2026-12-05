@@ -10,7 +10,7 @@ import {
 } from "@babojubot/contracts";
 import { leadReplyScript, type Script } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   calls,
   createSteps,
@@ -34,13 +34,17 @@ import {
 const owner = testFolders();
 
 const startTime = "2026-10-27T03:00:00Z";
-let clock: Date;
-beforeEach(() => {
-  clock = new Date(startTime);
-});
-const at = (iso: string) => {
-  clock = new Date(iso);
-};
+
+/** 이 시험만의 서버 시계. 시험 사이에 상태를 넘기지 않는다. */
+function testClock(start = startTime) {
+  let now = new Date(start);
+  return {
+    now: () => now,
+    at: (iso: string) => {
+      now = new Date(iso);
+    },
+  };
+}
 
 /** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
@@ -95,11 +99,12 @@ describe("organization dashboard", () => {
   it(
     "counts this organization's tasks, runs and artifacts from its own records, and nothing of another organization",
     async () => {
-      at("2026-10-27T03:00:00Z");
+      const clock = testClock();
+      clock.at("2026-10-27T03:00:00Z");
       const agents = scriptedAgents();
       const t = await serveTest(owner, {
         runtime: agents.runtime,
-        now: () => clock,
+        now: clock.now,
       });
       const { researching, say, dashboard, tasksOf, allRuns, eventsOf, get } =
         helpers(t);
@@ -146,7 +151,7 @@ describe("organization dashboard", () => {
 
         expect(summary).toMatchObject({
           organizationId: org.id,
-          asOf: clock.toISOString(),
+          asOf: clock.now().toISOString(),
           timeZone: "UTC",
           tasks: countBy(
             taskStatuses,
@@ -227,17 +232,18 @@ describe("organization dashboard", () => {
   it(
     "cuts the 14 days at the given time zone's midnights, counting starts and ends on their own days",
     async () => {
+      const clock = testClock();
       const agents = scriptedAgents();
       const t = await serveTest(owner, {
         runtime: agents.runtime,
-        now: () => clock,
+        now: clock.now,
       });
       const { createOrganization, say, dashboard } = helpers(t);
       // 생성으로 깨어난 Lead의 실행 시도는 14일 밖에 둔다.
-      at("2026-10-01T00:00:00.000Z");
+      clock.at("2026-10-01T00:00:00.000Z");
       const org = await createOrganization("날짜 조직");
       const reply = async (iso: string, body = "안녕하세요") => {
-        at(iso);
+        clock.at(iso);
         await say(org.id, body);
         await t.drain();
       };
@@ -252,10 +258,10 @@ describe("organization dashboard", () => {
         ...leadReplyScript,
         steps: [{ do: "hold", until: gate.wait }, ...leadReplyScript.steps],
       } satisfies Script);
-      at("2026-10-27T23:00:00.000Z"); // 서울 10/28 08:00, UTC 10/27
+      clock.at("2026-10-27T23:00:00.000Z"); // 서울 10/28 08:00, UTC 10/27
       await say(org.id, "오래 걸리는 일");
       await gate.arrived(eventuallyMs, "the lead did not reach the held step");
-      at("2026-10-28T01:00:00.000Z"); // 서울 10/28 10:00, UTC 10/28
+      clock.at("2026-10-28T01:00:00.000Z"); // 서울 10/28 10:00, UTC 10/28
       gate.open();
       await t.drain();
 
@@ -307,19 +313,20 @@ describe("organization dashboard", () => {
   it(
     "keeps the 14 calendar days whole across a daylight saving change",
     async () => {
-      at("2026-11-02T00:30:00Z"); // 뉴욕 11/1 19:30, 그날 새벽 2시에 서머타임이 끝났다.
-      const t = await serveTest(owner, { now: () => clock });
+      const clock = testClock();
+      clock.at("2026-11-02T00:30:00Z"); // 뉴욕 11/1 19:30, 그날 새벽 2시에 서머타임이 끝났다.
+      const t = await serveTest(owner, { now: clock.now });
       const { createOrganization, say, dashboard } = helpers(t);
       // 생성으로 깨어난 Lead의 실행 시도는 14일 밖에 둔다.
-      at("2026-10-01T00:00:00Z");
+      clock.at("2026-10-01T00:00:00Z");
       const org = await createOrganization("서머타임 조직");
-      at("2026-11-01T03:59:59.999Z"); // 뉴욕 10/31 23:59 EDT
+      clock.at("2026-11-01T03:59:59.999Z"); // 뉴욕 10/31 23:59 EDT
       await say(org.id, "하나");
       await t.drain();
-      at("2026-11-01T04:00:00.000Z"); // 뉴욕 11/1 00:00 EDT
+      clock.at("2026-11-01T04:00:00.000Z"); // 뉴욕 11/1 00:00 EDT
       await say(org.id, "둘");
       await t.drain();
-      at("2026-11-02T00:30:00Z");
+      clock.at("2026-11-02T00:30:00Z");
 
       const ny = await dashboard(org.id, "America/New_York");
       expect(ny.days.map((d) => d.date)).toEqual([
