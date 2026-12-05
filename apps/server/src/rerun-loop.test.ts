@@ -1,3 +1,4 @@
+import { testFolders } from "@babojubot/process/testing";
 import {
   afterEach,
   beforeEach,
@@ -10,6 +11,9 @@ import {
 import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
 import { AsyncCallbackError, RerunLoop, RerunLoops } from "./rerun-loop.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+
+/** 이 파일의 시험 자원 소유자(가짜 시계 되돌리기). 시험마다 정리한다. */
+const owner = testFolders();
 
 /** 풀거나 거절할 수 있는 Promise. 시험이 회차의 시작과 끝을 정한다. */
 function gate() {
@@ -78,7 +82,7 @@ const coded = (code: string) => Object.assign(new Error(code), { code });
 
 // 가짜 시계 위에서, 그 타이머와 microtask가 다 돈 뒤를 판정한다(`outcomeAfterDrain`).
 beforeEach(() => {
-  fakeClock();
+  fakeClock(owner);
 });
 afterEach(() => {
   vi.restoreAllMocks();

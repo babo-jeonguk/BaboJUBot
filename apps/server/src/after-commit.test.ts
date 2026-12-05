@@ -1,3 +1,4 @@
+import { testFolders } from "@babojubot/process/testing";
 import type { Event } from "@babojubot/contracts";
 import { fakeClock } from "../test/support.ts";
 import type { RunCancellation } from "@babojubot/core";
@@ -5,6 +6,9 @@ import { refused, stored, type AfterCommit } from "@babojubot/db";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { applyAfterCommit, completeStored } from "./after-commit.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+
+/** 이 파일의 시험 자원 소유자(가짜 시계 되돌리기). 시험마다 정리한다. */
+const owner = testFolders();
 
 const event = (id: number): Event => ({
   id,
@@ -73,7 +77,7 @@ describe("applyAfterCommit", () => {
     ]);
   });
   it("publishes, cancels, waits for the resumed organization, then kicks", async () => {
-    fakeClock();
+    fakeClock(owner);
     const f = fakes();
     const applied = awaitedLater(
       applyAfterCommit(f.deps, {

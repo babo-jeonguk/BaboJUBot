@@ -49,6 +49,7 @@ import {
   ownedSpy,
   serveTest,
   servedReleaseMs,
+  neverAborted,
   serverCalls,
   serverStartMs,
   serverStopMs,
@@ -145,8 +146,6 @@ vi.mock("../src/workspace.ts", async (original) => {
   return { ...real, Workspaces };
 });
 
-/** 시험 끝에 취소 신호가 없는 대역 콜백 안의 gate 기다림에 넘기는 신호. */
-const neverAborted = new AbortController().signal;
 /** 시험이 바꾼 대역 상태(사라진 의도·깨우기, 조직 폴더 대역). 정리의 첫 동기 단계에서 비운다(서버를 끄기 전, 지금까지와 같은 차례). */
 const resetDoubles = () => {
   vanished.ids.clear();

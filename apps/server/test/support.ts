@@ -1401,15 +1401,22 @@ export async function pollUntil<T>(
 }
 
 /**
- * 이 시험 동안 가짜 시계를 켜고 시험 정리가 되돌린다. 대상 코드가 microtask와 타이머로 움직이는 시험에서 쓴다. 그 위에서는
+ * 이 시험 동안 가짜 시계를 켜고 시험 자원의 소유자(`owner`)가 정리에서 되돌린다. 대상 코드가 microtask와 타이머로 움직이는 시험에서 쓴다. 그 위에서는
  * `vi.runAllTimersAsync()`나 `outcomeAfterDrain`으로 가짜 시계의 타이머와 microtask가 다 돈 뒤를 판정할 수 있다(#286).
  */
-export function fakeClock() {
-  vi.useFakeTimers();
-  onTestFinished(() => {
+export function fakeClock(owner: Pick<ServerOwner, "own">) {
+  // 되돌리기를 켜기 전에 맡긴다(소유자의 되돌리기는 그 뒤에 얻은 것을 놓은 다음에 돈다). 소유자의 상한은 실제 시계로 잰다.
+  owner.own(async () => {
     vi.useRealTimers();
-  });
+  }, "restoring the real clock");
+  vi.useFakeTimers();
 }
+
+/**
+ * 받은 취소 신호가 없는 기다림(대역 콜백·DB 트랜잭션 안의 gate)과, 취소를 받고도 늦게 끝나야 성립하는 장면이 소유자 gate의 `wait`에
+ * 넘기는 신호. 멈추지 않는다: 소유자 gate는 정리의 첫 동기 단계에서 열리므로 이 기다림도 본문이 어디서 실패하든 풀린다.
+ */
+export const neverAborted = new AbortController().signal;
 
 /** 가짜 시계의 타이머와 microtask가 다 돈 뒤 `promise`의 결과. */
 export type DrainedOutcome = "pending" | "resolved" | { rejected: unknown };

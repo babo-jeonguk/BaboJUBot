@@ -1,3 +1,4 @@
+import { testFolders } from "@babojubot/process/testing";
 import http from "node:http";
 import type net from "node:net";
 import express from "express";
@@ -5,6 +6,9 @@ import { awaitedLater, ownedListener } from "@babojubot/process/test-cleanup";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { fakeClock } from "../test/support.ts";
 import { InFlight, trackHandlers } from "./in-flight.ts";
+
+/** 이 파일의 시험 자원 소유자(가짜 시계 되돌리기). 시험마다 정리한다. */
+const owner = testFolders();
 
 /** 처리기를 붙인 시험 HTTP 서버. 시험 정리가 소유한다. */
 async function serve(app: express.Express) {
@@ -104,7 +108,7 @@ describe("InFlight.idle", () => {
   });
 
   it("waits for the counted work, including work counted while it waits", async () => {
-    fakeClock();
+    fakeClock(owner);
     const flight = new InFlight();
     const log: string[] = [];
     const first = heldWork(flight, "first", log);
