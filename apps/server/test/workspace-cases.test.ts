@@ -898,7 +898,7 @@ it(
     expect(result.code).toBe(readerExit.changed);
     note(context, "C16", "pass");
   },
-  readTestMs(1) + pinnedRunMs
+  readTestMs(1) + commandMs + pinnedRunMs
 );
 
 /** socket 파일을 만들 수 없는 파일 시스템·권한에서 `listen`이 받는 운영체제 오류(socket(2)·bind(2)). */
@@ -1669,7 +1669,10 @@ it(
     if (typeof opened === "string")
       expect(ofInside).toMatchObject({
         ok: true,
-        snapshot: { content: "A:a.md" },
+        snapshot: {
+          content: "A:a.md",
+          bytes: Buffer.from("A:a.md").toString("base64"),
+        },
       });
     else expect(ofInside).toEqual(refusal("file_not_found"));
     // Windows는 폴더 하나만 대소문자를 가리게 할 수 있다(NTFS).

@@ -118,7 +118,7 @@ const refusedRead = (root: string, relative: string) =>
 const content = async (root: string, relative: string) => {
   // 받는 길도 거절 길(`refusedRead`)과 같은 상한으로 기다린다(`read`).
   const result = await read(root, relative);
-  if (!result.ok) throw new Error(`refused: ${result.refusal}`);
+  if (!result.ok) throw new Error(`${relative} was refused: ${result.refusal}`);
   return result.snapshot.content;
 };
 const refusal = (refusal: string) => ({ ok: false, refusal });
@@ -132,7 +132,8 @@ withLinks(
       folders.acquire(
         () => symlink(root, `${root}-link`).then(() => `${root}-link`),
         "remove folder",
-        "a link to the data folder"
+        "a link to the data folder",
+        { startMs: workspaceFolderMs }
       ),
       workspaceFolderMs,
       "a link to the data folder was not made"
@@ -154,7 +155,8 @@ withLinks(
             () => `${root}-moved`
           ),
         "remove folder",
-        "the organizations folder moved out"
+        "the organizations folder moved out",
+        { startMs: workspaceFolderMs }
       ),
       workspaceFolderMs,
       "the organizations folder moved out was not made"
@@ -290,7 +292,8 @@ it(
       folders.acquire(
         () => rename(root, `${root}-moved`).then(() => `${root}-moved`),
         "remove folder",
-        "the data folder moved"
+        "the data folder moved",
+        { startMs: workspaceFolderMs }
       ),
       workspaceFolderMs,
       "the data folder moved was not made"
@@ -336,6 +339,8 @@ withHardLinks(
   readTestMs(1)
 );
 
+/** 쓰는 동안 읽기 시험이 차례로 읽는 횟수(한 차례는 함께 읽는 다섯 번). */
+const appendingReadWaves = 4;
 it(
   "takes what a file holds now even if it is still being written",
   async () => {
@@ -343,13 +348,15 @@ it(
     const file = path.join(shared, "run.log");
     await writeFile(file, "시작\n");
     keepAppending(folders, file, "더\n");
-    // 읽기 스무 번은 서로 기대지 않아 쓰는 동안 함께 읽는다(한 단계). 읽는 프로세스마다 다른 순간의 파일을 연다.
-    const taken = await allOwned(
-      Array.from({ length: 20 }, () => content(root, "run.log"))
-    );
-    for (const text of taken) expect(text.length).toBeGreaterThan(0);
+    // 쓰는 동안 다른 순간들의 파일을 열도록 읽기 스무 번을 네 차례에 나눠 읽는다. 한 차례의 다섯 읽기는 서로 기대지 않아 함께
+    // 읽는다(한 단계).
+    for (let wave = 0; wave < appendingReadWaves; wave++)
+      for (const text of await allOwned(
+        Array.from({ length: 5 }, () => content(root, "run.log"))
+      ))
+        expect(text.length).toBeGreaterThan(0);
   },
-  readTestMs(1)
+  readTestMs(appendingReadWaves)
 );
 
 // #124: 에이전트가 스스로 고칠 수 있게 거부마다 이유가 다르다. 경로는 에이전트의 작업 폴더(조직 공유 폴더) 기준이다.
@@ -406,7 +413,8 @@ withLinks(
       folders.acquire(
         () => symlink(root, `${root}-link`).then(() => `${root}-link`),
         "remove folder",
-        "a link to the data folder"
+        "a link to the data folder",
+        { startMs: workspaceFolderMs }
       ),
       workspaceFolderMs,
       "a link to the data folder was not made"

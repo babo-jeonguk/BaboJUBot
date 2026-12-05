@@ -668,15 +668,20 @@ export function ownedTreeCall<T>(
 
 /**
  * 서로 기대지 않는 소유한 기다림 여럿(`ownedTreeCall`·`ownedStep`·`owner.end`)을 함께 기다리는 한 단계. 모두 끝난 뒤 결과를 받은
- * 차례대로 돌려주고, 실패가 있으면 먼저 난 하나만이 아니라 모두 함께 알린다(`attemptAll`). 기다림마다 자기 상한이 있으므로 이 단계는
- * 그 가장 긴 상한 안에 끝난다.
+ * 차례대로 돌려주고, 실패가 있으면 먼저 난 하나만이 아니라 모두 함께 알린다(`attemptAll`, 함께 기다린 일의 실패로). 기다림마다 자기
+ * 상한이 있으므로 이 단계는 그 가장 긴 상한 안에 끝난다.
+ *
+ * 함께 띄운 일이 서로의 정상 길을 늦출 수 있으므로 한 단계의 수는 그 상한의 정상 길 안에 드는 만큼만 묶는다. 작업 폴더 읽기 하나는
+ * 짧은 읽는 프로세스 하나다: 파일 경계 묶음 전체(시험 80여 개, 읽기 수백 번)가 CI의 느린 볼륨(Windows SMB)에서도 5분 안에 끝나므로
+ * 읽기 하나의 정상 길은 1초 안팎이고, 스무 개 이하를 함께 띄워도 제품 상한(`pinnedReadLimitMs` 30초) 안에 넉넉히 든다.
  */
 export async function allOwned<T>(waits: readonly Promise<T>[]): Promise<T[]> {
   const ended = await Promise.allSettled(waits);
   await attemptAll(
     ended.map((outcome) => () => {
       if (outcome.status === "rejected") throw outcome.reason;
-    })
+    }),
+    "함께 기다린 일이 실패했다"
   );
   return ended.flatMap((outcome) =>
     outcome.status === "fulfilled" ? [outcome.value] : []
@@ -881,8 +886,9 @@ export async function serveTest(
     dataDir: folder,
     startCompactionTick: server.startCompactionTick,
     stopServer: async () => {
-      // 구독의 끝을 서버보다 먼저 청한다: 구독의 놓기는 첫 동기 단계에서 연결을 끊어 서버 끄기가 그 연결을 기다리지 않는다(이미 끝을
-      // 청한 구독은 그 결과를 받는다). 모두 함께 기다리고, 하나가 실패해도 나머지의 끝을 본 뒤 실패를 함께 알린다.
+      // 구독의 끝을 서버보다 먼저 청한다: 구독의 놓기는 첫 동기 단계에서 연결을 끊어 서버 끄기가 그 연결을 기다리지 않는다(본문이 이미
+      // 끝을 청한 구독은 그 결과를 다시 받는다: 그 놓기가 실패했다면 여기서도 그 실패를 알린다). 모두 함께 기다리고, 하나가 실패해도
+      // 나머지의 끝을 본 뒤 실패를 함께 알린다.
       await allOwned([
         ...[...streams].map((stream) => owner.end(stream)),
         owner.end(server),
