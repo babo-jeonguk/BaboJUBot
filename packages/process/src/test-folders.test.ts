@@ -584,10 +584,11 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   expect(existsSync(late)).toBe(true);
 });
 
-// 소유자의 상한 있는 기다림은 획득 하나를 그 자체로만 기다린다. 다른 Promise를 대신 기다리는 넷째 인수가 있으면 첫 획득만 표시한 채
-// 다른 획득의 끝을 기다릴 수 있어, 그 획득의 늦은 실패가 아무에게도 닿지 않았다(#270 PR 5c-1 외부 리뷰 2회차 STD-2-R2). 여러 획득은
-// 획득마다 기다리고 표준 조합으로 묶는다: 기다림마다 제 획득을 표시한다. 다른 신호와의 race는 `gate`·`signal`의 `arrived(…, unless)`다.
-it("marks each acquisition a race waited on, so a later failure of the one it did not take is reported", async () => {
+// 소유자의 상한 있는 기다림은 획득 하나를 그 자체로만 기다린다. 다른 Promise를 대신 기다리는 넷째 인수가 있으면 한 획득을 기다린다며
+// 다른 획득의 끝을 기다릴 수 있었다(#270 PR 5c-1 외부 리뷰 2회차 STD-2-R2). 여러 획득은 획득마다 기다리고 표준 조합으로 묶는다.
+// 기다림은 그 획득의 거절을 받았다고 치지 않으므로, race가 받지 않은 획득이 뒤에 거절해도 정리가 원인과 함께 알린다. 다른 신호와의
+// race는 `gate`·`signal`의 `arrived(…, unless)`다.
+it("waits on one acquisition at a time, and reports the later failure of the one a race did not take", async () => {
   const test = drivenTestFolders();
   const gate = Promise.withResolvers<void>();
   const failure = new Error("the second call failed");
@@ -606,7 +607,7 @@ it("marks each acquisition a race waited on, so a later failure of the one it di
     test.within(call, 50, "the call did not end")
   );
   expect(await Promise.race(waits)).toBe("first");
-  // race가 받지 않은 둘째 기다림도 제 상한으로 끝나며 제 획득을 표시한다(본문은 그 기다림을 다시 보지 않는다).
+  // race가 받지 않은 둘째 기다림도 제 상한으로 끝난다. 그 상한은 획득의 거절을 받은 것이 아니라서 뒤의 거절은 정리가 알린다.
   await expect(waits[1]).rejects.toThrow("the call did not end within 50 ms");
   // @ts-expect-error -- 소유자의 상한 있는 기다림은 다른 Promise를 대신 기다리지 않는다(넷째 인수가 없다).
   await test.within(calls[0]!, 50, "the first call did not end", calls[0]);

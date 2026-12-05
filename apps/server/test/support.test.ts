@@ -479,6 +479,21 @@ describe("an Event stream subscription", () => {
     ).toBe(reason);
   });
 
+  // 상한으로 끝난 `next()`가 다음 Event 듣기를 남기면, 그 뒤에 온 Event를 끝난 기다림이 가져가 다음 `next()`가 받지 못했다(#270 PR 5c-1
+  // 외부 리뷰 3회차 대응에서 고침, 4회차 권고로 고정). 받은 것(`received`)의 순서 표시로 Event가 이 연결에 온 것을 확인한 뒤 묻는다.
+  // 상한 0의 기다림은 받은 Event가 없으면 곧바로 끝난다.
+  it("leaves an Event that came after a timed-out wait to the next wait", async () => {
+    const { subscription, peer } = await subscribed(owner);
+    expect(await subscription.next()).toEqual(event);
+    await expect(subscription.next(0)).rejects.toThrow(
+      "no Event arrived within 0 ms"
+    );
+    const later: Event = { ...event, id: 2 };
+    peer.send(JSON.stringify({ type: "event", event: later }));
+    expect((await subscription.received()).events).toEqual([event, later]);
+    expect(await subscription.next()).toEqual(later);
+  });
+
   it("is closed by its owner's cleanup, which confirms the close", async () => {
     const driven = drivenTestFolders();
     const { peer } = await subscribed(driven);
