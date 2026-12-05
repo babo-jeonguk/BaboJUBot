@@ -664,7 +664,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
         ])
       );
     },
-    intentTestMs(2, heldLeadSteps + 19)
+    intentTestMs(2, heldLeadSteps + 19) + pinnedReadMs
   );
 
   it(
@@ -1818,7 +1818,7 @@ describe("file artifact preparation outside the locks and its settlement through
         (await api.events(other!.org.id)).map((e) => e.type)
       ).not.toContain("artifact.recorded");
     },
-    intentTestMs(0, heldLeadSteps + otherOrganizationSteps + 6)
+    intentTestMs(0, heldLeadSteps + otherOrganizationSteps + 6) + pinnedReadMs
   );
 
   it.each([

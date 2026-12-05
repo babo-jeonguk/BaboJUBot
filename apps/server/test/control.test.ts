@@ -234,7 +234,7 @@ describe("organization pause and resume", () => {
         expect.objectContaining({ status: "completed", wakeCount: 1 }),
       ]);
     },
-    serverTestMs(createSteps + 9)
+    serverTestMs(createSteps + 10)
   );
 
   it(
@@ -650,7 +650,7 @@ describe("interrupt and send", () => {
       expect((await organization(org.id)).stage).toBe("planning");
       expect((await agentDetail(org.id, org.lead.id)).paused).toBe(false);
     },
-    serverTestMs(createSteps + 13)
+    serverTestMs(createSteps + 14)
   );
 
   it(
@@ -794,7 +794,7 @@ describe("stop the current run", () => {
         bodies(agents.of(org.lead.id).at(-1)!.request.wakeReasons)
       ).toEqual(["이어서 해 주세요"]);
     },
-    serverTestMs(createSteps + 17)
+    serverTestMs(createSteps + 18)
   );
 
   it(

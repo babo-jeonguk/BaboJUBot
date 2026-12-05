@@ -496,7 +496,7 @@ describe("Lead conversation", () => {
         )
       ).toHaveLength(1);
     },
-    serverTestMs(createSteps + 20)
+    serverTestMs(createSteps + 21)
   );
 
   it(
@@ -780,7 +780,7 @@ describe("organization tools", () => {
       await owner.end(streamB);
       holdA.open();
     },
-    serverTestMs(createSteps + 23)
+    serverTestMs(createSteps + 24)
   );
 });
 

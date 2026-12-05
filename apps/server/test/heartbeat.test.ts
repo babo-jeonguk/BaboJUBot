@@ -343,6 +343,6 @@ describe("heartbeat", () => {
         ).body
       ).toEqual({ error: { code: "organization_closed" } });
     },
-    serverTestMs(14)
+    serverTestMs(15)
   );
 });

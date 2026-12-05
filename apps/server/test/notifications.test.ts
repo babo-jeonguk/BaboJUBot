@@ -1250,7 +1250,7 @@ describe("Inbox", () => {
         (await tidy(org.id, "run_failure", first, { read: "yes" })).status
       ).toBe(422);
     },
-    serverTestMs(2 * researchingSteps + 23)
+    serverTestMs(2 * researchingSteps + 24)
   );
 
   it(

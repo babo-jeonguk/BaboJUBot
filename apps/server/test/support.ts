@@ -142,11 +142,13 @@ export const serveTestMs =
   // 준비 확인의 설정 신호를 받을 Event stream 연결의 준비(`ready`)
   eventuallyMs +
   readinessSettleMs +
+  // 준비 확인이 끝난 구독의 끝(`owner.end(signals)`): 놓기 기한(소유자 기본 10 s)을 한 칸으로 센다
+  eventuallyMs +
   outerMarginMs;
 /**
- * 시험 서버 하나(`serveTest`)를 띄우고 본문에서 서버 작업 `steps`개(요청·`drain`·Event 기다림 등, 하나마다 `eventuallyMs`)를 차례로
- * 기다리는 시험·hook의 러너 시한(보고 없이 끊는 시한). 정리는 소유자의 hook이 따로 기한을 두고 돌므로 담지 않는다(정리를 본문에서
- * 기다리면 `servedReleaseMs`를 더한다).
+ * 시험 서버 하나(`serveTest`)를 띄우고 본문에서 서버 작업 `steps`개(요청·`drain`·Event 기다림·본문의 `owner.end` 등, 하나마다
+ * `eventuallyMs`)를 차례로 기다리는 시험·hook의 러너 시한(보고 없이 끊는 시한). 정리는 소유자의 hook이 따로 기한을 두고 돌므로 담지
+ * 않는다(정리를 본문에서 기다리면 `servedReleaseMs`를 더한다).
  */
 export const serverTestMs = (steps: number) =>
   serveTestMs + steps * eventuallyMs;

@@ -106,7 +106,7 @@ describe("isolation switch", () => {
       expect(off.status).toBe(200);
       expect((await settings()).isolated).toBe(false);
     },
-    serverTestMs(7)
+    serverTestMs(8)
   );
 
   it(
@@ -523,7 +523,7 @@ describe("a CONNECT over the relay socket", () => {
       await owner.end(tunnel.socket);
       expect(answered).toEqual(expected);
     },
-    serverTestMs(3)
+    serverTestMs(4)
   );
 });
 
@@ -1172,7 +1172,7 @@ describe("organization network allow list", () => {
       });
       await owner.end(relay);
     },
-    serverTestMs(researchingSteps + createSteps + 20)
+    serverTestMs(researchingSteps + createSteps + 24)
   );
 
   it(
@@ -1241,6 +1241,6 @@ describe("organization network allow list", () => {
       ]);
       expect(await progressOf(org.id)).toContainEqual(refusal);
     },
-    serverTestMs(5)
+    serverTestMs(6)
   );
 });

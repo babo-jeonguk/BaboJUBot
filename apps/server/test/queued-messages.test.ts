@@ -224,7 +224,7 @@ describe("withdrawing a queued message", () => {
         (await eventsOf(org.id)).filter((e) => e.type === "message.withdrawn")
       ).toHaveLength(1);
     },
-    serverTestMs(createSteps + 15)
+    serverTestMs(createSteps + 16)
   );
 
   it(
@@ -486,7 +486,7 @@ describe("editing a queued message", () => {
       expect(late.status).toBe(409);
       expect(late.body).toEqual({ error: { code: "message_delivered" } });
     },
-    serverTestMs(createSteps + 15)
+    serverTestMs(createSteps + 16)
   );
 });
 
@@ -588,6 +588,6 @@ describe("sending a queued message now", () => {
         cancelReason: "owner_interrupt",
       });
     },
-    serverTestMs(createSteps + 14)
+    serverTestMs(createSteps + 15)
   );
 });

@@ -122,7 +122,7 @@ describe("agent profile", () => {
         lastRun!.request.context.team.find((m) => m.id === worker!.id)?.name
       ).toBe("통계 담당");
     },
-    serverTestMs(2 * researchingSteps + 11)
+    serverTestMs(2 * researchingSteps + 12)
   );
 
   it(

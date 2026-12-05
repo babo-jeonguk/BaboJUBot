@@ -183,7 +183,7 @@ describe("Role·Soul·Skill copy editing", () => {
         },
       ]);
     },
-    serverTestMs(researchingSteps + 10)
+    serverTestMs(researchingSteps + 11)
   );
 
   it(

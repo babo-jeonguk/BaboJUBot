@@ -213,7 +213,7 @@ describe("Lead conversations", () => {
         channel.find((m) => m.sourceId === defaultBefore[1]!.id)?.link
       ).toBe(`/orgs/${org.id}/chat/${initial!.id}`);
     },
-    serverTestMs(createSteps + 4 * chatMessagesSteps + 14)
+    serverTestMs(createSteps + 4 * chatMessagesSteps + 15)
   );
 
   it(

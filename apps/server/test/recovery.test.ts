@@ -884,7 +884,7 @@ describe("server start recovery barrier", () => {
         ["server_restart", 1],
       ]);
     },
-    recoveryTestMs(1, 9)
+    recoveryTestMs(1, 10)
   );
 
   it(
