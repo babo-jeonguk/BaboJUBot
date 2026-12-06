@@ -771,15 +771,22 @@ describe("the model list while OpenCode activates (#305)", () => {
     async (_name, body) => {
       const scene = { plugins: 0, after: [body] };
       const listed = await connect(scene);
+      // 읽을 수 없는 답이라서 거절해야 한다. 서버 시작 실패 같은 다른 실패는 이 시험의 통과가 아니다.
       await expect(
         listed.provider.listModels!(new AbortController().signal)
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: "unreadable_answer" });
+      // 준비 확인의 결과는 실패 원인과 관계없이 `check_failed`라, 원인은 그 확인이 남기는 경고의 code로 본다(경고는 그대로 내보낸다).
+      const warn = vi.spyOn(console, "warn");
+      onTestFinished(() => warn.mockRestore());
       const checked = await connect(scene);
       expect(
         await checked.provider.adapter.checkReadiness(
           new AbortController().signal
         )
       ).toEqual({ status: "not_ready", reason: "check_failed" });
+      expect(warn.mock.calls).toEqual([
+        ["[provider] the opencode readiness check failed (unreadable_answer)"],
+      ]);
     },
     20_000
   );
