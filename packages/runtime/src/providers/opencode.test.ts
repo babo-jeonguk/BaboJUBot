@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { describe, it, expect, onTestFinished, vi } from "vitest";
@@ -12,6 +12,7 @@ import {
   catalogPauseMs,
   createOpenCodeProvider as unownedOpenCodeProvider,
   pluginActivationMs,
+  requestTimeoutMs,
 } from "./opencode.ts";
 import { request, saying } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
@@ -444,20 +445,13 @@ function pausingClock(pauseMs: number) {
       within(nth(n - 1).promise, 10_000, `pause ${n} was not set`),
   };
 }
-/**
- * 시뮬레이터가 받은 요청(시한 전의 다시 묻기, 붙잡아 둔 첫 확인)을 알리는 loopback listener. `arrived`는 첫 알림이다. `hold`면 알림에
- * 바로 답하지 않고 `answer()`를 부를 때 답해, 그동안 시뮬레이터가 그 요청을 붙잡아 둔다.
- */
-async function notifying({ hold = false } = {}) {
+/** 시뮬레이터가 받은 요청(시한 전의 다시 묻기, 붙잡아 둔 요청)을 알리는 loopback listener. `arrived`는 첫 알림이다. */
+async function notifying() {
   const arrived = Promise.withResolvers<void>();
-  // 붙잡아 둔 답. `answer()` 뒤에 온 알림은 바로 답한다.
-  let held: http.ServerResponse | undefined,
-    answered = !hold;
   const { server } = await ownedListener(
     http.createServer((_req, res) => {
+      res.end();
       arrived.resolve();
-      if (answered) res.end();
-      else held = res;
     }),
     { port: 0, host: "127.0.0.1" },
     onTestFinished,
@@ -470,10 +464,6 @@ async function notifying({ hold = false } = {}) {
     url: `http://127.0.0.1:${address.port}/`,
     arrived: () =>
       within(arrived.promise, 10_000, "the asking again did not arrive"),
-    answer: () => {
-      answered = true;
-      held?.end();
-    },
   };
 }
 // OpenCode는 서버를 연 뒤에도 Location의 plugin 활성화를 기다리며, 5초 안에 끝나지 않으면 모델 목록 등에 503 "plugin 활성화 중"으로
@@ -612,7 +602,6 @@ describe("the model list while OpenCode activates (#305)", () => {
       answer: "hold" | "endless";
       notify: string;
     };
-    firstPlugin?: string;
   };
   const free = {
     id: "synthetic-free",
@@ -656,6 +645,7 @@ describe("the model list while OpenCode activates (#305)", () => {
       ...(clock ? { clock } : {}),
     });
     return {
+      root,
       provider,
       asked: async () =>
         (await readFile(file + ".asked", "utf8")).split("\n").filter(Boolean),
@@ -875,17 +865,47 @@ describe("the model list while OpenCode activates (#305)", () => {
     20_000
   );
 
+  // 앞 단계(연결의 로그인을 조직 서버로 옮기기)가 길어 활성화 시한이 첫 확인 전에 지나도, 첫 확인은 한 번 하고 준비됐으면 돈다.
+  // 조직 서버가 로그인 넣기 요청을 붙잡아 둔 동안 시계를 옮긴다. 그 요청은 요청 상한에 끊기고 로그인 옮기기는 건너뛴다(최선의 단계).
   it("checks once more after the deadline passed before the first check, and runs when it is ready", async () => {
     const clock = pausingClock(catalogPauseMs);
-    const first = await notifying({ hold: true });
-    const t = await start(
-      { plugins: 0, after: [list(free)], firstPlugin: first.url },
-      { clock }
+    const t = await connect({ plugins: 0, after: [list(free)] }, clock);
+    const input = request();
+    const connection = path.join(t.root, "providers", "opencode");
+    const organization = path.join(
+      connection,
+      "organizations",
+      input.identity.organizationId,
+      "data"
     );
-    await first.arrived();
-    clock.advance(pluginActivationMs);
-    first.answer();
-    expect(await ended(t.running)).toMatchObject({ stopReason: "completed" });
+    await mkdir(path.join(connection, "data"), { recursive: true });
+    await writeFile(
+      path.join(connection, "data", "synthetic-credentials.json"),
+      JSON.stringify([
+        {
+          id: "cred_synthetic",
+          integrationID: "opencode-go",
+          label: "Go",
+          active: true,
+          value: { type: "key", key: "synthetic-key" },
+        },
+      ])
+    );
+    await mkdir(organization, { recursive: true });
+    const hold = path.join(organization, "hold-credential");
+    await writeFile(hold, "");
+    onTestFinished(() => rm(hold, { force: true }));
+    const running = awaitedLater(
+      t.provider.adapter.execute(input, {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      })
+    );
+    await vi.waitFor(() => stat(hold + ".reached"), { timeout: 10_000 });
+    clock.advance(requestTimeoutMs);
+    await rm(hold);
+    expect(await ended(running)).toMatchObject({ stopReason: "completed" });
+    expect(await t.asked()).toEqual(["plugin", "model"]);
   }, 20_000);
 
   it("stops waiting when cancelled during a pause", async () => {
@@ -928,7 +948,10 @@ describe("the model list while OpenCode activates (#305)", () => {
 
 // #305: 실행이 끝났는지 알 수 없는 길과 읽을 수 없는 답, 서버의 실패 답도 일반 문구로 접지 않고 각자의 제품 문구로 남긴다.
 describe("endings and answers the run cannot read (#305)", () => {
-  async function run(args: string[], previousSession?: string) {
+  async function run(
+    args: string[],
+    { previousSession, clock }: { previousSession?: string; clock?: Clock } = {}
+  ) {
     const root = await folders.make("opencode-ending-");
     const input = request();
     if (previousSession) input.previousSession = { id: previousSession };
@@ -939,6 +962,7 @@ describe("endings and answers the run cannot read (#305)", () => {
         path.resolve("test-fixtures/opencode-simulator.mjs"),
         ...args,
       ],
+      ...(clock ? { clock } : {}),
     }).adapter.execute(input, {
       signal: new AbortController().signal,
       emit: async () => {},
@@ -966,7 +990,7 @@ describe("endings and answers the run cannot read (#305)", () => {
   ])(
     "refuses a previous session whose answer %s",
     async (_name, id) => {
-      expect(await run([], id)).toMatchObject({
+      expect(await run([], { previousSession: id })).toMatchObject({
         stopReason: "failed",
         error:
           "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.",
@@ -976,10 +1000,52 @@ describe("endings and answers the run cannot read (#305)", () => {
   );
 
   it("names the HTTP status when the server fails a request", async () => {
-    expect(await run([], "server-error")).toMatchObject({
+    expect(await run([], { previousSession: "server-error" })).toMatchObject({
       stopReason: "failed",
       error:
         "OpenCode 서버가 요청을 처리하지 못했습니다(HTTP 500). 다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요.",
+    });
+  }, 20_000);
+
+  const fixIt =
+    "다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요.";
+
+  it("names a server that ends before it starts", async () => {
+    const result = await run(["--exit-before-ready"]);
+    expect(result).toMatchObject({
+      stopReason: "failed",
+      error:
+        "OpenCode 서버를 시작하지 못했습니다. OpenCode 설치와 설정을 확인한 뒤 다시 실행해 주세요.",
+    });
+    expect(result.errorCode ?? null).toBeNull();
+  }, 20_000);
+
+  it.each([
+    ["before it answers", "before"],
+    ["in the middle of its answer", "middle"],
+  ])(
+    "names the connection lost %s",
+    async (_name, when) => {
+      expect(await run(["--drop-session", when])).toMatchObject({
+        stopReason: "failed",
+        error: `OpenCode 서버에 요청하는 중 연결이 끊겼습니다. ${fixIt}`,
+      });
+    },
+    20_000
+  );
+
+  // 요청 상한은 주입한 시계로 잰다. 요청이 시뮬레이터에 닿은 것(알림)을 본 뒤에만 시계를 옮긴다.
+  it("names a request the server does not answer in time", async () => {
+    const clock = manualClock();
+    const notice = await notifying();
+    const running = awaitedLater(
+      run(["--hold-session", notice.url], { clock })
+    );
+    await notice.arrived();
+    clock.advance(requestTimeoutMs);
+    expect(await within(running, 10_000, "the run did not end")).toMatchObject({
+      stopReason: "failed",
+      error: `OpenCode 서버가 제한 시간 안에 답하지 않아 실행을 끝냈습니다. ${fixIt}`,
     });
   }, 20_000);
 });

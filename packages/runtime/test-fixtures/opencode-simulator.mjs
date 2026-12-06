@@ -7,6 +7,9 @@ if (process.argv.includes("--version")) {
   console.log("opencode v9.9.9");
   process.exit(await afterOutput(0));
 }
+// --exit-before-ready면 서버 주소를 알리기 전에 실패 코드로 끝난다(서버 시작 실패, #305).
+if (process.argv.includes("--exit-before-ready"))
+  process.exit(await afterOutput(1));
 /**
  * 옵션 뒤의 값. 옵션이 없으면 null이고, 값 없이 끝나면 실행을 멈춘다.
  * @param {string} name
@@ -67,7 +70,6 @@ const activePlugins = {
 //   답 본문이 `{ "raw": 문자열 }`이면 그 글자를 그대로 보낸다(JSON이 아닌 본문).
 // - `then`: `{ on: "plugin" | "model", answer: "hold" | "endless", notify }` — 그 경로의 둘째 요청(다시 묻기)에 `hold`면 답하지 않고
 //   연결을 쥐고, `endless`면 200 머리와 본문 일부만 보내고 끝내지 않는다. 그렇게 한 뒤 `notify`로 POST를 한 번 보낸다.
-// - `firstPlugin`: 첫 `/api/plugin` 요청에서 이 주소로 POST를 보내고, 그 답이 끝난 뒤에 답한다(시험이 첫 확인을 붙잡아 둔다).
 // 요청마다 `<파일>.asked`에 경로 이름(`plugin`·`model`)을 한 줄 남기고, 세션에 정한 모델을 `<파일>.model`에 남긴다.
 const catalogFile = optionValue("--catalog");
 const catalog = catalogFile
@@ -99,8 +101,6 @@ async function catalogAnswer(route, res) {
   await writeFile(catalogFile + ".asked", route + "\n", { flag: "a" });
   if (await heldAnswer(route, res)) return;
   if (route === "plugin") {
-    if (asked.plugin === 1 && catalog.firstPlugin)
-      await (await fetch(catalog.firstPlugin, { method: "POST" })).text();
     if (emptyPlugins > 0) {
       emptyPlugins -= 1;
       answerWith(res, { data: [] });
@@ -124,6 +124,10 @@ async function catalogAnswer(route, res) {
 // --stream-ends면 본 실행 요청을 받은 뒤 종료 이벤트 없이 이벤트 흐름을 끝낸다(서버는 그대로 산다).
 // --exit-after-prompt면 본 실행 요청에 답한 뒤 종료 이벤트 없이 서버가 끝난다.
 const streamEnds = process.argv.includes("--stream-ends");
+// --hold-session <주소>면 세션 만들기 요청에 답하지 않고 연결을 쥔 채 그 주소로 POST를 한 번 보낸다(시험이 요청이 닿았음을 안다).
+// --drop-session before면 세션 만들기 요청에 답하지 않고 연결을 끊고, middle이면 200 머리와 본문 일부를 보낸 뒤 끊는다(#305).
+const holdSession = optionValue("--hold-session");
+const dropSession = optionValue("--drop-session");
 const exitAfterPrompt = process.argv.includes("--exit-after-prompt");
 const failing = failFile ? JSON.parse(await readFile(failFile, "utf8")) : null;
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? "{}"),
@@ -390,6 +394,21 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (pathname === "/api/session" && req.method === "POST") {
+      if (holdSession !== null) {
+        await fetch(holdSession, { method: "POST" });
+        return;
+      }
+      if (dropSession === "before") {
+        req.socket.destroy();
+        return;
+      }
+      if (dropSession === "middle") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"data":', () => res.socket?.destroy());
+        return;
+      }
+      if (dropSession !== null)
+        throw new Error(`synthetic: unknown drop ${dropSession}`);
       model = input.model;
       if (catalog)
         await writeFile(catalogFile + ".model", JSON.stringify(model));
