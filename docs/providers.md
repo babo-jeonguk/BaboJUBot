@@ -6,7 +6,7 @@
 | --- | --- | --- | --- | --- |
 | Claude Code | 2.1.317 | 실행마다 duplex stream-json | 기본 지침에 파일로 append | 살아 있는 입력 큐에 전달 |
 | Codex | 0.166.0, 0.169.0(끼워 넣기·기록 읽기만 확인, #206) | app-server 기본, `BABOJUBOT_CODEX_MODE=exec` 선택 | developerInstructions | app-server 턴 ACK(답이 없으면 대화 기록의 메시지 번호로 확인); exec 미지원 |
-| OpenCode | 2.2.5, 2.2.6 | 실행마다 `serve --stdio`로 HTTP 서버 시작, 조직 도구 호출 키 plugin | 기본 지침 유지, session instructions API 추가 | `delivery: steer` 응답 |
+| OpenCode | 2.2.5, 2.2.6, 2.3.2, 2.4.0, 2.4.2(2.3.2 이후는 실제 CLI와 이 컴퓨터의 가짜 모델로 확인, #305) | 실행마다 `serve --stdio`로 HTTP 서버 시작, 조직 도구 호출 키 plugin | 기본 지침 유지, session instructions API 추가 | `delivery: steer` 응답 |
 | Antigravity | 1.5.4(가짜 상류로 합성 확인) | 실행마다 `agy acp`(Agent Client Protocol) 세션 하나 | 첫 입력 앞에 추가 | 미지원 |
 | Kiro CLI | 3.6.2(단건 한 턴 확인; 도구·계약은 합성 검증) | 실행마다 `kiro-cli acp`(Agent Client Protocol) 세션 하나 | 첫 입력 앞에 추가 | 미지원 |
 | Grok Build | 1.0.92(단건 한 턴 확인; 도구·계약은 합성 검증) | 실행마다 `grok agent --no-leader stdio`(Agent Client Protocol) 세션 하나 | 첫 입력 앞에 추가 | 미지원 |
@@ -31,6 +31,8 @@ Linux·macOS·Windows를 지원한다. 실제 호출은 Linux(WSL)에서만 시�
 프록시·인증서·언어 변수는 항상 넘긴다. 그 밖의 환경 변수는 적은 것만 넘긴다. 쓰는 줄 모르고 다른 계정으로 과금되지 않게 하기 위해서다.
 
 모델은 목록을 받아 오면 그 목록으로 확인한다. 목록이 비었거나(받아 오지 못한 때 포함) Claude처럼 제품에 담긴 목록을 쓰는 연결은 API에서 다른 모델 ID도 받고, 틀린 모델은 실행 시도의 실패로 드러난다. 받아 온 목록에 이름이 빈 모델이 있으면 ID를 이름으로 보인다. OpenCode에서 모델을 정하지 않으면 무료 모델을 먼저 고르고, 없으면 그 연결이 제공하는 첫 모델을 쓴다. 특정 무료 모델의 지속 제공을 보장하지 않는다.
+
+OpenCode 2.4.0부터 모델 목록은 plugin 활성화를 기다리지 않고 그 순간의 목록을 주어, 서버를 띄운 직후에는 비었거나 일부만 찼다([2.4.0 릴리스 노트](https://github.com/anomalyco/opencode/releases/tag/v2.4.0) "SDK: plugins load in the background again"). 그래서 실행 시도·준비 확인·모델 목록 조회는 같은 서버의 plugin 목록(`GET /api/plugin`)이 비지 않을 때까지 다시 묻는다. 이 목록은 첫 plugin 활성화 회차가 설정의 모델 공급자를 포함한 로컬 plugin을 모두 불러온 뒤에만 채워진다(2.2.6–2.4.2 같음). 그 뒤 지정한 모델은 목록에 나타날 때까지 다시 읽고, 정하지 않았으면 비지 않은 첫 목록에서 위 규칙으로 고른다. 준비 확인·모델 목록 조회는 활성화 뒤의 첫 목록을 쓴다. 기다림은 서버 주소를 받은 때부터 60초(`pluginActivationMs`)가 상한이다. 첫 확인은 상한이 지나도 한 번 하고, 취소하면 바로 멈춘다. 판 번호로 가르지 않는다. 한계: OpenCode가 plugin을 다시 불러오는 동안(설정 파일 변경, npm 패키지 plugin 설치 완료 등)에는 설정 공급자를 포함한 뒤쪽 plugin의 공급자가 잠시 빠진 목록이 보일 수 있다. 이 HTTP 경계로는 모든 활성화가 끝났는지 알 수 없어, 그때 정하지 않은 모델은 다른 모델로 갈 수 있다. 지정한 모델은 나타날 때까지 기다리므로 영향이 없다.
 
 Claude의 모델 목록은 제품에 담겨 있고(`packages/runtime/src/providers/claude-models.ts`) 새 모델이 나오면 제품 판과 함께 갱신한다. 그 전에 쓰거나 일부 계정만 쓰는 모델은 위 설정으로 더한다. 새 ID는 끝에 붙고, 내장 목록과 같은 ID는 그 자리에서 이름이 바뀐다. 내장 목록의 항목을 빼는 설정은 없다. 형식이 틀리거나 이름이 빈 항목은 경고하고 건너뛴다. 설정을 바꾸면 서버를 다시 시작한다. 예전 에이전트에 저장된 `opus` 같은 별칭은 그대로 동작하고, 고르는 칸에 그 값 그대로 보인다.
 
@@ -133,7 +135,9 @@ MCP bearer는 Claude의 임시 0600 파일, Codex·OpenCode의 자식 환경, An
 
 OpenCode는 실행마다 설정 폴더(`OPENCODE_CONFIG_DIR`)의 `plugins/`에 제품 plugin을 써 넣는다. plugin은 공개 도구 API(`ctx.tool.transform`)로 조직 도구의 실행만 바꿔, 원래 실행처럼 권한을 확인한 뒤 호출 신원(세션·assistant 메시지·도구 호출 ID)으로 만든 같은 호출 키를 MCP `params._meta`에 넣어 보낸다. 도구 입력은 바꾸지 않고, 호출 신원이 없으면 보내지 않는다. 조직 도구 연결에는 `babojubot-call-key: required` header를 붙여, plugin이 적용되지 않아 키 없이 온 쓰기를 서버가 효과 없이 거부한다. 2.2.6에서 실제 프로그램과 이 컴퓨터의 가짜 모델로 병렬 호출·다음 메시지 호출의 키가 서로 다르고 입력이 그대로임을 확인했다(#150, `apps/server/test/opencode-real-cli.test.ts`). 근거와 보장 범위는 [#150 조사](research/issue-150-references.md)에 있다.
 
-OpenCode 실행이 실패로 끝나면 2.2.6 실패 이벤트(`session.execution.failed`)의 오류 종류와 HTTP 상태만 읽는다. 요청 거부(`provider.invalid-request`)는 제품이 쓴 요청 거부 안내로, 인증 거부(`provider.auth`)는 인증 거부 안내와 제품 로그인 필요로 끝내고, 그 밖의 종류나 모양이 맞지 않는 값은 일반 실패다. 안내에는 100–599의 정수 상태만 붙인다. 모델 서비스의 원문 메시지·응답 본문은 비밀값이나 연구 내용을 담을 수 있어 옮기지 않는다. 실패한 요청은 다시 보내지 않는다(#147).
+OpenCode 실행이 실패로 끝나면 2.2.6 실패 이벤트(`session.execution.failed`)의 오류 종류와 HTTP 상태만 읽는다. 요청 거부(`provider.invalid-request`)는 제품이 쓴 요청 거부 안내로, 인증 거부(`provider.auth`)는 인증 거부 안내와 제품 로그인 필요로 끝낸다. 그 밖의 종류는 모르는 실패 종류로, 종류를 글자로 읽을 수 없는 오류는 읽을 수 없는 종료 정보로 알린다. 안내에는 100–599의 정수 상태만 붙인다. 모델 서비스의 원문 메시지·응답 본문은 비밀값이나 연구 내용을 담을 수 있어 옮기지 않는다. 실패한 요청은 다시 보내지 않는다(#147).
+
+실행을 시작하기 전후의 다른 실패도 일반 문구로 접지 않고 각자의 이유로 남긴다(#305): 시한 안에 plugin 활성화가 끝나지 않음, 쓸 수 있는 모델이 없음, 지정한 모델이 없음(그 모델 ID를 보임), OpenCode 응답을 읽을 수 없음(목록이 아닌 `data`, JSON 객체가 아닌 본문, `id`·`providerID`가 없는 모델, 요청한 세션이 아닌 이전 세션 답), 실행 종료 알림 전에 연결이 끊김, OpenCode 서버의 HTTP 실패(상태만). 문구는 사용자가 할 일만 담는다. 격리 실행의 남은 로그인 확인도 읽을 수 없는 로그인 목록을 "로그인 없음"으로 치지 않고 시작하지 않는다.
 
 이전 세션으로 시작하지 못하면 프로그램의 문구와 상관없이 새 세션으로 한 번 다시 시도한다. 로그인 거절은 세션 문제로 보지 않는다. Codex app-server는 재개 요청이 오류 응답으로 거절됐을 때만 새 세션을 시작하고, 응답 없음·프로그램 종료·취소에서는 새 세션 없이 실행 시도를 끝낸다. 끝나지 못한 실행 시도는 세션을 지우지 않는다. 공개 활동은 일반적인 시작·재개 실패 안내만 담고 원시 모델 출력이나 내부 추론을 전달하지 않는다. 관찰 가능한 연구 결과는 조직 도구로 기록한다.
 
@@ -228,6 +232,14 @@ BABOJUBOT_HOME="$product_root" node scripts/provider-smoke.mjs claude --allow-li
 ```
 
 이 시험은 단건 연결 확인이다. 백그라운드 명령(45초)·세션 재개·끼워 넣기·취소·세션 실패·압축까지 돌리는 시험은 같은 조건으로 `node scripts/provider-live.mjs <연결> --allow-live`이고, `--record`를 붙이면 원본을 Git 밖에 남긴다. `--scenes=a,b`로 장면을 고르면 모르는 이름·빈 선택·그 연결이 할 수 없는 장면은 모델을 부르기 전에 거부하고, 고른 장면이 모두 돌아 확인한 항목으로 성공했을 때만 성공으로 끝난다(`scripts/live/provider-scenes.mjs`). 현재 자동 검사는 `packages/runtime/test-fixtures`의 **합성** CLI/HTTP/SSE peer를 쓴다. 실제 녹화로 표현하지 않는다. 재생 형식과 정제 기준은 [fixture 안내](../packages/runtime/test-fixtures/README.md)를 따른다.
+
+### 새 OpenCode 판 확인
+
+CI는 실제 OpenCode CLI와 이 컴퓨터의 가짜 모델로 같은 시험을 두 판에서 필수로 돌린다: `tests / opencode`(지원하는 가장 오래된 기준 2.2.6)와 `tests / opencode newest`(확인한 최신 안정판). 판은 `.github/workflows/scaffold.yml`의 job `env.OPENCODE_VERSION`이 정하는 시험 입력이고, 제품은 판 번호로 실행을 가르지 않는다. 정기 자동 검사는 두지 않는다. 새 안정판이 나오면 다음으로 확인하고 올린다. 모델 호출·로그인은 없다.
+
+1. [릴리스](https://github.com/anomalyco/opencode/releases)에서 이 컴퓨터용 묶음(`opencode-linux-x64.tar.gz` 등)을 새 빈 폴더에 받아 풀고 `<폴더>/opencode --version`으로 판을 확인한다. 릴리스 노트의 Upgrade notes에서 서버·SDK 동작 변경을 읽는다.
+2. 감독 실행기를 빌드한 checkout에서 `BABOJUBOT_TEST_OPENCODE=<폴더>/opencode pnpm --filter @babojubot/server exec vitest run --config vitest.opencode.config.ts`를 돌려 `Tests 3 passed (3)`인지 본다. 건너뛴 시험이 있으면 통과가 아니다.
+3. 통과하면 `test-opencode-newest`의 `OPENCODE_VERSION`과 위 판 표를 올리는 PR을 낸다. CI 로그의 `Check test counts`에서 `server-opencode`의 실행·통과 수가 3인지 확인한다. 실패하면 제품을 고치는 이슈로 남기고 판은 올리지 않는다.
 
 ## 실모델 장애 검사
 

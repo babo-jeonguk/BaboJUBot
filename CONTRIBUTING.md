@@ -59,6 +59,7 @@ BABOJUBOT_PROVIDERS=opencode pnpm start   # 감시 없는 서버가 대시보드
 - 조직 경계의 파일 읽기와 그 계약·시험·환경 준비·의존성·CI 설정이 바뀌면([판정](scripts/ci-changes.mjs)) 파일 시스템별 전체 검증 job(`files / …`)도 돌고, 볼륨별 결과표를 job 요약과 artifact로 남깁니다. Windows 전체 검증은 `RUNNER_TEMP`의 형식과 무관하게 전용 NTFS·FAT32 VHDX와 NTFS 기반 SMB loopback 공유를 준비해 실행하며, 전체 검증이 선택되지 않은 일반 Windows job(`runtime on windows-latest`)은 OS 기본 임시 폴더의 실제 파일 시스템을 기록하고 `BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES=1`로 8.3 짧은 이름 시험(C34)을 필수로 확인합니다.
 - `main`의 필수 검사는 `ci / …` job 전체이며, 그중 `ci / test`가 테스트 job 각각의 결과를 직접 판정합니다. 실패하면 실패한 job마다 이유(시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 job 요약 표에 남깁니다. 실행 컴퓨터를 받지 못한 job도 실패이며 자동으로 다시 돌리지 않습니다.
 - 실제 OpenCode 시험은 `BABOJUBOT_TEST_OPENCODE`로 실행 파일을, 링크를 만들 수 없는 디스크의 인증 중계 시험은 `BABOJUBOT_TEST_NO_LINK_DIR`로 그 디스크의 폴더를 정하면 돌고, 정하지 않으면 건너뜁니다. CI는 두 변수를 정해 돌립니다.
+- 실제 OpenCode 시험은 판마다 독립 job으로 돕니다: `tests / opencode`(지원하는 가장 오래된 기준)와 `tests / opencode newest`(확인한 최신 안정판). 새 판을 확인하고 올리는 절차는 [새 OpenCode 판 확인](docs/providers.md#새-opencode-판-확인)에 있습니다.
 - 다른 변경에서도 `gh workflow run CI --ref <branch>`(특정 commit은 `-f sha=<40자 SHA>`)로 모든 검사를 직접 돌릴 수 있습니다.
 - 표준 GitHub-hosted runner를 쓰는 공개 저장소라 실행 시간은 무료입니다([GitHub 과금 문서](https://docs.github.com/en/billing/concepts/product-billing/github-actions)).
 
