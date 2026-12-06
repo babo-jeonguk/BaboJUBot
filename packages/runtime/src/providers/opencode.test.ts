@@ -1354,27 +1354,27 @@ describe("the OpenCode simulator's request contract (#305)", () => {
       );
   }
 
+  /** 이 연결이 쓰지 않는 메서드로 묻는 요청(경로마다 하나). */
+  const wrong = [
+    ["POST", "/api/plugin"],
+    ["POST", "/api/model"],
+    ["POST", "/api/event"],
+    ["DELETE", "/api/credential"],
+    ["GET", "/api/session"],
+    ["POST", "/api/session/ses_x"],
+    ["GET", "/api/session/ses_x/model"],
+    ["GET", "/api/session/ses_x/prompt"],
+    ["GET", "/api/session/ses_x/interrupt"],
+    ["POST", "/api/experimental/session/ses_x/instructions/entries/babojubot"],
+  ];
+  /** 묻는 요청 전부: 잘못된 메서드들과 맞는 메서드 하나. */
+  const asked = [...wrong, ["GET", "/api/plugin"]];
+
   it(
     "refuses each route asked with a method the connection does not use",
     async () => {
       const ask = await simulator();
-      const wrong = [
-        ["POST", "/api/plugin"],
-        ["POST", "/api/model"],
-        ["POST", "/api/event"],
-        ["DELETE", "/api/credential"],
-        ["GET", "/api/session"],
-        ["POST", "/api/session/ses_x"],
-        ["GET", "/api/session/ses_x/model"],
-        ["GET", "/api/session/ses_x/prompt"],
-        ["GET", "/api/session/ses_x/interrupt"],
-        [
-          "POST",
-          "/api/experimental/session/ses_x/instructions/entries/babojubot",
-        ],
-      ];
       // 요청은 차례로 하나씩, 저마다 상한(`waitMs`) 안에서 묻는다. 마지막의 맞는 메서드는 받는다(모든 요청을 거절하는 가짜가 아니다).
-      const asked = [...wrong, ["GET", "/api/plugin"]];
       const statuses: [string, number][] = [];
       for (const [method, route] of asked)
         statuses.push([`${method} ${route}`, await ask(method!, route!)]);
@@ -1386,8 +1386,8 @@ describe("the OpenCode simulator's request contract (#305)", () => {
         ["GET /api/plugin", 200],
       ]);
     },
-    // 주소 받기 한 칸과 요청 11개(잘못된 메서드 10, 맞는 메서드 1)가 차례로 한 칸씩이다.
-    runnerMs([waitMs, ...Array<number>(11).fill(waitMs)])
+    // 주소 받기 한 칸과 요청마다 한 칸이 차례로 돈다.
+    runnerMs([waitMs, ...asked.map(() => waitMs)])
   );
 
   it(
