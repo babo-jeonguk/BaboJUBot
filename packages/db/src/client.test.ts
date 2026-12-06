@@ -730,18 +730,24 @@ describe("a Postgres left by a killed process", () => {
         signals.heard = undefined;
       });
       // 정리 도움의 멈추기는 조회·신호를 보내는 실제 일이라 소유자가 스스로 끝나는 획득으로 얻고, 기대한 거절을 같은 상한으로 받는다
-      // (`rejection`: 거절하지 않고 끝나면 실패한다). 상한을 넘겨도 정리가 그 끝을 확인한 뒤에만 폴더를 지운다.
+      // (`rejection`: 거절하지 않고 끝나거나 상한을 넘기면 그 이유로 거절한다). 상한을 넘겨도 정리가 그 끝을 확인한 뒤에만 폴더를 지운다.
+      // 어느 길이든 값으로 받아, 무관한 프로그램에 신호가 가지 않았다는 단언을 먼저 본다.
       const stopMs = leftoverFolderMs() + outerMarginMs;
-      const stopping: unknown = await owner.rejection(
-        owner.acquire(
-          async () => stopPostgres(await postgresIn(dataDir, undefined)),
-          "ends by itself",
-          "the leftover Postgres being stopped",
-          { startMs: stopMs }
-        ),
-        stopMs,
-        "the cleanup passed without confirming the Postgres"
-      );
+      const stopping: unknown = await owner
+        .rejection(
+          owner.acquire(
+            async () => stopPostgres(await postgresIn(dataDir, undefined)),
+            "ends by itself",
+            "the leftover Postgres being stopped",
+            { startMs: stopMs }
+          ),
+          stopMs,
+          "the leftover Postgres stop did not refuse"
+        )
+        .then(
+          (reason) => reason,
+          (error: unknown) => error
+        );
       // 정리 도움이 보내는 신호는 이 대역이 듣는다(같은 파일 "signals every leftover Postgres…"가 그 목록을 정확히 단언한다).
       expect(sentToUnrelated).toEqual([]);
       expect(stopping).toMatchObject({
