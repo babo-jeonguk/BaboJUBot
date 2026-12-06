@@ -7,7 +7,7 @@ import {
   type RunRequest,
 } from "@babojubot/contracts";
 import { testFolders } from "@babojubot/process/testing";
-import { removeFolderWithin } from "@babojubot/process/test-cleanup";
+import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   calls,
   idle,
@@ -17,6 +17,7 @@ import {
 } from "./scenarios.ts";
 import {
   eventuallyMs,
+  ownedStep,
   serveTest,
   serveTestMs,
   serverStopMs,
@@ -289,10 +290,14 @@ it(
     gate.open();
     await t.drain();
     await t.stopServer();
-    // 작업 폴더 하나를 지우는 폴더 단계다(`workspaceFolderMs` 안에 끝나지 않으면 무엇을 기다렸는지 밝혀 실패한다).
-    await removeFolderWithin(path.dirname(workspace.cwd), {
-      removeTimeoutMs: workspaceFolderMs,
-    });
+    // 작업 폴더 하나를 지우는 폴더 단계다. 실제 지우기를 소유자가 얻고 같은 시한(`workspaceFolderMs`)으로 기다린다: 넘겨도 정리가 그
+    // 끝을 확인한 뒤에만 폴더를 지운다.
+    await ownedStep(
+      owner,
+      "the work folder being removed",
+      () => removeFolder(path.dirname(workspace.cwd)),
+      workspaceFolderMs
+    );
     const restarted = await serveTest(owner, {
       db: t.db,
       dataDir: t.dataDir,
@@ -345,9 +350,13 @@ it(
       broken.id,
       "shared"
     );
-    await removeFolderWithin(brokenShared, {
-      removeTimeoutMs: workspaceFolderMs,
-    });
+    // 폴더 하나를 지우는 폴더 단계다(실제 지우기를 소유자가 얻고 같은 시한으로 기다린다).
+    await ownedStep(
+      owner,
+      "the shared folder being removed",
+      () => removeFolder(brokenShared),
+      workspaceFolderMs
+    );
     await writeFile(brokenShared, "폴더 자리에 놓인 파일");
 
     const restarted = await serveTest(owner, {

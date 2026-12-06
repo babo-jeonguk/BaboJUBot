@@ -12,12 +12,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { pinnedReaderFile } from "../src/workspace.ts";
-import {
-  removeFolderWithin,
-  withCleanup,
-} from "@babojubot/process/test-cleanup";
+import { removeFolder } from "@babojubot/process/remove-folder";
+import { withCleanup } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
-import { workspaceFolderMs } from "./support.ts";
+import { ownedStep, workspaceFolderMs } from "./support.ts";
 
 /**
  * 파일 경계 시험이 임시 폴더를 만드는 곳. 환경별 전체 검증(CI `files-*` job)은 시험용 디스크·공유의 폴더를
@@ -77,9 +75,21 @@ export const folderOwner = {
   ...removeRetries,
   stopTimeoutMs: childEndMs,
 } as const;
-/** 지운다(`removeRetries`, 시한 안에서: `removeFolderWithin`). */
-export const remove = (folder: string) =>
-  removeFolderWithin(folder, removeRetries);
+/**
+ * 본문이 폴더 하나를 지운다(시험의 장면). 실제 지우기(`removeFolder`, 다시 시도 `removeRetries`)를 소유자가 스스로 끝나는 획득으로
+ * 얻고 같은 시한(`removeRetries.removeTimeoutMs`)으로 기다린다: 넘겨도 정리가 그 끝을 확인한 뒤에만 상위 폴더를 지운다.
+ */
+export const remove = (folders: Folders, folder: string) =>
+  ownedStep(
+    folders,
+    `the removal of ${folder}`,
+    () =>
+      removeFolder(folder, {
+        retries: removeRetries.retries,
+        retryDelayMs: removeRetries.retryDelayMs,
+      }),
+    removeRetries.removeTimeoutMs
+  );
 
 /** 이 파일 시스템에 없는 기능과 그 오류 코드. 빈 문자열이면 있다(FAT은 링크가 없다). */
 export type FeatureGaps = {

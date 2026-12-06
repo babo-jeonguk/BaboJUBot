@@ -191,10 +191,10 @@ withLinks.each(["shared", "."])(
     );
     await writeFile(path.join(other, "secret.md"), "다른 조직");
     // 폴더 지우기는 저마다 지우기 시한(`remove`, `removeRetries.removeTimeoutMs`) 안에 끝나지 않으면 그 폴더를 밝혀 실패한다.
-    await remove(shared);
+    await remove(folders, shared);
     if (replaced === "shared") await symlink(other, shared);
     else {
-      await remove(path.dirname(shared));
+      await remove(folders, path.dirname(shared));
       await symlink(path.dirname(other), path.dirname(shared));
     }
     expect(await refusedRead(root, "secret.md")).toBeInstanceOf(
@@ -293,7 +293,7 @@ it(
     await writeFile(path.join(shared, "a.md"), "내용");
     const organizations = path.join(root, "organizations");
     await cp(organizations, `${organizations}-copy`, { recursive: true });
-    await remove(organizations);
+    await remove(folders, organizations);
     await rename(`${organizations}-copy`, organizations);
     const moved = await folders.within(
       folders.acquire(
