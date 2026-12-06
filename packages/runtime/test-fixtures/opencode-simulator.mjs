@@ -78,7 +78,7 @@ const activePlugins = {
 // - `activating`: `"plugin" | "model"` — 그 경로의 첫 요청에 503 "plugin 활성화 중"(`pluginsActivatingAnswer`)으로 답한다.
 // - `then`: `{ on: "plugin" | "model", answer: "hold" | "endless", notify }` — 그 경로의 둘째 요청(다시 묻기)에 `hold`면 답하지 않고
 //   연결을 쥐고, `endless`면 200 머리와 본문 일부만 보내고 끝내지 않는다. 그렇게 한 뒤 `notify`로 POST를 한 번 보낸다.
-// 요청마다 `<파일>.asked`에 경로 이름(`plugin`·`model`)을 한 줄 남기고, 세션에 정한 모델을 `<파일>.model`에 남긴다.
+// 요청마다 `<파일>.asked`에 메서드와 경로 이름(`GET plugin` 등)을 한 줄 남기고, 세션에 정한 모델을 `<파일>.model`에 남긴다.
 const catalogFile = optionValue("--catalog");
 const catalog = catalogFile
   ? JSON.parse(await readFile(catalogFile, "utf8"))
@@ -104,9 +104,16 @@ async function heldAnswer(route, res) {
   await fetch(then.notify, { method: "POST" });
   return true;
 }
-async function catalogAnswer(route, res) {
+/**
+ * 장면의 목록 요청을 `<파일>.asked`에 남긴다(메서드 포함, 거절한 요청도).
+ * @param {string} method
+ * @param {string} route
+ */
+const recordAsked = (method, route) =>
+  writeFile(catalogFile + ".asked", `${method} ${route}\n`, { flag: "a" });
+async function catalogAnswer(method, route, res) {
   asked[route] += 1;
-  await writeFile(catalogFile + ".asked", route + "\n", { flag: "a" });
+  await recordAsked(method, route);
   if (catalog.activating === route && asked[route] === 1) {
     res.writeHead(503, { "content-type": "application/json" });
     res.end(JSON.stringify(pluginsActivatingAnswer));
@@ -235,6 +242,25 @@ async function finish(body) {
   if (usage) session.cost = usage.after.cost;
   emit("session.execution.succeeded");
 }
+// 경로마다 받는 메서드: 이 연결이 부르는 OpenCode 2.x 공개 프로토콜의 요청만 둔다(OpenCode 라우터 전체가 아니다). 다른 메서드는 405로
+// 거절하고, 장면의 목록 경로(`name`)면 그 요청을 기록에 남긴다. 표에 없는 경로는 404다. 제품이 엉뚱한 메서드로 물으면 정상 답 대신
+// 실패를 받는다(#305).
+const routes = [
+  { path: /^\/api\/plugin$/, methods: ["GET"], name: "plugin" },
+  { path: /^\/api\/model$/, methods: ["GET"], name: "model" },
+  { path: /^\/api\/event$/, methods: ["GET"] },
+  { path: /^\/api\/credential$/, methods: ["GET", "POST"] },
+  { path: /^\/api\/session$/, methods: ["POST"] },
+  { path: /^\/api\/session\/[^/]+$/, methods: ["GET"] },
+  {
+    path: /^\/api\/session\/[^/]+\/(?:model|prompt|interrupt)$/,
+    methods: ["POST"],
+  },
+  {
+    path: /^\/api\/experimental\/session\/[^/]+\/instructions\/entries\/babojubot$/,
+    methods: ["PUT"],
+  },
+];
 const server = http.createServer(async (req, res) => {
   try {
     if (
@@ -250,6 +276,16 @@ const server = http.createServer(async (req, res) => {
     if (req.url === undefined)
       throw new Error("synthetic: request without a URL");
     const pathname = new URL(req.url, "http://localhost").pathname;
+    const route = routes.find((entry) => entry.path.test(pathname));
+    if (!route) {
+      res.writeHead(404).end("{}");
+      return;
+    }
+    if (!route.methods.includes(req.method ?? "")) {
+      if (catalog && route.name) await recordAsked(req.method, route.name);
+      res.writeHead(405, { allow: route.methods.join(", ") }).end("{}");
+      return;
+    }
     const json = (data) => {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(data));
@@ -258,12 +294,12 @@ const server = http.createServer(async (req, res) => {
     for await (const chunk of req) raw += chunk;
     const input = raw ? JSON.parse(raw) : {};
     if (pathname === "/api/plugin") {
-      if (catalog) await catalogAnswer("plugin", res);
+      if (catalog) await catalogAnswer(req.method, "plugin", res);
       else json(activePlugins);
       return;
     }
     if (pathname === "/api/model" && catalog) {
-      await catalogAnswer("model", res);
+      await catalogAnswer(req.method, "model", res);
       return;
     }
     if (pathname === "/api/model") {

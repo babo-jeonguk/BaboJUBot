@@ -650,7 +650,7 @@ describe("the model list while OpenCode activates (#305)", () => {
   const unreadable =
     "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.";
 
-  /** 장면을 연기하는 연결. `asked`는 시뮬레이터가 받은 목록 요청의 차례(`plugin`·`model`), `chosen`은 세션에 정한 모델이다. */
+  /** 장면을 연기하는 연결. `asked`는 시뮬레이터가 받은 목록 요청의 차례(메서드와 `plugin`·`model`), `chosen`은 세션에 정한 모델이다. */
   async function connect(scene: Scene, clock?: Clock) {
     const root = await folders.make("opencode-catalog-");
     const file = path.join(root, "catalog.json");
@@ -699,11 +699,11 @@ describe("the model list while OpenCode activates (#305)", () => {
     });
     expect(await t.running).toMatchObject({ stopReason: "completed" });
     expect(await t.asked()).toEqual([
-      "plugin",
-      "plugin",
-      "plugin",
-      "model",
-      "model",
+      "GET plugin",
+      "GET plugin",
+      "GET plugin",
+      "GET model",
+      "GET model",
     ]);
     expect(await t.chosen()).toEqual({
       providerID: "opencode",
@@ -731,7 +731,7 @@ describe("the model list while OpenCode activates (#305)", () => {
     );
     expect(await t.running).toMatchObject({ stopReason: "completed" });
     expect(await t.chosen()).toEqual({ providerID: "someone", id: "chosen" });
-    expect(await t.asked()).toEqual(["plugin", "model", "model"]);
+    expect(await t.asked()).toEqual(["GET plugin", "GET model", "GET model"]);
   }, 20_000);
 
   it("lists the models and checks readiness only after the plugins activate", async () => {
@@ -788,7 +788,7 @@ describe("the model list while OpenCode activates (#305)", () => {
       expect(result).toMatchObject({ stopReason: "failed", error: unreadable });
       expect(result.errorCode ?? null).toBeNull();
       expect(await t.asked()).toEqual(
-        scene.pluginBody ? ["plugin"] : ["plugin", "model"]
+        scene.pluginBody ? ["GET plugin"] : ["GET plugin", "GET model"]
       );
     },
     20_000
@@ -1026,7 +1026,7 @@ describe("the model list while OpenCode activates (#305)", () => {
       clock.advance(requestTimeoutMs);
       await rm(hold);
       expect(await ended(running)).toMatchObject({ stopReason: "completed" });
-      expect(await t.asked()).toEqual(["plugin", "model"]);
+      expect(await t.asked()).toEqual(["GET plugin", "GET model"]);
     },
     runnerMs([waitMs, waitMs])
   );
