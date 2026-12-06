@@ -56,7 +56,7 @@ import {
 } from "./container.ts";
 import { callArming } from "@babojubot/process/call-arming";
 import { openLifelines, type Lifelines } from "@babojubot/process/lifelines";
-import { lifelineHolder } from "@babojubot/process/test-cleanup";
+import { folderMakeMs, lifelineHolder } from "@babojubot/process/test-cleanup";
 import {
   insideFolder,
   manualClock,
@@ -3417,7 +3417,8 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
           environment.probe(
             { blocked: [], forbidden: [] },
             AbortSignal.timeout(probeSignalMs)
-          )
+          ),
+        probeEndMs
       );
       // 거절을 먼저 받는다(시험이 기대한 거절이라 소유자의 `rejection`으로 받는다). 남긴 폴더의 위치는 대역이 실패시킨 닫기 뒤에야 안다.
       const failure = await folders.rejection(
@@ -3443,7 +3444,8 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
         },
       ]);
     },
-    probeEndMs + outerMarginMs
+    // 탐지 폴더 만들기(`cleanProbe`, 소유자가 `folderMakeMs`로 끝을 확인하는 폴더 단계) 뒤 확인 하나
+    folderMakeMs + probeEndMs + outerMarginMs
   );
 
   it("fails the check when its container cannot be removed, after closing the relay", async () => {

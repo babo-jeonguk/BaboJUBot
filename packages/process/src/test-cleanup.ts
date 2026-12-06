@@ -38,6 +38,13 @@ export type CleanupStep = () => unknown;
 export const folderRemoveMs = 10_000;
 
 /**
+ * 시험이 소유자로 폴더 하나(로컬 임시 폴더)를 만드는 일(`make`)을 기다리는 상한. 셀 수 없는 몫이라 시험이 정한 값이다. 덮는 것: 로컬
+ * `mkdtemp`(보통 바로 끝남). 시험은 `owner.within(owner.make(…), folderMakeMs, …)`로 기다려, 넘기면 무엇을 기다렸는지 알린다. 소유자의
+ * `make`도 이것을 그 획득의 끝 확인 시한(`startMs`)으로 쓴다(본문의 기다림과 같은 이름).
+ */
+export const folderMakeMs = 10_000;
+
+/**
  * 시험 정리가 폴더 하나를 상한 안에서 지운다(`removeFolder`, 다시 시도 포함). 넘기면 어느 폴더를 지우다 멈췄는지 알리고 실패한다.
  * 기본 상한 10초는 기본 다시 시도(3회, 대기 합 0.6초)를 담는다. 다시 시도를 늘리면 그 대기의 합보다 긴 `removeTimeoutMs`를 함께 준다.
  * 나머지 선택(`retries`·`retryDelayMs`·`rm`·`wait`)은 `removeFolder`에 그대로 넘긴다.
@@ -240,7 +247,8 @@ export function ownedClosable<T extends Closable>(
 
 /**
  * `ownedClosable`과 같은 소유(만든 직후 `own`에 맡기고 정리가 끊은 뒤 닫힘을 상한 안에서 확인)를 하고, 맡는 순간부터 들은 닫힘(`closed`,
- * 거절하지 않음)을 돌려준다. 그 닫힘을 시험이 기다려야 하는 도움이 쓴다(`ownedConnect`, `@babojubot/process/testing`).
+ * 거절하지 않음)을 돌려준다. 만든 뒤에 맡기는 옛 모양이라 새 코드는 등록한 뒤 만드는 `acquireClosable`을 쓴다(CONNECT를 태울 연결도
+ * 그것으로 얻는다, `ownedConnect`).
  */
 export function ownClosable(
   own: (step: () => Promise<void>) => void,
@@ -257,8 +265,7 @@ export function ownClosable(
 
 /**
  * 자원을 끊고(`destroy`) 그 닫힘(`closed`, 자원을 얻은 순간부터 들은 것)을 상한 안에서 확인한다. 닫히지 않으면 `what`과 상한으로
- * 실패한다. `ownedClosable`의 정리다. CONNECT 터널처럼 나중에 생기는 소켓도 따로 맡지 않는다: 그 요청을 태울 연결을 먼저 만들어
- * 맡기고 요청은 그 위에 태운다(`ownedConnect`, `@babojubot/process/testing`). 터널은 그 연결 그 자체다.
+ * 실패한다. `ownedClosable`·`ownClosable`의 정리다.
  */
 async function endClosable(
   resource: { destroy(): unknown },
@@ -330,7 +337,9 @@ export function acquireListener<S extends net.Server>(
     },
     (server, deadline) =>
       deadline.within(closeListening(server, connections), `${what} to close`),
-    what
+    what,
+    // 정리가 듣기 시도의 끝을 확인하는 시한은 본문이 그것을 기다리는 상한과 같은 값이다.
+    { startMs: listenMs }
   );
   return owner.within(listening, listenMs, `${what} did not start listening`);
 }

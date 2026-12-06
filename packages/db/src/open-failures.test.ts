@@ -169,7 +169,8 @@ function opened(
     () => faultCalls.run(fault, () => openDatabase(embedded), owner),
     release,
     "the opened database",
-    { failedRelease }
+    // 끝 확인 시한은 본문이 열기를 기다리는 상한(`testDatabaseStartMs`)과 같은 이름이다.
+    { failedRelease, startMs: testDatabaseStartMs }
   );
 }
 

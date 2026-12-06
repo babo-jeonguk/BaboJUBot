@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, onTestFinished } from "vitest";
 import { callAttribution } from "./call-arming-support.ts";
-import { removeFolderWithin } from "./test-cleanup.ts";
+import { folderMakeMs, removeFolderWithin } from "./test-cleanup.ts";
 import { within, withinDeadline, withinOn } from "./within-support.ts";
 import type {
   Acquire,
@@ -53,10 +53,12 @@ const defaultStopTimeoutMs = 10_000;
  *    무장을 끝낸다(끝난 무장의 늦은 일은 무장을 찾지 못하고, 그 문맥의 획득은 시작하지 않고 던진다).
  * 1. 진행 중인 획득이 끝나기를 획득마다의 시한(`startMs`, 기본 `stopTimeoutMs`) 안에서 확인한다. 확인하지 못하면 얻은 것으로 확인된 쓰는 것만 놓고, 폴더는 하나도 지우지 않고
  *    실패한다. 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다: 다른 획득을 기다리는 사이 끝나도 확인하지 못한 것이고, 그 거절은
- *    판정(`failedStart`)하지 않는다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다: 폴더도, 그 뒤에 뜬 서버·프로그램도 남는다(언제 끝날지 모르는
- *    획득을 놓을 정리가 없다. 그 실패는 이미 알렸고 시험 실행은 실패로 끝난다). 부른 쪽이 상한으로 기다림을 먼저 끝낸 획득
- *    (`within`)이 실패했으면 그 실패는 부른 쪽이 받지 못했으므로 정리가 원인과 함께 알린다: 확인 안에 실패했으면 정리의 실패로,
- *    확인 시한 뒤에 실패했으면 늦은 실패 자리(`lateFailure`)로.
+ *    판정(`failedStart`)하지 않는다. 본문이 그 획득을 기다리는 상한(`within`·`rejection`)은 이 시한을 넘지 못한다(넘으면 기다리지 않고
+ *    거절한다): 본문이 먼저 실패한 길에서 정리가 정상 길의 끝을 기다리지 못하는 어긋남이다. 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 남긴다: 폴더도, 그 뒤에 뜬 서버·프로그램도 남는다(언제 끝날지 모르는
+ *    획득을 놓을 정리가 없다. 그 실패는 이미 알렸고 시험 실행은 실패로 끝난다). 거절로 끝난 획득은 부른 쪽이 기다렸든 아니든
+ *    정리가 원인과 함께 알린다(기다림이 끝났다고 부른 쪽이 그 결과를 받은 것은 아니다): 확인 안에 실패했으면 정리의 실패로, 확인
+ *    시한 뒤에 실패했으면 늦은 실패 자리(`lateFailure`)로. 빼는 것은 시험이 받은 거절뿐이다: 기대한 거절을 `rejection`으로 받았거나,
+ *    시작이 동기로 던져 부른 쪽이 그 자리에서 받았다. 판정(`failedStart`)이 있는 시작은 판정이 끝을 정한다.
  * 2. 얻은 쓰는 것을 늦게 얻은 것부터 놓고, 끝나기를 시한 안에서 기다린다(하나가 실패해도 나머지를 놓는다). 놓기 하나에 기한 하나
  *    (`releaseMs`, 기본 `stopTimeoutMs`)를 주고(`Deadline`), 놓기 안의 차례 대기는 그 기한을 나눠 쓴다. 시작이 거절된 획득에 판정
  *    (`failedStart`)이 있으면 놓기를 모두 한 뒤에 판정을 돌리고(그 시작보다 먼저 얻어 같은 것을 쓰던 것도 놓인 뒤), 놓기가 거절되면 그 판정(`failedRelease`)을 같은 기한 안에서 돌린다. 시한이 지나면 그때 기다리던 단계와 그 기한 안에서 이미 난 단계의
@@ -336,6 +338,37 @@ function foldersConfirmingWith(
       )
     );
   /**
+   * 본문의 상한 있는 기다림(`within`·`rejection`)이 그 획득의 끝 확인 시한(`startMs`)보다 길면 기다리지 않고 거절한다(fail closed).
+   * 본문이 더 오래 기다리면 본문이 먼저 실패한 길에서 정리가 정상 길의 끝을 기다리지 못하고 실패로 알린다. 고치는 법은 본문이 기다리는
+   * 이름 값을 그 획득의 `startMs`로 주는 것이다(#270 PR 5c-2 외부 리뷰 1회차 STD-4). gate·signal의 도착 기다림(`arrivalWithin`)과 `end`는
+   * 대조하지 않는다: 도착은 끝을 기다리는 것이 아니고(정리가 첫 단계에서 gate를 연다), `end`는 그 획득의 `startMs`로 기다린다.
+   */
+  const waitLongerThanConfirmed = (
+    entry: Entry,
+    ms: number,
+    failure: string
+  ): Promise<never> | undefined =>
+    ms > entry.startMs
+      ? Promise.reject(
+          new TypeError(
+            `${failure}: the test waits ${ms} ms for ${entry.what}, longer than its owner confirms its end (${entry.startMs} ms); give the acquisition the named limit the test waits with as its startMs`
+          )
+        )
+      : undefined;
+  /** 공개 칸 `within`: 끝 확인 시한과 대조한 뒤 `acquiredWithin`으로 기다린다. */
+  function bodyWithin<T>(
+    acquired: Acquiring<T>,
+    ms: number,
+    failure: string
+  ): Promise<T> {
+    const entry = byStarted.get(acquired);
+    if (!entry) return notAcquisition(failure);
+    return (
+      waitLongerThanConfirmed(entry, ms, failure) ??
+      acquiredWithin(acquired, ms, failure)
+    );
+  }
+  /**
    * 기대한 거절을 받는다(`AcquiredRejection`). 획득이 상한 안에 거절하면 그 이유로 이행하고 받았다고 표시한다. 표시는 상한 안에 받은
    * 때만 한다: 상한이 먼저 끝난 뒤의 거절은 아무도 받지 않았으므로 정리가 알린다.
    */
@@ -346,6 +379,8 @@ function foldersConfirmingWith(
   ): Promise<unknown> {
     const entry = byStarted.get(acquired);
     if (!entry) return notAcquisition(failure);
+    const longer = waitLongerThanConfirmed(entry, ms, failure);
+    if (longer) return longer;
     return within(
       acquired.then(
         (value: unknown) => {
@@ -556,12 +591,12 @@ function foldersConfirmingWith(
     /**
      * 이 소유자가 얻는 중인 획득을 상한 안에서 기다린다(`AcquiredWithin`). 상한이 먼저 끝나면 그 이유로 거절한다. 획득이 거절로 끝나면
      * 부른 쪽이 받았든 아니든 정리가 원인과 함께 알린다(거절을 기대하면 `rejection`으로 받는다). 획득을 상한으로 기다리는 곳은 `within`
-     * 대신 이것을 쓴다.
+     * 대신 이것을 쓴다. 상한(`ms`)이 그 획득의 끝 확인 시한(`startMs`)보다 길면 기다리지 않고 거절한다(`waitLongerThanConfirmed`).
      */
-    within: ((acquired, ms, failure) =>
-      acquiredWithin(acquired, ms, failure)) satisfies AcquiredWithin,
+    within: bodyWithin satisfies AcquiredWithin,
     /**
      * 이 소유자가 얻는 중인 획득의 기대한 거절을 상한 안에서 받는다(`AcquiredRejection`). 받은 거절은 정리가 다시 알리지 않는다.
+     * 상한은 `within`과 같이 그 획득의 끝 확인 시한을 넘지 못한다.
      */
     rejection: acquiredRejection satisfies AcquiredRejection,
     /**
@@ -636,10 +671,13 @@ function foldersConfirmingWith(
     },
     /** 새 임시 폴더(`base` 아래, 기본은 이 컴퓨터의 임시 폴더). 정리가 쓰는 것을 모두 놓은 뒤에 지운다. */
     make(prefix: string, base = tmpdir()) {
+      // 끝 확인 시한은 폴더 하나를 만드는 상한(`folderMakeMs`)이다: 시험이 그 이름으로 기다리고, 소유자의 단계 시한(`stopTimeoutMs`)은
+      // 폴더 만들기와 무관하다(짧은 소유자로 다른 획득의 시한을 재는 시험도 같은 폴더 기다림을 쓴다).
       return acquire(
         () => mkdtemp(path.join(base, prefix)),
         "remove folder",
-        "a test folder being made"
+        "a test folder being made",
+        { startMs: folderMakeMs }
       );
     },
     /** 다른 곳(다른 기준 폴더·realpath)에서 이미 만든 폴더의 지우기를 맡는다. */
@@ -752,3 +790,31 @@ function drivenConfirmingWith(
     cleanup: () => cleanup(),
   };
 }
+
+/**
+ * 시험이 시작한 실제 일 하나(서버 요청·처리, 본문의 파일 작업, 연결·질의, 정리 도움의 멈추기 등)를 소유자가 스스로 끝나는 획득으로
+ * 얻고, 그 자리에서 같은 값(`ms`)의 소유자 상한으로 기다린다. `ms`는 그 획득의 끝 확인 시한(`startMs`)이자 본문의 상한이다. 넘기면
+ * `<what> did not end`로 실패하고, 그 뒤의 일의 실패는 소유자의 정리가 원인과 함께 알리며, 정리는 그 끝을 확인한 뒤에만 폴더를 지운다.
+ * 본문이 상한을 두고 기다리는 실제 일의 정해진 입구다(CODING_STANDARDS 「정리」): 공용 `within`·`removeFolderWithin`으로 감싸면 상한
+ * 뒤에도 도는 일의 끝을 소유자가 모른 채 상위 폴더를 지울 수 있었다(#270 PR 5c-2 외부 리뷰 3회차 STD-1-R3). 상한 걸린 감싼 Promise를
+ * 얻으면 상한 뒤에 난 일의 실패가 아무에게도 닿지 않았다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2). 닫힌 소유자의 동기 예외도 거절로
+ * 돌려준다. 기대한 거절은 이것이 돌려준 기다림이 아니라 획득을 `rejection`으로 받는다.
+ */
+export async function ownedStep<T>(
+  owner: Pick<ReturnType<typeof testFolders>, "acquire" | "within">,
+  what: string,
+  work: () => Promise<T>,
+  ms: number
+): Promise<T> {
+  return owner.within(
+    owner.acquire(work, "ends by itself", what, { startMs: ms }),
+    ms,
+    `${what} did not end`
+  );
+}
+
+/**
+ * 받은 취소 신호가 없는 기다림(대역 콜백·DB 트랜잭션 안의 gate)과, 취소를 받고도 늦게 끝나야 성립하는 장면이 소유자 gate의 `wait`에
+ * 넘기는 신호. 멈추지 않는다: 소유자 gate는 정리의 첫 동기 단계에서 열리므로 이 기다림도 본문이 어디서 실패하든 풀린다.
+ */
+export const neverAborted = new AbortController().signal;

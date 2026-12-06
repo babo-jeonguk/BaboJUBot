@@ -11,7 +11,7 @@ import {
   vi,
 } from "vitest";
 import { callArming } from "./call-arming-support.ts";
-import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
+import { acquireRun, folderMakeMs, lifelineHolder } from "./test-cleanup.ts";
 import { launchTree, runTree } from "./launch.ts";
 import {
   TreeStopFailure,
@@ -103,7 +103,11 @@ async function holder(label: string, body = keep) {
 /** `holder`와 같은 프로그램이지만 그 정리(`end`)를 맡기지 않고 돌려준다: 그 끝을 확인하는 단계로 다른 획득에 넘길 때 쓴다. */
 async function heldProgram(label: string, body = keep) {
   const name = unique(label);
-  const folder = await folders.make("babojubot-launch-stop-");
+  const folder = await folders.within(
+    folders.make("babojubot-launch-stop-"),
+    folderMakeMs,
+    "the held program's folder was not made"
+  );
   const pidFile = path.join(folder, "pid");
   const held = lifelineHolder(lifelines, name, pidFile);
   return { name, script: `${held.code} ${body}`, end: held.end };
@@ -171,8 +175,55 @@ const stubbornSupervisor = (
   control.on("end", () => process.exit(1));
 `;
 
+/**
+ * 대표를 띄워 시작과 끝을 알리고, 끄기 요청에는 트리가 끝났다고 답하고 정상으로 끝나는 가짜 실행기. 대표가 남긴 것은 끄지 않는다:
+ * 대표의 출력을 물려받은 채 남은 프로그램이 트리 밖에서 출력을 쥔 누군가를 대신한다. 대표는 실행기의 출력(공용 실행이 읽는 통로)을
+ * 물려받는다. 판 3부터의 netstring 메시지만 쓴다(이 판보다 낮으면 약속 위반으로 실패한다).
+ */
+const leakySupervisor = `
+  const net = require("node:net");
+  const [protocol, commandJson] = process.argv.slice(2);
+  const frame = (text) => Buffer.byteLength(text) + ":" + text + ",";
+  const control = new net.Socket({ fd: 3 });
+  control.write(frame("babojubot-supervisor " + protocol + " -"));
+  const env = { ...process.env };
+  let started = false;
+  const start = () => {
+    started = true;
+    const [command, ...args] = JSON.parse(commandJson);
+    const leader = require("node:child_process").spawn(command, args, { stdio: ["ignore", "inherit", "ignore"], env });
+    leader.once("exit", (code, signal) => control.write(frame(signal ? "exit-signal " + signal : "exit " + code)));
+    control.write(frame("ok " + leader.pid));
+  };
+  let received = Buffer.alloc(0);
+  const next = () => {
+    const colon = received.indexOf(58);
+    if (colon < 0) return undefined;
+    const length = Number(received.subarray(0, colon).toString());
+    if (received.length < colon + length + 2) return undefined;
+    const message = received.subarray(colon + 1, colon + 1 + length).toString();
+    received = received.subarray(colon + length + 2);
+    return message;
+  };
+  control.on("data", (chunk) => {
+    received = Buffer.concat([received, chunk]);
+    for (let message; (message = next()) !== undefined; ) {
+      if (message.startsWith("env ")) {
+        const pair = message.slice(4);
+        env[pair.slice(0, pair.indexOf("="))] = pair.slice(pair.indexOf("=") + 1);
+      } else if (message === "start" && !started) start();
+      else if (message.startsWith("stop")) control.write(frame("ended"), () => process.exit(0));
+    }
+  });
+  control.on("end", () => process.exit(1));
+`;
+
 async function fakeSupervisor(body: string) {
-  const folder = await folders.make("babojubot-fake-supervisor-");
+  const folder = await folders.within(
+    folders.make("babojubot-fake-supervisor-"),
+    folderMakeMs,
+    "the fake supervisor folder was not made"
+  );
   const file = path.join(folder, "supervisor.cjs");
   await writeFile(file, body);
   return file;
@@ -256,7 +307,11 @@ describe.skipIf(process.platform === "win32")(
       "never signals the supervisor with SIGTERM while it answers the stop",
       async () => {
         const leader = await holder("leader");
-        const folder = await folders.make("babojubot-launch-stop-term-");
+        const folder = await folders.within(
+          folders.make("babojubot-launch-stop-term-"),
+          folderMakeMs,
+          "the term log folder was not made"
+        );
         const termLog = path.join(folder, "term");
         const command: [string, ...string[]] = [
           process.execPath,
@@ -413,9 +468,78 @@ describe.skipIf(process.platform === "win32")(
             "the tree run did not fail at its limit"
           )
         ).toMatchObject({
+          // 끝을 확인하지 못한 실행은 트리 끄기의 실패 형으로 거절한다(`runTree`의 계약, 시험의 끝 판정이 이 형을 쓴다).
+          name: "TreeStopFailure",
           code: "TREE_LEFT",
           message: expect.stringMatching(/process group did not end/),
         });
+        expect(fault.replaced).toEqual([command]);
+      },
+      runTestMs
+    );
+
+    // 트리 끄기의 실패가 아닌 거절(트리가 끝난 뒤 출력이 닫히지 않음)은 트리의 끝을 확인한 뒤에만 난다(`runTree`의 계약). 실행기는 대표의
+    // 끝과 트리의 끝을 답하지만, 대표가 남긴 프로그램이 출력을 쥔 채 남는다(트리 밖의 누군가를 대신한다). 거절은 트리 끄기의 실패가 아니고,
+    // 그때 대표는 이미 끝났으며 출력을 쥔 프로그램만 남았다.
+    it(
+      "rejects an output left open only after the tree's end was confirmed",
+      async () => {
+        const outside = await holder("outside-output");
+        const leaderName = unique("leaky-leader");
+        const folder = await folders.within(
+          folders.make("babojubot-launch-stop-"),
+          folderMakeMs,
+          "the leader's folder was not made"
+        );
+        // 대표는 연결을 쥔 뒤(그 끝이 보이게) 출력을 물려준 프로그램을 띄우고 바로 끝난다.
+        const leader = lifelineHolder(
+          lifelines,
+          leaderName,
+          path.join(folder, "pid"),
+          `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(outside.script)}], { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref(); process.exit(0);`
+        );
+        const command: [string, ...string[]] = [
+          process.execPath,
+          "-e",
+          leader.code,
+        ];
+        const fault: SupervisorFault = {
+          supervisor: await fakeSupervisor(leakySupervisor),
+          replaced: [],
+        };
+        const failure = await folders.rejection(
+          acquireRun(
+            folders,
+            (signal) =>
+              supervisorCalls.run(
+                fault,
+                () =>
+                  runTree({
+                    command,
+                    args: [],
+                    cwd: process.cwd(),
+                    env: { PATH: process.env.PATH },
+                    limitMs: runLimitMs,
+                    signal,
+                    maxOutputBytes: 1024,
+                    overflow: "stop",
+                  }),
+                folders
+              ),
+            "a tree run",
+            { endConfirmedBy: leader.end }
+          ),
+          runEndMs,
+          "the tree run did not fail on the output left open"
+        );
+        expect(failure).not.toBeInstanceOf(TreeStopFailure);
+        expect(failure).toMatchObject({
+          message: expect.stringMatching(
+            /the output did not close after the tree ended/
+          ),
+        });
+        expect(lifelines.open(leaderName)).toBe(false);
+        expect(lifelines.open(outside.name)).toBe(true);
         expect(fault.replaced).toEqual([command]);
       },
       runTestMs

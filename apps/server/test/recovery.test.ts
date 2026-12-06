@@ -102,6 +102,14 @@ const crashReadyMs = childServerReadyMs("external");
  * cluster 부하에서 트랜잭션 하나의 정상 길.
  */
 const crashCommitMs = 5_000;
+/** commit을 확인하는 한 번(`committed`)이 차례로 기다리는 서버 요청의 가장 큰 수(조직 조회와 대화 조회). 요청 하나마다 `eventuallyMs`다. */
+const committedCheckSteps = 2;
+/**
+ * 멈출 쓰기의 commit을 보기까지의 상한: commit(`crashCommitMs`)과, 그때 돌던 확인과 그 뒤 확인 하나(하나마다 서버 요청
+ * `committedCheckSteps`개). 확인 하나가 이미 쓰기 상한보다 길어, commit 시한만으로는 정상 길의 확인을 끊었다.
+ */
+const crashCommitSeenMs =
+  crashCommitMs + 2 * committedCheckSteps * eventuallyMs;
 /**
  * SIGKILL 뒤 자식의 종료가 보고되기를 기다리는 상한. 셀 수 없음: OS가 끝낸 프로세스를 거두고 Node가 `exit`를 전하는 시간이라 제품 상한이
  * 없다. 덮는 것: 공유 시험 컴퓨터에서 끝난 자식의 종료 전달.
@@ -250,7 +258,7 @@ describe("server restart recovery", () => {
     },
     recoveryTestMs(1, crashAndRestartSteps + conversationSteps + 2) +
       crashReadyMs +
-      crashCommitMs +
+      crashCommitSeenMs +
       crashExitMs
   );
 
@@ -321,7 +329,7 @@ describe("server restart recovery", () => {
       ).toHaveLength(legacy ? 1 : 0);
       expect(types).not.toContain("tool.refused");
     },
-    recoveryTestMs(1, 12) + crashReadyMs + crashCommitMs + crashExitMs
+    recoveryTestMs(1, 12) + crashReadyMs + crashCommitSeenMs + crashExitMs
   );
 
   it(
@@ -360,7 +368,7 @@ describe("server restart recovery", () => {
       ).toHaveLength(1);
       expect(types).not.toContain("tool.refused");
     },
-    recoveryTestMs(1, 12) + crashReadyMs + crashCommitMs + crashExitMs
+    recoveryTestMs(1, 12) + crashReadyMs + crashCommitSeenMs + crashExitMs
   );
 });
 
@@ -525,8 +533,7 @@ async function crashAndRestart(
   let readyError: Error | undefined;
   let spawnError: Error | undefined;
   // 완전한 준비 줄(또는 읽지 못한 줄)을 받으면 알린다.
-  let lineRead!: () => void;
-  const startLine = new Promise<void>((resolve) => (lineRead = resolve));
+  const startLine = owner.signal();
   child.stdout!.setEncoding("utf8");
   child.stderr!.setEncoding("utf8");
   // 준비 줄을 읽기 전부터 stdout을 끝까지 비우고, exit/error는 spawn 직후에 붙여 한 번만 오는 사건을 놓치지 않는다.
@@ -547,11 +554,11 @@ async function crashAndRestart(
           `crash server wrote an unreadable start line: ${JSON.stringify(line)}`,
           { cause: error }
         );
-        lineRead();
+        startLine.fire();
         break;
       }
       if (readyUrl) {
-        lineRead();
+        startLine.fire();
         break;
       }
     }
@@ -596,14 +603,12 @@ async function crashAndRestart(
       );
     });
   // 준비 줄은 조각나서 온다. 완전한 줄이 모이거나 프로세스가 끝나기를 기다리되 `crashReadyMs`에서 멈춘다.
-  const readyResult = await within(
-    Promise.race([
-      startLine.then(() => "line" as const),
-      exited.then(() => "exited" as const),
-    ]),
-    crashReadyMs,
-    "crash server was not ready"
-  ).catch((error: unknown) => {
+  const readyResult = await Promise.race([
+    startLine
+      .arrived(crashReadyMs, "crash server was not ready")
+      .then(() => "line" as const),
+    exited.then(() => "exited" as const),
+  ]).catch((error: unknown) => {
     throw new Error(
       `${error instanceof Error ? error.message : String(error)}: stdout=${JSON.stringify(stdout)} stderr=${JSON.stringify(stderr)}`,
       { cause: error }
@@ -623,10 +628,10 @@ async function crashAndRestart(
     : await before.createOrganization("crash 조직");
   if (say) await before.say(org.id, say);
   await pollUntil(async () => (await committed(before, org.id)) || undefined, {
-    timeoutMs: crashCommitMs,
+    timeoutMs: crashCommitSeenMs,
     intervalMs: 25,
     timedOut: () =>
-      `waited ${crashCommitMs}ms for ${stopAfter} to be committed`,
+      `waited ${crashCommitSeenMs}ms for ${stopAfter} to be committed`,
   });
   if (alsoSay) await before.say(org.id, alsoSay);
   child.kill("SIGKILL");
@@ -863,7 +868,7 @@ describe("server start recovery barrier", () => {
       await running.drain();
       // 끝난 실행 시도가 보낸 Event를 모두 받은 뒤에 닫는다. 그사이 연결이 실패했으면 그 실패로 끝난다.
       const afterRecovery = await stream.received();
-      stream.close();
+      await owner.end(stream);
 
       // 복구된 깨우기는 다시 처리되고, 복구 중에 보낸 메시지는 같은 조직의 다음 실행 시도가 받는다.
       expect(runtime.executions().sort()).toEqual(
@@ -887,7 +892,8 @@ describe("server start recovery barrier", () => {
         ["server_restart", 1],
       ]);
     },
-    recoveryTestMs(1, 9)
+    // 남긴 실행 시도 만들기(`leftRunning`, 조직 2 × DB 쓰기 2)는 서버 작업 하나의 상한으로 넷을 센다.
+    recoveryTestMs(1, 10 + 4)
   );
 
   it(
@@ -932,7 +938,8 @@ describe("server start recovery barrier", () => {
         )
       ).toHaveLength(1);
     },
-    recoveryTestMs(2, 4) + serverStopMs
+    // 남긴 실행 시도 만들기(`leftRunning`, 조직 2 × DB 쓰기 2)는 서버 작업 하나의 상한으로 넷을 센다.
+    recoveryTestMs(2, 4 + 4) + serverStopMs
   );
 
   async function runStatus(db: Database, runId: string) {

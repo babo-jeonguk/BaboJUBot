@@ -1,6 +1,11 @@
+import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { closeStarted, type Started } from "./shutdown.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { eventuallyMs, neverAborted } from "../test/support.ts";
+
+/** 이 파일의 시험 자원 소유자(대역의 gate·signal). 시험마다 정리한다. */
+const owner = testFolders();
 
 // 서버 진입점(main.ts)의 정리 순서: 서버를 닫고 DB를 닫는다. 하나가 실패해도 나머지를 닫고, 실패는 알린 뒤 false로 돌려준다
 // (진입점은 그때 1로 끝난다). 실제 서버·DB로는 닫기 실패를 결정적으로 만들 수 없어 이 경계에서 확인한다.
@@ -107,20 +112,10 @@ describe("closeStarted", () => {
   it("names the step it is on while closing", async () => {
     const { report } = reporter();
     let where = () => "";
-    let releaseServer!: () => void;
-    let releaseDatabase!: () => void;
-    let serverClosing!: () => void;
-    let databaseClosing!: () => void;
-    const serverClosed = new Promise<void>(
-      (resolve) => (releaseServer = resolve)
-    );
-    const databaseClosed = new Promise<void>(
-      (resolve) => (releaseDatabase = resolve)
-    );
-    const atServer = new Promise<void>((resolve) => (serverClosing = resolve));
-    const atDatabase = new Promise<void>(
-      (resolve) => (databaseClosing = resolve)
-    );
+    const serverClosed = owner.gate();
+    const databaseClosed = owner.gate();
+    const atServer = owner.signal();
+    const atDatabase = owner.signal();
     let startup!: (started: Started) => void;
     const closing = awaitedLater(
       closeStarted(
@@ -132,24 +127,27 @@ describe("closeStarted", () => {
     expect(where()).toMatch(/^the start for \d+\.\ds$/);
     startup({
       server: {
-        close: () => (serverClosing(), serverClosed),
+        close: () => (atServer.fire(), serverClosed.wait(neverAborted)),
         progress: () => "waiting for requests: GET /api/inbox",
       },
       handle: {
-        close: () => (databaseClosing(), databaseClosed),
+        close: () => (atDatabase.fire(), databaseClosed.wait(neverAborted)),
         progress: () => "stopping Postgres (fast)",
       },
     });
-    await atServer;
+    await atServer.arrived(eventuallyMs, "the server close was not reached");
     expect(where()).toMatch(
       /^the server \(waiting for requests: GET \/api\/inbox\) for \d+\.\ds, after the start \d+\.\ds$/
     );
-    releaseServer();
-    await atDatabase;
+    serverClosed.open();
+    await atDatabase.arrived(
+      eventuallyMs,
+      "the database close was not reached"
+    );
     expect(where()).toMatch(
       /^the database \(stopping Postgres \(fast\)\) for \d+\.\ds, after the start \d+\.\ds, the server \d+\.\ds$/
     );
-    releaseDatabase();
+    databaseClosed.open();
     expect(await closing).toBe(true);
   });
 

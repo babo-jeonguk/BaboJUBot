@@ -45,10 +45,13 @@ import {
 } from "./scenarios.ts";
 import {
   acquireServer,
+  ownedTreeCall,
   eventuallyMs,
   ownedSpy,
   serveTest,
   servedReleaseMs,
+  neverAborted,
+  pinnedReadMs,
   serverCalls,
   serverStartMs,
   serverStopMs,
@@ -145,8 +148,6 @@ vi.mock("../src/workspace.ts", async (original) => {
   return { ...real, Workspaces };
 });
 
-/** 시험 끝에 취소 신호가 없는 대역 콜백 안의 gate 기다림에 넘기는 신호. */
-const neverAborted = new AbortController().signal;
 /** 시험이 바꾼 대역 상태(사라진 의도·깨우기, 조직 폴더 대역). 정리의 첫 동기 단계에서 비운다(서버를 끄기 전, 지금까지와 같은 차례). */
 const resetDoubles = () => {
   vanished.ids.clear();
@@ -540,7 +541,13 @@ describe("execution intent recovery across a server restart (#150)", () => {
       const folder = held.workspace!.cwd;
       await writeFile(path.join(folder, "보고서.md"), "# 수락 때 원문");
       const input = { taskId: task.id, title: "보고서", path: "보고서.md" };
-      const source = await workspaces.readArtifact(org.id, "보고서.md");
+      // 시험이 직접 하는 조직 폴더 읽기(고정할 원본 자료): 파일 소유자가 얻고 같은 이름의 상한으로 기다린다.
+      const source = await ownedTreeCall(
+        owner,
+        () => workspaces.readArtifact(org.id, "보고서.md"),
+        "the read of 보고서.md",
+        pinnedReadMs
+      );
       await acceptIntent(
         db,
         { id: held.identity.runId },
@@ -643,7 +650,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
         ])
       );
     },
-    intentTestMs(2, heldLeadSteps + 19)
+    intentTestMs(2, heldLeadSteps + 19) + pinnedReadMs
   );
 
   it(
@@ -1783,7 +1790,12 @@ describe("file artifact preparation outside the locks and its settlement through
           "record_artifact",
           input,
           "k-settle-owner",
-          await workspaces.readArtifact(org.id, "소속.md")
+          await ownedTreeCall(
+            owner,
+            () => workspaces.readArtifact(org.id, "소속.md"),
+            "the read of 소속.md",
+            pinnedReadMs
+          )
         )
       );
       expect(
@@ -1797,7 +1809,7 @@ describe("file artifact preparation outside the locks and its settlement through
         (await api.events(other!.org.id)).map((e) => e.type)
       ).not.toContain("artifact.recorded");
     },
-    intentTestMs(0, heldLeadSteps + otherOrganizationSteps + 6)
+    intentTestMs(0, heldLeadSteps + otherOrganizationSteps + 6) + pinnedReadMs
   );
 
   it.each([

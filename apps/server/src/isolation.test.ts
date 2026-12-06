@@ -12,10 +12,16 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
 import { containerOwner, IsolationGate } from "./isolation.ts";
-import { ownedListener } from "@babojubot/process/test-cleanup";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import { insideFolder } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import {
+  eventuallyMs,
+  neverAborted,
+  ownedStep,
+  workspaceFolderMs,
+} from "../test/support.ts";
 
 /**
  * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir. 제품은 그 이름으로 경로를 만든다) 안에 링크를
@@ -55,7 +61,7 @@ beforeEach(() => {
   }, "turning the link refusal off");
 });
 
-/** 이 시험의 격리 관문. 소유자에 등록한 뒤 만들고, 정리가 닫는다(시험이 먼저 닫았으면 다시 닫아도 그 결과다). */
+/** 이 시험의 격리 관문. 소유자에 등록한 뒤 만들고, 정리가 닫는다. 시험이 먼저 닫으려면 `owner.end(관문)`(정리는 그 결과를 받는다). */
 const ownedGate = (options: ConstructorParameters<typeof IsolationGate>[0]) =>
   owner.acquire(
     () => new IsolationGate(options),
@@ -149,7 +155,7 @@ describe("IsolationGate", () => {
     expect(state.failed).toBe(false);
     expect(asked).toEqual(["checkDaemon"]);
     // 격리를 끄면 중계와 상관없이 지금처럼 이 컴퓨터에서 돈다.
-    const off = new IsolationGate({
+    const off = ownedGate({
       docker,
       protectedPorts: () => [5432],
       readIsolated: async () => false,
@@ -158,7 +164,7 @@ describe("IsolationGate", () => {
     await expect(off.place({ isolatable: true })).resolves.toEqual({
       toolsBaseUrl: "http://127.0.0.1:1",
     });
-    await off.close();
+    await owner.end(off);
   });
 
   // Windows에서는 격리 실행이 컨테이너를 띄우지 않으므로 지울 남은 컨테이너도 없다. 시작 정리도 Docker를 부르지 않는다
@@ -218,7 +224,7 @@ describe("IsolationGate", () => {
     );
     expect(asked).toEqual([]);
     // 격리가 꺼져 있으면 Windows에서도 지금처럼 이 컴퓨터에서 돈다.
-    const off = new IsolationGate({
+    const off = ownedGate({
       docker,
       protectedPorts: () => [5432],
       readIsolated: async () => false,
@@ -228,7 +234,7 @@ describe("IsolationGate", () => {
     await expect(off.place(verified)).resolves.toEqual({
       toolsBaseUrl: "http://127.0.0.1:1",
     });
-    await off.close();
+    await owner.end(off);
   });
 
   it("tells a run that waits for an unfinished safety check, and not one whose result is already decided", async () => {
@@ -242,12 +248,12 @@ describe("IsolationGate", () => {
     const placing = awaitedLater(gate.place(verified, waiting));
     await vi.waitFor(() => expect(waiting).toHaveBeenCalledTimes(1));
     // 닫으면 확인이 끝나 격리 환경 없음이 된다.
-    await gate.close();
+    await owner.end(gate);
     await expect(placing).rejects.toThrow(
       "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다."
     );
     // Windows는 Docker를 부르지 않고 바로 정하므로 기다림이 없다.
-    const windows = new IsolationGate({
+    const windows = ownedGate({
       docker: unresponsive,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -259,7 +265,7 @@ describe("IsolationGate", () => {
       "확인하지 못해"
     );
     expect(immediate).not.toHaveBeenCalled();
-    await windows.close();
+    await owner.end(windows);
   });
 
   it("decides that the environment is unavailable when the safety check does not finish within its time", async () => {
@@ -281,21 +287,15 @@ describe("IsolationGate", () => {
 
   it("ends a safety check still running when it closes and checks nothing afterwards", async () => {
     let asked = 0;
-    let finish!: () => void;
-    const finished = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    let called!: () => void;
-    const calledCheck = new Promise<void>((resolve) => {
-      called = resolve;
-    });
+    const finished = owner.gate();
+    const calledCheck = owner.signal();
     // 받은 중단 신호를 따르지 않고 늦게 끝나는 Docker.
     const slow: DockerEnvironment = {
       ...unresponsive,
       async checkDaemon() {
         asked++;
-        called();
-        await finished;
+        calledCheck.fire();
+        await finished.wait(neverAborted);
       },
       async probe() {
         return {
@@ -314,14 +314,14 @@ describe("IsolationGate", () => {
       hostUrl: () => "http://127.0.0.1:1",
     });
     const pending = awaitedLater(gate.readiness(verified));
-    await calledCheck;
-    await gate.close();
+    await calledCheck.arrived(eventuallyMs, "the daemon check was not called");
+    await owner.end(gate);
     // 닫으면 진행 중인 확인은 결과를 기다리지 않고 끝난다.
     await expect(pending).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
     });
-    finish();
+    finished.open();
     // 닫은 관문은 새 확인을 하지 않는다.
     gate.invalidate();
     await expect(gate.readiness(verified)).resolves.toEqual({
@@ -469,20 +469,29 @@ describe.each([
     const checkedReadiness = (provider: {
       adapter: { checkReadiness(signal: AbortSignal): Promise<unknown> };
     }) =>
-      owner.acquire(
-        () => provider.adapter.checkReadiness(AbortSignal.timeout(10_000)),
-        "ends by itself",
-        "the readiness check"
+      owner.within(
+        owner.acquire(
+          () => provider.adapter.checkReadiness(neverAborted),
+          "ends by itself",
+          "the readiness check",
+          { startMs: eventuallyMs }
+        ),
+        eventuallyMs,
+        "the readiness check did not end"
       );
     async function failedRelay() {
       // 폴더는 소유자에 등록한 뒤 만들고, 그것을 쓰는 것(서버·관문·확인)을 모두 놓은 뒤에 지운다. 놓지 못한 것이 있으면 폴더를 남기고
       // 알린다. 링크 거절은 그 폴더를 쓰는 것을 모두 놓은 뒤에 끈다(끄기를 그보다 먼저 맡긴다).
-      const dataDir = await owner.make("babojubot-gate-");
+      const dataDir = await owner.within(
+        owner.make("babojubot-gate-"),
+        workspaceFolderMs,
+        "the workspace folder was not made"
+      );
       // 서버의 닫기는 듣기 전에 폴더 정리에 맡긴다.
-      const { server } = await ownedListener(
-        http.createServer((_req, res) => res.writeHead(200).end()),
+      const server = await acquireListener(
+        owner,
+        () => http.createServer((_req, res) => res.writeHead(200).end()),
         { port: 0, host: "127.0.0.1" },
-        (close) => owner.own(close, "the upstream server"),
         "the upstream server"
       );
       const provider = connection.create({
@@ -497,17 +506,12 @@ describe.each([
       const relay = provider.credentialRelay as CredentialRelay;
       const target = { isolatable: true, credentialRelay: relay };
       // 관문은 이 폴더의 중계를 쓴다. 정리는 그 폴더의 서버를 닫기 전에 관문을 닫는다(늦게 얻은 것부터 놓는다).
-      const gate = owner.acquire(
-        () =>
-          new IsolationGate({
-            docker: safe,
-            protectedPorts: () => [5432],
-            readIsolated: async () => true,
-            hostUrl: () => "http://127.0.0.1:1",
-          }),
-        (made) => made.close(),
-        "the isolation gate"
-      );
+      const gate = ownedGate({
+        docker: safe,
+        protectedPorts: () => [5432],
+        readIsolated: async () => true,
+        hostUrl: () => "http://127.0.0.1:1",
+      });
       const fault = {
         in: dataDir,
         code: "EOPNOTSUPP",
@@ -526,10 +530,10 @@ describe.each([
       // 로그인이 어디에도 없다. 격리 실행의 모델 요청이 중계 실패로 끝난다. 아래 세 단언(중계 503, 관문의 credential_relay_failed,
       // 배치 거절)은 이 로그인 없음을 본다. 링크 거절 때문에 나는 것이 아니다(거절은 옮길 로그인이 없어 바꾼 것이 없다). 서버의 닫기는
       // 듣기 전에 폴더 정리에 맡긴다(받은 연결을 먼저 끊는다).
-      const { server: relayServer } = await ownedListener(
-        http.createServer((req, res) => relay.handle(req, res)),
+      const relayServer = await acquireListener(
+        owner,
+        () => http.createServer((req, res) => relay.handle(req, res)),
         { port: 0, host: "127.0.0.1" },
-        (close) => owner.own(close, "the relay server"),
         "the relay server"
       );
       const { token } = relay.grant({
@@ -538,15 +542,25 @@ describe.each([
         runId: crypto.randomUUID(),
       });
       const port = (relayServer.address() as net.AddressInfo).port;
-      const refused = await fetch(
-        `http://127.0.0.1:${port}${connection.route}`,
-        {
-          method: "POST",
-          headers: { authorization: `Bearer ${token}` },
-          body: "{}",
-        }
+      // 요청은 소유자가 얻고 상한 안에서 기다린다(중계 서버보다 늦게 얻어 먼저 놓인다).
+      const refused = await ownedStep(
+        owner,
+        `POST ${connection.route} to the relay server`,
+        async () => {
+          const res = await fetch(
+            `http://127.0.0.1:${port}${connection.route}`,
+            {
+              method: "POST",
+              headers: { authorization: `Bearer ${token}` },
+              body: "{}",
+            }
+          );
+          await res.text();
+          return res.status;
+        },
+        eventuallyMs
       );
-      expect(refused.status).toBe(503);
+      expect(refused).toBe(503);
       await expect(gate.readiness(target)).resolves.toEqual({
         status: "not_ready",
         reason: "credential_relay_failed",

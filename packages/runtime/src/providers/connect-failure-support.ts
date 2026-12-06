@@ -709,12 +709,14 @@ export function failingRelayCloses(
  * 제품 호출 `call`(그 시험이 부른 것)이 연 중계 가운데 `at`에 맞는 서버의 닫기만 실패를 알리게 한다(`closeCalls`의 문맥). 중계 폴더가
  * 공유 임시 폴더에 무작위 이름으로 생겨 그 시험만의 경로로 고를 수 없을 때 쓴다: 앞 시험의 늦은 닫기는 이 호출의 문맥이 아니라 걸리지
  * 않는다. 그 호출의 결과(`result`, 정리가 끝을 기다림)와 대역이 실패를 알린 주소(`failedAt`)를 돌려준다. 시험은 `failedAt`이 비지
- * 않았음을 단언해 문맥이 끊긴 채 통과하지 않게 한다.
+ * 않았음을 단언해 문맥이 끊긴 채 통과하지 않게 한다. `callEndMs`는 그 호출이 끝나기까지의 상한이다: 정리가 그 끝을 확인하는 시한이고,
+ * 시험은 결과를 같은 이름 값으로 기다린다(소유자는 그보다 긴 기다림을 거절한다).
  */
 export function failingRelayClosesDuring<T>(
   owner: Owner,
   at: (address: string) => boolean,
   call: () => Promise<T>,
+  callEndMs: number,
   code = "EBUSY"
 ) {
   const fault: CloseFault = { code, at, failedAt: [], closing: [] };
@@ -737,7 +739,8 @@ export function failingRelayClosesDuring<T>(
         owner
       ),
     "ends by itself",
-    "the call a relay close fault arms"
+    "the call a relay close fault arms",
+    { startMs: callEndMs }
   );
   ownKeptRelays(owner, fault, () => result);
   return { failedAt: fault.failedAt as readonly string[], result };

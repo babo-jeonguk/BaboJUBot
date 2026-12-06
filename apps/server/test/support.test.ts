@@ -11,16 +11,20 @@ import type {
 import { testRunFolder } from "@babojubot/db/testing";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import { combinedFailure } from "@babojubot/contracts";
+import { TreeStopFailure } from "@babojubot/process";
 import { createFakeProviders } from "@babojubot/runtime";
 import { describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   acquireServer,
+  acquireTreeCall,
+  allOwned,
   drivenWorkspace,
   confirmPortRefuses,
   eventuallyMs,
   openEventStream,
-  ownedStep,
+  pinnedReadMs,
   serveTest,
   serveTestMs,
   servedReleaseMs,
@@ -58,80 +62,166 @@ function closingChannel(close: () => Promise<void>) {
   return channel;
 }
 
-// 시험 서버 작업 하나(`ownedStep`)는 소유자가 상한 걸린 감싼 Promise가 아니라 실제 일을 얻는다. 그래서 상한이 먼저 끝난 뒤 그 일이
-// 실패하면 소유자의 정리가 원인과 함께 알린다. 감싼 것을 얻으면 그 실패가 아무에게도 닿지 않았다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
-it("owns the real work of a server step, so its failure after the limit reaches the cleanup", async () => {
-  const driven = drivenTestFolders();
-  const held = driven.gate();
-  const failure = new Error("the held step failed late");
-  await expect(
-    ownedStep(
+// 함께 기다리는 한 단계(`allOwned`)는 모두 끝난 뒤에 답한다: 실패가 여럿이면 먼저 난 하나가 아니라 모두 알리고, 모두 성공하면 받은 차례대로
+// 값을 돌려준다(#270 PR 5c-2 외부 리뷰 2회차 권고).
+describe("waiting for owned waits together", () => {
+  it("answers with every value in the order it was given, whatever order they ended in", async () => {
+    const later = Promise.withResolvers<string>();
+    const values = allOwned([later.promise, Promise.resolve("first ended")]);
+    later.resolve("second ended");
+    expect(await values).toEqual(["second ended", "first ended"]);
+  });
+
+  it("rejects with a single failure as it is", async () => {
+    const only = new Error("the only refusal");
+    await expect(
+      allOwned([Promise.resolve("ended"), Promise.reject(only)])
+    ).rejects.toBe(only);
+  });
+
+  it("reports every failure, and only after the waits that still run have ended", async () => {
+    const first = new Error("the first refusal");
+    const second = new Error("the second refusal");
+    const running = Promise.withResolvers<string>();
+    let settled = false;
+    const together = awaitedLater(
+      allOwned([
+        Promise.reject(first),
+        running.promise,
+        Promise.reject(second),
+      ]).finally(() => {
+        settled = true;
+      })
+    );
+    // 거절 둘이 다 난 뒤에도(다음 차례의 일까지 돈 뒤) 아직 도는 기다림이 있으면 답하지 않는다.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    running.resolve("ended");
+    const failure = await together.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect((failure as AggregateError).errors).toEqual([first, second]);
+    expect((failure as AggregateError).message).toBe(
+      "함께 기다린 일이 실패했다: the first refusal — 그리고 the second refusal"
+    );
+  });
+});
+
+// 안에서 트리를 돌리는 제품 호출의 거절이 트리 끝을 확인하지 못한 것(`TreeStopFailure`, `runTree`의 계약)이면, 시험이 그 거절을 기대한
+// 거절로 받았어도 정리는 끝을 확인하지 못한 것으로 실패하고 폴더를 남긴다. 받은 거절로만 치면 아직 돌 수 있는 트리 밑에서 폴더를
+// 지웠다(#270 issuecomment-7372815283). 트리가 끝난 뒤의 거절(제품의 거부)은 받으면 그대로 끝난 것이다.
+describe("a product call that runs a tree", () => {
+  // 본문이 읽기를 기다리는 이름 값(`pinnedReadMs`)이 정리가 그 끝을 확인하는 시한이다. 소유자 기본값(10초)으로 확인하면 본문이 먼저 실패한
+  // 길에서 정상 길의 읽기(제품 상한 30초 + 서버 작업 하나)를 끝나지 않았다고 알린다(#270 PR 5c-2 외부 리뷰 1회차 STD-4).
+  it("takes a wait as long as the named limit it confirms the call's end within", async () => {
+    const { driven } = await drivenWorkspace("babojubot-tree-call-");
+    const call = acquireTreeCall(
       driven,
-      "the held step",
-      async () => {
-        await held.wait(new AbortController().signal);
-        throw failure;
+      async () => "read",
+      "the read",
+      pinnedReadMs
+    );
+    expect(
+      await driven.within(call, pinnedReadMs, "the read did not end")
+    ).toBe("read");
+    await driven.cleanup();
+  });
+
+  const stopFailure = () =>
+    new TreeStopFailure(
+      "TREE_END_UNCONFIRMED",
+      "the supervisor ended without confirming the tree's end"
+    );
+
+  it.each([
+    [
+      "its cause",
+      new Error("the file reader could not be read", { cause: stopFailure() }),
+    ],
+    [
+      "one of the failures it joins",
+      combinedFailure(
+        [new Error("the read failed"), stopFailure()],
+        "the read and its stop failed"
+      ),
+    ],
+  ])(
+    "keeps the folder when %s says the tree's end was not confirmed",
+    async (_where, unconfirmed) => {
+      const { driven, dataDir } = await drivenWorkspace(
+        "babojubot-tree-call-",
+        {
+          kept: true,
+        }
+      );
+      const call = acquireTreeCall(
+        driven,
+        () => Promise.reject(unconfirmed),
+        "the read",
+        eventuallyMs
+      );
+      expect(
+        await driven.rejection(call, eventuallyMs, "the read did not fail")
+      ).toBe(unconfirmed);
+      await expect(driven.cleanup()).rejects.toMatchObject({
+        message: "the read did not confirm its end after its start failed",
+        cause: {
+          errors: [
+            unconfirmed,
+            {
+              message:
+                "the read failed without confirming the end of the tree it ran",
+            },
+          ],
+        },
+      });
+      expect(existsSync(dataDir)).toBe(true);
+    }
+  );
+
+  it("removes the folder when the failure it took came after the tree ended", async () => {
+    const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-");
+    const refused = new Error("the organization folder is not this one");
+    const call = acquireTreeCall(
+      driven,
+      () => Promise.reject(refused),
+      "the read",
+      eventuallyMs
+    );
+    expect(
+      await driven.rejection(call, eventuallyMs, "the read did not fail")
+    ).toBe(refused);
+    await driven.cleanup();
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it("reports a failure the test did not take, though the tree ended", async () => {
+    const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-", {
+      kept: true,
+    });
+    const refused = new Error("the organization folder is not this one");
+    const call = acquireTreeCall(
+      driven,
+      () => Promise.reject(refused),
+      "the read",
+      eventuallyMs
+    );
+    await expect(
+      driven.within(call, eventuallyMs, "the read did not end")
+    ).rejects.toBe(refused);
+    await expect(driven.cleanup()).rejects.toMatchObject({
+      message: "the read did not confirm its end after its start failed",
+      cause: {
+        errors: [
+          refused,
+          { message: "the read failed and the test did not take it" },
+        ],
       },
-      50
-    )
-  ).rejects.toThrow("the held step did not end within 50 ms");
-  held.open();
-  await expect(driven.cleanup()).rejects.toMatchObject({
-    message: "the held step failed",
-    cause: failure,
+    });
+    expect(existsSync(dataDir)).toBe(true);
   });
-});
-
-// 기대한 거절은 소유자의 획득에서만 받는다. 서버 작업(`ownedStep`)이 돌려준 것은 그 작업을 상한 안에서 기다린 결과라, 받으면 그
-// 기다림 자신의 거절(작업의 상한)이 갈 곳이 없다. 그래서 형이 막고 실행 중에도 거절하며, 작업의 거절은 정리가 알린다.
-it("takes an expected failure only from an acquisition, not from a server step's own wait", async () => {
-  const driven = drivenTestFolders();
-  const failure = new Error("the step was refused");
-  const step = ownedStep(driven, "the refused step", () =>
-    Promise.reject(failure)
-  );
-  await expect(
-    // @ts-expect-error -- 서버 작업이 돌려준 기다림은 획득이 아니다.
-    driven.rejection(step, eventuallyMs, "the step was not refused")
-  ).rejects.toThrow(
-    "the step was not refused: the awaited promise is not an acquisition of these test folders"
-  );
-  await expect(step).rejects.toBe(failure);
-  await expect(driven.cleanup()).rejects.toMatchObject({
-    message: "the refused step failed",
-    cause: failure,
-  });
-});
-
-// 서버 작업 여럿을 함께 기다리다 앞 작업의 거절로 본문이 나가도, 남은 작업이 제 상한 안에 거절한 원인은 정리가 알린다: 그 작업의
-// 기다림은 끝났지만 본문은 그 결과를 받지 않았다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
-it("reports the failure of a server step the body left when another step failed first", async () => {
-  const driven = drivenTestFolders();
-  const held = driven.gate();
-  const first = new Error("the first refusal");
-  const second = new Error("the second refusal");
-  await expect(
-    Promise.all([
-      ownedStep(driven, "the first step", () => Promise.reject(first)),
-      ownedStep(driven, "the second step", async () => {
-        await held.wait(new AbortController().signal);
-        throw second;
-      }),
-    ])
-  ).rejects.toBe(first);
-  held.open();
-  const cleaned = await driven.cleanup().then(
-    () => undefined,
-    (failure: unknown) => failure
-  );
-  expect(cleaned).toBeInstanceOf(AggregateError);
-  expect((cleaned as AggregateError).errors).toEqual([
-    expect.objectContaining({ message: "the first step failed", cause: first }),
-    expect.objectContaining({
-      message: "the second step failed",
-      cause: second,
-    }),
-  ]);
 });
 
 it(
@@ -435,10 +525,15 @@ describe("an Event stream subscription", () => {
 
   // 시험이 닫은 연결 위의 기다림이 제 상한까지 남았다가 늦게 거절하면, 그 기다림을 기한으로 감싼 쪽(시험 서버의 준비 대기)에서 기한의
   // 늦은 실패가 되어 시험 실행을 깨뜨렸다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2 (B)). 닫힘은 걸린 기다림과 그 뒤의 기다림을 곧바로 끝낸다.
-  it("ends the waits on it as soon as the test closes it, and refuses new ones", async () => {
+  it("ends the waits on it as soon as the test ends it through its owner, and refuses new ones", async () => {
     const { subscription } = await subscribed(owner);
+    // 끊기는 소유자가 쥔다: 구독은 소유자가 얻은 그 값이라 본문은 `owner.end(구독)`으로 청한다(#270 PR 5c-2 외부 리뷰 1회차 STD-5).
+    // @ts-expect-error -- 구독은 닫기(`close`)를 드러내지 않는다.
+    expect(subscription.close).toBeUndefined();
+    // @ts-expect-error -- 소유자의 놓기가 쓰는 끊기(`destroy`)도 형이 감춘다(실행 값에는 있다).
+    void subscription.destroy;
     const waiting = awaitedLater(subscription.settingsChanged(1));
-    subscription.close();
+    await owner.end(subscription);
     expect(
       await within(
         waiting.then(
@@ -477,6 +572,21 @@ describe("an Event stream subscription", () => {
         "the wait did not end at the abort"
       )
     ).toBe(reason);
+  });
+
+  // 상한으로 끝난 `next()`가 다음 Event 듣기를 남기면, 그 뒤에 온 Event를 끝난 기다림이 가져가 다음 `next()`가 받지 못했다(#270 PR 5c-1
+  // 외부 리뷰 3회차 대응에서 고침, 4회차 권고로 고정). 받은 것(`received`)의 순서 표시로 Event가 이 연결에 온 것을 확인한 뒤 묻는다.
+  // 상한 0의 기다림은 받은 Event가 없으면 곧바로 끝난다.
+  it("leaves an Event that came after a timed-out wait to the next wait", async () => {
+    const { subscription, peer } = await subscribed(owner);
+    expect(await subscription.next()).toEqual(event);
+    await expect(subscription.next(0)).rejects.toThrow(
+      "no Event arrived within 0 ms"
+    );
+    const later: Event = { ...event, id: 2 };
+    peer.send(JSON.stringify({ type: "event", event: later }));
+    expect((await subscription.received()).events).toEqual([event, later]);
+    expect(await subscription.next()).toEqual(later);
   });
 
   it("is closed by its owner's cleanup, which confirms the close", async () => {

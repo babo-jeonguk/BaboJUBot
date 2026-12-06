@@ -7,6 +7,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import net from "node:net";
 import {
   folderCleanup,
+  folderMakeMs,
   killUnlessGone,
   lifelineHolder,
   ownedClosable,
@@ -23,6 +24,7 @@ import { drivenTestFolders, testFolders } from "./test-folders.ts";
 import { outerMarginMs, within } from "./test-support.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { awaitedLater } from "./test-cleanup.ts";
+import { ownedConnect } from "./test-connect.ts";
 
 /** `process.kill`의 신호(번호 또는 이름). */
 type Signal = string | number | undefined;
@@ -370,7 +372,11 @@ describe("killUnlessGone", () => {
 // 직후 다음 기다림에서 닫히게 해, 신호가 그보다 먼저(열린 동안) 갔는지 본다.
 describe("lifelineHolder", () => {
   it("signals the holder right after it sees the connection open, with nothing awaited in between", async () => {
-    const folder = await programs.make("babojubot-holder-");
+    const folder = await programs.within(
+      programs.make("babojubot-holder-"),
+      folderMakeMs,
+      "the holder folder was not made"
+    );
     const program = programs.ownChild(() =>
       spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
         stdio: "ignore",
@@ -875,6 +881,24 @@ describe("acquireClosable", () => {
   });
 });
 
+// CONNECT를 태울 연결은 소유자에 등록한 뒤 만든다. 만든 뒤 맡기던 옛 모양은 정리가 시작된 소유자가 맡기를 거절해도 이미 만든 연결이
+// 정리 밖에 남았다(#270 PR 5c-2 외부 리뷰 1회차 STD-2).
+describe("ownedConnect", () => {
+  it("opens no connection once its owner's cleanup began", async () => {
+    // 되돌리기를 먼저 맡기고 그 뒤에 바꾼다.
+    const spied: { connect?: { mockRestore(): void } } = {};
+    programs.own(async () => spied.connect?.mockRestore());
+    const connect = vi.spyOn(net, "connect");
+    spied.connect = connect;
+    const folders = drivenTestFolders();
+    await folders.cleanup();
+    await expect(
+      ownedConnect(folders, "egress.sock", "example.com:443")
+    ).rejects.toThrow("the test folders were already cleaned up");
+    expect(connect).not.toHaveBeenCalled();
+  });
+});
+
 // 시험이 시작하는 실행(트리를 끝까지 돌리는 `runTree` 등, 스스로 끝나는 일)은 소유자의 획득 입구로 시작한다: 등록한 뒤 시작하고, 소유자가
 // 닫히는 순간 취소하며, 정리가 그 끝과 실패를 놓기 기한 안에서 받는다. 소유자 밖에서 띄운 실행은 본문이 먼저 실패하면 정리가 그 끝을
 // 확인하지 않은 채 폴더를 지웠고, 실행의 실패는 정리 밖에 남았다(#270 PR 5a 외부 리뷰 2회차 STD-1-R2).
@@ -926,7 +950,11 @@ describe("acquireRun", () => {
 
   it("keeps the folders and fails the cleanup with the run's failure when a run the test did not receive cannot confirm its end", async () => {
     const folders = drivenTestFolders();
-    const root = await folders.make("acquire-run-");
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
     const failure = new Error("the run could not confirm its end");
     // 본문은 실행을 정리가 끝난 뒤에야 받는다(정리 전에 실패한 본문과 같다).
     const run = awaitedLater(
@@ -943,7 +971,11 @@ describe("acquireRun", () => {
 
   it("keeps the folders and fails the cleanup when a run the test received could not confirm its end", async () => {
     const folders = drivenTestFolders();
-    const root = await folders.make("acquire-run-");
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
     const failure = new Error("the run could not confirm its end");
     await expect(
       acquireRun(
@@ -963,7 +995,11 @@ describe("acquireRun", () => {
 
   it("lets the step the test names confirm the end of a run that failed as the test expected, and reports the failure once", async () => {
     const folders = drivenTestFolders();
-    const root = await folders.make("acquire-run-");
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
     const failure = new Error("the run could not confirm its end");
     const confirmed: string[] = [];
     // 시험은 기대한 거절을 소유자의 `rejection`으로 받는다: 그래야 끝을 그 단계가 정한다.
@@ -993,7 +1029,11 @@ describe("acquireRun", () => {
 
   it("reports the failure of a run with a step that confirms its end when the test did not take it", async () => {
     const folders = drivenTestFolders();
-    const root = await folders.make("acquire-run-");
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
     const failure = new Error("the run could not confirm its end");
     const confirmed: string[] = [];
     // 본문은 실행을 정리가 끝난 뒤에야 받는다: 정리의 취소로 끝난 실행의 실패는 시험이 받지 않았으므로 정리가 알린다.
@@ -1025,13 +1065,13 @@ describe("acquireRun", () => {
       "the run failed while the test did something else"
     );
     const confirmed: string[] = [];
-    const thrown = Promise.withResolvers<void>();
+    const thrown = folders.signal();
     // 본문은 실행을 받지 않고 다른 일을 한다. 실행은 소유자가 열린 동안 거절한다.
     const run = awaitedLater(
       acquireRun(
         folders,
         async () => {
-          thrown.resolve();
+          thrown.fire();
           throw failure;
         },
         "the run",
@@ -1042,7 +1082,7 @@ describe("acquireRun", () => {
         }
       )
     );
-    await within(thrown.promise, 5_000, "the run did not fail");
+    await thrown.arrived(5_000, "the run did not fail");
     await expect(folders.cleanup()).rejects.toMatchObject(
       unconfirmedRun(
         failure,
@@ -1055,7 +1095,11 @@ describe("acquireRun", () => {
 
   it("keeps the folders and reports the failure when the step that confirms the run's end fails", async () => {
     const folders = drivenTestFolders();
-    const root = await folders.make("acquire-run-");
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
     const unended = new Error("the holder's program did not end");
     const failure = new Error("the run could not confirm its end");
     const run = acquireRun(
@@ -1097,7 +1141,11 @@ describe("acquireRun", () => {
 
   it("fails the judgement of a run that had not ended when the cleanup stopped waiting for it, and keeps the folders", async () => {
     const folders = drivenTestFolders({ stopTimeoutMs: 50 });
-    const root = await folders.make("acquire-run-");
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
     // 취소를 듣지 않고 시험이 끝낼 때까지 도는 실행.
     const finish = Promise.withResolvers<string>();
     const run = awaitedLater(
@@ -1118,7 +1166,11 @@ describe("acquireRun", () => {
       stopTimeoutMs: 50,
       lateFailure: (failure) => late.push(failure),
     });
-    const root = await folders.make("acquire-run-");
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
     // 취소를 듣지 않고, 정리가 기다림을 끝낸 뒤에야 끝을 확인하지 못했다고 거절하는 실행.
     let fail!: (failure: Error) => void;
     const run = awaitedLater(
@@ -1160,7 +1212,11 @@ describe("acquireRun", () => {
   // (#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
   it("keeps the folders when the test takes a run's failure as expected, since its end was not confirmed", async () => {
     const folders = drivenTestFolders();
-    const root = await folders.make("acquire-run-");
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
     const failure = new Error("the run could not confirm its end");
     const run = acquireRun(
       folders,

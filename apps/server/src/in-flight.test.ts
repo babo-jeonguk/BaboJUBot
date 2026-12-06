@@ -1,34 +1,41 @@
+import { testFolders } from "@babojubot/process/testing";
 import http from "node:http";
 import type net from "node:net";
 import express from "express";
-import { awaitedLater, ownedListener } from "@babojubot/process/test-cleanup";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { fakeClock } from "../test/support.ts";
+import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
+import { describe, expect, it, vi } from "vitest";
+import {
+  eventuallyMs,
+  fakeClock,
+  neverAborted,
+  ownedStep,
+} from "../test/support.ts";
 import { InFlight, trackHandlers } from "./in-flight.ts";
+
+/** 이 파일의 시험 자원 소유자(가짜 시계 되돌리기, 시험 서버와 그 요청). 시험마다 정리한다. */
+const owner = testFolders();
 
 /** 처리기를 붙인 시험 HTTP 서버. 시험 정리가 소유한다. */
 async function serve(app: express.Express) {
-  const { server } = await ownedListener(
-    http.createServer(app),
+  const server = await acquireListener(
+    owner,
+    () => http.createServer(app),
     { port: 0, host: "127.0.0.1" },
-    onTestFinished,
     "the test HTTP server"
   );
   return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
 }
 
-/** 멈춰 둔 처리기. 들어오면 `entered`가 풀리고, `release`로 풀면 답한다. */
+/** 멈춰 둔 처리기. 들어오면 `entered` 신호가 오고, `release`로 풀면 답한다. */
 function heldHandler() {
-  let entered!: () => void;
-  let release!: () => void;
-  const enteredAt = new Promise<void>((resolve) => (entered = resolve));
-  const released = new Promise<void>((resolve) => (release = resolve));
+  const entered = owner.signal();
+  const release = owner.gate();
   const handle = async (_req: express.Request, res: express.Response) => {
-    entered();
-    await released;
+    entered.fire();
+    await release.wait(neverAborted);
     res.end("ok");
   };
-  return { handle, entered: enteredAt, release };
+  return { handle, entered, release: () => release.open() };
 }
 
 describe("trackHandlers", () => {
@@ -49,15 +56,27 @@ describe("trackHandlers", () => {
       held.handle
     );
     const url = await serve(app);
-    // 아래 단언이 먼저 실패하면 서버 정리가 연결을 끊어 이 요청이 거절된다. 그때는 시험의 실패가 보고되고, 이 거절은 처리되지 않은
-    // 거절로 새지 않는다. 시험이 끝까지 가면 아래에서 기다린다.
-    const answered = awaitedLater(fetch(url + path).then((res) => res.text()));
-    await held.entered;
+    // 요청은 소유자가 얻는다(서버보다 늦게 얻어 먼저 놓이고, 정리가 그 끝을 같은 상한 안에서 확인한다). 아래 단언이 먼저 실패하면 정리가
+    // gate를 열어 처리기가 답하고, 요청이 거절로 끝나면 정리가 원인과 함께 알린다. 처리기에 닿기 전에 요청이 끝나면 도착을 기다리지
+    // 않고 그 끝으로 실패한다(`arrived(…, unless)`).
+    const answered = owner.acquire(
+      async () => (await fetch(url + path)).text(),
+      "ends by itself",
+      `GET ${path}`,
+      { startMs: eventuallyMs }
+    );
+    await held.entered.arrived(
+      eventuallyMs,
+      "the handler was not entered",
+      answered
+    );
     // 들어온 처리기는 끝나기 전까지 센다. 세지 않았다면 여기서 비어 있다.
     expect(inFlight.pending()).toEqual([`GET ${path}`]);
     held.release();
     // 답은 처리기가 끝난 뒤에 닿는다. 센 일은 처리기의 promise가 끝나는 대로 빠진다(아래 「counting tracked work」).
-    expect(await answered).toBe("ok");
+    expect(
+      await owner.within(answered, eventuallyMs, `GET ${path} did not end`)
+    ).toBe("ok");
     expect(inFlight.pending()).toEqual([]);
   });
 
@@ -78,22 +97,27 @@ describe("trackHandlers", () => {
     app.use("/after", caught);
     const url = await serve(app);
     for (const path of ["before", "after"])
-      expect(await (await fetch(`${url}/${path}`)).json()).toEqual({
-        caught: path,
-      });
+      expect(
+        await ownedStep(
+          owner,
+          `GET /${path}`,
+          async () => (await fetch(`${url}/${path}`)).json(),
+          eventuallyMs
+        )
+      ).toEqual({ caught: path });
     await inFlight.idle();
   });
 });
 
 /** 풀 때까지 끝나지 않는 일 하나를 `flight`로 센다. 끝나면 `log`에 `<label> ended`를 남긴다. */
 function heldWork(flight: InFlight, label: string, log: string[]) {
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => (release = resolve));
+  const release = owner.gate();
   const work = flight.track(
-    () => released.then(() => void log.push(`${label} ended`)),
+    () =>
+      release.wait(neverAborted).then(() => void log.push(`${label} ended`)),
     label
   );
-  return { release, work };
+  return { release: () => release.open(), work };
 }
 
 // `idle()`은 센 일이 모두 끝나야 풀린다. 기다리는 사이 새로 센 일도 기다린다. 가짜 시계의 타이머와 microtask를 다 돌린 뒤에 판정하므로,
@@ -104,7 +128,7 @@ describe("InFlight.idle", () => {
   });
 
   it("waits for the counted work, including work counted while it waits", async () => {
-    fakeClock();
+    fakeClock(owner);
     const flight = new InFlight();
     const log: string[] = [];
     const first = heldWork(flight, "first", log);

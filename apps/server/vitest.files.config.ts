@@ -5,11 +5,11 @@ import { suiteTest } from "../../vitest.reports.ts";
 export default defineConfig({
   test: {
     ...suiteTest("server-files", configDefaults),
-    // 세 OS 모두 감독 실행기 없이 프로그램을 띄우지 않는다(#268). 파일 읽기 프로세스도 같다. 시험 파일마다의 임시 제품 폴더
-    // (test/product-home.ts)는 서버 시험과 같게 준비한다: 공용 시험 도움(test/support.ts)이 그 폴더의 정리를 가져다 쓴다.
-    setupFiles: ["./test/product-home.ts", "@babojubot/process/launcher-setup"],
+    // 세 OS 모두 감독 실행기 없이 프로그램을 띄우지 않는다(#268). 파일 읽기 프로세스도 같다.
+    setupFiles: ["@babojubot/process/launcher-setup"],
+    // 러너 시한을 적지 않은 시험(기다림 없는 판정)의 마지막 안전망. 기다리는 시험은 저마다 이름 식으로 러너 시한을 적는다.
     testTimeout: 240_000,
-    // 바꿔치기 시험은 시도마다 만든 임시 폴더 수백 개를 끝에 지운다. 느린 Windows runner에서도 끝나게 둔다.
+    // 시험 자원 소유자의 정리는 이 시한 밖에서 돈다(소유자가 단계마다 기한을 둔다). 이것은 그 밖의 hook(파일 단위 탐지 등)의 시한이다.
     hookTimeout: 120_000,
     // 실패한 사례의 실제 응답을 결과표에서 그대로 보이게 줄이지 않는다.
     chaiConfig: { truncateThreshold: 0 },

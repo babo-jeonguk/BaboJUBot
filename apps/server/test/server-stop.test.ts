@@ -8,6 +8,7 @@ import { goal, quietCreation } from "./scenarios.ts";
 import {
   eventually,
   eventuallyMs,
+  neverAborted,
   ownedSpy,
   ownedStep,
   serveTest,
@@ -97,7 +98,7 @@ function arm(at: At, server: ServedTest): Held {
       if (used) return call();
       used = true;
       // 처리기에는 멈춤 신호가 없다. 문은 시험이나 소유자가 연다.
-      await gate.wait(new AbortController().signal);
+      await gate.wait(neverAborted);
       try {
         const value = await call();
         hold.done.resolve(value);
@@ -169,7 +170,8 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
           }
         ),
       "ends by itself",
-      `the abandoned request to ${path}`
+      `the abandoned request to ${path}`,
+      { startMs: eventuallyMs }
     )
   );
   // 처리기에 닿기 전에 요청이 실패하면 도착을 기다리지 않고 그 실패로 끝난다(`arrived(…, unless)`).
@@ -347,8 +349,11 @@ describe("stopping the server", () => {
         eventuallyMs,
         "the Inbox request over the kept connection did not end"
       );
-      const second = await ownedStep(owner, "the answer while stopping", () =>
-        getOver(agent, t.baseUrl + "/api/health")
+      const second = await ownedStep(
+        owner,
+        "the answer while stopping",
+        () => getOver(agent, t.baseUrl + "/api/health"),
+        eventuallyMs
       );
       expect(second).toEqual({ connection: "close", reused: true });
       list.gate.open();
