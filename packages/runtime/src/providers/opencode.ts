@@ -212,6 +212,16 @@ class ConnectionLost extends Error {
 const lostConnectionOr = (error: unknown, route: string) =>
   error instanceof TypeError ? new ConnectionLost(route, error) : error;
 /**
+ * 답 본문을 JSON 값으로 받는다. 받다가 끊기면 그 이유(끊긴 연결은 `ConnectionLost`)로 실패하고, JSON이 아니면 `undefined`다. 어떤
+ * 모양이어야 하는지는 부르는 쪽이 정한다(503 "준비 중" 판정, `json`의 객체 판정).
+ */
+async function parsedBody(response: Response, route: string) {
+  const text = await response.text().catch((error: unknown) => {
+    throw lostConnectionOr(error, route);
+  });
+  return orIfUnreadable(() => JSON.parse(text) as unknown, undefined);
+}
+/**
  * 서버가 주소를 알리기 전에 끝났다(`closed`), 시작 상한(`startupLimitMs`) 안에 주소를 알리지 않았다(`timeout`), 격리 실행의 역방향
  * 중계를 열지 못했다(`relay`).
  */
@@ -1092,14 +1102,7 @@ export function createOpenCodeProvider(options: {
             }
             if (!waiting)
               release = untilActivationEnds(step, () => new HttpFailure(503));
-            const text = await response.text().catch((error: unknown) => {
-              throw lostConnectionOr(error, route);
-            });
-            if (
-              !pluginsActivating(
-                orIfUnreadable(() => JSON.parse(text) as unknown, undefined)
-              )
-            )
+            if (!pluginsActivating(await parsedBody(response, route)))
               throw new HttpFailure(503);
             waiting = true;
           } catch (error) {
@@ -1129,13 +1132,7 @@ export function createOpenCodeProvider(options: {
        */
       const json = (route: string, options: RequestOptions = {}) =>
         exchange(route, options, async (response) => {
-          const text = await response.text().catch((error: unknown) => {
-            throw lostConnectionOr(error, route);
-          });
-          const value = orIfUnreadable(
-            () => JSON.parse(text) as unknown,
-            undefined
-          );
+          const value = await parsedBody(response, route);
           if (!isObject(value))
             throw new UnreadableAnswer(`${options.method ?? "GET"} ${route}`);
           return value;
