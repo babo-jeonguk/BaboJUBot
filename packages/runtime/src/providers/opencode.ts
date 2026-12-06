@@ -277,7 +277,12 @@ function failureFor(error: unknown): RunResult {
   // 제품이 이름 붙이지 않은 예외다. 원인은 부르는 쪽이 code로 로그에 남긴다.
   return failure();
 }
-/** OpenCode 답의 `data` 목록. 목록이 아니면 제품이 아는 모양이 아니다(빈 목록으로 치지 않는다, #305). */
+// OpenCode 답의 판독 경계(#305). 답은 종류마다 아래 판독 하나로만 읽고, 제품이 아는 모양이 아니면 빈 값·기본값으로 접지 않고
+// `UnreadableAnswer`로 실패한다. 각 판독은 제품이 쓰는 최소 필수 필드만 본다.
+/** 배열이 아닌 객체인가. */
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+/** OpenCode 답의 `data` 목록. 목록이 아니면 제품이 아는 모양이 아니다(빈 목록으로 치지 않는다). */
 function listIn(answer: Record<string, unknown>, what: string): unknown[] {
   if (!Array.isArray(answer.data)) throw new UnreadableAnswer(what);
   return answer.data;
@@ -288,10 +293,49 @@ function objectsIn(
   what: string
 ): Record<string, unknown>[] {
   return listIn(answer, what).map((item) => {
-    if (typeof item !== "object" || item === null || Array.isArray(item))
-      throw new UnreadableAnswer(what);
-    return item as Record<string, unknown>;
+    if (!isObject(item)) throw new UnreadableAnswer(what);
+    return item;
   });
+}
+/**
+ * plugin 목록(`plugin.list`). 항목마다 OpenCode `Plugin.Info`의 필수 필드가 있어야 한다: `source`(글자 `type`), `state`(글자
+ * `status`), `features`(객체). 이 스키마는 v2.2.6·v2.3.2·v2.4.0·v2.4.2에서 같다(packages/schema/src/plugin.ts; `id`는 선택). 깨진
+ * 항목이 하나라도 있으면 목록 전체가 읽을 수 없는 답이다(모델 목록과 같은 규칙). 값(어느 상태인지)은 판정하지 않는다: 활성화가
+ * 끝났는지는 이 판독을 지난 항목이 있는지로만 본다.
+ */
+function pluginsIn(answer: Record<string, unknown>): Record<string, unknown>[] {
+  return objectsIn(answer, "the plugin list").map((item) => {
+    const { source, state, features } = item;
+    if (
+      !isObject(source) ||
+      typeof source.type !== "string" ||
+      !isObject(state) ||
+      typeof state.status !== "string" ||
+      !isObject(features)
+    )
+      throw new UnreadableAnswer("the plugin list");
+    return item;
+  });
+}
+/** 세션 답의 `data`. `id`는 OpenCode 세션의 필수 필드다. */
+type ListedSession = Record<string, unknown> & { id: string };
+/**
+ * 세션 답(만들기·이전 세션 조회·실행 뒤 다시 읽기가 함께 쓴다). `data`가 객체이고 `id`가 글자여야 하며, 조회한 세션이면
+ * (`expected`) 그 id여야 한다. 사용량 필드(`tokens`·`cost`)는 선택이라 여기서 보지 않는다(없으면 보고 안 됨, `sessionUsage`).
+ */
+function sessionIn(
+  answer: Record<string, unknown>,
+  what: string,
+  expected?: string
+): ListedSession {
+  const { data } = answer;
+  if (
+    !isObject(data) ||
+    typeof data.id !== "string" ||
+    (expected !== undefined && data.id !== expected)
+  )
+    throw new UnreadableAnswer(what);
+  return { ...data, id: data.id };
 }
 /** 모델 목록의 항목. `id`·`providerID`는 OpenCode `Model.Info`의 필수 필드다. */
 type ListedModel = Record<string, unknown> & { id: string; providerID: string };
@@ -318,7 +362,7 @@ const pluginsActivating = (body: unknown) => {
 };
 /**
  * 서버 주소를 받은 때부터의 plugin 활성화 시한. 그 안에서는 "준비 중" 답만 다시 묻는다(공식 Desktop 클라이언트도 이 답에만 다시
- * 묻는다: client/src/service-probe.ts). "준비 중" 답을 받은 뒤의 기다림(쉼·다시 묻기의 답·그 503 본문 판독)이 이 시한에 끊기면
+ * 묻는다: client/src/service-probe.ts). "준비 중" 답을 받은 뒤의 기다림(쉼·다시 묻기의 답과 그 본문·그 503 본문 판독)이 이 시한에 끊기면
  * `plugins_not_activated`, 첫 답의 503 본문 판독이 끊기면 활성화 중인지 모르는 503(`HTTP_503`)으로 실패한다. 모델 목록이 차기를
  * 기다리는 다시 묻기(`askUntil`)도 같은 활성화 기다림이라 이 시한 하나에 묶인다(#305).
  */
@@ -945,7 +989,7 @@ export function createOpenCodeProvider(options: {
         "content-type": "application/json",
       };
       // plugin 활성화 시한: 서버 주소를 받은 때부터 `pluginActivationMs`. 한 서버의 활성화 기다림(다시 물을지 정하는 503 본문 판독, 쉼,
-      // 다시 묻기의 답)은 모두 이 시한 하나에 묶인다. 서버가 끝나면(lifetime) 타이머를 푼다.
+      // 다시 묻기의 답과 그 본문)은 모두 이 시한 하나에 묶인다. 서버가 끝나면(lifetime) 타이머를 푼다.
       const activation = new AbortController();
       const deadline = clock.setTimeout(
         () => activation.abort(),
@@ -971,8 +1015,8 @@ export function createOpenCodeProvider(options: {
         return () => activation.signal.removeEventListener("abort", cut);
       };
       /**
-       * 요청 시도 하나의 응답(본문 포함) 상한. 주입한 시계로 재고, 지나면 `RequestTimedOut`으로 끊는다. 타이머는 서버가 끝날 때 푼다
-       * (답 본문은 요청을 돌려준 뒤에도 읽으므로 그 전에는 풀 때를 모른다).
+       * 요청 시도 하나의 상한 타이머(주입한 시계). 지나면 `RequestTimedOut`으로 끊는다. 시도를 연 쪽(`exchange`)이 그 시도가 끝날 때
+       * (성공·실패·끊김 모두) `clear`로 푼다.
        */
       const limitOf = (route: string, timeout: number) => {
         const limit = new AbortController();
@@ -980,39 +1024,44 @@ export function createOpenCodeProvider(options: {
           () => limit.abort(new RequestTimedOut(route)),
           timeout
         );
-        const clear = () => clock.clearTimeout(timer);
-        if (lifetime.signal.aborted) clear();
-        else lifetime.signal.addEventListener("abort", clear, { once: true });
-        return limit.signal;
+        return {
+          signal: limit.signal,
+          clear: () => clock.clearTimeout(timer),
+        };
+      };
+      type RequestOptions = {
+        method?: string;
+        body?: unknown;
+        /** 시도 하나(요청과 답 받기)의 상한. */
+        timeout?: number;
+        /** 부르는 쪽이 이 요청과 답 받기를 끊는 signal(모델 목록 기다림이 다시 묻기를 활성화 시한에 묶는다). */
+        signal?: AbortSignal;
       };
       /**
-       * 서버에 한 번 요청한다. `timeout`은 응답(본문 포함) 상한이고 0이면 없다(`/api/event` 스트림). `signal`은 부르는 쪽이 이 요청과
-       * 본문 읽기를 끊는 signal이다(모델 목록 기다림이 다시 묻기를 활성화 시한에 묶는다).
+       * 서버에 묻고 성공한 답을 `take`로 받는 작업 하나(#305). 요청부터 `take`가 답 본문을 다 받을 때까지가 한 시도이고, 그 시도의
+       * 시한(요청 상한 `timeout`, "준비 중" 답 뒤라면 활성화 시한도)과 그 이음은 시도가 끝나면(성공·실패·끊김 모두) 푼다. `timeout`이
+       * 0이면 상한이 없다(이벤트 흐름만, `events`). "준비 중"(503) 답이면 시한 안에서 쉬고 다시 묻는다: 그 뒤의 시도는 쉼부터 답 본문
+       * 끝까지 활성화 시한에 묶이고, 시한에 끊기면 `plugins_not_activated`로 실패한다.
        */
-      const request = async (
+      const exchange = async <T>(
         route: string,
         {
           method = "GET",
           body,
           timeout = requestTimeoutMs,
           signal: cut,
-        }: {
-          method?: string;
-          body?: unknown;
-          timeout?: number;
-          signal?: AbortSignal;
-        } = {}
-      ): Promise<Response> => {
-        // 이 호출이 plugin 활성화 중이라는 답을 받아 기다리는 중인가. 그 뒤의 시도는 쉼부터 답까지 시한에 묶이고, 시한에 끊기면
-        // `plugins_not_activated`로 실패한다.
+        }: RequestOptions,
+        take: (response: Response) => Promise<T>
+      ): Promise<T> => {
+        // 이 호출이 plugin 활성화 중이라는 답을 받아 기다리는 중인가.
         let waiting = false;
         for (;;) {
-          // 시도 하나(쉼, 요청, 503이면 그 본문 판독)를 끊는 signal. 성공한 답을 돌려주기 전에 시한과의 이음을 풀어, 그 본문
-          // (`/api/event` 스트림 등)은 시한에 묶이지 않는다.
+          // 시도 하나(쉼, 요청, 답 받기)를 끊는 signal.
           const step = new AbortController();
           let release = waiting
             ? untilActivationEnds(step, () => new HttpFailure(503, true))
             : () => {};
+          let limit: ReturnType<typeof limitOf> | undefined;
           const signal = AbortSignal.any(
             cut
               ? [lifetime.signal, step.signal, cut]
@@ -1020,18 +1069,18 @@ export function createOpenCodeProvider(options: {
           );
           try {
             if (waiting) await pauseOn(clock, activationPauseMs, signal);
+            // 요청 상한은 쉼 뒤에 건다(쉼은 활성화 시한에만 묶인다).
+            limit = timeout === 0 ? undefined : limitOf(route, timeout);
             const response = await fetch(base + route, {
               method,
               headers,
               body: body === undefined ? undefined : JSON.stringify(body),
-              signal:
-                timeout === 0
-                  ? signal
-                  : AbortSignal.any([signal, limitOf(route, timeout)]),
+              signal: limit ? AbortSignal.any([signal, limit.signal]) : signal,
             }).catch((error: unknown) => {
               throw lostConnectionOr(error, route);
             });
-            if (response.ok) return response;
+            // 답 본문은 fetch의 signal에 묶여 있다. 받는 동안 이 시도의 시한이 그대로 걸린다.
+            if (response.ok) return await take(response);
             // 503 본문은 활성화를 더 기다릴지 정하려고만 읽는다(`pluginsActivating`). 시한이 지나 정할 것이 없으면 읽지 않고, 읽는
             // 동안은 시한에 묶인다. 첫 시도의 판독이 시한에 끊기면 활성화 중인지 모르는 503이다. JSON이 아닌 본문은 "준비 중"이 아니다.
             if (
@@ -1065,32 +1114,38 @@ export function createOpenCodeProvider(options: {
             throw error;
           } finally {
             release();
+            limit?.clear();
           }
         }
       };
+      /** 본문을 쓰지 않는 요청(POST 등). 답 본문은 같은 시도 안에서 버린다. */
+      const request = (route: string, options: RequestOptions = {}) =>
+        exchange(route, options, async (response) => {
+          await response.body?.cancel();
+        });
       /**
-       * 요청의 답 본문을 JSON 객체로 읽는다. 본문 읽기는 요청의 signal에 묶여, 끊기면 그 이유로 실패한다. 해석할 수 없거나 객체가
+       * 요청의 답 본문을 JSON 객체로 읽는다. 본문 읽기는 그 시도의 시한에 묶여, 끊기면 그 이유로 실패한다. 해석할 수 없거나 객체가
        * 아닌 본문은 빈 값으로 치지 않고 `UnreadableAnswer`다(#305).
        */
-      const json = async (
-        route: string,
-        options?: Parameters<typeof request>[1]
-      ) => {
-        const text = await (
-          await request(route, options)
-        )
-          .text()
-          .catch((error: unknown) => {
+      const json = (route: string, options: RequestOptions = {}) =>
+        exchange(route, options, async (response) => {
+          const text = await response.text().catch((error: unknown) => {
             throw lostConnectionOr(error, route);
           });
-        const value = orIfUnreadable(
-          () => JSON.parse(text) as unknown,
-          undefined
-        );
-        if (typeof value !== "object" || value === null || Array.isArray(value))
-          throw new UnreadableAnswer(`${options?.method ?? "GET"} ${route}`);
-        return value as Record<string, unknown>;
-      };
+          const value = orIfUnreadable(
+            () => JSON.parse(text) as unknown,
+            undefined
+          );
+          if (!isObject(value))
+            throw new UnreadableAnswer(`${options.method ?? "GET"} ${route}`);
+          return value;
+        });
+      /**
+       * 이벤트 흐름(`/api/event`). 상한 없이 답을 그대로 돌려주고, 그 본문은 서버의 끝(lifetime)에 묶인다. 정리: 읽기를 먼저 그만두면
+       * `chunksOf`가 흐름을 닫고, 실행이 끝나면 execute의 정리(`closeServiceThenDrainEvents`)가 서버를 닫아(lifetime) 흐름이 끝난다.
+       */
+      const events = (route: string) =>
+        exchange(route, { timeout: 0 }, async (response) => response);
       /**
        * 같은 서버에 `route`를 다시 물어 `read`가 값을 돌려줄 때까지 기다린다(#305). 첫 확인은 다른 요청처럼 서버의 끝(lifetime)과 요청
        * 상한(`requestTimeoutMs`)에만 묶여, 앞 단계(로그인 옮기기 등)가 길어 활성화 시한이 이미 지났어도 한 번은 본다. 그 뒤의 쉼과
@@ -1134,8 +1189,7 @@ export function createOpenCodeProvider(options: {
       ): Promise<T> => {
         await askUntil(
           "/api/plugin",
-          (answer) =>
-            listIn(answer, "the plugin list").length ? true : undefined,
+          (answer) => (pluginsIn(answer).length ? true : undefined),
           () => new CatalogNotSettled("plugins")
         );
         let last: ListedModel[] = [];
@@ -1153,6 +1207,7 @@ export function createOpenCodeProvider(options: {
       };
       return {
         request,
+        events,
         close,
         setInterrupt: (callback: () => void) => {
           interrupt = callback;
@@ -1458,19 +1513,17 @@ export function createOpenCodeProvider(options: {
           }
         }
         const selected = await api.choose(input.model);
-        let session: Record<string, unknown> | undefined;
+        let session: ListedSession | undefined;
         if (typeof input.previousSession?.id === "string") {
           try {
-            session = record(
-              (
-                await api.json(
-                  `/api/session/${encodeURIComponent(input.previousSession.id)}`
-                )
-              ).data
-            );
             // 답이 그 세션이 아니면 엉뚱한 세션에 모델을 정하지 않는다(#305).
-            if (session.id !== input.previousSession.id)
-              throw new UnreadableAnswer("the previous session");
+            session = sessionIn(
+              await api.json(
+                `/api/session/${encodeURIComponent(input.previousSession.id)}`
+              ),
+              "the previous session",
+              input.previousSession.id
+            );
           } catch (e) {
             // 없는 세션도, 받아들이지 않는 세션도 새 세션으로 시작한다. 로그인 오류와 서버 오류는 세션 문제가 아니다.
             if (
@@ -1489,30 +1542,25 @@ export function createOpenCodeProvider(options: {
         }
         const model = { providerID: selected.providerID, id: selected.id };
         if (!session)
-          session = record(
-            (
-              await api.json("/api/session", {
-                method: "POST",
-                body: {
-                  location: {
-                    directory: input.workspace?.cwd ?? organization,
-                  },
-                  agent: "build",
-                  model,
-                  permissions: [
-                    { action: "*", resource: "*", effect: "allow" },
-                  ],
+          session = sessionIn(
+            await api.json("/api/session", {
+              method: "POST",
+              body: {
+                location: {
+                  directory: input.workspace?.cwd ?? organization,
                 },
-              })
-            ).data
+                agent: "build",
+                model,
+                permissions: [{ action: "*", resource: "*", effect: "allow" }],
+              },
+            }),
+            "the new session"
           );
         else
           await api.request(
-            `/api/session/${encodeURIComponent(String(session.id))}/model`,
+            `/api/session/${encodeURIComponent(session.id)}/model`,
             { method: "POST", body: { model } }
           );
-        if (typeof session.id !== "string")
-          throw new UnreadableAnswer("the new session");
         const id = session.id,
           route = `/api/session/${encodeURIComponent(id)}`;
         await api.request(
@@ -1535,7 +1583,7 @@ export function createOpenCodeProvider(options: {
         const ended = new Promise<void>((resolve) => {
           end = resolve;
         });
-        const stream = await api.request("/api/event", { timeout: 0 });
+        const stream = await api.events("/api/event");
         if (!stream.body) throw new UnreadableAnswer("the event stream");
         events = (async () => {
           const decoder = new TextDecoder();
@@ -1637,7 +1685,12 @@ export function createOpenCodeProvider(options: {
           if (!finished) return cutOffFailure();
           // 실패를 같은 요청으로 다시 보내지 않는다. 요청 거부는 다시 보내도 거부된다.
           if (!success) return failedExecution(failedError);
-          const after = record((await api.json(route)).data);
+          // 다시 읽은 답이 이 세션이 아니면 다른 세션의 누계로 사용량을 세지 않는다(#305).
+          const after = sessionIn(
+            await api.json(route),
+            "the session after the run",
+            id
+          );
           return {
             stopReason: "completed",
             error: null,
