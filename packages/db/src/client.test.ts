@@ -303,7 +303,7 @@ describe("embedded Postgres lifetime", () => {
         dataDir,
         persistent,
       });
-      const { rows } = await askServer(
+      const { rows } = await ownedAsk(
         handle.url,
         (client) =>
           client.query<{ name: string; setting: string }>(
@@ -339,7 +339,7 @@ describe("embedded Postgres lifetime", () => {
       // 연결을 받은 서버에게 번호를 묻는다. 그 서버가 도는 동안 신원을 함께 잡는다.
       const started = identified(
         reportedPid(
-          await askServer(
+          await ownedAsk(
             handle.url,
             async (client) => {
               const { rows } = await client.query<{ pid: string }>(
@@ -729,13 +729,18 @@ describe("a Postgres left by a killed process", () => {
       owner.atClose(() => {
         signals.heard = undefined;
       });
-      const stopping: unknown = await within(
-        (async () => stopPostgres(await postgresIn(dataDir, undefined)))(),
-        leftoverFolderMs() + outerMarginMs,
-        "the leftover Postgres did not stop"
-      ).then(
-        () => new Error("the cleanup passed without confirming the Postgres"),
-        (error: unknown) => error
+      // 정리 도움의 멈추기는 조회·신호를 보내는 실제 일이라 소유자가 스스로 끝나는 획득으로 얻고, 기대한 거절을 같은 상한으로 받는다
+      // (`rejection`: 거절하지 않고 끝나면 실패한다). 상한을 넘겨도 정리가 그 끝을 확인한 뒤에만 폴더를 지운다.
+      const stopMs = leftoverFolderMs() + outerMarginMs;
+      const stopping: unknown = await owner.rejection(
+        owner.acquire(
+          async () => stopPostgres(await postgresIn(dataDir, undefined)),
+          "ends by itself",
+          "the leftover Postgres being stopped",
+          { startMs: stopMs }
+        ),
+        stopMs,
+        "the cleanup passed without confirming the Postgres"
       );
       // 정리 도움이 보내는 신호는 이 대역이 듣는다(같은 파일 "signals every leftover Postgres…"가 그 목록을 정확히 단언한다).
       expect(sentToUnrelated).toEqual([]);
@@ -1486,6 +1491,34 @@ async function askServer<T>(
     what
   );
   return asked;
+}
+
+/** `askServer` 하나가 스스로 끝나기까지의 상한: 묻기(`limitMs`)와 그 연결의 닫힘 확인(`limitMs`)이 차례로 돈다. */
+const askEndMs = (limitMs: number) => 2 * limitMs;
+
+/**
+ * 시험 본문이 서버에 묻는다(`askServer`). 묻기는 연결·질의라는 실제 일이라, 소유자가 스스로 끝나는 획득으로 얻고 같은 상한(`askEndMs`)
+ * 으로 기다린다: 상한을 넘겨도 정리가 그 끝(연결 닫힘 확인까지)을 확인한 뒤에만 폴더를 지운다. 소유자가 이미 닫힌 정리 안의 묻기
+ * (`runningPostgresIn`)와 소유자가 얻은 일 안의 묻기는 `askServer`를 그대로 쓴다.
+ */
+function ownedAsk<T>(
+  url: string,
+  ask: (client: pg.Client) => Promise<T>,
+  limitMs: number,
+  what: string
+) {
+  return owner.within(
+    owner.acquire(
+      () => askServer(url, ask, limitMs, what),
+      "ends by itself",
+      what,
+      {
+        startMs: askEndMs(limitMs),
+      }
+    ),
+    askEndMs(limitMs),
+    `${what}, and the ask did not end`
+  );
 }
 
 /** 이미 잡았으면 그것, 아니면 그 폴더에 남은 것(`runningPostgresIn`). */

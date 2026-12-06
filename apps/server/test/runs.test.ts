@@ -19,7 +19,6 @@ import {
   serveTest,
   serverStopMs,
   serverTestMs,
-  within,
   type ServedTest,
 } from "./support.ts";
 import { testFolders } from "@babojubot/process/testing";
@@ -480,12 +479,8 @@ describe("Lead conversation", () => {
       // 자리가 하나라 B는 A의 종료가 자리를 비울 때까지 기다린다. 그 뒤 B를 깨우는 것은 다시 저장한 종료의 자리 촉진뿐이다.
       await say(b.id, "B의 메시지");
       // B의 촉진 처리가 끝난 뒤에 본다. 자리가 없으면 실행 시도를 시작하지 않고 끝난다. 잘못 시작했다면 그 실행 시도가
-      // 붙잡혀 이 대기가 시한을 넘기거나, 끝나서 아래 단언이 실패한다.
-      await within(
-        t.kickHandled(b.lead.id),
-        eventuallyMs,
-        "handling B's kick did not finish"
-      );
+      // 붙잡혀 이 대기가 시한을 넘기거나, 끝나서 아래 단언이 실패한다. 처리는 소유한 서버 작업이라 그 상한(`eventuallyMs`)으로 기다린다.
+      await t.kickHandled(b.lead.id);
       expect(executions).toEqual([a.lead.id]);
       gate.open();
       // B의 답장 실행 시도 하나가 남기는 Event는 최대 7이다.

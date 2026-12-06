@@ -263,6 +263,28 @@ async function listenedStates(
   );
 }
 
+/**
+ * 본문의 확인(`listenedStates`) 하나가 스스로 끝나기까지의 상한: 자리마다(함께 돈다) 상태의 답(`ownerAnswerMs`)과 그 연결의 닫힘
+ * 확인(`ownerAnswerMs`)이 차례로 돈다.
+ */
+const statesEndMs = 2 * ownerAnswerMs;
+
+/**
+ * 시험 본문이 주인 연결의 상태를 본다(`listenedStates`). 확인은 연결이라는 실제 일이라, 소유자가 스스로 끝나는 획득으로 얻고 같은
+ * 상한(`statesEndMs`)으로 기다린다: 상한을 넘겨도 정리가 그 끝(연결 닫힘 확인까지)을 확인한 뒤에만 폴더를 지운다.
+ */
+const ownedStates = () =>
+  owner.within(
+    owner.acquire(
+      () => listenedStates(),
+      "ends by itself",
+      "the owner connections being checked",
+      { startMs: statesEndMs }
+    ),
+    statesEndMs,
+    "the owner connections were not checked"
+  );
+
 /** 제품이 들었던 주인 연결이 모두 닫혔는지 판정한다(`listenedStates`). 하나라도 열려 있으면 끝을 확인하지 못한 것이다. */
 async function ownerConnectionsClosed(deadline: Deadline) {
   const states = await deadline.within(
@@ -299,7 +321,7 @@ describe.runIf(posix)(
           failure
         );
         await owner.end(recordFailsInjection);
-        expect(await listenedStates()).toEqual(["closed"]);
+        expect(await ownedStates()).toEqual(["closed"]);
       },
       embeddedTestTimeoutMs
     );
@@ -329,9 +351,9 @@ describe.runIf(posix)(
             message: expect.stringContaining("in use by a running process"),
           }),
         ]);
-        expect(await listenedStates()).toEqual(["open"]);
+        expect(await ownedStates()).toEqual(["open"]);
         await stops[0]!();
-        expect(await listenedStates()).toEqual(["closed"]);
+        expect(await ownedStates()).toEqual(["closed"]);
       },
       embeddedTestTimeoutMs
     );
@@ -350,7 +372,7 @@ describe.runIf(posix)(
         // 멈춤은 시작하기 전에 정리에 맡긴다. 시험의 멈춤이 기대한 대로 그 실패로 끝나면, 정리는 그 폴더와 주인 연결로 끝을 확인한다.
         const { stop } = await startOwned(options, "judged");
         // 실패를 주입하기 전에 주인 연결이 실제로 열려 있음을 본다.
-        expect(await listenedStates()).toEqual(["open"]);
+        expect(await ownedStates()).toEqual(["open"]);
         const removeFails = {
           at: options.dataDir,
           error: failure,
@@ -364,7 +386,7 @@ describe.runIf(posix)(
         await owner.end(removeFailsInjection);
         // 지우기 실패는 그 시험의 임시 cluster 폴더에서 났다.
         expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);
-        expect(await listenedStates()).toEqual(["closed"]);
+        expect(await ownedStates()).toEqual(["closed"]);
       },
       embeddedTestTimeoutMs
     );
@@ -402,7 +424,7 @@ describe.runIf(posix)(
         // 닫기 실패는 이 cluster가 연 그 주인 연결에서 났다.
         expect(inject.listened).toHaveLength(1);
         expect(closeFails.failedAt).toEqual(inject.listened);
-        expect(await listenedStates()).toEqual(["closed"]);
+        expect(await ownedStates()).toEqual(["closed"]);
       },
       embeddedTestTimeoutMs
     );
@@ -478,7 +500,7 @@ describe.runIf(posix)(
         // 닫기 실패는 이 cluster가 연 그 주인 연결에서 났다.
         expect(inject.listened).toHaveLength(1);
         expect(closeFails.failedAt).toEqual(inject.listened);
-        expect(await listenedStates()).toEqual(["closed"]);
+        expect(await ownedStates()).toEqual(["closed"]);
       },
       embeddedTestTimeoutMs
     );
@@ -527,7 +549,7 @@ describe.runIf(posix)(
         // 닫기 실패는 이번에 연 그 연결에서 났다.
         expect(inject.listened).toHaveLength(1);
         expect(closeFails.failedAt).toEqual(inject.listened);
-        expect(await listenedStates()).toEqual(["closed"]);
+        expect(await ownedStates()).toEqual(["closed"]);
       },
       embeddedTestTimeoutMs
     );
