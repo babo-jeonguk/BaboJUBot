@@ -14,7 +14,7 @@ import {
   pluginActivationMs,
   requestTimeoutMs,
 } from "./opencode.ts";
-import { request, saying } from "./test-support.ts";
+import { request, runnerMs, saying, waitMs } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
@@ -294,13 +294,15 @@ describe("one organization folder (#147)", () => {
   const isWaiting = (activity: unknown) =>
     isDeepStrictEqual(activity, { type: "progress", text: waitingText });
   type Run = Promise<{ stopReason: string }>;
+  /** 도착 신호(앞 서버가 뜨는 중에 닿음·차례 대기 알림)의 상한. 앞 서버의 시작을 기다리므로 기다림 하나의 두 배다. */
+  const arrivalMs = 2 * waitMs;
   /**
-   * 도착 신호를 다시 확인해 기다린다. 상한(20초, 시험 시한 안)을 넘으면 `check`가 던진 오류(못 받은 신호)로 실패하고,
+   * 도착 신호를 다시 확인해 기다린다. 상한(`arrivalMs`)을 넘으면 `check`가 던진 오류(못 받은 신호)로 실패하고,
    * 그 전에 실행이 끝나면 그 결과와 함께 실패한다.
    */
   const arrival = (check: () => unknown, runs: Run[]) =>
     Promise.race([
-      vi.waitFor(check, { timeout: 20_000 }),
+      vi.waitFor(check, { timeout: arrivalMs }),
       Promise.any(runs).then((result) => {
         throw new Error(
           `a run ended (${result.stopReason}) before the signal arrived`
@@ -358,69 +360,77 @@ describe("one organization folder (#147)", () => {
     };
   };
 
-  it("starts the servers of two agents one at a time and lets both runs finish", async () => {
-    const { adapter, openGate } = await racing();
-    const first = request();
-    const activities: unknown[] = [];
-    const waiting = waitingSignal();
-    const runs = [first, sameOrganization(first.identity.organizationId)].map(
-      (input) =>
-        adapter.execute(input, {
-          signal: new AbortController().signal,
-          emit: async (activity) => {
-            activities.push(activity);
-            await waiting.emit(activity);
-          },
-        })
-    );
-    // 먼저 차례를 잡은 서버는 gate가 닫혀 있는 동안 뜨는 중이다. 뒤 실행이 기다린다고 알린 뒤에 연다.
-    await waiting.before(runs);
-    await openGate();
-    const results = await Promise.all(runs);
-    expect(results.map((r) => r.stopReason)).toEqual([
-      "completed",
-      "completed",
-    ]);
-    // 뒤의 실행 하나만 기다렸다고 알린다.
-    expect(activities.filter(isWaiting)).toHaveLength(1);
-    // 두 실행 모두 세션을 남겼는지 먼저 본다. 한쪽이 비어 있으면 아래 비교는 다르다는 이유로 통과한다.
-    const sessions = results.map((r) => r.nextSession?.id);
-    expect(sessions).toEqual([expect.any(String), expect.any(String)]);
-    expect(sessions[0]).not.toBe(sessions[1]);
-  }, 30000);
+  it(
+    "starts the servers of two agents one at a time and lets both runs finish",
+    async () => {
+      const { adapter, openGate } = await racing();
+      const first = request();
+      const activities: unknown[] = [];
+      const waiting = waitingSignal();
+      const runs = [first, sameOrganization(first.identity.organizationId)].map(
+        (input) =>
+          adapter.execute(input, {
+            signal: new AbortController().signal,
+            emit: async (activity) => {
+              activities.push(activity);
+              await waiting.emit(activity);
+            },
+          })
+      );
+      // 먼저 차례를 잡은 서버는 gate가 닫혀 있는 동안 뜨는 중이다. 뒤 실행이 기다린다고 알린 뒤에 연다.
+      await waiting.before(runs);
+      await openGate();
+      const results = await Promise.all(runs);
+      expect(results.map((r) => r.stopReason)).toEqual([
+        "completed",
+        "completed",
+      ]);
+      // 뒤의 실행 하나만 기다렸다고 알린다.
+      expect(activities.filter(isWaiting)).toHaveLength(1);
+      // 두 실행 모두 세션을 남겼는지 먼저 본다. 한쪽이 비어 있으면 아래 비교는 다르다는 이유로 통과한다.
+      const sessions = results.map((r) => r.nextSession?.id);
+      expect(sessions).toEqual([expect.any(String), expect.any(String)]);
+      expect(sessions[0]).not.toBe(sessions[1]);
+    },
+    runnerMs([arrivalMs], 2)
+  );
 
-  it("stops waiting for its turn when cancelled and hands the turn on", async () => {
-    const { adapter, atGate, openGate } = await racing();
-    const first = request();
-    const organizationId = first.identity.organizationId;
-    const run = (
-      input: ReturnType<typeof request>,
-      signal: AbortSignal,
-      emit: (activity: unknown) => Promise<void> = async () => {}
-    ) => adapter.execute(input, { signal, emit });
-    const running = awaitedLater(run(first, new AbortController().signal));
-    // 취소할 실행이 뒤 차례가 되게, 앞 실행의 서버가 뜨는 중(gate)에 닿은 뒤에 시작한다.
-    await atGate(running);
-    const cancel = new AbortController();
-    const signal = waitingSignal();
-    const waiting = awaitedLater(
-      run(sameOrganization(organizationId), cancel.signal, signal.emit)
-    );
-    // 차례를 기다리는 분기에 들어간 것을 확인한 뒤 취소한다. 앞 서버는 아직 뜨는 중이다(gate가 닫혀 있다).
-    await signal.before([running, waiting]);
-    cancel.abort();
-    expect(await waiting).toMatchObject({
-      stopReason: "cancelled",
-      error: null,
-    });
-    // 취소한 실행이 차례를 넘겼으면, 다음 실행은 앞 서버가 뜬 뒤 차례를 받아 끝난다.
-    const after = awaitedLater(
-      run(sameOrganization(organizationId), new AbortController().signal)
-    );
-    await openGate();
-    expect((await running).stopReason).toBe("completed");
-    expect((await after).stopReason).toBe("completed");
-  }, 30000);
+  it(
+    "stops waiting for its turn when cancelled and hands the turn on",
+    async () => {
+      const { adapter, atGate, openGate } = await racing();
+      const first = request();
+      const organizationId = first.identity.organizationId;
+      const run = (
+        input: ReturnType<typeof request>,
+        signal: AbortSignal,
+        emit: (activity: unknown) => Promise<void> = async () => {}
+      ) => adapter.execute(input, { signal, emit });
+      const running = awaitedLater(run(first, new AbortController().signal));
+      // 취소할 실행이 뒤 차례가 되게, 앞 실행의 서버가 뜨는 중(gate)에 닿은 뒤에 시작한다.
+      await atGate(running);
+      const cancel = new AbortController();
+      const signal = waitingSignal();
+      const waiting = awaitedLater(
+        run(sameOrganization(organizationId), cancel.signal, signal.emit)
+      );
+      // 차례를 기다리는 분기에 들어간 것을 확인한 뒤 취소한다. 앞 서버는 아직 뜨는 중이다(gate가 닫혀 있다).
+      await signal.before([running, waiting]);
+      cancel.abort();
+      expect(await waiting).toMatchObject({
+        stopReason: "cancelled",
+        error: null,
+      });
+      // 취소한 실행이 차례를 넘겼으면, 다음 실행은 앞 서버가 뜬 뒤 차례를 받아 끝난다.
+      const after = awaitedLater(
+        run(sameOrganization(organizationId), new AbortController().signal)
+      );
+      await openGate();
+      expect((await running).stopReason).toBe("completed");
+      expect((await after).stopReason).toBe("completed");
+    },
+    runnerMs([arrivalMs, arrivalMs], 3)
+  );
 });
 
 // 활성화 기다림 전체(다시 물을지 정하기·쉼·다시 묻기의 답·503 본문 판독)는 서버 주소 뒤 시한 하나를 함께 쓴다(#286 PR #299 외부 리뷰
@@ -442,7 +452,7 @@ function pausingClock(pauseMs: number) {
       return handle;
     },
     pause: (n: number) =>
-      within(nth(n - 1).promise, 10_000, `pause ${n} was not set`),
+      within(nth(n - 1).promise, waitMs, `pause ${n} was not set`),
   };
 }
 /** 시뮬레이터가 받은 요청(시한 전의 다시 묻기, 붙잡아 둔 요청)을 알리는 loopback listener. `arrived`는 첫 알림이다. */
@@ -463,7 +473,7 @@ async function notifying() {
   return {
     url: `http://127.0.0.1:${address.port}/`,
     arrived: () =>
-      within(arrived.promise, 10_000, "the asking again did not arrive"),
+      within(arrived.promise, waitMs, "the asking again did not arrive"),
   };
 }
 // OpenCode는 서버를 연 뒤에도 Location의 plugin 활성화를 기다리며, 5초 안에 끝나지 않으면 모델 목록 등에 503 "plugin 활성화 중"으로
@@ -551,14 +561,14 @@ describe("plugins still activating (#286)", () => {
       clock.advance(activationPauseMs);
       const result = await within(
         started.running,
-        10_000,
+        waitMs,
         "the run did not end"
       );
       expect(result).toMatchObject({ stopReason: "failed", error: notReady });
       expect(await started.asked()).toBe(2);
       expect(started.warned()).toEqual(notActivated);
     },
-    30_000
+    runnerMs([waitMs, waitMs, waitMs])
   );
 
   it.each([
@@ -576,14 +586,14 @@ describe("plugins still activating (#286)", () => {
       clock.advance(pluginActivationMs);
       const result = await within(
         started.running,
-        10_000,
+        waitMs,
         "the run did not end"
       );
       expect(result).toMatchObject({ stopReason: "failed", error: notReady });
       expect(await started.asked()).toBe(2);
       expect(started.warned()).toEqual(notActivated);
     },
-    30_000
+    runnerMs([waitMs, waitMs, waitMs])
   );
 });
 
@@ -668,7 +678,7 @@ describe("the model list while OpenCode activates (#305)", () => {
     return { ...connection, running };
   }
   const ended = (running: Promise<RunResult>) =>
-    within(running, 10_000, "the run did not end");
+    within(running, waitMs, "the run did not end");
 
   it("runs once the model list fills on the same server after the plugins activate", async () => {
     const t = await start({
@@ -818,7 +828,7 @@ describe("the model list while OpenCode activates (#305)", () => {
       expect(result).toMatchObject({ stopReason: "failed", error: reason });
       expect(result.errorCode ?? null).toBeNull();
     },
-    20_000
+    runnerMs([waitMs, waitMs])
   );
 
   it.each([
@@ -862,88 +872,100 @@ describe("the model list while OpenCode activates (#305)", () => {
         error: reason,
       });
     },
-    20_000
+    runnerMs([waitMs, waitMs, waitMs])
   );
 
   // 앞 단계(연결의 로그인을 조직 서버로 옮기기)가 길어 활성화 시한이 첫 확인 전에 지나도, 첫 확인은 한 번 하고 준비됐으면 돈다.
   // 조직 서버가 로그인 넣기 요청을 붙잡아 둔 동안 시계를 옮긴다. 그 요청은 요청 상한에 끊기고 로그인 옮기기는 건너뛴다(최선의 단계).
-  it("checks once more after the deadline passed before the first check, and runs when it is ready", async () => {
-    const clock = pausingClock(catalogPauseMs);
-    const t = await connect({ plugins: 0, after: [list(free)] }, clock);
-    const input = request();
-    const connection = path.join(t.root, "providers", "opencode");
-    const organization = path.join(
-      connection,
-      "organizations",
-      input.identity.organizationId,
-      "data"
-    );
-    await mkdir(path.join(connection, "data"), { recursive: true });
-    await writeFile(
-      path.join(connection, "data", "synthetic-credentials.json"),
-      JSON.stringify([
+  it(
+    "checks once more after the deadline passed before the first check, and runs when it is ready",
+    async () => {
+      const clock = pausingClock(catalogPauseMs);
+      const t = await connect({ plugins: 0, after: [list(free)] }, clock);
+      const input = request();
+      const connection = path.join(t.root, "providers", "opencode");
+      const organization = path.join(
+        connection,
+        "organizations",
+        input.identity.organizationId,
+        "data"
+      );
+      await mkdir(path.join(connection, "data"), { recursive: true });
+      await writeFile(
+        path.join(connection, "data", "synthetic-credentials.json"),
+        JSON.stringify([
+          {
+            id: "cred_synthetic",
+            integrationID: "opencode-go",
+            label: "Go",
+            active: true,
+            value: { type: "key", key: "synthetic-key" },
+          },
+        ])
+      );
+      await mkdir(organization, { recursive: true });
+      const hold = path.join(organization, "hold-credential");
+      await writeFile(hold, "");
+      onTestFinished(() => rm(hold, { force: true }));
+      const running = awaitedLater(
+        t.provider.adapter.execute(input, {
+          signal: new AbortController().signal,
+          emit: async () => {},
+        })
+      );
+      await vi.waitFor(() => stat(hold + ".reached"), { timeout: waitMs });
+      clock.advance(requestTimeoutMs);
+      await rm(hold);
+      expect(await ended(running)).toMatchObject({ stopReason: "completed" });
+      expect(await t.asked()).toEqual(["plugin", "model"]);
+    },
+    runnerMs([waitMs, waitMs])
+  );
+
+  it(
+    "stops waiting when cancelled during a pause",
+    async () => {
+      const clock = pausingClock(catalogPauseMs);
+      const controller = new AbortController();
+      const t = await start(
+        { plugins: 0, after: [list()] },
+        { clock, signal: controller.signal }
+      );
+      await clock.pause(1);
+      controller.abort();
+      expect(await ended(t.running)).toMatchObject({
+        stopReason: "cancelled",
+        error: null,
+      });
+    },
+    runnerMs([waitMs, waitMs])
+  );
+
+  it(
+    "stops waiting when cancelled while asking again",
+    async () => {
+      const clock = pausingClock(catalogPauseMs);
+      const notice = await notifying();
+      const controller = new AbortController();
+      const t = await start(
         {
-          id: "cred_synthetic",
-          integrationID: "opencode-go",
-          label: "Go",
-          active: true,
-          value: { type: "key", key: "synthetic-key" },
+          plugins: 0,
+          after: [list()],
+          then: { on: "model", answer: "hold", notify: notice.url },
         },
-      ])
-    );
-    await mkdir(organization, { recursive: true });
-    const hold = path.join(organization, "hold-credential");
-    await writeFile(hold, "");
-    onTestFinished(() => rm(hold, { force: true }));
-    const running = awaitedLater(
-      t.provider.adapter.execute(input, {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      })
-    );
-    await vi.waitFor(() => stat(hold + ".reached"), { timeout: 10_000 });
-    clock.advance(requestTimeoutMs);
-    await rm(hold);
-    expect(await ended(running)).toMatchObject({ stopReason: "completed" });
-    expect(await t.asked()).toEqual(["plugin", "model"]);
-  }, 20_000);
-
-  it("stops waiting when cancelled during a pause", async () => {
-    const clock = pausingClock(catalogPauseMs);
-    const controller = new AbortController();
-    const t = await start(
-      { plugins: 0, after: [list()] },
-      { clock, signal: controller.signal }
-    );
-    await clock.pause(1);
-    controller.abort();
-    expect(await ended(t.running)).toMatchObject({
-      stopReason: "cancelled",
-      error: null,
-    });
-  }, 20_000);
-
-  it("stops waiting when cancelled while asking again", async () => {
-    const clock = pausingClock(catalogPauseMs);
-    const notice = await notifying();
-    const controller = new AbortController();
-    const t = await start(
-      {
-        plugins: 0,
-        after: [list()],
-        then: { on: "model", answer: "hold", notify: notice.url },
-      },
-      { clock, signal: controller.signal }
-    );
-    await clock.pause(1);
-    clock.advance(catalogPauseMs);
-    await notice.arrived();
-    controller.abort();
-    expect(await ended(t.running)).toMatchObject({
-      stopReason: "cancelled",
-      error: null,
-    });
-  }, 20_000);
+        { clock, signal: controller.signal }
+      );
+      await clock.pause(1);
+      clock.advance(catalogPauseMs);
+      await notice.arrived();
+      controller.abort();
+      expect(await ended(t.running)).toMatchObject({
+        stopReason: "cancelled",
+        error: null,
+      });
+    },
+    runnerMs([waitMs, waitMs, waitMs])
+  );
 });
 
 // #305: 실행이 끝났는지 알 수 없는 길과 읽을 수 없는 답, 서버의 실패 답도 일반 문구로 접지 않고 각자의 제품 문구로 남긴다.
@@ -1035,17 +1057,23 @@ describe("endings and answers the run cannot read (#305)", () => {
   );
 
   // 요청 상한은 주입한 시계로 잰다. 요청이 시뮬레이터에 닿은 것(알림)을 본 뒤에만 시계를 옮긴다.
-  it("names a request the server does not answer in time", async () => {
-    const clock = manualClock();
-    const notice = await notifying();
-    const running = awaitedLater(
-      run(["--hold-session", notice.url], { clock })
-    );
-    await notice.arrived();
-    clock.advance(requestTimeoutMs);
-    expect(await within(running, 10_000, "the run did not end")).toMatchObject({
-      stopReason: "failed",
-      error: `OpenCode 서버가 제한 시간 안에 답하지 않아 실행을 끝냈습니다. ${fixIt}`,
-    });
-  }, 20_000);
+  it(
+    "names a request the server does not answer in time",
+    async () => {
+      const clock = manualClock();
+      const notice = await notifying();
+      const running = awaitedLater(
+        run(["--hold-session", notice.url], { clock })
+      );
+      await notice.arrived();
+      clock.advance(requestTimeoutMs);
+      expect(
+        await within(running, waitMs, "the run did not end")
+      ).toMatchObject({
+        stopReason: "failed",
+        error: `OpenCode 서버가 제한 시간 안에 답하지 않아 실행을 끝냈습니다. ${fixIt}`,
+      });
+    },
+    runnerMs([waitMs, waitMs])
+  );
 });

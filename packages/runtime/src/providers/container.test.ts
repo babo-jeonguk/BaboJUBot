@@ -66,7 +66,7 @@ import {
   within,
 } from "@babojubot/process/test-support";
 import { relaySockets } from "./relay.ts";
-import { attachedRelayHub, request } from "./test-support.ts";
+import { attachedRelayHub, request, runnerMs, waitMs } from "./test-support.ts";
 import {
   failingConnectsDuring,
   failingRelayClosesDuring,
@@ -672,54 +672,18 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
     expect(removed(calls, nameOf(runCall(calls)))).toBe(true);
   });
 
-  it("takes the relay back before stopping what a finished program left running, even when that keeps its output open", async () => {
-    const left = await leftChild();
-    const env = await setup({
-      codex: [process.execPath, "-e", leftBehind(left.code)],
-    });
-    // The program shares the Docker program's output, so the child it leaves holds that output open after both end.
-    await writeFile(path.join(env.state, "pass-output"), "");
-    const log = path.join(env.root, "relay-at-stop");
-    const started = folders.ownRun(() =>
-      startProcess({
-        command: ["unused"],
-        args: [log],
-        cwd: env.root,
-        env: { PATH: process.env.PATH },
-        container: {
-          settings: env.container,
-          mounts: [],
-          labels: {},
-          program: "codex",
-          env: {},
-          relay: { identity: { organizationId: env.org }, required: [] },
-        },
-        onFrame: async () => {
-          started.write({ go: true });
-        },
-      })
-    );
-
-    await within(started.done, 30_000, "the run did not finish");
-    // The child recorded, when it was told to stop, whether the relay was still open.
-    expect(await readFile(log, "utf8")).toBe("relay closed");
-  }, 20_000);
-
-  it("takes the relay back before stopping what a cancelled program left running, when the program ends before its stop timer", async () => {
-    const left = await leftChild();
-    const env = await setup({
-      codex: [process.execPath, "-e", leftBehind(left.code)],
-    });
-    await writeFile(path.join(env.state, "pass-output"), "");
-    const log = path.join(env.root, "relay-at-stop");
-    // The stop timer (2 s after the cancel) runs on the test clock, so the program ends before it by state, not by racing it on a
-    // slow machine. Once the program ends, the run takes the relay back and stops the tree at once; nothing waits on the clock for
-    // the output (#268; before, a 1 s output wait ran on this clock too).
-    const clock = manualClock();
-    const started = folders.ownRun(
-      () =>
+  it(
+    "takes the relay back before stopping what a finished program left running, even when that keeps its output open",
+    async () => {
+      const left = await leftChild();
+      const env = await setup({
+        codex: [process.execPath, "-e", leftBehind(left.code)],
+      });
+      // The program shares the Docker program's output, so the child it leaves holds that output open after both end.
+      await writeFile(path.join(env.state, "pass-output"), "");
+      const log = path.join(env.root, "relay-at-stop");
+      const started = folders.ownRun(() =>
         startProcess({
-          clock,
           command: ["unused"],
           args: [log],
           cwd: env.root,
@@ -733,21 +697,73 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
             relay: { identity: { organizationId: env.org }, required: [] },
           },
           onFrame: async () => {
-            // Cancel: close the input. The stop timer would signal the group 2 s later.
-            started.end();
+            started.write({ go: true });
           },
-        }),
-      // 취소 뒤 끄기 타이머는 시험 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
-      clock
-    );
+        })
+      );
 
-    await expect.poll(() => clock.scheduled(), programStart).toEqual([2_000]);
-    clock.advance(1_500);
-    // The program ends 1.5 s after the cancel, before the stop timer.
-    await writeFile(log + ".exit", "");
-    await within(started.done, 30_000, "the run did not finish");
-    expect(await readFile(log, "utf8")).toBe("relay closed");
-  }, 20_000);
+      await within(
+        started.done,
+        programStart.timeout,
+        "the run did not finish"
+      );
+      // The child recorded, when it was told to stop, whether the relay was still open.
+      expect(await readFile(log, "utf8")).toBe("relay closed");
+    },
+    runnerMs([programStart.timeout])
+  );
+
+  it(
+    "takes the relay back before stopping what a cancelled program left running, when the program ends before its stop timer",
+    async () => {
+      const left = await leftChild();
+      const env = await setup({
+        codex: [process.execPath, "-e", leftBehind(left.code)],
+      });
+      await writeFile(path.join(env.state, "pass-output"), "");
+      const log = path.join(env.root, "relay-at-stop");
+      // The stop timer (2 s after the cancel) runs on the test clock, so the program ends before it by state, not by racing it on a
+      // slow machine. Once the program ends, the run takes the relay back and stops the tree at once; nothing waits on the clock for
+      // the output (#268; before, a 1 s output wait ran on this clock too).
+      const clock = manualClock();
+      const started = folders.ownRun(
+        () =>
+          startProcess({
+            clock,
+            command: ["unused"],
+            args: [log],
+            cwd: env.root,
+            env: { PATH: process.env.PATH },
+            container: {
+              settings: env.container,
+              mounts: [],
+              labels: {},
+              program: "codex",
+              env: {},
+              relay: { identity: { organizationId: env.org }, required: [] },
+            },
+            onFrame: async () => {
+              // Cancel: close the input. The stop timer would signal the group 2 s later.
+              started.end();
+            },
+          }),
+        // 취소 뒤 끄기 타이머는 시험 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
+        clock
+      );
+
+      await expect.poll(() => clock.scheduled(), programStart).toEqual([2_000]);
+      clock.advance(1_500);
+      // The program ends 1.5 s after the cancel, before the stop timer.
+      await writeFile(log + ".exit", "");
+      await within(
+        started.done,
+        programStart.timeout,
+        "the run did not finish"
+      );
+      expect(await readFile(log, "utf8")).toBe("relay closed");
+    },
+    runnerMs([programStart.timeout, programStart.timeout])
+  );
 
   it("takes the relay back before removing the container, even when Docker cannot remove it", async () => {
     const env = await setup({
@@ -2195,127 +2211,142 @@ describe.skipIf(process.platform === "win32")(
       20000
     );
 
-    it("copies no connection login into the organization's product folder while an isolated run of the organization is still going, even after isolation is turned off (PR #171 SP-2)", async () => {
-      const t = await openCodeSetup(true, true);
+    it(
+      "copies no connection login into the organization's product folder while an isolated run of the organization is still going, even after isolation is turned off (PR #171 SP-2)",
+      async () => {
+        const t = await openCodeSetup(true, true);
 
-      // 이 컴퓨터의 실행이 조직 폴더로 옮겨 가는 연결의 로그인(시뮬레이터 저장소).
-      await writeFile(
-        path.join(
-          t.env.root,
-          "providers/opencode/data/synthetic-credentials.json"
-        ),
-        JSON.stringify([
-          {
-            id: "cred_synthetic",
-            integrationID: "opencode-go",
-            label: "Go",
-            active: true,
-            value: { type: "key", key: "synthetic-key" },
-          },
-        ])
-      );
-      const cancel = new AbortController();
-      const isolated = awaitedLater(
-        t.provider().adapter.execute(t.input(), control(cancel.signal))
-      );
-      // 격리 실행의 컨테이너가 조직 제품 폴더를 넣은 채 모델 응답을 기다린다.
-      await expect
-        .poll(() => t.network.urls.length, { timeout: 10_000 })
-        .toBe(1);
-      // 그 사이 사용자가 격리를 끄고, 같은 조직의 다음 실행이 이 컴퓨터에서 돈다.
-      const base = t.input();
-      const host = await t.provider().adapter.execute(
-        {
-          ...base,
-          execution: "host",
-          identity: { ...base.identity, runId: crypto.randomUUID() },
-        },
-        control()
-      );
-      expect(host.stopReason).toBe("completed");
-      await expect(
-        stat(path.join(t.organization, "data", "synthetic-credentials.json"))
-      ).rejects.toThrow();
-      cancel.abort();
-      expect((await isolated).stopReason).toBe("cancelled");
-    }, 30_000);
-
-    it("starts no container for an isolated run while a run with isolation off is still copying the login into the organization, and refuses once the copy has landed (PR #171 REC-1)", async () => {
-      const t = await openCodeSetup();
-
-      await writeFile(
-        path.join(
-          t.env.root,
-          "providers/opencode/data/synthetic-credentials.json"
-        ),
-        JSON.stringify([
-          {
-            id: "cred_synthetic",
-            integrationID: "opencode-go",
-            label: "Go",
-            active: true,
-            value: { type: "key", key: "synthetic-key" },
-          },
-        ])
-      );
-      // 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 순간을 붙잡아 둔다.
-      const data = path.join(t.organization, "data");
-      await mkdir(data, { recursive: true });
-      const hold = path.join(data, "hold-credential");
-      await writeFile(hold, "");
-      const base = t.input();
-      const host = awaitedLater(
-        t.provider().adapter.execute(
+        // 이 컴퓨터의 실행이 조직 폴더로 옮겨 가는 연결의 로그인(시뮬레이터 저장소).
+        await writeFile(
+          path.join(
+            t.env.root,
+            "providers/opencode/data/synthetic-credentials.json"
+          ),
+          JSON.stringify([
+            {
+              id: "cred_synthetic",
+              integrationID: "opencode-go",
+              label: "Go",
+              active: true,
+              value: { type: "key", key: "synthetic-key" },
+            },
+          ])
+        );
+        const cancel = new AbortController();
+        const isolated = awaitedLater(
+          t.provider().adapter.execute(t.input(), control(cancel.signal))
+        );
+        // 격리 실행의 컨테이너가 조직 제품 폴더를 넣은 채 모델 응답을 기다린다.
+        await expect
+          .poll(() => t.network.urls.length, { timeout: waitMs })
+          .toBe(1);
+        // 그 사이 사용자가 격리를 끄고, 같은 조직의 다음 실행이 이 컴퓨터에서 돈다.
+        const base = t.input();
+        const host = await t.provider().adapter.execute(
           {
             ...base,
             execution: "host",
             identity: { ...base.identity, runId: crypto.randomUUID() },
           },
           control()
-        )
-      );
-      await expect
-        .poll(
-          () =>
-            stat(`${hold}.reached`).then(
-              () => true,
-              (error: unknown) => {
-                if (hasErrorCode("ENOENT")(error)) return false;
-                throw error;
-              }
-            ),
-          {
-            timeout: 10_000,
-          }
-        )
-        .toBe(true);
-      // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작한다. 그 실행은 옮기기를 기다린다고 알린 자리에서 멈춘다.
-      let waiting!: (text: string) => void;
-      const waitingForCopy = new Promise<string>((resolve) => {
-        waiting = resolve;
-      });
-      const isolated = awaitedLater(
-        t.provider().adapter.execute(t.input(), {
-          signal: new AbortController().signal,
-          emit: async (activity: unknown) => {
-            const { type, text } = activity as { type: string; text?: string };
-            if (type === "progress" && text) waiting(text);
-          },
-        })
-      );
-      expect(await waitingForCopy).toBe(
-        "로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다."
-      );
-      expect(
-        (await t.env.calls()).some((call) => call.args.includes("run"))
-      ).toBe(false);
-      await rm(hold);
-      expect((await host).stopReason).toBe("completed");
-      const refused = await isolated;
-      expect(refused.stopReason).toBe("failed");
-      expect(refused.error).toContain(leftLogin);
-      expect(t.network.urls).toHaveLength(0);
-    }, 30_000);
+        );
+        expect(host.stopReason).toBe("completed");
+        await expect(
+          stat(path.join(t.organization, "data", "synthetic-credentials.json"))
+        ).rejects.toThrow();
+        cancel.abort();
+        expect((await isolated).stopReason).toBe("cancelled");
+      },
+      runnerMs([waitMs], 2)
+    );
+
+    it(
+      "starts no container for an isolated run while a run with isolation off is still copying the login into the organization, and refuses once the copy has landed (PR #171 REC-1)",
+      async () => {
+        const t = await openCodeSetup();
+
+        await writeFile(
+          path.join(
+            t.env.root,
+            "providers/opencode/data/synthetic-credentials.json"
+          ),
+          JSON.stringify([
+            {
+              id: "cred_synthetic",
+              integrationID: "opencode-go",
+              label: "Go",
+              active: true,
+              value: { type: "key", key: "synthetic-key" },
+            },
+          ])
+        );
+        // 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 순간을 붙잡아 둔다.
+        const data = path.join(t.organization, "data");
+        await mkdir(data, { recursive: true });
+        const hold = path.join(data, "hold-credential");
+        await writeFile(hold, "");
+        const base = t.input();
+        const host = awaitedLater(
+          t.provider().adapter.execute(
+            {
+              ...base,
+              execution: "host",
+              identity: { ...base.identity, runId: crypto.randomUUID() },
+            },
+            control()
+          )
+        );
+        await expect
+          .poll(
+            () =>
+              stat(`${hold}.reached`).then(
+                () => true,
+                (error: unknown) => {
+                  if (hasErrorCode("ENOENT")(error)) return false;
+                  throw error;
+                }
+              ),
+            {
+              timeout: waitMs,
+            }
+          )
+          .toBe(true);
+        // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작한다. 그 실행은 옮기기를 기다린다고 알린 자리에서 멈춘다.
+        let waiting!: (text: string) => void;
+        const waitingForCopy = new Promise<string>((resolve) => {
+          waiting = resolve;
+        });
+        const isolated = awaitedLater(
+          t.provider().adapter.execute(t.input(), {
+            signal: new AbortController().signal,
+            emit: async (activity: unknown) => {
+              const { type, text } = activity as {
+                type: string;
+                text?: string;
+              };
+              if (type === "progress" && text) waiting(text);
+            },
+          })
+        );
+        expect(
+          await within(
+            waitingForCopy,
+            waitMs,
+            "the isolated run did not say it waits for the login copy"
+          )
+        ).toBe("로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다.");
+        expect(
+          (await t.env.calls()).some((call) => call.args.includes("run"))
+        ).toBe(false);
+        await rm(hold);
+        expect((await host).stopReason).toBe("completed");
+        const refused = await isolated;
+        expect(refused.stopReason).toBe("failed");
+        expect(refused.error).toContain(leftLogin);
+        expect(t.network.urls).toHaveLength(0);
+      },
+      runnerMs([waitMs, waitMs], 2)
+    );
 
     it("ends the run as failed with the reason when the relay cannot read the Go login", async () => {
       const t = await openCodeSetup(false);
@@ -2601,7 +2632,7 @@ describe.skipIf(process.platform === "win32")(
           provider.adapter.execute(input, control(cancel.signal))
         );
         await expect
-          .poll(() => network.urls.length, { timeout: 10_000 })
+          .poll(() => network.urls.length, { timeout: waitMs })
           .toBe(1);
         cancel.abort();
         // 중단이 효력을 갖는 순간부터 그 권한의 새 요청은 상류에 닿지 않는다.
@@ -2619,7 +2650,7 @@ describe.skipIf(process.platform === "win32")(
         expect(removed(calls, nameOf(runCall(calls)))).toBe(true);
         expect(grants()).toHaveLength(1);
       },
-      30_000
+      runnerMs([waitMs, programStart.timeout])
     );
 
     /** 프로바이더마다 격리 실행이 직접 열어도 되는 모델 목록 주소. OpenCode만 공개 catalog 주소를 연다. */
