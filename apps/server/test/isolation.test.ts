@@ -38,6 +38,7 @@ import {
   serveTest,
   serveTestMs,
   serverStopMs,
+  readinessSettleMs,
   serverTestMs,
   within,
   workspaceFolderMs,
@@ -527,6 +528,16 @@ describe("a CONNECT over the relay socket", () => {
   );
 });
 
+/**
+ * 격리 설정을 바꾼 뒤 준비 상태가 다시 정해지기를 기다리는 상한: 제품의 격리 안전 확인과 연결 확인의 시한 합(`readinessSettleMs`). 그 안의
+ * 가짜 Docker 확인은 중계 준비·도구 요청·금지 목적지마다 연결을 차례로 기다리고, 목적지 수는 이 컴퓨터의 주소 수에 달려 시험이 셀 수
+ * 없으므로 제품이 그 확인을 끊는 시한으로 센다. 서버 작업 하나(`eventually`)로는 그 안쪽 정상 길을 덮지 못했다.
+ */
+const recheck = { timeout: readinessSettleMs };
+/** 본문 서버 작업 `steps`개와 준비 다시 확인(`recheck`) `rechecks`번을 차례로 기다리는 시험의 러너 시한. */
+const isolationTestMs = (steps: number, rechecks: number) =>
+  serverTestMs(steps) + rechecks * readinessSettleMs;
+
 describe("isolated runs", () => {
   it(
     "runs real connections in a container whose organization tools go only through that run's relay, not the user API",
@@ -623,14 +634,15 @@ describe("isolated runs", () => {
 
       await t.request("PUT", "/api/providers/isolation", { isolated: true });
       await expect
-        .poll(() => readinessOf("real"), eventually)
+        .poll(() => readinessOf("real"), recheck)
         .toMatchObject({ checking: false });
       expect((await readinessOf("real")).reason ?? "").not.toMatch(
         /^isolation_/
       );
 
       const org = await createOrganization("real");
-      await t.drain();
+      // 이 실행 시도 안에서 가짜 실행이 중계 준비 1·중계 요청 5·세션 끝 2를 차례로 기다린다.
+      await t.drain(1 + 8);
       expect(received).toHaveLength(2);
       const isolated = received[1]!;
       expect(isolated.execution).toBe("container");
@@ -683,7 +695,8 @@ describe("isolated runs", () => {
           ])
         );
     },
-    serverTestMs(10)
+    // 본문 9(준비 다시 확인 하나는 따로) + 둘째 drain 안의 8
+    isolationTestMs(9 + 8, 1)
   );
 
   // #148: 로그인 원본을 컨테이너에 넣지 않으므로, 기존 구독으로 검증된 인증 중계가 없는 연결은 격리를 켜면 준비안됨이고 실행 시도를 시작하지 않는다.
@@ -703,7 +716,7 @@ describe("isolated runs", () => {
       const { createOrganization, readinessOf, runsOf } = helpers(t);
       await t.request("PUT", "/api/providers/isolation", { isolated: true });
       await expect
-        .poll(() => readinessOf("real"), eventually)
+        .poll(() => readinessOf("real"), recheck)
         .toMatchObject({
           status: "not_ready",
           reason: "credential_relay_unverified",
@@ -715,7 +728,7 @@ describe("isolated runs", () => {
       const [run] = await runsOf(org.id);
       expect(run!.status).toBe("failed");
     },
-    serverTestMs(5)
+    isolationTestMs(4, 1)
   );
 
   // 중계의 조직 도구도 사용자 API와 같은 서버 오류 처리를 거쳐 JSON 오류 계약으로 답한다(PR #131 리뷰 2회차 P4).
@@ -799,13 +812,15 @@ describe("isolated runs", () => {
       });
       const { createOrganization, readinessOf } = helpers(t);
       await createOrganization("real");
-      await t.drain();
+      // 이 컴퓨터의 실행 시도 안에서 가짜 실행이 도구 요청 2를 차례로 기다린다.
+      await t.drain(1 + 2);
       await t.request("PUT", "/api/providers/isolation", { isolated: true });
       await expect
-        .poll(() => readinessOf("real"), eventually)
+        .poll(() => readinessOf("real"), recheck)
         .toMatchObject({ checking: false });
       await createOrganization("real");
-      await t.drain();
+      // 컨테이너 실행 시도 안에서 가짜 실행이 중계 준비 1·중계 요청 2·세션 끝 1을 차례로 기다린다.
+      await t.drain(1 + 4);
 
       const json = expect.stringContaining("application/json");
       expect(answers.host).toEqual([
@@ -822,7 +837,8 @@ describe("isolated runs", () => {
       ]);
       expect(answers.container).toEqual(answers.host);
     },
-    serverTestMs(6)
+    // 본문 5(준비 다시 확인 하나는 따로) + 두 drain 안의 2·4
+    isolationTestMs(5 + 2 + 4, 1)
   );
 
   it.each([
@@ -867,11 +883,11 @@ describe("isolated runs", () => {
       const { createOrganization, readinessOf, runsOf } = helpers(t);
       await t.request("PUT", "/api/providers/isolation", { isolated: true });
       await expect
-        .poll(() => readinessOf("real"), eventually)
+        .poll(() => readinessOf("real"), recheck)
         .toMatchObject({ status: "not_ready", reason, checking: false });
       // 가짜 연결은 프로그램을 띄우지 않으므로 격리와 상관없다.
       await expect
-        .poll(() => readinessOf("fake"), eventually)
+        .poll(() => readinessOf("fake"), recheck)
         .toMatchObject({ status: "ready", reason: null, checking: false });
 
       // 준비안됨이어도 고를 수 있지만, 안전하지 않은 구성으로는 컨테이너도 이 컴퓨터도 실행하지 않는다.
@@ -881,7 +897,7 @@ describe("isolated runs", () => {
       const [run] = await runsOf(org.id);
       expect(run!.status).toBe("failed");
     },
-    serverTestMs(6)
+    isolationTestMs(4, 2)
   );
 
   it(
@@ -898,11 +914,11 @@ describe("isolated runs", () => {
       const { createOrganization, readinessOf, runsOf } = helpers(t);
       await t.request("PUT", "/api/providers/isolation", { isolated: true });
       await expect
-        .poll(() => readinessOf("real"), eventually)
+        .poll(() => readinessOf("real"), recheck)
         .toMatchObject({ reason: "isolation_unavailable", checking: false });
       await t.request("PUT", "/api/providers/isolation", { isolated: false });
       await expect
-        .poll(async () => (await readinessOf("real")).reason ?? "", eventually)
+        .poll(async () => (await readinessOf("real")).reason ?? "", recheck)
         .not.toMatch(/^isolation_/);
       const org = await createOrganization("real");
       await t.drain();
@@ -910,7 +926,7 @@ describe("isolated runs", () => {
       expect(received[0]!.execution ?? "host").toBe("host");
       expect((await runsOf(org.id))[0]!.status).toBe("completed");
     },
-    serverTestMs(7)
+    isolationTestMs(5, 2)
   );
 });
 
@@ -1232,15 +1248,17 @@ describe("organization network allow list", () => {
           );
       await t.request("PUT", "/api/providers/isolation", { isolated: true });
       await expect
-        .poll(() => readinessOf("real"), eventually)
+        .poll(() => readinessOf("real"), recheck)
         .toMatchObject({ checking: false });
       const org = await createOrganization("real");
-      await t.drain();
+      // 이 실행 시도 안에서 가짜 실행이 중계 준비 1·거부 연결 1·터널 끝 1·거부 기록 확인 1·세션 끝 1을 차례로 기다린다.
+      await t.drain(1 + 5);
       expect(answers).toEqual([
         { status: 403, refusal: "destination_not_allowed" },
       ]);
       expect(await progressOf(org.id)).toContainEqual(refusal);
     },
-    serverTestMs(6)
+    // 본문 5(준비 다시 확인 하나는 따로) + drain 안의 5
+    isolationTestMs(5 + 5, 1)
   );
 });

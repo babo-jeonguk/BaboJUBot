@@ -909,7 +909,8 @@ describe("cancellation boundary", () => {
 
       await control(org.id, "pause");
       held.open();
-      await t.drain();
+      // 풀린 실행 시도 안에서 가짜 프로바이더가 도구 요청 2를 차례로 기다린다.
+      await t.drain(1 + 2);
       expect(late).toEqual([{ status: 401 }, { status: 401 }]);
       expect(await runsOf(org.id)).toEqual([
         expect.objectContaining({
@@ -931,7 +932,8 @@ describe("cancellation boundary", () => {
         "cancelled",
       ]);
     },
-    serverTestMs(createSteps + 8)
+    // 본문 8 + drain 안의 도구 요청 2
+    serverTestMs(createSteps + 8 + 2)
   );
 });
 

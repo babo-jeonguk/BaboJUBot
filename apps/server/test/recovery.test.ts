@@ -102,6 +102,14 @@ const crashReadyMs = childServerReadyMs("external");
  * cluster 부하에서 트랜잭션 하나의 정상 길.
  */
 const crashCommitMs = 5_000;
+/** commit을 확인하는 한 번(`committed`)이 차례로 기다리는 서버 요청의 가장 큰 수(조직 조회와 대화 조회). 요청 하나마다 `eventuallyMs`다. */
+const committedCheckSteps = 2;
+/**
+ * 멈출 쓰기의 commit을 보기까지의 상한: commit(`crashCommitMs`)과, 그때 돌던 확인과 그 뒤 확인 하나(하나마다 서버 요청
+ * `committedCheckSteps`개). 확인 하나가 이미 쓰기 상한보다 길어, commit 시한만으로는 정상 길의 확인을 끊었다.
+ */
+const crashCommitSeenMs =
+  crashCommitMs + 2 * committedCheckSteps * eventuallyMs;
 /**
  * SIGKILL 뒤 자식의 종료가 보고되기를 기다리는 상한. 셀 수 없음: OS가 끝낸 프로세스를 거두고 Node가 `exit`를 전하는 시간이라 제품 상한이
  * 없다. 덮는 것: 공유 시험 컴퓨터에서 끝난 자식의 종료 전달.
@@ -250,7 +258,7 @@ describe("server restart recovery", () => {
     },
     recoveryTestMs(1, crashAndRestartSteps + conversationSteps + 2) +
       crashReadyMs +
-      crashCommitMs +
+      crashCommitSeenMs +
       crashExitMs
   );
 
@@ -321,7 +329,7 @@ describe("server restart recovery", () => {
       ).toHaveLength(legacy ? 1 : 0);
       expect(types).not.toContain("tool.refused");
     },
-    recoveryTestMs(1, 12) + crashReadyMs + crashCommitMs + crashExitMs
+    recoveryTestMs(1, 12) + crashReadyMs + crashCommitSeenMs + crashExitMs
   );
 
   it(
@@ -360,7 +368,7 @@ describe("server restart recovery", () => {
       ).toHaveLength(1);
       expect(types).not.toContain("tool.refused");
     },
-    recoveryTestMs(1, 12) + crashReadyMs + crashCommitMs + crashExitMs
+    recoveryTestMs(1, 12) + crashReadyMs + crashCommitSeenMs + crashExitMs
   );
 });
 
@@ -620,10 +628,10 @@ async function crashAndRestart(
     : await before.createOrganization("crash 조직");
   if (say) await before.say(org.id, say);
   await pollUntil(async () => (await committed(before, org.id)) || undefined, {
-    timeoutMs: crashCommitMs,
+    timeoutMs: crashCommitSeenMs,
     intervalMs: 25,
     timedOut: () =>
-      `waited ${crashCommitMs}ms for ${stopAfter} to be committed`,
+      `waited ${crashCommitSeenMs}ms for ${stopAfter} to be committed`,
   });
   if (alsoSay) await before.say(org.id, alsoSay);
   child.kill("SIGKILL");

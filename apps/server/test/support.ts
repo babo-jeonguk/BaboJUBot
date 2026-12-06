@@ -221,8 +221,12 @@ export type TestServerClient = {
     path: string,
     body?: unknown
   ) => Promise<{ status: number; body: any }>;
-  /** 깨우기 대기열이 비고 실행 중인 실행 시도가 모두 끝날 때까지 기다린다. */
-  drain: () => Promise<void>;
+  /**
+   * 깨우기 대기열이 비고 실행 중인 실행 시도가 모두 끝날 때까지 기다린다. 상한은 서버 작업 `steps`개(기본 1, 하나마다 `eventuallyMs`)다:
+   * 그 실행 시도 안에서 시험의 가짜 실행이 상한 있는 기다림 여럿을 차례로 하면 그 수를 넘겨, 바깥 상한이 안쪽 정상 길의 합을 덮게 한다.
+   * 러너 시한도 같은 수를 센다.
+   */
+  drain: (steps?: number) => Promise<void>;
   /**
    * 이 에이전트가 받은 촉진의 처리가 끝날 때까지 기다린다. 요청의 촉진은 응답 전에 시작하므로, 요청 뒤에 부르면 그 요청이
    * 실행 시도를 시작했는지(시작했다면 그 끝까지)가 정해진 뒤다. "시작하지 않았다"를 시간 대신 이것 뒤에 확인한다.
@@ -440,7 +444,7 @@ function servedView(
         body,
         token === undefined ? {} : { authorization: `Bearer ${token}` }
       ),
-    drain: () => server.drain(),
+    drain: (steps?: number) => server.drain(steps),
     kickHandled: (agentId: string) => server.kickHandled(agentId),
     tickHeartbeats: () => server.tickHeartbeats(),
     tickCompactions: () => server.tickCompactions(),
@@ -496,7 +500,9 @@ export async function drivenWorkspace(
  * 부른다. 작업(`drain`·`kickHandled`·`tick*`·`deliverNotifications`)은 하나마다 소유한 서버 작업이다(`ownedStep`, 상한 `eventuallyMs`):
  * 제품 서버를 직접 내주지 않아 상한 없는 기다림이 시험에 닿지 않는다.
  */
-export type OwnedServer = Omit<RunningServer, "close"> & {
+export type OwnedServer = Omit<RunningServer, "close" | "drain"> & {
+  /** 대기열이 비고 실행 시도가 모두 끝나기를 서버 작업 `steps`개(기본 1)의 상한 안에서 기다린다(`TestServerClient`의 `drain`). */
+  drain: (steps?: number) => Promise<void>;
   /**
    * 압축 처리(`tickCompactions`와 같은 서버 작업)를 시작하고 그 획득을 돌려준다. 시험이 압축을 gate로 붙잡은 채 다른 서버 작업을 할
    * 때 쓴다: 붙잡힌 동안은 그 작업들의 상한이 덮고, 부른 쪽은 gate를 연 뒤 소유자의 `within`으로 기다리며, 끝은 정리가 확인한다
@@ -777,7 +783,13 @@ export function acquireServer(
       return {
         url: server.url,
         progress: server.progress,
-        drain: () => step("drain", server.drain),
+        drain: (steps = 1) =>
+          ownedStep(
+            owner,
+            `${what}: drain`,
+            server.drain,
+            steps * eventuallyMs
+          ),
         kickHandled: (agentId) =>
           step(`kick handled for ${agentId}`, () =>
             server.kickHandled(agentId)

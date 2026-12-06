@@ -129,6 +129,16 @@ const owner = testFolders();
  * 호출 순번에 건 주입이었다면 이들이 실패를 가져간다. 돌릴 때마다 그 사이 시작한 transaction의 결과를 `passes`에 남긴다. 그
  * transaction은 소유자에 등록한 뒤 시작하므로, 시험이 끊겨도 정리가 그 끝을 확인한 뒤 서버와 DB를 닫는다.
  */
+/** 경쟁 소비자 한 번(`competitors().run`)이 차례로 기다리는 서버 작업 수: 알림 보내기·heartbeat·압축과 그사이 시작한 transaction 묶음. */
+const competitorSteps = 4;
+/**
+ * 실패를 건 저장 하나가 그 앞뒤로 경쟁 소비자를 돌리며(`guard`의 `around` 두 번) 차례로 기다리는 서버 작업 수. 그 저장은 서버 안에서
+ * 돌므로, 시험이 그 사이 Event 하나를 기다리는 상한은 이만큼 길어야 하고 러너도 이 칸을 센다.
+ */
+const faultedSaveSteps = 2 * competitorSteps;
+/** 실패를 건 저장 `saves`개가 그 사이에 들 수 있는 Event 하나의 기다림 상한: 그 저장들의 서버 작업과 Event 하나. */
+const eventAcrossSavesMs = (saves: number) =>
+  (1 + saves * faultedSaveSteps) * eventuallyMs;
 function competitors(t: ServedTest) {
   /** 소유자의 `within`이 받는 획득의 형. */
   type Acquired = Parameters<typeof owner.within>[0];
@@ -304,7 +314,10 @@ describe("Lead conversation", () => {
 
       await say(org.id, "한 번만 보낼 메시지");
       // 답장 실행 시도 하나가 남기는 Event: 사용자 message.created·run.started·run.activity 셋·답장 message.created·run.finished = 최대 7.
-      while ((await stream.next()).type !== "run.finished") {
+      // 실패를 건 저장(한 번)은 어느 Event 사이에서든 돌 수 있어 기다림마다 그 몫을 둔다.
+      while (
+        (await stream.next(eventAcrossSavesMs(1))).type !== "run.finished"
+      ) {
         /* 완료 barrier */
       }
       expect(admission.injected).toEqual([
@@ -321,7 +334,8 @@ describe("Lead conversation", () => {
         (await runDetail(org.id, run!.id)).wakeReasons.map(bodyOf)
       ).toEqual(["한 번만 보낼 메시지"]);
     },
-    serverTestMs(createSteps + 13)
+    // 본문 13 + 실패를 건 저장 하나의 서버 작업
+    serverTestMs(createSteps + 13 + faultedSaveSteps)
   );
 
   it(
@@ -391,8 +405,10 @@ describe("Lead conversation", () => {
       gate.open();
 
       // 답장 실행 시도 둘이 남기는 Event를 넉넉히 센다: 실행 시도마다 최대 7.
+      // 실패를 건 저장(네 번)은 어느 Event 사이에서든 돌 수 있어 기다림마다 그 몫을 둔다.
       for (let remaining = 2; remaining > 0;) {
-        if ((await stream.next()).type === "run.finished") remaining--;
+        if ((await stream.next(eventAcrossSavesMs(4))).type === "run.finished")
+          remaining--;
       }
       // 되돌린 네 번 모두 실행 시도를 실제로 끝낸 저장이었다.
       expect(finish!.injected).toEqual(
@@ -415,7 +431,8 @@ describe("Lead conversation", () => {
         (await runDetail(org.id, second!.id)).wakeReasons.map(bodyOf)
       ).toEqual(["다음 메시지"]);
     },
-    serverTestMs(createSteps + 24)
+    // 본문 24 + 실패를 건 저장 네 번의 서버 작업
+    serverTestMs(createSteps + 24 + 4 * faultedSaveSteps)
   );
 
   it(
@@ -472,7 +489,10 @@ describe("Lead conversation", () => {
       expect(executions).toEqual([a.lead.id]);
       gate.open();
       // B의 답장 실행 시도 하나가 남기는 Event는 최대 7이다.
-      while ((await watchB.next()).type !== "run.finished") {
+      // 실패를 건 저장(한 번)은 어느 Event 사이에서든 돌 수 있어 기다림마다 그 몫을 둔다.
+      while (
+        (await watchB.next(eventAcrossSavesMs(1))).type !== "run.finished"
+      ) {
         /* drain 없이 B의 실행 시도가 끝난다. */
       }
       await owner.end(watchB);
@@ -496,7 +516,8 @@ describe("Lead conversation", () => {
         )
       ).toHaveLength(1);
     },
-    serverTestMs(createSteps + 21)
+    // 조직 둘 + 본문 19 + 실패를 건 저장 하나의 서버 작업
+    serverTestMs(2 * createSteps + 19 + faultedSaveSteps)
   );
 
   it(
