@@ -47,6 +47,84 @@ const activating = activatingFile
   ? JSON.parse(await readFile(activatingFile, "utf8"))
   : null;
 let busyAnswers = activating?.busy ?? 0;
+// 2.x의 `GET /api/plugin`(plugin.list). 실제 OpenCode는 첫 plugin 활성화 회차가 모든 로컬 plugin을 불러온 뒤에만 이 목록을 채운다
+// (v2.4.2 core/src/plugin.ts `inventory`). 활성화가 끝난 서버의 모양으로 내장 plugin 하나를 보인다.
+const activePlugins = {
+  data: [
+    {
+      id: "opencode.config.provider",
+      source: { type: "builtin" },
+      state: { status: "active" },
+      features: { server: true },
+    },
+  ],
+};
+// --catalog면 그 파일의 장면으로 OpenCode v2.4의 활성화 순서를 연기한다(#305). v2.4는 plugin 활성화를 기다리지 않고 그 순간의
+// 목록을 200으로 준다(OpenCode #63814). 합성 재생이며 녹화가 아니다.
+// - `plugins`: 처음의 `/api/plugin` 요청 몇 번에 빈 목록으로 답한다(활성화 중). 그 뒤는 `pluginBody`(없으면 활성화가 끝난 목록).
+// - `before`: 활성화가 끝나기 전(빈 plugin 답이 다 나가기 전)의 `/api/model` 답 본문. 없으면 `{ data: [] }`.
+// - `after`: 활성화가 끝난 뒤 `/api/model` 요청마다 차례로 줄 답 본문 목록. 마지막 답을 되풀이한다.
+//   답 본문이 `{ "raw": 문자열 }`이면 그 글자를 그대로 보낸다(JSON이 아닌 본문).
+// - `then`: `{ on: "plugin" | "model", answer: "hold" | "endless", notify }` — 그 경로의 둘째 요청(다시 묻기)에 `hold`면 답하지 않고
+//   연결을 쥐고, `endless`면 200 머리와 본문 일부만 보내고 끝내지 않는다. 그렇게 한 뒤 `notify`로 POST를 한 번 보낸다.
+// - `firstPlugin`: 첫 `/api/plugin` 요청에서 이 주소로 POST를 보내고, 그 답이 끝난 뒤에 답한다(시험이 첫 확인을 붙잡아 둔다).
+// 요청마다 `<파일>.asked`에 경로 이름(`plugin`·`model`)을 한 줄 남기고, 세션에 정한 모델을 `<파일>.model`에 남긴다.
+const catalogFile = optionValue("--catalog");
+const catalog = catalogFile
+  ? JSON.parse(await readFile(catalogFile, "utf8"))
+  : null;
+let emptyPlugins = catalog?.plugins ?? 0,
+  modelAnswers = 0;
+const asked = { plugin: 0, model: 0 };
+/** 장면의 답 본문을 보낸다. */
+function answerWith(res, body) {
+  res.setHeader("content-type", "application/json");
+  const raw = body !== null && typeof body === "object" ? body.raw : undefined;
+  res.end(typeof raw === "string" ? raw : JSON.stringify(body));
+}
+/** 장면의 `then`이 이 경로의 다시 묻기면 그 답(멈춘 연결)을 하고 참을 돌려준다. */
+async function heldAnswer(route, res) {
+  const then = catalog.then;
+  if (then?.on !== route || asked[route] !== 2) return false;
+  if (then.answer === "endless") {
+    res.writeHead(200, { "content-type": "application/json" });
+    await new Promise((resolve) => res.write('{"data":[', resolve));
+  } else if (then.answer !== "hold")
+    throw new Error(`synthetic: unknown answer ${then.answer}`);
+  await fetch(then.notify, { method: "POST" });
+  return true;
+}
+async function catalogAnswer(route, res) {
+  asked[route] += 1;
+  await writeFile(catalogFile + ".asked", route + "\n", { flag: "a" });
+  if (await heldAnswer(route, res)) return;
+  if (route === "plugin") {
+    if (asked.plugin === 1 && catalog.firstPlugin)
+      await (await fetch(catalog.firstPlugin, { method: "POST" })).text();
+    if (emptyPlugins > 0) {
+      emptyPlugins -= 1;
+      answerWith(res, { data: [] });
+      return;
+    }
+    answerWith(res, catalog.pluginBody ?? activePlugins);
+    return;
+  }
+  if (emptyPlugins > 0) {
+    answerWith(res, catalog.before ?? { data: [] });
+    return;
+  }
+  const after = catalog.after ?? [];
+  if (after.length === 0)
+    throw new Error(
+      "synthetic: the catalog scene has no answer after activation"
+    );
+  answerWith(res, after[Math.min(modelAnswers, after.length - 1)]);
+  modelAnswers += 1;
+}
+// --stream-ends면 본 실행 요청을 받은 뒤 종료 이벤트 없이 이벤트 흐름을 끝낸다(서버는 그대로 산다).
+// --exit-after-prompt면 본 실행 요청에 답한 뒤 종료 이벤트 없이 서버가 끝난다.
+const streamEnds = process.argv.includes("--stream-ends");
+const exitAfterPrompt = process.argv.includes("--exit-after-prompt");
 const failing = failFile ? JSON.parse(await readFile(failFile, "utf8")) : null;
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? "{}"),
   subscribers = new Set();
@@ -145,6 +223,15 @@ const server = http.createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const input = raw ? JSON.parse(raw) : {};
+    if (pathname === "/api/plugin") {
+      if (catalog) await catalogAnswer("plugin", res);
+      else json(activePlugins);
+      return;
+    }
+    if (pathname === "/api/model" && catalog) {
+      await catalogAnswer("model", res);
+      return;
+    }
     if (pathname === "/api/model") {
       if (activatingFile !== null) {
         await writeFile(activatingFile + ".asked", "asked\n", { flag: "a" });
@@ -304,6 +391,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === "/api/session" && req.method === "POST") {
       model = input.model;
+      if (catalog)
+        await writeFile(catalogFile + ".model", JSON.stringify(model));
       session = {
         ...recording?.session,
         id: "ses_" + crypto.randomUUID(),
@@ -320,6 +409,19 @@ const server = http.createServer(async (req, res) => {
     }
     if (id === "bad-format") {
       res.writeHead(400).end("{}");
+      return;
+    }
+    // 이전 세션 읽기의 답 모양을 시험한다(#305): 객체가 아닌 data, 다른 세션의 data, 서버 오류.
+    if (id === "not-an-object" && req.method === "GET") {
+      json({ data: "not a session" });
+      return;
+    }
+    if (id === "another-session" && req.method === "GET") {
+      json({ data: { id: "ses_another", tokens: zero, cost: 0 } });
+      return;
+    }
+    if (id === "server-error") {
+      res.writeHead(500).end("{}");
       return;
     }
     if (!session)
@@ -345,6 +447,15 @@ const server = http.createServer(async (req, res) => {
       }
       context = JSON.parse(input.text);
       emit("session.execution.started");
+      if (streamEnds) {
+        for (const subscriber of subscribers) subscriber.end();
+        return;
+      }
+      if (exitAfterPrompt) {
+        if (res.writableFinished) process.exit(0);
+        res.on("finish", () => process.exit(0));
+        return;
+      }
       if (failing) {
         await writeFile(failFile + ".prompts", "prompt\n", { flag: "a" });
         if (failing.foreign)
@@ -396,6 +507,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname.endsWith("/model")) {
       model = input.model;
+      if (catalog)
+        await writeFile(catalogFile + ".model", JSON.stringify(model));
       res.writeHead(204).end();
       return;
     }

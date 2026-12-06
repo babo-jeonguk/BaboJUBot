@@ -1040,6 +1040,36 @@ describe.skipIf(process.platform === "win32")(
       expect(refused.error).toContain(leftLogin);
     }, 20000);
 
+    // #305: 남은 로그인을 확인하는 목록이 모르는 모양이면 "로그인 없음"으로 치지 않고 시작하지 않는다.
+    it("does not start an isolated OpenCode attempt over a login list it cannot read", async () => {
+      const env = await setup({
+        opencode: [process.execPath, fixture("opencode-simulator.mjs")],
+      });
+      const data = path.join(
+        env.root,
+        "providers/opencode/organizations",
+        env.org,
+        "data"
+      );
+      await mkdir(data, { recursive: true });
+      await writeFile(
+        path.join(data, "synthetic-credentials.json"),
+        JSON.stringify({ id: "cred_synthetic" })
+      );
+      const provider = createOpenCodeProvider({
+        dataDir: env.root,
+        command: [process.execPath, fixture("opencode-simulator.mjs")],
+        container: env.container,
+      });
+      expect(
+        await provider.adapter.execute(env.isolated(), control())
+      ).toMatchObject({
+        stopReason: "failed",
+        error:
+          "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.",
+      });
+    }, 20000);
+
     it.each([
       ["Codex", "codex", createCodexProvider, ["auth.json"]],
       [

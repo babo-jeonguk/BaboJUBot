@@ -6,8 +6,10 @@ import { describe, it, expect, onTestFinished, vi } from "vitest";
 import type { Clock } from "@babojubot/process";
 import { ownedListener } from "@babojubot/process/test-cleanup";
 import { manualClock, within } from "@babojubot/process/test-support";
+import type { RunResult } from "@babojubot/contracts";
 import {
   activationPauseMs,
+  catalogPauseMs,
   createOpenCodeProvider as unownedOpenCodeProvider,
   pluginActivationMs,
 } from "./opencode.ts";
@@ -233,24 +235,46 @@ describe("failed executions (#147)", () => {
     expect(exposes(result, token)).toBe(false);
   }, 20000);
 
-  it("keeps the general failure for unknown, other or malformed errors", async () => {
-    for (const error of [
-      tainted("unknown"),
+  // #305: 예전에는 모르는 종류와 읽을 수 없는 오류를 일반 문구 하나로 접었다. 모양이 맞지 않는 종료 정보와 모르는 실패 종류를 서로
+  // 다른 제품 문구로 나눈다(원문 message·body는 여전히 옮기지 않는다).
+  const unknownKind = (http: string) =>
+    `OpenCode가 실행을 실패로 끝냈습니다${http}. 다시 실행해 보고, 같은 일이 계속되면 프로바이더 상태를 확인해 주세요.`;
+  const unreadableEnding =
+    "OpenCode가 보낸 실행 종료 정보를 읽을 수 없습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.";
+  it.each([
+    ["an unknown kind", tainted("unknown"), unknownKind("")],
+    [
+      "another kind with its status",
       tainted("provider.rate-limit", 429),
+      unknownKind("(HTTP 429)"),
+    ],
+    [
+      "a kind that only looks like a refusal",
       tainted("provider.invalid-request-ish", 400),
+      unknownKind("(HTTP 400)"),
+    ],
+    [
+      "an error without a kind",
       { message: secret, status: 400 },
+      unreadableEnding,
+    ],
+    [
+      "an error that is only a string",
       "provider.invalid-request",
-      null,
-    ]) {
+      unreadableEnding,
+    ],
+    ["no error", null, unreadableEnding],
+    ["a kind that is not text", { type: 400, status: 400 }, unreadableEnding],
+  ])(
+    "names %s as its own reason without exposing it",
+    async (_name, error, reason) => {
       const { result, token } = await run({ error });
-      expect(result, JSON.stringify(error)).toMatchObject({
-        stopReason: "failed",
-        error: "프로바이더 실행이 실패했습니다.",
-      });
+      expect(result).toMatchObject({ stopReason: "failed", error: reason });
       expect(result.errorCode ?? null).toBeNull();
       expect(exposes(result, token)).toBe(false);
-    }
-  }, 60000);
+    },
+    20000
+  );
 
   it("ignores another session's failure on the shared event stream", async () => {
     const { result } = await run({
@@ -398,6 +422,60 @@ describe("one organization folder (#147)", () => {
   }, 30000);
 });
 
+// 활성화 기다림 전체(다시 물을지 정하기·쉼·다시 묻기의 답·503 본문 판독)는 서버 주소 뒤 시한 하나를 함께 쓴다(#286 PR #299 외부 리뷰
+// 1회차 SPEC-1). 시험 시계로 그 시한을 옮기고, 쉼이 걸린 것(시계에 쉼 타이머가 걸림)과 다시 묻기가 시뮬레이터에 닿은 것(알림)을 본
+// 뒤에만 옮긴다.
+/** plugin 활성화가 시한 안에 끝나지 않았을 때 실행 시도에 남는 이유(#305). 503 "준비 중" 기다림과 plugin 목록 기다림이 같다. */
+const notReady = `OpenCode가 ${pluginActivationMs / 1000}초 안에 준비를 마치지 못해 실행을 시작하지 않았습니다. OpenCode 설정과 plugin을 확인한 뒤 다시 실행해 주세요.`;
+/** 시험 시계. 길이가 `pauseMs`인 쉼 타이머(`activationPauseMs`·`catalogPauseMs`)가 걸릴 때마다 차례로 알린다(`pause(n)`: n번째 쉼이 걸렸다). */
+function pausingClock(pauseMs: number) {
+  const clock = manualClock();
+  const pauses: PromiseWithResolvers<void>[] = [];
+  const nth = (index: number) => (pauses[index] ??= Promise.withResolvers());
+  let count = 0;
+  return {
+    ...clock,
+    setTimeout(callback: () => void, ms: number) {
+      const handle = clock.setTimeout(callback, ms);
+      if (ms === pauseMs) nth(count++).resolve();
+      return handle;
+    },
+    pause: (n: number) =>
+      within(nth(n - 1).promise, 10_000, `pause ${n} was not set`),
+  };
+}
+/**
+ * 시뮬레이터가 받은 요청(시한 전의 다시 묻기, 붙잡아 둔 첫 확인)을 알리는 loopback listener. `arrived`는 첫 알림이다. `hold`면 알림에
+ * 바로 답하지 않고 `answer()`를 부를 때 답해, 그동안 시뮬레이터가 그 요청을 붙잡아 둔다.
+ */
+async function notifying({ hold = false } = {}) {
+  const arrived = Promise.withResolvers<void>();
+  // 붙잡아 둔 답. `answer()` 뒤에 온 알림은 바로 답한다.
+  let held: http.ServerResponse | undefined,
+    answered = !hold;
+  const { server } = await ownedListener(
+    http.createServer((_req, res) => {
+      arrived.resolve();
+      if (answered) res.end();
+      else held = res;
+    }),
+    { port: 0, host: "127.0.0.1" },
+    onTestFinished,
+    "the activation notice listener"
+  );
+  const address = server.address();
+  if (address === null || typeof address === "string")
+    throw new Error("the notice listener has no TCP address");
+  return {
+    url: `http://127.0.0.1:${address.port}/`,
+    arrived: () =>
+      within(arrived.promise, 10_000, "the asking again did not arrive"),
+    answer: () => {
+      answered = true;
+      held?.end();
+    },
+  };
+}
 // OpenCode는 서버를 연 뒤에도 Location의 plugin 활성화를 기다리며, 5초 안에 끝나지 않으면 모델 목록 등에 503 "plugin 활성화 중"으로
 // 답한다(2.2.6 server/src/location.ts). 준비를 알리는 신호가 없어 adapter는 그 답만 상한 안에서 다시 묻는다(공식 Desktop 클라이언트와
 // 같은 선례). 그 밖의 실패 답은 바로 실패이고, 진단에는 HTTP 상태가 코드로 남는다(#298 조사: 그동안 `(Error)`로 접혔다).
@@ -464,47 +542,6 @@ describe("plugins still activating (#286)", () => {
     expect(warned).toEqual([["[provider] the OpenCode run failed (HTTP_503)"]]);
   }, 30_000);
 
-  // 활성화 기다림 전체(다시 물을지 정하기·쉼·다시 묻기의 답·503 본문 판독)는 서버 주소 뒤 시한 하나를 함께 쓴다(#286 PR #299 외부 리뷰
-  // 1회차 SPEC-1). 시험 시계로 그 시한을 옮기고, 쉼이 걸린 것(시계에 쉼 타이머가 걸림)과 다시 묻기가 시뮬레이터에 닿은 것(알림)을 본
-  // 뒤에만 옮긴다.
-  /** 시험 시계. 활성화 쉼(`activationPauseMs`) 타이머가 걸릴 때마다 차례로 알린다(`pause(n)`: n번째 쉼이 걸렸다). */
-  function pausingClock() {
-    const clock = manualClock();
-    const pauses: PromiseWithResolvers<void>[] = [];
-    const nth = (index: number) => (pauses[index] ??= Promise.withResolvers());
-    let count = 0;
-    return {
-      ...clock,
-      setTimeout(callback: () => void, ms: number) {
-        const handle = clock.setTimeout(callback, ms);
-        if (ms === activationPauseMs) nth(count++).resolve();
-        return handle;
-      },
-      pause: (n: number) =>
-        within(nth(n - 1).promise, 10_000, `pause ${n} was not set`),
-    };
-  }
-  /** 시뮬레이터가 시한 전에 받은 다시 묻기를 알리는 loopback listener. `arrived`는 첫 알림이다. */
-  async function notifying() {
-    const arrived = Promise.withResolvers<void>();
-    const { server } = await ownedListener(
-      http.createServer((_req, res) => {
-        res.end();
-        arrived.resolve();
-      }),
-      { port: 0, host: "127.0.0.1" },
-      onTestFinished,
-      "the activation notice listener"
-    );
-    const address = server.address();
-    if (address === null || typeof address === "string")
-      throw new Error("the notice listener has no TCP address");
-    return {
-      url: `http://127.0.0.1:${address.port}/`,
-      arrived: () =>
-        within(arrived.promise, 10_000, "the asking again did not arrive"),
-    };
-  }
   const notActivated = [
     ["[provider] the OpenCode run failed (plugins_not_activated)"],
   ];
@@ -515,7 +552,7 @@ describe("plugins still activating (#286)", () => {
   ])(
     "does not ask again once a pause passes the activation deadline (%s)",
     async (_name, busy) => {
-      const clock = pausingClock();
+      const clock = pausingClock(activationPauseMs);
       const started = await start({ busy }, clock);
       await clock.pause(1);
       // 첫 쉼이 끝나 다시 묻고, 그 답(활성화 중)이 시한 반 쉼 전에 와 둘째 쉼이 시한을 넘긴다.
@@ -527,7 +564,7 @@ describe("plugins still activating (#286)", () => {
         10_000,
         "the run did not end"
       );
-      expect(result.stopReason).toBe("failed");
+      expect(result).toMatchObject({ stopReason: "failed", error: notReady });
       expect(await started.asked()).toBe(2);
       expect(started.warned()).toEqual(notActivated);
     },
@@ -540,7 +577,7 @@ describe("plugins still activating (#286)", () => {
   ] as const)(
     "ends at the activation deadline when asking again %s",
     async (_name, then) => {
-      const clock = pausingClock();
+      const clock = pausingClock(activationPauseMs);
       const notice = await notifying();
       const started = await start({ busy: 1, then, notify: notice.url }, clock);
       await clock.pause(1);
@@ -552,10 +589,390 @@ describe("plugins still activating (#286)", () => {
         10_000,
         "the run did not end"
       );
-      expect(result.stopReason).toBe("failed");
+      expect(result).toMatchObject({ stopReason: "failed", error: notReady });
       expect(await started.asked()).toBe(2);
       expect(started.warned()).toEqual(notActivated);
     },
     30_000
   );
+});
+
+// OpenCode v2.4.0(#63814)부터 모델 목록은 plugin 활성화를 기다리지 않고 그 순간의 목록을 200으로 준다. 처음엔 비었거나 일부만 찼다.
+// adapter는 같은 서버의 plugin 목록(`/api/plugin`)이 비지 않을 때(첫 활성화 회차가 끝남)까지 다시 묻고, 그 뒤 모델 목록을 다시 읽는다.
+// 시뮬레이터 장면(`--catalog`)은 실제 v2.4 순서를 연기한다: 활성화 전의 모델 요청은 `before`, 뒤의 요청은 `after`를 차례로 받는다.
+describe("the model list while OpenCode activates (#305)", () => {
+  type Body = unknown;
+  type Scene = {
+    plugins?: number;
+    before?: Body;
+    after?: Body[];
+    pluginBody?: Body;
+    then?: {
+      on: "plugin" | "model";
+      answer: "hold" | "endless";
+      notify: string;
+    };
+    firstPlugin?: string;
+  };
+  const free = {
+    id: "synthetic-free",
+    providerID: "opencode",
+    name: "Synthetic Free",
+    cost: [{ input: 0, output: 0 }],
+  };
+  const paid = {
+    id: "paid",
+    providerID: "someone",
+    name: "Paid",
+    cost: [{ input: 1, output: 1 }],
+  };
+  const chosen = {
+    id: "chosen",
+    providerID: "someone",
+    name: "Chosen",
+    cost: [{ input: 1, output: 1 }],
+  };
+  const list = (...models: unknown[]) => ({ data: models });
+  const noModels =
+    "OpenCode에서 쓸 수 있는 모델을 찾지 못해 실행을 시작하지 않았습니다. 프로바이더 로그인과 OpenCode 설정을 확인해 주세요.";
+  const missing = (model: string) =>
+    `선택한 모델(${model})을 OpenCode에서 찾지 못해 실행을 시작하지 않았습니다. 조직의 모델 설정과 프로바이더 로그인을 확인해 주세요.`;
+  const unreadable =
+    "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.";
+
+  /** 장면을 연기하는 연결. `asked`는 시뮬레이터가 받은 목록 요청의 차례(`plugin`·`model`), `chosen`은 세션에 정한 모델이다. */
+  async function connect(scene: Scene, clock?: Clock) {
+    const root = await folders.make("opencode-catalog-");
+    const file = path.join(root, "catalog.json");
+    await writeFile(file, JSON.stringify(scene));
+    const provider = createOpenCodeProvider({
+      dataDir: root,
+      command: [
+        process.execPath,
+        path.resolve("test-fixtures/opencode-simulator.mjs"),
+        "--catalog",
+        file,
+      ],
+      ...(clock ? { clock } : {}),
+    });
+    return {
+      provider,
+      asked: async () =>
+        (await readFile(file + ".asked", "utf8")).split("\n").filter(Boolean),
+      chosen: async () =>
+        JSON.parse(await readFile(file + ".model", "utf8")) as unknown,
+    };
+  }
+  /** 장면으로 실행을 시작한다. `model`이 있으면 그 모델을 지정한다. */
+  async function start(
+    scene: Scene,
+    options: { model?: string; clock?: Clock; signal?: AbortSignal } = {}
+  ) {
+    const connection = await connect(scene, options.clock);
+    const input = request();
+    if (options.model) input.model = options.model;
+    const running = connection.provider.adapter.execute(input, {
+      signal: options.signal ?? new AbortController().signal,
+      emit: async () => {},
+    });
+    return { ...connection, running };
+  }
+  const ended = (running: Promise<RunResult>) =>
+    within(running, 10_000, "the run did not end");
+
+  it("runs once the model list fills on the same server after the plugins activate", async () => {
+    const t = await start({
+      plugins: 2,
+      before: list(),
+      after: [list(), list(free)],
+    });
+    expect(await t.running).toMatchObject({ stopReason: "completed" });
+    expect(await t.asked()).toEqual([
+      "plugin",
+      "plugin",
+      "plugin",
+      "model",
+      "model",
+    ]);
+    expect(await t.chosen()).toEqual({
+      providerID: "opencode",
+      id: "synthetic-free",
+    });
+  }, 20_000);
+
+  it("chooses the default model from the list after activation, not from a partial one before it", async () => {
+    const t = await start({
+      plugins: 1,
+      before: list(paid),
+      after: [list(paid, free)],
+    });
+    expect(await t.running).toMatchObject({ stopReason: "completed" });
+    expect(await t.chosen()).toEqual({
+      providerID: "opencode",
+      id: "synthetic-free",
+    });
+  }, 20_000);
+
+  it("waits for the chosen model to appear in a partial list", async () => {
+    const t = await start(
+      { plugins: 0, after: [list(paid), list(paid, chosen)] },
+      { model: "someone/chosen" }
+    );
+    expect(await t.running).toMatchObject({ stopReason: "completed" });
+    expect(await t.chosen()).toEqual({ providerID: "someone", id: "chosen" });
+    expect(await t.asked()).toEqual(["plugin", "model", "model"]);
+  }, 20_000);
+
+  it("lists the models and checks readiness only after the plugins activate", async () => {
+    const scene = { plugins: 1, before: list(), after: [list(free)] };
+    const listed = await connect(scene);
+    expect(
+      await listed.provider.listModels!(new AbortController().signal)
+    ).toEqual([{ id: "opencode/synthetic-free", label: "Synthetic Free" }]);
+    const checked = await connect(scene);
+    expect(
+      await checked.provider.adapter.checkReadiness(
+        new AbortController().signal
+      )
+    ).toEqual({ status: "ready", reason: null });
+  }, 20_000);
+
+  it.each([
+    ["a model list whose data is not a list", { after: [{ data: {} }] }],
+    [
+      "a model without its provider",
+      { after: [list({ id: "nameless", cost: [] })] },
+    ],
+    ["a model list that is not JSON", { after: [{ raw: "not json" }] }],
+    ["a model list that is a bare JSON list", { after: [[free]] }],
+    [
+      "a plugin list whose data is not a list",
+      { pluginBody: { data: "active" }, after: [list(free)] },
+    ],
+  ] as [string, Scene][])(
+    "refuses %s with its own reason and does not ask again",
+    async (_name, scene) => {
+      const t = await start({ plugins: 0, ...scene });
+      const result = await t.running;
+      expect(result).toMatchObject({ stopReason: "failed", error: unreadable });
+      expect(result.errorCode ?? null).toBeNull();
+      expect(await t.asked()).toEqual(
+        scene.pluginBody ? ["plugin"] : ["plugin", "model"]
+      );
+    },
+    20_000
+  );
+
+  it.each([
+    ["a model list whose data is not a list", { data: {} }],
+    ["a model without its provider", list({ id: "nameless" })],
+  ])(
+    "does not list or call ready %s",
+    async (_name, body) => {
+      const scene = { plugins: 0, after: [body] };
+      const listed = await connect(scene);
+      await expect(
+        listed.provider.listModels!(new AbortController().signal)
+      ).rejects.toThrow();
+      const checked = await connect(scene);
+      expect(
+        await checked.provider.adapter.checkReadiness(
+          new AbortController().signal
+        )
+      ).toEqual({ status: "not_ready", reason: "check_failed" });
+    },
+    20_000
+  );
+
+  // 시한은 서버 주소 뒤 `pluginActivationMs` 하나다. 시험 시계로 옮기고, 쉼이 걸린 것을 본 뒤에만 옮긴다.
+  it.each([
+    [
+      "the plugins never finish activating",
+      { plugins: 99, after: [list(free)] },
+      undefined,
+      notReady,
+    ],
+    [
+      "the list stays empty",
+      { plugins: 0, after: [list()] },
+      undefined,
+      noModels,
+    ],
+    [
+      "the list stays empty for a chosen model",
+      { plugins: 0, after: [list()] },
+      "someone/chosen",
+      noModels,
+    ],
+    [
+      "the chosen model never appears",
+      { plugins: 0, after: [list(paid)] },
+      "someone/chosen",
+      missing("someone/chosen"),
+    ],
+  ] as [string, Scene, string | undefined, string][])(
+    "ends at the activation deadline when %s",
+    async (_name, scene, model, reason) => {
+      const clock = pausingClock(catalogPauseMs);
+      const t = await start(scene, { clock, ...(model ? { model } : {}) });
+      await clock.pause(1);
+      clock.advance(pluginActivationMs);
+      const result = await ended(t.running);
+      expect(result).toMatchObject({ stopReason: "failed", error: reason });
+      expect(result.errorCode ?? null).toBeNull();
+    },
+    20_000
+  );
+
+  it.each([
+    ["the plugin list", "no answer", "plugin", "hold", 1, notReady],
+    [
+      "the plugin list",
+      "a body that never ends",
+      "plugin",
+      "endless",
+      1,
+      notReady,
+    ],
+    ["the model list", "no answer", "model", "hold", 0, noModels],
+    [
+      "the model list",
+      "a body that never ends",
+      "model",
+      "endless",
+      0,
+      noModels,
+    ],
+  ] as const)(
+    "ends at the activation deadline when asking %s again gets %s",
+    async (_name, _gets, on, answer, plugins, reason) => {
+      const clock = pausingClock(catalogPauseMs);
+      const notice = await notifying();
+      const t = await start(
+        {
+          plugins,
+          after: [list()],
+          then: { on, answer, notify: notice.url },
+        },
+        { clock }
+      );
+      await clock.pause(1);
+      clock.advance(catalogPauseMs);
+      await notice.arrived();
+      clock.advance(pluginActivationMs);
+      expect(await ended(t.running)).toMatchObject({
+        stopReason: "failed",
+        error: reason,
+      });
+    },
+    20_000
+  );
+
+  it("checks once more after the deadline passed before the first check, and runs when it is ready", async () => {
+    const clock = pausingClock(catalogPauseMs);
+    const first = await notifying({ hold: true });
+    const t = await start(
+      { plugins: 0, after: [list(free)], firstPlugin: first.url },
+      { clock }
+    );
+    await first.arrived();
+    clock.advance(pluginActivationMs);
+    first.answer();
+    expect(await ended(t.running)).toMatchObject({ stopReason: "completed" });
+  }, 20_000);
+
+  it("stops waiting when cancelled during a pause", async () => {
+    const clock = pausingClock(catalogPauseMs);
+    const controller = new AbortController();
+    const t = await start(
+      { plugins: 0, after: [list()] },
+      { clock, signal: controller.signal }
+    );
+    await clock.pause(1);
+    controller.abort();
+    expect(await ended(t.running)).toMatchObject({
+      stopReason: "cancelled",
+      error: null,
+    });
+  }, 20_000);
+
+  it("stops waiting when cancelled while asking again", async () => {
+    const clock = pausingClock(catalogPauseMs);
+    const notice = await notifying();
+    const controller = new AbortController();
+    const t = await start(
+      {
+        plugins: 0,
+        after: [list()],
+        then: { on: "model", answer: "hold", notify: notice.url },
+      },
+      { clock, signal: controller.signal }
+    );
+    await clock.pause(1);
+    clock.advance(catalogPauseMs);
+    await notice.arrived();
+    controller.abort();
+    expect(await ended(t.running)).toMatchObject({
+      stopReason: "cancelled",
+      error: null,
+    });
+  }, 20_000);
+});
+
+// #305: 실행이 끝났는지 알 수 없는 길과 읽을 수 없는 답, 서버의 실패 답도 일반 문구로 접지 않고 각자의 제품 문구로 남긴다.
+describe("endings and answers the run cannot read (#305)", () => {
+  async function run(args: string[], previousSession?: string) {
+    const root = await folders.make("opencode-ending-");
+    const input = request();
+    if (previousSession) input.previousSession = { id: previousSession };
+    return await createOpenCodeProvider({
+      dataDir: root,
+      command: [
+        process.execPath,
+        path.resolve("test-fixtures/opencode-simulator.mjs"),
+        ...args,
+      ],
+    }).adapter.execute(input, {
+      signal: new AbortController().signal,
+      emit: async () => {},
+    });
+  }
+  const cutOff =
+    "실행이 끝났다는 알림을 받기 전에 OpenCode와의 연결이 끊겼습니다. 다시 실행해 주세요.";
+
+  it.each([
+    ["the event stream ends", "--stream-ends"],
+    ["the server ends", "--exit-after-prompt"],
+  ])(
+    "names the lost ending when %s before the run ends",
+    async (_name, option) => {
+      const result = await run([option]);
+      expect(result).toMatchObject({ stopReason: "failed", error: cutOff });
+      expect(result.errorCode ?? null).toBeNull();
+    },
+    20_000
+  );
+
+  it.each([
+    ["is not an object", "not-an-object"],
+    ["is another session", "another-session"],
+  ])(
+    "refuses a previous session whose answer %s",
+    async (_name, id) => {
+      expect(await run([], id)).toMatchObject({
+        stopReason: "failed",
+        error:
+          "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.",
+      });
+    },
+    20_000
+  );
+
+  it("names the HTTP status when the server fails a request", async () => {
+    expect(await run([], "server-error")).toMatchObject({
+      stopReason: "failed",
+      error:
+        "OpenCode 서버가 요청을 처리하지 못했습니다(HTTP 500). 다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요.",
+    });
+  }, 20_000);
 });
