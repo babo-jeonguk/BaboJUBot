@@ -275,13 +275,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.url === undefined)
       throw new Error("synthetic: request without a URL");
+    if (req.method === undefined)
+      throw new Error("synthetic: request without a method");
     const pathname = new URL(req.url, "http://localhost").pathname;
     const route = routes.find((entry) => entry.path.test(pathname));
     if (!route) {
       res.writeHead(404).end("{}");
       return;
     }
-    if (!route.methods.includes(req.method ?? "")) {
+    if (!route.methods.includes(req.method)) {
       if (catalog && route.name) await recordAsked(req.method, route.name);
       res.writeHead(405, { allow: route.methods.join(", ") }).end("{}");
       return;
