@@ -10,7 +10,13 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { keepAppending } from "./appending-writer.ts";
-import { featureGaps, filesBase, folderOwner } from "./files-volume.ts";
+import {
+  featureGaps,
+  filesBase,
+  folderOwner,
+  remove,
+  removeRetries,
+} from "./files-volume.ts";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceIdentityError, Workspaces } from "../src/workspace.ts";
@@ -23,7 +29,6 @@ import {
   readTestMs,
   workspaceFolderMs,
 } from "./support.ts";
-import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
 
 /**
@@ -185,17 +190,19 @@ withLinks.each(["shared", "."])(
       JSON.stringify({ version: 1, organizationId: "organization-two" })
     );
     await writeFile(path.join(other, "secret.md"), "다른 조직");
-    await removeFolder(shared);
+    // 폴더 지우기는 저마다 지우기 시한(`remove`, `removeRetries.removeTimeoutMs`) 안에 끝나지 않으면 그 폴더를 밝혀 실패한다.
+    await remove(shared);
     if (replaced === "shared") await symlink(other, shared);
     else {
-      await removeFolder(path.dirname(shared));
+      await remove(path.dirname(shared));
       await symlink(path.dirname(other), path.dirname(shared));
     }
     expect(await refusedRead(root, "secret.md")).toBeInstanceOf(
       WorkspaceIdentityError
     );
   },
-  readTestMs(1)
+  // 폴더 지우기 둘(조직 폴더를 바꾸는 경우)
+  readTestMs(1) + 2 * removeRetries.removeTimeoutMs
 );
 
 // 온전한 다른 조직의 폴더가 이 이름으로 옮겨져도 폴더가 자기 ID를 말하므로 구별된다.
@@ -286,7 +293,7 @@ it(
     await writeFile(path.join(shared, "a.md"), "내용");
     const organizations = path.join(root, "organizations");
     await cp(organizations, `${organizations}-copy`, { recursive: true });
-    await removeFolder(organizations);
+    await remove(organizations);
     await rename(`${organizations}-copy`, organizations);
     const moved = await folders.within(
       folders.acquire(
@@ -300,7 +307,8 @@ it(
     );
     expect(await content(moved, "a.md")).toBe("내용");
   },
-  readTestMs(1, 2)
+  // 폴더 단계 넷(폴더 만들기·복사·되돌린 이름·옮긴 데이터 폴더)과 지우기 하나(`remove`)
+  readTestMs(1, 4) + removeRetries.removeTimeoutMs
 );
 
 withLinks(

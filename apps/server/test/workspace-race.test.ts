@@ -16,7 +16,9 @@ import {
   ownedTreeCall,
   pinnedReadMs,
   readTestMs,
+  workspaceFolderMs,
 } from "./support.ts";
+import { within } from "@babojubot/process/test-support";
 
 // 경로를 확인하는 사이에 폴더나 파일을 바꿔치기해도 다른 조직의 파일을 읽지 않는다.
 // 읽는 프로세스의 파일 작업 앞뒤 모든 시점에 바꿔치기(필요하면 원상 복구까지)를 넣어 본다.
@@ -125,7 +127,13 @@ const raceTestMs = (runs: number) => {
  */
 const unitTries = async () => {
   const unit = await realScratch(folders, "babojubot-race-");
-  return () => mkdtemp(path.join(unit, "try-"));
+  // 시도 폴더 하나를 만드는 폴더 단계다(`workspaceFolderMs` 안에 끝나지 않으면 무엇을 기다렸는지 밝혀 실패한다).
+  return () =>
+    within(
+      mkdtemp(path.join(unit, "try-")),
+      workspaceFolderMs,
+      "a try folder was not made"
+    );
 };
 /**
  * 실행을 `raceWorkers`개씩 한 차례로 함께 돌고(`allOwned`: 그 차례의 실패를 모두 알림), 한 차례가 끝나면 다음 차례를 돈다. 결과는 받은
@@ -310,5 +318,6 @@ withLinks.each(["gone", "file", "folder"])(
       await run(base, vanish, { name: "link.md", path: link, then }, "link.md")
     ).toEqual({ code: readerExit.changed, content: null });
   },
-  readTestMs(0) + 2 * pinnedRunStepMs
+  // 폴더 단계 둘(조직 폴더·링크 만들기)과 읽는 프로세스 둘
+  readTestMs(0, 2) + 2 * pinnedRunStepMs
 );

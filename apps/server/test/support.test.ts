@@ -149,6 +149,13 @@ describe("waiting for owned waits together", () => {
     expect(await values).toEqual(["second ended", "first ended"]);
   });
 
+  it("rejects with a single failure as it is", async () => {
+    const only = new Error("the only refusal");
+    await expect(
+      allOwned([Promise.resolve("ended"), Promise.reject(only)])
+    ).rejects.toBe(only);
+  });
+
   it("reports every failure, and only after the waits that still run have ended", async () => {
     const first = new Error("the first refusal");
     const second = new Error("the second refusal");

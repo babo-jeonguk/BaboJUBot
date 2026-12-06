@@ -63,7 +63,9 @@ export const removeRetries = {
  * 시험이 띄운 프로그램(읽는 프로세스 `runPinned`, workspace-cases의 명령)이 시한에 닿아 SIGKILL을 받은 뒤 끝(`close`)을 확인하는 시한.
  * 프로그램의 시한(`pinnedRunMs`·`commandMs`)은 신호를 보내는 때이고 끝은 이 몫이다: 그 프로그램을 맡은 소유자가 놓을 때 이 안에 끝을
  * 기다린다(`folderOwner`의 `stopTimeoutMs`, `ownChild`의 놓기 기한). 끝나지 않으면 정리가 실패로 알리고 폴더를 남긴다. 기다리는 시험의
- * 러너 시한은 프로그램마다 그 시한과 이 몫을 따로 더한다.
+ * 러너 시한은 프로그램마다 그 시한과 이 몫을 따로 더한다. 10초인 까닭: SIGKILL은 잡을 수 없어 프로세스는 곧바로 끝나고, 남는 것은
+ * 출력이 닫히는 시간뿐이다(공유 시험 컴퓨터의 부하에서도 1초 안쪽). 이 값은 그 소유자가 시한을 정하지 않은 다른 획득·놓기의 기본
+ * 시한이기도 하며, 소유자의 원래 기본값(`testFolders`의 `stopTimeoutMs` 10초)과 같다.
  */
 export const childEndMs = 10_000;
 /**
@@ -227,7 +229,7 @@ export const preloadArgs = (code: string) =>
  * 바꿔치기를 넣은 읽는 프로세스 하나(`runPinned`)의 상한: 넘기면 SIGKILL을 보낸다(execFile `timeout`·`killSignal`). 이 시한은 신호를
  * 보내는 때이지 끝을 보장하지 않으므로, 그것을 기다리는 시험의 러너 시한은 이 값과 끝 확인(`childEndMs`)을 따로 더한다.
  */
-export const pinnedRunMs = 30_000;
+const pinnedRunMs = 30_000;
 /** 읽는 프로세스 하나(`runPinned`)를 기다리는 차례 단계의 상한: 그 시한(신호를 보내는 때)과 끝 확인. */
 export const pinnedRunStepMs = pinnedRunMs + childEndMs;
 /**

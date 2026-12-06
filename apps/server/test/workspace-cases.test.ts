@@ -1245,10 +1245,12 @@ const deny = async (target: string, folder: boolean) => {
   ]);
   return denial(set, set.ok ? await run("icacls", [target]) : undefined);
 };
+/** 권한을 되돌리는 명령(`allow`)의 시한: 닿으면 SIGKILL을 보낸다. 신호를 보내는 때라 그 끝 확인(`childEndMs`)은 따로다. */
+const restoreCommandMs = 8_000;
 /**
  * 막은 권한을 되돌린다. 폴더 정리 단계에서 부르므로 `run`(띄운 자식을 폴더 정리에 맡김)을 쓰지 않고 이 단계 안에서 끝을 기다린다:
- * execFile의 콜백은 자식이 끝나고 출력이 닫힌 뒤 오고, 시한(8초, 폴더 정리의 단계 상한 10초 안)에 닿으면 SIGKILL로 끝낸다. 되돌리지
- * 못하면 그 원인으로 거절해 폴더를 남긴다.
+ * execFile의 콜백은 자식이 끝나고 출력이 닫힌 뒤 오고, 시한(`restoreCommandMs`)에 닿으면 SIGKILL을 보낸다. 그 단계의 기한은 명령
+ * 시한과 끝 확인의 합이다(`restoring`). 되돌리지 못하면 그 원인으로 거절해 폴더를 남긴다.
  */
 const allow = async (target: string, folder: boolean) => {
   if (!windows) return chmod(target, folder ? 0o755 : 0o644);
@@ -1256,7 +1258,7 @@ const allow = async (target: string, folder: boolean) => {
     execFile(
       "icacls",
       [target, "/remove:d", "*S-1-1-0"],
-      { timeout: 8_000, killSignal: "SIGKILL", windowsHide: true },
+      { timeout: restoreCommandMs, killSignal: "SIGKILL", windowsHide: true },
       (error, stdout, stderr) =>
         error
           ? reject(
@@ -1269,6 +1271,14 @@ const allow = async (target: string, folder: boolean) => {
     )
   );
 };
+/** 막은 권한의 되돌리기를 폴더 정리에 맡긴다. 그 단계의 기한은 명령 시한과 그 끝 확인이다(`restoreCommandMs` + `childEndMs`). */
+const restoring = (target: string, folder: boolean) =>
+  folders.acquire(
+    () => undefined,
+    () => allow(target, folder),
+    `restoring the ${folder ? "folder" : "file"} permission`,
+    { releaseMs: restoreCommandMs + childEndMs }
+  );
 it(
   "C26 refuses a file it may not read and a folder it may not search",
   async (context) => {
@@ -1280,9 +1290,9 @@ it(
     await writeFile(path.join(folder, "a.md"), "A:locked/a.md");
     // 막은 권한은 그 폴더의 정리가 소유한다. 권한을 되돌린 뒤에만 폴더를 지운다(되돌리지 못하면 남기고 실패). 되돌리기는 막기 전에
     // 맡긴다: 막기(icacls)는 막은 뒤 결과를 다시 읽느라 한 번 더 기다리고, 막지 않은 대상을 되돌리는 것은 아무 일도 하지 않는다.
-    folders.own(() => allow(file, false), "restoring the file permission");
+    restoring(file, false);
     const fileDenied = await deny(file, false);
-    folders.own(() => allow(folder, true), "restoring the folder permission");
+    restoring(folder, true);
     const folderDenied = await deny(folder, true);
     const failed = fileDenied ?? folderDenied;
     if (failed) without(context, "C26", failed.outcome, failed.reason);
