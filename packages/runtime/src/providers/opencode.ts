@@ -102,6 +102,18 @@ const cutOffFailure = () =>
   failedWith(
     "실행이 끝났다는 알림을 받기 전에 OpenCode와의 연결이 끊겼습니다. 다시 실행해 주세요."
   );
+const startFailure = () =>
+  failedWith(
+    "OpenCode 서버를 시작하지 못했습니다. OpenCode 설치와 설정을 확인한 뒤 다시 실행해 주세요."
+  );
+const connectionLostFailure = () =>
+  failedWith(
+    "OpenCode 서버에 요청하는 중 연결이 끊겼습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요."
+  );
+const timedOutFailure = () =>
+  failedWith(
+    "OpenCode 서버가 제한 시간 안에 답하지 않아 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요."
+  );
 const httpFailure = (status: number) =>
   failedWith(
     `OpenCode 서버가 요청을 처리하지 못했습니다${httpNote(status)}. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요.`
@@ -179,6 +191,37 @@ class CatalogNotSettled extends Error {
     }[stage];
   }
 }
+/** 요청이 상한(`requestTimeoutMs` 등) 안에 답(본문 포함)을 마치지 못했다. */
+class RequestTimedOut extends Error {
+  readonly code = "request_timed_out";
+  constructor(route: string) {
+    super(`OpenCode did not answer ${route} in time`);
+  }
+}
+/** 요청하거나 답 본문을 읽는 중 서버와의 연결이 끊겼다(`cause`: fetch가 알린 네트워크 오류). */
+class ConnectionLost extends Error {
+  readonly code = "connection_lost";
+  constructor(route: string, cause: unknown) {
+    super(`The connection to OpenCode was lost during ${route}`, { cause });
+  }
+}
+/**
+ * fetch와 답 본문 읽기의 실패에서 끊긴 연결을 가린다. fetch는 네트워크 오류를 `TypeError`로, 끊긴(abort) 요청은 그 signal의 이유로
+ * 거절한다(WHATWG Fetch). 그래서 `TypeError`만 끊긴 연결이고, 시한·취소의 이유(제품의 오류, `AbortError`)는 그대로 둔다.
+ */
+const lostConnectionOr = (error: unknown, route: string) =>
+  error instanceof TypeError ? new ConnectionLost(route, error) : error;
+/**
+ * 서버가 주소를 알리기 전에 끝났다(`closed`), 시작 상한(`startupLimitMs`) 안에 주소를 알리지 않았다(`timeout`), 격리 실행의 역방향
+ * 중계를 열지 못했다(`relay`).
+ */
+class ServerStartFailed extends Error {
+  readonly code: string;
+  constructor(kind: "closed" | "timeout" | "relay") {
+    super(`The OpenCode server did not start (${kind})`);
+    this.code = `server_start_${kind}`;
+  }
+}
 /** 실행이 끝났다는 이벤트 없이 이벤트 흐름이 끝났거나 읽다가 끊겼다(`cause`: 끊긴 이유). */
 class EventStreamEnded extends Error {
   readonly code = "event_stream_ended";
@@ -228,6 +271,10 @@ function failureFor(error: unknown): RunResult {
     return error.activating ? notReadyFailure() : httpFailure(error.status);
   if (error instanceof UnreadableAnswer) return unreadableFailure();
   if (error instanceof EventStreamEnded) return cutOffFailure();
+  if (error instanceof RequestTimedOut) return timedOutFailure();
+  if (error instanceof ConnectionLost) return connectionLostFailure();
+  if (error instanceof ServerStartFailed) return startFailure();
+  // 제품이 이름 붙이지 않은 예외다. 원인은 부르는 쪽이 code로 로그에 남긴다.
   return failure();
 }
 /** OpenCode 답의 `data` 목록. 목록이 아니면 제품이 아는 모양이 아니다(빈 목록으로 치지 않는다, #305). */
@@ -298,8 +345,8 @@ function pauseOn(clock: Clock, ms: number, signal: AbortSignal) {
     signal.addEventListener("abort", stop, { once: true });
   });
 }
-/** 서버 요청의 응답 제한. 모델 목록은 실제로 몇 초씩 걸린다. */
-const requestTimeoutMs = 60_000;
+/** 서버 요청의 응답(본문 포함) 제한. 모델 목록은 실제로 몇 초씩 걸린다. 지나면 `RequestTimedOut`이다. */
+export const requestTimeoutMs = 60_000;
 /** 끼워 넣기 응답 제한. */
 const steerTimeoutMs = 10_000;
 /** 이보다 큰 이벤트는 메모리를 지키려고 버린다. */
@@ -855,7 +902,7 @@ export function createOpenCodeProvider(options: {
                     console.warn(
                       `[provider] the OpenCode inbound relay could not open; stopping the server (${failureCode(error)})`
                     );
-                    lifetime.abort();
+                    lifetime.abort(new ServerStartFailed("relay"));
                   }
                 }
               } else {
@@ -873,16 +920,20 @@ export function createOpenCodeProvider(options: {
       const stop = () => started.end();
       lifetime.signal.addEventListener("abort", stop, { once: true });
       if (lifetime.signal.aborted) stop();
-      timer = setTimeout(() => lifetime.abort(), startupLimitMs);
+      timer = setTimeout(
+        () => lifetime.abort(new ServerStartFailed("timeout")),
+        startupLimitMs
+      );
+      // 주소를 받기 전에 서버가 끝나면 시작 실패, 서버가 끊기면 그 이유(시작 상한·중계 실패는 `ServerStartFailed`, 취소는 abort)다.
       const base = await Promise.race([
         ready,
         started.done.then(() => {
-          throw new Error("Provider closed");
+          throw new ServerStartFailed("closed");
         }),
         new Promise<never>((_, reject) =>
           lifetime.signal.addEventListener(
             "abort",
-            () => reject(new Error("Provider stopped")),
+            () => reject(lifetime.signal.reason as Error),
             { once: true }
           )
         ),
@@ -918,6 +969,21 @@ export function createOpenCodeProvider(options: {
         }
         activation.signal.addEventListener("abort", cut, { once: true });
         return () => activation.signal.removeEventListener("abort", cut);
+      };
+      /**
+       * 요청 시도 하나의 응답(본문 포함) 상한. 주입한 시계로 재고, 지나면 `RequestTimedOut`으로 끊는다. 타이머는 서버가 끝날 때 푼다
+       * (답 본문은 요청을 돌려준 뒤에도 읽으므로 그 전에는 풀 때를 모른다).
+       */
+      const limitOf = (route: string, timeout: number) => {
+        const limit = new AbortController();
+        const timer = clock.setTimeout(
+          () => limit.abort(new RequestTimedOut(route)),
+          timeout
+        );
+        const clear = () => clock.clearTimeout(timer);
+        if (lifetime.signal.aborted) clear();
+        else lifetime.signal.addEventListener("abort", clear, { once: true });
+        return limit.signal;
       };
       /**
        * 서버에 한 번 요청한다. `timeout`은 응답(본문 포함) 상한이고 0이면 없다(`/api/event` 스트림). `signal`은 부르는 쪽이 이 요청과
@@ -961,7 +1027,9 @@ export function createOpenCodeProvider(options: {
               signal:
                 timeout === 0
                   ? signal
-                  : AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+                  : AbortSignal.any([signal, limitOf(route, timeout)]),
+            }).catch((error: unknown) => {
+              throw lostConnectionOr(error, route);
             });
             if (response.ok) return response;
             // 503 본문은 활성화를 더 기다릴지 정하려고만 읽는다(`pluginsActivating`). 시한이 지나 정할 것이 없으면 읽지 않고, 읽는
@@ -975,7 +1043,9 @@ export function createOpenCodeProvider(options: {
             }
             if (!waiting)
               release = untilActivationEnds(step, () => new HttpFailure(503));
-            const text = await response.text();
+            const text = await response.text().catch((error: unknown) => {
+              throw lostConnectionOr(error, route);
+            });
             if (
               !pluginsActivating(
                 orIfUnreadable(() => JSON.parse(text) as unknown, undefined)
@@ -1006,7 +1076,13 @@ export function createOpenCodeProvider(options: {
         route: string,
         options?: Parameters<typeof request>[1]
       ) => {
-        const text = await (await request(route, options)).text();
+        const text = await (
+          await request(route, options)
+        )
+          .text()
+          .catch((error: unknown) => {
+            throw lostConnectionOr(error, route);
+          });
         const value = orIfUnreadable(
           () => JSON.parse(text) as unknown,
           undefined
