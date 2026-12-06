@@ -168,7 +168,34 @@ it("still reads a ready line written just before the program exits", async () =>
       { stdio: ["ignore", "pipe", "ignore"] }
     )
   );
-  await expect(readyLine(child)).resolves.toBeUndefined();
+  await expect(readyLine(child)).resolves.toBe("ready");
+});
+
+// 바뀌는 값을 담은 준비 줄(서버 주소 등)은 정규식으로 받고, 맞은 완전한 줄을 돌려받는다. 끝 처리는 정한 줄과 같다(#305).
+const addressLine = '{"url":"http://127.0.0.1:4096"}';
+/** `lines`를 출력한 뒤 끝나는 프로그램. */
+const printing = (lines: string) =>
+  folders.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.stdout.write(${JSON.stringify(lines)}, () => process.exit(0))`,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] }
+    )
+  );
+
+it("returns the first complete line a pattern matches", async () => {
+  const child = printing(`noise\n${addressLine}\n{"url":"later"}\n`);
+  await expect(readyLine(child, /^\{"url":/)).resolves.toBe(addressLine);
+});
+
+it("fails when the output ends without a line the pattern matches", async () => {
+  const child = printing("noise\n");
+  await expect(readyLine(child, /^\{"url":/)).rejects.toThrow(
+    'exited before printing /^\\{"url":/'
+  );
 });
 
 // #286: 프로그램이 끝난(`exit`) 뒤에도 출력이 끝나기 전까지는 준비 줄이 닿을 수 있다. 출력의 끝을 시간(exit 뒤 잠깐)으로 판정하면
