@@ -765,34 +765,40 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
     runnerMs([programStart.timeout, programStart.timeout])
   );
 
-  it("takes the relay back before removing the container, even when Docker cannot remove it", async () => {
-    const env = await setup({
-      claude: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("claude-cancel.synthetic.json"),
-      ],
-    });
-    // Docker 프로그램은 끝났지만 daemon이 컨테이너를 지우지 못한다. 컨테이너가 살아 있어도 중계는 이미 닫혀 있어야 한다.
-    await writeFile(path.join(env.state, "rm-fails"), "");
-    const provider = createClaudeProvider({
-      dataDir: env.root,
-      container: env.container,
-    });
-    const controller = new AbortController();
-    const result = await provider.adapter.execute(env.isolated(), {
-      signal: controller.signal,
-      emit: async () => controller.abort(),
-    });
-    expect(result.stopReason).toBe("cancelled");
-    const calls = await env.calls();
-    const name = nameOf(runCall(calls));
-    const removals = calls.filter(
-      (c) => c.args.includes("rm") && c.args.includes(name)
-    );
-    expect(removals.length).toBeGreaterThan(0);
-    expect(removals.map((c) => c.relayOpen)).toEqual(removals.map(() => false));
-  }, 20_000);
+  it(
+    "takes the relay back before removing the container, even when Docker cannot remove it",
+    async () => {
+      const env = await setup({
+        claude: [
+          process.execPath,
+          fixture("replay.mjs"),
+          fixture("claude-cancel.synthetic.json"),
+        ],
+      });
+      // Docker 프로그램은 끝났지만 daemon이 컨테이너를 지우지 못한다. 컨테이너가 살아 있어도 중계는 이미 닫혀 있어야 한다.
+      await writeFile(path.join(env.state, "rm-fails"), "");
+      const provider = createClaudeProvider({
+        dataDir: env.root,
+        container: env.container,
+      });
+      const controller = new AbortController();
+      const result = await provider.adapter.execute(env.isolated(), {
+        signal: controller.signal,
+        emit: async () => controller.abort(),
+      });
+      expect(result.stopReason).toBe("cancelled");
+      const calls = await env.calls();
+      const name = nameOf(runCall(calls));
+      const removals = calls.filter(
+        (c) => c.args.includes("rm") && c.args.includes(name)
+      );
+      expect(removals.length).toBeGreaterThan(0);
+      expect(removals.map((c) => c.relayOpen)).toEqual(
+        removals.map(() => false)
+      );
+    },
+    runnerMs()
+  );
 
   it.each([
     ["Claude", createClaudeProvider],
@@ -1018,73 +1024,87 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
 describe.skipIf(process.platform === "win32")(
   "an isolated attempt never receives the connection's login (#148)",
   () => {
-    it("copies no OpenCode login into the organization's product folder, and does not start over one left there", async () => {
-      const env = await setup({
-        opencode: [process.execPath, fixture("opencode-simulator.mjs")],
-      });
-      const connection = path.join(env.root, "providers/opencode");
-      await mkdir(path.join(connection, "data"), { recursive: true });
-      const login = {
-        id: "cred_synthetic",
-        integrationID: "opencode-go",
-        label: "Go",
-        active: true,
-        value: { type: "key", key: "synthetic-key" },
-      };
-      await writeFile(
-        path.join(connection, "data", "synthetic-credentials.json"),
-        JSON.stringify([login])
-      );
-      const provider = createOpenCodeProvider({
-        dataDir: env.root,
-        command: [process.execPath, fixture("opencode-simulator.mjs")],
-        container: env.container,
-      });
-      const result = await provider.adapter.execute(env.isolated(), control());
-      expect(result.stopReason).toBe("completed");
-      const data = path.join(connection, "organizations", env.org, "data");
-      await expect(
-        stat(path.join(data, "synthetic-credentials.json"))
-      ).rejects.toThrow();
-      // 예전에 이 컴퓨터에서 돌며 옮겨 둔 로그인이 조직 폴더에 남아 있으면 시작하지 않는다.
-      await writeFile(
-        path.join(data, "synthetic-credentials.json"),
-        JSON.stringify([login])
-      );
-      const refused = await provider.adapter.execute(env.isolated(), control());
-      expect(refused.stopReason).toBe("failed");
-      expect(refused.error).toContain(leftLogin);
-    }, 20000);
+    it(
+      "copies no OpenCode login into the organization's product folder, and does not start over one left there",
+      async () => {
+        const env = await setup({
+          opencode: [process.execPath, fixture("opencode-simulator.mjs")],
+        });
+        const connection = path.join(env.root, "providers/opencode");
+        await mkdir(path.join(connection, "data"), { recursive: true });
+        const login = {
+          id: "cred_synthetic",
+          integrationID: "opencode-go",
+          label: "Go",
+          active: true,
+          value: { type: "key", key: "synthetic-key" },
+        };
+        await writeFile(
+          path.join(connection, "data", "synthetic-credentials.json"),
+          JSON.stringify([login])
+        );
+        const provider = createOpenCodeProvider({
+          dataDir: env.root,
+          command: [process.execPath, fixture("opencode-simulator.mjs")],
+          container: env.container,
+        });
+        const result = await provider.adapter.execute(
+          env.isolated(),
+          control()
+        );
+        expect(result.stopReason).toBe("completed");
+        const data = path.join(connection, "organizations", env.org, "data");
+        await expect(
+          stat(path.join(data, "synthetic-credentials.json"))
+        ).rejects.toThrow();
+        // 예전에 이 컴퓨터에서 돌며 옮겨 둔 로그인이 조직 폴더에 남아 있으면 시작하지 않는다.
+        await writeFile(
+          path.join(data, "synthetic-credentials.json"),
+          JSON.stringify([login])
+        );
+        const refused = await provider.adapter.execute(
+          env.isolated(),
+          control()
+        );
+        expect(refused.stopReason).toBe("failed");
+        expect(refused.error).toContain(leftLogin);
+      },
+      runnerMs([], 2)
+    );
 
     // #305: 남은 로그인을 확인하는 목록이 모르는 모양이면 "로그인 없음"으로 치지 않고 시작하지 않는다.
-    it("does not start an isolated OpenCode attempt over a login list it cannot read", async () => {
-      const env = await setup({
-        opencode: [process.execPath, fixture("opencode-simulator.mjs")],
-      });
-      const data = path.join(
-        env.root,
-        "providers/opencode/organizations",
-        env.org,
-        "data"
-      );
-      await mkdir(data, { recursive: true });
-      await writeFile(
-        path.join(data, "synthetic-credentials.json"),
-        JSON.stringify({ id: "cred_synthetic" })
-      );
-      const provider = createOpenCodeProvider({
-        dataDir: env.root,
-        command: [process.execPath, fixture("opencode-simulator.mjs")],
-        container: env.container,
-      });
-      expect(
-        await provider.adapter.execute(env.isolated(), control())
-      ).toMatchObject({
-        stopReason: "failed",
-        error:
-          "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.",
-      });
-    }, 20000);
+    it(
+      "does not start an isolated OpenCode attempt over a login list it cannot read",
+      async () => {
+        const env = await setup({
+          opencode: [process.execPath, fixture("opencode-simulator.mjs")],
+        });
+        const data = path.join(
+          env.root,
+          "providers/opencode/organizations",
+          env.org,
+          "data"
+        );
+        await mkdir(data, { recursive: true });
+        await writeFile(
+          path.join(data, "synthetic-credentials.json"),
+          JSON.stringify({ id: "cred_synthetic" })
+        );
+        const provider = createOpenCodeProvider({
+          dataDir: env.root,
+          command: [process.execPath, fixture("opencode-simulator.mjs")],
+          container: env.container,
+        });
+        expect(
+          await provider.adapter.execute(env.isolated(), control())
+        ).toMatchObject({
+          stopReason: "failed",
+          error:
+            "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.",
+        });
+      },
+      runnerMs()
+    );
 
     it.each([
       ["Codex", "codex", createCodexProvider, ["auth.json"]],
@@ -1233,7 +1253,7 @@ describe.skipIf(process.platform === "win32")(
           "left-in-organization"
         );
       },
-      20000
+      runnerMs([], 2)
     );
 
     it.each([
@@ -1614,7 +1634,7 @@ describe.skipIf(process.platform === "win32")(
         expect(after.status).toBe(401);
         expect(t.network.urls).toHaveLength(0);
       },
-      10_000
+      runnerMs()
     );
 
     it("ends the run as failed with the reason when the relay cannot read the login, and the program's own retries never reach the model", async () => {
@@ -1798,7 +1818,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.refreshes()).toBe(0);
         expect(t.network.urls).toHaveLength(0);
       },
-      10_000
+      runnerMs()
     );
 
     it("refreshes again after a failed refresh once the relay is checked again", async () => {
@@ -1913,15 +1933,19 @@ describe.skipIf(process.platform === "win32")(
       return { env, network, provider: () => provider, input, organization };
     }
 
-    it("sends the free model through the relay with the public key only, as today", async () => {
-      const t = await openCodeSetup();
+    it(
+      "sends the free model through the relay with the public key only, as today",
+      async () => {
+        const t = await openCodeSetup();
 
-      const result = await t.provider().adapter.execute(t.input(), control());
-      expect(result.stopReason).toBe("completed");
-      expect(t.network.urls).toEqual(["/openai/v1/responses"]);
-      expect(t.network.seen[0]!.authorization).toBe("Bearer public");
-      expect(t.network.seen[0]!["x-api-key"]).toBeUndefined();
-    }, 20000);
+        const result = await t.provider().adapter.execute(t.input(), control());
+        expect(result.stopReason).toBe("completed");
+        expect(t.network.urls).toEqual(["/openai/v1/responses"]);
+        expect(t.network.seen[0]!.authorization).toBe("Bearer public");
+        expect(t.network.seen[0]!["x-api-key"]).toBeUndefined();
+      },
+      runnerMs()
+    );
 
     it.each([
       [
@@ -1956,7 +1980,7 @@ describe.skipIf(process.platform === "win32")(
           stat(path.join(t.organization, "data", "opencode", "opencode.db"))
         ).rejects.toThrow();
       },
-      20000
+      runnerMs()
     );
 
     it.each([
@@ -2048,32 +2072,101 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
       },
-      20000
+      runnerMs()
     );
 
     // 서버는 조직의 저장소를 경로로 열지 않고 DB와 WAL을 차례로 복사해 사본을 연다. 그 사이 원본의 체크포인트가 WAL에만 있던
     // 로그인 행을 DB로 옮기고 WAL을 비우면, 사본은 옛 DB와 빈 WAL이 되어 정상적으로 열리면서 행을 0개로 센다. 그런 사본은
     // 원본의 어느 한 때와도 같지 않으므로 남은 로그인이 없다고 볼 근거가 되지 못한다(#286 항목 7). 시작하지 않되, 남은 로그인이
     // 아니라 확인 중에 바뀌어 확인하지 못했다고 알린다.
-    it("does not start a container when the organization's database moved a login from its log into the database while it was being copied", async () => {
-      const t = await openCodeSetup();
-      const store = path.join(t.organization, "data", "opencode");
-      await mkdir(store, { recursive: true });
-      const db = new DatabaseSync(path.join(store, "opencode.db"));
-      try {
-        db.exec("PRAGMA journal_mode=WAL");
-        db.exec("PRAGMA wal_autocheckpoint=0");
-        db.exec(
-          "create table credential (id text primary key, integration_id text, label text not null, value text not null, active integer)"
-        );
-        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        // 로그인 행은 WAL에만 있다.
-        db.prepare(
-          "insert into credential (id, integration_id, label, value, active) values (?, ?, ?, ?, 1)"
-        ).run("cred_left", "opencode-go", "Go", JSON.stringify({ key: "x" }));
+    it(
+      "does not start a container when the organization's database moved a login from its log into the database while it was being copied",
+      async () => {
+        const t = await openCodeSetup();
+        const store = path.join(t.organization, "data", "opencode");
+        await mkdir(store, { recursive: true });
+        const db = new DatabaseSync(path.join(store, "opencode.db"));
+        try {
+          db.exec("PRAGMA journal_mode=WAL");
+          db.exec("PRAGMA wal_autocheckpoint=0");
+          db.exec(
+            "create table credential (id text primary key, integration_id text, label text not null, value text not null, active integer)"
+          );
+          db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+          // 로그인 행은 WAL에만 있다.
+          db.prepare(
+            "insert into credential (id, integration_id, label, value, active) values (?, ?, ?, ?, 1)"
+          ).run("cred_left", "opencode-go", "Go", JSON.stringify({ key: "x" }));
+          const beforeWal = {
+            at: path.join(store, "opencode.db-wal"),
+            run: () => db.exec("PRAGMA wal_checkpoint(TRUNCATE)"),
+            ran: false,
+          };
+          opening.beforeWal = beforeWal;
+          const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+          onTestFinished(() => warned.mockRestore());
+
+          const result = await t
+            .provider()
+            .adapter.execute(t.input("opencode-go/glm-5.3"), control());
+          // 체크포인트가 그 시험 저장소의 WAL 열기 바로 전에 돌았다.
+          expect(beforeWal.ran).toBe(true);
+          expect(result.stopReason).toBe("failed");
+          expectUnverified(result.error, "changed");
+          expect(warned).toHaveBeenCalledWith(
+            "[provider] the OpenCode login store changed while it was copied; the remaining login could not be checked"
+          );
+          expect(await t.env.calls()).toEqual([]);
+          expect(t.network.urls).toHaveLength(0);
+        } finally {
+          db.close();
+        }
+      },
+      runnerMs()
+    );
+
+    // 저장소를 열 때는 없었는데 바로 뒤에는 있으면 그 사이 자리가 바뀐 것이다. 일반 파일이 아닌 것과 다른 까닭이다(#286 리뷰 1회차 SPEC-2).
+    it(
+      "does not start a container when the organization's database changed place while it was opened, saying it changed",
+      async () => {
+        const t = await openCodeSetup();
+        await storeLogins(path.join(t.organization, "data"), []);
+        const miss = {
+          at: path.join(t.organization, "data", "opencode", "opencode.db"),
+          missed: 0,
+        };
+        opening.missMain = miss;
+        const result = await t
+          .provider()
+          .adapter.execute(t.input("opencode-go/glm-5.3"), control());
+        // 그 시험 저장소의 DB 열기 한 번이 "없음"으로 실패했다.
+        expect(miss.missed).toBe(1);
+        expect(result.stopReason).toBe("failed");
+        expectUnverified(result.error, "changed");
+        expect(await t.env.calls()).toEqual([]);
+      },
+      runnerMs()
+    );
+
+    // 복사한 handle의 내용이 그대로여도, 그 사이 그 이름에 다른 저장소가 들어왔으면 읽은 것은 지금 그 이름의 저장소가 아니다. 남은 로그인이
+    // 없다고 볼 근거가 되지 못하므로 시작하지 않고 확인 중에 바뀌었다고 알린다(#286 병합분 항목 15).
+    it(
+      "does not start a container when another store with a login took the database's name while it was being copied",
+      async () => {
+        const t = await openCodeSetup();
+        const data = path.join(t.organization, "data");
+        await storeLogins(data, []);
+        const replacement = path.join(t.organization, "replacement");
+        await storeLogins(replacement, [
+          { integration: "opencode-go", value: { type: "key", key: "left" } },
+        ]);
         const beforeWal = {
-          at: path.join(store, "opencode.db-wal"),
-          run: () => db.exec("PRAGMA wal_checkpoint(TRUNCATE)"),
+          at: path.join(data, "opencode", "opencode.db-wal"),
+          run: () =>
+            renameSync(
+              path.join(replacement, "opencode", "opencode.db"),
+              path.join(data, "opencode", "opencode.db")
+            ),
           ran: false,
         };
         opening.beforeWal = beforeWal;
@@ -2083,72 +2176,15 @@ describe.skipIf(process.platform === "win32")(
         const result = await t
           .provider()
           .adapter.execute(t.input("opencode-go/glm-5.3"), control());
-        // 체크포인트가 그 시험 저장소의 WAL 열기 바로 전에 돌았다.
+        // 바꿔치기가 그 시험 저장소의 WAL 열기 바로 전에 돌았다.
         expect(beforeWal.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
         expectUnverified(result.error, "changed");
-        expect(warned).toHaveBeenCalledWith(
-          "[provider] the OpenCode login store changed while it was copied; the remaining login could not be checked"
-        );
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
-      } finally {
-        db.close();
-      }
-    }, 20000);
-
-    // 저장소를 열 때는 없었는데 바로 뒤에는 있으면 그 사이 자리가 바뀐 것이다. 일반 파일이 아닌 것과 다른 까닭이다(#286 리뷰 1회차 SPEC-2).
-    it("does not start a container when the organization's database changed place while it was opened, saying it changed", async () => {
-      const t = await openCodeSetup();
-      await storeLogins(path.join(t.organization, "data"), []);
-      const miss = {
-        at: path.join(t.organization, "data", "opencode", "opencode.db"),
-        missed: 0,
-      };
-      opening.missMain = miss;
-      const result = await t
-        .provider()
-        .adapter.execute(t.input("opencode-go/glm-5.3"), control());
-      // 그 시험 저장소의 DB 열기 한 번이 "없음"으로 실패했다.
-      expect(miss.missed).toBe(1);
-      expect(result.stopReason).toBe("failed");
-      expectUnverified(result.error, "changed");
-      expect(await t.env.calls()).toEqual([]);
-    }, 20000);
-
-    // 복사한 handle의 내용이 그대로여도, 그 사이 그 이름에 다른 저장소가 들어왔으면 읽은 것은 지금 그 이름의 저장소가 아니다. 남은 로그인이
-    // 없다고 볼 근거가 되지 못하므로 시작하지 않고 확인 중에 바뀌었다고 알린다(#286 병합분 항목 15).
-    it("does not start a container when another store with a login took the database's name while it was being copied", async () => {
-      const t = await openCodeSetup();
-      const data = path.join(t.organization, "data");
-      await storeLogins(data, []);
-      const replacement = path.join(t.organization, "replacement");
-      await storeLogins(replacement, [
-        { integration: "opencode-go", value: { type: "key", key: "left" } },
-      ]);
-      const beforeWal = {
-        at: path.join(data, "opencode", "opencode.db-wal"),
-        run: () =>
-          renameSync(
-            path.join(replacement, "opencode", "opencode.db"),
-            path.join(data, "opencode", "opencode.db")
-          ),
-        ran: false,
-      };
-      opening.beforeWal = beforeWal;
-      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-      onTestFinished(() => warned.mockRestore());
-
-      const result = await t
-        .provider()
-        .adapter.execute(t.input("opencode-go/glm-5.3"), control());
-      // 바꿔치기가 그 시험 저장소의 WAL 열기 바로 전에 돌았다.
-      expect(beforeWal.ran).toBe(true);
-      expect(result.stopReason).toBe("failed");
-      expectUnverified(result.error, "changed");
-      expect(await t.env.calls()).toEqual([]);
-      expect(t.network.urls).toHaveLength(0);
-    }, 20000);
+      },
+      runnerMs()
+    );
 
     // 같은 모양의 WAL 쪽: 복사를 마친 뒤 WAL 이름이 다른 파일로 바뀌었거나(내용이 같아도), 열 때 없던 WAL이 생겼거나, 있던 WAL이 사라졌으면
     // 읽은 짝이 지금 그 이름의 저장소가 아니다. 확인 중에 바뀐 것으로 막는다(#296 외부 리뷰 1회차 권고, 항목 15).
@@ -2208,7 +2244,7 @@ describe.skipIf(process.platform === "win32")(
         );
         expect(await t.env.calls()).toEqual([]);
       },
-      20000
+      runnerMs()
     );
 
     it(
@@ -2348,17 +2384,21 @@ describe.skipIf(process.platform === "win32")(
       runnerMs([waitMs, waitMs], 2)
     );
 
-    it("ends the run as failed with the reason when the relay cannot read the Go login", async () => {
-      const t = await openCodeSetup(false);
+    it(
+      "ends the run as failed with the reason when the relay cannot read the Go login",
+      async () => {
+        const t = await openCodeSetup(false);
 
-      const result = await t
-        .provider()
-        .adapter.execute(t.input("opencode-go/glm-5.3"), control());
-      expect(result.stopReason).toBe("failed");
-      expect(result.error).toContain("인증 중계");
-      expect(t.provider().credentialRelay!.failed()).toBe(true);
-      expect(t.network.urls).toHaveLength(0);
-    }, 20000);
+        const result = await t
+          .provider()
+          .adapter.execute(t.input("opencode-go/glm-5.3"), control());
+        expect(result.stopReason).toBe("failed");
+        expect(result.error).toContain("인증 중계");
+        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        expect(t.network.urls).toHaveLength(0);
+      },
+      runnerMs()
+    );
   }
 );
 
@@ -2419,83 +2459,101 @@ describe.skipIf(process.platform === "win32")(
       };
     }
 
-    it("lets the program reach the model only through the relay, which puts the connection's access token in place of the run's grant", async () => {
-      const t = await agySetup();
+    it(
+      "lets the program reach the model only through the relay, which puts the connection's access token in place of the run's grant",
+      async () => {
+        const t = await agySetup();
 
-      const result = await t.provider().adapter.execute(t.input(), control());
-      expect(result.stopReason).toBe("completed");
-      expect(t.network.urls).toEqual([
-        "/v1internal:streamGenerateContent?alt=sse",
-      ]);
-      expect(t.network.seen[0]!.authorization).toBe("Bearer real-agy-access");
-      const run = runCall(await t.env.calls());
-      expect(JSON.stringify(run)).not.toMatch(
-        /real-agy-access|real-agy-refresh/
-      );
-      expect(run.env?.CLOUD_CODE_URL).toBe(
-        `${t.network.tools}/api/relay/antigravity`
-      );
-      // 권한이 든 로그인 파일은 이 실행 시도 전용 폴더에 있고 이 컨테이너에만 로그인 자리 위에 읽기로 들어간다.
-      const mount = valuesOf(run.args, "--mount").find((spec) =>
-        spec.includes(`target=${t.loginAt},`)
-      );
-      expect(mount).toMatch(/,readonly$/);
-      await expect(stat(/source=([^,]+)/.exec(mount!)![1]!)).rejects.toThrow();
-      // 조직 폴더에는 권한 없는 자리 표시만 남는다.
-      const placeholder = JSON.parse(await readFile(t.loginAt, "utf8")) as {
-        token: Record<string, string>;
-      };
-      expect(placeholder.token.access_token).toBe("");
-      expect(placeholder.token.refresh_token).toBeUndefined();
-    }, 20000);
+        const result = await t.provider().adapter.execute(t.input(), control());
+        expect(result.stopReason).toBe("completed");
+        expect(t.network.urls).toEqual([
+          "/v1internal:streamGenerateContent?alt=sse",
+        ]);
+        expect(t.network.seen[0]!.authorization).toBe("Bearer real-agy-access");
+        const run = runCall(await t.env.calls());
+        expect(JSON.stringify(run)).not.toMatch(
+          /real-agy-access|real-agy-refresh/
+        );
+        expect(run.env?.CLOUD_CODE_URL).toBe(
+          `${t.network.tools}/api/relay/antigravity`
+        );
+        // 권한이 든 로그인 파일은 이 실행 시도 전용 폴더에 있고 이 컨테이너에만 로그인 자리 위에 읽기로 들어간다.
+        const mount = valuesOf(run.args, "--mount").find((spec) =>
+          spec.includes(`target=${t.loginAt},`)
+        );
+        expect(mount).toMatch(/,readonly$/);
+        await expect(
+          stat(/source=([^,]+)/.exec(mount!)![1]!)
+        ).rejects.toThrow();
+        // 조직 폴더에는 권한 없는 자리 표시만 남는다.
+        const placeholder = JSON.parse(await readFile(t.loginAt, "utf8")) as {
+          token: Record<string, string>;
+        };
+        expect(placeholder.token.access_token).toBe("");
+        expect(placeholder.token.refresh_token).toBeUndefined();
+      },
+      runnerMs()
+    );
 
-    it("ends the run as failed with the reason when the relay cannot read the login", async () => {
-      const t = await agySetup(null);
+    it(
+      "ends the run as failed with the reason when the relay cannot read the login",
+      async () => {
+        const t = await agySetup(null);
 
-      const result = await t.provider().adapter.execute(t.input(), control());
-      expect(result.stopReason).toBe("failed");
-      expect(result.error).toContain("인증 중계");
-      expect(t.provider().credentialRelay!.failed()).toBe(true);
-      expect(t.network.urls).toHaveLength(0);
-    }, 20000);
+        const result = await t.provider().adapter.execute(t.input(), control());
+        expect(result.stopReason).toBe("failed");
+        expect(result.error).toContain("인증 중계");
+        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        expect(t.network.urls).toHaveLength(0);
+      },
+      runnerMs()
+    );
 
-    it("refreshes a login about to expire with agy on this machine before the relay uses it", async () => {
-      const t = await agySetup(
-        realLogin({
-          expired: true,
-          token: {
-            access_token: "old-agy-access",
-            token_type: "Bearer",
-            refresh_token: "real-agy-refresh",
-            expiry: new Date(Date.now() - 60_000).toISOString(),
-          },
-        })
-      );
+    it(
+      "refreshes a login about to expire with agy on this machine before the relay uses it",
+      async () => {
+        const t = await agySetup(
+          realLogin({
+            expired: true,
+            token: {
+              access_token: "old-agy-access",
+              token_type: "Bearer",
+              refresh_token: "real-agy-refresh",
+              expiry: new Date(Date.now() - 60_000).toISOString(),
+            },
+          })
+        );
 
-      const result = await t.provider().adapter.execute(t.input(), control());
-      expect(result.stopReason).toBe("completed");
-      const login = JSON.parse(await readFile(t.original, "utf8")) as {
-        token: Record<string, string>;
-        refreshed: number;
-      };
-      expect(login.refreshed).toBe(1);
-      expect(login.token.access_token).not.toBe("old-agy-access");
-      expect(t.network.seen[0]!.authorization).toBe(
-        `Bearer ${login.token.access_token}`
-      );
-    }, 20000);
+        const result = await t.provider().adapter.execute(t.input(), control());
+        expect(result.stopReason).toBe("completed");
+        const login = JSON.parse(await readFile(t.original, "utf8")) as {
+          token: Record<string, string>;
+          refreshed: number;
+        };
+        expect(login.refreshed).toBe(1);
+        expect(login.token.access_token).not.toBe("old-agy-access");
+        expect(t.network.seen[0]!.authorization).toBe(
+          `Bearer ${login.token.access_token}`
+        );
+      },
+      runnerMs()
+    );
 
-    it("a run with isolation off does not take the placeholder as the connection's login", async () => {
-      const t = await agySetup();
+    it(
+      "a run with isolation off does not take the placeholder as the connection's login",
+      async () => {
+        const t = await agySetup();
 
-      const before = await readFile(t.original, "utf8");
-      await t.provider().adapter.execute(t.input(), control());
-      const host = t.input();
-      delete host.execution;
-      await t.provider().adapter.execute(host, control());
-      expect(await readFile(t.original, "utf8")).toBe(before);
-      expect(await readFile(t.loginAt, "utf8")).toBe(before);
-    }, 20000);
+        const before = await readFile(t.original, "utf8");
+        await t.provider().adapter.execute(t.input(), control());
+        const host = t.input();
+        delete host.execution;
+        await t.provider().adapter.execute(host, control());
+        expect(await readFile(t.original, "utf8")).toBe(before);
+        expect(await readFile(t.loginAt, "utf8")).toBe(before);
+      },
+      runnerMs([], 2)
+    );
   }
 );
 
@@ -2930,7 +2988,7 @@ describe.skipIf(process.platform === "win32")(
             // 로그인은 연결 폴더 자리 하나에만 있다. 조직 폴더에도 없다.
             expect(await t.holding("real-access")).toEqual([t.connectionPlace]);
           },
-          20_000
+          runnerMs()
         );
       }
     );
@@ -2964,7 +3022,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.holding("first-access")).toEqual([]);
         expect(await t.holding("second-access")).toEqual([t.connectionPlace]);
       },
-      20_000
+      runnerMs([], 2)
     );
 
     // 링크를 풀어 복사한 데이터 폴더나 링크 대신 보통 파일을 쓰는 프로그램 판이면 로그인 전용 폴더와 연결 폴더 자리에 로그인 파일이
@@ -2996,7 +3054,7 @@ describe.skipIf(process.platform === "win32")(
         ]);
         await expect(lstat(t.original)).rejects.toThrow();
       },
-      20_000
+      runnerMs()
     );
 
     it.each(connections)(
@@ -3017,7 +3075,7 @@ describe.skipIf(process.platform === "win32")(
         expect(t.provider().credentialRelay!.failed()).toBe(true);
         expect(t.network.urls).toEqual([]);
       },
-      20_000
+      runnerMs()
     );
 
     it.each(connections)(
@@ -3044,87 +3102,99 @@ describe.skipIf(process.platform === "win32")(
         expect(next.stopReason).toBe("completed");
         expect(t.authorizations()).toEqual(["Bearer fixed-access"]);
       },
-      20_000
+      runnerMs([], 2)
     );
 
-    it("refreshes an expiring Codex login once on this machine at the connection folder's place, and the model gets the refreshed login", async () => {
-      const log = path.join(
-        await realpath(await folders.make("babojubot-refresh-")),
-        "refreshes.log"
-      );
-      const expiring = (() => {
-        const jwt =
-          [{ alg: "none" }, { exp: Math.floor(Date.now() / 1000) + 60 }]
-            .map((part) =>
-              Buffer.from(JSON.stringify(part)).toString("base64url")
-            )
-            .join(".") + ".sig";
-        return codexLogin(jwt, "first-refresh");
-      })();
-      const t = await noLinkSetup(byName("Codex (app-server)"), expiring, {
-        create: (options) =>
-          createCodexProvider({
-            ...options,
-            command: [
-              process.execPath,
-              fixture("codex-refresh.mjs"),
-              log,
-              "ok",
-            ],
-          }),
-      });
-      const refuse = refuseLinksIn(t.folder, "EPERM");
+    it(
+      "refreshes an expiring Codex login once on this machine at the connection folder's place, and the model gets the refreshed login",
+      async () => {
+        const log = path.join(
+          await realpath(await folders.make("babojubot-refresh-")),
+          "refreshes.log"
+        );
+        const expiring = (() => {
+          const jwt =
+            [{ alg: "none" }, { exp: Math.floor(Date.now() / 1000) + 60 }]
+              .map((part) =>
+                Buffer.from(JSON.stringify(part)).toString("base64url")
+              )
+              .join(".") + ".sig";
+          return codexLogin(jwt, "first-refresh");
+        })();
+        const t = await noLinkSetup(byName("Codex (app-server)"), expiring, {
+          create: (options) =>
+            createCodexProvider({
+              ...options,
+              command: [
+                process.execPath,
+                fixture("codex-refresh.mjs"),
+                log,
+                "ok",
+              ],
+            }),
+        });
+        const refuse = refuseLinksIn(t.folder, "EPERM");
 
-      const result = await t
-        .provider()
-        .adapter.execute(t.isolated(), control());
-      // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
-      expect(refusedFolders(refuse)).toEqual([path.dirname(t.connectionPlace)]);
-      expect(result.stopReason).toBe("completed");
-      expect(
-        (await readFile(log, "utf8")).split("\n").filter(Boolean)
-      ).toHaveLength(1);
-      const login = JSON.parse(await readFile(t.connectionPlace, "utf8")) as {
-        tokens: Record<string, string>;
-      };
-      expect(login.tokens.refresh_token).toBe("rotated-refresh-1");
-      expect(t.authorizations()).toEqual([
-        `Bearer ${login.tokens.access_token}`,
-      ]);
-      await expect(stat(t.original)).rejects.toThrow();
-    }, 20_000);
+        const result = await t
+          .provider()
+          .adapter.execute(t.isolated(), control());
+        // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
+        expect(refusedFolders(refuse)).toEqual([
+          path.dirname(t.connectionPlace),
+        ]);
+        expect(result.stopReason).toBe("completed");
+        expect(
+          (await readFile(log, "utf8")).split("\n").filter(Boolean)
+        ).toHaveLength(1);
+        const login = JSON.parse(await readFile(t.connectionPlace, "utf8")) as {
+          tokens: Record<string, string>;
+        };
+        expect(login.tokens.refresh_token).toBe("rotated-refresh-1");
+        expect(t.authorizations()).toEqual([
+          `Bearer ${login.tokens.access_token}`,
+        ]);
+        await expect(stat(t.original)).rejects.toThrow();
+      },
+      runnerMs()
+    );
 
-    it("refreshes an expiring Antigravity login with agy on this machine at the connection folder's place, and the model gets the refreshed login", async () => {
-      const t = await noLinkSetup(
-        byName("Antigravity"),
-        agyLogin("old-agy-access", {
-          expired: true,
-          token: {
-            access_token: "old-agy-access",
-            token_type: "Bearer",
-            refresh_token: "real-agy-refresh",
-            expiry: new Date(Date.now() - 60_000).toISOString(),
-          },
-        })
-      );
-      const refuse = refuseLinksIn(t.folder, "EPERM");
+    it(
+      "refreshes an expiring Antigravity login with agy on this machine at the connection folder's place, and the model gets the refreshed login",
+      async () => {
+        const t = await noLinkSetup(
+          byName("Antigravity"),
+          agyLogin("old-agy-access", {
+            expired: true,
+            token: {
+              access_token: "old-agy-access",
+              token_type: "Bearer",
+              refresh_token: "real-agy-refresh",
+              expiry: new Date(Date.now() - 60_000).toISOString(),
+            },
+          })
+        );
+        const refuse = refuseLinksIn(t.folder, "EPERM");
 
-      const result = await t
-        .provider()
-        .adapter.execute(t.isolated(), control());
-      // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
-      expect(refusedFolders(refuse)).toEqual([path.dirname(t.connectionPlace)]);
-      expect(result.stopReason).toBe("completed");
-      const login = JSON.parse(await readFile(t.connectionPlace, "utf8")) as {
-        token: Record<string, string>;
-        refreshed: number;
-      };
-      expect(login.refreshed).toBe(1);
-      expect(t.authorizations()).toEqual([
-        `Bearer ${login.token.access_token}`,
-      ]);
-      await expect(stat(t.original)).rejects.toThrow();
-    }, 20_000);
+        const result = await t
+          .provider()
+          .adapter.execute(t.isolated(), control());
+        // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
+        expect(refusedFolders(refuse)).toEqual([
+          path.dirname(t.connectionPlace),
+        ]);
+        expect(result.stopReason).toBe("completed");
+        const login = JSON.parse(await readFile(t.connectionPlace, "utf8")) as {
+          token: Record<string, string>;
+          refreshed: number;
+        };
+        expect(login.refreshed).toBe(1);
+        expect(t.authorizations()).toEqual([
+          `Bearer ${login.token.access_token}`,
+        ]);
+        await expect(stat(t.original)).rejects.toThrow();
+      },
+      runnerMs()
+    );
 
     it.each(connections)(
       "keeps one $name login while links become impossible and possible again among isolated runs and runs with isolation off, and the model gets the last login",
@@ -3167,7 +3237,7 @@ describe.skipIf(process.platform === "win32")(
         expect((await lstat(t.connectionPlace)).isSymbolicLink()).toBe(true);
         expect(t.provider().credentialRelay!.failed()).toBe(false);
       },
-      30_000
+      runnerMs([], 9)
     );
 
     /**
@@ -3224,7 +3294,7 @@ describe.skipIf(process.platform === "win32")(
           for (const call of await t.runs())
             expect(JSON.stringify(call)).not.toMatch(/disk-1|disk-2/);
         },
-        30_000
+        runnerMs([], 2)
       );
     });
   }
