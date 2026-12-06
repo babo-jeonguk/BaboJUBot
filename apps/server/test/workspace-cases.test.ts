@@ -28,12 +28,13 @@ import { readerExit, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
 import {
   featureGaps,
+  childEndMs,
   filesBase,
+  folderOwner,
   gapOutcome,
   junctionSeen,
-  pinnedRunMs,
+  pinnedRunStepMs,
   realScratch,
-  removeRetries,
   runPinned,
   windows,
   childEnded,
@@ -93,7 +94,7 @@ const outsideBytes = "OUTSIDE-SECRET";
 const refusal = (refusal: string) => ({ ok: false, refusal });
 
 /** 시험마다의 폴더 정리. 폴더와 그 안에서 도는 것(읽는 프로세스·명령, socket 파일 서버, 막은 권한)의 끝을 함께 맡는다. */
-const folders = testFolders(afterEach, removeRetries);
+const folders = testFolders(afterEach, folderOwner);
 
 async function world() {
   const root = await realScratch(folders, "bjc-");
@@ -169,8 +170,13 @@ const osOpen = (absolute: string) =>
 
 const requireWindowsShortNames = "BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES";
 
-/** 시험이 띄우는 명령 하나(`run`)의 상한(보고하는 시한): 넘기면 SIGKILL로 끝내고 그 끝을 실패 이유로 돌려준다. 그것을 기다리는 시험의 러너 시한이 더한다. */
+/**
+ * 시험이 띄우는 명령 하나(`run`)의 상한: 넘기면 SIGKILL을 보내고, 끝나면 그 끝을 실패 이유로 돌려준다. 신호를 보내는 때이지 끝을
+ * 보장하지 않으므로 기다리는 시험의 러너 시한은 명령마다 이 값과 끝 확인(`childEndMs`)을 따로 더한다(`commandStepMs`).
+ */
 const commandMs = 60_000;
+/** 명령 하나를 기다리는 차례 단계의 상한: 명령의 시한(신호를 보내는 때)과 그 끝 확인. */
+const commandStepMs = commandMs + childEndMs;
 const run = (file: string, args: string[], env: Record<string, string> = {}) =>
   new Promise<{ ok: boolean; output: string }>((resolve) => {
     // 폴더 정리에 등록한 뒤 띄운다(정리가 시작됐으면 띄우지 않고 던진다). 이 명령이 다루는 world 폴더는 그 끝(`close`)을 확인한
@@ -344,7 +350,7 @@ const can = {
  * 파일 단위 폴더 정리: 파일을 시작할 때(`beforeAll`) 만드는 이름 탐지 폴더만 맡는다. 시험마다의 정리(`folders`)는 그 폴더를 만든 때와
  * 수명이 맞지 않는다. vitest는 `beforeAll`이 실패해도 `afterAll`을 부르므로 탐지가 중간에 실패해도 정리가 돈다.
  */
-const fileFolders = testFolders(afterAll, removeRetries);
+const fileFolders = testFolders(afterAll, folderOwner);
 beforeAll(async () => {
   const probe = await realScratch(fileFolders, "bjc-probe-");
   await writeFile(path.join(probe, "file"), "x");
@@ -370,59 +376,63 @@ beforeAll(async () => {
 
 // 환경 식별. 준비 단계가 기대한 파일 시스템 설정(BABOJUBOT_FILES_EXPECT)과 실제로 관찰한 동작이 다르면
 // 준비가 틀린 것이므로 실패한다. 설정 성공 로그만으로 그 환경을 시험했다고 보지 않는다.
-it("ENV identifies the file system under test", async (context) => {
-  const { shared } = await world();
-  const file = await stat(path.join(shared, "a.md"), { bigint: true });
-  const folder = await stat(path.join(shared, "dir"), { bigint: true });
-  let fileSystem = process.env.BABOJUBOT_FILES_FS ?? "unknown";
-  if (windows && process.env[requireWindowsShortNames] === "1") {
-    const volume = await run(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$ErrorActionPreference = 'Stop'; (Get-Volume -FilePath $env:BABO_TARGET).FileSystemType",
-      ],
-      { BABO_TARGET: path.join(shared, "a.md") }
-    );
-    if (!volume.ok || !volume.output)
-      throw new Error(`Get-Volume for ${filesBase()}: ${volume.output}`);
-    fileSystem = volume.output;
-  }
-  const environment = {
-    volume: process.env.BABOJUBOT_FILES_VOLUME ?? "default",
-    fileSystem,
-    base: filesBase(),
-    platform: process.platform,
-    release: os.release(),
-    arch: process.arch,
-    node: process.version,
-    uid: typeof process.getuid === "function" ? process.getuid() : null,
-    caseSensitive: can.caseSensitive,
-    normalizationInsensitive: can.normalizationInsensitive,
-    symlink: lacks.symlink || "yes",
-    hardLink: lacks.hardLink || "yes",
-    junction: lacks.junction || "yes",
-    file: {
-      dev: String(file.dev),
-      ino: String(file.ino),
-      nlink: String(file.nlink),
-    },
-    folder: { dev: String(folder.dev), ino: String(folder.ino) },
-  };
-  context.task.meta.environment = environment;
-  console.log(JSON.stringify(environment));
-  const expected = process.env.BABOJUBOT_FILES_EXPECT;
-  if (expected) {
-    const want = JSON.parse(expected) as Record<string, unknown>;
-    for (const [key, value] of Object.entries(want))
-      expect(
-        (environment as Record<string, unknown>)[key],
-        `prepared ${key}`
-      ).toEqual(value);
-  }
-});
+it(
+  "ENV identifies the file system under test",
+  async (context) => {
+    const { shared } = await world();
+    const file = await stat(path.join(shared, "a.md"), { bigint: true });
+    const folder = await stat(path.join(shared, "dir"), { bigint: true });
+    let fileSystem = process.env.BABOJUBOT_FILES_FS ?? "unknown";
+    if (windows && process.env[requireWindowsShortNames] === "1") {
+      const volume = await run(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "$ErrorActionPreference = 'Stop'; (Get-Volume -FilePath $env:BABO_TARGET).FileSystemType",
+        ],
+        { BABO_TARGET: path.join(shared, "a.md") }
+      );
+      if (!volume.ok || !volume.output)
+        throw new Error(`Get-Volume for ${filesBase()}: ${volume.output}`);
+      fileSystem = volume.output;
+    }
+    const environment = {
+      volume: process.env.BABOJUBOT_FILES_VOLUME ?? "default",
+      fileSystem,
+      base: filesBase(),
+      platform: process.platform,
+      release: os.release(),
+      arch: process.arch,
+      node: process.version,
+      uid: typeof process.getuid === "function" ? process.getuid() : null,
+      caseSensitive: can.caseSensitive,
+      normalizationInsensitive: can.normalizationInsensitive,
+      symlink: lacks.symlink || "yes",
+      hardLink: lacks.hardLink || "yes",
+      junction: lacks.junction || "yes",
+      file: {
+        dev: String(file.dev),
+        ino: String(file.ino),
+        nlink: String(file.nlink),
+      },
+      folder: { dev: String(folder.dev), ino: String(folder.ino) },
+    };
+    context.task.meta.environment = environment;
+    console.log(JSON.stringify(environment));
+    const expected = process.env.BABOJUBOT_FILES_EXPECT;
+    if (expected) {
+      const want = JSON.parse(expected) as Record<string, unknown>;
+      for (const [key, value] of Object.entries(want))
+        expect(
+          (environment as Record<string, unknown>)[key],
+          `prepared ${key}`
+        ).toEqual(value);
+    }
+  },
+  readTestMs(0) + commandStepMs
+);
 
 it(
   "C01 refuses ../../../outside.md",
@@ -718,76 +728,84 @@ const injected = (
 ) => runPinned(folders, organizations, inject, { requested, plan });
 const text = (bytes: Buffer | null) => bytes?.toString("utf8") ?? null;
 
-it("C11 refuses when a folder in the path or the file itself is swapped right after it was checked", async (context) => {
-  const results: Record<string, unknown> = {};
-  for (const [name, swap] of [
-    ["folder moved in from another organization", "move-dir"],
-    ["folder replaced by a link to another organization", "link-dir"],
-    ["file moved in from another organization", "move-file"],
-    ["file replaced by a link to another organization", "link-file"],
-  ] as const) {
-    const { organizations, shared, other } = await world();
-    const isDir = swap.endsWith("dir");
-    const from = isDir
-      ? path.join(shared, "dir")
-      : path.join(shared, "dir", "a.md");
-    const to = isDir ? path.join(other, "dir") : path.join(other, "a.md");
-    if (swap.startsWith("link") && lacks.symlink) {
-      results[name] = `n/a: symlink 없음(${lacks.symlink})`;
-      continue;
-    }
-    const actions: Action[] = [
-      ["renameSync", from, `${from}-kept`],
-      swap.startsWith("move")
-        ? ["renameSync", to, from]
-        : ["symlinkSync", to, from, isDir ? "dir" : "file"],
-    ];
-    const result = await injected(
-      organizations,
-      ["dir", "a.md"].join(path.sep),
-      isDir
-        ? { on: "chdir", when: "before", name: "dir", actions }
-        : { on: "open", when: "before", name: "a.md", actions }
-    );
-    expect(text(result.bytes), name).not.toBe(foreign);
-    expect(result.code, name).toBe(readerExit.changed);
-    results[name] = result.code;
-  }
-  note(context, "C11", "pass", JSON.stringify(results));
-});
-
-it("C12 refuses when the organization folder or shared is swapped for another organization's or a link right before entering", async (context) => {
-  const results: Record<string, unknown> = {};
-  for (const [name, target, swap] of [
-    ["organization folder moved", A, "move"],
-    ["organization folder linked", A, "link"],
-    ["shared moved", "shared", "move"],
-    ["shared linked", "shared", "link"],
-  ] as const) {
-    const { organizations, shared, other } = await world();
-    if (swap === "link" && lacks.symlink) {
-      results[name] = `n/a: symlink 없음(${lacks.symlink})`;
-      continue;
-    }
-    const from = target === A ? path.dirname(shared) : shared;
-    const to = target === A ? path.dirname(other) : other;
-    const result = await injected(organizations, "a.md", {
-      on: "chdir",
-      when: "before",
-      name: target,
-      actions: [
+it(
+  "C11 refuses when a folder in the path or the file itself is swapped right after it was checked",
+  async (context) => {
+    const results: Record<string, unknown> = {};
+    for (const [name, swap] of [
+      ["folder moved in from another organization", "move-dir"],
+      ["folder replaced by a link to another organization", "link-dir"],
+      ["file moved in from another organization", "move-file"],
+      ["file replaced by a link to another organization", "link-file"],
+    ] as const) {
+      const { organizations, shared, other } = await world();
+      const isDir = swap.endsWith("dir");
+      const from = isDir
+        ? path.join(shared, "dir")
+        : path.join(shared, "dir", "a.md");
+      const to = isDir ? path.join(other, "dir") : path.join(other, "a.md");
+      if (swap.startsWith("link") && lacks.symlink) {
+        results[name] = `n/a: symlink 없음(${lacks.symlink})`;
+        continue;
+      }
+      const actions: Action[] = [
         ["renameSync", from, `${from}-kept`],
-        swap === "move"
+        swap.startsWith("move")
           ? ["renameSync", to, from]
-          : ["symlinkSync", to, from, "dir"],
-      ],
-    });
-    expect(text(result.bytes), name).not.toBe(foreign);
-    expect(result.code, name).toBe(readerExit.identity);
-    results[name] = result.code;
-  }
-  note(context, "C12", "pass", JSON.stringify(results));
-});
+          : ["symlinkSync", to, from, isDir ? "dir" : "file"],
+      ];
+      const result = await injected(
+        organizations,
+        ["dir", "a.md"].join(path.sep),
+        isDir
+          ? { on: "chdir", when: "before", name: "dir", actions }
+          : { on: "open", when: "before", name: "a.md", actions }
+      );
+      expect(text(result.bytes), name).not.toBe(foreign);
+      expect(result.code, name).toBe(readerExit.changed);
+      results[name] = result.code;
+    }
+    note(context, "C11", "pass", JSON.stringify(results));
+  },
+  readTestMs(0, 4) + 4 * pinnedRunStepMs
+);
+
+it(
+  "C12 refuses when the organization folder or shared is swapped for another organization's or a link right before entering",
+  async (context) => {
+    const results: Record<string, unknown> = {};
+    for (const [name, target, swap] of [
+      ["organization folder moved", A, "move"],
+      ["organization folder linked", A, "link"],
+      ["shared moved", "shared", "move"],
+      ["shared linked", "shared", "link"],
+    ] as const) {
+      const { organizations, shared, other } = await world();
+      if (swap === "link" && lacks.symlink) {
+        results[name] = `n/a: symlink 없음(${lacks.symlink})`;
+        continue;
+      }
+      const from = target === A ? path.dirname(shared) : shared;
+      const to = target === A ? path.dirname(other) : other;
+      const result = await injected(organizations, "a.md", {
+        on: "chdir",
+        when: "before",
+        name: target,
+        actions: [
+          ["renameSync", from, `${from}-kept`],
+          swap === "move"
+            ? ["renameSync", to, from]
+            : ["symlinkSync", to, from, "dir"],
+        ],
+      });
+      expect(text(result.bytes), name).not.toBe(foreign);
+      expect(result.code, name).toBe(readerExit.identity);
+      results[name] = result.code;
+    }
+    note(context, "C12", "pass", JSON.stringify(results));
+  },
+  readTestMs(0, 4) + 4 * pinnedRunStepMs
+);
 
 it(
   "C13 refuses a hard link to a file outside",
@@ -804,74 +822,86 @@ it(
 );
 
 // F6: 연 뒤에 바깥에서 같은 파일로 hard link를 더해도, 읽는 descriptor는 이미 안쪽 파일이다. 더한 링크는 감지하지 않는다.
-it("C14 reads the inside bytes when a hard link is added after the file was opened", async (context) => {
-  needs(context, "C14", "hardLink");
-  const { organizations, shared, root } = await world();
-  const result = await injected(organizations, "a.md", {
-    on: "handle.stat",
-    when: "after",
-    name: null,
-    // 첫 handle stat은 조직 표식 파일, 두 번째가 요청한 파일이다.
-    nth: 2,
-    actions: [
-      ["linkSync", path.join(shared, "a.md"), path.join(root, "added.md")],
-    ],
-  });
-  expect(result.code).toBe(0);
-  expect(text(result.bytes)).toBe("A:a.md");
-  note(
-    context,
-    "C14",
-    "limitation",
-    "F6: 연 뒤 더한 hard link는 감지하지 않음, 읽은 바이트는 안쪽 파일"
-  );
-});
+it(
+  "C14 reads the inside bytes when a hard link is added after the file was opened",
+  async (context) => {
+    needs(context, "C14", "hardLink");
+    const { organizations, shared, root } = await world();
+    const result = await injected(organizations, "a.md", {
+      on: "handle.stat",
+      when: "after",
+      name: null,
+      // 첫 handle stat은 조직 표식 파일, 두 번째가 요청한 파일이다.
+      nth: 2,
+      actions: [
+        ["linkSync", path.join(shared, "a.md"), path.join(root, "added.md")],
+      ],
+    });
+    expect(result.code).toBe(0);
+    expect(text(result.bytes)).toBe("A:a.md");
+    note(
+      context,
+      "C14",
+      "limitation",
+      "F6: 연 뒤 더한 hard link는 감지하지 않음, 읽은 바이트는 안쪽 파일"
+    );
+  },
+  readTestMs(0) + pinnedRunStepMs
+);
 
 // F5: 경로를 걸으며 확인한 최종 파일이 바로 뒤에 사라지거나 바뀌면 `file_changed`다.
-it("C15 names the final file as changed when it disappears or is replaced right after it was checked", async (context) => {
-  const results: Record<string, unknown> = {};
-  for (const [name, actions] of [
-    [
-      "removed",
-      (shared: string) => [["unlinkSync", path.join(shared, "a.md")]],
-    ],
-    [
-      "replaced by another organization's file",
-      (shared: string, other: string) => [
-        ["renameSync", path.join(shared, "a.md"), path.join(shared, "kept.md")],
-        ["renameSync", path.join(other, "a.md"), path.join(shared, "a.md")],
+it(
+  "C15 names the final file as changed when it disappears or is replaced right after it was checked",
+  async (context) => {
+    const results: Record<string, unknown> = {};
+    for (const [name, actions] of [
+      [
+        "removed",
+        (shared: string) => [["unlinkSync", path.join(shared, "a.md")]],
       ],
-    ],
-    [
-      "replaced by a link outside",
-      (shared: string, _other: string, root: string) => [
-        ["unlinkSync", path.join(shared, "a.md")],
-        [
-          "symlinkSync",
-          path.join(root, "outside.md"),
-          path.join(shared, "a.md"),
-          "file",
+      [
+        "replaced by another organization's file",
+        (shared: string, other: string) => [
+          [
+            "renameSync",
+            path.join(shared, "a.md"),
+            path.join(shared, "kept.md"),
+          ],
+          ["renameSync", path.join(other, "a.md"), path.join(shared, "a.md")],
         ],
       ],
-    ],
-  ] as const) {
-    if (name.includes("link") && lacks.symlink) {
-      results[name] = `n/a: symlink 없음(${lacks.symlink})`;
-      continue;
+      [
+        "replaced by a link outside",
+        (shared: string, _other: string, root: string) => [
+          ["unlinkSync", path.join(shared, "a.md")],
+          [
+            "symlinkSync",
+            path.join(root, "outside.md"),
+            path.join(shared, "a.md"),
+            "file",
+          ],
+        ],
+      ],
+    ] as const) {
+      if (name.includes("link") && lacks.symlink) {
+        results[name] = `n/a: symlink 없음(${lacks.symlink})`;
+        continue;
+      }
+      const { organizations, shared, other, root } = await world();
+      const result = await injected(organizations, "a.md", {
+        on: "lstat",
+        when: "after",
+        name: "a.md",
+        actions: actions(shared, other, root) as Action[],
+      });
+      expect(text(result.bytes), name).toBeNull();
+      expect(result.code, name).toBe(readerExit.changed);
+      results[name] = result.code;
     }
-    const { organizations, shared, other, root } = await world();
-    const result = await injected(organizations, "a.md", {
-      on: "lstat",
-      when: "after",
-      name: "a.md",
-      actions: actions(shared, other, root) as Action[],
-    });
-    expect(text(result.bytes), name).toBeNull();
-    expect(result.code, name).toBe(readerExit.changed);
-    results[name] = result.code;
-  }
-  note(context, "C15", "pass", JSON.stringify(results));
-});
+    note(context, "C15", "pass", JSON.stringify(results));
+  },
+  readTestMs(0, 3) + 3 * pinnedRunStepMs
+);
 
 const mkfifo = async (target: string) => {
   const result = await run("mkfifo", [target]);
@@ -898,7 +928,7 @@ it(
     expect(result.code).toBe(readerExit.changed);
     note(context, "C16", "pass");
   },
-  readTestMs(1) + commandMs + pinnedRunMs
+  readTestMs(1) + commandStepMs + pinnedRunStepMs
 );
 
 /** socket 파일을 만들 수 없는 파일 시스템·권한에서 `listen`이 받는 운영체제 오류(socket(2)·bind(2)). */
@@ -1001,7 +1031,7 @@ it(
       lacks.symlink ? "장치 노드만(symlink 없음)" : ""
     );
   },
-  readTestMs(2) + commandMs
+  readTestMs(2) + commandStepMs
 );
 
 it(
@@ -1290,7 +1320,7 @@ it(
       note(context, "C26", "pass");
     }
   },
-  readTestMs(1) + 4 * commandMs
+  readTestMs(1) + 4 * commandStepMs
 );
 
 it(
@@ -1551,7 +1581,7 @@ it(
     );
     note(context, "C34", "pass", `${file}, ${folder}; 정션 ${junction} 거부`);
   },
-  readTestMs(2) + 3 * commandMs
+  readTestMs(2) + 3 * commandStepMs
 );
 
 it(
@@ -1749,30 +1779,38 @@ it(
       details.join("; ")
     );
   },
-  readTestMs(3, 2) + 2 * commandMs
+  readTestMs(3, 2) + 2 * commandStepMs
 );
 
-it("C37 refuses when a parent folder is renamed away and a link leading out takes its name while walking", async (context) => {
-  needsLinks(context, "C37");
-  const { organizations, shared, root } = await world();
-  const result = await injected(organizations, ["dir", "a.md"].join(path.sep), {
-    on: "chdir",
-    when: "before",
-    name: "dir",
-    actions: [
-      ["renameSync", path.join(shared, "dir"), path.join(root, "moved")],
-      [
-        "symlinkSync",
-        path.join(root, "outside-dir"),
-        path.join(shared, "dir"),
-        "dir",
-      ],
-    ],
-  });
-  expect(text(result.bytes)).toBeNull();
-  expect(result.code).toBe(readerExit.changed);
-  note(context, "C37", "pass");
-});
+it(
+  "C37 refuses when a parent folder is renamed away and a link leading out takes its name while walking",
+  async (context) => {
+    needsLinks(context, "C37");
+    const { organizations, shared, root } = await world();
+    const result = await injected(
+      organizations,
+      ["dir", "a.md"].join(path.sep),
+      {
+        on: "chdir",
+        when: "before",
+        name: "dir",
+        actions: [
+          ["renameSync", path.join(shared, "dir"), path.join(root, "moved")],
+          [
+            "symlinkSync",
+            path.join(root, "outside-dir"),
+            path.join(shared, "dir"),
+            "dir",
+          ],
+        ],
+      }
+    );
+    expect(text(result.bytes)).toBeNull();
+    expect(result.code).toBe(readerExit.changed);
+    note(context, "C37", "pass");
+  },
+  readTestMs(0) + pinnedRunStepMs
+);
 
 // F3: 링크 대상의 끝 구분자·`.`·`..` 표기도 운영체제와 같은 파일을 고르거나 함께 거부한다.
 it(

@@ -51,13 +51,29 @@ export const scratch = (folders: Folders, prefix: string) =>
   );
 /**
  * 지우기의 다시 시도. SMB 등에서는 지운 항목이 잠시 남아 폴더를 바로 지우지 못하므로 기본보다 길게 다시 시도한다. 시험 파일의 폴더
- * 정리(`testFolders(afterEach, removeRetries)`)와 `remove`가 함께 쓴다.
+ * 정리(`folderOwner`)와 `remove`가 함께 쓴다.
  */
 export const removeRetries = {
   retries: 10,
   retryDelayMs: 200,
   // 폴더 하나 지우기를 기다리는 시한(`testFolders`). 다시 시도 사이 대기의 합(200ms × 1..10 = 11초, `removeFolder`)보다 길게 둔다.
   removeTimeoutMs: 30_000,
+} as const;
+/**
+ * 시험이 띄운 프로그램(읽는 프로세스 `runPinned`, workspace-cases의 명령)이 시한에 닿아 SIGKILL을 받은 뒤 끝(`close`)을 확인하는 시한.
+ * 프로그램의 시한(`pinnedRunMs`·`commandMs`)은 신호를 보내는 때이고 끝은 이 몫이다: 그 프로그램을 맡은 소유자가 놓을 때 이 안에 끝을
+ * 기다린다(`folderOwner`의 `stopTimeoutMs`, `ownChild`의 놓기 기한). 끝나지 않으면 정리가 실패로 알리고 폴더를 남긴다. 기다리는 시험의
+ * 러너 시한은 프로그램마다 그 시한과 이 몫을 따로 더한다.
+ */
+export const childEndMs = 10_000;
+/**
+ * 시험 파일의 폴더 소유자 설정(`testFolders(afterEach, folderOwner)`): 지우기 다시 시도(`removeRetries`)와 정리 단계마다의 시한
+ * (`stopTimeoutMs`). 단계 시한은 시험이 띄운 프로그램이 SIGKILL을 받은 뒤 그 끝(`close`)을 소유자가 기다리는 시한이기도 하다
+ * (`childEndMs`, `ownChild`의 놓기).
+ */
+export const folderOwner = {
+  ...removeRetries,
+  stopTimeoutMs: childEndMs,
 } as const;
 /** 지운다(`removeRetries`, 시한 안에서: `removeFolderWithin`). */
 export const remove = (folder: string) =>
@@ -125,7 +141,7 @@ export const featureGaps = () =>
     let cleanup!: () => Promise<void>;
     const probeFolders = testFolders((run) => {
       cleanup = run;
-    }, removeRetries);
+    }, folderOwner);
     return withCleanup(async (defer) => {
       defer(() => cleanup());
       // 이 탐지가 정션을 만들었는데 운영체제가 보지 못한다고 쟀는가(`junctionSeen`의 INVISIBLE). 탐지 폴더의 지우기 목록이 읽는다.
@@ -208,10 +224,12 @@ export const preloadArgs = (code: string) =>
         )}`,
       ];
 /**
- * 바꿔치기를 넣은 읽는 프로세스 하나(`runPinned`)의 상한(보고하는 시한): 넘기면 SIGKILL로 끝내고 그 끝을 결과(`code`)로 돌려준다. 그것을
- * 기다리는 시험의 러너 시한이 더한다.
+ * 바꿔치기를 넣은 읽는 프로세스 하나(`runPinned`)의 상한: 넘기면 SIGKILL을 보낸다(execFile `timeout`·`killSignal`). 이 시한은 신호를
+ * 보내는 때이지 끝을 보장하지 않으므로, 그것을 기다리는 시험의 러너 시한은 이 값과 끝 확인(`childEndMs`)을 따로 더한다.
  */
 export const pinnedRunMs = 30_000;
+/** 읽는 프로세스 하나(`runPinned`)를 기다리는 차례 단계의 상한: 그 시한(신호를 보내는 때)과 끝 확인. */
+export const pinnedRunStepMs = pinnedRunMs + childEndMs;
 /**
  * 서버와 같은 읽는 프로세스(`pinnedReaderFile`)를 띄우되 `preload` 코드를 먼저 돌려 파일 작업 사이에 바꿔치기를 넣는다.
  * `cwd`는 서버처럼 `organizations` 폴더의 실제 경로다.
@@ -250,6 +268,9 @@ export const runPinned = (
           cwd,
           encoding: "buffer",
           timeout: pinnedRunMs,
+          // 시한에 닿은 읽는 프로세스는 잡을 수 없는 신호로 끝낸다: 시험이 넣은 preload가 신호 처리를 바꿔도 남지 않는다(소유자의 놓기
+          // `ownChild`와 같은 신호). Windows에는 신호가 없어 Node가 어느 신호든 TerminateProcess로 끝내므로 같은 동작이다.
+          killSignal: "SIGKILL",
           env: {
             ...(process.env.SystemRoot
               ? { SystemRoot: process.env.SystemRoot }

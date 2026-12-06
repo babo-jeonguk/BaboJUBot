@@ -10,7 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { keepAppending } from "./appending-writer.ts";
-import { featureGaps, filesBase, removeRetries } from "./files-volume.ts";
+import { featureGaps, filesBase, folderOwner } from "./files-volume.ts";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceIdentityError, Workspaces } from "../src/workspace.ts";
@@ -60,7 +60,7 @@ const stoppedBySignal = () => ({
 
 // 진행 중인 덧붙이기와 읽기(`acquire`)가 모두 끝난 것을 확인한 뒤에만 폴더를 지운다. 확인하지 못하면 폴더를 남기고 그 실패를 알린다.
 // 정리 실패는 hook 오류로 따로 보고되어 시험의 단언 실패를 가리지 않는다.
-const folders = testFolders(afterEach, removeRetries);
+const folders = testFolders(afterEach, folderOwner);
 
 // 링크를 만들 수 없는 파일 시스템(FAT32)에서는 링크가 필요한 시험을 건너뛴다. 그 볼륨의 링크 없는 경계 사례는
 // workspace-cases.test.ts가 같은 볼륨에서 돌고, 링크 사례는 적용 불가로 결과표에 남는다.
