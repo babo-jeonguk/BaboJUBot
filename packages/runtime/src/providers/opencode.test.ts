@@ -1,3 +1,6 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -607,11 +610,19 @@ describe("the model list while OpenCode activates (#305)", () => {
     before?: Body;
     after?: Body[];
     pluginBody?: Body;
+    activating?: "plugin" | "model";
     then?: {
       on: "plugin" | "model";
       answer: "hold" | "endless";
       notify: string;
     };
+  };
+  /** 활성화가 끝난 plugin 목록의 항목(OpenCode `Plugin.Info`: 필수 `source`·`features`·`state`). */
+  const activePlugin = {
+    id: "opencode.config.provider",
+    source: { type: "builtin" },
+    state: { status: "active" },
+    features: { server: true },
   };
   const free = {
     id: "synthetic-free",
@@ -749,6 +760,26 @@ describe("the model list while OpenCode activates (#305)", () => {
       "a plugin list whose data is not a list",
       { pluginBody: { data: "active" }, after: [list(free)] },
     ],
+    // 목록의 항목이 하나라도 `Plugin.Info`의 모양이 아니면 활성화가 끝난 목록으로 세지 않는다(#318 외부 리뷰 1회차 SPEC-1).
+    [
+      "a plugin list with an item that is not an object",
+      { pluginBody: list(null), after: [list(free)] },
+    ],
+    [
+      "a plugin list with an empty item",
+      { pluginBody: list({}), after: [list(free)] },
+    ],
+    [
+      "a plugin list of names",
+      { pluginBody: list("opencode.config.provider"), after: [list(free)] },
+    ],
+    [
+      "a plugin list with one broken item among active ones",
+      {
+        pluginBody: list(activePlugin, { id: "broken" }),
+        after: [list(free)],
+      },
+    ],
   ] as [string, Scene][])(
     "refuses %s with its own reason and does not ask again",
     async (_name, scene) => {
@@ -764,12 +795,23 @@ describe("the model list while OpenCode activates (#305)", () => {
   );
 
   it.each([
-    ["a model list whose data is not a list", { data: {} }],
-    ["a model without its provider", list({ id: "nameless" })],
-  ])(
+    ["a model list whose data is not a list", { after: [{ data: {} }] }],
+    ["a model without its provider", { after: [list({ id: "nameless" })] }],
+    [
+      "a plugin list with an empty item",
+      { pluginBody: list({}), after: [list(free)] },
+    ],
+    [
+      "a plugin list with one broken item among active ones",
+      {
+        pluginBody: list(activePlugin, { source: { type: "builtin" } }),
+        after: [list(free)],
+      },
+    ],
+  ] as [string, Scene][])(
     "does not list or call ready %s",
     async (_name, body) => {
-      const scene = { plugins: 0, after: [body] };
+      const scene = { plugins: 0, ...body };
       const listed = await connect(scene);
       // 읽을 수 없는 답이라서 거절해야 한다. 서버 시작 실패 같은 다른 실패는 이 시험의 통과가 아니다.
       await expect(
@@ -873,6 +915,73 @@ describe("the model list while OpenCode activates (#305)", () => {
       });
     },
     runnerMs([waitMs, waitMs, waitMs])
+  );
+
+  // "준비 중"(503) 답 뒤에 다시 물은 요청은 답 본문을 다 읽을 때까지 활성화 시한에 묶인다. 200 머리만 오고 본문이 끝나지 않아도
+  // 요청 상한이 아니라 활성화 시한에 끝난다(#318 외부 리뷰 1회차 SPEC-2). 시한과 요청 상한이 같은 길이라, 503 쉼 뒤에 건 요청
+  // 상한보다 시한이 먼저 온다.
+  it.each([
+    ["the plugin list", "plugin"],
+    ["the model list", "model"],
+  ] as const)(
+    "ends at the activation deadline when %s says the plugins are activating and asking again gets a body that never ends",
+    async (_name, on) => {
+      const clock = pausingClock(activationPauseMs);
+      const notice = await notifying();
+      const t = await start(
+        {
+          plugins: 0,
+          activating: on,
+          after: [list(free)],
+          then: { on, answer: "endless", notify: notice.url },
+        },
+        { clock }
+      );
+      await clock.pause(1);
+      clock.advance(activationPauseMs);
+      await notice.arrived();
+      clock.advance(pluginActivationMs);
+      const result = await ended(t.running);
+      expect(result).toMatchObject({ stopReason: "failed", error: notReady });
+      expect(result.errorCode ?? null).toBeNull();
+    },
+    runnerMs([waitMs, waitMs, waitMs])
+  );
+
+  // 끝난 요청은 그 상한 타이머를 남기지 않는다(#318 외부 리뷰 1회차 STD-3). 실행이 시작된 뒤(진행 알림) 시계에 남은 타이머는 서버의
+  // 활성화 시한 하나다. 이벤트 흐름은 상한이 없다.
+  it(
+    "leaves no timer of a finished request on the clock while the run goes on",
+    async () => {
+      const clock = manualClock();
+      const t = await connect({ plugins: 0, after: [list(free)] }, clock);
+      const input = request();
+      input.wakeReasons = saying("실행 유지 연습")(
+        input.access,
+        input.identity
+      ).wakeReasons;
+      const began = Promise.withResolvers<void>();
+      const controller = new AbortController();
+      const running = awaitedLater(
+        t.provider.adapter.execute(input, {
+          signal: controller.signal,
+          emit: async (activity) => {
+            if (
+              isDeepStrictEqual(activity, {
+                type: "progress",
+                text: "프로바이더가 작업을 시작했습니다.",
+              })
+            )
+              began.resolve();
+          },
+        })
+      );
+      await within(began.promise, waitMs, "the run did not begin");
+      expect(clock.scheduled()).toEqual([pluginActivationMs]);
+      controller.abort();
+      expect(await ended(running)).toMatchObject({ stopReason: "cancelled" });
+    },
+    runnerMs([waitMs, waitMs])
   );
 
   // 앞 단계(연결의 로그인을 조직 서버로 옮기기)가 길어 활성화 시한이 첫 확인 전에 지나도, 첫 확인은 한 번 하고 준비됐으면 돈다.
@@ -1006,6 +1115,9 @@ describe("endings and answers the run cannot read (#305)", () => {
     20_000
   );
 
+  const unreadable =
+    "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.";
+
   it.each([
     ["is not an object", "not-an-object"],
     ["is another session", "another-session"],
@@ -1014,8 +1126,38 @@ describe("endings and answers the run cannot read (#305)", () => {
     async (_name, id) => {
       expect(await run([], { previousSession: id })).toMatchObject({
         stopReason: "failed",
-        error:
-          "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.",
+        error: unreadable,
+      });
+    },
+    20_000
+  );
+
+  // 세션 답은 만들기·이전 세션 조회·실행 뒤 다시 읽기가 같은 판독을 쓴다: 객체이고 id가 글자이며, 조회한 세션이면 그 id다. 실행
+  // 뒤 다시 읽은 답이 그 세션이 아니면 다른 세션의 누계로 사용량을 세지 않는다(#318 외부 리뷰 1회차 SPEC-3).
+  const shapes = [
+    ["without its data", "no-data"],
+    ["whose data is null", "null"],
+    ["whose data is a list", "list"],
+    ["whose session has no id", "no-id"],
+  ];
+  it.each([...shapes, ["that is another session", "another"]])(
+    "refuses the session read again after the run %s, without its usage",
+    async (_name, kind) => {
+      expect(await run(["--reread-answer", kind])).toMatchObject({
+        stopReason: "failed",
+        error: unreadable,
+        usage: null,
+      });
+    },
+    20_000
+  );
+
+  it.each(shapes)(
+    "refuses a new session answer %s",
+    async (_name, kind) => {
+      expect(await run(["--session-answer", kind])).toMatchObject({
+        stopReason: "failed",
+        error: unreadable,
       });
     },
     20_000
@@ -1075,5 +1217,77 @@ describe("endings and answers the run cannot read (#305)", () => {
       });
     },
     runnerMs([waitMs, waitMs])
+  );
+});
+
+// 시뮬레이터는 경로마다 이 연결이 쓰는 메서드만 받고, 다른 메서드는 405로 거절한다. 제품이 엉뚱한 메서드로 물으면 정상 답 대신 실패를
+// 받아 시험이 드러낸다(#318 외부 리뷰 1회차 STD-2, CODING_STANDARDS 「anti-pattern」 1: 기대한 요청을 확인하는 가짜).
+describe("the OpenCode simulator's request contract (#305)", () => {
+  const password = "synthetic-password";
+  /** 시뮬레이터를 띄워 주소를 받고, 메서드와 경로로 묻는 함수를 돌려준다(답은 상태 코드). 시험이 끝나면 정리가 끈다. */
+  async function simulator() {
+    const root = await folders.make("opencode-contract-");
+    const child = folders.ownChild(() =>
+      spawn(
+        process.execPath,
+        [path.resolve("test-fixtures/opencode-simulator.mjs")],
+        {
+          env: {
+            ...process.env,
+            OPENCODE_SERVER_PASSWORD: password,
+            XDG_DATA_HOME: root,
+          },
+          stdio: ["pipe", "pipe", "inherit"],
+        }
+      )
+    );
+    const [line] = (await within(
+      once(createInterface({ input: child.stdout }), "line"),
+      waitMs,
+      "the simulator did not print its address"
+    )) as [string];
+    const { url } = JSON.parse(line) as { url: string };
+    return async (method: string, route: string) => {
+      const response = await fetch(url + route, {
+        method,
+        headers: {
+          authorization:
+            "Basic " + Buffer.from("opencode:" + password).toString("base64"),
+        },
+      });
+      await response.body?.cancel();
+      return response.status;
+    };
+  }
+
+  it(
+    "refuses each route asked with a method the connection does not use",
+    async () => {
+      const ask = await simulator();
+      const wrong = [
+        ["POST", "/api/plugin"],
+        ["POST", "/api/model"],
+        ["POST", "/api/event"],
+        ["DELETE", "/api/credential"],
+        ["GET", "/api/session"],
+        ["POST", "/api/session/ses_x"],
+        ["GET", "/api/session/ses_x/model"],
+        ["GET", "/api/session/ses_x/prompt"],
+        ["GET", "/api/session/ses_x/interrupt"],
+        [
+          "POST",
+          "/api/experimental/session/ses_x/instructions/entries/babojubot",
+        ],
+      ];
+      const statuses: [string, number][] = [];
+      for (const [method, route] of wrong)
+        statuses.push([`${method} ${route}`, await ask(method!, route!)]);
+      expect(statuses).toEqual(
+        wrong.map(([method, route]) => [`${method} ${route}`, 405])
+      );
+      // 맞는 메서드는 받는다(모든 요청을 거절하는 가짜가 아니다).
+      expect(await ask("GET", "/api/plugin")).toBe(200);
+    },
+    runnerMs([waitMs])
   );
 });

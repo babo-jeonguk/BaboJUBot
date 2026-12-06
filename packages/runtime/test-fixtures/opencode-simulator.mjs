@@ -50,6 +50,13 @@ const activating = activatingFile
   ? JSON.parse(await readFile(activatingFile, "utf8"))
   : null;
 let busyAnswers = activating?.busy ?? 0;
+// OpenCode 2.2.6이 Location의 plugin 활성화를 5초 기다리고도 끝나지 않았을 때 Location 경로에 내는 503 본문
+// (server/src/location.ts `awaitPlugins`).
+const pluginsActivatingAnswer = {
+  _tag: "ServiceUnavailableError",
+  message: "Location plugins did not finish activating",
+  service: "plugin",
+};
 // 2.x의 `GET /api/plugin`(plugin.list). 실제 OpenCode는 첫 plugin 활성화 회차가 모든 로컬 plugin을 불러온 뒤에만 이 목록을 채운다
 // (v2.4.2 core/src/plugin.ts `inventory`). 활성화가 끝난 서버의 모양으로 내장 plugin 하나를 보인다.
 const activePlugins = {
@@ -68,6 +75,7 @@ const activePlugins = {
 // - `before`: 활성화가 끝나기 전(빈 plugin 답이 다 나가기 전)의 `/api/model` 답 본문. 없으면 `{ data: [] }`.
 // - `after`: 활성화가 끝난 뒤 `/api/model` 요청마다 차례로 줄 답 본문 목록. 마지막 답을 되풀이한다.
 //   답 본문이 `{ "raw": 문자열 }`이면 그 글자를 그대로 보낸다(JSON이 아닌 본문).
+// - `activating`: `"plugin" | "model"` — 그 경로의 첫 요청에 503 "plugin 활성화 중"(`pluginsActivatingAnswer`)으로 답한다.
 // - `then`: `{ on: "plugin" | "model", answer: "hold" | "endless", notify }` — 그 경로의 둘째 요청(다시 묻기)에 `hold`면 답하지 않고
 //   연결을 쥐고, `endless`면 200 머리와 본문 일부만 보내고 끝내지 않는다. 그렇게 한 뒤 `notify`로 POST를 한 번 보낸다.
 // 요청마다 `<파일>.asked`에 경로 이름(`plugin`·`model`)을 한 줄 남기고, 세션에 정한 모델을 `<파일>.model`에 남긴다.
@@ -99,6 +107,11 @@ async function heldAnswer(route, res) {
 async function catalogAnswer(route, res) {
   asked[route] += 1;
   await writeFile(catalogFile + ".asked", route + "\n", { flag: "a" });
+  if (catalog.activating === route && asked[route] === 1) {
+    res.writeHead(503, { "content-type": "application/json" });
+    res.end(JSON.stringify(pluginsActivatingAnswer));
+    return;
+  }
   if (await heldAnswer(route, res)) return;
   if (route === "plugin") {
     if (emptyPlugins > 0) {
@@ -129,6 +142,23 @@ const streamEnds = process.argv.includes("--stream-ends");
 const holdSession = optionValue("--hold-session");
 const dropSession = optionValue("--drop-session");
 const exitAfterPrompt = process.argv.includes("--exit-after-prompt");
+// --session-answer <모양>이면 세션 만들기 요청에, --reread-answer <모양>이면 실행이 끝난 뒤 그 세션을 다시 읽는 요청에 그 모양의 답을
+// 준다(#305): `no-data`(data 없음), `null`(data가 null), `list`(data가 세션 목록), `another`(다른 세션), `no-id`(id 없는 세션).
+const sessionAnswer = optionValue("--session-answer");
+const rereadAnswer = optionValue("--reread-answer");
+/**
+ * `kind` 모양의 세션 답.
+ * @param {string} kind
+ * @param {Record<string, unknown>} value
+ */
+function shapedSession(kind, value) {
+  if (kind === "no-data") return {};
+  if (kind === "null") return { data: null };
+  if (kind === "list") return { data: [value] };
+  if (kind === "another") return { data: { ...value, id: "ses_another" } };
+  if (kind === "no-id") return { data: { ...value, id: undefined } };
+  throw new Error(`synthetic: unknown session answer ${kind}`);
+}
 const failing = failFile ? JSON.parse(await readFile(failFile, "utf8")) : null;
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? "{}"),
   subscribers = new Set();
@@ -242,15 +272,7 @@ const server = http.createServer(async (req, res) => {
         if (busyAnswers > 0) {
           busyAnswers -= 1;
           res.writeHead(503, { "content-type": "application/json" });
-          res.end(
-            JSON.stringify(
-              activating.body ?? {
-                _tag: "ServiceUnavailableError",
-                message: "Location plugins did not finish activating",
-                service: "plugin",
-              }
-            )
-          );
+          res.end(JSON.stringify(activating.body ?? pluginsActivatingAnswer));
           return;
         }
         if (activating.then !== undefined) {
@@ -418,7 +440,11 @@ const server = http.createServer(async (req, res) => {
         tokens: usage?.before.tokens ?? zero,
         cost: usage ? usage.before.cost : 0,
       };
-      json({ data: session });
+      json(
+        sessionAnswer === null
+          ? { data: session }
+          : shapedSession(sessionAnswer, session)
+      );
       return;
     }
     const id = pathname.split("/")[3];
@@ -529,6 +555,11 @@ const server = http.createServer(async (req, res) => {
       if (catalog)
         await writeFile(catalogFile + ".model", JSON.stringify(model));
       res.writeHead(204).end();
+      return;
+    }
+    // 실행이 끝난 뒤 그 세션을 다시 읽는 요청(사용량 누계).
+    if (rereadAnswer !== null && req.method === "GET" && id === session.id) {
+      json(shapedSession(rereadAnswer, session));
       return;
     }
     json({ data: session });
