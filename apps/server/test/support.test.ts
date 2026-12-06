@@ -24,7 +24,6 @@ import {
   confirmPortRefuses,
   eventuallyMs,
   openEventStream,
-  ownedStep,
   pinnedReadMs,
   serveTest,
   serveTestMs,
@@ -62,82 +61,6 @@ function closingChannel(close: () => Promise<void>) {
   } satisfies NotificationChannel & { closes: number };
   return channel;
 }
-
-// 시험 서버 작업 하나(`ownedStep`)는 소유자가 상한 걸린 감싼 Promise가 아니라 실제 일을 얻는다. 그래서 상한이 먼저 끝난 뒤 그 일이
-// 실패하면 소유자의 정리가 원인과 함께 알린다. 감싼 것을 얻으면 그 실패가 아무에게도 닿지 않았다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
-it("owns the real work of a server step, so its failure after the limit reaches the cleanup", async () => {
-  const driven = drivenTestFolders();
-  const held = driven.gate();
-  const failure = new Error("the held step failed late");
-  await expect(
-    ownedStep(
-      driven,
-      "the held step",
-      async () => {
-        await held.wait(new AbortController().signal);
-        throw failure;
-      },
-      50
-    )
-  ).rejects.toThrow("the held step did not end within 50 ms");
-  held.open();
-  await expect(driven.cleanup()).rejects.toMatchObject({
-    message: "the held step failed",
-    cause: failure,
-  });
-});
-
-// 기대한 거절은 소유자의 획득에서만 받는다. 서버 작업(`ownedStep`)이 돌려준 것은 그 작업을 상한 안에서 기다린 결과라, 받으면 그
-// 기다림 자신의 거절(작업의 상한)이 갈 곳이 없다. 그래서 형이 막고 실행 중에도 거절하며, 작업의 거절은 정리가 알린다.
-it("takes an expected failure only from an acquisition, not from a server step's own wait", async () => {
-  const driven = drivenTestFolders();
-  const failure = new Error("the step was refused");
-  const step = ownedStep(driven, "the refused step", () =>
-    Promise.reject(failure)
-  );
-  await expect(
-    // @ts-expect-error -- 서버 작업이 돌려준 기다림은 획득이 아니다.
-    driven.rejection(step, eventuallyMs, "the step was not refused")
-  ).rejects.toThrow(
-    "the step was not refused: the awaited promise is not an acquisition of these test folders"
-  );
-  await expect(step).rejects.toBe(failure);
-  await expect(driven.cleanup()).rejects.toMatchObject({
-    message: "the refused step failed",
-    cause: failure,
-  });
-});
-
-// 서버 작업 여럿을 함께 기다리다 앞 작업의 거절로 본문이 나가도, 남은 작업이 제 상한 안에 거절한 원인은 정리가 알린다: 그 작업의
-// 기다림은 끝났지만 본문은 그 결과를 받지 않았다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
-it("reports the failure of a server step the body left when another step failed first", async () => {
-  const driven = drivenTestFolders();
-  const held = driven.gate();
-  const first = new Error("the first refusal");
-  const second = new Error("the second refusal");
-  await expect(
-    Promise.all([
-      ownedStep(driven, "the first step", () => Promise.reject(first)),
-      ownedStep(driven, "the second step", async () => {
-        await held.wait(new AbortController().signal);
-        throw second;
-      }),
-    ])
-  ).rejects.toBe(first);
-  held.open();
-  const cleaned = await driven.cleanup().then(
-    () => undefined,
-    (failure: unknown) => failure
-  );
-  expect(cleaned).toBeInstanceOf(AggregateError);
-  expect((cleaned as AggregateError).errors).toEqual([
-    expect.objectContaining({ message: "the first step failed", cause: first }),
-    expect.objectContaining({
-      message: "the second step failed",
-      cause: second,
-    }),
-  ]);
-});
 
 // 함께 기다리는 한 단계(`allOwned`)는 모두 끝난 뒤에 답한다: 실패가 여럿이면 먼저 난 하나가 아니라 모두 알리고, 모두 성공하면 받은 차례대로
 // 값을 돌려준다(#270 PR 5c-2 외부 리뷰 2회차 권고).

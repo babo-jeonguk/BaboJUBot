@@ -40,7 +40,11 @@ import {
   within,
   withinDeadline,
 } from "@babojubot/process/test-support";
-import { neverAborted, testFolders } from "@babojubot/process/testing";
+import {
+  neverAborted,
+  ownedStep,
+  testFolders,
+} from "@babojubot/process/testing";
 
 /**
  * 붙잡을 단계(#286). 놓기 전까지 그 단계는 끝나지 않는다. `stop`은 그 폴더(`target`, 그 시험의 dataDir)의 다음 `pg_ctl stop` 호출,
@@ -303,14 +307,20 @@ describe("embedded Postgres lifetime", () => {
         dataDir,
         persistent,
       });
-      const { rows } = await ownedAsk(
-        handle.url,
-        (client) =>
-          client.query<{ name: string; setting: string }>(
-            "select name, setting from pg_settings where name in ('fsync', 'synchronous_commit', 'full_page_writes') order by name"
+      const { rows } = await ownedStep(
+        owner,
+        "the ask for the settings",
+        () =>
+          askServer(
+            handle.url,
+            (client) =>
+              client.query<{ name: string; setting: string }>(
+                "select name, setting from pg_settings where name in ('fsync', 'synchronous_commit', 'full_page_writes') order by name"
+              ),
+            serverAskMs,
+            "Postgres did not tell its settings"
           ),
-        serverAskMs,
-        "Postgres did not tell its settings"
+        askEndMs(serverAskMs)
       );
       expect(rows).toEqual([
         { name: "fsync", setting },
@@ -339,16 +349,22 @@ describe("embedded Postgres lifetime", () => {
       // 연결을 받은 서버에게 번호를 묻는다. 그 서버가 도는 동안 신원을 함께 잡는다.
       const started = identified(
         reportedPid(
-          await ownedAsk(
-            handle.url,
-            async (client) => {
-              const { rows } = await client.query<{ pid: string }>(
-                "select split_part(pg_read_file('postmaster.pid'), E'\\n', 1) as pid"
-              );
-              return rows[0]!.pid;
-            },
-            serverAskMs,
-            "the server did not tell its pid"
+          await ownedStep(
+            owner,
+            "the ask for the server's pid",
+            () =>
+              askServer(
+                handle.url,
+                async (client) => {
+                  const { rows } = await client.query<{ pid: string }>(
+                    "select split_part(pg_read_file('postmaster.pid'), E'\\n', 1) as pid"
+                  );
+                  return rows[0]!.pid;
+                },
+                serverAskMs,
+                "the server did not tell its pid"
+              ),
+            askEndMs(serverAskMs)
           ),
           "the pid the server read from its lock file"
         )
@@ -1499,33 +1515,12 @@ async function askServer<T>(
   return asked;
 }
 
-/** `askServer` 하나가 스스로 끝나기까지의 상한: 묻기(`limitMs`)와 그 연결의 닫힘 확인(`limitMs`)이 차례로 돈다. */
-const askEndMs = (limitMs: number) => 2 * limitMs;
-
 /**
- * 시험 본문이 서버에 묻는다(`askServer`). 묻기는 연결·질의라는 실제 일이라, 소유자가 스스로 끝나는 획득으로 얻고 같은 상한(`askEndMs`)
- * 으로 기다린다: 상한을 넘겨도 정리가 그 끝(연결 닫힘 확인까지)을 확인한 뒤에만 폴더를 지운다. 소유자가 이미 닫힌 정리 안의 묻기
- * (`runningPostgresIn`)와 소유자가 얻은 일 안의 묻기는 `askServer`를 그대로 쓴다.
+ * `askServer` 하나가 스스로 끝나기까지의 상한: 묻기(`limitMs`)와 그 연결의 닫힘 확인(`limitMs`)이 차례로 돈다. 시험 본문의 묻기는
+ * 연결·질의라는 실제 일이라 소유자가 얻고 이 값으로 기다린다(`ownedStep`). 소유자가 이미 닫힌 정리 안의 묻기(`runningPostgresIn`)와
+ * 소유자가 얻은 일 안의 묻기는 `askServer`를 그대로 쓴다.
  */
-function ownedAsk<T>(
-  url: string,
-  ask: (client: pg.Client) => Promise<T>,
-  limitMs: number,
-  what: string
-) {
-  return owner.within(
-    owner.acquire(
-      () => askServer(url, ask, limitMs, what),
-      "ends by itself",
-      what,
-      {
-        startMs: askEndMs(limitMs),
-      }
-    ),
-    askEndMs(limitMs),
-    `${what}, and the ask did not end`
-  );
-}
+const askEndMs = (limitMs: number) => 2 * limitMs;
 
 /** 이미 잡았으면 그것, 아니면 그 폴더에 남은 것(`runningPostgresIn`). */
 async function postgresIn(dataDir: string, known: Postgres | undefined) {

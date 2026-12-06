@@ -3,6 +3,7 @@
 export {
   drivenTestFolders,
   neverAborted,
+  ownedStep,
   testFolders,
 } from "./test-folders.ts";
 export { ownedConnect } from "./test-connect.ts";

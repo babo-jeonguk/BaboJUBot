@@ -660,14 +660,19 @@ describe("isolated runs", () => {
       ]);
       // 사용자 API에는 인증 중계가 없다.
       expect(
-        await ownedStep(owner, "POST /api/relay/real/v1/messages", async () => {
-          const res = await fetch(
-            new URL("/api/relay/real/v1/messages", t.baseUrl),
-            { method: "POST" }
-          );
-          await res.body?.cancel();
-          return res.status;
-        })
+        await ownedStep(
+          owner,
+          "POST /api/relay/real/v1/messages",
+          async () => {
+            const res = await fetch(
+              new URL("/api/relay/real/v1/messages", t.baseUrl),
+              { method: "POST" }
+            );
+            await res.body?.cancel();
+            return res.status;
+          },
+          eventuallyMs
+        )
       ).toBe(404);
       expect((await runsOf(org.id))[0]!.status).toBe("completed");
 
@@ -771,7 +776,8 @@ describe("isolated runs", () => {
                     type: res.headers.get("content-type") ?? "",
                     body: await res.text(),
                   };
-                }
+                },
+                eventuallyMs
               )
             );
           return;

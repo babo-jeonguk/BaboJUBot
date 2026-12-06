@@ -20,6 +20,7 @@ import {
 } from "@babojubot/db/testing";
 import {
   drivenTestFolders,
+  ownedStep,
   type testFolders,
 } from "@babojubot/process/testing";
 import { vi } from "vitest";
@@ -307,27 +308,6 @@ const acquiredStep = <T>(
 ) => owner.acquire(work, "ends by itself", what, { startMs: ms });
 
 /**
- * 시험 본문이 시작하는 실제 일 하나(서버 작업 — 요청·`drain`·heartbeat 처리 등 — 이나 본문의 파일 작업 — 폴더 지우기·시도 폴더 준비 등)를
- * 소유자가 얻고, 그 자리에서 소유자의 상한(`ms`, 기본 러너의 한 단계 `eventuallyMs`) 안에서 기다린다. `ms`는 그 획득의 끝 확인 시한이자
- * 본문의 상한이라, 실제 일을 공용 `within`이나 `removeFolderWithin`으로 감싸지 않고 이것으로 얻는다. 넘기면 `<what> did not end`로 실패하고, 그 뒤의 일의 실패는 소유자의 정리가 원인과 함께 알린다. 일은
- * 같은 소유자가 먼저 얻은 서버보다 늦게 얻은 것이라, 정리는 서버를 끄기 전에 그 끝을 확인한다. 상한 걸린 감싼 Promise가 아니라 실제 일을
- * 얻는다: 감싼 것을 얻으면 상한 뒤에도 도는 실제 일의 실패가 아무에게도 닿지 않았다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2). 닫힌 소유자의
- * 동기 예외도 거절로 돌려준다.
- */
-export async function ownedStep<T>(
-  owner: Pick<ServerOwner, "acquire" | "within">,
-  what: string,
-  work: () => Promise<T>,
-  ms = eventuallyMs
-): Promise<T> {
-  return owner.within(
-    acquiredStep(owner, what, work, ms),
-    ms,
-    `${what} did not end`
-  );
-}
-
-/**
  * 시험 서버(`base`가 지금 주소를 준다: 다시 띄운 서버는 주소가 바뀐다)에 보내는 HTTP 요청. 일반 요청(`request`)은 소유한 서버 작업 하나다
  * (`ownedStep`, 상한 `eventuallyMs`). 붙잡는 요청(`send`, 시험이 gate로 일부러 끝나지 않게 둔 요청)은 실제 요청의 획득을 돌려주고, 부른
  * 쪽이 그 획득을 소유자의 `within`으로 기다린다. 파일마다 HTTP 몸과 시한을 따로 두지 않는다(같은 리뷰 STD-3-R2).
@@ -339,8 +319,11 @@ export function serverCalls(
   const label = (method: string, path: string) => `${method} ${path}`;
   return {
     request: ((...request) =>
-      ownedStep(owner, label(request[0], request[1]), () =>
-        answer(base(), ...request)
+      ownedStep(
+        owner,
+        label(request[0], request[1]),
+        () => answer(base(), ...request),
+        eventuallyMs
       )) satisfies TestServerClient["request"],
     send: (...request: Parameters<TestServerClient["request"]>) =>
       acquiredStep(
@@ -779,7 +762,7 @@ export function acquireServer(
       close = stop;
       // 작업은 소유한 서버 작업으로 내준다. 놓기의 진행 읽기(`progress`)는 기다림이 아니라 그대로 둔다.
       const step = (name: string, work: () => Promise<void>) =>
-        ownedStep(owner, `${what}: ${name}`, work);
+        ownedStep(owner, `${what}: ${name}`, work, eventuallyMs);
       const compactionTick = `${what}: compaction tick`;
       return {
         url: server.url,
@@ -797,7 +780,12 @@ export function acquireServer(
           ),
         tickHeartbeats: () => step("heartbeat tick", server.tickHeartbeats),
         tickCompactions: () =>
-          ownedStep(owner, compactionTick, server.tickCompactions),
+          ownedStep(
+            owner,
+            compactionTick,
+            server.tickCompactions,
+            eventuallyMs
+          ),
         startCompactionTick: () =>
           acquiredStep(
             owner,
@@ -1210,8 +1198,11 @@ export function fakeClock(
   vi.useFakeTimers(config);
 }
 
-/** 소유자 gate의 `wait`에 넘기는 멈추지 않는 신호(`@babojubot/process/testing`). 서버 시험은 이 지원 파일에서 함께 가져온다. */
-export { neverAborted } from "@babojubot/process/testing";
+/**
+ * 소유자 gate의 `wait`에 넘기는 멈추지 않는 신호와, 시험이 시작한 실제 일 하나를 소유자가 얻고 같은 값으로 기다리는 입구
+ * (`@babojubot/process/testing`). 서버 시험은 이 지원 파일에서 함께 가져온다. 서버 작업 하나의 상한은 러너의 한 단계 `eventuallyMs`다.
+ */
+export { neverAborted, ownedStep } from "@babojubot/process/testing";
 
 /** 가짜 시계의 타이머와 microtask가 다 돈 뒤 `promise`의 결과. */
 export type DrainedOutcome = "pending" | "resolved" | { rejected: unknown };

@@ -792,6 +792,28 @@ function drivenConfirmingWith(
 }
 
 /**
+ * 시험이 시작한 실제 일 하나(서버 요청·처리, 본문의 파일 작업, 연결·질의, 정리 도움의 멈추기 등)를 소유자가 스스로 끝나는 획득으로
+ * 얻고, 그 자리에서 같은 값(`ms`)의 소유자 상한으로 기다린다. `ms`는 그 획득의 끝 확인 시한(`startMs`)이자 본문의 상한이다. 넘기면
+ * `<what> did not end`로 실패하고, 그 뒤의 일의 실패는 소유자의 정리가 원인과 함께 알리며, 정리는 그 끝을 확인한 뒤에만 폴더를 지운다.
+ * 본문이 상한을 두고 기다리는 실제 일의 정해진 입구다(CODING_STANDARDS 「정리」): 공용 `within`·`removeFolderWithin`으로 감싸면 상한
+ * 뒤에도 도는 일의 끝을 소유자가 모른 채 상위 폴더를 지울 수 있었다(#270 PR 5c-2 외부 리뷰 3회차 STD-1-R3). 상한 걸린 감싼 Promise를
+ * 얻으면 상한 뒤에 난 일의 실패가 아무에게도 닿지 않았다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2). 닫힌 소유자의 동기 예외도 거절로
+ * 돌려준다. 기대한 거절은 이것이 돌려준 기다림이 아니라 획득을 `rejection`으로 받는다.
+ */
+export async function ownedStep<T>(
+  owner: Pick<ReturnType<typeof testFolders>, "acquire" | "within">,
+  what: string,
+  work: () => Promise<T>,
+  ms: number
+): Promise<T> {
+  return owner.within(
+    owner.acquire(work, "ends by itself", what, { startMs: ms }),
+    ms,
+    `${what} did not end`
+  );
+}
+
+/**
  * 받은 취소 신호가 없는 기다림(대역 콜백·DB 트랜잭션 안의 gate)과, 취소를 받고도 늦게 끝나야 성립하는 장면이 소유자 gate의 `wait`에
  * 넘기는 신호. 멈추지 않는다: 소유자 gate는 정리의 첫 동기 단계에서 열리므로 이 기다림도 본문이 어디서 실패하든 풀린다.
  */

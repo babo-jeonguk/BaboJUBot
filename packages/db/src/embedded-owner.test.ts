@@ -9,7 +9,7 @@ import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { callArming } from "@babojubot/process/call-arming";
 import { awaitedLater, folderMakeMs } from "@babojubot/process/test-cleanup";
 import { within, type Deadline } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { ownedStep, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ephemeralCluster, type EmbeddedOptions } from "./embedded.ts";
 import {
@@ -270,19 +270,15 @@ async function listenedStates(
 const statesEndMs = 2 * ownerAnswerMs;
 
 /**
- * 시험 본문이 주인 연결의 상태를 본다(`listenedStates`). 확인은 연결이라는 실제 일이라, 소유자가 스스로 끝나는 획득으로 얻고 같은
- * 상한(`statesEndMs`)으로 기다린다: 상한을 넘겨도 정리가 그 끝(연결 닫힘 확인까지)을 확인한 뒤에만 폴더를 지운다.
+ * 시험 본문이 주인 연결의 상태를 본다(`listenedStates`). 확인은 연결이라는 실제 일이라 소유자가 얻고 같은 상한(`statesEndMs`)으로
+ * 기다린다(`ownedStep`).
  */
 const ownedStates = () =>
-  owner.within(
-    owner.acquire(
-      () => listenedStates(),
-      "ends by itself",
-      "the owner connections being checked",
-      { startMs: statesEndMs }
-    ),
-    statesEndMs,
-    "the owner connections were not checked"
+  ownedStep(
+    owner,
+    "the check of the owner connections",
+    () => listenedStates(),
+    statesEndMs
   );
 
 /** 제품이 들었던 주인 연결이 모두 닫혔는지 판정한다(`listenedStates`). 하나라도 열려 있으면 끝을 확인하지 못한 것이다. */

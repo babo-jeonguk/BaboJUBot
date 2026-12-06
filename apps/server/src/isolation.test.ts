@@ -557,7 +557,8 @@ describe.each([
           );
           await res.text();
           return res.status;
-        }
+        },
+        eventuallyMs
       );
       expect(refused).toBe(503);
       await expect(gate.readiness(target)).resolves.toEqual({

@@ -98,8 +98,11 @@ describe("trackHandlers", () => {
     const url = await serve(app);
     for (const path of ["before", "after"])
       expect(
-        await ownedStep(owner, `GET /${path}`, async () =>
-          (await fetch(`${url}/${path}`)).json()
+        await ownedStep(
+          owner,
+          `GET /${path}`,
+          async () => (await fetch(`${url}/${path}`)).json(),
+          eventuallyMs
         )
       ).toEqual({ caught: path });
     await inFlight.idle();

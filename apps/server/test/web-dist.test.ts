@@ -3,6 +3,7 @@ import path from "node:path";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import {
+  eventuallyMs,
   ownedStep,
   serveTest,
   serverTestMs,
@@ -28,10 +29,15 @@ it(
     await writeFile(path.join(webDistDir, "index.html"), "<!doctype html>앱");
     const t = await serveTest(owner, { webDistDir });
     const page = (screen: string) =>
-      ownedStep(owner, `GET ${screen}`, async () => {
-        const res = await fetch(`${t.baseUrl}${screen}`);
-        return { status: res.status, text: await res.text() };
-      });
+      ownedStep(
+        owner,
+        `GET ${screen}`,
+        async () => {
+          const res = await fetch(`${t.baseUrl}${screen}`);
+          return { status: res.status, text: await res.text() };
+        },
+        eventuallyMs
+      );
 
     for (const screen of ["/", "/orgs/abc/dashboard"]) {
       const res = await page(screen);

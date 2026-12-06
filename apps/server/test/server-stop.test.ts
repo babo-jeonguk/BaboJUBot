@@ -349,8 +349,11 @@ describe("stopping the server", () => {
         eventuallyMs,
         "the Inbox request over the kept connection did not end"
       );
-      const second = await ownedStep(owner, "the answer while stopping", () =>
-        getOver(agent, t.baseUrl + "/api/health")
+      const second = await ownedStep(
+        owner,
+        "the answer while stopping",
+        () => getOver(agent, t.baseUrl + "/api/health"),
+        eventuallyMs
       );
       expect(second).toEqual({ connection: "close", reused: true });
       list.gate.open();
