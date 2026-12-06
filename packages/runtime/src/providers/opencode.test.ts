@@ -1,6 +1,4 @@
 import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -9,7 +7,8 @@ import { describe, it, expect, onTestFinished, vi } from "vitest";
 import type { Clock } from "@babojubot/process";
 import { ownedListener } from "@babojubot/process/test-cleanup";
 import { manualClock, within } from "@babojubot/process/test-support";
-import type { RunResult } from "@babojubot/contracts";
+import { orIfUnreadable, type RunResult } from "@babojubot/contracts";
+import { ownedStep, readyLine } from "@babojubot/process/testing";
 import {
   activationPauseMs,
   catalogPauseMs,
@@ -1295,13 +1294,18 @@ describe("endings and answers the run cannot read (#305)", () => {
 // 받아 시험이 드러낸다(#318 외부 리뷰 1회차 STD-2, CODING_STANDARDS 「anti-pattern」 1: 기대한 요청을 확인하는 가짜).
 describe("the OpenCode simulator's request contract (#305)", () => {
   const password = "synthetic-password";
-  /** 시뮬레이터를 띄워 주소를 받고, 메서드와 경로로 묻는 함수를 돌려준다(답은 상태 코드). 시험이 끝나면 정리가 끈다. */
-  async function simulator() {
+  /** 시뮬레이터 주소 줄(`{"url":…}`, 포트가 바뀐다). */
+  const addressLine = /^\{"url":/;
+  /**
+   * 시뮬레이터를 띄워 주소를 받고, 메서드와 경로로 묻는 함수를 돌려준다(답은 상태 코드). 주소 줄은 공용 준비 줄 기다림(`readyLine`)으로
+   * 받아, 주소 없이 출력이 끝나면 시한을 기다리지 않고 그 이유로 실패한다. 시험이 끝나면 정리가 끈다.
+   */
+  async function simulator(args: string[] = []) {
     const root = await folders.make("opencode-contract-");
     const child = folders.ownChild(() =>
       spawn(
         process.execPath,
-        [path.resolve("test-fixtures/opencode-simulator.mjs")],
+        [path.resolve("test-fixtures/opencode-simulator.mjs"), ...args],
         {
           env: {
             ...process.env,
@@ -1312,23 +1316,42 @@ describe("the OpenCode simulator's request contract (#305)", () => {
         }
       )
     );
-    const [line] = (await within(
-      once(createInterface({ input: child.stdout }), "line"),
-      waitMs,
-      "the simulator did not print its address"
-    )) as [string];
-    const { url } = JSON.parse(line) as { url: string };
-    return async (method: string, route: string) => {
-      const response = await fetch(url + route, {
-        method,
-        headers: {
-          authorization:
-            "Basic " + Buffer.from("opencode:" + password).toString("base64"),
+    const line = await readyLine(child, addressLine, waitMs);
+    const printed = orIfUnreadable(
+      () => JSON.parse(line) as unknown,
+      undefined
+    );
+    const url =
+      typeof printed === "object" && printed !== null && "url" in printed
+        ? printed.url
+        : undefined;
+    if (
+      typeof url !== "string" ||
+      orIfUnreadable(() => new URL(url).protocol, undefined) !== "http:"
+    )
+      throw new Error(
+        `the simulator printed an address line without an http address: ${line}`
+      );
+    // 요청 하나(fetch와 본문 버리기)는 파일 소유자가 얻는 실제 일이다. 상한(`waitMs`)을 넘기면 그 요청 이름으로 실패하고, 그 뒤의 일은
+    // 소유자의 정리가 끝을 확인한다(CODING_STANDARDS 「정리」, `ownedStep`).
+    return (method: string, route: string) =>
+      ownedStep(
+        folders,
+        `${method} ${route}`,
+        async () => {
+          const response = await fetch(url + route, {
+            method,
+            headers: {
+              authorization:
+                "Basic " +
+                Buffer.from("opencode:" + password).toString("base64"),
+            },
+          });
+          await response.body?.cancel();
+          return response.status;
         },
-      });
-      await response.body?.cancel();
-      return response.status;
-    };
+        waitMs
+      );
   }
 
   it(
@@ -1350,17 +1373,11 @@ describe("the OpenCode simulator's request contract (#305)", () => {
           "/api/experimental/session/ses_x/instructions/entries/babojubot",
         ],
       ];
-      // 요청 묶음은 함께 한 칸의 상한 안에서 기다린다. 마지막의 맞는 메서드는 받는다(모든 요청을 거절하는 가짜가 아니다).
-      const statuses = await within(
-        (async () => {
-          const answered: [string, number][] = [];
-          for (const [method, route] of [...wrong, ["GET", "/api/plugin"]])
-            answered.push([`${method} ${route}`, await ask(method!, route!)]);
-          return answered;
-        })(),
-        waitMs,
-        "the simulator did not answer every request"
-      );
+      // 요청은 차례로 하나씩, 저마다 상한(`waitMs`) 안에서 묻는다. 마지막의 맞는 메서드는 받는다(모든 요청을 거절하는 가짜가 아니다).
+      const asked = [...wrong, ["GET", "/api/plugin"]];
+      const statuses: [string, number][] = [];
+      for (const [method, route] of asked)
+        statuses.push([`${method} ${route}`, await ask(method!, route!)]);
       expect(statuses).toEqual([
         ...wrong.map(([method, route]): [string, number] => [
           `${method} ${route}`,
@@ -1369,6 +1386,17 @@ describe("the OpenCode simulator's request contract (#305)", () => {
         ["GET /api/plugin", 200],
       ]);
     },
-    runnerMs([waitMs, waitMs])
+    // 주소 받기 한 칸과 요청 11개(잘못된 메서드 10, 맞는 메서드 1)가 차례로 한 칸씩이다.
+    runnerMs([waitMs, ...Array<number>(11).fill(waitMs)])
+  );
+
+  it(
+    "fails at the end of the simulator's output when it ends without its address",
+    async () => {
+      await expect(simulator(["--exit-before-ready"])).rejects.toThrow(
+        `exited before printing ${String(addressLine)}`
+      );
+    },
+    runnerMs([waitMs])
   );
 });
