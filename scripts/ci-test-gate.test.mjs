@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { parse } from "yaml";
+import { isAlias, isSeq, parse, parseDocument } from "yaml";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
@@ -172,9 +172,27 @@ test("runs the macOS and Windows suites on their own systems", () => {
   assert.deepEqual(windows, workflow.jobs["test-macos"].steps);
 });
 
-// 실제 OpenCode CLI 시험은 판마다 독립 job이다(#305). 두 job은 받는 판(job의 OPENCODE_VERSION)만 다르고 단계·시한은 같아, 한 판에서만
-// 시험을 빼거나 건너뛸 수 없다. 판은 시험 입력이라 둘이 같으면 한 판만 검사하게 된다.
-test("runs the real OpenCode CLI suite once per version with the same steps", () => {
+// 실제 OpenCode CLI 시험은 판마다 독립 job이다(#305). 판마다 결과와 시험 수가 따로 판정되고 한 판이 실패해도 다른 판이 돈다. 단계
+// 정의는 test-opencode에 하나만 있고 다른 판의 job은 그 anchor의 alias를 쓴다: 단계를 복사해 두면 한쪽만 고쳐져 한 판에서만 시험이
+// 빠지거나 건너뛸 수 있다. 판은 job의 OPENCODE_VERSION(시험 입력)이고, 둘이 같으면 한 판만 검사하게 된다.
+test("runs the real OpenCode CLI suite once per version from one step definition", () => {
+  const document = parseDocument(
+    readFileSync(
+      new URL("../.github/workflows/scaffold.yml", import.meta.url),
+      "utf8"
+    )
+  );
+  const defined = document.getIn(["jobs", "test-opencode", "steps"], true);
+  const reused = document.getIn(
+    ["jobs", "test-opencode-newest", "steps"],
+    true
+  );
+  assert.ok(isSeq(defined), "test-opencode must define the steps");
+  assert.ok(defined.anchor, "test-opencode's steps need an anchor");
+  assert.ok(
+    isAlias(reused) && reused.source === defined.anchor,
+    "test-opencode-newest must reuse test-opencode's steps by alias"
+  );
   const oldest = workflow.jobs["test-opencode"];
   const newest = workflow.jobs["test-opencode-newest"];
   assert.equal(oldest.name, "tests / opencode");
@@ -189,7 +207,6 @@ test("runs the real OpenCode CLI suite once per version with the same steps", ()
   const { OPENCODE_VERSION: _newest, ...newestEnv } = newest.env;
   assert.deepEqual(newestEnv, oldestEnv);
   assert.equal(newest["timeout-minutes"], oldest["timeout-minutes"]);
-  assert.deepEqual(newest.steps, oldest.steps);
 });
 
 // Windows E2E는 두 job으로 나눠(Playwright shard) 동시에 돌고, 판정 job이 두 보고서를 합쳐 결과 수·예상 spec을 판정한다.

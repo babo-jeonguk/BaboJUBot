@@ -349,7 +349,8 @@ jobs:
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       OPENCODE_VERSION: "2.2.6"
-    steps:
+    # 단계 정의는 여기 하나다. 다른 판의 job은 YAML alias로 같은 단계를 쓴다(GitHub Actions는 anchor·alias를 받고 merge key `<<`는 받지 않는다).
+    steps: &opencode-steps
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.sha }}
@@ -397,56 +398,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 단계 시한의 합(설치 10 + 시험 19분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
+    # 단계는 test-opencode의 정의(alias)라 시한도 같은 셈이다: 단계 시한의 합(설치 10 + 시험 19분)과 준비·빌드·보고 단계 몫 5분.
     timeout-minutes: 34
-    # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
-    # OPENCODE_VERSION은 이 job이 받는 실제 CLI 판이다. 두 OpenCode job은 이 값만 다르고 단계는 같다(scripts/ci-test-gate.test.mjs).
+    # 보고서와 판정은 test-opencode와 같다. 다른 것은 받는 판(OPENCODE_VERSION)뿐이다(scripts/ci-test-gate.test.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       OPENCODE_VERSION: "2.4.2"
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ inputs.sha }}
-      - uses: actions/setup-node@v7.1.0
-        with:
-          node-version: "24"
-      - uses: pnpm/action-setup@v6.1.0
-        with:
-          cache: true
-      - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
-      - name: Build the supervisor
-        run: pnpm --filter @babojubot/process run build
-      # 실제 OpenCode CLI + 이 컴퓨터의 가짜 모델 검사(apps/server/test/opencode-real-cli.test.ts)용. 모델 호출·로그인은 없다.
-      # 공식 설치 스크립트와 npm은 1.x라 GitHub 릴리스 묶음을 받는다(docker/runner와 같은 방식). 판은 job의 OPENCODE_VERSION이다.
-      # 일시적인 오류(시간 초과·연결 거부·HTTP 408·429·5xx)만 두 번 더 받는다(curl --retry). 404 같은 오류는 바로 실패한다.
-      # 파일로 받아야 curl이 다시 받기 전에 받다 만 내용을 버린다. 시도마다 남는 경고와 마지막 오류가 로그에 남는다.
-      # 약 122MB 묶음이다. 초당 100KB 아래로 30초 멈춘 시도만 끊고, 느리게 받는 시도는 6분까지 둔다. 서버가 요구한 대기를 포함한 재시도 전체는 180초로 묶어, 그 안에 시작한 마지막 시도가 6분을 다 써도(최악 9분 반) 단계 시한 10분 안에 마지막 오류와 안내가 남는다.
-      - name: Install OpenCode
-        timeout-minutes: 10
-        run: |
-          archive="$RUNNER_TEMP/opencode-linux-x64.tar.gz"
-          mkdir -p "$RUNNER_TEMP/opencode"
-          curl -fSL --no-progress-meter --retry 2 --retry-connrefused --connect-timeout 15 --speed-limit 102400 --speed-time 30 --max-time 360 --retry-max-time 180 -o "$archive" \
-            "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" ||
-            { echo "::error::OpenCode download failed after up to 3 attempts; the last error is above"; exit 1; }
-          tar -xzf "$archive" -C "$RUNNER_TEMP/opencode" opencode
-          "$RUNNER_TEMP/opencode/opencode" --version
-          echo "BABOJUBOT_TEST_OPENCODE=$RUNNER_TEMP/opencode/opencode" >> "$GITHUB_ENV"
-      # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/opencode-real-cli.test.ts 첫 시험 `eventuallyMs +
-      # workspaceFolderMs + serverTestMs(createSteps + 2 * researchingSteps + 19)` = 802 s, `serveTestMs` 282 s 포함), 그 시험 소유자의
-      # 정리(`servedReleaseMs` + `workspaceFolderMs`, 70 s), 평소 묶음 시간(CI x64 2.2.6 26초, 로컬 aarch64 2.2.6–2.4.2 48–51초라 60 s로 셈)과
-      # 시험 cluster의 정리(`testRunTeardownMs`, 150 s, 서버 시험 설정을 펼쳐 받아 이 단계에서 돈다)를 덮는다: 1082 s → 19분. 모델 목록이 차기를
-      # 기다리는 시간(#305, 실행마다 최대 `pluginActivationMs`)은 그 러너 시한 안의 일이다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다.
-      - name: Run real OpenCode CLI tests
-        timeout-minutes: 19
-        run: pnpm --filter @babojubot/server exec vitest run --config vitest.opencode.config.ts
-      # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
-      - name: Check test counts
-        if: ${{ !cancelled() }}
-        run: node scripts/check-test-reports.mjs --expect server-opencode
+    steps: *opencode-steps
   # 지점 보호가 기대하는 `ci / test` 이름을 유지하는 집계 job. 각 테스트 job의 성공·건너뜀·취소를 하나씩 판정한다.
   # 실패한 job마다 이유(시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 job summary 표로 남긴다. 판정은 바꾸지 않는다.
   test:
