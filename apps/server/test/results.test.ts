@@ -277,12 +277,14 @@ describe("result submission and final completion", () => {
           stage: "result_review",
         },
       });
-      // 구독을 연 뒤 제출 실행 시도 하나가 내는 Event는 run.started·result.submitted·run.finished 셋이고, while은 result.submitted에서 멈추므로 많아도 3이다.
+      // 구독을 연 뒤 result.submitted까지 오는 Event는 보낸 메시지의 message.created·run.started·result.submitted 셋이다(while은
+      // result.submitted에서 멈춘다).
       while ((await stream.next()).type !== "result.submitted") {
         /* 전체 구독에도 온다 */
       }
     },
-    serverTestMs(21)
+    // 결과물 준비 10 + 조직 조회·구독·메시지·drain·조직 조회·제출 조회·제출 목록·Inbox·결과 Event 9 + Event 3
+    serverTestMs(22)
   );
 
   it(

@@ -884,7 +884,8 @@ describe("server start recovery barrier", () => {
         ["server_restart", 1],
       ]);
     },
-    recoveryTestMs(1, 10)
+    // 남긴 실행 시도 만들기(`leftRunning`, 조직 2 × DB 쓰기 2)는 서버 작업 하나의 상한으로 넷을 센다.
+    recoveryTestMs(1, 10 + 4)
   );
 
   it(
@@ -929,7 +930,8 @@ describe("server start recovery barrier", () => {
         )
       ).toHaveLength(1);
     },
-    recoveryTestMs(2, 4) + serverStopMs
+    // 남긴 실행 시도 만들기(`leftRunning`, 조직 2 × DB 쓰기 2)는 서버 작업 하나의 상한으로 넷을 센다.
+    recoveryTestMs(2, 4 + 4) + serverStopMs
   );
 
   async function runStatus(db: Database, runId: string) {

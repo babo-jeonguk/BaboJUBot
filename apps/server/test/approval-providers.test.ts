@@ -716,7 +716,9 @@ describe.each<Via>(["dashboard", "channel"])(
           (await eventsOf(org.id)).filter((e) => e.type === "approval.decided")
         ).toHaveLength(1);
       },
-      serverTestMs(21)
+      // 채널 길의 결정 하나는 알림 보내기·채널 메시지 조회·답의 세 단계다(`decideVia`): 만들기 2 + 대기 조회 1 + 거절 3 × 3 +
+      // 확인 2 + 결정 3 + drain·확인 4 + 다시 결정 3 + drain·확인 3 = 27. 대시보드 길(17)도 이 안에 든다.
+      serverTestMs(27)
     );
 
     it(

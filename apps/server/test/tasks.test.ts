@@ -765,6 +765,7 @@ describe("tasks and worker runs", () => {
         ).status
       ).toBe(404);
     },
-    serverTestMs(2 * researchingSteps + 9)
+    // B 준비(메시지·drain·작업 목록·작업 상세·Event 조회) 5 + 메시지·drain 2 + 확인 3 + 다른 조직 경로 조회 2 + 의견 쓰기 1
+    serverTestMs(2 * researchingSteps + 13)
   );
 });

@@ -212,7 +212,8 @@ describe("concurrent global settings writes", () => {
       }
       expect((await watcher.received()).settingsSignals).toBe(1);
     },
-    serverTestMs(6)
+    // 구독 1 + 설정 조회 1 + 기본값 저장 1 + 상한 저장 3 + 받은 신호 1
+    serverTestMs(7)
   );
 
   it(

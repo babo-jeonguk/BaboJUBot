@@ -7,7 +7,7 @@ import {
   type RunRequest,
 } from "@babojubot/contracts";
 import { testFolders } from "@babojubot/process/testing";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import { removeFolderWithin } from "@babojubot/process/test-cleanup";
 import {
   calls,
   idle,
@@ -21,6 +21,7 @@ import {
   serveTestMs,
   serverStopMs,
   serverTestMs,
+  workspaceFolderMs,
 } from "./support.ts";
 
 /** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
@@ -288,7 +289,10 @@ it(
     gate.open();
     await t.drain();
     await t.stopServer();
-    await removeFolder(path.dirname(workspace.cwd));
+    // 작업 폴더 하나를 지우는 폴더 단계다(`workspaceFolderMs` 안에 끝나지 않으면 무엇을 기다렸는지 밝혀 실패한다).
+    await removeFolderWithin(path.dirname(workspace.cwd), {
+      removeTimeoutMs: workspaceFolderMs,
+    });
     const restarted = await serveTest(owner, {
       db: t.db,
       dataDir: t.dataDir,
@@ -319,7 +323,10 @@ it(
     );
   },
   // 거부 여덟은 함께 기다리는 한 단계다.
-  serverTestMs(researchingSteps + 26) + serverStopMs + serveTestMs
+  serverTestMs(researchingSteps + 26) +
+    serverStopMs +
+    workspaceFolderMs +
+    serveTestMs
 );
 
 it(
@@ -338,7 +345,9 @@ it(
       broken.id,
       "shared"
     );
-    await removeFolder(brokenShared);
+    await removeFolderWithin(brokenShared, {
+      removeTimeoutMs: workspaceFolderMs,
+    });
     await writeFile(brokenShared, "폴더 자리에 놓인 파일");
 
     const restarted = await serveTest(owner, {
@@ -386,5 +395,8 @@ it(
       true
     );
   },
-  serverTestMs(2 * researchingSteps + 7) + serverStopMs + serveTestMs
+  serverTestMs(2 * researchingSteps + 7) +
+    serverStopMs +
+    workspaceFolderMs +
+    serveTestMs
 );

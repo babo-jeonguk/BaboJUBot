@@ -313,9 +313,9 @@ jobs:
         run: pnpm --filter @babojubot/process run build
       - name: Run server tests
         # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/control.test.ts 실행 중 목록 시험
-        # `serverTestMs(researchingSteps + 4 + 50 * 2 + 2)` = `serveTestMs` 282 s + 단계 112개 × 15 s = 1962 s: 시험 서버 하나, Lead 실행
+        # `serverTestMs(researchingSteps + 5 + 50 * 2 + 2)` = `serveTestMs` 282 s + 단계 113개 × 15 s = 1977 s: 시험 서버 하나, Lead 실행
         # 51번), 그 시험 소유자의 정리(`servedReleaseMs`, 60 s), 평소 묶음 시간(최근 4.4분이라 300 s로 셈)과 시험 cluster의 정리
-        # (`testRunTeardownMs`, 150 s)를 덮는다: 2472 s → 42분. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-2).
+        # (`testRunTeardownMs`, 150 s)를 덮는다: 2487 s → 42분. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-2).
         timeout-minutes: 42
         # 권한으로 막은 표식 파일 시험(workspace-identity.test.ts)은 필수다. root로 돌면 건너뛰지 않고 실패한다.
         env:

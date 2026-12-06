@@ -203,7 +203,8 @@ describe("organization pause and resume", () => {
         },
       ]);
     },
-    serverTestMs(2 * createSteps + 15)
+    // 메시지 1 + 멈춤 도착 1 + 목록 1 + 멈춤 1 + drain 1 + 목록 1 + 메시지 3 + drain 1 + 목록 2 + 재개 1 + drain 1 + 목록 1 + 제어 Event 1
+    serverTestMs(2 * createSteps + 16)
   );
 
   it(
@@ -298,7 +299,8 @@ describe("organization pause and resume", () => {
       const org = await researching(agents, "연구 진행 조직");
       await pauseAndResume(org.id, "researching");
     },
-    serverTestMs(3 * 7 + createSteps + 3 + researchingSteps)
+    // 멈춤·재개 확인(`pauseAndResume`, 7단계)을 네 조직 단계에서 부른다.
+    serverTestMs(4 * 7 + createSteps + 3 + researchingSteps)
   );
 });
 
@@ -346,7 +348,8 @@ describe("running runs", () => {
         }),
       ]);
     },
-    serverTestMs(researchingSteps + 4 + 50 * 2 + 2)
+    // 메시지 1 + 멈춤 도착 1 + 촉진 끝 1 + 작업자의 목록 2(`runsOf`는 전체와 그 에이전트 목록) + 반복 50 × 2 + 목록 1 + 조회 1
+    serverTestMs(researchingSteps + 5 + 50 * 2 + 2)
   );
 });
 
