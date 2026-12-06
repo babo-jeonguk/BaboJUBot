@@ -19,6 +19,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import {
   acquireServer,
   acquireTreeCall,
+  allOwned,
   drivenWorkspace,
   confirmPortRefuses,
   eventuallyMs,
@@ -136,6 +137,46 @@ it("reports the failure of a server step the body left when another step failed 
       cause: second,
     }),
   ]);
+});
+
+// 함께 기다리는 한 단계(`allOwned`)는 모두 끝난 뒤에 답한다: 실패가 여럿이면 먼저 난 하나가 아니라 모두 알리고, 모두 성공하면 받은 차례대로
+// 값을 돌려준다(#270 PR 5c-2 외부 리뷰 2회차 권고).
+describe("waiting for owned waits together", () => {
+  it("answers with every value in the order it was given, whatever order they ended in", async () => {
+    const later = Promise.withResolvers<string>();
+    const values = allOwned([later.promise, Promise.resolve("first ended")]);
+    later.resolve("second ended");
+    expect(await values).toEqual(["second ended", "first ended"]);
+  });
+
+  it("reports every failure, and only after the waits that still run have ended", async () => {
+    const first = new Error("the first refusal");
+    const second = new Error("the second refusal");
+    const running = Promise.withResolvers<string>();
+    let settled = false;
+    const together = awaitedLater(
+      allOwned([
+        Promise.reject(first),
+        running.promise,
+        Promise.reject(second),
+      ]).finally(() => {
+        settled = true;
+      })
+    );
+    // 거절 둘이 다 난 뒤에도(다음 차례의 일까지 돈 뒤) 아직 도는 기다림이 있으면 답하지 않는다.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    running.resolve("ended");
+    const failure = await together.then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect((failure as AggregateError).errors).toEqual([first, second]);
+    expect((failure as AggregateError).message).toBe(
+      "함께 기다린 일이 실패했다: the first refusal — 그리고 the second refusal"
+    );
+  });
 });
 
 // 안에서 트리를 돌리는 제품 호출의 거절이 트리 끝을 확인하지 못한 것(`TreeStopFailure`, `runTree`의 계약)이면, 시험이 그 거절을 기대한
