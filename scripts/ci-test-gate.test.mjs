@@ -32,6 +32,7 @@ const suites = [
   "db",
   "server",
   "opencode",
+  "opencode-newest",
   "macos",
   "windows",
   "e2e-windows-1",
@@ -169,6 +170,26 @@ test("runs the macOS and Windows suites on their own systems", () => {
   assert.deepEqual(env, { BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1" });
   windows[fileStepIndex] = fileStep;
   assert.deepEqual(windows, workflow.jobs["test-macos"].steps);
+});
+
+// 실제 OpenCode CLI 시험은 판마다 독립 job이다(#305). 두 job은 받는 판(job의 OPENCODE_VERSION)만 다르고 단계·시한은 같아, 한 판에서만
+// 시험을 빼거나 건너뛸 수 없다. 판은 시험 입력이라 둘이 같으면 한 판만 검사하게 된다.
+test("runs the real OpenCode CLI suite once per version with the same steps", () => {
+  const oldest = workflow.jobs["test-opencode"];
+  const newest = workflow.jobs["test-opencode-newest"];
+  assert.equal(oldest.name, "tests / opencode");
+  assert.equal(newest.name, "tests / opencode newest");
+  for (const job of [oldest, newest]) {
+    assert.equal(job["runs-on"], "ubuntu-24.04");
+    assert.equal(job.if, "needs.changes.outputs.code == 'true'");
+    assert.match(job.env.OPENCODE_VERSION, /^\d+\.\d+\.\d+$/);
+  }
+  assert.notEqual(oldest.env.OPENCODE_VERSION, newest.env.OPENCODE_VERSION);
+  const { OPENCODE_VERSION: _oldest, ...oldestEnv } = oldest.env;
+  const { OPENCODE_VERSION: _newest, ...newestEnv } = newest.env;
+  assert.deepEqual(newestEnv, oldestEnv);
+  assert.equal(newest["timeout-minutes"], oldest["timeout-minutes"]);
+  assert.deepEqual(newest.steps, oldest.steps);
 });
 
 // Windows E2E는 두 job으로 나눠(Playwright shard) 동시에 돌고, 판정 job이 두 보고서를 합쳐 결과 수·예상 spec을 판정한다.
@@ -485,6 +506,7 @@ test("gives test and install steps time limits that fit inside the job's with ro
     ["test-db", /run test|check-test-exit-code|run-node-tests/],
     ["test-server", /vitest run/],
     ["test-opencode", /vitest run|curl /],
+    ["test-opencode-newest", /vitest run|curl /],
     ["test-macos", /runtime test|vitest|run-node-tests\.mjs boot-check/],
     ["test-windows", /runtime test|vitest|run-node-tests\.mjs boot-check/],
     ["test-e2e-windows-1", /vitest|playwright/],
@@ -696,6 +718,7 @@ test("each job that runs test suites gives them a report folder and checks their
     "test-e2e-windows-1",
     "test-macos",
     "test-opencode",
+    "test-opencode-newest",
     "test-runtime",
     "test-server",
     "test-unit",

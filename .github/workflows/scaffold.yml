@@ -333,6 +333,10 @@ jobs:
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect server,server-chaos
+  # 실제 OpenCode CLI 시험은 판마다 독립 job이다. 판 하나가 실패해도 다른 판의 결과가 남고, `ci / test`가 각 결과를 따로 판정한다
+  # (matrix 요약은 판 하나의 실패를 묶어 보이고, 실패 이유 분류는 job 이름으로 job 기록을 찾는다). 제품은 판 번호로 실행을 가르지 않으며
+  # 이 판들은 시험 입력이다. test-opencode는 지원하는 가장 오래된 기준(#147 프로토콜, 2.2.6), test-opencode-newest는 확인한 최신
+  # 안정판이다. 새 안정판을 확인하고 올리는 절차는 docs/providers.md 「새 OpenCode 판 확인」.
   test-opencode:
     name: tests / opencode
     needs: changes
@@ -341,8 +345,10 @@ jobs:
     # 아래 단계 시한의 합(설치 10 + 시험 19분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
     timeout-minutes: 34
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
+    # OPENCODE_VERSION은 이 job이 받는 실제 CLI 판이다. 두 OpenCode job은 이 값만 다르고 단계는 같다(scripts/ci-test-gate.test.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
+      OPENCODE_VERSION: "2.2.6"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -359,14 +365,12 @@ jobs:
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
       # 실제 OpenCode CLI + 이 컴퓨터의 가짜 모델 검사(apps/server/test/opencode-real-cli.test.ts)용. 모델 호출·로그인은 없다.
-      # 공식 설치 스크립트와 npm은 1.x라 GitHub 릴리스 묶음을 받는다(docker/runner와 같은 방식). 판은 #147 프로토콜 기준이다.
+      # 공식 설치 스크립트와 npm은 1.x라 GitHub 릴리스 묶음을 받는다(docker/runner와 같은 방식). 판은 job의 OPENCODE_VERSION이다.
       # 일시적인 오류(시간 초과·연결 거부·HTTP 408·429·5xx)만 두 번 더 받는다(curl --retry). 404 같은 오류는 바로 실패한다.
       # 파일로 받아야 curl이 다시 받기 전에 받다 만 내용을 버린다. 시도마다 남는 경고와 마지막 오류가 로그에 남는다.
       # 약 122MB 묶음이다. 초당 100KB 아래로 30초 멈춘 시도만 끊고, 느리게 받는 시도는 6분까지 둔다. 서버가 요구한 대기를 포함한 재시도 전체는 180초로 묶어, 그 안에 시작한 마지막 시도가 6분을 다 써도(최악 9분 반) 단계 시한 10분 안에 마지막 오류와 안내가 남는다.
       - name: Install OpenCode
         timeout-minutes: 10
-        env:
-          OPENCODE_VERSION: "2.2.6"
         run: |
           archive="$RUNNER_TEMP/opencode-linux-x64.tar.gz"
           mkdir -p "$RUNNER_TEMP/opencode"
@@ -378,8 +382,64 @@ jobs:
           echo "BABOJUBOT_TEST_OPENCODE=$RUNNER_TEMP/opencode/opencode" >> "$GITHUB_ENV"
       # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/opencode-real-cli.test.ts 첫 시험 `eventuallyMs +
       # workspaceFolderMs + serverTestMs(createSteps + 2 * researchingSteps + 19)` = 802 s, `serveTestMs` 282 s 포함), 그 시험 소유자의
-      # 정리(`servedReleaseMs` + `workspaceFolderMs`, 70 s), 평소 묶음 시간(최근 30초, 60 s로 셈)과 시험 cluster의 정리(`testRunTeardownMs`,
-      # 150 s, 서버 시험 설정을 펼쳐 받아 이 단계에서 돈다)를 덮는다: 1082 s → 19분. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-2).
+      # 정리(`servedReleaseMs` + `workspaceFolderMs`, 70 s), 평소 묶음 시간(CI x64 2.2.6 26초, 로컬 aarch64 2.2.6–2.4.2 48–51초라 60 s로 셈)과
+      # 시험 cluster의 정리(`testRunTeardownMs`, 150 s, 서버 시험 설정을 펼쳐 받아 이 단계에서 돈다)를 덮는다: 1082 s → 19분. 모델 목록이 차기를
+      # 기다리는 시간(#305, 실행마다 최대 `pluginActivationMs`)은 그 러너 시한 안의 일이다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다.
+      - name: Run real OpenCode CLI tests
+        timeout-minutes: 19
+        run: pnpm --filter @babojubot/server exec vitest run --config vitest.opencode.config.ts
+      # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
+      - name: Check test counts
+        if: ${{ !cancelled() }}
+        run: node scripts/check-test-reports.mjs --expect server-opencode
+  test-opencode-newest:
+    name: tests / opencode newest
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    # 아래 단계 시한의 합(설치 10 + 시험 19분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
+    timeout-minutes: 34
+    # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
+    # OPENCODE_VERSION은 이 job이 받는 실제 CLI 판이다. 두 OpenCode job은 이 값만 다르고 단계는 같다(scripts/ci-test-gate.test.mjs).
+    env:
+      BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
+      OPENCODE_VERSION: "2.4.2"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
+      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
+      - name: Build the supervisor
+        run: pnpm --filter @babojubot/process run build
+      # 실제 OpenCode CLI + 이 컴퓨터의 가짜 모델 검사(apps/server/test/opencode-real-cli.test.ts)용. 모델 호출·로그인은 없다.
+      # 공식 설치 스크립트와 npm은 1.x라 GitHub 릴리스 묶음을 받는다(docker/runner와 같은 방식). 판은 job의 OPENCODE_VERSION이다.
+      # 일시적인 오류(시간 초과·연결 거부·HTTP 408·429·5xx)만 두 번 더 받는다(curl --retry). 404 같은 오류는 바로 실패한다.
+      # 파일로 받아야 curl이 다시 받기 전에 받다 만 내용을 버린다. 시도마다 남는 경고와 마지막 오류가 로그에 남는다.
+      # 약 122MB 묶음이다. 초당 100KB 아래로 30초 멈춘 시도만 끊고, 느리게 받는 시도는 6분까지 둔다. 서버가 요구한 대기를 포함한 재시도 전체는 180초로 묶어, 그 안에 시작한 마지막 시도가 6분을 다 써도(최악 9분 반) 단계 시한 10분 안에 마지막 오류와 안내가 남는다.
+      - name: Install OpenCode
+        timeout-minutes: 10
+        run: |
+          archive="$RUNNER_TEMP/opencode-linux-x64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/opencode"
+          curl -fSL --no-progress-meter --retry 2 --retry-connrefused --connect-timeout 15 --speed-limit 102400 --speed-time 30 --max-time 360 --retry-max-time 180 -o "$archive" \
+            "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" ||
+            { echo "::error::OpenCode download failed after up to 3 attempts; the last error is above"; exit 1; }
+          tar -xzf "$archive" -C "$RUNNER_TEMP/opencode" opencode
+          "$RUNNER_TEMP/opencode/opencode" --version
+          echo "BABOJUBOT_TEST_OPENCODE=$RUNNER_TEMP/opencode/opencode" >> "$GITHUB_ENV"
+      # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/opencode-real-cli.test.ts 첫 시험 `eventuallyMs +
+      # workspaceFolderMs + serverTestMs(createSteps + 2 * researchingSteps + 19)` = 802 s, `serveTestMs` 282 s 포함), 그 시험 소유자의
+      # 정리(`servedReleaseMs` + `workspaceFolderMs`, 70 s), 평소 묶음 시간(CI x64 2.2.6 26초, 로컬 aarch64 2.2.6–2.4.2 48–51초라 60 s로 셈)과
+      # 시험 cluster의 정리(`testRunTeardownMs`, 150 s, 서버 시험 설정을 펼쳐 받아 이 단계에서 돈다)를 덮는다: 1082 s → 19분. 모델 목록이 차기를
+      # 기다리는 시간(#305, 실행마다 최대 `pluginActivationMs`)은 그 러너 시한 안의 일이다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다.
       - name: Run real OpenCode CLI tests
         timeout-minutes: 19
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.opencode.config.ts
@@ -399,6 +459,7 @@ jobs:
         test-db,
         test-server,
         test-opencode,
+        test-opencode-newest,
         test-macos,
         test-windows,
         test-e2e-windows-1,
@@ -433,6 +494,7 @@ jobs:
           DB_RESULT: ${{ needs.test-db.result }}
           SERVER_RESULT: ${{ needs.test-server.result }}
           OPENCODE_RESULT: ${{ needs.test-opencode.result }}
+          OPENCODE_NEWEST_RESULT: ${{ needs.test-opencode-newest.result }}
           MACOS_RESULT: ${{ needs.test-macos.result }}
           WINDOWS_RESULT: ${{ needs.test-windows.result }}
           E2E_WINDOWS_1_RESULT: ${{ needs.test-e2e-windows-1.result }}
