@@ -108,6 +108,17 @@ it("keeps the folder and fails by name when a provider run does not end after th
   expect(order).toEqual(["run ended with folder"]);
 });
 
+// 제품 호출은 그 일 자체를 소유자가 얻는다: 시험이 받지 않은 거절(결과를 기다리기 전에 시험이 실패한 길 등)은 정리가 원인과 함께
+// 알린다. 정리가 돌아오기만 기다리며 거절을 버리면 그 실패가 어디에도 남지 않았다.
+it("reports a provider call's rejection the test did not receive", async () => {
+  const test = folders();
+  const refused = new Error("the provider call failed");
+  awaitedLater(
+    test.ownCall(new AbortController().signal, () => Promise.reject(refused))
+  );
+  await expect(test.cleanup()).rejects.toThrow(refused.message);
+});
+
 // 소유자는 제품 호출을 등록한 뒤에 시작한다. 정리가 시작돼 닫힌 소유자는 호출을 시작하지 않고 던진다(시작된 호출이 추적 밖에 남지 않는다).
 it("does not start a provider call once its cleanup has begun", async () => {
   const test = folders();
