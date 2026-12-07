@@ -12,6 +12,7 @@ import {
 } from "./cli-tolerance-support.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import {
+  required,
   request,
   runnerMs,
   antigravityCallLimits,
@@ -424,7 +425,10 @@ describe("Claude login and steering", () => {
       const input = request();
       const steer = (body: string) =>
         folders.within(
-          adapter.steer!({
+          required(
+            adapter,
+            "steer"
+          )({
             runId: input.identity.runId,
             messageId: crypto.randomUUID(),
             conversationId: crypto.randomUUID(),

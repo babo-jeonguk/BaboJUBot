@@ -14,12 +14,7 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
-import {
-  modelList,
-  request,
-  runnerMs,
-  grokCallLimits,
-} from "./test-support.ts";
+import { required, request, runnerMs, grokCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // `grok agent --no-leader stdio` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
@@ -290,7 +285,7 @@ describe("Grok readiness and models", () => {
       });
       expect(
         await folders.within(
-          modelList(provider, signal),
+          required(provider, "listModels")(signal),
           grokCallLimits.listModels,
           "the model list did not end"
         )
@@ -334,7 +329,7 @@ describe("Grok readiness and models", () => {
       });
       expect(
         await folders.within(
-          modelList(modelsOnly, signal),
+          required(modelsOnly, "listModels")(signal),
           grokCallLimits.listModels,
           "the model list did not end"
         )
@@ -357,7 +352,7 @@ describe("Grok readiness and models", () => {
       });
       expect(
         await folders.within(
-          modelList(digitless, signal),
+          required(digitless, "listModels")(signal),
           grokCallLimits.listModels,
           "the model list did not end"
         )
@@ -386,7 +381,7 @@ describe("Grok readiness and models", () => {
       });
       expect(
         await folders.within(
-          modelList(jsonArray, signal),
+          required(jsonArray, "listModels")(signal),
           grokCallLimits.listModels,
           "the model list did not end"
         )
@@ -484,7 +479,9 @@ describe("Grok readiness and models", () => {
         id: "grok-empty",
         command: [process.execPath, program, "empty-models"],
       });
-      expect(await modelRefusal(modelList(emptyModels, signal))).toMatchObject({
+      expect(
+        await modelRefusal(required(emptyModels, "listModels")(signal))
+      ).toMatchObject({
         message: expect.stringContaining("Grok returned no models"),
       });
       const missing = createGrokProvider({

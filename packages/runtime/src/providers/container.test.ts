@@ -76,6 +76,7 @@ import {
 } from "@babojubot/process/test-support";
 import { relaySockets } from "./relay.ts";
 import {
+  required,
   attachedRelayHub,
   request,
   runnerMs,
@@ -1021,7 +1022,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         container: env.container,
       });
       const result = await folders.within(
-        provider.adapter.precompact!(
+        required(provider.adapter, "precompact")(
           {
             session: {
               id: "session-one",
@@ -1602,7 +1603,7 @@ describe.skipIf(process.platform === "win32")(
             container: env.container,
             relay: { upstream, verified: true },
           });
-          return provider.credentialRelay!;
+          return required(provider, "credentialRelay");
         });
 
         const input = env.isolated();
@@ -1647,7 +1648,7 @@ describe.skipIf(process.platform === "win32")(
             container: env.container,
             relay: { upstream, verified: true },
           });
-          return provider.credentialRelay!;
+          return required(provider, "credentialRelay");
         });
 
         const input = env.isolated();
@@ -1660,7 +1661,7 @@ describe.skipIf(process.platform === "win32")(
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
         expect(network.seen).toHaveLength(0);
-        expect(provider.credentialRelay!.failed()).toBe(true);
+        expect(required(provider, "credentialRelay").failed()).toBe(true);
         // 복구 전에는 새 실행 시도도 시작하지 않는다.
         const again = await folders.within(
           provider.adapter.execute(env.isolated(), control()),
@@ -1777,7 +1778,7 @@ describe.skipIf(process.platform === "win32")(
           ],
           ...(timeouts ? { timeouts } : {}),
         });
-        return provider.credentialRelay!;
+        return required(provider, "credentialRelay");
       });
       const organization = path.join(
         env.root,
@@ -1922,7 +1923,7 @@ describe.skipIf(process.platform === "win32")(
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
         expect(t.network.urls).toHaveLength(0);
-        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
         // 복구 전에는 새 실행 시도도 시작하지 않는다.
         const again = await folders.within(
           t.provider().adapter.execute(t.input(), control()),
@@ -2124,7 +2125,7 @@ describe.skipIf(process.platform === "win32")(
         );
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
-        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
         expect(t.network.urls).toHaveLength(0);
         const again = await folders.within(
           t.provider().adapter.execute(t.input(), control()),
@@ -2179,11 +2180,11 @@ describe.skipIf(process.platform === "win32")(
           "the run did not end"
         );
         expect(first.stopReason).toBe("failed");
-        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
         // Checking the relay again reads the login, which runs a new refresh instead of reusing the failed one.
-        await t.provider().credentialRelay!.recover();
+        await required(t.provider(), "credentialRelay").recover();
         expect(await t.refreshes()).toBe(1);
-        expect(t.provider().credentialRelay!.failed()).toBe(false);
+        expect(required(t.provider(), "credentialRelay").failed()).toBe(false);
         const again = await folders.within(
           t.provider().adapter.execute(t.input(), control()),
           codexLimits.execute,
@@ -2299,7 +2300,7 @@ describe.skipIf(process.platform === "win32")(
             container: env.container,
             relay: { upstream, verified: true },
           });
-          return provider.credentialRelay!;
+          return required(provider, "credentialRelay");
         },
         { hold }
       );
@@ -2847,7 +2848,7 @@ describe.skipIf(process.platform === "win32")(
         );
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
-        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
         expect(t.network.urls).toHaveLength(0);
       },
       runnerMs([folderMakeMs, openCodeLimits.execute])
@@ -2886,7 +2887,7 @@ describe.skipIf(process.platform === "win32")(
           // 격리를 끈 실행과 로그인 갱신(`agy models`)은 이 컴퓨터의 프로그램으로 돈다.
           command: [process.execPath, fixture("antigravity-simulator.mjs")],
         });
-        return provider.credentialRelay!;
+        return required(provider, "credentialRelay");
       });
       const organization = path.join(
         env.root,
@@ -2964,7 +2965,7 @@ describe.skipIf(process.platform === "win32")(
         );
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
-        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
         expect(t.network.urls).toHaveLength(0);
       },
       runnerMs([folderMakeMs, antigravityLimits.execute])
@@ -3404,7 +3405,7 @@ describe.skipIf(process.platform === "win32")(
           container: env.container,
           relay: { upstream, verified: true },
         });
-        return provider.credentialRelay!;
+        return required(provider, "credentialRelay");
       });
       const isolated = () => {
         const request = env.isolated();
@@ -3484,7 +3485,9 @@ describe.skipIf(process.platform === "win32")(
             ]);
             expect(result.stopReason).toBe("completed");
             expect(t.authorizations()).toEqual(["Bearer real-access"]);
-            expect(t.provider().credentialRelay!.failed()).toBe(false);
+            expect(required(t.provider(), "credentialRelay").failed()).toBe(
+              false
+            );
             const [run] = await t.runs();
             const sources = valuesOf(run!.args, "--mount").map(
               (mount) => /source=([^,]+)/.exec(mount)![1]!
@@ -3587,7 +3590,7 @@ describe.skipIf(process.platform === "win32")(
         ]);
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
-        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
         expect(t.network.urls).toEqual([]);
       },
       runnerMs([folderMakeMs])
@@ -3607,10 +3610,10 @@ describe.skipIf(process.platform === "win32")(
           path.dirname(t.connectionPlace),
         ]);
         expect(first.stopReason).toBe("failed");
-        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
         await t.logIn(connection.login("fixed-access"));
-        await t.provider().credentialRelay!.recover();
-        expect(t.provider().credentialRelay!.failed()).toBe(false);
+        await required(t.provider(), "credentialRelay").recover();
+        expect(required(t.provider(), "credentialRelay").failed()).toBe(false);
         const next = await t
           .provider()
           .adapter.execute(t.isolated(), control());
@@ -3762,7 +3765,7 @@ describe.skipIf(process.platform === "win32")(
         // 원본은 하나다: 로그인 전용 폴더의 원본만 로그인을 담고, 연결 폴더 자리는 그것을 가리킨다.
         expect(await t.holding("login-")).toEqual([t.original]);
         expect((await lstat(t.connectionPlace)).isSymbolicLink()).toBe(true);
-        expect(t.provider().credentialRelay!.failed()).toBe(false);
+        expect(required(t.provider(), "credentialRelay").failed()).toBe(false);
       },
       runnerMs([
         folderMakeMs,

@@ -44,16 +44,17 @@ export const runnerMs = (waits: readonly number[] = [], runs = 1) =>
   outerMarginMs;
 
 /**
- * 연결의 모델 목록 조회를 시작한다. 모델 목록을 묻는 연결의 시험만 부른다. 연결에 조회가 없으면 그 사실로 실패한다(단언 연산자 `!`로
- * 감추면 없는 조회가 `undefined` 호출의 TypeError로 바뀌어 까닭이 흐려진다).
+ * 연결·adapter의 선택 칸(`listModels`·`steer`·`precompact`·`credentialRelay` 등)을 이름으로 꺼낸다. 그 칸을 쓰는 시험만 부른다. 없으면 그
+ * 이름과 함께 던진다(단언 연산자 `!`로 감추면 없는 칸이 이름 없는 TypeError로 바뀌어 까닭이 흐려진다).
  */
-export const modelList = <R>(
-  provider: { readonly listModels?: (signal: AbortSignal) => R },
-  signal: AbortSignal
-): R => {
-  if (provider.listModels === undefined)
-    throw new Error("the provider has no model list");
-  return provider.listModels(signal);
+export const required = <T extends object, K extends keyof T>(
+  holder: T,
+  key: K
+): NonNullable<T[K]> => {
+  const value = holder[key];
+  if (value === undefined || value === null)
+    throw new Error(`the ${String(key)} this test uses is missing`);
+  return value;
 };
 
 /**
@@ -63,24 +64,25 @@ export const modelList = <R>(
 export const runEndMs =
   inputCloseGraceMs + treeStopMs + outputCloseLimitMs + outerMarginMs;
 
-// 아래는 일이 멈춤(신호·입력 닫기)을 받은 뒤 돌아오기까지의 정상 길 상한이다(제품 단계 상한의 이름 합). 정리는 획득의 끝을 이 값으로
-// 확인하고, 본문도 같은 값으로 기다린다(소유자의 within은 획득의 끝 확인 시한보다 길게 기다리지 않는다). 재시도·명령 상한 도달은 실패
-// 길이라 넣지 않는다: 그때 정리는 실패로 알리고 폴더를 남긴다(#270 PR #319 외부 리뷰 1회차 STD-1, 감독 결정 1).
+// 아래는 일이 멈춤(신호·입력 닫기)을 받은 뒤 돌아오기까지의 정상 길 상한이다(제품 단계 상한의 이름 합, 설계상 성공으로 끝나는 제품
+// 대체 길 포함). 정리는 획득의 끝을 이 값으로 확인하고, 본문도 같은 값으로 기다린다(소유자의 within은 획득의 끝 확인 시한보다 길게
+// 기다리지 않는다). 명령이 상한에 닿은 뒤의 트리 끄기는 실패 길이라 넣지 않는다: 그때 정리는 실패로 알리고 폴더를 남긴다(#270 PR #319
+// 외부 리뷰 1회차 STD-1, 감독 결정 1과 그 정정(변경분 점검 F4)).
 
 /** 짧은 확인 명령 하나(`runProbe`·`runTree`)가 멈춘 뒤 돌아오기까지: 트리 끄기와 출력 닫힘(`treeRunEndMs`), 여유. */
 export const probeEndMs = treeRunEndMs + outerMarginMs;
 /**
- * 제품의 컨테이너 지우기(container.ts `removeContainer`)의 정상 길: 첫 시도의 docker 명령 둘(지우기·조회, 각 `dockerCommandLimitMs`).
- * 다시 시도와 그 사이 쉼은 실패 길이다.
+ * 제품의 컨테이너 지우기(container.ts `removeContainer`)의 정상 길: 시도마다 docker 명령 둘(지우기·조회, 각 `dockerCommandLimitMs`)과
+ * 그 뒤의 쉼(`removeContainerPauseMs`)을 시도 수(`removeContainerAttempts`)만큼. 실행은 `--rm`으로 띄워 자동 지우기와 겹치면 지운 뒤에도
+ * 잠시 보이고, 다시 시도는 그것을 성공으로 끝내려고 둔 길이라 정상 길이다(감독 결정 1 정정, 변경분 점검 F4).
  */
-export const containerRemoveMs = 2 * dockerCommandLimitMs;
+export const containerRemoveMs =
+  removeContainerAttempts * (2 * dockerCommandLimitMs + removeContainerPauseMs);
 /**
- * 제품의 컨테이너 지우기가 모든 시도에 실패하는 길(container.ts `removeContainer`가 `false`를 돌려주는 길): 시도마다 명령 둘과 그 뒤의
- * 쉼(`removeContainerPauseMs`, 마지막 시도 뒤에도 쉰다), 여유. 지우기 실패를 일부러 만드는 시험의 길이다.
+ * 제품의 컨테이너 지우기가 모든 시도에 실패하는 길(container.ts `removeContainer`가 `false`를 돌려주는 길): 정상 길과 같은 시도·쉼을 모두
+ * 거친다(`containerRemoveMs`), 그리고 여유. 지우기 실패를 일부러 만드는 시험의 길이다.
  */
-export const containerRemoveFailingMs =
-  removeContainerAttempts * (containerRemoveMs + removeContainerPauseMs) +
-  outerMarginMs;
+export const containerRemoveFailingMs = containerRemoveMs + outerMarginMs;
 /** docker 명령 하나(`runDocker`, 공용 `runTree`)가 상한 `limitMs` 안에 끝나거나 그 상한에 닿아 멈춘 뒤 돌아오기까지. */
 export const dockerCommandEndMs = (limitMs: number = dockerCommandLimitMs) =>
   limitMs + probeEndMs;

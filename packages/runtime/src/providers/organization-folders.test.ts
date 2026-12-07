@@ -29,6 +29,7 @@ import {
   realPlace,
 } from "@babojubot/process/test-support";
 import {
+  required,
   attachedRelayHub,
   request,
   runnerMs,
@@ -379,7 +380,7 @@ describe("Claude", () => {
       });
       const organizationId = crypto.randomUUID();
       await folders.within(
-        provider.adapter.precompact!(
+        required(provider.adapter, "precompact")(
           {
             session: {
               id: "session-one",

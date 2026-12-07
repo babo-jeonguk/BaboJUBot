@@ -2,7 +2,12 @@ import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { describe, expect, it, vi } from "vitest";
-import { request, runnerMs, claudeCallLimits } from "./test-support.ts";
+import {
+  required,
+  request,
+  runnerMs,
+  claudeCallLimits,
+} from "./test-support.ts";
 import { exited, testFolders } from "@babojubot/process/testing";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { providerOwnership } from "./test-folders.ts";
@@ -154,7 +159,7 @@ it(
     expect(provider.adapter.capabilities.steer).toBe(true);
     expect(
       await folders.within(
-        provider.adapter.steer!(message),
+        required(provider.adapter, "steer")(message),
         claudeCallLimits.steer,
         "the steer did not end"
       )
@@ -165,7 +170,10 @@ it(
         emit: async () => {
           expect(
             await folders.within(
-              provider.adapter.steer!({
+              required(
+                provider.adapter,
+                "steer"
+              )({
                 ...message,
                 runId: crypto.randomUUID(),
               }),
@@ -175,7 +183,7 @@ it(
           ).toBe("rejected");
           expect(
             await folders.within(
-              provider.adapter.steer!(message),
+              required(provider.adapter, "steer")(message),
               claudeCallLimits.steer,
               "the steer did not end"
             )
@@ -188,7 +196,7 @@ it(
     expect(result.stopReason).toBe("completed");
     expect(
       await folders.within(
-        provider.adapter.steer!(message),
+        required(provider.adapter, "steer")(message),
         claudeCallLimits.steer,
         "the steer did not end"
       )
@@ -834,7 +842,7 @@ it(
       },
     };
     const result = await folders.within(
-      provider.adapter.precompact!(
+      required(provider.adapter, "precompact")(
         {
           session,
           access: request().access,
@@ -866,7 +874,7 @@ it(
     expect(
       (
         await folders.within(
-          provider.adapter.precompact!(
+          required(provider.adapter, "precompact")(
             {
               session,
               access: request().access,
@@ -946,7 +954,7 @@ it(
       launch: { instructions: "지침", cwd: root, model: null },
     };
     const result = await folders.within(
-      provider.adapter.precompact!(
+      required(provider.adapter, "precompact")(
         {
           session,
           access: request().access,
@@ -989,7 +997,10 @@ it(
           progress.push(activity.text);
           if (activity.text.includes("백그라운드"))
             steeredAfterFirstTurn = await folders.within(
-              provider.adapter.steer!({
+              required(
+                provider.adapter,
+                "steer"
+              )({
                 runId: input.identity.runId,
                 messageId: crypto.randomUUID(),
                 conversationId: crypto.randomUUID(),

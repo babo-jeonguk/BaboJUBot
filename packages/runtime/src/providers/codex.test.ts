@@ -7,7 +7,12 @@ import {
 } from "./codex.ts";
 import type { Clock } from "@babojubot/process";
 import { manualClock } from "@babojubot/process/test-support";
-import { request, runnerMs, codexCallLimits } from "./test-support.ts";
+import {
+  required,
+  request,
+  runnerMs,
+  codexCallLimits,
+} from "./test-support.ts";
 import { testFolders } from "@babojubot/process/testing";
 import {
   attemptEach,
@@ -102,7 +107,7 @@ it(
         emit: async () => {
           expect(
             await folders.within(
-              provider.adapter.steer!(message),
+              required(provider.adapter, "steer")(message),
               codexCallLimits.steer,
               "the steer did not end"
             )
@@ -115,7 +120,7 @@ it(
     expect(result.stopReason).toBe("completed");
     expect(
       await folders.within(
-        provider.adapter.steer!(message),
+        required(provider.adapter, "steer")(message),
         codexCallLimits.steer,
         "the steer did not end"
       )
@@ -280,7 +285,7 @@ it(
     });
     expect(
       await folders.within(
-        provider.listModels!(new AbortController().signal),
+        required(provider, "listModels")(new AbortController().signal),
         codexCallLimits.listModels,
         "the model list did not end"
       )
@@ -740,7 +745,7 @@ describe("one app-server connection per call (#145)", () => {
         });
         expect(
           await folders.within(
-            t.provider.listModels!(new AbortController().signal),
+            required(t.provider, "listModels")(new AbortController().signal),
             codexCallLimits.listModels,
             "the model list did not end"
           )
@@ -772,7 +777,7 @@ describe("one app-server connection per call (#145)", () => {
         });
         expect(
           await folders.within(
-            t.provider.listModels!(new AbortController().signal),
+            required(t.provider, "listModels")(new AbortController().signal),
             codexCallLimits.listModels,
             "the model list did not end"
           )
@@ -806,7 +811,7 @@ describe("one app-server connection per call (#145)", () => {
           clock
         );
         const listed = awaitedLater(
-          t.provider.listModels!(new AbortController().signal)
+          required(t.provider, "listModels")(new AbortController().signal)
         );
         await t.arrived("model/list", 1);
         clock.advance(2_500);
@@ -840,7 +845,9 @@ describe("one app-server connection per call (#145)", () => {
           "model/list": [page(["one"], "next"), { silent: true }],
         });
         const cancel = new AbortController();
-        const listed = awaitedLater(t.provider.listModels!(cancel.signal));
+        const listed = awaitedLater(
+          required(t.provider, "listModels")(cancel.signal)
+        );
         await t.arrived("model/list", 2);
         cancel.abort();
         // The default limit (60 s) is past the test limit, so returning at all is returning at once.
@@ -985,7 +992,10 @@ describe("one app-server connection per call (#145)", () => {
           t.provider.adapter.execute(input, {
             signal: new AbortController().signal,
             emit: async () => {
-              steered ??= t.provider.adapter.steer!({
+              steered ??= required(
+                t.provider.adapter,
+                "steer"
+              )({
                 runId: input.identity.runId,
                 messageId: crypto.randomUUID(),
                 conversationId: crypto.randomUUID(),
@@ -1079,7 +1089,10 @@ describe("one app-server connection per call (#145)", () => {
           t.provider.adapter.execute(input, {
             signal: cancel.signal,
             emit: async () => {
-              steered ??= t.provider.adapter.steer!({
+              steered ??= required(
+                t.provider.adapter,
+                "steer"
+              )({
                 runId: input.identity.runId,
                 messageId,
                 conversationId: crypto.randomUUID(),

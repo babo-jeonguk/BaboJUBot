@@ -25,6 +25,7 @@ import {
   requestTimeoutMs,
 } from "./opencode.ts";
 import {
+  required,
   request,
   runnerMs,
   saying,
@@ -944,7 +945,7 @@ describe("the model list while OpenCode activates (#305)", () => {
       const listed = await connect(scene);
       expect(
         await folders.within(
-          listed.provider.listModels!(new AbortController().signal),
+          required(listed.provider, "listModels")(new AbortController().signal),
           openCodeCallLimits.listModels,
           "the model list did not end"
         )
@@ -1042,7 +1043,7 @@ describe("the model list while OpenCode activates (#305)", () => {
       // 읽을 수 없는 답이라서 거절해야 한다. 서버 시작 실패 같은 다른 실패는 이 시험의 통과가 아니다.
       expect(
         await modelRefusal(
-          listed.provider.listModels!(new AbortController().signal)
+          required(listed.provider, "listModels")(new AbortController().signal)
         )
       ).toMatchObject({ code: "unreadable_answer" });
       // 준비 확인의 결과는 실패 원인과 관계없이 `check_failed`라, 원인은 그 확인이 남기는 경고의 code로 본다(경고는 그대로 내보낸다).

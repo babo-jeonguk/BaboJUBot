@@ -14,6 +14,7 @@ import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import { ProtocolTimeout } from "./codex-connection.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import {
+  required,
   request,
   runnerMs,
   antigravityCallLimits,
@@ -139,7 +140,10 @@ describe("slow programs", () => {
               async () => {
                 // 바깥 획득의 거절로 바꾸려고, 안쪽 끼워 넣기의 기대한 거절을 소유자에게 먼저 받는다.
                 const refusal = await folders.rejection(
-                  adapter.steer!({
+                  required(
+                    adapter,
+                    "steer"
+                  )({
                     runId: input.identity.runId,
                     messageId,
                     conversationId: crypto.randomUUID(),

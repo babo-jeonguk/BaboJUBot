@@ -21,7 +21,7 @@ import {
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
 import {
-  modelList,
+  required,
   request,
   runnerMs,
   cursorCallLimits,
@@ -66,7 +66,7 @@ const refusal = (models: Acquiring<unknown>) =>
   );
 /** 소유한 Cursor 연결의 모델 목록 조회를 새 신호로 시작한다. */
 const listing = (provider: ReturnType<typeof createCursorProvider>) =>
-  modelList(provider, new AbortController().signal);
+  required(provider, "listModels")(new AbortController().signal);
 
 const prompt = {
   input: { method: "session/prompt", params: { sessionId: "saved" } },
@@ -1788,14 +1788,14 @@ describe("Cursor ACP model discovery", () => {
     });
     expect(
       await refusal(
-        modelList(
+        required(
           createCursorProvider({
             dataDir: root,
             id: "cursor-fail-abort",
             command: [process.execPath, script],
           }),
-          controller.signal
-        )
+          "listModels"
+        )(controller.signal)
       )
     ).toMatchObject({
       message: expect.stringMatching(
