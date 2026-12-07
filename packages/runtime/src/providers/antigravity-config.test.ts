@@ -315,7 +315,11 @@ it.each([
     const { root, config, execute } = await workspace();
     await writeFile(config, content);
     // 실행은 작업 폴더의 설정을 쓰지도 지우지도 않는다(조직 도구는 ACP 세션으로 준다).
-    const result = await execute();
+    const result = await folders.within(
+      execute(),
+      antigravityCallLimits.execute,
+      "the run did not end"
+    );
     expect(result.stopReason).toBe("completed");
     expect(await readFile(config, "utf8")).toBe(content);
     warned.mockClear().mockImplementation(() => {});
@@ -326,7 +330,8 @@ it.each([
     expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
       '[provider] the Antigravity configuration of organization one could not be cleared; unowned files are kept (unmarked "mcp_config.json")',
     ]);
-  }
+  },
+  runnerMs([folderMakeMs, antigravityCallLimits.execute])
 );
 
 it("clears only leftovers carrying our mark at server start", async () => {

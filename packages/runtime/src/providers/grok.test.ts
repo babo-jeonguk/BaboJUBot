@@ -14,7 +14,12 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
-import { request, runnerMs, grokCallLimits } from "./test-support.ts";
+import {
+  modelList,
+  request,
+  runnerMs,
+  grokCallLimits,
+} from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // `grok agent --no-leader stdio` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
@@ -271,7 +276,7 @@ describe("Grok readiness and models", () => {
       });
       expect(
         await folders.within(
-          provider.listModels!(signal),
+          modelList(provider, signal),
           grokCallLimits.listModels,
           "the model list did not end"
         )
@@ -315,7 +320,7 @@ describe("Grok readiness and models", () => {
       });
       expect(
         await folders.within(
-          modelsOnly.listModels!(signal),
+          modelList(modelsOnly, signal),
           grokCallLimits.listModels,
           "the model list did not end"
         )
@@ -338,7 +343,7 @@ describe("Grok readiness and models", () => {
       });
       expect(
         await folders.within(
-          digitless.listModels!(signal),
+          modelList(digitless, signal),
           grokCallLimits.listModels,
           "the model list did not end"
         )
@@ -367,7 +372,7 @@ describe("Grok readiness and models", () => {
       });
       expect(
         await folders.within(
-          jsonArray.listModels!(signal),
+          modelList(jsonArray, signal),
           grokCallLimits.listModels,
           "the model list did not end"
         )
@@ -465,11 +470,9 @@ describe("Grok readiness and models", () => {
         id: "grok-empty",
         command: [process.execPath, program, "empty-models"],
       });
-      expect(await modelRefusal(emptyModels.listModels!(signal))).toMatchObject(
-        {
-          message: expect.stringContaining("Grok returned no models"),
-        }
-      );
+      expect(await modelRefusal(modelList(emptyModels, signal))).toMatchObject({
+        message: expect.stringContaining("Grok returned no models"),
+      });
       const missing = createGrokProvider({
         dataDir: root,
         id: "grok-missing",

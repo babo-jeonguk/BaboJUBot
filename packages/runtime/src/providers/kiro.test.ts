@@ -14,7 +14,12 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
-import { request, runnerMs, kiroCallLimits } from "./test-support.ts";
+import {
+  modelList,
+  request,
+  runnerMs,
+  kiroCallLimits,
+} from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // `kiro-cli acp` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
@@ -256,7 +261,7 @@ describe("Kiro readiness and models", () => {
       });
       expect(
         await folders.within(
-          provider.listModels!(signal),
+          modelList(provider, signal),
           kiroCallLimits.listModels,
           "the model list did not end"
         )
@@ -299,7 +304,7 @@ describe("Kiro readiness and models", () => {
       });
       expect(
         await folders.within(
-          provider.listModels!(signal),
+          modelList(provider, signal),
           kiroCallLimits.listModels,
           "the model list did not end"
         )
@@ -416,11 +421,9 @@ describe("Kiro readiness and models", () => {
         id: "kiro-empty",
         command: [process.execPath, program, "empty-models"],
       });
-      expect(await modelRefusal(emptyModels.listModels!(signal))).toMatchObject(
-        {
-          message: expect.stringContaining("Kiro returned no models"),
-        }
-      );
+      expect(await modelRefusal(modelList(emptyModels, signal))).toMatchObject({
+        message: expect.stringContaining("Kiro returned no models"),
+      });
       const missing = createKiroProvider({
         dataDir: root,
         id: "kiro-missing",

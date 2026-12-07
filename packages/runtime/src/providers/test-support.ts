@@ -38,6 +38,19 @@ export const unreportedRunMs = 15_000;
  * `runs`개와 여유(`outerMarginMs`)를 더한다. 그래서 러너가 끊기 전에 보고하는 기다림이 무엇을 기다렸는지 먼저 알린다
  * (CODING_STANDARDS 「시간」). 함께 기다린 묶음은 한 칸이다.
  */
+/**
+ * 연결의 모델 목록 조회를 시작한다. 모델 목록을 묻는 연결의 시험만 부른다. 연결에 조회가 없으면 그 사실로 실패한다(단언 연산자 `!`로
+ * 감추면 없는 조회가 `undefined` 호출의 TypeError로 바뀌어 까닭이 흐려진다).
+ */
+export const modelList = <R>(
+  provider: { readonly listModels?: (signal: AbortSignal) => R },
+  signal: AbortSignal
+): R => {
+  if (provider.listModels === undefined)
+    throw new Error("the provider has no model list");
+  return provider.listModels(signal);
+};
+
 export const runnerMs = (waits: readonly number[] = [], runs = 1) =>
   waits.reduce((sum, ms) => sum + ms, 0) +
   runs * unreportedRunMs +

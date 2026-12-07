@@ -172,10 +172,18 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
           command: [process.execPath, fixture("antigravity-simulator.mjs")],
         });
         expect(
-          await provider.adapter.checkReadiness(new AbortController().signal)
+          await folders.within(
+            provider.adapter.checkReadiness(new AbortController().signal),
+            antigravityCallLimits.checkReadiness,
+            "the readiness check did not end"
+          )
         ).toEqual({ status: "ready", reason: null });
         const input = await env.requestFor();
-        const result = await provider.adapter.execute(input, control());
+        const result = await folders.within(
+          provider.adapter.execute(input, control()),
+          antigravityCallLimits.execute,
+          "the run did not end"
+        );
         // 이 시험의 도구 주소는 닿지 않아 실행은 실패하지만, 로그인은 보여야 한다.
         expect(result.errorCode).toBeUndefined();
         expect(await readFile(antigravityToken(connection), "utf8")).toBe(
@@ -195,7 +203,11 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
           ),
         ]);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([
+        folderMakeMs,
+        antigravityCallLimits.checkReadiness,
+        antigravityCallLimits.execute,
+      ])
     );
 
     it(
@@ -221,7 +233,11 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
           command: [process.execPath, script],
         });
         const input = await env.requestFor();
-        await provider.adapter.execute(input, control());
+        await folders.within(
+          provider.adapter.execute(input, control()),
+          codexCallLimits.execute,
+          "the run did not end"
+        );
         expect((await readFile(dump, "utf8")).trim().split("\n").at(-1)).toBe(
           '{"synthetic":1}'
         );
@@ -230,7 +246,7 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
           path.join(connection, "organizations", input.identity.organizationId),
         ]);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, codexCallLimits.execute])
     );
 
     it.skipIf(!permissionDenial())(
@@ -245,16 +261,20 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
         await chmod(antigravityToken(connection), 0o400);
         const refused = refuseLinks(env.root, code);
         expect(
-          await createAntigravityProvider({
-            dataDir: env.root,
-            command: [process.execPath, fixture("antigravity-simulator.mjs")],
-          }).adapter.checkReadiness(new AbortController().signal)
+          await folders.within(
+            createAntigravityProvider({
+              dataDir: env.root,
+              command: [process.execPath, fixture("antigravity-simulator.mjs")],
+            }).adapter.checkReadiness(new AbortController().signal),
+            antigravityCallLimits.checkReadiness,
+            "the readiness check did not end"
+          )
         ).toEqual({ status: "not_ready", reason: "check_failed" });
         expect(refused.refused.map(path.dirname)).toEqual([
           path.dirname(antigravityToken(connection)),
         ]);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, antigravityCallLimits.checkReadiness])
     );
   }
 );
@@ -297,7 +317,12 @@ describe("a file left at an organization's login place", () => {
               dataDir: env.root,
               command: [process.execPath, fixture("antigravity-simulator.mjs")],
             });
-      await provider.adapter.execute(input, control());
+      const limits = name === "Codex" ? codexCallLimits : antigravityCallLimits;
+      await folders.within(
+        provider.adapter.execute(input, control()),
+        limits.execute,
+        "the run did not end"
+      );
       expect(await readFile(login, "utf8")).toBe('{"real":1}');
       expect(await readlink(planted)).toBe(login);
       // 치운 파일은 컨테이너에 넣는 조직 제품 폴더가 아니라 이 컴퓨터만 쓰는 연결 폴더에 둔다(#148 PR #171 SP-1).
@@ -309,7 +334,10 @@ describe("a file left at an organization's login place", () => {
         '{"planted":1}'
       );
     },
-    runnerMs([folderMakeMs])
+    runnerMs([
+      folderMakeMs,
+      Math.max(codexCallLimits.execute, antigravityCallLimits.execute),
+    ])
   );
 
   it(
@@ -324,12 +352,16 @@ describe("a file left at an organization's login place", () => {
         dataDir: env.root,
         command: [process.execPath, "-e", ""],
       });
-      await provider.adapter.execute(await env.requestFor(), control());
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(), control()),
+        codexCallLimits.execute,
+        "the run did not end"
+      );
       expect(
         await readFile(path.join(connection, "login", "auth.json"), "utf8")
       ).toBe('{"older":1}');
     },
-    runnerMs([folderMakeMs])
+    runnerMs([folderMakeMs, codexCallLimits.execute])
   );
 });
 
@@ -365,17 +397,31 @@ describe("a machine that stops being able to create links", () => {
       const a = crypto.randomUUID(),
         b = crypto.randomUUID();
       // 링크를 만들 수 있을 때 조직 A가 먼저 돌아 링크가 생겼다.
-      await provider.adapter.execute(await env.requestFor(a), control());
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(a), control()),
+        antigravityCallLimits.execute,
+        "the run did not end"
+      );
       const refused = refuseLinks(env.root, "EPERM");
       const signal = new AbortController().signal;
       for (const organizationId of [b, a]) {
-        const result = await provider.adapter.execute(
-          await env.requestFor(organizationId),
-          control()
+        const result = await folders.within(
+          provider.adapter.execute(
+            await env.requestFor(organizationId),
+            control()
+          ),
+          antigravityCallLimits.execute,
+          "the run did not end"
         );
         expect(result.errorCode).toBeUndefined();
       }
-      expect(await provider.adapter.checkReadiness(signal)).toEqual({
+      expect(
+        await folders.within(
+          provider.adapter.checkReadiness(signal),
+          antigravityCallLimits.checkReadiness,
+          "the readiness check did not end"
+        )
+      ).toEqual({
         status: "ready",
         reason: null,
       });
@@ -391,14 +437,24 @@ describe("a machine that stops being able to create links", () => {
       // 다시 링크를 만들 수 있게 되어도 두 조직 모두 같은 로그인을 읽는다.
       refusal = undefined;
       for (const organizationId of [a, b]) {
-        const result = await provider.adapter.execute(
-          await env.requestFor(organizationId),
-          control()
+        const result = await folders.within(
+          provider.adapter.execute(
+            await env.requestFor(organizationId),
+            control()
+          ),
+          antigravityCallLimits.execute,
+          "the run did not end"
         );
         expect(result.errorCode).toBeUndefined();
       }
     },
-    runnerMs([folderMakeMs])
+    runnerMs([
+      folderMakeMs,
+      antigravityCallLimits.execute,
+      2 * antigravityCallLimits.execute,
+      antigravityCallLimits.checkReadiness,
+      2 * antigravityCallLimits.execute,
+    ])
   );
 
   it(
@@ -414,16 +470,28 @@ describe("a machine that stops being able to create links", () => {
         command: reader.command,
       });
       const a = crypto.randomUUID();
-      await provider.adapter.execute(await env.requestFor(a), control());
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(a), control()),
+        codexCallLimits.execute,
+        "the run did not end"
+      );
       expect(await reader.last()).toBe('{"old":1}');
       const refused = refuseLinks(env.root, "EPERM");
       // 링크를 만들 수 없는 컴퓨터에서 다시 로그인하면 연결 폴더에 보통 파일로 남는다. 이것이 가장 최근 로그인이다.
       await rm(path.join(connection, "auth.json"));
       await writeFile(path.join(connection, "auth.json"), '{"new":1}');
-      await provider.adapter.execute(await env.requestFor(a), control());
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(a), control()),
+        codexCallLimits.execute,
+        "the run did not end"
+      );
       expect(await reader.last()).toBe('{"new":1}');
       const other = await env.requestFor();
-      await provider.adapter.execute(other, control());
+      await folders.within(
+        provider.adapter.execute(other, control()),
+        codexCallLimits.execute,
+        "the run did not end"
+      );
       expect(await reader.last()).toBe('{"new":1}');
       const organization = (id: string) =>
         path.join(connection, "organizations", id);
@@ -434,10 +502,14 @@ describe("a machine that stops being able to create links", () => {
       ]);
       // 다시 링크를 만들 수 있게 되면 가장 최근 로그인이 원본이 되어 모든 조직이 그것을 읽는다.
       refusal = undefined;
-      await provider.adapter.execute(await env.requestFor(a), control());
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(a), control()),
+        codexCallLimits.execute,
+        "the run did not end"
+      );
       expect(await reader.last()).toBe('{"new":1}');
     },
-    runnerMs([folderMakeMs])
+    runnerMs([folderMakeMs, 4 * codexCallLimits.execute])
   );
 });
 

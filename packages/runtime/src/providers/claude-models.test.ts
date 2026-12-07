@@ -5,7 +5,7 @@ import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { claudeModels, claudeModelsFor } from "./claude-models.ts";
-import { request, claudeCallLimits } from "./test-support.ts";
+import { request, runnerMs, claudeCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // 시험 폴더는 정리가 지운다(시험이 실패해도 같다).
@@ -113,45 +113,53 @@ it("reads the setting of that connection only", () => {
   expect(claudeModelsFor("claude-work").at(-1)?.id).toBe("work-only");
 });
 
-it("hands the chosen ID to Claude unchanged, including a context suffix", async () => {
-  const root = await folders.within(
-    folders.make("babojubot-claude-models-"),
-    folderMakeMs,
-    "the Claude models folder was not made"
-  );
-  const fixture = path.join(root, "model.json");
-  await writeFile(
-    fixture,
-    JSON.stringify({
-      // 인수가 다르면 재생 프로그램이 실패로 끝나 실행 시도도 실패한다.
-      argv: { "--model": "claude-opus-4-8[1m]" },
-      steps: [
-        { input: { type: "user" } },
-        {
-          frame: { type: "system", subtype: "init", session_id: "session" },
-        },
-        {
-          frame: {
-            type: "result",
-            subtype: "success",
-            session_id: "session",
-          },
-        },
-        { exit: 0 },
-      ],
-    })
-  );
-  const provider = createClaudeProvider({
-    dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
+it(
+  "hands the chosen ID to Claude unchanged, including a context suffix",
+  async () => {
+    const root = await folders.within(
+      folders.make("babojubot-claude-models-"),
+      folderMakeMs,
+      "the Claude models folder was not made"
+    );
+    const fixture = path.join(root, "model.json");
+    await writeFile(
       fixture,
-    ],
-  });
-  const result = await provider.adapter.execute(
-    { ...request(), model: "claude-opus-4-8[1m]" },
-    { signal: new AbortController().signal, emit: async () => {} }
-  );
-  expect(result.stopReason).toBe("completed");
-});
+      JSON.stringify({
+        // 인수가 다르면 재생 프로그램이 실패로 끝나 실행 시도도 실패한다.
+        argv: { "--model": "claude-opus-4-8[1m]" },
+        steps: [
+          { input: { type: "user" } },
+          {
+            frame: { type: "system", subtype: "init", session_id: "session" },
+          },
+          {
+            frame: {
+              type: "result",
+              subtype: "success",
+              session_id: "session",
+            },
+          },
+          { exit: 0 },
+        ],
+      })
+    );
+    const provider = createClaudeProvider({
+      dataDir: root,
+      command: [
+        process.execPath,
+        path.resolve("test-fixtures/replay.mjs"),
+        fixture,
+      ],
+    });
+    const result = await folders.within(
+      provider.adapter.execute(
+        { ...request(), model: "claude-opus-4-8[1m]" },
+        { signal: new AbortController().signal, emit: async () => {} }
+      ),
+      claudeCallLimits.execute,
+      "the run did not end"
+    );
+    expect(result.stopReason).toBe("completed");
+  },
+  runnerMs([folderMakeMs, claudeCallLimits.execute])
+);

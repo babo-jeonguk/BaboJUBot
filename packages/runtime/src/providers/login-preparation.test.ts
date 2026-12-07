@@ -136,10 +136,10 @@ const folders = testFolders();
 const providers = providerOwnership(folders);
 /**
  * 실행의 기대한 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받지 않은 거절은 정리가 원인과 함께 알린다). 거절은 실행을
- * 시작하기 전의 확인에서 나므로 보고하는 기다림 하나의 상한(`waitMs`)으로 기다린다.
+ * 시작하기 전의 확인에서 나므로 그 연결의 실행 상한(`ms`)으로 기다린다.
  */
-const runRefusal = (running: Acquiring<unknown>) =>
-  folders.rejection(running, waitMs, "the run was not refused");
+const runRefusal = (running: Acquiring<unknown>, ms: number) =>
+  folders.rejection(running, ms, "the run was not refused");
 // 대역 칸 되돌리기는 시험마다 맨 먼저 맡겨 맨 나중에 놓는다(실행이 돌아온 뒤). gate는 정리의 첫 동기 단계에서 끈다(붙잡힌 작업 풀기와
 // 함께, 실행을 멈추기 전).
 beforeEach(() => {
@@ -426,41 +426,60 @@ const runCalls = callArming<{ test: string }>();
 const noIsolation = process.platform === "win32";
 
 describe.each(connections)("$name", (connection) => {
-  it("does not start the program when cancelled while the organization's login link is being made, and finishes the link first", async () => {
-    const env = await setup(connection);
-    const a = crypto.randomUUID();
-    const held = holdAt("symlink", (file) =>
-      insideFolder(env.organization(a), file)
-    );
-    const cancel = new AbortController();
-    const running = awaitedLater(
-      env.provider.adapter.execute(
-        await env.requestFor(a),
-        control(cancel.signal)
-      )
-    );
-    await held.reached();
-    cancel.abort();
-    held.release();
-    const result = await running;
-    expect(result.stopReason).toBe("cancelled");
-    expect(spawned).toEqual([]);
-    // 시작한 링크 작업은 끝났다. 조직 자리는 원본을 가리키고 원본은 그대로다.
-    expect(await readlink(env.loginAt(a))).toBe(env.original);
-    expect(await readFile(env.original, "utf8")).toBe('{"synthetic-login":1}');
-    expect(
-      (await readdir(path.dirname(env.loginAt(a)))).filter((name) =>
-        name.endsWith(".link")
-      )
-    ).toEqual([]);
-    // 다음 조직의 준비는 막히지 않는다.
-    const b = crypto.randomUUID();
-    await env.provider.adapter.execute(await env.requestFor(b), control());
-    expect(spawned).toHaveLength(1);
-    expect((await env.dumps()).map((one) => one.HOME)).toEqual([
-      env.organization(b),
-    ]);
-  });
+  it(
+    "does not start the program when cancelled while the organization's login link is being made, and finishes the link first",
+    async () => {
+      const env = await setup(connection);
+      const a = crypto.randomUUID();
+      const held = holdAt("symlink", (file) =>
+        insideFolder(env.organization(a), file)
+      );
+      const cancel = new AbortController();
+      const running = awaitedLater(
+        env.provider.adapter.execute(
+          await env.requestFor(a),
+          control(cancel.signal)
+        )
+      );
+      await held.reached();
+      cancel.abort();
+      held.release();
+      const result = await folders.within(
+        running,
+        connection.limits.execute,
+        "the run did not end"
+      );
+      expect(result.stopReason).toBe("cancelled");
+      expect(spawned).toEqual([]);
+      // 시작한 링크 작업은 끝났다. 조직 자리는 원본을 가리키고 원본은 그대로다.
+      expect(await readlink(env.loginAt(a))).toBe(env.original);
+      expect(await readFile(env.original, "utf8")).toBe(
+        '{"synthetic-login":1}'
+      );
+      expect(
+        (await readdir(path.dirname(env.loginAt(a)))).filter((name) =>
+          name.endsWith(".link")
+        )
+      ).toEqual([]);
+      // 다음 조직의 준비는 막히지 않는다.
+      const b = crypto.randomUUID();
+      await folders.within(
+        env.provider.adapter.execute(await env.requestFor(b), control()),
+        connection.limits.execute,
+        "the run did not end"
+      );
+      expect(spawned).toHaveLength(1);
+      expect((await env.dumps()).map((one) => one.HOME)).toEqual([
+        env.organization(b),
+      ]);
+    },
+    runnerMs([
+      ...setupWaits,
+      waitMs,
+      connection.limits.execute,
+      connection.limits.execute,
+    ])
+  );
 
   it.skipIf(noIsolation)(
     "does not start the container when cancelled while the run's own login file is being written, takes the grant back and deletes the run's folder",
@@ -490,7 +509,11 @@ describe.each(connections)("$name", (connection) => {
       expect(await env.relayStatus(env.grants()[0]!)).toBe(403);
       cancel.abort();
       held.release();
-      const result = await running;
+      const result = await folders.within(
+        running,
+        connection.limits.execute,
+        "the run did not end"
+      );
       expect(result.stopReason).toBe("cancelled");
       expect(spawned).toEqual([]);
       expect(await env.relayStatus(env.grants()[0]!)).toBe(401);
@@ -507,15 +530,25 @@ describe.each(connections)("$name", (connection) => {
         '{"synthetic-login":1}'
       );
       // 다음 조직의 준비는 막히지 않는다.
-      await env.provider.adapter.execute(
-        await env.requestFor(crypto.randomUUID(), "container"),
-        control()
+      await folders.within(
+        env.provider.adapter.execute(
+          await env.requestFor(crypto.randomUUID(), "container"),
+          control()
+        ),
+        connection.limits.execute,
+        "the run did not end"
       );
       // 정리의 docker 명령(rm·inspect)도 공용 실행으로 띄우므로, 실행 시도를 띄운 docker run만 센다.
       expect(spawned.filter((command) => command.includes("run"))).toHaveLength(
         1
       );
-    }
+    },
+    runnerMs([
+      ...setupWaits,
+      waitMs,
+      connection.limits.execute,
+      connection.limits.execute,
+    ])
   );
 
   it.skipIf(noIsolation)(
@@ -525,9 +558,13 @@ describe.each(connections)("$name", (connection) => {
       const refuse = { in: env.folder, code: "EPERM", refused: [] as string[] };
       refusal = refuse;
       const a = crypto.randomUUID();
-      await env.provider.adapter.execute(
-        await env.requestFor(a, "container"),
-        control()
+      await folders.within(
+        env.provider.adapter.execute(
+          await env.requestFor(a, "container"),
+          control()
+        ),
+        connection.limits.execute,
+        "the run did not end"
       );
       // 거절은 연결 자리에 링크를 만들려 할 때 났다(제품은 링크를 그 자리의 폴더에 임시 이름으로 먼저 만든다).
       expect([...new Set(refuse.refused.map(path.dirname))]).toEqual([
@@ -545,7 +582,8 @@ describe.each(connections)("$name", (connection) => {
       expect((await env.dumps()).map((one) => one.HOME)).toEqual([
         env.organization(a),
       ]);
-    }
+    },
+    runnerMs([...setupWaits, connection.limits.execute])
   );
 
   // #209: 중계는 이 컴퓨터의 실행이 읽는 연결의 로그인을 읽는다. 로그인을 원본 자리와 연결 폴더 자리 사이에서 옮기는 동안 온 요청은
@@ -643,75 +681,122 @@ describe.each(connections)("$name", (connection) => {
       expect(events).toEqual(["moved", "read original"]);
       expect(env.upstreamSeen).toEqual(["Bearer moving-access"]);
       expect(env.relay.failed()).toBe(false);
-      await running;
+      await folders.within(
+        running,
+        connection.limits.execute,
+        "the run did not end"
+      );
       expect(await readlink(env.connectionPlace)).toBe(env.original);
       // 차례로 도는 보고하는 기다림: 준비(`setupWaits`), 첫 rename의 gate 도착, 중계의 넘겨받음, 첫 rename, 중계의 답(`waitMs` 넷).
     },
-    runnerMs([...setupWaits, waitMs, waitMs, waitMs, waitMs])
+    runnerMs([
+      ...setupWaits,
+      connection.limits.execute,
+      waitMs,
+      waitMs,
+      waitMs,
+      waitMs,
+    ])
   );
 
-  it("holds a relay request that comes while the login is moved to the connection folder when links become impossible, then sends it with that login", async () => {
-    const env = await setup(connection);
-    await writeFile(env.original, connection.login("moving-access"), {
-      mode: 0o600,
-    });
-    const refuse = { in: env.folder, code: "ENOTSUP", refused: [] as string[] };
-    refusal = refuse;
-    const held = holdAt("rename", (file) => file === env.original);
-    const events: string[] = [];
-    race = {
-      afterRename(from) {
-        if (from === env.original) events.push("moved");
-        return undefined;
-      },
-      onRead: recordReads(env, events),
-    };
-    const organizationId = crypto.randomUUID();
-    const running = awaitedLater(
-      env.provider.adapter.execute(
-        await env.requestFor(organizationId),
-        control()
-      )
-    );
-    await held.reached();
-    const request = relayRequest(env);
-    await request.handed.arrived(waitMs, "the relay did not take the request");
-    // 옮기는 rename을 붙잡은 동안: 요청은 아직 끝나지 않았고 상류에도 가지 않았다.
-    expect(request.settled()).toBe(false);
-    expect(env.upstreamSeen).toEqual([]);
-    held.release();
-    const response = await request.answer;
-    expect(response.status).toBe(200);
-    expect(events).toEqual(["moved", "read original", "read connection place"]);
-    expect(env.upstreamSeen).toEqual(["Bearer moving-access"]);
-    expect(env.relay.failed()).toBe(false);
-    await running;
-    // 거절은 연결 자리와 그 조직 자리에 링크를 만들려 할 때 났다.
-    expect([...new Set(refuse.refused.map(path.dirname))]).toEqual([
-      path.dirname(env.connectionPlace),
-      path.dirname(env.loginAt(organizationId)),
-    ]);
-    expect((await lstat(env.connectionPlace)).isFile()).toBe(true);
-    await expect(stat(env.original)).rejects.toThrow();
-  });
-
-  it("refuses an organization id that is not one before touching any login file", async () => {
-    const env = await setup(connection);
-    // 연결 폴더에 바로 있는 예전 로그인. 준비가 시작되면 원본으로 옮겨진다.
-    const older = path.join(env.folder, ...connection.place);
-    await mkdir(path.dirname(older), { recursive: true });
-    await writeFile(older, '{"older":1}');
-    const input = await env.requestFor(crypto.randomUUID());
-    input.identity.organizationId = "../escape";
-    const running = env.provider.adapter.execute(input, control());
-    if (connection.invalidOrganization === "throws")
-      expect(await runRefusal(running)).toMatchObject({
-        message: expect.stringContaining("organization id must be a UUID"),
+  it(
+    "holds a relay request that comes while the login is moved to the connection folder when links become impossible, then sends it with that login",
+    async () => {
+      const env = await setup(connection);
+      await writeFile(env.original, connection.login("moving-access"), {
+        mode: 0o600,
       });
-    else expect((await running).stopReason).toBe("failed");
-    expect(spawned).toEqual([]);
-    expect((await lstat(older)).isFile()).toBe(true);
-    expect(await readFile(older, "utf8")).toBe('{"older":1}');
-    expect(await readFile(env.original, "utf8")).toBe('{"synthetic-login":1}');
-  });
+      const refuse = {
+        in: env.folder,
+        code: "ENOTSUP",
+        refused: [] as string[],
+      };
+      refusal = refuse;
+      const held = holdAt("rename", (file) => file === env.original);
+      const events: string[] = [];
+      race = {
+        afterRename(from) {
+          if (from === env.original) events.push("moved");
+          return undefined;
+        },
+        onRead: recordReads(env, events),
+      };
+      const organizationId = crypto.randomUUID();
+      const running = awaitedLater(
+        env.provider.adapter.execute(
+          await env.requestFor(organizationId),
+          control()
+        )
+      );
+      await held.reached();
+      const request = relayRequest(env);
+      await request.handed.arrived(
+        waitMs,
+        "the relay did not take the request"
+      );
+      // 옮기는 rename을 붙잡은 동안: 요청은 아직 끝나지 않았고 상류에도 가지 않았다.
+      expect(request.settled()).toBe(false);
+      expect(env.upstreamSeen).toEqual([]);
+      held.release();
+      const response = await request.answer;
+      expect(response.status).toBe(200);
+      expect(events).toEqual([
+        "moved",
+        "read original",
+        "read connection place",
+      ]);
+      expect(env.upstreamSeen).toEqual(["Bearer moving-access"]);
+      expect(env.relay.failed()).toBe(false);
+      await folders.within(
+        running,
+        connection.limits.execute,
+        "the run did not end"
+      );
+      // 거절은 연결 자리와 그 조직 자리에 링크를 만들려 할 때 났다.
+      expect([...new Set(refuse.refused.map(path.dirname))]).toEqual([
+        path.dirname(env.connectionPlace),
+        path.dirname(env.loginAt(organizationId)),
+      ]);
+      expect((await lstat(env.connectionPlace)).isFile()).toBe(true);
+      await expect(stat(env.original)).rejects.toThrow();
+    },
+    runnerMs([...setupWaits, waitMs, waitMs, connection.limits.execute])
+  );
+
+  it(
+    "refuses an organization id that is not one before touching any login file",
+    async () => {
+      const env = await setup(connection);
+      // 연결 폴더에 바로 있는 예전 로그인. 준비가 시작되면 원본으로 옮겨진다.
+      const older = path.join(env.folder, ...connection.place);
+      await mkdir(path.dirname(older), { recursive: true });
+      await writeFile(older, '{"older":1}');
+      const input = await env.requestFor(crypto.randomUUID());
+      input.identity.organizationId = "../escape";
+      const running = env.provider.adapter.execute(input, control());
+      if (connection.invalidOrganization === "throws")
+        expect(
+          await runRefusal(running, connection.limits.execute)
+        ).toMatchObject({
+          message: expect.stringContaining("organization id must be a UUID"),
+        });
+      else
+        expect(
+          (
+            await folders.within(
+              running,
+              connection.limits.execute,
+              "the run did not end"
+            )
+          ).stopReason
+        ).toBe("failed");
+      expect(spawned).toEqual([]);
+      expect((await lstat(older)).isFile()).toBe(true);
+      expect(await readFile(older, "utf8")).toBe('{"older":1}');
+      expect(await readFile(env.original, "utf8")).toBe(
+        '{"synthetic-login":1}'
+      );
+    },
+    runnerMs([...setupWaits, connection.limits.execute])
+  );
 });

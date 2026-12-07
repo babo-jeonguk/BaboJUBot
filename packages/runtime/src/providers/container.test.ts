@@ -308,21 +308,22 @@ async function leftChild() {
   return { name, code: held.code };
 }
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
+const claudeLimits = containerCallLimits(claudeCallLimits);
+const codexLimits = containerCallLimits(codexCallLimits);
+const openCodeLimits = containerCallLimits(openCodeCallLimits);
+const antigravityLimits = containerCallLimits(antigravityCallLimits);
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
-  containerCallLimits(claudeCallLimits)
+  claudeLimits
 );
-const createCodexProvider = providers.owning(
-  unownedCodexProvider,
-  containerCallLimits(codexCallLimits)
-);
+const createCodexProvider = providers.owning(unownedCodexProvider, codexLimits);
 const createOpenCodeProvider = providers.owning(
   unownedOpenCodeProvider,
-  containerCallLimits(openCodeCallLimits)
+  openCodeLimits
 );
 const createAntigravityProvider = providers.owning(
   unownedAntigravityProvider,
-  containerCallLimits(antigravityCallLimits)
+  antigravityLimits
 );
 // 대역 칸과 환경 변수 되돌리기는 그 시험의 폴더 정리 사슬 안의 단계다: 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 제품 호출과
 // 실행 시도를 멈추고 그 끝을 확인한 뒤에 되돌린다(다른 hook의 순서에 기대지 않는다).
@@ -483,246 +484,294 @@ const control = (signal = new AbortController().signal) => ({
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 실행 시도 중계의 파일 소켓은 Linux·macOS에서 본다.
 describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
-  it("runs the provider in one container with only the allowed folders, no privileges and no GitHub login, then removes it", async () => {
-    const env = await setup({
-      claude: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("claude-finish.synthetic.json"),
-      ],
-    });
-    await mkdir(path.join(env.root, "providers/claude"), { recursive: true });
-    await writeFile(
-      path.join(env.root, "providers/claude/setup-token"),
-      "synthetic-login",
-      { mode: 0o600 }
-    );
-    vi.stubEnv("GH_TOKEN", "github-secret");
-    vi.stubEnv("GITHUB_TOKEN", "github-secret");
-    vi.stubEnv("BABOJUBOT_CLAUDE_PASS_ENV", "GH_TOKEN,GITHUB_TOKEN");
-    // 이 컴퓨터의 프로그램 위치 설정은 컨테이너에서 쓰지 않는다. 컨테이너에는 이미지의 프로그램이 있다.
-    vi.stubEnv("BABOJUBOT_CLAUDE_COMMAND", "/host/only/claude");
-    const provider = createClaudeProvider({
-      dataDir: env.root,
-      container: env.container,
-    });
-    expect(provider.isolatable).toBe(true);
+  it(
+    "runs the provider in one container with only the allowed folders, no privileges and no GitHub login, then removes it",
+    async () => {
+      const env = await setup({
+        claude: [
+          process.execPath,
+          fixture("replay.mjs"),
+          fixture("claude-finish.synthetic.json"),
+        ],
+      });
+      await mkdir(path.join(env.root, "providers/claude"), { recursive: true });
+      await writeFile(
+        path.join(env.root, "providers/claude/setup-token"),
+        "synthetic-login",
+        { mode: 0o600 }
+      );
+      vi.stubEnv("GH_TOKEN", "github-secret");
+      vi.stubEnv("GITHUB_TOKEN", "github-secret");
+      vi.stubEnv("BABOJUBOT_CLAUDE_PASS_ENV", "GH_TOKEN,GITHUB_TOKEN");
+      // 이 컴퓨터의 프로그램 위치 설정은 컨테이너에서 쓰지 않는다. 컨테이너에는 이미지의 프로그램이 있다.
+      vi.stubEnv("BABOJUBOT_CLAUDE_COMMAND", "/host/only/claude");
+      const provider = createClaudeProvider({
+        dataDir: env.root,
+        container: env.container,
+      });
+      expect(provider.isolatable).toBe(true);
 
-    const result = await provider.adapter.execute(env.isolated(), control());
-    expect(result.stopReason).toBe("completed");
+      const result = await folders.within(
+        provider.adapter.execute(env.isolated(), control()),
+        claudeLimits.execute,
+        "the run did not end"
+      );
+      expect(result.stopReason).toBe("completed");
 
-    const calls = await env.calls();
-    const run = runCall(calls);
-    const args = run.args;
-    // 그 조직의 제품 폴더. 로그인 토큰이 든 연결 폴더는 넣지 않는다.
-    const home = path.join(env.root, "providers/claude/organizations", env.org);
-    // Windows에는 uid가 없어 Docker Desktop이 정한 사용자로 돈다.
-    expect(valuesOf(args, "--user")).toEqual(
-      process.getuid && process.getgid
-        ? [`${process.getuid()}:${process.getgid()}`]
-        : []
-    );
-    expect(valuesOf(args, "--cap-drop")).toEqual(["ALL"]);
-    expect(valuesOf(args, "--security-opt")).toContain("no-new-privileges");
-    // 네트워크가 없다. 바깥과 조직 도구는 이 실행 시도의 중계 폴더(읽기만)로만 닿는다.
-    expect(valuesOf(args, "--network")).toEqual(["none"]);
-    expect(args).not.toContain("--publish");
-    expect(args).not.toContain("--add-host");
-    expect(args).not.toContain("--privileged");
-    expect(valuesOf(args, "--workdir")).toEqual([env.shared]);
-    // 서버 재시작 때 이 제품 폴더의 남은 컨테이너만 찾아 지우도록 표식을 단다.
-    const labels = valuesOf(args, "--label");
-    expect(labels).toContain("babojubot.owner=owner-test");
-    expect(labels).toContainEqual(
-      expect.stringMatching(/^babojubot\.run=[0-9a-f-]{36}$/)
-    );
-    // 조직 폴더·자기 개인 폴더·그 조직의 제품 폴더는 읽기·쓰기, 동료 개인 폴더와 이 실행 시도의 파일 폴더는 읽기만. 그 밖에는 없다.
-    const relayMount = valuesOf(args, "--mount").filter((m) =>
-      m.includes("target=/run/babojubot,")
-    );
-    expect(relayMount).toEqual([
-      expect.stringMatching(
-        /^type=bind,source=.*babojubot-relay-[^,]+,target=\/run\/babojubot,readonly$/
-      ),
-    ]);
-    expect(
-      valuesOf(args, "--mount")
-        .filter((m) => !relayMount.includes(m))
-        .sort()
-    ).toEqual(
-      [
-        `type=bind,source=${env.shared},target=${env.shared}`,
-        `type=bind,source=${env.personal},target=${env.personal}`,
-        `type=bind,source=${env.peerFolder},target=${env.peerFolder},readonly`,
-        `type=bind,source=${home},target=${home}`,
-        // 토큰이 든 이 실행 시도만의 파일 폴더(읽기만).
-        `type=bind,source=${realPlace(path.dirname(valuesOf(args, "--mcp-config")[0]!))},target=${path.dirname(valuesOf(args, "--mcp-config")[0]!)},readonly`,
-      ].sort()
-    );
-    expect(args.join(" ")).not.toMatch(/docker\.sock|--volume|-v /);
-    // 이미지 다음은 컨테이너 안 프로그램 이름이다.
-    expect(args[args.indexOf(image) + 1]).toBe("claude");
-    // 비밀값은 명령줄에 싣지 않는다.
-    expect(args.join(" ")).not.toMatch(
-      /private-run-token|synthetic-login|github-secret/
-    );
-    // 컨테이너 환경: 제품 홈은 있고, 연결의 로그인 대신 인증 중계 주소와 이 실행 시도의 권한만 있다(#148).
-    // GitHub 로그인과 이 컴퓨터의 임시 폴더는 없다. 공유 가상환경은 자동으로 쓰지 않고, 연구 명령이 고를 개인 폴더만 알려 준다.
-    expect(run.env).toMatchObject({
-      HOME: home,
-      CLAUDE_CONFIG_DIR: path.join(home, "config"),
-      ANTHROPIC_BASE_URL: "http://127.0.0.1:1/api/relay/claude",
-      BABOJUBOT_PERSONAL: env.personal,
-    });
-    expect(run.env!.CLAUDE_CODE_OAUTH_TOKEN).toMatch(/^[\w-]{43}$/);
-    expect(JSON.stringify(run.env)).not.toContain("synthetic-login");
-    expect(run.env).not.toHaveProperty("BABOJUBOT_VENV");
-    for (const name of [
-      "GH_TOKEN",
-      "GITHUB_TOKEN",
-      "TMPDIR",
-      "TMP",
-      "TEMP",
-      "PATH",
-    ])
-      expect(run.env).not.toHaveProperty(name);
-    // 끝나면 그 컨테이너를 지운다.
-    expect(removed(calls.slice(calls.indexOf(run) + 1), nameOf(run))).toBe(
-      true
-    );
-  });
+      const calls = await env.calls();
+      const run = runCall(calls);
+      const args = run.args;
+      // 그 조직의 제품 폴더. 로그인 토큰이 든 연결 폴더는 넣지 않는다.
+      const home = path.join(
+        env.root,
+        "providers/claude/organizations",
+        env.org
+      );
+      // Windows에는 uid가 없어 Docker Desktop이 정한 사용자로 돈다.
+      expect(valuesOf(args, "--user")).toEqual(
+        process.getuid && process.getgid
+          ? [`${process.getuid()}:${process.getgid()}`]
+          : []
+      );
+      expect(valuesOf(args, "--cap-drop")).toEqual(["ALL"]);
+      expect(valuesOf(args, "--security-opt")).toContain("no-new-privileges");
+      // 네트워크가 없다. 바깥과 조직 도구는 이 실행 시도의 중계 폴더(읽기만)로만 닿는다.
+      expect(valuesOf(args, "--network")).toEqual(["none"]);
+      expect(args).not.toContain("--publish");
+      expect(args).not.toContain("--add-host");
+      expect(args).not.toContain("--privileged");
+      expect(valuesOf(args, "--workdir")).toEqual([env.shared]);
+      // 서버 재시작 때 이 제품 폴더의 남은 컨테이너만 찾아 지우도록 표식을 단다.
+      const labels = valuesOf(args, "--label");
+      expect(labels).toContain("babojubot.owner=owner-test");
+      expect(labels).toContainEqual(
+        expect.stringMatching(/^babojubot\.run=[0-9a-f-]{36}$/)
+      );
+      // 조직 폴더·자기 개인 폴더·그 조직의 제품 폴더는 읽기·쓰기, 동료 개인 폴더와 이 실행 시도의 파일 폴더는 읽기만. 그 밖에는 없다.
+      const relayMount = valuesOf(args, "--mount").filter((m) =>
+        m.includes("target=/run/babojubot,")
+      );
+      expect(relayMount).toEqual([
+        expect.stringMatching(
+          /^type=bind,source=.*babojubot-relay-[^,]+,target=\/run\/babojubot,readonly$/
+        ),
+      ]);
+      expect(
+        valuesOf(args, "--mount")
+          .filter((m) => !relayMount.includes(m))
+          .sort()
+      ).toEqual(
+        [
+          `type=bind,source=${env.shared},target=${env.shared}`,
+          `type=bind,source=${env.personal},target=${env.personal}`,
+          `type=bind,source=${env.peerFolder},target=${env.peerFolder},readonly`,
+          `type=bind,source=${home},target=${home}`,
+          // 토큰이 든 이 실행 시도만의 파일 폴더(읽기만).
+          `type=bind,source=${realPlace(path.dirname(valuesOf(args, "--mcp-config")[0]!))},target=${path.dirname(valuesOf(args, "--mcp-config")[0]!)},readonly`,
+        ].sort()
+      );
+      expect(args.join(" ")).not.toMatch(/docker\.sock|--volume|-v /);
+      // 이미지 다음은 컨테이너 안 프로그램 이름이다.
+      expect(args[args.indexOf(image) + 1]).toBe("claude");
+      // 비밀값은 명령줄에 싣지 않는다.
+      expect(args.join(" ")).not.toMatch(
+        /private-run-token|synthetic-login|github-secret/
+      );
+      // 컨테이너 환경: 제품 홈은 있고, 연결의 로그인 대신 인증 중계 주소와 이 실행 시도의 권한만 있다(#148).
+      // GitHub 로그인과 이 컴퓨터의 임시 폴더는 없다. 공유 가상환경은 자동으로 쓰지 않고, 연구 명령이 고를 개인 폴더만 알려 준다.
+      expect(run.env).toMatchObject({
+        HOME: home,
+        CLAUDE_CONFIG_DIR: path.join(home, "config"),
+        ANTHROPIC_BASE_URL: "http://127.0.0.1:1/api/relay/claude",
+        BABOJUBOT_PERSONAL: env.personal,
+      });
+      expect(run.env!.CLAUDE_CODE_OAUTH_TOKEN).toMatch(/^[\w-]{43}$/);
+      expect(JSON.stringify(run.env)).not.toContain("synthetic-login");
+      expect(run.env).not.toHaveProperty("BABOJUBOT_VENV");
+      for (const name of [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "PATH",
+      ])
+        expect(run.env).not.toHaveProperty(name);
+      // 끝나면 그 컨테이너를 지운다.
+      expect(removed(calls.slice(calls.indexOf(run) + 1), nameOf(run))).toBe(
+        true
+      );
+    },
+    runnerMs([folderMakeMs, claudeLimits.execute])
+  );
 
-  it("keeps the run token file out of the product folder that every agent container of the organization shares", async () => {
-    const env = await setup({
-      claude: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("claude-finish.synthetic.json"),
-      ],
-    });
-    const provider = createClaudeProvider({
-      dataDir: env.root,
-      container: env.container,
-    });
-    const result = await provider.adapter.execute(env.isolated(), control());
-    expect(result.stopReason).toBe("completed");
-    const run = runCall(await env.calls());
-    const home = path.join(env.root, "providers/claude");
-    // 조직의 제품 폴더는 그 조직의 같은 연결 에이전트 컨테이너에 모두 들어간다. 실행 시도 토큰이 든 MCP 설정은 그 밖의 이 실행 시도 전용 폴더에 두고 읽기만 넣는다.
-    const config = valuesOf(run.args, "--mcp-config")[0]!;
-    expect(path.relative(home, config).startsWith("..")).toBe(true);
-    const attempt = path.dirname(config);
-    expect(valuesOf(run.args, "--mount")).toContain(
-      `type=bind,source=${realPlace(attempt)},target=${attempt},readonly`
-    );
-    // 지침 파일도 같은 폴더에 둔다.
-    expect(
-      path.dirname(valuesOf(run.args, "--append-system-prompt-file")[0]!)
-    ).toBe(attempt);
-    // 끝나면 그 폴더를 지운다.
-    await expect(readFile(config, "utf8")).rejects.toThrow();
-  });
+  it(
+    "keeps the run token file out of the product folder that every agent container of the organization shares",
+    async () => {
+      const env = await setup({
+        claude: [
+          process.execPath,
+          fixture("replay.mjs"),
+          fixture("claude-finish.synthetic.json"),
+        ],
+      });
+      const provider = createClaudeProvider({
+        dataDir: env.root,
+        container: env.container,
+      });
+      const result = await folders.within(
+        provider.adapter.execute(env.isolated(), control()),
+        claudeLimits.execute,
+        "the run did not end"
+      );
+      expect(result.stopReason).toBe("completed");
+      const run = runCall(await env.calls());
+      const home = path.join(env.root, "providers/claude");
+      // 조직의 제품 폴더는 그 조직의 같은 연결 에이전트 컨테이너에 모두 들어간다. 실행 시도 토큰이 든 MCP 설정은 그 밖의 이 실행 시도 전용 폴더에 두고 읽기만 넣는다.
+      const config = valuesOf(run.args, "--mcp-config")[0]!;
+      expect(path.relative(home, config).startsWith("..")).toBe(true);
+      const attempt = path.dirname(config);
+      expect(valuesOf(run.args, "--mount")).toContain(
+        `type=bind,source=${realPlace(attempt)},target=${attempt},readonly`
+      );
+      // 지침 파일도 같은 폴더에 둔다.
+      expect(
+        path.dirname(valuesOf(run.args, "--append-system-prompt-file")[0]!)
+      ).toBe(attempt);
+      // 끝나면 그 폴더를 지운다.
+      await expect(readFile(config, "utf8")).rejects.toThrow();
+    },
+    runnerMs([folderMakeMs, claudeLimits.execute])
+  );
 
-  it("gives an isolated Antigravity run its organization tools token only through the ACP session, never through a file or the command line", async () => {
-    const env = await setup({});
-    const recording = path.join(env.root, "agy.json");
-    await writeFile(
-      recording,
-      JSON.stringify({
-        steps: [
-          { input: { method: "initialize" } },
-          { frame: { jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } } },
-          {
-            input: {
-              method: "session/new",
-              params: {
-                mcpServers: [
-                  {
-                    name: "organization",
-                    headers: [
-                      {
-                        name: "Authorization",
-                        value: "Bearer private-run-token",
-                      },
-                    ],
-                  },
-                ],
+  it(
+    "gives an isolated Antigravity run its organization tools token only through the ACP session, never through a file or the command line",
+    async () => {
+      const env = await setup({});
+      const recording = path.join(env.root, "agy.json");
+      await writeFile(
+        recording,
+        JSON.stringify({
+          steps: [
+            { input: { method: "initialize" } },
+            {
+              frame: { jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } },
+            },
+            {
+              input: {
+                method: "session/new",
+                params: {
+                  mcpServers: [
+                    {
+                      name: "organization",
+                      headers: [
+                        {
+                          name: "Authorization",
+                          value: "Bearer private-run-token",
+                        },
+                      ],
+                    },
+                  ],
+                },
               },
             },
-          },
-          { frame: { jsonrpc: "2.0", id: 2, result: { sessionId: "c1" } } },
-          { input: { method: "session/prompt" } },
-          {
-            frame: {
-              jsonrpc: "2.0",
-              id: 3,
-              result: { stopReason: "end_turn" },
+            { frame: { jsonrpc: "2.0", id: 2, result: { sessionId: "c1" } } },
+            { input: { method: "session/prompt" } },
+            {
+              frame: {
+                jsonrpc: "2.0",
+                id: 3,
+                result: { stopReason: "end_turn" },
+              },
             },
-          },
-          { inputEnd: true },
-          { exit: 0 },
-        ],
-      })
-    );
-    env.container.docker = [
-      process.execPath,
-      fixture("fake-docker.mjs"),
-      env.container.docker[2]!,
-      JSON.stringify({
-        agy: [process.execPath, fixture("replay.mjs"), recording],
-      }),
-    ];
-    const provider = createAntigravityProvider({
-      dataDir: env.root,
-      container: env.container,
-    });
-    const result = await provider.adapter.execute(env.isolated(), control());
-    expect(result.stopReason).toBe("completed");
-    const run = runCall(await env.calls());
-    expect(JSON.stringify(run)).not.toContain("private-run-token");
-    // 작업 폴더에 조직 도구 설정을 두지 않는다.
-    await expect(
-      stat(path.join(env.shared, ".agents/mcp_config.json"))
-    ).rejects.toThrow();
-  });
-
-  it("leaves a user's own Antigravity configuration in the workspace alone, and still runs in a container", async () => {
-    const env = await setup({
-      agy: [process.execPath, fixture("antigravity-simulator.mjs")],
-    });
-    const config = path.join(env.shared, ".agents/mcp_config.json");
-    await mkdir(path.dirname(config));
-    await writeFile(config, '{"user":"keep"}');
-    const provider = createAntigravityProvider({
-      dataDir: env.root,
-      container: env.container,
-    });
-    await provider.adapter.execute(env.isolated(), control());
-    expect(await readFile(config, "utf8")).toBe('{"user":"keep"}');
-    expect((await env.calls()).some((c) => c.args.includes("run"))).toBe(true);
-  });
-
-  it("removes the container as the last step of cancellation", async () => {
-    const env = await setup({
-      claude: [
+            { inputEnd: true },
+            { exit: 0 },
+          ],
+        })
+      );
+      env.container.docker = [
         process.execPath,
-        fixture("replay.mjs"),
-        fixture("claude-cancel.synthetic.json"),
-      ],
-    });
-    const provider = createClaudeProvider({
-      dataDir: env.root,
-      container: env.container,
-    });
-    const controller = new AbortController();
-    const result = await provider.adapter.execute(env.isolated(), {
-      signal: controller.signal,
-      emit: async () => controller.abort(),
-    });
-    expect(result.stopReason).toBe("cancelled");
-    const calls = await env.calls();
-    expect(removed(calls, nameOf(runCall(calls)))).toBe(true);
-  });
+        fixture("fake-docker.mjs"),
+        env.container.docker[2]!,
+        JSON.stringify({
+          agy: [process.execPath, fixture("replay.mjs"), recording],
+        }),
+      ];
+      const provider = createAntigravityProvider({
+        dataDir: env.root,
+        container: env.container,
+      });
+      const result = await folders.within(
+        provider.adapter.execute(env.isolated(), control()),
+        antigravityLimits.execute,
+        "the run did not end"
+      );
+      expect(result.stopReason).toBe("completed");
+      const run = runCall(await env.calls());
+      expect(JSON.stringify(run)).not.toContain("private-run-token");
+      // 작업 폴더에 조직 도구 설정을 두지 않는다.
+      await expect(
+        stat(path.join(env.shared, ".agents/mcp_config.json"))
+      ).rejects.toThrow();
+    },
+    runnerMs([folderMakeMs, antigravityLimits.execute])
+  );
+
+  it(
+    "leaves a user's own Antigravity configuration in the workspace alone, and still runs in a container",
+    async () => {
+      const env = await setup({
+        agy: [process.execPath, fixture("antigravity-simulator.mjs")],
+      });
+      const config = path.join(env.shared, ".agents/mcp_config.json");
+      await mkdir(path.dirname(config));
+      await writeFile(config, '{"user":"keep"}');
+      const provider = createAntigravityProvider({
+        dataDir: env.root,
+        container: env.container,
+      });
+      await folders.within(
+        provider.adapter.execute(env.isolated(), control()),
+        antigravityLimits.execute,
+        "the run did not end"
+      );
+      expect(await readFile(config, "utf8")).toBe('{"user":"keep"}');
+      expect((await env.calls()).some((c) => c.args.includes("run"))).toBe(
+        true
+      );
+    },
+    runnerMs([folderMakeMs, antigravityLimits.execute])
+  );
+
+  it(
+    "removes the container as the last step of cancellation",
+    async () => {
+      const env = await setup({
+        claude: [
+          process.execPath,
+          fixture("replay.mjs"),
+          fixture("claude-cancel.synthetic.json"),
+        ],
+      });
+      const provider = createClaudeProvider({
+        dataDir: env.root,
+        container: env.container,
+      });
+      const controller = new AbortController();
+      const result = await folders.within(
+        provider.adapter.execute(env.isolated(), {
+          signal: controller.signal,
+          emit: async () => controller.abort(),
+        }),
+        claudeLimits.execute,
+        "the run did not end"
+      );
+      expect(result.stopReason).toBe("cancelled");
+      const calls = await env.calls();
+      expect(removed(calls, nameOf(runCall(calls)))).toBe(true);
+    },
+    runnerMs([folderMakeMs, claudeLimits.execute])
+  );
 
   it(
     "takes the relay back before stopping what a finished program left running, even when that keeps its output open",
@@ -842,10 +891,14 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         container: env.container,
       });
       const controller = new AbortController();
-      const result = await provider.adapter.execute(env.isolated(), {
-        signal: controller.signal,
-        emit: async () => controller.abort(),
-      });
+      const result = await folders.within(
+        provider.adapter.execute(env.isolated(), {
+          signal: controller.signal,
+          emit: async () => controller.abort(),
+        }),
+        claudeLimits.execute,
+        "the run did not end"
+      );
       expect(result.stopReason).toBe("cancelled");
       const calls = await env.calls();
       const name = nameOf(runCall(calls));
@@ -857,17 +910,17 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         removals.map(() => false)
       );
     },
-    runnerMs([folderMakeMs])
+    runnerMs([folderMakeMs, claudeLimits.execute])
   );
 
   it.each([
-    ["Claude", createClaudeProvider],
-    ["Codex", createCodexProvider],
-    ["OpenCode", createOpenCodeProvider],
-    ["Antigravity", createAntigravityProvider],
-  ])(
+    ["Claude", createClaudeProvider, claudeLimits],
+    ["Codex", createCodexProvider, codexLimits],
+    ["OpenCode", createOpenCodeProvider, openCodeLimits],
+    ["Antigravity", createAntigravityProvider, antigravityLimits],
+  ] as const)(
     "never runs %s on this machine instead when no container settings exist",
-    async (_name, create) => {
+    async (_name, create, limits) => {
       const env = await setup({});
       const marker = path.join(env.root, "ran-on-this-machine");
       const provider = create({
@@ -880,207 +933,263 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         ],
       });
       expect(provider.isolatable).toBe(true);
-      const result = await provider.adapter.execute(env.isolated(), control());
+      const result = await folders.within(
+        provider.adapter.execute(env.isolated(), control()),
+        limits.execute,
+        "the run did not end"
+      );
       expect(result.stopReason).toBe("failed");
       expect(await env.calls()).toEqual([]);
       await expect(stat(marker)).rejects.toThrow();
-    }
+    },
+    runnerMs([
+      folderMakeMs,
+      Math.max(
+        claudeLimits.execute,
+        codexLimits.execute,
+        openCodeLimits.execute,
+        antigravityLimits.execute
+      ),
+    ])
   );
 
-  it("keeps running on this machine when isolation is off", async () => {
-    const env = await setup({});
-    const provider = createClaudeProvider({
-      dataDir: env.root,
-      container: env.container,
-      command: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("claude-finish.synthetic.json"),
-      ],
-    });
-    const input = env.isolated();
-    delete input.execution;
-    expect((await provider.adapter.execute(input, control())).stopReason).toBe(
-      "completed"
-    );
-    expect(await env.calls()).toEqual([]);
-  });
-
-  it("compacts a session in a container when isolation is on", async () => {
-    const env = await setup({});
-    const compact = path.join(env.root, "compact.json");
-    await writeFile(
-      compact,
-      JSON.stringify({
-        steps: [
-          { input: { type: "user", message: { content: "/compact" } } },
-          {
-            frame: {
-              type: "system",
-              subtype: "init",
-              session_id: "session-one",
-            },
-          },
-          {
-            frame: {
-              type: "system",
-              subtype: "compact_boundary",
-              session_id: "session-one",
-            },
-          },
-          {
-            frame: {
-              type: "result",
-              subtype: "success",
-              session_id: "session-one",
-            },
-          },
-          { exit: 0 },
+  it(
+    "keeps running on this machine when isolation is off",
+    async () => {
+      const env = await setup({});
+      const provider = createClaudeProvider({
+        dataDir: env.root,
+        container: env.container,
+        command: [
+          process.execPath,
+          fixture("replay.mjs"),
+          fixture("claude-finish.synthetic.json"),
         ],
-      })
-    );
-    env.container.docker = [
-      env.container.docker[0],
-      ...env.container.docker.slice(1, 3),
-      JSON.stringify({
-        claude: [process.execPath, fixture("replay.mjs"), compact],
-      }),
-    ];
-    const provider = createClaudeProvider({
-      dataDir: env.root,
-      container: env.container,
-    });
-    const result = await provider.adapter.precompact!(
-      {
-        session: {
-          id: "session-one",
-          launch: { instructions: "saved", cwd: env.shared, model: null },
-        },
-        access: request().access,
-        execution: "container",
-        organizationId: env.org,
-      },
-      new AbortController().signal
-    );
-    expect(result.ok).toBe(true);
-    const calls = await env.calls();
-    const run = runCall(calls);
-    expect(valuesOf(run.args, "--workdir")).toEqual([env.shared]);
-    // 그 조직의 제품 폴더에서 압축한다.
-    expect(run.env?.HOME).toBe(
-      path.join(env.root, "providers/claude/organizations", env.org)
-    );
-    expect(removed(calls, nameOf(run))).toBe(true);
-  });
+      });
+      const input = env.isolated();
+      delete input.execution;
+      expect(
+        (
+          await folders.within(
+            provider.adapter.execute(input, control()),
+            claudeLimits.execute,
+            "the run did not end"
+          )
+        ).stopReason
+      ).toBe("completed");
+      expect(await env.calls()).toEqual([]);
+    },
+    runnerMs([folderMakeMs, claudeLimits.execute])
+  );
 
-  it("runs Codex in a container", async () => {
-    const env = await setup({
-      codex: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("codex-finish.synthetic.json"),
-      ],
-    });
-    const provider = createCodexProvider({
-      dataDir: env.root,
-      container: env.container,
-    });
-    expect(provider.isolatable).toBe(true);
-    const result = await provider.adapter.execute(env.isolated(), control());
-    expect(result.stopReason).toBe("completed");
-    const calls = await env.calls();
-    const run = runCall(calls);
-    expect(run.args[run.args.indexOf(image) + 1]).toBe("codex");
-    expect(valuesOf(run.args, "--workdir")).toEqual([env.shared]);
-    expect(removed(calls, nameOf(run))).toBe(true);
-  });
+  it(
+    "compacts a session in a container when isolation is on",
+    async () => {
+      const env = await setup({});
+      const compact = path.join(env.root, "compact.json");
+      await writeFile(
+        compact,
+        JSON.stringify({
+          steps: [
+            { input: { type: "user", message: { content: "/compact" } } },
+            {
+              frame: {
+                type: "system",
+                subtype: "init",
+                session_id: "session-one",
+              },
+            },
+            {
+              frame: {
+                type: "system",
+                subtype: "compact_boundary",
+                session_id: "session-one",
+              },
+            },
+            {
+              frame: {
+                type: "result",
+                subtype: "success",
+                session_id: "session-one",
+              },
+            },
+            { exit: 0 },
+          ],
+        })
+      );
+      env.container.docker = [
+        env.container.docker[0],
+        ...env.container.docker.slice(1, 3),
+        JSON.stringify({
+          claude: [process.execPath, fixture("replay.mjs"), compact],
+        }),
+      ];
+      const provider = createClaudeProvider({
+        dataDir: env.root,
+        container: env.container,
+      });
+      const result = await folders.within(
+        provider.adapter.precompact!(
+          {
+            session: {
+              id: "session-one",
+              launch: { instructions: "saved", cwd: env.shared, model: null },
+            },
+            access: request().access,
+            execution: "container",
+            organizationId: env.org,
+          },
+          new AbortController().signal
+        ),
+        claudeLimits.precompact,
+        "the precompact did not end"
+      );
+      expect(result.ok).toBe(true);
+      const calls = await env.calls();
+      const run = runCall(calls);
+      expect(valuesOf(run.args, "--workdir")).toEqual([env.shared]);
+      // 그 조직의 제품 폴더에서 압축한다.
+      expect(run.env?.HOME).toBe(
+        path.join(env.root, "providers/claude/organizations", env.org)
+      );
+      expect(removed(calls, nameOf(run))).toBe(true);
+    },
+    runnerMs([folderMakeMs, claudeLimits.precompact])
+  );
+
+  it(
+    "runs Codex in a container",
+    async () => {
+      const env = await setup({
+        codex: [
+          process.execPath,
+          fixture("replay.mjs"),
+          fixture("codex-finish.synthetic.json"),
+        ],
+      });
+      const provider = createCodexProvider({
+        dataDir: env.root,
+        container: env.container,
+      });
+      expect(provider.isolatable).toBe(true);
+      const result = await folders.within(
+        provider.adapter.execute(env.isolated(), control()),
+        codexLimits.execute,
+        "the run did not end"
+      );
+      expect(result.stopReason).toBe("completed");
+      const calls = await env.calls();
+      const run = runCall(calls);
+      expect(run.args[run.args.indexOf(image) + 1]).toBe("codex");
+      expect(valuesOf(run.args, "--workdir")).toEqual([env.shared]);
+      expect(removed(calls, nameOf(run))).toBe(true);
+    },
+    runnerMs([folderMakeMs, codexLimits.execute])
+  );
 
   // 실행 시도 전용 폴더(실행 시도의 로그인 파일이 든 곳)를 끝내 지우지 못해도 실행 결과는 그대로이고, 운영자가 찾을 수 있게
   // 연결과 실행 시도 ID를 진단으로 남긴다. 진단에는 파일 내용이나 토큰을 담지 않는다.
-  it("keeps a finished Codex run's result and records an attempt folder it cannot remove", async () => {
-    // 진단 경고·오류는 그 시험의 첫 획득보다 먼저 엿보기를 맡겨 막는다(정리가 실행을 멈춘 뒤에 되돌린다).
-    const logged = [
-      ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-        () => {}
-      ),
-      ownedSpy(folders, () => vi.spyOn(console, "error")).mockImplementation(
-        () => {}
-      ),
-    ];
-    const env = await setup({
-      codex: [
-        process.execPath,
-        fixture("replay.mjs"),
-        fixture("codex-finish.synthetic.json"),
-      ],
-    });
-    const provider = createCodexProvider({
-      dataDir: env.root,
-      container: env.container,
-    });
-    const input = env.isolated();
-    // 실행 시도 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 가를 수 없으므로, 지우기 실패를 이 시험이 부른 실행 시도에 묶는다.
-    // 무장은 호출 전에 폴더 정리에 맡긴다: 정리의 첫 동기 단계에서 무장이 끝나고, 무장이 만든 폴더는 만들기 전에 그 정리에 등록되어
-    // 진행 중인 만들기를 기다린 뒤 그 정리가 지운다.
-    const fault: LockFault = { made: [], failedAt: [] };
-    const result = await lockCalls.run(
-      fault,
-      () => provider.adapter.execute(input, control()),
-      folders
-    );
-    expect(result.stopReason).toBe("completed");
-    // 지우기 실패가 그 실행 시도가 만든 폴더 하나에서 났고, 그 폴더는 그 실행 시도의 컨테이너에 붙인 로그인 파일이 든 실행 시도
-    // 폴더다.
-    expect(fault.made).toHaveLength(1);
-    expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-    const attempt = realPlace(fault.made[0]!);
-    const sources = valuesOf(runCall(await env.calls()).args, "--mount").map(
-      (mount) => /source=([^,]+)/.exec(mount)![1]!
-    );
-    expect(sources.filter((source) => insideFolder(attempt, source))).toEqual([
-      path.join(attempt, "auth.json"),
-    ]);
-    const lines = logged.flatMap((spy) =>
-      spy.mock.calls.map((call) => call.map(String).join(" "))
-    );
-    expect(
-      lines.some(
-        (line) => line.includes("codex") && line.includes(input.identity.runId)
-      ),
-      lines.join("\n")
-    ).toBe(true);
-    expect(lines.join("\n")).not.toContain(input.access.token);
-  });
+  it(
+    "keeps a finished Codex run's result and records an attempt folder it cannot remove",
+    async () => {
+      // 진단 경고·오류는 그 시험의 첫 획득보다 먼저 엿보기를 맡겨 막는다(정리가 실행을 멈춘 뒤에 되돌린다).
+      const logged = [
+        ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
+          () => {}
+        ),
+        ownedSpy(folders, () => vi.spyOn(console, "error")).mockImplementation(
+          () => {}
+        ),
+      ];
+      const env = await setup({
+        codex: [
+          process.execPath,
+          fixture("replay.mjs"),
+          fixture("codex-finish.synthetic.json"),
+        ],
+      });
+      const provider = createCodexProvider({
+        dataDir: env.root,
+        container: env.container,
+      });
+      const input = env.isolated();
+      // 실행 시도 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 가를 수 없으므로, 지우기 실패를 이 시험이 부른 실행 시도에 묶는다.
+      // 무장은 호출 전에 폴더 정리에 맡긴다: 정리의 첫 동기 단계에서 무장이 끝나고, 무장이 만든 폴더는 만들기 전에 그 정리에 등록되어
+      // 진행 중인 만들기를 기다린 뒤 그 정리가 지운다.
+      const fault: LockFault = { made: [], failedAt: [] };
+      const result = await folders.within(
+        lockCalls.run(
+          fault,
+          () => provider.adapter.execute(input, control()),
+          folders
+        ),
+        codexLimits.execute,
+        "the run did not end"
+      );
+      expect(result.stopReason).toBe("completed");
+      // 지우기 실패가 그 실행 시도가 만든 폴더 하나에서 났고, 그 폴더는 그 실행 시도의 컨테이너에 붙인 로그인 파일이 든 실행 시도
+      // 폴더다.
+      expect(fault.made).toHaveLength(1);
+      expect([...new Set(fault.failedAt)]).toEqual(fault.made);
+      const attempt = realPlace(fault.made[0]!);
+      const sources = valuesOf(runCall(await env.calls()).args, "--mount").map(
+        (mount) => /source=([^,]+)/.exec(mount)![1]!
+      );
+      expect(sources.filter((source) => insideFolder(attempt, source))).toEqual(
+        [path.join(attempt, "auth.json")]
+      );
+      const lines = logged.flatMap((spy) =>
+        spy.mock.calls.map((call) => call.map(String).join(" "))
+      );
+      expect(
+        lines.some(
+          (line) =>
+            line.includes("codex") && line.includes(input.identity.runId)
+        ),
+        lines.join("\n")
+      ).toBe(true);
+      expect(lines.join("\n")).not.toContain(input.access.token);
+    },
+    runnerMs([folderMakeMs, codexLimits.execute])
+  );
 
-  it("controls OpenCode in a container with no network through connections the container offers to its relay", async () => {
-    const env = await setup({
-      opencode: [process.execPath, fixture("opencode-simulator.mjs")],
-    });
-    const provider = createOpenCodeProvider({
-      dataDir: env.root,
-      // 연결 폴더의 로그인을 읽는 이 컴퓨터의 프로그램도 가짜로 둔다.
-      command: [process.execPath, fixture("opencode-simulator.mjs")],
-      container: env.container,
-    });
-    expect(provider.isolatable).toBe(true);
-    const result = await provider.adapter.execute(env.isolated(), control());
-    expect(result.stopReason).toBe("completed");
-    const calls = await env.calls();
-    const run = runCall(calls);
-    expect(run.args).not.toContain("--publish");
-    expect(run.env).toMatchObject({ BABOJUBOT_INBOUND_PORT: "4096" });
-    expect(run.args.slice(run.args.indexOf(image) + 1)).toEqual(
-      expect.arrayContaining([
-        "opencode",
-        "serve",
-        "--hostname",
-        "0.0.0.0",
-        "--port",
-        "4096",
-      ])
-    );
-    expect(removed(calls, nameOf(run))).toBe(true);
-  });
+  it(
+    "controls OpenCode in a container with no network through connections the container offers to its relay",
+    async () => {
+      const env = await setup({
+        opencode: [process.execPath, fixture("opencode-simulator.mjs")],
+      });
+      const provider = createOpenCodeProvider({
+        dataDir: env.root,
+        // 연결 폴더의 로그인을 읽는 이 컴퓨터의 프로그램도 가짜로 둔다.
+        command: [process.execPath, fixture("opencode-simulator.mjs")],
+        container: env.container,
+      });
+      expect(provider.isolatable).toBe(true);
+      const result = await folders.within(
+        provider.adapter.execute(env.isolated(), control()),
+        openCodeLimits.execute,
+        "the run did not end"
+      );
+      expect(result.stopReason).toBe("completed");
+      const calls = await env.calls();
+      const run = runCall(calls);
+      expect(run.args).not.toContain("--publish");
+      expect(run.env).toMatchObject({ BABOJUBOT_INBOUND_PORT: "4096" });
+      expect(run.args.slice(run.args.indexOf(image) + 1)).toEqual(
+        expect.arrayContaining([
+          "opencode",
+          "serve",
+          "--hostname",
+          "0.0.0.0",
+          "--port",
+          "4096",
+        ])
+      );
+      expect(removed(calls, nameOf(run))).toBe(true);
+    },
+    runnerMs([folderMakeMs, openCodeLimits.execute])
+  );
 });
 
 describe.skipIf(process.platform === "win32")(
@@ -1110,9 +1219,10 @@ describe.skipIf(process.platform === "win32")(
           command: [process.execPath, fixture("opencode-simulator.mjs")],
           container: env.container,
         });
-        const result = await provider.adapter.execute(
-          env.isolated(),
-          control()
+        const result = await folders.within(
+          provider.adapter.execute(env.isolated(), control()),
+          openCodeLimits.execute,
+          "the run did not end"
         );
         expect(result.stopReason).toBe("completed");
         const data = path.join(connection, "organizations", env.org, "data");
@@ -1124,14 +1234,18 @@ describe.skipIf(process.platform === "win32")(
           path.join(data, "synthetic-credentials.json"),
           JSON.stringify([login])
         );
-        const refused = await provider.adapter.execute(
-          env.isolated(),
-          control()
+        const refused = await folders.within(
+          provider.adapter.execute(env.isolated(), control()),
+          openCodeLimits.execute,
+          "the run did not end"
         );
         expect(refused.stopReason).toBe("failed");
         expect(refused.error).toContain(leftLogin);
       },
-      runnerMs([folderMakeMs], 2)
+      runnerMs(
+        [folderMakeMs, openCodeLimits.execute, openCodeLimits.execute],
+        2
+      )
     );
 
     // #305: 남은 로그인을 확인하는 목록이 모르는 모양이면 "로그인 없음"으로 치지 않고 시작하지 않는다.
@@ -1158,27 +1272,32 @@ describe.skipIf(process.platform === "win32")(
           container: env.container,
         });
         expect(
-          await provider.adapter.execute(env.isolated(), control())
+          await folders.within(
+            provider.adapter.execute(env.isolated(), control()),
+            openCodeLimits.execute,
+            "the run did not end"
+          )
         ).toMatchObject({
           stopReason: "failed",
           error:
             "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.",
         });
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, openCodeLimits.execute])
     );
 
     it.each([
-      ["Codex", "codex", createCodexProvider, ["auth.json"]],
+      ["Codex", "codex", createCodexProvider, ["auth.json"], codexLimits],
       [
         "Antigravity",
         "antigravity",
         createAntigravityProvider,
         [".gemini", "antigravity-cli", "antigravity-oauth-token"],
+        antigravityLimits,
       ],
     ] as const)(
       "does not start %s over a login left as a file in the organization's product folder",
-      async (_name, id, create, file) => {
+      async (_name, id, create, file, limits) => {
         const env = await setup({});
         const target = path.join(
           env.root,
@@ -1194,45 +1313,58 @@ describe.skipIf(process.platform === "win32")(
           dataDir: env.root,
           container: env.container,
         });
-        const result = await provider.adapter.execute(
-          env.isolated(),
-          control()
+        const result = await folders.within(
+          provider.adapter.execute(env.isolated(), control()),
+          limits.execute,
+          "the run did not end"
         );
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain(leftLogin);
         expect(
           (await env.calls()).some((call) => call.args.includes("run"))
         ).toBe(false);
-      }
+      },
+      runnerMs([
+        folderMakeMs,
+        Math.max(codexLimits.execute, antigravityLimits.execute),
+      ])
     );
 
     // 로그인 자리로 가는 폴더 칸이 폴더가 아니면 그 안을 확인할 수 없다(#280 리뷰 1회차 STD-1). 시작하지 않되, 남은 로그인이 아니라
     // 확인하지 못했다고 알린다(#286).
-    it("does not start Antigravity over a file in place of a folder on the way to its login place, saying it could not check", async () => {
-      const env = await setup({});
-      const organization = path.join(
-        env.root,
-        "providers",
-        "antigravity",
-        "organizations",
-        env.org
-      );
-      await mkdir(path.join(organization, ".gemini"), { recursive: true });
-      await writeFile(
-        path.join(organization, ".gemini", "antigravity-cli"),
-        "not a folder"
-      );
-      const provider = createAntigravityProvider({
-        dataDir: env.root,
-        container: env.container,
-      });
-      const result = await provider.adapter.execute(env.isolated(), control());
-      expect(result.stopReason).toBe("failed");
-      expectUnverified(result.error, "path");
-      expect(
-        (await env.calls()).some((call) => call.args.includes("run"))
-      ).toBe(false);
-    });
+    it(
+      "does not start Antigravity over a file in place of a folder on the way to its login place, saying it could not check",
+      async () => {
+        const env = await setup({});
+        const organization = path.join(
+          env.root,
+          "providers",
+          "antigravity",
+          "organizations",
+          env.org
+        );
+        await mkdir(path.join(organization, ".gemini"), { recursive: true });
+        await writeFile(
+          path.join(organization, ".gemini", "antigravity-cli"),
+          "not a folder"
+        );
+        const provider = createAntigravityProvider({
+          dataDir: env.root,
+          container: env.container,
+        });
+        const result = await folders.within(
+          provider.adapter.execute(env.isolated(), control()),
+          antigravityLimits.execute,
+          "the run did not end"
+        );
+        expect(result.stopReason).toBe("failed");
+        expectUnverified(result.error, "path");
+        expect(
+          (await env.calls()).some((call) => call.args.includes("run"))
+        ).toBe(false);
+      },
+      runnerMs([folderMakeMs, antigravityLimits.execute])
+    );
 
     it.each([
       [
@@ -1242,6 +1374,7 @@ describe.skipIf(process.platform === "win32")(
         ["auth.json"],
         "auth.json",
         [process.execPath, "-e", ""],
+        codexLimits,
       ],
       [
         "Antigravity",
@@ -1250,10 +1383,11 @@ describe.skipIf(process.platform === "win32")(
         [".gemini", "antigravity-cli", "antigravity-oauth-token"],
         "antigravity-oauth-token",
         [process.execPath, fixture("antigravity-simulator.mjs")],
+        antigravityLimits,
       ],
     ] as const)(
       "keeps a %s login that a run with isolation off set aside out of every folder a later isolated run of the organization mounts (PR #171 SP-1)",
-      async (_name, id, create, file, original, program) => {
+      async (_name, id, create, file, original, program, limits) => {
         // 컨테이너 안의 프로그램은 붙인 자리를 실행 중에 모두 훑어 남은 로그인 내용이 든 파일을 기록한다. 실행 시도의 임시 자리는
         // 실행이 끝나면 지워지므로 끝난 뒤에는 볼 수 없다(`test-fixtures/mount-scan.ts`).
         // 기록 파일은 시험 폴더에 둔다. 폴더 정리는 프로바이더 호출이 돌아온 뒤에만 지운다. 호출의 반환은 그 프로그램의 끝을
@@ -1289,11 +1423,19 @@ describe.skipIf(process.platform === "win32")(
           container: env.container,
           command: [...program],
         });
-        await provider.adapter.execute(
-          { ...env.isolated(), execution: "host" },
-          control()
+        await folders.within(
+          provider.adapter.execute(
+            { ...env.isolated(), execution: "host" },
+            control()
+          ),
+          limits.execute,
+          "the run did not end"
         );
-        await provider.adapter.execute(env.isolated(), control());
+        await folders.within(
+          provider.adapter.execute(env.isolated(), control()),
+          limits.execute,
+          "the run did not end"
+        );
         const sources = valuesOf(runCall(await env.calls()).args, "--mount")
           .map((spec) => /(?:^|,)source=([^,]+)/.exec(spec)?.[1])
           .filter((source): source is string => Boolean(source));
@@ -1319,21 +1461,36 @@ describe.skipIf(process.platform === "win32")(
           "left-in-organization"
         );
       },
-      runnerMs([folderMakeMs, folderMakeMs], 2)
+      runnerMs(
+        [
+          folderMakeMs,
+          folderMakeMs,
+          2 * Math.max(codexLimits.execute, antigravityLimits.execute),
+        ],
+        2
+      )
     );
 
     it.each([
-      ["Codex", "codex", createCodexProvider, ["auth.json"], "auth.json"],
+      [
+        "Codex",
+        "codex",
+        createCodexProvider,
+        ["auth.json"],
+        "auth.json",
+        codexLimits,
+      ],
       [
         "Antigravity",
         "antigravity",
         createAntigravityProvider,
         [".gemini", "antigravity-cli", "antigravity-oauth-token"],
         "antigravity-oauth-token",
+        antigravityLimits,
       ],
     ] as const)(
       "starts %s over the link to the connection's login this machine left, but not over a link to anywhere else",
-      async (_name, id, create, file, original) => {
+      async (_name, id, create, file, original, limits) => {
         const env = await setup({});
         const target = path.join(
           env.root,
@@ -1353,20 +1510,29 @@ describe.skipIf(process.platform === "win32")(
           dataDir: env.root,
           container: env.container,
         });
-        await provider.adapter.execute(env.isolated(), control());
+        await folders.within(
+          provider.adapter.execute(env.isolated(), control()),
+          limits.execute,
+          "the run did not end"
+        );
         expect(
           (await env.calls()).some((call) => call.args.includes("run"))
         ).toBe(true);
         // 컨테이너에 들어가는 조직 폴더 안의 다른 파일을 가리키는 링크는 남은 로그인이다.
         await rm(target, { force: true });
         await symlink(path.join(path.dirname(target), "copy"), target);
-        const refused = await provider.adapter.execute(
-          env.isolated(),
-          control()
+        const refused = await folders.within(
+          provider.adapter.execute(env.isolated(), control()),
+          limits.execute,
+          "the run did not end"
         );
         expect(refused.stopReason).toBe("failed");
         expect(refused.error).toContain(leftLogin);
-      }
+      },
+      runnerMs([
+        folderMakeMs,
+        2 * Math.max(codexLimits.execute, antigravityLimits.execute),
+      ])
     );
   }
 );
@@ -1423,75 +1589,99 @@ describe.skipIf(process.platform === "win32")(
       claude: [process.execPath, fixture("claude-relay.mjs")],
     };
 
-    it("lets the program reach the model only through the relay, which puts the connection's login in place of the run's grant", async () => {
-      const env = await setup(relayProgram);
-      await mkdir(path.join(env.root, "providers/claude"), { recursive: true });
-      await writeFile(
-        path.join(env.root, "providers/claude/setup-token"),
-        "synthetic-login",
-        { mode: 0o600 }
-      );
-      vi.stubEnv("ANTHROPIC_API_KEY", "api-key-secret");
-      vi.stubEnv("BABOJUBOT_CLAUDE_PASS_ENV", "ANTHROPIC_API_KEY");
-      let provider!: ReturnType<typeof createClaudeProvider>;
-      const network = await relayed("claude", (upstream) => {
-        provider = createClaudeProvider({
-          dataDir: env.root,
-          container: env.container,
-          relay: { upstream, verified: true },
+    it(
+      "lets the program reach the model only through the relay, which puts the connection's login in place of the run's grant",
+      async () => {
+        const env = await setup(relayProgram);
+        await mkdir(path.join(env.root, "providers/claude"), {
+          recursive: true,
         });
-        return provider.credentialRelay!;
-      });
-
-      const input = env.isolated();
-      input.access = { ...input.access, toolsBaseUrl: network.tools };
-      const result = await provider.adapter.execute(input, control());
-      expect(result.stopReason).toBe("completed");
-      expect(network.seen).toHaveLength(1);
-      expect(network.seen[0]!.authorization).toBe("Bearer synthetic-login");
-      const run = runCall(await env.calls());
-      expect(JSON.stringify(run)).not.toMatch(/synthetic-login|api-key-secret/);
-      expect(run.env).not.toHaveProperty("ANTHROPIC_API_KEY");
-      // 실행 시도가 끝나면 그 권한은 거둬진다.
-      const after = await fetch(
-        `${network.tools}/api/relay/claude/v1/messages`,
-        {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${run.env!.CLAUDE_CODE_OAUTH_TOKEN}`,
-          },
-        }
-      );
-      expect(after.status).toBe(401);
-      expect(network.seen).toHaveLength(1);
-    });
-
-    it("ends the run as failed with the reason when the relay cannot read the login, and the program's own retries never reach the model", async () => {
-      const env = await setup(relayProgram);
-      let provider!: ReturnType<typeof createClaudeProvider>;
-      const network = await relayed("claude", (upstream) => {
-        provider = createClaudeProvider({
-          dataDir: env.root,
-          container: env.container,
-          relay: { upstream, verified: true },
+        await writeFile(
+          path.join(env.root, "providers/claude/setup-token"),
+          "synthetic-login",
+          { mode: 0o600 }
+        );
+        vi.stubEnv("ANTHROPIC_API_KEY", "api-key-secret");
+        vi.stubEnv("BABOJUBOT_CLAUDE_PASS_ENV", "ANTHROPIC_API_KEY");
+        let provider!: ReturnType<typeof createClaudeProvider>;
+        const network = await relayed("claude", (upstream) => {
+          provider = createClaudeProvider({
+            dataDir: env.root,
+            container: env.container,
+            relay: { upstream, verified: true },
+          });
+          return provider.credentialRelay!;
         });
-        return provider.credentialRelay!;
-      });
 
-      const input = env.isolated();
-      input.access = { ...input.access, toolsBaseUrl: network.tools };
-      const result = await provider.adapter.execute(input, control());
-      expect(result.stopReason).toBe("failed");
-      expect(result.error).toContain("인증 중계");
-      expect(network.seen).toHaveLength(0);
-      expect(provider.credentialRelay!.failed()).toBe(true);
-      // 복구 전에는 새 실행 시도도 시작하지 않는다.
-      const again = await provider.adapter.execute(env.isolated(), control());
-      expect(again.stopReason).toBe("failed");
-      expect(
-        (await env.calls()).filter((call) => call.args.includes("run"))
-      ).toHaveLength(1);
-    });
+        const input = env.isolated();
+        input.access = { ...input.access, toolsBaseUrl: network.tools };
+        const result = await folders.within(
+          provider.adapter.execute(input, control()),
+          claudeLimits.execute,
+          "the run did not end"
+        );
+        expect(result.stopReason).toBe("completed");
+        expect(network.seen).toHaveLength(1);
+        expect(network.seen[0]!.authorization).toBe("Bearer synthetic-login");
+        const run = runCall(await env.calls());
+        expect(JSON.stringify(run)).not.toMatch(
+          /synthetic-login|api-key-secret/
+        );
+        expect(run.env).not.toHaveProperty("ANTHROPIC_API_KEY");
+        // 실행 시도가 끝나면 그 권한은 거둬진다.
+        const after = await fetch(
+          `${network.tools}/api/relay/claude/v1/messages`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${run.env!.CLAUDE_CODE_OAUTH_TOKEN}`,
+            },
+          }
+        );
+        expect(after.status).toBe(401);
+        expect(network.seen).toHaveLength(1);
+      },
+      runnerMs([folderMakeMs, claudeLimits.execute])
+    );
+
+    it(
+      "ends the run as failed with the reason when the relay cannot read the login, and the program's own retries never reach the model",
+      async () => {
+        const env = await setup(relayProgram);
+        let provider!: ReturnType<typeof createClaudeProvider>;
+        const network = await relayed("claude", (upstream) => {
+          provider = createClaudeProvider({
+            dataDir: env.root,
+            container: env.container,
+            relay: { upstream, verified: true },
+          });
+          return provider.credentialRelay!;
+        });
+
+        const input = env.isolated();
+        input.access = { ...input.access, toolsBaseUrl: network.tools };
+        const result = await folders.within(
+          provider.adapter.execute(input, control()),
+          claudeLimits.execute,
+          "the run did not end"
+        );
+        expect(result.stopReason).toBe("failed");
+        expect(result.error).toContain("인증 중계");
+        expect(network.seen).toHaveLength(0);
+        expect(provider.credentialRelay!.failed()).toBe(true);
+        // 복구 전에는 새 실행 시도도 시작하지 않는다.
+        const again = await folders.within(
+          provider.adapter.execute(env.isolated(), control()),
+          claudeLimits.execute,
+          "the run did not end"
+        );
+        expect(again.stopReason).toBe("failed");
+        expect(
+          (await env.calls()).filter((call) => call.args.includes("run"))
+        ).toHaveLength(1);
+      },
+      runnerMs([folderMakeMs, claudeLimits.execute, claudeLimits.execute])
+    );
 
     it.each([
       [
@@ -1520,22 +1710,35 @@ describe.skipIf(process.platform === "win32")(
         },
         "path",
       ],
-    ] as const)("does not start over %s", async (_case, leave, because) => {
-      const env = await setup(relayProgram);
-      await leave(
-        path.join(env.root, "providers/claude/organizations", env.org, "config")
-      );
-      const provider = createClaudeProvider({
-        dataDir: env.root,
-        container: env.container,
-        relay: { verified: true },
-      });
-      const result = await provider.adapter.execute(env.isolated(), control());
-      expect(result.stopReason).toBe("failed");
-      if (because) expectUnverified(result.error, because);
-      else expect(result.error).toContain(leftLogin);
-      expect(await env.calls()).toEqual([]);
-    });
+    ] as const)(
+      "does not start over %s",
+      async (_case, leave, because) => {
+        const env = await setup(relayProgram);
+        await leave(
+          path.join(
+            env.root,
+            "providers/claude/organizations",
+            env.org,
+            "config"
+          )
+        );
+        const provider = createClaudeProvider({
+          dataDir: env.root,
+          container: env.container,
+          relay: { verified: true },
+        });
+        const result = await folders.within(
+          provider.adapter.execute(env.isolated(), control()),
+          claudeLimits.execute,
+          "the run did not end"
+        );
+        expect(result.stopReason).toBe("failed");
+        if (because) expectUnverified(result.error, because);
+        else expect(result.error).toContain(leftLogin);
+        expect(await env.calls()).toEqual([]);
+      },
+      runnerMs([folderMakeMs, claudeLimits.execute])
+    );
   }
 );
 
@@ -1618,53 +1821,63 @@ describe.skipIf(process.platform === "win32")(
       };
     }
 
-    it("lets the program reach the model only through the relay, which puts the connection's access token and account in place of the run's grant", async () => {
-      const t = await codexSetup();
+    it(
+      "lets the program reach the model only through the relay, which puts the connection's access token and account in place of the run's grant",
+      async () => {
+        const t = await codexSetup();
 
-      const result = await t.provider().adapter.execute(t.input(), control());
-      expect(result.stopReason).toBe("completed");
-      expect(t.network.urls).toEqual(["/responses"]);
-      expect(t.network.seen[0]!.authorization).toBe("Bearer real-access-token");
-      expect(t.network.seen[0]!["chatgpt-account-id"]).toBe("real-account");
-      const seen = await t.seen();
-      // 컨테이너의 로그인 파일에는 이 실행 시도의 권한만 있다. 갱신 값·계정은 없다.
-      const grant = seen.login.tokens.access_token!;
-      expect(grant).not.toBe("real-access-token");
-      expect(seen.login.tokens.refresh_token ?? "").toBe("");
-      expect(seen.login.tokens.account_id).toBeUndefined();
-      expect(JSON.stringify(seen)).not.toMatch(
-        /real-access-token|real-refresh-token|real-account|real-id-token/
-      );
-      // 모델 통신과 ChatGPT 보조 요청은 중계 주소로, 갱신은 중계 안의 허용하지 않은 경로로 간다.
-      const relayBase = `${t.network.tools}/api/relay/codex`;
-      expect(seen.args.join(" ")).toContain(`base_url="${relayBase}"`);
-      expect(seen.args.join(" ")).toContain(
-        `chatgpt_base_url="${relayBase}/backend-api/"`
-      );
-      expect(seen.refreshUrl).toBe(`${relayBase}/oauth/token`);
-      const run = runCall(await t.env.calls());
-      expect(JSON.stringify(run)).not.toMatch(
-        /real-access-token|real-refresh-token|real-id-token/
-      );
-      // 권한이 든 로그인 파일은 이 실행 시도 전용 폴더에 있고, 이 컨테이너에만 조직 폴더의 로그인 자리 위에 읽기로 들어간다.
-      // 조직 폴더(그 조직의 모든 컨테이너에 들어간다)에는 권한 값이 없는 자리 표시만 남는다.
-      const loginAt = path.join(t.organization, "auth.json");
-      const mount = valuesOf(run.args, "--mount").find((spec) =>
-        spec.includes(`target=${loginAt},`)
-      );
-      expect(mount).toMatch(/,readonly$/);
-      const source = /source=([^,]+)/.exec(mount!)![1]!;
-      expect(source).not.toContain(t.organization);
-      await expect(stat(source)).rejects.toThrow();
-      expect(await readFile(loginAt, "utf8")).not.toContain(grant);
-      // 실행 시도가 끝나면 권한을 거둔다.
-      const after = await fetch(`${relayBase}/responses`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${grant}` },
-      });
-      expect(after.status).toBe(401);
-      expect(t.network.urls).toHaveLength(1);
-    });
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(result.stopReason).toBe("completed");
+        expect(t.network.urls).toEqual(["/responses"]);
+        expect(t.network.seen[0]!.authorization).toBe(
+          "Bearer real-access-token"
+        );
+        expect(t.network.seen[0]!["chatgpt-account-id"]).toBe("real-account");
+        const seen = await t.seen();
+        // 컨테이너의 로그인 파일에는 이 실행 시도의 권한만 있다. 갱신 값·계정은 없다.
+        const grant = seen.login.tokens.access_token!;
+        expect(grant).not.toBe("real-access-token");
+        expect(seen.login.tokens.refresh_token ?? "").toBe("");
+        expect(seen.login.tokens.account_id).toBeUndefined();
+        expect(JSON.stringify(seen)).not.toMatch(
+          /real-access-token|real-refresh-token|real-account|real-id-token/
+        );
+        // 모델 통신과 ChatGPT 보조 요청은 중계 주소로, 갱신은 중계 안의 허용하지 않은 경로로 간다.
+        const relayBase = `${t.network.tools}/api/relay/codex`;
+        expect(seen.args.join(" ")).toContain(`base_url="${relayBase}"`);
+        expect(seen.args.join(" ")).toContain(
+          `chatgpt_base_url="${relayBase}/backend-api/"`
+        );
+        expect(seen.refreshUrl).toBe(`${relayBase}/oauth/token`);
+        const run = runCall(await t.env.calls());
+        expect(JSON.stringify(run)).not.toMatch(
+          /real-access-token|real-refresh-token|real-id-token/
+        );
+        // 권한이 든 로그인 파일은 이 실행 시도 전용 폴더에 있고, 이 컨테이너에만 조직 폴더의 로그인 자리 위에 읽기로 들어간다.
+        // 조직 폴더(그 조직의 모든 컨테이너에 들어간다)에는 권한 값이 없는 자리 표시만 남는다.
+        const loginAt = path.join(t.organization, "auth.json");
+        const mount = valuesOf(run.args, "--mount").find((spec) =>
+          spec.includes(`target=${loginAt},`)
+        );
+        expect(mount).toMatch(/,readonly$/);
+        const source = /source=([^,]+)/.exec(mount!)![1]!;
+        expect(source).not.toContain(t.organization);
+        await expect(stat(source)).rejects.toThrow();
+        expect(await readFile(loginAt, "utf8")).not.toContain(grant);
+        // 실행 시도가 끝나면 권한을 거둔다.
+        const after = await fetch(`${relayBase}/responses`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${grant}` },
+        });
+        expect(after.status).toBe(401);
+        expect(t.network.urls).toHaveLength(1);
+      },
+      runnerMs([folderMakeMs, codexLimits.execute])
+    );
 
     it.each([
       ["a request goes unanswered", "--never-start-thread"],
@@ -1678,7 +1891,11 @@ describe.skipIf(process.platform === "win32")(
           flag,
         ]);
 
-        const result = await t.provider().adapter.execute(t.input(), control());
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
         expect(result.stopReason).toBe("failed");
         const calls = await t.env.calls();
         const run = runCall(calls);
@@ -1697,42 +1914,66 @@ describe.skipIf(process.platform === "win32")(
         expect(after.status).toBe(401);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, codexLimits.execute])
     );
 
-    it("ends the run as failed with the reason when the relay cannot read the login, and the program's own retries never reach the model", async () => {
-      const t = await codexSetup(null);
+    it(
+      "ends the run as failed with the reason when the relay cannot read the login, and the program's own retries never reach the model",
+      async () => {
+        const t = await codexSetup(null);
 
-      const result = await t.provider().adapter.execute(t.input(), control());
-      expect(result.stopReason).toBe("failed");
-      expect(result.error).toContain("인증 중계");
-      expect(t.network.urls).toHaveLength(0);
-      expect(t.provider().credentialRelay!.failed()).toBe(true);
-      // 복구 전에는 새 실행 시도도 시작하지 않는다.
-      const again = await t.provider().adapter.execute(t.input(), control());
-      expect(again.stopReason).toBe("failed");
-      expect(
-        (await t.env.calls()).filter((call) => call.args.includes("run"))
-      ).toHaveLength(1);
-    });
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(result.stopReason).toBe("failed");
+        expect(result.error).toContain("인증 중계");
+        expect(t.network.urls).toHaveLength(0);
+        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        // 복구 전에는 새 실행 시도도 시작하지 않는다.
+        const again = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(again.stopReason).toBe("failed");
+        expect(
+          (await t.env.calls()).filter((call) => call.args.includes("run"))
+        ).toHaveLength(1);
+      },
+      runnerMs([folderMakeMs, codexLimits.execute, codexLimits.execute])
+    );
 
-    it("replaces the link to the connection's login this machine left without writing through it, and starts again over the placeholder it left", async () => {
-      const t = await codexSetup();
+    it(
+      "replaces the link to the connection's login this machine left without writing through it, and starts again over the placeholder it left",
+      async () => {
+        const t = await codexSetup();
 
-      const original = path.join(t.loginFolder, "auth.json");
-      const before = await readFile(original, "utf8");
-      await mkdir(t.organization, { recursive: true });
-      await symlink(original, path.join(t.organization, "auth.json"));
-      const first = await t.provider().adapter.execute(t.input(), control());
-      expect(first.stopReason).toBe("completed");
-      // 원본 로그인은 그대로다.
-      expect(await readFile(original, "utf8")).toBe(before);
-      // 이 어댑터가 남긴 자리 표시 위에서 다음 실행도 시작한다.
-      const second = await t.provider().adapter.execute(t.input(), control());
-      expect(second.stopReason).toBe("completed");
-      expect(await readFile(original, "utf8")).toBe(before);
-      expect(t.network.urls).toHaveLength(2);
-    });
+        const original = path.join(t.loginFolder, "auth.json");
+        const before = await readFile(original, "utf8");
+        await mkdir(t.organization, { recursive: true });
+        await symlink(original, path.join(t.organization, "auth.json"));
+        const first = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(first.stopReason).toBe("completed");
+        // 원본 로그인은 그대로다.
+        expect(await readFile(original, "utf8")).toBe(before);
+        // 이 어댑터가 남긴 자리 표시 위에서 다음 실행도 시작한다.
+        const second = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(second.stopReason).toBe("completed");
+        expect(await readFile(original, "utf8")).toBe(before);
+        expect(t.network.urls).toHaveLength(2);
+      },
+      runnerMs([folderMakeMs, codexLimits.execute, codexLimits.execute])
+    );
 
     it("gives two runs of one organization at the same time each its own grant", async () => {
       const t = await codexSetup();
@@ -1753,24 +1994,40 @@ describe.skipIf(process.platform === "win32")(
       expect(t.network.urls).toEqual(["/responses", "/responses"]);
     });
 
-    it("a run with isolation off does not take the placeholder as the connection's login", async () => {
-      const t = await codexSetup();
+    it(
+      "a run with isolation off does not take the placeholder as the connection's login",
+      async () => {
+        const t = await codexSetup();
 
-      const original = path.join(t.loginFolder, "auth.json");
-      const before = await readFile(original, "utf8");
-      expect(
-        (await t.provider().adapter.execute(t.input(), control())).stopReason
-      ).toBe("completed");
-      const host = t.input();
-      delete host.execution;
-      expect(
-        (await t.provider().adapter.execute(host, control())).stopReason
-      ).toBe("completed");
-      expect(await readFile(original, "utf8")).toBe(before);
-      expect(
-        await readFile(path.join(t.organization, "auth.json"), "utf8")
-      ).toBe(before);
-    });
+        const original = path.join(t.loginFolder, "auth.json");
+        const before = await readFile(original, "utf8");
+        expect(
+          (
+            await folders.within(
+              t.provider().adapter.execute(t.input(), control()),
+              codexLimits.execute,
+              "the run did not end"
+            )
+          ).stopReason
+        ).toBe("completed");
+        const host = t.input();
+        delete host.execution;
+        expect(
+          (
+            await folders.within(
+              t.provider().adapter.execute(host, control()),
+              codexLimits.execute,
+              "the run did not end"
+            )
+          ).stopReason
+        ).toBe("completed");
+        expect(await readFile(original, "utf8")).toBe(before);
+        expect(
+          await readFile(path.join(t.organization, "auth.json"), "utf8")
+        ).toBe(before);
+      },
+      runnerMs([folderMakeMs, codexLimits.execute, codexLimits.execute])
+    );
 
     /** Codex의 접근 토큰처럼 만료 시각이 든 JWT 모양 값. */
     const jwt = (claims: Record<string, unknown>) =>
@@ -1818,24 +2075,32 @@ describe.skipIf(process.platform === "win32")(
       return { ...t, refreshes };
     }
 
-    it("refreshes a login about to expire once on this machine, before sending the model request with the new access token", async () => {
-      const t = await refreshSetup("ok");
+    it(
+      "refreshes a login about to expire once on this machine, before sending the model request with the new access token",
+      async () => {
+        const t = await refreshSetup("ok");
 
-      const result = await t.provider().adapter.execute(t.input(), control());
-      expect(result.stopReason).toBe("completed");
-      expect(await t.refreshes()).toBe(1);
-      const login = JSON.parse(
-        await readFile(path.join(t.loginFolder, "auth.json"), "utf8")
-      ) as { tokens: Record<string, string> };
-      expect(login.tokens.refresh_token).toBe("rotated-refresh-1");
-      expect(t.network.seen[0]!.authorization).toBe(
-        `Bearer ${login.tokens.access_token}`
-      );
-      // 컨테이너는 새 로그인도 보지 못한다.
-      expect(JSON.stringify(await t.seen())).not.toContain(
-        login.tokens.access_token
-      );
-    });
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(result.stopReason).toBe("completed");
+        expect(await t.refreshes()).toBe(1);
+        const login = JSON.parse(
+          await readFile(path.join(t.loginFolder, "auth.json"), "utf8")
+        ) as { tokens: Record<string, string> };
+        expect(login.tokens.refresh_token).toBe("rotated-refresh-1");
+        expect(t.network.seen[0]!.authorization).toBe(
+          `Bearer ${login.tokens.access_token}`
+        );
+        // 컨테이너는 새 로그인도 보지 못한다.
+        expect(JSON.stringify(await t.seen())).not.toContain(
+          login.tokens.access_token
+        );
+      },
+      runnerMs([folderMakeMs, folderMakeMs, codexLimits.execute])
+    );
 
     it("refreshes once when two runs need the expiring login at the same time", async () => {
       const t = await refreshSetup("slow");
@@ -1855,18 +2120,35 @@ describe.skipIf(process.platform === "win32")(
       );
     });
 
-    it("fails the run and the connection when the refresh fails, and nothing reaches the model", async () => {
-      const t = await refreshSetup("fail");
+    it(
+      "fails the run and the connection when the refresh fails, and nothing reaches the model",
+      async () => {
+        const t = await refreshSetup("fail");
 
-      const result = await t.provider().adapter.execute(t.input(), control());
-      expect(result.stopReason).toBe("failed");
-      expect(result.error).toContain("인증 중계");
-      expect(t.provider().credentialRelay!.failed()).toBe(true);
-      expect(t.network.urls).toHaveLength(0);
-      const again = await t.provider().adapter.execute(t.input(), control());
-      expect(again.stopReason).toBe("failed");
-      expect(t.network.urls).toHaveLength(0);
-    });
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(result.stopReason).toBe("failed");
+        expect(result.error).toContain("인증 중계");
+        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        expect(t.network.urls).toHaveLength(0);
+        const again = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(again.stopReason).toBe("failed");
+        expect(t.network.urls).toHaveLength(0);
+      },
+      runnerMs([
+        folderMakeMs,
+        folderMakeMs,
+        codexLimits.execute,
+        codexLimits.execute,
+      ])
+    );
 
     it.each([
       ["goes unanswered", "silent", { refresh: 500 }],
@@ -1881,62 +2163,99 @@ describe.skipIf(process.platform === "win32")(
       async (_case, mode, timeouts) => {
         const t = await refreshSetup(mode, timeouts);
 
-        const result = await t.provider().adapter.execute(t.input(), control());
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
         expect(await t.refreshes()).toBe(0);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs, folderMakeMs])
+      runnerMs([folderMakeMs, folderMakeMs, codexLimits.execute])
     );
 
-    it("refreshes again after a failed refresh once the relay is checked again", async () => {
-      const t = await refreshSetup("fail-once");
+    it(
+      "refreshes again after a failed refresh once the relay is checked again",
+      async () => {
+        const t = await refreshSetup("fail-once");
 
-      const first = await t.provider().adapter.execute(t.input(), control());
-      expect(first.stopReason).toBe("failed");
-      expect(t.provider().credentialRelay!.failed()).toBe(true);
-      // Checking the relay again reads the login, which runs a new refresh instead of reusing the failed one.
-      await t.provider().credentialRelay!.recover();
-      expect(await t.refreshes()).toBe(1);
-      expect(t.provider().credentialRelay!.failed()).toBe(false);
-      const again = await t.provider().adapter.execute(t.input(), control());
-      expect(again.stopReason).toBe("completed");
-      expect(await t.refreshes()).toBe(1);
-    });
+        const first = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(first.stopReason).toBe("failed");
+        expect(t.provider().credentialRelay!.failed()).toBe(true);
+        // Checking the relay again reads the login, which runs a new refresh instead of reusing the failed one.
+        await t.provider().credentialRelay!.recover();
+        expect(await t.refreshes()).toBe(1);
+        expect(t.provider().credentialRelay!.failed()).toBe(false);
+        const again = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(again.stopReason).toBe("completed");
+        expect(await t.refreshes()).toBe(1);
+      },
+      runnerMs([
+        folderMakeMs,
+        folderMakeMs,
+        codexLimits.execute,
+        codexLimits.execute,
+      ])
+    );
 
-    it("does not refresh a login that is not about to expire", async () => {
-      const t = await refreshSetup("ok");
+    it(
+      "does not refresh a login that is not about to expire",
+      async () => {
+        const t = await refreshSetup("ok");
 
-      await writeFile(
-        path.join(t.loginFolder, "auth.json"),
-        JSON.stringify({
-          ...realLogin,
-          tokens: {
-            ...realLogin.tokens,
-            access_token: jwt({ exp: Math.floor(Date.now() / 1000) + 3600 }),
-          },
-        })
-      );
-      const result = await t.provider().adapter.execute(t.input(), control());
-      expect(result.stopReason).toBe("completed");
-      expect(await t.refreshes()).toBe(0);
-    });
+        await writeFile(
+          path.join(t.loginFolder, "auth.json"),
+          JSON.stringify({
+            ...realLogin,
+            tokens: {
+              ...realLogin.tokens,
+              access_token: jwt({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+            },
+          })
+        );
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(result.stopReason).toBe("completed");
+        expect(await t.refreshes()).toBe(0);
+      },
+      runnerMs([folderMakeMs, folderMakeMs, codexLimits.execute])
+    );
 
-    it("does not start over a real-looking login left in the organization's product folder", async () => {
-      const t = await codexSetup();
+    it(
+      "does not start over a real-looking login left in the organization's product folder",
+      async () => {
+        const t = await codexSetup();
 
-      await mkdir(t.organization, { recursive: true });
-      await writeFile(
-        path.join(t.organization, "auth.json"),
-        JSON.stringify({ ...realLogin, tokens: { ...realLogin.tokens } })
-      );
-      const result = await t.provider().adapter.execute(t.input(), control());
-      expect(result.stopReason).toBe("failed");
-      expect(result.error).toContain(leftLogin);
-      expect(await t.env.calls()).toEqual([]);
-      expect(t.network.urls).toHaveLength(0);
-    });
+        await mkdir(t.organization, { recursive: true });
+        await writeFile(
+          path.join(t.organization, "auth.json"),
+          JSON.stringify({ ...realLogin, tokens: { ...realLogin.tokens } })
+        );
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          codexLimits.execute,
+          "the run did not end"
+        );
+        expect(result.stopReason).toBe("failed");
+        expect(result.error).toContain(leftLogin);
+        expect(await t.env.calls()).toEqual([]);
+        expect(t.network.urls).toHaveLength(0);
+      },
+      runnerMs([folderMakeMs, codexLimits.execute])
+    );
   }
 );
 
@@ -2007,13 +2326,17 @@ describe.skipIf(process.platform === "win32")(
       async () => {
         const t = await openCodeSetup();
 
-        const result = await t.provider().adapter.execute(t.input(), control());
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          openCodeLimits.execute,
+          "the run did not end"
+        );
         expect(result.stopReason).toBe("completed");
         expect(t.network.urls).toEqual(["/openai/v1/responses"]);
         expect(t.network.seen[0]!.authorization).toBe("Bearer public");
         expect(t.network.seen[0]!["x-api-key"]).toBeUndefined();
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, openCodeLimits.execute])
     );
 
     it.each([
@@ -2036,9 +2359,11 @@ describe.skipIf(process.platform === "win32")(
       async (_family, model, upstreamPath, header, value) => {
         const t = await openCodeSetup();
 
-        const result = await t
-          .provider()
-          .adapter.execute(t.input(model), control());
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(model), control()),
+          openCodeLimits.execute,
+          "the run did not end"
+        );
         expect(result.stopReason).toBe("completed");
         expect(t.network.urls).toEqual([upstreamPath]);
         expect(t.network.seen[0]![header]).toBe(value);
@@ -2049,7 +2374,7 @@ describe.skipIf(process.platform === "win32")(
           stat(path.join(t.organization, "data", "opencode", "opencode.db"))
         ).rejects.toThrow();
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, openCodeLimits.execute])
     );
 
     it.each([
@@ -2132,16 +2457,20 @@ describe.skipIf(process.platform === "win32")(
         const t = await openCodeSetup();
 
         await leave(path.join(t.organization, "data"));
-        const result = await t
-          .provider()
-          .adapter.execute(t.input("opencode-go/glm-5.3"), control());
+        const result = await folders.within(
+          t
+            .provider()
+            .adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+          openCodeLimits.execute,
+          "the run did not end"
+        );
         expect(result.stopReason).toBe("failed");
         if (because) expectUnverified(result.error, because);
         else expect(result.error).toContain(leftLogin);
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs, fifoMakeMs])
+      runnerMs([folderMakeMs, fifoMakeMs, openCodeLimits.execute])
     );
 
     // 서버는 조직의 저장소를 경로로 열지 않고 DB와 WAL을 차례로 복사해 사본을 연다. 그 사이 원본의 체크포인트가 WAL에만 있던
@@ -2179,9 +2508,13 @@ describe.skipIf(process.platform === "win32")(
         opening.beforeWal = beforeWal;
         warned.mockClear().mockImplementation(() => {});
 
-        const result = await t
-          .provider()
-          .adapter.execute(t.input("opencode-go/glm-5.3"), control());
+        const result = await folders.within(
+          t
+            .provider()
+            .adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+          openCodeLimits.execute,
+          "the run did not end"
+        );
         // 체크포인트가 그 시험 저장소의 WAL 열기 바로 전에 돌았다.
         expect(beforeWal.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
@@ -2192,7 +2525,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, openCodeLimits.execute])
     );
 
     // 저장소를 열 때는 없었는데 바로 뒤에는 있으면 그 사이 자리가 바뀐 것이다. 일반 파일이 아닌 것과 다른 까닭이다(#286 리뷰 1회차 SPEC-2).
@@ -2206,16 +2539,20 @@ describe.skipIf(process.platform === "win32")(
           missed: 0,
         };
         opening.missMain = miss;
-        const result = await t
-          .provider()
-          .adapter.execute(t.input("opencode-go/glm-5.3"), control());
+        const result = await folders.within(
+          t
+            .provider()
+            .adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+          openCodeLimits.execute,
+          "the run did not end"
+        );
         // 그 시험 저장소의 DB 열기 한 번이 "없음"으로 실패했다.
         expect(miss.missed).toBe(1);
         expect(result.stopReason).toBe("failed");
         expectUnverified(result.error, "changed");
         expect(await t.env.calls()).toEqual([]);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, openCodeLimits.execute])
     );
 
     // 복사한 handle의 내용이 그대로여도, 그 사이 그 이름에 다른 저장소가 들어왔으면 읽은 것은 지금 그 이름의 저장소가 아니다. 남은 로그인이
@@ -2243,9 +2580,13 @@ describe.skipIf(process.platform === "win32")(
         opening.beforeWal = beforeWal;
         warned.mockClear().mockImplementation(() => {});
 
-        const result = await t
-          .provider()
-          .adapter.execute(t.input("opencode-go/glm-5.3"), control());
+        const result = await folders.within(
+          t
+            .provider()
+            .adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+          openCodeLimits.execute,
+          "the run did not end"
+        );
         // 바꿔치기가 그 시험 저장소의 WAL 열기 바로 전에 돌았다.
         expect(beforeWal.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
@@ -2253,7 +2594,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, openCodeLimits.execute])
     );
 
     // 같은 모양의 WAL 쪽: 복사를 마친 뒤 WAL 이름이 다른 파일로 바뀌었거나(내용이 같아도), 열 때 없던 WAL이 생겼거나, 있던 WAL이 사라졌으면
@@ -2306,9 +2647,13 @@ describe.skipIf(process.platform === "win32")(
         opening.beforeNameCheck = beforeNameCheck;
         warned.mockClear().mockImplementation(() => {});
 
-        const result = await t
-          .provider()
-          .adapter.execute(t.input("opencode-go/glm-5.3"), control());
+        const result = await folders.within(
+          t
+            .provider()
+            .adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+          openCodeLimits.execute,
+          "the run did not end"
+        );
         // 바꾸기가 그 시험 저장소의 DB 이름 확인 바로 전에 돌았다.
         expect(beforeNameCheck.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
@@ -2318,7 +2663,7 @@ describe.skipIf(process.platform === "win32")(
         );
         expect(await t.env.calls()).toEqual([]);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, openCodeLimits.execute])
     );
 
     it(
@@ -2352,22 +2697,37 @@ describe.skipIf(process.platform === "win32")(
           .toBe(1);
         // 그 사이 사용자가 격리를 끄고, 같은 조직의 다음 실행이 이 컴퓨터에서 돈다.
         const base = t.input();
-        const host = await t.provider().adapter.execute(
-          {
-            ...base,
-            execution: "host",
-            identity: { ...base.identity, runId: crypto.randomUUID() },
-          },
-          control()
+        const host = await folders.within(
+          t.provider().adapter.execute(
+            {
+              ...base,
+              execution: "host",
+              identity: { ...base.identity, runId: crypto.randomUUID() },
+            },
+            control()
+          ),
+          openCodeLimits.execute,
+          "the run did not end"
         );
         expect(host.stopReason).toBe("completed");
         await expect(
           stat(path.join(t.organization, "data", "synthetic-credentials.json"))
         ).rejects.toThrow();
         cancel.abort();
-        expect((await isolated).stopReason).toBe("cancelled");
+        expect(
+          (
+            await folders.within(
+              isolated,
+              openCodeLimits.execute,
+              "the run did not end"
+            )
+          ).stopReason
+        ).toBe("cancelled");
       },
-      runnerMs([folderMakeMs, waitMs], 2)
+      runnerMs(
+        [folderMakeMs, waitMs, openCodeLimits.execute, openCodeLimits.execute],
+        2
+      )
     );
 
     it(
@@ -2451,13 +2811,34 @@ describe.skipIf(process.platform === "win32")(
           (await t.env.calls()).some((call) => call.args.includes("run"))
         ).toBe(false);
         await rm(hold);
-        expect((await host).stopReason).toBe("completed");
-        const refused = await isolated;
+        expect(
+          (
+            await folders.within(
+              host,
+              openCodeLimits.execute,
+              "the run did not end"
+            )
+          ).stopReason
+        ).toBe("completed");
+        const refused = await folders.within(
+          isolated,
+          openCodeLimits.execute,
+          "the run did not end"
+        );
         expect(refused.stopReason).toBe("failed");
         expect(refused.error).toContain(leftLogin);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs, waitMs, waitMs], 2)
+      runnerMs(
+        [
+          folderMakeMs,
+          waitMs,
+          waitMs,
+          openCodeLimits.execute,
+          openCodeLimits.execute,
+        ],
+        2
+      )
     );
 
     it(
@@ -2465,15 +2846,19 @@ describe.skipIf(process.platform === "win32")(
       async () => {
         const t = await openCodeSetup(false);
 
-        const result = await t
-          .provider()
-          .adapter.execute(t.input("opencode-go/glm-5.3"), control());
+        const result = await folders.within(
+          t
+            .provider()
+            .adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+          openCodeLimits.execute,
+          "the run did not end"
+        );
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
         expect(t.provider().credentialRelay!.failed()).toBe(true);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, openCodeLimits.execute])
     );
   }
 );
@@ -2540,7 +2925,11 @@ describe.skipIf(process.platform === "win32")(
       async () => {
         const t = await agySetup();
 
-        const result = await t.provider().adapter.execute(t.input(), control());
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          antigravityLimits.execute,
+          "the run did not end"
+        );
         expect(result.stopReason).toBe("completed");
         expect(t.network.urls).toEqual([
           "/v1internal:streamGenerateContent?alt=sse",
@@ -2568,7 +2957,7 @@ describe.skipIf(process.platform === "win32")(
         expect(placeholder.token.access_token).toBe("");
         expect(placeholder.token.refresh_token).toBeUndefined();
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, antigravityLimits.execute])
     );
 
     it(
@@ -2576,13 +2965,17 @@ describe.skipIf(process.platform === "win32")(
       async () => {
         const t = await agySetup(null);
 
-        const result = await t.provider().adapter.execute(t.input(), control());
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          antigravityLimits.execute,
+          "the run did not end"
+        );
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
         expect(t.provider().credentialRelay!.failed()).toBe(true);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, antigravityLimits.execute])
     );
 
     it(
@@ -2600,7 +2993,11 @@ describe.skipIf(process.platform === "win32")(
           })
         );
 
-        const result = await t.provider().adapter.execute(t.input(), control());
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          antigravityLimits.execute,
+          "the run did not end"
+        );
         expect(result.stopReason).toBe("completed");
         const login = JSON.parse(await readFile(t.original, "utf8")) as {
           token: Record<string, string>;
@@ -2612,7 +3009,7 @@ describe.skipIf(process.platform === "win32")(
           `Bearer ${login.token.access_token}`
         );
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, antigravityLimits.execute])
     );
 
     it(
@@ -2621,14 +3018,25 @@ describe.skipIf(process.platform === "win32")(
         const t = await agySetup();
 
         const before = await readFile(t.original, "utf8");
-        await t.provider().adapter.execute(t.input(), control());
+        await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          antigravityLimits.execute,
+          "the run did not end"
+        );
         const host = t.input();
         delete host.execution;
-        await t.provider().adapter.execute(host, control());
+        await folders.within(
+          t.provider().adapter.execute(host, control()),
+          antigravityLimits.execute,
+          "the run did not end"
+        );
         expect(await readFile(t.original, "utf8")).toBe(before);
         expect(await readFile(t.loginAt, "utf8")).toBe(before);
       },
-      runnerMs([folderMakeMs], 2)
+      runnerMs(
+        [folderMakeMs, antigravityLimits.execute, antigravityLimits.execute],
+        2
+      )
     );
   }
 );
@@ -2648,6 +3056,7 @@ describe.skipIf(process.platform === "win32")(
           );
         },
         create: createClaudeProvider,
+        limits: claudeLimits,
       },
       codex: {
         program: "codex-relay.mjs",
@@ -2669,12 +3078,14 @@ describe.skipIf(process.platform === "win32")(
           );
         },
         create: createCodexProvider,
+        limits: codexLimits,
       },
       opencode: {
         program: "opencode-simulator.mjs",
         args: ["--relay"],
         async login() {},
         create: createOpenCodeProvider,
+        limits: openCodeLimits,
       },
       antigravity: {
         program: "antigravity-simulator.mjs",
@@ -2698,6 +3109,7 @@ describe.skipIf(process.platform === "win32")(
           );
         },
         create: createAntigravityProvider,
+        limits: antigravityLimits,
       },
     } as const;
     it.each([
@@ -2775,7 +3187,11 @@ describe.skipIf(process.platform === "win32")(
         });
         expect(after.status).toBe(401);
         await expect.poll(() => network.closed.length, programStart).toBe(1);
-        const result = await running;
+        const result = await folders.within(
+          running,
+          connection.limits.execute,
+          "the run did not end"
+        );
         expect(result.stopReason).toBe("cancelled");
         expect(network.urls).toHaveLength(1);
         // 실행 시도는 컨테이너를 지운 뒤에야 끝난다(그 전에 같은 자리를 다시 쓰지 않는다).
@@ -2783,7 +3199,14 @@ describe.skipIf(process.platform === "win32")(
         expect(removed(calls, nameOf(runCall(calls)))).toBe(true);
         expect(grants()).toHaveLength(1);
       },
-      runnerMs([folderMakeMs, waitMs, programStart.timeout])
+      runnerMs([
+        folderMakeMs,
+        waitMs,
+        programStart.timeout,
+        Math.max(
+          ...Object.values(connections).map(({ limits }) => limits.execute)
+        ),
+      ])
     );
 
     /** 프로바이더마다 격리 실행이 직접 열어도 되는 모델 목록 주소. OpenCode만 공개 catalog 주소를 연다. */
@@ -2801,23 +3224,31 @@ describe.skipIf(process.platform === "win32")(
     }
 
     it.each([
-      ["Claude", "claude", "claude-relay.mjs", createClaudeProvider],
-      ["Codex", "codex", "codex-relay.mjs", createCodexProvider],
+      [
+        "Claude",
+        "claude",
+        "claude-relay.mjs",
+        createClaudeProvider,
+        claudeLimits,
+      ],
+      ["Codex", "codex", "codex-relay.mjs", createCodexProvider, codexLimits],
       [
         "OpenCode",
         "opencode",
         "opencode-simulator.mjs",
         createOpenCodeProvider,
+        openCodeLimits,
       ],
       [
         "Antigravity",
         "agy",
         "antigravity-simulator.mjs",
         createAntigravityProvider,
+        antigravityLimits,
       ],
     ] as const)(
       "give an isolated %s run no direct way to the provider's model service: its model traffic leaves only through the credential relay",
-      async (_name, id, program, create) => {
+      async (_name, id, program, create, limits) => {
         const env = await setup({
           [id]: [process.execPath, fixture(program)],
         });
@@ -2841,11 +3272,24 @@ describe.skipIf(process.platform === "win32")(
           container: { ...env.container, relay: watched },
           relay: { verified: true },
         });
-        await provider.adapter.execute(env.isolated(), control(stop.signal));
+        await folders.within(
+          provider.adapter.execute(env.isolated(), control(stop.signal)),
+          limits.execute,
+          "the run did not end"
+        );
         expect(opened).toHaveLength(1);
         // OpenCode만 공개 모델 목록(로그인 없이 받는 catalog) 주소를 연다. 모델 통신 주소는 열지 않는다.
         expect(opened[0]).toEqual(modelCatalogHosts(id));
-      }
+      },
+      runnerMs([
+        folderMakeMs,
+        Math.max(
+          claudeLimits.execute,
+          codexLimits.execute,
+          openCodeLimits.execute,
+          antigravityLimits.execute
+        ),
+      ])
     );
   }
 );
