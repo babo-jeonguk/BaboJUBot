@@ -18,11 +18,7 @@ import { destinationSchema, type RunRequest } from "@babojubot/contracts";
 import {
   ContainerRefusal,
   createDockerEnvironment,
-  dockerCommandLimitMs,
   placeAttempt,
-  probeRunLimitMs,
-  removeContainerAttempts,
-  removeContainerPauseMs,
   type AttemptContainer,
   type ContainerSettings,
   type DockerEnvironment,
@@ -43,9 +39,16 @@ import {
   folderRemoveMs,
   listenerListenMs,
   ownedStep,
+  neverAborted,
 } from "@babojubot/process/test-cleanup";
 import { providerOwnership } from "./test-folders.ts";
-import { runEndMs, runnerMs } from "./test-support.ts";
+import {
+  runnerMs,
+  containerRunEndMs,
+  daemonCheckMs,
+  isolationProbeMs,
+  orphansRemoveMs,
+} from "./test-support.ts";
 
 // 실제 Docker가 있는 환경에서만 도는 격리 경계 검사(#102, #149). 로컬에서 Docker를 쓸 수 없으면 원인을 출력하고 건너뛴다.
 // Linux CI는 BABOJUBOT_REQUIRE_DOCKER=1로 이 검사를 필수로 정한다(.github/workflows/scaffold.yml `tests / runtime`). 그때는
@@ -85,23 +88,13 @@ const removeContainerMs = 2 * dockerCommandMs + outerMarginMs;
 const imagePullMs = 300_000;
 /** 시험 이미지 만들기(`docker build`)의 상한. 받아 둔 기반 이미지 위에 시작 프로그램 파일 둘을 얹는 빌드를 덮는다. 끊는 것은 위와 같다. */
 const imageBuildMs = 300_000;
-/** 제품의 컨테이너 지우기(container.ts `removeContainer`)의 상한: 시도마다 지우기·조회 두 명령(각 `dockerCommandLimitMs`)과 다음 시도 전 쉼. */
-const productRemoveMs =
-  removeContainerAttempts * (2 * dockerCommandLimitMs + removeContainerPauseMs);
 /**
- * 컨테이너로 도는 실행 시도 하나가 끝나 정리를 마치기까지의 보고 상한: 실행 시도의 끝(`runEndMs`)과 그 마지막 단계인 컨테이너 지우기
- * (`productRemoveMs`). 컨테이너 안 스크립트가 따로 기다리는 시간이 있으면 부르는 쪽이 더한다(`inContainer`의 `scriptMs`).
+ * 이 파일이 띄우는 컨테이너 실행 수: `inContainer` 다섯 곳, 직접 띄우는 실행 시도 두 곳, 남은 컨테이너 시험이 띄우는 하나. 파일 끝의 남은
+ * 컨테이너 지우기(`orphansRemoveMs`)가 그 수만큼 지울 수 있다.
  */
-const containerRunEndMs = runEndMs + productRemoveMs;
-/** 남은 컨테이너 지우기(`removeOrphans`)의 상한: 목록 명령 하나와 남은 컨테이너 하나의 지우기. */
-const orphansRemoveMs = dockerCommandLimitMs + productRemoveMs;
-/**
- * 서버의 격리 확인 상한(apps/server `isolationCheckTimeoutMs`)과 같은 값. runtime 시험은 server 패키지를 불러오지 않아 이름을 여기 둔다.
- * daemon 확인(`checkDaemon`)에 신호로 준다.
- */
-const daemonCheckMs = 60_000;
-/** 격리 확인 컨테이너 한 번(`probe`)에 주는 상한: 검사 컨테이너 실행(`probeRunLimitMs`)과 그 앞뒤의 이미지 확인·중계 준비 몫(`dockerCommandLimitMs`). */
-const probeMs = probeRunLimitMs + dockerCommandLimitMs;
+const fileContainerRuns = 8;
+/** 중계 hub 닫기의 기한. 제품의 닫기(relay.ts `close`)는 상한이 없고 시험마다의 실행 시도가 자기 중계를 이미 닫아, 여유 몫만 준다. */
+const hubCloseMs = outerMarginMs;
 /** 컨테이너 안 스크립트가 중계를 거친 연결 하나를 답 없이 기다리다 끊는 상한. */
 const proxyAttemptMs = 8_000;
 /** 컨테이너 안 스크립트가 직접 연결 하나를 답 없이 기다리다 포기하는 상한. */
@@ -174,7 +167,8 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
       const relays = suite.acquire(
         () => createRelayHub(),
         (hub, deadline) => deadline.within(hub.close(), "the hub to close"),
-        "the relay hub"
+        "the relay hub",
+        { releaseMs: hubCloseMs }
       );
       relays.attach({
         research: async () =>
@@ -208,7 +202,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
             "the leftover containers to be removed"
           ),
         "the leftover containers",
-        { releaseMs: orphansRemoveMs }
+        { releaseMs: orphansRemoveMs(fileContainerRuns) }
       );
     },
     dockerCommandMs + imagePullMs + imageBuildMs + folderMakeMs + outerMarginMs
@@ -263,17 +257,19 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
     scriptMs = 0
   ) {
     const frames: unknown[] = [];
-    const child = providers.ownRun(() =>
-      startProcess({
-        command: ["unused"],
-        args: ["-e", script],
-        cwd: org.shared,
-        env: { HOME: org.home, ...env },
-        container: launchFor(org, extra),
-        onFrame: async (frame) => {
-          frames.push(frame);
-        },
-      })
+    const child = providers.ownRun(
+      () =>
+        startProcess({
+          command: ["unused"],
+          args: ["-e", script],
+          cwd: org.shared,
+          env: { HOME: org.home, ...env },
+          container: launchFor(org, extra),
+          onFrame: async (frame) => {
+            frames.push(frame);
+          },
+        }),
+      containerRunEndMs
     );
     child.endInput();
     const done = await within(
@@ -421,7 +417,17 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
   it(
     "finds no network and no direct path to this computer, the relay refusing the user API and DB, and the tools relay reachable",
     async () => {
-      await environment.checkDaemon(AbortSignal.timeout(daemonCheckMs));
+      // 확인 둘은 본문이 시작한 실제 일이라 이 시험의 소유자에 등록한 뒤 시작하고(`ownCall`: 정리가 멈춤 신호를 보내고 끝을 확인한다)
+      // 같은 이름 값으로 기다린다.
+      await programs.within(
+        providers.ownCall(
+          neverAborted,
+          (signal) => environment.checkDaemon(signal),
+          daemonCheckMs
+        ),
+        daemonCheckMs,
+        "the Docker engine check did not end"
+      );
       const accepted: number[] = [];
       // 금지 목적지의 listener는 이 시험의 소유자가 얻는다(만들기 전에 등록, 듣기 상한, 받은 연결을 끊고 닫힘 확인).
       const listen = async (host: string, what: string) => {
@@ -458,9 +464,15 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
       const targets = ["127.0.0.1", ...hostAddresses].flatMap((host) =>
         [api, db, everywhere].map((port) => ({ host, port }))
       );
-      const result = await environment.probe(
-        { blocked: targets, forbidden: targets },
-        AbortSignal.timeout(probeMs)
+      const result = await programs.within(
+        providers.ownCall(
+          neverAborted,
+          (signal) =>
+            environment.probe({ blocked: targets, forbidden: targets }, signal),
+          isolationProbeMs
+        ),
+        isolationProbeMs,
+        "the isolation probe did not end"
       );
       expect(result).toEqual({
         interfaces: [],
@@ -479,7 +491,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
       listenerListenMs,
       listenerListenMs,
       listenerListenMs,
-      probeMs,
+      isolationProbeMs,
       dockerCommandMs,
     ])
   );
@@ -597,25 +609,27 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
     async () => {
       const org = await organization();
       const results: string[] = [];
-      const child = providers.ownRun(() =>
-        startProcess({
-          command: ["unused"],
-          args: [
-            "-e",
-            `require("node:http").createServer((q, s) => s.end("inside " + q.url)).listen(4096, "0.0.0.0", () => console.log(JSON.stringify({ url: "http://0.0.0.0:4096" })));`,
-          ],
-          cwd: org.shared,
-          env: { HOME: org.home },
-          container: launchFor(org, { inbound: 4096 }),
-          onFrame: async () => {
-            try {
-              const origin = await child.inboundOrigin();
-              results.push(await (await fetch(`${origin}/hello`)).text());
-            } finally {
-              child.end();
-            }
-          },
-        })
+      const child = providers.ownRun(
+        () =>
+          startProcess({
+            command: ["unused"],
+            args: [
+              "-e",
+              `require("node:http").createServer((q, s) => s.end("inside " + q.url)).listen(4096, "0.0.0.0", () => console.log(JSON.stringify({ url: "http://0.0.0.0:4096" })));`,
+            ],
+            cwd: org.shared,
+            env: { HOME: org.home },
+            container: launchFor(org, { inbound: 4096 }),
+            onFrame: async () => {
+              try {
+                const origin = await child.inboundOrigin();
+                results.push(await (await fetch(`${origin}/hello`)).text());
+              } finally {
+                child.end();
+              }
+            },
+          }),
+        containerRunEndMs
       );
       await within(child.done, containerRunEndMs, "the run did not finish");
       expect(results).toEqual(["inside /hello"]);
@@ -628,20 +642,22 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
     "removes a container that ignores the stop signals as the last step of cancellation",
     async () => {
       const org = await organization();
-      const child = providers.ownRun(() =>
-        startProcess({
-          command: ["unused"],
-          args: [
-            "-e",
-            `process.on("SIGTERM", () => {}); process.on("SIGINT", () => {}); console.log(JSON.stringify({ ready: true })); setInterval(() => {}, 1000);`,
-          ],
-          cwd: org.shared,
-          env: { HOME: org.home },
-          container: launchFor(org),
-          onFrame: async () => {
-            child.end();
-          },
-        })
+      const child = providers.ownRun(
+        () =>
+          startProcess({
+            command: ["unused"],
+            args: [
+              "-e",
+              `process.on("SIGTERM", () => {}); process.on("SIGINT", () => {}); console.log(JSON.stringify({ ready: true })); setInterval(() => {}, 1000);`,
+            ],
+            cwd: org.shared,
+            env: { HOME: org.home },
+            container: launchFor(org),
+            onFrame: async () => {
+              child.end();
+            },
+          }),
+        containerRunEndMs
       );
       // 신호를 무시하는 컨테이너도 취소가 끝나면(마지막 단계로 지워져) 남지 않는다. 멈춤 단계의 순서는 가짜 docker로
       // container.test.ts가 보고, 끝나지 않으면 시험 시한에 걸린다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#시간).
@@ -719,7 +735,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         programs,
         "removing the leftover containers",
         () => environment.removeOrphans(),
-        orphansRemoveMs
+        orphansRemoveMs(1)
       );
       expect(containersOf(settings.owner)).toBe("");
       expect(containersOf(othersOwner)).toBe(theirs.slice(0, 12));
@@ -727,7 +743,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
     runnerMs([
       dockerCommandMs,
       dockerCommandMs,
-      orphansRemoveMs,
+      orphansRemoveMs(1),
       dockerCommandMs,
       dockerCommandMs,
     ])

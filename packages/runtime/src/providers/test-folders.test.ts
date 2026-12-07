@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
-import { providerOwnership } from "./test-folders.ts";
+import { providerOwnership, type CallLimits } from "./test-folders.ts";
 import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
 import { fakeDeclarations } from "../testing.ts";
 import { request, waitMs } from "./test-support.ts";
@@ -13,6 +13,20 @@ function folders(options?: { stopTimeoutMs?: number }) {
   const owner = drivenTestFolders(options);
   return { ...owner, ...providerOwnership(owner) };
 }
+/**
+ * 시험이 만든 가짜 일의 끝 상한. 가짜 실행은 멈춤 신호를 받고 곧(20 ms 뒤) 끝나고, 가짜 호출·실행 시도는 바로 끝난다. 제품 상한이 없는
+ * 일이라 시험의 보고하는 기다림 하나(`waitMs`)를 준다.
+ */
+const fakeCallLimits = {
+  execute: waitMs,
+  checkReadiness: waitMs,
+} satisfies CallLimits;
+/** 멈춤 신호를 받아도 끝나지 않는 가짜 실행(`stuck`)의 끝 상한. 정리가 그 시한에 걸려 실패하는 것을 짧게 본다(결과는 길이와 무관하다). */
+const stuckEndMs = 50;
+const stuckCallLimits = {
+  execute: stuckEndMs,
+  checkReadiness: stuckEndMs,
+} satisfies CallLimits;
 /** 시험하는 소유자가 일부러 남긴 폴더와 붙잡은 실행을 맡는 이 파일의 소유자. 시험마다 그 끝에 정리한다. */
 const leftovers = testFolders();
 
@@ -72,7 +86,7 @@ it("stops a provider run a failed test left in progress and removes the folder o
   const test = folders();
   const root = await test.make("test-folders-");
   const order: string[] = [];
-  const provider = test.ownProvider(heldProvider(order, root));
+  const provider = test.ownProvider(heldProvider(order, root), fakeCallLimits);
   // 시험이 실행을 시작한 뒤 결과를 기다리기 전에 단언·시한으로 실패했다.
   const run = awaitedLater(provider.adapter.execute(request(), runOptions()));
   await test.cleanup();
@@ -88,12 +102,12 @@ it("keeps the folder and fails by name when a provider run does not end after th
   const order: string[] = [];
   const made = heldProvider(order, root, { stuck: true });
   leaveHeldRun(held, root);
-  const provider = test.ownProvider(made);
+  const provider = test.ownProvider(made, stuckCallLimits);
   const run = awaitedLater(
     (held.run = provider.adapter.execute(request(), runOptions()))
   );
   await expect(test.cleanup()).rejects.toThrow(
-    "the acquisition of provider run did not end within 50 ms"
+    `the acquisition of provider run did not end within ${stuckEndMs} ms`
   );
   expect(existsSync(root)).toBe(true);
   // 남긴 폴더 안에서 실행이 늦게 끝난다.
@@ -108,7 +122,11 @@ it("reports a provider call's rejection the test did not receive", async () => {
   const test = folders();
   const refused = new Error("the provider call failed");
   const call = awaitedLater(
-    test.ownCall(new AbortController().signal, () => Promise.reject(refused))
+    test.ownCall(
+      new AbortController().signal,
+      () => Promise.reject(refused),
+      waitMs
+    )
   );
   // 정리는 그 호출의 실패를 원인으로 품은 획득 실패로 알린다.
   await expect(test.cleanup()).rejects.toMatchObject({
@@ -121,8 +139,10 @@ it("reports a provider call's rejection the test did not receive", async () => {
 it("does not report a provider call's rejection the test received", async () => {
   const test = folders();
   const refused = new Error("the provider call failed");
-  const call = test.ownCall(new AbortController().signal, () =>
-    Promise.reject(refused)
+  const call = test.ownCall(
+    new AbortController().signal,
+    () => Promise.reject(refused),
+    waitMs
   );
   expect(
     await test.rejection(call, waitMs, "the provider call was not refused")
@@ -134,9 +154,10 @@ it("does not report a provider call's rejection the test received", async () => 
 it("does not start a provider call once its cleanup has begun", async () => {
   const test = folders();
   const execute = vi.fn<RuntimeAdapter["execute"]>();
-  const provider = test.ownProvider({
-    adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter,
-  });
+  const provider = test.ownProvider(
+    { adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter },
+    fakeCallLimits
+  );
   const cleaning = test.cleanup();
   expect(() => provider.adapter.execute(request(), runOptions())).toThrow(
     "the test folders were already cleaned up"
@@ -150,7 +171,9 @@ it("owns the runs of providers made by a factory passed around as a value", asyn
   const root = await test.make("test-folders-");
   const order: string[] = [];
   // 시험 표(describe.each·it.each)나 연결 설정에 담아 넘긴 factory도 만든 연결의 실행을 정리에 맡긴다.
-  const table = [{ create: test.owning(() => heldProvider(order, root)) }];
+  const table = [
+    { create: test.owning(() => heldProvider(order, root), fakeCallLimits) },
+  ];
   const runs = table.map(({ create }) =>
     create().adapter.execute(request(), runOptions())
   );
@@ -169,15 +192,15 @@ it("owns a provider once even when it is handed to cleanup twice", async () => {
   const made = heldProvider([], root, { stuck: true });
   leaveHeldRun(held, root);
   // owning으로 묶은 factory가 만든 연결을 다시 ownProvider로 감싸도 실행은 정리에 한 번만 맡겨진다.
-  const create = test.owning(() => made);
-  const provider = test.ownProvider(create());
+  const create = test.owning(() => made, stuckCallLimits);
+  const provider = test.ownProvider(create(), stuckCallLimits);
   const run = awaitedLater(
     (held.run = provider.adapter.execute(request(), runOptions()))
   );
   const failure = await test.cleanup().catch((error: unknown) => error);
   expect(failure).not.toBeInstanceOf(AggregateError);
   expect(failure).toMatchObject({
-    message: "the acquisition of provider run did not end within 50 ms",
+    message: `the acquisition of provider run did not end within ${stuckEndMs} ms`,
   });
   made.letGo();
   await expect(run).resolves.toMatchObject({ stopReason: "cancelled" });
@@ -195,10 +218,13 @@ it.each([
     const root = await test.make("test-folders-");
     leftovers.adopt(root);
     const ended: string[] = [];
-    test.ownRun(() => ({
-      end: () => ended.push("end"),
-      done: Promise.resolve({ broken }),
-    }));
+    test.ownRun(
+      () => ({
+        end: () => ended.push("end"),
+        done: Promise.resolve({ broken }),
+      }),
+      waitMs
+    );
     const cleaned = test.cleanup();
     if (broken)
       await expect(cleaned).rejects.toThrow(
@@ -229,7 +255,7 @@ it("does not start a run attempt once its cleanup has begun", async () => {
     done: Promise.resolve({ broken: false }),
   }));
   const cleaning = test.cleanup();
-  expect(() => test.ownRun(start)).toThrow(
+  expect(() => test.ownRun(start, waitMs)).toThrow(
     "the test folders were already cleaned up"
   );
   expect(start).not.toHaveBeenCalled();

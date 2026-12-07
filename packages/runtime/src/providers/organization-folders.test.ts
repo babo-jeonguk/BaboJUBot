@@ -28,7 +28,16 @@ import {
   permissionDenial,
   realPlace,
 } from "@babojubot/process/test-support";
-import { attachedRelayHub, request, runnerMs } from "./test-support.ts";
+import {
+  attachedRelayHub,
+  request,
+  runnerMs,
+  antigravityCallLimits,
+  claudeCallLimits,
+  codexCallLimits,
+  openCodeCallLimits,
+  containerCallLimits,
+} from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 /**
@@ -69,10 +78,22 @@ const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createClaudeProvider = providers.owning(unownedClaudeProvider);
-const createCodexProvider = providers.owning(unownedCodexProvider);
-const createOpenCodeProvider = providers.owning(unownedOpenCodeProvider);
-const createAntigravityProvider = providers.owning(unownedAntigravityProvider);
+const createClaudeProvider = providers.owning(
+  unownedClaudeProvider,
+  containerCallLimits(claudeCallLimits)
+);
+const createCodexProvider = providers.owning(
+  unownedCodexProvider,
+  containerCallLimits(codexCallLimits)
+);
+const createOpenCodeProvider = providers.owning(
+  unownedOpenCodeProvider,
+  containerCallLimits(openCodeCallLimits)
+);
+const createAntigravityProvider = providers.owning(
+  unownedAntigravityProvider,
+  containerCallLimits(antigravityCallLimits)
+);
 const fixture = (name: string) => path.resolve("test-fixtures", name);
 const control = () => ({
   signal: new AbortController().signal,

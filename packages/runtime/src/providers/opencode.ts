@@ -377,6 +377,8 @@ const pluginsActivating = (body: unknown) => {
  * 기다리는 다시 묻기(`askUntil`)도 같은 활성화 기다림이라 이 시한 하나에 묶인다(#305).
  */
 export const pluginActivationMs = 60_000;
+/** 실행을 멈출 때 서버에 보내는 중단 요청(`/interrupt`) 하나의 상한. 답을 기다리지 않고 그 뒤 서버를 끈다. */
+export const interruptRequestMs = 1500;
 /** "준비 중" 답 뒤 다시 묻기 전의 쉼. 서버가 답하기 전에 이미 5초 기다리므로, 곧바로 답한 경우에도 연달아 묻지 않게만 한다. */
 export const activationPauseMs = 1_000;
 /**
@@ -1657,7 +1659,10 @@ export function createOpenCodeProvider(options: {
         });
         const cancel = () => {
           void settled(
-            api.request(route + "/interrupt", { method: "POST", timeout: 1500 })
+            api.request(route + "/interrupt", {
+              method: "POST",
+              timeout: interruptRequestMs,
+            })
           ).then(() => api.lifetime.abort());
         };
         // Server lifetime uses a separate signal below so interrupt can be sent before escalation.

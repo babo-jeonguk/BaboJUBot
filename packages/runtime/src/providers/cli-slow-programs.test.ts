@@ -13,7 +13,12 @@ import {
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import { ProtocolTimeout } from "./codex-connection.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
-import { request, runnerMs } from "./test-support.ts";
+import {
+  request,
+  runnerMs,
+  codexCallLimits,
+  openCodeCallLimits,
+} from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // 느린 실제 자식 프로세스 시나리오. 지연은 줄이지 않는다. 시험마다의 소유자 하나가 홈과 실행을 맡고, 그 시험의 실행이 끝난 뒤 그 홈을
@@ -22,8 +27,14 @@ const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
 const adapters = cliAdapters(providers);
-const createCodexProvider = providers.owning(unownedCodexProvider);
-const createOpenCodeProvider = providers.owning(unownedOpenCodeProvider);
+const createCodexProvider = providers.owning(
+  unownedCodexProvider,
+  codexCallLimits
+);
+const createOpenCodeProvider = providers.owning(
+  unownedOpenCodeProvider,
+  openCodeCallLimits
+);
 
 /** 가짜 CLI가 시작을 일부러 늦추는 시간(`test-fixtures/quirky-cli.synthetic.mjs`의 `slow-start`). */
 const slowStartMs = 13_000;

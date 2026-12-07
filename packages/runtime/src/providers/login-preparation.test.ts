@@ -19,7 +19,15 @@ import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
-import { attachedRelayHub, request, runnerMs, waitMs } from "./test-support.ts";
+import {
+  attachedRelayHub,
+  request,
+  runnerMs,
+  waitMs,
+  antigravityCallLimits,
+  codexCallLimits,
+  containerCallLimits,
+} from "./test-support.ts";
 import { insideFolder, realPlace } from "@babojubot/process/test-support";
 import {
   acquireListener,
@@ -29,7 +37,7 @@ import {
 import { callArming } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { providerOwnership } from "./test-folders.ts";
+import { providerOwnership, type CallLimits } from "./test-folders.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 로그인을 파일로 같이 쓰는 Codex·Antigravity의 실행 준비(#146). 조직 신원 확인 → 연결 로그인 준비 → 격리 실행이면 흔적 검사·
@@ -181,6 +189,8 @@ const connections: {
   name: string;
   id: string;
   create: Create;
+  /** 이 연결의 호출 끝 상한(컨테이너로 돈다). 정리와 본문 기다림이 같이 쓴다. */
+  limits: CallLimits;
   /** 제품 폴더 안 로그인 자리. */
   place: string[];
   /** 로그인 전용 폴더의 원본 이름. */
@@ -195,6 +205,7 @@ const connections: {
     name: "Codex (app-server)",
     id: "codex",
     create: createCodexProvider,
+    limits: containerCallLimits(codexCallLimits),
     place: ["auth.json"],
     original: "auth.json",
     invalidOrganization: "throws",
@@ -208,6 +219,7 @@ const connections: {
     name: "Codex (exec)",
     id: "codex",
     create: (options) => createCodexProvider({ ...options, mode: "exec" }),
+    limits: containerCallLimits(codexCallLimits),
     place: ["auth.json"],
     original: "auth.json",
     invalidOrganization: "throws",
@@ -221,6 +233,7 @@ const connections: {
     name: "Antigravity",
     id: "antigravity",
     create: createAntigravityProvider,
+    limits: containerCallLimits(antigravityCallLimits),
     place: [".gemini", "antigravity-cli", "antigravity-oauth-token"],
     original: "antigravity-oauth-token",
     invalidOrganization: "fails",
@@ -290,7 +303,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
   });
   // 시험이 시작하는 실행은 정리에 등록한 뒤 시작한다(`ownProvider`): 정리가 멈춤 신호를 보내고 돌아오기를 기다린다. 만든 연결을 바꾸지
   // 않고, 감싼 새 연결을 시험에 넘긴다.
-  const provider = providers.ownProvider(created);
+  const provider = providers.ownProvider(created, connection.limits);
   const relay = provider.credentialRelay as CredentialRelay;
   // 발급을 바꾸지 않고 기록만 하는 관찰 spy.
   // 엿볼 중계는 제품 factory가 만든 뒤에만 있다. 되돌리기는 만든 자리에서 소유자에 맡긴다.

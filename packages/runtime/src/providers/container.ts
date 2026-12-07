@@ -498,6 +498,8 @@ type DockerResult = {
 export const dockerCommandLimitMs = 30_000;
 /** 격리 확인(`probe`)이 검사 컨테이너 실행 하나에 주는 상한. */
 export const probeRunLimitMs = 60_000;
+/** daemon 확인(`checkDaemon`)의 docker 명령(context inspect·info·image inspect) 하나의 상한. */
+export const daemonCommandLimitMs = 60_000;
 
 /**
  * docker 클라이언트 명령 하나를 공용 실행으로 끝까지 돌린다. 상한·취소에 닿으면 그 트리를 끄고 확인한다. 실패해도 던지지 않고
@@ -800,7 +802,7 @@ export function createDockerEnvironment(
         const context = await runDocker(
           settings,
           ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
-          60_000,
+          daemonCommandLimitMs,
           signal
         );
         signal.throwIfAborted();
@@ -815,7 +817,7 @@ export function createDockerEnvironment(
       const info = await runDocker(
         settings,
         ["info", "--format", "{{json .}}"],
-        60_000,
+        daemonCommandLimitMs,
         signal
       );
       signal.throwIfAborted();
@@ -855,7 +857,7 @@ export function createDockerEnvironment(
           '{{ index .Config.Labels "babojubot.runner" }}',
           settings.image,
         ],
-        60_000,
+        daemonCommandLimitMs,
         signal
       );
       signal.throwIfAborted();

@@ -20,7 +20,7 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
-import { request, runnerMs, waitMs } from "./test-support.ts";
+import { request, runnerMs, waitMs, cursorCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // `probeAcpModels`의 정리 실패(`done.ended === false`) 경로를 결정적으로 검증하기 위해 `launchTree` 경계 대역을 건다.
@@ -32,7 +32,10 @@ vi.mock("@babojubot/process", async (original) =>
 const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-const createCursorProvider = providers.owning(unownedCursorProvider);
+const createCursorProvider = providers.owning(
+  unownedCursorProvider,
+  cursorCallLimits
+);
 /**
  * 가짜 ACP 프로그램으로 모델 목록을 묻는 회차 `passes`번의 러너 시한: 회차마다 폴더 만들기(`folderMakeMs`)·그 회차가 더 기다리는
  * 것(`alsoEachPass`, 취소 gate 서버의 듣기 등)·조회의 거절 기다림(`waitMs`)·보고하지 않는 실행 하나(`runnerMs`의 `runs`).

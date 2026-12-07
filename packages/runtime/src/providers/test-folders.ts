@@ -81,8 +81,30 @@ type OwnedProvider<T extends Provider> = {
       : T[K];
 };
 
+/**
+ * 프로바이더 연결의 호출마다 정리가 그 끝을 확인하는 시한: 멈춤 신호를 받은 뒤 그 호출이 돌아오기까지의 제품 상한(이름 식). 기본값이
+ * 없다: 소유자 기본값(`defaultStopTimeoutMs`)으로 조용히 줄어들지 않게, 맡기는 쪽이 그 연결의 호출마다 이름 있는 상한을 준다. 연결에
+ * 없는 호출(압축·모델 목록)은 주지 않는다. 연결에 있는데 상한이 없으면 맡길 때 던진다.
+ */
+export type CallLimits = {
+  execute: number;
+  checkReadiness: number;
+  precompact?: number;
+  listModels?: number;
+};
+
 /** 프로바이더 입구가 맡기는 소유자의 면(`@babojubot/process/testing`의 `testFolders`·`drivenTestFolders`, `withOwner`가 연 소유자). */
 type ProviderOwner = Pick<ResourceOwner, "acquire" | "own" | "atClose">;
+
+/** 연결에 있는 호출의 끝 상한. 없으면 던진다(기본값으로 줄어들지 않게). */
+function limitOf(limits: CallLimits, call: "precompact" | "listModels") {
+  const ms = limits[call];
+  if (ms === undefined)
+    throw new TypeError(
+      `the provider has ${call} but no end limit was given for it (CallLimits.${call})`
+    );
+  return ms;
+}
 
 /**
  * 시험 자원의 소유자(어느 어댑터가 만든 것이든)에 프로바이더 연결 맡기기를 붙인다. 소유자의 정리는 맡긴 것을 늦게 맡긴 것부터 멈추고
@@ -162,18 +184,21 @@ export function providerOwnership(folders: ProviderOwner) {
    * 호출을 시작하지 않고 던진다. 정리는 그 호출이 돌아오기를 확인한다(획득의 시한). 시험이 받지 않은 거절은 정리가 원인과 함께 알리고,
    * 거절을 기대하는 시험은 돌려받은 획득을 소유자의 `rejection`으로 받는다. 호출이 돌아온 것은 그 프로그램이 끝났다는 증거가 아니다:
    * 제품 프로바이더는 프로그램의 끝을 확인하지 못해도(실행 시도의 `broken`) 정상으로 돌아오고, 그 사실을 돌려주는 값이 없다. 그래서
-   * 이 정리는 끝을 확인하지 않는다. 끝의 확인은 #286 3b-3에서 고정물이 쥔 연결로 더한다.
+   * 이 정리는 끝을 확인하지 않는다. 끝의 확인은 #286 3b-3에서 고정물이 쥔 연결로 더한다. `endMs`는 멈춤 신호 뒤 그 호출이 돌아오기까지의
+   * 제품 상한(이름 식)이다: 정리는 그 안에서 돌아오기를 확인한다.
    */
   const ownCall = <R>(
     signal: AbortSignal,
-    start: (signal: AbortSignal) => Promise<R>
+    start: (signal: AbortSignal) => Promise<R>,
+    endMs: number
   ) => {
     const stop = new AbortController();
     folders.atClose(() => stop.abort());
     return folders.acquire(
       () => start(AbortSignal.any([signal, stop.signal])),
       "ends by itself",
-      "provider run"
+      "provider run",
+      { startMs: endMs }
     );
   };
   /**
@@ -191,7 +216,18 @@ export function providerOwnership(folders: ProviderOwner) {
     (signal: AbortSignal) => Promise<unknown>,
     (signal: AbortSignal) => Acquiring<unknown>
   >();
-  const ownAdapter = (adapter: RuntimeAdapter): OwnedAdapter => {
+  /** 압축 호출을 맡는다(`precompactMs`: 멈춤 신호 뒤 돌아오기까지의 상한). */
+  const ownPrecompact =
+    (
+      precompact: NonNullable<RuntimeAdapter["precompact"]>,
+      precompactMs: number
+    ): NonNullable<OwnedAdapter["precompact"]> =>
+    (request, signal) =>
+      ownCall(signal, (joined) => precompact(request, joined), precompactMs);
+  const ownAdapter = (
+    adapter: RuntimeAdapter,
+    limits: CallLimits
+  ): OwnedAdapter => {
     const known = ownedAdapters.get(adapter);
     if (known) return known;
     // 감싸는 호출은 받은 adapter에서 빼고 다시 단다: 펼친 값에 남은 제품 호출이 맡지 않은 채 새지 않는다.
@@ -204,24 +240,32 @@ export function providerOwnership(folders: ProviderOwner) {
     const ownedAdapter: OwnedAdapter = {
       ...rest,
       execute: (request, control) =>
-        ownCall(control.signal, (signal) =>
-          adapter.execute(request, { ...control, signal })
+        ownCall(
+          control.signal,
+          (signal) => adapter.execute(request, { ...control, signal }),
+          limits.execute
         ),
       checkReadiness: (signal) =>
-        ownCall(signal, (joined) => adapter.checkReadiness(joined)),
+        ownCall(
+          signal,
+          (joined) => adapter.checkReadiness(joined),
+          limits.checkReadiness
+        ),
       ...(precompact && {
-        precompact: (request, signal) =>
-          ownCall(signal, (joined) => precompact(request, joined)),
+        precompact: ownPrecompact(precompact, limitOf(limits, "precompact")),
       }),
     };
     ownedAdapters.set(ownedAdapter, ownedAdapter);
     return ownedAdapter;
   };
-  const ownList = (listModels: (signal: AbortSignal) => Promise<unknown>) => {
+  const ownList = (
+    listModels: (signal: AbortSignal) => Promise<unknown>,
+    listModelsMs: number
+  ) => {
     const known = ownedLists.get(listModels);
     if (known) return known;
     const ownedList = (signal: AbortSignal) =>
-      ownCall(signal, (joined) => listModels(joined));
+      ownCall(signal, (joined) => listModels(joined), listModelsMs);
     ownedLists.set(ownedList, ownedList);
     return ownedList;
   };
@@ -229,16 +273,24 @@ export function providerOwnership(folders: ProviderOwner) {
    * 형은 받은 연결의 형에서 정한다(`OwnedProvider`): 몸은 어느 연결이든 같은 일을 하므로 형 매개변수 없이 쓰고, 이 선언이 부른 쪽에
    * 그 연결의 형을 돌려준다.
    */
-  function ownProvider<T extends Provider>(provider: T): OwnedProvider<T>;
-  function ownProvider(provider: Provider): {
+  function ownProvider<T extends Provider>(
+    provider: T,
+    limits: CallLimits
+  ): OwnedProvider<T>;
+  function ownProvider(
+    provider: Provider,
+    limits: CallLimits
+  ): {
     adapter: OwnedAdapter;
     listModels?: (signal: AbortSignal) => Acquiring<unknown>;
   } {
     const { adapter, listModels, ...rest } = provider;
     return {
       ...rest,
-      adapter: ownAdapter(adapter),
-      ...(listModels && { listModels: ownList(listModels) }),
+      adapter: ownAdapter(adapter, limits),
+      ...(listModels && {
+        listModels: ownList(listModels, limitOf(limits, "listModels")),
+      }),
     };
   }
   /**
@@ -247,12 +299,14 @@ export function providerOwnership(folders: ProviderOwner) {
    * 끝(`done`)을 정리 상한 안에서 기다린다. 시험이 어디서 실패하든 실행 시도가 끝난 뒤에만 폴더를 지운다.
    * `done`의 이행은 실행 시도가 돌아왔다는 것일 뿐 프로그램이 끝났다는 증거가 아니다: 제품은 트리의 끝을 확인하지 못하거나 정리
    * 단계가 실패해도 `broken: true`로 이행한다. 그래서 `broken`이면 정리 실패로 드러내 폴더를 남긴다(소유자의 원칙). 일부러
-   * `broken`으로 끝나는 실행 시도는 여기서 얻지 않고 `ownBrokenRun`으로 얻는다.
+   * `broken`으로 끝나는 실행 시도는 여기서 얻지 않고 `ownBrokenRun`으로 얻는다. `endMs`는 입력을 닫은 뒤 그 실행 시도가 끝나기까지의
+   * 제품 상한(이름 식: 컨테이너 밖 실행은 `runEndMs`, 컨테이너 실행은 `containerRunEndMs`, test-support.ts)이다.
    */
   const ownRun = <
     T extends { end: () => void; done: Promise<{ broken: boolean }> },
   >(
     start: () => T,
+    endMs: number,
     clock?: {
       untilNext: () => number | undefined;
       advance: (ms: number) => void;
@@ -271,7 +325,8 @@ export function providerOwnership(folders: ProviderOwner) {
             "the run attempt ended without confirming that its programs and their cleanup ended (broken); its folder is kept"
           );
       },
-      "run attempt"
+      "run attempt",
+      { releaseMs: endMs }
     );
   /**
    * 일부러 `broken`으로 끝나는 실행 시도(시작 실패·입력 실패·주입한 끄기 실패·트리 밖 프로그램)를 얻는다(등록한 뒤 `start`로 띄움).
@@ -283,7 +338,8 @@ export function providerOwnership(folders: ProviderOwner) {
   const ownBrokenRun = <
     T extends { end: () => void; done: Promise<{ broken: boolean }> },
   >(
-    start: () => T
+    start: () => T,
+    endMs: number
   ): T => {
     ownsTrees();
     return folders.acquire(
@@ -292,7 +348,8 @@ export function providerOwnership(folders: ProviderOwner) {
         run.end();
         await run.done;
       },
-      "deliberately broken run attempt"
+      "deliberately broken run attempt",
+      { releaseMs: endMs }
     );
   };
   return {
@@ -331,8 +388,12 @@ export function providerOwnership(folders: ProviderOwner) {
      * 프로바이더 factory를 감싼다. 만든 연결은 모두 `ownProvider`로 정리에 맡긴다. 시험 파일은 가져온 factory를 이것으로 한 번
      * 묶어 쓰므로, 시험 표(describe.each·it.each)나 연결 설정에 값으로 넘긴 factory로 만든 연결도 빠지지 않는다.
      */
-    owning<A extends unknown[], T extends Provider>(create: (...args: A) => T) {
-      return (...args: A): OwnedProvider<T> => ownProvider(create(...args));
+    owning<A extends unknown[], T extends Provider>(
+      create: (...args: A) => T,
+      limits: CallLimits
+    ) {
+      return (...args: A): OwnedProvider<T> =>
+        ownProvider(create(...args), limits);
     },
   };
 }

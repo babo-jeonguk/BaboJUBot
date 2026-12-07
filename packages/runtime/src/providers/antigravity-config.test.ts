@@ -24,7 +24,7 @@ import {
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { permissionDenial } from "@babojubot/process/test-support";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { request, runnerMs } from "./test-support.ts";
+import { request, runnerMs, antigravityCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 /**
@@ -71,7 +71,10 @@ const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createAntigravityProvider = providers.owning(unownedAntigravityProvider);
+const createAntigravityProvider = providers.owning(
+  unownedAntigravityProvider,
+  antigravityCallLimits
+);
 const ownedLeftover = JSON.stringify({ babojubotOwner: ownerMark });
 async function workspace() {
   const created = await folders.within(

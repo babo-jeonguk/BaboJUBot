@@ -10,7 +10,13 @@ import { createAntigravityProvider as unownedAntigravityProvider } from "./antig
 import { attemptFolder } from "./attempt-folder.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
-import { request, runnerMs } from "./test-support.ts";
+import {
+  request,
+  runnerMs,
+  antigravityCallLimits,
+  claudeCallLimits,
+  openCodeCallLimits,
+} from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // 이 파일이 띄우는 트리는 공용 실행 경계 대역이 띄운 직후 정리에 맡긴다. 장면(`treeScene`)으로 제품의 끄기를 실패로 답하게 한다.
@@ -109,9 +115,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-const createClaudeProvider = providers.owning(unownedClaudeProvider);
-const createOpenCodeProvider = providers.owning(unownedOpenCodeProvider);
-const createAntigravityProvider = providers.owning(unownedAntigravityProvider);
+const createClaudeProvider = providers.owning(
+  unownedClaudeProvider,
+  claudeCallLimits
+);
+const createOpenCodeProvider = providers.owning(
+  unownedOpenCodeProvider,
+  openCodeCallLimits
+);
+const createAntigravityProvider = providers.owning(
+  unownedAntigravityProvider,
+  antigravityCallLimits
+);
 
 /**
  * 결함 `fault`로 무장한 제품 호출. 무장은 호출 전에 폴더 정리에 맡긴다: 정리의 첫 동기 단계에서 무장이 끝나고, 진행 중인 만들기를

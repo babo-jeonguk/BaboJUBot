@@ -1,4 +1,4 @@
-import { saying } from "./providers/test-support.ts";
+import { saying, claudeCallLimits } from "./providers/test-support.ts";
 import { describeRuntimeContract } from "./runtime-contract.ts";
 import { createClaudeProvider } from "./providers/claude.ts";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -35,6 +35,7 @@ for (const recorded of [false, true])
     {
       launches: "programs",
       prepare: claudeLogin,
+      callLimits: claudeCallLimits,
       provider: (dataDir) =>
         createClaudeProvider({
           dataDir,

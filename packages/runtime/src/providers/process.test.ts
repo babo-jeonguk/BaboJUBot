@@ -18,7 +18,7 @@ import {
 import { callArming } from "@babojubot/process/call-arming";
 import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
-import { runnerMs, waitMs } from "./test-support.ts";
+import { runnerMs, waitMs, runEndMs } from "./test-support.ts";
 
 /**
  * 시험이 감싼 호출(`treeCalls.run`) 안의 공용 실행(`runTree`) 결과를 `result`로 갈음하고, 갈음한 명령을 `ran`에 남긴다(시험이 그
@@ -75,20 +75,22 @@ const run = async (
   } = {}
 ) => {
   const frames: unknown[] = [];
-  const child = providers.ownRun(() =>
-    startProcess({
-      command: [process.execPath, "-e", script],
-      args: [],
-      cwd: process.cwd(),
-      env: { PATH: process.env.PATH },
-      ...(options.maxLineLength
-        ? { maxLineLength: options.maxLineLength }
-        : {}),
-      onFrame: async (frame) => {
-        frames.push(frame);
-        await options.onFrame?.(frame);
-      },
-    })
+  const child = providers.ownRun(
+    () =>
+      startProcess({
+        command: [process.execPath, "-e", script],
+        args: [],
+        cwd: process.cwd(),
+        env: { PATH: process.env.PATH },
+        ...(options.maxLineLength
+          ? { maxLineLength: options.maxLineLength }
+          : {}),
+        onFrame: async (frame) => {
+          frames.push(frame);
+          await options.onFrame?.(frame);
+        },
+      }),
+    runEndMs
   );
   const exit = await within(child.done, runFinishMs, "the run did not finish");
   return { frames, exit };
@@ -123,26 +125,28 @@ it("skips only the line that is over the limit, across chunks", async () => {
   // 한 번에 쓰므로(POSIX는 512바이트 이하 쓰기를 파이프에 한꺼번에 넣는다) 부모가 앞 프레임을 받았을 때 앞부분도 받았다.
   // 나머지의 `{"n":0}`은 한도 안이라, 넘친 줄의 끝으로 버리지 않고 새 줄로 읽으면 프레임으로 잡힌다.
   const frames: unknown[] = [];
-  const child = providers.ownRun(() =>
-    startProcess({
-      command: [
-        process.execPath,
-        "-e",
-        `process.stdout.write('{"n":1}\\n' + 'x'.repeat(40));
+  const child = providers.ownRun(
+    () =>
+      startProcess({
+        command: [
+          process.execPath,
+          "-e",
+          `process.stdout.write('{"n":1}\\n' + 'x'.repeat(40));
        process.stdin.once("data", () => {
          process.stdout.write('{"n":0}\\n{"n":2}\\n');
          process.stdin.destroy();
        });`,
-      ],
-      args: [],
-      cwd: process.cwd(),
-      env: { PATH: process.env.PATH },
-      maxLineLength: 16,
-      onFrame: async (frame) => {
-        frames.push(frame);
-        if (isDeepStrictEqual(frame, { n: 1 })) child.write({ go: true });
-      },
-    })
+        ],
+        args: [],
+        cwd: process.cwd(),
+        env: { PATH: process.env.PATH },
+        maxLineLength: 16,
+        onFrame: async (frame) => {
+          frames.push(frame);
+          if (isDeepStrictEqual(frame, { n: 1 })) child.write({ go: true });
+        },
+      }),
+    runEndMs
   );
   const exit = await within(child.done, runFinishMs, "the run did not finish");
   expect(frames).toEqual([{ n: 1 }, { n: 2 }]);
@@ -193,6 +197,7 @@ it(
             frames.push(frame);
           },
         }),
+      runEndMs,
       // 입력을 닫은 뒤 트리를 끄기까지의 유예는 가짜 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
       clock
     );
@@ -259,14 +264,16 @@ describe("runProbe", () => {
     ).mockImplementation(() => {});
     // 띄우지 못하는 실행 시도라 그 끝은 `broken`이다. 그래서 `ownBrokenRun`에 맡긴다. Linux·macOS에서는 감독 실행기가 실제로 떠서
     // 시작 실패를 알린다(못 찾은 프로그램을 띄우지 않는 것은 Windows뿐). 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인한다(성공만 받음).
-    const child = providers.ownBrokenRun(() =>
-      startProcess({
-        command: ["/missing/program"],
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH },
-        onFrame: async () => {},
-      })
+    const child = providers.ownBrokenRun(
+      () =>
+        startProcess({
+          command: ["/missing/program"],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          onFrame: async () => {},
+        }),
+      runEndMs
     );
     expect(
       (await within(child.done, runFinishMs, "the run did not finish")).broken

@@ -1,6 +1,19 @@
 import { defaultApprovalPolicy, type RunRequest } from "@babojubot/contracts";
-import { outerMarginMs, treeStopMs } from "@babojubot/process/test-support";
+import {
+  outerMarginMs,
+  treeRunEndMs,
+  treeStopMs,
+} from "@babojubot/process/test-support";
+import { cancelGraceMs as acpCancelGraceMs } from "./acp-session.ts";
+import { cancelGraceMs as antigravityCancelGraceMs } from "./antigravity.ts";
+import {
+  daemonCommandLimitMs,
+  dockerCommandLimitMs,
+  probeRunLimitMs,
+} from "./container.ts";
+import { interruptRequestMs } from "./opencode.ts";
 import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
+import type { CallLimits } from "./test-folders.ts";
 import { createRelayHub } from "./relay.ts";
 
 /** 시험 안의 보고하는 기다림 하나(쉼 타이머가 걸림·요청 도착 알림·표시 파일·실행 끝)의 상한. 느린 실행기를 감당하게 잡는다. */
@@ -26,6 +39,92 @@ export const runnerMs = (waits: readonly number[] = [], runs = 1) =>
  */
 export const runEndMs =
   inputCloseGraceMs + treeStopMs + outputCloseLimitMs + outerMarginMs;
+
+// 아래는 일이 멈춤(신호·입력 닫기)을 받은 뒤 돌아오기까지의 정상 길 상한이다(제품 단계 상한의 이름 합). 정리는 획득의 끝을 이 값으로
+// 확인하고, 본문도 같은 값으로 기다린다(소유자의 within은 획득의 끝 확인 시한보다 길게 기다리지 않는다). 재시도·명령 상한 도달은 실패
+// 길이라 넣지 않는다: 그때 정리는 실패로 알리고 폴더를 남긴다(#270 PR #319 외부 리뷰 1회차 STD-1, 감독 결정 1).
+
+/** 짧은 확인 명령 하나(`runProbe`·`runTree`)가 멈춘 뒤 돌아오기까지: 트리 끄기와 출력 닫힘(`treeRunEndMs`), 여유. */
+export const probeEndMs = treeRunEndMs + outerMarginMs;
+/**
+ * 제품의 컨테이너 지우기(container.ts `removeContainer`)의 정상 길: 첫 시도의 docker 명령 둘(지우기·조회, 각 `dockerCommandLimitMs`).
+ * 다시 시도와 그 사이 쉼은 실패 길이다.
+ */
+export const containerRemoveMs = 2 * dockerCommandLimitMs;
+/**
+ * 컨테이너로 도는 실행 시도 하나가 끝을 청받은 뒤 정리를 마치기까지: 실행 시도의 끝(`runEndMs`)과 그 마지막 단계인 컨테이너 지우기.
+ * 그 사이 중계 닫기(relay.ts `close`)는 제품 상한이 없어 `runEndMs`의 여유 몫에 든다.
+ */
+export const containerRunEndMs = runEndMs + containerRemoveMs;
+/**
+ * Docker 격리 환경의 daemon 확인(`checkDaemon`)의 정상 길: 명령 셋(DOCKER_HOST가 없을 때의 context inspect, info, image inspect)이
+ * 저마다 `daemonCommandLimitMs` 안에 끝나는 길과 여유.
+ */
+export const daemonCheckMs = 3 * daemonCommandLimitMs + outerMarginMs;
+/**
+ * Docker 격리 확인(`probe`)의 정상 길: 검사 컨테이너 실행(`probeRunLimitMs`)과 그 컨테이너 지우기(`containerRemoveMs`), 여유. 중계
+ * 열기(`relay.ready`)와 닫기(`relay.close`)는 제품 상한이 없어 여유 몫에 든다(후속 후보, #270 기록).
+ */
+export const isolationProbeMs =
+  probeRunLimitMs + containerRemoveMs + outerMarginMs;
+/**
+ * 남은 컨테이너 지우기(`removeOrphans`)의 정상 길: 목록 명령 하나(`dockerCommandLimitMs`)와 남은 컨테이너 `containers`개를 차례로
+ * 지우기(`containerRemoveMs`씩), 여유. `containers`는 부르는 시험 파일이 남길 수 있는 컨테이너 수(그 파일이 띄우는 컨테이너 실행 수)다.
+ */
+export const orphansRemoveMs = (containers: number) =>
+  dockerCommandLimitMs + containers * containerRemoveMs + outerMarginMs;
+/** ACP 프로그램(cursor·kiro·grok) 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예(acp-session.ts `cancelGraceMs`)와 실행 시도의 끝. */
+export const acpRunEndMs = acpCancelGraceMs + runEndMs;
+/** Antigravity 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예(antigravity.ts `cancelGraceMs`)와 실행 시도의 끝. */
+export const antigravityRunEndMs = antigravityCancelGraceMs + runEndMs;
+/** OpenCode 실행이 멈춘 뒤 돌아오기까지: 서버에 보내는 중단 요청(`interruptRequestMs`)과 서버 실행 시도의 끝. */
+export const openCodeRunEndMs = interruptRequestMs + runEndMs;
+
+/**
+ * 프로바이더 연결의 호출마다의 끝 상한(`providerOwnership`의 `owning`·`ownProvider`에 넘긴다). 시험 본문은 그 연결의 호출 결과를
+ * 같은 객체의 칸으로 기다린다(`owner.within(call, claudeCallLimits.execute, …)`, 거절은 `owner.rejection`). 단계는 표(r2 조사)대로:
+ * 실행은 실행 시도의 끝, 준비 확인은 확인 명령 하나(OpenCode는 서버 하나), 모델 목록은 확인 명령 하나나 서버·연결 하나다.
+ */
+export const claudeCallLimits = {
+  execute: runEndMs,
+  checkReadiness: probeEndMs,
+  precompact: runEndMs,
+} satisfies CallLimits;
+export const codexCallLimits = {
+  execute: runEndMs,
+  checkReadiness: probeEndMs,
+  listModels: runEndMs,
+} satisfies CallLimits;
+export const openCodeCallLimits = {
+  execute: openCodeRunEndMs,
+  checkReadiness: runEndMs,
+  listModels: runEndMs,
+} satisfies CallLimits;
+export const antigravityCallLimits = {
+  execute: antigravityRunEndMs,
+  checkReadiness: probeEndMs,
+  listModels: probeEndMs,
+} satisfies CallLimits;
+export const cursorCallLimits = {
+  execute: acpRunEndMs,
+  checkReadiness: probeEndMs,
+  listModels: runEndMs,
+} satisfies CallLimits;
+export const kiroCallLimits = {
+  execute: acpRunEndMs,
+  checkReadiness: probeEndMs,
+  listModels: probeEndMs,
+} satisfies CallLimits;
+export const grokCallLimits = kiroCallLimits;
+/** 컨테이너 설정을 준 연결의 끝 상한: 실행·압축이 컨테이너로 돌면 그 끝에 컨테이너 지우기가 더해진다. */
+export const containerCallLimits = <L extends CallLimits>(limits: L) =>
+  ({
+    ...limits,
+    execute: limits.execute + containerRemoveMs,
+    ...(limits.precompact !== undefined && {
+      precompact: limits.precompact + containerRemoveMs,
+    }),
+  }) satisfies CallLimits;
 
 /** 정책을 붙인 중계(시험용). 연구 목적지는 없고 조직 도구는 404로 답한다. */
 export function attachedRelayHub() {

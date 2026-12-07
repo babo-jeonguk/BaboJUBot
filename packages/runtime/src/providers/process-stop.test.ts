@@ -13,7 +13,7 @@ import {
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { runnerMs, waitMs } from "./test-support.ts";
+import { runnerMs, waitMs, runEndMs } from "./test-support.ts";
 
 // 실행 시도의 끄기가 실패하는 길(#263 외부 리뷰 1회차 SP1). 실제 프로세스로는 SIGKILL 뒤에도 끝나지 않는 대표를 만들 수 없어,
 // 공용 실행(@babojubot/process의 launchTree)의 경계 대역(`owningLaunchTree`)으로 제품에는 끄기가 실패하는 트리를 돌려주고 나머지는
@@ -71,19 +71,21 @@ describe("stopping a tree", () => {
       const attempt = providers.treeScene(
         { failProductStop: "without-stopping" },
         () =>
-          providers.ownBrokenRun(() =>
-            startProcess({
-              // 입력이 닫혀도 끝나지 않는다.
-              command: [
-                process.execPath,
-                "-e",
-                `process.stdin.resume(); ${leader.script}`,
-              ],
-              args: [],
-              cwd: process.cwd(),
-              env: { PATH: process.env.PATH },
-              onFrame: async () => {},
-            })
+          providers.ownBrokenRun(
+            () =>
+              startProcess({
+                // 입력이 닫혀도 끝나지 않는다.
+                command: [
+                  process.execPath,
+                  "-e",
+                  `process.stdin.resume(); ${leader.script}`,
+                ],
+                args: [],
+                cwd: process.cwd(),
+                env: { PATH: process.env.PATH },
+                onFrame: async () => {},
+              }),
+            runEndMs
           )
       );
       await lifelines.connected(leader.name, waitMs);

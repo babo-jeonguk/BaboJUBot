@@ -7,7 +7,14 @@ import { createKiroProvider } from "./providers/kiro.ts";
 import { createGrokProvider } from "./providers/grok.ts";
 import { createCursorProvider } from "./providers/cursor.ts";
 import { createOpenCodeProvider } from "./providers/opencode.ts";
-import { saying } from "./providers/test-support.ts";
+import {
+  saying,
+  antigravityCallLimits,
+  cursorCallLimits,
+  grokCallLimits,
+  kiroCallLimits,
+  openCodeCallLimits,
+} from "./providers/test-support.ts";
 
 // 실행 시도가 띄운 프로그램의 끝을 계약 시험이 신호로 본다(runtime-contract.ts 약속 2). 실행 시도의 프로그램(`startProcess`)과
 // 공용 실행(`launchTree`·`runTree`)을 모두 본다.
@@ -39,6 +46,8 @@ for (const kind of ["antigravity", "opencode"] as const)
     {
       launches: "programs",
       ...(kind === "antigravity" && { prepare: antigravityLogin }),
+      callLimits:
+        kind === "antigravity" ? antigravityCallLimits : openCodeCallLimits,
       provider: (dataDir) =>
         (kind === "antigravity"
           ? createAntigravityProvider
@@ -74,6 +83,7 @@ describeRuntimeContract(
   {
     launches: "programs",
     prepare: antigravityLogin,
+    callLimits: antigravityCallLimits,
     provider: (dataDir) =>
       createAntigravityProvider({
         dataDir,
@@ -100,6 +110,7 @@ describeRuntimeContract(
   "opencode with recorded protocol output (reviewed real frames, scripted behaviour)",
   {
     launches: "programs",
+    callLimits: openCodeCallLimits,
     provider: (dataDir) =>
       createOpenCodeProvider({
         dataDir,
@@ -131,6 +142,7 @@ describeRuntimeContract(
   "kiro synthetic process (not recorded model evidence)",
   {
     launches: "programs",
+    callLimits: kiroCallLimits,
     provider: (dataDir) =>
       createKiroProvider({
         dataDir,
@@ -163,6 +175,7 @@ describeRuntimeContract(
   "grok synthetic process (not recorded model evidence)",
   {
     launches: "programs",
+    callLimits: grokCallLimits,
     provider: (dataDir) =>
       createGrokProvider({
         dataDir,
@@ -195,6 +208,7 @@ describeRuntimeContract(
   "cursor synthetic process (not recorded model evidence)",
   {
     launches: "programs",
+    callLimits: cursorCallLimits,
     provider: (dataDir) =>
       createCursorProvider({
         dataDir,

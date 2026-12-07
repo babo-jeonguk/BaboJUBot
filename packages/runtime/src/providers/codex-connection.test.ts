@@ -20,7 +20,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
 import { providerOwnership } from "./test-folders.ts";
-import { runnerMs, waitMs } from "./test-support.ts";
+import { runnerMs, waitMs, runEndMs } from "./test-support.ts";
 
 // 합성 peer(replay.mjs)로 응답·종료를 정한다. 모델·네트워크는 쓰지 않는다.
 // 시험이 연 연결은 정리가 닫고 프로그램 정리(done)까지 기다린 뒤에 폴더를 지운다. 단언이 실패하거나 시한을 넘긴 시험도 같다.
@@ -42,7 +42,7 @@ function openOwned(
   return own(() => {
     const connection = openCodexConnection(options);
     return { connection, end: () => connection.close(), done: connection.done };
-  }).connection;
+  }, runEndMs).connection;
 }
 // 프로그램이 남긴 자식은 연결을 쥐고 돈다. 끝은 번호가 아니라 연결의 닫힘으로 보고, 시험이 끄지 못한 것은 정리가 연결이 열려 있음을
 // 본 직후에만 그 번호로 끈다(`lifelineHolder`). 끝난 번호는 다른 프로그램에 다시 쓰일 수 있다.

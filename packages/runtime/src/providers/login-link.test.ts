@@ -21,7 +21,12 @@ import {
   permissionDenial,
   realPlace,
 } from "@babojubot/process/test-support";
-import { request, runnerMs } from "./test-support.ts";
+import {
+  request,
+  runnerMs,
+  antigravityCallLimits,
+  codexCallLimits,
+} from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // 링크를 만들 수 없는 컴퓨터에서는 실행이 연결 폴더로 대신 돈다. 그때도 연결의 로그인 하나를 읽어야 한다.
@@ -84,8 +89,14 @@ const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createCodexProvider = providers.owning(unownedCodexProvider);
-const createAntigravityProvider = providers.owning(unownedAntigravityProvider);
+const createCodexProvider = providers.owning(
+  unownedCodexProvider,
+  codexCallLimits
+);
+const createAntigravityProvider = providers.owning(
+  unownedAntigravityProvider,
+  antigravityCallLimits
+);
 // 대역 칸 되돌리기는 그 시험의 폴더 정리 사슬 안의 단계다: 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 실행을 멈추고 그 돌아옴을
 // 확인한 뒤에 링크 거절·옮기기 실패를 끈다(다른 hook의 순서에 기대지 않는다).
 beforeEach(() => {

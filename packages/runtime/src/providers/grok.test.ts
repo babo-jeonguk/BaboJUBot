@@ -14,7 +14,7 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
-import { request, waitMs } from "./test-support.ts";
+import { request, waitMs, grokCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // `grok agent --no-leader stdio` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
@@ -27,7 +27,10 @@ const providers = providerOwnership(folders);
  */
 const modelRefusal = (listing: Acquiring<unknown>) =>
   folders.rejection(listing, waitMs, "the model list was not refused");
-const createGrokProvider = providers.owning(unownedGrokProvider);
+const createGrokProvider = providers.owning(
+  unownedGrokProvider,
+  grokCallLimits
+);
 
 const prompt = {
   input: { method: "session/prompt", params: { sessionId: "saved" } },

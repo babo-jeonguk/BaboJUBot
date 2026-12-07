@@ -11,7 +11,12 @@ import {
   quirky,
 } from "./cli-tolerance-support.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
-import { request, runnerMs } from "./test-support.ts";
+import {
+  request,
+  runnerMs,
+  claudeCallLimits,
+  openCodeCallLimits,
+} from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // 실제 프로그램이 흔히 하는 행동 때문에 멀쩡한 실행 시도를 버리지 않는다. 최종 결과를 받았으면 성공이고, 모르는 출력은 건너뛴다.
@@ -19,8 +24,14 @@ const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createClaudeProvider = providers.owning(unownedClaudeProvider);
-const createOpenCodeProvider = providers.owning(unownedOpenCodeProvider);
+const createClaudeProvider = providers.owning(
+  unownedClaudeProvider,
+  claudeCallLimits
+);
+const createOpenCodeProvider = providers.owning(
+  unownedOpenCodeProvider,
+  openCodeCallLimits
+);
 const adapters = cliAdapters(providers);
 const home = () => createCliHome(folders);
 

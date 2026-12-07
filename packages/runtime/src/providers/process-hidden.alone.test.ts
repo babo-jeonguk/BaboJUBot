@@ -31,6 +31,7 @@ import {
 import { outerMarginMs, within } from "@babojubot/process/test-support";
 import { startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { runEndMs } from "./test-support.ts";
 
 // 환경을 읽을 수 없게 막은 프로그램(gpg-agent·ssh-agent처럼 PR_SET_DUMPABLE 0)은 표식을 확인할 수 없다(#219, PR #220 외부 리뷰 SPEC-2).
 // 실행 시도의 트리 밖에서 생긴 그런 프로그램은 끄지 않고, 실행 시도는 복구 기록을 남긴다. 트리가 남긴 것은 감독 실행기가 끈다(#274). 표식 조회가 그런 프로그램을 "확인하지 못함"으로 두는지는
@@ -97,12 +98,13 @@ describe.runIf(process.platform === "linux")(
         "the hidden folder was not made"
       );
       let left: Reported | undefined;
-      const run = providers.ownRun(() =>
-        startProcess({
-          command: [
-            process.execPath,
-            "-e",
-            `
+      const run = providers.ownRun(
+        () =>
+          startProcess({
+            command: [
+              process.execPath,
+              "-e",
+              `
 const { spawn } = require("node:child_process");
 const hidden = spawn("python3", ["-c", ${JSON.stringify(hide)}], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
 hidden.stdout.once("data", () => {
@@ -111,20 +113,21 @@ hidden.stdout.once("data", () => {
 });
 setInterval(() => {}, 1000);
 `,
-          ],
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH },
-          stateDir,
-          // 대표는 시험이 남긴 것의 시작 시각을 읽은 뒤에야 끝난다(입력의 진행 신호). 대표가 먼저 끝나면 감독 실행기가 남긴 것을
-          // 그 전에 끌 수 있어, 시작 시각을 읽지 못한 채 시험이 실패했다.
-          onFrame: async (frame) => {
-            const pid = (frame as { hidden: number }).hidden;
-            left = { pid, start: psField(pid, "lstart", 10_000) };
-            reported.push(left);
-            run.write({ go: true });
-          },
-        })
+            ],
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            stateDir,
+            // 대표는 시험이 남긴 것의 시작 시각을 읽은 뒤에야 끝난다(입력의 진행 신호). 대표가 먼저 끝나면 감독 실행기가 남긴 것을
+            // 그 전에 끌 수 있어, 시작 시각을 읽지 못한 채 시험이 실패했다.
+            onFrame: async (frame) => {
+              const pid = (frame as { hidden: number }).hidden;
+              left = { pid, start: psField(pid, "lstart", 10_000) };
+              reported.push(left);
+              run.write({ go: true });
+            },
+          }),
+        runEndMs
       );
       const exit = await within(run.done, 30_000, "the run did not finish");
       // 프로그램이 번호를 알리기 전에 끝났으면 여기서 실패한다. 알린 때 살아 있어 시작 시각이 있어야 한다.
@@ -168,34 +171,36 @@ setInterval(() => {}, 1000);
       // 못함 등)는 정리 실패다. 프로그램의 끝은 따로 맡긴 것의 정리가 확인한다: 대표는 그 연결(`leader`), 시험이 띄운 프로그램은 그
       // 자식(`ownChild`).
       const run = providers.treeScene({ expectStop: "TREE_LEFT" }, () =>
-        providers.ownBrokenRun(() =>
-          startProcess({
-            command: [
-              process.execPath,
-              "-e",
-              `
+        providers.ownBrokenRun(
+          () =>
+            startProcess({
+              command: [
+                process.execPath,
+                "-e",
+                `
 ${leader.code}
 process.stdin.once("data", () => process.exit(0));
 setInterval(() => {}, 1000);
 `,
-            ],
-            args: [],
-            cwd: process.cwd(),
-            env: { PATH: process.env.PATH },
-            stateDir,
-            onFrame: async () => {
-              // 대표가 돌기 시작한 뒤, 이 시험(서버 쪽)이 환경을 숨긴 프로그램을 띄우고 준비를 기다린 다음 입력의 진행 신호로 대표를 끝낸다.
-              // 시험이 띄운 프로그램이라 시험이 끈다(정리가 끝과 출력 닫힘까지 확인한다).
-              hidden = folders.ownChild(() =>
-                spawn("python3", ["-c", hide], {
-                  detached: true,
-                  stdio: ["ignore", "pipe", "ignore"],
-                })
-              );
-              await readyLine(hidden, "ready");
-              run.write({ go: true });
-            },
-          })
+              ],
+              args: [],
+              cwd: process.cwd(),
+              env: { PATH: process.env.PATH },
+              stateDir,
+              onFrame: async () => {
+                // 대표가 돌기 시작한 뒤, 이 시험(서버 쪽)이 환경을 숨긴 프로그램을 띄우고 준비를 기다린 다음 입력의 진행 신호로 대표를 끝낸다.
+                // 시험이 띄운 프로그램이라 시험이 끈다(정리가 끝과 출력 닫힘까지 확인한다).
+                hidden = folders.ownChild(() =>
+                  spawn("python3", ["-c", hide], {
+                    detached: true,
+                    stdio: ["ignore", "pipe", "ignore"],
+                  })
+                );
+                await readyLine(hidden, "ready");
+                run.write({ go: true });
+              },
+            }),
+          runEndMs
         )
       );
       const exit = await within(run.done, 30_000, "the run did not finish");

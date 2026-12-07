@@ -24,7 +24,13 @@ import {
   pluginActivationMs,
   requestTimeoutMs,
 } from "./opencode.ts";
-import { request, runnerMs, saying, waitMs } from "./test-support.ts";
+import {
+  request,
+  runnerMs,
+  saying,
+  waitMs,
+  openCodeCallLimits,
+} from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
@@ -39,7 +45,10 @@ const modelRefusal = (listing: Acquiring<unknown>) =>
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createOpenCodeProvider = providers.owning(unownedOpenCodeProvider);
+const createOpenCodeProvider = providers.owning(
+  unownedOpenCodeProvider,
+  openCodeCallLimits
+);
 it(
   "runs an isolated v2 server per attempt, uses a free model, and stops it after success",
   async () => {

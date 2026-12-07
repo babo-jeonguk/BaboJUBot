@@ -8,6 +8,11 @@ import { createAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider } from "./claude.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { providerOwnership } from "./test-folders.ts";
+import {
+  antigravityCallLimits,
+  claudeCallLimits,
+  codexCallLimits,
+} from "./test-support.ts";
 
 export const quirky = (kind: string, variant: string) =>
   [
@@ -28,24 +33,32 @@ export const control = (
 export const cliAdapters = (
   providers: ReturnType<typeof providerOwnership>
 ) => ({
-  claude: providers.owning((dataDir: string, variant: string) =>
-    createClaudeProvider({ dataDir, command: quirky("claude", variant) })
+  claude: providers.owning(
+    (dataDir: string, variant: string) =>
+      createClaudeProvider({ dataDir, command: quirky("claude", variant) }),
+    claudeCallLimits
   ),
-  "codex app-server": providers.owning((dataDir: string, variant: string) =>
-    createCodexProvider({ dataDir, command: quirky("codex", variant) })
+  "codex app-server": providers.owning(
+    (dataDir: string, variant: string) =>
+      createCodexProvider({ dataDir, command: quirky("codex", variant) }),
+    codexCallLimits
   ),
-  "codex exec": providers.owning((dataDir: string, variant: string) =>
-    createCodexProvider({
-      dataDir,
-      mode: "exec",
-      command: quirky("codex", variant),
-    })
+  "codex exec": providers.owning(
+    (dataDir: string, variant: string) =>
+      createCodexProvider({
+        dataDir,
+        mode: "exec",
+        command: quirky("codex", variant),
+      }),
+    codexCallLimits
   ),
-  antigravity: providers.owning((dataDir: string, variant: string) =>
-    createAntigravityProvider({
-      dataDir,
-      command: quirky("antigravity", variant),
-    })
+  antigravity: providers.owning(
+    (dataDir: string, variant: string) =>
+      createAntigravityProvider({
+        dataDir,
+        command: quirky("antigravity", variant),
+      }),
+    antigravityCallLimits
   ),
 });
 

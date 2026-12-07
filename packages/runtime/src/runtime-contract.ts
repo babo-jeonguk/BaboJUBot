@@ -34,6 +34,7 @@ import {
   takeUnowned,
   watchingPrograms,
 } from "./providers/program-watch-support.ts";
+import { type CallLimits } from "./providers/test-folders.ts";
 
 // 프로바이더 계약(contracts `RuntimeAdapter`)의 공통 검사. 프로바이더 adapter마다 장면 두 개를 주고 같은 약속과
 // 그 adapter가 선언한 일(`capabilities`)이 동작과 맞는지 확인한다.
@@ -64,6 +65,11 @@ export type RuntimeContractOptions = {
    * 폴더·도구 서버·실행 시도를 모두 얻어, 실행 시도의 끝을 확인한 뒤에만 도구 서버를 닫고 폴더를 지운다.
    */
   provider: (dataDir: string) => RuntimeAdapter;
+  /**
+   * 그 adapter의 실행·준비 확인이 멈춤(취소) 뒤 돌아오기까지의 제품 상한(providers/test-support.ts의 프로바이더별 `CallLimits`). 정리는
+   * 실행 시도와 준비 확인의 끝을 이 상한과 본문의 가장 긴 기다림 가운데 긴 쪽 안에서 확인한다.
+   */
+  callLimits: CallLimits;
   /** adapter를 만들기 전에 데이터 폴더에 둘 것(로그인 파일 등). 시험 본문이 시작한 실제 일이라 소유자가 얻는다(`ownedStep`). */
   prepare?: (dataDir: string) => Promise<void>;
   /**
@@ -252,6 +258,7 @@ export function describeRuntimeContract(
   name: string,
   {
     provider,
+    callLimits,
     prepare,
     launches,
     finishes,
@@ -275,10 +282,21 @@ export function describeRuntimeContract(
     agentId: crypto.randomUUID(),
   });
   /**
-   * 실행 시도 하나를 본문이 기다리는 상한 가운데 가장 긴 것(일을 시작했다는 신호, 스스로 끝남, 취소 뒤 끝남). 소유자가 그 실행 시도의
-   * 끝을 확인하는 시한이다: 본문의 상한 있는 기다림은 이것을 넘지 못하고, 정리는 취소한 뒤 이 안에서 끝을 확인한다.
+   * 소유자가 실행 시도 하나의 끝을 확인하는 시한: 본문이 기다리는 상한 가운데 가장 긴 것(일을 시작했다는 신호, 스스로 끝남, 취소 뒤
+   * 끝남)과 제품이 멈춤 뒤 돌아오기까지의 상한(`callLimits.execute`) 가운데 긴 쪽. 본문의 상한 있는 기다림은 이것을 넘지 못하고, 정리는
+   * 취소한 뒤 이 안에서 끝을 확인한다(#270 PR #319 외부 리뷰 1회차, 감독 결정 6).
    */
-  const runConfirmMs = Math.max(startWithinMs, finishWithinMs, cancelWithinMs);
+  const runConfirmMs = Math.max(
+    startWithinMs,
+    finishWithinMs,
+    cancelWithinMs,
+    callLimits.execute
+  );
+  /** 준비 확인의 끝을 확인하는 시한: 본문의 준비 시한(`readinessWithinMs`)과 제품이 멈춤 뒤 돌아오기까지의 상한 가운데 긴 쪽. */
+  const readinessConfirmMs = Math.max(
+    readinessWithinMs,
+    callLimits.checkReadiness
+  );
   /** 시험마다의 준비(데이터 폴더 만들기, 그 폴더에 둘 것 쓰기, 도구 서버 듣기)를 기다리는 상한의 합. 러너 시한에 더한다. */
   const setupMs =
     folderMakeMs + (prepare ? folderMakeMs : 0) + listenerListenMs;
@@ -760,21 +778,26 @@ export function describeRuntimeContract(
         const owner = newOwner(`${name} readiness check`);
         const controller = new AbortController();
         // 판정은 준비 확인보다 먼저 맡긴다(정리가 그 끝을 확인한 뒤, 폴더를 지우기 전에 돈다). 시한을 넘기거나 단언이 실패해도 정리가
-        // 첫 동기 단계에서 준비 확인을 취소하고, 그 끝을 본문의 상한과 같은 시한 안에서 확인한다.
+        // 첫 동기 단계에서 준비 확인을 취소하고, 그 끝을 확인 시한 안에서 확인한다.
         judgeAtCleanup(
           resources,
           owner,
           "the check of the readiness check after it returned"
         );
         resources.atClose(() => controller.abort());
-        const result = await ownedStep(
-          resources,
-          "a readiness check",
-          () =>
-            runAs(owner, () =>
-              adapter.checkReadiness(controller.signal)
-            ).finally(() => owner.markReturned()),
-          readinessWithinMs
+        // 정리는 그 끝을 준비 확인의 확인 시한(`readinessConfirmMs`) 안에서 확인하고, 본문은 계약의 준비 시한 안에 답하는지 본다.
+        const result = await resources.within(
+          resources.acquire(
+            () =>
+              runAs(owner, () =>
+                adapter.checkReadiness(controller.signal)
+              ).finally(() => owner.markReturned()),
+            "ends by itself",
+            "a readiness check",
+            { startMs: readinessConfirmMs }
+          ),
+          readinessWithinMs,
+          "the readiness check did not answer within its time"
         );
         expect(settleProblems(owner)).toEqual([]);
         expect(

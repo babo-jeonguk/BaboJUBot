@@ -1,4 +1,4 @@
-import { saying } from "./providers/test-support.ts";
+import { saying, codexCallLimits } from "./providers/test-support.ts";
 import { describeRuntimeContract } from "./runtime-contract.ts";
 import { createCodexProvider } from "./providers/codex.ts";
 import path from "node:path";
@@ -28,6 +28,7 @@ for (const [mode, recorded] of [
       : `Codex ${mode} synthetic process (not recorded model evidence)`,
     {
       launches: "programs",
+      callLimits: codexCallLimits,
       provider: (dataDir) =>
         createCodexProvider({
           dataDir,

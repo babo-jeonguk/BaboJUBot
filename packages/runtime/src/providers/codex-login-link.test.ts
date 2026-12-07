@@ -15,7 +15,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import { loginLink } from "./login-link.ts";
-import { request, waitMs } from "./test-support.ts";
+import { request, waitMs, codexCallLimits } from "./test-support.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { folderMakeMs, neverAborted } from "@babojubot/process/test-cleanup";
 import { providerOwnership } from "./test-folders.ts";
@@ -77,7 +77,10 @@ const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createCodexProvider = providers.owning(unownedCodexProvider);
+const createCodexProvider = providers.owning(
+  unownedCodexProvider,
+  codexCallLimits
+);
 const control = () => ({
   signal: new AbortController().signal,
   emit: async () => {},

@@ -53,7 +53,7 @@ import { attemptFolder, type AttemptFolder } from "./attempt-folder.ts";
 /** 프로그램이 JSON-RPC 오류로 거절한 요청. */
 class AcpRejection extends Error {}
 /** 취소를 알린 뒤 프로그램이 스스로 멈추기를 기다리는 한도. */
-const cancelGraceMs = 3_000;
+export const cancelGraceMs = 3_000;
 const relayFailure =
   "인증 중계가 연결의 로그인을 쓰지 못해 실행을 끝냈습니다. 로그인을 확인한 뒤 다시 실행하세요.";
 /**

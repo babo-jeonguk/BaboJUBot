@@ -6,6 +6,7 @@ import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import { startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { runEndMs } from "./test-support.ts";
 
 // 자리는 반납해도, 끝났음을 확인하지 못한 프로세스의 복구 기록은 다음 시작 때 다시 보도록 남긴다.
 // 끄기의 실패는 공용 실행(@babojubot/process의 launchTree)의 경계 대역(`owningLaunchTree`)으로, 제품에 실제로 끈 뒤 실패로 답하는
@@ -39,9 +40,9 @@ async function run(stopFails: boolean) {
   // 기다리고, 트리의 끝은 대역이 맡은 실제 끄기가 확인한다). 끄기가 성공하는 실행 시도는 `ownRun`이 끝을 확인한다.
   const attempt = stopFails
     ? providers.treeScene({ failProductStop: "after-stopping" }, () =>
-        providers.ownBrokenRun(start)
+        providers.ownBrokenRun(start, runEndMs)
       )
-    : providers.ownRun(start);
+    : providers.ownRun(start, runEndMs);
   const exit = await within(attempt.done, 30_000, "the run did not finish");
   return { exit, records: await readdir(path.join(stateDir, "processes")) };
 }

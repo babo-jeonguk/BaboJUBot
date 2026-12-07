@@ -64,6 +64,7 @@ import {
   folderMakeMs,
   lifelineHolder,
   listenerListenMs,
+  neverAborted,
 } from "@babojubot/process/test-cleanup";
 import {
   insideFolder,
@@ -74,7 +75,20 @@ import {
   within,
 } from "@babojubot/process/test-support";
 import { relaySockets } from "./relay.ts";
-import { attachedRelayHub, request, runnerMs, waitMs } from "./test-support.ts";
+import {
+  attachedRelayHub,
+  request,
+  runnerMs,
+  waitMs,
+  antigravityCallLimits,
+  claudeCallLimits,
+  codexCallLimits,
+  openCodeCallLimits,
+  containerCallLimits,
+  containerRunEndMs,
+  daemonCheckMs,
+  isolationProbeMs,
+} from "./test-support.ts";
 import {
   failingConnectsDuring,
   failingRelayClosesDuring,
@@ -292,10 +306,22 @@ async function leftChild() {
   return { name, code: held.code };
 }
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createClaudeProvider = providers.owning(unownedClaudeProvider);
-const createCodexProvider = providers.owning(unownedCodexProvider);
-const createOpenCodeProvider = providers.owning(unownedOpenCodeProvider);
-const createAntigravityProvider = providers.owning(unownedAntigravityProvider);
+const createClaudeProvider = providers.owning(
+  unownedClaudeProvider,
+  containerCallLimits(claudeCallLimits)
+);
+const createCodexProvider = providers.owning(
+  unownedCodexProvider,
+  containerCallLimits(codexCallLimits)
+);
+const createOpenCodeProvider = providers.owning(
+  unownedOpenCodeProvider,
+  containerCallLimits(openCodeCallLimits)
+);
+const createAntigravityProvider = providers.owning(
+  unownedAntigravityProvider,
+  containerCallLimits(antigravityCallLimits)
+);
 // 대역 칸과 환경 변수 되돌리기는 그 시험의 폴더 정리 사슬 안의 단계다: 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 제품 호출과
 // 실행 시도를 멈추고 그 끝을 확인한 뒤에 되돌린다(다른 hook의 순서에 기대지 않는다).
 beforeEach(() => {
@@ -706,24 +732,26 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       // The program shares the Docker program's output, so the child it leaves holds that output open after both end.
       await writeFile(path.join(env.state, "pass-output"), "");
       const log = path.join(env.root, "relay-at-stop");
-      const started = providers.ownRun(() =>
-        startProcess({
-          command: ["unused"],
-          args: [log],
-          cwd: env.root,
-          env: { PATH: process.env.PATH },
-          container: {
-            settings: env.container,
-            mounts: [],
-            labels: {},
-            program: "codex",
-            env: {},
-            relay: { identity: { organizationId: env.org }, required: [] },
-          },
-          onFrame: async () => {
-            started.write({ go: true });
-          },
-        })
+      const started = providers.ownRun(
+        () =>
+          startProcess({
+            command: ["unused"],
+            args: [log],
+            cwd: env.root,
+            env: { PATH: process.env.PATH },
+            container: {
+              settings: env.container,
+              mounts: [],
+              labels: {},
+              program: "codex",
+              env: {},
+              relay: { identity: { organizationId: env.org }, required: [] },
+            },
+            onFrame: async () => {
+              started.write({ go: true });
+            },
+          }),
+        containerRunEndMs
       );
 
       await within(
@@ -771,6 +799,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
               started.end();
             },
           }),
+        containerRunEndMs,
         // 취소 뒤 끄기 타이머는 시험 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
         clock
       );
@@ -3852,15 +3881,26 @@ describe.skipIf(process.platform === "win32")(
       const fault: PolicyFault | undefined = decide && { decide, decided: [] };
       // 확인은 정리에 등록한 뒤 시작한다: 시험이 결과를 기다리기 전에 끊겨도 정리가 멈춤 신호를 보내고 돌아오기를 기다린다.
       const probe = () =>
-        providers.ownCall(AbortSignal.timeout(20_000), (signal) =>
-          environment.probe({ blocked: [], forbidden: [target] }, signal)
+        providers.ownCall(
+          neverAborted,
+          (signal) =>
+            environment.probe({ blocked: [], forbidden: [target] }, signal),
+          isolationProbeMs
         );
       const { dialed, result } = failingConnectsDuring(
         folders,
         { port: target.port, code: "EHOSTUNREACH" },
         () => (fault ? policyCalls.run(fault, probe, folders) : probe())
       );
-      return { dialed, decided: fault?.decided ?? [], result };
+      return {
+        dialed,
+        decided: fault?.decided ?? [],
+        result: folders.within(
+          result,
+          isolationProbeMs,
+          "the isolation probe did not end"
+        ),
+      };
     }
 
     it("finds a forbidden destination blocked only when the relay refuses its address", async () => {
@@ -4085,8 +4125,14 @@ describe("the Docker engine check", () => {
 
   it("accepts a local Linux engine with the current runner image", async () => {
     await expect(
-      providers.ownCall(AbortSignal.timeout(10_000), async (signal) =>
-        (await engine()).environment.checkDaemon(signal)
+      folders.within(
+        providers.ownCall(
+          neverAborted,
+          async (signal) => (await engine()).environment.checkDaemon(signal),
+          daemonCheckMs
+        ),
+        daemonCheckMs,
+        "the engine check did not end"
       )
     ).resolves.toBeUndefined();
   });
@@ -4145,10 +4191,12 @@ describe("the Docker engine check", () => {
     // 기대한 거절은 소유자의 `rejection`으로 받는다(받지 않은 거절은 정리가 원인과 함께 알린다).
     expect(
       await folders.rejection(
-        providers.ownCall(AbortSignal.timeout(waitMs), (signal) =>
-          environment.checkDaemon(signal)
+        providers.ownCall(
+          neverAborted,
+          (signal) => environment.checkDaemon(signal),
+          daemonCheckMs
         ),
-        waitMs,
+        daemonCheckMs,
         "the engine check was not refused"
       )
     ).toMatchObject({ message: refusal });
@@ -4162,10 +4210,12 @@ describe("the Docker engine check", () => {
     vi.stubEnv("DOCKER_HOST", "tcp://10.0.0.9:2375");
     expect(
       await folders.rejection(
-        providers.ownCall(AbortSignal.timeout(waitMs), async (signal) =>
-          (await engine()).environment.checkDaemon(signal)
+        providers.ownCall(
+          neverAborted,
+          async (signal) => (await engine()).environment.checkDaemon(signal),
+          daemonCheckMs
         ),
-        waitMs,
+        daemonCheckMs,
         "the engine check was not refused"
       )
     ).toMatchObject({ message: expect.stringMatching(/not on this computer/) });
