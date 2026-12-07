@@ -191,8 +191,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 단계 시한의 합(디스크 준비 3 + runtime 시험 39분)에 준비·빌드·보고의 몫 5분(평소 1분 안쪽)을 더해 덮는다.
-    timeout-minutes: 47
+    # 아래 단계 시한의 합(디스크 준비 3 + runtime 시험 65분)에 준비·빌드·보고의 몫 5분(평소 1분 안쪽)을 더해 덮는다.
+    timeout-minutes: 73
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -230,17 +230,20 @@ jobs:
       - name: Run runtime tests
         # 보고 없이 끊는 시한이라 안에서 가장 긴 길을 덮는다. 그 길은 실제 Docker 격리 시험(packages/runtime/src/providers/container.docker.test.ts)이다.
         # - 파일 준비(beforeAll) 러너 시한 675 s: `dockerCommandMs` + `imagePullMs` + `imageBuildMs` + `folderMakeMs` + `outerMarginMs`.
-        # - 가장 긴 시험 길 700 s("removes only this product folder's leftover containers"): 러너 시한 355 s(`runnerMs([dockerCommandMs ×4,
-        #   orphansRemoveMs(1)])`)와 그 시험 소유자의 정리 345 s. 정리는 러너 시한 밖이다(process test-folders.ts `Hook`): 진행 중인
-        #   획득의 끝 확인(함께, 가장 긴 `orphansRemoveMs(1)` 95 s)과 컨테이너 둘의 놓기(`removeContainerMs` 125 s씩, 차례로).
-        #   다음으로 긴 길은 격리 확인 시험 647 s(러너 432 s + 정리 215 s), 컨테이너 둘을 띄우는 시험 606 s다.
-        # - 파일 소유자의 놓기 합 655 s: 남은 컨테이너 `orphansRemoveMs(9)` 575 s, 이미지 `dockerCommandMs` + `outerMarginMs`,
+        # - 가장 긴 시험 길 1098 s("shows an attempt's own file over the organization folder's file only inside that attempt's container"):
+        #   러너 시한 554 s(`runnerMs([folderMakeMs, containerRunEndMs, containerRunEndMs])`)와 그 시험 소유자의 정리 544 s. 정리는 러너
+        #   시한 밖이다(process test-folders.ts `Hook`): 진행 중인 획득의 끝 확인(함께, 가장 긴 `folderMakeMs`), 실행 시도 둘의 놓기
+        #   (`containerRunEndMs` 262 s씩, 차례로), 폴더 지우기(`folderRemoveMs`). `containerRunEndMs` = `runEndMs` 79 s + 제품 컨테이너 지우기
+        #   `containerRemoveMs` 183 s(시도 셋 × (명령 둘 + 쉼), 감독 결정 1 정정). 다음으로 긴 길은 남은 컨테이너 시험 946 s, 격리 확인 시험 845 s다.
+        # - 파일 소유자의 놓기 합 1762 s: 남은 컨테이너 `orphansRemoveMs(9)` 1682 s, 이미지 `dockerCommandMs` + `outerMarginMs`,
         #   hub `relayHubCloseMs`, 폴더 `folderRemoveMs`.
         # - 평소 묶음 시간: 최근 4.4분이라 300 s로 센다.
         # - vitest 정리: 기본 `teardownTimeout` 10 s.
-        # 합 2340 s → 39분이다. 정상 실행 시간은 그대로이고 실패 길의 상한만 덮는다. 그 러너 시한이나 정리의 놓기 시한이 바뀌면 이 값도
+        # Docker 밖에서 가장 긴 길(container.test.ts의 링크를 만들 수 없는 컴퓨터 시험, 아래 macOS·Windows 단계 주석)은 2692 s + 평소 +
+        # 정리 = 3002 s로 이보다 짧다.
+        # 합 3845 s → 65분이다. 정상 실행 시간은 그대로이고 실패 길의 상한만 덮는다. 그 러너 시한이나 정리의 놓기 시한이 바뀌면 이 값도
         # 다시 계산한다(#270 PR 5d·5e).
-        timeout-minutes: 39
+        timeout-minutes: 65
         # 바깥 환경이 필요한 시험은 이 job에서 필수다. 확인이 실패하면 건너뛰지 않고 원인과 함께 실패한다(@babojubot/process/test-support의 probeEnvironment):
         # 실제 Docker 격리(container.docker.test.ts), python pty 실제 터미널(login.test.ts), systemd 사용자 scope(process의 lease-hidden.alone.test.ts),
         # 위에서 붙인 링크를 모르는 디스크(container.test.ts), root가 아니어서 권한으로 막을 수 있는 파일(permissionDenial), 파일 링크(fileLinks).
@@ -486,8 +489,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
-    # job 시한: 시한을 둔 단계의 합(8 + 14 + 13 + 3)과 시한 없는 준비 단계(checkout·설치·실행기 빌드·Rust 시험·typecheck, 평소 2분 미만)의 몫.
-    timeout-minutes: 43
+    # job 시한: 시한을 둔 단계의 합(52 + 14 + 13 + 3)과 시한 없는 준비 단계(checkout·설치·실행기 빌드·Rust 시험·typecheck, 평소 2분 미만)의 몫.
+    timeout-minutes: 87
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -516,7 +519,13 @@ jobs:
       - run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run typecheck
       # python pty 실제 터미널 시험(login.test.ts)과 권한으로 막은 파일 시험(permissionDenial)은 필수다. Windows는 POSIX pty·권한
       # 비트가 없어 그 시험만 OS 이유로 건너뛴다. 파일 링크 시험(fileLinks)도 필수다: Windows 실행기는 관리자라 링크를 만들 수 있다.
-      - timeout-minutes: 8
+      # 단계 시한: 이 시스템에서 도는 process·files·runtime 시험 가운데 가장 긴 길(Docker 시험은 건너뛴다). 그 길은
+      # packages/runtime/src/providers/container.test.ts "keeps one $name login while links become impossible and possible again …"이다:
+      # 러너 시한 2415 s(`runnerMs([folderMakeMs, 실행 아홉 × 연결 실행 상한 가장 긴 것 `containerRunEndMs` 262 s])`)와 그 시험 소유자의 정리
+      # 277 s(진행 중인 실행의 끝 확인 262 s, relay hub `relayHubCloseMs`, 폴더 `folderRemoveMs`). 평소 묶음 시간(macOS 최근 5.8분, 360 s로
+      # 센다)과 vitest 정리(`teardownTimeout` 10 s)를 더해 3062 s → 52분. Windows는 그 시험을 건너뛰어 더 짧지만 두 job의 단계는 같다
+      # (scripts/ci-test-gate.test.mjs). 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
+      - timeout-minutes: 52
         env:
           BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
@@ -557,8 +566,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    # job 시한: 시한을 둔 단계의 합(8 + 14 + 13 + 3)과 시한 없는 준비 단계(checkout·설치·실행기 빌드·Rust 시험·typecheck, 평소 2분 미만)의 몫.
-    timeout-minutes: 43
+    # job 시한: 시한을 둔 단계의 합(52 + 14 + 13 + 3)과 시한 없는 준비 단계(checkout·설치·실행기 빌드·Rust 시험·typecheck, 평소 2분 미만)의 몫.
+    timeout-minutes: 87
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -587,7 +596,13 @@ jobs:
       - run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run typecheck
       # python pty 실제 터미널 시험(login.test.ts)과 권한으로 막은 파일 시험(permissionDenial)은 필수다. Windows는 POSIX pty·권한
       # 비트가 없어 그 시험만 OS 이유로 건너뛴다. 파일 링크 시험(fileLinks)도 필수다: Windows 실행기는 관리자라 링크를 만들 수 있다.
-      - timeout-minutes: 8
+      # 단계 시한: 이 시스템에서 도는 process·files·runtime 시험 가운데 가장 긴 길(Docker 시험은 건너뛴다). 그 길은
+      # packages/runtime/src/providers/container.test.ts "keeps one $name login while links become impossible and possible again …"이다:
+      # 러너 시한 2415 s(`runnerMs([folderMakeMs, 실행 아홉 × 연결 실행 상한 가장 긴 것 `containerRunEndMs` 262 s])`)와 그 시험 소유자의 정리
+      # 277 s(진행 중인 실행의 끝 확인 262 s, relay hub `relayHubCloseMs`, 폴더 `folderRemoveMs`). 평소 묶음 시간(macOS 최근 5.8분, 360 s로
+      # 센다)과 vitest 정리(`teardownTimeout` 10 s)를 더해 3062 s → 52분. Windows는 그 시험을 건너뛰어 더 짧지만 두 job의 단계는 같다
+      # (scripts/ci-test-gate.test.mjs). 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
+      - timeout-minutes: 52
         env:
           BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
