@@ -1,5 +1,6 @@
 import type { Readable } from "node:stream";
 import { callAttribution } from "@babojubot/process/call-arming";
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 
 // 계약 시험(runtime-contract.ts)이 실행 시도가 띄운 것을 그 실행 시도에 귀속해 보고, 돌아온 뒤를 판정한다. 판정·활동 기록·수집과
 // 귀속을 계약 시험 밖의 작은 단위로 떼어 program-watch-support.test.ts가 결함 사례로 시험한다(#294 외부 리뷰 1회차 SPEC-2,
@@ -338,6 +339,26 @@ export function settleProblems(
       causes: notEnded.flatMap((launch) => causeOf(launch.state)),
     });
   return problems;
+}
+
+/**
+ * 실행 시도(또는 준비 확인) `owner`의 판정을 시험 자원 소유자 `resources`의 정리에 맡긴다. 그 실행 시도를 얻기 전에 부른다: 정리는
+ * 늦게 맡긴 것부터 놓으므로 판정은 그 실행 시도의 끝 확인 뒤, 폴더 지우기 앞에 돈다. 문제가 있으면 정리 실패로 남아 폴더를 남긴다.
+ * 본문이 판정 전에 실패해도 같은 판정이 돈다.
+ */
+export function judgeAtCleanup(
+  resources: Pick<ResourceOwner, "own">,
+  owner: Owner,
+  what: string
+) {
+  resources.own(async () => {
+    const problems = lateProblems(owner);
+    if (problems.length > 0)
+      throw new Error(
+        `${what}: ${problems.map(({ problem }) => problem).join("; ")}`,
+        { cause: problems.flatMap(({ causes }) => causes) }
+      );
+  }, what);
 }
 
 /** 돌아온 뒤에 생긴 일(활동, 띄운 것)을 문장과 원인으로 돌려준다. 시험이 끝날 때 본다. */

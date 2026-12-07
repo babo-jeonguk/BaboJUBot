@@ -27,7 +27,7 @@ import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 import { probeTimeoutMs } from "./providers/process.ts";
 import {
-  lateProblems,
+  judgeAtCleanup,
   newOwner,
   runAs,
   settleProblems,
@@ -389,10 +389,12 @@ export function describeRuntimeContract(
       const working = resources.signal();
       const markWorking = () => working.fire();
       tools.onRequest.add(markWorking);
-      // 늦은 활동 확인은 실행 시도보다 먼저 맡긴다: 정리가 그 실행 시도의 끝을 확인한 뒤에 돈다.
-      resources.own(async () => {
-        expect(lateProblems(owner)).toEqual([]);
-      }, "the check for activities after the run returned");
+      // 판정은 실행 시도보다 먼저 맡긴다: 정리가 그 실행 시도의 끝을 확인한 뒤, 폴더를 지우기 전에 돈다.
+      judgeAtCleanup(
+        resources,
+        owner,
+        "the check of the run after it returned"
+      );
       // 시험이 어디서 끝나든(단언 실패·시한 초과 포함) 정리가 첫 동기 단계에서 실행 시도를 취소한다. 붙잡은 활동은 그 앞에서 소유자의
       // 문이 연다.
       resources.atClose(() => controller.abort());
@@ -757,11 +759,13 @@ export function describeRuntimeContract(
         // 준비 확인도 자기 문맥에서 돌아, 띄운 확인 명령이 돌아올 때 모두 끝났는지 본다.
         const owner = newOwner(`${name} readiness check`);
         const controller = new AbortController();
-        // 늦은 활동 확인은 준비 확인보다 먼저 맡긴다(정리가 그 끝을 확인한 뒤에 돈다). 시한을 넘기거나 단언이 실패해도 정리가 첫
-        // 동기 단계에서 준비 확인을 취소하고, 그 끝을 본문의 상한과 같은 시한 안에서 확인한다.
-        resources.own(async () => {
-          expect(lateProblems(owner)).toEqual([]);
-        }, "the check for activities after the readiness check returned");
+        // 판정은 준비 확인보다 먼저 맡긴다(정리가 그 끝을 확인한 뒤, 폴더를 지우기 전에 돈다). 시한을 넘기거나 단언이 실패해도 정리가
+        // 첫 동기 단계에서 준비 확인을 취소하고, 그 끝을 본문의 상한과 같은 시한 안에서 확인한다.
+        judgeAtCleanup(
+          resources,
+          owner,
+          "the check of the readiness check after it returned"
+        );
         resources.atClose(() => controller.abort());
         const result = await ownedStep(
           resources,
