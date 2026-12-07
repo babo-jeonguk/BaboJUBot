@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 import { combine, expectedSpecs, judge } from "./check-e2e-report.mjs";
 import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 
+/** 시험이 띄우는 자식 명령(git, 검사 스크립트) 한 번의 상한. 셀 수 없는 몫이라 시험이 정한다. */
+const commandMs = 30_000;
+
 // Playwright JSON 보고서의 모양(파일별 suite → specs → tests, 시험마다 기대 상태·주석·결과 상태)을 줄여 만든다.
 /**
  * @typedef {{ file: string, title: string, status: string, expectedStatus: string,
@@ -332,6 +335,8 @@ test("prints the counts and fails the command for a rejected or unreadable repor
       const file = path.join(dir, "report.json");
       writeFileSync(file, data);
       return spawnSync(process.execPath, [script, ...args, file], {
+        timeout: commandMs,
+        killSignal: "SIGKILL",
         encoding: "utf8",
       });
     };
@@ -386,6 +391,8 @@ test("fails the command when one of several reports is unreadable or none is giv
     writeFileSync(bad, "not json");
     const run = (...args) =>
       spawnSync(process.execPath, [script, "--os", "windows", ...args], {
+        timeout: commandMs,
+        killSignal: "SIGKILL",
         encoding: "utf8",
       });
     const overlapped = run(good, good);

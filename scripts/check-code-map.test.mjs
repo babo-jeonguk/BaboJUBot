@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 import { findCodeMapProblems } from "./check-code-map.mjs";
 
+/** 시험이 띄우는 자식 명령(git, 검사 스크립트) 한 번의 상한. 셀 수 없는 몫이라 시험이 정한다. */
+const commandMs = 30_000;
+
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const area = "docs/agents/code-map/area.md";
 
@@ -983,12 +986,18 @@ test("the command checks Git's file list and fails with the problems", async () 
         "export function claimNextRun() {}\n",
       [area]: table(["실행 시작", "`planRunStart`·`claimNextRun`", ""]),
     });
-    execFileSync("git", ["init"], { cwd: fixture, stdio: "ignore" });
+    execFileSync("git", ["init"], {
+      timeout: commandMs,
+      killSignal: "SIGKILL",
+      cwd: fixture,
+      stdio: "ignore",
+    });
 
     const result = spawnSync(process.execPath, ["scripts/check-code-map.mjs"], {
+      killSignal: "SIGKILL",
       cwd: fixture,
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: commandMs,
     });
     assert.equal(result.status, 1);
     assert.match(

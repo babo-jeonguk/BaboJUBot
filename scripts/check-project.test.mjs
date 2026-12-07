@@ -6,6 +6,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 
+/** 시험이 띄우는 자식 명령(git, 검사 스크립트) 한 번의 상한. 셀 수 없는 몫이라 시험이 정한다. */
+const commandMs = 30_000;
+
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
@@ -18,18 +21,20 @@ function copyFromRepository(relative, destination) {
 
 function runChecker(fixture) {
   return execFileSync(process.execPath, ["scripts/check-project.mjs"], {
+    killSignal: "SIGKILL",
     cwd: fixture,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: commandMs,
     stdio: "pipe",
   });
 }
 
 function runCheckerFailure(fixture) {
   const result = spawnSync(process.execPath, ["scripts/check-project.mjs"], {
+    killSignal: "SIGKILL",
     cwd: fixture,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: commandMs,
     stdio: "pipe",
   });
   if (result.error) throw result.error;
@@ -81,8 +86,18 @@ test("check-project checks Git's file list without scanning ignored worktrees", 
       "[missing](./missing.md)\n\n이 폴더는 `.worktrees/other/`에 있다.\n"
     );
 
-    execFileSync("git", ["init"], { cwd: fixture, stdio: "ignore" });
-    execFileSync("git", ["add", "."], { cwd: fixture, stdio: "ignore" });
+    execFileSync("git", ["init"], {
+      timeout: commandMs,
+      killSignal: "SIGKILL",
+      cwd: fixture,
+      stdio: "ignore",
+    });
+    execFileSync("git", ["add", "."], {
+      timeout: commandMs,
+      killSignal: "SIGKILL",
+      cwd: fixture,
+      stdio: "ignore",
+    });
 
     assert.match(runChecker(fixture), /Checked local links/);
 
@@ -99,6 +114,8 @@ test("check-project checks Git's file list without scanning ignored worktrees", 
     // index에 든 문서를 깨진 링크로 바꾸면 unstaged 수정도 읽어 실패한다.
     fs.writeFileSync(path.join(fixture, "docs/tracked.md"), "# Tracked\n");
     execFileSync("git", ["add", "docs/tracked.md"], {
+      timeout: commandMs,
+      killSignal: "SIGKILL",
       cwd: fixture,
       stdio: "ignore",
     });
@@ -115,7 +132,12 @@ test("check-project checks Git's file list without scanning ignored worktrees", 
 test("check-project reads links by CommonMark: reference definitions count, code does not", async () => {
   await withOwner(async (owner) => {
     const fixture = await createFixture(owner);
-    execFileSync("git", ["init"], { cwd: fixture, stdio: "ignore" });
+    execFileSync("git", ["init"], {
+      timeout: commandMs,
+      killSignal: "SIGKILL",
+      cwd: fixture,
+      stdio: "ignore",
+    });
 
     // 코드 블록·코드 스팬 안 글은 링크가 아니다(CommonMark §4.5·§6.1).
     fs.writeFileSync(
@@ -143,7 +165,12 @@ test("check-project reads links by CommonMark: reference definitions count, code
 test("check-project fails on an HTML link it cannot read", async () => {
   await withOwner(async (owner) => {
     const fixture = await createFixture(owner);
-    execFileSync("git", ["init"], { cwd: fixture, stdio: "ignore" });
+    execFileSync("git", ["init"], {
+      timeout: commandMs,
+      killSignal: "SIGKILL",
+      cwd: fixture,
+      stdio: "ignore",
+    });
     fs.writeFileSync(
       path.join(fixture, "docs/html.md"),
       '<div>\n<a/href="./missing.md">예시</a>\n</div>\n'

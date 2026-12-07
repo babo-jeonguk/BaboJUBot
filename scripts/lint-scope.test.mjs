@@ -21,6 +21,9 @@ import { ESLint } from "eslint";
 import { parseDocument } from "yaml";
 import { codeFormats, isTestFile } from "./test-files.mjs";
 
+/** 시험이 띄우는 자식 명령(git, 검사 스크립트) 한 번의 상한. 셀 수 없는 몫이라 시험이 정한다. */
+const commandMs = 30_000;
+
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
@@ -449,7 +452,12 @@ test("the product and test type checks split files the way the test scope does",
     const tracked = execFileSync(
       "git",
       ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-      { cwd: repository, encoding: "utf8" }
+      {
+        timeout: commandMs,
+        killSignal: "SIGKILL",
+        cwd: repository,
+        encoding: "utf8",
+      }
     )
       .split("\0")
       .filter(Boolean);
@@ -591,6 +599,8 @@ test("format lists and format globs are built from codeFormats", () => {
   // codeFormats에서 이름 붙여 걸러 낸다. 시험 파일의 표본 이름·입력은 형식 목록이 아니어서 보지 않는다. agent 정의(.opencode)는
   // 머리말(YAML)의 권한 경로를 본다(코드 worker가 고치지 못하는 시험 파일).
   const files = execFileSync("git", ["ls-files", "-z"], {
+    timeout: commandMs,
+    killSignal: "SIGKILL",
     cwd: repository,
     encoding: "utf8",
   })
