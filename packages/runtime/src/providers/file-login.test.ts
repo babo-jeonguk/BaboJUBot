@@ -15,12 +15,17 @@ import {
   orIfMissing,
 } from "@babojubot/contracts";
 import { fileLinks } from "@babojubot/process/test-support";
-import { awaitedLater, folderMakeMs } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  folderMakeMs,
+  type Acquiring,
+} from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileLogin, type FileLoginShape } from "./file-login.ts";
 import { readRegularFile } from "./regular-file.ts";
 import { attemptFolder } from "./attempt-folder.ts";
+import { waitMs } from "./test-support.ts";
 
 /** 시험 폴더를 실행 시도 폴더로 감싼다. 로그인 파일은 그 폴더의 자격 증명 사본으로 기록된다(정리는 시험 폴더가 맡는다). */
 const attemptAt = (folder: string) =>
@@ -294,7 +299,9 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       folderMakeMs,
       "the attempt folder was not made"
     );
-    const secondAttempt: { done?: Promise<unknown> } = {};
+    const secondAttempt: {
+      done?: Acquiring<Awaited<ReturnType<typeof attemptLogin>>>;
+    } = {};
     let checkedWhilePlacing = false;
     let turnsWhileHeld: string[] = [];
     const opened: string[] = [];
@@ -318,16 +325,15 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
             opened,
           };
         });
-        // 둘째 시도는 정리에 등록한 뒤 시작한다: 시험이 그 끝을 기다리기 전에 실패해도 정리가 그 시도가 돌아온 것을 확인한 뒤에만
-        // 폴더를 지운다.
+        // 둘째 시도는 그 일 자체를 정리에 등록한 뒤 시작한다: 시험이 그 끝을 기다리기 전에 실패해도 정리가 그 시도가 끝난 것을
+        // 확인한 뒤에만 폴더를 지운다. 본문은 첫 시도가 끝난 뒤에 그 결과를 받는다.
         secondAttempt.done = awaitedLater(
           folders.acquire(
-            () => ({ done: attemptLogin(attemptAt(second), "grant-two") }),
-            async (started) => {
-              await Promise.allSettled([started.done]);
-            },
-            "the second login attempt"
-          ).done
+            () => attemptLogin(attemptAt(second), "grant-two"),
+            "ends by itself",
+            "the second login attempt",
+            { startMs: waitMs }
+          )
         );
         await secondArrived;
         turnsWhileHeld = [...turn.requested];
@@ -336,7 +342,13 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     };
 
     const placed = await attemptLogin(attemptAt(first), "grant-one");
-    const other = (await secondAttempt.done) as typeof placed;
+    if (!secondAttempt.done)
+      throw new Error("the second login attempt was not started");
+    const other = await folders.within(
+      secondAttempt.done,
+      waitMs,
+      "the second login attempt did not end"
+    );
     expect(checkedWhilePlacing).toBe(false);
     // 첫 쓰기를 붙잡은 동안 둘째 시도가 그 자리의 차례를 청해 기다렸다(붙잡기가 실제로 그 사이를 만들었다).
     expect(turnsWhileHeld).toEqual([place]);

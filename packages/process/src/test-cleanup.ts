@@ -35,6 +35,8 @@ export {
   type ResourceOwner,
   type ResourceOwnerOptions,
 } from "./resource-owner-support.ts";
+/** 소유자가 얻은 획득의 형. 획득을 돌려주는 시험 도움(프로바이더 연결 맡기기 등)이 그 형을 그대로 적는다. */
+export type { Acquiring } from "./acquire-types.ts";
 
 /** 정리 단계. 동기로 던지든 거절하든 실패로 모은다. 모두 시도하기는 `attemptAll`(`@babojubot/contracts`)이 한다. */
 export type CleanupStep = () => unknown;

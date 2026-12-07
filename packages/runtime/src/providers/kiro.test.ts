@@ -1,3 +1,4 @@
+import type { Acquiring } from "@babojubot/process/test-cleanup";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
@@ -13,13 +14,19 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
-import { request } from "./test-support.ts";
+import { request, waitMs } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // `kiro-cli acp` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
 const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
+/**
+ * 모델 목록 조회의 기대한 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받지 않은 거절은 정리가 원인과 함께 알린다). 조회는
+ * 가짜 프로그램 하나의 시작부터 끝까지라 보고하는 기다림 하나의 상한(`waitMs`)으로 기다린다.
+ */
+const modelRefusal = (listing: Acquiring<unknown>) =>
+  folders.rejection(listing, waitMs, "the model list was not refused");
 const createKiroProvider = providers.owning(unownedKiroProvider);
 
 const prompt = {
@@ -325,9 +332,9 @@ describe("Kiro readiness and models", () => {
       id: "kiro-empty",
       command: [process.execPath, program, "empty-models"],
     });
-    await expect(emptyModels.listModels?.(signal)).rejects.toThrow(
-      "Kiro returned no models"
-    );
+    expect(await modelRefusal(emptyModels.listModels!(signal))).toMatchObject({
+      message: expect.stringContaining("Kiro returned no models"),
+    });
     const missing = createKiroProvider({
       dataDir: root,
       id: "kiro-missing",

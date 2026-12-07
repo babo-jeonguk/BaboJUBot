@@ -42,6 +42,8 @@ const canLink = fileLinks();
 const folders = testFolders();
 /** FIFO 하나를 만드는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
 const fifoMakeMs = folderMakeMs;
+/** 로컬 파일 하나를 읽는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
+const fileReadMs = folderMakeMs;
 // 쓰기 결함 끄기는 시험마다 맨 먼저 맡겨 맨 나중에 돈다(그 결함을 겪는 것을 놓은 뒤). 바꿔치기 무장의 끝은 같은 소유자가 정리의 첫
 // 동기 단계에서 정한다(`armSwap(folders, …)`).
 beforeEach(() => {
@@ -200,24 +202,29 @@ describe("reading a file only if it is a regular file", () => {
       );
       const fifo = path.join(root, "login.json");
       execFileSync("mkfifo", [fifo], { timeout: fifoMakeMs });
-      // 읽기는 정리에 등록한 뒤 시작한다. 정리는 열기가 멈춰 있으면 쓰는 쪽으로 한 번 열어 풀어 주고(읽는 쪽이 없으면, 이미 끝났으면
-      // ENXIO), 그 읽기가 돌아오기를 확인한 뒤에만 폴더를 지운다.
-      const { reading } = folders.acquire(
-        () => ({ reading: readRegularFile(fifo) }),
-        async (started) => {
-          try {
-            closeSync(
-              openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
-            );
-          } catch (error) {
-            if (!hasErrorCode("ENXIO")(error)) throw error;
-          }
-          await Promise.allSettled([started.reading]);
-        },
-        "the regular file read"
+      // 읽기는 그 일 자체를 정리에 등록한 뒤 시작한다. 열기가 멈춰 있으면 정리의 첫 단계가 쓰는 쪽으로 한 번 열어 풀어 주고(읽는
+      // 쪽이 없으면, 이미 끝났으면 ENXIO), 그 읽기가 끝나기를 확인한 뒤에만 폴더를 지운다.
+      folders.atClose(() => {
+        try {
+          closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
+        } catch (error) {
+          if (!hasErrorCode("ENXIO")(error)) throw error;
+        }
+      });
+      const reading = folders.acquire(
+        () => readRegularFile(fifo),
+        "ends by itself",
+        "the regular file read",
+        { startMs: fileReadMs }
       );
-      expect(await reading).toBeUndefined();
+      expect(
+        await folders.within(
+          reading,
+          fileReadMs,
+          "the regular file read did not end"
+        )
+      ).toBeUndefined();
     },
-    runnerMs([folderMakeMs, fifoMakeMs])
+    runnerMs([folderMakeMs, fifoMakeMs, fileReadMs])
   );
 });

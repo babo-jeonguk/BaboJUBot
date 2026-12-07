@@ -6,7 +6,7 @@ import { drivenTestFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
 import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
 import { fakeDeclarations } from "../testing.ts";
-import { request } from "./test-support.ts";
+import { request, waitMs } from "./test-support.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. 정리를 시험이 직접 부르는 소유자(`drivenTestFolders`)에 프로바이더 입구를 붙인다.
@@ -99,7 +99,7 @@ it("keeps the folder and fails by name when a provider run does not end after th
     (held.run = provider.adapter.execute(request(), runOptions()))
   );
   await expect(test.cleanup()).rejects.toThrow(
-    "provider run did not stop within 50 ms"
+    "the acquisition of provider run did not end within 50 ms"
   );
   expect(existsSync(root)).toBe(true);
   // 남긴 폴더 안에서 실행이 늦게 끝난다.
@@ -113,10 +113,27 @@ it("keeps the folder and fails by name when a provider run does not end after th
 it("reports a provider call's rejection the test did not receive", async () => {
   const test = folders();
   const refused = new Error("the provider call failed");
-  awaitedLater(
+  const call = awaitedLater(
     test.ownCall(new AbortController().signal, () => Promise.reject(refused))
   );
-  await expect(test.cleanup()).rejects.toThrow(refused.message);
+  // 정리는 그 호출의 실패를 원인으로 품은 획득 실패로 알린다.
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "provider run failed",
+    cause: refused,
+  }); // 정리가 알린 뒤에 기다린 거절은 받은 것으로 치지 않는다(이미 알렸다).
+  await expect(call).rejects.toBe(refused);
+});
+
+it("does not report a provider call's rejection the test received", async () => {
+  const test = folders();
+  const refused = new Error("the provider call failed");
+  const call = test.ownCall(new AbortController().signal, () =>
+    Promise.reject(refused)
+  );
+  expect(
+    await test.rejection(call, waitMs, "the provider call was not refused")
+  ).toBe(refused);
+  await test.cleanup();
 });
 
 // 소유자는 제품 호출을 등록한 뒤에 시작한다. 정리가 시작돼 닫힌 소유자는 호출을 시작하지 않고 던진다(시작된 호출이 추적 밖에 남지 않는다).
@@ -166,7 +183,7 @@ it("owns a provider once even when it is handed to cleanup twice", async () => {
   const failure = await test.cleanup().catch((error: unknown) => error);
   expect(failure).not.toBeInstanceOf(AggregateError);
   expect(failure).toMatchObject({
-    message: "provider run did not stop within 50 ms",
+    message: "the acquisition of provider run did not end within 50 ms",
   });
   made.letGo();
   await expect(run).resolves.toMatchObject({ stopReason: "cancelled" });

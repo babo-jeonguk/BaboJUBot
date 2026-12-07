@@ -4061,11 +4061,16 @@ describe("the Docker engine check", () => {
     ],
   ])("refuses %s", async (_case, files, refusal, answeredBy) => {
     const { environment, calls } = await engine(files);
-    await expect(
-      folders.ownCall(AbortSignal.timeout(10_000), (signal) =>
-        environment.checkDaemon(signal)
+    // 기대한 거절은 소유자의 `rejection`으로 받는다(받지 않은 거절은 정리가 원인과 함께 알린다).
+    expect(
+      await folders.rejection(
+        folders.ownCall(AbortSignal.timeout(waitMs), (signal) =>
+          environment.checkDaemon(signal)
+        ),
+        waitMs,
+        "the engine check was not refused"
       )
-    ).rejects.toThrow(new Error(refusal));
+    ).toMatchObject({ message: refusal });
     // 거절은 그 시험 폴더의 파일로 답한 가짜 docker 호출 바로 뒤에 났다(그 뒤로 묻지 않았다).
     expect((await calls()).at(-1)?.slice(0, answeredBy.length)).toEqual(
       answeredBy
@@ -4074,10 +4079,14 @@ describe("the Docker engine check", () => {
 
   it("refuses a daemon on another computer, whose folders this computer cannot check", async () => {
     vi.stubEnv("DOCKER_HOST", "tcp://10.0.0.9:2375");
-    await expect(
-      folders.ownCall(AbortSignal.timeout(10_000), async (signal) =>
-        (await engine()).environment.checkDaemon(signal)
+    expect(
+      await folders.rejection(
+        folders.ownCall(AbortSignal.timeout(waitMs), async (signal) =>
+          (await engine()).environment.checkDaemon(signal)
+        ),
+        waitMs,
+        "the engine check was not refused"
       )
-    ).rejects.toThrow(/not on this computer/);
+    ).toMatchObject({ message: expect.stringMatching(/not on this computer/) });
   });
 });

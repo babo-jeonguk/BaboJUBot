@@ -1,3 +1,4 @@
+import type { Acquiring } from "@babojubot/process/test-cleanup";
 import {
   lstat,
   mkdir,
@@ -18,7 +19,7 @@ import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
-import { attachedRelayHub, request } from "./test-support.ts";
+import { attachedRelayHub, request, waitMs } from "./test-support.ts";
 import { insideFolder, realPlace } from "@babojubot/process/test-support";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { callArming } from "@babojubot/process/call-arming";
@@ -118,6 +119,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
  * 못해도 정상으로 돌아온다). 끝의 확인은 #286 3b-3에서 더한다.
  */
 const folders = testFolders();
+/**
+ * 실행의 기대한 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받지 않은 거절은 정리가 원인과 함께 알린다). 거절은 실행을
+ * 시작하기 전의 확인에서 나므로 보고하는 기다림 하나의 상한(`waitMs`)으로 기다린다.
+ */
+const runRefusal = (running: Acquiring<unknown>) =>
+  folders.rejection(running, waitMs, "the run was not refused");
 // 대역 칸 되돌리기는 시험마다 맨 먼저 맡겨 맨 나중에 놓는다(실행이 돌아온 뒤). gate는 정리의 첫 동기 단계에서 끈다(붙잡힌 작업 풀기와
 // 함께, 실행을 멈추기 전).
 beforeEach(() => {
@@ -267,7 +274,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
   });
   // 시험이 시작하는 실행은 정리에 등록한 뒤 시작한다(`ownProvider`): 정리가 멈춤 신호를 보내고 돌아오기를 기다린다. 만든 연결을 바꾸지
   // 않고, 감싼 새 연결을 시험에 넘긴다.
-  const provider: ProviderConnection = folders.ownProvider(created);
+  const provider = folders.ownProvider(created);
   const relay = provider.credentialRelay as CredentialRelay;
   // 발급을 바꾸지 않고 기록만 하는 관찰 spy.
   const granted = vi.spyOn(relay, "grant");
@@ -662,7 +669,9 @@ describe.each(connections)("$name", (connection) => {
     input.identity.organizationId = "../escape";
     const running = env.provider.adapter.execute(input, control());
     if (connection.invalidOrganization === "throws")
-      await expect(running).rejects.toThrow("organization id must be a UUID");
+      expect(await runRefusal(running)).toMatchObject({
+        message: expect.stringContaining("organization id must be a UUID"),
+      });
     else expect((await running).stopReason).toBe("failed");
     expect(spawned).toEqual([]);
     expect((await lstat(older)).isFile()).toBe(true);

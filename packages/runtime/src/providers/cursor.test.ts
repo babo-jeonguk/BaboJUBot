@@ -6,6 +6,7 @@ import {
   acquireListener,
   awaitedLater,
   folderMakeMs,
+  type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { createCursorProvider as unownedCursorProvider } from "./cursor.ts";
@@ -18,7 +19,7 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
-import { request, runnerMs } from "./test-support.ts";
+import { request, runnerMs, waitMs } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // `probeAcpModels`의 정리 실패(`done.ended === false`) 경로를 결정적으로 검증하기 위해 `launchTree` 경계 대역을 건다.
@@ -31,6 +32,21 @@ const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
 const createCursorProvider = providers.owning(unownedCursorProvider);
+/**
+ * 모델 목록 조회의 기대한 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받지 않은 거절은 정리가 원인과 함께 알린다). 조회는
+ * 가짜 ACP 프로그램 하나의 시작부터 끝까지라 보고하는 기다림 하나의 상한(`waitMs`)으로 기다린다.
+ */
+/**
+ * 가짜 ACP 프로그램으로 모델 목록을 묻는 회차 `passes`번의 러너 시한: 회차마다 폴더 만들기(`folderMakeMs`)·조회의 거절 기다림
+ * (`waitMs`)·보고하지 않는 실행 하나(`runnerMs`의 `runs`).
+ */
+const probePassesMs = (passes: number) =>
+  runnerMs(
+    Array.from({ length: passes }, () => [folderMakeMs, waitMs]).flat(),
+    passes
+  );
+const refusal = (listing: Acquiring<unknown>) =>
+  folders.rejection(listing, waitMs, "the model list was not refused");
 
 const prompt = {
   input: { method: "session/prompt", params: { sessionId: "saved" } },
@@ -694,319 +710,320 @@ describe("Cursor ACP model discovery", () => {
     ]);
   });
 
-  it(
-    "rejects malformed fallback configOptions (entries, ids, duplicates, options), malformed updates, and malformed availableModels",
-    async () => {
-      const payloads = [
-        [
-          "flat-bad",
+  /** 모델 목록 대신 쓰는 세션 답(`configOptions`·갱신·`availableModels`)이 잘못된 회차들. */
+  const fallbackPayloads = [
+    [
+      "flat-bad",
+      {
+        sessionId: "probe-flat",
+        configOptions: [
           {
-            sessionId: "probe-flat",
-            configOptions: [
-              {
-                id: "model",
-                category: "model",
-                type: "select",
-                options: [
-                  { value: "default", name: "Auto" },
-                  { value: "", name: "Broken" },
-                ],
-              },
+            id: "model",
+            category: "model",
+            type: "select",
+            options: [
+              { value: "default", name: "Auto" },
+              { value: "", name: "Broken" },
             ],
-            models: {
-              availableModels: [{ modelId: "default", name: "Auto" }],
-            },
           },
-          undefined,
         ],
-        [
-          "group-bad",
+        models: {
+          availableModels: [{ modelId: "default", name: "Auto" }],
+        },
+      },
+      undefined,
+    ],
+    [
+      "group-bad",
+      {
+        sessionId: "probe-group",
+        configOptions: [
           {
-            sessionId: "probe-group",
-            configOptions: [
+            id: "model",
+            category: "model",
+            type: "select",
+            // 이름 없는 선택지 하나 말고는 정상인 묶음 목록이다(PR #306 6회차 STD-1).
+            options: [
               {
-                id: "model",
-                category: "model",
-                type: "select",
-                // 이름 없는 선택지 하나 말고는 정상인 묶음 목록이다(PR #306 6회차 STD-1).
-                options: [
-                  {
-                    group: "featured",
-                    name: "Featured",
-                    options: [{ value: "composer-2.5" }],
-                  },
-                ],
+                group: "featured",
+                name: "Featured",
+                options: [{ value: "composer-2.5" }],
               },
             ],
           },
-          undefined,
         ],
-        [
-          "config-bad-type",
+      },
+      undefined,
+    ],
+    [
+      "config-bad-type",
+      {
+        sessionId: "probe-cfg-bad",
+        configOptions: "not-an-array",
+        models: {
+          availableModels: [{ modelId: "default", name: "Auto" }],
+        },
+      },
+      undefined,
+    ],
+    [
+      "model-entry-numeric-id",
+      {
+        sessionId: "probe-num-id",
+        configOptions: [
           {
-            sessionId: "probe-cfg-bad",
-            configOptions: "not-an-array",
-            models: {
-              availableModels: [{ modelId: "default", name: "Auto" }],
-            },
+            category: "model",
+            type: "select",
+            id: 123,
+            options: [{ value: "default", name: "Auto" }],
           },
-          undefined,
         ],
-        [
-          "model-entry-numeric-id",
+        models: {
+          availableModels: [{ modelId: "old-model", name: "Old model" }],
+        },
+      },
+      undefined,
+    ],
+    [
+      "model-entry-missing-id",
+      {
+        sessionId: "probe-missing-id",
+        configOptions: [
           {
-            sessionId: "probe-num-id",
-            configOptions: [
-              {
-                category: "model",
-                type: "select",
-                id: 123,
-                options: [{ value: "default", name: "Auto" }],
-              },
-            ],
-            models: {
-              availableModels: [{ modelId: "old-model", name: "Old model" }],
-            },
+            category: "model",
+            type: "select",
+            options: [{ value: "default", name: "Auto" }],
           },
-          undefined,
         ],
-        [
-          "model-entry-missing-id",
+        models: {
+          availableModels: [{ modelId: "old-model", name: "Old model" }],
+        },
+      },
+      undefined,
+    ],
+    [
+      "duplicate-model-entries",
+      {
+        sessionId: "probe-dup-model",
+        configOptions: [
           {
-            sessionId: "probe-missing-id",
-            configOptions: [
-              {
-                category: "model",
-                type: "select",
-                options: [{ value: "default", name: "Auto" }],
-              },
-            ],
-            models: {
-              availableModels: [{ modelId: "old-model", name: "Old model" }],
-            },
+            category: "model",
+            type: "select",
+            id: "model-a",
+            options: [{ value: "default", name: "Auto" }],
           },
-          undefined,
-        ],
-        [
-          "duplicate-model-entries",
           {
-            sessionId: "probe-dup-model",
-            configOptions: [
+            category: "model",
+            type: "select",
+            id: "model-b",
+            options: [{ value: "composer-2.5", name: "Composer 2.5" }],
+          },
+        ],
+      },
+      undefined,
+    ],
+    [
+      "non-object-config-entry",
+      {
+        sessionId: "probe-non-obj",
+        configOptions: ["unexpected-entry"],
+        models: {
+          availableModels: [{ modelId: "old-model", name: "Old model" }],
+        },
+      },
+      undefined,
+    ],
+    // 식별자 없는 항목이 섞이면 모델 항목이 없다고 믿을 수 없다(PR #306 3회차 SPEC-2). `id` 말고는 정상인 항목이다(6회차 STD-1).
+    [
+      "config-entry-without-id",
+      {
+        sessionId: "probe-no-id",
+        configOptions: [{ category: "thought_level", type: "select" }],
+        models: {
+          availableModels: [{ modelId: "old-model", name: "Old model" }],
+        },
+      },
+      undefined,
+    ],
+    [
+      "choice-with-nested-options",
+      {
+        sessionId: "probe-choice-group",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            options: [{ value: "default", name: "Auto", options: [] }],
+          },
+        ],
+      },
+      undefined,
+    ],
+    [
+      "group-with-value",
+      {
+        sessionId: "probe-group-value",
+        configOptions: [
+          {
+            id: "model",
+            category: "model",
+            type: "select",
+            options: [
               {
-                category: "model",
-                type: "select",
-                id: "model-a",
-                options: [{ value: "default", name: "Auto" }],
-              },
-              {
-                category: "model",
-                type: "select",
-                id: "model-b",
+                group: "Featured",
+                name: "Featured",
+                value: "featured",
                 options: [{ value: "composer-2.5", name: "Composer 2.5" }],
               },
             ],
           },
-          undefined,
         ],
-        [
-          "non-object-config-entry",
+      },
+      undefined,
+    ],
+    [
+      "config-choice-too-long",
+      {
+        sessionId: "probe-config-long",
+        configOptions: [
           {
-            sessionId: "probe-non-obj",
-            configOptions: ["unexpected-entry"],
-            models: {
-              availableModels: [{ modelId: "old-model", name: "Old model" }],
-            },
+            id: "model",
+            category: "model",
+            type: "select",
+            options: [{ value: "m".repeat(201), name: "Too long" }],
           },
-          undefined,
         ],
-        // 식별자 없는 항목이 섞이면 모델 항목이 없다고 믿을 수 없다(PR #306 3회차 SPEC-2). `id` 말고는 정상인 항목이다(6회차 STD-1).
-        [
-          "config-entry-without-id",
+      },
+      undefined,
+    ],
+    [
+      "available-too-long",
+      {
+        sessionId: "probe-available-long",
+        models: {
+          availableModels: [{ modelId: "m".repeat(201), name: "Too long" }],
+        },
+      },
+      undefined,
+    ],
+    [
+      "update-entry-without-id",
+      {
+        sessionId: "probe-update-no-id",
+        models: {
+          availableModels: [{ modelId: "old-model", name: "Old model" }],
+        },
+      },
+      {
+        sessionId: "probe-update-no-id",
+        update: {
+          sessionUpdate: "config_option_update",
+          configOptions: [{ category: "thought_level", type: "select" }],
+        },
+      },
+    ],
+    // 모델 항목을 가르는 필드가 깨진 항목, 고르기가 아닌 모델 항목, 선택지와 묶음을 섞은 목록(PR #306 4회차).
+    [
+      "non-model-entry-bad-category",
+      {
+        sessionId: "probe-bad-category",
+        configOptions: [{ id: "mode", category: 5, type: "select" }],
+        models: {
+          availableModels: [{ modelId: "old-model", name: "Old model" }],
+        },
+      },
+      undefined,
+    ],
+    [
+      "non-model-entry-without-type",
+      {
+        sessionId: "probe-no-type",
+        configOptions: [{ id: "mode", category: "mode" }],
+        models: {
+          availableModels: [{ modelId: "old-model", name: "Old model" }],
+        },
+      },
+      undefined,
+    ],
+    [
+      "model-entry-not-select",
+      {
+        sessionId: "probe-boolean-model",
+        configOptions: [
           {
-            sessionId: "probe-no-id",
-            configOptions: [{ category: "thought_level", type: "select" }],
-            models: {
-              availableModels: [{ modelId: "old-model", name: "Old model" }],
-            },
+            id: "model",
+            category: "model",
+            type: "boolean",
+            options: [{ value: "default", name: "Auto" }],
           },
-          undefined,
         ],
-        [
-          "choice-with-nested-options",
+      },
+      undefined,
+    ],
+    [
+      "choices-and-groups-mixed",
+      {
+        sessionId: "probe-mixed",
+        configOptions: [
           {
-            sessionId: "probe-choice-group",
-            configOptions: [
+            id: "model",
+            category: "model",
+            type: "select",
+            options: [
+              { value: "default", name: "Auto" },
               {
-                id: "model",
-                category: "model",
-                type: "select",
-                options: [{ value: "default", name: "Auto", options: [] }],
+                group: "Featured",
+                name: "Featured",
+                options: [{ value: "composer-2.5", name: "Composer 2.5" }],
               },
             ],
           },
-          undefined,
         ],
-        [
-          "group-with-value",
+      },
+      undefined,
+    ],
+    [
+      "available-bad",
+      {
+        sessionId: "probe-avail-bad",
+        configOptions: [],
+        models: {
+          availableModels: [
+            { modelId: "default", name: "Auto" },
+            { modelId: 123, name: "Broken" },
+          ],
+        },
+      },
+      undefined,
+    ],
+    [
+      "invalid-update-overrides-session-new",
+      {
+        sessionId: "probe-bad-update",
+        configOptions: [
           {
-            sessionId: "probe-group-value",
-            configOptions: [
-              {
-                id: "model",
-                category: "model",
-                type: "select",
-                options: [
-                  {
-                    group: "Featured",
-                    name: "Featured",
-                    value: "featured",
-                    options: [{ value: "composer-2.5", name: "Composer 2.5" }],
-                  },
-                ],
-              },
-            ],
-          },
-          undefined,
-        ],
-        [
-          "config-choice-too-long",
-          {
-            sessionId: "probe-config-long",
-            configOptions: [
-              {
-                id: "model",
-                category: "model",
-                type: "select",
-                options: [{ value: "m".repeat(201), name: "Too long" }],
-              },
-            ],
-          },
-          undefined,
-        ],
-        [
-          "available-too-long",
-          {
-            sessionId: "probe-available-long",
-            models: {
-              availableModels: [{ modelId: "m".repeat(201), name: "Too long" }],
-            },
-          },
-          undefined,
-        ],
-        [
-          "update-entry-without-id",
-          {
-            sessionId: "probe-update-no-id",
-            models: {
-              availableModels: [{ modelId: "old-model", name: "Old model" }],
-            },
-          },
-          {
-            sessionId: "probe-update-no-id",
-            update: {
-              sessionUpdate: "config_option_update",
-              configOptions: [{ category: "thought_level", type: "select" }],
-            },
+            id: "model",
+            category: "model",
+            type: "select",
+            options: [{ value: "default", name: "Auto" }],
           },
         ],
-        // 모델 항목을 가르는 필드가 깨진 항목, 고르기가 아닌 모델 항목, 선택지와 묶음을 섞은 목록(PR #306 4회차).
-        [
-          "non-model-entry-bad-category",
-          {
-            sessionId: "probe-bad-category",
-            configOptions: [{ id: "mode", category: 5, type: "select" }],
-            models: {
-              availableModels: [{ modelId: "old-model", name: "Old model" }],
-            },
-          },
-          undefined,
-        ],
-        [
-          "non-model-entry-without-type",
-          {
-            sessionId: "probe-no-type",
-            configOptions: [{ id: "mode", category: "mode" }],
-            models: {
-              availableModels: [{ modelId: "old-model", name: "Old model" }],
-            },
-          },
-          undefined,
-        ],
-        [
-          "model-entry-not-select",
-          {
-            sessionId: "probe-boolean-model",
-            configOptions: [
-              {
-                id: "model",
-                category: "model",
-                type: "boolean",
-                options: [{ value: "default", name: "Auto" }],
-              },
-            ],
-          },
-          undefined,
-        ],
-        [
-          "choices-and-groups-mixed",
-          {
-            sessionId: "probe-mixed",
-            configOptions: [
-              {
-                id: "model",
-                category: "model",
-                type: "select",
-                options: [
-                  { value: "default", name: "Auto" },
-                  {
-                    group: "Featured",
-                    name: "Featured",
-                    options: [{ value: "composer-2.5", name: "Composer 2.5" }],
-                  },
-                ],
-              },
-            ],
-          },
-          undefined,
-        ],
-        [
-          "available-bad",
-          {
-            sessionId: "probe-avail-bad",
-            configOptions: [],
-            models: {
-              availableModels: [
-                { modelId: "default", name: "Auto" },
-                { modelId: 123, name: "Broken" },
-              ],
-            },
-          },
-          undefined,
-        ],
-        [
-          "invalid-update-overrides-session-new",
-          {
-            sessionId: "probe-bad-update",
-            configOptions: [
-              {
-                id: "model",
-                category: "model",
-                type: "select",
-                options: [{ value: "default", name: "Auto" }],
-              },
-            ],
-          },
-          {
-            sessionId: "probe-bad-update",
-            update: {
-              sessionUpdate: "config_option_update",
-              configOptions: "not-an-array",
-            },
-          },
-        ],
-      ] as const;
+      },
+      {
+        sessionId: "probe-bad-update",
+        update: {
+          sessionUpdate: "config_option_update",
+          configOptions: "not-an-array",
+        },
+      },
+    ],
+  ] as const;
 
-      for (const [label, sessionResult, updateFrame] of payloads) {
+  it(
+    "rejects malformed fallback configOptions (entries, ids, duplicates, options), malformed updates, and malformed availableModels",
+    async () => {
+      for (const [label, sessionResult, updateFrame] of fallbackPayloads) {
         const root = await folders.within(
           folders.make(`cursor-fallback-${label}-`),
           folderMakeMs,
@@ -1026,32 +1043,16 @@ describe("Cursor ACP model discovery", () => {
           command: [process.execPath, script],
         }).listModels;
         if (!listModels) throw new Error("listModels missing");
-        await expect(listModels(new AbortController().signal)).rejects.toThrow(
-          /^ACP session model list returned an unexpected shape$/
-        );
+        expect(
+          await refusal(listModels(new AbortController().signal))
+        ).toMatchObject({
+          message: expect.stringMatching(
+            /^ACP session model list returned an unexpected shape$/
+          ),
+        });
       }
     },
-    runnerMs([
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-    ])
+    probePassesMs(fallbackPayloads.length)
   );
 
   it("fails closed without fallback on non--32601 RPC errors and redacts raw peer error messages", async () => {
@@ -1074,48 +1075,55 @@ describe("Cursor ACP model discovery", () => {
       command: [process.execPath, script],
     }).listModels;
     if (!listModels) throw new Error("listModels missing");
-    await expect(listModels(new AbortController().signal)).rejects.toThrow(
-      /^Cursor model probe rejected \(code -32000\)$/
-    );
+    expect(
+      await refusal(listModels(new AbortController().signal))
+    ).toMatchObject({
+      message: expect.stringMatching(
+        /^Cursor model probe rejected \(code -32000\)$/
+      ),
+    });
   });
+
+  /** 모델 목록 답(`cursor/list_available_models`)이 잘못된 회차들. */
+  const malformedCatalogs = [
+    // 빈 ID 말고는 정상인 모델이다. 다른 필수 값이 빠지면 빈 ID 검증 없이도 거절된다(PR #306 5회차 STD-2).
+    [
+      "empty-id",
+      { models: [{ value: "", name: "Broken", configOptions: [] }] },
+    ],
+    // 계약(`modelIdSchema`)의 200자를 넘는 ID와 선택지·묶음이 섞인 항목(PR #306 3회차 SPEC-2).
+    [
+      "too-long",
+      {
+        models: [
+          { value: "m".repeat(201), name: "Too long", configOptions: [] },
+        ],
+      },
+    ],
+    // Cursor 확장 목록의 모델은 그 모델의 설정 목록을 함께 낸다(PR #306 4회차 SPEC-2).
+    [
+      "without-config-options",
+      { models: [{ value: "default", name: "Auto" }] },
+    ],
+    [
+      "choice-with-options",
+      {
+        models: [
+          {
+            value: "default",
+            name: "Auto",
+            options: [],
+            configOptions: [],
+          },
+        ],
+      },
+    ],
+  ] as const;
 
   it(
     "rejects malformed or empty catalog responses and cancels unexpected permission requests during probe",
     async () => {
-      for (const [label, catalog] of [
-        // 빈 ID 말고는 정상인 모델이다. 다른 필수 값이 빠지면 빈 ID 검증 없이도 거절된다(PR #306 5회차 STD-2).
-        [
-          "empty-id",
-          { models: [{ value: "", name: "Broken", configOptions: [] }] },
-        ],
-        // 계약(`modelIdSchema`)의 200자를 넘는 ID와 선택지·묶음이 섞인 항목(PR #306 3회차 SPEC-2).
-        [
-          "too-long",
-          {
-            models: [
-              { value: "m".repeat(201), name: "Too long", configOptions: [] },
-            ],
-          },
-        ],
-        // Cursor 확장 목록의 모델은 그 모델의 설정 목록을 함께 낸다(PR #306 4회차 SPEC-2).
-        [
-          "without-config-options",
-          { models: [{ value: "default", name: "Auto" }] },
-        ],
-        [
-          "choice-with-options",
-          {
-            models: [
-              {
-                value: "default",
-                name: "Auto",
-                options: [],
-                configOptions: [],
-              },
-            ],
-          },
-        ],
-      ] as const) {
+      for (const [label, catalog] of malformedCatalogs) {
         const root = await folders.within(
           folders.make(`cursor-models-fail-${label}-`),
           folderMakeMs,
@@ -1129,13 +1137,19 @@ describe("Cursor ACP model discovery", () => {
             `  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: ${JSON.stringify(catalog)} });`,
           ].join("\n"),
         });
-        await expect(
-          createCursorProvider({
-            dataDir: root,
-            id: `cursor-malformed-${label}`,
-            command: [process.execPath, malformed.script],
-          }).listModels?.(new AbortController().signal)
-        ).rejects.toThrow(/^ACP model catalog returned an unexpected shape$/);
+        expect(
+          await refusal(
+            createCursorProvider({
+              dataDir: root,
+              id: `cursor-malformed-${label}`,
+              command: [process.execPath, malformed.script],
+            }).listModels!(new AbortController().signal)
+          )
+        ).toMatchObject({
+          message: expect.stringMatching(
+            /^ACP model catalog returned an unexpected shape$/
+          ),
+        });
       }
 
       const emptyRoot = await folders.within(
@@ -1156,13 +1170,17 @@ describe("Cursor ACP model discovery", () => {
           "  }",
         ].join("\n"),
       });
-      await expect(
-        createCursorProvider({
-          dataDir: emptyRoot,
-          id: "cursor-empty",
-          command: [process.execPath, empty.script],
-        }).listModels?.(new AbortController().signal)
-      ).rejects.toThrow(/^Cursor returned no models$/);
+      expect(
+        await refusal(
+          createCursorProvider({
+            dataDir: emptyRoot,
+            id: "cursor-empty",
+            command: [process.execPath, empty.script],
+          }).listModels!(new AbortController().signal)
+        )
+      ).toMatchObject({
+        message: expect.stringMatching(/^Cursor returned no models$/),
+      });
       const emptyFrames = await readRecordedFrames(empty.logFile);
       // 권한 요청에는 취소 하나만 답한다. 같은 요청 번호로 `selected`가 함께 가면 실패한다(PR #306 3회차 STD-8).
       expect(emptyFrames.filter((frame) => frame.id === 99)).toEqual([
@@ -1173,77 +1191,78 @@ describe("Cursor ACP model discovery", () => {
         },
       ]);
     },
-    runnerMs([
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-    ])
+    // 잘못된 답 회차들과 그 뒤의 빈 목록 회차 하나.
+    probePassesMs(malformedCatalogs.length + 1)
   );
 
-  it("reports an abort error when cancelled in flight or after receiving models during cleanup", async () => {
-    const inFlightRoot = await folders.within(
-      folders.make("cursor-models-abort-inflight-"),
-      folderMakeMs,
-      "the test folder was not made"
-    );
-    const inFlightController = new AbortController();
-    const inFlightGate = await openHttpGate(() => inFlightController.abort());
-    const inFlight = await writeRecordingAcpPeer(inFlightRoot, {
-      expectedArgs: ["acp"],
-      body: [
-        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-wait' } });",
-        `  else if (msg.method === 'cursor/list_available_models') { await fetch(${JSON.stringify(inFlightGate)}); }`,
-      ].join("\n"),
-    });
-    const inFlightList = createCursorProvider({
-      dataDir: inFlightRoot,
-      id: "cursor-abort-inflight",
-      command: [process.execPath, inFlight.script],
-    }).listModels;
-    if (!inFlightList) throw new Error("listModels missing");
-    const pendingInFlight = awaitedLater(
-      inFlightList(inFlightController.signal)
-    );
-    await expect(pendingInFlight).rejects.toThrow(
-      /^Cursor model probe aborted$/
-    );
+  it(
+    "reports an abort error when cancelled in flight or after receiving models during cleanup",
+    async () => {
+      const inFlightRoot = await folders.within(
+        folders.make("cursor-models-abort-inflight-"),
+        folderMakeMs,
+        "the test folder was not made"
+      );
+      const inFlightController = new AbortController();
+      const inFlightGate = await openHttpGate(() => inFlightController.abort());
+      const inFlight = await writeRecordingAcpPeer(inFlightRoot, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-wait' } });",
+          `  else if (msg.method === 'cursor/list_available_models') { await fetch(${JSON.stringify(inFlightGate)}); }`,
+        ].join("\n"),
+      });
+      const inFlightList = createCursorProvider({
+        dataDir: inFlightRoot,
+        id: "cursor-abort-inflight",
+        command: [process.execPath, inFlight.script],
+      }).listModels;
+      if (!inFlightList) throw new Error("listModels missing");
+      const pendingInFlight = awaitedLater(
+        inFlightList(inFlightController.signal)
+      );
+      expect(await refusal(pendingInFlight)).toMatchObject({
+        message: expect.stringMatching(/^Cursor model probe aborted$/),
+      });
 
-    const cleanupRoot = await folders.within(
-      folders.make("cursor-models-abort-cleanup-"),
-      folderMakeMs,
-      "the test folder was not made"
-    );
-    const cleanupController = new AbortController();
-    const cleanupGate = await openHttpGate(() => cleanupController.abort());
-    const cleanup = await writeRecordingAcpPeer(cleanupRoot, {
-      expectedArgs: ["acp"],
-      body: [
-        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-cleanup' } });",
-        "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
-      ].join("\n"),
-      // `stdin`이 닫힌 뒤(= 클라이언트가 응답을 받고 `finally` 정리 진입) 게이트에 신호해 정리 중 취소를 발생시킨다.
-      afterClose: `await fetch(${JSON.stringify(cleanupGate)});`,
-    });
-    const cleanupList = createCursorProvider({
-      dataDir: cleanupRoot,
-      id: "cursor-abort-cleanup",
-      command: [process.execPath, cleanup.script],
-    }).listModels;
-    if (!cleanupList) throw new Error("listModels missing");
-    await expect(cleanupList(cleanupController.signal)).rejects.toThrow(
-      /^Cursor model probe aborted$/
-    );
-    const cleanupFrames = await readRecordedFrames(cleanup.logFile);
-    expect(cleanupFrames.map((frame) => frame.method)).toEqual([
-      "initialize",
-      "session/new",
-      "cursor/list_available_models",
-    ]);
-  });
+      const cleanupRoot = await folders.within(
+        folders.make("cursor-models-abort-cleanup-"),
+        folderMakeMs,
+        "the test folder was not made"
+      );
+      const cleanupController = new AbortController();
+      const cleanupGate = await openHttpGate(() => cleanupController.abort());
+      const cleanup = await writeRecordingAcpPeer(cleanupRoot, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-cleanup' } });",
+          "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
+        ].join("\n"),
+        // `stdin`이 닫힌 뒤(= 클라이언트가 응답을 받고 `finally` 정리 진입) 게이트에 신호해 정리 중 취소를 발생시킨다.
+        afterClose: `await fetch(${JSON.stringify(cleanupGate)});`,
+      });
+      const cleanupList = createCursorProvider({
+        dataDir: cleanupRoot,
+        id: "cursor-abort-cleanup",
+        command: [process.execPath, cleanup.script],
+      }).listModels;
+      if (!cleanupList) throw new Error("listModels missing");
+      expect(
+        await refusal(cleanupList(cleanupController.signal))
+      ).toMatchObject({
+        message: expect.stringMatching(/^Cursor model probe aborted$/),
+      });
+      const cleanupFrames = await readRecordedFrames(cleanup.logFile);
+      expect(cleanupFrames.map((frame) => frame.method)).toEqual([
+        "initialize",
+        "session/new",
+        "cursor/list_available_models",
+      ]);
+    },
+    probePassesMs(2)
+  );
 
   it("rejects the model probe when tree cleanup is not confirmed after it handled a valid list", async () => {
     const root = await folders.within(
@@ -1269,11 +1288,17 @@ describe("Cursor ACP model discovery", () => {
     await expect(listModels(new AbortController().signal)).resolves.toEqual([
       { id: "default", label: "Auto" },
     ]);
-    await expect(
-      providers.treeScene({ failProductStop: "after-stopping" }, () =>
-        listModels(new AbortController().signal)
+    expect(
+      await refusal(
+        providers.treeScene({ failProductStop: "after-stopping" }, () =>
+          listModels(new AbortController().signal)
+        )
       )
-    ).rejects.toThrow(/^Cursor model probe cleanup failed \(TREE_LEFT\)$/);
+    ).toMatchObject({
+      message: expect.stringMatching(
+        /^Cursor model probe cleanup failed \(TREE_LEFT\)$/
+      ),
+    });
   });
 
   it("keeps the first failure when cleanup also fails and reports the cleanup failure separately", async () => {
@@ -1304,11 +1329,17 @@ describe("Cursor ACP model discovery", () => {
       "console.warn observation spy"
     );
     // 정리 실패가 먼저 난 응답 해석 실패를 덮지 않는다(PR #306 3회차 STD-7).
-    await expect(
-      providers.treeScene({ failProductStop: "after-stopping" }, () =>
-        listModels(new AbortController().signal)
+    expect(
+      await refusal(
+        providers.treeScene({ failProductStop: "after-stopping" }, () =>
+          listModels(new AbortController().signal)
+        )
       )
-    ).rejects.toThrow(/^ACP model catalog returned an unexpected shape$/);
+    ).toMatchObject({
+      message: expect.stringMatching(
+        /^ACP model catalog returned an unexpected shape$/
+      ),
+    });
     expect(warnSpy.mock.calls).toEqual([
       ["[provider] the Cursor model probe cleanup failed (TREE_LEFT)"],
     ]);
@@ -1337,62 +1368,69 @@ describe("Cursor ACP model discovery", () => {
       },
       "console.warn observation spy"
     );
-    await expect(
-      createCursorProvider({
-        dataDir: root,
-        id: "cursor-exit-fail",
-        command: [process.execPath, script],
-      }).listModels?.(new AbortController().signal)
-    ).rejects.toThrow(/^Cursor model probe exited with code 3$/);
+    expect(
+      await refusal(
+        createCursorProvider({
+          dataDir: root,
+          id: "cursor-exit-fail",
+          command: [process.execPath, script],
+        }).listModels!(new AbortController().signal)
+      )
+    ).toMatchObject({
+      message: expect.stringMatching(/^Cursor model probe exited with code 3$/),
+    });
     expect(warnSpy.mock.calls).toEqual([
       ["[provider] program exited with code 3"],
     ]);
   });
 
+  /** 규약 밖의 JSON-RPC 답(초기화·목록 요청)과 그 회차에 보낸 요청들. */
+  const outsideAnswers = [
+    // `result`도 `error`도 없는 initialize 답, 협상 결과가 아닌 initialize 답(PR #306 3회차 SPEC-5).
+    ["initialize-without-result", "{ id: msg.id }", undefined, ["initialize"]],
+    [
+      "initialize-without-version",
+      "{ id: msg.id, result: {} }",
+      undefined,
+      ["initialize"],
+    ],
+    [
+      "initialize-other-version",
+      "{ id: msg.id, result: { protocolVersion: 2 } }",
+      undefined,
+      ["initialize"],
+    ],
+    // `result`와 `-32601` 오류를 함께 가진 답은 미지원 답이 아니다. 구형 목록으로 넘어가지 않는다.
+    [
+      "catalog-result-and-error",
+      "{ id: msg.id, result: { protocolVersion: 1 } }",
+      "{ id: msg.id, result: { models: [] }, error: { code: -32601, message: 'Method not found' } }",
+      ["initialize", "session/new", "cursor/list_available_models"],
+    ],
+    // `jsonrpc: "2.0"`이 없는 답(PR #306 4회차 SPEC-5).
+    [
+      "initialize-without-jsonrpc",
+      "{ id: msg.id, result: { protocolVersion: 1 }, jsonrpc: undefined }",
+      undefined,
+      ["initialize"],
+    ],
+    [
+      "catalog-error-not-object",
+      "{ id: msg.id, result: { protocolVersion: 1 } }",
+      "{ id: msg.id, error: 'Method not found' }",
+      ["initialize", "session/new", "cursor/list_available_models"],
+    ],
+  ] as const;
+
   it(
     "rejects JSON-RPC answers outside the protocol instead of reading them as results or fallbacks",
     async () => {
-      for (const [label, initializeAnswer, catalogAnswer, sent] of [
-        // `result`도 `error`도 없는 initialize 답, 협상 결과가 아닌 initialize 답(PR #306 3회차 SPEC-5).
-        [
-          "initialize-without-result",
-          "{ id: msg.id }",
-          undefined,
-          ["initialize"],
-        ],
-        [
-          "initialize-without-version",
-          "{ id: msg.id, result: {} }",
-          undefined,
-          ["initialize"],
-        ],
-        [
-          "initialize-other-version",
-          "{ id: msg.id, result: { protocolVersion: 2 } }",
-          undefined,
-          ["initialize"],
-        ],
-        // `result`와 `-32601` 오류를 함께 가진 답은 미지원 답이 아니다. 구형 목록으로 넘어가지 않는다.
-        [
-          "catalog-result-and-error",
-          "{ id: msg.id, result: { protocolVersion: 1 } }",
-          "{ id: msg.id, result: { models: [] }, error: { code: -32601, message: 'Method not found' } }",
-          ["initialize", "session/new", "cursor/list_available_models"],
-        ],
-        // `jsonrpc: "2.0"`이 없는 답(PR #306 4회차 SPEC-5).
-        [
-          "initialize-without-jsonrpc",
-          "{ id: msg.id, result: { protocolVersion: 1 }, jsonrpc: undefined }",
-          undefined,
-          ["initialize"],
-        ],
-        [
-          "catalog-error-not-object",
-          "{ id: msg.id, result: { protocolVersion: 1 } }",
-          "{ id: msg.id, error: 'Method not found' }",
-          ["initialize", "session/new", "cursor/list_available_models"],
-        ],
-      ] as const) {
+      for (const [
+        label,
+        initializeAnswer,
+        catalogAnswer,
+        sent,
+      ] of outsideAnswers) {
         const root = await folders.within(
           folders.make(`cursor-models-rpc-${label}-`),
           folderMakeMs,
@@ -1407,15 +1445,19 @@ describe("Cursor ACP model discovery", () => {
           ].join("\n"),
         });
         const method = sent[sent.length - 1];
-        await expect(
-          createCursorProvider({
-            dataDir: root,
-            id: `cursor-rpc-${label}`,
-            command: [process.execPath, script],
-          }).listModels?.(new AbortController().signal)
-        ).rejects.toThrow(
-          new RegExp(`^ACP peer answered ${method} outside the protocol$`)
-        );
+        expect(
+          await refusal(
+            createCursorProvider({
+              dataDir: root,
+              id: `cursor-rpc-${label}`,
+              command: [process.execPath, script],
+            }).listModels!(new AbortController().signal)
+          )
+        ).toMatchObject({
+          message: expect.stringMatching(
+            new RegExp(`^ACP peer answered ${method} outside the protocol$`)
+          ),
+        });
         const received = await readRecordedFrames(logFile);
         expect([label, received.map((frame) => frame.method)]).toEqual([
           label,
@@ -1423,47 +1465,54 @@ describe("Cursor ACP model discovery", () => {
         ]);
       }
     },
-    runnerMs([
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-      folderMakeMs,
-    ])
+    probePassesMs(outsideAnswers.length)
   );
 
-  it("uses only a well-formed -32601 error to fall back, and always settles the request", async () => {
-    for (const [label, catalogAnswer] of [
-      // 문구가 문자열이 아닌 -32601은 규약 오류가 아니라 fallback 근거가 아니다(PR #306 4회차 SPEC-5).
-      ["no-message", "{ id: msg.id, error: { code: -32601 } }"],
-      // 문자열로 바꿀 수 없는 문구: 예전에는 기다리던 요청을 지운 뒤 처리가 던져 조회가 끝나지 않았다.
-      [
-        "unconvertible-message",
-        "{ id: msg.id, error: { code: -32601, message: { toString: 'x' } } }",
-      ],
-    ] as const) {
-      const root = await folders.within(
-        folders.make(`cursor-models-error-${label}-`),
-        folderMakeMs,
-        "the test folder was not made"
-      );
-      const { script } = await writeRecordingAcpPeer(root, {
-        expectedArgs: ["acp"],
-        body: [
-          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-err', configOptions: [{ id: 'model', category: 'model', type: 'select', options: [{ value: 'default', name: 'Auto' }] }] } });",
-          `  else if (msg.method === 'cursor/list_available_models') out(${catalogAnswer});`,
-        ].join("\n"),
-      });
-      await expect(
-        createCursorProvider({
-          dataDir: root,
-          id: `cursor-error-${label}`,
-          command: [process.execPath, script],
-        }).listModels?.(new AbortController().signal)
-      ).rejects.toThrow(/^Cursor model probe rejected \(code unknown\)$/);
-    }
-  });
+  /** fallback 근거가 아닌 -32601 오류 답의 회차들. */
+  const malformedFallbackErrors = [
+    // 문구가 문자열이 아닌 -32601은 규약 오류가 아니라 fallback 근거가 아니다(PR #306 4회차 SPEC-5).
+    ["no-message", "{ id: msg.id, error: { code: -32601 } }"],
+    // 문자열로 바꿀 수 없는 문구: 예전에는 기다리던 요청을 지운 뒤 처리가 던져 조회가 끝나지 않았다.
+    [
+      "unconvertible-message",
+      "{ id: msg.id, error: { code: -32601, message: { toString: 'x' } } }",
+    ],
+  ] as const;
+
+  it(
+    "uses only a well-formed -32601 error to fall back, and always settles the request",
+    async () => {
+      for (const [label, catalogAnswer] of malformedFallbackErrors) {
+        const root = await folders.within(
+          folders.make(`cursor-models-error-${label}-`),
+          folderMakeMs,
+          "the test folder was not made"
+        );
+        const { script } = await writeRecordingAcpPeer(root, {
+          expectedArgs: ["acp"],
+          body: [
+            "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+            "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-err', configOptions: [{ id: 'model', category: 'model', type: 'select', options: [{ value: 'default', name: 'Auto' }] }] } });",
+            `  else if (msg.method === 'cursor/list_available_models') out(${catalogAnswer});`,
+          ].join("\n"),
+        });
+        expect(
+          await refusal(
+            createCursorProvider({
+              dataDir: root,
+              id: `cursor-error-${label}`,
+              command: [process.execPath, script],
+            }).listModels!(new AbortController().signal)
+          )
+        ).toMatchObject({
+          message: expect.stringMatching(
+            /^Cursor model probe rejected \(code unknown\)$/
+          ),
+        });
+      }
+    },
+    probePassesMs(malformedFallbackErrors.length)
+  );
 
   it("reads the session list after every update the program sent, including one after the -32601 answer", async () => {
     const root = await folders.within(
@@ -1534,13 +1583,15 @@ describe("Cursor ACP model discovery", () => {
       afterClose: "process.kill(process.pid, 'SIGKILL');",
     });
     // Linux·macOS는 신호로 끝나고, Windows는 신호 없이 종료 코드 1로 끝난다(Node `process.kill`).
-    await expect(
-      createCursorProvider({
-        dataDir: root,
-        id: "cursor-self-kill",
-        command: [process.execPath, script],
-      }).listModels?.(new AbortController().signal)
-    ).rejects.toSatisfy(
+    expect(
+      await refusal(
+        createCursorProvider({
+          dataDir: root,
+          id: "cursor-self-kill",
+          command: [process.execPath, script],
+        }).listModels!(new AbortController().signal)
+      )
+    ).toSatisfy(
       (error) =>
         error instanceof Error &&
         [
@@ -1568,12 +1619,18 @@ describe("Cursor ACP model discovery", () => {
       // 응답 해석이 실패한 뒤(정리 중) 취소가 온다. 먼저 난 원인을 알린다(PR #306 4회차 STD-7).
       afterClose: `await fetch(${JSON.stringify(gate)});`,
     });
-    await expect(
-      createCursorProvider({
-        dataDir: root,
-        id: "cursor-fail-abort",
-        command: [process.execPath, script],
-      }).listModels?.(controller.signal)
-    ).rejects.toThrow(/^ACP model catalog returned an unexpected shape$/);
+    expect(
+      await refusal(
+        createCursorProvider({
+          dataDir: root,
+          id: "cursor-fail-abort",
+          command: [process.execPath, script],
+        }).listModels!(controller.signal)
+      )
+    ).toMatchObject({
+      message: expect.stringMatching(
+        /^ACP model catalog returned an unexpected shape$/
+      ),
+    });
   });
 });

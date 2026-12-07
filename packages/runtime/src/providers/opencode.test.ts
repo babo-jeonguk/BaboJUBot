@@ -1,3 +1,4 @@
+import type { Acquiring } from "@babojubot/process/test-cleanup";
 import { spawn } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -22,6 +23,12 @@ import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 시험 폴더는 정리가 지운다(시험이 실패해도 같다).
 const folders = testFolders();
+/**
+ * 모델 목록 조회의 기대한 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받지 않은 거절은 정리가 원인과 함께 알린다). 조회는
+ * 가짜 프로그램 하나의 시작부터 끝까지라 보고하는 기다림 하나의 상한(`waitMs`)으로 기다린다.
+ */
+const modelRefusal = (listing: Acquiring<unknown>) =>
+  folders.rejection(listing, waitMs, "the model list was not refused");
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const createOpenCodeProvider = folders.owning(unownedOpenCodeProvider);
 it(
@@ -603,7 +610,7 @@ describe("plugins still activating (#286)", () => {
       clock.advance(pluginActivationMs - activationPauseMs / 2);
       await clock.pause(2);
       clock.advance(activationPauseMs);
-      const result = await within(
+      const result = await folders.within(
         started.running,
         waitMs,
         "the run did not end"
@@ -628,7 +635,7 @@ describe("plugins still activating (#286)", () => {
       clock.advance(activationPauseMs);
       await notice.arrived();
       clock.advance(pluginActivationMs);
-      const result = await within(
+      const result = await folders.within(
         started.running,
         waitMs,
         "the run did not end"
@@ -871,9 +878,11 @@ describe("the model list while OpenCode activates (#305)", () => {
       const scene = { plugins: 0, ...body };
       const listed = await connect(scene);
       // 읽을 수 없는 답이라서 거절해야 한다. 서버 시작 실패 같은 다른 실패는 이 시험의 통과가 아니다.
-      await expect(
-        listed.provider.listModels!(new AbortController().signal)
-      ).rejects.toMatchObject({ code: "unreadable_answer" });
+      expect(
+        await modelRefusal(
+          listed.provider.listModels!(new AbortController().signal)
+        )
+      ).toMatchObject({ code: "unreadable_answer" });
       // 준비 확인의 결과는 실패 원인과 관계없이 `check_failed`라, 원인은 그 확인이 남기는 경고의 code로 본다(경고는 그대로 내보낸다).
       const warn = vi.spyOn(console, "warn");
       onTestFinished(() => warn.mockRestore());

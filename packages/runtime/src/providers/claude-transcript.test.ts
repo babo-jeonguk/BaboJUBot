@@ -39,6 +39,8 @@ afterEach(() => {
 const folders = testFolders();
 /** FIFO 하나를 만드는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
 const fifoMakeMs = folderMakeMs;
+/** 로컬 파일 하나를 읽는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
+const fileReadMs = folderMakeMs;
 const windows = process.platform === "win32";
 const session = "3f8a2c1e-0000-4000-8000-000000000001";
 const transcript = [
@@ -201,29 +203,37 @@ describe.each(readers)(
         const fifo = path.join(projects, `${session}.jsonl`);
         execFileSync("mkfifo", [fifo], { timeout: fifoMakeMs });
         warned.mockClear().mockImplementation(() => {});
-        // 읽기는 정리에 등록한 뒤 시작한다. 정리는 열기가 멈춰 있으면 쓰는 쪽으로 한 번 열어 풀어 주고(읽는 쪽이 없으면, 이미 끝났으면
-        // ENXIO), 그 읽기가 돌아오기를 확인한 뒤에만 폴더를 지운다.
-        const { reading } = folders.acquire(
-          () => ({ reading: readTranscript(home, session) }),
-          async (started) => {
-            try {
-              closeSync(
-                openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
-              );
-            } catch (error) {
-              if (!hasErrorCode("ENXIO")(error)) throw error;
-            }
-            await Promise.allSettled([started.reading]);
-          },
-          "the transcript read"
+        // 읽기는 그 일 자체를 정리에 등록한 뒤 시작한다. 열기가 멈춰 있으면 정리의 첫 단계가 쓰는 쪽으로 한 번 열어 풀어 주고(읽는
+        // 쪽이 없으면, 이미 끝났으면 ENXIO), 그 읽기가 끝나기를 확인한 뒤에만 폴더를 지운다.
+        folders.atClose(() => {
+          try {
+            closeSync(
+              openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
+            );
+          } catch (error) {
+            if (!hasErrorCode("ENXIO")(error)) throw error;
+          }
+        });
+        const reading = folders.acquire(
+          // 두 읽기 함수의 결과 형이 달라 시작의 결과를 하나의 Promise로 적는다(획득은 Promise를 돌려주는 시작만 받는다).
+          (): Promise<unknown> => readTranscript(home, session),
+          "ends by itself",
+          "the transcript read",
+          { startMs: fileReadMs }
         );
-        expect(await reading).toBeUndefined();
+        expect(
+          await folders.within(
+            reading,
+            fileReadMs,
+            "the transcript read did not end"
+          )
+        ).toBeUndefined();
         // 기록 자리의 특수 파일은 기록이 없는 것이 아니라 확인하지 못한 것이다. 건너뛰되 그 까닭을 남긴다(#286 PR 1 parent 점검).
         expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
           "[provider] a Claude session transcript is not a regular file",
         ]);
       },
-      runnerMs([folderMakeMs, fifoMakeMs])
+      runnerMs([folderMakeMs, fifoMakeMs, fileReadMs])
     );
   }
 );

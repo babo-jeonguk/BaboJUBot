@@ -2,7 +2,7 @@ import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
 import type { LaunchedTree } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { testFolders as processFolders } from "@babojubot/process/testing";
-import type { ResourceOwner } from "@babojubot/process/test-cleanup";
+import type { Acquiring, ResourceOwner } from "@babojubot/process/test-cleanup";
 
 /** 경계 대역이 보는 트리의 면: 실제 끄기만 쓴다. */
 type StoppableTree = Pick<LaunchedTree, "stop">;
@@ -53,6 +53,33 @@ type TreeScene = {
 type Provider = {
   adapter: RuntimeAdapter;
   listModels?: (signal: AbortSignal) => Promise<unknown>;
+};
+
+/** 정리가 맡은 호출의 형: 같은 인수를 받고, 결과 대신 소유자의 획득(`Acquiring`, 결과 Promise의 하위형)을 돌려준다. */
+type OwnedCall<F> = F extends (...args: infer A) => Promise<infer R>
+  ? (...args: A) => Acquiring<R>
+  : F;
+
+/**
+ * 정리가 호출을 맡은 adapter. 멈춤 신호를 받는 호출은 소유자의 획득을 돌려준다: 시험은 기대한 거절을 소유자의 `rejection`으로 받고,
+ * 획득은 제품 형의 하위형이라 제품 코드에 그대로 넘긴다.
+ */
+type OwnedAdapter = Omit<
+  RuntimeAdapter,
+  "execute" | "checkReadiness" | "precompact"
+> & {
+  execute: OwnedCall<RuntimeAdapter["execute"]>;
+  checkReadiness: OwnedCall<RuntimeAdapter["checkReadiness"]>;
+  precompact?: OwnedCall<NonNullable<RuntimeAdapter["precompact"]>>;
+};
+
+/** 정리에 맡긴 프로바이더 연결(`ownProvider`): 받은 연결과 같되 adapter와 모델 목록 조회가 소유자의 획득을 돌려준다. */
+type OwnedProvider<T extends Provider> = {
+  [K in keyof T]: K extends "adapter"
+    ? OwnedAdapter
+    : K extends "listModels"
+      ? OwnedCall<T[K]>
+      : T[K];
 };
 
 /** 프로바이더 입구가 맡기는 소유자의 면(`@babojubot/process/testing`의 `testFolders`·`drivenTestFolders`, `withOwner`가 연 소유자). */
@@ -131,26 +158,24 @@ export function providerOwnership(folders: ProviderOwner) {
       );
   };
   /**
-   * 정리가 멈춤 신호를 보내고 돌아오기를 기다리는 호출. 시험이 넘긴 신호도 그대로 듣는다. 소유자에 등록한 뒤에 호출을 시작하고, 정리가
-   * 시작돼 닫힌 소유자는 호출을 시작하지 않고 던진다. 얻는 것은 시작한 호출 하나이고(시작은 동기), 놓기는 멈춤 신호를 보내고 그 호출이
-   * 돌아오기를 기다린다. 호출이 돌아온 것은 그 프로그램이 끝났다는 증거가 아니다: 제품 프로바이더는 프로그램의 끝을 확인하지 못해도
-   * (실행 시도의 `broken`) 정상으로 돌아오고, 그 사실을 돌려주는 값이 없다. 그래서 이 정리는 끝을 확인하지 않는다. 끝의 확인은 #286
-   * 3b-3에서 고정물이 쥔 연결로 더한다.
+   * 멈춤 신호를 받는 제품 호출. 그 일(호출이 돌려준 Promise) 자체를 스스로 끝나는 획득으로 얻고(`Acquiring`), 멈춤 신호는 정리의 첫
+   * 동기 단계(`atClose`)에 보낸다. 시험이 넘긴 신호도 그대로 듣는다. 소유자에 등록한 뒤에 호출을 시작하고, 정리가 시작돼 닫힌 소유자는
+   * 호출을 시작하지 않고 던진다. 정리는 그 호출이 돌아오기를 확인한다(획득의 시한). 시험이 받지 않은 거절은 정리가 원인과 함께 알리고,
+   * 거절을 기대하는 시험은 돌려받은 획득을 소유자의 `rejection`으로 받는다. 호출이 돌아온 것은 그 프로그램이 끝났다는 증거가 아니다:
+   * 제품 프로바이더는 프로그램의 끝을 확인하지 못해도(실행 시도의 `broken`) 정상으로 돌아오고, 그 사실을 돌려주는 값이 없다. 그래서
+   * 이 정리는 끝을 확인하지 않는다. 끝의 확인은 #286 3b-3에서 고정물이 쥔 연결로 더한다.
    */
   const ownCall = <R>(
     signal: AbortSignal,
     start: (signal: AbortSignal) => Promise<R>
   ) => {
     const stop = new AbortController();
+    folders.atClose(() => stop.abort());
     return folders.acquire(
-      () => ({ call: start(AbortSignal.any([signal, stop.signal])) }),
-      async ({ call }) => {
-        stop.abort();
-        // 실행의 실패는 시험이 결과로 본다. 정리는 호출이 돌아오기만 기다린다(프로그램의 끝은 확인하지 못한다).
-        await Promise.allSettled([call]);
-      },
+      () => start(AbortSignal.any([signal, stop.signal])),
+      "ends by itself",
       "provider run"
-    ).call;
+    );
   };
   /**
    * 시험이 만든 프로바이더 연결. 그 연결로 시작한 실행 시도·준비 확인·압축·모델 목록 조회를 정리가 맡는다.
@@ -158,14 +183,27 @@ export function providerOwnership(folders: ProviderOwner) {
    * 뒤의 호출은 시작하지 않고 던진다.
    * 호출이 돌아와도 폴더 안의 프로그램이 끝났는지는 확인하지 못한다(위 `ownCall`).
    */
-  /** 이미 정리에 맡긴 adapter. 같은 연결을 다시 맡겨도 실행이 두 번 등록되지 않는다(두 번 기다리고 두 번 실패를 알리지 않는다). */
-  const owned = new WeakSet<RuntimeAdapter>();
-  const ownProvider = <T extends Provider>(provider: T): T => {
-    if (owned.has(provider.adapter)) return provider;
-    const { adapter, listModels } = provider;
-    const { precompact } = adapter;
-    const ownedAdapter: RuntimeAdapter = {
-      ...adapter,
+  /**
+   * 이미 정리에 맡긴 adapter·모델 목록 조회(맡긴 것 → 그 자신). 같은 연결을 다시 맡겨도 호출이 두 번 등록되지 않는다(두 번 기다리고 두
+   * 번 실패를 알리지 않는다).
+   */
+  const ownedAdapters = new WeakMap<RuntimeAdapter, OwnedAdapter>();
+  const ownedLists = new WeakMap<
+    (signal: AbortSignal) => Promise<unknown>,
+    (signal: AbortSignal) => Acquiring<unknown>
+  >();
+  const ownAdapter = (adapter: RuntimeAdapter): OwnedAdapter => {
+    const known = ownedAdapters.get(adapter);
+    if (known) return known;
+    // 감싸는 호출은 받은 adapter에서 빼고 다시 단다: 펼친 값에 남은 제품 호출이 맡지 않은 채 새지 않는다.
+    const {
+      execute: _execute,
+      checkReadiness: _ready,
+      precompact,
+      ...rest
+    } = adapter;
+    const ownedAdapter: OwnedAdapter = {
+      ...rest,
       execute: (request, control) =>
         ownCall(control.signal, (signal) =>
           adapter.execute(request, { ...control, signal })
@@ -177,16 +215,33 @@ export function providerOwnership(folders: ProviderOwner) {
           ownCall(signal, (joined) => precompact(request, joined)),
       }),
     };
-    owned.add(ownedAdapter);
-    return {
-      ...provider,
-      adapter: ownedAdapter,
-      ...(listModels && {
-        listModels: (signal: AbortSignal) =>
-          ownCall(signal, (joined) => listModels(joined)),
-      }),
-    };
+    ownedAdapters.set(ownedAdapter, ownedAdapter);
+    return ownedAdapter;
   };
+  const ownList = (listModels: (signal: AbortSignal) => Promise<unknown>) => {
+    const known = ownedLists.get(listModels);
+    if (known) return known;
+    const ownedList = (signal: AbortSignal) =>
+      ownCall(signal, (joined) => listModels(joined));
+    ownedLists.set(ownedList, ownedList);
+    return ownedList;
+  };
+  /**
+   * 형은 받은 연결의 형에서 정한다(`OwnedProvider`): 몸은 어느 연결이든 같은 일을 하므로 형 매개변수 없이 쓰고, 이 선언이 부른 쪽에
+   * 그 연결의 형을 돌려준다.
+   */
+  function ownProvider<T extends Provider>(provider: T): OwnedProvider<T>;
+  function ownProvider(provider: Provider): {
+    adapter: OwnedAdapter;
+    listModels?: (signal: AbortSignal) => Acquiring<unknown>;
+  } {
+    const { adapter, listModels, ...rest } = provider;
+    return {
+      ...rest,
+      adapter: ownAdapter(adapter),
+      ...(listModels && { listModels: ownList(listModels) }),
+    };
+  }
   /**
    * 실행 시도(`startProcess`)를 얻는다: 소유자에 등록한 뒤 `start`로 띄우고(닫힌 소유자는 띄우지 않고 던진다) 띄운 실행 시도를
    * 돌려준다. 정리는 입력을 닫아 끝내고(`end`), 끄기 유예가 시험의 가짜 시계(`clock`) 위면 그 타이머까지 시계를 옮긴 뒤, 실행 시도의
@@ -278,7 +333,7 @@ export function providerOwnership(folders: ProviderOwner) {
      * 묶어 쓰므로, 시험 표(describe.each·it.each)나 연결 설정에 값으로 넘긴 factory로 만든 연결도 빠지지 않는다.
      */
     owning<A extends unknown[], T extends Provider>(create: (...args: A) => T) {
-      return (...args: A): T => ownProvider(create(...args));
+      return (...args: A): OwnedProvider<T> => ownProvider(create(...args));
     },
   };
 }
