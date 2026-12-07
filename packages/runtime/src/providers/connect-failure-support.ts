@@ -12,6 +12,10 @@ import { test, vi } from "vitest";
 import type { ArmingOwner } from "@babojubot/process/call-arming";
 import { combinedFailure, parseIp } from "@babojubot/contracts";
 import type { Deadline } from "@babojubot/process/test-support";
+import {
+  neverAborted,
+  type ResourceOwner,
+} from "@babojubot/process/test-cleanup";
 import { callArming } from "@babojubot/process/call-arming";
 
 // 시험이 정한 포트로 가는 연결을 정한 오류로 실패시킨다. 닫은 포트에 다시 붙는 실제 연결은 그 사이 다른 프로그램이 그
@@ -74,19 +78,24 @@ export type Holds = {
  * - `end()`: 첫 동기 단계에서 `"ended"`로. 아직 등록된 것이 있으면(reset을 거치지 않음) giveUp처럼 푼 뒤, 사건이 오지 않은 기다림과 늦은
  *   등록이 있으면 그 목록으로 던진다. 그 뒤의 시도는 거절만 되고 어디에도 알리지 않는다(알릴 시험이 끝났다).
  */
-export function holdsOwner() {
+export function holdsOwner(owner: Pick<ResourceOwner, "gate">) {
   let state: "open" | "givenUp" | "ended" = "open";
-  const gates = new Set<(outcome: "opened" | "reset") => void>();
-  const waiting = new Set<{ what: string; giveUp: (reason: Error) => void }>();
+  /** 아직 풀리지 않은 gate마다 reset으로 여는 함수. */
+  const gates = new Set<() => void>();
+  /** 사건이 아직 오지 않은 콜백 안 기다림. */
+  const waiting = new Set<{ what: string }>();
+  /**
+   * 콜백 안 기다림을 reset에서 포기시키는 소유자 gate 하나. 만드는 때 그 소유자에 맡겨져, 본문이 실패해도 그 소유자 정리의 첫 동기
+   * 단계에서 열린다.
+   */
+  const reset = owner.gate();
   const unended: string[] = [];
   const late: string[] = [];
   const release = () => {
-    for (const { what, giveUp } of waiting) {
-      unended.push(what);
-      giveUp(givenUpAtReset(what));
-    }
+    for (const { what } of waiting) unended.push(what);
     waiting.clear();
-    for (const open of gates) open("reset");
+    reset.open();
+    for (const open of gates) open();
     gates.clear();
   };
   /** 지금 등록을 받는가. 받지 않으면 그 시도를 늦은 등록으로 남긴다. */
@@ -113,16 +122,24 @@ export function holdsOwner() {
      * 정리가 따로 한다. 등록이 닫힌 뒤에 만들면 이미 `"reset"`으로 풀린 gate다.
      */
     gate() {
-      const { promise, resolve } = Promise.withResolvers<"opened" | "reset">();
-      const settle = (outcome: "opened" | "reset") => {
-        gates.delete(settle);
-        resolve(outcome);
-      };
-      if (admits("a gate")) gates.add(settle);
-      else settle("reset");
+      if (!admits("a gate"))
+        return {
+          until: Promise.resolve("reset" as const),
+          open: () => {},
+          [gateBrand]: true,
+        };
+      // 소유자 gate가 그 소유자의 정리로 열려도(본문이 열지 못한 채 끝남) 결과는 reset이다.
+      const held = owner.gate();
+      let outcome: "opened" | "reset" = "reset";
+      const atReset = () => held.open();
+      gates.add(atReset);
       return {
-        until: promise,
-        open: () => settle("opened"),
+        until: held.wait(neverAborted).then(() => outcome),
+        open: () => {
+          if (!gates.delete(atReset)) return;
+          outcome = "opened";
+          held.open();
+        },
         [gateBrand]: true,
       };
     },
@@ -139,12 +156,13 @@ export function holdsOwner() {
     until<T>(event: Promise<T>, what: string) {
       if (!admits(what))
         return Promise.race([Promise.reject(givenUpAtReset(what)), event]);
-      const given = Promise.withResolvers<never>();
-      const entry = { what, giveUp: given.reject };
+      const entry = { what };
       waiting.add(entry);
       return Promise.race([
         event.finally(() => waiting.delete(entry)),
-        given.promise,
+        reset.wait(neverAborted).then(() => {
+          throw givenUpAtReset(what);
+        }),
       ]);
     },
   };
@@ -200,10 +218,10 @@ export function holdsOwner() {
  *   시험의 실패로 알린다.
  * 다른 hook(afterEach·onTestFinished)의 순서에 기대지 않는다.
  */
-export function holdingTest(owner: Owner) {
+export function holdingTest(owner: Owner & Pick<ResourceOwner, "gate">) {
   return test.extend<{ holds: Holds }>({
     holds: async ({}, use) => {
-      const holding = holdsOwner();
+      const holding = holdsOwner(owner);
       owner.own(async () => holding.end(), "the test's holds");
       owner.atClose(() => holding.giveUp());
       await use(holding.holds);
@@ -288,31 +306,51 @@ function faultyServer(Base: typeof netModule.Server) {
     }
     override close(callback?: (error?: Error) => void) {
       // 결함은 닫기를 부른 순간 잡는다. 붙잡힌 닫기는 gate가 풀린 뒤에 닫으므로, 그때 칸을 다시 찾으면 그 사이 reset이 바꾼 칸을 본다.
-      const hold = serverFaults.holdClose;
+      const { holdClose: hold, heldClose } = serverFaults;
       const fault = serverFaults.close ?? closeCalls.current();
       const held = this.listenedAt;
-      // 이 결함이 잡은 닫기는 부른 순간 센다(붙잡힌 닫기도). 정리가 그 끝을 기다린 뒤 기록을 읽는다.
-      const caught =
-        fault && held !== undefined && fault.at(held)
-          ? Promise.withResolvers<RealClose>()
-          : undefined;
-      if (fault && caught) fault.closing.push(caught.promise);
+      // 이 결함이 잡은 닫기는 부른 순간 센다(붙잡힌 닫기도). 정리가 그 끝을 기다린 뒤 기록을 읽는다. 그 끝은 닫기가 알리는 사건이다.
+      if (fault && held !== undefined && fault.at(held))
+        fault.closing.push(
+          new Promise<RealClose>((ended) =>
+            this.closeOrHold({ hold, heldClose }, fault, callback, ended)
+          )
+        );
+      else this.closeOrHold({ hold, heldClose }, fault, callback);
+      return this;
+    }
+    /**
+     * 붙잡기(`hold`)가 이 서버를 고르면 미룬 닫기를 알리고(`heldClose`) gate가 풀린 뒤에, 아니면 곧바로 닫는다. 둘 다 닫기를 부른 순간
+     * 잡은 칸이다. `ended`는 결함이 센 닫기의 끝을 받는다.
+     */
+    closeOrHold(
+      {
+        hold,
+        heldClose,
+      }: Pick<typeof serverFaults, "heldClose"> & {
+        hold: (typeof serverFaults)["holdClose"];
+      },
+      fault: (typeof serverFaults)["close"],
+      callback?: (error?: Error) => void,
+      ended?: (close: RealClose) => void
+    ) {
+      const held = this.listenedAt;
       if (hold && held !== undefined && hold.at(held)) {
-        serverFaults.heldClose(held);
+        heldClose(held);
         // gate는 풀리기만 한다(거절하지 않음). 거절이 오면 그 원인을 닫기의 실패로 넘긴다.
         hold.held.until.then(
-          () => void this.closeNow(fault, callback, caught?.resolve),
+          () => void this.closeNow(fault, callback, ended),
           (error: unknown) => {
             const failure = new Error("the held close failed", {
               cause: error,
             });
-            caught?.resolve({ address: held, failure });
+            ended?.({ address: held, failure });
             callback?.(failure);
           }
         );
-        return this;
+        return;
       }
-      return this.closeNow(fault, callback, caught?.resolve);
+      this.closeNow(fault, callback, ended);
     }
     /**
      * 닫기: 부른 순간 잡은 결함(`fault`)이 정한 서버만 실제로 닫은 뒤 그 오류로 실패를 알린다. `ended`는 그 결함이 센 닫기의 끝과

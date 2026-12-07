@@ -10,7 +10,6 @@ import { startProcess } from "./process.ts";
 import {
   outerMarginMs,
   preparingProcessMs,
-  treeRunEndMs,
   within,
 } from "@babojubot/process/test-support";
 import {
@@ -23,22 +22,13 @@ import {
   ownedStep,
 } from "@babojubot/process/test-cleanup";
 import { readyLine, testFolders } from "@babojubot/process/testing";
-import { runnerMs, waitMs } from "./test-support.ts";
+import { runEndMs, runnerMs, waitMs } from "./test-support.ts";
 import type { Deadline } from "@babojubot/process/test-support";
 
 // Windows에는 프로세스 그룹이 없다. 실행 시도의 프로그램이 남긴 프로그램을 감독 실행기의 묶음(Job Object)이 끄는지를 startProcess
 // 바깥에서 본다(#205, #268).
 // 실제 에이전트 프로그램 대신 Node.js 합성 프로그램을 쓴다.
 const windows = process.platform === "win32";
-/**
- * 입력을 닫은 뒤 트리를 끄기 전의 유예. process.ts `end`의 값과 같다(제품이 이름으로 내보내지 않아 여기 적는다. 바뀌면 함께 바꾼다).
- */
-const inputCloseGraceMs = 2_000;
-/**
- * 실행 시도 하나가 끝을 청받은 뒤(`end()`) 끝나기까지의 상한: 입력을 닫은 뒤의 유예, 트리 끄기와 그 뒤 출력이 닫히기(`treeRunEndMs`),
- * 여유. 스스로 끝나는 실행 시도도 이 안에 끝난다.
- */
-const runEndMs = inputCloseGraceMs + treeRunEndMs + outerMarginMs;
 /** 시험이 띄운 서버가 감독 실행기를 준비하고(`preparingProcessMs`) 실행 시도를 띄워 그 자손을 알리기까지의 상한. */
 const serverReadyMs = preparingProcessMs + waitMs;
 /**

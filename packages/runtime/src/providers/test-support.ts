@@ -1,5 +1,6 @@
 import { defaultApprovalPolicy, type RunRequest } from "@babojubot/contracts";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { outerMarginMs, treeStopMs } from "@babojubot/process/test-support";
+import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
 import { createRelayHub } from "./relay.ts";
 
 /** 시험 안의 보고하는 기다림 하나(쉼 타이머가 걸림·요청 도착 알림·표시 파일·실행 끝)의 상한. 느린 실행기를 감당하게 잡는다. */
@@ -18,6 +19,13 @@ export const runnerMs = (waits: readonly number[] = [], runs = 1) =>
   waits.reduce((sum, ms) => sum + ms, 0) +
   runs * unreportedRunMs +
   outerMarginMs;
+
+/**
+ * 실행 시도 하나(`startProcess`)가 끝을 청받거나 스스로 끝난 뒤 그 정리(`done`)가 끝나기까지의 상한: 입력을 닫은 뒤의 유예
+ * (`inputCloseGraceMs`), 트리 끄기(`treeStopMs`), 그 뒤 출력이 닫히기(`outputCloseLimitMs`), 여유. 컨테이너로 돌지 않는 실행 시도의 길이다.
+ */
+export const runEndMs =
+  inputCloseGraceMs + treeStopMs + outputCloseLimitMs + outerMarginMs;
 
 /** 정책을 붙인 중계(시험용). 연구 목적지는 없고 조직 도구는 404로 답한다. */
 export function attachedRelayHub() {

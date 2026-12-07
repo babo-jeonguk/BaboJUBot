@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import { existsSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -127,15 +128,15 @@ async function fixture(kind: "echo" | "http") {
     { port: 0, host: "127.0.0.1" },
     `the ${kind} destination`
   );
-  const first = Promise.withResolvers<void>();
-  server.on("connection", (socket: net.Socket) => {
-    accepted.push(socket);
-    first.resolve();
-  });
+  server.on("connection", (socket: net.Socket) => accepted.push(socket));
+  // 첫 연결의 사건을 그대로 넘기는 기다림. 거절하지 않는다(서버 오류는 소유자의 listener 획득이 알린다).
+  const first = new Promise<void>((resolve) =>
+    server.once("connection", () => resolve())
+  );
   return {
     port: (server.address() as net.AddressInfo).port,
     accepted,
-    connected: () => first.promise,
+    connected: () => first,
   };
 }
 
@@ -755,12 +756,13 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
             const [socket] = carrying;
             if (socket) {
               // RST는 오류(ECONNRESET) 뒤 close로 온다. once(…, "close")는 그 오류로 거절되므로 close만 듣는다.
-              const closed = Promise.withResolvers<void>();
-              socket.once("close", () => closed.resolve());
+              const closed = new Promise<void>((resolve) =>
+                socket.once("close", () => resolve())
+              );
               target.accepted.at(-1)!.resetAndDestroy();
               recheck.closed = awaitedLater(
                 holds.until(
-                  closed.promise,
+                  closed,
                   "the close of the relay's socket to the destination"
                 )
               );
@@ -1216,7 +1218,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   it("releases a policy hook's wait at the double's reset when its event never comes, and gives the body why", async () => {
     const target = await fixture("echo");
     const asked = folders.signal();
-    const owner = holdsOwner();
+    const owner = holdsOwner(folders);
     /** hook이 담은 기다림. 본문이 해제 뒤 받는다. */
     const hooked: { wait?: Promise<never> } = {};
     const { relays } = hub({
@@ -1258,7 +1260,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   // 실패로 알린다(#286 PR #300 외부 리뷰 2회차 STD-1). 고치기 전에는 reset 뒤의 기다림이 등록되어 다음 reset까지 남았고, 그 이름은
   // 다음 시험의 reset이 알렸다. 이 시험의 소유자가 아닌 따로 만든 소유자로 본다(이 시험의 끝이 실패하지 않게).
   it("refuses a hold begun after its owner's reset at once and reports it as that owner's failure when it ends", async () => {
-    const owner = holdsOwner();
+    const owner = holdsOwner(folders);
     owner.giveUp();
     await expect(
       within(
@@ -1864,18 +1866,24 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   };
   /**
    * 붙잡은 연결을 차례로 받는다(`connection(n)`: `n`번째). `onHeld`를 붙잡기(`holding`)에 넘긴다. 도착이 값(붙잡은 소켓)을 넘기므로
-   * 값이 없는 소유자 신호(`signal`)가 아니라 그 사건을 그대로 넘기는 기다림이다. 붙잡은 소켓은 붙잡기(`holdingConnectsDuring`)가 맡는다.
+   * 값이 없는 소유자 신호(`signal`)가 아니라 그 사건(`held`)을 그대로 기다린다: 붙잡은 수가 n에 닿을 때까지 사건을 하나씩 받는다.
+   * 붙잡은 소켓은 붙잡기(`holdingConnectsDuring`)가 맡는다.
    */
   const heldConnects = () => {
-    const sockets: PromiseWithResolvers<net.Socket>[] = [];
-    const nth = (index: number) =>
-      (sockets[index] ??= Promise.withResolvers<net.Socket>());
-    let count = 0;
+    const sockets: net.Socket[] = [];
+    const arrivals = new EventEmitter();
+    const nth = async (n: number) => {
+      while (sockets.length < n) await once(arrivals, "held");
+      return sockets[n - 1]!;
+    };
     return {
-      onHeld: (socket: net.Socket) => nth(count++).resolve(socket),
+      onHeld: (socket: net.Socket) => {
+        sockets.push(socket);
+        arrivals.emit("held");
+      },
       connection: (n: number) =>
         within(
-          nth(n - 1).promise,
+          nth(n),
           relayStepMs,
           `the relay did not make connection ${n} to the destination`
         ),
@@ -2114,10 +2122,10 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const first = relays.open({ identity, required: [] });
       // 목적지 연결이 붙잡혔다는 사건. 본문은 이것과 CONNECT 연결의 닫힘(사건) 가운데 먼저 온 것을 받는다: 소유자 신호의 도착은 획득만
       // 함께 기다리므로(`arrived(…, unless)`) 사건끼리의 race는 그 사건을 그대로 넘긴다.
-      const dialed = Promise.withResolvers<void>();
+      const dial = new EventEmitter();
       const { held: reached, result: second } = holding(
         () => relays.open({ identity, required: [] }),
-        () => dialed.resolve()
+        () => dial.emit("dialed")
       );
       await ready(first, second);
       const connection = ask(second, "CONNECT", `127.0.0.1:${port}`);
@@ -2130,11 +2138,20 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       const closing = awaitedLater(closingOf(relays, "the hub's close"));
       await caught();
       lookup.open();
-      await within(
-        Promise.race([dialed.promise, closed]),
-        relayStepMs,
-        "the CONNECT neither reached the destination nor closed"
-      );
+      // 어느 사건이 먼저 왔는지를 값으로 받는다: 목적지에 닿았으면 그 단언이 곧바로 실패한다.
+      expect(
+        await within(
+          Promise.race([
+            (async () => {
+              while (reached.length === 0) await once(dial, "dialed");
+              return "reached the destination" as const;
+            })(),
+            closed.then(() => "closed" as const),
+          ]),
+          relayStepMs,
+          "the CONNECT neither reached the destination nor closed"
+        )
+      ).toBe("closed");
       expect(reached).toEqual([]);
       await within(closed, relayStepMs, "the CONNECT did not close");
       // 거부의 답도 없다: 판정 전에 hub 닫기가 그 중계를 끊었다.

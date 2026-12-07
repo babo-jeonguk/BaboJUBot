@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import type { Acquiring } from "@babojubot/process/test-cleanup";
 import { spawn } from "node:child_process";
 import { rmSync } from "node:fs";
@@ -507,19 +508,23 @@ const notReady = `OpenCode가 ${pluginActivationMs / 1000}초 안에 준비를 �
 function pausingClock(pauseMs: number) {
   const clock = manualClock();
   // 쉼 타이머는 제품 코드가 시험 시계에 거는 것이라 정리 중에도 걸릴 수 있다. 닫힌 소유자는 새 신호를 만들지 않으므로(던짐) 차례
-  // 알림은 그 사건을 그대로 넘기는 기다림으로 둔다.
-  const pauses: PromiseWithResolvers<void>[] = [];
-  const nth = (index: number) => (pauses[index] ??= Promise.withResolvers());
+  // 알림은 그 사건(`pause`)을 그대로 기다린다: 걸린 쉼의 수가 n에 닿을 때까지 사건을 하나씩 받는다.
+  const paused = new EventEmitter();
   let count = 0;
+  const reached = async (n: number) => {
+    while (count < n) await once(paused, "pause");
+  };
   return {
     ...clock,
     setTimeout(callback: () => void, ms: number) {
       const handle = clock.setTimeout(callback, ms);
-      if (ms === pauseMs) nth(count++).resolve();
+      if (ms === pauseMs) {
+        count++;
+        paused.emit("pause");
+      }
       return handle;
     },
-    pause: (n: number) =>
-      within(nth(n - 1).promise, waitMs, `pause ${n} was not set`),
+    pause: (n: number) => within(reached(n), waitMs, `pause ${n} was not set`),
   };
 }
 /** 시뮬레이터가 받은 요청(시한 전의 다시 묻기, 붙잡아 둔 요청)을 알리는 loopback listener. `arrived`는 첫 알림이다. */

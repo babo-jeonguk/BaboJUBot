@@ -88,7 +88,7 @@ it.skipIf(process.platform === "win32")(
       "the relay server"
     );
     // 이 시험의 닫기를 붙잡는 문은 판정하는 소유자 밖의 것이라 그 정리가 열지 않는다. 시험의 소유자가 정리 첫 단계에서 연다.
-    const holding = holdsOwner();
+    const holding = holdsOwner(folders);
     folders.atClose(() => holding.giveUp());
     serverFaults.holdClose = {
       at: (address) => address === at,

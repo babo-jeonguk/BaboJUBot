@@ -8,6 +8,7 @@
 // 세션 확인·한도는 시험이 옮기는 시계(`manualClock`)로 잰다. 시험은 띄움·끄기 시작 같은 상태를 본 뒤에만 시계를 옮겨, 시한과
 // 대역의 순서가 실제 시간이 아니라 시험이 정한 차례로 온다(#286 항목 33).
 import assert from "node:assert/strict";
+import { EventEmitter, once } from "node:events";
 import { test } from "node:test";
 import type { TreeExit, TreeStart } from "@babojubot/process";
 import {
@@ -64,25 +65,22 @@ function launcher(
   stop: (tree: FakeWorker) => Promise<void>
 ) {
   const launched: FakeWorker[] = [];
-  const waiting: { count: number; arrived: () => void }[] = [];
+  /** 띄울 때마다 내는 사건. `launchedCount`는 띄운 수가 닿을 때까지 그 사건을 기다린다. */
+  const launches = new EventEmitter();
+  /** 띄운 수가 `count`에 닿을 때까지 띄움 사건을 하나씩 기다린다. */
+  const reached = async (count: number) => {
+    while (launched.length < count) await once(launches, "launch");
+  };
   return {
     launched,
     launch: () => {
       const tree = fakeWorker(owner, 100 + launched.length, stop);
       launched.push(tree);
-      for (const wait of waiting.filter((w) => w.count <= launched.length))
-        wait.arrived();
+      launches.emit("launch");
       return tree;
     },
     launchedCount: (count: number) =>
-      within(
-        new Promise<void>((arrived) => {
-          if (launched.length >= count) arrived();
-          else waiting.push({ count, arrived });
-        }),
-        eventMs,
-        `launch ${count} did not come`
-      ),
+      within(reached(count), eventMs, `launch ${count} did not come`),
   };
 }
 

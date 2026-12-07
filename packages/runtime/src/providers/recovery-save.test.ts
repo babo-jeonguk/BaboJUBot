@@ -3,7 +3,11 @@ import { once } from "node:events";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import {
+  neverAborted,
+  ownedSpy,
+  testFolders,
+} from "@babojubot/process/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import { recordProcess } from "./recovery.ts";
 import { runnerMs } from "./test-support.ts";
@@ -65,16 +69,20 @@ function blockRenames(directory: string, times: number) {
 const blockedPlaces = (blocked: ReturnType<typeof blockRenames>) =>
   blocked.failedAt.map(({ to }) => to);
 
-/** 감독 실행기가 첫 메시지로 시작 시각을 알리는 때를 시험이 정한다. `tell()`이 돌려주는 약속은 기록 쪽이 그 값을 받은 뒤에 이행한다. */
+/**
+ * 감독 실행기가 첫 메시지로 시작 시각을 알리는 때를 시험이 정한다. 제품이 기다리는 값은 소유자 gate가 붙잡는다: 시험이 알리지 못한 채
+ * 끝나도(본문 실패) 정리의 첫 단계에서 열려 제품은 시작 시각 없음(`undefined`)을 받는다. `tell()`이 돌려주는 약속은 기록 쪽이 그 값을
+ * 받은 뒤에 이행한다.
+ */
 function startLater() {
-  let report!: (start: string | undefined) => void;
-  const supervisorStart = new Promise<string | undefined>((resolve) => {
-    report = resolve;
-  });
+  const reported = folders.gate();
+  let start: string | undefined;
+  const supervisorStart = reported.wait(neverAborted).then(() => start);
   return {
     supervisorStart,
-    tell: (start: string | undefined) => {
-      report(start);
+    tell: (value: string | undefined) => {
+      start = value;
+      reported.open();
       return supervisorStart.then(() => undefined);
     },
   };

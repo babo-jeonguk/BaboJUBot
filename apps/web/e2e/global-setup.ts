@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { awaitedLater, withOwner } from "@babojubot/process/test-cleanup";
 import {
@@ -29,10 +30,12 @@ export async function startSharedServer({
   port?: number;
   afterStart?: (server: ServerProcess) => void | Promise<void>;
 } = {}) {
-  // 범위가 준비를 마쳤다는 알림과, 정리 함수가 범위를 끝내라고 하는 알림. 범위 밖(Playwright의 준비·정리 차례)이 범위를 여닫는
-  // 신호라 소유자의 gate·신호(범위 안의 제품 코드·시험이 기다리는 것)가 아니다.
-  const started = Promise.withResolvers<void>();
-  const teardown = Promise.withResolvers<void>();
+  // 범위가 준비를 마쳤다는 알림(`started`)과, 정리 함수가 범위를 끝내라고 하는 알림(`teardown`). 범위 밖(Playwright의 준비·정리
+  // 차례)이 범위를 여닫는 사건이라 소유자의 gate·신호(범위 안의 제품 코드·시험이 기다리는 것)가 아니다. 준비는 상태(`ready`)로도
+  // 남겨 알림 뒤에 건 기다림도 놓치지 않는다. 끝내라는 알림의 기다림은 그 알림보다 먼저 건다.
+  const scopeEvents = new EventEmitter();
+  let ready = false;
+  const teardown = once(scopeEvents, "teardown");
   const scope = awaitedLater(
     withOwner(async (owner) => {
       const server = await startServerProcess(owner, {
@@ -55,14 +58,20 @@ export async function startSharedServer({
         },
       });
       await afterStart?.(server);
-      started.resolve();
-      await teardown.promise;
+      ready = true;
+      scopeEvents.emit("started");
+      await teardown;
     })
   );
   // 준비가 실패하면 범위는 정리를 마친 뒤 그 실패로 끝난다(준비를 마쳤다는 알림은 오지 않는다).
-  await Promise.race([started.promise, scope]);
+  await Promise.race([
+    (async () => {
+      if (!ready) await once(scopeEvents, "started");
+    })(),
+    scope,
+  ]);
   return () => {
-    teardown.resolve();
+    scopeEvents.emit("teardown");
     return scope;
   };
 }

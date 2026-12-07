@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
 import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
@@ -19,7 +20,8 @@ const holder = fileURLToPath(
 function watchLifelines(server: net.Server) {
   /** 이름 → 그 연결. 닫히면 `closed`가 이행한다. */
   const lines = new Map<string, { open: boolean; closed: Promise<void> }>();
-  const arrived = new Map<string, () => void>();
+  /** 이름이 온 사건(`line:<이름>`). 기다리는 쪽은 그 사건을 기다린다(이름마다 기다리는 쪽이 여럿이어도 모두 받는다). */
+  const arrivals = new EventEmitter();
   server.on("connection", (socket) => {
     let buffer = "";
     // 끝난 프로그램의 연결은 Windows에서 재설정(ECONNRESET)으로 끝난다. 닫힘으로 다루고 오류는 그 신호로만 본다.
@@ -40,7 +42,7 @@ function watchLifelines(server: net.Server) {
         ),
       };
       lines.set(name, line);
-      arrived.get(name)?.();
+      arrivals.emit(`line:${name}`);
       // 이름을 받았다고 답한다. 프로그램은 이 답 뒤에 이어 갈 수 있다(`hold`의 `then`).
       socket.write("ok\n");
     };
@@ -49,7 +51,7 @@ function watchLifelines(server: net.Server) {
   const connected = (name: string) =>
     lines.has(name)
       ? Promise.resolve()
-      : new Promise<void>((resolve) => arrived.set(name, resolve));
+      : once(arrivals, `line:${name}`).then(() => undefined);
   return (port: number) => ({
     port,
     /**

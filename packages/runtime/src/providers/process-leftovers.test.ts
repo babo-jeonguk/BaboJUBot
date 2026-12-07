@@ -13,7 +13,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { exited, testFolders } from "@babojubot/process/testing";
 import { outerMarginMs, within } from "@babojubot/process/test-support";
-import { waitMs } from "./test-support.ts";
+import { runEndMs, runnerMs, waitMs } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // Claude Code·Codex·Antigravity는 셸 명령을 새 세션에 띄운다. 프로그램이 어떻게 끝나든, 실행 시도의 정리가 끝나면(`done`)
@@ -29,15 +29,20 @@ beforeAll(async () => {
 const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-/** 실행 시도의 끝(`done`)을 상한 안에서 기다린다. */
+/** 실행 시도의 끝(`done`)을 상한(`runEndMs`) 안에서 기다린다. */
 const finished = (run: ReturnType<typeof startProcess>) =>
-  within(run.done, 20_000, "the run did not finish");
+  within(run.done, runEndMs, "the run did not finish");
 /** 그 프로그램이 아직 돈다: 그 프로그램이 쥔 연결 `name`이 열려 있다. 번호는 신호를 보낼 곳으로만 쓴다. */
 const running = (name: string) => lifelines.open(name);
-/** 연결이 닫혀 프로그램이 끝났음을 상한 안에서 확인한다. */
+/** 연결이 닫혀 프로그램이 끝났음을 이름마다 상한(`waitMs`) 안에서 차례로 확인한다. */
 const stopped = async (...names: string[]) => {
-  for (const name of names) await lifelines.closed(name);
+  for (const name of names) await lifelines.closed(name, waitMs);
 };
+/**
+ * 실행 시도 하나를 띄워 끝내는 시험의 차례 기다림: 폴더 만들기(`start`), 남긴 프로그램의 알림, 실행 시도의 끝(`finished`), 남긴 둘의
+ * 닫힘(`stopped`). 러너 시한은 이것을 `runnerMs`로 더한다(실행 시도 하나 = 보고하지 않는 몫 하나).
+ */
+const leftoverRunWaits = [folderMakeMs, waitMs, runEndMs, waitMs, waitMs];
 
 let count = 0;
 const keep = "setInterval(() => {}, 1000)";
@@ -117,57 +122,73 @@ ${keep};
 describe.skipIf(process.platform === "win32")(
   "programs a run leaves in another session",
   () => {
-    it("are stopped when the program is killed outright", async () => {
-      const { run, left, names } = await start(
-        `process.kill(process.pid, "SIGKILL")`
-      );
-      await left;
-      const exit = await finished(run);
-      expect(exit.broken).toBe(false);
-      await stopped(names.child, names.grandchild);
-    });
+    it(
+      "are stopped when the program is killed outright",
+      async () => {
+        const { run, left, names } = await start(
+          `process.kill(process.pid, "SIGKILL")`
+        );
+        await left;
+        const exit = await finished(run);
+        expect(exit.broken).toBe(false);
+        await stopped(names.child, names.grandchild);
+      },
+      runnerMs(leftoverRunWaits)
+    );
 
-    it("are stopped when the program exits on its own", async () => {
-      const { run, left, names } = await start(`process.exit(0)`);
-      await left;
-      const exit = await finished(run);
-      expect(exit.code).toBe(0);
-      await stopped(names.child, names.grandchild);
-    });
+    it(
+      "are stopped when the program exits on its own",
+      async () => {
+        const { run, left, names } = await start(`process.exit(0)`);
+        await left;
+        const exit = await finished(run);
+        expect(exit.code).toBe(0);
+        await stopped(names.child, names.grandchild);
+      },
+      runnerMs(leftoverRunWaits)
+    );
 
-    it("are stopped when the run is cancelled", async () => {
-      const { run, left, names } = await start("");
-      await left;
-      run.end();
-      await finished(run);
-      await stopped(names.child, names.grandchild);
-    });
+    it(
+      "are stopped when the run is cancelled",
+      async () => {
+        const { run, left, names } = await start("");
+        await left;
+        run.end();
+        await finished(run);
+        await stopped(names.child, names.grandchild);
+      },
+      runnerMs(leftoverRunWaits)
+    );
 
-    it("leave another run's programs, unrelated programs and the server alone", async () => {
-      const other = await start("");
-      await other.left;
-      const unrelated = folders.ownChild(() =>
-        spawn(process.execPath, ["-e", keep], {
-          detached: true,
-          stdio: "ignore",
-        })
-      );
-      const { run, left, names } = await start(
-        `process.kill(process.pid, "SIGKILL")`
-      );
-      await left;
-      await finished(run);
-      await stopped(names.child, names.grandchild);
-      expect(running(other.names.child)).toBe(true);
-      expect(running(other.names.grandchild)).toBe(true);
-      // 시험이 띄운 자식은 Node가 끝을 보기 전에는 거두어지지 않아, 그 번호는 아직 그 프로그램이다.
-      expect(unrelated.exitCode).toBeNull();
-      expect(unrelated.signalCode).toBeNull();
-      expect(exited(unrelated.pid!)).toBe(false);
-      expect(exited(process.pid)).toBe(false);
-      other.run.end();
-      await finished(other.run);
-      await stopped(other.names.child, other.names.grandchild);
-    });
+    it(
+      "leave another run's programs, unrelated programs and the server alone",
+      async () => {
+        const other = await start("");
+        await other.left;
+        const unrelated = folders.ownChild(() =>
+          spawn(process.execPath, ["-e", keep], {
+            detached: true,
+            stdio: "ignore",
+          })
+        );
+        const { run, left, names } = await start(
+          `process.kill(process.pid, "SIGKILL")`
+        );
+        await left;
+        await finished(run);
+        await stopped(names.child, names.grandchild);
+        expect(running(other.names.child)).toBe(true);
+        expect(running(other.names.grandchild)).toBe(true);
+        // 시험이 띄운 자식은 Node가 끝을 보기 전에는 거두어지지 않아, 그 번호는 아직 그 프로그램이다.
+        expect(unrelated.exitCode).toBeNull();
+        expect(unrelated.signalCode).toBeNull();
+        expect(exited(unrelated.pid!)).toBe(false);
+        expect(exited(process.pid)).toBe(false);
+        other.run.end();
+        await finished(other.run);
+        await stopped(other.names.child, other.names.grandchild);
+      },
+      runnerMs([...leftoverRunWaits, ...leftoverRunWaits], 2)
+    );
   }
 );

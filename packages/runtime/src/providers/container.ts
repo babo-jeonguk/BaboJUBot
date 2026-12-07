@@ -496,6 +496,8 @@ type DockerResult = {
 
 /** docker 클라이언트 명령 하나의 기본 상한. 닿으면 그 트리를 끄고 끝난 것을 확인한다. */
 export const dockerCommandLimitMs = 30_000;
+/** 격리 확인(`probe`)이 검사 컨테이너 실행 하나에 주는 상한. */
+export const probeRunLimitMs = 60_000;
 
 /**
  * docker 클라이언트 명령 하나를 공용 실행으로 끝까지 돌린다. 상한·취소에 닿으면 그 트리를 끄고 확인한다. 실패해도 던지지 않고
@@ -589,6 +591,11 @@ function dockerEnding(
   return `${ending}${reported ? `: ${reported}` : ""}`;
 }
 
+/** 컨테이너 지우기(`removeContainer`)의 시도 수. 시도마다 지우기와 조회 두 명령을 낸다(각 `dockerCommandLimitMs`). */
+export const removeContainerAttempts = 3;
+/** 컨테이너가 아직 보이면 다음 지우기 시도 전에 쉬는 시간. */
+export const removeContainerPauseMs = 1000;
+
 export async function removeContainer(
   settings: ContainerSettings,
   name: string
@@ -599,7 +606,7 @@ export async function removeContainer(
   let lastInspected:
     | Pick<DockerResult, "code" | "stderr" | "stopped" | "signal" | "failure">
     | undefined;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < removeContainerAttempts; attempt++) {
     const removed = await runDocker(settings, ["rm", "-f", name]);
     if (removed.code !== 0) lastFailure = removed;
     const inspected = await runDocker(settings, ["container", "inspect", name]);
@@ -609,7 +616,7 @@ export async function removeContainer(
       /no such (container|object)/i.test(inspected.stderr)
     )
       return true;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await new Promise((resolve) => setTimeout(resolve, removeContainerPauseMs));
   }
   const reported = lastFailure ?? lastInspected;
   if (reported)
@@ -896,7 +903,12 @@ export function createDockerEnvironment(
               args: ["-e", probeScript, JSON.stringify(input)],
               relay: relay.directory,
             });
-            const finished = await runDocker(settings, args, 60_000, signal);
+            const finished = await runDocker(
+              settings,
+              args,
+              probeRunLimitMs,
+              signal
+            );
             // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
             if (finished.code !== 0)
               throw new Error("isolation probe container failed", {
