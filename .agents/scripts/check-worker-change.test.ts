@@ -5,15 +5,15 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  childCommandMs,
   folderMakeMs,
-  withOwner,
   type ResourceOwner,
+  withOwner,
 } from "@babojubot/process/test-cleanup";
 
 const script = fileURLToPath(
   new URL("./check-worker-change.ts", import.meta.url)
 );
-const limitMs = 30_000;
 const passing = `"${process.execPath}" -e "console.log('noisy output')"`;
 
 const workerDefinition = `---
@@ -43,7 +43,7 @@ function git(cwd: string, ...args: string[]) {
     cwd,
     env,
     encoding: "utf8",
-    timeout: limitMs,
+    timeout: childCommandMs,
   }).trim();
 }
 
@@ -95,7 +95,7 @@ function run(cwd: string, args: string[]) {
     cwd,
     env,
     encoding: "utf8",
-    timeout: limitMs,
+    timeout: childCommandMs,
   });
   return { status: result.status, output: result.stdout + result.stderr };
 }

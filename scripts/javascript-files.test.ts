@@ -8,9 +8,10 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import {
+  childCommandMs,
   folderMakeMs,
-  withOwner,
   type ResourceOwner,
+  withOwner,
 } from "@babojubot/process/test-cleanup";
 import { field } from "../.agents/scripts/json-field.ts";
 import { addedJavaScript, isJavaScript } from "./javascript-files.ts";
@@ -29,7 +30,7 @@ const check = (input: string) =>
   spawnSync(process.execPath, [script], {
     input,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: childCommandMs,
     killSignal: "SIGKILL",
   });
 
@@ -157,7 +158,7 @@ async function changesRepository(
     execFileSync("git", args, {
       cwd,
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: childCommandMs,
       killSignal: "SIGKILL",
       env: gitEnvironment,
     }).trim();
@@ -216,7 +217,7 @@ function runDiffStep(cwd: string, base: string | undefined) {
     {
       cwd,
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: childCommandMs,
       killSignal: "SIGKILL",
       env: {
         ...gitEnvironment,

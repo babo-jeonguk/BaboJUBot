@@ -7,6 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  childCommandMs,
   folderMakeMs,
   type ResourceOwner,
   withOwner,
@@ -34,7 +35,7 @@ test("refuses a missing, non-numeric or out-of-range port and unknown arguments 
   ]) {
     const result = spawnSync(process.execPath, [script, ...args], {
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: childCommandMs,
       killSignal: "SIGKILL",
     });
     if (result.error) throw result.error;
@@ -49,7 +50,7 @@ test("refuses a missing, non-numeric or out-of-range port and unknown arguments 
 test("prints its header comment as help and does not listen", () => {
   const result = spawnSync(process.execPath, [script, "--help"], {
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: childCommandMs,
     killSignal: "SIGKILL",
   });
   if (result.error) throw result.error;

@@ -12,7 +12,11 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isAlias, isSeq, parse, parseDocument } from "yaml";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import {
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
@@ -644,7 +648,7 @@ function reportOf(config) {
     ],
     {
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: childCommandMs,
       killSignal: "SIGKILL",
       env: {
         ...process.env,

@@ -4,11 +4,12 @@ import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import {
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 import { findCodeMapProblems } from "./check-code-map.mjs";
-
-/** 시험이 띄우는 자식 명령(git, 검사 스크립트) 한 번의 상한. 셀 수 없는 몫이라 시험이 정한다. */
-const commandMs = 30_000;
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const area = "docs/agents/code-map/area.md";
@@ -987,7 +988,7 @@ test("the command checks Git's file list and fails with the problems", async () 
       [area]: table(["실행 시작", "`planRunStart`·`claimNextRun`", ""]),
     });
     execFileSync("git", ["init"], {
-      timeout: commandMs,
+      timeout: childCommandMs,
       killSignal: "SIGKILL",
       cwd: fixture,
       stdio: "ignore",
@@ -997,7 +998,7 @@ test("the command checks Git's file list and fails with the problems", async () 
       killSignal: "SIGKILL",
       cwd: fixture,
       encoding: "utf8",
-      timeout: commandMs,
+      timeout: childCommandMs,
     });
     assert.equal(result.status, 1);
     assert.match(

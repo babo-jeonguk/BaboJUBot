@@ -5,7 +5,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import {
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 import { fileURLToPath } from "node:url";
 import { isTestFile, testFiles } from "../../scripts/test-files.mjs";
 import { editRules, isProtected } from "./worker-permissions.ts";
@@ -16,9 +20,6 @@ import {
   settingModules,
 } from "./protected-files.ts";
 
-/** 시험이 띄우는 자식 명령(git, 검사 스크립트) 한 번의 상한. 셀 수 없는 몫이라 시험이 정한다. */
-const commandMs = 30_000;
-
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../.."
@@ -28,7 +29,7 @@ const rules = editRules(
 );
 if (!rules) throw new Error("dev-worker.md has no frontmatter");
 const tracked = execFileSync("git", ["ls-files", "-z"], {
-  timeout: commandMs,
+  timeout: childCommandMs,
   killSignal: "SIGKILL",
   cwd: root,
   encoding: "utf8",
@@ -97,7 +98,7 @@ test("the code worker may edit a product file named like a test helper or placed
   // The denied names come from the test scope, which names helpers only in some packages and folders. The same name
   // elsewhere in product code (another package's src, a sub folder) is product code and stays editable.
   const sources = execFileSync("git", ["ls-files", "-z"], {
-    timeout: commandMs,
+    timeout: childCommandMs,
     killSignal: "SIGKILL",
     cwd: root,
     encoding: "utf8",

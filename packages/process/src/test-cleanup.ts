@@ -52,6 +52,12 @@ export const folderRemoveMs = 10_000;
 export const folderMakeMs = 10_000;
 
 /**
+ * 시험(node:test·개발 도구 시험)이 동기로 띄우는 자식 명령 한 번(git, 검사·개발 스크립트 한 번 실행)의 상한. 제품 상한이 없어 시험이 정한
+ * 보고 시한이다. 넘기면 자식을 SIGKILL로 끝내고 그 호출이 실패로 알린다. 평소에는 2초 안에 끝난다.
+ */
+export const childCommandMs = 30_000;
+
+/**
  * 시험 정리가 폴더 하나를 상한 안에서 지운다(`removeFolder`, 다시 시도 포함). 넘기면 어느 폴더를 지우다 멈췄는지 알리고 실패한다.
  * 기본 상한 10초는 기본 다시 시도(3회, 대기 합 0.6초)를 담는다. 다시 시도를 늘리면 그 대기의 합보다 긴 `removeTimeoutMs`를 함께 준다.
  * 나머지 선택(`retries`·`retryDelayMs`·`rm`·`wait`)은 `removeFolder`에 그대로 넘긴다.

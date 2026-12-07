@@ -10,10 +10,11 @@ import {
   loadContext,
   postToGitHub,
 } from "./gh-post.mjs";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
-
-/** 시험이 띄우는 자식 명령(git, 검사 스크립트) 한 번의 상한. 셀 수 없는 몫이라 시험이 정한다. */
-const commandMs = 30_000;
+import {
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -30,7 +31,7 @@ function git(cwd, ...args) {
     "git",
     ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args],
     {
-      timeout: commandMs,
+      timeout: childCommandMs,
       killSignal: "SIGKILL",
       cwd,
       encoding: "utf8",
@@ -459,7 +460,7 @@ test("the command stops before gh when the body has a local-only path", async ()
         killSignal: "SIGKILL",
         cwd: fixture,
         encoding: "utf8",
-        timeout: commandMs,
+        timeout: childCommandMs,
         // gh가 불리면 실패하도록 PATH를 비운다.
         env: { ...process.env, PATH: "" },
       }

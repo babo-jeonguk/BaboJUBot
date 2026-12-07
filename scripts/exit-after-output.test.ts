@@ -8,7 +8,11 @@ import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import {
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 import { within } from "@babojubot/process/test-support";
 
 // 같은 폴더의 도움을 URL로 바로 푼다. URL의 pathname은 퍼센트 인코딩된 글이라 파일 경로나 다른 파일 URL의 재료가 아니다.
@@ -19,7 +23,7 @@ function run(code: string) {
   return spawnSync(process.execPath, ["--input-type=module", "-e", code], {
     encoding: "utf8",
     maxBuffer: 64 << 20,
-    timeout: 60_000,
+    timeout: childCommandMs,
     killSignal: "SIGKILL",
   });
 }
@@ -70,7 +74,7 @@ process.exit(await afterOutput(3));
     const result = spawnSync(process.execPath, [script], {
       encoding: "utf8",
       maxBuffer: 64 << 20,
-      timeout: 60_000,
+      timeout: childCommandMs,
       killSignal: "SIGKILL",
     });
     assert.equal(result.status, 3, result.stderr.slice(-200));

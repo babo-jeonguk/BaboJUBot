@@ -17,10 +17,11 @@ import {
   testSuites,
 } from "./test-suites.ts";
 import { codeFormatPattern } from "./test-files.mjs";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
-
-/** 시험이 띄우는 자식 명령(git, 검사 스크립트) 한 번의 상한. 셀 수 없는 몫이라 시험이 정한다. */
-const commandMs = 60_000;
+import {
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const at = (file) => path.join(root, file);
@@ -42,7 +43,12 @@ function report(files) {
 const repositoryFiles = execFileSync(
   "git",
   ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-  { cwd: root, encoding: "utf8", timeout: commandMs, killSignal: "SIGKILL" }
+  {
+    cwd: root,
+    encoding: "utf8",
+    timeout: childCommandMs,
+    killSignal: "SIGKILL",
+  }
 )
   .split("\0")
   .filter(Boolean);
@@ -390,7 +396,7 @@ test("fails the command for a rejected, unreadable or unnamed report, prints the
     );
     const run = (...args) =>
       spawnSync(process.execPath, [checker, ...args], {
-        timeout: commandMs,
+        timeout: childCommandMs,
         killSignal: "SIGKILL",
         encoding: "utf8",
         env: { ...process.env, BABOJUBOT_TEST_REPORTS: dir },
@@ -453,7 +459,7 @@ test("fails the command for a rejected, unreadable or unnamed report, prints the
       process.execPath,
       [checker, "--expect", "server,web"],
       {
-        timeout: commandMs,
+        timeout: childCommandMs,
         killSignal: "SIGKILL",
         encoding: "utf8",
         env: {
@@ -469,7 +475,7 @@ test("fails the command for a rejected, unreadable or unnamed report, prints the
       process.execPath,
       [checker, "--expect", "server"],
       {
-        timeout: commandMs,
+        timeout: childCommandMs,
         killSignal: "SIGKILL",
         encoding: "utf8",
         env: { ...process.env, BABOJUBOT_TEST_REPORTS: "" },
@@ -511,7 +517,12 @@ test("runs node:test files, keeps their exit code and writes a report the checke
       spawnSync(
         process.execPath,
         [driver, name, ...files.map((file) => path.join(fixtures, file))],
-        { timeout: commandMs, killSignal: "SIGKILL", encoding: "utf8", env }
+        {
+          timeout: childCommandMs,
+          killSignal: "SIGKILL",
+          encoding: "utf8",
+          env,
+        }
       );
     const run = (name, ...files) => runIn(childEnv(dir), name, ...files);
     const passing = run("fixture-pass", "passes.test.mjs");
@@ -614,7 +625,7 @@ test("runs a node:test suite by its name only, with the files the suite definiti
     process.execPath,
     [runner, "check-rules", "scripts/lint-rules.test.mjs"],
     {
-      timeout: commandMs,
+      timeout: childCommandMs,
       killSignal: "SIGKILL",
       encoding: "utf8",
       env: childEnv(""),
@@ -626,7 +637,7 @@ test("runs a node:test suite by its name only, with the files the suite definiti
     /usage: node scripts\/run-node-tests\.mjs <suite>/
   );
   const vitestSuite = spawnSync(process.execPath, [runner, "core"], {
-    timeout: commandMs,
+    timeout: childCommandMs,
     killSignal: "SIGKILL",
     encoding: "utf8",
     env: childEnv(""),

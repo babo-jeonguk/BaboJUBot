@@ -4,12 +4,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import {
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 import { codeFormats, isTestFile } from "./test-files.mjs";
 import { plan } from "./verify-changed.mjs";
 
 const script = fileURLToPath(new URL("./verify-changed.mjs", import.meta.url));
-const limitMs = 30_000;
 
 const graph = {
   "@babojubot/contracts": { dir: "packages/contracts", deps: [] },
@@ -450,7 +453,7 @@ function git(cwd, ...args) {
     cwd,
     env,
     encoding: "utf8",
-    timeout: limitMs,
+    timeout: childCommandMs,
   }).trim();
 }
 
@@ -504,7 +507,7 @@ function run(cwd, args) {
     cwd,
     env,
     encoding: "utf8",
-    timeout: limitMs,
+    timeout: childCommandMs,
   });
   return {
     status: result.status,

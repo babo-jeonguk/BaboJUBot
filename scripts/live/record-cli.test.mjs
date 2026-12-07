@@ -20,6 +20,7 @@ import {
   acquireClosable,
   acquireListener,
   awaitedLater,
+  childCommandMs,
   folderMakeMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
@@ -266,7 +267,7 @@ test("record-cli answers a missing folder or program with its usage", () =>
     for (const args of [[], [dir]]) {
       const result = spawnSync(process.execPath, [script, ...args], {
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: childCommandMs,
         killSignal: "SIGKILL",
         env: environment,
       });

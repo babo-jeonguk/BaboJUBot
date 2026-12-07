@@ -12,7 +12,11 @@ import {
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import {
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 import {
   configInputs,
   diagnosticsOf,
@@ -29,7 +33,7 @@ const git = (cwd, ...args) =>
   execFileSync("git", args, {
     cwd,
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: childCommandMs,
     killSignal: "SIGKILL",
   });
 
