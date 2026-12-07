@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { createSettledOrganization } from "./support/organization.ts";
+import { createSettledOrganization, leadRun } from "./support/organization.ts";
 import { routeWork } from "./support/route-work.ts";
 import {
   neverAborted,
@@ -11,9 +11,6 @@ import { test } from "./support/owner.ts";
 // 승인 요청·결과 제출의 결정 영역(#144): 이 화면의 성공만 결정 기록으로 포커스를 옮기고, 다른 화면의 결정(Event)과
 // 이미 결정됐다는 거절(409), 다른 항목으로 옮긴 뒤의 늦은 응답은 지금 포커스를 그대로 둔다.
 // 일시정지·중단 안내는 결정 종류마다 실제 효과를 말한다.
-
-/** 가짜 Lead의 실행 시도를 기다리는 시한. */
-const leadWork = { timeout: 30_000 };
 
 type Org = { id: string; api: (path: string) => string };
 
@@ -49,7 +46,7 @@ const runsSettled = (page: Page, org: Org) =>
     .poll(async () => {
       const list = await get<{ status: string }[]>(page, org.api("/runs"));
       return list.length > 0 && list.every((r) => r.status === "completed");
-    }, leadWork)
+    }, leadRun)
     .toBe(true);
 
 async function pendingApprovals(page: Page, org: Org, kind: string) {
@@ -71,7 +68,7 @@ async function approveInitial(page: Page, org: Org) {
     .poll(async () => {
       const tasks = await get<{ status: string }[]>(page, org.api("/tasks"));
       return tasks.filter((t) => t.status === "completed").length;
-    }, leadWork)
+    }, leadRun)
     .toBe(2);
 }
 
@@ -82,14 +79,14 @@ async function requestResult(page: Page, org: Org) {
       await get<{ id: string; status: string }[]>(page, org.api("/results"))
     ).find((s) => s.status === "pending")?.id;
   await post(page, org.api("/messages"), { body: "결과 제출 부탁해요" });
-  await expect.poll(pending, leadWork).toBeTruthy();
+  await expect.poll(pending, leadRun).toBeTruthy();
   await runsSettled(page, org);
   return (await pending())!;
 }
 
 /**
  * 결정 POST를 가로챈다. `reply`는 서버까지 보내 저장하게 한 뒤 응답만 `release`까지 붙잡아, 그사이 서버의 Event가 응답보다
- * 먼저 화면에 닿게 한다. `sent()`는 서버가 응답해 붙잡을 때까지 상한(`leadWork`) 안에서 기다린다. `deliver`는 응답을 놓아주고
+ * 먼저 화면에 닿게 한다. `sent()`는 서버가 응답해 붙잡을 때까지 상한(`leadRun`) 안에서 기다린다. `deliver`는 응답을 놓아주고
  * 화면이 그 응답을 받을 때까지 기다린다. 응답은 놓아주기 전에는 끝나지 않으므로 그 대기는 놓아줄 때 건다.
  * 붙잡기는 시험의 소유자 gate라 시험이 실패해도 정리의 첫 동기 단계가 놓아 준다. route 떼기는 소유자가 맡은 획득의 놓기다: 본문이
  * 실패하면 정리가, 시험 중간에는 `dispose`가 그 놓기를 한 번 돌린다(gate를 열고 route를 뗀다).
@@ -118,7 +115,7 @@ async function holdDecisionReply(owner: ResourceOwner, page: Page) {
   await page.route(url, handler);
   return {
     sent: () =>
-      reached.arrived(leadWork.timeout, "the decision reply was not held"),
+      reached.arrived(leadRun.timeout, "the decision reply was not held"),
     release: () => released.open(),
     deliver: async () => {
       const delivered = page.waitForEvent("requestfinished", {
@@ -215,7 +212,7 @@ test("a stopped organization refuses initial approval decisions but still takes 
     await expect
       .poll(
         async () => (await pendingApprovals(page, org, "add_worker")).length,
-        leadWork
+        leadRun
       )
       .toBe(count);
     await runsSettled(page, org);
@@ -319,7 +316,7 @@ test("result decisions say what they do to a paused organization, focus the reco
     (
       await get<{ id: string; status: string }[]>(page, org.api("/results"))
     ).find((s) => s.status === "pending")?.id;
-  await expect.poll(pendingSecond, leadWork).toBeTruthy();
+  await expect.poll(pendingSecond, leadRun).toBeTruthy();
   const second = (await pendingSecond())!;
   await runsSettled(page, org);
   await post(page, org.api("/pause"));
@@ -399,7 +396,7 @@ test("switching between result submissions on the Inbox and detail screens leave
       ).find(
         (s) => s.status === "pending" && s.previousSubmissionId === previous
       )?.id;
-    await expect.poll(find, leadWork).toBeTruthy();
+    await expect.poll(find, leadRun).toBeTruthy();
     await runsSettled(page, org);
     return (await find())!;
   };
@@ -523,7 +520,7 @@ test("a completed organization locks the decisions that change its stage, like t
     owner,
     page,
     "the completed organization",
-    leadWork.timeout
+    leadRun.timeout
   );
   await page.route(
     new RegExp(`/api/organizations/${org.id}$`),

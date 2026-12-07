@@ -37,6 +37,16 @@ import {
 
 /** apps/server/src/stop-request.ts의 `stopRequest`와 같은 모양. 서버 패키지 코드를 화면 시험에 들이지 않으려고 따로 적는다. */
 const stopRequest = { type: "babojubot:stop" } as const;
+/**
+ * 서버를 띄운 뒤 시작 줄을 기다리는 상한. 서버 시작 전체에는 제품 상한이 없어(후속 후보로 #270에 기록) 시험이 정한 값이다. 덮는 단계:
+ * - 프로세스 시작과 모듈 읽기: 제품 상한 없음.
+ * - 임시 cluster 얻기(`openEphemeralDatabase` → `ephemeralCluster`, 죽은 주인이 남긴 것 치우기 포함): 단계마다 제품 상한이 있다(`@babojubot/db`
+ *   시험 쪽 합 `ephemeralClusterWaitMs`).
+ * - 내장 Postgres 시작(initdb, `pg_ctl start`): 제품 상한이 있다(`startSeconds` + `pgCtlMarginMs`, 시험 쪽 합 `embeddedStartWaitMs`). 그
+ *   상한(75초)은 이 값보다 길다. 이 화면 시험 패키지는 `@babojubot/db`에 기대지 않아 그 이름을 셈하지 않는다. 그보다 늦은 시작은 여기서
+ *   시작하지 못한 서버로 실패하고, 소유자가 서버를 끝낸 뒤 그 끝을 확인한다.
+ * - migration과 HTTP 서버 듣기(`startServer`): 제품 상한 없음.
+ */
 const readyTimeoutMs = 60_000;
 /** 서버가 끝난 뒤 그 출력이 끝나기를 기다리는 상한(시작 줄이 늦게 닿을 수 있다). */
 const readyOutputEndMs = 10_000;
@@ -45,7 +55,7 @@ const exitAfterOutputEndMs = 10_000;
 /** 서버의 정리 시한. 기다리는 쪽은 그보다 길게 기다려, 서버가 스스로 끝나며 내장 Postgres를 멈출 기회를 준다. */
 export const serverShutdownMs = 10_000;
 /** 멈춤 요청을 받은 서버가 스스로 끝나기를 기다리는 상한(서버의 정리 시한에 여유). */
-export const exitWaitMs = serverShutdownMs + 5_000;
+export const exitWaitMs = serverShutdownMs + outerMarginMs;
 const killWaitMs = 5_000;
 /**
  * 서버가 끝난 뒤 내장 Postgres 프로세스가 사라지기까지. pg_ctl의 정지 대기는 postmaster.pid가 지워지면 끝나는데, 그 뒤에도

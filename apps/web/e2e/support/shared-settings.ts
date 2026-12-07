@@ -41,14 +41,15 @@ import { test as base } from "./owner.ts";
 // 정리 뒤 route callback이 닫힌 page를 쓰지 않는다.
 
 /** 붙잡은 요청의 도착·응답, 정리가 기다리는 화면 요청의 응답, 되돌리는 API 요청 하나마다의 시한. */
-const settleMs = 10_000;
+export const settleMs = 10_000;
 /**
  * 정리 단계(위 (2)~(6))의 기한. 붙잡은 route의 callback 끝(route마다 함께 기다림), 화면이 보낸 변경의 응답, 되돌리기의 API 요청
  * (기본값·격리 실행·연결마다의 상한, 그리고 되돌린 값 읽기)이 저마다 `settleMs` 안이고, 여유를 더한다. 앞 단계가 시한을 넘겨도 되돌리기를
- * 할 시간이 남는다.
+ * 할 시간이 남는다. `connections`는 되돌릴 연결별 상한의 수(서버의 연결 수)다. 안쪽 실행의 시한을 셈하는 시험(shared-settings.spec.ts)도
+ * 이것을 더한다.
  */
-const cleanupMs = (initial: Snapshot) =>
-  (2 + 2 + Object.keys(initial.limits).length + 1) * settleMs + outerMarginMs;
+export const cleanupMs = (connections: number) =>
+  (2 + 2 + connections + 1) * settleMs + outerMarginMs;
 
 /** 되돌릴 전역 설정. */
 export type Snapshot = {
@@ -143,7 +144,7 @@ export const test = base.extend<{ sharedSettings: SharedSettings }>({
       const initial = await readSettings(request);
       await withOwner(
         (owner) => settingsScope(owner, page, request, initial, use),
-        { stopTimeoutMs: cleanupMs(initial) }
+        { stopTimeoutMs: cleanupMs(Object.keys(initial.limits).length) }
       );
     },
     { auto: true, timeout: 0 },

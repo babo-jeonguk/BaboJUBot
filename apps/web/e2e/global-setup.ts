@@ -18,6 +18,11 @@ const main = fileURLToPath(
 );
 /** 화면 preview가 API를 넘기는 port(playwright.config.ts). */
 export const sharedApiPort = 3199;
+/**
+ * 공용 서버의 가짜 연결 수. 서버는 부모의 `BABOJUBOT_*` 설정을 물려받지 않아(server-process.ts) 연결은 이것뿐이다. 연결별 설정을
+ * 되돌리는 정리의 시한을 셈하는 시험(shared-settings.spec.ts)이 이 이름을 쓴다.
+ */
+export const sharedFakeProviders = 2;
 
 /**
  * 공용 서버를 띄우고 정리 함수를 돌려준다. `afterStart`는 서버가 뜬 뒤 정리 함수를 돌려주기 전에 하는 일이며, 실패하면
@@ -44,7 +49,7 @@ export async function startSharedServer({
         env: {
           PORT: String(port),
           // 같은 가짜 adapter의 연결 둘로 프로바이더·모델 고르기를 검사한다(providers.spec.ts).
-          BABOJUBOT_FAKE_PROVIDERS: "2",
+          BABOJUBOT_FAKE_PROVIDERS: String(sharedFakeProviders),
           // `fake-2`는 끼워 넣기를 못 하고 제품 로그인이 없어 준비안됨이다(provider-contract.spec.ts).
           BABOJUBOT_FAKE_PROVIDER_SETTINGS: JSON.stringify({
             "fake-2": {

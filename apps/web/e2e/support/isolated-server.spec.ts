@@ -9,7 +9,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { outerMarginMs, within } from "@babojubot/process/test-support";
 import { startIsolatedServer } from "./isolated-server.ts";
-import { goalInput } from "./organization.ts";
+import { goalInput, leadRun } from "./organization.ts";
 import { test } from "./owner.ts";
 import { alive, exitWaitMs, serverScopeMs } from "./server-process.ts";
 
@@ -109,7 +109,7 @@ test("a clock server records and cuts days by the time the test sets, not the wa
             await request.get(`${server.url}/api/organizations/${org.id}/runs`)
           ).json()) as { startedAt: string; finishedAt: string | null }[]
         ).map((r) => [r.startedAt, r.finishedAt]),
-      { timeout: 30_000 }
+      leadRun
     )
     .toEqual([["2026-03-10T14:59:00.000Z", "2026-03-10T14:59:00.000Z"]]);
   const dashboard = async () =>

@@ -13,9 +13,18 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
 import { test } from "./owner.ts";
-import { runPlaywright, runToEndStopMs } from "./playwright-run.ts";
+import { sharedFakeProviders } from "../global-setup.ts";
+import {
+  playwrightStartMs,
+  runPlaywright,
+  runToEndStopMs,
+} from "./playwright-run.ts";
 import type { Entry } from "./shared-settings-run/fixture.ts";
-import { readSettings } from "./shared-settings.ts";
+import {
+  checkTimeoutMs,
+  lateSaveFixtureMs,
+} from "./shared-settings-run/limits.ts";
+import { cleanupMs, readSettings, settleMs } from "./shared-settings.ts";
 
 // `sharedSettings` fixture(shared-settings.ts)는 테스트가 전역 설정을 바꾸고 화면의 저장을 붙잡은 채 끝나거나 실패해도,
 // 보낸 저장이 끝나기를 기다린 뒤 시작 전 값으로 되돌린다. fixture 정리는 테스트가 끝난 뒤에 돌므로, 그 fixture를 쓰는 테스트 하나를
@@ -23,12 +32,28 @@ import { readSettings } from "./shared-settings.ts";
 // E2E의 화면·API 서버를 같이 쓴다. 바깥 E2E는 한 번에 테스트 하나만 돌므로(playwright.config.ts `workers`) 그동안 다른 테스트가
 // 전역 설정을 바꾸지 않는다.
 
-/** 안쪽 실행 하나의 시한. 브라우저 시작과 안쪽 테스트(시한 60초)·fixture 정리를 담는다. 바깥 테스트 시한은 여유를 더한다. */
-const runTimeoutMs = 120_000;
-// 바깥 시한은 보고 폴더 만들기와 안쪽 실행의 최악의 길(시한 + 끈 뒤 종료·출력 닫힘 확인 둘, 각 `runToEndStopMs`)에 여유를 더한다. 그
-// 길에서도 runPlaywright가 모은 원인이 바깥 시한보다 먼저 보고된다. 안쪽 실행과 폴더의 정리는 시험의 소유자(시한 없는 fixture)가 한다.
+/**
+ * 안쪽 실행 하나의 시한: Playwright·브라우저 시작, 시한 없는 fixture가 시험 시한 밖에서 쓰는 몫(전역 설정 fixture의 시작 값 읽기
+ * `settleMs`와 정리 `cleanupMs`, 공용 서버의 연결 수만큼 되돌림; 가장 긴 check fixture `lateSaveFixtureMs`), 안쪽 시험 하나
+ * (`checkTimeoutMs`), 여유.
+ */
+const runTimeoutMs =
+  playwrightStartMs +
+  settleMs +
+  checkTimeoutMs +
+  cleanupMs(sharedFakeProviders) +
+  lateSaveFixtureMs +
+  outerMarginMs;
+// 바깥 시한은 본문이 앞뒤로 설정을 읽는 두 번(`readSettings`, 각 `settleMs`), 보고 폴더 만들기와 안쪽 실행의 최악의 길(시한 + 끈 뒤
+// 종료·출력 닫힘 확인 둘, 각 `runToEndStopMs`)에 여유를 더한다. 그 길에서도 runPlaywright가 모은 원인이 바깥 시한보다 먼저 보고된다.
+// 안쪽 실행과 폴더의 정리는 시험의 소유자(시한 없는 fixture)가 한다.
 test.describe.configure({
-  timeout: folderMakeMs + runTimeoutMs + 2 * runToEndStopMs + outerMarginMs,
+  timeout:
+    2 * settleMs +
+    folderMakeMs +
+    runTimeoutMs +
+    2 * runToEndStopMs +
+    outerMarginMs,
 });
 
 const config = fileURLToPath(

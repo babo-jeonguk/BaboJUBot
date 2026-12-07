@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { goalInput } from "./support/organization.ts";
+import { goalInput, leadRun } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
@@ -25,14 +25,11 @@ async function createOrganization(page: Page, name: string) {
   };
   // 생성으로 깨어난 가짜 Lead가 초기 연구 승인을 요청하고 실행 시도를 끝낼 때까지 기다린다. 그 뒤로는 이 시험이 보낸 메시지만 상세를 다시 부른다.
   await expect
-    .poll(
-      async () => {
-        const res = await page.request.get(`/api/organizations/${org.id}/runs`);
-        const list = (await res.json()) as { status: string }[];
-        return list.length > 0 && list.every((r) => r.status === "completed");
-      },
-      { timeout: 30_000 }
-    )
+    .poll(async () => {
+      const res = await page.request.get(`/api/organizations/${org.id}/runs`);
+      const list = (await res.json()) as { status: string }[];
+      return list.length > 0 && list.every((r) => r.status === "completed");
+    }, leadRun)
     .toBe(true);
   return { id: org.id, leadId: org.agents.find((a) => a.role === "lead")!.id };
 }

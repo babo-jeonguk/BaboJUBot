@@ -8,8 +8,13 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
 import { test } from "./owner.ts";
-import { runPlaywright, runToEndStopMs } from "./playwright-run.ts";
-import { alive, type ServerProcess } from "./server-process.ts";
+import {
+  playwrightStartMs,
+  runPlaywright,
+  runToEndStopMs,
+} from "./playwright-run.ts";
+import { alive, serverScopeMs, type ServerProcess } from "./server-process.ts";
+import { serverCheckMs } from "./shared-server-run/limits.ts";
 
 // 공용 E2E 서버의 수명은 globalSetup이 가진다(e2e/global-setup.ts). 테스트가 성공해도, 본문이 실패해도, setup이 서버를 띄운 뒤
 // 실패해도 Playwright가 끝나기 전에 서버가 정상 정리(종료 코드 0, 내장 Postgres 정지와 그 dataDir 삭제)를 마치고 폴더가 남지
@@ -19,10 +24,11 @@ import { alive, type ServerProcess } from "./server-process.ts";
 /** 안쪽 실행의 setup이 적는 공용 서버(shared-server-run/setup.ts). */
 type SharedState = Pick<ServerProcess, "pid" | "postgresPid" | "folder">;
 /**
- * 안쪽 실행 하나의 시한. 시작(내장 DB 초기화)·안쪽 테스트·정리(서버 정리 시한 + 여유)를 담는 공용 준비의 상한이다(#215).
- * 바깥 테스트 시한은 이 시한에 여유를 더해 따로 정하므로, 느린 기기에서도 안쪽 실행이 바깥 시한에 먼저 걸리지 않는다.
+ * 안쪽 실행 하나의 시한(#215): Playwright 시작, globalSetup이 연 공용 서버 범위(띄우기·놓기·폴더 지우기, `serverScopeMs`), 안쪽 시험
+ * 하나(`serverCheckMs`), 여유. 바깥 테스트 시한은 이 시한에 여유를 더해 따로 정하므로, 안쪽 실행이 바깥 시한에 먼저 걸리지 않는다.
  */
-const runTimeoutMs = 180_000;
+const runTimeoutMs =
+  playwrightStartMs + serverScopeMs + serverCheckMs + outerMarginMs;
 // 바깥 시한은 상태 폴더 만들기와 안쪽 실행의 최악의 길(시한 + 끈 뒤 종료·출력 닫힘 확인 둘, 각 `runToEndStopMs`)에 여유를 더한다. 그
 // 길에서도 runPlaywright가 모은 원인이 바깥 시한보다 먼저 보고된다. 안쪽 실행과 폴더의 정리는 시험의 소유자(시한 없는 fixture)가 한다.
 test.describe.configure({

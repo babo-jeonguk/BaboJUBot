@@ -8,18 +8,13 @@ import {
 import { outerMarginMs } from "@babojubot/process/test-support";
 import { openWithLiveEvents } from "../live-events.ts";
 import { record, test as base } from "./fixture.ts";
+import { slowRequestMs } from "./limits.ts";
 
 // 서버로 보낸 저장의 응답을 기다리지 않고 끝난 테스트(응답 대기 시한을 넘긴 경우와 같다). 정리는 그 저장이 끝난 뒤에 되돌려야
 // 늦게 끝난 저장이 되돌린 값을 덮지 않는다. 느린 서버는 route가 page와 상관없는 연결로 같은 PUT을 보내 흉내 낸다. 그 PUT은
 // 테스트 본문이 끝난 뒤(afterEach) 보낸다. Playwright는 afterEach 뒤에 fixture를 정리하므로, 정리가 시작될 때 저장은 늘 오는 중이다.
 // 늦은 저장의 응답과 fixture의 되돌리기 PUT은 기록 파일에 차례대로 남아, 바깥 시험이 저장 성공과 그 뒤의 되돌리기를 확인한다.
 let sendLateWrite: ReturnType<ResourceOwner["signal"]> | undefined;
-
-/**
- * 느린 연결 하나를 만들거나 닫는 상한, 그리고 늦은 저장의 PUT 하나의 상한. 셀 수 없는 몫이라 시험이 정한다: 같은 컴퓨터의 E2E 서버에
- * 보내는 요청 하나다.
- */
-const slowRequestMs = 10_000;
 
 /** 늦은 저장을 보내는 연결과, 그 저장(저장·응답 넘기기)을 이 fixture의 소유자가 얻어 시작하는 곳. */
 type LateSave = {

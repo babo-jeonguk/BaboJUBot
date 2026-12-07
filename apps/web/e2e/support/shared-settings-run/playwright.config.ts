@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { codeFormats } from "../../../../../scripts/test-files.mjs";
+import { checkTimeoutMs } from "./limits.ts";
 
 // 전역 설정 정리 시험(../shared-settings.spec.ts)이 따로 띄우는 Playwright 실행의 설정. 바깥 E2E가 띄운 화면·API 서버
 // (SHARED_SETTINGS_RUN_URL)에 붙어 `sharedSettings` fixture를 쓰는 시험 하나를 돌린다. 바깥 E2E가 이 폴더의 `*.check.*`를
@@ -7,7 +8,7 @@ import { codeFormats } from "../../../../../scripts/test-files.mjs";
 export default defineConfig({
   testDir: ".",
   testMatch: `*.check.${codeFormats}`,
-  timeout: 60_000,
+  timeout: checkTimeoutMs,
   workers: 1,
   reporter: [
     ["line"],
