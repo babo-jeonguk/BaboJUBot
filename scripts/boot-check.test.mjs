@@ -130,9 +130,15 @@ test(
         // 쥔 옛 기본 port는 시험이 실패해도 소유자가 놓아 준다.
         const listener = await occupyOldDefaultPort(owner);
 
-        const result = await supervise(
+        const { run, ms } = supervise(
+          owner,
           ["scripts/boot-check.mjs"],
           pollutedEnv()
+        );
+        const result = await owner.within(
+          run,
+          ms,
+          "the supervised boot check did not end"
         );
         const output = describe(result);
         assert.equal(result.overrun, false, `boot check overran\n${output}`);
@@ -167,21 +173,30 @@ test(
 test(
   "boot check stops at its own deadline and leaves nothing behind",
   { timeout: testTimeoutMs },
-  async () => {
-    const result = await supervise(["scripts/boot-check.mjs"], {
-      ...pollutedEnv(),
-      BOOT_CHECK_TIMEOUT_MS: "1",
-    });
-    const output = describe(result);
-    assert.equal(result.overrun, false, `boot check overran\n${output}`);
-    assert.equal(result.code, 1, `boot check did not fail\n${output}`);
-    assert.match(
-      result.stdout,
-      /first start: boot check did not finish in 0\.001s/
-    );
-    assert.doesNotMatch(result.stdout, /cleanup failed|may remain/, output);
-    assert.deepEqual(result.leftBehind, noLeftovers, output);
-  }
+  () =>
+    withOwner(
+      async (owner) => {
+        const { run, ms } = supervise(owner, ["scripts/boot-check.mjs"], {
+          ...pollutedEnv(),
+          BOOT_CHECK_TIMEOUT_MS: "1",
+        });
+        const result = await owner.within(
+          run,
+          ms,
+          "the supervised boot check did not end"
+        );
+        const output = describe(result);
+        assert.equal(result.overrun, false, `boot check overran\n${output}`);
+        assert.equal(result.code, 1, `boot check did not fail\n${output}`);
+        assert.match(
+          result.stdout,
+          /first start: boot check did not finish in 0\.001s/
+        );
+        assert.doesNotMatch(result.stdout, /cleanup failed|may remain/, output);
+        assert.deepEqual(result.leftBehind, noLeftovers, output);
+      },
+      { stopTimeoutMs: defaultStopTimeoutMs }
+    )
 );
 
 // 감독자 자신의 시험: 멈춤 요청을 무시하고 멈춘 실행을 강제로 끝내고, 그룹을 벗어난 Postgres 몫의 프로세스까지 멈추고
@@ -211,10 +226,20 @@ test(
           unrelatedPid !== undefined,
           "the unrelated process did not start"
         );
-        const result = await supervise(
+        const { run, ms } = supervise(
+          owner,
           ["scripts/test-fixtures/stuck-run.mjs"],
           { ...process.env, UNRELATED_PID: String(unrelatedPid) },
-          { overrunMs: stuckOverrunMs, graceMs: stuckGraceMs }
+          {
+            overrunMs: stuckOverrunMs,
+            graceMs: stuckGraceMs,
+            postmasters: stuckRunPostmasters,
+          }
+        );
+        const result = await owner.within(
+          run,
+          ms,
+          "the supervised stuck run did not end"
         );
         const output = describe(result);
         const [firstLine] = result.stdout.trim().split("\n");
@@ -240,8 +265,10 @@ test(
       process.platform === "win32" &&
       "file modes cannot make a file unreadable on Windows",
   },
-  async () => {
-    const script = `
+  () =>
+    withOwner(
+      async (owner) => {
+        const script = `
       const fs = require("node:fs");
       const path = require("node:path");
       const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "unreadable-"));
@@ -250,18 +277,25 @@ test(
       fs.chmodSync(file, 0o000);
       console.log(dir);
     `;
-    const error = await supervise(["-e", script], process.env).then(
-      () => assert.fail("the supervisor did not report the failed step"),
-      (error) => error
-    );
-    assert.match(
-      String(error.cause?.message),
-      /stop the Postgres left in the folder: .*EACCES/
-    );
-    const scope = /could not clean up (\S+)/.exec(error.message)?.[1];
-    assert.ok(scope, error.message);
-    assert.equal(existsSync(scope), false, `${scope} was not removed`);
-  }
+        const { run, ms } = supervise(owner, ["-e", script], process.env);
+        const error = await owner.rejection(
+          run,
+          ms,
+          "the supervisor did not report the failed step"
+        );
+        assert.ok(error instanceof Error, String(error));
+        assert.match(
+          String(
+            error.cause instanceof Error ? error.cause.message : error.cause
+          ),
+          /stop the Postgres left in the folder: .*EACCES/
+        );
+        const scope = /could not clean up (\S+)/.exec(error.message)?.[1];
+        assert.ok(scope, error.message);
+        assert.equal(existsSync(scope), false, `${scope} was not removed`);
+      },
+      { stopTimeoutMs: defaultStopTimeoutMs }
+    )
 );
 
 // 폴더를 쓰는 프로세스가 끝났는지 확인하지 못하면 폴더를 지우지 않는다. 지우면 남은 프로세스와 그 작업 파일의 관계가 끊겨
@@ -300,21 +334,21 @@ test(
         stdio: "ignore",
       }).unref();
     `;
-        // 감독자가 알리지 않고 끝나도(폴더를 지웠어도) 남긴 프로세스는 아래에서 끝낸다.
-        /** @type {{ result?: Supervised, error?: unknown }} */
-        const outcome = await supervise(["-e", script], process.env).then(
-          (result) => ({ result }),
-          (error) => ({ error })
+        // 감독자가 알리지 않고 끝나도(폴더를 지웠어도) 남긴 프로세스는 소유자의 정리가 끝낸다.
+        const { run, ms } = supervise(owner, ["-e", script], process.env);
+        const refused = await owner.rejection(
+          run,
+          ms,
+          "the supervisor did not report the running process"
         );
-        const reported =
-          outcome.error instanceof Error ? outcome.error : undefined;
+        const reported = refused instanceof Error ? refused : undefined;
         const scope = /could not clean up (\S+)/.exec(
           reported?.message ?? ""
         )?.[1];
         if (scope) owner.adopt(scope);
         assert.ok(
           reported,
-          `the supervisor did not report the running process: ${String(outcome.error)}`
+          `the supervisor did not report the running process: ${String(refused)}`
         );
         assert.ok(scope, reported.message);
         assert.ok(reported.cause instanceof Error, reported.message);
@@ -363,21 +397,21 @@ test(
         stdio: ["ignore", "inherit", "ignore"],
       }).unref();
     `;
-        // 감독자가 알리지 않고 끝나도(폴더를 지웠어도) 남긴 프로세스는 아래에서 끝낸다.
-        /** @type {{ result?: Supervised, error?: unknown }} */
-        const outcome = await supervise(["-e", script], process.env).then(
-          (result) => ({ result }),
-          (error) => ({ error })
+        // 감독자가 알리지 않고 끝나도(폴더를 지웠어도) 남긴 프로세스는 소유자의 정리가 끝낸다.
+        const { run, ms } = supervise(owner, ["-e", script], process.env);
+        const refused = await owner.rejection(
+          run,
+          ms,
+          "the supervisor did not report the held output"
         );
-        const reported =
-          outcome.error instanceof Error ? outcome.error : undefined;
+        const reported = refused instanceof Error ? refused : undefined;
         const scope = /could not clean up (\S+)/.exec(
           reported?.message ?? ""
         )?.[1];
         if (scope) owner.adopt(scope);
         assert.ok(
           reported,
-          `the supervisor did not report the held output: ${String(outcome.error)}`
+          `the supervisor did not report the held output: ${String(refused)}`
         );
         assert.ok(scope, reported.message);
         assert.ok(reported.cause instanceof Error, reported.message);
@@ -458,6 +492,37 @@ async function occupyOldDefaultPort(owner) {
 }
 
 /**
+ * 감독한 실행 하나를 소유자가 얻는다. 시험이 어디서 실패해도 정리가 그 실행(감독자의 치우기 포함)의 끝을 확인한 뒤에 소유자의 폴더를
+ * 지운다. 돌려준 `ms`는 그 실행의 상한(`superviseMs`)으로, 획득의 끝 확인 시한이자 본문이 기다리는 상한이다(같은 이름 값).
+ * `postmasters`는 그 실행이 폴더에 남기는 postmaster.pid 수다(기본: 실제 boot-check의 하나).
+ * @param {import("@babojubot/process/test-cleanup").ResourceOwner} owner
+ * @param {string[]} args
+ * @param {NodeJS.ProcessEnv} env
+ * @param {{ overrunMs?: number, graceMs?: number, postmasters?: number }} [limits]
+ */
+function supervise(
+  owner,
+  args,
+  env,
+  {
+    overrunMs: limit = overrunMs,
+    graceMs = stopGraceMs,
+    postmasters = bootCheckPostmasters,
+  } = {}
+) {
+  const ms = superviseMs({ limit, graceMs, postmasters });
+  return {
+    run: owner.acquire(
+      () => runSupervised(args, env, { overrunMs: limit, graceMs }),
+      "ends by itself",
+      "the supervised run",
+      { startMs: ms }
+    ),
+    ms,
+  };
+}
+
+/**
  * 스크립트를 감독하며 돌린다. 임시 폴더(`TMPDIR` 등)를 이 감독자의 폴더로 정해 넘긴다. POSIX에서는 자기 프로세스 그룹으로 띄운다.
  * `leftBehind`는 스크립트가 끝난 직후 그 폴더에 남은 것, `leftAfterCleanup`은 감독자가 치운 뒤에 남은 것이다.
  * 치우기는 실행이 어떻게 끝났든 따로 시도하고(`attemptEach`), 실패한 단계는 원래 실패와 함께 알린다. 치우기 실패는 그 폴더와
@@ -474,7 +539,7 @@ async function occupyOldDefaultPort(owner) {
  * @param {{ overrunMs?: number, graceMs?: number }} [limits]
  * @returns {Promise<Supervised>}
  */
-async function supervise(
+async function runSupervised(
   args,
   env,
   { overrunMs: limit = overrunMs, graceMs = stopGraceMs } = {}
