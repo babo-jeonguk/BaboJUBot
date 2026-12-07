@@ -1531,6 +1531,8 @@ describe.skipIf(process.platform === "win32")(
 );
 
 /** 모의 상류와, 조직 도구 listener처럼 `/api/relay/<연결>` 아래를 중계에 넘기는 서버. 중계는 상류 주소를 받은 뒤 만든다. */
+/** `relayed`가 차례로 기다리는 듣기 둘(가짜 상류, 조직 도구 listener)의 상한. 그것을 쓰는 시험의 러너 시한은 이 칸을 그대로 더한다. */
+const relayedListenMs = [listenerListenMs, listenerListenMs];
 async function relayed(
   connectionId: string,
   connect: (upstream: string) => { handle: http.RequestListener },
@@ -1634,7 +1636,7 @@ describe.skipIf(process.platform === "win32")(
         expect(after.status).toBe(401);
         expect(network.seen).toHaveLength(1);
       },
-      runnerMs([folderMakeMs, claudeLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, claudeLimits.execute])
     );
 
     it(
@@ -1673,7 +1675,12 @@ describe.skipIf(process.platform === "win32")(
           (await env.calls()).filter((call) => call.args.includes("run"))
         ).toHaveLength(1);
       },
-      runnerMs([folderMakeMs, claudeLimits.execute, claudeLimits.execute])
+      runnerMs([
+        folderMakeMs,
+        ...relayedListenMs,
+        claudeLimits.execute,
+        claudeLimits.execute,
+      ])
     );
 
     it.each([
@@ -1869,7 +1876,7 @@ describe.skipIf(process.platform === "win32")(
         expect(after.status).toBe(401);
         expect(t.network.urls).toHaveLength(1);
       },
-      runnerMs([folderMakeMs, codexLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, codexLimits.execute])
     );
 
     it.each([
@@ -1935,7 +1942,12 @@ describe.skipIf(process.platform === "win32")(
           (await t.env.calls()).filter((call) => call.args.includes("run"))
         ).toHaveLength(1);
       },
-      runnerMs([folderMakeMs, codexLimits.execute, codexLimits.execute])
+      runnerMs([
+        folderMakeMs,
+        ...relayedListenMs,
+        codexLimits.execute,
+        codexLimits.execute,
+      ])
     );
 
     it(
@@ -1965,7 +1977,12 @@ describe.skipIf(process.platform === "win32")(
         expect(await readFile(original, "utf8")).toBe(before);
         expect(t.network.urls).toHaveLength(2);
       },
-      runnerMs([folderMakeMs, codexLimits.execute, codexLimits.execute])
+      runnerMs([
+        folderMakeMs,
+        ...relayedListenMs,
+        codexLimits.execute,
+        codexLimits.execute,
+      ])
     );
 
     it(
@@ -1993,7 +2010,7 @@ describe.skipIf(process.platform === "win32")(
         expect(new Set(grants).size).toBe(2);
         expect(t.network.urls).toEqual(["/responses", "/responses"]);
       },
-      runnerMs([folderMakeMs, codexLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, codexLimits.execute])
     );
 
     it(
@@ -2028,7 +2045,12 @@ describe.skipIf(process.platform === "win32")(
           await readFile(path.join(t.organization, "auth.json"), "utf8")
         ).toBe(before);
       },
-      runnerMs([folderMakeMs, codexLimits.execute, codexLimits.execute])
+      runnerMs([
+        folderMakeMs,
+        ...relayedListenMs,
+        codexLimits.execute,
+        codexLimits.execute,
+      ])
     );
 
     /** Codex의 접근 토큰처럼 만료 시각이 든 JWT 모양 값. */
@@ -2101,7 +2123,12 @@ describe.skipIf(process.platform === "win32")(
           login.tokens.access_token
         );
       },
-      runnerMs([folderMakeMs, folderMakeMs, codexLimits.execute])
+      runnerMs([
+        folderMakeMs,
+        ...relayedListenMs,
+        folderMakeMs,
+        codexLimits.execute,
+      ])
     );
 
     it(
@@ -2128,7 +2155,12 @@ describe.skipIf(process.platform === "win32")(
           t.network.seen[1]!.authorization
         );
       },
-      runnerMs([folderMakeMs, folderMakeMs, codexLimits.execute])
+      runnerMs([
+        folderMakeMs,
+        ...relayedListenMs,
+        folderMakeMs,
+        codexLimits.execute,
+      ])
     );
 
     it(
@@ -2155,6 +2187,7 @@ describe.skipIf(process.platform === "win32")(
       },
       runnerMs([
         folderMakeMs,
+        ...relayedListenMs,
         folderMakeMs,
         codexLimits.execute,
         codexLimits.execute,
@@ -2213,6 +2246,7 @@ describe.skipIf(process.platform === "win32")(
       },
       runnerMs([
         folderMakeMs,
+        ...relayedListenMs,
         folderMakeMs,
         codexLimits.execute,
         codexLimits.execute,
@@ -2242,7 +2276,12 @@ describe.skipIf(process.platform === "win32")(
         expect(result.stopReason).toBe("completed");
         expect(await t.refreshes()).toBe(0);
       },
-      runnerMs([folderMakeMs, folderMakeMs, codexLimits.execute])
+      runnerMs([
+        folderMakeMs,
+        ...relayedListenMs,
+        folderMakeMs,
+        codexLimits.execute,
+      ])
     );
 
     it(
@@ -2265,7 +2304,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs, codexLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, codexLimits.execute])
     );
   }
 );
@@ -2347,7 +2386,7 @@ describe.skipIf(process.platform === "win32")(
         expect(t.network.seen[0]!.authorization).toBe("Bearer public");
         expect(t.network.seen[0]!["x-api-key"]).toBeUndefined();
       },
-      runnerMs([folderMakeMs, openCodeLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, openCodeLimits.execute])
     );
 
     it.each([
@@ -2536,7 +2575,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs, openCodeLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, openCodeLimits.execute])
     );
 
     // 저장소를 열 때는 없었는데 바로 뒤에는 있으면 그 사이 자리가 바뀐 것이다. 일반 파일이 아닌 것과 다른 까닭이다(#286 리뷰 1회차 SPEC-2).
@@ -2563,7 +2602,7 @@ describe.skipIf(process.platform === "win32")(
         expectUnverified(result.error, "changed");
         expect(await t.env.calls()).toEqual([]);
       },
-      runnerMs([folderMakeMs, openCodeLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, openCodeLimits.execute])
     );
 
     // 복사한 handle의 내용이 그대로여도, 그 사이 그 이름에 다른 저장소가 들어왔으면 읽은 것은 지금 그 이름의 저장소가 아니다. 남은 로그인이
@@ -2605,7 +2644,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs, openCodeLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, openCodeLimits.execute])
     );
 
     // 같은 모양의 WAL 쪽: 복사를 마친 뒤 WAL 이름이 다른 파일로 바뀌었거나(내용이 같아도), 열 때 없던 WAL이 생겼거나, 있던 WAL이 사라졌으면
@@ -2736,7 +2775,13 @@ describe.skipIf(process.platform === "win32")(
         ).toBe("cancelled");
       },
       runnerMs(
-        [folderMakeMs, waitMs, openCodeLimits.execute, openCodeLimits.execute],
+        [
+          folderMakeMs,
+          ...relayedListenMs,
+          waitMs,
+          openCodeLimits.execute,
+          openCodeLimits.execute,
+        ],
         2
       )
     );
@@ -2843,6 +2888,7 @@ describe.skipIf(process.platform === "win32")(
       runnerMs(
         [
           folderMakeMs,
+          ...relayedListenMs,
           waitMs,
           waitMs,
           openCodeLimits.execute,
@@ -2869,7 +2915,7 @@ describe.skipIf(process.platform === "win32")(
         expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs, openCodeLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, openCodeLimits.execute])
     );
   }
 );
@@ -2968,7 +3014,7 @@ describe.skipIf(process.platform === "win32")(
         expect(placeholder.token.access_token).toBe("");
         expect(placeholder.token.refresh_token).toBeUndefined();
       },
-      runnerMs([folderMakeMs, antigravityLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, antigravityLimits.execute])
     );
 
     it(
@@ -2986,7 +3032,7 @@ describe.skipIf(process.platform === "win32")(
         expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs, antigravityLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, antigravityLimits.execute])
     );
 
     it(
@@ -3020,7 +3066,7 @@ describe.skipIf(process.platform === "win32")(
           `Bearer ${login.token.access_token}`
         );
       },
-      runnerMs([folderMakeMs, antigravityLimits.execute])
+      runnerMs([folderMakeMs, ...relayedListenMs, antigravityLimits.execute])
     );
 
     it(
@@ -3045,7 +3091,12 @@ describe.skipIf(process.platform === "win32")(
         expect(await readFile(t.loginAt, "utf8")).toBe(before);
       },
       runnerMs(
-        [folderMakeMs, antigravityLimits.execute, antigravityLimits.execute],
+        [
+          folderMakeMs,
+          ...relayedListenMs,
+          antigravityLimits.execute,
+          antigravityLimits.execute,
+        ],
         2
       )
     );
@@ -3212,6 +3263,7 @@ describe.skipIf(process.platform === "win32")(
       },
       runnerMs([
         folderMakeMs,
+        ...relayedListenMs,
         waitMs,
         containerRunEndMs,
         Math.max(
@@ -3534,7 +3586,7 @@ describe.skipIf(process.platform === "win32")(
             // 로그인은 연결 폴더 자리 하나에만 있다. 조직 폴더에도 없다.
             expect(await t.holding("real-access")).toEqual([t.connectionPlace]);
           },
-          runnerMs([folderMakeMs, longestExecuteMs])
+          runnerMs([folderMakeMs, ...relayedListenMs, longestExecuteMs])
         );
       }
     );
@@ -3564,7 +3616,12 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.holding("first-access")).toEqual([]);
         expect(await t.holding("second-access")).toEqual([t.connectionPlace]);
       },
-      runnerMs([folderMakeMs, longestExecuteMs, longestExecuteMs])
+      runnerMs([
+        folderMakeMs,
+        ...relayedListenMs,
+        longestExecuteMs,
+        longestExecuteMs,
+      ])
     );
 
     // 링크를 풀어 복사한 데이터 폴더나 링크 대신 보통 파일을 쓰는 프로그램 판이면 로그인 전용 폴더와 연결 폴더 자리에 로그인 파일이
@@ -3594,7 +3651,7 @@ describe.skipIf(process.platform === "win32")(
         ]);
         await expect(lstat(t.original)).rejects.toThrow();
       },
-      runnerMs([folderMakeMs, longestExecuteMs])
+      runnerMs([folderMakeMs, ...relayedListenMs, longestExecuteMs])
     );
 
     it.each(connections)(
@@ -3613,7 +3670,7 @@ describe.skipIf(process.platform === "win32")(
         expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
         expect(t.network.urls).toEqual([]);
       },
-      runnerMs([folderMakeMs, longestExecuteMs])
+      runnerMs([folderMakeMs, ...relayedListenMs, longestExecuteMs])
     );
 
     it.each(connections)(
@@ -3636,7 +3693,12 @@ describe.skipIf(process.platform === "win32")(
         expect(next.stopReason).toBe("completed");
         expect(t.authorizations()).toEqual(["Bearer fixed-access"]);
       },
-      runnerMs([folderMakeMs, longestExecuteMs, longestExecuteMs])
+      runnerMs([
+        folderMakeMs,
+        ...relayedListenMs,
+        longestExecuteMs,
+        longestExecuteMs,
+      ])
     );
 
     it(
@@ -3695,6 +3757,7 @@ describe.skipIf(process.platform === "win32")(
       },
       runnerMs([
         folderMakeMs,
+        ...relayedListenMs,
         folderMakeMs,
         byName("Codex (app-server)").limits.execute,
       ])
@@ -3733,7 +3796,11 @@ describe.skipIf(process.platform === "win32")(
         ]);
         await expect(stat(t.original)).rejects.toThrow();
       },
-      runnerMs([folderMakeMs, byName("Antigravity").limits.execute])
+      runnerMs([
+        folderMakeMs,
+        ...relayedListenMs,
+        byName("Antigravity").limits.execute,
+      ])
     );
 
     it.each(connections)(
@@ -3779,6 +3846,7 @@ describe.skipIf(process.platform === "win32")(
       },
       runnerMs([
         folderMakeMs,
+        ...relayedListenMs,
         ...Array.from({ length: 9 }, () => longestExecuteMs),
       ])
     );
@@ -3848,6 +3916,7 @@ describe.skipIf(process.platform === "win32")(
         },
         runnerMs([
           folderMakeMs,
+          ...relayedListenMs,
           Math.max(...connections.map(({ limits }) => limits.execute)),
           Math.max(...connections.map(({ limits }) => limits.execute)),
         ])
