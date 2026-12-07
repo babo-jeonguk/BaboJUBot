@@ -694,6 +694,9 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
   holdsTest(
     "answers 502 and keeps serving when a plain HTTP destination resets while the changed policy is rechecked",
     async ({ holds }) => {
+      // 중계가 목적지와 연 소켓을 잡아, 목적지가 끊은 것을 중계가 받았는지 본다. 엿보기는 첫 획득보다 먼저 만든다(되돌리기가 그 뒤에
+      // 얻은 것을 모두 놓은 다음에 돈다).
+      const dialed = watchDials();
       const target = await fixture("http");
       const entry = destination({
         host: "localhost",
@@ -701,8 +704,6 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         addresses: ["127.0.0.1", "::1"],
       });
       let calls = 0;
-      // 중계가 목적지와 연 소켓을 잡아, 목적지가 끊은 것을 중계가 받았는지 본다.
-      const dialed = watchDials();
       /**
        * hook이 담는 것: 첫 판정 중의 재검사, 목적지의 첫 연결, 중계가 목적지로 연 소켓의 닫힘(각 `holds.until`), 재검사 때 살아 있던 그
        * 소켓들. hook 안에서는 담고 기다리기만 하고, 결과와 단언은 답을 받은 뒤 본문에서 한다.

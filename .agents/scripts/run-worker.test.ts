@@ -140,10 +140,15 @@ async function fixture(
     const pidFile = path.join(dir, `${name}.pid`);
     env[key] = lifelines.hold(name);
     env[`${key}_PID`] = pidFile;
-    // 고치기 전처럼 명령이 남으면 시험이 끝날 때 끈다. 연결이 열려 있으면 그 번호의 프로세스는 아직 그 명령이다.
-    owner.own(async () => {
-      if (lifelines.names().includes(name) && lifelines.open(name))
-        killUnlessGone(Number(readFileSync(pidFile, "utf8")));
+    // 고치기 전처럼 명령이 남으면 시험이 끝날 때 끈다. 연결이 열려 있으면 그 번호의 프로세스는 아직 그 명령이다. 끈 명령의 끝은 그
+    // 연결의 닫힘으로 확인한다: 확인하지 못하면 정리가 실패하고 폴더를 남긴다.
+    owner.own(async (deadline) => {
+      if (!(lifelines.names().includes(name) && lifelines.open(name))) return;
+      killUnlessGone(Number(readFileSync(pidFile, "utf8")));
+      await deadline.within(
+        lifelines.closed(name),
+        `the leftover ${name} command to end`
+      );
     }, `the leftover ${name} command`);
   }
   return {

@@ -356,10 +356,11 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
       );
       return (server.address() as net.AddressInfo).port;
     };
-    // 중계가 읽는 보호 포트는 이 시험이 끝나면 비운다(정리의 첫 동기 단계).
-    programs.atClose(() => {
+    // 중계가 읽는 보호 포트는 이 시험이 띄운 것(listener, 검사 컨테이너)을 모두 놓은 뒤에 비운다: 그보다 먼저 맡겨 늦게 얻은 것보다
+    // 나중에 돈다. 정리의 첫 단계에서 비우면 아직 멈추지 않은 검사가 보호하지 않는 중계를 지난다.
+    programs.own(async () => {
       protectedPorts = [];
-    });
+    }, "clearing the protected ports");
     const api = await listen("127.0.0.1", "the user API stand-in");
     const db = await listen("127.0.0.1", "the database stand-in");
     const everywhere = await listen("0.0.0.0", "the listener on every address");
@@ -391,6 +392,11 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
   it("reaches an allowed destination only through the relay, and fails every bypass", async () => {
     const org = await organization();
     const hits: string[] = [];
+    // 중계가 읽는 허용 목적지는 이 시험이 띄운 것(목적지 서버, 컨테이너)을 모두 놓은 뒤에 비운다: 그보다 먼저 맡겨 늦게 얻은 것보다
+    // 나중에 돈다.
+    programs.own(async () => {
+      research = [];
+    }, "clearing the allowed destinations");
     // 두 목적지 서버는 이 시험의 소유자가 얻는다(만들기 전에 등록, 듣기 상한, 받은 연결을 끊고 닫힘 확인).
     const [allowed, forbidden] = await Promise.all([
       acquireListener(
@@ -416,10 +422,6 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
     ]);
     const allowedPort = (allowed.address() as net.AddressInfo).port;
     const forbiddenPort = (forbidden.address() as net.AddressInfo).port;
-    // 중계가 읽는 허용 목적지는 이 시험이 끝나면 비운다(정리의 첫 동기 단계).
-    programs.atClose(() => {
-      research = [];
-    });
     research = [
       {
         host: "localhost",
