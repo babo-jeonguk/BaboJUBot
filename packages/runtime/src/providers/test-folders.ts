@@ -2,12 +2,13 @@ import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
 import type { LaunchedTree } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { testFolders as processFolders } from "@babojubot/process/testing";
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 
 /** 경계 대역이 보는 트리의 면: 실제 끄기만 쓴다. */
 type StoppableTree = Pick<LaunchedTree, "stop">;
 /**
- * 공용 실행 경계 대역이 띄운 트리를 넘기는 곳. 대역을 건 시험 파일에서 만든 `testFolders` 하나가 맡는다. 그런 파일에서 둘째
- * `testFolders`를 만들면 던진다(어느 폴더 정리가 트리를 맡는지 모르게 되므로, 아는 모양 하나만 받는다). 모듈 상태는 시험 파일마다
+ * 공용 실행 경계 대역이 띄운 트리를 넘기는 곳. 대역을 건 시험 파일에서 `providerOwnership`을 붙인 소유자 하나가 맡는다. 그런 파일에서
+ * 둘째 소유자에 붙이면 던진다(어느 폴더 정리가 트리를 맡는지 모르게 되므로, 아는 모양 하나만 받는다). 모듈 상태는 시험 파일마다
  * 따로다(vitest가 파일마다 모듈을 새로 읽는다).
  */
 let treeOwner: (<T extends StoppableTree>(launch: () => T) => T) | undefined;
@@ -17,8 +18,8 @@ let boundary = false;
 /**
  * 공용 실행(`launchTree`)의 경계 대역. 시험 파일에서
  * `vi.mock("@babojubot/process", async (original) => (await import("./test-folders.ts")).owningLaunchTree(await original()))`로
- * 건다(연결 실패 대역 `connect-failure-support.ts`와 같은 쓰임). 트리마다 그 파일의 `testFolders`에 먼저 등록한 뒤 띄우고, 정리가
- * 그 실제 끄기를 판정한다(`treeScene`). 맡을 `testFolders`가 없거나 그 정리가 이미 시작됐으면 띄우지 않고 던진다.
+ * 건다(연결 실패 대역 `connect-failure-support.ts`와 같은 쓰임). 트리마다 그 파일의 트리 주인(`providerOwnership`을 붙인 소유자)에 먼저 등록한 뒤 띄우고,
+ * 정리가 그 실제 끄기를 판정한다(`treeScene`). 맡을 소유자가 없거나 그 정리가 이미 시작됐으면 띄우지 않고 던진다.
  */
 export function owningLaunchTree<
   P extends { launchTree: (...args: never[]) => StoppableTree },
@@ -27,7 +28,7 @@ export function owningLaunchTree<
   const launchTree = ((...args: Parameters<P["launchTree"]>) => {
     if (!treeOwner)
       throw new Error(
-        "no test folder owns the trees launched in this file; create testFolders() before launching"
+        "no test folder owns the trees launched in this file; attach providerOwnership(owner) before launching"
       );
     return treeOwner(() => real.launchTree(...args));
   }) as P["launchTree"];
@@ -54,13 +55,15 @@ type Provider = {
   listModels?: (signal: AbortSignal) => Promise<unknown>;
 };
 
+/** 프로바이더 입구가 맡기는 소유자의 면(`@babojubot/process/testing`의 `testFolders`·`drivenTestFolders`, `withOwner`가 연 소유자). */
+type ProviderOwner = Pick<ResourceOwner, "acquire" | "own" | "atClose">;
+
 /**
- * 시험 폴더와 그 정리(`@babojubot/process/testing`의 `testFolders`)에 프로바이더 연결 맡기기를 더한다. 정리는 맡긴 것을 늦게 맡긴
- * 것부터 멈추고 끝나기를 기다린 뒤에만 폴더를 지운다. `ownProvider`·`owning`으로 맡긴 실행 시도·준비 확인·압축·모델 목록 조회도
- * 같은 차례에 든다.
+ * 시험 자원의 소유자(어느 어댑터가 만든 것이든)에 프로바이더 연결 맡기기를 붙인다. 소유자의 정리는 맡긴 것을 늦게 맡긴 것부터 멈추고
+ * 끝나기를 기다린 뒤에만 폴더를 지운다. `ownProvider`·`owning`으로 맡긴 실행 시도·준비 확인·압축·모델 목록 조회도 같은 차례에 든다.
+ * 공용 실행 경계 대역(`owningLaunchTree`)을 건 파일에서는 처음 부른 소유자가 그 파일의 트리를 맡고, 둘째 소유자로 부르면 던진다.
  */
-export function testFolders(...args: Parameters<typeof processFolders>) {
-  const folders = processFolders(...args);
+export function providerOwnership(folders: ProviderOwner) {
   /**
    * 트리 장면은 그 시험이 부른 호출의 문맥에 묶는다(`treeScene`): 그 호출 안에서 띄운 트리만 그 장면으로 맡고, 장면이 실패로 답하게 한
    * 끄기의 인수를 그 무장의 `calls`에 남긴다. 앞 시험의 획득이 일으킨 늦은 띄우기는 그 닫힌 회차를 찾아 띄우지 않고 던지고, 어느 획득
@@ -110,11 +113,11 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
     const armed = sceneCalls.current();
     return ownLaunchedTree(launch, armed?.scene ?? {}, armed?.calls);
   };
-  // 경계 대역을 건 파일(대역은 시험 파일이 공용 실행을 처음 가져올 때 걸린다)에서만 트리를 맡는다. 그런 파일의 둘째 `testFolders`는 던진다.
+  // 경계 대역을 건 파일(대역은 시험 파일이 공용 실행을 처음 가져올 때 걸린다)에서만 트리를 맡는다. 그런 파일의 둘째 소유자는 던진다.
   if (boundary) {
     if (treeOwner)
       throw new Error(
-        "a test file with the launchTree boundary double creates one testFolders(); a second one would leave it unclear which cleanup owns the trees"
+        "a test file with the launchTree boundary double attaches providerOwnership to one owner; a second one would leave it unclear which cleanup owns the trees"
       );
     treeOwner = ownTree;
   }
@@ -124,7 +127,7 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
   const ownsTrees = () => {
     if (!owning)
       throw new Error(
-        "this testFolders() does not own launched trees: the file needs the launchTree boundary double (owningLaunchTree) and one testFolders()"
+        "this owner does not own launched trees: the file needs the launchTree boundary double (owningLaunchTree) and one providerOwnership(owner)"
       );
   };
   /**
@@ -189,7 +192,7 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
    * 돌려준다. 정리는 입력을 닫아 끝내고(`end`), 끄기 유예가 시험의 가짜 시계(`clock`) 위면 그 타이머까지 시계를 옮긴 뒤, 실행 시도의
    * 끝(`done`)을 정리 상한 안에서 기다린다. 시험이 어디서 실패하든 실행 시도가 끝난 뒤에만 폴더를 지운다.
    * `done`의 이행은 실행 시도가 돌아왔다는 것일 뿐 프로그램이 끝났다는 증거가 아니다: 제품은 트리의 끝을 확인하지 못하거나 정리
-   * 단계가 실패해도 `broken: true`로 이행한다. 그래서 `broken`이면 정리 실패로 드러내 폴더를 남긴다(`testFolders`의 원칙). 일부러
+   * 단계가 실패해도 `broken: true`로 이행한다. 그래서 `broken`이면 정리 실패로 드러내 폴더를 남긴다(소유자의 원칙). 일부러
    * `broken`으로 끝나는 실행 시도는 여기서 얻지 않고 `ownBrokenRun`으로 얻는다.
    */
   const ownRun = <
@@ -239,7 +242,6 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
     );
   };
   return {
-    ...folders,
     ownRun,
     ownBrokenRun,
     /** 공용 실행 경계 대역이 띄우는 트리를 장면과 함께 얻는 입구(대역은 이 시험의 장면으로 부른다). 판정 시험이 전역 상태 없이 부르도록 내보낸다. */
@@ -279,4 +281,13 @@ export function testFolders(...args: Parameters<typeof processFolders>) {
       return (...args: A): T => ownProvider(create(...args));
     },
   };
+}
+
+/**
+ * 옛 입구: process 소유자를 만들고 프로바이더 입구를 붙인다. 호출자가 `@babojubot/process/testing`의 소유자와 `providerOwnership`으로
+ * 옮기면 지운다(#270 PR 5d).
+ */
+export function testFolders(...args: Parameters<typeof processFolders>) {
+  const folders = processFolders(...args);
+  return { ...folders, ...providerOwnership(folders) };
 }
