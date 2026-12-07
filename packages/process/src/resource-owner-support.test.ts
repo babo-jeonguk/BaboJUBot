@@ -1,6 +1,10 @@
 import { existsSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { withOwner, type ResourceOwner } from "./resource-owner-support.ts";
+import { describe, expect, it, vi } from "vitest";
+import {
+  ownedSpy,
+  withOwner,
+  type ResourceOwner,
+} from "./resource-owner-support.ts";
 import { testFolders } from "./test-folders.ts";
 
 const folders = testFolders();
@@ -91,5 +95,32 @@ describe("withOwner", () => {
     expect(() => kept?.make("with-owner-")).toThrow(
       "the test folders were already cleaned up"
     );
+  });
+});
+
+// 엿보기의 되돌리기는 엿보기를 만들기 전에 소유자에 맡긴다: 먼저 맡긴 것이라 그 뒤에 얻은 것을 놓은 뒤에 되돌린다.
+describe("ownedSpy", () => {
+  it("restores the spied method after what was acquired later is released", async () => {
+    const target = { greet: () => "real" };
+    const seen: string[] = [];
+    await withOwner((owner) => {
+      ownedSpy(owner, () => vi.spyOn(target, "greet")).mockReturnValue("spied");
+      owner.own(async () => {
+        seen.push(target.greet());
+      });
+    });
+    expect(seen).toEqual(["spied"]);
+    expect(target.greet()).toBe("real");
+  });
+
+  it("leaves nothing to restore when making the spy throws", async () => {
+    const failure = new Error("cannot spy");
+    await expect(
+      withOwner((owner) =>
+        ownedSpy(owner, () => {
+          throw failure;
+        })
+      )
+    ).rejects.toBe(failure);
   });
 });
