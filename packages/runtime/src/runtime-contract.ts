@@ -284,7 +284,7 @@ export function describeRuntimeContract(
   /**
    * 소유자가 실행 시도 하나의 끝을 확인하는 시한: 본문이 기다리는 상한 가운데 가장 긴 것(일을 시작했다는 신호, 스스로 끝남, 취소 뒤
    * 끝남)과 제품이 멈춤 뒤 돌아오기까지의 상한(`callLimits.execute`) 가운데 긴 쪽. 본문의 상한 있는 기다림은 이것을 넘지 못하고, 정리는
-   * 취소한 뒤 이 안에서 끝을 확인한다(#270 PR #319 외부 리뷰 1회차, 감독 결정 6).
+   * 취소한 뒤 이 안에서 끝을 확인한다(#270 PR #319 외부 리뷰 1회차, 감독 결정 1).
    */
   const runConfirmMs = Math.max(
     startWithinMs,
@@ -714,7 +714,15 @@ export function describeRuntimeContract(
           });
           const { hold } = attempt;
           if (!hold) throw new Error("the run's activities were not held");
-          /** 끼워 넣기 하나는 본문이 시작한 제품 호출이라 소유자가 얻고 끝을 `finishWithinMs` 안에서 기다린다. */
+          // 끼워 넣기의 끝 확인 시한: 그 연결의 끼워 넣기 상한(`callLimits.steer`, 응답 제한 뒤 기록 읽기 같은 제품 대체 길 포함)과 본문의
+          // 마침 시한 가운데 긴 쪽. 끼워 넣기를 주는 연결은 그 상한을 이름으로 준다.
+          const steerLimit = callLimits.steer;
+          if (steerLimit === undefined)
+            throw new Error(
+              `${name} gives steers but no steer limit in its call limits`
+            );
+          const steerConfirmMs = Math.max(finishWithinMs, steerLimit);
+          /** 끼워 넣기 하나는 본문이 시작한 제품 호출이라 소유자가 얻고 끝을 `steerConfirmMs` 안에서 기다린다. */
           const steer = (what: string, runId: string, body: string) =>
             ownedStep(
               resources,
@@ -726,7 +734,7 @@ export function describeRuntimeContract(
                   conversationId: crypto.randomUUID(),
                   body,
                 }),
-              finishWithinMs
+              steerConfirmMs
             );
           const body = `끼워 넣는 말 ${crypto.randomUUID().slice(0, 8)}`;
           await hold.firstHeld.arrived(

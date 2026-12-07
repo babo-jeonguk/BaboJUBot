@@ -26,6 +26,7 @@ import {
   folderMakeMs,
   lifelineHolder,
   listenerListenMs,
+  ownedStep,
 } from "@babojubot/process/test-cleanup";
 import {
   outerMarginMs,
@@ -134,15 +135,11 @@ const recover = (
   records: number,
   ...args: Parameters<typeof recoverProviderProcesses>
 ) =>
-  folders.within(
-    folders.acquire(
-      () => recoverProviderProcesses(...args),
-      "ends by itself",
-      "the process recovery",
-      { startMs: recoveryMs(records) }
-    ),
-    recoveryMs(records),
-    "the process recovery did not end"
+  ownedStep(
+    folders,
+    "the process recovery",
+    () => recoverProviderProcesses(...args),
+    recoveryMs(records)
   );
 let members = 0;
 /**

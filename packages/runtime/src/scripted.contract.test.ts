@@ -95,6 +95,8 @@ const scenes = {
 const scriptedCallLimits = {
   execute: waitMs,
   checkReadiness: waitMs,
+  // 가짜 프로바이더의 끼워 넣기는 같은 프로세스 안에서 곧 답한다.
+  steer: waitMs,
 } satisfies CallLimits;
 
 // 가짜 프로바이더가 첫 adapter다. 실제 HTTP로 가짜 도구 서버에 붙는다. 기본 설정(끼워 넣기·세션·사용량 지원)과

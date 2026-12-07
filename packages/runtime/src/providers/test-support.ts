@@ -38,6 +38,11 @@ export const unreportedRunMs = 15_000;
  * `runs`개와 여유(`outerMarginMs`)를 더한다. 그래서 러너가 끊기 전에 보고하는 기다림이 무엇을 기다렸는지 먼저 알린다
  * (CODING_STANDARDS 「시간」). 함께 기다린 묶음은 한 칸이다.
  */
+export const runnerMs = (waits: readonly number[] = [], runs = 1) =>
+  waits.reduce((sum, ms) => sum + ms, 0) +
+  runs * unreportedRunMs +
+  outerMarginMs;
+
 /**
  * 연결의 모델 목록 조회를 시작한다. 모델 목록을 묻는 연결의 시험만 부른다. 연결에 조회가 없으면 그 사실로 실패한다(단언 연산자 `!`로
  * 감추면 없는 조회가 `undefined` 호출의 TypeError로 바뀌어 까닭이 흐려진다).
@@ -50,11 +55,6 @@ export const modelList = <R>(
     throw new Error("the provider has no model list");
   return provider.listModels(signal);
 };
-
-export const runnerMs = (waits: readonly number[] = [], runs = 1) =>
-  waits.reduce((sum, ms) => sum + ms, 0) +
-  runs * unreportedRunMs +
-  outerMarginMs;
 
 /**
  * 실행 시도 하나(`startProcess`)가 끝을 청받거나 스스로 끝난 뒤 그 정리(`done`)가 끝나기까지의 상한: 입력을 닫은 뒤의 유예
@@ -75,12 +75,11 @@ export const probeEndMs = treeRunEndMs + outerMarginMs;
  */
 export const containerRemoveMs = 2 * dockerCommandLimitMs;
 /**
- * 제품의 컨테이너 지우기가 모든 시도에 실패하는 길(container.ts `removeContainer`가 `false`를 돌려주는 길): 시도마다 명령 둘, 시도 사이
- * 쉼(`removeContainerPauseMs`), 여유. 지우기 실패를 일부러 만드는 시험의 길이다.
+ * 제품의 컨테이너 지우기가 모든 시도에 실패하는 길(container.ts `removeContainer`가 `false`를 돌려주는 길): 시도마다 명령 둘과 그 뒤의
+ * 쉼(`removeContainerPauseMs`, 마지막 시도 뒤에도 쉰다), 여유. 지우기 실패를 일부러 만드는 시험의 길이다.
  */
 export const containerRemoveFailingMs =
-  removeContainerAttempts * containerRemoveMs +
-  (removeContainerAttempts - 1) * removeContainerPauseMs +
+  removeContainerAttempts * (containerRemoveMs + removeContainerPauseMs) +
   outerMarginMs;
 /** docker 명령 하나(`runDocker`, 공용 `runTree`)가 상한 `limitMs` 안에 끝나거나 그 상한에 닿아 멈춘 뒤 돌아오기까지. */
 export const dockerCommandEndMs = (limitMs: number = dockerCommandLimitMs) =>
@@ -92,15 +91,16 @@ export const dockerCommandEndMs = (limitMs: number = dockerCommandLimitMs) =>
 export const containerRunEndMs = runEndMs + containerRemoveMs;
 /**
  * Docker 격리 환경의 daemon 확인(`checkDaemon`)의 정상 길: 명령 셋(DOCKER_HOST가 없을 때의 context inspect, info, image inspect)이
- * 저마다 `daemonCommandLimitMs` 안에 끝나는 길과 여유.
+ * 저마다 `daemonCommandLimitMs` 안에 끝나는 길과 여유. 멈춤 신호로 도는 명령 하나의 트리를 끄는 길(`treeRunEndMs`)은 이보다 짧다.
  */
 export const daemonCheckMs = 3 * daemonCommandLimitMs + outerMarginMs;
 /**
- * Docker 격리 확인(`probe`)의 정상 길: 검사 컨테이너 실행(`probeRunLimitMs`)과 그 컨테이너 지우기(`containerRemoveMs`), 여유. 중계
- * 열기(`relay.ready`)와 닫기(`relay.close`)는 제품 상한이 없어 여유 몫에 든다(후속 후보, #270 기록).
+ * Docker 격리 확인(`probe`)이 끝나거나 멈춘 뒤 돌아오기까지: 검사 컨테이너 실행이 끝나는 길(`probeRunLimitMs`)과 멈춤 신호로 그 명령의
+ * 트리를 끄고 출력이 닫히는 길(`treeRunEndMs`) 가운데 긴 쪽, 그 뒤 컨테이너 지우기(`containerRemoveMs`), 여유. 중계 열기(`relay.ready`)와
+ * 닫기(`relay.close`)는 제품 상한이 없어 여유 몫에 든다(후속 후보, #270 기록).
  */
 export const isolationProbeMs =
-  probeRunLimitMs + containerRemoveMs + outerMarginMs;
+  Math.max(probeRunLimitMs, treeRunEndMs) + containerRemoveMs + outerMarginMs;
 /**
  * 남은 컨테이너 지우기(`removeOrphans`)의 정상 길: 목록 명령 하나(`dockerCommandLimitMs`)와 남은 컨테이너 `containers`개를 차례로
  * 지우기(`containerRemoveMs`씩), 여유. `containers`는 부르는 시험 파일이 남길 수 있는 컨테이너 수(그 파일이 띄우는 컨테이너 실행 수)다.

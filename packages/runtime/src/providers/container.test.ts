@@ -64,6 +64,7 @@ import {
   lifelineHolder,
   listenerListenMs,
   neverAborted,
+  ownedStep,
 } from "@babojubot/process/test-cleanup";
 import {
   insideFolder,
@@ -99,7 +100,11 @@ import {
 import { startProcess } from "./process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { providerOwnership } from "./test-folders.ts";
+import {
+  providerOwnership,
+  type CallLimits,
+  type OwnedProvider,
+} from "./test-folders.ts";
 
 /** FIFO(`mkfifo`) 하나를 만드는 상한. 폴더 만들기와 같은 상한을 쓴다. */
 const fifoMakeMs = folderMakeMs;
@@ -805,15 +810,11 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         containerRunEndMs
       );
 
-      await within(
-        started.done,
-        programStart.timeout,
-        "the run did not finish"
-      );
+      await within(started.done, containerRunEndMs, "the run did not finish");
       // The child recorded, when it was told to stop, whether the relay was still open.
       expect(await readFile(log, "utf8")).toBe("relay closed");
     },
-    runnerMs([folderMakeMs, folderMakeMs, programStart.timeout])
+    runnerMs([folderMakeMs, folderMakeMs, containerRunEndMs])
   );
 
   it(
@@ -859,19 +860,10 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       clock.advance(1_500);
       // The program ends 1.5 s after the cancel, before the stop timer.
       await writeFile(log + ".exit", "");
-      await within(
-        started.done,
-        programStart.timeout,
-        "the run did not finish"
-      );
+      await within(started.done, containerRunEndMs, "the run did not finish");
       expect(await readFile(log, "utf8")).toBe("relay closed");
     },
-    runnerMs([
-      folderMakeMs,
-      folderMakeMs,
-      programStart.timeout,
-      programStart.timeout,
-    ])
+    runnerMs([folderMakeMs, folderMakeMs, containerRunEndMs, containerRunEndMs])
   );
 
   it(
@@ -3202,7 +3194,7 @@ describe.skipIf(process.platform === "win32")(
       runnerMs([
         folderMakeMs,
         waitMs,
-        programStart.timeout,
+        containerRunEndMs,
         Math.max(
           ...Object.values(connections).map(({ limits }) => limits.execute)
         ),
@@ -3329,7 +3321,8 @@ describe.skipIf(process.platform === "win32")(
       login: (access: string) => string;
       create: (
         options: Parameters<typeof createCodexProvider>[0]
-      ) => ProviderConnection;
+      ) => OwnedProvider<ProviderConnection>;
+      limits: CallLimits;
     }[] = [
       {
         name: "Codex (app-server)",
@@ -3337,6 +3330,7 @@ describe.skipIf(process.platform === "win32")(
         programs: { codex: codexRelay },
         place: ["auth.json"],
         login: (access: string) => codexLogin(access),
+        limits: codexLimits,
         create: (options: Parameters<typeof createCodexProvider>[0]) =>
           createCodexProvider({
             ...options,
@@ -3353,6 +3347,7 @@ describe.skipIf(process.platform === "win32")(
         programs: { codex: codexRelay },
         place: ["auth.json"],
         login: (access: string) => codexLogin(access),
+        limits: codexLimits,
         create: (options: Parameters<typeof createCodexProvider>[0]) =>
           createCodexProvider({
             ...options,
@@ -3370,6 +3365,7 @@ describe.skipIf(process.platform === "win32")(
         programs: { agy },
         place: [".gemini", "antigravity-cli", "antigravity-oauth-token"],
         login: (access: string) => agyLogin(access),
+        limits: antigravityLimits,
         create: (options: Parameters<typeof createAntigravityProvider>[0]) =>
           createAntigravityProvider({
             ...options,
@@ -3386,7 +3382,7 @@ describe.skipIf(process.platform === "win32")(
       options: {
         create?: (
           options: Parameters<typeof createCodexProvider>[0]
-        ) => ProviderConnection;
+        ) => OwnedProvider<ProviderConnection>;
         /** 데이터 폴더를 만들 곳. 기본은 임시 폴더다. */
         base?: string;
       } = {}
@@ -3401,7 +3397,7 @@ describe.skipIf(process.platform === "win32")(
         await mkdir(path.dirname(original), { recursive: true });
         await writeFile(original, login, { mode: 0o600 });
       }
-      let provider!: ProviderConnection;
+      let provider!: OwnedProvider<ProviderConnection>;
       const network = await relayed(connection.id, (upstream) => {
         provider = create({
           dataDir: env.root,
@@ -3726,7 +3722,13 @@ describe.skipIf(process.platform === "win32")(
       async (connection) => {
         const t = await noLinkSetup(connection, connection.login("login-1"));
         const run = async (request: RunRequest) =>
-          (await t.provider().adapter.execute(request, control())).stopReason;
+          (
+            await folders.within(
+              t.provider().adapter.execute(request, control()),
+              connection.limits.execute,
+              "the run did not end"
+            )
+          ).stopReason;
 
         expect(await run(t.isolated())).toBe("completed");
         expect(await run(t.onHost())).toBe("completed");
@@ -3762,7 +3764,12 @@ describe.skipIf(process.platform === "win32")(
         expect((await lstat(t.connectionPlace)).isSymbolicLink()).toBe(true);
         expect(t.provider().credentialRelay!.failed()).toBe(false);
       },
-      runnerMs([folderMakeMs], 9)
+      runnerMs([
+        folderMakeMs,
+        ...Array.from({ length: 9 }, () =>
+          Math.max(...connections.map(({ limits }) => limits.execute))
+        ),
+      ])
     );
 
     /**
@@ -3810,8 +3817,13 @@ describe.skipIf(process.platform === "win32")(
           });
 
           const run = async () =>
-            (await t.provider().adapter.execute(t.isolated(), control()))
-              .stopReason;
+            (
+              await folders.within(
+                t.provider().adapter.execute(t.isolated(), control()),
+                connection.limits.execute,
+                "the run did not end"
+              )
+            ).stopReason;
           expect(await run()).toBe("completed");
           await t.logIn(connection.login("disk-2"));
           expect(await run()).toBe("completed");
@@ -3823,7 +3835,11 @@ describe.skipIf(process.platform === "win32")(
           for (const call of await t.runs())
             expect(JSON.stringify(call)).not.toMatch(/disk-1|disk-2/);
         },
-        runnerMs([folderMakeMs], 2)
+        runnerMs([
+          folderMakeMs,
+          Math.max(...connections.map(({ limits }) => limits.execute)),
+          Math.max(...connections.map(({ limits }) => limits.execute)),
+        ])
       );
     });
   }
@@ -3884,15 +3900,11 @@ describe("docker failures during container cleanup", () => {
           "setInterval(() => {}, 1000);",
         ] as const,
       };
-      const result = await folders.within(
-        folders.acquire(
-          () => runDocker(silent, ["ps"], silentLimitMs),
-          "ends by itself",
-          "the docker command",
-          { startMs: dockerCommandEndMs(silentLimitMs) }
-        ),
-        dockerCommandEndMs(silentLimitMs),
-        "the docker command did not end"
+      const result = await ownedStep(
+        folders,
+        "the docker command",
+        () => runDocker(silent, ["ps"], silentLimitMs),
+        dockerCommandEndMs(silentLimitMs)
       );
       expect(result).toMatchObject({
         code: null,
@@ -3923,15 +3935,11 @@ describe("docker failures during container cleanup", () => {
         ] as const,
       };
       expect(
-        await folders.within(
-          folders.acquire(
-            () => runDocker(signalled, ["ps"]),
-            "ends by itself",
-            "the docker command",
-            { startMs: dockerCommandEndMs() }
-          ),
-          dockerCommandEndMs(),
-          "the docker command did not end"
+        await ownedStep(
+          folders,
+          "the docker command",
+          () => runDocker(signalled, ["ps"]),
+          dockerCommandEndMs()
         )
       ).toMatchObject({
         code: null,
@@ -4717,19 +4725,23 @@ describe("the Docker engine check", () => {
     return { environment, calls };
   }
 
-  it("accepts a local Linux engine with the current runner image", async () => {
-    await expect(
-      folders.within(
-        providers.ownCall(
-          neverAborted,
-          async (signal) => (await engine()).environment.checkDaemon(signal),
-          daemonCheckMs
-        ),
-        daemonCheckMs,
-        "the engine check did not end"
-      )
-    ).resolves.toBeUndefined();
-  });
+  it(
+    "accepts a local Linux engine with the current runner image",
+    async () => {
+      await expect(
+        folders.within(
+          providers.ownCall(
+            neverAborted,
+            async (signal) => (await engine()).environment.checkDaemon(signal),
+            daemonCheckMs
+          ),
+          daemonCheckMs,
+          "the engine check did not end"
+        )
+      ).resolves.toBeUndefined();
+    },
+    runnerMs([folderMakeMs, daemonCheckMs])
+  );
 
   it.each([
     [
@@ -4780,38 +4792,48 @@ describe("the Docker engine check", () => {
       "docker daemon is not on this computer",
       ["context", "inspect"],
     ],
-  ])("refuses %s", async (_case, files, refusal, answeredBy) => {
-    const { environment, calls } = await engine(files);
-    // 기대한 거절은 소유자의 `rejection`으로 받는다(받지 않은 거절은 정리가 원인과 함께 알린다).
-    expect(
-      await folders.rejection(
-        providers.ownCall(
-          neverAborted,
-          (signal) => environment.checkDaemon(signal),
-          daemonCheckMs
-        ),
-        daemonCheckMs,
-        "the engine check was not refused"
-      )
-    ).toMatchObject({ message: refusal });
-    // 거절은 그 시험 폴더의 파일로 답한 가짜 docker 호출 바로 뒤에 났다(그 뒤로 묻지 않았다).
-    expect((await calls()).at(-1)?.slice(0, answeredBy.length)).toEqual(
-      answeredBy
-    );
-  });
+  ])(
+    "refuses %s",
+    async (_case, files, refusal, answeredBy) => {
+      const { environment, calls } = await engine(files);
+      // 기대한 거절은 소유자의 `rejection`으로 받는다(받지 않은 거절은 정리가 원인과 함께 알린다).
+      expect(
+        await folders.rejection(
+          providers.ownCall(
+            neverAborted,
+            (signal) => environment.checkDaemon(signal),
+            daemonCheckMs
+          ),
+          daemonCheckMs,
+          "the engine check was not refused"
+        )
+      ).toMatchObject({ message: refusal });
+      // 거절은 그 시험 폴더의 파일로 답한 가짜 docker 호출 바로 뒤에 났다(그 뒤로 묻지 않았다).
+      expect((await calls()).at(-1)?.slice(0, answeredBy.length)).toEqual(
+        answeredBy
+      );
+    },
+    runnerMs([folderMakeMs, daemonCheckMs])
+  );
 
-  it("refuses a daemon on another computer, whose folders this computer cannot check", async () => {
-    vi.stubEnv("DOCKER_HOST", "tcp://10.0.0.9:2375");
-    expect(
-      await folders.rejection(
-        providers.ownCall(
-          neverAborted,
-          async (signal) => (await engine()).environment.checkDaemon(signal),
-          daemonCheckMs
-        ),
-        daemonCheckMs,
-        "the engine check was not refused"
-      )
-    ).toMatchObject({ message: expect.stringMatching(/not on this computer/) });
-  });
+  it(
+    "refuses a daemon on another computer, whose folders this computer cannot check",
+    async () => {
+      vi.stubEnv("DOCKER_HOST", "tcp://10.0.0.9:2375");
+      expect(
+        await folders.rejection(
+          providers.ownCall(
+            neverAborted,
+            async (signal) => (await engine()).environment.checkDaemon(signal),
+            daemonCheckMs
+          ),
+          daemonCheckMs,
+          "the engine check was not refused"
+        )
+      ).toMatchObject({
+        message: expect.stringMatching(/not on this computer/),
+      });
+    },
+    runnerMs([folderMakeMs, daemonCheckMs])
+  );
 });

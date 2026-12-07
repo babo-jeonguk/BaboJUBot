@@ -38,7 +38,11 @@ import {
   openCodeCallLimits,
   containerCallLimits,
 } from "./test-support.ts";
-import { providerOwnership } from "./test-folders.ts";
+import {
+  providerOwnership,
+  type CallLimits,
+  type OwnedProvider,
+} from "./test-folders.ts";
 
 /**
  * 그 시험의 로그인 자리(`at`, 실제 경로)가 있는 폴더에서 그 자리 파일이 아닌 파일의 읽기(`./regular-file.ts` `readRegularFile`)를
@@ -104,13 +108,25 @@ type Create = (options: {
   dataDir: string;
   command?: readonly [string, ...string[]];
   container?: ContainerSettings;
-}) => ProviderConnection;
-const connections: [string, Create, string, string][] = [
-  // 이름, 만드는 함수, 연결 ID, 그 프로그램의 설정 폴더 변수
-  ["Claude", createClaudeProvider, "claude", "CLAUDE_CONFIG_DIR"],
-  ["Codex", createCodexProvider, "codex", "CODEX_HOME"],
-  ["OpenCode", createOpenCodeProvider, "opencode", "XDG_DATA_HOME"],
-  ["Antigravity", createAntigravityProvider, "antigravity", "XDG_CONFIG_HOME"],
+}) => OwnedProvider<ProviderConnection>;
+const connections: [string, Create, string, string, CallLimits][] = [
+  // 이름, 만드는 함수, 연결 ID, 그 프로그램의 설정 폴더 변수, 그 연결의 호출 상한
+  ["Claude", createClaudeProvider, "claude", "CLAUDE_CONFIG_DIR", claudeLimits],
+  ["Codex", createCodexProvider, "codex", "CODEX_HOME", codexLimits],
+  [
+    "OpenCode",
+    createOpenCodeProvider,
+    "opencode",
+    "XDG_DATA_HOME",
+    openCodeLimits,
+  ],
+  [
+    "Antigravity",
+    createAntigravityProvider,
+    "antigravity",
+    "XDG_CONFIG_HOME",
+    antigravityLimits,
+  ],
 ];
 
 async function setup() {
@@ -202,114 +218,155 @@ const inside = (folder: string, file: string | undefined) => {
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 중계의 파일 소켓·폴더 자리 확인은 Linux·macOS에서 본다.
 const noIsolation = process.platform === "win32";
 
-describe.each(connections)("%s", (_name, create, id, configVariable) => {
-  it("runs each organization with its own product folder of the connection on this machine", async () => {
-    const env = await setup();
-    const provider = create({ dataDir: env.root, command: env.dumper });
-    const a = crypto.randomUUID(),
-      b = crypto.randomUUID();
-    await provider.adapter.execute(await env.requestFor(a), control());
-    await provider.adapter.execute(await env.requestFor(b), control());
-    const connection = path.join(env.root, "providers", id);
-    const [first, second] = (await env.dumps()).slice(-2);
-    const homeA = path.join(connection, "organizations", a);
-    const homeB = path.join(connection, "organizations", b);
-    expect(first?.HOME).toBe(homeA);
-    expect(inside(homeA, first?.[configVariable])).toBe(true);
-    expect(second?.HOME).toBe(homeB);
-    expect(inside(homeB, second?.[configVariable])).toBe(true);
-    // 프로세스 기록은 에이전트가 고칠 수 있는 조직 폴더가 아니라 연결 폴더에 둔다.
-    await expect(
-      stat(path.join(connection, "processes"))
-    ).resolves.toBeTruthy();
-    await expect(stat(path.join(homeA, "processes"))).rejects.toThrow();
-  });
+describe.each(connections)(
+  "%s",
+  (_name, create, id, configVariable, limits) => {
+    it(
+      "runs each organization with its own product folder of the connection on this machine",
+      async () => {
+        const env = await setup();
+        const provider = create({ dataDir: env.root, command: env.dumper });
+        const a = crypto.randomUUID(),
+          b = crypto.randomUUID();
+        await folders.within(
+          provider.adapter.execute(await env.requestFor(a), control()),
+          limits.execute,
+          "the run did not end"
+        );
+        await folders.within(
+          provider.adapter.execute(await env.requestFor(b), control()),
+          limits.execute,
+          "the run did not end"
+        );
+        const connection = path.join(env.root, "providers", id);
+        const [first, second] = (await env.dumps()).slice(-2);
+        const homeA = path.join(connection, "organizations", a);
+        const homeB = path.join(connection, "organizations", b);
+        expect(first?.HOME).toBe(homeA);
+        expect(inside(homeA, first?.[configVariable])).toBe(true);
+        expect(second?.HOME).toBe(homeB);
+        expect(inside(homeB, second?.[configVariable])).toBe(true);
+        // 프로세스 기록은 에이전트가 고칠 수 있는 조직 폴더가 아니라 연결 폴더에 둔다.
+        await expect(
+          stat(path.join(connection, "processes"))
+        ).resolves.toBeTruthy();
+        await expect(stat(path.join(homeA, "processes"))).rejects.toThrow();
+      },
+      runnerMs([folderMakeMs, limits.execute, limits.execute])
+    );
 
-  it.skipIf(noIsolation)(
-    "puts only that organization's product folder into its container, never the connection folder",
-    async () => {
-      const env = await setup();
-      const provider = create({
-        dataDir: env.root,
-        command: env.dumper,
-        container: env.container,
-      });
-      const a = crypto.randomUUID(),
-        b = crypto.randomUUID();
-      await provider.adapter.execute(
-        await env.requestFor(a, "container"),
-        control()
-      );
-      await provider.adapter.execute(
-        await env.requestFor(b, "container"),
-        control()
-      );
-      const connection = path.join(env.root, "providers", id);
-      const [mountsA, mountsB] = await env.runMounts();
-      const product = (mounts: string[] | undefined) =>
-        (mounts ?? [])
-          .map((mount) => /source=([^,]+)/.exec(mount)![1]!)
-          .filter((source) => inside(connection, source));
-      const homeA = path.join(connection, "organizations", a);
-      const homeB = path.join(connection, "organizations", b);
-      // 연결의 로그인 원본 폴더는 어느 프로바이더도 넣지 않는다(#148). 모델 인증은 컨테이너 밖의 인증 중계가 붙인다.
-      expect(product(mountsA)).toEqual([homeA]);
-      expect(product(mountsB)).toEqual([homeB]);
-      expect(mountsA).toContain(`type=bind,source=${homeA},target=${homeA}`);
-      const [first] = await env.dumps();
-      expect(first?.HOME).toBe(homeA);
-    }
-  );
+    it.skipIf(noIsolation)(
+      "puts only that organization's product folder into its container, never the connection folder",
+      async () => {
+        const env = await setup();
+        const provider = create({
+          dataDir: env.root,
+          command: env.dumper,
+          container: env.container,
+        });
+        const a = crypto.randomUUID(),
+          b = crypto.randomUUID();
+        await folders.within(
+          provider.adapter.execute(
+            await env.requestFor(a, "container"),
+            control()
+          ),
+          limits.execute,
+          "the run did not end"
+        );
+        await folders.within(
+          provider.adapter.execute(
+            await env.requestFor(b, "container"),
+            control()
+          ),
+          limits.execute,
+          "the run did not end"
+        );
+        const connection = path.join(env.root, "providers", id);
+        const [mountsA, mountsB] = await env.runMounts();
+        const product = (mounts: string[] | undefined) =>
+          (mounts ?? [])
+            .map((mount) => /source=([^,]+)/.exec(mount)![1]!)
+            .filter((source) => inside(connection, source));
+        const homeA = path.join(connection, "organizations", a);
+        const homeB = path.join(connection, "organizations", b);
+        // 연결의 로그인 원본 폴더는 어느 프로바이더도 넣지 않는다(#148). 모델 인증은 컨테이너 밖의 인증 중계가 붙인다.
+        expect(product(mountsA)).toEqual([homeA]);
+        expect(product(mountsB)).toEqual([homeB]);
+        expect(mountsA).toContain(`type=bind,source=${homeA},target=${homeA}`);
+        const [first] = await env.dumps();
+        expect(first?.HOME).toBe(homeA);
+      },
+      runnerMs([folderMakeMs, limits.execute, limits.execute])
+    );
 
-  it.skipIf(noIsolation)(
-    "passes the variables named for the connection to its program on this machine but never into a container (#148)",
-    async () => {
-      folders.own(async () => {
-        vi.unstubAllEnvs();
-      }, "restoring the stubbed variables");
-      const env = await setup();
-      const setting = `BABOJUBOT_${id.toUpperCase()}_PASS_ENV`;
-      // 사용자가 그 연결에 적어 둔 다른 로그인(API 키·클라우드 키 같은 것). 컨테이너 전체가 장악돼도 나가면 안 된다.
-      vi.stubEnv("ORG_FOLDERS_NAMED_SECRET", "named-secret");
-      vi.stubEnv(setting, "ORG_FOLDERS_NAMED_SECRET");
-      const a = crypto.randomUUID(),
-        b = crypto.randomUUID();
-      await create({
-        dataDir: env.root,
-        command: env.dumper,
-      }).adapter.execute(await env.requestFor(a), control());
-      await create({
-        dataDir: env.root,
-        command: env.dumper,
-        container: env.container,
-      }).adapter.execute(await env.requestFor(b, "container"), control());
-      const connection = path.join(env.root, "providers", id);
-      const dumped = await env.dumps();
-      const onHost = dumped.filter(
-        (one) => one.HOME === path.join(connection, "organizations", a)
-      );
-      const inContainer = dumped.filter(
-        (one) => one.HOME === path.join(connection, "organizations", b)
-      );
-      expect(onHost.length).toBeGreaterThan(0);
-      expect(inContainer.length).toBeGreaterThan(0);
-      for (const one of onHost)
-        expect(one.ORG_FOLDERS_NAMED_SECRET).toBe("named-secret");
-      for (const one of inContainer)
-        expect(one).not.toHaveProperty("ORG_FOLDERS_NAMED_SECRET");
-    }
-  );
+    it.skipIf(noIsolation)(
+      "passes the variables named for the connection to its program on this machine but never into a container (#148)",
+      async () => {
+        folders.own(async () => {
+          vi.unstubAllEnvs();
+        }, "restoring the stubbed variables");
+        const env = await setup();
+        const setting = `BABOJUBOT_${id.toUpperCase()}_PASS_ENV`;
+        // 사용자가 그 연결에 적어 둔 다른 로그인(API 키·클라우드 키 같은 것). 컨테이너 전체가 장악돼도 나가면 안 된다.
+        vi.stubEnv("ORG_FOLDERS_NAMED_SECRET", "named-secret");
+        vi.stubEnv(setting, "ORG_FOLDERS_NAMED_SECRET");
+        const a = crypto.randomUUID(),
+          b = crypto.randomUUID();
+        await folders.within(
+          create({
+            dataDir: env.root,
+            command: env.dumper,
+          }).adapter.execute(await env.requestFor(a), control()),
+          limits.execute,
+          "the run did not end"
+        );
+        await folders.within(
+          create({
+            dataDir: env.root,
+            command: env.dumper,
+            container: env.container,
+          }).adapter.execute(await env.requestFor(b, "container"), control()),
+          limits.execute,
+          "the run did not end"
+        );
+        const connection = path.join(env.root, "providers", id);
+        const dumped = await env.dumps();
+        const onHost = dumped.filter(
+          (one) => one.HOME === path.join(connection, "organizations", a)
+        );
+        const inContainer = dumped.filter(
+          (one) => one.HOME === path.join(connection, "organizations", b)
+        );
+        expect(onHost.length).toBeGreaterThan(0);
+        expect(inContainer.length).toBeGreaterThan(0);
+        for (const one of onHost)
+          expect(one.ORG_FOLDERS_NAMED_SECRET).toBe("named-secret");
+        for (const one of inContainer)
+          expect(one).not.toHaveProperty("ORG_FOLDERS_NAMED_SECRET");
+      },
+      runnerMs([folderMakeMs, limits.execute, limits.execute])
+    );
 
-  it("keeps readiness on the connection folder that no container sees", async () => {
-    const env = await setup();
-    const provider = create({ dataDir: env.root, command: env.dumper });
-    await provider.adapter.checkReadiness(new AbortController().signal);
-    const connection = path.join(env.root, "providers", id);
-    const dumped = await env.dumps();
-    expect(dumped.length).toBeGreaterThan(0);
-    for (const one of dumped) expect(one.HOME).toBe(connection);
-  });
-});
+    it(
+      "keeps readiness on the connection folder that no container sees",
+      async () => {
+        const env = await setup();
+        const provider = create({ dataDir: env.root, command: env.dumper });
+        await folders.within(
+          provider.adapter.checkReadiness(new AbortController().signal),
+          limits.checkReadiness,
+          "the readiness check did not end"
+        );
+        const connection = path.join(env.root, "providers", id);
+        const dumped = await env.dumps();
+        expect(dumped.length).toBeGreaterThan(0);
+        for (const one of dumped) expect(one.HOME).toBe(connection);
+      },
+      runnerMs([folderMakeMs, limits.checkReadiness])
+    );
+  }
+);
 
 describe("Claude", () => {
   it(

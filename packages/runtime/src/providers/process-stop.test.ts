@@ -33,8 +33,6 @@ let lifelines: LifelineWatch;
 beforeAll(async () => {
   lifelines = await acquireLifelines(suite);
 }, listenerListenMs + outerMarginMs);
-/** 시험이 실행 시도의 끝(`done`)을 기다리는 상한. */
-const attemptEndMs = 30_000;
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
 const keep = "setInterval(() => {}, 1000);";
@@ -92,7 +90,7 @@ describe("stopping a tree", () => {
       attempt.end();
       const exit = await within(
         attempt.done,
-        attemptEndMs,
+        runEndMs,
         "the run did not finish"
       );
       expect(exit.broken).toBe(true);
@@ -100,6 +98,6 @@ describe("stopping a tree", () => {
         expect.stringContaining("could not all be stopped")
       );
     },
-    runnerMs([folderMakeMs, waitMs, attemptEndMs])
+    runnerMs([folderMakeMs, waitMs, runEndMs])
   );
 });

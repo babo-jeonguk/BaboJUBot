@@ -19,8 +19,11 @@ import {
 import { removeEndedFolder } from "./chaos-server.mjs";
 import { pgrepLimitMs } from "./processes.mjs";
 
-/** 장면 준비(`prepareScene`)의 상한: 장면 폴더 둘 만들기(각 `folderMakeMs`)와, 권한·준비 콜백 몫의 여유. */
-const scenePrepareMs = 2 * folderMakeMs + outerMarginMs;
+/**
+ * 장면 준비(`prepareScene`)의 상한: 장면 폴더 둘 만들기(각 `folderMakeMs`), 준비가 실패하면 만든 폴더를 차례로 지우기(각
+ * `folderRemoveMs`, 첫 시험이 일부러 타는 길), 권한·준비 콜백 몫의 여유.
+ */
+const scenePrepareMs = 2 * folderMakeMs + 2 * folderRemoveMs + outerMarginMs;
 /**
  * 가짜 서버로 하는 장면 정리(`cleanupScene`)의 상한: 남은 시험용 명령 조회 둘(각 `pgrepLimitMs`), 끈 명령의 끝 확인(`commandEndWaitMs`),
  * harness 폴더 지우기(`folderRemoveMs`), 여유. 가짜 서버의 정리(`dispose`)는 곧 돌아온다.

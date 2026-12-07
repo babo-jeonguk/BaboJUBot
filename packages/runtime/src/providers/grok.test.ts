@@ -134,71 +134,85 @@ describe("Grok Build ACP", () => {
     expect(provider.models).toEqual([]);
   });
 
-  it("gives the organization tools to the session and allows the tool it asks for", async () => {
-    const { result, activity } = await runProviderAcpReplay(
-      folders,
-      createGrokProvider,
-      {
-        prefix: "grok-acp-",
-        argv: { agent: true, "--no-leader": true, stdio: true },
-        steps: [
-          ...acpOpening,
-          prompt,
-          {
-            frame: {
-              jsonrpc: "2.0",
-              method: "session/update",
-              params: {
-                sessionId: "saved",
-                update: { sessionUpdate: "tool_call", title: "send_message" },
+  it(
+    "gives the organization tools to the session and allows the tool it asks for",
+    async () => {
+      const { result, activity } = await runProviderAcpReplay(
+        folders,
+        createGrokProvider,
+        grokCallLimits,
+        {
+          prefix: "grok-acp-",
+          argv: { agent: true, "--no-leader": true, stdio: true },
+          steps: [
+            ...acpOpening,
+            prompt,
+            {
+              frame: {
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "saved",
+                  update: { sessionUpdate: "tool_call", title: "send_message" },
+                },
               },
             },
-          },
-          permission,
-          allowed,
-          acpRpc(3, { result: { stopReason: "end_turn" } }),
-        ],
-      }
-    );
-    expect(result).toEqual({
-      stopReason: "completed",
-      error: null,
-      summary: null,
-      usage: null,
-      nextSession: { id: "saved" },
-    });
-    expect(activity).toEqual([
-      { type: "progress", text: "프로바이더가 작업을 시작했습니다." },
-    ]);
-  });
+            permission,
+            allowed,
+            acpRpc(3, { result: { stopReason: "end_turn" } }),
+          ],
+        }
+      );
+      expect(result).toEqual({
+        stopReason: "completed",
+        error: null,
+        summary: null,
+        usage: null,
+        nextSession: { id: "saved" },
+      });
+      expect(activity).toEqual([
+        { type: "progress", text: "프로바이더가 작업을 시작했습니다." },
+      ]);
+    },
+    runnerMs([folderMakeMs, grokCallLimits.execute])
+  );
 
-  it("loads the previous session with organization MCP servers instead of starting another", async () => {
-    const { result } = await runProviderAcpReplay(folders, createGrokProvider, {
-      prefix: "grok-load-",
-      argv: { agent: true, "--no-leader": true, stdio: true },
-      steps: [
-        { input: { method: "initialize" } },
-        acpRpc(1, { result: { protocolVersion: 1 } }),
+  it(
+    "loads the previous session with organization MCP servers instead of starting another",
+    async () => {
+      const { result } = await runProviderAcpReplay(
+        folders,
+        createGrokProvider,
+        grokCallLimits,
         {
-          input: {
-            method: "session/load",
-            params: { sessionId: "saved", ...acpOrganizationMcp },
-          },
-        },
-        acpRpc(2, { result: {} }),
-        prompt,
-        acpRpc(3, { result: { stopReason: "end_turn" } }),
-      ],
-      patch: { previousSession: { id: "saved" } },
-    });
-    expect(result).toEqual({
-      stopReason: "completed",
-      error: null,
-      summary: null,
-      usage: null,
-      nextSession: { id: "saved" },
-    });
-  });
+          prefix: "grok-load-",
+          argv: { agent: true, "--no-leader": true, stdio: true },
+          steps: [
+            { input: { method: "initialize" } },
+            acpRpc(1, { result: { protocolVersion: 1 } }),
+            {
+              input: {
+                method: "session/load",
+                params: { sessionId: "saved", ...acpOrganizationMcp },
+              },
+            },
+            acpRpc(2, { result: {} }),
+            prompt,
+            acpRpc(3, { result: { stopReason: "end_turn" } }),
+          ],
+          patch: { previousSession: { id: "saved" } },
+        }
+      );
+      expect(result).toEqual({
+        stopReason: "completed",
+        error: null,
+        summary: null,
+        usage: null,
+        nextSession: { id: "saved" },
+      });
+    },
+    runnerMs([folderMakeMs, grokCallLimits.execute])
+  );
 
   it(
     "fails the run without sending session/prompt when the chosen model is refused",

@@ -13,6 +13,7 @@ import {
 import { runAcpSession, type AcpSessionOptions } from "./acp-session.ts";
 import { record } from "./record.ts";
 import { acpRunEndMs, request } from "./test-support.ts";
+import type { CallLimits, OwnedProvider } from "./test-folders.ts";
 
 export const acpRpc = (id: number, body: Record<string, unknown>) => ({
   frame: { jsonrpc: "2.0", id, ...body },
@@ -204,7 +205,8 @@ export async function runProviderAcpReplay(
   createProvider: (options: {
     dataDir: string;
     command?: readonly [string, ...string[]];
-  }) => ProviderConnection,
+  }) => OwnedProvider<ProviderConnection>,
+  limits: CallLimits,
   options: {
     prefix: string;
     argv: Record<string, unknown>;
@@ -223,25 +225,29 @@ export async function runProviderAcpReplay(
     JSON.stringify({ argv: options.argv, steps: options.steps })
   );
   const activity: unknown[] = [];
-  const result = await createProvider({
-    dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
-      fixture,
-    ],
-  }).adapter.execute(
-    {
-      ...request(),
-      ...options.patch,
-      workspace: acpWorkspace(root),
-    },
-    {
-      signal: new AbortController().signal,
-      emit: async (item) => {
-        activity.push(item);
+  const result = await folders.within(
+    createProvider({
+      dataDir: root,
+      command: [
+        process.execPath,
+        path.resolve("test-fixtures/replay.mjs"),
+        fixture,
+      ],
+    }).adapter.execute(
+      {
+        ...request(),
+        ...options.patch,
+        workspace: acpWorkspace(root),
       },
-    }
+      {
+        signal: new AbortController().signal,
+        emit: async (item) => {
+          activity.push(item);
+        },
+      }
+    ),
+    limits.execute,
+    "the run did not end"
   );
   return { result, activity };
 }

@@ -90,10 +90,10 @@ const imagePullMs = 300_000;
 /** 시험 이미지 만들기(`docker build`)의 상한. 받아 둔 기반 이미지 위에 시작 프로그램 파일 둘을 얹는 빌드를 덮는다. 끊는 것은 위와 같다. */
 const imageBuildMs = 300_000;
 /**
- * 이 파일이 띄우는 컨테이너 실행 수: `inContainer` 다섯 곳, 직접 띄우는 실행 시도 두 곳, 남은 컨테이너 시험이 띄우는 하나. 파일 끝의 남은
- * 컨테이너 지우기(`orphansRemoveMs`)가 그 수만큼 지울 수 있다.
+ * 이 파일이 띄우는 컨테이너 실행 수: `inContainer` 다섯 곳, 직접 띄우는 실행 시도 두 곳, 남은 컨테이너 시험이 띄우는 하나, 격리 확인
+ * (`probe`)의 검사 컨테이너 하나(이 제품 폴더의 표식이 붙는다). 파일 끝의 남은 컨테이너 지우기(`orphansRemoveMs`)가 그 수만큼 지울 수 있다.
  */
-const fileContainerRuns = 8;
+const fileContainerRuns = 9;
 /** 컨테이너 안 스크립트가 중계를 거친 연결 하나를 답 없이 기다리다 끊는 상한. */
 const proxyAttemptMs = 8_000;
 /** 컨테이너 안 스크립트가 직접 연결 하나를 답 없이 기다리다 포기하는 상한. */

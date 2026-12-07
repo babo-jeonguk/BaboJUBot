@@ -10,16 +10,11 @@ import {
   listenerListenMs,
   neverAborted,
 } from "@babojubot/process/test-cleanup";
-import {
-  manualClock,
-  outerMarginMs,
-  treeRunEndMs,
-  within,
-} from "@babojubot/process/test-support";
+import { manualClock, within } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
 import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
-import { runnerMs, waitMs, runEndMs } from "./test-support.ts";
+import { runnerMs, waitMs, runEndMs, probeEndMs } from "./test-support.ts";
 
 /**
  * 시험이 감싼 호출(`treeCalls.run`) 안의 공용 실행(`runTree`) 결과를 `result`로 갈음하고, 갈음한 명령을 `ran`에 남긴다(시험이 그
@@ -58,13 +53,6 @@ const stoppedBySignal = () => ({
 const folders = testFolders();
 /** 이 파일의 실행 시도를 같은 소유자에 맡기는 입구(공용 실행 경계 대역이 띄우는 트리도 이 소유자가 맡는다). */
 const providers = providerOwnership(folders);
-/** 스스로 끝나는 실행 시도 하나(짧은 Node.js 프로그램)가 끝나기를 기다리는 상한. */
-const runFinishMs = 20_000;
-/**
- * 확인 명령(`runProbe`→`runTree`)이 취소·상한에 닿은 뒤 돌려주거나 던지기까지의 상한: 공용 실행의 상한 합(`treeRunEndMs`)과 여유.
- * 정리가 취소한 확인 명령의 끝을 확인하는 시한이자, 본문이 그 끝을 기다리는 상한이다.
- */
-const probeEndMs = treeRunEndMs + outerMarginMs;
 /** 시험이 띄운 프로그램(연결을 쥐는 Node.js 프로그램)이 연결하기까지의 상한. 이 파일의 예전 값을 그대로 이름으로 둔다. */
 const holderConnectMs = 20_000;
 
@@ -93,83 +81,103 @@ const run = async (
       }),
     runEndMs
   );
-  const exit = await within(child.done, runFinishMs, "the run did not finish");
+  const exit = await within(child.done, runEndMs, "the run did not finish");
   return { frames, exit };
 };
 
-it("skips lines that are not JSON and keeps reading", async () => {
-  const { frames, exit } = await run(
-    `console.log("update available"); console.log('{"n":1}'); console.log("{broken"); console.log('{"n":2}');`
-  );
-  expect(frames).toEqual([{ n: 1 }, { n: 2 }]);
-  expect(exit).toMatchObject({ code: 0, broken: false });
-});
+it(
+  "skips lines that are not JSON and keeps reading",
+  async () => {
+    const { frames, exit } = await run(
+      `console.log("update available"); console.log('{"n":1}'); console.log("{broken"); console.log('{"n":2}');`
+    );
+    expect(frames).toEqual([{ n: 1 }, { n: 2 }]);
+    expect(exit).toMatchObject({ code: 0, broken: false });
+  },
+  runnerMs([runEndMs])
+);
 
-it("logs only the exit code of a failed run, never its error output", async () => {
-  // 기록만 하고 출력은 그대로 두는 관찰 spy. 복원은 이 시험의 정리(`folders`)가 맡는다(PR #306 4회차 STD-9).
-  const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-  // 32자보다 짧은 계정 식별자·토큰도 서버 로그에 남지 않아야 한다(PR #306 3회차 STD-7). 오류 출력은 판단에만 쓰고 `done.stderr`로만 넘긴다.
-  const { exit } = await run(
-    `process.stderr.write("account acct-7f3a token sk-short-secret\\n"); process.exitCode = 3;`
-  );
-  expect(exit).toMatchObject({
-    code: 3,
-    stderr: "account acct-7f3a token sk-short-secret\n",
-  });
-  expect(warned.mock.calls).toEqual([
-    ["[provider] program exited with code 3"],
-  ]);
-});
+it(
+  "logs only the exit code of a failed run, never its error output",
+  async () => {
+    // 기록만 하고 출력은 그대로 두는 관찰 spy. 복원은 이 시험의 정리(`folders`)가 맡는다(PR #306 4회차 STD-9).
+    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    // 32자보다 짧은 계정 식별자·토큰도 서버 로그에 남지 않아야 한다(PR #306 3회차 STD-7). 오류 출력은 판단에만 쓰고 `done.stderr`로만 넘긴다.
+    const { exit } = await run(
+      `process.stderr.write("account acct-7f3a token sk-short-secret\\n"); process.exitCode = 3;`
+    );
+    expect(exit).toMatchObject({
+      code: 3,
+      stderr: "account acct-7f3a token sk-short-secret\n",
+    });
+    expect(warned.mock.calls).toEqual([
+      ["[provider] program exited with code 3"],
+    ]);
+  },
+  runnerMs([runEndMs])
+);
 
-it("skips only the line that is over the limit, across chunks", async () => {
-  // 넘친 줄의 앞부분을 부모가 읽은 뒤에야 자식이 나머지를 쓴다(부모가 앞 프레임을 받고 입력으로 알린다). 앞 프레임과 앞부분은
-  // 한 번에 쓰므로(POSIX는 512바이트 이하 쓰기를 파이프에 한꺼번에 넣는다) 부모가 앞 프레임을 받았을 때 앞부분도 받았다.
-  // 나머지의 `{"n":0}`은 한도 안이라, 넘친 줄의 끝으로 버리지 않고 새 줄로 읽으면 프레임으로 잡힌다.
-  const frames: unknown[] = [];
-  const child = providers.ownRun(
-    () =>
-      startProcess({
-        command: [
-          process.execPath,
-          "-e",
-          `process.stdout.write('{"n":1}\\n' + 'x'.repeat(40));
+it(
+  "skips only the line that is over the limit, across chunks",
+  async () => {
+    // 넘친 줄의 앞부분을 부모가 읽은 뒤에야 자식이 나머지를 쓴다(부모가 앞 프레임을 받고 입력으로 알린다). 앞 프레임과 앞부분은
+    // 한 번에 쓰므로(POSIX는 512바이트 이하 쓰기를 파이프에 한꺼번에 넣는다) 부모가 앞 프레임을 받았을 때 앞부분도 받았다.
+    // 나머지의 `{"n":0}`은 한도 안이라, 넘친 줄의 끝으로 버리지 않고 새 줄로 읽으면 프레임으로 잡힌다.
+    const frames: unknown[] = [];
+    const child = providers.ownRun(
+      () =>
+        startProcess({
+          command: [
+            process.execPath,
+            "-e",
+            `process.stdout.write('{"n":1}\\n' + 'x'.repeat(40));
        process.stdin.once("data", () => {
          process.stdout.write('{"n":0}\\n{"n":2}\\n');
          process.stdin.destroy();
        });`,
-        ],
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH },
-        maxLineLength: 16,
-        onFrame: async (frame) => {
-          frames.push(frame);
-          if (isDeepStrictEqual(frame, { n: 1 })) child.write({ go: true });
-        },
-      }),
-    runEndMs
-  );
-  const exit = await within(child.done, runFinishMs, "the run did not finish");
-  expect(frames).toEqual([{ n: 1 }, { n: 2 }]);
-  expect(exit.broken).toBe(false);
-});
+          ],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          maxLineLength: 16,
+          onFrame: async (frame) => {
+            frames.push(frame);
+            if (isDeepStrictEqual(frame, { n: 1 })) child.write({ go: true });
+          },
+        }),
+      runEndMs
+    );
+    const exit = await within(child.done, runEndMs, "the run did not finish");
+    expect(frames).toEqual([{ n: 1 }, { n: 2 }]);
+    expect(exit.broken).toBe(false);
+  },
+  runnerMs([runEndMs])
+);
 
-it("reads a last line that has no newline", async () => {
-  const { frames, exit } = await run(`process.stdout.write('{"n":1}');`);
-  expect(frames).toEqual([{ n: 1 }]);
-  expect(exit.broken).toBe(false);
-});
+it(
+  "reads a last line that has no newline",
+  async () => {
+    const { frames, exit } = await run(`process.stdout.write('{"n":1}');`);
+    expect(frames).toEqual([{ n: 1 }]);
+    expect(exit.broken).toBe(false);
+  },
+  runnerMs([runEndMs])
+);
 
 // 프로그램이 남긴 자식이 출력을 쥐면 출력이 닫히지 않아 종료 뒤 잠깐만 읽고 정리한다. 그때도 프로그램이 줄바꿈 없이 끝낸 마지막 줄은
 // 그 프로그램의 출력이다(Windows에서는 실행기가 끝날 때까지 출력의 닫힘이 늦게 올 수 있다). 남긴 자식은 실행 시도의 끄기가 끈다.
-it("reads a last line that has no newline when a child keeps the output open", async () => {
-  const keep = `require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref();`;
-  const { frames, exit } = await run(
-    `${keep} process.stdout.write('{"n":1}');`
-  );
-  expect(frames).toEqual([{ n: 1 }]);
-  expect(exit.broken).toBe(false);
-});
+it(
+  "reads a last line that has no newline when a child keeps the output open",
+  async () => {
+    const keep = `require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref();`;
+    const { frames, exit } = await run(
+      `${keep} process.stdout.write('{"n":1}');`
+    );
+    expect(frames).toEqual([{ n: 1 }]);
+    expect(exit.broken).toBe(false);
+  },
+  runnerMs([runEndMs])
+);
 
 // 프로그램이 끝나면 남긴 자식이 출력을 쥐고 있어도 출력이 닫히기를 시간으로 기다리지 않는다. 바로 트리를 끄고, 끈 뒤 닫힌 출력의
 // 끝(줄바꿈 없는 마지막 줄 포함)까지 읽는다(#268). 시계를 돌리지 않아도 끝나므로, 정리가 시계의 기다림에 매이지 않는다.
@@ -202,45 +210,49 @@ it(
       // 입력을 닫은 뒤 트리를 끄기까지의 유예는 가짜 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
       clock
     );
-    const exit = await within(
-      child.done,
-      runFinishMs,
-      "the run did not finish"
-    );
+    const exit = await within(child.done, runEndMs, "the run did not finish");
     expect(frames).toEqual([{ n: 1 }]);
     expect(exit).toMatchObject({ code: 0, broken: false });
     await lifelines.closed("holder", waitMs);
   },
-  runnerMs([listenerListenMs, runFinishMs, waitMs])
+  runnerMs([listenerListenMs, runEndMs, waitMs])
 );
 
-it("keeps reading after a frame handler fails", async () => {
-  const { frames, exit } = await run(
-    `console.log('{"n":1}'); console.log('{"n":2}');`,
-    {
-      onFrame: async () => {
-        throw new Error("handler failed");
-      },
-    }
-  );
-  expect(frames).toEqual([{ n: 1 }, { n: 2 }]);
-  expect(exit.broken).toBe(false);
-});
+it(
+  "keeps reading after a frame handler fails",
+  async () => {
+    const { frames, exit } = await run(
+      `console.log('{"n":1}'); console.log('{"n":2}');`,
+      {
+        onFrame: async () => {
+          throw new Error("handler failed");
+        },
+      }
+    );
+    expect(frames).toEqual([{ n: 1 }, { n: 2 }]);
+    expect(exit.broken).toBe(false);
+  },
+  runnerMs([runEndMs])
+);
 
-it("keeps the end of the error output for the caller", async () => {
-  const { exit } = await run(
-    `process.stderr.write("x".repeat(20000) + "the real reason");`
-  );
-  expect(exit.stderr.endsWith("the real reason")).toBe(true);
-  expect(exit.stderr.length).toBeLessThanOrEqual(8192);
-});
+it(
+  "keeps the end of the error output for the caller",
+  async () => {
+    const { exit } = await run(
+      `process.stderr.write("x".repeat(20000) + "the real reason");`
+    );
+    expect(exit.stderr.endsWith("the real reason")).toBe(true);
+    expect(exit.stderr.length).toBeLessThanOrEqual(8192);
+  },
+  runnerMs([runEndMs])
+);
 
 describe("runProbe", () => {
-  const probeTimeoutMs = 5_000;
+  const probeArgTimeoutMs = 5_000;
   const shortProbeTimeoutMs = 100;
   const probe = (
     script: string,
-    timeout = probeTimeoutMs,
+    timeout = probeArgTimeoutMs,
     signal = neverAborted
   ) =>
     runProbe([process.execPath, "-e", script], [], {
@@ -251,7 +263,7 @@ describe("runProbe", () => {
       maxBuffer: 1024 * 1024,
     });
   /** 정리에 맡긴 확인 명령: 끝나기를 소유자가 확인하고, 시험은 그 시한(실행 상한 + 확인 명령의 끝)으로 기다린다. */
-  const probeCall = (script: string, timeout = probeTimeoutMs) =>
+  const probeCall = (script: string, timeout = probeArgTimeoutMs) =>
     providers.ownCall(
       neverAborted,
       (signal) => probe(script, timeout, signal),
@@ -265,13 +277,13 @@ describe("runProbe", () => {
         (
           await folders.within(
             probeCall(`console.log("hello")`),
-            probeTimeoutMs + probeEndMs,
+            probeArgTimeoutMs + probeEndMs,
             "the probe did not end"
           )
         ).stdout
       ).toBe("hello\n");
     },
-    runnerMs([probeTimeoutMs + probeEndMs])
+    runnerMs([probeArgTimeoutMs + probeEndMs])
   );
 
   it(
@@ -282,36 +294,40 @@ describe("runProbe", () => {
           probeCall(
             `process.stderr.write("not signed in\\n"); process.exitCode = 1`
           ),
-          probeTimeoutMs + probeEndMs,
+          probeArgTimeoutMs + probeEndMs,
           "the probe was not refused"
         )
       ).toMatchObject({ code: 1, stderr: "not signed in\n" });
     },
-    runnerMs([probeTimeoutMs + probeEndMs])
+    runnerMs([probeArgTimeoutMs + probeEndMs])
   );
 
-  it("leaves why a run's program could not be started", async () => {
-    const logged = ownedSpy(folders, () =>
-      vi.spyOn(console, "error")
-    ).mockImplementation(() => {});
-    // 띄우지 못하는 실행 시도라 그 끝은 `broken`이다. 그래서 `ownBrokenRun`에 맡긴다. Linux·macOS에서는 감독 실행기가 실제로 떠서
-    // 시작 실패를 알린다(못 찾은 프로그램을 띄우지 않는 것은 Windows뿐). 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인한다(성공만 받음).
-    const child = providers.ownBrokenRun(
-      () =>
-        startProcess({
-          command: ["/missing/program"],
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH },
-          onFrame: async () => {},
-        }),
-      runEndMs
-    );
-    expect(
-      (await within(child.done, runFinishMs, "the run did not finish")).broken
-    ).toBe(true);
-    expect(logged).toHaveBeenCalledWith(expect.stringContaining("(ENOENT)"));
-  });
+  it(
+    "leaves why a run's program could not be started",
+    async () => {
+      const logged = ownedSpy(folders, () =>
+        vi.spyOn(console, "error")
+      ).mockImplementation(() => {});
+      // 띄우지 못하는 실행 시도라 그 끝은 `broken`이다. 그래서 `ownBrokenRun`에 맡긴다. Linux·macOS에서는 감독 실행기가 실제로 떠서
+      // 시작 실패를 알린다(못 찾은 프로그램을 띄우지 않는 것은 Windows뿐). 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인한다(성공만 받음).
+      const child = providers.ownBrokenRun(
+        () =>
+          startProcess({
+            command: ["/missing/program"],
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            onFrame: async () => {},
+          }),
+        runEndMs
+      );
+      expect(
+        (await within(child.done, runEndMs, "the run did not finish")).broken
+      ).toBe(true);
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining("(ENOENT)"));
+    },
+    runnerMs([runEndMs])
+  );
 
   it(
     "reports a missing program",
@@ -325,17 +341,17 @@ describe("runProbe", () => {
                 env: { PATH: process.env.PATH },
                 cwd: process.cwd(),
                 signal,
-                timeout: probeTimeoutMs,
+                timeout: probeArgTimeoutMs,
                 maxBuffer: 1024,
               }),
-            probeTimeoutMs + probeEndMs
+            probeArgTimeoutMs + probeEndMs
           ),
-          probeTimeoutMs + probeEndMs,
+          probeArgTimeoutMs + probeEndMs,
           "the probe was not refused"
         )
       ).toMatchObject({ code: "ENOENT" });
     },
-    runnerMs([probeTimeoutMs + probeEndMs])
+    runnerMs([probeArgTimeoutMs + probeEndMs])
   );
 
   // 끈 이유(시한·취소)와 끝낸 신호는 원인이다. 일반 문구("killed")로 접지 않는다(#264 외부 리뷰 4회차 STD-3).
@@ -395,12 +411,12 @@ describe("runProbe", () => {
           probeCall(
             `process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`
           ),
-          probeTimeoutMs + probeEndMs,
+          probeArgTimeoutMs + probeEndMs,
           "the probe was not refused"
         )
       ).toSatisfy((error) => probeEnding(error) === "SIGTERM");
     },
-    runnerMs([probeTimeoutMs + probeEndMs])
+    runnerMs([probeArgTimeoutMs + probeEndMs])
   );
 
   // 취소해 종료 신호를 보내도 끝나지 않는 프로그램은 유예 뒤 강제로 끝낸다. 호출자의 기다림이 그 프로그램에 매이지 않는다.

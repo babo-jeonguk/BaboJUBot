@@ -2,7 +2,11 @@ import { existsSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import { providerOwnership, type CallLimits } from "./test-folders.ts";
-import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
+import type {
+  RunResult,
+  RuntimeAdapter,
+  SteerOutcome,
+} from "@babojubot/contracts";
 import { fakeDeclarations } from "../testing.ts";
 import { request, waitMs } from "./test-support.ts";
 import {
@@ -226,6 +230,61 @@ it("owns a provider once even when it is handed to cleanup twice", async () => {
   });
   made.letGo();
   await expect(run).resolves.toMatchObject({ stopReason: "cancelled" });
+});
+
+// 연결에 있는 호출은 맡길 때 끝 상한이 있어야 한다. 없으면 정리가 소유자 기본값으로 조용히 줄어든 시한을 쓰게 되므로 맡기지 않고 던진다.
+it("refuses to own a provider whose steer has no end limit", () => {
+  const test = folders();
+  const { adapter } = heldProvider([], "unused");
+  const steering: RuntimeAdapter = {
+    ...adapter,
+    steer: async () => "accepted",
+  };
+  expect(() =>
+    test.ownProvider(
+      { adapter: steering },
+      { execute: waitMs, checkReadiness: waitMs }
+    )
+  ).toThrow(
+    "the provider has steer but no end limit was given for it (CallLimits.steer)"
+  );
+});
+
+// 끼워 넣기는 멈춤 신호를 받지 않는다. 정리는 그 끝을 연결의 끼워 넣기 상한 안에서 확인하고, 끝나지 않으면 폴더를 남기고 그 이름으로 실패한다.
+it("keeps the folder and fails by name when a provider steer does not end", async () => {
+  const test = folders({ stopTimeoutMs: 50 });
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
+  const { adapter } = heldProvider([], root);
+  // 붙잡은 끼워 넣기는 이 파일 소유자의 gate를 기다린다: 시험이 끝나면 그 정리가 열고 남긴 폴더를 지운다.
+  const gate = leftovers.gate();
+  const steering: RuntimeAdapter = {
+    ...adapter,
+    steer: () => gate.wait(neverAborted).then((): SteerOutcome => "accepted"),
+  };
+  leftovers.adopt(root);
+  const { steer } = test.ownProvider(
+    { adapter: steering },
+    stuckCallLimits
+  ).adapter;
+  if (steer === undefined) throw new Error("the owned adapter lost its steer");
+  const steered = awaitedLater(
+    steer({
+      runId: "run",
+      messageId: "message",
+      conversationId: "conversation",
+      body: "steer",
+    })
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    `the acquisition of a provider steer did not end within ${stuckEndMs} ms`
+  );
+  expect(existsSync(root)).toBe(true);
+  gate.open();
+  await expect(steered).resolves.toBe("accepted");
 });
 
 // 실행 시도의 끝(`done`)은 그 프로그램이 끝났다는 증거가 아니다. 제품은 트리의 끝을 확인하지 못해도 `broken: true`로 끝낸다.

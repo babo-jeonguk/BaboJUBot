@@ -2,6 +2,7 @@ import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
 import type { LaunchedTree } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import type { Acquiring, ResourceOwner } from "@babojubot/process/test-cleanup";
+import { treeStopMs } from "@babojubot/process/test-support";
 
 /** 경계 대역이 보는 트리의 면: 실제 끄기만 쓴다. */
 type StoppableTree = Pick<LaunchedTree, "stop">;
@@ -74,7 +75,7 @@ type OwnedAdapter = Omit<
 };
 
 /** 정리에 맡긴 프로바이더 연결(`ownProvider`): 받은 연결과 같되 adapter와 모델 목록 조회가 소유자의 획득을 돌려준다. */
-type OwnedProvider<T extends Provider> = {
+export type OwnedProvider<T extends Provider> = {
   [K in keyof T]: K extends "adapter"
     ? OwnedAdapter
     : K extends "listModels"
@@ -145,7 +146,9 @@ export function providerOwnership(folders: ProviderOwner) {
           throw error;
         }
       },
-      "a launched tree, by its real stop"
+      "a launched tree, by its real stop",
+      // 놓기는 제품의 트리 끄기 하나(`launched.stop()`, 상한 `treeStopMs`)를 기다린다.
+      { releaseMs: treeStopMs }
     );
     if (!failProductStop) return tree;
     return {

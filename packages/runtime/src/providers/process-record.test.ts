@@ -6,7 +6,7 @@ import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import { startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { runEndMs } from "./test-support.ts";
+import { runEndMs, runnerMs } from "./test-support.ts";
 
 // 자리는 반납해도, 끝났음을 확인하지 못한 프로세스의 복구 기록은 다음 시작 때 다시 보도록 남긴다.
 // 끄기의 실패는 공용 실행(@babojubot/process의 launchTree)의 경계 대역(`owningLaunchTree`)으로, 제품에 실제로 끈 뒤 실패로 답하는
@@ -43,25 +43,33 @@ async function run(stopFails: boolean) {
         providers.ownBrokenRun(start, runEndMs)
       )
     : providers.ownRun(start, runEndMs);
-  const exit = await within(attempt.done, 30_000, "the run did not finish");
+  const exit = await within(attempt.done, runEndMs, "the run did not finish");
   return { exit, records: await readdir(path.join(stateDir, "processes")) };
 }
 
-it("removes the record once the process is confirmed stopped", async () => {
-  const { exit, records } = await run(false);
-  expect(exit.broken).toBe(false);
-  expect(records).toEqual([]);
-});
+it(
+  "removes the record once the process is confirmed stopped",
+  async () => {
+    const { exit, records } = await run(false);
+    expect(exit.broken).toBe(false);
+    expect(records).toEqual([]);
+  },
+  runnerMs([folderMakeMs, runEndMs])
+);
 
 // 끄지 못한 것이 남았으면(표식을 가진 프로그램 포함) 서버 운영 기록에 경고하고 기록은 남긴다(#219).
-it("reports the run as broken but keeps the record when it could not be stopped", async () => {
-  const error = ownedSpy(folders, () =>
-    vi.spyOn(console, "error")
-  ).mockImplementation(() => {});
-  const { exit, records } = await run(true);
-  expect(exit.broken).toBe(true);
-  expect(records).toHaveLength(1);
-  expect(error).toHaveBeenCalledWith(
-    expect.stringContaining("could not all be stopped")
-  );
-});
+it(
+  "reports the run as broken but keeps the record when it could not be stopped",
+  async () => {
+    const error = ownedSpy(folders, () =>
+      vi.spyOn(console, "error")
+    ).mockImplementation(() => {});
+    const { exit, records } = await run(true);
+    expect(exit.broken).toBe(true);
+    expect(records).toHaveLength(1);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining("could not all be stopped")
+    );
+  },
+  runnerMs([folderMakeMs, runEndMs])
+);

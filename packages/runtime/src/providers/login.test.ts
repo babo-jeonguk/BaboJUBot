@@ -52,6 +52,8 @@ it(
     const input = new PassThrough();
     const { output, text } = recordedOutput(false);
     // 로그인 실행에는 제품 상한이 없다(가짜 로그인 프로그램은 곧 끝난다)
+    // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
+    folders.atClose(() => input.destroy());
     const done = awaitedLater(
       folders.acquire(
         () => runLogin(provider, { input, output, stdio: "ignore" }),
@@ -151,6 +153,8 @@ it.each([
     const connection = stubConnection(dir);
     const { input, modes } = fakeTerminalInput();
     const { output, text, rawAtPrompt } = recordedOutput(outputIsTTY, input);
+    // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
+    folders.atClose(() => input.destroy());
     const done = awaitedLater(
       folders.acquire(
         () => runLogin(connection, { input, output, stdio: "ignore" }),
@@ -182,6 +186,8 @@ it(
     const connection = stubConnection(dir);
     const { input, modes } = fakeTerminalInput();
     const { output, text } = recordedOutput(true);
+    // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
+    folders.atClose(() => input.destroy());
     const done = awaitedLater(
       folders.acquire(
         () => runLogin(connection, { input, output, stdio: "ignore" }),
@@ -208,6 +214,8 @@ it(
     const connection = stubConnection(dir);
     const { input, modes } = fakeTerminalInput();
     const { output, text } = recordedOutput(true);
+    // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
+    folders.atClose(() => input.destroy());
     const done = awaitedLater(
       folders.acquire(
         () => runLogin(connection, { input, output, stdio: "ignore" }),
@@ -237,6 +245,8 @@ it(
     const connection = stubConnection(dir);
     const { input, modes } = fakeTerminalInput();
     const { output, text } = recordedOutput(true);
+    // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
+    folders.atClose(() => input.destroy());
     const done = awaitedLater(
       folders.acquire(
         () => runLogin(connection, { input, output, stdio: "ignore" }),
@@ -269,6 +279,8 @@ it(
     const { input, modes } = fakeTerminalInput();
     input.isRaw = true;
     const { output, text } = recordedOutput(true);
+    // 정리는 입력을 먼저 끝낸다: 본문이 붙여 넣기 전에 실패해도 토큰을 기다리는 로그인이 빈 입력으로 돌아온다.
+    folders.atClose(() => input.destroy());
     const done = awaitedLater(
       folders.acquire(
         () => runLogin(connection, { input, output, stdio: "ignore" }),
