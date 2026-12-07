@@ -8,69 +8,8 @@ import { psField } from "./ps.ts";
 import { statFields, statRuns } from "./proc-stat.ts";
 import { within } from "./test-support.ts";
 
-/**
- * 시험이 띄운 프로그램의 준비 줄을 기다려 그 줄을 돌려준다. `line`이 글자면 앞뒤 공백을 뺀 완전한 줄이 그와 같을 때, 정규식이면
- * 그 정규식이 맞는 첫 완전한 줄(앞뒤 공백을 뺀 것)에서 끝난다. 바뀌는 값을 담은 줄(서버 주소 등)은 정규식으로 받고, 그 값의 해석과
- * 검증은 부르는 쪽이 한다. 그 전에 오류·시한이면 실패한다.
- * 프로그램이 끝난(`exit`) 뒤에도 출력이 끝나기(`end`) 전까지는 줄이 닿을 수 있어 계속 읽는다(#286). 출력이 줄 없이 끝나면 준비 전에
- * 끝난 것이다. 출력을 물려받은 자손이 출력을 쥐고 있으면 끝이 오지 않으므로, exit 뒤 출력의 끝은 `outputEndMs` 안에서 확인하고
- * 넘기면 끝을 확인하지 못했다고 실패한다(끝났다고 보지 않는다). 전체 시한(`timeoutMs`)은 따로 둔다.
- */
-export function readyLine(
-  child: ChildProcess,
-  line: string | RegExp = "ready",
-  timeoutMs = 10_000,
-  outputEndMs = 10_000
-) {
-  // 정규식은 `search`로 본다: `test`와 달리 `g`·`y` 정규식의 `lastIndex`에 판정이 달리지 않는다.
-  const matches = (text: string) =>
-    typeof line === "string" ? text === line : text.search(line) !== -1;
-  const shown = String(line);
-  return new Promise<string>((resolve, reject) => {
-    let buffer = "";
-    let outputEnd: ReturnType<typeof setTimeout> | undefined;
-    /** 듣기·타이머를 풀고 `end`로 끝낸다(받은 줄 또는 실패). */
-    const settle = (end: () => void) => {
-      clearTimeout(timer);
-      clearTimeout(outputEnd);
-      child.stdout!.off("data", read);
-      child.stdout!.off("end", ended);
-      child.off("error", fail);
-      child.off("exit", exited);
-      end();
-    };
-    const done = (error: Error) => settle(() => reject(error));
-    const read = (chunk: Buffer) => {
-      buffer += chunk.toString();
-      for (let newline; (newline = buffer.indexOf("\n")) >= 0;) {
-        const taken = buffer.slice(0, newline).trim();
-        if (matches(taken)) return settle(() => resolve(taken));
-        buffer = buffer.slice(newline + 1);
-      }
-    };
-    const fail = (error: Error) => done(error);
-    const ended = () => done(new Error(`exited before printing ${shown}`));
-    const exited = () => {
-      outputEnd = setTimeout(
-        () =>
-          done(
-            new Error(
-              `exited without printing ${shown}, and its output did not end within ${outputEndMs} ms (a descendant may hold it)`
-            )
-          ),
-        outputEndMs
-      );
-    };
-    const timer = setTimeout(
-      () => done(new Error(`no ${shown} line within ${timeoutMs} ms`)),
-      timeoutMs
-    );
-    child.stdout!.on("data", read);
-    child.stdout!.once("end", ended);
-    child.once("error", fail);
-    child.once("exit", exited);
-  });
-}
+// 준비 줄 기다림은 vitest 없이도 쓰도록(Playwright 시험 지원) 러너 중립 파일에 둔다. 이 파일의 호출자는 여기서 그대로 가져온다.
+export { readyLine } from "./ready-line.ts";
 
 /**
  * 프로세스가 끝났는가. 거두어지기 전의 좀비도 끝난 것으로 본다(Linux는 마지막 스레드까지 끝난 좀비만). "없음"만 끝난 것으로 보고(신호 0의 ESRCH, 사라진 `/proc` 항목,
