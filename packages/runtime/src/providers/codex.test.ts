@@ -8,22 +8,36 @@ import {
 import type { Clock } from "@babojubot/process";
 import { manualClock } from "@babojubot/process/test-support";
 import { request } from "./test-support.ts";
-import { testFolders } from "./test-folders.ts";
+import { testFolders } from "@babojubot/process/testing";
 import {
   attemptEach,
   combinedFailure,
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
-import { openLifelines, type Lifelines } from "@babojubot/process/lifelines";
-import { killUnlessGone } from "@babojubot/process/test-cleanup";
-import { reportedPid } from "@babojubot/process/test-support";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import {
+  acquireLifelines,
+  type LifelineWatch,
+} from "@babojubot/process/lifelines";
+import {
+  awaitedLater,
+  folderMakeMs,
+  killUnlessGone,
+  listenerListenMs,
+} from "@babojubot/process/test-cleanup";
+import { outerMarginMs, reportedPid } from "@babojubot/process/test-support";
+import { providerOwnership } from "./test-folders.ts";
 const folders = testFolders();
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createCodexProvider = folders.owning(unownedCodexProvider);
+const createCodexProvider = providers.owning(unownedCodexProvider);
 it("initializes an app-server, runs a turn, and keeps unreported usage null", async () => {
-  const dataDir = await folders.make("codex-test-");
+  const dataDir = await folders.within(
+    folders.make("codex-test-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const provider = createCodexProvider({
     dataDir,
     command: [
@@ -47,7 +61,11 @@ it("initializes an app-server, runs a turn, and keeps unreported usage null", as
   });
 });
 it("accepts steering only after the expected turn acknowledgment", async () => {
-  const dataDir = await folders.make("codex-steer-");
+  const dataDir = await folders.within(
+    folders.make("codex-steer-"),
+    folderMakeMs,
+    "the steer folder was not made"
+  );
   const provider = createCodexProvider({
     dataDir,
     command: [
@@ -74,7 +92,11 @@ it("accepts steering only after the expected turn acknowledgment", async () => {
   expect(await provider.adapter.steer!(message)).toBe("rejected");
 });
 it("resumes the requested thread and reports only this attempt usage", async () => {
-  const dataDir = await folders.make("codex-resume-");
+  const dataDir = await folders.within(
+    folders.make("codex-resume-"),
+    folderMakeMs,
+    "the resume folder was not made"
+  );
   const provider = createCodexProvider({
     dataDir,
     command: [
@@ -102,7 +124,11 @@ it("resumes the requested thread and reports only this attempt usage", async () 
   });
 });
 it("checks version and product login without starting a model turn", async () => {
-  const dataDir = await folders.make("codex-readiness-");
+  const dataDir = await folders.within(
+    folders.make("codex-readiness-"),
+    folderMakeMs,
+    "the readiness folder was not made"
+  );
   const provider = createCodexProvider({
     dataDir,
     command: [
@@ -116,7 +142,11 @@ it("checks version and product login without starting a model turn", async () =>
   ).toEqual({ status: "unknown", reason: "credentials_unverified" });
 });
 it("runs the exec alternative with steering explicitly unsupported", async () => {
-  const dataDir = await folders.make("codex-exec-");
+  const dataDir = await folders.within(
+    folders.make("codex-exec-"),
+    folderMakeMs,
+    "the exec folder was not made"
+  );
   const provider = createCodexProvider({
     dataDir,
     mode: "exec",
@@ -143,7 +173,11 @@ it("runs the exec alternative with steering explicitly unsupported", async () =>
   });
 });
 it("reads the app-server model catalog without starting a model turn", async () => {
-  const root = await folders.make("codex-catalog-");
+  const root = await folders.within(
+    folders.make("codex-catalog-"),
+    folderMakeMs,
+    "the catalog folder was not made"
+  );
   const fixture = path.join(root, "catalog.json");
   await writeFile(
     fixture,
@@ -194,7 +228,11 @@ describe("usage numbers outside the contract (#140)", () => {
     totals: Record<string, unknown>,
     saved: Saved
   ) {
-    const root = await folders.make("codex-usage-");
+    const root = await folders.within(
+      folders.make("codex-usage-"),
+      folderMakeMs,
+      "the usage folder was not made"
+    );
     const source = path.resolve(
       mode === "exec"
         ? "test-fixtures/codex-exec.synthetic.json"
@@ -329,7 +367,11 @@ describe("usage numbers outside the contract (#140)", () => {
     ending: "cancel" | "exit",
     totals: Record<string, unknown>
   ) {
-    const root = await folders.make("codex-usage-");
+    const root = await folders.within(
+      folders.make("codex-usage-"),
+      folderMakeMs,
+      "the usage folder was not made"
+    );
     const fixture = JSON.parse(
       await readFile(
         path.resolve("test-fixtures/codex-resume.synthetic.json"),
@@ -408,11 +450,12 @@ describe("usage numbers outside the contract (#140)", () => {
 describe("one app-server connection per call (#145)", () => {
   // 가짜 app-server는 연결을 쥐고 돈다. 정리가 끄지 못한 프로그램은 연결이 열려 있음을 본 직후에만 그 번호로 끈다. 끝난 번호는 다른
   // 프로그램에 다시 쓰일 수 있다.
-  let lifelines: Lifelines;
+  /** 이 파일 수명의 소유자: 자손이 쥐는 연결의 서버(lifelines). 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
+  const suite = testFolders(afterAll);
+  let lifelines: LifelineWatch;
   beforeAll(async () => {
-    lifelines = await openLifelines();
-  });
-  afterAll(() => lifelines.close());
+    lifelines = await acquireLifelines(suite);
+  }, listenerListenMs + outerMarginMs);
   let setups = 0;
   /** 정리가 끝나는 중인 프로그램의 연결 닫힘을 기다리는 시간. 그 뒤 끈 프로그램의 닫힘은 정리 단계의 남은 기한 안에서 기다린다. */
   const endingMs = 3_000;
@@ -435,7 +478,11 @@ describe("one app-server connection per call (#145)", () => {
     timeouts?: CodexOptions["timeouts"],
     clock?: Clock
   ) {
-    const root = await folders.make("codex-lifetime-");
+    const root = await folders.within(
+      folders.make("codex-lifetime-"),
+      folderMakeMs,
+      "the lifetime folder was not made"
+    );
     const log = path.join(root, "received.jsonl");
     const script = path.join(root, "script.json");
     const prefix = `codex-peer-${++setups}-`;

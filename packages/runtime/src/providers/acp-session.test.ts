@@ -1,7 +1,7 @@
 import { access, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
-import { ownedListener } from "@babojubot/process/test-cleanup";
+import { acquireListener, folderMakeMs } from "@babojubot/process/test-cleanup";
 import { describe, expect, it } from "vitest";
 import {
   acpOrganizationMcp,
@@ -23,13 +23,17 @@ import {
   parsePlainBulletModels,
 } from "./host-cli.ts";
 import { request } from "./test-support.ts";
-import { testFolders } from "./test-folders.ts";
+import { testFolders } from "@babojubot/process/testing";
 
 const folders = testFolders();
 
 describe("ACP session client", () => {
   it("refuses container execution fail-closed without spawning a program", async () => {
-    const root = await folders.make("acp-container-");
+    const root = await folders.within(
+      folders.make("acp-container-"),
+      folderMakeMs,
+      "the container folder was not made"
+    );
     const marker = path.join(root, "spawned");
     const { result } = await runOwnedAcpSession(
       folders,
@@ -113,7 +117,11 @@ describe("ACP session client", () => {
   });
 
   it("returns a failed RunResult without spawning when workspace.cwd does not exist", async () => {
-    const root = await folders.make("acp-missing-cwd-");
+    const root = await folders.within(
+      folders.make("acp-missing-cwd-"),
+      folderMakeMs,
+      "the missing-cwd folder was not made"
+    );
     const missing = path.join(root, "does-not-exist");
     const marker = path.join(root, "spawned");
     const { result } = await runOwnedAcpSession(
@@ -137,7 +145,11 @@ describe("ACP session client", () => {
   });
 
   it("reports login_required when the process exits early with an auth error on stderr", async () => {
-    const root = await folders.make("acp-early-auth-");
+    const root = await folders.within(
+      folders.make("acp-early-auth-"),
+      folderMakeMs,
+      "the early-auth folder was not made"
+    );
     const script = path.join(root, "auth-exit.mjs");
     await writeFile(
       script,
@@ -159,7 +171,11 @@ describe("ACP session client", () => {
   });
 
   it("keeps model refusal intact even when stderr logged a normal authentication banner", async () => {
-    const root = await folders.make("acp-model-stderr-");
+    const root = await folders.within(
+      folders.make("acp-model-stderr-"),
+      folderMakeMs,
+      "the model-stderr folder was not made"
+    );
     const { script, logFile } = await writeRecordingAcpPeer(root, {
       expectedArgs: ["acp"],
       body: [
@@ -203,7 +219,11 @@ describe("ACP session client", () => {
       ],
       ["no-version", "{ id: msg.id, result: {} }"],
     ] as const) {
-      const root = await folders.make(`acp-initialize-${label}-`);
+      const root = await folders.within(
+        folders.make(`acp-initialize-${label}-`),
+        folderMakeMs,
+        "the initialize folder was not made"
+      );
       const { script, logFile } = await writeRecordingAcpPeer(root, {
         expectedArgs: ["acp"],
         body: [
@@ -236,7 +256,11 @@ describe("ACP session client", () => {
   });
 
   it("reports login_required when session/prompt returns a generic RPC error alongside auth failure on stderr", async () => {
-    const root = await folders.make("acp-prompt-stderr-auth-");
+    const root = await folders.within(
+      folders.make("acp-prompt-stderr-auth-"),
+      folderMakeMs,
+      "the prompt-stderr folder was not made"
+    );
     const { script } = await writeRecordingAcpPeer(root, {
       expectedArgs: ["acp"],
       body: [
@@ -321,15 +345,20 @@ describe("ACP session client", () => {
   });
 
   it("sends session/cancel and answers in-flight permission requests with cancelled once aborted", async () => {
-    const root = await folders.make("acp-cancel-perm-");
+    const root = await folders.within(
+      folders.make("acp-cancel-perm-"),
+      folderMakeMs,
+      "the cancel-permission folder was not made"
+    );
     const stop = new AbortController();
-    const { server: trigger } = await ownedListener(
-      createServer((socket) => {
-        stop.abort();
-        socket.end();
-      }),
+    const trigger = await acquireListener(
+      folders,
+      () =>
+        createServer((socket) => {
+          stop.abort();
+          socket.end();
+        }),
       { port: 0, host: "127.0.0.1" },
-      (close) => folders.own(close, "the cancel trigger server"),
       "the cancel trigger server"
     );
     const address = trigger.address();
@@ -574,7 +603,11 @@ describe("ACP session client", () => {
   });
 
   it("reports login_required and sends no prompt when session/set_config_option rejects due to authentication", async () => {
-    const root = await folders.make("acp-auth-refusal-");
+    const root = await folders.within(
+      folders.make("acp-auth-refusal-"),
+      folderMakeMs,
+      "the auth-refusal folder was not made"
+    );
     const { script, logFile } = await writeRecordingAcpPeer(root, {
       expectedArgs: ["acp"],
       body: [

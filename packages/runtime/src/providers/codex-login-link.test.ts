@@ -15,9 +15,10 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import { loginLink } from "./login-link.ts";
-import { request } from "./test-support.ts";
-import { testFolders } from "./test-folders.ts";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { request, waitMs } from "./test-support.ts";
+import { testFolders } from "@babojubot/process/testing";
+import { folderMakeMs } from "@babojubot/process/test-cleanup";
+import { providerOwnership } from "./test-folders.ts";
 import { insideFolder, realPlace } from "@babojubot/process/test-support";
 
 // Codex 로그인 하나를 연결의 모든 조직이 링크로 같이 쓴다(docs/research/org-product-folders-references.md 사용자 결정).
@@ -28,9 +29,11 @@ import { insideFolder, realPlace } from "@babojubot/process/test-support";
  * `refused`에 남긴다(시험이 거절이 실제로 그 시험의 자리에서 났는지 본다, #286).
  */
 let refusal: { in: string; refused: string[] } | undefined;
-// 원본 로그인을 옮기는 rename 하나를 붙잡아 둔다. 링크를 임시 이름에서 제자리로 옮기는 rename은 세지 않는다.
+// 원본 로그인을 옮기는 rename 하나를 그 시험의 소유자 gate로 붙잡아 둔다(본문이 열지 못하고 실패해도 정리의 첫 동기 단계가 연다).
+// 링크를 임시 이름에서 제자리로 옮기는 rename은 세지 않는다.
 let gatedOriginal: string | undefined;
-let heldOriginalRename: Promise<void> | undefined;
+let heldOriginalRename:
+  Pick<ReturnType<typeof folders.gate>, "wait"> | undefined;
 let originalRenames = 0;
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -52,8 +55,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     rename: (...args: Parameters<typeof actual.rename>) => {
       if (gatedOriginal && String(args[1]) === gatedOriginal) {
         originalRenames += 1;
+        // 붙잡힌 rename은 gate가 열리기를 기다린다. 멈춤 신호는 받지 않는다: gate는 정리의 첫 동기 단계에서 열린다.
         if (heldOriginalRename)
-          return heldOriginalRename.then(() => actual.rename(...args));
+          return heldOriginalRename
+            .wait(new AbortController().signal)
+            .then(() => actual.rename(...args));
       }
       return actual.rename(...args);
     },
@@ -68,8 +74,10 @@ afterEach(() => {
 });
 // 시험이 시작한 준비 확인·실행은 정리가 멈추고 끝나기를 기다린 뒤에 폴더를 지운다(ownProvider). 단언이 실패하거나 시한을 넘긴 시험도 같다.
 const folders = testFolders();
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createCodexProvider = folders.owning(unownedCodexProvider);
+const createCodexProvider = providers.owning(unownedCodexProvider);
 const control = () => ({
   signal: new AbortController().signal,
   emit: async () => {},
@@ -77,7 +85,13 @@ const control = () => ({
 
 async function setup() {
   // 제품이 확인한 폴더 handle로 다루는 경로도 이 폴더로 가를 수 있게 실제 경로로 둔다(`insideFolder`).
-  const root = await realpath(await folders.make("babojubot-codex-login-"));
+  const root = await realpath(
+    await folders.within(
+      folders.make("babojubot-codex-login-"),
+      folderMakeMs,
+      "the login folder was not made"
+    )
+  );
   const dump = path.join(root, "env.jsonl");
   const script = path.join(root, "dump-env.cjs");
   // 받은 환경을 한 줄로 남기고 끝나는 프로그램. 실행은 실패하지만 어느 폴더로 띄웠는지는 남는다.
@@ -188,7 +202,13 @@ describe("Codex login link", () => {
 
   it("serializes concurrent link calls for one login at the original migration", async () => {
     // 제품이 확인한 폴더 handle로 다루는 경로도 이 폴더로 가를 수 있게 실제 경로로 둔다(`insideFolder`).
-    const root = await realpath(await folders.make("babojubot-codex-login-"));
+    const root = await realpath(
+      await folders.within(
+        folders.make("babojubot-codex-login-"),
+        folderMakeMs,
+        "the login folder was not made"
+      )
+    );
     const connection = path.join(root, "providers/codex");
     const original = path.join(connection, "login", "auth.json");
     const fallback = path.join(connection, "auth.json");
@@ -210,41 +230,42 @@ describe("Codex login link", () => {
 
     originalRenames = 0;
     gatedOriginal = original;
-    let release!: () => void;
-    heldOriginalRename = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const held = folders.gate();
+    heldOriginalRename = held;
     let completed = 0;
-    const track = (operation: Promise<boolean>) =>
-      operation.then((value) => {
-        completed += 1;
-        return value;
-      });
+    // 링크 호출은 본문이 시작하는 일이라 이 시험의 소유자가 얻는다: 본문이 결과를 받기 전에 실패해도 정리가 gate를 연 뒤 그 끝을 확인한다.
     const operations = [
-      share(fallback),
-      otherShare(links[0]!),
-      share(links[1]!),
-      otherShare(links[2]!),
-    ].map(track);
-    let settled: PromiseSettledResult<boolean>[] = [];
+      () => share(fallback),
+      () => otherShare(links[0]!),
+      () => share(links[1]!),
+      () => otherShare(links[2]!),
+    ].map((call, index) =>
+      folders.acquire(
+        () =>
+          call().then((value) => {
+            completed += 1;
+            return value;
+          }),
+        "ends by itself",
+        `link call ${index + 1}`,
+        { startMs: waitMs }
+      )
+    );
+    // 첫 호출이 원본 로그인을 옮기는 rename에 들어갔다. 그동안 다른 호출은 그 rename에 들어오지 못한다.
+    // 다른 호출이 시작하는 시간을 담아 느린 실행기를 감당하게 기다린다(#215).
+    await vi.waitFor(
+      () => {
+        expect(originalRenames).toBe(1);
+        expect(completed).toBe(0);
+      },
+      { timeout: 15_000 }
+    );
     // 붙잡은 rename을 풀고 모든 호출이 끝난 뒤에 결과를 본다.
-    await withCleanup(async (defer) => {
-      defer(async () => {
-        release();
-        settled = await Promise.allSettled(operations);
-      });
-      // 첫 호출이 원본 로그인을 옮기는 rename에 들어갔다. 그동안 다른 호출은 그 rename에 들어오지 못한다.
-      // 다른 호출이 시작하는 시간을 담아 느린 실행기를 감당하게 기다린다(#215).
-      await vi.waitFor(
-        () => {
-          expect(originalRenames).toBe(1);
-          expect(completed).toBe(0);
-        },
-        { timeout: 15_000 }
-      );
-    });
-    const results = settled.flatMap((one) =>
-      one.status === "fulfilled" ? [one.value] : []
+    held.open();
+    const results = await Promise.all(
+      operations.map((operation) =>
+        folders.within(operation, waitMs, "a link call did not end")
+      )
     );
     expect(results).toEqual([true, true, true, true]);
     expect(originalRenames).toBe(1);

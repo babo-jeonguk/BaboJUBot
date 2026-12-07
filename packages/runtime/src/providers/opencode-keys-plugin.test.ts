@@ -1,10 +1,11 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { testFolders } from "@babojubot/process/testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { organizationKeysPluginSource } from "./opencode-keys-plugin.ts";
 import { answering } from "../testing.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
+import { waitMs } from "./test-support.ts";
 
 const folders = testFolders();
 
@@ -12,31 +13,25 @@ const folders = testFolders();
 // 실제 OpenCode 2.2.6에서의 동작은 apps/server/test/opencode-real-cli.test.ts가 본다.
 
 type Captured = { headers: http.IncomingHttpHeaders; body: any };
-let close: (() => Promise<void>) | undefined;
-afterEach(async () => {
-  await close?.();
-  close = undefined;
-});
-
+/** 가짜 MCP 서버. 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다(`acquireListener`). */
 async function mcpServer(reply: (body: any) => unknown) {
   const captured: Captured[] = [];
-  const server = http.createServer(
-    answering(async (req, res) => {
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
-      const body = JSON.parse(raw);
-      captured.push({ headers: req.headers, body });
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: reply(body) })
-      );
-    })
-  );
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  close = () =>
-    new Promise((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve()))
+  const handler = answering(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    captured.push({ headers: req.headers, body });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({ jsonrpc: "2.0", id: body.id, result: reply(body) })
     );
+  });
+  const server = await acquireListener(
+    folders,
+    () => http.createServer(handler),
+    { port: 0, host: "127.0.0.1" },
+    "the mock MCP server"
+  );
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/tools/mcp`,
     captured,
@@ -142,17 +137,16 @@ describe("OpenCode organization call key plugin", () => {
       ],
       structuredContent: { id: body.params.arguments.body },
     }));
-    // 세 호출의 권한 확인을 모두 붙잡는다. 셋이 확인에 닿은 뒤 풀어 준다.
-    let allow!: () => void;
-    const held = new Promise<void>((resolve) => (allow = resolve));
-    let checking!: () => void;
-    const allChecking = new Promise<void>((resolve) => (checking = resolve));
+    // 세 호출의 권한 확인을 모두 이 시험의 소유자 gate에 붙잡는다(본문이 열지 못하고 실패해도 정리의 첫 동기 단계가 연다). 셋이
+    // 확인에 닿으면 소유자 신호가 나고, 시험은 그것을 보고하는 상한 안에서 기다린 뒤 풀어 준다.
+    const held = folders.gate();
+    const allChecking = folders.signal();
     let checks = 0;
     const { tools, permissions, cleanup, callKey } = await loadPlugin(
       server.url,
       () => {
-        if (++checks === 3) checking();
-        return held;
+        if (++checks === 3) allChecking.fire();
+        return held.wait(new AbortController().signal);
       }
     );
     const send = tools.get("organization_send_message")!.execute;
@@ -164,10 +158,13 @@ describe("OpenCode organization call key plugin", () => {
     const sending = awaitedLater(
       Promise.all(calls.map((call) => send({ body: "같은 내용" }, call)))
     );
-    await allChecking;
+    await allChecking.arrived(
+      waitMs,
+      "the three calls did not reach the permission check"
+    );
     // 권한 확인이 끝나기 전에는 아무것도 보내지 않는다.
     expect(server.captured).toEqual([]);
-    allow();
+    held.open();
     const [a, b, c] = await sending;
     expect(a).toEqual({
       output: { id: "같은 내용" },

@@ -14,17 +14,18 @@ import http from "node:http";
 import type net from "node:net";
 import path from "node:path";
 import type { ProviderConnection, RunRequest } from "@babojubot/contracts";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
-import { attachedRelayHub, request, waitMs } from "./test-support.ts";
+import { attachedRelayHub, request, runnerMs, waitMs } from "./test-support.ts";
 import { insideFolder, realPlace } from "@babojubot/process/test-support";
-import { acquireListener } from "@babojubot/process/test-cleanup";
+import { acquireListener, folderMakeMs } from "@babojubot/process/test-cleanup";
 import { callArming } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
-import { testFolders } from "./test-folders.ts";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { providerOwnership } from "./test-folders.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 // 로그인을 파일로 같이 쓰는 Codex·Antigravity의 실행 준비(#146). 조직 신원 확인 → 연결 로그인 준비 → 격리 실행이면 흔적 검사·
@@ -119,6 +120,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
  * 못해도 정상으로 돌아온다). 끝의 확인은 #286 3b-3에서 더한다.
  */
 const folders = testFolders();
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
 /**
  * 실행의 기대한 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받지 않은 거절은 정리가 원인과 함께 알린다). 거절은 실행을
  * 시작하기 전의 확인에서 나므로 보고하는 기다림 하나의 상한(`waitMs`)으로 기다린다.
@@ -137,15 +140,16 @@ beforeEach(() => {
     race = undefined;
   }, "the doubles' reset");
 });
-/** 붙잡아 둘 것 하나. `release`를 부르거나 정리가 풀 때까지 `held`가 기다린다. */
+/**
+ * 붙잡아 둘 것 하나(이 시험의 소유자 gate). `release`를 부르거나 정리가 열 때까지 `held()`가 기다린다. 정리는 첫 동기 단계에서 연다:
+ * 그 뒤 실행을 멈추고 돌아오기를 기다리는 단계가 이 작업에 걸리지 않는다.
+ */
 function hold() {
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  // 정리의 첫 동기 단계에서 푼다: 그 뒤 실행을 멈추고 돌아오기를 기다리는 단계가 이 작업에 걸리지 않는다.
-  folders.atClose(release);
-  return { held, release };
+  const gate = folders.gate();
+  return {
+    held: () => gate.wait(new AbortController().signal),
+    release: () => gate.open(),
+  };
 }
 const fixture = (name: string) => path.resolve("test-fixtures", name);
 /** 모의 서버. 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다(`acquireListener`). */
@@ -228,7 +232,13 @@ const connections: {
 ];
 
 async function setup(connection: (typeof connections)[number]) {
-  const root = await realpath(await folders.make("babojubot-login-prep-"));
+  const root = await realpath(
+    await folders.within(
+      folders.make("babojubot-login-prep-"),
+      folderMakeMs,
+      "the login-preparation folder was not made"
+    )
+  );
   // 받은 환경을 남기고 끝나는 프로그램. 프로바이더 실행은 실패하지만 프로세스를 띄웠는지·어느 폴더로 띄웠는지는 남는다.
   // 컨테이너 안에서 돌면(가짜 docker가 붙인 자리를 FAKE_DOCKER_MOUNTS로 준다) 붙인 자리를 그때 모두 훑어 로그인 내용이 든 파일을
   // 남긴다(`test-fixtures/mount-scan.ts`). 실행 시도의 임시 자리는 실행이 끝나면 지워지므로 끝난 뒤에는 볼 수 없다.
@@ -274,11 +284,11 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
   });
   // 시험이 시작하는 실행은 정리에 등록한 뒤 시작한다(`ownProvider`): 정리가 멈춤 신호를 보내고 돌아오기를 기다린다. 만든 연결을 바꾸지
   // 않고, 감싼 새 연결을 시험에 넘긴다.
-  const provider = folders.ownProvider(created);
+  const provider = providers.ownProvider(created);
   const relay = provider.credentialRelay as CredentialRelay;
   // 발급을 바꾸지 않고 기록만 하는 관찰 spy.
-  const granted = vi.spyOn(relay, "grant");
-  onTestFinished(() => granted.mockRestore());
+  // 엿볼 중계는 제품 factory가 만든 뒤에만 있다. 되돌리기는 만든 자리에서 소유자에 맡긴다.
+  const granted = ownedSpy(folders, () => vi.spyOn(relay, "grant"));
   const grants = () => granted.mock.results.map(({ value }) => value.token);
   /** 중계가 받은 요청을 넘겨받은 뒤 부르는 함수. */
   const handed: { onHanded?: () => void } = {};
@@ -363,32 +373,28 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
   };
 }
 
-/** 그 파일 작업에 들어올 때까지 기다리게 붙잡는다. `release`를 부르면 그 작업을 실제로 한다. */
+/**
+ * 그 파일 작업에 들어올 때까지 기다리게 붙잡는다(이 시험의 소유자 gate: 본문이 풀지 못하고 실패해도 정리의 첫 동기 단계가 연다).
+ * `reached`는 그 작업이 gate에 닿기를 상한 안에서 기다려 그 파일을 돌려주고, `release`를 부르면 그 작업을 실제로 한다.
+ */
 function holdAt(operation: Operation, matches: (file: string) => boolean) {
-  const held = Promise.withResolvers<void>();
-  folders.atClose(() => held.resolve());
-  let entered!: (file: string) => void;
-  // 준비가 그 작업에 끝내 들어오지 않으면 시험 시한까지 기다리지 않고 바로 실패한다.
-  const reached = new Promise<string>((resolve, reject) => {
-    const limit = setTimeout(
-      () => reject(new Error(`no ${operation} reached the gate`)),
-      10_000
-    );
-    entered = (file) => {
-      clearTimeout(limit);
-      resolve(file);
-    };
-  });
-  let claimed = false;
+  const held = folders.gate();
+  const entered: { file?: string } = {};
   gate = {
     claim(asked, file) {
-      if (claimed || asked !== operation || !matches(file)) return undefined;
-      claimed = true;
-      entered(file);
-      return held.promise;
+      if (entered.file !== undefined || asked !== operation || !matches(file))
+        return undefined;
+      entered.file = file;
+      return held.wait(new AbortController().signal);
     },
   };
-  return { reached, release: () => held.resolve() };
+  return {
+    reached: async () => {
+      await held.arrived(waitMs, `no ${operation} reached the gate`);
+      return entered.file!;
+    },
+    release: () => held.open(),
+  };
 }
 
 /**
@@ -414,7 +420,7 @@ describe.each(connections)("$name", (connection) => {
         control(cancel.signal)
       )
     );
-    await held.reached;
+    await held.reached();
     cancel.abort();
     held.release();
     const result = await running;
@@ -459,7 +465,7 @@ describe.each(connections)("$name", (connection) => {
           folders
         )
       );
-      const attemptFile = await held.reached;
+      const attemptFile = await held.reached();
       expect(env.grants()).toHaveLength(1);
       // 살아 있는 권한은 경로 밖 요청에서 거절(403)될 뿐 권한 오류가 아니다.
       expect(await env.relayStatus(env.grants()[0]!)).toBe(403);
@@ -527,16 +533,18 @@ describe.each(connections)("$name", (connection) => {
   // 옮기기가 끝날 때까지 로그인을 읽지 않고 기다렸다가, 옮긴 자리의 로그인으로 간다. 옮기는 도중에 읽으면 되돌아오는 방향의 rename 두 번
   // 사이에서 두 자리 모두 비어 보인다(조사 E24). 그 실패가 나는지는 파일 입출력이 끝나는 때에 달려 있으므로, 시험은 실패 결과 대신
   // 중계가 로그인을 읽기 시작한 때와 옮기기가 끝난 때의 차례를 본다.
-  /** 중계에 모델 요청 하나를 보낸다. 중계가 요청을 넘겨받으면 `handed`가 풀리고, 응답이 오면 `settled()`가 참이 된다. */
+  /**
+   * 중계에 모델 요청 하나를 보낸다. 중계가 요청을 넘겨받으면 `handed` 신호가 나고(이 시험의 소유자 신호, 시험은 보고하는 상한 안에서
+   * 기다린다), 응답이 오면 `settled()`가 참이 된다.
+   */
   const relayRequest = (env: Awaited<ReturnType<typeof setup>>) => {
     const { token } = env.relay.grant({
       signal: new AbortController().signal,
       organizationId: crypto.randomUUID(),
       runId: crypto.randomUUID(),
     });
-    const handed = new Promise<void>((resolve) => {
-      env.handed.onHanded = resolve;
-    });
+    const handed = folders.signal();
+    env.handed.onHanded = handed.fire;
     let settled = false;
     const answer = fetch(`${env.relayUrl}${connection.route}`, {
       method: "POST",
@@ -545,7 +553,7 @@ describe.each(connections)("$name", (connection) => {
         "content-type": "application/json",
       },
       body: "{}",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(waitMs),
     });
     const done = () => {
       settled = true;
@@ -561,58 +569,67 @@ describe.each(connections)("$name", (connection) => {
       if (file === env.connectionPlace) events.push("read connection place");
     };
 
-  it("holds a relay request that comes while the login is moved back to the login folder, between the two renames of the move as well, then sends it with that login", async () => {
-    const env = await setup(connection);
-    // 링크를 만들 수 없던 동안 원본은 연결 폴더 자리의 보통 파일로 옮겨져 있었다. 링크를 만들 수 있게 되면 격리를 끈 실행의 준비가
-    // 그 파일을 원본 자리로 옮기고(첫 rename) 그 자리에 원본을 가리키는 링크를 둔다(둘째 rename).
-    await rm(env.original, { force: true });
-    await mkdir(path.dirname(env.connectionPlace), { recursive: true });
-    await writeFile(env.connectionPlace, connection.login("moving-access"), {
-      mode: 0o600,
-    });
-    const first = holdAt("rename", (file) => file === env.connectionPlace);
-    let firstDone!: () => void;
-    const firstMoved = new Promise<void>((resolve) => {
-      firstDone = resolve;
-    });
-    const second = hold();
-    const events: string[] = [];
-    race = {
-      afterRename(from, to) {
-        // 첫 rename을 한 뒤 둘째 rename을 붙잡는다: 원본 자리에만 로그인이 있고 연결 자리는 비어 있다.
-        if (from === env.connectionPlace) {
-          firstDone();
-          return second.held;
-        }
-        if (to === env.connectionPlace) events.push("moved");
-        return undefined;
-      },
-      onRead: recordReads(env, events),
-    };
-    const running = awaitedLater(
-      env.provider.adapter.execute(
-        await env.requestFor(crypto.randomUUID()),
-        control()
-      )
-    );
-    await first.reached;
-    const request = relayRequest(env);
-    await request.handed;
-    expect(request.settled()).toBe(false);
-    first.release();
-    await firstMoved;
-    // 두 rename 사이: 요청은 아직 끝나지 않았고 상류에도 가지 않았다.
-    expect(request.settled()).toBe(false);
-    expect(env.upstreamSeen).toEqual([]);
-    second.release();
-    const response = await request.answer;
-    expect(response.status).toBe(200);
-    expect(events).toEqual(["moved", "read original"]);
-    expect(env.upstreamSeen).toEqual(["Bearer moving-access"]);
-    expect(env.relay.failed()).toBe(false);
-    await running;
-    expect(await readlink(env.connectionPlace)).toBe(env.original);
-  });
+  it(
+    "holds a relay request that comes while the login is moved back to the login folder, between the two renames of the move as well, then sends it with that login",
+    async () => {
+      const env = await setup(connection);
+      // 링크를 만들 수 없던 동안 원본은 연결 폴더 자리의 보통 파일로 옮겨져 있었다. 링크를 만들 수 있게 되면 격리를 끈 실행의 준비가
+      // 그 파일을 원본 자리로 옮기고(첫 rename) 그 자리에 원본을 가리키는 링크를 둔다(둘째 rename).
+      await rm(env.original, { force: true });
+      await mkdir(path.dirname(env.connectionPlace), { recursive: true });
+      await writeFile(env.connectionPlace, connection.login("moving-access"), {
+        mode: 0o600,
+      });
+      const first = holdAt("rename", (file) => file === env.connectionPlace);
+      // 첫 rename을 하면 이 시험의 소유자 신호가 난다.
+      const firstMoved = folders.signal();
+      const second = hold();
+      const events: string[] = [];
+      race = {
+        afterRename(from, to) {
+          // 첫 rename을 한 뒤 둘째 rename을 붙잡는다: 원본 자리에만 로그인이 있고 연결 자리는 비어 있다.
+          if (from === env.connectionPlace) {
+            firstMoved.fire();
+            return second.held();
+          }
+          if (to === env.connectionPlace) events.push("moved");
+          return undefined;
+        },
+        onRead: recordReads(env, events),
+      };
+      const running = awaitedLater(
+        env.provider.adapter.execute(
+          await env.requestFor(crypto.randomUUID()),
+          control()
+        )
+      );
+      await first.reached();
+      const request = relayRequest(env);
+      await request.handed.arrived(
+        waitMs,
+        "the relay did not take the request"
+      );
+      expect(request.settled()).toBe(false);
+      first.release();
+      await firstMoved.arrived(
+        waitMs,
+        "the first rename of the move did not happen"
+      );
+      // 두 rename 사이: 요청은 아직 끝나지 않았고 상류에도 가지 않았다.
+      expect(request.settled()).toBe(false);
+      expect(env.upstreamSeen).toEqual([]);
+      second.release();
+      const response = await request.answer;
+      expect(response.status).toBe(200);
+      expect(events).toEqual(["moved", "read original"]);
+      expect(env.upstreamSeen).toEqual(["Bearer moving-access"]);
+      expect(env.relay.failed()).toBe(false);
+      await running;
+      expect(await readlink(env.connectionPlace)).toBe(env.original);
+      // 차례로 도는 보고하는 기다림: 첫 rename의 gate 도착, 중계의 넘겨받음, 첫 rename, 중계의 답(`waitMs` 넷).
+    },
+    runnerMs([waitMs, waitMs, waitMs, waitMs])
+  );
 
   it("holds a relay request that comes while the login is moved to the connection folder when links become impossible, then sends it with that login", async () => {
     const env = await setup(connection);
@@ -637,9 +654,9 @@ describe.each(connections)("$name", (connection) => {
         control()
       )
     );
-    await held.reached;
+    await held.reached();
     const request = relayRequest(env);
-    await request.handed;
+    await request.handed.arrived(waitMs, "the relay did not take the request");
     // 옮기는 rename을 붙잡은 동안: 요청은 아직 끝나지 않았고 상류에도 가지 않았다.
     expect(request.settled()).toBe(false);
     expect(env.upstreamSeen).toEqual([]);

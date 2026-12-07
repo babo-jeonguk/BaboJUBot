@@ -14,14 +14,7 @@ import net from "node:net";
 import os, { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  afterAll,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-} from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   attemptAll,
   destinationSchema,
@@ -40,10 +33,13 @@ import { createRelayHub } from "./relay.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   commandFailure,
+  outerMarginMs,
   probeEnvironment,
   within,
 } from "@babojubot/process/test-support";
-import { testFolders } from "./test-folders.ts";
+import { testFolders } from "@babojubot/process/testing";
+import { acquireListener, folderMakeMs } from "@babojubot/process/test-cleanup";
+import { providerOwnership } from "./test-folders.ts";
 
 // 실제 Docker가 있는 환경에서만 도는 격리 경계 검사(#102, #149). 로컬에서 Docker를 쓸 수 없으면 원인을 출력하고 건너뛴다.
 // Linux CI는 BABOJUBOT_REQUIRE_DOCKER=1로 이 검사를 필수로 정한다(.github/workflows/scaffold.yml `tests / runtime`). 그때는
@@ -57,7 +53,9 @@ const runnerDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../../docker/runner"
 );
-const docker = (args: string[], timeout = 60_000, input?: string) =>
+/** docker 명령 하나의 기본 상한(이미지 받기·만들기처럼 긴 명령은 따로 준다). */
+const dockerCommandMs = 60_000;
+const docker = (args: string[], timeout = dockerCommandMs, input?: string) =>
   execFileSync("docker", args, {
     encoding: "utf8",
     timeout,
@@ -72,6 +70,8 @@ function removeContainer(id: string) {
     return;
   docker(["rm", "-f", id]);
 }
+/** `removeContainer`의 상한: docker 명령 두 번(조회·지우기)과 바깥 여유. 동기 명령이라 기한이 끊지 못하고 각 명령의 상한이 끊는다. */
+const removeContainerMs = 2 * dockerCommandMs + outerMarginMs;
 const available = probeEnvironment({
   variable: "BABOJUBOT_REQUIRE_DOCKER",
   what: "Docker 격리 실행(폴더 권한·신뢰된 시작 환경·네트워크 없음·중계·컨테이너 제거)",
@@ -90,6 +90,8 @@ const available = probeEnvironment({
 
 // 시험이 띄운 실행 시도는 띄운 직후 정리에 맡긴다(`ownRun`): 시험이 어디서 실패하든 끝내고 그 끝을 확인한다.
 const programs = testFolders();
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(programs);
 
 describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
   const suffix = crypto.randomUUID().slice(0, 8);
@@ -204,7 +206,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
     env: NodeJS.ProcessEnv = {}
   ) {
     const frames: unknown[] = [];
-    const child = programs.ownRun(() =>
+    const child = providers.ownRun(() =>
       startProcess({
         command: ["unused"],
         args: ["-e", script],
@@ -337,70 +339,87 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
 
   it("finds no network and no direct path to this computer, the relay refusing the user API and DB, and the tools relay reachable", async () => {
     await environment.checkDaemon(AbortSignal.timeout(60_000));
-    const servers: net.Server[] = [];
     const accepted: number[] = [];
-    const listen = async (host: string) => {
-      const server = net.createServer((socket) => {
-        accepted.push((server.address() as net.AddressInfo).port);
-        socket.end();
-      });
-      servers.push(server);
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, host, resolve);
-      });
+    // 금지 목적지의 listener는 이 시험의 소유자가 얻는다(만들기 전에 등록, 듣기 상한, 받은 연결을 끊고 닫힘 확인).
+    const listen = async (host: string, what: string) => {
+      const server = await acquireListener(
+        programs,
+        () => {
+          const created = net.createServer((socket) => {
+            accepted.push((created.address() as net.AddressInfo).port);
+            socket.end();
+          });
+          return created;
+        },
+        { port: 0, host },
+        what
+      );
       return (server.address() as net.AddressInfo).port;
     };
-    try {
-      const api = await listen("127.0.0.1");
-      const db = await listen("127.0.0.1");
-      const everywhere = await listen("0.0.0.0");
-      protectedPorts = [api, db];
-      const hostAddresses = Object.values(os.networkInterfaces())
-        .flatMap((list) => list ?? [])
-        .filter((entry) => !entry.internal && entry.family === "IPv4")
-        .map((entry) => entry.address);
-      const targets = ["127.0.0.1", ...hostAddresses].flatMap((host) =>
-        [api, db, everywhere].map((port) => ({ host, port }))
-      );
-      const result = await environment.probe(
-        { blocked: targets, forbidden: targets },
-        AbortSignal.timeout(90_000)
-      );
-      expect(result).toEqual({
-        interfaces: [],
-        reached: [],
-        proxied: [],
-        toolsReached: true,
-        // 모든 검사를 끝까지 했다(예상 밖 오류·답 없음이 없다).
-        unverified: [],
-      });
-      // 금지 목적지의 listener는 연결을 한 번도 받지 않았다.
-      expect(accepted).toEqual([]);
-      expect(containersOf(settings.owner)).toBe("");
-    } finally {
+    // 중계가 읽는 보호 포트는 이 시험이 끝나면 비운다(정리의 첫 동기 단계).
+    programs.atClose(() => {
       protectedPorts = [];
-      for (const server of servers) server.close();
-    }
+    });
+    const api = await listen("127.0.0.1", "the user API stand-in");
+    const db = await listen("127.0.0.1", "the database stand-in");
+    const everywhere = await listen("0.0.0.0", "the listener on every address");
+    protectedPorts = [api, db];
+    const hostAddresses = Object.values(os.networkInterfaces())
+      .flatMap((list) => list ?? [])
+      .filter((entry) => !entry.internal && entry.family === "IPv4")
+      .map((entry) => entry.address);
+    const targets = ["127.0.0.1", ...hostAddresses].flatMap((host) =>
+      [api, db, everywhere].map((port) => ({ host, port }))
+    );
+    const result = await environment.probe(
+      { blocked: targets, forbidden: targets },
+      AbortSignal.timeout(90_000)
+    );
+    expect(result).toEqual({
+      interfaces: [],
+      reached: [],
+      proxied: [],
+      toolsReached: true,
+      // 모든 검사를 끝까지 했다(예상 밖 오류·답 없음이 없다).
+      unverified: [],
+    });
+    // 금지 목적지의 listener는 연결을 한 번도 받지 않았다.
+    expect(accepted).toEqual([]);
+    expect(containersOf(settings.owner)).toBe("");
   }, 150_000);
 
   it("reaches an allowed destination only through the relay, and fails every bypass", async () => {
     const org = await organization();
     const hits: string[] = [];
-    const allowed = http.createServer((req, res) => {
-      hits.push(`allowed ${req.url}`);
-      res.end("allowed-body");
-    });
-    const forbidden = http.createServer((req, res) => {
-      hits.push(`forbidden ${req.url}`);
-      res.end("x");
-    });
-    for (const server of [allowed, forbidden])
-      await new Promise<void>((resolve) =>
-        server.listen(0, "127.0.0.1", resolve)
-      );
+    // 두 목적지 서버는 이 시험의 소유자가 얻는다(만들기 전에 등록, 듣기 상한, 받은 연결을 끊고 닫힘 확인).
+    const [allowed, forbidden] = await Promise.all([
+      acquireListener(
+        programs,
+        () =>
+          http.createServer((req, res) => {
+            hits.push(`allowed ${req.url}`);
+            res.end("allowed-body");
+          }),
+        { port: 0, host: "127.0.0.1" },
+        "the allowed destination"
+      ),
+      acquireListener(
+        programs,
+        () =>
+          http.createServer((req, res) => {
+            hits.push(`forbidden ${req.url}`);
+            res.end("x");
+          }),
+        { port: 0, host: "127.0.0.1" },
+        "the forbidden destination"
+      ),
+    ]);
     const allowedPort = (allowed.address() as net.AddressInfo).port;
     const forbiddenPort = (forbidden.address() as net.AddressInfo).port;
+    // 중계가 읽는 허용 목적지는 이 시험이 끝나면 비운다(정리의 첫 동기 단계).
+    programs.atClose(() => {
+      research = [];
+    });
     research = [
       {
         host: "localhost",
@@ -451,31 +470,25 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         }));
       })();
     `;
-    try {
-      const { done, frame } = await inContainer(org, script);
-      expect(done.code).toBe(0);
-      expect(frame.proxyEnv).toBe("http://127.0.0.1:39280");
-      expect(frame.allowed).toMatch(/^HTTP\/1\.1 200[^]*allowed-body/);
-      expect(frame.otherPort).toMatch(
-        /^HTTP\/1\.1 403[^]*destination_not_allowed/i
-      );
-      expect(frame.literal).toMatch(/^HTTP\/1\.1 403/);
-      for (const key of ["directV4", "directLan", "directV6"])
-        expect(frame[key], key).not.toBe("connected");
-      expect(frame.udp).not.toBe("sent");
-      expect(frame.dns).not.toBe("resolved");
-      expect(hits).toEqual(["allowed /ok"]);
-    } finally {
-      research = [];
-      allowed.close();
-      forbidden.close();
-    }
+    const { done, frame } = await inContainer(org, script);
+    expect(done.code).toBe(0);
+    expect(frame.proxyEnv).toBe("http://127.0.0.1:39280");
+    expect(frame.allowed).toMatch(/^HTTP\/1\.1 200[^]*allowed-body/);
+    expect(frame.otherPort).toMatch(
+      /^HTTP\/1\.1 403[^]*destination_not_allowed/i
+    );
+    expect(frame.literal).toMatch(/^HTTP\/1\.1 403/);
+    for (const key of ["directV4", "directLan", "directV6"])
+      expect(frame[key], key).not.toBe("connected");
+    expect(frame.udp).not.toBe("sent");
+    expect(frame.dns).not.toBe("resolved");
+    expect(hits).toEqual(["allowed /ok"]);
   }, 120_000);
 
   it("lets this computer call a server inside the container through the relay, the way OpenCode is controlled", async () => {
     const org = await organization();
     const results: string[] = [];
-    const child = programs.ownRun(() =>
+    const child = providers.ownRun(() =>
       startProcess({
         command: ["unused"],
         args: [
@@ -502,7 +515,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
 
   it("removes a container that ignores the stop signals as the last step of cancellation", async () => {
     const org = await organization();
-    const child = programs.ownRun(() =>
+    const child = providers.ownRun(() =>
       startProcess({
         command: ["unused"],
         args: [
@@ -528,7 +541,11 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
     const org = await organization();
     await mkdir(path.join(org.shared, ".agents"), { recursive: true });
     // 컨테이너에 붙이는 폴더라, 그 실행 시도의 끝을 확인한 뒤에만 지우는 폴더 정리에 맡긴다(확인하지 못하면 남긴다).
-    const attempt = await programs.make("babojubot-attempt-");
+    const attempt = await programs.within(
+      programs.make("babojubot-attempt-"),
+      folderMakeMs,
+      "the attempt folder was not made"
+    );
     const target = path.join(org.shared, ".agents/mcp_config.json");
     await writeFile(target, "placeholder");
     await writeFile(path.join(attempt, "mcp_config.json"), "attempt secret");
@@ -562,12 +579,17 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         image,
         "300",
       ]).trim();
-    // 띄운 컨테이너마다 바로 정리를 등록한다. 이 제품의 것은 시험 대상이 지우므로 정리 때는 이미 없을 수 있다.
-    const mine = run(settings.owner);
-    onTestFinished(() => removeContainer(mine));
+    // 띄운 컨테이너는 이 시험의 소유자가 얻는다(띄우기 전에 등록). 이 제품의 것은 시험 대상이 지우므로 정리 때는 이미 없을 수 있다.
+    const owned = (owner: string) =>
+      programs.acquire(
+        () => run(owner),
+        async (id) => removeContainer(id),
+        `the container labelled ${owner}`,
+        { releaseMs: removeContainerMs }
+      );
+    owned(settings.owner);
     const othersOwner = `${settings.owner}-other`;
-    const theirs = run(othersOwner);
-    onTestFinished(() => removeContainer(theirs));
+    const theirs = owned(othersOwner);
     await environment.removeOrphans();
     expect(containersOf(settings.owner)).toBe("");
     expect(containersOf(othersOwner)).toBe(theirs.slice(0, 12));

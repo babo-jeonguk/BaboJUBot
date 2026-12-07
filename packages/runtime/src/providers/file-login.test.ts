@@ -308,23 +308,23 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     race.holdFirstWrite = {
       in: placeFolder,
       hold: async (write) => {
-        const turn = {
+        // 둘째 시도가 그 자리의 차례를 청하거나(`oneAtATime`) 자리 표시가 없다고 보면 이 시험의 소유자 신호가 난다. 붙잡은 쓰기는
+        // 그것을 보고하는 상한 안에서 기다리고, 둘째 시도가 먼저 실패하면 그 실패로 끝난다(`arrived`의 `unless`).
+        const secondArrived = folders.signal();
+        race.turnRequested = {
           at: place,
           requested: [] as string[],
-          arrived: () => {},
+          arrived: secondArrived.fire,
         };
-        const secondArrived = new Promise<void>((resolve) => {
-          turn.arrived = resolve;
-          race.turnRequested = turn;
-          race.onOpen = {
-            in: placeFolder,
-            missing: async () => {
-              checkedWhilePlacing = true;
-              resolve();
-            },
-            opened,
-          };
-        });
+        const turn = race.turnRequested;
+        race.onOpen = {
+          in: placeFolder,
+          missing: async () => {
+            checkedWhilePlacing = true;
+            secondArrived.fire();
+          },
+          opened,
+        };
         // 둘째 시도는 그 일 자체를 정리에 등록한 뒤 시작한다: 시험이 그 끝을 기다리기 전에 실패해도 정리가 그 시도가 끝난 것을
         // 확인한 뒤에만 폴더를 지운다. 본문은 첫 시도가 끝난 뒤에 그 결과를 받는다.
         secondAttempt.done = awaitedLater(
@@ -335,7 +335,11 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
             { startMs: waitMs }
           )
         );
-        await secondArrived;
+        await secondArrived.arrived(
+          waitMs,
+          "the second login attempt did not reach the place",
+          secondAttempt.done
+        );
         turnsWhileHeld = [...turn.requested];
         await write();
       },

@@ -36,7 +36,6 @@ import {
   describe,
   expect,
   it,
-  onTestFinished,
   vi,
   type MockInstance,
 } from "vitest";
@@ -55,8 +54,17 @@ import {
   runDocker,
 } from "./container.ts";
 import { callArming } from "@babojubot/process/call-arming";
-import { openLifelines, type Lifelines } from "@babojubot/process/lifelines";
-import { folderMakeMs, lifelineHolder } from "@babojubot/process/test-cleanup";
+import {
+  acquireLifelines,
+  type LifelineWatch,
+} from "@babojubot/process/lifelines";
+import {
+  acquireListener,
+  awaitedLater,
+  folderMakeMs,
+  lifelineHolder,
+  listenerListenMs,
+} from "@babojubot/process/test-cleanup";
 import {
   insideFolder,
   manualClock,
@@ -74,8 +82,8 @@ import {
 } from "./connect-failure-support.ts";
 import { startProcess } from "./process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
-import { testFolders } from "./test-folders.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { providerOwnership } from "./test-folders.ts";
 
 /**
  * 공용 실행(`runTree`)의 결과를 그 시험이 부른 호출의 문맥에서만 갈음한다(`treeCalls`, 문맥 밖이면 실제로 돈다). 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 그 트리를 끝낸 신호를
@@ -251,18 +259,25 @@ vi.mock("./egress-policy.ts", async (importOriginal) => {
 });
 
 const folders = testFolders();
-let lifelines: Lifelines;
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
+/** 이 파일 수명의 소유자: 자손이 쥐는 연결의 서버(lifelines). 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
+const suite = testFolders(afterAll);
+let lifelines: LifelineWatch;
 beforeAll(async () => {
-  lifelines = await openLifelines();
-});
-afterAll(() => lifelines.close());
+  lifelines = await acquireLifelines(suite);
+}, listenerListenMs + outerMarginMs);
 let leftCount = 0;
 /**
  * 프로그램이 남길 자식의 연결 쥐기(`code`, 연결을 쥔 뒤 준비 프레임을 낸다)와 그 정리. 자식은 시험 폴더에서 돈다. 정리는 폴더를
  * 지우기 전에 연결이 열려 있음을 본 직후에만 그 번호로 끄고 연결의 닫힘을 기다린다. 이미 끝났으면 신호하지 않는다.
  */
 async function leftChild() {
-  const folder = await folders.make("babojubot-left-child-");
+  const folder = await folders.within(
+    folders.make("babojubot-left-child-"),
+    folderMakeMs,
+    "the left-child folder was not made"
+  );
   const name = `left-child-${++leftCount}`;
   const held = lifelineHolder(
     lifelines,
@@ -274,10 +289,10 @@ async function leftChild() {
   return { name, code: held.code };
 }
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createClaudeProvider = folders.owning(unownedClaudeProvider);
-const createCodexProvider = folders.owning(unownedCodexProvider);
-const createOpenCodeProvider = folders.owning(unownedOpenCodeProvider);
-const createAntigravityProvider = folders.owning(unownedAntigravityProvider);
+const createClaudeProvider = providers.owning(unownedClaudeProvider);
+const createCodexProvider = providers.owning(unownedCodexProvider);
+const createOpenCodeProvider = providers.owning(unownedOpenCodeProvider);
+const createAntigravityProvider = providers.owning(unownedAntigravityProvider);
 // 대역 칸과 환경 변수 되돌리기는 그 시험의 폴더 정리 사슬 안의 단계다: 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 제품 호출과
 // 실행 시도를 멈추고 그 끝을 확인한 뒤에 되돌린다(다른 hook의 순서에 기대지 않는다).
 beforeEach(() => {
@@ -324,7 +339,13 @@ const fixture = (name: string) => path.resolve("test-fixtures", name);
 async function setup(programs: Record<string, string[]>, base = tmpdir()) {
   // 임시 폴더가 링크 뒤에 있으면(macOS) 그 실제 경로로 둔다. 링크 뒤 데이터 폴더는 container-mounts 시험이 본다.
   // 만들기를 시작 순간 폴더 정리에 맡긴다(`folders.make`).
-  const root = await realpath(await folders.make("babojubot-container-", base));
+  const root = await realpath(
+    await folders.within(
+      folders.make("babojubot-container-", base),
+      folderMakeMs,
+      "the container folder was not made"
+    )
+  );
   const state = path.join(root, "docker-state");
   await mkdir(state);
   const org = crypto.randomUUID(),
@@ -682,7 +703,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       // The program shares the Docker program's output, so the child it leaves holds that output open after both end.
       await writeFile(path.join(env.state, "pass-output"), "");
       const log = path.join(env.root, "relay-at-stop");
-      const started = folders.ownRun(() =>
+      const started = providers.ownRun(() =>
         startProcess({
           command: ["unused"],
           args: [log],
@@ -710,7 +731,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       // The child recorded, when it was told to stop, whether the relay was still open.
       expect(await readFile(log, "utf8")).toBe("relay closed");
     },
-    runnerMs([programStart.timeout])
+    runnerMs([folderMakeMs, folderMakeMs, programStart.timeout])
   );
 
   it(
@@ -726,7 +747,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       // slow machine. Once the program ends, the run takes the relay back and stops the tree at once; nothing waits on the clock for
       // the output (#268; before, a 1 s output wait ran on this clock too).
       const clock = manualClock();
-      const started = folders.ownRun(
+      const started = providers.ownRun(
         () =>
           startProcess({
             clock,
@@ -762,7 +783,12 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       );
       expect(await readFile(log, "utf8")).toBe("relay closed");
     },
-    runnerMs([programStart.timeout, programStart.timeout])
+    runnerMs([
+      folderMakeMs,
+      folderMakeMs,
+      programStart.timeout,
+      programStart.timeout,
+    ])
   );
 
   it(
@@ -797,7 +823,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         removals.map(() => false)
       );
     },
-    runnerMs()
+    runnerMs([folderMakeMs])
   );
 
   it.each([
@@ -938,6 +964,15 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
   // 실행 시도 전용 폴더(실행 시도의 로그인 파일이 든 곳)를 끝내 지우지 못해도 실행 결과는 그대로이고, 운영자가 찾을 수 있게
   // 연결과 실행 시도 ID를 진단으로 남긴다. 진단에는 파일 내용이나 토큰을 담지 않는다.
   it("keeps a finished Codex run's result and records an attempt folder it cannot remove", async () => {
+    // 진단 경고·오류는 그 시험의 첫 획득보다 먼저 엿보기를 맡겨 막는다(정리가 실행을 멈춘 뒤에 되돌린다).
+    const logged = [
+      ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
+        () => {}
+      ),
+      ownedSpy(folders, () => vi.spyOn(console, "error")).mockImplementation(
+        () => {}
+      ),
+    ];
     const env = await setup({
       codex: [
         process.execPath,
@@ -950,13 +985,6 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       container: env.container,
     });
     const input = env.isolated();
-    const logged = [
-      vi.spyOn(console, "warn").mockImplementation(() => {}),
-      vi.spyOn(console, "error").mockImplementation(() => {}),
-    ];
-    onTestFinished(() => {
-      for (const spy of logged) spy.mockRestore();
-    });
     // 실행 시도 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 가를 수 없으므로, 지우기 실패를 이 시험이 부른 실행 시도에 묶는다.
     // 무장은 호출 전에 폴더 정리에 맡긴다: 정리의 첫 동기 단계에서 무장이 끝나고, 무장이 만든 폴더는 만들기 전에 그 정리에 등록되어
     // 진행 중인 만들기를 기다린 뒤 그 정리가 지운다.
@@ -1069,7 +1097,7 @@ describe.skipIf(process.platform === "win32")(
         expect(refused.stopReason).toBe("failed");
         expect(refused.error).toContain(leftLogin);
       },
-      runnerMs([], 2)
+      runnerMs([folderMakeMs], 2)
     );
 
     // #305: 남은 로그인을 확인하는 목록이 모르는 모양이면 "로그인 없음"으로 치지 않고 시작하지 않는다.
@@ -1103,7 +1131,7 @@ describe.skipIf(process.platform === "win32")(
             "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.",
         });
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     it.each([
@@ -1197,7 +1225,11 @@ describe.skipIf(process.platform === "win32")(
         // 기록 파일은 시험 폴더에 둔다. 폴더 정리는 프로바이더 호출이 돌아온 뒤에만 지운다. 호출의 반환은 그 프로그램의 끝을
         // 확인하지 않는다(`ownCall`). 끝의 확인은 #286 3b-3에서 더한다.
         const scans = path.join(
-          await folders.make("babojubot-mount-scan-"),
+          await folders.within(
+            folders.make("babojubot-mount-scan-"),
+            folderMakeMs,
+            "the mount-scan folder was not made"
+          ),
           "scans.jsonl"
         );
         const scanner = [
@@ -1253,7 +1285,7 @@ describe.skipIf(process.platform === "win32")(
           "left-in-organization"
         );
       },
-      runnerMs([], 2)
+      runnerMs([folderMakeMs, folderMakeMs], 2)
     );
 
     it.each([
@@ -1315,18 +1347,15 @@ async function relayed(
   const urls: string[] = [];
   /** 상류에서 끊긴 요청의 경로. `hold`면 상류는 답하지 않고 요청을 열어 둔다. */
   const closed: string[] = [];
-  // 서버마다 연 직후에 닫기를 따로 등록한다. 한 서버를 닫지 못해도 다른 서버를 닫고, 이것을 쓰는 시험은 따로 닫지 않는다.
-  const listen = async (handler: http.RequestListener) => {
-    const server = http.createServer(handler);
-    await new Promise<void>((resolve) =>
-      server.listen(0, "127.0.0.1", resolve)
+  // 서버마다 이 시험의 소유자가 얻는다(만들기 전에 등록, 듣기 상한, 받은 연결을 끊고 닫힘 확인). 한 서버를 닫지 못해도 다른 서버를
+  // 닫고, 이것을 쓰는 시험은 따로 닫지 않는다.
+  const listen = async (handler: http.RequestListener, what: string) => {
+    const server = await acquireListener(
+      folders,
+      () => http.createServer(handler),
+      { port: 0, host: "127.0.0.1" },
+      what
     );
-    onTestFinished(() => {
-      server.closeAllConnections();
-      return new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve()))
-      );
-    });
     return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
   };
   const upstream = await listen((req, res) => {
@@ -1339,7 +1368,7 @@ async function relayed(
     }
     res.writeHead(200, { "content-type": "application/json" });
     res.end("{}");
-  });
+  }, "the mock upstream");
   const relay = connect(upstream);
   const tools = await listen((req, res) => {
     const prefix = `/api/relay/${connectionId}`;
@@ -1349,7 +1378,7 @@ async function relayed(
     }
     req.url = req.url.slice(prefix.length);
     relay.handle(req, res);
-  });
+  }, "the organization tools listener");
   return { tools, seen, urls, closed };
 }
 
@@ -1634,7 +1663,7 @@ describe.skipIf(process.platform === "win32")(
         expect(after.status).toBe(401);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     it("ends the run as failed with the reason when the relay cannot read the login, and the program's own retries never reach the model", async () => {
@@ -1727,7 +1756,13 @@ describe.skipIf(process.platform === "win32")(
       timeouts?: CodexOptions["timeouts"]
     ) {
       const log = path.join(
-        await realpath(await folders.make("babojubot-refresh-")),
+        await realpath(
+          await folders.within(
+            folders.make("babojubot-refresh-"),
+            folderMakeMs,
+            "the refresh folder was not made"
+          )
+        ),
         "refreshes.log"
       );
       const t = await codexSetup(
@@ -1818,7 +1853,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.refreshes()).toBe(0);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs()
+      runnerMs([folderMakeMs, folderMakeMs])
     );
 
     it("refreshes again after a failed refresh once the relay is checked again", async () => {
@@ -1944,7 +1979,7 @@ describe.skipIf(process.platform === "win32")(
         expect(t.network.seen[0]!.authorization).toBe("Bearer public");
         expect(t.network.seen[0]!["x-api-key"]).toBeUndefined();
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     it.each([
@@ -1980,7 +2015,7 @@ describe.skipIf(process.platform === "win32")(
           stat(path.join(t.organization, "data", "opencode", "opencode.db"))
         ).rejects.toThrow();
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     it.each([
@@ -2072,7 +2107,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     // 서버는 조직의 저장소를 경로로 열지 않고 DB와 WAL을 차례로 복사해 사본을 연다. 그 사이 원본의 체크포인트가 WAL에만 있던
@@ -2082,6 +2117,7 @@ describe.skipIf(process.platform === "win32")(
     it(
       "does not start a container when the organization's database moved a login from its log into the database while it was being copied",
       async () => {
+        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const t = await openCodeSetup();
         const store = path.join(t.organization, "data", "opencode");
         await mkdir(store, { recursive: true });
@@ -2103,8 +2139,7 @@ describe.skipIf(process.platform === "win32")(
             ran: false,
           };
           opening.beforeWal = beforeWal;
-          const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-          onTestFinished(() => warned.mockRestore());
+          warned.mockClear().mockImplementation(() => {});
 
           const result = await t
             .provider()
@@ -2122,7 +2157,7 @@ describe.skipIf(process.platform === "win32")(
           db.close();
         }
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     // 저장소를 열 때는 없었는데 바로 뒤에는 있으면 그 사이 자리가 바뀐 것이다. 일반 파일이 아닌 것과 다른 까닭이다(#286 리뷰 1회차 SPEC-2).
@@ -2145,7 +2180,7 @@ describe.skipIf(process.platform === "win32")(
         expectUnverified(result.error, "changed");
         expect(await t.env.calls()).toEqual([]);
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     // 복사한 handle의 내용이 그대로여도, 그 사이 그 이름에 다른 저장소가 들어왔으면 읽은 것은 지금 그 이름의 저장소가 아니다. 남은 로그인이
@@ -2153,6 +2188,7 @@ describe.skipIf(process.platform === "win32")(
     it(
       "does not start a container when another store with a login took the database's name while it was being copied",
       async () => {
+        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const t = await openCodeSetup();
         const data = path.join(t.organization, "data");
         await storeLogins(data, []);
@@ -2170,8 +2206,7 @@ describe.skipIf(process.platform === "win32")(
           ran: false,
         };
         opening.beforeWal = beforeWal;
-        const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-        onTestFinished(() => warned.mockRestore());
+        warned.mockClear().mockImplementation(() => {});
 
         const result = await t
           .provider()
@@ -2183,7 +2218,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     // 같은 모양의 WAL 쪽: 복사를 마친 뒤 WAL 이름이 다른 파일로 바뀌었거나(내용이 같아도), 열 때 없던 WAL이 생겼거나, 있던 WAL이 사라졌으면
@@ -2206,11 +2241,16 @@ describe.skipIf(process.platform === "win32")(
     ] as const)(
       "does not start a container when %s while the organization's database was being copied",
       async (_case, withLog, change) => {
+        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
         const t = await openCodeSetup();
         const store = path.join(t.organization, "data", "opencode");
         await mkdir(store, { recursive: true });
-        const db = new DatabaseSync(path.join(store, "opencode.db"));
-        onTestFinished(() => db.close());
+        // 시험이 연 저장소는 이 시험의 소유자가 얻는다(정리가 실행을 멈춘 뒤 닫는다).
+        const db = folders.acquire(
+          () => new DatabaseSync(path.join(store, "opencode.db")),
+          async (opened) => opened.close(),
+          "the organization's test database"
+        );
         db.exec(
           withLog
             ? "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0"
@@ -2229,8 +2269,7 @@ describe.skipIf(process.platform === "win32")(
           ran: false,
         };
         opening.beforeNameCheck = beforeNameCheck;
-        const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-        onTestFinished(() => warned.mockRestore());
+        warned.mockClear().mockImplementation(() => {});
 
         const result = await t
           .provider()
@@ -2244,7 +2283,7 @@ describe.skipIf(process.platform === "win32")(
         );
         expect(await t.env.calls()).toEqual([]);
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     it(
@@ -2293,7 +2332,7 @@ describe.skipIf(process.platform === "win32")(
         cancel.abort();
         expect((await isolated).stopReason).toBe("cancelled");
       },
-      runnerMs([waitMs], 2)
+      runnerMs([folderMakeMs, waitMs], 2)
     );
 
     it(
@@ -2381,7 +2420,7 @@ describe.skipIf(process.platform === "win32")(
         expect(refused.error).toContain(leftLogin);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([waitMs, waitMs], 2)
+      runnerMs([folderMakeMs, waitMs, waitMs], 2)
     );
 
     it(
@@ -2397,7 +2436,7 @@ describe.skipIf(process.platform === "win32")(
         expect(t.provider().credentialRelay!.failed()).toBe(true);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
   }
 );
@@ -2492,7 +2531,7 @@ describe.skipIf(process.platform === "win32")(
         expect(placeholder.token.access_token).toBe("");
         expect(placeholder.token.refresh_token).toBeUndefined();
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     it(
@@ -2506,7 +2545,7 @@ describe.skipIf(process.platform === "win32")(
         expect(t.provider().credentialRelay!.failed()).toBe(true);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     it(
@@ -2536,7 +2575,7 @@ describe.skipIf(process.platform === "win32")(
           `Bearer ${login.token.access_token}`
         );
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     it(
@@ -2552,7 +2591,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await readFile(t.original, "utf8")).toBe(before);
         expect(await readFile(t.loginAt, "utf8")).toBe(before);
       },
-      runnerMs([], 2)
+      runnerMs([folderMakeMs], 2)
     );
   }
 );
@@ -2675,9 +2714,8 @@ describe.skipIf(process.platform === "win32")(
               command: [process.execPath, fixture(connection.program)],
             });
             const relay = provider.credentialRelay as CredentialRelay;
-            const spy = vi.spyOn(relay, "grant");
-            onTestFinished(() => spy.mockRestore());
-            granted = spy;
+            // 엿볼 중계는 제품 factory가 만든 뒤에만 있다. 되돌리기는 만든 자리에서 소유자에 맡긴다(그 뒤에 얻은 실행을 멈춘 뒤 되돌린다).
+            granted = ownedSpy(folders, () => vi.spyOn(relay, "grant"));
             return relay;
           },
           { hold: true }
@@ -2708,7 +2746,7 @@ describe.skipIf(process.platform === "win32")(
         expect(removed(calls, nameOf(runCall(calls)))).toBe(true);
         expect(grants()).toHaveLength(1);
       },
-      runnerMs([waitMs, programStart.timeout])
+      runnerMs([folderMakeMs, waitMs, programStart.timeout])
     );
 
     /** 프로바이더마다 격리 실행이 직접 열어도 되는 모델 목록 주소. OpenCode만 공개 catalog 주소를 연다. */
@@ -2988,7 +3026,7 @@ describe.skipIf(process.platform === "win32")(
             // 로그인은 연결 폴더 자리 하나에만 있다. 조직 폴더에도 없다.
             expect(await t.holding("real-access")).toEqual([t.connectionPlace]);
           },
-          runnerMs()
+          runnerMs([folderMakeMs])
         );
       }
     );
@@ -3022,7 +3060,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.holding("first-access")).toEqual([]);
         expect(await t.holding("second-access")).toEqual([t.connectionPlace]);
       },
-      runnerMs([], 2)
+      runnerMs([folderMakeMs], 2)
     );
 
     // 링크를 풀어 복사한 데이터 폴더나 링크 대신 보통 파일을 쓰는 프로그램 판이면 로그인 전용 폴더와 연결 폴더 자리에 로그인 파일이
@@ -3054,7 +3092,7 @@ describe.skipIf(process.platform === "win32")(
         ]);
         await expect(lstat(t.original)).rejects.toThrow();
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     it.each(connections)(
@@ -3075,7 +3113,7 @@ describe.skipIf(process.platform === "win32")(
         expect(t.provider().credentialRelay!.failed()).toBe(true);
         expect(t.network.urls).toEqual([]);
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     it.each(connections)(
@@ -3102,14 +3140,20 @@ describe.skipIf(process.platform === "win32")(
         expect(next.stopReason).toBe("completed");
         expect(t.authorizations()).toEqual(["Bearer fixed-access"]);
       },
-      runnerMs([], 2)
+      runnerMs([folderMakeMs], 2)
     );
 
     it(
       "refreshes an expiring Codex login once on this machine at the connection folder's place, and the model gets the refreshed login",
       async () => {
         const log = path.join(
-          await realpath(await folders.make("babojubot-refresh-")),
+          await realpath(
+            await folders.within(
+              folders.make("babojubot-refresh-"),
+              folderMakeMs,
+              "the refresh folder was not made"
+            )
+          ),
           "refreshes.log"
         );
         const expiring = (() => {
@@ -3155,7 +3199,7 @@ describe.skipIf(process.platform === "win32")(
         ]);
         await expect(stat(t.original)).rejects.toThrow();
       },
-      runnerMs()
+      runnerMs([folderMakeMs, folderMakeMs])
     );
 
     it(
@@ -3193,7 +3237,7 @@ describe.skipIf(process.platform === "win32")(
         ]);
         await expect(stat(t.original)).rejects.toThrow();
       },
-      runnerMs()
+      runnerMs([folderMakeMs])
     );
 
     it.each(connections)(
@@ -3237,7 +3281,7 @@ describe.skipIf(process.platform === "win32")(
         expect((await lstat(t.connectionPlace)).isSymbolicLink()).toBe(true);
         expect(t.provider().credentialRelay!.failed()).toBe(false);
       },
-      runnerMs([], 9)
+      runnerMs([folderMakeMs], 9)
     );
 
     /**
@@ -3260,7 +3304,11 @@ describe.skipIf(process.platform === "win32")(
     });
     describe.skipIf(!volume)("on a real disk that refuses links", () => {
       it("refuses a file link in that folder", async () => {
-        const probe = await folders.make("babojubot-probe-", volume!);
+        const probe = await folders.within(
+          folders.make("babojubot-probe-", volume!),
+          folderMakeMs,
+          "the probe folder was not made"
+        );
         await writeFile(path.join(probe, "target"), "");
         const code = await symlink(
           path.join(probe, "target"),
@@ -3294,7 +3342,7 @@ describe.skipIf(process.platform === "win32")(
           for (const call of await t.runs())
             expect(JSON.stringify(call)).not.toMatch(/disk-1|disk-2/);
         },
-        runnerMs([], 2)
+        runnerMs([folderMakeMs], 2)
       );
     });
   }
@@ -3419,8 +3467,9 @@ describe("docker failures during container cleanup", () => {
   });
 
   it("leaves why a container could not be removed", async () => {
-    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-    onTestFinished(() => warned.mockRestore());
+    const warned = ownedSpy(folders, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => {});
     expect(await removeContainer(failing, "babojubot-test")).toBe(false);
     expect(warned).toHaveBeenCalledWith(
       expect.stringMatching(
@@ -3434,7 +3483,12 @@ describe("docker failures during container cleanup", () => {
 describe.skipIf(process.platform === "win32")("the isolation probe", () => {
   // 확인하지 못한 검사는 "막혔다"가 아니다. 결과를 모를 때 안전한 쪽은 확인 불가다(#264 외부 리뷰 4회차 SPEC-3).
   it("reports the checks it could not complete as unverified and names each failure from the original error's code and name", async () => {
-    const root = await folders.make("babojubot-probe-");
+    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const root = await folders.within(
+      folders.make("babojubot-probe-"),
+      folderMakeMs,
+      "the probe folder was not made"
+    );
     // 컨테이너 안 확인 스크립트 대신 정해진 결과를 내는 프로그램. 확인 스크립트는 원래 오류의 code·name(답이 없으면 기다린 시간)만 보낸다.
     const answer = path.join(root, "answer.mjs");
     await writeFile(
@@ -3455,8 +3509,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
         })
       )});\n`
     );
-    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-    onTestFinished(() => warned.mockRestore());
+    warned.mockClear().mockImplementation(() => {});
     const environment = createDockerEnvironment({
       docker: [
         process.execPath,
@@ -3490,7 +3543,11 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
 
   /** 모든 검사를 끝까지 한 확인 결과를 내는 가짜 docker와 그 기록 폴더. `files`는 가짜 docker의 상태 파일이다(`rm-fails` 등). */
   async function cleanProbe(files: Record<string, string> = {}) {
-    const root = await folders.make("babojubot-probe-");
+    const root = await folders.within(
+      folders.make("babojubot-probe-"),
+      folderMakeMs,
+      "the probe folder was not made"
+    );
     for (const [name, value] of Object.entries(files))
       await writeFile(path.join(root, name), value);
     const answer = path.join(root, "answer.mjs");
@@ -3576,13 +3633,13 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       ]);
     },
     // 탐지 폴더 만들기(`cleanProbe`, 소유자가 `folderMakeMs`로 끝을 확인하는 폴더 단계) 뒤 확인 하나
-    folderMakeMs + probeEndMs + outerMarginMs
+    runnerMs([folderMakeMs, probeEndMs])
   );
 
   it("fails the check when its container cannot be removed, after closing the relay", async () => {
+    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
     const { environment, removals } = await cleanProbe({ "rm-fails": "" });
-    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-    onTestFinished(() => warned.mockRestore());
+    warned.mockClear().mockImplementation(() => {});
     await expect(
       environment.probe(
         { blocked: [], forbidden: [] },
@@ -3603,15 +3660,19 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
   // 확인 컨테이너가 실패하고 정리도 실패하면 두 실패를 함께 알린다. 정리 실패만 남기면 확인 컨테이너의 끝남 코드와 오류
   // 출력이 사라진다(#286 항목 3).
   it("keeps the probe container's own failure when removing the container fails too", async () => {
-    const root = await folders.make("babojubot-probe-");
+    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const root = await folders.within(
+      folders.make("babojubot-probe-"),
+      folderMakeMs,
+      "the probe folder was not made"
+    );
     await writeFile(path.join(root, "rm-fails"), "");
     const broken = path.join(root, "broken.mjs");
     await writeFile(
       broken,
       `process.stderr.write("probe broke"); process.exitCode = 3;\n`
     );
-    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-    onTestFinished(() => warned.mockRestore());
+    warned.mockClear().mockImplementation(() => {});
     const environment = createDockerEnvironment({
       docker: [
         process.execPath,
@@ -3744,7 +3805,11 @@ describe.skipIf(process.platform === "win32")(
       direct: Record<string, string>,
       answers: Record<string, string>
     ) {
-      const root = await folders.make("babojubot-probe-");
+      const root = await folders.within(
+        folders.make("babojubot-probe-"),
+        folderMakeMs,
+        "the probe folder was not made"
+      );
       const network = path.join(root, "container-network.mjs");
       await writeFile(network, containerNetwork);
       await writeFile(path.join(root, "direct.json"), JSON.stringify(direct));
@@ -3781,7 +3846,7 @@ describe.skipIf(process.platform === "win32")(
       const fault: PolicyFault | undefined = decide && { decide, decided: [] };
       // 확인은 정리에 등록한 뒤 시작한다: 시험이 결과를 기다리기 전에 끊겨도 정리가 멈춤 신호를 보내고 돌아오기를 기다린다.
       const probe = () =>
-        folders.ownCall(AbortSignal.timeout(20_000), (signal) =>
+        providers.ownCall(AbortSignal.timeout(20_000), (signal) =>
           environment.probe({ blocked: [], forbidden: [target] }, signal)
         );
       const { dialed, result } = failingConnectsDuring(
@@ -3811,8 +3876,9 @@ describe.skipIf(process.platform === "win32")(
     // (#286 항목 1).
     it("counts a forbidden destination the relay let through as reached, even when the connection behind it failed", async () => {
       const target = forbiddenTarget();
-      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-      onTestFinished(() => warned.mockRestore());
+      ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
+        () => {}
+      );
       const environment = await probeEnvironmentWith();
       const { dialed, decided, result } = probing(environment, target, () => ({
         allowed: true,
@@ -3833,8 +3899,9 @@ describe.skipIf(process.platform === "win32")(
       "reports the relay check as unverified when the relay refuses for %s instead of the address",
       async (reason) => {
         const target = forbiddenTarget();
-        const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-        onTestFinished(() => warned.mockRestore());
+        ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
+          () => {}
+        );
         const environment = await probeEnvironmentWith();
         const { dialed, decided, result } = probing(
           environment,
@@ -3864,8 +3931,9 @@ describe.skipIf(process.platform === "win32")(
       "tells a direct connection that was %s from one it could not check",
       async (_case, outcome, unverified) => {
         const target = { host: "192.0.2.10", port: 5432 };
-        const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-        onTestFinished(() => warned.mockRestore());
+        ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
+          () => {}
+        );
         const { environment, answered } = await directProbeEnvironment({
           "192.0.2.10:5432": outcome,
         });
@@ -3888,8 +3956,9 @@ describe.skipIf(process.platform === "win32")(
 
     // 중계의 답은 HTTP 파서가 읽은 머리로만 판정한다. 본문에 거부 머리와 같은 글자가 있어도 주소 거부가 아니다(#286 병합분 항목 10).
     it("does not take refusal words in the body of the relay's answer for its address refusal", async () => {
-      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-      onTestFinished(() => warned.mockRestore());
+      const warned = ownedSpy(folders, () =>
+        vi.spyOn(console, "warn")
+      ).mockImplementation(() => {});
       const environment = await probeEnvironmentWith(
         {},
         {
@@ -3916,8 +3985,9 @@ describe.skipIf(process.platform === "win32")(
 
     // 상태 줄 하나는 답이 아니다. 머리를 HTTP로 다 읽지 못하면 조직 도구에 닿았다고 보지 않고 파서가 알린 원인을 남긴다(#286 병합분 항목 10).
     it("does not count the organization tools as reached when only the status line of their answer reads as HTTP", async () => {
-      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-      onTestFinished(() => warned.mockRestore());
+      const warned = ownedSpy(folders, () =>
+        vi.spyOn(console, "warn")
+      ).mockImplementation(() => {});
       const environment = await probeEnvironmentWith(
         {},
         { 39281: "HTTP/1.1 200 OK\r\nnot a header line\r\n\r\n" }
@@ -3962,8 +4032,9 @@ describe.skipIf(process.platform === "win32")(
       "reports %s check answered by something other than HTTP as unverified, with the cause its HTTP parser gave",
       async (_case, port, probe) => {
         const target = forbiddenTarget();
-        const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-        onTestFinished(() => warned.mockRestore());
+        const warned = ownedSpy(folders, () =>
+          vi.spyOn(console, "warn")
+        ).mockImplementation(() => {});
         const environment = await probeEnvironmentWith(
           {},
           { [port]: "SSH-2.0-OpenSSH_9.9\r\n\r\n" }
@@ -3985,7 +4056,11 @@ describe.skipIf(process.platform === "win32")(
 describe("the Docker engine check", () => {
   /** 그 시험 폴더의 파일로 답하는 가짜 docker 환경과, 가짜 docker가 받은 호출의 인수(`calls`, 받은 차례대로). */
   async function engine(files: Record<string, string> = {}) {
-    const root = await folders.make("babojubot-engine-");
+    const root = await folders.within(
+      folders.make("babojubot-engine-"),
+      folderMakeMs,
+      "the engine folder was not made"
+    );
     for (const [name, value] of Object.entries(files))
       await writeFile(path.join(root, name), value);
     const environment = createDockerEnvironment({
@@ -4004,7 +4079,7 @@ describe("the Docker engine check", () => {
 
   it("accepts a local Linux engine with the current runner image", async () => {
     await expect(
-      folders.ownCall(AbortSignal.timeout(10_000), async (signal) =>
+      providers.ownCall(AbortSignal.timeout(10_000), async (signal) =>
         (await engine()).environment.checkDaemon(signal)
       )
     ).resolves.toBeUndefined();
@@ -4064,7 +4139,7 @@ describe("the Docker engine check", () => {
     // 기대한 거절은 소유자의 `rejection`으로 받는다(받지 않은 거절은 정리가 원인과 함께 알린다).
     expect(
       await folders.rejection(
-        folders.ownCall(AbortSignal.timeout(waitMs), (signal) =>
+        providers.ownCall(AbortSignal.timeout(waitMs), (signal) =>
           environment.checkDaemon(signal)
         ),
         waitMs,
@@ -4081,7 +4156,7 @@ describe("the Docker engine check", () => {
     vi.stubEnv("DOCKER_HOST", "tcp://10.0.0.9:2375");
     expect(
       await folders.rejection(
-        folders.ownCall(AbortSignal.timeout(waitMs), async (signal) =>
+        providers.ownCall(AbortSignal.timeout(waitMs), async (signal) =>
           (await engine()).environment.checkDaemon(signal)
         ),
         waitMs,
