@@ -1,5 +1,5 @@
-// 시험 자원 소유자(`testFolders`)의 획득 입구 형. 값이 없는 형만 둔다: `@babojubot/process/test-cleanup`처럼 다른 실행 환경(Playwright,
-// node:test, 화면 패키지의 타입 검사)에서도 불러오는 파일이 소유자를 형으로 받을 때, 소유자 구현(vitest hook, ES2024 API)을 끌어오지 않는다.
+// 시험 자원 소유자(`resourceOwner`, vitest 어댑터 `testFolders`)의 획득 입구 형. 값이 없는 형만 둔다: 소유자를 형으로만 받는 파일
+// (`acquireListener` 등 획득 도움)이 소유자 구현을 끌어오지 않는다.
 import type { Deadline } from "./within-support.ts";
 
 /**

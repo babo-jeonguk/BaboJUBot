@@ -180,7 +180,6 @@ export async function withinDeadline<T>(
       entry.failure = { error: failure };
     });
   };
-  // 이 파일은 ES2024 API(`Promise.withResolvers`)를 쓰지 않는다: 화면 패키지의 타입 검사(ES2023)가 `/test-support`를 거쳐 읽는다.
   const expired = new Promise<never>((_, reject) => {
     timer = realSetTimeout(() => {
       const names = stages
