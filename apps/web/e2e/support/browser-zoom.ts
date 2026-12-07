@@ -7,6 +7,12 @@ import path from "node:path";
  * 프로필 설정에 적어 둔다. 확대 수준 n의 배율은 1.2^n이다. 가벼운 headless shell은 이 설정을 읽지 않아 전체 Chromium으로 띄운다.
  * 창 크기는 확대 전 크기이고, 화면의 CSS 폭은 창 폭 ÷ 배율이 된다.
  */
+/**
+ * 확대한 브라우저가 시작하기를 기다리는 상한(Playwright `launchPersistentContext`의 `timeout`으로 넘긴다). 평소 몇 초 안에 뜬다.
+ * 부르는 쪽이 이 시작을 소유자의 획득으로 기다리는 시한은 이 값에 바깥 여유를 더한다.
+ */
+export const zoomedLaunchMs = 30_000;
+
 export async function launchZoomed({
   baseURL,
   profileDir,
@@ -34,5 +40,6 @@ export async function launchZoomed({
     viewport: null,
     deviceScaleFactor: undefined,
     args: [`--window-size=${window.width},${window.height}`],
+    timeout: zoomedLaunchMs,
   });
 }

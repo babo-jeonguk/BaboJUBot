@@ -1,8 +1,9 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { settledBoxes } from "./support/layout.ts";
 import { goalInput, leadComposer } from "./support/organization.ts";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { test } from "./support/owner.ts";
+import { heldRoutes } from "./support/route-work.ts";
 
 // Lead 대화는 가장 최근 쪽(50개)만 먼저 그리고, 위로 올리면 더 오래된 쪽을 붙인다.
 // 맨 아래를 따라가는 동안에는 가장 최근 창(100개 이하)만 남기고, 위로 올리면 덜어 낸 쪽을 다시 받는다.
@@ -94,6 +95,7 @@ const offsetIn = async (scroller: Locator, message: Locator) => {
 
 test("the Lead chat shows the latest 50 messages and loads older ones on scroll-up or with the button, keeping the view in place", async ({
   page,
+  owner,
 }) => {
   test.setTimeout(240_000);
   const org = await createOrganization(page, "긴 대화 E2E 조직");
@@ -107,38 +109,36 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   await expect(older).toBeVisible();
 
   // 위로 올리면 더 오래된 쪽을 붙인다. 붙이는 동안에도 보던 맨 위 메시지는 같은 자리에 있다.
-  let release!: () => void;
-  const held = new Promise<void>((r) => (release = r));
+  // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
+  const held = heldRoutes(owner, page, "the held older messages");
   await page.route("**/messages?before=*", async (route) => {
-    await held;
+    await held.released();
     await route.continue();
   });
-  await withCleanup(async (defer) => {
-    defer(() => page.unrouteAll({ behavior: "wait" }));
-    defer(() => release());
-    const top = messages.first();
-    const topId = await top.getAttribute("data-message-id");
-    await scroller.hover();
-    await page.mouse.wheel(0, -100_000);
-    await expect(page.getByRole("list", { name: "대화" })).toHaveAttribute(
-      "aria-busy",
-      "true"
-    );
-    const before = await offsetIn(
-      scroller,
-      scroller.locator(`[data-message-id="${topId}"]`)
-    );
-    release();
-    await expect(messages).toHaveCount(100);
-    await expect(page.getByRole("list", { name: "대화" })).not.toHaveAttribute(
-      "aria-busy"
-    );
-    const after = await offsetIn(
-      scroller,
-      scroller.locator(`[data-message-id="${topId}"]`)
-    );
-    expect(Math.abs(after - before)).toBeLessThan(40);
-  });
+  const top = messages.first();
+  const topId = await top.getAttribute("data-message-id");
+  await scroller.hover();
+  await page.mouse.wheel(0, -100_000);
+  await expect(page.getByRole("list", { name: "대화" })).toHaveAttribute(
+    "aria-busy",
+    "true"
+  );
+  const before = await offsetIn(
+    scroller,
+    scroller.locator(`[data-message-id="${topId}"]`)
+  );
+  held.release();
+  await expect(messages).toHaveCount(100);
+  await expect(page.getByRole("list", { name: "대화" })).not.toHaveAttribute(
+    "aria-busy"
+  );
+  const after = await offsetIn(
+    scroller,
+    scroller.locator(`[data-message-id="${topId}"]`)
+  );
+  expect(Math.abs(after - before)).toBeLessThan(40);
+  // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
+  await held.end();
 
   // 키보드로 `이전 메시지 보기`를 누르면 남은 쪽을 받고, 처음까지 오면 버튼이 사라진다.
   await older.focus();

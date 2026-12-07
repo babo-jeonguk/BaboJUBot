@@ -1,13 +1,14 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
-import { launchZoomed } from "./support/browser-zoom.ts";
+import { expect, type Locator, type Page } from "@playwright/test";
+import { test } from "./support/owner.ts";
+import { launchZoomed, zoomedLaunchMs } from "./support/browser-zoom.ts";
 import { lowContrastTexts } from "./support/contrast.ts";
 import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
 import { goalInput, railOrganizationLink } from "./support/organization.ts";
 import { test as settingsTest } from "./support/shared-settings.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
-import { routeWork } from "./support/route-work.ts";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { heldRoutes, routeWork } from "./support/route-work.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { outerMarginMs } from "@babojubot/process/test-support";
 
 // 키보드·포커스·접근 이름과 상태·실패 복구·실제 대비(#152). 실제 화면 읽기 프로그램은 실행하지 않고 Chromium 접근성 트리로 확인한다.
 
@@ -614,7 +615,7 @@ test("field errors are linked to their field and focused on submit, while server
 // 전역 격리 실행 스위치도 바꾸므로, 실패해도 시작 전 전역 설정으로 되돌리는 test를 쓴다.
 settingsTest(
   "instant switches tell which setting saved, never on load or failure, and a new save does not read as the old success",
-  async ({ page }) => {
+  async ({ page, owner }) => {
     const org = await createOrganization(page, "A11y switches");
     await openWithLiveEvents(page, `/orgs/${org.id}/settings`);
     const policy = page.getByRole("checkbox", { name: /작업자 추가/ });
@@ -652,28 +653,25 @@ settingsTest(
     const was = await isolation.isChecked();
     await isolation.click();
     await expect(isolation).toHaveAccessibleDescription("격리 실행 저장됨");
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
+    // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
+    const held = heldRoutes(owner, page, "the held isolation check");
     await page.route("**/api/providers/isolation", async (route) => {
-      await held;
+      await held.released();
       await route.fallback();
     });
-    await withCleanup(async (defer) => {
-      defer(() => page.unrouteAll({ behavior: "wait" }));
-      defer(() => release());
-      await isolation.click();
-      await expect(isolation).toHaveAccessibleDescription(
-        "격리 실행 저장하는 중…"
-      );
-      release();
-      await expect(isolation).toHaveAccessibleDescription("격리 실행 저장됨");
-      await expect(isolation).toBeChecked({ checked: was });
-    });
+    await isolation.click();
+    await expect(isolation).toHaveAccessibleDescription(
+      "격리 실행 저장하는 중…"
+    );
+    held.release();
+    await expect(isolation).toHaveAccessibleDescription("격리 실행 저장됨");
+    await expect(isolation).toBeChecked({ checked: was });
   }
 );
 
 test("a policy switch's saving or saved state stays with its organization when history jumps to another organization's settings", async ({
   page,
+  owner,
 }) => {
   // 같은 표시 이름의 다른 조직이 있어도(앞선 실행 등) 레일에서 A를 조직 ID로 고른다. 그런 조직을 먼저 만들어 늘 확인한다.
   const sameName = await page.request.post("/api/organizations", {
@@ -707,29 +705,27 @@ test("a policy switch's saving or saved state stays with its organization when h
   };
 
   // A의 저장이 끝나기 전에 B로 가면 B 스위치는 잠기지 않고 B의 저장된 값·빈 상태를 보인다. A가 끝나도 그대로다.
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => (release = resolve));
+  // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
+  const held = heldRoutes(owner, page, "the held approval policy save");
   await page.route(`**${a.api("/approval-policy")}`, async (route) => {
-    await held;
+    await held.released();
     await route.fallback();
   });
-  await withCleanup(async (defer) => {
-    defer(() => page.unrouteAll({ behavior: "wait" }));
-    defer(() => release());
-    await policy.click();
-    await expect(policy).toHaveAccessibleDescription(/저장하는 중…$/);
-    const saved = awaitedLater(
-      page.waitForResponse(
-        (r) => r.url().endsWith(a.api("/approval-policy")) && r.ok()
-      )
-    );
-    await jumpToOther();
-    await expect(policy).not.toBeChecked();
-    await expect(policy).not.toHaveAttribute("aria-disabled");
-    await expect(policy).toHaveAccessibleDescription("");
-    release();
-    await saved;
-  });
+  await policy.click();
+  await expect(policy).toHaveAccessibleDescription(/저장하는 중…$/);
+  const saved = awaitedLater(
+    page.waitForResponse(
+      (r) => r.url().endsWith(a.api("/approval-policy")) && r.ok()
+    )
+  );
+  await jumpToOther();
+  await expect(policy).not.toBeChecked();
+  await expect(policy).not.toHaveAttribute("aria-disabled");
+  await expect(policy).toHaveAccessibleDescription("");
+  held.release();
+  await saved;
+  // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
+  await held.end();
   await expect(policy).not.toBeChecked();
   await expect(policy).toHaveAccessibleDescription("");
 
@@ -791,6 +787,7 @@ test("a clipped Inbox excerpt says so and links to the original screen, where th
 
 test("reduced motion stops spin and pulse loops while normal motion keeps them, and loading still reads as status", async ({
   page,
+  owner,
 }) => {
   const org = await createOrganization(page, "A11y motion");
   const probe = async () => {
@@ -812,26 +809,28 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   await page.emulateMedia({ reducedMotion: "no-preference" });
   expect(await probe()).toEqual(["spin infinite", "pulse infinite"]);
   // 불러오는 중 자리 표시도 글로 읽힌다.
-  // 대시보드 조회에 답하지 않고 붙잡아 둔다. 정리가 놓아 주면 붙잡은 요청과 그 뒤에 온 요청을 끊는다(abort). 처리기마다 그 결과와
-  // 떼기는 정리가 저마다 상한 안에서 확인하고, 확인된 실패와 끝나지 않은 일을 함께 알린다(support/route-work.ts).
-  const routes = routeWork(page);
+  // 대시보드 조회에 답하지 않고 붙잡아 둔다. 정리가 놓아 주면 붙잡은 요청을 끊는다(abort). 처리기마다의 일은 시험의 소유자가 얻어
+  // 정리가 상한 안에서 끝을 확인하고, 그 뒤 route를 뗀다(support/route-work.ts).
+  const routes = routeWork(
+    owner,
+    page,
+    "the held dashboard requests",
+    pageLoad.timeout
+  );
   const held = routes.hold();
   await page.route(
     `**${org.api("/dashboard*")}`,
     routes.handler((route) => held.released().then(() => route.abort()))
   );
-  await withCleanup(async (defer) => {
-    defer(() => routes.end(pageLoad.timeout, "the held dashboard requests"));
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.goto(`/orgs/${org.id}/dashboard`);
-    // 칸마다 숨은 안내가 하나씩 있다. 본문 영역에 하나 이상 있으면 된다.
-    await expect(
-      page
-        .getByRole("main")
-        .getByRole("status")
-        .filter({ hasText: "불러오는 중…" })
-    ).not.toHaveCount(0);
-  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`/orgs/${org.id}/dashboard`);
+  // 칸마다 숨은 안내가 하나씩 있다. 본문 영역에 하나 이상 있으면 된다.
+  await expect(
+    page
+      .getByRole("main")
+      .getByRole("status")
+      .filter({ hasText: "불러오는 중…" })
+  ).not.toHaveCount(0);
 });
 
 /** 주요 화면이 옆으로 넘치지 않고 핵심 조작이 화면에 닿는지 본다. */
@@ -875,30 +874,40 @@ test("at 390, 768 and 1280 px the main screens do not scroll sideways and keep t
 
 test("at 200% browser zoom of a 1280 px window the main screens do not scroll sideways and keep their controls reachable", async ({
   page,
+  owner,
   baseURL,
 }, testInfo) => {
   const org = await researchingOrganization(page, "A11y zoom");
-  const zoomed = await launchZoomed({
-    baseURL: baseURL!,
-    profileDir: testInfo.outputPath("zoomed-profile"),
-    zoom: 2,
-    window: { width: 1280, height: 800 },
-  });
-  await withCleanup(async (defer) => {
-    defer(() => zoomed.close());
-    const view = zoomed.pages()[0] ?? (await zoomed.newPage());
-    await view.goto("/");
-    // 창 폭 1280px의 200% 확대: 화소 비율은 2, CSS 폭은 창 안쪽 폭의 절반이다. Windows는 창 크기에 테두리(양쪽 8px)가
-    // 들어가 안쪽 폭이 그만큼 좁다. 확대가 실제로 걸렸는지만 보고 시스템마다 다른 창 테두리 폭은 정하지 않는다.
-    const [cssWidth, ratio] = await view.evaluate(() => [
-      window.innerWidth,
-      window.devicePixelRatio,
-    ]);
-    expect(ratio).toBe(2);
-    expect(cssWidth).toBeLessThanOrEqual(640);
-    expect(cssWidth).toBeGreaterThan(600);
-    await expectMainScreensFit(view, org, "200%");
-  });
+  // 확대한 브라우저는 이 시험의 소유자가 얻는다: 시작을 기다리는 사이 시험이 끝나도 정리가 시작의 끝을 확인한 뒤 닫는다.
+  const zoomed = await owner.within(
+    owner.acquire(
+      () =>
+        launchZoomed({
+          baseURL: baseURL!,
+          profileDir: testInfo.outputPath("zoomed-profile"),
+          zoom: 2,
+          window: { width: 1280, height: 800 },
+        }),
+      (browser, deadline) =>
+        deadline.within(browser.close(), "the zoomed browser to close"),
+      "the zoomed browser",
+      { startMs: zoomedLaunchMs + outerMarginMs }
+    ),
+    zoomedLaunchMs + outerMarginMs,
+    "the zoomed browser did not start"
+  );
+  const view = zoomed.pages()[0] ?? (await zoomed.newPage());
+  await view.goto("/");
+  // 창 폭 1280px의 200% 확대: 화소 비율은 2, CSS 폭은 창 안쪽 폭의 절반이다. Windows는 창 크기에 테두리(양쪽 8px)가
+  // 들어가 안쪽 폭이 그만큼 좁다. 확대가 실제로 걸렸는지만 보고 시스템마다 다른 창 테두리 폭은 정하지 않는다.
+  const [cssWidth, ratio] = await view.evaluate(() => [
+    window.innerWidth,
+    window.devicePixelRatio,
+  ]);
+  expect(ratio).toBe(2);
+  expect(cssWidth).toBeLessThanOrEqual(640);
+  expect(cssWidth).toBeGreaterThan(600);
+  await expectMainScreensFit(view, org, "200%");
 });
 
 test("the Lead chat composer shows a visible focus style", async ({ page }) => {

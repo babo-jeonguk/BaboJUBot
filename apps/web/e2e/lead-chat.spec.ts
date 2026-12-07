@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import {
   goalInput,
   leadComposer,
@@ -7,20 +7,24 @@ import {
   sendingMessage,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { test } from "./support/owner.ts";
+import { heldRoutes } from "./support/route-work.ts";
 
 test("keeps a draft edited while the previous message is being sent", async ({
   page,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "초안 보존 조직", ...goalInput },
   });
   const org = (await created.json()) as { id: string };
   const input = page.getByLabel("Lead에게 보낼 메시지");
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
+  const held = heldRoutes(
+    owner,
+    page,
+    "the held conversation and message loads"
+  );
   // 보내기 응답과 함께 대화 목록·메시지 칸의 조회도 붙잡아 두 칸을 불러오는 중으로 둔다. 두 칸의 숨은
   // `불러오는 중…` 안내도 role="status"라 화면 전체에서 찾으면 전송 상태와 함께 잡힌다(#211).
   await page.route(
@@ -29,40 +33,36 @@ test("keeps a draft edited while the previous message is being sent", async ({
       url.pathname === `/api/organizations/${org.id}/messages`,
     async (route) => {
       const response = await route.fetch();
-      await held;
+      await held.released();
       await route.fulfill({ response });
     }
   );
-  await withCleanup(async (defer) => {
-    defer(() => page.unrouteAll({ behavior: "wait" }));
-    defer(() => release());
-    await page.goto(`/orgs/${org.id}/chat`);
-    // 대화 목록 칸과 메시지 칸이 둘 다 불러오는 중이다. 숨은 안내라 본문 영역 안에서 세고, 하나는 대화 목록의 것이다.
-    await expect(
-      page
-        .getByRole("main")
-        .getByRole("status")
-        .filter({ hasText: "불러오는 중…" })
-    ).toHaveCount(2);
-    await expect(
-      page.getByRole("navigation", { name: "대화 목록" }).getByRole("status")
-    ).toHaveText("불러오는 중…");
-    // 전송 상태는 입력창 영역 안에서 찾는다.
-    const composer = leadComposer(page);
-    const sending = composer
+  await page.goto(`/orgs/${org.id}/chat`);
+  // 대화 목록 칸과 메시지 칸이 둘 다 불러오는 중이다. 숨은 안내라 본문 영역 안에서 세고, 하나는 대화 목록의 것이다.
+  await expect(
+    page
+      .getByRole("main")
       .getByRole("status")
-      .filter({ hasText: /^전송 중…$/ });
-    await input.fill("첫 메시지");
-    await page.getByRole("button", { name: "보내기", exact: true }).click();
-    await expect(sending).toBeVisible();
-    await input.fill("다음 메시지 초안");
-    release();
-    await expect(sending).toHaveCount(0);
-    await expect(input).toHaveValue("다음 메시지 초안");
-    await expect(
-      page.getByRole("button", { name: "보내기", exact: true })
-    ).toBeEnabled();
-  });
+      .filter({ hasText: "불러오는 중…" })
+  ).toHaveCount(2);
+  await expect(
+    page.getByRole("navigation", { name: "대화 목록" }).getByRole("status")
+  ).toHaveText("불러오는 중…");
+  // 전송 상태는 입력창 영역 안에서 찾는다.
+  const composer = leadComposer(page);
+  const sending = composer
+    .getByRole("status")
+    .filter({ hasText: /^전송 중…$/ });
+  await input.fill("첫 메시지");
+  await page.getByRole("button", { name: "보내기", exact: true }).click();
+  await expect(sending).toBeVisible();
+  await input.fill("다음 메시지 초안");
+  held.release();
+  await expect(sending).toHaveCount(0);
+  await expect(input).toHaveValue("다음 메시지 초안");
+  await expect(
+    page.getByRole("button", { name: "보내기", exact: true })
+  ).toBeEnabled();
 });
 
 test("talking to the Lead shows its reply, the run in activity and run detail, and the Lead's recent runs", async ({

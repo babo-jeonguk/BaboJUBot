@@ -1,24 +1,27 @@
 import {
   expect,
-  test,
   type Page,
   type Route,
   type WebSocketRoute,
 } from "@playwright/test";
 import { firstApprovalId, goalInput, leadRun } from "./support/organization.ts";
 import { isReadyFrame, pageLoad } from "./support/live-events.ts";
-import { within } from "@babojubot/process/test-support";
-import { awaitedLater, withCleanup } from "@babojubot/process/test-cleanup";
+import {
+  neverAborted,
+  type ResourceOwner,
+} from "@babojubot/process/test-cleanup";
+import { test } from "./support/owner.ts";
 import { routeWork } from "./support/route-work.ts";
 
 /**
  * 탭이 `under`로 시작하는 주소에 보내는 GET을 지켜본다. 주소별 최대 동시 진행 수와 경로별 요청 수를 센다.
  * `hold(path)`는 그 경로의 다음 GET을 서버 응답을 받은 뒤(요청 시작 때의 상태로 고정) 붙잡고, 시험이 `release`를 부를 때 탭에 돌려준다.
- * 처리기의 일은 `routeWork`(support/route-work.ts)가 받는다: `end`가 시험이 실패해도 붙잡은 응답을 풀고 route를 뗀 뒤, 떼기와
- * 처리기마다의 일을 저마다 상한 안에서 확인해 확인된 실패와 끝나지 않은 일을 함께 알린다(page가 닫히기 전, 시험 본문의 정리에서).
+ * 처리기의 일은 시험의 소유자가 얻는다(`routeWork`, support/route-work.ts): 시험이 실패해도 정리가 붙잡은 응답을 풀고 처리기마다의
+ * 일을 상한(`leadRun`) 안에서 확인한 뒤 route를 떼고, 처리기의 실패와 끝나지 않은 일을 함께 알린다(page가 닫히기 전).
+ * 붙잡을 때까지의 도착은 소유자 신호로 기다린다.
  */
-async function watchGets(page: Page, under: string) {
-  const routes = routeWork(page);
+async function watchGets(owner: ResourceOwner, page: Page, under: string) {
+  const routes = routeWork(owner, page, "the GET routes", leadRun.timeout);
   const inFlight = new Map<string, number>();
   const started = new Map<string, number>();
   let maxInFlight = 0;
@@ -54,23 +57,19 @@ async function watchGets(page: Page, under: string) {
     maxInFlight: () => maxInFlight,
     started: (path: string) => started.get(path) ?? 0,
     hold(path: string) {
-      let held!: () => void;
-      const reached = new Promise<void>((resolve) => (held = resolve));
+      const reached = owner.signal();
       const { released, release } = routes.hold();
-      holding = { path, held, released };
+      holding = { path, held: reached.fire, released };
       return {
         /** 그 GET을 붙잡을 때까지(상한 `leadRun`). */
         held: () =>
-          within(
-            reached,
+          reached.arrived(
             leadRun.timeout,
             `holding a GET ${path} did not happen`
           ),
         release,
       };
     },
-    /** 붙잡은 응답을 모두 풀고 route를 뗀 뒤, 떼기와 모든 처리기의 결과를 저마다 상한 안에서 확인한다(확인된 실패와 끝나지 않은 일을 함께 알린다. 실패는 이 시험의 실패). */
-    end: () => routes.end(leadRun.timeout, "the GET routes"),
   };
 }
 
@@ -79,16 +78,16 @@ async function watchGets(page: Page, under: string) {
  * 후속 조회가 붙잡혔던 조회의 표시 때문에 시작됐는지 보려면 그동안 새 Event가 탭에 닿지 않아야 한다.
  * `routeWebSocket`으로 가로챈 page라 구독 준비는 `openWithLiveEvents` 대신 `ready` frame으로 본다.
  */
-async function pausableEvents(page: Page) {
+async function pausableEvents(owner: ResourceOwner, page: Page) {
   let paused = false;
   const held: (string | Buffer)[] = [];
   let toPage: WebSocketRoute | undefined;
-  let onReady!: () => void;
-  const ready = new Promise<void>((resolve) => (onReady = resolve));
+  // 첫 구독 준비 frame이 오면 이 시험의 소유자 신호가 난다.
+  const ready = owner.signal();
   await page.routeWebSocket(/\/api\/events/, (ws) => {
     const server = ws.connectToServer();
     server.onMessage((message) => {
-      if (isReadyFrame(message)) onReady();
+      if (isReadyFrame(message)) ready.fire();
       if (paused) held.push(message);
       else ws.send(message);
     });
@@ -97,7 +96,7 @@ async function pausableEvents(page: Page) {
   return {
     /** 첫 구독 준비(상한 `pageLoad`). */
     ready: () =>
-      within(ready, pageLoad.timeout, "the first ready frame did not happen"),
+      ready.arrived(pageLoad.timeout, "the first ready frame did not happen"),
     pause: () => {
       paused = true;
     },
@@ -146,45 +145,43 @@ async function awaitingApproval(page: Page, name: string) {
 test("another tab follows the burst of Events from an initial approval while the organization responses are slow, keeping one request in flight and showing the team after the last Event", async ({
   page,
   context,
+  owner,
 }) => {
   const { org, api, approve } = await awaitingApproval(
     page,
     "느린 실시간 E2E 조직"
   );
   const watcher = await context.newPage();
-  const gets = await watchGets(watcher, api(""));
-  const events = await pausableEvents(watcher);
-  await withCleanup(async (defer) => {
-    // 시험이 실패해도 붙잡은 응답을 풀고 route를 뗀다.
-    defer(() => gets.end());
-    await watcher.goto(`/orgs/${org.id}/agents`);
-    await events.ready();
-    const team = watcher.getByRole("region", { name: "조직도" });
-    await expect(team.locator("[data-agent-node]")).toHaveCount(1);
+  const gets = await watchGets(owner, watcher, api(""));
+  const events = await pausableEvents(owner, watcher);
+  await watcher.goto(`/orgs/${org.id}/agents`);
+  await events.ready();
+  const team = watcher.getByRole("region", { name: "조직도" });
+  await expect(team.locator("[data-agent-node]")).toHaveCount(1);
 
-    // 승인하면 작업자가 생기고 Lead가 깨어나 Event가 몰린다. 그 첫 Event가 부른 조직 조회(팀이 들어 있음)의 응답을 붙잡은 동안
-    // 후속 Event가 탭에 닿게 하고, 풀어 준 뒤 탭이 마지막 Event 뒤의 조직을 다시 불러오는지 본다.
-    const organizationPath = api("");
-    const held = gets.hold(organizationPath);
-    await approve();
-    await held.held();
-    await queuedAfterEvent(watcher, ["organizations", org.id]);
-    // 새 Event를 멈춘 채 풀어 준다. 그래도 다시 불러오면 그것은 붙잡힌 동안 받은 Event의 표시 때문이다.
-    events.pause();
-    const before = gets.started(organizationPath);
-    held.release();
-    await expect
-      .poll(() => gets.started(organizationPath), leadRun)
-      .toBeGreaterThan(before);
-    events.resume();
-    await expect(team).toContainText("작업자 2명", leadRun);
-    expect(gets.maxInFlight()).toBe(1);
-  });
+  // 승인하면 작업자가 생기고 Lead가 깨어나 Event가 몰린다. 그 첫 Event가 부른 조직 조회(팀이 들어 있음)의 응답을 붙잡은 동안
+  // 후속 Event가 탭에 닿게 하고, 풀어 준 뒤 탭이 마지막 Event 뒤의 조직을 다시 불러오는지 본다.
+  const organizationPath = api("");
+  const held = gets.hold(organizationPath);
+  await approve();
+  await held.held();
+  await queuedAfterEvent(watcher, ["organizations", org.id]);
+  // 새 Event를 멈춘 채 풀어 준다. 그래도 다시 불러오면 그것은 붙잡힌 동안 받은 Event의 표시 때문이다.
+  events.pause();
+  const before = gets.started(organizationPath);
+  held.release();
+  await expect
+    .poll(() => gets.started(organizationPath), leadRun)
+    .toBeGreaterThan(before);
+  events.resume();
+  await expect(team).toContainText("작업자 2명", leadRun);
+  expect(gets.maxInFlight()).toBe(1);
 });
 
 test("another tab editing an agent's copy follows a save elsewhere while its copy responses are slow, keeping its draft and one request in flight", async ({
   page,
   context,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "느린 사본 E2E 조직", ...goalInput },
@@ -202,58 +199,55 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
 
   // 지켜보는 탭은 사본·revision을 보고 있고, 편집 중인 draft가 있다.
   const watcher = await context.newPage();
-  const gets = await watchGets(watcher, api);
-  const events = await pausableEvents(watcher);
-  await withCleanup(async (defer) => {
-    // 시험이 실패해도 붙잡은 응답을 풀고 route를 뗀다.
-    defer(() => gets.end());
-    await watcher.goto(`/orgs/${org.id}/agents/${leadId}/instructions`);
-    await events.ready();
-    const section = watcher.getByRole("region", {
-      name: "Role·Soul·Skill 사본",
-    });
-    await section.getByRole("button", { name: "✎ 편집" }).click();
-    const editor = section.getByRole("textbox", { name: "AGENTS.md 편집" });
-    const draft = "# 지켜보는 탭의 편집\n\n저장하지 않았다.\n";
-    await editor.fill(draft);
-
-    // 다른 곳에서 저장하면 Lead가 깨어나 Event가 몰린다. 첫 Event가 부른 사본 조회의 응답을 붙잡은 동안 후속 Event가 탭에
-    // 닿게 하고, 풀어 준 뒤 탭이 다시 불러와 새 revision을 알리고 draft를 지키는지 본다.
-    const held = gets.hold(api);
-    const saved = await page.request.put(`${api}/${role.id}`, {
-      data: { content: "# 다른 곳에서 저장\n", expectedRevision: 1 },
-    });
-    expect(saved.status()).toBe(200);
-    await held.held();
-    await queuedAfterEvent(watcher, [
-      "organizations",
-      org.id,
-      "agents",
-      leadId,
-      "instructions",
-    ]);
-    events.pause();
-    const before = gets.started(api);
-    held.release();
-    await expect.poll(() => gets.started(api), leadRun).toBeGreaterThan(before);
-    events.resume();
-    await expect(section.getByRole("alert")).toContainText(
-      "다른 곳에서 먼저 저장했습니다 (revision 2)",
-      leadRun
-    );
-    const revisions = section
-      .getByRole("region", { name: "revision 목록" })
-      .getByRole("button");
-    await expect(revisions).toHaveCount(2);
-    await expect(revisions.first()).toContainText("revision 2");
-    await expect(editor).toHaveValue(draft);
-    expect(gets.maxInFlight()).toBe(1);
+  const gets = await watchGets(owner, watcher, api);
+  const events = await pausableEvents(owner, watcher);
+  await watcher.goto(`/orgs/${org.id}/agents/${leadId}/instructions`);
+  await events.ready();
+  const section = watcher.getByRole("region", {
+    name: "Role·Soul·Skill 사본",
   });
+  await section.getByRole("button", { name: "✎ 편집" }).click();
+  const editor = section.getByRole("textbox", { name: "AGENTS.md 편집" });
+  const draft = "# 지켜보는 탭의 편집\n\n저장하지 않았다.\n";
+  await editor.fill(draft);
+
+  // 다른 곳에서 저장하면 Lead가 깨어나 Event가 몰린다. 첫 Event가 부른 사본 조회의 응답을 붙잡은 동안 후속 Event가 탭에
+  // 닿게 하고, 풀어 준 뒤 탭이 다시 불러와 새 revision을 알리고 draft를 지키는지 본다.
+  const held = gets.hold(api);
+  const saved = await page.request.put(`${api}/${role.id}`, {
+    data: { content: "# 다른 곳에서 저장\n", expectedRevision: 1 },
+  });
+  expect(saved.status()).toBe(200);
+  await held.held();
+  await queuedAfterEvent(watcher, [
+    "organizations",
+    org.id,
+    "agents",
+    leadId,
+    "instructions",
+  ]);
+  events.pause();
+  const before = gets.started(api);
+  held.release();
+  await expect.poll(() => gets.started(api), leadRun).toBeGreaterThan(before);
+  events.resume();
+  await expect(section.getByRole("alert")).toContainText(
+    "다른 곳에서 먼저 저장했습니다 (revision 2)",
+    leadRun
+  );
+  const revisions = section
+    .getByRole("region", { name: "revision 목록" })
+    .getByRole("button");
+  await expect(revisions).toHaveCount(2);
+  await expect(revisions.first()).toContainText("revision 2");
+  await expect(editor).toHaveValue(draft);
+  expect(gets.maxInFlight()).toBe(1);
 });
 
 test("after the Event stream drops and reconnects, another tab shows what changed while it was cut off", async ({
   page,
   context,
+  owner,
 }) => {
   const created = await page.request.post("/api/organizations", {
     data: { name: "재연결 E2E 조직", ...goalInput },
@@ -262,13 +256,19 @@ test("after the Event stream drops and reconnects, another tab shows what change
 
   // 지켜보는 탭의 Event stream을 실제 서버에 잇되, 끊은 뒤 다시 잇는 시점을 테스트가 정한다.
   const watcher = await context.newPage();
-  let reconnect = Promise.resolve();
-  let release = () => {};
+  // 끊은 뒤의 다시 잇기는 이 시험의 소유자 gate에서 기다린다(시험이 실패해도 정리의 첫 동기 단계가 연다). 구독 준비 frame은
+  // 기다릴 때마다 새 소유자 신호로 받는다.
+  const reconnect: { gate?: Pick<ReturnType<ResourceOwner["gate"]>, "wait"> } =
+    {};
   let onReady = () => {};
-  const nextReady = () => new Promise<void>((resolve) => (onReady = resolve));
+  const nextReady = () => {
+    const ready = owner.signal();
+    onReady = ready.fire;
+    return ready;
+  };
   let connection: { close: () => Promise<void> } | undefined;
   await watcher.routeWebSocket(/\/api\/events/, async (ws) => {
-    await reconnect;
+    await reconnect.gate?.wait(neverAborted);
     const server = ws.connectToServer();
     server.onMessage((message) => {
       if (isReadyFrame(message)) onReady();
@@ -276,31 +276,31 @@ test("after the Event stream drops and reconnects, another tab shows what change
     });
     connection = ws;
   });
-  const first = awaitedLater(nextReady());
+  const first = nextReady();
   await watcher.goto(`/orgs/${org.id}/settings`);
-  await first;
+  await first.arrived(pageLoad.timeout, "the first ready frame did not happen");
   const policy = watcher
     .getByRole("region", { name: "승인 정책" })
     .getByRole("checkbox", { name: /작업자 추가/ });
   await expect(policy).not.toBeChecked();
 
   // 끊긴 동안 승인 정책을 켠다. 이 변경은 Event 하나만 남기고 아무도 깨우지 않으므로, 그 Event를 놓치면 뒤따르는 Event도 없다.
-  reconnect = new Promise<void>((resolve) => (release = resolve));
-  try {
-    await connection!.close();
-    const changed = await page.request.put(
-      `/api/organizations/${org.id}/approval-policy`,
-      { data: { addWorker: true } }
-    );
-    expect(changed.status()).toBe(200);
-    await expect(policy).not.toBeChecked();
+  const reconnecting = owner.gate();
+  reconnect.gate = reconnecting;
+  await connection!.close();
+  const changed = await page.request.put(
+    `/api/organizations/${org.id}/approval-policy`,
+    { data: { addWorker: true } }
+  );
+  expect(changed.status()).toBe(200);
+  await expect(policy).not.toBeChecked();
 
-    // 다시 이어지면 ready가 전체를 다시 불러와, 사용자 입력 없이 바뀐 정책이 보인다.
-    const second = nextReady();
-    release();
-    await second;
-    await expect(policy).toBeChecked();
-  } finally {
-    release();
-  }
+  // 다시 이어지면 ready가 전체를 다시 불러와, 사용자 입력 없이 바뀐 정책이 보인다.
+  const second = nextReady();
+  reconnecting.open();
+  await second.arrived(
+    pageLoad.timeout,
+    "the ready frame after reconnecting did not happen"
+  );
+  await expect(policy).toBeChecked();
 });

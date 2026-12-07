@@ -1,20 +1,15 @@
 // 셸 이동·포커스·탭·인라인 확인·건너뛰기 링크의 접근성 회귀(#151 F1·F2·F3·F7·F14·F16). 역할 기반 locator, 포커스, 페이지 제목,
 // ARIA 연결로 확인한다. 실제 스크린 리더 낭독은 이 검사 범위 밖이다.
-import {
-  expect,
-  test,
-  type Locator,
-  type Page,
-  type Route,
-} from "@playwright/test";
+import { expect, type Locator, type Page, type Route } from "@playwright/test";
 import {
   goalInput,
   inboxOrganizationLinks,
   messageAnswered,
   sentMessage,
 } from "./support/organization.ts";
-import { openWithLiveEvents } from "./support/live-events.ts";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
+import { test } from "./support/owner.ts";
+import { heldRoutes } from "./support/route-work.ts";
 
 const runs = { timeout: 20_000 };
 const widths = [
@@ -48,6 +43,7 @@ for (const size of widths) {
 
     test("moving between screens focuses the new heading and names the screen and organization in the title", async ({
       page,
+      owner,
     }) => {
       const first = await createOrganization(
         page,
@@ -114,30 +110,28 @@ for (const size of widths) {
       await expect(composer).toBeFocused();
 
       // 다른 조직으로 옮기면 그 조직 정보를 불러오는 동안에도 앞 조직 이름이 제목에 남지 않는다.
-      let release = () => {};
-      const held = new Promise<void>((resolve) => (release = resolve));
+      // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
+      const held = heldRoutes(owner, page, "the held organization load");
       await page.route(`**/api/organizations/${second.id}`, async (route) => {
-        await held;
+        await held.released();
         await route.continue();
       });
-      await withCleanup(async (defer) => {
-        defer(() => page.unrouteAll({ behavior: "wait" }));
-        defer(() => release());
-        if (mobile) {
-          await page.getByRole("button", { name: "탐색 열기" }).click();
-          await page
-            .getByRole("dialog", { name: "탐색" })
-            .getByRole("link", { name: new RegExp(`^${second.name} · `) })
-            .click();
-        } else {
-          await page
-            .getByRole("navigation", { name: "연구 조직" })
-            .getByRole("link", { name: new RegExp(`^${second.name} · `) })
-            .click();
-        }
-        await expect(page).toHaveURL(new RegExp(`/orgs/${second.id}$`));
-        await expect(page).toHaveTitle("대시보드 · BaboJUBot");
-      });
+      if (mobile) {
+        await page.getByRole("button", { name: "탐색 열기" }).click();
+        await page
+          .getByRole("dialog", { name: "탐색" })
+          .getByRole("link", { name: new RegExp(`^${second.name} · `) })
+          .click();
+      } else {
+        await page
+          .getByRole("navigation", { name: "연구 조직" })
+          .getByRole("link", { name: new RegExp(`^${second.name} · `) })
+          .click();
+      }
+      await expect(page).toHaveURL(new RegExp(`/orgs/${second.id}$`));
+      await expect(page).toHaveTitle("대시보드 · BaboJUBot");
+      // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
+      await held.end();
       await expect(h1).toHaveText(second.name);
       await expect(h1).toBeFocused();
       await expect(page).toHaveTitle(`대시보드 · ${second.name} · BaboJUBot`);
@@ -289,6 +283,7 @@ for (const size of widths) {
 
     test("cancelling the stop confirmation with Escape or the cancel button returns focus to the stop button without stopping", async ({
       page,
+      owner,
     }) => {
       const org = await createOrganization(page, `중단 확인 ${size.name} 조직`);
       await openWithLiveEvents(page, `/orgs/${org.id}/dashboard`);
@@ -319,25 +314,21 @@ for (const size of widths) {
       await expect(page.getByTestId("org-stage")).not.toHaveText("중단됨");
 
       // 중단 요청을 보내는 동안에는 Escape·취소로 닫히지 않는다. 요청이 실패하면 확인이 닫힌다.
-      let release = () => {};
-      const held = new Promise<void>((resolve) => (release = resolve));
+      // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
+      const held = heldRoutes(owner, page, "the held stop request");
       await page.route(`**/api/organizations/${org.id}/stop`, async (route) => {
-        await held;
+        await held.released();
         await route.abort();
       });
-      await withCleanup(async (defer) => {
-        defer(() => page.unrouteAll({ behavior: "wait" }));
-        defer(() => release());
-        await trigger.click();
-        await confirm
-          .getByRole("button", { name: "중단", exact: true })
-          .click();
-        await expect(
-          confirm.getByRole("button", { name: "취소" })
-        ).toBeDisabled();
-        await page.keyboard.press("Escape");
-        await expect(confirm).toBeVisible();
-      });
+      await trigger.click();
+      await confirm.getByRole("button", { name: "중단", exact: true }).click();
+      await expect(
+        confirm.getByRole("button", { name: "취소" })
+      ).toBeDisabled();
+      await page.keyboard.press("Escape");
+      await expect(confirm).toBeVisible();
+      // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
+      await held.end();
       await expect(confirm).toBeHidden();
       await expect(page.getByTestId("org-stage")).not.toHaveText("중단됨");
     });
@@ -472,6 +463,7 @@ test("the narrow Inbox drawer still traps focus and returns it to its trigger", 
 
 test("cancelling the final completion confirmation returns focus to its button without deciding, and it cannot be cancelled while sending", async ({
   page,
+  owner,
 }) => {
   test.setTimeout(120_000);
   const org = await createOrganization(page, "최종 완료 확인 조직");
@@ -543,29 +535,29 @@ test("cancelling the final completion confirmation returns focus to its button w
   // 보내는 동안에는 Escape로도 취소로도 닫히지 않고, 성공하면 최종 포커스는 트리거가 아니라 결정 기록이다.
   await page.setViewportSize({ width: 1280, height: 800 });
   await openWithLiveEvents(page, paths[1]!);
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => (release = resolve));
-  let reached!: () => void;
-  const sent = new Promise<void>((resolve) => (reached = resolve));
-  const hold = async (route: Route) => {
-    reached();
-    await released;
+  // 결정 POST는 이 시험의 소유자가 맡은 gate에서 붙잡는다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다). 처리기에 닿으면
+  // 소유자 신호가 난다.
+  const released = heldRoutes(owner, page, "the held decision");
+  const sent = owner.signal();
+  await page.route(/\/decision$/, async (route: Route) => {
+    sent.fire();
+    await released.released();
     await route.continue();
-  };
-  await page.route(/\/decision$/, hold);
-  await withCleanup(async (defer) => {
-    defer(() => page.unroute(/\/decision$/, hold));
-    defer(() => release());
-    await trigger.click();
-    await confirm.getByRole("button", { name: "최종 완료" }).click();
-    await sent;
-    await expect(confirm.getByRole("button", { name: "취소" })).toBeDisabled();
-    await page.keyboard.press("Escape");
-    await expect(confirm).toBeVisible();
-    release();
-    await expect(decision).toContainText("연구를 최종 완료했습니다");
-    await expect(decision).toBeFocused();
-    await expect(page).toHaveURL(paths[1]!);
   });
+  await trigger.click();
+  await confirm.getByRole("button", { name: "최종 완료" }).click();
+  await sent.arrived(
+    pageLoad.timeout,
+    "the final completion decision was not sent"
+  );
+  await expect(confirm.getByRole("button", { name: "취소" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(confirm).toBeVisible();
+  released.release();
+  await expect(decision).toContainText("연구를 최종 완료했습니다");
+  await expect(decision).toBeFocused();
+  await expect(page).toHaveURL(paths[1]!);
+  // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
+  await released.end();
   expect(decisions).toHaveLength(1);
 });

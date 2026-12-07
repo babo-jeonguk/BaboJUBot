@@ -1,14 +1,12 @@
-import {
-  expect,
-  test,
-  type Locator,
-  type Page,
-  type Route,
-} from "@playwright/test";
+import { expect, type Locator, type Page, type Route } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { createSettledOrganization } from "./support/organization.ts";
 import { routeWork } from "./support/route-work.ts";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import {
+  neverAborted,
+  type ResourceOwner,
+} from "@babojubot/process/test-cleanup";
+import { test } from "./support/owner.ts";
 
 // 승인 요청·결과 제출의 결정 영역(#144): 이 화면의 성공만 결정 기록으로 포커스를 옮기고, 다른 화면의 결정(Event)과
 // 이미 결정됐다는 거절(409), 다른 항목으로 옮긴 뒤의 늦은 응답은 지금 포커스를 그대로 둔다.
@@ -91,42 +89,52 @@ async function requestResult(page: Page, org: Org) {
 
 /**
  * 결정 POST를 가로챈다. `reply`는 서버까지 보내 저장하게 한 뒤 응답만 `release`까지 붙잡아, 그사이 서버의 Event가 응답보다
- * 먼저 화면에 닿게 한다. `sent`는 서버가 응답한 뒤 풀린다. `deliver`는 응답을 놓아주고 화면이 그 응답을 받을 때까지 기다린다.
- * 응답은 놓아주기 전에는 끝나지 않으므로 그 대기는 놓아줄 때 건다. 끝나면 `dispose`로 푼다.
+ * 먼저 화면에 닿게 한다. `sent()`는 서버가 응답해 붙잡을 때까지 상한(`leadWork`) 안에서 기다린다. `deliver`는 응답을 놓아주고
+ * 화면이 그 응답을 받을 때까지 기다린다. 응답은 놓아주기 전에는 끝나지 않으므로 그 대기는 놓아줄 때 건다.
+ * 붙잡기는 시험의 소유자 gate라 시험이 실패해도 정리의 첫 동기 단계가 놓아 준다. route 떼기는 소유자가 맡은 획득의 놓기다: 본문이
+ * 실패하면 정리가, 시험 중간에는 `dispose`가 그 놓기를 한 번 돌린다(gate를 열고 route를 뗀다).
  */
-async function holdDecisionReply(page: Page) {
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => (release = resolve));
-  let reached!: () => void;
-  const sent = new Promise<void>((resolve) => (reached = resolve));
+async function holdDecisionReply(owner: ResourceOwner, page: Page) {
+  const released = owner.gate();
+  const reached = owner.signal();
   const url = /\/decision$/;
   const handler = async (route: Route) => {
     const response = await route.fetch();
-    reached();
-    await released;
+    reached.fire();
+    await released.wait(neverAborted);
     await route.fulfill({ response });
   };
+  const routed = owner.acquire(
+    () => ({ url }),
+    async (_routed, deadline) => {
+      released.open();
+      await deadline.within(
+        page.unroute(url, handler),
+        "taking the held decision route off"
+      );
+    },
+    "the held decision route"
+  );
   await page.route(url, handler);
   return {
-    sent,
-    release,
+    sent: () =>
+      reached.arrived(leadWork.timeout, "the decision reply was not held"),
+    release: () => released.open(),
     deliver: async () => {
       const delivered = page.waitForEvent("requestfinished", {
         predicate: (request) => url.test(request.url()),
         timeout: 60_000,
       });
-      release();
+      released.open();
       await delivered;
     },
-    dispose: async () => {
-      release();
-      await page.unroute(url, handler);
-    },
+    dispose: () => owner.end(routed),
   };
 }
 
 test("an approval decided here focuses its record even when the Event lands before the reply, while another screen keeps its focus", async ({
   page,
+  owner,
   context,
 }) => {
   const org = await newOrganization(page, "결정 표시 승인 E2E 조직");
@@ -149,29 +157,29 @@ test("an approval decided here focuses its record even when the Event lands befo
   await openWithLiveEvents(page, path);
   const decision = page.getByRole("region", { name: "결정" });
   await expect(decision).toContainText(pausedNotice);
-  const held = await holdDecisionReply(page);
-  await withCleanup(async (defer) => {
-    defer(() => held.dispose());
-    await decision.getByRole("button", { name: "승인" }).click();
-    await held.sent;
-    await expect(decision).toContainText("승인됨");
-    await expect(decision).not.toBeFocused();
-    await expect(otherDecision).toContainText("승인됨");
-    await expect(kept).toBeFocused();
+  const held = await holdDecisionReply(owner, page);
+  await decision.getByRole("button", { name: "승인" }).click();
+  await held.sent();
+  await expect(decision).toContainText("승인됨");
+  await expect(decision).not.toBeFocused();
+  await expect(otherDecision).toContainText("승인됨");
+  await expect(kept).toBeFocused();
 
-    // 응답이 닿으면 이 화면의 성공이므로 결정 기록으로 포커스가 간다. 주소와 다른 화면의 포커스는 그대로다.
-    held.release();
-    await expect(decision).toBeFocused();
-    await expect(page).toHaveURL(path);
-    await expect(kept).toBeFocused();
-    await expect(otherDecision).not.toBeFocused();
-  });
+  // 응답이 닿으면 이 화면의 성공이므로 결정 기록으로 포커스가 간다. 주소와 다른 화면의 포커스는 그대로다.
+  held.release();
+  await expect(decision).toBeFocused();
+  await expect(page).toHaveURL(path);
+  await expect(kept).toBeFocused();
+  await expect(otherDecision).not.toBeFocused();
+  // 붙잡기는 여기서 끝낸다: 응답을 놓아 주고 route를 뗀 뒤에 다음 단계를 본다.
+  await held.dispose();
   // 일시정지 중의 초기 연구 승인 결정은 조직을 재개한다.
   expect(await stage(page, org)).toBe("researching");
 });
 
 test("a stopped organization refuses initial approval decisions but still takes worker requests, which leave a paused organization paused and whose late reply leaves the next item alone", async ({
   page,
+  owner,
 }) => {
   test.setTimeout(180_000);
   const closedNotice = "중단된 조직이라 결정할 수 없습니다.";
@@ -223,26 +231,25 @@ test("a stopped organization refuses initial approval decisions but still takes 
   ).toBeVisible();
 
   // 승인을 보내고 응답이 오기 전에 Inbox에서 다음 요청으로 옮겨 사유를 쓴다. 늦게 온 응답은 그 요청의 포커스·초안을 건드리지 않는다.
-  const held = await holdDecisionReply(page);
-  await withCleanup(async (defer) => {
-    defer(() => held.dispose());
-    await decision.getByRole("button", { name: "승인" }).click();
-    await held.sent;
-    await page.getByRole("button", { name: "Inbox 열기" }).click();
-    await page
-      .getByRole("complementary", { name: "Inbox" })
-      .locator(`a[href="/inbox/${org.id}/approval/${second!.id}"]`)
-      .click();
-    await expect(page).toHaveURL(`/inbox/${org.id}/approval/${second!.id}`);
-    const note = decision.getByLabel(/결정 사유/);
-    await expect(note).toHaveValue("");
-    await note.fill("다음 요청의 사유");
-    await expect(note).toBeFocused();
-    await held.deliver();
-    await expect(note).toBeFocused();
-    await expect(note).toHaveValue("다음 요청의 사유");
-    await expect(decision.getByRole("button", { name: "반려" })).toBeEnabled();
-  });
+  const held = await holdDecisionReply(owner, page);
+  await decision.getByRole("button", { name: "승인" }).click();
+  await held.sent();
+  await page.getByRole("button", { name: "Inbox 열기" }).click();
+  await page
+    .getByRole("complementary", { name: "Inbox" })
+    .locator(`a[href="/inbox/${org.id}/approval/${second!.id}"]`)
+    .click();
+  await expect(page).toHaveURL(`/inbox/${org.id}/approval/${second!.id}`);
+  const note = decision.getByLabel(/결정 사유/);
+  await expect(note).toHaveValue("");
+  await note.fill("다음 요청의 사유");
+  await expect(note).toBeFocused();
+  await held.deliver();
+  await expect(note).toBeFocused();
+  await expect(note).toHaveValue("다음 요청의 사유");
+  await expect(decision.getByRole("button", { name: "반려" })).toBeEnabled();
+  // 붙잡기는 여기서 끝낸다: 응답을 놓아 주고 route를 뗀 뒤에 다음 단계를 본다.
+  await held.dispose();
   // 일시정지 중의 작업자 추가 승인은 작업자를 더하지만 조직은 일시정지 그대로다.
   expect(
     (await get<{ status: string }>(page, org.api(`/approvals/${first!.id}`)))
@@ -264,6 +271,7 @@ test("a stopped organization refuses initial approval decisions but still takes 
 
 test("result decisions say what they do to a paused organization, focus the record only for this screen's success, and leave focus alone after another screen or a 409", async ({
   page,
+  owner,
   context,
 }) => {
   test.setTimeout(180_000);
@@ -290,20 +298,19 @@ test("result decisions say what they do to a paused organization, focus the reco
   const decision = page.getByRole("region", { name: "결정" });
   await expect(decision).toContainText(pausedNotice);
   await decision.getByLabel(/의견/).fill("한계도 적어 주세요");
-  const held = await holdDecisionReply(page);
-  await withCleanup(async (defer) => {
-    defer(() => held.dispose());
-    await decision.getByRole("button", { name: "수정 요청" }).click();
-    await held.sent;
-    await expect(decision).toContainText("수정 요청됨");
-    await expect(decision).not.toBeFocused();
-    await expect(otherDecision).toContainText("수정 요청됨");
-    await expect(kept).toBeFocused();
-    held.release();
-    await expect(decision).toBeFocused();
-    await expect(page).toHaveURL(path);
-    await expect(kept).toBeFocused();
-  });
+  const held = await holdDecisionReply(owner, page);
+  await decision.getByRole("button", { name: "수정 요청" }).click();
+  await held.sent();
+  await expect(decision).toContainText("수정 요청됨");
+  await expect(decision).not.toBeFocused();
+  await expect(otherDecision).toContainText("수정 요청됨");
+  await expect(kept).toBeFocused();
+  held.release();
+  await expect(decision).toBeFocused();
+  await expect(page).toHaveURL(path);
+  await expect(kept).toBeFocused();
+  // 붙잡기는 여기서 끝낸다: 응답을 놓아 주고 route를 뗀 뒤에 다음 단계를 본다.
+  await held.dispose();
   // 일시정지 중의 수정 요청은 조직을 재개한다(Lead가 다시 제출하면 결과 검토로 넘어간다).
   await expect.poll(() => stage(page, org)).not.toBe("paused");
 
@@ -341,23 +348,22 @@ test("result decisions say what they do to a paused organization, focus the reco
 
   // 오래된 화면의 수정 요청은 409로 거절되고, 먼저 온 최종 완료를 결정 기록으로 보인다. 응답을 기다리는 사이 머리의
   // 링크로 옮긴 포커스는 409 뒤에도 그 링크에 남는다.
-  const staleHeld = await holdDecisionReply(stale);
-  await withCleanup(async (defer) => {
-    defer(() => staleHeld.dispose());
-    await staleDecision.getByLabel(/의견/).fill("늦게 보낸 수정 요청");
-    await staleDecision.getByRole("button", { name: "수정 요청" }).click();
-    await staleHeld.sent;
-    const staleKept = stale.getByRole("link", {
-      name: /원래 화면에서 자세히 보기/,
-    });
-    await staleKept.focus();
-    await expect(staleKept).toBeFocused();
-    await staleHeld.deliver();
-    await expect(staleDecision).toContainText("연구를 최종 완료했습니다");
-    await expect(staleDecision.getByRole("button")).toHaveCount(0);
-    await expect(staleDecision).not.toContainText("늦게 보낸 수정 요청");
-    await expect(staleKept).toBeFocused();
+  const staleHeld = await holdDecisionReply(owner, stale);
+  await staleDecision.getByLabel(/의견/).fill("늦게 보낸 수정 요청");
+  await staleDecision.getByRole("button", { name: "수정 요청" }).click();
+  await staleHeld.sent();
+  const staleKept = stale.getByRole("link", {
+    name: /원래 화면에서 자세히 보기/,
   });
+  await staleKept.focus();
+  await expect(staleKept).toBeFocused();
+  await staleHeld.deliver();
+  await expect(staleDecision).toContainText("연구를 최종 완료했습니다");
+  await expect(staleDecision.getByRole("button")).toHaveCount(0);
+  await expect(staleDecision).not.toContainText("늦게 보낸 수정 요청");
+  await expect(staleKept).toBeFocused();
+  // 붙잡기는 여기서 끝낸다: 응답을 놓아 주고 route를 뗀 뒤에 다음 단계를 본다.
+  await staleHeld.dispose();
   expect(await stage(page, org)).toBe("completed");
 });
 
@@ -504,6 +510,7 @@ test("a result submitted to an organization that is then stopped cannot be decid
 
 test("a completed organization locks the decisions that change its stage, like the server, without a notice", async ({
   page,
+  owner,
 }) => {
   test.setTimeout(240_000);
   // 결정 대기 중에 조직이 최종 완료된 화면: 서버(core `planDecisionStage`)는 끝난 조직의 단계를 바꾸는 결정을 거절하므로 화면도
@@ -512,7 +519,12 @@ test("a completed organization locks the decisions that change its stage, like t
   // 요청(`page.request`)은 가로채지 않으므로 조직은 실제로 진행한다.
   const org = await newOrganization(page, "결정 표시 완료 E2E 조직");
   const [initial] = await pendingApprovals(page, org, "initial_research");
-  const routes = routeWork(page);
+  const routes = routeWork(
+    owner,
+    page,
+    "the completed organization",
+    leadWork.timeout
+  );
   await page.route(
     new RegExp(`/api/organizations/${org.id}$`),
     routes.handler(async (route) => {
@@ -524,40 +536,37 @@ test("a completed organization locks the decisions that change its stage, like t
       });
     })
   );
-  await withCleanup(async (defer) => {
-    defer(() => routes.end(leadWork.timeout, "the completed organization"));
-    const lockedWithoutNotice = async (
-      paths: string[],
-      note: RegExp,
-      buttons: string[]
-    ) => {
-      for (const path of paths) {
-        await page.goto(path);
-        const decision = page.getByRole("region", { name: "결정" });
-        await decision.getByLabel(note).fill("적어도 막힌다");
-        for (const name of buttons)
-          await expect(decision.getByRole("button", { name })).toBeDisabled();
-        // 안내 칸 자체가 없다. 중단이면 같은 칸에 이유가 보인다(위 중단 조직 시험).
-        await expect(noticeOf(decision)).toHaveCount(0);
-      }
-    };
-    await lockedWithoutNotice(
-      [
-        `/orgs/${org.id}/approvals/${initial!.id}`,
-        `/inbox/${org.id}/approval/${initial!.id}`,
-      ],
-      /결정 사유/,
-      ["승인", "수정 요청", "반려"]
-    );
-    await approveInitial(page, org);
-    const submission = await requestResult(page, org);
-    await lockedWithoutNotice(
-      [
-        `/orgs/${org.id}/results/${submission}`,
-        `/inbox/${org.id}/result_submission/${submission}`,
-      ],
-      /의견/,
-      ["수정 요청", "최종 완료"]
-    );
-  });
+  const lockedWithoutNotice = async (
+    paths: string[],
+    note: RegExp,
+    buttons: string[]
+  ) => {
+    for (const path of paths) {
+      await page.goto(path);
+      const decision = page.getByRole("region", { name: "결정" });
+      await decision.getByLabel(note).fill("적어도 막힌다");
+      for (const name of buttons)
+        await expect(decision.getByRole("button", { name })).toBeDisabled();
+      // 안내 칸 자체가 없다. 중단이면 같은 칸에 이유가 보인다(위 중단 조직 시험).
+      await expect(noticeOf(decision)).toHaveCount(0);
+    }
+  };
+  await lockedWithoutNotice(
+    [
+      `/orgs/${org.id}/approvals/${initial!.id}`,
+      `/inbox/${org.id}/approval/${initial!.id}`,
+    ],
+    /결정 사유/,
+    ["승인", "수정 요청", "반려"]
+  );
+  await approveInitial(page, org);
+  const submission = await requestResult(page, org);
+  await lockedWithoutNotice(
+    [
+      `/orgs/${org.id}/results/${submission}`,
+      `/inbox/${org.id}/result_submission/${submission}`,
+    ],
+    /의견/,
+    ["수정 요청", "최종 완료"]
+  );
 });
