@@ -506,9 +506,13 @@ describe("one app-server connection per call (#145)", () => {
       .flat()
       .flatMap((step) => (step.holdUntil ? [step.holdUntil] : []));
     folders.own(async (deadline) => {
-      // 풀기 하나가 실패해도 나머지를 풀고 프로그램 확인으로 넘어간다. 그 실패는 마지막에 함께 알린다.
+      // 풀기 하나가 실패해도 나머지를 풀고 프로그램 확인으로 넘어간다. 그 실패는 마지막에 함께 알린다. 풀기마다 이 단계의 기한 안의
+      // 단계로 기다려, 그 뒤 기한이 지나도 이미 난 풀기 실패가 기한 실패와 함께 드러난다(#270 기록 7333373901).
       const unreleased = await attemptEach(
-        held.map((name) => () => release(name))
+        held.map(
+          (name) => () =>
+            deadline.within(release(name), `held answer ${name} to be let go`)
+        )
       );
       const mine = programs();
       // 한 차례의 대기들은 끝 하나(`limit`: 기한의 몫이나 기한 그 자체)를 나눠 쓰고, 그 끝은 정리 단계의 기한을 넘지 않는다.
