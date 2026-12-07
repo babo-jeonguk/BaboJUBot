@@ -13,8 +13,8 @@ import path from "node:path";
 
 import { pinnedReaderFile } from "../src/workspace.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
-import { withCleanup } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { withOwner } from "@babojubot/process/test-cleanup";
+import type { testFolders } from "@babojubot/process/testing";
 import { ownedStep, workspaceFolderMs } from "./support.ts";
 
 /**
@@ -147,15 +147,9 @@ export function junctionSeen(
 let gaps: Promise<FeatureGaps> | undefined;
 export const featureGaps = () =>
   (gaps ??= (async () => {
-    // 탐지는 모듈을 읽는 때(수집 시점) 한 번 돈다. 시험마다 도는 소유자와 수명이 맞지 않아 탐지가 자기 소유자를 갖고, 몸이 끝나면(성공이든
-    // 실패든) 그 정리를 직접 부른다(`withCleanup`: 몸의 실패와 정리의 실패를 함께 알린다). 러너 hook은 시험 밖에서 부를 수 없어, 정리를
-    // 받기만 하는 hook을 넘긴다(러너 hook이 아니라 다시 열지도 않는다).
-    let cleanup!: () => Promise<void>;
-    const probeFolders = testFolders((run) => {
-      cleanup = run;
-    }, folderOwner);
-    return withCleanup(async (defer) => {
-      defer(() => cleanup());
+    // 탐지는 모듈을 읽는 때(수집 시점) 한 번 돈다. 시험마다 도는 소유자와 수명이 맞지 않아 탐지가 자기 소유자를 갖고(`withOwner`, 시험
+    // 파일과 같은 설정 `folderOwner`), 몸이 끝나면(성공이든 실패든) 그 정리를 기다린다: 몸의 실패와 정리의 실패를 함께 알린다.
+    return withOwner(async (probeFolders) => {
       // 이 탐지가 정션을 만들었는데 운영체제가 보지 못한다고 쟀는가(`junctionSeen`의 INVISIBLE). 탐지 폴더의 지우기 목록이 읽는다.
       let junctionInvisible = false;
       // 탐지 폴더는 소유자가 얻고, 쓰는 것이 모두 끝난 것을 확인한 뒤 폴더 단계에서 지운다(앞 단계의 실패가 있으면 남긴다). 하나만
@@ -211,7 +205,7 @@ export const featureGaps = () =>
         hardLink: hardLinkGap,
         junction: junctionGap,
       };
-    });
+    }, folderOwner);
   })());
 
 export const windows = process.platform === "win32";
