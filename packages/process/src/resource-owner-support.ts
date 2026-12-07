@@ -721,6 +721,36 @@ export type ResourceOwnerOptions = NonNullable<
 export type ResourceOwner = ReturnType<typeof resourceOwner>["owner"];
 
 /**
+ * 러너 hook이 없는 곳(node:test, Playwright fixture·전역 준비, 개발 도구)의 소유자 어댑터. 소유자를 하나 열어 `body`에 주고, `body`가
+ * 끝나면(성공이든 실패든) 그 정리를 기다린다. 러너 시한은 두지 않는다: 정리의 끝은 단계마다의 상한의 합이 정한다(`resourceOwner`).
+ * `body`만 실패하면 그 실패를, 정리만 실패하면 정리 실패를 알린다. 둘 다 실패하면 원래 실패를 첫 자리에, 정리 실패를 그 뒤에 둔
+ * `AggregateError`로 함께 알린다(원인은 원래 실패).
+ */
+export async function withOwner<T>(
+  body: (owner: ResourceOwner) => Promise<T> | T,
+  options?: ResourceOwnerOptions
+): Promise<T> {
+  const { owner, close } = resourceOwner(within, options);
+  let outcome: { failed: false; value: T } | { failed: true; error: unknown };
+  try {
+    outcome = { failed: false, value: await body(owner) };
+  } catch (error) {
+    outcome = { failed: true, error };
+  }
+  const [cleanup] = await Promise.allSettled([close()]);
+  if (!outcome.failed) {
+    if (cleanup.status === "rejected") throw cleanup.reason;
+    return outcome.value;
+  }
+  if (cleanup.status === "fulfilled") throw outcome.error;
+  throw combinedFailure(
+    [outcome.error, cleanup.reason],
+    "시험이 실패했고 정리도 실패했다",
+    { cause: outcome.error }
+  );
+}
+
+/**
  * 시험이 시작한 실제 일 하나(서버 요청·처리, 본문의 파일 작업, 연결·질의, 정리 도움의 멈추기 등)를 소유자가 스스로 끝나는 획득으로
  * 얻고, 그 자리에서 같은 값(`ms`)의 소유자 상한으로 기다린다. `ms`는 그 획득의 끝 확인 시한(`startMs`)이자 본문의 상한이다. 넘기면
  * `<what> did not end`로 실패하고, 그 뒤의 일의 실패는 소유자의 정리가 원인과 함께 알리며, 정리는 그 끝을 확인한 뒤에만 폴더를 지운다.

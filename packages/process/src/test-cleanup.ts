@@ -31,6 +31,7 @@ import {
 // 시험 자원 소유자의 러너 중립 입구(node:test·Playwright·개발 도구). vitest 시험은 `/testing`의 `testFolders`로 같은 소유자를 연다.
 export {
   ownedStep,
+  withOwner,
   type ResourceOwner,
   type ResourceOwnerOptions,
 } from "./resource-owner-support.ts";
