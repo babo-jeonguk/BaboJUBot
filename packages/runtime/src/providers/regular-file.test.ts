@@ -6,7 +6,7 @@ import { fileLinks } from "@babojubot/process/test-support";
 import path from "node:path";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { ownedStep, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readRegularFile } from "./regular-file.ts";
 import { runnerMs } from "./test-support.ts";
@@ -211,17 +211,12 @@ describe("reading a file only if it is a regular file", () => {
           if (!hasErrorCode("ENXIO")(error)) throw error;
         }
       });
-      const reading = folders.acquire(
-        () => readRegularFile(fifo),
-        "ends by itself",
-        "the regular file read",
-        { startMs: fileReadMs }
-      );
       expect(
-        await folders.within(
-          reading,
-          fileReadMs,
-          "the regular file read did not end"
+        await ownedStep(
+          folders,
+          "the regular file read",
+          () => readRegularFile(fifo),
+          fileReadMs
         )
       ).toBeUndefined();
     },

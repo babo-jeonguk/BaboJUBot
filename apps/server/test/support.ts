@@ -563,15 +563,11 @@ export function confirmPortRefuses(
   url: string,
   what: string
 ): Promise<void> {
-  return owner.within(
-    owner.acquire(
-      () => refusedConnection(url, what),
-      "ends by itself",
-      `the refused connection to ${what}`,
-      { startMs: eventuallyMs }
-    ),
-    eventuallyMs,
-    `the connection to ${what} did not end`
+  return ownedStep(
+    owner,
+    `the refused connection to ${what}`,
+    () => refusedConnection(url, what),
+    eventuallyMs
   );
 }
 

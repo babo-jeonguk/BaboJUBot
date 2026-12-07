@@ -16,7 +16,7 @@ import {
   within,
 } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
 import { runnerMs, waitMs } from "./test-support.ts";
 
@@ -449,7 +449,10 @@ describe("runProbe", () => {
       // probe는 그 일 자체를 정리에 등록한 뒤 띄운다(닫힌 정리면 띄우지 않고 던진다). 시험이 먼저 실패하면 정리의 첫 단계가 취소하고
       // 그 끝을 확인한다.
       folders.atClose(() => cancel.abort());
-      const running = folders.acquire(
+      // 실제 시간 상한(소유자의 기다림은 가짜 시계와 무관하다). 출력 닫힘을 시간으로 기다리는 회귀는 끝나지 않고 이 상한에서 실패한다.
+      const result = await ownedStep(
+        folders,
+        "the probe with the clock still (it may wait for the held output by time)",
         () =>
           probe(
             `const holder = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(holder)}], { stdio: ["ignore", "inherit", "inherit", "pipe"] }); holder.stdio[3].once("data", () => { holder.stdio[3].destroy(); holder.unref(); console.log("done"); });`,
@@ -457,15 +460,7 @@ describe("runProbe", () => {
             5_000,
             cancel.signal
           ),
-        "ends by itself",
-        "the probe",
-        { startMs: probeEndMs }
-      );
-      // 실제 시간 상한(소유자의 기다림은 가짜 시계와 무관하다). 출력 닫힘을 시간으로 기다리는 회귀는 끝나지 않고 이 상한에서 실패한다.
-      const result = await folders.within(
-        running,
-        probeEndMs,
-        "the probe did not end with the clock still; it may wait for the held output by time"
+        probeEndMs
       );
       vi.useRealTimers();
       expect(result.stdout).toBe("done\n");

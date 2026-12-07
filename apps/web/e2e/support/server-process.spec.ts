@@ -6,6 +6,7 @@ import {
   folderMakeMs,
   folderRemoveMs,
   killUnlessGone,
+  ownedStep,
   withOwner,
   type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
@@ -47,38 +48,25 @@ test.describe.configure({ timeout: scopeTestMs });
 
 /**
  * 시험이 여는 서버 범위(`withOwner`, 폴더 지우기 기한 `folderRemoveMs`). 그 실행은 시험의 소유자(시한 없는 fixture)가 스스로 끝나는
- * 일로 얻는다: 본문이 시한을 넘겨도 fixture의 정리가 그 끝을 `ms` 안에서 확인하고 실패를 알린다.
+ * 일로 얻는다: 본문이 시한을 넘겨도 fixture의 정리가 그 끝을 `ms` 안에서 확인하고 실패를 알린다. 이행을 기대하는 범위는 공용
+ * `ownedStep`으로 받는다.
  */
-const serverScope = <T>(
-  owner: ResourceOwner,
-  body: (server: ResourceOwner) => Promise<T>,
-  ms: number
-) =>
-  owner.acquire(
-    () => withOwner(body, { removeTimeoutMs: folderRemoveMs }),
-    "ends by itself",
-    "the server scope",
-    { startMs: ms }
-  );
-/** 이행을 기대한 서버 범위의 값. */
-const scopeValue = <T>(
-  owner: ResourceOwner,
-  body: (server: ResourceOwner) => Promise<T>,
-  ms = serverScopeMs
-) =>
-  owner.within(
-    serverScope(owner, body, ms),
-    ms,
-    "the server scope did not end"
-  );
-/** 거절을 기대한 서버 범위의 실패. 소유자가 받은 거절이라 정리가 다시 알리지 않는다. */
+const serverScope =
+  <T>(body: (server: ResourceOwner) => Promise<T>) =>
+  () =>
+    withOwner(body, { removeTimeoutMs: folderRemoveMs });
+/**
+ * 거절을 기대한 서버 범위의 실패(공용 입구가 없어 획득을 소유자의 `rejection`으로 받는다). 받은 거절이라 정리가 다시 알리지 않는다.
+ */
 const scopeFailure = <T>(
   owner: ResourceOwner,
   body: (server: ResourceOwner) => Promise<T>,
   ms = serverScopeMs
 ) =>
   owner.rejection(
-    serverScope(owner, body, ms),
+    owner.acquire(serverScope(body), "ends by itself", "the server scope", {
+      startMs: ms,
+    }),
     ms,
     "the server scope did not fail"
   );
@@ -176,18 +164,26 @@ test("a server that stopped answering is killed with its Postgres within the dea
   owner,
 }) => {
   const fake = await misbehaving(owner, "hang");
-  const ended = await scopeValue(owner, async (server) => {
-    const started = await fake.start(server, true);
-    expect(alive(started.postgresPid)).toBe(true);
-    // 서버가 읽지 않는 채널을 채워, 멈춤 메시지를 보내는 일 자체가 끝나지 않게 한다.
-    started.child.send({ type: "filler", data: "x".repeat(16 * 1024 * 1024) });
-    await expect(server.end(started.child)).rejects.toThrow(
-      /끝나지 않아 강제로 끝냈다/
-    );
-    expect(alive(started.pid)).toBe(false);
-    expect(alive(started.postgresPid)).toBe(false);
-    return started;
-  });
+  const ended = await ownedStep(
+    owner,
+    "the server scope",
+    serverScope(async (server) => {
+      const started = await fake.start(server, true);
+      expect(alive(started.postgresPid)).toBe(true);
+      // 서버가 읽지 않는 채널을 채워, 멈춤 메시지를 보내는 일 자체가 끝나지 않게 한다.
+      started.child.send({
+        type: "filler",
+        data: "x".repeat(16 * 1024 * 1024),
+      });
+      await expect(server.end(started.child)).rejects.toThrow(
+        /끝나지 않아 강제로 끝냈다/
+      );
+      expect(alive(started.pid)).toBe(false);
+      expect(alive(started.postgresPid)).toBe(false);
+      return started;
+    }),
+    serverScopeMs
+  );
   // 남은 것이 모두 끝난 것을 확인했으므로 범위의 정리가 폴더를 지웠다.
   expect(existsSync(ended.folder)).toBe(false);
 });
@@ -197,9 +193,10 @@ test("a server that closed its channel is reported and killed with its Postgres"
 }) => {
   test.setTimeout(scopeTestMs + disconnectMs);
   const fake = await misbehaving(owner, "disconnect");
-  const ended = await scopeValue(
+  const ended = await ownedStep(
     owner,
-    async (server) => {
+    "the server scope",
+    serverScope(async (server) => {
       const started = await fake.start(server, true);
       if (started.child.connected)
         await within(
@@ -213,7 +210,7 @@ test("a server that closed its channel is reported and killed with its Postgres"
       expect(alive(started.pid)).toBe(false);
       expect(alive(started.postgresPid)).toBe(false);
       return started;
-    },
+    }),
     serverScopeMs + disconnectMs
   );
   expect(existsSync(ended.folder)).toBe(false);

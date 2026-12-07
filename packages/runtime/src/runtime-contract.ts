@@ -763,19 +763,14 @@ export function describeRuntimeContract(
           expect(lateProblems(owner)).toEqual([]);
         }, "the check for activities after the readiness check returned");
         resources.atClose(() => controller.abort());
-        const checking = resources.acquire(
+        const result = await ownedStep(
+          resources,
+          "a readiness check",
           () =>
             runAs(owner, () =>
               adapter.checkReadiness(controller.signal)
             ).finally(() => owner.markReturned()),
-          "ends by itself",
-          "a readiness check",
-          { startMs: readinessWithinMs }
-        );
-        const result = await resources.within(
-          checking,
-          readinessWithinMs,
-          "did not check readiness"
+          readinessWithinMs
         );
         expect(settleProblems(owner)).toEqual([]);
         expect(

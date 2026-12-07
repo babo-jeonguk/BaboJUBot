@@ -10,7 +10,7 @@ import {
   insideFolder,
   realPlace,
 } from "@babojubot/process/test-support";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
 import { claudeSessionCost, claudeSessionFacts } from "./claude-transcript.ts";
 import { runnerMs } from "./test-support.ts";
 
@@ -214,18 +214,13 @@ describe.each(readers)(
             if (!hasErrorCode("ENXIO")(error)) throw error;
           }
         });
-        const reading = folders.acquire(
-          // 두 읽기 함수의 결과 형이 달라 시작의 결과를 하나의 Promise로 적는다(획득은 Promise를 돌려주는 시작만 받는다).
-          (): Promise<unknown> => readTranscript(home, session),
-          "ends by itself",
-          "the transcript read",
-          { startMs: fileReadMs }
-        );
         expect(
-          await folders.within(
-            reading,
-            fileReadMs,
-            "the transcript read did not end"
+          await ownedStep(
+            folders,
+            "the transcript read",
+            // 두 읽기 함수의 결과 형이 달라 시작의 결과를 하나의 Promise로 적는다(획득은 Promise를 돌려주는 시작만 받는다).
+            (): Promise<unknown> => readTranscript(home, session),
+            fileReadMs
           )
         ).toBeUndefined();
         // 기록 자리의 특수 파일은 기록이 없는 것이 아니라 확인하지 못한 것이다. 건너뛰되 그 까닭을 남긴다(#286 PR 1 parent 점검).
