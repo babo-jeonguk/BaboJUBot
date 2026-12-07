@@ -16,7 +16,7 @@ export const checkStartMs = 300_000;
 export const checkCloseMs = 60_000;
 
 /**
- * `prefix`로 임시 폴더를 만들고 `openDatabase()`로 DB를, `startServer({ database, workspace })`로 서버를 연 뒤 `check`를 돌린다.
+ * `openDatabase()`로 DB를 열고, `prefix`로 임시 폴더를 만들고, `startServer({ database, workspace })`로 서버를 연 뒤 `check`를 돌린다.
  * 자원은 소유자가 얻으므로 DB 열기나 서버 시작이 실패해도 그때까지 얻은 것을 거둔다. 폴더는 서버의 제품 폴더다: 서버와 DB의 닫기를 모두
  * 확인한 뒤에만 지우고, 하나라도 실패하면 남긴 채 그 실패를 알린다. `check`의 결과를 돌려준다. 정리가 시한으로 기다림을 끝낸 뒤에 난
  * 실패는 오류 출력에 한 줄로 알리고 종료 코드를 1로 둔다.
@@ -24,11 +24,6 @@ export const checkCloseMs = 60_000;
 export function withCheckServer({ prefix, openDatabase, startServer }, check) {
   return withOwner(
     async (owner) => {
-      const workspace = await owner.within(
-        owner.make(prefix),
-        folderMakeMs,
-        "the check folder was not made"
-      );
       const database = await owner.within(
         owner.acquire(
           openDatabase,
@@ -40,6 +35,13 @@ export function withCheckServer({ prefix, openDatabase, startServer }, check) {
         ),
         checkStartMs,
         "the check database did not open"
+      );
+      // 폴더는 서버만 받는다. DB가 열린 뒤에 만들어, DB가 열리지 않은 실패가 받은 적 없는 폴더를 남기지 않게 한다(소유자는 끝을 확인하지
+      // 못한 획득이 있으면 폴더를 모두 남긴다).
+      const workspace = await owner.within(
+        owner.make(prefix),
+        folderMakeMs,
+        "the check folder was not made"
       );
       const server = await owner.within(
         owner.acquire(

@@ -18,6 +18,7 @@ import {
 import {
   commandFailure,
   probeEnvironment,
+  within,
 } from "@babojubot/process/test-support";
 
 const workflow = parse(
@@ -57,7 +58,7 @@ test("downloads to a file with curl's transient-only retries", () => {
   assert.match(install.run, /tar -xzf "\$archive"/);
 });
 
-/** 시험마다 curl에 주는 시한. 넘기면 curl을 끝내 종료 코드 없이(null) 돌려준다. */
+/** 시험마다 curl에 주는 시한. 넘기면 시험이 그 까닭으로 실패하고, 소유자의 정리가 curl을 끄고 그 끝을 확인한다. */
 const curlLimitMs = 20_000;
 
 /** listen한 서버의 port. */
@@ -104,8 +105,9 @@ const downloadFolder = (owner) =>
   );
 
 /**
- * curl을 소유자가 띄워 끝(close)까지 돌리고 종료 코드와 오류 출력을 돌려준다. 시한(`curlLimitMs`)을 넘기면 curl을 끝내 종료 코드 없이
- * (null) 돌려준다. 시험이 먼저 실패해도 정리가 curl을 끄고 그 끝을 확인한다.
+ * curl을 소유자가 띄워 끝(close)까지 돌리고 종료 코드와 오류 출력을 돌려준다. 시한(`curlLimitMs`) 안에 끝나지 않으면 그 까닭으로
+ * 실패한다: 꺼진 curl의 종료 코드 없음(null)을 결과로 돌려주면 "0이 아니다" 단언이 시한 초과를 curl의 실패로 읽어 통과한다. 시한을
+ * 넘겼든 시험이 먼저 실패했든 정리가 curl을 끄고 그 끝을 확인한다.
  */
 async function runCurl(owner, args) {
   const child = owner.ownChild(() =>
@@ -113,9 +115,10 @@ async function runCurl(owner, args) {
   );
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
-  const deadline = setTimeout(() => child.kill(), curlLimitMs);
-  const [status] = await once(child, "close").finally(() =>
-    clearTimeout(deadline)
+  const [status] = await within(
+    once(child, "close"),
+    curlLimitMs,
+    `curl did not finish within ${curlLimitMs} ms`
   );
   return { status, stderr };
 }
@@ -200,7 +203,7 @@ test(
         response.writeHead(429, { "retry-after": "600" });
         response.end("slow down");
       });
-      // 600초를 기다렸다면 download의 시한(20초)에 curl이 꺼져 종료 코드가 없다(null). 22는 curl이 스스로 끝냈다는 뜻이다.
+      // 600초를 기다렸다면 curl의 시한(`curlLimitMs`)을 넘겨 시험이 실패한다. 22는 curl이 스스로 끝냈다는 뜻이다.
       const result = await download(
         `http://127.0.0.1:${portOf(server)}/opencode.tar.gz`,
         owner
@@ -227,7 +230,7 @@ test(
       });
       assert.ok(flags, install.run);
       const dir = await downloadFolder(owner);
-      // 멈춤으로 끊지 못하면 시도마다 상한까지 기다리므로 시험 시한을 둔다. 넘기면 종료 코드 없이(null) 실패한다.
+      // 멈춤으로 끊지 못하면 시도마다 상한까지 기다리므로 curl의 시한(`curlLimitMs`)을 넘겨 실패한다.
       const { status, stderr } = await runCurl(owner, [
         ...flags,
         "--speed-time",

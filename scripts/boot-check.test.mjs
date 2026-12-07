@@ -41,19 +41,24 @@ const oldDefaultPort = 38417;
 const overrunMs = runTimeoutMs + stopGraceMs + 30_000;
 // 감독한 실행 하나(`supervise`, 기본 시한)의 러너 몫: 넘침 판정, 강제 종료 여유, 그 뒤의 출력 닫힘·치우기.
 const testTimeoutMs = overrunMs + stopGraceMs + 60_000;
-// 소유자가 정리 단계마다 두는 기한(놓기 하나, 폴더 지우기 묶음 하나). node:test에서 정리는 본문 안에서 돌아 러너 시한에 들어가므로,
-// 시험의 러너 시한이 그 합을 담도록 소유자에 이름으로 준다(소유자의 기본값과 같은 값).
+// 소유자가 정리 단계마다 두는 기한(놓기 하나마다, 폴더 하나의 지우기마다. 소유자는 이것들을 차례로 한다). node:test에서 정리는
+// 본문 안에서 돌아 러너 시한에 들어가므로, 시험의 러너 시한이 그 합을 담도록 소유자에 이름으로 준다(소유자의 기본값과 같은 값).
 const ownerStepMs = 10_000;
 // 옛 기본 port를 쥐는 시험의 러너 시한: listener 듣기 + 감독한 실행 + 정리(listener 닫기) + 여유.
 const portTestMs =
   listenerListenMs + testTimeoutMs + ownerStepMs + outerMarginMs;
-// 남긴 프로세스로 폴더를 남기는 감독자 시험의 러너 시한: lifeline 서버 듣기 + 번호 폴더 만들기 + 감독한 실행 + 정리(남긴 프로세스 끝,
-// lifeline 서버 닫기, 폴더 지우기 묶음) + 여유.
+// 멈춘 실행을 끝내는 감독자 시험의 러너 시한: 짧은 감독 시한(넘침 1초, 유예 0.5초)으로 돈 실행과 치우기의 몫 + 정리(무관한 프로세스 끝).
+const stuckRunTestMs = 60_000 + ownerStepMs;
+// 남긴 프로세스로 폴더를 남기는 감독자 시험의 러너 시한: lifeline 서버 듣기 + 번호 폴더 만들기 + 감독한 실행 + 정리 + 여유. 정리는
+// 놓기 둘(남긴 프로세스 끝, lifeline 서버 닫기)과 폴더 지우기 둘(번호 폴더, 감독 대상 폴더)을 차례로 하고 하나마다 단계 기한을 쓴다.
 const keptFolderTestMs =
   listenerListenMs +
   folderMakeMs +
   testTimeoutMs +
-  3 * ownerStepMs +
+  ownerStepMs + // 남긴 프로세스 끝
+  ownerStepMs + // lifeline 서버 닫기
+  ownerStepMs + // 번호 폴더 지우기
+  ownerStepMs + // 감독 대상 폴더 지우기
   outerMarginMs;
 
 test(
@@ -124,45 +129,46 @@ test(
 test(
   "the supervisor kills a stuck run, stops a Postgres outside its group, and removes the folder",
   {
-    timeout: 60_000,
+    timeout: stuckRunTestMs,
     // 그룹을 벗어난 자식을 pid 파일과 명령줄로 찾아 끝내는 POSIX 경로의 시험이다. Windows 감독자는 그런 Postgres를 끄지 않고
     // 남은 것으로 드러낸다(명령줄로 우리 것인지 확인할 수 없다).
     skip:
       process.platform === "win32" &&
       "POSIX process groups only; on Windows the supervisor reports a Postgres outside the tree instead of stopping it",
   },
-  async () => {
-    // 폴더 안의 오래된 pid 파일이 가리키는, 이 폴더와 무관한 프로세스(pid 재사용). 감독자는 이것을 끝내면 안 된다.
-    const unrelated = spawn(
-      process.execPath,
-      ["-e", "setInterval(() => {}, 1000)"],
-      { stdio: "ignore" }
-    );
-    try {
-      const unrelatedPid = unrelated.pid;
-      assert.ok(
-        unrelatedPid !== undefined,
-        "the unrelated process did not start"
-      );
-      const result = await supervise(
-        ["scripts/test-fixtures/stuck-run.mjs"],
-        { ...process.env, UNRELATED_PID: String(unrelatedPid) },
-        { overrunMs: 1_000, graceMs: 500 }
-      );
-      const output = describe(result);
-      const [firstLine] = result.stdout.trim().split("\n");
-      assert.ok(firstLine, output);
-      const started = JSON.parse(firstLine);
-      assert.equal(result.overrun, true, output);
-      assert.equal(isAlive(started.inGroup), false, output);
-      assert.equal(isAlive(started.escaped), false, output);
-      assert.equal(isAlive(unrelatedPid), true, output);
-      assert.notDeepEqual(result.leftBehind, noLeftovers, output);
-      assert.deepEqual(result.leftAfterCleanup, noLeftovers, output);
-    } finally {
-      unrelated.kill("SIGKILL");
-    }
-  }
+  () =>
+    withOwner(
+      async (owner) => {
+        // 폴더 안의 오래된 pid 파일이 가리키는, 이 폴더와 무관한 프로세스(pid 재사용). 감독자는 이것을 끝내면 안 된다. 띄운 직후부터
+        // 소유자가 맡아, 단언이 어디서 실패해도 정리가 끄고 그 끝을 확인한다.
+        const unrelated = owner.ownChild(() =>
+          spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+            stdio: "ignore",
+          })
+        );
+        const unrelatedPid = unrelated.pid;
+        assert.ok(
+          unrelatedPid !== undefined,
+          "the unrelated process did not start"
+        );
+        const result = await supervise(
+          ["scripts/test-fixtures/stuck-run.mjs"],
+          { ...process.env, UNRELATED_PID: String(unrelatedPid) },
+          { overrunMs: 1_000, graceMs: 500 }
+        );
+        const output = describe(result);
+        const [firstLine] = result.stdout.trim().split("\n");
+        assert.ok(firstLine, output);
+        const started = JSON.parse(firstLine);
+        assert.equal(result.overrun, true, output);
+        assert.equal(isAlive(started.inGroup), false, output);
+        assert.equal(isAlive(started.escaped), false, output);
+        assert.equal(isAlive(unrelatedPid), true, output);
+        assert.notDeepEqual(result.leftBehind, noLeftovers, output);
+        assert.deepEqual(result.leftAfterCleanup, noLeftovers, output);
+      },
+      { stopTimeoutMs: ownerStepMs }
+    )
 );
 
 // 치우기의 한 단계가 실패해도 나머지 단계(폴더 삭제)는 계속하고, 실패를 알린다. 읽을 수 없는 pid 파일로 실패를 만든다.

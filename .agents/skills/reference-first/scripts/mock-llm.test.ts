@@ -11,9 +11,13 @@ import {
   type ResourceOwner,
   withOwner,
 } from "@babojubot/process/test-cleanup";
-import { within } from "@babojubot/process/test-support";
+import { readyLine } from "@babojubot/process/test-support";
 
 const script = fileURLToPath(new URL("./mock-llm.ts", import.meta.url));
+/** 서버가 알리는 주소 줄. 포트는 서버가 실제로 들은 것이다. */
+const announcement = /^mock-llm on (http:\/\/127\.0\.0\.1:\d+\/v1)$/;
+/** 서버가 주소를 알리기까지의 상한. */
+const announceMs = 30_000;
 
 test("refuses a missing, non-numeric or out-of-range port and unknown arguments before it listens", () => {
   for (const args of [
@@ -66,27 +70,12 @@ async function serve(owner: ResourceOwner, args: string[]) {
     })
   );
   child.stderr.resume();
-  let output = "";
-  const announced = new Promise<string>((resolve, reject) => {
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      output += chunk;
-      const url = /mock-llm on (http:\/\/127\.0\.0\.1:\d+\/v1)\n/.exec(
-        output
-      )?.[1];
-      if (url) resolve(url);
-    });
-    // 주소 줄 없이 출력이 끝나면 더 기다리지 않는다. `exit`로 포기하지 않는다: 그때는 마지막 출력이 아직 닿지 않았을 수 있다(Node
-    // 문서 child_process `'exit'`).
-    child.stdout.once("end", () =>
-      reject(
-        new Error(
-          `mock-llm's output ended (exit ${child.exitCode}, signal ${child.signalCode}) before it announced its address: ${output}`
-        )
-      )
-    );
-  });
-  return within(announced, 30_000, "mock-llm did not announce its address");
+  // 주소 줄 없이 출력이 끝나거나 시한이 지나면 공용 준비 줄 기다림이 실패한다.
+  const line = await readyLine(child, announcement, announceMs);
+  return (
+    announcement.exec(line)?.[1] ??
+    assert.fail(`mock-llm announced no address: ${line}`)
+  );
 }
 
 /** 요청 하나를 보내고 상태와 본문을 받는다. */

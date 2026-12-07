@@ -109,7 +109,8 @@ test("a server that does not start still closes the database, reports the start 
   });
 });
 
-test("a database that does not open reports the failure and keeps the folder", async () => {
+// 폴더는 서버만 받으므로 DB가 열린 뒤에 만든다. DB가 열리지 않으면 남길 폴더가 없다.
+test("a database that does not open reports the failure and makes no folder", async () => {
   await withOwner(async (owner) => {
     const { closed, options } = resources();
     const before = new Set(
@@ -133,7 +134,7 @@ test("a database that does not open reports the failure and keeps the folder", a
     for (const name of left) owner.adopt(path.join(tmpdir(), name));
     startFailure(failure, "database did not open", "the check database");
     assert.deepEqual(closed, []);
-    assert.equal(left.length, 1, `the kept folders: ${left.join(", ")}`);
+    assert.deepEqual(left, [], `the made folders: ${left.join(", ")}`);
   });
 });
 
