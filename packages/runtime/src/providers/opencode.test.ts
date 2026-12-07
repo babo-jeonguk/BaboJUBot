@@ -769,8 +769,9 @@ describe("the model list while OpenCode activates (#305)", () => {
     });
     return { ...connection, running };
   }
-  const ended = (running: Promise<RunResult>) =>
-    within(running, waitMs, "the run did not end");
+  // 감싼 연결의 실행은 이 파일의 소유자가 얻은 것이라 그 소유자의 상한으로 기다린다(상한이 그 획득의 끝 확인 시한과 대조된다).
+  const ended = (running: Acquiring<RunResult>) =>
+    folders.within(running, waitMs, "the run did not end");
 
   it(
     "runs once the model list fills on the same server after the plugins activate",

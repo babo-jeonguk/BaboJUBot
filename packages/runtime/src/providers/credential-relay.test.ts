@@ -17,8 +17,8 @@ import {
   awaitedLater,
   folderMakeMs,
 } from "@babojubot/process/test-cleanup";
-import { permissionDenial, within } from "@babojubot/process/test-support";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { permissionDenial } from "@babojubot/process/test-support";
+import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
 import { hasErrorCode } from "@babojubot/contracts";
 
 // 인증 중계(#148)를 실제 HTTP로 시험한다. 상류는 이 컴퓨터의 모의 서버이며 받은 요청을 남긴다.
@@ -465,10 +465,12 @@ describe("the credential relay", () => {
     const { relay, url } = await setup({
       through: async (up) => `http://127.0.0.1:${port}${new URL(up).pathname}`,
     });
-    const response = await within(
-      send(url, relay.grant(scope()).token),
-      10_000,
-      "the relay's answer"
+    // 요청은 소유자가 얻는다: 상한을 넘겨도 정리가 그 끝을 확인하고, 그 뒤의 실패를 알린다.
+    const response = await ownedStep(
+      owner,
+      "the relay's answer",
+      () => send(url, relay.grant(scope()).token),
+      waitMs
     );
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({

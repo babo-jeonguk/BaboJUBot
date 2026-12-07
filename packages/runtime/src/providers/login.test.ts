@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { mkdirSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -286,11 +287,18 @@ _, status = os.waitpid(pid, 0)
 print(json.dumps({"transcript": out.decode("utf8", "replace"), "code": os.waitstatus_to_exitcode(status)}))
 `;
 
-/** `runInPty`가 PTY 안의 로그인 프로그램 하나를 기다리는 상한(넘으면 `spawnSync`가 끄고 그 결과로 실패한다). */
+/**
+ * `runInPty`가 PTY 안의 로그인 프로그램을 기다리는 상한(넘으면 `spawnSync`가 끄고 그 결과로 실패한다). 되풀이하는 시험은 회차들이 이
+ * 상한 하나를 나눠 쓴다(정상 길의 한 회차는 1초 안쪽이다).
+ */
 const ptyRunMs = 50_000;
 /** 프롬프트가 뜨는 순간 붙여 넣는 장면을 되풀이하는 횟수(틈이 있으면 대부분 보인다, 리뷰 재현 27/30). */
 const pasteAttempts = 10;
-function runInPty(dir: string, sends: Array<[string, string]>) {
+function runInPty(
+  dir: string,
+  sends: Array<[string, string]>,
+  timeoutMs = ptyRunMs
+) {
   const result = spawnSync(
     python!,
     [
@@ -304,7 +312,7 @@ function runInPty(dir: string, sends: Array<[string, string]>) {
       ]),
       JSON.stringify(sends),
     ],
-    { encoding: "utf8", timeout: ptyRunMs }
+    { encoding: "utf8", timeout: timeoutMs }
   );
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout) as { transcript: string; code: number };
@@ -333,21 +341,32 @@ it.skipIf(!python)(
 it.skipIf(!python)(
   "does not echo a token pasted the moment the prompt appears on a real terminal",
   async () => {
+    // 회차마다 새 홈을 시험 폴더 하나 안에 둔다. 회차들은 PTY 상한(`ptyRunMs`) 하나를 나눠 쓴다.
+    const root = await tempDir();
+    const deadline = Date.now() + ptyRunMs;
     for (let attempt = 0; attempt < pasteAttempts; attempt++) {
-      const dir = await tempDir();
-      const { transcript, code } = runInPty(dir, [
-        ["empty to skip", "synthetic-race-token-9c1e\r"],
-        ["after: ", "visible-after\r"],
-      ]);
+      const left = deadline - Date.now();
+      if (left <= 0)
+        throw new Error(
+          `the pasted-token attempts did not finish within ${ptyRunMs} ms (${attempt} of ${pasteAttempts} done)`
+        );
+      const dir = path.join(root, `attempt-${attempt}`);
+      mkdirSync(dir);
+      const { transcript, code } = runInPty(
+        dir,
+        [
+          ["empty to skip", "synthetic-race-token-9c1e\r"],
+          ["after: ", "visible-after\r"],
+        ],
+        left
+      );
       expect(code, transcript).toBe(0);
       expect(transcript, `attempt ${attempt}`).not.toContain(
         "synthetic-race-token-9c1e"
       );
     }
   },
-  runnerMs(
-    Array.from({ length: pasteAttempts }, () => [folderMakeMs, ptyRunMs]).flat()
-  )
+  runnerMs([folderMakeMs, ptyRunMs])
 );
 
 it.skipIf(!python)(

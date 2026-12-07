@@ -16,7 +16,7 @@ import {
   type RuntimeAdapter,
   type SessionState,
 } from "@babojubot/contracts";
-import { within } from "@babojubot/process/test-support";
+import { outerMarginMs, within } from "@babojubot/process/test-support";
 import {
   acquireListener,
   folderMakeMs,
@@ -222,8 +222,8 @@ async function startFakeToolServer(
   };
 }
 
-/** 기한 밖에서 검사 자체에 주는 여유(vitest 시간 제한). */
-const settleMs = 5_000;
+/** 돌아온 실행 시도의 도구 호출이 이 서버에서 모두 끝나기를 기다리는 보고 상한(`tools.settled`). 러너 시한에는 이것과 여유를 따로 더한다. */
+const toolsSettleMs = 5_000;
 
 /**
  * 프로바이더 adapter의 공통 검사를 등록한다. 두 장면에서 다음 약속을 확인한다.
@@ -472,7 +472,7 @@ export function describeRuntimeContract(
       expect(settleProblems(attempt.owner, launches)).toEqual([]);
       await within(
         tools.settled(),
-        settleMs,
+        toolsSettleMs,
         "did not settle its tool calls after it returned"
       );
       expect(attempt.late).toEqual([]);
@@ -498,7 +498,7 @@ export function describeRuntimeContract(
         expect(result.stopReason).not.toBe("cancelled");
         await expectSettled(env, attempt, result);
       },
-      setupMs + startWithinMs + finishWithinMs + settleMs
+      setupMs + startWithinMs + finishWithinMs + toolsSettleMs + outerMarginMs
     );
 
     it(
@@ -523,7 +523,7 @@ export function describeRuntimeContract(
         expect(result.stopReason).toBe("cancelled");
         await expectSettled(env, attempt, result);
       },
-      setupMs + startWithinMs + cancelWithinMs + settleMs
+      setupMs + startWithinMs + cancelWithinMs + toolsSettleMs + outerMarginMs
     );
 
     const evidenceOf = (
@@ -581,7 +581,7 @@ export function describeRuntimeContract(
             typeof adapter.loginCommand === "string"
         ).toBe(true);
       },
-      setupMs + settleMs
+      setupMs + toolsSettleMs + outerMarginMs
     );
 
     it(
@@ -604,7 +604,7 @@ export function describeRuntimeContract(
           expect(usage?.costUsd ?? null).not.toBeNull();
         else expect(usage?.costUsd ?? null).toBeNull();
       },
-      setupMs + startWithinMs + finishWithinMs + settleMs
+      setupMs + startWithinMs + finishWithinMs + toolsSettleMs + outerMarginMs
     );
 
     // 세션 이어가기 시험은 이 프로바이더가 준 장면으로 등록한다. adapter가 그 일을 선언했는지는 시험마다 `contract`가 본다.
@@ -643,7 +643,9 @@ export function describeRuntimeContract(
           expect(resumes.recalled(fresh.evidence, given)).toBe(false);
           expect(resumes.recalled(fresh.evidence, other)).toBe(false);
         },
-        setupMs + 4 * (startWithinMs + finishWithinMs + settleMs)
+        setupMs +
+          4 * (startWithinMs + finishWithinMs + toolsSettleMs) +
+          outerMarginMs
       );
 
       it(
@@ -664,7 +666,9 @@ export function describeRuntimeContract(
             progress(fresh.attempt.activities)
           );
         },
-        setupMs + 2 * (startWithinMs + finishWithinMs + settleMs)
+        setupMs +
+          2 * (startWithinMs + finishWithinMs + toolsSettleMs) +
+          outerMarginMs
       );
     } else
       it(
@@ -673,7 +677,7 @@ export function describeRuntimeContract(
           const env = await contract();
           expect((await finish(env)).result.nextSession).toBeNull();
         },
-        setupMs + startWithinMs + finishWithinMs + settleMs
+        setupMs + startWithinMs + finishWithinMs + toolsSettleMs + outerMarginMs
       );
 
     // 끼워 넣기 시험도 준 장면으로 등록한다(선언과 맞는지는 `contract`가 본다).
@@ -738,7 +742,11 @@ export function describeRuntimeContract(
           ).toBe("rejected");
           await expectSettled(env, attempt, result);
         },
-        setupMs + startWithinMs + 4 * finishWithinMs + settleMs
+        setupMs +
+          startWithinMs +
+          4 * finishWithinMs +
+          toolsSettleMs +
+          outerMarginMs
       );
 
     it(
@@ -775,7 +783,7 @@ export function describeRuntimeContract(
         ).toBeUndefined();
         expect(tools.requests).toBe(before);
       },
-      setupMs + readinessWithinMs + settleMs
+      setupMs + readinessWithinMs + toolsSettleMs + outerMarginMs
     );
   });
 }

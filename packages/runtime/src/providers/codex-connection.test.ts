@@ -264,19 +264,23 @@ describe("a Codex app-server connection", () => {
         waitMs,
         "the program did not tell it was ready"
       );
+      // 요청 상한은 보고하는 기다림이다: 쓰기 실패가 요청을 끝내지 않는 회귀는 이 상한에 ProtocolTimeout으로 드러난다.
       await expect(
-        connection.request("lost", {}, { timeoutMs: 60_000 })
+        connection.request("lost", {}, { timeoutMs: waitMs })
       ).rejects.toBeInstanceOf(ProtocolClosed);
       // The failed write ends the wait at once, not when the program has been stopped about two seconds later.
       expect(lifelines.open(name)).toBe(true);
       expect(connection.closed).toBe(true);
       await expect(
-        connection.request("after", {}, { timeoutMs: 60_000 })
+        connection.request("after", {}, { timeoutMs: waitMs })
       ).rejects.toBeInstanceOf(ProtocolClosed);
       await connection.done;
     },
-    runnerMs([folderMakeMs, waitMs])
+    runnerMs([folderMakeMs, waitMs, waitMs, waitMs])
   );
+
+  /** 프로그램이 죽어 끝나는 요청과 그 직전의 답을 함께 기다리는 상한(두 요청은 함께 기다린 한 칸이다). */
+  const dyingRequestMs = 15_000;
 
   // Windows cannot find the children of a program that has already ended, so they are only stopped with the whole tree on cancel.
   it.skipIf(process.platform === "win32")(
@@ -313,19 +317,23 @@ describe("a Codex app-server connection", () => {
         waitMs,
         "the program did not tell its child started"
       );
-      const waiting = connection.request("waiting", {}, { timeoutMs: 15_000 });
+      const waiting = connection.request(
+        "waiting",
+        {},
+        { timeoutMs: dyingRequestMs }
+      );
       const failure = awaitedLater(
         expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
       );
       expect(
-        await connection.request("answered", {}, { timeoutMs: 15_000 })
+        await connection.request("answered", {}, { timeoutMs: dyingRequestMs })
       ).toEqual({ which: "answered" });
       await failure;
       expect((await connection.done).code).toBe(3);
       // 프로그램과 함께 꺼진다. 끝은 자식이 쥔 연결의 닫힘으로 본다.
-      await lifelines.closed(left.name);
+      await lifelines.closed(left.name, waitMs);
     },
-    runnerMs([folderMakeMs, waitMs])
+    runnerMs([folderMakeMs, waitMs, dyingRequestMs, waitMs])
   );
 
   // A child that left the program's process group cannot be stopped with it (on Windows no child can once the program has ended).
@@ -364,17 +372,21 @@ describe("a Codex app-server connection", () => {
         waitMs,
         "the program did not tell its child started"
       );
-      const waiting = connection.request("waiting", {}, { timeoutMs: 15_000 });
+      const waiting = connection.request(
+        "waiting",
+        {},
+        { timeoutMs: dyingRequestMs }
+      );
       const failure = awaitedLater(
         expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
       );
       expect(
-        await connection.request("answered", {}, { timeoutMs: 15_000 })
+        await connection.request("answered", {}, { timeoutMs: dyingRequestMs })
       ).toEqual({ which: "answered" });
       await failure;
       expect((await connection.done).code).toBe(3);
     },
-    runnerMs([folderMakeMs, waitMs])
+    runnerMs([folderMakeMs, waitMs, dyingRequestMs])
   );
 
   it("delivers a response the process wrote right before it exited", async () => {
