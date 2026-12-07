@@ -9,7 +9,7 @@ import { statFields, statRuns } from "./proc-stat.ts";
 import { within } from "./test-support.ts";
 
 // 준비 줄 기다림은 vitest 없이도 쓰도록(Playwright 시험 지원) 러너 중립 파일에 둔다. 이 파일의 호출자는 여기서 그대로 가져온다.
-export { readyLine } from "./ready-line.ts";
+export { readyLine } from "./ready-line-support.ts";
 
 /**
  * 프로세스가 끝났는가. 거두어지기 전의 좀비도 끝난 것으로 본다(Linux는 마지막 스레드까지 끝난 좀비만). "없음"만 끝난 것으로 보고(신호 0의 ESRCH, 사라진 `/proc` 항목,
