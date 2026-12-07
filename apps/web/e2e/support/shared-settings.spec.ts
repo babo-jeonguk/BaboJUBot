@@ -1,13 +1,18 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { expect, type APIRequestContext } from "@playwright/test";
 import type {
   JSONReport,
   JSONReportSuite,
   JSONReportTestResult,
 } from "@playwright/test/reporter";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import {
+  folderMakeMs,
+  type ResourceOwner,
+} from "@babojubot/process/test-cleanup";
+import { outerMarginMs } from "@babojubot/process/test-support";
+import { test } from "./owner.ts";
 import { runPlaywright, runToEndStopMs } from "./playwright-run.ts";
 import type { Entry } from "./shared-settings-run/fixture.ts";
 import { readSettings } from "./shared-settings.ts";
@@ -20,10 +25,10 @@ import { readSettings } from "./shared-settings.ts";
 
 /** 안쪽 실행 하나의 시한. 브라우저 시작과 안쪽 테스트(시한 60초)·fixture 정리를 담는다. 바깥 테스트 시한은 여유를 더한다. */
 const runTimeoutMs = 120_000;
-// 바깥 시한은 안쪽 실행의 최악의 길(시한 + 끈 뒤 종료·출력 닫힘 확인 둘, 각 `runToEndStopMs`)에 바깥 정리의 여유(20초)를 더한다. 그 길에서도
-// runPlaywright가 모은 원인이 바깥 시한보다 먼저 보고된다.
+// 바깥 시한은 보고 폴더 만들기와 안쪽 실행의 최악의 길(시한 + 끈 뒤 종료·출력 닫힘 확인 둘, 각 `runToEndStopMs`)에 여유를 더한다. 그
+// 길에서도 runPlaywright가 모은 원인이 바깥 시한보다 먼저 보고된다. 안쪽 실행과 폴더의 정리는 시험의 소유자(시한 없는 fixture)가 한다.
 test.describe.configure({
-  timeout: runTimeoutMs + 2 * runToEndStopMs + 20_000,
+  timeout: folderMakeMs + runTimeoutMs + 2 * runToEndStopMs + outerMarginMs,
 });
 
 const config = fileURLToPath(
@@ -44,47 +49,45 @@ function resultsOf(suites: JSONReportSuite[] | undefined): {
 }
 
 /**
- * `file`(shared-settings-run/의 `*.check.ts`)의 테스트 하나를 안쪽 실행으로 돌린다. 보고·기록 폴더는 이 실행 범위의 소유자가
- * 만들고, 범위가 끝나면(단언이 실패해도) 지운다.
+ * `file`(shared-settings-run/의 `*.check.ts`)의 테스트 하나를 안쪽 실행으로 돌린다. 보고·기록 폴더와 안쪽 실행은 시험의 소유자
+ * (`owner`, 시한 없는 fixture)가 얻는다: 시험이 끝나면(단언이 실패하거나 본문이 시한을 넘겨도) 안쪽 실행의 끝을 확인한 뒤 폴더를 지운다.
  */
-async function runCheck(file: string, baseURL: string) {
-  return withOwner(async (owner) => {
-    const dir = await owner.within(
-      owner.make("babojubot-settings-run-"),
-      folderMakeMs,
-      "the inner run folder was not made"
-    );
-    const reportFile = path.join(dir, "report.json");
-    const logFile = path.join(dir, "log.jsonl");
-    const { code, output } = await runPlaywright({
-      config,
-      timeoutMs: runTimeoutMs,
-      prefix: "SHARED_SETTINGS_RUN_",
-      args: [file],
-      env: {
-        SHARED_SETTINGS_RUN_URL: baseURL,
-        SHARED_SETTINGS_RUN_REPORT: reportFile,
-        SHARED_SETTINGS_RUN_LOG: logFile,
-        SHARED_SETTINGS_RUN_OUTPUT: path.join(dir, "results"),
-      },
-    });
-    expect(existsSync(reportFile), output).toBe(true);
-    const report = JSON.parse(readFileSync(reportFile, "utf8")) as JSONReport;
-    expect(report.errors, output).toEqual([]);
-    const tests = resultsOf(report.suites);
-    // 안쪽 실행은 다시 시도하지 않으므로 테스트 하나에 결과 하나다.
-    expect(
-      tests.map((t) => t.results.length),
-      output
-    ).toEqual([1]);
-    const log = existsSync(logFile)
-      ? readFileSync(logFile, "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as Entry)
-      : [];
-    return { code, output, result: tests[0]!.results[0]!, log };
+async function runCheck(owner: ResourceOwner, file: string, baseURL: string) {
+  const dir = await owner.within(
+    owner.make("babojubot-settings-run-"),
+    folderMakeMs,
+    "the inner run folder was not made"
+  );
+  const reportFile = path.join(dir, "report.json");
+  const logFile = path.join(dir, "log.jsonl");
+  const { code, output } = await runPlaywright(owner, {
+    config,
+    timeoutMs: runTimeoutMs,
+    prefix: "SHARED_SETTINGS_RUN_",
+    args: [file],
+    env: {
+      SHARED_SETTINGS_RUN_URL: baseURL,
+      SHARED_SETTINGS_RUN_REPORT: reportFile,
+      SHARED_SETTINGS_RUN_LOG: logFile,
+      SHARED_SETTINGS_RUN_OUTPUT: path.join(dir, "results"),
+    },
   });
+  expect(existsSync(reportFile), output).toBe(true);
+  const report = JSON.parse(readFileSync(reportFile, "utf8")) as JSONReport;
+  expect(report.errors, output).toEqual([]);
+  const tests = resultsOf(report.suites);
+  // 안쪽 실행은 다시 시도하지 않으므로 테스트 하나에 결과 하나다.
+  expect(
+    tests.map((t) => t.results.length),
+    output
+  ).toEqual([1]);
+  const log = existsSync(logFile)
+    ? readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Entry)
+    : [];
+  return { code, output, result: tests[0]!.results[0]!, log };
 }
 
 /** 안쪽 실행이 끝난 뒤 서버의 전역 설정이 안쪽 실행 전 값과 같다. */
@@ -99,9 +102,11 @@ async function expectSettingsAsBefore(
 test("a test that ends while a settings save is held cleans up and hands back the settings it started with", async ({
   request,
   baseURL,
+  owner,
 }) => {
   const before = await readSettings(request);
   const { code, output, result } = await runCheck(
+    owner,
     "ends-mid-save.check.ts",
     baseURL!
   );
@@ -115,9 +120,11 @@ test("a test that ends while a settings save is held cleans up and hands back th
 test("a test that fails while a settings save is held keeps only its own failure and hands back the settings it started with", async ({
   request,
   baseURL,
+  owner,
 }) => {
   const before = await readSettings(request);
   const { code, output, result } = await runCheck(
+    owner,
     "fails-mid-save.check.ts",
     baseURL!
   );
@@ -134,12 +141,14 @@ test("a test that fails while a settings save is held keeps only its own failure
 test("a test that ends while a released settings save is still on its way restores after that save", async ({
   request,
   baseURL,
+  owner,
 }) => {
   const before = await readSettings(request);
   // 늦은 저장은 압축 기준을 600000으로 바꾼다. 시작 값이 이미 그 값이면 늦은 저장이 되돌린 값을 덮어도 알 수 없다.
   expect(before.compaction).toBeDefined();
   expect(before.compaction!.thresholdTokens).not.toBe(600000);
   const { code, output, result, log } = await runCheck(
+    owner,
     "late-save.check.ts",
     baseURL!
   );
@@ -157,9 +166,11 @@ test("a test that ends while a released settings save is still on its way restor
 test("a test whose sent settings save never gets a reply fails its cleanup in time and still hands back the settings", async ({
   request,
   baseURL,
+  owner,
 }) => {
   const before = await readSettings(request);
   const { code, output, result, log } = await runCheck(
+    owner,
     "stuck-save.check.ts",
     baseURL!
   );
@@ -183,9 +194,11 @@ test("a test whose sent settings save never gets a reply fails its cleanup in ti
 test("a test whose defaults cannot be restored still restores the other settings and reports that failure", async ({
   request,
   baseURL,
+  owner,
 }) => {
   const before = await readSettings(request);
   const { code, output, result, log } = await runCheck(
+    owner,
     "restore-fails.check.ts",
     baseURL!
   );
@@ -209,9 +222,11 @@ test("a test whose defaults cannot be restored still restores the other settings
 test("a settings change the page sends after the test body is refused, so it cannot undo the restore", async ({
   request,
   baseURL,
+  owner,
 }) => {
   const before = await readSettings(request);
   const { code, output, result, log } = await runCheck(
+    owner,
     "late-page-write.check.ts",
     baseURL!
   );

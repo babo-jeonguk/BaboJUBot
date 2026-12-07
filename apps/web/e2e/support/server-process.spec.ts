@@ -1,17 +1,21 @@
 import { chmodSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { once } from "node:events";
 import {
   folderMakeMs,
+  folderRemoveMs,
   killUnlessGone,
   withOwner,
   type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
+import { outerMarginMs, within } from "@babojubot/process/test-support";
 import { expect } from "@playwright/test";
 import { failureMessages as messages, test } from "./owner.ts";
 import {
   alive,
   gone,
+  serverScopeMs,
   startServerProcess,
   stopChild,
   type StoppableChild,
@@ -19,7 +23,7 @@ import {
 
 // E2E 서버 프로세스 helper의 실패 경로. 고장 난 가짜 서버(misbehaving-server.mjs)로 만든다. 어느 경우든 helper는 시한 안에
 // 실패를 알리고, 그 서버와 서버가 자기 임시 폴더에 띄운 Postgres를 끝낸다. 서버와 그 폴더는 시험이 연 소유자 범위(`withOwner`,
-// 아래 `served`)가 얻고, 그 정리가 남은 것의 끝을 모두 확인했을 때만 폴더를 지운다. 끝나지 않은 프로세스가 있거나 확인하지 못하면
+// 아래 `serverScope`)가 얻고, 그 정리가 남은 것의 끝을 모두 확인했을 때만 폴더를 지운다. 끝나지 않은 프로세스가 있거나 확인하지 못하면
 // 폴더를 남기고 그 경로를 실패에 남긴다. 실패가 여러 개면 모두 남긴다. Windows에서도 같은 길이다.
 
 const entry = fileURLToPath(
@@ -33,11 +37,50 @@ const killWaitMs = 10_000;
 const noFolderPermissionsOnWindows =
   "Windows에서는 폴더 권한으로 삭제를 막을 수 없다";
 
-/** 범위(`withOwner`)의 결과: 이행한 값 또는 거절한 실패. */
-const settled = <T>(scope: Promise<T>) =>
-  scope.then(
-    (value) => ({ value }),
-    (failure: unknown) => ({ failure })
+/** 가짜 Postgres를 끝낸 뒤 그 끝을 기다리는 정리 단계의 기한: 안쪽 기다림(`killWaitMs`)에 여유를 더한다. */
+const leftoversReleaseMs = killWaitMs + outerMarginMs;
+/** 가짜 서버가 시작 줄을 낸 뒤 채널을 닫기까지의 상한. 시작 줄을 쓴 콜백에서 곧바로 닫는다. */
+const disconnectMs = 10_000;
+/** 시험 하나의 시한: 가짜 서버의 상태 폴더 만들기, 서버 범위(`serverScopeMs`), 여유. 범위 안에서 더 기다리는 시험은 그 몫을 더한다. */
+const scopeTestMs = folderMakeMs + serverScopeMs + outerMarginMs;
+test.describe.configure({ timeout: scopeTestMs });
+
+/**
+ * 시험이 여는 서버 범위(`withOwner`, 폴더 지우기 기한 `folderRemoveMs`). 그 실행은 시험의 소유자(시한 없는 fixture)가 스스로 끝나는
+ * 일로 얻는다: 본문이 시한을 넘겨도 fixture의 정리가 그 끝을 `ms` 안에서 확인하고 실패를 알린다.
+ */
+const serverScope = <T>(
+  owner: ResourceOwner,
+  body: (server: ResourceOwner) => Promise<T>,
+  ms: number
+) =>
+  owner.acquire(
+    () => withOwner(body, { removeTimeoutMs: folderRemoveMs }),
+    "ends by itself",
+    "the server scope",
+    { startMs: ms }
+  );
+/** 이행을 기대한 서버 범위의 값. */
+const scopeValue = <T>(
+  owner: ResourceOwner,
+  body: (server: ResourceOwner) => Promise<T>,
+  ms = serverScopeMs
+) =>
+  owner.within(
+    serverScope(owner, body, ms),
+    ms,
+    "the server scope did not end"
+  );
+/** 거절을 기대한 서버 범위의 실패. 소유자가 받은 거절이라 정리가 다시 알리지 않는다. */
+const scopeFailure = <T>(
+  owner: ResourceOwner,
+  body: (server: ResourceOwner) => Promise<T>,
+  ms = serverScopeMs
+) =>
+  owner.rejection(
+    serverScope(owner, body, ms),
+    ms,
+    "the server scope did not fail"
   );
 
 /**
@@ -65,22 +108,28 @@ async function misbehaving(
   );
   const file = path.join(dir, "state.json");
   const state = () => JSON.parse(readFileSync(file, "utf8")) as FakeState;
-  owner.own(async (deadline) => {
-    if (!existsSync(file)) return;
-    const { postgresPid, temp } = state();
-    killUnlessGone(postgresPid);
-    if (
-      !(await deadline.within(
-        gone(postgresPid, killWaitMs),
-        "the fake Postgres to end"
-      ))
-    )
-      throw new Error(
-        `가짜 Postgres(pid ${postgresPid})가 ${killWaitMs}ms 안에 끝나지 않아 폴더를 남겼다: ${temp}`
-      );
-    const undeletable = path.join(temp, "undeletable");
-    if (existsSync(undeletable)) chmodSync(undeletable, 0o700);
-  }, "the misbehaving server's leftovers");
+  // 정리 단계의 기한은 안쪽 기다림보다 길어야 그 기다림의 실패가 먼저 나간다(`leftoversReleaseMs`).
+  owner.acquire(
+    () => file,
+    async (stateFile, deadline) => {
+      if (!existsSync(stateFile)) return;
+      const { postgresPid, temp } = state();
+      killUnlessGone(postgresPid);
+      if (
+        !(await deadline.within(
+          gone(postgresPid, killWaitMs),
+          "the fake Postgres to end"
+        ))
+      )
+        throw new Error(
+          `가짜 Postgres(pid ${postgresPid})가 ${killWaitMs}ms 안에 끝나지 않아 폴더를 남겼다: ${temp}`
+        );
+      const undeletable = path.join(temp, "undeletable");
+      if (existsSync(undeletable)) chmodSync(undeletable, 0o700);
+    },
+    "the misbehaving server's leftovers",
+    { releaseMs: leftoversReleaseMs }
+  );
   return {
     state,
     start: (server: ResourceOwner, stopFailureExpected = false) =>
@@ -103,11 +152,9 @@ test("a server that ends before it is ready leaves behind no Postgres it started
   owner,
 }) => {
   const fake = await misbehaving(owner, "exit-before-ready");
-  const scope = await settled(withOwner((server) => fake.start(server)));
+  const failure = await scopeFailure(owner, (server) => fake.start(server));
   const folder = fake.leftover();
-  expect("failure" in scope && messages(scope.failure)).toMatch(
-    /시작 전에 끝났다\(code 1, signal null\)/
-  );
+  expect(messages(failure)).toMatch(/시작 전에 끝났다\(code 1, signal null\)/);
   expect(alive(fake.state().postgresPid)).toBe(false);
   expect(existsSync(folder)).toBe(false);
 });
@@ -118,11 +165,9 @@ test("a server that ends before it is ready while a descendant holds its output 
   owner,
 }) => {
   const fake = await misbehaving(owner, "exit-before-ready-output-held");
-  const scope = await settled(withOwner((server) => fake.start(server)));
+  const failure = await scopeFailure(owner, (server) => fake.start(server));
   const folder = fake.leftover();
-  expect("failure" in scope && messages(scope.failure)).toMatch(
-    /시작 전에 끝났다\(code 1, signal null\)/
-  );
+  expect(messages(failure)).toMatch(/시작 전에 끝났다\(code 1, signal null\)/);
   expect(alive(fake.state().postgresPid)).toBe(false);
   expect(existsSync(folder)).toBe(false);
 });
@@ -130,9 +175,8 @@ test("a server that ends before it is ready while a descendant holds its output 
 test("a server that stopped answering is killed with its Postgres within the deadline, even when the stop request cannot be written", async ({
   owner,
 }) => {
-  test.setTimeout(60_000);
   const fake = await misbehaving(owner, "hang");
-  const ended = await withOwner(async (server) => {
+  const ended = await scopeValue(owner, async (server) => {
     const started = await fake.start(server, true);
     expect(alive(started.postgresPid)).toBe(true);
     // 서버가 읽지 않는 채널을 채워, 멈춤 메시지를 보내는 일 자체가 끝나지 않게 한다.
@@ -151,18 +195,27 @@ test("a server that stopped answering is killed with its Postgres within the dea
 test("a server that closed its channel is reported and killed with its Postgres", async ({
   owner,
 }) => {
+  test.setTimeout(scopeTestMs + disconnectMs);
   const fake = await misbehaving(owner, "disconnect");
-  const ended = await withOwner(async (server) => {
-    const started = await fake.start(server, true);
-    if (started.child.connected)
-      await new Promise((resolve) => started.child.once("disconnect", resolve));
-    await expect(server.end(started.child)).rejects.toThrow(
-      /멈춤 요청을 보내지 못했다/
-    );
-    expect(alive(started.pid)).toBe(false);
-    expect(alive(started.postgresPid)).toBe(false);
-    return started;
-  });
+  const ended = await scopeValue(
+    owner,
+    async (server) => {
+      const started = await fake.start(server, true);
+      if (started.child.connected)
+        await within(
+          once(started.child, "disconnect"),
+          disconnectMs,
+          "the fake server did not close its channel"
+        );
+      await expect(server.end(started.child)).rejects.toThrow(
+        /멈춤 요청을 보내지 못했다/
+      );
+      expect(alive(started.pid)).toBe(false);
+      expect(alive(started.postgresPid)).toBe(false);
+      return started;
+    },
+    serverScopeMs + disconnectMs
+  );
   expect(existsSync(ended.folder)).toBe(false);
 });
 
@@ -171,26 +224,22 @@ test("a Postgres that outlives its removed lock file keeps the folder, and the f
 }) => {
   const fake = await misbehaving(owner, "leave-postgres-on-stop");
   const seen: { postgresPid?: number; folder?: string; error?: unknown } = {};
-  const scope = await settled(
-    withOwner(async (server) => {
-      const started = await fake.start(server);
-      seen.postgresPid = started.postgresPid;
-      seen.folder = started.folder;
-      seen.error = await server.end(started.child).then(
-        () => undefined,
-        (error: unknown) => error
-      );
-    })
-  );
+  const failure = await scopeFailure(owner, async (server) => {
+    const started = await fake.start(server);
+    seen.postgresPid = started.postgresPid;
+    seen.folder = started.folder;
+    seen.error = await server.end(started.child).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+  });
   fake.leftover();
   expect(messages(seen.error)).toMatch(
     new RegExp(`내장 Postgres\\(pid ${seen.postgresPid}\\)가 남았다`)
   );
   expect(messages(seen.error)).toContain(seen.folder);
   // 범위의 정리도 같은 끝의 실패를 받는다(놓기는 한 번이다).
-  expect("failure" in scope && messages(scope.failure)).toContain(
-    messages(seen.error)
-  );
+  expect(messages(failure)).toContain(messages(seen.error));
   // 잠금 파일이 없어 신원을 확인할 수 없는 프로세스는 끝내지 않고, 그 프로세스가 쓸 수 있는 폴더도 지우지 않는다.
   expect(alive(seen.postgresPid!)).toBe(true);
   expect(existsSync(seen.folder!)).toBe(true);
@@ -201,12 +250,10 @@ test("a server that ends before it is ready and whose folder cannot be removed r
 }) => {
   test.skip(process.platform === "win32", noFolderPermissionsOnWindows);
   const fake = await misbehaving(owner, "exit-before-ready-undeletable");
-  const scope = await settled(withOwner((server) => fake.start(server)));
+  const failure = await scopeFailure(owner, (server) => fake.start(server));
   const folder = fake.leftover();
   const { postgresPid } = fake.state();
   // 시작 실패를 첫 자리에, 폴더를 지우지 못한 정리 실패를 그 뒤에 함께 알린다.
-  expect(scope).toHaveProperty("failure");
-  const failure = "failure" in scope ? scope.failure : undefined;
   expect(failure).toBeInstanceOf(AggregateError);
   if (!(failure instanceof AggregateError)) throw failure;
   const [started, cleanup] = failure.errors;
@@ -220,13 +267,13 @@ test("a cleanup step that fails does not hide the start failure, and an unchecke
   owner,
 }) => {
   const fake = await misbehaving(owner, "exit-before-ready-without-temp");
-  const scope = await settled(withOwner((server) => fake.start(server)));
+  const failure = await scopeFailure(owner, (server) => fake.start(server));
   const folder = fake.leftover();
-  const failure = "failure" in scope ? messages(scope.failure) : "";
-  expect(failure).toMatch(/시작 전에 끝났다/);
-  expect(failure).toMatch(/ENOENT/);
+  const reported = messages(failure);
+  expect(reported).toMatch(/시작 전에 끝났다/);
+  expect(reported).toMatch(/ENOENT/);
   // 남은 Postgres를 확인하지 못했으므로 폴더를 지우지 않고 경로를 알린다.
-  expect(failure).toContain(folder);
+  expect(reported).toContain(folder);
   expect(existsSync(folder)).toBe(true);
 });
 
@@ -235,14 +282,14 @@ test("a lock file that cannot be read is reported with its path, and the folder 
   owner,
 }) => {
   const fake = await misbehaving(owner, "exit-before-ready-unreadable-lock");
-  const scope = await settled(withOwner((server) => fake.start(server)));
+  const failure = await scopeFailure(owner, (server) => fake.start(server));
   const folder = fake.leftover();
   const { temp } = fake.state();
   const lock = path.join(temp, "babojubot-pg-unreadable", "postmaster.pid");
-  const failure = "failure" in scope ? messages(scope.failure) : "";
-  expect(failure).toMatch(/시작 전에 끝났다/);
-  expect(failure).toContain(`잠금 파일을 읽지 못했다(EISDIR): ${lock}`);
-  expect(failure).toContain(
+  const reported = messages(failure);
+  expect(reported).toMatch(/시작 전에 끝났다/);
+  expect(reported).toContain(`잠금 파일을 읽지 못했다(EISDIR): ${lock}`);
+  expect(reported).toContain(
     `남은 Postgres를 확인하지 못해 고장 난 시험 서버의 폴더를 지우지 않았다: ${folder}`
   );
   expect(existsSync(folder)).toBe(true);
@@ -278,7 +325,8 @@ test("reports both the stop request deadline and the end check after SIGKILL whe
   );
   // 두 실패를 묶은 AggregateError(combinedFailure): 멈춤 요청 시한 실패(원인은 그 시한)와 SIGKILL 뒤 끝 확인 실패.
   expect(failure).toBeInstanceOf(AggregateError);
-  const combined = failure as AggregateError;
+  if (!(failure instanceof AggregateError)) throw failure;
+  const combined = failure;
   expect(combined.message).toBe(
     "fake server could not be stopped: fake server가 멈춤 요청 뒤 20ms 안에 끝나지 않아 강제로 끝냈다:  — 그리고 fake server did not end after SIGKILL within 20 ms"
   );

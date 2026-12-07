@@ -6,6 +6,7 @@ import {
   folderMakeMs,
   type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
+import { outerMarginMs } from "@babojubot/process/test-support";
 import { test } from "./owner.ts";
 import { runPlaywright, runToEndStopMs } from "./playwright-run.ts";
 import { alive, type ServerProcess } from "./server-process.ts";
@@ -22,10 +23,10 @@ type SharedState = Pick<ServerProcess, "pid" | "postgresPid" | "folder">;
  * 바깥 테스트 시한은 이 시한에 여유를 더해 따로 정하므로, 느린 기기에서도 안쪽 실행이 바깥 시한에 먼저 걸리지 않는다.
  */
 const runTimeoutMs = 180_000;
-// 바깥 시한은 안쪽 실행의 최악의 길(시한 + 끈 뒤 종료·출력 닫힘 확인 둘, 각 `runToEndStopMs`)에 바깥 정리의 여유(20초)를 더한다. 그 길에서도
-// runPlaywright가 모은 원인이 바깥 시한보다 먼저 보고된다.
+// 바깥 시한은 상태 폴더 만들기와 안쪽 실행의 최악의 길(시한 + 끈 뒤 종료·출력 닫힘 확인 둘, 각 `runToEndStopMs`)에 여유를 더한다. 그
+// 길에서도 runPlaywright가 모은 원인이 바깥 시한보다 먼저 보고된다. 안쪽 실행과 폴더의 정리는 시험의 소유자(시한 없는 fixture)가 한다.
 test.describe.configure({
-  timeout: runTimeoutMs + 2 * runToEndStopMs + 20_000,
+  timeout: folderMakeMs + runTimeoutMs + 2 * runToEndStopMs + outerMarginMs,
 });
 
 const config = fileURLToPath(
@@ -44,7 +45,7 @@ async function runShared(
   );
   const stateFile = path.join(dir, "state.json");
   // 시한을 넘기면 안쪽 실행을 끝내고 실패로 알린다. 그때 남은 공용 서버는 채널이 끊겨 스스로 정리한다.
-  const { code, output } = await runPlaywright({
+  const { code, output } = await runPlaywright(owner, {
     config,
     timeoutMs: runTimeoutMs,
     prefix: "SHARED_SERVER_RUN_",

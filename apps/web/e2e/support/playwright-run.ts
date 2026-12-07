@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { within } from "@babojubot/process/test-support";
 
 // 시험 하나 안에서 Playwright 실행을 따로 띄운다. 안쪽 실행이 끝난 뒤에야 보이는 것(fixture·globalSetup 정리 뒤의 상태, 종료 코드,
@@ -38,24 +39,26 @@ function runEnv(prefix: string, env: Record<string, string>) {
 /**
  * `config`로 Playwright를 돌리고 종료 코드와 출력(stdout·stderr)을 돌려준다. `args`는 `test` 뒤에 붙는다(파일 거르기 등).
  * `env`는 안쪽 실행이 읽는 시험 전용 키 전부이며 모두 `prefix`로 시작한다. 그 밖의 `prefix` 키는 안쪽 실행에 없다.
- * `timeoutMs`가 지나면 안쪽 실행을 끝내고 실패로 알린다.
+ * `timeoutMs`가 지나면 안쪽 실행을 끝내고 실패로 알린다. 안쪽 실행은 띄운 순간부터 시험의 소유자(`owner`)가 맡는다: 본문이 어디서
+ * 실패하거나 시한을 넘겨도 정리가 끄고 그 끝을 확인한 뒤에야 안쪽 실행이 쓰는 폴더를 지운다.
  */
-export async function runPlaywright(options: {
-  config: string;
-  prefix: string;
-  env: Record<string, string>;
-  timeoutMs: number;
-  args?: string[];
-}) {
+export async function runPlaywright(
+  owner: Pick<ResourceOwner, "ownChild">,
+  options: {
+    config: string;
+    prefix: string;
+    env: Record<string, string>;
+    timeoutMs: number;
+    args?: string[];
+  }
+) {
   const { config, prefix, env, timeoutMs, args = [] } = options;
-  const child = spawn(
-    process.execPath,
-    [cli, "test", "--config", config, ...args],
-    {
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, [cli, "test", "--config", config, ...args], {
       cwd: path.dirname(config),
       env: runEnv(prefix, env),
       stdio: ["ignore", "pipe", "pipe"],
-    }
+    })
   );
   return runToEnd(child, {
     timeoutMs,

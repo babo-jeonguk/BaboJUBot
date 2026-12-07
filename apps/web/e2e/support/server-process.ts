@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   awaitedLater,
   folderMakeMs,
+  folderRemoveMs,
   killUnlessGone,
   processAlive,
   type ResourceOwner,
@@ -43,7 +44,8 @@ const readyOutputEndMs = 10_000;
 const exitAfterOutputEndMs = 10_000;
 /** 서버의 정리 시한. 기다리는 쪽은 그보다 길게 기다려, 서버가 스스로 끝나며 내장 Postgres를 멈출 기회를 준다. */
 export const serverShutdownMs = 10_000;
-const exitWaitMs = serverShutdownMs + 5_000;
+/** 멈춤 요청을 받은 서버가 스스로 끝나기를 기다리는 상한(서버의 정리 시한에 여유). */
+export const exitWaitMs = serverShutdownMs + 5_000;
 const killWaitMs = 5_000;
 /**
  * 서버가 끝난 뒤 내장 Postgres 프로세스가 사라지기까지. pg_ctl의 정지 대기는 postmaster.pid가 지워지면 끝나는데, 그 뒤에도
@@ -58,6 +60,15 @@ const forcedEndMs = killWaitMs + postgresExitMs;
  */
 export const serverReleaseMs =
   exitWaitMs + killWaitMs + postgresExitMs + forcedEndMs + outerMarginMs;
+/** 서버 하나를 띄우는 길의 상한 합(`startServerProcess`): 폴더 만들기, 시작 줄(출력 끝 확인 포함), 시작하지 못한 서버의 종료 받기. */
+export const serverStartMs =
+  folderMakeMs + readyTimeoutMs + exitAfterOutputEndMs;
+/**
+ * 서버 하나를 얻는 범위(`withOwner`, 폴더 지우기 기한 `removeTimeoutMs: folderRemoveMs`)가 시작부터 정리 끝까지 쓰는 상한: 띄우기,
+ * 서버 놓기 한 번(본문의 `end`든 정리든 놓기는 한 번이다), 폴더 지우기, 여유. 본문이 그 밖에 기다리는 것은 부르는 쪽이 더한다.
+ */
+export const serverScopeMs =
+  serverStartMs + serverReleaseMs + folderRemoveMs + outerMarginMs;
 
 type Exit = { code: number | null; signal: string | null };
 
