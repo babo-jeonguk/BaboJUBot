@@ -22,10 +22,24 @@ import {
   withOwner,
   type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
-import { outerMarginMs, within } from "@babojubot/process/test-support";
+import {
+  outerMarginMs,
+  treeStopMs,
+  within,
+} from "@babojubot/process/test-support";
+import { maxAttempts } from "./worker-run.ts";
 
 /** 시험이 끝날 때 끈 남은 명령이 끝나기(그 연결이 닫히기)를 기다리는 상한. */
 const leftoverEndMs = 10_000;
+/**
+ * runner가 끝나기를 기다리는 상한. 시도마다(최대 `maxAttempts`) 가짜 worker의 트리를 끄고(`tree.stop()`, 상한 합 `treeStopMs`) 그 뒤에
+ * 끝난다. 가짜 worker는 곧 끝나거나 시험이 시계를 옮겨 멈추게 하므로 그 실행 몫은 여유(`outerMarginMs`)에 든다.
+ */
+const runnerEndMs = maxAttempts * treeStopMs + outerMarginMs;
+/** 끝난 runner의 출력이 끝나기를 기다리는 상한. 출력은 runner와 그 출력을 물려받은 자손이 모두 끝나면 닫힌다. */
+const outputAfterExitMs = 10_000;
+/** 인수 오류로 곧바로 끝나는 runner 한 번(Node 시작과 모듈 읽기)의 상한. 셀 수 없는 몫이라 시험이 정한다. */
+const argumentRunMs = 60_000;
 
 const script = fileURLToPath(new URL("./run-worker.ts", import.meta.url));
 /** 시험이 시계를 옮기는 runner 진입점. */
@@ -228,14 +242,18 @@ function runner(
       child.send({ advance: ms });
     },
     /**
-     * runner의 종료 코드. 종료와 출력의 끝을 각각 상한 안에 확인한 뒤 돌려주므로, 그 뒤의 `output()`은 출력 전부다. 종료 상한은
-     * 끄기 확인(감독 실행기의 끄기 상한 30초 안팎)이 그 안에 들도록 넉넉히 둔다. 넘기면 무엇이 오지 않았는지 알리고 실패한다.
+     * runner의 종료 코드. 종료(`runnerEndMs`)와 출력의 끝(`outputAfterExitMs`)을 각각 상한 안에 확인한 뒤 돌려주므로, 그 뒤의
+     * `output()`은 출력 전부다. 넘기면 무엇이 오지 않았는지 알리고 실패한다.
      */
     ended: async () => {
-      const [code] = await within(exited, 90_000, "the runner did not exit");
+      const [code] = await within(
+        exited,
+        runnerEndMs,
+        "the runner did not exit"
+      );
       await within(
         outputEnded,
-        10_000,
+        outputAfterExitMs,
         "the output of the runner did not end after it exited"
       );
       return code;
@@ -305,7 +323,7 @@ test("a runner refuses missing, repeated, conflicting and unknown arguments befo
     for (const [shape, args, message] of cases) {
       const result = spawnSync(process.execPath, [script, ...args], {
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: argumentRunMs,
         killSignal: "SIGKILL",
         env: { ...process.env, PATH: "" },
       });

@@ -33,6 +33,9 @@ export interface WorkerTree {
 /** A signal to the runner that stops the whole call. */
 export type StopSignal = "SIGHUP" | "SIGINT" | "SIGTERM";
 
+/** 한 번의 호출이 하는 시도의 최대 수: 세션 없이 끝난 첫 시도 뒤 한 번 더 한다(`run`). */
+export const maxAttempts = 2;
+
 const signalNumbers: Record<StopSignal, number> = {
   SIGHUP: 1,
   SIGINT: 2,
@@ -186,7 +189,7 @@ export function createWorkerRun({
         attempts += 1;
         result = await attempt(start(), deadlineAt);
       } while (
-        attempts < 2 &&
+        attempts < maxAttempts &&
         !requested &&
         !result.spawnError &&
         !result.stopFailure &&
