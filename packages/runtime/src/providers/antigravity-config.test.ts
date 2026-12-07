@@ -200,9 +200,11 @@ const momentWorkers = 8;
 const lastMoment = 10;
 /**
  * 바꿔치기 시험의 러너 시한: 일꾼 하나가 차례로 도는 계획 수만큼 폴더 만들기(`folderMakeMs`)와 설정 스크립트 실행(스스로 끝나는 실행,
- * `runnerMs`의 `runs`)을 기다린다. 일꾼끼리는 함께 돌아 가장 많이 도는 일꾼의 합이 시험의 끝이다.
+ * `runnerMs`의 `runs`)을 기다린다. 일꾼끼리는 함께 돌아 가장 많이 도는 일꾼의 합이 시험의 끝이다. 일꾼이 큐에서 하나씩 가져가므로,
+ * 다른 일꾼이 기다리는 사이 먼저 끝난 일꾼이 다음 계획을 하나 더 가져갈 수 있어 가장 많이 도는 일꾼은 `Math.ceil(n / k) + 1`회다.
  */
-const plansPerWorker = Math.ceil(moments(lastMoment).length / momentWorkers);
+const plansPerWorker =
+  Math.ceil(moments(lastMoment).length / momentWorkers) + 1;
 async function atEveryMoment(
   last: number,
   attempt: (plan: { swapAt: number; restoreAt: number }) => Promise<number>

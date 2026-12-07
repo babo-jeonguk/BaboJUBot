@@ -3,7 +3,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -19,9 +19,6 @@ vi.mock("@babojubot/process", async (original) =>
 const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-afterEach(() => {
-  vi.restoreAllMocks();
-});
 async function run(stopFails: boolean) {
   const stateDir = await folders.within(
     folders.make("babojubot-record-"),

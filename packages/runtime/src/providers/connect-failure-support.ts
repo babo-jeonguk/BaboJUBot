@@ -771,7 +771,11 @@ export function failingRelayClosesDuring<T>(
       // 확인한다. 시험이 받지 않은 거절은 끝을 확인해도 원인과 함께 알린다(`acquireRun`과 같은 규칙).
       failedStart: async (failure, deadline, { received }) => {
         await confirmRealCloses(fault, deadline);
-        if (!received) throw failure;
+        if (!received)
+          throw new Error(
+            "the call a relay close fault arms failed and the test did not take its failure",
+            { cause: failure }
+          );
       },
     }
   );

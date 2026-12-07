@@ -31,11 +31,14 @@ import type { Deadline } from "@babojubot/process/test-support";
 // 실제 에이전트 프로그램 대신 Node.js 합성 프로그램을 쓴다.
 const windows = process.platform === "win32";
 /**
- * 실행 시도 하나가 끝을 청받은 뒤(`end()`) 끝나기까지의 상한: 트리 끄기와 그 뒤 출력이 닫히기(`treeRunEndMs`). 입력을 닫은 뒤 트리를
- * 끄기 전의 유예(process.ts `end`, 제품이 이름으로 내보내지 않는 2초)는 여유(`outerMarginMs`) 안에 든다. 스스로 끝나는 실행 시도도
- * 이 안에 끝난다.
+ * 입력을 닫은 뒤 트리를 끄기 전의 유예. process.ts `end`의 값과 같다(제품이 이름으로 내보내지 않아 여기 적는다. 바뀌면 함께 바꾼다).
  */
-const runEndMs = treeRunEndMs + outerMarginMs;
+const inputCloseGraceMs = 2_000;
+/**
+ * 실행 시도 하나가 끝을 청받은 뒤(`end()`) 끝나기까지의 상한: 입력을 닫은 뒤의 유예, 트리 끄기와 그 뒤 출력이 닫히기(`treeRunEndMs`),
+ * 여유. 스스로 끝나는 실행 시도도 이 안에 끝난다.
+ */
+const runEndMs = inputCloseGraceMs + treeRunEndMs + outerMarginMs;
 /** 시험이 띄운 서버가 감독 실행기를 준비하고(`preparingProcessMs`) 실행 시도를 띄워 그 자손을 알리기까지의 상한. */
 const serverReadyMs = preparingProcessMs + waitMs;
 /**
@@ -435,7 +438,20 @@ describe.runIf(windows)("startProcess on Windows", () => {
       // 실행 시도의 프로그램은 자식을 남긴 뒤에야 그 자식의 이름을 알린다: 그 줄이 오면 프로그램(이름은 이 시험이 정함)과 자식이 모두
       // 돌고 있다. 서버가 그 전에 끝나면 줄 없이 실패한다.
       const childLine = await readyLine(server, /"child"/, serverReadyMs);
-      const childName = (JSON.parse(childLine) as { child: string }).child;
+      const parsed: unknown = JSON.parse(childLine);
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        !("child" in parsed) ||
+        typeof parsed.child !== "string"
+      )
+        throw new Error(
+          `the program's child line did not name a child: ${childLine}`
+        );
+      const childName = parsed.child;
+      // 프로그램은 자식을 남기는 일을 연결을 쥐기 전에 할 수 있다. 연결이 온 뒤에 서버를 끈다: 연결 전에 꺼진 프로그램은 닫힘을
+      // 보일 수 없다(공용 준비 줄 기다림은 맞은 줄 뒤 같은 조각을 버리므로 프로그램 줄을 또 읽어 기다리지 않는다).
+      await lifelines.connected(programName, waitMs);
       descendants.push(childName, programName);
       const exited = once(server, "exit");
       server.kill("SIGKILL");
@@ -443,7 +459,7 @@ describe.runIf(windows)("startProcess on Windows", () => {
       await lifelines.closed(programName, waitMs);
       await lifelines.closed(childName, waitMs);
     },
-    runnerMs([folderMakeMs, serverReadyMs, waitMs, waitMs, waitMs])
+    runnerMs([folderMakeMs, serverReadyMs, waitMs, waitMs, waitMs, waitMs])
   );
 
   // 프로그램을 찾지 못하면 지금처럼 시작 실패로 알린다. 실행기의 cmd.exe 경유로 바뀌어 종료 코드 1로 끝나지 않는다.

@@ -16,6 +16,7 @@ import {
   acquireListener,
   awaitedLater,
   folderMakeMs,
+  neverAborted,
 } from "@babojubot/process/test-cleanup";
 import { permissionDenial } from "@babojubot/process/test-support";
 import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
@@ -742,7 +743,7 @@ describe("the credential relay", () => {
     const { up, relay, url, server } = await setup({
       credential: async () => {
         startedReading.fire();
-        await reading.wait(new AbortController().signal);
+        await reading.wait(neverAborted);
         return "real-account-secret";
       },
     });
@@ -1139,7 +1140,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
       credential: async () => {
         const n = reads++;
         starts[n]?.fire();
-        await holds[n]?.wait(new AbortController().signal);
+        await holds[n]?.wait(neverAborted);
         return login;
       },
       started: (n: number) =>

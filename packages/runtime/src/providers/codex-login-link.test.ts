@@ -17,7 +17,7 @@ import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import { loginLink } from "./login-link.ts";
 import { request, waitMs } from "./test-support.ts";
 import { testFolders } from "@babojubot/process/testing";
-import { folderMakeMs } from "@babojubot/process/test-cleanup";
+import { folderMakeMs, neverAborted } from "@babojubot/process/test-cleanup";
 import { providerOwnership } from "./test-folders.ts";
 import { insideFolder, realPlace } from "@babojubot/process/test-support";
 
@@ -58,7 +58,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         // 붙잡힌 rename은 gate가 열리기를 기다린다. 멈춤 신호는 받지 않는다: gate는 정리의 첫 동기 단계에서 열린다.
         if (heldOriginalRename)
           return heldOriginalRename
-            .wait(new AbortController().signal)
+            .wait(neverAborted)
             .then(() => actual.rename(...args));
       }
       return actual.rename(...args);

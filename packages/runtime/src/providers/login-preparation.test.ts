@@ -21,7 +21,11 @@ import type { ContainerSettings } from "./container.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import { attachedRelayHub, request, runnerMs, waitMs } from "./test-support.ts";
 import { insideFolder, realPlace } from "@babojubot/process/test-support";
-import { acquireListener, folderMakeMs } from "@babojubot/process/test-cleanup";
+import {
+  acquireListener,
+  folderMakeMs,
+  listenerListenMs,
+} from "@babojubot/process/test-cleanup";
 import { callArming } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
@@ -231,6 +235,8 @@ const connections: {
   },
 ];
 
+/** `setup`이 차례로 기다리는 상한: 시험 폴더 만들기, 상류 서버와 중계 서버의 듣기. */
+const setupWaits = [folderMakeMs, listenerListenMs, listenerListenMs];
 async function setup(connection: (typeof connections)[number]) {
   const root = await realpath(
     await folders.within(
@@ -626,9 +632,9 @@ describe.each(connections)("$name", (connection) => {
       expect(env.relay.failed()).toBe(false);
       await running;
       expect(await readlink(env.connectionPlace)).toBe(env.original);
-      // 차례로 도는 보고하는 기다림: 첫 rename의 gate 도착, 중계의 넘겨받음, 첫 rename, 중계의 답(`waitMs` 넷).
+      // 차례로 도는 보고하는 기다림: 준비(`setupWaits`), 첫 rename의 gate 도착, 중계의 넘겨받음, 첫 rename, 중계의 답(`waitMs` 넷).
     },
-    runnerMs([waitMs, waitMs, waitMs, waitMs])
+    runnerMs([...setupWaits, waitMs, waitMs, waitMs, waitMs])
   );
 
   it("holds a relay request that comes while the login is moved to the connection folder when links become impossible, then sends it with that login", async () => {

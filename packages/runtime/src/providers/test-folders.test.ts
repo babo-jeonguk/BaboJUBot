@@ -5,7 +5,7 @@ import { providerOwnership } from "./test-folders.ts";
 import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
 import { fakeDeclarations } from "../testing.ts";
 import { request, waitMs } from "./test-support.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 
 // 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. 정리를 시험이 직접 부르는 소유자(`drivenTestFolders`)에 프로바이더 입구를 붙인다.
 // 폴더·프로그램 정리 자체의 시험은 @babojubot/process의 test-folders.test.ts에 있고, 여기는 프로바이더 연결 맡기기만 본다.
@@ -39,7 +39,7 @@ function heldProvider(
   const gate = leftovers.gate();
   const execute: RuntimeAdapter["execute"] = (_request, { signal }) =>
     stuck
-      ? gate.wait(new AbortController().signal).then(end)
+      ? gate.wait(neverAborted).then(end)
       : new Promise<RunResult>((resolve) => {
           signal.addEventListener("abort", () =>
             setTimeout(() => resolve(end()), 20)

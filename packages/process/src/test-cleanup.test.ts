@@ -56,7 +56,7 @@ vi.mock("node:process", async (original) => {
   return { ...real, kill };
 });
 
-// 정리 실패가 시험의 원래 실패를 가리지 않고, 한 정리가 실패해도 나머지 정리를 한다.
+// 한 단계가 실패해도 나머지 단계를 시도하고, 실패를 모아 알린다.
 describe("attemptAll", () => {
   it("tries every step in order and succeeds when they all do", async () => {
     const ran: string[] = [];

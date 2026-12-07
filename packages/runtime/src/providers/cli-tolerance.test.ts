@@ -131,7 +131,7 @@ describe("failures around the run", () => {
         ["[provider] the codex readiness check failed (exit 3)"],
       ]);
     },
-    runnerMs([folderMakeMs])
+    runnerMs([folderMakeMs], 2)
   );
 
   it(
@@ -168,7 +168,7 @@ describe("Antigravity login", () => {
         reason: "check_failed",
       });
     },
-    runnerMs([folderMakeMs, folderMakeMs, folderMakeMs])
+    runnerMs([folderMakeMs, folderMakeMs, folderMakeMs], 3)
   );
 
   it(
@@ -237,7 +237,7 @@ describe("what the program reports", () => {
         outputTokens: 130,
       });
     },
-    runnerMs([folderMakeMs])
+    runnerMs([folderMakeMs], 2)
   );
 });
 
@@ -294,7 +294,7 @@ describe("Claude login and steering", () => {
         reason: "product_login_missing",
       });
     },
-    runnerMs([folderMakeMs, folderMakeMs])
+    runnerMs([folderMakeMs, folderMakeMs], 2)
   );
 
   it(

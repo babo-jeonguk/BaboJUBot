@@ -30,6 +30,9 @@ import {
 import { outerMarginMs, within } from "@babojubot/process/test-support";
 import { runnerMs, waitMs } from "./test-support.ts";
 
+/** `ps`가 프로그램의 시작 시각을 알리기까지의 상한(동기 실행의 `timeout`). */
+const psStartMs = waitMs;
+
 /**
  * 실행의 시작: 이 시험 프로세스의 시작 시각을 감독 실행기가 쓰는 단위로 나타낸 것. 기록의 시작 시각은 정리 요청의 실행 시작(`since`)으로도
  * 쓰이므로, 실제 기록처럼 과거의 값이어야 그 전부터 있던 이 컴퓨터의 숨은 프로그램(gpg-agent, macOS에서 정보가 막힌 로그인 때
@@ -156,7 +159,7 @@ async function leftGroup() {
   );
   await within(
     once(leader, "close"),
-    10_000,
+    waitMs,
     `group leader ${leader.pid} did not end after its member connected`
   );
   return { group: leader.pid!, name: member.name, end: member.end };
@@ -230,7 +233,7 @@ it.runIf(process.platform === "linux")(
         await recoverProviderProcesses(root);
         expect(await readdir(directory)).toEqual([]);
       },
-      { timeout: 10_000, interval: 50 }
+      { timeout: waitMs, interval: 50 }
     );
   }
 );
@@ -280,6 +283,9 @@ it(
 it.skipIf(process.platform === "win32")(
   "does not take a recorded start kept only to the second as the process's identity",
   async () => {
+    ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
+      () => {}
+    );
     const { root, directory } = await records();
     const child = folders.ownChild(longRunning);
     // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
@@ -289,7 +295,7 @@ it.skipIf(process.platform === "win32")(
     const lstart = spawnSync("ps", ["-o", "lstart=", "-p", String(child.pid)], {
       encoding: "utf8",
       env: { ...process.env, LC_ALL: "C" },
-      timeout: 10_000,
+      timeout: psStartMs,
     }).stdout;
     await writeFile(
       path.join(directory, file),
@@ -299,16 +305,14 @@ it.skipIf(process.platform === "win32")(
         started: Date.parse(lstart.trim()),
       })
     );
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await recoverProviderProcesses(root, { platform: withoutProc });
-    warn.mockRestore();
     expect(lease.requests.map((request) => request.recorded)).toEqual([
       undefined,
     ]);
     expect(gone(child)).toBe(false);
     expect(await readdir(directory)).toEqual([file]);
   },
-  runnerMs([folderMakeMs])
+  runnerMs([folderMakeMs, psStartMs])
 );
 
 // 시작 시각을 남기기 전에 서버가 죽은 기록이다. 우리 것인지 모르니 건드리지 않고 남긴다.
@@ -462,10 +466,10 @@ it.skipIf(process.platform === "win32")(
         await recoverProviderProcesses(root, { platform: withoutProc });
         expect(await readdir(directory)).toEqual([]);
       },
-      { timeout: 10_000, interval: 50 }
+      { timeout: waitMs, interval: 50 }
     );
   },
-  runnerMs([folderMakeMs, folderMakeMs, waitMs])
+  runnerMs([folderMakeMs, folderMakeMs, waitMs, waitMs])
 );
 
 // 시작 시각을 알 수 없다고 끝난 것은 아니다. 프로세스가 살아 있으면 기록을 남긴다.
@@ -536,11 +540,11 @@ const marked = async (
     })
   );
   const closed = awaitedLater(once(child, "close"));
-  await readyLine(child);
+  await readyLine(child, "ready", waitMs);
   return {
     child,
     closed: () =>
-      within(closed, 10_000, `marked program ${child.pid} did not end`),
+      within(closed, waitMs, `marked program ${child.pid} did not end`),
   };
 };
 /** 지금 부팅의 식별자. Linux만 기록에 남긴다. */
@@ -575,7 +579,7 @@ it.each(platforms)(
     expect(gone(ignored.child)).toBe(false);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs])
+  runnerMs([folderMakeMs, waitMs, waitMs, waitMs])
 );
 
 // 대표만 끝나고 그룹이 남았을 때 /proc가 없으면 번호만으로는 우리 것인지 몰랐다. 남은 것이 모두 표식을 가졌으면 끄고 기록을 지운다.
@@ -592,22 +596,24 @@ it.each(platforms)(
     await recordFor(directory, group, value);
     await recoverProviderProcesses(root, { platform });
     // 남은 구성원이 꺼졌는지는 그 구성원이 쥔 연결의 닫힘으로 본다(거둔 대표의 그룹 번호로 보지 않는다).
-    await lifelines.closed(member.name);
+    await lifelines.closed(member.name, waitMs);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, folderMakeMs])
+  runnerMs([folderMakeMs, folderMakeMs, waitMs, waitMs, waitMs])
 );
 
 it.skipIf(process.platform === "win32")(
   "keeps the record when programs with the run marker could not be looked up",
   async () => {
+    const warn = ownedSpy(folders, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => {});
     const { root, directory } = await records();
     const finished = spawnSync(process.execPath, ["-e", ""]).pid;
     const marker = crypto.randomUUID();
     await recordFor(directory, finished, marker);
     const fails = { lease: marker, failedAt: [] as string[] };
     lease.fails = fails;
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await recoverProviderProcesses(root);
     // 주입한 정리 실패는 그 기록의 표식을 실은 요청에서 났다.
     expect(fails.failedAt).toEqual([marker]);
@@ -615,7 +621,6 @@ it.skipIf(process.platform === "win32")(
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("it stays for the next start")
     );
-    warn.mockRestore();
   }
 );
 

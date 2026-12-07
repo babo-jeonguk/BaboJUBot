@@ -13,6 +13,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { exited, testFolders } from "@babojubot/process/testing";
 import { outerMarginMs, within } from "@babojubot/process/test-support";
+import { waitMs } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // Claude Code·Codex·Antigravity는 셸 명령을 새 세션에 띄운다. 프로그램이 어떻게 끝나든, 실행 시도의 정리가 끝나면(`done`)
@@ -82,10 +83,7 @@ child.stdout.once("data", (data) => {
 });
 ${keep};
 `;
-  let report!: (frame: { child: number; grandchild: number }) => void;
-  const reported = new Promise<{ child: number; grandchild: number }>(
-    (resolve) => (report = resolve)
-  );
+  const reported = folders.signal();
   // 정리는 폴더 정리 하나가 맡는다. 실행 시도를 띄운 직후 맡기고, 그 실행 시도가 띄울 자식·손자의 정리를 바로 뒤에 맡긴다. 정리는
   // 늦게 맡긴 것부터 하므로 남은 프로그램을 먼저 끄고(그래서 실행 시도의 정리가 그것에 매이지 않는다), 그 뒤 실행 시도를 끝내고 그
   // 끝을 확인한다(`ownRun`: 끝을 확인하지 못하면 정리 실패). 한 대상이 실패해도 나머지를 하고, 번호를 남긴 폴더는 모두 끝난 뒤에만 지운다.
@@ -95,16 +93,19 @@ ${keep};
       args: [],
       cwd: process.cwd(),
       env: { PATH: process.env.PATH },
-      onFrame: async (frame) => {
-        report(frame as { child: number; grandchild: number });
+      onFrame: async () => {
+        reported.fire();
       },
     })
   );
   folders.own(child.end, names.child);
   folders.own(grandchild.end, names.grandchild);
-  // 번호를 알리기 전에 프로그램이 끝나면 기다리지 않고 실패한다.
+  // 번호를 알리기 전에 프로그램이 끝나면 기다리지 않고 실패한다. 알림도 끝도 오지 않으면 보고 상한에 실패한다.
   const left = Promise.race([
-    reported,
+    reported.arrived(
+      waitMs,
+      "the program did not report the processes it left"
+    ),
     run.exited.then(() => {
       throw new Error("exited before reporting");
     }),

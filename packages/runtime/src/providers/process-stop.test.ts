@@ -86,7 +86,7 @@ describe("stopping a tree", () => {
             })
           )
       );
-      await lifelines.connected(leader.name);
+      await lifelines.connected(leader.name, waitMs);
       attempt.end();
       const exit = await within(
         attempt.done,

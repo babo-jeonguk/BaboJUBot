@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { claudeModels, claudeModelsFor } from "./claude-models.ts";
@@ -17,7 +17,6 @@ const createClaudeProvider = providers.owning(unownedClaudeProvider);
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  vi.restoreAllMocks();
 });
 const additional = "BABOJUBOT_CLAUDE_ADDITIONAL_MODELS";
 
@@ -67,7 +66,9 @@ it("renames a built-in model in place when the ID is the same", () => {
 it.each(["not json", '{"id":"x","label":"X"}'])(
   "warns and keeps the built-in list when the setting is unusable: %s",
   (value) => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = ownedSpy(folders, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => {});
     vi.stubEnv(additional, value);
     expect(claudeModelsFor("claude")).toEqual(claudeModels);
     expect(warn).toHaveBeenCalledOnce();
@@ -75,7 +76,9 @@ it.each(["not json", '{"id":"x","label":"X"}'])(
 );
 
 it("skips only the unusable rows and warns about each", () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const warn = ownedSpy(folders, () =>
+    vi.spyOn(console, "warn")
+  ).mockImplementation(() => {});
   vi.stubEnv(
     additional,
     JSON.stringify([{ id: "kept", label: "Kept" }, { id: "no-label" }, "text"])
@@ -87,7 +90,9 @@ it("skips only the unusable rows and warns about each", () => {
 });
 
 it("keeps the built-in name when a rename has nothing to show", () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const warn = ownedSpy(folders, () =>
+    vi.spyOn(console, "warn")
+  ).mockImplementation(() => {});
   vi.stubEnv(
     additional,
     JSON.stringify([{ id: "claude-opus-5-5", label: "   " }])

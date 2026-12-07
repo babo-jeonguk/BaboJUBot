@@ -6,6 +6,7 @@ import {
   acquireListener,
   awaitedLater,
   folderMakeMs,
+  listenerListenMs,
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
@@ -33,18 +34,22 @@ const folders = testFolders();
 const providers = providerOwnership(folders);
 const createCursorProvider = providers.owning(unownedCursorProvider);
 /**
+ * 가짜 ACP 프로그램으로 모델 목록을 묻는 회차 `passes`번의 러너 시한: 회차마다 폴더 만들기(`folderMakeMs`)·그 회차가 더 기다리는
+ * 것(`alsoEachPass`, 취소 gate 서버의 듣기 등)·조회의 거절 기다림(`waitMs`)·보고하지 않는 실행 하나(`runnerMs`의 `runs`).
+ */
+const probePassesMs = (passes: number, alsoEachPass: readonly number[] = []) =>
+  runnerMs(
+    Array.from({ length: passes }, () => [
+      folderMakeMs,
+      ...alsoEachPass,
+      waitMs,
+    ]).flat(),
+    passes
+  );
+/**
  * 모델 목록 조회의 기대한 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받지 않은 거절은 정리가 원인과 함께 알린다). 조회는
  * 가짜 ACP 프로그램 하나의 시작부터 끝까지라 보고하는 기다림 하나의 상한(`waitMs`)으로 기다린다.
  */
-/**
- * 가짜 ACP 프로그램으로 모델 목록을 묻는 회차 `passes`번의 러너 시한: 회차마다 폴더 만들기(`folderMakeMs`)·조회의 거절 기다림
- * (`waitMs`)·보고하지 않는 실행 하나(`runnerMs`의 `runs`).
- */
-const probePassesMs = (passes: number) =>
-  runnerMs(
-    Array.from({ length: passes }, () => [folderMakeMs, waitMs]).flat(),
-    passes
-  );
 const refusal = (listing: Acquiring<unknown>) =>
   folders.rejection(listing, waitMs, "the model list was not refused");
 
@@ -1261,7 +1266,8 @@ describe("Cursor ACP model discovery", () => {
         "cursor/list_available_models",
       ]);
     },
-    probePassesMs(2)
+    // 회차마다 취소 gate 서버 하나를 듣는다(`openHttpGate`).
+    probePassesMs(2, [listenerListenMs])
   );
 
   it("rejects the model probe when tree cleanup is not confirmed after it handled a valid list", async () => {

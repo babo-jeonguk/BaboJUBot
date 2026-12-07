@@ -64,14 +64,21 @@ const heldCloseMs = 200;
 it("reports the relays' close failure with the deadline when a close the double caught does not end", async () => {
   // 대역 결함은 모듈 칸이라 이 시험의 끝에 되돌린다(맨 먼저 맡겨 맨 나중에).
   folders.own(async () => resetServerFaults(), "resetting the server faults");
+  // 판정하는 소유자: 기한이 지난 뒤에도 도는 판정의 실패는 그 기한 실패가 이미 알렸으므로 모아만 둔다.
+  const late: Error[] = [];
+  const judging = drivenTestFolders({
+    stopTimeoutMs: heldCloseMs,
+    lateFailure: (failure) => late.push(failure),
+  });
   const dir = await folders.within(
     folders.make("close-fault-"),
     folderMakeMs,
     "the socket folder was not made"
   );
   const at = path.join(dir, "relay.sock");
-  const server = await acquireListener(
-    folders,
+  // 판정하는 소유자가 서버를 얻어 그 정리가 닫기의 결과를 받는다.
+  await acquireListener(
+    judging,
     () => net.createServer(),
     { path: at },
     "the relay server"
@@ -83,21 +90,15 @@ it("reports the relays' close failure with the deadline when a close the double 
     at: (address) => address === at,
     held: holding.holds.gate(),
   };
-  // 판정하는 소유자: 기한이 지난 뒤에도 도는 판정의 실패는 그 기한 실패가 이미 알렸으므로 모아만 둔다.
-  const late: Error[] = [];
-  const judging = drivenTestFolders({
-    stopTimeoutMs: heldCloseMs,
-    lateFailure: (failure) => late.push(failure),
-  });
   const refused = new Error("the relay close failed");
   failingRelayCloses(
     judging,
     (address) => address === at,
     () => {
       // 붙잡힌 닫기는 결함에 잡혀 판정이 그 끝을 기다린다. 닫기의 결과는 시험의 소유자가 서버를 놓을 때 받는다.
-      server.close(() => {});
       return Promise.reject(refused);
     }
   );
   await expect(judging.cleanup()).rejects.toThrow(refused.message);
+  expect(late).toEqual([]);
 });

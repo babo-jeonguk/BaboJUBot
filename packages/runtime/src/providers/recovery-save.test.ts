@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import { recordProcess } from "./recovery.ts";
 import { runnerMs } from "./test-support.ts";
@@ -86,7 +86,6 @@ afterEach(async () => {
   vi.useRealTimers();
   rename.blocked = undefined;
   rename.removal = undefined;
-  vi.restoreAllMocks();
 });
 async function running() {
   const home = await folders.within(
@@ -114,8 +113,10 @@ async function running() {
 it(
   "saves the start time once the record stops being held",
   async () => {
+    const warn = ownedSpy(folders, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => {});
     const { home, pid, file, directory } = await running();
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     // 다시 쓰기 타이머를 시험이 돌린다(실제 시간 간격으로 기록을 다시 읽지 않는다). 막힌 세 번의 다시 시도가 그 자리에서 돌고 네 번째가 쓴다.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const start = startLater();
@@ -182,8 +183,10 @@ it(
 it(
   "warns and keeps the first record when the file stays held",
   async () => {
+    const warn = ownedSpy(folders, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => {});
     const { home, pid, file, directory } = await running();
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     // 다시 쓰기 타이머를 시험이 돌린다. 정해진 횟수를 모두 돈 뒤에 경고한다.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const start = startLater();
@@ -212,8 +215,10 @@ it(
 it(
   "throws the failure to place the record, not the failure to remove its temporary file",
   async () => {
+    const warn = ownedSpy(folders, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => {});
     const { home, pid, file, directory } = await running();
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const blocked = blockRenames(directory, Number.POSITIVE_INFINITY);
     const removal = {
       in: directory,

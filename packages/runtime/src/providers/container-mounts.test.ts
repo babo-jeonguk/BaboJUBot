@@ -1,15 +1,13 @@
 import {
   chmod,
   mkdir,
-  mkdtemp,
   realpath,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { RunRequest } from "@babojubot/contracts";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
@@ -51,7 +49,11 @@ const folders = testFolders();
 
 beforeEach(async () => {
   root = await realpath(
-    await mkdtemp(path.join(tmpdir(), "babojubot-mounts-"))
+    await folders.within(
+      folders.make("babojubot-mounts-"),
+      folderMakeMs,
+      "the mounts folder was not made"
+    )
   );
   data = path.join(root, "data");
   for (const id of [org, otherOrg]) {
@@ -68,7 +70,6 @@ beforeEach(async () => {
   await mkdir(home, { recursive: true });
   await mkdir(login, { recursive: true });
 });
-afterEach(() => removeFolder(root));
 
 const workspace = (
   organizationId = org,

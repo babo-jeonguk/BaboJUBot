@@ -85,6 +85,9 @@ import type { CredentialRelay } from "./credential-relay.ts";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
 
+/** FIFO(`mkfifo`) 하나를 만드는 상한. 폴더 만들기와 같은 상한을 쓴다. */
+const fifoMakeMs = folderMakeMs;
+
 /**
  * 공용 실행(`runTree`)의 결과를 그 시험이 부른 호출의 문맥에서만 갈음한다(`treeCalls`, 문맥 밖이면 실제로 돈다). 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 그 트리를 끝낸 신호를
  * 함께 가질 수 있다. 두 값을 함께 가진 결과를 주입해 둘 다 남는지 본다(#286 리뷰 1회차 STD-2).
@@ -1482,7 +1485,7 @@ describe.skipIf(process.platform === "win32")(
         "a FIFO in place of the organization's login folder",
         async (config: string) => {
           await mkdir(path.dirname(config), { recursive: true });
-          execFileSync("mkfifo", [config], { timeout: 10_000 });
+          execFileSync("mkfifo", [config], { timeout: fifoMakeMs });
         },
         "path",
       ],
@@ -2054,7 +2057,7 @@ describe.skipIf(process.platform === "win32")(
         async (data: string) => {
           await mkdir(path.join(data, "opencode"), { recursive: true });
           execFileSync("mkfifo", [path.join(data, "opencode", "opencode.db")], {
-            timeout: 10_000,
+            timeout: fifoMakeMs,
           });
         },
         "notRegular",
@@ -2065,7 +2068,7 @@ describe.skipIf(process.platform === "win32")(
         async (data: string) => {
           await mkdir(data, { recursive: true });
           execFileSync("mkfifo", [path.join(data, "opencode")], {
-            timeout: 10_000,
+            timeout: fifoMakeMs,
           });
         },
         "path",
@@ -2107,7 +2110,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, fifoMakeMs])
     );
 
     // 서버는 조직의 저장소를 경로로 열지 않고 DB와 WAL을 차례로 복사해 사본을 연다. 그 사이 원본의 체크포인트가 WAL에만 있던
@@ -2121,41 +2124,42 @@ describe.skipIf(process.platform === "win32")(
         const t = await openCodeSetup();
         const store = path.join(t.organization, "data", "opencode");
         await mkdir(store, { recursive: true });
-        const db = new DatabaseSync(path.join(store, "opencode.db"));
-        try {
-          db.exec("PRAGMA journal_mode=WAL");
-          db.exec("PRAGMA wal_autocheckpoint=0");
-          db.exec(
-            "create table credential (id text primary key, integration_id text, label text not null, value text not null, active integer)"
-          );
-          db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-          // 로그인 행은 WAL에만 있다.
-          db.prepare(
-            "insert into credential (id, integration_id, label, value, active) values (?, ?, ?, ?, 1)"
-          ).run("cred_left", "opencode-go", "Go", JSON.stringify({ key: "x" }));
-          const beforeWal = {
-            at: path.join(store, "opencode.db-wal"),
-            run: () => db.exec("PRAGMA wal_checkpoint(TRUNCATE)"),
-            ran: false,
-          };
-          opening.beforeWal = beforeWal;
-          warned.mockClear().mockImplementation(() => {});
+        // 시험이 연 저장소는 이 시험의 소유자가 얻는다(정리가 실행을 멈춘 뒤 닫는다).
+        const db = folders.acquire(
+          () => new DatabaseSync(path.join(store, "opencode.db")),
+          async (opened) => opened.close(),
+          "the organization's test database"
+        );
+        db.exec("PRAGMA journal_mode=WAL");
+        db.exec("PRAGMA wal_autocheckpoint=0");
+        db.exec(
+          "create table credential (id text primary key, integration_id text, label text not null, value text not null, active integer)"
+        );
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        // 로그인 행은 WAL에만 있다.
+        db.prepare(
+          "insert into credential (id, integration_id, label, value, active) values (?, ?, ?, ?, 1)"
+        ).run("cred_left", "opencode-go", "Go", JSON.stringify({ key: "x" }));
+        const beforeWal = {
+          at: path.join(store, "opencode.db-wal"),
+          run: () => db.exec("PRAGMA wal_checkpoint(TRUNCATE)"),
+          ran: false,
+        };
+        opening.beforeWal = beforeWal;
+        warned.mockClear().mockImplementation(() => {});
 
-          const result = await t
-            .provider()
-            .adapter.execute(t.input("opencode-go/glm-5.3"), control());
-          // 체크포인트가 그 시험 저장소의 WAL 열기 바로 전에 돌았다.
-          expect(beforeWal.ran).toBe(true);
-          expect(result.stopReason).toBe("failed");
-          expectUnverified(result.error, "changed");
-          expect(warned).toHaveBeenCalledWith(
-            "[provider] the OpenCode login store changed while it was copied; the remaining login could not be checked"
-          );
-          expect(await t.env.calls()).toEqual([]);
-          expect(t.network.urls).toHaveLength(0);
-        } finally {
-          db.close();
-        }
+        const result = await t
+          .provider()
+          .adapter.execute(t.input("opencode-go/glm-5.3"), control());
+        // 체크포인트가 그 시험 저장소의 WAL 열기 바로 전에 돌았다.
+        expect(beforeWal.ran).toBe(true);
+        expect(result.stopReason).toBe("failed");
+        expectUnverified(result.error, "changed");
+        expect(warned).toHaveBeenCalledWith(
+          "[provider] the OpenCode login store changed while it was copied; the remaining login could not be checked"
+        );
+        expect(await t.env.calls()).toEqual([]);
+        expect(t.network.urls).toHaveLength(0);
       },
       runnerMs([folderMakeMs])
     );
@@ -2387,10 +2391,9 @@ describe.skipIf(process.platform === "win32")(
           )
           .toBe(true);
         // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작한다. 그 실행은 옮기기를 기다린다고 알린 자리에서 멈춘다.
-        let waiting!: (text: string) => void;
-        const waitingForCopy = new Promise<string>((resolve) => {
-          waiting = resolve;
-        });
+        // 처음 알린 진행 문구를 담고 신호를 낸다(예전 resolver처럼 첫 문구만 본다).
+        const waitingForCopy = folders.signal();
+        let waitedFor: string | undefined;
         const isolated = awaitedLater(
           t.provider().adapter.execute(t.input(), {
             signal: new AbortController().signal,
@@ -2399,17 +2402,20 @@ describe.skipIf(process.platform === "win32")(
                 type: string;
                 text?: string;
               };
-              if (type === "progress" && text) waiting(text);
+              if (type === "progress" && text) {
+                waitedFor ??= text;
+                waitingForCopy.fire();
+              }
             },
           })
         );
-        expect(
-          await within(
-            waitingForCopy,
-            waitMs,
-            "the isolated run did not say it waits for the login copy"
-          )
-        ).toBe("로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다.");
+        await waitingForCopy.arrived(
+          waitMs,
+          "the isolated run did not say it waits for the login copy"
+        );
+        expect(waitedFor).toBe(
+          "로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다."
+        );
         expect(
           (await t.env.calls()).some((call) => call.args.includes("run"))
         ).toBe(false);

@@ -22,7 +22,12 @@ import {
   lifelineHolder,
   listenerListenMs,
 } from "@babojubot/process/test-cleanup";
-import { exited, readyLine, testFolders } from "@babojubot/process/testing";
+import {
+  exited,
+  ownedSpy,
+  readyLine,
+  testFolders,
+} from "@babojubot/process/testing";
 import { outerMarginMs, within } from "@babojubot/process/test-support";
 import { startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
@@ -57,7 +62,6 @@ beforeAll(async () => {
   lifelines = await acquireLifelines(suite);
 }, listenerListenMs + outerMarginMs);
 afterEach(async () => {
-  vi.restoreAllMocks();
   // 시험이 끄지 못한 것은 알린 때와 같은 시작 시각을 본 직후(사이에 기다림 없이)에만 그 번호로 끈다. 시작 시각이 다르거나 없으면
   // 그 번호는 이미 그 프로그램이 아니다(끝난 번호는 다른 프로그램에 다시 쓰일 수 있다).
   await attemptAll(
@@ -134,6 +138,9 @@ setInterval(() => {}, 1000);
     // 실행 시도 중 서버와 같은 cgroup에 생겼지만 실행 시도의 트리 밖인 프로그램은 표식 정리만 본다. 환경을 숨겼으면 우리 것인지
     // 확인하지 못하므로 끄지 않고, 정리 성공으로 보지 않는다(경고, 기록 유지).
     it("keep the run's record and are left running when they are not of its tree", async () => {
+      const error = ownedSpy(folders, () =>
+        vi.spyOn(console, "error")
+      ).mockImplementation(() => {});
       const stateDir = await folders.within(
         folders.make("babojubot-hidden-"),
         folderMakeMs,
@@ -155,7 +162,6 @@ setInterval(() => {}, 1000);
         "console.log(JSON.stringify({ started: true }));"
       );
       folders.own(leader.end, "the run's leader");
-      const error = vi.spyOn(console, "error").mockImplementation(() => {});
       let hidden: ChildProcess | undefined;
       // 이 실행 시도는 트리 밖의 프로그램을 확인하지 못해 그 끝이 `broken`이다. 그래서 `ownBrokenRun`에 맡긴다. 실제 끄기는 남은
       // 프로그램이 있다고 답한다(`TREE_LEFT`, 실행기가 끝난 뒤의 답). 이 장면은 그 코드 하나만 받고, 그 밖의 실패(실행기의 끝을 확인하지

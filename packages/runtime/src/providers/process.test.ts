@@ -443,6 +443,8 @@ describe("runProbe", () => {
       folders.own(held.end, "the program holding the output");
       const holder = `${held.code} setInterval(() => {}, 1000);`;
       const cancel = new AbortController();
+      // 본문이 어디서 실패해도 정리의 첫 동기 단계가 실제 시계로 되돌린다. 본문은 probe를 받은 바로 뒤에 되돌린다.
+      folders.atClose(() => vi.useRealTimers());
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       // probe는 그 일 자체를 정리에 등록한 뒤 띄운다(닫힌 정리면 띄우지 않고 던진다). 시험이 먼저 실패하면 정리의 첫 단계가 취소하고
       // 그 끝을 확인한다.
@@ -460,15 +462,12 @@ describe("runProbe", () => {
         { startMs: probeEndMs }
       );
       // 실제 시간 상한(소유자의 기다림은 가짜 시계와 무관하다). 출력 닫힘을 시간으로 기다리는 회귀는 끝나지 않고 이 상한에서 실패한다.
-      const result = await folders
-        .within(
-          running,
-          probeEndMs,
-          "the probe did not end with the clock still; it may wait for the held output by time"
-        )
-        .finally(() => {
-          vi.useRealTimers();
-        });
+      const result = await folders.within(
+        running,
+        probeEndMs,
+        "the probe did not end with the clock still; it may wait for the held output by time"
+      );
+      vi.useRealTimers();
       expect(result.stdout).toBe("done\n");
       await lifelines.closed("holder", waitMs);
     },
