@@ -47,8 +47,8 @@ import {
   sceneOutcome,
 } from "./chaos-scenes.mjs";
 
-/** 장면 정리가 끈 시험용 명령의 끝을 확인하는 상한. */
-const commandEndWaitMs = 10_000;
+/** 장면 정리가 끈 시험용 명령의 끝을 확인하는 상한. 시험은 장면 정리를 기다리는 시한을 이것으로 계산한다(내보내기만, 값은 그대로). */
+export const commandEndWaitMs = 10_000;
 /**
  * 가짜 연결 장면 본문의 API 호출 몫. 셀 수 없음: 루프백 API 왕복, 조용함 판정(`quietMs`), 가짜 준비 확인. 덮는 것: 가짜 연결 장면
  * 본문에서 가짜 명령 밖의 시간.

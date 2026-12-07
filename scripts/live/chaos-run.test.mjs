@@ -4,9 +4,38 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
-import { cleanupScene, prepareScene, signalCommands } from "./chaos-run.mjs";
+import {
+  folderMakeMs,
+  folderRemoveMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
+import { outerMarginMs } from "@babojubot/process/test-support";
+import {
+  cleanupScene,
+  commandEndWaitMs,
+  prepareScene,
+  signalCommands,
+} from "./chaos-run.mjs";
 import { removeEndedFolder } from "./chaos-server.mjs";
+import { pgrepLimitMs } from "./processes.mjs";
+
+/** 장면 준비(`prepareScene`)의 상한: 장면 폴더 둘 만들기(각 `folderMakeMs`)와, 권한·준비 콜백 몫의 여유. */
+const scenePrepareMs = 2 * folderMakeMs + outerMarginMs;
+/**
+ * 가짜 서버로 하는 장면 정리(`cleanupScene`)의 상한: 남은 시험용 명령 조회 둘(각 `pgrepLimitMs`), 끈 명령의 끝 확인(`commandEndWaitMs`),
+ * harness 폴더 지우기(`folderRemoveMs`), 여유. 가짜 서버의 정리(`dispose`)는 곧 돌아온다.
+ */
+const sceneCleanupMs =
+  2 * pgrepLimitMs + commandEndWaitMs + folderRemoveMs + outerMarginMs;
+
+/** 장면 준비를 소유자가 얻는다. 시험이 어디서 실패해도 정리가 그 끝을 확인한 뒤에 폴더를 지운다. */
+const preparing = (owner, ready, root) =>
+  owner.acquire(
+    () => prepareScene(ready, root),
+    "ends by itself",
+    "the scene preparation",
+    { startMs: scenePrepareMs }
+  );
 
 test("a failing scene preparation removes the folders it made and keeps its error", async () => {
   await withOwner(async (owner) => {
@@ -16,14 +45,20 @@ test("a failing scene preparation removes the folders it made and keeps its erro
       "the chaos-prepare folder was not made"
     );
     const failure = new Error("budget was not written");
-    await assert.rejects(
-      prepareScene(() => {
-        // 두 폴더를 만든 뒤 실패한다.
-        assert.equal(readdirSync(root).length, 2);
-        throw failure;
-      }, root),
-      (error) => error === failure
+    const refused = await owner.rejection(
+      preparing(
+        owner,
+        () => {
+          // 두 폴더를 만든 뒤 실패한다.
+          assert.equal(readdirSync(root).length, 2);
+          throw failure;
+        },
+        root
+      ),
+      scenePrepareMs,
+      "the scene preparation was not refused"
     );
+    assert.equal(refused, failure);
     assert.deepEqual(readdirSync(root), []);
   });
 });
@@ -35,7 +70,11 @@ test("a prepared scene has its home and harness folders, private to the owner", 
       folderMakeMs,
       "the chaos-prepare folder was not made"
     );
-    const { home, harnessDir } = await prepareScene(() => {}, root);
+    const { home, harnessDir } = await owner.within(
+      preparing(owner, () => {}, root),
+      scenePrepareMs,
+      "the scene preparation did not end"
+    );
     assert.deepEqual(
       readdirSync(root).sort(),
       [path.basename(home), path.basename(harnessDir)].sort()
@@ -57,7 +96,11 @@ async function cleanedUpWith(t, owner, dispose) {
     folderMakeMs,
     "the chaos-cleanup folder was not made"
   );
-  const { harnessDir } = await prepareScene(() => {}, root);
+  const { harnessDir } = await owner.within(
+    preparing(owner, () => {}, root),
+    scenePrepareMs,
+    "the scene preparation did not end"
+  );
   let disposed = 0;
   const server = {
     running: false,
@@ -68,11 +111,21 @@ async function cleanedUpWith(t, owner, dispose) {
     },
   };
   const reported = t.mock.method(console, "error");
-  const cleanup = await cleanupScene({
-    server,
-    harnessDir,
-    marker: `chaos-cleanup-test-${randomUUID()}`,
-  });
+  const cleanup = await owner.within(
+    owner.acquire(
+      () =>
+        cleanupScene({
+          server,
+          harnessDir,
+          marker: `chaos-cleanup-test-${randomUUID()}`,
+        }),
+      "ends by itself",
+      "the scene cleanup",
+      { startMs: sceneCleanupMs }
+    ),
+    sceneCleanupMs,
+    "the scene cleanup did not end"
+  );
   reported.mock.restore();
   assert.equal(disposed, 1);
   return {
