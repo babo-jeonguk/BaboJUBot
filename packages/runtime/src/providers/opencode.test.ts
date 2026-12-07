@@ -497,7 +497,12 @@ describe("one organization folder (#147)", () => {
       // 먼저 차례를 잡은 서버는 gate가 닫혀 있는 동안 뜨는 중이다. 뒤 실행이 기다린다고 알린 뒤에 연다.
       await waiting.before(runs);
       await openGate();
-      const results = await Promise.all(runs);
+      // 두 실행을 함께 기다리므로 러너는 실행 상한 한 칸으로 센다.
+      const results = await Promise.all(
+        runs.map((run) =>
+          folders.within(run, openCodeCallLimits.execute, "a run did not end")
+        )
+      );
       expect(results.map((r) => r.stopReason)).toEqual([
         "completed",
         "completed",
@@ -509,7 +514,7 @@ describe("one organization folder (#147)", () => {
       expect(sessions).toEqual([expect.any(String), expect.any(String)]);
       expect(sessions[0]).not.toBe(sessions[1]);
     },
-    runnerMs([folderMakeMs, arrivalMs], 2)
+    runnerMs([folderMakeMs, arrivalMs, openCodeCallLimits.execute])
   );
 
   it(
