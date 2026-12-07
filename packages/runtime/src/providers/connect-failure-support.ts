@@ -252,6 +252,14 @@ function codeError(message: string, code: string) {
   return Object.assign(new Error(message), { code });
 }
 
+/** `listen`의 첫 인수가 가리키는 파일 소켓 경로: 경로 글자(`listen(path)`)나 옵션의 `path`(`listen({ path })`). 포트로 들으면 없음이다. */
+function socketPath(address: unknown): string | undefined {
+  if (typeof address === "string") return address;
+  if (typeof address === "object" && address !== null && "path" in address)
+    return typeof address.path === "string" ? address.path : undefined;
+  return undefined;
+}
+
 /** 대역이 만드는 서버: `serverFaults`가 정한 듣기·닫기만 실패로 답하고, 그 밖에는 진짜 서버(`Base`)와 같다. */
 function faultyServer(Base: typeof netModule.Server) {
   return class extends Base {
@@ -261,14 +269,15 @@ function faultyServer(Base: typeof netModule.Server) {
       // 결함은 그 시험이 부른 제품 호출의 문맥에서 불린 순간 잡는다(`failingListensDuring`).
       const fault = listenCalls.current();
       const [address] = args;
-      if (fault && typeof address === "string" && fault.at(address)) {
-        fault.refused.push(address);
+      const socket = socketPath(address);
+      if (fault && socket !== undefined && fault.at(socket)) {
+        fault.refused.push(socket);
         process.nextTick(() =>
           this.emit("error", codeError("listen failed", fault.code))
         );
         return this;
       }
-      this.listenedAt = typeof address === "string" ? address : undefined;
+      this.listenedAt = socket;
       const watching = listenWatchCalls.current();
       const listening = (super.listen as (...args: unknown[]) => this)(...args);
       watching?.watch(address, this);
