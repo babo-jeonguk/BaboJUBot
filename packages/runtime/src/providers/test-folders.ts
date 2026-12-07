@@ -65,11 +65,12 @@ type OwnedCall<F> = F extends (...args: infer A) => Promise<infer R>
  */
 type OwnedAdapter = Omit<
   RuntimeAdapter,
-  "execute" | "checkReadiness" | "precompact"
+  "execute" | "checkReadiness" | "precompact" | "steer"
 > & {
   execute: OwnedCall<RuntimeAdapter["execute"]>;
   checkReadiness: OwnedCall<RuntimeAdapter["checkReadiness"]>;
   precompact?: OwnedCall<NonNullable<RuntimeAdapter["precompact"]>>;
+  steer?: OwnedCall<NonNullable<RuntimeAdapter["steer"]>>;
 };
 
 /** 정리에 맡긴 프로바이더 연결(`ownProvider`): 받은 연결과 같되 adapter와 모델 목록 조회가 소유자의 획득을 돌려준다. */
@@ -91,13 +92,18 @@ export type CallLimits = {
   checkReadiness: number;
   precompact?: number;
   listModels?: number;
+  /** 끼워 넣기(`steer`)가 돌아오기까지의 상한. 끼워 넣기는 멈춤 신호를 받지 않아 스스로 끝나기를 기다린다. */
+  steer?: number;
 };
 
 /** 프로바이더 입구가 맡기는 소유자의 면(`@babojubot/process/testing`의 `testFolders`·`drivenTestFolders`, `withOwner`가 연 소유자). */
 type ProviderOwner = Pick<ResourceOwner, "acquire" | "own" | "atClose">;
 
 /** 연결에 있는 호출의 끝 상한. 없으면 던진다(기본값으로 줄어들지 않게). */
-function limitOf(limits: CallLimits, call: "precompact" | "listModels") {
+function limitOf(
+  limits: CallLimits,
+  call: "precompact" | "listModels" | "steer"
+) {
   const ms = limits[call];
   if (ms === undefined)
     throw new TypeError(
@@ -224,6 +230,21 @@ export function providerOwnership(folders: ProviderOwner) {
     ): NonNullable<OwnedAdapter["precompact"]> =>
     (request, signal) =>
       ownCall(signal, (joined) => precompact(request, joined), precompactMs);
+  /** 끼워 넣기를 맡는다(`steerMs`: 돌아오기까지의 상한). 멈춤 신호가 없어 정리는 그 끝만 확인한다. */
+  const ownSteer =
+    (
+      steer: NonNullable<RuntimeAdapter["steer"]>,
+      steerMs: number
+    ): NonNullable<OwnedAdapter["steer"]> =>
+    (message) =>
+      folders.acquire(
+        () => steer(message),
+        "ends by itself",
+        "a provider steer",
+        {
+          startMs: steerMs,
+        }
+      );
   const ownAdapter = (
     adapter: RuntimeAdapter,
     limits: CallLimits
@@ -235,6 +256,7 @@ export function providerOwnership(folders: ProviderOwner) {
       execute: _execute,
       checkReadiness: _ready,
       precompact,
+      steer,
       ...rest
     } = adapter;
     const ownedAdapter: OwnedAdapter = {
@@ -254,6 +276,7 @@ export function providerOwnership(folders: ProviderOwner) {
       ...(precompact && {
         precompact: ownPrecompact(precompact, limitOf(limits, "precompact")),
       }),
+      ...(steer && { steer: ownSteer(steer, limitOf(limits, "steer")) }),
     };
     ownedAdapters.set(ownedAdapter, ownedAdapter);
     return ownedAdapter;

@@ -18,18 +18,20 @@ function folders(options?: { stopTimeoutMs?: number }) {
   return { ...owner, ...providerOwnership(owner) };
 }
 /**
- * 시험이 만든 가짜 일의 끝 상한. 가짜 실행은 멈춤 신호를 받고 곧(20 ms 뒤) 끝나고, 가짜 호출·실행 시도는 바로 끝난다. 제품 상한이 없는
+ * 시험이 만든 가짜 일의 끝 상한. 가짜 실행은 멈춤 신호를 받고 곧(20 ms 뒤) 끝나고, 가짜 호출·실행 시도·끼워 넣기는 바로 끝난다. 제품 상한이 없는
  * 일이라 시험의 보고하는 기다림 하나(`waitMs`)를 준다.
  */
 const fakeCallLimits = {
   execute: waitMs,
   checkReadiness: waitMs,
+  steer: waitMs,
 } satisfies CallLimits;
 /** 멈춤 신호를 받아도 끝나지 않는 가짜 실행(`stuck`)의 끝 상한. 정리가 그 시한에 걸려 실패하는 것을 짧게 본다(결과는 길이와 무관하다). */
 const stuckEndMs = 50;
 const stuckCallLimits = {
   execute: stuckEndMs,
   checkReadiness: stuckEndMs,
+  steer: stuckEndMs,
 } satisfies CallLimits;
 /** 시험하는 소유자가 일부러 남긴 폴더와 붙잡은 실행을 맡는 이 파일의 소유자. 시험마다 그 끝에 정리한다. */
 const leftovers = testFolders();

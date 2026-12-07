@@ -403,8 +403,8 @@ function pauseOn(clock: Clock, ms: number, signal: AbortSignal) {
 }
 /** 서버 요청의 응답(본문 포함) 제한. 모델 목록은 실제로 몇 초씩 걸린다. 지나면 `RequestTimedOut`이다. */
 export const requestTimeoutMs = 60_000;
-/** 끼워 넣기 응답 제한. */
-const steerTimeoutMs = 10_000;
+/** 끼워 넣기 응답 제한. 시험은 끼워 넣기를 기다리는 시한을 이것으로 계산한다(내보내기만, 값은 그대로). */
+export const steerTimeoutMs = 10_000;
 /** 이보다 큰 이벤트는 메모리를 지키려고 버린다. */
 const maxEventLength = 64 * 1024 * 1024;
 /**

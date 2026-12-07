@@ -13,8 +13,14 @@ import {
   daemonCommandLimitMs,
   dockerCommandLimitMs,
   probeRunLimitMs,
+  removeContainerAttempts,
+  removeContainerPauseMs,
 } from "./container.ts";
-import { interruptRequestMs } from "./opencode.ts";
+import { defaultTimeouts as codexTimeouts } from "./codex.ts";
+import {
+  interruptRequestMs,
+  steerTimeoutMs as openCodeSteerTimeoutMs,
+} from "./opencode.ts";
 import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
 import { recordedEndLimitMs } from "./recovery.ts";
 import type { CallLimits } from "./test-folders.ts";
@@ -56,6 +62,17 @@ export const probeEndMs = treeRunEndMs + outerMarginMs;
  */
 export const containerRemoveMs = 2 * dockerCommandLimitMs;
 /**
+ * 제품의 컨테이너 지우기가 모든 시도에 실패하는 길(container.ts `removeContainer`가 `false`를 돌려주는 길): 시도마다 명령 둘, 시도 사이
+ * 쉼(`removeContainerPauseMs`), 여유. 지우기 실패를 일부러 만드는 시험의 길이다.
+ */
+export const containerRemoveFailingMs =
+  removeContainerAttempts * containerRemoveMs +
+  (removeContainerAttempts - 1) * removeContainerPauseMs +
+  outerMarginMs;
+/** docker 명령 하나(`runDocker`, 공용 `runTree`)가 상한 `limitMs` 안에 끝나거나 그 상한에 닿아 멈춘 뒤 돌아오기까지. */
+export const dockerCommandEndMs = (limitMs: number = dockerCommandLimitMs) =>
+  limitMs + probeEndMs;
+/**
  * 컨테이너로 도는 실행 시도 하나가 끝을 청받은 뒤 정리를 마치기까지: 실행 시도의 끝(`runEndMs`)과 그 마지막 단계인 컨테이너 지우기.
  * 그 사이 중계 닫기(relay.ts `close`)는 제품 상한이 없어 `runEndMs`의 여유 몫에 든다.
  */
@@ -83,6 +100,13 @@ export const acpRunEndMs = acpCancelGraceMs + runEndMs;
 export const antigravityRunEndMs = antigravityCancelGraceMs + runEndMs;
 /** OpenCode 실행이 멈춘 뒤 돌아오기까지: 서버에 보내는 중단 요청(`interruptRequestMs`)과 서버 실행 시도의 끝. */
 export const openCodeRunEndMs = interruptRequestMs + runEndMs;
+/** Claude의 끼워 넣기: 돌고 있는 프로그램의 입력에 한 줄을 쓰고 곧 답한다(기다림 없음). 여유 몫만 준다. */
+export const claudeSteerMs = outerMarginMs;
+/** Codex의 끼워 넣기: 응답 제한(`steer`)과 응답이 없을 때 대화 기록 한 번 읽기(`steerRecord`), 여유. */
+export const codexSteerMs =
+  codexTimeouts.steer + codexTimeouts.steerRecord + outerMarginMs;
+/** OpenCode의 끼워 넣기: 서버 요청 하나(`steerTimeoutMs`)와 여유. */
+export const openCodeSteerMs = openCodeSteerTimeoutMs + outerMarginMs;
 
 /**
  * 프로바이더 연결의 호출마다의 끝 상한(`providerOwnership`의 `owning`·`ownProvider`에 넘긴다). 시험 본문은 그 연결의 호출 결과를
@@ -93,16 +117,19 @@ export const claudeCallLimits = {
   execute: runEndMs,
   checkReadiness: probeEndMs,
   precompact: runEndMs,
+  steer: claudeSteerMs,
 } satisfies CallLimits;
 export const codexCallLimits = {
   execute: runEndMs,
   checkReadiness: probeEndMs,
   listModels: runEndMs,
+  steer: codexSteerMs,
 } satisfies CallLimits;
 export const openCodeCallLimits = {
   execute: openCodeRunEndMs,
   checkReadiness: runEndMs,
   listModels: runEndMs,
+  steer: openCodeSteerMs,
 } satisfies CallLimits;
 export const antigravityCallLimits = {
   execute: antigravityRunEndMs,
