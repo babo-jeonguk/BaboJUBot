@@ -191,6 +191,40 @@ it("returns the first complete line a pattern matches", async () => {
   await expect(readyLine(child, /^\{"url":/)).resolves.toBe(addressLine);
 });
 
+// 준비 줄을 오류 출력에 쓰는 프로그램(표준 출력은 다른 데 쓰거나 읽지 않음)도 같은 계약으로 기다린다: 고른 출력의 끝에서 포기하고 맞은
+// 줄을 돌려준다(#270 PR 5d+5e 감독 결정 7, chaos-interrupt의 손 줄 기다림을 대신함).
+it("reads the ready line from the error output when the test chooses it", async () => {
+  const child = folders.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.stdout.write("ready\\n"); process.stderr.write("noise\\nStopping now\\n", () => process.exit(0))`,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] }
+    )
+  );
+  await expect(
+    readyLine({ child, output: "stderr" }, /^Stopping/)
+  ).resolves.toBe("Stopping now");
+});
+
+it("fails when the chosen error output ends without the line", async () => {
+  const child = folders.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.stdout.write("ready\\n"); process.stderr.write("noise\\n", () => process.exit(0))`,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] }
+    )
+  );
+  await expect(readyLine({ child, output: "stderr" })).rejects.toThrow(
+    "exited before printing ready"
+  );
+});
+
 it("fails when the output ends without a line the pattern matches", async () => {
   const child = printing("noise\n");
   await expect(readyLine(child, /^\{"url":/)).rejects.toThrow(
