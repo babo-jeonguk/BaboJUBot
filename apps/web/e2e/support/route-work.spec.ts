@@ -67,7 +67,6 @@ test("a handler that failed before answering is reported with the handler that d
   const reported = failureMessages(cleanup);
   expect(reported).toContain(failure.message);
   expect(reported).toContain(
-    `the probe routes: the handler of GET ${probe}/stuck`
+    `the acquisition of the probe routes: the handler of GET ${probe}/stuck did not end within ${handlerEndMs} ms`
   );
-  expect(reported).toContain(`within ${handlerEndMs} ms`);
 });

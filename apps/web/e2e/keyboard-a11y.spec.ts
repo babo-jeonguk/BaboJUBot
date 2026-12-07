@@ -1,6 +1,10 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "./support/owner.ts";
-import { launchZoomed, zoomedLaunchMs } from "./support/browser-zoom.ts";
+import {
+  launchZoomed,
+  zoomedCloseMs,
+  zoomedLaunchMs,
+} from "./support/browser-zoom.ts";
 import { lowContrastTexts } from "./support/contrast.ts";
 import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
 import { goalInput, railOrganizationLink } from "./support/organization.ts";
@@ -891,7 +895,7 @@ test("at 200% browser zoom of a 1280 px window the main screens do not scroll si
       (browser, deadline) =>
         deadline.within(browser.close(), "the zoomed browser to close"),
       "the zoomed browser",
-      { startMs: zoomedLaunchMs + outerMarginMs }
+      { startMs: zoomedLaunchMs + outerMarginMs, releaseMs: zoomedCloseMs }
     ),
     zoomedLaunchMs + outerMarginMs,
     "the zoomed browser did not start"

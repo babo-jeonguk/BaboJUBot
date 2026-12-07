@@ -1,6 +1,10 @@
 import { settled, type ProviderSettings } from "@babojubot/contracts";
 import type { APIRequestContext } from "@playwright/test";
-import { withOwner } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  withOwner,
+  type ResourceOwner,
+} from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
 import { openWithLiveEvents } from "../live-events.ts";
 import { record, test as base } from "./fixture.ts";
@@ -9,7 +13,7 @@ import { record, test as base } from "./fixture.ts";
 // 늦게 끝난 저장이 되돌린 값을 덮지 않는다. 느린 서버는 route가 page와 상관없는 연결로 같은 PUT을 보내 흉내 낸다. 그 PUT은
 // 테스트 본문이 끝난 뒤(afterEach) 보낸다. Playwright는 afterEach 뒤에 fixture를 정리하므로, 정리가 시작될 때 저장은 늘 오는 중이다.
 // 늦은 저장의 응답과 fixture의 되돌리기 PUT은 기록 파일에 차례대로 남아, 바깥 시험이 저장 성공과 그 뒤의 되돌리기를 확인한다.
-let sendLateWrite: (() => void) | undefined;
+let sendLateWrite: ReturnType<ResourceOwner["signal"]> | undefined;
 
 /**
  * 느린 연결 하나를 만들거나 닫는 상한, 그리고 늦은 저장의 PUT 하나의 상한. 셀 수 없는 몫이라 시험이 정한다: 같은 컴퓨터의 E2E 서버에
@@ -59,7 +63,7 @@ const test = base.extend<{ lateSave: LateSave }>({
 });
 
 test.afterEach(() => {
-  sendLateWrite?.();
+  sendLateWrite?.fire();
   sendLateWrite = undefined;
 });
 
@@ -67,6 +71,7 @@ test("ends while a released settings save is still on its way", async ({
   page,
   lateSave,
   sharedSettings,
+  owner,
 }) => {
   await openWithLiveEvents(page, "/settings");
   const form = page.getByRole("form", { name: "기본 프로바이더" });
@@ -76,12 +81,18 @@ test("ends while a released settings save is still on its way", async ({
   // 나중에 등록한 route가 먼저 돈다. 붙잡은 요청을 보내면 아래 느린 서버로 넘어간다. 이 route를 테스트 내내 두는 것은
   // page의 route가 모두 없어지면 붙잡혀 있던 요청이 곧바로 서버로 가기 때문이다(정리가 문 route를 떼어도 느린 서버는 남는다).
   let tookOver = false;
-  let takeOver!: () => void;
-  const tookOverWrite = new Promise<void>((resolve) => (takeOver = resolve));
+  const tookOverWrite = owner.signal();
+  const writeSent = owner.signal();
+  sendLateWrite = writeSent;
   await page.route("**/api/providers/defaults", async (route) => {
     if (tookOver || route.request().method() !== "PUT") return route.fallback();
     tookOver = true;
-    const bodyEnded = new Promise<void>((resolve) => (sendLateWrite = resolve));
+    const bodyEnded = awaitedLater(
+      writeSent.arrived(
+        slowRequestMs,
+        "the late write was not sent before the test ended"
+      )
+    );
     const work = lateSave.start(async () => {
       await bodyEnded;
       const response = await lateSave.slowServer.put(route.request().url(), {
@@ -100,7 +111,7 @@ test("ends while a released settings save is still on its way", async ({
       // page가 먼저 닫혀 넘기지 못하면 정리가 이 저장을 기다리지 않은 것이라 그 실패를 lateSave가 이 테스트의 실패로 남긴다.
       await route.fulfill({ response });
     });
-    takeOver();
+    tookOverWrite.fire();
     // 처리기는 늦은 저장이 끝날 때까지 머물되 그 실패는 lateSave가 받는다.
     await settled(work);
   });
@@ -112,5 +123,8 @@ test("ends while a released settings save is still on its way", async ({
   await held.arrived();
   held.send();
   // 느린 서버가 저장을 넘겨받은 뒤에 끝낸다.
-  await tookOverWrite;
+  await tookOverWrite.arrived(
+    slowRequestMs,
+    "the slow server did not take over the write"
+  );
 });

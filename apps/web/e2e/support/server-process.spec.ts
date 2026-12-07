@@ -208,7 +208,8 @@ test("a server that ends before it is ready and whose folder cannot be removed r
   expect(scope).toHaveProperty("failure");
   const failure = "failure" in scope ? scope.failure : undefined;
   expect(failure).toBeInstanceOf(AggregateError);
-  const [started, cleanup] = (failure as AggregateError).errors;
+  if (!(failure instanceof AggregateError)) throw failure;
+  const [started, cleanup] = failure.errors;
   expect(messages(started)).toMatch(/시작 전에 끝났다/);
   expect(messages(cleanup)).toMatch(/EACCES/);
   expect(messages(cleanup)).toContain(folder);
