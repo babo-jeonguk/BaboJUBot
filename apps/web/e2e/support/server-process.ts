@@ -39,6 +39,8 @@ const stopRequest = { type: "babojubot:stop" } as const;
 const readyTimeoutMs = 60_000;
 /** 서버가 끝난 뒤 그 출력이 끝나기를 기다리는 상한(시작 줄이 늦게 닿을 수 있다). */
 const readyOutputEndMs = 10_000;
+/** 출력이 끝난 서버의 종료를 기다리는 상한. 출력 끝은 서버와 출력을 물려받은 자손이 모두 끝나야 오므로 종료는 곧 닿는다. */
+const exitAfterOutputEndMs = 10_000;
 /** 서버의 정리 시한. 기다리는 쪽은 그보다 길게 기다려, 서버가 스스로 끝나며 내장 Postgres를 멈출 기회를 준다. */
 export const serverShutdownMs = 10_000;
 const exitWaitMs = serverShutdownMs + 5_000;
@@ -360,10 +362,16 @@ export async function startServerProcess(
   };
 
   /**
-   * 시작 줄을 받지 못한 까닭. 출력이 끝난 서버는 끝(종료 코드)을 출력 끝 상한 안에서 받아 "시작 전에 끝났다"로 알리고, 아직 출력이
-   * 끝나지 않은 서버는 시작하지 않은 것으로 알린다. 시작 줄 기다림의 실패는 원인(`cause`)으로 둔다.
+   * 시작 줄을 받지 못한 까닭. 이미 끝난 서버는 출력이 끝났는지와 상관없이 그 끝(종료 코드)으로 "시작 전에 끝났다"를 알린다(출력을
+   * 물려받은 자손이 출력을 쥐어도 종료 코드는 원인이다). 출력은 끝났는데 종료가 아직 닿지 않은 서버는 그 끝을 상한 안에서 받아 같이
+   * 알리고, 끝나지도 출력이 끝나지도 않은 서버는 시작하지 않은 것으로 알린다. 시작 줄 기다림의 실패는 원인(`cause`)으로 둔다.
    */
   async function startFailure(spawned: ChildProcess, error: unknown) {
+    if (spawned.exitCode !== null || spawned.signalCode !== null)
+      return endedBeforeStart(
+        { code: spawned.exitCode, signal: spawned.signalCode },
+        error
+      );
     if (!spawned.stdout?.readableEnded)
       return new Error(`${label}가 시작하지 않았다: ${output()}`, {
         cause: error,
@@ -372,7 +380,7 @@ export async function startServerProcess(
     try {
       ended = await within(
         exitOf(),
-        readyOutputEndMs,
+        exitAfterOutputEndMs,
         `${label} did not end after its output ended`
       );
     } catch (exitFailure) {
@@ -380,6 +388,11 @@ export async function startServerProcess(
         cause: combinedFailure([error, exitFailure], `${label}의 끝`),
       });
     }
+    return endedBeforeStart(ended, error);
+  }
+
+  /** 시작 줄 전에 끝난 서버의 실패. 끝(종료 코드·신호)과 출력을 적고, 시작 줄 기다림의 실패를 원인으로 둔다. */
+  function endedBeforeStart(ended: Exit, error: unknown) {
     return new Error(
       `${label}가 시작 전에 끝났다(code ${ended.code}, signal ${ended.signal}): ${output()}`,
       { cause: error }

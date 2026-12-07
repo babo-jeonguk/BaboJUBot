@@ -2,6 +2,8 @@
 // 임시 폴더(TMPDIR·TEMP·TMP)에 임시 내장 Postgres 폴더와 잠금 파일(postmaster.pid)을 만들고, 그 자리에 가짜 Postgres
 // 프로세스(잠자는 Node)를 띄운다. 그 뒤 `MISBEHAVE`대로 고장 난다.
 // - exit-before-ready: 시작 줄을 내기 전에 정리 없이 끝난다(가짜 Postgres는 남는다).
+// - exit-before-ready-output-held: exit-before-ready와 같되 가짜 Postgres가 서버의 표준 출력을 물려받아 쥔다(서버가 끝나도 출력이
+//   끝나지 않는다. helper가 남은 Postgres를 끝내면 출력이 끝난다).
 // - hang: 시작 줄을 낸 뒤 이벤트 루프를 막아 멈춤 메시지를 읽지도 끝나지도 않는다.
 // - disconnect: 시작 줄을 낸 뒤 IPC 채널을 닫고 살아 있다.
 // - leave-postgres-on-stop: 멈춤 메시지에 임시 Postgres 폴더(잠금 파일 포함)를 지우고 종료 코드 0으로 끝나지만 가짜 Postgres는
@@ -24,7 +26,10 @@ const postgres = spawn(
   ["-e", "setInterval(() => {}, 1000)"],
   {
     detached: true,
-    stdio: "ignore",
+    stdio:
+      process.env.MISBEHAVE === "exit-before-ready-output-held"
+        ? ["ignore", "inherit", "ignore"]
+        : "ignore",
     windowsHide: true,
   }
 );
@@ -41,6 +46,7 @@ writeFileSync(stateFile, JSON.stringify({ postgresPid: postgres.pid, temp }));
 const ready = "BaboJUBot server on http://127.0.0.1:9 (misbehaving)\n";
 switch (process.env.MISBEHAVE) {
   case "exit-before-ready":
+  case "exit-before-ready-output-held":
     process.exit(1);
     break;
   case "hang":

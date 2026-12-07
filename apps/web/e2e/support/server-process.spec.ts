@@ -50,6 +50,7 @@ async function misbehaving(
   owner: ResourceOwner,
   mode:
     | "exit-before-ready"
+    | "exit-before-ready-output-held"
     | "hang"
     | "disconnect"
     | "leave-postgres-on-stop"
@@ -105,7 +106,22 @@ test("a server that ends before it is ready leaves behind no Postgres it started
   const scope = await settled(withOwner((server) => fake.start(server)));
   const folder = fake.leftover();
   expect("failure" in scope && messages(scope.failure)).toMatch(
-    /시작 전에 끝났다/
+    /시작 전에 끝났다\(code 1, signal null\)/
+  );
+  expect(alive(fake.state().postgresPid)).toBe(false);
+  expect(existsSync(folder)).toBe(false);
+});
+
+// 서버가 끝났는데 출력을 물려받은 자손(여기서는 가짜 Postgres)이 출력을 쥐면 시작 줄 기다림은 출력의 끝을 확인하지 못해 실패한다.
+// 그때도 이미 아는 종료 코드는 원인이라 알린다(출력이 끝나지 않았다고 "시작하지 않았다"로 알리면 잃는다).
+test("a server that ends before it is ready while a descendant holds its output reports its exit code", async ({
+  owner,
+}) => {
+  const fake = await misbehaving(owner, "exit-before-ready-output-held");
+  const scope = await settled(withOwner((server) => fake.start(server)));
+  const folder = fake.leftover();
+  expect("failure" in scope && messages(scope.failure)).toMatch(
+    /시작 전에 끝났다\(code 1, signal null\)/
   );
   expect(alive(fake.state().postgresPid)).toBe(false);
   expect(existsSync(folder)).toBe(false);
