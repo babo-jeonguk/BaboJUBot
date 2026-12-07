@@ -90,7 +90,7 @@ const scenes = {
 // 아무것도 지원하지 않는 설정 둘 다 같은 공통 검사를 통과한다.
 describeRuntimeContract("scripted runtime", {
   launches: "nothing",
-  adapter: createScriptedRuntime(),
+  provider: () => createScriptedRuntime(),
   ...scenes,
   unusableSession: expiredFakeSession,
   // 맡긴 말을 세션 메모에 담고, 다음 실행 시도가 받은 세션의 메모를 답장으로 알린다.
@@ -108,19 +108,20 @@ describeRuntimeContract("scripted runtime", {
 
 describeRuntimeContract("scripted runtime supporting nothing optional", {
   launches: "nothing",
-  adapter: createScriptedRuntime({
-    settings: {
-      capabilities: {
-        steer: false,
-        resume: false,
-        reinjectInstructionsOnResume: false,
-        usageTokens: false,
-        usageCost: false,
-        precompact: false,
+  provider: () =>
+    createScriptedRuntime({
+      settings: {
+        capabilities: {
+          steer: false,
+          resume: false,
+          reinjectInstructionsOnResume: false,
+          usageTokens: false,
+          usageCost: false,
+          precompact: false,
+        },
+        readiness: { status: "not_ready", reason: "product_login_missing" },
+        loginCommand: null,
       },
-      readiness: { status: "not_ready", reason: "product_login_missing" },
-      loginCommand: null,
-    },
-  }),
+    }),
   ...scenes,
 });

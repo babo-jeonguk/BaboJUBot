@@ -8,7 +8,6 @@ import {
   providerReadinessCheckSchema,
   runResultSchema,
   runtimeActivitySchema,
-  settled,
   type ConversationMessage,
   type RunCancel,
   type RunIdentity,
@@ -18,9 +17,14 @@ import {
   type SessionState,
 } from "@babojubot/contracts";
 import { within } from "@babojubot/process/test-support";
-import { acquireListener } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  acquireListener,
+  folderMakeMs,
+  listenerListenMs,
+  ownedStep,
+} from "@babojubot/process/test-cleanup";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
+import { beforeEach, describe, expect, it } from "vitest";
 import { probeTimeoutMs } from "./providers/process.ts";
 import {
   lateProblems,
@@ -55,7 +59,13 @@ export type RuntimeContractEvidence = {
 };
 
 export type RuntimeContractOptions = {
-  adapter: RuntimeAdapter;
+  /**
+   * 시험마다 만든 데이터 폴더(`dataDir`)로 이 프로바이더의 adapter를 만든다. 시험마다 새 폴더와 새 adapter다: 그 시험의 소유자 하나가
+   * 폴더·도구 서버·실행 시도를 모두 얻어, 실행 시도의 끝을 확인한 뒤에만 도구 서버를 닫고 폴더를 지운다.
+   */
+  provider: (dataDir: string) => RuntimeAdapter;
+  /** adapter를 만들기 전에 데이터 폴더에 둘 것(로그인 파일 등). 시험 본문이 시작한 실제 일이라 소유자가 얻는다(`ownedStep`). */
+  prepare?: (dataDir: string) => Promise<void>;
   /**
    * 실행 시도마다 프로그램을 띄우는지(`programs`, 공용 실행 `startProcess`) 아니면 아무것도 띄우지 않는지(`nothing`, in-process 가짜).
    * 실행 시도마다 본 프로그램 수가 이 선언과 맞는지 본다. 프로그램을 보지 못한 채 "끝난 프로그램만 있다"고 통과하지 않는다.
@@ -241,7 +251,8 @@ const settleMs = 5_000;
 export function describeRuntimeContract(
   name: string,
   {
-    adapter,
+    provider,
+    prepare,
     launches,
     finishes,
     worksUntilCancelled,
@@ -259,28 +270,24 @@ export function describeRuntimeContract(
       `${name}: watch the programs runs start, so that "no program" is seen and not assumed: wrap ./providers/process.ts with ` +
         "watchPrograms and @babojubot/process with watchProcessPackage (providers/program-watch-support.ts) through vi.mock"
     );
-  const { capabilities } = adapter;
-  if (capabilities?.resume && (!unusableSession || !resumes))
-    throw new Error(
-      `${name} declares resume; give an unusableSession and resumes`
-    );
-  if (capabilities?.steer && !steers)
-    throw new Error(`${name} declares steer; give steers`);
   const newAgent = (): RuntimeContractAgent => ({
     organizationId: crypto.randomUUID(),
     agentId: crypto.randomUUID(),
   });
+  /**
+   * 실행 시도 하나를 본문이 기다리는 상한 가운데 가장 긴 것(일을 시작했다는 신호, 스스로 끝남, 취소 뒤 끝남). 소유자가 그 실행 시도의
+   * 끝을 확인하는 시한이다: 본문의 상한 있는 기다림은 이것을 넘지 못하고, 정리는 취소한 뒤 이 안에서 끝을 확인한다.
+   */
+  const runConfirmMs = Math.max(startWithinMs, finishWithinMs, cancelWithinMs);
+  /** 시험마다의 준비(데이터 폴더 만들기, 그 폴더에 둘 것 쓰기, 도구 서버 듣기)를 기다리는 상한의 합. 러너 시한에 더한다. */
+  const setupMs =
+    folderMakeMs + (prepare ? folderMakeMs : 0) + listenerListenMs;
   describe(`${name} keeps the runtime contract`, () => {
-    // 시험마다의 자원 소유자: 실행 시도와 준비 확인을 시작 전에 등록하고, 정리 사슬 하나가 붙잡은 활동을 풀고 취소한 뒤 돌아오기를
-    // 확인한다. 상한은 취소 시한보다 넉넉하다(취소 시한을 넘긴 것은 그 단계가 그 이유로 실패한다).
+    // 시험마다의 자원 소유자 하나: 데이터 폴더, 도구 서버, 실행 시도와 준비 확인을 시작 전에 등록한다. 정리는 붙잡은 활동을 풀고
+    // 실행을 취소한 뒤(첫 동기 단계) 그 끝을 확인하고, 늦은 활동을 본 다음 도구 서버를 닫고 폴더를 지운다. 단계 기한은 취소 시한보다
+    // 넉넉하다(도구 서버 닫기·확인 단계).
     const resources = testFolders(undefined, {
       stopTimeoutMs: 2 * cancelWithinMs,
-    });
-    // 이 묶음의 도구 서버는 묶음 수명의 소유자가 듣기 시도부터 닫힘까지를 얻는다(`acquireListener`).
-    const suite = testFolders(afterAll);
-    let tools: Awaited<ReturnType<typeof startFakeToolServer>>;
-    beforeAll(async () => {
-      tools = await startFakeToolServer(suite);
     });
     // 어느 실행 시도·준비 확인에도 귀속되지 않고 띄운 것은 "없음"으로 접지 않는다. 시험마다 비어 있는지 본다. 그 판정은 그 시험의
     // 정리 사슬에 맨 먼저 맡겨 맨 나중에 돈다(실행 시도와 준비 확인이 돌아온 것을 확인한 뒤). 실패 출력에는 종류와 함께 시작·끝의
@@ -299,12 +306,44 @@ export function describeRuntimeContract(
     });
 
     /**
+     * 이 시험의 데이터 폴더·adapter·도구 서버. 폴더를 먼저 얻어 맨 나중에 지운다. adapter가 선언한 일과 이 프로바이더가 준 장면이
+     * 맞는지 본다: 세션 이어가기·끼워 넣기를 선언하면 그 장면을 꼭 주고, 장면을 주면 그 일을 선언한다(장면이 시험 등록을 정한다).
+     */
+    async function contract() {
+      const dataDir = await resources.within(
+        resources.make("babojubot-contract-"),
+        folderMakeMs,
+        "the provider's data folder was not made"
+      );
+      if (prepare)
+        await ownedStep(
+          resources,
+          "preparing the provider's data folder",
+          () => prepare(dataDir),
+          folderMakeMs
+        );
+      const adapter = provider(dataDir);
+      const { capabilities } = adapter;
+      expect(
+        capabilities.resume,
+        `${name}: resume is declared exactly when an unusableSession and resumes are given`
+      ).toBe(Boolean(unusableSession && resumes));
+      expect(
+        capabilities.steer,
+        `${name}: steer is declared exactly when steers are given`
+      ).toBe(Boolean(steers));
+      const tools = await startFakeToolServer(resources);
+      return { adapter, tools };
+    }
+
+    /**
      * 새 신원(또는 `agent`의 조직·에이전트에 새 실행 시도 ID)으로 장면 하나를 실행한다. 실행 시도는 자기 문맥(`runAs`)에서 돌아,
      * 그동안 띄운 것과 낸 활동이 그 실행 시도에 귀속된다. 돌아온 뒤의 활동은 거절하고 따로 남기며, 돌아온 뒤에 띄운 것도 따로
      * 남긴다. 둘 다 언제 오든 시험이 끝날 때 실패로 드러난다(`lateProblems`). `holdActivities`면 실행을 시작하기 전에 활동 기록을
      * 붙잡는다(아래 `hold`).
      */
     function run(
+      { adapter, tools }: Awaited<ReturnType<typeof contract>>,
       scene: RuntimeContractScene,
       agent: RuntimeContractAgent = newAgent(),
       { holdActivities = false }: { holdActivities?: boolean } = {}
@@ -321,20 +360,15 @@ export function describeRuntimeContract(
       /**
        * 이 실행 시도의 활동 기록 붙잡기(`holdActivities`일 때만). 실행을 시작하기 전에 건다: execute의 동기 구간에서 낸 활동도 붙잡힌다.
        * 풀어 줄 때까지 `emit`이 돌아오지 않는다(기록은 그대로 한다). 붙잡힌 활동마다 그 활동과 `emit`이 돌아왔는지(`released`)를 `held`에
-       * 남기고, 처음 붙잡은 때 `firstHeld`가 이행한다. `release`가 풀고 붙잡기를 끝낸다(그 뒤의 활동은 붙잡지 않는다). 본문이 풀지
-       * 못한 채 끝나도 정리가 첫 동기 단계에서 풀고, 그 뒤에 실행 시도를 취소하고 돌아오기를 확인한다.
+       * 남기고, 처음 붙잡으면 `firstHeld`의 신호가 온다. `release`가 풀고 붙잡기를 끝낸다(그 뒤의 활동은 붙잡지 않는다). 붙잡는 문은
+       * 소유자의 문이라 본문이 풀지 못한 채 끝나도 정리가 첫 동기 단계에서 연다.
        */
       const holding = holdActivities
         ? (() => {
-            const gate = Promise.withResolvers<void>();
-            const reached = Promise.withResolvers<void>();
+            const gate = resources.gate();
+            const reached = resources.signal();
             const held: { activity: unknown; released: boolean }[] = [];
-            const hold = {
-              held,
-              reached: reached.resolve,
-              gate: gate.promise,
-              active: true,
-            };
+            const hold = { held, reached, gate, active: true };
             return {
               hold,
               view: {
@@ -342,32 +376,32 @@ export function describeRuntimeContract(
                   readonly activity: unknown;
                   readonly released: boolean;
                 }[],
-                firstHeld: reached.promise,
+                firstHeld: reached,
                 release: () => {
                   hold.active = false;
-                  gate.resolve();
+                  gate.open();
                 },
               },
             };
           })()
         : undefined;
-      // 붙잡은 활동은 정리의 첫 동기 단계에서 푼다(무엇을 기다리기 전): 이 실행 시도보다 늦게 얻은 것을 놓는 단계가 붙잡힌 `emit`에
-      // 걸리지 않는다.
-      if (holding) resources.atClose(holding.view.release);
       // 도구 호출이나 활동이 일을 시작했다는 신호다. 시한을 재는 검사는 이 신호를 `startWithinMs` 안에 기다린 뒤 잰다.
-      let showedWork = false;
-      const working = Promise.withResolvers<void>();
-      const markWorking = () => {
-        showedWork = true;
-        working.resolve();
-      };
+      const working = resources.signal();
+      const markWorking = () => working.fire();
       tools.onRequest.add(markWorking);
-      // 실행 시도는 그 시험의 정리에 등록한 뒤 시작한다(닫힌 정리면 시작하지 않고 던진다). 시험이 어디서 끝나든(단언 실패·시한 초과
-      // 포함) 정리가 붙잡은 활동을 풀고, 실행 시도를 취소하고 돌아오기를 취소 시한 안에서 확인한다. 돌아오지 않은 실행 시도가 다음
-      // 시험까지 돌며 프로그램·도구 호출을 남기지 않게 한다. 늦은 활동 확인은 돌아온 것을 확인한 뒤에만 한다(한 정리 단계 안의 차례).
-      const { result } = resources.acquire(
-        () => ({
-          result: runAs(owner, () =>
+      // 늦은 활동 확인은 실행 시도보다 먼저 맡긴다: 정리가 그 실행 시도의 끝을 확인한 뒤에 돈다.
+      resources.own(async () => {
+        expect(lateProblems(owner)).toEqual([]);
+      }, "the check for activities after the run returned");
+      // 시험이 어디서 끝나든(단언 실패·시한 초과 포함) 정리가 첫 동기 단계에서 실행 시도를 취소한다. 붙잡은 활동은 그 앞에서 소유자의
+      // 문이 연다.
+      resources.atClose(() => controller.abort());
+      // 실행 시도는 그 시험의 소유자에 등록한 뒤 시작하는 스스로 끝나는 일이다(닫힌 소유자면 시작하지 않고 던진다). 정리는 취소한 뒤
+      // 그 끝을 `runConfirmMs` 안에서 확인하고, 확인하지 못하면 폴더를 남기고 실패한다. 돌아오지 않은 실행 시도가 다음 시험까지 돌며
+      // 프로그램·도구 호출을 남기지 않게 한다.
+      const result = resources.acquire(
+        () =>
+          runAs(owner, () =>
             adapter.execute(request, {
               signal: controller.signal,
               emit: async (activity) => {
@@ -378,8 +412,8 @@ export function describeRuntimeContract(
                 if (!hold?.active) return;
                 const entry = { activity, released: false };
                 hold.held.push(entry);
-                hold.reached();
-                await hold.gate;
+                hold.reached.fire();
+                await hold.gate.wait(neverAborted);
                 entry.released = true;
               },
             })
@@ -387,33 +421,20 @@ export function describeRuntimeContract(
             owner.markReturned();
             tools.onRequest.delete(markWorking);
           }),
-        }),
-        async (started) => {
-          controller.abort();
-          await within(
-            settled(started.result),
-            cancelWithinMs,
-            "did not return after the test ended and cancelled it"
-          );
-          expect(lateProblems(owner)).toEqual([]);
-        },
-        "a run attempt"
+        "ends by itself",
+        "a run attempt",
+        { startMs: runConfirmMs }
       );
       /**
-       * 일을 시작했다는 신호를 `startWithinMs` 안에 기다린다. 준비가 끝난 뒤에 취소·완료 시한을 재려고 쓴다. 신호 없이 끝나면
-       * 그 뒤의 시한이 아무것도 재지 못하므로 기다리지 않고 실패한다(완료를 시작으로 치면 완료 시한이 준비 상한에 묻힌다).
+       * 일을 시작했다는 신호를 `startWithinMs` 안에 기다린다. 준비가 끝난 뒤에 취소·완료 시한을 재려고 쓴다. 신호 없이 실행 시도가
+       * 끝나면 그 뒤의 시한이 아무것도 재지 못하므로 기다리지 않고 실패한다(완료를 시작으로 치면 완료 시한이 준비 상한에 묻힌다).
        */
-      const started = async () => {
-        await within(
-          Promise.race([working.promise, settled(result)]),
+      const started = () =>
+        working.arrived(
           startWithinMs,
-          "did not show that it started working"
+          "did not show that it started working, so its time limit would measure nothing",
+          result
         );
-        if (!showedWork)
-          throw new Error(
-            "ended without showing that it started working, so its time limit measures nothing"
-          );
-      };
       return {
         token,
         messages,
@@ -435,6 +456,7 @@ export function describeRuntimeContract(
 
     /** 약속 2–5: 돌아온 뒤의 활동, 활동 형식, 종료 형식, 토큰 노출. */
     async function expectSettled(
+      { tools }: Awaited<ReturnType<typeof contract>>,
       attempt: ReturnType<typeof run>,
       result: RunResult
     ) {
@@ -462,26 +484,28 @@ export function describeRuntimeContract(
       expect(published).not.toContain(attempt.token);
     }
 
+    /** 실행 시도 하나를 스스로 끝날 때까지(`finishWithinMs`) 기다린다. */
+    const finished = (attempt: ReturnType<typeof run>, failure: string) =>
+      resources.within(attempt.result, finishWithinMs, failure);
+
     it(
       "finishes a request on its own with a public result and public activities only",
       async () => {
-        const attempt = run(finishes);
+        const env = await contract();
+        const attempt = run(env, finishes);
         await attempt.started();
-        const result = await within(
-          attempt.result,
-          finishWithinMs,
-          "did not finish on its own"
-        );
+        const result = await finished(attempt, "did not finish on its own");
         expect(result.stopReason).not.toBe("cancelled");
-        await expectSettled(attempt, result);
+        await expectSettled(env, attempt, result);
       },
-      startWithinMs + finishWithinMs + settleMs
+      setupMs + startWithinMs + finishWithinMs + settleMs
     );
 
     it(
       "settles as cancelled soon after a cancel and stays quiet afterwards",
       async () => {
-        const attempt = run(worksUntilCancelled);
+        const env = await contract();
+        const attempt = run(env, worksUntilCancelled);
         // 일을 시작했다는 신호(도구 호출·활동)를 본 뒤에 취소한다. 그 신호 없이 돌아오면 `started`가 실패한다.
         await attempt.started();
         expect(attempt.returned, "returned before it was cancelled").toBe(
@@ -491,15 +515,15 @@ export function describeRuntimeContract(
           type: "cancel",
           reason: "owner_interrupt",
         } satisfies RunCancel);
-        const result = await within(
+        const result = await resources.within(
           attempt.result,
           cancelWithinMs,
           "did not settle as cancelled"
         );
         expect(result.stopReason).toBe("cancelled");
-        await expectSettled(attempt, result);
+        await expectSettled(env, attempt, result);
       },
-      startWithinMs + cancelWithinMs + settleMs
+      setupMs + startWithinMs + cancelWithinMs + settleMs
     );
 
     const evidenceOf = (
@@ -513,6 +537,7 @@ export function describeRuntimeContract(
 
     /** 장면을 이전 세션만 바꿔 실행하고 스스로 끝날 때까지 기다린다. `agent`를 주면 그 에이전트의 다음 실행 시도다. */
     async function finish(
+      env: Awaited<ReturnType<typeof contract>>,
       previousSession: SessionState | null = null,
       {
         scene = finishes,
@@ -523,6 +548,7 @@ export function describeRuntimeContract(
       } = {}
     ) {
       const attempt = run(
+        env,
         (access, identity) => ({
           ...scene(access, identity),
           previousSession,
@@ -530,33 +556,40 @@ export function describeRuntimeContract(
         agent
       );
       await attempt.started();
-      const result = await within(
-        attempt.result,
-        finishWithinMs,
-        "did not finish on its own"
-      );
-      await expectSettled(attempt, result);
+      const result = await finished(attempt, "did not finish on its own");
+      await expectSettled(env, attempt, result);
       return { attempt, result, evidence: evidenceOf(attempt, result) };
     }
 
-    it("declares every capability without defaults, consistently with its channels", () => {
-      expect(
-        providerCapabilitiesSchema.safeParse(capabilities).error
-      ).toBeUndefined();
-      expect(typeof adapter.steer === "function").toBe(capabilities.steer);
-      if (capabilities.reinjectInstructionsOnResume || capabilities.precompact)
-        expect(capabilities.resume).toBe(true);
-      expect(typeof adapter.checkReadiness).toBe("function");
-      expect(
-        adapter.loginCommand === null ||
-          typeof adapter.loginCommand === "string"
-      ).toBe(true);
-    });
+    it(
+      "declares every capability without defaults, consistently with its channels",
+      async () => {
+        const { adapter } = await contract();
+        const { capabilities } = adapter;
+        expect(
+          providerCapabilitiesSchema.safeParse(capabilities).error
+        ).toBeUndefined();
+        expect(typeof adapter.steer === "function").toBe(capabilities.steer);
+        if (
+          capabilities.reinjectInstructionsOnResume ||
+          capabilities.precompact
+        )
+          expect(capabilities.resume).toBe(true);
+        expect(typeof adapter.checkReadiness).toBe("function");
+        expect(
+          adapter.loginCommand === null ||
+            typeof adapter.loginCommand === "string"
+        ).toBe(true);
+      },
+      setupMs + settleMs
+    );
 
     it(
       "reports token and cost usage as declared and leaves the rest unreported",
       async () => {
-        const { result } = await finish();
+        const env = await contract();
+        const { capabilities } = env.adapter;
+        const { result } = await finish(env);
         const { usage } = result;
         const tokens = usage && [
           usage.inputTokens,
@@ -571,17 +604,19 @@ export function describeRuntimeContract(
           expect(usage?.costUsd ?? null).not.toBeNull();
         else expect(usage?.costUsd ?? null).toBeNull();
       },
-      startWithinMs + finishWithinMs + settleMs
+      setupMs + startWithinMs + finishWithinMs + settleMs
     );
 
-    if (capabilities.resume) {
+    // 세션 이어가기 시험은 이 프로바이더가 준 장면으로 등록한다. adapter가 그 일을 선언했는지는 시험마다 `contract`가 본다.
+    if (unusableSession && resumes) {
       it(
         "carries the session it was given into the same agent's next run, not another session of that agent and not a fresh start",
         async () => {
+          const env = await contract();
           const agent = newAgent();
           const plant = async (note: string) => {
-            const planted = await finish(null, {
-              scene: resumes!.plant(note),
+            const planted = await finish(env, null, {
+              scene: resumes.plant(note),
               agent,
             });
             expect(planted.result.stopReason).toBe("completed");
@@ -593,129 +628,143 @@ export function describeRuntimeContract(
           const session = await plant(given);
           // 같은 에이전트의 다른 세션이 나중에 생겨도 받은 세션을 이어 가야 한다(최신 세션을 이어 가는 adapter를 거른다).
           await plant(other);
-          const resumed = await finish(session, {
-            scene: resumes!.recall,
+          const resumed = await finish(env, session, {
+            scene: resumes.recall,
             agent,
           });
           expect(resumed.result.stopReason).toBe("completed");
-          expect(resumes!.recalled(resumed.evidence, given)).toBe(true);
-          expect(resumes!.recalled(resumed.evidence, other)).toBe(false);
+          expect(resumes.recalled(resumed.evidence, given)).toBe(true);
+          expect(resumes.recalled(resumed.evidence, other)).toBe(false);
           // 대조군: 같은 에이전트라도 세션 없이 시작하면 어느 세션의 말도 모른다.
-          const fresh = await finish(null, { scene: resumes!.recall, agent });
-          expect(resumes!.recalled(fresh.evidence, given)).toBe(false);
-          expect(resumes!.recalled(fresh.evidence, other)).toBe(false);
+          const fresh = await finish(env, null, {
+            scene: resumes.recall,
+            agent,
+          });
+          expect(resumes.recalled(fresh.evidence, given)).toBe(false);
+          expect(resumes.recalled(fresh.evidence, other)).toBe(false);
         },
-        4 * (startWithinMs + finishWithinMs) + settleMs
+        setupMs + 4 * (startWithinMs + finishWithinMs + settleMs)
       );
 
       it(
         "starts a new session within the same run when it cannot resume, and says so in a progress activity",
         async () => {
+          const env = await contract();
           const progress = (activities: unknown[]) =>
             activities.filter(
               (a) =>
                 runtimeActivitySchema.safeParse(a).data?.type === "progress"
             ).length;
           // 같은 장면을 처음부터 했을 때보다 진행 활동이 하나 이상 많아야 한다(새 세션으로 시작했다는 알림).
-          const fresh = await finish();
-          const { attempt, result } = await finish(unusableSession!);
+          const fresh = await finish(env);
+          const { attempt, result } = await finish(env, unusableSession);
           expect(result.stopReason).toBe("completed");
           expect(result.nextSession).not.toEqual(unusableSession);
           expect(progress(attempt.activities)).toBeGreaterThan(
             progress(fresh.attempt.activities)
           );
         },
-        2 * (startWithinMs + finishWithinMs) + settleMs
+        setupMs + 2 * (startWithinMs + finishWithinMs + settleMs)
       );
     } else
       it(
         "returns no session to resume",
         async () => {
-          expect((await finish()).result.nextSession).toBeNull();
+          const env = await contract();
+          expect((await finish(env)).result.nextSession).toBeNull();
         },
-        startWithinMs + finishWithinMs + settleMs
+        setupMs + startWithinMs + finishWithinMs + settleMs
       );
 
-    if (capabilities.steer)
+    // 끼워 넣기 시험도 준 장면으로 등록한다(선언과 맞는지는 `contract`가 본다).
+    if (steers)
       it(
         "takes a steered message into the run it is working on so that the run's result reflects it, and refuses one for an unknown or returned run",
         async () => {
+          const env = await contract();
+          const { steer: steerRun } = env.adapter;
+          if (!steerRun) throw new Error(`${name} gives steers but no steer`);
           // 활동 기록을 실행 시작 전부터 붙잡는다. 끼워 넣기는 붙잡힌 활동의 기록을 기다리지 않고 결정돼야 한다.
-          const attempt = run(steers!.scene, newAgent(), {
+          const attempt = run(env, steers.scene, newAgent(), {
             holdActivities: true,
           });
           const { hold } = attempt;
           if (!hold) throw new Error("the run's activities were not held");
-          const steer = (runId: string, body: string) =>
-            adapter.steer!({
-              runId,
-              messageId: crypto.randomUUID(),
-              conversationId: crypto.randomUUID(),
-              body,
-            });
-          const body = `끼워 넣는 말 ${crypto.randomUUID().slice(0, 8)}`;
-          try {
-            await within(
-              hold.firstHeld,
-              startWithinMs,
-              "did not record an activity, so a held activity cannot show the steer did not wait for one"
+          /** 끼워 넣기 하나는 본문이 시작한 제품 호출이라 소유자가 얻고 끝을 `finishWithinMs` 안에서 기다린다. */
+          const steer = (what: string, runId: string, body: string) =>
+            ownedStep(
+              resources,
+              what,
+              () =>
+                steerRun({
+                  runId,
+                  messageId: crypto.randomUUID(),
+                  conversationId: crypto.randomUUID(),
+                  body,
+                }),
+              finishWithinMs
             );
-            expect(await steer(crypto.randomUUID(), body)).toBe("rejected");
-            expect(
-              await within(
-                steer(attempt.runId, body),
-                finishWithinMs,
-                "did not decide the steer without waiting for an activity to be recorded"
-              )
-            ).toBe("accepted");
-            // 끼워 넣기가 결정된 때 붙잡힌 활동의 `emit`은 아직 돌아오지 않았다.
-            expect(hold.held.length).toBeGreaterThan(0);
-            expect(hold.held.filter((entry) => entry.released)).toEqual([]);
-          } finally {
-            hold.release();
-          }
-          const result = await within(
-            attempt.result,
-            finishWithinMs,
+          const body = `끼워 넣는 말 ${crypto.randomUUID().slice(0, 8)}`;
+          await hold.firstHeld.arrived(
+            startWithinMs,
+            "did not record an activity, so a held activity cannot show the steer did not wait for one",
+            attempt.result
+          );
+          expect(
+            await steer("a steer for an unknown run", crypto.randomUUID(), body)
+          ).toBe("rejected");
+          expect(
+            await steer(
+              "the steer, decided without waiting for an activity to be recorded",
+              attempt.runId,
+              body
+            )
+          ).toBe("accepted");
+          // 끼워 넣기가 결정된 때 붙잡힌 활동의 `emit`은 아직 돌아오지 않았다.
+          expect(hold.held.length).toBeGreaterThan(0);
+          expect(hold.held.filter((entry) => entry.released)).toEqual([]);
+          // 본문이 여기 오기 전에 실패하면 정리가 붙잡는 문을 연다.
+          hold.release();
+          const result = await finished(
+            attempt,
             "did not finish after taking the steered message"
           );
           expect(result.stopReason).toBe("completed");
           expect(
-            steers!.took({ result, messages: attempt.messages }, body)
+            steers.took({ result, messages: attempt.messages }, body)
           ).toBe(true);
-          expect(await steer(attempt.runId, "늦은 말")).toBe("rejected");
-          await expectSettled(attempt, result);
+          expect(
+            await steer("a steer for a returned run", attempt.runId, "늦은 말")
+          ).toBe("rejected");
+          await expectSettled(env, attempt, result);
         },
-        startWithinMs + 2 * finishWithinMs + settleMs
+        setupMs + startWithinMs + 4 * finishWithinMs + settleMs
       );
 
     it(
       "checks readiness without calling tools, within its time",
       async () => {
+        const { adapter, tools } = await contract();
         const before = tools.requests;
         // 준비 확인도 자기 문맥에서 돌아, 띄운 확인 명령이 돌아올 때 모두 끝났는지 본다.
         const owner = newOwner(`${name} readiness check`);
         const controller = new AbortController();
-        // 준비 확인은 정리에 등록한 뒤 시작한다. 시한을 넘기거나 단언이 실패해도 정리가 준비 확인을 취소하고 돌아오기를 취소 시한
-        // 안에서 확인한다. 늦은 활동 확인은 돌아온 것을 확인한 뒤에만 한다(한 정리 단계 안의 차례).
-        const { checking } = resources.acquire(
-          () => ({
-            checking: runAs(owner, () =>
+        // 늦은 활동 확인은 준비 확인보다 먼저 맡긴다(정리가 그 끝을 확인한 뒤에 돈다). 시한을 넘기거나 단언이 실패해도 정리가 첫
+        // 동기 단계에서 준비 확인을 취소하고, 그 끝을 본문의 상한과 같은 시한 안에서 확인한다.
+        resources.own(async () => {
+          expect(lateProblems(owner)).toEqual([]);
+        }, "the check for activities after the readiness check returned");
+        resources.atClose(() => controller.abort());
+        const checking = resources.acquire(
+          () =>
+            runAs(owner, () =>
               adapter.checkReadiness(controller.signal)
             ).finally(() => owner.markReturned()),
-          }),
-          async (started) => {
-            controller.abort();
-            await within(
-              settled(started.checking),
-              cancelWithinMs,
-              "did not return from the readiness check after the test ended and cancelled it"
-            );
-            expect(lateProblems(owner)).toEqual([]);
-          },
-          "a readiness check"
+          "ends by itself",
+          "a readiness check",
+          { startMs: readinessWithinMs }
         );
-        const result = await within(
+        const result = await resources.within(
           checking,
           readinessWithinMs,
           "did not check readiness"
@@ -726,7 +775,7 @@ export function describeRuntimeContract(
         ).toBeUndefined();
         expect(tools.requests).toBe(before);
       },
-      readinessWithinMs + settleMs
+      setupMs + readinessWithinMs + settleMs
     );
   });
 }
