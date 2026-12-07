@@ -61,44 +61,49 @@ const heldCloseMs = 200;
 
 // 닫기 결함의 판정 단계는 받은 중계 닫기의 거절을 그 기한 안의 단계 실패로 남긴다: 그 뒤 대역이 잡은 닫기를 기다리다 기한이 지나도
 // 그 거절이 기한 실패와 함께 드러난다(#270 기록 7333373901). 거절을 값으로 바꾼 뒤 단계에 넘기면 단계는 이행으로 남아 거절이 사라졌다.
-it("reports the relays' close failure with the deadline when a close the double caught does not end", async () => {
-  // 대역 결함은 모듈 칸이라 이 시험의 끝에 되돌린다(맨 먼저 맡겨 맨 나중에).
-  folders.own(async () => resetServerFaults(), "resetting the server faults");
-  // 판정하는 소유자: 기한이 지난 뒤에도 도는 판정의 실패는 그 기한 실패가 이미 알렸으므로 모아만 둔다.
-  const late: Error[] = [];
-  const judging = drivenTestFolders({
-    stopTimeoutMs: heldCloseMs,
-    lateFailure: (failure) => late.push(failure),
-  });
-  const dir = await folders.within(
-    folders.make("close-fault-"),
-    folderMakeMs,
-    "the socket folder was not made"
-  );
-  const at = path.join(dir, "relay.sock");
-  // 판정하는 소유자가 서버를 얻어 그 정리가 닫기의 결과를 받는다.
-  await acquireListener(
-    judging,
-    () => net.createServer(),
-    { path: at },
-    "the relay server"
-  );
-  // 이 시험의 닫기를 붙잡는 문은 판정하는 소유자 밖의 것이라 그 정리가 열지 않는다. 시험의 소유자가 정리 첫 단계에서 연다.
-  const holding = holdsOwner();
-  folders.atClose(() => holding.giveUp());
-  serverFaults.holdClose = {
-    at: (address) => address === at,
-    held: holding.holds.gate(),
-  };
-  const refused = new Error("the relay close failed");
-  failingRelayCloses(
-    judging,
-    (address) => address === at,
-    () => {
-      // 붙잡힌 닫기는 결함에 잡혀 판정이 그 끝을 기다린다. 닫기의 결과는 시험의 소유자가 서버를 놓을 때 받는다.
-      return Promise.reject(refused);
-    }
-  );
-  await expect(judging.cleanup()).rejects.toThrow(refused.message);
-  expect(late).toEqual([]);
-});
+// 이 단계가 판정하는 중계(relay.ts의 egress·tools·inbound 파일 소켓)는 격리 실행에만 있고, Windows는 Docker 격리를 지원하지 않아
+// (docs/providers.md 「격리 실행」) 그 중계가 없다. Windows의 Node는 파일 소켓 경로로 듣지도 않는다(named pipe만).
+it.skipIf(process.platform === "win32")(
+  "reports the relays' close failure with the deadline when a close the double caught does not end",
+  async () => {
+    // 대역 결함은 모듈 칸이라 이 시험의 끝에 되돌린다(맨 먼저 맡겨 맨 나중에).
+    folders.own(async () => resetServerFaults(), "resetting the server faults");
+    // 판정하는 소유자: 기한이 지난 뒤에도 도는 판정의 실패는 그 기한 실패가 이미 알렸으므로 모아만 둔다.
+    const late: Error[] = [];
+    const judging = drivenTestFolders({
+      stopTimeoutMs: heldCloseMs,
+      lateFailure: (failure) => late.push(failure),
+    });
+    const dir = await folders.within(
+      folders.make("close-fault-"),
+      folderMakeMs,
+      "the socket folder was not made"
+    );
+    const at = path.join(dir, "relay.sock");
+    // 판정하는 소유자가 서버를 얻어 그 정리가 닫기의 결과를 받는다.
+    await acquireListener(
+      judging,
+      () => net.createServer(),
+      { path: at },
+      "the relay server"
+    );
+    // 이 시험의 닫기를 붙잡는 문은 판정하는 소유자 밖의 것이라 그 정리가 열지 않는다. 시험의 소유자가 정리 첫 단계에서 연다.
+    const holding = holdsOwner();
+    folders.atClose(() => holding.giveUp());
+    serverFaults.holdClose = {
+      at: (address) => address === at,
+      held: holding.holds.gate(),
+    };
+    const refused = new Error("the relay close failed");
+    failingRelayCloses(
+      judging,
+      (address) => address === at,
+      () => {
+        // 붙잡힌 닫기는 결함에 잡혀 판정이 그 끝을 기다린다. 닫기의 결과는 시험의 소유자가 서버를 놓을 때 받는다.
+        return Promise.reject(refused);
+      }
+    );
+    await expect(judging.cleanup()).rejects.toThrow(refused.message);
+    expect(late).toEqual([]);
+  }
+);
