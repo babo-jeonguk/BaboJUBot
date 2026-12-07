@@ -142,7 +142,8 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
   let settings: ContainerSettings;
   let environment: DockerEnvironment;
   let root: string;
-  // 이미지 받기·만들기, hub, 폴더 묶음, 남은 컨테이너 지우기를 파일 소유자가 얻는다. 러너 시한은 그 상한의 합이다.
+  // 이미지 받기·만들기, hub, 폴더 묶음, 남은 컨테이너 지우기를 파일 소유자가 얻는다. 러너 시한은 그 상한의 합이다. CI runtime
+  // 단계 시한(.github/workflows/scaffold.yml `Run runtime tests`)이 이 러너 시한·가장 긴 시험·파일 놓기의 합으로 세므로 바뀌면 함께 고친다.
   beforeAll(
     async () => {
       suite.acquire(

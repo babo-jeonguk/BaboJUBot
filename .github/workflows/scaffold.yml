@@ -191,7 +191,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # 아래 단계 시한의 합(디스크 준비 3 + runtime 시험 32분)에 준비·빌드·보고의 몫 5분(평소 1분 안쪽)을 더해 덮는다.
+    timeout-minutes: 40
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -227,7 +228,17 @@ jobs:
           echo "BABOJUBOT_TEST_NO_LINK_DIR=$dir" >> "$GITHUB_ENV"
       # 프로세스 바탕(@babojubot/process)과 파일 열기(@babojubot/files)의 시험이 먼저 돌고 그 위의 runtime 시험이 돈다(의존 순서).
       - name: Run runtime tests
-        timeout-minutes: 12
+        # 보고 없이 끊는 시한이라 안에서 가장 긴 길을 덮는다. 그 길은 실제 Docker 격리 시험(packages/runtime/src/providers/container.docker.test.ts)이다.
+        # - 파일 준비(beforeAll) 러너 시한 675 s: `dockerCommandMs` + `imagePullMs` + `imageBuildMs` + `folderMakeMs` + `outerMarginMs`.
+        # - 가장 긴 시험 러너 554 s: 컨테이너 둘의 `runnerMs([folderMakeMs, containerRunEndMs, containerRunEndMs])`.
+        #   `containerRunEndMs` = `runEndMs` 79 s + 제품 컨테이너 지우기 `productRemoveMs` 183 s.
+        # - 그 시험 소유자의 정리 30 s: 실행 시도 둘의 놓기(`defaultStopTimeoutMs`씩)와 폴더 지우기(`folderRemoveMs`).
+        # - 파일 소유자의 놓기 합 298 s: 남은 컨테이너 `orphansRemoveMs` 213 s, 이미지 `dockerCommandMs` + `outerMarginMs`,
+        #   hub `defaultStopTimeoutMs`, 폴더 `folderRemoveMs`.
+        # - 평소 묶음 시간: 최근 4.4분이라 300 s로 센다.
+        # - vitest 정리: 기본 `teardownTimeout` 10 s.
+        # 합 1867 s → 32분이다. 정상 실행 시간은 그대로이고 실패 길의 상한만 덮는다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d).
+        timeout-minutes: 32
         # 바깥 환경이 필요한 시험은 이 job에서 필수다. 확인이 실패하면 건너뛰지 않고 원인과 함께 실패한다(@babojubot/process/test-support의 probeEnvironment):
         # 실제 Docker 격리(container.docker.test.ts), python pty 실제 터미널(login.test.ts), systemd 사용자 scope(process의 lease-hidden.alone.test.ts),
         # 위에서 붙인 링크를 모르는 디스크(container.test.ts), root가 아니어서 권한으로 막을 수 있는 파일(permissionDenial), 파일 링크(fileLinks).
