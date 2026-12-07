@@ -5,6 +5,7 @@ import {
   withOwner,
   type ResourceOwner,
 } from "./resource-owner-support.ts";
+import { folderMakeMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 
 const folders = testFolders();
@@ -15,7 +16,11 @@ describe("withOwner", () => {
     const ran: string[] = [];
     let folder = "";
     const value = await withOwner(async (owner) => {
-      folder = await owner.make("with-owner-");
+      folder = await owner.within(
+        owner.make("with-owner-"),
+        folderMakeMs,
+        "the folder was not made"
+      );
       owner.own(async () => {
         ran.push("first");
       });
@@ -65,7 +70,11 @@ describe("withOwner", () => {
     const server = new Error("server did not close");
     let folder = "";
     const outcome = withOwner(async (owner) => {
-      folder = await owner.make("with-owner-");
+      folder = await owner.within(
+        owner.make("with-owner-"),
+        folderMakeMs,
+        "the folder was not made"
+      );
       // 놓기가 실패하면 정리는 폴더를 지우지 않는다(소유자 정리 3단계). 남긴 폴더는 이 시험의 소유자가 지운다.
       folders.adopt(folder);
       owner.own(async () => {
