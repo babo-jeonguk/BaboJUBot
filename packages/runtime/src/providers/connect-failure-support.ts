@@ -10,7 +10,7 @@ import type * as netModule from "node:net";
 import path from "node:path";
 import { test, vi } from "vitest";
 import type { ArmingOwner } from "@babojubot/process/call-arming";
-import { hasErrorCode, parseIp } from "@babojubot/contracts";
+import { combinedFailure, parseIp } from "@babojubot/contracts";
 import type { Deadline } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
 
@@ -224,8 +224,11 @@ export const serverFaults = {
         code: string;
         at: (address: string) => boolean;
         failedAt: string[];
-        /** 이 결함이 잡은 닫기마다 그 닫기가 끝나면 이행하는 것(닫기를 부른 순간 넣는다). 정리는 이것이 모두 끝난 뒤 `failedAt`을 읽는다. */
-        closing: Promise<void>[];
+        /**
+         * 이 결함이 잡은 닫기마다 그 닫기가 끝나면 진짜 서버 닫기의 결과로 이행하는 것(닫기를 부른 순간 넣는다). 대역이 실패를 알린
+         * 닫기도 서버가 실제로 닫혔는지(`closed`)를 여기서 본다. 정리는 이것이 모두 끝난 뒤 `failedAt`을 읽는다.
+         */
+        closing: Promise<RealClose>[];
       }
     | undefined,
   /**
@@ -291,7 +294,7 @@ function faultyServer(Base: typeof netModule.Server) {
       // 이 결함이 잡은 닫기는 부른 순간 센다(붙잡힌 닫기도). 정리가 그 끝을 기다린 뒤 기록을 읽는다.
       const caught =
         fault && held !== undefined && fault.at(held)
-          ? Promise.withResolvers<void>()
+          ? Promise.withResolvers<RealClose>()
           : undefined;
       if (fault && caught) fault.closing.push(caught.promise);
       if (hold && held !== undefined && hold.at(held)) {
@@ -300,8 +303,11 @@ function faultyServer(Base: typeof netModule.Server) {
         hold.held.until.then(
           () => void this.closeNow(fault, callback, caught?.resolve),
           (error: unknown) => {
-            caught?.resolve();
-            callback?.(new Error("the held close failed", { cause: error }));
+            const failure = new Error("the held close failed", {
+              cause: error,
+            });
+            caught?.resolve({ address: held, failure });
+            callback?.(failure);
           }
         );
         return this;
@@ -309,20 +315,24 @@ function faultyServer(Base: typeof netModule.Server) {
       return this.closeNow(fault, callback, caught?.resolve);
     }
     /**
-     * 닫기: 부른 순간 잡은 결함(`fault`)이 정한 서버만 실제로 닫은 뒤 그 오류로 실패를 알린다. `ended`는 그 결함이 센 닫기의 끝을
-     * 알린다(기록을 남긴 뒤).
+     * 닫기: 부른 순간 잡은 결함(`fault`)이 정한 서버만 실제로 닫은 뒤 그 오류로 실패를 알린다. `ended`는 그 결함이 센 닫기의 끝과
+     * 진짜 서버 닫기의 결과를 알린다(기록을 남긴 뒤).
      */
     closeNow(
       fault: (typeof serverFaults)["close"],
       callback?: (error?: Error) => void,
-      ended?: () => void
+      ended?: (close: RealClose) => void
     ) {
       const at = this.listenedAt;
       if (!fault || at === undefined || !fault.at(at))
         return super.close(callback);
       return super.close((error?: Error) => {
         if (!error) fault.failedAt.push(at);
-        ended?.();
+        ended?.(
+          error
+            ? { address: at, failure: error }
+            : { address: at, closed: true }
+        );
         callback?.(error ?? codeError("close failed", fault.code));
       });
     }
@@ -490,27 +500,9 @@ export function failingDns(real: typeof dnsModule) {
   return { ...real, lookup, default: { ...real, lookup } };
 }
 
-/**
- * 대역이 실패시킨 닫기(`code`)만으로 난 중계 닫기의 거절인가: 중계의 "폴더를 남김"(`relay_folder_kept`) 거절이고 그 원인의 서버 실패가
- * 모두 `code`다. 여러 중계를 함께 닫은 거절(AggregateError)은 그 하나하나가 그래야 한다. 그 밖의 모양은 대역과 무관한 실패다.
- */
-function keptByDouble(failure: unknown, code: string): boolean {
-  if (failure instanceof AggregateError)
-    return (
-      failure.errors.length > 0 &&
-      failure.errors.every((each) => keptByDouble(each, code))
-    );
-  if (
-    !(failure instanceof Error) ||
-    !hasErrorCode("relay_folder_kept")(failure)
-  )
-    return false;
-  const servers =
-    failure.cause instanceof AggregateError
-      ? failure.cause.errors
-      : [failure.cause];
-  return servers.length > 0 && servers.every(hasErrorCode(code));
-}
+/** 결함이 잡은 닫기 하나에서 진짜 서버 닫기의 결과: 서버가 실제로 닫혔거나, 닫지 못한 원인. */
+type RealClose =
+  { address: string; closed: true } | { address: string; failure: unknown };
 
 type CloseFault = NonNullable<(typeof serverFaults)["close"]>;
 /** 연결 실패: 그 호출이 이 포트로 붙는 연결을 이 코드로 실패시키고, 실패시킨 대상을 `dialed`에 남긴다. */
@@ -647,12 +639,46 @@ export function failingListensDuring<T>(
 }
 
 /**
+ * 결함 `fault`가 잡은 닫기가 모두 끝나기를 기한 안에서 기다리고(기다리는 사이 새로 잡힌 닫기도), 진짜 서버가 모두 닫혔는지 본다. 끝은
+ * 중계 닫기의 거절 모양이 아니라 대역이 잡은 진짜 닫기의 결과로 확인한다(#270 기록 5c-1 넘김 ③). 닫히지 않은 서버가 있으면 그 원인과
+ * 함께 던진다.
+ */
+async function confirmRealCloses(fault: CloseFault, deadline: Deadline) {
+  const closes: RealClose[] = [];
+  for (let waited = 0; waited < fault.closing.length;) {
+    const pending = fault.closing.slice(waited);
+    waited = fault.closing.length;
+    closes.push(
+      ...(await deadline.within(
+        Promise.all(pending),
+        "a relay close the double failed did not end"
+      ))
+    );
+  }
+  const unclosed = closes.flatMap((close) =>
+    "failure" in close ? [close] : []
+  );
+  if (unclosed.length > 0)
+    throw new Error(
+      `the relay servers at ${unclosed.map(({ address }) => address).join(", ")} did not close`,
+      {
+        cause: combinedFailure(
+          unclosed.map(({ failure }) => failure),
+          "the relay servers did not close"
+        ),
+      }
+    );
+}
+
+/**
  * 결함 `fault`가 실패시킨 닫기의 정리를 그 시험의 자원 소유자(`owner`)에 맡긴다. 이 도움은 폴더를 지우지 않는다: 판정 단계 하나와,
  * 지울 폴더 목록을 담은 획득 하나(`{ removeFolders }`)를 등록한다. 지우기는 소유자의 마지막 단계가 모든 놓기·판정이 실패 없이 끝났을
  * 때만 한다(그 시험의 다른 획득 확인이나 놓기가 실패하면 남긴다).
- * 판정은 소유자가 준 기한 하나 안에서 `ending`(그 중계들의 닫기 전부, 또는 결함을 건 제품 호출의 끝)의 결과와 결함이 잡은 닫기들의 끝을
- * 차례로 받은 뒤 본다: 닫기가 대역이 실패시킨 닫기만으로 거절했으면(`keptByDouble`) 대역이 실패를 알린 주소의 폴더를 목록에 넣는다.
- * 대역과 무관한 거절은 던진다. 대역이 실패를 알렸는데 닫기가 이행했다면 맞지 않으므로 던진다. 던지면 목록은 비어 있고 폴더는 남는다.
+ * 판정은 소유자가 준 기한 하나 안에서 `ending`(그 중계들의 닫기 전부, 또는 결함을 건 제품 호출의 끝)의 결과를 받고, 결함이 잡은 진짜
+ * 닫기가 모두 닫혔는지 확인한다(`confirmRealCloses`). 닫기가 거절됐고 대역이 실패를 알린 닫기가 있으면 그 주소의 폴더를 목록에 넣는다.
+ * 거절의 모양은 읽지 않는다. 대역이 아무것도 실패시키지 않았는데 거절했거나, 대역이 실패를 알렸는데 닫기가 이행했다면 맞지 않으므로
+ * 던진다. 던지면 목록은 비어 있고 폴더는 남는다. `ending`의 거절은 기한 안의 단계 실패로 남아, 그 뒤 기한이 지나도 기한 실패와 함께
+ * 드러난다(#270 기록 7333373901).
  */
 function ownKeptRelays(
   owner: Owner,
@@ -666,22 +692,13 @@ function ownKeptRelays(
     "the relay folders a close fault kept"
   );
   owner.own(async (deadline) => {
-    const ended = await deadline.within(
-      ending().then(
+    const ended = await deadline
+      .within(ending(), "the relays did not close")
+      .then(
         () => ({ failure: undefined }),
         (failure: unknown) => ({ failure })
-      ),
-      "the relays did not close"
-    );
-    // 결함이 잡은 닫기가 모두 끝난 뒤 기록을 읽는다(호출이 기다리지 않은 닫기도 기록 밖에 남지 않게). 기다리는 사이 새로 잡힌 것도 본다.
-    for (let waited = 0; waited < fault.closing.length;) {
-      const pending = fault.closing.slice(waited);
-      waited = fault.closing.length;
-      await deadline.within(
-        Promise.all(pending),
-        "a relay close the double failed did not end"
       );
-    }
+    await confirmRealCloses(fault, deadline);
     if (ended.failure === undefined) {
       if (fault.failedAt.length > 0)
         throw new Error(
@@ -689,8 +706,7 @@ function ownKeptRelays(
         );
       return;
     }
-    if (fault.failedAt.length === 0 || !keptByDouble(ended.failure, fault.code))
-      throw ended.failure;
+    if (fault.failedAt.length === 0) throw ended.failure;
     kept.push(...fault.failedAt.map((address) => path.dirname(address)));
   }, "the relays a close fault kept");
 }
@@ -749,7 +765,15 @@ export function failingRelayClosesDuring<T>(
       ),
     "ends by itself",
     "the call a relay close fault arms",
-    { startMs: callEndMs }
+    {
+      startMs: callEndMs,
+      // 호출의 거절은 "중계의 끝을 확인하지 못함"일 수 있어 거절만으로는 끝을 모른다: 대역이 잡은 진짜 닫기가 모두 닫혔는지로 끝을
+      // 확인한다. 시험이 받지 않은 거절은 끝을 확인해도 원인과 함께 알린다(`acquireRun`과 같은 규칙).
+      failedStart: async (failure, deadline, { received }) => {
+        await confirmRealCloses(fault, deadline);
+        if (!received) throw failure;
+      },
+    }
   );
   ownKeptRelays(owner, fault, () => result);
   return { failedAt: fault.failedAt as readonly string[], result };
