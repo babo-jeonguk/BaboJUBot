@@ -683,6 +683,18 @@ permissions:
     resource: "*/apps/web/e2e/support/server-process.ts"
     effect: deny
   - action: edit
+    resource: "apps/web/e2e/support/shared-server-run/limits.ts"
+    effect: deny
+  - action: edit
+    resource: "*/apps/web/e2e/support/shared-server-run/limits.ts"
+    effect: deny
+  - action: edit
+    resource: "apps/web/e2e/support/shared-settings-run/limits.ts"
+    effect: deny
+  - action: edit
+    resource: "*/apps/web/e2e/support/shared-settings-run/limits.ts"
+    effect: deny
+  - action: edit
     resource: "packages/db/src/testing.ts"
     effect: deny
   - action: edit
