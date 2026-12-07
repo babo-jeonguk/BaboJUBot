@@ -17,8 +17,8 @@ import {
   parseGoalMessage,
   type Script,
 } from "./scripted.ts";
-import { createGate } from "./testing.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
+import { waitMs } from "./providers/test-support.ts";
 
 const ids = {
   organizationId: crypto.randomUUID(),
@@ -125,6 +125,9 @@ const control = () => {
   };
 };
 
+/** 시험이 시작한 실행과 시나리오를 멈춰 두는 문의 소유자. 시험마다 정리한다. */
+const folders = testFolders();
+
 describe("scripted runtime", () => {
   it("answers the Lead conversation through the organization tools with the run token", async () => {
     const tools = toolServer();
@@ -151,7 +154,7 @@ describe("scripted runtime", () => {
 
   it("stops at a held step when cancelled and settles as cancelled without further tool calls", async () => {
     const tools = toolServer();
-    const gate = createGate();
+    const gate = folders.gate();
     const runtime = createScriptedRuntime({
       fetch: tools.fetch,
       select: () => ({
@@ -164,16 +167,27 @@ describe("scripted runtime", () => {
     });
     const c = control();
 
-    const done = awaitedLater(
-      runtime.execute(request, {
-        signal: c.controller.signal,
-        emit: c.emit,
-      })
+    // 실행은 본문이 시작한 제품 호출이라 소유자가 얻는다. 시험이 어디서 실패하든 정리가 문을 열고 그 끝을 확인한다.
+    const done = folders.acquire(
+      () =>
+        runtime.execute(request, {
+          signal: c.controller.signal,
+          emit: c.emit,
+        }),
+      "ends by itself",
+      "the scripted run",
+      { startMs: waitMs }
     );
-    await gate.reached;
+    await gate.arrived(waitMs, "the run did not reach the held step", done);
     c.controller.abort();
 
-    expect(await done).toMatchObject({ stopReason: "cancelled" });
+    expect(
+      await folders.within(
+        done,
+        waitMs,
+        "the run did not settle after the cancel"
+      )
+    ).toMatchObject({ stopReason: "cancelled" });
     expect(tools.calls.map((x) => x.method)).toEqual(["GET"]);
   });
 

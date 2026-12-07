@@ -648,11 +648,11 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/runtime/src/providers/claude.ts",
-      `import { createGate } from "../testing.ts";\nvoid createGate;\n`,
+      `import { fakeDeclarations } from "../testing.ts";\nvoid fakeDeclarations;\n`,
     ],
     [
       "packages/runtime/src/providers/claude.ts",
-      `import { createGate } from "@babojubot/runtime/testing";\nvoid createGate;\n`,
+      `import { fakeDeclarations } from "@babojubot/runtime/testing";\nvoid fakeDeclarations;\n`,
     ],
     [
       "packages/db/src/approvals.ts",

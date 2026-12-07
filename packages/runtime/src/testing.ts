@@ -23,41 +23,6 @@ export function fakeDeclarations(
 }
 
 /**
- * 가짜 프로바이더 시나리오를 멈춰 두는 문. `wait`는 시나리오의 `hold` 단계에 넘기고,
- * 테스트는 `reached`로 실행 시도가 그 단계에 닿았음을 확인한 뒤 `open`으로 보낸다. 취소되면 `wait`가 reject한다.
- */
-export type Gate = {
-  wait: (signal: AbortSignal) => Promise<void>;
-  reached: Promise<void>;
-  open: () => void;
-};
-
-export function createGate(): Gate {
-  let markReached!: () => void;
-  let release!: () => void;
-  const reached = new Promise<void>((r) => (markReached = r));
-  const opened = new Promise<void>((r) => (release = r));
-  return {
-    reached,
-    open: () => release(),
-    async wait(signal) {
-      markReached();
-      signal.throwIfAborted();
-      let abort!: () => void;
-      const aborted = new Promise<never>((_, reject) => {
-        abort = () => reject(signal.reason);
-        signal.addEventListener("abort", abort, { once: true });
-      });
-      try {
-        await Promise.race([opened, aborted]);
-      } finally {
-        signal.removeEventListener("abort", abort);
-      }
-    },
-  };
-}
-
-/**
  * 시나리오에서 `stops`에 맞는 단계(`then`이 정하는 단계 포함) 바로 뒤에 `hold`를 넣는다. 그 쓰기가 commit된 직후에
  * 서버가 멈추는 시점을 재현한다. 단계의 `when`이 거짓이어도 멈춘다.
  */

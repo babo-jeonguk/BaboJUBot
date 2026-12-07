@@ -29,7 +29,7 @@ export function routeWork(page: Page) {
       },
     /**
      * 처리기가 요청을 붙잡아 둘 gate. 시험이 `release`를 부르거나 `end`가 놓아 준다. 처리기는 기다리는 자리에서 `released()`를 부른다
-     * (`createGate().wait()`처럼 기다리는 쪽이 받는 gate). gate는 resolve만 쓰는 Promise라 거절하지 않는다.
+     * (소유자 gate의 `wait`처럼 기다리는 쪽이 받는 gate). gate는 resolve만 쓰는 Promise라 거절하지 않는다.
      */
     hold() {
       let release!: () => void;
