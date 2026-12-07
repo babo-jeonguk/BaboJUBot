@@ -1,5 +1,8 @@
 import { defaultApprovalPolicy, type RunRequest } from "@babojubot/contracts";
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import {
+  cleanupAnswerMs,
+  endLimitMs,
   outerMarginMs,
   treeRunEndMs,
   treeStopMs,
@@ -13,6 +16,7 @@ import {
 } from "./container.ts";
 import { interruptRequestMs } from "./opencode.ts";
 import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
+import { recordedEndLimitMs } from "./recovery.ts";
 import type { CallLimits } from "./test-folders.ts";
 import { createRelayHub } from "./relay.ts";
 
@@ -126,18 +130,44 @@ export const containerCallLimits = <L extends CallLimits>(limits: L) =>
     }),
   }) satisfies CallLimits;
 
-/** 정책을 붙인 중계(시험용). 연구 목적지는 없고 조직 도구는 404로 답한다. */
-export function attachedRelayHub() {
-  const hub = createRelayHub();
-  hub.attach({
-    research: async () => [],
-    tools: (_req, res) => {
-      res.statusCode = 404;
-      res.end();
+/**
+ * 기록 하나의 복구(recovery.ts `recoverRecord`)의 정상 길: 실행기에 정리를 청해 그 답(`cleanupAnswerMs`)과 실행기의 끝(`endLimitMs`)을
+ * 받고, 기록한 프로세스가 끝나기를 기다린다(`recordedEndLimitMs`).
+ */
+export const recoveryRecordMs =
+  cleanupAnswerMs + endLimitMs + recordedEndLimitMs;
+/** 기록 `records`개의 복구(`recoverProviderProcesses`)의 정상 길: 기록마다 차례로, 그리고 여유. */
+export const recoveryMs = (records: number) =>
+  records * recoveryRecordMs + outerMarginMs;
+
+/**
+ * 중계 hub 닫기의 기한. 만들기는 동기이고, 닫기(relay.ts `close`: 열린 중계·소켓·서버 닫기)는 제품 상한이 없어 여유 몫만 준다(감독 결정 1,
+ * 제품 쪽 상한 없는 닫기는 후속 후보로 #270에 기록). 시험마다의 실행 시도는 자기 중계를 이미 닫는다.
+ */
+export const relayHubCloseMs = outerMarginMs;
+
+/**
+ * 정책을 붙인 중계(시험용)를 소유자가 얻는다. 연구 목적지는 없고 조직 도구는 404로 답한다. 정리가 hub를 닫아(연 중계를 함께 닫는다)
+ * 그 끝을 확인한 뒤에 폴더를 지운다.
+ */
+export function attachedRelayHub(owner: Pick<ResourceOwner, "acquire">) {
+  return owner.acquire(
+    () => {
+      const hub = createRelayHub();
+      hub.attach({
+        research: async () => [],
+        tools: (_req, res) => {
+          res.statusCode = 404;
+          res.end();
+        },
+        protectedPorts: () => [],
+      });
+      return hub;
     },
-    protectedPorts: () => [],
-  });
-  return hub;
+    (hub, deadline) => deadline.within(hub.close(), "the relay hub to close"),
+    "the relay hub",
+    { releaseMs: relayHubCloseMs }
+  );
 }
 export function request(): RunRequest {
   const organizationId = crypto.randomUUID(),

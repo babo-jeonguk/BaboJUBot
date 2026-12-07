@@ -146,7 +146,7 @@ async function setup() {
     ],
     image: "babojubot-runner-test",
     owner: "owner-test",
-    relay: attachedRelayHub(),
+    relay: attachedRelayHub(folders),
   };
   const requestFor = async (
     organizationId: string,

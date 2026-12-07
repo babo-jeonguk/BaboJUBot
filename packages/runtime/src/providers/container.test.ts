@@ -394,7 +394,7 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
     ],
     image,
     owner: "owner-test",
-    relay: attachedRelayHub(),
+    relay: attachedRelayHub(folders),
   };
   const isolated = (): RunRequest => {
     const input = request();
@@ -3385,7 +3385,8 @@ describe.skipIf(process.platform === "win32")(
 
 // docker가 실패하면 그 종료 코드와 오류 출력을 남긴다. 목록을 읽지 못한 것을 "남은 컨테이너 없음"으로 바꾸지 않는다.
 describe("docker failures during container cleanup", () => {
-  const failing = {
+  // 실패하는 docker 설정. 중계 hub는 그 시험의 소유자가 얻어 시험이 끝나면 닫는다.
+  const failingSettings = () => ({
     docker: [
       process.execPath,
       "-e",
@@ -3393,10 +3394,11 @@ describe("docker failures during container cleanup", () => {
     ] as const,
     image,
     owner: "owner-test",
-    relay: attachedRelayHub(),
-  };
+    relay: attachedRelayHub(folders),
+  });
 
   it("fails leftover cleanup with the cause when the containers cannot be listed", async () => {
+    const failing = failingSettings();
     await expect(
       createDockerEnvironment(failing).removeOrphans()
     ).rejects.toThrow(
@@ -3406,6 +3408,7 @@ describe("docker failures during container cleanup", () => {
 
   // 시한·출력 상한에 닿아 끈 것은 원인이다. "끝남 코드 없음"으로 접지 않는다(#264 외부 리뷰 4회차 STD-3).
   it("keeps why a docker command was stopped when it stays silent past its limit", async () => {
+    const failing = failingSettings();
     const silent = {
       ...failing,
       docker: [process.execPath, "-e", "setInterval(() => {}, 1000);"] as const,
@@ -3424,6 +3427,7 @@ describe("docker failures during container cleanup", () => {
   it.skipIf(process.platform === "win32")(
     "keeps the signal that ended a docker command, and fails leftover cleanup with it",
     async () => {
+      const failing = failingSettings();
       const signalled = {
         ...failing,
         docker: [
@@ -3445,6 +3449,7 @@ describe("docker failures during container cleanup", () => {
   );
 
   it("keeps both why a docker command was stopped and the signal that ended it", async () => {
+    const failing = failingSettings();
     // 공용 실행의 결과는 그 시험이 부른 docker 호출 안에서만 갈음한다.
     const stub: TreeStub = { result: stoppedBySignal, ran: [] };
     await expect(
@@ -3481,6 +3486,7 @@ describe("docker failures during container cleanup", () => {
   });
 
   it("fails leftover cleanup with the output limit as the cause when docker prints too much", async () => {
+    const failing = failingSettings();
     const flooding = {
       ...failing,
       docker: [
@@ -3502,6 +3508,7 @@ describe("docker failures during container cleanup", () => {
   });
 
   it("leaves why a container could not be removed", async () => {
+    const failing = failingSettings();
     const warned = ownedSpy(folders, () =>
       vi.spyOn(console, "warn")
     ).mockImplementation(() => {});
@@ -3554,7 +3561,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       ],
       image,
       owner: "owner-test",
-      relay: attachedRelayHub(),
+      relay: attachedRelayHub(folders),
     });
     await expect(
       environment.probe(
@@ -3608,7 +3615,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       ],
       image,
       owner: "owner-test",
-      relay: attachedRelayHub(),
+      relay: attachedRelayHub(folders),
     });
     const removals = async () =>
       (await readFile(path.join(root, "calls.jsonl"), "utf8"))
@@ -3717,7 +3724,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       ],
       image,
       owner: "owner-test",
-      relay: attachedRelayHub(),
+      relay: attachedRelayHub(folders),
     });
     const failure = await environment
       .probe({ blocked: [], forbidden: [] }, AbortSignal.timeout(10_000))
@@ -3858,7 +3865,7 @@ describe.skipIf(process.platform === "win32")(
         ],
         image,
         owner: "owner-test",
-        relay: attachedRelayHub(),
+        relay: attachedRelayHub(folders),
       });
       return { root, environment };
     }
@@ -4113,7 +4120,7 @@ describe("the Docker engine check", () => {
       docker: [process.execPath, fixture("fake-docker.mjs"), root, "{}"],
       image,
       owner: "owner-test",
-      relay: attachedRelayHub(),
+      relay: attachedRelayHub(folders),
     });
     const calls = async () =>
       (await readFile(path.join(root, "calls.jsonl"), "utf8"))

@@ -48,6 +48,7 @@ import {
   daemonCheckMs,
   isolationProbeMs,
   orphansRemoveMs,
+  relayHubCloseMs,
 } from "./test-support.ts";
 
 // 실제 Docker가 있는 환경에서만 도는 격리 경계 검사(#102, #149). 로컬에서 Docker를 쓸 수 없으면 원인을 출력하고 건너뛴다.
@@ -93,8 +94,6 @@ const imageBuildMs = 300_000;
  * 컨테이너 지우기(`orphansRemoveMs`)가 그 수만큼 지울 수 있다.
  */
 const fileContainerRuns = 8;
-/** 중계 hub 닫기의 기한. 제품의 닫기(relay.ts `close`)는 상한이 없고 시험마다의 실행 시도가 자기 중계를 이미 닫아, 여유 몫만 준다. */
-const hubCloseMs = outerMarginMs;
 /** 컨테이너 안 스크립트가 중계를 거친 연결 하나를 답 없이 기다리다 끊는 상한. */
 const proxyAttemptMs = 8_000;
 /** 컨테이너 안 스크립트가 직접 연결 하나를 답 없이 기다리다 포기하는 상한. */
@@ -163,12 +162,12 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         "the test image",
         { releaseMs: dockerCommandMs + outerMarginMs }
       );
-      // hub를 닫으면 연 중계를 함께 닫는다. 시험마다의 실행 시도가 자기 중계를 이미 닫아 곧 끝나므로 소유자의 기본 놓기 기한이 덮는다.
+      // hub를 닫으면 연 중계를 함께 닫는다. 닫기의 기한은 공용 이름(`relayHubCloseMs`, 제품 상한 없음)이다.
       const relays = suite.acquire(
         () => createRelayHub(),
         (hub, deadline) => deadline.within(hub.close(), "the hub to close"),
         "the relay hub",
-        { releaseMs: hubCloseMs }
+        { releaseMs: relayHubCloseMs }
       );
       relays.attach({
         research: async () =>

@@ -282,7 +282,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     ],
     image: "babojubot-runner-test",
     owner: "owner-test",
-    relay: attachedRelayHub(),
+    relay: attachedRelayHub(folders),
   };
   const folder = path.join(root, "providers", connection.id);
   const original = path.join(folder, "login", connection.original);

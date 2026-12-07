@@ -49,6 +49,8 @@ export {
   treeStopMs,
 } from "./tree-limits-support.ts";
 export { cleanupAnswerMs } from "./supervisor.ts";
+// 실행기의 끝 확인 상한. 실행기에 정리만 청한 일(`cleanThroughSupervisor`)의 정상 길을 다른 패키지의 시험이 이름으로 셈한다.
+export { endLimitMs } from "./supervised.ts";
 // 준비 줄 기다림(출력 끝에서 포기). vitest 밖(Playwright 시험 지원)도 쓴다.
 export { readyLine, type ReadySource } from "./ready-line-support.ts";
 

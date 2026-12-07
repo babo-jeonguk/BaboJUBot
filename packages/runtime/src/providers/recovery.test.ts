@@ -27,8 +27,12 @@ import {
   lifelineHolder,
   listenerListenMs,
 } from "@babojubot/process/test-cleanup";
-import { outerMarginMs, within } from "@babojubot/process/test-support";
-import { runnerMs, waitMs } from "./test-support.ts";
+import {
+  outerMarginMs,
+  treeStopMs,
+  within,
+} from "@babojubot/process/test-support";
+import { recoveryMs, runnerMs, waitMs } from "./test-support.ts";
 
 /** `ps`가 프로그램의 시작 시각을 알리기까지의 상한(동기 실행의 `timeout`). */
 const psStartMs = waitMs;
@@ -122,6 +126,24 @@ beforeAll(async () => {
 }, listenerListenMs + outerMarginMs);
 /** 감독 실행기가 기록한 트리가 시작하기를 기다리는 상한. */
 const treeStartMs = 20_000;
+/**
+ * 복구(`recoverProviderProcesses`)를 이 파일의 소유자가 얻고 그 끝을 기다린다. `records`는 복구가 차례로 다룰 기록 파일 수(읽지 못하는
+ * 것 포함)이고, 상한은 그 정상 길(`recoveryMs`)이다. 시험이 어디서 실패해도 정리가 복구의 끝을 확인한 뒤에 폴더를 지운다.
+ */
+const recover = (
+  records: number,
+  ...args: Parameters<typeof recoverProviderProcesses>
+) =>
+  folders.within(
+    folders.acquire(
+      () => recoverProviderProcesses(...args),
+      "ends by itself",
+      "the process recovery",
+      { startMs: recoveryMs(records) }
+    ),
+    recoveryMs(records),
+    "the process recovery did not end"
+  );
 let members = 0;
 /**
  * 연결을 쥔 구성원 하나를 자기 그룹에 띄우고, 구성원이 연결을 쥐었다고 알린 뒤 끝나는 대표의 문장(`leader`). 구성원의 정리(`end`)는
@@ -375,7 +397,9 @@ it(
         });
         if (!recovered) await launched.stop();
       },
-      "the recorded tree"
+      "the recorded tree",
+      // 놓기는 진행 중인 복구(기록 하나)의 끝을 받은 뒤 트리를 끈다. 시작(`launchTree`)은 동기라 끝을 확인할 것이 없다.
+      { releaseMs: recoveryMs(1) + treeStopMs }
     );
     // 감독 실행기가 뜨고 첫 메시지를 보내는 데 걸리는 시간을 담는 상한(느린 Windows 실행기). 앞서 기록을 다시 읽던 대기의 상한과 같다.
     expect(
