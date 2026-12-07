@@ -39,13 +39,18 @@ const launchModule = JSON.stringify(
 );
 // 연결 감시(lifelines)는 파일의 모든 시험이 함께 쓴다(닫기만 하는 자원이라 지우는 폴더가 없다). 트리는 시험마다 끈다.
 const folders = testFolders(afterAll);
+/** runTree 시험이 실행에 주는 상한 가운데 가장 긴 것. */
+const treeRunLimitMs = 10_000;
+/** runTree 하나가 돌려주기까지의 상한: 실행의 상한과 그 뒤 트리 끄기·출력 닫힘의 상한 합(`treeRunEndMs`). */
+const treeRunMs = treeRunLimitMs + treeRunEndMs;
 /**
  * 시험마다 띄운 트리와 실행의 소유자. 놓기(트리 끄기)와 진행 중인 실행의 확인은 제품 단계 상한의 합(`treeStopMs`, 실행은
  * `treeRunEndMs`)보다 긴 기한을 받는다: 짧으면 제대로 끝날 끄기를 정리가 먼저 시한으로 실패시키고 제품이 낸 원인은 늦은 실패로만
- * 남는다(획득마다의 놓기 기한은 #270 PR 5b).
+ * 남는다(획득마다의 놓기 기한은 #270 PR 5b). runTree 시험의 본문은 실행을 `treeRunMs`로 기다리므로, 진행 중인 실행의 끝 확인도 그
+ * 값을 덮는다(소유자는 끝 확인 시한보다 긴 본문 기다림을 받지 않는다).
  */
 const each = testFolders(afterEach, {
-  stopTimeoutMs: treeRunEndMs + outerMarginMs,
+  stopTimeoutMs: Math.max(treeRunEndMs + outerMarginMs, treeRunMs),
 });
 /** 본문에서 트리를 끄는 시험의 러너 시한: 본문의 기다림 하나 가운데 가장 긴 트리 끄기(`treeStopMs`)보다 길다. */
 const treeStopTestMs = treeStopMs + outerMarginMs;
@@ -666,24 +671,15 @@ describe("launchTree without a supervisor", () => {
 });
 
 describe("runTree", () => {
-  /** 실행이 스스로 끝나기를 기다리는 상한. 시험이 주는 상한 가운데 가장 길다. */
-  const runLimitMs = 10_000;
-  /** 실행 하나가 돌려주기까지의 상한: 실행의 상한과 그 뒤 트리 끄기·출력 닫힘의 상한 합(`treeRunEndMs`). */
-  const runEndMs = runLimitMs + treeRunEndMs;
-  /**
-   * 실행의 소유자. 정리가 진행 중인 실행의 끝을 확인하는 시한은 본문이 그 실행을 기다리는 이름 값(`runEndMs`)과 같다: 소유자는 그보다 긴
-   * 본문 기다림을 받지 않는다.
-   */
-  const runs = testFolders(afterEach, { stopTimeoutMs: runEndMs });
   /** 실행을 기다리는 시험의 러너 시한: 실행 하나 + 남긴 프로그램이 끝나기를 기다리는 `closed`(`lifelineWaitMs`) `closedWaits`번 + 여유. */
   const runTestMs = (closedWaits: number) =>
-    runEndMs + closedWaits * lifelineWaitMs + outerMarginMs;
-  // 실행은 시험의 소유자가 얻고, 본문은 그 끝 확인 시한과 같은 이름 값으로 기다린다. 본문이 먼저 실패하면 정리가 실행을 끄고 그 끝을
-  // 확인한다.
-  const run = (script: string, limitMs = runLimitMs) =>
-    runs.within(
+    treeRunMs + closedWaits * lifelineWaitMs + outerMarginMs;
+  // 실행은 시험의 소유자가 얻고, 본문은 그 끝 확인이 덮는 이름 값(`treeRunMs`)으로 기다린다. 본문이 먼저 실패하면 정리가 실행을 끄고
+  // 그 끝을 확인한다.
+  const run = (script: string, limitMs = treeRunLimitMs) =>
+    each.within(
       acquireRun(
-        runs,
+        each,
         (signal) =>
           runTree({
             command: [process.execPath, "-e", script],
@@ -697,7 +693,7 @@ describe("runTree", () => {
           }),
         "a tree run"
       ),
-      runEndMs,
+      treeRunMs,
       "the tree run did not end"
     );
 
