@@ -1,8 +1,6 @@
 import { existsSync } from "node:fs";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { within } from "@babojubot/process/test-support";
-import { expect, it, onTestFinished, vi } from "vitest";
-import { drivenTestFolders } from "@babojubot/process/testing";
+import { expect, it, vi } from "vitest";
+import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
 import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
 import { fakeDeclarations } from "../testing.ts";
@@ -15,6 +13,8 @@ function folders(options?: { stopTimeoutMs?: number }) {
   const owner = drivenTestFolders(options);
   return { ...owner, ...providerOwnership(owner) };
 }
+/** 시험하는 소유자가 일부러 남긴 폴더와 붙잡은 실행을 맡는 이 파일의 소유자. 시험마다 그 끝에 정리한다. */
+const leftovers = testFolders();
 
 /**
  * 멈춤 신호를 받아야 끝나는 실행 시도. `stuck`이면 신호를 받아도 끝나지 않고, 시험이 `letGo`로 풀어야 끝난다.
@@ -35,10 +35,11 @@ function heldProvider(
       nextSession: null,
     };
   };
-  const gate = Promise.withResolvers<void>();
+  // 붙잡은 실행은 이 파일 소유자의 gate를 기다린다: 시험이 풀기 전에 실패해도 그 정리의 첫 동기 단계가 연다. 멈춤 신호는 받지 않는다.
+  const gate = leftovers.gate();
   const execute: RuntimeAdapter["execute"] = (_request, { signal }) =>
     stuck
-      ? gate.promise.then(end)
+      ? gate.wait(new AbortController().signal).then(end)
       : new Promise<RunResult>((resolve) => {
           signal.addEventListener("abort", () =>
             setTimeout(() => resolve(end()), 20)
@@ -46,27 +47,20 @@ function heldProvider(
         });
   return {
     adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter,
-    letGo: () => gate.resolve(),
+    letGo: () => gate.open(),
   };
 }
 
 /**
- * 시험이 붙잡은 실행을 남긴 폴더의 정리. 시험이 풀기 전에 실패해도 실행을 풀고, 그 실행이 돌아온 것을 상한 안에서 확인한 뒤에만
- * 폴더를 지운다(한 정리 안의 차례). 돌아오지 않으면 폴더를 남기고 실패한다.
+ * 시험이 붙잡은 실행과 그 실행이 남긴 폴더를 이 파일의 소유자에 맡긴다. 시험이 풀기 전에 실패해도 정리의 첫 단계가 실행의 gate를 열고
+ * (`heldProvider`), 그 실행이 돌아온 것을 소유자가 준 기한 안에서 확인한 뒤에만 폴더를 지운다. 돌아오지 않으면 폴더를 남기고 실패한다.
  */
-async function endHeldRun(
-  letGo: () => void,
-  { run }: { run?: Promise<RunResult> },
-  root: string
-) {
-  letGo();
-  if (run)
-    await within(
-      run,
-      5_000,
-      "the held provider run did not end after it was let go"
-    );
-  await removeFolder(root);
+function leaveHeldRun(held: { run?: Promise<RunResult> }, root: string) {
+  leftovers.own(async (deadline) => {
+    if (held.run)
+      await deadline.within(held.run, "the held provider run to end");
+  }, "the held provider run");
+  leftovers.adopt(root);
 }
 
 const runOptions = () => ({
@@ -93,7 +87,7 @@ it("keeps the folder and fails by name when a provider run does not end after th
   const held: { run?: Promise<RunResult> } = {};
   const order: string[] = [];
   const made = heldProvider(order, root, { stuck: true });
-  onTestFinished(() => endHeldRun(made.letGo, held, root));
+  leaveHeldRun(held, root);
   const provider = test.ownProvider(made);
   const run = awaitedLater(
     (held.run = provider.adapter.execute(request(), runOptions()))
@@ -173,7 +167,7 @@ it("owns a provider once even when it is handed to cleanup twice", async () => {
   const root = await test.make("test-folders-");
   const held: { run?: Promise<RunResult> } = {};
   const made = heldProvider([], root, { stuck: true });
-  onTestFinished(() => endHeldRun(made.letGo, held, root));
+  leaveHeldRun(held, root);
   // owning으로 묶은 factory가 만든 연결을 다시 ownProvider로 감싸도 실행은 정리에 한 번만 맡겨진다.
   const create = test.owning(() => made);
   const provider = test.ownProvider(create());
@@ -199,7 +193,7 @@ it.each([
   async ({ broken, left }) => {
     const test = folders();
     const root = await test.make("test-folders-");
-    onTestFinished(() => removeFolder(root));
+    leftovers.adopt(root);
     const ended: string[] = [];
     test.ownRun(() => ({
       end: () => ended.push("end"),
@@ -271,7 +265,7 @@ it.each([
   async ({ failure, by, expectStop, kept }) => {
     const test = folders();
     const root = await test.make("test-folders-");
-    onTestFinished(() => removeFolder(root));
+    leftovers.adopt(root);
     const stops: string[] = [];
     const tree = {
       stop: async () => {

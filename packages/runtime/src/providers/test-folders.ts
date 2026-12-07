@@ -1,7 +1,6 @@
 import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
 import type { LaunchedTree } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
-import { testFolders as processFolders } from "@babojubot/process/testing";
 import type { Acquiring, ResourceOwner } from "@babojubot/process/test-cleanup";
 
 /** 경계 대역이 보는 트리의 면: 실제 끄기만 쓴다. */
@@ -336,13 +335,4 @@ export function providerOwnership(folders: ProviderOwner) {
       return (...args: A): OwnedProvider<T> => ownProvider(create(...args));
     },
   };
-}
-
-/**
- * 옛 입구: process 소유자를 만들고 프로바이더 입구를 붙인다. 호출자가 `@babojubot/process/testing`의 소유자와 `providerOwnership`으로
- * 옮기면 지운다(#270 PR 5d).
- */
-export function testFolders(...args: Parameters<typeof processFolders>) {
-  const folders = processFolders(...args);
-  return { ...folders, ...providerOwnership(folders) };
 }
