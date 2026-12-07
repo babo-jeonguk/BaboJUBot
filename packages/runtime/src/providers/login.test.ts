@@ -5,22 +5,30 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { ProviderConnection } from "@babojubot/contracts";
+import { awaitedLater, folderMakeMs } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { runLogin } from "./login.ts";
-import { testFolders } from "./test-folders.ts";
 import {
   commandFailure,
   probeEnvironment,
 } from "@babojubot/process/test-support";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { runnerMs } from "./test-support.ts";
+import { providerOwnership } from "./test-folders.ts";
 
 const folders = testFolders();
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createClaudeProvider = folders.owning(unownedClaudeProvider);
+const createClaudeProvider = providers.owning(unownedClaudeProvider);
 
 async function tempDir() {
-  const dir = await folders.make("babojubot-login-");
+  const dir = await folders.within(
+    folders.make("babojubot-login-"),
+    folderMakeMs,
+    "the login folder was not made"
+  );
   return dir;
 }
 
@@ -278,6 +286,10 @@ _, status = os.waitpid(pid, 0)
 print(json.dumps({"transcript": out.decode("utf8", "replace"), "code": os.waitstatus_to_exitcode(status)}))
 `;
 
+/** `runInPty`가 PTY 안의 로그인 프로그램 하나를 기다리는 상한(넘으면 `spawnSync`가 끄고 그 결과로 실패한다). */
+const ptyRunMs = 50_000;
+/** 프롬프트가 뜨는 순간 붙여 넣는 장면을 되풀이하는 횟수(틈이 있으면 대부분 보인다, 리뷰 재현 27/30). */
+const pasteAttempts = 10;
 function runInPty(dir: string, sends: Array<[string, string]>) {
   const result = spawnSync(
     python!,
@@ -292,7 +304,7 @@ function runInPty(dir: string, sends: Array<[string, string]>) {
       ]),
       JSON.stringify(sends),
     ],
-    { encoding: "utf8", timeout: 50_000 }
+    { encoding: "utf8", timeout: ptyRunMs }
   );
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout) as { transcript: string; code: number };
@@ -313,14 +325,15 @@ it.skipIf(!python)(
     expect(await readFile(path.join(dir, "home", "token"), "utf8")).toBe(
       "synthetic-pty-token-7f3a\n"
     );
-  }
+  },
+  runnerMs([folderMakeMs, ptyRunMs])
 );
 
 // 프롬프트와 echo 끄기 사이에 틈이 있으면 바로 붙여 넣은 토큰이 대부분 보인다(리뷰 재현 27/30). 여러 번 돌려 틈이 없음을 본다.
 it.skipIf(!python)(
   "does not echo a token pasted the moment the prompt appears on a real terminal",
   async () => {
-    for (let attempt = 0; attempt < 10; attempt++) {
+    for (let attempt = 0; attempt < pasteAttempts; attempt++) {
       const dir = await tempDir();
       const { transcript, code } = runInPty(dir, [
         ["empty to skip", "synthetic-race-token-9c1e\r"],
@@ -331,7 +344,10 @@ it.skipIf(!python)(
         "synthetic-race-token-9c1e"
       );
     }
-  }
+  },
+  runnerMs(
+    Array.from({ length: pasteAttempts }, () => [folderMakeMs, ptyRunMs]).flat()
+  )
 );
 
 it.skipIf(!python)(
@@ -350,5 +366,6 @@ it.skipIf(!python)(
     await expect(stat(path.join(dir, "home", "token"))).rejects.toMatchObject({
       code: "ENOENT",
     });
-  }
+  },
+  runnerMs([folderMakeMs, ptyRunMs])
 );

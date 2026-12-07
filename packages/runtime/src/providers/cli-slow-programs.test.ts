@@ -9,7 +9,7 @@ import {
 import { ProtocolTimeout } from "./codex-connection.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import { request } from "./test-support.ts";
-import { testFolders } from "./test-folders.ts";
+import { providerOwnership, testFolders } from "./test-folders.ts";
 
 // 서로 독립인 실제 자식 프로세스 시나리오라 겹쳐 돌린다. 지연은 줄이지 않고, 홈은 테스트마다 하나씩 만들어 그 테스트가 끝날 때 지운다.
 // 시험마다 정리를 따로 둔다(onTestFinished). 그 시험의 실행이 끝난 뒤 그 홈만 지운다.
@@ -19,7 +19,8 @@ describe.concurrent("slow programs", () => {
     onTestFinished,
   }) => {
     const folders = testFolders(onTestFinished);
-    const adapters = cliAdapters(folders);
+    const providers = providerOwnership(folders);
+    const adapters = cliAdapters(providers);
     const { adapter } = adapters.claude(
       await createCliHome(folders),
       "slow-start"
@@ -33,7 +34,8 @@ describe.concurrent("slow programs", () => {
     onTestFinished,
   }) => {
     const folders = testFolders(onTestFinished);
-    const adapters = cliAdapters(folders);
+    const providers = providerOwnership(folders);
+    const adapters = cliAdapters(providers);
     const { adapter } = adapters.antigravity(
       await createCliHome(folders),
       "slow-start"
@@ -47,7 +49,8 @@ describe.concurrent("slow programs", () => {
     onTestFinished,
   }) => {
     const folders = testFolders(onTestFinished);
-    const adapters = cliAdapters(folders);
+    const providers = providerOwnership(folders);
+    const adapters = cliAdapters(providers);
     const { adapter } = adapters["codex app-server"](
       await createCliHome(folders),
       "slow-answer"
@@ -61,7 +64,8 @@ describe.concurrent("slow programs", () => {
     onTestFinished,
   }) => {
     const folders = testFolders(onTestFinished);
-    const adapters = cliAdapters(folders);
+    const providers = providerOwnership(folders);
+    const adapters = cliAdapters(providers);
     const { adapter } = adapters["codex app-server"](
       await createCliHome(folders),
       "ignores-steer"

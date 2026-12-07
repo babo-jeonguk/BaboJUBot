@@ -9,15 +9,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RunRequest } from "@babojubot/contracts";
+import { folderMakeMs } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 import {
   ContainerRefusal,
   dockerRunArgs,
@@ -51,6 +46,8 @@ let root: string;
 let data: string;
 let home: string;
 let login: string;
+
+const folders = testFolders();
 
 beforeEach(async () => {
   root = await realpath(
@@ -126,10 +123,12 @@ const refusal = (run: () => unknown) => {
 async function attemptDir() {
   // 임시 폴더가 링크 뒤에 있어도(macOS) mount 원본과 같도록 실제 경로로 받는다.
   const dir = await realpath(
-    await mkdtemp(path.join(tmpdir(), "babojubot-attempt-"))
+    await folders.within(
+      folders.make("babojubot-attempt-"),
+      folderMakeMs,
+      "the attempt folder was not made"
+    )
   );
-  // root와 무관한 폴더라 따로 등록한다. root를 지우지 못해도 이 폴더는 지운다.
-  onTestFinished(() => removeFolder(dir));
   return dir;
 }
 

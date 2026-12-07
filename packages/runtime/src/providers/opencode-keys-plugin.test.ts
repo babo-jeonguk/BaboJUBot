@@ -1,9 +1,12 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { testFolders } from "@babojubot/process/testing";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { organizationKeysPluginSource } from "./opencode-keys-plugin.ts";
 import { answering } from "../testing.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+
+const folders = testFolders();
 
 // 제품이 OpenCode 설정 폴더에 써 넣는 plugin을 OpenCode 없이 그 공개 API 모양(ctx.tool.transform·editor.update)의 가짜로 돌린다.
 // 실제 OpenCode 2.2.6에서의 동작은 apps/server/test/opencode-real-cli.test.ts가 본다.
@@ -49,6 +52,9 @@ async function loadPlugin(
   check: (request: unknown) => Promise<void> = async () => {}
 ) {
   // plugin은 OpenCode가 넘긴 설정을 환경에서 읽는다. 시험이 끝나면 서버 닫기와 무관하게 시작 전 값으로 돌린다.
+  folders.own(async () => {
+    vi.unstubAllEnvs();
+  }, "restoring the stubbed variables");
   vi.stubEnv(
     "OPENCODE_CONFIG_CONTENT",
     JSON.stringify({
@@ -65,9 +71,6 @@ async function loadPlugin(
       },
     })
   );
-  onTestFinished(() => {
-    vi.unstubAllEnvs();
-  });
   const module = await import(
     `data:text/javascript;charset=utf-8,${encodeURIComponent(organizationKeysPluginSource)}`
   );

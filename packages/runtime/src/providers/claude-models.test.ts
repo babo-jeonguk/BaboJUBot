@@ -1,15 +1,19 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { folderMakeMs } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { claudeModels, claudeModelsFor } from "./claude-models.ts";
 import { request } from "./test-support.ts";
-import { testFolders } from "./test-folders.ts";
+import { providerOwnership } from "./test-folders.ts";
 
 // 시험 폴더는 정리가 지운다(시험이 실패해도 같다).
 const folders = testFolders();
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createClaudeProvider = folders.owning(unownedClaudeProvider);
+const createClaudeProvider = providers.owning(unownedClaudeProvider);
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -102,7 +106,11 @@ it("reads the setting of that connection only", () => {
 });
 
 it("hands the chosen ID to Claude unchanged, including a context suffix", async () => {
-  const root = await folders.make("babojubot-claude-models-");
+  const root = await folders.within(
+    folders.make("babojubot-claude-models-"),
+    folderMakeMs,
+    "the Claude models folder was not made"
+  );
   const fixture = path.join(root, "model.json");
   await writeFile(
     fixture,

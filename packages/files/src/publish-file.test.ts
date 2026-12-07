@@ -1,5 +1,6 @@
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { fileLinks } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -55,7 +56,11 @@ const code = (value: string) =>
 // 다른 쪽이 읽는 자리의 파일을 한 번에 바꾼다. 읽는 쪽은 이전 것이나 완성된 내용만 보고, 실패하면 임시 파일을 남기지 않는다(#280 리뷰 2회차 STD-2).
 describe("publishing a file in one step", () => {
   it("places the complete content and leaves no temporary file", async () => {
-    const root = await folders.make("babojubot-publish-");
+    const root = await folders.within(
+      folders.make("babojubot-publish-"),
+      folderMakeMs,
+      "the publish folder was not made"
+    );
     const file = path.join(root, "token");
     await publishFile(file, "first", { mode: 0o600 });
     await publishFile(file, "second", { mode: 0o600 });
@@ -67,7 +72,11 @@ describe("publishing a file in one step", () => {
   it.skipIf(!fileLinks())(
     "replaces a link at the place without following it",
     async () => {
-      const root = await folders.make("babojubot-publish-");
+      const root = await folders.within(
+        folders.make("babojubot-publish-"),
+        folderMakeMs,
+        "the publish folder was not made"
+      );
       await mkdir(path.join(root, "elsewhere"));
       const target = path.join(root, "elsewhere", "token");
       await writeFile(target, "elsewhere");
@@ -79,7 +88,11 @@ describe("publishing a file in one step", () => {
   );
 
   it("removes the temporary file when the write fails after creating it, and throws that failure", async () => {
-    const root = await folders.make("babojubot-publish-");
+    const root = await folders.within(
+      folders.make("babojubot-publish-"),
+      folderMakeMs,
+      "the publish folder was not made"
+    );
     const full = code("ENOSPC");
     failing.writeAfterCreate = { in: root, error: full };
     await expect(
@@ -89,7 +102,11 @@ describe("publishing a file in one step", () => {
   });
 
   it("throws the rename failure, not the removal failure, when both fail", async () => {
-    const root = await folders.make("babojubot-publish-");
+    const root = await folders.within(
+      folders.make("babojubot-publish-"),
+      folderMakeMs,
+      "the publish folder was not made"
+    );
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const busy = code("EBUSY");
     failing.rename = { in: root, error: busy };

@@ -6,10 +6,13 @@ import type {
   RunResult,
 } from "@babojubot/contracts";
 import { settled } from "@babojubot/contracts";
+import {
+  folderMakeMs,
+  type ResourceOwner,
+} from "@babojubot/process/test-cleanup";
 import { runAcpSession, type AcpSessionOptions } from "./acp-session.ts";
 import { record } from "./record.ts";
 import { request } from "./test-support.ts";
-import type { testFolders } from "./test-folders.ts";
 
 export const acpRpc = (id: number, body: Record<string, unknown>) => ({
   frame: { jsonrpc: "2.0", id, ...body },
@@ -62,7 +65,7 @@ export const testAcpSessionOptions = (
  * 시험이 실패하거나 중단돼도 자식이 끝난 뒤에만 임시 폴더를 지운다(CODING_STANDARDS.md#정리).
  */
 export async function runOwnedAcpSession(
-  folders: ReturnType<typeof testFolders>,
+  folders: ResourceOwner,
   options: AcpSessionOptions,
   runRequest: RunRequest,
   controller?: AbortController
@@ -141,7 +144,7 @@ export async function readRecordedFrames(
 
 /** 공용 ACP replay 실행기. `runOwnedAcpSession`으로 자식 수명을 소유한다. */
 export async function runAcpSessionReplay(
-  folders: ReturnType<typeof testFolders>,
+  folders: ResourceOwner,
   options: {
     prefix: string;
     steps:
@@ -160,7 +163,11 @@ export async function runAcpSessionReplay(
   realRoot: string;
   runRequest: RunRequest;
 }> {
-  const root = await folders.make(options.prefix);
+  const root = await folders.within(
+    folders.make(options.prefix),
+    folderMakeMs,
+    "the ACP replay folder was not made"
+  );
   const realRoot = await realpath(root);
   const runRequest: RunRequest = {
     ...request(),
@@ -187,7 +194,7 @@ export async function runAcpSessionReplay(
 
 /** 프로바이더 factory(`folders.owning`으로 감싼 것)로 replay를 한 번 실행한다. */
 export async function runProviderAcpReplay(
-  folders: ReturnType<typeof testFolders>,
+  folders: ResourceOwner,
   createProvider: (options: {
     dataDir: string;
     command?: readonly [string, ...string[]];
@@ -199,7 +206,11 @@ export async function runProviderAcpReplay(
     patch?: Partial<RunRequest>;
   }
 ): Promise<{ result: RunResult; activity: unknown[] }> {
-  const root = await folders.make(options.prefix);
+  const root = await folders.within(
+    folders.make(options.prefix),
+    folderMakeMs,
+    "the ACP replay folder was not made"
+  );
   const fixture = path.join(root, "fixture.json");
   await writeFile(
     fixture,

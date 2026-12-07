@@ -1,5 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { folderMakeMs } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { createGrokProvider as unownedGrokProvider } from "./grok.ts";
 import {
@@ -12,11 +14,13 @@ import {
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
 import { request } from "./test-support.ts";
-import { testFolders } from "./test-folders.ts";
+import { providerOwnership } from "./test-folders.ts";
 
 // `grok agent --no-leader stdio` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
 const folders = testFolders();
-const createGrokProvider = folders.owning(unownedGrokProvider);
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
+const createGrokProvider = providers.owning(unownedGrokProvider);
 
 const prompt = {
   input: { method: "session/prompt", params: { sessionId: "saved" } },
@@ -100,7 +104,11 @@ async function createProbeFixture(root: string): Promise<string> {
 
 describe("Grok Build ACP", () => {
   it("declares isolatable: true so isolation mode fails closed without a verified relay", async () => {
-    const root = await folders.make("grok-meta-");
+    const root = await folders.within(
+      folders.make("grok-meta-"),
+      folderMakeMs,
+      "the Grok folder was not made"
+    );
     const provider = createGrokProvider({ dataDir: root });
     expect(provider.isolatable).toBe(true);
     expect(provider.credentialRelay).toBeUndefined();
@@ -174,7 +182,11 @@ describe("Grok Build ACP", () => {
   });
 
   it("fails the run without sending session/prompt when the chosen model is refused", async () => {
-    const root = await folders.make("grok-model-refused-");
+    const root = await folders.within(
+      folders.make("grok-model-refused-"),
+      folderMakeMs,
+      "the Grok folder was not made"
+    );
     const { script, logFile } = await writeRecordingAcpPeer(root, {
       expectedArgs: ["agent", "--no-leader", "stdio"],
       body: [
@@ -212,7 +224,11 @@ describe("Grok Build ACP", () => {
 
 describe("Grok readiness and models", () => {
   it("parses ANSI-colored bullet models while ignoring lowercase and uppercase prose bullets", async () => {
-    const root = await folders.make("grok-ready-");
+    const root = await folders.within(
+      folders.make("grok-ready-"),
+      folderMakeMs,
+      "the Grok folder was not made"
+    );
     const program = await createProbeFixture(root);
     const signal = new AbortController().signal;
     const provider = createGrokProvider({
@@ -230,7 +246,11 @@ describe("Grok readiness and models", () => {
   });
 
   it("accepts model-only exit-0 output with bracketed count headers and top-level JSON model arrays", async () => {
-    const root = await folders.make("grok-formats-");
+    const root = await folders.within(
+      folders.make("grok-formats-"),
+      folderMakeMs,
+      "the Grok folder was not made"
+    );
     const program = await createProbeFixture(root);
     const signal = new AbortController().signal;
 
@@ -281,7 +301,11 @@ describe("Grok readiness and models", () => {
   });
 
   it("reports product_login_missing for ANSI-wrapped signed-out stderr and exit-0 auth prompts", async () => {
-    const root = await folders.make("grok-signed-out-");
+    const root = await folders.within(
+      folders.make("grok-signed-out-"),
+      folderMakeMs,
+      "the Grok folder was not made"
+    );
     const program = await createProbeFixture(root);
     const signal = new AbortController().signal;
     for (const [id, mode] of [
@@ -302,7 +326,11 @@ describe("Grok readiness and models", () => {
   });
 
   it("fails closed with check_failed on help banners with bullets or non-zero failures", async () => {
-    const root = await folders.make("grok-fail-closed-");
+    const root = await folders.within(
+      folders.make("grok-fail-closed-"),
+      folderMakeMs,
+      "the Grok folder was not made"
+    );
     const program = await createProbeFixture(root);
     const signal = new AbortController().signal;
     for (const [id, mode] of [
@@ -323,7 +351,11 @@ describe("Grok readiness and models", () => {
   });
 
   it("rejects empty model lists and reports program_missing for absent binaries", async () => {
-    const root = await folders.make("grok-missing-");
+    const root = await folders.within(
+      folders.make("grok-missing-"),
+      folderMakeMs,
+      "the Grok folder was not made"
+    );
     const program = await createProbeFixture(root);
     const signal = new AbortController().signal;
     const emptyModels = createGrokProvider({

@@ -1,5 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { folderMakeMs } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { createKiroProvider as unownedKiroProvider } from "./kiro.ts";
 import {
@@ -12,11 +14,13 @@ import {
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
 import { request } from "./test-support.ts";
-import { testFolders } from "./test-folders.ts";
+import { providerOwnership } from "./test-folders.ts";
 
 // `kiro-cli acp` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
 const folders = testFolders();
-const createKiroProvider = folders.owning(unownedKiroProvider);
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
+const createKiroProvider = providers.owning(unownedKiroProvider);
 
 const prompt = {
   input: { method: "session/prompt", params: { sessionId: "saved" } },
@@ -85,7 +89,11 @@ async function createProbeFixture(root: string): Promise<string> {
 
 describe("Kiro ACP", () => {
   it("declares isolatable: true so isolation mode fails closed without a verified relay", async () => {
-    const root = await folders.make("kiro-meta-");
+    const root = await folders.within(
+      folders.make("kiro-meta-"),
+      folderMakeMs,
+      "the Kiro folder was not made"
+    );
     const provider = createKiroProvider({ dataDir: root });
     expect(provider.isolatable).toBe(true);
     expect(provider.credentialRelay).toBeUndefined();
@@ -159,7 +167,11 @@ describe("Kiro ACP", () => {
   });
 
   it("fails the run without sending session/prompt when the chosen model is refused", async () => {
-    const root = await folders.make("kiro-model-refused-");
+    const root = await folders.within(
+      folders.make("kiro-model-refused-"),
+      folderMakeMs,
+      "the Kiro folder was not made"
+    );
     const { script, logFile } = await writeRecordingAcpPeer(root, {
       expectedArgs: ["acp"],
       body: [
@@ -197,7 +209,11 @@ describe("Kiro ACP", () => {
 
 describe("Kiro readiness and models", () => {
   it("reports ready from structured whoami JSON and parses multi-line model JSON", async () => {
-    const root = await folders.make("kiro-ready-");
+    const root = await folders.within(
+      folders.make("kiro-ready-"),
+      folderMakeMs,
+      "the Kiro folder was not made"
+    );
     const program = await createProbeFixture(root);
     const signal = new AbortController().signal;
     const provider = createKiroProvider({
@@ -215,7 +231,11 @@ describe("Kiro readiness and models", () => {
   });
 
   it("falls back to plain whoami and plain list-models when an older CLI rejects --format", async () => {
-    const root = await folders.make("kiro-legacy-");
+    const root = await folders.within(
+      folders.make("kiro-legacy-"),
+      folderMakeMs,
+      "the Kiro folder was not made"
+    );
     const program = await createProbeFixture(root);
     const signal = new AbortController().signal;
     const provider = createKiroProvider({
@@ -243,7 +263,11 @@ describe("Kiro readiness and models", () => {
   });
 
   it("reports product_login_missing when whoami JSON reports account: null or exit-0 stderr reports logged out", async () => {
-    const root = await folders.make("kiro-signed-out-");
+    const root = await folders.within(
+      folders.make("kiro-signed-out-"),
+      folderMakeMs,
+      "the Kiro folder was not made"
+    );
     const program = await createProbeFixture(root);
     const signal = new AbortController().signal;
     for (const [id, mode] of [
@@ -264,7 +288,11 @@ describe("Kiro readiness and models", () => {
   });
 
   it("fails closed with check_failed on unrecognized JSON, empty plain stdout, or non-zero failure", async () => {
-    const root = await folders.make("kiro-fail-closed-");
+    const root = await folders.within(
+      folders.make("kiro-fail-closed-"),
+      folderMakeMs,
+      "the Kiro folder was not made"
+    );
     const program = await createProbeFixture(root);
     const signal = new AbortController().signal;
     for (const [id, mode] of [
@@ -285,7 +313,11 @@ describe("Kiro readiness and models", () => {
   });
 
   it("rejects empty model lists and reports program_missing for absent binaries", async () => {
-    const root = await folders.make("kiro-missing-");
+    const root = await folders.within(
+      folders.make("kiro-missing-"),
+      folderMakeMs,
+      "the Kiro folder was not made"
+    );
     const program = await createProbeFixture(root);
     const signal = new AbortController().signal;
     const emptyModels = createKiroProvider({
