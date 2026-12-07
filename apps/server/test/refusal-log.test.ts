@@ -1,7 +1,6 @@
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, ownedSpy } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { RefusalLog } from "../src/refusal-log.ts";
-import { ownedSpy } from "./support.ts";
 
 // 격리 실행의 외부 연결 거부를 실행 활동에 남기는 기록. 같은 거부는 실행 시도마다 한 번, 많아도 정해진 수까지 남긴다.
 // 실행 시도가 끝나면 그 실행 시도의 상태를 버려 서버 메모리가 실행 이력에 비례해 늘지 않는다.

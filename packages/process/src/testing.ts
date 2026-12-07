@@ -3,6 +3,7 @@
 export {
   drivenTestFolders,
   neverAborted,
+  ownedSpy,
   ownedStep,
   testFolders,
 } from "./test-folders.ts";

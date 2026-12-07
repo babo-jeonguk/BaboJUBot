@@ -773,6 +773,24 @@ export async function ownedStep<T>(
 }
 
 /**
+ * 시험이 전역의 메서드를 엿보거나 바꾸는 동안(`vi.spyOn`) 그 되돌리기를 바꾸기 전에 소유자에 맡기고 엿보기를 돌려준다. 먼저 맡긴 것이라
+ * 정리에서 그 뒤에 얻은 것(서버)을 끈 뒤에 되돌린다: 본문이 중간에 실패해도 남지 않고, 끄는 서버가 바뀐 메서드를 그대로 본다. 본문이 일찍
+ * 되돌려도(`mockRestore`) 정리가 다시 되돌리는 것은 아무 일도 하지 않는다. 그 시험의 첫 획득보다 먼저 부른다.
+ */
+export function ownedSpy<S extends { mockRestore(): void }>(
+  owner: Pick<ResourceOwner, "own">,
+  spy: () => S
+): S {
+  // 되돌리기는 엿보기를 만들기 전에 맡긴다. 만들기가 던지면 되돌릴 것이 없다.
+  const made: { spy?: S } = {};
+  owner.own(async () => {
+    made.spy?.mockRestore();
+  }, "restoring a spied method");
+  made.spy = spy();
+  return made.spy;
+}
+
+/**
  * 받은 취소 신호가 없는 기다림(대역 콜백·DB 트랜잭션 안의 gate)과, 취소를 받고도 늦게 끝나야 성립하는 장면이 소유자 gate의 `wait`에
  * 넘기는 신호. 멈추지 않는다: 소유자 gate는 정리의 첫 동기 단계에서 열리므로 이 기다림도 본문이 어디서 실패하든 풀린다.
  */

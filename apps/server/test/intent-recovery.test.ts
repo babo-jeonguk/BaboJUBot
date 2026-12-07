@@ -33,7 +33,11 @@ import {
   setIntentSettleAttempts,
   setIntentSource,
 } from "@babojubot/db/testing";
-import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import {
+  drivenTestFolders,
+  testFolders,
+  ownedSpy,
+} from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import {
@@ -47,7 +51,6 @@ import {
   acquireServer,
   ownedTreeCall,
   eventuallyMs,
-  ownedSpy,
   serveTest,
   servedReleaseMs,
   neverAborted,

@@ -19,7 +19,7 @@ export type {
   OwnedSignal,
   Release,
 } from "./acquire-types.ts";
-export { neverAborted, ownedStep } from "./resource-owner-support.ts";
+export { neverAborted, ownedSpy, ownedStep } from "./resource-owner-support.ts";
 
 /**
  * 정리를 거는 러너 hook(`afterEach`·`afterAll`). 소유자는 시한 0(러너 시한 없음)을 넘긴다: 정리의 단계마다 제 상한(획득 확인 시한, 놓기마다의

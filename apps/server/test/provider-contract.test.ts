@@ -19,14 +19,13 @@ import {
   type FakeProviderSettings,
   type Script,
 } from "@babojubot/runtime";
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, ownedSpy } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { chatMessages, goal, idle, scriptedAgents } from "./scenarios.ts";
 import { outsideContract } from "./stand-ins.ts";
 import {
   eventually,
   eventuallyMs,
-  ownedSpy,
   serveTest,
   serverCalls,
   serverTestMs,

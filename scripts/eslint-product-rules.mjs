@@ -688,6 +688,7 @@ export const processNonLaunchers = [
   "drivenTestFolders",
   "withOwner",
   "ownedStep",
+  "ownedSpy",
   "exited",
   "killAndWait",
   "readyLine",
