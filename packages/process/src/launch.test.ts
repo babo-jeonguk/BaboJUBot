@@ -15,7 +15,11 @@ import {
   vi,
 } from "vitest";
 import { launchTree, prepareSupervisor, runTree } from "./launch.ts";
-import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
+import {
+  acquireLifelines,
+  lifelineWaitMs,
+  type LifelineWatch,
+} from "./lifeline-support.ts";
 import { supervisorProtocol } from "./supervisor.ts";
 import { acquireRun, folderMakeMs, lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
@@ -662,26 +666,39 @@ describe("launchTree without a supervisor", () => {
 });
 
 describe("runTree", () => {
-  /** 실행이 스스로 끝나기를 기다리는 상한. */
+  /** 실행이 스스로 끝나기를 기다리는 상한. 시험이 주는 상한 가운데 가장 길다. */
   const runLimitMs = 10_000;
-  /** 실행을 기다리는 시험의 러너 시한: 실행의 상한과 그 뒤 끄기의 상한 합(`treeRunEndMs`)보다 길다. */
-  const runTestMs = runLimitMs + treeRunEndMs + outerMarginMs;
-  // 실행은 시험의 소유자가 얻는다: 본문이 먼저 실패하면 정리가 실행을 끄고 그 끝을 확인한다.
+  /** 실행 하나가 돌려주기까지의 상한: 실행의 상한과 그 뒤 트리 끄기·출력 닫힘의 상한 합(`treeRunEndMs`). */
+  const runEndMs = runLimitMs + treeRunEndMs;
+  /**
+   * 실행의 소유자. 정리가 진행 중인 실행의 끝을 확인하는 시한은 본문이 그 실행을 기다리는 이름 값(`runEndMs`)과 같다: 소유자는 그보다 긴
+   * 본문 기다림을 받지 않는다.
+   */
+  const runs = testFolders(afterEach, { stopTimeoutMs: runEndMs });
+  /** 실행을 기다리는 시험의 러너 시한: 실행 하나 + 남긴 프로그램이 끝나기를 기다리는 `closed`(`lifelineWaitMs`) `closedWaits`번 + 여유. */
+  const runTestMs = (closedWaits: number) =>
+    runEndMs + closedWaits * lifelineWaitMs + outerMarginMs;
+  // 실행은 시험의 소유자가 얻고, 본문은 그 끝 확인 시한과 같은 이름 값으로 기다린다. 본문이 먼저 실패하면 정리가 실행을 끄고 그 끝을
+  // 확인한다.
   const run = (script: string, limitMs = runLimitMs) =>
-    acquireRun(
-      each,
-      (signal) =>
-        runTree({
-          command: [process.execPath, "-e", script],
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-          limitMs,
-          signal,
-          maxOutputBytes: 1024,
-          overflow: "stop",
-        }),
-      "a tree run"
+    runs.within(
+      acquireRun(
+        runs,
+        (signal) =>
+          runTree({
+            command: [process.execPath, "-e", script],
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+            limitMs,
+            signal,
+            maxOutputBytes: 1024,
+            overflow: "stop",
+          }),
+        "a tree run"
+      ),
+      runEndMs,
+      "the tree run did not end"
     );
 
   // 대표는 남길 자식이 연결을 쥔 것을 그 자식의 신호로 본 뒤에 끝난다(#286). 시간(200ms)으로 기다리면 느린 실행기에서 자식이 연결하기
@@ -698,7 +715,7 @@ describe("runTree", () => {
       expect(result.started && result.stdout.toString()).toBe("done");
       await lifelines.closed(left);
     },
-    runTestMs
+    runTestMs(1)
   );
 
   it(
@@ -714,7 +731,7 @@ describe("runTree", () => {
       await lifelines.closed(leader);
       await lifelines.closed(stubborn);
     },
-    runTestMs
+    runTestMs(2)
   );
 
   it(
@@ -726,6 +743,6 @@ describe("runTree", () => {
       expect(result).toMatchObject({ started: true, stopped: "output" });
       expect(result.started && result.stdout.length).toBe(1024);
     },
-    runTestMs
+    runTestMs(0)
   );
 });

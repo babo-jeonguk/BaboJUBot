@@ -5,6 +5,9 @@ import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
 import { acquireListener } from "./test-cleanup.ts";
 import { within } from "./test-support.ts";
 
+/** 연결이 오기·닫히기를 기다리는 기본 상한(`connected`·`closed`). 러너 시한은 이 이름으로 센다. */
+export const lifelineWaitMs = 10_000;
+
 /** 시험 프로그램 안에서 연결을 쥐는 실제 파일. */
 const holder = fileURLToPath(
   new URL("../test-fixtures/lifeline.mjs", import.meta.url)
@@ -67,10 +70,10 @@ function watchLifelines(server: net.Server) {
     hold: (name: string, then = "") =>
       `{ process.getBuiltinModule("node:module").createRequire(${JSON.stringify(holder)})(${JSON.stringify(holder)}).hold(${port}, ${JSON.stringify(name)}, () => { ${then} }); }`,
     /** `name`의 연결이 왔을 때까지 기다린다. */
-    connected: (name: string, ms = 10_000) =>
+    connected: (name: string, ms = lifelineWaitMs) =>
       within(connected(name), ms, `${name} did not connect`),
     /** `name`의 프로그램이 끝나 연결이 닫힐 때까지 기다린다. 연결이 온 적이 없으면 그것부터 기다린다. */
-    closed: async (name: string, ms = 10_000) =>
+    closed: async (name: string, ms = lifelineWaitMs) =>
       within(
         connected(name).then(() => lines.get(name)!.closed),
         ms,
