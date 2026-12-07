@@ -5,7 +5,11 @@ import { providerOwnership, type CallLimits } from "./test-folders.ts";
 import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
 import { fakeDeclarations } from "../testing.ts";
 import { request, waitMs } from "./test-support.ts";
-import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  folderMakeMs,
+  neverAborted,
+} from "@babojubot/process/test-cleanup";
 
 // 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. 정리를 시험이 직접 부르는 소유자(`drivenTestFolders`)에 프로바이더 입구를 붙인다.
 // 폴더·프로그램 정리 자체의 시험은 @babojubot/process의 test-folders.test.ts에 있고, 여기는 프로바이더 연결 맡기기만 본다.
@@ -84,7 +88,11 @@ const runOptions = () => ({
 
 it("stops a provider run a failed test left in progress and removes the folder only after the run ends", async () => {
   const test = folders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const order: string[] = [];
   const provider = test.ownProvider(heldProvider(order, root), fakeCallLimits);
   // 시험이 실행을 시작한 뒤 결과를 기다리기 전에 단언·시한으로 실패했다.
@@ -97,7 +105,11 @@ it("stops a provider run a failed test left in progress and removes the folder o
 
 it("keeps the folder and fails by name when a provider run does not end after the stop", async () => {
   const test = folders({ stopTimeoutMs: 50 });
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const held: { run?: Promise<RunResult> } = {};
   const order: string[] = [];
   const made = heldProvider(order, root, { stuck: true });
@@ -168,7 +180,11 @@ it("does not start a provider call once its cleanup has begun", async () => {
 
 it("owns the runs of providers made by a factory passed around as a value", async () => {
   const test = folders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const order: string[] = [];
   // 시험 표(describe.each·it.each)나 연결 설정에 담아 넘긴 factory도 만든 연결의 실행을 정리에 맡긴다.
   const table = [
@@ -187,7 +203,11 @@ it("owns the runs of providers made by a factory passed around as a value", asyn
 
 it("owns a provider once even when it is handed to cleanup twice", async () => {
   const test = folders({ stopTimeoutMs: 50 });
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const held: { run?: Promise<RunResult> } = {};
   const made = heldProvider([], root, { stuck: true });
   leaveHeldRun(held, root);
@@ -215,7 +235,11 @@ it.each([
   "ends a run attempt it owns and $cleanup the folder when the attempt reports broken: $broken",
   async ({ broken, left }) => {
     const test = folders();
-    const root = await test.make("test-folders-");
+    const root = await test.within(
+      test.make("test-folders-"),
+      folderMakeMs,
+      "the test folder was not made"
+    );
     leftovers.adopt(root);
     const ended: string[] = [];
     test.ownRun(
@@ -290,7 +314,11 @@ it.each([
   "judges a launched tree's real stop that fails with $failure (by $by) when the scene expects $expectStop",
   async ({ failure, by, expectStop, kept }) => {
     const test = folders();
-    const root = await test.make("test-folders-");
+    const root = await test.within(
+      test.make("test-folders-"),
+      folderMakeMs,
+      "the test folder was not made"
+    );
     leftovers.adopt(root);
     const stops: string[] = [];
     const tree = {
