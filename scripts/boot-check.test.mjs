@@ -17,17 +17,19 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { listenAttempt, psField } from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
-import { removeFolder } from "@babojubot/process/remove-folder";
 import { runTimeoutMs, stopGraceMs } from "./boot-check-limits.mjs";
 import {
+  defaultStopTimeoutMs,
   folderMakeMs,
+  folderRemoveMs,
   killUnlessGone,
   lifelineHolder,
   listenerListenMs,
   processAlive as isAlive,
+  removeFolderWithin,
   withOwner,
 } from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { outerMarginMs, treeStopMs } from "@babojubot/process/test-support";
 import {
   attemptAll,
   attemptEach,
@@ -37,28 +39,86 @@ import {
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const oldDefaultPort = 38417;
-// boot-check는 자기 시한 + 멈춤 시한 안에 스스로 끝난다. 감독자는 그 위에 여유를 두고 기다린다.
-const overrunMs = runTimeoutMs + stopGraceMs + 30_000;
-// 감독한 실행 하나(`supervise`, 기본 시한)의 러너 몫: 넘침 판정, 강제 종료 여유, 그 뒤의 출력 닫힘·치우기.
-const testTimeoutMs = overrunMs + stopGraceMs + 60_000;
-// 소유자가 정리 단계마다 두는 기한(놓기 하나마다, 폴더 하나의 지우기마다. 소유자는 이것들을 차례로 한다). node:test에서 정리는
-// 본문 안에서 돌아 러너 시한에 들어가므로, 시험의 러너 시한이 그 합을 담도록 소유자에 이름으로 준다(소유자의 기본값과 같은 값).
-const ownerStepMs = 10_000;
-// 옛 기본 port를 쥐는 시험의 러너 시한: listener 듣기 + 감독한 실행 + 정리(listener 닫기) + 여유.
+// 감독자(`supervise`)가 한 단계마다 기다리는 상한. 아래 러너 시한은 이 이름들과 boot-check·소유자의 이름 상한의 합으로 센다.
+/** 끝난 실행의 출력 통로가 닫히기를 기다리는 상한. */
+const outputCloseMs = 5_000;
+/** 강제 종료(POSIX 그룹 SIGKILL, Windows taskkill) 뒤 실행의 끝을 기다리는 상한. */
+const killedExitMs = 10_000;
+/** Windows 트리 강제 종료 명령(taskkill)의 상한. */
+const taskkillMs = 30_000;
+/** 프로세스 명령줄 조회(ps) 한 번의 상한. */
+const psQueryMs = 10_000;
+/** 폴더의 Postgres에 신호 하나를 보낸 뒤 그 끝을 기다리는 상한. */
+const postmasterSignalMs = 10_000;
+/** 폴더를 쓰는 프로세스가 모두 끝나기를 기다리는 상한. */
+const folderProcessesEndMs = 10_000;
+/**
+ * 폴더의 Postgres 하나를 멈추기까지의 상한(`stopPostmasters`): 신호 둘(SIGQUIT, SIGKILL)마다 명령줄 확인 + 끝 기다림. 끝 기다림은
+ * 시한 직전에 시작한 마지막 확인 한 번만큼 넘칠 수 있어 그 몫을 더한다.
+ */
+const postmasterStopMs = 2 * (psQueryMs + postmasterSignalMs + psQueryMs);
+/**
+ * 감독한 실행 하나(`supervise`)가 돌려주거나 던지기까지의 상한. `limit`·`graceMs`는 그 실행에 준 넘침 시한과 멈춤 유예, `postmasters`는
+ * 그 실행이 폴더에 남기는 postmaster.pid 수(치우기가 차례로 멈춘다)다.
+ * 폴더 만들기 → 실행(넘침 시한, 넘치면 POSIX는 유예 뒤·Windows는 taskkill 뒤 강제 종료와 그 끝 기다림) → 출력 닫힘 → 남은 것 보기 →
+ * 치우기(Postgres 멈춤, 폴더 프로세스의 끝 기다림과 그 마지막 확인, 폴더 지우기) → 치운 뒤 남은 것 보기.
+ */
+const superviseMs = ({ limit, graceMs, postmasters }) =>
+  folderMakeMs +
+  limit +
+  (process.platform === "win32" ? taskkillMs : graceMs) +
+  killedExitMs +
+  outputCloseMs +
+  psQueryMs +
+  postmasters * postmasterStopMs +
+  folderProcessesEndMs +
+  psQueryMs +
+  folderRemoveMs +
+  psQueryMs;
+// boot-check는 자기 시한 + 멈춤 시한 안에 스스로 끝난다. 멈춤 시한이 지나면 띄운 서버 트리를 모두 함께 끄고(`killServerAndExit`, 트리
+// 하나의 끄기 상한 `treeStopMs`) 끝난다. 감독자는 그 위에 여유를 두고 기다린다.
+const overrunMs = runTimeoutMs + stopGraceMs + treeStopMs + outerMarginMs;
+/** boot-check가 폴더에 남기는 postmaster.pid 수: 내장 Postgres 데이터 폴더 하나(boot-check.mjs `dataDir`). */
+const bootCheckPostmasters = 1;
+/**
+ * 기본 시한으로 감독한 실행 하나의 상한. 실제 boot-check의 Postgres 폴더 하나를 센다. 그보다 적게 남기는 작은 스크립트도 이 값으로
+ * 기다린다.
+ */
+const supervisedRunMs = superviseMs({
+  limit: overrunMs,
+  graceMs: stopGraceMs,
+  postmasters: bootCheckPostmasters,
+});
+// 감독한 실행 하나만 하는 시험의 러너 시한: 감독한 실행 + 여유.
+const testTimeoutMs = supervisedRunMs + outerMarginMs;
+// 옛 기본 port를 쥐는 시험의 러너 시한: listener 듣기 + 감독한 실행 + 정리(listener 닫기, 소유자의 단계 기한) + 여유. node:test에서
+// 정리는 본문 안에서 돌아 러너 시한에 들어가므로, 소유자에 단계 기한을 이름으로 준다(`defaultStopTimeoutMs`).
 const portTestMs =
-  listenerListenMs + testTimeoutMs + ownerStepMs + outerMarginMs;
-// 멈춘 실행을 끝내는 감독자 시험의 러너 시한: 짧은 감독 시한(넘침 1초, 유예 0.5초)으로 돈 실행과 치우기의 몫 + 정리(무관한 프로세스 끝).
-const stuckRunTestMs = 60_000 + ownerStepMs;
+  listenerListenMs + supervisedRunMs + defaultStopTimeoutMs + outerMarginMs;
+// 멈춘 실행을 끝내는 감독자 시험이 감독자에 주는 짧은 시한(넘침, 멈춤 유예).
+const stuckOverrunMs = 1_000;
+const stuckGraceMs = 500;
+/** 멈춘 실행 대역이 남기는 postmaster.pid 수: 그룹을 벗어난 자식의 것과 무관한 프로세스를 가리키는 오래된 것(stuck-run.mjs). */
+const stuckRunPostmasters = 2;
+// 멈춘 실행을 끝내는 감독자 시험의 러너 시한: 짧은 시한으로 감독한 실행 + 정리(무관한 프로세스 끝) + 여유.
+const stuckRunTestMs =
+  superviseMs({
+    limit: stuckOverrunMs,
+    graceMs: stuckGraceMs,
+    postmasters: stuckRunPostmasters,
+  }) +
+  defaultStopTimeoutMs +
+  outerMarginMs;
 // 남긴 프로세스로 폴더를 남기는 감독자 시험의 러너 시한: lifeline 서버 듣기 + 번호 폴더 만들기 + 감독한 실행 + 정리 + 여유. 정리는
 // 놓기 둘(남긴 프로세스 끝, lifeline 서버 닫기)과 폴더 지우기 둘(번호 폴더, 감독 대상 폴더)을 차례로 하고 하나마다 단계 기한을 쓴다.
 const keptFolderTestMs =
   listenerListenMs +
   folderMakeMs +
-  testTimeoutMs +
-  ownerStepMs + // 남긴 프로세스 끝
-  ownerStepMs + // lifeline 서버 닫기
-  ownerStepMs + // 번호 폴더 지우기
-  ownerStepMs + // 감독 대상 폴더 지우기
+  supervisedRunMs +
+  defaultStopTimeoutMs + // 남긴 프로세스 끝
+  defaultStopTimeoutMs + // lifeline 서버 닫기
+  defaultStopTimeoutMs + // 번호 폴더 지우기
+  defaultStopTimeoutMs + // 감독 대상 폴더 지우기
   outerMarginMs;
 
 test(
@@ -98,7 +158,7 @@ test(
           );
         }
       },
-      { stopTimeoutMs: ownerStepMs }
+      { stopTimeoutMs: defaultStopTimeoutMs }
     )
 );
 
@@ -154,7 +214,7 @@ test(
         const result = await supervise(
           ["scripts/test-fixtures/stuck-run.mjs"],
           { ...process.env, UNRELATED_PID: String(unrelatedPid) },
-          { overrunMs: 1_000, graceMs: 500 }
+          { overrunMs: stuckOverrunMs, graceMs: stuckGraceMs }
         );
         const output = describe(result);
         const [firstLine] = result.stdout.trim().split("\n");
@@ -167,7 +227,7 @@ test(
         assert.notDeepEqual(result.leftBehind, noLeftovers, output);
         assert.deepEqual(result.leftAfterCleanup, noLeftovers, output);
       },
-      { stopTimeoutMs: ownerStepMs }
+      { stopTimeoutMs: defaultStopTimeoutMs }
     )
 );
 
@@ -175,7 +235,7 @@ test(
 test(
   "the supervisor keeps cleaning up after a cleanup step fails and reports it",
   {
-    timeout: 60_000,
+    timeout: testTimeoutMs,
     skip:
       process.platform === "win32" &&
       "file modes cannot make a file unreadable on Windows",
@@ -266,7 +326,7 @@ test(
         assert.ok(messages.includes(`kept ${scope}`), messages);
         assert.equal(existsSync(scope), true, `${scope} was removed`);
       },
-      { stopTimeoutMs: ownerStepMs }
+      { stopTimeoutMs: defaultStopTimeoutMs }
     )
 );
 
@@ -327,7 +387,7 @@ test(
         );
         assert.equal(existsSync(scope), true, `${scope} was removed`);
       },
-      { stopTimeoutMs: ownerStepMs }
+      { stopTimeoutMs: defaultStopTimeoutMs }
     )
 );
 
@@ -419,7 +479,14 @@ async function supervise(
   env,
   { overrunMs: limit = overrunMs, graceMs = stopGraceMs } = {}
 ) {
-  const scope = await mkdtemp(path.join(tmpdir(), "boot-check-supervised-"));
+  const scope = await within(
+    mkdtemp(path.join(tmpdir(), "boot-check-supervised-")),
+    folderMakeMs
+  );
+  if (!scope)
+    throw new Error(
+      `the supervised folder was not made within ${folderMakeMs} ms`
+    );
   let child;
   /** @type {Supervised | undefined} */
   let result;
@@ -460,7 +527,7 @@ async function supervise(
       let exit = await within(exited, limit);
       const overrun = !exit;
       if (!exit) exit = await forceStop(child, exited, graceMs);
-      outputClosed = (await within(closed, 5_000)) === true;
+      outputClosed = (await within(closed, outputCloseMs)) === true;
       if (!outputClosed) {
         child.stdout.destroy();
         child.stderr.destroy();
@@ -499,7 +566,7 @@ async function supervise(
 async function forceStop(child, exited, graceMs) {
   if (process.platform === "win32") {
     const failed = killTree(child);
-    const exit = await within(exited, 10_000);
+    const exit = await within(exited, killedExitMs);
     // 끝났으면 taskkill의 실패는 이미 끝난 부모 때문이다. 끝나지 않았으면 그 실패가 원인이다.
     if (failed && !exit)
       throw new Error(`taskkill could not end process ${child.pid}`, {
@@ -511,7 +578,7 @@ async function forceStop(child, exited, graceMs) {
   const exit = await within(exited, graceMs);
   if (exit) return exit;
   signalGroup(child, "SIGKILL");
-  return within(exited, 10_000);
+  return within(exited, killedExitMs);
 }
 
 /**
@@ -546,7 +613,12 @@ async function cleanUpScope(scope, child, outputClosed) {
         ]),
     step("stop the Postgres left in the folder", () => stopPostmasters(scope)),
     step("wait for the folder's processes to end", async () => {
-      if (!(await waitUntil(() => runningIn(scope).length === 0, 10_000)))
+      if (
+        !(await waitUntil(
+          () => runningIn(scope).length === 0,
+          folderProcessesEndMs
+        ))
+      )
         throw new Error(`still running: ${runningIn(scope).join("; ")}`);
       ended = true;
     }),
@@ -554,7 +626,7 @@ async function cleanUpScope(scope, child, outputClosed) {
   if (groupStopped && ended && outputClosed)
     problems.push(
       ...(await attemptEach([
-        step("remove the folder", () => removeFolder(scope)),
+        step("remove the folder", () => removeFolderWithin(scope)),
       ]))
     );
   else
@@ -599,7 +671,7 @@ function killTree(child) {
   try {
     execFileSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
       stdio: "ignore",
-      timeout: 30_000,
+      timeout: taskkillMs,
       killSignal: "SIGKILL",
     });
     return undefined;
@@ -621,15 +693,16 @@ async function stopPostmasters(scope) {
   if (process.platform === "win32") return;
   await attemptAll(
     postmasterPids(scope).map((pid) => async () => {
-      const ours = () => psField(pid, "args", 10_000)?.includes(scope) === true;
+      const ours = () =>
+        psField(pid, "args", psQueryMs)?.includes(scope) === true;
       /** @type {NodeJS.Signals[]} */
       const signals = ["SIGQUIT", "SIGKILL"];
       for (const signal of signals) {
         if (!ours() || !killUnlessGone(pid, signal)) return;
-        if (await waitUntil(() => !ours(), 10_000)) return;
+        if (await waitUntil(() => !ours(), postmasterSignalMs)) return;
       }
       throw new Error(
-        `postmaster ${pid} of ${scope} did not end within 10000 ms after SIGKILL`
+        `postmaster ${pid} of ${scope} did not end within ${postmasterSignalMs} ms after SIGKILL`
       );
     })
   );
@@ -669,7 +742,11 @@ function runningIn(folder) {
           .filter(isAlive)
           .map((pid) => `postmaster ${pid}`)
       : [];
-  return execFileSync("ps", ["-A", "-o", "pid=,args="], { encoding: "utf8" })
+  return execFileSync("ps", ["-A", "-o", "pid=,args="], {
+    encoding: "utf8",
+    timeout: psQueryMs,
+    killSignal: "SIGKILL",
+  })
     .split("\n")
     .filter((line) => line.includes(folder))
     .map((line) => line.trim());
