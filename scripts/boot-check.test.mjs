@@ -89,37 +89,53 @@ const supervisedRunMs = superviseMs({
   graceMs: stopGraceMs,
   postmasters: bootCheckPostmasters,
 });
-// 감독한 실행 하나만 하는 시험의 러너 시한: 감독한 실행 + 여유.
-const testTimeoutMs = supervisedRunMs + outerMarginMs;
-// 옛 기본 port를 쥐는 시험의 러너 시한: listener 듣기 + 감독한 실행 + 정리(listener 닫기, 소유자의 단계 기한) + 여유. node:test에서
-// 정리는 본문 안에서 돌아 러너 시한에 들어가므로, 소유자에 단계 기한을 이름으로 준다(`defaultStopTimeoutMs`).
-const portTestMs =
-  listenerListenMs + supervisedRunMs + defaultStopTimeoutMs + outerMarginMs;
+/**
+ * 소유자(`withOwner`)를 쓰는 시험의 러너 시한. node:test에서는 정리가 본문 뒤 러너 시한 안에서 돈다. 그래서 본문이 감독한 실행을 그
+ * 상한(`supervisedMs`)까지 기다리다 실패하면, 정리가 같은 실행의 끝을 같은 이름 값(그 획득의 `startMs`)으로 한 번 더 기다린다.
+ * 본문의 차례 기다림(`waits`, 감독한 실행 포함) + 정리(진행 중인 감독 실행의 끝 확인 `supervisedMs`, 놓기·폴더 지우기 `steps`개는 단계마다
+ * 소유자 기한 `defaultStopTimeoutMs`) + 여유.
+ */
+const ownedTestMs = ({ waits, supervisedMs, steps }) =>
+  waits.reduce((sum, ms) => sum + ms, 0) +
+  supervisedMs +
+  steps * defaultStopTimeoutMs +
+  outerMarginMs;
+// 감독한 실행 하나만 하는 시험: 놓을 것도 지울 폴더도 없다.
+const testTimeoutMs = ownedTestMs({
+  waits: [supervisedRunMs],
+  supervisedMs: supervisedRunMs,
+  steps: 0,
+});
+// 옛 기본 port를 쥐는 시험: listener 듣기 + 감독한 실행, 정리는 listener 닫기 하나.
+const portTestMs = ownedTestMs({
+  waits: [listenerListenMs, supervisedRunMs],
+  supervisedMs: supervisedRunMs,
+  steps: 1,
+});
 // 멈춘 실행을 끝내는 감독자 시험이 감독자에 주는 짧은 시한(넘침, 멈춤 유예).
 const stuckOverrunMs = 1_000;
 const stuckGraceMs = 500;
 /** 멈춘 실행 대역이 남기는 postmaster.pid 수: 그룹을 벗어난 자식의 것과 무관한 프로세스를 가리키는 오래된 것(stuck-run.mjs). */
 const stuckRunPostmasters = 2;
-// 멈춘 실행을 끝내는 감독자 시험의 러너 시한: 짧은 시한으로 감독한 실행 + 정리(무관한 프로세스 끝) + 여유.
-const stuckRunTestMs =
-  superviseMs({
-    limit: stuckOverrunMs,
-    graceMs: stuckGraceMs,
-    postmasters: stuckRunPostmasters,
-  }) +
-  defaultStopTimeoutMs +
-  outerMarginMs;
-// 남긴 프로세스로 폴더를 남기는 감독자 시험의 러너 시한: lifeline 서버 듣기 + 번호 폴더 만들기 + 감독한 실행 + 정리 + 여유. 정리는
-// 놓기 둘(남긴 프로세스 끝, lifeline 서버 닫기)과 폴더 지우기 둘(번호 폴더, 감독 대상 폴더)을 차례로 하고 하나마다 단계 기한을 쓴다.
-const keptFolderTestMs =
-  listenerListenMs +
-  folderMakeMs +
-  supervisedRunMs +
-  defaultStopTimeoutMs + // 남긴 프로세스 끝
-  defaultStopTimeoutMs + // lifeline 서버 닫기
-  defaultStopTimeoutMs + // 번호 폴더 지우기
-  defaultStopTimeoutMs + // 감독 대상 폴더 지우기
-  outerMarginMs;
+/** 멈춘 실행을 짧은 시한으로 감독한 실행 하나의 상한. */
+const stuckSupervisedMs = superviseMs({
+  limit: stuckOverrunMs,
+  graceMs: stuckGraceMs,
+  postmasters: stuckRunPostmasters,
+});
+// 멈춘 실행을 끝내는 감독자 시험: 짧은 시한으로 감독한 실행, 정리는 무관한 프로세스 끝 하나.
+const stuckRunTestMs = ownedTestMs({
+  waits: [stuckSupervisedMs],
+  supervisedMs: stuckSupervisedMs,
+  steps: 1,
+});
+// 남긴 프로세스로 폴더를 남기는 감독자 시험: lifeline 서버 듣기 + 번호 폴더 만들기 + 감독한 실행. 정리는 놓기 둘(남긴 프로세스 끝,
+// lifeline 서버 닫기)과 폴더 지우기 둘(번호 폴더, 감독 대상 폴더)을 차례로 한다.
+const keptFolderTestMs = ownedTestMs({
+  waits: [listenerListenMs, folderMakeMs, supervisedRunMs],
+  supervisedMs: supervisedRunMs,
+  steps: 4,
+});
 
 test(
   "boot check ignores inherited database, host, shutdown, and provider settings",
