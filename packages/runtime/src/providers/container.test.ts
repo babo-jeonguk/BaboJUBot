@@ -1968,24 +1968,33 @@ describe.skipIf(process.platform === "win32")(
       runnerMs([folderMakeMs, codexLimits.execute, codexLimits.execute])
     );
 
-    it("gives two runs of one organization at the same time each its own grant", async () => {
-      const t = await codexSetup();
+    it(
+      "gives two runs of one organization at the same time each its own grant",
+      async () => {
+        const t = await codexSetup();
 
-      const results = await Promise.all([
-        t.provider().adapter.execute(t.input(), control()),
-        t.provider().adapter.execute(t.input(), control()),
-      ]);
-      expect(results.map((result) => result.stopReason)).toEqual([
-        "completed",
-        "completed",
-      ]);
-      const grants = (await t.seenAll()).map(
-        (record) => record.login.tokens.access_token
-      );
-      expect(grants).toHaveLength(2);
-      expect(new Set(grants).size).toBe(2);
-      expect(t.network.urls).toEqual(["/responses", "/responses"]);
-    });
+        const results = await Promise.all(
+          [1, 2].map(() =>
+            folders.within(
+              t.provider().adapter.execute(t.input(), control()),
+              codexLimits.execute,
+              "a run did not end"
+            )
+          )
+        );
+        expect(results.map((result) => result.stopReason)).toEqual([
+          "completed",
+          "completed",
+        ]);
+        const grants = (await t.seenAll()).map(
+          (record) => record.login.tokens.access_token
+        );
+        expect(grants).toHaveLength(2);
+        expect(new Set(grants).size).toBe(2);
+        expect(t.network.urls).toEqual(["/responses", "/responses"]);
+      },
+      runnerMs([folderMakeMs, codexLimits.execute])
+    );
 
     it(
       "a run with isolation off does not take the placeholder as the connection's login",
@@ -2095,23 +2104,32 @@ describe.skipIf(process.platform === "win32")(
       runnerMs([folderMakeMs, folderMakeMs, codexLimits.execute])
     );
 
-    it("refreshes once when two runs need the expiring login at the same time", async () => {
-      const t = await refreshSetup("slow");
+    it(
+      "refreshes once when two runs need the expiring login at the same time",
+      async () => {
+        const t = await refreshSetup("slow");
 
-      const results = await Promise.all([
-        t.provider().adapter.execute(t.input(), control()),
-        t.provider().adapter.execute(t.input(), control()),
-      ]);
-      expect(results.map((result) => result.stopReason)).toEqual([
-        "completed",
-        "completed",
-      ]);
-      expect(await t.refreshes()).toBe(1);
-      expect(t.network.seen).toHaveLength(2);
-      expect(t.network.seen[0]!.authorization).toBe(
-        t.network.seen[1]!.authorization
-      );
-    });
+        const results = await Promise.all(
+          [1, 2].map(() =>
+            folders.within(
+              t.provider().adapter.execute(t.input(), control()),
+              codexLimits.execute,
+              "a run did not end"
+            )
+          )
+        );
+        expect(results.map((result) => result.stopReason)).toEqual([
+          "completed",
+          "completed",
+        ]);
+        expect(await t.refreshes()).toBe(1);
+        expect(t.network.seen).toHaveLength(2);
+        expect(t.network.seen[0]!.authorization).toBe(
+          t.network.seen[1]!.authorization
+        );
+      },
+      runnerMs([folderMakeMs, folderMakeMs, codexLimits.execute])
+    );
 
     it(
       "fails the run and the connection when the refresh fails, and nothing reaches the model",
@@ -3377,6 +3395,10 @@ describe.skipIf(process.platform === "win32")(
 
     const byName = (name: string) =>
       connections.find((connection) => connection.name === name)!;
+    /** 이 묶음의 `it.each(connections)` 러너가 세는 실행 하나의 상한: 연결 가운데 가장 긴 실행 상한. */
+    const longestExecuteMs = Math.max(
+      ...connections.map(({ limits }) => limits.execute)
+    );
     async function noLinkSetup(
       connection: (typeof connections)[number],
       login: string | null,
@@ -3448,10 +3470,18 @@ describe.skipIf(process.platform === "win32")(
         (await env.calls()).filter((call) => call.args.includes("run"));
       const authorizations = () =>
         network.seen.map((headers) => headers.authorization);
+      /** 소유한 연결로 실행 하나를 그 연결의 실행 상한(`limits.execute`) 안에 끝낸다. */
+      const execute = (request: RunRequest) =>
+        folders.within(
+          provider.adapter.execute(request, control()),
+          connection.limits.execute,
+          `the ${connection.name} run did not end`
+        );
       return {
         env,
         network,
         provider: () => provider,
+        execute,
         folder,
         original,
         connectionPlace,
@@ -3476,9 +3506,7 @@ describe.skipIf(process.platform === "win32")(
             );
             const refuse = refuseLinksIn(t.folder, code);
 
-            const result = await t
-              .provider()
-              .adapter.execute(t.isolated(), control());
+            const result = await t.execute(t.isolated());
             // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
             expect(refusedFolders(refuse)).toEqual([
               path.dirname(t.connectionPlace),
@@ -3506,7 +3534,7 @@ describe.skipIf(process.platform === "win32")(
             // 로그인은 연결 폴더 자리 하나에만 있다. 조직 폴더에도 없다.
             expect(await t.holding("real-access")).toEqual([t.connectionPlace]);
           },
-          runnerMs([folderMakeMs])
+          runnerMs([folderMakeMs, longestExecuteMs])
         );
       }
     );
@@ -3520,18 +3548,14 @@ describe.skipIf(process.platform === "win32")(
         );
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
-        const first = await t
-          .provider()
-          .adapter.execute(t.isolated(), control());
+        const first = await t.execute(t.isolated());
         // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
         ]);
         expect(first.stopReason).toBe("completed");
         await t.logIn(connection.login("second-access"));
-        const second = await t
-          .provider()
-          .adapter.execute(t.isolated(), control());
+        const second = await t.execute(t.isolated());
         expect(second.stopReason).toBe("completed");
         expect(t.authorizations()).toEqual([
           "Bearer first-access",
@@ -3540,7 +3564,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.holding("first-access")).toEqual([]);
         expect(await t.holding("second-access")).toEqual([t.connectionPlace]);
       },
-      runnerMs([folderMakeMs], 2)
+      runnerMs([folderMakeMs, longestExecuteMs, longestExecuteMs])
     );
 
     // 링크를 풀어 복사한 데이터 폴더나 링크 대신 보통 파일을 쓰는 프로그램 판이면 로그인 전용 폴더와 연결 폴더 자리에 로그인 파일이
@@ -3556,9 +3580,7 @@ describe.skipIf(process.platform === "win32")(
         await t.logIn(connection.login("newer-access"));
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
-        const result = await t
-          .provider()
-          .adapter.execute(t.isolated(), control());
+        const result = await t.execute(t.isolated());
         // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
@@ -3572,7 +3594,7 @@ describe.skipIf(process.platform === "win32")(
         ]);
         await expect(lstat(t.original)).rejects.toThrow();
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, longestExecuteMs])
     );
 
     it.each(connections)(
@@ -3581,9 +3603,7 @@ describe.skipIf(process.platform === "win32")(
         const t = await noLinkSetup(connection, null);
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
-        const result = await t
-          .provider()
-          .adapter.execute(t.isolated(), control());
+        const result = await t.execute(t.isolated());
         // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
@@ -3593,7 +3613,7 @@ describe.skipIf(process.platform === "win32")(
         expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
         expect(t.network.urls).toEqual([]);
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, longestExecuteMs])
     );
 
     it.each(connections)(
@@ -3602,9 +3622,7 @@ describe.skipIf(process.platform === "win32")(
         const t = await noLinkSetup(connection, null);
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
-        const first = await t
-          .provider()
-          .adapter.execute(t.isolated(), control());
+        const first = await t.execute(t.isolated());
         // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
@@ -3614,13 +3632,11 @@ describe.skipIf(process.platform === "win32")(
         await t.logIn(connection.login("fixed-access"));
         await required(t.provider(), "credentialRelay").recover();
         expect(required(t.provider(), "credentialRelay").failed()).toBe(false);
-        const next = await t
-          .provider()
-          .adapter.execute(t.isolated(), control());
+        const next = await t.execute(t.isolated());
         expect(next.stopReason).toBe("completed");
         expect(t.authorizations()).toEqual(["Bearer fixed-access"]);
       },
-      runnerMs([folderMakeMs], 2)
+      runnerMs([folderMakeMs, longestExecuteMs, longestExecuteMs])
     );
 
     it(
@@ -3659,9 +3675,7 @@ describe.skipIf(process.platform === "win32")(
         });
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
-        const result = await t
-          .provider()
-          .adapter.execute(t.isolated(), control());
+        const result = await t.execute(t.isolated());
         // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
@@ -3679,7 +3693,11 @@ describe.skipIf(process.platform === "win32")(
         ]);
         await expect(stat(t.original)).rejects.toThrow();
       },
-      runnerMs([folderMakeMs, folderMakeMs])
+      runnerMs([
+        folderMakeMs,
+        folderMakeMs,
+        byName("Codex (app-server)").limits.execute,
+      ])
     );
 
     it(
@@ -3699,9 +3717,7 @@ describe.skipIf(process.platform === "win32")(
         );
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
-        const result = await t
-          .provider()
-          .adapter.execute(t.isolated(), control());
+        const result = await t.execute(t.isolated());
         // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
@@ -3717,7 +3733,7 @@ describe.skipIf(process.platform === "win32")(
         ]);
         await expect(stat(t.original)).rejects.toThrow();
       },
-      runnerMs([folderMakeMs])
+      runnerMs([folderMakeMs, byName("Antigravity").limits.execute])
     );
 
     it.each(connections)(
@@ -3725,13 +3741,7 @@ describe.skipIf(process.platform === "win32")(
       async (connection) => {
         const t = await noLinkSetup(connection, connection.login("login-1"));
         const run = async (request: RunRequest) =>
-          (
-            await folders.within(
-              t.provider().adapter.execute(request, control()),
-              connection.limits.execute,
-              "the run did not end"
-            )
-          ).stopReason;
+          (await t.execute(request)).stopReason;
 
         expect(await run(t.isolated())).toBe("completed");
         expect(await run(t.onHost())).toBe("completed");
@@ -3769,9 +3779,7 @@ describe.skipIf(process.platform === "win32")(
       },
       runnerMs([
         folderMakeMs,
-        ...Array.from({ length: 9 }, () =>
-          Math.max(...connections.map(({ limits }) => limits.execute))
-        ),
+        ...Array.from({ length: 9 }, () => longestExecuteMs),
       ])
     );
 

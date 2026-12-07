@@ -179,49 +179,66 @@ describe("Codex login link", () => {
     ])
   );
 
-  it("moves the connection's login once when several organizations start together", async () => {
-    // 첫 실행 직후 여러 조직과 준비 확인이 한꺼번에 같은 로그인을 옮긴다.
-    const env = await setup();
-    const organizations = [1, 2, 3].map(() => crypto.randomUUID());
-    const requests = await Promise.all(organizations.map(env.requestFor));
-    const started = await Promise.allSettled([
-      ...[1, 2, 3, 4].map(() =>
-        env.provider.adapter.checkReadiness(new AbortController().signal)
-      ),
-      ...requests.map((input) =>
-        env.provider.adapter.execute(input, control())
-      ),
-    ]);
-    const readiness = started.slice(0, 4);
-    const executions = started.slice(4);
-    expect(readiness).toHaveLength(4);
-    expect(executions).toHaveLength(3);
-    for (const one of readiness) {
-      expect(one.status).toBe("fulfilled");
-      if (one.status === "fulfilled")
-        expect(one.value).toEqual({
+  it(
+    "moves the connection's login once when several organizations start together",
+    async () => {
+      // 첫 실행 직후 여러 조직과 준비 확인이 한꺼번에 같은 로그인을 옮긴다.
+      const env = await setup();
+      const organizations = [1, 2, 3].map(() => crypto.randomUUID());
+      const requests = await Promise.all(organizations.map(env.requestFor));
+      // 함께 기다리므로 러너는 둘 가운데 긴 상한 하나로 센다.
+      const [readiness, executions] = await Promise.all([
+        Promise.all(
+          [1, 2, 3, 4].map(() =>
+            folders.within(
+              env.provider.adapter.checkReadiness(new AbortController().signal),
+              codexCallLimits.checkReadiness,
+              "a readiness check did not end"
+            )
+          )
+        ),
+        Promise.all(
+          requests.map((input) =>
+            folders.within(
+              env.provider.adapter.execute(input, control()),
+              codexCallLimits.execute,
+              "a run did not end"
+            )
+          )
+        ),
+      ]);
+      expect(readiness).toHaveLength(4);
+      expect(executions).toHaveLength(3);
+      for (const one of readiness)
+        expect(one).toEqual({
           status: "unknown",
           reason: "credentials_unverified",
         });
-    }
-    for (const one of executions) {
-      expect(one.status).toBe("fulfilled");
-      if (one.status === "fulfilled")
-        expect(one.value).toMatchObject({ stopReason: "failed" });
-    }
-    const original = path.join(env.connection, "login", "auth.json");
-    expect((await lstat(original)).isFile()).toBe(true);
-    expect(await readFile(original, "utf8")).toBe('{"synthetic":1}');
-    for (const at of [
-      path.join(env.connection, "auth.json"),
-      ...organizations.map((organizationId) =>
-        path.join(env.connection, "organizations", organizationId, "auth.json")
-      ),
-    ]) {
-      expect(await readlink(at)).toBe(original);
-      expect(await readFile(at, "utf8")).toBe('{"synthetic":1}');
-    }
-  });
+      for (const one of executions)
+        expect(one).toMatchObject({ stopReason: "failed" });
+      const original = path.join(env.connection, "login", "auth.json");
+      expect((await lstat(original)).isFile()).toBe(true);
+      expect(await readFile(original, "utf8")).toBe('{"synthetic":1}');
+      for (const at of [
+        path.join(env.connection, "auth.json"),
+        ...organizations.map((organizationId) =>
+          path.join(
+            env.connection,
+            "organizations",
+            organizationId,
+            "auth.json"
+          )
+        ),
+      ]) {
+        expect(await readlink(at)).toBe(original);
+        expect(await readFile(at, "utf8")).toBe('{"synthetic":1}');
+      }
+    },
+    runnerMs([
+      folderMakeMs,
+      Math.max(codexCallLimits.checkReadiness, codexCallLimits.execute),
+    ])
+  );
 
   it("serializes concurrent link calls for one login at the original migration", async () => {
     // 제품이 확인한 폴더 handle로 다루는 경로도 이 폴더로 가를 수 있게 실제 경로로 둔다(`insideFolder`).
