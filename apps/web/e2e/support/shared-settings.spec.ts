@@ -1,5 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
-import os from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type APIRequestContext } from "@playwright/test";
@@ -8,8 +7,7 @@ import type {
   JSONReportSuite,
   JSONReportTestResult,
 } from "@playwright/test/reporter";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 import { runPlaywright, runToEndStopMs } from "./playwright-run.ts";
 import type { Entry } from "./shared-settings-run/fixture.ts";
 import { readSettings } from "./shared-settings.ts";
@@ -45,13 +43,19 @@ function resultsOf(suites: JSONReportSuite[] | undefined): {
   ]);
 }
 
-/** `file`(shared-settings-run/의 `*.check.ts`)의 테스트 하나를 안쪽 실행으로 돌린다. */
+/**
+ * `file`(shared-settings-run/의 `*.check.ts`)의 테스트 하나를 안쪽 실행으로 돌린다. 보고·기록 폴더는 이 실행 범위의 소유자가
+ * 만들고, 범위가 끝나면(단언이 실패해도) 지운다.
+ */
 async function runCheck(file: string, baseURL: string) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "babojubot-settings-run-"));
-  const reportFile = path.join(dir, "report.json");
-  const logFile = path.join(dir, "log.jsonl");
-  return withCleanup(async (defer) => {
-    defer(() => removeFolder(dir));
+  return withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-settings-run-"),
+      folderMakeMs,
+      "the inner run folder was not made"
+    );
+    const reportFile = path.join(dir, "report.json");
+    const logFile = path.join(dir, "log.jsonl");
     const { code, output } = await runPlaywright({
       config,
       timeoutMs: runTimeoutMs,
@@ -164,7 +168,7 @@ test("a test whose sent settings save never gets a reply fails its cleanup in ti
     result.errors.map((e) => e.message?.split("\n")[0]),
     output
   ).toEqual([
-    "Error: 10000ms 안에 이 테스트가 보낸 전역 설정 변경이 끝나지 않았다",
+    "Error: the settings changes this test sent did not end within 10000 ms",
   ]);
   expect(result.status, output).toBe("failed");
   expect(code, output).toBe(1);

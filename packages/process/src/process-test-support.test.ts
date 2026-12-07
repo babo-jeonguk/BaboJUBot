@@ -171,6 +171,32 @@ it("still reads a ready line written just before the program exits", async () =>
   await expect(readyLine(child)).resolves.toBe("ready");
 });
 
+/** 이벤트 루프를 붙잡는 타이머 수. */
+const liveTimers = () =>
+  process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
+
+// 준비 줄로 끝난 기다림은 그 뒤 프로그램이 끝나도 아무 자원도 새로 잡지 않는다(출력 끝 상한을 거는 끝 듣기를 끝날 때 뗀다). 끝난
+// 기다림의 끝 듣기가 남으면 프로그램이 끝날 때 출력 끝 상한 타이머가 새로 걸렸다(#291 외부 리뷰 3회차 STD-4, e2e 시작 줄 기다림
+// 사본의 시험을 이 공용 기다림으로 옮김).
+it("starts no timer when the program exits after its ready line was taken", async () => {
+  const child = folders.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.stdout.write("ready\\n"); process.stdin.resume(); process.stdin.on("end", () => process.exit(0));`,
+      ],
+      { stdio: ["pipe", "pipe", "ignore"] }
+    )
+  );
+  const exited = awaitedLater(once(child, "exit"));
+  await expect(readyLine(child)).resolves.toBe("ready");
+  const before = liveTimers();
+  child.stdin!.end();
+  await within(exited, 10_000, "the program did not exit");
+  expect(liveTimers()).toBe(before);
+});
+
 // 바뀌는 값을 담은 준비 줄(서버 주소 등)은 정규식으로 받고, 맞은 완전한 줄을 돌려받는다. 끝 처리는 정한 줄과 같다(#305).
 const addressLine = '{"url":"http://127.0.0.1:4096"}';
 /** `lines`를 출력한 뒤 끝나는 프로그램. */
