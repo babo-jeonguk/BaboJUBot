@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -18,7 +17,7 @@ import {
   testSuites,
 } from "./test-suites.ts";
 import { codeFormatPattern } from "./test-files.mjs";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const at = (file) => path.join(root, file);
@@ -379,87 +378,97 @@ const fullReport = (name, statuses = ["passed"]) =>
     )
   );
 
-test("fails the command for a rejected, unreadable or unnamed report, prints the counts and marks the folder judged", (context) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "test-reports-"));
-  context.after(() => removeFolder(dir));
-  const run = (...args) =>
-    spawnSync(process.execPath, [checker, ...args], {
-      encoding: "utf8",
-      env: { ...process.env, BABOJUBOT_TEST_REPORTS: dir },
-    });
-  const contracts = fullReport("contracts");
-  writeFileSync(path.join(dir, "contracts.json"), JSON.stringify(contracts));
-  const ok = run("--expect", "contracts");
-  assert.equal(ok.status, 0, ok.stderr);
-  assert.match(
-    ok.stdout,
-    new RegExp(
-      `^contracts: ${contracts.testResults.length} files, ${contracts.testResults.length} tests, ${contracts.testResults.length} passed`,
-      "m"
-    )
-  );
-  // 판정한 폴더에는 표식이 남아, 같은 job에서 판정 뒤에 도는 묶음이 시작하지 않는다(scripts/test-suites.ts reportFolder).
-  assert.match(readFileSync(path.join(dir, judgedMarker), "utf8"), /contracts/);
-  // 묶음 정의가 고르는 파일 하나가 보고서에서 빠지면 실패한다.
-  const [dropped, ...kept] = contracts.testResults;
-  writeFileSync(
-    path.join(dir, "contracts.json"),
-    JSON.stringify({ testResults: kept })
-  );
-  const missingFile = run("--expect", "contracts");
-  assert.equal(missingFile.status, 1);
-  assert.match(
-    missingFile.stderr,
-    new RegExp(
-      `contracts: ${path
-        .relative(root, dropped?.name ?? "")
-        .split(path.sep)
-        .join("/")
-        .replaceAll(".", "\\.")} did not run`
-    )
-  );
-  writeFileSync(path.join(dir, "contracts.json"), JSON.stringify(contracts));
-  writeFileSync(
-    path.join(dir, "core.json"),
-    JSON.stringify(fullReport("core", ["skipped"]))
-  );
-  const skippedOnly = run("--expect", "contracts,core");
-  assert.equal(skippedOnly.status, 1);
-  assert.match(skippedOnly.stderr, /^core: packages\/core\/.* passed no test/m);
-  writeFileSync(path.join(dir, "core.json"), "not json");
-  const unreadable = run("--expect", "contracts,core");
-  assert.equal(unreadable.status, 1);
-  assert.match(unreadable.stderr, /cannot read test report .*core\.json/);
-  assert.equal(run().status, 1);
-  const unknown = run("--expect", "contracts,no-such-suite");
-  assert.notEqual(unknown.status, 0);
-  assert.match(unknown.stderr, /unknown test suite "no-such-suite"/);
-  // 보고 폴더를 줬는데 아무 묶음도 보고서를 남기지 않았으면 묶음마다 보고서가 없다고 알린다(#272 외부 리뷰 S1).
-  const empty = spawnSync(
-    process.execPath,
-    [checker, "--expect", "server,web"],
-    {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        BABOJUBOT_TEST_REPORTS: path.join(dir, "never-made"),
-      },
-    }
-  );
-  assert.equal(empty.status, 1, empty.stderr);
-  assert.match(empty.stderr, /^server: no test report$/m);
-  assert.match(empty.stderr, /^web: no test report$/m);
-  const noFolder = spawnSync(
-    process.execPath,
-    [checker, "--expect", "server"],
-    {
-      encoding: "utf8",
-      env: { ...process.env, BABOJUBOT_TEST_REPORTS: "" },
-    }
-  );
-  assert.equal(noFolder.status, 1);
-  assert.match(noFolder.stderr, /BABOJUBOT_TEST_REPORTS/);
-});
+test("fails the command for a rejected, unreadable or unnamed report, prints the counts and marks the folder judged", () =>
+  withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("test-reports-"),
+      folderMakeMs,
+      "the test-reports folder was not made"
+    );
+    const run = (...args) =>
+      spawnSync(process.execPath, [checker, ...args], {
+        encoding: "utf8",
+        env: { ...process.env, BABOJUBOT_TEST_REPORTS: dir },
+      });
+    const contracts = fullReport("contracts");
+    writeFileSync(path.join(dir, "contracts.json"), JSON.stringify(contracts));
+    const ok = run("--expect", "contracts");
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(
+      ok.stdout,
+      new RegExp(
+        `^contracts: ${contracts.testResults.length} files, ${contracts.testResults.length} tests, ${contracts.testResults.length} passed`,
+        "m"
+      )
+    );
+    // 판정한 폴더에는 표식이 남아, 같은 job에서 판정 뒤에 도는 묶음이 시작하지 않는다(scripts/test-suites.ts reportFolder).
+    assert.match(
+      readFileSync(path.join(dir, judgedMarker), "utf8"),
+      /contracts/
+    );
+    // 묶음 정의가 고르는 파일 하나가 보고서에서 빠지면 실패한다.
+    const [dropped, ...kept] = contracts.testResults;
+    writeFileSync(
+      path.join(dir, "contracts.json"),
+      JSON.stringify({ testResults: kept })
+    );
+    const missingFile = run("--expect", "contracts");
+    assert.equal(missingFile.status, 1);
+    assert.match(
+      missingFile.stderr,
+      new RegExp(
+        `contracts: ${path
+          .relative(root, dropped?.name ?? "")
+          .split(path.sep)
+          .join("/")
+          .replaceAll(".", "\\.")} did not run`
+      )
+    );
+    writeFileSync(path.join(dir, "contracts.json"), JSON.stringify(contracts));
+    writeFileSync(
+      path.join(dir, "core.json"),
+      JSON.stringify(fullReport("core", ["skipped"]))
+    );
+    const skippedOnly = run("--expect", "contracts,core");
+    assert.equal(skippedOnly.status, 1);
+    assert.match(
+      skippedOnly.stderr,
+      /^core: packages\/core\/.* passed no test/m
+    );
+    writeFileSync(path.join(dir, "core.json"), "not json");
+    const unreadable = run("--expect", "contracts,core");
+    assert.equal(unreadable.status, 1);
+    assert.match(unreadable.stderr, /cannot read test report .*core\.json/);
+    assert.equal(run().status, 1);
+    const unknown = run("--expect", "contracts,no-such-suite");
+    assert.notEqual(unknown.status, 0);
+    assert.match(unknown.stderr, /unknown test suite "no-such-suite"/);
+    // 보고 폴더를 줬는데 아무 묶음도 보고서를 남기지 않았으면 묶음마다 보고서가 없다고 알린다(#272 외부 리뷰 S1).
+    const empty = spawnSync(
+      process.execPath,
+      [checker, "--expect", "server,web"],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          BABOJUBOT_TEST_REPORTS: path.join(dir, "never-made"),
+        },
+      }
+    );
+    assert.equal(empty.status, 1, empty.stderr);
+    assert.match(empty.stderr, /^server: no test report$/m);
+    assert.match(empty.stderr, /^web: no test report$/m);
+    const noFolder = spawnSync(
+      process.execPath,
+      [checker, "--expect", "server"],
+      {
+        encoding: "utf8",
+        env: { ...process.env, BABOJUBOT_TEST_REPORTS: "" },
+      }
+    );
+    assert.equal(noFolder.status, 1);
+    assert.match(noFolder.stderr, /BABOJUBOT_TEST_REPORTS/);
+  }));
 
 /**
  * 자식 실행기의 환경. 이 시험을 돌리는 node:test의 자식 표시(NODE_TEST_CONTEXT)를 물려주면 자식이 시험을 돌리지 않는다. CI가 준
@@ -476,116 +485,120 @@ function childEnv(reports) {
 
 // node:test 묶음은 run-node-tests.mjs로 돌린다. 사람이 읽는 줄 보고는 그대로 내고, 보고 폴더가 있으면 같은 모양의 보고서를 남긴다.
 // 묶음 정의 밖의 시험 입력(scripts/fixtures)은 실행기의 runNodeTests로 돌린다.
-test("runs node:test files, keeps their exit code and writes a report the checker reads", (context) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "test-reports-"));
-  context.after(() => removeFolder(dir));
-  // node:test의 run은 부모의 실행 인수(`-e` 등)를 시험 파일 프로세스에 물려주므로, 코드 글이 아니라 파일로 실행기를 부른다.
-  const driver = path.join(dir, "driver.mjs");
-  writeFileSync(
-    driver,
-    `import { runNodeTests } from ${JSON.stringify(pathToFileURL(runner).href)};\nrunNodeTests(process.argv[2], process.argv.slice(3));\n`
-  );
-  const runIn = (env, name, ...files) =>
-    spawnSync(
-      process.execPath,
-      [driver, name, ...files.map((file) => path.join(fixtures, file))],
-      { encoding: "utf8", env }
+test("runs node:test files, keeps their exit code and writes a report the checker reads", () =>
+  withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("test-reports-"),
+      folderMakeMs,
+      "the test-reports folder was not made"
     );
-  const run = (name, ...files) => runIn(childEnv(dir), name, ...files);
-  const passing = run("fixture-pass", "passes.test.mjs");
-  assert.equal(passing.status, 0, passing.stderr);
-  assert.match(passing.stdout, /✔ adds/);
-  const written = JSON.parse(
-    readFileSync(path.join(dir, "fixture-pass.json"), "utf8")
-  );
-  assert.deepEqual(
-    written.testResults.map((file) => [
-      path.basename(file.name),
-      file.assertionResults.map((t) => [t.fullName, t.status]),
-    ]),
-    [
+    // node:test의 run은 부모의 실행 인수(`-e` 등)를 시험 파일 프로세스에 물려주므로, 코드 글이 아니라 파일로 실행기를 부른다.
+    const driver = path.join(dir, "driver.mjs");
+    writeFileSync(
+      driver,
+      `import { runNodeTests } from ${JSON.stringify(pathToFileURL(runner).href)};\nrunNodeTests(process.argv[2], process.argv.slice(3));\n`
+    );
+    const runIn = (env, name, ...files) =>
+      spawnSync(
+        process.execPath,
+        [driver, name, ...files.map((file) => path.join(fixtures, file))],
+        { encoding: "utf8", env }
+      );
+    const run = (name, ...files) => runIn(childEnv(dir), name, ...files);
+    const passing = run("fixture-pass", "passes.test.mjs");
+    assert.equal(passing.status, 0, passing.stderr);
+    assert.match(passing.stdout, /✔ adds/);
+    const written = JSON.parse(
+      readFileSync(path.join(dir, "fixture-pass.json"), "utf8")
+    );
+    assert.deepEqual(
+      written.testResults.map((file) => [
+        path.basename(file.name),
+        file.assertionResults.map((t) => [t.fullName, t.status]),
+      ]),
       [
-        "passes.test.mjs",
+        [
+          "passes.test.mjs",
+          [
+            ["adds", "passed"],
+            ["group > nested", "passed"],
+            ["skipped on purpose", "skipped"],
+          ],
+        ],
+      ]
+    );
+    // 시험이 모두 건너뛰어져도 node:test는 0으로 끝난다. 그 보고서를 검사기가 거부한다.
+    const skipped = run("fixture-skip", "skips.test.mjs");
+    assert.equal(skipped.status, 0, skipped.stderr);
+    const failing = run("fixture-fail", "fails.test.mjs");
+    assert.equal(failing.status, 1);
+    assert.match(failing.stdout, /✖ breaks/);
+    // 미완성 표시(todo)는 lint가 시험 코드에서 막으므로 저장소의 시험 입력에 두지 않고 여기서 만든다. `node --test`와 달리 todo 시험의
+    // 실패도 실행을 실패시키고, 보고서에는 todo로 남겨 검사기가 거부한다.
+    const unfinished = path.join(dir, "unfinished.test.mjs");
+    writeFileSync(
+      unfinished,
+      `import assert from "node:assert/strict";\nimport { test } from "node:test";\ntest("adds", () => {\n  assert.equal(1 + 1, 2);\n});\ntest("breaks while unfinished", { todo: "this check shows a todo" }, () => {\n  assert.equal(1 + 1, 3);\n});\n`
+    );
+    const todo = run("fixture-todo", path.relative(fixtures, unfinished));
+    assert.equal(todo.status, 1, todo.stdout);
+    assert.deepEqual(
+      JSON.parse(
+        readFileSync(path.join(dir, "fixture-todo.json"), "utf8")
+      ).testResults.map((file) =>
+        file.assertionResults.map((t) => [t.fullName, t.status])
+      ),
+      [
         [
           ["adds", "passed"],
-          ["group > nested", "passed"],
-          ["skipped on purpose", "skipped"],
+          ["breaks while unfinished", "todo"],
         ],
-      ],
-    ]
-  );
-  // 시험이 모두 건너뛰어져도 node:test는 0으로 끝난다. 그 보고서를 검사기가 거부한다.
-  const skipped = run("fixture-skip", "skips.test.mjs");
-  assert.equal(skipped.status, 0, skipped.stderr);
-  const failing = run("fixture-fail", "fails.test.mjs");
-  assert.equal(failing.status, 1);
-  assert.match(failing.stdout, /✖ breaks/);
-  // 미완성 표시(todo)는 lint가 시험 코드에서 막으므로 저장소의 시험 입력에 두지 않고 여기서 만든다. `node --test`와 달리 todo 시험의
-  // 실패도 실행을 실패시키고, 보고서에는 todo로 남겨 검사기가 거부한다.
-  const unfinished = path.join(dir, "unfinished.test.mjs");
-  writeFileSync(
-    unfinished,
-    `import assert from "node:assert/strict";\nimport { test } from "node:test";\ntest("adds", () => {\n  assert.equal(1 + 1, 2);\n});\ntest("breaks while unfinished", { todo: "this check shows a todo" }, () => {\n  assert.equal(1 + 1, 3);\n});\n`
-  );
-  const todo = run("fixture-todo", path.relative(fixtures, unfinished));
-  assert.equal(todo.status, 1, todo.stdout);
-  assert.deepEqual(
-    JSON.parse(
-      readFileSync(path.join(dir, "fixture-todo.json"), "utf8")
-    ).testResults.map((file) =>
-      file.assertionResults.map((t) => [t.fullName, t.status])
-    ),
-    [
-      [
-        ["adds", "passed"],
-        ["breaks while unfinished", "todo"],
-      ],
-    ]
-  );
-  const missing = run("fixture-missing", "missing.test.mjs");
-  assert.equal(missing.status, 1);
-  const judged = JSON.parse(
-    readFileSync(path.join(dir, "fixture-skip.json"), "utf8")
-  );
-  const skipFile = path
-    .relative(root, path.join(fixtures, "skips.test.mjs"))
-    .split(path.sep)
-    .join("/");
-  assert.match(
-    judgeReports(reportsOf({ boot: judged }), {
-      os: "linux",
-      expected: [],
-      files: [skipFile],
-    }).problems.join("\n"),
-    /boot: report this job did not expect/
-  );
-  // 보고 폴더가 없으면(로컬) 보고서를 남기지 않고 줄 보고만 낸다.
-  const local = runIn(childEnv(""), "fixture-local", "passes.test.mjs");
-  assert.equal(local.status, 0, local.stderr);
-  assert.throws(() =>
-    readFileSync(path.join(dir, "fixture-local.json"), "utf8")
-  );
-  // CI가 보고서를 필수로 했는데 보고 폴더가 없으면 시험을 돌리지 않고 실패한다(래퍼 스크립트로 옮긴 실행도 같다).
-  const unreported = runIn(
-    { ...childEnv(""), BABOJUBOT_REQUIRE_TEST_REPORTS: "1" },
-    "fixture-unreported",
-    "passes.test.mjs"
-  );
-  assert.notEqual(unreported.status, 0);
-  assert.match(
-    unreported.stderr,
-    /test suite fixture-unreported runs where CI requires a report/
-  );
-  assert.doesNotMatch(unreported.stdout, /✔ adds/);
-  // 그 job의 판정이 끝난 폴더면 돌리지 않는다. 판정 뒤의 보고서는 아무도 판정하지 않는다.
-  writeFileSync(path.join(dir, judgedMarker), "judged\n");
-  const afterJudging = run("fixture-late", "passes.test.mjs");
-  assert.notEqual(afterJudging.status, 0);
-  assert.match(
-    afterJudging.stderr,
-    /test suite fixture-late runs after this job's reports were judged/
-  );
-});
+      ]
+    );
+    const missing = run("fixture-missing", "missing.test.mjs");
+    assert.equal(missing.status, 1);
+    const judged = JSON.parse(
+      readFileSync(path.join(dir, "fixture-skip.json"), "utf8")
+    );
+    const skipFile = path
+      .relative(root, path.join(fixtures, "skips.test.mjs"))
+      .split(path.sep)
+      .join("/");
+    assert.match(
+      judgeReports(reportsOf({ boot: judged }), {
+        os: "linux",
+        expected: [],
+        files: [skipFile],
+      }).problems.join("\n"),
+      /boot: report this job did not expect/
+    );
+    // 보고 폴더가 없으면(로컬) 보고서를 남기지 않고 줄 보고만 낸다.
+    const local = runIn(childEnv(""), "fixture-local", "passes.test.mjs");
+    assert.equal(local.status, 0, local.stderr);
+    assert.throws(() =>
+      readFileSync(path.join(dir, "fixture-local.json"), "utf8")
+    );
+    // CI가 보고서를 필수로 했는데 보고 폴더가 없으면 시험을 돌리지 않고 실패한다(래퍼 스크립트로 옮긴 실행도 같다).
+    const unreported = runIn(
+      { ...childEnv(""), BABOJUBOT_REQUIRE_TEST_REPORTS: "1" },
+      "fixture-unreported",
+      "passes.test.mjs"
+    );
+    assert.notEqual(unreported.status, 0);
+    assert.match(
+      unreported.stderr,
+      /test suite fixture-unreported runs where CI requires a report/
+    );
+    assert.doesNotMatch(unreported.stdout, /✔ adds/);
+    // 그 job의 판정이 끝난 폴더면 돌리지 않는다. 판정 뒤의 보고서는 아무도 판정하지 않는다.
+    writeFileSync(path.join(dir, judgedMarker), "judged\n");
+    const afterJudging = run("fixture-late", "passes.test.mjs");
+    assert.notEqual(afterJudging.status, 0);
+    assert.match(
+      afterJudging.stderr,
+      /test suite fixture-late runs after this job's reports were judged/
+    );
+  }));
 
 test("runs a node:test suite by its name only, with the files the suite definition lists", () => {
   const extra = spawnSync(

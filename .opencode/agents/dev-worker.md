@@ -707,6 +707,18 @@ permissions:
     resource: "*/packages/process/src/process-test-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/ready-line-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/ready-line-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/resource-owner-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/resource-owner-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/test-cleanup.ts"
     effect: deny
   - action: edit

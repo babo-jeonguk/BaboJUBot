@@ -6,15 +6,13 @@ import {
   copyFileSync,
   globSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 import {
   configInputs,
   diagnosticsOf,
@@ -130,111 +128,124 @@ test("every JS file in the repository is type-checked", () => {
 // 패키지·앱 안 어디에 새 JS를 두어도 검사 설정 하나가 맡는다. 손 목록이나 폴더별 설정에 기대면 새 폴더의 JS가 빠진다: #274가 더한
 // packages/process/supervisor/build.mjs가 어느 설정에도 들지 않아, #281과 연달아 병합된 main에서 위 시험이 실패했다. 두 설정에 들면
 // 같은 오류를 두 번 알리므로 정확히 하나여야 한다. 저장소 tsconfig를 같은 자리에 옮긴 임시 저장소에 형식마다 표본을 둔다.
-test("a JS file added anywhere in a package or app is type-checked by exactly one config", (context) => {
-  const mirror = mkdtempSync(path.join(tmpdir(), "typecheck-js-places-"));
-  context.after(() => removeFolder(mirror));
-  git(mirror, "init", "-q");
-  // 검사기(javaScriptConfigs)처럼 아직 커밋하지 않은 설정도 같은 판정(isTypeScriptConfig)으로 옮긴다.
-  for (const config of git(
-    root,
-    "ls-files",
-    "-z",
-    "--cached",
-    "--others",
-    "--exclude-standard"
-  )
-    .split("\0")
-    .filter(isTypeScriptConfig)) {
-    mkdirSync(path.join(mirror, path.dirname(config)), { recursive: true });
-    copyFileSync(path.join(root, config), path.join(mirror, config));
-  }
-  const workspaces = globSync("{apps,packages}/*/package.json", {
-    cwd: root,
-  }).map((file) => path.dirname(file).replaceAll("\\", "/"));
-  assert.ok(workspaces.length > 0, "no workspace package found");
-  const formats = codeFormatNames.filter((format) =>
-    isJavaScript(`sample.${format}`)
-  );
-  assert.ok(formats.length > 0, "no JS format found");
-  const samples = workspaces
-    .flatMap((folder) =>
-      ["", "src/", "new-place/", "test-fixtures/new-place/"].map(
-        (place) => `${folder}/${place}sample`
-      )
-    )
-    // TypeScript는 한 폴더에서 확장자만 다른 같은 이름을 하나만 넣으므로 형식마다 이름을 달리한다.
-    .flatMap((place) =>
-      formats.map((format) => `${place}-${format}.${format}`)
+test("a JS file added anywhere in a package or app is type-checked by exactly one config", () =>
+  withOwner(async (owner) => {
+    const mirror = await owner.within(
+      owner.make("typecheck-js-places-"),
+      folderMakeMs,
+      "the typecheck-js-places folder was not made"
     );
-  for (const sample of samples) {
-    mkdirSync(path.join(mirror, path.dirname(sample)), { recursive: true });
-    writeFileSync(path.join(mirror, sample), "export const a = 1;\n");
-  }
-  /** @type {Map<string, string[]>} 표본마다 그 표본을 고른 설정 */
-  const owners = new Map(samples.map((sample) => [sample, []]));
-  for (const { file, parsed } of javaScriptConfigs(mirror))
-    for (const name of parsed.fileNames)
-      owners.get(path.relative(mirror, name).replaceAll("\\", "/"))?.push(file);
-  assert.deepEqual(
-    [...owners].filter(([, configs]) => configs.length !== 1),
-    []
-  );
-});
+    git(mirror, "init", "-q");
+    // 검사기(javaScriptConfigs)처럼 아직 커밋하지 않은 설정도 같은 판정(isTypeScriptConfig)으로 옮긴다.
+    for (const config of git(
+      root,
+      "ls-files",
+      "-z",
+      "--cached",
+      "--others",
+      "--exclude-standard"
+    )
+      .split("\0")
+      .filter(isTypeScriptConfig)) {
+      mkdirSync(path.join(mirror, path.dirname(config)), { recursive: true });
+      copyFileSync(path.join(root, config), path.join(mirror, config));
+    }
+    const workspaces = globSync("{apps,packages}/*/package.json", {
+      cwd: root,
+    }).map((file) => path.dirname(file).replaceAll("\\", "/"));
+    assert.ok(workspaces.length > 0, "no workspace package found");
+    const formats = codeFormatNames.filter((format) =>
+      isJavaScript(`sample.${format}`)
+    );
+    assert.ok(formats.length > 0, "no JS format found");
+    const samples = workspaces
+      .flatMap((folder) =>
+        ["", "src/", "new-place/", "test-fixtures/new-place/"].map(
+          (place) => `${folder}/${place}sample`
+        )
+      )
+      // TypeScript는 한 폴더에서 확장자만 다른 같은 이름을 하나만 넣으므로 형식마다 이름을 달리한다.
+      .flatMap((place) =>
+        formats.map((format) => `${place}-${format}.${format}`)
+      );
+    for (const sample of samples) {
+      mkdirSync(path.join(mirror, path.dirname(sample)), { recursive: true });
+      writeFileSync(path.join(mirror, sample), "export const a = 1;\n");
+    }
+    /** @type {Map<string, string[]>} 표본마다 그 표본을 고른 설정 */
+    const owners = new Map(samples.map((sample) => [sample, []]));
+    for (const { file, parsed } of javaScriptConfigs(mirror))
+      for (const name of parsed.fileNames)
+        owners
+          .get(path.relative(mirror, name).replaceAll("\\", "/"))
+          ?.push(file);
+    assert.deepEqual(
+      [...owners].filter(([, configs]) => configs.length !== 1),
+      []
+    );
+  }));
 
-test("the JS check finds JS checking configs, reports the mistakes of their JS files and leaves TypeScript to its own check", (context) => {
-  const folder = mkdtempSync(path.join(tmpdir(), "typecheck-js-"));
-  context.after(() => removeFolder(folder));
-  git(folder, "init", "-q");
-  writeFileSync(
-    path.join(folder, "tsconfig.json"),
-    JSON.stringify({
-      compilerOptions: {
-        strict: true,
-        allowJs: true,
-        checkJs: true,
-        noImplicitAny: false,
-        noEmit: true,
-        module: "NodeNext",
-        allowImportingTsExtensions: true,
-        types: [],
-      },
-      include: ["**/*"],
-    })
-  );
-  writeFileSync(
-    path.join(folder, "tsconfig.unchecked.json"),
-    JSON.stringify({ compilerOptions: { checkJs: false } })
-  );
-  // TypeScript 함수에 인수 수를 틀린 JS 호출(#272의 실수)은 잡는다. 같은 프로그램의 TypeScript 파일은 엄격 설정의 자기 검사가 맡아
-  // 보지 않는다(암시적 any를 끄면 빈 배열이 never[]로 읽혀 거기서 오류가 난다).
-  writeFileSync(
-    path.join(folder, "typed.mts"),
-    "export function pick(value: number, fallback: number, isMissing: (value: number) => boolean) {\n  return isMissing(value) ? fallback : value;\n}\nconst values = [];\nvalues.push(1);\nexport { values };\n"
-  );
-  writeFileSync(
-    path.join(folder, "caller.mjs"),
-    'import { pick } from "./typed.mts";\npick(1, 2);\n'
-  );
-  const results = diagnosticsOf(folder);
-  assert.deepEqual(
-    results.map(({ file }) => file),
-    ["tsconfig.json"]
-  );
-  const [checked] = results;
-  assert.ok(checked);
-  assert.deepEqual(
-    checked.diagnostics.map((diagnostic) => [
-      path.basename(diagnostic.file?.fileName ?? ""),
-      diagnostic.code,
-    ]),
-    [["caller.mjs", 2554]]
-  );
-});
+test("the JS check finds JS checking configs, reports the mistakes of their JS files and leaves TypeScript to its own check", () =>
+  withOwner(async (owner) => {
+    const folder = await owner.within(
+      owner.make("typecheck-js-"),
+      folderMakeMs,
+      "the typecheck-js folder was not made"
+    );
+    git(folder, "init", "-q");
+    writeFileSync(
+      path.join(folder, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          allowJs: true,
+          checkJs: true,
+          noImplicitAny: false,
+          noEmit: true,
+          module: "NodeNext",
+          allowImportingTsExtensions: true,
+          types: [],
+        },
+        include: ["**/*"],
+      })
+    );
+    writeFileSync(
+      path.join(folder, "tsconfig.unchecked.json"),
+      JSON.stringify({ compilerOptions: { checkJs: false } })
+    );
+    // TypeScript 함수에 인수 수를 틀린 JS 호출(#272의 실수)은 잡는다. 같은 프로그램의 TypeScript 파일은 엄격 설정의 자기 검사가 맡아
+    // 보지 않는다(암시적 any를 끄면 빈 배열이 never[]로 읽혀 거기서 오류가 난다).
+    writeFileSync(
+      path.join(folder, "typed.mts"),
+      "export function pick(value: number, fallback: number, isMissing: (value: number) => boolean) {\n  return isMissing(value) ? fallback : value;\n}\nconst values = [];\nvalues.push(1);\nexport { values };\n"
+    );
+    writeFileSync(
+      path.join(folder, "caller.mjs"),
+      'import { pick } from "./typed.mts";\npick(1, 2);\n'
+    );
+    const results = diagnosticsOf(folder);
+    assert.deepEqual(
+      results.map(({ file }) => file),
+      ["tsconfig.json"]
+    );
+    const [checked] = results;
+    assert.ok(checked);
+    assert.deepEqual(
+      checked.diagnostics.map((diagnostic) => [
+        path.basename(diagnostic.file?.fileName ?? ""),
+        diagnostic.code,
+      ]),
+      [["caller.mjs", 2554]]
+    );
+  }));
 
 /** JS 검사 설정을 둔 표본 저장소. `configs`는 { 설정 경로: include }, `files`는 표본 JS 경로다. */
-function sampleRepository(context, configs, files) {
-  const folder = mkdtempSync(path.join(tmpdir(), "typecheck-js-owners-"));
-  context.after(() => removeFolder(folder));
+async function sampleRepository(owner, configs, files) {
+  const folder = await owner.within(
+    owner.make("typecheck-js-owners-"),
+    folderMakeMs,
+    "the typecheck-js-owners folder was not made"
+  );
   git(folder, "init", "-q");
   for (const [config, include] of Object.entries(configs)) {
     mkdirSync(path.join(folder, path.dirname(config)), { recursive: true });
@@ -255,46 +266,50 @@ function sampleRepository(context, configs, files) {
 
 // 파일마다 소속 설정 수를 센다. 두 설정에 든 파일을 한 집합으로 합치면 "들었음"으로 통과하지만, 같은 오류를 두 번 알리고 두 설정 중
 // 어느 쪽 옵션으로 검사되는지 정해지지 않는다(#286 항목 28).
-test("reports a JS file that two JS checking configs both include", (context) => {
-  const folder = sampleRepository(
-    context,
-    { "tsconfig.json": ["**/*"], "tools/tsconfig.json": ["**/*"] },
-    ["tools/shared.mjs", "alone.mjs"]
-  );
-  assert.deepEqual(ownershipProblems(folder), [
-    "tools/shared.mjs: 2 JS checking tsconfigs include it (tools/tsconfig.json, tsconfig.json)",
-  ]);
-});
+test("reports a JS file that two JS checking configs both include", () =>
+  withOwner(async (owner) => {
+    const folder = await sampleRepository(
+      owner,
+      { "tsconfig.json": ["**/*"], "tools/tsconfig.json": ["**/*"] },
+      ["tools/shared.mjs", "alone.mjs"]
+    );
+    assert.deepEqual(ownershipProblems(folder), [
+      "tools/shared.mjs: 2 JS checking tsconfigs include it (tools/tsconfig.json, tsconfig.json)",
+    ]);
+  }));
 
 // TypeScript는 한 폴더에서 확장자만 다른 같은 이름의 JS 중 하나만 프로그램에 넣는다. 빠진 쪽은 어느 설정에도 들지 않은 파일로 잡는다.
-test("reports the JS file TypeScript leaves out beside a same-named JS file of another format", (context) => {
-  const folder = sampleRepository(context, { "tsconfig.json": ["**/*"] }, [
-    "ui/sample.js",
-    "ui/sample.jsx",
-  ]);
-  const problems = ownershipProblems(folder);
-  assert.equal(problems.length, 1, problems.join("\n"));
-  assert.match(
-    problems[0] ?? "",
-    /^ui\/sample\.jsx?: no JS checking tsconfig includes it \(TypeScript keeps one of ui\/sample\.js, ui\/sample\.jsx\)$/
-  );
-});
+test("reports the JS file TypeScript leaves out beside a same-named JS file of another format", () =>
+  withOwner(async (owner) => {
+    const folder = await sampleRepository(
+      owner,
+      { "tsconfig.json": ["**/*"] },
+      ["ui/sample.js", "ui/sample.jsx"]
+    );
+    const problems = ownershipProblems(folder);
+    assert.equal(problems.length, 1, problems.join("\n"));
+    assert.match(
+      problems[0] ?? "",
+      /^ui\/sample\.jsx?: no JS checking tsconfig includes it \(TypeScript keeps one of ui\/sample\.js, ui\/sample\.jsx\)$/
+    );
+  }));
 
 // verify:changed는 이 목록이 바뀌면 JS 검사를 돌린다. 이름이 설정 모양이 아닌 `extends` 대상도 검사 결과를 바꾸므로 든다.
-test("lists the configs the JS check reads with the files they extend", (context) => {
-  const folder = sampleRepository(context, {}, []);
-  mkdirSync(path.join(folder, "config"));
-  writeFileSync(
-    path.join(folder, "config/strict.json"),
-    JSON.stringify({ compilerOptions: { strict: true } })
-  );
-  writeFileSync(
-    path.join(folder, "alternate-tsconfig.json"),
-    JSON.stringify({ extends: "./config/strict.json", include: [] })
-  );
-  writeFileSync(path.join(folder, "notes.json"), "{}");
-  assert.deepEqual([...configInputs(folder)].sort(), [
-    "alternate-tsconfig.json",
-    "config/strict.json",
-  ]);
-});
+test("lists the configs the JS check reads with the files they extend", () =>
+  withOwner(async (owner) => {
+    const folder = await sampleRepository(owner, {}, []);
+    mkdirSync(path.join(folder, "config"));
+    writeFileSync(
+      path.join(folder, "config/strict.json"),
+      JSON.stringify({ compilerOptions: { strict: true } })
+    );
+    writeFileSync(
+      path.join(folder, "alternate-tsconfig.json"),
+      JSON.stringify({ extends: "./config/strict.json", include: [] })
+    );
+    writeFileSync(path.join(folder, "notes.json"), "{}");
+    assert.deepEqual([...configInputs(folder)].sort(), [
+      "alternate-tsconfig.json",
+      "config/strict.json",
+    ]);
+  }));

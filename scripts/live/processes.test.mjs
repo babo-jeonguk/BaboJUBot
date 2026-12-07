@@ -3,8 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test } from "node:test";
-import { awaitedLater, withCleanup } from "@babojubot/process/test-cleanup";
-import { within } from "@babojubot/process/test-support";
+import { withOwner } from "@babojubot/process/test-cleanup";
 import { matchingPids, pidsFromPgrep, stillRunning } from "./processes.mjs";
 
 const pattern = "busy\\.mjs [0-9]+ marker$";
@@ -62,19 +61,14 @@ test(
   "the real pgrep finds the process whose command line matches",
   { skip: noPgrep },
   async () => {
-    await withCleanup(async (defer) => {
-      const child = spawn(
-        process.execPath,
-        ["-e", "setInterval(() => {}, 1000)", marker],
-        { stdio: "ignore" }
+    await withOwner(async (owner) => {
+      // 시험이 띄운 자식은 이 시험의 소유자가 맡는다: 정리가 자식 객체로 끄고(끝난 자식의 번호에는 보내지 않는다, #287 리뷰 STD-4)
+      // 종료를 확인한다.
+      const child = owner.ownChild(() =>
+        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", marker], {
+          stdio: "ignore",
+        })
       );
-      const exited = awaitedLater(once(child, "exit"));
-      // 시험이 띄운 자식은 자식 객체로 끈다: Node는 끝을 본 자식에는 신호를 보내지 않아, 끝난 자식의 번호가 다른 프로세스에 다시
-      // 쓰였어도 그쪽으로 가지 않는다(#287 리뷰 STD-4). 띄우지 못했으면 보낼 곳이 없고 `exited`가 그 실패로 거절한다.
-      defer(async () => {
-        child.kill("SIGKILL");
-        await within(exited, 10_000, "a killed child did not exit");
-      });
       await once(child, "spawn");
       assert.deepEqual(matchingPids(`${marker}$`), [child.pid]);
     });
@@ -91,22 +85,15 @@ test(
 );
 
 test("a stopped process is no longer running, and one left alive is named", async () => {
-  await withCleanup(async (defer) => {
+  await withOwner(async (owner) => {
     const spawnIdle = () => {
-      const child = spawn(
-        process.execPath,
-        ["-e", "setInterval(() => {}, 1000)"],
-        {
+      // 시험이 띄운 자식은 이 시험의 소유자가 맡는다: 정리가 자식 객체로 끄고(끝난 자식의 번호에는 보내지 않는다, #287 리뷰 STD-4)
+      // 종료를 확인한다.
+      const child = owner.ownChild(() =>
+        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
           stdio: "ignore",
-        }
+        })
       );
-      const exited = awaitedLater(once(child, "exit"));
-      // 시험이 띄운 자식은 자식 객체로 끈다: Node는 끝을 본 자식에는 신호를 보내지 않아, 끝난 자식의 번호가 다른 프로세스에 다시
-      // 쓰였어도 그쪽으로 가지 않는다(#287 리뷰 STD-4). 띄우지 못했으면 보낼 곳이 없고 `exited`가 그 실패로 거절한다.
-      defer(async () => {
-        child.kill("SIGKILL");
-        await within(exited, 10_000, "a killed child did not exit");
-      });
       return once(child, "spawn").then(() => child);
     };
     const stopped = await spawnIdle();

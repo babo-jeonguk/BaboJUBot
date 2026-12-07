@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 import { codeFormats, isTestFile } from "./test-files.mjs";
 import { plan } from "./verify-changed.mjs";
 
@@ -460,9 +459,12 @@ function write(cwd, file, content) {
   fs.writeFileSync(path.join(cwd, file), content);
 }
 
-function repository(t) {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "babojubot-verify-"));
-  t.after(() => removeFolder(cwd));
+async function repository(owner) {
+  const cwd = await owner.within(
+    owner.make("babojubot-verify-"),
+    folderMakeMs,
+    "the babojubot-verify folder was not made"
+  );
   write(cwd, "package.json", '{ "name": "root" }\n');
   write(cwd, "packages/a/package.json", '{ "name": "@x/a" }\n');
   write(
@@ -511,85 +513,90 @@ function run(cwd, args) {
   };
 }
 
-test("prints the plan for uncommitted, untracked and deleted files against the base", (t) => {
-  const { cwd, base } = repository(t);
-  write(cwd, "packages/a/src/a.ts", "export const a = 2;\n");
-  write(cwd, "packages/a/src/new.ts", "export const b = 1;\n");
-  fs.rmSync(path.join(cwd, "packages/a/src/gone.ts"));
-  write(cwd, "docs/a.md", "# a\n");
+test("prints the plan for uncommitted, untracked and deleted files against the base", () =>
+  withOwner(async (owner) => {
+    const { cwd, base } = await repository(owner);
+    write(cwd, "packages/a/src/a.ts", "export const a = 2;\n");
+    write(cwd, "packages/a/src/new.ts", "export const b = 1;\n");
+    fs.rmSync(path.join(cwd, "packages/a/src/gone.ts"));
+    write(cwd, "docs/a.md", "# a\n");
 
-  const result = run(cwd, ["--dry-run", "--base", base]);
+    const result = run(cwd, ["--dry-run", "--base", base]);
 
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.stdout.trimEnd().split("\n"), [
-    "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts packages/a/src/new.ts",
-    "pnpm --filter @x/a run typecheck",
-    "pnpm --filter @x/b run typecheck",
-    "pnpm typecheck:tools",
-    "pnpm typecheck:js",
-    "pnpm check:docs",
-  ]);
-});
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trimEnd().split("\n"), [
+      "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts packages/a/src/new.ts",
+      "pnpm --filter @x/a run typecheck",
+      "pnpm --filter @x/b run typecheck",
+      "pnpm typecheck:tools",
+      "pnpm typecheck:js",
+      "pnpm check:docs",
+    ]);
+  }));
 
-test("adds the tests of the changed packages with --tests", (t) => {
-  const { cwd, base } = repository(t);
-  write(cwd, "packages/a/src/a.ts", "export const a = 2;\n");
+test("adds the tests of the changed packages with --tests", () =>
+  withOwner(async (owner) => {
+    const { cwd, base } = await repository(owner);
+    write(cwd, "packages/a/src/a.ts", "export const a = 2;\n");
 
-  const result = run(cwd, ["--dry-run", "--tests", "--base", base]);
+    const result = run(cwd, ["--dry-run", "--tests", "--base", base]);
 
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.stdout.trimEnd().split("\n"), [
-    "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts",
-    "pnpm --filter @x/a run typecheck",
-    "pnpm --filter @x/b run typecheck",
-    "pnpm typecheck:tools",
-    "pnpm typecheck:js",
-    "pnpm check:docs",
-    "pnpm --filter @x/a --filter @x/b run test",
-  ]);
-});
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trimEnd().split("\n"), [
+      "pnpm exec eslint --no-warn-ignored packages/a/src/a.ts",
+      "pnpm --filter @x/a run typecheck",
+      "pnpm --filter @x/b run typecheck",
+      "pnpm typecheck:tools",
+      "pnpm typecheck:js",
+      "pnpm check:docs",
+      "pnpm --filter @x/a --filter @x/b run test",
+    ]);
+  }));
 
-test("rejects an unknown option", (t) => {
-  const { cwd } = repository(t);
-  const result = run(cwd, ["--bogus"]);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /--bogus/);
-});
+test("rejects an unknown option", () =>
+  withOwner(async (owner) => {
+    const { cwd } = await repository(owner);
+    const result = run(cwd, ["--bogus"]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /--bogus/);
+  }));
 
 // 새 JS 파일은 받지 않는다(#270 PR 3b-1, scripts/javascript-files.ts). 기준과의 merge-base에서 새로 더한 JS를 커밋한 것과 아직 커밋하지
 // 않은 것 모두 이름을 알리고 실패한다. 검사 계획만 출력할 때도 같다.
-test("refuses new JavaScript files, committed or not, naming each", (t) => {
-  const { cwd, base } = repository(t);
-  write(cwd, "scripts/committed.mjs", "export const a = 1;\n");
-  commit(cwd, "add a script");
-  write(cwd, "scripts/untracked.cjs", "exports.a = 1;\n");
+test("refuses new JavaScript files, committed or not, naming each", () =>
+  withOwner(async (owner) => {
+    const { cwd, base } = await repository(owner);
+    write(cwd, "scripts/committed.mjs", "export const a = 1;\n");
+    commit(cwd, "add a script");
+    write(cwd, "scripts/untracked.cjs", "exports.a = 1;\n");
 
-  for (const args of [
-    ["--dry-run", "--base", base],
-    ["--base", base],
-  ]) {
-    const result = run(cwd, args);
-    assert.equal(result.status, 1, result.stdout);
-    assert.match(result.stderr, /scripts\/committed\.mjs/);
-    assert.match(result.stderr, /scripts\/untracked\.cjs/);
-    assert.match(result.stderr, /TypeScript/);
-    assert.equal(result.stdout, "", "ran checks after refusing");
-  }
-});
+    for (const args of [
+      ["--dry-run", "--base", base],
+      ["--base", base],
+    ]) {
+      const result = run(cwd, args);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /scripts\/committed\.mjs/);
+      assert.match(result.stderr, /scripts\/untracked\.cjs/);
+      assert.match(result.stderr, /TypeScript/);
+      assert.equal(result.stdout, "", "ran checks after refusing");
+    }
+  }));
 
-test("takes JavaScript moved to TypeScript and edited JavaScript", (t) => {
-  const { cwd, base } = repository(t);
-  fs.renameSync(
-    path.join(cwd, "scripts/old.mjs"),
-    path.join(cwd, "scripts/old.ts")
-  );
-  commit(cwd, "move to TypeScript");
-  write(cwd, "scripts/kept.mjs", "export const kept = 2;\n");
+test("takes JavaScript moved to TypeScript and edited JavaScript", () =>
+  withOwner(async (owner) => {
+    const { cwd, base } = await repository(owner);
+    fs.renameSync(
+      path.join(cwd, "scripts/old.mjs"),
+      path.join(cwd, "scripts/old.ts")
+    );
+    commit(cwd, "move to TypeScript");
+    write(cwd, "scripts/kept.mjs", "export const kept = 2;\n");
 
-  const result = run(cwd, ["--dry-run", "--base", base]);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /pnpm typecheck:tools/);
-});
+    const result = run(cwd, ["--dry-run", "--base", base]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /pnpm typecheck:tools/);
+  }));
 
 // Git은 줄바꿈·따옴표·탭이 든 이름을 줄 단위 출력에서 따옴표로 감싸 이스케이프한다(core.quotePath를 꺼도). 그런 이름을 줄 단위로 읽으면
 // 확장자가 `.mjs"`가 되어 새 JS를 놓치고, 검사 계획에 없는 경로를 넣는다. 경로 목록은 NUL 구분(-z)으로 읽는다(#285 리뷰 STD-1).
@@ -602,44 +609,46 @@ const quotedNames =
 test(
   "refuses new JavaScript whose name Git would quote, committed or not",
   { skip: quotedNames },
-  (t) => {
-    const { cwd, base } = repository(t);
-    write(cwd, 'scripts/quote"d.mjs', "export const a = 1;\n");
-    commit(cwd, "add a script");
-    write(cwd, "scripts/new\nline.mjs", "export const b = 1;\n");
+  () =>
+    withOwner(async (owner) => {
+      const { cwd, base } = await repository(owner);
+      write(cwd, 'scripts/quote"d.mjs', "export const a = 1;\n");
+      commit(cwd, "add a script");
+      write(cwd, "scripts/new\nline.mjs", "export const b = 1;\n");
 
-    const result = run(cwd, ["--dry-run", "--base", base]);
-    assert.equal(result.status, 1, result.stdout);
-    assert.ok(
-      result.stderr.includes('scripts/quote"d.mjs: a new JavaScript file'),
-      result.stderr
-    );
-    assert.ok(
-      result.stderr.includes("scripts/new\nline.mjs: a new JavaScript file"),
-      result.stderr
-    );
-  }
+      const result = run(cwd, ["--dry-run", "--base", base]);
+      assert.equal(result.status, 1, result.stdout);
+      assert.ok(
+        result.stderr.includes('scripts/quote"d.mjs: a new JavaScript file'),
+        result.stderr
+      );
+      assert.ok(
+        result.stderr.includes("scripts/new\nline.mjs: a new JavaScript file"),
+        result.stderr
+      );
+    })
 );
 
 test(
   "plans the checks of a changed file whose name Git would quote by its real name",
   { skip: quotedNames },
-  (t) => {
-    const { cwd } = repository(t);
-    write(cwd, "packages/a/src/tab\tname.ts", "export const c = 1;\n");
-    commit(cwd, "add a file");
-    const base = git(cwd, "rev-parse", "HEAD");
-    write(cwd, "packages/a/src/tab\tname.ts", "export const c = 2;\n");
+  () =>
+    withOwner(async (owner) => {
+      const { cwd } = await repository(owner);
+      write(cwd, "packages/a/src/tab\tname.ts", "export const c = 1;\n");
+      commit(cwd, "add a file");
+      const base = git(cwd, "rev-parse", "HEAD");
+      write(cwd, "packages/a/src/tab\tname.ts", "export const c = 2;\n");
 
-    const result = run(cwd, ["--dry-run", "--base", base]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(
-      result.stdout.split("\n")[0],
-      "pnpm exec eslint --no-warn-ignored 'packages/a/src/tab\tname.ts'"
-    );
-    assert.ok(
-      result.stdout.split("\n").includes("pnpm --filter @x/a run typecheck"),
-      result.stdout
-    );
-  }
+      const result = run(cwd, ["--dry-run", "--base", base]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(
+        result.stdout.split("\n")[0],
+        "pnpm exec eslint --no-warn-ignored 'packages/a/src/tab\tname.ts'"
+      );
+      assert.ok(
+        result.stdout.split("\n").includes("pnpm --filter @x/a run typecheck"),
+        result.stdout
+      );
+    })
 );

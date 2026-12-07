@@ -9,24 +9,18 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import {
-  chmodSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { openLifelines } from "@babojubot/process/lifelines";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
   awaitedLater,
+  folderMakeMs,
   killUnlessGone,
-  withCleanup,
-  type CleanupStep,
+  withOwner,
+  type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
 import { within } from "@babojubot/process/test-support";
 
@@ -82,11 +76,8 @@ setInterval(() => {}, 1000);
  * 가짜 opencode를 둔 폴더와 run-worker 인수·환경. POSIX는 PATH의 shebang 스크립트, Windows는 그 스크립트를 부르는 .cmd다.
  * 시험이 끝나면 남은 하위 명령을 끄고 폴더를 지운다.
  */
-/** 시험이 끝나면 돌릴 정리를 등록한다(`withCleanup`). */
-type Defer = (step: CleanupStep) => void;
-
 async function fixture(
-  defer: Defer,
+  owner: ResourceOwner,
   {
     stubborn = false,
     moved = false,
@@ -107,10 +98,12 @@ async function fixture(
     events?: string[];
   } = {}
 ) {
-  const dir = mkdtempSync(path.join(tmpdir(), "babojubot-run-worker-"));
-  defer(() => removeFolder(dir));
-  const lifelines = await openLifelines();
-  defer(() => lifelines.close());
+  const dir = await owner.within(
+    owner.make("babojubot-run-worker-"),
+    folderMakeMs,
+    "the run-worker folder was not made"
+  );
+  const lifelines = await acquireLifelines(owner);
   writeFileSync(path.join(dir, "opencode.mjs"), fakeOpencode);
   if (windows)
     writeFileSync(
@@ -148,10 +141,10 @@ async function fixture(
     env[key] = lifelines.hold(name);
     env[`${key}_PID`] = pidFile;
     // 고치기 전처럼 명령이 남으면 시험이 끝날 때 끈다. 연결이 열려 있으면 그 번호의 프로세스는 아직 그 명령이다.
-    defer(() => {
+    owner.own(async () => {
       if (lifelines.names().includes(name) && lifelines.open(name))
         killUnlessGone(Number(readFileSync(pidFile, "utf8")));
-    });
+    }, `the leftover ${name} command`);
   }
   return {
     dir,
@@ -178,46 +171,40 @@ async function fixture(
 }
 
 /**
- * run-worker를 띄운다. 시험이 먼저 실패해도 정리가 끄고 끝나기를 기다린다. `brief`는 지침 인수(`--brief <파일>`이나
+ * run-worker를 띄운다. 시험이 먼저 실패해도 소유자의 정리가 끄고 끝나기를 기다린다. `brief`는 지침 인수(`--brief <파일>`이나
  * `--message <글>`)이고, 주지 않으면 `--message hi`다. 기본은 시험이 시계를 옮기는 진입점이고(`advance`), `entry: "product"`면 실제
  * 시계로 도는 제품 진입점이다. 끝남은 종료와 출력의 끝을 따로 본다: `exit` 때는 출력이 아직 열려 있을 수 있어(Node 문서
  * child_process `'exit'`) 출력을 단언하기 전에 출력의 끝(`end`)까지 확인한다.
  */
 function runner(
-  defer: Defer,
+  owner: ResourceOwner,
   f: Awaited<ReturnType<typeof fixture>>,
   limitMinutes: number,
   brief?: string[],
   { entry = "clock" }: { entry?: "clock" | "product" } = {}
 ) {
   // 두 진입점 모두 IPC 통로를 둔다. 제품 진입점은 통로를 듣지 않는다(시계를 옮기는 메시지는 보내지 않는다).
-  const child = spawn(
-    process.execPath,
-    [entry === "clock" ? clockScript : script, ...f.args(limitMinutes, brief)],
-    { env: f.env, stdio: ["ignore", "pipe", "pipe", "ipc"] }
+  // 소유자가 띄운다: 시험이 먼저 실패해도 정리가 끄고 닫힘(종료와 출력의 끝)을 기다린다.
+  const child = owner.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        entry === "clock" ? clockScript : script,
+        ...f.args(limitMinutes, brief),
+      ],
+      { env: f.env, stdio: ["ignore", "pipe", "pipe", "ipc"] }
+    )
   );
   const { stdout, stderr } = child;
   assert.ok(stdout && stderr, "the runner's output is not piped");
   let output = "";
   stdout.on("data", (chunk) => (output += chunk));
   stderr.on("data", (chunk) => (output += chunk));
-  // 시작 실패(`error`)와 출력 오류는 기다리기 전에 올 수 있다. 그 거절은 `ended()`나 정리가 받는다.
+  // 시작 실패(`error`)와 출력 오류는 기다리기 전에 올 수 있다. 그 거절은 `ended()`가 받는다.
   const exited = awaitedLater(once(child, "exit"));
   const outputEnded = awaitedLater(
     Promise.all([once(stdout, "end"), once(stderr, "end")])
   );
-  // 띄우지 못했으면 끌 프로세스가 없고, `exited`가 그 실패로 거절한다.
-  defer(async () => {
-    // 번호가 아니라 자식 객체로 끈다. Node는 끝을 본 자식에는 신호를 보내지 않아, 끝난 자식의 번호가 다른 프로세스에 다시
-    // 쓰였어도 그쪽으로 가지 않는다(#287 리뷰 STD-4). 띄우지 못한 자식에는 보낼 곳이 없다.
-    child.kill("SIGKILL");
-    await within(exited, 10_000, "a killed runner did not exit");
-    await within(
-      outputEnded,
-      10_000,
-      "the output of a killed runner did not end"
-    );
-  });
   return {
     child,
     output: () => output,
@@ -245,87 +232,91 @@ function runner(
 // 인수를 확인하지 못하면 아무것도 띄우지 않고 사용법과 함께 종료 코드 1로 끝난다. 인수는 Map에 받고(#284), 정한 이름만 받는다:
 // 모든 객체가 물려받는 이름(--constructor)도 모르는 인수다(#281 리뷰 REC-1과 같은 모양). 같은 인수를 두 번 주면 어느 값을 쓸지
 // 정하지 않고 거절한다. PATH를 비워 확인을 지나가더라도 opencode를 띄울 수 없게 한다.
-test("a runner refuses missing, repeated, conflicting and unknown arguments before it starts anything", (context) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "babojubot-run-worker-args-"));
-  context.after(() => removeFolder(dir));
-  const out = path.join(dir, "out.jsonl");
-  const brief = path.join(dir, "brief.md");
-  writeFileSync(brief, "brief\n");
-  const base = ["--model", "fake/model", "--title", "t", "--out", out];
-  /** 경우, 인수, 알리는 문구 */
-  const cases: [shape: string, args: string[], message: RegExp][] = [
-    [
-      "no --out",
-      ["--model", "m", "--title", "t", "--message", "hi"],
-      /^--model, --title and --out are required$/m,
-    ],
-    [
-      "a name without a value",
-      [...base, "--message"],
-      /^bad argument: --message$/m,
-    ],
-    [
-      "both --brief and --message",
-      [...base, "--brief", brief, "--message", "hi"],
-      /^give exactly one of --brief and --message$/m,
-    ],
-    [
-      "neither --brief nor --message",
-      base,
-      /^give exactly one of --brief and --message$/m,
-    ],
-    [
-      "a missing brief file",
-      [...base, "--brief", path.join(dir, "missing.md")],
-      /^brief not found: .*missing\.md$/m,
-    ],
-    [
-      "a repeated argument",
-      [...base, "--message", "a", "--message", "b"],
-      /^--message given twice$/m,
-    ],
-    [
-      "an unknown argument",
-      [...base, "--message", "hi", "--nope", "x"],
-      /^bad argument: --nope$/m,
-    ],
-    ...["constructor", "toString", "__proto__", "hasOwnProperty"].map(
-      (name): [string, string[], RegExp] => [
-        `the inherited name ${name}`,
-        [...base, "--message", "hi", `--${name}`, "x"],
-        new RegExp(`^bad argument: --${name}$`, "m"),
-      ]
-    ),
-  ];
-  for (const [shape, args, message] of cases) {
-    const result = spawnSync(process.execPath, [script, ...args], {
-      encoding: "utf8",
-      timeout: 60_000,
-      killSignal: "SIGKILL",
-      env: { ...process.env, PATH: "" },
-    });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 1, `${shape}: ${result.stderr}`);
-    assert.match(result.stderr, message, shape);
-    assert.match(result.stderr, /^usage: run-worker\.ts /m, shape);
-    assert.equal(existsSync(out), false, `${shape}: started a worker`);
-  }
-});
+test("a runner refuses missing, repeated, conflicting and unknown arguments before it starts anything", () =>
+  withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-run-worker-args-"),
+      folderMakeMs,
+      "the run-worker arguments folder was not made"
+    );
+    const out = path.join(dir, "out.jsonl");
+    const brief = path.join(dir, "brief.md");
+    writeFileSync(brief, "brief\n");
+    const base = ["--model", "fake/model", "--title", "t", "--out", out];
+    /** 경우, 인수, 알리는 문구 */
+    const cases: [shape: string, args: string[], message: RegExp][] = [
+      [
+        "no --out",
+        ["--model", "m", "--title", "t", "--message", "hi"],
+        /^--model, --title and --out are required$/m,
+      ],
+      [
+        "a name without a value",
+        [...base, "--message"],
+        /^bad argument: --message$/m,
+      ],
+      [
+        "both --brief and --message",
+        [...base, "--brief", brief, "--message", "hi"],
+        /^give exactly one of --brief and --message$/m,
+      ],
+      [
+        "neither --brief nor --message",
+        base,
+        /^give exactly one of --brief and --message$/m,
+      ],
+      [
+        "a missing brief file",
+        [...base, "--brief", path.join(dir, "missing.md")],
+        /^brief not found: .*missing\.md$/m,
+      ],
+      [
+        "a repeated argument",
+        [...base, "--message", "a", "--message", "b"],
+        /^--message given twice$/m,
+      ],
+      [
+        "an unknown argument",
+        [...base, "--message", "hi", "--nope", "x"],
+        /^bad argument: --nope$/m,
+      ],
+      ...["constructor", "toString", "__proto__", "hasOwnProperty"].map(
+        (name): [string, string[], RegExp] => [
+          `the inherited name ${name}`,
+          [...base, "--message", "hi", `--${name}`, "x"],
+          new RegExp(`^bad argument: --${name}$`, "m"),
+        ]
+      ),
+    ];
+    for (const [shape, args, message] of cases) {
+      const result = spawnSync(process.execPath, [script, ...args], {
+        encoding: "utf8",
+        timeout: 60_000,
+        killSignal: "SIGKILL",
+        env: { ...process.env, PATH: "" },
+      });
+      if (result.error) throw result.error;
+      assert.equal(result.status, 1, `${shape}: ${result.stderr}`);
+      assert.match(result.stderr, message, shape);
+      assert.match(result.stderr, /^usage: run-worker\.ts /m, shape);
+      assert.equal(existsSync(out), false, `${shape}: started a worker`);
+    }
+  }));
 
 // 지침은 명령 인수가 아니라 표준 입력으로 간다(#284). Windows의 .cmd(npm으로 설치한 opencode, 이 시험의 가짜)는 cmd.exe가 띄우고
 // cmd.exe는 인수를 첫 줄바꿈에서 끊어, 여러 줄 지침이 첫 줄만 닿았다. 그래서 여러 줄 지침이 세 OS 모두 그대로 닿는지와 인수에
 // 지침이 없는지를 `--brief`(한 번 읽은 파일 내용)와 `--message` 둘 다 본다.
 test("a runner sends a multi-line brief on the worker's standard input, not as an argument", async () => {
   const text = '첫 줄\n둘째 줄\n\n  들여 쓴 줄 "따옴표" & | %PATH%\n';
-  await withCleanup(async (defer) => {
+  await withOwner(async (owner) => {
     for (const kind of ["--brief", "--message"]) {
       // 가짜는 표준 입력의 끝까지 읽어 남긴 뒤 세션을 알리고 스스로 끝난다. 끝남은 시계가 아니라 그 일로 온다. 제품 진입점(실제
       // 시계)으로 띄우며, 세션 확인(1시간)·한도(10분)는 이 일이 끝나기 전에 오지 않는다.
-      const f = await fixture(defer, { session: true });
+      const f = await fixture(owner, { session: true });
       const brief = path.join(f.dir, "brief.md");
       writeFileSync(brief, text);
       const args = kind === "--brief" ? [kind, brief] : [kind, text];
-      const run = runner(defer, f, 10, args, { entry: "product" });
+      const run = runner(owner, f, 10, args, { entry: "product" });
       assert.equal(await run.ended(), 0, run.output());
       assert.match(run.output(), /^status: finished$/m);
       const calls = readFileSync(f.calls, "utf8")
@@ -422,11 +413,11 @@ test("a runner summarizes the session, written files, denials, tokens, errors an
     { type: "text", part: { text: "final report" } },
     { type: "text", part: {} },
   ].map((event) => JSON.stringify(event));
-  await withCleanup(async (defer) => {
-    const f = await fixture(defer, {
+  await withOwner(async (owner) => {
+    const f = await fixture(owner, {
       events: [...events, "not JSON", "[1, 2]"],
     });
-    const run = runner(defer, f, 10);
+    const run = runner(owner, f, 10);
     assert.equal(await run.ended(), 2, run.output());
     const summary = run
       .output()
@@ -452,11 +443,11 @@ test("a runner summarizes the session, written files, denials, tokens, errors an
 const bigBrief = "지침 한 줄입니다.\n".repeat(400_000);
 
 test("a runner whose brief cannot be sent ends with exit code 4 and the reason, not as an error event", async () => {
-  await withCleanup(async (defer) => {
-    const f = await fixture(defer, { skipInput: "1,2" });
+  await withOwner(async (owner) => {
+    const f = await fixture(owner, { skipInput: "1,2" });
     const brief = path.join(f.dir, "brief.md");
     writeFileSync(brief, bigBrief);
-    const run = runner(defer, f, 10, ["--brief", brief]);
+    const run = runner(owner, f, 10, ["--brief", brief]);
     assert.equal(await run.ended(), 4, run.output());
     assert.match(run.output(), /^status: could not send the brief: \S+$/m);
     assert.match(run.output(), /^attempts: 2$/m);
@@ -467,11 +458,11 @@ test("a runner whose brief cannot be sent ends with exit code 4 and the reason, 
 // 보내기 실패는 그 시도에 묶인다. 첫 시도가 지침을 읽지 않고 끝나 다시 띄운 둘째 시도가 지침을 끝까지 읽고 세션을 알리고 마치면,
 // 호출은 첫 시도의 실패 없이 마친다.
 test("a runner whose first attempt could not take the brief finishes when the second attempt takes it", async () => {
-  await withCleanup(async (defer) => {
-    const f = await fixture(defer, { skipInput: "1", session: true });
+  await withOwner(async (owner) => {
+    const f = await fixture(owner, { skipInput: "1", session: true });
     const brief = path.join(f.dir, "brief.md");
     writeFileSync(brief, bigBrief);
-    const run = runner(defer, f, 10, ["--brief", brief]);
+    const run = runner(owner, f, 10, ["--brief", brief]);
     assert.equal(await run.ended(), 0, run.output());
     assert.match(run.output(), /^status: finished$/m);
     assert.match(run.output(), /^attempts: 2$/m);
@@ -497,11 +488,11 @@ test("a runner whose first attempt could not take the brief finishes when the se
 // 보류된 쓰기는 반드시 실패로 끝나고, 호출은 그 이유와 종료 코드 4로 끝난다(#284 리뷰 2회차 SPEC-1). 끄기 확인이 실패하는 쪽은 실제
 // 프로세스로 만들 수 없어(SIGKILL 뒤에도 끝나지 않는 트리) worker-run.test.ts의 대역으로 본다.
 test("a runner whose brief is still being written to a live worker at --limit ends with exit code 4 and the reason", async () => {
-  await withCleanup(async (defer) => {
-    const f = await fixture(defer, { ignoreInput: true, ready: true });
+  await withOwner(async (owner) => {
+    const f = await fixture(owner, { ignoreInput: true, ready: true });
     const brief = path.join(f.dir, "brief.md");
     writeFileSync(brief, bigBrief);
-    const run = runner(defer, f, 10, ["--brief", brief]);
+    const run = runner(owner, f, 10, ["--brief", brief]);
     // worker가 띄워져 입력을 읽지 않은 채 살아 있다. 지침(8MB)은 파이프 버퍼보다 커서 읽는 쪽 없이는 다 쓸 수 없으므로 쓰기는
     // 보류된 채다. 그 뒤에 한도(10분)에 닿게 한다.
     await f.lifelines.connected("ready", 30_000);
@@ -514,9 +505,9 @@ test("a runner whose brief is still being written to a live worker at --limit en
 });
 
 test("a worker that reaches --limit is not launched again and ends with exit code 4", async () => {
-  await withCleanup(async (defer) => {
-    const f = await fixture(defer, { ready: true });
-    const run = runner(defer, f, 10);
+  await withOwner(async (owner) => {
+    const f = await fixture(owner, { ready: true });
+    const run = runner(owner, f, 10);
     // worker가 띄워져 띄움을 남긴 뒤에 한도(10분)에 닿게 한다.
     await f.lifelines.connected("ready", 30_000);
     run.advance(10 * 60_000);
@@ -528,10 +519,10 @@ test("a worker that reaches --limit is not launched again and ends with exit cod
 });
 
 test("a worker stopped at --limit leaves no command that ignores SIGTERM", async () => {
-  await withCleanup(async (defer) => {
-    const f = await fixture(defer, { stubborn: true });
+  await withOwner(async (owner) => {
+    const f = await fixture(owner, { stubborn: true });
     // 명령이 연결을 쥔(무시를 설치한) 뒤에 한도(10분)에 닿게 한다.
-    const run = runner(defer, f, 10);
+    const run = runner(owner, f, 10);
     await f.lifelines.connected("stubborn", 30_000);
     run.advance(10 * 60_000);
     assert.equal(await run.ended(), 4, run.output());
@@ -540,10 +531,10 @@ test("a worker stopped at --limit leaves no command that ignores SIGTERM", async
 });
 
 test("a worker stopped at --limit leaves no command that moved to a new session", async () => {
-  await withCleanup(async (defer) => {
-    const f = await fixture(defer, { moved: true });
+  await withOwner(async (owner) => {
+    const f = await fixture(owner, { moved: true });
     // 명령이 새 세션으로 나가 연결을 쥔 뒤에 한도(10분)에 닿게 한다.
-    const run = runner(defer, f, 10);
+    const run = runner(owner, f, 10);
     await f.lifelines.connected("moved", 30_000);
     run.advance(10 * 60_000);
     assert.equal(await run.ended(), 4, run.output());
@@ -556,10 +547,10 @@ test(
   "a runner stopped by a signal leaves no command that ignores SIGTERM",
   { skip: windows ? "Windows cannot send a signal the runner handles" : false },
   async () => {
-    await withCleanup(async (defer) => {
-      const f = await fixture(defer, { stubborn: true });
+    await withOwner(async (owner) => {
+      const f = await fixture(owner, { stubborn: true });
       // 시계를 옮기지 않는다. 멈춤은 신호로만 온다.
-      const run = runner(defer, f, 10);
+      const run = runner(owner, f, 10);
       await f.lifelines.connected("stubborn", 30_000);
       run.child.kill("SIGTERM");
       assert.equal(await run.ended(), 128 + 15, run.output());
@@ -571,9 +562,9 @@ test(
 // runner가 강제로 끝나도 감독 실행기가 제어 통로의 끝을 보고 worker의 트리(Linux·macOS는 그룹, Windows는 묶음)를 끈다(#268). 세 OS가
 // 같다. 새 세션으로 나간 명령은 아직 이 길에 닿지 않는다(제품의 재시작 복구가 표식으로 끈다).
 test("a runner that is killed leaves no worker", async () => {
-  await withCleanup(async (defer) => {
-    const f = await fixture(defer, { stubborn: true });
-    const run = runner(defer, f, 10);
+  await withOwner(async (owner) => {
+    const f = await fixture(owner, { stubborn: true });
+    const run = runner(owner, f, 10);
     await f.lifelines.connected("stubborn", 30_000);
     run.child.kill("SIGKILL");
     await run.ended();

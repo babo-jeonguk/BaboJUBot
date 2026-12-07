@@ -7,6 +7,7 @@
 // 대소문자를 가리지 않는 환경 변수를 그곳에서 확인한다.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import http from "node:http";
@@ -14,18 +15,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { psField } from "@babojubot/process";
-import { openLifelines } from "@babojubot/process/lifelines";
+import { listenAttempt, psField } from "@babojubot/process";
+import { acquireLifelines } from "@babojubot/process/lifelines";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { runTimeoutMs, stopGraceMs } from "./boot-check-limits.mjs";
 import {
-  folderCleanup,
+  folderMakeMs,
   killUnlessGone,
   lifelineHolder,
+  listenerListenMs,
   processAlive as isAlive,
-  withCleanup,
-  removeFolderWithin,
+  withOwner,
 } from "@babojubot/process/test-cleanup";
+import { outerMarginMs } from "@babojubot/process/test-support";
 import {
   attemptAll,
   attemptEach,
@@ -37,50 +39,62 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const oldDefaultPort = 38417;
 // boot-check는 자기 시한 + 멈춤 시한 안에 스스로 끝난다. 감독자는 그 위에 여유를 두고 기다린다.
 const overrunMs = runTimeoutMs + stopGraceMs + 30_000;
+// 감독한 실행 하나(`supervise`, 기본 시한)의 러너 몫: 넘침 판정, 강제 종료 여유, 그 뒤의 출력 닫힘·치우기.
 const testTimeoutMs = overrunMs + stopGraceMs + 60_000;
+// 소유자가 정리 단계마다 두는 기한(놓기 하나, 폴더 지우기 묶음 하나). node:test에서 정리는 본문 안에서 돌아 러너 시한에 들어가므로,
+// 시험의 러너 시한이 그 합을 담도록 소유자에 이름으로 준다(소유자의 기본값과 같은 값).
+const ownerStepMs = 10_000;
+// 옛 기본 port를 쥐는 시험의 러너 시한: listener 듣기 + 감독한 실행 + 정리(listener 닫기) + 여유.
+const portTestMs =
+  listenerListenMs + testTimeoutMs + ownerStepMs + outerMarginMs;
+// 남긴 프로세스로 폴더를 남기는 감독자 시험의 러너 시한: lifeline 서버 듣기 + 번호 폴더 만들기 + 감독한 실행 + 정리(남긴 프로세스 끝,
+// lifeline 서버 닫기, 폴더 지우기 묶음) + 여유.
+const keptFolderTestMs =
+  listenerListenMs +
+  folderMakeMs +
+  testTimeoutMs +
+  3 * ownerStepMs +
+  outerMarginMs;
 
 test(
   "boot check ignores inherited database, host, shutdown, and provider settings",
-  { timeout: testTimeoutMs },
-  async () => {
-    const listener = await occupyOldDefaultPort();
-    // 다른 프로그램이 쥔 옛 기본 port는 시험이 실패해도 놓아 준다.
-    await withCleanup(async (defer) => {
-      defer(async () => {
-        if (listener)
-          await new Promise((resolve, reject) =>
-            listener.server.close((error) =>
-              error ? reject(error) : resolve(undefined)
-            )
-          );
-      });
+  { timeout: portTestMs },
+  () =>
+    withOwner(
+      async (owner) => {
+        // 쥔 옛 기본 port는 시험이 실패해도 소유자가 놓아 준다.
+        const listener = await occupyOldDefaultPort(owner);
 
-      const result = await supervise(["scripts/boot-check.mjs"], pollutedEnv());
-      const output = describe(result);
-      assert.equal(result.overrun, false, `boot check overran\n${output}`);
-      assert.equal(result.code, 0, `boot check failed\n${output}`);
-      assert.match(
-        result.stdout,
-        /start after a killed server: Postgres started from a normal stop/
-      );
-      assert.match(
-        result.stdout,
-        /open after another killed server: Postgres started from a normal stop/
-      );
-      assert.match(
-        result.stdout,
-        /embedded Postgres stopped normally on close/
-      );
-      assert.deepEqual(result.leftBehind, noLeftovers, output);
-      if (listener) {
-        assert.equal(
-          listener.requests(),
-          0,
-          `boot check requested the unrelated listener on port ${oldDefaultPort}\n${output}`
+        const result = await supervise(
+          ["scripts/boot-check.mjs"],
+          pollutedEnv()
         );
-      }
-    });
-  }
+        const output = describe(result);
+        assert.equal(result.overrun, false, `boot check overran\n${output}`);
+        assert.equal(result.code, 0, `boot check failed\n${output}`);
+        assert.match(
+          result.stdout,
+          /start after a killed server: Postgres started from a normal stop/
+        );
+        assert.match(
+          result.stdout,
+          /open after another killed server: Postgres started from a normal stop/
+        );
+        assert.match(
+          result.stdout,
+          /embedded Postgres stopped normally on close/
+        );
+        assert.deepEqual(result.leftBehind, noLeftovers, output);
+        if (listener) {
+          assert.equal(
+            listener.requests(),
+            0,
+            `boot check requested the unrelated listener on port ${oldDefaultPort}\n${output}`
+          );
+        }
+      },
+      { stopTimeoutMs: ownerStepMs }
+    )
 );
 
 // 시한이 이미 지난 채로 띄우면 첫 서버가 뜬 뒤 다음 단계 경계에서 멈춘다. 그 서버와 서버가 켠 Postgres를 멈추고
@@ -189,67 +203,65 @@ test(
 test(
   "the supervisor keeps the folder and reports it when a process using it does not end",
   {
-    timeout: 60_000,
+    timeout: keptFolderTestMs,
     skip:
       process.platform === "win32" &&
       "Windows finds the folder's processes only through its postmaster.pid files",
   },
   () =>
-    withCleanup(async (defer) => {
-      // 남긴 프로세스는 자기 번호를 파일에 남긴 뒤 연결을 쥔다. 정리는 그 번호를 연결이 열려 있음을 본 직후에만 신호한다(공용
-      // lifelineHolder, 번호는 reportedPid로 읽는다).
-      const lifelines = await openLifelines();
-      defer(() => lifelines.close());
-      const pids = await mkdtemp(path.join(tmpdir(), "boot-check-pids-"));
-      // 남긴 프로세스의 끝을 확인한 뒤에만 그 번호 기록(pids)과 감독 대상 폴더(scope, 감독자가 알린 뒤에 안다)를 지운다. 끝을 확인하지
-      // 못하면 둘 다 남겨 남은 프로세스를 볼 수 있게 한다(CODING_STANDARDS.md#정리, #292 외부 리뷰 6회차 STD-7).
-      /** @type {string | undefined} */
-      let scope;
-      const folder = folderCleanup(() =>
-        attemptAll([
-          () => removeFolderWithin(pids),
-          async () => {
-            if (scope) await removeFolderWithin(scope);
-          },
-        ])
-      );
-      defer(folder.cleanUp);
-      const escaped = lifelineHolder(
-        lifelines,
-        "escaped",
-        path.join(pids, "escaped")
-      );
-      folder.own(escaped.end);
-      const script = `
+    withOwner(
+      async (owner) => {
+        // 남긴 프로세스는 자기 번호를 파일에 남긴 뒤 연결을 쥔다. 정리는 그 번호를 연결이 열려 있음을 본 직후에만 신호한다(공용
+        // lifelineHolder, 번호는 reportedPid로 읽는다).
+        const lifelines = await acquireLifelines(owner);
+        // 남긴 프로세스의 끝을 확인한 뒤에만 그 번호 기록(pids)과 감독 대상 폴더(scope, 감독자가 알린 뒤에 소유자에 맡긴다)를 지운다. 끝을
+        // 확인하지 못하면 소유자가 둘 다 남겨 남은 프로세스를 볼 수 있게 한다(CODING_STANDARDS.md#정리, #292 외부 리뷰 6회차 STD-7).
+        const pids = await owner.within(
+          owner.make("boot-check-pids-"),
+          folderMakeMs,
+          "the pid folder was not made"
+        );
+        const escaped = lifelineHolder(
+          lifelines,
+          "escaped",
+          path.join(pids, "escaped")
+        );
+        owner.own(escaped.end, "the escaped process");
+        const script = `
       const { spawn } = require("node:child_process");
       spawn(process.execPath, ["-e", ${JSON.stringify(`${escaped.code} setInterval(() => {}, 1000);`)}, require("node:os").tmpdir()], {
         detached: true,
         stdio: "ignore",
       }).unref();
     `;
-      // 감독자가 알리지 않고 끝나도(폴더를 지웠어도) 남긴 프로세스는 아래에서 끝낸다.
-      /** @type {{ result?: Supervised, error?: unknown }} */
-      const outcome = await supervise(["-e", script], process.env).then(
-        (result) => ({ result }),
-        (error) => ({ error })
-      );
-      const reported =
-        outcome.error instanceof Error ? outcome.error : undefined;
-      scope = /could not clean up (\S+)/.exec(reported?.message ?? "")?.[1];
-      assert.ok(
-        reported,
-        `the supervisor did not report the running process: ${String(outcome.error)}`
-      );
-      assert.ok(scope, reported.message);
-      assert.ok(reported.cause instanceof Error, reported.message);
-      const messages = reported.cause.message;
-      assert.match(
-        messages,
-        /wait for the folder's processes to end: still running/
-      );
-      assert.ok(messages.includes(`kept ${scope}`), messages);
-      assert.equal(existsSync(scope), true, `${scope} was removed`);
-    })
+        // 감독자가 알리지 않고 끝나도(폴더를 지웠어도) 남긴 프로세스는 아래에서 끝낸다.
+        /** @type {{ result?: Supervised, error?: unknown }} */
+        const outcome = await supervise(["-e", script], process.env).then(
+          (result) => ({ result }),
+          (error) => ({ error })
+        );
+        const reported =
+          outcome.error instanceof Error ? outcome.error : undefined;
+        const scope = /could not clean up (\S+)/.exec(
+          reported?.message ?? ""
+        )?.[1];
+        if (scope) owner.adopt(scope);
+        assert.ok(
+          reported,
+          `the supervisor did not report the running process: ${String(outcome.error)}`
+        );
+        assert.ok(scope, reported.message);
+        assert.ok(reported.cause instanceof Error, reported.message);
+        const messages = reported.cause.message;
+        assert.match(
+          messages,
+          /wait for the folder's processes to end: still running/
+        );
+        assert.ok(messages.includes(`kept ${scope}`), messages);
+        assert.equal(existsSync(scope), true, `${scope} was removed`);
+      },
+      { stopTimeoutMs: ownerStepMs }
+    )
 );
 
 // 명령줄에 폴더 이름이 없어도, 끝난 실행의 출력 통로를 아직 쥔 프로세스는 그 폴더를 쓰고 있을 수 있다. 출력이 닫힌 것을
@@ -257,34 +269,27 @@ test(
 test(
   "the supervisor keeps the folder and reports it when a process still holds the run's output",
   {
-    timeout: 60_000,
+    timeout: keptFolderTestMs,
     skip:
       process.platform === "win32" &&
       "POSIX process groups only; Windows ends the whole tree while the parent is alive",
   },
   () =>
-    withCleanup(async (defer) => {
-      // 남긴 프로세스는 자기 번호를 파일에 남긴 뒤 연결을 쥔다. 정리는 그 번호를 연결이 열려 있음을 본 직후에만 신호한다(공용
-      // lifelineHolder, 번호는 reportedPid로 읽는다).
-      const lifelines = await openLifelines();
-      defer(() => lifelines.close());
-      const pids = await mkdtemp(path.join(tmpdir(), "boot-check-pids-"));
-      // 남긴 프로세스의 끝을 확인한 뒤에만 그 번호 기록(pids)과 감독 대상 폴더(scope, 감독자가 알린 뒤에 안다)를 지운다. 끝을 확인하지
-      // 못하면 둘 다 남겨 남은 프로세스를 볼 수 있게 한다(CODING_STANDARDS.md#정리, #292 외부 리뷰 6회차 STD-7).
-      /** @type {string | undefined} */
-      let scope;
-      const folder = folderCleanup(() =>
-        attemptAll([
-          () => removeFolderWithin(pids),
-          async () => {
-            if (scope) await removeFolderWithin(scope);
-          },
-        ])
-      );
-      defer(folder.cleanUp);
-      const held = lifelineHolder(lifelines, "held", path.join(pids, "held"));
-      folder.own(held.end);
-      const script = `
+    withOwner(
+      async (owner) => {
+        // 남긴 프로세스는 자기 번호를 파일에 남긴 뒤 연결을 쥔다. 정리는 그 번호를 연결이 열려 있음을 본 직후에만 신호한다(공용
+        // lifelineHolder, 번호는 reportedPid로 읽는다).
+        const lifelines = await acquireLifelines(owner);
+        // 남긴 프로세스의 끝을 확인한 뒤에만 그 번호 기록(pids)과 감독 대상 폴더(scope, 감독자가 알린 뒤에 소유자에 맡긴다)를 지운다. 끝을
+        // 확인하지 못하면 소유자가 둘 다 남겨 남은 프로세스를 볼 수 있게 한다(CODING_STANDARDS.md#정리, #292 외부 리뷰 6회차 STD-7).
+        const pids = await owner.within(
+          owner.make("boot-check-pids-"),
+          folderMakeMs,
+          "the pid folder was not made"
+        );
+        const held = lifelineHolder(lifelines, "held", path.join(pids, "held"));
+        owner.own(held.end, "the process holding the output");
+        const script = `
       const { spawn } = require("node:child_process");
       spawn(process.execPath, ["-e", ${JSON.stringify(`${held.code} setInterval(() => {}, 1000);`)}], {
         cwd: require("node:os").tmpdir(),
@@ -292,27 +297,32 @@ test(
         stdio: ["ignore", "inherit", "ignore"],
       }).unref();
     `;
-      // 감독자가 알리지 않고 끝나도(폴더를 지웠어도) 남긴 프로세스는 아래에서 끝낸다.
-      /** @type {{ result?: Supervised, error?: unknown }} */
-      const outcome = await supervise(["-e", script], process.env).then(
-        (result) => ({ result }),
-        (error) => ({ error })
-      );
-      const reported =
-        outcome.error instanceof Error ? outcome.error : undefined;
-      scope = /could not clean up (\S+)/.exec(reported?.message ?? "")?.[1];
-      assert.ok(
-        reported,
-        `the supervisor did not report the held output: ${String(outcome.error)}`
-      );
-      assert.ok(scope, reported.message);
-      assert.ok(reported.cause instanceof Error, reported.message);
-      assert.ok(
-        reported.cause.message.includes(`kept ${scope}`),
-        reported.cause.message
-      );
-      assert.equal(existsSync(scope), true, `${scope} was removed`);
-    })
+        // 감독자가 알리지 않고 끝나도(폴더를 지웠어도) 남긴 프로세스는 아래에서 끝낸다.
+        /** @type {{ result?: Supervised, error?: unknown }} */
+        const outcome = await supervise(["-e", script], process.env).then(
+          (result) => ({ result }),
+          (error) => ({ error })
+        );
+        const reported =
+          outcome.error instanceof Error ? outcome.error : undefined;
+        const scope = /could not clean up (\S+)/.exec(
+          reported?.message ?? ""
+        )?.[1];
+        if (scope) owner.adopt(scope);
+        assert.ok(
+          reported,
+          `the supervisor did not report the held output: ${String(outcome.error)}`
+        );
+        assert.ok(scope, reported.message);
+        assert.ok(reported.cause instanceof Error, reported.message);
+        assert.ok(
+          reported.cause.message.includes(`kept ${scope}`),
+          reported.cause.message
+        );
+        assert.equal(existsSync(scope), true, `${scope} was removed`);
+      },
+      { stopTimeoutMs: ownerStepMs }
+    )
 );
 
 const noLeftovers = { folders: [], processes: [] };
@@ -337,24 +347,48 @@ function pollutedEnv() {
   return env;
 }
 
-/** 옛 기본 HTTP port(38417)에 응답하는 무관한 listener를 둔다. 이미 누가 쓰고 있으면 그대로 둔다. */
-async function occupyOldDefaultPort() {
+/**
+ * 옛 기본 HTTP port(38417)에 응답하는 무관한 listener를 소유자가 얻는다. 이미 누가 쓰고 있으면 그대로 두고(그 프로그램이 무관한
+ * listener 몫을 한다) `undefined`를 돌려준다. 공용 `acquireListener`는 듣기 오류를 획득의 거절로 넘겨 정리가 다시 알리므로, 남이 쓰는
+ * port를 정상 길로 받는 이 자리는 듣기 시도(`listenAttempt`)를 직접 얻는다. 놓기는 받은 연결을 끊고 닫힘을 확인한다.
+ */
+async function occupyOldDefaultPort(owner) {
   let requests = 0;
-  const server = http.createServer((_request, response) => {
-    requests += 1;
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end("{}");
-  });
-  try {
-    await new Promise((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(oldDefaultPort, "127.0.0.1", () => resolve(undefined));
-    });
-    return { server, requests: () => requests };
-  } catch (error) {
-    if (hasErrorCode("EADDRINUSE")(error)) return undefined;
-    throw error;
-  }
+  const server = await owner.within(
+    owner.acquire(
+      async () => {
+        const created = http.createServer((_request, response) => {
+          requests += 1;
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end("{}");
+        });
+        try {
+          await listenAttempt(created, () =>
+            created.listen(oldDefaultPort, "127.0.0.1")
+          );
+          return created;
+        } catch (error) {
+          if (hasErrorCode("EADDRINUSE")(error)) return undefined;
+          throw error;
+        }
+      },
+      async (created, deadline) => {
+        if (!created) return;
+        // 듣기를 멈추고 받은 연결을 끊는다. 닫힘(close)은 그 뒤 차례에 오므로 바로 이어 듣는다.
+        created.close();
+        created.closeAllConnections();
+        await deadline.within(
+          once(created, "close"),
+          "the old default port listener to close"
+        );
+      },
+      "the old default port listener",
+      { startMs: listenerListenMs }
+    ),
+    listenerListenMs,
+    "the old default port listener did not start listening"
+  );
+  return server && { requests: () => requests };
 }
 
 /**
@@ -405,23 +439,18 @@ async function supervise(
       });
       // 끝남은 exit로 본다. spawn 직후에 붙여 한 번만 오는 사건을 놓치지 않는다. close는 stdout/stderr를 끝까지 읽은 뒤
       // 오지만, 끝난 프로세스가 남긴 자식이 출력 통로를 물려받아 잡고 있으면 오지 않는다(그 자식은 남은 것이다).
-      // 거절하지 않는 gate다(아래 출력 닫힘과 같은 모양): 실행기는 resolve를 넘기기만 하고 사건은 밖에서 건다.
-      /** @type {(exit: { code: number | null; signal: NodeJS.Signals | null; error?: Error }) => void} */
-      let markExited = () => {};
+      // 거절하지 않는다: 띄우지 못함(error)도 끝남의 한 모양으로 받는다(넘침은 시한이 판정한다).
+      /** @type {Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>} */
       const exited = new Promise((resolve) => {
-        markExited = resolve;
+        child.once("exit", (code, signal) => resolve({ code, signal }));
+        child.once("error", (error) =>
+          resolve({ code: null, signal: null, error })
+        );
       });
-      child.once("exit", (code, signal) => markExited({ code, signal }));
-      child.once("error", (error) =>
-        markExited({ code: null, signal: null, error })
-      );
-      // 출력이 닫힌 때. 거절하지 않는 gate다: 실행기는 resolve를 넘기기만 하고 사건은 밖에서 건다.
-      /** @type {(closed: boolean) => void} */
-      let markClosed = () => {};
+      // 출력이 닫힌 때. 거절하지 않는다(닫히지 않으면 시한이 판정한다).
       const closed = new Promise((resolve) => {
-        markClosed = resolve;
+        child.once("close", () => resolve(true));
       });
-      child.once("close", () => markClosed(true));
       let exit = await within(exited, limit);
       const overrun = !exit;
       if (!exit) exit = await forceStop(child, exited, graceMs);

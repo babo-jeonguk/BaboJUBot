@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,8 +10,7 @@ import {
   loadContext,
   postToGitHub,
 } from "./gh-post.mjs";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -33,8 +31,12 @@ function git(cwd, ...args) {
 }
 
 // 실제 .gitignore와 스크립트를 담은 저장소를 만든다. origin은 acme/demo, origin에 슬래시가 든 브랜치 fix/1-x가 있다.
-function createFixture() {
-  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "babojubot-gh-post-"));
+async function createFixture(owner) {
+  const fixture = await owner.within(
+    owner.make("babojubot-gh-post-"),
+    folderMakeMs,
+    "the gh-post folder was not made"
+  );
   for (const relative of [
     ".gitignore",
     "scripts/gh-post.mjs",
@@ -77,12 +79,9 @@ function createFixture() {
   return fixture;
 }
 
+/** 이 범위의 소유자가 만든 임시 저장소에서 `run`을 돌린다. 범위가 끝나면(단언이 실패해도) 지운다. */
 async function withFixture(run) {
-  const fixture = createFixture();
-  return withCleanup(async (defer) => {
-    defer(() => removeFolder(fixture));
-    return await run(fixture);
-  });
+  return withOwner(async (owner) => await run(await createFixture(owner)));
 }
 
 test("published text rejects references readers cannot open", async () => {

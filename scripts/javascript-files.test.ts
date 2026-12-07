@@ -2,19 +2,16 @@
 // 포함)에서 새로 더해진 JS를 찾는다. JS를 TypeScript로 옮기기(이름 바꾸기)와 기존 JS 고치기·옮기기·지우기는 받는다. 예외 목록은 없다.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import {
+  folderMakeMs,
+  withOwner,
+  type ResourceOwner,
+} from "@babojubot/process/test-cleanup";
 import { field } from "../.agents/scripts/json-field.ts";
 import { addedJavaScript, isJavaScript } from "./javascript-files.ts";
 
@@ -147,9 +144,15 @@ function diffStep() {
 }
 
 /** 임시 저장소: 검사 스크립트를 두고 기준 commit을 만든다. `main`이면 origin/main을 그 commit에 둔다. */
-function changesRepository(t: TestContext, { main }: { main: boolean }) {
-  const cwd = mkdtempSync(path.join(tmpdir(), "babojubot-changes-step-"));
-  t.after(() => removeFolder(cwd));
+async function changesRepository(
+  owner: ResourceOwner,
+  { main }: { main: boolean }
+) {
+  const cwd = await owner.within(
+    owner.make("babojubot-changes-step-"),
+    folderMakeMs,
+    "the babojubot-changes-step folder was not made"
+  );
   const git = (...args: string[]) =>
     execFileSync("git", args, {
       cwd,
@@ -232,58 +235,61 @@ const bashOnly =
 test(
   "the changes step refuses new JavaScript against the base the event gives",
   { skip: bashOnly },
-  (t) => {
-    // 분류도 NUL 구분 목록을 받는다(scripts/ci-changes.mjs).
-    assert.match(
-      diffStep(),
-      /git diff -z --name-only "\$BASE" HEAD \| node scripts\/ci-changes\.mjs/
-    );
-    const repo = changesRepository(t, { main: false });
-    repo.add("typed.ts");
-    const passed = runDiffStep(repo.cwd, repo.base);
-    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
-    assert.match(passed.outputs, /^code=true$/m);
+  () =>
+    withOwner(async (owner) => {
+      // 분류도 NUL 구분 목록을 받는다(scripts/ci-changes.mjs).
+      assert.match(
+        diffStep(),
+        /git diff -z --name-only "\$BASE" HEAD \| node scripts\/ci-changes\.mjs/
+      );
+      const repo = await changesRepository(owner, { main: false });
+      repo.add("typed.ts");
+      const passed = runDiffStep(repo.cwd, repo.base);
+      assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+      assert.match(passed.outputs, /^code=true$/m);
 
-    repo.add("new.mjs");
-    const refused = runDiffStep(repo.cwd, repo.base);
-    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
-    assert.match(refused.stdout, /^::error file=new\.mjs::/m);
-  }
+      repo.add("new.mjs");
+      const refused = runDiffStep(repo.cwd, repo.base);
+      assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+      assert.match(refused.stdout, /^::error file=new\.mjs::/m);
+    })
 );
 
 test(
   "the changes step compares a run without a base (manual, first push) with main",
   { skip: bashOnly },
-  (t) => {
-    const repo = changesRepository(t, { main: true });
-    repo.add("new.mjs");
-    for (const base of [
-      undefined,
-      "",
-      "0000000000000000000000000000000000000000",
-      "1234567890123456789012345678901234567890",
-    ]) {
-      const refused = runDiffStep(repo.cwd, base);
-      assert.equal(
-        refused.status,
-        1,
-        `${base}: ${refused.stdout}${refused.stderr}`
-      );
-      assert.match(refused.stdout, /^::error file=new\.mjs::/m, `${base}`);
-      // 기준이 없으면 모든 검사를 돈다.
-      assert.match(refused.outputs, /^code=true\nfiles=true$/m, `${base}`);
-    }
-  }
+  () =>
+    withOwner(async (owner) => {
+      const repo = await changesRepository(owner, { main: true });
+      repo.add("new.mjs");
+      for (const base of [
+        undefined,
+        "",
+        "0000000000000000000000000000000000000000",
+        "1234567890123456789012345678901234567890",
+      ]) {
+        const refused = runDiffStep(repo.cwd, base);
+        assert.equal(
+          refused.status,
+          1,
+          `${base}: ${refused.stdout}${refused.stderr}`
+        );
+        assert.match(refused.stdout, /^::error file=new\.mjs::/m, `${base}`);
+        // 기준이 없으면 모든 검사를 돈다.
+        assert.match(refused.outputs, /^code=true\nfiles=true$/m, `${base}`);
+      }
+    })
 );
 
 test(
   "the changes step fails when a run without a base has no main to compare with",
   { skip: bashOnly },
-  (t) => {
-    const repo = changesRepository(t, { main: false });
-    repo.add("typed.ts");
-    const result = runDiffStep(repo.cwd, undefined);
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(result.stdout, /^::error::no base to check new JavaScript/m);
-  }
+  () =>
+    withOwner(async (owner) => {
+      const repo = await changesRepository(owner, { main: false });
+      repo.add("typed.ts");
+      const result = runDiffStep(repo.cwd, undefined);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stdout, /^::error::no base to check new JavaScript/m);
+    })
 );

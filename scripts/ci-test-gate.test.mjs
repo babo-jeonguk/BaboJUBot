@@ -4,7 +4,6 @@ import {
   existsSync,
   globSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
@@ -13,7 +12,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isAlias, isSeq, parse, parseDocument } from "yaml";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
@@ -441,51 +440,64 @@ test("rejects a partial rerun where one test recovered but another still failed"
 
 // Windows development requires Node/Git, not a shell installation. Reproduce
 // that boundary on any OS by removing every executable from the child PATH.
-test("runs the real workflow gate without any executable on PATH", (context) => {
-  const emptyPath = mkdtempSync(path.join(tmpdir(), "ci-gate-no-shell-"));
-  context.after(() => removeFolder(emptyPath));
-  assert.equal(runGate({ executablePath: emptyPath }).status, 0);
-  assert.equal(runGate({ code: "false", executablePath: emptyPath }).status, 0);
-  assertRejected({
-    executablePath: emptyPath,
-    results: { opencode: "cancelled" },
-  });
-});
+test("runs the real workflow gate without any executable on PATH", () =>
+  withOwner(async (owner) => {
+    const emptyPath = await owner.within(
+      owner.make("ci-gate-no-shell-"),
+      folderMakeMs,
+      "the ci-gate-no-shell folder was not made"
+    );
+    assert.equal(runGate({ executablePath: emptyPath }).status, 0);
+    assert.equal(
+      runGate({ code: "false", executablePath: emptyPath }).status,
+      0
+    );
+    assertRejected({
+      executablePath: emptyPath,
+      results: { opencode: "cancelled" },
+    });
+  }));
 
 // 실패 이유는 job 이름으로 job 기록을 찾는다. 판정 스크립트의 이름이 workflow의 name과 같아야 한다.
-test("names each failed job by its workflow name in the log and the job summary", (context) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "ci-gate-summary-"));
-  context.after(() => removeFolder(dir));
-  for (const suite of suites) {
-    const summary = path.join(dir, `${suite}.md`);
-    const result = runGate({ results: { [suite]: "cancelled" }, summary });
-    assert.notEqual(result.status, 0);
-    const name = workflow.jobs[`test-${suite}`].name;
-    assert.ok(
-      result.stderr.includes(`${name} did not finish as success: 'cancelled'`),
-      result.stderr
+test("names each failed job by its workflow name in the log and the job summary", () =>
+  withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("ci-gate-summary-"),
+      folderMakeMs,
+      "the ci-gate-summary folder was not made"
     );
-    // 토큰이 없어 조회하지 못한 job은 알 수 없음이다. 판정은 그대로 실패다.
-    assert.ok(
-      readFileSync(summary, "utf8").includes(
-        `| ${name} | cancelled | success | 알 수 없음 |`
-      ),
-      suite
-    );
-  }
-  for (const suite of fileSuites) {
-    const result = runGate({
-      files: "true",
-      fileResults: { [suite]: "failure" },
-    });
-    assert.ok(
-      result.stderr.includes(
-        `${workflow.jobs[suite].name} did not finish as success`
-      ),
-      result.stderr
-    );
-  }
-});
+    for (const suite of suites) {
+      const summary = path.join(dir, `${suite}.md`);
+      const result = runGate({ results: { [suite]: "cancelled" }, summary });
+      assert.notEqual(result.status, 0);
+      const name = workflow.jobs[`test-${suite}`].name;
+      assert.ok(
+        result.stderr.includes(
+          `${name} did not finish as success: 'cancelled'`
+        ),
+        result.stderr
+      );
+      // 토큰이 없어 조회하지 못한 job은 알 수 없음이다. 판정은 그대로 실패다.
+      assert.ok(
+        readFileSync(summary, "utf8").includes(
+          `| ${name} | cancelled | success | 알 수 없음 |`
+        ),
+        suite
+      );
+    }
+    for (const suite of fileSuites) {
+      const result = runGate({
+        files: "true",
+        fileResults: { [suite]: "failure" },
+      });
+      assert.ok(
+        result.stderr.includes(
+          `${workflow.jobs[suite].name} did not finish as success`
+        ),
+        result.stderr
+      );
+    }
+  }));
 
 test("lists every failed job, not only the first", () => {
   const result = runGate({ results: { unit: "failure", macos: "cancelled" } });
@@ -494,13 +506,17 @@ test("lists every failed job, not only the first", () => {
   assert.match(result.stdout, /\| runtime on macos-latest \| cancelled \|/);
 });
 
-test("writes 'no failures' to the job summary when the gate passes", (context) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "ci-gate-summary-"));
-  context.after(() => removeFolder(dir));
-  const summary = path.join(dir, "summary.md");
-  assert.equal(runGate({ summary }).status, 0);
-  assert.match(readFileSync(summary, "utf8"), /실패 없음/);
-});
+test("writes 'no failures' to the job summary when the gate passes", () =>
+  withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("ci-gate-summary-"),
+      folderMakeMs,
+      "the ci-gate-summary folder was not made"
+    );
+    const summary = path.join(dir, "summary.md");
+    assert.equal(runGate({ summary }).status, 0);
+    assert.match(readFileSync(summary, "utf8"), /실패 없음/);
+  }));
 
 test("lets the gate read job records and notes but not rerun anything", () => {
   assert.deepEqual(gate.permissions, {
@@ -783,16 +799,20 @@ test("every suite in the suite definition is judged in CI", () => {
 });
 
 // 보고서 이름을 설정 글자에서 찾으면 주석에만 남은 `testReport("web")`도 보고기로 센다(#286 항목 20). 설정이 실제로 만드는 보고기를 본다.
-test("does not take a report named only in a comment of a Vitest config", (context) => {
-  const folder = mkdtempSync(path.join(tmpdir(), "ci-gate-config-"));
-  context.after(() => removeFolder(folder));
-  const config = path.join(folder, "vitest.config.mjs");
-  writeFileSync(
-    config,
-    '// reporters: [...configDefaults.reporters, ...testReport("web")]\nexport default { test: { reporters: ["default"] } };\n'
-  );
-  assert.equal(reportOf(config), undefined);
-});
+test("does not take a report named only in a comment of a Vitest config", () =>
+  withOwner(async (owner) => {
+    const folder = await owner.within(
+      owner.make("ci-gate-config-"),
+      folderMakeMs,
+      "the ci-gate-config folder was not made"
+    );
+    const config = path.join(folder, "vitest.config.mjs");
+    writeFileSync(
+      config,
+      '// reporters: [...configDefaults.reporters, ...testReport("web")]\nexport default { test: { reporters: ["default"] } };\n'
+    );
+    assert.equal(reportOf(config), undefined);
+  }));
 
 // 시험 실행을 래퍼 스크립트로 옮기면 명령 모양으로 묶음을 찾는 판정은 그 job이 묶음을 돌리지 않는다고 본다(#286 항목 20). 판정을
 // 명령 글자에 기대지 않고, CI 전체에 보고서가 필수라고 알려 보고 폴더 없이 도는 묶음이 실행에서 실패하게 한다.
@@ -1015,168 +1035,185 @@ test("a job installs the packages before it runs a repository script that import
 
 // 한 단계가 여러 스크립트를 돌리면 모두 본다. 따라갈 수 없는 불러오기(글자가 아닌 import() 등)는 "패키지 없음"으로 접지 않고 멈춘다
 // (#291 parent 점검의 같은 모양 수색).
-test("the install guard reads every script a step runs and fails on an import it cannot follow", (t) => {
-  const base = mkdtempSync(path.join(tmpdir(), "babojubot-install-guard-"));
-  t.after(() => removeFolder(base));
-  mkdirSync(path.join(base, "scripts"));
-  for (const [file, text] of Object.entries({
-    "first.mjs": 'import "node:path";\n',
-    "second.mjs": 'import "yaml";\n',
-    "computed.mjs": 'const name = "yaml";\nawait import(name);\n',
-  }))
-    writeFileSync(path.join(base, "scripts", file), text);
-  const job = (run) => ({ jobs: { judge: { steps: [{ run }] } } });
-  assert.deepEqual(
-    installProblems(
-      job("node scripts/first.mjs\nnode scripts/second.mjs"),
-      base
-    ),
-    ["judge: scripts/second.mjs imports yaml without pnpm install before it"]
-  );
-  assert.throws(() => installProblems(job("node scripts/computed.mjs"), base), {
-    name: "Error",
-    message:
-      "scripts/computed.mjs loads a module through import() with a name that is not a string literal, which this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
-  });
-});
+test("the install guard reads every script a step runs and fails on an import it cannot follow", () =>
+  withOwner(async (owner) => {
+    const base = await owner.within(
+      owner.make("babojubot-install-guard-"),
+      folderMakeMs,
+      "the babojubot-install-guard folder was not made"
+    );
+    mkdirSync(path.join(base, "scripts"));
+    for (const [file, text] of Object.entries({
+      "first.mjs": 'import "node:path";\n',
+      "second.mjs": 'import "yaml";\n',
+      "computed.mjs": 'const name = "yaml";\nawait import(name);\n',
+    }))
+      writeFileSync(path.join(base, "scripts", file), text);
+    const job = (run) => ({ jobs: { judge: { steps: [{ run }] } } });
+    assert.deepEqual(
+      installProblems(
+        job("node scripts/first.mjs\nnode scripts/second.mjs"),
+        base
+      ),
+      ["judge: scripts/second.mjs imports yaml without pnpm install before it"]
+    );
+    assert.throws(
+      () => installProblems(job("node scripts/computed.mjs"), base),
+      {
+        name: "Error",
+        message:
+          "scripts/computed.mjs loads a module through import() with a name that is not a string literal, which this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
+      }
+    );
+  }));
 
 // 설치가 앞서지 않은 단계가 저장소 코드를 돌릴 수 있는 실행기를 부르면, 그 대상을 읽어 내거나 판정할 수 없다고 보고한다. 읽지 못한
 // 실행 모양을 "패키지 없음"으로 접지 않는다(#292 parent 점검).
-test("the install guard reads node's script past ./, and reports a runner whose target it cannot read", (t) => {
-  const base = mkdtempSync(path.join(tmpdir(), "babojubot-install-guard-"));
-  t.after(() => removeFolder(base));
-  mkdirSync(path.join(base, "scripts"));
-  writeFileSync(
-    path.join(base, "scripts", "first.mjs"),
-    'import "node:path";\n'
-  );
-  writeFileSync(path.join(base, "scripts", "second.mjs"), 'import "yaml";\n');
-  const job = (run) => ({ jobs: { judge: { steps: [{ run }] } } });
-  const imported = [
-    "judge: scripts/second.mjs imports yaml without pnpm install before it",
-  ];
-  assert.deepEqual(
-    installProblems(job("node ./scripts/second.mjs"), base),
-    imported
-  );
-  for (const run of [
-    "pnpm run check",
-    "pnpm exec vitest run",
-    "npx tsx scripts/first.mjs",
-    "tsx scripts/first.mjs",
-    'node -e "process.exit(0)"',
-  ])
-    assert.deepEqual(
-      installProblems(job(run), base),
-      [
-        `judge: cannot tell what "${run}" runs, and no pnpm install comes before it`,
-      ],
-      run
+test("the install guard reads node's script past ./, and reports a runner whose target it cannot read", () =>
+  withOwner(async (owner) => {
+    const base = await owner.within(
+      owner.make("babojubot-install-guard-"),
+      folderMakeMs,
+      "the babojubot-install-guard folder was not made"
     );
-  // 저장소 코드를 돌리지 않는 명령과, 설치 뒤의 실행기는 보지 않는다.
-  assert.deepEqual(
-    installProblems(job("echo done\nnode scripts/first.mjs"), base),
-    []
-  );
-  assert.deepEqual(
-    installProblems(
-      {
-        jobs: {
-          judge: {
-            steps: [
-              { run: "pnpm install --frozen-lockfile" },
-              { run: "pnpm run check" },
-            ],
+    mkdirSync(path.join(base, "scripts"));
+    writeFileSync(
+      path.join(base, "scripts", "first.mjs"),
+      'import "node:path";\n'
+    );
+    writeFileSync(path.join(base, "scripts", "second.mjs"), 'import "yaml";\n');
+    const job = (run) => ({ jobs: { judge: { steps: [{ run }] } } });
+    const imported = [
+      "judge: scripts/second.mjs imports yaml without pnpm install before it",
+    ];
+    assert.deepEqual(
+      installProblems(job("node ./scripts/second.mjs"), base),
+      imported
+    );
+    for (const run of [
+      "pnpm run check",
+      "pnpm exec vitest run",
+      "npx tsx scripts/first.mjs",
+      "tsx scripts/first.mjs",
+      'node -e "process.exit(0)"',
+    ])
+      assert.deepEqual(
+        installProblems(job(run), base),
+        [
+          `judge: cannot tell what "${run}" runs, and no pnpm install comes before it`,
+        ],
+        run
+      );
+    // 저장소 코드를 돌리지 않는 명령과, 설치 뒤의 실행기는 보지 않는다.
+    assert.deepEqual(
+      installProblems(job("echo done\nnode scripts/first.mjs"), base),
+      []
+    );
+    assert.deepEqual(
+      installProblems(
+        {
+          jobs: {
+            judge: {
+              steps: [
+                { run: "pnpm install --frozen-lockfile" },
+                { run: "pnpm run check" },
+              ],
+            },
           },
         },
-      },
-      base
-    ),
-    []
-  );
-});
+        base
+      ),
+      []
+    );
+  }));
 
 // node는 아는 모양(`node <저장소 스크립트> [인수…]`)만 따라간다. node 옵션, NODE_OPTIONS, 앞 단계의 $GITHUB_ENV 쓰기는 node가 무엇을
 // 불러오는지 바꿀 수 있어 읽지 못한다고 보고한다(#292 정리: node 옵션 해석을 흉내 내지 않는다).
-test("the install guard reads only node <script>, and fails on node options, NODE_OPTIONS or an earlier $GITHUB_ENV write", (t) => {
-  const base = mkdtempSync(path.join(tmpdir(), "babojubot-install-guard-"));
-  t.after(() => removeFolder(base));
-  mkdirSync(path.join(base, "scripts"));
-  writeFileSync(
-    path.join(base, "scripts", "first.mjs"),
-    'import "node:path";\n'
-  );
-  const job = (run) => ({ jobs: { judge: { steps: [{ run }] } } });
-  for (const run of [
-    "node --import ./scripts/first.mjs scripts/first.mjs",
-    "node -r ./scripts/first.mjs scripts/first.mjs",
-    "node --test-reporter=tap scripts/first.mjs",
-    "node --env-file=.env scripts/first.mjs",
-    "node --eval=1",
-  ])
-    assert.deepEqual(
-      installProblems(job(run), base),
-      [
-        `judge: cannot tell what "${run}" runs, and no pnpm install comes before it`,
-      ],
-      run
+test("the install guard reads only node <script>, and fails on node options, NODE_OPTIONS or an earlier $GITHUB_ENV write", () =>
+  withOwner(async (owner) => {
+    const base = await owner.within(
+      owner.make("babojubot-install-guard-"),
+      folderMakeMs,
+      "the babojubot-install-guard folder was not made"
     );
-  // 스크립트 뒤의 낱말은 그 스크립트의 인수다.
-  assert.deepEqual(
-    installProblems(job("node scripts/first.mjs --full"), base),
-    []
-  );
-  const run = "node scripts/first.mjs";
-  const environment = (reason) => [
-    `judge: cannot tell what node loads (${reason}), and no pnpm install comes before it`,
-  ];
-  for (const flow of [
-    {
-      env: { NODE_OPTIONS: "--no-warnings" },
-      jobs: { judge: { steps: [{ run }] } },
-    },
-    { jobs: { judge: { env: { NODE_OPTIONS: "" }, steps: [{ run }] } } },
-    {
-      jobs: {
-        judge: { steps: [{ run, env: { NODE_OPTIONS: "--no-warnings" } }] },
-      },
-    },
-    {
-      jobs: { judge: { steps: [{ run: `NODE_OPTIONS=--import=tsx ${run}` }] } },
-    },
-  ])
-    assert.deepEqual(
-      installProblems(flow, base),
-      environment("NODE_OPTIONS is set"),
-      JSON.stringify(flow)
+    mkdirSync(path.join(base, "scripts"));
+    writeFileSync(
+      path.join(base, "scripts", "first.mjs"),
+      'import "node:path";\n'
     );
-  assert.deepEqual(
-    installProblems(
-      {
-        jobs: {
-          judge: {
-            steps: [
-              {
-                run: 'echo "NODE_OPTIONS=--require=./preload.cjs" >> "$GITHUB_ENV"',
-              },
-              { run },
-            ],
-          },
-        },
-      },
-      base
-    ),
-    environment("a step before it writes $GITHUB_ENV")
-  );
-  // 실행기를 부르지 않는 단계에는 닿지 않는다.
-  assert.deepEqual(
-    installProblems(
+    const job = (run) => ({ jobs: { judge: { steps: [{ run }] } } });
+    for (const run of [
+      "node --import ./scripts/first.mjs scripts/first.mjs",
+      "node -r ./scripts/first.mjs scripts/first.mjs",
+      "node --test-reporter=tap scripts/first.mjs",
+      "node --env-file=.env scripts/first.mjs",
+      "node --eval=1",
+    ])
+      assert.deepEqual(
+        installProblems(job(run), base),
+        [
+          `judge: cannot tell what "${run}" runs, and no pnpm install comes before it`,
+        ],
+        run
+      );
+    // 스크립트 뒤의 낱말은 그 스크립트의 인수다.
+    assert.deepEqual(
+      installProblems(job("node scripts/first.mjs --full"), base),
+      []
+    );
+    const run = "node scripts/first.mjs";
+    const environment = (reason) => [
+      `judge: cannot tell what node loads (${reason}), and no pnpm install comes before it`,
+    ];
+    for (const flow of [
       {
         env: { NODE_OPTIONS: "--no-warnings" },
-        jobs: { judge: { steps: [{ run: "echo done" }] } },
+        jobs: { judge: { steps: [{ run }] } },
       },
-      base
-    ),
-    []
-  );
-});
+      { jobs: { judge: { env: { NODE_OPTIONS: "" }, steps: [{ run }] } } },
+      {
+        jobs: {
+          judge: { steps: [{ run, env: { NODE_OPTIONS: "--no-warnings" } }] },
+        },
+      },
+      {
+        jobs: {
+          judge: { steps: [{ run: `NODE_OPTIONS=--import=tsx ${run}` }] },
+        },
+      },
+    ])
+      assert.deepEqual(
+        installProblems(flow, base),
+        environment("NODE_OPTIONS is set"),
+        JSON.stringify(flow)
+      );
+    assert.deepEqual(
+      installProblems(
+        {
+          jobs: {
+            judge: {
+              steps: [
+                {
+                  run: 'echo "NODE_OPTIONS=--require=./preload.cjs" >> "$GITHUB_ENV"',
+                },
+                { run },
+              ],
+            },
+          },
+        },
+        base
+      ),
+      environment("a step before it writes $GITHUB_ENV")
+    );
+    // 실행기를 부르지 않는 단계에는 닿지 않는다.
+    assert.deepEqual(
+      installProblems(
+        {
+          env: { NODE_OPTIONS: "--no-warnings" },
+          jobs: { judge: { steps: [{ run: "echo done" }] } },
+        },
+        base
+      ),
+      []
+    );
+  }));

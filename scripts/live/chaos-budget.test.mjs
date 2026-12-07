@@ -5,17 +5,14 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 import {
   createLedger,
   gateConnection,
@@ -50,21 +47,24 @@ const request = {
 
 /** 관문 하나와 그 파일들. `prepare(files)`로 예산·제어 파일을 망가뜨린다. 안쪽 실행은 부른 횟수만 센다. */
 async function withGate(prepare, check, readiness) {
-  await withCleanup(async (defer) => {
-    const dir = mkdtempSync(path.join(tmpdir(), "babojubot-chaos-gate-"));
-    defer(() => removeFolder(dir));
+  await withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-chaos-gate-"),
+      folderMakeMs,
+      "the chaos-gate folder was not made"
+    );
     const files = {
       ledgerFile: path.join(dir, "ledger.jsonl"),
       budgetFile: path.join(dir, "budget.json"),
       tokenDir: dir,
       controlFile: path.join(dir, "control.json"),
     };
-    writeBudget(files.budgetFile, budget);
-    // 권한을 뺀 파일도 정리 때 지울 수 있게 되돌린다(폴더 권한은 그대로라 지우기는 된다).
-    defer(() => {
+    // 권한을 뺀 파일도 정리 때 지울 수 있게 되돌린다(폴더 권한은 그대로라 지우기는 된다). 소유자는 이 단계를 돈 뒤에 폴더를 지운다.
+    owner.own(async () => {
       for (const file of [files.budgetFile, files.controlFile])
         if (existsSync(file)) chmodSync(file, 0o600);
-    });
+    }, "restoring the budget files' permissions");
+    writeBudget(files.budgetFile, budget);
     prepare(files);
     const executed = [];
     const connection = gateConnection(
@@ -218,9 +218,12 @@ function removeBudget(files) {
 }
 
 test("a secret file whose write fails is not left behind and the write error is kept", async () => {
-  await withCleanup(async (defer) => {
-    const dir = mkdtempSync(path.join(tmpdir(), "babojubot-chaos-secret-"));
-    defer(() => removeFolder(dir));
+  await withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-chaos-secret-"),
+      folderMakeMs,
+      "the chaos-secret folder was not made"
+    );
     const file = path.join(dir, "token");
     // 문자열·버퍼가 아닌 내용은 파일을 만든 뒤 쓰기에서 실패한다.
     await assert.rejects(
@@ -232,9 +235,12 @@ test("a secret file whose write fails is not left behind and the write error is 
 });
 
 test("a replacement whose write fails keeps the old file and leaves no partial one", async () => {
-  await withCleanup(async (defer) => {
-    const dir = mkdtempSync(path.join(tmpdir(), "babojubot-chaos-secret-"));
-    defer(() => removeFolder(dir));
+  await withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-chaos-secret-"),
+      folderMakeMs,
+      "the chaos-secret folder was not made"
+    );
     const file = path.join(dir, "control.json");
     writeSecretFile(file, '{"before":true}');
     await assert.rejects(

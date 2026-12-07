@@ -2,11 +2,10 @@
 // test scope (scripts/test-files.mjs); this test keeps the denied files in line with it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 import { fileURLToPath } from "node:url";
 import { isTestFile, testFiles } from "../../scripts/test-files.mjs";
 import { editRules, isProtected } from "./worker-permissions.ts";
@@ -266,121 +265,130 @@ test("every repository module a check setting imports is denied and protected, a
 // 검사 설정이 가져오는데 풀지 못한 저장소 안 모듈은 "보호할 것 없음"이 아니라 "확인 못함"이다. 말없이 닫힘에서 빼면 그 모듈이 worker에게
 // 열린 채 시험이 통과한다(parent 자체 점검, #291 외부 리뷰 1회차 뒤). 저장소 안을 가리키는 지정자(상대 경로, 작업 공간 패키지)를 풀지
 // 못하면 그 지정자·가져온 파일과 함께 실패한다. 저장소 밖 패키지는 닫힘 밖이다.
-test("fails on a repository import of a check setting it cannot resolve or follow, naming the specifier and the importing file", (context) => {
-  const sample = (files: Record<string, string>) => {
-    const root = mkdtempSync(path.join(tmpdir(), "protected-files-"));
-    context.after(() => removeFolder(root));
-    for (const [file, text] of Object.entries(files)) {
-      mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
-      writeFileSync(path.join(root, file), text);
-    }
-    return () => settingModules(root, Object.keys(files));
-  };
-  assert.throws(
-    sample({
-      "vitest.config.ts":
-        'import { a } from "./shared.js";\nimport "vitest/config";\nvoid a;\n',
-      "shared.ts": "export const a = 1;\n",
-    }),
-    {
-      name: "Error",
-      message:
-        'vitest.config.ts imports "./shared.js", which does not resolve to a repository file; the files a check setting imports must resolve to protect them (.agents/scripts/protected-files.ts)',
-    }
-  );
-  assert.throws(
-    sample({
-      "packages/kit/package.json": JSON.stringify({
-        name: "@babojubot/kit",
-        exports: { "./hidden": null },
-      }),
-      "eslint.config.js": 'import "@babojubot/kit/hidden";\n',
-    }),
-    {
-      name: "Error",
-      message:
-        'eslint.config.js imports "@babojubot/kit/hidden", which Node refuses (ERR_PACKAGE_PATH_NOT_EXPORTED); the files a check setting imports must resolve to protect them (.agents/scripts/protected-files.ts)',
-    }
-  );
-  // 이름을 글자로 적지 않은 import()와 require로 불러오는 길(node:module·CommonJS)은 따라가지 못하므로 건너뛰지 않고 멈춘다.
-  for (const [setting, text, reason] of [
-    [
-      "vitest.config.ts",
-      'const name = "./shared.ts";\nawait import(name);\n',
-      "vitest.config.ts loads a module through import() with a name that is not a string literal, which this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
-    ],
-    [
-      "eslint.config.js",
-      'import { createRequire } from "node:module";\ncreateRequire(import.meta.url)("./shared.ts");\n',
-      'eslint.config.js takes "createRequire" from "node:module", which can load a module by rules this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)',
-    ],
-    [
-      "eslint.config.js",
-      'process.getBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
-      'eslint.config.js loads "module" through getBuiltinModule, which can load a module by rules this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)',
-    ],
-    [
-      "eslint.config.cjs",
-      'require("./shared.ts");\n',
-      "eslint.config.cjs calls require, which this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
-    ],
-  ] as const)
+test("fails on a repository import of a check setting it cannot resolve or follow, naming the specifier and the importing file", () =>
+  withOwner(async (owner) => {
+    const sample = async (files: Record<string, string>) => {
+      const root = await owner.within(
+        owner.make("protected-files-"),
+        folderMakeMs,
+        "the protected files folder was not made"
+      );
+      for (const [file, text] of Object.entries(files)) {
+        mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+        writeFileSync(path.join(root, file), text);
+      }
+      return () => settingModules(root, Object.keys(files));
+    };
     assert.throws(
-      sample({ [setting]: text, "shared.ts": "export const a = 1;\n" }),
-      { name: "Error", message: reason },
-      setting
-    );
-  // getBuiltinModule은 부르는 모양(속성 이름)이 아니라 출처로 알아본다: node:process의 이름 있는 가져오기·별칭, 구조 분해,
-  // globalThis.process. 출처를 따라갈 수 없게 값으로 넘기면 따라가지 못한다고 멈춘다(#291 외부 리뷰 2회차 SPEC-3).
-  const viaModule = {
-    name: "Error",
-    message:
-      'eslint.config.js loads "module" through getBuiltinModule, which can load a module by rules this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)',
-  };
-  for (const text of [
-    'import { getBuiltinModule } from "node:process";\ngetBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
-    'import { getBuiltinModule as load } from "node:process";\nload("module").createRequire(import.meta.url)("./shared.ts");\n',
-    'const { getBuiltinModule } = process;\ngetBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
-    'globalThis.process.getBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
-  ])
-    assert.throws(
-      sample({
-        "eslint.config.js": text,
+      await sample({
+        "vitest.config.ts":
+          'import { a } from "./shared.js";\nimport "vitest/config";\nvoid a;\n',
         "shared.ts": "export const a = 1;\n",
       }),
-      viaModule,
-      text
+      {
+        name: "Error",
+        message:
+          'vitest.config.ts imports "./shared.js", which does not resolve to a repository file; the files a check setting imports must resolve to protect them (.agents/scripts/protected-files.ts)',
+      }
     );
-  assert.throws(
-    sample({
-      "eslint.config.js":
-        'const loaders = [process.getBuiltinModule];\nloaders[0]("module").createRequire(import.meta.url)("./shared.ts");\n',
-      "shared.ts": "export const a = 1;\n",
-    }),
-    {
+    assert.throws(
+      await sample({
+        "packages/kit/package.json": JSON.stringify({
+          name: "@babojubot/kit",
+          exports: { "./hidden": null },
+        }),
+        "eslint.config.js": 'import "@babojubot/kit/hidden";\n',
+      }),
+      {
+        name: "Error",
+        message:
+          'eslint.config.js imports "@babojubot/kit/hidden", which Node refuses (ERR_PACKAGE_PATH_NOT_EXPORTED); the files a check setting imports must resolve to protect them (.agents/scripts/protected-files.ts)',
+      }
+    );
+    // 이름을 글자로 적지 않은 import()와 require로 불러오는 길(node:module·CommonJS)은 따라가지 못하므로 건너뛰지 않고 멈춘다.
+    for (const [setting, text, reason] of [
+      [
+        "vitest.config.ts",
+        'const name = "./shared.ts";\nawait import(name);\n',
+        "vitest.config.ts loads a module through import() with a name that is not a string literal, which this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
+      ],
+      [
+        "eslint.config.js",
+        'import { createRequire } from "node:module";\ncreateRequire(import.meta.url)("./shared.ts");\n',
+        'eslint.config.js takes "createRequire" from "node:module", which can load a module by rules this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)',
+      ],
+      [
+        "eslint.config.js",
+        'process.getBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
+        'eslint.config.js loads "module" through getBuiltinModule, which can load a module by rules this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)',
+      ],
+      [
+        "eslint.config.cjs",
+        'require("./shared.ts");\n',
+        "eslint.config.cjs calls require, which this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
+      ],
+    ] as const)
+      assert.throws(
+        await sample({ [setting]: text, "shared.ts": "export const a = 1;\n" }),
+        { name: "Error", message: reason },
+        setting
+      );
+    // getBuiltinModule은 부르는 모양(속성 이름)이 아니라 출처로 알아본다: node:process의 이름 있는 가져오기·별칭, 구조 분해,
+    // globalThis.process. 출처를 따라갈 수 없게 값으로 넘기면 따라가지 못한다고 멈춘다(#291 외부 리뷰 2회차 SPEC-3).
+    const viaModule = {
       name: "Error",
       message:
-        "eslint.config.js hands on a module loader (process.getBuiltinModule) as a value, which this check cannot follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
-    }
-  );
-  // 코드가 아닌 파일(JSON 등)도 설정이 읽으면 보호한다. 그 안은 따라가지 않는다.
-  assert.deepEqual(
-    [
-      ...sample({
-        "vitest.config.ts":
-          'import data from "./suites.json" with { type: "json" };\nvoid data;\n',
-        "suites.json": "{}\n",
-      })().keys(),
-    ],
-    ["suites.json"]
-  );
-  // 저장소 밖 패키지와 기본 모듈은 닫힘 밖이다.
-  assert.deepEqual(
-    [
-      ...sample({
-        "vitest.config.ts": 'import "vitest/config";\nimport "node:path";\n',
-      })().keys(),
-    ],
-    []
-  );
-});
+        'eslint.config.js loads "module" through getBuiltinModule, which can load a module by rules this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)',
+    };
+    for (const text of [
+      'import { getBuiltinModule } from "node:process";\ngetBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
+      'import { getBuiltinModule as load } from "node:process";\nload("module").createRequire(import.meta.url)("./shared.ts");\n',
+      'const { getBuiltinModule } = process;\ngetBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
+      'globalThis.process.getBuiltinModule("module").createRequire(import.meta.url)("./shared.ts");\n',
+    ])
+      assert.throws(
+        await sample({
+          "eslint.config.js": text,
+          "shared.ts": "export const a = 1;\n",
+        }),
+        viaModule,
+        text
+      );
+    assert.throws(
+      await sample({
+        "eslint.config.js":
+          'const loaders = [process.getBuiltinModule];\nloaders[0]("module").createRequire(import.meta.url)("./shared.ts");\n',
+        "shared.ts": "export const a = 1;\n",
+      }),
+      {
+        name: "Error",
+        message:
+          "eslint.config.js hands on a module loader (process.getBuiltinModule) as a value, which this check cannot follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
+      }
+    );
+    // 코드가 아닌 파일(JSON 등)도 설정이 읽으면 보호한다. 그 안은 따라가지 않는다.
+    assert.deepEqual(
+      [
+        ...(
+          await sample({
+            "vitest.config.ts":
+              'import data from "./suites.json" with { type: "json" };\nvoid data;\n',
+            "suites.json": "{}\n",
+          })
+        )().keys(),
+      ],
+      ["suites.json"]
+    );
+    // 저장소 밖 패키지와 기본 모듈은 닫힘 밖이다.
+    assert.deepEqual(
+      [
+        ...(
+          await sample({
+            "vitest.config.ts":
+              'import "vitest/config";\nimport "node:path";\n',
+          })
+        )().keys(),
+      ],
+      []
+    );
+  }));

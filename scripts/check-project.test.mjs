@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -40,11 +38,12 @@ function runCheckerFailure(fixture) {
 }
 
 /** check-project.mjs를 돌릴 임시 저장소. 필수 파일과 스크립트를 넣고 저장소의 node_modules를 잇는다. */
-function createFixture(defer) {
-  const fixture = fs.mkdtempSync(
-    path.join(os.tmpdir(), "babojubot-check-project-")
+async function createFixture(owner) {
+  const fixture = await owner.within(
+    owner.make("babojubot-check-project-"),
+    folderMakeMs,
+    "the check-project folder was not made"
   );
-  defer(() => removeFolder(fixture));
   for (const relative of [
     "scripts/check-project.mjs",
     "scripts/ignored-dot-folders.mjs",
@@ -72,8 +71,8 @@ function createFixture(defer) {
 }
 
 test("check-project checks Git's file list without scanning ignored worktrees", async () => {
-  await withCleanup(async (defer) => {
-    const fixture = createFixture(defer);
+  await withOwner(async (owner) => {
+    const fixture = await createFixture(owner);
 
     // Git이 무시하는 worktree의 깨진 문서·점 폴더 언급은 검사 대상이 아니다.
     fs.mkdirSync(path.join(fixture, ".worktrees/other"), { recursive: true });
@@ -114,8 +113,8 @@ test("check-project checks Git's file list without scanning ignored worktrees", 
 });
 
 test("check-project reads links by CommonMark: reference definitions count, code does not", async () => {
-  await withCleanup(async (defer) => {
-    const fixture = createFixture(defer);
+  await withOwner(async (owner) => {
+    const fixture = await createFixture(owner);
     execFileSync("git", ["init"], { cwd: fixture, stdio: "ignore" });
 
     // 코드 블록·코드 스팬 안 글은 링크가 아니다(CommonMark §4.5·§6.1).
@@ -142,8 +141,8 @@ test("check-project reads links by CommonMark: reference definitions count, code
 // 문법이 태그로 읽지 못한 `<a/href=…>`를 건너뛰면 브라우저가 여는 링크를 검사하지 않는다. 판정할 수 없음으로 실패한다
 // (#286 병합분 감사 항목 1).
 test("check-project fails on an HTML link it cannot read", async () => {
-  await withCleanup(async (defer) => {
-    const fixture = createFixture(defer);
+  await withOwner(async (owner) => {
+    const fixture = await createFixture(owner);
     execFileSync("git", ["init"], { cwd: fixture, stdio: "ignore" });
     fs.writeFileSync(
       path.join(fixture, "docs/html.md"),

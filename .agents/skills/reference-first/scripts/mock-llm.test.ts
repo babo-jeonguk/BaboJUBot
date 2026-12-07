@@ -2,17 +2,14 @@
 // 실제 모델은 부르지 않는다.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { removeFolder } from "@babojubot/process/remove-folder";
 import {
-  awaitedLater,
-  withCleanup,
-  type CleanupStep,
+  folderMakeMs,
+  type ResourceOwner,
+  withOwner,
 } from "@babojubot/process/test-cleanup";
 import { within } from "@babojubot/process/test-support";
 
@@ -60,17 +57,15 @@ test("prints its header comment as help and does not listen", () => {
 });
 
 /** 서버를 띄우고 알린 주소를 받는다. 포트 0은 운영체제가 고른 빈 포트이고, 서버는 실제로 들은 포트를 알린다. */
-async function serve(defer: (step: CleanupStep) => void, args: string[]) {
-  const child = spawn(process.execPath, [script, "--port", "0", ...args], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const exited = awaitedLater(once(child, "exit"));
-  defer(async () => {
-    // 번호가 아니라 자식 객체로 끈다. Node는 끝을 본 자식에는 신호를 보내지 않아, 끝난 자식의 번호가 다른 프로세스에 다시
-    // 쓰였어도 그쪽으로 가지 않는다(#287 리뷰 STD-4). 띄우지 못한 자식에는 보낼 곳이 없다.
-    child.kill("SIGKILL");
-    await within(exited, 10_000, "a killed mock-llm did not exit");
-  });
+async function serve(owner: ResourceOwner, args: string[]) {
+  // 서버는 이 시험의 소유자가 맡는다: 정리가 아직 돌면 자식 객체로 끄고(끝난 자식의 번호에는 보내지 않는다, #287 리뷰 STD-4) 종료와
+  // 출력 닫힘을 확인한다. 읽지 않는 오류 출력도 흘려보내 닫힘이 막히지 않게 한다.
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, [script, "--port", "0", ...args], {
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+  );
+  child.stderr.resume();
   let output = "";
   const announced = new Promise<string>((resolve, reject) => {
     child.stdout.setEncoding("utf8");
@@ -105,15 +100,18 @@ async function post(url: string, body: string) {
 }
 
 test("listens on the port the system picks for port 0 and answers by its rules", async () => {
-  await withCleanup(async (defer) => {
-    const dir = mkdtempSync(path.join(tmpdir(), "babojubot-mock-llm-"));
-    defer(() => removeFolder(dir));
+  await withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-mock-llm-"),
+      folderMakeMs,
+      "the mock-llm folder was not made"
+    );
     const rules = path.join(dir, "rules.json");
     writeFileSync(
       rules,
       JSON.stringify([{ match: "^fail", status: 503, error: "down" }])
     );
-    const url = await serve(defer, ["--rules", rules]);
+    const url = await serve(owner, ["--rules", rules]);
     assert.doesNotMatch(url, /:0\/v1$/);
     const plain = await post(
       url,
@@ -148,10 +146,13 @@ test("listens on the port the system picks for port 0 and answers by its rules",
 
 // 잘못된 규칙(필드의 타입이 다름)을 없는 필드로 보면, 규칙이 조용히 모든 메시지에 걸리거나(match) 빠진다(status·delay).
 test("answers 500 naming a rule whose fields are not the documented types", async () => {
-  await withCleanup(async (defer) => {
-    const dir = mkdtempSync(path.join(tmpdir(), "babojubot-mock-llm-"));
-    defer(() => removeFolder(dir));
-    const url = await serve(defer, ["--rules", path.join(dir, "rules.json")]);
+  await withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-mock-llm-"),
+      folderMakeMs,
+      "the mock-llm folder was not made"
+    );
+    const url = await serve(owner, ["--rules", path.join(dir, "rules.json")]);
     for (const rule of [
       { match: 1, reply: "a" },
       { match: "^a", status: "500" },
@@ -187,8 +188,8 @@ test("answers 500 naming a rule whose fields are not the documented types", asyn
 
 // OpenAI API처럼 요청의 모양이 틀리면 400이다. 빈 글로 보고 기본 답을 주면 참고 앱의 요청 결함이 가려진다.
 test("answers 400 to a request without a message list or with a stream flag that is not true or false", async () => {
-  await withCleanup(async (defer) => {
-    const url = await serve(defer, []);
+  await withOwner(async (owner) => {
+    const url = await serve(owner, []);
     for (const body of [
       "",
       "{}",

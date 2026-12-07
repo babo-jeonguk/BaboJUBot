@@ -1,18 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 import { findCodeMapProblems } from "./check-code-map.mjs";
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
@@ -39,9 +31,12 @@ function writeFiles(root, files) {
 
 /** 가짜 저장소(파일 이름 → 내용)에서 지도를 검사한다. */
 async function problemsOf(files) {
-  return withCleanup((defer) => {
-    const root = mkdtempSync(path.join(tmpdir(), "babojubot-code-map-"));
-    defer(() => removeFolder(root));
+  return withOwner(async (owner) => {
+    const root = await owner.within(
+      owner.make("babojubot-code-map-"),
+      folderMakeMs,
+      "the code-map folder was not made"
+    );
     writeFiles(root, files);
     return findCodeMapProblems({ root, files: Object.keys(files) });
   });
@@ -736,9 +731,12 @@ test("reads only the code map index and its section files", async () => {
 });
 
 test("skips listed paths that are not regular files, such as a link to a folder", async () => {
-  const problems = await withCleanup((defer) => {
-    const root = mkdtempSync(path.join(tmpdir(), "babojubot-code-map-"));
-    defer(() => removeFolder(root));
+  const problems = await withOwner(async (owner) => {
+    const root = await owner.within(
+      owner.make("babojubot-code-map-"),
+      folderMakeMs,
+      "the code-map folder was not made"
+    );
     const files = {
       ...core,
       [area]: table(["실행 시작", "`planRunGone`", ""]),
@@ -956,9 +954,12 @@ test("resolves a reference link by its first definition, as CommonMark renders i
 });
 
 test("the command checks Git's file list and fails with the problems", async () => {
-  await withCleanup((defer) => {
-    const fixture = mkdtempSync(path.join(tmpdir(), "babojubot-code-map-cli-"));
-    defer(() => removeFolder(fixture));
+  await withOwner(async (owner) => {
+    const fixture = await owner.within(
+      owner.make("babojubot-code-map-cli-"),
+      folderMakeMs,
+      "the code-map-cli folder was not made"
+    );
     for (const script of [
       "scripts/check-code-map.mjs",
       "scripts/markdown.mjs",

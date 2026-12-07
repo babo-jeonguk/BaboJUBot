@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { caseIds, summarize } from "./file-boundary-report.mjs";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
 
 const script = fileURLToPath(
   new URL("./file-boundary-report.mjs", import.meta.url)
@@ -78,9 +76,12 @@ test("fails a case that was skipped without recording why", () => {
 });
 
 test("the command exits non-zero when one case is unverified", async () => {
-  const folder = mkdtempSync(path.join(tmpdir(), "bj-report-"));
-  await withCleanup(async (defer) => {
-    defer(() => removeFolder(folder));
+  await withOwner(async (owner) => {
+    const folder = await owner.within(
+      owner.make("bj-report-"),
+      folderMakeMs,
+      "the report folder was not made"
+    );
     writeFileSync(path.join(folder, "NTFS.meta.json"), JSON.stringify(meta));
     writeFileSync(
       path.join(folder, "NTFS.json"),
