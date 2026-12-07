@@ -8,6 +8,7 @@ import {
   folderMakeMs,
   lifelineHolder,
   listenerListenMs,
+  neverAborted,
 } from "@babojubot/process/test-cleanup";
 import {
   manualClock,
@@ -235,10 +236,12 @@ it("keeps the end of the error output for the caller", async () => {
 });
 
 describe("runProbe", () => {
+  const probeTimeoutMs = 5_000;
+  const shortProbeTimeoutMs = 100;
   const probe = (
     script: string,
-    timeout = 5_000,
-    signal = new AbortController().signal
+    timeout = probeTimeoutMs,
+    signal = neverAborted
   ) =>
     runProbe([process.execPath, "-e", script], [], {
       env: { PATH: process.env.PATH },
@@ -247,16 +250,45 @@ describe("runProbe", () => {
       timeout,
       maxBuffer: 1024 * 1024,
     });
+  /** 정리에 맡긴 확인 명령: 끝나기를 소유자가 확인하고, 시험은 그 시한(실행 상한 + 확인 명령의 끝)으로 기다린다. */
+  const probeCall = (script: string, timeout = probeTimeoutMs) =>
+    providers.ownCall(
+      neverAborted,
+      (signal) => probe(script, timeout, signal),
+      timeout + probeEndMs
+    );
 
-  it("returns what the program printed", async () => {
-    expect((await probe(`console.log("hello")`)).stdout).toBe("hello\n");
-  });
+  it(
+    "returns what the program printed",
+    async () => {
+      expect(
+        (
+          await folders.within(
+            probeCall(`console.log("hello")`),
+            probeTimeoutMs + probeEndMs,
+            "the probe did not end"
+          )
+        ).stdout
+      ).toBe("hello\n");
+    },
+    runnerMs([probeTimeoutMs + probeEndMs])
+  );
 
-  it("reports the exit code and the output of a failed program", async () => {
-    await expect(
-      probe(`process.stderr.write("not signed in\\n"); process.exitCode = 1`)
-    ).rejects.toMatchObject({ code: 1, stderr: "not signed in\n" });
-  });
+  it(
+    "reports the exit code and the output of a failed program",
+    async () => {
+      expect(
+        await folders.rejection(
+          probeCall(
+            `process.stderr.write("not signed in\\n"); process.exitCode = 1`
+          ),
+          probeTimeoutMs + probeEndMs,
+          "the probe was not refused"
+        )
+      ).toMatchObject({ code: 1, stderr: "not signed in\n" });
+    },
+    runnerMs([probeTimeoutMs + probeEndMs])
+  );
 
   it("leaves why a run's program could not be started", async () => {
     const logged = ownedSpy(folders, () =>
@@ -281,54 +313,94 @@ describe("runProbe", () => {
     expect(logged).toHaveBeenCalledWith(expect.stringContaining("(ENOENT)"));
   });
 
-  it("reports a missing program", async () => {
-    await expect(
-      runProbe(["/missing/program"], [], {
-        env: { PATH: process.env.PATH },
-        cwd: process.cwd(),
-        signal: new AbortController().signal,
-        timeout: 5_000,
-        maxBuffer: 1024,
-      })
-    ).rejects.toMatchObject({ code: "ENOENT" });
-  });
+  it(
+    "reports a missing program",
+    async () => {
+      expect(
+        await folders.rejection(
+          providers.ownCall(
+            neverAborted,
+            (signal) =>
+              runProbe(["/missing/program"], [], {
+                env: { PATH: process.env.PATH },
+                cwd: process.cwd(),
+                signal,
+                timeout: probeTimeoutMs,
+                maxBuffer: 1024,
+              }),
+            probeTimeoutMs + probeEndMs
+          ),
+          probeTimeoutMs + probeEndMs,
+          "the probe was not refused"
+        )
+      ).toMatchObject({ code: "ENOENT" });
+    },
+    runnerMs([probeTimeoutMs + probeEndMs])
+  );
 
   // 끈 이유(시한·취소)와 끝낸 신호는 원인이다. 일반 문구("killed")로 접지 않는다(#264 외부 리뷰 4회차 STD-3).
-  it("stops a program that outlives its limit and names the limit as the cause", async () => {
-    await expect(probe(`setInterval(() => {}, 1000)`, 100)).rejects.toSatisfy(
-      // 끄기 순서는 SIGTERM → 유예 → SIGKILL이다(packages/process/supervisor/src/unix.rs `end_tree`). 이 프로그램은 SIGTERM을
-      // 다루지 않아 그 기본 동작으로 SIGTERM이 닿는 순간 끝난다. 그래서 POSIX에서는 SIGTERM으로 정해져 있다. Windows는 신호 없이
-      // 끝난다. 예전 기대는 신호를 버린 문구를 고정했다(#286 리뷰 1회차 STD-2).
-      (error) =>
-        probeEnding(error) ===
-        (process.platform === "win32"
-          ? "stopped: limit"
-          : "stopped: limit, signal SIGTERM")
-    );
-  });
+  it(
+    "stops a program that outlives its limit and names the limit as the cause",
+    async () => {
+      expect(
+        await folders.rejection(
+          probeCall(`setInterval(() => {}, 1000)`, shortProbeTimeoutMs),
+          shortProbeTimeoutMs + probeEndMs,
+          "the probe was not refused"
+        )
+      ).toSatisfy(
+        // 끄기 순서는 SIGTERM → 유예 → SIGKILL이다(packages/process/supervisor/src/unix.rs `end_tree`). 이 프로그램은 SIGTERM을
+        // 다루지 않아 그 기본 동작으로 SIGTERM이 닿는 순간 끝난다. 그래서 POSIX에서는 SIGTERM으로 정해져 있다. Windows는 신호 없이
+        // 끝난다. 예전 기대는 신호를 버린 문구를 고정했다(#286 리뷰 1회차 STD-2).
+        (error) =>
+          probeEnding(error) ===
+          (process.platform === "win32"
+            ? "stopped: limit"
+            : "stopped: limit, signal SIGTERM")
+      );
+    },
+    runnerMs([shortProbeTimeoutMs + probeEndMs])
+  );
 
-  it("names both why a program was stopped and the signal that ended it", async () => {
-    const script = `setInterval(() => {}, 1000)`;
-    const faked: TreeFake = { result: stoppedBySignal(), ran: [] };
-    await expect(
-      treeCalls.run(faked, () => probe(script, 100), folders)
-    ).rejects.toSatisfy(
-      (error) => probeEnding(error) === "stopped: limit, signal SIGKILL"
-    );
-    // 갈음은 그 시험의 확인 명령 하나에서 났다.
-    expect(faked.ran).toEqual([[process.execPath, "-e", script]]);
-  });
+  it(
+    "names both why a program was stopped and the signal that ended it",
+    async () => {
+      const script = `setInterval(() => {}, 1000)`;
+      const faked: TreeFake = { result: stoppedBySignal(), ran: [] };
+      expect(
+        await folders.rejection(
+          treeCalls.run(
+            faked,
+            () => probeCall(script, shortProbeTimeoutMs),
+            folders
+          ),
+          shortProbeTimeoutMs + probeEndMs,
+          "the probe was not refused"
+        )
+      ).toSatisfy(
+        (error) => probeEnding(error) === "stopped: limit, signal SIGKILL"
+      );
+      // 갈음은 그 시험의 확인 명령 하나에서 났다.
+      expect(faked.ran).toEqual([[process.execPath, "-e", script]]);
+    },
+    runnerMs([shortProbeTimeoutMs + probeEndMs])
+  );
 
   // Windows에는 신호로 끝나는 프로세스가 없다.
   it.skipIf(process.platform === "win32")(
     "names the signal that ended a program",
     async () => {
-      await expect(
-        probe(
-          `process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`
+      expect(
+        await folders.rejection(
+          probeCall(
+            `process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`
+          ),
+          probeTimeoutMs + probeEndMs,
+          "the probe was not refused"
         )
-      ).rejects.toSatisfy((error) => probeEnding(error) === "SIGTERM");
-    }
+      ).toSatisfy((error) => probeEnding(error) === "SIGTERM");
+    },
+    runnerMs([probeTimeoutMs + probeEndMs])
   );
 
   // 취소해 종료 신호를 보내도 끝나지 않는 프로그램은 유예 뒤 강제로 끝낸다. 호출자의 기다림이 그 프로그램에 매이지 않는다.

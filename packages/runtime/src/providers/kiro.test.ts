@@ -14,7 +14,7 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
-import { request, waitMs, kiroCallLimits } from "./test-support.ts";
+import { request, runnerMs, kiroCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // `kiro-cli acp` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
@@ -26,7 +26,11 @@ const providers = providerOwnership(folders);
  * 가짜 프로그램 하나의 시작부터 끝까지라 보고하는 기다림 하나의 상한(`waitMs`)으로 기다린다.
  */
 const modelRefusal = (listing: Acquiring<unknown>) =>
-  folders.rejection(listing, waitMs, "the model list was not refused");
+  folders.rejection(
+    listing,
+    kiroCallLimits.listModels,
+    "the model list was not refused"
+  );
 const createKiroProvider = providers.owning(
   unownedKiroProvider,
   kiroCallLimits
@@ -176,176 +180,267 @@ describe("Kiro ACP", () => {
     });
   });
 
-  it("fails the run without sending session/prompt when the chosen model is refused", async () => {
-    const root = await folders.within(
-      folders.make("kiro-model-refused-"),
-      folderMakeMs,
-      "the Kiro folder was not made"
-    );
-    const { script, logFile } = await writeRecordingAcpPeer(root, {
-      expectedArgs: ["acp"],
-      body: [
-        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'saved' } });",
-        "  else if (msg.method === 'session/set_config_option') out({ id: msg.id, error: { message: 'model unavailable' } });",
-      ].join("\n"),
-    });
-    const result = await createKiroProvider({
-      dataDir: root,
-      command: [process.execPath, script],
-    }).adapter.execute(
-      {
-        ...request(),
-        model: "claude-haiku-5.5",
-        workspace: acpWorkspace(root),
-      },
-      { signal: new AbortController().signal, emit: async () => {} }
-    );
-    expect(result).toEqual({
-      stopReason: "failed",
-      error: "고른 모델을 쓸 수 없어 실행하지 않았습니다.",
-      summary: null,
-      usage: null,
-      nextSession: null,
-    });
-    const received = await readRecordedFrames(logFile);
-    expect(received.map((frame) => frame.method)).toEqual([
-      "initialize",
-      "session/new",
-      "session/set_config_option",
-    ]);
-  });
+  it(
+    "fails the run without sending session/prompt when the chosen model is refused",
+    async () => {
+      const root = await folders.within(
+        folders.make("kiro-model-refused-"),
+        folderMakeMs,
+        "the Kiro folder was not made"
+      );
+      const { script, logFile } = await writeRecordingAcpPeer(root, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'saved' } });",
+          "  else if (msg.method === 'session/set_config_option') out({ id: msg.id, error: { message: 'model unavailable' } });",
+        ].join("\n"),
+      });
+      const result = await folders.within(
+        createKiroProvider({
+          dataDir: root,
+          command: [process.execPath, script],
+        }).adapter.execute(
+          {
+            ...request(),
+            model: "claude-haiku-5.5",
+            workspace: acpWorkspace(root),
+          },
+          { signal: new AbortController().signal, emit: async () => {} }
+        ),
+        kiroCallLimits.execute,
+        "the run did not end"
+      );
+      expect(result).toEqual({
+        stopReason: "failed",
+        error: "고른 모델을 쓸 수 없어 실행하지 않았습니다.",
+        summary: null,
+        usage: null,
+        nextSession: null,
+      });
+      const received = await readRecordedFrames(logFile);
+      expect(received.map((frame) => frame.method)).toEqual([
+        "initialize",
+        "session/new",
+        "session/set_config_option",
+      ]);
+    },
+    runnerMs([folderMakeMs, kiroCallLimits.execute])
+  );
 });
 
 describe("Kiro readiness and models", () => {
-  it("reports ready from structured whoami JSON and parses multi-line model JSON", async () => {
-    const root = await folders.within(
-      folders.make("kiro-ready-"),
-      folderMakeMs,
-      "the Kiro folder was not made"
-    );
-    const program = await createProbeFixture(root);
-    const signal = new AbortController().signal;
-    const provider = createKiroProvider({
-      dataDir: root,
-      command: [process.execPath, program, "ready"],
-    });
-    await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-      status: "ready",
-      reason: null,
-    });
-    await expect(provider.listModels?.(signal)).resolves.toEqual([
-      { id: "auto", label: "auto" },
-      { id: "model-a", label: "Model A" },
-    ]);
-  });
-
-  it("falls back to plain whoami and plain list-models when an older CLI rejects --format", async () => {
-    const root = await folders.within(
-      folders.make("kiro-legacy-"),
-      folderMakeMs,
-      "the Kiro folder was not made"
-    );
-    const program = await createProbeFixture(root);
-    const signal = new AbortController().signal;
-    const provider = createKiroProvider({
-      dataDir: root,
-      id: "kiro-legacy",
-      command: [process.execPath, program, "legacy-cli"],
-    });
-    await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-      status: "ready",
-      reason: null,
-    });
-    await expect(provider.listModels?.(signal)).resolves.toEqual([
-      { id: "auto", label: "auto" },
-      { id: "model-legacy-1", label: "model-legacy-1" },
-    ]);
-    const warned = createKiroProvider({
-      dataDir: root,
-      id: "kiro-legacy-warn",
-      command: [process.execPath, program, "legacy-stderr-warn"],
-    });
-    await expect(warned.adapter.checkReadiness(signal)).resolves.toEqual({
-      status: "ready",
-      reason: null,
-    });
-  });
-
-  it("reports product_login_missing when whoami JSON reports account: null or exit-0 stderr reports logged out", async () => {
-    const root = await folders.within(
-      folders.make("kiro-signed-out-"),
-      folderMakeMs,
-      "the Kiro folder was not made"
-    );
-    const program = await createProbeFixture(root);
-    const signal = new AbortController().signal;
-    for (const [id, mode] of [
-      ["kiro-out", "signed-out-json"],
-      ["kiro-out-json-stderr", "signed-out-json-stderr"],
-      ["kiro-out-stderr", "signed-out-stderr"],
-    ] as const) {
+  it(
+    "reports ready from structured whoami JSON and parses multi-line model JSON",
+    async () => {
+      const root = await folders.within(
+        folders.make("kiro-ready-"),
+        folderMakeMs,
+        "the Kiro folder was not made"
+      );
+      const program = await createProbeFixture(root);
+      const signal = new AbortController().signal;
       const provider = createKiroProvider({
         dataDir: root,
-        id,
-        command: [process.execPath, program, mode],
+        command: [process.execPath, program, "ready"],
       });
-      await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-        status: "not_ready",
-        reason: "product_login_missing",
+      expect(
+        await folders.within(
+          provider.adapter.checkReadiness(signal),
+          kiroCallLimits.checkReadiness,
+          "the readiness check did not end"
+        )
+      ).toEqual({
+        status: "ready",
+        reason: null,
       });
-    }
-  });
-
-  it("fails closed with check_failed on unrecognized JSON, empty plain stdout, or non-zero failure", async () => {
-    const root = await folders.within(
-      folders.make("kiro-fail-closed-"),
+      expect(
+        await folders.within(
+          provider.listModels!(signal),
+          kiroCallLimits.listModels,
+          "the model list did not end"
+        )
+      ).toEqual([
+        { id: "auto", label: "auto" },
+        { id: "model-a", label: "Model A" },
+      ]);
+    },
+    runnerMs([
       folderMakeMs,
-      "the Kiro folder was not made"
-    );
-    const program = await createProbeFixture(root);
-    const signal = new AbortController().signal;
-    for (const [id, mode] of [
-      ["kiro-unknown", "unknown-json"],
-      ["kiro-empty-plain", "legacy-empty"],
-      ["kiro-broken", "broken"],
-    ] as const) {
+      kiroCallLimits.checkReadiness,
+      kiroCallLimits.listModels,
+    ])
+  );
+
+  it(
+    "falls back to plain whoami and plain list-models when an older CLI rejects --format",
+    async () => {
+      const root = await folders.within(
+        folders.make("kiro-legacy-"),
+        folderMakeMs,
+        "the Kiro folder was not made"
+      );
+      const program = await createProbeFixture(root);
+      const signal = new AbortController().signal;
       const provider = createKiroProvider({
         dataDir: root,
-        id,
-        command: [process.execPath, program, mode],
+        id: "kiro-legacy",
+        command: [process.execPath, program, "legacy-cli"],
       });
-      await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-        status: "not_ready",
-        reason: "check_failed",
+      expect(
+        await folders.within(
+          provider.adapter.checkReadiness(signal),
+          kiroCallLimits.checkReadiness,
+          "the readiness check did not end"
+        )
+      ).toEqual({
+        status: "ready",
+        reason: null,
       });
-    }
-  });
-
-  it("rejects empty model lists and reports program_missing for absent binaries", async () => {
-    const root = await folders.within(
-      folders.make("kiro-missing-"),
+      expect(
+        await folders.within(
+          provider.listModels!(signal),
+          kiroCallLimits.listModels,
+          "the model list did not end"
+        )
+      ).toEqual([
+        { id: "auto", label: "auto" },
+        { id: "model-legacy-1", label: "model-legacy-1" },
+      ]);
+      const warned = createKiroProvider({
+        dataDir: root,
+        id: "kiro-legacy-warn",
+        command: [process.execPath, program, "legacy-stderr-warn"],
+      });
+      expect(
+        await folders.within(
+          warned.adapter.checkReadiness(signal),
+          kiroCallLimits.checkReadiness,
+          "the readiness check did not end"
+        )
+      ).toEqual({
+        status: "ready",
+        reason: null,
+      });
+    },
+    runnerMs([
       folderMakeMs,
-      "the Kiro folder was not made"
-    );
-    const program = await createProbeFixture(root);
-    const signal = new AbortController().signal;
-    const emptyModels = createKiroProvider({
-      dataDir: root,
-      id: "kiro-empty",
-      command: [process.execPath, program, "empty-models"],
-    });
-    expect(await modelRefusal(emptyModels.listModels!(signal))).toMatchObject({
-      message: expect.stringContaining("Kiro returned no models"),
-    });
-    const missing = createKiroProvider({
-      dataDir: root,
-      id: "kiro-missing",
-      command: [path.join(root, "missing-kiro")],
-    });
-    await expect(missing.adapter.checkReadiness(signal)).resolves.toEqual({
-      status: "not_ready",
-      reason: "program_missing",
-    });
-  });
+      kiroCallLimits.checkReadiness,
+      kiroCallLimits.listModels,
+      kiroCallLimits.checkReadiness,
+    ])
+  );
+
+  it(
+    "reports product_login_missing when whoami JSON reports account: null or exit-0 stderr reports logged out",
+    async () => {
+      const root = await folders.within(
+        folders.make("kiro-signed-out-"),
+        folderMakeMs,
+        "the Kiro folder was not made"
+      );
+      const program = await createProbeFixture(root);
+      const signal = new AbortController().signal;
+      for (const [id, mode] of [
+        ["kiro-out", "signed-out-json"],
+        ["kiro-out-json-stderr", "signed-out-json-stderr"],
+        ["kiro-out-stderr", "signed-out-stderr"],
+      ] as const) {
+        const provider = createKiroProvider({
+          dataDir: root,
+          id,
+          command: [process.execPath, program, mode],
+        });
+        expect(
+          await folders.within(
+            provider.adapter.checkReadiness(signal),
+            kiroCallLimits.checkReadiness,
+            "the readiness check did not end"
+          )
+        ).toEqual({
+          status: "not_ready",
+          reason: "product_login_missing",
+        });
+      }
+    },
+    runnerMs([folderMakeMs, 3 * kiroCallLimits.checkReadiness])
+  );
+
+  it(
+    "fails closed with check_failed on unrecognized JSON, empty plain stdout, or non-zero failure",
+    async () => {
+      const root = await folders.within(
+        folders.make("kiro-fail-closed-"),
+        folderMakeMs,
+        "the Kiro folder was not made"
+      );
+      const program = await createProbeFixture(root);
+      const signal = new AbortController().signal;
+      for (const [id, mode] of [
+        ["kiro-unknown", "unknown-json"],
+        ["kiro-empty-plain", "legacy-empty"],
+        ["kiro-broken", "broken"],
+      ] as const) {
+        const provider = createKiroProvider({
+          dataDir: root,
+          id,
+          command: [process.execPath, program, mode],
+        });
+        expect(
+          await folders.within(
+            provider.adapter.checkReadiness(signal),
+            kiroCallLimits.checkReadiness,
+            "the readiness check did not end"
+          )
+        ).toEqual({
+          status: "not_ready",
+          reason: "check_failed",
+        });
+      }
+    },
+    runnerMs([folderMakeMs, 3 * kiroCallLimits.checkReadiness])
+  );
+
+  it(
+    "rejects empty model lists and reports program_missing for absent binaries",
+    async () => {
+      const root = await folders.within(
+        folders.make("kiro-missing-"),
+        folderMakeMs,
+        "the Kiro folder was not made"
+      );
+      const program = await createProbeFixture(root);
+      const signal = new AbortController().signal;
+      const emptyModels = createKiroProvider({
+        dataDir: root,
+        id: "kiro-empty",
+        command: [process.execPath, program, "empty-models"],
+      });
+      expect(await modelRefusal(emptyModels.listModels!(signal))).toMatchObject(
+        {
+          message: expect.stringContaining("Kiro returned no models"),
+        }
+      );
+      const missing = createKiroProvider({
+        dataDir: root,
+        id: "kiro-missing",
+        command: [path.join(root, "missing-kiro")],
+      });
+      expect(
+        await folders.within(
+          missing.adapter.checkReadiness(signal),
+          kiroCallLimits.checkReadiness,
+          "the readiness check did not end"
+        )
+      ).toEqual({
+        status: "not_ready",
+        reason: "program_missing",
+      });
+    },
+    runnerMs([
+      folderMakeMs,
+      kiroCallLimits.listModels,
+      kiroCallLimits.checkReadiness,
+    ])
+  );
 });

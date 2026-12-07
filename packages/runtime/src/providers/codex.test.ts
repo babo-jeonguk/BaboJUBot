@@ -24,9 +24,10 @@ import {
   folderMakeMs,
   killUnlessGone,
   listenerListenMs,
+  type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import { outerMarginMs, reportedPid } from "@babojubot/process/test-support";
-import { providerOwnership } from "./test-folders.ts";
+import { providerOwnership, type CallLimits } from "./test-folders.ts";
 const folders = testFolders();
 /** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
@@ -88,11 +89,23 @@ it("accepts steering only after the expected turn acknowledgment", async () => {
   const result = await provider.adapter.execute(input, {
     signal: new AbortController().signal,
     emit: async () => {
-      expect(await provider.adapter.steer!(message)).toBe("accepted");
+      expect(
+        await folders.within(
+          provider.adapter.steer!(message),
+          codexCallLimits.steer,
+          "the steer did not end"
+        )
+      ).toBe("accepted");
     },
   });
   expect(result.stopReason).toBe("completed");
-  expect(await provider.adapter.steer!(message)).toBe("rejected");
+  expect(
+    await folders.within(
+      provider.adapter.steer!(message),
+      codexCallLimits.steer,
+      "the steer did not end"
+    )
+  ).toBe("rejected");
 });
 it("resumes the requested thread and reports only this attempt usage", async () => {
   const dataDir = await folders.within(
@@ -476,10 +489,15 @@ describe("one app-server connection per call (#145)", () => {
    * A provider whose program is the scripted peer. `sent()` lists the frames the program received, in order. With a `clock`, the
    * request limits run on it instead of real time.
    */
+  /**
+   * `callLimits`는 그 연결을 맡기는 끝 상한이다. 시험이 제품 기본값과 다른 시한(`timeouts`)을 주면 그 시한에서 센 객체를 넘기고, 본문도
+   * 같은 객체의 칸으로 기다린다.
+   */
   async function scripted(
     steps: Record<string, Step[]>,
     timeouts?: CodexOptions["timeouts"],
-    clock?: Clock
+    clock?: Clock,
+    callLimits: CallLimits = codexCallLimits
   ) {
     const root = await folders.within(
       folders.make("codex-lifetime-"),
@@ -497,16 +515,19 @@ describe("one app-server connection per call (#145)", () => {
         lifeline: { module: lifelines.module, port: lifelines.port, prefix },
       })
     );
-    const provider = createCodexProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/codex-peer.synthetic.mjs"),
-        script,
-      ],
-      ...(timeouts ? { timeouts } : {}),
-      ...(clock ? { clock } : {}),
-    });
+    const provider = providers.ownProvider(
+      unownedCodexProvider({
+        dataDir: root,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/codex-peer.synthetic.mjs"),
+          script,
+        ],
+        ...(timeouts ? { timeouts } : {}),
+        ...(clock ? { clock } : {}),
+      }),
+      callLimits
+    );
     // 프로그램이 뜨기 전에는 기록이 없다. 그 밖의 읽기 실패는 그대로 드러낸다.
     const lines = async () =>
       (
@@ -818,7 +839,7 @@ describe("one app-server connection per call (#145)", () => {
         { steer: 200 }
       );
       const input = request();
-      let steered: Promise<unknown> | undefined;
+      let steered: Acquiring<unknown> | undefined;
       const result = await t.provider.adapter.execute(input, {
         signal: new AbortController().signal,
         emit: async () => {
@@ -827,14 +848,17 @@ describe("one app-server connection per call (#145)", () => {
             messageId: crypto.randomUUID(),
             conversationId: crypto.randomUUID(),
             body: "추가",
-          }).then(
-            (outcome) => ({ outcome }),
-            (error: unknown) => ({ error })
-          );
+          });
         },
       });
       // Not answered is neither accepted nor refused: the delivery is unknown.
-      expect(await steered).toEqual({ error: expect.any(Error) });
+      expect({
+        error: await folders.rejection(
+          steered!,
+          codexCallLimits.steer,
+          "the steer was not refused"
+        ),
+      }).toEqual({ error: expect.any(Error) });
       expect(result.stopReason).toBe("completed");
       expect(
         (await t.methods()).filter((m) => m === "turn/steer")
@@ -871,6 +895,10 @@ describe("one app-server connection per call (#145)", () => {
         frames: turnThatCompletes("thread-new").frames,
       });
       const limits = { steer: 200, steerRecord: 300 };
+      const steerLimits = {
+        ...codexCallLimits,
+        steer: limits.steer + limits.steerRecord + outerMarginMs,
+      } satisfies CallLimits;
       /**
        * A run that steers once, with the limits on the test clock. By default the steer is never answered: its limit runs
        * out once the program has it, and the record read decides. The record limit runs out only when a test moves the clock
@@ -895,11 +923,11 @@ describe("one app-server connection per call (#145)", () => {
             ...(read ? { "thread/read": [read] } : {}),
           },
           limits,
-          clock
+          clock,
+          steerLimits
         );
         const input = request();
-        let steered:
-          Promise<{ outcome?: unknown; error?: unknown }> | undefined;
+        let steered: Acquiring<unknown> | undefined;
         const run = awaitedLater(
           t.provider.adapter.execute(input, {
             signal: cancel.signal,
@@ -909,10 +937,7 @@ describe("one app-server connection per call (#145)", () => {
                 messageId,
                 conversationId: crypto.randomUUID(),
                 body: "추가",
-              }).then(
-                (outcome) => ({ outcome }),
-                (error: unknown) => ({ error })
-              );
+              });
             },
           })
         );
@@ -931,7 +956,13 @@ describe("one app-server connection per call (#145)", () => {
         const t = await steerOnce({
           read: thenCompletes(slowRead(recordWith(null, messageId))),
         });
-        expect(await t.steered()).toEqual({ outcome: "accepted" });
+        expect(
+          await folders.within(
+            t.steered(),
+            steerLimits.steer,
+            "the steer did not end"
+          )
+        ).toBe("accepted");
         expect((await t.run).stopReason).toBe("completed");
         const methods = await t.methods();
         expect(methods.filter((m) => m === "turn/steer")).toHaveLength(1);
@@ -949,7 +980,13 @@ describe("one app-server connection per call (#145)", () => {
         const t = await steerOnce({
           read: thenCompletes(recordWith(messageId, messageId)),
         });
-        expect(await t.steered()).toEqual({ outcome: "accepted" });
+        expect(
+          await folders.within(
+            t.steered(),
+            steerLimits.steer,
+            "the steer did not end"
+          )
+        ).toBe("accepted");
         expect((await t.run).stopReason).toBe("completed");
       });
 
@@ -964,9 +1001,13 @@ describe("one app-server connection per call (#145)", () => {
         async (_case, read) => {
           // Late too, so the delivery stays unknown for what the record says, not because its limit ran out.
           const t = await steerOnce({ read: thenCompletes(slowRead(read)) });
-          expect(await t.steered()).toMatchObject({
-            error: expect.any(Error),
-          });
+          expect(
+            await folders.rejection(
+              t.steered(),
+              steerLimits.steer,
+              "the steer was not refused"
+            )
+          ).toEqual(expect.any(Error));
           expect((await t.run).stopReason).toBe("completed");
         }
       );
@@ -979,9 +1020,13 @@ describe("one app-server connection per call (#145)", () => {
               slowRead({ error: { code: -32600, message: "no" } })
             ),
           });
-          expect(await t.steered()).toMatchObject({
-            error: expect.any(Error),
-          });
+          expect(
+            await folders.rejection(
+              t.steered(),
+              steerLimits.steer,
+              "the steer was not refused"
+            )
+          ).toEqual(expect.any(Error));
           expect((await t.run).stopReason).toBe("completed");
           expect(warned).toHaveBeenCalledWith(
             expect.stringContaining("Codex thread record could not be read")
@@ -1000,7 +1045,13 @@ describe("one app-server connection per call (#145)", () => {
         // The steer limit has run out; the record limit runs out now. Nothing else moves the clock, so settling here is
         // settling within the two limits.
         t.clock.advance(limits.steerRecord);
-        expect(await t.steered()).toMatchObject({ error: expect.any(Error) });
+        expect(
+          await folders.rejection(
+            t.steered(),
+            steerLimits.steer,
+            "the steer was not refused"
+          )
+        ).toEqual(expect.any(Error));
         await t.release("turn-ends");
         expect((await t.run).stopReason).toBe("completed");
       });
@@ -1009,7 +1060,13 @@ describe("one app-server connection per call (#145)", () => {
         const t = await steerOnce({
           steer: thenCompletes({ error: { code: -32600, message: "no" } }),
         });
-        expect(await t.steered()).toEqual({ outcome: "rejected" });
+        expect(
+          await folders.within(
+            t.steered(),
+            steerLimits.steer,
+            "the steer did not end"
+          )
+        ).toBe("rejected");
         expect((await t.run).stopReason).toBe("completed");
         expect(await t.methods()).not.toContain("thread/read");
       });
@@ -1035,7 +1092,13 @@ describe("one app-server connection per call (#145)", () => {
           await t.arrived("thread/read");
           if (ending === "cancel") cancel.abort();
           // The record limit never runs out on the test clock, so settling at all is stopping at once.
-          expect(await t.steered()).toMatchObject({ error: expect.any(Error) });
+          expect(
+            await folders.rejection(
+              t.steered(),
+              steerLimits.steer,
+              "the steer was not refused"
+            )
+          ).toEqual(expect.any(Error));
           if (ending === "cancel") await t.release("after-cancel");
           const result = await t.run;
           expect(result.stopReason).toBe(

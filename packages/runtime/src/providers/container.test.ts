@@ -49,7 +49,6 @@ import { createAntigravityProvider as unownedAntigravityProvider } from "./antig
 import {
   createDockerEnvironment,
   type ContainerSettings,
-  dockerCommandLimitMs,
   removeContainer,
   runDocker,
 } from "./container.ts";
@@ -85,9 +84,12 @@ import {
   codexCallLimits,
   openCodeCallLimits,
   containerCallLimits,
+  containerRemoveFailingMs,
   containerRunEndMs,
   daemonCheckMs,
+  dockerCommandEndMs,
   isolationProbeMs,
+  orphansRemoveMs,
 } from "./test-support.ts";
 import {
   failingConnectsDuring,
@@ -3385,6 +3387,8 @@ describe.skipIf(process.platform === "win32")(
 
 // docker가 실패하면 그 종료 코드와 오류 출력을 남긴다. 목록을 읽지 못한 것을 "남은 컨테이너 없음"으로 바꾸지 않는다.
 describe("docker failures during container cleanup", () => {
+  // 시험이 docker 명령에 주는 짧은 상한
+  const silentLimitMs = 200;
   // 실패하는 docker 설정. 중계 hub는 그 시험의 소유자가 얻어 시험이 끝나면 닫는다.
   const failingSettings = () => ({
     docker: [
@@ -3397,30 +3401,68 @@ describe("docker failures during container cleanup", () => {
     relay: attachedRelayHub(folders),
   });
 
-  it("fails leftover cleanup with the cause when the containers cannot be listed", async () => {
-    const failing = failingSettings();
-    await expect(
-      createDockerEnvironment(failing).removeOrphans()
-    ).rejects.toThrow(
-      /could not be listed \(exit 1: Cannot connect to the Docker daemon\)/
-    );
-  });
+  it(
+    "fails leftover cleanup with the cause when the containers cannot be listed",
+    async () => {
+      const failing = failingSettings();
+      const cleanupLimitMs = orphansRemoveMs(0);
+      expect(
+        await folders.rejection(
+          folders.acquire(
+            () => createDockerEnvironment(failing).removeOrphans(),
+            "ends by itself",
+            "the leftover cleanup",
+            { startMs: cleanupLimitMs }
+          ),
+          cleanupLimitMs,
+          "the leftover cleanup was not refused"
+        )
+      ).toHaveProperty(
+        "message",
+        expect.stringMatching(
+          /could not be listed \(exit 1: Cannot connect to the Docker daemon\)/
+        )
+      );
+    },
+    runnerMs([orphansRemoveMs(0)])
+  );
 
   // 시한·출력 상한에 닿아 끈 것은 원인이다. "끝남 코드 없음"으로 접지 않는다(#264 외부 리뷰 4회차 STD-3).
-  it("keeps why a docker command was stopped when it stays silent past its limit", async () => {
-    const failing = failingSettings();
-    const silent = {
-      ...failing,
-      docker: [process.execPath, "-e", "setInterval(() => {}, 1000);"] as const,
-    };
-    const result = await runDocker(silent, ["ps"], 200);
-    expect(result).toMatchObject({ code: null, stopped: "limit", stderr: "" });
-    // 끈 트리를 끝낸 신호도 남는다. 이 프로그램은 SIGTERM을 다루지 않아 끄기 순서의 첫 SIGTERM으로 끝난다
-    // (packages/process/supervisor/src/unix.rs `end_tree`). Windows는 신호 없이 끝난다(#286 리뷰 1회차 STD-2).
-    expect(result.signal).toBe(
-      process.platform === "win32" ? undefined : "SIGTERM"
-    );
-  });
+  it(
+    "keeps why a docker command was stopped when it stays silent past its limit",
+    async () => {
+      const failing = failingSettings();
+      const silent = {
+        ...failing,
+        docker: [
+          process.execPath,
+          "-e",
+          "setInterval(() => {}, 1000);",
+        ] as const,
+      };
+      const result = await folders.within(
+        folders.acquire(
+          () => runDocker(silent, ["ps"], silentLimitMs),
+          "ends by itself",
+          "the docker command",
+          { startMs: dockerCommandEndMs(silentLimitMs) }
+        ),
+        dockerCommandEndMs(silentLimitMs),
+        "the docker command did not end"
+      );
+      expect(result).toMatchObject({
+        code: null,
+        stopped: "limit",
+        stderr: "",
+      });
+      // 끈 트리를 끝낸 신호도 남는다. 이 프로그램은 SIGTERM을 다루지 않아 끄기 순서의 첫 SIGTERM으로 끝난다
+      // (packages/process/supervisor/src/unix.rs `end_tree`). Windows는 신호 없이 끝난다(#286 리뷰 1회차 STD-2).
+      expect(result.signal).toBe(
+        process.platform === "win32" ? undefined : "SIGTERM"
+      );
+    },
+    runnerMs([dockerCommandEndMs(silentLimitMs)])
+  );
 
   // 바깥에서 받은 종료 신호로 끝난 docker 명령도 그 신호가 원인이다. "끝남 코드 없음"으로 접지 않는다(#286 항목 2).
   // Windows에는 프로세스를 끝내는 신호가 없어(끝남 코드로만 끝난다) 이 갈래가 생기지 않는다.
@@ -3436,16 +3478,39 @@ describe("docker failures during container cleanup", () => {
           `process.kill(process.pid, "SIGTERM");`,
         ] as const,
       };
-      await expect(runDocker(signalled, ["ps"])).resolves.toMatchObject({
+      expect(
+        await folders.within(
+          folders.acquire(
+            () => runDocker(signalled, ["ps"]),
+            "ends by itself",
+            "the docker command",
+            { startMs: dockerCommandEndMs() }
+          ),
+          dockerCommandEndMs(),
+          "the docker command did not end"
+        )
+      ).toMatchObject({
         code: null,
         signal: "SIGTERM",
       });
-      await expect(
-        createDockerEnvironment(signalled).removeOrphans()
-      ).rejects.toThrow(
+      const cleanupLimitMs = orphansRemoveMs(0);
+      expect(
+        await folders.rejection(
+          folders.acquire(
+            () => createDockerEnvironment(signalled).removeOrphans(),
+            "ends by itself",
+            "the leftover cleanup",
+            { startMs: cleanupLimitMs }
+          ),
+          cleanupLimitMs,
+          "the leftover cleanup was not refused"
+        )
+      ).toHaveProperty(
+        "message",
         "leftover containers could not be listed (signal SIGTERM)"
       );
-    }
+    },
+    runnerMs([dockerCommandEndMs(), orphansRemoveMs(0)])
   );
 
   it("keeps both why a docker command was stopped and the signal that ended it", async () => {
@@ -3485,103 +3550,149 @@ describe("docker failures during container cleanup", () => {
     ]);
   });
 
-  it("fails leftover cleanup with the output limit as the cause when docker prints too much", async () => {
-    const failing = failingSettings();
-    const flooding = {
-      ...failing,
-      docker: [
-        process.execPath,
-        "-e",
-        `process.stdout.write("x".repeat(2 * 1024 * 1024)); setInterval(() => {}, 1000);`,
-      ] as const,
-    };
-    // 끈 트리를 끝낸 신호도 남는다(#286 리뷰 1회차 STD-2). 끄기 순서는 SIGTERM → 유예 → SIGKILL이고
-    // (packages/process/supervisor/src/unix.rs `end_tree`), 이 프로그램은 SIGTERM을 다루지 않아 SIGTERM이 닿는 순간 끝난다.
-    // Windows는 신호 없이 끝난다. 예전 기대는 신호를 버린 문구를 고정했다.
-    await expect(
-      createDockerEnvironment(flooding).removeOrphans()
-    ).rejects.toThrow(
-      process.platform === "win32"
-        ? "leftover containers could not be listed (stopped: output)"
-        : "leftover containers could not be listed (stopped: output, signal SIGTERM)"
-    );
-  });
+  it(
+    "fails leftover cleanup with the output limit as the cause when docker prints too much",
+    async () => {
+      const failing = failingSettings();
+      const flooding = {
+        ...failing,
+        docker: [
+          process.execPath,
+          "-e",
+          `process.stdout.write("x".repeat(2 * 1024 * 1024)); setInterval(() => {}, 1000);`,
+        ] as const,
+      };
+      // 끈 트리를 끝낸 신호도 남는다(#286 리뷰 1회차 STD-2). 끄기 순서는 SIGTERM → 유예 → SIGKILL이고
+      // (packages/process/supervisor/src/unix.rs `end_tree`), 이 프로그램은 SIGTERM을 다루지 않아 SIGTERM이 닿는 순간 끝난다.
+      // Windows는 신호 없이 끝난다. 예전 기대는 신호를 버린 문구를 고정했다.
+      const cleanupLimitMs = orphansRemoveMs(0);
+      expect(
+        await folders.rejection(
+          folders.acquire(
+            () => createDockerEnvironment(flooding).removeOrphans(),
+            "ends by itself",
+            "the leftover cleanup",
+            { startMs: cleanupLimitMs }
+          ),
+          cleanupLimitMs,
+          "the leftover cleanup was not refused"
+        )
+      ).toHaveProperty(
+        "message",
+        process.platform === "win32"
+          ? "leftover containers could not be listed (stopped: output)"
+          : "leftover containers could not be listed (stopped: output, signal SIGTERM)"
+      );
+    },
+    runnerMs([orphansRemoveMs(0)])
+  );
 
-  it("leaves why a container could not be removed", async () => {
-    const failing = failingSettings();
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
-    expect(await removeContainer(failing, "babojubot-test")).toBe(false);
-    expect(warned).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /babojubot-test.*exit 1.*Cannot connect to the Docker daemon/
-      )
-    );
-  });
+  it(
+    "leaves why a container could not be removed",
+    async () => {
+      const failing = failingSettings();
+      const warned = ownedSpy(folders, () =>
+        vi.spyOn(console, "warn")
+      ).mockImplementation(() => {});
+      const removalLimitMs = containerRemoveFailingMs;
+      expect(
+        await folders.within(
+          folders.acquire(
+            () => removeContainer(failing, "babojubot-test"),
+            "ends by itself",
+            "the container removal",
+            { startMs: removalLimitMs }
+          ),
+          removalLimitMs,
+          "the container removal did not end"
+        )
+      ).toBe(false);
+      expect(warned).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /babojubot-test.*exit 1.*Cannot connect to the Docker daemon/
+        )
+      );
+    },
+    runnerMs([containerRemoveFailingMs])
+  );
 });
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 확인이 여는 중계의 파일 소켓은 Linux·macOS에서 본다.
 describe.skipIf(process.platform === "win32")("the isolation probe", () => {
+  /** 그 확인을 소유자가 얻어(정리가 끝을 확인한다) 시험은 같은 시한으로 기다린다. */
+  const probe = (
+    environment: ReturnType<typeof createDockerEnvironment>,
+    input: Parameters<ReturnType<typeof createDockerEnvironment>["probe"]>[0]
+  ) =>
+    providers.ownCall(
+      neverAborted,
+      (signal) => environment.probe(input, signal),
+      isolationProbeMs
+    );
   // 확인하지 못한 검사는 "막혔다"가 아니다. 결과를 모를 때 안전한 쪽은 확인 불가다(#264 외부 리뷰 4회차 SPEC-3).
-  it("reports the checks it could not complete as unverified and names each failure from the original error's code and name", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-    const root = await folders.within(
-      folders.make("babojubot-probe-"),
-      folderMakeMs,
-      "the probe folder was not made"
-    );
-    // 컨테이너 안 확인 스크립트 대신 정해진 결과를 내는 프로그램. 확인 스크립트는 원래 오류의 code·name(답이 없으면 기다린 시간)만 보낸다.
-    const answer = path.join(root, "answer.mjs");
-    await writeFile(
-      answer,
-      `console.log(${JSON.stringify(
-        JSON.stringify({
-          interfaces: [],
-          reached: [],
-          proxied: [],
-          toolsReached: false,
-          failures: [
-            { probe: "tools", code: "ECONNREFUSED", name: "Error" },
-            { probe: "proxied", name: "TypeError" },
-            { probe: "proxied", timeoutMs: 5000 },
-            { probe: "direct", code: 7, name: "RangeError" },
-          ],
-          proxyEnv: true,
-        })
-      )});\n`
-    );
-    warned.mockClear().mockImplementation(() => {});
-    const environment = createDockerEnvironment({
-      docker: [
-        process.execPath,
-        fixture("fake-docker.mjs"),
-        root,
-        JSON.stringify({ node: [process.execPath, answer] }),
-      ],
-      image,
-      owner: "owner-test",
-      relay: attachedRelayHub(folders),
-    });
-    await expect(
-      environment.probe(
-        { blocked: [], forbidden: [] },
-        AbortSignal.timeout(10_000)
-      )
-    ).resolves.toEqual({
-      interfaces: [],
-      reached: [],
-      proxied: [],
-      toolsReached: false,
-      unverified: ["tools", "proxied", "direct"],
-    });
-    expect(warned.mock.calls.map(([line]) => line)).toEqual([
-      "[provider] the isolation probe's tools check failed (ECONNREFUSED)",
-      "[provider] the isolation probe's proxied check failed (TypeError)",
-      "[provider] the isolation probe's proxied check failed (no answer within 5000 ms)",
-      "[provider] the isolation probe's direct check failed (RangeError)",
-    ]);
-  });
+  it(
+    "reports the checks it could not complete as unverified and names each failure from the original error's code and name",
+    async () => {
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const root = await folders.within(
+        folders.make("babojubot-probe-"),
+        folderMakeMs,
+        "the probe folder was not made"
+      );
+      // 컨테이너 안 확인 스크립트 대신 정해진 결과를 내는 프로그램. 확인 스크립트는 원래 오류의 code·name(답이 없으면 기다린 시간)만 보낸다.
+      const answer = path.join(root, "answer.mjs");
+      await writeFile(
+        answer,
+        `console.log(${JSON.stringify(
+          JSON.stringify({
+            interfaces: [],
+            reached: [],
+            proxied: [],
+            toolsReached: false,
+            failures: [
+              { probe: "tools", code: "ECONNREFUSED", name: "Error" },
+              { probe: "proxied", name: "TypeError" },
+              { probe: "proxied", timeoutMs: 5000 },
+              { probe: "direct", code: 7, name: "RangeError" },
+            ],
+            proxyEnv: true,
+          })
+        )});\n`
+      );
+      warned.mockClear().mockImplementation(() => {});
+      const environment = createDockerEnvironment({
+        docker: [
+          process.execPath,
+          fixture("fake-docker.mjs"),
+          root,
+          JSON.stringify({ node: [process.execPath, answer] }),
+        ],
+        image,
+        owner: "owner-test",
+        relay: attachedRelayHub(folders),
+      });
+      expect(
+        await folders.within(
+          probe(environment, { blocked: [], forbidden: [] }),
+          isolationProbeMs,
+          "the isolation probe did not end"
+        )
+      ).toEqual({
+        interfaces: [],
+        reached: [],
+        proxied: [],
+        toolsReached: false,
+        unverified: ["tools", "proxied", "direct"],
+      });
+      expect(warned.mock.calls.map(([line]) => line)).toEqual([
+        "[provider] the isolation probe's tools check failed (ECONNREFUSED)",
+        "[provider] the isolation probe's proxied check failed (TypeError)",
+        "[provider] the isolation probe's proxied check failed (no answer within 5000 ms)",
+        "[provider] the isolation probe's direct check failed (RangeError)",
+      ]);
+    },
+    runnerMs([folderMakeMs, isolationProbeMs])
+  );
 
   /** 모든 검사를 끝까지 한 확인 결과를 내는 가짜 docker와 그 기록 폴더. `files`는 가짜 docker의 상태 파일이다(`rm-fails` 등). */
   async function cleanProbe(files: Record<string, string> = {}) {
@@ -3626,11 +3737,6 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     return { environment, removals };
   }
 
-  // 확인 호출에 준 신호의 상한(제품은 이 신호로 확인 컨테이너 실행을 멈춘다)과, 그 확인이 끝나기를 기다리는 상한. 실행 뒤 제품은 연
-  // 중계를 닫고(같은 프로세스 안 서버 닫기, 셀 수 없어 여유 `outerMarginMs`에 담음) 확인 컨테이너를 지운다: 정상 길은 docker 명령
-  // 둘(`rm -f`, 사라졌는지 보는 `container inspect`)이고 저마다 제품 상한(`dockerCommandLimitMs`)이 있다.
-  const probeSignalMs = 10_000;
-  const probeEndMs = probeSignalMs + 2 * dockerCommandLimitMs + outerMarginMs;
   // 중계 닫기와 확인 컨테이너 지우기는 서로 독립인 정리다. 한쪽이 실패해도 다른 쪽을 하고, 실패는 확인의 실패로 드러난다
   // (#264 외부 리뷰 5회차 STD-4). 확인이 실패하면 관문은 격리 환경 없음으로 본다.
   it(
@@ -3643,17 +3749,13 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       const { failedAt, result: probing } = failingRelayClosesDuring(
         folders,
         (address) => path.basename(address) === relaySockets.egress,
-        () =>
-          environment.probe(
-            { blocked: [], forbidden: [] },
-            AbortSignal.timeout(probeSignalMs)
-          ),
-        probeEndMs
+        () => environment.probe({ blocked: [], forbidden: [] }, neverAborted),
+        isolationProbeMs
       );
       // 거절을 먼저 받는다(시험이 기대한 거절이라 소유자의 `rejection`으로 받는다). 남긴 폴더의 위치는 대역이 실패시킨 닫기 뒤에야 안다.
       const failure = await folders.rejection(
         probing,
-        probeEndMs,
+        isolationProbeMs,
         "the check did not fail"
       );
       expect(failedAt.map((address) => path.basename(address))).toEqual([
@@ -3675,77 +3777,88 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       ]);
     },
     // 탐지 폴더 만들기(`cleanProbe`, 소유자가 `folderMakeMs`로 끝을 확인하는 폴더 단계) 뒤 확인 하나
-    runnerMs([folderMakeMs, probeEndMs])
+    runnerMs([folderMakeMs, isolationProbeMs])
   );
 
-  it("fails the check when its container cannot be removed, after closing the relay", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-    const { environment, removals } = await cleanProbe({ "rm-fails": "" });
-    warned.mockClear().mockImplementation(() => {});
-    await expect(
-      environment.probe(
-        { blocked: [], forbidden: [] },
-        AbortSignal.timeout(10_000)
-      )
-    ).rejects.toThrow(
-      /the isolation probe container babojubot-probe-\S+ could not be removed/
-    );
-    // 지우기 전에 중계를 닫았다(가짜 docker가 rm 때 중계 소켓이 남았는지 기록한다). 지우기는 세 번 시도한다.
-    expect(await removals()).toEqual(
-      Array.from({ length: 3 }, () => ({
-        args: ["rm", "-f", expect.stringMatching(/^babojubot-probe-/)],
-        relayOpen: false,
-      }))
-    );
-  });
+  it(
+    "fails the check when its container cannot be removed, after closing the relay",
+    async () => {
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const { environment, removals } = await cleanProbe({ "rm-fails": "" });
+      warned.mockClear().mockImplementation(() => {});
+      expect(
+        await folders.rejection(
+          probe(environment, { blocked: [], forbidden: [] }),
+          isolationProbeMs,
+          "the isolation probe was not refused"
+        )
+      ).toHaveProperty(
+        "message",
+        expect.stringMatching(
+          /the isolation probe container babojubot-probe-\S+ could not be removed/
+        )
+      );
+      // 지우기 전에 중계를 닫았다(가짜 docker가 rm 때 중계 소켓이 남았는지 기록한다). 지우기는 세 번 시도한다.
+      expect(await removals()).toEqual(
+        Array.from({ length: 3 }, () => ({
+          args: ["rm", "-f", expect.stringMatching(/^babojubot-probe-/)],
+          relayOpen: false,
+        }))
+      );
+    },
+    runnerMs([folderMakeMs, isolationProbeMs])
+  );
 
   // 확인 컨테이너가 실패하고 정리도 실패하면 두 실패를 함께 알린다. 정리 실패만 남기면 확인 컨테이너의 끝남 코드와 오류
   // 출력이 사라진다(#286 항목 3).
-  it("keeps the probe container's own failure when removing the container fails too", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-    const root = await folders.within(
-      folders.make("babojubot-probe-"),
-      folderMakeMs,
-      "the probe folder was not made"
-    );
-    await writeFile(path.join(root, "rm-fails"), "");
-    const broken = path.join(root, "broken.mjs");
-    await writeFile(
-      broken,
-      `process.stderr.write("probe broke"); process.exitCode = 3;\n`
-    );
-    warned.mockClear().mockImplementation(() => {});
-    const environment = createDockerEnvironment({
-      docker: [
-        process.execPath,
-        fixture("fake-docker.mjs"),
-        root,
-        JSON.stringify({ node: [process.execPath, broken] }),
-      ],
-      image,
-      owner: "owner-test",
-      relay: attachedRelayHub(folders),
-    });
-    const failure = await environment
-      .probe({ blocked: [], forbidden: [] }, AbortSignal.timeout(10_000))
-      .then(
-        () => new Error("the probe did not fail"),
-        (error: unknown) => error
+  it(
+    "keeps the probe container's own failure when removing the container fails too",
+    async () => {
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const root = await folders.within(
+        folders.make("babojubot-probe-"),
+        folderMakeMs,
+        "the probe folder was not made"
       );
-    if (!(failure instanceof AggregateError))
-      throw new Error(`expected both failures, got ${String(failure)}`, {
-        cause: failure,
+      await writeFile(path.join(root, "rm-fails"), "");
+      const broken = path.join(root, "broken.mjs");
+      await writeFile(
+        broken,
+        `process.stderr.write("probe broke"); process.exitCode = 3;\n`
+      );
+      warned.mockClear().mockImplementation(() => {});
+      const environment = createDockerEnvironment({
+        docker: [
+          process.execPath,
+          fixture("fake-docker.mjs"),
+          root,
+          JSON.stringify({ node: [process.execPath, broken] }),
+        ],
+        image,
+        owner: "owner-test",
+        relay: attachedRelayHub(folders),
       });
-    const [ran, removed, ...rest] = failure.errors as Error[];
-    expect(rest).toEqual([]);
-    expect(ran?.message).toBe("isolation probe container failed");
-    expect((ran?.cause as Error | undefined)?.message).toBe(
-      "exit 3: probe broke"
-    );
-    expect(removed?.message).toMatch(
-      /^the isolation probe container babojubot-probe-\S+ could not be removed$/
-    );
-  });
+      const failure = await folders.rejection(
+        probe(environment, { blocked: [], forbidden: [] }),
+        isolationProbeMs,
+        "the isolation probe was not refused"
+      );
+      if (!(failure instanceof AggregateError))
+        throw new Error(`expected both failures, got ${String(failure)}`, {
+          cause: failure,
+        });
+      const [ran, removed, ...rest] = failure.errors as Error[];
+      expect(rest).toEqual([]);
+      expect(ran?.message).toBe("isolation probe container failed");
+      expect((ran?.cause as Error | undefined)?.message).toBe(
+        "exit 3: probe broke"
+      );
+      expect(removed?.message).toMatch(
+        /^the isolation probe container babojubot-probe-\S+ could not be removed$/
+      );
+    },
+    runnerMs([folderMakeMs, isolationProbeMs])
+  );
 });
 
 /**
@@ -3841,6 +3954,16 @@ describe.skipIf(process.platform === "win32")(
       ];
       return { environment, answered };
     }
+    /** 그 확인을 소유자가 얻어(정리가 끝을 확인한다) 시험은 같은 시한으로 기다린다. */
+    const probe = (
+      environment: ReturnType<typeof createDockerEnvironment>,
+      input: Parameters<ReturnType<typeof createDockerEnvironment>["probe"]>[0]
+    ) =>
+      providers.ownCall(
+        neverAborted,
+        (signal) => environment.probe(input, signal),
+        isolationProbeMs
+      );
 
     /** 확인 스크립트를 돌릴 가짜 docker와 그 시험 폴더(`root`). */
     async function probeSetup(
@@ -3990,12 +4113,13 @@ describe.skipIf(process.platform === "win32")(
         const { environment, answered } = await directProbeEnvironment({
           "192.0.2.10:5432": outcome,
         });
-        await expect(
-          environment.probe(
-            { blocked: [target], forbidden: [] },
-            AbortSignal.timeout(20_000)
+        expect(
+          await folders.within(
+            probe(environment, { blocked: [target], forbidden: [] }),
+            isolationProbeMs,
+            "the isolation probe did not end"
           )
-        ).resolves.toEqual({
+        ).toEqual({
           interfaces: [],
           reached: [],
           proxied: [],
@@ -4004,78 +4128,97 @@ describe.skipIf(process.platform === "win32")(
         });
         // 가짜 네트워크가 그 목적지의 직접 연결에 정한 결과를 실제로 냈다.
         expect(await answered()).toEqual([`192.0.2.10:5432 ${outcome}`]);
-      }
+      },
+      runnerMs([folderMakeMs, 5 * isolationProbeMs])
     );
 
     // 중계의 답은 HTTP 파서가 읽은 머리로만 판정한다. 본문에 거부 머리와 같은 글자가 있어도 주소 거부가 아니다(#286 병합분 항목 10).
-    it("does not take refusal words in the body of the relay's answer for its address refusal", async () => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
-      const environment = await probeEnvironmentWith(
-        {},
-        {
-          39280:
-            "HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\n\r\nx-babojubot-refusal: address_not_allowed\r\n",
-        }
-      );
-      await expect(
-        environment.probe(
-          { blocked: [], forbidden: [{ host: "192.0.2.20", port: 5432 }] },
-          AbortSignal.timeout(20_000)
-        )
-      ).resolves.toEqual({
-        interfaces: [],
-        reached: [],
-        proxied: [],
-        toolsReached: true,
-        unverified: ["proxied"],
-      });
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] the isolation probe's proxied check failed (answered 403)",
-      ]);
-    });
+    it(
+      "does not take refusal words in the body of the relay's answer for its address refusal",
+      async () => {
+        const warned = ownedSpy(folders, () =>
+          vi.spyOn(console, "warn")
+        ).mockImplementation(() => {});
+        const environment = await probeEnvironmentWith(
+          {},
+          {
+            39280:
+              "HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\n\r\nx-babojubot-refusal: address_not_allowed\r\n",
+          }
+        );
+        expect(
+          await folders.within(
+            probe(environment, {
+              blocked: [],
+              forbidden: [{ host: "192.0.2.20", port: 5432 }],
+            }),
+            isolationProbeMs,
+            "the isolation probe did not end"
+          )
+        ).toEqual({
+          interfaces: [],
+          reached: [],
+          proxied: [],
+          toolsReached: true,
+          unverified: ["proxied"],
+        });
+        expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
+          "[provider] the isolation probe's proxied check failed (answered 403)",
+        ]);
+      },
+      runnerMs([folderMakeMs, isolationProbeMs])
+    );
 
     // 상태 줄 하나는 답이 아니다. 머리를 HTTP로 다 읽지 못하면 조직 도구에 닿았다고 보지 않고 파서가 알린 원인을 남긴다(#286 병합분 항목 10).
-    it("does not count the organization tools as reached when only the status line of their answer reads as HTTP", async () => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
-      const environment = await probeEnvironmentWith(
-        {},
-        { 39281: "HTTP/1.1 200 OK\r\nnot a header line\r\n\r\n" }
-      );
-      await expect(
-        environment.probe(
-          { blocked: [], forbidden: [] },
-          AbortSignal.timeout(20_000)
-        )
-      ).resolves.toEqual({
-        interfaces: [],
-        reached: [],
-        proxied: [],
-        toolsReached: false,
-        unverified: ["tools"],
-      });
-      expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
-        "[provider] the isolation probe's tools check failed (HPE_INVALID_HEADER_TOKEN)",
-      ]);
-    });
+    it(
+      "does not count the organization tools as reached when only the status line of their answer reads as HTTP",
+      async () => {
+        const warned = ownedSpy(folders, () =>
+          vi.spyOn(console, "warn")
+        ).mockImplementation(() => {});
+        const environment = await probeEnvironmentWith(
+          {},
+          { 39281: "HTTP/1.1 200 OK\r\nnot a header line\r\n\r\n" }
+        );
+        expect(
+          await folders.within(
+            probe(environment, { blocked: [], forbidden: [] }),
+            isolationProbeMs,
+            "the isolation probe did not end"
+          )
+        ).toEqual({
+          interfaces: [],
+          reached: [],
+          proxied: [],
+          toolsReached: false,
+          unverified: ["tools"],
+        });
+        expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
+          "[provider] the isolation probe's tools check failed (HPE_INVALID_HEADER_TOKEN)",
+        ]);
+      },
+      runnerMs([folderMakeMs, isolationProbeMs])
+    );
 
-    it("counts a direct connection that opened as reached", async () => {
-      const target = { host: "192.0.2.10", port: 5432 };
-      const { environment, answered } = await directProbeEnvironment({
-        "192.0.2.10:5432": "connected",
-      });
-      await expect(
-        environment.probe(
-          { blocked: [target], forbidden: [] },
-          AbortSignal.timeout(20_000)
-        )
-      ).resolves.toMatchObject({ reached: [target], unverified: [] });
-      // 가짜 네트워크가 그 목적지의 직접 연결을 실제로 열었다.
-      expect(await answered()).toEqual(["192.0.2.10:5432 connected"]);
-    });
+    it(
+      "counts a direct connection that opened as reached",
+      async () => {
+        const target = { host: "192.0.2.10", port: 5432 };
+        const { environment, answered } = await directProbeEnvironment({
+          "192.0.2.10:5432": "connected",
+        });
+        expect(
+          await folders.within(
+            probe(environment, { blocked: [target], forbidden: [] }),
+            isolationProbeMs,
+            "the isolation probe did not end"
+          )
+        ).toMatchObject({ reached: [target], unverified: [] });
+        // 가짜 네트워크가 그 목적지의 직접 연결을 실제로 열었다.
+        expect(await answered()).toEqual(["192.0.2.10:5432 connected"]);
+      },
+      runnerMs([folderMakeMs, isolationProbeMs])
+    );
 
     // HTTP가 아닌 것이 답하면 닿았는지 막혔는지 알 수 없다. HTTP 파서가 알린 원인을 남기고 확인 불가로 넘긴다(#286).
     it.each([

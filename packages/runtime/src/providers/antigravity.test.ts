@@ -72,20 +72,24 @@ async function run(
       steps,
     })
   );
-  const result = await createAntigravityProvider({
-    dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
-      fixture,
-    ],
-  }).adapter.execute(
-    {
-      ...request(),
-      ...(options.model ? { model: options.model } : {}),
-      workspace: { cwd: root, organization: root, personal: root, peers: [] },
-    },
-    { signal: new AbortController().signal, emit: async () => {} }
+  const result = await folders.within(
+    createAntigravityProvider({
+      dataDir: root,
+      command: [
+        process.execPath,
+        path.resolve("test-fixtures/replay.mjs"),
+        fixture,
+      ],
+    }).adapter.execute(
+      {
+        ...request(),
+        ...(options.model ? { model: options.model } : {}),
+        workspace: { cwd: root, organization: root, personal: root, peers: [] },
+      },
+      { signal: new AbortController().signal, emit: async () => {} }
+    ),
+    antigravityCallLimits.execute,
+    "the run did not end"
   );
   return { result, root };
 }
@@ -93,75 +97,87 @@ const prompt = {
   input: { method: "session/prompt", params: { sessionId: "saved" } },
 };
 
-it("gives the organization tools only to the ACP session, writes nothing into the workspace, and takes the usage as the program counts it", async () => {
-  const { result, root } = await run([
-    ...opening,
-    prompt,
-    update("완료"),
-    rpc(3, {
-      result: {
-        stopReason: "end_turn",
-        // 입력은 이미 캐시 읽기를 뺀 값이다(1.5.4).
-        usage: {
-          inputTokens: 10,
-          outputTokens: 4,
-          cachedReadTokens: 5,
-          cachedWriteTokens: 0,
-          thoughtTokens: 0,
-          totalTokens: 19,
-        },
-      },
-    }),
-    { inputEnd: true },
-    { exit: 0 },
-  ]);
-  expect(result.stopReason).toBe("completed");
-  expect(result.nextSession?.id).toBe("saved");
-  expect(result.usage).toEqual({
-    inputTokens: 10,
-    outputTokens: 4,
-    cacheReadTokens: 5,
-    cacheWriteTokens: 0,
-    costUsd: null,
-  });
-  expect(await readdir(root)).not.toContain(".agents");
-});
-
-it("does not run on another model when the chosen one cannot be selected", async () => {
-  const { result } = await run(
-    [
+it(
+  "gives the organization tools only to the ACP session, writes nothing into the workspace, and takes the usage as the program counts it",
+  async () => {
+    const { result, root } = await run([
       ...opening,
-      {
-        input: {
-          method: "session/set_model",
-          params: { sessionId: "saved", modelId: "gone-model" },
+      prompt,
+      update("완료"),
+      rpc(3, {
+        result: {
+          stopReason: "end_turn",
+          // 입력은 이미 캐시 읽기를 뺀 값이다(1.5.4).
+          usage: {
+            inputTokens: 10,
+            outputTokens: 4,
+            cachedReadTokens: 5,
+            cachedWriteTokens: 0,
+            thoughtTokens: 0,
+            totalTokens: 19,
+          },
         },
-      },
-      rpc(3, { error: { code: -32602, message: "Unknown model ID" } }),
-      // 본 요청을 보내지 않고 입력을 닫는다.
+      }),
       { inputEnd: true },
       { exit: 0 },
-    ],
-    { model: "gone-model" }
-  );
-  expect(result.stopReason).toBe("failed");
-  expect(result.error).toContain("모델");
-});
+    ]);
+    expect(result.stopReason).toBe("completed");
+    expect(result.nextSession?.id).toBe("saved");
+    expect(result.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 4,
+      cacheReadTokens: 5,
+      cacheWriteTokens: 0,
+      costUsd: null,
+    });
+    expect(await readdir(root)).not.toContain(".agents");
+  },
+  runnerMs([folderMakeMs, antigravityCallLimits.execute])
+);
 
-it("reports a run without a login as needing one", async () => {
-  const { result } = await run([
-    { input: { method: "initialize" } },
-    rpc(1, { result: { protocolVersion: 1 } }),
-    { input: { method: "session/new" } },
-    rpc(2, { error: { code: -32000, message: "Authentication required" } }),
-    { inputEnd: true },
-    { exit: 0 },
-  ]);
-  expect(result).toMatchObject({
-    stopReason: "failed",
-    errorCode: "login_required",
-  });
-});
+it(
+  "does not run on another model when the chosen one cannot be selected",
+  async () => {
+    const { result } = await run(
+      [
+        ...opening,
+        {
+          input: {
+            method: "session/set_model",
+            params: { sessionId: "saved", modelId: "gone-model" },
+          },
+        },
+        rpc(3, { error: { code: -32602, message: "Unknown model ID" } }),
+        // 본 요청을 보내지 않고 입력을 닫는다.
+        { inputEnd: true },
+        { exit: 0 },
+      ],
+      { model: "gone-model" }
+    );
+    expect(result.stopReason).toBe("failed");
+    expect(result.error).toContain("모델");
+  },
+  runnerMs([folderMakeMs, antigravityCallLimits.execute])
+);
+
+it(
+  "reports a run without a login as needing one",
+  async () => {
+    const { result } = await run([
+      { input: { method: "initialize" } },
+      rpc(1, { result: { protocolVersion: 1 } }),
+      { input: { method: "session/new" } },
+      rpc(2, { error: { code: -32000, message: "Authentication required" } }),
+      { inputEnd: true },
+      { exit: 0 },
+    ]);
+    expect(result).toMatchObject({
+      stopReason: "failed",
+      errorCode: "login_required",
+    });
+  },
+  runnerMs([folderMakeMs, antigravityCallLimits.execute])
+);
 
 describe("a turn the program ends with its error notice", () => {
   /**
@@ -193,20 +209,24 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 }`
     );
-    return createAntigravityProvider({
-      dataDir: root,
-      command: [process.execPath, script],
-    }).adapter.execute(
-      {
-        ...request(),
-        workspace: {
-          cwd: root,
-          organization: root,
-          personal: root,
-          peers: [],
+    return folders.within(
+      createAntigravityProvider({
+        dataDir: root,
+        command: [process.execPath, script],
+      }).adapter.execute(
+        {
+          ...request(),
+          workspace: {
+            cwd: root,
+            organization: root,
+            personal: root,
+            peers: [],
+          },
         },
-      },
-      { signal: new AbortController().signal, emit: async () => {} }
+        { signal: new AbortController().signal, emit: async () => {} }
+      ),
+      antigravityCallLimits.execute,
+      "the run did not end"
     );
   }
 
@@ -219,7 +239,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         )
       ).toMatchObject({ stopReason: "failed", errorCode: "login_required" });
     },
-    runnerMs([folderMakeMs])
+    runnerMs([folderMakeMs, antigravityCallLimits.execute])
   );
 
   it(
@@ -231,7 +251,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       expect(result.stopReason).toBe("failed");
       expect(result.errorCode).toBeUndefined();
     },
-    runnerMs([folderMakeMs])
+    runnerMs([folderMakeMs, antigravityCallLimits.execute])
   );
 });
 
@@ -244,43 +264,51 @@ describe("usage numbers outside the contract (#140)", () => {
     };
   };
 
-  it("leaves only the numbers outside the contract unreported", async () => {
-    using warn = warnings();
-    const { result } = await run([
-      ...opening,
-      prompt,
-      rpc(3, {
-        result: {
-          stopReason: "end_turn",
-          usage: {
-            inputTokens: 1.5,
-            outputTokens: -1,
-            cachedReadTokens: 5,
-            cachedWriteTokens: 0,
+  it(
+    "leaves only the numbers outside the contract unreported",
+    async () => {
+      using warn = warnings();
+      const { result } = await run([
+        ...opening,
+        prompt,
+        rpc(3, {
+          result: {
+            stopReason: "end_turn",
+            usage: {
+              inputTokens: 1.5,
+              outputTokens: -1,
+              cachedReadTokens: 5,
+              cachedWriteTokens: 0,
+            },
           },
-        },
-      }),
-      { inputEnd: true },
-      { exit: 0 },
-    ]);
-    expect(result.stopReason).toBe("completed");
-    expect(result.usage).toEqual({
-      inputTokens: null,
-      outputTokens: null,
-      cacheReadTokens: 5,
-      cacheWriteTokens: 0,
-      costUsd: null,
-    });
-    expect(warn.lines()).toEqual([
-      expect.stringMatching(/inputTokens.*invalid_value/),
-      expect.stringMatching(/outputTokens.*invalid_value/),
-    ]);
-  });
+        }),
+        { inputEnd: true },
+        { exit: 0 },
+      ]);
+      expect(result.stopReason).toBe("completed");
+      expect(result.usage).toEqual({
+        inputTokens: null,
+        outputTokens: null,
+        cacheReadTokens: 5,
+        cacheWriteTokens: 0,
+        costUsd: null,
+      });
+      expect(warn.lines()).toEqual([
+        expect.stringMatching(/inputTokens.*invalid_value/),
+        expect.stringMatching(/outputTokens.*invalid_value/),
+      ]);
+    },
+    runnerMs([folderMakeMs, antigravityCallLimits.execute])
+  );
 
-  it("reports no usage when the program ends without a result", async () => {
-    const { result } = await run([...opening, prompt, { exit: 0 }]);
-    expect(result.stopReason).toBe("failed");
-    expect(result.nextSession).toBeNull();
-    expect(result.usage).toBeNull();
-  });
+  it(
+    "reports no usage when the program ends without a result",
+    async () => {
+      const { result } = await run([...opening, prompt, { exit: 0 }]);
+      expect(result.stopReason).toBe("failed");
+      expect(result.nextSession).toBeNull();
+      expect(result.usage).toBeNull();
+    },
+    runnerMs([folderMakeMs, antigravityCallLimits.execute])
+  );
 });

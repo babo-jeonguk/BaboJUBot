@@ -197,31 +197,39 @@ async function records() {
   return { root, directory };
 }
 
-it("skips a record that cannot be read and still handles the others", async () => {
-  const { root, directory } = await records();
-  await writeFile(path.join(directory, "123.json"), '{"pid":12');
-  // 이미 끝난 프로세스의 번호를 쓴다. 고정 번호는 다른 시스템에서 살아 있을 수 있다.
-  const finished = spawnSync(process.execPath, ["-e", ""]).pid;
-  await writeFile(
-    path.join(directory, `${finished}.json`),
-    JSON.stringify({
-      pid: finished,
-      start: testStart(),
-      group: finished,
-      boot: "another-boot",
-      lease: "x",
-    })
-  );
-  await expect(recoverProviderProcesses(root)).resolves.toBeUndefined();
-  expect(await readdir(directory)).toEqual([]);
-});
+it(
+  "skips a record that cannot be read and still handles the others",
+  async () => {
+    const { root, directory } = await records();
+    await writeFile(path.join(directory, "123.json"), '{"pid":12');
+    // 이미 끝난 프로세스의 번호를 쓴다. 고정 번호는 다른 시스템에서 살아 있을 수 있다.
+    const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(
+      path.join(directory, `${finished}.json`),
+      JSON.stringify({
+        pid: finished,
+        start: testStart(),
+        group: finished,
+        boot: "another-boot",
+        lease: "x",
+      })
+    );
+    expect(await recover(2, root)).toBeUndefined();
+    expect(await readdir(directory)).toEqual([]);
+  },
+  runnerMs([folderMakeMs, recoveryMs(2)])
+);
 
-it("starts even when a record can be neither read nor removed", async () => {
-  const { root, directory } = await records();
-  await mkdir(path.join(directory, "123.json"));
-  await expect(recoverProviderProcesses(root)).resolves.toBeUndefined();
-  expect(await readdir(directory)).toEqual(["123.json"]);
-});
+it(
+  "starts even when a record can be neither read nor removed",
+  async () => {
+    const { root, directory } = await records();
+    await mkdir(path.join(directory, "123.json"));
+    expect(await recover(1, root)).toBeUndefined();
+    expect(await readdir(directory)).toEqual(["123.json"]);
+  },
+  runnerMs([folderMakeMs, recoveryMs(1)])
+);
 
 it.runIf(process.platform === "linux")(
   "leaves a process group it cannot identify alone and still starts",
@@ -241,7 +249,7 @@ it.runIf(process.platform === "linux")(
         lease: "not-the-real-lease",
       })
     );
-    await expect(recoverProviderProcesses(root)).resolves.toBeUndefined();
+    expect(await recover(1, root)).toBeUndefined();
     // 끄지 않고 두었다: 남은 구성원의 연결이 열려 있다.
     expect(lifelines.open(left.name)).toBe(true);
     // 끝났음을 확인하지 못했으니 기록을 남겨 다음 시작 때 다시 본다.
@@ -252,12 +260,13 @@ it.runIf(process.platform === "linux")(
     // 지울 때까지 상한 안에서 다시 확인한다. 끝내 지우지 않으면 그 상한에서 실패한다.
     await vi.waitFor(
       async () => {
-        await recoverProviderProcesses(root);
+        await recover(1, root);
         expect(await readdir(directory)).toEqual([]);
       },
       { timeout: waitMs, interval: 50 }
     );
-  }
+  },
+  runnerMs([folderMakeMs, recoveryMs(1), waitMs])
 );
 
 // /proc가 없는 경로는 프로세스 시작 시각으로 판단하므로 Linux에서도 시험할 수 있다. 다른 OS는 자기 경로를 시험한다.
@@ -293,11 +302,11 @@ it(
         start: testStart(),
       })
     );
-    await recoverProviderProcesses(root, { platform: withoutProc });
+    await recover(1, root, { platform: withoutProc });
     expect(gone(child)).toBe(false);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs])
+  runnerMs([folderMakeMs, recoveryMs(1)])
 );
 
 // #283 외부 리뷰 2회차 SPEC-3: 초 단위로만 남은 예전 기록(`ps -o lstart`)은 그 정보만으로 신원을 확정하지 않는다. 같은 초 안에 번호가
@@ -327,14 +336,14 @@ it.skipIf(process.platform === "win32")(
         started: Date.parse(lstart.trim()),
       })
     );
-    await recoverProviderProcesses(root, { platform: withoutProc });
+    await recover(1, root, { platform: withoutProc });
     expect(lease.requests.map((request) => request.recorded)).toEqual([
       undefined,
     ]);
     expect(gone(child)).toBe(false);
     expect(await readdir(directory)).toEqual([file]);
   },
-  runnerMs([folderMakeMs, psStartMs])
+  runnerMs([folderMakeMs, psStartMs, recoveryMs(1)])
 );
 
 // 시작 시각을 남기기 전에 서버가 죽은 기록이다. 우리 것인지 모르니 건드리지 않고 남긴다.
@@ -351,11 +360,11 @@ it(
       path.join(directory, file),
       JSON.stringify({ pid: child.pid, lease: "lease" })
     );
-    await recoverProviderProcesses(root, { platform: withoutProc });
+    await recover(1, root, { platform: withoutProc });
     expect(gone(child)).toBe(false);
     expect(await readdir(directory)).toEqual([file]);
   },
-  runnerMs([folderMakeMs])
+  runnerMs([folderMakeMs, recoveryMs(1)])
 );
 
 // 이 시스템의 실제 경로: 기록을 남기면 다음 시작 때 그 프로세스를 찾아 끝낸다.
@@ -427,7 +436,7 @@ it(
     );
     expect(await readFile(file, "utf8")).toMatch(/"start"/);
     recovery.recovered = awaitedLater(
-      recoverProviderProcesses(root).then(() =>
+      recover(1, root).then(() =>
         lease.cleaned.some(
           (request) =>
             request.recorded?.pid === tree.pid &&
@@ -440,7 +449,7 @@ it(
     expect(await recovery.recovered).toBe(true);
     expect(await readdir(path.dirname(file))).toEqual([]);
   },
-  runnerMs([folderMakeMs, treeStartMs, treeStartMs])
+  runnerMs([folderMakeMs, treeStartMs, treeStartMs, recoveryMs(1)])
 );
 
 // 기록은 서버 밖의 프로그램도 고칠 수 있다. 이름과 맞지 않거나 번호가 아닌 기록으로는 아무것도 끝내지 않는다.
@@ -460,11 +469,11 @@ it(
       path.join(directory, "124.json"),
       JSON.stringify({ pid: "124; echo hello", lease: "lease" })
     );
-    await recoverProviderProcesses(root, { platform: withoutProc });
+    await recover(2, root, { platform: withoutProc });
     expect(gone(child)).toBe(false);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs])
+  runnerMs([folderMakeMs, recoveryMs(2)])
 );
 
 it.skipIf(process.platform === "win32")(
@@ -477,7 +486,7 @@ it.skipIf(process.platform === "win32")(
       path.join(directory, `${group}.json`),
       JSON.stringify({ pid: group, lease: "lease" })
     );
-    await recoverProviderProcesses(root, { platform: withoutProc });
+    await recover(1, root, { platform: withoutProc });
     // 끄지 않고 두었다: 남은 구성원의 연결이 열려 있다.
     expect(lifelines.open(left.name)).toBe(true);
     expect(await readdir(directory)).toEqual([`${group}.json`]);
@@ -487,13 +496,13 @@ it.skipIf(process.platform === "win32")(
     // 지울 때까지 상한 안에서 다시 확인한다. 끝내 지우지 않으면 그 상한에서 실패한다.
     await vi.waitFor(
       async () => {
-        await recoverProviderProcesses(root, { platform: withoutProc });
+        await recover(1, root, { platform: withoutProc });
         expect(await readdir(directory)).toEqual([]);
       },
       { timeout: waitMs, interval: 50 }
     );
   },
-  runnerMs([folderMakeMs, folderMakeMs, waitMs, waitMs])
+  runnerMs([folderMakeMs, folderMakeMs, recoveryMs(1), waitMs, waitMs])
 );
 
 // 시작 시각을 알 수 없다고 끝난 것은 아니다. 프로세스가 살아 있으면 기록을 남긴다.
@@ -521,30 +530,34 @@ it(
       JSON.stringify({ pid: child.pid, lease: "lease", started: Date.now() })
     );
     vi.stubEnv("PATH", "");
-    await recoverProviderProcesses(root, { platform: withoutProc });
+    await recover(1, root, { platform: withoutProc });
     vi.unstubAllEnvs();
     expect(gone(child)).toBe(false);
     expect(await readdir(directory)).toEqual([file]);
     // 프로그램은 시험 중간에 끝내고(정리와 같은 끝: SIGKILL 뒤 닫힘 확인), 끝난 뒤의 복구를 이어서 본다.
     await folders.end(child);
-    await recoverProviderProcesses(root, { platform: withoutProc });
+    await recover(1, root, { platform: withoutProc });
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, waitMs])
+  runnerMs([folderMakeMs, recoveryMs(1), recoveryMs(1), waitMs])
 );
 
-it("recovers every connection folder, including named ones", async () => {
-  const root = await folders.within(
-    folders.make("babojubot-recovery-"),
-    folderMakeMs,
-    "the recovery folder was not made"
-  );
-  const directory = path.join(root, "providers/claude-work/processes");
-  await mkdir(directory, { recursive: true });
-  await writeFile(path.join(directory, "123.json"), "broken");
-  await recoverProviderProcesses(root);
-  expect(await readdir(directory)).toEqual([]);
-});
+it(
+  "recovers every connection folder, including named ones",
+  async () => {
+    const root = await folders.within(
+      folders.make("babojubot-recovery-"),
+      folderMakeMs,
+      "the recovery folder was not made"
+    );
+    const directory = path.join(root, "providers/claude-work/processes");
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, "123.json"), "broken");
+    await recover(1, root);
+    expect(await readdir(directory)).toEqual([]);
+  },
+  runnerMs([folderMakeMs, recoveryMs(1)])
+);
 
 // 서버가 강제로 끝난 뒤 에이전트까지 죽으면 대표와 그룹은 사라지고 새 세션의 명령만 남는다. 표식으로 우리 것임을 확인해 끈다(#219).
 const platforms = [...new Set([process.platform, withoutProc])].filter(
@@ -598,12 +611,12 @@ it.each(platforms)(
     const ignored = await marked(crypto.randomUUID());
     const finished = spawnSync(process.execPath, ["-e", ""]).pid;
     await recordFor(directory, finished, value);
-    await recoverProviderProcesses(root, { platform });
+    await recover(1, root, { platform });
     await leftover.closed();
     expect(gone(ignored.child)).toBe(false);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, waitMs, waitMs, waitMs])
+  runnerMs([folderMakeMs, recoveryMs(1), waitMs, waitMs, waitMs])
 );
 
 // 대표만 끝나고 그룹이 남았을 때 /proc가 없으면 번호만으로는 우리 것인지 몰랐다. 남은 것이 모두 표식을 가졌으면 끄고 기록을 지운다.
@@ -618,12 +631,12 @@ it.each(platforms)(
     await leader.closed();
     const group = leader.child.pid!;
     await recordFor(directory, group, value);
-    await recoverProviderProcesses(root, { platform });
+    await recover(1, root, { platform });
     // 남은 구성원이 꺼졌는지는 그 구성원이 쥔 연결의 닫힘으로 본다(거둔 대표의 그룹 번호로 보지 않는다).
     await lifelines.closed(member.name, waitMs);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, folderMakeMs, waitMs, waitMs, waitMs])
+  runnerMs([folderMakeMs, folderMakeMs, recoveryMs(1), waitMs, waitMs, waitMs])
 );
 
 it.skipIf(process.platform === "win32")(
@@ -638,14 +651,15 @@ it.skipIf(process.platform === "win32")(
     await recordFor(directory, finished, marker);
     const fails = { lease: marker, failedAt: [] as string[] };
     lease.fails = fails;
-    await recoverProviderProcesses(root);
+    await recover(1, root);
     // 주입한 정리 실패는 그 기록의 표식을 실은 요청에서 났다.
     expect(fails.failedAt).toEqual([marker]);
     expect(await readdir(directory)).toEqual([`${finished}.json`]);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("it stays for the next start")
     );
-  }
+  },
+  runnerMs([folderMakeMs, recoveryMs(1)])
 );
 
 // 형식이 깨진 기록은 어떤 프로세스도 가리키지 않는다. 그 값으로 프로그램을 찾아 끄지 않고 기록만 지운다.
@@ -654,40 +668,48 @@ it.each([
   ["a leader start that is not text", { start: 5 }],
   ["a boot id that is not text", { boot: 5 }],
   ["a start time that is not a number", { started: "1" }],
-])("does not trust a record with %s", async (_shape, broken) => {
-  const { root, directory } = await records();
-  const finished = spawnSync(process.execPath, ["-e", ""]).pid;
-  await writeFile(
-    path.join(directory, `${finished}.json`),
-    JSON.stringify({
-      pid: finished,
-      start: testStart(),
-      group: finished,
-      boot: await currentBoot(),
-      lease: crypto.randomUUID(),
-      ...broken,
-    })
-  );
-  await recoverProviderProcesses(root);
-  expect(lease.stopped).toEqual([]);
-  expect(await readdir(directory)).toEqual([]);
-});
+])(
+  "does not trust a record with %s",
+  async (_shape, broken) => {
+    const { root, directory } = await records();
+    const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(
+      path.join(directory, `${finished}.json`),
+      JSON.stringify({
+        pid: finished,
+        start: testStart(),
+        group: finished,
+        boot: await currentBoot(),
+        lease: crypto.randomUUID(),
+        ...broken,
+      })
+    );
+    await recover(1, root);
+    expect(lease.stopped).toEqual([]);
+    expect(await readdir(directory)).toEqual([]);
+  },
+  runnerMs([folderMakeMs, recoveryMs(1)])
+);
 
 it.each([
   ["null", null],
   ["a list", [1]],
   ["text", "record"],
-])("removes a record that is %s", async (_shape, content) => {
-  const { root, directory } = await records();
-  const finished = spawnSync(process.execPath, ["-e", ""]).pid;
-  await writeFile(
-    path.join(directory, `${finished}.json`),
-    JSON.stringify(content)
-  );
-  await recoverProviderProcesses(root);
-  expect(lease.stopped).toEqual([]);
-  expect(await readdir(directory)).toEqual([]);
-});
+])(
+  "removes a record that is %s",
+  async (_shape, content) => {
+    const { root, directory } = await records();
+    const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(
+      path.join(directory, `${finished}.json`),
+      JSON.stringify(content)
+    );
+    await recover(1, root);
+    expect(lease.stopped).toEqual([]);
+    expect(await readdir(directory)).toEqual([]);
+  },
+  runnerMs([folderMakeMs, recoveryMs(1)])
+);
 
 // 지원하는 예전 형식: /proc가 없는 시스템의 기록에는 시작 시각·부팅 식별자가 없을 수 있고, 표식이 없는 기록도 읽는다.
 // Windows는 표식으로 프로그램을 찾아 끄지 않고 감독 실행기의 묶음이 끄므로, 표식 정리를 보는 이 시험을 건너뛴다.
@@ -704,7 +726,7 @@ it.skipIf(process.platform === "win32")(
         JSON.stringify({ pid: finished, lease: value, ...fields })
       );
       lease.stopped = [];
-      await recoverProviderProcesses(root, { platform: withoutProc });
+      await recover(1, root, { platform: withoutProc });
       expect(lease.stopped).toEqual([value]);
       expect(await readdir(directory)).toEqual([]);
     }
@@ -715,11 +737,18 @@ it.skipIf(process.platform === "win32")(
       JSON.stringify({ pid: finished })
     );
     lease.stopped = [];
-    await recoverProviderProcesses(root, { platform: withoutProc });
+    await recover(1, root, { platform: withoutProc });
     expect(lease.stopped).toEqual([]);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, folderMakeMs, folderMakeMs])
+  runnerMs([
+    folderMakeMs,
+    folderMakeMs,
+    folderMakeMs,
+    recoveryMs(1),
+    recoveryMs(1),
+    recoveryMs(1),
+  ])
 );
 
 // 정상 기록: 쓰지 않는 필드(프로세스 상태 등)가 더 있어도 그대로 읽는다. Windows는 표식 정리를 하지 않아 건너뛴다.
@@ -740,11 +769,11 @@ it.skipIf(process.platform === "win32")(
         lease: value,
       })
     );
-    await recoverProviderProcesses(root);
+    await recover(1, root);
     expect(lease.stopped).toEqual([value]);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs])
+  runnerMs([folderMakeMs, recoveryMs(1)])
 );
 
 // 시작 시각이 없는 Linux 기록은 대표를 확인할 수 없다. 대표도 그룹도 없으면 남은 것이 없으므로 표식만 정리하고 기록을 지운다.
@@ -762,63 +791,75 @@ it.skipIf(process.platform !== "linux")(
         lease: value,
       })
     );
-    await recoverProviderProcesses(root);
+    await recover(1, root);
     expect(lease.stopped).toEqual([value]);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs])
+  runnerMs([folderMakeMs, recoveryMs(1)])
 );
 
 // 복구 기록을 담는 폴더 자체를 읽지 못해도 서버는 뜬다. 폴더가 없으면 조용히 넘어가고, 그 밖의 이유면 경고하고 넘어간다.
-it("stays quiet when there is no provider record folder", async () => {
-  const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-  const root = await folders.within(
-    folders.make("babojubot-recovery-"),
-    folderMakeMs,
-    "the recovery folder was not made"
-  );
-  warn.mockClear().mockImplementation(() => {});
+it(
+  "stays quiet when there is no provider record folder",
+  async () => {
+    const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const root = await folders.within(
+      folders.make("babojubot-recovery-"),
+      folderMakeMs,
+      "the recovery folder was not made"
+    );
+    warn.mockClear().mockImplementation(() => {});
 
-  await recoverProviderProcesses(root);
+    await recover(0, root);
 
-  expect(warn).not.toHaveBeenCalled();
-});
+    expect(warn).not.toHaveBeenCalled();
+  },
+  runnerMs([folderMakeMs, recoveryMs(0)])
+);
 
-it("warns with the failure code and goes on when the provider record folder cannot be listed", async () => {
-  const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-  const root = await folders.within(
-    folders.make("babojubot-recovery-"),
-    folderMakeMs,
-    "the recovery folder was not made"
-  );
-  // 목록을 읽을 수 없는 자리: 폴더 자리에 파일이 있다(ENOTDIR). 없음과 다른 오류다.
-  await writeFile(path.join(root, "providers"), "");
-  warn.mockClear().mockImplementation(() => {});
+it(
+  "warns with the failure code and goes on when the provider record folder cannot be listed",
+  async () => {
+    const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const root = await folders.within(
+      folders.make("babojubot-recovery-"),
+      folderMakeMs,
+      "the recovery folder was not made"
+    );
+    // 목록을 읽을 수 없는 자리: 폴더 자리에 파일이 있다(ENOTDIR). 없음과 다른 오류다.
+    await writeFile(path.join(root, "providers"), "");
+    warn.mockClear().mockImplementation(() => {});
 
-  await recoverProviderProcesses(root);
+    await recover(0, root);
 
-  expect(warn).toHaveBeenCalledWith(
-    expect.stringMatching(/process records could not be listed.*\(ENOTDIR\)/)
-  );
-});
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/process records could not be listed.*\(ENOTDIR\)/)
+    );
+  },
+  runnerMs([folderMakeMs, recoveryMs(0)])
+);
 
-it("warns with the failure code and goes on when one connection's record folder cannot be listed", async () => {
-  const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-  const root = await folders.within(
-    folders.make("babojubot-recovery-"),
-    folderMakeMs,
-    "the recovery folder was not made"
-  );
-  await mkdir(path.join(root, "providers", "codex"), { recursive: true });
-  await writeFile(path.join(root, "providers", "codex", "processes"), "");
-  warn.mockClear().mockImplementation(() => {});
+it(
+  "warns with the failure code and goes on when one connection's record folder cannot be listed",
+  async () => {
+    const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const root = await folders.within(
+      folders.make("babojubot-recovery-"),
+      folderMakeMs,
+      "the recovery folder was not made"
+    );
+    await mkdir(path.join(root, "providers", "codex"), { recursive: true });
+    await writeFile(path.join(root, "providers", "codex", "processes"), "");
+    warn.mockClear().mockImplementation(() => {});
 
-  await recoverProviderProcesses(root);
+    await recover(0, root);
 
-  expect(warn).toHaveBeenCalledWith(
-    expect.stringMatching(/codex process records.*\(ENOTDIR\)/)
-  );
-});
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/codex process records.*\(ENOTDIR\)/)
+    );
+  },
+  runnerMs([folderMakeMs, recoveryMs(0)])
+);
 
 // 기록 목록(#286 PR 3b-3b-1): 복구와 같은 자리·같은 이름 판정으로 남은 기록의 번호를 돌려준다. 판정은 하지 않는다(목록만). 복구와
 // 달리 읽지 못한 자리를 넘기지 않고 던진다: 목록을 부르는 쪽(chaos 장면 정리 등)은 "기록 없음"을 프로그램이 끝난 증거로 쓰므로,

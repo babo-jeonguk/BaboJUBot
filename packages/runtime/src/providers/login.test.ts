@@ -15,7 +15,7 @@ import {
   commandFailure,
   probeEnvironment,
 } from "@babojubot/process/test-support";
-import { runnerMs, claudeCallLimits } from "./test-support.ts";
+import { runnerMs, waitMs, claudeCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 const folders = testFolders();
@@ -36,33 +36,43 @@ async function tempDir() {
   return dir;
 }
 
-it("runs the login with the connection's environment and saves a pasted token privately", async () => {
-  const dataDir = await tempDir();
-  const seen = path.join(dataDir, "seen-home");
-  const provider = createClaudeProvider({
-    dataDir,
-    command: [
-      process.execPath,
-      "-e",
-      `require("node:fs").writeFileSync(${JSON.stringify(seen)}, process.env.HOME)`,
-    ],
-  });
-  const input = new PassThrough();
-  const { output, text } = recordedOutput(false);
-  const done = awaitedLater(
-    runLogin(provider, { input, output, stdio: "ignore" })
-  );
-  // 로그인 프로그램이 끝나고 토큰을 묻는 프롬프트가 나온 뒤에 붙여 넣는다.
-  await typeAfterPrompt(input, text, ["pasted-token\n"]);
-  input.end();
-  await done;
-  const home = path.join(dataDir, "providers/claude");
-  expect(await readFile(seen, "utf8")).toBe(home);
-  const token = path.join(home, "setup-token");
-  expect((await readFile(token, "utf8")).trim()).toBe("pasted-token");
-  if (process.platform !== "win32")
-    expect((await stat(token)).mode & 0o777).toBe(0o600);
-});
+it(
+  "runs the login with the connection's environment and saves a pasted token privately",
+  async () => {
+    const dataDir = await tempDir();
+    const seen = path.join(dataDir, "seen-home");
+    const provider = createClaudeProvider({
+      dataDir,
+      command: [
+        process.execPath,
+        "-e",
+        `require("node:fs").writeFileSync(${JSON.stringify(seen)}, process.env.HOME)`,
+      ],
+    });
+    const input = new PassThrough();
+    const { output, text } = recordedOutput(false);
+    // 로그인 실행에는 제품 상한이 없다(가짜 로그인 프로그램은 곧 끝난다)
+    const done = awaitedLater(
+      folders.acquire(
+        () => runLogin(provider, { input, output, stdio: "ignore" }),
+        "ends by itself",
+        "the login program",
+        { startMs: waitMs }
+      )
+    );
+    // 로그인 프로그램이 끝나고 토큰을 묻는 프롬프트가 나온 뒤에 붙여 넣는다.
+    await typeAfterPrompt(input, text, ["pasted-token\n"]);
+    input.end();
+    await folders.within(done, waitMs, "the login program did not end");
+    const home = path.join(dataDir, "providers/claude");
+    expect(await readFile(seen, "utf8")).toBe(home);
+    const token = path.join(home, "setup-token");
+    expect((await readFile(token, "utf8")).trim()).toBe("pasted-token");
+    if (process.platform !== "win32")
+      expect((await stat(token)).mode & 0o777).toBe(0o600);
+  },
+  runnerMs([folderMakeMs, waitMs])
+);
 
 // ---------- 터미널 입력 (#123) ----------
 // 터미널의 echo는 입력 터미널 드라이버가 한다. 출력 스트림만 봐서는 보이지 않으므로, 입력이 raw mode로
@@ -142,10 +152,15 @@ it.each([
     const { input, modes } = fakeTerminalInput();
     const { output, text, rawAtPrompt } = recordedOutput(outputIsTTY, input);
     const done = awaitedLater(
-      runLogin(connection, { input, output, stdio: "ignore" })
+      folders.acquire(
+        () => runLogin(connection, { input, output, stdio: "ignore" }),
+        "ends by itself",
+        "the login program",
+        { startMs: waitMs }
+      )
     );
     await typeAfterPrompt(input, text, ["  synthetic-", "token-123  \r"]);
-    await done;
+    await folders.within(done, waitMs, "the login program did not end");
     expect(text()).toContain("Paste the token");
     expect(rawAtPrompt()).toBe(true);
     expect(text()).not.toContain("synthetic");
@@ -156,86 +171,119 @@ it.each([
     expect(await readFile(tokenFile, "utf8")).toBe("synthetic-token-123\n");
     if (process.platform !== "win32")
       expect((await stat(tokenFile)).mode & 0o777).toBe(0o600);
-  }
+  },
+  runnerMs([folderMakeMs, waitMs])
 );
 
-it("skips on an empty terminal line and restores the terminal", async () => {
-  const dir = await tempDir();
-  const connection = stubConnection(dir);
-  const { input, modes } = fakeTerminalInput();
-  const { output, text } = recordedOutput(true);
-  const done = awaitedLater(
-    runLogin(connection, { input, output, stdio: "ignore" })
-  );
-  await typeAfterPrompt(input, text, ["\r"]);
-  await done;
-  expect(modes).toContain(true);
-  expect(input.isRaw).toBe(false);
-  await expect(stat(connection.login!.tokenFile!)).rejects.toMatchObject({
-    code: "ENOENT",
-  });
-});
+it(
+  "skips on an empty terminal line and restores the terminal",
+  async () => {
+    const dir = await tempDir();
+    const connection = stubConnection(dir);
+    const { input, modes } = fakeTerminalInput();
+    const { output, text } = recordedOutput(true);
+    const done = awaitedLater(
+      folders.acquire(
+        () => runLogin(connection, { input, output, stdio: "ignore" }),
+        "ends by itself",
+        "the login program",
+        { startMs: waitMs }
+      )
+    );
+    await typeAfterPrompt(input, text, ["\r"]);
+    await folders.within(done, waitMs, "the login program did not end");
+    expect(modes).toContain(true);
+    expect(input.isRaw).toBe(false);
+    await expect(stat(connection.login!.tokenFile!)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  },
+  runnerMs([folderMakeMs, waitMs])
+);
 
-it("cancels on Ctrl-C without saving and restores the terminal", async () => {
-  const dir = await tempDir();
-  const connection = stubConnection(dir);
-  const { input, modes } = fakeTerminalInput();
-  const { output, text } = recordedOutput(true);
-  const done = runLogin(connection, { input, output, stdio: "ignore" });
-  const settled = awaitedLater(
-    done.then(
-      () => undefined,
-      (error: unknown) => error
-    )
-  );
-  await typeAfterPrompt(input, text, ["partial-secret", "\x03"]);
-  expect(await settled).toMatchObject({ name: "AbortError" });
-  expect(text()).not.toContain("partial-secret");
-  expect(modes).toContain(true);
-  expect(input.isRaw).toBe(false);
-  await expect(stat(connection.login!.tokenFile!)).rejects.toMatchObject({
-    code: "ENOENT",
-  });
-});
+it(
+  "cancels on Ctrl-C without saving and restores the terminal",
+  async () => {
+    const dir = await tempDir();
+    const connection = stubConnection(dir);
+    const { input, modes } = fakeTerminalInput();
+    const { output, text } = recordedOutput(true);
+    const done = awaitedLater(
+      folders.acquire(
+        () => runLogin(connection, { input, output, stdio: "ignore" }),
+        "ends by itself",
+        "the login program",
+        { startMs: waitMs }
+      )
+    );
+    await typeAfterPrompt(input, text, ["partial-secret", "\x03"]);
+    expect(
+      await folders.rejection(done, waitMs, "the login program was not refused")
+    ).toMatchObject({ name: "AbortError" });
+    expect(text()).not.toContain("partial-secret");
+    expect(modes).toContain(true);
+    expect(input.isRaw).toBe(false);
+    await expect(stat(connection.login!.tokenFile!)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  },
+  runnerMs([folderMakeMs, waitMs])
+);
 
-it("restores the terminal when the input fails", async () => {
-  const dir = await tempDir();
-  const connection = stubConnection(dir);
-  const { input, modes } = fakeTerminalInput();
-  const { output, text } = recordedOutput(true);
-  const done = runLogin(connection, { input, output, stdio: "ignore" });
-  const settled = awaitedLater(
-    done.then(
-      () => undefined,
-      (error: unknown) => error
-    )
-  );
-  await typeAfterPrompt(input, text, [
-    "partial-secret",
-    new Error("input broke"),
-  ]);
-  expect(await settled).toMatchObject({ message: "input broke" });
-  expect(modes).toContain(true);
-  expect(input.isRaw).toBe(false);
-  await expect(stat(connection.login!.tokenFile!)).rejects.toMatchObject({
-    code: "ENOENT",
-  });
-});
+it(
+  "restores the terminal when the input fails",
+  async () => {
+    const dir = await tempDir();
+    const connection = stubConnection(dir);
+    const { input, modes } = fakeTerminalInput();
+    const { output, text } = recordedOutput(true);
+    const done = awaitedLater(
+      folders.acquire(
+        () => runLogin(connection, { input, output, stdio: "ignore" }),
+        "ends by itself",
+        "the login program",
+        { startMs: waitMs }
+      )
+    );
+    await typeAfterPrompt(input, text, [
+      "partial-secret",
+      new Error("input broke"),
+    ]);
+    expect(
+      await folders.rejection(done, waitMs, "the login program was not refused")
+    ).toMatchObject({ message: "input broke" });
+    expect(modes).toContain(true);
+    expect(input.isRaw).toBe(false);
+    await expect(stat(connection.login!.tokenFile!)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  },
+  runnerMs([folderMakeMs, waitMs])
+);
 
-it("leaves a terminal that was already in raw mode in raw mode", async () => {
-  const dir = await tempDir();
-  const connection = stubConnection(dir);
-  const { input, modes } = fakeTerminalInput();
-  input.isRaw = true;
-  const { output, text } = recordedOutput(true);
-  const done = awaitedLater(
-    runLogin(connection, { input, output, stdio: "ignore" })
-  );
-  await typeAfterPrompt(input, text, ["synthetic-token\r"]);
-  await done;
-  expect(modes.at(-1)).toBe(true);
-  expect(input.isRaw).toBe(true);
-});
+it(
+  "leaves a terminal that was already in raw mode in raw mode",
+  async () => {
+    const dir = await tempDir();
+    const connection = stubConnection(dir);
+    const { input, modes } = fakeTerminalInput();
+    input.isRaw = true;
+    const { output, text } = recordedOutput(true);
+    const done = awaitedLater(
+      folders.acquire(
+        () => runLogin(connection, { input, output, stdio: "ignore" }),
+        "ends by itself",
+        "the login program",
+        { startMs: waitMs }
+      )
+    );
+    await typeAfterPrompt(input, text, ["synthetic-token\r"]);
+    await folders.within(done, waitMs, "the login program did not end");
+    expect(modes.at(-1)).toBe(true);
+    expect(input.isRaw).toBe(true);
+  },
+  runnerMs([folderMakeMs, waitMs])
+);
 
 // ---------- 실제 PTY (#123) ----------
 // POSIX에서 python3 pty로 실제 터미널을 만들어 커널 line discipline의 echo까지 본다. Windows ConPTY는 범위 밖이며

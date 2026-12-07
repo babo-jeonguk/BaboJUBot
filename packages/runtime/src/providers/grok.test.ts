@@ -14,7 +14,7 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
-import { request, waitMs, grokCallLimits } from "./test-support.ts";
+import { request, runnerMs, grokCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 // `grok agent --no-leader stdio` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
@@ -26,7 +26,11 @@ const providers = providerOwnership(folders);
  * 가짜 프로그램 하나의 시작부터 끝까지라 보고하는 기다림 하나의 상한(`waitMs`)으로 기다린다.
  */
 const modelRefusal = (listing: Acquiring<unknown>) =>
-  folders.rejection(listing, waitMs, "the model list was not refused");
+  folders.rejection(
+    listing,
+    grokCallLimits.listModels,
+    "the model list was not refused"
+  );
 const createGrokProvider = providers.owning(
   unownedGrokProvider,
   grokCallLimits
@@ -191,199 +195,301 @@ describe("Grok Build ACP", () => {
     });
   });
 
-  it("fails the run without sending session/prompt when the chosen model is refused", async () => {
-    const root = await folders.within(
-      folders.make("grok-model-refused-"),
-      folderMakeMs,
-      "the Grok folder was not made"
-    );
-    const { script, logFile } = await writeRecordingAcpPeer(root, {
-      expectedArgs: ["agent", "--no-leader", "stdio"],
-      body: [
-        "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
-        "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'saved' } });",
-        "  else if (msg.method === 'session/set_config_option') out({ id: msg.id, error: { message: 'model unavailable' } });",
-      ].join("\n"),
-    });
-    const result = await createGrokProvider({
-      dataDir: root,
-      command: [process.execPath, script],
-    }).adapter.execute(
-      {
-        ...request(),
-        model: "grok-4.5",
-        workspace: acpWorkspace(root),
-      },
-      { signal: new AbortController().signal, emit: async () => {} }
-    );
-    expect(result).toEqual({
-      stopReason: "failed",
-      error: "고른 모델을 쓸 수 없어 실행하지 않았습니다.",
-      summary: null,
-      usage: null,
-      nextSession: null,
-    });
-    const received = await readRecordedFrames(logFile);
-    expect(received.map((frame) => frame.method)).toEqual([
-      "initialize",
-      "session/new",
-      "session/set_config_option",
-    ]);
-  });
+  it(
+    "fails the run without sending session/prompt when the chosen model is refused",
+    async () => {
+      const root = await folders.within(
+        folders.make("grok-model-refused-"),
+        folderMakeMs,
+        "the Grok folder was not made"
+      );
+      const { script, logFile } = await writeRecordingAcpPeer(root, {
+        expectedArgs: ["agent", "--no-leader", "stdio"],
+        body: [
+          "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
+          "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'saved' } });",
+          "  else if (msg.method === 'session/set_config_option') out({ id: msg.id, error: { message: 'model unavailable' } });",
+        ].join("\n"),
+      });
+      const result = await folders.within(
+        createGrokProvider({
+          dataDir: root,
+          command: [process.execPath, script],
+        }).adapter.execute(
+          {
+            ...request(),
+            model: "grok-4.5",
+            workspace: acpWorkspace(root),
+          },
+          { signal: new AbortController().signal, emit: async () => {} }
+        ),
+        grokCallLimits.execute,
+        "the run did not end"
+      );
+      expect(result).toEqual({
+        stopReason: "failed",
+        error: "고른 모델을 쓸 수 없어 실행하지 않았습니다.",
+        summary: null,
+        usage: null,
+        nextSession: null,
+      });
+      const received = await readRecordedFrames(logFile);
+      expect(received.map((frame) => frame.method)).toEqual([
+        "initialize",
+        "session/new",
+        "session/set_config_option",
+      ]);
+    },
+    runnerMs([folderMakeMs, grokCallLimits.execute])
+  );
 });
 
 describe("Grok readiness and models", () => {
-  it("parses ANSI-colored bullet models while ignoring lowercase and uppercase prose bullets", async () => {
-    const root = await folders.within(
-      folders.make("grok-ready-"),
-      folderMakeMs,
-      "the Grok folder was not made"
-    );
-    const program = await createProbeFixture(root);
-    const signal = new AbortController().signal;
-    const provider = createGrokProvider({
-      dataDir: root,
-      command: [process.execPath, program, "ready"],
-    });
-    await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-      status: "ready",
-      reason: null,
-    });
-    await expect(provider.listModels?.(signal)).resolves.toEqual([
-      { id: "grok-4.7", label: "grok-4.7" },
-      { id: "grok-4.5", label: "grok-4.5" },
-    ]);
-  });
-
-  it("accepts model-only exit-0 output with bracketed count headers and top-level JSON model arrays", async () => {
-    const root = await folders.within(
-      folders.make("grok-formats-"),
-      folderMakeMs,
-      "the Grok folder was not made"
-    );
-    const program = await createProbeFixture(root);
-    const signal = new AbortController().signal;
-
-    const modelsOnly = createGrokProvider({
-      dataDir: root,
-      id: "grok-models-only",
-      command: [process.execPath, program, "models-only"],
-    });
-    await expect(modelsOnly.adapter.checkReadiness(signal)).resolves.toEqual({
-      status: "ready",
-      reason: null,
-    });
-    await expect(modelsOnly.listModels?.(signal)).resolves.toEqual([
-      { id: "Grok-4.8", label: "Grok-4.8" },
-    ]);
-
-    const digitless = createGrokProvider({
-      dataDir: root,
-      id: "grok-digitless",
-      command: [process.execPath, program, "digitless-model"],
-    });
-    await expect(digitless.adapter.checkReadiness(signal)).resolves.toEqual({
-      status: "ready",
-      reason: null,
-    });
-    await expect(digitless.listModels?.(signal)).resolves.toEqual([
-      { id: "grok-fast", label: "grok-fast" },
-    ]);
-
-    const warned = createGrokProvider({
-      dataDir: root,
-      id: "grok-ready-warn",
-      command: [process.execPath, program, "ready-stderr-warn"],
-    });
-    await expect(warned.adapter.checkReadiness(signal)).resolves.toEqual({
-      status: "ready",
-      reason: null,
-    });
-
-    const jsonArray = createGrokProvider({
-      dataDir: root,
-      id: "grok-json-array",
-      command: [process.execPath, program, "json-array"],
-    });
-    await expect(jsonArray.listModels?.(signal)).resolves.toEqual([
-      { id: "grok-json-1", label: "Grok JSON 1" },
-    ]);
-  });
-
-  it("reports product_login_missing for ANSI-wrapped signed-out stderr and exit-0 auth prompts", async () => {
-    const root = await folders.within(
-      folders.make("grok-signed-out-"),
-      folderMakeMs,
-      "the Grok folder was not made"
-    );
-    const program = await createProbeFixture(root);
-    const signal = new AbortController().signal;
-    for (const [id, mode] of [
-      ["grok-out", "signed-out"],
-      ["grok-out-zero", "signed-out-zero"],
-      ["grok-out-stderr", "signed-out-stderr"],
-    ] as const) {
+  it(
+    "parses ANSI-colored bullet models while ignoring lowercase and uppercase prose bullets",
+    async () => {
+      const root = await folders.within(
+        folders.make("grok-ready-"),
+        folderMakeMs,
+        "the Grok folder was not made"
+      );
+      const program = await createProbeFixture(root);
+      const signal = new AbortController().signal;
       const provider = createGrokProvider({
         dataDir: root,
-        id,
-        command: [process.execPath, program, mode],
+        command: [process.execPath, program, "ready"],
       });
-      await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-        status: "not_ready",
-        reason: "product_login_missing",
+      expect(
+        await folders.within(
+          provider.adapter.checkReadiness(signal),
+          grokCallLimits.checkReadiness,
+          "the readiness check did not end"
+        )
+      ).toEqual({
+        status: "ready",
+        reason: null,
       });
-    }
-  });
-
-  it("fails closed with check_failed on help banners with bullets or non-zero failures", async () => {
-    const root = await folders.within(
-      folders.make("grok-fail-closed-"),
+      expect(
+        await folders.within(
+          provider.listModels!(signal),
+          grokCallLimits.listModels,
+          "the model list did not end"
+        )
+      ).toEqual([
+        { id: "grok-4.7", label: "grok-4.7" },
+        { id: "grok-4.5", label: "grok-4.5" },
+      ]);
+    },
+    runnerMs([
       folderMakeMs,
-      "the Grok folder was not made"
-    );
-    const program = await createProbeFixture(root);
-    const signal = new AbortController().signal;
-    for (const [id, mode] of [
-      ["grok-unknown", "unknown-help"],
-      ["grok-expired", "expired-line"],
-      ["grok-broken", "broken"],
-    ] as const) {
-      const provider = createGrokProvider({
+      grokCallLimits.checkReadiness,
+      grokCallLimits.listModels,
+    ])
+  );
+
+  it(
+    "accepts model-only exit-0 output with bracketed count headers and top-level JSON model arrays",
+    async () => {
+      const root = await folders.within(
+        folders.make("grok-formats-"),
+        folderMakeMs,
+        "the Grok folder was not made"
+      );
+      const program = await createProbeFixture(root);
+      const signal = new AbortController().signal;
+
+      const modelsOnly = createGrokProvider({
         dataDir: root,
-        id,
-        command: [process.execPath, program, mode],
+        id: "grok-models-only",
+        command: [process.execPath, program, "models-only"],
       });
-      await expect(provider.adapter.checkReadiness(signal)).resolves.toEqual({
-        status: "not_ready",
-        reason: "check_failed",
+      expect(
+        await folders.within(
+          modelsOnly.adapter.checkReadiness(signal),
+          grokCallLimits.checkReadiness,
+          "the readiness check did not end"
+        )
+      ).toEqual({
+        status: "ready",
+        reason: null,
       });
-    }
-  });
+      expect(
+        await folders.within(
+          modelsOnly.listModels!(signal),
+          grokCallLimits.listModels,
+          "the model list did not end"
+        )
+      ).toEqual([{ id: "Grok-4.8", label: "Grok-4.8" }]);
 
-  it("rejects empty model lists and reports program_missing for absent binaries", async () => {
-    const root = await folders.within(
-      folders.make("grok-missing-"),
+      const digitless = createGrokProvider({
+        dataDir: root,
+        id: "grok-digitless",
+        command: [process.execPath, program, "digitless-model"],
+      });
+      expect(
+        await folders.within(
+          digitless.adapter.checkReadiness(signal),
+          grokCallLimits.checkReadiness,
+          "the readiness check did not end"
+        )
+      ).toEqual({
+        status: "ready",
+        reason: null,
+      });
+      expect(
+        await folders.within(
+          digitless.listModels!(signal),
+          grokCallLimits.listModels,
+          "the model list did not end"
+        )
+      ).toEqual([{ id: "grok-fast", label: "grok-fast" }]);
+
+      const warned = createGrokProvider({
+        dataDir: root,
+        id: "grok-ready-warn",
+        command: [process.execPath, program, "ready-stderr-warn"],
+      });
+      expect(
+        await folders.within(
+          warned.adapter.checkReadiness(signal),
+          grokCallLimits.checkReadiness,
+          "the readiness check did not end"
+        )
+      ).toEqual({
+        status: "ready",
+        reason: null,
+      });
+
+      const jsonArray = createGrokProvider({
+        dataDir: root,
+        id: "grok-json-array",
+        command: [process.execPath, program, "json-array"],
+      });
+      expect(
+        await folders.within(
+          jsonArray.listModels!(signal),
+          grokCallLimits.listModels,
+          "the model list did not end"
+        )
+      ).toEqual([{ id: "grok-json-1", label: "Grok JSON 1" }]);
+    },
+    runnerMs([
       folderMakeMs,
-      "the Grok folder was not made"
-    );
-    const program = await createProbeFixture(root);
-    const signal = new AbortController().signal;
-    const emptyModels = createGrokProvider({
-      dataDir: root,
-      id: "grok-empty",
-      command: [process.execPath, program, "empty-models"],
-    });
-    expect(await modelRefusal(emptyModels.listModels!(signal))).toMatchObject({
-      message: expect.stringContaining("Grok returned no models"),
-    });
-    const missing = createGrokProvider({
-      dataDir: root,
-      id: "grok-missing",
-      command: [path.join(root, "missing-grok")],
-    });
-    await expect(missing.adapter.checkReadiness(signal)).resolves.toEqual({
-      status: "not_ready",
-      reason: "program_missing",
-    });
-  });
+      4 * grokCallLimits.checkReadiness,
+      3 * grokCallLimits.listModels,
+    ])
+  );
+
+  it(
+    "reports product_login_missing for ANSI-wrapped signed-out stderr and exit-0 auth prompts",
+    async () => {
+      const root = await folders.within(
+        folders.make("grok-signed-out-"),
+        folderMakeMs,
+        "the Grok folder was not made"
+      );
+      const program = await createProbeFixture(root);
+      const signal = new AbortController().signal;
+      for (const [id, mode] of [
+        ["grok-out", "signed-out"],
+        ["grok-out-zero", "signed-out-zero"],
+        ["grok-out-stderr", "signed-out-stderr"],
+      ] as const) {
+        const provider = createGrokProvider({
+          dataDir: root,
+          id,
+          command: [process.execPath, program, mode],
+        });
+        expect(
+          await folders.within(
+            provider.adapter.checkReadiness(signal),
+            grokCallLimits.checkReadiness,
+            "the readiness check did not end"
+          )
+        ).toEqual({
+          status: "not_ready",
+          reason: "product_login_missing",
+        });
+      }
+    },
+    runnerMs([folderMakeMs, 3 * grokCallLimits.checkReadiness])
+  );
+
+  it(
+    "fails closed with check_failed on help banners with bullets or non-zero failures",
+    async () => {
+      const root = await folders.within(
+        folders.make("grok-fail-closed-"),
+        folderMakeMs,
+        "the Grok folder was not made"
+      );
+      const program = await createProbeFixture(root);
+      const signal = new AbortController().signal;
+      for (const [id, mode] of [
+        ["grok-unknown", "unknown-help"],
+        ["grok-expired", "expired-line"],
+        ["grok-broken", "broken"],
+      ] as const) {
+        const provider = createGrokProvider({
+          dataDir: root,
+          id,
+          command: [process.execPath, program, mode],
+        });
+        expect(
+          await folders.within(
+            provider.adapter.checkReadiness(signal),
+            grokCallLimits.checkReadiness,
+            "the readiness check did not end"
+          )
+        ).toEqual({
+          status: "not_ready",
+          reason: "check_failed",
+        });
+      }
+    },
+    runnerMs([folderMakeMs, 3 * grokCallLimits.checkReadiness])
+  );
+
+  it(
+    "rejects empty model lists and reports program_missing for absent binaries",
+    async () => {
+      const root = await folders.within(
+        folders.make("grok-missing-"),
+        folderMakeMs,
+        "the Grok folder was not made"
+      );
+      const program = await createProbeFixture(root);
+      const signal = new AbortController().signal;
+      const emptyModels = createGrokProvider({
+        dataDir: root,
+        id: "grok-empty",
+        command: [process.execPath, program, "empty-models"],
+      });
+      expect(await modelRefusal(emptyModels.listModels!(signal))).toMatchObject(
+        {
+          message: expect.stringContaining("Grok returned no models"),
+        }
+      );
+      const missing = createGrokProvider({
+        dataDir: root,
+        id: "grok-missing",
+        command: [path.join(root, "missing-grok")],
+      });
+      expect(
+        await folders.within(
+          missing.adapter.checkReadiness(signal),
+          grokCallLimits.checkReadiness,
+          "the readiness check did not end"
+        )
+      ).toEqual({
+        status: "not_ready",
+        reason: "program_missing",
+      });
+    },
+    runnerMs([
+      folderMakeMs,
+      grokCallLimits.listModels,
+      grokCallLimits.checkReadiness,
+    ])
+  );
 });
