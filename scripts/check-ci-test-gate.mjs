@@ -16,6 +16,7 @@ const suites = [
   ["tests / db", process.env.DB_RESULT],
   ["tests / server", process.env.SERVER_RESULT],
   ["tests / opencode", process.env.OPENCODE_RESULT],
+  ["tests / opencode newest", process.env.OPENCODE_NEWEST_RESULT],
   ["runtime on macos-latest", process.env.MACOS_RESULT],
   ["runtime on windows-latest", process.env.WINDOWS_RESULT],
   ["e2e on windows-latest (1/2)", process.env.E2E_WINDOWS_1_RESULT],

@@ -68,37 +68,90 @@ const failure = (): RunResult => ({
   usage: null,
   nextSession: null,
 });
+/** 실행 시도에 남는 제품 문구에 붙이는 HTTP 상태. 100–599 정수만 붙이고, 그 밖의 값은 붙이지 않는다. */
+const httpNote = (status: unknown) =>
+  typeof status === "number" &&
+  Number.isInteger(status) &&
+  status >= 100 &&
+  status <= 599
+    ? `(HTTP ${status})`
+    : "";
+/**
+ * 실행 시도가 실패로 끝난 경계마다 사용자에게 보이는 제품 문구(#305). 문구는 제품이 쓴 고정 문장이고, 사용자가 할 일만 담는다.
+ * 응답 본문·원문 오류·자격 증명·연구 입력은 넣지 않는다. 진단에는 오류의 code만 로그로 남는다.
+ */
+const failedWith = (error: string): RunResult => ({ ...failure(), error });
+const notReadyFailure = () =>
+  failedWith(
+    `OpenCode가 ${pluginActivationMs / 1000}초 안에 준비를 마치지 못해 실행을 시작하지 않았습니다. OpenCode 설정과 plugin을 확인한 뒤 다시 실행해 주세요.`
+  );
+const noModelsFailure = () =>
+  failedWith(
+    "OpenCode에서 쓸 수 있는 모델을 찾지 못해 실행을 시작하지 않았습니다. 프로바이더 로그인과 OpenCode 설정을 확인해 주세요."
+  );
+/** `model`은 조직이 고른 모델 ID다. 사용자가 고칠 값이라 문구에 넣는다. */
+const missingModelFailure = (model: string) =>
+  failedWith(
+    `선택한 모델(${model})을 OpenCode에서 찾지 못해 실행을 시작하지 않았습니다. 조직의 모델 설정과 프로바이더 로그인을 확인해 주세요.`
+  );
+const unreadableFailure = () =>
+  failedWith(
+    "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요."
+  );
+const cutOffFailure = () =>
+  failedWith(
+    "실행이 끝났다는 알림을 받기 전에 OpenCode와의 연결이 끊겼습니다. 다시 실행해 주세요."
+  );
+const startFailure = () =>
+  failedWith(
+    "OpenCode 서버를 시작하지 못했습니다. OpenCode 설치와 설정을 확인한 뒤 다시 실행해 주세요."
+  );
+const connectionLostFailure = () =>
+  failedWith(
+    "OpenCode 서버에 요청하는 중 연결이 끊겼습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요."
+  );
+const timedOutFailure = () =>
+  failedWith(
+    "OpenCode 서버가 제한 시간 안에 답하지 않아 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요."
+  );
+const httpFailure = (status: number) =>
+  failedWith(
+    `OpenCode 서버가 요청을 처리하지 못했습니다${httpNote(status)}. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 설치를 확인해 주세요.`
+  );
 /**
  * 2.2.6 `session.execution.failed`의 `data.error`(type·선택 status)를 공개할 수 있는 종료 결과로 바꾼다.
  * 원문 `message`·`response.body`는 모델 서비스의 응답·연구 내용·비밀값을 담을 수 있어 옮기지 않고, 제품이 쓴 문구만 쓴다.
- * 요청 거부와 명시적 인증 실패만 구분하며, 그 밖의 종류와 모양이 맞지 않는 값은 일반 실패다.
+ * 요청 거부와 명시적 인증 실패는 각자의 안내로, 그 밖의 종류는 모르는 실패 종류로 알린다. 종류(`type`)를 글자로 읽을 수 없는
+ * 오류는 모르는 종류와 다른, 읽을 수 없는 종료 정보다(#305).
  */
 function failedExecution(error: unknown): RunResult {
   const { type, status } = record(error);
-  const http =
-    typeof status === "number" &&
-    Number.isInteger(status) &&
-    status >= 100 &&
-    status <= 599
-      ? `(HTTP ${status})`
-      : "";
+  const http = httpNote(status);
+  if (typeof type !== "string")
+    return failedWith(
+      "OpenCode가 보낸 실행 종료 정보를 읽을 수 없습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요."
+    );
   if (type === "provider.invalid-request")
-    return {
-      ...failure(),
-      error: `모델 서비스가 요청을 거부했습니다${http}. 도구 정의나 입력이 이 모델과 맞지 않을 수 있습니다.`,
-    };
+    return failedWith(
+      `모델 서비스가 요청을 거부했습니다${http}. 도구 정의나 입력이 이 모델과 맞지 않을 수 있습니다.`
+    );
   if (type === "provider.auth")
     return {
-      ...failure(),
-      error: `모델 서비스가 인증을 거부했습니다${http}. 프로바이더 로그인을 확인해 주세요.`,
+      ...failedWith(
+        `모델 서비스가 인증을 거부했습니다${http}. 프로바이더 로그인을 확인해 주세요.`
+      ),
       errorCode: "login_required",
     };
-  return failure();
+  return failedWith(
+    `OpenCode가 실행을 실패로 끝냈습니다${http}. 다시 실행해 보고, 같은 일이 계속되면 프로바이더 상태를 확인해 주세요.`
+  );
 }
 /** 서버가 실패로 답한 요청. 진단에는 HTTP 상태가 코드(`HTTP_503` 등)로 남는다. */
 class HttpFailure extends Error {
   readonly status: number;
   readonly code: string;
+  /** plugin 활성화 중이라는 답을 받고 기다리다 활성화 시한(`pluginActivationMs`)에 끊겼는가. */
+  readonly activating: boolean;
   /** `activating`: plugin 활성화 중이라는 답을 받고 기다리다 활성화 시한(`pluginActivationMs`)에 끊겼다. 그 밖의 실패 답과 다른 code로 남는다. */
   constructor(status: number, activating = false) {
     super(
@@ -107,14 +160,209 @@ class HttpFailure extends Error {
         : `Provider request failed (HTTP ${status})`
     );
     this.status = status;
+    this.activating = activating;
     this.code = activating ? "plugins_not_activated" : `HTTP_${status}`;
   }
+}
+/** 제품이 아는 모양이 아닌 OpenCode 답(#305). 무엇의 답이었는지만 담고, 본문은 담지 않는다. */
+class UnreadableAnswer extends Error {
+  readonly code = "unreadable_answer";
+  constructor(what: string) {
+    super(`OpenCode answered ${what} in a shape the product does not know`);
+  }
+}
+/**
+ * 모델 목록 기다림이 활성화 시한(`pluginActivationMs`)에 끊겼다(#305). `stage`는 그때 기다리던 것이다: `plugins`는 첫 plugin
+ * 활성화 회차가 끝나지 않음, `models`는 활성화 뒤에도 모델 목록이 빔, `model`은 목록에 지정한 모델이 없음.
+ */
+class CatalogNotSettled extends Error {
+  readonly code: string;
+  readonly stage: "plugins" | "models" | "model";
+  /** 지정한 모델(`stage`가 `model`일 때). */
+  readonly model: string;
+  constructor(stage: "plugins" | "models" | "model", model = "") {
+    super(`OpenCode's model list did not settle (${stage})`);
+    this.stage = stage;
+    this.model = model;
+    this.code = {
+      plugins: "plugins_not_activated",
+      models: "models_empty",
+      model: "model_missing",
+    }[stage];
+  }
+}
+/** 요청이 상한(`requestTimeoutMs` 등) 안에 답(본문 포함)을 마치지 못했다. */
+class RequestTimedOut extends Error {
+  readonly code = "request_timed_out";
+  constructor(route: string) {
+    super(`OpenCode did not answer ${route} in time`);
+  }
+}
+/** 요청하거나 답 본문을 읽는 중 서버와의 연결이 끊겼다(`cause`: fetch가 알린 네트워크 오류). */
+class ConnectionLost extends Error {
+  readonly code = "connection_lost";
+  constructor(route: string, cause: unknown) {
+    super(`The connection to OpenCode was lost during ${route}`, { cause });
+  }
+}
+/**
+ * fetch와 답 본문 읽기의 실패에서 끊긴 연결을 가린다. fetch는 네트워크 오류를 `TypeError`로, 끊긴(abort) 요청은 그 signal의 이유로
+ * 거절한다(WHATWG Fetch). 그래서 `TypeError`만 끊긴 연결이고, 시한·취소의 이유(제품의 오류, `AbortError`)는 그대로 둔다.
+ */
+const lostConnectionOr = (error: unknown, route: string) =>
+  error instanceof TypeError ? new ConnectionLost(route, error) : error;
+/**
+ * 답 본문을 JSON 값으로 받는다. 받다가 끊기면 그 이유(끊긴 연결은 `ConnectionLost`)로 실패하고, JSON이 아니면 `undefined`다. 어떤
+ * 모양이어야 하는지는 부르는 쪽이 정한다(503 "준비 중" 판정, `json`의 객체 판정).
+ */
+async function parsedBody(response: Response, route: string) {
+  const text = await response.text().catch((error: unknown) => {
+    throw lostConnectionOr(error, route);
+  });
+  return orIfUnreadable(() => JSON.parse(text) as unknown, undefined);
+}
+/**
+ * 서버가 주소를 알리기 전에 끝났다(`closed`), 시작 상한(`startupLimitMs`) 안에 주소를 알리지 않았다(`timeout`), 격리 실행의 역방향
+ * 중계를 열지 못했다(`relay`).
+ */
+class ServerStartFailed extends Error {
+  readonly code: string;
+  constructor(kind: "closed" | "timeout" | "relay") {
+    super(`The OpenCode server did not start (${kind})`);
+    this.code = `server_start_${kind}`;
+  }
+}
+/** 실행이 끝났다는 이벤트 없이 이벤트 흐름이 끝났거나 읽다가 끊겼다(`cause`: 끊긴 이유). */
+class EventStreamEnded extends Error {
+  readonly code = "event_stream_ended";
+  constructor(cause?: unknown) {
+    super(
+      "The OpenCode event stream ended before the run ended",
+      cause === undefined ? undefined : { cause }
+    );
+  }
+}
+/**
+ * 이벤트 흐름의 조각. 읽다가 끊기면(서버가 끝나 연결이 끊김 등) 끝난 흐름과 같은 원인(`EventStreamEnded`)으로 실패한다. 부르는 쪽이
+ * 먼저 그만두면 흐름을 닫는다(스트림 iterator의 `return`).
+ */
+async function* chunksOf(body: ReadableStream<Uint8Array>) {
+  const iterator = body[Symbol.asyncIterator]();
+  try {
+    for (;;) {
+      let next: IteratorResult<Uint8Array>;
+      try {
+        next = await iterator.next();
+      } catch (cause) {
+        throw new EventStreamEnded(cause);
+      }
+      if (next.done) return;
+      yield next.value;
+    }
+  } finally {
+    await iterator.return?.();
+  }
+}
+/**
+ * 실행 시도가 실패로 끝난 원인을 공개 결과로 바꾼다. 취소와 인증 중계 실패는 부르는 쪽이 먼저 가린다. 제품이 아는 원인만 각자의
+ * 문구로 알리고, 그 밖의 예외는 일반 실패다.
+ */
+function failureFor(error: unknown): RunResult {
+  if (error instanceof CatalogNotSettled)
+    switch (error.stage) {
+      case "plugins":
+        return notReadyFailure();
+      case "models":
+        return noModelsFailure();
+      case "model":
+        return missingModelFailure(error.model);
+    }
+  if (error instanceof HttpFailure)
+    return error.activating ? notReadyFailure() : httpFailure(error.status);
+  if (error instanceof UnreadableAnswer) return unreadableFailure();
+  if (error instanceof EventStreamEnded) return cutOffFailure();
+  if (error instanceof RequestTimedOut) return timedOutFailure();
+  if (error instanceof ConnectionLost) return connectionLostFailure();
+  if (error instanceof ServerStartFailed) return startFailure();
+  // 제품이 이름 붙이지 않은 예외다. 원인은 부르는 쪽이 code로 로그에 남긴다.
+  return failure();
+}
+// OpenCode 답의 판독 경계(#305). 답은 종류마다 아래 판독 하나로만 읽고, 제품이 아는 모양이 아니면 빈 값·기본값으로 접지 않고
+// `UnreadableAnswer`로 실패한다. 각 판독은 제품이 쓰는 최소 필수 필드만 본다.
+/** 배열이 아닌 객체인가. */
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+/** OpenCode 답의 `data` 목록. 목록이 아니면 제품이 아는 모양이 아니다(빈 목록으로 치지 않는다). */
+function listIn(answer: Record<string, unknown>, what: string): unknown[] {
+  if (!Array.isArray(answer.data)) throw new UnreadableAnswer(what);
+  return answer.data;
+}
+/** 항목마다 객체인 `data` 목록(로그인 목록 등). 객체가 아닌 항목이 있으면 `UnreadableAnswer`다. */
+function objectsIn(
+  answer: Record<string, unknown>,
+  what: string
+): Record<string, unknown>[] {
+  return listIn(answer, what).map((item) => {
+    if (!isObject(item)) throw new UnreadableAnswer(what);
+    return item;
+  });
+}
+/**
+ * plugin 목록(`plugin.list`). 항목마다 OpenCode `Plugin.Info`의 필수 필드가 있어야 한다: `source`(글자 `type`), `state`(글자
+ * `status`), `features`(객체). 이 스키마는 v2.2.6·v2.3.2·v2.4.0·v2.4.2에서 같다(packages/schema/src/plugin.ts; `id`는 선택). 깨진
+ * 항목이 하나라도 있으면 목록 전체가 읽을 수 없는 답이다(모델 목록과 같은 규칙). 값(어느 상태인지)은 판정하지 않는다: 활성화가
+ * 끝났는지는 이 판독을 지난 항목이 있는지로만 본다.
+ */
+function pluginsIn(answer: Record<string, unknown>): Record<string, unknown>[] {
+  return objectsIn(answer, "the plugin list").map((item) => {
+    const { source, state, features } = item;
+    if (
+      !isObject(source) ||
+      typeof source.type !== "string" ||
+      !isObject(state) ||
+      typeof state.status !== "string" ||
+      !isObject(features)
+    )
+      throw new UnreadableAnswer("the plugin list");
+    return item;
+  });
+}
+/** 세션 답의 `data`. `id`는 OpenCode 세션의 필수 필드다. */
+type ListedSession = Record<string, unknown> & { id: string };
+/**
+ * 세션 답(만들기·이전 세션 조회·실행 뒤 다시 읽기가 함께 쓴다). `data`가 객체이고 `id`가 글자여야 하며, 조회한 세션이면
+ * (`expected`) 그 id여야 한다. 사용량 필드(`tokens`·`cost`)는 선택이라 여기서 보지 않는다(없으면 보고 안 됨, `sessionUsage`).
+ */
+function sessionIn(
+  answer: Record<string, unknown>,
+  what: string,
+  expected?: string
+): ListedSession {
+  const { data } = answer;
+  if (
+    !isObject(data) ||
+    typeof data.id !== "string" ||
+    (expected !== undefined && data.id !== expected)
+  )
+    throw new UnreadableAnswer(what);
+  return { ...data, id: data.id };
+}
+/** 모델 목록의 항목. `id`·`providerID`는 OpenCode `Model.Info`의 필수 필드다. */
+type ListedModel = Record<string, unknown> & { id: string; providerID: string };
+/** 모델 목록. 항목마다 `id`·`providerID`가 글자가 아니면 목록 전체를 읽을 수 없는 답으로 본다(실행·준비 확인·목록 조회가 같다). */
+function modelsIn(answer: Record<string, unknown>): ListedModel[] {
+  return objectsIn(answer, "the model list").map((item) => {
+    const { id, providerID } = item;
+    if (typeof id !== "string" || typeof providerID !== "string")
+      throw new UnreadableAnswer("the model list");
+    return { ...item, id, providerID };
+  });
 }
 /**
  * OpenCode가 Location의 plugin 활성화를 다 기다리지 못했다는 답인가. 2.2.6은 서버를 연 뒤에도 plugin 활성화를 이어 가고, 모델 목록 등
  * Location 경로는 활성화를 5초 기다린 뒤에도 끝나지 않으면 503 `{ _tag: "ServiceUnavailableError", service: "plugin" }`으로 답한다
- * (server/src/location.ts `awaitPlugins`). 준비를 알리는 신호(stdout 줄·event·상태 경로)는 없다. 이 모양만 "준비 중"으로 보고, 그 밖의
- * 실패 답은 실패다.
+ * (server/src/location.ts `awaitPlugins`). 이 모양만 "준비 중"으로 보고, 그 밖의 실패 답은 실패다. v2.4.0부터는 이 기다림 없이 그
+ * 순간의 목록을 200으로 주므로, 모델 목록은 plugin 목록을 준비 신호로 삼아 다시 읽는다(`askUntil`, #305).
  */
 const pluginsActivating = (body: unknown) => {
   const answer = record(body);
@@ -124,12 +372,18 @@ const pluginsActivating = (body: unknown) => {
 };
 /**
  * 서버 주소를 받은 때부터의 plugin 활성화 시한. 그 안에서는 "준비 중" 답만 다시 묻는다(공식 Desktop 클라이언트도 이 답에만 다시
- * 묻는다: client/src/service-probe.ts). "준비 중" 답을 받은 뒤의 기다림(쉼·다시 묻기의 답·그 503 본문 판독)이 이 시한에 끊기면
- * `plugins_not_activated`, 첫 답의 503 본문 판독이 끊기면 활성화 중인지 모르는 503(`HTTP_503`)으로 실패한다.
+ * 묻는다: client/src/service-probe.ts). "준비 중" 답을 받은 뒤의 기다림(쉼·다시 묻기의 답과 그 본문·그 503 본문 판독)이 이 시한에 끊기면
+ * `plugins_not_activated`, 첫 답의 503 본문 판독이 끊기면 활성화 중인지 모르는 503(`HTTP_503`)으로 실패한다. 모델 목록이 차기를
+ * 기다리는 다시 묻기(`askUntil`)도 같은 활성화 기다림이라 이 시한 하나에 묶인다(#305).
  */
 export const pluginActivationMs = 60_000;
 /** "준비 중" 답 뒤 다시 묻기 전의 쉼. 서버가 답하기 전에 이미 5초 기다리므로, 곧바로 답한 경우에도 연달아 묻지 않게만 한다. */
 export const activationPauseMs = 1_000;
+/**
+ * 200으로 온 plugin·모델 목록이 아직 차지 않았을 때 다시 묻기 전의 쉼(#305). v2.4는 목록을 기다리지 않고 바로 답하므로 짧게 둔다
+ * (v2.4.2 실제 CLI에서 목록이 차기까지 0.97–1.95초).
+ */
+export const catalogPauseMs = 250;
 /** `clock`으로 `ms`를 쉰다. `signal`이 끝나면 타이머를 풀고 그 이유로 거절한다. */
 function pauseOn(clock: Clock, ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -145,8 +399,8 @@ function pauseOn(clock: Clock, ms: number, signal: AbortSignal) {
     signal.addEventListener("abort", stop, { once: true });
   });
 }
-/** 서버 요청의 응답 제한. 모델 목록은 실제로 몇 초씩 걸린다. */
-const requestTimeoutMs = 60_000;
+/** 서버 요청의 응답(본문 포함) 제한. 모델 목록은 실제로 몇 초씩 걸린다. 지나면 `RequestTimedOut`이다. */
+export const requestTimeoutMs = 60_000;
 /** 끼워 넣기 응답 제한. */
 const steerTimeoutMs = 10_000;
 /** 이보다 큰 이벤트는 메모리를 지키려고 버린다. */
@@ -702,7 +956,7 @@ export function createOpenCodeProvider(options: {
                     console.warn(
                       `[provider] the OpenCode inbound relay could not open; stopping the server (${failureCode(error)})`
                     );
-                    lifetime.abort();
+                    lifetime.abort(new ServerStartFailed("relay"));
                   }
                 }
               } else {
@@ -720,16 +974,20 @@ export function createOpenCodeProvider(options: {
       const stop = () => started.end();
       lifetime.signal.addEventListener("abort", stop, { once: true });
       if (lifetime.signal.aborted) stop();
-      timer = setTimeout(() => lifetime.abort(), startupLimitMs);
+      timer = setTimeout(
+        () => lifetime.abort(new ServerStartFailed("timeout")),
+        startupLimitMs
+      );
+      // 주소를 받기 전에 서버가 끝나면 시작 실패, 서버가 끊기면 그 이유(시작 상한·중계 실패는 `ServerStartFailed`, 취소는 abort)다.
       const base = await Promise.race([
         ready,
         started.done.then(() => {
-          throw new Error("Provider closed");
+          throw new ServerStartFailed("closed");
         }),
         new Promise<never>((_, reject) =>
           lifetime.signal.addEventListener(
             "abort",
-            () => reject(new Error("Provider stopped")),
+            () => reject(lifetime.signal.reason as Error),
             { once: true }
           )
         ),
@@ -741,7 +999,7 @@ export function createOpenCodeProvider(options: {
         "content-type": "application/json",
       };
       // plugin 활성화 시한: 서버 주소를 받은 때부터 `pluginActivationMs`. 한 서버의 활성화 기다림(다시 물을지 정하는 503 본문 판독, 쉼,
-      // 다시 묻기의 답)은 모두 이 시한 하나에 묶인다. 서버가 끝나면(lifetime) 타이머를 푼다.
+      // 다시 묻기의 답과 그 본문)은 모두 이 시한 하나에 묶인다. 서버가 끝나면(lifetime) 타이머를 푼다.
       const activation = new AbortController();
       const deadline = clock.setTimeout(
         () => activation.abort(),
@@ -766,35 +1024,73 @@ export function createOpenCodeProvider(options: {
         activation.signal.addEventListener("abort", cut, { once: true });
         return () => activation.signal.removeEventListener("abort", cut);
       };
-      const request = async (
+      /**
+       * 요청 시도 하나의 상한 타이머(주입한 시계). 지나면 `RequestTimedOut`으로 끊는다. 시도를 연 쪽(`exchange`)이 그 시도가 끝날 때
+       * (성공·실패·끊김 모두) `clear`로 푼다.
+       */
+      const limitOf = (route: string, timeout: number) => {
+        const limit = new AbortController();
+        const timer = clock.setTimeout(
+          () => limit.abort(new RequestTimedOut(route)),
+          timeout
+        );
+        return {
+          signal: limit.signal,
+          clear: () => clock.clearTimeout(timer),
+        };
+      };
+      type RequestOptions = {
+        method?: string;
+        body?: unknown;
+        /** 시도 하나(요청과 답 받기)의 상한. */
+        timeout?: number;
+        /** 부르는 쪽이 이 요청과 답 받기를 끊는 signal(모델 목록 기다림이 다시 묻기를 활성화 시한에 묶는다). */
+        signal?: AbortSignal;
+      };
+      /**
+       * 서버에 묻고 성공한 답을 `take`로 받는 작업 하나(#305). 요청부터 `take`가 답 본문을 다 받을 때까지가 한 시도이고, 그 시도의
+       * 시한(요청 상한 `timeout`, "준비 중" 답 뒤라면 활성화 시한도)과 그 이음은 시도가 끝나면(성공·실패·끊김 모두) 푼다. `timeout`이
+       * 0이면 상한이 없다(이벤트 흐름만, `events`). "준비 중"(503) 답이면 시한 안에서 쉬고 다시 묻는다: 그 뒤의 시도는 쉼부터 답 본문
+       * 끝까지 활성화 시한에 묶이고, 시한에 끊기면 `plugins_not_activated`로 실패한다.
+       */
+      const exchange = async <T>(
         route: string,
-        method = "GET",
-        body?: unknown,
-        timeout = requestTimeoutMs
-      ): Promise<Response> => {
-        // 이 호출이 plugin 활성화 중이라는 답을 받아 기다리는 중인가. 그 뒤의 시도는 쉼부터 답까지 시한에 묶이고, 시한에 끊기면
-        // `plugins_not_activated`로 실패한다.
+        {
+          method = "GET",
+          body,
+          timeout = requestTimeoutMs,
+          signal: cut,
+        }: RequestOptions,
+        take: (response: Response) => Promise<T>
+      ): Promise<T> => {
+        // 이 호출이 plugin 활성화 중이라는 답을 받아 기다리는 중인가.
         let waiting = false;
         for (;;) {
-          // 시도 하나(쉼, 요청, 503이면 그 본문 판독)를 끊는 signal. 성공한 답을 돌려주기 전에 시한과의 이음을 풀어, 그 본문
-          // (`/api/event` 스트림 등)은 시한에 묶이지 않는다.
+          // 시도 하나(쉼, 요청, 답 받기)를 끊는 signal.
           const step = new AbortController();
           let release = waiting
             ? untilActivationEnds(step, () => new HttpFailure(503, true))
             : () => {};
-          const signal = AbortSignal.any([lifetime.signal, step.signal]);
+          let limit: ReturnType<typeof limitOf> | undefined;
+          const signal = AbortSignal.any(
+            cut
+              ? [lifetime.signal, step.signal, cut]
+              : [lifetime.signal, step.signal]
+          );
           try {
             if (waiting) await pauseOn(clock, activationPauseMs, signal);
+            // 요청 상한은 쉼 뒤에 건다(쉼은 활성화 시한에만 묶인다).
+            limit = timeout === 0 ? undefined : limitOf(route, timeout);
             const response = await fetch(base + route, {
               method,
               headers,
               body: body === undefined ? undefined : JSON.stringify(body),
-              signal:
-                timeout === 0
-                  ? signal
-                  : AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+              signal: limit ? AbortSignal.any([signal, limit.signal]) : signal,
+            }).catch((error: unknown) => {
+              throw lostConnectionOr(error, route);
             });
-            if (response.ok) return response;
+            // 답 본문은 fetch의 signal에 묶여 있다. 받는 동안 이 시도의 시한이 그대로 걸린다.
+            if (response.ok) return await take(response);
             // 503 본문은 활성화를 더 기다릴지 정하려고만 읽는다(`pluginsActivating`). 시한이 지나 정할 것이 없으면 읽지 않고, 읽는
             // 동안은 시한에 묶인다. 첫 시도의 판독이 시한에 끊기면 활성화 중인지 모르는 503이다. JSON이 아닌 본문은 "준비 중"이 아니다.
             if (
@@ -806,31 +1102,130 @@ export function createOpenCodeProvider(options: {
             }
             if (!waiting)
               release = untilActivationEnds(step, () => new HttpFailure(503));
-            const text = await response.text();
-            if (
-              !pluginsActivating(
-                orIfUnreadable(() => JSON.parse(text) as unknown, undefined)
-              )
-            )
+            if (!pluginsActivating(await parsedBody(response, route)))
               throw new HttpFailure(503);
             waiting = true;
+          } catch (error) {
+            // "준비 중" 답을 받고 기다리다 활성화 시한이 지났다. 그때 어느 signal이 먼저 끊었든(부르는 쪽의 기다림이 같은 시한에 묶여
+            // 있다) 원인은 plugin 활성화가 끝나지 않은 것이다.
+            if (
+              waiting &&
+              activation.signal.aborted &&
+              !lifetime.signal.aborted
+            )
+              throw new HttpFailure(503, true);
+            throw error;
+          } finally {
+            release();
+            limit?.clear();
+          }
+        }
+      };
+      /** 본문을 쓰지 않는 요청(POST 등). 답 본문은 같은 시도 안에서 버린다. */
+      const request = (route: string, options: RequestOptions = {}) =>
+        exchange(route, options, async (response) => {
+          await response.body?.cancel();
+        });
+      /**
+       * 요청의 답 본문을 JSON 객체로 읽는다. 본문 읽기는 그 시도의 시한에 묶여, 끊기면 그 이유로 실패한다. 해석할 수 없거나 객체가
+       * 아닌 본문은 빈 값으로 치지 않고 `UnreadableAnswer`다(#305).
+       */
+      const json = (route: string, options: RequestOptions = {}) =>
+        exchange(route, options, async (response) => {
+          const value = await parsedBody(response, route);
+          if (!isObject(value))
+            throw new UnreadableAnswer(`${options.method ?? "GET"} ${route}`);
+          return value;
+        });
+      /**
+       * 이벤트 흐름(`/api/event`). 상한 없이 답을 그대로 돌려주고, 그 본문은 서버의 끝(lifetime)에 묶인다. 정리: 읽기를 먼저 그만두면
+       * `chunksOf`가 흐름을 닫고, 실행이 끝나면 execute의 정리(`closeServiceThenDrainEvents`)가 서버를 닫아(lifetime) 흐름이 끝난다.
+       */
+      const events = (route: string) =>
+        exchange(route, { timeout: 0 }, async (response) => response);
+      /**
+       * 같은 서버에 `route`를 다시 물어 `read`가 값을 돌려줄 때까지 기다린다(#305). 첫 확인은 다른 요청처럼 서버의 끝(lifetime)과 요청
+       * 상한(`requestTimeoutMs`)에만 묶여, 앞 단계(로그인 옮기기 등)가 길어 활성화 시한이 이미 지났어도 한 번은 본다. 그 뒤의 쉼과
+       * 다시 묻기(요청과 본문 읽기)는 활성화 시한에 묶이고, 시한에 끊기면 `reason()`(그때까지 본 것으로 정한 원인)으로 실패한다.
+       * 답의 모양이 맞지 않으면(`read`가 던짐) 다시 묻지 않는다.
+       */
+      const askUntil = async <T>(
+        route: string,
+        read: (answer: Record<string, unknown>) => T | undefined,
+        reason: () => Error
+      ): Promise<T> => {
+        for (let first = true; ; first = false) {
+          const step = new AbortController();
+          const release = first ? () => {} : untilActivationEnds(step, reason);
+          try {
+            if (!first)
+              await pauseOn(
+                clock,
+                catalogPauseMs,
+                AbortSignal.any([lifetime.signal, step.signal])
+              );
+            const value = read(await json(route, { signal: step.signal }));
+            if (value !== undefined) return value;
           } finally {
             release();
           }
         }
       };
+      /**
+       * 활성화가 끝난 뒤의 모델 목록에서 `pick`이 고른 것(#305). OpenCode v2.4.0(#63814)부터 모델 목록은 plugin 활성화를 기다리지
+       * 않고 그 순간의 목록을 주므로, 먼저 plugin 목록이 비지 않을 때까지 묻는다. plugin 목록(`plugin.list`)은 빈 목록으로 시작해 첫
+       * 활성화 회차가 로컬 plugin(설정의 모델 공급자 `opencode.config.provider` 포함)을 모두 불러온 뒤에만 채워진다(v2.2.6–v2.4.2
+       * core/src/plugin.ts `inventory`, core/src/plugin/supervisor.ts `activate`; v2.4.0 릴리스 노트가 한 번 쓰는 클라이언트에 권하는
+       * 기다림). 이 서버는 늘 채워진다: OpenCode 내장 plugin이 목록에 들고, 이 연결은 서버마다 설정 폴더의 `plugins/`에 조직 도구
+       * plugin을 써 넣는다(`launch` 앞부분). 그 뒤 모델 목록을 `pick`이 값을 줄 때까지 다시 읽는다. 시한에 끊기면 마지막으로 본 목록이
+       * 비었으면 `models`, 아니면 지정한 모델이 없는 `model`이다.
+       */
+      const settledModels = async <T>(
+        pick: (models: ListedModel[]) => T | undefined,
+        model = ""
+      ): Promise<T> => {
+        await askUntil(
+          "/api/plugin",
+          (answer) => (pluginsIn(answer).length ? true : undefined),
+          () => new CatalogNotSettled("plugins")
+        );
+        let last: ListedModel[] = [];
+        return await askUntil(
+          "/api/model",
+          (answer) => {
+            last = modelsIn(answer);
+            return pick(last);
+          },
+          () =>
+            last.length
+              ? new CatalogNotSettled("model", model)
+              : new CatalogNotSettled("models")
+        );
+      };
       return {
         request,
+        events,
         close,
         setInterrupt: (callback: () => void) => {
           interrupt = callback;
         },
         closed: started.done,
         lifetime,
-        async json(route: string, method = "GET", body?: unknown) {
-          const response = await request(route, method, body);
-          return record(await response.json());
-        },
+        json,
+        /**
+         * 실행에 쓸 모델. 지정한 모델(`providerID/id`)은 목록에 나타날 때까지 기다린다. 정하지 않았으면 활성화 뒤 비지 않은 목록에서
+         * 비용이 들지 않도록 무료 모델을 먼저 고르고, 없으면 그 연결이 제공하는 첫 모델을 쓴다.
+         */
+        choose: (model: string | null) =>
+          settledModels(
+            model
+              ? (models) =>
+                  models.find((m) => `${m.providerID}/${m.id}` === model)
+              : (models) => models.find(isFree) ?? models[0],
+            model ?? ""
+          ),
+        /** 활성화 뒤의 첫 모델 목록. 빈 목록도 확인된 답이다(모델이 없는 설치가 시한까지 기다리지 않는다). */
+        list: () => settledModels((models) => models),
       };
     } catch (error) {
       try {
@@ -856,15 +1251,11 @@ export function createOpenCodeProvider(options: {
     await prepare();
     const service = await server(signal);
     try {
-      return await service.json("/api/model");
+      return await service.list();
     } finally {
       await service.close();
     }
   };
-  /** 서버 응답의 `data` 목록. */
-  const entries = (value: Record<string, unknown>) =>
-    Array.isArray(value.data) ? value.data.map(record) : [];
-  const models = entries;
   /**
    * 조직 폴더에 로그인이 하나도 없으면 연결의 로그인을 옮겨 넣는다. `auth import`와 같은 규칙으로 같은 ID는 건너뛰고, 세션은 옮기지 않는다.
    * 실행 중인 서버는 넣은 로그인을 바로 쓴다(2.2.5 확인). 옮기지 못하면(로그인 목록을 주지 않는 판, 이 컴퓨터에 프로그램이 없음 등) 건너뛰고 그대로 돈다.
@@ -875,16 +1266,25 @@ export function createOpenCodeProvider(options: {
   ) => {
     let source: Awaited<ReturnType<typeof server>> | undefined;
     try {
-      if (entries(await target.json("/api/credential")).length) return;
+      if (
+        objectsIn(await target.json("/api/credential"), "the login list").length
+      )
+        return;
       source = await server(signal);
-      for (const credential of entries(await source.json("/api/credential")))
+      for (const credential of objectsIn(
+        await source.json("/api/credential"),
+        "the login list"
+      ))
         await target
-          .request("/api/credential", "POST", {
-            id: credential.id,
-            integrationID: credential.integrationID,
-            label: credential.label,
-            value: credential.value,
-            activate: credential.active === true,
+          .request("/api/credential", {
+            method: "POST",
+            body: {
+              id: credential.id,
+              integrationID: credential.integrationID,
+              label: credential.label,
+              value: credential.value,
+              activate: credential.active === true,
+            },
           })
           .catch((e: unknown) => {
             if (!(e instanceof HttpFailure && e.status === 409)) throw e;
@@ -920,7 +1320,7 @@ export function createOpenCodeProvider(options: {
           timeout: probeTimeoutMs,
           maxBuffer: 65536,
         });
-        const listed = models(await catalog(signal));
+        const listed = await catalog(signal);
         return listed.some(isFree)
           ? { status: "ready", reason: null }
           : { status: "unknown", reason: "credentials_unverified" };
@@ -1085,7 +1485,10 @@ export function createOpenCodeProvider(options: {
         const api = service;
         // 격리 실행에는 연결의 로그인을 옮기지 않는다(#148). 조직 폴더에 옮겨 둔 로그인이 남아 있으면 컨테이너가 읽을 수 있으므로 시작하지 않는다.
         if (container) {
-          if (entries(await api.json("/api/credential")).length)
+          if (
+            objectsIn(await api.json("/api/credential"), "the login list")
+              .length
+          )
             return { ...failure(), error: residueRefusal };
         } else if (isolatedRuns.get(organizationId)) {
           // 살아 있는 격리 컨테이너가 조직의 제품 폴더를 넣은 채 돌고 있다.
@@ -1106,21 +1509,17 @@ export function createOpenCodeProvider(options: {
             if (!pending.size) copying.delete(organizationId);
           }
         }
-        const available = models(await api.json("/api/model"));
-        // 비용이 들지 않도록 무료 모델을 먼저 고른다. 무료 모델이 없으면 그 연결이 제공하는 첫 모델을 쓴다.
-        const selected = input.model
-          ? available.find((m) => `${m.providerID}/${m.id}` === input.model)
-          : (available.find(isFree) ?? available[0]);
-        if (!selected) return failure();
-        let session: Record<string, unknown> | undefined;
+        const selected = await api.choose(input.model);
+        let session: ListedSession | undefined;
         if (typeof input.previousSession?.id === "string") {
           try {
-            session = record(
-              (
-                await api.json(
-                  `/api/session/${encodeURIComponent(input.previousSession.id)}`
-                )
-              ).data
+            // 답이 그 세션이 아니면 엉뚱한 세션에 모델을 정하지 않는다(#305).
+            session = sessionIn(
+              await api.json(
+                `/api/session/${encodeURIComponent(input.previousSession.id)}`
+              ),
+              "the previous session",
+              input.previousSession.id
             );
           } catch (e) {
             // 없는 세션도, 받아들이지 않는 세션도 새 세션으로 시작한다. 로그인 오류와 서버 오류는 세션 문제가 아니다.
@@ -1140,29 +1539,37 @@ export function createOpenCodeProvider(options: {
         }
         const model = { providerID: selected.providerID, id: selected.id };
         if (!session)
-          session = record(
-            (
-              await api.json("/api/session", "POST", {
-                location: { directory: input.workspace?.cwd ?? organization },
+          session = sessionIn(
+            await api.json("/api/session", {
+              method: "POST",
+              body: {
+                location: {
+                  directory: input.workspace?.cwd ?? organization,
+                },
                 agent: "build",
                 model,
                 permissions: [{ action: "*", resource: "*", effect: "allow" }],
-              })
-            ).data
+              },
+            }),
+            "the new session"
           );
         else
           await api.request(
-            `/api/session/${encodeURIComponent(String(session.id))}/model`,
-            "POST",
-            { model }
+            `/api/session/${encodeURIComponent(session.id)}/model`,
+            { method: "POST", body: { model } }
           );
-        if (typeof session.id !== "string") return failure();
         const id = session.id,
           route = `/api/session/${encodeURIComponent(id)}`;
         await api.request(
           `/api/experimental/session/${encodeURIComponent(id)}/instructions/entries/babojubot`,
-          "PUT",
-          { value: input.instructions.map((file) => file.content).join("\n\n") }
+          {
+            method: "PUT",
+            body: {
+              value: input.instructions
+                .map((file) => file.content)
+                .join("\n\n"),
+            },
+          }
         );
         const before = session;
         let began = false,
@@ -1173,13 +1580,13 @@ export function createOpenCodeProvider(options: {
         const ended = new Promise<void>((resolve) => {
           end = resolve;
         });
-        const stream = await api.request("/api/event", "GET", undefined, 0);
-        if (!stream.body) throw new Error("No event stream");
+        const stream = await api.events("/api/event");
+        if (!stream.body) throw new UnreadableAnswer("the event stream");
         events = (async () => {
           const decoder = new TextDecoder();
           let buffer = "";
-          for await (const chunk of stream.body!) {
-            buffer += decoder.decode(chunk as Uint8Array, { stream: true });
+          for await (const chunk of chunksOf(stream.body!)) {
+            buffer += decoder.decode(chunk, { stream: true });
             if (buffer.length > maxEventLength) buffer = "";
             let boundary: RegExpExecArray | null;
             while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
@@ -1222,7 +1629,7 @@ export function createOpenCodeProvider(options: {
               }
             }
           }
-          throw new Error("Event stream ended");
+          throw new EventStreamEnded();
         })();
         // Attach a handler immediately: a disconnected stream is a failed attempt, never a false success.
         void events.catch((error: unknown) => {
@@ -1236,15 +1643,11 @@ export function createOpenCodeProvider(options: {
           if (!began || finished || runControl.signal.aborted)
             return "rejected";
           try {
-            await api.request(
-              route + "/prompt",
-              "POST",
-              {
-                text: message.body,
-                delivery: "steer",
-              },
-              steerTimeoutMs
-            );
+            await api.request(route + "/prompt", {
+              method: "POST",
+              body: { text: message.body, delivery: "steer" },
+              timeout: steerTimeoutMs,
+            });
             return "accepted";
           } catch (e) {
             if (e instanceof HttpFailure && e.status >= 400 && e.status < 500)
@@ -1254,29 +1657,37 @@ export function createOpenCodeProvider(options: {
         });
         const cancel = () => {
           void settled(
-            api.request(route + "/interrupt", "POST", undefined, 1500)
+            api.request(route + "/interrupt", { method: "POST", timeout: 1500 })
           ).then(() => api.lifetime.abort());
         };
         // Server lifetime uses a separate signal below so interrupt can be sent before escalation.
         api.setInterrupt(cancel);
         if (runControl.signal.aborted) cancel();
         try {
-          await api.request(route + "/prompt", "POST", {
-            text: JSON.stringify({
-              identity: input.identity,
-              context: input.context,
-              wakeReasons: input.wakeReasons,
-            }),
+          await api.request(route + "/prompt", {
+            method: "POST",
+            body: {
+              text: JSON.stringify({
+                identity: input.identity,
+                context: input.context,
+                wakeReasons: input.wakeReasons,
+              }),
+            },
           });
           await Promise.race([ended, api.closed, events]);
           if (grant?.failed.aborted && !control.signal.aborted)
             return { ...failure(), error: relayFailure };
           if (control.signal.aborted)
             return { ...failure(), stopReason: "cancelled", error: null };
-          if (!finished) return failure();
+          if (!finished) return cutOffFailure();
           // 실패를 같은 요청으로 다시 보내지 않는다. 요청 거부는 다시 보내도 거부된다.
           if (!success) return failedExecution(failedError);
-          const after = record((await api.json(route)).data);
+          // 다시 읽은 답이 이 세션이 아니면 다른 세션의 누계로 사용량을 세지 않는다(#305).
+          const after = sessionIn(
+            await api.json(route),
+            "the session after the run",
+            id
+          );
           return {
             stopReason: "completed",
             error: null,
@@ -1298,7 +1709,7 @@ export function createOpenCodeProvider(options: {
           return { ...failure(), error: relayFailure };
         return control.signal.aborted
           ? { ...failure(), stopReason: "cancelled", error: null }
-          : failure();
+          : failureFor(error);
       } finally {
         grant?.revoke();
         active.delete(input.identity.runId);
@@ -1324,16 +1735,10 @@ export function createOpenCodeProvider(options: {
     adapter,
     models: [],
     async listModels(signal) {
-      return models(await catalog(signal)).flatMap((m) =>
-        typeof m.id === "string" && typeof m.providerID === "string"
-          ? [
-              {
-                id: `${m.providerID}/${m.id}`,
-                label: typeof m.name === "string" ? m.name : m.id,
-              },
-            ]
-          : []
-      );
+      return (await catalog(signal)).map((m) => ({
+        id: `${m.providerID}/${m.id}`,
+        label: typeof m.name === "string" ? m.name : m.id,
+      }));
     },
   };
 }

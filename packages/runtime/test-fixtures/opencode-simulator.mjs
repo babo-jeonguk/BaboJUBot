@@ -7,6 +7,9 @@ if (process.argv.includes("--version")) {
   console.log("opencode v9.9.9");
   process.exit(await afterOutput(0));
 }
+// --exit-before-ready면 서버 주소를 알리기 전에 실패 코드로 끝난다(서버 시작 실패, #305).
+if (process.argv.includes("--exit-before-ready"))
+  process.exit(await afterOutput(1));
 /**
  * 옵션 뒤의 값. 옵션이 없으면 null이고, 값 없이 끝나면 실행을 멈춘다.
  * @param {string} name
@@ -47,6 +50,122 @@ const activating = activatingFile
   ? JSON.parse(await readFile(activatingFile, "utf8"))
   : null;
 let busyAnswers = activating?.busy ?? 0;
+// OpenCode 2.2.6이 Location의 plugin 활성화를 5초 기다리고도 끝나지 않았을 때 Location 경로에 내는 503 본문
+// (server/src/location.ts `awaitPlugins`).
+const pluginsActivatingAnswer = {
+  _tag: "ServiceUnavailableError",
+  message: "Location plugins did not finish activating",
+  service: "plugin",
+};
+// 2.x의 `GET /api/plugin`(plugin.list). 실제 OpenCode는 첫 plugin 활성화 회차가 모든 로컬 plugin을 불러온 뒤에만 이 목록을 채운다
+// (v2.4.2 core/src/plugin.ts `inventory`). 활성화가 끝난 서버의 모양으로 내장 plugin 하나를 보인다.
+const activePlugins = {
+  data: [
+    {
+      id: "opencode.config.provider",
+      source: { type: "builtin" },
+      state: { status: "active" },
+      features: { server: true },
+    },
+  ],
+};
+// --catalog면 그 파일의 장면으로 OpenCode v2.4의 활성화 순서를 연기한다(#305). v2.4는 plugin 활성화를 기다리지 않고 그 순간의
+// 목록을 200으로 준다(OpenCode #63814). 합성 재생이며 녹화가 아니다.
+// - `plugins`: 처음의 `/api/plugin` 요청 몇 번에 빈 목록으로 답한다(활성화 중). 그 뒤는 `pluginBody`(없으면 활성화가 끝난 목록).
+// - `before`: 활성화가 끝나기 전(빈 plugin 답이 다 나가기 전)의 `/api/model` 답 본문. 없으면 `{ data: [] }`.
+// - `after`: 활성화가 끝난 뒤 `/api/model` 요청마다 차례로 줄 답 본문 목록. 마지막 답을 되풀이한다.
+//   답 본문이 `{ "raw": 문자열 }`이면 그 글자를 그대로 보낸다(JSON이 아닌 본문).
+// - `activating`: `"plugin" | "model"` — 그 경로의 첫 요청에 503 "plugin 활성화 중"(`pluginsActivatingAnswer`)으로 답한다.
+// - `then`: `{ on: "plugin" | "model", answer: "hold" | "endless", notify }` — 그 경로의 둘째 요청(다시 묻기)에 `hold`면 답하지 않고
+//   연결을 쥐고, `endless`면 200 머리와 본문 일부만 보내고 끝내지 않는다. 그렇게 한 뒤 `notify`로 POST를 한 번 보낸다.
+// 요청마다 `<파일>.asked`에 메서드와 경로 이름(`GET plugin` 등)을 한 줄 남기고, 세션에 정한 모델을 `<파일>.model`에 남긴다.
+const catalogFile = optionValue("--catalog");
+const catalog = catalogFile
+  ? JSON.parse(await readFile(catalogFile, "utf8"))
+  : null;
+let emptyPlugins = catalog?.plugins ?? 0,
+  modelAnswers = 0;
+const asked = { plugin: 0, model: 0 };
+/** 장면의 답 본문을 보낸다. */
+function answerWith(res, body) {
+  res.setHeader("content-type", "application/json");
+  const raw = body !== null && typeof body === "object" ? body.raw : undefined;
+  res.end(typeof raw === "string" ? raw : JSON.stringify(body));
+}
+/** 장면의 `then`이 이 경로의 다시 묻기면 그 답(멈춘 연결)을 하고 참을 돌려준다. */
+async function heldAnswer(route, res) {
+  const then = catalog.then;
+  if (then?.on !== route || asked[route] !== 2) return false;
+  if (then.answer === "endless") {
+    res.writeHead(200, { "content-type": "application/json" });
+    await new Promise((resolve) => res.write('{"data":[', resolve));
+  } else if (then.answer !== "hold")
+    throw new Error(`synthetic: unknown answer ${then.answer}`);
+  await fetch(then.notify, { method: "POST" });
+  return true;
+}
+/**
+ * 장면의 목록 요청을 `<파일>.asked`에 남긴다(메서드 포함, 거절한 요청도).
+ * @param {string} method
+ * @param {string} route
+ */
+const recordAsked = (method, route) =>
+  writeFile(catalogFile + ".asked", `${method} ${route}\n`, { flag: "a" });
+async function catalogAnswer(method, route, res) {
+  asked[route] += 1;
+  await recordAsked(method, route);
+  if (catalog.activating === route && asked[route] === 1) {
+    res.writeHead(503, { "content-type": "application/json" });
+    res.end(JSON.stringify(pluginsActivatingAnswer));
+    return;
+  }
+  if (await heldAnswer(route, res)) return;
+  if (route === "plugin") {
+    if (emptyPlugins > 0) {
+      emptyPlugins -= 1;
+      answerWith(res, { data: [] });
+      return;
+    }
+    answerWith(res, catalog.pluginBody ?? activePlugins);
+    return;
+  }
+  if (emptyPlugins > 0) {
+    answerWith(res, catalog.before ?? { data: [] });
+    return;
+  }
+  const after = catalog.after ?? [];
+  if (after.length === 0)
+    throw new Error(
+      "synthetic: the catalog scene has no answer after activation"
+    );
+  answerWith(res, after[Math.min(modelAnswers, after.length - 1)]);
+  modelAnswers += 1;
+}
+// --stream-ends면 본 실행 요청을 받은 뒤 종료 이벤트 없이 이벤트 흐름을 끝낸다(서버는 그대로 산다).
+// --exit-after-prompt면 본 실행 요청에 답한 뒤 종료 이벤트 없이 서버가 끝난다.
+const streamEnds = process.argv.includes("--stream-ends");
+// --hold-session <주소>면 세션 만들기 요청에 답하지 않고 연결을 쥔 채 그 주소로 POST를 한 번 보낸다(시험이 요청이 닿았음을 안다).
+// --drop-session before면 세션 만들기 요청에 답하지 않고 연결을 끊고, middle이면 200 머리와 본문 일부를 보낸 뒤 끊는다(#305).
+const holdSession = optionValue("--hold-session");
+const dropSession = optionValue("--drop-session");
+const exitAfterPrompt = process.argv.includes("--exit-after-prompt");
+// --session-answer <모양>이면 세션 만들기 요청에, --reread-answer <모양>이면 실행이 끝난 뒤 그 세션을 다시 읽는 요청에 그 모양의 답을
+// 준다(#305): `no-data`(data 없음), `null`(data가 null), `list`(data가 세션 목록), `another`(다른 세션), `no-id`(id 없는 세션).
+const sessionAnswer = optionValue("--session-answer");
+const rereadAnswer = optionValue("--reread-answer");
+/**
+ * `kind` 모양의 세션 답.
+ * @param {string} kind
+ * @param {Record<string, unknown>} value
+ */
+function shapedSession(kind, value) {
+  if (kind === "no-data") return {};
+  if (kind === "null") return { data: null };
+  if (kind === "list") return { data: [value] };
+  if (kind === "another") return { data: { ...value, id: "ses_another" } };
+  if (kind === "no-id") return { data: { ...value, id: undefined } };
+  throw new Error(`synthetic: unknown session answer ${kind}`);
+}
 const failing = failFile ? JSON.parse(await readFile(failFile, "utf8")) : null;
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? "{}"),
   subscribers = new Set();
@@ -123,6 +242,25 @@ async function finish(body) {
   if (usage) session.cost = usage.after.cost;
   emit("session.execution.succeeded");
 }
+// 경로마다 받는 메서드: 이 연결이 부르는 OpenCode 2.x 공개 프로토콜의 요청만 둔다(OpenCode 라우터 전체가 아니다). 다른 메서드는 405로
+// 거절하고, 장면의 목록 경로(`name`)면 그 요청을 기록에 남긴다. 표에 없는 경로는 404다. 제품이 엉뚱한 메서드로 물으면 정상 답 대신
+// 실패를 받는다(#305).
+const routes = [
+  { path: /^\/api\/plugin$/, methods: ["GET"], name: "plugin" },
+  { path: /^\/api\/model$/, methods: ["GET"], name: "model" },
+  { path: /^\/api\/event$/, methods: ["GET"] },
+  { path: /^\/api\/credential$/, methods: ["GET", "POST"] },
+  { path: /^\/api\/session$/, methods: ["POST"] },
+  { path: /^\/api\/session\/[^/]+$/, methods: ["GET"] },
+  {
+    path: /^\/api\/session\/[^/]+\/(?:model|prompt|interrupt)$/,
+    methods: ["POST"],
+  },
+  {
+    path: /^\/api\/experimental\/session\/[^/]+\/instructions\/entries\/babojubot$/,
+    methods: ["PUT"],
+  },
+];
 const server = http.createServer(async (req, res) => {
   try {
     if (
@@ -137,7 +275,19 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.url === undefined)
       throw new Error("synthetic: request without a URL");
+    if (req.method === undefined)
+      throw new Error("synthetic: request without a method");
     const pathname = new URL(req.url, "http://localhost").pathname;
+    const route = routes.find((entry) => entry.path.test(pathname));
+    if (!route) {
+      res.writeHead(404).end("{}");
+      return;
+    }
+    if (!route.methods.includes(req.method)) {
+      if (catalog && route.name) await recordAsked(req.method, route.name);
+      res.writeHead(405, { allow: route.methods.join(", ") }).end("{}");
+      return;
+    }
     const json = (data) => {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(data));
@@ -145,21 +295,22 @@ const server = http.createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const input = raw ? JSON.parse(raw) : {};
+    if (pathname === "/api/plugin") {
+      if (catalog) await catalogAnswer(req.method, "plugin", res);
+      else json(activePlugins);
+      return;
+    }
+    if (pathname === "/api/model" && catalog) {
+      await catalogAnswer(req.method, "model", res);
+      return;
+    }
     if (pathname === "/api/model") {
       if (activatingFile !== null) {
         await writeFile(activatingFile + ".asked", "asked\n", { flag: "a" });
         if (busyAnswers > 0) {
           busyAnswers -= 1;
           res.writeHead(503, { "content-type": "application/json" });
-          res.end(
-            JSON.stringify(
-              activating.body ?? {
-                _tag: "ServiceUnavailableError",
-                message: "Location plugins did not finish activating",
-                service: "plugin",
-              }
-            )
-          );
+          res.end(JSON.stringify(activating.body ?? pluginsActivatingAnswer));
           return;
         }
         if (activating.then !== undefined) {
@@ -303,14 +454,35 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (pathname === "/api/session" && req.method === "POST") {
+      if (holdSession !== null) {
+        await fetch(holdSession, { method: "POST" });
+        return;
+      }
+      if (dropSession === "before") {
+        req.socket.destroy();
+        return;
+      }
+      if (dropSession === "middle") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"data":', () => res.socket?.destroy());
+        return;
+      }
+      if (dropSession !== null)
+        throw new Error(`synthetic: unknown drop ${dropSession}`);
       model = input.model;
+      if (catalog)
+        await writeFile(catalogFile + ".model", JSON.stringify(model));
       session = {
         ...recording?.session,
         id: "ses_" + crypto.randomUUID(),
         tokens: usage?.before.tokens ?? zero,
         cost: usage ? usage.before.cost : 0,
       };
-      json({ data: session });
+      json(
+        sessionAnswer === null
+          ? { data: session }
+          : shapedSession(sessionAnswer, session)
+      );
       return;
     }
     const id = pathname.split("/")[3];
@@ -320,6 +492,19 @@ const server = http.createServer(async (req, res) => {
     }
     if (id === "bad-format") {
       res.writeHead(400).end("{}");
+      return;
+    }
+    // 이전 세션 읽기의 답 모양을 시험한다(#305): 객체가 아닌 data, 다른 세션의 data, 서버 오류.
+    if (id === "not-an-object" && req.method === "GET") {
+      json({ data: "not a session" });
+      return;
+    }
+    if (id === "another-session" && req.method === "GET") {
+      json({ data: { id: "ses_another", tokens: zero, cost: 0 } });
+      return;
+    }
+    if (id === "server-error") {
+      res.writeHead(500).end("{}");
       return;
     }
     if (!session)
@@ -345,6 +530,15 @@ const server = http.createServer(async (req, res) => {
       }
       context = JSON.parse(input.text);
       emit("session.execution.started");
+      if (streamEnds) {
+        for (const subscriber of subscribers) subscriber.end();
+        return;
+      }
+      if (exitAfterPrompt) {
+        if (res.writableFinished) process.exit(0);
+        res.on("finish", () => process.exit(0));
+        return;
+      }
       if (failing) {
         await writeFile(failFile + ".prompts", "prompt\n", { flag: "a" });
         if (failing.foreign)
@@ -396,7 +590,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname.endsWith("/model")) {
       model = input.model;
+      if (catalog)
+        await writeFile(catalogFile + ".model", JSON.stringify(model));
       res.writeHead(204).end();
+      return;
+    }
+    // 실행이 끝난 뒤 그 세션을 다시 읽는 요청(사용량 누계).
+    if (rereadAnswer !== null && req.method === "GET" && id === session.id) {
+      json(shapedSession(rereadAnswer, session));
       return;
     }
     json({ data: session });
