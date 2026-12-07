@@ -11,13 +11,8 @@ import type net from "node:net";
 // 신호는 `node:process`의 `kill`로 보낸다. 시험은 이 모듈 경계에서 대역하고(`vi.mock("node:process")`), 전역 `process.kill`을
 // 바꾸지 않는다(#286).
 import { kill } from "node:process";
-import {
-  attemptAll,
-  attemptEach,
-  combinedFailure,
-  hasErrorCode,
-} from "@babojubot/contracts";
-import type { Lifelines } from "./lifeline-support.ts";
+import { attemptAll, hasErrorCode } from "@babojubot/contracts";
+import type { LifelineWatch } from "./lifeline-support.ts";
 import type { Acquire, AcquiredWithin, Acquiring } from "./acquire-types.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
@@ -79,7 +74,7 @@ export function removeFolderWithin(
 }
 
 /**
- * 폴더와 그 안에서 도는 프로그램의 정리. 폴더를 만든 직후 `cleanUp`을 러너나 `withCleanup`에 등록하고, 프로그램을 띄우면 그
+ * 폴더와 그 안에서 도는 프로그램의 정리. 폴더를 만든 직후 `cleanUp`을 러너에 등록하고, 프로그램을 띄우면 그
  * 멈춤을 `own`으로 맡긴다. `cleanUp`은 맡긴 멈춤을 역순으로 모두 시도하고, 모두 끝났을 때만 폴더를 지운다. 끝나지 않은 것이
  * 있으면 폴더를 남기고 그 실패를 알린다(살아 있는 프로그램의 폴더는 지우지 못하거나, 지워도 그 프로그램이 남는다).
  * 멈춤과 지우기는 한 번만 한다. 다시 부르거나 동시에 불러도 그 한 실행의 결과를 받으므로, 멈추지 못한 폴더는 다시 불러도 남는다.
@@ -103,34 +98,6 @@ export function folderCleanup(remove: CleanupStep) {
         await remove();
       })()),
   };
-}
-
-/**
- * `body`를 하고, `body`가 `defer`로 등록한 정리를 등록 역순으로 모두 한다. 자원을 잡은 직후 그 정리를 등록한다.
- * 본문만 실패하면 그 실패를 그대로, 정리만 실패하면 정리 실패를 알린다. 둘 다 실패하면 원래 실패를 첫 자리에, 정리 실패를
- * 그 뒤에 둔 `AggregateError`로 함께 알린다.
- */
-export async function withCleanup<T>(
-  body: (defer: (step: CleanupStep) => void) => Promise<T> | T
-): Promise<T> {
-  const steps: CleanupStep[] = [];
-  let outcome: { failed: false; value: T } | { failed: true; error: unknown };
-  try {
-    outcome = { failed: false, value: await body((step) => steps.push(step)) };
-  } catch (error) {
-    outcome = { failed: true, error };
-  }
-  const failures = await attemptEach(steps.reverse());
-  if (!outcome.failed) {
-    if (failures.length > 0) throw combinedFailure(failures, "정리가 실패했다");
-    return outcome.value;
-  }
-  if (failures.length === 0) throw outcome.error;
-  throw combinedFailure(
-    [outcome.error, ...failures],
-    "시험이 실패했고 정리도 실패했다",
-    { cause: outcome.error }
-  );
 }
 
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -199,7 +166,7 @@ export function awaitedLater<P extends Promise<unknown>>(promise: P): P {
 /** 기한을 받지 못한 `lifelineHolder` 정리의 기한. 기한을 주지 않는 정리(`folderCleanup`)의 멈춤에는 상한이 없어 이것이 그 끝이다. */
 const holderEndMs = 9_000;
 export function lifelineHolder(
-  lifelines: Pick<Lifelines, "hold" | "connected" | "open" | "closed">,
+  lifelines: Pick<LifelineWatch, "hold" | "connected" | "open" | "closed">,
   name: string,
   pidFile: string,
   then = ""
@@ -241,7 +208,7 @@ type Closable = {
 const closableCloseMs = 5_000;
 
 /**
- * 시험이 만든 소켓·HTTP 요청을 만든 직후 정리(`own`: `onTestFinished`, `withCleanup`의 `defer`, 폴더 정리의 `own`)에 맡기고 그대로
+ * 시험이 만든 소켓·HTTP 요청을 만든 직후 정리(`own`: `onTestFinished`, 폴더 정리의 `own`)에 맡기고 그대로
  * 돌려준다. 닫힘은 맡는 순간부터 듣고, 정리는 자원을 끊은 뒤(`destroy`) 실제 닫힘(`close`)을 상한(`closeMs`) 안에서 확인한다. 닫히지
  * 않으면 `what`과 상한으로 실패한다. 시험이 답을 상한으로 기다리다 실패해도 요청·소켓은 이 정리가 끝낸다(상한이 기다림만 끝내고
  * 자원을 남기지 않는다). 자원의 `error`는 듣지 않는다: 그 처리는 자원을 쓰는 시험이 맡고, 아무도 듣지 않으면 러너가 실패로 알린다.
@@ -444,7 +411,7 @@ export function acquireRun<T>(
 }
 
 /**
- * 시험이 띄우는 listener(net·http 서버)의 소유. 만든 서버를 받아 곧바로 그 닫기를 `own`(onTestFinished, withCleanup의 defer,
+ * 시험이 띄우는 listener(net·http 서버)의 소유. 만든 서버를 받아 곧바로 그 닫기를 `own`(onTestFinished,
  * folderCleanup의 own 가운데 그 listener를 소유하는 정리)에 맡기고, 그다음 `at`에서 듣기를 상한(`listenMs`) 안에서 기다린다.
  * 닫기는 듣기 시도가 끝나기(듣기 시작 또는 듣기 오류)를 본 뒤, 받은 연결을 먼저 끊고(서버 닫기는 연결이 모두 끝나야 끝난다) 닫힘을
  * 확인한다. 그래서 듣기가 상한을 넘겨 늦게 시작해도 맡긴 닫기가 그 서버를 닫는다. 듣지 못했거나 이미 닫은 서버는 닫을 것이 없다

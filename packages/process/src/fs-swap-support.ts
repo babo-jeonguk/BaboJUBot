@@ -2,8 +2,8 @@
 // factory가 받은 것(`importOriginal()`)을 넘겨받는다. 값으로 불러오면 대역이 만들어지기 전에 자기 자신을 기다려 시험이 불러오는
 // 단계에서 멈춘다(`packages/runtime/src/providers/connect-failure-support.ts` 머리 주석과 같은 까닭).
 import type * as fsPromises from "node:fs/promises";
-// 실패 묶기는 builtin을 값으로 불러오지 않는 입구(`/failure`)에서 가져온다. 같은 까닭으로 `withCleanup`(`test-cleanup.ts`는
-// `node:fs/promises`를 값으로 불러옴)을 쓰지 않는다.
+// 실패 묶기는 builtin을 값으로 불러오지 않는 입구(`/failure`)에서 가져온다. 같은 까닭으로 `test-cleanup.ts`의 도움
+// (`node:fs/promises`를 값으로 불러옴)을 쓰지 않는다.
 import { attemptEach, combinedFailure } from "@babojubot/contracts/failure";
 
 // 경로를 한 번 보고(열기·조회) 다시 보는 제품 코드가 그 사이 바뀐 파일을 앞서 본 것으로 믿지 않는지 시험한다. 시험이 무장한

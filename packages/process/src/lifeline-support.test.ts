@@ -95,7 +95,7 @@ test("closing the lifelines also closes a connection that never sent its name", 
   expect(lifelines.names()).toEqual(["named"]);
 });
 
-// 듣기를 기다리는 상한이 먼저 끝난 뒤에 듣기 시작한 lifelines 서버도 정리가 닫는다. 옛 입구(`openLifelines`)는 상한 안의
+// 듣기를 기다리는 상한이 먼저 끝난 뒤에 듣기 시작한 lifelines 서버도 정리가 닫는다. 지운 옛 입구(`openLifelines`, #270 PR 5e)는 상한 안의
 // `listen(…, resolve)`로 기다려, 상한이 끝난 순간 듣지 않은 서버는 닫지 않고 던졌고 그 뒤에 들은 서버가 남았다(#270 PR 5 변경분 점검 F4).
 test("closes a lifeline server that began listening only after the wait for it ended", async () => {
   const owner = drivenTestFolders();

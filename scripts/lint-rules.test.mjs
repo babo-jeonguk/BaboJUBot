@@ -1263,7 +1263,7 @@ test("test code may not wait or call a failing cleanup in finally", async () => 
           `${kind}: ${shape}`
         );
         assert.match(message.message, pattern, `${kind}: ${shape}`);
-        assert.match(message.message, /withCleanup/, `${kind}: ${shape}`);
+        assert.match(message.message, /withOwner/, `${kind}: ${shape}`);
         assert.match(message.message, /CODING_STANDARDS\.md#정리/);
         // 실패를 삼키라고 안내하지 않는다.
         assert.doesNotMatch(message.message, /catch/);
@@ -1278,9 +1278,9 @@ test("test code may release without waiting in finally and register cleanups whe
     `try {\n  await check();\n} catch (error) {\n  await report(error);\n}\n`,
     // 이미 사라진 대상만 넘어가는 동기 끄기.
     `try {\n  check();\n} finally {\n  try {\n    process.kill(pid, "SIGKILL");\n  } catch (error) {\n    if (error.code !== "ESRCH") failures.push(error);\n  }\n}\n`,
-    // 자원을 잡은 직후 러너나 withCleanup에 정리를 등록한다.
+    // 자원을 잡은 직후 러너에 정리를 등록하거나 withOwner의 소유자로 얻는다.
     `import { onTestFinished } from "vitest";\nconst server = await start();\nonTestFinished(async () => {\n  await server.close();\n  await removeFolder(dir);\n});\n`,
-    `import { withCleanup } from "@babojubot/process/test-cleanup";\nawait withCleanup(async (defer) => {\n  const child = spawn();\n  defer(() => killHard(child));\n  await check(child);\n});\n`,
+    `import { withOwner } from "@babojubot/process/test-cleanup";\nawait withOwner(async (owner) => {\n  const child = owner.ownChild(() => spawn());\n  await check(child);\n});\n`,
     // finally 밖의 끄기·지우기와 Promise의 finally 메서드.
     `process.kill(pid, "SIGKILL");\nfs.rmSync("file", { force: true });\nawait work().finally(() => clearTimeout(timer));\n`,
   ];
@@ -1896,7 +1896,7 @@ test("test code may prepare state in hooks and keep each test's own values", asy
     // 시험마다 자기 서버를 대입하고 afterEach가 닫고 비운다. 도움 함수가 대입하는 시험도 같다.
     `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nasync function session() {\n  t = await startTestServer();\n  return t;\n}\nit("a", async () => {\n  t = await startTestServer();\n  await t.get();\n});\nit("b", async () => {\n  await session();\n  await t.get();\n});\n`,
     // 본문 안 콜백의 맨 위에서 먼저 그냥 대입하는 시험도 자기 값을 쓴다.
-    `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nit("a", async () => {\n  await withCleanup(async () => {\n    t = await start();\n    await t.get();\n  });\n});\nit("b", async () => {\n  t = await start();\n  await t.get();\n});\n`,
+    `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nit("a", async () => {\n  await withOwner(async () => {\n    t = await start();\n    await t.get();\n  });\n});\nit("b", async () => {\n  t = await start();\n  await t.get();\n});\n`,
     // 시험이 남긴 것을 afterEach가 쓴다(본문이 끝난 뒤 보내기).
     `let sendLate;\ntest.afterEach(() => {\n  sendLate?.();\n  sendLate = undefined;\n});\ntest("a", async () => {\n  sendLate = () => send();\n});\n`,
     // 시험 안의 변수, 한 시험이 쓰고 읽는 바깥 변수, 다른 모드.

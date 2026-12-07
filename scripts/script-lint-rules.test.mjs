@@ -198,7 +198,7 @@ test("cleanup chains in finally and catch blocks are reported in product code an
           : /차례로 기다리거나/
       );
       assert.match(message.message, /AggregateError/);
-      assert.match(message.message, /withCleanup/);
+      assert.match(message.message, /withOwner/);
       assert.match(message.message, /Promise\.all/);
       assert.match(message.message, /continueAfterFailure/);
       assert.match(message.message, /CODING_STANDARDS\.md#제품-코드/);
@@ -562,7 +562,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/db/src/client.ts",
-      `import { withCleanup } from "@babojubot/process/test-cleanup";\nvoid withCleanup;\n`,
+      `import { withOwner } from "@babojubot/process/test-cleanup";\nvoid withOwner;\n`,
     ],
     [
       "packages/db/src/client.ts",
@@ -570,7 +570,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "scripts/provider-live.mjs",
-      `import { openLifelines } from "@babojubot/runtime/lifelines";\nvoid openLifelines;\n`,
+      `import { acquireLifelines } from "@babojubot/runtime/lifelines";\nvoid acquireLifelines;\n`,
     ],
     [
       ".agents/scripts/run-worker.ts",
@@ -644,7 +644,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { withCleanup } from "./test-cleanup";\nvoid withCleanup;\n`,
+      `import { withOwner } from "./test-cleanup";\nvoid withOwner;\n`,
     ],
     [
       "packages/runtime/src/providers/claude.ts",
@@ -688,11 +688,11 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/db/src/client.test.ts",
-      `import { removeFolder } from "@babojubot/process/remove-folder";\nimport { withCleanup } from "@babojubot/process/test-cleanup";\nimport { testFolders } from "@babojubot/process/testing";\nvoid [removeFolder, withCleanup, testFolders];\n`,
+      `import { removeFolder } from "@babojubot/process/remove-folder";\nimport { withOwner } from "@babojubot/process/test-cleanup";\nimport { testFolders } from "@babojubot/process/testing";\nvoid [removeFolder, withOwner, testFolders];\n`,
     ],
     [
       "scripts/live/chaos-run.mjs",
-      `import { sharedVariables } from "@babojubot/runtime";\nimport { launchTree, runCommand } from "@babojubot/process";\nimport { withCleanup } from "@babojubot/process/test-cleanup";\nvoid [sharedVariables, launchTree, runCommand, withCleanup];\n`,
+      `import { sharedVariables } from "@babojubot/runtime";\nimport { launchTree, runCommand } from "@babojubot/process";\nimport { withOwner } from "@babojubot/process/test-cleanup";\nvoid [sharedVariables, launchTree, runCommand, withOwner];\n`,
     ],
     [
       "apps/server/src/app.ts",
@@ -729,7 +729,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "scripts/gh-post.test.mjs",
-      `import { openLifelines } from "@babojubot/process/lifelines";\nvoid openLifelines;\n`,
+      `import { acquireLifelines } from "@babojubot/process/lifelines";\nvoid acquireLifelines;\n`,
     ],
   ];
   for (const [place, code] of kept)
