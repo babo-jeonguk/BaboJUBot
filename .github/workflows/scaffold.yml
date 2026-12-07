@@ -73,7 +73,13 @@ jobs:
     needs: changes
     # 로컬 개발 환경과 같은 Ubuntu LTS를 사용하고 OS 판 변경은 별도로 검증한다.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # job 시한은 가장 긴 check(문서 검사)로 센다. node:test 세 묶음(check-rules → check-agents → check-scripts)은 차례로 돌고, 러너
+    # 시한이 없으니 묶음마다 가장 긴 파일 길(불러올 때의 자식 실행 시한 합 + 가장 긴 시험의 자식 실행 시한 합 + 폴더 만들기·지우기
+    # 10 + 10 s)을 더한다. 세 파일 모두 불러올 때 lint 설정이 저장소 패키지 23개의 입구를 하나씩 60 s 상한으로 푼다(1380 s).
+    # check-rules eslint-imports 1380 + 8 × 60 + 20 = 1880 s, check-agents worker-permissions 1380 + 30 + 60 + 20 = 1490 s,
+    # check-scripts ci-test-gate 1380 + 14 × 60 + 20 = 2240 s. 합 5610 s에 평소 3분(준비 36 s, check 103 s)을 더해 5790 s → 97분.
+    # 다른 matrix 항목(typecheck·lint·build·test:e2e)도 같은 job 시한을 받는다. test:e2e 단계 시한 합 24분은 그 안에 든다.
+    timeout-minutes: 97
     strategy:
       fail-fast: false
       matrix:
