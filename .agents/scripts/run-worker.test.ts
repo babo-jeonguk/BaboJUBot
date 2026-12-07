@@ -22,7 +22,10 @@ import {
   withOwner,
   type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
-import { within } from "@babojubot/process/test-support";
+import { outerMarginMs, within } from "@babojubot/process/test-support";
+
+/** 시험이 끝날 때 끈 남은 명령이 끝나기(그 연결이 닫히기)를 기다리는 상한. */
+const leftoverEndMs = 10_000;
 
 const script = fileURLToPath(new URL("./run-worker.ts", import.meta.url));
 /** 시험이 시계를 옮기는 runner 진입점. */
@@ -142,14 +145,20 @@ async function fixture(
     env[`${key}_PID`] = pidFile;
     // 고치기 전처럼 명령이 남으면 시험이 끝날 때 끈다. 연결이 열려 있으면 그 번호의 프로세스는 아직 그 명령이다. 끈 명령의 끝은 그
     // 연결의 닫힘으로 확인한다: 확인하지 못하면 정리가 실패하고 폴더를 남긴다.
-    owner.own(async (deadline) => {
-      if (!(lifelines.names().includes(name) && lifelines.open(name))) return;
-      killUnlessGone(Number(readFileSync(pidFile, "utf8")));
-      await deadline.within(
-        lifelines.closed(name),
-        `the leftover ${name} command to end`
-      );
-    }, `the leftover ${name} command`);
+    // 그 정리 단계의 기한은 안쪽 기다림(`leftoverEndMs`)에 여유를 더해, 안쪽 기다림의 실패가 먼저 나가게 한다.
+    owner.acquire(
+      () => pidFile,
+      async (recorded, deadline) => {
+        if (!(lifelines.names().includes(name) && lifelines.open(name))) return;
+        killUnlessGone(Number(readFileSync(recorded, "utf8")));
+        await deadline.within(
+          lifelines.closed(name, leftoverEndMs),
+          `the leftover ${name} command to end`
+        );
+      },
+      `the leftover ${name} command`,
+      { releaseMs: leftoverEndMs + outerMarginMs }
+    );
   }
   return {
     dir,
