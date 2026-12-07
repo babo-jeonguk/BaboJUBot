@@ -2,22 +2,18 @@ import { existsSync } from "node:fs";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { within } from "@babojubot/process/test-support";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { testFolders } from "./test-folders.ts";
+import { drivenTestFolders } from "@babojubot/process/testing";
+import { providerOwnership } from "./test-folders.ts";
 import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
 import { fakeDeclarations } from "../testing.ts";
 import { request } from "./test-support.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-// 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. hook을 바꿔 끼워 정리를 시험이 직접 부른다.
+// 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. 정리를 시험이 직접 부르는 소유자(`drivenTestFolders`)에 프로바이더 입구를 붙인다.
 // 폴더·프로그램 정리 자체의 시험은 @babojubot/process의 test-folders.test.ts에 있고, 여기는 프로바이더 연결 맡기기만 본다.
 function folders(options?: { stopTimeoutMs?: number }) {
-  let cleanup!: () => Promise<void>;
-  const made = testFolders((run) => {
-    cleanup = run;
-  }, options);
-  // 본문이 정리를 부르기 전에 실패해도 얻은 것이 남지 않게 같은 정리를 시험 끝에도 건다(이미 돈 정리는 다시 돌아도 아무것도 하지 않는다).
-  onTestFinished(() => cleanup());
-  return { ...made, cleanup: () => cleanup() };
+  const owner = drivenTestFolders(options);
+  return { ...owner, ...providerOwnership(owner) };
 }
 
 /**
