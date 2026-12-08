@@ -1,29 +1,29 @@
-# 연구 지도
+# Research Map
 
-통합 검증: [연구 지도 API](../../../apps/server/test/research-map.test.ts), [연구 지도 E2E](../../../apps/web/e2e/research-map.spec.ts).
+Integration tests: [research map API](../../../apps/server/test/research-map.test.ts), [research map E2E](../../../apps/web/e2e/research-map.spec.ts).
 
-| 작업·증상                                                         | 진입점                                                                                                                                                           | 테스트                                                                    |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| 노드·보조 연결·편집 기록, 깨우기 사유·Event `research_map.edited` | [contracts/research-map.ts](../../../packages/contracts/src/research-map.ts), contracts/tools.ts, contracts/run.ts `research_map_edit`, event.ts                                     | 연구 지도 API                                                             |
-| 주 부모·순환·폐기·작업 연결 규칙, 사용자 편집의 Lead 깨우기       | [core/research-map.ts](../../../packages/core/src/research-map.ts) `plan*`                                                                                       | [core](../../../packages/core/src/research-map.test.ts)                   |
-| 지도 저장·동시 편집                                               | [db/research-map.ts](../../../packages/db/src/research-map.ts) `writeResearchMap`·`editResearchMap`·`loadMap`                                                    | 연구 지도 API                                                             |
-| 도구 HTTP·사용자 편집 API·거부 코드표                             | server/tools.ts, app.ts `/research-*`, [server/problems.ts](../../../apps/server/src/problems.ts)                                                                | 연구 지도 API                                                             |
-| 지도 화면·상세 패널·편집 폼·폐기                                  | [web/research-map.tsx](../../../apps/web/src/research-map.tsx) `DiscardControl`, api.ts `useResearchMap`·`useEditResearchMap`; 작업 상세의 연결 노드는 tasks.tsx | 연구 지도 E2E                                                             |
-| 노드 고르기·닫기의 포커스                                         | research-map.tsx `MapWorkspace` `select`·`onCanvasKeyDown`                                                                                                       | [접근성 E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts)                 |
-| 지도 접근 이름·키보드 안내                                        | research-map.tsx `mapAriaLabels`                                                                                                                                 | [접근성 E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts)                 |
-| 종류·연결 종류·노드 검색 선택기                                   | research-map.tsx `ChipRadios`·`NodePicker`                                                                                                                       | [접근성 E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts)                 |
-| 지도의 글 대체                                                    | research-map.tsx `MapTextView`                                                                                                                                   | [접근성 E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts)                 |
-| 큰 지도의 끌기·선택 비용                                          | research-map.tsx `EdgeLayer`·`focusCss`·`reuse`, [research-map.css](../../../apps/web/src/research-map.css)                                                      | [성능 측정](../../../apps/web/e2e/research-map-perf.spec.ts)(MAP_PERF=1일 때만 돎) |
+| Task / Symptom | Entrypoints | Tests |
+| --- | --- | --- |
+| Nodes, Secondary Links, edit log, wake reason, Event `research_map.edited` | [contracts/research-map.ts](../../../packages/contracts/src/research-map.ts), contracts/tools.ts, contracts/run.ts `research_map_edit`, event.ts | research map API |
+| Primary parent, cycle detection, discard/restore, task links, Owner edit Lead wake | [core/research-map.ts](../../../packages/core/src/research-map.ts) `plan*` | [core](../../../packages/core/src/research-map.test.ts) |
+| Map persistence and concurrent edits | [db/research-map.ts](../../../packages/db/src/research-map.ts) `writeResearchMap` · `editResearchMap` · `loadMap` | research map API |
+| Tool HTTP, Owner edit API, refusal codes | server/tools.ts, app.ts `/research-*`, [server/problems.ts](../../../apps/server/src/problems.ts) | research map API |
+| Map screen, detail panel, edit forms, discard control | [web/research-map.tsx](../../../apps/web/src/research-map.tsx) `DiscardControl`, api.ts `useResearchMap` · `useEditResearchMap`; task-linked node in tasks.tsx | research map E2E |
+| Focus on node select and panel close | research-map.tsx `MapWorkspace` `select` · `onCanvasKeyDown` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) |
+| Map accessible name and keyboard help | research-map.tsx `mapAriaLabels` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) |
+| Kind, link kind, and node search pickers | research-map.tsx `ChipRadios` · `NodePicker` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) |
+| Text alternative for Research Map | research-map.tsx `MapTextView` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) |
+| Pan and selection cost on large maps | research-map.tsx `EdgeLayer` · `focusCss` · `reuse`, [research-map.css](../../../apps/web/src/research-map.css) | [perf spec](../../../apps/web/e2e/research-map-perf.spec.ts) (runs only with MAP_PERF=1) |
 
-## 연결 경로
+## Flow Path
 
-공통 순서는 [공통 경로](shared-path.md)를 따릅니다.
+Common ordering follows [shared-path.md](shared-path.md).
 
 ```text
-scripted(작업자) → /api/tools/research-nodes·research-links·tasks/:id/research-node(server/tools)
-  → writeResearchMap(toolWrite) → core plan* → 변경·편집 기록·Event
-지도 패널 폼 → /api/organizations/:id/research-*(app) → editResearchMap(core plan*) → Lead 깨우기·Event
-  → EventHub → kick(Lead) → 재조회
+scripted (worker) → /api/tools/research-nodes · research-links · tasks/:id/research-node (server/tools)
+  → writeResearchMap (toolWrite) → core plan* → mutation + edit log + Event
+Map panel form → /api/organizations/:id/research-* (app) → editResearchMap (core plan*) → Lead wake + Event
+  → EventHub → kick (Lead) → refetch
 ```
 
-거부 코드는 core/research-map.ts, 순환·동시 편집은 db/research-map.ts의 잠금 뒤 `loadMap`에서 시작합니다.
+Start at core/research-map.ts for refusal codes, and locked `loadMap` in db/research-map.ts for cycles or concurrent edits.

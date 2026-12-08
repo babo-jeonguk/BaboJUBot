@@ -25,7 +25,7 @@ Execute `implement` requests on a dedicated working branch through implementatio
 
 ## 3. Push, PR and External Review Handoff
 
-- Push the working branch, confirm its base branch, and create or update the PR using the `pr` skill and [PR template](../../.github/PULL_REQUEST_TEMPLATE.md). Include `Closes #N` only for completed issues, and run PR creation/edits through [Posted Paths & Links](issue-tracker.md#posted-paths-and-links).
+- Push the working branch, confirm its base branch, and create or update the PR using the `pr` skill and [PR template](../../.github/PULL_REQUEST_TEMPLATE.md). Include `Closes #N` only for completed issues, and run PR creation/edits through [Posted Paths and Links](issue-tracker.md#posted-paths-and-links).
 - Verify all required CI checks pass and align the PR body with the current head SHA.
 - Deliver the [External Review Request Format](review-fixes.md#external-review-request-format) to the Owner.
 

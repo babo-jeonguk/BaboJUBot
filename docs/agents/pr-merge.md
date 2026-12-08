@@ -6,7 +6,7 @@ Execute merge requests through all 5 steps below plus the completion report.
 
 - Identify the PR for the current branch when no number is given, asking only if ambiguous. Check repository, base/head branches and SHAs, diff and commits, linked issues, body/comments/reviews, CI status, and mergeability via `gh pr view`, `gh pr diff`, and `git`.
 - Preserve the starting branch/worktree and any uncommitted changes, and inspect open stacked PRs based on this head or branches checked out in other worktrees.
-- Cross-check external review SHAs, finding resolutions, and round history against the PR record and current head ([Re-review & Convergence](review-fixes.md#3-re-review-and-convergence)).
+- Cross-check external review SHAs, finding resolutions, and round history against the PR record and current head ([Re-review and Convergence](review-fixes.md#3-re-review-and-convergence)).
 
 **Done when:** target PR, open blockers, and work to preserve are confirmed.
 
@@ -55,4 +55,4 @@ Execute merge requests through all 5 steps below plus the completion report.
 
 Report PR URL, merge method and SHA, behavior changes and merge rationale, doc/issue updates and key Keep reasons, verified head/results/unverified scope/post-merge check rationale/base CI status, and local cleanup/remaining work.
 
-Keep the PR body focused on scope, verification, and limits; post the outcome, merge SHA, and any unlogged final re-review/CI results as a post-merge PR comment; update issues with acceptance status and follow-ups linking back to the PR. Route all GitHub text posts through [Posted Paths & Links](issue-tracker.md#posted-paths-and-links).
+Keep the PR body focused on scope, verification, and limits; post the outcome, merge SHA, and any unlogged final re-review/CI results as a post-merge PR comment; update issues with acceptance status and follow-ups linking back to the PR. Route all GitHub text posts through [Posted Paths and Links](issue-tracker.md#posted-paths-and-links).

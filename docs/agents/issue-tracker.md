@@ -32,7 +32,7 @@ Reference only resources readers can open from the repository in any GitHub issu
 
 **PRs as a request surface: no.** (Consumed by `triage`: external PRs are not triaged as feature requests.)
 
-When given a bare number, probe `gh pr view <n>` first and fall back to `gh issue view <n>`. Read PR details with `gh pr view <n>`, comments with `gh pr view <n> --comments` (prints comments only in non-TTY), and diffs with `gh pr diff <n>`. Route text-writing PR operations (`gh pr comment`, `gh pr edit`, `gh pr merge`, etc.) through [Posted Paths & Links](#posted-paths-and-links).
+When given a bare number, probe `gh pr view <n>` first and fall back to `gh issue view <n>`. Read PR details with `gh pr view <n>`, comments with `gh pr view <n> --comments` (prints comments only in non-TTY), and diffs with `gh pr diff <n>`. Route text-writing PR operations (`gh pr comment`, `gh pr edit`, `gh pr merge`, etc.) through [Posted Paths and Links](#posted-paths-and-links).
 
 ## Wayfinder
 
