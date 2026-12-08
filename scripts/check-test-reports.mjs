@@ -16,6 +16,8 @@ import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { judgedMarker, suiteFiles, suiteNamed } from "./test-suites.ts";
 import { afterOutput } from "./exit-after-output.ts";
 
+/** 저장소 파일 목록(git ls-files) 한 번의 상한. 시험은 이 이름으로 이 명령 한 번의 시한을 센다. */
+export const fileListMs = 60_000;
 const systems = ["linux", "macos", "windows"];
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -240,7 +242,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     {
       cwd: root,
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: fileListMs,
       killSignal: "SIGKILL",
       maxBuffer: 64 * 1024 * 1024,
     }

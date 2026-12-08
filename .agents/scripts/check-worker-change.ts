@@ -10,14 +10,18 @@
 // `*` in an --allow pattern matches any characters, `/` included, as in OpenCode permissions.
 // Exit codes: 0 no problem found; 1 problem found; 2 usage.
 import { execFileSync, spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { protectedReason } from "./protected-files.ts";
 import { matcher } from "./worker-permissions.ts";
 
 const USAGE =
   "usage: check-worker-change.ts --base <sha> --allow <pattern>... --reported <file>... --test <command>...";
 const OUTPUT_LINES = 40;
-// A stuck test command must not hold the parent forever. The repository's full check fits well inside this.
-const TEST_LIMIT_MS = 30 * 60_000;
+// A stuck test command must not hold the parent forever. The repository's full check fits well inside this. Exported so the
+// tests count the path of a check by these names.
+export const TEST_LIMIT_MS = 30 * 60_000;
+/** The limit of one git command (finding the repository, listing the change). */
+export const gitCommandMs = 60_000;
 
 interface Options {
   base: string;
@@ -62,7 +66,7 @@ function git(root: string, ...args: string[]) {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
-    timeout: 60_000,
+    timeout: gitCommandMs,
     killSignal: "SIGKILL",
   });
 }
@@ -106,16 +110,12 @@ function runTest(root: string, command: string) {
 const plural = (count: number, noun: string) =>
   `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-const options = parseArgs(process.argv.slice(2));
-const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();
-const head = git(root, "rev-parse", "HEAD").trim();
-const base = git(root, "rev-parse", `${options.base}^{commit}`).trim();
-if (head !== base) fail([`HEAD moved from ${base} to ${head}`]);
-
-const allowed = options.allow.map(matcher);
-const reported = new Set(options.reported);
-
-function checkChange() {
+function checkChange(
+  root: string,
+  base: string,
+  allowed: readonly ReturnType<typeof matcher>[],
+  reported: ReadonlySet<string>
+) {
   const files = changedFiles(root, base);
   if (files.length === 0) fail(["no files changed"]);
   const reasons = files.flatMap((file) => {
@@ -134,9 +134,21 @@ function checkChange() {
   return files;
 }
 
-checkChange();
-for (const command of options.test) runTest(root, command);
-const files = checkChange();
-console.log(
-  `ok: ${plural(files.length, "file")}, ${plural(options.test.length, "test command")} passed`
-);
+// Checks only when run directly; the tests import the limits above.
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const options = parseArgs(process.argv.slice(2));
+  const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();
+  const head = git(root, "rev-parse", "HEAD").trim();
+  const base = git(root, "rev-parse", `${options.base}^{commit}`).trim();
+  if (head !== base) fail([`HEAD moved from ${base} to ${head}`]);
+
+  const allowed = options.allow.map(matcher);
+  const reported = new Set(options.reported);
+
+  checkChange(root, base, allowed, reported);
+  for (const command of options.test) runTest(root, command);
+  const files = checkChange(root, base, allowed, reported);
+  console.log(
+    `ok: ${plural(files.length, "file")}, ${plural(options.test.length, "test command")} passed`
+  );
+}

@@ -23,6 +23,9 @@ process.stdout.write(JSON.stringify(results));
 
 const cache = new Map<string, EntryResolution>();
 
+/** 입구를 푸는 Node 한 번의 상한. 이 해석을 거치는 도구를 띄우는 시험은 이 이름으로 그 몫을 센다. */
+export const entryResolveMs = 60_000;
+
 /**
  * 패키지(`folder`는 package.json이 있는 절대 경로, `name`은 그 이름)의 입구들(`.`·`./testing`)을 Node로 푼다. 같은 패키지·입구는 한
  * 번만 푼다. Node를 띄우지 못하거나 답을 읽지 못하면 던진다(풀지 못한 것을 "없음"으로 접지 않는다).
@@ -50,7 +53,7 @@ export function resolvePackageEntries(
       {
         cwd: folder,
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: entryResolveMs,
         killSignal: "SIGKILL",
         maxBuffer: 16 * 1024 * 1024,
       }
