@@ -707,6 +707,12 @@ permissions:
     resource: "*/packages/process/src/call-arming-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/driven-end-run/limits.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/driven-end-run/limits.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/lifeline-support.ts"
     effect: deny
   - action: edit
