@@ -368,7 +368,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       timeout: 30 * 60_000,
       killSignal: "SIGKILL",
     });
+    // 상한을 넘기면 오류(ETIMEDOUT)로, 밖에서 받은 신호는 그 신호로 원인을 남긴다. 둘 다 종료 코드가 없어 실패로 센다.
     if (result.error) console.error(`${command}: ${result.error.message}`);
+    else if (result.signal)
+      console.error(`${command}: stopped by ${result.signal}`);
     if (result.status !== 0) failed.push(command);
   }
 
