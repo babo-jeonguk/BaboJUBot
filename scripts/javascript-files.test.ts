@@ -7,12 +7,18 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import "@babojubot/process/launcher-setup-node";
 import {
   childCommandMs,
   folderMakeMs,
+  folderRemoveMs,
+  ownedTreeRun,
+  ownedTreeRunMs,
+  ownedTreeRunOwner,
   type ResourceOwner,
   withOwner,
 } from "@babojubot/process/test-cleanup";
+import { outerMarginMs } from "@babojubot/process/test-support";
 import { field } from "../.agents/scripts/json-field.ts";
 import { addedJavaScript, isJavaScript } from "./javascript-files.ts";
 
@@ -207,27 +213,58 @@ const gitEnvironment = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))
 );
 
-/** 단계를 GitHub처럼(bash --noprofile --norc -eo pipefail) 돌린다. */
-function runDiffStep(cwd: string, base: string | undefined) {
+/**
+ * 단계 한 번(bash와 그것이 띄우는 git·node, 트리)의 상한. 셸 단계라 안에 이름 있는 상한이 없어 차례로 거치는 단계마다
+ * `childCommandMs`를 더한다. 가장 긴 길은 기준 확인(git cat-file), 분류(node ci-changes.mjs), main 찾기(git rev-parse), 새 JS
+ * 판정(git diff | node javascript-files.ts)의 넷이다. 파이프의 프로그램들은 함께 돌아 한 단계로 센다. 여기에 bash 자기 몫을 더한다.
+ */
+const diffStepLimitMs = 4 * childCommandMs + childCommandMs;
+/** 기준 저장소를 만드는 git 횟수: init과 첫 commit(add·commit·rev-parse). `main`이면 update-ref가 하나 더 든다. */
+const repositoryGits = (main: boolean) => 4 + (main ? 1 : 0);
+/** 파일 하나를 더한 commit의 git 횟수(add·commit·rev-parse). */
+const addGits = 3;
+/** 단계 시험의 소유자: 진행 중인 단계의 끝 확인은 본문이 단계를 기다리는 상한을 덮고, 폴더는 지우기의 이름 상한으로 지운다. */
+const stepOwner = ownedTreeRunOwner(diffStepLimitMs);
+/**
+ * 단계 시험의 러너 시한(#270 항목 19): 본문 차례 합(폴더 만들기, git `gits`번, 단계 `runs`번) + 정리(진행 중인 단계의 끝 확인,
+ * 폴더 지우기) + 여유.
+ */
+const stepTestMs = ({ gits, runs }: { gits: number; runs: number }) =>
+  folderMakeMs +
+  gits * childCommandMs +
+  runs * ownedTreeRunMs(diffStepLimitMs) +
+  stepOwner.stopTimeoutMs +
+  folderRemoveMs +
+  outerMarginMs;
+
+/** 단계를 GitHub처럼(bash --noprofile --norc -eo pipefail) 돌린다. 단계는 git·node를 띄우므로 트리로 끝까지 돌린다. */
+async function runDiffStep(
+  owner: ResourceOwner,
+  cwd: string,
+  base: string | undefined
+) {
   const output = path.join(cwd, "github-output");
   writeFileSync(output, "");
-  const result = spawnSync(
-    "bash",
-    ["--noprofile", "--norc", "-eo", "pipefail", "-c", diffStep()],
+  const result = await ownedTreeRun(
+    owner,
     {
+      command: ["bash"],
+      args: ["--noprofile", "--norc", "-eo", "pipefail", "-c", diffStep()],
       cwd,
-      encoding: "utf8",
-      timeout: childCommandMs,
-      killSignal: "SIGKILL",
       env: {
         ...gitEnvironment,
         GITHUB_OUTPUT: output,
         ...(base === undefined ? {} : { BASE: base }),
       },
-    }
+      limitMs: diffStepLimitMs,
+    },
+    "the changes step"
   );
-  if (result.error) throw result.error;
-  return { ...result, outputs: readFileSync(output, "utf8") };
+  return {
+    ...result,
+    status: result.code,
+    outputs: readFileSync(output, "utf8"),
+  };
 }
 
 const bashOnly =
@@ -235,7 +272,10 @@ const bashOnly =
 
 test(
   "the changes step refuses new JavaScript against the base the event gives",
-  { skip: bashOnly },
+  {
+    skip: bashOnly,
+    timeout: stepTestMs({ gits: repositoryGits(false) + 2 * addGits, runs: 2 }),
+  },
   () =>
     withOwner(async (owner) => {
       // 분류도 NUL 구분 목록을 받는다(scripts/ci-changes.mjs).
@@ -245,20 +285,23 @@ test(
       );
       const repo = await changesRepository(owner, { main: false });
       repo.add("typed.ts");
-      const passed = runDiffStep(repo.cwd, repo.base);
+      const passed = await runDiffStep(owner, repo.cwd, repo.base);
       assert.equal(passed.status, 0, passed.stdout + passed.stderr);
       assert.match(passed.outputs, /^code=true$/m);
 
       repo.add("new.mjs");
-      const refused = runDiffStep(repo.cwd, repo.base);
+      const refused = await runDiffStep(owner, repo.cwd, repo.base);
       assert.equal(refused.status, 1, refused.stdout + refused.stderr);
       assert.match(refused.stdout, /^::error file=new\.mjs::/m);
-    })
+    }, stepOwner)
 );
 
 test(
   "the changes step compares a run without a base (manual, first push) with main",
-  { skip: bashOnly },
+  {
+    skip: bashOnly,
+    timeout: stepTestMs({ gits: repositoryGits(true) + addGits, runs: 4 }),
+  },
   () =>
     withOwner(async (owner) => {
       const repo = await changesRepository(owner, { main: true });
@@ -269,7 +312,7 @@ test(
         "0000000000000000000000000000000000000000",
         "1234567890123456789012345678901234567890",
       ]) {
-        const refused = runDiffStep(repo.cwd, base);
+        const refused = await runDiffStep(owner, repo.cwd, base);
         assert.equal(
           refused.status,
           1,
@@ -279,18 +322,21 @@ test(
         // 기준이 없으면 모든 검사를 돈다.
         assert.match(refused.outputs, /^code=true\nfiles=true$/m, `${base}`);
       }
-    })
+    }, stepOwner)
 );
 
 test(
   "the changes step fails when a run without a base has no main to compare with",
-  { skip: bashOnly },
+  {
+    skip: bashOnly,
+    timeout: stepTestMs({ gits: repositoryGits(false) + addGits, runs: 1 }),
+  },
   () =>
     withOwner(async (owner) => {
       const repo = await changesRepository(owner, { main: false });
       repo.add("typed.ts");
-      const result = runDiffStep(repo.cwd, undefined);
+      const result = await runDiffStep(owner, repo.cwd, undefined);
       assert.equal(result.status, 1, result.stdout + result.stderr);
       assert.match(result.stdout, /^::error::no base to check new JavaScript/m);
-    })
+    }, stepOwner)
 );
