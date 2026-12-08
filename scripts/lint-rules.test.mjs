@@ -82,7 +82,7 @@ for (const [shape, code] of Object.entries(folderRemovals))
         message.message,
         /removeFolder\(@babojubot\/process\/remove-folder\)/
       );
-      assert.match(message.message, /CODING_STANDARDS\.md#정리/);
+      assert.match(message.message, /CODING_STANDARDS\.md#cleanup/);
     }
   });
 
@@ -100,7 +100,7 @@ test("test code may not import a remover from fs under another name", async () =
       code
     );
     assert.match(messages[0].message, /이름 그대로 가져오세요/);
-    assert.match(messages[0].message, /CODING_STANDARDS\.md#정리/);
+    assert.match(messages[0].message, /CODING_STANDARDS\.md#cleanup/);
   }
 });
 
@@ -156,7 +156,7 @@ for (const [shape, code] of Object.entries(folderRemovals))
         message.message,
         /removeFolderWithin\(@babojubot\/process\/test-cleanup\)/
       );
-      assert.match(message.message, /CODING_STANDARDS\.md#정리/);
+      assert.match(message.message, /CODING_STANDARDS\.md#cleanup/);
     }
   });
 
@@ -413,7 +413,7 @@ test("test code may not assert real elapsed time", async () => {
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /manualClock/);
       assert.match(message.message, /순서·상태/);
-      assert.match(message.message, /CODING_STANDARDS\.md#시간/);
+      assert.match(message.message, /CODING_STANDARDS\.md#time/);
     }
 });
 
@@ -619,7 +619,7 @@ test("a module double may not look up state the tests swap after an await or in 
       );
       // 메시지가 맞는 모양과 기준 문서의 절을 알려 준다.
       assert.match(messages[0].message, /첫 await 전에 칸을 지역 값으로 잡고/);
-      assert.match(messages[0].message, /CODING_STANDARDS\.md#정리/);
+      assert.match(messages[0].message, /CODING_STANDARDS\.md#cleanup/);
     }
   // 칸은 hoisted 값만이 아니다(#286 PR 3b-3b-2 설계 점검 1회차 [1]·[2], 2회차 [4]·[5]·[6]): 구조 분해로 선언한 hoisted 값, 모듈 범위의
   // let(바인딩), 그릇으로 만든 let·const, 가짜 함수 const. await 뒤의 참조가 걸린다.
@@ -917,7 +917,7 @@ test("test code may not wait a fixed time", async () => {
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /vi\.waitFor·expect\.poll/);
       assert.match(message.message, /manualClock/);
-      assert.match(message.message, /CODING_STANDARDS\.md#시간/);
+      assert.match(message.message, /CODING_STANDARDS\.md#time/);
     }
 });
 
@@ -1026,7 +1026,7 @@ test("test code may not abort after a fixed time or count event loop turns as th
       for (const message of messages) {
         // 메시지가 대안과 기준 문서의 절을 알려 준다.
         assert.match(message.message, /신호/);
-        assert.match(message.message, /CODING_STANDARDS\.md#순서/);
+        assert.match(message.message, /CODING_STANDARDS\.md#ordering/);
       }
     }
   // 한 반복은 한 번만 알린다.
@@ -1171,7 +1171,7 @@ test("an E2E may not search the whole page by text or pick by position among pag
       );
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /영역|ID/);
-      assert.match(message.message, /CODING_STANDARDS\.md#화면/);
+      assert.match(message.message, /CODING_STANDARDS\.md#ui/);
     }
 });
 
@@ -1264,7 +1264,7 @@ test("test code may not wait or call a failing cleanup in finally", async () => 
         );
         assert.match(message.message, pattern, `${kind}: ${shape}`);
         assert.match(message.message, /withOwner/, `${kind}: ${shape}`);
-        assert.match(message.message, /CODING_STANDARDS\.md#정리/);
+        assert.match(message.message, /CODING_STANDARDS\.md#cleanup/);
         // 실패를 삼키라고 안내하지 않는다.
         assert.doesNotMatch(message.message, /catch/);
       }
@@ -1339,7 +1339,7 @@ function assertCleanupAdvice(message) {
   assert.match(message.message, /attemptAll/);
   assert.match(message.message, /onTestFinished/);
   assert.match(message.message, /folderCleanup\(…\)\.own\(…\)/);
-  assert.match(message.message, /CODING_STANDARDS\.md#정리/);
+  assert.match(message.message, /CODING_STANDARDS\.md#cleanup/);
 }
 
 test("catching every cleanup in one try still skips the later ones", async () => {
@@ -1536,7 +1536,7 @@ test("test code may not ignore the error of process.kill", async () => {
         kind === "probe" ? /processAlive/ : /killUnlessGone/
       );
       assert.match(message.message, /ESRCH/);
-      assert.match(message.message, /CODING_STANDARDS\.md#정리/);
+      assert.match(message.message, /CODING_STANDARDS\.md#cleanup/);
     }
 });
 
@@ -1625,7 +1625,7 @@ test("test code may not fulfil a Promise with the error of a Node server's close
         assert.match(message.message, /Promise가 이행/);
         assert.match(message.message, /reject\(error\)/);
         assert.match(message.message, /attemptAll/);
-        assert.match(message.message, /CODING_STANDARDS\.md#정리/);
+        assert.match(message.message, /CODING_STANDARDS\.md#cleanup/);
       }
     }
   const typedList = shapes["servers from a typed list"];
@@ -1702,7 +1702,7 @@ test("test code may not mark a test as expected to fail", async () => {
       assert.match(message.message, /어떤 이유로 실패해도/);
       assert.match(message.message, /runPlaywright/);
       assert.match(message.message, /rejects\.toThrow/);
-      assert.match(message.message, /CODING_STANDARDS\.md#단언/);
+      assert.match(message.message, /CODING_STANDARDS\.md#assertions/);
     }
 });
 
@@ -1794,7 +1794,7 @@ test("test code may not pass state from one test to another", async () => {
         );
         // 메시지가 혼자 돌릴 때 실패하는 까닭, 대안과 기준 문서의 절을 알려 준다.
         assert.match(message.message, /beforeEach·fixture/, shape);
-        assert.match(message.message, /CODING_STANDARDS\.md#격리/);
+        assert.match(message.message, /CODING_STANDARDS\.md#isolation/);
       }
 });
 
@@ -1930,7 +1930,7 @@ const fixtureMessages = (messages) =>
   messages.filter(
     (m) =>
       m.ruleId === "no-restricted-syntax" &&
-      /CODING_STANDARDS\.md#시험-데이터/.test(m.message)
+      /CODING_STANDARDS\.md#test-data/.test(m.message)
   );
 /** TypeScript 시험 코드 자리. 타입 단언은 .mjs에 쓸 수 없다. */
 const typedTestPlaces = testPlaces.filter((place) => place.endsWith(".ts"));
@@ -2079,7 +2079,7 @@ for (const [shape, code] of Object.entries(envChanges))
       assert.match(message.message, /vi\.unstubAllEnvs/);
       assert.match(message.message, /새 객체/);
       assert.match(message.message, /provide/);
-      assert.match(message.message, /CODING_STANDARDS\.md#격리/);
+      assert.match(message.message, /CODING_STANDARDS\.md#isolation/);
     }
   });
 
@@ -2302,7 +2302,7 @@ test("tests may not end a rejection handler normally without looking at the erro
       );
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /awaitedLater/);
-      assert.match(message.message, /CODING_STANDARDS\.md#단언/);
+      assert.match(message.message, /CODING_STANDARDS\.md#assertions/);
     }
 });
 
@@ -2333,7 +2333,7 @@ test("an E2E may not have Playwright drop the errors of the handlers it takes of
       );
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /wait/);
-      assert.match(message.message, /CODING_STANDARDS\.md#단언/);
+      assert.match(message.message, /CODING_STANDARDS\.md#assertions/);
     }
   const allowed = [
     `await page.unrouteAll();\n`,
@@ -2630,7 +2630,7 @@ test("an E2E may not assert a UI state it read once from a locator", async () =>
       // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, new RegExp(matcher), shape);
       assert.match(message.message, /expect\.poll/);
-      assert.match(message.message, /CODING_STANDARDS\.md#화면/);
+      assert.match(message.message, /CODING_STANDARDS\.md#ui/);
     }
 });
 
@@ -2717,7 +2717,7 @@ test("test code may not end a start on a fixed time or count event loop turns in
         `${place}: ${shape}`
       );
       assert.match(message.message, /신호/);
-      assert.match(message.message, /CODING_STANDARDS\.md#순서/);
+      assert.match(message.message, /CODING_STANDARDS\.md#ordering/);
     }
 });
 
@@ -3309,7 +3309,7 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
     `export async function open() {\n  const later = awaitedLater(p);\n  await use(1);\n  return { ...child, closed: later };\n}\n`,
     // 함수를 부르는 자리가 모든 분기를 덮으면 된다(#291 외부 리뷰 2회차 STD-3).
     `const later = awaitedLater(p);\nconst wait = async () => {\n  await later;\n};\nif (Math.random() > 0.5) await wait();\nelse await wait();\n`,
-    // 경계(CODING_STANDARDS.md#단언): 이름 없는 콜백은 넘겨받은 함수가 부른다고 본다. 그 함수가 부르지 않아도 lint는 세고, 리뷰가 본다.
+    // 경계(CODING_STANDARDS.md#assertions): 이름 없는 콜백은 넘겨받은 함수가 부른다고 본다. 그 함수가 부르지 않아도 lint는 세고, 리뷰가 본다.
     `const later = awaitedLater(p);\nconst ignore = () => undefined;\nignore(async () => {\n  await later;\n});\n`,
     `import { within } from "./support.ts";\nconst later = awaitedLater(p);\nawait within(later, 1000);\n`,
     `import * as support from "./support.ts";\nconst later = awaitedLater(p);\nawait support.within(later, 1000);\n`,

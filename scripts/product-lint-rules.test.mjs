@@ -558,7 +558,7 @@ test("product code runs a program synchronously only with a timeout", async () =
       assert.ok(message, `${place}: ${shape} not reported`);
       assert.deepEqual(rest, [], `${place}: ${shape}`);
       assert.match(message.message, /killSignal: "SIGKILL"/);
-      assert.match(message.message, /CODING_STANDARDS\.md#제품-코드/);
+      assert.match(message.message, /CODING_STANDARDS\.md#product-code/);
     }
   const bounded = [
     `import { execFileSync } from "node:child_process";\nexport const out = () => execFileSync("ps", [], { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" });\n`,
@@ -609,7 +609,7 @@ test("product code does not drop an error without naming it", async () => {
       assert.match(message.message, /continueAfterFailure/);
       assert.match(message.message, /orIfUnreadable/);
       assert.match(message.message, /settled/);
-      assert.match(message.message, /CODING_STANDARDS\.md#제품-코드/);
+      assert.match(message.message, /CODING_STANDARDS\.md#product-code/);
     }
   const kept = [
     // 오류를 받아 검사한다.
@@ -694,7 +694,7 @@ test("orIfUnreadable callbacks do no I/O in product code", async () => {
       for (const { message } of messages) {
         assert.match(message, /orIfProbeFailed/);
         assert.match(message, /orIfMissing/);
-        assert.match(message, /CODING_STANDARDS\.md#제품-코드/);
+        assert.match(message, /CODING_STANDARDS\.md#product-code/);
       }
     }
   for (const place of productPlaces)
@@ -773,7 +773,7 @@ test("product code does not drop the error an error listener or an error-first c
       assert.deepEqual(rest, [], `${place}: ${shape}`);
       // 끊김을 고르는 함수와 작성 기준을 안내한다.
       assert.match(message.message, /isDisconnect/);
-      assert.match(message.message, /CODING_STANDARDS\.md#제품-코드/);
+      assert.match(message.message, /CODING_STANDARDS\.md#product-code/);
     }
   const kept = [
     // 상대가 끊은 것만 넘기고 그 밖의 오류는 원인을 남긴다.
@@ -819,7 +819,7 @@ test("product code does not fold a non-zero exit of an outside command into an e
       assert.ok(message, `${place}: ${shape} not reported`);
       assert.deepEqual(rest, [], `${place}: ${shape}`);
       assert.match(message.message, /없음/);
-      assert.match(message.message, /CODING_STANDARDS\.md#제품-코드/);
+      assert.match(message.message, /CODING_STANDARDS\.md#product-code/);
     }
   const kept = [
     // 그 명령의 "없음" 계약만 그 코드로 고르고, 나머지는 원인과 함께 던진다.

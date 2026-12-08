@@ -1,232 +1,244 @@
-# BaboJUBot 연구 조직
+# BaboJUBot Research Organization
 
-연구 전반에 사용할 수 있는 AI 작업자 조직의 공통 용어입니다. 특정 연구 분야나 프로바이더에 종속되지 않습니다.
+Shared domain language for an autonomous AI research organization platform, independent of any specific research discipline or provider.
 
 ## Language
 
-**연구 목표 (Research Goal)**:
-하나의 연구 조직이 수행하는 상위 목표입니다. 예를 들어 모델 개발 전체가 연구 목표이며, 그 안의 자료 수집이나 개별 실험은 작업입니다.
-_Avoid_: 개별 작업을 연구 목표라고 부르기
+### Organizations & Agents
 
-**연구 조직 (Organization)**:
-하나의 연구 목표에 대응하는 독립적인 조직입니다. 전용 Research Lead와 작업자 팀을 가지며 다른 연구 조직과 기억을 분리합니다.
-_Avoid_: 여러 상위 연구 목표를 모두 한 조직으로 부르기
+**Research Goal**:
+The top-level objective pursued by a single research organization. Individual literature searches or experiments toward that objective are tasks, not research goals.
+_Avoid_: Calling an individual task a Research Goal
 
-**생애주기 단계 (Lifecycle Stage)**:
-연구 조직이 지금 어느 국면에 있는지를 나타냅니다. 목표 설정, 계획 수립, 승인 대기, 연구 진행, 일시정지, 결과 검토 중, 최종 완료, 중단됨이 있습니다. 새 조직은 사용자가 생성 때 연구 목표를 적으므로 계획 수립에서 시작하며, 목표 설정은 목표 없이 만든 예전 조직에만 남은 단계입니다.
-_Avoid_: 연구 흐름 템플릿의 단계나 작업 상태를 생애주기 단계라고 부르기
+**Organization**:
+An independent research unit dedicated to one Research Goal, with its own Research Lead, Worker team, and isolated memory.
+_Avoid_: Grouping multiple top-level Research Goals into one Organization
+
+**Lifecycle Stage**:
+The current phase of an Organization: Goal Setting, Planning, Awaiting Approval, Active Research, Paused, Under Result Review, Completed, or Aborted.
+_Avoid_: Calling Research Flow Template phases or task statuses Lifecycle Stages
 
 **Research Lead**:
-한 연구 조직의 계획·작업 분담·조정과 사용자 소통을 맡는 AI 책임자입니다.
-_Avoid_: 모든 연구 조직을 총괄하는 공용 Lead
+The AI lead responsible for planning, task delegation, coordination, and Owner communication within one Organization.
+_Avoid_: A shared lead across multiple Organizations
 
-**작업자 (Worker)**:
-연구 조직의 팀에서 맡은 작업을 수행하는 AI 구성원입니다. 같은 조직의 작업자끼리 직접 질문하고 결과를 공유할 수 있습니다.
+**Worker**:
+An AI team member within an Organization that executes assigned tasks and collaborates directly with peers in the same Organization.
 
-**에이전트 (Agent)**:
-연구 조직에 속한 AI 구성원으로, Research Lead 또는 작업자입니다.
-_Avoid_: 프로바이더의 프로세스·세션을 에이전트라고 부르기
+**Agent**:
+Any AI member of an Organization—either a Research Lead or a Worker.
+_Avoid_: Calling a Provider process or session an Agent
 
-**프로바이더 (Provider)**:
-에이전트의 실행 시도를 실제로 수행하는 외부 에이전트 프로그램입니다. Claude Code·Codex·OpenCode·Antigravity와, 모델을 부르지 않는 가짜 프로바이더가 있습니다. 에이전트마다 프로바이더 하나를 정하며, 한 프로바이더로 여러 모델을 쓸 수 있습니다.
-_Avoid_: 실행기, 실행 도구, 런타임; Anthropic·OpenAI 같은 모델 회사를 프로바이더라고 부르기
+**Agent Name**:
+The editable display name uniquely identifying an Agent within its Organization.
 
-**감독 실행기 (Supervisor)**:
-실행 시도마다 하나씩 도는 제품의 작은 프로그램으로, 프로바이더 프로그램을 띄우고 그 프로그램이 띄운 프로그램 전체(트리)를 쥐었다가 실행 시도가 끝나거나 서버가 사라지면 끕니다. 프로바이더가 아닙니다.
-_Avoid_: 런처, 래퍼, 실행기만으로 부르기
+**Agent Face**:
+The customizable character avatar displayed beside an Agent on the dashboard, reflecting observable Agent state without affecting instructions or permissions.
+_Avoid_: Describing the avatar as internal model emotion or reasoning state
 
-**외부 연결 허용 목록 (Network Allow List)**:
-격리 실행에서 초기 연구 승인 뒤 그 조직의 에이전트가 연결할 수 있는 이름·포트(목적지)의 목록입니다. 사용자만 조직 설정에서 바꾸며, 비어 있으면 연구 중 외부 연결은 모두 거부됩니다. 프로바이더가 늘 쓰는 모델·로그인 목적지는 연결마다 따로 정해져 이 목록에 넣지 않습니다.
-_Avoid_: 방화벽 규칙, 화이트리스트
+**Provider**:
+An external agent program that executes an Agent's Runs (or the built-in fake provider for model-free demos). Each Agent selects one Provider, which may serve multiple Models.
+_Avoid_: Executor, runner, runtime; calling model vendors (such as Anthropic or OpenAI) a Provider
 
-**중계 (Relay)**:
-격리 실행에서 네트워크가 없는 컨테이너와 바깥·조직 도구를 잇는, 실행 시도 밖의 제품 부분입니다. 실행 시도마다 따로 열고 끝나면 닫으며, 외부 목적지는 허용 목록과 실제 주소를 확인한 뒤에만 엽니다. 컨테이너 안의 프로그램은 이 중계를 HTTP 프록시로 씁니다.
-_Avoid_: 게이트웨이, 터널을 중계 전체의 이름으로 쓰기
+**Model**:
+The language model invoked by a Provider during a Run.
 
-**모델 (Model)**:
-프로바이더가 실행 시도에서 부르는 언어 모델입니다. 에이전트마다 프로바이더와 함께 정하며, 정하지 않으면 그 프로바이더의 기본 모델을 씁니다.
+**Supervisor**:
+A small per-run product binary that spawns the Provider process, owns its entire process tree, and terminates that tree when the Run ends or the server exits. It is not a Provider.
+_Avoid_: Launcher, wrapper, or bare "runner"
 
-**에이전트 이름 (Agent Name)**:
-사용자가 고칠 수 있는 에이전트의 표시 이름입니다. 조직 안에서 하나의 에이전트만 가리키며, 앞뒤 공백을 뺀 뒤 대소문자만 다른 이름도 같은 이름으로 봅니다. 새 작업자는 `<Role 표시 이름> N`으로 이 규칙을 지키는 이름을 받습니다.
+**Network Allow List**:
+The per-organization set of external destinations (host and port) that an Organization's Agents may reach after Initial Research Approval under isolated execution. Managed exclusively by the Owner and empty (deny-all) by default, excluding built-in Provider model and login endpoints.
+_Avoid_: Firewall rules, whitelist
 
-**에이전트 얼굴 (Agent Face)**:
-대시보드가 에이전트 옆에 그리는 캐릭터입니다. 사용자가 색·눈·입·액세서리 프리셋을 골라 꾸미고, 표정은 에이전트 상태(대기·실행 중·실패·일시정지)를 따릅니다. 이름처럼 표시 정보이며 실행 시도의 지침이나 권한에 영향을 주지 않습니다.
-_Avoid_: 얼굴을 모델 내부 감정이나 추론 상태로 설명하기
+**Relay**:
+The out-of-run product component bridging a network-isolated container to allowed external destinations and Organization tools for the lifetime of a single Run.
+_Avoid_: Calling the Relay a gateway or tunnel
 
-**작업 (Task)**:
-연구 목표를 달성하기 위해 조직 안에서 수행하는 개별 업무입니다. 상위 연구 목표 및 연구 조직과 구분합니다.
+### Work, Runs & Recovery
 
-**실행 시도 (Run)**:
-에이전트 하나를 한 번 호출해 수행하는 실행입니다. 대개 작업을 위해 실행되지만 작업 없이 실행될 수도 있으며, 호출이 끝난 뒤에도 계속되는 외부 job은 실행 시도가 아닙니다.
-_Avoid_: 작업, 외부 job, "실행" 단독으로 부르기
+**Task**:
+An individual unit of work executed inside an Organization to advance its Research Goal, distinct from the top-level Research Goal and the Organization itself.
 
-**외부 job (External Job)**:
-에이전트가 실행 시도 중에 시작해 그 실행 시도가 끝난 뒤에도 계속되는 장시간 작업입니다. 모델 학습이 대표적인 예입니다. 상태·비용·결과를 연구 기록에 남기며, 끝나면 시작한 에이전트를 깨웁니다.
-_Avoid_: 실행 시도나 작업이라고 부르기
+**Run**:
+A single invocation of one Agent. A Run is typically associated with a Task but may occur without one; long-running External Jobs that outlive the invocation are not Runs.
+_Avoid_: Task, External Job, or bare "execution"
 
-**깨우기 (Wake)**:
-에이전트에게 새 실행 시도가 필요해진 사건입니다. 조직 생성, 작업 할당, 메시지 도착, 하위 작업 완료, 승인 결정, 사용자 편집, 외부 job 종료 등이 깨우기를 만들며, 한 에이전트에 쌓인 깨우기는 하나의 실행 시도로 합칩니다. 중단하고 보내기로 보낸 메시지만은 먼저 따로 받습니다.
+**External Job**:
+A long-running job started during a Run that continues after the Run finishes (such as model training), recording status, cost, and results in the Research Record and waking its initiating Agent upon completion.
+_Avoid_: Calling an External Job a Run or a Task
+
+**Wake**:
+An event signaling that an Agent needs a new Run—such as organization creation, task assignment, incoming message, subtask completion, approval decision, Owner edit, or External Job completion. Pending Wakes for an Agent coalesce into one Run, except for an Interrupt and Send message, which runs first on its own.
 
 **Heartbeat**:
-사건이 없어도 정해진 간격마다 에이전트를 깨우는 주기적 깨우기입니다. 에이전트별로 켜고 끕니다.
-_Avoid_: 모든 실행 시도를 heartbeat라고 부르기
+A periodic Wake triggered on a configured interval even when no other event has occurred, toggled independently per Agent.
+_Avoid_: Calling every Run a Heartbeat
 
-**서버 재시작 (Server Restart)**:
-실행 시도가 진행 중일 때 서버가 멈춰 그 실행 시도가 끝난 종료 사유입니다. 실행 시도 자체의 실패나 사용자 취소와 구분하며, 그 실행 시도가 받은 깨우기는 다시 처리됩니다.
-_Avoid_: 실패라고 부르기
+**Server Restart**:
+A Run end reason indicating that the server stopped while the Run was in progress, distinct from Run failure or Owner cancellation; its Wakes remain eligible to be processed again.
+_Avoid_: Calling Server Restart a failure
 
-**실행 의도 (Execution Intent)**:
-에이전트가 수행하려고 확정한 조직 도구 쓰기 한 건입니다. 한 실행 시도에 여러 실행 의도가 있을 수 있으며, 같은 내용이라도 별도로 확정한 쓰기는 서로 다른 실행 의도입니다.
-_Avoid_: 모델의 막연한 계획이나 실행 시도 전체를 실행 의도라고 부르기
+**Execution Intent**:
+A single committed Organization tool write that an Agent intends to perform. One Run may contain multiple Execution Intents, and two separately committed writes with identical payloads are distinct Execution Intents.
+_Avoid_: Calling an uncommitted model plan or an entire Run an Execution Intent
 
-**정산 (Settlement)**:
-실행 의도 하나의 결말을 정하는 일입니다. 효과를 내고 최초 결과를 남기거나, 효과 없이 확정 거절하거나, 사용자 제어로 수행하지 않기로 합니다.
-_Avoid_: 비용 정산이나 실행 시도 종료 저장을 이 뜻으로 부르기
+**Settlement**:
+Resolving the final outcome of an Execution Intent: applying its effect and recording the first result, definitively rejecting it with no effect, or declining execution due to Owner control.
+_Avoid_: Cost settlement, or saving Run completion state
 
-**복구 멈춤 (Recovery Block)**:
-서버 재시작 뒤 실행 의도를 정산하지 못해(원본 자료 부족·기록 모순·재시도 소진) 그 에이전트의 진행을 막은 상태입니다. 사용자의 복구 재시도로만 다시 정산을 시도합니다.
-_Avoid_: 일시정지나 실행 시도 실패라고 부르기
+**Recovery Block**:
+A state preventing an Agent from advancing after a Server Restart because an Execution Intent could not be settled (missing source data, conflicting records, or exhausted retries); only an Owner recovery retry resumes settlement.
+_Avoid_: Calling a Recovery Block paused or a Run failure
 
-**같은 호출 키 (Idempotency Key)**:
-에이전트가 조직 기록을 바꾸는 도구 호출 하나에 붙이는 식별자입니다. 같은 에이전트의 같은 키는 같은 실행 의도이며, 같은 도구·입력을 다시 부르면 효과가 다시 생기지 않고 처음 결과를 돌려받습니다.
-_Avoid_: 멱등성 키, 실행 시도 ID처럼 다시 시도할 때 바뀌는 값을 키라고 부르기
+**Idempotency Key**:
+An identifier attached by an Agent to a single state-changing Organization tool call so retries with the same Agent, key, tool, and input return the original result without repeating the side effect.
+_Avoid_: Values that change across retries, such as a Run ID
 
-**연구 기록 (Research Record)**:
-한 연구 조직에서 실제로 일어난 일의 원본입니다. 작업, 메시지, 산출물, 연구 지도, 승인 결정이 여기에 속합니다.
-_Avoid_: 연구 기록을 기억이라고 부르기
+### Records, Memory & Workspaces
+
+**Research Record**:
+The authoritative record of what actually happened inside an Organization: tasks, messages, artifacts, the Research Map, and approval decisions.
+_Avoid_: Calling the Research Record memory
 
 **Event**:
-연구 조직 안에서 일어난 상태 변화 하나를 그 조직과 함께 남긴 기록입니다. 대시보드와 메시지 채널은 Event를 받아 화면과 알림을 갱신합니다.
-_Avoid_: 조직에 속하지 않는 Event, 화면 알림 자체를 Event라고 부르기
+A durable record of a single state change scoped to an Organization, consumed by the dashboard and notification channels to update views and alerts.
+_Avoid_: Organization-less Events, or calling a UI alert itself an Event
 
-**조직 기억 (Organization Memory)**:
-한 연구 조직의 에이전트들이 다시 꺼내 쓰도록 연구 기록과 학습 내용을 정리한 맥락입니다. 연구 기록을 대신하지 않으며 다른 조직에 자동으로 공유되지 않습니다.
+**Organization Memory**:
+Curated context derived from Research Records and lessons learned for recall across Agents within one Organization. It complements rather than replaces the Research Record and is never shared across Organizations automatically.
 
-**에이전트 기억 (Agent Memory)**:
-에이전트 하나가 자기 작업을 이어가기 위해 따로 간직하는 맥락입니다. 같은 조직 안에서도 조직 기억과 구분합니다.
+**Agent Memory**:
+Private context retained by a single Agent to continue its own work, distinct from Organization Memory even within the same Organization.
 
-**명시적 공유 (Explicit Sharing)**:
-사용자가 지정한 내용을 다른 연구 조직에서 사용할 수 있도록 공유하는 행위입니다.
+**Explicit Sharing**:
+The Owner-initiated act of making designated content from one Organization available to another Organization.
 
-**사용자 (Owner)**:
-BaboJUBot을 self-host해 운영하는 단 한 명의 사람입니다. 모든 연구 조직의 승인, 제어, 최종 완료를 결정합니다.
-_Avoid_: 이사회(Board), 여러 사용자나 팀 권한을 전제하기
+**Artifact**:
+A file, dataset, or report captured and preserved during research, retaining its exact contents from registration. Having Artifacts does not imply verified results or completed research.
+_Avoid_: Calling an Artifact a final result
 
-**제어 명령 (Control Command)**:
-사용자가 Lead를 거치지 않고 제품에 직접 내리는 결정입니다. 승인과 반려, 에이전트·조직의 일시정지·재개·중단, 실행 중단, 예산 조정이 여기에 속하며 즉시 효력이 있습니다.
-_Avoid_: Lead에게 보내는 피드백이나 새 작업을 명령이라고 부르기
+**Organization Folder**:
+The shared folder for an Organization's Lead and Workers holding user-facing reports and shareable deliverables eligible for Artifact registration.
+_Avoid_: Treating it as scratch space for intermediate experimental clutter
 
-**사용자 할 일 (Owner To-do)**:
-자격 증명 입력이나 유료 계정 준비처럼 사용자만 할 수 있어 Lead가 사용자에게 요청한 일입니다. 결정을 묻는 승인 요청과 구분합니다.
-_Avoid_: 작업이라고 부르기
+**Personal Folder**:
+A per-agent working folder for intermediate notes and experimental scratch files, readable (not writable) by peer Agents in the same Organization.
 
-**사용자 메시지 (Owner Message)**:
-사용자가 Lead에게 보내는 피드백, 새 작업 요청, 질문, 또는 특정 작업에 남기는 댓글입니다. 받은 에이전트가 반영 여부와 우선순위를 판단하며, 연구 방향에 관한 대화는 Lead와 합니다.
-_Avoid_: 지시, 명령
+### Owner Interaction & Conversations
 
-**줄 세우기 (Queue)**:
-에이전트가 실행 중일 때 보낸 사용자 메시지를 지금 실행 시도에 끼우지 않고 다음 실행 시도에 넘기는 전달 방식입니다. 실행 중이 아닐 때의 보내기도 같은 방식입니다.
-_Avoid_: 다음 실행 시도에 반영(이전 이름)
+**Owner**:
+The single human operator who self-hosts BaboJUBot and holds authority over approvals, control commands, and final completion across all Organizations.
+_Avoid_: Board, or assuming multiple users or team permission models
 
-**중단하고 보내기 (Interrupt and Send)**:
-받는 에이전트의 지금 실행 시도를 중단하는 제어 명령과 사용자 메시지를 함께 보내, 그 메시지를 다음 실행 시도가 받게 하는 전달 방식입니다. 그 실행 시도는 이 방식으로 보낸 메시지만 받고, 먼저 줄 세운 메시지는 그 뒤 실행 시도가 받습니다.
-_Avoid_: 중단하고 반영(이전 이름)
+**Control Command**:
+A direct decision issued by the Owner to the product without going through the Research Lead—such as approving or rejecting proposals, pausing, resuming, or aborting an Agent or Organization, stopping a Run, or adjusting budgets—taking effect immediately.
+_Avoid_: Calling feedback or new work sent to the Lead a Control Command
 
-**줄 세운 메시지 (Queued Message)**:
-아직 실행 시도가 받지 않은 Lead 대화의 사용자 메시지입니다. 조직·에이전트가 일시정지라 기다리는 메시지도 포함하며, 사용자는 받기 전까지 그 자리에서 고치거나(`고치기`, 줄 속 위치 유지) 거두거나(`취소`) `지금 보내기`로 중단하고 보내기로 바꿀 수 있습니다. Lead 하나에 줄 세울 수 있는 수에는 상한이 있습니다. 실행 시도가 받으면 대화로 옮겨지며, 대화에서는 받은 순서에 놓입니다.
-_Avoid_: 대기 메시지, 보류 메시지
+**Owner To-do**:
+An action that only the Owner can perform (such as entering credentials or provisioning a paid account), requested by the Lead and distinct from an Approval that asks for a decision.
+_Avoid_: Calling an Owner To-do a Task
 
-**실행 중단 (Stop Run)**:
-메시지 없이 에이전트의 지금 실행 시도만 끝내는 제어 명령입니다. 일시정지가 아니므로 이후 깨우기는 평소처럼 실행 시도를 시작합니다.
-_Avoid_: 조직 중단이나 에이전트 일시정지와 섞어 부르기
+**Owner Message**:
+Feedback, a new work request, a question sent by the Owner to the Research Lead, or a comment left on a Task. The receiving Agent decides how to incorporate and prioritize it.
+_Avoid_: Command, directive
 
-**대화 (Conversation)**:
-사용자와 한 연구 조직의 Research Lead가 사용자 메시지와 Lead 메시지를 주고받는 하나의 흐름입니다. 한 조직에 대화가 여럿 있을 수 있으며, Lead는 사용자 메시지에 그 메시지가 온 대화로 답합니다. 대화는 Lead가 받은 순서이며 끝난 조직(최종 완료·중단됨)의 대화는 읽기만 합니다.
-_Avoid_: 작업 댓글 thread나 에이전트끼리의 메시지를 대화라고 부르기
+**Queue**:
+The default delivery mode for an Owner Message: deliver the message to the Agent's next Run without interrupting an active Run (or start a Run if idle).
+_Avoid_: "Apply to next run" (former term)
 
-**받은 순서 (Delivery Order)**:
-대화에 메시지가 놓이는 순서로, 사용자 메시지는 Lead의 실행 시도가 받은 순간에(함께 받은 메시지끼리는 보낸 순서), Lead 메시지는 쓴 순간에 놓입니다. 줄 세운 메시지는 아직 자리가 없습니다.
-_Avoid_: 보낸 순서·저장 순서를 대화의 순서라고 부르기, 대화에 놓인 메시지를 "대화 기록"이라는 별도 용어로 부르기
+**Interrupt and Send**:
+A delivery mode pairing a Stop Run Control Command with an Owner Message so the next Run receives only that message, while previously queued messages wait for the following Run.
+_Avoid_: "Interrupt and apply" (former term)
 
-**기본 대화 (Default Conversation)**:
-연구 조직과 함께 생기는 그 조직의 첫 대화입니다. Lead가 사용자 메시지 없이 스스로 알리는 메시지(승인 결정 뒤 보고, 작업 결과 보고 등)는 기본 대화로 갑니다.
+**Queued Message**:
+An Owner Message in a Lead Conversation that has not yet been admitted to a Run (including messages waiting while paused). Until admitted, it may be edited in place, withdrawn, or promoted to Interrupt and Send.
+_Avoid_: Pending message, held message
 
-**승인 정책 (Approval Policy)**:
-연구 조직마다 사용자가 정하는, 에이전트의 어떤 행동이 사용자 승인을 거쳐야 하는지의 설정입니다. 사용자만 바꿀 수 있습니다.
+**Stop Run**:
+A Control Command that cancels an Agent's active Run without sending a message or pausing the Agent, allowing subsequent Wakes to start new Runs normally.
+_Avoid_: Confusing Stop Run with aborting an Organization or pausing an Agent
 
-**승인 요청 (Approval)**:
-제품 규칙이나 승인 정책상 사용자 판단이 필요한 제안 하나와 그에 대한 사용자 결정입니다. 초기 연구 승인은 항상 승인 요청이고, 연구 중 작업자 추가 등은 승인 정책이 요구할 때만 승인 요청이 됩니다.
-_Avoid_: 에이전트끼리 하는 검토를 승인이라고 부르기, 최종 완료 결정을 승인이라고 부르기
+**Conversation**:
+A message thread between the Owner and an Organization's Research Lead. An Organization may have multiple Conversations, ordered by Delivery Order; closed Organizations are read-only.
+_Avoid_: Calling a Task comment thread or peer Agent messages a Conversation
 
-**팀 구성 승인 (Team Approval)**:
-사용자가 Lead의 최초 팀 구성 제안을 허락하거나, 승인 정책이 요구할 때 연구 중 신규 작업자 추가 제안을 허락하는 결정입니다.
+**Delivery Order**:
+The canonical ordering of messages in a Conversation: Owner Messages are ordered by when a Lead Run admits them (preserving send order within a batch), and Lead messages by when they are written. Queued Messages do not yet have a position.
+_Avoid_: Treating send order or storage order as Conversation order, or inventing a separate term like "chat history"
 
-**초기 연구 승인 (Initial Research Approval)**:
-사용자가 Lead의 초기 연구 계획과 최초 팀 구성을 함께 허락하는 결정입니다. 연구 시작에 앞서는 승인입니다.
+**Default Conversation**:
+The initial Conversation created with an Organization, where the Lead posts proactive updates not triggered by an Owner Message (such as post-approval updates or task completion reports).
 
-**완료 기준 (Completion Criteria)**:
-연구 결과가 충족해야 하는 조건입니다. 사용자가 조직을 만들 때 적거나, 비워 두면 Lead가 초기 연구 승인 요청에서 제안하고 사용자가 승인해 정합니다. 기준 충족과 사용자의 최종 완료 결정은 구분합니다.
+### Governance, Completion & Inbox
 
-**결과 제출 (Result Submission)**:
-Lead가 완료 기준을 충족했다고 판단한 결과를 사용자에게 보고하고 검토를 요청하는 단계입니다.
+**Approval Policy**:
+The per-organization Owner-managed configuration specifying which optional Agent actions require Owner Approval.
 
-**최종 완료 (Final Completion)**:
-사용자가 제출된 결과를 검토하고 해당 연구의 완료를 결정한 상태입니다.
+**Approval**:
+A proposal requiring Owner judgment—either mandatory by product rule (Initial Research Approval) or enabled by Approval Policy (such as adding a Worker)—together with the Owner's decision.
+_Avoid_: Calling peer Agent reviews or Final Completion an Approval
+
+**Team Approval**:
+The Owner's decision approving the Lead's initial team proposal, or approving a new Worker addition when required by Approval Policy.
+
+**Initial Research Approval**:
+The mandatory Owner decision approving the Lead's initial research plan, initial team composition, and research environment specification before active research begins.
+
+**Completion Criteria**:
+The conditions research outcomes must satisfy, entered by the Owner at creation or proposed by the Lead and confirmed during Initial Research Approval. Satisfying Completion Criteria is distinct from Final Completion.
+
+**Result Submission**:
+The Lead's formal report of outcomes believed to satisfy Completion Criteria, submitted with evidence Artifacts for Owner review.
+
+**Final Completion**:
+The state reached when the Owner reviews a Result Submission and confirms that the Organization's research is complete.
 
 **Inbox**:
-사용자가 결정하거나 확인해야 할 항목을 모든 연구 조직에 걸쳐 모아 보는 대기열입니다. 승인 요청·결과 제출과 실패한 실행 시도가 항목이 되며, 승인 요청·결과 제출은 결정한 뒤에도 결정 상태와 함께 남습니다.
-_Avoid_: 메시지 앱 알림이나 Lead 대화를 Inbox라고 부르기
+The cross-organization queue of items requiring Owner decision or review: Approvals, Result Submissions (retained with their outcome after decision), and failed Runs.
+_Avoid_: Calling messaging-app Notifications or Lead Conversations the Inbox
 
-**주의 필요 (Needs Attention)**:
-Inbox 항목 중 사용자의 결정이나 확인이 아직 필요한 것입니다. 결정을 기다리는 승인 요청·결과 제출과, 보관하지 않았고 아직 읽지 않은 실패한 실행 시도가 여기에 속합니다. 결정한 승인 요청·결과 제출은 속하지 않습니다.
-_Avoid_: 에이전트가 실행 중인 상태를 주의 필요나 작업 중 항목이라고 부르기
+**Needs Attention**:
+The subset of Inbox items still awaiting Owner action: undecided Approvals, undecided Result Submissions, and unarchived unread failed Runs.
+_Avoid_: Treating an actively running Agent as Needs Attention
 
-**알림 (Notification)**:
-연구 조직에서 생긴 Lead 메시지, 승인 요청, 결과 제출, 실행 시도 실패를 메시지 앱으로 사용자에게 보내는 전송입니다. 알림을 보냈다고 Inbox 항목이 읽음이 되거나 승인되지는 않습니다.
-_Avoid_: Inbox 항목을 알림이라고 부르기
+**Notification**:
+An outbound delivery of an Organization event (Lead message, Approval, Result Submission, or failed Run) to an external messaging channel. Sending a Notification neither marks an Inbox item read nor approves it.
+_Avoid_: Calling an Inbox item a Notification
 
-**알림 정리 (Inbox Organizing)**:
-Inbox 항목에 사용자가 붙이는 읽음·보관 표시입니다. 결정·생애주기 단계·깨우기를 바꾸지 않습니다. 결정을 기다리는 항목은 보관할 수 없습니다.
-_Avoid_: 읽음·보관을 승인이나 처리 완료라고 부르기
+**Inbox Organizing**:
+Owner-applied read and archive markers on Inbox items that do not alter decisions, Lifecycle Stages, or Wakes; undecided items cannot be archived.
+_Avoid_: Treating read or archived status as approval or resolution
 
-**산출물 (Artifact)**:
-연구 중 만들어져 보존·참조되는 파일, 데이터, 보고서입니다. 조직 폴더에 올려 등록하며, 등록한 때의 내용이 그대로 남습니다. 산출물이 있다고 해서 결과가 확인되거나 연구가 완료된 것은 아닙니다.
-_Avoid_: 산출물을 결과라고 부르기
+### Research Map & Templates
 
-**조직 폴더 (Organization Folder)**:
-한 연구 조직의 Lead와 작업자가 함께 쓰는 폴더로, 사용자에게 보일 보고서나 외부에 공유할 결과물을 둡니다. 여기 올린 파일이 산출물로 등록됩니다.
-_Avoid_: 중간 자료·실험 흔적을 두는 곳으로 부르기
+**Research Problem**:
+A question or problem that must be solved to achieve the top-level Research Goal, distinct from candidate Hypotheses and executable Tasks.
 
-**개인 폴더 (Personal Folder)**:
-에이전트마다 하나씩 있는 작업 폴더로, 중간 자료와 실험 흔적을 둡니다. 같은 조직의 다른 에이전트는 읽을 수만 있습니다.
+**Hypothesis / Idea**:
+A candidate answer or approach to a Research Problem, never treated as a verified result before validation.
 
-**연구 문제 (Research Problem)**:
-상위 연구 목표를 달성하기 위해 해결해야 할 질문이나 문제입니다. 해결책 후보인 가설 및 실제 수행 업무인 작업과 구분합니다.
+**Verification Method**:
+A planned method for testing whether a Hypothesis / Idea holds; one Hypothesis may have multiple Verification Methods.
 
-**가설·아이디어 (Hypothesis / Idea)**:
-연구 문제의 답이나 해결책이 될 수 있는 후보입니다. 검증 결과를 얻기 전에는 확인된 결과로 취급하지 않습니다.
+**Experiment / Verification**:
+An execution activity that carries out a Verification Method, linking Hypothesis, method, Task, and outcomes.
 
-**검증 방법 (Verification Method)**:
-가설·아이디어가 맞는지 확인하기 위한 방법입니다. 같은 가설에 여러 검증 방법이 있을 수 있습니다.
+**Research Map**:
+The structured graph recording and navigating relationships and progress across Problems, Hypotheses, Verification Methods, Experiments, and Results.
 
-**실험·검증 (Experiment / Verification)**:
-검증 방법을 실제로 수행하는 연구 활동입니다. 가설·방법·작업과 결과를 연결합니다.
+**Research Environment**:
+The set of compute, datasets, tools, repositories, and external accounts an Organization uses to conduct research, specified in the initial research plan.
 
-**연구 지도 (Research Map)**:
-문제·가설·검증 방법·실험·결과의 관계와 진행을 기록하고 탐색하는 연구 구조입니다.
+**Primary Link**:
+The relationship between a Research Node and its single primary parent, forming the tree backbone of the Research Map.
 
-**연구 환경 (Research Environment)**:
-한 연구 조직이 연구에 쓰는 compute, 데이터, 도구, 저장소, 외부 계정의 묶음입니다. 필요한 연구 환경의 명세는 초기 연구 계획에 포함됩니다.
+**Secondary Link**:
+An additional non-tree relationship between Research Nodes with no cardinality limit, typed by the Research Flow Template.
 
-**주 연결 (Primary Link)**:
-연구 노드와 그 주 부모 노드 사이의 관계입니다. 노드 하나는 주 부모를 최대 하나 가지며, 주 연결이 연구 지도의 뼈대가 됩니다.
+**Research Node**:
+A single entity on the Research Map (such as a Research Problem, Hypothesis / Idea, Verification Method, Experiment / Verification, or Result).
+_Avoid_: Calling a Research Node a Task or a Lifecycle Stage
 
-**보조 연결 (Secondary Link)**:
-주 연결 외에 연구 노드 사이에 추가로 맺는 관계입니다. 개수 제한이 없으며 연결의 종류는 연구 흐름 템플릿이 정합니다.
-
-**연구 노드 (Research Node)**:
-연구 지도를 이루는 항목 하나입니다. 연구 문제, 가설·아이디어, 검증 방법, 실험·검증, 결과가 각각 연구 노드입니다.
-_Avoid_: 연구 노드를 작업이나 단계라고 부르기
-
-**연구 흐름 템플릿 (Research Flow Template)**:
-연구 철학과 단계·진행 방식을 담은 재사용 가능한 정의입니다. 기본 문제·가설·검증 흐름 외의 절차도 표현합니다.
+**Research Flow Template**:
+A reusable definition of research philosophy, node kinds, and link kinds supporting workflows beyond the default problem–hypothesis–verification flow.

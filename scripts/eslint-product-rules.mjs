@@ -110,7 +110,7 @@ const noAssertionOnParsedData = {
  * 가리는 확인이고(TypeScript가 타입을 좁힌다) 물려받은 이름을 적을 일이 없어 보지 않는다. 숫자·`#private` 확인도 그렇다.
  * 객체가 어디서 왔는지(지역 객체 리터럴, 읽은 JSON, 설정 옵션)는 가리지 않는다. 모두 같은 이름을 물려받기 때문이다.
  * 알려진 한계: `객체[바깥 키]`로 바로 꺼내는 읽기·쓰기는 키가 바깥 입력인지 코드에 적은 이름인지 모양으로 알 수 없어
- * 보지 않으며 리뷰가 본다(CODING_STANDARDS.md#제품-코드). `Reflect.has`는 저장소에 쓰는 곳이 없어 보지 않는다.
+ * 보지 않으며 리뷰가 본다(CODING_STANDARDS.md#product-code). `Reflect.has`는 저장소에 쓰는 곳이 없어 보지 않는다.
  */
 const noComputedIn = {
   meta: {
@@ -191,7 +191,7 @@ const syncCommandTimeout = {
     messages: {
       missing:
         '{{name}} 호출은 프로그램이 끝날 때까지 서버·스크립트 전체를 멈춥니다. 비동기 실행(공용 실행의 runTree, @babojubot/process)을 쓰거나, 동기 실행이 꼭 필요하면 옵션 객체 리터럴에 timeout과 killSignal: "SIGKILL"을 두고 상한이 지난 결과(error.code === "ETIMEDOUT")를 \'모름\'으로 처리하세요.',
-      soft: '{{name}}의 timeout은 시한에 신호(기본 SIGTERM)만 보내고 끝날 때까지 기다립니다. 신호를 무시하는 프로그램이면 기다림이 끝나지 않습니다. 옵션 객체 리터럴에 killSignal: "SIGKILL"을 두어 시한에 끝을 보장하세요. CODING_STANDARDS.md#제품-코드',
+      soft: '{{name}}의 timeout은 시한에 신호(기본 SIGTERM)만 보내고 끝날 때까지 기다립니다. 신호를 무시하는 프로그램이면 기다림이 끝나지 않습니다. 옵션 객체 리터럴에 killSignal: "SIGKILL"을 두어 시한에 끝을 보장하세요. CODING_STANDARDS.md#product-code',
     },
   },
   create(context) {
@@ -215,7 +215,7 @@ const syncCommandTimeout = {
 };
 
 const ignoredErrorGuide =
-  '버려야 하면 @babojubot/contracts의 이름 붙은 함수를 쓰세요: orIfMissing(없으면 기본값), continueAfterFailure(실패해도 진행), orIfProbeFailed(확인 실패면 안전한 결과, 원인을 남김), orIfUnreadable(동기 해석을 읽을 수 없으면 아님), settled(순서만 지킴). 오류 이벤트 처리기(on("error", …))와 오류를 넘기는 콜백(execFile·close 등)도 같습니다: 상대가 끊어 난 오류(EPIPE·ECONNRESET)만 isDisconnect로 확인해 넘기고, 그 밖의 오류는 원인을 남기거나 드러냅니다. CODING_STANDARDS.md#제품-코드';
+  '버려야 하면 @babojubot/contracts의 이름 붙은 함수를 쓰세요: orIfMissing(없으면 기본값), continueAfterFailure(실패해도 진행), orIfProbeFailed(확인 실패면 안전한 결과, 원인을 남김), orIfUnreadable(동기 해석을 읽을 수 없으면 아님), settled(순서만 지킴). 오류 이벤트 처리기(on("error", …))와 오류를 넘기는 콜백(execFile·close 등)도 같습니다: 상대가 끊어 난 오류(EPIPE·ECONNRESET)만 isDisconnect로 확인해 넘기고, 그 밖의 오류는 원인을 남기거나 드러냅니다. CODING_STANDARDS.md#product-code';
 
 /** 오류를 받는 처리기의 자리: `.catch(처리기)`, `.then(성공, 처리기)`. */
 const handlerPositions = new Map([
@@ -397,7 +397,7 @@ const noSilentExitStatus = {
     schema: [],
     messages: {
       folded:
-        '외부 명령이 0이 아닌 코드로 끝난 것을 빈 결과로 바꿉니다. 대상이 없다는 답과 명령 실패가 같은 값이 됩니다. 그 명령의 "없음" 계약(예: ps·pgrep은 출력 없이 1)만 그 코드나 이름 붙은 판정으로 고르고, 그 밖의 종료 코드와 오류 출력은 원인과 함께 던지거나(확인 호출이면 orIfProbeFailed로) 남기세요. CODING_STANDARDS.md#제품-코드',
+        '외부 명령이 0이 아닌 코드로 끝난 것을 빈 결과로 바꿉니다. 대상이 없다는 답과 명령 실패가 같은 값이 됩니다. 그 명령의 "없음" 계약(예: ps·pgrep은 출력 없이 1)만 그 코드나 이름 붙은 판정으로 고르고, 그 밖의 종료 코드와 오류 출력은 원인과 함께 던지거나(확인 호출이면 orIfProbeFailed로) 남기세요. CODING_STANDARDS.md#product-code',
     },
   },
   create(context) {
@@ -417,7 +417,7 @@ const noSilentExitStatus = {
 };
 
 const unreadableGuide =
-  "읽기는 콜백 밖에서 하세요: 데이터 파일은 orIfMissing(없음만 기본값), 실패하면 안전한 결과로 가는 확인 호출(프로세스 조회·연결·이름 풀이·다른 프로그램의 저장소 열기)은 orIfProbeFailed(원인을 report로 남김)로 감싸고, 읽은 값의 해석만 orIfUnreadable로 감쌉니다. 응답 본문은 await res.text()로 받아 끊김을 드러낸 뒤 해석합니다. CODING_STANDARDS.md#제품-코드";
+  "읽기는 콜백 밖에서 하세요: 데이터 파일은 orIfMissing(없음만 기본값), 실패하면 안전한 결과로 가는 확인 호출(프로세스 조회·연결·이름 풀이·다른 프로그램의 저장소 열기)은 orIfProbeFailed(원인을 report로 남김)로 감싸고, 읽은 값의 해석만 orIfUnreadable로 감쌉니다. 응답 본문은 await res.text()로 받아 끊김을 드러낸 뒤 해석합니다. CODING_STANDARDS.md#product-code";
 
 /** 입출력으로 보는 호출 이름의 앞부분. 파일 읽기·쓰기·열기, 명령 실행이다. `*Sync`(동기 입출력)는 따로 본다. */
 const ioPrefix =
@@ -544,7 +544,7 @@ const noIoInUnreadable = {
 };
 
 const chainAlternatives =
-  "서로 무관한 정리는 모두 시도하고 실패를 모아 알리세요. 정리마다 catch를 두고 실패를 모아 원래 실패와 함께 던지거나(`AggregateError`로 모으거나 원래 실패를 원인으로 둔 오류에 함께 담음, apps/server/src/app.ts의 실패한 시작 끄기), 스크립트는 자원을 withOwner(@babojubot/process/test-cleanup)의 소유자로 얻거나 attemptAll(@babojubot/contracts)로 모두 시도합니다. 실패를 스스로 기록하고 던지지 않는 정리(실행 시도 폴더의 `remove` 등)끼리는 Promise.all로 함께 시작해 한 번 기다립니다. 동기 정리는 정리마다 continueAfterFailure(@babojubot/contracts)로 실패를 남기고 다음 정리로 갑니다. 앞 단계가 끝나야 안전한 단계(서비스를 닫은 뒤 그 이벤트 흐름이 끝나기를 기다림)는 그 순서를 이름으로 드러낸 함수 하나로 묶습니다. CODING_STANDARDS.md#제품-코드";
+  "서로 무관한 정리는 모두 시도하고 실패를 모아 알리세요. 정리마다 catch를 두고 실패를 모아 원래 실패와 함께 던지거나(`AggregateError`로 모으거나 원래 실패를 원인으로 둔 오류에 함께 담음, apps/server/src/app.ts의 실패한 시작 끄기), 스크립트는 자원을 withOwner(@babojubot/process/test-cleanup)의 소유자로 얻거나 attemptAll(@babojubot/contracts)로 모두 시도합니다. 실패를 스스로 기록하고 던지지 않는 정리(실행 시도 폴더의 `remove` 등)끼리는 Promise.all로 함께 시작해 한 번 기다립니다. 동기 정리는 정리마다 continueAfterFailure(@babojubot/contracts)로 실패를 남기고 다음 정리로 갑니다. 앞 단계가 끝나야 안전한 단계(서비스를 닫은 뒤 그 이벤트 흐름이 끝나기를 기다림)는 그 순서를 이름으로 드러낸 함수 하나로 묶습니다. CODING_STANDARDS.md#product-code";
 
 /**
  * 실패 경로(`finally`·`catch`의 몸)에서 정리를 차례로 기다리면 앞 정리가 실패한 순간 블록이 끝나 뒤 정리(DB 닫기·폴더 지우기)를
@@ -612,7 +612,7 @@ const noProcessGroupSignal = {
     schema: [],
     messages: {
       group:
-        "프로세스 그룹(음수 pid)에 직접 신호를 보냅니다. 그룹을 끄는 일은 감독 실행기(packages/process/supervisor)가 그룹을 쥔 채 생존 확인·SIGTERM·유예·SIGKILL·상한 있는 확인까지 합니다. 그룹이 살아 있는지 보는 일(신호 0)은 packages/process/src/group.ts 한곳이 합니다. 프로그램은 launchTree(@babojubot/process)로 띄우고 그 stop()으로 끄세요. 트리 전체가 끝난 것을 확인하지 못하면 던지므로 그 실패를 결과로 다루세요. CODING_STANDARDS.md#제품-코드",
+        "프로세스 그룹(음수 pid)에 직접 신호를 보냅니다. 그룹을 끄는 일은 감독 실행기(packages/process/supervisor)가 그룹을 쥔 채 생존 확인·SIGTERM·유예·SIGKILL·상한 있는 확인까지 합니다. 그룹이 살아 있는지 보는 일(신호 0)은 packages/process/src/group.ts 한곳이 합니다. 프로그램은 launchTree(@babojubot/process)로 띄우고 그 stop()으로 끄세요. 트리 전체가 끝난 것을 확인하지 못하면 던지므로 그 실패를 결과로 다루세요. CODING_STANDARDS.md#product-code",
     },
   },
   create(context) {
@@ -789,7 +789,7 @@ const noNumberSignal = {
     schema: [],
     messages: {
       signal:
-        "번호(pid)로 프로세스에 신호를 보냅니다. 찾은 번호에 나중에 신호하면 그 사이 번호가 다른 프로그램에 다시 주어질 수 있습니다. 번호로 끄는 일은 감독 실행기가 표식이나 시작 시각을 확인한 바로 그 프로세스에만 합니다(Linux pidfd, Windows 프로세스 핸들). 띄운 트리는 launchTree(@babojubot/process)가 돌려준 stop()으로, 서버와 실행기가 함께 죽은 뒤의 남은 프로그램은 재시작 복구의 cleanThroughSupervisor(@babojubot/process/recovery)로 끄세요. 살아 있는지만 볼 때는 신호 0을 씁니다. CODING_STANDARDS.md#제품-코드",
+        "번호(pid)로 프로세스에 신호를 보냅니다. 찾은 번호에 나중에 신호하면 그 사이 번호가 다른 프로그램에 다시 주어질 수 있습니다. 번호로 끄는 일은 감독 실행기가 표식이나 시작 시각을 확인한 바로 그 프로세스에만 합니다(Linux pidfd, Windows 프로세스 핸들). 띄운 트리는 launchTree(@babojubot/process)가 돌려준 stop()으로, 서버와 실행기가 함께 죽은 뒤의 남은 프로그램은 재시작 복구의 cleanThroughSupervisor(@babojubot/process/recovery)로 끄세요. 살아 있는지만 볼 때는 신호 0을 씁니다. CODING_STANDARDS.md#product-code",
     },
   },
   create(context) {
@@ -814,7 +814,7 @@ const noNumberSignal = {
 const asyncLaunchers = new Set(["spawn", "fork", "exec", "execFile"]);
 const crossSpawn = "cross-spawn";
 const launchAlternatives =
-  "오래 도는 자식은 공용 실행으로 띄우세요: launchTree(@babojubot/process, 그 패키지 안은 launch.ts)가 띄우면서 그 트리를 끄는 stop()을 함께 돌려줍니다(Linux·macOS는 프로세스 그룹과 표식, Windows는 묶음). 끝까지 돌릴 짧은 명령은 runTree가 상한·취소에서 트리를 끄고 확인합니다. 결과를 기다려도 되는 짧은 명령은 timeout을 둔 동기 실행(execFileSync·spawnSync)을 씁니다. 트리를 끄면 안 되는 실행(그 자체가 데몬을 띄움)만 eslint.config.js의 launchOwners에 이유와 함께 올립니다. CODING_STANDARDS.md#제품-코드";
+  "오래 도는 자식은 공용 실행으로 띄우세요: launchTree(@babojubot/process, 그 패키지 안은 launch.ts)가 띄우면서 그 트리를 끄는 stop()을 함께 돌려줍니다(Linux·macOS는 프로세스 그룹과 표식, Windows는 묶음). 끝까지 돌릴 짧은 명령은 runTree가 상한·취소에서 트리를 끄고 확인합니다. 결과를 기다려도 되는 짧은 명령은 timeout을 둔 동기 실행(execFileSync·spawnSync)을 씁니다. 트리를 끄면 안 되는 실행(그 자체가 데몬을 띄움)만 eslint.config.js의 launchOwners에 이유와 함께 올립니다. CODING_STANDARDS.md#product-code";
 
 /** 가져오는 곳이 child_process인가, cross-spawn인가. */
 const launchModule = (source) =>
@@ -1021,9 +1021,9 @@ const boundedCommand = {
     schema: [],
     messages: {
       callback:
-        "비동기 {{name}}은 시한에 신호만 보내고 출력이 닫히기를 기다립니다. 신호를 무시하거나 출력을 물려받은 자손이 남으면 끝나지 않습니다. 짧은 명령은 runCommand(@babojubot/process, 그 패키지 안은 bounded-command.ts)로 돌려 시한에 SIGKILL로 끝내고 끝을 보장하세요. 트리를 끌 명령은 runTree(@babojubot/process)를 씁니다. CODING_STANDARDS.md#제품-코드",
+        "비동기 {{name}}은 시한에 신호만 보내고 출력이 닫히기를 기다립니다. 신호를 무시하거나 출력을 물려받은 자손이 남으면 끝나지 않습니다. 짧은 명령은 runCommand(@babojubot/process, 그 패키지 안은 bounded-command.ts)로 돌려 시한에 SIGKILL로 끝내고 끝을 보장하세요. 트리를 끌 명령은 runTree(@babojubot/process)를 씁니다. CODING_STANDARDS.md#product-code",
       timeout:
-        "{{name}}의 timeout은 시한에 신호만 보내고 끝을 보장하지 않습니다. timeout 없이 띄우고 boundChild(@babojubot/process의 bounded-command.ts)로 시한에 SIGKILL을 보내고 끝을 기다리세요. CODING_STANDARDS.md#제품-코드",
+        "{{name}}의 timeout은 시한에 신호만 보내고 끝을 보장하지 않습니다. timeout 없이 띄우고 boundChild(@babojubot/process의 bounded-command.ts)로 시한에 SIGKILL을 보내고 끝을 기다리세요. CODING_STANDARDS.md#product-code",
     },
   },
   create(context) {
@@ -1315,7 +1315,7 @@ function rethrownAfter(node, handler) {
  * - `combined`: `AggregateError`를 직접 만든다(본문 실패와 정리 실패를 손으로 묶기). 묶기는 `combinedFailure` 한 곳이 한다.
  * 알려진 한계: 본문 실패를 처리기 밖 변수에 담아 두고 뒤 단계의 실패를 로그로만 남기거나 버리는 모양은 보지 않는다. 한 실패의 결과를
  * 값으로 넘기는 한 번 기록(시작 줄 해석 실패, 알림 결과, 실행 결과)과 모양이 같아, 받은 오류를 처리기 밖 변수에 담는 22자리 중 진짜
- * 모으기는 3자리였다(CODING_STANDARDS.md#제품-코드).
+ * 모으기는 3자리였다(CODING_STANDARDS.md#product-code).
  */
 const noFailureCollecting = {
   meta: {
@@ -1328,11 +1328,11 @@ const noFailureCollecting = {
     schema: [],
     messages: {
       collected:
-        "받은 오류를 배열·Map·Set에 모아 '모두 시도하고 실패를 모아 알리기'를 직접 짭니다(감싼 오류, 이름 붙은 처리기도 같습니다). 서로 독립인 단계는 attemptAll(던짐)·attemptEach(실패 목록을 돌려줌), 모은 실패를 하나로 만들기는 combinedFailure(@babojubot/contracts)를 쓰세요. 문맥을 더할 오류는 그 단계 안에서 던지고, 단계가 값을 내야 하면 그 단계 안에서 바깥 변수에 담습니다. CODING_STANDARDS.md#제품-코드",
+        "받은 오류를 배열·Map·Set에 모아 '모두 시도하고 실패를 모아 알리기'를 직접 짭니다(감싼 오류, 이름 붙은 처리기도 같습니다). 서로 독립인 단계는 attemptAll(던짐)·attemptEach(실패 목록을 돌려줌), 모은 실패를 하나로 만들기는 combinedFailure(@babojubot/contracts)를 쓰세요. 문맥을 더할 오류는 그 단계 안에서 던지고, 단계가 값을 내야 하면 그 단계 안에서 바깥 변수에 담습니다. CODING_STANDARDS.md#product-code",
       flagged:
-        "실패 처리 자리 {{count}}곳(줄 {{lines}})에서 같은 바깥 값 `{{name}}`을 바꿔 실패를 표시·셈·이어 붙여 모읍니다. 서로 독립인 단계는 attemptEach로 돌려 돌려받은 실패 목록으로 판단하고(남길 진단은 목록을 돌며 한 번씩), 던져야 하면 attemptAll, 원래 실패와 묶기는 combinedFailure(@babojubot/contracts)를 쓰세요. 단계마다 다른 문구는 그 단계 안에서 감싸 던집니다. CODING_STANDARDS.md#제품-코드",
+        "실패 처리 자리 {{count}}곳(줄 {{lines}})에서 같은 바깥 값 `{{name}}`을 바꿔 실패를 표시·셈·이어 붙여 모읍니다. 서로 독립인 단계는 attemptEach로 돌려 돌려받은 실패 목록으로 판단하고(남길 진단은 목록을 돌며 한 번씩), 던져야 하면 attemptAll, 원래 실패와 묶기는 combinedFailure(@babojubot/contracts)를 쓰세요. 단계마다 다른 문구는 그 단계 안에서 감싸 던집니다. CODING_STANDARDS.md#product-code",
       combined:
-        "AggregateError를 직접 만들어 실패를 손으로 묶습니다. 서로 독립인 단계의 실패만 알리면 attemptAll, 원래 실패와 정리 실패를 함께 알리려면 정리를 attemptEach로 돌려 combinedFailure([원래 실패, ...정리 실패], 문구, { cause: 원래 실패 })로 던지세요(@babojubot/contracts). 묶는 곳이 하나여야 문구 모양(목록을 펼치지 않는 출력에서도 모든 실패가 보임)이 같습니다. CODING_STANDARDS.md#제품-코드",
+        "AggregateError를 직접 만들어 실패를 손으로 묶습니다. 서로 독립인 단계의 실패만 알리면 attemptAll, 원래 실패와 정리 실패를 함께 알리려면 정리를 attemptEach로 돌려 combinedFailure([원래 실패, ...정리 실패], 문구, { cause: 원래 실패 })로 던지세요(@babojubot/contracts). 묶는 곳이 하나여야 문구 모양(목록을 펼치지 않는 출력에서도 모든 실패가 보임)이 같습니다. CODING_STANDARDS.md#product-code",
     },
   },
   create(context) {
@@ -1557,9 +1557,9 @@ const noUndeclaredImport = {
     ],
     messages: {
       undeclared:
-        "{{name}}을(를) {{manifest}}에 선언하지 않고 가져옵니다. 설치에 따라 있을 수도 없을 수도 있는 패키지입니다. 그 package.json에 선언하세요. CODING_STANDARDS.md#제품-코드",
+        "{{name}}을(를) {{manifest}}에 선언하지 않고 가져옵니다. 설치에 따라 있을 수도 없을 수도 있는 패키지입니다. 그 package.json에 선언하세요. CODING_STANDARDS.md#product-code",
       devOnly:
-        "{{name}}은(는) {{manifest}}의 devDependencies에만 있습니다. 제품 코드가 실행 중에 가져오면 프로덕션 설치(pnpm install --prod)에서 깨집니다. dependencies로 옮기거나, 타입만 쓰면 import type으로 가져오세요. CODING_STANDARDS.md#제품-코드",
+        "{{name}}은(는) {{manifest}}의 devDependencies에만 있습니다. 제품 코드가 실행 중에 가져오면 프로덕션 설치(pnpm install --prod)에서 깨집니다. dependencies로 옮기거나, 타입만 쓰면 import type으로 가져오세요. CODING_STANDARDS.md#product-code",
     },
   },
   create(context) {
@@ -2162,7 +2162,7 @@ const noServerNotRunning = {
     schema: [],
     messages: {
       folded:
-        'ERR_SERVER_NOT_RUNNING을 "닫을 것 없음"으로 받지 않습니다. 듣기 시도의 끝(`listenAttempt`, @babojubot/process)을 본 뒤 들은 서버만 닫고, 그 닫기 오류는 무엇이든 실패로 드러내세요. CODING_STANDARDS.md#제품-코드',
+        'ERR_SERVER_NOT_RUNNING을 "닫을 것 없음"으로 받지 않습니다. 듣기 시도의 끝(`listenAttempt`, @babojubot/process)을 본 뒤 들은 서버만 닫고, 그 닫기 오류는 무엇이든 실패로 드러내세요. CODING_STANDARDS.md#product-code',
     },
   },
   create(context) {
@@ -2219,7 +2219,7 @@ const noAbsentCallAsEmpty = {
     schema: [],
     messages: {
       folded:
-        "붙지 않았을 수 있는 것(`?.`)을 부른 결과의 없음을 빈 값으로 접지 않습니다. 정책·권한 조회면 모름이 허용으로 바뀝니다. 없을 때의 판정(거부 등)을 그 자리에서 정하거나, 기본값을 호출 결과가 아니라 읽은 값에 두세요(`(a ?? []).filter(f)`). CODING_STANDARDS.md#제품-코드",
+        "붙지 않았을 수 있는 것(`?.`)을 부른 결과의 없음을 빈 값으로 접지 않습니다. 정책·권한 조회면 모름이 허용으로 바뀝니다. 없을 때의 판정(거부 등)을 그 자리에서 정하거나, 기본값을 호출 결과가 아니라 읽은 값에 두세요(`(a ?? []).filter(f)`). CODING_STANDARDS.md#product-code",
     },
   },
   create(context) {
@@ -2324,7 +2324,7 @@ function nothing(node) {
 
 /**
  * 셋 이상 갈래의 유니온에서 이름 없는 둘 이상의 갈래를 한 분기로 보내 그 분기가 값을 만들거나 일을 하면, 그 갈래들이 한 처리로
- * 접히고 갈래가 늘어도 그 분기로 조용히 들어간다(CODING_STANDARDS.md#제품-코드). 예: `if (result.kind !== "ok") return "failed"`는
+ * 접히고 갈래가 늘어도 그 분기로 조용히 들어간다(CODING_STANDARDS.md#product-code). 예: `if (result.kind !== "ok") return "failed"`는
  * `error`와 `timeout`을 한 이유로 접는다.
  * 판정은 이름 없는 갈래가 가는 쪽으로 한다. 그쪽이 아무 일도 하지 않거나(그 갈래만의 한 단계 `if (s === "failed") log(…)`), 건너뛰거나
  * (`continue`, 없음을 돌려주는 `return`, 아무것도 하지 않는 default), 실패하거나(`throw`, 반환 타입이 never인 호출, 알린 뒤 그것으로
@@ -2348,7 +2348,7 @@ function nothing(node) {
  * 담은 const, switch의 default(이름 없는 갈래가 둘 이상이면 그 몸으로 판정).
  * 갈래는 값 하나뿐인 것(리터럴·true/false·enum 멤버)만 센다(타입 술어 호출은 객체 갈래도 센다). 받는 것: `typeof x`(그것을 담은
  * const 포함, 언어가 정한 집합), Node 실행 환경이 선언한 집합(@types/node의 별칭: 운영체제 `NodeJS.Platform`·신호·인코딩 등. "이것 대
- * 나머지"가 뜻인 환경의 열린 집합이다. 좁혀진 뒤에도 그 이름을 선언한 타입으로 봄, CODING_STANDARDS.md#os-차이).
+ * 나머지"가 뜻인 환경의 열린 집합이다. 좁혀진 뒤에도 그 이름을 선언한 타입으로 봄, CODING_STANDARDS.md#os-differences).
  */
 const noFoldedUnionBranch = {
   meta: {
@@ -2362,7 +2362,7 @@ const noFoldedUnionBranch = {
     schema: [],
     messages: {
       folded:
-        "갈래가 {{count}}개인 유니온({{type}})의 이름 없는 갈래 {{unnamed}}개가 `{{test}}`에서 값을 만들거나 일을 하는 분기로 함께 갑니다. 그 갈래들이 한 처리로 접히고, 갈래가 늘어도 그 분기로 조용히 들어갑니다. 갈래마다 처리를 정하는 `switch`로 쓰세요(빠진 갈래는 switch-exhaustiveness-check가 짚습니다). 참·거짓 값으로 쓰는 판정(통과·실패 검사, 고르는 술어)도 switch가 먼저입니다: 나쁜 갈래를 나열해 고르면 새 갈래가 조용히 빠집니다. 분기 문에서는 이름 없는 갈래를 건너뛰기·실패(throw)·없음으로만 보내거나 좁힌 값을 그대로 돌려 넘겨도 됩니다. CODING_STANDARDS.md#제품-코드",
+        "갈래가 {{count}}개인 유니온({{type}})의 이름 없는 갈래 {{unnamed}}개가 `{{test}}`에서 값을 만들거나 일을 하는 분기로 함께 갑니다. 그 갈래들이 한 처리로 접히고, 갈래가 늘어도 그 분기로 조용히 들어갑니다. 갈래마다 처리를 정하는 `switch`로 쓰세요(빠진 갈래는 switch-exhaustiveness-check가 짚습니다). 참·거짓 값으로 쓰는 판정(통과·실패 검사, 고르는 술어)도 switch가 먼저입니다: 나쁜 갈래를 나열해 고르면 새 갈래가 조용히 빠집니다. 분기 문에서는 이름 없는 갈래를 건너뛰기·실패(throw)·없음으로만 보내거나 좁힌 값을 그대로 돌려 넘겨도 됩니다. CODING_STANDARDS.md#product-code",
     },
   },
   create(context) {

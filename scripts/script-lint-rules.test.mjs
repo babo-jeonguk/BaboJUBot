@@ -201,7 +201,7 @@ test("cleanup chains in finally and catch blocks are reported in product code an
       assert.match(message.message, /withOwner/);
       assert.match(message.message, /Promise\.all/);
       assert.match(message.message, /continueAfterFailure/);
-      assert.match(message.message, /CODING_STANDARDS\.md#제품-코드/);
+      assert.match(message.message, /CODING_STANDARDS\.md#product-code/);
     }
     for (const code of keptChains)
       assert.deepEqual(
@@ -242,7 +242,7 @@ test("signalling a process group is left to the product's process group stop", a
       // 이유와 대안을 알려 준다.
       assert.match(message.message, /launchTree/);
       assert.match(message.message, /group\.ts/);
-      assert.match(message.message, /CODING_STANDARDS\.md#제품-코드/);
+      assert.match(message.message, /CODING_STANDARDS\.md#product-code/);
     }
     for (const code of keptGroupCalls)
       assert.deepEqual(
@@ -313,7 +313,7 @@ test("long-running children are launched only through the shared launch", async 
       assert.match(messages[0].message, /@babojubot\/process/);
       assert.match(messages[0].message, /stop\(\)/);
       assert.match(messages[0].message, /launchOwners/);
-      assert.match(messages[0].message, /CODING_STANDARDS\.md#제품-코드/);
+      assert.match(messages[0].message, /CODING_STANDARDS\.md#product-code/);
     }
     for (const code of keptLaunches) {
       if (place.endsWith(".mjs") && code.includes("import type")) continue;
@@ -465,7 +465,7 @@ test("signalling a process by its number is left to the supervisor", async () =>
       assert.match(message.message, /감독 실행기/);
       assert.match(message.message, /launchTree/);
       assert.match(message.message, /cleanThroughSupervisor/);
-      assert.match(message.message, /CODING_STANDARDS\.md#제품-코드/);
+      assert.match(message.message, /CODING_STANDARDS\.md#product-code/);
     }
     for (const code of keptNumberCalls)
       assert.deepEqual(
@@ -522,7 +522,7 @@ test("launch owners end short commands at their time limit", async () => {
       assert.deepEqual(rest, [], `${place}: ${shape}`);
       assert.match(message.message, /SIGKILL/);
       assert.match(message.message, /bounded-command/);
-      assert.match(message.message, /CODING_STANDARDS\.md#제품-코드/);
+      assert.match(message.message, /CODING_STANDARDS\.md#product-code/);
     }
     for (const code of boundedCommands)
       assert.deepEqual(
