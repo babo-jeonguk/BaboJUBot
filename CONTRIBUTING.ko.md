@@ -111,7 +111,7 @@ CI 판정·결과 보고 스크립트 위치는 [코드 지도: 개발 환경](d
 - `DATABASE_URL`이 설정되어 있으면 해당 외부 Postgres에 연결하고, 없으면 `BABOJUBOT_HOME` 아래 `postgres`에 embedded Postgres를 띄웁니다(`BABOJUBOT_HOME` 기본값은 저장소의 Git 제외 로컬 데이터 폴더이며 [`apps/server/src/main.ts`](apps/server/src/main.ts)에 정의되어 있습니다). 두 경로 모두 시작 시 동일한 migration을 적용합니다.
 - **`BABOJUBOT_HOME`당 서버 하나 원칙:** embedded Postgres는 같은 폴더에서 두 번째 서버가 뜨는 것을 막지만, `DATABASE_URL`이나 `BABOJUBOT_EPHEMERAL_DB=1`을 쓰면 막지 않습니다. 같은 `BABOJUBOT_HOME`에 두 번째 서버를 띄우면 나중에 시작한 서버의 시작 정리가 먼저 돈 서버의 컨테이너와 프로세스 기록을 지울 수 있고, 조직 로그인 자리도 서버 간에 조율되지 않습니다.
 - 운영 환경에서는 `pnpm build` 후 `DATABASE_URL=… pnpm start`로 실행하면 서버가 API와 빌드된 대시보드를 함께 제공합니다.
-- 그 밖의 서버 환경 변수(`PORT`, `HOST`, `EMBEDDED_POSTGRES_PORT`, `BABOJUBOT_SHUTDOWN_TIMEOUT_MS`, `BABOJUBOT_FAKE_PROVIDERS`)는 [`apps/server/src/main.ts`](apps/server/src/main.ts) 상단에 정리되어 있습니다. 서버 종료와 데이터 폴더 동작은 [현재 구현 현황](docs/current-implementation.md#서버-종료와-데이터-폴더)을, 기술 스택은 [ADR-0004](docs/adr/0004-paperclip-aligned-stack.md)를 따릅니다.
+- 그 밖의 서버 환경 변수(`PORT`, `HOST`, `EMBEDDED_POSTGRES_PORT`, `BABOJUBOT_SHUTDOWN_TIMEOUT_MS`, `BABOJUBOT_FAKE_PROVIDERS`)는 [`apps/server/src/main.ts`](apps/server/src/main.ts) 상단에 정리되어 있습니다. 서버 종료와 데이터 폴더 동작은 [현재 구현 현황](docs/current-implementation.md#server-shutdown-and-data-directory)을, 기술 스택은 [ADR-0004](docs/adr/0004-paperclip-aligned-stack.md)를 따릅니다.
 
 ## 검증 기준
 
