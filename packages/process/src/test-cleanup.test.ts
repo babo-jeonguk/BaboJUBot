@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import net from "node:net";
 import {
   folderCleanup,
@@ -17,12 +17,15 @@ import {
   removeFolderWithin,
   acquireClosable,
   acquireRun,
+  awaitedLater,
+  ownedTreeRun,
+  ownedTreeRunMs,
+  ownedTreeRunOwner,
 } from "./test-cleanup.ts";
 import { GatedListen } from "./gated-listen-support.ts";
 import { drivenTestFolders, testFolders } from "./test-folders.ts";
 import { outerMarginMs, within } from "./test-support.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
-import { awaitedLater } from "./test-cleanup.ts";
 import { ownedConnect } from "./test-connect.ts";
 
 /** `process.kill`의 신호(번호 또는 이름). */
@@ -1191,4 +1194,93 @@ describe("acquireRun", () => {
     ).toThrow("the test folders were already cleaned up");
     expect(started).toEqual([]);
   });
+});
+
+// 하위 프로그램을 띄우거나 안에 이름 상한이 있는 프로그램은 트리로 끝까지 돌린다(#270 PR 5d+5e 외부 리뷰 3회차 STD-5). 소유자의 실행으로
+// 얻고, 끝난 결과만 돌려준다: 시작하지 못했거나 상한·출력 상한으로 끈 실행은 그 이유로 실패한다.
+describe("ownedTreeRun", () => {
+  /** 이 시험들이 실행에 주는 상한(스스로 끝나는 프로그램은 곧 끝나고, 멈춘 프로그램은 이 상한에 끈다). */
+  const runLimitMs = 2_000;
+  /** 출력 상한 시험이 주는 출력 상한(프로그램은 이보다 많이 쓴다). */
+  const smallOutputBytes = 1_024;
+  const runs = testFolders(afterEach, ownedTreeRunOwner(runLimitMs));
+  const launch = (script: string): Parameters<typeof ownedTreeRun>[1] => ({
+    command: [process.execPath, "-e", script],
+    args: [],
+    cwd: process.cwd(),
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    limitMs: runLimitMs,
+  });
+  const runTestMs = ownedTreeRunMs(runLimitMs) + outerMarginMs;
+
+  it(
+    "gives the exit code and the output of a run that ended by itself",
+    async () => {
+      expect(
+        await ownedTreeRun(
+          runs,
+          launch(
+            'process.stdout.write("out"); process.stderr.write("err"); process.exitCode = 3;'
+          ),
+          "the tool run"
+        )
+      ).toEqual({ code: 3, signal: null, stdout: "out", stderr: "err" });
+    },
+    runTestMs
+  );
+
+  it(
+    "fails with the reason when the program could not start",
+    async () => {
+      await expect(
+        ownedTreeRun(
+          runs,
+          {
+            ...launch(""),
+            command: [path.join(process.cwd(), "no-such-program")],
+          },
+          "the tool run"
+        )
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(/^the tool run did not start: /),
+        cause: expect.objectContaining({ code: "ENOENT" }),
+      });
+    },
+    runTestMs
+  );
+
+  it(
+    "fails with the reason when the run reached its limit and was stopped",
+    async () => {
+      await expect(
+        ownedTreeRun(
+          runs,
+          launch(
+            'process.stderr.write("stuck"); setInterval(() => {}, 1_000);'
+          ),
+          "the tool run"
+        )
+      ).rejects.toThrow(/^the tool run was stopped at its limit: stuck$/);
+    },
+    runTestMs
+  );
+
+  it(
+    "fails with the reason when the output went over its limit and the run was stopped",
+    async () => {
+      await expect(
+        ownedTreeRun(
+          runs,
+          {
+            ...launch(
+              `process.stdout.write("x".repeat(${2 * smallOutputBytes})); setInterval(() => {}, 1_000);`
+            ),
+            maxOutputBytes: smallOutputBytes,
+          },
+          "the tool run"
+        )
+      ).rejects.toThrow(/^the tool run was stopped at its output limit: $/);
+    },
+    runTestMs
+  );
 });

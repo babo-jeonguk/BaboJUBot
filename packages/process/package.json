@@ -13,7 +13,8 @@
     "./call-arming": "./src/call-arming-support.ts",
     "./testing": "./src/testing.ts",
     "./test-support": "./src/test-support.ts",
-    "./launcher-setup": "./src/launcher-setup-support.ts"
+    "./launcher-setup": "./src/launcher-setup-support.ts",
+    "./launcher-setup-node": "./src/launcher-setup-node-support.ts"
   },
   "scripts": {
     "build": "node supervisor/build.mjs",

@@ -355,6 +355,7 @@ const numberSignals = {
   "kill in a command line": `import { execSync } from "node:child_process";\nexecSync("kill -9 42", { timeout: 1000, killSignal: "SIGKILL" });\n`,
   // #283 외부 리뷰 1회차 STD-1: 실행 입구는 이름 목록이 아니라 출처로, 명령은 경로를 뗀 이름으로 본다.
   "kill through runTree": `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["kill", "-9", "42"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
+  "kill through ownedTreeRun": `import { ownedTreeRun } from "@babojubot/process/test-cleanup";\nawait ownedTreeRun(owner, { command: ["kill", "-9", "42"], args: [], cwd: ".", env: {}, limitMs: 1000 }, "a kill");\n`,
   "taskkill through launchTree": `import { launchTree } from "@babojubot/process";\nconst tree = launchTree({ command: ["taskkill", "/F", "/PID", "42"], args: [], cwd: ".", env: {}, stdio: "pipe" });\nawait tree.stop();\n`,
   "kill by an absolute path": `import { execFileSync } from "node:child_process";\nexecFileSync("/bin/kill", ["-9", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "taskkill.exe by a Windows path": `import { execFileSync } from "node:child_process";\nexecFileSync("C:\\\\Windows\\\\System32\\\\taskkill.exe", ["/F", "/PID", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
