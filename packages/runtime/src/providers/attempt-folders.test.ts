@@ -3,14 +3,21 @@ import { readdir, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
+import { awaitedLater, folderMakeMs } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { attemptFolder } from "./attempt-folder.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
-import { request } from "./test-support.ts";
-import { testFolders } from "./test-folders.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import {
+  request,
+  runnerMs,
+  antigravityCallLimits,
+  claudeCallLimits,
+  openCodeCallLimits,
+} from "./test-support.ts";
+import { providerOwnership } from "./test-folders.ts";
 
 // 이 파일이 띄우는 트리는 공용 실행 경계 대역이 띄운 직후 정리에 맡긴다. 장면(`treeScene`)으로 제품의 끄기를 실패로 답하게 한다.
 vi.mock("@babojubot/process", async (original) =>
@@ -106,9 +113,20 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const folders = testFolders();
-const createClaudeProvider = folders.owning(unownedClaudeProvider);
-const createOpenCodeProvider = folders.owning(unownedOpenCodeProvider);
-const createAntigravityProvider = folders.owning(unownedAntigravityProvider);
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
+const createClaudeProvider = providers.owning(
+  unownedClaudeProvider,
+  claudeCallLimits
+);
+const createOpenCodeProvider = providers.owning(
+  unownedOpenCodeProvider,
+  openCodeCallLimits
+);
+const createAntigravityProvider = providers.owning(
+  unownedAntigravityProvider,
+  antigravityCallLimits
+);
 
 /**
  * 결함 `fault`로 무장한 제품 호출. 무장은 호출 전에 폴더 정리에 맡긴다: 정리의 첫 동기 단계에서 무장이 끝나고, 진행 중인 만들기를
@@ -167,191 +185,239 @@ async function attemptFolders(root: string): Promise<string[]> {
 
 // 실행 시도 폴더를 끝내 지우지 못해도 이미 정해진 실행 결과는 그대로이고, 운영자가 찾을 수 있게 진단을 남긴다.
 describe("an attempt folder that cannot be removed", () => {
-  it("keeps a finished Claude Code run's result and records the folder", async () => {
-    const root = await folders.make("babojubot-claude-");
-    await mkdir(path.join(root, "providers/claude"), { recursive: true });
-    await writeFile(
-      path.join(root, "providers/claude/setup-token"),
-      "synthetic-login",
-      { mode: 0o600 }
-    );
-    const provider = createClaudeProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
-        path.resolve("test-fixtures/claude-finish.synthetic.json"),
-      ],
-    });
-    const input = request();
-    const logged = diagnostics();
-    // Claude Code의 실행 시도 폴더는 그 조직 폴더(이 시험의 `root` 아래) 바로 아래에 생긴다.
-    const fault: Fault = {
-      in: path.join(
-        root,
-        "providers",
-        "claude",
-        "organizations",
-        input.identity.organizationId
-      ),
-      fails: "remove",
-      made: [],
-      failedAt: [],
-    };
-    inject.fault = fault;
-
-    const result = await provider.adapter.execute(input, control());
-
-    expect(result.stopReason).toBe("completed");
-    expect(fault.made).toHaveLength(1);
-    // 결함이 그 폴더의 지우기에 걸렸다: 지우지 못한 그 폴더와 결함의 원인 코드가 남는다.
-    expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-    expect(logged()).toContainEqual(
-      expect.stringContaining(`it is left at ${fault.made[0]} (EBUSY)`)
-    );
-    expectDiagnostic(logged(), "claude", input.identity.runId);
-  });
-
-  it("keeps a finished OpenCode run's result and records the folder", async () => {
-    const root = await folders.make("opencode-test-");
-    const provider = createOpenCodeProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-      ],
-    });
-    const input = request();
-    const logged = diagnostics();
-    // 실행의 OpenCode 서버는 그 조직 폴더(이 시험의 `root` 아래) 바로 아래에 실행 시도 폴더를 만든다(연결 폴더의 서버는 로그인을
-    // 옮길 때만 쓴다).
-    const fault: Fault = {
-      in: path.join(
-        root,
-        "providers",
-        "opencode",
-        "organizations",
-        input.identity.organizationId
-      ),
-      fails: "remove",
-      made: [],
-      failedAt: [],
-    };
-    inject.fault = fault;
-
-    const result = await provider.adapter.execute(input, control());
-
-    expect(result.stopReason).toBe("completed");
-    expect(fault.made).toHaveLength(1);
-    expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-    expect(logged()).toContainEqual(
-      expect.stringContaining(`it is left at ${fault.made[0]} (EBUSY)`)
-    );
-    expectDiagnostic(logged(), "opencode", input.identity.runId);
-  }, 20_000);
-
-  it("keeps a finished Antigravity run's result and records its log folder", async () => {
-    const root = await folders.make("agy-acp-");
-    const fixture = path.join(root, "fixture.json");
-    const rpc = (id: number, body: Record<string, unknown>) => ({
-      frame: { jsonrpc: "2.0", id, ...body },
-    });
-    await writeFile(
-      fixture,
-      JSON.stringify({
-        version: "9.9.9",
-        argv: { acp: true, "--dangerously-skip-permissions": true },
-        steps: [
-          { input: { method: "initialize" } },
-          rpc(1, { result: { protocolVersion: 1 } }),
-          { input: { method: "session/new" } },
-          rpc(2, { result: { sessionId: "saved" } }),
-          {
-            input: {
-              method: "session/prompt",
-              params: { sessionId: "saved" },
-            },
-          },
-          rpc(3, { result: { stopReason: "end_turn" } }),
-          { inputEnd: true },
-          { exit: 0 },
+  it(
+    "keeps a finished Claude Code run's result and records the folder",
+    async () => {
+      const root = await folders.within(
+        folders.make("babojubot-claude-"),
+        folderMakeMs,
+        "the Claude attempt folder was not made"
+      );
+      await mkdir(path.join(root, "providers/claude"), { recursive: true });
+      await writeFile(
+        path.join(root, "providers/claude/setup-token"),
+        "synthetic-login",
+        { mode: 0o600 }
+      );
+      const provider = createClaudeProvider({
+        dataDir: root,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/replay.mjs"),
+          path.resolve("test-fixtures/claude-finish.synthetic.json"),
         ],
-      })
-    );
-    const provider = createAntigravityProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/replay.mjs"),
+      });
+      const input = request();
+      const logged = diagnostics();
+      // Claude Code의 실행 시도 폴더는 그 조직 폴더(이 시험의 `root` 아래) 바로 아래에 생긴다.
+      const fault: Fault = {
+        in: path.join(
+          root,
+          "providers",
+          "claude",
+          "organizations",
+          input.identity.organizationId
+        ),
+        fails: "remove",
+        made: [],
+        failedAt: [],
+      };
+      inject.fault = fault;
+
+      const result = await folders.within(
+        provider.adapter.execute(input, control()),
+        claudeCallLimits.execute,
+        "the run did not end"
+      );
+
+      expect(result.stopReason).toBe("completed");
+      expect(fault.made).toHaveLength(1);
+      // 결함이 그 폴더의 지우기에 걸렸다: 지우지 못한 그 폴더와 결함의 원인 코드가 남는다.
+      expect([...new Set(fault.failedAt)]).toEqual(fault.made);
+      expect(logged()).toContainEqual(
+        expect.stringContaining(`it is left at ${fault.made[0]} (EBUSY)`)
+      );
+      expectDiagnostic(logged(), "claude", input.identity.runId);
+    },
+    runnerMs([folderMakeMs, claudeCallLimits.execute])
+  );
+
+  it(
+    "keeps a finished OpenCode run's result and records the folder",
+    async () => {
+      const root = await folders.within(
+        folders.make("opencode-test-"),
+        folderMakeMs,
+        "the OpenCode attempt folder was not made"
+      );
+      const provider = createOpenCodeProvider({
+        dataDir: root,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/opencode-simulator.mjs"),
+        ],
+      });
+      const input = request();
+      const logged = diagnostics();
+      // 실행의 OpenCode 서버는 그 조직 폴더(이 시험의 `root` 아래) 바로 아래에 실행 시도 폴더를 만든다(연결 폴더의 서버는 로그인을
+      // 옮길 때만 쓴다).
+      const fault: Fault = {
+        in: path.join(
+          root,
+          "providers",
+          "opencode",
+          "organizations",
+          input.identity.organizationId
+        ),
+        fails: "remove",
+        made: [],
+        failedAt: [],
+      };
+      inject.fault = fault;
+
+      const result = await folders.within(
+        provider.adapter.execute(input, control()),
+        openCodeCallLimits.execute,
+        "the run did not end"
+      );
+
+      expect(result.stopReason).toBe("completed");
+      expect(fault.made).toHaveLength(1);
+      expect([...new Set(fault.failedAt)]).toEqual(fault.made);
+      expect(logged()).toContainEqual(
+        expect.stringContaining(`it is left at ${fault.made[0]} (EBUSY)`)
+      );
+      expectDiagnostic(logged(), "opencode", input.identity.runId);
+    },
+    runnerMs([folderMakeMs, openCodeCallLimits.execute])
+  );
+
+  it(
+    "keeps a finished Antigravity run's result and records its log folder",
+    async () => {
+      const root = await folders.within(
+        folders.make("agy-acp-"),
+        folderMakeMs,
+        "the Antigravity attempt folder was not made"
+      );
+      const fixture = path.join(root, "fixture.json");
+      const rpc = (id: number, body: Record<string, unknown>) => ({
+        frame: { jsonrpc: "2.0", id, ...body },
+      });
+      await writeFile(
         fixture,
-      ],
-    });
-    const input = {
-      ...request(),
-      workspace: { cwd: root, organization: root, personal: root, peers: [] },
-    };
-    const logged = diagnostics();
-    // Antigravity의 기록 폴더는 이 컴퓨터의 임시 폴더 바로 아래에 생긴다. 그 폴더는 시험끼리 같아 경로로 가를 수 없으므로, 결함을 이
-    // 시험이 부른 제품 호출에 묶는다(앞 시험의 늦은 만들기는 그 호출의 문맥이 아니라 걸리지 않는다).
-    const fault: Fault = {
-      in: tmpdir(),
-      fails: "remove",
-      made: [],
-      failedAt: [],
-    };
+        JSON.stringify({
+          version: "9.9.9",
+          argv: { acp: true, "--dangerously-skip-permissions": true },
+          steps: [
+            { input: { method: "initialize" } },
+            rpc(1, { result: { protocolVersion: 1 } }),
+            { input: { method: "session/new" } },
+            rpc(2, { result: { sessionId: "saved" } }),
+            {
+              input: {
+                method: "session/prompt",
+                params: { sessionId: "saved" },
+              },
+            },
+            rpc(3, { result: { stopReason: "end_turn" } }),
+            { inputEnd: true },
+            { exit: 0 },
+          ],
+        })
+      );
+      const provider = createAntigravityProvider({
+        dataDir: root,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/replay.mjs"),
+          fixture,
+        ],
+      });
+      const input = {
+        ...request(),
+        workspace: { cwd: root, organization: root, personal: root, peers: [] },
+      };
+      const logged = diagnostics();
+      // Antigravity의 기록 폴더는 이 컴퓨터의 임시 폴더 바로 아래에 생긴다. 그 폴더는 시험끼리 같아 경로로 가를 수 없으므로, 결함을 이
+      // 시험이 부른 제품 호출에 묶는다(앞 시험의 늦은 만들기는 그 호출의 문맥이 아니라 걸리지 않는다).
+      const fault: Fault = {
+        in: tmpdir(),
+        fails: "remove",
+        made: [],
+        failedAt: [],
+      };
 
-    const result = await armedRun(fault, () =>
-      provider.adapter.execute(input, control())
-    );
+      const result = await folders.within(
+        armedRun(fault, () => provider.adapter.execute(input, control())),
+        antigravityCallLimits.execute,
+        "the run did not end"
+      );
 
-    expect(result.stopReason).toBe("completed");
-    expect(fault.made).toHaveLength(1);
-    expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-    // 결함이 그 폴더의 지우기에 걸렸다: 지우지 못한 그 폴더와 결함의 원인 코드가 남는다.
-    expect(logged()).toContainEqual(
-      expect.stringContaining(`it is left at ${fault.made[0]} (EBUSY)`)
-    );
-    expectDiagnostic(logged(), "antigravity", input.identity.runId);
-  });
+      expect(result.stopReason).toBe("completed");
+      expect(fault.made).toHaveLength(1);
+      expect([...new Set(fault.failedAt)]).toEqual(fault.made);
+      // 결함이 그 폴더의 지우기에 걸렸다: 지우지 못한 그 폴더와 결함의 원인 코드가 남는다.
+      expect(logged()).toContainEqual(
+        expect.stringContaining(`it is left at ${fault.made[0]} (EBUSY)`)
+      );
+      expectDiagnostic(logged(), "antigravity", input.identity.runId);
+    },
+    runnerMs([folderMakeMs, antigravityCallLimits.execute])
+  );
 });
 
 // OpenCode가 서버를 띄우기 전에 실패하면 그때까지 만든 실행 시도 폴더를 지운다.
 describe("an OpenCode server that cannot be prepared", () => {
-  it("leaves no attempt folder when writing its configuration fails", async () => {
-    const root = await folders.make("opencode-test-");
-    const provider = createOpenCodeProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-      ],
-    });
-    // 실행의 OpenCode 서버는 그 조직 폴더 바로 아래의 실행 시도 폴더 안 `plugins/` 아래에 설정을 쓴다.
-    const input = request();
-    const fault: Fault = {
-      in: path.join(
-        root,
-        "providers",
-        "opencode",
-        "organizations",
-        input.identity.organizationId
-      ),
-      fails: { write: path.join("plugins", "babojubot-organization-keys.js") },
-      made: [],
-      failedAt: [],
-    };
-    inject.fault = fault;
+  it(
+    "leaves no attempt folder when writing its configuration fails",
+    async () => {
+      const root = await folders.within(
+        folders.make("opencode-test-"),
+        folderMakeMs,
+        "the OpenCode attempt folder was not made"
+      );
+      const provider = createOpenCodeProvider({
+        dataDir: root,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/opencode-simulator.mjs"),
+        ],
+      });
+      // 실행의 OpenCode 서버는 그 조직 폴더 바로 아래의 실행 시도 폴더 안 `plugins/` 아래에 설정을 쓴다.
+      const input = request();
+      const fault: Fault = {
+        in: path.join(
+          root,
+          "providers",
+          "opencode",
+          "organizations",
+          input.identity.organizationId
+        ),
+        fails: {
+          write: path.join("plugins", "babojubot-organization-keys.js"),
+        },
+        made: [],
+        failedAt: [],
+      };
+      inject.fault = fault;
 
-    const result = await provider.adapter.execute(input, control());
+      const result = await folders.within(
+        provider.adapter.execute(input, control()),
+        openCodeCallLimits.execute,
+        "the run did not end"
+      );
 
-    expect(fault.made).toHaveLength(1);
-    // 결함이 그 실행 시도 폴더 안의 그 설정 쓰기에 걸렸다.
-    expect(fault.failedAt).toEqual([
-      path.join(fault.made[0]!, "plugins", "babojubot-organization-keys.js"),
-    ]);
-    expect(result.stopReason).toBe("failed");
-    expect(await attemptFolders(root)).toEqual([]);
-  }, 20_000);
+      expect(fault.made).toHaveLength(1);
+      // 결함이 그 실행 시도 폴더 안의 그 설정 쓰기에 걸렸다.
+      expect(fault.failedAt).toEqual([
+        path.join(fault.made[0]!, "plugins", "babojubot-organization-keys.js"),
+      ]);
+      expect(result.stopReason).toBe("failed");
+      expect(await attemptFolders(root)).toEqual([]);
+    },
+    runnerMs([folderMakeMs, openCodeCallLimits.execute])
+  );
 });
 
 // 프로그램의 끝을 확인하지 못한 실행 시도(`done.ended`가 거짓)의 폴더는 그 프로그램이 아직 쓸 수 있다. 폴더는 남기고, 제품이 그 안에
@@ -361,7 +427,11 @@ describe("an OpenCode server that cannot be prepared", () => {
 describe("an attempt whose programs were not confirmed ended", () => {
   /** 연결의 로그인을 둔 Claude Code 연결. */
   async function claude(command: [string, ...string[]]) {
-    const root = await folders.make("babojubot-claude-");
+    const root = await folders.within(
+      folders.make("babojubot-claude-"),
+      folderMakeMs,
+      "the Claude attempt folder was not made"
+    );
     await mkdir(path.join(root, "providers/claude"), { recursive: true });
     await writeFile(
       path.join(root, "providers/claude/setup-token"),
@@ -371,47 +441,63 @@ describe("an attempt whose programs were not confirmed ended", () => {
     return { root, provider: createClaudeProvider({ dataDir: root, command }) };
   }
 
-  it("keeps the Claude Code attempt folder without its credential copy, and says where and why", async () => {
-    const { root, provider } = await claude([
-      process.execPath,
-      path.resolve("test-fixtures/replay.mjs"),
-      path.resolve("test-fixtures/claude-finish.synthetic.json"),
-    ]);
-    const input = request();
-    const logged = diagnostics();
+  it(
+    "keeps the Claude Code attempt folder without its credential copy, and says where and why",
+    async () => {
+      const { root, provider } = await claude([
+        process.execPath,
+        path.resolve("test-fixtures/replay.mjs"),
+        path.resolve("test-fixtures/claude-finish.synthetic.json"),
+      ]);
+      const input = request();
+      const logged = diagnostics();
 
-    await folders.treeScene({ failProductStop: "after-stopping" }, () =>
-      provider.adapter.execute(input, control())
-    );
+      await folders.within(
+        providers.treeScene({ failProductStop: "after-stopping" }, () =>
+          provider.adapter.execute(input, control())
+        ),
+        claudeCallLimits.execute,
+        "the run did not end"
+      );
 
-    const kept = await attemptFolders(root);
-    expect(kept).toHaveLength(1);
-    expect(await readdir(kept[0]!)).toEqual(["instructions.md"]);
-    expect(
-      logged().filter((line) => line.includes("were not confirmed ended"))
-    ).toEqual([
-      `[provider] the programs of run ${input.identity.runId} on connection claude were not confirmed ended (TREE_LEFT); its attempt folder is kept at ${kept[0]} without the credential copies put in it`,
-    ]);
-    expect(logged().join("\n")).not.toContain("private-run-token");
-  });
+      const kept = await attemptFolders(root);
+      expect(kept).toHaveLength(1);
+      expect(await readdir(kept[0]!)).toEqual(["instructions.md"]);
+      expect(
+        logged().filter((line) => line.includes("were not confirmed ended"))
+      ).toEqual([
+        `[provider] the programs of run ${input.identity.runId} on connection claude were not confirmed ended (TREE_LEFT); its attempt folder is kept at ${kept[0]} without the credential copies put in it`,
+      ]);
+      expect(logged().join("\n")).not.toContain("private-run-token");
+    },
+    runnerMs([folderMakeMs, claudeCallLimits.execute])
+  );
 
-  it("removes the folder of an attempt whose program could not start, since nothing is left to use it", async () => {
-    const { root, provider } = await claude([
-      path.resolve("test-fixtures/no-such-program"),
-    ]);
-    const logged = diagnostics();
+  it(
+    "removes the folder of an attempt whose program could not start, since nothing is left to use it",
+    async () => {
+      const { root, provider } = await claude([
+        path.resolve("test-fixtures/no-such-program"),
+      ]);
+      const logged = diagnostics();
 
-    const result = await provider.adapter.execute(request(), control());
+      const result = await folders.within(
+        provider.adapter.execute(request(), control()),
+        claudeCallLimits.execute,
+        "the run did not end"
+      );
 
-    expect(result.stopReason).toBe("failed");
-    expect(await attemptFolders(root)).toEqual([]);
-    expect(logged()).toContain(
-      "[provider] the program could not start (ENOENT)"
-    );
-    expect(
-      logged().filter((line) => line.includes("were not confirmed ended"))
-    ).toEqual([]);
-  });
+      expect(result.stopReason).toBe("failed");
+      expect(await attemptFolders(root)).toEqual([]);
+      expect(logged()).toContain(
+        "[provider] the program could not start (ENOENT)"
+      );
+      expect(
+        logged().filter((line) => line.includes("were not confirmed ended"))
+      ).toEqual([]);
+    },
+    runnerMs([folderMakeMs, claudeCallLimits.execute])
+  );
 });
 
 // 실행 시도 폴더는 프로그램 띄우기와 자격 증명 사본 쓰기를 스스로 한다(#286 PR #299 외부 리뷰 1회차 SPEC-2와 같은 종류: 얻은 뒤에
@@ -425,7 +511,11 @@ describe("an attempt folder being removed", () => {
     done: Promise.resolve({ ended: true, causes: [] as string[] }),
   });
   const made = async () => {
-    const folder = await folders.make("attempt-removing-");
+    const folder = await folders.within(
+      folders.make("attempt-removing-"),
+      folderMakeMs,
+      "the removing attempt folder was not made"
+    );
     return {
       folder,
       attempt: attemptFolder(folder, {

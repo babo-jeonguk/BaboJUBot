@@ -10,7 +10,7 @@ import { probeTimeoutMs, startProcess, startupLimitMs } from "./process.ts";
 import { record } from "./record.ts";
 
 /** 취소를 알린 뒤 프로그램이 스스로 멈추기를 기다리는 한도. */
-const cancelGraceMs = 3_000;
+export const cancelGraceMs = 3_000;
 /** JSON-RPC 오류 코드: 메서드 미지원(-32601), 잘못된 매개변수(-32602). 과도기 ACP 에이전트의 모델 변경 fallback 판단에만 쓴다. */
 const jsonRpcMethodNotFound = -32601;
 const jsonRpcInvalidParams = -32602;

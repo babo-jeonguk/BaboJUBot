@@ -32,7 +32,6 @@ import {
   acquireServer,
   drivenWorkspace,
   fakeClock,
-  ownedSpy,
   serverStartMs,
   serverStopMs,
   serverTestMs,
@@ -43,7 +42,7 @@ import {
   type ServedTest,
 } from "./support.ts";
 import { FailedStartCleanup } from "../src/index.ts";
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, ownedSpy } from "@babojubot/process/testing";
 
 /** 이 파일의 시험 자원(DB·작업 폴더·서버·엿보기) 소유자. */
 const owner = testFolders();

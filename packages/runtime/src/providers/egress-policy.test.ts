@@ -1,10 +1,11 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   destinationSchema,
   parseIp,
   type Destination,
   type IpAddress,
 } from "@babojubot/contracts";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import {
   allowsConnection,
   decideDestination,
@@ -13,6 +14,7 @@ import {
 
 // 격리 실행의 외부 통신 판정(#149). 이름·포트가 허용 목록에 있고, 실제로 연결할 주소가 모두 금지 주소가 아닐 때만 연다.
 
+const folders = testFolders();
 const destination = (value: unknown): Destination =>
   destinationSchema.parse(value);
 /** 시험이 적은 이 컴퓨터의 주소(판정은 해석된 주소를 받는다). */
@@ -302,8 +304,9 @@ describe("egress destination decision", () => {
   });
 
   it("leaves why a name could not be resolved when it refuses the connection", async () => {
-    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-    onTestFinished(() => warned.mockRestore());
+    const warned = ownedSpy(folders, () =>
+      vi.spyOn(console, "warn")
+    ).mockImplementation(() => {});
     const busy = Object.assign(new Error("lookup failed"), {
       code: "EAI_AGAIN",
     });

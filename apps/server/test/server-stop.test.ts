@@ -2,14 +2,13 @@ import http from "node:http";
 import { eventStreamPath } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { acquireClosable, awaitedLater } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, ownedSpy } from "@babojubot/process/testing";
 import WebSocket from "ws";
 import { goal, quietCreation } from "./scenarios.ts";
 import {
   eventually,
   eventuallyMs,
   neverAborted,
-  ownedSpy,
   ownedStep,
   serveTest,
   serverStopMs,

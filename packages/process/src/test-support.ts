@@ -43,8 +43,16 @@ export {
 // 실행기 준비(`prepareSupervisor`)와 트리 끄기를 기다리는 다른 패키지의 시험(서버 시작, 장면 서버 정리)이 그 상한을 이름으로 셈한다.
 // 서버 시작은 `trialLimitMs`가 아니라 `preparingProcessMs`를 쓴다: 시험 실행이 시한을 넘기면 준비가 실행기를 끄고(`abandon`, supervisor.ts
 // `prepareSupervisor`) 그 끝을 확인한 뒤 답하며 서버는 정상으로 뜨므로, 그 대체 길도 정상 길이다(tree-limits-support.ts 정의).
-export { preparingProcessMs, treeStopMs } from "./tree-limits-support.ts";
+export {
+  preparingProcessMs,
+  treeRunEndMs,
+  treeStopMs,
+} from "./tree-limits-support.ts";
 export { cleanupAnswerMs } from "./supervisor.ts";
+// 실행기의 끝 확인 상한. 실행기에 정리만 청한 일(`cleanThroughSupervisor`)의 정상 길을 다른 패키지의 시험이 이름으로 셈한다.
+export { endLimitMs } from "./supervised.ts";
+// 준비 줄 기다림(출력 끝에서 포기). vitest 밖(Playwright 시험 지원)도 쓴다.
+export { readyLine, type ReadySource } from "./ready-line-support.ts";
 
 /**
  * A clock that moves only when the test says (#215). Limits on it measure only the step under test (starting a program takes
@@ -95,13 +103,21 @@ export function manualClock() {
   };
 }
 
-/** 확인 명령 하나의 결과. 성공(종료 코드 0)이면 `undefined`, 아니면 명령·종료 코드·신호·오류·stderr를 담은 실패 이유. */
+/**
+ * 확인 명령 하나의 결과. 성공(종료 코드 0)이면 `undefined`, 아니면 명령·종료 코드·신호·오류·stderr를 담은 실패 이유. `limitMs`는 그
+ * 명령의 상한이다: 프로그램 한 번이면 `childCommandMs`(@babojubot/process/test-cleanup), 데몬에 묻는 docker CLI처럼 뜻이 다른 명령은
+ * 그 명령의 상한을 준다. 상한이 지나면 SIGKILL로 끝낸다.
+ */
 export function commandFailure(
   command: string,
   args: string[],
-  timeout = 20_000
+  limitMs: number
 ): string | undefined {
-  const result = spawnSync(command, args, { encoding: "utf8", timeout });
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    timeout: limitMs,
+    killSignal: "SIGKILL",
+  });
   if (!result.error && result.status === 0) return undefined;
   const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
   return [

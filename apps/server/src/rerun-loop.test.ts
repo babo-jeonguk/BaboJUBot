@@ -1,6 +1,6 @@
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, ownedSpy } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fakeClock, outcomeAfterDrain, ownedSpy } from "../test/support.ts";
+import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
 import { AsyncCallbackError, RerunLoop, RerunLoops } from "./rerun-loop.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 

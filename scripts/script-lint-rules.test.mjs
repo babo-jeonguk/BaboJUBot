@@ -198,7 +198,7 @@ test("cleanup chains in finally and catch blocks are reported in product code an
           : /차례로 기다리거나/
       );
       assert.match(message.message, /AggregateError/);
-      assert.match(message.message, /withCleanup/);
+      assert.match(message.message, /withOwner/);
       assert.match(message.message, /Promise\.all/);
       assert.match(message.message, /continueAfterFailure/);
       assert.match(message.message, /CODING_STANDARDS\.md#제품-코드/);
@@ -355,6 +355,7 @@ const numberSignals = {
   "kill in a command line": `import { execSync } from "node:child_process";\nexecSync("kill -9 42", { timeout: 1000, killSignal: "SIGKILL" });\n`,
   // #283 외부 리뷰 1회차 STD-1: 실행 입구는 이름 목록이 아니라 출처로, 명령은 경로를 뗀 이름으로 본다.
   "kill through runTree": `import { runTree } from "@babojubot/process";\nawait runTree({ command: ["kill", "-9", "42"], args: [], cwd: ".", env: {}, limitMs: 1000, maxOutputBytes: 10, overflow: "stop" });\n`,
+  "kill through ownedTreeRun": `import { ownedTreeRun } from "@babojubot/process/test-cleanup";\nawait ownedTreeRun(owner, { command: ["kill", "-9", "42"], args: [], cwd: ".", env: {}, limitMs: 1000 }, "a kill");\n`,
   "taskkill through launchTree": `import { launchTree } from "@babojubot/process";\nconst tree = launchTree({ command: ["taskkill", "/F", "/PID", "42"], args: [], cwd: ".", env: {}, stdio: "pipe" });\nawait tree.stop();\n`,
   "kill by an absolute path": `import { execFileSync } from "node:child_process";\nexecFileSync("/bin/kill", ["-9", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
   "taskkill.exe by a Windows path": `import { execFileSync } from "node:child_process";\nexecFileSync("C:\\\\Windows\\\\System32\\\\taskkill.exe", ["/F", "/PID", "42"], { timeout: 1000, killSignal: "SIGKILL" });\n`,
@@ -562,7 +563,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/db/src/client.ts",
-      `import { withCleanup } from "@babojubot/process/test-cleanup";\nvoid withCleanup;\n`,
+      `import { withOwner } from "@babojubot/process/test-cleanup";\nvoid withOwner;\n`,
     ],
     [
       "packages/db/src/client.ts",
@@ -570,7 +571,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "scripts/provider-live.mjs",
-      `import { openLifelines } from "@babojubot/runtime/lifelines";\nvoid openLifelines;\n`,
+      `import { acquireLifelines } from "@babojubot/runtime/lifelines";\nvoid acquireLifelines;\n`,
     ],
     [
       ".agents/scripts/run-worker.ts",
@@ -644,15 +645,15 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { withCleanup } from "./test-cleanup";\nvoid withCleanup;\n`,
+      `import { withOwner } from "./test-cleanup";\nvoid withOwner;\n`,
     ],
     [
       "packages/runtime/src/providers/claude.ts",
-      `import { createGate } from "../testing.ts";\nvoid createGate;\n`,
+      `import { fakeDeclarations } from "../testing.ts";\nvoid fakeDeclarations;\n`,
     ],
     [
       "packages/runtime/src/providers/claude.ts",
-      `import { createGate } from "@babojubot/runtime/testing";\nvoid createGate;\n`,
+      `import { fakeDeclarations } from "@babojubot/runtime/testing";\nvoid fakeDeclarations;\n`,
     ],
     [
       "packages/db/src/approvals.ts",
@@ -688,11 +689,11 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/db/src/client.test.ts",
-      `import { removeFolder } from "@babojubot/process/remove-folder";\nimport { withCleanup } from "@babojubot/process/test-cleanup";\nimport { testFolders } from "@babojubot/process/testing";\nvoid [removeFolder, withCleanup, testFolders];\n`,
+      `import { removeFolder } from "@babojubot/process/remove-folder";\nimport { withOwner } from "@babojubot/process/test-cleanup";\nimport { testFolders } from "@babojubot/process/testing";\nvoid [removeFolder, withOwner, testFolders];\n`,
     ],
     [
       "scripts/live/chaos-run.mjs",
-      `import { sharedVariables } from "@babojubot/runtime";\nimport { launchTree, runCommand } from "@babojubot/process";\nimport { withCleanup } from "@babojubot/process/test-cleanup";\nvoid [sharedVariables, launchTree, runCommand, withCleanup];\n`,
+      `import { sharedVariables } from "@babojubot/runtime";\nimport { launchTree, runCommand } from "@babojubot/process";\nimport { withOwner } from "@babojubot/process/test-cleanup";\nvoid [sharedVariables, launchTree, runCommand, withOwner];\n`,
     ],
     [
       "apps/server/src/app.ts",
@@ -729,7 +730,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "scripts/gh-post.test.mjs",
-      `import { openLifelines } from "@babojubot/process/lifelines";\nvoid openLifelines;\n`,
+      `import { acquireLifelines } from "@babojubot/process/lifelines";\nvoid acquireLifelines;\n`,
     ],
   ];
   for (const [place, code] of kept)

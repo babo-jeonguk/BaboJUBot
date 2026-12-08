@@ -11,13 +11,8 @@ import type net from "node:net";
 // 신호는 `node:process`의 `kill`로 보낸다. 시험은 이 모듈 경계에서 대역하고(`vi.mock("node:process")`), 전역 `process.kill`을
 // 바꾸지 않는다(#286).
 import { kill } from "node:process";
-import {
-  attemptAll,
-  attemptEach,
-  combinedFailure,
-  hasErrorCode,
-} from "@babojubot/contracts";
-import type { Lifelines } from "./lifeline-support.ts";
+import { attemptAll, hasErrorCode } from "@babojubot/contracts";
+import type { LifelineWatch } from "./lifeline-support.ts";
 import type { Acquire, AcquiredWithin, Acquiring } from "./acquire-types.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
@@ -27,6 +22,22 @@ import {
   withinDeadline,
   type Deadline,
 } from "./test-support.ts";
+import { runTree } from "./launch.ts";
+import type { ResourceOwner } from "./resource-owner-support.ts";
+import type { TreeLaunch } from "./supervised.ts";
+import { treeRunEndMs } from "./tree-limits-support.ts";
+
+// 시험 자원 소유자의 러너 중립 입구(node:test·Playwright·개발 도구). vitest 시험은 `/testing`의 `testFolders`로 같은 소유자를 연다.
+export {
+  defaultStopTimeoutMs,
+  neverAborted,
+  ownedStep,
+  withOwner,
+  type ResourceOwner,
+  type ResourceOwnerOptions,
+} from "./resource-owner-support.ts";
+/** 소유자가 얻은 획득의 형. 획득을 돌려주는 시험 도움(프로바이더 연결 맡기기 등)이 그 형을 그대로 적는다. */
+export type { Acquiring } from "./acquire-types.ts";
 
 /** 정리 단계. 동기로 던지든 거절하든 실패로 모은다. 모두 시도하기는 `attemptAll`(`@babojubot/contracts`)이 한다. */
 export type CleanupStep = () => unknown;
@@ -43,6 +54,17 @@ export const folderRemoveMs = 10_000;
  * `make`도 이것을 그 획득의 끝 확인 시한(`startMs`)으로 쓴다(본문의 기다림과 같은 이름).
  */
 export const folderMakeMs = 10_000;
+
+/**
+ * 시험 경로에서 도는 프로그램 한 번의 상한. 시험이 직접 띄운 것이든, 시험이 띄운 도구가 띄운 것이든 같다. 그 프로그램 안에는 이름 있는
+ * 상한이 없다. 예: git 한 번, 인수 거절이나 읽기만 하고 끝나는 스크립트, mkfifo·ps·taskkill. 제품 상한이 없어 시험이 정한 보고 시한이다.
+ * 동기로 띄우면 SIGKILL로 끝낸다. 평소에는 2초 안에 끝난다.
+ *
+ * 안에 이름 있는 상한(도구의 git 상한 등)이 있거나 하위 프로그램을 띄우는 프로그램에는 이 값 하나를 시한으로 쓰지 않는다. 그런 실행은
+ * 트리로 돌리고(`acquireRun` + `runTree`), 시한은 그 경로에서 차례로 거치는 안쪽 상한의 합에 이 값(그 프로그램 자기 몫)을 더해 센다.
+ * 안쪽에 이름 있는 상한이 없는 하위 프로그램은 하나마다 이 값을 더한다(#270 PR 5d+5e 외부 리뷰 3회차 STD-5).
+ */
+export const childCommandMs = 30_000;
 
 /**
  * 시험 정리가 폴더 하나를 상한 안에서 지운다(`removeFolder`, 다시 시도 포함). 넘기면 어느 폴더를 지우다 멈췄는지 알리고 실패한다.
@@ -68,7 +90,7 @@ export function removeFolderWithin(
 }
 
 /**
- * 폴더와 그 안에서 도는 프로그램의 정리. 폴더를 만든 직후 `cleanUp`을 러너나 `withCleanup`에 등록하고, 프로그램을 띄우면 그
+ * 폴더와 그 안에서 도는 프로그램의 정리. 폴더를 만든 직후 `cleanUp`을 러너에 등록하고, 프로그램을 띄우면 그
  * 멈춤을 `own`으로 맡긴다. `cleanUp`은 맡긴 멈춤을 역순으로 모두 시도하고, 모두 끝났을 때만 폴더를 지운다. 끝나지 않은 것이
  * 있으면 폴더를 남기고 그 실패를 알린다(살아 있는 프로그램의 폴더는 지우지 못하거나, 지워도 그 프로그램이 남는다).
  * 멈춤과 지우기는 한 번만 한다. 다시 부르거나 동시에 불러도 그 한 실행의 결과를 받으므로, 멈추지 못한 폴더는 다시 불러도 남는다.
@@ -92,34 +114,6 @@ export function folderCleanup(remove: CleanupStep) {
         await remove();
       })()),
   };
-}
-
-/**
- * `body`를 하고, `body`가 `defer`로 등록한 정리를 등록 역순으로 모두 한다. 자원을 잡은 직후 그 정리를 등록한다.
- * 본문만 실패하면 그 실패를 그대로, 정리만 실패하면 정리 실패를 알린다. 둘 다 실패하면 원래 실패를 첫 자리에, 정리 실패를
- * 그 뒤에 둔 `AggregateError`로 함께 알린다.
- */
-export async function withCleanup<T>(
-  body: (defer: (step: CleanupStep) => void) => Promise<T> | T
-): Promise<T> {
-  const steps: CleanupStep[] = [];
-  let outcome: { failed: false; value: T } | { failed: true; error: unknown };
-  try {
-    outcome = { failed: false, value: await body((step) => steps.push(step)) };
-  } catch (error) {
-    outcome = { failed: true, error };
-  }
-  const failures = await attemptEach(steps.reverse());
-  if (!outcome.failed) {
-    if (failures.length > 0) throw combinedFailure(failures, "정리가 실패했다");
-    return outcome.value;
-  }
-  if (failures.length === 0) throw outcome.error;
-  throw combinedFailure(
-    [outcome.error, ...failures],
-    "시험이 실패했고 정리도 실패했다",
-    { cause: outcome.error }
-  );
 }
 
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -188,7 +182,7 @@ export function awaitedLater<P extends Promise<unknown>>(promise: P): P {
 /** 기한을 받지 못한 `lifelineHolder` 정리의 기한. 기한을 주지 않는 정리(`folderCleanup`)의 멈춤에는 상한이 없어 이것이 그 끝이다. */
 const holderEndMs = 9_000;
 export function lifelineHolder(
-  lifelines: Pick<Lifelines, "hold" | "connected" | "open" | "closed">,
+  lifelines: Pick<LifelineWatch, "hold" | "connected" | "open" | "closed">,
   name: string,
   pidFile: string,
   then = ""
@@ -230,7 +224,7 @@ type Closable = {
 const closableCloseMs = 5_000;
 
 /**
- * 시험이 만든 소켓·HTTP 요청을 만든 직후 정리(`own`: `onTestFinished`, `withCleanup`의 `defer`, 폴더 정리의 `own`)에 맡기고 그대로
+ * 시험이 만든 소켓·HTTP 요청을 만든 직후 정리(`own`: `onTestFinished`, 폴더 정리의 `own`)에 맡기고 그대로
  * 돌려준다. 닫힘은 맡는 순간부터 듣고, 정리는 자원을 끊은 뒤(`destroy`) 실제 닫힘(`close`)을 상한(`closeMs`) 안에서 확인한다. 닫히지
  * 않으면 `what`과 상한으로 실패한다. 시험이 답을 상한으로 기다리다 실패해도 요청·소켓은 이 정리가 끝낸다(상한이 기다림만 끝내고
  * 자원을 남기지 않는다). 자원의 `error`는 듣지 않는다: 그 처리는 자원을 쓰는 시험이 맡고, 아무도 듣지 않으면 러너가 실패로 알린다.
@@ -432,8 +426,86 @@ export function acquireRun<T>(
   });
 }
 
+/** 끈 까닭마다의 실패 문구(`runTree`의 `stopped`). */
+const stoppedBy = {
+  limit: "at its limit",
+  output: "at its output limit",
+  aborted: "by its owner's cancel",
+} as const;
+
+/** `ownedTreeRun`이 모으는 출력의 기본 상한(표준 출력·오류 각각). 넘치면 트리를 끄고 실패한다. */
+const ownedTreeRunOutputBytes = 1 << 20;
+
 /**
- * 시험이 띄우는 listener(net·http 서버)의 소유. 만든 서버를 받아 곧바로 그 닫기를 `own`(onTestFinished, withCleanup의 defer,
+ * `ownedTreeRun` 하나가 돌려주거나 던지기까지의 상한: 실행의 상한(`limitMs`)과 그 뒤 트리 끄기·출력 닫힘(`treeRunEndMs`). 러너 시한과 CI
+ * 단계는 이 이름으로 센다. 소유자의 끝 확인 시한(`stopTimeoutMs`)도 이 값 이상이어야 한다(소유자는 그보다 긴 본문 기다림을 받지 않는다).
+ */
+export const ownedTreeRunMs = (limitMs: number) => limitMs + treeRunEndMs;
+
+/**
+ * `ownedTreeRun`을 쓰는 시험의 소유자 시한. `limitMs`는 그 소유자가 돌리는 실행 가운데 가장 긴 상한이다. 진행 중인 실행의 끝 확인은
+ * 본문이 그 실행을 기다리는 상한(`ownedTreeRunMs`)과 같은 이름 값이다: 소유자는 끝 확인 시한보다 긴 본문 기다림을 받지 않고, 이 값은
+ * 취소 뒤 트리가 끝나는 상한(`treeRunEndMs`)도 덮는다. 폴더는 지우기의 이름 상한(`folderRemoveMs`)으로 지운다.
+ */
+export const ownedTreeRunOwner = (limitMs: number) => ({
+  stopTimeoutMs: ownedTreeRunMs(limitMs),
+  removeTimeoutMs: folderRemoveMs,
+});
+
+/**
+ * 프로그램 하나를 트리로 끝까지 돌리고(`runTree`) 그 결과를 돌려준다. 실행은 시험 자원 소유자가 얻는다(`acquireRun`): 소유자가 닫히면
+ * 취소하고, 정리가 그 끝을 확인한 뒤에 폴더를 지운다. 본문은 `ownedTreeRunMs(limitMs)`까지 기다린다. 소유자 시한은
+ * `ownedTreeRunOwner`로 정한다. 인수 차례는 `acquireRun`과 같다(소유자, 실행, 이름).
+ *
+ * 쓰임의 경계(#270 항목 20): 띄운 프로그램이 하위 프로그램을 띄우거나 안에 이름 있는 상한(도구의 git 상한 등)이 있을 때 쓴다. 그때
+ * `limitMs`는 그 경로에서 차례로 거치는 안쪽 상한의 합에 프로그램 자기 몫(`childCommandMs`)을 더한 이름 식이다. 그런 것이 없는
+ * 단일 명령 한 번은 `spawnSync`(`timeout: childCommandMs`, `killSignal: "SIGKILL"`)로 띄운다.
+ *
+ * 시작하지 못한 실행은 `<what> did not start: <이유>`(원인은 시작 오류), 상한이나 출력 상한(`maxOutputBytes`, 기본
+ * `ownedTreeRunOutputBytes`), 소유자의 취소로 끈 실행은 `<what> was stopped <까닭>: <표준 오류>`로 실패한다. 끝난 실행의 종료 코드는
+ * 판정하지 않고 돌려준다(0이 아닌 끝을 보는 시험이 있다).
+ */
+export async function ownedTreeRun(
+  owner: Parameters<typeof acquireRun>[0] & Pick<ResourceOwner, "within">,
+  launch: Omit<TreeLaunch, "stdio"> & {
+    limitMs: number;
+    maxOutputBytes?: number;
+  },
+  what: string
+): Promise<{
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+}> {
+  const { maxOutputBytes = ownedTreeRunOutputBytes, ...options } = launch;
+  const run = await owner.within(
+    acquireRun(
+      owner,
+      (signal) =>
+        runTree({ ...options, signal, maxOutputBytes, overflow: "stop" }),
+      what
+    ),
+    ownedTreeRunMs(launch.limitMs),
+    `${what} did not end`
+  );
+  if (!run.started)
+    throw new Error(`${what} did not start: ${run.reason}`, {
+      cause: run.error,
+    });
+  const stderr = run.stderr.toString("utf8");
+  if (run.stopped)
+    throw new Error(`${what} was stopped ${stoppedBy[run.stopped]}: ${stderr}`);
+  return {
+    code: run.code,
+    signal: run.signal,
+    stdout: run.stdout.toString("utf8"),
+    stderr,
+  };
+}
+
+/**
+ * 시험이 띄우는 listener(net·http 서버)의 소유. 만든 서버를 받아 곧바로 그 닫기를 `own`(onTestFinished,
  * folderCleanup의 own 가운데 그 listener를 소유하는 정리)에 맡기고, 그다음 `at`에서 듣기를 상한(`listenMs`) 안에서 기다린다.
  * 닫기는 듣기 시도가 끝나기(듣기 시작 또는 듣기 오류)를 본 뒤, 받은 연결을 먼저 끊고(서버 닫기는 연결이 모두 끝나야 끝난다) 닫힘을
  * 확인한다. 그래서 듣기가 상한을 넘겨 늦게 시작해도 맡긴 닫기가 그 서버를 닫는다. 듣지 못했거나 이미 닫은 서버는 닫을 것이 없다

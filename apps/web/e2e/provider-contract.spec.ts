@@ -1,7 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { goalInput } from "./support/organization.ts";
-import { withCleanup } from "@babojubot/process/test-cleanup";
+import { test } from "./support/owner.ts";
+import { heldRoutes } from "./support/route-work.ts";
 
 // 넓힌 프로바이더 계약(#96)의 화면. E2E 서버의 `fake`는 끼워 넣기를 하고 준비됨이며, `fake-2`는 끼워 넣기를 못 하고
 // 제품 로그인이 없어 준비안됨이다(playwright.config.ts `BABOJUBOT_FAKE_PROVIDER_SETTINGS`).
@@ -59,6 +60,7 @@ async function stop(
 
 test("the global settings show each connection's readiness with a recheck, and a login command only for a missing product login", async ({
   page,
+  owner,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openWithLiveEvents(page, "/settings");
@@ -87,26 +89,24 @@ test("the global settings show each connection's readiness with a recheck, and a
   await expect(copy).toBeVisible();
 
   // 다시 확인하는 동안 배지 자리는 spinner이고, 끝나면 같은 결과가 다시 보인다.
-  let release!: () => void;
-  const held = new Promise<void>((r) => (release = r));
+  // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
+  const held = heldRoutes(owner, page, "the held readiness check");
   await page.route("**/api/providers/fake-2/readiness", async (route) => {
-    await held;
+    await held.released();
     await route.continue();
   });
-  await withCleanup(async (defer) => {
-    defer(() => page.unrouteAll({ behavior: "wait" }));
-    defer(() => release());
-    await fake2
-      .getByRole("button", { name: "가짜 프로바이더 2 다시 확인" })
-      .click();
-    await expect(
-      fake2.getByRole("status", {
-        name: "가짜 프로바이더 2 준비 상태 확인 중",
-      })
-    ).toBeVisible();
-    release();
-    await expect(fake2.getByTestId("readiness-badge")).toHaveText("!준비안됨");
-  });
+  await fake2
+    .getByRole("button", { name: "가짜 프로바이더 2 다시 확인" })
+    .click();
+  await expect(
+    fake2.getByRole("status", {
+      name: "가짜 프로바이더 2 준비 상태 확인 중",
+    })
+  ).toBeVisible();
+  held.release();
+  await expect(fake2.getByTestId("readiness-badge")).toHaveText("!준비안됨");
+  // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
+  await held.end();
 
   // 준비안됨 연결도 고르기 목록에 남고, 고르면 칸 옆에 그 배지가 보인다.
   const lead = providers.getByRole("combobox", {

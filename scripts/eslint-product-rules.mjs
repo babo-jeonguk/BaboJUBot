@@ -544,7 +544,7 @@ const noIoInUnreadable = {
 };
 
 const chainAlternatives =
-  "서로 무관한 정리는 모두 시도하고 실패를 모아 알리세요. 정리마다 catch를 두고 실패를 모아 원래 실패와 함께 던지거나(`AggregateError`로 모으거나 원래 실패를 원인으로 둔 오류에 함께 담음, apps/server/src/app.ts의 실패한 시작 끄기), 스크립트는 자원을 잡은 직후 withCleanup의 defer로 등록하거나 attemptAll(@babojubot/contracts)로 모두 시도합니다. 실패를 스스로 기록하고 던지지 않는 정리(실행 시도 폴더의 `remove` 등)끼리는 Promise.all로 함께 시작해 한 번 기다립니다. 동기 정리는 정리마다 continueAfterFailure(@babojubot/contracts)로 실패를 남기고 다음 정리로 갑니다. 앞 단계가 끝나야 안전한 단계(서비스를 닫은 뒤 그 이벤트 흐름이 끝나기를 기다림)는 그 순서를 이름으로 드러낸 함수 하나로 묶습니다. CODING_STANDARDS.md#제품-코드";
+  "서로 무관한 정리는 모두 시도하고 실패를 모아 알리세요. 정리마다 catch를 두고 실패를 모아 원래 실패와 함께 던지거나(`AggregateError`로 모으거나 원래 실패를 원인으로 둔 오류에 함께 담음, apps/server/src/app.ts의 실패한 시작 끄기), 스크립트는 자원을 withOwner(@babojubot/process/test-cleanup)의 소유자로 얻거나 attemptAll(@babojubot/contracts)로 모두 시도합니다. 실패를 스스로 기록하고 던지지 않는 정리(실행 시도 폴더의 `remove` 등)끼리는 Promise.all로 함께 시작해 한 번 기다립니다. 동기 정리는 정리마다 continueAfterFailure(@babojubot/contracts)로 실패를 남기고 다음 정리로 갑니다. 앞 단계가 끝나야 안전한 단계(서비스를 닫은 뒤 그 이벤트 흐름이 끝나기를 기다림)는 그 순서를 이름으로 드러낸 함수 하나로 묶습니다. CODING_STANDARDS.md#제품-코드";
 
 /**
  * 실패 경로(`finally`·`catch`의 몸)에서 정리를 차례로 기다리면 앞 정리가 실패한 순간 블록이 끝나 뒤 정리(DB 닫기·폴더 지우기)를
@@ -637,7 +637,7 @@ const noProcessGroupSignal = {
 const killCommands = new Set(["kill", "pkill", "killall", "taskkill"]);
 /**
  * 프로세스 패키지(@babojubot/process)의 입구들이 내보내는 함수 가운데 프로그램을 띄우는 것과 그 명령을 받는 자리: `first`는 첫 인수,
- * `option`은 첫 인수 객체의 `command` 튜플 첫 원소. 패키지의 어느 입구든 함수를 새로 내보내면 이 표나 `processNonLaunchers`에 넣어야
+ * `option`은 첫 인수 객체의 `command` 튜플 첫 원소, `ownerOption`은 소유자 뒤 둘째 인수 객체의 `command` 튜플 첫 원소. 패키지의 어느 입구든 함수를 새로 내보내면 이 표나 `processNonLaunchers`에 넣어야
  * 한다(scripts/script-lint-rules.test.mjs가 package.json `exports`의 모든 입구가 내보내는 함수를 견주고, 표에 남은 낡은 이름도
  * 잡는다). 그래야 새 실행 입구가 번호 신호 판정에서 빠지지 않는다.
  */
@@ -647,6 +647,8 @@ export const processLaunchers = new Map([
   ["runCommand", "first"],
   // 시험 도움(`/test-support`): 확인 명령을 띄운다.
   ["commandFailure", "first"],
+  // 시험 도움(`/test-cleanup`): 하위 프로그램을 띄우는 프로그램을 소유자의 트리 실행으로 끝까지 돌린다.
+  ["ownedTreeRun", "ownerOption"],
 ]);
 /**
  * 프로세스 패키지가 내보내지만 프로그램을 띄우지 않는 함수: 실패 형(띄우기 거절, 트리 끄기의 실패), 준비·조회(실행기 준비, 띄운 자식 받기, 그룹·표식·시작 시각 조회, 실행기에
@@ -670,7 +672,6 @@ export const processNonLaunchers = [
   "removeFolder",
   "removeFolderWithin",
   "folderCleanup",
-  "withCleanup",
   "processAlive",
   "killUnlessGone",
   "lifelineHolder",
@@ -681,12 +682,15 @@ export const processNonLaunchers = [
   "acquireListener",
   "acquireClosable",
   "acquireRun",
+  "ownedTreeRunMs",
+  "ownedTreeRunOwner",
   "awaitedLater",
-  "openLifelines",
   "acquireLifelines",
   "testFolders",
   "drivenTestFolders",
+  "withOwner",
   "ownedStep",
+  "ownedSpy",
   "exited",
   "killAndWait",
   "readyLine",
@@ -736,7 +740,7 @@ const commandName = (file) =>
 function launchedCommand(kind, args) {
   if (kind === "first") return stringOf(args[0]);
   if (kind === "line") return stringOf(args[0])?.trim().split(/\s+/)[0];
-  const options = args[0];
+  const options = kind === "ownerOption" ? args[1] : args[0];
   if (options?.type !== "ObjectExpression") return undefined;
   const command = options.properties.find(
     (property) =>

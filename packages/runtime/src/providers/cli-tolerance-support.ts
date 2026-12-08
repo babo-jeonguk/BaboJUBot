@@ -1,9 +1,18 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import {
+  folderMakeMs,
+  type ResourceOwner,
+} from "@babojubot/process/test-cleanup";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider } from "./claude.ts";
 import { createCodexProvider } from "./codex.ts";
-import type { testFolders } from "./test-folders.ts";
+import type { providerOwnership } from "./test-folders.ts";
+import {
+  antigravityCallLimits,
+  claudeCallLimits,
+  codexCallLimits,
+} from "./test-support.ts";
 
 export const quirky = (kind: string, variant: string) =>
   [
@@ -20,28 +29,36 @@ export const control = (
   emit,
 });
 
-/** 이 시험들이 쓰는 CLI 연결. 만든 연결은 시험 정리가 실행을 맡는다(`testFolders().owning`). */
+/** 이 시험들이 쓰는 CLI 연결. 만든 연결은 시험 정리가 실행을 맡는다(`providerOwnership(folders).owning`). */
 export const cliAdapters = (
-  folders: Pick<ReturnType<typeof testFolders>, "owning">
+  providers: ReturnType<typeof providerOwnership>
 ) => ({
-  claude: folders.owning((dataDir: string, variant: string) =>
-    createClaudeProvider({ dataDir, command: quirky("claude", variant) })
+  claude: providers.owning(
+    (dataDir: string, variant: string) =>
+      createClaudeProvider({ dataDir, command: quirky("claude", variant) }),
+    claudeCallLimits
   ),
-  "codex app-server": folders.owning((dataDir: string, variant: string) =>
-    createCodexProvider({ dataDir, command: quirky("codex", variant) })
+  "codex app-server": providers.owning(
+    (dataDir: string, variant: string) =>
+      createCodexProvider({ dataDir, command: quirky("codex", variant) }),
+    codexCallLimits
   ),
-  "codex exec": folders.owning((dataDir: string, variant: string) =>
-    createCodexProvider({
-      dataDir,
-      mode: "exec",
-      command: quirky("codex", variant),
-    })
+  "codex exec": providers.owning(
+    (dataDir: string, variant: string) =>
+      createCodexProvider({
+        dataDir,
+        mode: "exec",
+        command: quirky("codex", variant),
+      }),
+    codexCallLimits
   ),
-  antigravity: folders.owning((dataDir: string, variant: string) =>
-    createAntigravityProvider({
-      dataDir,
-      command: quirky("antigravity", variant),
-    })
+  antigravity: providers.owning(
+    (dataDir: string, variant: string) =>
+      createAntigravityProvider({
+        dataDir,
+        command: quirky("antigravity", variant),
+      }),
+    antigravityCallLimits
   ),
 });
 
@@ -50,9 +67,13 @@ export const cliAdapters = (
  * 지운다.
  */
 export async function createCliHome(
-  folders: Pick<ReturnType<typeof testFolders>, "make">
+  folders: Pick<ResourceOwner, "make" | "within">
 ): Promise<string> {
-  const root = await folders.make("babojubot-tolerance-");
+  const root = await folders.within(
+    folders.make("babojubot-tolerance-"),
+    folderMakeMs,
+    "the CLI home folder was not made"
+  );
   await mkdir(path.join(root, "providers/claude"), { recursive: true });
   await writeFile(path.join(root, "providers/claude/setup-token"), "login");
   return root;

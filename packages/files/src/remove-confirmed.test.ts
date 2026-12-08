@@ -1,5 +1,6 @@
 import { readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfirmFailed, removeConfirmed } from "./remove-confirmed.ts";
@@ -33,7 +34,11 @@ const folders = testFolders();
 
 describe("removing a file in a place others can change, only the one confirmed", () => {
   it("removes the file when the confirmation of the moved file says so", async () => {
-    const root = await folders.make("babojubot-remove-");
+    const root = await folders.within(
+      folders.make("babojubot-remove-"),
+      folderMakeMs,
+      "the remove folder was not made"
+    );
     const file = path.join(root, "config.json");
     await writeFile(file, "ours");
     const seen: string[] = [];
@@ -49,7 +54,11 @@ describe("removing a file in a place others can change, only the one confirmed",
   });
 
   it("answers missing when nothing is at the name", async () => {
-    const root = await folders.make("babojubot-remove-");
+    const root = await folders.within(
+      folders.make("babojubot-remove-"),
+      folderMakeMs,
+      "the remove folder was not made"
+    );
     let asked = false;
     const result = await removeConfirmed(
       path.join(root, "config.json"),
@@ -64,7 +73,11 @@ describe("removing a file in a place others can change, only the one confirmed",
 
   // 확인 전에 같은 이름에 다른 파일이 저장됐으면, 옮긴 것은 그 다른 파일이다. 지우지 않고 그 이름으로 되돌린다.
   it("puts a file it does not confirm back under its name, leaving nothing else behind", async () => {
-    const root = await folders.make("babojubot-remove-");
+    const root = await folders.within(
+      folders.make("babojubot-remove-"),
+      folderMakeMs,
+      "the remove folder was not made"
+    );
     const file = path.join(root, "config.json");
     await writeFile(file, "someone else's");
     const result = await removeConfirmed(file, async () => false);
@@ -106,7 +119,11 @@ describe("removing a file in a place others can change, only the one confirmed",
   ] as const)(
     "keeps a file it does not confirm under its moved name and names it when %s",
     async (_case, linkFails, taken) => {
-      const root = await folders.make("babojubot-remove-");
+      const root = await folders.within(
+        folders.make("babojubot-remove-"),
+        folderMakeMs,
+        "the remove folder was not made"
+      );
       const file = path.join(root, "config.json");
       await writeFile(file, "first save");
       const fault: LinkFault | undefined = linkFails
@@ -136,7 +153,11 @@ describe("removing a file in a place others can change, only the one confirmed",
   ] as const)(
     "throws the confirmation's failure together with the moved name it kept when %s",
     async (_case, linkFails, taken) => {
-      const root = await folders.make("babojubot-remove-");
+      const root = await folders.within(
+        folders.make("babojubot-remove-"),
+        folderMakeMs,
+        "the remove folder was not made"
+      );
       const file = path.join(root, "config.json");
       await writeFile(file, "first save");
       const fault: LinkFault | undefined = linkFails
@@ -162,7 +183,11 @@ describe("removing a file in a place others can change, only the one confirmed",
 
   // 확인이 실패하면 확인하지 못한 것이다. 지우지 않고 되돌린 뒤 그 실패를 되돌렸다는 결과와 함께 던진다.
   it("puts the file back and throws when the confirmation fails", async () => {
-    const root = await folders.make("babojubot-remove-");
+    const root = await folders.within(
+      folders.make("babojubot-remove-"),
+      folderMakeMs,
+      "the remove folder was not made"
+    );
     const file = path.join(root, "config.json");
     await writeFile(file, "unknown");
     const failed = await confirmFailure(

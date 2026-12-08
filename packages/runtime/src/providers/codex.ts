@@ -267,7 +267,8 @@ const remainingOf = (clock: Clock, limitMs: number) => {
   const deadline = clock.now() + limitMs;
   return () => ({ timeoutMs: deadline - clock.now() });
 };
-const defaultTimeouts = {
+/** 요청 종류별 기본 제한. 시험은 끼워 넣기를 기다리는 시한을 이것으로 계산한다(내보내기만, 값은 그대로). */
+export const defaultTimeouts = {
   /** 세션 시작·재개 같은 요청의 응답 제한. 큰 세션을 불러오면 오래 걸린다. 넘기면 실행 시도를 끝낸다. */
   request: 2 * 60 * 1000,
   /** 끼워 넣기 응답 제한. 넘기면 전달 여부를 모르는 오류이며 실행 시도는 끝내지 않는다. */

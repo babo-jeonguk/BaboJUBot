@@ -5,5 +5,8 @@ import { suiteTest } from "../../vitest.reports.ts";
 export default defineConfig({
   test: {
     ...suiteTest("files", configDefaults),
+    // 시험 본문은 폴더 만들기·파일 열기를 소유자 상한(`folderMakeMs`, 하나에 10초)으로 기다린다. 러너 시한은 그 합보다 커야 하므로
+    // process·runtime과 같은 제한 시간을 둔다(시험 하나에 그런 기다림 다섯까지). 그 합이 넘는 시험만 셋째 인수로 받는다.
+    testTimeout: 60_000,
   },
 });

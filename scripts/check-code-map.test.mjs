@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { withCleanup } from "@babojubot/process/test-cleanup";
-import { findCodeMapProblems } from "./check-code-map.mjs";
+import "@babojubot/process/launcher-setup-node";
+import {
+  childCommandMs,
+  folderMakeMs,
+  folderRemoveMs,
+  ownedTreeRun,
+  ownedTreeRunMs,
+  ownedTreeRunOwner,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
+import { outerMarginMs } from "@babojubot/process/test-support";
+import { fileListMs, findCodeMapProblems } from "./check-code-map.mjs";
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const area = "docs/agents/code-map/area.md";
@@ -39,9 +41,12 @@ function writeFiles(root, files) {
 
 /** 가짜 저장소(파일 이름 → 내용)에서 지도를 검사한다. */
 async function problemsOf(files) {
-  return withCleanup((defer) => {
-    const root = mkdtempSync(path.join(tmpdir(), "babojubot-code-map-"));
-    defer(() => removeFolder(root));
+  return withOwner(async (owner) => {
+    const root = await owner.within(
+      owner.make("babojubot-code-map-"),
+      folderMakeMs,
+      "the code-map folder was not made"
+    );
     writeFiles(root, files);
     return findCodeMapProblems({ root, files: Object.keys(files) });
   });
@@ -736,9 +741,12 @@ test("reads only the code map index and its section files", async () => {
 });
 
 test("skips listed paths that are not regular files, such as a link to a folder", async () => {
-  const problems = await withCleanup((defer) => {
-    const root = mkdtempSync(path.join(tmpdir(), "babojubot-code-map-"));
-    defer(() => removeFolder(root));
+  const problems = await withOwner(async (owner) => {
+    const root = await owner.within(
+      owner.make("babojubot-code-map-"),
+      folderMakeMs,
+      "the code-map folder was not made"
+    );
     const files = {
       ...core,
       [area]: table(["실행 시작", "`planRunGone`", ""]),
@@ -955,45 +963,85 @@ test("resolves a reference link by its first definition, as CommonMark renders i
   );
 });
 
-test("the command checks Git's file list and fails with the problems", async () => {
-  await withCleanup((defer) => {
-    const fixture = mkdtempSync(path.join(tmpdir(), "babojubot-code-map-cli-"));
-    defer(() => removeFolder(fixture));
-    for (const script of [
-      "scripts/check-code-map.mjs",
-      "scripts/markdown.mjs",
-      "scripts/package-exports.ts",
-      "scripts/test-files.mjs",
-    ]) {
-      mkdirSync(path.dirname(path.join(fixture, script)), { recursive: true });
-      copyFileSync(path.join(repository, script), path.join(fixture, script));
-    }
-    // 복사한 검사기가 저장소의 typescript·yaml을 가져가도록 node_modules를 잇는다.
-    symlinkSync(
-      path.join(repository, "node_modules"),
-      path.join(fixture, "node_modules"),
-      "junction"
-    );
-    writeFiles(fixture, {
-      ".gitignore": ".worktrees/\nnode_modules\n",
-      ...core,
-      // Git이 무시하는 worktree의 같은 이름은 찾은 것으로 치지 않는다.
-      ".worktrees/other/packages/db/src/runs.ts":
-        "export function claimNextRun() {}\n",
-      [area]: table(["실행 시작", "`planRunStart`·`claimNextRun`", ""]),
-    });
-    execFileSync("git", ["init"], { cwd: fixture, stdio: "ignore" });
+/**
+ * 명령 한 번(check-code-map.mjs와 그것이 띄우는 git, 트리)의 상한: 파일 목록 git 한 번(`fileListMs`)과 도구 자기 몫(`childCommandMs`).
+ * 이 시험의 지도에는 패키지 지정자가 없어 패키지 입구 풀기(package-exports)는 돌지 않는다.
+ */
+const commandLimitMs = fileListMs + childCommandMs;
+/** 명령 시험의 소유자: 진행 중인 명령의 끝 확인은 본문이 명령을 기다리는 상한을 덮고, 폴더는 지우기의 이름 상한으로 지운다. */
+const commandOwner = ownedTreeRunOwner(commandLimitMs);
+/**
+ * 명령 시험의 러너 시한(#270 항목 19): 본문 차례 합(폴더 만들기, git init, 명령) + 정리(진행 중인 명령의 끝 확인, 폴더 지우기) +
+ * 여유.
+ */
+const commandTestMs =
+  folderMakeMs +
+  childCommandMs +
+  ownedTreeRunMs(commandLimitMs) +
+  commandOwner.stopTimeoutMs +
+  folderRemoveMs +
+  outerMarginMs;
 
-    const result = spawnSync(process.execPath, ["scripts/check-code-map.mjs"], {
-      cwd: fixture,
-      encoding: "utf8",
-      timeout: 30_000,
-    });
-    assert.equal(result.status, 1);
-    assert.match(
-      result.stderr,
-      /docs\/agents\/code-map\/area\.md:5: 없는 이름 `claimNextRun` — 저장소 소스 코드 전체에서 찾음/
-    );
-    assert.doesNotMatch(result.stderr, /planRunStart/);
-  });
-});
+test(
+  "the command checks Git's file list and fails with the problems",
+  { timeout: commandTestMs },
+  async () => {
+    await withOwner(async (owner) => {
+      const fixture = await owner.within(
+        owner.make("babojubot-code-map-cli-"),
+        folderMakeMs,
+        "the code-map-cli folder was not made"
+      );
+      for (const script of [
+        "scripts/check-code-map.mjs",
+        "scripts/markdown.mjs",
+        "scripts/package-exports.ts",
+        "scripts/test-files.mjs",
+      ]) {
+        mkdirSync(path.dirname(path.join(fixture, script)), {
+          recursive: true,
+        });
+        copyFileSync(path.join(repository, script), path.join(fixture, script));
+      }
+      // 복사한 검사기가 저장소의 typescript·yaml을 가져가도록 node_modules를 잇는다.
+      symlinkSync(
+        path.join(repository, "node_modules"),
+        path.join(fixture, "node_modules"),
+        "junction"
+      );
+      writeFiles(fixture, {
+        ".gitignore": ".worktrees/\nnode_modules\n",
+        ...core,
+        // Git이 무시하는 worktree의 같은 이름은 찾은 것으로 치지 않는다.
+        ".worktrees/other/packages/db/src/runs.ts":
+          "export function claimNextRun() {}\n",
+        [area]: table(["실행 시작", "`planRunStart`·`claimNextRun`", ""]),
+      });
+      execFileSync("git", ["init"], {
+        timeout: childCommandMs,
+        killSignal: "SIGKILL",
+        cwd: fixture,
+        stdio: "ignore",
+      });
+
+      // 명령은 git을 띄우므로 트리로 끝까지 돌린다(`ownedTreeRun`).
+      const result = await ownedTreeRun(
+        owner,
+        {
+          command: [process.execPath, "scripts/check-code-map.mjs"],
+          args: [],
+          cwd: fixture,
+          env: process.env,
+          limitMs: commandLimitMs,
+        },
+        "the code-map command"
+      );
+      assert.equal(result.code, 1);
+      assert.match(
+        result.stderr,
+        /docs\/agents\/code-map\/area\.md:5: 없는 이름 `claimNextRun` — 저장소 소스 코드 전체에서 찾음/
+      );
+      assert.doesNotMatch(result.stderr, /planRunStart/);
+    }, commandOwner);
+  }
+);

@@ -4,9 +4,10 @@ import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { hasErrorCode } from "@babojubot/contracts";
 import { armSwap } from "@babojubot/process/fs-swap";
-import { fileLinks } from "@babojubot/process/test-support";
+import { fileLinks, outerMarginMs } from "@babojubot/process/test-support";
+import { childCommandMs, folderMakeMs } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openRegularFile } from "./regular-file.ts";
 
 // 확인한 파일과 읽는 파일이 같아야 한다. 열린 직후 경로를 다른 파일로 바꾸거나, 열기를 원하는 오류로 실패시켜 그 사이를 만든다.
@@ -37,6 +38,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const canLink = fileLinks();
 
 const folders = testFolders();
+/** 로컬 파일 하나를 열고 닫는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
+const fileOpenMs = folderMakeMs;
 // 쓰기 결함 끄기는 시험마다 맨 먼저 맡겨 맨 나중에 돈다(그 결함을 겪는 것을 놓은 뒤). 바꿔치기 무장의 끝은 같은 소유자가 정리의 첫
 // 동기 단계에서 정한다(`armSwap(folders, …)`).
 beforeEach(() => {
@@ -47,32 +50,64 @@ beforeEach(() => {
 
 /** 연 결과. 열었으면 그 handle에서 읽은 내용이고 handle은 시험 끝에 닫는다. 열지 않았으면 그 이유다. */
 async function opened(file: string) {
-  const result = await openRegularFile(file);
+  const result = await folders.within(
+    folders.acquire(
+      () => openRegularFile(file),
+      async (opened) => {
+        if (typeof opened !== "string") await opened.handle.close();
+      },
+      "an opened regular file",
+      { startMs: fileOpenMs, releaseMs: fileOpenMs }
+    ),
+    fileOpenMs,
+    "the regular file was not opened"
+  );
   if (typeof result === "string") return result;
-  onTestFinished(() => result.handle.close());
   return await result.handle.readFile("utf8");
 }
 
 describe("opening a file in a place others can change, only if it is a regular file", () => {
   it("opens a regular file and gives its kind and size from the same handle", async () => {
-    const root = await folders.make("babojubot-files-");
+    const root = await folders.within(
+      folders.make("babojubot-files-"),
+      folderMakeMs,
+      "the files folder was not made"
+    );
     const file = path.join(root, "mark.json");
     await writeFile(file, "content");
-    const result = await openRegularFile(file);
+    const result = await folders.within(
+      folders.acquire(
+        () => openRegularFile(file),
+        async (opened) => {
+          if (typeof opened !== "string") await opened.handle.close();
+        },
+        "an opened regular file",
+        { startMs: fileOpenMs, releaseMs: fileOpenMs }
+      ),
+      fileOpenMs,
+      "the regular file was not opened"
+    );
     if (typeof result === "string") throw new Error(`not opened: ${result}`);
-    onTestFinished(() => result.handle.close());
     expect(result.info.isFile()).toBe(true);
     expect(result.info.size).toBe(7n);
     expect(await result.handle.readFile("utf8")).toBe("content");
   });
 
   it("calls a missing path missing", async () => {
-    const root = await folders.make("babojubot-files-");
+    const root = await folders.within(
+      folders.make("babojubot-files-"),
+      folderMakeMs,
+      "the files folder was not made"
+    );
     expect(await opened(path.join(root, "missing"))).toBe("missing");
   });
 
   it("calls a folder not a regular file", async () => {
-    const root = await folders.make("babojubot-files-");
+    const root = await folders.within(
+      folders.make("babojubot-files-"),
+      folderMakeMs,
+      "the files folder was not made"
+    );
     await mkdir(path.join(root, "folder"));
     expect(await opened(path.join(root, "folder"))).toBe("not-regular");
   });
@@ -80,7 +115,11 @@ describe("opening a file in a place others can change, only if it is a regular f
   it.skipIf(!canLink)(
     "calls a link not a regular file, even a link to one",
     async () => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       const target = path.join(root, "target.json");
       await writeFile(target, "content");
       await symlink(target, path.join(root, "link.json"));
@@ -92,7 +131,11 @@ describe("opening a file in a place others can change, only if it is a regular f
   it.skipIf(!canLink)(
     "calls a link whose target is missing not a regular file, not missing",
     async () => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       await symlink(
         path.join(root, "missing.json"),
         path.join(root, "link.json")
@@ -104,20 +147,27 @@ describe("opening a file in a place others can change, only if it is a regular f
   // 다른 쪽이 FIFO를 두면, 쓰는 쪽 없이 읽기로 여는 열기는 끝나지 않는다(POSIX open()). 기다리지 않고 일반 파일이 아니라고 답한다.
   it.skipIf(process.platform === "win32")(
     "calls a FIFO not a regular file without waiting for a writer",
-    { timeout: 10_000 },
+    { timeout: folderMakeMs + childCommandMs + fileOpenMs + outerMarginMs },
     async () => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       const fifo = path.join(root, "mark.json");
-      execFileSync("mkfifo", [fifo], { timeout: 10_000 });
-      // 열기가 멈춰 있으면 쓰는 쪽으로 한 번 열어 풀어 준다. 읽는 쪽이 없으면(이미 끝남) ENXIO다.
-      folders.own(async () => {
+      execFileSync("mkfifo", [fifo], {
+        timeout: childCommandMs,
+        killSignal: "SIGKILL",
+      });
+      // 열기가 멈춰 있으면 정리의 첫 동기 단계가 쓰는 쪽으로 한 번 열어 풀어 준다. 읽는 쪽이 없으면(이미 끝남) ENXIO다. 놓기 단계에
+      // 두면 정리가 먼저 멈춘 열기의 끝을 기다리다 확인하지 못하고, 그 뒤 풀린 열기의 handle은 아무도 닫지 않는다.
+      folders.atClose(() => {
         try {
           closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
         } catch (error) {
-          if (hasErrorCode("ENXIO")(error)) return;
-          throw error;
+          if (!hasErrorCode("ENXIO")(error)) throw error;
         }
-      }, "fifo writer");
+      });
       expect(await opened(fifo)).toBe("not-regular");
     }
   );
@@ -127,7 +177,11 @@ describe("opening a file in a place others can change, only if it is a regular f
   it.skipIf(process.platform === "win32")(
     "throws the open error when a link loop above the path stops it being opened",
     async () => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       const loop = path.join(root, "loop");
       await symlink(loop, loop);
       await expect(
@@ -140,7 +194,11 @@ describe("opening a file in a place others can change, only if it is a regular f
   it.skipIf(process.platform === "win32")(
     "throws the open error when a file sits where a folder above should be",
     async () => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       await writeFile(path.join(root, "folder"), "a file");
       await expect(
         openRegularFile(path.join(root, "folder", "mark.json"))
@@ -150,7 +208,11 @@ describe("opening a file in a place others can change, only if it is a regular f
 
   // 없는 것과 열 수 없는 것은 다르다. 권한·디스크 오류를 "없음"으로 바꾸면 실제 장애가 조용히 사라진다.
   it("throws an open error on a regular file as it is", async () => {
-    const root = await folders.make("babojubot-files-");
+    const root = await folders.within(
+      folders.make("babojubot-files-"),
+      folderMakeMs,
+      "the files folder was not made"
+    );
     const file = path.join(root, "mark.json");
     await writeFile(file, "content");
     const denied = Object.assign(new Error("permission denied"), {
@@ -168,7 +230,11 @@ describe("opening a file in a place others can change, only if it is a regular f
   it.each(["ENOENT", "ELOOP", "EISDIR"])(
     "calls the place changed when the open met %s but a regular file is there right after",
     async (code) => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       const file = path.join(root, "mark.json");
       await writeFile(file, "content");
       const failing = {
@@ -188,7 +254,11 @@ describe("opening a file in a place others can change, only if it is a regular f
   it.each(["EACCES", "EIO"])(
     "throws the open error %s even when nothing is at the path right after",
     async (code) => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       const file = path.join(root, "mark.json");
       const failed = Object.assign(new Error("could not open"), { code });
       const failing = { path: file, error: failed, failedAt: [] as string[] };
@@ -203,7 +273,11 @@ describe("opening a file in a place others can change, only if it is a regular f
   it.each(["ELOOP", "EISDIR"])(
     "calls the place changed when the open met %s but nothing is there right after",
     async (code) => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       const file = path.join(root, "mark.json");
       const failing = {
         path: file,
@@ -221,7 +295,11 @@ describe("opening a file in a place others can change, only if it is a regular f
   it.skipIf(process.platform === "win32")(
     "keeps the file it opened even when the path is replaced right after",
     async () => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       const file = path.join(root, "mark.json");
       await writeFile(file, "opened");
       const replacement = path.join(root, "replacement.json");

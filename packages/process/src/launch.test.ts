@@ -1,4 +1,4 @@
-import { ChildProcess, spawn, spawnSync } from "node:child_process";
+import { ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
@@ -15,9 +15,18 @@ import {
   vi,
 } from "vitest";
 import { launchTree, prepareSupervisor, runTree } from "./launch.ts";
-import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
+import {
+  acquireLifelines,
+  lifelineWaitMs,
+  type LifelineWatch,
+} from "./lifeline-support.ts";
 import { supervisorProtocol } from "./supervisor.ts";
-import { acquireRun, folderMakeMs, lifelineHolder } from "./test-cleanup.ts";
+import {
+  acquireRun,
+  childCommandMs,
+  folderMakeMs,
+  lifelineHolder,
+} from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import {
   outerMarginMs,
@@ -35,19 +44,28 @@ const launchModule = JSON.stringify(
 );
 // 연결 감시(lifelines)는 파일의 모든 시험이 함께 쓴다(닫기만 하는 자원이라 지우는 폴더가 없다). 트리는 시험마다 끈다.
 const folders = testFolders(afterAll);
+/** runTree 시험이 실행에 주는 상한 가운데 가장 긴 것. */
+const treeRunLimitMs = 10_000;
+/** runTree 하나가 돌려주기까지의 상한: 실행의 상한과 그 뒤 트리 끄기·출력 닫힘의 상한 합(`treeRunEndMs`). */
+const treeRunMs = treeRunLimitMs + treeRunEndMs;
 /**
  * 시험마다 띄운 트리와 실행의 소유자. 놓기(트리 끄기)와 진행 중인 실행의 확인은 제품 단계 상한의 합(`treeStopMs`, 실행은
  * `treeRunEndMs`)보다 긴 기한을 받는다: 짧으면 제대로 끝날 끄기를 정리가 먼저 시한으로 실패시키고 제품이 낸 원인은 늦은 실패로만
- * 남는다(획득마다의 놓기 기한은 #270 PR 5b).
+ * 남는다(획득마다의 놓기 기한은 #270 PR 5b). runTree 시험의 본문은 실행을 `treeRunMs`로 기다리므로, 진행 중인 실행의 끝 확인도 그
+ * 값을 덮는다(소유자는 끝 확인 시한보다 긴 본문 기다림을 받지 않는다).
  */
 const each = testFolders(afterEach, {
-  stopTimeoutMs: treeRunEndMs + outerMarginMs,
+  stopTimeoutMs: Math.max(treeRunEndMs + outerMarginMs, treeRunMs),
 });
 /** 본문에서 트리를 끄는 시험의 러너 시한: 본문의 기다림 하나 가운데 가장 긴 트리 끄기(`treeStopMs`)보다 길다. */
 const treeStopTestMs = treeStopMs + outerMarginMs;
 /** 실행기를 준비하는 프로세스를 따로 띄우는 시험(`separately`)의 상한과 그 시험의 러너 시한. 동기 호출의 상한이 그 시험의 기다림이다. */
 const separatelyMs = preparingProcessMs + outerMarginMs;
 const separatelyTestMs = separatelyMs + outerMarginMs;
+/**
+ * 표식 시험의 러너 시한: 대표의 연결 기다림(`lifelineWaitMs`)과 프로세스 둘의 표식 읽기(macOS는 `ps` 한 번씩, `childCommandMs`), 여유.
+ */
+const markerTestMs = lifelineWaitMs + 2 * childCommandMs + outerMarginMs;
 let lifelines: LifelineWatch;
 let dataDir = "";
 
@@ -80,16 +98,15 @@ function carriesLease(pid: number, lease: string): boolean {
     return readFileSync(`/proc/${pid}/environ`, "latin1")
       .split("\0")
       .some((entry) => mark.test(entry));
-  const listing = spawnSync(
+  // ps가 실패하면(띄우기 오류, 종료 코드, 상한의 SIGKILL) 그 오류가 원인 그대로 던져진다(#319 외부 리뷰 4회차 STD-6).
+  const listing = execFileSync(
     "ps",
     ["-E", "-ww", "-o", "command=", "-p", String(pid)],
-    { encoding: "utf8", timeout: 10_000 }
+    { encoding: "utf8", timeout: childCommandMs, killSignal: "SIGKILL" }
   );
-  if (listing.status !== 0)
-    throw new Error(`ps could not read process ${pid}: ${listing.stderr}`);
   return new RegExp(
     `(^|\\s)BABOJUBOT_PROCESS_LEASE(_\\d+)?=${lease}(\\s|$)`
-  ).test(listing.stdout);
+  ).test(listing);
 }
 let count = 0;
 /** 시험마다 겹치지 않는 연결 이름. */
@@ -382,7 +399,7 @@ describe("launchTree", () => {
       ).toBe(true);
       expect(marked(tree.pid!)).toBe(false);
     },
-    treeStopTestMs
+    markerTestMs
   );
 
   // 프로그램이 끝나면 그 출력은 감독 실행기가 살아 있는 동안에도 닫힌다. 실행기는 물려준 표준 입력·출력·오류의 자기 사본을 쥐지 않고,
@@ -430,16 +447,17 @@ describe("launchTree", () => {
 
 /**
  * 이 시험 프로세스와 따로 돈 Node.js 프로그램(모듈)의 표준 출력 줄. 감독 실행기 준비는 프로세스 전체의 상태라, 준비하지 않았거나 다른
- * 실행기를 준비한 프로세스는 따로 띄워 본다.
+ * 실행기를 준비한 프로세스는 따로 띄워 본다. 그 프로그램이 실패하면 오류·종료 코드·신호·stderr를 담은 오류가 던져진다.
  */
 function separately(module: string, env: NodeJS.ProcessEnv = process.env) {
-  const result = spawnSync(
-    process.execPath,
-    ["--input-type=module", "-e", module],
-    { encoding: "utf8", timeout: separatelyMs, env }
-  );
-  expect(result.status, result.stderr).toBe(0);
-  return result.stdout.trim().split("\n");
+  return execFileSync(process.execPath, ["--input-type=module", "-e", module], {
+    encoding: "utf8",
+    timeout: separatelyMs,
+    killSignal: "SIGKILL",
+    env,
+  })
+    .trim()
+    .split("\n");
 }
 const tryLaunch = `try {
   launchTree({ command: [process.execPath, "-e", ""], args: [], cwd: process.cwd(), env: {}, stdio: "pipe" });
@@ -512,7 +530,7 @@ describe("launchTree without a supervisor", () => {
     const file = path.join(dataDir, `${name}.cjs`);
     const held = lifelineHolder(lifelines, name, pidFile);
     await writeFile(file, `${held.code} ${keep}`);
-    // 시험이 `spawnSync`로 막혀 있는 동안 온 연결은 그 뒤에야 처리된다. 정리는 먼저 연결을 기다린다(`lifelineHolder`).
+    // 시험이 동기 실행(`separately`)으로 막혀 있는 동안 온 연결은 그 뒤에야 처리된다. 정리는 먼저 연결을 기다린다(`lifelineHolder`).
     each.own((deadline) => held.end(deadline), "the shell holder");
     const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
     return `${quote(process.execPath)} ${quote(file)}`;
@@ -662,26 +680,30 @@ describe("launchTree without a supervisor", () => {
 });
 
 describe("runTree", () => {
-  /** 실행이 스스로 끝나기를 기다리는 상한. */
-  const runLimitMs = 10_000;
-  /** 실행을 기다리는 시험의 러너 시한: 실행의 상한과 그 뒤 끄기의 상한 합(`treeRunEndMs`)보다 길다. */
-  const runTestMs = runLimitMs + treeRunEndMs + outerMarginMs;
-  // 실행은 시험의 소유자가 얻는다: 본문이 먼저 실패하면 정리가 실행을 끄고 그 끝을 확인한다.
-  const run = (script: string, limitMs = runLimitMs) =>
-    acquireRun(
-      each,
-      (signal) =>
-        runTree({
-          command: [process.execPath, "-e", script],
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-          limitMs,
-          signal,
-          maxOutputBytes: 1024,
-          overflow: "stop",
-        }),
-      "a tree run"
+  /** 실행을 기다리는 시험의 러너 시한: 실행 하나 + 남긴 프로그램이 끝나기를 기다리는 `closed`(`lifelineWaitMs`) `closedWaits`번 + 여유. */
+  const runTestMs = (closedWaits: number) =>
+    treeRunMs + closedWaits * lifelineWaitMs + outerMarginMs;
+  // 실행은 시험의 소유자가 얻고, 본문은 그 끝 확인이 덮는 이름 값(`treeRunMs`)으로 기다린다. 본문이 먼저 실패하면 정리가 실행을 끄고
+  // 그 끝을 확인한다. runTree 자신의 계약 시험이라 `ownedTreeRun`(실패를 던지는 공용 입구) 대신 원시 입구로 날 결과(`stopped` 등)를 본다.
+  const run = (script: string, limitMs = treeRunLimitMs) =>
+    each.within(
+      acquireRun(
+        each,
+        (signal) =>
+          runTree({
+            command: [process.execPath, "-e", script],
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+            limitMs,
+            signal,
+            maxOutputBytes: 1024,
+            overflow: "stop",
+          }),
+        "a tree run"
+      ),
+      treeRunMs,
+      "the tree run did not end"
     );
 
   // 대표는 남길 자식이 연결을 쥔 것을 그 자식의 신호로 본 뒤에 끝난다(#286). 시간(200ms)으로 기다리면 느린 실행기에서 자식이 연결하기
@@ -698,7 +720,7 @@ describe("runTree", () => {
       expect(result.started && result.stdout.toString()).toBe("done");
       await lifelines.closed(left);
     },
-    runTestMs
+    runTestMs(1)
   );
 
   it(
@@ -714,7 +736,7 @@ describe("runTree", () => {
       await lifelines.closed(leader);
       await lifelines.closed(stubborn);
     },
-    runTestMs
+    runTestMs(2)
   );
 
   it(
@@ -726,6 +748,6 @@ describe("runTree", () => {
       expect(result).toMatchObject({ started: true, stopped: "output" });
       expect(result.started && result.stdout.length).toBe(1024);
     },
-    runTestMs
+    runTestMs(0)
   );
 });

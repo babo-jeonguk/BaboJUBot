@@ -244,6 +244,8 @@ export function settingModules(
 }
 
 const repository = path.resolve(import.meta.dirname, "../..");
+/** Limit of the one `git ls-files` that reads this repository's file list. Tests that run a tool through here count it by name. */
+export const repositoryFilesMs = 60_000;
 let repositoryModules: Map<string, string> | undefined;
 /** settingModules of this repository (Git's file list), read once. */
 export function repositorySettingModules() {
@@ -255,7 +257,7 @@ export function repositorySettingModules() {
       {
         cwd: repository,
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: repositoryFilesMs,
         killSignal: "SIGKILL",
         maxBuffer: 64 * 1024 * 1024,
       }

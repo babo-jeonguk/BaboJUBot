@@ -171,6 +171,51 @@ it("still reads a ready line written just before the program exits", async () =>
   await expect(readyLine(child)).resolves.toBe("ready");
 });
 
+/** 시험이 띄운 프로그램과 그 출력에 지금 붙은 듣기(기다림이 붙이는 사건만). */
+const listenersOn = (child: ChildProcess) => ({
+  exit: child.listeners("exit"),
+  error: child.listeners("error"),
+  data: child.stdout!.listeners("data"),
+  end: child.stdout!.listeners("end"),
+});
+/** `before` 뒤에 붙어 아직 남은 듣기. 스스로 떨어지는 다른 듣기(`once`)가 사라져도 남은 것만 본다. */
+const addedSince = (
+  before: ReturnType<typeof listenersOn>,
+  child: ChildProcess
+) => {
+  const now = listenersOn(child);
+  return {
+    exit: now.exit.filter((listener) => !before.exit.includes(listener)),
+    error: now.error.filter((listener) => !before.error.includes(listener)),
+    data: now.data.filter((listener) => !before.data.includes(listener)),
+    end: now.end.filter((listener) => !before.end.includes(listener)),
+  };
+};
+const noListeners = { exit: [], error: [], data: [], end: [] };
+
+// 준비 줄로 끝난 기다림은 프로그램과 그 출력에 듣기를 남기지 않는다. 끝난 기다림이 끝 뒤에 타이머를 걸 수 있는 길은 남은 듣기뿐이다:
+// 끝 듣기가 남으면 프로그램이 끝날 때 출력 끝 상한 타이머가 새로 걸렸다(#291 외부 리뷰 3회차 STD-4, e2e 시작 줄 기다림 사본의 시험을
+// 이 공용 기다림으로 옮김). 프로세스 전체의 타이머 수는 같은 작업자의 무관한 일까지 세므로 보지 않는다.
+it("leaves no listener on the program or its output once it took the ready line, also after the program exits", async () => {
+  const child = folders.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.stdout.write("ready\\n"); process.stdin.resume(); process.stdin.on("end", () => process.exit(0));`,
+      ],
+      { stdio: ["pipe", "pipe", "ignore"] }
+    )
+  );
+  const exited = awaitedLater(once(child, "exit"));
+  const before = listenersOn(child);
+  await expect(readyLine(child)).resolves.toBe("ready");
+  expect(addedSince(before, child)).toEqual(noListeners);
+  child.stdin!.end();
+  await within(exited, 10_000, "the program did not exit");
+  expect(addedSince(before, child)).toEqual(noListeners);
+});
+
 // 바뀌는 값을 담은 준비 줄(서버 주소 등)은 정규식으로 받고, 맞은 완전한 줄을 돌려받는다. 끝 처리는 정한 줄과 같다(#305).
 const addressLine = '{"url":"http://127.0.0.1:4096"}';
 /** `lines`를 출력한 뒤 끝나는 프로그램. */
@@ -189,6 +234,40 @@ const printing = (lines: string) =>
 it("returns the first complete line a pattern matches", async () => {
   const child = printing(`noise\n${addressLine}\n{"url":"later"}\n`);
   await expect(readyLine(child, /^\{"url":/)).resolves.toBe(addressLine);
+});
+
+// 준비 줄을 오류 출력에 쓰는 프로그램(표준 출력은 다른 데 쓰거나 읽지 않음)도 같은 계약으로 기다린다: 고른 출력의 끝에서 포기하고 맞은
+// 줄을 돌려준다(#270 PR 5d+5e 감독 결정 7, chaos-interrupt의 손 줄 기다림을 대신함).
+it("reads the ready line from the error output when the test chooses it", async () => {
+  const child = folders.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.stdout.write("ready\\n"); process.stderr.write("noise\\nStopping now\\n", () => process.exit(0))`,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] }
+    )
+  );
+  await expect(
+    readyLine({ child, output: "stderr" }, /^Stopping/)
+  ).resolves.toBe("Stopping now");
+});
+
+it("fails when the chosen error output ends without the line", async () => {
+  const child = folders.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.stdout.write("ready\\n"); process.stderr.write("noise\\n", () => process.exit(0))`,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] }
+    )
+  );
+  await expect(readyLine({ child, output: "stderr" })).rejects.toThrow(
+    "exited before printing ready"
+  );
 });
 
 it("fails when the output ends without a line the pattern matches", async () => {

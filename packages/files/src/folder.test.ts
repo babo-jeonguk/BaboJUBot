@@ -2,17 +2,25 @@ import { execFileSync } from "node:child_process";
 import { closeSync, constants, openSync } from "node:fs";
 import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { childCommandMs, folderMakeMs } from "@babojubot/process/test-cleanup";
+import { outerMarginMs } from "@babojubot/process/test-support";
 import { hasErrorCode } from "@babojubot/contracts";
 import { testFolders } from "@babojubot/process/testing";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it } from "vitest";
 import { inFolder, openRegularFile } from "./index.ts";
 
 const folders = testFolders();
+/** 로컬 파일 하나를 열고 닫는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
+const fileOpenMs = folderMakeMs;
 const windows = process.platform === "win32";
 
 /** `root/parts…` 폴더를 만들고 그 안에 `name` 파일을 둔다. */
 async function placed(parts: string[], name: string, content: string) {
-  const root = await folders.make("babojubot-folder-");
+  const root = await folders.within(
+    folders.make("babojubot-folder-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   await mkdir(path.join(root, ...parts), { recursive: true });
   await writeFile(path.join(root, ...parts, name), content);
   return root;
@@ -21,9 +29,19 @@ async function placed(parts: string[], name: string, content: string) {
 /** 확인한 폴더 안의 이름을 `openRegularFile`로 열어 내용이나 열지 않은 이유를 돌려준다. */
 async function openedIn(root: string, parts: string[], name: string) {
   return inFolder(root, parts, async (folder) => {
-    const result = await openRegularFile(folder.at(name));
+    const result = await folders.within(
+      folders.acquire(
+        () => openRegularFile(folder.at(name)),
+        async (opened) => {
+          if (typeof opened !== "string") await opened.handle.close();
+        },
+        "an opened regular file",
+        { startMs: fileOpenMs, releaseMs: fileOpenMs }
+      ),
+      fileOpenMs,
+      "the regular file was not opened"
+    );
     if (typeof result === "string") return result;
-    onTestFinished(() => result.handle.close());
     return await result.handle.readFile("utf8");
   });
 }
@@ -39,7 +57,11 @@ describe("reaching a name inside folders others can change", () => {
   });
 
   it("calls a missing folder on the way absent without using it", async () => {
-    const root = await folders.make("babojubot-folder-");
+    const root = await folders.within(
+      folders.make("babojubot-folder-"),
+      folderMakeMs,
+      "the test folder was not made"
+    );
     let used = false;
     expect(
       await inFolder(root, ["data", "store"], async () => {
@@ -53,7 +75,11 @@ describe("reaching a name inside folders others can change", () => {
   });
 
   it("calls a file in place of a folder unverifiable, not absent", async () => {
-    const root = await folders.make("babojubot-folder-");
+    const root = await folders.within(
+      folders.make("babojubot-folder-"),
+      folderMakeMs,
+      "the test folder was not made"
+    );
     await writeFile(path.join(root, "data"), "a file");
     expect(await inFolder(root, ["data"], async () => undefined)).toEqual({
       state: "unverifiable",
@@ -62,7 +88,11 @@ describe("reaching a name inside folders others can change", () => {
   });
 
   it("makes the missing folders on the way when asked to", async () => {
-    const root = await folders.make("babojubot-folder-");
+    const root = await folders.within(
+      folders.make("babojubot-folder-"),
+      folderMakeMs,
+      "the test folder was not made"
+    );
     const reached = await inFolder(
       root,
       ["login", "nested"],
@@ -78,7 +108,11 @@ describe("reaching a name inside folders others can change", () => {
   });
 
   it("refuses a step that is not one name", async () => {
-    const root = await folders.make("babojubot-folder-");
+    const root = await folders.within(
+      folders.make("babojubot-folder-"),
+      folderMakeMs,
+      "the test folder was not made"
+    );
     for (const step of ["", ".", "..", path.join("a", "b"), "a/b"])
       await expect(
         inFolder(root, [step], async () => undefined),
@@ -110,10 +144,17 @@ describe("reaching a name inside folders others can change", () => {
   // FIFO 자리를 폴더로 열 때 쓰는 쪽을 기다리지 않고, 없는 것이 아니라 확인할 수 없는 것으로 답한다(#280 리뷰 1회차 STD-1).
   it.skipIf(windows)(
     "calls a FIFO in place of a folder unverifiable without waiting",
-    { timeout: 10_000 },
+    { timeout: folderMakeMs + childCommandMs + outerMarginMs },
     async () => {
-      const root = await folders.make("babojubot-folder-");
-      execFileSync("mkfifo", [path.join(root, "data")], { timeout: 10_000 });
+      const root = await folders.within(
+        folders.make("babojubot-folder-"),
+        folderMakeMs,
+        "the test folder was not made"
+      );
+      execFileSync("mkfifo", [path.join(root, "data")], {
+        timeout: childCommandMs,
+        killSignal: "SIGKILL",
+      });
       expect(await inFolder(root, ["data"], async () => undefined)).toEqual({
         state: "unverifiable",
         found: "not_folder",
@@ -123,7 +164,7 @@ describe("reaching a name inside folders others can change", () => {
 
   it.skipIf(windows)(
     "does not open a link or a FIFO as the name inside the folder",
-    { timeout: 10_000 },
+    { timeout: folderMakeMs + childCommandMs + 2 * fileOpenMs + outerMarginMs },
     async () => {
       const root = await placed(["data"], "target.db", "target");
       await symlink(
@@ -131,16 +172,19 @@ describe("reaching a name inside folders others can change", () => {
         path.join(root, "data", "link.db")
       );
       const fifo = path.join(root, "data", "fifo.db");
-      execFileSync("mkfifo", [fifo], { timeout: 10_000 });
-      // 열기가 멈춰 있으면 쓰는 쪽으로 한 번 열어 풀어 준다. 읽는 쪽이 없으면(이미 끝남) ENXIO다.
-      folders.own(async () => {
+      execFileSync("mkfifo", [fifo], {
+        timeout: childCommandMs,
+        killSignal: "SIGKILL",
+      });
+      // 열기가 멈춰 있으면 정리의 첫 동기 단계가 쓰는 쪽으로 한 번 열어 풀어 준다. 읽는 쪽이 없으면(이미 끝남) ENXIO다. 놓기 단계에
+      // 두면 정리가 먼저 멈춘 열기의 끝을 기다리다 확인하지 못하고, 그 뒤 풀린 열기의 handle은 아무도 닫지 않는다.
+      folders.atClose(() => {
         try {
           closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
         } catch (error) {
-          if (hasErrorCode("ENXIO")(error)) return;
-          throw error;
+          if (!hasErrorCode("ENXIO")(error)) throw error;
         }
-      }, "fifo writer");
+      });
       expect(await openedIn(root, ["data"], "link.db")).toEqual({
         state: "reached",
         value: "not-regular",

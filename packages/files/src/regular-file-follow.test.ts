@@ -1,8 +1,9 @@
 import { constants } from "node:fs";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openRegularFile } from "./regular-file.ts";
 
 // Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없어 열기가 링크를 따라가고, 연 뒤 경로 항목이 연 파일인지 대조한다.
@@ -32,6 +33,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const folders = testFolders();
+/** 로컬 파일 하나를 열고 닫는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
+const fileOpenMs = folderMakeMs;
 
 // 위 대역이 그 열기에서 실제로 났다는 단언: 열기의 flags가 읽기 전용 하나뿐이다(`O_NOFOLLOW`·`O_NONBLOCK`이 붙지 않았다).
 const readOnly = constants.O_RDONLY;
@@ -42,11 +45,23 @@ const readOnly = constants.O_RDONLY;
  */
 async function opened(file: string) {
   const flags: unknown[] = [];
+  folders.own(async () => {
+    opens.flags.delete(file);
+  }, "restoring the open flags table");
   opens.flags.set(file, flags);
-  onTestFinished(() => void opens.flags.delete(file));
-  const result = await openRegularFile(file);
+  const result = await folders.within(
+    folders.acquire(
+      () => openRegularFile(file),
+      async (opened) => {
+        if (typeof opened !== "string") await opened.handle.close();
+      },
+      "an opened regular file",
+      { startMs: fileOpenMs, releaseMs: fileOpenMs }
+    ),
+    fileOpenMs,
+    "the regular file was not opened"
+  );
   if (typeof result === "string") return { result, flags };
-  onTestFinished(() => result.handle.close());
   return { result: await result.handle.readFile("utf8"), flags };
 }
 
@@ -55,7 +70,11 @@ describe.skipIf(process.platform === "win32")(
   "opening only a regular file where opening follows links, as on Windows",
   () => {
     it("opens a regular file", async () => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       const file = path.join(root, "mark.json");
       await writeFile(file, "content");
       expect(await opened(file)).toEqual({
@@ -65,7 +84,11 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("calls a missing path missing", async () => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       expect(await opened(path.join(root, "missing"))).toEqual({
         result: "missing",
         flags: [readOnly],
@@ -73,7 +96,11 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("calls a folder not a regular file", async () => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       await mkdir(path.join(root, "folder"));
       expect(await opened(path.join(root, "folder"))).toEqual({
         result: "not-regular",
@@ -82,7 +109,11 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("calls a link to a regular file not a regular file", async () => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       const target = path.join(root, "target.json");
       await writeFile(target, "content");
       await symlink(target, path.join(root, "link.json"));
@@ -93,7 +124,11 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("calls a link whose target is missing not a regular file, not missing", async () => {
-      const root = await folders.make("babojubot-files-");
+      const root = await folders.within(
+        folders.make("babojubot-files-"),
+        folderMakeMs,
+        "the files folder was not made"
+      );
       await symlink(
         path.join(root, "missing.json"),
         path.join(root, "link.json")

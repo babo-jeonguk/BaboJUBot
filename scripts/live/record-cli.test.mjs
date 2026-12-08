@@ -6,26 +6,25 @@ import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isDisconnect } from "@babojubot/contracts";
-import { removeFolder } from "@babojubot/process/remove-folder";
 import {
+  acquireClosable,
+  acquireListener,
   awaitedLater,
-  ownedClosable,
-  ownedListener,
-  withCleanup,
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
 } from "@babojubot/process/test-cleanup";
-import { within } from "@babojubot/process/test-support";
+import { readyLine, within } from "@babojubot/process/test-support";
 
 const script = fileURLToPath(new URL("./record-cli.mjs", import.meta.url));
 const environment = {
@@ -56,10 +55,13 @@ function bulkLines(count) {
 const bulkLines = (count) =>
   Array.from({ length: count }, (_, i) => `line ${i}\n`).join("");
 
-/** 녹화 폴더와 가짜 프로그램. 시험이 끝나면 지운다. */
-function folders(defer) {
-  const dir = mkdtempSync(path.join(tmpdir(), "babojubot-record-cli-"));
-  defer(() => removeFolder(dir));
+/** 녹화 폴더와 가짜 프로그램. 폴더는 시험의 소유자가 만들고 정리 때 지운다. */
+async function folders(owner) {
+  const dir = await owner.within(
+    owner.make("babojubot-record-cli-"),
+    folderMakeMs,
+    "the record-cli folder was not made"
+  );
   const recordings = path.join(dir, "recordings");
   mkdirSync(recordings);
   const program = path.join(dir, "fake-program.mjs");
@@ -130,54 +132,38 @@ const eventMs = 10_000;
 const runMs = 60_000;
 
 /**
- * 중계를 띄운다. 시험이 먼저 실패해도 정리가 끄고 끝나기를 기다린다. 끝남은 종료와 출력의 끝을 따로 본다: `exit` 때는 출력이 아직
- * 열려 있을 수 있어(마지막 조각이 뒤에 온다, Node 문서 child_process `'exit'`) 출력을 단언하기 전에 출력의 끝(`end`)까지 확인한다.
+ * 중계를 띄운다. 시험이 먼저 실패해도 소유자의 정리가 끄고 닫힘(close: 종료와 출력의 끝)을 기다린다. 끝남은 종료와 출력의 끝을 따로
+ * 본다: `exit` 때는 출력이 아직 열려 있을 수 있어(마지막 조각이 뒤에 온다, Node 문서 child_process `'exit'`) 출력을 단언하기 전에 출력의
+ * 끝(`end`)까지 확인한다.
  */
-function recordCli(defer, args, env = {}) {
-  const child = spawn(process.execPath, [script, ...args], {
-    env: { ...environment, ...env },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+function recordCli(owner, args, env = {}) {
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, [script, ...args], {
+      env: { ...environment, ...env },
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+  );
   let stdout = "";
   let stderr = "";
-  /** 표준 출력에 완전한 줄이 처음 닿으면 이행한다. */
-  const line = Promise.withResolvers();
-  child.stdout.on("data", (chunk) => {
-    stdout += chunk;
-    if (stdout.includes("\n")) line.resolve(undefined);
-  });
+  child.stdout.on("data", (chunk) => (stdout += chunk));
   child.stderr.on("data", (chunk) => (stderr += chunk));
-  // 시작 실패(`error`)와 출력 오류는 기다리기 전에 올 수 있다. 그 거절은 `ended()`·`firstLine()`이나 정리가 받는다.
+  // 표준 출력의 첫 완전한 줄(공용 준비 줄 기다림). 띄운 직후부터 읽어야 `firstLine()`을 부르기 전에 온 줄도 놓치지 않는다. 줄 없이
+  // 출력이 끝나면 더 기다리지 않고 거절한다.
+  const line = awaitedLater(readyLine(child, /(?:)/, runMs, eventMs));
+  // 시작 실패(`error`)와 출력 오류는 기다리기 전에 올 수 있다. 그 거절은 `ended()`가 받는다.
   const exited = awaitedLater(once(child, "exit"));
   const outputEnded = awaitedLater(
     Promise.all([once(child.stdout, "end"), once(child.stderr, "end")])
   );
-  // 띄우지 못했으면 끌 프로세스가 없고, `exited`가 그 실패로 거절한다.
-  defer(async () => {
-    // 번호가 아니라 자식 객체로 끈다. Node는 끝을 본 자식에는 신호를 보내지 않아, 끝난 자식의 번호가 다른 프로세스에 다시
-    // 쓰였어도 그쪽으로 가지 않는다(#287 리뷰 STD-4). 띄우지 못한 자식에는 보낼 곳이 없다.
-    child.kill("SIGKILL");
-    await within(exited, eventMs, "a killed record-cli did not exit");
-    await within(
-      outputEnded,
-      eventMs,
-      "the output of a killed record-cli did not end"
-    );
-  });
   return {
     child,
     stdout: () => stdout,
     stderr: () => stderr,
-    /** 표준 출력의 첫 줄. 줄 없이 출력이 끝나면 더 기다리지 않는다. 상한 안에 둘 다 오지 않으면 그렇게 알리고 실패한다. */
-    firstLine: async () => {
-      await within(
-        Promise.race([line.promise, outputEnded]),
-        runMs,
-        "record-cli did not print an output line or end its output"
-      );
-      assert.ok(stdout.includes("\n"), `no output line: ${stderr}`);
-      return stdout.slice(0, stdout.indexOf("\n"));
-    },
+    /** 표준 출력의 첫 줄(앞뒤 공백을 뺀 것). 줄 없이 출력이 끝나거나 상한 안에 줄이 오지 않으면 그 까닭과 오류 출력으로 실패한다. */
+    firstLine: () =>
+      line.catch((error) => {
+        throw new Error(`no output line: ${stderr}`, { cause: error });
+      }),
     /**
      * 중계의 종료 코드. 종료와 출력의 끝을 각각 상한 안에 확인한 뒤 돌려주므로, 그 뒤의 `stdout()`·`stderr()`는 출력 전부다.
      * 상한 안에 오지 않으면 무엇이 오지 않았는지 알리고 실패한다.
@@ -194,12 +180,12 @@ function recordCli(defer, args, env = {}) {
   };
 }
 
-/** 시험이 끝나면 닫는 서버를 127.0.0.1의 빈 포트에서 듣게 하고 그 포트를 돌려준다. 닫기는 듣기 전에 정리에 맡긴다(`ownedListener`). */
-async function listen(defer, server) {
-  const { server: listening } = await ownedListener(
-    server,
+/** 시험의 소유자가 서버를 127.0.0.1의 빈 포트에서 듣게 하고 그 포트를 돌려준다. 닫기는 소유자가 맡는다(`acquireListener`). */
+async function listen(owner, server) {
+  const listening = await acquireListener(
+    owner,
+    () => server,
     { port: 0, host: "127.0.0.1" },
-    defer,
     "the test server"
   );
   const address = listening.address();
@@ -222,11 +208,11 @@ async function proxyUrl(run, announced) {
  * 시험이 연 프록시 연결(`target`은 `net.connect`의 연결할 곳). 연결이 실패하면 그 실패로 거절한다. 시험 쪽은 끝까지 닫지 않으므로(정리만 끊는다) `closed()`의 이행은
  * 프록시가 끊었다는 뜻이다. `reply()`는 그때까지 받은 답이다.
  */
-async function openToProxy(defer, target) {
-  // 만든 직후 정리에 맡긴다. 정리는 끊고 그 닫힘을 상한 안에서 확인한다.
-  const socket = ownedClosable(
-    defer,
-    net.connect(target),
+async function openToProxy(owner, target) {
+  // 소유자가 얻는다. 정리는 끊고 그 닫힘을 기한 안에서 확인한다.
+  const socket = acquireClosable(
+    owner,
+    () => net.connect(target),
     "the connection to the proxy"
   );
   let reply = "";
@@ -262,40 +248,52 @@ async function openToProxy(defer, target) {
 // 거절을 남기지 않는다. 남기면 러너가 시험 밖의 오류로 실패를 알린다. 실패할 곳은 이 시험의 폴더 안 소켓 경로다. 잠깐 듣고 닫은
 // 포트는 그 사이 다른 프로그램이 받을 수 있지만, 이 경로는 아무도 만들지 않는다.
 test("the test's proxy connection fails with a failed connection and leaves no unhandled rejection", async () => {
-  await withCleanup(async (defer) => {
-    const { dir } = folders(defer);
+  await withOwner(async (owner) => {
+    const { dir } = await folders(owner);
     await assert.rejects(
-      openToProxy(defer, { path: path.join(dir, "nobody-listens.sock") }),
+      openToProxy(owner, { path: path.join(dir, "nobody-listens.sock") }),
       { code: "ENOENT" }
     );
   });
 });
 
-test("record-cli answers a missing folder or program with its usage", (context) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "babojubot-record-cli-usage-"));
-  context.after(() => removeFolder(dir));
-  for (const args of [[], [dir]]) {
-    const result = spawnSync(process.execPath, [script, ...args], {
-      encoding: "utf8",
-      timeout: 60_000,
-      killSignal: "SIGKILL",
-      env: environment,
-    });
-    if (result.error) throw result.error;
-    assert.equal(
-      result.status,
-      2,
-      `${args.length} arguments: ${result.stderr}`
+test("record-cli answers a missing folder or program with its usage", () =>
+  withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-record-cli-usage-"),
+      folderMakeMs,
+      "the record-cli usage folder was not made"
     );
-    assert.match(result.stderr, /^Usage: node scripts\/live\/record-cli\.mjs /);
-    assert.deepEqual(readdirSync(dir), [], "a recording was started");
-  }
-});
+    for (const args of [[], [dir]]) {
+      const result = spawnSync(process.execPath, [script, ...args], {
+        encoding: "utf8",
+        timeout: childCommandMs,
+        killSignal: "SIGKILL",
+        env: environment,
+      });
+      if (result.error) throw result.error;
+      assert.equal(
+        result.signal,
+        null,
+        `${args.length} arguments: ${result.stderr}`
+      );
+      assert.equal(
+        result.status,
+        2,
+        `${args.length} arguments: ${result.stderr}`
+      );
+      assert.match(
+        result.stderr,
+        /^Usage: node scripts\/live\/record-cli\.mjs /
+      );
+      assert.deepEqual(readdirSync(dir), [], "a recording was started");
+    }
+  }));
 
 test("record-cli passes a program's input, output and exit code through and records them", async () => {
-  await withCleanup(async (defer) => {
-    const { recordings, program } = folders(defer);
-    const run = recordCli(defer, [recordings, process.execPath, program]);
+  await withOwner(async (owner) => {
+    const { recordings, program } = await folders(owner);
+    const run = recordCli(owner, [recordings, process.execPath, program]);
     run.child.stdin.end("hello\n");
     assert.equal(await run.ended(), 3, run.stderr());
     assert.equal(run.stdout(), "echo:hello\n");
@@ -324,10 +322,10 @@ test("record-cli passes a program's input, output and exit code through and reco
 // 출력을 버린다(Node 문서 process `A note on process I/O`·`process.exit()`). 또 프로그램이 끝난 뒤에도 그 출력의 마지막 조각은 늦게
 // 닿을 수 있다(child_process `'exit'`). 파이프 버퍼보다 훨씬 큰 출력도 빠짐없이 넘기고 끝나는지 본다.
 test("record-cli passes all of a program's output through, however large, before it ends", async () => {
-  await withCleanup(async (defer) => {
-    const { recordings, program } = folders(defer);
+  await withOwner(async (owner) => {
+    const { recordings, program } = await folders(owner);
     const count = 400_000;
-    const run = recordCli(defer, [recordings, process.execPath, program], {
+    const run = recordCli(owner, [recordings, process.execPath, program], {
       FAKE_BULK: String(count),
     });
     run.child.stdin.end("last\n");
@@ -342,17 +340,17 @@ test("record-cli passes all of a program's output through, however large, before
 });
 
 test("record-cli puts a recording proxy in front of the address the program announces", async () => {
-  await withCleanup(async (defer) => {
-    const { recordings, program } = folders(defer);
+  await withOwner(async (owner) => {
+    const { recordings, program } = await folders(owner);
     /** @type {(string | undefined)[]} 상위 서버가 받은 압축 요청 머리 */
     const encodings = [];
     const upstream = http.createServer((req, res) => {
       encodings.push(req.headers["accept-encoding"]);
       res.end(`upstream:${req.url}`);
     });
-    const port = await listen(defer, upstream);
+    const port = await listen(owner, upstream);
     const announced = `http://127.0.0.1:${port}/base`;
-    const run = recordCli(defer, [recordings, process.execPath, program], {
+    const run = recordCli(owner, [recordings, process.execPath, program], {
       FAKE_URL: announced,
     });
     const proxy = await proxyUrl(run, announced);
@@ -413,22 +411,22 @@ test("record-cli puts a recording proxy in front of the address the program anno
 // 코드의 "상태 없는 응답" 확인은 타입 때문이다. 통신에서 같은 경우(상태 줄이 깨진 응답)는 Node가 응답 대신 오류로 알린다. 그러면
 // 중계는 그 오류를 남기고 요청한 쪽의 연결을 끊는다.
 test("record-cli cuts and records a reply that has no valid status line", async () => {
-  await withCleanup(async (defer) => {
-    const { recordings, program } = folders(defer);
-    // 응답을 해석하지 못한 쪽이 연결을 놓아도 이쪽 연결은 닫혔다는 알림 없이 남는다. 서버의 닫기(`ownedListener`)가 받은 연결을
+  await withOwner(async (owner) => {
+    const { recordings, program } = await folders(owner);
+    // 응답을 해석하지 못한 쪽이 연결을 놓아도 이쪽 연결은 닫혔다는 알림 없이 남는다. 서버의 닫기(`acquireListener`)가 받은 연결을
     // 먼저 끊고 닫는다.
     const upstream = net.createServer((socket) => {
       socket.end("garbage\r\n\r\n");
     });
-    const port = await listen(defer, upstream);
+    const port = await listen(owner, upstream);
     const announced = `http://127.0.0.1:${port}/`;
-    const run = recordCli(defer, [recordings, process.execPath, program], {
+    const run = recordCli(owner, [recordings, process.execPath, program], {
       FAKE_URL: announced,
     });
     const proxy = await proxyUrl(run, announced);
     // 연결을 이어 쓰는 요청(HTTP/1.1 기본)이라 프록시가 답을 마쳐도 스스로 닫지 않는다. 닫힘은 프록시가 끊은 것이고, 시험의 상한을
     // 넘기면 끊김으로 받지 않고 그렇게 알리고 실패한다. 상태 줄을 쓰기 전에 끊으므로 받은 답은 없다.
-    const connection = await openToProxy(defer, {
+    const connection = await openToProxy(owner, {
       host: "127.0.0.1",
       port: Number(proxy.port),
     });
@@ -458,21 +456,21 @@ test("record-cli cuts and records a reply that has no valid status line", async 
 // `Expect: 100-continue`에 Node 서버가 처리기를 부르며 보내는 100 답으로, 중계가 그 요청을 받아 든 뒤에 떠난다. 중계는 떠난
 // 요청자에게 알릴 것이 없으므로, 시험은 녹화에 그 기록이 닿기를 기다린 뒤에 중계를 끝낸다.
 test("record-cli records a request whose requester left before the whole body, and sends nothing on", async () => {
-  await withCleanup(async (defer) => {
-    const { recordings, program } = folders(defer);
+  await withOwner(async (owner) => {
+    const { recordings, program } = await folders(owner);
     /** @type {(string | undefined)[]} 상위 서버가 받은 요청 */
     const received = [];
     const upstream = http.createServer((req, res) => {
       received.push(req.url);
       res.end();
     });
-    const port = await listen(defer, upstream);
+    const port = await listen(owner, upstream);
     const announced = `http://127.0.0.1:${port}/`;
-    const run = recordCli(defer, [recordings, process.execPath, program], {
+    const run = recordCli(owner, [recordings, process.execPath, program], {
       FAKE_URL: announced,
     });
     const proxy = await proxyUrl(run, announced);
-    const connection = await openToProxy(defer, {
+    const connection = await openToProxy(owner, {
       host: "127.0.0.1",
       port: Number(proxy.port),
     });
@@ -505,16 +503,16 @@ test("record-cli records a request whose requester left before the whole body, a
 
 // 코드의 "주소 없는 요청" 확인도 타입 때문이다. 통신에서 같은 경우(대상 없는 요청 줄)는 Node가 처리기에 넘기기 전에 400으로 답한다.
 test("record-cli's proxy never takes a request that has no target", async () => {
-  await withCleanup(async (defer) => {
-    const { recordings, program } = folders(defer);
+  await withOwner(async (owner) => {
+    const { recordings, program } = await folders(owner);
     const upstream = http.createServer((req, res) => res.end("unexpected"));
-    const port = await listen(defer, upstream);
+    const port = await listen(owner, upstream);
     const announced = `http://127.0.0.1:${port}/`;
-    const run = recordCli(defer, [recordings, process.execPath, program], {
+    const run = recordCli(owner, [recordings, process.execPath, program], {
       FAKE_URL: announced,
     });
     const proxy = await proxyUrl(run, announced);
-    const connection = await openToProxy(defer, {
+    const connection = await openToProxy(owner, {
       host: "127.0.0.1",
       port: Number(proxy.port),
     });
@@ -535,11 +533,11 @@ test("record-cli's proxy never takes a request that has no target", async () => 
 });
 
 test("record-cli ends with 127 and records the failure when the program cannot start", async () => {
-  await withCleanup(async (defer) => {
-    const { dir, recordings } = folders(defer);
+  await withOwner(async (owner) => {
+    const { dir, recordings } = await folders(owner);
     const missing = path.join(dir, "missing-program");
     assert.equal(existsSync(missing), false);
-    const run = recordCli(defer, [recordings, missing]);
+    const run = recordCli(owner, [recordings, missing]);
     run.child.stdin.end();
     assert.equal(await run.ended(), 127, run.stderr());
     const rows = recording(recordings);

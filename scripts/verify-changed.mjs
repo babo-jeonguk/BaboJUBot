@@ -17,6 +17,11 @@ import {
 } from "./test-files.mjs";
 import { afterOutput } from "./exit-after-output.ts";
 
+/**
+ * git 명령 한 번(저장소 뿌리 찾기, 기준 비교, 파일 목록·차이)의 상한. 시험은 이 이름으로 이 도구의 git 단계를 센다. 저장소 뿌리 찾기는
+ * 따로 30 s였으나 같은 뜻의 git 한 번이라 이 이름 하나로 모은다(긴 쪽, 평소 시간은 그대로).
+ */
+export const gitCommandMs = 60_000;
 const sharedSettings = new Set([
   "eslint.config.js",
   "tsconfig.base.json",
@@ -285,7 +290,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
       cwd: process.cwd(),
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: gitCommandMs,
       killSignal: "SIGKILL",
     }).trim();
   } catch (error) {
@@ -300,7 +305,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     execFileSync("git", ["-c", "core.quotePath=false", ...args], {
       cwd: root,
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: gitCommandMs,
       killSignal: "SIGKILL",
     });
   let comparison;
@@ -363,7 +368,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       timeout: 30 * 60_000,
       killSignal: "SIGKILL",
     });
+    // 상한을 넘기면 오류(ETIMEDOUT)로, 밖에서 받은 신호는 그 신호로 원인을 남긴다. 둘 다 종료 코드가 없어 실패로 센다.
     if (result.error) console.error(`${command}: ${result.error.message}`);
+    else if (result.signal)
+      console.error(`${command}: stopped by ${result.signal}`);
     if (result.status !== 0) failed.push(command);
   }
 

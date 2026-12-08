@@ -687,8 +687,7 @@ export function workspacePackage(
   const entries = exportKeys(exports);
   const pkg = { folder, name, root, entries, files: {} };
   pkg.files = Object.fromEntries(
-    entries.flatMap((entry) => {
-      if (entry.includes("*")) return [];
+    plainEntries(entries).flatMap((entry) => {
       const file = packageEntry(pkg, entry).file;
       return file === undefined ? [] : [[entry, file]];
     })
@@ -717,6 +716,13 @@ export function packageEntry(pkg, entry) {
   };
 }
 
+/**
+ * 무늬(`*`) 없는 입구. 패키지를 읽을 때 이 입구마다 대상 파일을 Node로 하나씩 푼다(`packageEntry`).
+ * @param {string[]} entries
+ */
+const plainEntries = (entries) =>
+  entries.filter((entry) => !entry.includes("*"));
+
 /** 저장소의 workspace 패키지(apps·packages 아래 package.json). */
 export const workspacePackages = ["apps", "packages"].flatMap((group) =>
   readdirSync(path.join(repositoryRoot, group), { withFileTypes: true })
@@ -729,6 +735,15 @@ export const workspacePackages = ["apps", "packages"].flatMap((group) =>
         workspacePackage(folder, JSON.parse(readFileSync(manifest, "utf8"))),
       ];
     })
+);
+
+/**
+ * 이 모듈을 불러올 때 입구를 푸는 Node 실행 수(무늬 없는 입구마다 하나, `entryResolveMs`씩). 이 모듈을 불러오는 도구를 띄우는 시험과
+ * CI 시한은 이 수로 불러올 때의 몫을 센다.
+ */
+export const workspaceEntryResolutions = workspacePackages.reduce(
+  (sum, pkg) => sum + plainEntries(pkg.entries).length,
+  0
 );
 
 /** 저장소 기준 경로(`/` 구분). */

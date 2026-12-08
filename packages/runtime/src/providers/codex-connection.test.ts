@@ -7,10 +7,20 @@ import {
   ProtocolRejection,
   ProtocolTimeout,
 } from "./codex-connection.ts";
-import { testFolders } from "./test-folders.ts";
-import { openLifelines, type Lifelines } from "@babojubot/process/lifelines";
-import { lifelineHolder } from "@babojubot/process/test-cleanup";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { testFolders } from "@babojubot/process/testing";
+import {
+  acquireLifelines,
+  type LifelineWatch,
+} from "@babojubot/process/lifelines";
+import {
+  awaitedLater,
+  folderMakeMs,
+  lifelineHolder,
+  listenerListenMs,
+} from "@babojubot/process/test-cleanup";
+import { outerMarginMs } from "@babojubot/process/test-support";
+import { providerOwnership } from "./test-folders.ts";
+import { runnerMs, waitMs, runEndMs } from "./test-support.ts";
 
 // 합성 peer(replay.mjs)로 응답·종료를 정한다. 모델·네트워크는 쓰지 않는다.
 // 시험이 연 연결은 정리가 닫고 프로그램 정리(done)까지 기다린 뒤에 폴더를 지운다. 단언이 실패하거나 시한을 넘긴 시험도 같다.
@@ -19,26 +29,29 @@ vi.mock("@babojubot/process", async (original) =>
   (await import("./test-folders.ts")).owningLaunchTree(await original())
 );
 const folders = testFolders();
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
 /**
  * 정리가 닫고 끝을 기다리는 연결. 소유자에 등록한 뒤 연다. 연결의 끝은 `ownRun`이 판정한다(`broken`이면 정리 실패). 일부러 `broken`으로 끝나는 장면은
- * `folders.ownBrokenRun`을 넘기고, 그때 프로그램과 감독 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인한다.
+ * `providers.ownBrokenRun`을 넘기고, 그때 프로그램과 감독 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인한다.
  */
 function openOwned(
   options: Parameters<typeof openCodexConnection>[0],
-  own: typeof folders.ownRun = folders.ownRun
+  own: typeof providers.ownRun = providers.ownRun
 ) {
   return own(() => {
     const connection = openCodexConnection(options);
     return { connection, end: () => connection.close(), done: connection.done };
-  }).connection;
+  }, runEndMs).connection;
 }
 // 프로그램이 남긴 자식은 연결을 쥐고 돈다. 끝은 번호가 아니라 연결의 닫힘으로 보고, 시험이 끄지 못한 것은 정리가 연결이 열려 있음을
 // 본 직후에만 그 번호로 끈다(`lifelineHolder`). 끝난 번호는 다른 프로그램에 다시 쓰일 수 있다.
-let lifelines: Lifelines;
+/** 이 파일 수명의 소유자: 자손이 쥐는 연결의 서버(lifelines). 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
+const suite = testFolders(afterAll);
+let lifelines: LifelineWatch;
 beforeAll(async () => {
-  lifelines = await openLifelines();
-});
-afterAll(() => lifelines.close());
+  lifelines = await acquireLifelines(suite);
+}, listenerListenMs + outerMarginMs);
 let leftCount = 0;
 /**
  * 프로그램이 남기는 자식(`script`, 연결을 쥐고 돈다)과 그 정리(`end`). 자식은 연결을 쥔 뒤 넷째 핸들에 한 줄을 쓴다. 프로그램은 그
@@ -59,7 +72,11 @@ function leftChild(root: string) {
   };
 }
 async function peer(steps: unknown[]) {
-  const root = await folders.make("codex-connection-");
+  const root = await folders.within(
+    folders.make("codex-connection-"),
+    folderMakeMs,
+    "the connection folder was not made"
+  );
   const file = path.join(root, "peer.json");
   await writeFile(file, JSON.stringify({ steps }));
   return openOwned({
@@ -212,11 +229,13 @@ describe("a Codex app-server connection", () => {
     "ends a request as soon as its write fails, while the program is still running, and the connection with it",
     async () => {
       // The program closes its input but keeps running, so writing to it fails (EPIPE).
-      const root = await folders.make("codex-connection-");
-      let ready!: () => void;
-      const closedInput = new Promise<void>((resolve) => {
-        ready = resolve;
-      });
+      const root = await folders.within(
+        folders.make("codex-connection-"),
+        folderMakeMs,
+        "the connection folder was not made"
+      );
+      // 프로그램이 준비를 알리면 제품의 알림 콜백이 이 신호를 낸다. 시험은 그것을 보고하는 상한 안에서 기다린다.
+      const closedInput = folders.signal();
       // 프로그램은 연결을 쥔 뒤 준비를 알린다. 살아 있음은 그 연결로 본다. 입력이 깨져 연결의 끝은 `broken`이라(제품이 끝을
       // 확인했다는 증거가 없다) `ownBrokenRun`에 맡긴다. 트리와 감독 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인하고, 프로그램의
       // 끝은 그 연결의 정리가 연결의 닫힘으로 본다(남았으면 열려 있음을 본 직후에만 그 번호로 끈다).
@@ -237,30 +256,41 @@ describe("a Codex app-server connection", () => {
           ],
           cwd: root,
           env: { PATH: process.env.PATH },
-          onNotification: () => ready(),
+          onNotification: () => closedInput.fire(),
         },
-        folders.ownBrokenRun
+        providers.ownBrokenRun
       );
-      await closedInput;
+      await closedInput.arrived(
+        waitMs,
+        "the program did not tell it was ready"
+      );
+      // 요청 상한은 보고하는 기다림이다: 쓰기 실패가 요청을 끝내지 않는 회귀는 이 상한에 ProtocolTimeout으로 드러난다.
       await expect(
-        connection.request("lost", {}, { timeoutMs: 60_000 })
+        connection.request("lost", {}, { timeoutMs: waitMs })
       ).rejects.toBeInstanceOf(ProtocolClosed);
       // The failed write ends the wait at once, not when the program has been stopped about two seconds later.
       expect(lifelines.open(name)).toBe(true);
       expect(connection.closed).toBe(true);
       await expect(
-        connection.request("after", {}, { timeoutMs: 60_000 })
+        connection.request("after", {}, { timeoutMs: waitMs })
       ).rejects.toBeInstanceOf(ProtocolClosed);
       await connection.done;
     },
-    15_000
+    runnerMs([folderMakeMs, waitMs, waitMs, waitMs])
   );
+
+  /** 프로그램이 죽어 끝나는 요청과 그 직전의 답을 함께 기다리는 상한(두 요청은 함께 기다린 한 칸이다). */
+  const dyingRequestMs = 15_000;
 
   // Windows cannot find the children of a program that has already ended, so they are only stopped with the whole tree on cancel.
   it.skipIf(process.platform === "win32")(
     "fails waiting requests when the program dies even if a child it left behind keeps its output open, and keeps its last answer",
     async () => {
-      const root = await folders.make("codex-connection-");
+      const root = await folders.within(
+        folders.make("codex-connection-"),
+        folderMakeMs,
+        "the connection folder was not made"
+      );
       // The program starts a child that shares its output and never ends, answers one request, then exits with the other unanswered.
       const left = leftChild(root);
       const program = `
@@ -271,43 +301,54 @@ describe("a Codex app-server connection", () => {
           if (frame.method === "answered")
             process.stdout.write(JSON.stringify({ id: frame.id, result: { which: "answered" } }) + "\\n", () => process.exit(3));
         });`;
-      let started!: () => void;
-      const childStarted = new Promise<void>((resolve) => {
-        started = resolve;
-      });
+      // 프로그램이 자식을 띄웠다고 알리면 제품의 알림 콜백이 이 신호를 낸다. 시험은 그것을 보고하는 상한 안에서 기다린다.
+      const childStarted = folders.signal();
       const connection = openOwned({
         command: [process.execPath],
         args: ["-e", program],
         cwd: root,
         env: { PATH: process.env.PATH },
-        onNotification: () => started(),
+        onNotification: () => childStarted.fire(),
       });
       // 프로그램이 남긴 자식을 연결을 닫기 전에(등록 역순), 시험 폴더를 지우기 전에 끈다.
       folders.own(left.end, "the child the program left");
 
-      await childStarted;
-      const waiting = connection.request("waiting", {}, { timeoutMs: 15_000 });
+      await childStarted.arrived(
+        waitMs,
+        "the program did not tell its child started"
+      );
+      const waiting = connection.request(
+        "waiting",
+        {},
+        { timeoutMs: dyingRequestMs }
+      );
       const failure = awaitedLater(
         expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
       );
       expect(
-        await connection.request("answered", {}, { timeoutMs: 15_000 })
+        await connection.request("answered", {}, { timeoutMs: dyingRequestMs })
       ).toEqual({ which: "answered" });
       await failure;
       expect((await connection.done).code).toBe(3);
       // 프로그램과 함께 꺼진다. 끝은 자식이 쥔 연결의 닫힘으로 본다.
-      await lifelines.closed(left.name);
+      await lifelines.closed(left.name, waitMs);
     },
-    30_000
+    runnerMs([folderMakeMs, waitMs, dyingRequestMs, waitMs])
   );
 
   // A child that left the program's process group cannot be stopped with it (on Windows no child can once the program has ended).
   // The waits still end when the program ends, and its last answer still arrives.
-  it("fails waiting requests when the program dies even if a child it cannot stop keeps its output open", async () => {
-    const root = await folders.make("codex-connection-");
-    // The child runs outside the test folder: on Windows a just-killed process can still hold its folder, which blocks removing it.
-    const left = leftChild(root);
-    const program = `
+  it(
+    "fails waiting requests when the program dies even if a child it cannot stop keeps its output open",
+    async () => {
+      const root = await folders.within(
+        folders.make("codex-connection-"),
+        folderMakeMs,
+        "the connection folder was not made"
+      );
+      // The child runs outside the test folder: on Windows a just-killed process can still hold its folder, which blocks removing it.
+      const left = leftChild(root);
+      const program = `
       const child = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(left.script)}], { stdio: ["ignore", "inherit", "ignore", "pipe"], detached: true, cwd: require("os").tmpdir() });
       child.stdio[3].once("data", () => console.log(JSON.stringify({ method: "child", params: {} })));
       require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
@@ -315,31 +356,38 @@ describe("a Codex app-server connection", () => {
         if (frame.method === "answered")
           process.stdout.write(JSON.stringify({ id: frame.id, result: { which: "answered" } }) + "\\n", () => process.exit(3));
       });`;
-    let started!: () => void;
-    const childStarted = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const connection = openOwned({
-      command: [process.execPath],
-      args: ["-e", program],
-      cwd: root,
-      env: { PATH: process.env.PATH },
-      onNotification: () => started(),
-    });
-    // 프로그램이 남긴 자식을 연결을 닫기 전에(등록 역순), 시험 폴더를 지우기 전에 끈다.
-    folders.own(left.end, "the child the program left");
+      // 프로그램이 자식을 띄웠다고 알리면 제품의 알림 콜백이 이 신호를 낸다. 시험은 그것을 보고하는 상한 안에서 기다린다.
+      const childStarted = folders.signal();
+      const connection = openOwned({
+        command: [process.execPath],
+        args: ["-e", program],
+        cwd: root,
+        env: { PATH: process.env.PATH },
+        onNotification: () => childStarted.fire(),
+      });
+      // 프로그램이 남긴 자식을 연결을 닫기 전에(등록 역순), 시험 폴더를 지우기 전에 끈다.
+      folders.own(left.end, "the child the program left");
 
-    await childStarted;
-    const waiting = connection.request("waiting", {}, { timeoutMs: 15_000 });
-    const failure = awaitedLater(
-      expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
-    );
-    expect(
-      await connection.request("answered", {}, { timeoutMs: 15_000 })
-    ).toEqual({ which: "answered" });
-    await failure;
-    expect((await connection.done).code).toBe(3);
-  }, 30_000);
+      await childStarted.arrived(
+        waitMs,
+        "the program did not tell its child started"
+      );
+      const waiting = connection.request(
+        "waiting",
+        {},
+        { timeoutMs: dyingRequestMs }
+      );
+      const failure = awaitedLater(
+        expect(waiting).rejects.toBeInstanceOf(ProtocolClosed)
+      );
+      expect(
+        await connection.request("answered", {}, { timeoutMs: dyingRequestMs })
+      ).toEqual({ which: "answered" });
+      await failure;
+      expect((await connection.done).code).toBe(3);
+    },
+    runnerMs([folderMakeMs, waitMs, dyingRequestMs])
+  );
 
   it("delivers a response the process wrote right before it exited", async () => {
     const connection = await peer([
@@ -355,7 +403,11 @@ describe("a Codex app-server connection", () => {
 
   it("hands notifications to the caller in order, and runs the handshake", async () => {
     const seen: unknown[] = [];
-    const root = await folders.make("codex-connection-");
+    const root = await folders.within(
+      folders.make("codex-connection-"),
+      folderMakeMs,
+      "the connection folder was not made"
+    );
     const file = path.join(root, "peer.json");
     await writeFile(
       file,

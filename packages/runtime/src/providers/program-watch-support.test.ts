@@ -1,6 +1,8 @@
+import { existsSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
+  judgeAtCleanup,
   lateProblems,
   newOwner,
   runAs,
@@ -9,7 +11,12 @@ import {
   watchPrograms,
   watchProcessPackage,
 } from "./program-watch-support.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  folderMakeMs,
+  neverAborted,
+} from "@babojubot/process/test-cleanup";
+import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 
 // 계약 시험(runtime-contract.ts)의 반환 뒤 판정이 실패해야 할 때 실패하는지 본다. 판정, 활동 기록, 띄운 것의 수집과 그것을 띄운
 // 실행 시도로의 귀속을 계약 시험 밖의 작은 단위로 떼어, 결함 사례를 넣으면 정확한 이유로 걸리는지 고정한다
@@ -388,5 +395,66 @@ describe("the activity log of a run", () => {
         causes: [],
       },
     ]);
+  });
+});
+
+// 계약 시험은 돌아온 실행 시도의 판정을 그 시험 자원 소유자의 정리 사슬에 둔다(`judgeAtCleanup`). 본문이 판정(`expectSettled`) 전에
+// 실패해도 정리가 같은 판정을 돌려, 끝을 확인하지 못한 프로그램이 있으면 폴더를 지우지 않고 실패한다(#270 PR #319 외부 리뷰 1회차
+// SPEC-1). 판정하는 소유자는 정리를 시험이 부르는 소유자이고, 그것이 남긴 폴더는 이 파일의 소유자가 맡는다.
+describe("judging a run at its owner's cleanup", () => {
+  /** 판정하는 소유자가 일부러 남긴 폴더와 붙잡은 확인 명령을 맡는 이 묶음의 소유자. 시험마다 정리한다. */
+  const leftovers = testFolders();
+
+  /** 판정하는 소유자와 그것이 지울 폴더. 남긴 폴더는 `leftovers`가 지운다. */
+  async function judging() {
+    const owner = drivenTestFolders();
+    const folder = await owner.within(
+      owner.make("program-watch-"),
+      folderMakeMs,
+      "the judged folder was not made"
+    );
+    leftovers.adopt(folder);
+    return { owner, folder };
+  }
+
+  it("fails the cleanup and keeps the folder when the run returned before its program ended, though the body failed before judging", async () => {
+    const { owner: resources, folder } = await judging();
+    const owner = newOwner("adapter");
+    judgeAtCleanup(resources, owner, "the check of the run after it returned");
+    const fake = fakeTree(Promise.resolve({ kind: "running" }));
+    const watched = processPackage(() => fake.tree);
+    const tree = runAs(owner, () => watched.launchTree());
+    await tree.started;
+    // 실행 시도가 프로그램을 끝내지 않은 채 돌아왔다. 본문은 판정 전에 실패해 정리로 간다(여기서는 판정을 부르지 않는다).
+    owner.markReturned();
+    await expect(resources.cleanup()).rejects.toThrow(
+      "the check of the run after it returned: 1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned"
+    );
+    expect(existsSync(folder)).toBe(true);
+    fake.close();
+  });
+
+  it("fails the cleanup and keeps the folder when the readiness check returned before its check command ended", async () => {
+    const { owner: resources, folder } = await judging();
+    const owner = newOwner("adapter readiness check");
+    judgeAtCleanup(
+      resources,
+      owner,
+      "the check of the readiness check after it returned"
+    );
+    // 확인 명령은 이 묶음 소유자의 문을 기다린다: 그 정리의 첫 동기 단계가 열어 명령이 끝난다.
+    const held = leftovers.gate();
+    const watched = processPackage(
+      () => fakeTree(Promise.resolve({ kind: "running" })).tree,
+      () => held.wait(neverAborted).then(() => ({ started: true }))
+    );
+    const command = awaitedLater(runAs(owner, () => watched.runTree()));
+    owner.markReturned();
+    await expect(resources.cleanup()).rejects.toThrow(
+      "the check of the readiness check after it returned: 1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned"
+    );
+    expect(existsSync(folder)).toBe(true);
+    held.open();
+    expect(await command).toEqual({ started: true });
   });
 });

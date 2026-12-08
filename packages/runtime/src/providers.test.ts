@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createFakeProviders, listProviderModels } from "./providers.ts";
+import { testFolders } from "@babojubot/process/testing";
+import { waitMs } from "./providers/test-support.ts";
+
+// 시험이 붙잡은 목록 받기(gate)와 기다리는 신호는 시험마다의 소유자가 맡는다: 본문이 풀지 못하고 실패해도 정리의 첫 동기 단계가 연다.
+const folders = testFolders();
 
 describe("fake provider connections", () => {
   it("names each connection apart and gives each its own fixed models", () => {
@@ -60,22 +65,19 @@ describe("listProviderModels", () => {
     const fetched = [{ id: "live-1", label: "받아 온 모델" }];
     let calls = 0;
     // The list arrives only when the test lets it, so the wait surely runs out first however slow the machine is (#215).
-    let arrive!: () => void;
-    const late = new Promise<void>((resolve) => {
-      arrive = resolve;
-    });
+    const late = folders.gate();
     const connection = {
       ...base!,
       listModels: async () => {
         calls++;
-        await late;
+        await late.wait(new AbortController().signal);
         return fetched;
       },
     };
     expect(await listProviderModels(connection, { timeoutMs: 5 })).toEqual(
       fixed
     );
-    arrive();
+    late.open();
     // The fetch the first caller gave up on goes on: a caller that waits gets its list, and a later one gets it at once.
     expect(await listProviderModels(connection, { timeoutMs: 15_000 })).toEqual(
       fetched
@@ -144,16 +146,13 @@ describe("listProviderModels", () => {
   });
 
   it("stops a fetch that outlives its limit", async () => {
-    let stopped!: () => void;
-    const aborted = new Promise<void>((resolve) => {
-      stopped = resolve;
-    });
+    const aborted = folders.signal();
     const connection = {
       ...base!,
       listModels: (signal: AbortSignal) =>
         new Promise<never>((_, reject) =>
           signal.addEventListener("abort", () => {
-            stopped();
+            aborted.fire();
             reject(new Error("stopped"));
           })
         ),
@@ -162,6 +161,6 @@ describe("listProviderModels", () => {
       await listProviderModels(connection, { timeoutMs: 5, fetchLimitMs: 20 })
     ).toEqual(fixed);
     // The fetch is stopped by its limit; a fetch left running would never settle this and the test would run out (#215).
-    await aborted;
+    await aborted.arrived(waitMs, "the fetch was not stopped by its limit");
   });
 });

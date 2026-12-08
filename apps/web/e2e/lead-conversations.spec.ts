@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { expect, type Page, type Request } from "@playwright/test";
 import {
   goalInput,
   messageAnswered,
@@ -8,8 +8,9 @@ import {
 } from "./support/organization.ts";
 import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow, settledBoxes } from "./support/layout.ts";
-import { withCleanup } from "@babojubot/process/test-cleanup";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { test } from "./support/owner.ts";
+import { heldRoutes } from "./support/route-work.ts";
 
 const uuidPath = /\/chat\/[0-9a-f-]{36}$/;
 
@@ -20,6 +21,7 @@ const thread = (page: Page) => page.getByRole("list", { name: "대화" });
 
 test("starts a second conversation, gets the Lead's reply there, and leaves the default conversation as it was; another tab follows live", async ({
   page,
+  owner,
   context,
 }) => {
   const created = await page.request.post("/api/organizations", {
@@ -137,14 +139,11 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   // 읽음을 덮으면 점이 다시 나타난다(#211). 옛 목록은 이 시험이 낸 Event로 다시 불러오게 해 붙잡는다. 화면이 스스로 다시
   // 부르는 때(늦게 온 다른 Event)에 기대면 그 조회가 대화를 열기 전에 모두 끝난 실행에서 붙잡을 목록이 오지 않는다.
   const listPath = `/api/organizations/${org.id}/conversations`;
-  let staleSeen!: (request: Request) => void;
-  const stale = new Promise<Request>((resolve) => {
-    staleSeen = resolve;
-  });
-  let releaseStale!: () => void;
-  const staleHeld = new Promise<void>((resolve) => {
-    releaseStale = resolve;
-  });
+  // 옛 목록 조회는 이 시험의 소유자가 맡은 gate에서 붙잡는다(본문이 풀지 못하고 실패해도 정리가 열고 다른 탭의 route를 뗀다).
+  // 붙잡으면 그 요청을 남기고 소유자 신호를 낸다.
+  const stale = owner.signal();
+  const staleSeen: { request?: Request } = {};
+  const staleHeld = heldRoutes(owner, other, "the held conversation list");
   let holding = true;
   await other.route(
     (url) => url.pathname === listPath,
@@ -157,56 +156,59 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
         list.some((c) => c.id === unseenConversation.id && c.unread)
       ) {
         holding = false;
-        staleSeen(route.request());
-        await staleHeld;
+        staleSeen.request = route.request();
+        stale.fire();
+        await staleHeld.released();
       }
       await route.fulfill({ response });
     }
   );
-  await withCleanup(async (defer) => {
-    defer(() => other.unrouteAll({ behavior: "wait" }));
-    defer(() => releaseStale());
-    // 승인 정책을 바꾸면 Event 하나만 남고 아무도 깨우지 않는다. 그 Event를 받은 다른 탭이 대화 목록을 다시 불러온다.
-    const changed = await page.request.put(
-      `/api/organizations/${org.id}/approval-policy`,
-      {
-        data: { addWorker: true },
-      }
-    );
-    expect(changed.status()).toBe(200);
-    // 옛 목록(읽지 않음)이 붙잡힌 뒤에 대화를 열어, 읽음 기록은 그 목록보다 늦게 서버에 닿는다.
-    const staleRequest = await stale;
-    const read = awaitedLater(
-      other.waitForResponse(
-        (r) =>
-          r.url().endsWith(`${listPath}/${unseenConversation.id}/read`) &&
-          r.request().method() === "PUT"
-      )
-    );
-    await unseen.click();
-    await expect(thread(other).locator('[data-author="agent"]')).toContainText(
-      "평가 지표를 정리해 주세요"
-    );
-    expect((await read).ok()).toBe(true);
-    await expect(unread).toHaveCount(0);
+  // 승인 정책을 바꾸면 Event 하나만 남고 아무도 깨우지 않는다. 그 Event를 받은 다른 탭이 대화 목록을 다시 불러온다.
+  const changed = await page.request.put(
+    `/api/organizations/${org.id}/approval-policy`,
+    {
+      data: { addWorker: true },
+    }
+  );
+  expect(changed.status()).toBe(200);
+  // 옛 목록(읽지 않음)이 붙잡힌 뒤에 대화를 열어, 읽음 기록은 그 목록보다 늦게 서버에 닿는다.
+  await stale.arrived(
+    pageLoad.timeout,
+    "the stale conversation list was not held"
+  );
+  const staleRequest = staleSeen.request;
+  const read = awaitedLater(
+    other.waitForResponse(
+      (r) =>
+        r.url().endsWith(`${listPath}/${unseenConversation.id}/read`) &&
+        r.request().method() === "PUT"
+    )
+  );
+  await unseen.click();
+  await expect(thread(other).locator('[data-author="agent"]')).toContainText(
+    "평가 지표를 정리해 주세요"
+  );
+  expect((await read).ok()).toBe(true);
+  await expect(unread).toHaveCount(0);
 
-    // 옛 목록을 놓아주고, 브라우저가 받아 화면이 그 응답을 처리할 기회를 준 뒤에도 점이 없다.
-    const delivered = other.waitForEvent(
-      "requestfinished",
-      (r) => r === staleRequest
-    );
-    releaseStale();
-    await delivered;
-    await other.evaluate(
-      () =>
-        new Promise<void>((resolve) =>
-          requestAnimationFrame(() =>
-            setTimeout(() => requestAnimationFrame(() => resolve()), 0)
-          )
+  // 옛 목록을 놓아주고, 브라우저가 받아 화면이 그 응답을 처리할 기회를 준 뒤에도 점이 없다.
+  const delivered = other.waitForEvent(
+    "requestfinished",
+    (r) => r === staleRequest
+  );
+  staleHeld.release();
+  await delivered;
+  await other.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() =>
+          setTimeout(() => requestAnimationFrame(() => resolve()), 0)
         )
-    );
-    await expect(unread).toHaveCount(0);
-  });
+      )
+  );
+  await expect(unread).toHaveCount(0);
+  // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
+  await staleHeld.end();
 
   // 기본 대화로 돌아가도 생성 알림과 처음 주고받은 두 메시지뿐이다.
   await listOf(page)

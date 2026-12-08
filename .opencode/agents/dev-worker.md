@@ -683,6 +683,18 @@ permissions:
     resource: "*/apps/web/e2e/support/server-process.ts"
     effect: deny
   - action: edit
+    resource: "apps/web/e2e/support/shared-server-run/limits.ts"
+    effect: deny
+  - action: edit
+    resource: "*/apps/web/e2e/support/shared-server-run/limits.ts"
+    effect: deny
+  - action: edit
+    resource: "apps/web/e2e/support/shared-settings-run/limits.ts"
+    effect: deny
+  - action: edit
+    resource: "*/apps/web/e2e/support/shared-settings-run/limits.ts"
+    effect: deny
+  - action: edit
     resource: "packages/db/src/testing.ts"
     effect: deny
   - action: edit
@@ -695,6 +707,12 @@ permissions:
     resource: "*/packages/process/src/call-arming-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/driven-end-run/limits.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/driven-end-run/limits.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/lifeline-support.ts"
     effect: deny
   - action: edit
@@ -705,6 +723,18 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/packages/process/src/process-test-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/ready-line-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/ready-line-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/resource-owner-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/resource-owner-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/test-cleanup.ts"

@@ -1,22 +1,24 @@
 // 참고 앱용 가짜 OpenAI 호환 서버(mock-llm.ts). 잘못된 인수·규칙 파일·요청을 기본값으로 접지 않고 이유와 함께 거절한다(#270 PR 3b-1).
 // 실제 모델은 부르지 않는다.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { removeFolder } from "@babojubot/process/remove-folder";
 import {
-  awaitedLater,
-  withCleanup,
-  type CleanupStep,
+  childCommandMs,
+  folderMakeMs,
+  type ResourceOwner,
+  withOwner,
 } from "@babojubot/process/test-cleanup";
-import { within } from "@babojubot/process/test-support";
+import { readyLine } from "@babojubot/process/test-support";
 
 const script = fileURLToPath(new URL("./mock-llm.ts", import.meta.url));
+/** 서버가 알리는 주소 줄. 포트는 서버가 실제로 들은 것이다. */
+const announcement = /^mock-llm on (http:\/\/127\.0\.0\.1:\d+\/v1)$/;
+/** 서버가 주소를 알리기까지의 상한. */
+const announceMs = 30_000;
 
 test("refuses a missing, non-numeric or out-of-range port and unknown arguments before it listens", () => {
   for (const args of [
@@ -33,11 +35,12 @@ test("refuses a missing, non-numeric or out-of-range port and unknown arguments 
   ]) {
     const result = spawnSync(process.execPath, [script, ...args], {
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: childCommandMs,
       killSignal: "SIGKILL",
     });
     if (result.error) throw result.error;
     const shape = args.join(" ");
+    assert.equal(result.signal, null, `${shape}: ${result.stderr}`);
     assert.equal(result.status, 2, `${shape}: ${result.stderr}`);
     assert.match(result.stderr, /^bad argument: /m, shape);
     assert.match(result.stderr, /^usage: node /m, shape);
@@ -46,52 +49,33 @@ test("refuses a missing, non-numeric or out-of-range port and unknown arguments 
 });
 
 test("prints its header comment as help and does not listen", () => {
-  const result = spawnSync(process.execPath, [script, "--help"], {
+  const help = execFileSync(process.execPath, [script, "--help"], {
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: childCommandMs,
     killSignal: "SIGKILL",
   });
-  if (result.error) throw result.error;
-  assert.equal(result.status, 0, result.stderr);
-  const lines = result.stdout.trimEnd().split("\n");
+  const lines = help.trimEnd().split("\n");
   assert.match(lines[0] ?? "", /^OpenAI-compatible stand-in/);
   assert.ok(lines.some((line) => line.startsWith("usage: node ")));
   assert.ok(lines.every((line) => !line.startsWith("import ")));
 });
 
 /** 서버를 띄우고 알린 주소를 받는다. 포트 0은 운영체제가 고른 빈 포트이고, 서버는 실제로 들은 포트를 알린다. */
-async function serve(defer: (step: CleanupStep) => void, args: string[]) {
-  const child = spawn(process.execPath, [script, "--port", "0", ...args], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const exited = awaitedLater(once(child, "exit"));
-  defer(async () => {
-    // 번호가 아니라 자식 객체로 끈다. Node는 끝을 본 자식에는 신호를 보내지 않아, 끝난 자식의 번호가 다른 프로세스에 다시
-    // 쓰였어도 그쪽으로 가지 않는다(#287 리뷰 STD-4). 띄우지 못한 자식에는 보낼 곳이 없다.
-    child.kill("SIGKILL");
-    await within(exited, 10_000, "a killed mock-llm did not exit");
-  });
-  let output = "";
-  const announced = new Promise<string>((resolve, reject) => {
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      output += chunk;
-      const url = /mock-llm on (http:\/\/127\.0\.0\.1:\d+\/v1)\n/.exec(
-        output
-      )?.[1];
-      if (url) resolve(url);
-    });
-    // 주소 줄 없이 출력이 끝나면 더 기다리지 않는다. `exit`로 포기하지 않는다: 그때는 마지막 출력이 아직 닿지 않았을 수 있다(Node
-    // 문서 child_process `'exit'`).
-    child.stdout.once("end", () =>
-      reject(
-        new Error(
-          `mock-llm's output ended (exit ${child.exitCode}, signal ${child.signalCode}) before it announced its address: ${output}`
-        )
-      )
-    );
-  });
-  return within(announced, 30_000, "mock-llm did not announce its address");
+async function serve(owner: ResourceOwner, args: string[]) {
+  // 서버는 이 시험의 소유자가 맡는다: 정리가 아직 돌면 자식 객체로 끄고(끝난 자식의 번호에는 보내지 않는다, #287 리뷰 STD-4) 종료와
+  // 출력 닫힘을 확인한다. 읽지 않는 오류 출력도 흘려보내 닫힘이 막히지 않게 한다.
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, [script, "--port", "0", ...args], {
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+  );
+  child.stderr.resume();
+  // 주소 줄 없이 출력이 끝나거나 시한이 지나면 공용 준비 줄 기다림이 실패한다.
+  const line = await readyLine(child, announcement, announceMs);
+  return (
+    announcement.exec(line)?.[1] ??
+    assert.fail(`mock-llm announced no address: ${line}`)
+  );
 }
 
 /** 요청 하나를 보내고 상태와 본문을 받는다. */
@@ -105,15 +89,18 @@ async function post(url: string, body: string) {
 }
 
 test("listens on the port the system picks for port 0 and answers by its rules", async () => {
-  await withCleanup(async (defer) => {
-    const dir = mkdtempSync(path.join(tmpdir(), "babojubot-mock-llm-"));
-    defer(() => removeFolder(dir));
+  await withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-mock-llm-"),
+      folderMakeMs,
+      "the mock-llm folder was not made"
+    );
     const rules = path.join(dir, "rules.json");
     writeFileSync(
       rules,
       JSON.stringify([{ match: "^fail", status: 503, error: "down" }])
     );
-    const url = await serve(defer, ["--rules", rules]);
+    const url = await serve(owner, ["--rules", rules]);
     assert.doesNotMatch(url, /:0\/v1$/);
     const plain = await post(
       url,
@@ -148,10 +135,13 @@ test("listens on the port the system picks for port 0 and answers by its rules",
 
 // 잘못된 규칙(필드의 타입이 다름)을 없는 필드로 보면, 규칙이 조용히 모든 메시지에 걸리거나(match) 빠진다(status·delay).
 test("answers 500 naming a rule whose fields are not the documented types", async () => {
-  await withCleanup(async (defer) => {
-    const dir = mkdtempSync(path.join(tmpdir(), "babojubot-mock-llm-"));
-    defer(() => removeFolder(dir));
-    const url = await serve(defer, ["--rules", path.join(dir, "rules.json")]);
+  await withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("babojubot-mock-llm-"),
+      folderMakeMs,
+      "the mock-llm folder was not made"
+    );
+    const url = await serve(owner, ["--rules", path.join(dir, "rules.json")]);
     for (const rule of [
       { match: 1, reply: "a" },
       { match: "^a", status: "500" },
@@ -187,8 +177,8 @@ test("answers 500 naming a rule whose fields are not the documented types", asyn
 
 // OpenAI API처럼 요청의 모양이 틀리면 400이다. 빈 글로 보고 기본 답을 주면 참고 앱의 요청 결함이 가려진다.
 test("answers 400 to a request without a message list or with a stream flag that is not true or false", async () => {
-  await withCleanup(async (defer) => {
-    const url = await serve(defer, []);
+  await withOwner(async (owner) => {
+    const url = await serve(owner, []);
     for (const body of [
       "",
       "{}",

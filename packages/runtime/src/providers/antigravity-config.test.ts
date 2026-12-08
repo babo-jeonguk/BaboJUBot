@@ -8,7 +8,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   cleanupAntigravityWorkspaces,
   createAntigravityProvider as unownedAntigravityProvider,
@@ -21,9 +21,11 @@ import {
   ownerMark,
   readCleanupReasons,
 } from "./antigravity-config.ts";
+import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { permissionDenial } from "@babojubot/process/test-support";
-import { request } from "./test-support.ts";
-import { testFolders } from "./test-folders.ts";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { request, runnerMs, antigravityCallLimits } from "./test-support.ts";
+import { providerOwnership } from "./test-folders.ts";
 
 /**
  * 그 시험의 작업 폴더(`cwd`)에서 도는 설정 스크립트(`script`)의 공용 실행(`runTree`) 결과를 `result`로 갈음한다. 갈음한 실행의 작업
@@ -66,11 +68,20 @@ afterEach(() => {
 // 예전 판이 작업 폴더에 둔 설정의 남은 것만 서버 시작 때 지운다(#148부터 실행은 설정 파일을 쓰지 않는다). 우리 표시가 없는 파일은
 // 비어 있어도 건드리지 않는다. 지우기는 처음 확인한 .agents 폴더 안에서만 일어난다. 그 폴더를 다른 조직으로 바꿔치기해도 그곳에는 닿지 않는다.
 const folders = testFolders();
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createAntigravityProvider = folders.owning(unownedAntigravityProvider);
+const createAntigravityProvider = providers.owning(
+  unownedAntigravityProvider,
+  antigravityCallLimits
+);
 const ownedLeftover = JSON.stringify({ babojubotOwner: ownerMark });
 async function workspace() {
-  const created = await folders.make("agy-config-");
+  const created = await folders.within(
+    folders.make("agy-config-"),
+    folderMakeMs,
+    "the configuration workspace was not made"
+  );
   const root = await realpath(created);
   const cwd = path.join(root, "organizations/one/shared");
   const agents = path.join(cwd, ".agents");
@@ -186,6 +197,17 @@ const moments = (last: number) => {
       plans.push({ swapAt, restoreAt });
   return plans;
 };
+/** 바꿔치기 계획을 나눠 도는 일꾼 수. 일꾼마다 계획을 하나씩 차례로 돈다. */
+const momentWorkers = 8;
+/** 바꿔치기 시험이 도는 마지막 작업 번호. */
+const lastMoment = 10;
+/**
+ * 바꿔치기 시험의 러너 시한: 일꾼 하나가 차례로 도는 계획 수만큼 폴더 만들기(`folderMakeMs`)와 설정 스크립트 실행(스스로 끝나는 실행,
+ * `runnerMs`의 `runs`)을 기다린다. 일꾼끼리는 함께 돌아 가장 많이 도는 일꾼의 합이 시험의 끝이다. 일꾼이 큐에서 하나씩 가져가므로,
+ * 다른 일꾼이 기다리는 사이 먼저 끝난 일꾼이 다음 계획을 하나 더 가져갈 수 있어 가장 많이 도는 일꾼은 `Math.ceil(n / k) + 1`회다.
+ */
+const plansPerWorker =
+  Math.ceil(moments(lastMoment).length / momentWorkers) + 1;
 async function atEveryMoment(
   last: number,
   attempt: (plan: { swapAt: number; restoreAt: number }) => Promise<number>
@@ -193,7 +215,7 @@ async function atEveryMoment(
   const queue = moments(last);
   const results: number[] = [];
   await Promise.all(
-    Array.from({ length: 8 }, async () => {
+    Array.from({ length: momentWorkers }, async () => {
       for (let plan = queue.shift(); plan; plan = queue.shift())
         results.push(await attempt(plan));
     })
@@ -201,22 +223,30 @@ async function atEveryMoment(
   return results;
 }
 
-it("never removes another organization's file when .agents is swapped at any moment", async () => {
-  const results = await atEveryMoment(10, async (plan) => {
-    const { cwd, agents, config, otherAgents, otherConfig } = await workspace();
-    await writeFile(config, ownedLeftover);
-    await writeFile(otherConfig, ownedLeftover);
-    const { status } = await script(cwd, {
-      ...plan,
-      from: agents,
-      to: otherAgents,
+it(
+  "never removes another organization's file when .agents is swapped at any moment",
+  async () => {
+    const results = await atEveryMoment(lastMoment, async (plan) => {
+      const { cwd, agents, config, otherAgents, otherConfig } =
+        await workspace();
+      await writeFile(config, ownedLeftover);
+      await writeFile(otherConfig, ownedLeftover);
+      const { status } = await script(cwd, {
+        ...plan,
+        from: agents,
+        to: otherAgents,
+      });
+      expect(await readFile(otherConfig, "utf8")).toBe(ownedLeftover);
+      return status;
     });
-    expect(await readFile(otherConfig, "utf8")).toBe(ownedLeftover);
-    return status;
-  });
-  expect(results).toContain(0);
-  expect(results.some((status) => status !== 0)).toBe(true);
-}, 240_000);
+    expect(results).toContain(0);
+    expect(results.some((status) => status !== 0)).toBe(true);
+  },
+  runnerMs(
+    Array.from({ length: plansPerWorker }, () => folderMakeMs),
+    plansPerWorker
+  )
+);
 
 // 사용자(이 컴퓨터의 Antigravity 실행)가 같은 이름으로 새 설정을 저장하는 장면을 스크립트의 파일 작업 앞에 끼운다. 편집기처럼
 // 다 쓴 임시 파일을 그 이름으로 옮긴다. `plan.at`이 "removal"이면 처음 지우는 작업 앞, "name"이면 설정 이름을 옮기거나 지우는
@@ -281,14 +311,18 @@ it.each([
 ])(
   "keeps an %s file without our mark, on a run and at server start",
   async (_name, content) => {
+    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
     const { root, config, execute } = await workspace();
     await writeFile(config, content);
     // 실행은 작업 폴더의 설정을 쓰지도 지우지도 않는다(조직 도구는 ACP 세션으로 준다).
-    const result = await execute();
+    const result = await folders.within(
+      execute(),
+      antigravityCallLimits.execute,
+      "the run did not end"
+    );
     expect(result.stopReason).toBe("completed");
     expect(await readFile(config, "utf8")).toBe(content);
-    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-    onTestFinished(() => warned.mockRestore());
+    warned.mockClear().mockImplementation(() => {});
     await cleanupAntigravityWorkspaces(root);
     expect(await readFile(config, "utf8")).toBe(content);
     // 지우지 않은 이유는 정리 스크립트가 남긴 문장으로 서버 기록에 보인다(옮긴 이름으로 남긴 파일의 위치도 같은 길로 보인다, #286).
@@ -296,7 +330,8 @@ it.each([
     expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
       '[provider] the Antigravity configuration of organization one could not be cleared; unowned files are kept (unmarked "mcp_config.json")',
     ]);
-  }
+  },
+  runnerMs([folderMakeMs, antigravityCallLimits.execute])
 );
 
 it("clears only leftovers carrying our mark at server start", async () => {

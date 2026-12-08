@@ -3,12 +3,15 @@
 // 쓴다. 실제 모델은 부르지 않는다: 사용법 경로만 보고, PATH를 비워 어떤 프로바이더 CLI도 띄울 수 없게 한다.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import {
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const scripts = [
@@ -28,30 +31,35 @@ const scripts = [
 
 for (const { script, args } of scripts)
   for (const name of ["constructor", "toString"])
-    test(`${script} answers "${name}" with its usage`, (context) => {
-      const folder = mkdtempSync(path.join(tmpdir(), "provider-arguments-"));
-      context.after(() => removeFolder(folder));
-      const result = spawnSync(
-        process.execPath,
-        [script, ...args(name, folder)],
-        {
-          cwd: root,
-          encoding: "utf8",
-          timeout: 60_000,
-          killSignal: "SIGKILL",
-          env: {
-            ...Object.fromEntries(
-              Object.entries(process.env).filter(
-                ([variable]) => !variable.startsWith("BABOJUBOT_")
-              )
-            ),
-            BABOJUBOT_HOME: folder,
-            PATH: "",
-          },
-        }
-      );
-      if (result.error) throw result.error;
-      assert.equal(result.status, 2, result.stderr);
-      assert.match(result.stderr, /^Usage: /);
-      assert.equal(existsSync(path.join(folder, "fixture.json")), false);
-    });
+    test(`${script} answers "${name}" with its usage`, () =>
+      withOwner(async (owner) => {
+        const folder = await owner.within(
+          owner.make("provider-arguments-"),
+          folderMakeMs,
+          "the arguments folder was not made"
+        );
+        const result = spawnSync(
+          process.execPath,
+          [script, ...args(name, folder)],
+          {
+            cwd: root,
+            encoding: "utf8",
+            timeout: childCommandMs,
+            killSignal: "SIGKILL",
+            env: {
+              ...Object.fromEntries(
+                Object.entries(process.env).filter(
+                  ([variable]) => !variable.startsWith("BABOJUBOT_")
+                )
+              ),
+              BABOJUBOT_HOME: folder,
+              PATH: "",
+            },
+          }
+        );
+        if (result.error) throw result.error;
+        assert.equal(result.signal, null, result.stderr);
+        assert.equal(result.status, 2, result.stderr);
+        assert.match(result.stderr, /^Usage: /);
+        assert.equal(existsSync(path.join(folder, "fixture.json")), false);
+      }));

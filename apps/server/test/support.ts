@@ -444,24 +444,6 @@ type ServerOwner = Pick<
 >;
 
 /**
- * 시험이 전역의 메서드를 엿보거나 바꾸는 동안(`vi.spyOn`) 그 되돌리기를 바꾸기 전에 소유자에 맡기고 엿보기를 돌려준다. 먼저 맡긴 것이라
- * 정리에서 그 뒤에 얻은 것(서버)을 끈 뒤에 되돌린다: 본문이 중간에 실패해도 남지 않고, 끄는 서버가 바뀐 메서드를 그대로 본다. 본문이 일찍
- * 되돌려도(`mockRestore`) 정리가 다시 되돌리는 것은 아무 일도 하지 않는다.
- */
-export function ownedSpy<S extends { mockRestore(): void }>(
-  owner: Pick<ServerOwner, "own">,
-  spy: () => S
-): S {
-  // 되돌리기는 엿보기를 만들기 전에 맡긴다. 만들기가 던지면 되돌릴 것이 없다.
-  const made: { spy?: S } = {};
-  owner.own(async () => {
-    made.spy?.mockRestore();
-  }, "restoring a spied method");
-  made.spy = spy();
-  return made.spy;
-}
-
-/**
  * 정리를 직접 부르는 소유자(`drivenTestFolders`)와 그 소유자가 만든 작업 폴더(`prefix`). 폴더 지우기는 작업 폴더 상한 안에서 기다린다
  * (`servedReleaseMs`가 담는 값). `kept`면 폴더를 실행 단위 폴더(`testRunFolder()`) 아래에 만든다: 끝을 일부러 확인할 수 없게 한 시험이
  * 남긴 폴더를 모든 worker가 끝난 뒤 시험 cluster의 정리가 지운다.
@@ -581,15 +563,11 @@ export function confirmPortRefuses(
   url: string,
   what: string
 ): Promise<void> {
-  return owner.within(
-    owner.acquire(
-      () => refusedConnection(url, what),
-      "ends by itself",
-      `the refused connection to ${what}`,
-      { startMs: eventuallyMs }
-    ),
-    eventuallyMs,
-    `the connection to ${what} did not end`
+  return ownedStep(
+    owner,
+    `the refused connection to ${what}`,
+    () => refusedConnection(url, what),
+    eventuallyMs
   );
 }
 

@@ -12,6 +12,8 @@ import ts from "typescript";
 import { isJavaScript } from "./javascript-files.ts";
 
 const repository = path.resolve(import.meta.dirname, "..");
+/** 저장소 파일 목록(git ls-files) 한 번의 상한. 이 목록을 읽는 검사(verify:changed의 `configInputs` 등)의 시한은 이 이름으로 센다. */
+export const fileListMs = 60_000;
 
 /** tsconfig를 tsc -p와 같이 읽는다. */
 export function readConfig(file) {
@@ -47,7 +49,7 @@ function repositoryFiles(root) {
     {
       cwd: root,
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: fileListMs,
       killSignal: "SIGKILL",
       maxBuffer: 64 * 1024 * 1024,
     }

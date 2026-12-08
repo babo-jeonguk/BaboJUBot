@@ -2,15 +2,17 @@ import { execFileSync } from "node:child_process";
 import { closeSync, constants, openSync } from "node:fs";
 import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasErrorCode } from "@babojubot/contracts";
+import { childCommandMs, folderMakeMs } from "@babojubot/process/test-cleanup";
 import {
   fileLinks,
   insideFolder,
   realPlace,
 } from "@babojubot/process/test-support";
+import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
 import { claudeSessionCost, claudeSessionFacts } from "./claude-transcript.ts";
-import { testFolders } from "./test-folders.ts";
+import { runnerMs } from "./test-support.ts";
 
 /**
  * 그 시험의 세션 기록 파일(`at`, 실제 경로) 열기가 "없음"으로 실패한다(그 자리는 그대로 있다: 여는 사이 바뀐 장면). 실패시킨 자리를
@@ -35,6 +37,8 @@ afterEach(() => {
 });
 
 const folders = testFolders();
+/** 로컬 파일 하나를 읽는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
+const fileReadMs = folderMakeMs;
 const windows = process.platform === "win32";
 const session = "3f8a2c1e-0000-4000-8000-000000000001";
 const transcript = [
@@ -63,7 +67,11 @@ describe.each(readers)(
   "%s reading a session transcript in a folder an isolated agent can write",
   (_name, readTranscript) => {
     it("reads a transcript in the organization's own folders", async () => {
-      const home = await folders.make("babojubot-transcript-");
+      const home = await folders.within(
+        folders.make("babojubot-transcript-"),
+        folderMakeMs,
+        "the transcript folder was not made"
+      );
       const projects = path.join(home, "config", "projects", "project");
       await mkdir(projects, { recursive: true });
       await writeFile(path.join(projects, `${session}.jsonl`), transcript);
@@ -73,11 +81,15 @@ describe.each(readers)(
     // 에이전트가 쓸 수 있는 폴더라 기록 자리가 폴더나 링크로 바뀔 수 있다. 그것은 "기록 없음"이 아니라 확인하지 못한 것이다.
     // 사용량 사실 읽기라 건너뛰되 그 까닭을 남긴다. 실제로 없는 기록만 말없이 넘긴다(#286 PR 1 parent 점검).
     it("skips a folder in place of the transcript, saying it is not a regular file", async () => {
-      const home = await folders.make("babojubot-transcript-");
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const home = await folders.within(
+        folders.make("babojubot-transcript-"),
+        folderMakeMs,
+        "the transcript folder was not made"
+      );
       const projects = path.join(home, "config", "projects", "project");
       await mkdir(path.join(projects, `${session}.jsonl`), { recursive: true });
-      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-      onTestFinished(() => warned.mockRestore());
+      warned.mockClear().mockImplementation(() => {});
       expect(await readTranscript(home, session)).toBeUndefined();
       expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
         "[provider] a Claude session transcript is not a regular file",
@@ -88,14 +100,18 @@ describe.each(readers)(
     it.skipIf(!fileLinks())(
       "skips a link in place of the transcript, saying it is not a regular file",
       async () => {
-        const home = await folders.make("babojubot-transcript-");
+        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+        const home = await folders.within(
+          folders.make("babojubot-transcript-"),
+          folderMakeMs,
+          "the transcript folder was not made"
+        );
         const projects = path.join(home, "config", "projects", "project");
         await mkdir(projects, { recursive: true });
         const elsewhere = path.join(home, "elsewhere.jsonl");
         await writeFile(elsewhere, transcript);
         await symlink(elsewhere, path.join(projects, `${session}.jsonl`));
-        const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-        onTestFinished(() => warned.mockRestore());
+        warned.mockClear().mockImplementation(() => {});
         expect(await readTranscript(home, session)).toBeUndefined();
         expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
           "[provider] a Claude session transcript is not a regular file",
@@ -105,25 +121,35 @@ describe.each(readers)(
 
     // 실제로 없는 기록은 기록이 없는 것이다. 말없이 넘긴다.
     it("says nothing when the transcript is simply missing", async () => {
-      const home = await folders.make("babojubot-transcript-");
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const home = await folders.within(
+        folders.make("babojubot-transcript-"),
+        folderMakeMs,
+        "the transcript folder was not made"
+      );
       await mkdir(path.join(home, "config", "projects", "project"), {
         recursive: true,
       });
-      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-      onTestFinished(() => warned.mockRestore());
+      warned.mockClear().mockImplementation(() => {});
       expect(await readTranscript(home, session)).toBeUndefined();
       expect(warned).not.toHaveBeenCalled();
     });
 
     // 기록을 여는 사이 자리가 바뀌었으면 읽지 못한 것이다. 건너뛰되 그 까닭을 남긴다(#286 리뷰 2회차 SPEC-3 같은 모양).
     it("skips a transcript that changed while it was opened, saying so", async () => {
-      const home = await realpath(await folders.make("babojubot-transcript-"));
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const home = await realpath(
+        await folders.within(
+          folders.make("babojubot-transcript-"),
+          folderMakeMs,
+          "the transcript folder was not made"
+        )
+      );
       const projects = path.join(home, "config", "projects", "project");
       await mkdir(projects, { recursive: true });
       const file = path.join(projects, `${session}.jsonl`);
       await writeFile(file, transcript);
-      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-      onTestFinished(() => warned.mockRestore());
+      warned.mockClear().mockImplementation(() => {});
       const failing = { at: file, missed: [] as string[] };
       missing = failing;
       expect(await readTranscript(home, session)).toBeUndefined();
@@ -136,7 +162,12 @@ describe.each(readers)(
     // 가는 길의 폴더 자리에 둔 링크는 모든 시스템에서 본다. Windows의 폴더 링크(junction)는 권한 없이 만들 수 있고, 다른
     // 시스템은 `"junction"`을 무시하고 폴더를 가리키는 링크를 만든다(Node `fs.symlink`). junction의 대상은 절대 경로여야 한다.
     it("does not follow a link in place of a folder on the way to the transcript", async () => {
-      const home = await folders.make("babojubot-transcript-");
+      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const home = await folders.within(
+        folders.make("babojubot-transcript-"),
+        folderMakeMs,
+        "the transcript folder was not made"
+      );
       const elsewhere = path.join(home, "elsewhere");
       await mkdir(path.join(elsewhere, "projects", "project"), {
         recursive: true,
@@ -146,8 +177,7 @@ describe.each(readers)(
         transcript
       );
       await symlink(elsewhere, path.join(home, "config"), "junction");
-      const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-      onTestFinished(() => warned.mockRestore());
+      warned.mockClear().mockImplementation(() => {});
       expect(await readTranscript(home, session)).toBeUndefined();
       // 확인하지 못한 폴더는 "기록 없음"과 같지 않다. 건너뛰되 그 까닭을 남긴다(#286 리뷰 2회차 SPEC-3 같은 모양).
       expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
@@ -159,37 +189,47 @@ describe.each(readers)(
 
     it.skipIf(windows)(
       "answers nothing for a FIFO in place of the transcript without waiting for a writer",
-      { timeout: 10_000 },
       async () => {
-        const home = await folders.make("babojubot-transcript-");
+        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+        const home = await folders.within(
+          folders.make("babojubot-transcript-"),
+          folderMakeMs,
+          "the transcript folder was not made"
+        );
         const projects = path.join(home, "config", "projects", "project");
         await mkdir(projects, { recursive: true });
         const fifo = path.join(projects, `${session}.jsonl`);
-        execFileSync("mkfifo", [fifo], { timeout: 10_000 });
-        const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-        onTestFinished(() => warned.mockRestore());
-        // 읽기는 정리에 등록한 뒤 시작한다. 정리는 열기가 멈춰 있으면 쓰는 쪽으로 한 번 열어 풀어 주고(읽는 쪽이 없으면, 이미 끝났으면
-        // ENXIO), 그 읽기가 돌아오기를 확인한 뒤에만 폴더를 지운다.
-        const { reading } = folders.acquire(
-          () => ({ reading: readTranscript(home, session) }),
-          async (started) => {
-            try {
-              closeSync(
-                openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
-              );
-            } catch (error) {
-              if (!hasErrorCode("ENXIO")(error)) throw error;
-            }
-            await Promise.allSettled([started.reading]);
-          },
-          "the transcript read"
-        );
-        expect(await reading).toBeUndefined();
+        execFileSync("mkfifo", [fifo], {
+          timeout: childCommandMs,
+          killSignal: "SIGKILL",
+        });
+        warned.mockClear().mockImplementation(() => {});
+        // 읽기는 그 일 자체를 정리에 등록한 뒤 시작한다. 열기가 멈춰 있으면 정리의 첫 단계가 쓰는 쪽으로 한 번 열어 풀어 주고(읽는
+        // 쪽이 없으면, 이미 끝났으면 ENXIO), 그 읽기가 끝나기를 확인한 뒤에만 폴더를 지운다.
+        folders.atClose(() => {
+          try {
+            closeSync(
+              openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
+            );
+          } catch (error) {
+            if (!hasErrorCode("ENXIO")(error)) throw error;
+          }
+        });
+        expect(
+          await ownedStep(
+            folders,
+            "the transcript read",
+            // 두 읽기 함수의 결과 형이 달라 시작의 결과를 하나의 Promise로 적는다(획득은 Promise를 돌려주는 시작만 받는다).
+            (): Promise<unknown> => readTranscript(home, session),
+            fileReadMs
+          )
+        ).toBeUndefined();
         // 기록 자리의 특수 파일은 기록이 없는 것이 아니라 확인하지 못한 것이다. 건너뛰되 그 까닭을 남긴다(#286 PR 1 parent 점검).
         expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
           "[provider] a Claude session transcript is not a regular file",
         ]);
-      }
+      },
+      runnerMs([folderMakeMs, childCommandMs, fileReadMs])
     );
   }
 );

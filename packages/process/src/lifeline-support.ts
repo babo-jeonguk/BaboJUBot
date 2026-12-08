@@ -1,9 +1,12 @@
+import { EventEmitter, once } from "node:events";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
-import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
 import { acquireListener } from "./test-cleanup.ts";
 import { within } from "./test-support.ts";
+
+/** 연결이 오기·닫히기를 기다리는 기본 상한(`connected`·`closed`). 러너 시한은 이 이름으로 센다. */
+export const lifelineWaitMs = 10_000;
 
 /** 시험 프로그램 안에서 연결을 쥐는 실제 파일. */
 const holder = fileURLToPath(
@@ -20,7 +23,8 @@ const holder = fileURLToPath(
 function watchLifelines(server: net.Server) {
   /** 이름 → 그 연결. 닫히면 `closed`가 이행한다. */
   const lines = new Map<string, { open: boolean; closed: Promise<void> }>();
-  const arrived = new Map<string, () => void>();
+  /** 이름이 온 사건(`line:<이름>`). 기다리는 쪽은 그 사건을 기다린다(이름마다 기다리는 쪽이 여럿이어도 모두 받는다). */
+  const arrivals = new EventEmitter();
   server.on("connection", (socket) => {
     let buffer = "";
     // 끝난 프로그램의 연결은 Windows에서 재설정(ECONNRESET)으로 끝난다. 닫힘으로 다루고 오류는 그 신호로만 본다.
@@ -41,7 +45,7 @@ function watchLifelines(server: net.Server) {
         ),
       };
       lines.set(name, line);
-      arrived.get(name)?.();
+      arrivals.emit(`line:${name}`);
       // 이름을 받았다고 답한다. 프로그램은 이 답 뒤에 이어 갈 수 있다(`hold`의 `then`).
       socket.write("ok\n");
     };
@@ -50,7 +54,7 @@ function watchLifelines(server: net.Server) {
   const connected = (name: string) =>
     lines.has(name)
       ? Promise.resolve()
-      : new Promise<void>((resolve) => arrived.set(name, resolve));
+      : once(arrivals, `line:${name}`).then(() => undefined);
   return (port: number) => ({
     port,
     /**
@@ -66,10 +70,10 @@ function watchLifelines(server: net.Server) {
     hold: (name: string, then = "") =>
       `{ process.getBuiltinModule("node:module").createRequire(${JSON.stringify(holder)})(${JSON.stringify(holder)}).hold(${port}, ${JSON.stringify(name)}, () => { ${then} }); }`,
     /** `name`의 연결이 왔을 때까지 기다린다. */
-    connected: (name: string, ms = 10_000) =>
+    connected: (name: string, ms = lifelineWaitMs) =>
       within(connected(name), ms, `${name} did not connect`),
     /** `name`의 프로그램이 끝나 연결이 닫힐 때까지 기다린다. 연결이 온 적이 없으면 그것부터 기다린다. */
-    closed: async (name: string, ms = 10_000) =>
+    closed: async (name: string, ms = lifelineWaitMs) =>
       within(
         connected(name).then(() => lines.get(name)!.closed),
         ms,
@@ -118,59 +122,3 @@ export async function acquireLifelines(
 
 /** lifelines로 프로그램의 삶을 보는 도움(닫기 없이). */
 export type LifelineWatch = ReturnType<ReturnType<typeof watchLifelines>>;
-
-/**
- * 옛 입구: 서버를 직접 열고 닫기를 부른 쪽에 맡긴다. 듣기를 `listen(…, resolve)`로 상한 안에서 기다려, 상한 뒤에 들은 서버가 남을 수
- * 있다. 다른 패키지의 호출자를 옮기는 #270 PR 5의 하위 PR이 `acquireLifelines`로 옮기고 마지막 호출자와 함께 지운다.
- */
-export async function openLifelines() {
-  const server = net.createServer();
-  /** 받은 모든 연결. 이름(첫 줄)을 보내기 전에 멈춘 프로그램의 연결도 받은 즉시 정리 대상이다(`close`). */
-  const sockets = new Set<net.Socket>();
-  server.on("connection", (socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
-  });
-  const watch = watchLifelines(server);
-  /** 서버와 받은 연결(이름을 보내지 않은 연결 포함)을 닫고, 닫기의 실패를 거절로 상한 안에 알린다. */
-  const closeAll = async () => {
-    for (const socket of sockets) socket.destroy();
-    await within(
-      new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve()))
-      ),
-      10_000,
-      "the lifeline server did not close"
-    );
-  };
-  try {
-    await within(
-      new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", () => resolve());
-      }),
-      10_000,
-      "the lifeline server did not start listening"
-    );
-  } catch (error) {
-    // 부른 쪽은 서버를 받지 못해 닫을 수 없다. 듣고 있는 서버(`listening`은 듣기를 마친 순간부터 참이다)는 여기서 닫고 그 끝을
-    // 기다리며, 닫기의 실패는 듣기의 실패와 함께 알린다(#287 리뷰 권고). 듣지 못한 서버는 닫을 것이 없다.
-    const failures = server.listening ? await attemptEach([closeAll]) : [];
-    throw combinedFailure(
-      [error, ...failures],
-      "the lifeline server did not start"
-    );
-  }
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("the lifeline server has no port");
-  const { port } = address;
-
-  return {
-    ...watch(port),
-    /** 서버와 남은 연결(이름을 보내지 않은 연결 포함)을 닫는다. 남은 연결이 있으면 그 프로그램은 시험이 따로 끈다. */
-    close: closeAll,
-  };
-}
-
-export type Lifelines = Awaited<ReturnType<typeof openLifelines>>;

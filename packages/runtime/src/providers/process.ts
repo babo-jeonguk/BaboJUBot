@@ -32,7 +32,9 @@ const defaultMaxLineLength = 64 * 1024 * 1024;
 /** JSON으로 읽지 못한 줄. 들어온 `unknown`과 겹치지 않는 값이다. */
 const unreadable = Symbol("unreadable");
 /** 트리를 끈 뒤 출력이 닫히기를 기다리는 상한. 트리가 끝났으면 출력을 쥔 프로그램이 없어 곧 닫힌다. 넘기면 트리 밖의 누군가가 출력을 쥔 것이다. */
-const outputCloseLimitMs = 10_000;
+export const outputCloseLimitMs = 10_000;
+/** 끝을 청한 실행 시도(`end`)의 입력을 닫은 뒤 트리를 끄기 전의 유예. 그 안에 프로그램이 스스로 끝날 기회를 준다. */
+export const inputCloseGraceMs = 2000;
 
 /** 프로그램 출력이 로그인 문제를 말하는가. 공개 기록에 옮기지 않고 판단에만 쓴다. */
 export const saysLoginProblem = (text: unknown) =>
@@ -324,7 +326,7 @@ export function startProcess(options: {
     term = clock.setTimeout(() => {
       stoppedAfterInputClosed = true;
       stopTree();
-    }, 2000);
+    }, inputCloseGraceMs);
   };
   const write = (frame: unknown) => {
     if (closed || tree.stdin.destroyed || tree.stdin.writableEnded)

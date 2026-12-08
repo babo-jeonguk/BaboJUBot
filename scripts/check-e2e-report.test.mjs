@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { combine, expectedSpecs, judge } from "./check-e2e-report.mjs";
-import { removeFolder } from "@babojubot/process/remove-folder";
+import {
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 
 // Playwright JSON 보고서의 모양(파일별 suite → specs → tests, 시험마다 기대 상태·주석·결과 상태)을 줄여 만든다.
 /**
@@ -322,78 +325,97 @@ const script = fileURLToPath(
   new URL("./check-e2e-report.mjs", import.meta.url)
 );
 
-test("prints the counts and fails the command for a rejected or unreadable report", (context) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "e2e-report-"));
-  context.after(() => removeFolder(dir));
-  const run = (data, ...args) => {
-    const file = path.join(dir, "report.json");
-    writeFileSync(file, data);
-    return spawnSync(process.execPath, [script, ...args, file], {
-      encoding: "utf8",
-    });
-  };
-  const total = everySpec().length;
-  const ok = run(JSON.stringify(report(everySpec())), "--os", "linux");
-  assert.equal(ok.status, 0, ok.stderr);
-  assert.match(
-    ok.stdout,
-    new RegExp(
-      `E2E on linux: ${total} tests, ${total - 1} passed, 0 failed, 0 flaky, 1 skipped`
-    )
-  );
-  const failed = run(
-    JSON.stringify(
-      report([
-        ...everySpec(),
-        { ...passing("home.spec.ts", "b"), status: "unexpected" },
-      ])
-    ),
-    "--os",
-    "linux"
-  );
-  assert.equal(failed.status, 1);
-  assert.match(failed.stderr, /failed: home\.spec\.ts/);
-  assert.equal(run("not json", "--os", "linux").status, 1);
-  // 어느 시스템의 실행인지 밝히지 않으면 시스템별 건너뜀을 판정할 수 없다.
-  const noOs = run(JSON.stringify(report(everySpec())));
-  assert.equal(noOs.status, 1);
-  assert.match(noOs.stderr, /usage:/);
-});
+test("prints the counts and fails the command for a rejected or unreadable report", () =>
+  withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("e2e-report-"),
+      folderMakeMs,
+      "the e2e-report folder was not made"
+    );
+    const run = (data, ...args) => {
+      const file = path.join(dir, "report.json");
+      writeFileSync(file, data);
+      const result = spawnSync(process.execPath, [script, ...args, file], {
+        timeout: childCommandMs,
+        killSignal: "SIGKILL",
+        encoding: "utf8",
+      });
+      assert.ifError(result.error);
+      assert.equal(result.signal, null, result.stderr);
+      return result;
+    };
+    const total = everySpec().length;
+    const ok = run(JSON.stringify(report(everySpec())), "--os", "linux");
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(
+      ok.stdout,
+      new RegExp(
+        `E2E on linux: ${total} tests, ${total - 1} passed, 0 failed, 0 flaky, 1 skipped`
+      )
+    );
+    const failed = run(
+      JSON.stringify(
+        report([
+          ...everySpec(),
+          { ...passing("home.spec.ts", "b"), status: "unexpected" },
+        ])
+      ),
+      "--os",
+      "linux"
+    );
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /failed: home\.spec\.ts/);
+    assert.equal(run("not json", "--os", "linux").status, 1);
+    // 어느 시스템의 실행인지 밝히지 않으면 시스템별 건너뜀을 판정할 수 없다.
+    const noOs = run(JSON.stringify(report(everySpec())));
+    assert.equal(noOs.status, 1);
+    assert.match(noOs.stderr, /usage:/);
+  }));
 
-test("fails the command when one of several reports is unreadable or none is given", (context) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "e2e-report-"));
-  context.after(() => removeFolder(dir));
-  const [first, ...rest] = everySpec();
-  assert.ok(first, "no test case");
-  const good = path.join(dir, "good.json");
-  const other = path.join(dir, "other.json");
-  const bad = path.join(dir, "bad.json");
-  writeFileSync(
-    good,
-    JSON.stringify(report([first], { shard: { current: 1, total: 2 } }))
-  );
-  writeFileSync(
-    other,
-    JSON.stringify(report(rest, { shard: { current: 2, total: 2 } }))
-  );
-  writeFileSync(bad, "not json");
-  const run = (...args) =>
-    spawnSync(process.execPath, [script, "--os", "windows", ...args], {
-      encoding: "utf8",
-    });
-  const overlapped = run(good, good);
-  assert.equal(overlapped.status, 1);
-  assert.match(overlapped.stderr, /shard reports overlap/);
-  const ok = run(good, other);
-  assert.equal(ok.status, 0, ok.stderr);
-  assert.match(
-    ok.stdout,
-    new RegExp(`E2E on windows: ${everySpec().length} tests`)
-  );
-  const failed = run(good, bad);
-  assert.equal(failed.status, 1);
-  assert.match(failed.stderr, /cannot read E2E report/);
-  const none = run();
-  assert.equal(none.status, 1);
-  assert.match(none.stderr, /usage:/);
-});
+test("fails the command when one of several reports is unreadable or none is given", () =>
+  withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("e2e-report-"),
+      folderMakeMs,
+      "the e2e-report folder was not made"
+    );
+    const [first, ...rest] = everySpec();
+    assert.ok(first, "no test case");
+    const good = path.join(dir, "good.json");
+    const other = path.join(dir, "other.json");
+    const bad = path.join(dir, "bad.json");
+    writeFileSync(
+      good,
+      JSON.stringify(report([first], { shard: { current: 1, total: 2 } }))
+    );
+    writeFileSync(
+      other,
+      JSON.stringify(report(rest, { shard: { current: 2, total: 2 } }))
+    );
+    writeFileSync(bad, "not json");
+    const run = (...args) => {
+      const result = spawnSync(
+        process.execPath,
+        [script, "--os", "windows", ...args],
+        { timeout: childCommandMs, killSignal: "SIGKILL", encoding: "utf8" }
+      );
+      assert.ifError(result.error);
+      assert.equal(result.signal, null, result.stderr);
+      return result;
+    };
+    const overlapped = run(good, good);
+    assert.equal(overlapped.status, 1);
+    assert.match(overlapped.stderr, /shard reports overlap/);
+    const ok = run(good, other);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(
+      ok.stdout,
+      new RegExp(`E2E on windows: ${everySpec().length} tests`)
+    );
+    const failed = run(good, bad);
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /cannot read E2E report/);
+    const none = run();
+    assert.equal(none.status, 1);
+    assert.match(none.stderr, /usage:/);
+  }));

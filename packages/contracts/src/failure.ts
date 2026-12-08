@@ -194,7 +194,7 @@ export function failureCode(error: unknown): string {
 
 /**
  * 서로 독립인 일(끄기·닫기·지우기 같은 정리)을 차례로 모두 시도하고 실패를 돌려준다. 앞 일이 실패해도 뒤 일을 한다. 동기로 던지든
- * 거절하든 실패로 모은다. 실패를 원래 실패와 함께 묶어야 하는 쪽(`withCleanup`)이 쓰는 바탕이며, 보통은 `attemptAll`을 쓴다.
+ * 거절하든 실패로 모은다. 실패를 원래 실패와 함께 묶어야 하는 쪽(서버 끄기, 시험의 차례 정리)이 쓰는 바탕이며, 보통은 `attemptAll`을 쓴다.
  * 실패를 모으는 일을 따로 짜지 않는다(lint `product/no-failure-collecting`).
  */
 export async function attemptEach(

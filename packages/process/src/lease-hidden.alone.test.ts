@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { leaseVariable, processStartTicks } from "./lease.ts";
 import { exited, readyLine } from "./process-test-support.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
+import { childCommandMs } from "./test-cleanup.ts";
 import {
   commandFailure,
   probeEnvironment,
@@ -42,12 +43,11 @@ const scopes = probeEnvironment({
     unsupported: `${process.platform}에는 systemd가 없다`,
   }),
   probe: () => {
-    const missing = commandFailure("systemd-run", [
-      "--user",
-      "--scope",
-      "--quiet",
-      "true",
-    ]);
+    const missing = commandFailure(
+      "systemd-run",
+      ["--user", "--scope", "--quiet", "true"],
+      childCommandMs
+    );
     return missing === undefined ? { value: true } : { missing };
   },
 });

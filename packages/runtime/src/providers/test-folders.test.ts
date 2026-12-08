@@ -1,24 +1,44 @@
 import { existsSync } from "node:fs";
-import { removeFolder } from "@babojubot/process/remove-folder";
-import { within } from "@babojubot/process/test-support";
-import { expect, it, onTestFinished, vi } from "vitest";
-import { testFolders } from "./test-folders.ts";
-import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
+import { expect, it, vi } from "vitest";
+import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import { providerOwnership, type CallLimits } from "./test-folders.ts";
+import type {
+  RunResult,
+  RuntimeAdapter,
+  SteerOutcome,
+} from "@babojubot/contracts";
 import { fakeDeclarations } from "../testing.ts";
-import { request } from "./test-support.ts";
-import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { request, waitMs } from "./test-support.ts";
+import {
+  awaitedLater,
+  folderMakeMs,
+  neverAborted,
+} from "@babojubot/process/test-cleanup";
 
-// 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. hook을 바꿔 끼워 정리를 시험이 직접 부른다.
+// 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. 정리를 시험이 직접 부르는 소유자(`drivenTestFolders`)에 프로바이더 입구를 붙인다.
 // 폴더·프로그램 정리 자체의 시험은 @babojubot/process의 test-folders.test.ts에 있고, 여기는 프로바이더 연결 맡기기만 본다.
 function folders(options?: { stopTimeoutMs?: number }) {
-  let cleanup!: () => Promise<void>;
-  const made = testFolders((run) => {
-    cleanup = run;
-  }, options);
-  // 본문이 정리를 부르기 전에 실패해도 얻은 것이 남지 않게 같은 정리를 시험 끝에도 건다(이미 돈 정리는 다시 돌아도 아무것도 하지 않는다).
-  onTestFinished(() => cleanup());
-  return { ...made, cleanup: () => cleanup() };
+  const owner = drivenTestFolders(options);
+  return { ...owner, ...providerOwnership(owner) };
 }
+/**
+ * 시험이 만든 가짜 일의 끝 상한. 가짜 실행은 멈춤 신호를 받고 곧(20 ms 뒤) 끝나고, 가짜 호출·실행 시도·끼워 넣기는 바로 끝난다. 제품 상한이 없는
+ * 일이라 시험의 보고하는 기다림 하나(`waitMs`)를 준다.
+ */
+const fakeCallLimits = {
+  execute: waitMs,
+  checkReadiness: waitMs,
+  steer: waitMs,
+} satisfies CallLimits;
+/** 멈춤 신호를 받아도 끝나지 않는 가짜 실행(`stuck`)의 끝 상한. 정리가 그 시한에 걸려 실패하는 것을 짧게 본다(결과는 길이와 무관하다). */
+const stuckEndMs = 50;
+const stuckCallLimits = {
+  execute: stuckEndMs,
+  checkReadiness: stuckEndMs,
+  steer: stuckEndMs,
+} satisfies CallLimits;
+/** 시험하는 소유자가 일부러 남긴 폴더와 붙잡은 실행을 맡는 이 파일의 소유자. 시험마다 그 끝에 정리한다. */
+const leftovers = testFolders();
 
 /**
  * 멈춤 신호를 받아야 끝나는 실행 시도. `stuck`이면 신호를 받아도 끝나지 않고, 시험이 `letGo`로 풀어야 끝난다.
@@ -39,10 +59,11 @@ function heldProvider(
       nextSession: null,
     };
   };
-  const gate = Promise.withResolvers<void>();
+  // 붙잡은 실행은 이 파일 소유자의 gate를 기다린다: 시험이 풀기 전에 실패해도 그 정리의 첫 동기 단계가 연다. 멈춤 신호는 받지 않는다.
+  const gate = leftovers.gate();
   const execute: RuntimeAdapter["execute"] = (_request, { signal }) =>
     stuck
-      ? gate.promise.then(end)
+      ? gate.wait(neverAborted).then(end)
       : new Promise<RunResult>((resolve) => {
           signal.addEventListener("abort", () =>
             setTimeout(() => resolve(end()), 20)
@@ -50,27 +71,20 @@ function heldProvider(
         });
   return {
     adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter,
-    letGo: () => gate.resolve(),
+    letGo: () => gate.open(),
   };
 }
 
 /**
- * 시험이 붙잡은 실행을 남긴 폴더의 정리. 시험이 풀기 전에 실패해도 실행을 풀고, 그 실행이 돌아온 것을 상한 안에서 확인한 뒤에만
- * 폴더를 지운다(한 정리 안의 차례). 돌아오지 않으면 폴더를 남기고 실패한다.
+ * 시험이 붙잡은 실행과 그 실행이 남긴 폴더를 이 파일의 소유자에 맡긴다. 시험이 풀기 전에 실패해도 정리의 첫 단계가 실행의 gate를 열고
+ * (`heldProvider`), 그 실행이 돌아온 것을 소유자가 준 기한 안에서 확인한 뒤에만 폴더를 지운다. 돌아오지 않으면 폴더를 남기고 실패한다.
  */
-async function endHeldRun(
-  letGo: () => void,
-  { run }: { run?: Promise<RunResult> },
-  root: string
-) {
-  letGo();
-  if (run)
-    await within(
-      run,
-      5_000,
-      "the held provider run did not end after it was let go"
-    );
-  await removeFolder(root);
+function leaveHeldRun(held: { run?: Promise<RunResult> }, root: string) {
+  leftovers.own(async (deadline) => {
+    if (held.run)
+      await deadline.within(held.run, "the held provider run to end");
+  }, "the held provider run");
+  leftovers.adopt(root);
 }
 
 const runOptions = () => ({
@@ -80,9 +94,13 @@ const runOptions = () => ({
 
 it("stops a provider run a failed test left in progress and removes the folder only after the run ends", async () => {
   const test = folders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const order: string[] = [];
-  const provider = test.ownProvider(heldProvider(order, root));
+  const provider = test.ownProvider(heldProvider(order, root), fakeCallLimits);
   // 시험이 실행을 시작한 뒤 결과를 기다리기 전에 단언·시한으로 실패했다.
   const run = awaitedLater(provider.adapter.execute(request(), runOptions()));
   await test.cleanup();
@@ -93,17 +111,21 @@ it("stops a provider run a failed test left in progress and removes the folder o
 
 it("keeps the folder and fails by name when a provider run does not end after the stop", async () => {
   const test = folders({ stopTimeoutMs: 50 });
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const held: { run?: Promise<RunResult> } = {};
   const order: string[] = [];
   const made = heldProvider(order, root, { stuck: true });
-  onTestFinished(() => endHeldRun(made.letGo, held, root));
-  const provider = test.ownProvider(made);
+  leaveHeldRun(held, root);
+  const provider = test.ownProvider(made, stuckCallLimits);
   const run = awaitedLater(
     (held.run = provider.adapter.execute(request(), runOptions()))
   );
   await expect(test.cleanup()).rejects.toThrow(
-    "provider run did not stop within 50 ms"
+    `the acquisition of provider run did not end within ${stuckEndMs} ms`
   );
   expect(existsSync(root)).toBe(true);
   // 남긴 폴더 안에서 실행이 늦게 끝난다.
@@ -112,13 +134,48 @@ it("keeps the folder and fails by name when a provider run does not end after th
   expect(order).toEqual(["run ended with folder"]);
 });
 
+// 제품 호출은 그 일 자체를 소유자가 얻는다: 시험이 받지 않은 거절(결과를 기다리기 전에 시험이 실패한 길 등)은 정리가 원인과 함께
+// 알린다. 정리가 돌아오기만 기다리며 거절을 버리면 그 실패가 어디에도 남지 않았다.
+it("reports a provider call's rejection the test did not receive", async () => {
+  const test = folders();
+  const refused = new Error("the provider call failed");
+  const call = awaitedLater(
+    test.ownCall(
+      new AbortController().signal,
+      () => Promise.reject(refused),
+      waitMs
+    )
+  );
+  // 정리는 그 호출의 실패를 원인으로 품은 획득 실패로 알린다.
+  await expect(test.cleanup()).rejects.toMatchObject({
+    message: "provider run failed",
+    cause: refused,
+  }); // 정리가 알린 뒤에 기다린 거절은 받은 것으로 치지 않는다(이미 알렸다).
+  await expect(call).rejects.toBe(refused);
+});
+
+it("does not report a provider call's rejection the test received", async () => {
+  const test = folders();
+  const refused = new Error("the provider call failed");
+  const call = test.ownCall(
+    new AbortController().signal,
+    () => Promise.reject(refused),
+    waitMs
+  );
+  expect(
+    await test.rejection(call, waitMs, "the provider call was not refused")
+  ).toBe(refused);
+  await test.cleanup();
+});
+
 // 소유자는 제품 호출을 등록한 뒤에 시작한다. 정리가 시작돼 닫힌 소유자는 호출을 시작하지 않고 던진다(시작된 호출이 추적 밖에 남지 않는다).
 it("does not start a provider call once its cleanup has begun", async () => {
   const test = folders();
   const execute = vi.fn<RuntimeAdapter["execute"]>();
-  const provider = test.ownProvider({
-    adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter,
-  });
+  const provider = test.ownProvider(
+    { adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter },
+    fakeCallLimits
+  );
   const cleaning = test.cleanup();
   expect(() => provider.adapter.execute(request(), runOptions())).toThrow(
     "the test folders were already cleaned up"
@@ -129,10 +186,16 @@ it("does not start a provider call once its cleanup has begun", async () => {
 
 it("owns the runs of providers made by a factory passed around as a value", async () => {
   const test = folders();
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const order: string[] = [];
   // 시험 표(describe.each·it.each)나 연결 설정에 담아 넘긴 factory도 만든 연결의 실행을 정리에 맡긴다.
-  const table = [{ create: test.owning(() => heldProvider(order, root)) }];
+  const table = [
+    { create: test.owning(() => heldProvider(order, root), fakeCallLimits) },
+  ];
   const runs = table.map(({ create }) =>
     create().adapter.execute(request(), runOptions())
   );
@@ -146,23 +209,82 @@ it("owns the runs of providers made by a factory passed around as a value", asyn
 
 it("owns a provider once even when it is handed to cleanup twice", async () => {
   const test = folders({ stopTimeoutMs: 50 });
-  const root = await test.make("test-folders-");
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
   const held: { run?: Promise<RunResult> } = {};
   const made = heldProvider([], root, { stuck: true });
-  onTestFinished(() => endHeldRun(made.letGo, held, root));
+  leaveHeldRun(held, root);
   // owning으로 묶은 factory가 만든 연결을 다시 ownProvider로 감싸도 실행은 정리에 한 번만 맡겨진다.
-  const create = test.owning(() => made);
-  const provider = test.ownProvider(create());
+  const create = test.owning(() => made, stuckCallLimits);
+  const provider = test.ownProvider(create(), stuckCallLimits);
   const run = awaitedLater(
     (held.run = provider.adapter.execute(request(), runOptions()))
   );
   const failure = await test.cleanup().catch((error: unknown) => error);
   expect(failure).not.toBeInstanceOf(AggregateError);
   expect(failure).toMatchObject({
-    message: "provider run did not stop within 50 ms",
+    message: `the acquisition of provider run did not end within ${stuckEndMs} ms`,
   });
   made.letGo();
   await expect(run).resolves.toMatchObject({ stopReason: "cancelled" });
+});
+
+// 연결에 있는 호출은 맡길 때 끝 상한이 있어야 한다. 없으면 정리가 소유자 기본값으로 조용히 줄어든 시한을 쓰게 되므로 맡기지 않고 던진다.
+it("refuses to own a provider whose steer has no end limit", () => {
+  const test = folders();
+  const { adapter } = heldProvider([], "unused");
+  const steering: RuntimeAdapter = {
+    ...adapter,
+    steer: async () => "accepted",
+  };
+  expect(() =>
+    test.ownProvider(
+      { adapter: steering },
+      { execute: waitMs, checkReadiness: waitMs }
+    )
+  ).toThrow(
+    "the provider has steer but no end limit was given for it (CallLimits.steer)"
+  );
+});
+
+// 끼워 넣기는 멈춤 신호를 받지 않는다. 정리는 그 끝을 연결의 끼워 넣기 상한 안에서 확인하고, 끝나지 않으면 폴더를 남기고 그 이름으로 실패한다.
+it("keeps the folder and fails by name when a provider steer does not end", async () => {
+  const test = folders({ stopTimeoutMs: 50 });
+  const root = await test.within(
+    test.make("test-folders-"),
+    folderMakeMs,
+    "the test folder was not made"
+  );
+  const { adapter } = heldProvider([], root);
+  // 붙잡은 끼워 넣기는 이 파일 소유자의 gate를 기다린다: 시험이 끝나면 그 정리가 열고 남긴 폴더를 지운다.
+  const gate = leftovers.gate();
+  const steering: RuntimeAdapter = {
+    ...adapter,
+    steer: () => gate.wait(neverAborted).then((): SteerOutcome => "accepted"),
+  };
+  leftovers.adopt(root);
+  const { steer } = test.ownProvider(
+    { adapter: steering },
+    stuckCallLimits
+  ).adapter;
+  if (steer === undefined) throw new Error("the owned adapter lost its steer");
+  const steered = awaitedLater(
+    steer({
+      runId: "run",
+      messageId: "message",
+      conversationId: "conversation",
+      body: "steer",
+    })
+  );
+  await expect(test.cleanup()).rejects.toThrow(
+    `the acquisition of a provider steer did not end within ${stuckEndMs} ms`
+  );
+  expect(existsSync(root)).toBe(true);
+  gate.open();
+  await expect(steered).resolves.toBe("accepted");
 });
 
 // 실행 시도의 끝(`done`)은 그 프로그램이 끝났다는 증거가 아니다. 제품은 트리의 끝을 확인하지 못해도 `broken: true`로 끝낸다.
@@ -174,13 +296,20 @@ it.each([
   "ends a run attempt it owns and $cleanup the folder when the attempt reports broken: $broken",
   async ({ broken, left }) => {
     const test = folders();
-    const root = await test.make("test-folders-");
-    onTestFinished(() => removeFolder(root));
+    const root = await test.within(
+      test.make("test-folders-"),
+      folderMakeMs,
+      "the test folder was not made"
+    );
+    leftovers.adopt(root);
     const ended: string[] = [];
-    test.ownRun(() => ({
-      end: () => ended.push("end"),
-      done: Promise.resolve({ broken }),
-    }));
+    test.ownRun(
+      () => ({
+        end: () => ended.push("end"),
+        done: Promise.resolve({ broken }),
+      }),
+      waitMs
+    );
     const cleaned = test.cleanup();
     if (broken)
       await expect(cleaned).rejects.toThrow(
@@ -211,7 +340,7 @@ it("does not start a run attempt once its cleanup has begun", async () => {
     done: Promise.resolve({ broken: false }),
   }));
   const cleaning = test.cleanup();
-  expect(() => test.ownRun(start)).toThrow(
+  expect(() => test.ownRun(start, waitMs)).toThrow(
     "the test folders were already cleaned up"
   );
   expect(start).not.toHaveBeenCalled();
@@ -246,8 +375,12 @@ it.each([
   "judges a launched tree's real stop that fails with $failure (by $by) when the scene expects $expectStop",
   async ({ failure, by, expectStop, kept }) => {
     const test = folders();
-    const root = await test.make("test-folders-");
-    onTestFinished(() => removeFolder(root));
+    const root = await test.within(
+      test.make("test-folders-"),
+      folderMakeMs,
+      "the test folder was not made"
+    );
+    leftovers.adopt(root);
     const stops: string[] = [];
     const tree = {
       stop: async () => {

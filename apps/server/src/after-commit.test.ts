@@ -1,6 +1,6 @@
-import { testFolders } from "@babojubot/process/testing";
+import { testFolders, ownedSpy } from "@babojubot/process/testing";
 import type { Event } from "@babojubot/contracts";
-import { fakeClock, neverAborted, ownedSpy } from "../test/support.ts";
+import { fakeClock, neverAborted } from "../test/support.ts";
 import type { RunCancellation } from "@babojubot/core";
 import { refused, stored, type AfterCommit } from "@babojubot/db";
 import { describe, expect, it, vi } from "vitest";

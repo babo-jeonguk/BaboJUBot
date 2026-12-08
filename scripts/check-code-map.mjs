@@ -41,6 +41,8 @@ import {
   resolvePackageEntry,
 } from "./package-exports.ts";
 
+/** 저장소 파일 목록(git ls-files) 한 번의 상한. 시험은 이 이름으로 이 명령 한 번의 시한을 센다. */
+export const fileListMs = 60_000;
 const segment = "[A-Za-z_$#][\\w$]*(?:-[\\w$]+)*";
 const namePattern = new RegExp(
   `^(${segment}(?:\\.${segment})*)(?:\\((?:[^()]|\\([^()]*\\))*\\))?$`
@@ -735,7 +737,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const files = execFileSync(
     "git",
     ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-    { cwd: root, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" }
+    { cwd: root, encoding: "utf8", timeout: fileListMs, killSignal: "SIGKILL" }
   )
     .split("\0")
     .filter(Boolean);

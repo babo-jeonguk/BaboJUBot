@@ -1,5 +1,6 @@
 import type { Readable } from "node:stream";
 import { callAttribution } from "@babojubot/process/call-arming";
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 
 // 계약 시험(runtime-contract.ts)이 실행 시도가 띄운 것을 그 실행 시도에 귀속해 보고, 돌아온 뒤를 판정한다. 판정·활동 기록·수집과
 // 귀속을 계약 시험 밖의 작은 단위로 떼어 program-watch-support.test.ts가 결함 사례로 시험한다(#294 외부 리뷰 1회차 SPEC-2,
@@ -306,14 +307,8 @@ export function settleProblems(
   owner: Owner,
   launches?: "programs" | "nothing"
 ): Problem[] {
-  const notEnded = owner.notEndedAtReturn;
-  if (notEnded === undefined)
-    throw new Error(`${owner.name}: the run has not returned yet`);
-  const total = owner.launches.length;
+  const ending = endProblems(owner);
   const started = owner.launches.filter(startedProgram).length;
-  const startCauses = owner.launches.flatMap((launch) =>
-    causeOf(launch.started)
-  );
   const problems: Problem[] = [];
   if (launches === "programs" && started === 0)
     problems.push({
@@ -326,6 +321,23 @@ export function settleProblems(
       problem: `declares that it starts nothing, but this run started ${programs(started)}`,
       causes: [],
     });
+  return [...problems, ...ending];
+}
+
+/**
+ * 돌아온 실행 시도가 띄운 것의 끝을 판정한다: 시작을 확인하지 못한 것(시작했는지 모르면 끝났는지도 모른다)과 돌아올 때 끝나지 않은
+ * 것. 선언(`launches`)과 무관한 "끝났는가"만 본다. 정리 사슬(`judgeAtCleanup`)과 본문 판정(`settleProblems`)이 같이 쓴다. 돌아오기
+ * 전에 부르면 던진다.
+ */
+export function endProblems(owner: Owner): Problem[] {
+  const notEnded = owner.notEndedAtReturn;
+  if (notEnded === undefined)
+    throw new Error(`${owner.name}: the run has not returned yet`);
+  const total = owner.launches.length;
+  const startCauses = owner.launches.flatMap((launch) =>
+    causeOf(launch.started)
+  );
+  const problems: Problem[] = [];
   if (startCauses.length > 0)
     problems.push({
       problem: `the start of ${startCauses.length} of the ${total} launches the run made could not be confirmed`,
@@ -338,6 +350,28 @@ export function settleProblems(
       causes: notEnded.flatMap((launch) => causeOf(launch.state)),
     });
   return problems;
+}
+
+/**
+ * 실행 시도(또는 준비 확인) `owner`의 판정(띄운 것의 끝 `endProblems`, 돌아온 뒤의 일 `lateProblems`)을 시험 자원 소유자
+ * `resources`의 정리에 맡긴다. 그 실행 시도를 얻기 전에 부른다: 정리는
+ * 늦게 맡긴 것부터 놓으므로 판정은 그 실행 시도의 끝 확인 뒤, 폴더 지우기 앞에 돈다. 문제가 있으면 정리 실패로 남아 폴더를 남긴다.
+ * 본문이 판정 전에 실패해도 같은 판정이 돈다.
+ */
+export function judgeAtCleanup(
+  resources: Pick<ResourceOwner, "own">,
+  owner: Owner,
+  what: string
+) {
+  resources.own(async () => {
+    // 끝을 확인하지 못한 실행 시도는 돌아오지 않았을 수도 있다: 그때 `endProblems`가 던져 그것도 정리 실패로 남는다.
+    const problems = [...endProblems(owner), ...lateProblems(owner)];
+    if (problems.length > 0)
+      throw new Error(
+        `${what}: ${problems.map(({ problem }) => problem).join("; ")}`,
+        { cause: problems.flatMap(({ causes }) => causes) }
+      );
+  }, what);
 }
 
 /** 돌아온 뒤에 생긴 일(활동, 띄운 것)을 문장과 원인으로 돌려준다. 시험이 끝날 때 본다. */

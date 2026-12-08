@@ -1,14 +1,20 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterAll, vi } from "vitest";
+import { vi } from "vitest";
 import { describeRuntimeContract } from "./runtime-contract.ts";
-import { createAntigravityProvider as unownedAntigravityProvider } from "./providers/antigravity.ts";
-import { createKiroProvider as unownedKiroProvider } from "./providers/kiro.ts";
-import { createGrokProvider as unownedGrokProvider } from "./providers/grok.ts";
-import { createCursorProvider as unownedCursorProvider } from "./providers/cursor.ts";
-import { createOpenCodeProvider as unownedOpenCodeProvider } from "./providers/opencode.ts";
-import { saying } from "./providers/test-support.ts";
-import { testFolders } from "./providers/test-folders.ts";
+import { createAntigravityProvider } from "./providers/antigravity.ts";
+import { createKiroProvider } from "./providers/kiro.ts";
+import { createGrokProvider } from "./providers/grok.ts";
+import { createCursorProvider } from "./providers/cursor.ts";
+import { createOpenCodeProvider } from "./providers/opencode.ts";
+import {
+  saying,
+  antigravityCallLimits,
+  cursorCallLimits,
+  grokCallLimits,
+  kiroCallLimits,
+  openCodeCallLimits,
+} from "./providers/test-support.ts";
 
 // 실행 시도가 띄운 프로그램의 끝을 계약 시험이 신호로 본다(runtime-contract.ts 약속 2). 실행 시도의 프로그램(`startProcess`)과
 // 공용 실행(`launchTree`·`runTree`)을 모두 본다.
@@ -22,38 +28,36 @@ vi.mock("@babojubot/process", async (importOriginal) =>
     await importOriginal()
   )
 );
-// 이 파일의 시험이 모두 끝난 뒤 정리가 지운다.
-const folders = testFolders(afterAll);
-// 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createOpenCodeProvider = folders.owning(unownedOpenCodeProvider);
-const createAntigravityProvider = folders.owning(unownedAntigravityProvider);
-const createKiroProvider = folders.owning(unownedKiroProvider);
-const createGrokProvider = folders.owning(unownedGrokProvider);
-const createCursorProvider = folders.owning(unownedCursorProvider);
-const root = await folders.make("other-provider-contract-");
-// `pnpm provider:login antigravity`가 남기는 자리(연결 폴더)에만 로그인이 있다. 실행 시도는 조직 폴더로 돌므로
-// 이 로그인이 조직 실행에서 보여야 공통 검사(녹화 재생 포함)가 통과한다(#126).
-const antigravityLogin = path.join(
-  root,
-  "providers/antigravity/.gemini/antigravity-cli/antigravity-oauth-token"
-);
-await mkdir(path.dirname(antigravityLogin), { recursive: true });
-await writeFile(antigravityLogin, JSON.stringify({ synthetic: true }));
-for (const kind of ["antigravity", "opencode"] as const) {
-  const provider = (
-    kind === "antigravity" ? createAntigravityProvider : createOpenCodeProvider
-  )({
-    dataDir: root,
-    command: [
-      process.execPath,
-      path.resolve(`test-fixtures/${kind}-simulator.mjs`),
-    ],
-  });
+/**
+ * 시험마다 만든 데이터 폴더에 Antigravity 로그인(합성)을 둔다. `pnpm provider:login antigravity`가 남기는 자리(연결 폴더)에만 로그인이
+ * 있다. 실행 시도는 조직 폴더로 돌므로 이 로그인이 조직 실행에서 보여야 공통 검사(녹화 재생 포함)가 통과한다(#126).
+ */
+async function antigravityLogin(dataDir: string) {
+  const login = path.join(
+    dataDir,
+    "providers/antigravity/.gemini/antigravity-cli/antigravity-oauth-token"
+  );
+  await mkdir(path.dirname(login), { recursive: true });
+  await writeFile(login, JSON.stringify({ synthetic: true }));
+}
+for (const kind of ["antigravity", "opencode"] as const)
   describeRuntimeContract(
     `${kind} synthetic process (not recorded model evidence)`,
     {
       launches: "programs",
-      adapter: provider.adapter,
+      ...(kind === "antigravity" && { prepare: antigravityLogin }),
+      callLimits:
+        kind === "antigravity" ? antigravityCallLimits : openCodeCallLimits,
+      provider: (dataDir) =>
+        (kind === "antigravity"
+          ? createAntigravityProvider
+          : createOpenCodeProvider)({
+          dataDir,
+          command: [
+            process.execPath,
+            path.resolve(`test-fixtures/${kind}-simulator.mjs`),
+          ],
+        }).adapter,
       finishes: saying("진행 상황을 알려 주세요"),
       worksUntilCancelled: saying("실행 유지 연습"),
       unusableSession: { id: "expired" },
@@ -73,21 +77,23 @@ for (const kind of ["antigravity", "opencode"] as const) {
           : undefined,
     }
   );
-}
 
 describeRuntimeContract(
   "antigravity with recorded protocol output (reviewed real frames, scripted behaviour)",
   {
     launches: "programs",
-    adapter: createAntigravityProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/antigravity-simulator.mjs"),
-        "--recording",
-        path.resolve("test-fixtures/antigravity-recorded.json"),
-      ],
-    }).adapter,
+    prepare: antigravityLogin,
+    callLimits: antigravityCallLimits,
+    provider: (dataDir) =>
+      createAntigravityProvider({
+        dataDir,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/antigravity-simulator.mjs"),
+          "--recording",
+          path.resolve("test-fixtures/antigravity-recorded.json"),
+        ],
+      }).adapter,
     finishes: saying("진행 상황을 알려 주세요"),
     worksUntilCancelled: saying("실행 유지 연습"),
     unusableSession: { id: "expired" },
@@ -104,15 +110,17 @@ describeRuntimeContract(
   "opencode with recorded protocol output (reviewed real frames, scripted behaviour)",
   {
     launches: "programs",
-    adapter: createOpenCodeProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/opencode-simulator.mjs"),
-        "--recording",
-        path.resolve("test-fixtures/opencode-recorded.json"),
-      ],
-    }).adapter,
+    callLimits: openCodeCallLimits,
+    provider: (dataDir) =>
+      createOpenCodeProvider({
+        dataDir,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/opencode-simulator.mjs"),
+          "--recording",
+          path.resolve("test-fixtures/opencode-recorded.json"),
+        ],
+      }).adapter,
     finishes: saying("진행 상황을 알려 주세요"),
     worksUntilCancelled: saying("실행 유지 연습"),
     unusableSession: { id: "expired" },
@@ -134,21 +142,23 @@ describeRuntimeContract(
   "kiro synthetic process (not recorded model evidence)",
   {
     launches: "programs",
-    adapter: createKiroProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/acp-simulator.ts"),
-        "--acp-args",
-        "acp",
-        "--probe-args",
-        "whoami,--format,json",
-        "--probe-stdout",
-        JSON.stringify({ account: { id: "synthetic-user" } }),
-        "--store",
-        root,
-      ],
-    }).adapter,
+    callLimits: kiroCallLimits,
+    provider: (dataDir) =>
+      createKiroProvider({
+        dataDir,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/acp-simulator.ts"),
+          "--acp-args",
+          "acp",
+          "--probe-args",
+          "whoami,--format,json",
+          "--probe-stdout",
+          JSON.stringify({ account: { id: "synthetic-user" } }),
+          "--store",
+          dataDir,
+        ],
+      }).adapter,
     finishes: saying("진행 상황을 알려 주세요"),
     worksUntilCancelled: saying("실행 유지 연습"),
     unusableSession: { id: "expired" },
@@ -165,21 +175,23 @@ describeRuntimeContract(
   "grok synthetic process (not recorded model evidence)",
   {
     launches: "programs",
-    adapter: createGrokProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/acp-simulator.ts"),
-        "--acp-args",
-        "agent,--no-leader,stdio",
-        "--probe-args",
-        "models",
-        "--probe-stdout",
-        "You are logged in with grok.com.\n  * simulated-model (default)",
-        "--store",
-        root,
-      ],
-    }).adapter,
+    callLimits: grokCallLimits,
+    provider: (dataDir) =>
+      createGrokProvider({
+        dataDir,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/acp-simulator.ts"),
+          "--acp-args",
+          "agent,--no-leader,stdio",
+          "--probe-args",
+          "models",
+          "--probe-stdout",
+          "You are logged in with grok.com.\n  * simulated-model (default)",
+          "--store",
+          dataDir,
+        ],
+      }).adapter,
     finishes: saying("진행 상황을 알려 주세요"),
     worksUntilCancelled: saying("실행 유지 연습"),
     unusableSession: { id: "expired" },
@@ -196,21 +208,23 @@ describeRuntimeContract(
   "cursor synthetic process (not recorded model evidence)",
   {
     launches: "programs",
-    adapter: createCursorProvider({
-      dataDir: root,
-      command: [
-        process.execPath,
-        path.resolve("test-fixtures/acp-simulator.ts"),
-        "--acp-args",
-        "acp",
-        "--probe-args",
-        "status,--format,json",
-        "--probe-stdout",
-        JSON.stringify({ isAuthenticated: true }),
-        "--store",
-        root,
-      ],
-    }).adapter,
+    callLimits: cursorCallLimits,
+    provider: (dataDir) =>
+      createCursorProvider({
+        dataDir,
+        command: [
+          process.execPath,
+          path.resolve("test-fixtures/acp-simulator.ts"),
+          "--acp-args",
+          "acp",
+          "--probe-args",
+          "status,--format,json",
+          "--probe-stdout",
+          JSON.stringify({ isAuthenticated: true }),
+          "--store",
+          dataDir,
+        ],
+      }).adapter,
     finishes: saying("진행 상황을 알려 주세요"),
     worksUntilCancelled: saying("실행 유지 연습"),
     unusableSession: { id: "expired" },

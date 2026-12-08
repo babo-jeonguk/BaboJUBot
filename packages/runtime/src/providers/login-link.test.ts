@@ -10,6 +10,8 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
+import { folderMakeMs } from "@babojubot/process/test-cleanup";
+import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loginLink } from "./login-link.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
@@ -19,8 +21,13 @@ import {
   permissionDenial,
   realPlace,
 } from "@babojubot/process/test-support";
-import { request } from "./test-support.ts";
-import { testFolders } from "./test-folders.ts";
+import {
+  request,
+  runnerMs,
+  antigravityCallLimits,
+  codexCallLimits,
+} from "./test-support.ts";
+import { providerOwnership } from "./test-folders.ts";
 
 // 링크를 만들 수 없는 컴퓨터에서는 실행이 연결 폴더로 대신 돈다. 그때도 연결의 로그인 하나를 읽어야 한다.
 // 로그인 원본이 이미 로그인 전용 폴더로 옮겨진 뒤(다른 컴퓨터에서 옮긴 제품 폴더, 링크만 사라진 경우)도 같다(PR #135 SPEC-1).
@@ -79,9 +86,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const folders = testFolders();
+/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
+const providers = providerOwnership(folders);
 // 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
-const createCodexProvider = folders.owning(unownedCodexProvider);
-const createAntigravityProvider = folders.owning(unownedAntigravityProvider);
+const createCodexProvider = providers.owning(
+  unownedCodexProvider,
+  codexCallLimits
+);
+const createAntigravityProvider = providers.owning(
+  unownedAntigravityProvider,
+  antigravityCallLimits
+);
 // 대역 칸 되돌리기는 그 시험의 폴더 정리 사슬 안의 단계다: 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 실행을 멈추고 그 돌아옴을
 // 확인한 뒤에 링크 거절·옮기기 실패를 끈다(다른 hook의 순서에 기대지 않는다).
 beforeEach(() => {
@@ -99,7 +114,13 @@ const fixture = (name: string) => path.resolve("test-fixtures", name);
 
 async function setup() {
   // 제품이 확인한 폴더 handle로 다루는 경로도 이 폴더로 가를 수 있게 실제 경로로 둔다(`insideFolder`).
-  const root = await realpath(await folders.make("babojubot-login-link-"));
+  const root = await realpath(
+    await folders.within(
+      folders.make("babojubot-login-link-"),
+      folderMakeMs,
+      "the login link folder was not made"
+    )
+  );
   const requestFor = async (
     organizationId = crypto.randomUUID()
   ): Promise<RunRequest> => {
@@ -135,74 +156,98 @@ const antigravityToken = (home: string) =>
 describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
   "a machine that refuses links with %s",
   (code) => {
-    it("runs Antigravity with the connection's login that was already moved to the login folder", async () => {
-      const env = await setup();
-      const connection = path.join(env.root, "providers/antigravity");
-      await mkdir(path.join(connection, "login"), { recursive: true });
-      await writeFile(
-        path.join(connection, "login", "antigravity-oauth-token"),
-        '{"synthetic":1}'
-      );
-      const refused = refuseLinks(env.root, code);
-      const provider = createAntigravityProvider({
-        dataDir: env.root,
-        command: [process.execPath, fixture("antigravity-simulator.mjs")],
-      });
-      expect(
-        await provider.adapter.checkReadiness(new AbortController().signal)
-      ).toEqual({ status: "ready", reason: null });
-      const input = await env.requestFor();
-      const result = await provider.adapter.execute(input, control());
-      // 이 시험의 도구 주소는 닿지 않아 실행은 실패하지만, 로그인은 보여야 한다.
-      expect(result.errorCode).toBeUndefined();
-      expect(await readFile(antigravityToken(connection), "utf8")).toBe(
-        '{"synthetic":1}'
-      );
-      // 거절은 준비 확인과 실행이 연결 자리에, 실행이 그 조직 자리에 링크를 만들려 할 때 났다.
-      expect(refusedFolders(refused.refused)).toEqual([
-        path.dirname(antigravityToken(connection)),
-        path.dirname(
-          antigravityToken(
-            path.join(
-              connection,
-              "organizations",
-              input.identity.organizationId
-            )
+    it(
+      "runs Antigravity with the connection's login that was already moved to the login folder",
+      async () => {
+        const env = await setup();
+        const connection = path.join(env.root, "providers/antigravity");
+        await mkdir(path.join(connection, "login"), { recursive: true });
+        await writeFile(
+          path.join(connection, "login", "antigravity-oauth-token"),
+          '{"synthetic":1}'
+        );
+        const refused = refuseLinks(env.root, code);
+        const provider = createAntigravityProvider({
+          dataDir: env.root,
+          command: [process.execPath, fixture("antigravity-simulator.mjs")],
+        });
+        expect(
+          await folders.within(
+            provider.adapter.checkReadiness(new AbortController().signal),
+            antigravityCallLimits.checkReadiness,
+            "the readiness check did not end"
           )
-        ),
-      ]);
-    }, 20000);
+        ).toEqual({ status: "ready", reason: null });
+        const input = await env.requestFor();
+        const result = await folders.within(
+          provider.adapter.execute(input, control()),
+          antigravityCallLimits.execute,
+          "the run did not end"
+        );
+        // 이 시험의 도구 주소는 닿지 않아 실행은 실패하지만, 로그인은 보여야 한다.
+        expect(result.errorCode).toBeUndefined();
+        expect(await readFile(antigravityToken(connection), "utf8")).toBe(
+          '{"synthetic":1}'
+        );
+        // 거절은 준비 확인과 실행이 연결 자리에, 실행이 그 조직 자리에 링크를 만들려 할 때 났다.
+        expect(refusedFolders(refused.refused)).toEqual([
+          path.dirname(antigravityToken(connection)),
+          path.dirname(
+            antigravityToken(
+              path.join(
+                connection,
+                "organizations",
+                input.identity.organizationId
+              )
+            )
+          ),
+        ]);
+      },
+      runnerMs([
+        folderMakeMs,
+        antigravityCallLimits.checkReadiness,
+        antigravityCallLimits.execute,
+      ])
+    );
 
-    it("runs Codex with the connection's login that was already moved to the login folder", async () => {
-      const env = await setup();
-      const connection = path.join(env.root, "providers/codex");
-      await mkdir(path.join(connection, "login"), { recursive: true });
-      await writeFile(
-        path.join(connection, "login", "auth.json"),
-        '{"synthetic":1}'
-      );
-      const dump = path.join(env.root, "auth.txt");
-      const script = path.join(env.root, "read-login.cjs");
-      // 받은 CODEX_HOME의 로그인을 남기고 끝나는 프로그램.
-      await writeFile(
-        script,
-        `const fs = require("node:fs"); fs.appendFileSync(${JSON.stringify(dump)}, (() => { try { return fs.readFileSync(require("node:path").join(process.env.CODEX_HOME, "auth.json"), "utf8"); } catch { return "missing"; } })() + "\\n");`
-      );
-      const refused = refuseLinks(env.root, code);
-      const provider = createCodexProvider({
-        dataDir: env.root,
-        command: [process.execPath, script],
-      });
-      const input = await env.requestFor();
-      await provider.adapter.execute(input, control());
-      expect((await readFile(dump, "utf8")).trim().split("\n").at(-1)).toBe(
-        '{"synthetic":1}'
-      );
-      expect(refusedFolders(refused.refused)).toEqual([
-        connection,
-        path.join(connection, "organizations", input.identity.organizationId),
-      ]);
-    }, 20000);
+    it(
+      "runs Codex with the connection's login that was already moved to the login folder",
+      async () => {
+        const env = await setup();
+        const connection = path.join(env.root, "providers/codex");
+        await mkdir(path.join(connection, "login"), { recursive: true });
+        await writeFile(
+          path.join(connection, "login", "auth.json"),
+          '{"synthetic":1}'
+        );
+        const dump = path.join(env.root, "auth.txt");
+        const script = path.join(env.root, "read-login.cjs");
+        // 받은 CODEX_HOME의 로그인을 남기고 끝나는 프로그램.
+        await writeFile(
+          script,
+          `const fs = require("node:fs"); fs.appendFileSync(${JSON.stringify(dump)}, (() => { try { return fs.readFileSync(require("node:path").join(process.env.CODEX_HOME, "auth.json"), "utf8"); } catch { return "missing"; } })() + "\\n");`
+        );
+        const refused = refuseLinks(env.root, code);
+        const provider = createCodexProvider({
+          dataDir: env.root,
+          command: [process.execPath, script],
+        });
+        const input = await env.requestFor();
+        await folders.within(
+          provider.adapter.execute(input, control()),
+          codexCallLimits.execute,
+          "the run did not end"
+        );
+        expect((await readFile(dump, "utf8")).trim().split("\n").at(-1)).toBe(
+          '{"synthetic":1}'
+        );
+        expect(refusedFolders(refused.refused)).toEqual([
+          connection,
+          path.join(connection, "organizations", input.identity.organizationId),
+        ]);
+      },
+      runnerMs([folderMakeMs, codexCallLimits.execute])
+    );
 
     it.skipIf(!permissionDenial())(
       "is not ready when the login that runs read cannot be rewritten",
@@ -216,16 +261,20 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
         await chmod(antigravityToken(connection), 0o400);
         const refused = refuseLinks(env.root, code);
         expect(
-          await createAntigravityProvider({
-            dataDir: env.root,
-            command: [process.execPath, fixture("antigravity-simulator.mjs")],
-          }).adapter.checkReadiness(new AbortController().signal)
+          await folders.within(
+            createAntigravityProvider({
+              dataDir: env.root,
+              command: [process.execPath, fixture("antigravity-simulator.mjs")],
+            }).adapter.checkReadiness(new AbortController().signal),
+            antigravityCallLimits.checkReadiness,
+            "the readiness check did not end"
+          )
         ).toEqual({ status: "not_ready", reason: "check_failed" });
         expect(refused.refused.map(path.dirname)).toEqual([
           path.dirname(antigravityToken(connection)),
         ]);
       },
-      20000
+      runnerMs([folderMakeMs, antigravityCallLimits.checkReadiness])
     );
   }
 );
@@ -268,7 +317,12 @@ describe("a file left at an organization's login place", () => {
               dataDir: env.root,
               command: [process.execPath, fixture("antigravity-simulator.mjs")],
             });
-      await provider.adapter.execute(input, control());
+      const limits = name === "Codex" ? codexCallLimits : antigravityCallLimits;
+      await folders.within(
+        provider.adapter.execute(input, control()),
+        limits.execute,
+        "the run did not end"
+      );
       expect(await readFile(login, "utf8")).toBe('{"real":1}');
       expect(await readlink(planted)).toBe(login);
       // 치운 파일은 컨테이너에 넣는 조직 제품 폴더가 아니라 이 컴퓨터만 쓰는 연결 폴더에 둔다(#148 PR #171 SP-1).
@@ -280,24 +334,35 @@ describe("a file left at an organization's login place", () => {
         '{"planted":1}'
       );
     },
-    20000
+    runnerMs([
+      folderMakeMs,
+      Math.max(codexCallLimits.execute, antigravityCallLimits.execute),
+    ])
   );
 
-  it("is still taken from the connection's own folder, where only this machine writes", async () => {
-    const env = await setup();
-    const connection = path.join(env.root, "providers/codex");
-    // 로그인 전용 폴더가 생기기 전의 판은 연결 폴더에 로그인을 두었다.
-    await mkdir(connection, { recursive: true });
-    await writeFile(path.join(connection, "auth.json"), '{"older":1}');
-    const provider = createCodexProvider({
-      dataDir: env.root,
-      command: [process.execPath, "-e", ""],
-    });
-    await provider.adapter.execute(await env.requestFor(), control());
-    expect(
-      await readFile(path.join(connection, "login", "auth.json"), "utf8")
-    ).toBe('{"older":1}');
-  }, 20000);
+  it(
+    "is still taken from the connection's own folder, where only this machine writes",
+    async () => {
+      const env = await setup();
+      const connection = path.join(env.root, "providers/codex");
+      // 로그인 전용 폴더가 생기기 전의 판은 연결 폴더에 로그인을 두었다.
+      await mkdir(connection, { recursive: true });
+      await writeFile(path.join(connection, "auth.json"), '{"older":1}');
+      const provider = createCodexProvider({
+        dataDir: env.root,
+        command: [process.execPath, "-e", ""],
+      });
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(), control()),
+        codexCallLimits.execute,
+        "the run did not end"
+      );
+      expect(
+        await readFile(path.join(connection, "login", "auth.json"), "utf8")
+      ).toBe('{"older":1}');
+    },
+    runnerMs([folderMakeMs, codexCallLimits.execute])
+  );
 });
 
 // 링크로 같이 쓰던 컴퓨터가 링크를 더 만들 수 없게 된 장면(권한이 바뀐 Windows, 링크를 모르는 저장소로 옮긴 제품 폴더 등).
@@ -316,88 +381,136 @@ describe("a machine that stops being able to create links", () => {
     return { command: [process.execPath, script] as [string, string], last };
   };
 
-  it("keeps every Antigravity organization on the one login, including those that already had a link", async () => {
-    const env = await setup();
-    const connection = path.join(env.root, "providers/antigravity");
-    await mkdir(path.dirname(antigravityToken(connection)), {
-      recursive: true,
-    });
-    await writeFile(antigravityToken(connection), '{"synthetic":1}');
-    const provider = createAntigravityProvider({
-      dataDir: env.root,
-      command: [process.execPath, fixture("antigravity-simulator.mjs")],
-    });
-    const a = crypto.randomUUID(),
-      b = crypto.randomUUID();
-    // 링크를 만들 수 있을 때 조직 A가 먼저 돌아 링크가 생겼다.
-    await provider.adapter.execute(await env.requestFor(a), control());
-    const refused = refuseLinks(env.root, "EPERM");
-    const signal = new AbortController().signal;
-    for (const organizationId of [b, a]) {
-      const result = await provider.adapter.execute(
-        await env.requestFor(organizationId),
-        control()
+  it(
+    "keeps every Antigravity organization on the one login, including those that already had a link",
+    async () => {
+      const env = await setup();
+      const connection = path.join(env.root, "providers/antigravity");
+      await mkdir(path.dirname(antigravityToken(connection)), {
+        recursive: true,
+      });
+      await writeFile(antigravityToken(connection), '{"synthetic":1}');
+      const provider = createAntigravityProvider({
+        dataDir: env.root,
+        command: [process.execPath, fixture("antigravity-simulator.mjs")],
+      });
+      const a = crypto.randomUUID(),
+        b = crypto.randomUUID();
+      // 링크를 만들 수 있을 때 조직 A가 먼저 돌아 링크가 생겼다.
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(a), control()),
+        antigravityCallLimits.execute,
+        "the run did not end"
       );
-      expect(result.errorCode).toBeUndefined();
-    }
-    expect(await provider.adapter.checkReadiness(signal)).toEqual({
-      status: "ready",
-      reason: null,
-    });
-    const organization = (id: string) =>
-      path.dirname(
-        antigravityToken(path.join(connection, "organizations", id))
-      );
-    expect(refusedFolders(refused.refused)).toEqual([
-      path.dirname(antigravityToken(connection)),
-      organization(b),
-      organization(a),
-    ]);
-    // 다시 링크를 만들 수 있게 되어도 두 조직 모두 같은 로그인을 읽는다.
-    refusal = undefined;
-    for (const organizationId of [a, b]) {
-      const result = await provider.adapter.execute(
-        await env.requestFor(organizationId),
-        control()
-      );
-      expect(result.errorCode).toBeUndefined();
-    }
-  }, 30000);
+      const refused = refuseLinks(env.root, "EPERM");
+      const signal = new AbortController().signal;
+      for (const organizationId of [b, a]) {
+        const result = await folders.within(
+          provider.adapter.execute(
+            await env.requestFor(organizationId),
+            control()
+          ),
+          antigravityCallLimits.execute,
+          "the run did not end"
+        );
+        expect(result.errorCode).toBeUndefined();
+      }
+      expect(
+        await folders.within(
+          provider.adapter.checkReadiness(signal),
+          antigravityCallLimits.checkReadiness,
+          "the readiness check did not end"
+        )
+      ).toEqual({
+        status: "ready",
+        reason: null,
+      });
+      const organization = (id: string) =>
+        path.dirname(
+          antigravityToken(path.join(connection, "organizations", id))
+        );
+      expect(refusedFolders(refused.refused)).toEqual([
+        path.dirname(antigravityToken(connection)),
+        organization(b),
+        organization(a),
+      ]);
+      // 다시 링크를 만들 수 있게 되어도 두 조직 모두 같은 로그인을 읽는다.
+      refusal = undefined;
+      for (const organizationId of [a, b]) {
+        const result = await folders.within(
+          provider.adapter.execute(
+            await env.requestFor(organizationId),
+            control()
+          ),
+          antigravityCallLimits.execute,
+          "the run did not end"
+        );
+        expect(result.errorCode).toBeUndefined();
+      }
+    },
+    runnerMs([
+      folderMakeMs,
+      antigravityCallLimits.execute,
+      2 * antigravityCallLimits.execute,
+      antigravityCallLimits.checkReadiness,
+      2 * antigravityCallLimits.execute,
+    ])
+  );
 
-  it("runs a Codex organization that already had a link with the login this machine wrote, not an older one", async () => {
-    const env = await setup();
-    const connection = path.join(env.root, "providers/codex");
-    await mkdir(connection, { recursive: true });
-    await writeFile(path.join(connection, "auth.json"), '{"old":1}');
-    const reader = await codexReader(env.root);
-    const provider = createCodexProvider({
-      dataDir: env.root,
-      command: reader.command,
-    });
-    const a = crypto.randomUUID();
-    await provider.adapter.execute(await env.requestFor(a), control());
-    expect(await reader.last()).toBe('{"old":1}');
-    const refused = refuseLinks(env.root, "EPERM");
-    // 링크를 만들 수 없는 컴퓨터에서 다시 로그인하면 연결 폴더에 보통 파일로 남는다. 이것이 가장 최근 로그인이다.
-    await rm(path.join(connection, "auth.json"));
-    await writeFile(path.join(connection, "auth.json"), '{"new":1}');
-    await provider.adapter.execute(await env.requestFor(a), control());
-    expect(await reader.last()).toBe('{"new":1}');
-    const other = await env.requestFor();
-    await provider.adapter.execute(other, control());
-    expect(await reader.last()).toBe('{"new":1}');
-    const organization = (id: string) =>
-      path.join(connection, "organizations", id);
-    expect(refusedFolders(refused.refused)).toEqual([
-      connection,
-      organization(a),
-      organization(other.identity.organizationId),
-    ]);
-    // 다시 링크를 만들 수 있게 되면 가장 최근 로그인이 원본이 되어 모든 조직이 그것을 읽는다.
-    refusal = undefined;
-    await provider.adapter.execute(await env.requestFor(a), control());
-    expect(await reader.last()).toBe('{"new":1}');
-  }, 30000);
+  it(
+    "runs a Codex organization that already had a link with the login this machine wrote, not an older one",
+    async () => {
+      const env = await setup();
+      const connection = path.join(env.root, "providers/codex");
+      await mkdir(connection, { recursive: true });
+      await writeFile(path.join(connection, "auth.json"), '{"old":1}');
+      const reader = await codexReader(env.root);
+      const provider = createCodexProvider({
+        dataDir: env.root,
+        command: reader.command,
+      });
+      const a = crypto.randomUUID();
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(a), control()),
+        codexCallLimits.execute,
+        "the run did not end"
+      );
+      expect(await reader.last()).toBe('{"old":1}');
+      const refused = refuseLinks(env.root, "EPERM");
+      // 링크를 만들 수 없는 컴퓨터에서 다시 로그인하면 연결 폴더에 보통 파일로 남는다. 이것이 가장 최근 로그인이다.
+      await rm(path.join(connection, "auth.json"));
+      await writeFile(path.join(connection, "auth.json"), '{"new":1}');
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(a), control()),
+        codexCallLimits.execute,
+        "the run did not end"
+      );
+      expect(await reader.last()).toBe('{"new":1}');
+      const other = await env.requestFor();
+      await folders.within(
+        provider.adapter.execute(other, control()),
+        codexCallLimits.execute,
+        "the run did not end"
+      );
+      expect(await reader.last()).toBe('{"new":1}');
+      const organization = (id: string) =>
+        path.join(connection, "organizations", id);
+      expect(refusedFolders(refused.refused)).toEqual([
+        connection,
+        organization(a),
+        organization(other.identity.organizationId),
+      ]);
+      // 다시 링크를 만들 수 있게 되면 가장 최근 로그인이 원본이 되어 모든 조직이 그것을 읽는다.
+      refusal = undefined;
+      await folders.within(
+        provider.adapter.execute(await env.requestFor(a), control()),
+        codexCallLimits.execute,
+        "the run did not end"
+      );
+      expect(await reader.last()).toBe('{"new":1}');
+    },
+    runnerMs([folderMakeMs, 4 * codexCallLimits.execute])
+  );
 });
 
 // 임시 링크를 제자리로 옮기지 못하고 그 임시 링크도 지우지 못하면, 지우기 실패가 원래 실패를 덮지 않는다(#280 리뷰 2회차 STD-2와 같은 모양).
@@ -405,7 +518,14 @@ describe("a machine that stops being able to create links", () => {
 it.skipIf(process.platform === "win32")(
   "throws the failure to place the link, not the failure to remove the temporary link",
   async () => {
-    const root = await realpath(await folders.make("babojubot-login-link-"));
+    const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const root = await realpath(
+      await folders.within(
+        folders.make("babojubot-login-link-"),
+        folderMakeMs,
+        "the login link folder was not made"
+      )
+    );
     const original = path.join(root, "login", "auth.json");
     await mkdir(path.dirname(original), { recursive: true });
     await writeFile(original, "{}");
@@ -415,7 +535,7 @@ it.skipIf(process.platform === "win32")(
       label: "Synthetic",
       setAside: path.join(root, "set-aside"),
     });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    warn.mockClear().mockImplementation(() => {});
     const busy = Object.assign(new Error("busy"), { code: "EBUSY" });
     const at = path.join(root, "organization", "auth.json");
     const failing = {
