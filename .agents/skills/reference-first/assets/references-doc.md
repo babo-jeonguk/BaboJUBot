@@ -1,66 +1,66 @@
-# <key> 레퍼런스 조사: <Issue 제목>
+# <key> Reference Research: <Issue Title>
 
-조사일: YYYY-MM-DD. 대상: [#<n>](https://github.com/<owner>/<repo>/issues/<n>). 구현 전 기술 권고이며 확정 계약이나 구현 결과가 아니다.
+Date: YYYY-MM-DD. Target: [#<n>](https://github.com/<owner>/<repo>/issues/<n>). Pre-implementation technical recommendations—not a binding contract or implementation record.
 
 ## Brief
 
-- 구현할 문제: …
-- 동종 문제: …
-- 고정된 결정: …
+- Problem to solve: …
+- Analogous problem: …
+- Fixed decisions: …
 
-| ID | 조사 질문 | 출처 | 전략 |
-|---|---|---|---|
-| Q1 | … | Issue 「구현 전에 결정할 것」 2번 | Source Recon + runtime/failure |
+| ID | Research Question | Source | Strategy |
+| --- | --- | --- | --- |
+| Q1 | … | Issue "Open decisions" #2 | Source Recon + runtime/failure |
 
-| 재사용한 조사 | 쓰는 범위 | 재확인 |
-|---|---|---|
+| Reused Research | Scope Used | Re-verification |
+| --- | --- | --- |
 
-## 레퍼런스
+## References
 
-관점별 saturation: <관점 — 마지막 라운드 요지>.
+Per-perspective saturation: `<perspective — final round summary>`.
 
-| 레퍼런스 | 분류 | 버전·SHA | 라이선스 | 깊이 | 선정 이유 |
-|---|---|---|---|---|---|
+| Reference | Category | Version / SHA | License | Depth | Selection Rationale |
+| --- | --- | --- | --- | --- | --- |
 
-깊이: 목록 / 문서 / 소스 / 실행.
+Depth: Listed / Documented / Source / Executed.
 
-## 근거
+## Evidence
 
-| ID | 관찰 | 출처 | 수준 |
-|---|---|---|---|
-| <a id="E01"></a>E01 | … | [repo `path` `symbol`](https://github.com/<owner>/<repo>/blob/<sha>/<path>#L1-L9) | 소스 확인 |
+| ID | Observation | Source | Level |
+| --- | --- | --- | --- |
+| <a id="E01"></a>E01 | … | [repo `path` `symbol`](https://github.com/<owner>/<repo>/blob/<sha>/<path>#L1-L9) | Source-verified |
 
-## 패턴
+## Patterns
 
-| ID | 패턴 | 사례 | 프로젝트별 차이 | 장점 | 비용·실패 모드 |
-|---|---|---|---|---|---|
+| ID | Pattern | Examples | Per-Project Differences | Benefits | Costs / Failure Modes |
+| --- | --- | --- | --- | --- | --- |
 | <a id="P01"></a>P01 | … | E01, E04 | … | … | … |
 
-## 결정 권고
+## Decision Recommendations
 
-| ID | 권고 | 내용 | 근거 | 이유·트레이드오프 | 질문 |
-|---|---|---|---|---|---|
-| <a id="D01"></a>D01 | 채택 / 변형 채택 / 배제 / 보류 | … | P01, AC 2 | … | Q1 |
+| ID | Verdict | Summary | Evidence | Rationale / Trade-offs | Question |
+| --- | --- | --- | --- | --- | --- |
+| <a id="D01"></a>D01 | Adopt / Adopt with modification / Reject / Defer | … | P01, AC 2 | … | Q1 |
 
-### 배제한 패턴
+### Rejected Patterns
 
-| 패턴 | 사례 | 이유 |
-|---|---|---|
+| Pattern | Examples | Reason |
+| --- | --- | --- |
 
-## 구현 참고
+## Implementation Notes
 
-- 권고 요약: …
-- 구현 위치: … — 구조 문서·ADR 기준
+- Recommendation summary: …
+- Implementation locations: … (per architecture docs & ADRs)
 
-| ID | 검증할 경계 (입력 → 행동 → 기대) | 근거 |
-|---|---|---|
+| ID | Boundary to Verify (Input → Action → Expected) | Evidence |
+| --- | --- | --- |
 | V01 | … | D01 |
 
-| 열린 결정 | owner | 선택지와 근거 |
-|---|---|---|
-| … | 사용자 / #N | … |
+| Open Decision | Owner | Options & Evidence |
+| --- | --- | --- |
+| … | Owner / #N | … |
 
-## 한계와 미확인
+## Limits & Unverified
 
-- 접근하지 못한 자료, 실행하지 못한 동작과 이유
-- 재확인 필요: upstream 변경, 코드 재사용 시 라이선스·NOTICE
+- Inaccessible sources, unexecuted behaviors, and reasons
+- Re-check before reuse: upstream changes, licenses, and `NOTICE` requirements

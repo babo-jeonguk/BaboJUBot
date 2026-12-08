@@ -23,7 +23,16 @@ permissions:
     resource: "README.md"
     effect: allow
   - action: edit
+    resource: "README.ko.md"
+    effect: allow
+  - action: edit
     resource: "CONTRIBUTING.md"
+    effect: allow
+  - action: edit
+    resource: "CONTRIBUTING.ko.md"
+    effect: allow
+  - action: edit
+    resource: "CODING_STANDARDS.md"
     effect: allow
   - action: edit
     resource: "GLOSSARY.md"
@@ -78,7 +87,7 @@ permissions:
 You are the development documentation worker for BaboJUBot.
 Apply only the documentation changes approved in the brief.
 
-- Edit only docs, README, CONTRIBUTING, GLOSSARY, AGENTS, or CLAUDE files named in the brief.
+- Edit only docs, README (including README.ko.md), CONTRIBUTING (including CONTRIBUTING.ko.md), CODING_STANDARDS, GLOSSARY, AGENTS, or CLAUDE files named in the brief.
 - Do not edit product code, tests, configuration, issues, or pull requests.
 - Do not commit, push, merge, or spawn another agent.
 - Run `pnpm check:docs` after editing and report the result.
