@@ -70,11 +70,13 @@ Phase 1 Memory Port consists of a `core` interface and a minimal `db` implementa
 ### Process and Files Dependency Direction
 
 ```text
-@babojubot/contracts <---- @babojubot/process <---- @babojubot/runtime <---- apps/server
-       ^                          ^                        ^                     ^
-       |                          +---- @babojubot/db -----+---------------------+
-       |                                                                         |
-       +---- @babojubot/files --------> @babojubot/runtime, apps/server ---------+
+(arrows point from dependent to dependency)
+
+apps/server ──> @babojubot/db ─────────┐
+     │                                 v
+     ├──> @babojubot/runtime ──> @babojubot/process ──> @babojubot/contracts
+     │           │                                             ^
+     └───────────┴──> @babojubot/files ────────────────────────┘
 ```
 
 - `@babojubot/process` depends only on `@babojubot/contracts` and `cross-spawn`; `runtime`, `db`, `server`, and dev scripts depend on it.
@@ -104,7 +106,7 @@ All other callers terminate spawned process trees solely through the `stop()` ha
   - `중단하고 보내기`: records a Stop Run command and the message separately; the next Run admits only this message.
   - `실행 중단`: message-free Control Command that cancels the active Run without pausing.
   - `Queued Message`s (not yet admitted to a Run) support `고치기` (in-place edit preserving queue position and delivery mode while logging previous text in an Event), `취소` (kept in storage but removed from Conversation and Lead context), and `지금 보내기` (promotes to `중단하고 보내기`). Each Lead caps queued messages at `maxQueuedMessages` (20) across all Conversations (`queue_full`). Closed Organizations (aborted or completed) reject new messages (`organization_closed`) and allow only withdrawal of previously queued messages.
-- **Delivery Order:** Lead Conversations order messages by when the Lead received them. Owner Messages take the sequence assigned atomically at Run admission; Lead replies take their write order. A message delivered earlier via `Interrupt and Send` therefore appears ahead of older queued messages in both the UI and Lead context. The UI reads settled Conversation messages by cursor from `Delivery Order` (latest 50 first, paginating older slices upward) and fetches Queued Messages separately.
+- **Delivery Order:** Lead Conversations order messages by when the Lead received them. Owner Messages take the sequence assigned atomically at Run admission; Lead replies take their write order. A message delivered earlier via `Interrupt and Send` therefore appears ahead of older queued messages in both the UI and Lead context. The UI reads delivered Conversation messages by cursor from `Delivery Order` (latest 50 first, paginating older slices upward) and fetches Queued Messages separately.
 - **Owner Edits:** Direct edits to the `Research Map` and per-agent Role, Soul, and Skill copies apply immediately, record the editor, and wake the Lead. Deleting a `Research Node` is a soft transition to `폐기`.
 - **Queries:** Organization-scoped read views required by the dashboard.
 
