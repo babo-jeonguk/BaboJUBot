@@ -1,4 +1,4 @@
-# Pause/Resume/Stop, Stop Run, Interrupt and Send, and Queued Messages
+# Pause/Resume/Abort, Stop Run, Interrupt and Send, and Queued Messages
 
 Integration tests: [control API](../../../apps/server/test/control.test.ts), [queued messages API](../../../apps/server/test/queued-messages.test.ts), [control E2E](../../../apps/web/e2e/pause-resume.spec.ts).
 
@@ -8,8 +8,8 @@ Integration tests: [control API](../../../apps/server/test/control.test.ts), [qu
 | Per-command transitions/no-ops, decisions while paused, Stop Run and Interrupt and Send plans | [core/control.ts](../../../packages/core/src/control.ts) `planAgentControl` · `planInterrupt` · `planDecisionStage`; core/run.ts `acceptsToolCalls` · `planRunFinish` | [core](../../../packages/core/src/control.test.ts), control API |
 | Control command persistence and lock order | [db/control.ts](../../../packages/db/src/control.ts) `controlOrganization` · `controlAgent`, rows.ts `lockCancellableRuns` · `requestCancellation`, db/inbox.ts | [DB](../../../packages/db/src/runs.test.ts) `control commands` |
 | Paused-agent admission and resume targets, cancelled run tokens/completion, active run list | db/runs.ts `claimNextRun` · `listAgentsWithPendingWakes` · `authenticateRun` · `finishRun`, run-views.ts `listRunningRuns`, rows.ts `lockRunningRun` | control API `cancellation boundary` · `running runs` |
-| Wakes admitted by an Interrupt and Send run | core/run.ts `bundleWakes`, db/run-reads.ts `selectWakes` | [DB](../../../packages/db/src/queued-messages.test.ts) `interrupt runs`, [queued messages API](../../../apps/server/test/queued-messages.test.ts) `interrupt order` |
-| Mid-run steering (`실행 중 끼워 넣기`) | core/control.ts `steerTarget`; db/conversations.ts `insertOwnerMessage` · `settleSteer` · `recoverInterruptedSteers`, run-reads.ts `notSteering`; server/user-actions.ts `sendOwnerMessage`, dispatcher.ts `steer` | DB `steering into the running run`, extended contract API |
+| Wakes admitted by a `중단하고 보내기` run | core/run.ts `bundleWakes`, db/run-reads.ts `selectWakes` | [DB](../../../packages/db/src/queued-messages.test.ts) `interrupt runs`, [queued messages API](../../../apps/server/test/queued-messages.test.ts) `interrupt order` |
+| Mid-run `실행 중 끼워 넣기` | core/control.ts `steerTarget`; db/conversations.ts `insertOwnerMessage` · `settleSteer` · `recoverInterruptedSteers`, run-reads.ts `notSteering`; server/user-actions.ts `sendOwnerMessage`, dispatcher.ts `steer` | DB `steering into the running run`, extended contract API |
 | Composer/queued-message buttons and server refusal reasons (shared by web and core) | [contracts/owner-actions.ts](../../../packages/contracts/src/owner-actions.ts) `ownerActions` · `newMessageRefusal` · `queuedMessageRefusal` | [unit](../../../packages/contracts/src/owner-actions.test.ts) |
 | Queued message edit, withdrawal, and send-now plans | [core/queued-message.ts](../../../packages/core/src/queued-message.ts) `planEdit` · `planWithdrawal` · `planSendNow` | [core](../../../packages/core/src/queued-message.test.ts) |
 | Queued message persistence and queue cap counting | [db/queued-messages.ts](../../../packages/db/src/queued-messages.ts) `editQueuedMessage` · `withdrawQueuedMessage` · `sendQueuedMessageNow`; db/conversations.ts `countQueuedMessages`; migration 0016 | DB queued-messages |

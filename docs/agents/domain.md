@@ -19,4 +19,4 @@ If a domain word genuinely requires conflicting definitions across areas, report
 
 ## ADRs
 
-Create a new ADR in `docs/adr/NNNN-slug.md` only after **Owner confirmation** and when all three criteria in the `domain-modeling` skill hold (hard to reverse, surprising without context, real trade-off). Keep issue-scoped decisions inside the issue.
+Create a new ADR in `docs/adr/NNNN-slug.md` only after **Owner confirmation** when all criteria in the `domain-modeling` skill hold. Keep issue-scoped decisions inside the issue.

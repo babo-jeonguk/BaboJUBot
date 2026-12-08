@@ -17,7 +17,7 @@ Each slice file has a Task / Symptom → Entrypoints → Tests table; areas wher
 | Result submission, final completion | [results](code-map/results.md) |
 | Approval policy, adding workers | [approval-policy](code-map/approval-policy.md) |
 | Provider connections, per-agent provider/model, global defaults, concurrency caps | [providers](code-map/providers.md) |
-| Pause/resume/stop, Stop Run, Interrupt and Send, Queued Messages | [control](code-map/control.md) |
+| Pause/resume/abort, Stop Run, Interrupt and Send, Queued Messages | [control](code-map/control.md) |
 | Heartbeat, memory, server restart recovery | [heartbeat-and-recovery](code-map/heartbeat-and-recovery.md) |
 | Notification outbox, fake channel, Inbox | [notifications](code-map/notifications.md) |
 | Dashboard metrics, Home overview | [dashboard](code-map/dashboard.md) |

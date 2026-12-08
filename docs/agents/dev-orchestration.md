@@ -32,7 +32,7 @@ Keep provider, model, mode, thinking, feature options, and `systemPrompt` solely
 
 ## 3. Launching Subagents
 
-Read the target profile with `list_profiles` and materialize every present field (including `systemPrompt`) into `create_agent` per the `paseo` skill. If the required profile is missing, stop and notify the Owner rather than falling back to guessed settings.
+Read the target profile with `list_profiles` and materialize every present field into `create_agent` per the `paseo` skill (`provider`/`model` → `provider`, `modeId` → `settings.modeId`, `thinkingOptionId` → `settings.thinkingOptionId`, `systemPrompt` → `settings.systemPrompt`, `options` → `settings.features`). If the required profile is missing, stop and notify the Owner rather than falling back to guessed settings.
 
 | Subagent | Profile | Extra prompt requirement |
 | --- | --- | --- |

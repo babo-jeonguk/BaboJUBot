@@ -15,7 +15,7 @@ An independent research unit dedicated to one Research Goal, with its own Resear
 _Avoid_: Grouping multiple top-level Research Goals into one Organization
 
 **Lifecycle Stage**:
-The current phase of an Organization: Goal Setting, Planning, Awaiting Approval, Active Research, Paused, Under Result Review, Completed, or Aborted.
+The current phase of an Organization: `목표 설정`, `계획 수립`, `승인 대기`, `연구 진행`, `일시정지`, `결과 검토 중`, `최종 완료`, or `중단됨`.
 _Avoid_: Calling Research Flow Template phases or task statuses Lifecycle Stages
 
 **Research Lead**:
@@ -30,7 +30,7 @@ Any AI member of an Organization—either a Research Lead or a Worker.
 _Avoid_: Calling a Provider process or session an Agent
 
 **Agent Name**:
-The editable display name uniquely identifying an Agent within its Organization.
+The editable display name uniquely identifying an Agent within its Organization; new Workers receive a default name in the `<Role 표시 이름> N` pattern.
 
 **Agent Face**:
 The customizable character avatar displayed beside an Agent on the dashboard, reflecting observable Agent state without affecting instructions or permissions.
@@ -152,7 +152,7 @@ A delivery mode pairing a Stop Run Control Command with an Owner Message so the 
 _Avoid_: "Interrupt and apply" (former term)
 
 **Queued Message**:
-An Owner Message in a Lead Conversation that has not yet been admitted to a Run (including messages waiting while paused). Until admitted, it may be edited in place, withdrawn, or promoted to Interrupt and Send.
+An Owner Message in a Lead Conversation that has not yet been admitted to a Run (including messages waiting while paused). Until admitted, it may be edited in place (`고치기`), withdrawn (`취소`), or promoted to Interrupt and Send (`지금 보내기`).
 _Avoid_: Pending message, held message
 
 **Stop Run**:

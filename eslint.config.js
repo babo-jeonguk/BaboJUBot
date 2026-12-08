@@ -219,13 +219,14 @@ const processEntries = {
   ],
 };
 
-const standards = "CODING_STANDARDS.md#cleanup";
 // rm·rmSync는 recursive일 때만 폴더를 지운다(파일 지우기는 허용). rmdir·rmdirSync는 옵션 없이도 빈 폴더를 지운다.
 const removers = "/^(rm|rmSync|rmdir|rmdirSync)$/";
 const recursiveRemovers = "/^(rm|rmSync)$/";
 const folderRemovers = "/^(rmdir|rmdirSync)$/";
-const removeFolderMessage = `시험의 폴더 지우기는 removeFolder(@babojubot/process/remove-folder)로 합니다. 폴더 안에서 돈 프로그램의 종료와 stdio 닫힘을 먼저 기다린 뒤 부르세요. Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다. ${standards}`;
-const scriptRemoveFolderMessage = `스크립트의 폴더 지우기는 removeFolderWithin(@babojubot/process/test-cleanup)으로 합니다. 상한 안에서 지우고 Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다. 폴더 안에서 돈 프로그램의 끝을 확인한 뒤에만 부르세요. ${standards}`;
+const removeFolderMessage =
+  "시험의 폴더 지우기는 removeFolder(@babojubot/process/remove-folder)로 합니다. 폴더 안에서 돈 프로그램의 종료와 stdio 닫힘을 먼저 기다린 뒤 부르세요. Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다.";
+const scriptRemoveFolderMessage =
+  "스크립트의 폴더 지우기는 removeFolderWithin(@babojubot/process/test-cleanup)으로 합니다. 상한 안에서 지우고 Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다. 폴더 안에서 돈 프로그램의 끝을 확인한 뒤에만 부르세요.";
 /**
  * 폴더 지우기를 막는 선택자들(시험과 스크립트가 함께 쓴다. 문구만 다르다): recursive `rm`·`rmSync`, `rmdir`·`rmdirSync`, fs에서 지우기
  * 함수를 다른 이름으로 가져오기.
@@ -252,7 +253,7 @@ const folderRemovalRules = (message) => [
 // 시험 데이터는 그 타입을 만족한다(CODING_STANDARDS.md#test-data). 단언이 타입 검사를 끄는 두 모양을 막는다.
 const assertions = ":matches(TSAsExpression, TSTypeAssertion)";
 const fixtureAlternatives =
-  "실제 값을 흉내 내는 데이터는 완전한 값으로 만들어 `satisfies T`나 타입 표기(`const x: T = …`)로 확인하고, 있는 가짜·builder(`fakeDeclarations`·`createScriptedRuntime` 등)를 재사용하세요. 진입점이 정말 일부 필드만 쓰면 그 매개변수 타입을 그 범위(`Pick<T, …>`)로 좁힙니다. CODING_STANDARDS.md#test-data";
+  "실제 값을 흉내 내는 데이터는 완전한 값으로 만들어 `satisfies T`나 타입 표기(`const x: T = …`)로 확인하고, 있는 가짜·builder(`fakeDeclarations`·`createScriptedRuntime` 등)를 재사용하세요. 진입점이 정말 일부 필드만 쓰면 그 매개변수 타입을 그 범위(`Pick<T, …>`)로 좁힙니다.";
 
 export default defineConfig([
   globalIgnores([

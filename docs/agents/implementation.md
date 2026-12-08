@@ -4,9 +4,9 @@ Execute `implement` requests on a dedicated working branch through implementatio
 
 ## 1. Start and Primary-Source Verification
 
-- Check the base SHA, current branch/worktree, and uncommitted changes. Create a new working branch from the latest remote base for new work, or continue on the existing branch. When concurrent work touches the same directory, preserve existing changes and use a [Paseo worktree workspace](dev-orchestration.md#1-session-layout).
+- Check the base SHA, current branch/worktree, and uncommitted changes. Create a new working branch from the latest remote base for new work, or continue on the existing branch. Preserve existing local changes; when concurrent work touches the same directory, use a [Paseo worktree workspace](dev-orchestration.md#1-session-layout).
 - Read the issue body, comments, parent/blocker issues, and [features.md](../features.md) (or Owner-approved requirements when no issue exists).
-- For any evidence adopted from a `reference-first` receipt or research doc, open the primary source URLs directly (source code, official docs; for UI claims, interact with and inspect live screens) rather than relying on summaries. Record checked URLs, SHAs/files/sections, and adopt/reject reasons; report anything inaccessible as unverified.
+- For any evidence adopted from a `reference-first` receipt or research doc, open the primary source URLs directly (source code, official docs; for UI claims, interact with live screens and inspect screenshots directly) rather than relying on summaries. Record checked URLs, SHAs/files/sections, and adopt/reject reasons; report anything inaccessible as unverified. Distinguish research recommendations from confirmed decisions, and supplement only missing evidence.
 
 **Done when:** base SHA, workspace, requirements, and open decisions are identified, and all adopted reference evidence has been verified at primary sources with recorded rationale.
 

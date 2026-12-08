@@ -47,7 +47,7 @@ Execute merge requests through all 5 steps below plus the completion report.
 - Fast-forward the local base branch to remote while preserving local work (report without overwriting if unique commits or uncommitted edits block fast-forward). Delete unused branches fully contained in base locally (`git branch -d`) and remotely (`git push origin --delete`), leaving external forks intact.
 - Run `git fetch --prune` and verify local/remote base SHAs, worktrees, PR and key issue states, and branch cleanup results.
 - Run post-merge checks only when justified (new integration merge or failure investigation). Report current base-push CI status; wait for completion only when requested or needed for investigation.
-- If a dedicated Paseo worktree workspace was used for this issue, post the merge result to the issue first, archive that workspace via `paseo workspace archive <workspace-id>` (leaving the main checkout workspace unarchived), and then delete the merged branch.
+- If a dedicated Paseo worktree workspace was used for this issue, post the merge result to the issue first, archive that worktree workspace (leaving the main checkout workspace unarchived), and then delete the merged branch.
 
 **Done when:** records, local base, worktrees, and branch states are verified. If any post-merge step fails, report merge success separately from incomplete cleanup, continue safe steps, and record blockers.
 

@@ -24,7 +24,7 @@ Repository: `babo-jeonguk/BaboJUBot` via `gh` (inferred from the git remote insi
 Reference only resources readers can open from the repository in any GitHub issue or PR title, body, or comment. Summarize evidence inline or link committed files using full GitHub blob URLs (`https://github.com/<owner>/<repo>/blob/<branch-or-full-SHA>/<path>`), since relative links do not resolve on GitHub issue/PR pages.
 
 - Route every `gh issue` / `gh pr` command that writes a title, body, comment, review, or merge message through `node scripts/gh-post.mjs` with the same arguments. The wrapper validates the content before calling `gh` and exits 1 without posting on violations.
-- Refer to runtime locations by config variable (such as `BABOJUBOT_HOME`) or generic phrases (such as "a temporary folder outside the repository") rather than Git-ignored folder paths; bare filenames like `auth.json` are fine.
+- Avoid referencing Git-ignored folders by path; refer to product runtime locations by config variable (such as `BABOJUBOT_HOME`) and artifact output destinations by generic phrases (such as "a temporary folder outside the repository"). Bare filenames like `auth.json` are fine. Follow this rule even for phrasings the checker cannot catch automatically.
 - Write all links in standard Markdown (raw HTML `href` is rejected), using clean repo-relative paths and GitHub blob refs pointing to an `origin` branch or a full 40-character SHA pushed to `origin` (local branches, tags, short SHAs, and `origin/...` refs are rejected).
 - Local paths passed to `--body-file` are never posted; only their contents are checked.
 
