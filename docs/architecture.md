@@ -1,203 +1,333 @@
-# 전체 구조
+# Architecture
 
-2026-10-13 합의한 목표 구조입니다. [용어](../GLOSSARY.md)·[결정 이유](adr/)·[스택](adr/0004-paperclip-aligned-stack.md)을 따르며, 미정 사항은 [후속 결정](#다음-단계로-넘긴-결정)에 둡니다.
+Target module architecture, monorepo package boundaries, seams, product invariant enforcement, and implementation phases for BaboJUBot. Follows [GLOSSARY.md](../GLOSSARY.md), [ADRs](adr/), and the tech stack in [ADR-0004](adr/0004-paperclip-aligned-stack.md). Unresolved design questions live in [Deferred Decisions](#deferred-decisions).
 
-## Module
-
-```text
-Surface ⇄ Control Plane ⇄ Agent Runtime(프로바이더·job runner adapter)
-               ↕                  ↑ 실행 시도 조립 때 로드
-           Memory port      Research Harness
-```
-
-| Module | 책임 |
-|---|---|
-| Surface | 웹 대시보드·메시지 채널. 비즈니스 규칙 없이 같은 명령 경로·Event stream 사용 |
-| Control Plane | 연구 기록의 원본·상태 변경의 유일한 주체. 조직·에이전트·작업·메시지·승인·예산·지도·산출물·job·사용자 할 일·Event log 및 제품 불변 조건 강제 |
-| Agent Runtime | 실행 시도·외부 job을 실행 수단에 위임. 자체 agent loop 없음([ADR-0001](adr/0001-adapter-control-plane.md)) |
-| Memory port | 연구 기록 위의 회수 계층. 기법·엔진은 기억 이슈에서 결정 |
-| Research Harness | 버전 관리하는 연구 내용물·전용 도구. 연구 판단은 에이전트 담당 |
-
-사용자 요구의 ① 연구 환경은 Control Plane·Runtime·Memory, ② 연구 하네스는 Harness, ③ 감시·개입은 Surface에 대응합니다.
-
-## 패키지 구성
-
-현재 구현은 [현재 구현 현황](current-implementation.md), 실제 코드·테스트는 [코드 지도](agents/code-map.md)를 따릅니다.
-
-| 위치 | 담는 것 | Module |
-|---|---|---|
-| `apps/server` | HTTP·WebSocket API·실행 시도. 첫 판은 한 프로세스, 필요할 때 worker 분리 | Control Plane, Agent Runtime |
-| `apps/web` | 대시보드. 에이전트·사용자가 쓴 긴 글은 react-markdown·remark-gfm·remark-breaks(MIT)로 GFM을 그리고 원문 HTML은 그리지 않음 | Surface |
-| `packages/core` | 생애주기·승인 정책·조직 경계 규칙. 웹 프레임워크·DB 의존 없음 | Control Plane |
-| `packages/contracts` | seam별 zod 스키마: 제어 명령, 사용자 메시지, Event, 실행 시도, 조직 도구. 웹과 서버가 함께 쓰는 순수 판정(예: 입력창 버튼과 서버 거부의 `ownerActions`), 모든 패키지가 쓰는 오류를 버리는 의도별 함수(`failure.ts`) | 모든 seam |
-| `packages/db` | Drizzle 스키마와 migration | Control Plane |
-| `packages/runtime` | 프로바이더 adapter(가짜부터), job runner adapter, 채널 adapter, 실행 시도 기록과 서버 재시작 복구 | Agent Runtime, Surface |
-| `packages/files` | 다른 쪽이 바꿀 수 있는 자리의 파일·폴더를 확인한 대상 그대로 열기: 파일 하나(`openRegularFile`: 링크·FIFO·바꿔치기 거절, 열지 못한 자리의 분류), 폴더 안으로 한 칸씩 확인하며 들어가기(`inFolder`: 서버 안, Linux는 폴더 handle), 작업 폴더로 폴더 붙들기(`enterFolder`: 별도 프로세스), 파일 식별 대조(`sameEntry`), 파일 하나를 한 번에 바꾸기(`publishFile`: 임시 이름에 쓴 뒤 rename, 실패 정리), 확인한 파일만 지우기(`removeConfirmed`: 이 호출만 아는 이름으로 옮겨 확인, 아니면 되돌림). 서버 표식·산출물 읽기, runtime 로그인 파일·조직 제품 폴더 읽기, Antigravity 설정 정리가 씀(#242·#278) | 모든 module의 바탕 |
-| `packages/process` | 프로그램 띄우기·끄기의 바탕: 공용 실행(`launchTree`·`runTree`, 띄우기와 그 트리의 끄기 `stop()`을 한 쌍으로), 짧은 명령의 끝 보장(`runCommand`), `ps` 한 칸 조회의 "대상 없음" 계약(`psField`), 세 OS의 실행 시도별 감독 실행기(Rust, `packages/process/supervisor`), 감독 실행기를 통한 재시작 복구의 정리, 시계. 모든 패키지가 쓰는 시험 정리 도움 | 모든 module의 바탕 |
-| `harness/` | Role·Soul·Skill·연구 흐름 템플릿·연구 철학 내용물 | Research Harness |
-
-Memory port의 첫 판은 core interface·db 단순 구현입니다.
-
-**패키지 경계.** 다른 패키지는 패키지 이름으로, 그 `package.json`의 `exports`가 내보낸 입구로만 가져옵니다. 다른 패키지 폴더 안을 가리키는 상대 경로(입구 파일 포함)와 내보내지 않은 하위 경로는 제품 코드·개발 스크립트·시험·설정 모두에서 lint(`product/package-entry-only`)가 막습니다. 자기 패키지를 이름으로 가져와도 exports 입구만 닿습니다(Node.js self-reference와 같음). 소유를 묶는 규칙(그룹 끄기 등)은 경로 철자가 아니라 가리키는 파일로 판정합니다. 필요한 것이 입구에 없으면 그 패키지의 `exports`에 의미 있는 입구를 더하고, 시험 전용이면 시험 입구로 둡니다. 영역마다 어느 입구까지 받는지는 `product/package-import-scope`가 좁힙니다. 이 규칙도 입구를 가리키는 파일로 판정해, 패키지 자신의 제품 코드가 자기 이름이나 상대 경로로 입구 파일을 가져와도 같은 목록을 따릅니다(입구가 다시 내보내는 안쪽 모듈을 상대 경로로 쓰는 것은 그대로). contracts는 패키지 입구 말고 실패 판정 함수만 싣는 `@babojubot/contracts/failure`를 두어, 띄운 프로그램마다 싣는 작은 시험 파일이 zod 스키마까지 싣지 않게 합니다. db의 입구는 `@babojubot/db`(제품), `/testing`·`/test-cluster`(시험), `/admin`(사고 재현·실제 모델 시험 스크립트가 DB를 직접 보는 `withClient`·`agentSessions`)이고, 제품 코드는 `@babojubot/db`만 가져옵니다.
-
-**프로세스 바탕의 의존 방향.** `@babojubot/process`는 `@babojubot/contracts`와 `cross-spawn`에만 기대고, runtime·db·server·개발 스크립트가 그것에 기댑니다(#266). 다른 영역이 가져올 수 있는 입구는 lint(`product/package-import-scope`)가 묶습니다.
+## Modules
 
 ```text
-contracts ← process ← runtime ← server
-                    ↖ db ↙
-contracts ← files ← runtime, server
++-------------------------------------------------------------------+
+| Surface (Web Dashboard, Messaging Channels)                       |
+|   No business rules; uses Control Plane commands + Event stream   |
++---------------------------------+---------------------------------+
+                                  |
+                                  v
++-------------------------------------------------------------------+
+| Control Plane (Authoritative Research Record & State Mutator)     |
+|   Enforces invariants, approvals, budgets, locks, Event log       |
++----------------+----------------------------------+---------------+
+                 |                                  |
+                 v                                  v
++---------------------------------+  +------------------------------+
+| Memory Port                     |  | Agent Runtime                |
+|   Org/Agent recall over         |  |   Provider & Job Runner      |
+|   Research Records              |  |   adapters (no built-in loop)|
++---------------------------------+  +--------------+---------------+
+                                                    ^
+                                                    | loaded at Run assembly
+                                     +--------------+---------------+
+                                     | Research Harness             |
+                                     |   Roles, Souls, Skills,      |
+                                     |   Flow Templates (versioned) |
+                                     +------------------------------+
 ```
 
-`@babojubot/files`는 `@babojubot/contracts`(별도 프로세스에도 실리므로 실패 판정만 담은 `@babojubot/contracts/failure`)에만 기대고, 입구는 `@babojubot/files` 하나입니다. 다른 쪽(격리 실행의 에이전트)이 바꿀 수 있는 자리의 파일·폴더를 열 때는 직접 `open`하지 않고 이것을 씁니다. 같은 열기 조합을 밖에서 다시 적으면 lint(`product/no-own-untrusted-open`)가 막습니다. 시험은 process의 시험 정리 도움만 씁니다.
+| Module | Responsibility |
+| --- | --- |
+| Surface | Web dashboard and messaging channels. Contains no business rules; uses the same Control Plane command path and Event stream. |
+| Control Plane | Single authoritative owner of the `Research Record` and all state mutations: Organizations, Agents, Tasks, messages, `Approval`s, budgets, `Research Map`, `Artifact`s, `External Job`s, `Owner To-do`s, `Event` log, and product invariant enforcement. |
+| Agent Runtime | Delegates `Run`s and External Jobs to external execution backends. No custom in-process agent loop ([ADR-0001](adr/0001-adapter-control-plane.md)). |
+| Memory Port | Recall layer over the Research Record. Storage engine and retrieval techniques are deferred to Phase 4. |
+| Research Harness | Version-controlled research methodology assets and specialized tools. Agents own research judgment. |
 
-| 입구 | 담는 것 | 가져오는 곳 |
-|---|---|---|
-| `@babojubot/process` | `launchTree`·`runTree`·`TreeLaunchRefused`·`prepareSupervisor`·`requireSupervisor`, `runCommand`·`boundChild`, `psField`, `Clock`·`realClock` | 제품 코드·개발 스크립트·시험 |
-| `/remove-folder` | 폴더 지우기(Windows의 일시적인 잠김만 다시 시도) | 제품 코드·개발 스크립트·시험 |
-| `/test-cleanup` | 시험의 프로세스·폴더 정리(`withOwner`·`killUnlessGone`·`awaitedLater` 등) | 개발 스크립트·시험 |
-| `/lifelines`·`/testing`·`/test-support`·`/launcher-setup` | 연결로 본 프로세스 종료, vitest 시험 도움(`testFolders`·`killAndWait` 등), vitest 없이 쓰는 바깥 환경 확인·시험 시계(`probeEnvironment`·`permissionDenial`·`commandFailure`·`manualClock`), 시험 파일마다의 감독 실행기 준비 | 시험 |
-| `/call-arming`·`/fs-swap` | 시험의 제품 호출에만 거는 결함과 실행 시도 귀속: 호출 문맥으로 그 호출의 결함을 가르는 `callArming`(끝은 그 시험의 정리), 호출 문맥으로 띄운 것을 실행 시도에 귀속하는 `callAttribution`(끝 없음), 시험이 고른 경로에서만 파일 작업을 바꾸는 `armSwap`(끝은 그 시험의 정리)·`swapAfter` | 시험 |
-| `/recovery` | 감독 실행기를 통한 정리(`cleanThroughSupervisor`: 표식을 가진 프로그램과 기록한 프로세스), 기록한 프로세스와 그 그룹의 신원·생존 확인(신호 없음) | runtime의 재시작 복구(`providers/recovery.ts`)와 시험만 |
+Requirement mapping: (1) research environment → Control Plane, Agent Runtime, and Memory Port; (2) research harness → Research Harness; (3) observability and Owner intervention → Surface.
 
-그 밖의 곳은 띄울 때 받은 `stop()`으로 끕니다. runtime의 패키지 입구는 `@babojubot/runtime`(과 시험의 `/testing`·`/runtime-contract`)뿐이고, db는 시험까지 runtime을 가져오지 않습니다.
+## Package Layout
 
-## Seam
+Live implementation details are documented in [current-implementation.md](current-implementation.md); source files and test locations are indexed in [code-map.md](agents/code-map.md).
 
-### Surface ↔ Control Plane
+| Location | Contents | Module |
+| --- | --- | --- |
+| `apps/server` | HTTP and WebSocket API, Run admission/dispatch. Single process in Phase 1; worker process split deferred until needed. | Control Plane, Agent Runtime |
+| `apps/web` | Web dashboard. Renders long Agent/Owner prose as GFM via `react-markdown`, `remark-gfm`, and `remark-breaks` (MIT); never renders raw HTML. | Surface |
+| `packages/core` | Lifecycle, `Approval Policy`, and organization-boundary domain rules. Zero web-framework or DB dependencies. | Control Plane |
+| `packages/contracts` | Per-seam Zod schemas (Control Commands, Owner Messages, Events, Runs, Organization tools), pure shared web/server decision helpers (e.g., `ownerActions` aligning composer buttons with server rejections), and intent-explicit error-discard helpers (`failure.ts`) shared across all packages. | All seams |
+| `packages/db` | Drizzle schema and migrations. | Control Plane |
+| `packages/runtime` | Provider adapters (starting with fake), job runner adapters, channel adapters, Run transcript/state persistence, and `Server Restart` recovery. | Agent Runtime, Surface |
+| `packages/files` | Safe file/folder access for untrusted mutable locations: `openRegularFile` (rejects symlinks/FIFOs/swaps, classifies open errors), `inFolder` (step-by-step verified traversal in-server; directory handles on Linux), `enterFolder` (pins working directory in a separate process), `sameEntry` (file identity check), `publishFile` (atomic temp-file write + rename with failure cleanup), and `removeConfirmed` (rename to private name, verify identity, restore on mismatch). Used by workspace identity markers, Artifact reads, runtime login files, per-organization product folders, and Antigravity config cleanup. | Foundation (all modules) |
+| `packages/process` | Process spawn and teardown foundation: `launchTree` and `runTree` (paired spawn + tree `stop()`), `runCommand` (bounded short commands), `psField` ("no target" contract for single-field `ps`), cross-OS per-run `Supervisor` (Rust, `packages/process/supervisor`), restart-recovery cleanup via Supervisor, `Clock`, and shared test-cleanup helpers. | Foundation (all modules) |
+| `harness/` | Role, Soul, Skill, `Research Flow Template`, and research philosophy assets. | Research Harness |
 
-Surface가 보내는 것:
+Phase 1 Memory Port consists of a `core` interface and a minimal `db` implementation.
 
-- **제어 명령**: 승인·반려·수정 요청, 결과 검토·최종 완료, 에이전트/조직 일시정지·재개·중단, 실행 중단, 예산·승인 정책 변경. 즉시 효력·감사 기록.
-- **사용자 메시지**: Lead 대화·작업 댓글. `줄 세우기`(기본), `실행 중 끼워 넣기`(Lead 대화·지금 실행 시도의 프로바이더가 지원할 때, 거절되면 줄 세우기), `중단하고 보내기` 중 선택. 마지막은 중단 명령·메시지를 각각 기록하고, 다음 실행 시도는 그 메시지만 받습니다. 실행 시도가 아직 받지 않은 Lead 대화 메시지(줄 세운 메시지)는 사용자가 그 자리에서 고치거나(`고치기`, 줄 속 위치·전달 방식 유지, 고치기 전 글은 Event에 남음) 거두거나(`취소`, 메시지는 남고 대화·Lead 맥락에서 빠짐) `지금 보내기`로 `중단하고 보내기`로 바꿉니다. Lead 하나에 줄 세울 수 있는 메시지는 상한(`maxQueuedMessages`, 20)까지이고 넘으면 받지 않습니다(`queue_full`). 끝난 조직(중단·최종 완료)은 사용자 메시지를 받지 않고(`organization_closed`) 줄 세운 메시지는 거두기만 됩니다. 메시지 없이 진행 중 실행 시도만 끊는 `실행 중단`은 제어 명령입니다.
-- **대화 순서**: Lead 대화는 Lead가 받은 순서입니다. 사용자 메시지는 실행 시도가 받은 순간(admission이 같은 transaction에서 매기는 위치)에, Lead 메시지는 저장 순서에 놓입니다. 그래서 먼저 보냈어도 나중에 받은 메시지는 그사이 받은 메시지와 답장 뒤에 오고, Lead의 실행 맥락도 같은 순서입니다. 화면은 대화에 놓인 메시지를 받은 순서의 열쇠로 자른 쪽(최근 50개부터, 위로 올리면 더 오래된 쪽)으로 읽고, 줄 세운 메시지는 따로 받습니다.
-- **사용자 편집**: 연구 지도·에이전트별 Role·Soul·Skill 사본. 즉시 반영·편집자 기록·Lead 깨우기. 연구 노드 삭제는 `폐기` 전이입니다.
-- **조회**: 화면에 필요한 조직 범위 데이터.
+### Package Boundaries and Entry Points
 
-Surface가 받는 것:
+- **Exported entry points only (`product/package-entry-only`):** Cross-package imports must use the package name and an entry point declared in `package.json` `exports`. Relative paths into another package (including its entry file) and unexported subpaths are blocked across product code, dev scripts, tests, and configs. Self-imports by package name also resolve exclusively through `exports` (matching Node.js self-reference). Ownership-grouping rules (such as group teardown) evaluate the resolved target file rather than path spelling. When a needed symbol is missing from an entry point, add a meaningful export (or a test-only export).
+- **Layer import scoping (`product/package-import-scope`):** Restricts which entry points each layer may import, evaluated by resolved target file. A package's own product code importing its entry file by package name or relative path follows the same allowlist, while relative imports of internal modules re-exported by the entry point remain allowed.
+- **Lightweight failure entry point:** `@babojubot/contracts/failure` exports only failure-classification helpers so lightweight spawned test scripts avoid loading Zod schemas.
+- **DB entry points:** `@babojubot/db` (product code), `/testing` and `/test-cluster` (tests), and `/admin` (`withClient`, `agentSessions` for incident reproduction and live-model test scripts). Product code may import only `@babojubot/db`.
+- **Runtime entry points:** `@babojubot/runtime` (product code) plus `/testing` and `/runtime-contract` (tests). `@babojubot/db` never imports `@babojubot/runtime`, even in tests.
 
-- **Event stream**: 조직 ID가 붙은 상태 변화·실행 시도 활동. 모든 화면이 실시간 구독합니다. 조직에 속하지 않는 전역 설정(프로바이더 기본값·동시 실행 상한)의 변경은 Event로 남기지 않고 같은 stream의 `settings_changed` 신호로 다시 불러오게만 합니다. 놓친 신호는 다시 연결할 때의 전체 재조회가 맞춥니다.
-- **알림 outbox**: Lead 보고·질문, 승인 요청, 사용자 할 일, 결과 제출, 오류·예산·job 경고. 채널 adapter가 전송하고, 답장·버튼 입력은 "이 알림에 이렇게 답했다"로 Control Plane에 넘겨 대시보드와 같은 저장·거부 규칙으로 처리합니다. 같은 HTTP를 거친다는 뜻은 아닙니다. 조직과 원본은 답의 내용이 아니라 알림에서 정하고, 알림 종류마다 받는 답이 정해져 있으며, 알림을 가리키지 않는 글은 받지 않습니다([조사](research/issue-84-references.md)). 채널 adapter 하나가 보내기·받기 시작·멈춤을 갖고, 서버가 받는 입구와 서버 주소 아래 그 채널의 경로 자리를 건넵니다. 버튼은 값에 알림 ID를 넣고, 글 답장은 전송 때 adapter가 돌려준 앱 메시지 번호로 알림을 찾습니다(채널 이름과 함께 기록). 채널은 목록으로 받되 지금은 하나만 허용합니다. 첫 판은 가짜 채널이며 Lead 대화 메시지·승인 요청·결과 제출·실패한 실행 시도만 쌓습니다(사용자 할 일·예산·job 경고는 후속). 전송 의도는 사건 기록과 같은 transaction에 남고, Event 알림은 전송을 앞당기는 신호일 뿐 원본이 아닙니다. 전송 성공은 Inbox 읽음·승인을 대신하지 않습니다.
+### Process and Files Dependency Direction
 
-### Control Plane → Agent Runtime: 실행 시도
+```text
+@babojubot/contracts <---- @babojubot/process <---- @babojubot/runtime <---- apps/server
+       ^                          ^                        ^                     ^
+       |                          +---- @babojubot/db -----+---------------------+
+       |                                                                         |
+       +---- @babojubot/files --------> @babojubot/runtime, apps/server ---------+
+```
 
-| 방향 | 모양 |
-|---|---|
-| 요청 | 신원(조직·에이전트·실행 시도), 실행 시도별 토큰, 깨우기 사유 묶음, 맥락 묶음, 지침 bundle 버전, workspace, 모델(없으면 프로바이더 기본), 그 세션 자리의 세션 상태 |
-| 진행 | 관찰 가능한 활동 이벤트 stream. 모델 추론은 provider가 공개로 반환한 것만 담습니다. |
-| 종료 | 항목별 사용량(입력·출력·캐시 읽기·캐시 쓰기 토큰, 비용 추정 각각 값 또는 보고 안 됨), 다음 세션 상태 또는 세션 초기화, 요약, 종료 사유(로그인 필요 실패 구분) |
-| 제어 | 취소, 끼워 넣기(지원 선언 시, 받음 또는 거절) |
-| 선언·진단 | 지원하는 일(끼워 넣기·세션 이어가기·재개 때 지침 다시 넣기·토큰·비용 보고·미리 압축), 모델을 부르지 않는 준비 확인, 제품 로그인 명령 |
+- `@babojubot/process` depends only on `@babojubot/contracts` and `cross-spawn`; `runtime`, `db`, `server`, and dev scripts depend on it.
+- `@babojubot/files` depends only on `@babojubot/contracts/failure` (so it can run inside separate helper processes) and exposes a single entry point, `@babojubot/files`. Any open of a path modifiable by an untrusted party (such as an isolated Agent) must go through `@babojubot/files`; duplicating that open sequence outside is blocked by `product/no-own-untrusted-open`. Tests use only `@babojubot/process` cleanup helpers.
 
-서버는 이름 붙은 프로바이더 연결 여러 개를 등록부로 받고, admission이 에이전트의 연결·모델을 실행 시도에 고정하면 그 연결의 adapter가 실행합니다. 같은 adapter 종류라도 연결 ID가 다르면 다른 연결입니다. Lead의 연결·모델은 사용자가 조직을 만들며 고른 값이고, 고르지 않으면 전역 Lead 기본값을 복사합니다. 작업자의 값은 Lead가 제안하고(비우면 요청할 때의 전역 작업자 기본값으로 고정) 사용자가 승인하며 작업자마다 정하며, `작업자 추가` 승인 정책이 꺼져 있으면 Lead 제안으로 바로 정해집니다. 만든 뒤에는 사용자만 바꾸며, 바꾸면 다음 실행 시도부터 적용합니다. 연결마다 동시 실행 상한(기본 2, 0은 무제한)이 있어, admission은 에이전트 행 다음에 그 연결의 상한 행을 잠그고 진행 중 실행 시도를 세어 상한에 닿았으면 깨우기를 남겨 둡니다. 상한을 줄여도 진행 중인 실행 시도는 끊지 않고, 종료를 저장하거나 상한을 늘리면 그 연결을 기다리는 에이전트를 다시 촉진합니다(기다린 순서는 보장하지 않음). 세션은 (에이전트, 작업)마다 저장하고, admission은 받은 깨우기가 모두 한 작업이면 그 작업의 세션을, 아니면 에이전트 세션을 고릅니다. 세션을 만든 지침 bundle 버전이나 연결이 지금과 다르면 새 세션으로 시작합니다(재개 세션의 지침 교체를 지원하지 않는 프로바이더 대응, 다른 연결의 세션은 이어받을 수 없음). admission이 그 세션을 비워 넘기므로 프로바이더가 가리지 않습니다. 에이전트의 연결을 바꾸면 그 에이전트의 세션을 모두 비우고 세대를 올려, 바꾸기 전에 시작한 실행 시도의 늦은 종료가 세션을 되살리지 못하게 합니다. `실행 중 끼워 넣기`는 메시지·깨우기를 먼저 저장하고 넣을 실행 시도를 정한 뒤, commit 뒤 그 실행 시도의 adapter에 넣어 받음(그 실행 시도에 묶음)이나 거절(줄 세운 메시지)을 남깁니다. 넣는 동안의 깨우기는 다음 실행 시도가 받지 않습니다. 준비 확인은 실행 시도 admission과 분리된 전역 상태이며 마지막에 시작한 확인의 결과만 저장합니다. 요청 한 장은 서버의 조립 module 하나가 만들고, dispatcher는 프로바이더 호출·취소·종료 저장만 합니다. 프로바이더 adapter가 지킬 약속(취소 뒤 정해진 시간 안에 `cancelled`, 돌아온 뒤 활동 없음, 활동·종료 형식, 토큰 비노출, 선언한 일과 동작의 일치)은 adapter마다 같은 공통 검사로 확인합니다. 가짜 프로바이더로 전체 계약을 검증한 뒤 [판 2](#구현-순서)의 실제 프로바이더 adapter를 붙입니다. 실제 모델 호출 전 계정·자격 증명·비용 권한을 확인합니다.
+| `@babojubot/process` Entry Point | Exports | Allowed Consumers |
+| --- | --- | --- |
+| `@babojubot/process` | `launchTree`, `runTree`, `TreeLaunchRefused`, `prepareSupervisor`, `requireSupervisor`, `runCommand`, `boundChild`, `psField`, `Clock`, `realClock` | Product code, dev scripts, tests |
+| `/remove-folder` | Folder deletion (retries transient Windows locks only) | Product code, dev scripts, tests |
+| `/test-cleanup` | Test process and folder cleanup (`withOwner`, `killUnlessGone`, `awaitedLater`, etc.) | Dev scripts, tests |
+| `/lifelines`, `/testing`, `/test-support`, `/launcher-setup` | Connection-bound process termination, Vitest helpers (`testFolders`, `killAndWait`, etc.), non-Vitest environment/clock helpers (`probeEnvironment`, `permissionDenial`, `commandFailure`, `manualClock`), per-test-file Supervisor setup | Tests |
+| `/call-arming`, `/fs-swap` | Product-call fault injection and Run attribution: `callArming` (scoped to test cleanup), `callAttribution` (unbounded), `armSwap` (scoped to test cleanup), `swapAfter` | Tests |
+| `/recovery` | Supervisor cleanup (`cleanThroughSupervisor` for tagged processes and recorded PIDs), non-signaling identity and liveness checks for recorded processes and groups | Runtime restart recovery (`providers/recovery.ts`) and tests only |
 
-### Agent → Control Plane: 조직 도구
+All other callers terminate spawned process trees solely through the `stop()` handle returned at launch.
 
-실행 시도별 토큰을 쓰는 단일 도구 계약입니다. 조직·에이전트 범위는 토큰에서만 정하고 입력으로 조직을 선택할 수 없습니다.
+## Seams
 
-도구 하나의 사실(이름, 모델이 읽을 영어 설명, 경로 변수를 포함한 입력 하나, 출력, HTTP 방식, 열린 Role·생애주기 단계)은 contracts 목록의 한 줄에 둡니다. 읽기/쓰기는 HTTP 방식에서 정하고, 서버 경로와 가짜 프로바이더의 도구 client가 이 목록에서 나옵니다. Role·단계 판정은 core 한 곳이 목록 데이터를 읽어 하며, "지금 쓸 수 있는 도구 목록"도 같은 판정으로 거릅니다. 목록에 있다고 권한이 생기지 않고 서버는 호출마다 다시 검사합니다. 조직별 승인 정책은 사용자가 바꾸는 값이라 목록 밖에 둡니다([조사](research/issue-86-references.md)).
+### Surface to Control Plane
 
-HTTP와 MCP는 전송을 풀어 명시적인 호출 입력·실행 신원으로 공통 dispatch에 넘기고, 반환한 상태·값을 각각의 응답으로 옮깁니다. MCP 도구 목록도 core의 Role·단계 판정을 사용합니다. 파일 산출물은 server의 workspace 경계에서 별도 프로세스 하나가 조직 폴더를 고정해 들어가 표식을 대조하고, 작업 폴더 기준 경로(절대 경로 포함)를 고정한 폴더 안에서 한 칸씩 풀어(밖으로 나가는 링크·`..`는 그 너머를 보지 않고 거부, 본 직후 바뀐 칸은 `file_changed`) 연 descriptor로 읽습니다. 서버 프로세스는 조직 폴더 안을 경로로 보지 않습니다. 모든 쓰기 도구 호출은 실행 의도로 처리합니다. Role·단계·입력 검사를 통과한 새 호출은 원본 자료(파일 경로 산출물이면 이 읽기 결과)를 DB 잠금 밖에서 읽어 입력과 함께 의도로 먼저 저장하고, 그 commit 뒤에 효과를 냅니다. 이 순서(사전 확인 → 잠금 밖 준비 → 수락 → 정산)는 server의 조직 도구 쓰기 경로 하나가 정하고 HTTP·MCP는 조립하지 않습니다. 도구별 사전 확인과 원본 준비도 그 경로가 맡고, DB 산출물 저장은 준비한 읽기 결과만 받아 잠금 아래에서 파일을 읽지 않습니다. 효과와 최초 결과(또는 효과 없는 확정 거절)는 조직 → 실행 시도 → 실행 의도 행 잠금 아래 한 transaction으로 정산하므로, 같은 의도의 재호출·복구 정산은 원본 파일을 다시 읽지 않습니다. 거부 이유는 읽기 결과 값으로 돌아와 조직 도구 규칙 거부(`problemResponses`)와 같은 길로 이유별 코드가 됩니다. 서버 재시작으로 끝난 실행 시도의 의도는 다음 실행 시도가 프로바이더를 부르기 전에 정산하고, 정산할 수 없으면 그 에이전트의 admission을 사용자가 복구 재시도를 고를 때까지 막습니다. 폴더 준비 실패는 commit된 변경을 되돌리지 않으며 다음 실행 요청만 누락 폴더를 복구하고, 실패는 그 조직 안에 머뭅니다.
+#### Inbound: Control Commands, Messages, Edits, and Queries
 
-도구 범주: 작업, 메시지(같은 조직 안), 산출물, 연구 지도, 기억, 승인 요청, 사용자 할 일, 외부 job, 결과 제출, 팀·하네스 사본 조정. 정책상 승인 대상 호출은 제품이 승인 요청으로 전환하고 사용자 승인 뒤 실행합니다.
+- **Control Commands:** Approve, reject, or request revision; review results and confirm `Final Completion`; pause, resume, or abort an Agent or Organization; `Stop Run`; update budgets or `Approval Policy`. Take effect immediately and write an audit record.
+- **Owner Messages:** Lead `Conversation`s and Task comments. Delivery modes:
+  - `줄 세우기` (default): admitted on the next Run.
+  - `실행 중 끼워 넣기`: Lead Chat only when the active Run's Provider supports steering; falls back to `줄 세우기` if declined.
+  - `중단하고 보내기`: records a Stop Run command and the message separately; the next Run admits only this message.
+  - `실행 중단`: message-free Control Command that cancels the active Run without pausing.
+  - `Queued Message`s (not yet admitted to a Run) support `고치기` (in-place edit preserving queue position and delivery mode while logging previous text in an Event), `취소` (kept in storage but removed from Conversation and Lead context), and `지금 보내기` (promotes to `중단하고 보내기`). Each Lead caps queued messages at `maxQueuedMessages` (20) across all Conversations (`queue_full`). Closed Organizations (aborted or completed) reject new messages (`organization_closed`) and allow only withdrawal of previously queued messages.
+- **Delivery Order:** Lead Conversations order messages by when the Lead received them. Owner Messages take the sequence assigned atomically at Run admission; Lead replies take their write order. A message delivered earlier via `Interrupt and Send` therefore appears ahead of older queued messages in both the UI and Lead context. The UI reads settled Conversation messages by cursor from `Delivery Order` (latest 50 first, paginating older slices upward) and fetches Queued Messages separately.
+- **Owner Edits:** Direct edits to the `Research Map` and per-agent Role, Soul, and Skill copies apply immediately, record the editor, and wake the Lead. Deleting a `Research Node` is a soft transition to `폐기`.
+- **Queries:** Organization-scoped read views required by the dashboard.
 
-### Control Plane ↔ job runner
+#### Outbound: Event Stream and Notification Outbox
 
-- 요청: job 명세(조직·시작한 에이전트·작업, 실행 내용, 한도).
-- 보고: 상태, 로그 끝부분, 지표, 비용, 산출물.
-- 제어: 취소, 서버 재시작 후 상태 재조정.
+- **Event Stream:** Carries org-scoped state changes and Run activity for live dashboard subscriptions. Global settings changes (Provider defaults, concurrency limits) do not write org-scoped Event rows; they emit a `settings_changed` signal on the same stream to trigger a refetch. Missed signals are reconciled by full refetch on reconnect.
+- **Notification Outbox:** Covers Lead reports/questions, `Approval`s, `Owner To-do`s, `Result Submission`s, and error/budget/job alerts.
+  - Each channel adapter owns outbound send plus inbound listener start/stop; the server supplies the inbound handler entrypoint and a route slot under the server URL.
+  - Inbound replies and button clicks submit "reply to Notification X" directly to the Control Plane (never via self-HTTP), reusing the exact same storage and rejection rules as the dashboard.
+  - Organization and target record derive strictly from the Notification, never from reply content. Allowed reply types depend on Notification kind, and replies not referencing a Notification are rejected.
+  - Buttons embed the Notification ID; text replies match via the external message ID returned by the adapter on send (stored alongside the channel name).
+  - The server accepts a list of channels (currently capped at one). Phase 1 ships a fake channel covering Lead messages, Approvals, Result Submissions, and failed Runs (Owner To-dos and budget/job alerts deferred).
+  - Outbox intent commits in the same transaction as the domain record; the Event signal only expedites dispatch and is not the source of truth. Delivery success never marks an Inbox item read or approves it.
 
-실행 수단(로컬·SSH·클라우드)은 adapter로 둡니다.
+### Control Plane to Agent Runtime: Runs
 
-### Research Harness → Control Plane · Agent Runtime
+#### Run Contract
 
-- 라이브러리는 Role·Soul·Skill·흐름 템플릿·연구 철학을 `AGENTS.md`/`SOUL.md`/`SKILL.md` 관례로 담으며 프로바이더와 독립적입니다.
-- 초기 연구 승인 제출 시 팀 Role·Soul·Skill·흐름 템플릿을 snapshot으로 고정하고 승인 때 그 snapshot에서 복사합니다. 반려·수정 요청 후 재제출은 직전 요청을 참조하는 새 요청으로 남겨 이전 내용·결정을 보존합니다.
-- Lead Role·Soul은 조직 생성 시 라이브러리에서 복사합니다. 초기 승인 시 흐름 템플릿은 조직 사본, 팀 Role·Soul·Skill은 에이전트별 사본으로 만듭니다. 이후 추가 에이전트도 라이브러리에서 별도 사본을 받습니다. 같은 Role이어도 사본 수정은 서로 독립적이며 Lead·사용자가 조정합니다. 사본 저장마다 바뀌지 않는 revision(번호·편집자·시각·전체 본문)을 남기고, 지침 bundle 버전은 revision 번호가 아니라 사본 내용에서 정합니다. 라이브러리는 사용자가 개선합니다.
-- 흐름 템플릿은 노드·연결 종류를 선언합니다. Control Plane은 구조를 검증하고 연구 판단은 에이전트에 둡니다.
+| Direction | Payload / Contract |
+| --- | --- |
+| Request | Identity (Organization, Agent, Run), per-run token, coalesced `Wake` reasons, assembled context bundle, instruction bundle version, workspace, Model (or Provider default), session state for the target session slot. |
+| Progress | Observable activity event stream. Includes model reasoning only when publicly returned by the Provider. |
+| Termination | Per-category usage (input, output, cache-read, cache-write tokens; estimated cost—each either a value or unreported), next session state or reset signal, summary, termination reason (distinguishing login-required failures). |
+| Control | Cancel, in-run steer (when declared supported; returns accepted or declined). |
+| Capabilities & Diagnostics | Declared support (steering, session resume, instruction refresh on resume, token/cost reporting, pre-compaction), model-free readiness check, product login command. |
 
-### Memory port
+#### Connections, Concurrency, Sessions, and Dispatch
 
-`write(scope, entry, 출처)`·`recall(scope, query)`. 조직/에이전트 scope와 출처는 실행 시도 신원에서 정하고 Control Plane의 명시적 공유 기록을 따릅니다. 첫 구현(core port·db 구현)은 특정 기법 없이 저장과 최근순·글자 그대로의 문자열 회수만 합니다.
+- **Connection Registry & Selection:** The server registers named Provider connections; admission pins the Agent's connection and Model onto the Run, and that connection's adapter executes it. Distinct connection IDs of the same adapter type are independent connections.
+  - Lead connection/Model: selected during Organization creation (copies global Lead defaults if omitted).
+  - Worker connection/Model: proposed by Lead (empty locks to global Worker defaults at request time) and confirmed per Worker on Approval—or applied immediately when `작업자 추가` Approval Policy is off.
+  - Post-creation edits are Owner-only and take effect on the next Run.
+- **Per-Connection Concurrency Limit:** Default 2 (`0` = unlimited). Admission locks the Agent row followed by the connection limit row, counts active Runs, and leaves Wakes pending when at capacity. Lowering the limit never cancels running Runs; saving Run completion or raising the limit nudges waiting Agents on that connection (FIFO order not guaranteed).
+- **Session Management:** Sessions are stored per `(Agent, Task)`. Admission selects the Task session when all admitted Wakes belong to one Task, and the Agent session otherwise. If the session's recorded instruction bundle version or connection differs from the current Run, admission clears the session state before invoking the Provider (handling Providers that cannot swap instructions on resume and preventing cross-connection reuse). Changing an Agent's connection clears all of its sessions and increments a generation counter so late completions from pre-change Runs cannot resurrect old sessions.
+- **`실행 중 끼워 넣기`:** Persists the message and Wake first, selects the active target Run, then invokes the adapter post-commit and records accepted (bound to that Run) or declined (reverts to `Queued Message`). While steering is in flight, no subsequent Run may admit that Wake.
+- **Readiness Checks:** Stored as global state decoupled from Run admission; only the most recently started check's result is persisted.
+- **Assembly vs. Dispatch Split:** A dedicated server assembly module builds the Run request; the dispatcher handles only Provider invocation, cancellation, and termination persistence.
+- **Adapter Contract Tests:** Every Provider adapter passes a shared contract suite verifying cancellation (`cancelled` within timeout), silence after return, activity/termination schemas, token non-exposure, and parity between declared capabilities and behavior. Phase 1 validates the full contract against the fake Provider before Phase 2 attaches real Providers. Real model calls require prior account, credential, and cost authorization.
 
-## 상호작용 규칙
+### Agent to Control Plane: Organization Tools
 
-협력은 영속 기록과 깨우기로 합니다([ADR-0002](adr/0002-durable-records-and-wakes.md)).
+#### Single Tool Registry and Transport Dispatch
 
-- 깨우기 원인: 작업 할당·메시지·하위 작업 완료·승인 결정(승인/반려/수정)·사용자 편집·외부 job 종료.
-- 에이전트별 대기 깨우기는 한 실행 시도로 합칩니다. 실행 중 입력은 다음 시도로 미루며 예외는 위 메시지 전달 방식뿐입니다. `중단하고 보내기` 메시지가 기다리면 다음 실행 시도는 그 메시지 깨우기만 받고, 먼저 줄 세운 메시지와 다른 깨우기(승인 결정·작업 사건·heartbeat 등)는 그 뒤 실행 시도가 평소처럼 합쳐 받습니다.
-- Heartbeat는 에이전트별로 켜는 주기적 깨우기입니다. 간격은 Role 기본값을 사용자가 조정합니다.
-- 하위 작업 완료는 부모 담당자를 깨웁니다. 하위 결과는 검증 대상인 자기 보고로 표시합니다.
-- 사용자는 기본적으로 Lead와 대화합니다. 작업 댓글은 해당 담당자만 깨우고 Lead는 기록으로 봅니다.
-- job 종료는 시작한 에이전트를 깨웁니다. 실패는 Lead 깨우기 대신 대시보드·알림에 표시합니다.
+- Agents invoke a single per-run token-scoped tool contract. Organization and Agent scope derive solely from the token; inputs never accept an Organization ID.
+- Each tool's metadata (name, English model-facing description, unified input schema including path parameters, output schema, HTTP method, allowed Roles and Lifecycle Stages) lives on a single row in the `packages/contracts` registry. Read/write classification derives from the HTTP method; both server HTTP routes and the fake-provider tool client generate from this registry.
+- `packages/core` evaluates Role/Stage gating from the registry and filters the "currently available tools" list with the same predicate. Appearing in the list never grants permission—the server re-checks every call. Per-organization `Approval Policy` lives outside the registry because Owners toggle it dynamically.
+- HTTP and MCP transports both unpack transport payloads into explicit call input plus Run identity, dispatch through one shared handler, and map returned status/values back to transport responses. MCP tool listing uses the same `core` Role/Stage predicate.
+- **File Artifact Reads:** At the server workspace boundary, a separate helper process pins the `Organization Folder`, verifies its workspace identity marker, resolves the working-directory-relative path (including absolute paths) step by step inside the pinned folder (rejecting escaping symlinks and `..` without inspecting outside, returning `file_changed` on TOCTOU swaps), and reads via the opened file descriptor. The server process never traverses inside the Organization Folder by path.
 
-## 조직 생애주기
+#### Execution Intent Write Pipeline
 
-`목표 설정` → `계획 수립` → `승인 대기` → `연구 진행` ⇄ `일시정지` → `결과 검토 중` → `최종 완료`
+Every write tool call passes through a single server write pipeline—neither HTTP nor MCP assembles these steps:
 
-- **목표 설정**: 사용자가 조직 생성 dialog에 연구 목표와 완료 기준(선택)을 적으므로 새 조직은 이 단계를 건너뛰고 `계획 수립`에서 시작합니다. 생성 때 목표를 받기 전에 만든 조직만 이 단계에서 Lead 대화로 목표를 기록합니다.
-- **계획 수립**: 조직 생성으로 깨어난 Lead는 읽기 전용 탐색과 계획 초안만 할 수 있고, 별도 소액 한도 안에서 실행합니다. 작업자 생성·작업 배정 도구는 열리지 않습니다. 완료 기준이 없으면 초기 연구 승인 요청에 Lead 제안을 함께 냅니다.
-- **승인 대기**: 초기 연구 계획, 팀 구성, 연구 환경 명세를 함께 승인받습니다. 반려·수정 요청은 계획 수립으로 돌아가며 Lead를 깨웁니다.
-- **연구 진행**: 첫 작업들로 연구 환경을 구성합니다. 사용자만 할 수 있는 일은 사용자 할 일로 요청하고, 자격 증명은 에이전트가 값을 보지 않도록 제품이 실행 때 주입합니다.
-- **결과 검토 중**: 수정 요청이면 연구 진행으로 돌아갑니다.
-- 일시정지·중단은 최종 완료 전 어느 단계에서든 가능합니다. 일시정지는 직전 단계를 기억해 재개 때 되돌리고, 중단은 되돌릴 수 없습니다. 일시정지 중 단계를 바꾸는 사용자 결정(초기 연구 승인·결과 검토)은 조직을 함께 재개합니다.
+```text
+Tool Write Call (HTTP / MCP)
+        |
+        v
+[1. Pre-check]      Validate Role, Lifecycle Stage, and input schema
+        |
+        v
+[2. Off-lock Prep]  Prepare external source outside DB locks (e.g., Artifact file read)
+        |
+        v
+[3. Accept]         Commit Execution Intent (tool, input, prepared source)
+        |
+        v
+[4. Settle]         Single Tx under lock order: Organization -> Run -> Execution Intent
+                    Apply effect + first result (or definitive no-effect rejection)
+```
 
-세부 하위 상태는 구현 이슈에서 정합니다.
+- Because source material is captured before settlement, DB Artifact writes never read files while holding DB locks, and retries or recovery settlements never re-read source files.
+- File-read failures return typed read results that map to error codes through `problemResponses` alongside tool-rule rejections.
+- Unsettled `Execution Intent`s from `Server Restart` Runs are settled before the Agent's next Run invokes a Provider. If settlement cannot complete, the Agent enters `Recovery Block`, blocking admission until the Owner triggers a recovery retry.
+- Folder-preparation failures never roll back committed DB changes; subsequent Run requests recreate missing folders, and failures stay isolated to that Organization.
 
-## 제품 불변 조건 강제 위치
+#### Tool Categories
 
-| 불변 조건 | 강제 위치 | 방식 |
-|---|---|---|
-| 조직 경계 | 조직 도구, Memory port, 메시지 전달, 조직 폴더 | 실행 시도별 토큰에서 범위를 정합니다. 에이전트 간 메시지는 같은 조직 안에서만 오가고, 다른 조직 내용은 명시적 공유 기록이 있을 때만 읽습니다. 조직 폴더는 `organizations/<조직 ID>/workspace-identity.json`에 자기 ID를 적어 두고, 실행 시작과 파일 산출물 읽기 때 대조합니다. 다르거나 한 번 적은 뒤 없어졌으면 그 조직의 실행과 파일 등록을 멈추고 이유를 보이며, 자동으로 다시 적지 않습니다. 신뢰 경계: `shared` 안쪽은 에이전트가 바꿀 수 있는 영역이고 그 위 데이터 폴더는 서버 소유입니다. 같은 OS 계정으로 도는 에이전트는 표식을 고치거나 다른 조직 파일을 복사할 수 있으므로, 표식은 실수와 잘못된 복원을 잡을 뿐 악의적 에이전트를 막지 못합니다. 그 격리는 선택형 [격리 실행](providers.md#격리-실행)(#102)이 컨테이너 mount로 맡습니다. mount는 runtime `placeAttempt`가 신원(조직·에이전트)의 자리에서만 만들고 링크·자리 밖을 거부하며(#149), 외부 통신은 네트워크 없는 컨테이너 밖의 실행 시도별 중계(runtime `relay`)가 조직 정책으로만 엽니다. |
-| 초기 연구 승인 | 조직 생애주기, 도구 노출 | 승인 전에는 계획 수립 권한만 줍니다. 항상 필요하며 끌 수 없습니다. 조직에 완료 기준이 없으면 요청에 Lead가 제안한 기준이 있어야 하고, 있으면 요청으로 바꿀 수 없습니다. 제안한 기준은 승인할 때만 조직의 완료 기준이 됩니다. |
-| 최종 완료 | 결과 검토 제어 명령, 실행 시도 admission | Lead는 결과 제출만 하고, 완료 상태는 사용자 결정으로만 바뀝니다. 항상 필요합니다. 최종 완료 조직은 어떤 깨우기 사유로도 새 실행 시도를 시작하지 않습니다. |
-| 사용자 제어 명령의 주체 | 사용자 API 실행 위치(로컬 신뢰 운영) | 사용자 API에는 로그인이 없고 서버·DB를 loopback에만 엽니다. 그 기기를 쓰는 사람을 사용자로 믿는 Paperclip `local_trusted`와 같습니다. 에이전트는 실행 시도별 토큰으로 조직 도구만 쓰지만, 같은 기기·같은 OS 사용자로 임의 HTTP·DB 연결을 하는 프로그램은 사용자와 구별되지 않습니다. 선택형 Docker 격리(기본 꺼짐, [격리 실행](providers.md#격리-실행))를 켜면 에이전트 컨테이너에는 네트워크가 없고 그 실행 시도의 중계 소켓으로만 조직 도구와 허용한 외부 목적지에 닿으며, 사용자 API·DB 포트는 어떤 예외로도 열리지 않습니다. 시험 컨테이너로 확인하지 못하면 실행하지 않습니다. 격리가 꺼져 있으면 이 한계가 그대로입니다([#91](https://github.com/babo-jeonguk/BaboJUBot/issues/91), [조사](research/executor-isolation-references.md), [이전 조사](research/issue-57-references.md#사용자-api-신뢰경계-추가-조사)). |
-| 채널 답의 주체 | 채널 adapter | 메시지 앱의 서명·비밀값으로 요청 출처를 확인하고, 채팅방이 아니라 보낸 사람 ID의 허용 목록(짝짓기 코드로 등록)으로 사용자를 확인한 답만 Control Plane에 넘깁니다. 모르는 보낸 사람의 글은 버립니다. 허용 목록 저장 위치와 짝짓기 화면은 첫 메시지 앱 adapter와 함께 정하며, 가짜 채널은 로컬 신뢰 운영을 따릅니다([조사](research/issue-84-references.md#보낸-사람-확인)). |
-| 승인 정책 | 조직 도구, 사용자 제어 명령 | 사용자가 켠 항목의 도구 호출을 승인 요청으로 바꿉니다. 기본은 모두 꺼짐이고 정책은 사용자 제어 명령으로만 바꿉니다([ADR-0003](adr/0003-configurable-approval-policy.md)). 도구 쓰기는 조직 행 잠금 아래에서 최신 정책을 읽고, 정책 변경은 이미 기다리는 승인 요청을 바꾸지 않습니다. 항목은 작업자 추가와 `GitHub에 올리기`입니다. 코드로 막기 어려운 항목(`GitHub에 올리기` 등)은 에이전트 지침으로 지키며, 에이전트는 실행 맥락에서 지금의 정책을 읽습니다([ADR-0005](adr/0005-approval-policy-enforcement-scope.md)). |
-| 일시정지·중단 | 실행 시도 admission, 취소 | 새 실행 시도를 시작하지 않고 진행 중인 실행 시도를 끊습니다. 취소 요청은 실행 시도 행에 남겨 그 순간 토큰을 닫고, commit 뒤 프로바이더에 보내며, 프로바이더 등록 직후 다시 읽어 등록 전 요청도 받습니다. 프로바이더가 정리를 끝내 종료를 저장할 때까지 그 에이전트의 실행 슬롯과 연결의 동시 실행 자리는 비지 않습니다. 행 잠금 순서는 조직 → 에이전트 → 실행 시도이고, admission의 연결 상한 행과 도구 쓰기의 실행 의도 행은 그 뒤의 마지막 잠금입니다. 에이전트 일시정지는 조직 일시정지와 따로 저장합니다. 일시정지 중 외부 job은 계속 돌고, 그 사이 생긴 깨우기는 재개 때 전달합니다. 중단은 job 취소까지 요청합니다. |
-| 예산 | 실행 시도 admission, job 보고 | 조직 단위로 모델 비용·job 비용·경과 시간을 집계합니다. 한도에 닿으면 조직을 자동으로 일시정지하고 추가 예산 요청을 띄웁니다. 진행 중 job은 설정에 따라 취소(기본) 또는 유지합니다. 비용 추정에 기반하므로 정확한 절대 상한이 아닙니다. |
-| 관찰 가능성 | Event log, 실행 시도 활동 stream | 모든 상태 변화와 관찰 가능한 활동을 기록합니다. 비공개 모델 추론은 공개 로그로 가정하지 않습니다. |
-| 연구 판단의 자율성 | Research Harness | 역할 문서와 skill은 지침입니다. 위 강제 수단을 대신하지 않습니다. |
+Tasks, intra-organization messages, `Artifact`s, `Research Map`, memory, `Approval`s, `Owner To-do`s, `External Job`s, `Result Submission`, and team/harness copy updates. Policy-gated calls convert into `Approval` requests and execute only after Owner approval.
 
-## 연구 지도
+### Control Plane and Job Runner
 
-- 연구 노드는 주 부모를 최대 하나 갖고, 보조 연결은 개수 제한 없이 맺습니다. 주 부모가 없는 노드도 허용합니다.
-- 대시보드는 주 연결로 트리 배치를 잡고 보조 연결을 연하게 겹쳐 그립니다.
-- 주·보조 지정은 노드를 만든 에이전트나 사용자가 정하고 나중에 바꿀 수 있습니다.
-- 작업은 연구 노드 0~1개에 연결합니다. 작업 결과는 산출물과 결과 노드로 지도에 반영합니다.
-- 그래프는 React Flow(`@xyflow/react`)로 그리고 Dagre(`@dagrejs/dagre`)로 배치합니다. 근거와 화면 결정 전체는 [#51 결정](https://github.com/babo-jeonguk/BaboJUBot/issues/51#issuecomment-6209365865)에 있습니다.
-  - 배치 입력은 보이는 노드와 주 연결만입니다. 보조 연결 추가나 제목·상태 수정은 노드 위치를 바꾸지 않습니다.
-  - 연결은 관계 ID를 그대로 그래프 edge ID로 씁니다. 라이브러리의 연결 중복 제거·부모 노드(`parentId`)·삭제를 연구 기록에 연결하지 않습니다.
-  - 노드를 고르면 오른쪽 상세 패널이 열리고, 편집은 그 패널의 명시 폼으로 합니다.
-  - 노드 위치 드래그는 보기 상태입니다. 편집자 기록이나 Lead 깨우기를 만들지 않고 주 부모도 바꾸지 않습니다.
-- 삭제는 `폐기` 상태 전이이며 자손·연결·작업을 그대로 둡니다. 편집마다 편집 기록이 남고, 사용자 편집은 Lead를 깨웁니다. 사용자 편집은 초기 연구 승인 뒤 최종 완료·중단 전까지 받습니다(#56).
-- 화면의 순환·후손 제외 검사는 빠른 피드백일 뿐입니다. 조직 경계·주 부모 최대 하나·주 연결 순환 금지·템플릿 종류는 Control Plane이 강제합니다.
+- **Request:** Job specification (Organization, initiating Agent, Task, execution spec, limits).
+- **Report:** Status, log tail, metrics, cost, Artifacts.
+- **Control:** Cancel, post-`Server Restart` status reconciliation.
+- Execution backends (local, SSH, cloud) plug in via adapters.
 
-## Lead의 작업 피드백과 조직 하네스 개선
+### Research Harness to Control Plane and Agent Runtime
 
-판 4에서 기억과 함께 만듭니다(2026-10-28 사용자 제안). Lead가 작업자의 실수를 분석해 같은 조직의 지침·기억을 고치고, 쌓인 하네스는 그 조직 안에만 둡니다. 둘 곳·승인·배우는 시점·적용 범위는 판 4에서 정합니다. 참고 사례는 [조사](research/lead-harness-feedback-references.md)에 있습니다.
+- The library stores Roles, Souls, Skills, `Research Flow Template`s, and research philosophy under `AGENTS.md`, `SOUL.md`, and `SKILL.md` conventions, independent of any Provider.
+- Submitting `Initial Research Approval` freezes a snapshot of the proposed team's Role, Soul, Skill, and flow template; approval copies from that snapshot. Resubmission after rejection or revision request creates a new request referencing the prior one, preserving prior proposals and decisions.
+- Lead Role and Soul are copied from the library on Organization creation. On Initial Research Approval, the flow template becomes an Organization copy and team Role, Soul, and Skill become independent per-agent copies; later Workers also receive independent copies from the library.
+- Editing one Agent's copy never mutates other Agents of the same Role or the library. Both Lead and Owner can refine copies; each save records an immutable revision (number, editor, timestamp, full body). Instruction bundle versions hash copy contents rather than revision numbers. The Owner maintains the shared library.
+- Flow templates declare valid node kinds and link kinds. Control Plane enforces structural validity; Agents own research judgment.
 
-## 구현 순서
+### Memory Port
 
-각 판은 처음부터 끝까지 동작합니다. 아래는 단계별 목표이며 상세 명세·구현 순서는 각 판을 구체화할 때 정합니다.
+Exposes `write(scope, entry, source)` and `recall(scope, query)`. Organization/Agent scope and source derive strictly from Run identity and honor Control Plane `Explicit Sharing` records. Phase 1 (`core` port + `db` implementation) stores entries without specialized indexing and recalls by recency and literal substring match.
 
-1. 가짜 프로바이더와 가짜 채널로 목표·완료 기준을 적어 조직 생성 → 계획·팀 제안 → 초기 연구 승인 → 작업 생성 → 작업자 실행 시도가 산출물과 연구 노드 생성 → 결과 제출 → 최종 완료. 승인 정책 항목 하나, heartbeat, 일시정지·재개를 포함합니다. 대시보드 첫 판 범위는 [`features.md`](features.md#웹-대시보드-화면-지도)에 있습니다.
-2. 실제 프로바이더 adapter. Claude Code·Codex·Antigravity·OpenCode를 공통 실행 시도 계약에 연결해 실제 에이전트가 연구를 수행하도록 합니다. 프로바이더별 연결 방식(전용 adapter·ACP 등), 지침·도구 주입, 세션 재개·취소·활동/사용량 보고의 지원 범위와 구현 순서는 판 2 구체화 때 조사·결정합니다.
-3. 메시지 앱 채널 adapter.
-4. 외부 job, 기억, 예산을 깊게. 기억과 함께 [Lead의 작업 피드백과 조직 하네스 개선](#lead의-작업-피드백과-조직-하네스-개선)을 만듭니다.
-5. 연구 흐름 템플릿 교체.
+## Interaction Rules
 
-## 다음 단계로 넘긴 결정
+Collaboration operates through durable records and `Wake`s ([ADR-0002](adr/0002-durable-records-and-wakes.md)):
 
-- worker 프로세스 분리 시점
-- 각 seam의 구체 데이터 형식과 조직 도구를 프로바이더에 노출하는 방식(도구 목록 한 줄의 모양은 정함)
-- 연구 지도에서 직접 옮긴 노드 위치: 자동 재배치와 겹칠 때 처리, 저장 범위([#51](https://github.com/babo-jeonguk/BaboJUBot/issues/51#issuecomment-6209365865))
-- 메시지 앱 선택
-- 기억 기법과 저장 엔진
-  - 판 4에서 #60의 최소 Memory port를 바탕으로 기억의 축적·갱신·검색·회수와 사용자 지정 공유를 구체화합니다. 아래는 조사 후보이며 기법·엔진은 조사 후 결정합니다.
-  - [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)의 Ingest·Query·Lint와 [chief-of-staff](https://github.com/mattpocock/skills/blob/5beb35b040e3de97e54fa9e386d7e42d15c295c2/skills/in-progress/chief-of-staff/SKILL.md)의 날짜·출처별 판단 이력·문서 링크 인계를 참고합니다.
-  - [ai-memory](https://github.com/akitaonrails/ai-memory/tree/ae7b8bba8c056e478592c0972669c8371152bac9)의 세션 인계·기억 구성과 [knowledge-work-plugins](https://github.com/anthropics/knowledge-work-plugins/tree/33d3dea41a341b341d4f5da2e8801ae0c89be2b8)의 단계적 조회·출처·상충 보존을 검토합니다. 기존 근거는 [#60 추가 조사](research/issue-60-references.md#사용자-지정-저장소-추가-조사), 기억 기법의 품질 평가는 후속 범위입니다.
-- 외부 job 실행 수단과 자격 증명 저장
-- [Lead의 작업 피드백과 조직 하네스 개선](#lead의-작업-피드백과-조직-하네스-개선)의 세부
-- 비용 집계 세부
-- 생애주기 하위 상태
-- 화면 배치와 디자인
+- **Wake Triggers:** Task assignment, incoming message, subtask completion, approval decision (approve/reject/revise), Owner edit, and External Job completion.
+- **Coalescing and Priority:** Pending Wakes for an Agent coalesce into one Run. Inputs arriving during an active Run defer to the next Run except via the message delivery modes above. When an `Interrupt and Send` message is waiting, the next Run admits **only** that Wake; previously queued messages and other Wakes (approval decisions, Task events, `Heartbeat`, etc.) coalesce into the following Run.
+- **Heartbeat:** Per-agent periodic Wake enabled independently; interval defaults from Role metadata and is editable by the Owner.
+- **Subtask Completion:** Wakes the parent Task's assignee. Subtask outputs are tagged as unverified self-reports.
+- **Owner Scope:** The Owner chats with the Research Lead by default. Task comments wake only that Task's assignee; the Lead observes them via the record.
+- **External Jobs:** Job completion wakes the initiating Agent. Job failure surfaces on the dashboard and alerts instead of waking the Lead.
+
+## Organization Lifecycle
+
+```text
+  [목표 설정] ──(skipped on new orgs)──> [계획 수립] <──(reject / revise)──┐
+                                              │                            │
+                                       submit initial plan                 │
+                                              v                            │
+                                         [승인 대기] ──────────────────────┘
+                                              │
+                                    Initial Research Approval
+                                              v
+                                         [연구 진행] <──(request revision)─┐
+                                              │                            │
+                                      Result Submission                    │
+                                              v                            │
+                                        [결과 검토 중] ────────────────────┘
+                                              │
+                                       Final Completion
+                                              v
+                                         [최종 완료]
+
+  * [일시정지] : reversible from any pre-final stage (restores prior stage on resume)
+  * [중단됨]   : irreversible terminal state reachable from any pre-final stage
+```
+
+- **`목표 설정`:** New Organizations collect Research Goal and optional Completion Criteria in the creation dialog and start directly in `계획 수립`. Only legacy Organizations created prior to dialog goal capture record goals via Lead Chat in this stage.
+- **`계획 수립`:** The Lead wakes on creation with read-only exploration and plan-drafting permissions under a separate small budget limit. Worker-creation and task-assignment tools remain closed. If Completion Criteria were omitted, the Lead includes a proposal in the Initial Research Approval request.
+- **`승인 대기`:** Joint Owner approval of the initial research plan, team composition, and Research Environment specification. Rejection or revision request returns to `계획 수립` and wakes the Lead.
+- **`연구 진행`:** Initial Tasks provision the Research Environment. Owner-only steps are raised as `Owner To-do`s; credentials are injected at execution time without exposing raw values to Agents.
+- **`결과 검토 중`:** Revision requests return to `연구 진행` and wake the Lead.
+- **Pause and Abort:** Available at any stage prior to `최종 완료`. Pause remembers the previous stage and restores it on resume; abort is irreversible. Stage-changing Owner decisions taken while paused (`Initial Research Approval`, Result Review) automatically resume the Organization (or transition directly to `최종 완료`). Detailed substates are decided per implementation issue.
+
+## Product Invariant Enforcement
+
+| Invariant | Enforcement Point | Core Mechanism |
+| --- | --- | --- |
+| Organization boundaries | Organization tools, Memory Port, messaging, Organization Folder | Per-run token scope, intra-org messaging, Explicit Sharing, workspace identity marker, optional Docker isolation |
+| Initial Research Approval | Organization lifecycle, tool gating | Planning-only permissions pre-approval; mandatory and non-disableable; Completion Criteria confirmed on approval |
+| Final Completion | Result Review Control Command, Run admission | Lead submits only; Owner decides final state; zero new Runs admitted after completion |
+| Owner Command Authority | Owner API execution boundary (local trusted) | Loopback-only server/DB (Paperclip `local_trusted` model); optional fail-closed Docker isolation |
+| Channel Reply Authority | Channel adapter | Messaging app signature/secret + paired sender-ID allowlist |
+| Approval Policy | Organization tools, Owner Control Commands | All off by default ([ADR-0003](adr/0003-configurable-approval-policy.md)); Owner-only toggles; code or instruction enforcement ([ADR-0005](adr/0005-approval-policy-enforcement-scope.md)) |
+| Pause and Abort | Run admission, cancellation | Blocks admission, cancels active Run, holds slots until Provider cleanup completes, strict row lock order |
+| Budget | Run admission, External Job reporting | Org-level model + job + elapsed time tracking; auto-pause + additional budget request on limit |
+| Observability | Event log, Run activity stream | Durable state-change log and observable stream; private model reasoning never assumed public |
+| Research Judgment Autonomy | Research Harness | Role docs and Skills are guidance only and never substitute for product enforcement |
+
+### Detailed Enforcement Rules
+
+- **Organization Boundaries & Workspace Trust:**
+  - Every `Organization Folder` stores its own ID in `organizations/<org-id>/workspace-identity.json`, verified at Run start and before every file Artifact read. On mismatch or disappearance after creation, Runs and file registrations halt for that Organization with an explicit reason; the server never auto-rewrites the marker.
+  - Trust boundary: `shared` is Agent-mutable while the parent data folder is server-owned. Without isolation, an Agent running under the same OS account can alter markers or copy other Organizations' files—markers catch mistakes and bad restores, not malicious Agents. Strong isolation is provided by optional Docker [Isolated Execution](providers.md#격리-실행): runtime `placeAttempt` mounts only identity-verified paths (rejecting symlinks and out-of-bounds paths), and an out-of-container per-run `Relay` opens external destinations strictly per organization policy.
+- **Initial Research Approval:**
+  - Always mandatory and cannot be disabled. If the Organization has no `Completion Criteria`, the request must include a Lead proposal; if criteria are already set, the request cannot alter them. Proposed criteria become active only upon approval.
+- **Final Completion:**
+  - Completed Organizations admit no new Runs regardless of Wake trigger.
+- **Owner Control Command Authority:**
+  - Owner API has no login and binds server and DB strictly to loopback (matching Paperclip's `local_trusted` model). Agents access only Organization tools via per-run tokens, but any process running as the same OS user on the host is indistinguishable from the Owner.
+  - Enabling optional Docker isolation (off by default; see [Isolated Execution](providers.md#격리-실행)) removes container networking (`--network none`), exposing only the per-run Relay socket for Organization tools and allowed external destinations; Owner API and DB ports are never opened under any exception. Execution fails closed if the probe container verification fails. When isolation is off, the same-host limitation applies.
+- **Channel Reply Authority:**
+  - Verifies request authenticity via messaging app signature/secret and accepts replies only from a paired sender-ID allowlist (registered via pairing code—never by chat room). Messages from unknown senders are dropped. Allowlist storage and pairing UI ship with the first messaging app adapter; the fake channel follows local trusted operation.
+- **Approval Policy:**
+  - Current items: `작업자 추가` and `GitHub에 올리기`. Write tools read the live policy under the Organization row lock; policy changes do not alter already-pending Approval requests. Items infeasible to enforce in product code (such as `GitHub에 올리기`) are enforced via agent instructions reading the live policy from Run context ([ADR-0005](adr/0005-approval-policy-enforcement-scope.md)).
+- **Pause, Abort, and Row Lock Order:**
+  - Cancellation writes to the Run row (immediately invalidating the per-run token), notifies the Provider post-commit, and re-reads immediately after Provider registration to catch pre-registration cancels. Both the Agent execution slot and connection concurrency slot remain held until the Provider completes cleanup and persists termination.
+  - Strict row lock order prevents deadlocks across admission, control commands, and tool writes:
+
+    ```text
+    Organization ──> Agent ──> Run ──> Connection Concurrency Limit  (admission)
+                                   └─> Execution Intent              (tool write)
+    ```
+
+  - Agent pause is stored independently of Organization pause. External Jobs keep running while paused (their Wakes queue until resume), while Organization abort requests job cancellation.
+- **Budget:**
+  - Aggregates estimated model cost, External Job cost, and elapsed time per Organization. Reaching a limit auto-pauses the Organization and opens an additional-budget request; in-flight jobs cancel by default or continue per setting. Because tracking relies on estimates, it is not an exact hard financial cap.
+
+## Research Map
+
+- Each `Research Node` has at most one primary parent (`Primary Link`) and unlimited `Secondary Link`s; root nodes without a primary parent are allowed.
+- Primary Links drive the tree layout while Secondary Links overlay lightly. Either Agents or the Owner set primary/secondary roles on creation and may change them later.
+- Tasks link to 0 or 1 Research Node; Task outputs reflect onto the map via Artifacts and Result nodes.
+- **Graph Rendering & Interaction (`@xyflow/react` + `@dagrejs/dagre`):**
+  - Layout takes only visible nodes and Primary Links; adding Secondary Links or editing titles/statuses never shifts node positions.
+  - Edges use relationship IDs directly as graph edge IDs. React Flow edge deduplication, library `parentId`, and library delete hooks are never wired to Research Records.
+  - Selecting a node opens the right-hand detail panel with explicit edit forms.
+  - Dragging a node updates view state only—it creates no edit history, emits no Lead Wake, and does not change the primary parent.
+- **Soft Delete & Governance:**
+  - Deletion transitions a node to `폐기`, preserving descendants, links, and Task associations. Every edit records an audit entry; Owner edits wake the Lead and are accepted after Initial Research Approval and before Final Completion or abort.
+  - Client-side cycle and descendant checks provide immediate UI feedback only; Control Plane enforces organization boundaries, single primary parent, acyclic Primary Links, and template-declared kinds.
+
+## Lead Task Feedback and Organization Harness Improvement
+
+Scheduled for Phase 4 alongside Memory. The Lead analyzes Worker mistakes to refine instructions and memory scoped strictly within that Organization. Storage location, approval requirements, learning triggers, and scope of application will be decided in Phase 4.
+
+## Implementation Phases
+
+Each phase delivers an end-to-end working slice. Detailed specifications and task order are refined as each phase begins.
+
+1. **Phase 1 — Walking Skeleton (implemented — see [current-implementation.md](current-implementation.md)):** Organization creation with Goal/Completion Criteria → initial plan and team proposal → Initial Research Approval → Task creation → Worker Run producing Artifacts and Research Nodes → Result Submission → Final Completion. Includes fake Provider, fake channel, `Approval Policy`, `Heartbeat`, and pause/resume.
+2. **Phase 2 — Real Provider Adapters (implemented — see [providers.md](providers.md)):** Connects Claude Code, Codex, OpenCode, Antigravity, Kiro CLI, Grok Build, and Cursor Agent to the common Run contract so real Agents conduct research, with optional Docker isolation and auth relay.
+3. **Phase 3 — Messaging App Channel Adapter (planned):** Connect an external messaging app through the Notification Outbox and inbound reply path.
+4. **Phase 4 — Deep External Jobs, Memory, and Budgets (planned):** Build out External Jobs, Memory retrieval/sharing, budget enforcement, and [Lead Task Feedback and Organization Harness Improvement](#lead-task-feedback-and-organization-harness-improvement).
+5. **Phase 5 — Swappable Research Flow Templates (planned):** Support replacing the default research flow with alternative methodology templates.
+
+## Deferred Decisions
+
+- Worker process extraction timing (`apps/server` split).
+- Concrete per-seam data schemas and Provider-facing tool exposure formats (single-row registry shape is fixed).
+- Manual node drag positions on the Research Map: conflict handling with auto-layout and persistence scope.
+- Messaging app selection for Phase 3.
+- Memory techniques and storage engine (Phase 4, building on the minimal Memory Port):
+  - Candidate references to evaluate: [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) (Ingest, Query, Lint), [chief-of-staff](https://github.com/mattpocock/skills/blob/5beb35b040e3de97e54fa9e386d7e42d15c295c2/skills/in-progress/chief-of-staff/SKILL.md) (dated/sourced decision history and doc-link handoffs), [ai-memory](https://github.com/akitaonrails/ai-memory/tree/ae7b8bba8c056e478592c0972669c8371152bac9) (session handoffs and memory structure), and [knowledge-work-plugins](https://github.com/anthropics/knowledge-work-plugins/tree/33d3dea41a341b341d4f5da2e8801ae0c89be2b8) (staged lookup, provenance, and conflict preservation).
+- External Job execution backends and credential storage.
+- Details of [Lead Task Feedback and Organization Harness Improvement](#lead-task-feedback-and-organization-harness-improvement).
+- Cost accounting details.
+- Lifecycle substates.
+- Follow-up dashboard layout and visual design.

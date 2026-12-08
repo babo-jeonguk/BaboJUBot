@@ -121,7 +121,7 @@ Locations of CI verdict and reporting scripts are listed in [Code Map: Dev Envir
 ## Documentation
 
 - Find feature, architecture, glossary, ops, interview, and research docs by question in [Documentation Map](docs/README.md).
-- Package responsibilities: [Architecture](docs/architecture.md#패키지-구성)
+- Package responsibilities: [Architecture](docs/architecture.md#package-layout)
 - Code and test locations: [Code Map](docs/agents/code-map.md)
 - Live instance files, memory, and experiment outputs are stored under `BABOJUBOT_HOME` (default: a Git-ignored local data folder in the repository) or configured external storage; final storage backends will be decided in follow-up issues.
 

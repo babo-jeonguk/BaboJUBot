@@ -7,11 +7,11 @@ Every question has one authoritative document; other docs link or summarize only
 | Question | Authoritative Doc |
 | --- | --- |
 | What is BaboJUBot, and how do end users start? | [README.md](../README.md) (Korean: [README.ko.md](../README.ko.md)) |
-| What is currently implemented and working? | [current-implementation.md](current-implementation.md): live behavior, rules, and response codes |
-| What is in scope and out of scope? | [features.md](features.md): confirmed feature and screen baseline (completion evidence lives in issues/PRs) |
-| How are real AI providers configured and tested? | [providers.md](providers.md): connection setup, product logins, isolation, compaction, live tests |
+| What is currently implemented and working? | [current-implementation.md](current-implementation.md): implemented live behavior, API/error codes, UI interactions, recovery, and guarantees |
+| What is in scope and out of scope? | [features.md](features.md): target feature scope, dashboard screen map, out-of-scope boundaries, and open scope decisions (live details live in [current-implementation.md](current-implementation.md); completion evidence lives in issues/PRs) |
+| How are real AI providers configured, isolated, and tested? | [providers.md](providers.md): provider connections, product logins, per-organization folders, Docker isolation and auth relay, Supervisor, compaction, and live tests |
 | What does a domain term mean? | [GLOSSARY.md](../GLOSSARY.md): canonical domain vocabulary |
-| Where are responsibilities, seams, and invariants enforced? | [architecture.md](architecture.md): target modules, seams, and package boundaries |
+| Where are responsibilities, seams, and invariants enforced? | [architecture.md](architecture.md): target modules, package boundaries, seams, invariant enforcement, and implementation phases |
 | Why was a technical or architectural decision made? | [docs/adr/](adr/): accepted ADRs with context, alternatives, rationale, and consequences |
 | How is the Research Harness library structured? | [harness/README.md](../harness/README.md): Role, Soul, Skill, and Research Flow Template library |
 | What are the requirements, decisions, and evidence for a task? | [GitHub Issues](https://github.com/babo-jeonguk/BaboJUBot/issues) and [Pull Requests](https://github.com/babo-jeonguk/BaboJUBot/pulls) |

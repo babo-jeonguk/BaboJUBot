@@ -1,70 +1,113 @@
-# 구현 기능 기준선
+# Feature Scope Baseline
 
-기준: 사용자 인터뷰와 최신 기능 확정 답변. 이 문서는 기능 범위이며 구현 여부는 각 이슈에서 확인합니다. module 구조와 불변 조건 강제 위치는 [`architecture.md`](architecture.md)에, 이슈별 상세 조사·결정·검증 항목은 GitHub 이슈에 기록합니다.
+Target product scope, dashboard screen map, out-of-scope boundaries, and open scope decisions for BaboJUBot. Live implemented behavior, APIs, UI interaction details, and response codes live in [current-implementation.md](current-implementation.md); module boundaries and invariant enforcement live in [architecture.md](architecture.md); per-issue completion evidence lives in GitHub Issues and PRs.
 
-| 영역 | 확정 범위 | 아직 결정할 것 |
-|---|---|---|
-| 조직 | 연구 목표별 독립 조직, 전용 Lead와 팀, 7단계 조직 생애주기 | 구체적인 데이터 형식, 생애주기 하위 상태 |
-| 웹 대시보드 | 높은 우선순위. 아래 [화면 지도](#웹-대시보드-화면-지도) | 후속 화면의 상세 배치와 디자인. UI 스택은 [ADR-0004](adr/0004-paperclip-aligned-stack.md)에서 확정 |
-| 초기 계획과 팀 | 사용자가 조직을 만들며 연구 목표(필수)와 완료 기준(선택)을 적으면 Lead가 깨어나 초기 연구 계획·팀 구성·연구 환경 명세(제출 전 Lead 실행 환경의 준비 상태 점검 결과 포함)를 제안하고 사용자가 함께 승인한 뒤 실행. 완료 기준을 비웠으면 Lead가 같은 요청에 제안하고 승인으로 정함. 반려·수정 요청은 Lead를 깨워 재계획 | — |
-| 구성원 | agent별 Role·Soul·Skill(`AGENTS.md`/`SOUL.md`/`SKILL.md` 관례). 사본은 에이전트마다 따로 두고 새 에이전트는 하네스 라이브러리에서 복사. 신규 작업자 추가는 승인 정책에 따름. Lead와 사용자가 연구 중 사본을 조정하고 저장마다 revision을 남김 | 파일 세부 형식 |
-| 승인 정책 | 조직별 스위치, 기본 꺼짐. 켜진 행동은 제품이 승인 요청으로 바꿈. 초기 연구 승인과 최종 완료는 항상 사용자 결정 | 정책 항목 전체 목록 |
-| 실행 | 작업 분해·분담, 깨우기와 병합, agent별 선택적 heartbeat, agent별 일시정지·재개, 조직 전체 일시정지·재개·중단 | 재시도 정책 |
-| 외부 job | 실행 시도와 분리된 장시간 작업 기록. 종료 시 시작한 agent를 깨움. 일시정지 중 유지, 중단 시 취소, 서버 재시작 후 재조정 | 실행 수단(로컬·SSH·클라우드) |
-| 연구 환경 | 명세는 초기 연구 승인 대상. 구성은 승인 후 첫 작업들. 사용자만 할 수 있는 일은 사용자 할 일로 요청 | 자격 증명 저장·주입 방식 |
-| 협력 | 같은 조직 안에서 영속 기록과 깨우기로 직접 질문·결과 공유, Lead 조정, 하위 작업 완료 시 부모 담당자를 깨움 | 담당 변경 규칙 |
-| 사용자 개입 | Lead 대화와 작업 댓글. 실행 중 입력은 다음 실행 시도에 반영(기본, Lead 대화의 `줄 세우기`), Lead 대화의 `실행 중 끼워 넣기`(Lead의 지금 실행 시도를 맡은 프로바이더가 지원할 때만 보이고, 거절되면 줄 세우기), `중단하고 보내기`(다음 실행 시도는 그 메시지만 받고 먼저 줄 세운 메시지는 그 뒤), 메시지 없는 `실행 중단`(지금 실행 시도만 멈추고 일시정지하지 않음). Lead 대화의 줄 세운 메시지는 받기 전까지 `고치기`(그 자리에서)·`취소`·`지금 보내기`, Lead마다 20개까지. 대화는 Lead가 받은 순서. 끝난 조직은 메시지를 받지 않음. 제어 명령은 즉시 효력. 되돌릴 수 있는 사용자 행동은 묻지 않고 바로 한 뒤 되돌리기를 주고, 되돌릴 수 없는 행동만 짧게 확인. 연구 지도와 Role·Soul·Skill 직접 편집 | — |
-| Lead 채팅 | 질문·피드백·추가 작업을 대화로 수행(목표·완료 기준은 조직 생성 dialog에서 받음). 조직마다 기본 대화와 사용자가 언제든 시작하는 새 대화(첫 메시지로 생기고 제목은 첫 메시지). Lead는 사용자 메시지에 그 대화로, 스스로 알리는 메시지는 기본 대화로 답함. 판 1은 웹 대시보드 채팅, 판 3에 메시지 앱을 같은 명령 경로로 연결([구현 순서](architecture.md#구현-순서)) | 메시지 앱 선택 |
-| 기본 연구 흐름 | 문제 식별·목록화 → 가설/아이디어 → 검증 방법 → 실험/검증 → 결과 평가·반복 | 단계별 상세 규칙 |
-| 연구 지도·템플릿 | 주 연결(노드당 최대 1개)과 보조 연결의 그래프. 주 연결로 트리 배치, 보조 연결은 연하게 표시. 대시보드에서 편집. 연결 종류와 연구 철학은 템플릿이 정의 | 템플릿 스키마 |
-| 기억 | 연구 기록 위의 회수 계층. 조직 기억과 agent 기억 구분, 조직 간 격리와 사용자 지정 공유 | 기법·저장·검색·회수. 해당 조사 이슈에서 결정 |
-| 예산·시간 | 조직 단위 예산, 모델 비용·job 비용·경과 시간 집계, 한도 도달 시 자동 일시정지와 추가 예산 요청, 진행 중 job은 설정에 따라 취소(기본)·유지 | 비용 집계 세부 |
-| 보고·산출물 | 주요 진행·문제·결정 및 사용자 요청 시 보고, 연구별 산출물, Top-Down/MECE 보고서. 메시지 앱 알림은 Lead 보고·질문, 승인 요청, 사용자 할 일, 결과 제출, 오류·예산·job 경고로 한정 | 품질·근거 검증 상세 방식. 다음 행동 제안은 선택 |
-| 완료 | 완료 기준은 사용자가 조직 생성 때 적거나, 비워 두면 Lead가 초기 연구 승인 요청에서 제안해 사용자가 승인. 결과 제출 후 사용자 검토로 최종 완료, 수정 요청 시 연구 진행으로 복귀 | 완료 기준 변경 처리 |
-| Agent용 조직 도구/API | 실행 시도별 토큰으로 범위가 묶인 하나의 도구 계약으로 작업·협력·기억·연구 기록·산출물·승인 요청·외부 job을 호출, 실행 맥락 구성 | 노출 형식·맥락 선택/크기 |
-| 언어 | 에이전트가 읽는 것(역할 문서·Soul·Skill·도구 설명)과 에이전트끼리 주고받는 것(에이전트 간 메시지·기억)은 영어. 사용자가 보는 조직 기록(Lead 대화 답장, 작업 제목·설명·댓글·완료 보고, 산출물, 연구 노드, 결과 제출, 초기 연구 계획, 진행 문장)은 한국어. 역할 문서마다 한국어 지시를 두고, 사용자에게 보이는 도구 입력 칸 설명에 `Write in Korean.`을 붙임. 템플릿·Role의 표시 이름과 설명은 한국어. 서버는 언어를 검사하지 않음. 지침을 바꿔도 기존 조직의 사본은 그대로 | — |
-| 연구 역할·skills | 목표/계획·조사·가설·검증·검토·종합의 지침·입출력·필요 도구·검증 계약, 조직별 조합 | 첫 역할 구성·적용 방식 |
-| 결과 검토·연구 반복 | agent가 근거를 평가하고 가설 수정·후속 검증·재계획·결과 제출을 판단, 선택과 근거를 기록 | template별 반복·진전 없음 처리·평가 분담 |
+## Feature Scope
 
-## 웹 대시보드 화면 지도
+| Area | Confirmed Scope | Open Decisions |
+| --- | --- | --- |
+| Organization | Independent `Organization` per `Research Goal`, dedicated `Research Lead` and `Worker` team, 7-stage `Lifecycle Stage` flow. | Detailed data schemas, lifecycle substates. |
+| Web Dashboard | High priority. See [Web Dashboard Screen Map](#web-dashboard-screen-map). | Detailed layout and visual design for follow-up screens (UI stack decided in [ADR-0004](adr/0004-paperclip-aligned-stack.md)). |
+| Initial Plan and Team | Owner enters a required `Research Goal` and optional `Completion Criteria` when creating an Organization. Lead wakes to propose the initial research plan, team composition, and `Research Environment` specification (including a pre-submission readiness check of the Lead's execution environment), and active research begins only after joint Owner approval. If `Completion Criteria` are left blank, Lead proposes them in the same request and approval confirms them. Rejection or revision requests wake Lead to replan. | — |
+| Members (Role, Soul, Skill) | Per-agent Role, Soul, and Skill following `AGENTS.md`, `SOUL.md`, and `SKILL.md` conventions. Each Agent owns an independent copy initialized from the harness library; adding new Workers follows `Approval Policy`. Both Lead and Owner can refine per-agent copies during research, recording a revision on each save. | Detailed file format specifications. |
+| Approval Policy | Per-organization toggles, all off by default. Enabled actions convert into `Approval` requests (enforced in product code where feasible, or via agent instructions per [ADR-0005](adr/0005-approval-policy-enforcement-scope.md)). `Initial Research Approval` and `Final Completion` are always mandatory Owner decisions. | Full catalog of policy items. |
+| Execution | Task decomposition and assignment, `Wake` generation and coalescing, per-agent optional `Heartbeat`, per-agent pause/resume, and organization-wide pause/resume/abort. | Retry policy. |
+| External Jobs | Long-running jobs tracked separately from `Run`s. Completion wakes the initiating Agent. Jobs stay running during pause, cancel on abort, and reconcile after `Server Restart`. | Execution backends (local, SSH, cloud). |
+| Research Environment | Specification approved during `Initial Research Approval`; provisioned as the first post-approval Tasks. Actions only the Owner can perform are requested as `Owner To-do`s. | Credential storage and injection mechanism. |
+| Collaboration | Direct intra-organization questions and result sharing via durable records and Wakes, Lead coordination, and parent-assignee Wake on subtask completion. | Reassignment rules. |
+| Owner Intervention | Lead `Conversation`s and Task comments. Delivery modes: `줄 세우기` (default), `실행 중 끼워 넣기` (available when supported by the active Run's Provider; falls back to `줄 세우기` if declined), `중단하고 보내기`, and message-free `실행 중단`. `Queued Message`s support `고치기`, `취소`, and `지금 보내기`, capped at 20 per Lead. Conversations follow `Delivery Order`, and closed Organizations reject new messages. `Control Command`s take effect immediately. Reversible Owner actions apply immediately with undo; only irreversible actions ask brief confirmation. Direct editing of the `Research Map` and per-agent Role, Soul, and Skill copies. | — |
+| Lead Chat | Questions, feedback, and additional work via Conversation (Goal and Completion Criteria are captured in the organization creation dialog). Each Organization has a `Default Conversation` plus on-demand Conversations created on first message. Lead replies in the originating Conversation for Owner Messages and posts proactive updates to the Default Conversation. Phase 1 uses web dashboard chat; Phase 3 connects a messaging app through the same command path ([Implementation Phases](architecture.md#implementation-phases)). | Messaging app selection. |
+| Default Research Flow | Problem identification/cataloging → `Hypothesis / Idea` → `Verification Method` → `Experiment / Verification` → Result evaluation and iteration. | Detailed per-stage rules. |
+| Research Map and Templates | Graph of `Primary Link`s (at most one primary parent per node) and `Secondary Link`s. Tree layout driven by Primary Links with Secondary Links overlaid lightly; editable on the dashboard. Link kinds and research philosophy are defined by the `Research Flow Template`. | Template schema. |
+| Memory | Recall layer over the `Research Record`. Separates `Organization Memory` and `Agent Memory` with strict Organization isolation and `Explicit Sharing`. | Techniques, storage, search, and recall. |
+| Budget and Time | Per-organization budget aggregating model cost, External Job cost, and elapsed time. Reaching a limit auto-pauses the Organization and requests additional budget; in-flight External Jobs cancel by default or continue per setting. | Cost accounting details. |
+| Reports and Artifacts | Proactive updates on key progress, issues, decisions, and on-demand reports; per-research `Artifact`s; Top-Down/MECE reports. Messaging app `Notification`s are restricted to Lead reports/questions, `Approval`s, `Owner To-do`s, `Result Submission`s, and error/budget/job alerts. | Quality/evidence verification details (next-action suggestions optional). |
+| Completion | `Completion Criteria` are entered by the Owner at creation or proposed by Lead and confirmed during `Initial Research Approval`. Lead submits a `Result Submission`; Owner review leads to `Final Completion` or returns to active research on revision request. | Handling mid-research Completion Criteria changes. |
+| Organization Tools / API | Single run-scoped tool contract authenticated by per-run token covering Tasks, collaboration, memory, Research Records, Artifacts, Approvals, and External Jobs, plus Run context assembly. | Exposure format, context selection and sizing. |
+| Language | Agent-facing instructions and inter-agent traffic (Role docs, Soul, Skill, tool descriptions, inter-agent messages, memory) are in English. Owner-facing Organization records (Lead replies, Task titles/descriptions/comments/completion reports, Artifacts, Research Nodes, Result Submissions, initial plans, progress summaries) are in Korean. Role docs include Korean output instructions, and Owner-visible tool input fields carry `Write in Korean.`. Template and Role display names and descriptions are in Korean. The server does not enforce language at runtime, and updating library instructions leaves existing Organization copies unchanged. | — |
+| Research Roles and Skills | Guidelines, inputs/outputs, required tools, and verification contracts for goal/planning, investigation, hypothesis, verification, review, and synthesis; composable per Organization. | Initial role lineup and application model. |
+| Result Review and Iteration | Agents evaluate evidence and decide among hypothesis revision, follow-up verification, replanning, or `Result Submission`, recording choices and rationale. | Per-template iteration, stall handling, evaluation split. |
 
-Paperclip 대시보드의 대부분을 연구 조직 개념에 맞게 가져오고 연구 화면을 더합니다. 근거는 [Paperclip 대시보드 조사](research/paperclip-dashboard.md)와 [기타 대시보드 조사](research/dashboard-references.md)입니다. 모든 화면은 Event stream으로 실시간 갱신합니다. `첫 판` 열은 첫 walking skeleton에 넣을 범위이고, 나머지는 판을 거듭하며 채웁니다. 체크 표시는 목표 범위이며 구현 완료 표시가 아닙니다. 현재 구현 요약은 [현재 구현 현황](current-implementation.md), 개별 완료 근거는 해당 이슈·PR을 따릅니다.
+### Default Research Flow
 
-| 화면 | 내용 | 첫 판 |
-|---|---|---|
-| 공통 셸 | 연구 조직 목록·상태 사이드바, 조직 생성 dialog(이름·연구 목표·선택 완료 기준·Lead 프로바이더·모델을 받고 Lead 대화로 이동), command palette와 검색 연산자, 단축키, 토스트, 조직 범위 전문 검색, 쓰기 대상 조직 표시 | 사이드바와 조직 생성 |
-| 홈 | 에이전트 로비: 주의 필요·작업 중·조직 수, 조직마다 방 하나(만든 순서로 고정, 끝난 조직은 아래에 접음; 단계·목표·작업 중 수·마지막 활동). Lead와 작업자는 들어온 순서로 고정 자리에 앉고 상태는 모습으로 보임(작업 중·결정 기다림 물음표·실패·졸음·라운지에서 쉼, 작업 중 hover 말풍선). 여섯 명까지 반 폭, 일곱 명부터 전체 폭. 근거 [홈 조사](research/home-references.md) | ✅ |
-| Inbox | 승인 요청·사용자 할 일·결과 제출·실패한 실행 시도·예산 경보를 한 대기열로. 주의 필요·전체·읽지 않음·보관됨 필터, 열면 읽음·아바타를 눌러 체크해 읽음, 결정한 항목도 결정 상태와 함께 남고, 결정을 기다리는 항목만 빼고 보관 | ✅ |
-| 조직 › 대시보드 | 지표, 14일 차트, 실행 중인 agent, 최근 활동, 일시정지·재개·중단 | ✅ |
-| 조직 › Lead 대화 | 웹 채팅. 왼쪽 대화 목록(＋ 새 대화, 맨 위 기본 대화, 마지막 활동 순, 시각·읽지 않음 점), 좁은 화면은 머리의 목록 버튼. 입력창 아이콘 버튼이 Lead 상태를 따름: 쉬면 `보내기`, 실행 중이면 입력이 빌 때 `실행 중단`, 입력이 있으면 `중단하고 보내기`·`줄 세우기`(Enter). 줄 세운 메시지는 입력창 바로 위 목록(`줄 세운 메시지 N/20`, 가득 차면 보내는 버튼 비활성)에 있고, 항목 오른쪽 위 아이콘(마우스를 올리거나 keyboard focus, 마우스 없는 화면은 늘)으로 `고치기`(항목이 그 자리의 입력이 됨: Enter 저장·Shift+Enter 줄바꿈·Esc 취소)·`취소`·`지금 보내기`(실행 중이거나 일시정지 중일 때. 일시정지 중이면 재개 뒤 먼저 전달). 빈 입력창의 ↑는 가장 최근 메시지를 입력창에 되돌림. 대화는 Lead가 받은 순서(사용자 말풍선 시각은 Lead에게 전해진 시각)이고 최근 50개부터 보이며, 위로 올리거나 `이전 메시지 보기`로 더 오래된 메시지를 붙임(보던 자리 유지). 맨 아래에서 벗어나면 아이콘 버튼 `맨 아래로`. 맨 아래를 따라가는 동안은 최근 100개 안쪽만 남기고, 위로 올리면 다시 받음. 끝난 조직은 입력창 대신 `중단된 조직`·`최종 완료된 조직`만 보이고 새 대화를 시작할 수 없음 | ✅ |
-| 조직 › 활동 | 실행 시도·도구 호출 요약·메시지·상태 변화 stream, agent별 필터 | ✅ |
-| 조직 › 작업 | 목록·칸반·그룹·필터, 상세(자기 보고 요약, 댓글 thread, 문서, 산출물, 연구 노드·외부 job 속성) | 목록과 상세(요약·댓글 thread·산출물·연결 노드) |
-| 조직 › 연구 지도 | 그래프, 노드 상세 패널(계획·지표·그림·연결 작업), 반복별 지표 추이 | 보기와 간단 편집, 노드 위치 드래그 |
-| 조직 › 에이전트 | Lead 아래 작업자를 잇는 조직도(카드마다 얼굴·이름·역할·상태, 누르면 상세), 넓은 화면은 끌기·확대·한눈에 보기, 좁은 화면은 들여 쌓기 | ✅ |
-| 조직 › 에이전트 상세 | 상태·최근 실행 시도(행마다 프로바이더·모델), 프로바이더·모델 바꾸기, 이름 바꾸기·얼굴 꾸미기, 일시정지·재개, heartbeat 켜기·간격, timeout, 그 에이전트의 Role·Soul·Skill 사본 편집기(revision 목록·보기·되돌리기·diff) | timeout과 revision 되돌리기·diff 빼고 ✅ |
-| 조직 › 실행 시도 상세 | transcript(결과 접기), 하위 실패 표시, 컨텍스트 구성 분해. 모델 추론은 provider가 공개로 반환한 것만 | 단순 |
-| 조직 › 외부 job | 상태·로그·비용, 이 job만 중지 | — |
-| 조직 › 산출물 | 목록, 단건 보기, 문서 revision, 갤러리 | 단건 보기만 |
-| 조직 › 정기 작업 | 일정, 실행 이력, Test run | — |
-| 조직 › 비용·예산 | agent·모델별 비용, 추정치와 실제 청구 분리, 예산 정책·incident | — |
-| 조직 › 감사·Timeline | 제어 명령을 포함한 모든 변경 feed, 외부 job 구간을 포함한 Gantt | — |
-| 조직 › 결과 검토 | 결과 제출 → 수정 요청 또는 최종 완료 | ✅ |
-| 조직 › 기억·명시적 공유 | 기억 이슈에서 내용 결정 | — |
-| 조직 › 설정 | 승인 정책 스위치, 예산, job 한도 처리, 연결 채널 | 정책 스위치 `작업자 추가`·`GitHub에 올리기` |
-| 전역 설정 | 프로바이더(Lead·작업자 기본 프로바이더·모델, 연결별 동시 실행 상한, 준비 상태), 연구 환경 템플릿, 비밀값, 메시지 앱 연결 | 프로바이더 기본값·상한·준비 상태·Claude 압축 기준/시점 ✅; 나머지는 자리만 |
+```text
++------------------+     +-------------------+     +---------------------+
+| Research Problem | --> | Hypothesis / Idea | --> | Verification Method |
++------------------+     +-------------------+     +---------------------+
+         ^                                                    |
+         |                  revise / replan                   v
++-------------------+                              +---------------------------+
+| Result Evaluation | <--------------------------- | Experiment / Verification |
++-------------------+                              +---------------------------+
+         |
+         | criteria met
+         v
++-------------------+     Owner review     +------------------+
+| Result Submission | -------------------> | Final Completion |
++-------------------+                      +------------------+
+```
 
-목록에서 들어가는 상세(작업·에이전트·산출물·실행 시도·Inbox 항목)는 별도 경로의 페이지로 열고, 오른쪽 패널은 Inbox만 씁니다. 연구 지도의 노드 상세 패널만 예외입니다. 조직 화면 목록은 화면이 늘어도 훑을 수 있게 묶음으로 나눕니다.
+## Web Dashboard Screen Map
 
-가져오지 않는 것: 다중 사용자 기능(Members·Invites·Access·Board claim), Projects·Goals(연구 지도로 대체), Paperclip 실험 기능(Cases·Pipelines·Status cards), Team catalog marketplace, Experimental 플래그, Auto Review, 만료되는 승인 세션, 사용자와 작업자의 직접 대화(작업자에게는 작업 댓글로만 말하고 연구 방향은 Lead와 이야기함). Plugins와 회사 Import/Export는 나중 후보입니다.
+Adapts core Paperclip dashboard workflows to research organizations and adds dedicated research views. All screens update live over the Event stream. The `Phase 1` column marks target walking-skeleton scope, not implementation completion—see [current-implementation.md](current-implementation.md) for live behavior and UI interaction details.
 
-## 환경과 연구 하네스의 구분
+| Screen | Target Scope | Phase 1 |
+| --- | --- | --- |
+| Global Shell | Organization list and status sidebar, organization creation dialog (name, Research Goal, optional Completion Criteria, Lead Provider/Model, then redirect to Lead Chat), command palette and search operators, keyboard shortcuts, toasts, org-scoped full-text search, active write-target indicator. | Sidebar and organization creation |
+| Home | Agent lobby showing `Needs Attention`, active count, and organization count; one fixed-order room per Organization (closed Organizations collapsed below) displaying stage, goal, active count, last activity, and fixed-seat Agent avatars reflecting live observable state. | ✅ |
+| Inbox | Unified queue for `Approval`s, `Owner To-do`s, `Result Submission`s, failed `Run`s, and budget alerts. Filters for `Needs Attention`, all, unread, and archived; read/archive organizing that preserves decided items and forbids archiving undecided items. | ✅ |
+| Organization › Dashboard | Key metrics, 14-day charts, running Agents, recent activity, pause/resume/abort controls. | ✅ |
+| Organization › Lead Chat | Web chat with multi-conversation list (`Default Conversation` pinned at top), Lead-state-aware composer (`보내기`, `실행 중단`, `중단하고 보내기`, `실행 중 끼워 넣기`, `줄 세우기`), `Queued Message` queue (`고치기`, `취소`, `지금 보내기`, cap 20), `Delivery Order` pagination, and read-only view for closed Organizations. | ✅ |
+| Organization › Activity | Live stream of Runs, tool-call summaries, messages, and state changes with per-agent filter. | ✅ |
+| Organization › Tasks | List, Kanban, grouping, filters, and Task detail (self-report summary, comment thread, docs, Artifacts, linked Research Node, External Job attributes). | List and detail (summary, comments, Artifacts, linked node) |
+| Organization › Research Map | Interactive graph, right-side node detail panel (plan, metrics, figures, linked Tasks), per-iteration metric trends. | View, basic editing, node position drag |
+| Organization › Agents | Org chart linking Lead to Workers (avatar, name, role, status; click opens detail), pan/zoom/fit on wide screens, indented list on narrow screens. | ✅ |
+| Organization › Agent Detail | Status, recent Runs (with Provider/Model per row), Provider/Model switch, rename and `Agent Face` editor, pause/resume, `Heartbeat` toggle/interval, timeout, and per-agent Role/Soul/Skill copy editor (revision list, view, revert, diff). | ✅ except timeout and revision revert/diff |
+| Organization › Run Detail | Transcript (collapsible results), sub-failures, context composition breakdown. Displays model reasoning only when publicly returned by the Provider. | Simplified |
+| Organization › External Jobs | Status, logs, cost, per-job cancel. | — |
+| Organization › Artifacts | List, single-item view, document revisions, gallery. | Single-item view only |
+| Organization › Recurring Work | Schedules, run history, test run. | — |
+| Organization › Cost and Budget | Per-agent/model costs, estimated vs. actual billing split, budget policy and incidents. | — |
+| Organization › Audit and Timeline | Full change feed including Control Commands; Gantt chart including External Job spans. | — |
+| Organization › Result Review | `Result Submission` review leading to revision request or `Final Completion`. | ✅ |
+| Organization › Memory and Sharing | Memory inspection and `Explicit Sharing` management (scope finalized in memory design). | — |
+| Organization › Settings | `Approval Policy` toggles, budget, job-limit handling, connected channels. | Policy toggles `작업자 추가` and `GitHub에 올리기` |
+| Global Settings | Providers (Lead/Worker default Provider/Model, per-connection concurrency limits, readiness status), Research Environment templates, secrets, messaging app connections. | Provider defaults, limits, readiness, Claude pre-compaction settings ✅; placeholders for the rest |
 
-- `orchestration`: AI organization의 조직·실행·협력·기억 접근·사용자 interaction 환경. 조직 경계·승인·예산·실행 제어를 제품에서 강제합니다. [`architecture.md`](architecture.md)의 Surface·Control Plane·Agent Runtime·Memory port에 해당합니다.
-- `research-harness`: Lead와 작업자의 자율 연구를 지원하는 역할·skills·절차·근거·실험·평가·보고 도구. 연구 전략과 다음 행동의 판단은 agent가 담당하며 다른 연구 철학의 템플릿을 적용할 수 있습니다.
+**Navigation & Panel Layout:** Detail views entered from lists (Tasks, Agents, Artifacts, Runs, Inbox items) open on dedicated routes. Only Inbox uses a right-hand drawer/panel, with the Research Map's node detail panel as the sole exception. Organization navigation groups views into sections as screens grow.
 
-## 범위 원칙
+### Out of Scope
 
-- 특정 게임·대회·모델·GPU는 활용 예시이며 공통 엔진의 전제 조건이 아닙니다.
-- 사용자는 self-host하는 한 명입니다. 다중 사용자 권한 모델은 범위 밖입니다.
-- GitHub blocker는 기능 구현의 선행 조건입니다. 이슈의 자료 조사와 설계 검토는 선행 구현 완료 전에 수행할 수 있습니다.
-- 역할 문서나 agent 프롬프트만으로 승인·조직 경계를 강제했다고 판단하지 않습니다.
+- Multi-user features (Members, Invites, Access, Board claim)
+- Projects and Goals (replaced by `Research Map`)
+- Experimental dashboard constructs (Cases, Pipelines, Status cards)
+- Team catalog marketplace, Experimental flags, Auto Review, expiring approval sessions
+- Direct Owner-to-Worker chat (Owner speaks to Workers only through Task comments; research direction goes through the Research Lead)
+- Deferred candidates for later evaluation: Plugins and organization Import/Export
+
+## Orchestration Environment vs. Research Harness
+
+```text
++-----------------------------------------------------------------------+
+|  orchestration (Product-Enforced Runtime & Governance)                |
+|  Surface  <-->  Control Plane  <-->  Agent Runtime  <-->  Memory Port |
+|  Enforces: org boundaries, approvals, budgets, execution controls     |
++-----------------------------------------------------------------------+
+                                  | loads per-agent copies at Run assembly
+                                  v
++-----------------------------------------------------------------------+
+|  research-harness (Agent-Driven Research Methodology)                 |
+|  Roles, Souls, Skills, Research Flow Templates, evidence/report tools |
+|  Decides: research strategy, hypotheses, experiments, next actions    |
++-----------------------------------------------------------------------+
+```
+
+- **`orchestration`**: Execution, collaboration, memory access, and Owner interaction environment for AI Organizations. Enforces organization boundaries, approvals, budgets, and execution controls in product code. Corresponds to Surface, Control Plane, Agent Runtime, and Memory port in [architecture.md](architecture.md).
+- **`research-harness`**: Roles, Skills, procedures, evidence/experiment/evaluation/reporting assets supporting autonomous research by Lead and Workers. Agents own research strategy and next-action judgment, and Organizations can swap in templates embodying different research philosophies.
+
+## Scope Principles
+
+- Specific games, competitions, models, or GPUs are example applications, not premises of the common engine.
+- A single self-hosting `Owner` operates the platform; multi-user permission models are out of scope.
+- GitHub blockers gate feature implementation; reference research and design review may proceed before upstream implementation completes.
+- Role documents and agent prompts alone never count as enforcement for approvals or organization boundaries.

@@ -1,6 +1,6 @@
 # Research Harness
 
-Library of Role, Soul, Skill, and Research Flow Template assets following `AGENTS.md`, `SOUL.md`, and `SKILL.md` conventions. Architecture and per-agent copy freeze rules live in [architecture.md](../docs/architecture.md#research-harness--control-plane--agent-runtime).
+Library of Role, Soul, Skill, and Research Flow Template assets following `AGENTS.md`, `SOUL.md`, and `SKILL.md` conventions. Architecture and per-agent copy freeze rules live in [architecture.md](../docs/architecture.md#research-harness-to-control-plane-and-agent-runtime).
 
 The server reads this directory on demand. Changes here apply only to newly created Organizations and Workers; existing per-agent copies stay intact.
 
