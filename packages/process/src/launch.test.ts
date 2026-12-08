@@ -21,7 +21,12 @@ import {
   type LifelineWatch,
 } from "./lifeline-support.ts";
 import { supervisorProtocol } from "./supervisor.ts";
-import { acquireRun, folderMakeMs, lifelineHolder } from "./test-cleanup.ts";
+import {
+  acquireRun,
+  childCommandMs,
+  folderMakeMs,
+  lifelineHolder,
+} from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import {
   outerMarginMs,
@@ -57,6 +62,10 @@ const treeStopTestMs = treeStopMs + outerMarginMs;
 /** 실행기를 준비하는 프로세스를 따로 띄우는 시험(`separately`)의 상한과 그 시험의 러너 시한. 동기 호출의 상한이 그 시험의 기다림이다. */
 const separatelyMs = preparingProcessMs + outerMarginMs;
 const separatelyTestMs = separatelyMs + outerMarginMs;
+/**
+ * 표식 시험의 러너 시한: 대표의 연결 기다림(`lifelineWaitMs`)과 프로세스 둘의 표식 읽기(macOS는 `ps` 한 번씩, `childCommandMs`), 여유.
+ */
+const markerTestMs = lifelineWaitMs + 2 * childCommandMs + outerMarginMs;
 let lifelines: LifelineWatch;
 let dataDir = "";
 
@@ -92,7 +101,7 @@ function carriesLease(pid: number, lease: string): boolean {
   const listing = spawnSync(
     "ps",
     ["-E", "-ww", "-o", "command=", "-p", String(pid)],
-    { encoding: "utf8", timeout: 10_000 }
+    { encoding: "utf8", timeout: childCommandMs, killSignal: "SIGKILL" }
   );
   if (listing.status !== 0)
     throw new Error(`ps could not read process ${pid}: ${listing.stderr}`);
@@ -391,7 +400,7 @@ describe("launchTree", () => {
       ).toBe(true);
       expect(marked(tree.pid!)).toBe(false);
     },
-    treeStopTestMs
+    markerTestMs
   );
 
   // 프로그램이 끝나면 그 출력은 감독 실행기가 살아 있는 동안에도 닫힌다. 실행기는 물려준 표준 입력·출력·오류의 자기 사본을 쥐지 않고,
@@ -675,7 +684,7 @@ describe("runTree", () => {
   const runTestMs = (closedWaits: number) =>
     treeRunMs + closedWaits * lifelineWaitMs + outerMarginMs;
   // 실행은 시험의 소유자가 얻고, 본문은 그 끝 확인이 덮는 이름 값(`treeRunMs`)으로 기다린다. 본문이 먼저 실패하면 정리가 실행을 끄고
-  // 그 끝을 확인한다.
+  // 그 끝을 확인한다. runTree 자신의 계약 시험이라 `ownedTreeRun`(실패를 던지는 공용 입구) 대신 원시 입구로 날 결과(`stopped` 등)를 본다.
   const run = (script: string, limitMs = treeRunLimitMs) =>
     each.within(
       acquireRun(

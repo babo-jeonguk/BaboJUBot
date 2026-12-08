@@ -103,13 +103,21 @@ export function manualClock() {
   };
 }
 
-/** 확인 명령 하나의 결과. 성공(종료 코드 0)이면 `undefined`, 아니면 명령·종료 코드·신호·오류·stderr를 담은 실패 이유. */
+/**
+ * 확인 명령 하나의 결과. 성공(종료 코드 0)이면 `undefined`, 아니면 명령·종료 코드·신호·오류·stderr를 담은 실패 이유. `limitMs`는 그
+ * 명령의 상한이다: 프로그램 한 번이면 `childCommandMs`(@babojubot/process/test-cleanup), 데몬에 묻는 docker CLI처럼 뜻이 다른 명령은
+ * 그 명령의 상한을 준다. 상한이 지나면 SIGKILL로 끝낸다.
+ */
 export function commandFailure(
   command: string,
   args: string[],
-  timeout = 20_000
+  limitMs: number
 ): string | undefined {
-  const result = spawnSync(command, args, { encoding: "utf8", timeout });
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    timeout: limitMs,
+    killSignal: "SIGKILL",
+  });
   if (!result.error && result.status === 0) return undefined;
   const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
   return [

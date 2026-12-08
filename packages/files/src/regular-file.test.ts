@@ -5,7 +5,7 @@ import path from "node:path";
 import { hasErrorCode } from "@babojubot/contracts";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { fileLinks, outerMarginMs } from "@babojubot/process/test-support";
-import { folderMakeMs } from "@babojubot/process/test-cleanup";
+import { childCommandMs, folderMakeMs } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openRegularFile } from "./regular-file.ts";
@@ -40,8 +40,6 @@ const canLink = fileLinks();
 const folders = testFolders();
 /** 로컬 파일 하나를 열고 닫는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
 const fileOpenMs = folderMakeMs;
-/** FIFO 하나를 만드는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
-const fifoMakeMs = folderMakeMs;
 // 쓰기 결함 끄기는 시험마다 맨 먼저 맡겨 맨 나중에 돈다(그 결함을 겪는 것을 놓은 뒤). 바꿔치기 무장의 끝은 같은 소유자가 정리의 첫
 // 동기 단계에서 정한다(`armSwap(folders, …)`).
 beforeEach(() => {
@@ -149,7 +147,7 @@ describe("opening a file in a place others can change, only if it is a regular f
   // 다른 쪽이 FIFO를 두면, 쓰는 쪽 없이 읽기로 여는 열기는 끝나지 않는다(POSIX open()). 기다리지 않고 일반 파일이 아니라고 답한다.
   it.skipIf(process.platform === "win32")(
     "calls a FIFO not a regular file without waiting for a writer",
-    { timeout: folderMakeMs + fifoMakeMs + fileOpenMs + outerMarginMs },
+    { timeout: folderMakeMs + childCommandMs + fileOpenMs + outerMarginMs },
     async () => {
       const root = await folders.within(
         folders.make("babojubot-files-"),
@@ -157,7 +155,10 @@ describe("opening a file in a place others can change, only if it is a regular f
         "the files folder was not made"
       );
       const fifo = path.join(root, "mark.json");
-      execFileSync("mkfifo", [fifo], { timeout: fifoMakeMs });
+      execFileSync("mkfifo", [fifo], {
+        timeout: childCommandMs,
+        killSignal: "SIGKILL",
+      });
       // 열기가 멈춰 있으면 정리의 첫 동기 단계가 쓰는 쪽으로 한 번 열어 풀어 준다. 읽는 쪽이 없으면(이미 끝남) ENXIO다. 놓기 단계에
       // 두면 정리가 먼저 멈춘 열기의 끝을 기다리다 확인하지 못하고, 그 뒤 풀린 열기의 handle은 아무도 닫지 않는다.
       folders.atClose(() => {

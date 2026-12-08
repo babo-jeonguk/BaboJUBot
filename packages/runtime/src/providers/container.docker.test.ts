@@ -107,11 +107,11 @@ const available = probeEnvironment({
     unsupported: `${process.platform} 실행기에는 Linux 컨테이너용 Docker가 없다`,
   }),
   probe: () => {
-    const missing = commandFailure("docker", [
-      "info",
-      "--format",
-      "{{.ServerVersion}}",
-    ]);
+    const missing = commandFailure(
+      "docker",
+      ["info", "--format", "{{.ServerVersion}}"],
+      dockerCommandMs
+    );
     return missing === undefined ? { value: true } : { missing };
   },
 });

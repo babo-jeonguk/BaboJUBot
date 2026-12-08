@@ -60,6 +60,7 @@ import {
 import {
   acquireListener,
   awaitedLater,
+  childCommandMs,
   folderMakeMs,
   lifelineHolder,
   listenerListenMs,
@@ -106,9 +107,6 @@ import {
   type CallLimits,
   type OwnedProvider,
 } from "./test-folders.ts";
-
-/** FIFO(`mkfifo`) 하나를 만드는 상한. 폴더 만들기와 같은 상한을 쓴다. */
-const fifoMakeMs = folderMakeMs;
 
 /**
  * 공용 실행(`runTree`)의 결과를 그 시험이 부른 호출의 문맥에서만 갈음한다(`treeCalls`, 문맥 밖이면 실제로 돈다). 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 그 트리를 끝낸 신호를
@@ -1706,7 +1704,10 @@ describe.skipIf(process.platform === "win32")(
         "a FIFO in place of the organization's login folder",
         async (config: string) => {
           await mkdir(path.dirname(config), { recursive: true });
-          execFileSync("mkfifo", [config], { timeout: fifoMakeMs });
+          execFileSync("mkfifo", [config], {
+            timeout: childCommandMs,
+            killSignal: "SIGKILL",
+          });
         },
         "path",
       ],
@@ -1737,7 +1738,7 @@ describe.skipIf(process.platform === "win32")(
         else expect(result.error).toContain(leftLogin);
         expect(await env.calls()).toEqual([]);
       },
-      runnerMs([folderMakeMs, claudeLimits.execute])
+      runnerMs([folderMakeMs, childCommandMs, claudeLimits.execute])
     );
   }
 );
@@ -2463,7 +2464,8 @@ describe.skipIf(process.platform === "win32")(
         async (data: string) => {
           await mkdir(path.join(data, "opencode"), { recursive: true });
           execFileSync("mkfifo", [path.join(data, "opencode", "opencode.db")], {
-            timeout: fifoMakeMs,
+            timeout: childCommandMs,
+            killSignal: "SIGKILL",
           });
         },
         "notRegular",
@@ -2474,7 +2476,8 @@ describe.skipIf(process.platform === "win32")(
         async (data: string) => {
           await mkdir(data, { recursive: true });
           execFileSync("mkfifo", [path.join(data, "opencode")], {
-            timeout: fifoMakeMs,
+            timeout: childCommandMs,
+            killSignal: "SIGKILL",
           });
         },
         "path",
@@ -2520,7 +2523,7 @@ describe.skipIf(process.platform === "win32")(
         expect(await t.env.calls()).toEqual([]);
         expect(t.network.urls).toHaveLength(0);
       },
-      runnerMs([folderMakeMs, fifoMakeMs, openCodeLimits.execute])
+      runnerMs([folderMakeMs, childCommandMs, openCodeLimits.execute])
     );
 
     // 서버는 조직의 저장소를 경로로 열지 않고 DB와 WAL을 차례로 복사해 사본을 연다. 그 사이 원본의 체크포인트가 WAL에만 있던

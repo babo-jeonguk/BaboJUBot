@@ -19,6 +19,7 @@ import { listenAttempt, psField } from "@babojubot/process";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { runTimeoutMs, stopGraceMs } from "./boot-check-limits.mjs";
 import {
+  childCommandMs,
   defaultStopTimeoutMs,
   folderMakeMs,
   folderRemoveMs,
@@ -44,10 +45,7 @@ const oldDefaultPort = 38417;
 const outputCloseMs = 5_000;
 /** 강제 종료(POSIX 그룹 SIGKILL, Windows taskkill) 뒤 실행의 끝을 기다리는 상한. */
 const killedExitMs = 10_000;
-/** Windows 트리 강제 종료 명령(taskkill)의 상한. */
-const taskkillMs = 30_000;
-/** 프로세스 명령줄 조회(ps) 한 번의 상한. */
-const psQueryMs = 10_000;
+// Windows 트리 강제 종료 명령(taskkill)과 프로세스 명령줄 조회(ps) 한 번은 프로그램 한 번이라 그 상한은 `childCommandMs`다.
 /** 폴더의 Postgres에 신호 하나를 보낸 뒤 그 끝을 기다리는 상한. */
 const postmasterSignalMs = 10_000;
 /** 폴더를 쓰는 프로세스가 모두 끝나기를 기다리는 상한. */
@@ -56,7 +54,8 @@ const folderProcessesEndMs = 10_000;
  * 폴더의 Postgres 하나를 멈추기까지의 상한(`stopPostmasters`): 신호 둘(SIGQUIT, SIGKILL)마다 명령줄 확인 + 끝 기다림. 끝 기다림은
  * 시한 직전에 시작한 마지막 확인 한 번만큼 넘칠 수 있어 그 몫을 더한다.
  */
-const postmasterStopMs = 2 * (psQueryMs + postmasterSignalMs + psQueryMs);
+const postmasterStopMs =
+  2 * (childCommandMs + postmasterSignalMs + childCommandMs);
 /**
  * 감독한 실행 하나(`supervise`)가 돌려주거나 던지기까지의 상한. `limit`·`graceMs`는 그 실행에 준 넘침 시한과 멈춤 유예, `postmasters`는
  * 그 실행이 폴더에 남기는 postmaster.pid 수(치우기가 차례로 멈춘다)다.
@@ -66,15 +65,15 @@ const postmasterStopMs = 2 * (psQueryMs + postmasterSignalMs + psQueryMs);
 const superviseMs = ({ limit, graceMs, postmasters }) =>
   folderMakeMs +
   limit +
-  (process.platform === "win32" ? taskkillMs : graceMs) +
+  (process.platform === "win32" ? childCommandMs : graceMs) +
   killedExitMs +
   outputCloseMs +
-  psQueryMs +
+  childCommandMs +
   postmasters * postmasterStopMs +
   folderProcessesEndMs +
-  psQueryMs +
+  childCommandMs +
   folderRemoveMs +
-  psQueryMs;
+  childCommandMs;
 // boot-check는 자기 시한 + 멈춤 시한 안에 스스로 끝난다. 멈춤 시한이 지나면 띄운 서버 트리를 모두 함께 끄고(`killServerAndExit`, 트리
 // 하나의 끄기 상한 `treeStopMs`) 끝난다. 감독자는 그 위에 여유를 두고 기다린다.
 const overrunMs = runTimeoutMs + stopGraceMs + treeStopMs + outerMarginMs;
@@ -752,7 +751,7 @@ function killTree(child) {
   try {
     execFileSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
       stdio: "ignore",
-      timeout: taskkillMs,
+      timeout: childCommandMs,
       killSignal: "SIGKILL",
     });
     return undefined;
@@ -775,7 +774,7 @@ async function stopPostmasters(scope) {
   await attemptAll(
     postmasterPids(scope).map((pid) => async () => {
       const ours = () =>
-        psField(pid, "args", psQueryMs)?.includes(scope) === true;
+        psField(pid, "args", childCommandMs)?.includes(scope) === true;
       /** @type {NodeJS.Signals[]} */
       const signals = ["SIGQUIT", "SIGKILL"];
       for (const signal of signals) {
@@ -825,7 +824,7 @@ function runningIn(folder) {
       : [];
   return execFileSync("ps", ["-A", "-o", "pid=,args="], {
     encoding: "utf8",
-    timeout: psQueryMs,
+    timeout: childCommandMs,
     killSignal: "SIGKILL",
   })
     .split("\n")

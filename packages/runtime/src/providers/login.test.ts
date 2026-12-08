@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
@@ -6,9 +5,16 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { ProviderConnection } from "@babojubot/contracts";
-import { awaitedLater, folderMakeMs } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  childCommandMs,
+  folderMakeMs,
+  ownedTreeRun,
+  ownedTreeRunMs,
+  ownedTreeRunOwner,
+} from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { runLogin } from "./login.ts";
 import {
@@ -314,7 +320,11 @@ const python = probeEnvironment({
   probe: () => {
     const failures: string[] = [];
     for (const name of ["python3", "python"]) {
-      const missing = commandFailure(name, ["-c", "import pty"]);
+      const missing = commandFailure(
+        name,
+        ["-c", "import pty"],
+        childCommandMs
+      );
       if (missing === undefined) return { value: name };
       failures.push(missing);
     }
@@ -324,16 +334,20 @@ const python = probeEnvironment({
 
 // 프롬프트를 기다렸다가 입력을 보내고, 끝까지 읽은 transcript와 종료 코드를 JSON으로 낸다.
 const driver = String.raw`
-import json, os, pty, sys, time
-argv, sends = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+import json, os, pty, select, sys, time
+argv, sends, marker_seconds = json.loads(sys.argv[1]), json.loads(sys.argv[2]), float(sys.argv[3])
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(argv[0], argv)
 out = b""
-def read_until(marker, timeout=20):
+# 표식 하나를 기다리는 상한(시험의 ptyMarkerMs). 읽을 것이 올 때까지 막히지 않게 남은 시간만큼만 기다린다.
+def read_until(marker):
     global out
-    end = time.time() + timeout
-    while marker.encode() not in out and time.time() < end:
+    end = time.time() + marker_seconds
+    while marker.encode() not in out:
+        left = end - time.time()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            return
         try:
             chunk = os.read(fd, 4096)
         except OSError:
@@ -350,45 +364,86 @@ _, status = os.waitpid(pid, 0)
 print(json.dumps({"transcript": out.decode("utf8", "replace"), "code": os.waitstatus_to_exitcode(status)}))
 `;
 
+/** 드라이버가 표식 하나(프롬프트, 프로그램의 끝)를 기다리는 상한. 드라이버에 인수로 넘겨 값이 이 한 곳에만 있다. */
+const ptyMarkerMs = 20_000;
 /**
- * `runInPty`가 PTY 안의 로그인 프로그램을 기다리는 상한(넘으면 `spawnSync`가 끄고 그 결과로 실패한다). 되풀이하는 시험은 회차들이 이
- * 상한 하나를 나눠 쓴다(정상 길의 한 회차는 1초 안쪽이다).
+ * PTY 실행 한 번(드라이버와 그 안의 로그인 프로그램, 트리)의 상한: 보낼 입력마다 프롬프트를 기다리고 끝을 한 번 더 기다리는
+ * 표식 기다림(`ptyMarkerMs`)과 드라이버 자기 몫(`childCommandMs`). 드라이버가 띄운 로그인 프로그램과 그 하위 프로그램은 표식 기다림
+ * 동안 돌고 그 출력이 표식이다(끝도 표식 하나로 기다린다). 그래서 차례로 더할 하위 프로그램 몫이 따로 없다.
  */
-const ptyRunMs = 50_000;
+const ptyLimitMs = (sends: number) =>
+  (sends + 1) * ptyMarkerMs + childCommandMs;
+/** `runInPty` 하나가 돌려주기까지(`ownedTreeRunMs`: 실행의 상한과 그 뒤 트리 끄기·출력 닫힘). */
+const ptyRunMs = (sends: number) => ownedTreeRunMs(ptyLimitMs(sends));
 /** 프롬프트가 뜨는 순간 붙여 넣는 장면을 되풀이하는 횟수(틈이 있으면 대부분 보인다, 리뷰 재현 27/30). */
 const pasteAttempts = 10;
-function runInPty(
-  dir: string,
-  sends: Array<[string, string]>,
-  timeoutMs = ptyRunMs
-) {
-  const result = spawnSync(
-    python!,
-    [
-      "-c",
-      driver,
-      JSON.stringify([
-        process.execPath,
-        fixture,
-        path.join(dir, "home"),
-        path.join(dir, "home", "token"),
-      ]),
-      JSON.stringify(sends),
-    ],
-    { encoding: "utf8", timeout: timeoutMs }
+const pastedSends: Array<[string, string]> = [
+  ["empty to skip", "synthetic-pty-token-7f3a\r"],
+  ["after: ", "visible-after\r"],
+];
+const raceSends: Array<[string, string]> = [
+  ["empty to skip", "synthetic-race-token-9c1e\r"],
+  ["after: ", "visible-after\r"],
+];
+const cancelSends: Array<[string, string]> = [
+  ["empty to skip", "partial-pty-secret"],
+  ["empty to skip", "\x03"],
+  ["after: ", "visible-after\r"],
+];
+/**
+ * PTY 시험의 폴더와 실행의 소유자: 세 시험이 함께 쓰므로 가장 긴 PTY 실행의 상한으로 정한다(`ownedTreeRunOwner`).
+ */
+const ptyFolders = testFolders(
+  afterEach,
+  ownedTreeRunOwner(
+    Math.max(
+      ...[pastedSends, raceSends, cancelSends].map((sends) =>
+        ptyLimitMs(sends.length)
+      )
+    )
+  )
+);
+async function ptyDir() {
+  return ptyFolders.within(
+    ptyFolders.make("babojubot-login-pty-"),
+    folderMakeMs,
+    "the login PTY folder was not made"
   );
-  expect(result.status, result.stderr).toBe(0);
-  return JSON.parse(result.stdout) as { transcript: string; code: number };
+}
+/** PTY 안에서 로그인 프로그램을 돌린다. 드라이버와 그 안의 프로그램을 트리로 끝까지 돌리고(`ownedTreeRun`) transcript를 받는다. */
+async function runInPty(dir: string, sends: Array<[string, string]>) {
+  const run = await ownedTreeRun(
+    ptyFolders,
+    {
+      command: [
+        python!,
+        "-c",
+        driver,
+        JSON.stringify([
+          process.execPath,
+          fixture,
+          path.join(dir, "home"),
+          path.join(dir, "home", "token"),
+        ]),
+        JSON.stringify(sends),
+        String(ptyMarkerMs / 1000),
+      ],
+      args: [],
+      cwd: dir,
+      env: process.env,
+      limitMs: ptyLimitMs(sends.length),
+    },
+    "the login PTY run"
+  );
+  expect(run.code, run.stderr).toBe(0);
+  return JSON.parse(run.stdout) as { transcript: string; code: number };
 }
 
 it.skipIf(!python)(
   "does not echo a pasted token on a real terminal and echoes again afterwards",
   async () => {
-    const dir = await tempDir();
-    const { transcript, code } = runInPty(dir, [
-      ["empty to skip", "synthetic-pty-token-7f3a\r"],
-      ["after: ", "visible-after\r"],
-    ]);
+    const dir = await ptyDir();
+    const { transcript, code } = await runInPty(dir, pastedSends);
     expect(code, transcript).toBe(0);
     expect(transcript).not.toContain("synthetic-pty-token-7f3a");
     expect(transcript).toContain("raw:false");
@@ -397,50 +452,36 @@ it.skipIf(!python)(
       "synthetic-pty-token-7f3a\n"
     );
   },
-  runnerMs([folderMakeMs, ptyRunMs])
+  runnerMs([folderMakeMs, ptyRunMs(pastedSends.length)])
 );
 
 // 프롬프트와 echo 끄기 사이에 틈이 있으면 바로 붙여 넣은 토큰이 대부분 보인다(리뷰 재현 27/30). 여러 번 돌려 틈이 없음을 본다.
 it.skipIf(!python)(
   "does not echo a token pasted the moment the prompt appears on a real terminal",
   async () => {
-    // 회차마다 새 홈을 시험 폴더 하나 안에 둔다. 회차들은 PTY 상한(`ptyRunMs`) 하나를 나눠 쓴다.
-    const root = await tempDir();
-    const deadline = Date.now() + ptyRunMs;
+    // 회차마다 새 홈을 시험 폴더 하나 안에 둔다. 회차마다 PTY 실행 하나의 상한(`ptyRunMs`)을 받는다.
+    const root = await ptyDir();
     for (let attempt = 0; attempt < pasteAttempts; attempt++) {
-      const left = deadline - Date.now();
-      if (left <= 0)
-        throw new Error(
-          `the pasted-token attempts did not finish within ${ptyRunMs} ms (${attempt} of ${pasteAttempts} done)`
-        );
       const dir = path.join(root, `attempt-${attempt}`);
       mkdirSync(dir);
-      const { transcript, code } = runInPty(
-        dir,
-        [
-          ["empty to skip", "synthetic-race-token-9c1e\r"],
-          ["after: ", "visible-after\r"],
-        ],
-        left
-      );
+      const { transcript, code } = await runInPty(dir, raceSends);
       expect(code, transcript).toBe(0);
       expect(transcript, `attempt ${attempt}`).not.toContain(
         "synthetic-race-token-9c1e"
       );
     }
   },
-  runnerMs([folderMakeMs, ptyRunMs])
+  runnerMs([
+    folderMakeMs,
+    ...Array.from({ length: pasteAttempts }, () => ptyRunMs(raceSends.length)),
+  ])
 );
 
 it.skipIf(!python)(
   "restores echo on a real terminal after Ctrl-C",
   async () => {
-    const dir = await tempDir();
-    const { transcript, code } = runInPty(dir, [
-      ["empty to skip", "partial-pty-secret"],
-      ["empty to skip", "\x03"],
-      ["after: ", "visible-after\r"],
-    ]);
+    const dir = await ptyDir();
+    const { transcript, code } = await runInPty(dir, cancelSends);
     expect(code, transcript).toBe(0);
     expect(transcript).not.toContain("partial-pty-secret");
     expect(transcript).toContain("cancelled:AbortError");
@@ -449,5 +490,5 @@ it.skipIf(!python)(
       code: "ENOENT",
     });
   },
-  runnerMs([folderMakeMs, ptyRunMs])
+  runnerMs([folderMakeMs, ptyRunMs(cancelSends.length)])
 );

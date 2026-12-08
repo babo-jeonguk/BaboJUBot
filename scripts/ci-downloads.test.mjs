@@ -12,6 +12,7 @@ import { test } from "node:test";
 import { parse } from "yaml";
 import {
   acquireListener,
+  childCommandMs,
   folderMakeMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
@@ -39,7 +40,7 @@ const hasCurl =
     variable: "BABOJUBOT_REQUIRE_CURL",
     what: "curl 내려받기 재시도",
     probe: () => {
-      const missing = commandFailure("curl", ["--version"]);
+      const missing = commandFailure("curl", ["--version"], childCommandMs);
       return missing === undefined ? { value: true } : { missing };
     },
   }) ?? false;

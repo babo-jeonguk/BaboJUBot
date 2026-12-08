@@ -115,10 +115,12 @@ function runGate({
       .reduce((object, key) => object?.[key], needs[match[1]]);
     env[name] = value ?? "";
   }
+  // 판정 스크립트는 환경만 읽고 하위 프로그램을 띄우지 않는 프로그램 한 번이다(`childCommandMs`).
   const result = spawnSync(process.execPath, [gateScript], {
     env,
     encoding: "utf8",
-    timeout: 5_000,
+    timeout: childCommandMs,
+    killSignal: "SIGKILL",
   });
   assert.ifError(result.error);
   assert.equal(result.signal, null);

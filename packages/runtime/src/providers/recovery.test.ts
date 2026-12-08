@@ -23,6 +23,7 @@ import {
 } from "@babojubot/process/lifelines";
 import {
   awaitedLater,
+  childCommandMs,
   folderMakeMs,
   lifelineHolder,
   listenerListenMs,
@@ -35,8 +36,22 @@ import {
 } from "@babojubot/process/test-support";
 import { recoveryMs, runnerMs, waitMs } from "./test-support.ts";
 
-/** `ps`가 프로그램의 시작 시각을 알리기까지의 상한(동기 실행의 `timeout`). */
-const psStartMs = waitMs;
+/**
+ * 이미 끝난 프로세스의 번호. 고정 번호는 다른 시스템에서 살아 있을 수 있어 Node를 한 번 띄워(프로그램 한 번, `childCommandMs`) 그
+ * 끝난 번호를 쓴다.
+ */
+function finishedPid(): number {
+  const run = spawnSync(process.execPath, ["-e", ""], {
+    timeout: childCommandMs,
+    killSignal: "SIGKILL",
+  });
+  if (run.error) throw run.error;
+  if (run.status !== 0)
+    throw new Error(
+      `the finished process ended with ${run.status ?? run.signal}`
+    );
+  return run.pid;
+}
 
 /**
  * 실행의 시작: 이 시험 프로세스의 시작 시각을 감독 실행기가 쓰는 단위로 나타낸 것. 기록의 시작 시각은 정리 요청의 실행 시작(`since`)으로도
@@ -200,7 +215,7 @@ it(
     const { root, directory } = await records();
     await writeFile(path.join(directory, "123.json"), '{"pid":12');
     // 이미 끝난 프로세스의 번호를 쓴다. 고정 번호는 다른 시스템에서 살아 있을 수 있다.
-    const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+    const finished = finishedPid();
     await writeFile(
       path.join(directory, `${finished}.json`),
       JSON.stringify({
@@ -214,7 +229,7 @@ it(
     expect(await recover(2, root)).toBeUndefined();
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, recoveryMs(2)])
+  runnerMs([folderMakeMs, childCommandMs, recoveryMs(2)])
 );
 
 it(
@@ -323,7 +338,8 @@ it.skipIf(process.platform === "win32")(
     const lstart = spawnSync("ps", ["-o", "lstart=", "-p", String(child.pid)], {
       encoding: "utf8",
       env: { ...process.env, LC_ALL: "C" },
-      timeout: psStartMs,
+      timeout: childCommandMs,
+      killSignal: "SIGKILL",
     }).stdout;
     await writeFile(
       path.join(directory, file),
@@ -340,7 +356,7 @@ it.skipIf(process.platform === "win32")(
     expect(gone(child)).toBe(false);
     expect(await readdir(directory)).toEqual([file]);
   },
-  runnerMs([folderMakeMs, psStartMs, recoveryMs(1)])
+  runnerMs([folderMakeMs, childCommandMs, recoveryMs(1)])
 );
 
 // 시작 시각을 남기기 전에 서버가 죽은 기록이다. 우리 것인지 모르니 건드리지 않고 남긴다.
@@ -606,14 +622,21 @@ it.each(platforms)(
     const value = crypto.randomUUID();
     const leftover = await marked(value);
     const ignored = await marked(crypto.randomUUID());
-    const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+    const finished = finishedPid();
     await recordFor(directory, finished, value);
     await recover(1, root, { platform });
     await leftover.closed();
     expect(gone(ignored.child)).toBe(false);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, recoveryMs(1), waitMs, waitMs, waitMs])
+  runnerMs([
+    folderMakeMs,
+    childCommandMs,
+    recoveryMs(1),
+    waitMs,
+    waitMs,
+    waitMs,
+  ])
 );
 
 // 대표만 끝나고 그룹이 남았을 때 /proc가 없으면 번호만으로는 우리 것인지 몰랐다. 남은 것이 모두 표식을 가졌으면 끄고 기록을 지운다.
@@ -643,7 +666,7 @@ it.skipIf(process.platform === "win32")(
       vi.spyOn(console, "warn")
     ).mockImplementation(() => {});
     const { root, directory } = await records();
-    const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+    const finished = finishedPid();
     const marker = crypto.randomUUID();
     await recordFor(directory, finished, marker);
     const fails = { lease: marker, failedAt: [] as string[] };
@@ -656,7 +679,7 @@ it.skipIf(process.platform === "win32")(
       expect.stringContaining("it stays for the next start")
     );
   },
-  runnerMs([folderMakeMs, recoveryMs(1)])
+  runnerMs([folderMakeMs, childCommandMs, recoveryMs(1)])
 );
 
 // 형식이 깨진 기록은 어떤 프로세스도 가리키지 않는다. 그 값으로 프로그램을 찾아 끄지 않고 기록만 지운다.
@@ -669,7 +692,7 @@ it.each([
   "does not trust a record with %s",
   async (_shape, broken) => {
     const { root, directory } = await records();
-    const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+    const finished = finishedPid();
     await writeFile(
       path.join(directory, `${finished}.json`),
       JSON.stringify({
@@ -685,7 +708,7 @@ it.each([
     expect(lease.stopped).toEqual([]);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, recoveryMs(1)])
+  runnerMs([folderMakeMs, childCommandMs, recoveryMs(1)])
 );
 
 it.each([
@@ -696,7 +719,7 @@ it.each([
   "removes a record that is %s",
   async (_shape, content) => {
     const { root, directory } = await records();
-    const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+    const finished = finishedPid();
     await writeFile(
       path.join(directory, `${finished}.json`),
       JSON.stringify(content)
@@ -705,7 +728,7 @@ it.each([
     expect(lease.stopped).toEqual([]);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, recoveryMs(1)])
+  runnerMs([folderMakeMs, childCommandMs, recoveryMs(1)])
 );
 
 // 지원하는 예전 형식: /proc가 없는 시스템의 기록에는 시작 시각·부팅 식별자가 없을 수 있고, 표식이 없는 기록도 읽는다.
@@ -716,7 +739,7 @@ it.skipIf(process.platform === "win32")(
     // 시작 시각은 지금 시각으로 둔다(위 시험과 같은 까닭).
     for (const fields of [{}, { started: Date.now() }]) {
       const { root, directory } = await records();
-      const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+      const finished = finishedPid();
       const value = crypto.randomUUID();
       await writeFile(
         path.join(directory, `${finished}.json`),
@@ -728,7 +751,7 @@ it.skipIf(process.platform === "win32")(
       expect(await readdir(directory)).toEqual([]);
     }
     const { root, directory } = await records();
-    const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+    const finished = finishedPid();
     await writeFile(
       path.join(directory, `${finished}.json`),
       JSON.stringify({ pid: finished })
@@ -742,6 +765,9 @@ it.skipIf(process.platform === "win32")(
     folderMakeMs,
     folderMakeMs,
     folderMakeMs,
+    childCommandMs,
+    childCommandMs,
+    childCommandMs,
     recoveryMs(1),
     recoveryMs(1),
     recoveryMs(1),
@@ -753,7 +779,7 @@ it.skipIf(process.platform === "win32")(
   "reads a complete record with the fields it does not use",
   async () => {
     const { root, directory } = await records();
-    const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+    const finished = finishedPid();
     const value = crypto.randomUUID();
     await writeFile(
       path.join(directory, `${finished}.json`),
@@ -770,7 +796,7 @@ it.skipIf(process.platform === "win32")(
     expect(lease.stopped).toEqual([value]);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, recoveryMs(1)])
+  runnerMs([folderMakeMs, childCommandMs, recoveryMs(1)])
 );
 
 // 시작 시각이 없는 Linux 기록은 대표를 확인할 수 없다. 대표도 그룹도 없으면 남은 것이 없으므로 표식만 정리하고 기록을 지운다.
@@ -778,7 +804,7 @@ it.skipIf(process.platform !== "linux")(
   "finishes a Linux record without a leader start once nothing is left",
   async () => {
     const { root, directory } = await records();
-    const finished = spawnSync(process.execPath, ["-e", ""]).pid;
+    const finished = finishedPid();
     const value = crypto.randomUUID();
     await writeFile(
       path.join(directory, `${finished}.json`),
@@ -792,7 +818,7 @@ it.skipIf(process.platform !== "linux")(
     expect(lease.stopped).toEqual([value]);
     expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, recoveryMs(1)])
+  runnerMs([folderMakeMs, childCommandMs, recoveryMs(1)])
 );
 
 // 복구 기록을 담는 폴더 자체를 읽지 못해도 서버는 뜬다. 폴더가 없으면 조용히 넘어가고, 그 밖의 이유면 경고하고 넘어간다.

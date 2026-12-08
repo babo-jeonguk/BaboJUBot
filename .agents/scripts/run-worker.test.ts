@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
   awaitedLater,
+  childCommandMs,
   folderMakeMs,
   killUnlessGone,
   withOwner,
@@ -38,8 +39,6 @@ const leftoverEndMs = 10_000;
 const runnerEndMs = maxAttempts * treeStopMs + outerMarginMs;
 /** 끝난 runner의 출력이 끝나기를 기다리는 상한. 출력은 runner와 그 출력을 물려받은 자손이 모두 끝나면 닫힌다. */
 const outputAfterExitMs = 10_000;
-/** 인수 오류로 곧바로 끝나는 runner 한 번(Node 시작과 모듈 읽기)의 상한. 셀 수 없는 몫이라 시험이 정한다. */
-const argumentRunMs = 60_000;
 
 const script = fileURLToPath(new URL("./run-worker.ts", import.meta.url));
 /** 시험이 시계를 옮기는 runner 진입점. */
@@ -323,7 +322,7 @@ test("a runner refuses missing, repeated, conflicting and unknown arguments befo
     for (const [shape, args, message] of cases) {
       const result = spawnSync(process.execPath, [script, ...args], {
         encoding: "utf8",
-        timeout: argumentRunMs,
+        timeout: childCommandMs,
         killSignal: "SIGKILL",
         env: { ...process.env, PATH: "" },
       });

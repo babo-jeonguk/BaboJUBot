@@ -5,7 +5,11 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { caseIds, summarize } from "./file-boundary-report.mjs";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import {
+  childCommandMs,
+  folderMakeMs,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 
 const script = fileURLToPath(
   new URL("./file-boundary-report.mjs", import.meta.url)
@@ -92,7 +96,7 @@ test("the command exits non-zero when one case is unverified", async () => {
     const result = spawnSync(
       process.execPath,
       [script, "--require", "NTFS", "--reports", folder],
-      { encoding: "utf8", env, timeout: 10_000 }
+      { encoding: "utf8", env, timeout: childCommandMs, killSignal: "SIGKILL" }
     );
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stderr, /failed on NTFS/);
