@@ -73,14 +73,21 @@ jobs:
     needs: changes
     # 로컬 개발 환경과 같은 Ubuntu LTS를 사용하고 OS 판 변경은 별도로 검증한다.
     runs-on: ubuntu-24.04
-    # job 시한은 가장 긴 check(문서 검사)로 센다. node:test 세 묶음(check-rules → check-agents → check-scripts)은 차례로 돌고, 러너
-    # 시한이 없으니 묶음마다 가장 긴 파일 길(불러올 때의 자식 실행 시한 합 + 가장 긴 시험의 자식 실행 시한 합 + 폴더 만들기·지우기
-    # 10 + 10 s)을 더한다. 세 파일 모두 불러올 때 lint 설정이 저장소 패키지 23개의 입구를 하나씩 60 s 상한으로 푼다(1380 s).
-    # 아래 60 s 항은 도구(package-exports 등)의 상한, 30 s 항은 시험이 띄우는 자식 명령 한 번의 childCommandMs(@babojubot/process/test-cleanup)다.
-    # check-rules eslint-imports 1380 + 8 × 60 + 20 = 1880 s, check-agents worker-permissions 1380 + 30 + 60 + 20 = 1490 s,
-    # check-scripts ci-test-gate 1380 + 14 × 30 + 20 = 1820 s. 합 5190 s에 평소 3분(준비 36 s, check 103 s)을 더해 5370 s → 90분.
+    # job 시한은 가장 긴 check(문서 검사)로 센다. node:test 세 묶음(check-rules → check-agents → check-scripts)은 차례로 돌고, 묶음마다
+    # 가장 긴 파일 길을 더한다. 파일 길은 불러올 때의 자식 실행 시한 합 + 감독 실행기 준비(그 준비를 쓰는 파일만, `before` 시한
+    # `launcherSetupMs` 82 s) + 가장 긴 시험 길이다. 시험 길은 러너 시한이 있으면 그 값(정리를 포함한다, #270 항목 19)이고, 없으면 자식
+    # 실행 시한 합 + 폴더 만들기·지우기 10 + 10 s다. 아래 네 파일은 불러올 때 lint 가져오기 규칙(scripts/eslint-imports.mjs)이 저장소
+    # 패키지의 무늬 없는 입구 24개(`workspaceEntryResolutions`)를 하나씩 `entryResolveMs` 60 s 상한으로 푼다(1440 s). 60 s 항은 도구의
+    # 상한, 30 s 항은 프로그램 한 번의 childCommandMs(@babojubot/process/test-cleanup)다.
+    # check-rules eslint-imports 1440 + 8 × 60 + 20 = 1940 s.
+    # check-agents check-worker-change 1440 + 82 + "reports a change that the test commands leave behind" 러너 8029 s = 9551 s. 러너는
+    # 저장소 130 s + 시험 명령까지 지나는 check 하나 `ownedTreeRunMs` 3942 s + 정리의 진행 중인 check 끝 확인 3942 s + 폴더 지우기 10 s
+    # + 여유 5 s다. check 하나는 도구를 불러올 때의 입구 풀기 1440 s + git 9 × `gitCommandMs` 60 s + 원본 판정의 파일 목록
+    # `repositoryFilesMs` 60 s + 시험 명령 `TEST_LIMIT_MS` 1800 s + 도구 자기 몫 30 s + 트리 끝 `treeRunEndMs` 72 s다.
+    # check-scripts ci-test-gate 1440 + 14 × 30 + 20 = 1880 s(다음은 check-test-reports 30 + 82 + 1483 = 1595 s).
+    # 합 13371 s에 평소 3분(준비 36 s, check 103 s)을 더해 13551 s → 226분. 정상 실행 시간은 그대로이고 실패 길의 상한만 덮는다.
     # 다른 matrix 항목(typecheck·lint·build·test:e2e)도 같은 job 시한을 받는다. test:e2e 단계 시한 합 24분은 그 안에 든다.
-    timeout-minutes: 90
+    timeout-minutes: 226
     strategy:
       fail-fast: false
       matrix:
@@ -271,8 +278,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 단계 시한의 합(DB 시험 27 + 종료 코드 3 + boot 23분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
-    timeout-minutes: 58
+    # 아래 단계 시한의 합(DB 시험 27 + 종료 코드 3 + boot 28분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
+    timeout-minutes: 63
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -303,13 +310,14 @@ jobs:
         timeout-minutes: 3
         run: node scripts/check-test-exit-code.mjs
       # 단계 시한: boot-check 묶음의 가장 긴 시험 길 + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다). node:test는 소유자의 정리가 러너
-      # 시한 안에서 돌므로 그 길은 러너 시한이다: scripts/boot-check.test.mjs `keptFolderTestMs` 1309 s(`ownedTestMs`: lifeline 듣기 10 s
-      # + 번호 폴더 10 s + 감독한 실행 `supervisedRunMs` 622 s + 정리의 진행 중인 감독 실행 끝 확인 622 s + 정리 단계 넷
-      # `defaultStopTimeoutMs` 40 s + 여유 5 s). 러너 시한이 없는 boot-check-flow.test.mjs는 시험마다 `eventMs` 기다림 둘과 그 정리로 짧다.
-      # 1309 + 60 = 1369 s → 23분(Windows는 그 시험을 건너뛰고 멈춤 유예 대신 `taskkillMs`라 더 짧지만 macOS·Windows 단계는 같다). 그 러너
+      # 시한 안에서 돌므로 그 길은 러너 시한이다: scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(`ownedTestMs`: lifeline 듣기 10 s
+      # + 번호 폴더 10 s + 감독한 실행 `supervisedRunMs` 762 s + 정리의 진행 중인 감독 실행 끝 확인 762 s + 정리 단계 넷
+      # `defaultStopTimeoutMs` 40 s + 여유 5 s). 감독한 실행의 ps 조회는 프로그램 한 번이라 `childCommandMs` 30 s씩이다.
+      # 러너 시한이 없는 boot-check-flow.test.mjs는 시험마다 `eventMs` 기다림 둘과 그 정리로 짧다. 1589 + 60 = 1649 s → 28분(Windows는
+      # 그 시험을 건너뛰고 멈춤 유예 대신 taskkill `childCommandMs`라 더 짧지만 macOS·Windows 단계는 같다). 그 러너
       # 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
       - name: Check boot script isolation
-        timeout-minutes: 23
+        timeout-minutes: 28
         run: node scripts/run-node-tests.mjs boot-check
       # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
       - name: Check test counts
@@ -499,7 +507,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
-    # job 시한: 시한을 둔 단계의 합(52 + 14 + 23 + 12)과 시한 없는 준비 단계(checkout·설치·실행기 빌드·Rust 시험·typecheck, 평소 2분 미만)의 몫.
+    # job 시한: 시한을 둔 단계의 합(52 + 14 + 28 + 7)과 시한 없는 준비 단계(checkout·설치·실행기 빌드·Rust 시험·typecheck, 평소 2분 미만)의 몫.
     timeout-minutes: 106
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
@@ -536,7 +544,7 @@ jobs:
       # `antigravityRunEndMs` 82 s + 컨테이너 지우기 `containerRemoveMs` 183 s, 보고 밖 몫 `unreportedRunMs` 15 s, 여유 5 s)와 그 시험
       # 소유자의 정리 310 s(진행 중인 실행의 끝 확인 265 s, listener 닫기 둘 `defaultStopTimeoutMs` 10 s씩, relay hub `relayHubCloseMs`
       # 5 s, 대역 되돌리기 단계 10 s, 폴더 `folderRemoveMs` 10 s). 평소 묶음 시간(macOS 최근 5.8분, 360 s로 센다)과 vitest 정리
-      # (`teardownTimeout` 10 s)를 더해 3115 s → 52분. 같은 단계의 process·files 시험은 더 짧다(가장 긴 러너 process 117 s, files 60 s).
+      # (`teardownTimeout` 10 s)를 더해 3115 s → 52분. 같은 단계의 process·files 시험은 더 짧다(가장 긴 러너 process 172 s, files 65 s).
       # Windows는 그 시험을 건너뛰어 더 짧지만 두 job의 단계는 같다
       # (scripts/ci-test-gate.test.mjs). 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
       - timeout-minutes: 52
@@ -558,23 +566,25 @@ jobs:
       # 내장 DB는 pg_ctl로 켜므로 Windows CI의 관리자 계정에서도 뜬다. 부모 설정 격리와 시한에서의 정리(Windows는 묶음 실행기로
       # 띄운 서버와 쓰는 중인 파일, 대소문자를 가리지 않는 환경 변수)도 이 시스템에서 확인한다.
       # 단계 시한: boot-check 묶음의 가장 긴 시험 길 + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다). node:test는 소유자의 정리가 러너
-      # 시한 안에서 돌므로 그 길은 러너 시한이다: scripts/boot-check.test.mjs `keptFolderTestMs` 1309 s(`ownedTestMs`: lifeline 듣기 10 s
-      # + 번호 폴더 10 s + 감독한 실행 `supervisedRunMs` 622 s + 정리의 진행 중인 감독 실행 끝 확인 622 s + 정리 단계 넷
-      # `defaultStopTimeoutMs` 40 s + 여유 5 s). 러너 시한이 없는 boot-check-flow.test.mjs는 시험마다 `eventMs` 기다림 둘과 그 정리로 짧다.
-      # 1309 + 60 = 1369 s → 23분(Windows는 그 시험을 건너뛰고 멈춤 유예 대신 `taskkillMs`라 더 짧지만 macOS·Windows 단계는 같다). 그 러너
+      # 시한 안에서 돌므로 그 길은 러너 시한이다: scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(`ownedTestMs`: lifeline 듣기 10 s
+      # + 번호 폴더 10 s + 감독한 실행 `supervisedRunMs` 762 s + 정리의 진행 중인 감독 실행 끝 확인 762 s + 정리 단계 넷
+      # `defaultStopTimeoutMs` 40 s + 여유 5 s). 감독한 실행의 ps 조회는 프로그램 한 번이라 `childCommandMs` 30 s씩이다.
+      # 러너 시한이 없는 boot-check-flow.test.mjs는 시험마다 `eventMs` 기다림 둘과 그 정리로 짧다. 1589 + 60 = 1649 s → 28분(Windows는
+      # 그 시험을 건너뛰고 멈춤 유예 대신 taskkill `childCommandMs`라 더 짧지만 macOS·Windows 단계는 같다). 그 러너
       # 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
       - name: Check boot script on this system
-        timeout-minutes: 23
+        timeout-minutes: 28
         run: node scripts/run-node-tests.mjs boot-check
       # 작업자 실행기가 worker의 트리 전체(SIGTERM을 무시하는 명령, 새 세션으로 나간 명령)를 끄는지 이 시스템의 실제 프로세스로
       # 본다(#262). macOS는 프로세스 그룹과 표식(ps), Windows는 묶음 실행기다.
       # 단계 시한: 가장 긴 시험 길 + 평소 묶음 시간(최근 25 s 안쪽, 30 s로 센다). 러너 시한이 없는 node:test 시험이라 본문 기다림의 차례
-      # 합과 정리로 센다. 그 길은 .agents/scripts/run-worker.test.ts "a runner refuses missing, repeated, conflicting and unknown arguments
-      # …"이다: 폴더 `folderMakeMs` 10 s + 인수 경우 11개(경우 7 + 물려받는 이름 4)를 차례로 도는 동기 실행 `argumentRunMs` 60 s씩 660 s +
-      # 정리의 폴더 지우기 10 s = 680 s. 다음으로 긴 길은 "a runner sends a multi-line brief …"로, 회차 둘마다 폴더 10 s + lifeline 듣기
-      # 10 s + runner 끝 `runnerEndMs` 129 s + 출력의 끝 `outputAfterExitMs` 10 s = 318 s와 그 정리다. 680 + 30 = 710 s → 12분.
+      # 합과 정리로 센다. 그 길은 .agents/scripts/run-worker.test.ts "a runner sends a multi-line brief …"이다: 회차 둘마다 폴더 10 s +
+      # lifeline 듣기 10 s + runner 끝 `runnerEndMs` 129 s + 출력의 끝 `outputAfterExitMs` 10 s = 318 s와 정리 60 s(runner 둘·lifeline
+      # 서버 둘·폴더 둘을 차례로 놓는 단계 여섯, 소유자 기한 `defaultStopTimeoutMs` 10 s씩) = 378 s. 다음으로 긴 길은 "a runner refuses
+      # missing, repeated, conflicting and unknown arguments …"로, 폴더 `folderMakeMs` 10 s + 인수 경우 11개(경우 7 + 물려받는 이름 4)를
+      # 차례로 도는 동기 실행(프로그램 한 번, `childCommandMs` 30 s씩) 330 s + 정리의 폴더 지우기 10 s = 350 s다. 378 + 30 = 408 s → 7분.
       - name: Check worker runner on this system
-        timeout-minutes: 12
+        timeout-minutes: 7
         run: node scripts/run-node-tests.mjs worker-runner
       # 파일 경계 시험은 전체 검증이 돌지 않는 변경에서만 여기서 돈다(위 단계). 그때만 그 보고서를 기다린다.
       # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
@@ -586,7 +596,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    # job 시한: 시한을 둔 단계의 합(52 + 14 + 23 + 12)과 시한 없는 준비 단계(checkout·설치·실행기 빌드·Rust 시험·typecheck, 평소 2분 미만)의 몫.
+    # job 시한: 시한을 둔 단계의 합(52 + 14 + 28 + 7)과 시한 없는 준비 단계(checkout·설치·실행기 빌드·Rust 시험·typecheck, 평소 2분 미만)의 몫.
     timeout-minutes: 106
     # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
@@ -623,7 +633,7 @@ jobs:
       # `antigravityRunEndMs` 82 s + 컨테이너 지우기 `containerRemoveMs` 183 s, 보고 밖 몫 `unreportedRunMs` 15 s, 여유 5 s)와 그 시험
       # 소유자의 정리 310 s(진행 중인 실행의 끝 확인 265 s, listener 닫기 둘 `defaultStopTimeoutMs` 10 s씩, relay hub `relayHubCloseMs`
       # 5 s, 대역 되돌리기 단계 10 s, 폴더 `folderRemoveMs` 10 s). 평소 묶음 시간(macOS 최근 5.8분, 360 s로 센다)과 vitest 정리
-      # (`teardownTimeout` 10 s)를 더해 3115 s → 52분. 같은 단계의 process·files 시험은 더 짧다(가장 긴 러너 process 117 s, files 60 s).
+      # (`teardownTimeout` 10 s)를 더해 3115 s → 52분. 같은 단계의 process·files 시험은 더 짧다(가장 긴 러너 process 172 s, files 65 s).
       # Windows는 그 시험을 건너뛰어 더 짧지만 두 job의 단계는 같다
       # (scripts/ci-test-gate.test.mjs). 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
       - timeout-minutes: 52
@@ -647,23 +657,25 @@ jobs:
       # 내장 DB는 pg_ctl로 켜므로 Windows CI의 관리자 계정에서도 뜬다. 부모 설정 격리와 시한에서의 정리(Windows는 묶음 실행기로
       # 띄운 서버와 쓰는 중인 파일, 대소문자를 가리지 않는 환경 변수)도 이 시스템에서 확인한다.
       # 단계 시한: boot-check 묶음의 가장 긴 시험 길 + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다). node:test는 소유자의 정리가 러너
-      # 시한 안에서 돌므로 그 길은 러너 시한이다: scripts/boot-check.test.mjs `keptFolderTestMs` 1309 s(`ownedTestMs`: lifeline 듣기 10 s
-      # + 번호 폴더 10 s + 감독한 실행 `supervisedRunMs` 622 s + 정리의 진행 중인 감독 실행 끝 확인 622 s + 정리 단계 넷
-      # `defaultStopTimeoutMs` 40 s + 여유 5 s). 러너 시한이 없는 boot-check-flow.test.mjs는 시험마다 `eventMs` 기다림 둘과 그 정리로 짧다.
-      # 1309 + 60 = 1369 s → 23분(Windows는 그 시험을 건너뛰고 멈춤 유예 대신 `taskkillMs`라 더 짧지만 macOS·Windows 단계는 같다). 그 러너
+      # 시한 안에서 돌므로 그 길은 러너 시한이다: scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(`ownedTestMs`: lifeline 듣기 10 s
+      # + 번호 폴더 10 s + 감독한 실행 `supervisedRunMs` 762 s + 정리의 진행 중인 감독 실행 끝 확인 762 s + 정리 단계 넷
+      # `defaultStopTimeoutMs` 40 s + 여유 5 s). 감독한 실행의 ps 조회는 프로그램 한 번이라 `childCommandMs` 30 s씩이다.
+      # 러너 시한이 없는 boot-check-flow.test.mjs는 시험마다 `eventMs` 기다림 둘과 그 정리로 짧다. 1589 + 60 = 1649 s → 28분(Windows는
+      # 그 시험을 건너뛰고 멈춤 유예 대신 taskkill `childCommandMs`라 더 짧지만 macOS·Windows 단계는 같다). 그 러너
       # 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
       - name: Check boot script on this system
-        timeout-minutes: 23
+        timeout-minutes: 28
         run: node scripts/run-node-tests.mjs boot-check
       # 작업자 실행기가 worker의 트리 전체(SIGTERM을 무시하는 명령, 새 세션으로 나간 명령)를 끄는지 이 시스템의 실제 프로세스로
       # 본다(#262). macOS는 프로세스 그룹과 표식(ps), Windows는 묶음 실행기다.
       # 단계 시한: 가장 긴 시험 길 + 평소 묶음 시간(최근 25 s 안쪽, 30 s로 센다). 러너 시한이 없는 node:test 시험이라 본문 기다림의 차례
-      # 합과 정리로 센다. 그 길은 .agents/scripts/run-worker.test.ts "a runner refuses missing, repeated, conflicting and unknown arguments
-      # …"이다: 폴더 `folderMakeMs` 10 s + 인수 경우 11개(경우 7 + 물려받는 이름 4)를 차례로 도는 동기 실행 `argumentRunMs` 60 s씩 660 s +
-      # 정리의 폴더 지우기 10 s = 680 s. 다음으로 긴 길은 "a runner sends a multi-line brief …"로, 회차 둘마다 폴더 10 s + lifeline 듣기
-      # 10 s + runner 끝 `runnerEndMs` 129 s + 출력의 끝 `outputAfterExitMs` 10 s = 318 s와 그 정리다. 680 + 30 = 710 s → 12분.
+      # 합과 정리로 센다. 그 길은 .agents/scripts/run-worker.test.ts "a runner sends a multi-line brief …"이다: 회차 둘마다 폴더 10 s +
+      # lifeline 듣기 10 s + runner 끝 `runnerEndMs` 129 s + 출력의 끝 `outputAfterExitMs` 10 s = 318 s와 정리 60 s(runner 둘·lifeline
+      # 서버 둘·폴더 둘을 차례로 놓는 단계 여섯, 소유자 기한 `defaultStopTimeoutMs` 10 s씩) = 378 s. 다음으로 긴 길은 "a runner refuses
+      # missing, repeated, conflicting and unknown arguments …"로, 폴더 `folderMakeMs` 10 s + 인수 경우 11개(경우 7 + 물려받는 이름 4)를
+      # 차례로 도는 동기 실행(프로그램 한 번, `childCommandMs` 30 s씩) 330 s + 정리의 폴더 지우기 10 s = 350 s다. 378 + 30 = 408 s → 7분.
       - name: Check worker runner on this system
-        timeout-minutes: 12
+        timeout-minutes: 7
         run: node scripts/run-node-tests.mjs worker-runner
       # 파일 경계 시험은 전체 검증이 돌지 않는 변경에서만 여기서 돈다(위 단계). 그때만 그 보고서를 기다린다.
       # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
