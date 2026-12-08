@@ -100,7 +100,7 @@ BABOJUBOT_PROVIDERS=opencode pnpm start # 파일 감시 없이 대시보드와 A
 - 조직 경계 파일 읽기 및 그 계약·시험·환경 준비·의존성·CI 설정이 바뀌면([판정 스크립트](scripts/ci-changes.mjs)) 파일 시스템별 전체 검증 job(`files / …`)도 함께 돌고, 볼륨별 결과표를 job 요약과 artifact로 남깁니다. Windows 전체 검증은 `RUNNER_TEMP` 형식과 무관하게 전용 NTFS·FAT32 VHDX와 NTFS 기반 SMB loopback 공유를 준비해 실행하며, 일반 Windows job(`runtime on windows-latest`)은 OS 기본 임시 폴더의 실제 파일 시스템을 기록하고 `BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES=1`로 8.3 짧은 이름 시험(C34)을 필수로 확인합니다.
 - `main`의 필수 검사는 `ci / …` job 전체이며, 그중 `ci / test`가 각 테스트 job 결과를 직접 판정해 실패 이유(시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 job 요약 표에 남깁니다. 실행 컴퓨터를 배정받지 못한 job도 실패이며 자동 재시도하지 않습니다.
 - 실제 OpenCode 시험은 `BABOJUBOT_TEST_OPENCODE`로 실행 파일을, 링크 불가 디스크의 인증 중계 시험은 `BABOJUBOT_TEST_NO_LINK_DIR`로 해당 폴더를 지정하면 실행되고, 지정하지 않으면 건너뜁니다. CI는 두 변수를 모두 지정합니다.
-- 실제 OpenCode 시험은 버전별 독립 job으로 실행됩니다: `tests / opencode`(지원하는 가장 오래된 기준)와 `tests / opencode newest`(확인된 최신 안정판). 새 버전 확인·업그레이드 절차는 [새 OpenCode 판 확인](docs/providers.md#새-opencode-판-확인)을 참고하세요.
+- 실제 OpenCode 시험은 버전별 독립 job으로 실행됩니다: `tests / opencode`(지원하는 가장 오래된 기준)와 `tests / opencode newest`(확인된 최신 안정판). 새 버전 확인·업그레이드 절차는 [새 OpenCode 판 확인](docs/providers.md#verifying-a-new-opencode-version)을 참고하세요.
 - 다른 변경에서도 `gh workflow run CI --ref <branch>`(특정 커밋은 `-f sha=<40자 SHA>`)로 전체 검사를 수동 실행할 수 있습니다.
 - 표준 GitHub-hosted runner를 사용하는 공개 저장소이므로 CI 실행 시간은 무료입니다([GitHub Actions 과금 문서](https://docs.github.com/en/billing/concepts/product-billing/github-actions)).
 
