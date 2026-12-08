@@ -327,6 +327,7 @@ test("a runner refuses missing, repeated, conflicting and unknown arguments befo
         env: { ...process.env, PATH: "" },
       });
       if (result.error) throw result.error;
+      assert.equal(result.signal, null, `${shape}: ${result.stderr}`);
       assert.equal(result.status, 1, `${shape}: ${result.stderr}`);
       assert.match(result.stderr, message, shape);
       assert.match(result.stderr, /^usage: run-worker\.ts /m, shape);

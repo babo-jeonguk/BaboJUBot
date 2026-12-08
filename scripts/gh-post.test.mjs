@@ -465,6 +465,8 @@ test("the command stops before gh when the body has a local-only path", async ()
         env: { ...process.env, PATH: "" },
       }
     );
+    assert.ifError(result.error);
+    assert.equal(result.signal, null, result.stderr);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /\.scratch/);
     assert.doesNotMatch(result.stderr, /ENOENT/);

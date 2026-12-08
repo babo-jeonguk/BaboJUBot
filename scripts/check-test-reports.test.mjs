@@ -681,6 +681,8 @@ test("runs a node:test suite by its name only, with the files the suite definiti
       env: childEnv(""),
     }
   );
+  assert.ifError(extra.error);
+  assert.equal(extra.signal, null, extra.stderr);
   assert.equal(extra.status, 1);
   assert.match(
     extra.stderr,
@@ -692,6 +694,8 @@ test("runs a node:test suite by its name only, with the files the suite definiti
     encoding: "utf8",
     env: childEnv(""),
   });
+  assert.ifError(vitestSuite.error);
+  assert.equal(vitestSuite.signal, null, vitestSuite.stderr);
   assert.equal(vitestSuite.status, 1);
   assert.match(vitestSuite.stderr, /test suite core is not a node:test suite/);
 });

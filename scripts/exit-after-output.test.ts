@@ -20,12 +20,19 @@ const helper = new URL("./exit-after-output.ts", import.meta.url).href;
 const size = 4 << 20;
 
 function run(code: string) {
-  return spawnSync(process.execPath, ["--input-type=module", "-e", code], {
-    encoding: "utf8",
-    maxBuffer: 64 << 20,
-    timeout: childCommandMs,
-    killSignal: "SIGKILL",
-  });
+  const result = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", code],
+    {
+      encoding: "utf8",
+      maxBuffer: 64 << 20,
+      timeout: childCommandMs,
+      killSignal: "SIGKILL",
+    }
+  );
+  assert.ifError(result.error);
+  assert.equal(result.signal, null, result.stderr.slice(-200));
+  return result;
 }
 
 test("hands back the exit code once everything written to stdout and stderr has reached the pipe", () => {
@@ -77,6 +84,8 @@ process.exit(await afterOutput(3));
       timeout: childCommandMs,
       killSignal: "SIGKILL",
     });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null, result.stderr.slice(-200));
     assert.equal(result.status, 3, result.stderr.slice(-200));
     assert.equal(result.stdout, "o".repeat(size));
     assert.equal(result.stderr, "e".repeat(size));

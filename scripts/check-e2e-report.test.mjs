@@ -335,11 +335,14 @@ test("prints the counts and fails the command for a rejected or unreadable repor
     const run = (data, ...args) => {
       const file = path.join(dir, "report.json");
       writeFileSync(file, data);
-      return spawnSync(process.execPath, [script, ...args, file], {
+      const result = spawnSync(process.execPath, [script, ...args, file], {
         timeout: childCommandMs,
         killSignal: "SIGKILL",
         encoding: "utf8",
       });
+      assert.ifError(result.error);
+      assert.equal(result.signal, null, result.stderr);
+      return result;
     };
     const total = everySpec().length;
     const ok = run(JSON.stringify(report(everySpec())), "--os", "linux");
@@ -390,12 +393,16 @@ test("fails the command when one of several reports is unreadable or none is giv
       JSON.stringify(report(rest, { shard: { current: 2, total: 2 } }))
     );
     writeFileSync(bad, "not json");
-    const run = (...args) =>
-      spawnSync(process.execPath, [script, "--os", "windows", ...args], {
-        timeout: childCommandMs,
-        killSignal: "SIGKILL",
-        encoding: "utf8",
-      });
+    const run = (...args) => {
+      const result = spawnSync(
+        process.execPath,
+        [script, "--os", "windows", ...args],
+        { timeout: childCommandMs, killSignal: "SIGKILL", encoding: "utf8" }
+      );
+      assert.ifError(result.error);
+      assert.equal(result.signal, null, result.stderr);
+      return result;
+    };
     const overlapped = run(good, good);
     assert.equal(overlapped.status, 1);
     assert.match(overlapped.stderr, /shard reports overlap/);

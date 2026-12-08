@@ -273,6 +273,11 @@ test("record-cli answers a missing folder or program with its usage", () =>
       });
       if (result.error) throw result.error;
       assert.equal(
+        result.signal,
+        null,
+        `${args.length} arguments: ${result.stderr}`
+      );
+      assert.equal(
         result.status,
         2,
         `${args.length} arguments: ${result.stderr}`

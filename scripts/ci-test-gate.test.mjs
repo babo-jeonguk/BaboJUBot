@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   globSync,
@@ -640,7 +640,7 @@ const reportFolderValue = "${{ github.workspace }}/test-reports";
 function reportOf(config) {
   // 보고 폴더는 경로만 쓴다: 설정을 읽을 때 보고기가 가리킬 파일 이름을 정할 뿐 폴더를 만들지 않는다.
   const folder = path.join(tmpdir(), "ci-gate-report-folder-never-written");
-  const result = spawnSync(
+  const reporters = execFileSync(
     process.execPath,
     [
       "--input-type=module",
@@ -659,8 +659,7 @@ function reportOf(config) {
       },
     }
   );
-  assert.equal(result.status, 0, `${config}: ${result.stderr}`);
-  const json = JSON.parse(result.stdout).find(
+  const json = JSON.parse(reporters).find(
     (reporter) => Array.isArray(reporter) && reporter[0] === "json"
   );
   return json ? path.basename(json[1].outputFile, ".json") : undefined;

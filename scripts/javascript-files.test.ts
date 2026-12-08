@@ -32,13 +32,17 @@ const diff = (...entries: string[][]) =>
   entries.map((fields) => `${fields.join("\0")}\0`).join("");
 
 /** 명령에 바뀐 파일 목록을 표준 입력으로 준다. */
-const check = (input: string) =>
-  spawnSync(process.execPath, [script], {
+const check = (input: string) => {
+  const result = spawnSync(process.execPath, [script], {
     input,
     encoding: "utf8",
     timeout: childCommandMs,
     killSignal: "SIGKILL",
   });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null, result.stderr);
+  return result;
+};
 
 test("JavaScript is every format TypeScript reads as JavaScript", () => {
   assert.deepEqual(

@@ -98,6 +98,8 @@ test("the command exits non-zero when one case is unverified", async () => {
       [script, "--require", "NTFS", "--reports", folder],
       { encoding: "utf8", env, timeout: childCommandMs, killSignal: "SIGKILL" }
     );
+    assert.ifError(result.error);
+    assert.equal(result.signal, null, result.stderr);
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stderr, /failed on NTFS/);
     assert.match(result.stdout, /C34 unverified: reason/);

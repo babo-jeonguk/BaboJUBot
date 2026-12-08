@@ -1,4 +1,9 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import {
+  execFileSync,
+  spawn,
+  spawnSync,
+  type ChildProcess,
+} from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
@@ -334,20 +339,26 @@ it.skipIf(process.platform === "win32")(
     // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
     await once(child, "spawn");
     const file = `${child.pid}.json`;
-    // 예전 서버가 남긴 그대로: ps가 초 단위로 알린 시작 시각을 밀리초로.
-    const lstart = spawnSync("ps", ["-o", "lstart=", "-p", String(child.pid)], {
-      encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C" },
-      timeout: childCommandMs,
-      killSignal: "SIGKILL",
-    }).stdout;
+    // 예전 서버가 남긴 그대로: ps가 초 단위로 알린 시작 시각을 밀리초로. ps가 실패하면 그 원인으로, 시각을 읽지 못하면 그 출력으로
+    // 여기서 멈춘다. 형식이 틀린 기록으로 넘어가 다른 단언에서 원인 없이 실패하지 않는다(#319 외부 리뷰 4회차 STD-6).
+    const lstart = execFileSync(
+      "ps",
+      ["-o", "lstart=", "-p", String(child.pid)],
+      {
+        encoding: "utf8",
+        env: { ...process.env, LC_ALL: "C" },
+        timeout: childCommandMs,
+        killSignal: "SIGKILL",
+      }
+    );
+    const started = Date.parse(lstart.trim());
+    expect(
+      started,
+      `ps -o lstart= -p ${child.pid} gave no readable start: ${JSON.stringify(lstart)}`
+    ).not.toBeNaN();
     await writeFile(
       path.join(directory, file),
-      JSON.stringify({
-        pid: child.pid,
-        lease: crypto.randomUUID(),
-        started: Date.parse(lstart.trim()),
-      })
+      JSON.stringify({ pid: child.pid, lease: crypto.randomUUID(), started })
     );
     await recover(1, root, { platform: withoutProc });
     expect(lease.requests.map((request) => request.recorded)).toEqual([

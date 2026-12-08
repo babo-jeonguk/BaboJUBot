@@ -58,6 +58,7 @@ for (const { script, args } of scripts)
           }
         );
         if (result.error) throw result.error;
+        assert.equal(result.signal, null, result.stderr);
         assert.equal(result.status, 2, result.stderr);
         assert.match(result.stderr, /^Usage: /);
         assert.equal(existsSync(path.join(folder, "fixture.json")), false);

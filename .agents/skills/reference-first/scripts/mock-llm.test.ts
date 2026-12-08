@@ -1,7 +1,7 @@
 // 참고 앱용 가짜 OpenAI 호환 서버(mock-llm.ts). 잘못된 인수·규칙 파일·요청을 기본값으로 접지 않고 이유와 함께 거절한다(#270 PR 3b-1).
 // 실제 모델은 부르지 않는다.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -40,6 +40,7 @@ test("refuses a missing, non-numeric or out-of-range port and unknown arguments 
     });
     if (result.error) throw result.error;
     const shape = args.join(" ");
+    assert.equal(result.signal, null, `${shape}: ${result.stderr}`);
     assert.equal(result.status, 2, `${shape}: ${result.stderr}`);
     assert.match(result.stderr, /^bad argument: /m, shape);
     assert.match(result.stderr, /^usage: node /m, shape);
@@ -48,14 +49,12 @@ test("refuses a missing, non-numeric or out-of-range port and unknown arguments 
 });
 
 test("prints its header comment as help and does not listen", () => {
-  const result = spawnSync(process.execPath, [script, "--help"], {
+  const help = execFileSync(process.execPath, [script, "--help"], {
     encoding: "utf8",
     timeout: childCommandMs,
     killSignal: "SIGKILL",
   });
-  if (result.error) throw result.error;
-  assert.equal(result.status, 0, result.stderr);
-  const lines = result.stdout.trimEnd().split("\n");
+  const lines = help.trimEnd().split("\n");
   assert.match(lines[0] ?? "", /^OpenAI-compatible stand-in/);
   assert.ok(lines.some((line) => line.startsWith("usage: node ")));
   assert.ok(lines.every((line) => !line.startsWith("import ")));

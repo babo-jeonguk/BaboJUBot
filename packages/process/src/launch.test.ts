@@ -1,4 +1,4 @@
-import { ChildProcess, spawn, spawnSync } from "node:child_process";
+import { ChildProcess, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
@@ -98,16 +98,15 @@ function carriesLease(pid: number, lease: string): boolean {
     return readFileSync(`/proc/${pid}/environ`, "latin1")
       .split("\0")
       .some((entry) => mark.test(entry));
-  const listing = spawnSync(
+  // ps가 실패하면(띄우기 오류, 종료 코드, 상한의 SIGKILL) 그 오류가 원인 그대로 던져진다(#319 외부 리뷰 4회차 STD-6).
+  const listing = execFileSync(
     "ps",
     ["-E", "-ww", "-o", "command=", "-p", String(pid)],
     { encoding: "utf8", timeout: childCommandMs, killSignal: "SIGKILL" }
   );
-  if (listing.status !== 0)
-    throw new Error(`ps could not read process ${pid}: ${listing.stderr}`);
   return new RegExp(
     `(^|\\s)BABOJUBOT_PROCESS_LEASE(_\\d+)?=${lease}(\\s|$)`
-  ).test(listing.stdout);
+  ).test(listing);
 }
 let count = 0;
 /** 시험마다 겹치지 않는 연결 이름. */
@@ -448,16 +447,17 @@ describe("launchTree", () => {
 
 /**
  * 이 시험 프로세스와 따로 돈 Node.js 프로그램(모듈)의 표준 출력 줄. 감독 실행기 준비는 프로세스 전체의 상태라, 준비하지 않았거나 다른
- * 실행기를 준비한 프로세스는 따로 띄워 본다.
+ * 실행기를 준비한 프로세스는 따로 띄워 본다. 그 프로그램이 실패하면 오류·종료 코드·신호·stderr를 담은 오류가 던져진다.
  */
 function separately(module: string, env: NodeJS.ProcessEnv = process.env) {
-  const result = spawnSync(
-    process.execPath,
-    ["--input-type=module", "-e", module],
-    { encoding: "utf8", timeout: separatelyMs, env }
-  );
-  expect(result.status, result.stderr).toBe(0);
-  return result.stdout.trim().split("\n");
+  return execFileSync(process.execPath, ["--input-type=module", "-e", module], {
+    encoding: "utf8",
+    timeout: separatelyMs,
+    killSignal: "SIGKILL",
+    env,
+  })
+    .trim()
+    .split("\n");
 }
 const tryLaunch = `try {
   launchTree({ command: [process.execPath, "-e", ""], args: [], cwd: process.cwd(), env: {}, stdio: "pipe" });
@@ -530,7 +530,7 @@ describe("launchTree without a supervisor", () => {
     const file = path.join(dataDir, `${name}.cjs`);
     const held = lifelineHolder(lifelines, name, pidFile);
     await writeFile(file, `${held.code} ${keep}`);
-    // 시험이 `spawnSync`로 막혀 있는 동안 온 연결은 그 뒤에야 처리된다. 정리는 먼저 연결을 기다린다(`lifelineHolder`).
+    // 시험이 동기 실행(`separately`)으로 막혀 있는 동안 온 연결은 그 뒤에야 처리된다. 정리는 먼저 연결을 기다린다(`lifelineHolder`).
     each.own((deadline) => held.end(deadline), "the shell holder");
     const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
     return `${quote(process.execPath)} ${quote(file)}`;
