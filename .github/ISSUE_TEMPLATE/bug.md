@@ -1,11 +1,11 @@
 ---
-name: 버그 제보
-about: 깨진 동작 제보. /triage가 평가해 Agent Brief를 붙입니다
+name: Bug Report
+about: Report broken or unexpected behavior
 title: ""
 labels: bug, needs-triage
 ---
 
-<!-- 로그·출력은 요약하지 말고 원문을 붙입니다. UI 버그는 화면 캡처를 붙입니다. -->
+<!-- Paste verbatim logs and command output instead of summaries. Attach screenshots for UI bugs. -->
 
 ## Current behavior
 
@@ -13,10 +13,10 @@ labels: bug, needs-triage
 
 ## Steps to reproduce
 
-<!-- 재현이 매번 되지 않으면 그렇다고 적고, 본 조건을 적습니다. -->
+<!-- If reproduction is intermittent, state that and include the observed conditions. -->
 
 ## Environment
 
-<!-- commit 또는 branch / OS / provider와 모델(관련 있을 때) -->
+<!-- Commit SHA or branch / OS / provider and model (when relevant) -->
 
 ## Logs
