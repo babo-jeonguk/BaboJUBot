@@ -288,7 +288,10 @@ export default defineConfig([
   },
   {
     // 주석 모양 규칙은 주석을 정리한 폴더에만 건다. 폴더를 정리할 때마다 한 줄씩 더하고, 전체를 덮으면 목록을 없앤다.
-    files: [`packages/contracts/**/*.${codeFormats}`],
+    files: [
+      `packages/contracts/**/*.${codeFormats}`,
+      `packages/files/**/*.${codeFormats}`,
+    ],
     plugins: { product: productRules },
     rules: {
       "product/no-history-comment": "error",
