@@ -1,11 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { failureCode } from "@babojubot/contracts";
 
-/**
- * `ps -o <칸>= -p <pid>`로 프로세스 하나의 칸 하나를 읽는다. 대상이 없으면 ps는 아무것도 쓰지 않고 1로 끝나므로(macOS·procps)
- * 그때만 `undefined`다. 띄우지 못했거나 시한을 넘겼거나, 다른 종료 코드·오류 출력·빈 성공으로 끝나면 pid와 원인을 담아 던진다.
- * 동기 실행이라 `timeoutMs`를 반드시 받는다.
- */
+/** 대상이 없으면 ps(macOS·procps)는 아무것도 쓰지 않고 1로 끝난다. 그때만 `undefined`이고 그 밖의 끝은 원인과 함께 던진다. */
 export function psField(
   pid: number,
   field: string,

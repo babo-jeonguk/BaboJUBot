@@ -1,6 +1,3 @@
-// 감독 실행기(#268)를 이 시스템의 대상으로 저장소 소스에서 빌드한다. checkout 개발자와 CI가 `pnpm --filter @babojubot/process run build`로
-// 부른다. Rust 판은 rust-toolchain.toml이 고정하고(rustup이 그 판을 받는다), 의존성은 Cargo.lock 그대로다(--locked).
-// 대상은 targets.json이 정한다(실행기를 찾는 supervisor.ts와 같은 표). Linux는 정적 musl이라 그 대상의 표준 라이브러리를 더한다.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -17,7 +14,7 @@ if (target === undefined) {
   process.exit(1);
 }
 
-/** 한 단계를 이 폴더에서 돌린다(rustup이 rust-toolchain.toml을 찾는 자리). 실패하면 그 단계와 끝남을 남기고 끝낸다. */
+/** rustup이 rust-toolchain.toml을 찾도록 이 폴더에서 돌린다. */
 function run(command, args) {
   console.log(`[supervisor] ${command} ${args.join(" ")}`);
   const result = spawnSync(command, args, {
