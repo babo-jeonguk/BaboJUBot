@@ -73,10 +73,16 @@ describe("trackHandlers", () => {
     // 들어온 처리기는 끝나기 전까지 센다. 세지 않았다면 여기서 비어 있다.
     expect(inFlight.pending()).toEqual([`GET ${path}`]);
     held.release();
-    // 답은 처리기가 끝난 뒤에 닿는다. 센 일은 처리기의 promise가 끝나는 대로 빠진다(아래 「counting tracked work」).
+    // 답은 처리기가 끝난 뒤에 닿는다. 요청은 그 응답이 끝날 때 빠진다(응답의 끝은 받는 쪽이 본문을 받은 뒤에 서버에 알려질 수 있다).
     expect(
       await owner.within(answered, eventuallyMs, `GET ${path} did not end`)
     ).toBe("ok");
+    await ownedStep(
+      owner,
+      "the request to stop being counted",
+      () => inFlight.idle(),
+      eventuallyMs
+    );
     expect(inFlight.pending()).toEqual([]);
   });
 
@@ -106,6 +112,59 @@ describe("trackHandlers", () => {
         )
       ).toEqual({ caught: path });
     await inFlight.idle();
+  });
+});
+
+// 서버를 끌 때는 센 일이 모두 끝나면(`idle`) 남은 연결을 닫는다. 처리기가 실패하면 오류 처리기가 그 요청의 응답을 쓰므로, 그 응답이
+// 끝나기 전에는 `idle`이 풀리지 않아야 요청을 보낸 쪽이 끊긴 연결 대신 오류 응답을 받는다.
+describe("stopping while a request fails", () => {
+  it("lets the failed request get its error response before idle lets the server close its connections", async () => {
+    const inFlight = new InFlight();
+    const app = express();
+    trackHandlers(app, inFlight);
+    const entered = owner.signal();
+    const fail = owner.gate();
+    app.get("/fails", async () => {
+      entered.fire();
+      await fail.wait(neverAborted);
+      throw new Error("the handler failed");
+    });
+    const caught: express.ErrorRequestHandler = (_error, _req, res, _next) => {
+      res.status(500).json({ error: "failed" });
+    };
+    app.use(caught);
+    const server = await acquireListener(
+      owner,
+      () => http.createServer(app),
+      { port: 0, host: "127.0.0.1" },
+      "the test HTTP server"
+    );
+    const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+    const answered = owner.acquire(
+      async () => (await fetch(url + "/fails")).status,
+      "ends by itself",
+      "GET /fails",
+      { startMs: eventuallyMs }
+    );
+    await entered.arrived(
+      eventuallyMs,
+      "the handler was not entered",
+      answered
+    );
+    // 끄기처럼: 센 일이 모두 끝나면 곧 남은 연결을 모두 닫는다.
+    const closed = awaitedLater(
+      ownedStep(
+        owner,
+        "idle, then closing the connections",
+        () => inFlight.idle().then(() => server.closeAllConnections()),
+        eventuallyMs
+      )
+    );
+    fail.open();
+    expect(
+      await owner.within(answered, eventuallyMs, "GET /fails did not end")
+    ).toBe(500);
+    await closed;
   });
 });
 
