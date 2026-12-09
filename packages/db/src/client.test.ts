@@ -865,7 +865,7 @@ describe("a Postgres left by a killed process", () => {
         await embeddedFailure(
           acquireEmbeddedDatabase(owner, { dataDir, persistent: true })
         )
-      ).toEqual({ code });
+      ).toEqual({ code, postgresPid: unrelated.pid });
       expect(isAlive(unrelated.pid!)).toBe(true);
     },
     embeddedTestTimeoutMs

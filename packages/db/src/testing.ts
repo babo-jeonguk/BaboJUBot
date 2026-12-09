@@ -879,6 +879,7 @@ const refusalOf = ({
 export async function embeddedFailure(work: PromiseLike<unknown>): Promise<{
   code: EmbeddedFailureCode;
   ownerPid: number | undefined;
+  postgresPid: number | undefined;
   stopSeconds: number | undefined;
 }> {
   try {
@@ -888,6 +889,7 @@ export async function embeddedFailure(work: PromiseLike<unknown>): Promise<{
       return {
         code: failure.code,
         ownerPid: failure.ownerPid,
+        postgresPid: failure.postgresPid,
         stopSeconds: failure.stopSeconds,
       };
     throw failure;
