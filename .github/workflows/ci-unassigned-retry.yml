@@ -1,0 +1,42 @@
+# 실행 컴퓨터를 받지 못한 macOS job을 한 번 다시 돌린다(#321). CI는 끝나기 전에 자기를 다시 돌릴 수 없어, CI가 끝나면 깨어나는
+# 이 workflow가 "실패한 job 다시 실행"을 부른다. 다시 돌릴지는 scripts/ci-job-failures.mjs `retryUnassigned`가 정한다: 첫 시도이고,
+# 실패한 job이 미배정 macOS job과 `ci / test`뿐이고, 같은 workflow·브랜치·이벤트의 가장 새 실행일 때만(분류 전과 재실행 요청 직전에
+# 두 번 확인한다). 다시 돌린 시도에서도 미배정이면(직전 시도와 이번 시도 모두 미배정) `ci / test`가 그 job을 미검증으로 건너뛴다
+# (scripts/check-ci-test-gate.mjs).
+# workflow_run으로 뜬 workflow는 fork PR이 일으킨 실행에도 쓰기 토큰을 받는다. 그래서 PR의 코드를 받거나 돌리지 않는다: checkout은
+# ref 없이 기본 브랜치의 마지막 commit을 받고(이 이벤트의 GITHUB_SHA), 그 스크립트만 돌린다. 쓰기 권한은 재실행(actions)뿐이다.
+# 이 workflow는 기본 브랜치에 있어야 깨어난다(scripts/ci-test-gate.test.mjs가 모양을 본다).
+name: CI unassigned retry
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+# 같은 CI 실행에 이 workflow 둘이 함께 돌지 않게 한다. 기다리는 쪽은 앞 작업이 끝난 뒤 그때의 API 상태로 재시도 조건을 다시
+# 확인한다(앞 쪽이 다시 돌렸으면 첫 시도가 아니어서 거절된다).
+concurrency:
+  group: ci-unassigned-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  retry:
+    name: retry unassigned macOS jobs
+    # 성공한 CI마다 실행기를 띄우지 않으려는 거르기다. 실행 전체가 취소된 경우도 여기서 빠진다.
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "24"
+      - name: Rerun failed jobs when only macOS runners were missing
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci-unassigned-retry.ts

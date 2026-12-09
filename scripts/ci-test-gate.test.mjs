@@ -17,6 +17,7 @@ import {
   folderMakeMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
+import { gateJobName, macosJobs } from "./ci-job-failures.mjs";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
@@ -524,12 +525,46 @@ test("writes 'no failures' to the job summary when the gate passes", () =>
     assert.match(readFileSync(summary, "utf8"), /실패 없음/);
   }));
 
+// 건너뛴 job이 없으면 job summary는 판정을 바꾸지 않는다: 쓰지 못해도 판정은 그대로이고 경고만 남긴다(#321). 건너뛴 job이 있을 때
+// 표를 못 쓰면 실패하는 규칙은 GitHub API가 있어야 생기므로 judgeFailures 시험이 본다(scripts/ci-job-failures.test.mjs).
+test("keeps the verdict and warns when it cannot write the job summary and skipped nothing", () =>
+  withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("ci-gate-summary-"),
+      folderMakeMs,
+      "the ci-gate-summary folder was not made"
+    );
+    const summary = path.join(dir, "missing", "summary.md");
+    /** @type {[Record<string, string>, number][]} */
+    const cases = [
+      [{}, 0],
+      [{ unit: "failure" }, 1],
+    ];
+    for (const [results, status] of cases) {
+      const result = runGate({ results, summary });
+      assert.equal(result.status, status, result.stdout + result.stderr);
+      assert.match(
+        result.stdout,
+        /^::warning title=job summary::job summary를 쓰지 못함: ENOENT/m
+      );
+    }
+  }));
+
 test("lets the gate read job records and notes but not rerun anything", () => {
   assert.deepEqual(gate.permissions, {
     contents: "read",
     actions: "read",
     checks: "read",
   });
+});
+
+// 실행 컴퓨터를 받지 못한 macOS job의 규칙(#321)은 이름으로 job을 고른다. 그 이름이 실제로 macOS에서 도는 job과 같아야 한다.
+test("covers exactly the jobs that run on macOS with the unassigned macOS rule", () => {
+  const onMacos = Object.values(workflow.jobs)
+    .filter((job) => job["runs-on"] === "macos-latest")
+    .map((job) => job.name);
+  assert.deepEqual([...macosJobs].sort(), onMacos.sort());
+  assert.equal(gateJobName, gate.name);
 });
 
 const runSteps = (job) => job.steps.filter((each) => each.run);
@@ -1036,6 +1071,98 @@ function installProblems(workflow, base) {
 // @babojubot/contracts). 스크립트의 가져오기를 구문 트리로 따라가, 패키지가 필요하면 그 단계 앞에 설치가 있어야 한다.
 test("a job installs the packages before it runs a repository script that imports them", () => {
   assert.deepEqual(installProblems(workflow, root), []);
+});
+
+// 재시도는 CI가 끝난 뒤 깨어나는 별도 workflow가 한다(#321). 이 workflow는 쓰기 토큰으로 돌므로 PR의 코드를 받거나 돌리지 않는다:
+// 기본 브랜치의 checkout(ref 없음)에 있는 스크립트만 돌리고, 토큰을 checkout에 남기지 않는다. 쓰기 권한은 재실행(actions)뿐이다.
+const retryWorkflow = Object.freeze(
+  parse(
+    readFileSync(
+      new URL("../.github/workflows/ci-unassigned-retry.yml", import.meta.url),
+      "utf8"
+    )
+  )
+);
+const retryStep = Object.freeze(
+  Object.values(retryWorkflow.jobs ?? {})[0]?.steps?.find((each) => each.run)
+);
+
+// 쓰기 토큰으로 도는 workflow라 모양 전체를 허용 목록으로 고정한다: 기본 브랜치 checkout(ref 없음·토큰 남기지 않음) → Node 준비 →
+// 재시도 스크립트 한 단계. 그 밖의 열쇠(PR의 commit·브랜치를 읽는 값, 다른 단계, 넓은 권한)가 하나라도 들어오면 실패한다.
+test("reruns from a separate workflow that wakes when CI completes and runs only the default branch's script", () => {
+  // action 판은 CI workflow의 같은 action과 같다(판을 여기 따로 적지 않는다).
+  const ciAction = (name) => {
+    const versions = new Set(
+      Object.values(workflow.jobs).flatMap((job) =>
+        (job.steps ?? [])
+          .map((each) => each.uses)
+          .filter((uses) => uses?.startsWith(`${name}@`))
+      )
+    );
+    assert.equal(versions.size, 1, `${name}: ${[...versions].join(", ")}`);
+    return [...versions][0];
+  };
+  assert.deepEqual(retryWorkflow, {
+    name: "CI unassigned retry",
+    on: { workflow_run: { workflows: [workflow.name], types: ["completed"] } },
+    // 같은 CI 실행에 재시도 workflow 둘이 함께 돌지 않게 한다(#321 리뷰 P1).
+    concurrency: {
+      group: "ci-unassigned-retry-${{ github.event.workflow_run.id }}",
+      "cancel-in-progress": false,
+    },
+    permissions: {},
+    jobs: {
+      retry: {
+        name: "retry unassigned macOS jobs",
+        // 성공한 CI마다 실행기를 띄우지 않으려는 거르기다. 재시도할지는 스크립트가 정한다.
+        if: "github.event.workflow_run.conclusion == 'failure'",
+        "runs-on": "ubuntu-24.04",
+        "timeout-minutes": 5,
+        permissions: { actions: "write", checks: "read", contents: "read" },
+        steps: [
+          {
+            uses: ciAction("actions/checkout"),
+            with: { "persist-credentials": false },
+          },
+          {
+            uses: ciAction("actions/setup-node"),
+            with: { "node-version": "24" },
+          },
+          {
+            name: "Rerun failed jobs when only macOS runners were missing",
+            env: {
+              RUN_ID: "${{ github.event.workflow_run.id }}",
+              GITHUB_TOKEN: "${{ github.token }}",
+            },
+            run: "node scripts/ci-unassigned-retry.ts",
+          },
+        ],
+      },
+    },
+  });
+  // 설치 없이 도는 job이므로 스크립트가 저장소 밖 패키지를 가져오지 않아야 한다.
+  assert.deepEqual(installProblems(retryWorkflow, root), []);
+});
+
+test("the retry script fails with the cause when it cannot look up the run", () => {
+  const env = { PATH: process.env.PATH, RUN_ID: "1", GITHUB_REPOSITORY: "o/r" };
+  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+  const result = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(
+        new URL(`../${retryStep.run.split(" ")[1]}`, import.meta.url)
+      ),
+    ],
+    { env, encoding: "utf8", timeout: childCommandMs, killSignal: "SIGKILL" }
+  );
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(
+    result.stdout,
+    /^::error title=macOS 미배정 재시도::.*token 없음/m
+  );
 });
 
 // 한 단계가 여러 스크립트를 돌리면 모두 본다. 따라갈 수 없는 불러오기(글자가 아닌 import() 등)는 "패키지 없음"으로 접지 않고 멈춘다

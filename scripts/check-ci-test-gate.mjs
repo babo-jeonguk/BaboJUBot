@@ -1,13 +1,10 @@
 // `ci / test` 집계 job의 판정을 shell 없이 Node로 한 번만 구현한다. Windows 개발 환경은 Node·Git만 약속하므로
-// workflow가 Bash를 요구하지 않게 한다. 입력 환경 변수와 판정 규칙은 기존 집계 job과 같다.
-// 실패하면 job마다 실패 이유(시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 로그와 job summary에 표로 남긴다(#218).
-// 분류는 설명일 뿐이다. 통과·실패는 아래 decide()만 정하고, 분류 조회가 실패해도 바뀌지 않는다.
-import { appendFileSync } from "node:fs";
-import {
-  classifyFailures,
-  renderReport,
-  unknownRows,
-} from "./ci-job-failures.mjs";
+// workflow가 Bash를 요구하지 않게 한다. 입력은 workflow가 넘기는 각 job의 결과·changes 출력 환경 변수다.
+// 아래 decide()는 기대와 다른 job과 job이 아닌 이유(notes)를 모은다. 최종 판정은 judgeFailures()가 한다: 실패 job마다 이유
+// (시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 붙여 로그와 job summary에 표로 남기고(#218), 직전 시도와 이번 시도 모두 실행
+// 컴퓨터를 받지 못한 macOS job은 실패에서 빼 미검증으로 표와 경고 주석에 남긴다(#321). 뺀 job을 뺀 나머지 실패나 notes가 있거나,
+// 건너뛴 job의 표를 job summary에 쓰지 못하면 실패다.
+import { judgeFailures } from "./ci-job-failures.mjs";
 
 // [job 이름(GitHub가 보여 주는 name), 결과 환경 변수]. 이름은 workflow와 같아야 한다(scripts/ci-test-gate.test.mjs).
 const suites = [
@@ -30,12 +27,12 @@ const fileSuites = [
   ["files / macos", process.env.FILES_MACOS_RESULT],
 ];
 
-// 기대와 다른 job을 모두 모은다. job이 아닌 이유(알 수 없는 changes 출력)는 notes에 남는다.
-// ok는 예전 판정(첫 불일치에서 실패)과 같다. 빠진 값은 빈 문자열처럼 다뤄 모두 거부한다.
+// 기대와 다른 job을 모두 모은다. job이 아닌 이유(알 수 없는 changes 출력)는 notes에 남는다. 빠진 값은 빈 문자열처럼 다뤄 모두
+// 거부한다. 판정은 이 둘로 judgeFailures()가 한다. 통과할 때의 안내는 여기서 남긴다.
 function decide() {
   const failures = [];
   const notes = [];
-  const verdict = (ok) => ({ ok, failures, notes });
+  const verdict = () => ({ failures, notes });
   const changes = process.env.CHANGES_RESULT;
   if (changes !== "success") {
     failures.push({
@@ -43,7 +40,7 @@ function decide() {
       result: changes ?? "",
       expected: "success",
     });
-    return verdict(false);
+    return verdict();
   }
   const code = process.env.CODE;
   let expected;
@@ -53,7 +50,7 @@ function decide() {
     expected = "success";
   } else {
     notes.push(`unknown changes output: '${code ?? ""}'`);
-    return verdict(false);
+    return verdict();
   }
   const mismatched = (list, want) =>
     list
@@ -70,12 +67,12 @@ function decide() {
     (code === "false" && files === "true")
   ) {
     notes.push(`unknown files output: '${files ?? ""}' (code '${code}')`);
-    return verdict(false);
+    return verdict();
   }
   failures.push(
     ...mismatched(fileSuites, files === "true" ? "success" : "skipped")
   );
-  if (failures.length > 0) return verdict(false);
+  if (failures.length > 0) return verdict();
   if (expected === "skipped") {
     console.log("Markdown-only change; tests skipped.");
   } else {
@@ -85,41 +82,24 @@ function decide() {
         : "All test suites passed; file-system verification not affected."
     );
   }
-  return verdict(true);
+  return verdict();
 }
 
-const { ok, failures, notes } = decide();
+const { failures, notes } = decide();
 for (const each of failures)
   console.error(
     `${each.name} did not finish as ${each.expected}: '${each.result}'`
   );
 for (const note of notes) console.error(note);
-// 분류 조회는 실패한 경우에만 하고, 어떤 오류도 판정을 바꾸지 않는다.
-let report;
-try {
-  const rows = await classifyFailures(failures, {
-    apiUrl: process.env.GITHUB_API_URL,
-    repository: process.env.GITHUB_REPOSITORY,
-    runId: process.env.GITHUB_RUN_ID,
-    runAttempt: process.env.GITHUB_RUN_ATTEMPT,
-    token: process.env.GITHUB_TOKEN,
-  });
-  report = renderReport(rows, notes);
-} catch (error) {
-  report = renderReport(
-    unknownRows(
-      failures,
-      `분류 실패: ${error instanceof Error ? error.message : error}`
-    ),
-    notes
-  );
-}
+// 분류 조회는 실패한 경우에만 한다. 조회가 실패한 job은 "알 수 없음"이고 판정은 실패다.
+const { ok, report, annotations } = await judgeFailures(failures, notes, {
+  apiUrl: process.env.GITHUB_API_URL,
+  repository: process.env.GITHUB_REPOSITORY,
+  runId: process.env.GITHUB_RUN_ID,
+  runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+  token: process.env.GITHUB_TOKEN,
+  summary: process.env.GITHUB_STEP_SUMMARY,
+});
 console.log(report);
-if (process.env.GITHUB_STEP_SUMMARY) {
-  try {
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
-  } catch (error) {
-    console.error(`job summary not written: ${error}`);
-  }
-}
+for (const each of annotations) console.log(each);
 process.exitCode = ok ? 0 : 1;

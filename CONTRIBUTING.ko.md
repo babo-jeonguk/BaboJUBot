@@ -57,7 +57,7 @@ pnpm dev
 | `pnpm check:docs` | Markdown 로컬 링크·Git 무시 경로·필수 파일·worker 설정 검사(`scripts/check-project.mjs`)와 코드 지도의 파일 표기·심볼·시험 이름·패키지 입구·`pnpm` 스크립트 검사(`scripts/check-code-map.mjs`)를 실행합니다. |
 | `pnpm check:rules` | lint 규칙 회귀(`scripts/*lint-rules.test.mjs`, `scripts/eslint-imports.test.mjs`)와 접근 모양 생성기 시험(`scripts/lint-access-shapes.test.mjs`). 규칙이 필요할 때만 타입 정보를 생성합니다(`scripts/lint-rule-testing.mjs`). |
 | `pnpm check:agents` | worker 실행 시간 한도·종료, 시도·멈춤 판정, 변경 인수 검사(`.agents/scripts/*.test.ts`)를 실행합니다. |
-| `pnpm check:scripts` | CI·보고 회귀 검사(테스트 집계, 실패 이유 분류, 내려받기 재시도, 실행 판정, 파일 경계 결과표, E2E 결과 판정, 묶음 실행·통과 수 판정, 바뀐 파일 범위, 게시문 검사)와 실제 프로바이더·장애 검사 도구 시험(`scripts/live/*.test.mjs`)을 실행합니다. |
+| `pnpm check:scripts` | CI·보고 회귀 검사(테스트 집계, 실패 이유 분류, 미배정 macOS 재시도·건너뛰기, 내려받기 재시도, 실행 판정, 파일 경계 결과표, E2E 결과 판정, 묶음 실행·통과 수 판정, 바뀐 파일 범위, 게시문 검사)와 실제 프로바이더·장애 검사 도구 시험(`scripts/live/*.test.mjs`)을 실행합니다. |
 | `pnpm verify:changed` | 새로 추가된 JS 파일이 있으면 이름을 알리고 실패합니다(새 스크립트·시험은 TypeScript로 작성; `scripts/javascript-files.ts`). 바뀐 파일 기준으로 lint·타입 검사·`pnpm check` 범위를 고릅니다(문서 검사는 항상 실행, 공용 설정 변경 시 전체 실행). `--tests`로 변경 패키지 및 의존 패키지 시험을 포함하고, `--dry-run`으로 실행할 명령만 출력할 수 있습니다. |
 
 **`pnpm install` 주의사항:** `pnpm-workspace.yaml`의 `onlyBuiltDependencies`로 `@embedded-postgres/*`의 postinstall만 실행합니다. 이 스크립트가 Postgres native library의 심볼릭 링크를 생성하므로 `--ignore-scripts`로 설치하면 embedded Postgres가 뜨지 않습니다. 내장 Postgres는 묶여 온 `pg_ctl`로 켜고 끄므로 Windows 관리자 계정에서도 동작합니다.
@@ -98,7 +98,7 @@ BABOJUBOT_PROVIDERS=opencode pnpm start # 파일 감시 없이 대시보드와 A
 
 - 문서 검사·타입·lint·빌드·E2E(`ci / …`)와 독립 테스트 job(`tests / …`, macOS·Windows의 `runtime on …`, Windows E2E shard 둘)을 실행합니다. 변경 파일이 Markdown뿐이면 문서 검사만 돌리고 나머지는 건너뛴 채 성공으로 표시합니다.
 - 조직 경계 파일 읽기 및 그 계약·시험·환경 준비·의존성·CI 설정이 바뀌면([판정 스크립트](scripts/ci-changes.mjs)) 파일 시스템별 전체 검증 job(`files / …`)도 함께 돌고, 볼륨별 결과표를 job 요약과 artifact로 남깁니다. Windows 전체 검증은 `RUNNER_TEMP` 형식과 무관하게 전용 NTFS·FAT32 VHDX와 NTFS 기반 SMB loopback 공유를 준비해 실행하며, 일반 Windows job(`runtime on windows-latest`)은 OS 기본 임시 폴더의 실제 파일 시스템을 기록하고 `BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES=1`로 8.3 짧은 이름 시험(C34)을 필수로 확인합니다.
-- `main`의 필수 검사는 `ci / …` job 전체이며, 그중 `ci / test`가 각 테스트 job 결과를 직접 판정해 실패 이유(시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 job 요약 표에 남깁니다. 실행 컴퓨터를 배정받지 못한 job도 실패이며 자동 재시도하지 않습니다.
+- `main`의 필수 검사는 `ci / …` job 전체이며, 그중 `ci / test`가 각 테스트 job 결과를 직접 판정해 실패 이유(시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 job 요약 표에 남깁니다. macOS job(`runtime on macos-latest`, `files / macos`)이 첫 시도에서 실행 컴퓨터를 배정받지 못하면 [재시도 workflow](.github/workflows/ci-unassigned-retry.yml)가 실패한 job을 한 번 다시 돌립니다. 끝난 첫 시도 전체가 failure이고, `ci / test`가 failure이며, 나머지 실패가 모두 미배정 macOS job(하나 이상)일 때만입니다. 같은 workflow·브랜치·이벤트에서 `run_number`가 가장 큰 실행인지는 분류 전과 재실행 요청 직전에 두 번 확인합니다. 직전 시도와 이번 시도 모두 미배정이면 `ci / test`가 그 job을 건너뛰고 나머지 결과로 판정하며, job 요약 표와 경고 주석에 "macOS 미검증(실행 컴퓨터 미배정 2회)"으로 남깁니다. 시험 실패, 사람이 누른 취소, 원인을 알 수 없는 취소, 조회 실패, Linux·Windows job의 미배정은 그대로 실패이고, 건너뛰는데 job 요약에 표를 쓰지 못해도 실패이며, job 목록이 완전하지 않거나 100개를 넘으면 실패 이유가 알 수 없음이 되어 판정은 실패하고 재시도는 거절됩니다. 재시도 workflow는 `main`에 있어야 동작하므로 병합된 뒤부터 적용됩니다.
 - 실제 OpenCode 시험은 `BABOJUBOT_TEST_OPENCODE`로 실행 파일을, 링크 불가 디스크의 인증 중계 시험은 `BABOJUBOT_TEST_NO_LINK_DIR`로 해당 폴더를 지정하면 실행되고, 지정하지 않으면 건너뜁니다. CI는 두 변수를 모두 지정합니다.
 - 실제 OpenCode 시험은 버전별 독립 job으로 실행됩니다: `tests / opencode`(지원하는 가장 오래된 기준)와 `tests / opencode newest`(확인된 최신 안정판). 새 버전 확인·업그레이드 절차는 [새 OpenCode 판 확인](docs/providers.md#verifying-a-new-opencode-version)을 참고하세요.
 - 다른 변경에서도 `gh workflow run CI --ref <branch>`(특정 커밋은 `-f sha=<40자 SHA>`)로 전체 검사를 수동 실행할 수 있습니다.
