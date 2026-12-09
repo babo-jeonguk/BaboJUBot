@@ -98,13 +98,13 @@ test("published text rejects references readers cannot open", async () => {
   await withFixture((fixture) => {
     const context = loadContext(fixture);
     const rejected = [
-      "근거는 `.reference-cache/issue-1/`에 있다.",
+      "근거는 `.scratch/reference-cache/issue-1/`에 있다.",
       "증거는 .scratch/chaos/<timestamp>/ 에 남긴다",
       `원문은 ${fixture}/.scratch/run/log.md 에 있다`,
       "[보고서](playwright-report/index.html)",
       "[trace](./test-results/a/trace.zip)",
       "https://github.com/acme/demo/blob/main/test-results/a/trace.zip",
-      "[캐시](https://github.com/Acme/Demo/tree/main/.reference-cache/issue-1)",
+      "[캐시](https://github.com/Acme/Demo/tree/main/.scratch/reference-cache/issue-1)",
       "[브랜치 파일](https://github.com/acme/demo/blob/fix/1-x/data/a.md)",
       // 참조식 링크 정의(CommonMark §4.7)도 링크다.
       "[보고서][r]\n\n[r]: playwright-report/index.html",
@@ -129,7 +129,7 @@ test("published text allows names, product settings, prose and committed links",
       "미실행: test/typecheck/lint/build/E2E",
       "차트의 data/empty 전환을 확인했다.",
       "조직 공유 폴더 `shared/.venv/bin`이 PATH 앞에 놓인다.",
-      "`~/.venv/bin`과 foo.reference-cache/x는 다른 것이다.",
+      "`~/.venv/bin`과 foo.scratch/x는 다른 것이다.",
       "[조사](https://github.com/acme/demo/blob/main/docs/research/issue-1-references.md)",
       "[다른 저장소](https://github.com/other/repo/blob/main/.scratch/x.md)",
       "::/0 같은 표기",
@@ -202,7 +202,7 @@ test("a body with a local-only path is not posted", async () => {
   await withFixture((fixture) => {
     fs.writeFileSync(
       path.join(fixture, "body.md"),
-      "요약\n\n원문은 `.reference-cache/issue-1/`\n"
+      "요약\n\n원문은 `.scratch/reference-cache/issue-1/`\n"
     );
     const { status, calls, errors } = post(fixture, [
       "issue",
@@ -214,7 +214,7 @@ test("a body with a local-only path is not posted", async () => {
     assert.equal(status, 1);
     assert.deepEqual(calls, []);
     assert.match(errors, /body\.md:3/);
-    assert.match(errors, /\.reference-cache/);
+    assert.match(errors, /\.scratch/);
   });
 });
 

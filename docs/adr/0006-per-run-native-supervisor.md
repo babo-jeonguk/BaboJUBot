@@ -1,6 +1,6 @@
 # 실행 시도마다 네이티브 감독 실행기를 둔다
 
-[#219](https://github.com/babo-jeonguk/BaboJUBot/issues/219)는 일반 설치를 systemd·cgroup에 묶지 않고 Node.js만으로 띄우고 끄는 길을 골랐다. Linux·macOS는 서버가 프로세스 그룹과 표식으로 트리를 띄웠고, Windows만 [#205](https://github.com/babo-jeonguk/BaboJUBot/issues/205)의 C# 묶음(Job Object) 실행기를 썼다. 이 구조에서는 서버가 죽으면 Linux·macOS 실행 시도의 트리를 쥔 쪽이 없었다. 다음 시작 때 기록한 번호와 시작 시각으로 찾아 끄는 복구가 필요했고, 확인과 신호 사이에 번호가 다른 프로그램에 다시 주어질 틈이 남았다. Node.js의 `spawn`은 자식을 스스로 거두므로, 업계 표준(Bazel·Buck2)처럼 마지막 신호까지 대표를 거두지 않아 번호를 쥐는 방식도 쓸 수 없었다. 그래서 [#268](https://github.com/babo-jeonguk/BaboJUBot/issues/268)에서 세 OS 모두 실행 시도마다 감독 실행기(Rust 프로그램 하나)를 두기로 했다(사용자 결정 2026-11-19·2026-11-20). 비교와 근거는 [조사](../research/issue-268-references.md)에 있다.
+[#219](https://github.com/babo-jeonguk/BaboJUBot/issues/219)는 일반 설치를 systemd·cgroup에 묶지 않고 Node.js만으로 띄우고 끄는 길을 골랐다. Linux·macOS는 서버가 프로세스 그룹과 표식으로 트리를 띄웠고, Windows만 [#205](https://github.com/babo-jeonguk/BaboJUBot/issues/205)의 C# 묶음(Job Object) 실행기를 썼다. 이 구조에서는 서버가 죽으면 Linux·macOS 실행 시도의 트리를 쥔 쪽이 없었다. 다음 시작 때 기록한 번호와 시작 시각으로 찾아 끄는 복구가 필요했고, 확인과 신호 사이에 번호가 다른 프로그램에 다시 주어질 틈이 남았다. Node.js의 `spawn`은 자식을 스스로 거두므로, 업계 표준(Bazel·Buck2)처럼 마지막 신호까지 대표를 거두지 않아 번호를 쥐는 방식도 쓸 수 없었다. 그래서 [#268](https://github.com/babo-jeonguk/BaboJUBot/issues/268)에서 세 OS 모두 실행 시도마다 감독 실행기(Rust 프로그램 하나)를 두기로 했다(사용자 결정 2026-11-19·2026-11-20).
 
 - **실행기:** 프로그램을 직접 띄우고 그 트리를 쥔다.
   - Linux·macOS는 프로그램의 프로세스 그룹을 마지막 그룹 신호 뒤까지 거두지 않는다.

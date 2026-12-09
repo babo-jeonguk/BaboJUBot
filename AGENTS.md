@@ -11,7 +11,7 @@ General-purpose research operations platform running an independent AI research 
 
 ## Routing
 
-Read the matching workflow doc before starting and follow it through its completion criteria. Read only the relevant sections of reference docs, and check [ADRs](docs/adr/) that govern the area you are touching. Open `docs/research/` and [project-intent](docs/project-intent.md) only when revisiting historical context or when an issue or workflow points to them.
+Read the matching workflow doc before starting and follow it through its completion criteria. Read only the relevant sections of reference docs, and check [ADRs](docs/adr/) that govern the area you are touching.
 
 - Issue work & triage → [issue-tracker](docs/agents/issue-tracker.md), [triage-labels](docs/agents/triage-labels.md)
 - Pre-implementation reference research → [reference-first](.agents/skills/reference-first/SKILL.md) (`/reference-first #<n>`)

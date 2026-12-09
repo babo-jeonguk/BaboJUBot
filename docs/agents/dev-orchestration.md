@@ -15,7 +15,7 @@ Run all top-level phases of an issue inside the same workspace directory so loca
 
 - Spawn workers, auditors, and doc workers as subagents in the parent's current workspace (`create_agent`).
 - When another active task uses the same directory, isolate in a new worktree workspace via `create_workspace` (`isolation: "worktree"`).
-- `research` sessions need write access to the local reference cache and `docs/research/`.
+- `research` sessions need write access to the Git-ignored local scratch folder used by `reference-first` (for both research notes and the reference cache).
 - Ensure `.opencode/agents/` and `paseo.json` are committed on the base branch so new worktrees inherit worker modes and setup (`pnpm install --frozen-lockfile`).
 
 ## 2. Profiles

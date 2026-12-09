@@ -262,7 +262,6 @@ export default defineConfig([
     "**/dist/",
     "**/test-results/",
     "**/playwright-report/",
-    ".reference-cache/",
     ".worktrees/",
     ".scratch/",
     ".tmp/",

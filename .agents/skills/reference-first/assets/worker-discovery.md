@@ -16,10 +16,10 @@ You own the <perspective> perspective for BaboJUBot <key> reference-first Discov
    - None: requires login/account/paid plan or is documentation-only; state why.
    Screenshots and videos on help or marketing pages count as **Documented** evidence with execution path `None`.
 
-[Notes] Write progressively to `.reference-cache/<key>/notes/<perspective-slug>.md`:
+[Notes] Write progressively to `.scratch/reference-cache/<key>/notes/<perspective-slug>.md`:
 | Candidate | Official URL | Category | Verified Date | Evidence Level | Maintenance & License | Questions Answered | Patterns / Counterexamples | Key Locations | Execution Path |
 Evidence levels: `Executed` / `Source-verified` / `Documented` / `Search-result only` / `Inaccessible`. Attach a primary source to every claim. Never write "not supported" for an unfound feature. Append per-round search channels and new candidates at the end.
 
-[Boundaries] Write only inside `.reference-cache/`. Never access paths requiring login, paid APIs, or credentials; never install packages or execute external code.
+[Boundaries] Write only inside `.scratch/reference-cache/`. Never access paths requiring login, paid APIs, or credentials; never install packages or execute external code.
 
 [Report] Concise summary: candidate count, top 3–5 patterns with permalinks, 2–3 deep-dive recommendations with rationale, saturation evidence, candidates with execution paths (public URL + steps or self-host method), and inaccessible sources.

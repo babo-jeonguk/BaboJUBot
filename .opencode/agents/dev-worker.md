@@ -1128,7 +1128,7 @@ permissions:
     resource: ".git/**"
     effect: deny
   - action: edit
-    resource: ".reference-cache/**"
+    resource: ".scratch/**"
     effect: deny
   # Test files and test folders anywhere, and the test folders the test scope names.
   - action: edit

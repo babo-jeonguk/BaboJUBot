@@ -121,7 +121,7 @@ export const settingFolders = [
   "scripts",
   "test-fixtures",
   ".git",
-  ".reference-cache",
+  ".scratch",
 ];
 
 const names = settingNames.flatMap((setting) => setting.names);
@@ -315,7 +315,7 @@ export function openCodeSettingRules(): { resource: string; effect: string }[] {
   for (const folder of reopened)
     for (const pattern of namePatterns) both(`${folder}/*${pattern}`, "deny");
   for (const folder of settingFolders.filter(
-    (each) => ![".git", ".reference-cache", "test-fixtures"].includes(each)
+    (each) => ![".git", ".scratch", "test-fixtures"].includes(each)
   ))
     both(`${folder}/*`, "deny");
   return rules;
