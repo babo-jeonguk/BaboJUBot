@@ -2,6 +2,9 @@ import { expect, test, type Page } from "@playwright/test";
 import { firstApprovalId, goalInput } from "./support/organization.ts";
 import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
 import { settledBoxes } from "./support/layout.ts";
+import { heldRoutes } from "./support/route-work.ts";
+import { test as ownedTest } from "./support/owner.ts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 /**
  * 연구 지도 화면을 연다. 지도 화면은 셸이 뜬 뒤 따로 불러오는 코드·조회를 거쳐 그려져, 새 context의 첫 표시는
@@ -268,6 +271,8 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await panel
     .getByRole("button", { name: /주 부모를 .*연구 문제 정리 2/ })
     .click();
+  // 바꾸고 나면 주 부모 변경 창은 닫힌다.
+  await expect(panel.getByLabel("새 주 부모 검색")).toHaveCount(0);
   await expect(panel).toContainText("주 부모");
   await expect(history).toContainText(
     "주 부모: “연구 문제 정리 1” → “연구 문제 정리 2”"
@@ -282,6 +287,8 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await panel.getByRole("option", { name: /연구 문제 정리 1/ }).click();
   await panel.getByRole("radio", { name: "뒷받침" }).click();
   await panel.getByRole("button", { name: "보조 연결 추가" }).click();
+  // 더하고 나면 보조 연결 창은 닫힌다.
+  await expect(panel.getByLabel("연결할 노드 검색")).toHaveCount(0);
   await expect(panel.locator("[data-link-id]")).toHaveCount(1);
   await expect(panel.locator("[data-link-id]")).toContainText("─뒷받침→");
   // 보조 연결은 지도 질의를 다시 받아 그린다. 새 연결이 지도에 그려진 뒤 자리 잡은 위치를 잰다.
@@ -448,6 +455,56 @@ test("discarding two nodes in a row keeps both undo toasts, each undoing its own
   await expect(toasts).toHaveCount(1);
   await expect(toasts).toContainText("연구 문제 정리 2");
 });
+
+// 폐기의 답이 오기 전에 상세 패널을 닫아도 폐기 취소 토스트는 뜬다. 토스트는 패널이 아니라 폐기한 일에 딸린다.
+ownedTest(
+  "a discard answered after the detail panel closes still offers its undo toast",
+  async ({ page, owner }) => {
+    const org = await researchingOrganization(page, "닫은 패널 폐기 조직");
+    await openMap(page, `/orgs/${org.id}/map`);
+    await page.request.post(
+      `/api/organizations/${org.id}/approvals/${org.approvalId}/decision`,
+      { data: { decision: "approve" } }
+    );
+    const cards = page.getByTestId("map-node");
+    await expect(cards).toHaveCount(2, { timeout: 20_000 });
+    // 화면 시계를 멈춰 토스트가 제 10초에 닫히지 않게 한다(타이머는 그대로 돈다).
+    await page.clock.setFixedTime(new Date());
+    const panel = page.getByRole("complementary", { name: "노드 상세" });
+    const card = cards.filter({ hasText: "연구 문제 정리 1" });
+    await card.click();
+    await expect(page).toHaveURL(
+      new RegExp(`[?&]node=${await card.getAttribute("data-node-id")}`)
+    );
+    await expect(panel.getByLabel("제목", { exact: true })).toHaveValue(
+      "연구 문제 정리 1"
+    );
+    // 붙잡은 요청은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
+    const held = heldRoutes(owner, page, "the held discard");
+    await page.route(
+      `**/api/organizations/${org.id}/research-nodes/*/discard`,
+      async (route) => {
+        await held.released();
+        await route.fallback();
+      }
+    );
+    const answered = awaitedLater(
+      page.waitForResponse((r) => r.url().endsWith("/discard") && r.ok())
+    );
+    await panel.getByRole("button", { name: "폐기", exact: true }).click();
+    await panel.getByRole("button", { name: "상세 닫기" }).click();
+    await expect(panel).toHaveCount(0);
+    held.release();
+    await answered;
+    await held.end();
+    await expect(card).toHaveAttribute("data-status", "discarded");
+    const toast = page.getByTestId("toast");
+    await expect(toast).toContainText("'연구 문제 정리 1' 노드를 폐기했습니다");
+    await expect(toast.getByRole("button", { name: "폐기 취소" })).toHaveCount(
+      1
+    );
+  }
+);
 
 test("parallel secondary links between the same two nodes are drawn apart and listed by link ID", async ({
   page,

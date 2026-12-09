@@ -1475,5 +1475,37 @@ describe("one app-server connection per call (#145)", () => {
       },
       runnerMs([folderMakeMs, codexCallLimits.execute])
     );
+
+    // 취소하면 그 turn에 중단 요청을 보내고 곧 연결을 닫는다. 닫은 연결로는 답을 받을 수 없으므로 답을 기다리지 않는다.
+    it(
+      "sends the running turn an interrupt when cancelled and ends without waiting for its answer",
+      async () => {
+        const t = await scripted({
+          "thread/resume": [{ result: { thread: { id: "thread-old" } } }],
+          "turn/start": [{ result: { turn: { id: "turn-one" } } }],
+          "turn/interrupt": [{ silent: true }],
+        });
+        const w = watch();
+        const cancel = new AbortController();
+        const running = awaitedLater(
+          t.provider.adapter.execute(resumed(), w.control(cancel.signal))
+        );
+        await t.arrived("turn/start");
+        cancel.abort();
+        const result = await folders.within(
+          running,
+          codexCallLimits.execute,
+          "the run did not end"
+        );
+        w.returned();
+        expect(result.stopReason).toBe("cancelled");
+        await t.allEnded();
+        expect((await t.sent()).at(-1)).toMatchObject({
+          method: "turn/interrupt",
+          params: { threadId: "thread-old", turnId: "turn-one" },
+        });
+      },
+      runnerMs([folderMakeMs, codexCallLimits.execute])
+    );
   });
 });
