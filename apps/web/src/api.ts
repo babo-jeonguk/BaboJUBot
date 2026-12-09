@@ -8,6 +8,7 @@ import {
   conversationMessageListSchema,
   conversationMessageSchema,
   conversationSummaryListSchema,
+  continueAfterFailure,
   eventListSchema,
   flowTemplateCopySchema,
   inboxItemStateSchema,
@@ -377,7 +378,7 @@ export function useQueuedMessageCommand(
 
 /**
  * 첫 메시지로 새 대화를 시작한다. 메시지를 보내기 전에는 대화가 생기지 않는다.
- * `onStarted`는 대화 목록을 다시 불러온 뒤 부르며, 부른 화면이 내려가도 불린다.
+ * `onStarted`는 대화 목록을 다시 불러온 뒤 부르며, 부른 화면이 내려가도 불린다. 실패하면 원인을 남기고 대화 시작은 성공으로 둔다.
  */
 export const startConversationMutation = (
   queryClient: QueryClient,
@@ -396,7 +397,14 @@ export const startConversationMutation = (
         queryKey: queryKeys.conversations(orgId),
         exact: true,
       });
-      onStarted?.(result);
+      continueAfterFailure(
+        () => onStarted?.(result),
+        (error) =>
+          console.warn(
+            "[conversation] what the screen does after starting a conversation failed; the conversation stays started",
+            error
+          )
+      );
     },
   });
 
@@ -1177,7 +1185,7 @@ const json = (method: string, body: unknown): RequestInit => ({
 /**
  * 연구 지도 편집. 서버가 저장한 뒤에만 지도와 노드 상세를 다시 불러오며 결과를 미리 화면에 반영하지 않는다.
  * 거부·실패하면 지도는 서버 기록 그대로이고, 폼 입력은 호출한 쪽이 지우지 않는다.
- * `onSaved`는 저장이 성공해 지도를 다시 불러온 뒤 부르며, 부른 화면이 내려가도 불린다.
+ * `onSaved`는 저장이 성공해 지도를 다시 불러온 뒤 부르며, 부른 화면이 내려가도 불린다. 실패하면 원인을 남기고 저장은 성공으로 둔다.
  */
 export const editResearchMapMutation = (
   queryClient: QueryClient,
@@ -1234,7 +1242,15 @@ export const editResearchMapMutation = (
           queryKey: ["organizations", orgId, "research-nodes"],
         }),
       ]);
-      if (result !== undefined) onSaved?.(result, edit);
+      if (result !== undefined)
+        continueAfterFailure(
+          () => onSaved?.(result, edit),
+          (error) =>
+            console.warn(
+              "[map edit] what the screen does after a saved edit failed; the edit stays saved",
+              error
+            )
+        );
     },
   });
 
