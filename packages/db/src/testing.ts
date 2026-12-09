@@ -190,6 +190,16 @@ export const ephemeralClusterWaitMs =
 export const embeddedTestTimeoutMs =
   2 * (embeddedStartWaitMs + embeddedReleaseMs(false)) + outerMarginMs;
 
+/** 시작이나 놓기가 실패한 뒤에도 `dataDir`에서 Postgres가 돈다. */
+export class PostgresStillRuns extends Error {
+  override readonly name = "PostgresStillRuns";
+  readonly dataDir: string;
+  constructor(dataDir: string) {
+    super(`a Postgres still runs in ${dataDir}`);
+    this.dataDir = dataDir;
+  }
+}
+
 /** 제품의 `isRunning`(`pg_ctl status`)으로 `dataDir`에 Postgres가 돌지 않음을 본다. 돌면 끝을 확인하지 못한 것이라 던지고, `pg_ctl status`가 알 수 없다고 끝나면 제품 함수가 던진다(둘 다 정리가 폴더를 남긴다). */
 export async function confirmPostgresEnded(
   dataDir: string,
@@ -199,7 +209,7 @@ export async function confirmPostgresEnded(
     getBinaries().then(({ pg_ctl }) => isRunning(pg_ctl, dataDir)),
     `pg_ctl status in ${dataDir}`
   );
-  if (running) throw new Error(`a Postgres still runs in ${dataDir}`);
+  if (running) throw new PostgresStillRuns(dataDir);
 }
 
 /**
