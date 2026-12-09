@@ -309,6 +309,146 @@ test("a comment does not declare a global", async () => {
   ]);
 });
 
+const commentRules = [
+  "product/no-history-comment",
+  "product/no-separator-comment",
+  "product/max-comment-lines",
+];
+/** 주석 규칙을 거는 자리(제품 코드와 시험 코드)와 아직 걸지 않는 자리. */
+const commentCleanedPlaces = [
+  "packages/contracts/src/lint-sample.ts",
+  "packages/contracts/src/lint-sample.test.ts",
+];
+const commentUncleanedPlaces = [
+  "packages/core/src/lint-sample.ts",
+  "scripts/lint-sample.mjs",
+];
+
+const historyComments = {
+  "an issue number": "// 이 값은 30초다(#270).\n",
+  "an issue number in a doc comment": "/** 인증 중계(#148). */\n",
+  "an issue number at the start": "// #286 뒤로 이 모양을 쓴다.\n",
+  "a PR name": "// PR 5b에서 옮겼다.\n",
+  "a PR number": "// PR #12에서 바꿨다.\n",
+  "a review round": "// 외부 리뷰 2회차 지적.\n",
+  "an English review round": "// fixed in review round 2\n",
+};
+const historyLikeComments = {
+  "a color": "// 배경은 #fff, 글자는 #1e1e1e다.\n",
+  "an issue in another repository": "// openat이 없다(nodejs/node#31110).\n",
+  "a URL fragment": "// https://example.com/guide#3 참고.\n",
+  "a word starting with PR": "// PRNG 2개를 쓴다.\n",
+  "an issue number in a string": 'export const label = "#270";\n',
+};
+
+for (const [shape, code] of Object.entries(historyComments))
+  test(`a comment may not carry ${shape}`, async () => {
+    for (const place of commentCleanedPlaces) {
+      const [message] = await reportedAs(
+        `${code}export const a = 1;\n`,
+        place,
+        commentRules,
+        [["product/no-history-comment", "history"]],
+        place
+      );
+      assert.match(message.message, /CODING_STANDARDS\.md#comments/);
+    }
+  });
+
+test("a comment may name a color, another repository's issue, a URL fragment or a word starting with PR", async () => {
+  for (const place of commentCleanedPlaces)
+    for (const [shape, code] of Object.entries(historyLikeComments))
+      assert.deepEqual(
+        await idsOf(`${code}export const a = 1;\n`, place, commentRules),
+        [],
+        `${place}: ${shape}`
+      );
+});
+
+const separatorComments = {
+  "a titled line": "// ---------- 조회 ----------\n",
+  "a bare line": "// ==========\n",
+  "a block": "/* ********** */\n",
+};
+const separatorLikeComments = {
+  "an arrow": "// 요청 --> 응답\n",
+  "a negative value": "// 값이 -1이면 없다.\n",
+  "a flag": "// --flag는 끈다.\n",
+  "a table": "/**\n * | 이름 | 값 |\n * | --- | --- |\n */\n",
+};
+
+for (const [shape, code] of Object.entries(separatorComments))
+  test(`a comment may not be ${shape} of symbols`, async () => {
+    for (const place of commentCleanedPlaces) {
+      const [message] = await reportedAs(
+        `${code}export const a = 1;\n`,
+        place,
+        commentRules,
+        [["product/no-separator-comment", "separator"]],
+        place
+      );
+      assert.match(message.message, /CODING_STANDARDS\.md#comments/);
+    }
+  });
+
+test("a comment may hold an arrow, a negative value, a flag or a table", async () => {
+  for (const place of commentCleanedPlaces)
+    for (const [shape, code] of Object.entries(separatorLikeComments))
+      assert.deepEqual(
+        await idsOf(`${code}export const a = 1;\n`, place, commentRules),
+        [],
+        `${place}: ${shape}`
+      );
+});
+
+const lines = (count, line) =>
+  Array.from({ length: count }, (_, index) => line(index + 1)).join("\n");
+const longComments = {
+  "four line comments": `${lines(4, (n) => `// 줄 ${n}`)}\n`,
+  "a doc comment of four lines": `/**\n${lines(4, (n) => ` * 줄 ${n}`)}\n */\n`,
+  "a block comment of four lines": `/* 줄 1\n${lines(3, (n) => `   줄 ${n + 1}`)} */\n`,
+  "a line comment after code and three more": `const b = 1; // 줄 1\n${lines(3, (n) => `// 줄 ${n + 1}`)}\n`,
+};
+const shortComments = {
+  "three line comments": `${lines(3, (n) => `// 줄 ${n}`)}\n`,
+  "a doc comment of three lines": `/**\n${lines(3, (n) => ` * 줄 ${n}`)}\n */\n`,
+  "a doc comment of three lines and a blank one": `/**\n * 줄 1\n *\n * 줄 2\n * 줄 3\n */\n`,
+  "two short comments apart": `${lines(3, (n) => `// 줄 ${n}`)}\nconst b = 1;\n${lines(3, (n) => `// 줄 ${n}`)}\n`,
+  "two short comments split by a blank line": `${lines(2, (n) => `// 줄 ${n}`)}\n\n${lines(2, (n) => `// 줄 ${n}`)}\n`,
+};
+
+for (const [shape, code] of Object.entries(longComments))
+  test(`a comment may not run longer than three lines: ${shape}`, async () => {
+    for (const place of commentCleanedPlaces) {
+      const [message] = await reportedAs(
+        `${code}export const a = 1;\n`,
+        place,
+        commentRules,
+        [["product/max-comment-lines", "tooLong"]],
+        place
+      );
+      // 대안(계약은 형·시험·문서로, 이유는 짧게)과 기준 문서의 절을 알려 준다.
+      assert.match(message.message, /4/);
+      assert.match(message.message, /CODING_STANDARDS\.md#comments/);
+    }
+  });
+
+test("a comment may run up to three lines, and comments apart are counted apart", async () => {
+  for (const place of commentCleanedPlaces)
+    for (const [shape, code] of Object.entries(shortComments))
+      assert.deepEqual(
+        await idsOf(`${code}export const a = 1;\n`, place, commentRules),
+        [],
+        `${place}: ${shape}`
+      );
+});
+
+test("comment rules leave packages that are not cleaned yet alone", async () => {
+  const code = `${historyComments["an issue number"]}${separatorComments["a titled line"]}${longComments["four line comments"]}export const a = 1;\n`;
+  for (const place of commentUncleanedPlaces)
+    assert.deepEqual(await idsOf(code, place, commentRules), [], place);
+});
+
 test("a Playwright fixture may take its dependencies as an empty pattern in test code without an exception", async () => {
   const fixture = `export const fixtures = { baseURL: async ({}, use) => {\n  await use("http://127.0.0.1");\n} };\n`;
   for (const place of testPlaces)
