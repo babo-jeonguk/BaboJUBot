@@ -318,9 +318,12 @@ const commentRules = [
 const commentCleanedPlaces = [
   "packages/contracts/src/lint-sample.ts",
   "packages/contracts/src/lint-sample.test.ts",
+  "packages/files/src/lint-sample.ts",
+  "packages/core/src/lint-sample.ts",
+  "packages/core/src/lint-sample.test.ts",
 ];
 const commentUncleanedPlaces = [
-  "packages/core/src/lint-sample.ts",
+  "packages/db/src/lint-sample.ts",
   "scripts/lint-sample.mjs",
 ];
 
