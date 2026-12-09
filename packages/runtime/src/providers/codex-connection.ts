@@ -128,9 +128,10 @@ export function openCodexConnection(
         close();
       }
     });
-  /** 답을 기다리지 않는 요청. 보낸 뒤 곧 연결을 닫을 때 쓴다(닫으면 답은 받을 수 없다). 보냈는지를 돌려준다. */
-  const send = (method: string, params: unknown) =>
-    !closed && child.write({ id: ++sequence, method, params });
+  /** 답을 기다리지 않는 요청. 보낸 뒤 곧 연결을 닫을 때 쓴다(닫으면 답은 받을 수 없다). */
+  const send = (method: string, params: unknown) => {
+    if (!closed) child.write({ id: ++sequence, method, params });
+  };
   const notify = (method: string, params?: unknown) =>
     !closed &&
     child.write(params === undefined ? { method } : { method, params });
