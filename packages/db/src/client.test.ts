@@ -919,7 +919,7 @@ describe("a Postgres left by a killed process", () => {
       }, "resuming the stopped backend");
       process.kill(backend.pid, "SIGSTOP");
       // 멈춤은 OS가 보이는 그 프로세스의 상태(T: 멈춤)로 확인한 뒤 다음으로 간다. 이 뒤로 시험은 멈춘 backend에 묻지 않는다. 시작이
-      // 그 Postgres를 멈추지 못하고 포기하는 것은 제품의 정지 시한(10초, 아래 실패 문구)이 정하고, 그 거절이 기다림의 끝이다.
+      // 그 Postgres를 멈추지 못하고 포기하는 것은 제품의 정지 시한(10초, 아래 단언의 `stopSeconds`)이 정하고, 그 거절이 기다림의 끝이다.
       await vi.waitUntil(
         () => psField(backend.pid, "state", 5_000)?.startsWith("T") === true,
         { timeout: processStateMs, interval: 20 }
