@@ -483,95 +483,58 @@ function failureTool(context, node, name) {
   );
 }
 
-/** 넘긴 promise들의 결과를 합치는 전역 함수. 그 배열의 원소도 settled에 넘긴 값과 같다. */
-const promiseCombiners = new Set(
-  ["all", "allSettled", "any", "race"].map((name) => `global:Promise.${name}`)
-);
-
 /**
- * settled에 넘긴 값 `node`를 이루는 식으로 내려간다: 단정·`await`를 벗기고, 조건식·논리식의 갈래, `Promise.all` 류에 리터럴 배열로 넘긴
- * 원소. 손에 든 promise를 settled만 읽는 const면 그 초기값으로 간다.
+ * settled에 넘긴 식 `node` 안(넘긴 함수 안 포함)에서 다음 일을 이은 자리와 그 설명: `then`·`finally`·`catch` 호출, async 함수.
+ * 읽은 이름이 settled 인자 안에서만 읽히는 `const`·`let`이면 그 초기값도 본다(함수를 담은 이름은 부른 결과가 아니므로 보지 않는다).
  */
-function settledParts(context, node, seen = new Set()) {
-  const value = unwrap(node);
-  switch (value.type) {
-    case "ConditionalExpression":
-      return [
-        ...settledParts(context, value.consequent, seen),
-        ...settledParts(context, value.alternate, seen),
-      ];
-    case "LogicalExpression":
-      return [
-        ...settledParts(context, value.left, seen),
-        ...settledParts(context, value.right, seen),
-      ];
-    case "CallExpression": {
-      const [list] = value.arguments;
-      if (
-        list?.type === "ArrayExpression" &&
-        promiseCombiners.has(originName(context.sourceCode, value.callee))
-      )
-        return list.elements.flatMap((element) =>
-          element && element.type !== "SpreadElement"
-            ? settledParts(context, element, seen)
-            : []
-        );
-      return [value];
-    }
-    case "Identifier": {
-      const variable = resolveName(context.sourceCode, value);
+function chainsIn(context, node, seen = new Set()) {
+  const found = [];
+  walk(node, (inner) => {
+    if (inner.type === "CallExpression") {
+      const method = calledMethod(inner.callee);
+      if (method === "then" || method === "finally" || method === "catch")
+        found.push({ node: inner, how: `\`${method}\`로` });
+    } else if (functionTypes.has(inner.type) && inner.async)
+      found.push({ node: inner, how: "async 함수 안에서" });
+    else if (inner.type === "Identifier") {
+      const variable = resolveName(context.sourceCode, inner);
       const declarator = variable?.defs[0]?.node;
       if (
-        seen.has(variable) ||
-        variable?.defs.length !== 1 ||
-        variable.defs[0].type !== "Variable" ||
-        declarator.parent.kind !== "const" ||
-        declarator.id.type !== "Identifier" ||
-        !declarator.init ||
-        !variable.references.every(
-          (ref) => ref.init || readBySettled(context, ref.identifier)
+        variable &&
+        !seen.has(variable) &&
+        variable.defs.length === 1 &&
+        variable.defs[0].type === "Variable" &&
+        declarator.id.type === "Identifier" &&
+        declarator.init &&
+        !functionTypes.has(unwrap(declarator.init).type) &&
+        variable.references.every(
+          (ref) => ref.init || insideSettled(context, ref.identifier)
         )
-      )
-        return [value];
-      seen.add(variable);
-      return settledParts(context, declarator.init, seen);
+      ) {
+        seen.add(variable);
+        found.push(...chainsIn(context, declarator.init, seen));
+      }
     }
-    default:
-      return [value];
-  }
+  });
+  return found;
 }
 
-/** 이름 `identifier`를 읽은 자리가 settled에 넘긴 값의 한 부분(`settledParts`가 내려가는 자리)인가. */
-function readBySettled(context, identifier) {
-  let node = identifier;
-  for (;;) {
-    const parent = node.parent;
+/** 이름 `identifier`를 읽은 자리가 settled에 넘긴 식 안인가. */
+function insideSettled(context, identifier) {
+  for (let node = identifier; node.parent; node = node.parent)
     if (
-      wrappers.has(parent.type) ||
-      (parent.type === "ConditionalExpression" && parent.test !== node) ||
-      parent.type === "LogicalExpression" ||
-      (parent.type === "ArrayExpression" &&
-        parent.parent.type === "CallExpression" &&
-        parent.parent.arguments[0] === parent &&
-        promiseCombiners.has(
-          originName(context.sourceCode, parent.parent.callee)
-        ))
-    ) {
-      node = parent.type === "ArrayExpression" ? parent.parent : parent;
-      continue;
-    }
-    return (
-      parent.type === "CallExpression" &&
-      parent.arguments[0] === node &&
-      failureTool(context, parent.callee, "settled")
-    );
-  }
+      node.parent.type === "CallExpression" &&
+      node.parent.arguments[0] === node &&
+      failureTool(context, node.parent.callee, "settled")
+    )
+      return true;
+  return false;
 }
 
 /**
  * `settled`는 실패 처리를 주된 소비자에게 맡기므로, 인자 안에서 이은 일의 실패는 받을 곳 없이 버려진다.
- * 인자를 이루는 식(`settledParts`)마다 `then`·`finally`·`catch`로 이은 호출과 그 자리에서 부른 async 함수를 막는다. 이름으로 부른
- * 함수 안과 다른 곳에서도 읽는 변수는 모양으로 가릴 수 없어 CODING_STANDARDS.md의 지침과 리뷰가 본다.
+ * 인자 안 어디서든(다른 호출의 인자·넘긴 함수 안·settled만 읽는 변수의 초기값 포함) `then`·`finally`·`catch`와 async 함수를 막는다.
+ * 이름으로 부른 함수 안과 다른 곳에서도 읽는 변수는 모양으로 가릴 수 없어 CODING_STANDARDS.md의 지침과 리뷰가 본다.
  */
 const noChainedSettled = {
   meta: {
@@ -588,26 +551,13 @@ const noChainedSettled = {
     },
   },
   create(context) {
-    /** 다음 일을 이은 모양이면 그 설명. */
-    const chainOf = (call) => {
-      const method = calledMethod(call.callee);
-      if (method === "then" || method === "finally" || method === "catch")
-        return `\`${method}\`로`;
-      const callee = unwrap(call.callee);
-      if (functionTypes.has(callee.type) && callee.async)
-        return "그 자리에서 부른 async 함수 안에서";
-      return undefined;
-    };
     return {
       CallExpression(node) {
         if (!failureTool(context, node.callee, "settled")) return;
         const [work] = node.arguments;
         if (!work) return;
-        for (const part of settledParts(context, work)) {
-          const how = part.type === "CallExpression" && chainOf(part);
-          if (how)
-            context.report({ node: part, messageId: "chained", data: { how } });
-        }
+        for (const { node: chain, how } of chainsIn(context, work))
+          context.report({ node: chain, messageId: "chained", data: { how } });
       },
     };
   },
