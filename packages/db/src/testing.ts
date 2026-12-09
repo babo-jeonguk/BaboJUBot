@@ -36,7 +36,9 @@ import {
   portAttempts,
   startSeconds,
   stopSeconds,
+  EmbeddedPostgresFailure,
   type EmbeddedCluster,
+  type EmbeddedFailureCode,
   type EmbeddedOptions,
 } from "./embedded.ts";
 import { insertInstructionCopies } from "./harness.ts";
@@ -872,3 +874,17 @@ const refusalOf = ({
   table,
   column,
 }: pg.DatabaseError): DatabaseRefusal => ({ code, constraint, table, column });
+
+/** 내장 Postgres 실패의 code. 글은 사람에게 보이는 안내라 보지 않는다. 일이 성공하거나 다른 실패면 던진다. */
+export async function embeddedFailure(
+  work: PromiseLike<unknown>
+): Promise<{ code: EmbeddedFailureCode }> {
+  try {
+    await work;
+  } catch (failure) {
+    if (failure instanceof EmbeddedPostgresFailure)
+      return { code: failure.code };
+    throw failure;
+  }
+  throw new Error("the work did not fail");
+}

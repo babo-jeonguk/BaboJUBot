@@ -96,13 +96,14 @@ describe("notification outbox", () => {
     const org = await organization();
     const { messageId, event } = await org.leadMessage("보고합니다");
     // Event를 남긴 transaction이 되돌려지면 전송 의도도 남지 않는다.
+    const rollback = new Error("rollback");
     await expect(
       t.db.transaction(async (tx) => {
         const { id: _id, createdAt: _createdAt, ...again } = event;
         await insertEvent(tx, again as NewEvent);
-        throw new Error("rollback");
+        throw rollback;
       })
-    ).rejects.toThrow(new Error("rollback"));
+    ).rejects.toBe(rollback);
 
     expect(await outboxOf(org.organizationId)).toEqual([
       expect.objectContaining({
@@ -337,7 +338,6 @@ describe("notification content", () => {
       status: "pending",
       attempts: 1,
       nextAttemptAt: new Date(now.getTime() + 1_000).toISOString(),
-      lastError: `알림의 원본(lead_message ${broken?.sourceId})을 찾을 수 없습니다`,
     });
   });
 });

@@ -12,6 +12,7 @@ import {
   acquireEmbeddedCluster,
   acquireEmbeddedDatabase,
   embeddedTestTimeoutMs,
+  embeddedFailure,
 } from "./testing.ts";
 
 const outer = testFolders();
@@ -93,9 +94,11 @@ it(
     const dataDir = await acquireClusterFolder(test);
     // PG_VERSION이 있어 initdb를 건너뛰지만 cluster가 아니므로 Postgres가 준비 전에 끝난다.
     await fsp.writeFile(path.join(dataDir, "PG_VERSION"), "0\n");
-    await expect(
-      acquireEmbeddedCluster(test, { dataDir, persistent: true })
-    ).rejects.toThrow("embedded Postgres exited before it was ready");
+    expect(
+      await embeddedFailure(
+        acquireEmbeddedCluster(test, { dataDir, persistent: true })
+      )
+    ).toEqual({ code: "EMBEDDED_EXITED_BEFORE_READY" });
     await test.cleanup();
     expect(fs.existsSync(dataDir)).toBe(false);
   },
@@ -146,16 +149,14 @@ it("refuses a negative or infinite held time without starting the cluster", asyn
       { dataDir: "/nonexistent-babojubot-held", persistent: true },
       { start, heldMs: -1 }
     )
-  ).toThrow(new RangeError("heldMs must be a finite number 0 or more, got -1"));
+  ).toThrow(RangeError);
   expect(() =>
     acquireEmbeddedCluster(
       test,
       { dataDir: "/nonexistent-babojubot-held", persistent: true },
       { start, heldMs: Number.POSITIVE_INFINITY }
     )
-  ).toThrow(
-    new RangeError("heldMs must be a finite number 0 or more, got Infinity")
-  );
+  ).toThrow(RangeError);
   expect(start).not.toHaveBeenCalled();
   await test.cleanup();
 });

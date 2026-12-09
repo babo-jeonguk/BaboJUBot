@@ -10,6 +10,7 @@ import {
   acquireEmbeddedCluster,
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,
+  embeddedFailure,
 } from "./testing.ts";
 
 // 임시 cluster를 만들다 실패한 뒤 그 폴더를 지우는 정리까지 실패하게 한다. 지우기·주인 기록 폴더 만들기·주인 기록 읽기를 그 시험의 경로에서만 실패시킨다.
@@ -154,11 +155,13 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
         failedAt: [] as string[],
       };
       injectUntilCleanup("removeFails", removeFails);
-      await expect(
-        acquireEmbeddedCluster(owner, options, {
-          what: "a cluster start that should fail",
-        })
-      ).rejects.toThrow("could not create embedded Postgres");
+      expect(
+        await embeddedFailure(
+          acquireEmbeddedCluster(owner, options, {
+            what: "a cluster start that should fail",
+          })
+        )
+      ).toEqual({ code: "EMBEDDED_CREATE_FAILED" });
       // 지우기 실패는 그 시험의 cluster 폴더에서 났다.
       expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);
       expect(logs()).toEqual([

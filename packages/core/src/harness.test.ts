@@ -1,5 +1,4 @@
 import {
-  harnessNameSchema,
   type InstructionCopy,
   type LifecycleStage,
 } from "@babojubot/contracts";
@@ -67,11 +66,15 @@ describe("parseSkillFrontmatter", () => {
   });
 
   it("rejects a missing frontmatter, a bad name or an empty description", () => {
-    const badName = (name: string) => harnessNameSchema.safeParse(name).error;
+    for (const name of ["Record_Node", "a--b"])
+      expect(
+        rejectedIssues(() =>
+          parseSkillFrontmatter(`---\nname: ${name}\ndescription: x\n---\n`)
+        ),
+        name
+      ).toEqual([{ code: "invalid_format", path: [] }]);
     for (const [text, error] of [
       ["# 본문만\n", new Error("SKILL.md에 frontmatter가 없습니다")],
-      ["---\nname: Record_Node\ndescription: x\n---\n", badName("Record_Node")],
-      ["---\nname: a--b\ndescription: x\n---\n", badName("a--b")],
       [
         "---\nname: ok\ndescription:\n---\n",
         new Error("SKILL.md description은 1~1024자여야 합니다"),
@@ -90,14 +93,11 @@ describe("decodeInstructionText", () => {
     expect(decodeInstructionText(new TextEncoder().encode("한글 ✓"))).toBe(
       "한글 ✓"
     );
-    expect(() =>
-      decodeInstructionText(new Uint8Array([0x61, 0xff, 0x62]))
-    ).toThrow(
-      Object.assign(
-        new TypeError("The encoded data was not valid for encoding utf-8"),
-        { code: "ERR_ENCODING_INVALID_ENCODED_DATA" }
+    expect(
+      decodingFailure(() =>
+        decodeInstructionText(new Uint8Array([0x61, 0xff, 0x62]))
       )
-    );
+    ).toEqual({ code: "ERR_ENCODING_INVALID_ENCODED_DATA" });
   });
 
   it("keeps a byte order mark as content, so it counts toward the bundle version", () => {
@@ -244,3 +244,36 @@ describe("planInstructionEdit", () => {
     ).toBe("object");
   });
 });
+
+/** 이름 schema가 거절한 issue의 code·path. 글은 zod 판의 문구라 보지 않는다. 던지지 않거나 다른 실패면 던진다. */
+function rejectedIssues(run: () => unknown) {
+  try {
+    run();
+  } catch (failure) {
+    if (
+      failure instanceof Error &&
+      failure.name === "ZodError" &&
+      "issues" in failure &&
+      Array.isArray(failure.issues)
+    )
+      return failure.issues.map((issue: unknown) =>
+        issue instanceof Object && "code" in issue && "path" in issue
+          ? { code: issue.code, path: issue.path }
+          : issue
+      );
+    throw failure;
+  }
+  throw new Error("nothing was thrown");
+}
+
+/** Node의 `TextDecoder`가 거절한 code. 글은 Node 판의 문구라 보지 않는다. 던지지 않거나 다른 실패면 던진다. */
+function decodingFailure(run: () => unknown) {
+  try {
+    run();
+  } catch (failure) {
+    if (failure instanceof TypeError && "code" in failure)
+      return { code: failure.code };
+    throw failure;
+  }
+  throw new Error("nothing was thrown");
+}

@@ -10,6 +10,7 @@ import {
   acquireClusterFolder,
   acquireEmbeddedCluster,
   embeddedTestTimeoutMs,
+  embeddedFailure,
 } from "./testing.ts";
 
 /**
@@ -118,9 +119,11 @@ describe("embedded Postgres port", () => {
         picked: [],
       };
       const dataDir = await temporaryDataDir();
-      await expect(
-        startArmed(arming, { dataDir, persistent: false })
-      ).rejects.toThrow("embedded Postgres exited before it was ready");
+      expect(
+        await embeddedFailure(
+          startArmed(arming, { dataDir, persistent: false })
+        )
+      ).toEqual({ code: "EMBEDDED_EXITED_BEFORE_READY" });
       expect(arming.picked).toEqual(
         Array.from({ length: portAttempts }, () => taken.port)
       );

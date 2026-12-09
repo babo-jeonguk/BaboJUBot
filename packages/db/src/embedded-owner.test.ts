@@ -11,7 +11,11 @@ import { awaitedLater, folderMakeMs } from "@babojubot/process/test-cleanup";
 import { within, type Deadline } from "@babojubot/process/test-support";
 import { ownedStep, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ephemeralCluster, type EmbeddedOptions } from "./embedded.ts";
+import {
+  EmbeddedPostgresFailure,
+  ephemeralCluster,
+  type EmbeddedOptions,
+} from "./embedded.ts";
 import {
   acquireEmbeddedCluster,
   embeddedTestTimeoutMs,
@@ -312,11 +316,11 @@ describe.runIf(posix)(
           each.status === "rejected" ? [each.reason] : []
         );
         expect(stops).toHaveLength(1);
-        expect(refused).toEqual([
-          expect.objectContaining({
-            message: `embedded Postgres in ${dataDir} is in use by a running process (pid ${process.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dataDir}.owner.`,
-          }),
-        ]);
+        expect(
+          refused.map((reason) =>
+            reason instanceof EmbeddedPostgresFailure ? reason.code : reason
+          )
+        ).toEqual(["EMBEDDED_IN_USE"]);
         expect(await ownedStates()).toEqual(["open"]);
         await stops[0]!();
         expect(await ownedStates()).toEqual(["closed"]);

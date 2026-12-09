@@ -9,7 +9,6 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { DrizzleQueryError, sql } from "drizzle-orm";
 import pg from "pg";
-import { getBinaries } from "embedded-postgres";
 import { describe, expect, it, vi } from "vitest";
 import { clusterUrl, ephemeralCluster, processIdentity } from "./client.ts";
 import { emergencyStopMs } from "./embedded.ts";
@@ -26,6 +25,7 @@ import {
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,
   testDatabaseStartMs,
+  embeddedFailure,
 } from "./testing.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
@@ -641,22 +641,21 @@ describe("a Postgres left by a killed process", () => {
       ownLeftoverStop(async () =>
         stopPostgres(await postgresIn(dataDir, seen.postgres))
       );
-      const { child } = await holdDatabase(`
+      await holdDatabase(`
       await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
       console.log("ready");
     `);
       const postgres = identified(readPostmaster(dataDir));
       seen.postgres = postgres;
       const postmaster = postgres.pid;
-      await expect(
-        acquireEmbeddedDatabase(owner, {
-          dataDir,
-          persistent: true,
-        })
-      ).rejects.toMatchObject({
-        code: "EMBEDDED_IN_USE",
-        message: `embedded Postgres in ${dataDir} is in use by a running process (pid ${child.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dataDir}.owner.`,
-      });
+      expect(
+        await embeddedFailure(
+          acquireEmbeddedDatabase(owner, {
+            dataDir,
+            persistent: true,
+          })
+        )
+      ).toEqual({ code: "EMBEDDED_IN_USE" });
       expect(isAlive(postmaster)).toBe(true);
     },
     embeddedTestTimeoutMs
@@ -769,12 +768,11 @@ describe("a Postgres left by a killed process", () => {
       });
 
       // 주인이 살아 있는 동안은 그 기록으로 거부된다.
-      await expect(
-        acquireEmbeddedDatabase(owner, { dataDir, persistent: true })
-      ).rejects.toMatchObject({
-        code: "EMBEDDED_IN_USE",
-        message: `embedded Postgres in ${dataDir} is in use by a running process (pid ${holder.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dataDir}.owner.`,
-      });
+      expect(
+        await embeddedFailure(
+          acquireEmbeddedDatabase(owner, { dataDir, persistent: true })
+        )
+      ).toEqual({ code: "EMBEDDED_IN_USE" });
 
       // 주인이 죽어 연결이 닫히고, 기록한 번호는 다른 프로그램에 다시 주어졌다(번호 재사용은 OS가 정해 시험이 일으킬 수 없어, 같은
       // 기록의 번호만 지금 도는 무관한 프로그램의 번호로 바꾼다). 주인 연결의 자리는 제품이 쓴 그대로다.
@@ -826,19 +824,15 @@ describe("a Postgres left by a killed process", () => {
   it.each([
     {
       recorded: "a dead process",
-      message: (pid: number | undefined, dataDir: string, stop: string) =>
-        `Postgres (pid ${pid}) holds ${dataDir} but could not be confirmed as its server. Stop it with: ${stop}`,
       code: "EMBEDDED_POSTGRES_UNCONFIRMED",
     },
     {
       recorded: "no record",
-      message: (pid: number | undefined, dataDir: string, stop: string) =>
-        `Postgres (pid ${pid}) is already running in ${dataDir} and BaboJUBot has no record of starting it. Stop it with: ${stop}`,
       code: "EMBEDDED_POSTGRES_UNKNOWN",
     },
   ])(
     "does not stop a process it cannot confirm as its Postgres ($recorded)",
-    async ({ recorded, message, code }) => {
+    async ({ recorded, code }) => {
       const dataDir = await acquireClusterFolder(owner);
       const opened = await acquireEmbeddedDatabase(owner, {
         dataDir,
@@ -865,15 +859,11 @@ describe("a Postgres left by a killed process", () => {
         );
         await recordOwner(dataDir, { pid: gone.pid!, persistent: true });
       }
-      await expect(
-        acquireEmbeddedDatabase(owner, {
-          dataDir,
-          persistent: true,
-        })
-      ).rejects.toMatchObject({
-        code,
-        message: message(unrelated.pid, dataDir, await stopCommand(dataDir)),
-      });
+      expect(
+        await embeddedFailure(
+          acquireEmbeddedDatabase(owner, { dataDir, persistent: true })
+        )
+      ).toEqual({ code });
       expect(isAlive(unrelated.pid!)).toBe(true);
     },
     embeddedTestTimeoutMs
@@ -933,15 +923,14 @@ describe("a Postgres left by a killed process", () => {
       );
       await owner.end(held.child);
 
-      await expect(
-        acquireEmbeddedDatabase(owner, {
-          dataDir,
-          persistent: true,
-        })
-      ).rejects.toMatchObject({
-        code: "EMBEDDED_STOP_TIMEOUT",
-        message: `embedded Postgres in ${dataDir} did not stop in 10s. Stop it with: ${await stopCommand(dataDir)}`,
-      });
+      expect(
+        await embeddedFailure(
+          acquireEmbeddedDatabase(owner, {
+            dataDir,
+            persistent: true,
+          })
+        )
+      ).toEqual({ code: "EMBEDDED_STOP_TIMEOUT" });
       expect(isAlive(postmaster)).toBe(true);
     },
     embeddedTestTimeoutMs
@@ -1039,7 +1028,7 @@ describe("a Postgres left by a killed process", () => {
       const handle = await db
         .openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } })
         .catch((error) => {
-          process.stdout.write("failed: " + error.message + "\\n", () => process.exit(0));
+          process.stdout.write("failed: " + error.code + "\\n", () => process.exit(0));
         });
       console.log("opened");
       process.stdin.once("data", async () => {
@@ -1066,9 +1055,7 @@ describe("a Postgres left by a killed process", () => {
       const winnerIndex = lines.indexOf("opened");
       for (const [index, line] of lines.entries()) {
         if (index === winnerIndex) continue;
-        expect(line).toBe(
-          `failed: embedded Postgres in ${dataDir} is in use by a running process (pid ${children[winnerIndex]?.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dataDir}.owner.`
-        );
+        expect(line).toBe("failed: EMBEDDED_IN_USE");
         await within(
           exits[index]!,
           programExitMs,
@@ -1409,12 +1396,6 @@ async function runningPostgresIn(
       { cause: error }
     );
   }
-}
-
-/** 제품이 사람에게 알리는 정지 명령: 제품과 같은 `pg_ctl`로 그 폴더를 빠르게 멈춘다. */
-async function stopCommand(dataDir: string) {
-  const { pg_ctl: pgCtl } = await getBinaries();
-  return `"${pgCtl}" stop -D "${dataDir}" -m fast`;
 }
 
 /**
