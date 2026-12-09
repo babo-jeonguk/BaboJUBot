@@ -15,8 +15,10 @@ export const kindLabels = {
 /** @typedef {{ name: string, result: string, expected: string }} Failure 판정이 실패로 센 job */
 /** @typedef {Failure & { kind: Kind, reason: string }} Row */
 
-// 실행 컴퓨터를 받지 못한 job에 GitHub가 남기는 주석. 공개 API 계약은 아니므로 다른 세 표시와 함께일 때만 믿는다.
-const notAcquired = /The job was not acquired by Runner/;
+// 실행 컴퓨터를 받지 못한 job에 GitHub가 남기는 주석(실제 기록 run 48102620659·48145380708, level failure). 공개 API 계약은
+// 아니므로 전체 문구가 같을 때만, 그리고 다른 두 표시(실행기 0·단계 빈 배열)와 함께일 때만 믿는다.
+const notAcquired =
+  "The job was not acquired by Runner of type hosted even after multiple attempts";
 const requestTimeoutMs = 10_000;
 // 끝나지 않고 멈춘 job이 판정 입력(needs.<job>.result)에 오는 값.
 const stoppedResults = new Set(["cancelled", "abandoned"]);
@@ -54,8 +56,8 @@ export async function classifyFailures(failures, context) {
 }
 
 /**
- * 이번 시도의 job 기록(`jobs`)으로 실패마다 이유를 붙인다.
- * @param {Failure[]} failures
+ * 이번 시도의 job 기록(`jobs`)으로 실패마다 이유를 붙인다. 판정 입력이 없는 실패(직전 시도)는 job 기록의 결론을 결과로 쓴다.
+ * @param {(Omit<Failure, "result"> & { result?: string })[]} failures
  * @param {any[]} jobs
  * @returns {Promise<Row[]>}
  */
@@ -71,12 +73,17 @@ async function classifyAgainst(failures, jobs, context) {
     if (matches.length !== 1) {
       rows.push({
         ...each,
+        result: each.result ?? "",
         kind: "unknown",
         reason: `시도 ${attempt}의 job 기록 ${matches.length}개`,
       });
       continue;
     }
-    rows.push({ ...each, ...(await classifyJob(each, matches[0], context)) });
+    const known = {
+      ...each,
+      result: each.result ?? matches[0].conclusion ?? "",
+    };
+    rows.push({ ...known, ...(await classifyJob(known, matches[0], context)) });
   }
   return rows;
 }
@@ -91,15 +98,27 @@ export function unknownRows(failures, reason) {
   return failures.map((each) => ({ ...each, kind: "unknown", reason }));
 }
 
-/** @returns {Promise<{ kind: Kind, reason: string }>} */
+/**
+ * job 기록 하나를 실제로 본 모양과 견줘 분류한다. 실행기를 받지 못함은 `runner_id` 0·`steps` 빈 배열이고, 실행기를 받아 돎은
+ * `runner_id` 양의 정수·`steps` 배열이다. 값이 없거나 모양이 다르면(누락·null·음수·문자열·객체) 어느 쪽 증거도 아니라 알 수 없음이다.
+ * @returns {Promise<{ kind: Kind, reason: string }>}
+ */
 async function classifyJob(failure, job, context) {
-  const stepCount = job.steps?.length ?? 0;
-  const hasRunner = job.runner_id > 0;
-  const ran = hasRunner && stepCount > 0;
+  const steps = Array.isArray(job.steps) ? job.steps : undefined;
+  const runner =
+    job.runner_id === 0
+      ? "없음"
+      : Number.isSafeInteger(job.runner_id) && job.runner_id > 0
+        ? "있음"
+        : undefined;
+  if (!steps || !runner)
+    return {
+      kind: "unknown",
+      reason: `job 기록 모양이 다름: runner_id ${JSON.stringify(job.runner_id) ?? "없음"}, steps ${JSON.stringify(job.steps) ?? "없음"}`,
+    };
+  const ran = runner === "있음" && steps.length > 0;
   if (failure.result === "failure") {
-    const failed = (job.steps ?? []).filter(
-      (step) => step.conclusion === "failure"
-    );
+    const failed = steps.filter((step) => step.conclusion === "failure");
     if (job.conclusion === "failure" && ran && failed.length > 0)
       return {
         kind: "test",
@@ -116,21 +135,24 @@ async function classifyJob(failure, job, context) {
       kind: "unknown",
       reason: `판정 입력 '${failure.result}', job 기록 '${job.conclusion}'`,
     };
-  let hasNotAcquiredNote;
+  let notes;
   try {
-    const notes = await fetchAll(
+    notes = await fetchAll(
       `${base(context)}/repos/${context.repository}/check-runs/${job.id}/annotations`,
       context,
       (body) => body
     );
-    hasNotAcquiredNote = notes.some((each) =>
-      notAcquired.test(each.message ?? "")
-    );
   } catch (error) {
     return { kind: "unknown", reason: `주석 조회 실패: ${message(error)}` };
   }
-  const signs = `실행기 ${hasRunner ? "있음" : "없음"}, 단계 ${stepCount}개, 미배정 주석 ${hasNotAcquiredNote ? "있음" : "없음"}`;
-  if (!hasRunner && stepCount === 0 && hasNotAcquiredNote)
+  if (!notes.every((each) => typeof each?.message === "string"))
+    return { kind: "unknown", reason: "주석 모양이 다름: 문구가 없는 주석" };
+  const hasNotAcquiredNote = notes.some(
+    (each) =>
+      each.annotation_level === "failure" && each.message === notAcquired
+  );
+  const signs = `실행기 ${runner}, 단계 ${steps.length}개, 미배정 주석 ${hasNotAcquiredNote ? "있음" : "없음"}`;
+  if (runner === "없음" && steps.length === 0 && hasNotAcquiredNote)
     return { kind: "unassigned", reason: signs };
   // 실행기를 받아 단계가 돈 뒤 끊긴 job은 사람이 취소했거나 concurrency가 취소했다.
   // 미배정 표시가 일부만 있으면(예: 대기 중 취소돼 실행기·단계·주석이 모두 없음) 알 수 없음이다(#218).
@@ -199,6 +221,9 @@ const base = (context) =>
 const message = (error) =>
   error instanceof Error ? error.message : String(error);
 
+// 건너뛴 job의 표시(#321 문구 그대로). 시도 번호는 근거 칸과 경고 본문에 따로 둔다.
+const unverifiedLabel = "macOS 미검증(실행 컴퓨터 미배정 2회)";
+
 /** 실행 컴퓨터를 받지 못한 macOS job. 시험 job으로 성공이 기대됐을 때만이다. */
 const isUnassignedMacos = (row) =>
   macosJobs.includes(row.name) &&
@@ -240,7 +265,7 @@ export async function judgeFailures(failures, notes, context) {
   } catch (error) {
     before = unknownRows(candidates, `분류 실패: ${message(error)}`);
   }
-  const label = `macOS 미검증(실행 컴퓨터 미배정, 시도 ${attempt})`;
+  const both = `시도 ${previous}·${attempt} 모두 미배정`;
   /** @type {{ name: string, label: string, reason: string }[]} */
   const unverified = [];
   /** @type {Row[]} */
@@ -255,8 +280,8 @@ export async function judgeFailures(failures, notes, context) {
     if (earlier && isUnassignedMacos(earlier))
       unverified.push({
         name: row.name,
-        label,
-        reason: `${row.reason}; 직전 시도 ${previous}도 ${kindLabels.unassigned}(${earlier.reason})`,
+        label: unverifiedLabel,
+        reason: `${both}. 시도 ${attempt}: ${row.reason}; 시도 ${previous}: ${earlier.reason}`,
       });
     else
       failing.push({
@@ -268,7 +293,8 @@ export async function judgeFailures(failures, notes, context) {
     ok: notes.length === 0 && failing.length === 0,
     report: renderReport(failing, notes, unverified),
     warnings: unverified.map(
-      (each) => `::warning title=macOS 미검증::${each.name}: ${each.label}`
+      (each) =>
+        `::warning title=macOS 미검증::${each.name}: ${each.label}, ${both}`
     ),
   };
 }
@@ -292,24 +318,19 @@ async function classifyPrevious(rows, attempt, context) {
       `job 목록 조회 실패: ${message(error)}`
     );
   }
-  // 직전 시도의 결과는 판정 입력이 아니라 그 시도의 job 기록에서 온다. 기록이 하나가 아니면 분류가 "알 수 없음"으로 남긴다.
-  const failures = rows.map(({ name, expected }) => {
-    const matches = jobs.filter(
-      (job) => job.name === name && job.run_attempt === attempt
-    );
-    return {
-      name,
-      result: matches.length === 1 ? (matches[0].conclusion ?? "") : "",
-      expected,
-    };
-  });
-  return classifyAgainst(failures, jobs, earlier);
+  // 직전 시도의 결과는 판정 입력이 아니라 그 시도의 job 기록에서 온다(결과를 비워 넘긴다).
+  return classifyAgainst(
+    rows.map(({ name, expected }) => ({ name, expected })),
+    jobs,
+    earlier
+  );
 }
 
 /**
  * CI 실행 하나(`runId`)가 첫 시도에서 실행 컴퓨터를 받지 못한 macOS job 때문에만 실패했으면 실패한 job(과 그 결과를 받는
  * `ci / test`)을 한 번 다시 돌린다(#321). 다시 돌리지 않는 경우는 이유와 함께 돌려준다. 조회나 재실행 요청이 실패하면 원인과 함께
  * 실패한다(다시 돌리지 않는다). 실행 상태는 이벤트가 아니라 지금의 API 기록으로 본다: 그사이 사람이 다시 돌렸으면 첫 시도가 아니다.
+ * 그 확인(`rerunRefusal`)은 분류 전과 재실행 요청 직전에 두 번 한다.
  * @param {{ apiUrl?: string, repository?: string, runId?: string, token?: string,
  *   fetch?: typeof globalThis.fetch, deadline?: AbortSignal }} context 조회 전체 시한(`deadline`)의 기본은 60초다.
  * @returns {Promise<{ retried: boolean, reason: string }>}
@@ -321,22 +342,56 @@ export async function retryUnassigned(context) {
     ...context,
     deadline: context.deadline ?? AbortSignal.timeout(lookupDeadlineMs),
   };
-  const repo = `${base(context)}/repos/${context.repository}`;
-  const runUrl = `${repo}/actions/runs/${context.runId}`;
-  const run = await lookup("실행 조회", async () =>
-    (await request(runUrl, context)).json()
+  const runUrl = `${base(context)}/repos/${context.repository}/actions/runs/${context.runId}`;
+  const notReady = await rerunRefusal(context);
+  if (notReady) return refuse(notReady);
+  const attemptContext = { ...context, runAttempt: "1" };
+  const jobs = await lookup("job 목록 조회", () =>
+    listAttemptJobs(attemptContext)
   );
-  if (run.status !== "completed")
-    return refuse(`실행이 끝나지 않음('${run.status}')`);
+  const failures = jobs
+    .filter(
+      (job) => job.run_attempt === 1 && !passedConclusions.has(job.conclusion)
+    )
+    .map((job) => ({ name: job.name, expected: "success" }));
+  const rows = await classifyAgainst(failures, jobs, attemptContext);
+  const refused = retryRefusal(rows);
+  if (refused) return refuse(refused);
+  // 분류하는 사이에 사람이 다시 돌렸거나 더 새 실행이 생겼으면 다시 돌리지 않는다. 이 확인과 재실행 요청 사이의 틈은 남는다
+  // (GitHub API에 시도 번호를 조건으로 하는 재실행이 없다).
+  const changed = await rerunRefusal(context);
+  if (changed) return refuse(`확인 사이에 상태가 바뀜: ${changed}`);
+  await lookup("재실행 요청", () =>
+    request(`${runUrl}/rerun-failed-jobs`, context, "POST")
+  );
+  const names = rows.filter(isUnassignedMacos).map((row) => row.name);
+  return {
+    retried: true,
+    reason: `실행 컴퓨터를 받지 못한 ${names.join(", ")}와 ${gateJobName}를 다시 돌림`,
+  };
+}
+
+/**
+ * 실행(`context.runId`)이 지금 다시 돌릴 수 있는 상태인지 API 기록으로 본다: 끝났고, 첫 시도이고, 결과가 failure이고, 같은
+ * workflow·브랜치·이벤트에서 `run_number`가 가장 크다(목록 순서는 믿지 않는다). 아니면 거절 이유를, 맞으면 undefined를 돌려준다.
+ * 조회가 실패하거나 실행 응답의 모양이 다르면 원인과 함께 실패한다. 재시도는 분류 전과 재실행 요청 직전에 이 확인을 두 번 부른다.
+ * @returns {Promise<string | undefined>}
+ */
+async function rerunRefusal(context) {
+  const repo = `${base(context)}/repos/${context.repository}`;
+  const run = await lookup("실행 조회", async () =>
+    (await request(`${repo}/actions/runs/${context.runId}`, context)).json()
+  );
+  if (run.status !== "completed") return `실행이 끝나지 않음('${run.status}')`;
   if (run.run_attempt !== 1)
-    return refuse(`시도 ${run.run_attempt}: 자동 재시도는 첫 시도에서만 한다`);
+    return `시도 ${run.run_attempt}: 자동 재시도는 첫 시도에서만 한다`;
   // 실행 전체가 취소된 것(새 push가 concurrency로 대체 등)은 다시 돌리지 않는다.
-  if (run.conclusion !== "failure")
-    return refuse(`실행 결과 '${run.conclusion}'`);
+  if (run.conclusion !== "failure") return `실행 결과 '${run.conclusion}'`;
   if (
     typeof run.workflow_id !== "number" ||
     typeof run.head_branch !== "string" ||
-    typeof run.event !== "string"
+    typeof run.event !== "string" ||
+    !Number.isSafeInteger(run.run_number)
   )
     throw new Error("실행 조회 실패: 예상과 다른 응답");
   // 같은 브랜치·이벤트에 더 새 실행이 있으면 다시 돌리지 않는다. 그 실행이 더 새 코드를 검증하고, 옛 실행을 다시 돌리면 같은
@@ -351,35 +406,14 @@ export async function retryUnassigned(context) {
   );
   if (!Array.isArray(recent.workflow_runs))
     throw new Error("최근 실행 조회 실패: 예상과 다른 응답");
-  const position = recent.workflow_runs.findIndex((each) => each.id === run.id);
-  if (position < 0)
-    return refuse(`최근 실행 ${recentRunCount}개에 이 실행이 없음`);
-  if (position > 0)
-    return refuse(`같은 브랜치·이벤트에 더 새 실행 ${position}개가 있음`);
-  const attemptContext = { ...context, runAttempt: "1" };
-  const jobs = await lookup("job 목록 조회", () =>
-    listAttemptJobs(attemptContext)
-  );
-  const failures = jobs
-    .filter(
-      (job) => job.run_attempt === 1 && !passedConclusions.has(job.conclusion)
-    )
-    .map((job) => ({
-      name: job.name,
-      result: job.conclusion ?? "",
-      expected: "success",
-    }));
-  const rows = await classifyAgainst(failures, jobs, attemptContext);
-  const refused = retryRefusal(rows);
-  if (refused) return refuse(refused);
-  await lookup("재실행 요청", () =>
-    request(`${runUrl}/rerun-failed-jobs`, context, "POST")
-  );
-  const names = rows.filter(isUnassignedMacos).map((row) => row.name);
-  return {
-    retried: true,
-    reason: `실행 컴퓨터를 받지 못한 ${names.join(", ")}와 ${gateJobName}를 다시 돌림`,
-  };
+  const runs = recent.workflow_runs;
+  if (!runs.every((each) => Number.isSafeInteger(each?.run_number)))
+    return "최근 실행의 run_number를 읽지 못함";
+  if (!runs.some((each) => each.id === run.id))
+    return `최근 실행 ${recentRunCount}개에 이 실행이 없음`;
+  const newer = runs.filter((each) => each.run_number > run.run_number).length;
+  if (newer > 0) return `같은 브랜치·이벤트에 더 새 실행 ${newer}개가 있음`;
+  return undefined;
 }
 
 const refuse = (reason) => ({ retried: false, reason });
