@@ -525,6 +525,31 @@ test("writes 'no failures' to the job summary when the gate passes", () =>
     assert.match(readFileSync(summary, "utf8"), /실패 없음/);
   }));
 
+// 건너뛴 job이 없으면 job summary는 판정을 바꾸지 않는다: 쓰지 못해도 판정은 그대로이고 경고만 남긴다(#321). 건너뛴 job이 있을 때
+// 표를 못 쓰면 실패하는 규칙은 GitHub API가 있어야 생기므로 judgeFailures 시험이 본다(scripts/ci-job-failures.test.mjs).
+test("keeps the verdict and warns when it cannot write the job summary and skipped nothing", () =>
+  withOwner(async (owner) => {
+    const dir = await owner.within(
+      owner.make("ci-gate-summary-"),
+      folderMakeMs,
+      "the ci-gate-summary folder was not made"
+    );
+    const summary = path.join(dir, "missing", "summary.md");
+    /** @type {[Record<string, string>, number][]} */
+    const cases = [
+      [{}, 0],
+      [{ unit: "failure" }, 1],
+    ];
+    for (const [results, status] of cases) {
+      const result = runGate({ results, summary });
+      assert.equal(result.status, status, result.stdout + result.stderr);
+      assert.match(
+        result.stdout,
+        /^::warning title=job summary::job summary를 쓰지 못함: ENOENT/m
+      );
+    }
+  }));
+
 test("lets the gate read job records and notes but not rerun anything", () => {
   assert.deepEqual(gate.permissions, {
     contents: "read",
