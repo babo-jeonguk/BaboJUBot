@@ -55,7 +55,7 @@ async function opened(file: string) {
   return { result: await result.handle.readFile("utf8"), flags };
 }
 
-// Windows의 실제 길은 링크를 만들 권한이 있을 때 regular-file.test.ts가 본다.
+// Windows는 권한 없이 파일 링크를 만들 수 없어, 그 실제 길은 권한이 있을 때 regular-file.test.ts가 본다.
 describe.skipIf(process.platform === "win32")(
   "opening only a regular file where opening follows links, as on Windows",
   () => {

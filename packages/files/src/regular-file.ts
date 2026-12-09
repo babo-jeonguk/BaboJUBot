@@ -52,7 +52,10 @@ export async function openRegularFile(
   }
 }
 
-/** 열기 오류 코드로 가르지 않는다: 링크를 따라 여는 Windows에서는 대상 없는 링크도 ENOENT이고, 위 폴더의 링크 순환도 링크 거절과 같은 ELOOP이다. */
+/**
+ * 열기 오류 코드만으로 가르지 않고 `lstat`으로 본다: 링크를 따라 여는 Windows에서는 대상 없는 링크도 ENOENT이고,
+ * 위 폴더의 링크 순환도 링크 거절과 같은 ELOOP이다.
+ */
 async function unopened(file: string, openError: unknown): Promise<NotOpened> {
   let entry;
   try {

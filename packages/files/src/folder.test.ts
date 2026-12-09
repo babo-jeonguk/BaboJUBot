@@ -135,8 +135,7 @@ describe("reaching a name inside folders others can change", () => {
     });
   });
 
-  // Windows에는 FIFO가 없고 파일 링크는 권한이 있어야 만든다.
-
+  // Windows에는 FIFO가 없고 파일 링크는 권한이 있어야 만든다(아래 두 시험).
   it.skipIf(windows)(
     "calls a FIFO in place of a folder unverifiable without waiting",
     { timeout: folderMakeMs + childCommandMs + outerMarginMs },

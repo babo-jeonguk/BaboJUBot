@@ -117,7 +117,7 @@ async function missAt(at: string): Promise<Unverifiable> {
   return found.isSymbolicLink() ? "link" : "not_folder";
 }
 
-/** 격리 실행은 Linux에서만 돌아(docs/providers.md) 다른 시스템에는 확인과 사용 사이에 바꿔 넣는 쪽이 없다. */
+/** 이 길은 확인과 사용 사이의 바꿔치기를 막지 못한다. 격리 실행이 Linux에서만 돌아 받아들인다(docs/providers.md). */
 async function inFolderByPath<T>(
   root: string,
   parts: readonly string[],
