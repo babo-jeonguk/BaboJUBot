@@ -101,7 +101,7 @@ describe("withOwner", () => {
       kept = owner;
     });
     expect(() => kept?.make("with-owner-")).toThrow(
-      "the test folders were already cleaned up"
+      expect.objectContaining({ name: "TestResourceFailure", code: "CLOSED" })
     );
   });
 });

@@ -1005,9 +1005,14 @@ describe("channel replies", () => {
           startMayFail: true,
         })
       ).rejects.toThrow("exactly one notification channel");
-      await expect(driven.cleanup()).rejects.toThrow(
-        "the test server did not confirm its end after its start failed"
-      );
+      await expect(driven.cleanup()).rejects.toMatchObject({
+        name: "TestResourceFailure",
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "the test server",
+          after: "start",
+        },
+      });
       expect(existsSync(dataDir)).toBe(true);
     },
     serverTestMs(0) + serverStopMs + servedReleaseMs
@@ -1134,9 +1139,14 @@ describe("channel replies", () => {
       if (heard === undefined) throw new Error("the server did not listen");
       // 끈 서버의 포트는 연결을 거부한다(`ECONNREFUSED`).
       await confirmPortRefuses(driven, heard, "the failed start");
-      await expect(driven.cleanup()).rejects.toMatchObject({
-        message:
-          "the server whose start should fail did not confirm its end after its start failed",
+      const cleaning = driven.cleanup();
+      await expect(cleaning).rejects.toMatchObject({
+        name: "TestResourceFailure",
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "the server whose start should fail",
+          after: "start",
+        },
         cause: {
           errors: [
             expect.any(FailedStartCleanup),
@@ -1147,6 +1157,10 @@ describe("channel replies", () => {
           ],
         },
       });
+      await expect(cleaning).rejects.toHaveProperty(
+        "cause",
+        expect.any(AggregateError)
+      );
       expect(existsSync(dataDir)).toBe(true);
     },
     serverTestMs(1) + serverStopMs + servedReleaseMs

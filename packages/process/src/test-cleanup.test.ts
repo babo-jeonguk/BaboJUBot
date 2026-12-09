@@ -88,9 +88,6 @@ describe("attemptAll", () => {
     ]).catch((error: unknown) => error);
     expect(outcome).toBeInstanceOf(AggregateError);
     expect((outcome as AggregateError).errors).toEqual([stop, remove]);
-    expect((outcome as AggregateError).message).toBe(
-      "정리가 실패했다: did not stop — 그리고 folder is locked"
-    );
   });
 });
 
@@ -166,7 +163,7 @@ describe("folderCleanup", () => {
     const folder = folderCleanup(() => ran.push("remove"));
     const cleaning = folder.cleanUp();
     expect(() => folder.own(() => ran.push("late"))).toThrow(
-      "폴더 정리가 시작된 뒤에는 멈출 것을 맡길 수 없다"
+      expect.objectContaining({ name: "FolderCleanupFailure", code: "CLOSED" })
     );
     await cleaning;
     expect(ran).toEqual(["remove"]);
@@ -229,9 +226,10 @@ describe("processAlive", () => {
         error = thrown;
       }
       expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toBe(
-        `프로세스 ${pid}가 있는지 확인하지 못했다`
-      );
+      expect(error).toMatchObject({
+        name: "ProcessCheckFailure",
+        detail: { code: "ALIVE_UNKNOWN", pid },
+      });
       expect((error as Error).cause).toBe(fault.cause);
       // 실패는 그 시험의 프로그램에 보낸 신호 0 하나에서 났다.
       expect(fault.failedAt).toEqual([[pid, 0]]);
@@ -271,9 +269,10 @@ describe("killUnlessGone", () => {
       } catch (thrown) {
         error = thrown;
       }
-      expect((error as Error).message).toBe(
-        `프로세스 ${pid}에 SIGTERM을 보내지 못했다`
-      );
+      expect(error).toMatchObject({
+        name: "ProcessCheckFailure",
+        detail: { code: "SIGNAL_FAILED", pid, signal: "SIGTERM" },
+      });
       expect((error as Error).cause).toBe(fault.cause);
       // 실패는 그 시험의 프로그램에 보낸 SIGTERM 하나에서 났다.
       expect(fault.failedAt).toEqual([[pid, "SIGTERM"]]);
@@ -345,7 +344,8 @@ describe("removeFolderWithin", () => {
         "removeFolderWithin did not end"
       )
     ).rejects.toMatchObject({
-      message: "removing /the/stuck/folder did not finish within 50 ms",
+      name: "FolderCleanupFailure",
+      detail: { code: "REMOVE_TIMEOUT", folder: "/the/stuck/folder", ms: 50 },
     });
   });
 });
@@ -448,7 +448,8 @@ describe("acquireListener", () => {
     ).rejects.toMatchObject({ code: "EADDRINUSE" });
     // 도움이 안에서 기다려 돌려준 거절은 본문이 받아도 정리가 원인과 함께 다시 알린다(소유자는 본문이 받았는지 알 수 없다).
     await expect(folders.cleanup()).rejects.toMatchObject({
-      message: "the second listener failed",
+      name: "TestResourceFailure",
+      detail: { code: "UNRECEIVED_FAILURE", what: "the second listener" },
       cause: { code: "EADDRINUSE" },
     });
     expect(second.closes).toBe(0);
@@ -475,12 +476,14 @@ describe("acquireListener", () => {
         { listenMs: 50 }
       )
     ).rejects.toMatchObject({
-      message: "the late listener did not start listening within 50 ms",
+      name: "TestAcquireFailure",
+      detail: { code: "LISTEN_TIMEOUT", what: "the late listener", ms: 50 },
     });
     server.open();
     // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
     await expect(folders.cleanup()).rejects.toMatchObject({
-      message: "the late listener failed",
+      name: "TestResourceFailure",
+      detail: { code: "UNRECEIVED_FAILURE", what: "the late listener" },
       cause: { code: "EADDRINUSE" },
     });
     expect(held.listening).toBe(false);
@@ -514,18 +517,26 @@ describe("acquireListener", () => {
         { listenMs: 50 }
       )
     ).rejects.toMatchObject({
-      message: "the late listener did not start listening within 50 ms",
+      name: "TestAcquireFailure",
+      detail: { code: "LISTEN_TIMEOUT", what: "the late listener", ms: 50 },
     });
     // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
     await expect(folders.cleanup()).rejects.toMatchObject({
-      message: "the acquisition of the late listener did not end within 50 ms",
+      name: "TestResourceFailure",
+      detail: {
+        code: "TIMEOUT",
+        stage: "acquisition",
+        what: "the late listener",
+        ms: 50,
+        waiting: [],
+      },
     });
     server.open();
     expect(
       await within(reported, 5_000, "the late failure was not reported")
     ).toMatchObject({
-      message:
-        "the late listener failed after the cleanup stopped waiting for it",
+      name: "TestResourceFailure",
+      detail: { code: "FAILED_AFTER_CLEANUP", what: "the late listener" },
       cause: { code: "EADDRINUSE" },
     });
   });
@@ -591,9 +602,17 @@ describe("acquireClosable", () => {
         }),
       "the stuck request"
     );
-    await expect(folders.cleanup()).rejects.toThrow(
-      "the stuck request did not stop within 50 ms (the stuck request to close)"
-    );
+    // 기다리던 단계의 이름은 도움이 지은 글이라 하나였는지만 본다.
+    await expect(folders.cleanup()).rejects.toMatchObject({
+      name: "TestResourceFailure",
+      detail: {
+        code: "TIMEOUT",
+        stage: "release",
+        what: "the stuck request",
+        ms: 50,
+        waiting: [{ stage: expect.any(String) }],
+      },
+    });
     expect(destroyed).toEqual([[]]);
   });
 });
@@ -610,7 +629,7 @@ describe("ownedConnect", () => {
     await folders.cleanup();
     await expect(
       ownedConnect(folders, "egress.sock", "example.com:443")
-    ).rejects.toThrow("the test folders were already cleaned up");
+    ).rejects.toMatchObject({ name: "TestResourceFailure", code: "CLOSED" });
     expect(connect).not.toHaveBeenCalled();
   });
 });
@@ -632,10 +651,29 @@ describe("acquireRun", () => {
     );
   /** 취소될 때까지 끝나지 않고, 취소된 뒤 다음 차례에 끝을 확인하지 못했다고 거절하는 실행(트리를 끄지 못한 트리 실행과 같다). */
   // 실행의 거절을 소유자의 시작 판정이 끝을 확인하지 못한 것으로 정한 정리 실패: 실행의 실패와 판정이 든 까닭을 함께 원인으로 둔다.
-  const unconfirmedRun = (failure: Error, judged: string) => ({
-    message: "the run did not confirm its end after its start failed",
-    cause: { errors: [failure, { message: judged }] },
-  });
+  const expectUnconfirmedRun = async (
+    cleaning: Promise<void>,
+    failure: Error,
+    judged: "RUN_NO_END_STEP" | "RUN_FAILURE_UNTAKEN"
+  ) => {
+    await expect(cleaning).rejects.toMatchObject({
+      name: "TestResourceFailure",
+      detail: { code: "END_UNCONFIRMED", what: "the run", after: "start" },
+      cause: {
+        errors: [
+          failure,
+          {
+            name: "TestAcquireFailure",
+            detail: { code: judged, what: "the run" },
+          },
+        ],
+      },
+    });
+    await expect(cleaning).rejects.toHaveProperty(
+      "cause",
+      expect.any(AggregateError)
+    );
+  };
   const unconfirmedWhenCancelled = (failure: Error) => (signal: AbortSignal) =>
     new Promise<never>((_, reject) =>
       signal.addEventListener(
@@ -671,9 +709,7 @@ describe("acquireRun", () => {
     const run = awaitedLater(
       acquireRun(folders, unconfirmedWhenCancelled(failure), "the run")
     );
-    await expect(folders.cleanup()).rejects.toMatchObject(
-      unconfirmedRun(failure, "the run has no step that confirms its end")
-    );
+    await expectUnconfirmedRun(folders.cleanup(), failure, "RUN_NO_END_STEP");
     // 시험 소유자가 남긴 폴더는 그 정리 결과를 받은 뒤에 파일 소유자가 넘겨받는다(러너의 정리 차례에 기대지 않는다).
     programs.adopt(root);
     expect(existsSync(root)).toBe(true);
@@ -697,9 +733,7 @@ describe("acquireRun", () => {
         "the run"
       )
     ).rejects.toBe(failure);
-    await expect(folders.cleanup()).rejects.toMatchObject(
-      unconfirmedRun(failure, "the run has no step that confirms its end")
-    );
+    await expectUnconfirmedRun(folders.cleanup(), failure, "RUN_NO_END_STEP");
     programs.adopt(root);
     expect(existsSync(root)).toBe(true);
   });
@@ -755,11 +789,10 @@ describe("acquireRun", () => {
         },
       })
     );
-    await expect(folders.cleanup()).rejects.toMatchObject(
-      unconfirmedRun(
-        failure,
-        "the run failed and the test did not take its failure"
-      )
+    await expectUnconfirmedRun(
+      folders.cleanup(),
+      failure,
+      "RUN_FAILURE_UNTAKEN"
     );
     programs.adopt(root);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
@@ -792,11 +825,10 @@ describe("acquireRun", () => {
       )
     );
     await thrown.arrived(5_000, "the run did not fail");
-    await expect(folders.cleanup()).rejects.toMatchObject(
-      unconfirmedRun(
-        failure,
-        "the run failed and the test did not take its failure"
-      )
+    await expectUnconfirmedRun(
+      folders.cleanup(),
+      failure,
+      "RUN_FAILURE_UNTAKEN"
     );
     expect(confirmed).toEqual(["the holder confirmed the end"]);
     await expect(run).rejects.toBe(failure);
@@ -860,9 +892,16 @@ describe("acquireRun", () => {
     const run = awaitedLater(
       acquireRun(folders, () => finish.promise, "the run")
     );
-    await expect(folders.cleanup()).rejects.toThrow(
-      "the acquisition of the run did not end within 50 ms"
-    );
+    await expect(folders.cleanup()).rejects.toMatchObject({
+      name: "TestResourceFailure",
+      detail: {
+        code: "TIMEOUT",
+        stage: "acquisition",
+        what: "the run",
+        ms: 50,
+        waiting: [],
+      },
+    });
     programs.adopt(root);
     expect(existsSync(root)).toBe(true);
     finish.resolve("ended");
@@ -892,7 +931,16 @@ describe("acquireRun", () => {
         "the run"
       )
     );
-    await expect(folders.cleanup()).rejects.toThrow("the run");
+    await expect(folders.cleanup()).rejects.toMatchObject({
+      name: "TestResourceFailure",
+      detail: {
+        code: "TIMEOUT",
+        stage: "acquisition",
+        what: "the run",
+        ms: 50,
+        waiting: [],
+      },
+    });
     programs.adopt(root);
     expect(late).toEqual([]);
     const failure = new Error("the run could not confirm its end");
@@ -901,7 +949,8 @@ describe("acquireRun", () => {
     // 판정은 확인을 포기한 뒤의 거절을 판정할 수 없다: 소유자의 늦은 실패 자리가 실행의 실패를 원인으로 한 번 알린다.
     expect(late).toHaveLength(1);
     expect(late[0]).toMatchObject({
-      message: "the run failed after the cleanup stopped waiting for it",
+      name: "TestResourceFailure",
+      detail: { code: "FAILED_AFTER_CLEANUP", what: "the run" },
       cause: failure,
     });
     expect(existsSync(root)).toBe(true);
@@ -936,9 +985,7 @@ describe("acquireRun", () => {
     expect(
       await folders.rejection(run, outerMarginMs, "the run did not fail")
     ).toBe(failure);
-    await expect(folders.cleanup()).rejects.toMatchObject(
-      unconfirmedRun(failure, "the run has no step that confirms its end")
-    );
+    await expectUnconfirmedRun(folders.cleanup(), failure, "RUN_NO_END_STEP");
     programs.adopt(root);
     expect(existsSync(root)).toBe(true);
   });
@@ -961,7 +1008,7 @@ describe("acquireRun", () => {
           },
         }
       )
-    ).toThrow(failure);
+    ).toThrow(expect.toSatisfy((thrown) => thrown === failure));
     await folders.cleanup();
     expect(confirmed).toEqual(["the holder confirmed the end"]);
   });
@@ -978,7 +1025,9 @@ describe("acquireRun", () => {
         },
         "the run"
       )
-    ).toThrow("the test folders were already cleaned up");
+    ).toThrow(
+      expect.objectContaining({ name: "TestResourceFailure", code: "CLOSED" })
+    );
     expect(started).toEqual([]);
   });
 });
@@ -1028,7 +1077,8 @@ describe("ownedTreeRun", () => {
           "the tool run"
         )
       ).rejects.toMatchObject({
-        message: expect.stringMatching(/^the tool run did not start: /),
+        name: "TreeRunFailure",
+        detail: { code: "NOT_STARTED", what: "the tool run" },
         cause: expect.objectContaining({ code: "ENOENT" }),
       });
     },
@@ -1046,7 +1096,15 @@ describe("ownedTreeRun", () => {
           ),
           "the tool run"
         )
-      ).rejects.toThrow(/^the tool run was stopped at its limit: stuck$/);
+      ).rejects.toMatchObject({
+        name: "TreeRunFailure",
+        detail: {
+          code: "STOPPED",
+          what: "the tool run",
+          stoppedBy: "limit",
+          stderr: "stuck",
+        },
+      });
     },
     runTestMs
   );
@@ -1065,7 +1123,15 @@ describe("ownedTreeRun", () => {
           },
           "the tool run"
         )
-      ).rejects.toThrow(/^the tool run was stopped at its output limit: $/);
+      ).rejects.toMatchObject({
+        name: "TreeRunFailure",
+        detail: {
+          code: "STOPPED",
+          what: "the tool run",
+          stoppedBy: "output",
+          stderr: "",
+        },
+      });
     },
     runTestMs
   );

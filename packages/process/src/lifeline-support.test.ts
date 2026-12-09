@@ -91,8 +91,11 @@ test("closes a lifeline server that began listening only after the wait for it e
   const owner = drivenTestFolders();
   const server = new GatedListen();
   gating.next = server;
-  await expect(acquireLifelines(owner, { listenMs: 50 })).rejects.toThrow(
-    "the lifeline server did not start listening within 50 ms"
+  await expect(acquireLifelines(owner, { listenMs: 50 })).rejects.toMatchObject(
+    {
+      name: "TestAcquireFailure",
+      detail: { code: "LISTEN_TIMEOUT", what: "the lifeline server", ms: 50 },
+    }
   );
   // lifelines가 그 서버를 가져갔다. 듣기를 청받지 않았으면 열기가 던진다.
   expect(gating.next).toBeUndefined();

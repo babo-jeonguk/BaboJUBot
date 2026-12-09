@@ -124,9 +124,16 @@ it("keeps the folder and fails by name when a provider run does not end after th
   const run = awaitedLater(
     (held.run = provider.adapter.execute(request(), runOptions()))
   );
-  await expect(test.cleanup()).rejects.toThrow(
-    `the acquisition of provider run did not end within ${stuckEndMs} ms`
-  );
+  await expect(test.cleanup()).rejects.toMatchObject({
+    name: "TestResourceFailure",
+    detail: {
+      code: "TIMEOUT",
+      stage: "acquisition",
+      what: "provider run",
+      ms: stuckEndMs,
+      waiting: [],
+    },
+  });
   expect(existsSync(root)).toBe(true);
   // 남긴 폴더 안에서 실행이 늦게 끝난다.
   made.letGo();
@@ -178,7 +185,7 @@ it("does not start a provider call once its cleanup has begun", async () => {
   );
   const cleaning = test.cleanup();
   expect(() => provider.adapter.execute(request(), runOptions())).toThrow(
-    "the test folders were already cleaned up"
+    expect.objectContaining({ name: "TestResourceFailure", code: "CLOSED" })
   );
   expect(execute).not.toHaveBeenCalled();
   await cleaning;
@@ -226,7 +233,14 @@ it("owns a provider once even when it is handed to cleanup twice", async () => {
   const failure = await test.cleanup().catch((error: unknown) => error);
   expect(failure).not.toBeInstanceOf(AggregateError);
   expect(failure).toMatchObject({
-    message: `the acquisition of provider run did not end within ${stuckEndMs} ms`,
+    name: "TestResourceFailure",
+    detail: {
+      code: "TIMEOUT",
+      stage: "acquisition",
+      what: "provider run",
+      ms: stuckEndMs,
+      waiting: [],
+    },
   });
   made.letGo();
   await expect(run).resolves.toMatchObject({ stopReason: "cancelled" });
@@ -279,9 +293,16 @@ it("keeps the folder and fails by name when a provider steer does not end", asyn
       body: "steer",
     })
   );
-  await expect(test.cleanup()).rejects.toThrow(
-    `the acquisition of a provider steer did not end within ${stuckEndMs} ms`
-  );
+  await expect(test.cleanup()).rejects.toMatchObject({
+    name: "TestResourceFailure",
+    detail: {
+      code: "TIMEOUT",
+      stage: "acquisition",
+      what: "a provider steer",
+      ms: stuckEndMs,
+      waiting: [],
+    },
+  });
   expect(existsSync(root)).toBe(true);
   gate.open();
   await expect(steered).resolves.toBe("accepted");
@@ -327,7 +348,7 @@ it("does not launch a tree once its cleanup has begun", async () => {
   const launch = vi.fn(() => ({ stop: async () => {} }));
   const cleaning = test.cleanup();
   expect(() => test.ownLaunchedTree(launch, {})).toThrow(
-    "the test folders were already cleaned up"
+    expect.objectContaining({ name: "TestResourceFailure", code: "CLOSED" })
   );
   expect(launch).not.toHaveBeenCalled();
   await cleaning;
@@ -341,7 +362,7 @@ it("does not start a run attempt once its cleanup has begun", async () => {
   }));
   const cleaning = test.cleanup();
   expect(() => test.ownRun(start, waitMs)).toThrow(
-    "the test folders were already cleaned up"
+    expect.objectContaining({ name: "TestResourceFailure", code: "CLOSED" })
   );
   expect(start).not.toHaveBeenCalled();
   await cleaning;

@@ -84,7 +84,7 @@ it("refuses an acquisition that starts in an ended arming's context, without sta
   );
   await end();
   later.open();
-  await expect(late).rejects.toThrow("ended");
+  await expect(late).rejects.toMatchObject({ name: "CallArmingEnded" });
   expect(arming.made).toEqual([]);
 });
 

@@ -125,11 +125,17 @@ it(
           ).rows[0]!.n === 1,
         { timeout: answerMs, interval: 20 }
       );
-      await expect(test.cleanup()).rejects.toThrow(
-        new Error(
-          `the test database connections did not stop within ${releaseMs} ms (the connections to close: closing connections)`
-        )
-      );
+      // 기다리던 단계의 이름과 진행은 DB 도움이 지은 글이라 하나가 진행을 알렸는지만 본다.
+      await expect(test.cleanup()).rejects.toMatchObject({
+        name: "TestResourceFailure",
+        detail: {
+          code: "TIMEOUT",
+          stage: "release",
+          what: "the test database connections",
+          ms: releaseMs,
+          waiting: [{ stage: expect.any(String), doing: expect.any(String) }],
+        },
+      });
     } finally {
       // 정상 길은 정리가 거절된 것을 본 뒤, 실패 길은 그 자리에서 잠금을 푼다: 트랜잭션이 끝나 빌린 연결이 돌아오고, 붙잡은 질의가 끝난다.
       // 정상 길에서는 기한이 지난 풀 닫기가 그 뒤에 끝난다.
@@ -185,9 +191,10 @@ it(
     // @ts-expect-error -- 곁 DB의 풀은 소유자만 닫는다. 시험은 질의만 받는다.
     expect(pool.end).toBeUndefined();
     await test.cleanup();
-    await expect(migrateAll()).rejects.toThrow(
-      new Error("the test folders were already cleaned up")
-    );
+    await expect(migrateAll()).rejects.toMatchObject({
+      name: "TestResourceFailure",
+      code: "CLOSED",
+    });
   },
   databaseTestTimeoutMs
 );

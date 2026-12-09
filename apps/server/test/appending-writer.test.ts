@@ -71,8 +71,17 @@ it("fails by name when an append in progress never finishes", async () => {
   });
   await held.arrived();
   const ending = driven.cleanup();
-  await expect(ending).rejects.toThrow("appends to run.log to finish");
-  await expect(ending).rejects.toThrow("within 50 ms");
+  // 기다리던 단계의 이름은 덧붙이기 도움이 지은 글이라 하나였는지만 본다.
+  await expect(ending).rejects.toMatchObject({
+    name: "TestResourceFailure",
+    detail: {
+      code: "TIMEOUT",
+      stage: "release",
+      what: "appending to run.log",
+      ms: 50,
+      waiting: [{ stage: expect.any(String) }],
+    },
+  });
 });
 
 it("does not start the next append before the one in progress has finished", async () => {

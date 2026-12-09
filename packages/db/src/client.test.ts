@@ -1564,7 +1564,7 @@ it("signals every leftover Postgres even when one of them refuses its signal", a
     signal: "SIGKILL",
   });
   // 보내지 못한 첫 신호와, 그 대상이 시한 안에 끝나지 않은 것을 함께 알린다.
-  // 신호 실패는 `@babojubot/process`의 도움이 식별 값 없이 던져 그 오류 그대로 견준다.
+  // 신호 실패는 `@babojubot/process`의 도움이 낸 종류·code와 담긴 원인으로 견준다.
   expect(
     outcome instanceof AggregateError
       ? outcome.errors.map((error: unknown) =>
@@ -1574,7 +1574,9 @@ it("signals every leftover Postgres even when one of them refuses its signal", a
         )
       : outcome
   ).toEqual([
-    new Error(`프로세스 ${refused.pid}에 ${first}을 보내지 못했다`, {
+    expect.objectContaining({
+      name: "ProcessCheckFailure",
+      detail: { code: "SIGNAL_FAILED", pid: refused.pid, signal: first },
       cause: failure,
     }),
     { keptPid: refused.pid, waitedMs: 10000 },

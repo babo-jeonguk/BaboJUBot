@@ -50,7 +50,7 @@ it("refuses to arm the same path twice", async () => {
   const { file, replacement } = await scene();
   armSwap(folders, { path: file, replacement });
   expect(() => armSwap(folders, { path: file, replacement })).toThrow(
-    `${file} is already armed to swap`
+    expect.objectContaining({ name: "SwapAlreadyArmed", path: file })
   );
 });
 

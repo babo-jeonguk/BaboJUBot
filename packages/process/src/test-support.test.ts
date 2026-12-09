@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { testFolders } from "./test-folders.ts";
 import { callArming } from "./call-arming-support.ts";
 import { fileLinks, manualClock, reportedPid, within } from "./test-support.ts";
-import { withinDeadline, withinOn } from "./within-support.ts";
+import { withinDeadline } from "./within-support.ts";
+import { withinOn } from "./within.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
 
@@ -65,22 +66,25 @@ it("measures its limit in real time while a test fakes the clock", async () => {
 
   await expect(
     within(new Promise<never>(() => {}), 50, "nothing arrived")
-  ).rejects.toThrow(new Error("nothing arrived within 50 ms"));
+  ).rejects.toMatchObject({
+    name: "TimeoutFailure",
+    what: "nothing arrived",
+    ms: 50,
+  });
 }, 5_000);
 
 // 패키지 안 seam: 시험이 시계를 옮겨 상한이 끝나는 때를 상태로 정한다.
 it("measures its limit on the timers it was given", async () => {
   const clock = manualClock();
+  const expired = new Error("nothing arrived");
   const waiting = awaitedLater(
-    withinOn(clock, new Promise<never>(() => {}), 50, "nothing arrived")
+    withinOn(clock, new Promise<never>(() => {}), 50, () => expired)
   );
   expect(clock.scheduled()).toEqual([50]);
   clock.advance(50);
-  await expect(waiting).rejects.toThrow(
-    new Error("nothing arrived within 50 ms")
-  );
+  await expect(waiting).rejects.toBe(expired);
   expect(
-    await withinOn(clock, Promise.resolve("arrived"), 50, "nothing arrived")
+    await withinOn(clock, Promise.resolve("arrived"), 50, () => expired)
   ).toBe("arrived");
   expect(clock.scheduled()).toEqual([]);
 });
@@ -92,9 +96,12 @@ describe("withinDeadline", () => {
         await deadline.within(Promise.resolve(), "the first stage");
         await deadline.within(new Promise<never>(() => {}), "the second stage");
       })
-    ).rejects.toThrow(
-      new Error("the step did not end within 50 ms (the second stage)")
-    );
+    ).rejects.toMatchObject({
+      name: "DeadlineFailure",
+      what: "the step did not end",
+      ms: 50,
+      waiting: [{ stage: "the second stage" }],
+    });
   }, 5_000);
 
   // 모으는 정리를 한 단계로 기다리면 기한 오류가 그 단계 이름만 남겨, 그 안의 어디에서 멈췄는지 가린다.
@@ -107,47 +114,49 @@ describe("withinDeadline", () => {
           progress: () => doing,
         });
       })
-    ).rejects.toThrow(
-      new Error(
-        "the step did not end within 50 ms (the close: closing connections)"
-      )
-    );
+    ).rejects.toMatchObject({
+      name: "DeadlineFailure",
+      waiting: [{ stage: "the close", doing: "closing connections" }],
+    });
   }, 5_000);
 
   // 진행을 읽지 못해도 기한은 선다: 읽기가 던져 기한의 실패를 만들지 못하면 기한이 지난 정리가 끝없이 기다린다.
   it("still ends at the deadline when a stage's progress cannot be read", async () => {
+    const unreadable = new Error("the handle is gone");
     await expect(
       withinDeadline(50, "the step did not end", async (deadline) => {
         await deadline.within(new Promise<never>(() => {}), "the close", {
           progress: () => {
-            throw new Error("the handle is gone");
+            throw unreadable;
           },
         });
       })
-    ).rejects.toThrow(
-      new Error(
-        "the step did not end within 50 ms (the close: its progress could not be read: the handle is gone)"
-      )
-    );
+    ).rejects.toMatchObject({
+      name: "DeadlineFailure",
+      waiting: [{ stage: "the close", progressFailure: unreadable }],
+    });
   }, 5_000);
 
   it("gives a stage begun after the deadline no time of its own", async () => {
-    const expired = "the step did not end within 50 ms (the first stage)";
+    const expired = {
+      name: "DeadlineFailure",
+      waiting: [{ stage: "the first stage" }],
+    };
     // 기한 뒤에 시작한 둘째 대기의 단언. 단계는 기한이 지난 뒤에도 이어 돌므로, 시작한 순간 건 단언을 이것으로 넘겨받아 기다린다.
     const second = Promise.withResolvers<{ checked: Promise<void> }>();
     await expect(
       withinDeadline(50, "the step did not end", async (deadline) => {
         await expect(
           deadline.within(new Promise<never>(() => {}), "the first stage")
-        ).rejects.toThrow(expired);
+        ).rejects.toMatchObject(expired);
         // 이미 끝난 대기라도 기한이 지난 뒤 시작했으면 그 실패로 거절한다.
         second.resolve({
           checked: expect(
             deadline.within(Promise.resolve("late"), "the second stage")
-          ).rejects.toThrow(expired),
+          ).rejects.toMatchObject(expired),
         });
       })
-    ).rejects.toThrow(expired);
+    ).rejects.toMatchObject(expired);
     const { checked } = await within(
       second.promise,
       5_000,
@@ -159,18 +168,25 @@ describe("withinDeadline", () => {
   // 단계의 실패를 모으는 몸이 다른 단계를 기다리는 사이 기한이 지나도 먼저 난 실패를 버리지 않는다.
   it("reports a stage failure it already saw together with the deadline that passed", async () => {
     const failure = new Error("the first stage failed");
-    await expect(
-      withinDeadline(50, "the step did not end", async (deadline) => {
+    const reported = withinDeadline(
+      50,
+      "the step did not end",
+      async (deadline) => {
         const failed = await attemptEach([
           () => deadline.within(Promise.reject(failure), "the first stage"),
           () =>
             deadline.within(new Promise<never>(() => {}), "the second stage"),
         ]);
         throw combinedFailure(failed, "the stages failed");
-      })
-    ).rejects.toMatchObject({
+      }
+    );
+    await expect(reported).rejects.toBeInstanceOf(AggregateError);
+    await expect(reported).rejects.toMatchObject({
       errors: [
-        new Error("the step did not end within 50 ms (the second stage)"),
+        {
+          name: "DeadlineFailure",
+          waiting: [{ stage: "the second stage" }],
+        },
         failure,
       ],
     });
@@ -189,16 +205,17 @@ describe("withinDeadline", () => {
         (deadline) => deadline.within(running, "the stage"),
         { lateFailure: late.resolve }
       )
-    ).rejects.toThrow(
-      new Error("the step did not end within 50 ms (the stage)")
-    );
+    ).rejects.toMatchObject({
+      name: "DeadlineFailure",
+      waiting: [{ stage: "the stage" }],
+    });
     const failure = new Error("the stage failed late");
     stage.reject(failure);
     await expect(
       within(reported, 5_000, "the late failure was not reported")
     ).resolves.toMatchObject({
-      message:
-        "the step did not end within 50 ms, and a stage still running failed afterwards",
+      name: "LateStageFailure",
+      expired: { name: "DeadlineFailure", waiting: [{ stage: "the stage" }] },
       cause: failure,
     });
     await expect(running).rejects.toBe(failure);
@@ -228,8 +245,8 @@ describe("withinDeadline", () => {
       (error: unknown) => error
     );
     expect(thrown).toMatchObject({
-      message:
-        "the step did not end within 50 ms (the cancelled stage; the other stage)",
+      name: "DeadlineFailure",
+      waiting: [{ stage: "the cancelled stage" }, { stage: "the other stage" }],
     });
     // 먼저 끝낸 단계가 기한의 실패로 끝난다. 알렸다면 늦은 실패 자리가 그것을 먼저 받는다(거절의 차례대로 받는다).
     cancelled.reject(thrown);
@@ -237,7 +254,11 @@ describe("withinDeadline", () => {
     other.reject(failure);
     await expect(
       within(reported, 5_000, "the late failure was not reported")
-    ).resolves.toMatchObject({ cause: failure });
+    ).resolves.toMatchObject({
+      name: "LateStageFailure",
+      expired: thrown,
+      cause: failure,
+    });
     await expect(cancelledStage).rejects.toBe(thrown);
     await expect(otherStage).rejects.toBe(failure);
   }, 10_000);
@@ -258,13 +279,13 @@ describe("withinDeadline", () => {
         },
         { lateFailure: late.resolve }
       )
-    ).rejects.toThrow(new Error("the step did not end within 50 ms"));
+    ).rejects.toMatchObject({ name: "DeadlineFailure", waiting: [] });
     body.reject(undefined);
     await expect(
       within(reported, 5_000, "the late failure was not reported")
     ).resolves.toMatchObject({
-      message:
-        "the step did not end within 50 ms, and a stage still running failed afterwards",
+      name: "LateStageFailure",
+      expired: { name: "DeadlineFailure", waiting: [] },
       cause: undefined,
     });
     await expect(running).rejects.toBeUndefined();
@@ -335,7 +356,11 @@ describe("reportedPid", () => {
     undefined,
   ])("rejects %j with what it was and what it got", (value) => {
     expect(() => reportedPid(value, "the pid file")).toThrow(
-      `the pid file is not a process number: ${JSON.stringify(value)}`
+      expect.objectContaining({
+        name: "NotAProcessNumber",
+        what: "the pid file",
+        value,
+      })
     );
   });
 });
@@ -358,7 +383,7 @@ describe("fileLinks", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "");
     const fault = { failRemove: "EBUSY", failedAt: [] as string[] };
     expect(() => linkCalls.run(fault, () => fileLinks(), owner)).toThrow(
-      expect.objectContaining({ code: "EBUSY", message: "EBUSY: refused" })
+      expect.objectContaining({ code: "EBUSY" })
     );
     // 지우기 실패는 그 확인이 만든 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);
@@ -391,9 +416,15 @@ describe("fileLinks", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "1");
     const refusal = { refuse: "EPERM", failedAt: [] as string[] };
     expect(() => linkCalls.run(refusal, () => fileLinks(), owner)).toThrow(
-      new Error(
-        "BABOJUBOT_REQUIRE_FILE_LINKS=1이라 파일 링크 시험은 필수인데 쓸 수 없다: 파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다"
-      )
+      expect.objectContaining({
+        name: "RequiredTestFailure",
+        code: "UNAVAILABLE",
+        detail: expect.objectContaining({
+          variable: "BABOJUBOT_REQUIRE_FILE_LINKS",
+          what: "파일 링크",
+        }),
+        cause: expect.objectContaining({ code: "EPERM" }),
+      })
     );
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);
@@ -405,7 +436,7 @@ describe("fileLinks", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "");
     const refusal = { refuse: "EIO", failedAt: [] as string[] };
     expect(() => linkCalls.run(refusal, () => fileLinks(), owner)).toThrow(
-      expect.objectContaining({ code: "EIO", message: "EIO: refused" })
+      expect.objectContaining({ code: "EIO" })
     );
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);

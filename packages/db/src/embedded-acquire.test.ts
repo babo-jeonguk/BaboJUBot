@@ -47,13 +47,20 @@ it(
     expect(
       refused instanceof EmbeddedPostgresFailure ? refused.detail : refused
     ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: process.pid });
-    await expect(test.cleanup()).rejects.toMatchObject({
-      message:
-        "an embedded cluster did not confirm its end after its start failed",
-      cause: {
-        errors: [refused, new Error(`a Postgres still runs in ${dataDir}`)],
+    const cleaning = test.cleanup();
+    await expect(cleaning).rejects.toMatchObject({
+      name: "TestResourceFailure",
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "an embedded cluster",
+        after: "start",
       },
+      cause: { errors: [refused, { name: "PostgresStillRuns", dataDir }] },
     });
+    await expect(cleaning).rejects.toHaveProperty(
+      "cause",
+      expect.any(AggregateError)
+    );
     // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 폴더는 남는다.
     outer.adopt(dataDir);
     outer.adopt(`${dataDir}.owner`);
@@ -78,13 +85,20 @@ it(
     expect(
       refused instanceof EmbeddedPostgresFailure ? refused.detail : refused
     ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: process.pid });
-    await expect(test.cleanup()).rejects.toMatchObject({
-      message:
-        "an embedded database did not confirm its end after its start failed",
-      cause: {
-        errors: [refused, new Error(`a Postgres still runs in ${dataDir}`)],
+    const cleaning = test.cleanup();
+    await expect(cleaning).rejects.toMatchObject({
+      name: "TestResourceFailure",
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "an embedded database",
+        after: "start",
       },
+      cause: { errors: [refused, { name: "PostgresStillRuns", dataDir }] },
     });
+    await expect(cleaning).rejects.toHaveProperty(
+      "cause",
+      expect.any(AggregateError)
+    );
     // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 폴더는 남는다.
     outer.adopt(dataDir);
     outer.adopt(`${dataDir}.owner`);
