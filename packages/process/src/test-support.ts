@@ -180,7 +180,7 @@ export function probeEnvironment<T>({
   return undefined;
 }
 
-/** 그대로 `Number`로 바꾸면 빈 글자는 0(프로세스 그룹 전체에 가는 신호)이, 잘린 글자는 NaN(대상 없이 지나가는 확인)이 된다. 그래서 양의 정수 글자만 받는다. */
+/** 그대로 `Number`로 바꾸면 빈 글자는 0(프로세스 그룹 전체에 가는 신호)이, 잘린 글자는 NaN(대상 없이 지나가는 확인)이 된다. 그래서 숫자이거나 숫자 글자인 양의 정수만 받는다. */
 export function reportedPid(value: unknown, what: string): number {
   const pid =
     typeof value === "string" && /^\s*\d+\s*$/.test(value)

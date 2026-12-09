@@ -46,6 +46,7 @@ export function resourceOwner(
       }),
   }: {
     stopTimeoutMs?: number;
+    /** 지운 항목이 잠시 남는 볼륨(SMB 등)에서 `retryDelayMs`와 함께 늘린다. */
     retries?: number;
     retryDelayMs?: number;
     removeTimeoutMs?: number;

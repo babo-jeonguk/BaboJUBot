@@ -268,10 +268,9 @@ it("fails when the output ends without a line the pattern matches", async () => 
   );
 });
 
-// 출력의 끝을 시간으로 판정하면 늦게 닿은 줄을 놓친다: 자손이 프로그램이 끝난 뒤 준비 줄을 써 그 순서를 상태로 만든다.
 /**
  * `end`는 프로그램이 끝난 것을 Node가 본 뒤에 부른다: 그때 출력이 열려 있으면 출력을 쥔 쪽은 그 자손뿐이라 그것을 본 직후에만 그 번호로 끈다.
- * 출력은 곧바로 흐르게 해(읽는 쪽이 없어도) 출력의 끝이 늦지 않게 알려지게 한다.
+ * 띄운 직후 불러 출력을 곧바로 흐르게 해(읽는 쪽이 없어도) 끝이 늦지 않게 알려지게 한다: 이 장면의 프로그램은 준비 줄을 읽기 전에는 출력에 쓰지 않는다.
  */
 function outputHolder(child: ChildProcess, limitMs: number) {
   const output = child.stdout!;
@@ -377,8 +376,9 @@ it("rejects the wait for a descendant's number with what the program reported in
 });
 
 /**
- * 늦은 준비 줄 장면. 프로그램은 출력을 물려받은 자손을 떼어 띄우고, 시험이 시킬 때 끝난다. 자손(`descendant(port)`)은 시험의 서버에
- * 연결하고, 시험이 프로그램의 끝 뒤 가짜 시계를 5초 옮긴 다음 그 연결로 신호를 보낸다. 대기마다 `limitMs`를 상한으로 둔다.
+ * 늦은 준비 줄 장면: 출력의 끝을 시간으로 판정하면 늦게 닿은 줄을 놓치므로, 자손이 프로그램이 끝난 뒤 시험이 시킬 때 준비 줄을 써 순서를 상태로 만든다.
+ * 프로그램은 출력을 물려받은 자손을 떼어 띄우고 시험이 시킬 때 끝난다. 자손(`descendant(port)`)은 시험의 서버에 연결하고, 시험은 프로그램의
+ * 끝 뒤 가짜 시계를 5초 옮긴 다음 그 연결로 시킨다(자식의 입력은 자식이 끝날 때 Node가 닫아 통로가 되지 못한다). 대기마다 `limitMs`가 상한이다.
  */
 async function lateReadyLine(
   folders: ReturnType<typeof testFolders>,

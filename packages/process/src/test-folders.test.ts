@@ -1068,9 +1068,9 @@ it(
   backstopMs + 2 * outerMarginMs
 );
 
-// 확인 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다: 정리가 다른 획득을 기다리는 사이 늦게 끝난 것을 다시 읽지 않는다.
-// 순서는 시험의 문장 순서로만 선다(같은 길이 타이머의 차례는 Node가 보장하지 않는다). 확인 시한은 시험이 옮기는 시계(`manualClock`)로 잰다.
-// `clock.advance(1)`이 빠른 획득의 확인 시한을 동기로 거절한 뒤 빠른 획득이 끝나고, 먼저 job 큐에 든 시한 쪽이 경쟁을 이긴다(ECMAScript 명세).
+// 확인 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다. 순서는 시험 문장으로만 세우고(같은 길이 타이머의 차례는 Node가 보장하지 않는다) `manualClock`으로 잰다.
+// `clock.advance(1)`이 빠른 획득의 확인 시한을 동기로 거절한 뒤 빠른 획득이 끝나, 먼저 job 큐에 든 시한 쪽이 경쟁을 이긴다(ECMAScript 명세).
+// 늦은 끝을 기록하는 job은 본문이 느린 획득을 끝내기 전에 생겨 느린 확인보다 먼저 돌고, 느린 확인 시한(10초)은 시계를 옮기지 않아 울리지 않는다.
 
 it(
   "does not release an acquisition that ended only after its confirmation gave up, while the cleanup waited for another",
