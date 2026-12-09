@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, onTestFinished } from "vitest";
 import {
   defaultStopTimeoutMs,
+  realConfirmation,
   resourceOwner,
   type ConfirmWithin,
   type ResourceOwnerOptions,
 } from "./resource-owner-support.ts";
-import { within, withinOn } from "./within-support.ts";
-import type { Timers } from "./within-support.ts";
+import { realWithin } from "./within-support.ts";
+import { withinOn, type Timers } from "./within.ts";
 
 export type {
   Acquire,
@@ -24,7 +25,7 @@ type Hook = (cleanup: () => Promise<void>, timeout: number) => void;
 
 /** 시험마다 정리하면(기본 `afterEach`) 다음 시험 시작 때(`beforeEach`) 새로 연다. 다른 hook은 한 번 닫으면 닫힌 채다. */
 export function testFolders(hook?: Hook, options?: TestFoldersOptions) {
-  return foldersConfirmingWith(within, hook, options);
+  return foldersConfirmingWith(realConfirmation, hook, options);
 }
 
 type TestFoldersOptions = ResourceOwnerOptions & {
@@ -50,7 +51,7 @@ function foldersConfirmingWith(
 }
 
 export function drivenTestFolders(options?: TestFoldersOptions) {
-  return drivenConfirmingWith(within, options);
+  return drivenConfirmingWith(realConfirmation, options);
 }
 
 /** 패키지 안 seam: 정리의 확인 시한만 받은 시계로 잰다. 패키지 exports(`./testing`)에 넣지 않고 다시 내보내지 않는다. */
@@ -61,12 +62,12 @@ export function drivenTestFoldersOn(
   // 확인마다 실제 시간 상한도 둔다: 시험이 시계를 옮기기 전에 본문이 실패하면 정리가 옮겨지지 않는 시계를 기다리며 끝나지 않는다.
   const backstopMs = options?.stopTimeoutMs ?? defaultStopTimeoutMs;
   return drivenConfirmingWith(
-    (promise, ms, what) =>
+    (promise, ms, expired) =>
       withinOn(
         confirmationClock,
-        within(promise, backstopMs, `${what} on the real clock`),
+        realWithin(promise, backstopMs, () => expired(backstopMs, true)),
         ms,
-        what
+        () => expired(ms, false)
       ),
     options
   );

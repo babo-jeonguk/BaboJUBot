@@ -2,7 +2,7 @@
 
 import { combinedFailure } from "@babojubot/contracts/failure";
 import type { NotAcquiring } from "./acquire-types.ts";
-import type { Clock } from "./clock.ts";
+import { TimeoutFailure, withinOn, type Timers } from "./within.ts";
 
 // 시험이 가짜 시계를 켜도 상한은 실제 시간으로 잰다. Node `setTimeout`의 이름공간 값은 바꿀 수 있는 속성이라 함수 형으로만 받는다.
 const realSetTimeout: (
@@ -19,17 +19,14 @@ export const outerMarginMs = 5_000;
 
 /**
  * 상한이 지나도 `promise`가 쥔 자원은 그대로라 정리는 부른 쪽이 맡는다. 소유자의 획득은 받지 않는다(`NotAcquiring`): 상한 뒤 실패는 소유자의 `within`만 알린다.
- * 제품 코드는 시험 도움을 부르지 않아 같은 모양을 따로 둔다(supervised.ts `within`).
  */
 export function within<T>(
   promise: NotAcquiring<T>,
   ms: number,
   what: string
 ): Promise<T> {
-  return withinOn(realTimers, promise, ms, what);
+  return withinOn(realTimers, promise, ms, () => new TimeoutFailure(what, ms));
 }
-
-export type Timers = Pick<Clock, "setTimeout" | "clearTimeout">;
 
 const realTimers = {
   setTimeout: realSetTimeout,
@@ -37,27 +34,13 @@ const realTimers = {
     realClearTimeout(handle as ReturnType<typeof setTimeout>),
 } as const satisfies Timers;
 
-/** 패키지 안 seam: 받은 타이머로 잰다. 패키지 exports(`./test-support`)에 넣지 않고 다시 내보내지 않는다. */
-export async function withinOn<T>(
-  timers: Timers,
+/** 패키지 안 seam: 실제 시간으로 재고, 시한이 지나면 부른 module이 만든 실패(`expired`)로 거절한다. 패키지 exports에 넣지 않는다. */
+export function realWithin<T>(
   promise: Promise<T>,
   ms: number,
-  what: string
+  expired: () => Error
 ): Promise<T> {
-  let timer: unknown;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = timers.setTimeout(
-          () => reject(new Error(`${what} within ${ms} ms`)),
-          ms
-        );
-      }),
-    ]);
-  } finally {
-    timers.clearTimeout(timer);
-  }
+  return withinOn(realTimers, promise, ms, expired);
 }
 
 /** 넘기면 던지고, 획득한 자원은 그대로 남는다(정리는 그것을 놓지 않고 실패한다). */
@@ -80,19 +63,80 @@ export type Deadline = {
   part(ms: number): { remainingMs(): number };
 };
 
-export async function withinDeadline<T>(
+/** 기한이 지날 때 기다리던 단계. 진행을 알리는 단계는 그때 하던 일(`doing`)이나, 그것을 읽지 못한 원인(`progressFailure`)을 함께 둔다. */
+export type WaitingStage =
+  | { stage: string }
+  | { stage: string; doing: string }
+  | { stage: string; progressFailure: unknown };
+
+const stageNamed = (waiting: WaitingStage) => {
+  if ("doing" in waiting) return `${waiting.stage}: ${waiting.doing}`;
+  if ("progressFailure" in waiting) {
+    const failure = waiting.progressFailure;
+    return `${waiting.stage}: its progress could not be read: ${failure instanceof Error ? failure.message : String(failure)}`;
+  }
+  return waiting.stage;
+};
+
+export const stagesNamed = (waiting: readonly WaitingStage[]) =>
+  waiting.length ? ` (${waiting.map(stageNamed).join("; ")})` : "";
+
+/** 기한(`withinDeadline`) 안에 끝나지 않았다. `what`은 부른 쪽이 준 이름이다. */
+export class DeadlineFailure extends Error {
+  override readonly name = "DeadlineFailure";
+  readonly what: string;
+  readonly ms: number;
+  readonly waiting: readonly WaitingStage[];
+  constructor(what: string, ms: number, waiting: readonly WaitingStage[]) {
+    super(`${what} within ${ms} ms${stagesNamed(waiting)}`);
+    this.what = what;
+    this.ms = ms;
+    this.waiting = waiting;
+  }
+}
+
+/** 기한이 지난 뒤에 아직 돌던 단계가 실패했다. `expired`는 그 기한의 실패다. */
+export class LateStageFailure extends Error {
+  override readonly name = "LateStageFailure";
+  readonly expired: Error;
+  constructor(expired: Error, summary: string, cause: unknown) {
+    super(`${summary}, and a stage still running failed afterwards`, { cause });
+    this.expired = expired;
+  }
+}
+
+type LateFailure = (failure: Error) => void;
+
+const uncaught: LateFailure = (failure) =>
+  queueMicrotask(() => {
+    throw failure;
+  });
+
+export function withinDeadline<T>(
   ms: number,
   what: string,
   run: (deadline: Deadline) => Promise<T>,
-  {
-    lateFailure = (failure) =>
-      queueMicrotask(() => {
-        throw failure;
-      }),
-  }: {
-    lateFailure?: (failure: Error) => void;
-  } = {}
+  { lateFailure = uncaught }: { lateFailure?: LateFailure } = {}
 ): Promise<T> {
+  return deadlineOf(ms, run, {
+    expired: (waiting) => new DeadlineFailure(what, ms, waiting),
+    lateFailure,
+  });
+}
+
+/** 패키지 안 seam: 기한이 지나면 부른 module이 만든 실패(`expired`, 그때 기다리던 단계)로 거절한다. 패키지 exports에 넣지 않는다. */
+export async function deadlineOf<T>(
+  ms: number,
+  run: (deadline: Deadline) => Promise<T>,
+  {
+    expired: expiredFailure,
+    lateFailure = uncaught,
+  }: {
+    expired: (waiting: readonly WaitingStage[]) => Error;
+    lateFailure?: LateFailure;
+  }
+): Promise<T> {
+  const summary = () => expiredFailure([]).message;
   const end = realNow() + ms;
   /** 같은 이름의 단계가 여럿일 수 있어 항목마다 객체 하나다. */
   type Stage = {
@@ -112,37 +156,30 @@ export async function withinDeadline<T>(
     (failure instanceof AggregateError &&
       failure.errors.length > 0 &&
       failure.errors.every(known));
-  const late = (failure: unknown) =>
-    lateFailure(
-      new Error(
-        `${what} within ${ms} ms, and a stage still running failed afterwards`,
-        { cause: failure }
-      )
-    );
-  const watchLate = (entry: Stage, promise: Promise<unknown>) => {
+  const late = (after: Error, failure: unknown) =>
+    lateFailure(new LateStageFailure(after, summary(), failure));
+  const watchLate = (entry: Stage, after: Error, promise: Promise<unknown>) => {
     promise.catch((failure: unknown) => {
-      if (!known(failure)) late(failure);
+      if (!known(failure)) late(after, failure);
       entry.failure = { error: failure };
     });
   };
   const expired = new Promise<never>((_, reject) => {
     timer = realSetTimeout(() => {
-      const names = stages
+      const waiting = stages
         .filter(({ waiting }) => waiting)
-        .map(({ stage, progress }) => {
-          if (!progress) return stage;
+        .map(({ stage, progress }): WaitingStage => {
+          if (!progress) return { stage };
           // 진행을 읽지 못해도 기한은 선다(읽기의 실패는 그 단계의 설명에 남긴다).
           try {
-            return `${stage}: ${progress()}`;
+            return { stage, doing: progress() };
           } catch (error) {
-            return `${stage}: its progress could not be read: ${error instanceof Error ? error.message : String(error)}`;
+            return { stage, progressFailure: error };
           }
-        })
-        .join("; ");
-      passed = new Error(
-        `${what} within ${ms} ms${names ? ` (${names})` : ""}`
-      );
-      reject(passed);
+        });
+      const failure = expiredFailure(waiting);
+      passed = failure;
+      reject(failure);
     }, ms);
   });
   const deadline: Deadline = {
@@ -152,14 +189,14 @@ export async function withinDeadline<T>(
       // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다: 그 뒤의 거절은 늦은 실패로 드러낸다.
       // 지난 실패를 앞에 두어, 이미 끝난 `promise`가 있어도 그 실패가 먼저다.
       if (passed) {
-        watchLate(entry, promise);
+        watchLate(entry, passed, promise);
         return Promise.race([expired, promise]);
       }
       try {
         return await Promise.race([promise, expired]);
       } catch (error) {
         // 기한 안에 난 단계의 실패는 항목에 남긴다. 기한이 먼저 끝났으면 그 단계는 아직 돈다: 그 뒤의 실패를 늦은 실패로 받는다.
-        if (error === passed) watchLate(entry, promise);
+        if (passed && error === passed) watchLate(entry, passed, promise);
         else entry.failure = { error };
         throw error;
       } finally {
@@ -178,18 +215,19 @@ export async function withinDeadline<T>(
   try {
     return await Promise.race([running, expired]);
   } catch (error) {
-    if (error !== passed) throw error;
+    if (!passed || error !== passed) throw error;
+    const after = passed;
     // 기한이 먼저 지났다. 기한 안에서 거절된 단계의 실패는 지금 함께 알리고, 계속 도는 `run`의 실패는 아직 알리지 않은 것만 늦은 실패로
     // 받는다.
     running.catch((failure: unknown) => {
-      if (!known(failure)) late(failure);
+      if (!known(failure)) late(after, failure);
     });
     throw combinedFailure(
       [
         passed,
         ...stages.flatMap(({ failure }) => (failure ? [failure.error] : [])),
       ],
-      `${what} within ${ms} ms`
+      summary()
     );
   } finally {
     realClearTimeout(timer);

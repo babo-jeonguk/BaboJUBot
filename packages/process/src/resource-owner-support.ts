@@ -10,7 +10,16 @@ import {
 } from "@babojubot/contracts";
 import { callAttribution } from "./call-arming-support.ts";
 import { folderMakeMs, removeFolderWithin } from "./test-cleanup.ts";
-import { within, withinDeadline } from "./within-support.ts";
+import { deadlineOf, realWithin, within } from "./within-support.ts";
+import { TimeoutFailure } from "./within.ts";
+import { failingWithins, ownerWithinFailing } from "./owner-within.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+  testResourceMessage,
+  type TestResourceFailureDetail,
+  type TestResourceStage,
+} from "./resource-owner-failure.ts";
 import type {
   Acquire,
   AcquiredRejection,
@@ -21,7 +30,7 @@ import type {
   OwnedSignal,
   Release,
 } from "./acquire-types.ts";
-import type { Deadline } from "./within-support.ts";
+import type { Deadline, WaitingStage } from "./within-support.ts";
 
 export const defaultStopTimeoutMs = 10_000;
 
@@ -29,8 +38,19 @@ export const defaultStopTimeoutMs = 10_000;
 export type ConfirmWithin = (
   promise: Promise<unknown>,
   ms: number,
-  what: string
+  expired: (ms: number, onRealClock: boolean) => Error
 ) => Promise<unknown>;
+
+/** 끝 확인을 실제 시간으로 잰다(`drivenTestFoldersOn` 말고 모든 소유자). */
+export const realConfirmation: ConfirmWithin = (promise, ms, expired) =>
+  realWithin(promise, ms, () => expired(ms, false));
+
+const timeout = (
+  stage: TestResourceStage,
+  what: string,
+  ms: number,
+  waiting: readonly WaitingStage[] = []
+) => new TestResourceFailure({ code: "TIMEOUT", stage, what, ms, waiting });
 
 /** 끝 확인 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 폴더와 함께 남긴다: 언제 끝날지 모르는 획득을 놓을 정리가 없고, 그 실패는 이미 알렸다. */
 export function resourceOwner(
@@ -111,8 +131,7 @@ export function resourceOwner(
   const rounds = callAttribution<Round>();
   const open = () => {
     const owning = rounds.current() ?? round;
-    if (owning.closed)
-      throw new Error("the test folders were already cleaned up");
+    if (owning.closed) throw new TestResourceFailure({ code: "CLOSED" });
     return owning;
   };
   /** 닫힌 회차 뒤 새 회차를 연다(시험마다 정리하는 어댑터가 다음 시험 시작 때 부른다). 열린 회차는 그대로 둔다. */
@@ -161,9 +180,8 @@ export function resourceOwner(
     value: unknown
   ) => {
     let released: { failure: unknown } | undefined;
-    return (entry.ending ??= withinDeadline(
+    return (entry.ending ??= deadlineOf(
       entry.releaseMs,
-      `${entry.what} did not stop`,
       async (deadline): Promise<Ending> => {
         const failed = await entry.release(value, deadline).then(
           () => undefined,
@@ -177,18 +195,31 @@ export function resourceOwner(
         await entry.failedRelease(failed.failure, value, deadline);
         return { judged: failed.failure };
       },
-      { lateFailure }
+      {
+        expired: (waiting) =>
+          timeout("release", entry.what, entry.releaseMs, waiting),
+        lateFailure,
+      }
     ).catch((error: unknown) => {
       if (released === undefined || !entry.failedRelease) throw error;
-      throw unconfirmedEnd(
-        `${entry.what} did not confirm its end after its release failed`,
-        released.failure,
-        error
-      );
+      throw unconfirmedEnd(entry.what, "release", released.failure, error);
     }));
   };
-  const unconfirmedEnd = (what: string, failure: unknown, judgement: unknown) =>
-    new Error(what, { cause: combinedFailure([failure, judgement], what) });
+  const unconfirmedEnd = (
+    what: string,
+    after: "start" | "release",
+    failure: unknown,
+    judgement: unknown
+  ) => {
+    const detail: TestResourceFailureDetail = {
+      code: "END_UNCONFIRMED",
+      what,
+      after,
+    };
+    return new TestResourceFailure(detail, {
+      cause: combinedFailure([failure, judgement], testResourceMessage(detail)),
+    });
+  };
   function acquire<V>(
     start: () => Promise<V>,
     release: Release<V>,
@@ -241,21 +272,22 @@ export function resourceOwner(
     acquired: Acquiring<T>,
     ms: number,
     failure: string,
-    waited?: Promise<W>
+    {
+      waited,
+      expired = () => new TimeoutFailure(failure, ms),
+    }: { waited?: Promise<W>; expired?: () => Error } = {}
   ): Promise<W> {
     if (!byStarted.has(acquired)) return notAcquisition(failure);
     // `waited`가 없으면 획득 그 자체를 기다린다(그때 `W`는 형의 기본값 `T`다).
-    return within(
+    return realWithin(
       waited ?? (acquired as Promise<unknown> as Promise<W>),
       ms,
-      failure
+      expired
     );
   }
   const notAcquisition = (failure: string) =>
     Promise.reject(
-      new TypeError(
-        `${failure}: the awaited promise is not an acquisition of these test folders`
-      )
+      new TestResourceMisuse({ code: "NOT_ACQUISITION", what: failure })
     );
   /**
    * 본문이 끝 확인 시한보다 오래 기다리면 본문이 먼저 실패한 길에서 정리가 정상 길의 끝을 기다리지 못해 거절한다(fail closed).
@@ -268,23 +300,36 @@ export function resourceOwner(
   ): Promise<never> | undefined =>
     ms > entry.startMs
       ? Promise.reject(
-          new TypeError(
-            `${failure}: the test waits ${ms} ms for ${entry.what}, longer than its owner confirms its end (${entry.startMs} ms); give the acquisition the named limit the test waits with as its startMs`
-          )
+          new TestResourceMisuse({
+            code: "WAITS_LONGER",
+            what: failure,
+            acquisition: entry.what,
+            ms,
+            startMs: entry.startMs,
+          })
         )
       : undefined;
-  function bodyWithin<T>(
+  function bodyWithinFailing<T>(
     acquired: Acquiring<T>,
     ms: number,
-    failure: string
+    failure: string,
+    expired?: () => Error
   ): Promise<T> {
     const entry = byStarted.get(acquired);
     if (!entry) return notAcquisition(failure);
     return (
       waitLongerThanConfirmed(entry, ms, failure) ??
-      acquiredWithin(acquired, ms, failure)
+      acquiredWithin(acquired, ms, failure, { expired })
     );
   }
+  function bodyWithin<T>(
+    acquired: Acquiring<T>,
+    ms: number,
+    failure: string
+  ): Promise<T> {
+    return bodyWithinFailing(acquired, ms, failure);
+  }
+  failingWithins.set(bodyWithin, bodyWithinFailing);
   function acquiredRejection(
     acquired: Acquiring<unknown>,
     ms: number,
@@ -297,7 +342,10 @@ export function resourceOwner(
     return within(
       acquired.then(
         (value: unknown) => {
-          throw new Error(`${failure}: it was acquired`, { cause: value });
+          throw new TestResourceFailure(
+            { code: "ACQUIRED_NOT_REFUSED", what: failure },
+            { cause: value }
+          );
         },
         (reason: unknown) => ({ reason })
       ),
@@ -317,19 +365,17 @@ export function resourceOwner(
     unless?: Acquiring<unknown>
   ): Promise<void> =>
     unless
-      ? acquiredWithin(
-          unless,
-          ms,
-          failure,
-          Promise.race([
+      ? acquiredWithin(unless, ms, failure, {
+          waited: Promise.race([
             arrival,
             unless.then((value: unknown) => {
-              throw new Error(`${failure}: the work ended before it arrived`, {
-                cause: value,
-              });
+              throw new TestResourceFailure(
+                { code: "ENDED_BEFORE_ARRIVAL", what: failure },
+                { cause: value }
+              );
             }),
-          ])
-        )
+          ]),
+        })
       : within(arrival, ms, failure);
   const close = async () => {
     const ending = round;
@@ -358,14 +404,20 @@ export function resourceOwner(
           await confirmWithin(
             settled(entry.acquiring),
             entry.startMs,
-            `the acquisition of ${entry.what} did not end`
+            (ms, onRealClock) =>
+              timeout(
+                onRealClock ? "acquisition on the real clock" : "acquisition",
+                entry.what,
+                ms
+              )
           );
           const { outcome } = entry;
           // 등록이 결과를 받지 못했으면 끝을 확인하지 못한 것이다(지우지 않는다).
           if (outcome === undefined)
-            throw new Error(
-              `the acquisition of ${entry.what} ended without a recorded outcome`
-            );
+            throw new TestResourceFailure({
+              code: "NO_OUTCOME",
+              what: entry.what,
+            });
           return { entry, confirmed: true as const, outcome };
         } catch (failure) {
           return { entry, confirmed: false as const, failure };
@@ -387,7 +439,12 @@ export function resourceOwner(
     // 기다림이 끝났다고 부른 쪽이 결과를 받은 것은 아니라서 `received` 표시가 없는 거절은 모두 알린다(두 번 보여도 잃지 않는 쪽).
     const failedAcquisitions = confirmed.flatMap(({ entry, outcome }) =>
       !outcome.acquired && !entry.failedStart && !entry.received
-        ? [new Error(`${entry.what} failed`, { cause: outcome.failure })]
+        ? [
+            new TestResourceFailure(
+              { code: "UNRECEIVED_FAILURE", what: entry.what },
+              { cause: outcome.failure }
+            ),
+          ]
         : []
     );
     for (const confirmation of confirmations)
@@ -397,8 +454,8 @@ export function resourceOwner(
           // 판정이 있는 시작은 확인을 포기한 뒤의 거절을 판정할 수 없다: 그 끝을 확인하지 못한 것이라 원인과 함께 알린다.
           if (!entry.received || entry.failedStart)
             lateFailure(
-              new Error(
-                `${entry.what} failed after the cleanup stopped waiting for it`,
+              new TestResourceFailure(
+                { code: "FAILED_AFTER_CLEANUP", what: entry.what },
                 { cause: late }
               )
             );
@@ -417,19 +474,21 @@ export function resourceOwner(
       .flatMap(({ entry, outcome }) => {
         const { failedStart } = entry;
         if (outcome.acquired || !failedStart) return [];
-        const what = `${entry.what} did not confirm its end after its start failed`;
         return [
           () =>
-            withinDeadline(
+            deadlineOf(
               entry.releaseMs,
-              what,
               (deadline) =>
                 failedStart(outcome.failure, deadline, {
                   received: entry.received === true,
                 }),
-              { lateFailure }
+              {
+                expired: (waiting) =>
+                  timeout("judgement", entry.what, entry.releaseMs, waiting),
+                lateFailure,
+              }
             ).catch((error: unknown) => {
-              throw unconfirmedEnd(what, outcome.failure, error);
+              throw unconfirmedEnd(entry.what, "start", outcome.failure, error);
             }),
         ];
       })
@@ -449,11 +508,14 @@ export function resourceOwner(
             return [];
           return [
             () =>
-              withinDeadline(
+              deadlineOf(
                 releaseMs,
-                `${what} was not released`,
                 (deadline) => release.whenEnded(value, deadline),
-                { lateFailure }
+                {
+                  expired: (waiting) =>
+                    timeout("release after the end", what, releaseMs, waiting),
+                  lateFailure,
+                }
               ),
           ];
         })
@@ -469,9 +531,11 @@ export function resourceOwner(
         .map(({ folder, what }) => async () => {
           // 형이 막는 것을 우회한 값은 경로로 바꿔 지우지 않는다.
           if (typeof folder !== "string")
-            throw new TypeError(
-              `${what} was acquired as ${typeof folder}, not a folder path; it is not removed`
-            );
+            throw new TestResourceMisuse({
+              code: "NOT_FOLDER_PATH",
+              what,
+              valueType: typeof folder,
+            });
           await removeFolderWithin(folder, {
             retries,
             retryDelayMs,
@@ -490,20 +554,23 @@ export function resourceOwner(
         acquired instanceof Promise
           ? byStarted.get(acquired)
           : byValue.get(acquired);
-      if (!entry)
-        throw new TypeError(
-          "the value to end is not an acquisition of these test folders"
-        );
+      if (!entry) throw new TestResourceMisuse({ code: "END_NOT_ACQUISITION" });
       if (!hasReleaseFunction(entry))
-        throw new TypeError(
-          `${entry.what} has no release to run before the cleanup; the cleanup ends it`
-        );
+        throw new TestResourceMisuse({ code: "NO_RELEASE", what: entry.what });
       const value =
         acquired instanceof Promise
           ? await acquiredWithin(
               acquired as Acquiring<unknown>,
               entry.startMs,
-              `${entry.what} was not acquired before its end`
+              entry.what,
+              {
+                expired: () =>
+                  timeout(
+                    "acquisition before its end",
+                    entry.what,
+                    entry.startMs
+                  ),
+              }
             )
           : acquired;
       const ended = await releaseOnce(entry, value);
@@ -609,7 +676,7 @@ export async function withOwner<T>(
   body: (owner: ResourceOwner) => Promise<T> | T,
   options?: ResourceOwnerOptions
 ): Promise<T> {
-  const { owner, close } = resourceOwner(within, options);
+  const { owner, close } = resourceOwner(realConfirmation, options);
   let outcome: { failed: false; value: T } | { failed: true; error: unknown };
   try {
     outcome = { failed: false, value: await body(owner) };
@@ -636,10 +703,12 @@ export async function ownedStep<T>(
   work: () => Promise<T>,
   ms: number
 ): Promise<T> {
-  return owner.within(
+  return ownerWithinFailing(
+    owner,
     owner.acquire(work, "ends by itself", what, { startMs: ms }),
     ms,
-    `${what} did not end`
+    what,
+    () => timeout("step", what, ms)
   );
 }
 

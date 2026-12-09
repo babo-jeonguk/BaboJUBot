@@ -5,11 +5,11 @@ import {
   endLimitMs,
   startError,
   superviseTree,
-  within,
   type LaunchedTree,
   type TreeLaunch,
 } from "./supervised.ts";
 import { ForeignMarker } from "./lease.ts";
+import { within } from "./within.ts";
 import { supervisorLaunch, supervisorProblem } from "./supervisor.ts";
 
 export { prepareSupervisor } from "./supervisor.ts";
