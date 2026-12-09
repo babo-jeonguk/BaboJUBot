@@ -339,6 +339,8 @@ describe("notification content", () => {
       attempts: 1,
       nextAttemptAt: new Date(now.getTime() + 1_000).toISOString(),
     });
+    // 원인은 기록된다(저장된 글의 내용은 보지 않는다).
+    expect(entry.delivery.lastError?.length).toBeGreaterThan(0);
   });
 });
 

@@ -11,6 +11,7 @@ import {
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,
   embeddedFailure,
+  loggedCauses,
   loggedCodes,
 } from "./testing.ts";
 
@@ -98,7 +99,7 @@ vi.mock("node:fs", async (importOriginal) => {
 function logged() {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  return () => [...error.mock.calls, ...warn.mock.calls].flat();
+  return () => [...error.mock.calls, ...warn.mock.calls];
 }
 
 const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
@@ -320,7 +321,12 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
       expect(fs.existsSync(options.dataDir)).toBe(true);
       expect(fs.readdirSync(owners)).toEqual(["1"]);
       // 남긴 줄이 그 남은 cluster와 원인 코드를 함께 담는다.
-      expect(loggedCodes(logs())).toEqual(["EACCES"]);
+      expect(
+        loggedCauses(logs()).map(({ line, code }) => ({
+          code,
+          namesLeftover: line.includes(leftover),
+        }))
+      ).toEqual([{ code: "EACCES", namesLeftover: true }]);
     },
     embeddedTestTimeoutMs
   );

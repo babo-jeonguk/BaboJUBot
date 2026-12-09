@@ -363,7 +363,7 @@ describe("embedded Postgres lifetime", () => {
       const script = `
       const { openDatabase } = await import(${JSON.stringify(clientModule)});
       await openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } })
-        .then(() => console.log("started"), (error) => console.log("failed:", error.message));
+        .then(() => console.log("started"), (error) => console.log(JSON.stringify({ code: error.code, message: error.message })));
     `;
       const child = owner.ownChild(() =>
         spawn(process.execPath, ["--input-type=module", "-e", script], {
@@ -392,10 +392,11 @@ describe("embedded Postgres lifetime", () => {
         "the child's output did not end"
       );
 
-      // 왜 끝났는지 알 수 있어야 한다. 시스템마다 이유가 달라 Postgres가 남긴 말을 그대로 보인다.
-      expect(output).toMatch(
-        /failed: embedded Postgres exited before it was ready: \S+/
-      );
+      // 왜 끝났는지 알 수 있어야 한다. 시스템마다 이유가 달라 Postgres가 남긴 말을 그대로 보이므로, 문구 끝에 그 말이 붙었는지만 본다.
+      expect(JSON.parse(output)).toEqual({
+        code: "EMBEDDED_EXITED_BEFORE_READY",
+        message: expect.stringMatching(/: \S/),
+      });
     },
     embeddedTestTimeoutMs
   );
@@ -1193,9 +1194,9 @@ describe("a Postgres left by a killed process", () => {
       );
       // 비어 있지 않은 폴더에는 initdb가 cluster를 만들지 않는다.
       fs.writeFileSync(path.join(options.dataDir, "unrelated"), "");
-      await expect(acquireEmbeddedCluster(owner, options)).rejects.toThrow(
-        "could not create embedded Postgres"
-      );
+      expect(
+        await embeddedFailure(acquireEmbeddedCluster(owner, options))
+      ).toEqual({ code: "EMBEDDED_CREATE_FAILED" });
       expect(fs.existsSync(options.dataDir)).toBe(false);
       expect(fs.existsSync(`${options.dataDir}.owner`)).toBe(false);
     },
@@ -1563,18 +1564,20 @@ it("signals every leftover Postgres even when one of them refuses its signal", a
     signal: "SIGKILL",
   });
   // 보내지 못한 첫 신호와, 그 대상이 시한 안에 끝나지 않은 것을 함께 알린다.
-  expect(outcome).toBeInstanceOf(AggregateError);
+  // 신호 실패는 `@babojubot/process`의 도움이 식별 값 없이 던져 그 오류 그대로 견준다.
   expect(
-    (outcome as AggregateError).errors.map((error: Error) => [
-      error.message,
-      error.cause,
-    ])
+    outcome instanceof AggregateError
+      ? outcome.errors.map((error: unknown) =>
+          error instanceof PostgresKept
+            ? { keptPid: error.pid, waitedMs: error.waitedMs }
+            : error
+        )
+      : outcome
   ).toEqual([
-    [`프로세스 ${refused.pid}에 ${first}을 보내지 못했다`, failure],
-    [
-      `Postgres ${refused.pid} did not end within 10000 ms after SIGKILL; its folder is kept`,
-      undefined,
-    ],
+    new Error(`프로세스 ${refused.pid}에 ${first}을 보내지 못했다`, {
+      cause: failure,
+    }),
+    { keptPid: refused.pid, waitedMs: 10000 },
   ]);
 });
 
@@ -1626,11 +1629,22 @@ async function killPostgres(...targets: Postgres[]) {
     ...targets.map((target) => async () => {
       // SIGKILL 뒤 시한 안에 끝나지 않았으면 남은 것으로 알린다. 끝을 묻는 조회가 실패하면 그 원인 그대로 알린다.
       if (!(await endsWithin(target, postgresEndMs)))
-        throw new Error(
-          `Postgres ${target.pid} did not end within ${postgresEndMs} ms after SIGKILL; its folder is kept`
-        );
+        throw new PostgresKept(target.pid, postgresEndMs);
     }),
   ]);
+}
+
+/** SIGKILL 뒤 `waitedMs` 안에 끝나지 않아 그 폴더를 남긴다. */
+class PostgresKept extends Error {
+  readonly pid: number;
+  readonly waitedMs: number;
+  constructor(pid: number, waitedMs: number) {
+    super(
+      `Postgres ${pid} did not end within ${waitedMs} ms after SIGKILL; its folder is kept`
+    );
+    this.pid = pid;
+    this.waitedMs = waitedMs;
+  }
 }
 
 type Spawned = ReturnType<typeof spawn>;
@@ -1759,22 +1773,20 @@ it(
       () => new Error("the last query on the cut connection did not fail"),
       (error: unknown) => error
     );
-    expect(lastError).toBeInstanceOf(DrizzleQueryError);
-    expect(failure).toBeInstanceOf(DrizzleQueryError);
+    // 원인은 code 없는 pg의 글뿐이라 drizzle이 감싼 질의와 인자, 원인이 오류임까지 본다.
     expect(
-      [lastError, failure].map((error) => [
-        (error as Error).message,
-        ((error as Error).cause as Error).message,
-      ])
+      [lastError, failure].map((error) =>
+        error instanceof DrizzleQueryError
+          ? {
+              query: error.query,
+              params: error.params,
+              causedByError: error.cause instanceof Error,
+            }
+          : error
+      )
     ).toEqual([
-      [
-        "Failed query: select 1\nparams: ",
-        "Client has encountered a connection error and is not queryable",
-      ],
-      [
-        "Failed query: rollback\nparams: ",
-        "Client has encountered a connection error and is not queryable",
-      ],
+      { query: "select 1", params: [], causedByError: true },
+      { query: "rollback", params: [], causedByError: true },
     ]);
   },
   databaseTestTimeoutMs

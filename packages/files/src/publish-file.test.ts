@@ -116,21 +116,30 @@ describe("publishing a file in one step", () => {
       failedAt.map((file) => path.basename(file))
     );
     // 지우지 못한 것은 원인과 함께 남긴다.
-    expect(loggedCodes(warn.mock.calls.flat())).toEqual(["EIO"]);
+    expect(loggedCodes(warn.mock.calls)).toEqual(["EIO"]);
   });
 });
 
 /**
- * 진단 로그로 남긴 값마다 줄 끝의 원인 코드(`… (CODE)`)를 차례대로 돌려준다. 글은 사람이 읽는 안내라 보지 않는다.
- * 오류 객체가 섞였거나(진단은 코드로만 남긴다) 그 모양이 아닌 줄이면 던진다.
+ * 진단 로그 호출마다 그 줄과 줄 끝의 원인 코드(`… (CODE)`). 글은 사람이 읽는 안내라 시험은 코드와 줄에 든 값(경로 등)만 본다.
+ * 호출의 인자가 줄 하나가 아니거나(오류 객체를 함께 넘김 등) 줄 끝이 원인 코드가 아니면 던진다.
  */
-function loggedCodes(values: readonly unknown[]): string[] {
-  return values.map((value) => {
-    if (typeof value !== "string")
-      throw new Error(`a logged value is not a line: ${String(value)}`);
-    const code = /\(([^()\s]+)\)$/.exec(value)?.[1];
+function loggedCauses(
+  calls: readonly (readonly unknown[])[]
+): { line: string; code: string }[] {
+  return calls.map((call) => {
+    const [line, ...rest] = call;
+    if (typeof line !== "string" || rest.length > 0)
+      throw new Error(
+        `a log call did not pass one line: ${call.map(String).join(", ")}`
+      );
+    const code = /\(([^()\s]+)\)$/.exec(line)?.[1];
     if (code === undefined)
-      throw new Error(`a logged line does not end with a cause code: ${value}`);
-    return code;
+      throw new Error(`a logged line does not end with a cause code: ${line}`);
+    return { line, code };
   });
 }
+
+/** 진단 로그 호출마다의 원인 코드(`loggedCauses`). */
+const loggedCodes = (calls: readonly (readonly unknown[])[]) =>
+  loggedCauses(calls).map(({ code }) => code);

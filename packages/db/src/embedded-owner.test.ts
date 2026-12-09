@@ -20,7 +20,7 @@ import {
   acquireEmbeddedCluster,
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,
-  loggedCodes,
+  loggedCauses,
 } from "./testing.ts";
 
 // 주인 연결은 이 사용자 전용 폴더에만 두고, 다른 프로세스는 기록의 자리로 연결만 해 볼 뿐 지우지 않는다.
@@ -515,9 +515,12 @@ describe.runIf(posix)(
         await expect(startOwned({ dataDir, persistent: true })).rejects.toBe(
           failure
         );
-        expect(loggedCodes(logged.mock.calls.flat())).toEqual([
-          "EMBEDDED_OWNER_CLOSE_FAILED",
-        ]);
+        expect(
+          loggedCauses(logged.mock.calls).map(({ line, code }) => ({
+            code,
+            namesFolder: line.includes(dataDir),
+          }))
+        ).toEqual([{ code: "EMBEDDED_OWNER_CLOSE_FAILED", namesFolder: true }]);
         await owner.end(closeFailsInjection);
         // 닫기 실패는 이번에 연 그 연결에서 났다.
         expect(inject.listened).toHaveLength(1);
@@ -587,7 +590,11 @@ describe.runIf(posix)(
         expect(
           inject.listens.map(({ handle }) => path.dirname(handle))
         ).toEqual(candidates);
-        expect(refused).toMatchObject({ code: "EMBEDDED_NO_OWNER_FOLDER" });
+        expect(
+          refused instanceof EmbeddedPostgresFailure
+            ? { code: refused.code }
+            : refused
+        ).toEqual({ code: "EMBEDDED_NO_OWNER_FOLDER" });
         const cause = (refused as Error).cause;
         // 듣기 실패는 그 자리를 이름에 담는다(Node의 listen 오류도 그렇다). 후보마다 그 실패가 그대로 남는다.
         expect(cause).toBeInstanceOf(AggregateError);

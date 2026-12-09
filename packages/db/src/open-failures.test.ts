@@ -180,7 +180,7 @@ function refusedOpen(fault: Fault) {
 function logged() {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  return () => [...error.mock.calls, ...warn.mock.calls].flat();
+  return () => [...error.mock.calls, ...warn.mock.calls];
 }
 
 const embedded = { embedded: { dataDir: "unused", persistent: true } };
