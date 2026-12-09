@@ -1075,14 +1075,16 @@ test("a job installs the packages before it runs a repository script that import
 
 // 재시도는 CI가 끝난 뒤 깨어나는 별도 workflow가 한다(#321). 이 workflow는 쓰기 토큰으로 돌므로 PR의 코드를 받거나 돌리지 않는다:
 // 기본 브랜치의 checkout(ref 없음)에 있는 스크립트만 돌리고, 토큰을 checkout에 남기지 않는다. 쓰기 권한은 재실행(actions)뿐이다.
-const retryWorkflow = parse(
-  readFileSync(
-    new URL("../.github/workflows/ci-unassigned-retry.yml", import.meta.url),
-    "utf8"
+const retryWorkflow = Object.freeze(
+  parse(
+    readFileSync(
+      new URL("../.github/workflows/ci-unassigned-retry.yml", import.meta.url),
+      "utf8"
+    )
   )
 );
-const retryStep = Object.values(retryWorkflow.jobs ?? {})[0]?.steps?.find(
-  (each) => each.run
+const retryStep = Object.freeze(
+  Object.values(retryWorkflow.jobs ?? {})[0]?.steps?.find((each) => each.run)
 );
 
 // 쓰기 토큰으로 도는 workflow라 모양 전체를 허용 목록으로 고정한다: 기본 브랜치 checkout(ref 없음·토큰 남기지 않음) → Node 준비 →
