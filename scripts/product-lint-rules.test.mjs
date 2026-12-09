@@ -651,6 +651,11 @@ test("product code does not chain follow-up work inside settled", async () => {
     "a chain in parentheses": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled((work.then(done)));\n`,
     "a renamed import": `import { settled as waited } from "@babojubot/contracts";\nexport const save = (work: Promise<string>, done: () => void) => waited(work.then(done));\n`,
     "a namespace import": `import * as failure from "@babojubot/contracts";\nexport const save = (work: Promise<string>, done: () => void) => failure.settled(work.then(done));\n`,
+    // 우회 모양: 변수에 담아 settled에만 넘기기, Promise.all 안, 곧 부르는 async 함수, 조건식의 한 갈래.
+    "a chain kept in a variable that only settled reads": `${settledImport}export const save = (work: Promise<string>, done: () => void) => {\n  const saving = work.then(done);\n  return settled(saving);\n};\n`,
+    "a chain inside Promise.all": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled(Promise.all([work.then(done)]));\n`,
+    "an async function called at once": `${settledImport}export const save = (work: Promise<string>, done: () => void) =>\n  settled(\n    (async () => {\n      await work;\n      done();\n    })()\n  );\n`,
+    "a chain in one branch of a condition": `${settledImport}export const save = (work: Promise<string>, done: () => void, ready: boolean) => settled(ready ? work.then(done) : work);\n`,
   };
   for (const place of [...productPlaces, "apps/web/src/chat.tsx"])
     for (const [shape, code] of Object.entries(chained)) {
@@ -667,6 +672,10 @@ test("product code does not chain follow-up work inside settled", async () => {
     // settled 뒤에 이은 일의 실패는 버려지지 않고 돌려준 promise로 간다.
     `${settledImport}export const after = (work: Promise<string>, next: () => Promise<void>) => settled(work).then(next);\n`,
     `${settledImport}export const all = (works: Promise<string>[]) => settled(Promise.all(works));\n`,
+    // 담은 변수를 다른 곳이 기다려 실패를 받으면 settled는 순서만 지킨다(apps/server/src/readiness.ts의 모양).
+    `${settledImport}export async function save(work: Promise<string>, done: () => void, report: (error: unknown) => void) {\n  const saving = work.then(done);\n  void settled(saving);\n  try {\n    await saving;\n  } catch (error) {\n    report(error);\n  }\n}\n`,
+    // 이름으로 부른 async 함수 안은 모양으로 볼 수 없다(CODING_STANDARDS.md의 지침과 리뷰가 본다).
+    `${settledImport}const run = async (work: Promise<string>) => (await work).trim();\nexport const save = (work: Promise<string>) => settled(run(work));\n`,
     // contracts의 settled가 아닌 같은 이름 함수.
     `const settled = (work: Promise<unknown>) => work;\nexport const save = (work: Promise<string>, done: () => void) => settled(work.then(done));\n`,
     `${settledImport}void settled;\nexport const save = (settled: (work: Promise<unknown>) => void, work: Promise<string>, done: () => void) => settled(work.then(done));\n`,

@@ -982,6 +982,18 @@ const productOriginCases = [
     use: (r) => `export const out = () => ${r}("ps", []);\n`,
   },
   {
+    rule: "product/no-chained-settled",
+    value: { module: "@babojubot/contracts", path: ["settled"] },
+    use: (r) => `export const save = (work, done) => ${r}(work.then(done));\n`,
+  },
+  {
+    rule: "product/no-chained-settled",
+    value: { global: "Promise", path: ["all"] },
+    head: `import { settled } from "@babojubot/contracts";\n`,
+    use: (r) =>
+      `export const save = (work, done) => settled(${r}([work.then(done)]));\n`,
+  },
+  {
     rule: "product/no-io-in-unreadable",
     value: { module: "@babojubot/contracts", path: ["orIfUnreadable"] },
     head: `import { readFileSync } from "node:fs";\n`,
