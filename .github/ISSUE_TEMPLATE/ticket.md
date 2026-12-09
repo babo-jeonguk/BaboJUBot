@@ -1,15 +1,20 @@
 ---
-name: 작업 티켓
-about: /to-tickets 스킬 양식의 수직 슬라이스 작업
+name: Work Ticket
+about: A vertical slice of work with clear acceptance criteria
 title: ""
 labels: enhancement, ready-for-agent
 ---
 
-<!-- /to-tickets 스킬 양식을 따릅니다. 선행 이슈를 native 관계로 연결했으면 Blocked by 절을 지웁니다. -->
+<!--
+Describe an end-to-end vertical slice (demoable and verifiable on its own across layers)
+rather than a single-layer task. Omit "Blocked by" when using native GitHub issue dependencies.
+-->
 
 ## Parent
 
 ## What to build
+
+<!-- End-to-end behavior this ticket delivers from the user's perspective. -->
 
 ## Acceptance criteria
 

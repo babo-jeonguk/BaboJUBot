@@ -25,7 +25,7 @@ function table(...rows) {
   return [
     "# 영역",
     "",
-    "| 작업·증상 | 진입점 | 테스트 |",
+    "| Task / Symptom | Entrypoints | Tests |",
     "| --- | --- | --- |",
     ...rows.map((cells) => `| ${cells.join(" | ")} |`),
     "",
@@ -898,7 +898,7 @@ test("reads code spans and table cells by CommonMark and GFM: backtick runs of e
       [area]: [
         "# 영역",
         "",
-        "| 작업·증상 | 진입점 | 테스트 |",
+        "| Task / Symptom | Entrypoints | Tests |",
         "| --- | --- | --- |",
         "| 실행 | core/run.ts ``planRunStart`` `` `planRunGone` `` \\| `planRunEnd` | |",
         "",
@@ -917,7 +917,7 @@ test("reads blocks by the parser: reference links point to files, block quotes a
       [area]: [
         "# 영역",
         "",
-        "| 작업·증상 | 진입점 | 테스트 |",
+        "| Task / Symptom | Entrypoints | Tests |",
         "| --- | --- | --- |",
         "| 실행 | [core][run] `planRunStart`·`planRunGone` | |",
         "",
@@ -948,7 +948,7 @@ test("resolves a reference link by its first definition, as CommonMark renders i
       [area]: [
         "# 영역",
         "",
-        "| 작업·증상 | 진입점 | 테스트 |",
+        "| Task / Symptom | Entrypoints | Tests |",
         "| --- | --- | --- |",
         "| 실행 | [core][run] `planRunStart`·`otherOnly` | |",
         "",

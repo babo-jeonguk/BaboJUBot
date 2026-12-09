@@ -38,7 +38,6 @@ venv/
 .pytest_cache/
 .ruff_cache/
 # Local tooling
-.reference-cache/
 .scratch/
 .DS_Store
 .idea/

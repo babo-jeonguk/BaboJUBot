@@ -1,33 +1,25 @@
-BaboJUBot <key>의 reference-first Discovery 중 <관점> 관점을 맡는다. 작업 디렉토리: <repo root>
+You own the <perspective> perspective for BaboJUBot <key> reference-first Discovery. Working directory: <repo root>
 
-[brief]
-<구현할 문제 / 동종 문제 / 고정된 결정 / 조사 질문 — 요약하지 않은 원문>
+[Brief]
+<Problem to solve / Analogous problem / Fixed decisions / Research questions — verbatim, unsummarized>
 
-[이미 아는 후보 — 중복 조사하지 않는다]
-<기존 조사와 다른 관점의 후보 이름>
+[Known Candidates — do not re-investigate]
+<Candidate names from prior research and other perspectives>
 
-[할 일]
-1. <관점>에서 동종 문제를 푼 프로젝트·라이브러리·서비스·명세·논문을 찾는다. 목표 개수는 없다. 라운드마다
-   검색 경로를 넓힌다: awesome list, GitHub topic, 심볼·오류 메시지 code search, alternatives·비교 글, 후보의
-   의존성과 사용처, 논문 related work·인용, issue·discussion·PR, 패키지 레지스트리.
-2. 마지막 라운드의 새 후보가 어떤 질문에도 새 패턴·변형·실패 모드를 더하지 않으면 멈춘다.
-3. 관련도가 높은 후보는 핵심 위치를 고정 SHA permalink(`blob/<40자 SHA>/<path>#L..`)로 찾아 둔다. SHA는
-   `gh api repos/<o>/<r>/commits/HEAD --jq .sha`, 파일은 `gh api` raw로 읽는다.
-4. 후보마다 실행 경로를 하나 적는다. 실행은 부모가 Recon에서 한다.
-   - 공개: 로그인 없이 그 메커니즘·상호작용이 보이는 데모·playground·실서비스 URL과 그 상태까지 가는 조작
-     (예: 「작업 목록 → 실행 중 작업 → 취소」). URL을 열어 로그인 벽이 없는지 확인한다.
-   - self-host: 저장소, 가장 가벼운 실행 경로(example·dev server), 필요한 외부 API와 그 provider base URL을
-     OpenAI 호환 주소로 바꿀 수 있는지.
-   - 없음: 로그인·계정·유료 플랜이 필요하거나 문서만 있다. 그 이유를 적는다.
-   도움말·마케팅 페이지의 그림과 시연 영상은 문서 주장으로 적고, 실행 경로는 「없음」이다.
+[Tasks]
+1. Find projects, libraries, services, specifications, and papers addressing the analogous problem from the <perspective> perspective until saturation rather than stopping at a fixed count. Widen search channels each round: awesome lists, GitHub topics, symbol/error-message code search, alternatives & comparison posts, dependency graphs & downstream users, paper related work & citations, issues/discussions/PRs, and package registries.
+2. Stop once the final round's new candidates add no new pattern, variant, or failure mode to any question.
+3. For high-relevance candidates, record pinned-SHA permalinks (`blob/<40-char SHA>/<path>#L..`). Resolve HEAD SHA via `gh api repos/<o>/<r>/commits/HEAD --jq .sha` and inspect files via raw `gh api`.
+4. Record one execution path per candidate (actual execution happens later in Recon):
+   - Public: login-free live demo, playground, or service URL showing the mechanism/interaction plus exact navigation steps (e.g., `Task list → Running task → Cancel`). Open the URL to confirm no login wall.
+   - Self-host: repo URL, lightest runnable path (example/dev server), required external APIs, and whether its provider base URL can point to an OpenAI-compatible endpoint.
+   - None: requires login/account/paid plan or is documentation-only; state why.
+   Screenshots and videos on help or marketing pages count as **Documented** evidence with execution path `None`.
 
-[메모] .reference-cache/<key>/notes/<관점-slug>.md 에 한국어로. 진행분을 먼저 기록하며 쓴다.
-| 후보 | 공식 URL | 분류 | 확인일 | 근거 수준 | 운영 상태·라이선스 | 답하는 질문 | 패턴·반례 | 핵심 위치 | 실행 경로 |
-근거 수준: 실행 확인 / 소스 확인 / 문서 주장 / 검색 결과만 / 접근 불가. 주장마다 1차 출처를 단다. 찾지 못한
-기능을 「없음」으로 적지 않는다. 끝에 라운드별 검색 경로와 새 후보를 적는다.
+[Notes] Write progressively to `.scratch/reference-cache/<key>/notes/<perspective-slug>.md`:
+| Candidate | Official URL | Category | Verified Date | Evidence Level | Maintenance & License | Questions Answered | Patterns / Counterexamples | Key Locations | Execution Path |
+Evidence levels: `Executed` / `Source-verified` / `Documented` / `Search-result only` / `Inaccessible`. Attach a primary source to every claim. Never write "not supported" for an unfound feature. Append per-round search channels and new candidates at the end.
 
-[경계] .reference-cache/ 밖은 쓰지 않는다. 로그인·유료 API·자격 증명이 필요한 경로, 패키지 설치, 외부 코드
-실행은 하지 않는다.
+[Boundaries] Write only inside `.scratch/reference-cache/`. Never access paths requiring login, paid APIs, or credentials; never install packages or execute external code.
 
-[보고] 짧게: 후보 수, 가장 강한 패턴 3–5개와 permalink, 심층 조사 추천 2–3개와 이유, saturation 근거,
-실행 경로가 있는 후보(공개 URL과 조작, 또는 self-host 방법), 접근하지 못한 자료.
+[Report] Concise summary: candidate count, top 3–5 patterns with permalinks, 2–3 deep-dive recommendations with rationale, saturation evidence, candidates with execution paths (public URL + steps or self-host method), and inaccessible sources.

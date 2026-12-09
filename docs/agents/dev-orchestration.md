@@ -1,67 +1,59 @@
-# 개발 오케스트레이션
+# Development Orchestration
 
-Paseo로 여러 agent를 배치·감독하는 방법을 다룹니다. 단계별 할 일은 [구현](implementation.md)·[리뷰 반영](review-fixes.md)·[PR 병합](pr-merge.md), worker 한 명의 계약은 [코드 worker](worker.md)를 봅니다. parent·worker·auditor는 개발 도구 역할이며 제품의 [Lead·작업자](../../GLOSSARY.md)와 다릅니다.
+BaboJUBot-specific conventions for coordinating parent, worker, and auditor agents under Paseo. For Paseo MCP/CLI tool syntax and profile materialization rules, use the `paseo` skill. `parent`, `worker`, and `auditor` are development tooling roles—distinct from product Research Lead / Worker.
 
-## 1. 세션 구성
+## 1. Session Layout
 
-한 이슈의 상위 대화는 같은 workspace(같은 폴더)에서 진행합니다. 조사 기록과 최종 head가 이어져야 하기 때문입니다.
+Run all top-level phases of an issue inside the same workspace directory so local research records and the final head stay continuous.
 
-| 상위 세션 | 역할 | 모델 | subagent |
+| Top-level phase | Scope | Profile | Subagents |
 | --- | --- | --- | --- |
-| research | `/reference-first` 조사·이슈 댓글. 제품 코드는 고치지 않음 | Codex GPT-6.1-Sol | 없음 |
-| implement | `/implement`, 테스트, 커밋, PR | Claude Opus 5.5 | 슬라이스마다 `dev-worker` |
-| review-fix | finding 판정과 근본 원인 수정 | Claude Opus 5.5 | fix brief마다 새 `dev-worker` |
-| merge | merge 전 문서·이슈 감사와 merge | Claude Opus 5.5 | auditor 2개, `dev-doc-worker` |
+| `research` | `/reference-first` research & issue receipt (no product code edits) | `research-codex-main` / `-sub` | None |
+| `implement` | `/implement`, tests, commits, PR | `parent-claude-main` / `-sub` | `dev-worker` per slice |
+| `review-fix` | Finding verification & root-cause fixes | `parent-claude-main` / `-sub` | Fresh `dev-worker` per fix brief |
+| `merge` | Pre-merge docs/issue audit & merge | `parent-claude-main` / `-sub` | 2 auditors, `dev-doc-worker` |
 
-- worker·auditor·문서 worker는 상위 대화가 아니라 parent의 현재 workspace에 `create_agent`로 **subagent**를 띄웁니다.
-- 다른 작업이 같은 폴더를 쓰면 `create_workspace`(`isolation: "worktree"`)로 worktree workspace를 새로 만듭니다.
-- research mode는 로컬 조사 캐시와 `docs/research`에 쓸 수 있어야 합니다.
-- worktree는 base branch에서 만들어지므로 `.opencode/agents/`와 [paseo.json](../../paseo.json)이 base에 커밋돼 있어야 worker mode와 setup(`pnpm install --frozen-lockfile`)이 적용됩니다.
+- Spawn workers, auditors, and doc workers as subagents in the parent's current workspace (`create_agent`).
+- When another active task uses the same directory, isolate in a new worktree workspace via `create_workspace` (`isolation: "worktree"`).
+- `research` sessions need write access to the Git-ignored local scratch folder used by `reference-first` (for both research notes and the reference cache).
+- Ensure `.opencode/agents/` and `paseo.json` are committed on the base branch so new worktrees inherit worker modes and setup (`pnpm install --frozen-lockfile`).
 
-## 2. profile
+## 2. Profiles
 
-앱에서 고르는 preset이며, parent가 subagent를 띄울 때 쓰는 값도 여기서 가져옵니다. provider·model·mode·thinking·기능값·systemPrompt는 `~/.paseo/config.json`의 `agentProfiles`에만 두고 문서에 옮겨 적지 않습니다.
+Keep provider, model, mode, thinking, feature options, and `systemPrompt` solely in `~/.paseo/config.json` (`agentProfiles`); keep them out of repository docs.
 
-| profile | 용도 |
+| Profile | Purpose |
 | --- | --- |
-| `research-codex-main` / `-sub` | research |
-| `parent-claude-main` / `-sub` | implement·review-fix·merge |
-| `worker-deepseek` | 슬라이스·fix worker |
-| `doc-worker-deepseek` | 승인된 문서 수정 |
-| `auditor-codex-main` / `-sub` | docs·issue 감사 |
+| `research-codex-main` / `-sub` | Pre-implementation research |
+| `parent-claude-main` / `-sub` | Implementation, review fixes, and merge |
+| `worker-deepseek` | Slice and review-fix code worker |
+| `doc-worker-deepseek` | Approved documentation edits |
+| `auditor-codex-main` / `-sub` | Pre-merge docs and issue audits |
 
-## 3. agent 띄우기
+## 3. Launching Subagents
 
-`create_agent`와 `paseo run`에는 profile 인자가 없습니다. parent는 띄우기 전에 `list_profiles`로 해당 profile을 읽고, 그 profile에 있는 값을 빠짐없이 `create_agent`로 옮깁니다. 필요한 profile이 없으면 띄우지 않고 사용자에게 알립니다. 피드백은 같은 agent ID에 `send_agent_prompt`로 보냅니다.
+Read the target profile with `list_profiles` and materialize every present field into `create_agent` per the `paseo` skill (`provider`/`model` → `provider`, `modeId` → `settings.modeId`, `thinkingOptionId` → `settings.thinkingOptionId`, `systemPrompt` → `settings.systemPrompt`, `options` → `settings.features`). If the required profile is missing, stop and notify the Owner rather than falling back to guessed settings.
 
-| profile 값 | `create_agent` 값 |
-| --- | --- |
-| `provider`, `model` | `provider: "<provider>/<model>"` |
-| `modeId` | `settings.modeId` |
-| `thinkingOptionId` | `settings.thinkingOptionId` |
-| `systemPrompt` | `settings.systemPrompt` |
-| 기능값(`options`) | `settings.features` |
-
-| 띄울 agent | profile | 덧붙일 것 |
+| Subagent | Profile | Extra prompt requirement |
 | --- | --- | --- |
-| 슬라이스·fix worker | `worker-deepseek` | 없음 |
-| 문서 worker | `doc-worker-deepseek` | 없음 |
-| auditor | `auditor-codex-main` 또는 `-sub`(§4) | prompt에 “파일을 고치지 않는다” 포함 |
+| Slice / fix worker | `worker-deepseek` | None |
+| Doc worker | `doc-worker-deepseek` | None |
+| Auditor | `auditor-codex-main` or `-sub` (§4) | State explicitly that the auditor must leave all files untouched |
 
-worker 권한은 [dev-worker](../../.opencode/agents/dev-worker.md)와 [dev-doc-worker](../../.opencode/agents/dev-doc-worker.md)가 정합니다.
+Worker permissions are enforced by `.opencode/agents/dev-worker.md` and `.opencode/agents/dev-doc-worker.md`.
 
-## 4. auditor 쓰기
+## 4. Auditors
 
-merge 전 감사에 docs auditor와 issue auditor를 띄웁니다. 계정(main/sub)은 사용자가 merge를 요청할 때 정합니다.
+Before merging, spawn a docs auditor and an issue auditor (the Owner chooses `main` vs. `sub` account when requesting merge):
 
-- 이 개발 PC(Ubuntu 24.04)에서는 AppArmor 때문에 Codex 격리가 시작되지 않아, 다른 mode는 명령마다 승인 요청이 생깁니다. 그래서 `full-access`로 띄우고 “파일을 고치지 않는다”는 지침과 사후 확인으로 지킵니다.
-- 감사가 끝나면 `git status --short`로 감사 전과 달라진 파일이 없는지 확인하고, finding을 **갱신 / 유지 / 후속 처리**로 분류합니다.
-- 승인된 문서 수정만 `dev-doc-worker`에 맡기고, parent가 문서 diff와 `pnpm check:docs`를 확인합니다.
-- auditor 결과는 merge 판단의 근거이며 **CI·테스트를 대신하지 않습니다.**
+- On this dev host (Ubuntu 24.04), AppArmor prevents Codex sandbox startup and other modes prompt on every command; launch auditors in `full-access` mode paired with an explicit read-only instruction and post-run verification.
+- After auditing, confirm zero modified files via `git status --short`, then classify findings as **Update**, **Keep**, or **Follow-up**.
+- Delegate only approved documentation edits to `dev-doc-worker`, and inspect the resulting diff and `pnpm check:docs` as the parent.
+- Treat auditor output as merge input—never as a substitute for CI or tests.
 
-## 5. Paseo MCP 정책
+## 5. Paseo MCP Policy
 
-Paseo MCP는 **Claude parent에게만** 허용합니다. `~/.paseo/config.json`에서 전역 주입을 켜고 나머지 provider는 차단합니다. `claude-main`·`claude-sub`에는 `paseoTools`를 넣지 않으며, `paseo reload` 뒤 새 세션부터 적용됩니다.
+Expose Paseo MCP tools exclusively to **Claude parent** sessions: enable global injection in `~/.paseo/config.json` and disable `paseoTools` on all other providers (leave `paseoTools` unset on `claude-main` and `claude-sub`; apply via `paseo reload` for new sessions):
 
 ```json
 {
@@ -78,4 +70,4 @@ Paseo MCP는 **Claude parent에게만** 허용합니다. `~/.paseo/config.json`�
 }
 ```
 
-brief·diff를 넘길 때의 데이터 보호는 [코드 worker §7](worker.md#7-데이터-보호)을 따르며, Claude·Codex로 보내는 내용에도 같은 기준을 씁니다.
+Apply [Data Protection](worker.md#7-data-protection) equally to briefs and diffs sent to Claude and Codex sessions.

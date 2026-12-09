@@ -1,15 +1,26 @@
 ## reference-first receipt — YYYY-MM-DD
 
-조사 단계의 기록이다. 확정 계약이나 구현 완료가 아니다.
+Self-contained pre-implementation research summary. Not a binding contract or completed implementation.
 
-- 문서: `docs/research/<key>-references.md` — 구현 변경과 함께 커밋된다.
-- 범위: 조사 질문 n개, 후보 n개, 근거 n개(실행 확인 n · 소스 확인 n · 문서 주장 n). 관점: …
+- Scope: n research questions, n candidates, n evidence items (Executed n · Source-verified n · Documented n). Perspectives: …
+- Analogous problem: …
 
-### 권고
-- D01 채택 — <한 줄>
+### Key Evidence
 
-### 열린 결정
-- <결정> — owner: <사용자 / #N>
+| ID | Observation | Primary Source | Level |
+| --- | --- | --- | --- |
+| E01 | … | [repo `path` `symbol`](https://github.com/<owner>/<repo>/blob/<40-char-sha>/<path>#L1-L9) | Source-verified |
 
-### 미확인
+### Decision Recommendations
+
+| ID | Topic | Verdict | Summary | Evidence | Rationale / Trade-offs |
+| --- | --- | --- | --- | --- | --- |
+| D01 | … | Adopt / Adopt with modification / Reject / Defer | … | E01 | … |
+
+### Open Decisions
+
+- <decision> — owner: <Owner / #N> (options & evidence: …)
+
+### Limits & Unverified
+
 - …

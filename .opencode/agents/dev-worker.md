@@ -57,7 +57,7 @@ permissions:
   - action: edit
     resource: "*packages/process/src/*/*"
     effect: allow
-  # 안쪽 vitest 실행 폴더(설정과 `*.check.*`)는 시험 코드다. 위 allow가 다시 연 하위 폴더 가운데 이것만 다시 막는다.
+  # Nested vitest runner folders (configs and `*.check.*`) are test code. Re-deny only these below the allow above.
   - action: edit
     resource: "*packages/process/src/*-run/*"
     effect: deny
@@ -1128,7 +1128,7 @@ permissions:
     resource: ".git/**"
     effect: deny
   - action: edit
-    resource: ".reference-cache/**"
+    resource: ".scratch/**"
     effect: deny
   # Test files and test folders anywhere, and the test folders the test scope names.
   - action: edit

@@ -400,7 +400,7 @@ function unitsOf(tree) {
     if (node.type === "table") {
       const [header, ...rows] = node.children;
       const testColumn = header.children.findIndex(
-        (cell) => plainTextOf(cell).trim() === "테스트"
+        (cell) => plainTextOf(cell).trim() === "Tests"
       );
       for (const row of rows)
         units.push(

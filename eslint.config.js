@@ -219,13 +219,14 @@ const processEntries = {
   ],
 };
 
-const standards = "CODING_STANDARDS.md#정리";
 // rm·rmSync는 recursive일 때만 폴더를 지운다(파일 지우기는 허용). rmdir·rmdirSync는 옵션 없이도 빈 폴더를 지운다.
 const removers = "/^(rm|rmSync|rmdir|rmdirSync)$/";
 const recursiveRemovers = "/^(rm|rmSync)$/";
 const folderRemovers = "/^(rmdir|rmdirSync)$/";
-const removeFolderMessage = `시험의 폴더 지우기는 removeFolder(@babojubot/process/remove-folder)로 합니다. 폴더 안에서 돈 프로그램의 종료와 stdio 닫힘을 먼저 기다린 뒤 부르세요. Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다. ${standards}`;
-const scriptRemoveFolderMessage = `스크립트의 폴더 지우기는 removeFolderWithin(@babojubot/process/test-cleanup)으로 합니다. 상한 안에서 지우고 Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다. 폴더 안에서 돈 프로그램의 끝을 확인한 뒤에만 부르세요. ${standards}`;
+const removeFolderMessage =
+  "시험의 폴더 지우기는 removeFolder(@babojubot/process/remove-folder)로 합니다. 폴더 안에서 돈 프로그램의 종료와 stdio 닫힘을 먼저 기다린 뒤 부르세요. Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다.";
+const scriptRemoveFolderMessage =
+  "스크립트의 폴더 지우기는 removeFolderWithin(@babojubot/process/test-cleanup)으로 합니다. 상한 안에서 지우고 Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다. 폴더 안에서 돈 프로그램의 끝을 확인한 뒤에만 부르세요.";
 /**
  * 폴더 지우기를 막는 선택자들(시험과 스크립트가 함께 쓴다. 문구만 다르다): recursive `rm`·`rmSync`, `rmdir`·`rmdirSync`, fs에서 지우기
  * 함수를 다른 이름으로 가져오기.
@@ -249,10 +250,10 @@ const folderRemovalRules = (message) => [
   },
 ];
 
-// 시험 데이터는 그 타입을 만족한다(CODING_STANDARDS.md#시험-데이터). 단언이 타입 검사를 끄는 두 모양을 막는다.
+// 시험 데이터는 그 타입을 만족한다(CODING_STANDARDS.md#test-data). 단언이 타입 검사를 끄는 두 모양을 막는다.
 const assertions = ":matches(TSAsExpression, TSTypeAssertion)";
 const fixtureAlternatives =
-  "실제 값을 흉내 내는 데이터는 완전한 값으로 만들어 `satisfies T`나 타입 표기(`const x: T = …`)로 확인하고, 있는 가짜·builder(`fakeDeclarations`·`createScriptedRuntime` 등)를 재사용하세요. 진입점이 정말 일부 필드만 쓰면 그 매개변수 타입을 그 범위(`Pick<T, …>`)로 좁힙니다. CODING_STANDARDS.md#시험-데이터";
+  "실제 값을 흉내 내는 데이터는 완전한 값으로 만들어 `satisfies T`나 타입 표기(`const x: T = …`)로 확인하고, 있는 가짜·builder(`fakeDeclarations`·`createScriptedRuntime` 등)를 재사용하세요. 진입점이 정말 일부 필드만 쓰면 그 매개변수 타입을 그 범위(`Pick<T, …>`)로 좁힙니다.";
 
 export default defineConfig([
   globalIgnores([
@@ -261,7 +262,6 @@ export default defineConfig([
     "**/dist/",
     "**/test-results/",
     "**/playwright-report/",
-    ".reference-cache/",
     ".worktrees/",
     ".scratch/",
     ".tmp/",
@@ -321,18 +321,18 @@ export default defineConfig([
   },
   {
     // 시험의 임시 폴더는 공용 정리 함수로만 지운다. 함수 이름을 바꿔 가져오면 이 검사를 피하므로 그것도 막는다.
-    // 시험은 실제로 잰 경과 시간을 단언하지 않는다(CODING_STANDARDS.md#시간). 값이 변수를 거쳐 단언에 닿는지 따라가야 해서 규칙을 따로 둔다.
+    // 시험은 실제로 잰 경과 시간을 단언하지 않는다(CODING_STANDARDS.md#time). 값이 변수를 거쳐 단언에 닿는지 따라가야 해서 규칙을 따로 둔다.
     // 시험은 정해진 시간만큼 잠들어 기다리지 않는다. 타이머 콜백이 Promise의 resolve만 부르는지 봐야 해서 규칙을 따로 둔다.
-    // 시험의 finally는 정리를 기다리거나 던질 수 있는 동기 정리를 부르지 않는다(CODING_STANDARDS.md#정리). 함수 경계와 안쪽 try…catch를 봐야 해서 규칙을 따로 둔다.
-    // 시험을 실패 예정으로 표시하지 않는다(CODING_STANDARDS.md#단언). 시험 함수 이름에 붙은 fail인지 봐야 해서 규칙을 따로 둔다.
-    // 시험끼리 바깥 변수나 차례 묶기로 상태를 넘기지 않는다(CODING_STANDARDS.md#격리). 변수를 대입·읽는 시험 본문과 hook을 가려야 해서 규칙을 따로 둔다.
-    // 공용 정리 hook은 앞 정리가 실패해도 뒤 정리를 한다(CODING_STANDARDS.md#정리). 기다림의 순서와 반복문·try를 봐야 해서 규칙을 따로 둔다.
-    // process.kill의 실패는 오류 코드를 보고 넘긴다(CODING_STANDARDS.md#정리). catch가 받은 오류를 읽는지 봐야 해서 규칙을 따로 둔다.
-    // Node 서버 닫기의 실패를 Promise 이행으로 버리지 않는다(CODING_STANDARDS.md#정리). close 콜백과 서버의 출처를 봐야 해서 규칙을 따로 둔다.
-    // 시험은 process.env를 직접 바꾸지 않는다(CODING_STANDARDS.md#격리). 가져오기·구조 분해로 받은 env까지 출처를 따라가야 해서 규칙을 따로 둔다.
-    // 시험의 거절 처리기(`.catch`·`then`의 거절 처리기, `catch` 절)는 받은 오류를 보지 않고 정상으로 끝나지 않는다(CODING_STANDARDS.md#단언). 처리기의 몸과 같은 Promise를 돌려주는지 봐야 해서 규칙을 따로 둔다. Playwright가 떼어 낸 처리기의 오류를 버리게 하는 옵션(`behavior`)도 같은 규칙이 짚고, Playwright 메서드인지는 타입(디스크의 시험 파일은 위 묶음들이 타입 정보를 준다)으로 본다.
-    // awaitedLater로 표시한 Promise는 담아 두고 뒤에서 기다린다(CODING_STANDARDS.md#단언). 출처와 담은 바인딩의 기다림을 따라가야 해서 규칙을 따로 둔다.
-    // 모듈 경계 대역은 시험이 바꿔 끼우는 모듈 칸(hoisted 값·모듈 let·그릇)을 불린 순간 잡는다(CODING_STANDARDS.md#정리). 칸의 별칭과 대역 함수의 await·콜백 위치를 봐야 해서 규칙을 따로 둔다.
+    // 시험의 finally는 정리를 기다리거나 던질 수 있는 동기 정리를 부르지 않는다(CODING_STANDARDS.md#cleanup). 함수 경계와 안쪽 try…catch를 봐야 해서 규칙을 따로 둔다.
+    // 시험을 실패 예정으로 표시하지 않는다(CODING_STANDARDS.md#assertions). 시험 함수 이름에 붙은 fail인지 봐야 해서 규칙을 따로 둔다.
+    // 시험끼리 바깥 변수나 차례 묶기로 상태를 넘기지 않는다(CODING_STANDARDS.md#isolation). 변수를 대입·읽는 시험 본문과 hook을 가려야 해서 규칙을 따로 둔다.
+    // 공용 정리 hook은 앞 정리가 실패해도 뒤 정리를 한다(CODING_STANDARDS.md#cleanup). 기다림의 순서와 반복문·try를 봐야 해서 규칙을 따로 둔다.
+    // process.kill의 실패는 오류 코드를 보고 넘긴다(CODING_STANDARDS.md#cleanup). catch가 받은 오류를 읽는지 봐야 해서 규칙을 따로 둔다.
+    // Node 서버 닫기의 실패를 Promise 이행으로 버리지 않는다(CODING_STANDARDS.md#cleanup). close 콜백과 서버의 출처를 봐야 해서 규칙을 따로 둔다.
+    // 시험은 process.env를 직접 바꾸지 않는다(CODING_STANDARDS.md#isolation). 가져오기·구조 분해로 받은 env까지 출처를 따라가야 해서 규칙을 따로 둔다.
+    // 시험의 거절 처리기(`.catch`·`then`의 거절 처리기, `catch` 절)는 받은 오류를 보지 않고 정상으로 끝나지 않는다(CODING_STANDARDS.md#assertions). 처리기의 몸과 같은 Promise를 돌려주는지 봐야 해서 규칙을 따로 둔다. Playwright가 떼어 낸 처리기의 오류를 버리게 하는 옵션(`behavior`)도 같은 규칙이 짚고, Playwright 메서드인지는 타입(디스크의 시험 파일은 위 묶음들이 타입 정보를 준다)으로 본다.
+    // awaitedLater로 표시한 Promise는 담아 두고 뒤에서 기다린다(CODING_STANDARDS.md#assertions). 출처와 담은 바인딩의 기다림을 따라가야 해서 규칙을 따로 둔다.
+    // 모듈 경계 대역은 시험이 바꿔 끼우는 모듈 칸(hoisted 값·모듈 let·그릇)을 불린 순간 잡는다(CODING_STANDARDS.md#cleanup). 칸의 별칭과 대역 함수의 await·콜백 위치를 봐야 해서 규칙을 따로 둔다.
     files: testFiles,
     plugins: { tests: testRules },
     rules: {
@@ -371,13 +371,13 @@ export default defineConfig([
   },
   {
     // 시험 준비 파일(setupFiles)은 시험 파일보다 먼저 돌아, 거기서 바로 불러온 저장소 모듈은 시험 파일의 대역을 받지 못한다
-    // (CODING_STANDARDS.md#격리). 러너 설정이 가리키는 파일만 골라야 해서 규칙과 파일 목록을 따로 둔다.
+    // (CODING_STANDARDS.md#isolation). 러너 설정이 가리키는 파일만 골라야 해서 규칙과 파일 목록을 따로 둔다.
     files: setupFiles,
     plugins: { tests: testRules },
     rules: { "tests/no-static-import-in-setup": "error" },
   },
   {
-    // 시험 코드는 호출 문맥을 공용 도움(callArming: 결함, callAttribution: 실행 시도 귀속)으로만 쓴다(CODING_STANDARDS.md#정리). 가져오는 모든 모양을 공용 가져오기 판정으로 봐야
+    // 시험 코드는 호출 문맥을 공용 도움(callArming: 결함, callAttribution: 실행 시도 귀속)으로만 쓴다(CODING_STANDARDS.md#cleanup). 가져오는 모든 모양을 공용 가져오기 판정으로 봐야
     // 해서 규칙을 따로 둔다. 문맥을 담는 곳은 그 도움 파일 하나라 이 규칙에서 뺀다.
     files: testFiles,
     ignores: ["packages/process/src/call-arming-support.ts"],
@@ -385,8 +385,8 @@ export default defineConfig([
     rules: { "tests/call-context-through-arming": "error" },
   },
   {
-    // E2E는 대상을 그 조직·대화·영역 안에서 찾는다(CODING_STANDARDS.md#화면). 페이지인지 타입으로 가려야 해서 타입 정보를 쓴다.
-    // 화면 상태는 다시 시도하는 web-first 단언으로 확인한다(CODING_STANDARDS.md#화면). Playwright locator인지 타입으로 가린다.
+    // E2E는 대상을 그 조직·대화·영역 안에서 찾는다(CODING_STANDARDS.md#ui). 페이지인지 타입으로 가려야 해서 타입 정보를 쓴다.
+    // 화면 상태는 다시 시도하는 web-first 단언으로 확인한다(CODING_STANDARDS.md#ui). Playwright locator인지 타입으로 가린다.
     files: [`apps/web/e2e/**/*.${codeFormats}`],
     languageOptions: {
       parserOptions: {
@@ -401,12 +401,12 @@ export default defineConfig([
     },
   },
   {
-    // 시험 코드도 시작한 Promise를 기다리거나 받는다(CODING_STANDARDS.md#단언). 기다리지 않은 단언(Playwright의 `expect(…).toHaveText`,
+    // 시험 코드도 시작한 Promise를 기다리거나 받는다(CODING_STANDARDS.md#assertions). 기다리지 않은 단언(Playwright의 `expect(…).toHaveText`,
     // `expect(…).resolves`)은 결과와 상관없이 통과하고, 버린 실패는 시험이 끝난 뒤 다른 시험에서 터진다. `void`로 버리는 것도 짚는다.
     // 비동기 함수를 반환값을 보지 않는 자리(이벤트 listener, `new Promise` executor)에 넘기면 그 실패가 버려지므로 그것도 막는다.
     // 타입 정보는 디스크에 있는 파일에만 생긴다. lint 시험이 lintText로 넣는 없는 경로는 이 규칙을 받지 않는다.
     // node:test의 `test`·`describe`가 돌려주는 Promise는 러너가 기다린다.
-    // 먼저 만든 Promise를 다른 것을 기다린 뒤에야 기다리면 그 사이의 거절이 처리되지 않는다(CODING_STANDARDS.md#단언). Promise인지는
+    // 먼저 만든 Promise를 다른 것을 기다린 뒤에야 기다리면 그 사이의 거절이 처리되지 않는다(CODING_STANDARDS.md#assertions). Promise인지는
     // 타입으로만 알 수 있어 이 묶음에 건다.
     files: typedTestFiles,
     plugins: { tests: testRules },
@@ -444,7 +444,7 @@ export default defineConfig([
   },
   {
     // 계약의 union(깨우기 사유·이벤트·단계 등)에 값이 늘면 그 값을 다루지 않는 switch를 lint가 짚는다. default는 빠짐없음으로 친다.
-    // 셋 이상 갈래의 유니온은 이름 없는 둘 이상의 갈래를 일을 하는 한 분기로 보내지 않는다(CODING_STANDARDS.md#제품-코드).
+    // 셋 이상 갈래의 유니온은 이름 없는 둘 이상의 갈래를 일을 하는 한 분기로 보내지 않는다(CODING_STANDARDS.md#product-code).
     // 갈래 수는 타입으로만 알 수 있어 타입 정보가 있는 파일에 건다. 제품 코드·개발 스크립트는 이 블록, 시험 코드는 다음 블록이다.
     files: [...productFiles, ...scriptsOnDisk],
     ignores: scriptIgnores,
@@ -544,7 +544,7 @@ export default defineConfig([
     },
   },
   {
-    // 개발 스크립트도 폴더를 상한 안에서, 그 안에서 돈 프로그램의 끝을 확인한 뒤에만 지운다(CODING_STANDARDS.md#정리). 상한 없는
+    // 개발 스크립트도 폴더를 상한 안에서, 그 안에서 돈 프로그램의 끝을 확인한 뒤에만 지운다(CODING_STANDARDS.md#cleanup). 상한 없는
     // recursive rm이 매달리거나 끝을 확인하지 않은 폴더를 지우던 자리(chaos-live·chaos-run·chaos-server·boot-check, #286 PR 3b-3b-1)를
     // 고치고 막는다. 시험 파일은 위 시험 규칙이 removeFolder로 막는다.
     files: scriptFiles,
@@ -628,7 +628,7 @@ export default defineConfig([
     rules: { "product/no-undeclared-import": ["error", { allowDev: true }] },
   },
   {
-    // finally·catch에서 서로 무관한 정리를 차례로 기다리면 앞 정리가 실패한 곳에서 뒤 정리를 건너뛴다(CODING_STANDARDS.md#제품-코드).
+    // finally·catch에서 서로 무관한 정리를 차례로 기다리면 앞 정리가 실패한 곳에서 뒤 정리를 건너뛴다(CODING_STANDARDS.md#product-code).
     // 시험의 공용 정리 hook 규칙과 같은 판정을 쓴다. 시험 코드는 시험 전용 정리 규칙이 본다.
     files: [...productFiles, ...scriptFiles],
     ignores: scriptIgnores,
@@ -636,7 +636,7 @@ export default defineConfig([
     rules: { "product/no-cleanup-chain": "error" },
   },
   {
-    // 프로세스 그룹(음수 pid)에 신호를 보내지 않는다. 그룹을 끄는 일은 감독 실행기가, 생존 확인(신호 0)은 group.ts가 한다(CODING_STANDARDS.md#제품-코드).
+    // 프로세스 그룹(음수 pid)에 신호를 보내지 않는다. 그룹을 끄는 일은 감독 실행기가, 생존 확인(신호 0)은 group.ts가 한다(CODING_STANDARDS.md#product-code).
     // 시험 코드는 이 범위에 아직 넣지 않았다.
     files: [...productFiles, ...scriptFiles],
     ignores: [...scriptIgnores, "packages/process/src/group.ts"],
@@ -644,7 +644,7 @@ export default defineConfig([
     rules: { "product/no-process-group-signal": "error" },
   },
   {
-    // 오래 도는 자식은 띄우면서 그 트리의 끄기를 함께 돌려주는 공용 실행으로만 띄운다(CODING_STANDARDS.md#제품-코드, #262).
+    // 오래 도는 자식은 띄우면서 그 트리의 끄기를 함께 돌려주는 공용 실행으로만 띄운다(CODING_STANDARDS.md#product-code, #262).
     // 직접 띄운 쪽이 끄기를 따로 짜면 Windows에서 아무것도 끄지 않거나 새 세션으로 나간 자식을 놓쳤다. 시험 코드는 아직 넣지 않았다.
     files: [...productFiles, ...scriptFiles],
     ignores: [...scriptIgnores, ...launchOwners],
@@ -749,20 +749,20 @@ export default defineConfig([
     },
   },
   {
-    // 실패를 모으는 일은 failure.ts의 attemptAll·attemptEach·combinedFailure만 한다(CODING_STANDARDS.md#제품-코드). 제품 코드·개발 스크립트·시험 모두.
+    // 실패를 모으는 일은 failure.ts의 attemptAll·attemptEach·combinedFailure만 한다(CODING_STANDARDS.md#product-code). 제품 코드·개발 스크립트·시험 모두.
     files: [...productFiles, ...scriptFiles, ...testFiles],
     ignores: ["packages/contracts/src/failure.ts"],
     plugins: { product: productRules },
     rules: { "product/no-failure-collecting": "error" },
   },
   {
-    // 실행 소유 파일의 짧은 명령도 시한에 끝을 보장한다(CODING_STANDARDS.md#제품-코드). Node의 timeout은 신호만 보내고 기다린다.
+    // 실행 소유 파일의 짧은 명령도 시한에 끝을 보장한다(CODING_STANDARDS.md#product-code). Node의 timeout은 신호만 보내고 기다린다.
     files: launchOwners,
     plugins: { product: productRules },
     rules: { "product/bounded-command": "error" },
   },
   {
-    // 번호(pid)로 신호를 보내는 일은 감독 실행기만 한다(CODING_STANDARDS.md#제품-코드, #268 PR 2). 실행기는 표식이나 시작 시각을
+    // 번호(pid)로 신호를 보내는 일은 감독 실행기만 한다(CODING_STANDARDS.md#product-code, #268 PR 2). 실행기는 표식이나 시작 시각을
     // 확인한 그 프로세스에만 신호한다. 신호 0(생존 확인)은 짚지 않는다. 시험 코드와 개발 스크립트(실사용 시험 도구 포함)는 범위 밖이다.
     files: productFiles,
     ignores: testFiles,

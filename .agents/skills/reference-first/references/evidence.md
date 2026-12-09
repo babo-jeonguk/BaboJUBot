@@ -1,30 +1,24 @@
-# 근거 규칙
+# Evidence Rules
 
-모든 주장은 Evidence ID(`E01`…)로 원본에 연결한다. 기존 `docs/research/` 문서의 ID는 새 E로 옮기지 않고 그
-문서의 anchor 링크로 인용한다.
+Link every claim to its primary source via an Evidence ID (`E01`, `E02`, …). When reusing prior issue receipts or local notes in `.scratch/research/`, copy the needed primary-source URLs and summarize the reused observations directly into the receipt.
 
-| 수준 | 뜻 |
-|---|---|
-| 실행 확인 | 이번 조사에서 직접 실행·조작한 동작. 실행한 대상·버전·결과 요지를 남긴다 |
-| 소스 확인 | 고정 SHA의 파일·심볼·줄 범위를 직접 읽은 사실. 코드가 그렇게 쓰여 있다는 뜻이다 |
-| 문서 주장 | 공식 문서·README·명세·논문·issue가 말하는 내용 |
-| 추론 | 위 근거에서 끌어낸 판단. 출처 E를 적는다 |
-| 미확인 | 접근 불가·실행 실패·범위 밖. 이유를 적는다 |
+| Level | Meaning |
+| --- | --- |
+| Executed | Behavior directly executed or interacted with during this investigation; record target, version, and outcome summary |
+| Source-verified | Fact read directly from a pinned-SHA file, symbol, and line range—proves what the code says |
+| Documented | Statement from official docs, README, spec, paper, or issue |
+| Inferred | Conclusion derived from the above; cite source `E` IDs |
+| Unverified | Inaccessible, execution failed, or out of scope; state the reason |
 
-- GitHub 소스는 `https://github.com/<owner>/<repo>/blob/<40자 SHA>/<path>#L<a>-L<b>`와 함수·테스트 이름으로
-  적는다. 브랜치 이름이 든 URL은 근거로 쓰지 않는다.
-- 결과 문서는 Git에 들어가므로 캐시 안의 probe·로그·메모 파일을 경로나 파일 이름으로 가리키지 않는다. 결정에 쓰는 내용은 결과 문서에 요약한다.
-- 소스 확인과 실행 확인을 구분한다. 테스트도 읽은 것과 실행한 것을 나눈다.
-- 찾지 못한 기능은 「조사 범위(<읽은 경로·문서>)에서 확인하지 못함」으로 쓴다. 「지원하지 않음」은 문서의
-  명시나 거부 분기 같은 부재의 근거가 있을 때만 쓴다.
-- 기존 고정 SHA 근거를 재사용하면 파일마다 두 ref의 blob SHA를 비교한다(compare API의 파일 목록은 300개에서
-  잘린다). 「변경 없음 / 변경됨: <요지> / 미확인」을 적고, 결정에 닿는 변경이면 새 SHA로 다시 읽는다.
+- Cite GitHub source as `https://github.com/<owner>/<repo>/blob/<40-char SHA>/<path>#L<a>-L<b>` with symbol or test name. Never cite branch-name URLs.
+- In the GitHub issue receipt, cite only primary-source URLs and observations readers can open directly (`scripts/gh-post.mjs` rejects local-only paths).
+- Distinguish **Source-verified** from **Executed** (likewise distinguish reading a test from running it).
+- Record an unfound feature as *"Not observed within inspected scope (`<paths/docs>`)"*. Claim *"Not supported"* only with positive evidence of absence (explicit documentation or a rejecting branch).
+- When reusing prior pinned-SHA evidence, compare blob SHAs per file across refs (the GitHub compare API truncates at 300 files). Record `Unchanged` / `Changed: <summary>` / `Unverified`, and re-read at the new SHA if a change touches a decision:
 
   ```bash
   gh api 'repos/<owner>/<repo>/contents/<path>?ref=<sha>' --jq .sha
   ```
 
-- worker 보고는 후보와 위치를 알려 줄 뿐이다. 결정 표에 쓰는 근거는 메인이 원문을 다시 열고,
-  `.reference-cache/<key>/main-verification.md`에 일치·정정 결과를 남긴다.
-- 코드 재사용을 권고하면 그 SHA의 LICENSE, 파일 header, NOTICE, 함께 들어오는 의존성을 확인한다. 설계
-  참고뿐이면 그렇다고 적는다.
+- Worker reports provide candidate leads and locations only. The main agent must reopen primary sources for every piece of evidence used in the decision table and record matches or corrections in `.scratch/reference-cache/<key>/main-verification.md`.
+- Whenever recommending code reuse, verify the pinned SHA's `LICENSE`, file headers, `NOTICE`, and transitive dependencies; otherwise state explicitly that it is design reference only.
