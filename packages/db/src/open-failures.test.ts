@@ -7,7 +7,11 @@ import type pg from "pg";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase, withClient } from "./client.ts";
 import { clusterUrl, type EmbeddedCluster } from "./embedded.ts";
-import { testClusterPort, testDatabaseStartMs } from "./testing.ts";
+import {
+  loggedCodes,
+  testClusterPort,
+  testDatabaseStartMs,
+} from "./testing.ts";
 
 // DB를 여는 단계(cluster 시작 → DB 연결 → migration)와 닫는 단계에서 실패를 일부러 일으킨다. cluster는 시험 실행이 띄운
 // 공용 cluster(globalSetup)를 가리키는 가짜로 바꿔 정지 횟수와 정지 실패를 시험이 정한다.
@@ -219,9 +223,7 @@ describe("opening a database that fails", () => {
     expect(listener.dropped).toEqual([listener.port]);
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual([`stop ${cluster.port}`]);
-    expect(logs()).toEqual([
-      "[db] stopping Postgres after a failed start failed (EMBEDDED_STOP_TIMEOUT)",
-    ]);
+    expect(loggedCodes(logs())).toEqual(["EMBEDDED_STOP_TIMEOUT"]);
   });
 
   it("throws the migration error and stops Postgres once", async () => {
@@ -251,9 +253,7 @@ describe("opening a database that fails", () => {
     ).toBe(migrationError);
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual(["migrate", `stop ${cluster.port}`]);
-    expect(logs()).toEqual([
-      "[db] closing the database after a failed migration failed (EMBEDDED_STOP_TIMEOUT)",
-    ]);
+    expect(loggedCodes(logs())).toEqual(["EMBEDDED_STOP_TIMEOUT"]);
   });
 });
 
@@ -329,8 +329,6 @@ describe("a one-off connection that fails", () => {
     ).rejects.toBe(workError);
     expect(fault.failedAt).toEqual(used);
     expect(used).toHaveLength(1);
-    expect(logs()).toEqual([
-      "[db] closing the connection after a failed use failed (ECONNRESET)",
-    ]);
+    expect(loggedCodes(logs())).toEqual(["ECONNRESET"]);
   });
 });

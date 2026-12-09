@@ -888,3 +888,18 @@ export async function embeddedFailure(
   }
   throw new Error("the work did not fail");
 }
+
+/**
+ * 진단 로그로 남긴 값마다 줄 끝의 원인 코드(`… (CODE)`)를 차례대로 돌려준다. 글은 사람이 읽는 안내라 보지 않는다.
+ * 오류 객체가 섞였거나(진단은 코드로만 남긴다) 그 모양이 아닌 줄이면 던진다.
+ */
+export function loggedCodes(values: readonly unknown[]): string[] {
+  return values.map((value) => {
+    if (typeof value !== "string")
+      throw new Error(`a logged value is not a line: ${String(value)}`);
+    const code = /\(([^()\s]+)\)$/.exec(value)?.[1];
+    if (code === undefined)
+      throw new Error(`a logged line does not end with a cause code: ${value}`);
+    return code;
+  });
+}

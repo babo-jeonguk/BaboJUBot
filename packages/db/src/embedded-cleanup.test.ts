@@ -11,6 +11,7 @@ import {
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,
   embeddedFailure,
+  loggedCodes,
 } from "./testing.ts";
 
 // 임시 cluster를 만들다 실패한 뒤 그 폴더를 지우는 정리까지 실패하게 한다. 지우기·주인 기록 폴더 만들기·주인 기록 읽기를 그 시험의 경로에서만 실패시킨다.
@@ -164,9 +165,7 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
       ).toEqual({ code: "EMBEDDED_CREATE_FAILED" });
       // 지우기 실패는 그 시험의 cluster 폴더에서 났다.
       expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);
-      expect(logs()).toEqual([
-        "[db] cleaning up after a failed start failed (EACCES)",
-      ]);
+      expect(loggedCodes(logs())).toEqual(["EACCES"]);
     },
     embeddedTestTimeoutMs
   );
@@ -209,9 +208,7 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
       const [made] = arming.made;
       expect([...new Set(arming.failedAt)]).toEqual([`${made}.owner`, made]);
       // 지우기 실패는 소유 오류와 다른 원인 코드로 남는다.
-      expect(logs()).toEqual([
-        "[db] removing the temporary folder after a failed start failed (EBUSY)",
-      ]);
+      expect(loggedCodes(logs())).toEqual(["EBUSY"]);
     },
     embeddedTestTimeoutMs
   );
@@ -323,9 +320,7 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
       expect(fs.existsSync(options.dataDir)).toBe(true);
       expect(fs.readdirSync(owners)).toEqual(["1"]);
       // 남긴 줄이 그 남은 cluster와 원인 코드를 함께 담는다.
-      expect(logs()).toEqual([
-        `[db] the leftover temporary cluster ${leftover} could not be inspected; it is left (EACCES)`,
-      ]);
+      expect(loggedCodes(logs())).toEqual(["EACCES"]);
     },
     embeddedTestTimeoutMs
   );

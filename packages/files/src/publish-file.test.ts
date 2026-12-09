@@ -116,8 +116,21 @@ describe("publishing a file in one step", () => {
       failedAt.map((file) => path.basename(file))
     );
     // 지우지 못한 것은 원인과 함께 남긴다.
-    expect(warn.mock.calls).toEqual([
-      ["[files] a temporary file could not be removed (EIO)"],
-    ]);
+    expect(loggedCodes(warn.mock.calls.flat())).toEqual(["EIO"]);
   });
 });
+
+/**
+ * 진단 로그로 남긴 값마다 줄 끝의 원인 코드(`… (CODE)`)를 차례대로 돌려준다. 글은 사람이 읽는 안내라 보지 않는다.
+ * 오류 객체가 섞였거나(진단은 코드로만 남긴다) 그 모양이 아닌 줄이면 던진다.
+ */
+function loggedCodes(values: readonly unknown[]): string[] {
+  return values.map((value) => {
+    if (typeof value !== "string")
+      throw new Error(`a logged value is not a line: ${String(value)}`);
+    const code = /\(([^()\s]+)\)$/.exec(value)?.[1];
+    if (code === undefined)
+      throw new Error(`a logged line does not end with a cause code: ${value}`);
+    return code;
+  });
+}

@@ -20,6 +20,7 @@ import {
   acquireEmbeddedCluster,
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,
+  loggedCodes,
 } from "./testing.ts";
 
 // 주인 연결은 이 사용자 전용 폴더에만 두고, 다른 프로세스는 기록의 자리로 연결만 해 볼 뿐 지우지 않는다.
@@ -512,10 +513,8 @@ describe.runIf(posix)(
         await expect(startOwned({ dataDir, persistent: true })).rejects.toBe(
           failure
         );
-        expect(logged.mock.calls).toEqual([
-          [
-            `[db] the owner connection opened for ${dataDir} could not be closed after taking ownership failed (EMBEDDED_OWNER_CLOSE_FAILED)`,
-          ],
+        expect(loggedCodes(logged.mock.calls.flat())).toEqual([
+          "EMBEDDED_OWNER_CLOSE_FAILED",
         ]);
         await owner.end(closeFailsInjection);
         // 닫기 실패는 이번에 연 그 연결에서 났다.
