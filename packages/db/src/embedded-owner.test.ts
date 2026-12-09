@@ -348,7 +348,7 @@ describe.runIf(posix)(
           "removeFails",
           removeFails
         );
-        await expect(stop()).rejects.toThrow(failure.message);
+        await expect(stop()).rejects.toBe(failure);
         await owner.end(removeFailsInjection);
         // 지우기 실패는 그 시험의 임시 cluster 폴더에서 났다.
         expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);

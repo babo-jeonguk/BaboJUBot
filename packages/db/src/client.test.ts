@@ -9,6 +9,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { DrizzleQueryError, sql } from "drizzle-orm";
 import pg from "pg";
+import { getBinaries } from "embedded-postgres";
 import { describe, expect, it, vi } from "vitest";
 import { clusterUrl, ephemeralCluster, processIdentity } from "./client.ts";
 import { emergencyStopMs } from "./embedded.ts";
@@ -825,12 +826,14 @@ describe("a Postgres left by a killed process", () => {
   it.each([
     {
       recorded: "a dead process",
-      message: "could not be confirmed as its server",
+      message: (pid: number | undefined, dataDir: string, stop: string) =>
+        `Postgres (pid ${pid}) holds ${dataDir} but could not be confirmed as its server. Stop it with: ${stop}`,
       code: "EMBEDDED_POSTGRES_UNCONFIRMED",
     },
     {
       recorded: "no record",
-      message: "has no record of starting it",
+      message: (pid: number | undefined, dataDir: string, stop: string) =>
+        `Postgres (pid ${pid}) is already running in ${dataDir} and BaboJUBot has no record of starting it. Stop it with: ${stop}`,
       code: "EMBEDDED_POSTGRES_UNKNOWN",
     },
   ])(
@@ -869,7 +872,7 @@ describe("a Postgres left by a killed process", () => {
         })
       ).rejects.toMatchObject({
         code,
-        message: expect.stringContaining(message),
+        message: message(unrelated.pid, dataDir, await stopCommand(dataDir)),
       });
       expect(isAlive(unrelated.pid!)).toBe(true);
     },
@@ -937,9 +940,7 @@ describe("a Postgres left by a killed process", () => {
         })
       ).rejects.toMatchObject({
         code: "EMBEDDED_STOP_TIMEOUT",
-        message: expect.stringMatching(
-          /did not stop in 10s\. Stop it with: .*pg_ctl.* stop -D /
-        ),
+        message: `embedded Postgres in ${dataDir} did not stop in 10s. Stop it with: ${await stopCommand(dataDir)}`,
       });
       expect(isAlive(postmaster)).toBe(true);
     },
@@ -1410,6 +1411,12 @@ async function runningPostgresIn(
   }
 }
 
+/** 제품이 사람에게 알리는 정지 명령: 제품과 같은 `pg_ctl`로 그 폴더를 빠르게 멈춘다. */
+async function stopCommand(dataDir: string) {
+  const { pg_ctl: pgCtl } = await getBinaries();
+  return `"${pgCtl}" stop -D "${dataDir}" -m fast`;
+}
+
 /**
  * 연결의 소켓은 시험이 만든다(pg 설정 `stream`). `close`는 `end()`를 불러 pg가 이 끝을 예상한 끝으로 다루게 하고(오류 이벤트 없음) 소켓을 늘 끊는다.
  * 끝은 그 소켓의 닫힘을 `limitMs` 안에서 확인해 보고, `end()`의 Promise는 그 거절을 알리려고 함께 기다린다.
@@ -1498,7 +1505,7 @@ describe("the line a child reports its Postgres on", () => {
   ])("fails when the child reports $what", ({ pid, identity }) => {
     const line = reported(pid, identity);
     expect(() => postgresReport(line)).toThrow(
-      `the child did not report its Postgres: ${line}`
+      new Error(`the child did not report its Postgres: ${line}`)
     );
   });
 });

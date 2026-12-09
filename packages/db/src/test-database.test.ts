@@ -126,7 +126,9 @@ it(
         { timeout: answerMs, interval: 20 }
       );
       await expect(test.cleanup()).rejects.toThrow(
-        `the test database connections did not stop within ${releaseMs} ms (the connections to close: closing connections)`
+        new Error(
+          `the test database connections did not stop within ${releaseMs} ms (the connections to close: closing connections)`
+        )
       );
     } finally {
       // 정상 길은 정리가 거절된 것을 본 뒤, 실패 길은 그 자리에서 잠금을 푼다: 트랜잭션이 끝나 빌린 연결이 돌아오고, 붙잡은 질의가 끝난다.
@@ -188,7 +190,7 @@ it(
     expect(pool.end).toBeUndefined();
     await test.cleanup();
     await expect(migrateAll()).rejects.toThrow(
-      "the test folders were already cleaned up"
+      new Error("the test folders were already cleaned up")
     );
   },
   databaseTestTimeoutMs

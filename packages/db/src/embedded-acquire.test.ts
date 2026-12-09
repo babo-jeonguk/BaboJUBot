@@ -146,14 +146,16 @@ it("refuses a negative or infinite held time without starting the cluster", asyn
       { dataDir: "/nonexistent-babojubot-held", persistent: true },
       { start, heldMs: -1 }
     )
-  ).toThrow(RangeError);
+  ).toThrow(new RangeError("heldMs must be a finite number 0 or more, got -1"));
   expect(() =>
     acquireEmbeddedCluster(
       test,
       { dataDir: "/nonexistent-babojubot-held", persistent: true },
       { start, heldMs: Number.POSITIVE_INFINITY }
     )
-  ).toThrow(RangeError);
+  ).toThrow(
+    new RangeError("heldMs must be a finite number 0 or more, got Infinity")
+  );
   expect(start).not.toHaveBeenCalled();
   await test.cleanup();
 });
