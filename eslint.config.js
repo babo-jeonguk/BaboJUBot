@@ -299,6 +299,7 @@ export default defineConfig([
     files: [
       `packages/contracts/**/*.${codeFormats}`,
       `packages/core/**/*.${codeFormats}`,
+      `packages/db/**/*.${codeFormats}`,
       `packages/files/**/*.${codeFormats}`,
     ],
     plugins: { product: productRules },
