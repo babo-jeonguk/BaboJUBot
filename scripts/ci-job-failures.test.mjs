@@ -396,28 +396,187 @@ test("fails an unassigned macOS job on the first attempt so that the retry can r
   assert.doesNotMatch(verdict.report, /미검증/);
 });
 
-test("passes and marks unverified the macOS jobs unassigned again on a later attempt", async () => {
+/** 직전 시도의 같은 job. 실제처럼 시도마다 job id가 다르다. */
+const earlier = (job) => ({ ...job, id: job.id + 1_000_000 });
+/** 이번 시도(`attempt`)와 직전 시도 모두 미배정인 job 기록과 주석. */
+const unassignedTwiceRoutes = (attempt, jobs) => ({
+  ...unassignedRoutes(attempt - 1, jobs.map(earlier)),
+  ...unassignedRoutes(attempt, jobs),
+});
+
+test("passes and marks unverified the macOS jobs unassigned on both the previous and this attempt", async () => {
   const { fetch } = fakeApi(
-    unassignedRoutes(2, [unassignedJob, filesMacosJob])
+    unassignedTwiceRoutes(2, [unassignedJob, filesMacosJob])
   );
   const verdict = await judgeFailures(
     [failure(unassignedJob.name), failure(filesMacosJob.name, "abandoned")],
     [],
     context({ fetch, runAttempt: "2" })
   );
-  assert.equal(verdict.ok, true);
+  assert.equal(verdict.ok, true, verdict.report);
   assert.deepEqual(verdict.warnings, [
     "::warning title=macOS 미검증::runtime on macos-latest: macOS 미검증(실행 컴퓨터 미배정, 시도 2)",
     "::warning title=macOS 미검증::files / macos: macOS 미검증(실행 컴퓨터 미배정, 시도 2)",
   ]);
   assert.match(verdict.report, /실패 없음/);
-  assert.match(
-    verdict.report,
-    /\| runtime on macos-latest \| macOS 미검증\(실행 컴퓨터 미배정, 시도 2\) \| 실행기 없음, 단계 0개, 미배정 주석 있음 \|/
+  const signs = "실행기 없음, 단계 0개, 미배정 주석 있음";
+  for (const name of ["runtime on macos-latest", "files / macos"])
+    assert.ok(
+      verdict.report.includes(
+        `| ${name} | macOS 미검증(실행 컴퓨터 미배정, 시도 2) | ${signs}; 직전 시도 1도 실행 컴퓨터 미배정(${signs}) |`
+      ),
+      verdict.report
+    );
+});
+
+// 직전 시도만 본다: 시도 3은 시도 2를 보고 시도 1은 묻지 않는다.
+test("looks only at the attempt right before this one", async () => {
+  const { fetch, calls } = fakeApi(unassignedTwiceRoutes(3, [unassignedJob]));
+  const verdict = await judgeFailures(
+    [failure(unassignedJob.name)],
+    [],
+    context({ fetch, runAttempt: "3" })
   );
+  assert.equal(verdict.ok, true, verdict.report);
+  assert.ok(
+    calls.every((call) => !call.url.includes("/attempts/1/")),
+    "asked attempt 1"
+  );
+});
+
+/** @type {[string, Record<string, unknown>, string][]} */
+const previousNotUnassigned = [
+  [
+    "a test failure on the previous attempt",
+    {
+      ...unassignedRoutes(2, [unassignedJob]),
+      [jobsPath(1, 1)]: {
+        body: {
+          total_count: 1,
+          jobs: [
+            ranJob({
+              id: 31,
+              name: unassignedJob.name,
+              conclusion: "failure",
+            }),
+          ],
+        },
+      },
+    },
+    "건너뛰지 않음: 직전 시도 1은 시험 실패(실패한 단계: Run tests)",
+  ],
+  [
+    "a cancel while still queued on the previous attempt",
+    {
+      ...unassignedRoutes(2, [unassignedJob]),
+      [jobsPath(1, 1)]: {
+        body: { total_count: 1, jobs: [earlier(unassignedJob)] },
+      },
+      [notesPath(earlier(unassignedJob).id)]: { body: [] },
+    },
+    "건너뛰지 않음: 직전 시도 1은 알 수 없음(실행기 없음, 단계 0개, 미배정 주석 없음)",
+  ],
+  [
+    "an unreadable previous job list",
+    {
+      ...unassignedRoutes(2, [unassignedJob]),
+      [jobsPath(1, 1)]: { status: 502, body: {} },
+    },
+    "건너뛰지 않음: 직전 시도 1은 알 수 없음(job 목록 조회 실패: HTTP 502)",
+  ],
+  [
+    "unreadable previous notes",
+    {
+      ...unassignedRoutes(2, [unassignedJob]),
+      [jobsPath(1, 1)]: {
+        body: { total_count: 1, jobs: [earlier(unassignedJob)] },
+      },
+      [notesPath(earlier(unassignedJob).id)]: { status: 500, body: {} },
+    },
+    "건너뛰지 않음: 직전 시도 1은 알 수 없음(주석 조회 실패: HTTP 500)",
+  ],
+  [
+    "no record of the job on the previous attempt",
+    {
+      ...unassignedRoutes(2, [unassignedJob]),
+      [jobsPath(1, 1)]: { body: { total_count: 0, jobs: [] } },
+    },
+    "건너뛰지 않음: 직전 시도 1은 알 수 없음(시도 1의 job 기록 0개)",
+  ],
+];
+for (const [what, routes, reason] of previousNotUnassigned) {
+  test(`fails an unassigned macOS job after ${what}`, async () => {
+    const { fetch } = fakeApi(routes);
+    const verdict = await judgeFailures(
+      [failure(unassignedJob.name)],
+      [],
+      context({ fetch, runAttempt: "2" })
+    );
+    assert.equal(verdict.ok, false);
+    assert.deepEqual(verdict.warnings, []);
+    assert.ok(
+      verdict.report.includes(
+        `| runtime on macos-latest | cancelled | success | 실행 컴퓨터 미배정 | 실행기 없음, 단계 0개, 미배정 주석 있음; ${reason} |`
+      ),
+      verdict.report
+    );
+  });
+}
+
+test("skips only the macOS job that was also unassigned on the previous attempt and still fails", async () => {
+  const { fetch } = fakeApi({
+    ...unassignedRoutes(2, [unassignedJob, filesMacosJob]),
+    [jobsPath(1, 1)]: {
+      body: {
+        total_count: 2,
+        jobs: [
+          earlier(unassignedJob),
+          ranJob({ id: 32, name: filesMacosJob.name, conclusion: "failure" }),
+        ],
+      },
+    },
+    [notesPath(earlier(unassignedJob).id)]: { body: [unassignedNote] },
+  });
+  const verdict = await judgeFailures(
+    [failure(unassignedJob.name), failure(filesMacosJob.name)],
+    [],
+    context({ fetch, runAttempt: "2" })
+  );
+  assert.equal(verdict.ok, false);
+  assert.deepEqual(verdict.warnings, [
+    "::warning title=macOS 미검증::runtime on macos-latest: macOS 미검증(실행 컴퓨터 미배정, 시도 2)",
+  ]);
   assert.match(
     verdict.report,
-    /\| files \/ macos \| macOS 미검증\(실행 컴퓨터 미배정, 시도 2\) \|/
+    /\| files \/ macos \| cancelled \| success \| 실행 컴퓨터 미배정 \| .*건너뛰지 않음: 직전 시도 1은 시험 실패/
+  );
+});
+
+// 이번 시도에 미배정 macOS job이 없으면 직전 시도를 묻지 않는다.
+test("asks the previous attempt nothing without an unassigned macOS job", async () => {
+  const { fetch, calls } = fakeApi({
+    [jobsPath(1, 2)]: {
+      body: {
+        total_count: 1,
+        jobs: [
+          ranJob({
+            id: 5,
+            name: unassignedJob.name,
+            run_attempt: 2,
+            conclusion: "failure",
+          }),
+        ],
+      },
+    },
+  });
+  await judgeFailures(
+    [failure(unassignedJob.name, "failure")],
+    [],
+    context({ fetch, runAttempt: "2" })
+  );
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    [`${api}${jobsPath(1, 2)}`]
   );
 });
 
