@@ -1,4 +1,8 @@
-import type { InstructionCopy, LifecycleStage } from "@babojubot/contracts";
+import {
+  harnessNameSchema,
+  type InstructionCopy,
+  type LifecycleStage,
+} from "@babojubot/contracts";
 import { describe, expect, it } from "vitest";
 import {
   decodeInstructionText,
@@ -63,14 +67,21 @@ describe("parseSkillFrontmatter", () => {
   });
 
   it("rejects a missing frontmatter, a bad name or an empty description", () => {
-    for (const text of [
-      "# 본문만\n",
-      "---\nname: Record_Node\ndescription: x\n---\n",
-      "---\nname: a--b\ndescription: x\n---\n",
-      "---\nname: ok\ndescription:\n---\n",
-      "---\nname: ok\ndescription: x\n",
-    ])
-      expect(() => parseSkillFrontmatter(text), text).toThrow();
+    const badName = (name: string) => harnessNameSchema.safeParse(name).error;
+    for (const [text, error] of [
+      ["# 본문만\n", new Error("SKILL.md에 frontmatter가 없습니다")],
+      ["---\nname: Record_Node\ndescription: x\n---\n", badName("Record_Node")],
+      ["---\nname: a--b\ndescription: x\n---\n", badName("a--b")],
+      [
+        "---\nname: ok\ndescription:\n---\n",
+        new Error("SKILL.md description은 1~1024자여야 합니다"),
+      ],
+      [
+        "---\nname: ok\ndescription: x\n",
+        new Error("SKILL.md frontmatter가 닫히지 않았습니다"),
+      ],
+    ] as const)
+      expect(() => parseSkillFrontmatter(text), text).toThrow(error);
   });
 });
 
@@ -81,7 +92,12 @@ describe("decodeInstructionText", () => {
     );
     expect(() =>
       decodeInstructionText(new Uint8Array([0x61, 0xff, 0x62]))
-    ).toThrow();
+    ).toThrow(
+      Object.assign(
+        new TypeError("The encoded data was not valid for encoding utf-8"),
+        { code: "ERR_ENCODING_INVALID_ENCODED_DATA" }
+      )
+    );
   });
 
   it("keeps a byte order mark as content, so it counts toward the bundle version", () => {

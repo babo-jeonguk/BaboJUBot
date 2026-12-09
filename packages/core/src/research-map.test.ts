@@ -269,7 +269,9 @@ describe("planDiscard and planRestore", () => {
         statusBeforeDiscard: null,
       })
     );
-    expect(() => planRestore(inconsistent, owner, "Z", source)).toThrow(/Z/);
+    expect(() => planRestore(inconsistent, owner, "Z", source)).toThrow(
+      new Error("discarded research node Z has no status before discard")
+    );
   });
 });
 
