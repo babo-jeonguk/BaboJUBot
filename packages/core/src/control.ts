@@ -80,7 +80,10 @@ export function planOrganizationControl(
   }
 }
 
-/** 일시정지 중이면 조직을 먼저 재개해 `resumed` Event가 결정 Event 앞에 남는다. 결정을 기다리는 요청이 그 단계에 없으면 저장 상태가 어긋난 것이다(`stage_mismatch`). */
+/**
+ * 일시정지 중이면 조직을 먼저 재개해 `resumed` Event가 결정 Event 앞에 남는다.
+ * 결정을 기다리는 요청이 있는데 조직이 그 단계에 있지 않으면 저장 상태가 어긋난 것이다(`stage_mismatch`).
+ */
 export function planDecisionStage(
   org: OrganizationState,
   decisionStage: LifecycleStage | null

@@ -304,7 +304,6 @@ export type RunFinishPlan = {
     finishedAt: string;
   };
   event: NewEvent;
-  /** 모델이 받지 못한 복구 깨우기. */
   requeueWakeIds: string[];
 };
 

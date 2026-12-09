@@ -11,7 +11,6 @@ export type QueuedMessageState = Pick<
   "id" | "organizationId" | "agentId" | "conversationId" | "author" | "delivery"
 > & {
   withdrawn: boolean;
-  /** 없으면 아직 줄 서 있다. */
   deliveredToRunId: string | null;
 };
 

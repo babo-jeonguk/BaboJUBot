@@ -32,7 +32,7 @@ export function planResultSubmission(
   { newId, now }: RecordSource
 ): { submission: NewResultSubmission; stage: LifecycleStage; event: NewEvent } {
   const { goal, completionCriteria } = organization;
-  // 연구 진행 조직에는 초기 연구 승인이 정한 목표·완료 기준이 있다. 없으면 기록이 어긋난 것이다.
+  // 초기 연구 승인을 거친 조직에는 목표·완료 기준이 있다. 없으면 기록이 어긋난 것이다.
   if (!goal || !completionCriteria)
     throw new Error(`organization ${run.organizationId} has no recorded goal`);
   const stage: LifecycleStage = "result_review";
