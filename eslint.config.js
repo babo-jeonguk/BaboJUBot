@@ -6,7 +6,9 @@ import { defineConfig, globalIgnores } from "eslint/config";
 import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 import tseslint from "typescript-eslint";
-import productRules from "./scripts/eslint-product-rules.mjs";
+import productRules, {
+  githubRepository,
+} from "./scripts/eslint-product-rules.mjs";
 import { setupFilesIn, targetOf } from "./scripts/eslint-imports.mjs";
 import testRules from "./scripts/eslint-test-rules.mjs";
 import {
@@ -14,6 +16,12 @@ import {
   testFiles,
   typeScriptFormatNames,
 } from "./scripts/test-files.mjs";
+
+// 이 저장소 자신의 이슈 표기도 주석 속 작업 이력이다.
+const ownRepository = githubRepository(
+  JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
+    .repository
+);
 
 // 도메인 규칙과 seam 계약은 프레임워크·DB·화면에 의존하지 않는다(docs/architecture.md 패키지 구성).
 const framework = [
@@ -294,7 +302,7 @@ export default defineConfig([
     ],
     plugins: { product: productRules },
     rules: {
-      "product/no-history-comment": "error",
+      "product/no-history-comment": ["error", { repository: ownRepository }],
       "product/no-separator-comment": "error",
       "product/max-comment-lines": "error",
     },

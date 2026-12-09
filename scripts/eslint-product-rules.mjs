@@ -3146,6 +3146,29 @@ function commentLines(comment) {
 
 // 다른 저장소의 이슈(`owner/repo#번호`)·URL 조각·색 값은 잡지 않는다.
 const historyMarker = /(?<![\w/])#\d+(?!\w)|\bPR ?#?\d|\d+ ?회차|\bround \d+/iu;
+const regexText = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** 이 저장소 자신의 이슈·PR 표기(`owner/repo#번호`, 이슈·PR URL). */
+const ownHistoryMarker = (repository) => {
+  const name = regexText(repository);
+  return new RegExp(
+    `(?<![\\w.-])${name}#\\d+(?!\\w)|github\\.com/${name}/(?:issues|pull)/\\d+`,
+    "iu"
+  );
+};
+
+/** package.json의 `repository`에서 GitHub 저장소 이름(`owner/repo`). 알아보지 못하는 모양이면 던진다. */
+export function githubRepository(repository) {
+  const url = typeof repository === "object" ? repository?.url : undefined;
+  const found =
+    typeof url === "string"
+      ? /^git\+https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)\.git$/u.exec(url)
+      : null;
+  if (!found)
+    throw new Error(
+      "package.json repository must be { url: git+https://github.com/<owner>/<repo>.git }"
+    );
+  return found[1];
+}
 
 const noHistoryComment = {
   meta: {
@@ -3155,16 +3178,27 @@ const noHistoryComment = {
       description:
         "keep work history such as issue and PR numbers out of comments",
     },
-    schema: [],
+    schema: [
+      {
+        type: "object",
+        properties: {
+          repository: { type: "string", pattern: "^[\\w.-]+/[\\w.-]+$" },
+        },
+        required: ["repository"],
+        additionalProperties: false,
+      },
+    ],
     messages: {
       history: `주석에 작업 이력(이슈·PR 번호, 회차)이 있습니다. 이력은 git과 PR에 남으니 지우고, 코드로 알 수 없는 이유만 남기세요. 다른 저장소의 이슈는 \`owner/repo#번호\`로 적습니다${commentGuide}.`,
     },
   },
   create(context) {
+    const [{ repository }] = context.options;
+    const own = ownHistoryMarker(repository);
     return {
       Program() {
         for (const comment of proseComments(context.sourceCode))
-          if (historyMarker.test(comment.value))
+          if (historyMarker.test(comment.value) || own.test(comment.value))
             context.report({ loc: comment.loc, messageId: "history" });
       },
     };

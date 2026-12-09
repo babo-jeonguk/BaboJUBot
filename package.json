@@ -3,6 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/babo-jeonguk/BaboJUBot.git"
+  },
   "type": "module",
   "packageManager": "pnpm@10.33.0",
   "engines": {
