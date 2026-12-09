@@ -169,50 +169,6 @@ type Closable = {
 /** `testFolders`의 멈춤 상한(`stopTimeoutMs`, 10초)보다 짧다. 상한 없는 `folderCleanup`의 멈춤에서는 이것이 끝이다. */
 const closableCloseMs = 5_000;
 
-/**
- * 시험이 만든 소켓·HTTP 요청을 만든 직후 정리(`own`: `onTestFinished`, 폴더 정리의 `own`)에 맡기고 그대로
- * 돌려준다. 닫힘은 맡는 순간부터 듣고, 정리는 자원을 끊은 뒤(`destroy`) 실제 닫힘(`close`)을 상한(`closeMs`) 안에서 확인한다. 닫히지
- * 않으면 `what`과 상한으로 실패한다. 시험이 답을 상한으로 기다리다 실패해도 요청·소켓은 이 정리가 끝낸다(상한이 기다림만 끝내고
- * 자원을 남기지 않는다). 자원의 `error`는 듣지 않는다: 그 처리는 자원을 쓰는 시험이 맡고, 아무도 듣지 않으면 러너가 실패로 알린다.
- */
-export function ownedClosable<T extends Closable>(
-  own: (step: () => Promise<void>) => void,
-  resource: T,
-  what: string,
-  closeMs = closableCloseMs
-): T {
-  ownClosable(own, resource, what, closeMs);
-  return resource;
-}
-
-/**
- * `ownedClosable`과 같은 소유(만든 직후 `own`에 맡기고 정리가 끊은 뒤 닫힘을 상한 안에서 확인)를 하고, 맡는 순간부터 들은 닫힘(`closed`,
- * 거절하지 않음)을 돌려준다. 만든 뒤에 맡기는 옛 모양이라 새 코드는 등록한 뒤 만드는 `acquireClosable`을 쓴다(CONNECT를 태울 연결도
- * 그것으로 얻는다, `ownedConnect`).
- */
-export function ownClosable(
-  own: (step: () => Promise<void>) => void,
-  resource: Closable,
-  what: string,
-  closeMs = closableCloseMs
-): { closed: Promise<void> } {
-  const closed = new Promise<void>((resolve) =>
-    resource.once("close", () => resolve())
-  );
-  own(() => endClosable(resource, closed, what, closeMs));
-  return { closed };
-}
-
-async function endClosable(
-  resource: { destroy(): unknown },
-  closed: Promise<void>,
-  what: string,
-  closeMs = closableCloseMs
-): Promise<void> {
-  resource.destroy();
-  await within(closed, closeMs, `${what} did not close`);
-}
-
 export const listenerListenMs = 10_000;
 
 /** 서버 닫기는 연결이 모두 끝나야 끝나므로 닫기 전에 이것을 끊는다. */

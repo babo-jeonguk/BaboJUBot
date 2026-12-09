@@ -10,7 +10,6 @@ import {
   folderMakeMs,
   killUnlessGone,
   lifelineHolder,
-  ownedClosable,
   ownedListener,
   acquireListener,
   processAlive,
@@ -30,7 +29,7 @@ import { ownedConnect } from "./test-connect.ts";
 
 type Signal = string | number | undefined;
 type Sent = [number, Signal];
-/** 옛 소유 도움(`ownedClosable`·`ownedListener`)에 시험이 주는 닫기 상한. 그 닫기를 기다리는 바깥 상한은 이 값에 여유를 더한다. */
+/** `ownedListener`에 시험이 주는 닫기 상한. 그 닫기를 기다리는 바깥 상한은 이 값에 여유를 더한다. */
 const ownedCloseMs = 5_000;
 // 이 모듈은 신호를 `node:process`의 `kill`로 보낸다: 그 모듈 경계에서 대역하고 전역 `process.kill`은 바꾸지 않는다.
 const signals = vi.hoisted(() => ({
@@ -333,61 +332,6 @@ describe("lifelineHolder", () => {
     await holder.end();
 
     expect(sentToProgram).toEqual([[program.pid, "SIGKILL", true]]);
-  });
-});
-
-// 시험이 만든 소켓·요청은 만든 직후 정리에 맡긴다. 정리는 끊고 실제 닫힘을 상한 안에서 확인한다.
-describe("ownedClosable", () => {
-  it("ends an open socket and returns once it closed", async () => {
-    const server = await acquireListener(
-      programs,
-      () => net.createServer(),
-      { port: 0, host: "127.0.0.1" },
-      "the test server"
-    );
-    const address = server.address();
-    if (address === null || typeof address === "string")
-      throw new Error(`the server is not on a TCP port (${address})`);
-    // 시험 대상이 넘긴 정리는 기록하고 러너에도 맡긴다. 본문이 그 정리를 부르기 전에 실패해도 소켓이 남지 않는다(두 번 불러도 같다).
-    const steps: (() => Promise<void>)[] = [];
-    const socket = ownedClosable(
-      (step) => {
-        steps.push(step);
-        onTestFinished(step);
-      },
-      net.connect(address.port, "127.0.0.1"),
-      "the test socket",
-      ownedCloseMs
-    );
-    await within(once(socket, "connect"), 5_000, "the socket did not connect");
-    expect(steps).toHaveLength(1);
-    await within(
-      steps[0]!(),
-      ownedCloseMs + outerMarginMs,
-      "the cleanup did not end"
-    );
-    expect(socket.destroyed).toBe(true);
-    expect(socket.closed).toBe(true);
-  });
-
-  it("fails with the reason when the resource does not close within its bound", async () => {
-    const destroyed: unknown[][] = [];
-    const resource = Object.assign(new EventEmitter(), {
-      destroy: (...received: unknown[]) => destroyed.push(received),
-    });
-    const steps: (() => unknown)[] = [];
-    ownedClosable(
-      (step) => steps.push(step),
-      resource,
-      "the stuck request",
-      50
-    );
-    await expect(
-      within(Promise.resolve(steps[0]?.()), 5_000, "the cleanup did not end")
-    ).rejects.toMatchObject({
-      message: "the stuck request did not close within 50 ms",
-    });
-    expect(destroyed).toEqual([[]]);
   });
 });
 
@@ -788,6 +732,23 @@ describe("acquireClosable", () => {
     await folders.end(client);
     expect(client.closed).toBe(true);
     await folders.cleanup();
+  });
+
+  it("fails naming the resource when it does not close within its release deadline", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const destroyed: unknown[][] = [];
+    acquireClosable(
+      folders,
+      () =>
+        Object.assign(new EventEmitter(), {
+          destroy: (...received: unknown[]) => destroyed.push(received),
+        }),
+      "the stuck request"
+    );
+    await expect(folders.cleanup()).rejects.toThrow(
+      "the stuck request did not stop within 50 ms (the stuck request to close)"
+    );
+    expect(destroyed).toEqual([[]]);
   });
 });
 
