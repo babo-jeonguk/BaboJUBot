@@ -11,7 +11,8 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-# 같은 CI 실행에 이 workflow 둘이 함께 돌지 않게 한다. 기다리는 쪽은 앞 쪽이 끝난 뒤 다시 확인해 거절한다(첫 시도가 아님).
+# 같은 CI 실행에 이 workflow 둘이 함께 돌지 않게 한다. 기다리는 쪽은 앞 쪽이 끝난 뒤 다시 확인한다: 앞 쪽이 다시 돌렸으면 첫 시도가
+# 아니어서, 아니면 앞 쪽과 같은 이유로 거절한다.
 concurrency:
   group: ci-unassigned-retry-${{ github.event.workflow_run.id }}
   cancel-in-progress: false

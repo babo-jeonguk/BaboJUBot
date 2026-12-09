@@ -1,7 +1,8 @@
 // `ci / test` 판정이 실패로 센 job마다 실패 이유를 붙인다(#218). 분류는 설명이다. 판정을 바꾸는 분류는 하나뿐이다: 실행 컴퓨터를
 // 받지 못한 macOS job(#321). 그 job은 첫 시도에서 실패이고(이 실패가 재시도 workflow를 깨운다), 직전 시도와 이번 시도 모두
 // 미배정이면 실패에서 빼고 "미검증"으로 남긴다(judgeFailures). 재시도 workflow는 같은 분류로 첫 시도의 실패 job을 한 번만 다시 돌린다(retryUnassigned).
-// 분류는 현재 시도(run_attempt)의 job 기록과 그 check run 주석만 읽는다. 조회가 실패하면 그 job은 "알 수 없음"이고 판정은 실패다.
+// 분류는 한 시도(run_attempt)의 job 기록과 그 check run 주석만 읽는다: 판정은 이번 시도와 (건너뛸지 볼 때) 직전 시도, 재시도는 시도 1.
+// 조회가 실패하면 그 job은 "알 수 없음"이고 판정은 실패다.
 // GitHub API 응답은 `fetch`로 주입받아 시험한다(scripts/ci-job-failures.test.mjs).
 
 export const kindLabels = {
@@ -349,10 +350,14 @@ export async function retryUnassigned(context) {
   const jobs = await lookup("job 목록 조회", () =>
     listAttemptJobs(attemptContext)
   );
+  // 시도 번호가 다른 job을 거르면 그 job의 실패를 보지 못한 채 다시 돌리게 된다. 거르지 않고 거절한다.
+  const strays = jobs.filter((job) => job.run_attempt !== 1);
+  if (strays.length > 0)
+    return refuse(
+      `시도 1의 job 목록 모양이 다름: ${strays.map((job) => `${job.name}(시도 ${JSON.stringify(job.run_attempt) ?? "없음"})`).join(", ")}`
+    );
   const failures = jobs
-    .filter(
-      (job) => job.run_attempt === 1 && !passedConclusions.has(job.conclusion)
-    )
+    .filter((job) => !passedConclusions.has(job.conclusion))
     .map((job) => ({ name: job.name, expected: "success" }));
   const rows = await classifyAgainst(failures, jobs, attemptContext);
   const refused = retryRefusal(rows);
@@ -388,6 +393,7 @@ async function rerunRefusal(context) {
   // 실행 전체가 취소된 것(새 push가 concurrency로 대체 등)은 다시 돌리지 않는다.
   if (run.conclusion !== "failure") return `실행 결과 '${run.conclusion}'`;
   if (
+    run.id !== Number(context.runId) ||
     typeof run.workflow_id !== "number" ||
     typeof run.head_branch !== "string" ||
     typeof run.event !== "string" ||
