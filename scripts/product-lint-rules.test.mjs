@@ -651,11 +651,15 @@ test("product code does not chain follow-up work inside settled", async () => {
     "a chain in parentheses": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled((work.then(done)));\n`,
     "a renamed import": `import { settled as waited } from "@babojubot/contracts";\nexport const save = (work: Promise<string>, done: () => void) => waited(work.then(done));\n`,
     "a namespace import": `import * as failure from "@babojubot/contracts";\nexport const save = (work: Promise<string>, done: () => void) => failure.settled(work.then(done));\n`,
-    // 우회 모양: 변수에 담아 settled에만 넘기기, Promise.all 안, 곧 부르는 async 함수, 조건식의 한 갈래.
+    // 우회 모양: 인자 안 어디에 있어도(변수에 담아 settled에만 넘기기, 다른 호출의 인자, 넘긴 함수 안, 조건식의 한 갈래) 이은 일의 실패는 settled로 간다.
     "a chain kept in a variable that only settled reads": `${settledImport}export const save = (work: Promise<string>, done: () => void) => {\n  const saving = work.then(done);\n  return settled(saving);\n};\n`,
     "a chain inside Promise.all": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled(Promise.all([work.then(done)]));\n`,
     "an async function called at once": `${settledImport}export const save = (work: Promise<string>, done: () => void) =>\n  settled(\n    (async () => {\n      await work;\n      done();\n    })()\n  );\n`,
     "a chain in one branch of a condition": `${settledImport}export const save = (work: Promise<string>, done: () => void, ready: boolean) => settled(ready ? work.then(done) : work);\n`,
+    "a chain kept in a let that only settled reads": `${settledImport}export const save = (work: Promise<string>, done: () => void) => {\n  let saving = work.then(done);\n  return settled(saving);\n};\n`,
+    "a chain passed through another call": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled(Promise.resolve(work.then(done)));\n`,
+    "a chain in a function mapped over the works": `${settledImport}export const save = (works: Promise<string>[], done: () => void) => settled(Promise.all(works.map((work) => work.then(done))));\n`,
+    "an async function mapped over the works": `${settledImport}export const save = (works: Promise<string>[], done: () => void) =>\n  settled(\n    Promise.all(\n      works.map(async (work) => {\n        await work;\n        done();\n      })\n    )\n  );\n`,
   };
   for (const place of [...productPlaces, "apps/web/src/chat.tsx"])
     for (const [shape, code] of Object.entries(chained)) {
