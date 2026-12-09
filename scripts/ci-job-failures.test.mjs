@@ -1112,6 +1112,45 @@ for (const [what, broken, error] of brokenLookups) {
   });
 }
 
+// 실행 응답의 모양이 다르면(가장 새 실행을 견줄 run_number나 이 실행의 id를 읽지 못함) 거절이 아니라 조회 실패다.
+/** @type {[string, Record<string, unknown>, unknown[]][]} */
+const malformedRuns = [
+  [
+    "no run_number",
+    { run_number: undefined },
+    [{ id: Number(runId), run_number: runNumber }],
+  ],
+  [
+    "a run_number '975'",
+    { run_number: "975" },
+    [{ id: Number(runId), run_number: runNumber }],
+  ],
+  ["no id", { id: undefined }, [{ run_number: runNumber }]],
+];
+for (const [what, runOverrides, recent] of malformedRuns) {
+  test(`fails without rerunning when the run has ${what}`, async () => {
+    const { fetch, calls } = fakeApi(retryRoutes({ runOverrides, recent }));
+    await assert.rejects(retryUnassigned(context({ fetch })), {
+      name: "Error",
+      message: "실행 조회 실패: 예상과 다른 응답",
+    });
+    assert.deepEqual(reruns(calls), []);
+  });
+}
+
+// 시도 1의 job 목록에 시도 번호가 없거나 다른 job이 있으면 그 job을 거르지 않고 거절한다(빠진 실패를 보지 못한 채 다시 돌리지 않게).
+test("does not rerun when a job in the first attempt's list has no attempt number", async () => {
+  const unit = ranJob({ id: 3, name: "tests / unit", conclusion: "failure" });
+  delete unit.run_attempt;
+  const { fetch, calls } = fakeApi(
+    retryRoutes({ jobs: [unassignedJob, gateJob, passedJob, unit] })
+  );
+  const result = await retryUnassigned(context({ fetch }));
+  assert.equal(result.retried, false);
+  assert.match(result.reason, /^시도 1의 job 목록 모양이 다름: tests \/ unit/);
+  assert.deepEqual(reruns(calls), []);
+});
+
 test("fails without a token or run, and asks nothing", async () => {
   const { fetch, calls } = fakeApi({});
   await assert.rejects(retryUnassigned(context({ fetch, token: "" })), {
@@ -1258,5 +1297,6 @@ for (const [what, job, result] of notQuiteRan) {
       context({ fetch })
     );
     assert.equal(row?.kind, "unknown", row?.reason);
+    assert.match(row.reason, /^job 기록 모양이 다름/);
   });
 }
