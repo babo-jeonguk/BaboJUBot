@@ -1484,8 +1484,6 @@ describe("endings and answers the run cannot read (#305)", () => {
   );
 });
 
-// 시뮬레이터는 경로마다 이 연결이 쓰는 메서드만 받고, 다른 메서드는 405로 거절한다. 제품이 엉뚱한 메서드로 물으면 정상 답 대신 실패를
-// 받아 시험이 드러낸다(#318 외부 리뷰 1회차 STD-2, CODING_STANDARDS 「anti-pattern」 1: 기대한 요청을 확인하는 가짜).
 describe("cancelling a run", () => {
   it(
     "closes the connection and leaves the cause when the interrupt request fails",
@@ -1542,6 +1540,8 @@ describe("cancelling a run", () => {
   );
 });
 
+// 시뮬레이터는 경로마다 이 연결이 쓰는 메서드만 받고, 다른 메서드는 405로 거절한다. 제품이 엉뚱한 메서드로 물으면 정상 답 대신 실패를
+// 받아 시험이 드러낸다(#318 외부 리뷰 1회차 STD-2, CODING_STANDARDS 「anti-pattern」 1: 기대한 요청을 확인하는 가짜).
 describe("the OpenCode simulator's request contract (#305)", () => {
   const password = "synthetic-password";
   /** 시뮬레이터 주소 줄(`{"url":…}`, 포트가 바뀐다). */

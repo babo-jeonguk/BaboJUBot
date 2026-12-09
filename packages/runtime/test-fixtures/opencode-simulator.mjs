@@ -147,9 +147,9 @@ const streamEnds = process.argv.includes("--stream-ends");
 // --hold-session <주소>면 세션 만들기 요청에 답하지 않고 연결을 쥔 채 그 주소로 POST를 한 번 보낸다(시험이 요청이 닿았음을 안다).
 // --drop-session before면 세션 만들기 요청에 답하지 않고 연결을 끊고, middle이면 200 머리와 본문 일부를 보낸 뒤 끊는다(#305).
 const holdSession = optionValue("--hold-session");
+const dropSession = optionValue("--drop-session");
 // --refuse-interrupt면 중단 요청에 500으로 답하고 실행을 멈추지 않는다.
 const refuseInterrupt = process.argv.includes("--refuse-interrupt");
-const dropSession = optionValue("--drop-session");
 const exitAfterPrompt = process.argv.includes("--exit-after-prompt");
 // --session-answer <모양>이면 세션 만들기 요청에, --reread-answer <모양>이면 실행이 끝난 뒤 그 세션을 다시 읽는 요청에 그 모양의 답을
 // 준다(#305): `no-data`(data 없음), `null`(data가 null), `list`(data가 세션 목록), `another`(다른 세션), `no-id`(id 없는 세션).

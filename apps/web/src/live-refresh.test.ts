@@ -330,7 +330,10 @@ describe("live refresh", () => {
     live.refresh({ queryKey: key });
     await flush();
     expect(catchUps).toBe(1);
-    expect(warn).toHaveBeenCalledWith(expect.any(String), failure);
+    expect(warn).toHaveBeenCalledWith(
+      "[live-refresh] a query's own live refresh failed",
+      failure
+    );
 
     live.refresh({ queryKey: key });
     await flush();
