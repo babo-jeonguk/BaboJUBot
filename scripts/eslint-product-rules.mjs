@@ -483,7 +483,96 @@ function failureTool(context, node, name) {
   );
 }
 
-/** `settled`는 실패 처리를 주된 소비자에게 맡기므로, 인자 안에서 이은 일의 실패는 받을 곳 없이 버려진다. */
+/** 넘긴 promise들의 결과를 합치는 전역 함수. 그 배열의 원소도 settled에 넘긴 값과 같다. */
+const promiseCombiners = new Set(
+  ["all", "allSettled", "any", "race"].map((name) => `global:Promise.${name}`)
+);
+
+/**
+ * settled에 넘긴 값 `node`를 이루는 식으로 내려간다: 단정·`await`를 벗기고, 조건식·논리식의 갈래, `Promise.all` 류에 리터럴 배열로 넘긴
+ * 원소. 손에 든 promise를 settled만 읽는 const면 그 초기값으로 간다.
+ */
+function settledParts(context, node, seen = new Set()) {
+  const value = unwrap(node);
+  switch (value.type) {
+    case "ConditionalExpression":
+      return [
+        ...settledParts(context, value.consequent, seen),
+        ...settledParts(context, value.alternate, seen),
+      ];
+    case "LogicalExpression":
+      return [
+        ...settledParts(context, value.left, seen),
+        ...settledParts(context, value.right, seen),
+      ];
+    case "CallExpression": {
+      const [list] = value.arguments;
+      if (
+        list?.type === "ArrayExpression" &&
+        promiseCombiners.has(originName(context.sourceCode, value.callee))
+      )
+        return list.elements.flatMap((element) =>
+          element && element.type !== "SpreadElement"
+            ? settledParts(context, element, seen)
+            : []
+        );
+      return [value];
+    }
+    case "Identifier": {
+      const variable = resolveName(context.sourceCode, value);
+      const declarator = variable?.defs[0]?.node;
+      if (
+        seen.has(variable) ||
+        variable?.defs.length !== 1 ||
+        variable.defs[0].type !== "Variable" ||
+        declarator.parent.kind !== "const" ||
+        declarator.id.type !== "Identifier" ||
+        !declarator.init ||
+        !variable.references.every(
+          (ref) => ref.init || readBySettled(context, ref.identifier)
+        )
+      )
+        return [value];
+      seen.add(variable);
+      return settledParts(context, declarator.init, seen);
+    }
+    default:
+      return [value];
+  }
+}
+
+/** 이름 `identifier`를 읽은 자리가 settled에 넘긴 값의 한 부분(`settledParts`가 내려가는 자리)인가. */
+function readBySettled(context, identifier) {
+  let node = identifier;
+  for (;;) {
+    const parent = node.parent;
+    if (
+      wrappers.has(parent.type) ||
+      (parent.type === "ConditionalExpression" && parent.test !== node) ||
+      parent.type === "LogicalExpression" ||
+      (parent.type === "ArrayExpression" &&
+        parent.parent.type === "CallExpression" &&
+        parent.parent.arguments[0] === parent &&
+        promiseCombiners.has(
+          originName(context.sourceCode, parent.parent.callee)
+        ))
+    ) {
+      node = parent.type === "ArrayExpression" ? parent.parent : parent;
+      continue;
+    }
+    return (
+      parent.type === "CallExpression" &&
+      parent.arguments[0] === node &&
+      failureTool(context, parent.callee, "settled")
+    );
+  }
+}
+
+/**
+ * `settled`는 실패 처리를 주된 소비자에게 맡기므로, 인자 안에서 이은 일의 실패는 받을 곳 없이 버려진다.
+ * 인자를 이루는 식(`settledParts`)마다 `then`·`finally`·`catch`로 이은 호출과 그 자리에서 부른 async 함수를 막는다. 이름으로 부른
+ * 함수 안과 다른 곳에서도 읽는 변수는 모양으로 가릴 수 없어 CODING_STANDARDS.md의 지침과 리뷰가 본다.
+ */
 const noChainedSettled = {
   meta: {
     /** @type {"problem"} */
@@ -495,24 +584,30 @@ const noChainedSettled = {
     schema: [],
     messages: {
       chained:
-        "settled의 인자에서 {{method}}로 다음 일을 잇습니다. settled는 실패를 받지 않으므로 이은 일의 실패도 원인 없이 버려집니다. 화면의 저장 성공 뒤 일은 mutate의 onSuccess로, 실패해도 이어갈 일은 continueAfterFailure로 원인을 남기고, 정리는 그 실패가 결과를 기다리는 쪽에 닿게 정리를 붙인 promise를 돌려주세요(CODING_STANDARDS.md#product-code).",
+        "settled의 인자에서 {{how}} 다음 일을 잇습니다. settled는 실패를 받지 않으므로 이은 일의 실패도 원인 없이 버려집니다. 화면의 저장 성공 뒤 일은 mutate의 onSuccess로, 실패해도 이어갈 일은 continueAfterFailure로 원인을 남기고, 정리는 그 실패가 결과를 기다리는 쪽에 닿게 정리를 붙인 promise를 돌려주세요(CODING_STANDARDS.md#product-code).",
     },
   },
   create(context) {
+    /** 다음 일을 이은 모양이면 그 설명. */
+    const chainOf = (call) => {
+      const method = calledMethod(call.callee);
+      if (method === "then" || method === "finally" || method === "catch")
+        return `\`${method}\`로`;
+      const callee = unwrap(call.callee);
+      if (functionTypes.has(callee.type) && callee.async)
+        return "그 자리에서 부른 async 함수 안에서";
+      return undefined;
+    };
     return {
       CallExpression(node) {
         if (!failureTool(context, node.callee, "settled")) return;
         const [work] = node.arguments;
         if (!work) return;
-        const inner = unwrap(work);
-        if (inner.type !== "CallExpression") return;
-        const method = calledMethod(inner.callee);
-        if (method === "then" || method === "finally" || method === "catch")
-          context.report({
-            node: inner,
-            messageId: "chained",
-            data: { method },
-          });
+        for (const part of settledParts(context, work)) {
+          const how = part.type === "CallExpression" && chainOf(part);
+          if (how)
+            context.report({ node: part, messageId: "chained", data: { how } });
+        }
       },
     };
   },
