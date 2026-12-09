@@ -463,7 +463,7 @@ const previousNotUnassigned = [
         },
       },
     },
-    "건너뛰지 않음: 직전 시도 1은 시험 실패(실패한 단계: Run tests)",
+    "건너뛰지 않음: 직전 시도 1의 결과는 시험 실패(실패한 단계: Run tests)",
   ],
   [
     "a cancel while still queued on the previous attempt",
@@ -474,7 +474,7 @@ const previousNotUnassigned = [
       },
       [notesPath(earlier(unassignedJob).id)]: { body: [] },
     },
-    "건너뛰지 않음: 직전 시도 1은 알 수 없음(실행기 없음, 단계 0개, 미배정 주석 없음)",
+    "건너뛰지 않음: 직전 시도 1의 결과는 알 수 없음(실행기 없음, 단계 0개, 미배정 주석 없음)",
   ],
   [
     "an unreadable previous job list",
@@ -482,7 +482,7 @@ const previousNotUnassigned = [
       ...unassignedRoutes(2, [unassignedJob]),
       [jobsPath(1, 1)]: { status: 502, body: {} },
     },
-    "건너뛰지 않음: 직전 시도 1은 알 수 없음(job 목록 조회 실패: HTTP 502)",
+    "건너뛰지 않음: 직전 시도 1의 결과는 알 수 없음(job 목록 조회 실패: HTTP 502)",
   ],
   [
     "unreadable previous notes",
@@ -493,7 +493,7 @@ const previousNotUnassigned = [
       },
       [notesPath(earlier(unassignedJob).id)]: { status: 500, body: {} },
     },
-    "건너뛰지 않음: 직전 시도 1은 알 수 없음(주석 조회 실패: HTTP 500)",
+    "건너뛰지 않음: 직전 시도 1의 결과는 알 수 없음(주석 조회 실패: HTTP 500)",
   ],
   [
     "no record of the job on the previous attempt",
@@ -501,7 +501,7 @@ const previousNotUnassigned = [
       ...unassignedRoutes(2, [unassignedJob]),
       [jobsPath(1, 1)]: { body: { total_count: 0, jobs: [] } },
     },
-    "건너뛰지 않음: 직전 시도 1은 알 수 없음(시도 1의 job 기록 0개)",
+    "건너뛰지 않음: 직전 시도 1의 결과는 알 수 없음(시도 1의 job 기록 0개)",
   ],
 ];
 for (const [what, routes, reason] of previousNotUnassigned) {
@@ -548,7 +548,7 @@ test("skips only the macOS job that was also unassigned on the previous attempt 
   ]);
   assert.match(
     verdict.report,
-    /\| files \/ macos \| cancelled \| success \| 실행 컴퓨터 미배정 \| .*건너뛰지 않음: 직전 시도 1은 시험 실패/
+    /\| files \/ macos \| cancelled \| success \| 실행 컴퓨터 미배정 \| .*건너뛰지 않음: 직전 시도 1의 결과는 시험 실패/
   );
 });
 

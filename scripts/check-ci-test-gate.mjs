@@ -1,7 +1,7 @@
 // `ci / test` 집계 job의 판정을 shell 없이 Node로 한 번만 구현한다. Windows 개발 환경은 Node·Git만 약속하므로
 // workflow가 Bash를 요구하지 않게 한다. 입력 환경 변수와 판정 규칙은 기존 집계 job과 같다.
 // 실패하면 job마다 실패 이유(시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 로그와 job summary에 표로 남긴다(#218).
-// 통과·실패는 아래 decide()가 정한다. 예외는 하나다: 두 번째 이후 시도에서 실행 컴퓨터를 받지 못한 macOS job은 실패에서 빼고
+// 통과·실패는 아래 decide()가 정한다. 예외는 하나다: 직전 시도와 이번 시도 모두 실행 컴퓨터를 받지 못한 macOS job은 실패에서 빼고
 // 미검증으로 표와 경고 주석에 남긴다(#321, judgeFailures). 분류 조회가 실패하거나 그 밖의 실패가 있으면 그대로 실패다.
 import { appendFileSync } from "node:fs";
 import { judgeFailures } from "./ci-job-failures.mjs";

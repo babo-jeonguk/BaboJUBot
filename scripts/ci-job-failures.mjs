@@ -1,6 +1,6 @@
 // `ci / test` 판정이 실패로 센 job마다 실패 이유를 붙인다(#218). 분류는 설명이다. 판정을 바꾸는 분류는 하나뿐이다: 실행 컴퓨터를
-// 받지 못한 macOS job(#321). 그 job은 첫 시도에서 실패이고(이 실패가 재시도 workflow를 깨운다), 두 번째 이후 시도에서는 실패에서
-// 빼고 "미검증"으로 남긴다(judgeFailures). 재시도 workflow는 같은 분류로 첫 시도의 실패 job을 한 번만 다시 돌린다(retryUnassigned).
+// 받지 못한 macOS job(#321). 그 job은 첫 시도에서 실패이고(이 실패가 재시도 workflow를 깨운다), 직전 시도와 이번 시도 모두
+// 미배정이면 실패에서 빼고 "미검증"으로 남긴다(judgeFailures). 재시도 workflow는 같은 분류로 첫 시도의 실패 job을 한 번만 다시 돌린다(retryUnassigned).
 // 분류는 현재 시도(run_attempt)의 job 기록과 그 check run 주석만 읽는다. 조회가 실패하면 그 job은 "알 수 없음"이고 판정은 실패다.
 // GitHub API 응답은 `fetch`로 주입받아 시험한다(scripts/ci-job-failures.test.mjs).
 
@@ -206,14 +206,21 @@ const isUnassignedMacos = (row) =>
   row.expected === "success";
 
 /**
- * `ci / test`의 판정. 판정 입력이 실패로 센 job(`failures`)과 job이 아닌 이유(`notes`)를 받아 분류하고, 두 번째 이후 시도에서
- * 실행 컴퓨터를 받지 못한 macOS job만 실패에서 빼 미검증으로 남긴다(#321). 그 밖의 실패·알 수 없음·조회 실패는 모두 실패다.
+ * `ci / test`의 판정. 판정 입력이 실패로 센 job(`failures`)과 job이 아닌 이유(`notes`)를 받아 분류한다. 직전 시도와 이번 시도
+ * 모두 실행 컴퓨터를 받지 못한 macOS job만 실패에서 빼 미검증으로 남긴다(#321). 첫 시도의 미배정은 실패다(그 실패가 재시도
+ * workflow를 깨운다). 직전 시도가 미배정이 아니었거나(시험 실패 뒤 사람이 다시 돌린 경우 등) 확인하지 못하면 건너뛰지 않는다.
+ * 그 밖의 실패·알 수 없음·조회 실패는 모두 실패다.
  * @param {Failure[]} failures
  * @param {string[]} notes
  * @param {Parameters<typeof classifyFailures>[1]} context `runAttempt`는 이번 시도 번호(GITHUB_RUN_ATTEMPT)다.
  * @returns {Promise<{ ok: boolean, report: string, warnings: string[] }>} `warnings`는 GitHub 경고 주석 명령이다.
  */
 export async function judgeFailures(failures, notes, context) {
+  // 이번 시도와 직전 시도의 조회가 시한 하나를 나눠 쓴다.
+  context = {
+    ...context,
+    deadline: context.deadline ?? AbortSignal.timeout(lookupDeadlineMs),
+  };
   let rows;
   try {
     rows = await classifyFailures(failures, context);
@@ -221,18 +228,42 @@ export async function judgeFailures(failures, notes, context) {
     rows = unknownRows(failures, `분류 실패: ${message(error)}`);
   }
   const attempt = Number(context.runAttempt);
-  // 첫 시도의 미배정은 실패로 둔다. 그 실패가 재시도 workflow를 깨운다. 시도 번호를 읽지 못하면 첫 시도처럼 실패다.
-  const skipped =
+  // 시도 번호를 읽지 못하면 첫 시도처럼 실패다.
+  const candidates =
     Number.isInteger(attempt) && attempt >= 2
       ? rows.filter(isUnassignedMacos)
       : [];
+  const previous = attempt - 1;
+  let before;
+  try {
+    before = await classifyPrevious(candidates, previous, context);
+  } catch (error) {
+    before = unknownRows(candidates, `분류 실패: ${message(error)}`);
+  }
   const label = `macOS 미검증(실행 컴퓨터 미배정, 시도 ${attempt})`;
-  const unverified = skipped.map((row) => ({
-    name: row.name,
-    label,
-    reason: row.reason,
-  }));
-  const failing = rows.filter((row) => !skipped.includes(row));
+  /** @type {{ name: string, label: string, reason: string }[]} */
+  const unverified = [];
+  /** @type {Row[]} */
+  const failing = [];
+  for (const row of rows) {
+    const at = candidates.indexOf(row);
+    if (at < 0) {
+      failing.push(row);
+      continue;
+    }
+    const earlier = before[at];
+    if (earlier && isUnassignedMacos(earlier))
+      unverified.push({
+        name: row.name,
+        label,
+        reason: `${row.reason}; 직전 시도 ${previous}도 ${kindLabels.unassigned}(${earlier.reason})`,
+      });
+    else
+      failing.push({
+        ...row,
+        reason: `${row.reason}; 건너뛰지 않음: 직전 시도 ${previous}의 결과는 ${earlier ? `${kindLabels[earlier.kind]}(${earlier.reason})` : "분류 없음"}`,
+      });
+  }
   return {
     ok: notes.length === 0 && failing.length === 0,
     report: renderReport(failing, notes, unverified),
@@ -240,6 +271,39 @@ export async function judgeFailures(failures, notes, context) {
       (each) => `::warning title=macOS 미검증::${each.name}: ${each.label}`
     ),
   };
+}
+
+/**
+ * 이번 시도에서 미배정인 macOS job(`rows`)이 직전 시도(`attempt`)에 어떻게 끝났는지 같은 분류로 읽는다. 순서는 `rows`와 같다.
+ * 미배정 행이 없으면 아무것도 묻지 않는다. 목록 조회가 실패하면 모두 "알 수 없음"이다.
+ * @param {Row[]} rows
+ * @param {number} attempt
+ * @returns {Promise<Row[]>}
+ */
+async function classifyPrevious(rows, attempt, context) {
+  if (rows.length === 0) return [];
+  const earlier = { ...context, runAttempt: String(attempt) };
+  let jobs;
+  try {
+    jobs = await listAttemptJobs(earlier);
+  } catch (error) {
+    return unknownRows(
+      rows.map(({ name, expected }) => ({ name, result: "", expected })),
+      `job 목록 조회 실패: ${message(error)}`
+    );
+  }
+  // 직전 시도의 결과는 판정 입력이 아니라 그 시도의 job 기록에서 온다. 기록이 하나가 아니면 분류가 "알 수 없음"으로 남긴다.
+  const failures = rows.map(({ name, expected }) => {
+    const matches = jobs.filter(
+      (job) => job.name === name && job.run_attempt === attempt
+    );
+    return {
+      name,
+      result: matches.length === 1 ? (matches[0].conclusion ?? "") : "",
+      expected,
+    };
+  });
+  return classifyAgainst(failures, jobs, earlier);
 }
 
 /**
