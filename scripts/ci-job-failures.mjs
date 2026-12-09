@@ -163,8 +163,8 @@ async function classifyJob(failure, job, context) {
 
 /**
  * 한 시도의 job 기록 전체. 판정·건너뛰기·재실행 승인의 근거라 빠짐없이 한 번씩 왔을 때만 받는다: 한 쪽(100개)만 읽고,
- * `total_count`가 받은 job 수와 같고 job `id`가 서로 다른 정수여야 한다. 아니면 원인과 함께 실패한다. 그래서 job이 100개를
- * 넘는 실행은 늘 거부된다(지금 CI는 21개).
+ * `total_count`가 받은 job 수와 같고 job `id`가 서로 다른 정수여야 한다. 아니면 원인과 함께 실패한다. 그래서 job이 한 쪽
+ * 상한(100개)을 넘는 실행은 늘 거부된다.
  * @returns {Promise<any[]>}
  */
 async function listAttemptJobs(context) {
