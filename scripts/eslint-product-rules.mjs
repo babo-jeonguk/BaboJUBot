@@ -484,12 +484,13 @@ function failureTool(context, node, name) {
 }
 
 /**
- * settled에 넘긴 식 `node` 안(넘긴 함수 안 포함)에서 다음 일을 이은 자리와 그 설명: `then`·`finally`·`catch` 호출, async 함수.
+ * settled에 넘긴 식 `node` 안(넘긴 함수 안 포함, `await` 아래는 뺌)에서 다음 일을 이은 자리와 그 설명: `then`·`finally`·`catch` 호출, async 함수.
  * 읽은 이름이 settled 인자 안에서만 읽히는 `const`·`let`이면 그 초기값도 본다(함수를 담은 이름은 부른 결과가 아니므로 보지 않는다).
  */
 function chainsIn(context, node, seen = new Set()) {
   const found = [];
   walk(node, (inner) => {
+    if (awaitedWithin(inner, node)) return;
     if (inner.type === "CallExpression") {
       const method = calledMethod(inner.callee);
       if (method === "then" || method === "finally" || method === "catch")
@@ -517,6 +518,15 @@ function chainsIn(context, node, seen = new Set()) {
     }
   });
   return found;
+}
+
+/** `inner`가 `root` 안의 `await` 아래인가. 기다려 끝난 값이라 그 안의 실패는 settled가 아니라 둘러싼 함수로 간다. */
+function awaitedWithin(inner, root) {
+  for (let node = inner; node; node = node.parent) {
+    if (node.type === "AwaitExpression") return true;
+    if (node === root) return false;
+  }
+  return false;
 }
 
 /** 이름 `identifier`를 읽은 자리가 settled에 넘긴 식 안인가. */
