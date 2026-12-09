@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
 import { testFolders } from "@babojubot/process/testing";
+import { loggedCauses, loggedCodes } from "@babojubot/process/test-support";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ephemeralCluster } from "./embedded.ts";
 import {
@@ -11,8 +12,6 @@ import {
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,
   embeddedFailure,
-  loggedCauses,
-  loggedCodes,
 } from "./testing.ts";
 
 // 임시 cluster를 만들다 실패한 뒤 그 폴더를 지우는 정리까지 실패하게 한다. 지우기·주인 기록 폴더 만들기·주인 기록 읽기를 그 시험의 경로에서만 실패시킨다.

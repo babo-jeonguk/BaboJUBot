@@ -1,17 +1,13 @@
 import { callArming } from "@babojubot/process/call-arming";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
-import type { Deadline } from "@babojubot/process/test-support";
+import { loggedCodes, type Deadline } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import net from "node:net";
 import type pg from "pg";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openDatabase, withClient } from "./client.ts";
 import { clusterUrl, type EmbeddedCluster } from "./embedded.ts";
-import {
-  loggedCodes,
-  testClusterPort,
-  testDatabaseStartMs,
-} from "./testing.ts";
+import { testClusterPort, testDatabaseStartMs } from "./testing.ts";
 
 // DB를 여는 단계(cluster 시작 → DB 연결 → migration)와 닫는 단계에서 실패를 일부러 일으킨다. cluster는 시험 실행이 띄운
 // 공용 cluster(globalSetup)를 가리키는 가짜로 바꿔 정지 횟수와 정지 실패를 시험이 정한다.

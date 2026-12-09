@@ -10,6 +10,7 @@ import { callArming } from "@babojubot/process/call-arming";
 import { awaitedLater, folderMakeMs } from "@babojubot/process/test-cleanup";
 import { within, type Deadline } from "@babojubot/process/test-support";
 import { ownedStep, testFolders } from "@babojubot/process/testing";
+import { loggedCauses } from "@babojubot/process/test-support";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EmbeddedPostgresFailure,
@@ -20,7 +21,6 @@ import {
   acquireEmbeddedCluster,
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,
-  loggedCauses,
 } from "./testing.ts";
 
 // 주인 연결은 이 사용자 전용 폴더에만 두고, 다른 프로세스는 기록의 자리로 연결만 해 볼 뿐 지우지 않는다.

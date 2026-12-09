@@ -237,3 +237,27 @@ export function reportedPid(value: unknown, what: string): number {
     return pid;
   throw new NotAProcessNumber(what, value);
 }
+
+/**
+ * 진단 로그 호출마다 그 줄과 줄 끝의 원인 코드(`… (CODE)`). 글은 사람이 읽는 안내라 시험은 코드와 줄에 든 값(경로 등)만 본다.
+ * 호출의 인자가 줄 하나가 아니거나(오류 객체를 함께 넘김 등) 줄 끝이 원인 코드가 아니면 던진다.
+ */
+export function loggedCauses(
+  calls: readonly (readonly unknown[])[]
+): { line: string; code: string }[] {
+  return calls.map((call) => {
+    const [line, ...rest] = call;
+    if (typeof line !== "string" || rest.length > 0)
+      throw new Error(
+        `a log call did not pass one line: ${call.map(String).join(", ")}`
+      );
+    const code = /\(([^()\s]+)\)$/.exec(line)?.[1];
+    if (code === undefined)
+      throw new Error(`a logged line does not end with a cause code: ${line}`);
+    return { line, code };
+  });
+}
+
+/** 진단 로그 호출마다의 원인 코드(`loggedCauses`). */
+export const loggedCodes = (calls: readonly (readonly unknown[])[]) =>
+  loggedCauses(calls).map(({ code }) => code);
