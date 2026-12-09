@@ -47,11 +47,6 @@ import {
   type ToolWrite,
 } from "./tool-calls.ts";
 
-// 목표 기록(예전 조직), 초기 연구 승인 요청과 승인 결정의 저장. 단계 전이는 모두 조직 행 잠금 아래에서 단계를 다시 확인하고,
-// 결정은 `pending`인 요청에만 조건부로 적용해 한 번만 일어난다. 도메인 효과(단계·팀·사본·템플릿·깨우기·Event)는
-// 결정과 같은 transaction에 저장하고, 알림과 실행 시도 촉진만 commit 뒤에 한다. 작업자 추가 요청은 workers.ts가 남긴다.
-
-/** Lead의 목표·완료 기준 기록. 목표 없이 만든 예전 조직이 목표 설정에서 기록하면 계획 수립으로 넘어간다. */
 export function recordGoal(
   db: Database,
   run: ActiveRunRef,
@@ -70,12 +65,7 @@ export function recordGoal(
   });
 }
 
-/**
- * Lead의 초기 연구 승인 요청. 지금의 하네스 라이브러리로 승인 대상 snapshot을 고정해 저장하고 조직을 승인 대기로 넘긴다.
- * Lead가 적은 프로바이더·모델은 호출한 쪽이 잠금 밖에서 받아 온 연결별 모델 목록(`connections`)으로 확인한다.
- * 같은 호출 키의 재시도는 이 확인 전에 저장된 결과를 받는다.
- * 반려·수정 요청 뒤의 재제출이면 직전 요청을 가리킨다.
- */
+/** `connections`는 호출한 쪽이 잠금 밖에서 받아 온 연결별 모델 목록이다. */
 export function insertInitialApprovalRequest(
   db: Database,
   run: ActiveRunRef,
@@ -146,17 +136,6 @@ export type DecisionRefusal =
   | "organization_closed"
   | "not_found";
 
-/**
- * 사용자의 승인 결정 제어 명령. 조직 행을 잠근 뒤 결정을 기다리는 요청에만 조건부로 결정을 적용하고,
- * 단계·승인한 Lead 제안 완료 기준·작업자·각 작업자의 사본·조직 템플릿 사본·Lead 깨우기·Event를 같은 transaction에 저장한다.
- * 이미 결정한 요청은 같은 결정이라도 다시 적용하지 않는다. 다른 조직의 요청과 없는 요청은 같은 `not_found`다.
- * 그 종류에 없는 결정(작업자 추가의 수정 요청)은 `decision_not_allowed`, 생길 작업자 수와 다른 프로바이더·모델 목록은
- * `choices_mismatch`, 호출한 쪽이 잠금 밖에서 받아 온 연결별 모델 목록(`connections`)에 없는 값은 `unknown_provider`·`unknown_model`이며
- * 아무것도 남기지 않는다. 이미 결정한 요청은 이 확인 전에 `already_decided`다. 승인하면 작업자마다 정한 프로바이더·모델을 결정에 함께 남긴다.
- * 초기 연구 승인 결정은 단계를 바꾸므로, 일시정지 중이면 조직을 재개하며 결정하고 최종 완료·중단 조직(contracts `isClosedStage`)에서는 `organization_closed`다.
- * 작업자 추가 결정은 단계와 상관없이 받으며 일시정지를 풀지 않는다(#58).
- * commit 뒤에는 재개·결정 Event 순서로 알리고, 재개했으면 그 조직의 대기 깨우기를 다시 처리한 뒤 Lead를 깨운다.
- */
 export async function decideApproval(
   db: Database,
   organizationId: string,
@@ -259,9 +238,6 @@ export async function decideApproval(
   });
 }
 
-// ---------- Surface 조회 ----------
-
-/** 조직의 승인 요청. 최근 것부터. */
 export async function listApprovals(
   db: Database,
   organizationId: string
@@ -275,7 +251,6 @@ export async function listApprovals(
   return rows.map(toApprovalSummary);
 }
 
-/** 승인 요청 상세. 다른 조직의 요청과 없는 요청을 구별하지 않는다. */
 export async function findApproval(
   db: Database,
   organizationId: string,

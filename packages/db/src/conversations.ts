@@ -50,13 +50,6 @@ import {
   type ToolWrite,
 } from "./tool-calls.ts";
 
-// 사용자와 Research Lead의 대화와 그 안의 메시지. 대화 목록·본 위치, 메시지 저장(사용자·Lead), 받은 순서, 쪽 커서,
-// 줄 세운 메시지 수·조회, Lead 실행 맥락의 대화를 맡는다. 받은 순서 열쇠·쪽 커서 형식·전달 sequence(`delivered_seq`)와
-// 거둔 메시지 제외는 이 파일 밖에 드러내지 않는다. admission은 실행 시도가 받은 깨우기를 `markDelivered`로 한 번 알리고,
-// 서버 재시작 재대기는 `markRequeued`로 되돌린다. 줄 세운 메시지 명령은 queued-messages.ts가 이 파일의 조회로 맡는다.
-
-// ---------- 대화 ----------
-
 export const conversationRow = (c: Conversation) => ({
   id: c.id,
   organizationId: c.organizationId,
@@ -79,7 +72,6 @@ const toConversation = ({
   createdAt: createdAt.toISOString(),
 });
 
-/** 조직 안의 대화 하나. 다른 조직의 대화와 없는 대화를 구별하지 않는다. */
 export async function findConversation(
   db: Executor,
   organizationId: string,
@@ -98,7 +90,6 @@ export async function findConversation(
   return row && toConversation(row);
 }
 
-/** 조직의 기본 대화. 조직과 함께 생기므로 조직이 있으면 있다. */
 export async function findDefaultConversation(
   db: Executor,
   organizationId: string
@@ -116,7 +107,6 @@ export async function findDefaultConversation(
   return row && toConversation(row);
 }
 
-/** 실행 시도가 받은 사용자 메시지들의 대화. 받은 순서대로이며 겹치지 않는다. */
 async function receivedConversationIds(
   db: Executor,
   runId: string
@@ -131,7 +121,6 @@ async function receivedConversationIds(
   return [...new Set(rows.map((r) => r.conversationId))];
 }
 
-/** 실행 시도 맥락에 담을 대화: 기본 대화와 그 실행 시도가 받은 사용자 메시지의 대화. 생긴 순서대로. */
 async function contextConversations(
   db: Executor,
   organizationId: string,
@@ -156,10 +145,6 @@ async function contextConversations(
   return rows.map(toConversation);
 }
 
-/**
- * 조직의 대화 목록. 기본 대화가 맨 위이고 나머지는 마지막 활동(거두지 않은 마지막 메시지, 없으면 생긴 시각)이 최근인 것부터다.
- * 사용자가 본 위치 뒤에 Lead가 보낸 메시지가 있으면 `unread`다.
- */
 export async function listConversations(
   db: Database,
   organizationId: string
@@ -194,10 +179,6 @@ export async function listConversations(
   }));
 }
 
-/**
- * 사용자가 대화를 메시지 하나까지(받은 순서로) 보았다. 본 위치는 앞으로만 가며, 그 메시지가 같은 조직의 그 대화에 없으면 `not_found`다.
- * 사용자의 보기만 바꾸고 연구 기록·Event·깨우기는 남기지 않는다.
- */
 export async function markConversationRead(
   db: Database,
   organizationId: string,
@@ -237,19 +218,9 @@ export async function markConversationRead(
   return "ok";
 }
 
-// ---------- 메시지 저장 ----------
-
 /**
- * 사용자 메시지·깨우기·Event를 한 transaction으로 저장한다. 하나라도 실패하면 아무것도 남지 않는다.
- * 새 대화의 첫 메시지면 그 대화도 같은 transaction에 남기므로, 메시지가 남지 않으면 빈 대화도 남지 않는다.
- * 조직 → 받는 에이전트 순으로 잠근 뒤 받을지 정한다(contracts `newMessageRefusal`, 웹 입력창과 같은 판정). 최종 완료·중단 조직이면 `organization_closed`,
- * 그 에이전트에게 줄 세운 메시지가 상한이면 `queue_full`이고 아무것도 남기지 않는다. 에이전트 행 잠금이 같은 에이전트에게 가는
- * 다른 보내기·거두기·admission과 직렬화하므로 센 수가 상한을 넘지 않는다.
- * `중단하고 보내기`면 같은 transaction에서 받는 에이전트의 진행 중 실행 시도에 취소를 요청하고 그 제어 명령 Event도 남긴다.
- * 조직 행을 먼저 잠가 admission과 직렬화하므로, 메시지는 취소된 실행 시도가 아니라 그 뒤의 실행 시도에 묶인다.
- * `실행 중 끼워 넣기`면 같은 잠금 아래에서 넣을 실행 시도(core `steerTarget`, 그 연결의 지원 여부는 `steerable`)를 정해 `steerRunId`로
- * 돌려준다. 호출한 쪽이 commit 뒤 프로바이더에 넣고 결과를 `settleSteer`로 남긴다. 넣을 실행 시도가 없으면 줄 세운 메시지(`next_run`)로 저장한다.
- * commit 뒤 프로바이더에 취소를 보내고 받는 에이전트를 깨운다. 값은 계획한 새 대화(있으면)와 메시지다.
+ * 에이전트 행 잠금이 같은 에이전트에게 가는 다른 보내기·거두기·admission과 직렬화하므로 센 줄 세운 메시지 수가 상한을 넘지 않는다.
+ * 조직 행을 먼저 잠가 admission과 직렬화하므로 `중단하고 보내기` 메시지는 취소된 실행 시도가 아니라 그 뒤의 실행 시도에 묶인다.
  */
 export async function insertOwnerMessage(
   db: Database,
@@ -328,12 +299,6 @@ export async function insertOwnerMessage(
   });
 }
 
-/**
- * `실행 중 끼워 넣기`의 결과를 남긴다. 조직 → 에이전트 잠금 아래에서 메시지가 아직 끼워 넣는 중일 때만 바꾼다(이미 정해졌으면 `null`).
- * - `accepted`: 그 깨우기를 넣은 실행 시도에 묶고, 지금 받은 메시지로 대화에 놓는다. 그 실행 시도가 그사이 끝났어도 받은 것은 그대로다.
- * - `rejected`: 메시지는 `next_run`(줄 세운 메시지)이 되고 받는 에이전트를 깨운다. 실행 시도가 끝났으면 다음 실행 시도가 받는다.
- * 어느 쪽이든 `message.steered`를 남긴다. 값은 결과를 반영한 메시지다.
- */
 export async function settleSteer(
   db: Database,
   {
@@ -412,11 +377,7 @@ export async function settleSteer(
   });
 }
 
-/**
- * 서버가 멈춰 프로바이더 결과를 받지 못한 채 남은 끼워 넣기, 곧 깨우기가 어떤 실행 시도에도 묶이지 않은 메시지만 줄 세운 메시지로 되돌린다.
- * 실행 시도가 이미 받은 끼워 넣기는 서버 재시작이 그 실행 시도를 끝내며 깨우기를 다시 대기시킬 때 `markRequeued`가 줄 세운 메시지로 돌린다.
- * 그래서 서버 시작 때 두 복구의 순서는 상관없다.
- */
+/** 어떤 실행 시도에도 묶이지 않은 끼워 넣기만 되돌린다. 실행 시도가 받은 것은 `markRequeued`가 돌리므로 서버 시작 때 두 복구의 순서는 상관없다. */
 export async function recoverInterruptedSteers(db: Database): Promise<void> {
   await db
     .update(messages)
@@ -429,11 +390,6 @@ export async function recoverInterruptedSteers(db: Database): Promise<void> {
     );
 }
 
-/**
- * 조직 도구 메시지 보내기. 메시지와 도구 호출 요약을 종료와 직렬화한 한 transaction으로 남긴다(`toolWrite`).
- * 답장할 대화는 core `chooseReplyConversation`이 정한다. 고른 대화가 같은 조직에 없으면 `not_found`,
- * 여러 대화의 사용자 메시지를 받은 실행 시도가 대화를 고르지 않았으면 `conversation_required`다.
- */
 export async function insertAgentMessage(
   db: Database,
   run: ActiveRunRef,
@@ -483,13 +439,7 @@ const messageRow = (m: ConversationMessage) => ({
   createdAt: new Date(m.createdAt),
 });
 
-// ---------- 받은 순서 ----------
-
-/**
- * 실행 시도가 깨우기들을 받았다. 그 가운데 사용자 메시지에 받은 순간의 위치(`delivered_seq`)와 시각(`delivered_at`, 실행 시도의
- * 시작 시각)을 적는다. admission transaction 안에서 실행 시도마다 `messages.seq`의 sequence에서 값 하나를 뽑으므로 그 뒤 Lead가
- * 쓰는 메시지보다 앞, 그 전에 쓴 메시지보다 뒤에 놓인다.
- */
+/** admission transaction 안에서 실행 시도마다 `messages.seq`의 sequence에서 값 하나를 뽑으므로, 받은 메시지는 그 전에 쓴 Lead 메시지보다 뒤, 그 뒤에 쓴 Lead 메시지보다 앞에 놓인다. */
 export async function markDelivered(
   tx: Executor,
   run: { startedAt: string },
@@ -511,11 +461,6 @@ export async function markDelivered(
     .where(inArray(messages.id, messageIds));
 }
 
-/**
- * 다시 대기한 깨우기의 사용자 메시지는 줄 세운 메시지로 돌아가고, 다음 실행 시도가 받은 순간에 다시 놓인다.
- * 실행 시도가 이미 끼워 넣어 받은 메시지도 끼워 넣는 중이 아니므로 줄 세운 메시지(`next_run`)가 되어 다음 실행 시도가 다른 줄 세운 메시지처럼 받는다.
- * `중단하고 보내기` 메시지는 그대로 두어 다음 실행 시도에서 먼저 간다.
- */
 export async function markRequeued(tx: Executor, wakeIds: string[]) {
   const messageIds = await messagesOfWakes(tx, wakeIds);
   if (!messageIds.length) return;
@@ -540,22 +485,16 @@ async function messagesOfWakes(tx: Executor, wakeIds: string[]) {
   return rows.flatMap((w) => (w.messageId ? [w.messageId] : []));
 }
 
-/**
- * 대화 속 메시지 위치. 대화는 Lead가 받은 순서다. Lead 메시지는 저장 순서(`seq`), 사용자 메시지는 실행 시도가 받은 순간(`delivered_seq`,
- * 같은 sequence)에 놓이므로 먼저 보냈어도 나중에 받은 메시지는 뒤에 온다. 줄 세운 메시지는 아직 위치가 없다.
- */
 const messagePosition = sql<
   number | null
 >`case when ${messages.author} = 'agent' then ${messages.seq} else ${messages.deliveredSeq} end`.mapWith(
   Number
 );
-/** 같은 위치 안의 순서: Lead 메시지, `중단하고 보내기`로 받은 메시지, 줄 세워 받은 메시지. 그다음은 보낸 순서(`seq`)다. */
 const positionRank =
   sql<number>`case when ${messages.author} = 'agent' then 0 when ${messages.delivery} = 'interrupt' then 1 else 2 end`.mapWith(
     Number
   );
 
-/** 받은 순서 열쇠 [위치, 같은 위치 안의 순서, 저장 순서]. 대화에 놓인(받은) 메시지에는 위치가 늘 있다. */
 type OrderKey = [number, number, number];
 const orderKey = sql`(${messagePosition}, ${positionRank}, ${messages.seq})`;
 const oldestFirst = [
@@ -563,23 +502,20 @@ const oldestFirst = [
   asc(positionRank),
   asc(messages.seq),
 ];
-/** 받은 순서의 반대: 최근 것부터. */
 const latestFirst = [
   desc(messagePosition),
   desc(positionRank),
   desc(messages.seq),
 ];
 
-/** 순서 열쇠를 붙인 메시지. 열쇠는 받은 순서의 [위치(줄 세운 메시지는 맨 뒤), 같은 위치 안의 순서, 저장 순서]다. */
 type OrderedMessage = ConversationMessage & { order: OrderKey };
 
 const byDeliveryOrder = (a: OrderedMessage, b: OrderedMessage) =>
   a.order[0] - b.order[0] || a.order[1] - b.order[1] || a.order[2] - b.order[2];
 
-/** 대화 쪽 커서: 받은 순서 열쇠를 감춘 글. 화면은 뜻을 해석하지 않고 그대로 돌려준다. */
+/** 화면은 커서의 뜻을 해석하지 않고 그대로 돌려준다. */
 const encodeCursor = (key: OrderKey) =>
   Buffer.from(key.join(".")).toString("base64url");
-/** 서버가 준 커서가 아니면 null이다. */
 function decodeCursor(cursor: string): OrderKey | null {
   const parts = Buffer.from(cursor, "base64url").toString().split(".");
   if (parts.length !== 3 || !parts.every((p) => /^\d{1,18}$/.test(p)))
@@ -587,9 +523,6 @@ function decodeCursor(cursor: string): OrderKey | null {
   return parts.map(Number) as OrderKey;
 }
 
-// ---------- 조회 ----------
-
-/** 에이전트에게 줄 세운 사용자 메시지 수: 아직 실행 시도가 받지 않았고 거두지 않은 메시지(모든 대화). */
 export async function countQueuedMessages(db: Executor, agentId: string) {
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -606,12 +539,6 @@ export async function countQueuedMessages(db: Executor, agentId: string) {
   return row!.count;
 }
 
-/**
- * 같은 조직 대화 하나의 기록 한 쪽(Lead가 받은 순서, 오래된 것부터). 커서가 없으면 가장 최근 `limit`개, `before`는 그보다 오래된
- * `limit`개, `after`는 그보다 새 `limit`개다. 열쇠(받은 순서의 [위치, 같은 위치 안의 순서, 저장 순서])로 자르는 keyset 방식이라
- * 그사이 새 메시지가 와도 쪽이 밀리지 않는다. 메시지의 위치는 받은 뒤 바뀌지 않고 새로 받은 메시지는 늘 맨 뒤에 놓인다.
- * 서버가 준 것이 아닌 커서는 `invalid_cursor`다. 줄 세운 메시지는 `listQueuedMessages`가 따로 준다.
- */
 export async function listConversationPage(
   db: Database,
   organizationId: string,
@@ -648,7 +575,6 @@ export async function listConversationPage(
   };
 }
 
-/** 같은 조직 대화 하나의 줄 세운 메시지 전부. 보낸 순서이며 상한(`maxQueuedMessages`)이 있어 쪽을 나누지 않는다. */
 export async function listQueuedMessages(
   db: Database,
   organizationId: string,
@@ -659,7 +585,6 @@ export async function listQueuedMessages(
   );
 }
 
-/** 처음 연 대화 화면이 보는 것: 대화의 가장 최근 쪽 뒤에 줄 세운 메시지 전부. 검사와 도구가 쓴다. */
 export async function listConversationMessages(
   db: Database,
   organizationId: string,
@@ -673,7 +598,6 @@ export async function listConversationMessages(
   return [...(page === "invalid_cursor" ? [] : page.messages), ...queued];
 }
 
-/** 조직 안의 메시지 하나. 다른 조직의 메시지·거둔 메시지와 없는 메시지를 구별하지 않는다. */
 export async function findMessage(
   db: Database,
   organizationId: string,
@@ -690,7 +614,6 @@ export async function findMessage(
   return row && withoutOrder(toMessage(row));
 }
 
-/** 조직 안의 메시지 하나와 거뒀는지. 거둔 메시지도 준다. 줄 세운 메시지 명령이 잠근 뒤 지금 상태를 읽는다. */
 export async function readMessage(
   tx: Executor,
   organizationId: string,
@@ -707,10 +630,6 @@ export async function readMessage(
   );
 }
 
-/**
- * 실행 시도 맥락의 대화. Lead만 대화를 가지며, 기본 대화와 그 실행 시도가 받은 사용자 메시지의 대화마다
- * 이 실행 시도까지 전달된 최근 메시지 50개를 대화 화면과 같은 받은 순서로 합친다.
- */
 export async function runConversations(
   db: Executor,
   run: { id: string; organizationId: string; agentId: string; seq: number },
@@ -738,8 +657,6 @@ export async function runConversations(
   };
 }
 
-// ---------- 내부 ----------
-
 const sentBy = alias(runs, "sent_by");
 const deliveredTo = alias(runs, "delivered_to");
 
@@ -757,10 +674,6 @@ const conversationQuery = (db: Executor) =>
     .leftJoin(deliveredTo, eq(deliveredTo.id, wakes.runId))
     .$dynamic();
 
-/**
- * 대화 하나의 기록: Lead 메시지와 실행 시도가 받은 사용자 메시지. Lead가 받은 순서이며(`messagePosition`), 순서 열쇠(`order`)를
- * 붙여 여러 대화를 합칠 수 있게 한다. 줄 세운 메시지(`selectQueuedMessages`)와 사용자가 거둔 메시지는 없다(화면과 Lead 맥락 모두).
- */
 async function selectConversation(
   db: Executor,
   organizationId: string,
@@ -800,7 +713,6 @@ async function selectConversation(
   return (after ? rows : rows.reverse()).map(toMessage);
 }
 
-/** 대화 하나의 줄 세운 메시지 전부. 보낸 순서이며 개수를 자르지 않는다. 거둔 메시지는 없다. */
 async function selectQueuedMessages(
   db: Executor,
   organizationId: string,

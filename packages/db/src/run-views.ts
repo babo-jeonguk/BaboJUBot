@@ -22,9 +22,6 @@ import {
 } from "./rows.ts";
 import { agents, events, runs } from "./schema.ts";
 
-// 실행 시도·에이전트 화면 조회: 조직의 실행 시도 목록, 진행 중 실행 시도, 실행 시도 상세, 에이전트 상세와 실행 시도 요약 모양.
-
-/** 조직의 실행 시도. 최근 것부터. */
 export async function listRuns(
   db: Executor,
   organizationId: string,
@@ -46,10 +43,7 @@ export async function listRuns(
   return rows.map(toRunSummary);
 }
 
-/**
- * 조직의 진행 중 실행 시도(취소 정리 중 포함). 최근 목록(`listRuns`)은 개수를 자르므로 오래 실행 중인 것이 빠질 수 있다.
- * 진행 중 실행 시도는 에이전트당 하나뿐이라 자르지 않는다.
- */
+/** 최근 목록(`listRuns`)은 개수를 자르므로 오래 실행 중인 것이 빠질 수 있다. 진행 중 실행 시도는 에이전트당 하나뿐이라 자르지 않는다. */
 export async function listRunningRuns(
   db: Executor,
   organizationId: string
@@ -65,7 +59,6 @@ export async function listRunningRuns(
   return rows.map(toRunSummary);
 }
 
-/** 실행 시도 상세. 다른 조직의 실행 시도와 없는 실행 시도를 구별하지 않는다. */
 export async function findRunDetail(
   db: Database,
   organizationId: string,
@@ -95,7 +88,7 @@ export async function findRunDetail(
   };
 }
 
-/** 에이전트 상세: 상태와 최근 실행 시도. 사용자 명령이 바꾼 뒤의 상세는 그 transaction 안에서 읽는다. */
+/** 사용자 명령이 바꾼 뒤의 상세는 그 transaction 안에서 읽는다. */
 export async function findAgentDetail(
   db: Executor,
   organizationId: string,

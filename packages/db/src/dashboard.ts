@@ -36,7 +36,7 @@ import { isUuid, resolveAppearance, toEvent } from "./rows.ts";
 import { listRunningRuns } from "./run-views.ts";
 import { artifacts, events, organizations, runs, tasks } from "./schema.ts";
 
-/** 서버 Postgres가 아는 시간대 이름. tz 자료는 서버가 도는 동안 바뀌지 않으므로 처음 한 번 읽는다. */
+/** tz 자료는 서버가 도는 동안 바뀌지 않으므로 처음 한 번 읽는다. */
 const timeZoneNames = new WeakMap<Database, Promise<Set<string>>>();
 function knownTimeZones(db: Database) {
   let names = timeZoneNames.get(db);
@@ -57,7 +57,6 @@ const zeros = <K extends string>(keys: readonly K[]) =>
   Object.fromEntries(keys.map((k) => [k, 0])) as Record<K, number>;
 const endReasons = runEndReasonSchema.options;
 
-/** raw SQL `in (…)`에 넣을 값 목록(값마다 매개변수). */
 const sqlValues = (values: readonly string[]) =>
   sql.join(
     values.map((value) => sql`${value}`),
@@ -69,11 +68,6 @@ export type DashboardResult =
   | { kind: "invalid_time_zone" }
   | { kind: "ok"; dashboard: OrganizationDashboard };
 
-/**
- * 조직 대시보드 요약. 수·날짜별 수·진행 중 목록·최근 활동을 한 READ ONLY REPEATABLE READ snapshot에서 읽어 서로 맞춘다.
- * 날짜는 `timeZone`의 달력 날짜로 자르며, 오늘(`now`가 속한 날)까지 {@link dashboardDays}일이다. 각 날은 그 시간대의
- * 자정부터 다음 자정 전까지다(서머타임으로 23·25시간인 날도 하루). 조회만 하며 잠금을 잡지 않는다.
- */
 export async function getOrganizationDashboard(
   db: Database,
   organizationId: string,
@@ -226,11 +220,6 @@ export async function getOrganizationDashboard(
   );
 }
 
-/**
- * 홈 개요: 모든 조직의 진행 중 실행 시도 수(취소 정리 중 포함)와 그 가운데 정리 중인 수, 조직마다 마지막 Event 시각,
- * 방을 그릴 조직·에이전트 상태와 사용자 결정을 기다리는 일. 조직 수와 상관없이 SQL 세 개를 한 읽기 snapshot에서
- * 실행하므로 수·상태가 서로 맞는다. 조직은 만든 순서, 에이전트는 들어온 순서(Lead가 먼저)다.
- */
 export async function getOverview(db: Database, now: Date): Promise<Overview> {
   return db.transaction(
     async (tx) => {
@@ -263,7 +252,6 @@ export async function getOverview(db: Database, now: Date): Promise<Overview> {
         .groupBy(organizations.id)
         .orderBy(asc(organizations.createdAt), asc(organizations.id));
 
-      // 에이전트마다 진행 중 실행 시도(에이전트당 하나), 가장 최근 실행 시도의 상태, 실행 중이면 붙잡은 작업과 깨우기.
       // 마지막 실행 시도는 (조직, 에이전트, seq) index로 한 행만 읽고, 하는 일은 실행 중인 에이전트만 찾는다.
       const { rows: agentRows } = await tx.execute<{
         id: string;
@@ -368,7 +356,6 @@ export async function getOverview(db: Database, now: Date): Promise<Overview> {
   );
 }
 
-/** 행을 조직별로 묶는다. 조직 안의 순서는 행의 순서 그대로다. */
 function byOrganization<T extends { organization_id: string }>(rows: T[]) {
   const map = new Map<string, T[]>();
   for (const row of rows) {

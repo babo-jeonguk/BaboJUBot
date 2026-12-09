@@ -14,11 +14,7 @@ import type { ActiveRun } from "./runs.ts";
 import { memories } from "./schema.ts";
 import { toolWrite, type ToolCall, type ToolWrite } from "./tool-calls.ts";
 
-/**
- * Memory port의 첫 판 구현: 저장과 최근순·문자열 일치 회수. 범위의 조직·에이전트로만 거르고(같음 비교),
- * 검색어는 그 뒤에 글자 그대로의 부분 문자열로만 본다. LIKE 패턴을 쓰지 않으므로 `%`·`_`·`\`도 그 글자다.
- * 같은 시각에 쓴 기억도 저장 순서(seq)로 최근순을 정한다. 범위·출처가 같은 조직인지는 복합 FK가 마지막으로 강제한다.
- */
+/** LIKE 패턴을 쓰지 않으므로 `%`·`_`·`\`도 그 글자다. 범위·출처가 같은 조직인지는 복합 FK가 마지막으로 강제한다. */
 export function dbMemory(
   db: Executor,
   { newId, now }: RecordSource
@@ -65,7 +61,6 @@ const inScope = (scope: MemoryScopeKey) =>
     ? and(eq(memories.scope, "organization"), isNull(memories.agentId))
     : and(eq(memories.scope, "agent"), eq(memories.agentId, scope.agentId));
 
-/** 조직 도구 기억 쓰기. 범위와 출처는 실행 시도 신원(토큰)에서 정한다. 종료·취소된 실행 시도의 토큰으로는 남지 않는다(`toolWrite`). */
 export async function writeMemory(
   db: Database,
   run: ActiveRun,

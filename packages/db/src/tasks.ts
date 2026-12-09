@@ -53,14 +53,8 @@ import {
   type ToolWrite,
 } from "./tool-calls.ts";
 
-// 작업·작업 댓글·산출물·에이전트 간 메시지의 저장. 도구 쓰기는 모두 `toolWrite`의 조직 → 실행 시도 잠금 아래에서
-// 같은 조직 참조를 확인하고, 기록·깨우기·Event를 한 transaction에 남긴다. 다른 조직의 기록과 없는 기록은 같은 `not_found`다.
-
 type WriteOptions = ToolCall & { source: RecordSource };
 
-/**
- * 작업 생성. 담당 에이전트·부모 작업·연결할 연구 노드가 이 조직의 기록이어야 하며(노드는 폐기되지 않은 것), 담당자를 깨운다.
- */
 export function createTask(
   db: Database,
   run: ActiveRunRef,
@@ -115,7 +109,6 @@ export function createTask(
   });
 }
 
-/** 담당자의 작업 착수. */
 export function startTask(
   db: Database,
   run: ActiveRunRef,
@@ -138,10 +131,6 @@ export function startTask(
   });
 }
 
-/**
- * 작업 완료와 자기 보고. 담당자와 Lead만 완료할 수 있고 완료는 한 번뿐이다. 완료와 깨우기(부모 작업 담당자,
- * 부모가 없으면 작업을 만든 에이전트)·Event를 같은 transaction에 저장하며, 조건부 갱신이 중복 완료를 막는다.
- */
 export function completeTask(
   db: Database,
   run: ActiveRunRef,
@@ -177,7 +166,6 @@ export function completeTask(
   });
 }
 
-/** 에이전트의 작업 댓글. 아무도 깨우지 않는다. */
 export function commentTask(
   db: Database,
   run: ActiveRunRef,
@@ -195,11 +183,6 @@ export function commentTask(
   });
 }
 
-/**
- * 산출물 기록. 연결 작업이 이 조직의 작업이어야 한다(잠금 아래에서 다시 확인).
- * 파일 경로 산출물은 잠금 밖에서 미리 읽어 고정한 결과(`file`)만 받으며, 이 함수는 파일을 읽지 않는다.
- * 경로 없는 산출물은 `file`이 `null`이다. 그 읽기의 거부는 효과 없는 확정 거절이다.
- */
 export function recordArtifact(
   db: Database,
   run: ActiveRunRef,
@@ -243,10 +226,7 @@ export function recordArtifact(
   });
 }
 
-/**
- * 작업이 이 조직의 것인지. 다른 조직의 작업과 없는 작업은 같다(`false`). 새 쓰기의 원본 자료를 준비하기 전에 잠금 없이 보는 사전 확인이며,
- * 정산은 잠금 아래에서 다시 본다.
- */
+/** 잠금 없이 보는 사전 확인이며, 정산은 잠금 아래에서 다시 본다. */
 export async function taskInOrganization(
   db: Executor,
   organizationId: string,
@@ -255,7 +235,6 @@ export async function taskInOrganization(
   return (await selectTask(db, organizationId, taskId)) !== undefined;
 }
 
-/** 같은 조직 에이전트에게 메시지를 보내고 그 에이전트를 깨운다. */
 export function sendAgentToAgentMessage(
   db: Database,
   run: ActiveRunRef,
@@ -287,10 +266,6 @@ export function sendAgentToAgentMessage(
   });
 }
 
-/**
- * 사용자의 작업 댓글. 댓글·담당자 깨우기·Event를 한 transaction으로 저장하고 commit 뒤 담당자를 깨운다. 완료된 작업에도 남길 수 있으며
- * 작업 상태는 바꾸지 않는다. 담당자가 실행 중이면 댓글은 다음 실행 시도에 반영된다. 다른 조직의 작업과 없는 작업은 같은 `not_found`다.
- */
 export async function insertOwnerTaskComment(
   db: Database,
   organizationId: string,
@@ -313,9 +288,6 @@ export async function insertOwnerTaskComment(
   });
 }
 
-// ---------- 조회 ----------
-
-/** 조직의 작업. 만든 순서대로. */
 export async function listTasks(
   db: Executor,
   organizationId: string
@@ -329,7 +301,6 @@ export async function listTasks(
   return rows.map(toTask);
 }
 
-/** 작업 상세: 댓글 thread와 연결 산출물. 다른 조직의 작업과 없는 작업을 구별하지 않는다. */
 export async function findTaskDetail(
   db: Executor,
   organizationId: string,
@@ -377,7 +348,6 @@ export async function findTaskDetail(
   };
 }
 
-/** 산출물 하나. 다른 조직의 산출물과 없는 산출물을 구별하지 않는다. */
 export async function findArtifact(
   db: Executor,
   organizationId: string,
@@ -397,8 +367,6 @@ export async function findArtifact(
   const { seq: _seq, fileBytes: _fileBytes, createdAt, ...artifact } = row;
   return { ...artifact, createdAt: createdAt.toISOString() };
 }
-
-// ---------- 내부 ----------
 
 async function agentInOrganization(
   db: Executor,
@@ -429,7 +397,6 @@ async function selectTask(
 
 const parentTasks = alias(tasks, "parent_task");
 
-/** 착수·완료 판단에 필요한 작업 상태와 부모 작업 담당자. */
 async function selectTaskState(
   db: Executor,
   organizationId: string,
@@ -482,7 +449,6 @@ const commentRow = ({ deliveredToRunId: _delivered, ...c }: TaskComment) => ({
   createdAt: new Date(c.createdAt),
 });
 
-/** All artifact summaries of one organization, in registration order. */
 export async function listArtifacts(
   db: Database,
   organizationId: string

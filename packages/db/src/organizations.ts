@@ -39,10 +39,6 @@ import {
 } from "./schema.ts";
 import { refused, stored, type Stored } from "./stored.ts";
 
-/**
- * 조직·에이전트·Lead 지침 사본·기본 대화·Lead 깨우기·Event를 한 transaction으로 저장하고, commit 뒤 Lead를 깨운다.
- * 하나라도 실패하면 아무것도 남지 않는다. 값은 만든 조직 상세(에이전트는 기본 얼굴)다.
- */
 export async function insertOrganizationCreation(
   db: Database,
   records: OrganizationCreation
@@ -71,10 +67,6 @@ export async function insertOrganizationCreation(
   });
 }
 
-/**
- * 사용자의 승인 정책 변경 제어 명령. 조직 행 잠금 아래에서 바꾸고 그 Event를 같은 transaction에 남긴다. 값은 바꾼 뒤의 조직이다.
- * 조직 도구 쓰기도 같은 잠금 아래에서 정책을 읽으므로, 작업자 추가는 바뀌기 전 정책이나 바뀐 뒤 정책 하나로만 갈린다.
- */
 export async function updateApprovalPolicy(
   db: Database,
   organizationId: string,
@@ -103,7 +95,6 @@ const storedDestinations = (value: unknown): NetworkPolicy["destinations"] => {
   return parsed.success ? parsed.data.destinations : [];
 };
 
-/** 조직의 네트워크 허용 목록(#149). 조직이 없으면 `undefined`. */
 export async function readNetworkPolicy(
   db: Database,
   organizationId: string
@@ -116,7 +107,6 @@ export async function readNetworkPolicy(
   return row && { destinations: storedDestinations(row.destinations) };
 }
 
-/** 허용 목록 변경 제어 명령. 사용자만 내리며 목록 전체를 바꾼다. 바뀌면 Event를 남긴다. */
 export async function updateNetworkPolicy(
   db: Database,
   organizationId: string,
@@ -141,7 +131,6 @@ export async function updateNetworkPolicy(
   });
 }
 
-/** 중계가 조직 정책의 연구 목적지를 따르는 단계인지 갈래마다 여기서 정한다. */
 function relaysDestinations(stage: LifecycleStage): boolean {
   switch (stage) {
     case "researching":
@@ -157,10 +146,6 @@ function relaysDestinations(stage: LifecycleStage): boolean {
   }
 }
 
-/**
- * 중계가 연결마다 읽는 조직 정책. 초기 연구 승인 뒤(연구 중·결과 검토, 그 단계에서 일시정지)에만 연구 목적지를 돌려주고,
- * 그 전(목표 설정·계획 수립·승인 대기)에는 빈 목록이다. 조직이 없으면 `undefined`.
- */
 export async function loadResearchDestinations(
   db: Database,
   organizationId: string
@@ -206,7 +191,6 @@ export async function findOrganization(
   return { ...toOrganization(row), agents: members.map(toAgent) };
 }
 
-/** 조직의 Event log. `agentId`를 주면 그 에이전트에 귀속된 Event만 돌려준다. */
 export async function listOrganizationEvents(
   db: Database,
   organizationId: string,
@@ -227,7 +211,6 @@ export async function listOrganizationEvents(
   return rows.map(toEvent);
 }
 
-/** 조직 폴더에 자기 ID를 적은 적이 있는가. */
 export async function hasWorkspaceIdentity(db: Database, id: string) {
   const [row] = await db
     .select({ at: organizations.workspaceIdentityAt })
@@ -236,7 +219,6 @@ export async function hasWorkspaceIdentity(db: Database, id: string) {
   return !!row?.at;
 }
 
-/** 조직 폴더에 자기 ID를 적었음을 남긴다. 처음 한 번만 기록한다. */
 export async function recordWorkspaceIdentity(
   db: Database,
   id: string,
