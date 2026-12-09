@@ -77,6 +77,7 @@ afterEach(() => {
   client.unmount();
   onlineManager.setOnline(true);
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 /** 화면이 조회를 보고 있는 상태(active observer)를 만든다. 첫 조회가 바로 시작된다. */
@@ -304,6 +305,38 @@ describe("live refresh", () => {
     expect(server.calls).toBe(2);
     expect(catchUps).toBe(2);
     await own;
+  });
+
+  test("a query's own live refresh that fails leaves its cause, and the next refresh still runs", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const server = fakeServer();
+    const key = ["organizations", "a", "conversations", "default", "messages"];
+    const failure = new Error("catch-up failed");
+    let catchUps = 0;
+    const observer = new QueryObserver(client, {
+      queryKey: key,
+      queryFn: server.queryFn,
+      meta: {
+        liveRefresh: () => {
+          catchUps++;
+          return catchUps === 1 ? Promise.reject(failure) : Promise.resolve();
+        },
+      },
+    });
+    cleanups.push(observer.subscribe(() => {}));
+    await server.release();
+    const live = startLiveRefresh();
+
+    live.refresh({ queryKey: key });
+    await flush();
+    expect(catchUps).toBe(1);
+    expect(warn).toHaveBeenCalledWith(expect.any(String), failure);
+
+    live.refresh({ queryKey: key });
+    await flush();
+    expect(catchUps).toBe(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(server.calls).toBe(1);
   });
 
   test("a query no screen is watching is only marked stale", async () => {

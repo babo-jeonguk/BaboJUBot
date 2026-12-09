@@ -1486,6 +1486,62 @@ describe("endings and answers the run cannot read (#305)", () => {
 
 // 시뮬레이터는 경로마다 이 연결이 쓰는 메서드만 받고, 다른 메서드는 405로 거절한다. 제품이 엉뚱한 메서드로 물으면 정상 답 대신 실패를
 // 받아 시험이 드러낸다(#318 외부 리뷰 1회차 STD-2, CODING_STANDARDS 「anti-pattern」 1: 기대한 요청을 확인하는 가짜).
+describe("cancelling a run", () => {
+  it(
+    "closes the connection and leaves the cause when the interrupt request fails",
+    async () => {
+      // 경고는 그대로 내보내고 기록만 한다. 엿보기는 이 시험의 첫 획득(폴더)보다 먼저 맡긴다.
+      const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const root = await folders.within(
+        folders.make("opencode-interrupt-"),
+        folderMakeMs,
+        "the interrupt folder was not made"
+      );
+      const input = request();
+      input.wakeReasons = saying("실행 유지 연습")(
+        input.access,
+        input.identity
+      ).wakeReasons;
+      const began = folders.signal();
+      const controller = new AbortController();
+      const running = awaitedLater(
+        createOpenCodeProvider({
+          dataDir: root,
+          command: [
+            process.execPath,
+            path.resolve("test-fixtures/opencode-simulator.mjs"),
+            "--refuse-interrupt",
+          ],
+        }).adapter.execute(input, {
+          signal: controller.signal,
+          emit: async (activity) => {
+            if (
+              isDeepStrictEqual(activity, {
+                type: "progress",
+                text: "프로바이더가 작업을 시작했습니다.",
+              })
+            )
+              began.fire();
+          },
+        })
+      );
+      await began.arrived(waitMs, "the run did not begin");
+      controller.abort();
+      expect(
+        await folders.within(
+          running,
+          openCodeCallLimits.execute,
+          "the run did not end"
+        )
+      ).toMatchObject({ stopReason: "cancelled" });
+      expect(warn).toHaveBeenCalledWith(
+        "[provider] the OpenCode interrupt request failed; the connection is closed (HTTP_500)"
+      );
+    },
+    runnerMs([folderMakeMs, waitMs, openCodeCallLimits.execute])
+  );
+});
+
 describe("the OpenCode simulator's request contract (#305)", () => {
   const password = "synthetic-password";
   /** 시뮬레이터 주소 줄(`{"url":…}`, 포트가 바뀐다). */
