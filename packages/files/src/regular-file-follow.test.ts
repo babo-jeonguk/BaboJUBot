@@ -6,9 +6,7 @@ import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { openRegularFile } from "./regular-file.ts";
 
-// Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없어 열기가 링크를 따라가고, 연 뒤 경로 항목이 연 파일인지 대조한다.
-// 두 값을 지운 node:fs로 그 길을 POSIX에서도 돌린다. 링크를 따라가는 열기는 대상 없는 링크에서도 ENOENT로 실패하므로,
-// 열기 오류만으로는 없는 경로와 그 자리의 링크를 가르지 못한다.
+// Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없다. 두 값을 지운 node:fs로 그 길을 POSIX에서도 돌린다.
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const constants = {
@@ -18,10 +16,6 @@ vi.mock("node:fs", async (importOriginal) => {
   };
   return { ...real, constants, default: { ...real, constants } };
 });
-/**
- * 시험이 여는 정확한 경로(그 시험의 폴더 안)마다, 그 경로를 여는 열기의 flags를 남긴다. 시험이 두 값 없이 열었는지(위 대역이 그
- * 열기에서 실제로 Windows 길을 만들었는지) 본다. 고르기는 그 시험의 경로로 하고, 대역은 불린 순간 잡는다.
- */
 const opens = vi.hoisted(() => ({ flags: new Map<string, unknown[]>() }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
@@ -33,16 +27,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const folders = testFolders();
-/** 로컬 파일 하나를 열고 닫는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
+/** 폴더 만들기와 같은 로컬 파일 시스템 한 단계다. */
 const fileOpenMs = folderMakeMs;
 
 // 위 대역이 그 열기에서 실제로 났다는 단언: 열기의 flags가 읽기 전용 하나뿐이다(`O_NOFOLLOW`·`O_NONBLOCK`이 붙지 않았다).
 const readOnly = constants.O_RDONLY;
 
-/**
- * 연 결과(`result`)와 그 경로를 연 열기의 flags(`flags`). 열었으면 결과는 그 handle에서 읽은 내용이고 handle은 시험 끝에 닫는다.
- * 열지 않았으면 그 이유다.
- */
 async function opened(file: string) {
   const flags: unknown[] = [];
   folders.own(async () => {
@@ -65,7 +55,7 @@ async function opened(file: string) {
   return { result: await result.handle.readFile("utf8"), flags };
 }
 
-// 실제 Windows에서는 링크를 만들려면 권한이 필요하다. 그 시스템의 실제 길은 regular-file.test.ts가 링크를 만들 수 있을 때 본다.
+// Windows의 실제 길은 링크를 만들 권한이 있을 때 regular-file.test.ts가 본다.
 describe.skipIf(process.platform === "win32")(
   "opening only a regular file where opening follows links, as on Windows",
   () => {

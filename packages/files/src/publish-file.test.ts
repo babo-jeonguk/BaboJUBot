@@ -6,19 +6,15 @@ import { testFolders } from "@babojubot/process/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { publishFile } from "./index.ts";
 
-// 쓰기·이름 바꾸기·지우기를 원하는 오류로 실패시킨다. 쓰기 실패는 임시 파일을 만든 뒤에 낸다(디스크가 찬 경우처럼).
 const failing = vi.hoisted(() => ({
-  /** 이 폴더(`in`)에 쓰는 쓰기가 파일을 만든 뒤 이 오류로 실패한다. 그 시험이 만든 폴더로 고른다. */
+  /** 파일을 만든 뒤 실패한다(디스크가 찬 경우처럼). */
   writeAfterCreate: undefined as { in: string; error: Error } | undefined,
-  /** 이 폴더(`in`)의 파일을 옮기는 이름 바꾸기가 이 오류로 실패한다. 그 시험이 만든 폴더로 고른다. */
   rename: undefined as { in: string; error: Error } | undefined,
-  /** 이 폴더(`in`)의 파일 지우기가 이 오류로 실패하고 그 파일을 `failedAt`에 남긴다. 그 시험이 만든 폴더로 고른다. */
   rm: undefined as { in: string; error: Error; failedAt: string[] } | undefined,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   const writeFile: typeof real.writeFile = async (file, data, options) => {
-    // 결함은 불린 순간 잡고, 그 시험이 고른 폴더의 쓰기에만 건다.
     const failure = failing.writeAfterCreate;
     if (failure && path.dirname(String(file)) === failure.in) {
       await real.writeFile(file, "", options);
@@ -53,7 +49,6 @@ afterEach(() => {
 const code = (value: string) =>
   Object.assign(new Error(`failed with ${value}`), { code: value });
 
-// 다른 쪽이 읽는 자리의 파일을 한 번에 바꾼다. 읽는 쪽은 이전 것이나 완성된 내용만 보고, 실패하면 임시 파일을 남기지 않는다(#280 리뷰 2회차 STD-2).
 describe("publishing a file in one step", () => {
   it("places the complete content and leaves no temporary file", async () => {
     const root = await folders.within(
@@ -68,7 +63,7 @@ describe("publishing a file in one step", () => {
     expect(await readdir(root)).toEqual(["token"]);
   });
 
-  // 링크를 만들 권한이 없는 Windows에서는 이유와 함께 건너뛴다. CI는 필수로 정한다(`fileLinks`, #286 항목 16).
+  // Windows는 권한 없이 파일 링크를 만들 수 없다.
   it.skipIf(!fileLinks())(
     "replaces a link at the place without following it",
     async () => {
@@ -115,7 +110,6 @@ describe("publishing a file in one step", () => {
     await expect(
       publishFile(path.join(root, "token"), "placed", { mode: 0o600 })
     ).rejects.toBe(busy);
-    // 지우기 실패는 그 시험 폴더에 남은 임시 파일 하나에서 났다.
     const failedAt = [...new Set(removal.failedAt)];
     expect(failedAt.map((file) => path.dirname(file))).toEqual([root]);
     expect(await readdir(root)).toEqual(
