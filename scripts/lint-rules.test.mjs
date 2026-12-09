@@ -332,10 +332,20 @@ const historyComments = {
   "a PR number": "// PR #12에서 바꿨다.\n",
   "a review round": "// 외부 리뷰 2회차 지적.\n",
   "an English review round": "// fixed in review round 2\n",
+  "this repository's own issue":
+    "// 시한은 30초다(babo-jeonguk/BaboJUBot#270).\n",
+  "this repository's own issue in other case":
+    "// Babo-Jeonguk/babojubot#270 참고.\n",
+  "this repository's issue URL":
+    "// https://github.com/babo-jeonguk/BaboJUBot/issues/270 참고.\n",
+  "this repository's PR URL":
+    "// github.com/babo-jeonguk/BaboJUBot/pull/12 에서 바꿨다.\n",
 };
 const historyLikeComments = {
   "a color": "// 배경은 #fff, 글자는 #1e1e1e다.\n",
   "an issue in another repository": "// openat이 없다(nodejs/node#31110).\n",
+  "another repository's issue URL":
+    "// https://github.com/nodejs/node/issues/31110 참고.\n",
   "a URL fragment": "// https://example.com/guide#3 참고.\n",
   "a word starting with PR": "// PRNG 2개를 쓴다.\n",
   "an issue number in a string": 'export const label = "#270";\n',
