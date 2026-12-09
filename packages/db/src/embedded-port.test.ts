@@ -13,10 +13,8 @@ import {
 } from "./testing.ts";
 
 /**
- * 시험이 정한 후보 번호(`candidates`)를 먼저 내주고, 목록이 비면 실제 candidatePort를 부른다. 번호를 고르는 호출은 인수가 없어 시험의
- * 대상으로 가를 수 없으므로, 시험은 cluster 시작을 `portCalls.run(무장, () => 시작, folders)`로 감싼다. 대역은 불린 순간 그
- * 호출의 무장을 잡는다: 다른 시험의 늦은 시작이나 감싸지 않은 호출은 시험이 정한 번호를 꺼내지 않는다(#286). `picked`는 그 호출이
- * 고른 번호를 고른 차례대로 모두(시험의 번호와 실제로 고른 번호) 남긴다.
+ * 시험이 정한 후보 번호를 먼저 내주고 목록이 비면 실제 candidatePort를 부른다. 번호를 고르는 호출은 인수가 없어, 시험은 시작을 `portCalls.run(무장, …)`로 감싸고 대역은 불린 순간 그 무장을 잡는다.
+ * `picked`는 그 호출이 고른 번호를 고른 차례대로 모두 남긴다.
  */
 type PortArming = { candidates: number[]; picked: number[] };
 const portCalls = callArming<PortArming>();
@@ -34,13 +32,9 @@ vi.mock("./ports.ts", async (importOriginal) => {
   };
 });
 
-/** 시험의 dataDir와 그 안에서 도는 cluster. cluster는 폴더를 지우기 전에 멈춘다. */
 const folders = testFolders();
 
-/**
- * 시험이 정한 후보 번호로 무장한 채 cluster를 시작한다. cluster는 소유자에 등록한 뒤 시작하고(시작이 끝나면 멈추고), 거절되면 그 폴더에
- * Postgres가 없음을 확인한다. 무장의 끝도 같은 정리가 맡는다(닫힌 정리면 시작하지 않고 던진다).
- */
+/** 거절되면 그 폴더에 Postgres가 없음을 확인한다. */
 function startArmed(
   arming: PortArming,
   options: Parameters<typeof startEmbeddedCluster>[0]
@@ -52,7 +46,6 @@ function startArmed(
   });
 }
 
-/** 127.0.0.1의 port 하나를 잡고 있는 server. 소유자가 등록한 뒤 만들고 듣는다(닫힌 정리면 듣지 않고 던진다). */
 async function occupyPort() {
   const server = await acquireListener(
     folders,

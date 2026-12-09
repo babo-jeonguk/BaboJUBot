@@ -12,11 +12,7 @@ import { testClusterPort, testDatabaseStartMs } from "./testing.ts";
 // DB를 여는 단계(cluster 시작 → DB 연결 → migration)와 닫는 단계에서 실패를 일부러 일으킨다. cluster는 시험 실행이 띄운
 // 공용 cluster(globalSetup)를 가리키는 가짜로 바꿔 정지 횟수와 정지 실패를 시험이 정한다.
 
-/**
- * 한 시험이 일으키는 결함. 시험은 제품 호출을 `faultCalls.run(결함, () => 제품 호출, owner)`로 감싸고(끝은 그 시험의 정리가 첫 동기
- * 단계에서 정함), 대역은 불린 순간 그 호출의 결함을 잡는다. 감싸지 않은 호출과 다른 시험의 호출에는 결함이 없다(#286). 결함이
- * 실패시킨 대상은 `failedAt`에 남는다.
- */
+/** 시험은 제품 호출을 `faultCalls.run(결함, …)`로 감싸고 대역은 불린 순간 그 호출의 결함을 잡는다. 감싸지 않은 호출과 다른 시험의 호출에는 결함이 없다. */
 type Fault = {
   /** cluster 시작이 이 오류로 실패하거나 이 가짜 cluster를 돌려준다. 없으면 시작을 거절한다(진짜 cluster를 띄우지 않는다). */
   start?: Error | EmbeddedCluster;
@@ -29,7 +25,6 @@ type Fault = {
   failedAt: unknown[];
 };
 const faultCalls = callArming<Fault>();
-/** 시험이 얻는 것(연 DB, 듣는 서버, 결함 무장)의 소유자. 정리는 무장을 끝내고 진행 중인 열기의 끝을 확인한 뒤 연 것을 닫는다. */
 const owner = testFolders();
 beforeEach(() => {
   owner.own(async () => {
@@ -117,10 +112,7 @@ function fakeCluster(failedAt: unknown[], port: number, stopFails?: Error) {
   return { port, stop, stopping: () => "stopping Postgres" };
 }
 
-/**
- * 받은 연결을 첫 내용을 받자마자 끊는(RST) listener를 이 시험이 열어 소유한다(닫기는 듣기 시작 전에 정리에 맡긴다). 연결 실패의 대상은 이 시험의
- * 이 포트이고, 받은 연결이 닿은 포트는 `dropped`에 남는다. 닫힌 빈 포트를 빌려 쓰면 그 사이 남이 그 번호를 잡을 수 있다(#286).
- */
+/** 받은 연결을 첫 내용을 받자마자 끊는(RST) listener를 이 시험이 열어 소유한다. 닫힌 빈 포트를 빌려 쓰면 그 사이 남이 그 번호를 잡을 수 있다. */
 async function droppingListener() {
   const dropped: (number | undefined)[] = [];
   const server = await acquireListener(
@@ -144,10 +136,7 @@ async function droppingListener() {
 
 type Opened = Awaited<ReturnType<typeof openDatabase>>;
 
-/**
- * `fault`를 무장한 채 DB를 연다. 열기는 소유자에 등록한 뒤 시작한다(닫힌 정리면 열지 않고 던진다). 정리는 열기의 끝을 확인하고, 열렸으면
- * `release`(기본: 닫기)로 놓는다.
- */
+/** 정리는 열기의 끝을 확인하고, 열렸으면 `release`(기본: 닫기)로 놓는다. */
 function opened(
   fault: Fault,
   {
@@ -174,10 +163,7 @@ function opened(
   );
 }
 
-/**
- * 결함을 건 열기가 실패하기를 소유자의 `rejection`으로 받는다(시험이 기대한 거절이라 정리는 다시 알리지 않는다). 상한은 시험 cluster에서
- * DB를 여는 상한(`testDatabaseStartMs`, 연결과 migration)이다.
- */
+/** 기대한 거절이라 정리는 다시 알리지 않는다. 상한은 시험 cluster에서 DB를 여는 상한(`testDatabaseStartMs`)이다. */
 function refusedOpen(fault: Fault) {
   return owner.rejection(
     opened(fault),
@@ -193,7 +179,7 @@ function logged() {
   return () => [...error.mock.calls, ...warn.mock.calls].flat();
 }
 
-/** 진단은 오류 문구·객체 대신 원인 코드로 남는다(#286, failureCode). 남긴 줄에 그 코드가 있고, 오류 객체는 남기지 않는다. */
+/** 진단은 오류 문구·객체 대신 원인 코드로 남는다(`failureCode`). 남긴 줄에 그 코드가 있고, 오류 객체는 남기지 않는다. */
 function expectLoggedCode(values: unknown[], code: string) {
   expect(values.filter((value) => value instanceof Error)).toEqual([]);
   expect(values).toContainEqual(expect.stringContaining(`(${code})`));

@@ -25,7 +25,6 @@ import { listAgentsWithPendingWakes } from "./runs.ts";
 import { agents, organizations, wakes } from "./schema.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-/** 시험이 얻는 것(DB, …)의 소유자. 정리는 늦게 얻은 것부터 놓고, DB는 그 연결과 쓰는 것을 모두 끈 것을 확인한 뒤에 지운다. */
 const owner = testFolders();
 let t: OwnedTestDatabase;
 beforeEach(async () => {
@@ -344,7 +343,7 @@ describe("agent names", () => {
         name: "statistician",
       })
     );
-    // 이름 변경이 unique index에서 기다리기 시작할 때까지. 상한은 느린 실행기에서 질의가 잠금에 닿기까지를 감당한다(#215).
+    // 이름 변경이 unique index에서 기다리기 시작할 때까지. 상한은 느린 실행기에서 질의가 잠금에 닿기까지를 감당한다.
     await expect
       .poll(
         async () =>

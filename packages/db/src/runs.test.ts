@@ -36,11 +36,6 @@ import {
 import { testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-/**
- * 시험이 얻는 것(DB, 행을 잠근 채 gate를 기다리는 transaction, 그 잠금 뒤에서 기다리는 제품 호출)의 소유자. 정리는 늦게 얻은 것부터
- * 놓고, DB는 그 연결과 쓰는 것을 모두 끈 것을 확인한 뒤에 지운다. gate의 해제는 거는 순간 정리의 첫 동기 단계에 맡기고(`atClose`),
- * 정리는 그 뒤 붙잡힌 일들이 끝난 것을 시한 안에서 확인한다(연결과 잠금을 남기지 않는다).
- */
 const owner = testFolders();
 let t: OwnedTestDatabase;
 beforeEach(async () => {
@@ -309,10 +304,7 @@ describe("wake queue admission", () => {
   });
 });
 
-/**
- * 다른 연결이 행 잠금을 기다리기 시작할 때까지. 상한은 횟수가 아니라 시간이며, 느린 실행기에서 다른 연결의 질의가
- * 잠금에 닿기까지를 감당한다(#215). 잠금 대기가 보이면 바로 끝나므로 넉넉해도 통과 시간은 늘지 않는다.
- */
+/** 다른 연결이 행 잠금을 기다리기 시작할 때까지. 상한은 느린 실행기에서 다른 연결의 질의가 잠금에 닿기까지를 감당하며, 잠금 대기가 보이면 바로 끝난다. */
 const someoneWaitsForALock = () =>
   vi
     .waitUntil(
@@ -704,7 +696,6 @@ describe("run termination", () => {
   });
 });
 
-/** 실행 시도의 Event 수. */
 async function runEventCount(runId: string) {
   const { rows } = await t.db.execute<{ count: number }>(
     sql`select count(*)::int as count from events where payload->>'runId' = ${runId}`

@@ -34,7 +34,6 @@ import {
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 
-/** 시험이 얻는 것(DB, …)의 소유자. 정리는 늦게 얻은 것부터 놓고, DB는 그 연결과 쓰는 것을 모두 끈 것을 확인한 뒤에 지운다. */
 const owner = testFolders();
 let t: OwnedTestDatabase;
 beforeEach(async () => {
@@ -855,7 +854,6 @@ async function withoutDeliveredAtCheck(fn: () => Promise<void>) {
   );
 }
 
-// 조직의 기본 대화는 하나뿐이다.
 describe("default conversation", () => {
   it("allows a single default conversation per organization", async () => {
     const org = await organization();

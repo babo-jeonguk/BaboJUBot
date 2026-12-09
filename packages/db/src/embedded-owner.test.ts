@@ -18,21 +18,16 @@ import {
   ephemeralClusterWaitMs,
 } from "./testing.ts";
 
-// 내장 DB 폴더 주인의 연결(#268, #275 외부 리뷰 1·2회차). 주인 연결은 이 사용자 전용 폴더에만 두고, 다른 프로세스는 기록의 자리로
-// 연결만 해 볼 뿐 지우지 않는다. 연 연결은 실패한 길에서도 닫는다. 소켓 경로 한도는 바이트로 잰다. Windows는 named pipe라
-// 파일·경로 한도가 없어 이 파일의 시험은 POSIX에서만 돈다.
-/**
- * 시험끼리 같은 자리(제품의 고정 후보 `/tmp`)의 듣기 실패는 경로로 그 시험의 것을 가를 수 없다. 시험은 제품 호출을
- * `listenCalls.run({ fails }, () => 제품 호출, owner)`로 감싸고(끝은 그 시험의 정리가 첫 동기 단계에서 정함), 대역은 불린 순간 그
- * 호출의 무장을 잡는다. 다른 시험의 호출이나 문맥 밖 호출은 무장이 없어 실패하지 않는다(#286).
- */
+// 주인 연결은 이 사용자 전용 폴더에만 두고, 다른 프로세스는 기록의 자리로 연결만 해 볼 뿐 지우지 않는다.
+// Windows는 named pipe라 파일·경로 한도가 없어 이 파일의 시험은 POSIX에서만 돈다.
+
+/** 시험끼리 같은 자리(제품의 고정 후보 `/tmp`)의 듣기 실패는 경로로 가를 수 없어, 시험은 제품 호출을 `listenCalls.run({ fails }, …)`로 감싸고 대역은 불린 순간 그 호출의 무장을 잡는다. */
 const listenCalls = callArming<{
   fails: (handle: string) => Error | undefined;
 }>();
 const inject = vi.hoisted(() => ({
-  /** 이 폴더(`in`, 그 시험의 `<dataDir>.owner`) 안의 주인 기록을 붙이는 hard link가 이 오류로 실패한다(#286). */
+  /** 이 폴더(`in`) 안의 주인 기록을 붙이는 hard link가 이 오류로 실패한다. */
   recordFails: undefined as { in: string; error: Error } | undefined,
-  /** 정확히 이 경로(`at`, 그 시험의 임시 cluster 폴더)를 지우면 이 오류로 실패하고 그 경로를 `failedAt`에 남긴다(#286). */
   removeFails: undefined as
     { at: string; error: Error; failedAt: string[] } | undefined,
   /**
@@ -44,10 +39,7 @@ const inject = vi.hoisted(() => ({
   listens: [] as { handle: string; failure?: Error }[],
   /** 제품이 경로에서 실제로 듣기 시작한 자리(듣기가 성공해 알린 뒤에 남긴다). 그 자리가 닫혔는지는 이 목록으로 본다. */
   listened: [] as string[],
-  /**
-   * 이 폴더(`in`)의 경로에서 들은 서버의 닫기가 실제로 닫힌 뒤 이 오류로 끝나고, 그 서버가 들은 경로를 `failedAt`에 남긴다(#286).
-   * 그 시험이 만든 폴더로 고른다.
-   */
+  /** 이 폴더(`in`)의 경로에서 들은 서버의 닫기가 실제로 닫힌 뒤 이 오류로 끝나고, 그 경로를 `failedAt`에 남긴다. */
   closeFails: undefined as
     { in: string; error: Error; failedAt: string[] } | undefined,
 }));
@@ -125,16 +117,9 @@ beforeEach(() => {
   inject.listened = [];
 });
 
-/**
- * 시험이 얻는 것(임시 폴더, 그 안의 cluster·폴더, 소켓, 프로그램, 호출 무장)의 소유자. 정리 사슬 하나가 무장을 끝내고, 진행 중인
- * 획득의 끝을 확인한 뒤, 늦게 얻은 것부터 놓고(cluster 멈춤, 주입 끄기, 환경 되돌리기), 모두 확인했을 때만 폴더를 지운다(STD-4).
- */
 const owner = testFolders();
 
-/**
- * 실패 주입을 거는 시험은 걸기를 소유자의 획득으로 한다(등록한 뒤 걸고, 놓기가 끈다). 그 뒤에 얻은 것을 놓은 뒤, 그 전에 얻은 것을 놓기
- * 전에 끈다. 시험 중간에 끄려면 돌려받은 값으로 소유자의 `end`를 부른다(정리는 그 결과를 받는다).
- */
+/** 실패 주입은 소유자의 획득으로 건다(놓기가 끈다). */
 function injectUntilCleanup<
   K extends "recordFails" | "removeFails" | "listenFails" | "closeFails",
 >(key: K, fault: (typeof inject)[K]) {
@@ -151,9 +136,8 @@ function injectUntilCleanup<
 }
 
 /**
- * 이 시험만 쓰는 임시 폴더를 이 프로세스의 임시 폴더로 둔다(제품은 그 아래 `babojubot-<uid>`에 주인 연결을 둔다). 사용자 실행
- * 폴더(`XDG_RUNTIME_DIR`)는 비워 임시 폴더를 쓰게 한다. 폴더는 소유자에 등록한 뒤 만들고, 그 안에서 얻은 것을 모두 놓은 뒤에만
- * 지운다. 환경은 그 안에서 띄운 cluster를 멈춘 뒤에 되돌린다(되돌리기를 그보다 먼저 맡긴다).
+ * 이 시험만 쓰는 임시 폴더를 이 프로세스의 임시 폴더로 두고(제품은 그 아래 `babojubot-<uid>`에 주인 연결을 둔다) `XDG_RUNTIME_DIR`은 비운다.
+ * 환경은 그 안에서 띄운 cluster를 멈춘 뒤에 되돌린다(되돌리기를 그보다 먼저 맡긴다).
  */
 async function ownTemporaryFolder(name = "babojubot-owner-tmp-") {
   const base = await owner.within(
@@ -169,9 +153,6 @@ async function ownTemporaryFolder(name = "babojubot-owner-tmp-") {
   return { base };
 }
 
-/**
- * 임시 폴더(`base`) 안의 새 폴더. 소유자에 등록한 뒤 만들고, 부르는 쪽이 기다릴 수 있게 만들기를 여기서 `folderMakeMs` 안에서 기다린다.
- */
 const folderIn = (base: string, prefix = "babojubot-pg-") =>
   owner.within(
     owner.make(prefix, base),
@@ -179,11 +160,7 @@ const folderIn = (base: string, prefix = "babojubot-pg-") =>
     "a folder inside the temporary folder was not made"
   );
 
-/**
- * 제품이 만드는 임시 cluster 폴더(TMPDIR를 시험 폴더로 둔 채라 그 안에 생긴다). 소유자에 등록한 뒤 만들고, 그 폴더를 쓰는 cluster를
- * 멈춘 것을 모두 확인한 뒤에만 그 폴더와 주인 기록 폴더를 지운다(`removeFolders`).
- * 만들기는 `ephemeralClusterWaitMs` 안에서 기다린다.
- */
+/** 제품이 만드는 임시 cluster 폴더(TMPDIR가 시험 폴더라 그 안에 생긴다). */
 const ownedEphemeralCluster = () =>
   owner.within(
     owner.acquire(
@@ -196,11 +173,7 @@ const ownedEphemeralCluster = () =>
     "a temporary cluster folder was not made"
   );
 
-/**
- * cluster를 소유자에 등록한 뒤 띄운다(`acquireEmbeddedCluster`). 정지는 소유자의 `end`로 한 번만 하고, 정리는 그 결과를 받는다.
- * 시험이 일부러 실패시키는 정지는 `failedStop: "judged"`로 넘긴다: 정리는 그 폴더에 Postgres가 없고 들었던 주인 연결이 모두
- * 닫힌 것을 확인했을 때만 그 정지를 끝난 것으로 받는다(실패의 종류는 보지 않는다).
- */
+/** 일부러 실패시키는 정지는 `failedStop: "judged"`로 넘긴다: 정리는 그 폴더에 Postgres가 없고 들었던 주인 연결이 모두 닫힌 것을 확인했을 때만 그 정지를 끝난 것으로 받는다. */
 async function startOwned(options: EmbeddedOptions, failedStop?: "judged") {
   const cluster = await acquireEmbeddedCluster(owner, options, {
     failedStop,
@@ -224,12 +197,9 @@ const connectionState = (client: net.Socket) =>
   });
 
 /**
- * 제품이 들었던 자리마다 지금 연결을 받는지(#286 항목 12). 연결되면 "open", 그 자리가 없거나(ENOENT) 듣는 쪽이 없으면(ECONNREFUSED)
- * "closed"다. 그 밖의 오류나 상한 초과는 닫힘이 아니라 확인하지 못한 것이라 시험을 실패시킨다. 어느 후보 폴더에서 들었든 그 자리를
- * 본다(폴더를 훑지 않는다). 기다림(`wait`)은 본문이면 `ownerAnswerMs` 상한, 정리 판정이면 그 기한이다. 연결은 이 안에서 끝낸다: 답을
- * 받았든 못 받았든 끊고 그 닫힘을 같은 기다림으로 확인한 뒤 두 실패를 함께 알린다(`attemptAll`). 자리마다의 확인은 모두 끝까지 받아
- * 실패를 함께 알린다(하나의 실패가 다른 자리의 실패나 닫힘 확인을 가리지 않는다). 정리 판정(`ownerConnectionsClosed`, 소유자가 이미
- * 닫힌 때)도 이것으로 보므로 소유자에 맡기지 않는다.
+ * 연결되면 "open", 자리가 없거나(ENOENT) 듣는 쪽이 없으면(ECONNREFUSED) "closed"다. 그 밖의 오류나 상한 초과는 확인하지 못한 것이라 시험을 실패시킨다.
+ * 연결은 답을 받았든 못 받았든 끊고 그 닫힘을 같은 기다림으로 확인하며, 자리마다의 확인을 모두 끝까지 받아 실패를 함께 알린다.
+ * 소유자가 이미 닫힌 정리 판정(`ownerConnectionsClosed`)도 이것으로 보므로 소유자에 맡기지 않는다.
  */
 async function listenedStates(
   wait: <T>(work: Promise<T>, what: string) => Promise<T> = (work, what) =>
@@ -298,7 +268,7 @@ const privateFolder = (base: string) =>
 describe.runIf(posix)(
   "the owner connection of an embedded Postgres folder",
   () => {
-    // STD-2: 주인 연결을 연 뒤 기록을 쓰지 못하면, 이번에 연 연결을 닫고 실패한다. 연결이 남으면 주인이 아닌 프로세스가 주인처럼 보인다.
+    // 주인 연결을 연 뒤 기록을 쓰지 못하면, 이번에 연 연결을 닫고 실패한다. 연결이 남으면 주인이 아닌 프로세스가 주인처럼 보인다.
     it(
       "closes the connection it opened when its owner record cannot be written",
       async () => {
@@ -322,7 +292,7 @@ describe.runIf(posix)(
       embeddedTestTimeoutMs
     );
 
-    // 권고: 한 프로세스가 같은 폴더를 동시에 두 번 열어도 주인 연결은 하나만 남는다. 앞 연결을 덮어 잃으면 내려놓을 때 닫지 못한다.
+    // 한 프로세스가 같은 폴더를 동시에 두 번 열어도 주인 연결은 하나만 남는다. 앞 연결을 덮어 잃으면 내려놓을 때 닫지 못한다.
     it(
       "keeps a single owner connection when one process opens the same folder twice at once",
       async () => {
@@ -354,8 +324,8 @@ describe.runIf(posix)(
       embeddedTestTimeoutMs
     );
 
-    // STD-3: 임시 cluster는 Postgres를 멈춘 뒤 폴더 지우기가 실패해도 주인 연결을 닫는다. 폴더 지우기와 연결 닫기는 서로 독립이라,
-    // 앞이 실패해도 뒤를 하고 실패는 모아 알린다. 남은 폴더는 주인이 없으니 다음 시작의 남은 cluster 정리가 가져가 지운다.
+    // 임시 cluster는 Postgres를 멈춘 뒤 폴더 지우기가 실패해도 주인 연결을 닫는다(둘은 서로 독립이다).
+    // 남은 폴더는 주인이 없으니 다음 시작의 남은 cluster 정리가 가져가 지운다.
     it(
       "releases its owner connection when removing its temporary folder fails after Postgres stopped",
       async () => {
@@ -387,8 +357,8 @@ describe.runIf(posix)(
       embeddedTestTimeoutMs
     );
 
-    // #286: 주인 연결의 닫기는 끝날 때까지 기다리고 그 실패를 받는다. 닫기를 기다리지 않으면 닫기 실패가 사라지고, 내려놓음이 끝난
-    // 뒤에도 연결이 아직 열려 있을 수 있다. 영구 cluster의 멈춤은 그 실패로 끝난다(Postgres는 이미 멈췄다).
+    // 주인 연결의 닫기는 끝날 때까지 기다리고 그 실패를 받는다. 기다리지 않으면 닫기 실패가 사라지고, 내려놓음이 끝난 뒤에도 연결이 열려 있을 수 있다.
+    // 영구 cluster의 멈춤은 그 실패로 끝난다(Postgres는 이미 멈췄다).
     it(
       "fails a persistent stop with the owner connection's close failure",
       async () => {
@@ -425,8 +395,8 @@ describe.runIf(posix)(
       embeddedTestTimeoutMs
     );
 
-    // #288 리뷰 2회차 STD-3: 주인 연결의 닫기에는 시간 상한을 두지 않는다. 그 서버는 받은 연결을 처리기에서 바로 끊으므로(`holdConnection`)
-    // 닫기의 끝이 상대에 달려 있지 않다. 상대가 연결한 뒤 자기 쪽을 닫지 않고 쥐고 있어도 멈춤은 끝나고 소켓 파일은 사라진다.
+    // 주인 연결의 닫기에는 시간 상한을 두지 않는다: 그 서버는 받은 연결을 처리기에서 바로 끊으므로(`holdConnection`) 닫기의 끝이 상대에 달려 있지 않다.
+    // 상대가 연결한 뒤 자기 쪽을 닫지 않고 쥐고 있어도 멈춤은 끝나고 소켓 파일은 사라진다.
     it(
       "releases its owner connection while another side keeps its end of a connection open",
       async () => {
@@ -550,8 +520,7 @@ describe.runIf(posix)(
       embeddedTestTimeoutMs
     );
 
-    // #286 항목 10: 후보 폴더의 검사를 통과해도 실제로 듣기가 실패할 수 있다(소켓을 지원하지 않는 볼륨 등). 듣기까지가 그 후보의
-    // 시도라서, 실패하면 다음 후보(`/tmp`)에서 듣는다.
+    // 후보 폴더의 검사를 통과해도 실제로 듣기가 실패할 수 있다(소켓을 지원하지 않는 볼륨 등). 그러면 다음 후보(`/tmp`)에서 듣는다.
     it(
       "moves on to the next folder when listening in a candidate fails",
       async () => {
@@ -622,7 +591,7 @@ describe.runIf(posix)(
       embeddedTestTimeoutMs
     );
 
-    // SPEC-3: 후보 폴더를 쓸 수 없으면(그 자리에 파일이 있음, 쓰기 권한 없음) 그 후보만 건너뛰고 다음 후보(`/tmp`)로 간다.
+    // 후보 폴더를 쓸 수 없으면(그 자리에 파일이 있음, 쓰기 권한 없음) 그 후보만 건너뛰고 다음 후보(`/tmp`)로 간다.
     it(
       "moves on to the next folder when a candidate is a file",
       async () => {
@@ -655,7 +624,7 @@ describe.runIf(posix)(
       embeddedTestTimeoutMs
     );
 
-    // SPEC-2·STD-1: 기록이 가리키는 소켓은 연결만 해 본다. 다른 폴더의, 이름만 같은 죽은 소켓을 지우지 않는다(주인이 죽었다는 판단은 그대로).
+    // 기록이 가리키는 소켓은 연결만 해 본다. 다른 폴더의, 이름만 같은 죽은 소켓을 지우지 않는다(주인이 죽었다는 판단은 그대로).
     it(
       "never removes a socket that an owner record points to",
       async () => {
@@ -708,7 +677,7 @@ describe.runIf(posix)(
       embeddedTestTimeoutMs
     );
 
-    // SPEC-1: 소켓 경로 한도(Linux 107, macOS 103)는 바이트다. 글자 수로 재면 한글 경로가 한도를 넘는데도 그 자리에 듣다가 실패한다.
+    // 소켓 경로 한도(Linux 107, macOS 103)는 바이트다. 글자 수로 재면 한글 경로가 한도를 넘는데도 그 자리에 듣다가 실패한다.
     it(
       "measures the socket path limit in bytes",
       async () => {

@@ -21,7 +21,6 @@ import { acquireTestDatabase, type OwnedTestDatabase } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 
 // claim은 DB 전체에서 보낼 항목을 가져가므로, 검사마다 자기 DB에서 자기가 만든 항목만 본다.
-/** 시험이 얻는 것(DB, …)의 소유자. 정리는 늦게 얻은 것부터 놓고, DB는 그 연결과 쓰는 것을 모두 끈 것을 확인한 뒤에 지운다. */
 const owner = testFolders();
 let t: OwnedTestDatabase;
 beforeEach(async () => {

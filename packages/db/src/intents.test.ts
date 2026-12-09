@@ -23,9 +23,6 @@ import {
 } from "./runs.ts";
 import { acquireTestDatabase, type OwnedTestDatabase } from "./testing.ts";
 
-// 실행 의도 복구 깨우기와 모델을 부르기 전에 끝나는 실행 시도(#150).
-
-/** 이 파일의 시험이 함께 쓰는 DB의 소유자. 파일이 끝날 때 연결을 닫은 것을 확인한 뒤 DB를 지운다. */
 const fileOwner = testFolders(afterAll);
 let t: OwnedTestDatabase;
 beforeAll(async () => {
