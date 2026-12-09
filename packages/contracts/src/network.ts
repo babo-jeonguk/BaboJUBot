@@ -1,12 +1,5 @@
 import { z } from "zod";
 
-/**
- * 격리 실행의 외부 통신 목적지(#149). 컨테이너에는 네트워크가 없고, 실행 시도 밖의 중계가 이 목록에 있는 이름·포트만 연다.
- * - `host`: 이름(`example.com`), 하위 이름 전체(`*.example.com`, `example.com` 자체는 포함하지 않음), 또는 IP 주소.
- * - `port`: 그 이름의 포트 하나.
- * - `addresses`: 이 목적지가 내부 주소(이 컴퓨터·사설망 등)로 이어져도 되는 주소. 적은 주소만 예외이며 대역은
- *   받지 않는다. 없으면 내부 주소로 풀리는 이름은 거부한다. 사용자 API·DB 포트는 이 예외로도 열리지 않는다.
- */
 export const destinationSchema = z.strictObject({
   host: z
     .string()
@@ -31,29 +24,17 @@ export const destinationSchema = z.strictObject({
 });
 export type Destination = z.infer<typeof destinationSchema>;
 
-/** 조직의 외부 통신 허용 목록. 사용자만 바꾸며 조직 도구가 없다. 새 조직은 비어 있어 연구 목적지는 모두 거부된다. */
 export const networkPolicySchema = z.strictObject({
   destinations: z.array(destinationSchema).max(200),
 });
 export type NetworkPolicy = z.infer<typeof networkPolicySchema>;
 export const defaultNetworkPolicy: NetworkPolicy = { destinations: [] };
 
-/** 허용 목록 변경 제어 명령. 목록 전체를 바꾼다. */
 export const updateNetworkPolicyInputSchema = networkPolicySchema;
 export type UpdateNetworkPolicyInput = z.infer<
   typeof updateNetworkPolicyInputSchema
 >;
 
-/**
- * 중계가 연결을 거부한 이유.
- * - `destination_not_allowed`: 이름·포트가 허용 목록에 없다.
- * - `address_not_allowed`: 허용한 이름이지만 이 컴퓨터·내부망·metadata 같은 금지 주소로 풀렸다.
- * - `not_resolved`: 이름을 주소로 풀지 못했다.
- * - `protocol_not_supported`: HTTP 프록시(CONNECT·절대 주소 요청) 밖의 요청이다.
- * - `policy_unavailable`: 정책이나 이 컴퓨터의 주소를 읽지 못했다. 새 연결은 열지 않는다. 다시 볼 때 그 판정 재료의 한 칸이라도 읽지
- *   못했으면, 그때 좁힌 규칙으로 닫는 연결도 이 이유로 알린다.
- * - `policy_changed`: 사용자가 목록을 줄여 이미 열린 연결을 닫았다.
- */
 export const egressRefusals = [
   "destination_not_allowed",
   "address_not_allowed",
@@ -64,7 +45,6 @@ export const egressRefusals = [
 ] as const;
 export type EgressRefusal = (typeof egressRefusals)[number];
 
-/** 거부 이유의 사용자 안내. 실행 활동에 남는다. */
 export const egressRefusalMessages: Record<EgressRefusal, string> = {
   destination_not_allowed:
     "조직의 네트워크 허용 목록에 없는 목적지라 연결하지 않았습니다. 조직 설정의 네트워크 허용 목록에 이름과 포트를 추가한 뒤 다시 시도할 수 있습니다.",
@@ -79,10 +59,9 @@ export const egressRefusalMessages: Record<EgressRefusal, string> = {
     "조직의 네트워크 허용 목록이 바뀌어 더 이상 허용되지 않는 연결을 닫았습니다.",
 };
 
-/** IP 주소 하나. IPv4는 4바이트, IPv6는 16바이트. */
 export type IpAddress = { family: 4 | 6; bytes: number[] };
 
-/** IP 주소 글자를 읽는다. 아니면 `null`. IPv6의 zone(`%eth0`)·대괄호는 받지 않는다. */
+/** IPv6의 zone(`%eth0`)·대괄호는 받지 않는다. */
 export function parseIp(text: string): IpAddress | null {
   const v4 = parseIpv4(text);
   if (v4) return { family: 4, bytes: v4 };
@@ -142,7 +121,6 @@ function parseIpv6(text: string): number[] | null {
   return words.flatMap((word) => [word >> 8, word & 0xff]);
 }
 
-/** IP 대역(`10.0.0.0/8`) 또는 주소 하나(대역 길이 최대). 아니면 `null`. */
 export function parseCidr(
   text: string
 ): { address: IpAddress; prefix: number } | null {
@@ -158,7 +136,6 @@ export function parseCidr(
   return { address, prefix };
 }
 
-/** 주소가 대역 안인지. 주소 체계가 다르면 아니다. */
 export function cidrContains(
   cidr: { address: IpAddress; prefix: number },
   address: IpAddress
@@ -173,7 +150,7 @@ export function cidrContains(
   return true;
 }
 
-/** 주소의 정규 글자. IPv6는 소문자·0 줄임 없이 쓴다(같은 주소면 같은 글자). */
+/** 같은 주소가 같은 글자가 되게 IPv6는 소문자·0 줄임 없이 쓴다. */
 export function formatIp(address: IpAddress): string {
   if (address.family === 4) return address.bytes.join(".");
   const words: string[] = [];
@@ -182,10 +159,7 @@ export function formatIp(address: IpAddress): string {
   return words.join(":");
 }
 
-/**
- * 목적지 이름의 정규 형태. 소문자, 끝의 점 없음, IPv6 대괄호 없음. IP는 정규 글자로 바꾼다. 받지 않는 이름이면 `null`.
- * `*.`은 맨 앞에만 오며 그 뒤에 이름이 둘 이상이어야 한다(`*.com` 거부).
- */
+/** `*.`은 맨 앞에만 오며 그 뒤에 이름이 둘 이상이어야 한다(`*.com` 거부). */
 export function normalizeHost(text: string): string | null {
   let value = text.trim().toLowerCase();
   if (value.startsWith("[") && value.endsWith("]")) value = value.slice(1, -1);

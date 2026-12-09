@@ -48,7 +48,7 @@ describe("usage number rules", () => {
       usage: { outputTokens: null },
       anomalies: [{ field: "outputTokens", reason: "invalid_value" }],
     });
-    // Unreported turns are skipped like before.
+    // Unreported turns are skipped.
     expect(addUsage("tokens", addUsage("tokens", null, 100), null)).toBe(100);
     expect(addUsage("tokens", null, null)).toBeNull();
   });

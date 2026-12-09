@@ -13,7 +13,6 @@ const orgId = "00000000-0000-4000-8000-000000000001";
 const at = "2026-10-27T00:00:00.000Z";
 const state = { read: false, archived: false };
 
-/** 승인 상태마다 결정 시각을 정한다: 대기 중이면 아직 결정이 없고, 나머지는 지금 시각이다. */
 function approvalDecidedAt(status: ApprovalStatus): string | null {
   switch (status) {
     case "pending":
@@ -24,7 +23,6 @@ function approvalDecidedAt(status: ApprovalStatus): string | null {
       return at;
   }
 }
-/** 결과 제출 상태마다 결정 시각을 정한다: 대기 중이면 아직 결정이 없고, 나머지는 지금 시각이다. */
 function submissionDecidedAt(status: ResultSubmissionStatus): string | null {
   switch (status) {
     case "pending":
