@@ -21,7 +21,7 @@ Use `key = issue-<n>` (or `issue-<n>-<m>` for multiple issues) or a kebab-case t
 
 - `.scratch/reference-cache/<key>/` (Git-ignored): `candidates.md`, `notes/`, `recon/`, `probes/`, `selfhost/`, `receipt.md`. Keep pinned-SHA checkouts in `.scratch/reference-cache/src/<owner>-<repo>@<sha7>/` and reuse them across runs.
 - `.scratch/research/<key>-references.md` (Git-ignored): uses [assets/references-doc.md](assets/references-doc.md). Compress to evidence actually used in decisions; stays local and is never committed to Git.
-- Issue receipt comment: uses [assets/receipt.md](assets/receipt.md) as a **self-contained summary** (key evidence with external primary-source URLs, pattern/decision recommendations, open decisions, and unverified scope—never mentioning `.scratch/` or other local-only paths).
+- Issue receipt comment: self-contained summary using [assets/receipt.md](assets/receipt.md).
 
 ## Procedure
 
@@ -35,7 +35,7 @@ Copy this checklist to track progress:
 - [ ] 5 Receipt
 ```
 
-**1 Brief.** Read `gh issue view <n> --comments`, parent/blocker issues, `GLOSSARY.md`, `docs/features.md`, architecture docs, relevant ADRs, and existing local research in `.scratch/research/` and `.scratch/reference-cache/`. Fill the output doc's Brief: problem to solve, analogous problem (a single mechanism, not a product name), fixed decisions, research questions, and prior research to reuse. Pick a strategy per question from [references/strategies.md](references/strategies.md).
+**1 Brief.** Read `gh issue view <n> --comments`, parent/blocker issues (including prior `reference-first` receipts on related issues), `GLOSSARY.md`, `docs/features.md`, architecture docs, relevant ADRs, and any local notes in `.scratch/research/` or `.scratch/reference-cache/`. Fill the output doc's Brief: problem to solve, analogous problem (a single mechanism, not a product name), fixed decisions, research questions, and prior research to reuse. Pick a strategy per question from [references/strategies.md](references/strategies.md).
 **Done when:** every question has a source item and strategy, and every found prior research doc has a reuse verdict.
 
 **2 Discovery.** Treat references in the issue and prior research as starting points. Search broadly across perspectives and search channels in [references/strategies.md](references/strategies.md), recording every candidate in `candidates.md`. When there are three or more perspectives, dispatch perspective workers in parallel using [assets/worker-discovery.md](assets/worker-discovery.md).
@@ -47,7 +47,8 @@ Copy this checklist to track progress:
 **4 Synthesis.** Write the pattern table and decision table (`Adopt` / `Adopt with modification` / `Reject` / `Defer`). Cross-check against `AGENTS.md` Product Invariants, package dependency directions, and issue scope; route out-of-scope work to **Follow-up #N**. For product policy or trade-off choices, present 2–3 evidence-backed options to the Owner or record an open decision.
 **Done when:** every question maps to a decision row, every adoption and rejection states a rationale, and every open decision names an owner (Owner or Issue).
 
-**5 Receipt.** Complete **Implementation Notes** and **Limits & Unverified** in `.scratch/research/<key>-references.md`, write the self-contained summary receipt to `.scratch/reference-cache/<key>/receipt.md` (including primary-source URLs, key evidence, recommendations, open decisions, and unverified scope, with zero local `.scratch/` paths), post it, and re-read the posted comment to confirm it matches the decision table. For non-issue topics, comment on the related issue if one exists; otherwise the local references doc is the record.
+**5 Receipt.** Complete **Implementation Notes** and **Limits & Unverified** in `.scratch/research/<key>-references.md`, write the receipt to `.scratch/reference-cache/<key>/receipt.md` following [assets/receipt.md](assets/receipt.md), post it, and re-read the posted comment to confirm it matches the decision table. For non-issue topics, comment on the related issue if one exists; otherwise the local references doc is the record.
+**Done when:** every decision row cites only Evidence IDs defined in the receipt with primary-source URLs readers can open, and the posted comment matches the decision table.
 
 ```bash
 node scripts/gh-post.mjs issue comment <n> --body-file .scratch/reference-cache/<key>/receipt.md

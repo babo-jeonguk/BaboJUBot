@@ -1,6 +1,6 @@
 # Evidence Rules
 
-Link every claim to its primary source via an Evidence ID (`E01`, `E02`, …). When reusing prior notes from `.scratch/research/`, copy the needed primary-source URLs and summarize the reused observations directly into the self-contained issue receipt rather than linking local-only files.
+Link every claim to its primary source via an Evidence ID (`E01`, `E02`, …). When reusing prior issue receipts or local notes in `.scratch/research/`, copy the needed primary-source URLs and summarize the reused observations directly into the receipt.
 
 | Level | Meaning |
 | --- | --- |
@@ -11,7 +11,7 @@ Link every claim to its primary source via an Evidence ID (`E01`, `E02`, …). W
 | Unverified | Inaccessible, execution failed, or out of scope; state the reason |
 
 - Cite GitHub source as `https://github.com/<owner>/<repo>/blob/<40-char SHA>/<path>#L<a>-L<b>` with symbol or test name. Never cite branch-name URLs.
-- Because the issue receipt is posted publicly on GitHub, never reference `.scratch/` paths, probes, logs, or note files inside it; summarize decision-relevant details and primary-source URLs directly in the receipt.
+- In the GitHub issue receipt, cite only primary-source URLs and observations readers can open directly (`scripts/gh-post.mjs` rejects local-only paths).
 - Distinguish **Source-verified** from **Executed** (likewise distinguish reading a test from running it).
 - Record an unfound feature as *"Not observed within inspected scope (`<paths/docs>`)"*. Claim *"Not supported"* only with positive evidence of absence (explicit documentation or a rejecting branch).
 - When reusing prior pinned-SHA evidence, compare blob SHAs per file across refs (the GitHub compare API truncates at 300 files). Record `Unchanged` / `Changed: <summary>` / `Unverified`, and re-read at the new SHA if a change touches a decision:

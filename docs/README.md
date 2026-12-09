@@ -22,19 +22,15 @@ Always-loaded routing lives in [AGENTS.md](../AGENTS.md) ([CLAUDE.md](../CLAUDE.
 
 | Layer | Question | Documents |
 | --- | --- | --- |
-| Workflow | What to do, in what order, and when it is done | [issue-tracker.md](agents/issue-tracker.md) (+ [triage-labels.md](agents/triage-labels.md)) → [implementation.md](agents/implementation.md) → [review-fixes.md](agents/review-fixes.md) → [pr-merge.md](agents/pr-merge.md) |
+| Workflow | What to do, in what order, and when it is done | [issue-tracker.md](agents/issue-tracker.md) (+ [triage-labels.md](agents/triage-labels.md)) → [reference-first](../.agents/skills/reference-first/SKILL.md) → [implementation.md](agents/implementation.md) → [review-fixes.md](agents/review-fixes.md) → [pr-merge.md](agents/pr-merge.md) |
 | Tools & Guides | How to execute a specific mechanism | [verification.md](agents/verification.md), [worker.md](agents/worker.md), [dev-orchestration.md](agents/dev-orchestration.md), [commit-messages.md](agents/commit-messages.md), [domain.md](agents/domain.md), [code-map.md](agents/code-map.md) |
 | Standards | What code, tests, and CI must look like | [CODING_STANDARDS.md](../CODING_STANDARDS.md) (judgment rules for review), `eslint.config.js` and `pnpm check` (automated checks) |
 | Templates | What shape to write | [PR template](../.github/PULL_REQUEST_TEMPLATE.md), [issue templates](../.github/ISSUE_TEMPLATE/), [external review request](agents/review-fixes.md#external-review-request-format), [worker brief](agents/worker.md#3-brief) |
-
-## Research Notes
-
-Pre-implementation reference research and local caches stay in the Git-ignored local scratch folder (managed by the `reference-first` skill). Self-contained research summaries—covering primary-source evidence URLs, pattern/decision recommendations, open decisions, and unverified scope—are posted directly on the relevant GitHub issues.
 
 ## Authoring and Maintenance Rules
 
 1. **Ownership:** Give each document one primary question and each section one sub-question, step, or comparison axis; merge or split overlapping scopes.
 2. **Single source of truth:** Define each fact or rule in one authoritative location. Code, manifests, and configs are the source of truth for file lists, commands, and settings; keep only navigation information in docs.
 3. **Composition:** State each document's scope on line 1. Workflow docs hold ordered steps and completion criteria; tool docs hold how-to details; templates hold structure and self-contained guidance. Link only when the reader must open that doc for the current step. Register new docs in this map (and in `AGENTS.md` Routing if required during work), and add a doc only when it has real content.
-4. **Updates:** Update affected docs, links, and summaries in the same change as the standard or behavior change. Accepted ADRs preserve their historical context and rationale.
+4. **Updates:** Update affected docs, links, and summaries in the same change as the standard or behavior change.
 5. **Checks:** Manually review ownership overlaps/gaps and links; do not link or point to Git-untracked files or folders. Run `pnpm check:docs` to verify links and reject Git-ignored dot-folder paths (except inside `.agents/` and `.opencode/` tool definitions). Report meaning conflicts in confirmed docs per [Ambiguity and Conflict Reporting](agents/domain.md#ambiguity-and-conflict-reporting).

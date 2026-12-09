@@ -1,6 +1,6 @@
 ## reference-first receipt — YYYY-MM-DD
 
-Self-contained pre-implementation research summary. Not a binding contract or completed implementation. (Never reference local-only or Git-ignored paths in this comment.)
+Self-contained pre-implementation research summary. Not a binding contract or completed implementation.
 
 - Scope: n research questions, n candidates, n evidence items (Executed n · Source-verified n · Documented n). Perspectives: …
 - Analogous problem: …
@@ -13,9 +13,9 @@ Self-contained pre-implementation research summary. Not a binding contract or co
 
 ### Decision Recommendations
 
-| ID | Verdict | Summary | Evidence | Rationale / Trade-offs | Question |
+| ID | Topic | Verdict | Summary | Evidence | Rationale / Trade-offs |
 | --- | --- | --- | --- | --- | --- |
-| D01 | Adopt / Adopt with modification / Reject / Defer | … | E01 | … | Q1 |
+| D01 | … | Adopt / Adopt with modification / Reject / Defer | … | E01 | … |
 
 ### Open Decisions
 
