@@ -53,16 +53,23 @@ export type EmbeddedFailureCode =
   | "EMBEDDED_IN_USE"
   | "EMBEDDED_OWNER_CLOSE_FAILED"
   | "EMBEDDED_OWNERSHIP_CONTESTED";
+/** 문구에 든 값 가운데 부르는 쪽이 가르는 것: 사용 중 거절의 주인 프로세스, 정지 시한 초과의 지난 시한(초). 그 밖의 code에는 없다. */
+export type EmbeddedFailureFacts = { ownerPid?: number; stopSeconds?: number };
 export class EmbeddedPostgresFailure extends Error {
   override readonly name = "EmbeddedPostgresFailure";
   readonly code: EmbeddedFailureCode;
+  readonly ownerPid: number | undefined;
+  readonly stopSeconds: number | undefined;
   constructor(
     code: EmbeddedFailureCode,
     message: string,
-    options?: ErrorOptions
+    options?: ErrorOptions,
+    facts: EmbeddedFailureFacts = {}
   ) {
     super(message, options);
     this.code = code;
+    this.ownerPid = facts.ownerPid;
+    this.stopSeconds = facts.stopSeconds;
   }
 }
 
@@ -308,7 +315,9 @@ async function stopCluster(
   if (await isRunning(pgCtl, dataDir))
     throw new EmbeddedPostgresFailure(
       "EMBEDDED_STOP_TIMEOUT",
-      `embedded Postgres in ${dataDir} did not stop in ${seconds}s. Stop it with: ${stopCommand(pgCtl, dataDir)}`
+      `embedded Postgres in ${dataDir} did not stop in ${seconds}s. Stop it with: ${stopCommand(pgCtl, dataDir)}`,
+      undefined,
+      { stopSeconds: seconds }
     );
 }
 
@@ -810,7 +819,9 @@ async function takeOwnership(
           return { generation, previous: undefined };
         throw new EmbeddedPostgresFailure(
           "EMBEDDED_IN_USE",
-          `embedded Postgres in ${dataDir} is in use by a running process (pid ${owner.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dir}.`
+          `embedded Postgres in ${dataDir} is in use by a running process (pid ${owner.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dir}.`,
+          undefined,
+          { ownerPid: owner.pid }
         );
       }
       let handle = held.get(dir)?.handle;
