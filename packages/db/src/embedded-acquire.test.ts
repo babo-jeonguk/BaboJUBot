@@ -45,9 +45,7 @@ it(
       (error: unknown) => error
     );
     expect(
-      refused instanceof EmbeddedPostgresFailure
-        ? { code: refused.code, ownerPid: refused.ownerPid }
-        : refused
+      refused instanceof EmbeddedPostgresFailure ? refused.detail : refused
     ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: process.pid });
     await expect(test.cleanup()).rejects.toMatchObject({
       message:
@@ -78,9 +76,7 @@ it(
       (error: unknown) => error
     );
     expect(
-      refused instanceof EmbeddedPostgresFailure
-        ? { code: refused.code, ownerPid: refused.ownerPid }
-        : refused
+      refused instanceof EmbeddedPostgresFailure ? refused.detail : refused
     ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: process.pid });
     await expect(test.cleanup()).rejects.toMatchObject({
       message:

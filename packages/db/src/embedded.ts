@@ -53,32 +53,35 @@ export type EmbeddedFailureCode =
   | "EMBEDDED_IN_USE"
   | "EMBEDDED_OWNER_CLOSE_FAILED"
   | "EMBEDDED_OWNERSHIP_CONTESTED";
-/**
- * 문구에 든 값 가운데 부르는 쪽이 가르는 것: 사용 중 거절의 주인 프로세스, 확인 못 한 Postgres의 프로세스,
- * 정지 시한 초과의 지난 시한(초). 그 밖의 code에는 없다.
- */
-export type EmbeddedFailureFacts = {
-  ownerPid?: number;
-  postgresPid?: number;
-  stopSeconds?: number;
-};
+/** code마다 문구에 든 값 가운데 부르는 쪽이 가르는 것을 함께 싣는다. code로 좁히면 그 값이 정해진다. */
+export type EmbeddedFailureDetail =
+  | { code: "EMBEDDED_IN_USE"; ownerPid: number }
+  | {
+      code: "EMBEDDED_POSTGRES_UNKNOWN" | "EMBEDDED_POSTGRES_UNCONFIRMED";
+      postgresPid: number;
+    }
+  | { code: "EMBEDDED_STOP_TIMEOUT"; stopSeconds: number }
+  | {
+      code: Exclude<
+        EmbeddedFailureCode,
+        | "EMBEDDED_IN_USE"
+        | "EMBEDDED_POSTGRES_UNKNOWN"
+        | "EMBEDDED_POSTGRES_UNCONFIRMED"
+        | "EMBEDDED_STOP_TIMEOUT"
+      >;
+    };
 export class EmbeddedPostgresFailure extends Error {
   override readonly name = "EmbeddedPostgresFailure";
   readonly code: EmbeddedFailureCode;
-  readonly ownerPid: number | undefined;
-  readonly postgresPid: number | undefined;
-  readonly stopSeconds: number | undefined;
+  readonly detail: EmbeddedFailureDetail;
   constructor(
-    code: EmbeddedFailureCode,
+    detail: EmbeddedFailureDetail,
     message: string,
-    options?: ErrorOptions,
-    facts: EmbeddedFailureFacts = {}
+    options?: ErrorOptions
   ) {
     super(message, options);
-    this.code = code;
-    this.ownerPid = facts.ownerPid;
-    this.postgresPid = facts.postgresPid;
-    this.stopSeconds = facts.stopSeconds;
+    this.code = detail.code;
+    this.detail = detail;
   }
 }
 
@@ -128,7 +131,7 @@ export async function startEmbeddedCluster(
   for (const setting of settings)
     if (!/^[A-Za-z_][A-Za-z0-9_.]*=[A-Za-z0-9_.:/-]+$/.test(setting))
       throw new EmbeddedPostgresFailure(
-        "EMBEDDED_SETTING_UNSUPPORTED",
+        { code: "EMBEDDED_SETTING_UNSUPPORTED" },
         `unsupported Postgres setting "${setting}"`
       );
   const { pg_ctl: pgCtl } = await getBinaries();
@@ -237,7 +240,7 @@ export async function startEmbeddedCluster(
       )
         continue;
       throw new EmbeddedPostgresFailure(
-        "EMBEDDED_EXITED_BEFORE_READY",
+        { code: "EMBEDDED_EXITED_BEFORE_READY" },
         `embedded Postgres exited before it was ready: ${tail}`
       );
     }
@@ -269,7 +272,7 @@ async function initialise(dataDir: string) {
     await cluster.initialise();
   } catch (error) {
     throw new EmbeddedPostgresFailure(
-      "EMBEDDED_CREATE_FAILED",
+      { code: "EMBEDDED_CREATE_FAILED" },
       `could not create embedded Postgres in ${dataDir}: ${log.trim()}`,
       { cause: error }
     );
@@ -291,17 +294,13 @@ async function stopLeftover(
   const manual = `Stop it with: ${stopCommand(pgCtl, dataDir)}`;
   if (!previous)
     throw new EmbeddedPostgresFailure(
-      "EMBEDDED_POSTGRES_UNKNOWN",
-      `Postgres (pid ${running.pid}) is already running in ${dataDir} and BaboJUBot has no record of starting it. ${manual}`,
-      undefined,
-      { postgresPid: running.pid }
+      { code: "EMBEDDED_POSTGRES_UNKNOWN", postgresPid: running.pid },
+      `Postgres (pid ${running.pid}) is already running in ${dataDir} and BaboJUBot has no record of starting it. ${manual}`
     );
   if (!(await servesDataDir(running.port, dataDir)))
     throw new EmbeddedPostgresFailure(
-      "EMBEDDED_POSTGRES_UNCONFIRMED",
-      `Postgres (pid ${running.pid}) holds ${dataDir} but could not be confirmed as its server. ${manual}`,
-      undefined,
-      { postgresPid: running.pid }
+      { code: "EMBEDDED_POSTGRES_UNCONFIRMED", postgresPid: running.pid },
+      `Postgres (pid ${running.pid}) holds ${dataDir} but could not be confirmed as its server. ${manual}`
     );
   console.warn(
     `[db] stopping embedded Postgres left running in ${dataDir} by an earlier process (pid ${previous.pid})`
@@ -327,10 +326,8 @@ async function stopCluster(
   }
   if (await isRunning(pgCtl, dataDir))
     throw new EmbeddedPostgresFailure(
-      "EMBEDDED_STOP_TIMEOUT",
-      `embedded Postgres in ${dataDir} did not stop in ${seconds}s. Stop it with: ${stopCommand(pgCtl, dataDir)}`,
-      undefined,
-      { stopSeconds: seconds }
+      { code: "EMBEDDED_STOP_TIMEOUT", stopSeconds: seconds },
+      `embedded Postgres in ${dataDir} did not stop in ${seconds}s. Stop it with: ${stopCommand(pgCtl, dataDir)}`
     );
 }
 
@@ -406,7 +403,7 @@ export async function isRunning(pgCtl: string, dataDir: string) {
   if (code === 0) return true;
   if (code === 3 || code === 4) return false;
   throw new EmbeddedPostgresFailure(
-    "EMBEDDED_STATUS_UNKNOWN",
+    { code: "EMBEDDED_STATUS_UNKNOWN" },
     `pg_ctl status could not tell whether Postgres runs in ${dataDir} (exit ${code})`
   );
 }
@@ -469,7 +466,7 @@ async function run(file: string, args: string[], limitMs: number) {
   const result = await runCommand(file, args, { limitMs, maxOutputBytes: 0 });
   if (result.killed)
     throw new EmbeddedPostgresFailure(
-      "EMBEDDED_PG_CTL_TIMEOUT",
+      { code: "EMBEDDED_PG_CTL_TIMEOUT" },
       `pg_ctl ${args[0]} did not finish within ${limitMs / 1000}s and was ended`
     );
   return result.code ?? 1;
@@ -617,14 +614,14 @@ async function listenInPrivateFolder(): Promise<{
       const folder = path.join(base, `babojubot-${uid}`);
       if (Buffer.byteLength(path.join(folder, sample)) >= limit)
         throw new EmbeddedPostgresFailure(
-          "EMBEDDED_SOCKET_PATH_TOO_LONG",
+          { code: "EMBEDDED_SOCKET_PATH_TOO_LONG" },
           `${folder}: a socket path there would be longer than ${limit} bytes`
         );
       fs.mkdirSync(folder, { mode: 0o700, recursive: true });
       const stat = fs.lstatSync(folder);
       if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o077) !== 0)
         throw new EmbeddedPostgresFailure(
-          "EMBEDDED_FOLDER_NOT_PRIVATE",
+          { code: "EMBEDDED_FOLDER_NOT_PRIVATE" },
           `${folder} is not a private folder of this user (owned by this user, mode 0700, not a link)`
         );
       // 소켓을 만들려면 이 사용자가 그 폴더에 쓰고 들어갈 수 있어야 한다(0500 같은 폴더는 남은 막혀도 이 사용자도 못 쓴다).
@@ -640,7 +637,7 @@ async function listenInPrivateFolder(): Promise<{
   );
   if (chosen !== undefined) return chosen;
   throw new EmbeddedPostgresFailure(
-    "EMBEDDED_NO_OWNER_FOLDER",
+    { code: "EMBEDDED_NO_OWNER_FOLDER" },
     "no private folder for embedded Postgres owner connections",
     { cause: combinedFailure(failures, "every candidate folder failed") }
   );
@@ -723,7 +720,7 @@ async function dropConnection(dir: string) {
       error
         ? reject(
             new EmbeddedPostgresFailure(
-              "EMBEDDED_OWNER_CLOSE_FAILED",
+              { code: "EMBEDDED_OWNER_CLOSE_FAILED" },
               `the owner connection ${connection.handle} could not be closed`,
               { cause: error }
             )
@@ -744,7 +741,7 @@ function connectsTo(handle: string): Promise<boolean> {
       socket.destroy();
       reject(
         new EmbeddedPostgresFailure(
-          "EMBEDDED_OWNER_NO_ANSWER",
+          { code: "EMBEDDED_OWNER_NO_ANSWER" },
           `the connection ${handle} did not answer within ${ownerCheckMs} ms`
         )
       );
@@ -770,7 +767,7 @@ async function ownerAlive(dir: string, owner: Owner): Promise<boolean> {
     return await connectsTo(owner.handle);
   } catch (error) {
     throw new EmbeddedPostgresFailure(
-      "EMBEDDED_OWNER_UNCHECKED",
+      { code: "EMBEDDED_OWNER_UNCHECKED" },
       `whether the owner of ${dir} runs could not be checked`,
       { cause: error }
     );
@@ -831,10 +828,8 @@ async function takeOwnership(
         )
           return { generation, previous: undefined };
         throw new EmbeddedPostgresFailure(
-          "EMBEDDED_IN_USE",
-          `embedded Postgres in ${dataDir} is in use by a running process (pid ${owner.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dir}.`,
-          undefined,
-          { ownerPid: owner.pid }
+          { code: "EMBEDDED_IN_USE", ownerPid: owner.pid },
+          `embedded Postgres in ${dataDir} is in use by a running process (pid ${owner.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dir}.`
         );
       }
       let handle = held.get(dir)?.handle;
@@ -855,7 +850,7 @@ async function takeOwnership(
       return { generation: mine, previous: owner };
     }
     throw new EmbeddedPostgresFailure(
-      "EMBEDDED_OWNERSHIP_CONTESTED",
+      { code: "EMBEDDED_OWNERSHIP_CONTESTED" },
       `could not take ownership of ${dataDir}`
     );
   } catch (error) {

@@ -1031,7 +1031,7 @@ describe("a Postgres left by a killed process", () => {
       const handle = await db
         .openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } })
         .catch((error) => {
-          process.stdout.write("failed: " + error.code + " " + error.ownerPid + "\\n", () => process.exit(0));
+          process.stdout.write("failed: " + error.code + " " + error.detail.ownerPid + "\\n", () => process.exit(0));
         });
       console.log("opened");
       process.stdin.once("data", async () => {

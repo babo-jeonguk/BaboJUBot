@@ -319,9 +319,7 @@ describe.runIf(posix)(
         expect(stops).toHaveLength(1);
         expect(
           refused.map((reason) =>
-            reason instanceof EmbeddedPostgresFailure
-              ? { code: reason.code, ownerPid: reason.ownerPid }
-              : reason
+            reason instanceof EmbeddedPostgresFailure ? reason.detail : reason
           )
         ).toEqual([{ code: "EMBEDDED_IN_USE", ownerPid: process.pid }]);
         expect(await ownedStates()).toEqual(["open"]);
@@ -591,9 +589,7 @@ describe.runIf(posix)(
           inject.listens.map(({ handle }) => path.dirname(handle))
         ).toEqual(candidates);
         expect(
-          refused instanceof EmbeddedPostgresFailure
-            ? { code: refused.code }
-            : refused
+          refused instanceof EmbeddedPostgresFailure ? refused.detail : refused
         ).toEqual({ code: "EMBEDDED_NO_OWNER_FOLDER" });
         const cause = (refused as Error).cause;
         // 듣기 실패는 그 자리를 이름에 담는다(Node의 listen 오류도 그렇다). 후보마다 그 실패가 그대로 남는다.
