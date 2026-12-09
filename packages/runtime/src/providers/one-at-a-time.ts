@@ -6,12 +6,11 @@ import { settled } from "@babojubot/contracts";
  */
 const turns = new Map<string, Promise<unknown>>();
 export function oneAtATime<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const next = settled(turns.get(key) ?? Promise.resolve()).then(task);
-  turns.set(key, next);
-  void settled(
-    next.finally(() => {
+  const next: Promise<T> = settled(turns.get(key) ?? Promise.resolve())
+    .then(task)
+    .finally(() => {
       if (turns.get(key) === next) turns.delete(key);
-    })
-  );
+    });
+  turns.set(key, next);
   return next;
 }

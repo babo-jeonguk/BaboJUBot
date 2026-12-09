@@ -1,5 +1,4 @@
 import type express from "express";
-import { settled } from "@babojubot/contracts";
 
 /**
  * 서버가 받은 요청의 처리기와 서버가 기다리지 않고 시작한 DB 작업이 끝났는지 센다. 서버를 끌 때 DB를 닫기 전에 모두 기다리는 데 쓴다.
@@ -10,20 +9,21 @@ export class InFlight {
   private running = new Map<symbol, string>();
   private waiters: (() => void)[] = [];
 
-  /** 일 하나를 `label`로 센다. promise면 끝날 때까지, 아니면 바로 끝난 것으로 본다. 돌려준 값은 그대로다. */
-  track<T>(work: () => T, label: string): T {
+  /** 일 하나를 `label`로 센다. promise면 세기를 마친 뒤 같은 결과로 끝나는 promise를 돌려주고, 아니면 바로 끝난 것으로 보고 값을 그대로 돌려준다. */
+  track<T>(work: () => Promise<T>, label: string): Promise<T>;
+  track<T>(work: () => T, label: string): T;
+  track(work: () => unknown, label: string): unknown {
     const id = Symbol(label);
     this.running.set(id, label);
-    let value: T;
+    let value: unknown;
     try {
       value = work();
     } catch (error) {
       this.leave(id);
       throw error;
     }
-    if (value instanceof Promise)
-      void settled(value.finally(() => this.leave(id)));
-    else this.leave(id);
+    if (value instanceof Promise) return value.finally(() => this.leave(id));
+    this.leave(id);
     return value;
   }
 
