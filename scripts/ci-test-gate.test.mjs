@@ -1050,56 +1050,69 @@ test("a job installs the packages before it runs a repository script that import
 
 // 재시도는 CI가 끝난 뒤 깨어나는 별도 workflow가 한다(#321). 이 workflow는 쓰기 토큰으로 돌므로 PR의 코드를 받거나 돌리지 않는다:
 // 기본 브랜치의 checkout(ref 없음)에 있는 스크립트만 돌리고, 토큰을 checkout에 남기지 않는다. 쓰기 권한은 재실행(actions)뿐이다.
-const retryWorkflowText = readFileSync(
-  new URL("../.github/workflows/ci-unassigned-retry.yml", import.meta.url),
-  "utf8"
+const retryWorkflow = parse(
+  readFileSync(
+    new URL("../.github/workflows/ci-unassigned-retry.yml", import.meta.url),
+    "utf8"
+  )
 );
-const retryWorkflow = parse(retryWorkflowText);
-const retryJob = Object.values(retryWorkflow.jobs ?? {})[0];
-const retryStep = retryJob?.steps?.find((each) => each.run);
+const retryStep = Object.values(retryWorkflow.jobs ?? {})[0]?.steps?.find(
+  (each) => each.run
+);
 
+// 쓰기 토큰으로 도는 workflow라 모양 전체를 허용 목록으로 고정한다: 기본 브랜치 checkout(ref 없음·토큰 남기지 않음) → Node 준비 →
+// 재시도 스크립트 한 단계. 그 밖의 열쇠(PR의 commit·브랜치를 읽는 값, 다른 단계, 넓은 권한)가 하나라도 들어오면 실패한다.
 test("reruns from a separate workflow that wakes when CI completes and runs only the default branch's script", () => {
-  assert.deepEqual(retryWorkflow.on, {
-    workflow_run: { workflows: [workflow.name], types: ["completed"] },
+  // action 판은 CI workflow의 같은 action과 같다(판을 여기 따로 적지 않는다).
+  const ciAction = (name) => {
+    const versions = new Set(
+      Object.values(workflow.jobs).flatMap((job) =>
+        (job.steps ?? [])
+          .map((each) => each.uses)
+          .filter((uses) => uses?.startsWith(`${name}@`))
+      )
+    );
+    assert.equal(versions.size, 1, `${name}: ${[...versions].join(", ")}`);
+    return [...versions][0];
+  };
+  assert.deepEqual(retryWorkflow, {
+    name: "CI unassigned retry",
+    on: { workflow_run: { workflows: [workflow.name], types: ["completed"] } },
+    // 같은 CI 실행에 재시도 workflow 둘이 함께 돌지 않게 한다(#321 리뷰 P1).
+    concurrency: {
+      group: "ci-unassigned-retry-${{ github.event.workflow_run.id }}",
+      "cancel-in-progress": false,
+    },
+    permissions: {},
+    jobs: {
+      retry: {
+        name: "retry unassigned macOS jobs",
+        // 성공한 CI마다 실행기를 띄우지 않으려는 거르기다. 재시도할지는 스크립트가 정한다.
+        if: "github.event.workflow_run.conclusion == 'failure'",
+        "runs-on": "ubuntu-24.04",
+        "timeout-minutes": 5,
+        permissions: { actions: "write", checks: "read", contents: "read" },
+        steps: [
+          {
+            uses: ciAction("actions/checkout"),
+            with: { "persist-credentials": false },
+          },
+          {
+            uses: ciAction("actions/setup-node"),
+            with: { "node-version": "24" },
+          },
+          {
+            name: "Rerun failed jobs when only macOS runners were missing",
+            env: {
+              RUN_ID: "${{ github.event.workflow_run.id }}",
+              GITHUB_TOKEN: "${{ github.token }}",
+            },
+            run: "node scripts/ci-unassigned-retry.ts",
+          },
+        ],
+      },
+    },
   });
-  assert.deepEqual(retryWorkflow.permissions, {});
-  assert.equal(Object.keys(retryWorkflow.jobs).length, 1);
-  // 성공한 CI마다 실행기를 띄우지 않으려는 거르기다. 재시도할지는 스크립트가 정한다.
-  assert.equal(
-    retryJob.if,
-    "github.event.workflow_run.conclusion == 'failure'"
-  );
-  assert.deepEqual(retryJob.permissions, {
-    actions: "write",
-    checks: "read",
-    contents: "read",
-  });
-  assert.equal(typeof retryJob["timeout-minutes"], "number");
-  const checkouts = retryJob.steps.filter((each) =>
-    each.uses?.startsWith("actions/checkout@")
-  );
-  assert.deepEqual(
-    checkouts.map((each) => each.with),
-    [{ "persist-credentials": false }]
-  );
-  // PR의 commit·브랜치·저장소를 가리키는 값을 어디에서도 읽지 않는다.
-  assert.doesNotMatch(
-    retryWorkflowText,
-    /head_sha|head_branch|head_repository|pull_requests|github\.head_ref/
-  );
-  assert.equal(retryStep.run, "node scripts/ci-unassigned-retry.ts");
-  assert.deepEqual(retryStep.env, {
-    RUN_ID: "${{ github.event.workflow_run.id }}",
-    GITHUB_TOKEN: "${{ github.token }}",
-  });
-  // CI와 같은 판의 action만 쓴다.
-  const ciActions = new Set(
-    Object.values(workflow.jobs).flatMap((job) =>
-      (job.steps ?? []).map((each) => each.uses).filter(Boolean)
-    )
-  );
-  for (const each of retryJob.steps)
-    if (each.uses) assert.ok(ciActions.has(each.uses), each.uses);
   // 설치 없이 도는 job이므로 스크립트가 저장소 밖 패키지를 가져오지 않아야 한다.
   assert.deepEqual(installProblems(retryWorkflow, root), []);
 });
