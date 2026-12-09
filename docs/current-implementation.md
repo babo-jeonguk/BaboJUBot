@@ -93,7 +93,7 @@ Live behavior, rules, API endpoints, error codes, UI/accessibility interactions,
 ```text
 Owner input in Lead Chat (open Organization)
    │
-   ├─ Lead idle ──────────────────────> `보내기` (starts a Run)
+   ├─ Lead idle (not paused) ─────────> `보내기` (starts a Run)
    │
    ├─ Org or Lead paused ─────────────> `보내기` ──> Queued Message (cap 20/Lead; waits for resume)
    │                                                   ├─ `고치기`
@@ -105,7 +105,7 @@ Owner input in Lead Chat (open Organization)
         ├─ default (`Enter`) ─────────> `줄 세우기` ──> Queued Message (cap 20/Lead)
         │                                                ├─ `고치기`
         │                                                ├─ `취소`
-        │                                                └─ `지금 보내기` ──┐
+        │                                                └─ `지금 보내기` ───┐
         ├─ provider supports steer ───> `실행 중 끼워 넣기`                  │
         │     ├─ accepted -> bound to active Run                             │
         │     └─ declined -> falls back to Queued Message                    │
@@ -258,8 +258,8 @@ Write tool call ──> [Pre-check] ──> [Off-lock Prep] ──> [Commit Inte
 
 ## Provider Registry, Capabilities, Sessions, and Usage
 
-- **Registry & Defaults:** Supports multiple named Provider connections (`BABOJUBOT_PROVIDERS` for real CLIs; `pnpm dev` registers `가짜 프로바이더`; E2E runs `BABOJUBOT_FAKE_PROVIDERS=2`). Each connection provides a model list, falling back to its fixed built-in list when fetching fails or returns empty. Global Settings configures Lead and Worker default Provider/Model (empty Model = `기본 모델`). Client-side validation catches unknown connections/models before sending, focusing the first invalid field; on stale-list `422`, refetches lists and highlights the field. Network, server, already-decided, and aborted-organization errors display as a form-level notice below the form rather than bound to a field.
-- **Lead & Worker Selection:** Lead copies global Lead defaults on creation. Lead queries `list_providers` (returns Worker defaults, connection names, model lists, and readiness status—never concurrency limits) to propose Worker Providers/Models. Omitting Provider freezes current global Worker defaults into the proposal; specifying a Model without a Provider, or an unregistered connection/Model, returns `422` (`unknown_provider` / `unknown_model`). Approval Detail and Inbox Detail let the Owner override per Worker (`choices` → `decidedWorkers`), validating only cells changed by the Owner (matching the server), offering a revert control alongside the `변경` badge, and persisting drafts across navigation (channel replies accept the same `choices`). The Lead's original request stays intact; after decision, each Worker displays `Lead 제안` and `결정` side by side with `변경` only on overridden cells.
+- **Registry & Defaults:** Supports multiple named Provider connections (`BABOJUBOT_PROVIDERS` for real CLIs; `pnpm dev` registers `가짜 프로바이더`; E2E runs `BABOJUBOT_FAKE_PROVIDERS=2`). Each connection provides a model list, falling back to its fixed built-in list when fetching fails or returns empty. Global Settings configures Lead and Worker default Provider/Model (empty Model = `기본 모델`). Client-side validation catches unknown connections/models before sending, focusing the first invalid field; on stale-list `422`, refetches lists and highlights the field. Network and server failures display as a form-level notice below the form rather than bound to a field.
+- **Lead & Worker Selection:** Lead copies global Lead defaults on creation. Lead queries `list_providers` (returns Worker defaults, connection names, model lists, and readiness status—never concurrency limits) to propose Worker Providers/Models. Omitting Provider freezes current global Worker defaults into the proposal; specifying a Model without a Provider, or an unregistered connection/Model, returns `422` (`unknown_provider` / `unknown_model`). Approval Detail and Inbox Detail let the Owner override per Worker (`choices` → `decidedWorkers`), validating only cells changed by the Owner (matching the server), offering a revert control alongside the `변경` badge, and persisting drafts across navigation (channel replies accept the same `choices`). Network, server, already-decided, and aborted-organization errors on the decision form display as a form-level notice below the form rather than bound to a field. The Lead's original request stays intact; after decision, each Worker displays `Lead 제안` and `결정` side by side with `변경` only on overridden cells.
 - **Agent Switch & Concurrency:** Only the Owner changes an Agent's Provider/Model under Agent Detail › `프로바이더` (`agent.provider_changed`, applies next Run; switching Provider resets Model to `기본 모델` and clears all sessions; changing Model alone keeps sessions). Run list rows and Run Detail display the `프로바이더 · 모델` pinned at admission. Per-connection concurrency limit (default `2`, `0` = unlimited) applies across Organizations; global setting updates emit `settings_changed` without org Event rows.
 - **Capabilities, Readiness, and Sessions:**
   - Adapters must explicitly declare all capability flags (missing flags fail server startup), verified behaviorally by `@babojubot/runtime/runtime-contract` (`describeRuntimeContract` checks real session memory isolation and steered-message effect on replies).
