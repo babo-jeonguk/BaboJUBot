@@ -83,6 +83,12 @@ describe("decodeInstructionText", () => {
       decodeInstructionText(new Uint8Array([0x61, 0xff, 0x62]))
     ).toThrow();
   });
+
+  it("keeps a byte order mark as content, so it counts toward the bundle version", () => {
+    expect(
+      decodeInstructionText(new Uint8Array([0xef, 0xbb, 0xbf, 0x61]))
+    ).toBe("\uFEFFa");
+  });
 });
 
 describe("planInstructionEdit", () => {
