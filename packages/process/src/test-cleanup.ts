@@ -11,13 +11,16 @@ import type { LifelineWatch } from "./lifeline-support.ts";
 import type { Acquire, AcquiredWithin, Acquiring } from "./acquire-types.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
-import {
-  reportedPid,
-  within,
-  withinDeadline,
-  type Deadline,
-} from "./test-support.ts";
+import { reportedPid, withinDeadline, type Deadline } from "./test-support.ts";
 import { runTree } from "./launch.ts";
+import { realWithin } from "./within-support.ts";
+import { ownerWithinFailing } from "./owner-within.ts";
+import {
+  FolderCleanupFailure,
+  ProcessCheckFailure,
+  TestAcquireFailure,
+  TreeRunFailure,
+} from "./test-cleanup-failure.ts";
 import type { ResourceOwner } from "./resource-owner-support.ts";
 import type { TreeLaunch } from "./supervised.ts";
 import { treeRunEndMs } from "./tree-limits-support.ts";
@@ -31,6 +34,12 @@ export {
   type ResourceOwnerOptions,
 } from "./resource-owner-support.ts";
 export type { Acquiring } from "./acquire-types.ts";
+export {
+  FolderCleanupFailure,
+  ProcessCheckFailure,
+  TestAcquireFailure,
+  TreeRunFailure,
+} from "./test-cleanup-failure.ts";
 
 export type CleanupStep = () => unknown;
 
@@ -58,10 +67,15 @@ export function removeFolderWithin(
     removeTimeoutMs?: number;
   } = {}
 ) {
-  return within(
+  return realWithin(
     removeFolder(folder, options),
     removeTimeoutMs,
-    `removing ${folder} did not finish`
+    () =>
+      new FolderCleanupFailure({
+        code: "REMOVE_TIMEOUT",
+        folder,
+        ms: removeTimeoutMs,
+      })
   );
 }
 
@@ -71,8 +85,7 @@ export function folderCleanup(remove: CleanupStep) {
   let cleaning: Promise<void> | undefined;
   return {
     own(stop: CleanupStep) {
-      if (cleaning)
-        throw new Error("폴더 정리가 시작된 뒤에는 멈출 것을 맡길 수 없다");
+      if (cleaning) throw new FolderCleanupFailure({ code: "CLOSED" });
       stops.push(stop);
     },
     cleanUp: () =>
@@ -95,9 +108,10 @@ export function processAlive(pid: number) {
     return true;
   } catch (error) {
     if (errorCode(error) === "ESRCH") return false;
-    throw new Error(`프로세스 ${pid}가 있는지 확인하지 못했다`, {
-      cause: error,
-    });
+    throw new ProcessCheckFailure(
+      { code: "ALIVE_UNKNOWN", pid },
+      { cause: error }
+    );
   }
 }
 
@@ -111,9 +125,10 @@ export function killUnlessGone(
     return true;
   } catch (error) {
     if (errorCode(error) === "ESRCH") return false;
-    throw new Error(`프로세스 ${pid}에 ${signal}을 보내지 못했다`, {
-      cause: error,
-    });
+    throw new ProcessCheckFailure(
+      { code: "SIGNAL_FAILED", pid, signal },
+      { cause: error }
+    );
   }
 }
 
@@ -215,7 +230,13 @@ export function acquireListener<S extends net.Server>(
     // 정리가 듣기 시도의 끝을 확인하는 시한은 본문이 그것을 기다리는 상한과 같은 값이다.
     { startMs: listenMs }
   );
-  return owner.within(listening, listenMs, `${what} did not start listening`);
+  return ownerWithinFailing(
+    owner,
+    listening,
+    listenMs,
+    what,
+    () => new TestAcquireFailure({ code: "LISTEN_TIMEOUT", what, ms: listenMs })
+  );
 }
 
 /** 자원의 `error`는 듣지 않는다: 그 처리는 자원을 쓰는 시험이 맡고, 아무도 듣지 않으면 러너가 실패로 알린다. */
@@ -236,7 +257,7 @@ export function acquireClosable<T extends Closable>(
     },
     async (resource, deadline) => {
       if (!closed)
-        throw new Error(`${what} was released before its close was heard`);
+        throw new TestAcquireFailure({ code: "RELEASED_BEFORE_CLOSE", what });
       resource.destroy();
       await deadline.within(closed, `${what} to close`);
     },
@@ -271,20 +292,13 @@ export function acquireRun<T>(
   return owner.acquire(() => run(cancel.signal), "ends by itself", what, {
     failedStart: async (_failure, _deadline, { received }) => {
       if (endConfirmedBy && received) return;
-      throw new Error(
-        endConfirmedBy
-          ? `${what} failed and the test did not take its failure`
-          : `${what} has no step that confirms its end`
-      );
+      throw new TestAcquireFailure({
+        code: endConfirmedBy ? "RUN_FAILURE_UNTAKEN" : "RUN_NO_END_STEP",
+        what,
+      });
     },
   });
 }
-
-const stoppedBy = {
-  limit: "at its limit",
-  output: "at its output limit",
-  aborted: "by its owner's cancel",
-} as const;
 
 const ownedTreeRunOutputBytes = 1 << 20;
 
@@ -313,23 +327,32 @@ export async function ownedTreeRun(
   stderr: string;
 }> {
   const { maxOutputBytes = ownedTreeRunOutputBytes, ...options } = launch;
-  const run = await owner.within(
+  const ms = ownedTreeRunMs(launch.limitMs);
+  const run = await ownerWithinFailing(
+    owner,
     acquireRun(
       owner,
       (signal) =>
         runTree({ ...options, signal, maxOutputBytes, overflow: "stop" }),
       what
     ),
-    ownedTreeRunMs(launch.limitMs),
-    `${what} did not end`
+    ms,
+    what,
+    () => new TreeRunFailure({ code: "NOT_ENDED", what, ms })
   );
   if (!run.started)
-    throw new Error(`${what} did not start: ${run.reason}`, {
-      cause: run.error,
-    });
+    throw new TreeRunFailure(
+      { code: "NOT_STARTED", what, reason: run.reason },
+      { cause: run.error }
+    );
   const stderr = run.stderr.toString("utf8");
   if (run.stopped)
-    throw new Error(`${what} was stopped ${stoppedBy[run.stopped]}: ${stderr}`);
+    throw new TreeRunFailure({
+      code: "STOPPED",
+      what,
+      stoppedBy: run.stopped,
+      stderr,
+    });
   return {
     code: run.code,
     signal: run.signal,

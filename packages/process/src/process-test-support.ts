@@ -6,6 +6,7 @@ import { killUnlessGone, processAlive } from "./test-cleanup.ts";
 import { attemptAll, hasErrorCode } from "@babojubot/contracts";
 import { psField } from "./ps.ts";
 import { statFields, statRuns } from "./proc-stat.ts";
+import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 import { within } from "./test-support.ts";
 
 // 준비 줄 기다림은 vitest 없이도 쓰도록(Playwright 시험 지원) 러너 중립 파일에 둔다. 이 파일의 호출자는 여기서 그대로 가져온다.
@@ -31,9 +32,10 @@ function procFields(pid: number) {
     stat = readFileSync(file, "utf8");
   } catch (error) {
     if (hasErrorCode("ENOENT", "ESRCH")(error)) return undefined;
-    throw new Error(`프로세스 ${pid}의 상태(${file})를 읽지 못했다`, {
-      cause: error,
-    });
+    throw new ProcessCheckFailure(
+      { code: "STAT_UNREADABLE", pid, file },
+      { cause: error }
+    );
   }
   return statFields(stat);
 }
