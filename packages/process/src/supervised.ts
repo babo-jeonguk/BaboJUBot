@@ -35,7 +35,7 @@ export type TreeStopCode =
   | "SUPERVISOR_NO_ANSWER"
   | "SUPERVISOR_EXIT" // 끝은 확인했지만 실행기가 0이 아닌 종료로 끝났다(`supervisorExit`)
   | "SUPERVISOR_START_UNREPORTED"
-  | "SUPERVISOR_NOT_ENDED" // 강제로 끝낸 실행기의 끝을 상한 안에 확인하지 못했다
+  | "SUPERVISOR_NOT_ENDED"
   | "PROGRAM_END_UNREPORTED"
   | "MARKER_CLEANUP_UNSUPPORTED"
   | "SUPERVISOR_UNAVAILABLE";

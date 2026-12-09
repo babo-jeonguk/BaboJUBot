@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import type { Readable } from "node:stream";
 
 /**
- * Node.js `timeout`은 신호만 보내고 끝을 기다려, 신호를 무시하거나 자손이 출력을 쥐면 끝나지 않는다. 그래서 SIGKILL 뒤 유예를 둔다.
- * 트리가 아니라 띄운 프로세스 하나만 끈다: 데몬(`pg_ctl`)의 트리는 끄면 안 되고, 트리 끄기가 이 조회(`ps`)를 쓴다.
+ * Node.js `timeout`은 신호만 보내고 끝을 기다려, 신호를 무시하면 끝나지 않는다. 그래서 시한에 SIGKILL을 보내고 유예 뒤에도 끝나지 않으면 던진다.
+ * 트리가 아니라 띄운 프로세스 하나만 끈다: 데몬(`pg_ctl`)의 트리는 끄면 안 된다.
  */
 
 const killGraceMs = 5_000;
