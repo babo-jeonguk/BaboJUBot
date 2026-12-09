@@ -773,31 +773,36 @@ test("asks nothing beyond the run itself for a later attempt", async () => {
   );
 });
 
-for (const [what, broken, error] of [
-  ["the run", runPath, /HTTP 500/],
-  ["the recent runs", recentPath(), /HTTP 500/],
-  ["the job list", jobsPath(1, 1), /HTTP 500/],
-  ["the rerun request", rerunPath, /HTTP 500/],
-]) {
+/** @type {[string, string, string][]} */
+const brokenLookups = [
+  ["the run", runPath, "실행 조회 실패: HTTP 500"],
+  ["the recent runs", recentPath(), "최근 실행 조회 실패: HTTP 500"],
+  ["the job list", jobsPath(1, 1), "job 목록 조회 실패: HTTP 500"],
+  ["the rerun request", rerunPath, "재실행 요청 실패: HTTP 500"],
+];
+for (const [what, broken, error] of brokenLookups) {
   test(`fails with the cause when ${what} cannot be read or sent`, async () => {
     const { fetch, calls } = fakeApi({
       ...retryRoutes(),
       [broken]: { status: 500, body: {} },
     });
-    await assert.rejects(retryUnassigned(context({ fetch })), error);
+    await assert.rejects(retryUnassigned(context({ fetch })), {
+      name: "Error",
+      message: error,
+    });
     if (broken !== rerunPath) assert.deepEqual(reruns(calls), []);
   });
 }
 
 test("fails without a token or run, and asks nothing", async () => {
   const { fetch, calls } = fakeApi({});
-  await assert.rejects(
-    retryUnassigned(context({ fetch, token: "" })),
-    /token 없음/
-  );
-  await assert.rejects(
-    retryUnassigned(context({ fetch, runId: "" })),
-    /runId 없음/
-  );
+  await assert.rejects(retryUnassigned(context({ fetch, token: "" })), {
+    name: "Error",
+    message: "token 없음",
+  });
+  await assert.rejects(retryUnassigned(context({ fetch, runId: "" })), {
+    name: "Error",
+    message: "runId 없음",
+  });
   assert.equal(calls.length, 0);
 });

@@ -48,6 +48,7 @@ for (const file of [
   "scripts/file-boundary-report.mjs",
   "scripts/files/prepare-windows.ps1",
   "scripts/check-ci-test-gate.mjs",
+  "scripts/ci-job-failures.mjs",
   ".github/workflows/scaffold.yml",
   "pnpm-lock.yaml",
   "package.json",

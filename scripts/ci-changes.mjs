@@ -24,7 +24,7 @@ export const fileBoundaryPaths = [
   /^packages\/files\//,
   /^packages\/contracts\/src\/failure\.ts$/,
   new RegExp(
-    `^scripts/(ci-changes|check-ci-test-gate|ci-test-gate|file-boundary-[^/]+)(\\.test)?\\.${codeFormatPattern}$`
+    `^scripts/(ci-changes|check-ci-test-gate|ci-test-gate|ci-job-failures|file-boundary-[^/]+)(\\.test)?\\.${codeFormatPattern}$`
   ),
   /^scripts\/files\//,
   /^\.github\/workflows\/scaffold\.yml$/,
