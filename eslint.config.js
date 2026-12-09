@@ -526,6 +526,7 @@ export default defineConfig([
     // 외부 프로그램을 동기로 띄우면 끝날 때까지 서버 전체가 멈추므로, 동기 실행은 옵션 객체에 timeout을 둘 때만 쓴다.
     // 오류는 받아 검사하거나 다시 던진다. 버려야 하면 왜 버리는지 이름 붙은 함수(contracts의 failure.ts)로 드러낸다.
     // `orIfUnreadable`은 동기 해석 한 단계만 감싼다. 콜백 안의 입출력은 확인 호출(`orIfProbeFailed`)이나 읽기(`orIfMissing`)로 꺼낸다.
+    // `settled`의 인자 안에서 다음 일을 잇지 않는다. 이은 일의 실패는 받을 곳 없이 버려진다.
     files: productFiles,
     ignores: testFiles,
     plugins: { product: productRules },
@@ -537,6 +538,7 @@ export default defineConfig([
       "product/sync-command-timeout": "error",
       "product/no-ignored-error": "error",
       "product/no-io-in-unreadable": "error",
+      "product/no-chained-settled": "error",
       "product/no-silent-exit-status": "error",
       "product/no-check-then-reopen": "error",
       "product/no-server-not-running": "error",

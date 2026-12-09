@@ -492,6 +492,41 @@ function failureTool(context, node, name) {
  * 알려진 한계: 콜백이 부르는 함수 안의 동기 입출력(`orIfUnreadable(() => parseConfig(file), …)`의 `parseConfig`가 `readFileSync`를 부름)은
  * 모양으로 보이지 않으며 리뷰가 본다. 비동기 입출력은 promise를 돌려주므로 타입 검사와 실행 중 거부(`AsyncReadError`)가 막는다.
  */
+/** `settled`는 실패 처리를 주된 소비자에게 맡기므로, 인자 안에서 이은 일의 실패는 받을 곳 없이 버려진다. */
+const noChainedSettled = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "Disallow chaining follow-up work inside the argument of settled, which discards its failure",
+    },
+    schema: [],
+    messages: {
+      chained:
+        "settled의 인자에서 {{method}}로 다음 일을 잇습니다. settled는 실패를 받지 않으므로 이은 일의 실패도 원인 없이 버려집니다. 화면의 저장 성공 뒤 일은 mutate의 onSuccess로, 실패해도 이어갈 일은 continueAfterFailure로 원인을 남기고, 정리는 그 실패가 결과를 기다리는 쪽에 닿게 정리를 붙인 promise를 돌려주세요(CODING_STANDARDS.md#product-code).",
+    },
+  },
+  create(context) {
+    return {
+      CallExpression(node) {
+        if (!failureTool(context, node.callee, "settled")) return;
+        const [work] = node.arguments;
+        if (!work) return;
+        const inner = unwrap(work);
+        if (inner.type !== "CallExpression") return;
+        const method = calledMethod(inner.callee);
+        if (method === "then" || method === "finally" || method === "catch")
+          context.report({
+            node: inner,
+            messageId: "chained",
+            data: { method },
+          });
+      },
+    };
+  },
+};
+
 const noIoInUnreadable = {
   meta: {
     /** @type {"problem"} */
@@ -3162,6 +3197,7 @@ export default {
     "sync-command-timeout": syncCommandTimeout,
     "no-ignored-error": noIgnoredError,
     "no-io-in-unreadable": noIoInUnreadable,
+    "no-chained-settled": noChainedSettled,
     "no-silent-exit-status": noSilentExitStatus,
     "no-undeclared-import": noUndeclaredImport,
     "no-cleanup-chain": noCleanupChain,
