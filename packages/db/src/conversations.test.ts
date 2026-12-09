@@ -398,8 +398,8 @@ describe("migration 0014_lead_conversations", () => {
       ).toEqual({
         code: "23502",
         constraint: undefined,
-        message:
-          'null value in column "conversation_id" of relation "messages" violates not-null constraint',
+        table: "messages",
+        column: "conversation_id",
       });
     },
     databaseTestTimeoutMs
@@ -626,8 +626,8 @@ describe("delivery time", () => {
     ).toEqual({
       code: "23514",
       constraint: "messages_delivered_at_check",
-      message:
-        'new row for relation "messages" violates check constraint "messages_delivered_at_check"',
+      table: "messages",
+      column: undefined,
     });
     expect(
       await databaseRefusal(
@@ -638,8 +638,8 @@ describe("delivery time", () => {
     ).toEqual({
       code: "23514",
       constraint: "messages_delivered_at_check",
-      message:
-        'new row for relation "messages" violates check constraint "messages_delivered_at_check"',
+      table: "messages",
+      column: undefined,
     });
   });
 });
@@ -892,8 +892,8 @@ describe("default conversation", () => {
     ).toEqual({
       code: "23505",
       constraint: "conversations_one_default_per_organization",
-      message:
-        'duplicate key value violates unique constraint "conversations_one_default_per_organization"',
+      table: "conversations",
+      column: undefined,
     });
   });
 });

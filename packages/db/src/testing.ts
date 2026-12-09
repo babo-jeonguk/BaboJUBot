@@ -844,10 +844,11 @@ export async function setOrganizationStage(
 export type DatabaseRefusal = {
   code: string | undefined;
   constraint: string | undefined;
-  message: string;
+  table: string | undefined;
+  column: string | undefined;
 };
 
-/** Postgres가 거절한 문장의 SQLSTATE·제약 이름·글. drizzle이 감싼 실패는 그 원인에서 읽고, 문장이 성공하거나 다른 실패면 던진다. */
+/** Postgres가 거절한 문장의 SQLSTATE·제약·표·열. 글은 Postgres 판의 문구라 보지 않는다. drizzle이 감싼 거절은 원인에서 읽고, 문장이 성공하거나 다른 실패면 던진다. */
 export async function databaseRefusal(
   statement: PromiseLike<unknown>
 ): Promise<DatabaseRefusal> {
@@ -868,5 +869,6 @@ export async function databaseRefusal(
 const refusalOf = ({
   code,
   constraint,
-  message,
-}: pg.DatabaseError): DatabaseRefusal => ({ code, constraint, message });
+  table,
+  column,
+}: pg.DatabaseError): DatabaseRefusal => ({ code, constraint, table, column });

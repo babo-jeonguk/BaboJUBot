@@ -155,12 +155,8 @@ it(
     const name = nameOf(database.url);
     await test.end(database);
     // 닫힌 풀은 질의를 받지 않는다. DB는 정리가 지운다(확인 뒤 놓기).
-    await expect(database.db.execute(sql`select 1`)).rejects.toEqual(
-      new DrizzleQueryError(
-        "select 1",
-        [],
-        new Error("Cannot use a pool after calling end on the pool")
-      )
+    await expect(database.db.execute(sql`select 1`)).rejects.toThrow(
+      DrizzleQueryError
     );
     expect(await exists(name)).toBe(true);
     await test.cleanup();

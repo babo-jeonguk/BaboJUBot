@@ -113,8 +113,8 @@ describe("organization records", () => {
     ).toEqual({
       code: "23505",
       constraint: "wakes_one_organization_created_per_organization",
-      message:
-        'duplicate key value violates unique constraint "wakes_one_organization_created_per_organization"',
+      table: "wakes",
+      column: undefined,
     });
   });
 
@@ -132,8 +132,8 @@ describe("organization records", () => {
     ).toEqual({
       code: "23505",
       constraint: "agents_one_lead_per_organization",
-      message:
-        'duplicate key value violates unique constraint "agents_one_lead_per_organization"',
+      table: "agents",
+      column: undefined,
     });
     expect(
       await findOrganization(t.db, creation.organization.id)
@@ -156,8 +156,8 @@ describe("organization records", () => {
     ).toEqual({
       code: "23505",
       constraint: "instruction_copies_agent_path_unique",
-      message:
-        'duplicate key value violates unique constraint "instruction_copies_agent_path_unique"',
+      table: "instruction_copies",
+      column: undefined,
     });
     expect(
       await findOrganization(t.db, creation.organization.id)
@@ -193,8 +193,8 @@ describe("organization records", () => {
     ).toEqual({
       code: "23505",
       constraint: "agents_one_lead_per_organization",
-      message:
-        'duplicate key value violates unique constraint "agents_one_lead_per_organization"',
+      table: "agents",
+      column: undefined,
     });
   });
 
@@ -211,8 +211,8 @@ describe("organization records", () => {
     ).toEqual({
       code: "23514",
       constraint: "organizations_stage_check",
-      message:
-        'new row for relation "organizations" violates check constraint "organizations_stage_check"',
+      table: "organizations",
+      column: undefined,
     });
   });
 
@@ -333,8 +333,8 @@ describe("agent names", () => {
     ).toEqual({
       code: "23505",
       constraint: "agents_organization_name_unique",
-      message:
-        'duplicate key value violates unique constraint "agents_organization_name_unique"',
+      table: "agents",
+      column: undefined,
     });
     const other = await withWorker("다른 이름 index 조직", "analyst 1");
     expect(await namesOf(other.orgId)).toEqual(["Research Lead", "analyst 1"]);

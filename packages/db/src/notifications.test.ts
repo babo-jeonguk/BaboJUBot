@@ -130,8 +130,8 @@ describe("notification outbox", () => {
     ).toEqual({
       code: "23505",
       constraint: "notification_outbox_event_unique",
-      message:
-        'duplicate key value violates unique constraint "notification_outbox_event_unique"',
+      table: "notification_outbox",
+      column: undefined,
     });
   });
 
@@ -176,8 +176,8 @@ describe("notification outbox", () => {
       code: "23503",
       constraint:
         "notification_outbox_organization_id_event_id_events_organizatio",
-      message:
-        'insert or update on table "notification_outbox" violates foreign key constraint "notification_outbox_organization_id_event_id_events_organizatio"',
+      table: "notification_outbox",
+      column: undefined,
     });
   });
 

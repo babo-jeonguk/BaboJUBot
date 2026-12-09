@@ -571,7 +571,8 @@ describe("run termination", () => {
         ).toEqual({
           code: "P0001",
           constraint: undefined,
-          message: "run end could not be saved",
+          table: undefined,
+          column: undefined,
         });
       })
     ).toBe(1);
@@ -684,7 +685,8 @@ describe("run termination", () => {
         ).toEqual({
           code: "P0001",
           constraint: undefined,
-          message: "run end could not be saved",
+          table: undefined,
+          column: undefined,
         });
       })
     ).toBe(1);
