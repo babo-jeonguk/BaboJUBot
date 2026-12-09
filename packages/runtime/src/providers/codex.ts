@@ -691,9 +691,12 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
           const rpc = (method: string, params: unknown) =>
             connection.request(method, params, { timeoutMs: timeouts.request });
           const cancel = () => {
-            if (threadId && turnId)
-              connection.send("turn/interrupt", { threadId, turnId });
-            connection.close();
+            try {
+              if (threadId && turnId)
+                connection.send("turn/interrupt", { threadId, turnId });
+            } finally {
+              connection.close();
+            }
           };
           runControl.signal.addEventListener("abort", cancel, { once: true });
           try {
