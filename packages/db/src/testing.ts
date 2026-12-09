@@ -151,7 +151,8 @@ const localQueryAllowanceMs = 5_000;
 const pgCtlStartMs = startSeconds * 1_000 + pgCtlMarginMs;
 /**
  * 남은 Postgres를 멈추는 정상 길의 상한 합: 돌고 있는지 묻기, 그 폴더의 서버인지 묻는 질의, 남은 것 시한의 정지.
- * 임시 cluster는 정상 정지가 시한을 넘기면 즉시 정지로 넘어가 성공하므로 두 방식을 센다. 시작 대기 하나가 두 cluster를 다 덮으므로 이 합을 쓴다.
+ * 임시 cluster는 정상 정지가 시한을 넘기면 즉시 정지로 넘어가 성공하므로 두 방식을 센다(`embeddedStopMs(false, …)`).
+ * 영구 cluster는 정상 정지 하나만 하고 넘기면 던지므로 그 합 안에 들어, 시작 대기 하나가 두 cluster를 다 덮는다.
  */
 const leftoverStopMs =
   pgCtlQuickMs +
@@ -348,8 +349,8 @@ export async function startTestCluster(
   const options = await ephemeralCluster();
   const { port, stop } = await startEmbeddedCluster(options, [...testSettings]);
   let runFolder: string | undefined;
-  // 실행 단위 폴더는 vitest가 이 실행의 모든 시험 파일이 끝난 뒤 부르는 teardown에서 지운다.
-  // 이 설정은 시험 파일마다 worker를 따로 쓰므로(`isolate` 기본값) 그때 그 안의 폴더를 쓰는 것이 없다.
+  // 실행 단위 폴더는 vitest가 모든 시험 파일이 끝난 뒤, worker pool을 닫기 전에 부르는 teardown에서 지운다.
+  // 그때 쓰는 것이 없는 까닭: 이 폴더를 쓰는 시험은 자기 worker 안에서 서버 끄기를 이미 시도했고, 그 대역에는 자식 프로세스가 없다.
   // 멈추기가 실패해도 폴더는 지우고 두 실패를 함께 알린다.
   const teardown = async () => {
     const failures = await attemptEach([

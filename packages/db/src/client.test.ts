@@ -1411,7 +1411,8 @@ async function runningPostgresIn(
 }
 
 /**
- * 연결의 소켓은 시험이 만든다(pg 설정 `stream`). `close`는 `end()`를 부르고 소켓을 늘 끊은 뒤, 그 닫힘을 `limitMs` 안에서 확인한다.
+ * 연결의 소켓은 시험이 만든다(pg 설정 `stream`). `close`는 `end()`를 불러 pg가 이 끝을 예상한 끝으로 다루게 하고(오류 이벤트 없음) 소켓을 늘 끊는다.
+ * 끝은 그 소켓의 닫힘을 `limitMs` 안에서 확인해 보고, `end()`의 Promise는 그 거절을 알리려고 함께 기다린다.
  * 제품 `withClient`는 시한을 두지 않으므로 시험의 연결에 쓰지 않는다.
  */
 function testConnection(url: string) {
