@@ -9,6 +9,7 @@ import {
   instructionsBundleVersion,
   parseSkillFrontmatter,
   planInstructionEdit,
+  SkillFrontmatterRefused,
 } from "./harness.ts";
 
 const bundle = {
@@ -73,18 +74,15 @@ describe("parseSkillFrontmatter", () => {
         ),
         name
       ).toEqual([{ code: "invalid_format", path: [] }]);
-    for (const [text, error] of [
-      ["# 본문만\n", new Error("SKILL.md에 frontmatter가 없습니다")],
-      [
-        "---\nname: ok\ndescription:\n---\n",
-        new Error("SKILL.md description은 1~1024자여야 합니다"),
-      ],
-      [
-        "---\nname: ok\ndescription: x\n",
-        new Error("SKILL.md frontmatter가 닫히지 않았습니다"),
-      ],
+    for (const [text, code] of [
+      ["# 본문만\n", "frontmatter_missing"],
+      ["---\nname: ok\ndescription:\n---\n", "description_length"],
+      ["---\nname: ok\ndescription: x\n", "frontmatter_unclosed"],
     ] as const)
-      expect(() => parseSkillFrontmatter(text), text).toThrow(error);
+      expect(
+        frontmatterRefusal(() => parseSkillFrontmatter(text)),
+        text
+      ).toEqual({ code });
   });
 });
 
@@ -272,6 +270,18 @@ function decodingFailure(run: () => unknown) {
     run();
   } catch (failure) {
     if (failure instanceof TypeError && "code" in failure)
+      return { code: failure.code };
+    throw failure;
+  }
+  throw new Error("nothing was thrown");
+}
+
+/** SKILL.md frontmatter를 거절한 code. 던지지 않거나 다른 실패면 던진다. */
+function frontmatterRefusal(run: () => unknown) {
+  try {
+    run();
+  } catch (failure) {
+    if (failure instanceof SkillFrontmatterRefused)
       return { code: failure.code };
     throw failure;
   }

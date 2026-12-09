@@ -10,6 +10,7 @@ import {
   planTaskNodeLink,
   type MapEditor,
   type MapSnapshot,
+  RestoreWithoutStatus,
 } from "./research-map.ts";
 
 const at = "2026-10-20T00:00:00.000Z";
@@ -269,9 +270,9 @@ describe("planDiscard and planRestore", () => {
         statusBeforeDiscard: null,
       })
     );
-    expect(() => planRestore(inconsistent, owner, "Z", source)).toThrow(
-      new Error("discarded research node Z has no status before discard")
-    );
+    expect(
+      restoreRefusal(() => planRestore(inconsistent, owner, "Z", source))
+    ).toEqual({ nodeId: "Z" });
   });
 });
 
@@ -347,3 +348,15 @@ describe("planTaskNodeLink", () => {
     ).toBe("not_found");
   });
 });
+
+/** 버리기 전 상태가 없어 되살리지 않은 노드. 던지지 않거나 다른 실패면 던진다. */
+function restoreRefusal(run: () => unknown) {
+  try {
+    run();
+  } catch (failure) {
+    if (failure instanceof RestoreWithoutStatus)
+      return { nodeId: failure.nodeId };
+    throw failure;
+  }
+  throw new Error("nothing was thrown");
+}

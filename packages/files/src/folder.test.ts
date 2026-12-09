@@ -7,7 +7,7 @@ import { outerMarginMs } from "@babojubot/process/test-support";
 import { hasErrorCode } from "@babojubot/contracts";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { inFolder, openRegularFile } from "./index.ts";
+import { FolderStepRefused, inFolder, openRegularFile } from "./index.ts";
 
 const folders = testFolders();
 /** 폴더 만들기와 같은 로컬 파일 시스템 한 단계다. */
@@ -111,13 +111,13 @@ describe("reaching a name inside folders others can change", () => {
       "the test folder was not made"
     );
     for (const step of ["", ".", "..", path.join("a", "b"), "a/b"])
-      await expect(
-        inFolder(root, [step], async () => undefined),
+      expect(
+        await stepRefusal(inFolder(root, [step], async () => undefined)),
         JSON.stringify(step)
-      ).rejects.toStrictEqual(new Error("a folder step must be one name"));
-    await expect(
-      inFolder(root, [], async (folder) => folder.at(".."))
-    ).rejects.toStrictEqual(new Error("a folder step must be one name"));
+      ).toEqual({ step });
+    expect(
+      await stepRefusal(inFolder(root, [], async (folder) => folder.at("..")))
+    ).toEqual({ step: ".." });
   });
 
   // Windows의 폴더 링크(junction)는 권한 없이 만들 수 있어 모든 시스템에서 본다.
@@ -207,3 +207,14 @@ describe("reaching a name inside folders others can change", () => {
     }
   );
 });
+
+/** 한 이름이 아니라서 거절된 단계. 일이 성공하거나 다른 실패면 던진다. */
+async function stepRefusal(work: PromiseLike<unknown>) {
+  try {
+    await work;
+  } catch (failure) {
+    if (failure instanceof FolderStepRefused) return { step: failure.step };
+    throw failure;
+  }
+  throw new Error("the work did not fail");
+}
