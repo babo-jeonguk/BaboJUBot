@@ -678,6 +678,9 @@ test("product code does not chain follow-up work inside settled", async () => {
     `${settledImport}export const all = (works: Promise<string>[]) => settled(Promise.all(works));\n`,
     // 담은 변수를 다른 곳이 기다려 실패를 받으면 settled는 순서만 지킨다(apps/server/src/readiness.ts의 모양).
     `${settledImport}export async function save(work: Promise<string>, done: () => void, report: (error: unknown) => void) {\n  const saving = work.then(done);\n  void settled(saving);\n  try {\n    await saving;\n  } catch (error) {\n    report(error);\n  }\n}\n`,
+    // `await`로 이미 끝난 값을 담은 변수: 그 안의 잇기 실패는 바깥 함수로 간다.
+    `${settledImport}export async function save(load: () => Promise<string>, store: (value: string | void) => Promise<void>, report: (error: unknown) => void) {\n  const value = await load().catch(report);\n  await settled(store(value));\n}\n`,
+    `${settledImport}export async function save(list: string[], load: (name: string) => Promise<string>, store: (items: string[]) => Promise<void>) {\n  const items = await Promise.all(list.map(async (name) => (await load(name)).trim()));\n  await settled(store(items));\n}\n`,
     // 이름으로 부른 async 함수 안은 모양으로 볼 수 없다(CODING_STANDARDS.md의 지침과 리뷰가 본다).
     `${settledImport}const run = async (work: Promise<string>) => (await work).trim();\nexport const save = (work: Promise<string>) => settled(run(work));\n`,
     // contracts의 settled가 아닌 같은 이름 함수.
