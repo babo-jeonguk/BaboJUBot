@@ -431,16 +431,17 @@ export async function startServer({
             refusals.finished(event.payload.runId);
           return;
         }
-        void inFlight
-          .track(
-            () => relay.revalidate(event.organizationId),
-            "isolation relay policy revalidation"
-          )
-          .catch((error: unknown) =>
-            console.error(
-              `[isolation] relay policy revalidation failed (${failureCode(error)})`
-            )
-          );
+        void inFlight.track(
+          () =>
+            relay
+              .revalidate(event.organizationId)
+              .catch((error: unknown) =>
+                console.error(
+                  `[isolation] relay policy revalidation failed (${failureCode(error)})`
+                )
+              ),
+          "isolation relay policy revalidation"
+        );
       })
     : () => {};
   relay?.attach({
@@ -458,21 +459,21 @@ export async function startServer({
       const runId = identity.runId;
       if (!runId) return;
       const key = `${target} ${reason}`;
-      void inFlight
-        .track(
-          () =>
-            refusals.record(
+      void inFlight.track(
+        () =>
+          refusals
+            .record(
               runId,
               key,
               `외부 연결 거부: ${target}. ${egressRefusalMessages[reason]}`
+            )
+            .catch((error: unknown) =>
+              console.error(
+                `[isolation] relay refusal record failed (${failureCode(error)})`
+              )
             ),
-          "isolation relay refusal record"
-        )
-        .catch((error: unknown) =>
-          console.error(
-            `[isolation] relay refusal record failed (${failureCode(error)})`
-          )
-        );
+        "isolation relay refusal record"
+      );
     },
   });
 
@@ -1263,14 +1264,16 @@ export async function startServer({
   });
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req, socket, head) => {
-    void inFlight
-      .track(() => upgrade(req, socket, head), "event stream connection")
-      .catch((error: unknown) => {
-        console.error(
-          `[event-stream] a connection could not be opened (${failureCode(error)})`
-        );
-        refuse(socket, 500);
-      });
+    void inFlight.track(
+      () =>
+        upgrade(req, socket, head).catch((error: unknown) => {
+          console.error(
+            `[event-stream] a connection could not be opened (${failureCode(error)})`
+          );
+          refuse(socket, 500);
+        }),
+      "event stream connection"
+    );
   });
 
   async function upgrade(
@@ -1347,7 +1350,7 @@ export async function startServer({
       ],
       ["notifications", () => notifications.close()],
       ["notification channel", () => channel.close()],
-      // 새 연결을 그만 받고, 처리 중인 처리기와 서버가 시작한 DB 작업이 모두 끝난 뒤 남은 연결을 닫는다. 연결이 아니라 처리기를 기다린다.
+      // 새 연결을 그만 받고, 처리 중인 처리기와 서버가 시작한 DB 작업이 모두 끝나고 응답(오류 응답 포함)이 닫힌 뒤 남은 연결을 닫는다.
       // 실행 시도를 멈추면 도구 요청을 보낸 쪽이 먼저 떠나 연결은 없어도 서버 쪽 처리기는 DB를 계속 쓴다.
       // 끄는 중에 받은 요청은 응답 뒤 연결을 닫으므로 기다림이 이어지지 않는다. 처리기가 끝나지 않으면 main의 정리 시한이 실패로 끝낸다.
       [
