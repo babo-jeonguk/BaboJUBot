@@ -167,7 +167,7 @@ type Closable = {
   once(event: "close", listener: () => void): unknown;
 };
 /** `testFolders`의 멈춤 상한(`stopTimeoutMs`, 10초)보다 짧다. 상한 없는 `folderCleanup`의 멈춤에서는 이것이 끝이다. */
-const closableCloseMs = 5_000;
+const listenerCloseMs = 5_000;
 
 export const listenerListenMs = 10_000;
 
@@ -353,7 +353,7 @@ export async function ownedListener<S extends net.Server>(
   what: string,
   {
     listenMs = listenerListenMs,
-    closeMs = closableCloseMs,
+    closeMs = listenerCloseMs,
     lateFailure = (failure) =>
       queueMicrotask(() => {
         throw failure;
