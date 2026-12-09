@@ -91,6 +91,7 @@ function fakeApi(routes) {
   };
   return { fetch, calls };
 }
+/** @param {number} [page] @param {number | string} [attempt] 시험은 읽지 못하는 시도 번호('two')도 넣는다. */
 const jobsPath = (page = 1, attempt = 1) =>
   `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`;
 const notesPath = (id) =>
@@ -376,7 +377,12 @@ const filesMacosJob = {
   id: 134219118748,
   name: "files / macos",
 };
-/** 미배정 job 기록과 주석(`notes`)을 시도 번호에 맞춰 둔다. */
+/**
+ * 미배정 job 기록과 주석(`notes`)을 시도 번호에 맞춰 둔다.
+ * @param {number | string} attempt
+ * @param {Record<string, unknown>[]} jobs
+ * @param {unknown[]} [notes]
+ */
 const unassignedRoutes = (
   attempt,
   jobs,
@@ -835,7 +841,11 @@ const passedJob = ranJob({
   conclusion: "success",
   steps: [{ name: "Run unit tests", conclusion: "success" }],
 });
-/** 첫 시도의 job 기록과 그 주석. `extraNotes`는 미배정이 아닌 job의 주석이다. */
+/**
+ * 실행·최근 실행·첫 시도의 job 기록과 그 주석. `notes`는 따로 준비할 주석 응답이고, `recent`에는 모양이 다른 항목도 넣는다.
+ * @param {{ runOverrides?: Record<string, unknown>, jobs?: Record<string, unknown>[], recent?: unknown[],
+ *   notes?: Record<string, unknown> }} [options]
+ */
 function retryRoutes({
   runOverrides = {},
   jobs = [unassignedJob, gateJob, passedJob],
