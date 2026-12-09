@@ -230,6 +230,14 @@ export function planDiscard(
   });
 }
 
+export class RestoreWithoutStatus extends Error {
+  readonly nodeId: string;
+  constructor(nodeId: string) {
+    super(`discarded research node ${nodeId} has no status before discard`);
+    this.nodeId = nodeId;
+  }
+}
+
 export function planRestore(
   map: MapSnapshot,
   editor: MapEditor,
@@ -240,10 +248,7 @@ export function planRestore(
   if (!node) return "not_found";
   if (!isDiscarded(node.status)) return { kind: "unchanged", value: node };
   const status = node.statusBeforeDiscard;
-  if (status === null)
-    throw new Error(
-      `discarded research node ${node.id} has no status before discard`
-    );
+  if (status === null) throw new RestoreWithoutStatus(node.id);
   const at = source.now().toISOString();
   const updated: ResearchNode = {
     ...node,

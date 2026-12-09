@@ -73,15 +73,33 @@ export function decodeInstructionText(bytes: Uint8Array): string {
   );
 }
 
+export type SkillFrontmatterProblem =
+  "frontmatter_missing" | "frontmatter_unclosed" | "description_length";
+
+const skillFrontmatterMessages: Record<SkillFrontmatterProblem, string> = {
+  frontmatter_missing: "SKILL.md에 frontmatter가 없습니다",
+  frontmatter_unclosed: "SKILL.md frontmatter가 닫히지 않았습니다",
+  description_length: "SKILL.md description은 1~1024자여야 합니다",
+};
+
+export class SkillFrontmatterRefused extends Error {
+  readonly code: SkillFrontmatterProblem;
+  constructor(code: SkillFrontmatterProblem) {
+    super(skillFrontmatterMessages[code]);
+    this.code = code;
+  }
+}
+
 /** Agent Skills 명세의 frontmatter다. 최상위 `key: value` 줄만 읽는다. */
 export function parseSkillFrontmatter(text: string): {
   name: string;
   description: string;
 } {
   const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
-  if (lines[0] !== "---") throw new Error("SKILL.md에 frontmatter가 없습니다");
+  if (lines[0] !== "---")
+    throw new SkillFrontmatterRefused("frontmatter_missing");
   const end = lines.indexOf("---", 1);
-  if (end < 0) throw new Error("SKILL.md frontmatter가 닫히지 않았습니다");
+  if (end < 0) throw new SkillFrontmatterRefused("frontmatter_unclosed");
   const fields = new Map<string, string>();
   for (const line of lines.slice(1, end)) {
     const match = /^([A-Za-z][\w-]*):(.*)$/.exec(line);
@@ -91,7 +109,7 @@ export function parseSkillFrontmatter(text: string): {
   const name = harnessNameSchema.parse(fields.get("name"));
   const description = fields.get("description") ?? "";
   if (!description || description.length > 1024)
-    throw new Error("SKILL.md description은 1~1024자여야 합니다");
+    throw new SkillFrontmatterRefused("description_length");
   return { name, description };
 }
 

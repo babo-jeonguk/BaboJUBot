@@ -28,6 +28,14 @@ export async function inFolder<T>(
     : inFolderByPath(root, parts, use, options);
 }
 
+export class FolderStepRefused extends Error {
+  readonly step: string;
+  constructor(step: string) {
+    super("a folder step must be one name");
+    this.step = step;
+  }
+}
+
 function checkStep(name: string): void {
   if (
     name.length === 0 ||
@@ -36,7 +44,7 @@ function checkStep(name: string): void {
     name.includes("/") ||
     name.includes(path.sep)
   )
-    throw new Error("a folder step must be one name");
+    throw new FolderStepRefused(name);
 }
 
 const folderFlags =
