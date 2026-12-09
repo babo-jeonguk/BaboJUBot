@@ -197,7 +197,7 @@ These rules govern product code, development scripts (`scripts/`), and agent too
 
 Comments are not guaranteed to stay current when code changes, agents imitate surrounding comments as vetted conventions, and every comment line costs context whenever an agent opens a file—keep only what cannot be read from the code itself.
 
-- **Automated comment checks live in `eslint.config.js`:** Lint enforces `product/no-history-comment`, `product/no-separator-comment`, and `product/max-comment-lines` on the folder list configured in `eslint.config.js`. `product/no-history-comment` flags references to this repository itself (issue/PR numbers and URLs) as history, while external-repo issue references pass.
+- **Automated comment checks live in `eslint.config.js`:** Lint enforces `product/no-history-comment`, `product/no-separator-comment`, and `product/max-comment-lines` on the folder list configured in `eslint.config.js`.
 - **Do not restate names or types:** Never repeat what an identifier or type already expresses; when intent is unclear, rename the symbol or narrow the type instead.
 - **Keep change history out of comments:** Past behavior, review rounds, and delivery scope belong in git history and PR descriptions, not source comments (*review check* for unnumbered history prose and folders not yet covered by `product/no-history-comment`).
 - **Place contracts in stronger homes first:** Enforce and record contracts in order of strength—types and names, then tests, then the owning doc ([docs/README.md](docs/README.md))—reserving comments for single-site facts that fit none of those.
