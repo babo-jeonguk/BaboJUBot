@@ -17,6 +17,7 @@ import {
   folderMakeMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
+import { gateJobName, macosJobs } from "./ci-job-failures.mjs";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
@@ -532,6 +533,15 @@ test("lets the gate read job records and notes but not rerun anything", () => {
   });
 });
 
+// 실행 컴퓨터를 받지 못한 macOS job의 규칙(#321)은 이름으로 job을 고른다. 그 이름이 실제로 macOS에서 도는 job과 같아야 한다.
+test("covers exactly the jobs that run on macOS with the unassigned macOS rule", () => {
+  const onMacos = Object.values(workflow.jobs)
+    .filter((job) => job["runs-on"] === "macos-latest")
+    .map((job) => job.name);
+  assert.deepEqual([...macosJobs].sort(), onMacos.sort());
+  assert.equal(gateJobName, gate.name);
+});
+
 const runSteps = (job) => job.steps.filter((each) => each.run);
 // 시험·내려받기 단계마다 시한을 두고, 한 job 안의 단계 시한 합은 job 시한보다 5분 이상 짧다. 그래서 어떤 단계가 멈춰도
 // job 시한보다 먼저 그 단계 시한에 걸려 그 단계만 실패하고, 뒤의 보고 단계(`!cancelled()`·`failure()`)가 돈다.
@@ -1036,6 +1046,83 @@ function installProblems(workflow, base) {
 // @babojubot/contracts). 스크립트의 가져오기를 구문 트리로 따라가, 패키지가 필요하면 그 단계 앞에 설치가 있어야 한다.
 test("a job installs the packages before it runs a repository script that imports them", () => {
   assert.deepEqual(installProblems(workflow, root), []);
+});
+
+// 재시도는 CI가 끝난 뒤 깨어나는 별도 workflow가 한다(#321). 이 workflow는 쓰기 토큰으로 돌므로 PR의 코드를 받거나 돌리지 않는다:
+// 기본 브랜치의 checkout(ref 없음)에 있는 스크립트만 돌리고, 토큰을 checkout에 남기지 않는다. 쓰기 권한은 재실행(actions)뿐이다.
+const retryWorkflowText = readFileSync(
+  new URL("../.github/workflows/ci-unassigned-retry.yml", import.meta.url),
+  "utf8"
+);
+const retryWorkflow = parse(retryWorkflowText);
+const retryJob = Object.values(retryWorkflow.jobs ?? {})[0];
+const retryStep = retryJob?.steps?.find((each) => each.run);
+
+test("reruns from a separate workflow that wakes when CI completes and runs only the default branch's script", () => {
+  assert.deepEqual(retryWorkflow.on, {
+    workflow_run: { workflows: [workflow.name], types: ["completed"] },
+  });
+  assert.deepEqual(retryWorkflow.permissions, {});
+  assert.equal(Object.keys(retryWorkflow.jobs).length, 1);
+  // 성공한 CI마다 실행기를 띄우지 않으려는 거르기다. 재시도할지는 스크립트가 정한다.
+  assert.equal(
+    retryJob.if,
+    "github.event.workflow_run.conclusion == 'failure'"
+  );
+  assert.deepEqual(retryJob.permissions, {
+    actions: "write",
+    checks: "read",
+    contents: "read",
+  });
+  assert.equal(typeof retryJob["timeout-minutes"], "number");
+  const checkouts = retryJob.steps.filter((each) =>
+    each.uses?.startsWith("actions/checkout@")
+  );
+  assert.deepEqual(
+    checkouts.map((each) => each.with),
+    [{ "persist-credentials": false }]
+  );
+  // PR의 commit·브랜치·저장소를 가리키는 값을 어디에서도 읽지 않는다.
+  assert.doesNotMatch(
+    retryWorkflowText,
+    /head_sha|head_branch|head_repository|pull_requests|github\.head_ref/
+  );
+  assert.equal(retryStep.run, "node scripts/ci-unassigned-retry.ts");
+  assert.deepEqual(retryStep.env, {
+    RUN_ID: "${{ github.event.workflow_run.id }}",
+    GITHUB_TOKEN: "${{ github.token }}",
+  });
+  // CI와 같은 판의 action만 쓴다.
+  const ciActions = new Set(
+    Object.values(workflow.jobs).flatMap((job) =>
+      (job.steps ?? []).map((each) => each.uses).filter(Boolean)
+    )
+  );
+  for (const each of retryJob.steps)
+    if (each.uses) assert.ok(ciActions.has(each.uses), each.uses);
+  // 설치 없이 도는 job이므로 스크립트가 저장소 밖 패키지를 가져오지 않아야 한다.
+  assert.deepEqual(installProblems(retryWorkflow, root), []);
+});
+
+test("the retry script fails with the cause when it cannot look up the run", () => {
+  const env = { PATH: process.env.PATH, RUN_ID: "1", GITHUB_REPOSITORY: "o/r" };
+  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+  const result = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(
+        new URL(`../${retryStep.run.split(" ")[1]}`, import.meta.url)
+      ),
+    ],
+    { env, encoding: "utf8", timeout: childCommandMs, killSignal: "SIGKILL" }
+  );
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(
+    result.stdout,
+    /^::error title=macOS 미배정 재시도::.*token 없음/m
+  );
 });
 
 // 한 단계가 여러 스크립트를 돌리면 모두 본다. 따라갈 수 없는 불러오기(글자가 아닌 import() 등)는 "패키지 없음"으로 접지 않고 멈춘다
