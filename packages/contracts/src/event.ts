@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { addedLater } from "./added-later.ts";
 import { agentAppearanceSchema } from "./agent-profile.ts";
 import { approvalDecisionSchema, approvalKindSchema } from "./approval.ts";
 import { messageAuthorSchema } from "./message.ts";
@@ -29,14 +30,13 @@ const eventBase = {
 export const organizationCreatedEventSchema = z.object({
   ...eventBase,
   type: z.literal("organization.created"),
-  /** 목표를 생성 때 받기 전의 Event에는 `goal`·`completionCriteria`·`wokenAgentId`가 없다. */
   payload: z.object({
     name: z.string(),
     stage: lifecycleStageSchema,
     leadAgentId: z.uuid(),
-    goal: z.string().optional(),
-    completionCriteria: z.string().nullable().optional(),
-    wokenAgentId: z.uuid().optional(),
+    goal: addedLater(z.string()),
+    completionCriteria: addedLater(z.string().nullable()),
+    wokenAgentId: addedLater(z.uuid()),
   }),
 });
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { addedLater } from "./added-later.ts";
 import {
   flowTemplateSnapshotSchema,
   harnessNameSchema,
@@ -78,8 +79,7 @@ export type RequestInitialApprovalInput = z.infer<
 export const initialResearchProposalSchema = z.object({
   goal: z.string(),
   completionCriteria: z.string(),
-  /** 이 필드가 생기기 전의 요청에는 없다. */
-  completionCriteriaProposed: z.boolean().optional(),
+  completionCriteriaProposed: addedLater(z.boolean()),
   plan: z.string(),
   environment: z.string(),
   team: z.array(
@@ -88,10 +88,8 @@ export const initialResearchProposalSchema = z.object({
       label: z.string(),
       count: z.number().int().positive(),
       files: z.array(instructionSourceFileSchema),
-      /** 이 필드가 생기기 전의 요청에는 없다. */
-      heartbeatMinutes: heartbeatIntervalSchema.optional(),
-      /** 이 필드가 생기기 전의 요청에는 없다. */
-      choice: providerChoiceSchema.optional(),
+      heartbeatMinutes: addedLater(heartbeatIntervalSchema),
+      choice: addedLater(providerChoiceSchema),
     })
   ),
   template: flowTemplateSnapshotSchema,
@@ -109,10 +107,8 @@ export const addWorkerProposalSchema = z.object({
   role: harnessNameSchema,
   label: z.string(),
   files: z.array(instructionSourceFileSchema),
-  /** 이 필드가 생기기 전의 요청에는 없다. */
-  heartbeatMinutes: heartbeatIntervalSchema.optional(),
-  /** 이 필드가 생기기 전의 요청에는 없다. */
-  choice: providerChoiceSchema.optional(),
+  heartbeatMinutes: addedLater(heartbeatIntervalSchema),
+  choice: addedLater(providerChoiceSchema),
 });
 export type AddWorkerProposal = z.infer<typeof addWorkerProposalSchema>;
 
