@@ -61,6 +61,7 @@ import {
   type UpdateResearchNodeInput,
 } from "@babojubot/contracts";
 import {
+  mutationOptions,
   queryOptions,
   useMutation,
   type QueryClient,
@@ -378,12 +379,12 @@ export function useQueuedMessageCommand(
  * 첫 메시지로 새 대화를 시작한다. 메시지를 보내기 전에는 대화가 생기지 않는다.
  * `onStarted`는 대화 목록을 다시 불러온 뒤 부르며, 부른 화면이 내려가도 불린다.
  */
-export function useStartConversation(
+export const startConversationMutation = (
+  queryClient: QueryClient,
   orgId: string,
   onStarted?: (result: StartConversationResult) => void
-) {
-  const queryClient = useQueryClient();
-  return useMutation({
+) =>
+  mutationOptions({
     mutationFn: (input: OwnerMessage) =>
       request(
         startConversationResultSchema,
@@ -398,6 +399,15 @@ export function useStartConversation(
       onStarted?.(result);
     },
   });
+
+/** 첫 메시지로 새 대화를 시작한다. 설정은 `startConversationMutation`이다. */
+export function useStartConversation(
+  orgId: string,
+  onStarted?: (result: StartConversationResult) => void
+) {
+  return useMutation(
+    startConversationMutation(useQueryClient(), orgId, onStarted)
+  );
 }
 
 /** 사용자가 대화를 메시지 하나까지 보았다. 서버가 돌려준 대화 목록으로 읽지 않음 표시를 바꾼다. */
@@ -1169,12 +1179,12 @@ const json = (method: string, body: unknown): RequestInit => ({
  * 거부·실패하면 지도는 서버 기록 그대로이고, 폼 입력은 호출한 쪽이 지우지 않는다.
  * `onSaved`는 저장이 성공해 지도를 다시 불러온 뒤 부르며, 부른 화면이 내려가도 불린다.
  */
-export function useEditResearchMap(
+export const editResearchMapMutation = (
+  queryClient: QueryClient,
   orgId: string,
   onSaved?: (result: { id: string }, edit: MapEdit) => void
-) {
-  const queryClient = useQueryClient();
-  return useMutation({
+) =>
+  mutationOptions({
     mutationFn: (edit: MapEdit): Promise<{ id: string }> => {
       const node = (id: string, rest = "") =>
         orgPath(orgId, `/research-nodes/${encodeURIComponent(id)}${rest}`);
@@ -1227,6 +1237,13 @@ export function useEditResearchMap(
       if (result !== undefined) onSaved?.(result, edit);
     },
   });
+
+/** 연구 지도를 편집한다. 설정은 `editResearchMapMutation`이다. */
+export function useEditResearchMap(
+  orgId: string,
+  onSaved?: (result: { id: string }, edit: MapEdit) => void
+) {
+  return useMutation(editResearchMapMutation(useQueryClient(), orgId, onSaved));
 }
 
 export function useArtifacts(orgId: string) {
