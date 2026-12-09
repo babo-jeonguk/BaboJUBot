@@ -299,6 +299,7 @@ export async function insertOwnerMessage(
   });
 }
 
+/** 프로바이더가 끼워 넣기를 받았으면(`accepted`) 그 실행 시도가 그사이 끝났어도 받은 것으로 둔다. */
 export async function settleSteer(
   db: Database,
   {
