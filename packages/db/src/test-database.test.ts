@@ -1,7 +1,7 @@
 // 시험 DB는 소유자에 등록한 뒤 만들고, 그 연결을 모두 닫은 것을 확인한 뒤에만 지운다. 연결을 닫지 못하면 지우지 않고 그 원인으로 실패한다.
 // 정리를 시험이 부르고(`drivenTestFolders`) DB가 남았는지는 시험 cluster의 관리 연결로 본다.
 import { randomInt } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { DrizzleQueryError, sql } from "drizzle-orm";
 import type pg from "pg";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
@@ -153,7 +153,13 @@ it(
     const name = nameOf(database.url);
     await test.end(database);
     // 닫힌 풀은 질의를 받지 않는다. DB는 정리가 지운다(확인 뒤 놓기).
-    await expect(database.db.execute(sql`select 1`)).rejects.toThrow();
+    await expect(database.db.execute(sql`select 1`)).rejects.toEqual(
+      new DrizzleQueryError(
+        "select 1",
+        [],
+        new Error("Cannot use a pool after calling end on the pool")
+      )
+    );
     expect(await exists(name)).toBe(true);
     await test.cleanup();
     expect(await exists(name)).toBe(false);

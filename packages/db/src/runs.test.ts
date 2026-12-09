@@ -32,6 +32,7 @@ import {
   acquireTestDatabase,
   failRunEnd,
   type OwnedTestDatabase,
+  databaseRefusal,
 } from "./testing.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
@@ -565,7 +566,13 @@ describe("run termination", () => {
 
     expect(
       await failingRunFinishedEvents(runId, async () => {
-        await expect(finishRun(t.db, runId, ending, source)).rejects.toThrow();
+        expect(
+          await databaseRefusal(finishRun(t.db, runId, ending, source))
+        ).toEqual({
+          code: "P0001",
+          constraint: undefined,
+          message: "run end could not be saved",
+        });
       })
     ).toBe(1);
     const [kept] = await t.db
@@ -672,7 +679,13 @@ describe("run termination", () => {
 
     expect(
       await failingRunFinishedEvents(late, async () => {
-        await expect(recoverInterruptedRuns(t.db, source)).rejects.toThrow();
+        expect(
+          await databaseRefusal(recoverInterruptedRuns(t.db, source))
+        ).toEqual({
+          code: "P0001",
+          constraint: undefined,
+          message: "run end could not be saved",
+        });
       })
     ).toBe(1);
     const status = async (runId: string) =>

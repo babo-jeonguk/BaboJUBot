@@ -47,7 +47,7 @@ import {
   organizationRow,
   type Executor,
 } from "./rows.ts";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, DrizzleQueryError, eq, sql } from "drizzle-orm";
 import {
   agents,
   conversations,
@@ -839,3 +839,33 @@ export async function setOrganizationStage(
     .set({ stage })
     .where(eq(organizations.id, organizationId));
 }
+
+export type DatabaseRefusal = {
+  code: string | undefined;
+  constraint: string | undefined;
+  message: string;
+};
+
+/** Postgres가 거절한 문장의 SQLSTATE·제약 이름·글. drizzle이 감싼 실패는 그 원인에서 읽고, 문장이 성공하거나 다른 실패면 던진다. */
+export async function databaseRefusal(
+  statement: PromiseLike<unknown>
+): Promise<DatabaseRefusal> {
+  try {
+    await statement;
+  } catch (failure) {
+    if (
+      failure instanceof DrizzleQueryError &&
+      failure.cause instanceof pg.DatabaseError
+    )
+      return refusalOf(failure.cause);
+    if (failure instanceof pg.DatabaseError) return refusalOf(failure);
+    throw failure;
+  }
+  throw new Error("the statement was not refused");
+}
+
+const refusalOf = ({
+  code,
+  constraint,
+  message,
+}: pg.DatabaseError): DatabaseRefusal => ({ code, constraint, message });

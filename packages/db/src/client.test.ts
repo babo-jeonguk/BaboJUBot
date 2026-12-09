@@ -654,9 +654,7 @@ describe("a Postgres left by a killed process", () => {
         })
       ).rejects.toMatchObject({
         code: "EMBEDDED_IN_USE",
-        message: expect.stringContaining(
-          `in use by a running process (pid ${child.pid})`
-        ),
+        message: `embedded Postgres in ${dataDir} is in use by a running process (pid ${child.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dataDir}.owner.`,
       });
       expect(isAlive(postmaster)).toBe(true);
     },
@@ -730,7 +728,7 @@ describe("a Postgres left by a killed process", () => {
       // 정리 도움이 보내는 신호는 이 대역이 듣는다(같은 파일 "signals every leftover Postgres…"가 그 목록을 정확히 단언한다).
       expect(sentToUnrelated).toEqual([]);
       expect(stopping).toMatchObject({
-        message: expect.stringContaining("could not be confirmed"),
+        message: `a Postgres may still run in ${dataDir}, but it could not be confirmed, so it was not signalled`,
       });
     },
     folderAndLeftoverStopMs + outerMarginMs
@@ -774,9 +772,7 @@ describe("a Postgres left by a killed process", () => {
         acquireEmbeddedDatabase(owner, { dataDir, persistent: true })
       ).rejects.toMatchObject({
         code: "EMBEDDED_IN_USE",
-        message: expect.stringContaining(
-          `in use by a running process (pid ${holder.pid})`
-        ),
+        message: `embedded Postgres in ${dataDir} is in use by a running process (pid ${holder.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dataDir}.owner.`,
       });
 
       // 주인이 죽어 연결이 닫히고, 기록한 번호는 다른 프로그램에 다시 주어졌다(번호 재사용은 OS가 정해 시험이 일으킬 수 없어, 같은
@@ -1069,7 +1065,9 @@ describe("a Postgres left by a killed process", () => {
       const winnerIndex = lines.indexOf("opened");
       for (const [index, line] of lines.entries()) {
         if (index === winnerIndex) continue;
-        expect(line).toContain("in use by a running process");
+        expect(line).toBe(
+          `failed: embedded Postgres in ${dataDir} is in use by a running process (pid ${children[winnerIndex]?.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dataDir}.owner.`
+        );
         await within(
           exits[index]!,
           programExitMs,

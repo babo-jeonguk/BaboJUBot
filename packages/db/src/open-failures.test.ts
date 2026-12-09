@@ -179,12 +179,6 @@ function logged() {
   return () => [...error.mock.calls, ...warn.mock.calls].flat();
 }
 
-/** 진단은 오류 문구·객체 대신 원인 코드로 남는다(`failureCode`). 남긴 줄에 그 코드가 있고, 오류 객체는 남기지 않는다. */
-function expectLoggedCode(values: unknown[], code: string) {
-  expect(values.filter((value) => value instanceof Error)).toEqual([]);
-  expect(values).toContainEqual(expect.stringContaining(`(${code})`));
-}
-
 const embedded = { embedded: { dataDir: "unused", persistent: true } };
 
 describe("opening a database that fails", () => {
@@ -225,7 +219,9 @@ describe("opening a database that fails", () => {
     expect(listener.dropped).toEqual([listener.port]);
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual([`stop ${cluster.port}`]);
-    expectLoggedCode(logs(), "EMBEDDED_STOP_TIMEOUT");
+    expect(logs()).toEqual([
+      "[db] stopping Postgres after a failed start failed (EMBEDDED_STOP_TIMEOUT)",
+    ]);
   });
 
   it("throws the migration error and stops Postgres once", async () => {
@@ -255,7 +251,9 @@ describe("opening a database that fails", () => {
     ).toBe(migrationError);
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual(["migrate", `stop ${cluster.port}`]);
-    expectLoggedCode(logs(), "EMBEDDED_STOP_TIMEOUT");
+    expect(logs()).toEqual([
+      "[db] closing the database after a failed migration failed (EMBEDDED_STOP_TIMEOUT)",
+    ]);
   });
 });
 
@@ -331,6 +329,8 @@ describe("a one-off connection that fails", () => {
     ).rejects.toBe(workError);
     expect(fault.failedAt).toEqual(used);
     expect(used).toHaveLength(1);
-    expectLoggedCode(logs(), "ECONNRESET");
+    expect(logs()).toEqual([
+      "[db] closing the connection after a failed use failed (ECONNRESET)",
+    ]);
   });
 });

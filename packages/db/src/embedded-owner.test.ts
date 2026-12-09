@@ -314,7 +314,7 @@ describe.runIf(posix)(
         expect(stops).toHaveLength(1);
         expect(refused).toEqual([
           expect.objectContaining({
-            message: expect.stringContaining("in use by a running process"),
+            message: `embedded Postgres in ${dataDir} is in use by a running process (pid ${process.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dataDir}.owner.`,
           }),
         ]);
         expect(await ownedStates()).toEqual(["open"]);
@@ -509,7 +509,9 @@ describe.runIf(posix)(
           failure
         );
         expect(logged.mock.calls).toEqual([
-          [expect.stringContaining("(EMBEDDED_OWNER_CLOSE_FAILED)")],
+          [
+            `[db] the owner connection opened for ${dataDir} could not be closed after taking ownership failed (EMBEDDED_OWNER_CLOSE_FAILED)`,
+          ],
         ]);
         await owner.end(closeFailsInjection);
         // 닫기 실패는 이번에 연 그 연결에서 났다.

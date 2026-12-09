@@ -99,12 +99,6 @@ function logged() {
   return () => [...error.mock.calls, ...warn.mock.calls].flat();
 }
 
-/** 진단은 오류 문구·객체 대신 원인 코드로 남는다(`failureCode`). 남긴 줄에 그 코드가 있고, 오류 객체는 남기지 않는다. */
-function expectLoggedCode(values: unknown[], code: string) {
-  expect(values.filter((value) => value instanceof Error)).toEqual([]);
-  expect(values).toContainEqual(expect.stringContaining(`(${code})`));
-}
-
 const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
 
 const owner = testFolders();
@@ -167,7 +161,9 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
       ).rejects.toThrow("could not create embedded Postgres");
       // 지우기 실패는 그 시험의 cluster 폴더에서 났다.
       expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);
-      expectLoggedCode(logs(), "EACCES");
+      expect(logs()).toEqual([
+        "[db] cleaning up after a failed start failed (EACCES)",
+      ]);
     },
     embeddedTestTimeoutMs
   );
@@ -210,7 +206,9 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
       const [made] = arming.made;
       expect([...new Set(arming.failedAt)]).toEqual([`${made}.owner`, made]);
       // 지우기 실패는 소유 오류와 다른 원인 코드로 남는다.
-      expectLoggedCode(logs(), "EBUSY");
+      expect(logs()).toEqual([
+        "[db] removing the temporary folder after a failed start failed (EBUSY)",
+      ]);
     },
     embeddedTestTimeoutMs
   );
@@ -322,15 +320,9 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
       expect(fs.existsSync(options.dataDir)).toBe(true);
       expect(fs.readdirSync(owners)).toEqual(["1"]);
       // 남긴 줄이 그 남은 cluster와 원인 코드를 함께 담는다.
-      expect(
-        logs().filter(
-          (value) =>
-            typeof value === "string" &&
-            value.includes(leftover) &&
-            value.includes("(EACCES)")
-        )
-      ).toHaveLength(1);
-      expectLoggedCode(logs(), "EACCES");
+      expect(logs()).toEqual([
+        `[db] the leftover temporary cluster ${leftover} could not be inspected; it is left (EACCES)`,
+      ]);
     },
     embeddedTestTimeoutMs
   );

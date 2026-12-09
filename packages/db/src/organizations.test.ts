@@ -19,6 +19,7 @@ import {
   databaseBefore,
   databaseTestTimeoutMs,
   type OwnedTestDatabase,
+  databaseRefusal,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 import { listAgentsWithPendingWakes } from "./runs.ts";
@@ -101,13 +102,20 @@ describe("organization records", () => {
     const lead = creation.agents[0]!;
     expect(await listAgentsWithPendingWakes(t.db)).toContain(lead.id);
     // 조직 생성은 깨우기 하나만 만든다.
-    await expect(
-      t.db.insert(wakes).values({
-        ...creation.wake,
-        id: randomUUID(),
-        createdAt: new Date(),
-      })
-    ).rejects.toThrow();
+    expect(
+      await databaseRefusal(
+        t.db.insert(wakes).values({
+          ...creation.wake,
+          id: randomUUID(),
+          createdAt: new Date(),
+        })
+      )
+    ).toEqual({
+      code: "23505",
+      constraint: "wakes_one_organization_created_per_organization",
+      message:
+        'duplicate key value violates unique constraint "wakes_one_organization_created_per_organization"',
+    });
   });
 
   it("rolls everything back when one write fails", async () => {
@@ -119,7 +127,14 @@ describe("organization records", () => {
       agents: [lead, { ...lead, id: randomUUID() }],
     };
 
-    await expect(insertOrganizationCreation(t.db, broken)).rejects.toThrow();
+    expect(
+      await databaseRefusal(insertOrganizationCreation(t.db, broken))
+    ).toEqual({
+      code: "23505",
+      constraint: "agents_one_lead_per_organization",
+      message:
+        'duplicate key value violates unique constraint "agents_one_lead_per_organization"',
+    });
     expect(
       await findOrganization(t.db, creation.organization.id)
     ).toBeUndefined();
@@ -136,7 +151,14 @@ describe("organization records", () => {
       ...creation,
       instructionCopies: [role!, { ...role!, id: randomUUID() }],
     };
-    await expect(insertOrganizationCreation(t.db, broken)).rejects.toThrow();
+    expect(
+      await databaseRefusal(insertOrganizationCreation(t.db, broken))
+    ).toEqual({
+      code: "23505",
+      constraint: "instruction_copies_agent_path_unique",
+      message:
+        'duplicate key value violates unique constraint "instruction_copies_agent_path_unique"',
+    });
     expect(
       await findOrganization(t.db, creation.organization.id)
     ).toBeUndefined();
@@ -159,25 +181,39 @@ describe("organization records", () => {
     const creation = plan("조직 C");
     await insertOrganizationCreation(t.db, creation);
     const lead = creation.agents[0]!;
-    await expect(
-      t.db.insert(agents).values({
-        ...lead,
-        id: randomUUID(),
-        name: "두 번째 Lead",
-        createdAt: new Date(),
-      })
-    ).rejects.toThrow();
+    expect(
+      await databaseRefusal(
+        t.db.insert(agents).values({
+          ...lead,
+          id: randomUUID(),
+          name: "두 번째 Lead",
+          createdAt: new Date(),
+        })
+      )
+    ).toEqual({
+      code: "23505",
+      constraint: "agents_one_lead_per_organization",
+      message:
+        'duplicate key value violates unique constraint "agents_one_lead_per_organization"',
+    });
   });
 
   it("rejects a stage outside the lifecycle", async () => {
     const { organization } = plan("조직 D");
-    await expect(
-      t.db.insert(organizations).values({
-        ...organization,
-        stage: "unknown" as "planning",
-        createdAt: new Date(),
-      })
-    ).rejects.toThrow();
+    expect(
+      await databaseRefusal(
+        t.db.insert(organizations).values({
+          ...organization,
+          stage: "unknown" as "planning",
+          createdAt: new Date(),
+        })
+      )
+    ).toEqual({
+      code: "23514",
+      constraint: "organizations_stage_check",
+      message:
+        'new row for relation "organizations" violates check constraint "organizations_stage_check"',
+    });
   });
 
   it("treats a malformed organization ID as not found", async () => {
@@ -283,16 +319,23 @@ describe("agent names", () => {
 
   it("refuses a second agent whose name differs only in case, but not in another organization", async () => {
     const { orgId } = await withWorker("이름 index 조직", "Analyst 1");
-    await expect(
-      t.db.insert(agents).values({
-        id: randomUUID(),
-        organizationId: orgId,
-        role: "worker",
-        name: "analyst 1",
-        provider: "fake",
-        createdAt: new Date(),
-      })
-    ).rejects.toThrow();
+    expect(
+      await databaseRefusal(
+        t.db.insert(agents).values({
+          id: randomUUID(),
+          organizationId: orgId,
+          role: "worker",
+          name: "analyst 1",
+          provider: "fake",
+          createdAt: new Date(),
+        })
+      )
+    ).toEqual({
+      code: "23505",
+      constraint: "agents_organization_name_unique",
+      message:
+        'duplicate key value violates unique constraint "agents_organization_name_unique"',
+    });
     const other = await withWorker("다른 이름 index 조직", "analyst 1");
     expect(await namesOf(other.orgId)).toEqual(["Research Lead", "analyst 1"]);
   });
