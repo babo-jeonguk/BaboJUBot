@@ -73,7 +73,7 @@ export async function controlOrganization(
   });
 }
 
-/** 복구 재시도는 잠그지 않는다: 막힌 에이전트에는 진행 중 실행 시도가 없고(admission이 거부), 같은 순간 끝나는 실행과의 순서는 에이전트 행 잠금이 정한다. */
+/** 복구 재시도는 잠그지 않는다: 막힌 에이전트에만 듣고(core `planAgentControl`), 막힌 에이전트에는 진행 중 실행 시도가 없고(admission이 거부), 같은 순간 끝나는 실행과의 순서는 에이전트 행 잠금이 정한다. */
 function locksRunningRun(command: AgentCommand): boolean {
   switch (command) {
     case "resume":

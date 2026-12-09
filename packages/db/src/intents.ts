@@ -203,7 +203,7 @@ export const intentOutcomeOf = (intent: {
   }
 };
 
-/** 읽을 수 없으면 빈 입력으로 대신하지 않고 `null`이다. 수행할 의도에서 `null`은 기록 모순이다(`listIntentsToSettle`). */
+/** 기록이 없거나 읽을 수 없거나 형식이 맞지 않으면 빈 입력으로 대신하지 않고 `null`이다. 수행할 의도에서 `null`은 기록 모순이다(`listIntentsToSettle`). */
 export const decodeIntentRequest = (
   request: string | null
 ): IntentRequest | null => {

@@ -66,7 +66,6 @@ export class EmbeddedPostgresFailure extends Error {
   }
 }
 
-// pg_ctl로 켜면 Postgres가 새 session(Windows는 관리자 권한을 내려놓은 숨은 콘솔)에서 돌아 터미널의 Ctrl+C·창 닫기가 닿지 않는다.
 /**
  * 멈출 때 지우는 데이터라 디스크 확정 기록을 끈다(PostgreSQL 문서 "Non-Durable Settings").
  * 켜 두면 느린 디스크에서 정지가 몇 초씩 걸려 서버 정리 시한을 넘긴다.
@@ -380,7 +379,6 @@ export function processIdentity(
   );
 }
 
-/** pg_ctl status의 3(돌지 않음)·4(dataDir 없음)만 돌지 않는 것으로 본다. 그 밖의 끝남은 확인하지 못한 것이라 던진다. */
 export async function isRunning(pgCtl: string, dataDir: string) {
   const code = await run(pgCtl, ["status", "-D", dataDir], pgCtlQuickMs);
   if (code === 0) return true;
@@ -441,8 +439,9 @@ export const pgCtlMarginMs = 15_000;
 export const pgCtlQuickMs = 15_000;
 
 /**
- * pg_ctl은 띄운 Postgres 데몬이 자기보다 오래 살아야 하므로 공용 실행의 트리 끄기를 쓰지 않고, 시한에 pg_ctl만 SIGKILL로 끝낸다.
- * Windows에서 pg_ctl에 출력 통로를 주면 Postgres가 물려받아 닫히지 않으므로 출력은 버리고 실패 이유는 Postgres 로그에서 읽는다.
+ * Postgres는 pg_ctl로 켠다: 새 session(Windows는 관리자 권한을 내려놓은 숨은 콘솔)에서 돌아 Ctrl+C·창 닫기가 닿지 않고 Windows 관리자 계정에서도 켜진다.
+ * pg_ctl은 띄운 데몬이 자기보다 오래 살아야 해서 공용 트리 끄기 대신 시한에 pg_ctl만 SIGKILL로 끝낸다.
+ * Windows에서 출력 통로를 주면 Postgres가 물려받아 닫히지 않으므로 출력은 버리고 실패 이유는 Postgres 로그에서 읽는다.
  */
 async function run(file: string, args: string[], limitMs: number) {
   const result = await runCommand(file, args, { limitMs, maxOutputBytes: 0 });
