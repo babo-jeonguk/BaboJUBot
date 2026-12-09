@@ -3,14 +3,13 @@ import { existsSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import net from "node:net";
 import {
   folderCleanup,
   folderMakeMs,
   killUnlessGone,
   lifelineHolder,
-  ownedListener,
   acquireListener,
   processAlive,
   removeFolderWithin,
@@ -29,8 +28,6 @@ import { ownedConnect } from "./test-connect.ts";
 
 type Signal = string | number | undefined;
 type Sent = [number, Signal];
-/** `ownedListener`에 시험이 주는 닫기 상한. 그 닫기를 기다리는 바깥 상한은 이 값에 여유를 더한다. */
-const ownedCloseMs = 5_000;
 // 이 모듈은 신호를 `node:process`의 `kill`로 보낸다: 그 모듈 경계에서 대역하고 전역 `process.kill`은 바꾸지 않는다.
 const signals = vi.hoisted(() => ({
   /**
@@ -409,6 +406,28 @@ describe("acquireListener", () => {
     expect(server.closes).toBe(1);
   });
 
+  // 정리가 듣기 시도가 끝나기 전에 시작돼도 "닫을 것 없음"으로 끝내지 않는다: 놓기는 듣기 시도의 끝을 본 뒤에 닫는다.
+  it("closes a listener whose listening ends after its owner's cleanup began", async () => {
+    const folders = owner();
+    const server = new GatedListen();
+    const listening = acquireListener(
+      folders,
+      () => server,
+      { port: 0, host: "127.0.0.1" },
+      "the gated listener"
+    );
+    const order: string[] = [];
+    server.once("listening", () => order.push("listening"));
+    const cleaning = awaitedLater(
+      folders.cleanup().then(() => order.push("closed"))
+    );
+    server.open();
+    await listening;
+    await cleaning;
+    expect(order).toEqual(["listening", "closed"]);
+    expect(server.listening).toBe(false);
+  });
+
   it("rejects the acquisition with the listen failure and releases nothing for it", async () => {
     const folders = owner();
     const held = await acquireListener(
@@ -467,7 +486,7 @@ describe("acquireListener", () => {
     expect(held.listening).toBe(false);
   });
 
-  // 정리의 확인 시한까지 지난 뒤 듣기가 실패하면 그 원인도 버리지 않는다(`ownedListener`의 같은 장면). 정리는 이미 시한으로 실패했으므로
+  // 정리의 확인 시한까지 지난 뒤 듣기가 실패하면 그 원인도 버리지 않는다. 정리는 이미 시한으로 실패했으므로
   // 그 실패를 원인과 함께 소유자의 늦은 실패 자리(`lateFailure`)로 드러낸다.
   it("reports, with the cause, a listen failure that came after the cleanup's bound", async () => {
     const holder = owner();
@@ -507,179 +526,6 @@ describe("acquireListener", () => {
     ).toMatchObject({
       message:
         "the late listener failed after the cleanup stopped waiting for it",
-      cause: { code: "EADDRINUSE" },
-    });
-  });
-});
-
-describe("ownedListener", () => {
-  it("hands its close to the owner before listening, and the close ends the connections it took", async () => {
-    const server = net.createServer();
-    const owned: { listening: boolean; close: () => Promise<void> }[] = [];
-    // 맡긴 닫기는 기록하고 러너에도 맡긴다. 본문이 닫기 전에 실패해도 서버가 남지 않는다.
-    const { close } = await ownedListener(
-      server,
-      { port: 0, host: "127.0.0.1" },
-      (step) => {
-        owned.push({ listening: server.listening, close: step });
-        onTestFinished(step);
-      },
-      "the test listener",
-      { closeMs: ownedCloseMs }
-    );
-    expect(owned.map(({ listening }) => listening)).toEqual([false]);
-    expect(server.listening).toBe(true);
-    const address = server.address();
-    if (address === null || typeof address === "string")
-      throw new Error(`the listener is not on a TCP port (${address})`);
-    const accepted = once(server, "connection");
-    const client = acquireClosable(
-      programs,
-      () => net.connect(address.port, "127.0.0.1"),
-      "the client"
-    );
-    // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 맡긴 닫기가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
-    const closed = awaitedLater(once(client, "close"));
-    // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
-    client.on("error", (error) => {
-      if (!isDisconnect(error)) throw error;
-    });
-    await within(accepted, 5_000, "the listener did not take the connection");
-    await within(
-      owned[0]!.close(),
-      ownedCloseMs + outerMarginMs,
-      "the owner's close did not end"
-    );
-    expect(server.listening).toBe(false);
-    await within(closed, 5_000, "the client was not cut");
-    // 시험이 이미 닫았으면 맡긴 닫기는 닫을 것이 없다.
-    await close();
-  });
-
-  it("rejects with the listen failure and leaves nothing to close", async () => {
-    const holder = net.createServer();
-    const { server: held } = await ownedListener(
-      holder,
-      { port: 0, host: "127.0.0.1" },
-      onTestFinished,
-      "the port holder"
-    );
-    const { port } = held.address() as net.AddressInfo;
-    const closes: (() => Promise<void>)[] = [];
-    await expect(
-      ownedListener(
-        net.createServer(),
-        { port, host: "127.0.0.1" },
-        (step) => {
-          closes.push(step);
-          onTestFinished(step);
-        },
-        "the second listener",
-        { closeMs: ownedCloseMs }
-      )
-    ).rejects.toMatchObject({ code: "EADDRINUSE" });
-    expect(closes).toHaveLength(1);
-    await within(
-      closes[0]!(),
-      ownedCloseMs + outerMarginMs,
-      "the close did not end"
-    );
-  });
-
-  // 맡긴 닫기가 듣기 시도가 끝나기 전에 불려도 "닫을 것 없음"으로 끝내지 않는다: 닫기는 듣기 시도의 끝을 본 뒤에 닫는다.
-  it("closes a server whose listening ends after its close was called", async () => {
-    const server = new GatedListen();
-    const closes: (() => Promise<void>)[] = [];
-    const listening = ownedListener(
-      server,
-      { port: 0, host: "127.0.0.1" },
-      (step) => {
-        closes.push(step);
-        onTestFinished(step);
-      },
-      "the gated listener",
-      { closeMs: ownedCloseMs }
-    );
-    const order: string[] = [];
-    server.once("listening", () => order.push("listening"));
-    const closing = awaitedLater(closes[0]!().then(() => order.push("closed")));
-    server.open();
-    await within(listening, 5_000, "the gated listener did not listen");
-    await within(
-      closing,
-      ownedCloseMs + outerMarginMs,
-      "the owner's close did not end"
-    );
-    expect(order).toEqual(["listening", "closed"]);
-    expect(server.listening).toBe(false);
-  });
-
-  // 듣기 기다림이 상한으로 먼저 끝난 뒤 듣기가 실패하면 그 오류를 아무도 받지 않았다. 맡긴 닫기가 그 오류로 실패한다.
-  it("fails its close with a listen failure that came after the listen bound", async () => {
-    const { server: held } = await ownedListener(
-      net.createServer(),
-      { port: 0, host: "127.0.0.1" },
-      onTestFinished,
-      "the port holder"
-    );
-    const { port } = held.address() as net.AddressInfo;
-    const server = new GatedListen();
-    // 러너에 맡기지 않는다: 이 서버는 듣기에 실패하므로(이미 쓰는 포트) 남는 것이 없고, 닫기의 실패는 이 시험이 받는다.
-    const closes: (() => Promise<void>)[] = [];
-    await expect(
-      ownedListener(
-        server,
-        { port, host: "127.0.0.1" },
-        (step) => closes.push(step),
-        "the late listener",
-        { listenMs: 50, closeMs: ownedCloseMs }
-      )
-    ).rejects.toMatchObject({
-      message: "the late listener did not start listening within 50 ms",
-    });
-    server.open();
-    await expect(
-      within(
-        closes[0]!(),
-        ownedCloseMs + outerMarginMs,
-        "the owner's close did not end"
-      )
-    ).rejects.toMatchObject({ code: "EADDRINUSE" });
-  });
-
-  // 닫기 상한이 먼저 끝난 뒤 닫기가 실패하면(늦게 실패한 듣기) 그 원인을 아무도 받지 않았으므로 원인과 함께 드러낸다.
-  it("reports a failure its close met after the close bound, with the cause", async () => {
-    const { server: held } = await ownedListener(
-      net.createServer(),
-      { port: 0, host: "127.0.0.1" },
-      onTestFinished,
-      "the port holder"
-    );
-    const { port } = held.address() as net.AddressInfo;
-    const server = new GatedListen();
-    let report!: (failure: Error) => void;
-    const reported = new Promise<Error>((resolve) => (report = resolve));
-    // 러너에 맡기지 않는다: 이 서버는 듣기에 실패하므로(이미 쓰는 포트) 남는 것이 없고, 닫기의 실패는 이 시험이 받는다.
-    const closes: (() => Promise<void>)[] = [];
-    await expect(
-      ownedListener(
-        server,
-        { port, host: "127.0.0.1" },
-        (step) => closes.push(step),
-        "the late listener",
-        { listenMs: 50, closeMs: 50, lateFailure: report }
-      )
-    ).rejects.toMatchObject({
-      message: "the late listener did not start listening within 50 ms",
-    });
-    await expect(closes[0]!()).rejects.toMatchObject({
-      message: "the late listener did not close within 50 ms",
-    });
-    server.open();
-    expect(
-      await within(reported, 5_000, "the late failure was not reported")
-    ).toMatchObject({
-      message: "the late listener failed after its close timed out",
       cause: { code: "EADDRINUSE" },
     });
   });

@@ -166,9 +166,6 @@ type Closable = {
   destroy(): unknown;
   once(event: "close", listener: () => void): unknown;
 };
-/** `testFolders`의 멈춤 상한(`stopTimeoutMs`, 10초)보다 짧다. 상한 없는 `folderCleanup`의 멈춤에서는 이것이 끝이다. */
-const listenerCloseMs = 5_000;
-
 export const listenerListenMs = 10_000;
 
 /** 서버 닫기는 연결이 모두 끝나야 끝나므로 닫기 전에 이것을 끊는다. */
@@ -339,81 +336,4 @@ export async function ownedTreeRun(
     stdout: run.stdout.toString("utf8"),
     stderr,
   };
-}
-
-/**
- * 닫기는 듣기 시도가 끝난 것을 본 뒤에 하므로, 듣기가 상한을 넘겨 늦게 시작해도 맡긴 닫기가 그 서버를 닫는다.
- * 닫기 사슬은 한 번만 만든다. 상한이 먼저 끝난 뒤 사슬이 실패하면 원인과 함께 `lateFailure`로 한 번 드러낸다(과잉 보고, 버리지 않음).
- * 기본 닫기 상한은 `stopTimeoutMs`(10초)보다 짧아, 거기 맡겨도 닫기가 그 이유를 먼저 알린다.
- */
-export async function ownedListener<S extends net.Server>(
-  server: S,
-  at: net.ListenOptions,
-  own: (close: () => Promise<void>) => void,
-  what: string,
-  {
-    listenMs = listenerListenMs,
-    closeMs = listenerCloseMs,
-    lateFailure = (failure) =>
-      queueMicrotask(() => {
-        throw failure;
-      }),
-  }: {
-    listenMs?: number;
-    closeMs?: number;
-    /** 닫기 상한이 먼저 끝난 뒤 닫기가 낸 실패를 받는 곳(기본: 러너의 잡히지 않은 오류). */
-    lateFailure?: (failure: Error) => void;
-  } = {}
-): Promise<{ server: S; close: () => Promise<void> }> {
-  const connections = takenConnections(server);
-  // 듣기는 닫기를 맡긴 뒤에 시작하고, 시도는 같은 동기 구간에서 만든다(닫기는 그 뒤에야 불려 `attempt`를 읽는다).
-  let attemptEnded = false;
-  let listenTimedOut = false;
-  // 닫기 사슬(한 번만 만듦), 그 끝남(사슬의 finally에서 동기로), 상한 뒤 늦은 실패를 드러내는 처리를 붙였는가(사슬마다 한 번).
-  let closing: Promise<void> | undefined;
-  let closingEnded = false;
-  let lateWatched = false;
-  const close = () => {
-    closing ??= (async () => {
-      const failure = await attempt.then(
-        () => undefined,
-        (error: unknown) => error
-      );
-      // 듣기 기다림이 상한으로 먼저 끝나 아무도 받지 못한 늦은 듣기 오류. 기다림이 받은 오류는 시험이 이미 받았다.
-      if (failure !== undefined && listenTimedOut) throw failure;
-      await closeListening(server, connections);
-    })().finally(() => {
-      closingEnded = true;
-    });
-    const ending = closing;
-    return within(ending, closeMs, `${what} did not close`).catch(
-      (error: unknown) => {
-        // 상한이 먼저 끝났으면 사슬은 아직 돈다. 그 뒤의 실패를 버리지 않고 원인과 함께 드러낸다.
-        if (!closingEnded && !lateWatched) {
-          lateWatched = true;
-          ending.catch((late: unknown) =>
-            lateFailure(
-              new Error(`${what} failed after its close timed out`, {
-                cause: late,
-              })
-            )
-          );
-        }
-        throw error;
-      }
-    );
-  };
-  own(close);
-  const attempt = awaitedLater(
-    listenAttempt(server, () => server.listen(at)).finally(() => {
-      attemptEnded = true;
-    })
-  );
-  try {
-    await within(attempt, listenMs, `${what} did not start listening`);
-  } catch (error) {
-    if (!attemptEnded) listenTimedOut = true;
-    throw error;
-  }
-  return { server, close };
 }

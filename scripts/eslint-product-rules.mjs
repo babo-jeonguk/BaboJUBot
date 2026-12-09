@@ -766,7 +766,6 @@ export const processNonLaunchers = [
   "killUnlessGone",
   "lifelineHolder",
   "ownedConnect",
-  "ownedListener",
   "acquireListener",
   "acquireClosable",
   "acquireRun",

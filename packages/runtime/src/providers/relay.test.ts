@@ -111,7 +111,7 @@ const destination = (value: unknown): Destination =>
   destinationSchema.parse(value);
 
 /**
- * 연결 수를 세는 loopback listener. echo하거나 HTTP로 답한다. 서버는 만든 직후 이 시험의 정리에 맡긴다(`ownedListener`: 듣기·닫기
+ * 연결 수를 세는 loopback listener. echo하거나 HTTP로 답한다. 서버는 이 시험의 소유자가 등록한 뒤 만든다(`acquireListener`: 듣기·닫기
  * 상한, 받은 연결을 끊고 닫힘 확인, 닫기 오류는 실패). `connected()`는 첫 연결 신호다(받으면 이행, 거절하지 않음). 그 신호를 콜백
  * 안에서 기다리면 기다림의 해제는 부르는 쪽이 이 시험의 소유자(`holds.until`)로 맡는다.
  */
