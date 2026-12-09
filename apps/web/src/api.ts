@@ -50,6 +50,7 @@ import {
   type OrganizationDetail,
   type ProviderChoice,
   type ResultSubmission,
+  type StartConversationResult,
   type UpdateAgentProfileInput,
   type UpdateProviderDefaultsInput,
   type UpdateApprovalPolicyInput,
@@ -373,8 +374,14 @@ export function useQueuedMessageCommand(
   });
 }
 
-/** 첫 메시지로 새 대화를 시작한다. 메시지를 보내기 전에는 대화가 생기지 않는다. */
-export function useStartConversation(orgId: string) {
+/**
+ * 첫 메시지로 새 대화를 시작한다. 메시지를 보내기 전에는 대화가 생기지 않는다.
+ * `onStarted`는 대화 목록을 다시 불러온 뒤 부르며, 부른 화면이 내려가도 불린다.
+ */
+export function useStartConversation(
+  orgId: string,
+  onStarted?: (result: StartConversationResult) => void
+) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: OwnerMessage) =>
@@ -383,11 +390,13 @@ export function useStartConversation(orgId: string) {
         orgPath(orgId, "/conversations"),
         jsonPost(input)
       ),
-    onSuccess: () =>
-      queryClient.invalidateQueries({
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({
         queryKey: queryKeys.conversations(orgId),
         exact: true,
-      }),
+      });
+      onStarted?.(result);
+    },
   });
 }
 
@@ -1158,8 +1167,12 @@ const json = (method: string, body: unknown): RequestInit => ({
 /**
  * 연구 지도 편집. 서버가 저장한 뒤에만 지도와 노드 상세를 다시 불러오며 결과를 미리 화면에 반영하지 않는다.
  * 거부·실패하면 지도는 서버 기록 그대로이고, 폼 입력은 호출한 쪽이 지우지 않는다.
+ * `onSaved`는 저장이 성공해 지도를 다시 불러온 뒤 부르며, 부른 화면이 내려가도 불린다.
  */
-export function useEditResearchMap(orgId: string) {
+export function useEditResearchMap(
+  orgId: string,
+  onSaved?: (result: { id: string }, edit: MapEdit) => void
+) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (edit: MapEdit): Promise<{ id: string }> => {
@@ -1202,15 +1215,17 @@ export function useEditResearchMap(orgId: string) {
           );
       }
     },
-    onSettled: () =>
-      Promise.all([
+    onSettled: async (result, _error, edit) => {
+      await Promise.all([
         queryClient.invalidateQueries({
           queryKey: queryKeys.researchMap(orgId),
         }),
         queryClient.invalidateQueries({
           queryKey: ["organizations", orgId, "research-nodes"],
         }),
-      ]),
+      ]);
+      if (result !== undefined) onSaved?.(result, edit);
+    },
   });
 }
 

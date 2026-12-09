@@ -812,8 +812,12 @@ function Transcript({
 
 /** 아직 저장하지 않은 새 대화. 첫 메시지를 보내면 대화가 생기고 그 대화의 주소로 옮긴다. */
 function DraftThread({ orgId, lead }: { orgId: string; lead: Agent }) {
-  const start = useStartConversation(orgId);
   const navigate = useNavigate();
+  const start = useStartConversation(
+    orgId,
+    ({ conversation }) =>
+      void navigate(`/orgs/${orgId}/chat/${conversation.id}`, { replace: true })
+  );
   return (
     <>
       <div className="min-h-0 flex-1" />
@@ -824,15 +828,7 @@ function DraftThread({ orgId, lead }: { orgId: string; lead: Agent }) {
         send={{
           isPending: start.isPending,
           isError: start.isError,
-          mutate: (input, options) =>
-            start.mutate(input, {
-              onSuccess: ({ conversation }) => {
-                void navigate(`/orgs/${orgId}/chat/${conversation.id}`, {
-                  replace: true,
-                });
-                options.onSuccess();
-              },
-            }),
+          mutate: (input, options) => start.mutate(input, options),
         }}
       />
     </>

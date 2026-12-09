@@ -1644,7 +1644,7 @@ function AddNodeForm({
     : kinds[0];
   const [kind, setKind] = useState(next?.name ?? "");
   const [title, setTitle] = useState("");
-  const add = useEditResearchMap(orgId);
+  const add = useEditResearchMap(orgId, (created) => onDone(created.id));
   const submit = () => {
     if (!title.trim() || add.isPending) return;
     // 실패는 add.error로 보이고 입력은 그대로 둔다.
@@ -1653,12 +1653,7 @@ function AddNodeForm({
         op: "create_node",
         input: { kind, title: title.trim(), parentNodeId: parent?.id },
       } satisfies MapEdit,
-      {
-        onSuccess: (created) => {
-          setTitle("");
-          onDone(created.id);
-        },
-      }
+      { onSuccess: () => setTitle("") }
     );
   };
   return (
@@ -2022,32 +2017,30 @@ function DiscardControl({
   orgId: string;
   node: ResearchNode;
 }) {
-  const edit = useEditResearchMap(orgId);
   const toast = useToast();
+  const edit = useEditResearchMap(orgId, afterEdit);
   const hintId = useId();
   const restore = () =>
     settled(edit.mutateAsync({ op: "restore_node", nodeId: node.id }));
-  const discard = () =>
-    edit.mutate(
-      { op: "discard_node", nodeId: node.id },
-      {
-        onSuccess: () =>
-          toast({
-            message: `'${node.title}' 노드를 폐기했습니다. 노드 상세의 ‘폐기 취소’로도 되돌릴 수 있습니다`,
-            action: {
-              label: "폐기 취소",
-              onAction: () =>
-                void edit
-                  .mutateAsync({ op: "restore_node", nodeId: node.id })
-                  .catch((error: unknown) =>
-                    toast({
-                      message: `폐기를 취소하지 못했습니다. ${editFailure(error)}`,
-                    })
-                  ),
-            },
-          }),
-      }
-    );
+  const discard = () => edit.mutate({ op: "discard_node", nodeId: node.id });
+
+  function afterEdit(_result: { id: string }, change: MapEdit) {
+    if (change.op === "discard_node")
+      toast({
+        message: `'${node.title}' 노드를 폐기했습니다. 노드 상세의 ‘폐기 취소’로도 되돌릴 수 있습니다`,
+        action: {
+          label: "폐기 취소",
+          onAction: () =>
+            void edit
+              .mutateAsync({ op: "restore_node", nodeId: node.id })
+              .catch((error: unknown) =>
+                toast({
+                  message: `폐기를 취소하지 못했습니다. ${editFailure(error)}`,
+                })
+              ),
+        },
+      });
+  }
   const gone = discarded(node);
   return (
     <div>
