@@ -1,8 +1,12 @@
 import { testFolders } from "@babojubot/process/testing";
 import http from "node:http";
-import type net from "node:net";
+import net from "node:net";
 import express from "express";
-import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
+import {
+  acquireClosable,
+  acquireListener,
+  awaitedLater,
+} from "@babojubot/process/test-cleanup";
 import { describe, expect, it, vi } from "vitest";
 import {
   eventuallyMs,
@@ -165,6 +169,38 @@ describe("stopping while a request fails", () => {
       await owner.within(answered, eventuallyMs, "GET /fails did not end")
     ).toBe(500);
     await closed;
+  });
+
+  it("keeps counting a response the client does not read until the client leaves", async () => {
+    const inFlight = new InFlight();
+    const app = express();
+    trackHandlers(app, inFlight);
+    // 리눅스 TCP 보내기·받기 버퍼 상한(기본 수 MB)과 Node 읽기 버퍼를 다 합쳐도 넘는 크기라, 읽지 않는 클라이언트에게는 다 보내지지 않는다.
+    const body = Buffer.alloc(64 * 1024 * 1024);
+    const sent = owner.signal();
+    app.get("/large", (_req, res) => {
+      res.end(body);
+      sent.fire();
+    });
+    const url = new URL(await serve(app));
+    const client = acquireClosable(
+      owner,
+      () => net.connect({ host: url.hostname, port: Number(url.port) }),
+      "the client that does not read"
+    );
+    client.pause();
+    client.write(`GET /large HTTP/1.1\r\nHost: ${url.host}\r\n\r\n`);
+    await sent.arrived(eventuallyMs, "the handler did not send the response");
+
+    // 처리기는 끝났지만 응답이 닫히지 않았으므로 그 요청은 이름으로 남는다.
+    expect(inFlight.pending()).toEqual(["GET /large"]);
+    client.destroy();
+    await ownedStep(
+      owner,
+      "the request to stop being counted after the client left",
+      () => inFlight.idle(),
+      eventuallyMs
+    );
   });
 });
 
