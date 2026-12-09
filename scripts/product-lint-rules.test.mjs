@@ -620,7 +620,7 @@ test("product code does not drop an error without naming it", async () => {
     // `_`를 붙였어도 쓰는 오류는 버리는 것이 아니다.
     `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (_error) {\n    throw new Error("unreadable", { cause: _error });\n  }\n}\n`,
     // 이름 붙은 함수와 성공 처리만 있는 then.
-    `import { orIfUnreadable, settled } from "@babojubot/contracts";\nexport const read = (text: string) => orIfUnreadable((): unknown => JSON.parse(text), undefined);\nexport const wait = (work: Promise<string>) => settled(work.then((text) => text.trim()));\n`,
+    `import { orIfUnreadable, settled } from "@babojubot/contracts";\nexport const read = (text: string) => orIfUnreadable((): unknown => JSON.parse(text), undefined);\nexport const wait = (work: Promise<string>) => settled(work);\nexport const trim = (work: Promise<string>) => work.then((text) => text.trim());\n`,
   ];
   for (const place of productPlaces)
     for (const code of kept)
@@ -633,6 +633,55 @@ test("product code does not drop an error without naming it", async () => {
     for (const code of Object.values(dropped))
       assert.deepEqual(
         await lint(code, place, ignoredErrorRule),
+        [],
+        `${place}: ${code}`
+      );
+});
+
+const chainedSettledRule = ["product/no-chained-settled"];
+const settledImport = `import { settled } from "@babojubot/contracts";\n`;
+
+test("product code does not chain follow-up work inside settled", async () => {
+  const chained = {
+    "a then": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled(work.then(done));\n`,
+    "a finally": `${settledImport}export const save = (work: Promise<string>, done: () => void) => void settled(work.finally(done));\n`,
+    "a catch": `${settledImport}export const save = (work: Promise<string>) => settled(work.catch((error: unknown) => console.warn(error)));\n`,
+    "a bracketed then": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled(work["then"](done));\n`,
+    "a chain after a call": `${settledImport}export const save = (send: () => Promise<string>, done: () => void) => settled(send().then(done));\n`,
+    "a chain in parentheses": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled((work.then(done)));\n`,
+    "a renamed import": `import { settled as waited } from "@babojubot/contracts";\nexport const save = (work: Promise<string>, done: () => void) => waited(work.then(done));\n`,
+    "a namespace import": `import * as failure from "@babojubot/contracts";\nexport const save = (work: Promise<string>, done: () => void) => failure.settled(work.then(done));\n`,
+  };
+  for (const place of [...productPlaces, "apps/web/src/chat.tsx"])
+    for (const [shape, code] of Object.entries(chained)) {
+      const [message, ...rest] = await lint(code, place, chainedSettledRule);
+      assert.ok(message, `${place}: ${shape} not reported`);
+      assert.deepEqual(rest, [], `${place}: ${shape}`);
+      // 이은 일의 실패가 버려진다는 이유와 쓸 모양을 안내한다.
+      assert.match(message.message, /onSuccess/);
+      assert.match(message.message, /continueAfterFailure/);
+      assert.match(message.message, /CODING_STANDARDS\.md/);
+    }
+  const kept = [
+    `${settledImport}export const wait = (work: Promise<string>) => settled(work);\n`,
+    // settled 뒤에 이은 일의 실패는 버려지지 않고 돌려준 promise로 간다.
+    `${settledImport}export const after = (work: Promise<string>, next: () => Promise<void>) => settled(work).then(next);\n`,
+    `${settledImport}export const all = (works: Promise<string>[]) => settled(Promise.all(works));\n`,
+    // contracts의 settled가 아닌 같은 이름 함수.
+    `const settled = (work: Promise<unknown>) => work;\nexport const save = (work: Promise<string>, done: () => void) => settled(work.then(done));\n`,
+    `${settledImport}void settled;\nexport const save = (settled: (work: Promise<unknown>) => void, work: Promise<string>, done: () => void) => settled(work.then(done));\n`,
+  ];
+  for (const place of productPlaces)
+    for (const code of kept)
+      assert.deepEqual(
+        await lint(code, place, chainedSettledRule),
+        [],
+        `${place}: ${code}`
+      );
+  for (const place of testPlaces)
+    for (const code of Object.values(chained))
+      assert.deepEqual(
+        await lint(code, place, chainedSettledRule),
         [],
         `${place}: ${code}`
       );
