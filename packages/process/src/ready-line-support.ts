@@ -4,6 +4,34 @@ import type { ChildProcess } from "node:child_process";
 export type ReadySource =
   ChildProcess | { child: ChildProcess; output: "stdout" | "stderr" };
 
+export type ReadyLineDetail =
+  | { code: "EXITED"; shown: string }
+  | { code: "OUTPUT_OPEN"; shown: string; outputEndMs: number }
+  | { code: "NO_LINE"; shown: string; timeoutMs: number };
+
+function readyLineMessage(detail: ReadyLineDetail) {
+  switch (detail.code) {
+    case "EXITED":
+      return `exited before printing ${detail.shown}`;
+    case "OUTPUT_OPEN":
+      return `exited without printing ${detail.shown}, and its output did not end within ${detail.outputEndMs} ms (a descendant may hold it)`;
+    case "NO_LINE":
+      return `no ${detail.shown} line within ${detail.timeoutMs} ms`;
+  }
+}
+
+/** 프로그램이 준비 줄을 쓰지 않았다. `shown`은 기다린 줄(글이나 정규식)을 글로 쓴 것이다. */
+export class ReadyLineFailure extends Error {
+  override readonly name = "ReadyLineFailure";
+  readonly code: ReadyLineDetail["code"];
+  readonly detail: ReadyLineDetail;
+  constructor(detail: ReadyLineDetail) {
+    super(readyLineMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
  * 프로그램이 끝난(`exit`) 뒤에도 출력이 끝나기(`end`) 전까지는 줄이 닿을 수 있어 계속 읽고, exit 뒤 출력의 끝은 `outputEndMs` 안에서 확인한다(넘기면 실패).
  * 맞은 줄 뒤에 같은 조각으로 온 출력은 버린다: 다음 줄을 기다리려면 첫 기다림이 끝난 바로 그 차례에 다음 기다림을 건다.
@@ -49,20 +77,18 @@ export function readyLine(
       }
     };
     const fail = (error: Error) => done(error);
-    const ended = () => done(new Error(`exited before printing ${shown}`));
+    const ended = () => done(new ReadyLineFailure({ code: "EXITED", shown }));
     const exited = () => {
       outputEnd = setTimeout(
         () =>
           done(
-            new Error(
-              `exited without printing ${shown}, and its output did not end within ${outputEndMs} ms (a descendant may hold it)`
-            )
+            new ReadyLineFailure({ code: "OUTPUT_OPEN", shown, outputEndMs })
           ),
         outputEndMs
       );
     };
     const timer = setTimeout(
-      () => done(new Error(`no ${shown} line within ${timeoutMs} ms`)),
+      () => done(new ReadyLineFailure({ code: "NO_LINE", shown, timeoutMs })),
       timeoutMs
     );
     stream.on("data", read);

@@ -13,6 +13,16 @@ const armings = new Map<string, Arming>();
 
 export type SwapOwner = { atClose(end: () => void): void };
 
+/** 같은 경로를 이미 무장했다(앞 무장이 끝나지 않았다). */
+export class SwapAlreadyArmed extends Error {
+  override readonly name = "SwapAlreadyArmed";
+  readonly path: string;
+  constructor(path: string) {
+    super(`${path} is already armed to swap`);
+    this.path = path;
+  }
+}
+
 /**
  * 같은 경로를 다시 무장하면 던진다: 앞 무장이 남은 채 덮으면 어느 시험의 것인지 모르게 된다.
  * 시험은 `used`로 바꾸기를 시작했는지 본다(제품이 그 경로에 닿지 않았으면 바꾸기 없이 통과하지 않게).
@@ -27,8 +37,7 @@ export function armSwap(
     replacement: string;
   }
 ): { readonly used: boolean } {
-  if (armings.get(path)?.ended === false)
-    throw new Error(`${path} is already armed to swap`);
+  if (armings.get(path)?.ended === false) throw new SwapAlreadyArmed(path);
   // 끝난 무장은 표에서 뺀다. 끝(소유자의 콜백)은 모듈 칸을 만지지 않으므로(lint `tests/hoisted-state-at-call`) 무장할 때 뺀다: 표에는 끝나지
   // 않은 무장과 마지막 무장 뒤에 끝난 것만 남는다. 끝난 무장은 대역이 보지 않으므로 빼는 때가 결과를 바꾸지 않는다.
   for (const [armed, left] of armings.entries())

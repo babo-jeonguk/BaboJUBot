@@ -32,10 +32,7 @@ export function callArming<A extends object>() {
     ): R | undefined {
       const slot = calls.getStore();
       if (!slot) return undefined;
-      if (slot.ended)
-        throw new Error(
-          "an acquisition started in a call arming that already ended"
-        );
+      if (slot.ended) throw new CallArmingEnded();
       return slot.owner.acquire(() => start(slot.arming), release, what);
     },
   };
@@ -52,4 +49,12 @@ export function callAttribution<O extends object>() {
       return calls.getStore();
     },
   };
+}
+
+/** 끝난 호출 무장 안에서 획득을 시작했다. */
+export class CallArmingEnded extends Error {
+  override readonly name = "CallArmingEnded";
+  constructor() {
+    super("an acquisition started in a call arming that already ended");
+  }
 }

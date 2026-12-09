@@ -26,6 +26,8 @@ export function realPlace(file: string): string {
 
 // 시험의 대기 상한(`within`)은 node 기본 모듈을 불러오지 않는 파일 하나에 둔다(모듈 대역의 factory가 불러오는 지원 파일도 쓴다).
 export {
+  DeadlineFailure,
+  LateStageFailure,
   outerMarginMs,
   within,
   withinDeadline,
@@ -40,7 +42,11 @@ export {
 } from "./tree-limits-support.ts";
 export { cleanupAnswerMs } from "./supervisor.ts";
 export { endLimitMs } from "./supervised.ts";
-export { readyLine, type ReadySource } from "./ready-line-support.ts";
+export {
+  readyLine,
+  ReadyLineFailure,
+  type ReadySource,
+} from "./ready-line-support.ts";
 
 export function manualClock() {
   let now = 0,
@@ -136,6 +142,7 @@ export function fileLinks(): boolean {
             return {
               missing:
                 "파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다",
+              cause: error,
             };
           throw error;
         }
@@ -144,6 +151,43 @@ export function fileLinks(): boolean {
       },
     }) ?? false
   );
+}
+
+export type RequiredTestDetail =
+  | { code: "BAD_SETTING"; variable: string; value: string }
+  | { code: "UNAVAILABLE"; variable: string; what: string; missing: string };
+
+function requiredTestMessage(detail: RequiredTestDetail) {
+  switch (detail.code) {
+    case "BAD_SETTING":
+      return `${detail.variable}는 1(필수)이거나 비어 있어야 한다: ${JSON.stringify(detail.value)}`;
+    case "UNAVAILABLE":
+      return `${detail.variable}=1이라 ${detail.what} 시험은 필수인데 쓸 수 없다: ${detail.missing}`;
+  }
+}
+
+/** 환경 변수가 필수로 정한 시험을 이 컴퓨터에서 돌릴 수 없거나, 그 변수 값이 잘못됐다. */
+export class RequiredTestFailure extends Error {
+  override readonly name = "RequiredTestFailure";
+  readonly code: RequiredTestDetail["code"];
+  readonly detail: RequiredTestDetail;
+  constructor(detail: RequiredTestDetail, options?: ErrorOptions) {
+    super(requiredTestMessage(detail), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/** 읽은 값이 프로세스 번호(양의 정수)가 아니다. */
+export class NotAProcessNumber extends Error {
+  override readonly name = "NotAProcessNumber";
+  readonly what: string;
+  readonly value: unknown;
+  constructor(what: string, value: unknown) {
+    super(`${what} is not a process number: ${JSON.stringify(value)}`);
+    this.what = what;
+    this.value = value;
+  }
 }
 
 /**
@@ -159,13 +203,15 @@ export function probeEnvironment<T>({
   variable: string;
   what: string;
   unsupported?: string;
-  probe: () => { value: T } | { missing: string };
+  probe: () => { value: T } | { missing: string; cause?: unknown };
 }): T | undefined {
   const required = process.env[variable] ?? "";
   if (required !== "" && required !== "1")
-    throw new Error(
-      `${variable}는 1(필수)이거나 비어 있어야 한다: ${JSON.stringify(required)}`
-    );
+    throw new RequiredTestFailure({
+      code: "BAD_SETTING",
+      variable,
+      value: required,
+    });
   if (unsupported) {
     console.log(`[${what}] ${unsupported}. 건너뜁니다.`);
     return undefined;
@@ -173,8 +219,9 @@ export function probeEnvironment<T>({
   const found = probe();
   if ("value" in found) return found.value;
   if (required === "1")
-    throw new Error(
-      `${variable}=1이라 ${what} 시험은 필수인데 쓸 수 없다: ${found.missing}`
+    throw new RequiredTestFailure(
+      { code: "UNAVAILABLE", variable, what, missing: found.missing },
+      { cause: found.cause }
     );
   console.log(`[${what}] 쓸 수 없어 건너뜁니다: ${found.missing}`);
   return undefined;
@@ -188,5 +235,5 @@ export function reportedPid(value: unknown, what: string): number {
       : value;
   if (typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0)
     return pid;
-  throw new Error(`${what} is not a process number: ${JSON.stringify(value)}`);
+  throw new NotAProcessNumber(what, value);
 }
