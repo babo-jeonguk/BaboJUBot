@@ -27,11 +27,8 @@ import {
   treeStopMs,
 } from "./tree-limits-support.ts";
 
-// 끄기가 실패하는 길(#263 외부 리뷰 1회차 S2·SP1·SP2). 실제 감독 실행기로는 그룹을 끄지 못한 답, 시작 응답 전에 멈춘 실행기를 만들 수
-// 없어, 실행기만 같은 약속으로 답하는 가짜(Node.js 프로그램)로 바꾸고 나머지는 실제 프로세스로 본다(#268).
-// 띄우기는 그 시험만의 경로로 가를 수 없어(시작 응답 전에 멈춘 실행기 시험의 명령은 `node` 하나다) 시험은 트리 띄우기를
-// `supervisorCalls.run(결함, () => 띄우기, folders)`로 감싸고, 대역은 불린 순간 그 호출의 결함을 잡는다. 다른 시험의 늦은
-// 띄우기와 감싸지 않은 띄우기는 진짜 실행기를 쓴다(#286).
+// 실제 감독 실행기로는 그룹을 끄지 못한 답이나 시작 응답 전에 멈춘 실행기를 만들 수 없어, 실행기만 같은 약속으로 답하는 가짜로 바꾸고 나머지는 실제 프로세스로 본다.
+// 띄우기는 그 시험만의 경로로 가를 수 없어 `supervisorCalls.run(결함, () => 띄우기, folders)`로 감싸 호출 문맥으로 결함을 고른다.
 type SupervisorFault = {
   /** 진짜 감독 실행기 대신 이 Node.js 프로그램을 띄운다. 프로그램은 약속 판과 띄울 명령(JSON), SIGTERM 기록 파일을 인수로 받는다. */
   supervisor: string;
@@ -67,9 +64,7 @@ vi.mock("./supervisor.ts", async (original) => {
   };
 });
 
-// 시험마다 띄운 트리와 실행의 소유자. 놓기(트리 끄기)와 진행 중인 실행의 확인은 제품 단계 상한의 합(`treeStopMs`, 실행은
-// `treeRunEndMs`)보다 긴 기한을 받는다: 짧으면 제대로 끝날 끄기를 정리가 먼저 시한으로 실패시키고 제품이 낸 원인은 늦은 실패로만
-// 남는다(획득마다의 놓기 기한은 #270 PR 5b).
+// 놓기와 진행 중인 실행의 확인은 제품 단계 상한의 합(`treeStopMs`, `treeRunEndMs`)보다 긴 기한을 받는다: 짧으면 제대로 끝날 끄기를 정리가 먼저 시한으로 실패시킨다.
 const folders = testFolders(afterEach, {
   stopTimeoutMs: treeRunEndMs + outerMarginMs,
 });
@@ -89,11 +84,7 @@ let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
 const keep = "setInterval(() => {}, 1000);";
 
-/**
- * 자기 번호를 파일에 남긴 뒤 연결을 쥐는 프로그램(#286: 번호를 먼저 남겨, 연결이 보이면 정리가 그 번호를 읽을 수 있다. 연결 뒤에
- * 남기면 그 사이 시험이 끝날 때 정리가 아직 없는 파일을 읽었다). 대역 때문에 시험이 끄지 못한 프로그램은 정리가 그 번호로 끈다. 연결이 열려 있으면
- * 그 번호의 프로세스는 아직 그 프로그램이다.
- */
+/** 번호를 먼저 남기고 연결을 쥐어, 연결이 보이면 정리가 그 번호를 읽을 수 있다. 대역 때문에 시험이 끄지 못한 프로그램은 정리가 그 번호로 끈다. */
 async function holder(label: string, body = keep) {
   const held = await heldProgram(label, body);
   folders.own(held.end, held.name);
@@ -114,10 +105,8 @@ async function heldProgram(label: string, body = keep) {
 }
 
 /**
- * 프로그램을 띄우고 시작을 알리지만, 끄기 요청에는 `reply`(기본은 그룹이 끝나지 않았다는 답)로 답하고 아무것도 끄지 않는 가짜 실행기.
- * 프로그램의 끝은 알리지 않는다. 서버가 제어 통로로 준 환경(표식)을 프로그램에 주고, 약속 판 2부터는 `start`를 받은 뒤에 띄운다. 판
- * 3부터는 메시지를 netstring으로 주고받는다(판 4의 `marker`는 무시한다). 답한 뒤 `linger`ms 있다가 `code`로 끝난다. SIGTERM을 받으면
- * 기록 파일에 남긴다(서버가 관리자인 실행기에 TERM을 보냈는지 본다). Linux·macOS 제어 통로는 넷째 표준 핸들의 소켓이다.
+ * 끄기 요청에는 `reply`(기본은 그룹이 끝나지 않았다는 답)로 답하고 아무것도 끄지 않으며 프로그램의 끝도 알리지 않는 가짜 실행기.
+ * SIGTERM을 받으면 기록 파일에 남긴다(서버가 관리자인 실행기에 TERM을 보냈는지 본다).
  */
 const stubbornSupervisor = (
   linger: number,
@@ -175,11 +164,7 @@ const stubbornSupervisor = (
   control.on("end", () => process.exit(1));
 `;
 
-/**
- * 대표를 띄워 시작과 끝을 알리고, 끄기 요청에는 트리가 끝났다고 답하고 정상으로 끝나는 가짜 실행기. 대표가 남긴 것은 끄지 않는다:
- * 대표의 출력을 물려받은 채 남은 프로그램이 트리 밖에서 출력을 쥔 누군가를 대신한다. 대표는 실행기의 출력(공용 실행이 읽는 통로)을
- * 물려받는다. 판 3부터의 netstring 메시지만 쓴다(이 판보다 낮으면 약속 위반으로 실패한다).
- */
+/** 끄기 요청에 트리가 끝났다고 답하지만 대표가 남긴 것은 끄지 않는 가짜 실행기: 대표의 출력을 물려받은 채 남은 프로그램이 트리 밖에서 출력을 쥔 누군가를 대신한다. */
 const leakySupervisor = `
   const net = require("node:net");
   const [protocol, commandJson] = process.argv.slice(2);
@@ -229,11 +214,7 @@ async function fakeSupervisor(body: string) {
   return file;
 }
 
-/**
- * `fault`의 가짜 실행기로 트리를 띄운다. 트리는 띄우기 전에 폴더 정리에 맡긴다(본문이 끄기 전에 실패해도 정리가 끈다). 정리의 끄기는
- * 그 결함이 만드는 답(`expectStop`, 장면마다 하나)으로만 끝날 수 있다: 그 답이면 실행기는 정리됐고, 트리의 프로그램이 끝났는지는
- * `holder`의 정리가 그 뒤에 확인한다. 다른 답(실행기가 끝나지 않음 등)은 그대로 정리의 실패다.
- */
+/** 정리의 끄기는 그 결함이 만드는 답(`expectStop`)으로만 끝날 수 있다: 그 답이면 실행기는 정리됐고 프로그램의 끝은 `holder`의 정리가 그 뒤에 확인한다. */
 function launchFaulted(
   fault: SupervisorFault,
   options: TreeLaunch,
@@ -257,8 +238,7 @@ function launchFaulted(
 describe.skipIf(process.platform === "win32")(
   "stopping a tree on Linux and macOS",
   () => {
-    // #268 PR 2: 표식으로 찾아 끄는 일은 실행기 안에서 한다(신호는 표식을 확인한 바로 그 프로세스에만). 실행기가 트리를 끄지 못했다고
-    // 답하면 서버는 그 실패로 끝내고, 번호로 따로 찾아 신호하지 않는다. 남은 것은 기록에 남아 다음 시작의 복구가 실행기로 정리한다.
+    // 실행기가 트리를 끄지 못했다고 답하면 서버는 그 실패로 끝내고 번호로 따로 찾아 신호하지 않는다. 남은 것은 기록에 남아 다음 시작의 복구가 정리한다.
     it(
       "fails with the supervisor's answer and signals nothing by number itself",
       async () => {
@@ -286,7 +266,7 @@ describe.skipIf(process.platform === "win32")(
         );
         await lifelines.connected(leader.name);
         await lifelines.connected(moved.name);
-        // 진단은 문구가 아니라 원인 코드와 실행기의 답(그대로)으로 남는다(#286, failureCode).
+        // 진단은 문구가 아니라 원인 코드와 실행기의 답(그대로)으로 남는다.
         await expect(tree.stop()).rejects.toMatchObject({
           name: "TreeStopFailure",
           code: "TREE_LEFT",
@@ -300,9 +280,7 @@ describe.skipIf(process.platform === "win32")(
       treeStopTestMs
     );
 
-    // #274 외부 리뷰 1회차 STD-1/SPEC-1: 감독 실행기는 트리의 관리자다. 실행기가 트리의 끝을 확인하지 못했다고 답하고 아직 끝나지
-    // 않았어도, 서버의 끄기는 실행기에 TERM을 보내지 않는다(실행기의 끝을 기다리고, 상한을 넘기면 강제로 끝낸다). 표식 정리는
-    // 실행기 안에서 하고 실행기 자신은 표식을 지니지 않는다(#268 PR 2).
+    // 실행기가 트리의 끝을 확인하지 못했다고 답하고 아직 끝나지 않았어도 서버의 끄기는 실행기에 TERM을 보내지 않는다(끝을 기다리고 상한을 넘기면 강제로 끝낸다).
     it(
       "never signals the supervisor with SIGTERM while it answers the stop",
       async () => {
@@ -342,8 +320,6 @@ describe.skipIf(process.platform === "win32")(
       treeStopTestMs
     );
 
-    // #274 외부 리뷰 2회차 SPEC-4: 트리가 끝났다는 답(`ended`)은 프로그램의 끝(`exit`)이 온 뒤에만 받는다. 프로그램의 끝 없이 온 답은
-    // 약속 위반이라 끄기를 성공으로 보지 않는다.
     it(
       "refuses an end reply that comes without the program's end",
       async () => {
@@ -382,8 +358,6 @@ describe.skipIf(process.platform === "win32")(
       treeStopTestMs
     );
 
-    // #274 외부 리뷰 2회차 SPEC-4: 실행기가 프로그램의 끝을 알리지 않고 끝나면, 프로그램의 끝은 모르는 것이다. 실행기 자신의 종료
-    // 코드를 프로그램의 끝으로 대신 쓰지 않는다.
     it(
       "does not report the supervisor's own exit code as the program's end",
       async () => {
@@ -422,8 +396,7 @@ describe.skipIf(process.platform === "win32")(
       treeStopTestMs
     );
 
-    // SP1: 끄기를 시작한 뒤의 끝은 끄기의 결과로 정한다. 트리가 끝나지 않으면 끄기는 원인과 함께 실패하고, 그 실패로 끝나야 한다.
-    // 대표의 끝만 기다리면 끝나지 않는다.
+    // 끄기를 시작한 뒤의 끝은 끄기의 결과로 정한다. 대표의 끝만 기다리면 끝나지 않는다.
     it(
       "ends a run at its limit with the stop failure when the leader does not end",
       async () => {
@@ -478,9 +451,7 @@ describe.skipIf(process.platform === "win32")(
       runTestMs
     );
 
-    // 트리 끄기의 실패가 아닌 거절(트리가 끝난 뒤 출력이 닫히지 않음)은 트리의 끝을 확인한 뒤에만 난다(`runTree`의 계약). 실행기는 대표의
-    // 끝과 트리의 끝을 답하지만, 대표가 남긴 프로그램이 출력을 쥔 채 남는다(트리 밖의 누군가를 대신한다). 거절은 트리 끄기의 실패가 아니고,
-    // 그때 대표는 이미 끝났으며 출력을 쥔 프로그램만 남았다.
+    // 트리 끄기의 실패가 아닌 거절은 트리의 끝을 확인한 뒤에만 난다(`runTree`의 계약). 대표가 남긴 프로그램이 출력을 쥔 채 트리 밖의 누군가를 대신한다.
     it(
       "rejects an output left open only after the tree's end was confirmed",
       async () => {
@@ -586,8 +557,7 @@ describe.runIf(process.platform === "linux")("stopping a tree on Linux", () => {
   );
 });
 
-// SP2: 끄기는 시작 응답을 상한 없이 기다리지 않는다. 시작 응답 전에 멈춘 감독 실행기는 그 프로세스를 끄고 끝을 확인한 뒤, 트리의 끝을
-// 확인하지 못했다는 원인과 함께 실패한다. 세 OS가 같은 길이다.
+// 시작 응답 전에 멈춘 실행기는 그 프로세스를 끄고 끝을 확인한 뒤, 트리의 끝을 확인하지 못했다는 원인과 함께 실패한다. 세 OS가 같은 길이다.
 describe("stopping a tree whose supervisor never reports its start", () => {
   it(
     "ends the supervisor and fails with the cause within its limit",

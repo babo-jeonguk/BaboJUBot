@@ -3,12 +3,6 @@ import { callArming } from "./call-arming-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { drivenTestFolders, neverAborted } from "./test-folders.ts";
 
-// 호출 문맥으로 고르는 결함의 무장(`@babojubot/process/call-arming`)의 계약. 무장은 감싼 호출과 그것이 일으킨 일에만 보이고, 끝은 그
-// 시험의 자원 소유자(`testFolders`)가 정리의 첫 동기 단계에서 정한다. 끝난 뒤에는 그 호출이 남긴 늦은 일도 무장을 찾지 못해 결함이
-// 시험보다 오래 남지 않는다(#286). 무장의 문맥에서 얻는 자원은 그 소유자의 획득 입구(`acquire(start, release)`)로 간다: 등록이 먼저이고
-// 시작은 그 뒤, 끝난 무장이나 닫힌 소유자는 시작하지 않고 던지며, 소유자의 정리 사슬이 끝을 확인한 뒤 얻은 것만 놓는다.
-
-/** 시험이 직접 부르는 정리를 가진 소유자(`drivenTestFolders`). */
 function owner() {
   const folders = drivenTestFolders();
   return { owner: folders, end: () => folders.cleanup() };

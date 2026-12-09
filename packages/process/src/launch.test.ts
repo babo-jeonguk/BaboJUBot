@@ -36,8 +36,6 @@ import {
 } from "./tree-limits-support.ts";
 import { reportedPid, within } from "./test-support.ts";
 
-// 공용 실행(#262): 띄운 트리를 stop()이 모두 끄고 확인한다. 실제 프로세스로 보고, 남았는지는 번호가 아니라 각 프로세스가 쥔 연결로
-// 본다(#259). 세 OS 모두 실행 시도마다 감독 실행기로 띄우고(#268), 시험 파일마다 준비한다(launcher-setup-support.ts).
 const windows = process.platform === "win32";
 const launchModule = JSON.stringify(
   pathToFileURL(path.join(import.meta.dirname, "launch.ts")).href
@@ -46,13 +44,10 @@ const launchModule = JSON.stringify(
 const folders = testFolders(afterAll);
 /** runTree 시험이 실행에 주는 상한 가운데 가장 긴 것. */
 const treeRunLimitMs = 10_000;
-/** runTree 하나가 돌려주기까지의 상한: 실행의 상한과 그 뒤 트리 끄기·출력 닫힘의 상한 합(`treeRunEndMs`). */
 const treeRunMs = treeRunLimitMs + treeRunEndMs;
 /**
- * 시험마다 띄운 트리와 실행의 소유자. 놓기(트리 끄기)와 진행 중인 실행의 확인은 제품 단계 상한의 합(`treeStopMs`, 실행은
- * `treeRunEndMs`)보다 긴 기한을 받는다: 짧으면 제대로 끝날 끄기를 정리가 먼저 시한으로 실패시키고 제품이 낸 원인은 늦은 실패로만
- * 남는다(획득마다의 놓기 기한은 #270 PR 5b). runTree 시험의 본문은 실행을 `treeRunMs`로 기다리므로, 진행 중인 실행의 끝 확인도 그
- * 값을 덮는다(소유자는 끝 확인 시한보다 긴 본문 기다림을 받지 않는다).
+ * 놓기와 진행 중인 실행의 확인은 제품 단계 상한의 합(`treeStopMs`, `treeRunEndMs`)보다 긴 기한을 받는다: 짧으면 제대로 끝날 끄기를 정리가 먼저 시한으로 실패시킨다.
+ * runTree 시험의 본문은 실행을 `treeRunMs`로 기다리므로 진행 중인 실행의 끝 확인도 그 값을 덮는다.
  */
 const each = testFolders(afterEach, {
   stopTimeoutMs: Math.max(treeRunEndMs + outerMarginMs, treeRunMs),
@@ -83,14 +78,11 @@ beforeEach(async () => {
 
 const keep = "setInterval(() => {}, 1000);";
 const ignoreTerm = 'process.on("SIGTERM", () => {});';
-/** 자식 하나를 띄우는 코드. 자식은 연결 `name`을 쥐고 돈다. */
 const child = (name: string, options: string, body = "") =>
   `process.getBuiltinModule("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(`${lifelines.hold(name)} ${body} ${keep}`)}], ${options});`;
 /**
- * 프로세스가 실행 시도 `lease`의 표식(`BABOJUBOT_PROCESS_LEASE[_n]=<lease>`)을 환경에 지니는가. Linux는 `/proc`의 환경 항목(NUL
- * 구분)을 본다. macOS는 `ps -E`의 한 줄(실행 인자 뒤에 환경이 공백으로 이어 붙는다)뿐이라 항목의 경계를 알 수 없으므로, 공백이 없는
- * 표식(이름과 UUID) 하나가 공백 사이에 통째로 있는지만 본다. 그 줄을 항목 목록으로 나누어 돌려주지 않는다(#288 외부 리뷰 3회차
- * STD-4 같은 모양: OS마다 모양이 다른 값을 공백으로 나누지 않는다).
+ * macOS는 `ps -E`의 한 줄(실행 인자 뒤에 환경이 공백으로 이어 붙는다)뿐이라 항목의 경계를 알 수 없어, 공백이 없는 표식 하나가 공백 사이에 통째로 있는지만 본다.
+ * OS마다 모양이 다른 그 줄을 공백으로 나눠 항목 목록으로 돌려주지 않는다.
  */
 function carriesLease(pid: number, lease: string): boolean {
   const mark = new RegExp(`^BABOJUBOT_PROCESS_LEASE(_\\d+)?=${lease}$`);
@@ -98,7 +90,7 @@ function carriesLease(pid: number, lease: string): boolean {
     return readFileSync(`/proc/${pid}/environ`, "latin1")
       .split("\0")
       .some((entry) => mark.test(entry));
-  // ps가 실패하면(띄우기 오류, 종료 코드, 상한의 SIGKILL) 그 오류가 원인 그대로 던져진다(#319 외부 리뷰 4회차 STD-6).
+  // ps가 실패하면(띄우기 오류, 종료 코드, 상한의 SIGKILL) 그 오류가 원인 그대로 던져진다.
   const listing = execFileSync(
     "ps",
     ["-E", "-ww", "-o", "command=", "-p", String(pid)],
@@ -109,10 +101,8 @@ function carriesLease(pid: number, lease: string): boolean {
   ).test(listing);
 }
 let count = 0;
-/** 시험마다 겹치지 않는 연결 이름. */
 const unique = (label: string) => `${label}-${++count}`;
 
-/** 이 시험이 띄우는 트리. 등록한 뒤 띄우고, 시험마다 소유자가 끈다. */
 function ownedTree(options: Parameters<typeof launchTree>[0]) {
   return each.acquire(
     () => launchTree(options),
@@ -282,9 +272,7 @@ describe("launchTree", () => {
     await tree.stop();
   });
 
-  // 서버가 강제로 끝나면 제어 통로가 끊기고, 감독 실행기가 자기 트리(대표와 같은 그룹의 자손, Windows는 묶음 전체)를 끄고 끝을
-  // 확인한다(#268). 다음 시작의 복구에 맡기지 않는다. Linux는 그룹 밖으로 나간 고아도, 두 OS 모두 표식을 가진 프로그램도 실행기가
-  // 끈다(아래 시험).
+  // 서버가 강제로 끝나면 제어 통로가 끊기고 감독 실행기가 자기 트리를 끄고 끝을 확인한다(다음 시작의 복구에 맡기지 않는다).
   // 서버는 이 시험이 띄운 트리의 대표이고, killLeader로 서버만 강제로 끝낸다.
   it(
     "stops the tree when the process that launched it is killed",
@@ -323,8 +311,7 @@ describe("launchTree", () => {
     treeStopTestMs
   );
 
-  // #268 PR 2: 서버가 죽으면 서버 쪽 정리는 돌지 못한다. 트리 밖(다른 subreaper 아래, systemd-run 등)으로 나가 이 실행 시도의
-  // 표식만 지닌 프로그램도 감독 실행기가 표식으로 찾아 끈다. 시험은 대표가 알린 자기 표식을 지닌 프로그램을 트리 밖에 띄운다.
+  // 서버가 죽으면 서버 쪽 정리는 돌지 못한다. 트리 밖으로 나가 이 실행 시도의 표식만 지닌 프로그램도 감독 실행기가 표식으로 찾아 끈다.
   it.skipIf(windows)(
     "stops what carries the run's marker outside the tree when the process that launched it is killed",
     async () => {
@@ -377,8 +364,7 @@ describe("launchTree", () => {
     treeStopTestMs
   );
 
-  // 감독 실행기는 트리의 관리자다. 실행 시도의 표식은 실행기가 띄우는 프로그램에만 주고 실행기 자신은 지니지 않는다. 그래야 표식
-  // 정리가 트리를 끄는 중인 실행기에 신호를 보내지 않는다(#274 외부 리뷰 1회차 STD-1/SPEC-1). Windows는 표식 정리가 없다.
+  // 실행기 자신은 표식을 지니지 않는다: 그래야 표식 정리가 트리를 끄는 중인 실행기에 신호를 보내지 않는다. Windows는 표식 정리가 없다.
   it.skipIf(windows)(
     "keeps the run's marker off its supervisor",
     async () => {
@@ -402,8 +388,7 @@ describe("launchTree", () => {
     markerTestMs
   );
 
-  // 프로그램이 끝나면 그 출력은 감독 실행기가 살아 있는 동안에도 닫힌다. 실행기는 물려준 표준 입력·출력·오류의 자기 사본을 쥐지 않고,
-  // 프로그램에는 표준 핸들만 물려준다(#263에서 Windows 출력이 실행기가 끝날 때까지 닫히지 않던 경우). 닫힘을 시간으로 기다리지 않는다.
+  // 실행기는 물려준 표준 입력·출력·오류의 자기 사본을 쥐지 않으므로 프로그램이 끝나면 실행기가 살아 있어도 출력이 닫힌다. 닫힘을 시간으로 기다리지 않는다.
   it(
     "closes the output when the program ends, while its supervisor still runs",
     async () => {
@@ -445,10 +430,7 @@ describe("launchTree", () => {
   );
 });
 
-/**
- * 이 시험 프로세스와 따로 돈 Node.js 프로그램(모듈)의 표준 출력 줄. 감독 실행기 준비는 프로세스 전체의 상태라, 준비하지 않았거나 다른
- * 실행기를 준비한 프로세스는 따로 띄워 본다. 그 프로그램이 실패하면 오류·종료 코드·신호·stderr를 담은 오류가 던져진다.
- */
+/** 감독 실행기 준비는 프로세스 전체의 상태라, 준비하지 않았거나 다른 실행기를 준비한 프로세스는 따로 띄워 본다. */
 function separately(module: string, env: NodeJS.ProcessEnv = process.env) {
   return execFileSync(process.execPath, ["--input-type=module", "-e", module], {
     encoding: "utf8",
@@ -467,8 +449,6 @@ const tryLaunch = `try {
 }`;
 
 describe("launchTree without a supervisor", () => {
-  // 감독 실행기를 준비하지 않은 프로세스에서는 실행기 없이 띄우지 않고 이유와 함께 거절한다(작업자 실행기의 쓰임). Node.js가 직접
-  // 띄우는 길은 없다(#268).
   it(
     "refuses to start when no supervisor was prepared",
     () => {
@@ -519,11 +499,7 @@ describe("launchTree without a supervisor", () => {
     await chmod(file, 0o755);
     return file;
   }
-  /**
-   * 셸 가짜 실행기가 띄우는 Node 보유 프로그램의 셸 명령(#288 parent 점검: 번호 신원). 그 프로그램은 자기 번호를 파일에 남긴 뒤 연결을
-   * 쥐고, 물려받은 핸들(제어 통로)도 그대로 쥔다. 정리는 시험이 끝날 때 그 연결이 열려 있음을 본 직후에만 그 번호로 끄고, 끝은 연결의
-   * 닫힘으로 본다. `sleep`처럼 번호만 남기면 그 번호가 아직 그 프로그램인지 볼 수단이 없다.
-   */
+  /** `sleep`처럼 번호만 남기면 그 번호가 아직 그 프로그램인지 볼 수단이 없어, 번호를 남긴 뒤 연결을 쥐는 Node 프로그램을 띄운다. */
   async function shellHolder(label: string) {
     const name = unique(label);
     const pidFile = path.join(dataDir, `${name}.pid`);
@@ -539,8 +515,7 @@ describe("launchTree without a supervisor", () => {
     separately(`import { launchTree, prepareSupervisor } from ${launchModule};
        console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(file)} })));`);
 
-  // 준비의 시험 실행은 실제 실행과 같은 약속을 처음부터 끝까지 본다(#274 외부 리뷰 1회차 SPEC-2). 약속 판을 알리고 끝 답을
-  // 흉내 내도, 프로그램을 띄웠다는 답(`ok`) 없이 프로그램의 끝을 알리는 파일은 실행기로 쓰지 않는다.
+  // 약속 판을 알리고 끝 답을 흉내 내도, 프로그램을 띄웠다는 답(`ok`) 없이 프로그램의 끝을 알리는 파일은 실행기로 쓰지 않는다.
   it.skipIf(windows)(
     "refuses a file that answers like a supervisor but starts nothing",
     async () => {
@@ -557,8 +532,7 @@ describe("launchTree without a supervisor", () => {
     separatelyTestMs
   );
 
-  // 준비의 시험 실행 전체에 시한이 하나 있다(#274 외부 리뷰 1회차 STD-2). 잘못 만든 실행기가 제어 통로를 자손에게 넘기고 끝나 통로가
-  // 닫히지 않아도, 준비는 시한 안에 원인과 함께 실패한다.
+  // 잘못 만든 실행기가 제어 통로를 자손에게 넘기고 끝나 통로가 닫히지 않아도 준비는 시한 안에 원인과 함께 실패한다.
   it.skipIf(windows)(
     "gives up a trial at its time limit when a child keeps the control channel open",
     async () => {
@@ -576,8 +550,7 @@ describe("launchTree without a supervisor", () => {
     separatelyTestMs
   );
 
-  // #274 외부 리뷰 2회차 STD-3: 시험 실행이 시한을 넘기면 실행기를 강제로 끝낸 뒤 그 끝까지 상한 안에서 확인한다. 끝을 확인하지
-  // 못하면(여기서는 강제 종료 신호가 닿지 않게 막았다) "시한 초과"와 "끝 확인 실패"를 둘 다 알린다. 끝을 보지 않고 실패만 돌려주지 않는다.
+  // 강제 종료 신호가 닿지 않게 막아 끝을 확인하지 못하게 한다: "시한 초과"와 "끝 확인 실패"를 둘 다 알려야 한다.
   it.skipIf(windows)(
     "confirms the supervisor's end after the trial's time limit, and says when it cannot",
     async () => {
@@ -608,8 +581,7 @@ describe("launchTree without a supervisor", () => {
     treeStopTestMs
   );
 
-  // #274 외부 리뷰 2회차 SPEC-3: 물려받은 표식이 이 제품이 만든 모양이 아니면(개행 등) 제어 통로로 넘기지 않고 실행을 거절한다.
-  // 그 값을 그대로 넘기면 새 실행 시도의 표식이 빠진 채 프로그램이 돌아, 표식 정리가 그 자손을 놓친다.
+  // 물려받은 표식을 그대로 넘기면 새 실행 시도의 표식이 빠진 채 프로그램이 돌아 표식 정리가 그 자손을 놓친다.
   it(
     "refuses to pass on an inherited marker that this product did not make",
     () => {
@@ -650,8 +622,7 @@ describe("launchTree without a supervisor", () => {
     separatelyTestMs
   );
 
-  // #283 외부 리뷰 4회차 SPEC-4: 같은 판 4라도 첫 메시지에 시작 시각 칸이 없는 실행기(그 칸을 더하기 전에 빌드한 것)는 쓰지 않는다.
-  // 기록이 시작 시각 없이 남지 않게, 준비에서 다시 빌드하라는 이유로 거절한다.
+  // 같은 판 4라도 첫 메시지에 시작 시각 칸이 없는 실행기는 기록이 시작 시각 없이 남지 않게 준비에서 거절한다.
   it.skipIf(windows)(
     "refuses a protocol 4 supervisor whose first message has no start",
     async () => {
@@ -706,8 +677,7 @@ describe("runTree", () => {
       "the tree run did not end"
     );
 
-  // 대표는 남길 자식이 연결을 쥔 것을 그 자식의 신호로 본 뒤에 끝난다(#286). 시간(200ms)으로 기다리면 느린 실행기에서 자식이 연결하기
-  // 전에 트리 끄기로 끝나, 연결이 닫히는 것을 볼 수 없었다.
+  // 대표는 남길 자식이 연결을 쥔 것을 그 자식의 신호로 본 뒤에 끝난다: 시간으로 기다리면 느린 실행기에서 자식이 연결하기 전에 트리 끄기로 끝난다.
   it(
     "returns the output and exit code, and stops what the program left",
     async () => {

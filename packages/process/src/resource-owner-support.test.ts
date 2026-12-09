@@ -10,7 +10,6 @@ import { testFolders } from "./test-folders.ts";
 
 const folders = testFolders();
 
-// 러너 hook이 없는 곳의 소유자 어댑터: 본문이 끝나면 소유자를 정리하고, 정리 실패가 본문의 원래 실패를 가리지 않는다.
 describe("withOwner", () => {
   it("returns what the body returns after releasing what it acquired, latest first, and removing its folder", async () => {
     const ran: string[] = [];
@@ -75,7 +74,7 @@ describe("withOwner", () => {
         folderMakeMs,
         "the folder was not made"
       );
-      // 놓기가 실패하면 정리는 폴더를 지우지 않는다(소유자 정리 3단계). 남긴 폴더는 이 시험의 소유자가 지운다.
+      // 놓기가 실패하면 정리는 폴더를 지우지 않는다. 남긴 폴더는 이 시험의 소유자가 지운다.
       folders.adopt(folder);
       owner.own(async () => {
         throw server;
@@ -107,7 +106,6 @@ describe("withOwner", () => {
   });
 });
 
-// 엿보기의 되돌리기는 엿보기를 만들기 전에 소유자에 맡긴다: 먼저 맡긴 것이라 그 뒤에 얻은 것을 놓은 뒤에 되돌린다.
 describe("ownedSpy", () => {
   it("restores the spied method after what was acquired later is released", async () => {
     const target = { greet: () => "real" };

@@ -13,8 +13,6 @@ it("reads the fields after the command name", () => {
   expect(fields[19]).toBe("148788766");
 });
 
-// 상태 글자는 주 스레드의 것이다. 여러 스레드 프로그램(Node.js)은 주 스레드가 좀비가 된 뒤에도 다른 스레드가 돌거나 끝나는 중이고
-// (주 스레드만 끝난 프로그램은 계속 돈다), 그 자식은 마지막 스레드가 끝나야 넘어간다. 그래서 스레드가 둘 이상인 좀비는 아직 돈다.
 it("counts a process as running until its last thread ends", () => {
   expect(statRuns(statFields(stat("S", 1)))).toBe(true);
   expect(statRuns(statFields(stat("R", 7)))).toBe(true);

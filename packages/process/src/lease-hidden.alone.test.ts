@@ -13,11 +13,8 @@ import {
 } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
 
-// 환경을 읽을 수 없게 막은 프로그램(gpg-agent·ssh-agent처럼 PR_SET_DUMPABLE 0)은 표식을 확인할 수 없다(#219, PR #220 외부 리뷰 SPEC-2).
-// 이 실행 시도가 시작한 뒤 실행기와 같은 cgroup에 생긴 같은 사용자의 산 프로그램이면 우리 것일 수 있어, 감독 실행기는 신호하지 않고
-// "확인하지 못함"으로 답한다(#268 PR 2). 여기서는 재시작 복구의 정리(`cleanThroughSupervisor`)로 본다.
-// 이 시험이 띄운 프로그램은 같은 시각의 다른 시험 실행 시도에도 그렇게 보이므로, 이 파일은 다른 시험과 겹치지 않게 따로 돈다.
-// 띄운 프로그램은 Node 자식 객체로 끝낸다(끝을 본 자식에는 신호하지 않는다, #288 parent 점검: 번호 신원).
+// 환경을 읽을 수 없게 막은 프로그램(PR_SET_DUMPABLE 0)이 실행 시도 뒤 같은 cgroup에 생긴 같은 사용자의 산 프로그램이면 실행기는 신호하지 않고 "확인하지 못함"으로 답한다.
+// 이 시험이 띄운 프로그램은 같은 시각의 다른 시험 실행 시도에도 그렇게 보이므로 이 파일은 따로 돈다.
 const folders = testFolders();
 
 const hide =

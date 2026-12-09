@@ -48,9 +48,8 @@ const drivenEndConfig = fileURLToPath(
   new URL("./driven-end-run/vitest.config.ts", import.meta.url)
 );
 /**
- * 따로 실행하는 vitest(트리)의 상한. 넘기면 트리를 끄고 그 까닭과 표준 오류로 실패한다(`ownedTreeRun`). 안에서 차례로 거치는 이름
- * 상한(시험 하나, 시험 끝 정리 hook 하나, 실행을 마치는 정리; driven-end-run/limits.ts)의 합에, 이름 상한이 없는 프로그램 둘(vitest 명령
- * 자기 몫과 그것이 띄우는 작업 프로세스)마다 `childCommandMs`를 더한다.
+ * 따로 실행하는 vitest(트리)의 상한: 안에서 차례로 거치는 이름 상한(driven-end-run/limits.ts)의 합에, 이름 상한이
+ * 없는 프로그램 둘(vitest 명령 자기 몫과 그것이 띄우는 작업 프로세스)마다 `childCommandMs`를 더한다.
  */
 const drivenEndLimitMs =
   drivenTestMs + drivenHookMs + drivenTeardownMs + 2 * childCommandMs;
@@ -98,11 +97,8 @@ vi.mock("node:fs/promises", async (original) => {
 
 // 정리는 폴더를 쓰던 것이 모두 끝난 뒤에 폴더를 지운다. 정리를 시험이 직접 부른다(`drivenTestFolders`).
 
-// 정리를 시험이 직접 부르는 소유자도, 본문이 정리를 부르지 않고 끝나면 같은 정리가 그 시험의 끝에 돈다. 그 정리를 받는 쪽은 러너다
-// (다른 소유자의 놓기로 맡기면 모으는 정리 사슬이 그 놓기의 기한 아래에 놓인다). 시험 끝의 정리는 그 시험이 끝난 뒤에야 보이므로,
-// 그런 시험 하나(driven-end-run/)를 따로 실행하고 이 시험이 그 실행의 결과와 놓기가 남긴 흔적을 본다(CODING_STANDARDS.md#격리).
-// 앞 시험의 놓기가 describe의 배열에 넣고 다음 시험이 그 배열을 단언하던 모양은 뒤 시험만 돌리면 결함 없이 실패했다(#270 PR 5a 외부
-// 리뷰 1회차 STD-1).
+// 본문이 정리를 부르지 않고 끝나면 같은 정리가 시험 끝에 돌고 러너가 받는다(다른 소유자의 놓기로 맡기면 그 놓기의 기한 아래에 놓인다).
+// 시험 끝의 정리는 그 시험이 끝난 뒤에야 보이므로, 그런 시험 하나(driven-end-run/)를 따로 실행해 결과와 흔적을 본다(CODING_STANDARDS.md#격리).
 it(
   "runs the cleanup of an owner the test drives when a test ends without calling it",
   async () => {
@@ -155,12 +151,9 @@ it(
   folderMakeMs + ownedTreeRunMs(drivenEndLimitMs) + outerMarginMs
 );
 
-// 본문이 정리를 부른 뒤 끝나기 전에 실패하면 시험 끝의 정리가 다시 불린다. 그 정리는 진행 중인 정리가 끝날 때까지 기다린다: 바로
-// 끝나면 시험이 끝난 뒤에도 앞 정리가 돌아, 그 실패가 다른 시험에 붙었다. 앞 정리의 결과는 그것을 부른 쪽이 받는다.
-// 놓기는 늦게 얻은 것부터 차례로 돈다. 끝나지 않는 놓기는 소유자의 놓기 기한(50 ms)에서 끊기고, 그 뒤에야 먼저 얻은 것의 놓기가
-// 돈다. 다시 부른 정리가 끝났을 때 그 놓기가 이미 돌았으면 앞 정리가 마지막 놓기를 마칠 때까지 기다린 것이다(이 소유자는 폴더를
-// 얻지 않아 놓기 뒤의 폴더 지우기 단계는 비어 있다). 시험이 여는 문을 두지 않아, 본문이 먼저
-// 실패해도 정리는 그 기한에서 끝난다.
+// 본문이 정리를 부른 뒤 실패하면 시험 끝의 정리가 다시 불리고, 진행 중인 정리의 끝을 기다린다: 바로 끝나면 앞 정리의 실패가 다른 시험에 붙는다.
+// 놓기는 늦게 얻은 것부터 돌고 끝나지 않는 놓기는 놓기 기한(50 ms)에서 끊긴다. 다시 부른 정리가 끝났을 때 먼저 얻은 것의 놓기가
+// 이미 돌았으면 앞 정리가 마지막 놓기를 마칠 때까지 기다린 것이다.
 it("makes a later call of its cleanup wait for the cleanup already running", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 50 });
   const releasedLast = vi.fn();
@@ -567,7 +560,7 @@ it("releases what uses the folders before removing them, and keeps the folders w
 });
 
 // 놓기 하나는 소유자가 주는 기한 하나 안에서 끝난다. 놓기 안의 차례 대기는 그 기한을 나눠 쓰므로 그 합이 바깥 상한을 넘지 못하고,
-// 시한이 지나면 그때 기다리던 단계를 밝혀 실패한다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
+// 시한이 지나면 그때 기다리던 단계를 밝혀 실패한다.
 it("gives each release one deadline that its stages share, and names the stage still waiting when it passes", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 50 });
   const root = await test.within(
@@ -589,7 +582,7 @@ it("gives each release one deadline that its stages share, and names the stage s
   expect(existsSync(root)).toBe(true);
 });
 
-// "remove folder"는 폴더 경로를 얻는 획득만 받는다. 다른 값을 문자열로 바꿔 지우지 않는다(외부 리뷰 4회차 권고 A).
+// "remove folder"는 폴더 경로를 얻는 획득만 받는다. 다른 값을 문자열로 바꿔 지우지 않는다.
 it("takes a folder removal only for an acquisition that yields a folder path", async () => {
   const test = drivenTestFolders();
   // @ts-expect-error -- 경로가 아닌 값의 획득은 폴더 지우기로 놓을 수 없다.
@@ -634,10 +627,9 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   expect(existsSync(late)).toBe(true);
 });
 
-// 소유자의 상한 있는 기다림은 획득 하나를 그 자체로만 기다린다. 다른 Promise를 대신 기다리는 넷째 인수가 있으면 한 획득을 기다린다며
-// 다른 획득의 끝을 기다릴 수 있었다(#270 PR 5c-1 외부 리뷰 2회차 STD-2-R2). 여러 획득은 획득마다 기다리고 표준 조합으로 묶는다.
-// 기다림은 그 획득의 거절을 받았다고 치지 않으므로, race가 받지 않은 획득이 뒤에 거절해도 정리가 원인과 함께 알린다. 다른 신호와의
-// race는 `gate`·`signal`의 `arrived(…, unless)`다.
+// 소유자의 상한 있는 기다림은 획득 하나를 그 자체로만 기다린다: 다른 Promise를 대신 기다리면 한 획득을 기다린다며 다른 획득의 끝을 기다린다.
+// 여러 획득은 획득마다 기다려 표준 조합으로 묶고, 다른 신호와의 race는 `gate`·`signal`의 `arrived(…, unless)`다.
+// 기다림은 그 획득의 거절을 받았다고 치지 않으므로, race가 받지 않은 획득이 뒤에 거절해도 정리가 원인과 함께 알린다.
 it("waits on one acquisition at a time, and reports the later failure of the one a race did not take", async () => {
   const test = drivenTestFolders();
   const gate = Promise.withResolvers<void>();
@@ -669,9 +661,8 @@ it("waits on one acquisition at a time, and reports the later failure of the one
   });
 });
 
-// 기다림이 끝났다고 부른 쪽이 그 결과를 받은 것은 아니다: race가 받지 않은 기다림, 본문이 단언에서 실패해 버린 기다림의 끝은 아무도
-// 보지 않는다. 그래서 정리는 거절로 끝난 획득을 기다림과 상관없이 원인과 함께 알린다. race 뒤 본문이 남은 획득을 다시 기다리지 않고
-// 나가도(단언 실패와 같은 길), 그 획득이 제 상한 안에 거절한 원인이 정리에 닿는다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
+// 기다림이 끝났다고 부른 쪽이 그 결과를 받은 것은 아니다(race가 받지 않은 기다림, 단언 실패로 버린 기다림). 그래서 정리는 거절로 끝난 획득을
+// 기다림과 상관없이 원인과 함께 알린다: race 뒤 본문이 남은 획득을 다시 기다리지 않고 나가도 그 거절이 정리에 닿는다.
 it("reports the failure of an acquisition the body left after a race, though its wait ended with that failure", async () => {
   const test = drivenTestFolders();
   const gate = Promise.withResolvers<void>();
@@ -762,7 +753,7 @@ it("reports an expected failure that came only after the wait for it timed out",
 });
 
 // 러너가 시한으로 본문을 버리면 본문의 기다림은 남은 채 정리가 돈다. 정리가 닫으며 끝낸 획득의 거절은 버려진 기다림이 받아도 시험이
-// 받은 것이 아니다: 표시는 소유자가 열린 동안 받은 거절에만 선다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3와 같은 원인).
+// 받은 것이 아니다: 표시는 소유자가 열린 동안 받은 거절에만 선다.
 it("reports a failure the cleanup caused even when a wait the body left behind takes it", async () => {
   const test = drivenTestFolders();
   const failure = new Error("the call was cut off by the cleanup");
@@ -800,7 +791,7 @@ it("refuses to wait on a promise that is not one of its acquisitions", async () 
 
 // 본문이 획득을 기다리는 시한은 정리가 그 끝을 확인하는 시한(`startMs`, 생략하면 소유자의 `stopTimeoutMs`)을 넘지 않는다. 넘으면 본문이
 // 먼저 실패한 길에서 정리가 정상 길의 끝을 기다리지 못하고 실패로 알린다. 그 어긋남을 기다리기 전에 거절한다. gate·signal의 도착
-// 기다림은 끝을 기다리는 것이 아니라(정리가 첫 단계에서 gate를 연다) 대조하지 않는다(#270 PR 5c-2 외부 리뷰 1회차 STD-4).
+// 기다림은 끝을 기다리는 것이 아니라(정리가 첫 단계에서 gate를 연다) 대조하지 않는다.
 it("refuses a bounded wait longer than its owner confirms the acquisition's end, and takes one as long or shorter", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 100 });
   const call = test.acquire(async () => 1, "ends by itself", "the call");
@@ -838,7 +829,7 @@ it("refuses a bounded wait longer than its owner confirms the acquisition's end,
 });
 
 // 획득은 그 소유자의 상한 있는 기다림으로만 기다린다. 소유자의 `within`은 획득의 거절을 정리에서 알리는 입구라, 일반 `within`으로
-// 감싼 획득을 lint가 기다림으로 세면 그 입구를 거치지 않은 자리가 생긴다. 그래서 형 검사가 막는다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
+// 감싼 획득을 lint가 기다림으로 세면 그 입구를 거치지 않은 자리가 생긴다. 그래서 형 검사가 막는다.
 it("leaves an acquisition to its owner's bounded wait, not the plain one", async () => {
   const test = drivenTestFolders();
   const call = test.acquire(async () => 1, "ends by itself", "the call");
@@ -848,7 +839,7 @@ it("leaves an acquisition to its owner's bounded wait, not the plain one", async
 });
 
 // 소유자 정리는 단계마다 제 상한(획득 확인 시한, 놓기마다의 기한, 폴더 지우기 시한)이 있어 끝이 그 합으로 정해진다. 러너의 hook 시한이
-// 그 위를 감싸면 시한이 먼저 끝나 사슬이 모은 실패가 사라진다(#270 PR 5 감독 결정: 소유자 정리는 러너 시한 밖).
+// 그 위를 감싸면 시한이 먼저 끝나 사슬이 모은 실패가 사라진다. 그래서 소유자 정리는 러너 시한 밖에서 돈다.
 it("registers its cleanup with no runner limit, since each stage of it has its own", () => {
   const timeouts: (number | undefined)[] = [];
   testFolders((_cleanup: () => Promise<void>, timeout?: number) => {
@@ -883,7 +874,7 @@ it("reports a release that fails after its deadline passed as a late failure", a
 }, 10_000);
 
 // 시험 중간에 놓아야 하는 자원(포트 비우기, 닫힘 뒤의 동작 보기)은 그 획득의 놓기를 지금 한 번 돌린다. 정리는 놓기를 다시 돌리지 않고 같은
-// 실행의 결과를 받는다. 자리마다 "한 번만 닫기"를 손으로 짜면 같은 모양이 파일마다 복사됐다(#270 PR 5).
+// 실행의 결과를 받는다.
 it("ends an acquisition once when the test asks, and its cleanup receives that same end", async () => {
   const test = drivenTestFolders();
   const releases: string[] = [];
@@ -910,8 +901,7 @@ it("ends an acquisition once when the test asks, and its cleanup receives that s
   expect(releases).toEqual(["a server", "a program"]);
 });
 
-// 시험은 비동기로 얻은 값을 받자마자 그 값으로 끝을 청할 수 있다. 소유자가 값을 획득의 끝보다 늦게(몇 차례 뒤에) 등록하면, 받은 직후의
-// 끝은 그 값을 모른다며 거절됐다(#270 PR 5b).
+// 시험은 비동기로 얻은 값을 받자마자 그 값으로 끝을 청할 수 있다: 소유자가 값을 획득의 끝보다 늦게 등록하면 받은 직후의 끝은 그 값을 모른다며 거절한다.
 it("ends a value the test asks to end right after receiving it", async () => {
   const test = drivenTestFolders();
   const releases: string[] = [];
@@ -950,8 +940,8 @@ it("refuses to end what is not one of its acquisitions", async () => {
   );
 });
 
-// 획득마다 정하는 시한(#270 PR 5b). 소유자 하나가 시작·놓기에 걸리는 시간이 다른 자원(시험 DB, 내장 Postgres, 폴더)을 함께 얻는다. 소유자
-// 단위 시한 하나로는 짧은 자원에 맞추면 긴 자원의 끝을 확인하기 전에 정리가 포기하고, 긴 자원에 맞추면 짧은 자원의 멈춤을 늦게 알렸다.
+// 획득마다 정하는 시한. 소유자 하나가 시작·놓기에 걸리는 시간이 다른 자원(시험 DB, 내장 Postgres, 폴더)을 함께 얻는다. 소유자
+// 단위 시한 하나로는 짧은 자원에 맞추면 긴 자원의 끝을 확인하기 전에 정리가 포기하고, 긴 자원에 맞추면 짧은 자원의 멈춤을 늦게 알린다.
 
 it("confirms each acquisition in progress within its own start limit and names the one that did not end", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 10_000 });
@@ -991,22 +981,18 @@ it("gives a release its own deadline instead of the owner's", async () => {
   );
 }, 5_000);
 
-/**
- * 시계 seam 시험의 소유자 시한(`stopTimeoutMs`). seam은 확인마다 이 값을 실제 시간 안전망으로 두므로, 그 시험들의 러너 시한은 이것에서
- * 계산한다(#315 외부 리뷰 3회차 STD-2-R3: 손 숫자 러너 시한 5초가 안전망 10초보다 짧았다).
- */
+/** 시계 seam 시험의 소유자 시한(`stopTimeoutMs`). seam은 확인마다 이 값을 실제 시간 안전망으로 두므로 그 시험들의 러너 시한은 이것에서 계산한다. */
 const seamStopTimeoutMs = 10_000;
 /** 시계 seam 시험이 정리 뒤 늦은 실패의 보고를 기다리는 상한. */
 const seamLateReportMs = 2_000;
 /**
- * 시계 seam 시험의 러너 시한(보고 없이 끊는 시한): 그 안에서 차례로 도는 보고하는 시한 값의 합에 여유를 더한다. 사슬은 세 시험 가운데 가장
- * 긴 것이다: 정리의 확인(획득들을 함께 기다리고 실제 시간 안전망 `seamStopTimeoutMs`), 확인된 획득 하나의 놓기 기한(소유자 `stopTimeoutMs`),
- * 정리 뒤 본문이 늦은 실패의 보고를 기다리는 상한(`seamLateReportMs`). 폴더를 얻지 않아 지우기 기한은 없다(#315 외부 리뷰 4회차 감독 결정:
- * 안전망만 덮던 15초는 놓기 기한을 빠뜨렸다).
+ * 시계 seam 시험의 러너 시한(보고 없이 끊는 시한): 가장 긴 사슬의 보고하는 시한 합에 여유를 더한다. 그 사슬은 정리의 확인(실제 시간 안전망
+ * `seamStopTimeoutMs`), 확인된 획득 하나의 놓기 기한(소유자 `stopTimeoutMs`), 늦은 실패 보고를 기다리는 상한(`seamLateReportMs`)이다.
+ * 폴더를 얻지 않아 지우기 기한은 없다.
  */
 const seamTestMs = 2 * seamStopTimeoutMs + seamLateReportMs + outerMarginMs;
 
-// 패키지 안 seam(#315 외부 리뷰 2회차 STD-2-R2): 정리의 확인 시한(`startMs`)은 받은 시계로 잰다. 놓기·지우기 기한은 실제 시간이다.
+// 패키지 안 seam: 정리의 확인 시한(`startMs`)은 받은 시계로 잰다. 놓기·지우기 기한은 실제 시간이다.
 it(
   "measures the cleanup's confirmation limits on the clock it was given",
   async () => {
@@ -1043,8 +1029,8 @@ it(
 
 /** 아래 시험의 소유자 시한이자 seam의 실제 시간 안전망. */
 const backstopMs = 50;
-// 시계를 옮기지 않아도 정리는 끝난다: 확인마다 실제 시간 상한(소유자의 `stopTimeoutMs`)이 있다(#315 외부 리뷰 2회차 변경분 점검 F1).
-// 없으면 시계를 옮기기 전에 실패한 본문 뒤의 정리가 옮겨지지 않는 시계를 기다리며 끝나지 않고, 그 실패도 알리지 못했다.
+// 시계를 옮기지 않아도 정리는 끝난다: 확인마다 실제 시간 상한(소유자의 `stopTimeoutMs`)이 있다. 없으면 시계를 옮기기 전에 실패한
+// 본문 뒤의 정리가 옮겨지지 않는 시계를 기다리며 끝나지 않고 그 실패도 알리지 못한다.
 // 시험 상한은 안전망 위에 여유를 두고, 러너 시한은 그 위에 다시 여유를 둔다.
 it(
   "ends the cleanup on the real clock when the test never moves the clock it gave",
@@ -1082,14 +1068,9 @@ it(
   backstopMs + 2 * outerMarginMs
 );
 
-// 확인 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다(#315 외부 리뷰 1회차 STD-3). 정리는 모든 획득의 확인을 함께 기다리므로, 시한이
-// 짧은 획득의 확인을 포기한 뒤에도 다른 획득을 기다린다. 그 사이 늦게 끝난 획득을 다시 읽어, 확인하지 못한 것을 놓거나 그 거절을 판정했다.
-// 순서는 시험의 문장 순서로만 선다(#315 외부 리뷰 2회차 STD-2-R2: 같은 길이 타이머의 차례는 Node가 보장하지 않는다). 확인 시한은 시험이
-// 옮기는 시계(`manualClock`, 패키지 안 seam `drivenTestFoldersOn`)로 잰다. `clock.advance(1)`은 빠른 획득의 확인 시한을 그 자리에서
-// 동기로 거절하고, 빠른 획득은 그 뒤에 끝난다. 확인의 경쟁(race)을 정하는 job은 먼저 정해진 시한 쪽 것이 먼저 job 큐에 들어가고 큐는 넣은
-// 차례대로 돌므로(ECMAScript 명세), 경쟁은 시한 쪽으로 선다. 늦게 끝난 결과를 기록하는 job은 본문이 그 끝을 받아 느린 획득을 끝내기 전에
-// 생겨, 느린 획득의 확인보다 먼저 돈다. 느린 획득의 확인 시한(10초)은 시계를 옮기지 않으므로 울리지 않는다(실제 시간 상한은
-// `seamStopTimeoutMs`라 러너 시한 `seamTestMs`보다 먼저 끝난다).
+// 확인 결과는 획득마다 그 확인이 끝나는 자리에서 한 번 정한다: 정리가 다른 획득을 기다리는 사이 늦게 끝난 것을 다시 읽지 않는다.
+// 순서는 시험의 문장 순서로만 선다(같은 길이 타이머의 차례는 Node가 보장하지 않는다). 확인 시한은 시험이 옮기는 시계(`manualClock`)로 잰다.
+// `clock.advance(1)`이 빠른 획득의 확인 시한을 동기로 거절한 뒤 빠른 획득이 끝나고, 먼저 job 큐에 든 시한 쪽이 경쟁을 이긴다(ECMAScript 명세).
 
 it(
   "does not release an acquisition that ended only after its confirmation gave up, while the cleanup waited for another",
@@ -1209,8 +1190,8 @@ it(
   seamTestMs
 );
 
-// 확인 뒤 놓기(`whenEnded`, #270 PR 5b). 다른 자원이 쓰는 것(시험 DB)을 지우는 일은 그것을 쓰는 것이 모두 멈춘 것을 확인한 뒤에만 한다.
-// 함수 놓기는 앞 놓기가 실패해도 돌므로(쓰는 서버를 끄지 못했어도 DB를 지웠다), 지우기는 폴더 지우기와 같은 조건에서 돈다.
+// 확인 뒤 놓기(`whenEnded`). 다른 자원이 쓰는 것(시험 DB)을 지우는 일은 그것을 쓰는 것이 모두 멈춘 것을 확인한 뒤에만 한다.
+// 함수 놓기는 앞 놓기가 실패해도 돌아 쓰는 서버를 끄지 못해도 DB를 지우므로, 지우기는 폴더 지우기와 같은 조건에서 돈다.
 
 it("runs a release after the end only once every release confirmed its end, latest first, before removing the folders", async () => {
   const test = drivenTestFolders();
@@ -1343,8 +1324,8 @@ it("refuses to end early a release that waits for everything to end", async () =
   await test.cleanup();
 });
 
-// 시작이 거절됐을 때의 판정(`failedStart`, #270 PR 5b). 시작이 실패한 뒤 자기 정리(켠 것 끄기)의 실패를 로그로만 남기고 원래 오류로
-// 거절하는 제품(내장 Postgres)은, 거절만으로는 켠 것이 끝났는지 모른다. 그 거절을 "얻지 못함"으로 읽으면 아직 쓰는 폴더를 지웠다.
+// 시작이 거절됐을 때의 판정(`failedStart`). 시작이 실패한 뒤 자기 정리(켠 것 끄기)의 실패를 로그로만 남기고 원래 오류로
+// 거절하는 제품(내장 Postgres)은, 거절만으로는 켠 것이 끝났는지 모른다. 그 거절을 "얻지 못함"으로 읽으면 아직 쓰는 폴더를 지운다.
 // 판정은 오류를 가려 넘기는 것이 아니라 그 끝을 다른 길로 확인하는 단계다: 확인하면 정리가 이어지고, 확인하지 못하면 남긴다.
 
 it("confirms the end of a failed start another way, then cleans up as usual", async () => {
@@ -1374,7 +1355,7 @@ it("confirms the end of a failed start another way, then cleans up as usual", as
 });
 
 // 시험이 기대한 거절을 `rejection`으로 받아도 판정은 건너뛰지 않는다: 받은 거절은 끝을 확인한 것이 아니다. 판정이 끝을 확인하지
-// 못하면 정리가 실패하고 폴더를 남긴다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
+// 못하면 정리가 실패하고 폴더를 남긴다.
 it("still judges the end of a failed start the test took as expected, and keeps the folders when it is not confirmed", async () => {
   const test = drivenTestFolders();
   const root = await test.within(
@@ -1445,7 +1426,7 @@ it("keeps the folders and reports both failures when the end of a failed start i
 });
 
 // 판정은 그 폴더를 먼저 쓰던 것(앞서 얻은 서버·프로그램)이 놓인 뒤에 돈다. 시작이 거절된 자리에서 돌면 앞서 얻어 아직 도는 것을
-// 거절된 시작이 남긴 것과 가르지 못해, 끝난 것도 확인하지 못한 것으로 보았다.
+// 거절된 시작이 남긴 것과 가르지 못해, 끝난 것도 확인하지 못한 것으로 본다.
 it("judges a failed start after releasing everything, including what was acquired before it", async () => {
   const test = drivenTestFolders();
   const order: string[] = [];
@@ -1550,7 +1531,7 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
 }, 10_000);
 
 // 기한이 지난 뒤에 거절한 놓기는 판정할 자리가 없다(판정의 기한도 지났다). 그 거절은 원인과 함께 늦은 실패로 드러낸다: 판정이 그 거절을
-// 받아 끝난 것으로 바꾸면 기한 뒤의 실패가 사라졌다.
+// 받아 끝난 것으로 바꾸면 기한 뒤의 실패가 사라진다.
 it("reports a release that fails after its deadline, even when it has a judgement", async () => {
   const late = new EventEmitter();
   const reported = awaitedLater(once(late, "reported"));
@@ -1591,7 +1572,7 @@ it("reports a release that fails after its deadline, even when it has a judgemen
   expect(judged).toEqual([]);
 }, 10_000);
 
-// 놓기가 거절됐을 때의 판정(`failedRelease`, #270 PR 5b). 끄기가 일부러 주입한 실패로 끝나는 시험은 그 끝을 다른 길(닫힌 연결 등)로
+// 놓기가 거절됐을 때의 판정(`failedRelease`). 끄기가 일부러 주입한 실패로 끝나는 시험은 그 끝을 다른 길(닫힌 연결 등)로
 // 확인한다. 확인하면 그 놓기는 끝난 것이라 뒤 지우기를 막지 않고, 본문이 청한 끝은 그 실패를 그대로 받는다.
 
 it("takes a failed release as ended when its end is confirmed another way, while the test still receives the failure", async () => {
@@ -1657,7 +1638,7 @@ it("keeps the folders and reports both failures when the end of a failed release
   expect(existsSync(root)).toBe(true);
 });
 
-// 시험이 연 gate·신호는 소유자가 만든다(#270 PR 5c-1). gate는 제품 콜백이 기다리는 문이라 만드는 순간 정리 첫 동기 단계에 열기를 맡기고
+// 시험이 연 gate·신호는 소유자가 만든다. gate는 제품 콜백이 기다리는 문이라 만드는 순간 정리 첫 동기 단계에 열기를 맡기고
 // (본문이 실패해 열지 못해도 정리가 서버·일을 놓기 전에 연다), 도착은 상한 있는 기다림만 내준다(날 `reached` 없음). 기다리는 일이 먼저
 // 끝나면(실패든 성공이든) 도착은 그 끝으로 실패한다. 신호는 시험이 기다리는 쪽이라 열 것이 없고 도착만 같다.
 it("opens a gate it made as the first step of its cleanup, before what waits on the gate is released", async () => {
@@ -1718,8 +1699,7 @@ it("fails an arrival with the failure of the work it waits on when that work fai
       )
     )
   ).rejects.toBe(failure);
-  // 본문이 도착 기다림으로 그 실패를 받았어도 정리가 원인과 함께 다시 알린다: 끝난 기다림의 결과를 본문이 받았는지 소유자는 알 수
-  // 없다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
+  // 본문이 도착 기다림으로 그 실패를 받았어도 정리가 원인과 함께 다시 알린다: 끝난 기다림의 결과를 본문이 받았는지 소유자는 알 수 없다.
   await expect(test.cleanup()).rejects.toMatchObject({
     message: "the failing work failed",
     cause: failure,
@@ -1812,7 +1792,7 @@ it("answers with what an owned step's work gave when it ends within its limit", 
 });
 
 // 시험이 시작한 실제 일 하나(`ownedStep`)는 소유자가 상한 걸린 감싼 Promise가 아니라 실제 일을 얻는다. 그래서 상한이 먼저 끝난 뒤 그 일이
-// 실패하면 소유자의 정리가 원인과 함께 알린다. 감싼 것을 얻으면 그 실패가 아무에게도 닿지 않았다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
+// 실패하면 소유자의 정리가 원인과 함께 알린다. 감싼 것을 얻으면 그 실패가 아무에게도 닿지 않는다.
 it("owns the real work of a step, so its failure after the limit reaches the cleanup", async () => {
   const driven = drivenTestFolders();
   const held = driven.gate();
@@ -1860,7 +1840,7 @@ it("takes an expected failure only from an acquisition, not from an owned step's
 });
 
 // 소유한 일 여럿을 함께 기다리다 앞 작업의 거절로 본문이 나가도, 남은 작업이 제 상한 안에 거절한 원인은 정리가 알린다: 그 작업의
-// 기다림은 끝났지만 본문은 그 결과를 받지 않았다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
+// 기다림은 끝났지만 본문은 그 결과를 받지 않았다.
 it("reports the failure of an owned step the body left when another step failed first", async () => {
   const driven = drivenTestFolders();
   const held = driven.gate();

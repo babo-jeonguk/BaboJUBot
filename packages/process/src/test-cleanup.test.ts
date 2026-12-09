@@ -28,13 +28,11 @@ import { outerMarginMs, within } from "./test-support.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { ownedConnect } from "./test-connect.ts";
 
-/** `process.kill`의 신호(번호 또는 이름). */
 type Signal = string | number | undefined;
-/** 보낸 신호 하나: `[번호, 신호]`. */
 type Sent = [number, Signal];
 /** 옛 소유 도움(`ownedClosable`·`ownedListener`)에 시험이 주는 닫기 상한. 그 닫기를 기다리는 바깥 상한은 이 값에 여유를 더한다. */
 const ownedCloseMs = 5_000;
-// 이 모듈은 신호를 `node:process`의 `kill`로 보낸다. 그 모듈 경계에서 대역하고, 전역 `process.kill`은 바꾸지 않는다(#286).
+// 이 모듈은 신호를 `node:process`의 `kill`로 보낸다: 그 모듈 경계에서 대역하고 전역 `process.kill`은 바꾸지 않는다.
 const signals = vi.hoisted(() => ({
   /**
    * 정확히 이 번호(`pid`, 그 시험이 띄운 프로그램)에 이 신호(`signal`)를 보내면 `cause`로 실패하고 그 `[번호, 신호]`를 `failedAt`에
@@ -122,7 +120,7 @@ describe("folderCleanup", () => {
     expect(ran).toEqual(["database"]);
   });
 
-  // 정지가 실패한 폴더는 그 안의 프로그램이 아직 쓸 수 있다. 같은 정리를 다시 불러도 지우지 않는다(#243).
+  // 정지가 실패한 폴더는 그 안의 프로그램이 아직 쓸 수 있다. 같은 정리를 다시 불러도 지우지 않는다.
   it("keeps the folder when called again after a stop failed, without stopping again", async () => {
     const server = new Error("server did not stop");
     const ran: string[] = [];
@@ -207,7 +205,7 @@ function failKill(pid: number, signal: Signal, code: string) {
   return fault;
 }
 
-// 종료 확인은 "프로세스 없음"(ESRCH)만 끝난 것으로 본다. 권한·I/O 오류를 끝남으로 보면 남은 프로그램의 폴더를 지운다(#243).
+// 종료 확인은 "프로세스 없음"(ESRCH)만 끝난 것으로 본다. 권한·I/O 오류를 끝남으로 보면 남은 프로그램의 폴더를 지운다.
 describe("processAlive", () => {
   it("answers true for a running process and false for a finished one", async () => {
     expect(processAlive(process.pid)).toBe(true);
@@ -257,8 +255,7 @@ describe("killUnlessGone", () => {
     await within(exit, 10_000, "the signalled program did not exit");
   });
 
-  // 끝난 대상(ESRCH)은 넘어간다. 끝난 프로세스의 번호에 실제로 신호하면 그 번호를 받은 다른 프로그램에 갈 수 있어(#288 parent 점검),
-  // "없음" 답을 주입해 본다.
+  // 끝난 대상(ESRCH)은 넘어간다. 끝난 프로세스의 번호에 실제로 신호하면 그 번호를 받은 다른 프로그램에 갈 수 있어 "없음" 답을 주입해 본다.
   it("passes over a finished process", () => {
     const pid = running();
     const fault = failKill(pid, "SIGKILL", "ESRCH");
@@ -288,9 +285,8 @@ describe("killUnlessGone", () => {
   );
 });
 
-// #288 외부 리뷰 4회차 STD-6/SPEC-3: 연결이 열려 있음은 그 번호가 아직 그 프로그램이라는 근거다. 그 근거는 본 순간에만 맞으므로,
-// 열림을 본 뒤 신호까지 다른 기다림(파일 읽기 등)이 끼면 그 사이 프로그램이 끝나 닫힘이 처리될 수 있다. 대역 연결은 열림을 알린
-// 직후 다음 기다림에서 닫히게 해, 신호가 그보다 먼저(열린 동안) 갔는지 본다.
+// 연결이 열려 있음은 본 순간에만 그 번호가 아직 그 프로그램이라는 근거다.
+// 대역 연결은 열림을 알린 직후 다음 기다림에서 닫히게 해, 신호가 그보다 먼저(열린 동안) 갔는지 본다.
 describe("lifelineHolder", () => {
   it("signals the holder right after it sees the connection open, with nothing awaited in between", async () => {
     const folder = await programs.within(
@@ -340,7 +336,7 @@ describe("lifelineHolder", () => {
   });
 });
 
-// 시험이 만든 소켓·요청은 만든 직후 정리에 맡긴다. 정리는 끊고, 실제 닫힘을 상한 안에서 확인한다(#286 3b-3).
+// 시험이 만든 소켓·요청은 만든 직후 정리에 맡긴다. 정리는 끊고 실제 닫힘을 상한 안에서 확인한다.
 describe("ownedClosable", () => {
   it("ends an open socket and returns once it closed", async () => {
     const server = await acquireListener(
@@ -396,7 +392,7 @@ describe("ownedClosable", () => {
 });
 
 describe("removeFolderWithin", () => {
-  // 지우기가 매달리면 정리가 이름 없이 hook 시한까지 멈췄다(#297 독립 점검). 폴더 지우기를 기다리는 데는 이름 있는 상한을 둔다.
+  // 폴더 지우기를 기다리는 데는 이름 있는 상한을 둔다: 지우기가 매달리면 정리가 이름 없이 hook 시한까지 멈춘다.
   it("fails naming the folder when removing it does not end within its bound", async () => {
     await expect(
       within(
@@ -413,10 +409,7 @@ describe("removeFolderWithin", () => {
   });
 });
 
-// 시험이 띄우는 listener(net·http 서버)는 듣기 전에 그 닫기를 소유자에 맡긴다. 듣기·닫기는 상한 안에서 기다리고, 닫기는 받은 연결을
-// 먼저 끊는다. 듣지 않은 서버·이미 닫은 서버는 닫을 것이 없다(#286 3b-3, server 시험의 같은 계약을 공용 자리로).
-// 소유자가 맡는 것은 서버 객체가 아니라 듣기 시도부터 닫힘까지의 수명이다. 획득은 듣기 시도가 끝나야(듣기 시작 또는 듣기 오류)
-// 끝나고, 놓기는 들은 서버만 받은 연결을 끊고 닫는다(#286 PR 3b-3b-2 외부 리뷰 4회차 STD-2-R4).
+// 소유자가 맡는 것은 서버 객체가 아니라 듣기 시도부터 닫힘까지의 수명이다: 획득은 듣기 시도가 끝나야 끝나고, 놓기는 들은 서버만 받은 연결을 끊고 닫는다.
 describe("acquireListener", () => {
   /** 정리를 시험이 직접 부르는 소유자. 본문이 부르기 전에 실패해도 시험 끝에 같은 정리가 돈다. */
   const owner = () => drivenTestFolders();
@@ -499,8 +492,7 @@ describe("acquireListener", () => {
     expect(held.listening).toBe(false);
   });
 
-  // 부른 쪽의 듣기 기다림이 상한으로 먼저 끝난 뒤 듣기가 실패하면 그 오류를 아무도 받지 않았다: 획득의 실패로만 남고 정리는 이행한
-  // 획득만 보았다(#286 PR 3b-3b-2 외부 리뷰 5회차 STD-1-R5). `ownedListener`의 같은 장면처럼 정리가 그 오류로 실패한다.
+  // 부른 쪽의 듣기 기다림이 상한으로 먼저 끝난 뒤 듣기가 실패하면 그 오류를 아무도 받지 않았다: 정리가 그 오류로 실패한다.
   it("fails the owner's cleanup with a listen failure that came after the caller's listen bound", async () => {
     const folders = owner();
     const held = await acquireListener(
@@ -650,8 +642,7 @@ describe("ownedListener", () => {
     );
   });
 
-  // 맡긴 닫기가 듣기 시도가 끝나기 전에 불리면 "닫을 것 없음"으로 이행했고, 그 뒤 듣기가 끝난 서버는 아무도 닫지 않았다
-  // (#286 3b-3a merge 설계 점검 1회차 지적 2). 닫기는 듣기 시도의 끝을 본 뒤에 닫는다.
+  // 맡긴 닫기가 듣기 시도가 끝나기 전에 불려도 "닫을 것 없음"으로 끝내지 않는다: 닫기는 듣기 시도의 끝을 본 뒤에 닫는다.
   it("closes a server whose listening ends after its close was called", async () => {
     const server = new GatedListen();
     const closes: (() => Promise<void>)[] = [];
@@ -679,7 +670,7 @@ describe("ownedListener", () => {
     expect(server.listening).toBe(false);
   });
 
-  // 듣기 기다림이 상한으로 먼저 끝난 뒤 듣기가 실패하면 그 오류를 아무도 받지 않았다(지적 2). 맡긴 닫기가 그 오류로 실패한다.
+  // 듣기 기다림이 상한으로 먼저 끝난 뒤 듣기가 실패하면 그 오류를 아무도 받지 않았다. 맡긴 닫기가 그 오류로 실패한다.
   it("fails its close with a listen failure that came after the listen bound", async () => {
     const { server: held } = await ownedListener(
       net.createServer(),
@@ -712,8 +703,7 @@ describe("ownedListener", () => {
     ).rejects.toMatchObject({ code: "EADDRINUSE" });
   });
 
-  // 닫기 상한이 먼저 끝난 뒤 닫기가 실패하면(늦게 실패한 듣기) 그 원인을 아무도 받지 않았다(#286 3b-3a 5회차 점검). 그 실패를 원인과
-  // 함께 드러낸다.
+  // 닫기 상한이 먼저 끝난 뒤 닫기가 실패하면(늦게 실패한 듣기) 그 원인을 아무도 받지 않았으므로 원인과 함께 드러낸다.
   it("reports a failure its close met after the close bound, with the cause", async () => {
     const { server: held } = await ownedListener(
       net.createServer(),
@@ -752,7 +742,6 @@ describe("ownedListener", () => {
 });
 
 // 시험이 만든 소켓·요청은 소유자의 획득 입구로 얻는다: 만든 순간부터 닫힘을 듣고, 놓기는 끊은 뒤 닫힘을 소유자가 준 기한 안에서 확인한다.
-// own 함수를 받던 옛 도움(`ownedClosable`)은 이미 시작한 자원을 받아 등록이 늦을 수 있었다(#270 PR 5).
 describe("acquireClosable", () => {
   /** 정리를 시험이 직접 부르는 소유자. */
   const owner = () => drivenTestFolders();
@@ -802,8 +791,7 @@ describe("acquireClosable", () => {
   });
 });
 
-// CONNECT를 태울 연결은 소유자에 등록한 뒤 만든다. 만든 뒤 맡기던 옛 모양은 정리가 시작된 소유자가 맡기를 거절해도 이미 만든 연결이
-// 정리 밖에 남았다(#270 PR 5c-2 외부 리뷰 1회차 STD-2).
+// CONNECT를 태울 연결은 소유자에 등록한 뒤 만든다: 만든 뒤 맡기면 정리가 시작된 소유자가 맡기를 거절해도 이미 만든 연결이 정리 밖에 남는다.
 describe("ownedConnect", () => {
   it("opens no connection once its owner's cleanup began", async () => {
     // 되돌리기를 먼저 맡기고 그 뒤에 바꾼다.
@@ -820,12 +808,7 @@ describe("ownedConnect", () => {
   });
 });
 
-// 시험이 시작하는 실행(트리를 끝까지 돌리는 `runTree` 등, 스스로 끝나는 일)은 소유자의 획득 입구로 시작한다: 등록한 뒤 시작하고, 소유자가
-// 닫히는 순간 취소하며, 정리가 그 끝과 실패를 놓기 기한 안에서 받는다. 소유자 밖에서 띄운 실행은 본문이 먼저 실패하면 정리가 그 끝을
-// 확인하지 않은 채 폴더를 지웠고, 실행의 실패는 정리 밖에 남았다(#270 PR 5a 외부 리뷰 2회차 STD-1-R2).
-// 실행의 거절은 "얻지 못함"이 아니라 "끝을 확인하지 못함"이다(트리 실행은 트리의 끝을 확인한 뒤에만 돌려준다): 시험이 받았든 아니든 정리는
-// 그 실패로 실패하고 폴더를 남긴다. 그 실행의 끝을 확인하는 다른 단계를 시험이 넘겼으면 그 단계가 끝을 확인한다(#270 PR 5a 외부 리뷰
-// 3회차 STD-1-R3).
+// 소유자 밖에서 띄운 실행은 본문이 먼저 실패하면 정리가 그 끝을 확인하지 않은 채 폴더를 지운다. 그래서 실행은 소유자의 획득 입구로 시작한다.
 describe("acquireRun", () => {
   /** 취소될 때까지 끝나지 않고, 취소된 뒤 다음 차례(macrotask)에 끝을 확인하고(끝을 남기고) 이행하는 실행. */
   const untilCancelled = (ended: string[]) => (signal: AbortSignal) =>
@@ -977,9 +960,7 @@ describe("acquireRun", () => {
     await expect(run).rejects.toBe(failure);
   });
 
-  // 소유자가 열린 동안 거절했다고 본문이 그 거절을 받은 것은 아니다: 본문이 다른 일을 하다 실패하는 사이 실행이 거절하면 아무도 그
-  // 원인을 보지 않는다. 끝은 그 단계가 확인해도, 시험이 `rejection`으로 받지 않은 거절은 정리가 원인과 함께 알린다(#270 PR 5c-1 외부
-  // 리뷰 3회차 STD-1-R3와 같은 원인).
+  // 소유자가 열린 동안 거절했다고 본문이 그 거절을 받은 것은 아니다: `rejection`으로 받지 않은 거절은 끝을 그 단계가 확인해도 정리가 원인과 함께 알린다.
   it("reports the failure of a run with a step that confirms its end when the test did not take it, though its owner was open", async () => {
     const folders = drivenTestFolders();
     const failure = new Error(
@@ -1129,8 +1110,7 @@ describe("acquireRun", () => {
     await folders.cleanup();
   });
 
-  // 실행의 거절을 기대한 거절로 받아도 판정이 끝을 정한다: 끝을 확인하는 단계가 없으면 정리가 실패하고 폴더를 남긴다
-  // (#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3).
+  // 실행의 거절을 기대한 거절로 받아도 판정이 끝을 정한다: 끝을 확인하는 단계가 없으면 정리가 실패하고 폴더를 남긴다.
   it("keeps the folders when the test takes a run's failure as expected, since its end was not confirmed", async () => {
     const folders = drivenTestFolders();
     const root = await folders.within(
@@ -1196,8 +1176,7 @@ describe("acquireRun", () => {
   });
 });
 
-// 하위 프로그램을 띄우거나 안에 이름 상한이 있는 프로그램은 트리로 끝까지 돌린다(#270 PR 5d+5e 외부 리뷰 3회차 STD-5). 소유자의 실행으로
-// 얻고, 끝난 결과만 돌려준다: 시작하지 못했거나 상한·출력 상한으로 끈 실행은 그 이유로 실패한다.
+// 하위 프로그램을 띄우거나 안에 이름 상한이 있는 프로그램은 트리로 끝까지 돌린다: 시작하지 못했거나 상한·출력 상한으로 끈 실행은 그 이유로 실패한다.
 describe("ownedTreeRun", () => {
   /** 이 시험들이 실행에 주는 상한(스스로 끝나는 프로그램은 곧 끝나고, 멈춘 프로그램은 이 상한에 끈다). */
   const runLimitMs = 2_000;
