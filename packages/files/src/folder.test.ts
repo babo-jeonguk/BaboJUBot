@@ -114,10 +114,10 @@ describe("reaching a name inside folders others can change", () => {
       await expect(
         inFolder(root, [step], async () => undefined),
         JSON.stringify(step)
-      ).rejects.toThrow(/one name/);
+      ).rejects.toStrictEqual(new Error("a folder step must be one name"));
     await expect(
       inFolder(root, [], async (folder) => folder.at(".."))
-    ).rejects.toThrow(/one name/);
+    ).rejects.toStrictEqual(new Error("a folder step must be one name"));
   });
 
   // Windows의 폴더 링크(junction)는 권한 없이 만들 수 있어 모든 시스템에서 본다.

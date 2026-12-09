@@ -116,6 +116,8 @@ describe("publishing a file in one step", () => {
       failedAt.map((file) => path.basename(file))
     );
     // 지우지 못한 것은 원인과 함께 남긴다.
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("EIO"));
+    expect(warn.mock.calls).toEqual([
+      ["[files] a temporary file could not be removed (EIO)"],
+    ]);
   });
 });
