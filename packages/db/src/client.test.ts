@@ -727,9 +727,11 @@ describe("a Postgres left by a killed process", () => {
         );
       // 정리 도움이 보내는 신호는 이 대역이 듣는다(같은 파일 "signals every leftover Postgres…"가 그 목록을 정확히 단언한다).
       expect(sentToUnrelated).toEqual([]);
-      expect(stopping).toMatchObject({
-        message: `a Postgres may still run in ${dataDir}, but it could not be confirmed, so it was not signalled`,
-      });
+      expect(
+        stopping instanceof PostgresUnconfirmed
+          ? { dataDir: stopping.dataDir }
+          : stopping
+      ).toEqual({ dataDir });
     },
     folderAndLeftoverStopMs + outerMarginMs
   );
@@ -1320,10 +1322,18 @@ type Postgres = { pid: number; identity: string };
  */
 const reportPostgres = `JSON.stringify({ pid, identity: processIdentity(pid) })`;
 
+/** 자식이 알린 줄에서 Postgres를 읽지 못했다. */
+class ReportUnreadable extends Error {
+  readonly line: string;
+  constructor(line: string, options?: ErrorOptions) {
+    super(`the child did not report its Postgres: ${line}`, options);
+    this.line = line;
+  }
+}
+
 /** 번호는 양의 정수, 신원은 비어 있지 않은 글자여야 한다. 아니면(자식이 신원을 읽지 못함 등) 받은 줄과 함께 던진다. */
 function postgresReport(line: string): Postgres {
-  const fail = (cause?: unknown) =>
-    new Error(`the child did not report its Postgres: ${line}`, { cause });
+  const fail = (cause?: unknown) => new ReportUnreadable(line, { cause });
   let report: unknown;
   try {
     report = JSON.parse(line);
@@ -1391,10 +1401,7 @@ async function runningPostgresIn(
       `the server on port ${port} did not answer`
     );
   } catch (error) {
-    throw new Error(
-      `a Postgres may still run in ${dataDir}, but it could not be confirmed, so it was not signalled`,
-      { cause: error }
-    );
+    throw new PostgresUnconfirmed(dataDir, { cause: error });
   }
 }
 
@@ -1447,6 +1454,18 @@ async function askServer<T>(
   return asked;
 }
 
+/** 그 폴더에 Postgres가 돌 수 있으나 그 서버인지 확인하지 못해 신호하지 않았다. */
+class PostgresUnconfirmed extends Error {
+  readonly dataDir: string;
+  constructor(dataDir: string, options?: ErrorOptions) {
+    super(
+      `a Postgres may still run in ${dataDir}, but it could not be confirmed, so it was not signalled`,
+      options
+    );
+    this.dataDir = dataDir;
+  }
+}
+
 /** `askServer` 하나가 스스로 끝나기까지의 상한: 묻기와 그 연결의 닫힘 확인이 차례로 돈다. */
 const askEndMs = (limitMs: number) => 2 * limitMs;
 
@@ -1485,9 +1504,7 @@ describe("the line a child reports its Postgres on", () => {
     { what: "no pid", pid: 'Number("")', identity: '"1234"' },
   ])("fails when the child reports $what", ({ pid, identity }) => {
     const line = reported(pid, identity);
-    expect(() => postgresReport(line)).toThrow(
-      new Error(`the child did not report its Postgres: ${line}`)
-    );
+    expect(reportFailure(() => postgresReport(line))).toEqual({ line });
   });
 });
 
@@ -1760,3 +1777,14 @@ it(
   },
   databaseTestTimeoutMs
 );
+
+/** 자식이 알린 줄을 읽지 못한 실패의 그 줄. 던지지 않거나 다른 실패면 던진다. */
+function reportFailure(run: () => unknown) {
+  try {
+    run();
+  } catch (failure) {
+    if (failure instanceof ReportUnreadable) return { line: failure.line };
+    throw failure;
+  }
+  throw new Error("nothing was thrown");
+}
