@@ -11,6 +11,8 @@ export {
   TestResourceMisuse,
   type TestResourceFailureDetail,
   type TestResourceMisuseDetail,
+  type TestResourceDeadlineStage,
+  type TestResourceLimitStage,
   type TestResourceStage,
 } from "./resource-owner-failure.ts";
 export {

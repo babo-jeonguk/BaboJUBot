@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { testFolders } from "./test-folders.ts";
 import { callArming } from "./call-arming-support.ts";
 import { fileLinks, manualClock, reportedPid, within } from "./test-support.ts";
-import { withinDeadline } from "./within-support.ts";
+import { LateStageFailure, withinDeadline } from "./within-support.ts";
 import { withinOn } from "./within.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
@@ -89,6 +89,15 @@ it("measures its limit on the timers it was given", async () => {
   expect(clock.scheduled()).toEqual([]);
 });
 
+/** 거절된 값. 기한 안에 이행하면 실패한다. */
+const rejectionOf = (promise: Promise<unknown>) =>
+  promise.then(
+    () => {
+      throw new Error("the step ended before its deadline");
+    },
+    (error: unknown) => error
+  );
+
 describe("withinDeadline", () => {
   it("fails at its one deadline naming the stage that was still waiting", async () => {
     await expect(
@@ -116,6 +125,8 @@ describe("withinDeadline", () => {
       })
     ).rejects.toMatchObject({
       name: "DeadlineFailure",
+      what: "the step did not end",
+      ms: 50,
       waiting: [{ stage: "the close", doing: "closing connections" }],
     });
   }, 5_000);
@@ -133,13 +144,22 @@ describe("withinDeadline", () => {
       })
     ).rejects.toMatchObject({
       name: "DeadlineFailure",
-      waiting: [{ stage: "the close", progressFailure: unreadable }],
+      what: "the step did not end",
+      ms: 50,
+      waiting: [
+        {
+          stage: "the close",
+          progressFailure: expect.toSatisfy((read) => read === unreadable),
+        },
+      ],
     });
   }, 5_000);
 
   it("gives a stage begun after the deadline no time of its own", async () => {
     const expired = {
       name: "DeadlineFailure",
+      what: "the step did not end",
+      ms: 50,
       waiting: [{ stage: "the first stage" }],
     };
     // 기한 뒤에 시작한 둘째 대기의 단언. 단계는 기한이 지난 뒤에도 이어 돌므로, 시작한 순간 건 단언을 이것으로 넘겨받아 기다린다.
@@ -185,9 +205,34 @@ describe("withinDeadline", () => {
       errors: [
         {
           name: "DeadlineFailure",
+          what: "the step did not end",
+          ms: 50,
           waiting: [{ stage: "the second stage" }],
         },
         failure,
+      ],
+    });
+  }, 5_000);
+
+  // 값 없는 거절(`reject()`)도 기한 안에 난 단계의 실패다. 아직 지나지 않은 기한의 실패와 같다고 보지 않는다.
+  it("keeps a stage failure without a value that came before the deadline", async () => {
+    const reported = withinDeadline(
+      50,
+      "the step did not end",
+      async (deadline) => {
+        const failed = await attemptEach([
+          () => deadline.within(Promise.reject(undefined), "the first stage"),
+          () =>
+            deadline.within(new Promise<never>(() => {}), "the second stage"),
+        ]);
+        throw combinedFailure(failed, "the stages failed");
+      }
+    );
+    await expect(reported).rejects.toBeInstanceOf(AggregateError);
+    await expect(reported).rejects.toMatchObject({
+      errors: [
+        { name: "DeadlineFailure", waiting: [{ stage: "the second stage" }] },
+        undefined,
       ],
     });
   }, 5_000);
@@ -198,26 +243,34 @@ describe("withinDeadline", () => {
     const reported = awaitedLater(late.promise);
     const stage = Promise.withResolvers<never>();
     const running = awaitedLater(stage.promise);
-    await expect(
+    const thrown = await rejectionOf(
       withinDeadline(
         50,
         "the step did not end",
         (deadline) => deadline.within(running, "the stage"),
         { lateFailure: late.resolve }
       )
-    ).rejects.toMatchObject({
+    );
+    expect(thrown).toMatchObject({
       name: "DeadlineFailure",
+      what: "the step did not end",
+      ms: 50,
       waiting: [{ stage: "the stage" }],
     });
     const failure = new Error("the stage failed late");
     stage.reject(failure);
-    await expect(
-      within(reported, 5_000, "the late failure was not reported")
-    ).resolves.toMatchObject({
+    const reportedFailure = await within(
+      reported,
+      5_000,
+      "the late failure was not reported"
+    );
+    expect(reportedFailure).toMatchObject({
       name: "LateStageFailure",
-      expired: { name: "DeadlineFailure", waiting: [{ stage: "the stage" }] },
       cause: failure,
     });
+    expect(
+      reportedFailure instanceof LateStageFailure && reportedFailure.expired
+    ).toBe(thrown);
     await expect(running).rejects.toBe(failure);
   }, 10_000);
 
@@ -229,36 +282,40 @@ describe("withinDeadline", () => {
     const cancelledStage = awaitedLater(cancelled.promise);
     const other = Promise.withResolvers<never>();
     const otherStage = awaitedLater(other.promise);
-    const thrown = await withinDeadline(
-      50,
-      "the step did not end",
-      (deadline) =>
-        Promise.all([
-          deadline.within(cancelledStage, "the cancelled stage"),
-          deadline.within(otherStage, "the other stage"),
-        ]),
-      { lateFailure: late.resolve }
-    ).then(
-      () => {
-        throw new Error("the step ended before its deadline");
-      },
-      (error: unknown) => error
+    const thrown = await rejectionOf(
+      withinDeadline(
+        50,
+        "the step did not end",
+        (deadline) =>
+          Promise.all([
+            deadline.within(cancelledStage, "the cancelled stage"),
+            deadline.within(otherStage, "the other stage"),
+          ]),
+        { lateFailure: late.resolve }
+      )
     );
     expect(thrown).toMatchObject({
       name: "DeadlineFailure",
+      what: "the step did not end",
+      ms: 50,
       waiting: [{ stage: "the cancelled stage" }, { stage: "the other stage" }],
     });
     // 먼저 끝낸 단계가 기한의 실패로 끝난다. 알렸다면 늦은 실패 자리가 그것을 먼저 받는다(거절의 차례대로 받는다).
     cancelled.reject(thrown);
     const failure = new Error("the other stage failed late");
     other.reject(failure);
-    await expect(
-      within(reported, 5_000, "the late failure was not reported")
-    ).resolves.toMatchObject({
+    const reportedFailure = await within(
+      reported,
+      5_000,
+      "the late failure was not reported"
+    );
+    expect(reportedFailure).toMatchObject({
       name: "LateStageFailure",
-      expired: thrown,
       cause: failure,
     });
+    expect(
+      reportedFailure instanceof LateStageFailure && reportedFailure.expired
+    ).toBe(thrown);
     await expect(cancelledStage).rejects.toBe(thrown);
     await expect(otherStage).rejects.toBe(failure);
   }, 10_000);
@@ -269,7 +326,7 @@ describe("withinDeadline", () => {
     const reported = awaitedLater(late.promise);
     const body = Promise.withResolvers<never>();
     const running = awaitedLater(body.promise);
-    await expect(
+    const thrown = await rejectionOf(
       withinDeadline(
         50,
         "the step did not end",
@@ -279,15 +336,26 @@ describe("withinDeadline", () => {
         },
         { lateFailure: late.resolve }
       )
-    ).rejects.toMatchObject({ name: "DeadlineFailure", waiting: [] });
+    );
+    expect(thrown).toMatchObject({
+      name: "DeadlineFailure",
+      what: "the step did not end",
+      ms: 50,
+      waiting: [],
+    });
     body.reject(undefined);
-    await expect(
-      within(reported, 5_000, "the late failure was not reported")
-    ).resolves.toMatchObject({
+    const reportedFailure = await within(
+      reported,
+      5_000,
+      "the late failure was not reported"
+    );
+    expect(reportedFailure).toMatchObject({
       name: "LateStageFailure",
-      expired: { name: "DeadlineFailure", waiting: [] },
       cause: undefined,
     });
+    expect(
+      reportedFailure instanceof LateStageFailure && reportedFailure.expired
+    ).toBe(thrown);
     await expect(running).rejects.toBeUndefined();
   }, 10_000);
 

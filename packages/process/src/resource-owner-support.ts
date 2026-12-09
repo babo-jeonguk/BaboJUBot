@@ -18,7 +18,8 @@ import {
   TestResourceMisuse,
   testResourceMessage,
   type TestResourceFailureDetail,
-  type TestResourceStage,
+  type TestResourceDeadlineStage,
+  type TestResourceLimitStage,
 } from "./resource-owner-failure.ts";
 import type {
   Acquire,
@@ -45,11 +46,14 @@ export type ConfirmWithin = (
 export const realConfirmation: ConfirmWithin = (promise, ms, expired) =>
   realWithin(promise, ms, () => expired(ms, false));
 
-const timeout = (
-  stage: TestResourceStage,
+const timeout = (stage: TestResourceLimitStage, what: string, ms: number) =>
+  new TestResourceFailure({ code: "TIMEOUT", stage, what, ms });
+
+const deadlinePassed = (
+  stage: TestResourceDeadlineStage,
   what: string,
   ms: number,
-  waiting: readonly WaitingStage[] = []
+  waiting: readonly WaitingStage[]
 ) => new TestResourceFailure({ code: "TIMEOUT", stage, what, ms, waiting });
 
 /** 끝 확인 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 폴더와 함께 남긴다: 언제 끝날지 모르는 획득을 놓을 정리가 없고, 그 실패는 이미 알렸다. */
@@ -197,7 +201,7 @@ export function resourceOwner(
       },
       {
         expired: (waiting) =>
-          timeout("release", entry.what, entry.releaseMs, waiting),
+          deadlinePassed("release", entry.what, entry.releaseMs, waiting),
         lateFailure,
       }
     ).catch((error: unknown) => {
@@ -484,7 +488,12 @@ export function resourceOwner(
                 }),
               {
                 expired: (waiting) =>
-                  timeout("judgement", entry.what, entry.releaseMs, waiting),
+                  deadlinePassed(
+                    "judgement",
+                    entry.what,
+                    entry.releaseMs,
+                    waiting
+                  ),
                 lateFailure,
               }
             ).catch((error: unknown) => {
@@ -513,7 +522,12 @@ export function resourceOwner(
                 (deadline) => release.whenEnded(value, deadline),
                 {
                   expired: (waiting) =>
-                    timeout("release after the end", what, releaseMs, waiting),
+                    deadlinePassed(
+                      "release after the end",
+                      what,
+                      releaseMs,
+                      waiting
+                    ),
                   lateFailure,
                 }
               ),
@@ -707,7 +721,7 @@ export async function ownedStep<T>(
     owner,
     owner.acquire(work, "ends by itself", what, { startMs: ms }),
     ms,
-    what,
+    `${what} did not end`,
     () => timeout("step", what, ms)
   );
 }

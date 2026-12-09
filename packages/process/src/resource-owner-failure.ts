@@ -1,24 +1,37 @@
 import { stagesNamed, type WaitingStage } from "./within-support.ts";
 
-/** 시한이 있는 정리 단계. 단계마다 문구가 다르고 실을 값은 같다. */
-export type TestResourceStage =
-  | "release"
+/** 기한 하나를 단계들이 나눠 쓰는 정리 단계. 기한이 지나면 그때 기다리던 단계(`waiting`)를 함께 담는다. */
+export type TestResourceDeadlineStage =
+  "release" | "judgement" | "release after the end";
+
+/** 시한 하나로 기다리는 단계. */
+export type TestResourceLimitStage =
   | "acquisition"
   | "acquisition on the real clock"
-  | "judgement"
-  | "release after the end"
   | "step"
   | "acquisition before its end";
 
-export type TestResourceFailureDetail =
-  | { code: "CLOSED" }
+export type TestResourceStage =
+  TestResourceDeadlineStage | TestResourceLimitStage;
+
+type TimeoutDetail =
   | {
       code: "TIMEOUT";
-      stage: TestResourceStage;
+      stage: TestResourceDeadlineStage;
       what: string;
       ms: number;
       waiting: readonly WaitingStage[];
     }
+  | {
+      code: "TIMEOUT";
+      stage: TestResourceLimitStage;
+      what: string;
+      ms: number;
+    };
+
+export type TestResourceFailureDetail =
+  | { code: "CLOSED" }
+  | TimeoutDetail
   | { code: "END_UNCONFIRMED"; what: string; after: "start" | "release" }
   | { code: "FAILED_AFTER_CLEANUP"; what: string }
   | { code: "UNRECEIVED_FAILURE"; what: string }
@@ -28,37 +41,32 @@ export type TestResourceFailureDetail =
 
 export type TestResourceFailureCode = TestResourceFailureDetail["code"];
 
-const timedOut = (
-  stage: TestResourceStage,
-  what: string,
-  ms: number,
-  waiting: readonly WaitingStage[]
-) => {
-  const named = stagesNamed(waiting);
-  switch (stage) {
+function timedOut(detail: TimeoutDetail) {
+  const { what, ms } = detail;
+  switch (detail.stage) {
     case "release":
-      return `${what} did not stop within ${ms} ms${named}`;
+      return `${what} did not stop within ${ms} ms${stagesNamed(detail.waiting)}`;
     case "acquisition":
       return `the acquisition of ${what} did not end within ${ms} ms`;
     case "acquisition on the real clock":
       return `the acquisition of ${what} did not end on the real clock within ${ms} ms`;
     case "judgement":
-      return `${what} did not confirm its end after its start failed within ${ms} ms${named}`;
+      return `${what} did not confirm its end after its start failed within ${ms} ms${stagesNamed(detail.waiting)}`;
     case "release after the end":
-      return `${what} was not released within ${ms} ms${named}`;
+      return `${what} was not released within ${ms} ms${stagesNamed(detail.waiting)}`;
     case "step":
       return `${what} did not end within ${ms} ms`;
     case "acquisition before its end":
       return `${what} was not acquired before its end within ${ms} ms`;
   }
-};
+}
 
 export function testResourceMessage(detail: TestResourceFailureDetail) {
   switch (detail.code) {
     case "CLOSED":
       return "the test folders were already cleaned up";
     case "TIMEOUT":
-      return timedOut(detail.stage, detail.what, detail.ms, detail.waiting);
+      return timedOut(detail);
     case "END_UNCONFIRMED":
       return `${detail.what} did not confirm its end after its ${detail.after} failed`;
     case "FAILED_AFTER_CLEANUP":

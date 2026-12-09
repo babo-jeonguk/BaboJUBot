@@ -528,7 +528,6 @@ describe("acquireListener", () => {
         stage: "acquisition",
         what: "the late listener",
         ms: 50,
-        waiting: [],
       },
     });
     server.open();
@@ -899,7 +898,6 @@ describe("acquireRun", () => {
         stage: "acquisition",
         what: "the run",
         ms: 50,
-        waiting: [],
       },
     });
     programs.adopt(root);
@@ -938,7 +936,6 @@ describe("acquireRun", () => {
         stage: "acquisition",
         what: "the run",
         ms: 50,
-        waiting: [],
       },
     });
     programs.adopt(root);
@@ -1060,6 +1057,27 @@ describe("ownedTreeRun", () => {
           "the tool run"
         )
       ).toEqual({ code: 3, signal: null, stdout: "out", stderr: "err" });
+    },
+    runTestMs
+  );
+
+  // 소유자가 실행의 끝을 확인하는 시한이 실행이 쓸 수 있는 시간보다 짧으면 정리가 정상 길의 끝을 기다리지 못한다. 기다리기 전에 거절한다.
+  it(
+    "refuses an owner that confirms a run's end sooner than the run may take",
+    async () => {
+      const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+      await expect(
+        ownedTreeRun(folders, launch(""), "the tool run")
+      ).rejects.toMatchObject({
+        name: "TestResourceMisuse",
+        detail: {
+          code: "WAITS_LONGER",
+          acquisition: "the tool run",
+          ms: ownedTreeRunMs(runLimitMs),
+          startMs: 50,
+        },
+      });
+      await folders.cleanup();
     },
     runTestMs
   );

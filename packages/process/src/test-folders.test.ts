@@ -535,7 +535,6 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
       stage: "acquisition",
       what: "a test resource",
       ms: 1,
-      waiting: [],
     },
   });
   outer.adopt(root);
@@ -648,7 +647,6 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
       stage: "acquisition",
       what: "a test folder being made",
       ms: folderMakeMs,
-      waiting: [],
     },
   });
   gate.resolve();
@@ -1046,7 +1044,6 @@ it("confirms each acquisition in progress within its own start limit and names t
       stage: "acquisition",
       what: "the stuck start",
       ms: 50,
-      waiting: [],
     },
   });
   outer.adopt(root);
@@ -1115,7 +1112,6 @@ it(
           stage: "acquisition",
           what: "the stuck start",
           ms: 1,
-          waiting: [],
         },
       });
     } finally {
@@ -1163,7 +1159,6 @@ it(
           stage: "acquisition on the real clock",
           what: "the stuck start",
           ms: backstopMs,
-          waiting: [],
         },
       });
     } finally {
@@ -1221,7 +1216,6 @@ it(
           stage: "acquisition",
           what: "the quick start",
           ms: 1,
-          waiting: [],
         },
       });
       expect(await slowStart).toBe("the slow resource");
@@ -1285,7 +1279,6 @@ it(
           stage: "acquisition",
           what: "the quick start",
           ms: 1,
-          waiting: [],
         },
       });
       await expect(quickStart).rejects.toBe(failure);
@@ -1674,7 +1667,6 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
         stage: "acquisition",
         what: "the cluster",
         ms: 50,
-        waiting: [],
       },
     });
   } finally {
@@ -1976,6 +1968,16 @@ it("lets an arrival through once the gate was reached or the signal fired, and l
   await test.cleanup();
 });
 
+// 소유한 일의 시한은 그 소유자가 등록한 기다림으로 잰다. 소유자의 `within`을 다른 함수로 바꾼 사본은 형이 받아도 기다리기 전에 거절한다.
+it("refuses an owned step on an owner whose bounded wait is not the one it registered", async () => {
+  const driven = drivenTestFolders();
+  const copy = { ...driven, within: driven.within.bind(driven) };
+  await expect(
+    ownedStep(copy, "the copied step", async () => "done", arrivalMs)
+  ).rejects.toMatchObject({ name: "TestResourceMisuse", code: "NOT_OWNER" });
+  await driven.cleanup();
+});
+
 // 소유한 일(`ownedStep`)이 상한 안에 끝나면 그 값을 돌려주고, 정리는 끝난 그 일에 기다릴 것이 없다.
 it("answers with what an owned step's work gave when it ends within its limit", async () => {
   const driven = drivenTestFolders();
@@ -2008,7 +2010,6 @@ it("owns the real work of a step, so its failure after the limit reaches the cle
       stage: "step",
       what: "the held step",
       ms: 50,
-      waiting: [],
     },
   });
   held.open();

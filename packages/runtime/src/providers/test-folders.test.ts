@@ -131,7 +131,6 @@ it("keeps the folder and fails by name when a provider run does not end after th
       stage: "acquisition",
       what: "provider run",
       ms: stuckEndMs,
-      waiting: [],
     },
   });
   expect(existsSync(root)).toBe(true);
@@ -239,7 +238,6 @@ it("owns a provider once even when it is handed to cleanup twice", async () => {
       stage: "acquisition",
       what: "provider run",
       ms: stuckEndMs,
-      waiting: [],
     },
   });
   made.letGo();
@@ -300,7 +298,6 @@ it("keeps the folder and fails by name when a provider steer does not end", asyn
       stage: "acquisition",
       what: "a provider steer",
       ms: stuckEndMs,
-      waiting: [],
     },
   });
   expect(existsSync(root)).toBe(true);

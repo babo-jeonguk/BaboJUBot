@@ -234,7 +234,7 @@ export function acquireListener<S extends net.Server>(
     owner,
     listening,
     listenMs,
-    what,
+    `${what} did not start listening`,
     () => new TestAcquireFailure({ code: "LISTEN_TIMEOUT", what, ms: listenMs })
   );
 }
@@ -337,7 +337,7 @@ export async function ownedTreeRun(
       what
     ),
     ms,
-    what,
+    `${what} did not end`,
     () => new TreeRunFailure({ code: "NOT_ENDED", what, ms })
   );
   if (!run.started)

@@ -315,6 +315,7 @@ describe.skipIf(process.platform === "win32")(
         await expect(tree.stop()).rejects.toMatchObject({
           name: "TreeStopFailure",
           code: "TREE_LEFT",
+          left: "1 (the process group did not end)",
         });
         expect(fault.replaced).toEqual([command]);
         expect(existsSync(termLog)).toBe(false);
@@ -388,6 +389,7 @@ describe.skipIf(process.platform === "win32")(
         await expect(tree.stop()).rejects.toMatchObject({
           name: "TreeStopFailure",
           code: "TREE_LEFT",
+          left: "1 (the process group did not end)",
         });
         expect(
           await within(
@@ -449,6 +451,7 @@ describe.skipIf(process.platform === "win32")(
           // 끝을 확인하지 못한 실행은 트리 끄기의 실패 형으로 거절한다(`runTree`의 계약, 시험의 끝 판정이 이 형을 쓴다).
           name: "TreeStopFailure",
           code: "TREE_LEFT",
+          left: "1 (the process group did not end)",
         });
         expect(fault.replaced).toEqual([command]);
       },
