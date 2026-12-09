@@ -18,7 +18,6 @@ import {
   isUsageAnomaly,
   orIfProbeFailed,
   orIfUnreadable,
-  settled,
   subtractUsage,
   usageAmount,
 } from "@babojubot/contracts";
@@ -692,9 +691,8 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
           const rpc = (method: string, params: unknown) =>
             connection.request(method, params, { timeoutMs: timeouts.request });
           const cancel = () => {
-            // 응답은 기다리지 않는다. 닫으면 대기는 곧바로 끝난다.
             if (threadId && turnId)
-              void settled(rpc("turn/interrupt", { threadId, turnId }));
+              connection.send("turn/interrupt", { threadId, turnId });
             connection.close();
           };
           runControl.signal.addEventListener("abort", cancel, { once: true });
