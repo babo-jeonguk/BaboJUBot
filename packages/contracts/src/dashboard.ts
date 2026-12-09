@@ -94,7 +94,7 @@ export const overviewAgentSchema = z.object({
   paused: z.boolean(),
   /** 실행 중이면 거짓이다. */
   lastRunFailed: z.boolean(),
-  /** 진행 중인 작업, 없으면 실행 시도가 받은 깨우기의 작업이다. 실행 중이 아니면 없다. */
+  /** 진행 중인 작업, 없으면 실행 시도가 받은 깨우기의 작업이다. 실행 중이 아니거나 작업과 상관없는 일이면 없다. */
   currentTask: z.string().nullable(),
   /** 실행 시도가 받은 가장 최근 깨우기다. 실행 중이 아니면 없다. */
   wakeKind: wakeKindSchema.nullable(),

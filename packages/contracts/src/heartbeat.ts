@@ -12,7 +12,7 @@ export const agentHeartbeatSchema = z.object({
   enabled: z.boolean(),
   intervalMinutes: heartbeatIntervalSchema,
   roleDefaultMinutes: heartbeatIntervalSchema,
-  /** 예정 시각일 뿐 실행 시도 시작 시각을 보장하지 않는다. */
+  /** 꺼져 있으면 없다. 예정 시각일 뿐 실행 시도 시작 시각을 보장하지 않는다. */
   nextAt: z.iso.datetime({ offset: true }).nullable(),
 });
 export type AgentHeartbeat = z.infer<typeof agentHeartbeatSchema>;

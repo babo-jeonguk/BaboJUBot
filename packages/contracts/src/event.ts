@@ -215,7 +215,7 @@ export const agentResumedEventSchema = z.object({
   payload: z.object({ by: z.literal("owner"), agentId: z.uuid() }),
 });
 
-/** 메시지 없는 `실행 중단`은 `messageId`가 없고 취소할 실행 시도가 있을 때만 남는다. `runId`는 취소를 요청한(이미 정리 중이면 합류한, 사유는 처음 것) 실행 시도이며, 조직·Lead가 일시정지 중이면 없다. */
+/** 메시지 없는 `실행 중단`은 `messageId`가 없고 취소할 실행 시도가 있을 때만 남는다. `runId`는 취소를 요청한(이미 정리 중이면 합류한, 사유는 처음 것) 실행 시도이며, 실행 중이 아니었거나 조직·Lead가 일시정지 중이면 없다. */
 export const agentInterruptedEventSchema = z.object({
   ...eventBase,
   type: z.literal("agent.interrupted"),

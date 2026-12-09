@@ -205,7 +205,7 @@ export type DecidedWorker = z.infer<typeof decidedWorkerSchema>;
 
 const decisionFields = {
   decisionNote: z.string().nullable(),
-  /** {@link proposedWorkers} 순서다. 결정 전과 이 필드가 생기기 전에 승인한 요청에는 없다. */
+  /** {@link proposedWorkers} 순서다. 승인한 결정에만 있고, 이 필드가 생기기 전에 승인한 요청에는 없다. */
   decidedWorkers: z.array(decidedWorkerSchema).nullable(),
 };
 

@@ -167,7 +167,7 @@ export const runIdentitySchema = z.object({
 });
 export type RunIdentity = z.infer<typeof runIdentitySchema>;
 
-/** `conversations`는 기본 대화와 이 실행 시도가 받은 사용자 메시지의 대화다. 실행 중 도착해 다음 실행 시도를 기다리는 메시지는 담지 않는다. */
+/** `conversations`는 기본 대화와 이 실행 시도가 받은 사용자 메시지의 대화이고, `conversation`은 그 대화들의 최근 메시지다. 실행 중 도착해 다음 실행 시도를 기다리는 메시지는 담지 않는다. */
 export const runContextSchema = z.object({
   organization: z.object({
     id: z.uuid(),
@@ -301,7 +301,10 @@ export type SteerMessage = {
 export const steerOutcomes = ["accepted", "rejected"] as const;
 export type SteerOutcome = (typeof steerOutcomes)[number];
 
-/** `signal.reason`은 {@link RunCancel}이다. 취소 뒤 곧 `cancelled`로 끝내기, 돌아온 뒤 활동 내지 않기, 토큰을 글에 싣지 않기, 선언한 일 하기는 `describeRuntimeContract`가 adapter마다 확인한다. */
+/**
+ * `signal.reason`은 {@link RunCancel}이다. `emit`은 공개 활동을 순서대로 기록하므로 돌아온 뒤에 다음 활동을 낸다.
+ * 취소 뒤 곧 `cancelled`로 끝내기, 돌아온 뒤 활동 내지 않기, 토큰을 글에 싣지 않기, 선언한 일 하기는 `describeRuntimeContract`가 adapter마다 확인한다.
+ */
 export type RuntimeAdapter = {
   capabilities: ProviderCapabilities;
   execute(

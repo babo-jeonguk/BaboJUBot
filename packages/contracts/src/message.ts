@@ -85,7 +85,7 @@ export const conversationPageQuerySchema = z
   });
 export type ConversationPageQuery = z.infer<typeof conversationPageQuerySchema>;
 
-/** `hasMore`는 고른 방향에 더 있는가다. `before`는 더 오래된 쪽 커서(없거나 쪽이 비면 null), `after`는 이 쪽의 가장 새 메시지(비면 받은 커서, 처음부터 비면 null)다. */
+/** `hasMore`는 고른 방향에 더 있는가다. `before`는 더 오래된 쪽 커서(없거나 쪽이 비면 null, `after` 조회에도 있다), `after`는 이 쪽의 가장 새 메시지(비면 받은 커서, 처음부터 비면 null)다. */
 export const conversationPageSchema = z.object({
   messages: z.array(conversationMessageSchema),
   hasMore: z.boolean(),
