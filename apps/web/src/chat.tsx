@@ -4,7 +4,6 @@ import {
   maxQueuedMessages,
   messageBodyMaxLength,
   ownerActions,
-  settled,
   type Agent,
   type AgentDetail,
   type ProviderSummary,
@@ -825,12 +824,15 @@ function DraftThread({ orgId, lead }: { orgId: string; lead: Agent }) {
         send={{
           isPending: start.isPending,
           isError: start.isError,
-          mutateAsync: async (input) => {
-            const { conversation } = await start.mutateAsync(input);
-            void navigate(`/orgs/${orgId}/chat/${conversation.id}`, {
-              replace: true,
-            });
-          },
+          mutate: (input, options) =>
+            start.mutate(input, {
+              onSuccess: ({ conversation }) => {
+                void navigate(`/orgs/${orgId}/chat/${conversation.id}`, {
+                  replace: true,
+                });
+                options.onSuccess();
+              },
+            }),
         }}
       />
     </>
@@ -953,10 +955,10 @@ const closedLabel: Partial<Record<LifecycleStage, string>> = {
 };
 
 type OwnerMessageSender = {
-  mutateAsync: (input: {
-    body: string;
-    delivery: MessageDelivery;
-  }) => Promise<unknown>;
+  mutate: (
+    input: { body: string; delivery: MessageDelivery },
+    options: { onSuccess: () => void }
+  ) => void;
   isPending: boolean;
   isError: boolean;
 };
@@ -1007,14 +1009,17 @@ function Composer({
   const full = actions.send.refusal === "queue_full";
   const typed = text.trim() !== "";
   const busy = send.isPending || stop.isPending;
-  const submit = async (delivery: MessageDelivery) => {
+  const submit = (delivery: MessageDelivery) => {
     const body = text.trim();
     if (!body || busy || full) return;
     // 실패는 send.error로 보이고 입력은 그대로 둔다.
-    await settled(
-      send.mutateAsync({ body, delivery }).then(() => {
-        setText((current) => (current.trim() === body ? "" : current));
-      })
+    send.mutate(
+      { body, delivery },
+      {
+        onSuccess: () => {
+          setText((current) => (current.trim() === body ? "" : current));
+        },
+      }
     );
   };
   const stopRun = () =>
@@ -1065,7 +1070,7 @@ function Composer({
       className="shrink-0 pt-3"
       onSubmit={(e) => {
         e.preventDefault();
-        void submit("next_run");
+        submit("next_run");
       }}
     >
       {queued.length > 0 && (
@@ -1129,7 +1134,7 @@ function Composer({
                   !e.nativeEvent.isComposing
                 ) {
                   e.preventDefault();
-                  void submit("next_run");
+                  submit("next_run");
                 }
               }}
               placeholder="Research Lead에게 메시지"
@@ -1160,7 +1165,7 @@ function Composer({
                     label="중단하고 보내기"
                     tone="danger"
                     disabled={busy || !!actions.interrupt_send.refusal}
-                    onClick={() => void submit("interrupt")}
+                    onClick={() => submit("interrupt")}
                   >
                     <BoltIcon className="h-[18px] w-[18px]" />
                   </IconButton>
@@ -1169,7 +1174,7 @@ function Composer({
                       label="실행 중 끼워 넣기"
                       tone="steer"
                       disabled={busy || !!actions.steer_send.refusal}
-                      onClick={() => void submit("steer")}
+                      onClick={() => submit("steer")}
                     >
                       <SteerIcon />
                     </IconButton>

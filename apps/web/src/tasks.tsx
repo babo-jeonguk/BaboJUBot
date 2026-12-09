@@ -6,7 +6,6 @@ import {
 import {
   isDiscarded,
   messageBodyMaxLength,
-  settled,
   type Agent,
   type ArtifactFormat,
   type ArtifactSummary,
@@ -403,21 +402,21 @@ function CommentComposer({
 }) {
   const [text, setText] = useState("");
   const add = useAddTaskComment(orgId, taskId);
-  const submit = async () => {
+  const submit = () => {
     const body = text.trim();
     if (!body || add.isPending) return;
     // 실패는 add.error로 보이고 입력은 그대로 둔다.
-    await settled(
-      add.mutateAsync(body).then(() => {
+    add.mutate(body, {
+      onSuccess: () => {
         setText((current) => (current.trim() === body ? "" : current));
-      })
-    );
+      },
+    });
   };
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        void submit();
+        submit();
       }}
     >
       <label
