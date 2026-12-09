@@ -287,6 +287,16 @@ export default defineConfig([
     },
   },
   {
+    // 주석 모양 규칙은 주석을 정리한 폴더에만 건다. 폴더를 정리할 때마다 한 줄씩 더하고, 전체를 덮으면 목록을 없앤다.
+    files: [`packages/contracts/**/*.${codeFormats}`],
+    plugins: { product: productRules },
+    rules: {
+      "product/no-history-comment": "error",
+      "product/no-separator-comment": "error",
+      "product/max-comment-lines": "error",
+    },
+  },
+  {
     // Playwright는 fixture의 첫 인자가 객체 분해여야 의존 fixture를 읽는다(`async ({}, use) => …`). 매개변수 자리의 빈 분해만 받는다.
     files: testFiles,
     rules: {

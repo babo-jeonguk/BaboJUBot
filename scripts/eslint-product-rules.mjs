@@ -3030,8 +3030,129 @@ const noFoldedUnionBranch = {
   },
 };
 
+const commentGuide = "(CODING_STANDARDS.md#comments)";
+// lint·TypeScript·시험 러너·번들러가 읽는 지시 주석. 주석 모양 규칙은 이것을 보지 않는다.
+const directiveComment =
+  /^\s*(eslint|globals? |exported |@ts-|[vc]8 ignore|istanbul |prettier-ignore|@vitest-environment|\/ *<|[@#]__PURE__)/;
+
+/** 지시 주석과 shebang을 뺀 주석. */
+function proseComments(sourceCode) {
+  return sourceCode
+    .getAllComments()
+    .filter(
+      (comment) =>
+        comment.type !== "Shebang" && !directiveComment.test(comment.value)
+    );
+}
+
+/** 주석의 각 줄에서 블록 주석의 `*` 머리를 뗀 글. */
+function commentLines(comment) {
+  return comment.value
+    .split("\n")
+    .map((line) =>
+      comment.type === "Block" ? line.replace(/^\s*\*?/, "") : line
+    );
+}
+
+// 다른 저장소의 이슈(`owner/repo#번호`)·URL 조각·색 값은 잡지 않는다.
+const historyMarker = /(?<![\w/])#\d+(?!\w)|\bPR ?#?\d|\d+ ?회차|\bround \d+/iu;
+
+const noHistoryComment = {
+  meta: {
+    /** @type {"suggestion"} */
+    type: "suggestion",
+    docs: {
+      description:
+        "keep work history such as issue and PR numbers out of comments",
+    },
+    schema: [],
+    messages: {
+      history: `주석에 작업 이력(이슈·PR 번호, 회차)이 있습니다. 이력은 git과 PR에 남으니 지우고, 코드로 알 수 없는 이유만 남기세요. 다른 저장소의 이슈는 \`owner/repo#번호\`로 적습니다${commentGuide}.`,
+    },
+  },
+  create(context) {
+    return {
+      Program() {
+        for (const comment of proseComments(context.sourceCode))
+          if (historyMarker.test(comment.value))
+            context.report({ loc: comment.loc, messageId: "history" });
+      },
+    };
+  },
+};
+
+const noSeparatorComment = {
+  meta: {
+    /** @type {"suggestion"} */
+    type: "suggestion",
+    docs: { description: "do not divide code with comments of symbols" },
+    schema: [],
+    messages: {
+      separator: `기호를 반복한 구분선 주석입니다. 코드 묶음은 파일·함수·이름으로 나누고 구분선은 지우세요${commentGuide}.`,
+    },
+  },
+  create(context) {
+    return {
+      Program() {
+        for (const comment of proseComments(context.sourceCode))
+          if (
+            commentLines(comment).some((line) =>
+              /^\s*([-=*#~_+])\1{2,}/u.test(line)
+            )
+          )
+            context.report({ loc: comment.loc, messageId: "separator" });
+      },
+    };
+  },
+};
+
+const maxCommentLines = 3;
+
+const maxCommentLinesRule = {
+  meta: {
+    /** @type {"suggestion"} */
+    type: "suggestion",
+    docs: {
+      description: `keep a run of comments within ${maxCommentLines} lines`,
+    },
+    schema: [],
+    messages: {
+      tooLong: `이어진 주석이 {{count}}줄입니다(최대 ${maxCommentLines}줄). 형·함수의 약속은 주석 대신 형·이름, 시험, 문서(GLOSSARY.md·docs/)에 두고, 코드로 알 수 없는 이유만 ${maxCommentLines}줄 안으로 남기세요${commentGuide}.`,
+    },
+  },
+  create(context) {
+    return {
+      Program() {
+        // 줄이 이어진 주석(블록 하나, 또는 바로 다음 줄로 이어지는 주석들)을 한 덩어리로 센다. 빈 줄은 세지 않는다.
+        const runs = [];
+        for (const comment of proseComments(context.sourceCode)) {
+          const last = runs.at(-1);
+          const lines = commentLines(comment).filter((line) =>
+            /\S/.test(line)
+          ).length;
+          if (last && comment.loc.start.line <= last.end + 1) {
+            last.lines += lines;
+            last.end = comment.loc.end.line;
+          } else
+            runs.push({ first: comment, lines, end: comment.loc.end.line });
+        }
+        for (const run of runs)
+          if (run.lines > maxCommentLines)
+            context.report({
+              loc: run.first.loc,
+              messageId: "tooLong",
+              data: { count: String(run.lines) },
+            });
+      },
+    };
+  },
+};
+
 export default {
   rules: {
+    "no-history-comment": noHistoryComment,
+    "no-separator-comment": noSeparatorComment,
+    "max-comment-lines": maxCommentLinesRule,
     "no-assertion-on-parsed-data": noAssertionOnParsedData,
     "no-computed-in": noComputedIn,
     "sync-command-timeout": syncCommandTimeout,
