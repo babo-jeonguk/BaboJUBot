@@ -1,9 +1,9 @@
 // `ci / test` 집계 job의 판정을 shell 없이 Node로 한 번만 구현한다. Windows 개발 환경은 Node·Git만 약속하므로
-// workflow가 Bash를 요구하지 않게 한다. 입력 환경 변수와 판정 규칙은 기존 집계 job과 같다.
-// 실패하면 job마다 실패 이유(시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 로그와 job summary에 표로 남긴다(#218).
-// 통과·실패는 아래 decide()가 정한다. 예외는 하나다: 직전 시도와 이번 시도 모두 실행 컴퓨터를 받지 못한 macOS job은 실패에서 빼고
-// 미검증으로 표(로그·job summary)와 경고 주석에 남긴다(#321, judgeFailures). 분류 조회가 실패하거나 그 밖의 실패가 있으면,
-// 또는 건너뛴 job의 표를 job summary에 쓰지 못하면 실패다.
+// workflow가 Bash를 요구하지 않게 한다. 입력은 workflow가 넘기는 각 job의 결과·changes 출력 환경 변수다.
+// 아래 decide()는 기대와 다른 job과 job이 아닌 이유(notes)를 모은다. 최종 판정은 judgeFailures()가 한다: 실패 job마다 이유
+// (시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 붙여 로그와 job summary에 표로 남기고(#218), 직전 시도와 이번 시도 모두 실행
+// 컴퓨터를 받지 못한 macOS job은 실패에서 빼 미검증으로 표와 경고 주석에 남긴다(#321). 뺀 job을 뺀 나머지 실패나 notes가 있거나,
+// 건너뛴 job의 표를 job summary에 쓰지 못하면 실패다.
 import { judgeFailures } from "./ci-job-failures.mjs";
 
 // [job 이름(GitHub가 보여 주는 name), 결과 환경 변수]. 이름은 workflow와 같아야 한다(scripts/ci-test-gate.test.mjs).
@@ -28,7 +28,7 @@ const fileSuites = [
 ];
 
 // 기대와 다른 job을 모두 모은다. job이 아닌 이유(알 수 없는 changes 출력)는 notes에 남는다. 빠진 값은 빈 문자열처럼 다뤄 모두
-// 거부한다. 둘 다 비어 있을 때만 통과다(judgeFailures). 통과할 때의 안내는 여기서 남긴다.
+// 거부한다. 판정은 이 둘로 judgeFailures()가 한다. 통과할 때의 안내는 여기서 남긴다.
 function decide() {
   const failures = [];
   const notes = [];
