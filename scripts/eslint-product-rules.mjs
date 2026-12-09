@@ -3107,6 +3107,8 @@ const noSeparatorComment = {
 };
 
 const maxCommentLines = 3;
+// prettier는 주석을 접지 않으므로, 한 줄로 이어 붙인 긴 주석도 이 폭마다 한 줄로 센다.
+const commentLineWidth = 120;
 
 const maxCommentLinesRule = {
   meta: {
@@ -3117,19 +3119,21 @@ const maxCommentLinesRule = {
     },
     schema: [],
     messages: {
-      tooLong: `이어진 주석이 {{count}}줄입니다(최대 ${maxCommentLines}줄). 형·함수의 약속은 주석 대신 형·이름, 시험, 문서(GLOSSARY.md·docs/)에 두고, 코드로 알 수 없는 이유만 ${maxCommentLines}줄 안으로 남기세요${commentGuide}.`,
+      tooLong: `이어진 주석이 {{count}}줄입니다(최대 ${maxCommentLines}줄, 긴 줄은 ${commentLineWidth}자마다 한 줄로 셈). 형·함수의 약속은 주석 대신 형·이름, 시험, 문서(GLOSSARY.md·docs/)에 두고, 코드로 알 수 없는 이유만 ${maxCommentLines}줄 안으로 남기세요${commentGuide}.`,
     },
   },
   create(context) {
     return {
       Program() {
-        // 줄이 이어진 주석(블록 하나, 또는 바로 다음 줄로 이어지는 주석들)을 한 덩어리로 센다. 빈 줄은 세지 않는다.
+        // 줄이 이어진 주석(블록 하나, 또는 바로 다음 줄로 이어지는 주석들)을 한 덩어리로 센다. 빈 줄은 0줄이다.
         const runs = [];
         for (const comment of proseComments(context.sourceCode)) {
           const last = runs.at(-1);
-          const lines = commentLines(comment).filter((line) =>
-            /\S/.test(line)
-          ).length;
+          const lines = commentLines(comment).reduce(
+            (sum, line) =>
+              sum + Math.ceil(line.trim().length / commentLineWidth),
+            0
+          );
           if (last && comment.loc.start.line <= last.end + 1) {
             last.lines += lines;
             last.end = comment.loc.end.line;
