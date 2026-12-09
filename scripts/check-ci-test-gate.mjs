@@ -2,8 +2,8 @@
 // workflow가 Bash를 요구하지 않게 한다. 입력 환경 변수와 판정 규칙은 기존 집계 job과 같다.
 // 실패하면 job마다 실패 이유(시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 로그와 job summary에 표로 남긴다(#218).
 // 통과·실패는 아래 decide()가 정한다. 예외는 하나다: 직전 시도와 이번 시도 모두 실행 컴퓨터를 받지 못한 macOS job은 실패에서 빼고
-// 미검증으로 표와 경고 주석에 남긴다(#321, judgeFailures). 분류 조회가 실패하거나 그 밖의 실패가 있으면 그대로 실패다.
-import { appendFileSync } from "node:fs";
+// 미검증으로 표(로그·job summary)와 경고 주석에 남긴다(#321, judgeFailures). 분류 조회가 실패하거나 그 밖의 실패가 있으면,
+// 또는 건너뛴 job의 표를 job summary에 쓰지 못하면 실패다.
 import { judgeFailures } from "./ci-job-failures.mjs";
 
 // [job 이름(GitHub가 보여 주는 name), 결과 환경 변수]. 이름은 workflow와 같아야 한다(scripts/ci-test-gate.test.mjs).
@@ -92,20 +92,14 @@ for (const each of failures)
   );
 for (const note of notes) console.error(note);
 // 분류 조회는 실패한 경우에만 한다. 조회가 실패한 job은 "알 수 없음"이고 판정은 실패다.
-const { ok, report, warnings } = await judgeFailures(failures, notes, {
+const { ok, report, annotations } = await judgeFailures(failures, notes, {
   apiUrl: process.env.GITHUB_API_URL,
   repository: process.env.GITHUB_REPOSITORY,
   runId: process.env.GITHUB_RUN_ID,
   runAttempt: process.env.GITHUB_RUN_ATTEMPT,
   token: process.env.GITHUB_TOKEN,
+  summary: process.env.GITHUB_STEP_SUMMARY,
 });
 console.log(report);
-for (const warning of warnings) console.log(warning);
-if (process.env.GITHUB_STEP_SUMMARY) {
-  try {
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
-  } catch (error) {
-    console.error(`job summary not written: ${error}`);
-  }
-}
+for (const each of annotations) console.log(each);
 process.exitCode = ok ? 0 : 1;

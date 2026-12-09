@@ -4,6 +4,7 @@
 // 분류는 한 시도(run_attempt)의 job 기록과 그 check run 주석만 읽는다: 판정은 이번 시도와 (건너뛸지 볼 때) 직전 시도, 재시도는 시도 1.
 // 조회가 실패하면 그 job은 "알 수 없음"이고 판정은 실패다.
 // GitHub API 응답은 `fetch`로 주입받아 시험한다(scripts/ci-job-failures.test.mjs).
+import { appendFileSync } from "node:fs";
 
 export const kindLabels = {
   test: "시험 실패",
@@ -140,8 +141,7 @@ async function classifyJob(failure, job, context) {
   try {
     notes = await fetchAll(
       `${base(context)}/repos/${context.repository}/check-runs/${job.id}/annotations`,
-      context,
-      (body) => body
+      context
     );
   } catch (error) {
     return { kind: "unknown", reason: `주석 조회 실패: ${message(error)}` };
@@ -161,25 +161,43 @@ async function classifyJob(failure, job, context) {
   return { kind: "unknown", reason: signs };
 }
 
+/**
+ * 한 시도의 job 기록 전체. 판정·건너뛰기·재실행 승인의 근거라 빠짐없이 한 번씩 왔을 때만 받는다: 한 쪽(100개)만 읽고,
+ * `total_count`가 받은 job 수와 같고 job `id`가 서로 다른 정수여야 한다. 아니면 원인과 함께 실패한다. 그래서 job이 100개를
+ * 넘는 실행은 늘 거부된다(지금 CI는 21개).
+ * @returns {Promise<any[]>}
+ */
 async function listAttemptJobs(context) {
   for (const key of ["repository", "runId", "runAttempt", "token"])
     if (!context[key]) throw new Error(`${key} 없음`);
-  return fetchAll(
-    `${base(context)}/repos/${context.repository}/actions/runs/${context.runId}/attempts/${context.runAttempt}/jobs`,
-    context,
-    (body) => body.jobs
+  const response = await request(
+    `${base(context)}/repos/${context.repository}/actions/runs/${context.runId}/attempts/${context.runAttempt}/jobs?per_page=100`,
+    context
   );
+  const body = await response.json();
+  const jobs = body?.jobs;
+  if (!Array.isArray(jobs))
+    throw new Error("job 목록이 완전하지 않음: jobs가 배열이 아님");
+  if (body.total_count !== jobs.length)
+    throw new Error(
+      `job 목록이 완전하지 않음: total_count ${JSON.stringify(body.total_count) ?? "없음"}, jobs ${jobs.length}개`
+    );
+  const ids = jobs.map((job) => job?.id);
+  if (!ids.every(Number.isSafeInteger) || new Set(ids).size !== ids.length)
+    throw new Error("job 목록이 완전하지 않음: job id가 없거나 겹침");
+  return jobs;
 }
 
-// 모든 쪽을 읽는다. 다음 쪽은 GitHub가 준 Link 헤더의 rel="next"를 따른다.
-async function fetchAll(url, context, pickList) {
+// 모든 쪽을 읽는다. 다음 쪽은 GitHub가 준 Link 헤더의 rel="next"를 따른다. 주석 조회만 쓴다: 덜 읽히면 미배정 주석을 못 찾아
+// "알 수 없음"(실패 쪽)이 되므로 개수를 맞춰 보지 않는다.
+async function fetchAll(url, context) {
   const all = [];
   /** @type {string | undefined} */
   let next = `${url}?per_page=100&page=1`;
   for (let page = 0; next; page += 1) {
     if (page >= 50) throw new Error("쪽이 너무 많음");
     const response = await request(next, context);
-    const list = pickList(await response.json());
+    const list = await response.json();
     if (!Array.isArray(list)) throw new Error("예상과 다른 응답");
     all.push(...list);
     next = /<([^>]+)>;\s*rel="next"/.exec(
@@ -235,11 +253,14 @@ const isUnassignedMacos = (row) =>
  * `ci / test`의 판정. 판정 입력이 실패로 센 job(`failures`)과 job이 아닌 이유(`notes`)를 받아 분류한다. 직전 시도와 이번 시도
  * 모두 실행 컴퓨터를 받지 못한 macOS job만 실패에서 빼 미검증으로 남긴다(#321). 첫 시도의 미배정은 실패다(그 실패가 재시도
  * workflow를 깨운다). 직전 시도가 미배정이 아니었거나(시험 실패 뒤 사람이 다시 돌린 경우 등) 확인하지 못하면 건너뛰지 않는다.
- * 그 밖의 실패·알 수 없음·조회 실패는 모두 실패다.
+ * 그 밖의 실패·알 수 없음·조회 실패는 모두 실패다. 표는 job summary 파일(`summary`)에도 쓴다. 미검증으로 건너뛴 job은 표와
+ * 경고 주석 둘 다에 남아야 통과다(#321): 건너뛴 job이 있는데 표를 쓰지 못하면(경로 없음·쓰기 실패) 원인과 함께 실패다.
+ * 건너뛴 job이 없으면 표는 판정을 바꾸지 않아 쓰지 못해도 경고만 남긴다.
  * @param {Failure[]} failures
  * @param {string[]} notes
- * @param {Parameters<typeof classifyFailures>[1]} context `runAttempt`는 이번 시도 번호(GITHUB_RUN_ATTEMPT)다.
- * @returns {Promise<{ ok: boolean, report: string, warnings: string[] }>} `warnings`는 GitHub 경고 주석 명령이다.
+ * @param {Parameters<typeof classifyFailures>[1] & { summary?: string }} context `runAttempt`는 이번 시도 번호
+ *   (GITHUB_RUN_ATTEMPT), `summary`는 job summary 파일 경로(GITHUB_STEP_SUMMARY)다.
+ * @returns {Promise<{ ok: boolean, report: string, annotations: string[] }>} `annotations`는 로그에 쓸 GitHub 주석 명령이다.
  */
 export async function judgeFailures(failures, notes, context) {
   // 이번 시도와 직전 시도의 조회가 시한 하나를 나눠 쓴다.
@@ -290,13 +311,30 @@ export async function judgeFailures(failures, notes, context) {
         reason: `${row.reason}; 건너뛰지 않음: 직전 시도 ${previous}의 결과는 ${earlier ? `${kindLabels[earlier.kind]}(${earlier.reason})` : "분류 없음"}`,
       });
   }
+  const report = renderReport(failing, notes, unverified);
+  const annotations = unverified.map(
+    (each) =>
+      `::warning title=macOS 미검증::${each.name}: ${each.label}, ${both}`
+  );
+  const mustRecord = unverified.length > 0;
+  let unwritten;
+  try {
+    if (context.summary) appendFileSync(context.summary, report);
+    else if (mustRecord) unwritten = "job summary 경로 없음";
+  } catch (error) {
+    unwritten = `job summary를 쓰지 못함: ${message(error)}`;
+  }
+  if (unwritten)
+    annotations.push(
+      mustRecord
+        ? `::error title=macOS 미검증::미검증 표를 남기지 못함: ${unwritten}`
+        : `::warning title=job summary::${unwritten}`
+    );
   return {
-    ok: notes.length === 0 && failing.length === 0,
-    report: renderReport(failing, notes, unverified),
-    warnings: unverified.map(
-      (each) =>
-        `::warning title=macOS 미검증::${each.name}: ${each.label}, ${both}`
-    ),
+    ok:
+      notes.length === 0 && failing.length === 0 && !(mustRecord && unwritten),
+    report,
+    annotations,
   };
 }
 
