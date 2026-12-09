@@ -131,48 +131,58 @@ describe("a follow-up the screen asked for after a save fails", () => {
     );
   });
 
-  test("a started conversation stays started, reloads the list once, and leaves the cause", async () => {
-    const loads = await watched(queryKeys.conversations(orgId));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const conversationId = "00000000-0000-4000-8000-000000000002";
-    const started = {
-      conversation: {
-        id: conversationId,
-        organizationId: orgId,
-        title: "새 대화",
-        isDefault: false,
-        createdAt: at,
-      },
-      message: {
-        id: "00000000-0000-4000-8000-000000000003",
-        organizationId: orgId,
-        agentId: "00000000-0000-4000-8000-000000000004",
-        conversationId,
-        author: "owner" as const,
-        body: "시작",
-        delivery: null,
-        sentByRunId: null,
-        deliveredToRunId: null,
-        deliveredAt: null,
-        createdAt: at,
-      },
-    };
-    const start = new MutationObserver(client, {
-      ...startConversationMutation(client, orgId, () => {
+  // 화면 일은 곧바로 던지거나(상태 바꾸기), 돌려준 promise로 나중에 실패한다(화면 이동).
+  test.each([
+    [
+      "throws",
+      () => {
         throw broken;
-      }),
-      mutationFn: async () => started,
-    });
+      },
+    ],
+    ["fails later", () => Promise.reject(broken)],
+  ])(
+    "a started conversation whose follow-up %s stays started, reloads the list once, and leaves the cause before it settles",
+    async (_how, onStarted) => {
+      const loads = await watched(queryKeys.conversations(orgId));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const conversationId = "00000000-0000-4000-8000-000000000002";
+      const started = {
+        conversation: {
+          id: conversationId,
+          organizationId: orgId,
+          title: "새 대화",
+          isDefault: false,
+          createdAt: at,
+        },
+        message: {
+          id: "00000000-0000-4000-8000-000000000003",
+          organizationId: orgId,
+          agentId: "00000000-0000-4000-8000-000000000004",
+          conversationId,
+          author: "owner" as const,
+          body: "시작",
+          delivery: null,
+          sentByRunId: null,
+          deliveredToRunId: null,
+          deliveredAt: null,
+          createdAt: at,
+        },
+      };
+      const start = new MutationObserver(client, {
+        ...startConversationMutation(client, orgId, onStarted),
+        mutationFn: async () => started,
+      });
 
-    await expect(
-      start.mutate({ body: "시작", delivery: "next_run" })
-    ).resolves.toBe(started);
+      await expect(
+        start.mutate({ body: "시작", delivery: "next_run" })
+      ).resolves.toBe(started);
 
-    expect(start.getCurrentResult().status).toBe("success");
-    expect(loads()).toBe(2);
-    expect(warn).toHaveBeenCalledWith(
-      "[conversation] what the screen does after starting a conversation failed; the conversation stays started",
-      broken
-    );
-  });
+      expect(start.getCurrentResult().status).toBe("success");
+      expect(loads()).toBe(2);
+      expect(warn).toHaveBeenCalledWith(
+        "[conversation] what the screen does after starting a conversation failed; the conversation stays started",
+        broken
+      );
+    }
+  );
 });
