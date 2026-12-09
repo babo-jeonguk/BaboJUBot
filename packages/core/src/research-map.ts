@@ -14,12 +14,6 @@ import {
 import type { RecordSource } from "./organization.ts";
 import type { Wake } from "./run.ts";
 
-// 연구 지도의 구조 규칙과 편집 효과. 노드·보조 연결 종류는 조직 사본 템플릿의 선언만 받고, 주 부모는 최대 하나이며
-// 주 연결은 순환하지 않는다. 보조 연결은 개수·순환 제한이 없다. 삭제는 `폐기` 상태이며 자손·연결·작업은 그대로 남는다.
-// 편집마다 편집 기록 하나와 Event 하나를 남기고, 사용자 편집은 Lead를 깨운다. 지금과 같은 값의 요청은 편집이 아니다.
-// 이 규칙은 저장 쪽이 조직 잠금 아래에서 읽은 최신 지도에 적용해야 동시 편집에도 순환을 막는다.
-
-/** 연구 지도 규칙의 거부. 저장 쪽은 이 값을 그대로 응답으로 옮긴다. */
 export type MapRuleProblem =
   | "not_found"
   | "unknown_kind"
@@ -29,12 +23,10 @@ export type MapRuleProblem =
   | "node_discarded"
   | "task_already_linked";
 
-/** 편집자. 사용자 편집은 그 조직의 Lead를 깨운다. */
 export type MapEditor =
   | { author: "owner"; leadAgentId: string }
   | { author: "agent"; agentId: string; runId: string };
 
-/** 규칙을 적용할 지도: 조직 사본 템플릿의 종류 선언과 조직의 모든 노드(폐기 포함). */
 export type MapSnapshot = {
   organizationId: string;
   nodeKinds: FlowKind[];
@@ -42,7 +34,6 @@ export type MapSnapshot = {
   nodes: ReadonlyMap<string, ResearchNode>;
 };
 
-/** 저장할 변경 하나. */
 export type MapChange =
   | { type: "insert_node"; node: ResearchNode }
   | { type: "update_node"; node: ResearchNode }
@@ -58,7 +49,6 @@ export type MapEditPlan<T> =
       wake: Wake | undefined;
       event: NewEvent;
     }
-  /** 지금과 같은 값. 기록·Event·깨우기가 없다. */
   | { kind: "unchanged"; value: T };
 
 export type MapPlan<T> = MapRuleProblem | MapEditPlan<T>;
@@ -71,7 +61,6 @@ export const researchNodeStatusLabel: Record<ResearchNodeStatus, string> = {
   discarded: "폐기",
 };
 
-/** 노드 생성. 새 노드는 `제안됨`이다. 주 부모가 있으면 같은 조직의 폐기되지 않은 노드여야 한다. */
 export function planNodeCreation(
   map: MapSnapshot,
   editor: MapEditor,
@@ -108,7 +97,6 @@ export function planNodeCreation(
   });
 }
 
-/** 제목·본문·상태 수정. 폐기된 노드는 폐기 취소만 받는다. */
 export function planNodeUpdate(
   map: MapSnapshot,
   editor: MapEditor,
@@ -146,10 +134,6 @@ export function planNodeUpdate(
   });
 }
 
-/**
- * 주 부모 지정(`assign_parent`)과 변경(`change_parent`). 지정은 주 부모가 없는 노드에만 하고, 변경은 기존 주 부모를 명시적으로 바꾸거나
- * 없앤다(`null`). 자기 자신이나 후손은 주 부모가 될 수 없다. 순환 검사는 폐기된 노드를 포함한 모든 주 연결을 따라간다.
- */
 export function planParentChange(
   map: MapSnapshot,
   editor: MapEditor,
@@ -188,7 +172,6 @@ export function planParentChange(
   });
 }
 
-/** 보조 연결 추가. 개수·순환 제한이 없고 같은 두 노드 사이의 같은 종류 연결도 따로 남는다. 자기 연결만 거부한다. */
 export function planLinkAddition(
   map: MapSnapshot,
   editor: MapEditor,
@@ -221,7 +204,6 @@ export function planLinkAddition(
   });
 }
 
-/** 폐기. 노드 상태만 바꾸고 폐기 직전 상태를 남긴다. 자손·주/보조 연결·연결 작업은 그대로다. */
 export function planDiscard(
   map: MapSnapshot,
   editor: MapEditor,
@@ -248,7 +230,6 @@ export function planDiscard(
   });
 }
 
-/** 폐기 취소. 폐기 직전 상태로 돌린다. 폐기 전 상태가 없으면 기록 불일치로 던진다. */
 export function planRestore(
   map: MapSnapshot,
   editor: MapEditor,
@@ -259,7 +240,6 @@ export function planRestore(
   if (!node) return "not_found";
   if (!isDiscarded(node.status)) return { kind: "unchanged", value: node };
   const status = node.statusBeforeDiscard;
-  // 폐기된 노드는 DB 확인 조건상 폐기 전 상태가 있다. 없으면 기록이 어긋난 것이라 기본값으로 접지 않는다.
   if (status === null)
     throw new Error(
       `discarded research node ${node.id} has no status before discard`
@@ -280,7 +260,6 @@ export function planRestore(
   });
 }
 
-/** 작업을 연결할 노드인가. 같은 조직의 폐기되지 않은 노드여야 한다. */
 export function taskNodeProblem(
   node: Pick<ResearchNode, "status"> | undefined
 ): "not_found" | "node_discarded" | undefined {
@@ -289,10 +268,6 @@ export function taskNodeProblem(
   return undefined;
 }
 
-/**
- * 작업의 연구 노드 연결(`link_task`)·재연결(`relink_task`)·해제(`unlink_task`). 작업은 노드 0~1개에 연결된다.
- * 연결은 연결이 없는 작업에만 하고, 다른 노드로 바꾸려면 재연결을 명시해야 한다.
- */
 export function planTaskNodeLink(
   map: MapSnapshot,
   editor: MapEditor,
@@ -333,9 +308,6 @@ export function planTaskNodeLink(
   });
 }
 
-// ---------- 내부 ----------
-
-/** `candidate`가 `nodeId` 자신이거나 그 후손인가. 주 연결을 위로 따라간다. */
 function isSelfOrDescendant(
   nodes: ReadonlyMap<string, ResearchNode>,
   nodeId: string,
@@ -364,7 +336,6 @@ const kindLabel = (kinds: FlowKind[], name: string) =>
 const quote = (text: string) =>
   `“${[...text].length > 60 ? `${[...text].slice(0, 60).join("")}…` : text}”`;
 
-/** 편집 기록·Event와 사용자 편집의 Lead 깨우기. */
 function edited<T>(
   map: MapSnapshot,
   editor: MapEditor,

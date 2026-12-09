@@ -13,18 +13,14 @@ import type {
 import type { RecordSource } from "./organization.ts";
 import type { Wake } from "./run.ts";
 
-// 같은 조직 안의 협력: 작업 생성·착수·완료, 작업 댓글, 산출물, 에이전트 간 메시지.
-// 기록과 그 기록이 만든 깨우기·Event는 함께 저장해야 한다(ADR-0002). 같은 조직 참조인지는 저장 쪽이 확인한다.
 // 자기 행동으로 자기 자신은 깨우지 않는다. 행동한 실행 시도가 이미 그 내용을 안다.
 
 type RunRef = { id: string; organizationId: string; agentId: string };
 type Actor = RunRef & { role: AgentRole };
 
-/** 작업 규칙의 거부. 저장 쪽은 이 값을 그대로 도구 응답으로 옮긴다. */
 export type TaskRuleProblem =
   "not_assignee" | "already_completed" | "invalid_transition";
 
-/** 착수·완료 판단에 필요한 작업의 현재 상태. 부모 작업 담당자는 부모가 없으면 `null`이다. */
 export type TaskState = {
   id: string;
   organizationId: string;
@@ -35,7 +31,6 @@ export type TaskState = {
   parentAssigneeAgentId: string | null;
 };
 
-/** 작업 생성은 담당자를 깨운다. 담당자·부모 작업·연구 노드가 같은 조직인지는 저장 쪽이 확인한다. */
 export function planTaskCreation(
   run: RunRef,
   input: {
@@ -89,7 +84,6 @@ export function planTaskCreation(
   };
 }
 
-/** 담당자가 열린 작업에 착수한다. */
 export function planTaskStart(
   actor: Actor,
   task: TaskState,
@@ -113,14 +107,9 @@ export function planTaskStart(
   };
 }
 
-/** 완료가 깨우는 에이전트: 부모 작업이 있으면 그 담당자, 없으면 작업을 만든 에이전트. */
 export const completionWakeTarget = (task: TaskState) =>
   task.parentAssigneeAgentId ?? task.createdByAgentId;
 
-/**
- * 담당자 또는 Lead(조정)가 작업을 한 번 완료하고 자기 보고 요약을 남긴다. 완료마다 부모 작업 담당자를,
- * 부모가 없으면 작업을 만든 에이전트를 깨운다. 형제 작업이 끝나기를 기다리지 않는다.
- */
 export function planTaskCompletion(
   actor: Actor,
   task: TaskState,
@@ -164,10 +153,6 @@ export function planTaskCompletion(
   };
 }
 
-/**
- * 사용자의 작업 댓글은 그 작업 담당자를 깨운다. 완료된 작업이어도 깨우며, 댓글이 작업 상태를 바꾸지는 않는다.
- * 담당자가 실행 중이면 다음 실행 시도에 반영된다.
- */
 export function planOwnerTaskComment(
   task: Pick<TaskState, "id" | "organizationId" | "assigneeAgentId">,
   body: string,
@@ -199,7 +184,6 @@ export function planOwnerTaskComment(
   };
 }
 
-/** 에이전트의 작업 댓글. 사용자에게 답하는 통로이며 아무도 깨우지 않는다. */
 export function planAgentTaskComment(
   run: RunRef,
   taskId: string,
@@ -220,7 +204,6 @@ export function planAgentTaskComment(
   return { comment, event: commentedEvent(comment, null) };
 }
 
-/** 산출물 기록. 출처(작성 에이전트·실행 시도)는 실행 시도가 정한다. */
 export function planArtifactRecord(
   run: RunRef,
   input: Omit<RecordArtifactInput, "path" | "format" | "content"> &
@@ -250,7 +233,6 @@ export function planArtifactRecord(
   };
 }
 
-/** 같은 조직 에이전트에게 보내는 메시지는 받는 에이전트를 깨운다. 자기 자신에게는 보낼 수 없다. */
 export function planAgentToAgentMessage(
   run: RunRef,
   input: SendAgentToAgentMessageInput,
