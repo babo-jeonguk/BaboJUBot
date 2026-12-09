@@ -408,6 +408,8 @@ const longComments = {
   "a doc comment of four lines": `/**\n${lines(4, (n) => ` * 줄 ${n}`)}\n */\n`,
   "a block comment of four lines": `/* 줄 1\n${lines(3, (n) => `   줄 ${n + 1}`)} */\n`,
   "a line comment after code and three more": `const b = 1; // 줄 1\n${lines(3, (n) => `// 줄 ${n + 1}`)}\n`,
+  "one line of 400 characters": `// ${"가".repeat(400)}\n`,
+  "a doc comment of two lines, one of them 250 characters": `/**\n * 짧은 줄\n * ${"가".repeat(250)}\n */\n`,
 };
 const shortComments = {
   "three line comments": `${lines(3, (n) => `// 줄 ${n}`)}\n`,
@@ -415,6 +417,8 @@ const shortComments = {
   "a doc comment of three lines and a blank one": `/**\n * 줄 1\n *\n * 줄 2\n * 줄 3\n */\n`,
   "two short comments apart": `${lines(3, (n) => `// 줄 ${n}`)}\nconst b = 1;\n${lines(3, (n) => `// 줄 ${n}`)}\n`,
   "two short comments split by a blank line": `${lines(2, (n) => `// 줄 ${n}`)}\n\n${lines(2, (n) => `// 줄 ${n}`)}\n`,
+  "three lines of 120 characters": `${lines(3, () => `// ${"가".repeat(120)}`)}\n`,
+  "one line of 360 characters": `// ${"가".repeat(360)}\n`,
 };
 
 for (const [shape, code] of Object.entries(longComments))
@@ -427,8 +431,9 @@ for (const [shape, code] of Object.entries(longComments))
         [["product/max-comment-lines", "tooLong"]],
         place
       );
-      // 대안(계약은 형·시험·문서로, 이유는 짧게)과 기준 문서의 절을 알려 준다.
-      assert.match(message.message, /4/);
+      // 몇 줄로 셌는지와 세는 방식(긴 줄은 120자마다 한 줄), 대안과 기준 문서의 절을 알려 준다.
+      assert.match(message.message, /[4-9]줄/);
+      assert.match(message.message, /120자/);
       assert.match(message.message, /CODING_STANDARDS\.md#comments/);
     }
   });
