@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
+import { EmbeddedPostgresFailure } from "./embedded.ts";
 import {
   acquireClusterFolder,
   acquireEmbeddedCluster,
@@ -43,7 +44,11 @@ it(
       () => new Error("the second start was not refused"),
       (error: unknown) => error
     );
-    expect(refused).toMatchObject({ code: "EMBEDDED_IN_USE" });
+    expect(
+      refused instanceof EmbeddedPostgresFailure
+        ? { code: refused.code, ownerPid: refused.ownerPid }
+        : refused
+    ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: process.pid });
     await expect(test.cleanup()).rejects.toMatchObject({
       message:
         "an embedded cluster did not confirm its end after its start failed",
@@ -72,7 +77,11 @@ it(
       () => new Error("the second open was not refused"),
       (error: unknown) => error
     );
-    expect(refused).toMatchObject({ code: "EMBEDDED_IN_USE" });
+    expect(
+      refused instanceof EmbeddedPostgresFailure
+        ? { code: refused.code, ownerPid: refused.ownerPid }
+        : refused
+    ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: process.pid });
     await expect(test.cleanup()).rejects.toMatchObject({
       message:
         "an embedded database did not confirm its end after its start failed",

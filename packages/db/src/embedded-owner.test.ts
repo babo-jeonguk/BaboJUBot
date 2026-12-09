@@ -319,9 +319,11 @@ describe.runIf(posix)(
         expect(stops).toHaveLength(1);
         expect(
           refused.map((reason) =>
-            reason instanceof EmbeddedPostgresFailure ? reason.code : reason
+            reason instanceof EmbeddedPostgresFailure
+              ? { code: reason.code, ownerPid: reason.ownerPid }
+              : reason
           )
-        ).toEqual(["EMBEDDED_IN_USE"]);
+        ).toEqual([{ code: "EMBEDDED_IN_USE", ownerPid: process.pid }]);
         expect(await ownedStates()).toEqual(["open"]);
         await stops[0]!();
         expect(await ownedStates()).toEqual(["closed"]);

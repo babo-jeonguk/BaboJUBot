@@ -641,7 +641,7 @@ describe("a Postgres left by a killed process", () => {
       ownLeftoverStop(async () =>
         stopPostgres(await postgresIn(dataDir, seen.postgres))
       );
-      await holdDatabase(`
+      const { child } = await holdDatabase(`
       await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
       console.log("ready");
     `);
@@ -655,7 +655,7 @@ describe("a Postgres left by a killed process", () => {
             persistent: true,
           })
         )
-      ).toEqual({ code: "EMBEDDED_IN_USE" });
+      ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: child.pid });
       expect(isAlive(postmaster)).toBe(true);
     },
     embeddedTestTimeoutMs
@@ -774,7 +774,7 @@ describe("a Postgres left by a killed process", () => {
         await embeddedFailure(
           acquireEmbeddedDatabase(owner, { dataDir, persistent: true })
         )
-      ).toEqual({ code: "EMBEDDED_IN_USE" });
+      ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: holder.pid });
 
       // 주인이 죽어 연결이 닫히고, 기록한 번호는 다른 프로그램에 다시 주어졌다(번호 재사용은 OS가 정해 시험이 일으킬 수 없어, 같은
       // 기록의 번호만 지금 도는 무관한 프로그램의 번호로 바꾼다). 주인 연결의 자리는 제품이 쓴 그대로다.
@@ -932,7 +932,7 @@ describe("a Postgres left by a killed process", () => {
             persistent: true,
           })
         )
-      ).toEqual({ code: "EMBEDDED_STOP_TIMEOUT" });
+      ).toEqual({ code: "EMBEDDED_STOP_TIMEOUT", stopSeconds: 10 });
       expect(isAlive(postmaster)).toBe(true);
     },
     embeddedTestTimeoutMs
@@ -1030,7 +1030,7 @@ describe("a Postgres left by a killed process", () => {
       const handle = await db
         .openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } })
         .catch((error) => {
-          process.stdout.write("failed: " + error.code + "\\n", () => process.exit(0));
+          process.stdout.write("failed: " + error.code + " " + error.ownerPid + "\\n", () => process.exit(0));
         });
       console.log("opened");
       process.stdin.once("data", async () => {
@@ -1057,7 +1057,9 @@ describe("a Postgres left by a killed process", () => {
       const winnerIndex = lines.indexOf("opened");
       for (const [index, line] of lines.entries()) {
         if (index === winnerIndex) continue;
-        expect(line).toBe("failed: EMBEDDED_IN_USE");
+        expect(line).toBe(
+          `failed: EMBEDDED_IN_USE ${children[winnerIndex]?.pid}`
+        );
         await within(
           exits[index]!,
           programExitMs,
