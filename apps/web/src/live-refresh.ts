@@ -1,4 +1,4 @@
-import { settled } from "@babojubot/contracts";
+import { continueAfterFailure } from "@babojubot/contracts";
 import type {
   FetchStatus,
   Query,
@@ -80,9 +80,13 @@ export function createLiveRefresh(
         unqueue(query);
         const custom = query.meta?.liveRefresh;
         if (typeof custom === "function") {
-          // 다음 Event나 재연결이 다시 맞춘다.
-          await settled(
-            Promise.resolve().then(custom as () => Promise<unknown>)
+          await continueAfterFailure(
+            () => Promise.resolve().then(custom as () => Promise<unknown>),
+            (error) =>
+              console.warn(
+                "[live-refresh] a query's own live refresh failed",
+                error
+              )
           );
           if (fetching(query.state.fetchStatus)) dirty.add(query);
           continue;

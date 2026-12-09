@@ -1658,11 +1658,16 @@ export function createOpenCodeProvider(options: {
           }
         });
         const cancel = () => {
-          void settled(
-            api.request(route + "/interrupt", {
-              method: "POST",
-              timeout: interruptRequestMs,
-            })
+          void continueAfterFailure(
+            () =>
+              api.request(route + "/interrupt", {
+                method: "POST",
+                timeout: interruptRequestMs,
+              }),
+            (error) =>
+              console.warn(
+                `[provider] the OpenCode interrupt request failed; the connection is closed (${failureCode(error)})`
+              )
           ).then(() => api.lifetime.abort());
         };
         // Server lifetime uses a separate signal below so interrupt can be sent before escalation.
