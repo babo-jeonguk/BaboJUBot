@@ -813,10 +813,8 @@ function Transcript({
 /** 아직 저장하지 않은 새 대화. 첫 메시지를 보내면 대화가 생기고 그 대화의 주소로 옮긴다. */
 function DraftThread({ orgId, lead }: { orgId: string; lead: Agent }) {
   const navigate = useNavigate();
-  const start = useStartConversation(
-    orgId,
-    ({ conversation }) =>
-      void navigate(`/orgs/${orgId}/chat/${conversation.id}`, { replace: true })
+  const start = useStartConversation(orgId, ({ conversation }) =>
+    navigate(`/orgs/${orgId}/chat/${conversation.id}`, { replace: true })
   );
   return (
     <>

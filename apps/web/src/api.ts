@@ -383,7 +383,7 @@ export function useQueuedMessageCommand(
 export const startConversationMutation = (
   queryClient: QueryClient,
   orgId: string,
-  onStarted?: (result: StartConversationResult) => void
+  onStarted?: (result: StartConversationResult) => void | Promise<void>
 ) =>
   mutationOptions({
     mutationFn: (input: OwnerMessage) =>
@@ -397,7 +397,7 @@ export const startConversationMutation = (
         queryKey: queryKeys.conversations(orgId),
         exact: true,
       });
-      continueAfterFailure(
+      await continueAfterFailure(
         () => onStarted?.(result),
         (error) =>
           console.warn(
@@ -411,7 +411,7 @@ export const startConversationMutation = (
 /** 첫 메시지로 새 대화를 시작한다. 설정은 `startConversationMutation`이다. */
 export function useStartConversation(
   orgId: string,
-  onStarted?: (result: StartConversationResult) => void
+  onStarted?: (result: StartConversationResult) => void | Promise<void>
 ) {
   return useMutation(
     startConversationMutation(useQueryClient(), orgId, onStarted)
