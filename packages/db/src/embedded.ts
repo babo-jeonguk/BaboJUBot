@@ -53,12 +53,20 @@ export type EmbeddedFailureCode =
   | "EMBEDDED_IN_USE"
   | "EMBEDDED_OWNER_CLOSE_FAILED"
   | "EMBEDDED_OWNERSHIP_CONTESTED";
-/** 문구에 든 값 가운데 부르는 쪽이 가르는 것: 사용 중 거절의 주인 프로세스, 정지 시한 초과의 지난 시한(초). 그 밖의 code에는 없다. */
-export type EmbeddedFailureFacts = { ownerPid?: number; stopSeconds?: number };
+/**
+ * 문구에 든 값 가운데 부르는 쪽이 가르는 것: 사용 중 거절의 주인 프로세스, 확인 못 한 Postgres의 프로세스,
+ * 정지 시한 초과의 지난 시한(초). 그 밖의 code에는 없다.
+ */
+export type EmbeddedFailureFacts = {
+  ownerPid?: number;
+  postgresPid?: number;
+  stopSeconds?: number;
+};
 export class EmbeddedPostgresFailure extends Error {
   override readonly name = "EmbeddedPostgresFailure";
   readonly code: EmbeddedFailureCode;
   readonly ownerPid: number | undefined;
+  readonly postgresPid: number | undefined;
   readonly stopSeconds: number | undefined;
   constructor(
     code: EmbeddedFailureCode,
@@ -69,6 +77,7 @@ export class EmbeddedPostgresFailure extends Error {
     super(message, options);
     this.code = code;
     this.ownerPid = facts.ownerPid;
+    this.postgresPid = facts.postgresPid;
     this.stopSeconds = facts.stopSeconds;
   }
 }
@@ -283,12 +292,16 @@ async function stopLeftover(
   if (!previous)
     throw new EmbeddedPostgresFailure(
       "EMBEDDED_POSTGRES_UNKNOWN",
-      `Postgres (pid ${running.pid}) is already running in ${dataDir} and BaboJUBot has no record of starting it. ${manual}`
+      `Postgres (pid ${running.pid}) is already running in ${dataDir} and BaboJUBot has no record of starting it. ${manual}`,
+      undefined,
+      { postgresPid: running.pid }
     );
   if (!(await servesDataDir(running.port, dataDir)))
     throw new EmbeddedPostgresFailure(
       "EMBEDDED_POSTGRES_UNCONFIRMED",
-      `Postgres (pid ${running.pid}) holds ${dataDir} but could not be confirmed as its server. ${manual}`
+      `Postgres (pid ${running.pid}) holds ${dataDir} but could not be confirmed as its server. ${manual}`,
+      undefined,
+      { postgresPid: running.pid }
     );
   console.warn(
     `[db] stopping embedded Postgres left running in ${dataDir} by an earlier process (pid ${previous.pid})`
