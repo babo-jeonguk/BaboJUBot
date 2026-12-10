@@ -68,20 +68,12 @@ export type ClockSetFailureDetail =
   | { code: "REFUSED"; iso: string; reason: ClockRefusal }
   | { code: "ENDED_BEFORE_SET"; iso: string };
 
-/** 시계 서버가 그 까닭에 함께 보내는 글과 같다. */
-function refusalNamed(reason: ClockRefusal, iso: string) {
-  switch (reason) {
-    case "NOT_A_TIME":
-      return `시각이 아니다: ${iso}`;
-  }
-}
-
 function clockSetMessage(detail: ClockSetFailureDetail) {
   switch (detail.code) {
     case "CLOCK_DISABLED":
       return "시계를 옮기려면 `clock`을 주고 서버를 띄워야 한다";
     case "REFUSED":
-      return refusalNamed(detail.reason, detail.iso);
+      return `시계를 ${detail.iso}로 옮기기를 시계 서버가 거절했다(${detail.reason})`;
     case "ENDED_BEFORE_SET":
       return `시계를 ${detail.iso}로 옮기기 전에 서버가 끝났다`;
   }
