@@ -399,21 +399,21 @@ it.each([
     );
     leftovers.adopt(root);
     const stops: string[] = [];
+    const stopFailure = Object.assign(
+      new Error(`stop failed (${failure})`),
+      by === "code" ? { code: failure } : { name: failure }
+    );
     const tree = {
       stop: async () => {
         stops.push("real stop");
-        if (failure)
-          throw Object.assign(
-            new Error(`stop failed (${failure})`),
-            by === "code" ? { code: failure } : { name: failure }
-          );
+        if (failure) throw stopFailure;
       },
     };
     // 이 파일에는 경계 대역이 없어 전역 소유자를 두지 않는다. 대역이 부르는 정리를 직접 부른다.
     const launched = test.ownLaunchedTree(() => tree, { expectStop });
     expect(launched).toBe(tree);
     const cleaned = test.cleanup();
-    if (kept) await expect(cleaned).rejects.toThrow(`stop failed (${failure})`);
+    if (kept) await expect(cleaned).rejects.toBe(stopFailure);
     else await cleaned;
     expect(stops).toEqual(["real stop"]);
     expect(existsSync(root)).toBe(kept);

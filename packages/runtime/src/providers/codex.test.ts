@@ -5,6 +5,7 @@ import {
   createCodexProvider as unownedCodexProvider,
   type CodexOptions,
 } from "./codex.ts";
+import { ProtocolTimeout } from "./codex-connection.ts";
 import type { Clock } from "@babojubot/process";
 import { manualClock } from "@babojubot/process/test-support";
 import {
@@ -13,7 +14,7 @@ import {
   runnerMs,
   codexCallLimits,
 } from "./test-support.ts";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import {
   attemptEach,
   combinedFailure,
@@ -1001,7 +1002,7 @@ describe("one app-server connection per call (#145)", () => {
             codexCallLimits.steer,
             "the steer was not refused"
           ),
-        }).toEqual({ error: expect.any(Error) });
+        }).toEqual({ error: failureOf(ProtocolTimeout) });
         expect(result.stopReason).toBe("completed");
         expect(
           (await t.methods()).filter((m) => m === "turn/steer")
@@ -1178,7 +1179,7 @@ describe("one app-server connection per call (#145)", () => {
               steerLimits.steer,
               "the steer was not refused"
             )
-          ).toEqual(expect.any(Error));
+          ).toEqual(failureOf(ProtocolTimeout));
           expect(
             (
               await folders.within(
@@ -1208,7 +1209,7 @@ describe("one app-server connection per call (#145)", () => {
                 steerLimits.steer,
                 "the steer was not refused"
               )
-            ).toEqual(expect.any(Error));
+            ).toEqual(failureOf(ProtocolTimeout));
             expect(
               (
                 await folders.within(
@@ -1245,7 +1246,7 @@ describe("one app-server connection per call (#145)", () => {
               steerLimits.steer,
               "the steer was not refused"
             )
-          ).toEqual(expect.any(Error));
+          ).toEqual(failureOf(ProtocolTimeout));
           await t.release("turn-ends");
           expect(
             (
@@ -1314,7 +1315,7 @@ describe("one app-server connection per call (#145)", () => {
               steerLimits.steer,
               "the steer was not refused"
             )
-          ).toEqual(expect.any(Error));
+          ).toEqual(failureOf(ProtocolTimeout));
           if (ending === "cancel") await t.release("after-cancel");
           const result = await folders.within(
             t.run,

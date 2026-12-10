@@ -3,6 +3,7 @@ import path from "node:path";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { afterEach, expect, it, vi } from "vitest";
+import { loggedCodes } from "@babojubot/process/test-support";
 import { cleanupAntigravityWorkspaces } from "./antigravity.ts";
 import { ownerMark } from "./antigravity-config.ts";
 
@@ -76,10 +77,6 @@ it("warns with the failure code and goes on when the organization folders cannot
 
   await cleanupAntigravityWorkspaces(root);
 
-  expect(warn).toHaveBeenCalledWith(
-    expect.stringMatching(
-      /organization folders could not be listed.*\(ENOTDIR\)/
-    )
-  );
+  expect(loggedCodes(warn.mock.calls)).toEqual(["ENOTDIR"]);
   expect(helper.clears).toBe(0);
 });

@@ -18,7 +18,7 @@ import {
   folderMakeMs,
   neverAborted,
 } from "@babojubot/process/test-cleanup";
-import { permissionDenial } from "@babojubot/process/test-support";
+import { loggedCodes, permissionDenial } from "@babojubot/process/test-support";
 import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
 import { hasErrorCode } from "@babojubot/contracts";
 
@@ -376,7 +376,7 @@ describe("the credential relay", () => {
       (async () => {
         for (;;) if ((await reader.read()).done) return "ended";
       })()
-    ).rejects.toThrow();
+    ).rejects.toSatisfy(cutBySocket);
     expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
       "[provider] an upstream answer broke off in the credential relay (ECONNRESET)",
     ]);
@@ -415,7 +415,7 @@ describe("the credential relay", () => {
       (async () => {
         for (;;) if ((await reader.read()).done) return "ended";
       })()
-    ).rejects.toThrow();
+    ).rejects.toSatisfy(cutBySocket);
     expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
       "[provider] an upstream answer broke off in the credential relay (HPE_INVALID_CHUNK_SIZE)",
     ]);
@@ -572,7 +572,7 @@ describe("the credential relay", () => {
       (async () => {
         for (;;) if ((await reader.read()).done) return "ended";
       })()
-    ).rejects.toThrow();
+    ).rejects.toSatisfy(cutBySocket);
     expect((await send(url, grant.token)).status).toBe(401);
     expect(up.seen).toHaveLength(1);
     await expect.poll(() => up.closed, settles).toEqual(["/base/v1/stream"]);
@@ -998,7 +998,7 @@ describe("the credential relay's per-connection differences (#148)", () => {
       (async () => {
         for (;;) if ((await reader.read()).done) return "ended";
       })()
-    ).rejects.toThrow();
+    ).rejects.toSatisfy(cutBySocket);
     expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
       "[provider] an upstream answer broke off in the credential relay (ECONNRESET)",
     ]);
@@ -1170,7 +1170,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
     await streamA.read();
     await streamB.read();
     cancelA.abort();
-    await expect(cutOff(streamA)).rejects.toThrow();
+    await expect(cutOff(streamA)).rejects.toSatisfy(cutBySocket);
     up.streams[1]!.write("data: after\n\n");
     expect(new TextDecoder().decode((await streamB.read()).value)).toBe(
       "data: after\n\n"
@@ -1193,7 +1193,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
     ).body!.getReader();
     await stream.read();
     expect((await send(url, rejected.token, "/v1/rejected")).status).toBe(503);
-    await expect(cutOff(stream)).rejects.toThrow();
+    await expect(cutOff(stream)).rejects.toSatisfy(cutBySocket);
     expect(streaming.failed.aborted).toBe(true);
     expect(rejected.failed.aborted).toBe(true);
     const before = up.seen.length;
@@ -1396,7 +1396,7 @@ describe("login residue in an organization's product folder", () => {
       expect(
         await credentialResidue(root, ["locked/auth.json"], login)
       ).toEqual({ state: "unverified", reason: "unreadable" });
-      expect(warned).toHaveBeenCalledWith(expect.stringContaining("(EACCES)"));
+      expect(loggedCodes(warned.mock.calls)).toEqual(["EACCES"]);
     }
   );
 });

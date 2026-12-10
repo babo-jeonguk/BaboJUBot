@@ -14,7 +14,12 @@ import {
   awaitedLater,
   folderMakeMs,
 } from "@babojubot/process/test-cleanup";
-import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import {
+  drivenTestFolders,
+  failureOf,
+  TestResourceFailure,
+  testFolders,
+} from "@babojubot/process/testing";
 
 const folders = testFolders();
 
@@ -100,7 +105,22 @@ it.skipIf(process.platform === "win32")(
         return Promise.reject(refused);
       }
     );
-    await expect(judging.cleanup()).rejects.toThrow(refused.message);
+    await expect(judging.cleanup()).rejects.toEqual(
+      failureOf(AggregateError, {
+        errors: [
+          refused,
+          failureOf(TestResourceFailure, {
+            detail: {
+              code: "TIMEOUT",
+              stage: "release",
+              what: "the relay server",
+              ms: heldCloseMs,
+              waiting: [{ stage: "the relay server to close" }],
+            },
+          }),
+        ],
+      })
+    );
     expect(late).toEqual([]);
   }
 );

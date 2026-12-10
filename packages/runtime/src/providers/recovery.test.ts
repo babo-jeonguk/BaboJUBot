@@ -9,7 +9,7 @@ import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
-import { launchTree } from "@babojubot/process";
+import { launchTree, TreeStopFailure } from "@babojubot/process";
 import {
   processRecordPids,
   recordProcess,
@@ -35,6 +35,7 @@ import {
   ownedStep,
 } from "@babojubot/process/test-cleanup";
 import {
+  loggedCodes,
   outerMarginMs,
   treeStopMs,
   within,
@@ -108,7 +109,10 @@ vi.mock("@babojubot/process/recovery", async (original) => {
       if (request.lease !== undefined) stopped.push(request.lease);
       if (fails !== undefined && request.lease === fails.lease) {
         fails.failedAt.push(request.lease);
-        throw new Error("the supervisor's cleanup failed");
+        throw new TreeStopFailure(
+          "SUPERVISOR_UNAVAILABLE",
+          "the supervisor's cleanup failed"
+        );
       }
       const result = await real.cleanThroughSupervisor(request);
       cleaned.push(request);
@@ -638,9 +642,7 @@ it.skipIf(process.platform === "win32")(
     await recover(1, root);
     expect(fails.failedAt).toEqual([marker]);
     expect(await readdir(directory)).toEqual([`${finished}.json`]);
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining("it stays for the next start")
-    );
+    expect(loggedCodes(warn.mock.calls)).toEqual(["SUPERVISOR_UNAVAILABLE"]);
   },
   runnerMs([folderMakeMs, childCommandMs, recoveryMs(1)])
 );
@@ -817,9 +819,7 @@ it(
 
     await recover(0, root);
 
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringMatching(/process records could not be listed.*\(ENOTDIR\)/)
-    );
+    expect(loggedCodes(warn.mock.calls)).toEqual(["ENOTDIR"]);
   },
   runnerMs([folderMakeMs, recoveryMs(0)])
 );
@@ -839,9 +839,7 @@ it(
 
     await recover(0, root);
 
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringMatching(/codex process records.*\(ENOTDIR\)/)
-    );
+    expect(loggedCodes(warn.mock.calls)).toEqual(["ENOTDIR"]);
   },
   runnerMs([folderMakeMs, recoveryMs(0)])
 );

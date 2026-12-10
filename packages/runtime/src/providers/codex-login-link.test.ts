@@ -153,7 +153,7 @@ describe("Codex login link", () => {
       expect(await readFile(login, "utf8")).toBe('{"synthetic":1}');
       await expect(
         lstat(path.join(env.connection, "login", "auth.json"))
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: "ENOENT" });
       const dumped = await env.dumps();
       expect(dumped.length).toBeGreaterThan(0);
       for (const one of dumped) expect(one.CODEX_HOME).toBe(env.connection);

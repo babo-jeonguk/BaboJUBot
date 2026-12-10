@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
 import { awaitedLater, folderMakeMs } from "@babojubot/process/test-cleanup";
+import { loggedCauses } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
@@ -148,10 +149,12 @@ const control = () => ({
 function diagnostics() {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  return () =>
-    [...warn.mock.calls, ...error.mock.calls].map((call) =>
-      call.map((part) => String(part)).join(" ")
-    );
+  const calls = () => [...warn.mock.calls, ...error.mock.calls];
+  return {
+    calls,
+    lines: () =>
+      calls().map((call) => call.map((part) => String(part)).join(" ")),
+  };
 }
 
 function expectDiagnostic(lines: string[], connection: string, runId: string) {
@@ -197,7 +200,7 @@ describe("an attempt folder that cannot be removed", () => {
         ],
       });
       const input = request();
-      const logged = diagnostics();
+      const { lines: logged, calls: loggedCalls } = diagnostics();
       const fault: Fault = {
         in: path.join(
           root,
@@ -221,9 +224,13 @@ describe("an attempt folder that cannot be removed", () => {
       expect(result.stopReason).toBe("completed");
       expect(fault.made).toHaveLength(1);
       expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-      expect(logged()).toContainEqual(
-        expect.stringContaining(`it is left at ${fault.made[0]} (EBUSY)`)
-      );
+      // 남긴 줄이 남은 폴더와 원인 코드를 함께 담는다.
+      expect(
+        loggedCauses(loggedCalls()).map(({ line, code }) => ({
+          code,
+          namesFolder: fault.made.some((folder) => line.includes(folder)),
+        }))
+      ).toEqual([{ code: "EBUSY", namesFolder: true }]);
       expectDiagnostic(logged(), "claude", input.identity.runId);
     },
     runnerMs([folderMakeMs, claudeCallLimits.execute])
@@ -245,7 +252,7 @@ describe("an attempt folder that cannot be removed", () => {
         ],
       });
       const input = request();
-      const logged = diagnostics();
+      const { lines: logged, calls: loggedCalls } = diagnostics();
       // 연결 폴더의 OpenCode 서버는 로그인을 옮길 때만 쓰므로, 실행 시도 폴더는 조직 폴더 바로 아래에 생긴다.
       const fault: Fault = {
         in: path.join(
@@ -270,9 +277,13 @@ describe("an attempt folder that cannot be removed", () => {
       expect(result.stopReason).toBe("completed");
       expect(fault.made).toHaveLength(1);
       expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-      expect(logged()).toContainEqual(
-        expect.stringContaining(`it is left at ${fault.made[0]} (EBUSY)`)
-      );
+      // 남긴 줄이 남은 폴더와 원인 코드를 함께 담는다.
+      expect(
+        loggedCauses(loggedCalls()).map(({ line, code }) => ({
+          code,
+          namesFolder: fault.made.some((folder) => line.includes(folder)),
+        }))
+      ).toEqual([{ code: "EBUSY", namesFolder: true }]);
       expectDiagnostic(logged(), "opencode", input.identity.runId);
     },
     runnerMs([folderMakeMs, openCodeCallLimits.execute])
@@ -324,7 +335,7 @@ describe("an attempt folder that cannot be removed", () => {
         ...request(),
         workspace: { cwd: root, organization: root, personal: root, peers: [] },
       };
-      const logged = diagnostics();
+      const { lines: logged, calls: loggedCalls } = diagnostics();
       // Antigravity의 기록 폴더는 이 컴퓨터의 임시 폴더 바로 아래에 생긴다. 그 폴더는 시험끼리 같아 경로로 가를 수 없으므로, 결함을 이
       // 시험이 부른 제품 호출에 묶는다(앞 시험의 늦은 만들기는 그 호출의 문맥이 아니라 걸리지 않는다).
       const fault: Fault = {
@@ -343,9 +354,13 @@ describe("an attempt folder that cannot be removed", () => {
       expect(result.stopReason).toBe("completed");
       expect(fault.made).toHaveLength(1);
       expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-      expect(logged()).toContainEqual(
-        expect.stringContaining(`it is left at ${fault.made[0]} (EBUSY)`)
-      );
+      // 남긴 줄이 남은 폴더와 원인 코드를 함께 담는다.
+      expect(
+        loggedCauses(loggedCalls()).map(({ line, code }) => ({
+          code,
+          namesFolder: fault.made.some((folder) => line.includes(folder)),
+        }))
+      ).toEqual([{ code: "EBUSY", namesFolder: true }]);
       expectDiagnostic(logged(), "antigravity", input.identity.runId);
     },
     runnerMs([folderMakeMs, antigravityCallLimits.execute])
@@ -430,7 +445,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
         path.resolve("test-fixtures/claude-finish.synthetic.json"),
       ]);
       const input = request();
-      const logged = diagnostics();
+      const { lines: logged } = diagnostics();
 
       await folders.within(
         providers.treeScene({ failProductStop: "after-stopping" }, () =>
@@ -459,7 +474,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
       const { root, provider } = await claude([
         path.resolve("test-fixtures/no-such-program"),
       ]);
-      const logged = diagnostics();
+      const { lines: logged } = diagnostics();
 
       const result = await folders.within(
         provider.adapter.execute(request(), control()),

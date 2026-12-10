@@ -620,7 +620,9 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         path.dirname(valuesOf(run.args, "--append-system-prompt-file")[0]!)
       ).toBe(attempt);
       // 끝나면 그 폴더를 지운다.
-      await expect(readFile(config, "utf8")).rejects.toThrow();
+      await expect(readFile(config, "utf8")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     },
     runnerMs([folderMakeMs, claudeLimits.execute])
   );
@@ -692,7 +694,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       expect(JSON.stringify(run)).not.toContain("private-run-token");
       await expect(
         stat(path.join(env.shared, ".agents/mcp_config.json"))
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: "ENOENT" });
     },
     runnerMs([folderMakeMs, antigravityLimits.execute])
   );
@@ -904,7 +906,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       );
       expect(result.stopReason).toBe("failed");
       expect(await env.calls()).toEqual([]);
-      await expect(stat(marker)).rejects.toThrow();
+      await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
     },
     runnerMs([
       folderMakeMs,
@@ -1186,7 +1188,7 @@ describe.skipIf(process.platform === "win32")(
         const data = path.join(connection, "organizations", env.org, "data");
         await expect(
           stat(path.join(data, "synthetic-credentials.json"))
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ code: "ENOENT" });
         await writeFile(
           path.join(data, "synthetic-credentials.json"),
           JSON.stringify([login])
@@ -1825,7 +1827,7 @@ describe.skipIf(process.platform === "win32")(
         expect(mount).toMatch(/,readonly$/);
         const source = /source=([^,]+)/.exec(mount!)![1]!;
         expect(source).not.toContain(t.organization);
-        await expect(stat(source)).rejects.toThrow();
+        await expect(stat(source)).rejects.toMatchObject({ code: "ENOENT" });
         expect(await readFile(loginAt, "utf8")).not.toContain(grant);
         // 실행 시도가 끝나면 권한을 거둔다.
         const after = await fetch(`${relayBase}/responses`, {
@@ -1864,7 +1866,7 @@ describe.skipIf(process.platform === "win32")(
         );
         await expect(
           stat(/source=([^,]+)/.exec(mount!)![1]!)
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ code: "ENOENT" });
         const grant = (await t.seen()).login.tokens.access_token!;
         const after = await fetch(
           `${t.network.tools}/api/relay/codex/responses`,
@@ -2379,7 +2381,7 @@ describe.skipIf(process.platform === "win32")(
         // 조직의 제품 폴더에는 로그인을 옮기지 않는다.
         await expect(
           stat(path.join(t.organization, "data", "opencode", "opencode.db"))
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ code: "ENOENT" });
       },
       runnerMs([folderMakeMs, openCodeLimits.execute])
     );
@@ -2712,7 +2714,7 @@ describe.skipIf(process.platform === "win32")(
         expect(host.stopReason).toBe("completed");
         await expect(
           stat(path.join(t.organization, "data", "synthetic-credentials.json"))
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ code: "ENOENT" });
         cancel.abort();
         expect(
           (
@@ -2956,7 +2958,7 @@ describe.skipIf(process.platform === "win32")(
         expect(mount).toMatch(/,readonly$/);
         await expect(
           stat(/source=([^,]+)/.exec(mount!)![1]!)
-        ).rejects.toThrow();
+        ).rejects.toMatchObject({ code: "ENOENT" });
         // 조직 폴더에는 권한 없는 자리 표시만 남는다.
         const placeholder = JSON.parse(await readFile(t.loginAt, "utf8")) as {
           token: Record<string, string>;
@@ -3590,7 +3592,9 @@ describe.skipIf(process.platform === "win32")(
         expect(aside.map((file) => path.dirname(file))).toEqual([
           path.join(t.folder, "set-aside"),
         ]);
-        await expect(lstat(t.original)).rejects.toThrow();
+        await expect(lstat(t.original)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
       },
       runnerMs([folderMakeMs, ...relayedListenMs, longestExecuteMs])
     );
@@ -3691,7 +3695,9 @@ describe.skipIf(process.platform === "win32")(
         expect(t.authorizations()).toEqual([
           `Bearer ${login.tokens.access_token}`,
         ]);
-        await expect(stat(t.original)).rejects.toThrow();
+        await expect(stat(t.original)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
       },
       runnerMs([
         folderMakeMs,
@@ -3731,7 +3737,9 @@ describe.skipIf(process.platform === "win32")(
         expect(t.authorizations()).toEqual([
           `Bearer ${login.token.access_token}`,
         ]);
-        await expect(stat(t.original)).rejects.toThrow();
+        await expect(stat(t.original)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
       },
       runnerMs([
         folderMakeMs,
@@ -4219,7 +4227,6 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
         message: `the relay could not be closed; its folder ${path.dirname(failedAt[0]!)} is kept`,
         code: "relay_folder_kept",
         cause: {
-          message: "a relay server did not close (EBUSY)",
           code: "EBUSY",
         },
       });

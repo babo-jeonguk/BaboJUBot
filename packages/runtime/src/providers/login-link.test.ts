@@ -18,8 +18,9 @@ import { createAntigravityProvider as unownedAntigravityProvider } from "./antig
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import {
   insideFolder,
-  permissionDenial,
+  loggedCodes,
   realPlace,
+  permissionDenial,
 } from "@babojubot/process/test-support";
 import {
   request,
@@ -319,7 +320,9 @@ describe("a file left at an organization's login place", () => {
       expect(await readFile(login, "utf8")).toBe('{"real":1}');
       expect(await readlink(planted)).toBe(login);
       // 치운 파일은 컨테이너에 넣는 조직 제품 폴더가 아니라 이 컴퓨터만 쓰는 연결 폴더에 둔다.
-      await expect(readFile(`${planted}.set-aside`, "utf8")).rejects.toThrow();
+      await expect(
+        readFile(`${planted}.set-aside`, "utf8")
+      ).rejects.toMatchObject({ code: "ENOENT" });
       const kept = path.join(connection, "set-aside");
       const files = await readdir(kept);
       expect(files).toHaveLength(1);
@@ -538,7 +541,7 @@ it.skipIf(process.platform === "win32")(
     };
     linkFailures = failing;
     await expect(share(at)).rejects.toBe(busy);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("EIO"));
+    expect(loggedCodes(warn.mock.calls)).toEqual(["EIO"]);
     // 옮기기는 그 자리로 옮기는 하나에서 실패했고, 지우기는 그때 옮기려던 임시 링크에서 실패했다.
     expect(failing.renamed.map(({ to }) => to)).toEqual([at]);
     expect(failing.removed).toEqual(failing.renamed.map(({ from }) => from));

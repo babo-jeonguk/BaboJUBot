@@ -28,7 +28,11 @@ import {
   readyLine,
   testFolders,
 } from "@babojubot/process/testing";
-import { outerMarginMs, within } from "@babojubot/process/test-support";
+import {
+  loggedCodes,
+  outerMarginMs,
+  within,
+} from "@babojubot/process/test-support";
 import { startProcess } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
 import { runEndMs, runnerMs } from "./test-support.ts";
@@ -203,9 +207,7 @@ setInterval(() => {}, 1000);
           throw new Error("the hidden program did not start");
         expect(exit.broken).toBe(true);
         expect(await readdir(path.join(stateDir, "processes"))).toHaveLength(1);
-        expect(error).toHaveBeenCalledWith(
-          expect.stringContaining("could not all be stopped")
-        );
+        expect(loggedCodes(error.mock.calls)).toEqual(["TREE_LEFT"]);
         // Node가 끝을 보지 않은 자식이라 그 번호는 아직 그 프로그램이다.
         expect(hidden.exitCode).toBeNull();
         expect(hidden.signalCode).toBeNull();

@@ -9,6 +9,7 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import { afterEach, expect, it, vi } from "vitest";
+import { loggedCodes } from "@babojubot/process/test-support";
 import { recordProcess } from "./recovery.ts";
 import { runnerMs } from "./test-support.ts";
 
@@ -231,7 +232,7 @@ it(
     ).toThrow(expect.objectContaining({ code: "EPERM" }));
     expect(removal.failedAt).toHaveLength(1);
     expect(blocked.failedAt).toEqual([{ from: removal.failedAt[0], to: file }]);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("EIO"));
+    expect(loggedCodes(warn.mock.calls)).toEqual(["EIO"]);
   },
   runnerMs([folderMakeMs])
 );

@@ -10,7 +10,11 @@ import {
   listenerListenMs,
   neverAborted,
 } from "@babojubot/process/test-cleanup";
-import { manualClock, within } from "@babojubot/process/test-support";
+import {
+  loggedCodes,
+  manualClock,
+  within,
+} from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
 import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
@@ -317,7 +321,7 @@ describe("runProbe", () => {
       expect(
         (await within(child.done, runEndMs, "the run did not finish")).broken
       ).toBe(true);
-      expect(logged).toHaveBeenCalledWith(expect.stringContaining("(ENOENT)"));
+      expect(loggedCodes(logged.mock.calls)).toEqual(["ENOENT"]);
     },
     runnerMs([runEndMs])
   );

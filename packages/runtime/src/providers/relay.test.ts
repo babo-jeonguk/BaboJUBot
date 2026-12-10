@@ -1328,7 +1328,6 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     message: `the relay could not be closed; its folder ${relay.directory} is kept`,
     code: "relay_folder_kept",
     cause: {
-      message: `a relay server did not close (${code})`,
       code,
       cause: { code },
     },
@@ -1422,10 +1421,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       () => relay.close(),
       socketOf(relay, relaySockets.tools)
     );
-    await expect(ready(relay)).rejects.toMatchObject({
-      message: "listen failed",
-      code: "EACCES",
-    });
+    await expect(ready(relay)).rejects.toMatchObject({ code: "EACCES" });
     expect(refused).toEqual([socketOf(relay, relaySockets.egress)]);
     expect(
       await folders.rejection(

@@ -257,13 +257,11 @@ it(
         { startMs: waitMs }
       )
     );
-    await typeAfterPrompt(input, text, [
-      "partial-secret",
-      new Error("input broke"),
-    ]);
+    const broke = new Error("input broke");
+    await typeAfterPrompt(input, text, ["partial-secret", broke]);
     expect(
       await folders.rejection(done, waitMs, "the login program was not refused")
-    ).toMatchObject({ message: "input broke" });
+    ).toBe(broke);
     expect(modes).toContain(true);
     expect(input.isRaw).toBe(false);
     await expect(stat(connection.login!.tokenFile!)).rejects.toMatchObject({

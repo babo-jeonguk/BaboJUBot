@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { loggedCodes } from "@babojubot/process/test-support";
 import {
   destinationSchema,
   parseIp,
@@ -316,7 +317,7 @@ describe("egress destination decision", () => {
         }
       )
     ).toEqual({ allowed: false, reason: "not_resolved" });
-    expect(warned).toHaveBeenCalledWith(expect.stringContaining("(EAI_AGAIN)"));
+    expect(loggedCodes(warned.mock.calls)).toEqual(["EAI_AGAIN"]);
   });
 
   it("rejects ambiguous names in the policy itself", () => {

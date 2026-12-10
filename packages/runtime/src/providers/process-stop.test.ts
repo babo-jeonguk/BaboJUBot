@@ -1,4 +1,8 @@
-import { outerMarginMs, within } from "@babojubot/process/test-support";
+import {
+  loggedCodes,
+  outerMarginMs,
+  within,
+} from "@babojubot/process/test-support";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -87,9 +91,11 @@ describe("stopping a tree", () => {
         "the run did not finish"
       );
       expect(exit.broken).toBe(true);
-      expect(error).toHaveBeenCalledWith(
-        expect.stringContaining("could not all be stopped")
-      );
+      // 트리를 끄지 못해 대표가 끝나지 않으니 출력도 상한 안에 닫히지 않는다.
+      expect(loggedCodes(error.mock.calls)).toEqual([
+        "TREE_LEFT",
+        "output_not_closed",
+      ]);
     },
     runnerMs([folderMakeMs, waitMs, runEndMs])
   );

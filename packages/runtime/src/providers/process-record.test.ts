@@ -1,4 +1,4 @@
-import { within } from "@babojubot/process/test-support";
+import { loggedCodes, within } from "@babojubot/process/test-support";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
@@ -61,9 +61,7 @@ it(
     const { exit, records } = await run(true);
     expect(exit.broken).toBe(true);
     expect(records).toHaveLength(1);
-    expect(error).toHaveBeenCalledWith(
-      expect.stringContaining("could not all be stopped")
-    );
+    expect(loggedCodes(error.mock.calls)).toEqual(["TREE_LEFT"]);
   },
   runnerMs([folderMakeMs, runEndMs])
 );

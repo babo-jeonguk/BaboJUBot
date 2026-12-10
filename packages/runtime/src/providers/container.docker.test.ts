@@ -32,7 +32,7 @@ import {
   probeEnvironment,
   within,
 } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import {
   acquireListener,
   folderMakeMs,
@@ -385,7 +385,9 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
       );
       await symlink(other.shared, org.shared);
       const before = docker(["ps", "-aq"]).trim();
-      expect(() => launchFor(org)).toThrow(ContainerRefusal);
+      expect(() => launchFor(org)).toThrow(
+        failureOf(ContainerRefusal, { code: "mount_link" })
+      );
       expect(docker(["ps", "-aq"]).trim()).toBe(before);
     },
     runnerMs([folderRemoveMs, dockerCommandMs, dockerCommandMs])
