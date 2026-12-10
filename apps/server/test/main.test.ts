@@ -31,7 +31,6 @@ import {
 } from "./support.ts";
 import { psField, TimeoutFailure } from "@babojubot/process";
 import {
-  loggedCodes,
   outerMarginMs,
   reportedPid,
   within,
@@ -295,8 +294,10 @@ it(
     const { code } = await waitExit(child, failedStartExitMs);
     expect(code, child.stderrText()).toBe(1);
     expect(child.stderrText()).toContain("EADDRINUSE");
-    // 서버 진단은 실패한 시작 뒤 DB 닫기의 실패 하나다(주입한 실패는 code가 없는 Error). 닫기를 시도한 것은 닫기 기록으로 본다.
-    expect(serverDiagnosticCodes(child)).toEqual(["Error"]);
+    // 주입한 실패는 code가 없는 Error다.
+    expect(stderrLines(child)).toContain(
+      "[server] closing the database after a failed start failed (Error)"
+    );
     expect(readFileSync(closeRecord, "utf8")).toBe(
       `pool end ${external.url}\n`
     );
@@ -655,15 +656,6 @@ function waitForReady(
 
 function stderrLines(child: MainProcess) {
   return child.stderrText().split(/\r?\n/);
-}
-
-/** 서버 진단 줄(`[server] `로 시작)마다 끝의 원인 코드(`loggedCodes`). 같은 stderr에 섞인 Node의 처리되지 않은 오류 출력은 보지 않는다. */
-function serverDiagnosticCodes(child: MainProcess) {
-  return loggedCodes(
-    stderrLines(child)
-      .filter((line) => line.startsWith("[server] "))
-      .map((line) => [line])
-  );
 }
 
 function waitExit(child: MainProcess, ms: number): Promise<Exit> {
