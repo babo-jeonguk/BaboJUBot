@@ -1,5 +1,3 @@
-// 홈(에이전트 로비)의 배치 규칙. 조직 하나가 방 하나이고, 에이전트마다 들어온 순서로 정한 고정 자리가 있다.
-// 상태는 자리를 바꾸지 않고 캐릭터가 방 안 어디에 어떤 모습으로 있는지로 보인다(docs/research/home-references.md 결정).
 import {
   inboxOrganizationId,
   isClosedStage,
@@ -15,7 +13,6 @@ import {
 import type { FaceMood } from "./agent-face.tsx";
 import { stageLabel } from "./ui.tsx";
 
-/** 방 분위기: 일하는 방, 일시정지한 방(모두 졸음), 끝난 방(불 꺼진 작은 방). */
 export type RoomMode = "active" | "paused" | "closed";
 export const roomModeOf = (org: Pick<OverviewOrganization, "stage">) =>
   isClosedStage(org.stage)
@@ -24,7 +21,6 @@ export const roomModeOf = (org: Pick<OverviewOrganization, "stage">) =>
       ? "paused"
       : "active";
 
-/** 끝난 방인가. 방 상태가 늘면 이 switch가 답을 정한다. */
 export function roomClosed(mode: RoomMode): boolean {
   switch (mode) {
     case "closed":
@@ -35,7 +31,6 @@ export function roomClosed(mode: RoomMode): boolean {
   }
 }
 
-/** 일하는 방인가. 방 상태가 늘면 이 switch가 답을 정한다. */
 export function roomActive(mode: RoomMode): boolean {
   switch (mode) {
     case "active":
@@ -46,11 +41,6 @@ export function roomActive(mode: RoomMode): boolean {
   }
 }
 
-/**
- * 방 순서와 구역. 끝나지 않은 방은 조직을 만든 순서(오래된 것이 먼저)라 새 조직은 맨 뒤에 붙고, 주의·실행 상태가
- * 바뀌어도 방이 움직이지 않는다. 끝난 조직만 아래 접힌 구역으로 한 번 옮겨 간다.
- * 주의 수는 레일·Inbox와 같은 판정(`needsAttention`)이다.
- */
 export function arrangeHome(overview: Overview, inbox: InboxItem[]) {
   const attentionOf = new Map<string, number>();
   for (const item of inbox)
@@ -76,16 +66,12 @@ export function arrangeHome(overview: Overview, inbox: InboxItem[]) {
 }
 export type HomeRoom = ReturnType<typeof arrangeHome>["open"][number];
 
-/**
- * 반 폭 방에 들어가는 최대 인원(Lead 포함). 이보다 많으면 한 줄 전체를 쓰고, 더 많아지면 줄을 늘려 아래로 자란다.
- * 1440px 화면의 반 폭 방에 Lead와 작업자 다섯이 한 줄로 들어가는지 홈 E2E가 확인한다.
- */
+/** Lead를 포함한 인원이다. 1440px 화면의 반 폭 방에 Lead와 작업자 다섯이 한 줄로 들어가는지 홈 E2E가 확인한다. */
 export const halfRoomMaxAgents = 6;
 export const isWideRoom = (
   org: Pick<OverviewOrganization, "agents" | "stage">
 ) => !isClosedStage(org.stage) && org.agents.length > halfRoomMaxAgents;
 
-/** 작업자 책상 열 수. 한 줄에 여섯까지, 넘으면 줄마다 고르게 나눈다(9명 → 5 + 4). */
 export const columnsOf = (workers: number) =>
   workers <= 0 ? 0 : Math.ceil(workers / Math.ceil(workers / 6));
 
@@ -94,7 +80,6 @@ const decisionLabel: Record<PendingDecisionKind, string> = {
   add_worker: "작업자 추가 승인",
   result_submission: "결과 검토",
 };
-/** Lead 머리 위 물음표 말풍선. 가장 오래 기다린 결정 하나와 나머지 수. */
 export function decisionBubble(
   org: Pick<OverviewOrganization, "pendingDecisions">
 ) {
@@ -119,30 +104,21 @@ const wakeDoing: Record<WakeKind, string> = {
   intent_recovery: "멈춘 일 정리하는 중",
 };
 
-/** 캐릭터의 자세. `away`는 자리에 없음(라운지에 있거나 끝난 조직). */
+/** `away`는 자리에 없음이다(라운지에 있거나 끝난 조직). */
 export type Pose = "seated" | "standing" | "doze" | "away";
-/** 책상 모니터: 흐르는 글(작업 중), 문서(결정 기다림), 빨간 ✕(실패), 꺼짐. */
 export type Screen = "code" | "doc" | "error" | "off";
 
 export type Place = {
-  /** 라운지 소파에서 쉬는 중이면 참. 책상은 이름표와 빈 의자만 남는다. */
   lounge: boolean;
   pose: Pose;
   screen: Screen;
   mood: FaceMood;
-  /** 상태 이름. 접근 이름 `이름 · 상태`와 hover 말풍선에 쓴다. */
   state: string;
-  /** hover·keyboard focus 때 머리 위 말풍선. 작업 중이면 하는 일이다. */
   saying: string;
-  /** 늘 떠 있는 물음표 말풍선(Lead가 사용자 결정을 기다릴 때만). */
+  /** Lead가 사용자 결정을 기다릴 때만 있다. */
   asking: string | null;
 };
 
-/**
- * 에이전트가 방 안 어디에 어떤 모습으로 있는지. 앞의 규칙이 이긴다.
- * 끝난 조직 → 모두 퇴근, 결정을 기다리는 Lead → 일어서서 물음표, 일시정지(조직·에이전트) → 책상에서 졸음,
- * 실행 중 → 앉아서 작업, 마지막 실행 실패 → 걱정하는 얼굴과 빨간 화면, 그 밖 → 라운지 소파에서 쉼.
- */
 export function placeOf(
   agent: OverviewAgent,
   org: Pick<OverviewOrganization, "stage" | "pendingDecisions">
@@ -191,7 +167,6 @@ export function placeOf(
   return at("away", "off", "idle", "쉬는 중", { lounge: true });
 }
 
-/** 방 머리의 `작업 중 N`. 실행 중인 에이전트 수다. */
 export const workingCount = (org: Pick<OverviewOrganization, "agents">) =>
   org.agents.filter((a) => a.status === "running").length;
 
@@ -200,7 +175,6 @@ const dateOnly = new Intl.DateTimeFormat("ko-KR", {
   month: "short",
   day: "numeric",
 });
-/** 방금 · N분 전 · N시간 전 · 어제 · N일 전, 일주일이 넘으면 날짜. */
 export function relativeTime(iso: string, now: number) {
   const minutes = Math.floor((now - Date.parse(iso)) / 60_000);
   if (minutes < 1) return "방금";

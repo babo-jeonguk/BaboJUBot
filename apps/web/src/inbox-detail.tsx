@@ -1,7 +1,3 @@
-// Inbox 상세(#50 `/inbox/:id`, docs/research/inbox-detail-references.md D01–D08). 항목을 짧게 요약해 보이고 그 자리에서 결정한다.
-// 결정 폼·결정 기록은 원래 상세(승인 요청·결과 제출)와 같은 것을 쓰며, "원래 화면에서 자세히 보기"로 전체 내용을 연다.
-// 결정 뒤에는 제자리에서 결정 기록을 보이고 다음 항목으로 옮기지 않는다. 다른 곳에서 먼저 결정됐으면(409) 폼이 최신 상태를 불러와
-// 결정 기록으로 바뀐다. 열면 그 항목을 읽음으로 바꾼다.
 import {
   inboxItemKindSchema,
   inboxSourceId,
@@ -55,7 +51,6 @@ export function InboxDetailPage() {
   const { orgId = "", kind: rawKind, sourceId = "" } = useParams();
   const kind = inboxItemKindSchema.safeParse(rawKind);
   if (!kind.success) return <NotFound what="Inbox 항목" />;
-  // 항목마다 화면 상태(결정 초안·방금 결정함)가 따로다.
   const key = `${orgId}:${sourceId}`;
   const props = { orgId, sourceId };
   switch (kind.data) {
@@ -70,14 +65,9 @@ export function InboxDetailPage() {
 
 type Props = { orgId: string; sourceId: string };
 
-/** 알림의 원래 화면(승인 요청·결과 제출·실행 시도 상세) 주소. */
 const sourceHref = (orgId: string, kind: InboxItemKind, sourceId: string) =>
   `/orgs/${orgId}/${sourcePath[kind]}/${sourceId}`;
 
-/**
- * 머리: 종류·상태·조직·시각, 원래 화면 링크, 알림 정리(읽음·보관).
- * 정리 버튼은 Inbox 항목에만 보인다(결정한 승인 요청·결과 제출도 Inbox에 남아 결정 뒤에는 보관할 수 있다).
- */
 function Header({
   orgId,
   kind,
@@ -125,12 +115,7 @@ function Header({
   );
 }
 
-/**
- * 알림 정리. Inbox 항목에만 보인다(중단된 조직의 결정을 기다리는 요청처럼 Inbox에 없는 원본에는 없다).
- * 열 때 읽지 않은 항목이면 한 번 읽음으로 바꾼다. 이 화면에서 읽지 않음으로 되돌리면 다시 바꾸지 않는다.
- * 읽음 명령이 실패하면 저절로 다시 보내지 않고 알린 뒤, 사용자가 다시 시도하게 한다.
- * 다시 불러온 항목이 이미 읽음이면 그 안내를 지운다.
- */
+/** Inbox에 없는 원본(중단된 조직의 결정을 기다리는 요청 등)에는 보이지 않는다. */
 function Organize({ orgId, kind, sourceId }: Props & { kind: InboxItemKind }) {
   const item = useInbox().data?.find(
     (i) => i.kind === kind && inboxSourceId(i) === sourceId
@@ -168,10 +153,6 @@ function Organize({ orgId, kind, sourceId }: Props & { kind: InboxItemKind }) {
   );
 }
 
-/**
- * 긴 글은 앞부분만 보이고, 잘린 글은 아래가 흐려져 줄였다는 것을 숨기지 않는다. 잘렸으면 바로 아래에 그 사실과
- * 전체를 읽을 원래 화면 링크(머리의 `원래 화면에서 자세히 보기`와 같은 곳)를 둔다. 펼치기는 따로 두지 않는다.
- */
 function Excerpt({
   label,
   text,
@@ -179,7 +160,6 @@ function Excerpt({
 }: {
   label: string;
   text: string;
-  /** 전체 내용이 있는 원래 화면의 주소. */
   original: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -248,7 +228,6 @@ function ApprovalSummary({ orgId, sourceId }: Props) {
   );
 }
 
-/** 승인 요청 요약: 결정에 필요한 사실만. 사본 내용·템플릿 세부·계획 전문은 원래 화면에 있다. */
 function ProposalSummary({
   approval: a,
   original,
@@ -329,7 +308,6 @@ function ResultSummary({ orgId, sourceId }: Props) {
   );
 }
 
-/** 결과 제출 요약: 결과 요약 앞부분, 제출 때 고정한 완료 기준, 근거 산출물 제목. 산출물 본문은 원래 화면에서 연다. */
 function SubmissionSummary({
   submission: s,
   original,
@@ -362,7 +340,6 @@ function SubmissionSummary({
   );
 }
 
-/** 실패한 실행 시도: 결정할 것이 없다. 실패 사유와 실행 기록 링크. */
 function RunFailureSummary({ orgId, sourceId }: Props) {
   const run = useRun(orgId, sourceId);
   const org = useOrganization(orgId);
@@ -374,7 +351,6 @@ function RunFailureSummary({ orgId, sourceId }: Props) {
       <LoadError what="실행 시도" onRetry={() => void run.refetch()} />
     );
   const r = run.data;
-  // Inbox에는 실패한 실행 시도만 오른다. 다른 실행 시도를 이 주소로 열면 없는 항목이다.
   switch (r.status) {
     case "failed":
       break;

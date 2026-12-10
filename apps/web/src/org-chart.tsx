@@ -26,9 +26,7 @@ import { roleLabel } from "./agents.tsx";
 import { useAgent, useRunningRuns } from "./api.ts";
 import { AgentStatusBadge, PausedBadge } from "./ui.tsx";
 
-// 조직 › 에이전트의 팀 그래프. 위에 Research Lead, 아래에 작업자를 두고 연결한다(paperclip OrgChart의 위→아래 나무 배치).
 // 팀은 Lead 아래 작업자 한 층뿐이라 자동 배치 없이 작업자를 생긴 순서대로 한 줄에 놓고 Lead를 가운데 둔다.
-// 넓은 화면은 끌기·확대·한눈에 보기를 쓰고, 좁은 화면은 Lead 아래로 작업자를 들여 쌓아 넘치지 않는다.
 
 const nodeHeight = 84;
 const treeNodeWidth = 236;
@@ -123,7 +121,6 @@ function Chart({ orgId, agents }: { orgId: string; agents: Agent[] }) {
   );
 }
 
-/** 조직도에서 실제로 되는 조작. 노드 고르기·화살표 이동·Escape는 없다(노드는 포커스·선택되지 않고 카드 링크만 있다). */
 const chartHelp = {
   tree: "Research Lead 아래 작업자를 잇는 관계도입니다. 카드마다 그 에이전트 상세로 가는 링크라 Tab으로 옮겨 다니고 Enter로 엽니다. 끌어서 옮기고 아래 보기 조절로 확대·축소·한눈에 보기를 합니다. 같은 구성은 아래 ‘구성원 목록으로 보기’에서 글로 읽을 수 있습니다.",
   stack:
@@ -248,7 +245,6 @@ const edgeOf = (source: string, target: string, layout: Layout): Edge => ({
 
 const nodeTypes = { agent: AgentNode };
 
-/** 그래프의 에이전트 카드. 카드 전체가 에이전트 상세로 가는 링크이고, 실행 중인 작업자로 가는 연결은 흐른다. */
 function AgentNode({ data }: NodeProps<Node<AgentNodeData, "agent">>) {
   const { orgId, agent, layout, width } = data;
   const detail = useAgent(orgId, agent.id).data;
@@ -287,7 +283,6 @@ function AgentNode({ data }: NodeProps<Node<AgentNodeData, "agent">>) {
   );
 }
 
-/** 연결 지점. 보이지 않으며, 나무는 위·아래, 들여 쌓기는 Lead 왼쪽 아래 → 작업자 왼쪽이다. */
 function Handles({ layout }: { layout: Layout }) {
   const hidden = "!h-1 !w-1 !min-w-0 !border-0 !bg-transparent";
   return layout === "tree" ? (

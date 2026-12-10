@@ -4,14 +4,7 @@ import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import "./markdown.css";
 
-/*
- * 에이전트·사용자가 쓴 긴 글(산출물·자기 보고·댓글·대화·계획·Role·Soul·Skill 사본 등)을 읽기 좋게 보여 준다.
- * 편집 폼은 이 컴포넌트를 쓰지 않고 원문을 그대로 textarea에 둔다.
- *
- * 안전: 모델 출력의 HTML은 그리지 않는다. react-markdown은 rehype-raw 없이 HTML을 글자로 남기고,
- * 기본 urlTransform이 http(s)·mailto 등 안전한 protocol 밖의 주소(javascript: 등)를 비운다.
- * 바깥 이미지는 자동으로 불러오지 않고 링크로 보인다.
- */
+/* 모델 출력의 HTML은 그리지 않는다. react-markdown은 rehype-raw 없이 HTML을 글자로 남기고, 기본 urlTransform이 안전하지 않은 주소(javascript: 등)를 비운다. */
 
 // "1~3개"처럼 물결표 하나로 범위를 적는 글이 취소선이 되지 않게 `~~`만 취소선으로 본다.
 const remarkPlugins = [
@@ -62,13 +55,11 @@ const components: Components = {
   ),
 };
 
-/** 문서 맨 앞 YAML frontmatter(SKILL.md의 name·description)는 제목으로 잘못 읽히지 않게 코드 블록으로 보인다. */
 function frontmatterAsCode(text: string): string {
   const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
   return m ? `\`\`\`yaml\n${m[1]}\n\`\`\`\n\n${text.slice(m[0].length)}` : text;
 }
 
-/** GFM Markdown 보기. `tone="inverse"`는 진한 바탕(내 대화 말풍선) 위의 글이다. */
 export function Markdown({
   text,
   tone = "default",

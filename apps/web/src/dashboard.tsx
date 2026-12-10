@@ -25,10 +25,7 @@ import {
   taskStatusLabel,
 } from "./ui.tsx";
 
-// 조직 › 대시보드의 지표·14일 차트·실행 중인 에이전트·최근 활동(#62). 모두 서버 요약 하나에서 그리며,
-// 조직 Event가 오면 다시 불러온다. 불러오는 중·오류를 0으로 보이지 않고, 갱신에 실패하면 마지막 값을 그대로 둔다.
-
-/** 요약을 받은 뒤에만 그린다. 갱신에 실패해도 받은 값이 있으면 그 값을 보인다. */
+/** 갱신에 실패해도 받은 값이 있으면 오류 대신 그 값을 보인다. */
 function WithDashboard({
   orgId,
   children,
@@ -47,8 +44,6 @@ function WithDashboard({
     );
   return <Loading />;
 }
-
-// ---------- 지표 ----------
 
 function Metric({
   label,
@@ -78,7 +73,6 @@ const sum = (counts: Record<string, number>) =>
   Object.values(counts).reduce((n, v) => n + v, 0);
 const percent = (rate: number) => `${Math.round(rate * 100)}%`;
 
-/** 조직 기록 전체의 수와 14일 실행 성공률. */
 export function DashboardMetrics({ orgId }: { orgId: string }) {
   const dashboard = useOrganizationDashboard(orgId);
   return (
@@ -136,7 +130,6 @@ export function DashboardMetrics({ orgId }: { orgId: string }) {
   );
 }
 
-/** `실행 중 N · 취소 정리 중 M`. 조직 제어와 같이 실행 중은 정리 중을 뺀 수이고, 정리 중은 있을 때만 보인다. */
 export function RunningCountText({ count }: { count: RunningCount }) {
   return (
     <>
@@ -145,8 +138,6 @@ export function RunningCountText({ count }: { count: RunningCount }) {
     </>
   );
 }
-
-// ---------- 14일 차트 ----------
 
 const endReasons = runEndReasonSchema.options;
 const runStatusesInChart = [...endReasons, "running"] as const;
@@ -188,11 +179,7 @@ const shortDate = (date: string) => {
   return `${Number(m)}/${Number(d)}`;
 };
 
-/**
- * 날짜별 막대 14개. 막대마다 hover로 그날의 수를 보인다. 막대는 Tab으로 하나씩 들르지 않고, 키보드·화면 읽기 프로그램은
- * `숫자로 보기` 표에서 모든 날짜·계열·값을 단위와 함께 읽는다.
- * 여러 계열이면 아래에서부터 쌓고 범례를 둔다. `display`가 있으면 막대 높이(0~1)와 표시 값을 직접 정한다(비율).
- */
+/** `display`가 있으면 막대 높이(0~1)와 표시 값을 직접 정한다(비율). */
 function DayChart({
   title,
   unit,
@@ -386,7 +373,6 @@ function DayChart({
 
 const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-/** 실행 시도·성공률·작업·산출물의 14일. 날짜는 브라우저 시간대로 자른다. */
 export function DashboardCharts({ orgId }: { orgId: string }) {
   return (
     <section aria-label="14일 차트">
@@ -446,9 +432,6 @@ export function DashboardCharts({ orgId }: { orgId: string }) {
   );
 }
 
-// ---------- 실행 중인 에이전트 ----------
-
-/** 진행 중 실행 시도 전부. 취소를 요청받아 정리 중인 것도 끝날 때까지 여기에 남는다. */
 export function RunningAgents({ org }: { org: OrganizationDetail }) {
   return (
     <section aria-label="실행 중인 에이전트" className="card text-sm">
@@ -526,8 +509,6 @@ export function RunningAgents({ org }: { org: OrganizationDetail }) {
     </section>
   );
 }
-
-// ---------- 최근 활동 ----------
 
 export function RecentActivity({ org }: { org: OrganizationDetail }) {
   return (

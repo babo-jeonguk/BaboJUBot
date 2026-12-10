@@ -41,12 +41,10 @@ import {
   Tip,
 } from "./ui.tsx";
 
-/** 연구 노드 상태마다 여기서 제목 class를 정한다. 폐기된 노드만 흐리고 줄을 긋는다. */
 function nodeTitleClass(status: ResearchNodeStatus): string {
   return isDiscarded(status) ? "text-slate-500 line-through" : "text-brand-700";
 }
 
-/** 산출물 형식마다 여기서 파일 이름을 글로 보이는지 정한다. 파일이 아닌 형식만 글이다. */
 function showsText(format: ArtifactFormat): boolean {
   switch (format) {
     case "binary":
@@ -57,7 +55,6 @@ function showsText(format: ArtifactFormat): boolean {
   }
 }
 
-/** 조직 › 작업: 작업 목록(제목·상태·담당자). 각 작업은 별도 상세 페이지로 열린다. */
 export function TasksScreen({
   orgId,
   agents,
@@ -106,10 +103,6 @@ export function TasksScreen({
   );
 }
 
-/**
- * 조직 › 작업 › <작업>: 제목·상태·담당자, 자기 보고 요약, 댓글 thread, 산출물, 연결된 연구 노드.
- * 사용자는 작업자와 이 댓글 thread로만 이야기한다.
- */
 export function TaskDetailPage() {
   const { orgId = "", taskId = "" } = useParams();
   const task = useTask(orgId, taskId);
@@ -179,7 +172,6 @@ export function TaskDetailPage() {
   );
 }
 
-/** 작업이 연결된 연구 노드(0~1개). 지도에서 그 노드를 골라 연다. */
 function LinkedNode({
   orgId,
   nodeId,
@@ -405,7 +397,6 @@ function CommentComposer({
   const submit = () => {
     const body = text.trim();
     if (!body || add.isPending) return;
-    // 실패는 add.error로 보이고 입력은 그대로 둔다.
     add.mutate(body, {
       onSuccess: () => {
         setText((current) => (current.trim() === body ? "" : current));
@@ -459,7 +450,6 @@ function CommentComposer({
   );
 }
 
-/** 조직 › 산출물 › <산출물>: 본문과 출처(연결 작업·작성 에이전트·실행 시도). 산출물이 있다고 결과가 확인된 것은 아니다. */
 export function ArtifactPage() {
   const { orgId = "", artifactId = "" } = useParams();
   const artifact = useArtifact(orgId, artifactId);

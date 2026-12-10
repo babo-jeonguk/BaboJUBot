@@ -79,7 +79,7 @@ export const queryKeys = {
   organization: (id: string) => ["organizations", id] as const,
   conversations: (id: string) =>
     ["organizations", id, "conversations"] as const,
-  /** 대화 하나의 기록(쪽 단위). 대화 ID가 없으면 기본 대화다. */
+  /** 대화 ID가 없으면 기본 대화다. */
   conversation: (id: string, conversationId?: string) =>
     [
       "organizations",
@@ -88,7 +88,6 @@ export const queryKeys = {
       conversationId ?? "default",
       "messages",
     ] as const,
-  /** 대화 하나의 줄 세운 메시지. */
   queuedMessages: (id: string, conversationId?: string) =>
     [
       "organizations",
@@ -145,11 +144,11 @@ export const queryKeys = {
   researchMap: (id: string) => ["organizations", id, "research-map"] as const,
   researchNode: (id: string, nodeId: string) =>
     ["organizations", id, "research-nodes", nodeId] as const,
-  /** 조직을 가로지르는 대기열. 어느 조직의 Event든 다시 불러온다. */
+  /** 어느 조직의 Event든 다시 불러온다. */
   inbox: ["inbox"] as const,
-  /** 홈 개요(모든 조직의 진행 중 실행 시도 수). 어느 조직의 Event든 다시 불러온다. */
+  /** 어느 조직의 Event든 다시 불러온다. */
   overview: ["overview"] as const,
-  /** 전역 프로바이더 설정(기본값·연결·모델 목록·동시 실행 상한). 조직 Event가 아니라 `settings_changed` 신호로 다시 불러온다. */
+  /** 조직 Event가 아니라 `settings_changed` 신호로 다시 불러온다. */
   providers: ["providers"] as const,
 };
 
@@ -160,7 +159,6 @@ export const notFoundIsFinal = (count: number, error: Error) =>
 
 export class ApiError extends Error {
   readonly status: number;
-  /** 서버가 돌려준 오류 코드(`already_decided` 등). */
   readonly code: string | undefined;
   constructor(status: number, code?: string) {
     super(`API ${status}${code ? ` ${code}` : ""}`);
@@ -212,7 +210,7 @@ export function useOrganization(id: string) {
   });
 }
 
-/** 성공 응답으로 캐시를 바로 채운다. 같은 생성의 Event가 먼저 와도 목록에 두 번 들어가지 않는다. */
+/** 같은 생성의 Event가 먼저 와 목록에 이미 있을 수 있다. */
 export function useCreateOrganization() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -243,7 +241,6 @@ export function useCreateOrganization() {
   });
 }
 
-/** 조직의 대화 목록. 기본 대화가 맨 위, 나머지는 마지막 활동이 최근인 것부터다. */
 export function useConversations(orgId: string) {
   return useQuery({
     queryKey: queryKeys.conversations(orgId),
@@ -252,7 +249,7 @@ export function useConversations(orgId: string) {
   });
 }
 
-/** 대화의 경로. 대화가 없으면 기본 대화다. */
+/** 대화 ID가 없으면 기본 대화다. */
 const chatPath = (orgId: string, conversationId?: string) =>
   orgPath(
     orgId,
@@ -260,7 +257,6 @@ const chatPath = (orgId: string, conversationId?: string) =>
   );
 export const messagesPath = (orgId: string, conversationId?: string) =>
   `${chatPath(orgId, conversationId)}/messages`;
-/** 대화 하나의 줄 세운 메시지 전부(보낸 순서). 대화 ID가 없으면 기본 대화다. */
 export function useQueuedMessages(orgId: string, conversationId?: string) {
   return useQuery({
     queryKey: queryKeys.queuedMessages(orgId, conversationId),
@@ -280,10 +276,6 @@ const jsonPost = (body: unknown) => ({
   body: JSON.stringify(body),
 });
 
-/**
- * Lead 대화에 사용자 메시지를 보낸다. 대화 ID가 없으면 기본 대화다. 실패하면 입력과 전달 방식을 지우지 않도록 호출한 쪽이 결과를 본다.
- * `중단하고 보내기`는 메시지와 실행 시도 중단 제어 명령을 한 요청으로 보낸다(서버가 함께 저장).
- */
 export function useSendMessage(orgId: string, conversationId?: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -309,7 +301,6 @@ export function useSendMessage(orgId: string, conversationId?: string) {
   });
 }
 
-/** 줄 세운 메시지에 대한 명령: 그 자리에서 고치기, 거두기(`취소`, 빈 입력창의 ↑)와 `지금 보내기`. */
 export type QueuedMessageCommand = "edit" | "withdraw" | "send_now";
 const queuedMessagePath: Record<QueuedMessageCommand, string> = {
   edit: "edit",
@@ -317,7 +308,6 @@ const queuedMessagePath: Record<QueuedMessageCommand, string> = {
   send_now: "send-now",
 };
 
-/** 줄 세운 메시지 명령마다 여기서 요청 본문을 정한다. 고치기만 새 글을 싣는다. */
 function commandBody(
   command: QueuedMessageCommand,
   body: string | undefined
@@ -331,12 +321,7 @@ function commandBody(
   }
 }
 
-/**
- * 줄 세운 메시지 하나를 고치거나 거두거나 지금 보낸다. 고치기는 `body`로 글만 바꾼다. 거두기가 돌려받는 메시지는 거두기 전 모양이라
- * 빈 입력창의 ↑가 그 글을 입력창에 되돌린다. 실행 시도가 먼저 받았으면 409 `message_delivered`이며, 성공하든 실패하든 줄 세운
- * 메시지와 Lead(줄 세운 메시지 수)를 다시 불러온다. 대화에 놓인 메시지는 여기서 이어 받지 않는다: 메시지를 받은 실행 시도는 늘 Event를
- * 남기고, 이어 받기는 Event가 부르는 `createLiveRefresh`가 하나씩 맡는다(더 오래된 쪽 불러오기와 겹치면 끝난 뒤 다시).
- */
+/** 대화에 놓인 메시지는 여기서 이어 받지 않는다. 메시지를 받은 실행 시도는 늘 Event를 남기고, 이어 받기는 그 Event가 부르는 `createLiveRefresh`가 맡는다. */
 export function useQueuedMessageCommand(
   orgId: string,
   conversationId?: string
@@ -408,7 +393,6 @@ export const startConversationMutation = (
     },
   });
 
-/** 첫 메시지로 새 대화를 시작한다. 설정은 `startConversationMutation`이다. */
 export function useStartConversation(
   orgId: string,
   onStarted?: (result: StartConversationResult) => void | Promise<void>
@@ -418,7 +402,6 @@ export function useStartConversation(
   );
 }
 
-/** 사용자가 대화를 메시지 하나까지 보았다. 서버가 돌려준 대화 목록으로 읽지 않음 표시를 바꾼다. */
 export function useMarkConversationRead(orgId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -460,14 +443,8 @@ export function useEvents(orgId: string, agentId?: string) {
   });
 }
 
-/** 화면을 보는 브라우저의 시간대. 대시보드 날짜를 이 시계로 자른다. */
 const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-/**
- * 조직 대시보드 요약 조회. 서버가 모르는 시간대 이름이면 UTC로 다시 불러오며, 응답의 시간대를 화면에 밝힌다.
- * 날짜가 바뀌면 Event가 없어도 14일이 하루 밀리므로 응답이 자른 오늘이 끝날 때 다시 불러온다. 기다릴 시간은
- * 서버 시각(`asOf`→`nextDayAt`)으로 재므로 대체한 시간대·브라우저 시계와 어긋나지 않는다.
- */
 export const dashboardQuery = (orgId: string, timeZone: string) =>
   queryOptions({
     queryKey: queryKeys.dashboard(orgId, timeZone),
@@ -487,12 +464,11 @@ export const dashboardQuery = (orgId: string, timeZone: string) =>
       data ? Date.parse(data.nextDayAt) - Date.parse(data.asOf) + 1_000 : false,
   });
 
-/** 조직 대시보드 요약(지표·14일·진행 중 실행 시도·최근 활동). 조직 Event와 날짜가 바뀔 때 다시 불러온다. */
 export function useOrganizationDashboard(orgId: string) {
   return useQuery(dashboardQuery(orgId, browserTimeZone()));
 }
 
-/** 홈 개요. 조직 목록과 따로 오므로 목록에만 있는 새 조직은 0으로 본다. */
+/** 조직 목록과 따로 오므로 목록에만 있는 새 조직은 0으로 본다. */
 export function useOverview() {
   return useQuery({
     queryKey: queryKeys.overview,
@@ -507,7 +483,7 @@ export function useRuns(orgId: string) {
   });
 }
 
-/** 진행 중 실행 시도 전부(취소 정리 중 포함). 최근 목록과 달리 개수를 자르지 않는다. */
+/** 취소 정리 중인 실행 시도도 들고, 최근 목록과 달리 개수를 자르지 않는다. */
 export function useRunningRuns(orgId: string) {
   return useQuery({
     queryKey: queryKeys.runningRuns(orgId),
@@ -560,7 +536,6 @@ const copyPath = (orgId: string, agentId: string, copyId: string, rest = "") =>
     `/agents/${encodeURIComponent(agentId)}/instructions/${encodeURIComponent(copyId)}${rest}`
   );
 
-/** 사본의 revision 목록(최근 것부터). 사본이 저장되면 조직 Event로 다시 불러온다. */
 export function useInstructionRevisions(
   orgId: string,
   agentId: string,
@@ -577,7 +552,7 @@ export function useInstructionRevisions(
   });
 }
 
-/** 사본 revision 하나의 전체 본문. revision은 바뀌지 않으므로 다시 불러오지 않는다. */
+/** revision은 바뀌지 않으므로 다시 불러오지 않는다. */
 export function useInstructionRevision(
   orgId: string,
   agentId: string,
@@ -602,10 +577,6 @@ export function useInstructionRevision(
   });
 }
 
-/**
- * 사본 편집 저장. 서버가 저장한 뒤에만 사본·revision 목록·에이전트 상세(bundle 버전)를 다시 불러온다.
- * 다른 곳에서 먼저 저장해 충돌하면 사본을 다시 불러와 지금 revision을 보인다. 거부·실패해도 편집 중인 본문은 호출한 쪽이 지우지 않는다.
- */
 export function useEditInstructionCopy(orgId: string, agentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -637,7 +608,7 @@ export function useEditInstructionCopy(orgId: string, agentId: string) {
   });
 }
 
-/** 조직의 연구 흐름 템플릿 사본. 초기 연구 승인 전에는 없다(`null`). */
+/** 초기 연구 승인 전에는 없다(`null`). */
 export function useFlowTemplate(orgId: string) {
   return useQuery({
     queryKey: queryKeys.flowTemplate(orgId),
@@ -655,10 +626,6 @@ export function useFlowTemplate(orgId: string) {
   });
 }
 
-/**
- * 승인 정책 변경 제어 명령. 서버가 저장한 정책으로만 화면을 바꾸고(낙관 반영 없음), 그 조직을 다시 불러온다.
- * 다른 탭은 정책 변경 Event로 같은 조직을 다시 불러온다.
- */
 export function useUpdateApprovalPolicy(orgId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -682,7 +649,6 @@ export function useUpdateApprovalPolicy(orgId: string) {
   });
 }
 
-/** 조직의 외부 연결 허용 목록(#149). */
 export function useNetworkPolicy(orgId: string) {
   return useQuery({
     queryKey: queryKeys.networkPolicy(orgId),
@@ -691,7 +657,6 @@ export function useNetworkPolicy(orgId: string) {
   });
 }
 
-/** 허용 목록 전체를 바꾼다. 서버가 저장한 목록으로 화면을 바꾼다. */
 export function useUpdateNetworkPolicy(orgId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -706,10 +671,6 @@ export function useUpdateNetworkPolicy(orgId: string) {
   });
 }
 
-/**
- * 조직 일시정지·재개·중단 제어 명령. 서버가 확정한 조직으로만 화면을 바꾸고(낙관 반영 없음) 그 조직 범위를 다시 불러온다.
- * 다른 탭은 제어 명령 Event로 같은 조직을 다시 불러온다.
- */
 export function useControlOrganization(orgId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -736,7 +697,6 @@ export function useControlOrganization(orgId: string) {
   });
 }
 
-/** 에이전트 일시정지·재개·실행 중단 제어 명령. 응답의 에이전트 상세로 바꾸고 그 조직 범위를 다시 불러온다. */
 export function useControlAgent(orgId: string, agentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -763,10 +723,6 @@ export function useControlAgent(orgId: string, agentId: string) {
   });
 }
 
-/**
- * 에이전트 heartbeat 설정 변경. 서버가 확정한 에이전트 상세(다음 heartbeat 포함)로만 화면을 바꾼다.
- * 다른 탭은 `agent.heartbeat_changed` Event로 같은 에이전트를 다시 불러온다.
- */
 export function useUpdateHeartbeat(orgId: string, agentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -785,7 +741,6 @@ export function useUpdateHeartbeat(orgId: string, agentId: string) {
   });
 }
 
-/** 전역 프로바이더 설정. 고르기 목록·실행 시도 목록의 프로바이더·모델 이름도 여기서 읽는다. */
 export function useProviderSettings() {
   return useQuery({
     queryKey: queryKeys.providers,
@@ -793,7 +748,6 @@ export function useProviderSettings() {
   });
 }
 
-/** 전역 설정 변경. 서버가 확정한 설정으로 바꾼다. 다른 탭은 `settings_changed` 신호로 다시 불러온다. */
 function useProviderSettingsMutation<I>(
   path: (input: I) => string,
   body: (input: I) => unknown
@@ -830,7 +784,7 @@ export const useUpdateIsolation = () =>
     (input) => input
   );
 
-/** 전역 설정 화면을 열었다: 서버가 모든 연결의 준비 확인을 시작한다. 결과는 `settings_changed` 신호로 다시 불러온다. */
+/** 결과는 응답이 아니라 `settings_changed` 신호로 다시 불러온다. */
 export function useCheckAllReadiness() {
   return useMutation({
     mutationFn: async () => {
@@ -840,7 +794,6 @@ export function useCheckAllReadiness() {
   });
 }
 
-/** `다시 확인`: 연결 하나를 확인한 뒤의 프로바이더 설정으로 바꾼다. */
 export function useRecheckProvider() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -855,10 +808,6 @@ export function useRecheckProvider() {
   });
 }
 
-/**
- * 에이전트 프로바이더·모델 변경. 서버가 확정한 에이전트 상세로 바꾸고 조직 상세를 다시 불러온다.
- * 다른 탭은 `agent.provider_changed` Event로 같은 조직을 다시 불러온다.
- */
 export function useUpdateAgentProvider(orgId: string, agentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -886,10 +835,6 @@ export function useUpdateAgentProvider(orgId: string, agentId: string) {
   });
 }
 
-/**
- * 에이전트 이름·얼굴 변경. 서버가 확정한 에이전트 상세로 바꾸고, 이름이 보이는 조직 상세(사이드바·그래프·활동)를 다시 불러온다.
- * 다른 탭은 `agent.profile_changed` Event로 같은 조직을 다시 불러온다.
- */
 export function useUpdateAgentProfile(orgId: string, agentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -944,13 +889,6 @@ export function useInbox() {
   });
 }
 
-/**
- * 알림 정리 명령(읽음·보관). 결과를 미리 반영하지 않고, 끝나면 성공·실패와 상관없이 Inbox를 다시 불러와 서버 상태를 보인다.
- * 원본의 결정은 바꾸지 않으므로 다른 조회는 다시 부르지 않는다.
- */
-/**
- * 체크한 항목을 한꺼번에 읽음으로. 항목마다 같은 정리 명령을 보낸다(부르는 쪽은 이미 읽은 항목을 넘기지 않는다).
- */
 export type InboxItemRef = {
   organizationId: string;
   kind: InboxItemKind;
@@ -1002,11 +940,6 @@ export function useUpdateInboxItem(item: {
   });
 }
 
-/**
- * 결정 제어 명령(승인·결과 검토)의 화면 갱신 정책. 성공 응답으로 그 원본 단건을 바로 바꾸고, 그 조직 범위(목록·조직 상태)와
- * Inbox를 다시 불러온다. 이미 결정됐다는 거절에도 같은 영역을 다시 불러와 먼저 온 결정을 보인다.
- * 다시 불러오기를 기다리지 않으며, 결과를 응답 전에 미리 화면에 반영하지 않는다.
- */
 function decisionCachePolicy<T>(
   queryClient: QueryClient,
   orgId: string,
@@ -1030,7 +963,6 @@ function decisionCachePolicy<T>(
   };
 }
 
-/** 승인 결정 제어 명령. 화면 갱신은 `decisionCachePolicy`를 따른다. */
 export function useDecideApproval(orgId: string, approvalId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -1072,7 +1004,6 @@ export function useResultSubmission(orgId: string, submissionId: string) {
   });
 }
 
-/** 결과 검토 제어 명령(수정 요청·최종 완료). 화면 갱신은 `decisionCachePolicy`를 따른다. */
 export function useDecideResult(orgId: string, submissionId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -1123,10 +1054,6 @@ export function useArtifact(orgId: string, artifactId: string | undefined) {
   });
 }
 
-/**
- * 작업 댓글을 단다. 담당자를 깨우며, 담당자가 실행 중이면 다음 실행 시도에 반영된다.
- * 서버가 저장한 뒤에만 thread를 다시 불러오고, 실패하면 입력을 지우지 않도록 호출한 쪽이 결과를 본다.
- */
 export function useAddTaskComment(orgId: string, taskId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -1154,7 +1081,6 @@ export function useResearchMap(orgId: string) {
   });
 }
 
-/** 노드 상세(연결 작업·산출물·편집 기록). 선택한 노드 ID로 최신 기록을 읽는다. */
 export function useResearchNode(orgId: string, nodeId: string | undefined) {
   return useQuery({
     queryKey: queryKeys.researchNode(orgId, nodeId ?? ""),
@@ -1168,7 +1094,6 @@ export function useResearchNode(orgId: string, nodeId: string | undefined) {
   });
 }
 
-/** 사용자의 연구 지도 편집 하나. 서버가 편집자를 기록하고 Lead를 깨운다. */
 export type MapEdit =
   | { op: "create_node"; input: CreateResearchNodeInput }
   | { op: "update_node"; nodeId: string; input: UpdateResearchNodeInput }
@@ -1254,7 +1179,6 @@ export const editResearchMapMutation = (
     },
   });
 
-/** 연구 지도를 편집한다. 설정은 `editResearchMapMutation`이다. */
 export function useEditResearchMap(
   orgId: string,
   onSaved?: (result: { id: string }, edit: MapEdit) => void

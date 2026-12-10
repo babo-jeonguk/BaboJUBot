@@ -29,7 +29,6 @@ import { Link } from "react-router";
 
 type TipSide = "top" | "right" | "bottom" | "left";
 
-/** tooltip 방향마다 여기서 띄울 거리를 정한다. */
 function sideOffsetOf(side: TipSide): number {
   switch (side) {
     case "right":
@@ -41,10 +40,7 @@ function sideOffsetOf(side: TipSide): number {
   }
 }
 
-/**
- * 아이콘만 있는 버튼 등의 tooltip. 접근성 이름은 버튼의 `aria-label`이 맡고 tooltip은 보이는 이름이다.
- * 셸의 `Tooltip.Provider` 아래에서 쓴다.
- */
+/** 접근성 이름은 버튼의 `aria-label`이 맡고 tooltip은 보이는 이름이다. 셸의 `Tooltip.Provider` 아래에서 쓴다. */
 export function Tip({
   children,
   content,
@@ -54,7 +50,6 @@ export function Tip({
   children: ReactNode;
   content: ReactNode;
   side?: TipSide;
-  /** `speech`는 캐릭터 머리 위 말풍선(흰 바탕, 한 줄). */
   tone?: "dark" | "speech";
 }) {
   const [open, setOpen] = useState(false);
@@ -116,7 +111,6 @@ export function Tip({
   );
 }
 
-/** 실행 의도 복구가 에이전트를 멈춘 이유. */
 export const recoveryBlockLabel: Record<AgentRecoveryBlockReason, string> = {
   missing_source:
     "서버가 멈추기 전에 받은 쓰기의 원본 자료를 찾을 수 없습니다.",
@@ -125,7 +119,6 @@ export const recoveryBlockLabel: Record<AgentRecoveryBlockReason, string> = {
     "서버가 멈추기 전에 받은 쓰기를 처리하다 여러 번 실패했습니다.",
 };
 
-/** 실행 의도의 정산 결과. */
 export const intentOutcomeLabel: Record<IntentOutcome["status"], string> = {
   pending: "처리 전",
   completed: "완료",
@@ -143,7 +136,6 @@ export const stageLabel: Record<LifecycleStage, string> = {
   completed: "최종 완료",
   stopped: "중단됨",
 };
-/** 좁은 레일에 쓰는 단계 글자. 전체 이름은 tooltip과 badge에 있다. */
 export const stageShortLabel: Record<LifecycleStage, string> = {
   ...stageLabel,
   result_review: "결과 검토",
@@ -189,7 +181,6 @@ const runStatusStyle: Record<RunStatus, [string, string]> = {
   server_restart: ["bg-amber-50 text-amber-800", "bg-amber-500"],
 };
 
-/** 사용자 제어가 실행 시도를 취소한 사유. 어느 범위의 명령이었는지 이름으로 보인다. */
 export const runCancelReasonLabel: Record<RunCancelReason, string> = {
   organization_paused: "조직 일시정지",
   organization_stopped: "조직 중단",
@@ -197,10 +188,7 @@ export const runCancelReasonLabel: Record<RunCancelReason, string> = {
   owner_interrupt: "실행 중단",
 };
 
-/**
- * 실행 시도의 성공은 연구 완료가 아니다. 실행 시도 상태만 보인다.
- * 취소를 요청받고 프로바이더가 정리 중이면 `취소 중`이고, 사용자 제어로 취소됐으면 그 사유를 함께 보인다.
- */
+/** 실행 시도의 성공은 연구 완료가 아니므로 실행 시도 상태만 보인다. */
 export function RunStatusBadge({
   status,
   cancelReason = null,
@@ -223,7 +211,6 @@ export function RunStatusBadge({
   );
 }
 
-/** 승인 정책 항목의 이름. 설정 스위치와 활동 문장이 같이 쓴다. */
 export const approvalPolicyItemLabel: Record<ApprovalPolicyItem, string> = {
   addWorker: "작업자 추가",
   publishToGitHub: "GitHub에 올리기",
@@ -281,7 +268,6 @@ const resultStatusStyle: Record<ResultSubmissionStatus, string> = {
   completed: "bg-emerald-50 text-emerald-700",
 };
 
-/** 결과 제출 상태. 검토 대기는 사용자 결정이 필요하다는 뜻이다. */
 export function ResultStatusBadge({
   status,
 }: {
@@ -307,7 +293,7 @@ const taskStatusStyle: Record<TaskStatus, [string, string]> = {
   completed: ["bg-emerald-50 text-emerald-700", "bg-emerald-500"],
 };
 
-/** 작업 상태. 완료는 담당자의 자기 보고일 뿐 검증된 결과가 아니다. */
+/** 완료는 담당자의 자기 보고일 뿐 검증된 결과가 아니다. */
 export function TaskStatusBadge({ status }: { status: TaskStatus }) {
   const [c, dot] = taskStatusStyle[status];
   return (
@@ -361,7 +347,6 @@ export function AgentStatusBadge({ status }: { status: AgentStatus }) {
   );
 }
 
-/** 사용자가 에이전트를 일시정지했다. 실행 상태와 따로 보인다. */
 export function PausedBadge() {
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700">
@@ -380,7 +365,6 @@ const timeFormat = new Intl.DateTimeFormat("ko-KR", {
   hour12: false,
 });
 export const formatTime = (iso: string) => timeFormat.format(new Date(iso));
-/** 실행 시도를 짧게 부르는 이름. 전체 ID는 주소에 있다. */
 export const formatLabel = {
   markdown: "Markdown",
   text: "텍스트",
@@ -391,11 +375,7 @@ export const nameOf = (agents: Agent[], id: string | null) =>
 
 export const runLabel = (runId: string) => `실행 시도 ${runId.slice(0, 8)}`;
 
-/**
- * 되돌릴 수 없는 명령 앞의 인라인 확인(#151 F16). 버튼 자리에 확인이 나타나고, Escape나 `취소`로 닫으면 다시 나타난
- * 원래 버튼(`trigger`를 `ref`로 단다)으로 포커스를 돌린다. 요청 중(`locked`)에는 취소하지 않는다. 확인 묶음에
- * `onKeyDown`을 단다.
- */
+/** 원래 버튼에 `trigger`를 `ref`로 달고, 확인 묶음에 `onKeyDown`을 단다. */
 export function useInlineConfirm(locked: boolean) {
   const [confirming, setConfirming] = useState(false);
   // 취소로 닫혔는가. 요청이 끝나 닫힐 때(`dismiss`)는 포커스를 옮기지 않는다.
@@ -431,13 +411,12 @@ export function useInlineConfirm(locked: boolean) {
   };
 }
 
-/** 포커스가 갈 곳을 잃었는지(닫힌 dialog·사라진 요소와 함께 body로 떨어졌는지). 다른 곳이 이미 받았으면 false. */
+/** 닫힌 dialog·사라진 요소와 함께 포커스가 body로 떨어졌는지 본다. 다른 곳이 이미 받았으면 false다. */
 export function focusLost() {
   const active = document.activeElement;
   return !active || active === document.body;
 }
 
-/** 본문 폭 3단계: 좁게 768px, 중간 1024px, 전체 폭. 창이 좁으면 창 폭을 따른다. */
 export type Width = "reading" | "standard" | "full";
 const widthClass: Record<Width, string> = {
   reading: "max-w-3xl",
@@ -467,10 +446,7 @@ export function Page({
   );
 }
 
-/**
- * 원본 상세(승인 요청·결과 제출)와 Inbox 상세의 이름 붙은 묶음. 둘의 구조는 같고 스타일만 다르다(`variant`).
- * `detail`은 본문이 여백을 정하고, `inbox`는 짧은 요약이라 묶음이 여백·글자·줄바꿈을 정한다. 무엇을 보일지는 고르지 않는다.
- */
+/** `variant`는 스타일만 바꾸고 무엇을 보일지는 고르지 않는다. */
 export type BlockVariant = "detail" | "inbox";
 const blockStyle: Record<
   BlockVariant,
@@ -516,7 +492,6 @@ export const avatarStyle = (id: string) => {
 
 type SaveState = "idle" | "saving" | "saved";
 
-/** 저장 상태마다 여기서 화면 읽기용 이름을 앞에 붙이는지 정한다. 처음 연 화면(유휴)에만 붙이지 않는다. */
 function announcesSave(state: SaveState): boolean {
   switch (state) {
     case "idle":
@@ -527,10 +502,7 @@ function announcesSave(state: SaveState): boolean {
   }
 }
 
-/**
- * 누르면 바로 저장하는 칸의 저장 결과. 영역은 늘 있어 바뀐 글을 화면 읽기 프로그램이 읽고, 어느 설정의 결과인지 이름을 함께 읽는다.
- * 저장하는 동안은 `저장하는 중…`, 이번 저장이 끝나면 `저장됨`이다. 처음 연 화면과 실패(칸 아래의 오류 안내)에는 아무것도 없다.
- */
+/** 영역은 늘 있어야 바뀐 글을 화면 읽기 프로그램이 읽는다. */
 export function SaveStatus({
   id,
   label,
@@ -553,7 +525,7 @@ export function SaveStatus({
   );
 }
 
-/** 불러오는 중·오류는 빈 상태나 숫자 0으로 보이지 않는다. 움직임을 줄여도 `불러오는 중`으로 읽힌다. */
+/** 불러오는 중·오류는 빈 상태나 숫자 0으로 보이지 않는다. */
 export function Loading() {
   return (
     <div className="space-y-2 p-4" aria-busy>

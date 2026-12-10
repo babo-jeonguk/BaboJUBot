@@ -1,5 +1,3 @@
-// 홈의 방 하나 = 연구 조직 하나. Lead는 왼쪽 큰 책상, 작업자는 들어온 순서로 고정 자리에 앉는다(한 줄에 여섯까지).
-// 쉬는 에이전트는 라운지 소파로 가고 책상에는 이름표와 빈 의자만 남는다. 자리는 상태를 보지 않으므로 움직이지 않는다.
 import type { OverviewAgent } from "@babojubot/contracts";
 import type { CSSProperties, ReactNode } from "react";
 import { Link } from "react-router";
@@ -21,7 +19,7 @@ import {
 } from "./home-model.ts";
 import { abbr, avatarStyle, formatTime, hue, StageBadge, Tip } from "./ui.tsx";
 
-/** 자리 크기. 작은 화면은 한 줄에 Lead + 작업자 셋이 들어가게 줄인다. */
+/** 작은 화면은 한 줄에 Lead와 작업자 셋이 들어가게 줄인다. */
 const dims = {
   worker: { w: 90, face: 48, faceX: 6, monW: 34, monH: 24, front: 28 },
   lead: { w: 140, face: 60, faceX: 12, monW: 46, monH: 30, front: 30 },
@@ -153,7 +151,6 @@ export function Room({
   );
 }
 
-/** 자세마다 여기서 얼굴을 그리는지 정한다. 자리에 없는 갈래만 얼굴이 없다. */
 function showsFace(pose: Pose): boolean {
   switch (pose) {
     case "away":
@@ -165,7 +162,7 @@ function showsFace(pose: Pose): boolean {
   }
 }
 
-/** 자세마다 여기서 얼굴의 아래 위치를 정한다. 모니터와 의자 위에 맞춘다. */
+/** 모니터와 의자 위에 맞춘 위치다. */
 function faceBottomOf(pose: Pose, deskTop: number, face: number): number {
   switch (pose) {
     case "standing":
@@ -214,8 +211,6 @@ function Headcount({
   );
 }
 
-// ---------- 벽 ----------
-
 function Wall({ night }: { night: boolean }) {
   return (
     <div className="wall" aria-hidden>
@@ -237,8 +232,6 @@ function Wall({ night }: { night: boolean }) {
     </div>
   );
 }
-
-// ---------- 자리 ----------
 
 function Seat({
   orgPath,
@@ -354,11 +347,9 @@ function Seat({
       {inner}
     </Link>
   );
-  // 늘 떠 있는 물음표가 있거나 끝난 방이면 hover 말풍선을 따로 띄우지 않는다.
   return asking || roomClosed(mode) ? link : <Say text={saying}>{link}</Say>;
 }
 
-/** hover·keyboard focus 때 머리 위 말풍선. */
 function Say({ text, children }: { text: string; children: ReactNode }) {
   return (
     <Tip tone="speech" content={text}>
@@ -430,8 +421,6 @@ function Monitor({
     </span>
   );
 }
-
-// ---------- 라운지 ----------
 
 const perSofa = 3;
 

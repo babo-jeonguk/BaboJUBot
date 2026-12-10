@@ -1,5 +1,3 @@
-// 홈: 에이전트 로비(docs/research/home-references.md 결정). 연구 조직 하나가 방 하나이고, 방은 만든 순서로 놓여
-// 상태가 바뀌어도 움직이지 않는다. 위에는 주의 필요·작업 중·조직 수, 끝난 조직은 아래에 접어 둔다.
 import { activeRunCount, type Overview } from "@babojubot/contracts";
 import {
   useEffect,
@@ -15,7 +13,7 @@ import "./home.css";
 import { useInboxTrigger } from "./inbox.tsx";
 import { Loading, LoadError, Page } from "./ui.tsx";
 
-/** 홈은 방 목록이 화면 전체라 보이는 제목 대신 화면 읽기 프로그램용 h1을 둔다. 불러오는 중·조직이 없을 때도 같다. */
+/** 방 목록이 화면 전체라 보이는 제목 대신 화면 읽기 프로그램용 h1을 둔다. */
 export function Home() {
   return (
     <>
@@ -79,8 +77,6 @@ function Lobby() {
     </Page>
   );
 }
-
-// ---------- 위쪽 요약 ----------
 
 function Summary({
   organizations,
@@ -172,8 +168,6 @@ function Label({ children, dot }: { children: ReactNode; dot?: string }) {
   );
 }
 
-// ---------- 끝난 조직 ----------
-
 function Closed({
   rooms,
   defaultOpen,
@@ -211,10 +205,7 @@ function Closed({
   );
 }
 
-// ---------- 화면 폭·시각 ----------
-
 const smallQuery = "(max-width: 640px)";
-/** 작은 화면이면 자리를 줄인다(한 줄에 Lead + 작업자 셋). */
 function useSmall() {
   return useSyncExternalStore(
     (onChange) => {
@@ -226,7 +217,7 @@ function useSmall() {
   );
 }
 
-/** 상대 시각을 1분마다 다시 그린다. 개요는 Event가 올 때만 다시 불러오므로 시계는 따로 둔다. */
+/** 개요는 Event가 올 때만 다시 불러오므로 상대 시각용 시계를 따로 둔다. */
 function useNow() {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {

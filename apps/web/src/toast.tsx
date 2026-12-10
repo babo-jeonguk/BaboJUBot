@@ -20,10 +20,6 @@ import {
 } from "./toast-stack.ts";
 import { Tip } from "./ui.tsx";
 
-// 화면 아래 가운데의 토스트 더미. 되돌릴 수 있는 일은 묻지 않고 바로 한 뒤 여기서 되돌리기를 준다.
-// 새 토스트는 맨 아래에 붙고 앞 토스트는 위로 밀리며 제 시간대로 남는다. 넘친 토스트는 차례를 기다린다(규칙은 toast-stack.ts). 마우스를 올리거나 포커스가 안에 있는
-// 토스트만 시간이 멈추고, 그 토스트는 Esc나 닫기 버튼으로 닫는다.
-
 export { toastDurationMs } from "./toast-stack.ts";
 
 export type ToastInput = {
@@ -35,7 +31,6 @@ type Shown = ToastEntry<ToastInput>;
 
 const ShowToast = createContext<(toast: ToastInput) => void>(() => {});
 
-/** 토스트를 띄우는 함수. `ToastProvider` 아래에서 쓴다. */
 export const useToast = () => useContext(ShowToast);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -59,7 +54,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       ),
     []
   );
-  // 가장 먼저 끝나는 토스트에 타이머 하나. 더미가 바뀌면 다시 건다.
   useEffect(() => {
     const at = nextExpiry(toasts);
     if (at === null) return;

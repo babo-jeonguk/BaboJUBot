@@ -64,7 +64,6 @@ import {
 
 export const roleLabel = { lead: "Research Lead", worker: "작업자" } as const;
 
-/** 실행 의도의 정산 결과마다 여기서 거절 사유 꼬리를 정한다. 거절만 사유를 붙인다. */
 function refusalNote(outcome: IntentOutcome): string {
   switch (outcome.status) {
     case "refused":
@@ -78,10 +77,6 @@ function refusalNote(outcome: IntentOutcome): string {
 
 const OrgChart = lazy(() => import("./org-chart.tsx"));
 
-/**
- * 조직 › 에이전트: Lead 아래 작업자 팀을 잇는 팀 그래프(org-chart.tsx). 카드마다 얼굴·이름·역할·상태가 보이고 누르면 상세로 간다.
- * 작업자는 초기 연구 승인 때 생기고, 연구 진행 중 Lead가 더한다.
- */
 export function AgentsScreen({
   orgId,
   agents,
@@ -108,9 +103,6 @@ export function AgentsScreen({
   );
 }
 
-/**
- * 조직도의 글 대체(접이식): 조직도와 같은 구성원 목록으로 Research Lead와 그 아래 작업자를 적고, 이름마다 그 에이전트 상세로 간다.
- */
 function OrgChartText({ orgId, agents }: { orgId: string; agents: Agent[] }) {
   const lead = agents.find((a) => a.role === "lead");
   const workers = agents.filter((a) => a.role === "worker");
@@ -170,17 +162,13 @@ function OrgChartText({ orgId, agents }: { orgId: string; agents: Agent[] }) {
   );
 }
 
-/** 에이전트 상세의 탭. 주소가 탭을 정하므로 뒤로 가기·새로고침이 같은 탭을 연다(#50). */
+/** 주소가 탭을 정하므로 뒤로 가기·새로고침이 같은 탭을 연다. */
 const agentTabs = [
   { tab: "overview", label: "개요", path: "" },
   { tab: "instructions", label: "Role·Soul·Skill", path: "/instructions" },
 ] as const;
 export type AgentTab = (typeof agentTabs)[number]["tab"];
 
-/**
- * 조직 › 에이전트 › <에이전트>. 개요 탭은 상태·일시정지·재개·heartbeat와 최근 실행 시도(각각 상세로 이어짐),
- * Role·Soul·Skill 탭은 이 에이전트만의 사본 편집과 revision이다.
- */
 export function AgentDetailPage({ tab }: { tab: AgentTab }) {
   const { orgId = "", agentId = "" } = useParams();
   const agent = useAgent(orgId, agentId);
@@ -278,10 +266,6 @@ export function AgentDetailPage({ tab }: { tab: AgentTab }) {
   );
 }
 
-/**
- * 에이전트 일시정지·재개. 이 에이전트 하나에만 걸리며 조직 일시정지와 따로다(조직을 재개해도 풀리지 않는다).
- * 서버가 확정한 상태만 보이고, 요청 중에는 버튼을 잠근다. 끝난 조직에서는 버튼을 보이되 누를 수 없다.
- */
 function AgentControl({
   orgId,
   agent,
@@ -349,10 +333,6 @@ function AgentControl({
   );
 }
 
-/**
- * 에이전트 프로바이더·모델. 사용자만 바꾸며 다음 실행 시도부터 적용한다. 고치는 동안의 값은 초안으로 두어 다른 탭의 변경이 덮지 않고,
- * 저장에 실패해도 남는다. 바뀐 값이 있을 때만 `저장`을 누를 수 있다. 적용 시점은 실행 시도 목록 행의 `프로바이더 · 모델`로 보인다.
- */
 function AgentProviderSettings({
   orgId,
   agent,
@@ -421,11 +401,7 @@ function AgentProviderSettings({
   );
 }
 
-/**
- * 에이전트 heartbeat: 켜기·끄기와 간격(분), 서버가 정한 다음 heartbeat. 고치는 동안의 값은 지역 상태에 두고,
- * 고치지 않을 때는 서버 값(다른 탭의 변경 포함)을 그대로 보인다. 저장에 실패하면 입력을 그대로 두고 저장된 값을 함께 알린다.
- * 다음 heartbeat는 서버가 깨우기를 만드는 예정 시각이며 실행 시도 시작을 보장하지 않는다.
- */
+/** 다음 heartbeat는 서버가 깨우기를 만드는 예정 시각이며 실행 시도 시작을 보장하지 않는다. */
 function HeartbeatSettings({
   orgId,
   agent,
@@ -444,7 +420,6 @@ function HeartbeatSettings({
   const enabled = draft?.enabled ?? saved.enabled;
   const interval = draft?.interval ?? String(saved.intervalMinutes);
   const minutes = Number(interval);
-  // 계약과 같은 검사. 빈 칸·소수점은 숫자 입력이 비거나 정수가 아니므로 막힌다.
   const valid =
     interval.trim() !== "" &&
     heartbeatIntervalSchema.safeParse(minutes).success;
@@ -577,18 +552,13 @@ const saveErrorText = (code: string | undefined) => {
   }
 };
 
-/**
- * 사본 탭 사이 키보드 이동(#151 F14, WAI-ARIA APG Tabs). ←/→는 양 끝에서 순환하고 Home/End는 처음·끝 탭으로 간다.
- * 화살표는 포커스만 옮기고 고르기는 Enter·Space로 한다(수동 선택). 저장하지 않은 편집이 있으면 탭을 고를 때 버릴지
- * 묻는데, 포커스 이동만으로 그 확인이 뜨지 않게 하려는 것이다. Tab 순서에는 고른 탭 하나만 있다(roving tabindex).
- */
+/** WAI-ARIA APG Tabs의 수동 선택이다. 저장하지 않은 편집을 버릴지 묻는 확인이 포커스 이동만으로 뜨지 않게 한다. */
 function moveTabFocus(e: KeyboardEvent<HTMLElement>) {
   const tabs = [
     ...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'),
   ];
   const at = tabs.findIndex((tab) => tab === e.target);
   if (at < 0) return;
-  // 일반 객체로 찾으면 물려받은 이름이 걸리므로 Map으로 찾는다(CODING_STANDARDS.md#제품-코드).
   const next = new Map([
     ["ArrowRight", (at + 1) % tabs.length],
     ["ArrowLeft", (at - 1 + tabs.length) % tabs.length],
@@ -600,12 +570,6 @@ function moveTabFocus(e: KeyboardEvent<HTMLElement>) {
   tabs[next]!.focus();
 }
 
-/**
- * 에이전트 상세 › Role·Soul·Skill 탭. 이 에이전트가 소유한 사본을 고쳐 저장하고 revision을 본다.
- * 편집 중인 본문(draft)은 서버 값과 따로 두므로 실시간 갱신·저장 실패·충돌에도 남는다. 저장하지 않은 편집이 있으면
- * 다른 파일·화면으로 옮기거나 새로고침할 때 버릴지 묻는다. 예전 revision은 읽기만 하며 되돌리기·diff는 없다.
- * 에이전트가 바뀌면 key로 상태를 초기화한다.
- */
 function InstructionCopies({
   orgId,
   agentId,
@@ -892,10 +856,6 @@ function InstructionCopies({
   );
 }
 
-/**
- * 사본의 revision 목록(최근 것부터). 고르면 그 revision의 본문을 읽기 전용으로 연다. 편집 중에도 열 수 있으며
- * (다른 곳에서 먼저 저장한 내용 확인 등) 편집 중인 본문은 그대로 남는다.
- */
 function RevisionList({
   orgId,
   agentId,
@@ -971,7 +931,6 @@ function RevisionList({
   );
 }
 
-/** revision 하나의 본문. 읽기 전용이며 편집·되돌리기가 없다. */
 function RevisionView({
   orgId,
   agentId,
@@ -1060,7 +1019,6 @@ function RunRow({ orgId, run }: { orgId: string; run: RunSummary }) {
   );
 }
 
-/** 조직 › 실행 시도 상세: 깨우기 사유, 공개 활동 transcript, 종료 사유와 요약. */
 export function RunDetailPage() {
   const { orgId = "", runId = "" } = useParams();
   const run = useRun(orgId, runId);
@@ -1163,10 +1121,6 @@ const costFormat = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 6,
 });
 
-/**
- * 실행 시도의 사용량: 입력·출력·캐시 읽기·캐시 쓰기 토큰과 비용의 이름-값 표. 보고되지 않은 값은 흐린 `보고 안 됨`이고(0과 다르다),
- * 비용은 프로바이더가 알려 준 추정이라 `추정` 배지가 붙는다.
- */
 function UsageTable({ usage }: { usage: Usage | null }) {
   const unreported = <span className="text-slate-500">보고 안 됨</span>;
   const tokens = (n: number | null | undefined) =>

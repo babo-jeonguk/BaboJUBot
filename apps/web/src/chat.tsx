@@ -64,7 +64,6 @@ import {
 } from "./ui.tsx";
 import { useToast } from "./toast.tsx";
 
-/** 아직 보내지 않은 새 대화의 주소 조각. 첫 메시지를 보내면 그 대화의 주소로 바뀐다. */
 export const newConversationSlug = "new";
 
 const chatPath = (orgId: string, conversation?: ConversationSummary | "new") =>
@@ -74,14 +73,7 @@ const chatPath = (orgId: string, conversation?: ConversationSummary | "new") =>
       ? `/orgs/${orgId}/chat/${conversation.id}`
       : `/orgs/${orgId}/chat`;
 
-/**
- * 조직 › Lead 대화. 왼쪽(좁은 화면은 머리의 목록 버튼)에서 대화를 고르고, 오른쪽에서 고른 대화를 주고받는다.
- * `conversationId`가 없으면 기본 대화, `new`면 아직 저장하지 않은 새 대화다. 새 대화는 첫 메시지와 함께 생긴다.
- * 사용자 메시지는 저장되면 Lead를 깨운다. Lead가 실행 중이면 입력창 버튼으로 `줄 세우기`(다음 실행 시도에 담음)와
- * `중단하고 보내기`(진행 중 실행 시도를 취소하고 그 메시지만 다음 실행 시도에 담음)를 고르고, 입력이 비면 `실행 중단`만 한다.
- * 아직 실행 시도가 받지 않은 사용자 메시지(줄 세운 메시지)는 대화가 아니라 입력창 바로 위 목록에 있고, 받으면 대화로 옮겨진다.
- * 대화는 Lead가 받은 순서다. 끝난 조직(중단·최종 완료)은 메시지를 받지 않으므로 입력창 대신 상태만 보이고 새 대화도 시작할 수 없다.
- */
+/** `conversationId`가 없으면 기본 대화이고, `new`면 아직 저장하지 않은 새 대화다. */
 export function LeadChat({
   orgId,
   lead,
@@ -163,10 +155,6 @@ export function LeadChat({
   );
 }
 
-/**
- * 대화 목록: 새 대화 버튼, 맨 위의 기본 대화, 그 아래 마지막 활동 순의 대화. Lead가 답한 뒤 보지 않은 대화에는 점이 붙는다.
- * 끝난 조직에서는 새 대화 버튼이 비활성이다.
- */
 function ConversationList({
   orgId,
   conversations,
@@ -290,7 +278,6 @@ const day = new Intl.DateTimeFormat("ko-KR", {
   month: "short",
   day: "numeric",
 });
-/** 목록의 짧은 시각: 오늘이면 시:분, 아니면 날짜. */
 function shortTime(iso: string) {
   const at = new Date(iso);
   return at.toDateString() === new Date().toDateString()
@@ -389,7 +376,7 @@ function ChatHeader({
   );
 }
 
-/** 문서가 보이는가. 다른 탭에 가려져 있으면 대화를 본 것으로 치지 않는다. */
+/** 다른 탭에 가려져 있으면 대화를 본 것으로 치지 않는다. */
 function usePageVisible() {
   return useSyncExternalStore(
     (notify) => {
@@ -400,11 +387,6 @@ function usePageVisible() {
   );
 }
 
-/**
- * 저장된 대화 하나: 대화에 놓인 메시지와 입력창. 보이는 동안 Lead가 보낸 메시지를 읽은 것으로 표시한다.
- * 메시지는 받은 순서이며 처음에는 가장 최근 쪽만 받고, 위로 올리면 더 오래된 쪽을 받는다(`Transcript`).
- * 줄 세운 메시지는 따로 받아 입력창 위에 둔다.
- */
 function Thread({
   orgId,
   lead,
@@ -437,10 +419,8 @@ function Thread({
   );
   const marked = useRef<string | null>(null);
   const unreadId = summary?.unread ? summary.id : undefined;
-  // 본 위치는 받은 순서의 마지막 메시지까지다.
   const lastId = transcript.at(-1)?.id;
   useEffect(() => {
-    // 같은 메시지까지는 한 번만 표시한다.
     if (!unreadId || !lastId || !visible || marked.current === lastId) return;
     marked.current = lastId;
     markRead({ conversationId: unreadId, upToMessageId: lastId });
@@ -498,16 +478,11 @@ function Thread({
   );
 }
 
-/** 맨 아래에서 이만큼(px) 안이면 새 메시지를 따라 내려가고, 더 멀면 `맨 아래로` 버튼을 보인다. */
 const followThreshold = 64;
 
 const prefersReducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/**
- * 대화 스크롤 영역의 DOM 쪽. 목록이 바뀐 뒤 할 스크롤·새 메시지 수·덜어 내기는 대화 창의 판단(`afterListChange`·`shouldTrim`)이
- * 정하고, 이 hook은 스크롤 위치·크기 변화·맨 위 sentinel을 읽어 그 판단에 넘기고 결과를 DOM에 적용한다.
- */
 function useTranscriptScroll({
   messages,
   hasOlder,
@@ -549,7 +524,6 @@ function useTranscriptScroll({
     el.scrollTop = top;
     requestAnimationFrame(() => (programmatic.current = false));
   };
-  /** 따라가는 중에 맨 아래로 바로 간다. */
   const pinToBottom = () => {
     const el = scroller.current;
     if (!el) return;
@@ -559,7 +533,6 @@ function useTranscriptScroll({
       () => (programmatic.current = pinning.current = false)
     );
   };
-  /** 부드럽게(움직임 줄이기 설정이면 바로) 맨 아래로 간다. */
   const glideToBottom = () => {
     const el = scroller.current;
     el?.scrollTo({
@@ -599,7 +572,6 @@ function useTranscriptScroll({
     olderRef.current = older;
   });
 
-  // 메시지가 바뀐 직후 그리기 전에 대화 창의 판단(`afterListChange`)을 DOM에 적용한다. 새로 온 메시지 수는 화면 읽기 도구에 알린다.
   useLayoutEffect(() => {
     const el = scroller.current;
     const before = previous.current;
@@ -638,8 +610,7 @@ function useTranscriptScroll({
     if (arrivals > 0) setArrivals((n) => n + arrivals);
   }, [messages]);
 
-  // 따라가는 동안 대화 영역(입력창 위 목록·입력창이 자라거나 줄어듦)이나 내용(그린 뒤 자란 메시지)의 크기가 바뀌면 다시 맨 아래로
-  // 간다. 영역이 줄어들 때는 스크롤 Event가 없어 이렇게 하지 않으면 맨 아래 메시지가 가려진 채 남는다.
+  // 영역이 줄어들 때는 스크롤 Event가 없으므로, 따라가는 동안 크기가 바뀌면 직접 맨 아래로 간다.
   useEffect(() => {
     const el = scroller.current;
     const inner = content.current;
@@ -654,7 +625,6 @@ function useTranscriptScroll({
     return () => observer.disconnect();
   }, []);
 
-  // 맨 아래를 따라가는 동안 불러 둔 메시지가 창보다 많아지면 오래된 쪽을 덜어 낸다(`shouldTrim`).
   const count = messages.length;
   useEffect(() => {
     if (
@@ -663,7 +633,6 @@ function useTranscriptScroll({
       trim();
   }, [count, away, loadingOlder, trim]);
 
-  // 맨 위 sentinel이 300px 안에 들어오면 더 오래된 쪽을 받는다.
   useEffect(() => {
     const root = scroller.current;
     const target = sentinel.current;
@@ -678,10 +647,8 @@ function useTranscriptScroll({
     return () => observer.disconnect();
   }, [hasOlder]);
 
-  /** 사용자가 스크롤을 잡으면 `맨 아래로`의 내려가기를 멈춘다. */
   const takeOver = () => (jumping.current = false);
 
-  /** 사용자나 코드가 스크롤했다. 맨 아래 근처인가로 따라가기와 `맨 아래로` 버튼을 정한다. */
   const onScroll = (e: UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
     const near =
@@ -707,16 +674,7 @@ function useTranscriptScroll({
   };
 }
 
-/**
- * 대화에 놓인 메시지의 스크롤 영역. 맨 위 근처(300px)에 오면 더 오래된 쪽을 하나 받는다. 한 번에 하나만 받고, 받은 뒤에는 사용자가 새로
- * 스크롤해야 다시 받는다. 키보드·내용이 화면보다 짧을 때·실패했을 때를 위해 맨 위에 `이전 메시지 보기` 버튼도 둔다.
- * 위에 붙일 때는 브라우저의 스크롤 고정을 끄고(`overflow-anchor: none`) 보이던 맨 위 메시지의 자리를 직접 되돌린다.
- * 맨 아래 근처(`followThreshold`)에 있을 때만 새 메시지를 따라 내려가고, 그보다 위에 있으면 `맨 아래로` 버튼을 보인다.
- * 따라가는 동안에는 대화 영역이나 내용의 크기가 바뀌어도(줄 세운 메시지 목록·입력창이 자람 등) 맨 아래에 남는다. 따라가기를
- * 멈추는 것은 사용자의 스크롤뿐이다.
- * 맨 아래를 따라가는 동안 불러 둔 메시지가 많아지면 오래된 쪽을 덜어 낸다(`trim`). 위를 읽는 동안에는 덜어 내지 않는다.
- * 위에 붙인 메시지는 읽어 주지 않고 새로 온 메시지만 조용히 알린다.
- */
+/** 위에 붙일 때는 브라우저의 스크롤 고정을 끄고(`overflow-anchor: none`) 보이던 맨 위 메시지의 자리를 직접 되돌린다. */
 function Transcript({
   messages,
   hasOlder,
@@ -730,7 +688,6 @@ function Transcript({
   hasOlder: boolean;
   loadingOlder: boolean;
   loadOlder: () => Promise<{ isError: boolean }>;
-  /** 불러 둔 오래된 쪽을 덜어 낸다. 맨 아래를 따라가며 `transcriptWindowMax`개를 넘었을 때만 부른다. */
   trim: () => void;
   orgId: string;
   lead: Agent;
@@ -754,7 +711,7 @@ function Transcript({
   });
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {/* 키보드로 들어와 PageUp·PageDown·화살표로 스크롤하는 이름 있는 영역. 새 메시지는 아래 알림 줄이 따로 읽는다. */}
+      {/* 키보드로 들어와 PageUp·PageDown·화살표로 스크롤할 수 있게 Tab에 둔다. */}
       <div
         ref={scroller}
         role="region"
@@ -810,7 +767,6 @@ function Transcript({
   );
 }
 
-/** 아직 저장하지 않은 새 대화. 첫 메시지를 보내면 대화가 생기고 그 대화의 주소로 옮긴다. */
 function DraftThread({ orgId, lead }: { orgId: string; lead: Agent }) {
   const navigate = useNavigate();
   const start = useStartConversation(orgId, ({ conversation }) =>
@@ -913,17 +869,12 @@ function MessageBubble({
   );
 }
 
-/** 메시지가 지금 Lead를 깨우지 못하는 이유의 안내. 메시지는 남아 재개 뒤 전달된다. */
 const heldLabel: Record<NonNullable<OwnerActionsDecision["heldBy"]>, string> = {
   organization_paused: "조직이 일시정지 중입니다 · 재개하면 전달",
   lead_paused: "Lead가 일시정지 중입니다 · 재개하면 전달",
 };
 
-/** Lead 상세의 최근 실행 시도에서 본 실행 상태. 취소를 요청받은 진행 중 실행 시도는 정리 중이다. */
-/**
- * Lead의 진행 중 실행 시도를 맡은 연결이 끼워 넣기를 지원하는가. 에이전트 설정이 아니라 그 실행 시도에 고정된 연결로 본다.
- * 설정을 읽기 전이나 서버에 없는 연결이면 지원하지 않는 것으로 본다.
- */
+/** 에이전트 설정이 아니라 그 실행 시도에 고정된 연결로 본다. 설정을 읽기 전이나 서버에 없는 연결이면 지원하지 않는 것으로 본다. */
 function runSteerable(
   agent: AgentDetail | undefined,
   providers: readonly ProviderSummary[] | undefined
@@ -942,7 +893,6 @@ function leadRunState(agent: AgentDetail | undefined): LeadRunState {
   return running?.length ? "cancelling" : "idle";
 }
 
-/** 끝난 조직의 입력창 자리에 보이는 상태. */
 const closedLabel: Partial<Record<LifecycleStage, string>> = {
   stopped: "중단된 조직",
   completed: "최종 완료된 조직",
@@ -957,17 +907,6 @@ type OwnerMessageSender = {
   isError: boolean;
 };
 
-/**
- * 입력창. 어떤 버튼이 보이고 서버가 받는지는 서버와 같은 contracts 판정(`ownerActions`)을 따른다. 실행 중이 아니면 `보내기` 하나,
- * 실행 중이면 입력이 빌 때 `실행 중단`, 입력이 있으면 `중단하고 보내기`와 `줄 세우기`다. Enter는 언제나 `줄 세우기`(실행 중이
- * 아니면 그냥 보내기)다. 고른 방식은 메시지마다 새로 정하며 남지 않는다. 실행 상태는 Lead 상세의 진행 중 실행 시도로 보고 Event로
- * 바로 바뀐다. 끝난 조직(중단·최종 완료)은 입력창 대신 그 상태만 보인다. 서버가 받지 않는 보이는 버튼(줄이 가득 참)은 비활성이다.
- *
- * 바로 위에는 이 대화의 줄 세운 메시지가 오래된 것부터 있다. `고치기`는 그 항목을 그 자리에서 고치는 입력으로 바꾸며
- * (Enter 저장, Shift+Enter 줄바꿈, Esc 취소) 줄 속 위치와 전달 방식은 그대로다. 입력창이 비었을 때 ↑ 키는 가장 최근 메시지를
- * 거두고 그 글을 입력창에 되돌린다. `취소`는 거두기만 한다.
- * 실행 시도가 먼저 받았으면 토스트로 알리고 대화로 옮겨 보인다.
- */
 function Composer({
   orgId,
   lead,
@@ -1006,7 +945,6 @@ function Composer({
   const submit = (delivery: MessageDelivery) => {
     const body = text.trim();
     if (!body || busy || full) return;
-    // 실패는 send.error로 보이고 입력은 그대로 둔다.
     send.mutate(
       { body, delivery },
       {
@@ -1026,7 +964,7 @@ function Composer({
     withdraw: "취소하지 못했습니다. 다시 시도하세요.",
     send_now: "보내지 못했습니다. 다시 시도하세요.",
   };
-  /** 줄 세운 메시지 명령. 실패하면 토스트로 알리고 `undefined`다(이미 전달됐으면 그 사실을). */
+  /** 실패하면 토스트로 알리고(이미 전달됐으면 그 사실을) `undefined`다. */
   const runQueued = async (
     message: ConversationMessage,
     kind: QueuedMessageCommand,
@@ -1049,7 +987,6 @@ function Composer({
       return undefined;
     }
   };
-  /** 거둔 메시지의 글을 입력창 맨 앞에 되돌린다. 쓰던 글은 빈 줄 하나 뒤에 남는다. */
   const pullBack = async (message: ConversationMessage) => {
     const withdrawn = await runQueued(message, "withdraw");
     if (!withdrawn) return;
@@ -1200,7 +1137,6 @@ function Composer({
               {held}
             </p>
           )}
-          {/* 상한은 Lead의 모든 대화를 합친 수라, 이 대화에 목록이 없어도 가득 찰 수 있다. */}
           {full && queued.length === 0 && (
             <p role="status" className="mt-2 text-xs text-rose-600">
               다른 대화에 줄 세운 메시지가 가득 찼습니다 · {queuedCount}/
@@ -1213,7 +1149,6 @@ function Composer({
   );
 }
 
-/** 메시지 전달 방식마다 여기서 지금 보낼 수 있는지 정한다. 받지 않은 메시지는 지금 보낼 수 있고, 중단하고 보낸 메시지는 아니다. */
 function switchesToNow(delivery: MessageDelivery | null): boolean {
   switch (delivery) {
     case null:
@@ -1226,11 +1161,6 @@ function switchesToNow(delivery: MessageDelivery | null): boolean {
   }
 }
 
-/**
- * 입력창 바로 위의 줄 세운 메시지 목록. 오래된 것이 위, 가장 최근 것이 입력창 바로 위다. 머리에는 Lead에게 줄 세운 메시지 수와
- * 상한이 있다. 항목 버튼은 오른쪽 위에 작게, 마우스를 올리거나 키보드 초점이 항목 안에 있을 때 보이고 마우스가 없는 화면에서는 늘 보인다.
- * 고치는 항목은 그 자리의 입력이 된다.
- */
 function QueuedMessages({
   messages,
   count,
@@ -1254,7 +1184,6 @@ function QueuedMessages({
   onSendNow: (message: ConversationMessage) => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
-  // 고치던 메시지가 전달되거나 거둬져 목록에서 빠지면 고치기도 끝난다.
   const editingId = messages.some((m) => m.id === editing) ? editing : null;
   return (
     <section aria-labelledby="queued-messages-title" className="mb-2">
@@ -1338,7 +1267,6 @@ function QueuedMessages({
   );
 }
 
-/** 줄 세운 메시지를 그 자리에서 고치는 입력. Enter 저장, Shift+Enter 줄바꿈, Esc 취소. 비우면 저장할 수 없다. */
 function QueuedEditor({
   message,
   busy,
@@ -1402,7 +1330,6 @@ function QueuedEditor({
   );
 }
 
-/** 줄 세운 메시지 항목의 작은 아이콘 버튼. 이름은 `aria-label`과 tooltip에 같은 글로 보인다. */
 function QueuedAction({
   label,
   tone = "default",
@@ -1440,7 +1367,6 @@ const iconButtonTone = {
   steer: "bg-white text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50",
 } as const;
 
-/** 아이콘만 있는 둥근 버튼. 이름은 `aria-label`과 tooltip에 같은 글로 보인다. */
 function IconButton({
   label,
   tone,
@@ -1518,7 +1444,6 @@ function StopIcon() {
   );
 }
 
-/** 지금 끊고 들어간다: 번개. 보낸 메시지의 `중단하고 보냄` 표시에도 쓴다. */
 function BoltIcon({ className }: { className: string }) {
   return (
     <svg
@@ -1532,7 +1457,6 @@ function BoltIcon({ className }: { className: string }) {
   );
 }
 
-/** 끼워 넣기: 흐르는 줄 사이로 들어가는 화살표. */
 function SteerIcon() {
   return (
     <svg
@@ -1550,7 +1474,6 @@ function SteerIcon() {
   );
 }
 
-/** 목록 끝에 더한다: 줄 셋과 더하기. 줄 세운 메시지 목록의 머리에도 쓴다. */
 function QueueIcon({
   className = "h-[18px] w-[18px]",
 }: {
@@ -1571,7 +1494,6 @@ function QueueIcon({
   );
 }
 
-/** 고치기: 연필. */
 function PencilIcon() {
   return (
     <svg
@@ -1589,7 +1511,6 @@ function PencilIcon() {
   );
 }
 
-/** 저장: 체크. */
 function CheckIcon() {
   return (
     <svg
@@ -1607,7 +1528,6 @@ function CheckIcon() {
   );
 }
 
-/** 취소: 엑스. */
 function CrossIcon() {
   return (
     <svg

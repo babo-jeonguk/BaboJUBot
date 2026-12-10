@@ -1,8 +1,4 @@
-// 조직 › 연구 지도(#51 결정 A): React Flow + Dagre. 배치는 보이는 노드와 주 연결만으로 하고 보조 연결은 연하게 겹쳐 그린다.
-// 노드를 고르면 오른쪽 상세 패널(1024px 미만에서는 지도 아래)이 열리고 편집은 모두 명시 폼으로 한다. 서버 기록만 지도에 그리며,
-// 렌더러의 삭제·재연결·parentId는 연구 기록에 쓰지 않는다. 노드 위치 드래그는 이 화면의 보기 상태일 뿐 편집이 아니다.
-// 큰 지도(#51 성능 요구): 연결 전체는 노드 아래 SVG(EdgeLayer)에, 선택의 흐리게 하기는 덮개 한 장에 두고, React Flow edge는 강조할
-// 연결만 그린다. 그래서 화면 끌기·선택이 이미 그린 지도를 다시 그리지 않는다. 측정은 e2e/research-map-perf.spec.ts.
+// 렌더러의 삭제·재연결·parentId는 연구 기록에 쓰지 않는다. 편집은 모두 패널의 명시 폼으로 한다.
 import "@xyflow/react/dist/style.css";
 import "./research-map.css";
 import dagre from "@dagrejs/dagre";
@@ -119,7 +115,6 @@ const editFailure = (error: unknown) =>
     problemText[error.code as keyof typeof problemText]) ||
   "저장했는지 확인하지 못했습니다. 다시 시도하세요.";
 
-/** 지도의 파생 조회: 노드·자식·보조 연결·종류. */
 type MapIndex = {
   map: ResearchMap;
   byId: Map<string, ResearchNode>;
@@ -157,7 +152,7 @@ function indexMap(
   };
 }
 
-/** 주 연결을 따라 내려간 모든 후손. 폐기된 노드도 포함한다. */
+/** 폐기된 노드도 포함한다. */
 function descendantsOf(index: MapIndex, id: string) {
   const out = new Set<string>();
   const stack = [id];
@@ -182,7 +177,7 @@ function same(a: unknown, b: unknown): boolean {
     )
   );
 }
-/** 새로 만든 목록에서 이전 목록과 내용이 같은 항목은 이전 객체로 바꾼다. cache는 다음 비교를 위해 갱신한다. */
+/** 내용이 같은 항목은 이전 객체로 바꾸고, cache는 다음 비교를 위해 갱신한다. */
 function reuse<T extends { id: string }>(cache: Map<string, T>, items: T[]) {
   const out = items.map((item) => {
     const prev = cache.get(item.id);
@@ -206,12 +201,12 @@ const linkColorIndex = (kinds: FlowKind[], name: string) => {
 const linkColor = (kinds: FlowKind[], name: string) =>
   linkColors[linkColorIndex(kinds, name)]!;
 
-/** 배치 입력(노드와 그 주 부모)의 문자열. 제목·상태·보조 연결은 들어가지 않는다. */
+/** 제목·상태·보조 연결은 넣지 않아 그것이 바뀌어도 다시 배치하지 않는다. */
 function layoutKey(nodes: ResearchNode[]) {
   return JSON.stringify(nodes.map((n) => [n.id, n.parentNodeId]));
 }
 const layoutItemsSchema = z.array(z.tuple([z.string(), z.string().nullable()]));
-/** Dagre 배치. 주 연결 트리를 왼쪽에서 오른쪽으로 놓는다. 좌표는 카드 왼쪽 위다. */
+/** 좌표는 카드 왼쪽 위다. */
 function layoutOf(key: string): Map<string, XY> {
   const items = layoutItemsSchema.parse(JSON.parse(key));
   const g = new dagre.graphlib.Graph();
@@ -228,7 +223,7 @@ function layoutOf(key: string): Map<string, XY> {
   );
 }
 
-/** 조직 › 연구 지도. 초기 연구 승인 전에는 템플릿이 없어 지도도 없다. */
+/** 초기 연구 승인 전에는 템플릿이 없어 지도도 없다. */
 export function ResearchMapScreen({
   orgId,
   stage,
@@ -339,7 +334,6 @@ const ResearchCard = memo(function ResearchCard({
 });
 const nodeTypes = { research: ResearchCard };
 
-/** 지도에서 실제로 되는 키보드 조작. 노드마다와 지도 영역에 같은 글이 연결된다. */
 const mapKeyboardHelp =
   "Tab으로 노드 사이를 옮겨 다닙니다. Enter나 Space로 노드를 고르면 상세 패널 제목으로 갑니다. 고른 노드에 포커스가 있으면 화살표 키로 카드 위치를 옮기고(Shift와 함께 크게), Escape로 선택을 풉니다. 아래 ‘노드·연결을 글로 보기’에 모든 노드와 연결이 표로 있습니다.";
 const moveDirection: Record<string, string> = {
@@ -377,10 +371,6 @@ const LANE_GAP = 24;
 const reach = (distance: number) =>
   distance >= 0 ? distance / 2 : 0.25 * 25 * Math.sqrt(-distance);
 
-/**
- * 보조 연결 곡선. 카드 오른쪽 핸들에서 나가 왼쪽 핸들로 들어가며, 같은 두 노드 사이의 연결마다 위아래 차선(lane)을 두어
- * 선과 종류 이름이 겹치지 않게 한다.
- */
 function lanePath(
   sx: number,
   sy: number,
@@ -401,7 +391,6 @@ function lanePath(
 }
 
 type LinkEdgeType = Edge<{ lane: number }, "link">;
-/** 선택한 노드에 닿은 보조 연결(React Flow edge). 정적 레이어의 같은 연결 위에 진하게 그린다. */
 const LinkEdge = memo(function LinkEdge({
   id,
   sourceX,
@@ -530,11 +519,7 @@ const LinkPath = memo(function LinkPath({
   );
 });
 type EdgeSet = { primary: [string, string][]; links: StaticLink[] };
-/**
- * 연결 전체를 노드 아래 SVG 두 장(주 연결·연한 보조 연결)에 그린다. 선택해도 바뀌지 않아 다시 그리지 않고, 선택의 흐리게 하기는
- * 덮개(rm-veil)가 한다. 강조할 연결은 React Flow edge로 덮개 위에 따로 그린다. 연결마다 memo라 바뀐 연결만 다시 계산한다.
- * 노드를 끄는 동안 움직이는 노드의 연결은 moving 레이어(합성 레이어 한 장)로 옮겨, 나머지 연결을 매 프레임 다시 그리지 않는다.
- */
+/** 선택해도 바뀌지 않아 다시 그리지 않는다. 노드를 끄는 동안 움직이는 노드의 연결은 moving 레이어(합성 레이어 한 장)로 옮겨 나머지 연결을 매 프레임 다시 그리지 않는다. */
 const EdgeLayer = memo(function EdgeLayer({
   moving = false,
   positions,
@@ -609,7 +594,7 @@ function MapWorkspace({
   index: MapIndex;
 }) {
   const helpId = useId();
-  // 직접 옮긴 위치(카드 왼쪽 위). 보기 상태이며 저장하지 않는다. 자동 재배치에도 유지하고 `자동 정렬로 되돌리기`로 지운다.
+  // 직접 옮긴 위치(카드 왼쪽 위)이며 자동 재배치에도 유지한다.
   const [pinned, setPinned] = useState<Map<string, XY>>(new Map());
   const [live, setLive] = useState<Map<string, XY> | null>(null);
   const drag = useRef<{
@@ -625,7 +610,7 @@ function MapWorkspace({
   const requested = params.get("node") ?? undefined;
   const selected =
     requested && index.byId.has(requested) ? requested : undefined;
-  // 사용자가 노드를 고르면(포인터·Enter·패널의 노드 링크·노드 추가) 상세 패널 제목으로 포커스를 옮긴다. 주소로 연 선택은 옮기지 않는다.
+  // 사용자가 고른 때만 상세 패널 제목으로 포커스를 옮기고, 주소로 연 선택은 옮기지 않는다.
   const heading = useRef<HTMLHeadingElement>(null);
   const focusDetail = useRef(false);
   // 지도에 넘기는 처리 함수는 선택이 바뀔 때만 바뀐다. React Flow는 이것이 바뀌면 모든 노드를 다시 그린다.
@@ -662,12 +647,10 @@ function MapWorkspace({
       ? { mode: "add_root" }
       : null;
 
-  // 폐기한 노드도 지도에 남는다(점선 테두리와 취소선).
   const mapNodes = index.map.nodes;
   const key = useMemo(() => layoutKey(mapNodes), [mapNodes]);
   const laidOut = useMemo(() => layoutOf(key), [key]);
 
-  // 선택한 노드의 root까지 경로·하위 노드 전체·보조 연결 이웃을 강조하고 나머지를 흐리게 한다.
   const focus = useMemo(() => {
     if (!selected) return undefined;
     const set = new Set<string>();
@@ -693,7 +676,6 @@ function MapWorkspace({
     [focus]
   );
 
-  // 자리 잡은 위치(직접 옮긴 위치 또는 자동 배치)와, 끄는 중이면 그 위치를 덮어쓴 지금 위치.
   const settled = useMemo(
     () =>
       new Map(
@@ -721,7 +703,6 @@ function MapWorkspace({
           // 카드 크기는 고정이다. 다시 그려도 측정값과 연결 핸들 위치를 잃지 않게 함께 넘긴다.
           measured: { width: NODE_W, height: NODE_H },
           selected: n.id === selected,
-          // 노드 그룹의 이름과, 고른 노드는 지금 상세 패널에 보이는 노드(`aria-current`)라는 것.
           ariaLabel: `${n.title} · ${kindLabel(index.nodeKinds, n.kind)} · ${researchNodeStatusLabel[n.status]} · 작업 ${index.tasksByNode.get(n.id)?.length ?? 0}`,
           domAttributes:
             n.id === selected ? { "aria-current": "true" } : undefined,
@@ -736,7 +717,6 @@ function MapWorkspace({
     [cardCache, mapNodes, positions, selected, index]
   );
 
-  // 주 연결(부모, 자식)과 보조 연결. 같은 방향으로 같은 두 노드를 잇는 보조 연결은 순서대로 차선을 나눠 벌려 그린다.
   const structure = useMemo(() => {
     const primary: [string, string][] = [];
     for (const n of mapNodes)
@@ -762,7 +742,6 @@ function MapWorkspace({
     return { primary, links };
   }, [mapNodes, index]);
 
-  // React Flow edge는 강조할 연결만이다: 선택한 노드의 경로·하위 주 연결과 선택한 노드에 닿은 보조 연결.
   const [edgeCache] = useState(() => new Map<string, Edge>());
   const edges = useMemo(() => {
     const fresh: Edge[] = [];
@@ -770,7 +749,6 @@ function MapWorkspace({
     for (const [parent, child] of structure.primary)
       if (focus.has(child) && focus.has(parent))
         fresh.push({
-          // 주 연결의 ID는 자식 노드의 ID다.
           id: `primary:${child}`,
           source: parent,
           target: child,
@@ -807,7 +785,7 @@ function MapWorkspace({
     }
     return reuse(edgeCache, fresh);
   }, [edgeCache, structure, focus, index, selected]);
-  // 끄는 동안 움직이는 노드에 닿은 연결과 나머지. 움직이는 노드 집합은 끄는 동안 그대로다.
+  // 움직이는 노드 집합은 끄는 동안 그대로다.
   const movingIds = live ? [...live.keys()].join() : "";
   const split = useMemo(() => {
     if (!movingIds) return { fixed: structure, moving: undefined };
@@ -888,7 +866,6 @@ function MapWorkspace({
   );
   const onNodeDragStart = useCallback(
     (_: unknown, n: CardNode) => {
-      // 끄는 노드의 하위 노드도 함께 옮긴다.
       const ids = [n.id, ...descendantsOf(index, n.id)];
       drag.current = {
         id: n.id,
@@ -908,8 +885,7 @@ function MapWorkspace({
 
   const node = selected ? index.byId.get(selected) : undefined;
 
-  // 포커스가 패널 안에 있을 때 패널이 닫히면(닫기 버튼, 선택한 노드가 사라짐) 연 자리로 돌려보낸다: 고른 노드, 그 노드가 없으면
-  // 지도의 `한눈에 보기`, 최상위 노드 추가였으면 그 버튼. 포인터로 지도 바탕을 눌러 닫을 때는 포커스가 이미 패널 밖이라 옮기지 않는다.
+  // 패널이 닫힐 때 포커스는 패널 안에 있었을 때만 돌려보낸다. 포인터로 지도 바탕을 눌러 닫으면 포커스가 이미 패널 밖이다.
   const canvas = useRef<HTMLDivElement>(null);
   const addRoot = useRef<HTMLButtonElement>(null);
   const focusInPanel = useRef(false);
@@ -939,7 +915,7 @@ function MapWorkspace({
     }
     wasOpen.current = open;
   }, [open, index]);
-  // 고른 노드에서 Escape는 선택을 푼다. 이미 고른 노드에서 Enter·Space는 다시 상세 패널 제목으로 간다(React Flow는 고른 노드를 다시 고르지 않는다).
+  // React Flow는 고른 노드를 다시 고르지 않으므로, 이미 고른 노드의 Enter·Space는 여기서 상세 패널 제목으로 보낸다.
   const onCanvasKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!(e.target instanceof Element)) return;
     const card = e.target.closest(".react-flow__node");
@@ -1099,7 +1075,7 @@ function MapWorkspace({
   );
 }
 
-/** 주 연결을 따라 위에서부터 내려간 순서(부모 바로 아래 하위)와 깊이. 부모가 지도에 없는 노드는 최상위로 본다. */
+/** 부모가 지도에 없는 노드는 최상위로 본다. */
 function treeOrder(index: MapIndex) {
   const out: { node: ResearchNode; depth: number }[] = [];
   const seen = new Set<string>();
@@ -1115,10 +1091,6 @@ function treeOrder(index: MapIndex) {
   return out;
 }
 
-/**
- * 지도의 글 대체(접이식): 모든 노드의 종류·상태·주 부모와, 방향·종류가 있는 보조 연결. 지도와 같은 조회 결과(`index`)로
- * 그리고, 큰 지도에서도 지도를 느리게 하지 않게 펼쳤을 때만 그린다. 노드 이름을 누르면 지도에서 고른 것과 같이 상세가 열린다.
- */
 function MapTextView({
   index,
   select,
@@ -1223,7 +1195,6 @@ function MapTextView({
 
 type Form = "child" | "parent" | "link" | null;
 
-/** 노드 상세 패널: 종류·ID·상태·제목, 주 부모와 하위, 보조 연결, 연결 작업과 산출물, 편집 기록, 편집 폼. */
 function NodeDetail({
   orgId,
   node,
@@ -1240,7 +1211,6 @@ function NodeDetail({
   agents: Agent[];
   canEdit: boolean;
   select: (id?: string) => void;
-  /** 패널 제목. 노드를 고르면 지도가 여기로 포커스를 옮긴다. */
   heading: RefObject<HTMLHeadingElement | null>;
   onCenter: () => void;
 }) {
@@ -1301,7 +1271,7 @@ function NodeDetail({
     <div className="space-y-4" data-testid="node-detail" data-node-id={node.id}>
       <div>
         <div className="flex items-center gap-1.5">
-          {/* 패널 제목: 노드 제목·종류·상태. 노드를 고르면 포커스가 여기로 온다. 제목은 아래 칸에 보이므로 여기서는 읽기만 한다. */}
+          {/* 제목은 아래 칸에 보이므로 여기서는 화면 읽기 프로그램에만 읽힌다. */}
           <h2
             ref={heading}
             tabIndex={-1}
@@ -1546,9 +1516,6 @@ function NodeDetail({
   );
 }
 
-/**
- * 제목 수정. 입력 중인 초안은 서버 기록이 다시 불려도 지우지 않고, 그 사이 다른 곳에서 제목이 바뀌면 알린다.
- */
 function TitleForm({ orgId, node }: { orgId: string; node: ResearchNode }) {
   const [draft, setDraft] = useState<{ text: string; base: string } | null>(
     null
@@ -1559,7 +1526,6 @@ function TitleForm({ orgId, node }: { orgId: string; node: ResearchNode }) {
   const submit = () => {
     const title = text.trim();
     if (!title || title === node.title) return;
-    // 실패는 save.error로 보이고 초안은 그대로 둔다.
     save.mutate(
       {
         op: "update_node",
@@ -1632,7 +1598,6 @@ function AddNodeForm({
   parent?: ResearchNode;
   onDone: (id: string) => void;
 }) {
-  // 하위 노드의 종류 기본값은 템플릿에서 부모 다음 단계다.
   const kinds = index.nodeKinds;
   const next = parent
     ? kinds[
@@ -1647,7 +1612,6 @@ function AddNodeForm({
   const add = useEditResearchMap(orgId, (created) => onDone(created.id));
   const submit = () => {
     if (!title.trim() || add.isPending) return;
-    // 실패는 add.error로 보이고 입력은 그대로 둔다.
     add.mutate(
       {
         op: "create_node",
@@ -1697,9 +1661,7 @@ function AddNodeForm({
   );
 }
 
-/**
- * 칩 모양의 한 가지 고르기. native radio라 Tab 한 번으로 들어오고 화살표로 옮기며 고른다. 입력은 칩 전체를 덮는 투명한 칸이다.
- */
+/** native radio라 Tab 한 번으로 들어오고 화살표로 옮기며 고른다. 입력은 칩 전체를 덮는 투명한 칸이다. */
 function ChipRadios({
   label,
   options,
@@ -1742,13 +1704,8 @@ function ChipRadios({
   );
 }
 
-/** 한 번에 보이는 찾은 노드 수. 넘치면 검색어로 좁히라고 알린다. */
 const pickerLimit = 40;
 
-/**
- * 노드 고르기. 수백 개여도 쓸 수 있게 ID·제목으로 찾는다. 찾은 노드는 Tab 정지 하나인 listbox이고, 화살표·Home·End로
- * 옮기면 그 노드가 바로 골라진다(검색 칸에서 ↓로도 들어간다). 결과 없음·좁히기 안내는 목록 밖의 status로 읽힌다.
- */
 function NodePicker({
   nodes,
   kinds,
@@ -2005,11 +1962,7 @@ function LinkForm({
   );
 }
 
-/**
- * 폐기와 폐기 취소. 폐기는 되돌릴 수 있는 상태 변경이라 묻지 않고 바로 하고, 화면 아래 토스트에서도 폐기 취소를 준다.
- * 토스트는 시간이 지나면 사라지므로, 토스트와 패널이 패널의 `폐기 취소`가 늘 남아 있다는 것을 글로 알린다. 포커스는 옮기지 않는다.
- * 보내는 동안에도 버튼을 `disabled`로 바꾸지 않는다(눌렀던 버튼에서 키보드 포커스가 빠지지 않게 같은 버튼이 폐기 취소로 바뀐다).
- */
+/** 보내는 동안에도 `disabled`로 바꾸지 않는다. disabled가 되면 눌렀던 버튼에서 키보드 포커스가 빠진다. */
 function DiscardControl({
   orgId,
   node,

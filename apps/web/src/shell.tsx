@@ -1,5 +1,3 @@
-// 공통 셸: 왼쪽 조직 레일 + 선택 조직의 세로 섹션 목록 + 본문(#50 결정 C).
-// 768px 미만에서는 레일과 섹션 목록이 왼쪽 시트로 바뀐다.
 import { isClosedStage, type Organization } from "@babojubot/contracts";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Tooltip from "@radix-ui/react-tooltip";
@@ -75,20 +73,12 @@ export const sectionGroups: { label?: string; items: Section[] }[] = [
 export const findSection = (slug: string) =>
   sectionGroups.flatMap((g) => g.items).find((s) => s.slug === slug);
 
-/**
- * 섹션 목록에 없는 상세 경로가 속한 섹션. 실행 시도는 에이전트에, 승인 요청은 대시보드에, 산출물은 작업에,
- * 결과 제출은 결과 검토에 속한다.
- */
 const detailSection = new Map([
   ["runs", "agents"],
   ["approvals", "dashboard"],
   ["artifacts", "artifacts"],
   ["results", "review"],
 ]);
-/**
- * 주소의 섹션 자리(`/orgs/:orgId/:section`)가 가리키는 섹션. 사용자가 주소에 무엇이든 적을 수 있어, 일반 객체로 찾으면
- * 물려받은 이름(constructor)이 함수를 섹션으로 돌려준다(CODING_STANDARDS.md#제품-코드).
- */
 export const sectionOfPath = (segment: string) =>
   detailSection.get(segment) ?? segment;
 
@@ -200,8 +190,7 @@ export function Shell() {
               <Crumbs orgId={orgId} />
             </div>
           )}
-          {/* 주소가 바뀌면 본문을 새로 그린다. 들어오는 효과를 다시 틀고, 저장 중·저장됨·입력 같은 화면 상태가 다른 조직·항목의
-              같은 화면으로 넘어가지 않게 한다(keyboard-a11y.spec.ts의 조직 간 이동 검사). */}
+          {/* 주소가 바뀌면 본문을 새로 그려 들어오는 효과를 다시 틀고, 저장 중·저장됨·입력 같은 화면 상태가 다른 조직·항목의 같은 화면으로 넘어가지 않게 한다. */}
           <div
             key={pathname}
             ref={content}
@@ -216,12 +205,6 @@ export function Shell() {
   );
 }
 
-/**
- * 링크·뒤로 가기로 화면이 바뀌면 새 화면의 h1(없으면 `main`)에 포커스를 둔다(#151 F2). 화면이 아직 불러오는 중이면
- * h1이 나타날 때까지 기다리고, 불러오기가 끝났는데 h1이 없으면 `main`에 둔다. 새 화면이 스스로 포커스를 정했거나
- * (`autoFocus` 등) 그 사이 사용자가 누르거나 키를 치면 손대지 않는다. 같은 화면의 데이터 갱신에는 반응하지 않는다.
- * 주소 바꾸기(`replace`)는 사용자가 옮긴 이동이 아니라서 건너뛴다.
- */
 function useRouteFocus(
   pathname: string,
   content: RefObject<HTMLElement | null>,
@@ -266,7 +249,6 @@ function useRouteFocus(
   }, [pathname, navigation, content, main]);
 }
 
-/** 페이지 제목. 자세한 것부터 적고 끝에 제품 이름을 둔다(예: `대시보드 · 조직 이름 · BaboJUBot`). */
 function DocumentTitle({ parts }: { parts: string[] }) {
   const title = [...parts, "BaboJUBot"].join(" · ");
   useEffect(() => {
@@ -275,7 +257,6 @@ function DocumentTitle({ parts }: { parts: string[] }) {
   return null;
 }
 
-/** 조직 화면의 페이지 제목. 조직 정보를 불러오기 전에는 조직 이름을 비워 앞 조직 이름이 남지 않게 한다. */
 function OrganizationTitle({ orgId }: { orgId: string }) {
   const { trail, loaded } = useTrail(orgId);
   const screens = trail.slice(1).map((c) => c.label);
@@ -297,7 +278,7 @@ function ActiveBar({ on }: { on: boolean }) {
   );
 }
 
-/** 주의 필요 수 표시. 불러오는 중에는 숫자를 보이지 않고, 오류는 0이 아니라 !로 보인다. */
+/** 불러오는 중에는 숫자를 보이지 않고, 오류는 0이 아니라 !로 보인다. */
 function AttentionBadge({
   count,
   isError,
@@ -329,7 +310,6 @@ const attentionText = ({
 const badgeClass =
   "absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold";
 
-/** Inbox 패널을 여닫는 버튼. 레일과 768px 미만 상단 바에 있다. */
 function InboxButton({
   className,
   children,
@@ -560,7 +540,6 @@ function Sections({ orgId }: { orgId: string }) {
   );
 }
 
-/** 조직 › 섹션 › 상세. 실행 시도는 에이전트 아래에, 산출물은 연결 작업 아래에 둔다. 마지막 단계는 링크가 아니다. */
 function useTrail(orgId: string) {
   const { section } = useCurrent();
   const org = useOrganization(orgId);
@@ -603,7 +582,6 @@ function useTrail(orgId: string) {
   return { trail, loaded: org.data !== undefined };
 }
 
-/** 조직 › 섹션 › 상세 위치. 앞 단계는 링크. */
 function Crumbs({ orgId, compact }: { orgId: string; compact?: boolean }) {
   const { trail } = useTrail(orgId);
   if (compact) return <>{trail.map((c) => c.label).join(" › ")}</>;
