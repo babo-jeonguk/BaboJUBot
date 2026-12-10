@@ -69,14 +69,20 @@ test("a stream the server refuses fails at once with the reason", async ({
   const before = listeners(page);
   // 시한까지 기다렸다면 `NO_READY`로 실패한다. `SOCKET_ERROR`로 실패했다는 것이 오류에서 바로 멈췄다는 뜻이다. 걸린 시간은
   // 재지 않는다(CODING_STANDARDS.md#시간).
-  await expect(
-    openWithLiveEvents(page, "/", { timeout: 30_000 })
-  ).rejects.toBeFailureOf(LiveEventsFailure, {
-    detail: {
-      code: "SOCKET_ERROR",
-      path: "/",
-      error: "Error during WebSocket handshake: Unexpected response code: 404",
-    },
-  });
+  const refused = await openWithLiveEvents(page, "/", {
+    timeout: 30_000,
+  }).then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  expect(refused).toBeFailureOf(LiveEventsFailure, { code: "SOCKET_ERROR" });
+  if (
+    !(refused instanceof LiveEventsFailure) ||
+    refused.detail.code !== "SOCKET_ERROR"
+  )
+    throw refused;
+  // 소켓 오류는 Playwright(브라우저)가 준 글뿐이라 견주지 않는다.
+  const { error: _error, ...refusedDetail } = refused.detail;
+  expect(refusedDetail).toEqual({ code: "SOCKET_ERROR", path: "/" });
   expect(listeners(page)).toBe(before);
 });
