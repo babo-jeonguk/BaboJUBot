@@ -325,9 +325,11 @@ export function resourceOwner(
       acquiredWithin(acquired, ms, failure, { expired })
     );
   }
-  const bodyWithin = ownerWithin(bodyWithinFailing, (ms, failure, what) =>
-    waitLongerThanConfirmed({ what, startMs: stopTimeoutMs }, ms, failure)
-  );
+  const bodyWithin = ownerWithin(bodyWithinFailing, {
+    defaultStartMs: stopTimeoutMs,
+    refused: (ms, failure, what, startMs) =>
+      waitLongerThanConfirmed({ what, startMs }, ms, failure),
+  });
   function acquiredRejection(
     acquired: Acquiring<unknown>,
     ms: number,

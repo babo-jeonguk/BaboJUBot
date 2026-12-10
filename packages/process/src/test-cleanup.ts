@@ -332,17 +332,20 @@ export async function ownedTreeRun(
   const ms = ownedTreeRunMs(launch.limitMs);
   const run = await ownerStartWithin(
     owner,
-    () =>
+    (startMs) =>
       acquireRun(
         owner,
         (signal) =>
           runTree({ ...options, signal, maxOutputBytes, overflow: "stop" }),
-        what
+        what,
+        { startMs }
       ),
-    what,
-    ms,
-    `${what} did not end`,
-    () => new TreeRunFailure({ code: "NOT_ENDED", what, ms })
+    {
+      acquisition: what,
+      ms,
+      failure: `${what} did not end`,
+      expired: () => new TreeRunFailure({ code: "NOT_ENDED", what, ms }),
+    }
   );
   if (!run.started)
     throw new TreeRunFailure(
