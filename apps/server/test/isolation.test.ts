@@ -614,9 +614,7 @@ describe("isolated runs", () => {
       await expect
         .poll(() => readinessOf("real"), recheck)
         .toMatchObject({ checking: false });
-      expect((await readinessOf("real")).reason ?? "").not.toMatch(
-        /^isolation_/
-      );
+      expect((await readinessOf("real")).reason).toBe(null);
 
       const org = await createOrganization("real");
       // 이 실행 시도 안에서 가짜 실행이 중계 준비 1·중계 요청 5·세션 끝 2를 차례로 기다린다.

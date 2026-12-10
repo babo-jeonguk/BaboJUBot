@@ -8,7 +8,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { runSummaryListSchema } from "@babojubot/contracts";
+import { hasErrorCode, runSummaryListSchema } from "@babojubot/contracts";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { expect, it } from "vitest";
 import {
@@ -93,7 +93,9 @@ it(
     const failed = await latestRun(org.id);
     expect(failed.status).toBe("failed");
     expect(failed.error).toContain("workspace-identity.json");
-    await expect(readFile(marker(org.id))).rejects.toThrow();
+    await expect(readFile(marker(org.id))).rejects.toSatisfy(
+      hasErrorCode("ENOENT")
+    );
   },
   serverTestMs(researchingSteps + 3)
 );

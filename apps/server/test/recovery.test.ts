@@ -20,6 +20,7 @@ import {
 } from "@babojubot/db";
 import {
   acquireTestDatabase,
+  databaseRefusal,
   failRunEnd,
   insertLegacyOrganization,
   testDatabaseStartMs,
@@ -883,7 +884,12 @@ describe("server start recovery barrier", () => {
         serverStartMs + serverStopMs,
         "the failed start did not end"
       );
-      await expect(starting).rejects.toThrow();
+      expect(await databaseRefusal(starting)).toEqual({
+        code: "P0001",
+        constraint: undefined,
+        table: undefined,
+        column: undefined,
+      });
       expect(await runStatus(data.db, early!.runId)).toBe("server_restart");
       expect(await runStatus(data.db, late!.runId)).toBe("running");
       expect(runtime.executions()).toEqual([]);

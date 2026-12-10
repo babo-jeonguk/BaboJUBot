@@ -27,6 +27,12 @@ import {
 
 const owner = testFolders();
 
+/** 거절 본문의 오류에서 사람에게 보이는 안내 글(`message`)을 뺀 식별 필드(`code` 등). */
+const besideMessage = ({
+  message: _message,
+  ...fields
+}: Record<string, unknown>) => fields;
+
 it(
   "passes organization and personal folders, freezes files, replays across HTTP/MCP after deletion, and refuses escaping paths",
   async () => {
@@ -187,15 +193,11 @@ it(
           "/artifacts",
           { ...input, path: invalid }
         );
-        return [invalid, result.status, result.body.error];
+        return [invalid, result.status, besideMessage(result.body.error)];
       })
     );
     expect(refused).toEqual(
-      refusals.map(([invalid, code]) => [
-        invalid,
-        422,
-        { code, message: expect.any(String) },
-      ])
+      refusals.map(([invalid, code]) => [invalid, 422, { code }])
     );
     const refusedMcp = await t.request(
       "POST",
@@ -222,9 +224,8 @@ it(
     );
     expect(refusedMcp.body.result.isError).toBe(true);
     expect(refusedMcp.body.result.structuredContent).toEqual(refusedHttp.body);
-    expect(refusedHttp.body.error).toEqual({
+    expect(besideMessage(refusedHttp.body.error)).toEqual({
       code: "file_not_found",
-      message: expect.stringContaining("working directory"),
     });
     // NUL이 든 경로는 파일 시스템에 닿기 전에 입력 계약에서 거부한다.
     expect(

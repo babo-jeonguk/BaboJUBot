@@ -45,6 +45,13 @@ import {
 
 const owner = testFolders();
 
+/** 조직 제어 명령이 남기는 Event 종류(멈춤·재개·중단). */
+const organizationControlEvents = new Set<string>([
+  "organization.paused",
+  "organization.resumed",
+  "organization.stopped",
+]);
+
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const organization = async (orgId: string) =>
@@ -245,6 +252,10 @@ describe("organization pause and resume", () => {
         eventsOf,
         researching,
       } = helpers(t);
+      const controlEventsOf = async (orgId: string) =>
+        (await eventsOf(orgId)).filter((event) =>
+          organizationControlEvents.has(event.type)
+        );
       const pauseAndResume = async (orgId: string, stage: string) => {
         expect((await organization(orgId)).stage).toBe(stage);
         expect((await control(orgId, "pause")).body).toMatchObject({
@@ -263,9 +274,13 @@ describe("organization pause and resume", () => {
           stage,
           pausedFrom: null,
         });
+        // 재개는 붙잡힌 깨우기를 깨워 실행 Event가 뒤에 붙을 수 있어 조직 제어 Event만 견준다.
+        const controlled = await controlEventsOf(orgId);
+        expect(controlled.at(-1)?.type).toBe("organization.resumed");
         const unchanged = await control(orgId, "resume");
         expect(unchanged.status).toBe(200);
         expect(unchanged.body).toMatchObject({ stage, pausedFrom: null });
+        expect(await controlEventsOf(orgId)).toEqual(controlled);
       };
 
       // 목표를 생성 때 받기 전에 만든 예전 조직.

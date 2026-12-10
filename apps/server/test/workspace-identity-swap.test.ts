@@ -197,7 +197,6 @@ it("leaves no temporary file in the organization folder when writing the mark fa
   };
   swap.failWrite = failure;
   const refused = await org.refusal();
-  expect(refused).toMatchObject({ message: expect.stringMatching(/ENOSPC/) });
   expect((refused as Error).cause).toBe(failure.error);
   expect(failure.failedAt.map((file) => path.dirname(file))).toEqual([
     org.folder,

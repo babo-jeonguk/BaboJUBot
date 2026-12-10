@@ -51,7 +51,10 @@ import {
   acquireListener,
   listenerListenMs,
 } from "@babojubot/process/test-cleanup";
-import { probeEnvironment } from "@babojubot/process/test-support";
+import {
+  probeEnvironment,
+  RequiredTestFailure,
+} from "@babojubot/process/test-support";
 
 // 파일 경로 격리의 사례 표(C01–C37, F1–F6)를 이 파일 시스템에서 확인한다(세 OS와 NTFS·FAT·SMB, APFS·HFS+ 디스크에서 돈다).
 // 사례마다 결과를 test meta(`cases`)에 남기고 scripts/file-boundary-report.mjs가 환경별 결과표로 모은다. 기대와 다르면 실패한다.
@@ -347,7 +350,14 @@ it.for([
     expect(check()).toBeUndefined();
     vi.stubEnv(requireWindowsShortNames, "1");
     expect(check).toThrow(
-      `${requireWindowsShortNames}=1이라 Windows 8.3 짧은 이름 시험은 필수인데 쓸 수 없다: ${missing}`
+      failureOf(RequiredTestFailure, {
+        detail: {
+          code: "UNAVAILABLE",
+          variable: requireWindowsShortNames,
+          what: "Windows 8.3 짧은 이름",
+          missing,
+        },
+      })
     );
   }
 );

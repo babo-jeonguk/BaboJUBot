@@ -312,10 +312,11 @@ it(
   "confirms a failed start after listening by its rejection and the refused connection to the address it heard",
   async () => {
     const { driven, dataDir } = await drivenWorkspace("babojubot-support-");
+    const refusal = new Error("the channel refused to listen");
     const channel = {
       ...closingChannel(() => Promise.resolve()),
       listen: () => {
-        throw new Error("the channel refused to listen");
+        throw refusal;
       },
     };
     await expect(
@@ -324,7 +325,7 @@ it(
         notificationChannels: [channel],
         startMayFail: true,
       })
-    ).rejects.toThrow("the channel refused to listen");
+    ).rejects.toBe(refusal);
     await driven.cleanup();
     expect(existsSync(dataDir)).toBe(false);
   },

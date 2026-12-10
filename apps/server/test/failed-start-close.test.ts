@@ -31,20 +31,22 @@ const failedStartTestMs =
 /** 끝을 확인할 수 없는 시험의 러너 시한: 본문이 정리(판정, DB 놓기)를 기다리는 몫(`servedReleaseMs`)을 더한다. */
 const keptFailedStartTestMs = failedStartTestMs + servedReleaseMs;
 
-/** 듣기 뒤에 시작을 실패시키는 채널. `close`가 몇 번 불렸는지와 그 결과를 시험이 정한다. */
+/** 듣기 뒤에 시작을 실패시키는 채널. 듣기는 늘 같은 거절(`refusal`)을 던진다. `close`가 몇 번 불렸는지와 그 결과를 시험이 정한다. */
 function refusingChannel(close: () => Promise<void> = async () => {}) {
+  const refusal = new Error("the channel refused to listen");
   const channel = {
     closes: 0,
+    refusal,
     name: "refusing",
     deliver: async () => {},
     listen: () => {
-      throw new Error("the channel refused to listen");
+      throw refusal;
     },
     close: () => {
       channel.closes++;
       return close();
     },
-  } satisfies NotificationChannel & { closes: number };
+  } satisfies NotificationChannel & { closes: number; refusal: Error };
   return channel;
 }
 
@@ -104,7 +106,7 @@ it(
     const { starting } = await failingStart({
       notificationChannels: [channel],
     });
-    await expect(starting).rejects.toThrow("the channel refused to listen");
+    await expect(starting).rejects.toBe(channel.refusal);
     expect(channel.closes).toBe(1);
   },
   failedStartTestMs
@@ -119,17 +121,21 @@ it(
     const { driven, starting, dataDir } = await keptFailingStart({
       notificationChannels: [channel],
     });
-    await expect(starting).rejects.toBeInstanceOf(FailedStartCleanup);
-    // 이 파일의 거절 단언: 거절은 오류 인스턴스라(stack·형) 값 전체를 견줄 수 없어 문구와 담긴 원인만 본다. 원인 목록(`errors`)은 길이까지 견준다.
-    await expect(starting).rejects.toMatchObject({
-      cause: { message: "the channel refused to listen" },
-      stopFailure: refused,
-    });
+    const failure = await starting.then(
+      () => "started",
+      (error: unknown) => error
+    );
+    expect(failure).toEqual(
+      failureOf(FailedStartCleanup, {
+        cause: channel.refusal,
+        stopFailure: refused,
+      })
+    );
     expect(channel.closes).toBe(1);
     await expect(driven.cleanup()).rejects.toMatchObject({
       cause: {
         errors: [
-          expect.any(FailedStartCleanup),
+          expect.toSatisfy((error: unknown) => error === failure),
           failureOf(FailedStartEndFailure, {
             detail: {
               code: "CLEANUP_FAILED",
@@ -175,12 +181,13 @@ it(
 it(
   "stops what it opened when the listening callback throws, and frees the port",
   async () => {
+    const thrown = new Error("the listening callback failed");
     const { starting } = await failingStart({
       onListening: () => {
-        throw new Error("the listening callback failed");
+        throw thrown;
       },
     });
-    await expect(starting).rejects.toThrow("the listening callback failed");
+    await expect(starting).rejects.toBe(thrown);
   },
   failedStartTestMs
 );

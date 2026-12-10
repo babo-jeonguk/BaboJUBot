@@ -1030,6 +1030,7 @@ describe("channel replies", () => {
       const base = Date.now();
       let attempts = 0;
       let closed = 0;
+      const tokenRefused = new Error("토큰 거부");
       const broken: NotificationChannel = {
         name: "broken",
         async deliver() {
@@ -1037,7 +1038,7 @@ describe("channel replies", () => {
           throw new Error("꺼짐");
         },
         listen: () => {
-          throw new Error("토큰 거부");
+          throw tokenRefused;
         },
         close: async () => {
           closed++;
@@ -1061,7 +1062,7 @@ describe("channel replies", () => {
         serverStartMs + serverStopMs,
         "the failed start did not end"
       );
-      await expect(starting).rejects.toThrow("토큰 거부");
+      await expect(starting).rejects.toBe(tokenRefused);
       // 주기 확인이 남았다면 시간을 옮길 때 재시도 예정이 지난 알림을 다시 보낸다.
       expect(vi.getTimerCount()).toBe(0);
       const seen = attempts;
@@ -1089,6 +1090,7 @@ describe("channel replies", () => {
       const refused = Object.assign(new Error("끊기 실패"), {
         code: "CHANNEL_CLOSE_FAILED",
       });
+      const tokenRefused = new Error("토큰 거부");
       let heard: string | undefined;
       const starting = driven.within(
         acquireServer(
@@ -1104,7 +1106,7 @@ describe("channel replies", () => {
                 name: "broken",
                 deliver: async () => {},
                 listen: () => {
-                  throw new Error("토큰 거부");
+                  throw tokenRefused;
                 },
                 close: () => Promise.reject(refused),
               },
@@ -1115,12 +1117,16 @@ describe("channel replies", () => {
         serverStartMs + serverStopMs,
         "the failed start did not end"
       );
-      await expect(starting).rejects.toBeInstanceOf(FailedStartCleanup);
-      // 이 파일의 거절 단언: 거절은 오류 인스턴스라(stack·형) 값 전체를 견줄 수 없어 문구와 담긴 원인만 본다. 원인 목록(`errors`)은 길이까지 견준다.
-      await expect(starting).rejects.toMatchObject({
-        cause: { message: "토큰 거부" },
-        stopFailure: refused,
-      });
+      const failure = await starting.then(
+        () => "started",
+        (error: unknown) => error
+      );
+      expect(failure).toEqual(
+        failureOf(FailedStartCleanup, {
+          cause: tokenRefused,
+          stopFailure: refused,
+        })
+      );
       if (heard === undefined) throw new Error("the server did not listen");
       await confirmPortRefuses(driven, heard, "the failed start");
       const cleaning = driven.cleanup();
@@ -1133,7 +1139,7 @@ describe("channel replies", () => {
           },
           cause: failureOf(AggregateError, {
             errors: [
-              expect.any(FailedStartCleanup),
+              expect.toSatisfy((error: unknown) => error === failure),
               failureOf(FailedStartEndFailure, {
                 detail: {
                   code: "CLEANUP_FAILED",
