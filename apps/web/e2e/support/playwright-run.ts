@@ -1,7 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import type { JSONReport } from "@playwright/test/reporter";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { within } from "@babojubot/process/test-support";
@@ -58,6 +60,11 @@ export async function runPlaywright(
     timeoutMs,
     what: "안쪽 Playwright 실행",
   });
+}
+
+/** 안쪽 실행이 JSON 보고서(설정의 `json` reporter)로 남긴 결과. */
+export function readReport(file: string) {
+  return JSON.parse(readFileSync(file, "utf8")) as JSONReport;
 }
 
 /**

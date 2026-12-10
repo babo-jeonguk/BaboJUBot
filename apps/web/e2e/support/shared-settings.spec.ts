@@ -3,7 +3,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type APIRequestContext } from "@playwright/test";
 import type {
-  JSONReport,
   JSONReportSuite,
   JSONReportTestResult,
 } from "@playwright/test/reporter";
@@ -16,6 +15,7 @@ import { test } from "./owner.ts";
 import { sharedFakeProviders } from "../global-setup.ts";
 import {
   playwrightStartMs,
+  readReport,
   runPlaywright,
   runToEndStopMs,
 } from "./playwright-run.ts";
@@ -89,7 +89,7 @@ async function runCheck(owner: ResourceOwner, file: string, baseURL: string) {
     },
   });
   expect(existsSync(reportFile), output).toBe(true);
-  const report = JSON.parse(readFileSync(reportFile, "utf8")) as JSONReport;
+  const report = readReport(reportFile);
   expect(report.errors, output).toEqual([]);
   const tests = resultsOf(report.suites);
   // 안쪽 실행은 다시 시도하지 않으므로 테스트 하나에 결과 하나다.

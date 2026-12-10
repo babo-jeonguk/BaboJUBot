@@ -10,6 +10,7 @@ import { outerMarginMs } from "@babojubot/process/test-support";
 import { test } from "./owner.ts";
 import {
   playwrightStartMs,
+  readReport,
   runPlaywright,
   runToEndStopMs,
 } from "./playwright-run.ts";
@@ -42,6 +43,7 @@ async function runShared(
     "the shared run folder was not made"
   );
   const stateFile = path.join(dir, "state.json");
+  const reportFile = path.join(dir, "report.json");
   // 안쪽 실행이 시한을 넘겨 끝나면 남은 공용 서버는 채널이 끊겨 스스로 정리한다.
   const { code, output } = await runPlaywright(owner, {
     config,
@@ -49,6 +51,7 @@ async function runShared(
     prefix: "SHARED_SERVER_RUN_",
     env: {
       SHARED_SERVER_RUN_STATE: stateFile,
+      SHARED_SERVER_RUN_REPORT: reportFile,
       SHARED_SERVER_RUN_OUTPUT: path.join(dir, "results"),
       ...(failure === "body" && { SHARED_SERVER_RUN_FAIL_BODY: "1" }),
       ...(failure === "setup" && { SHARED_SERVER_RUN_FAIL_SETUP: "1" }),
@@ -57,7 +60,13 @@ async function runShared(
   const state = existsSync(stateFile)
     ? (JSON.parse(readFileSync(stateFile, "utf8")) as SharedState)
     : undefined;
-  return { code, output, state };
+  return { code, output, state, reportFile };
+}
+
+/** 안쪽 실행의 결과별 시험 수(JSON 보고서 `stats`). */
+function testCounts(reportFile: string) {
+  const { expected, unexpected, flaky, skipped } = readReport(reportFile).stats;
+  return { expected, unexpected, flaky, skipped };
 }
 
 function expectNothingLeft(state: SharedState | undefined, output: string) {
@@ -70,19 +79,29 @@ function expectNothingLeft(state: SharedState | undefined, output: string) {
 test("the shared server finishes its cleanup when the run passes", async ({
   owner,
 }) => {
-  const { code, output, state } = await runShared(owner, "none");
+  const { code, output, state, reportFile } = await runShared(owner, "none");
   expect(code, output).toBe(0);
-  expect(output).toContain("1 passed");
+  expect(testCounts(reportFile), output).toEqual({
+    expected: 1,
+    unexpected: 0,
+    flaky: 0,
+    skipped: 0,
+  });
   expectNothingLeft(state, output);
 });
 
 test("the shared server finishes its cleanup and the run keeps the failure when a test fails", async ({
   owner,
 }) => {
-  const { code, output, state } = await runShared(owner, "body");
+  const { code, output, state, reportFile } = await runShared(owner, "body");
   expect(code, output).toBe(1);
   expect(output).toContain("body failed on purpose");
-  expect(output).toContain("1 failed");
+  expect(testCounts(reportFile), output).toEqual({
+    expected: 0,
+    unexpected: 1,
+    flaky: 0,
+    skipped: 0,
+  });
   expectNothingLeft(state, output);
 });
 
