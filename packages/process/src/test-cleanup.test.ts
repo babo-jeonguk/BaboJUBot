@@ -36,6 +36,8 @@ import { drivenTestFolders, testFolders } from "./test-folders.ts";
 import { outerMarginMs, within } from "./test-support.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { ownedConnect } from "./test-connect.ts";
+import { ownerStartWithin } from "./owner-within.ts";
+import { TimeoutFailure } from "./within.ts";
 
 type Signal = string | number | undefined;
 type Sent = [number, Signal];
@@ -1085,6 +1087,35 @@ describe("ownedTreeRun", () => {
   );
 
   // 소유자가 실행의 끝을 확인하는 시한이 실행이 쓸 수 있는 시간보다 짧으면 정리가 정상 길의 끝을 기다리지 못한다. 띄우기 전에 거절한다.
+  it("does not start an acquisition whose end its owner confirms sooner than the wait", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const start = vi.fn(() =>
+      folders.acquire(async () => undefined, "ends by itself", "the step")
+    );
+    await expect(
+      ownerStartWithin(
+        folders,
+        start,
+        "the step",
+        51,
+        "the step did not end",
+        () => new TimeoutFailure("the step did not end", 51)
+      )
+    ).rejects.toEqual(
+      failureOf(TestResourceMisuse, {
+        detail: {
+          code: "WAITS_LONGER",
+          what: "the step did not end",
+          acquisition: "the step",
+          ms: 51,
+          startMs: 50,
+        },
+      })
+    );
+    expect(start).not.toHaveBeenCalled();
+    await folders.cleanup();
+  });
+
   it(
     "refuses an owner that confirms a run's end sooner than the run may take",
     async () => {
