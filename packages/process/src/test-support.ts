@@ -29,6 +29,7 @@ export {
   DeadlineFailure,
   outerMarginMs,
   pollUntil,
+  pollWithin,
   within,
   withinDeadline,
   type Deadline,

@@ -104,17 +104,17 @@ async function misbehaving(
       if (!existsSync(stateFile)) return;
       const { postgresPid, temp } = state();
       killUnlessGone(postgresPid);
-      await deadline.within(
-        gone(
+      if (
+        !(await gone(
+          deadline,
           postgresPid,
           killWaitMs,
-          () =>
-            new Error(
-              `가짜 Postgres(pid ${postgresPid})가 ${killWaitMs}ms 안에 끝나지 않아 폴더를 남겼다: ${temp}`
-            )
-        ),
-        "the fake Postgres to end"
-      );
+          "the fake Postgres to end"
+        ))
+      )
+        throw new Error(
+          `가짜 Postgres(pid ${postgresPid})가 ${killWaitMs}ms 안에 끝나지 않아 폴더를 남겼다: ${temp}`
+        );
       const undeletable = path.join(temp, "undeletable");
       if (existsSync(undeletable)) chmodSync(undeletable, 0o700);
     },

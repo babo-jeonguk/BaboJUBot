@@ -11,7 +11,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import {
   outerMarginMs,
-  pollUntil,
+  pollWithin,
   readyLine,
   within,
   type Deadline,
@@ -287,10 +287,15 @@ export async function startServerProcess(
         `${label}의 멈춤`
       );
       const left = temporaryPostgresEntries(temp);
-      await deadline.within(
-        gone(postgresPid, postgresExitMs, () => postgresLeft(postgresPid)),
-        `${label}의 내장 Postgres가 끝나기`
-      );
+      if (
+        !(await gone(
+          deadline,
+          postgresPid,
+          postgresExitMs,
+          `${label}의 내장 Postgres가 끝나기`
+        ))
+      )
+        throw postgresLeft(postgresPid);
       if (left.length > 0)
         throw new ServerProcessFailure({
           code: "TEMP_POSTGRES_LEFT",
@@ -349,12 +354,15 @@ export async function startServerProcess(
         ...(started.postgresPid ? [started.postgresPid] : []),
       ]),
     ];
+    // 끝나지 않은 pid는 실패로 세지 않는다: 아래 조회가 남은 것으로 알린다.
     failures.push(
       ...(await attemptEach(
         awaited.map(
           (pid) => () =>
-            deadline.within(
-              gone(pid, postgresExitMs, () => postgresLeft(pid)),
+            gone(
+              deadline,
+              pid,
+              postgresExitMs,
               `${label}의 Postgres(pid ${pid})가 끝나기`
             )
         )
@@ -624,13 +632,24 @@ function readPostgresPid(temp: string) {
 export const alive = processAlive;
 
 /**
- * 이 서버가 띄우지 않은 Postgres 후손은 종료를 알릴 수단이 없어 상태를 다시 확인한다. `ms` 안에 끝나지 않으면 부른 쪽이 만든 실패(`left`)로,
- * 조회가 실패하면 그 원인으로 실패한다. Playwright 전역 준비·정리에서도 돌아 `expect.poll` 대신 process `pollUntil`을 쓴다.
+ * 이 서버가 띄우지 않은 Postgres 후손은 종료를 알릴 수단이 없어 상태를 다시 확인한다. 기한(`deadline`)에서 뗀 `ms` 안에 끝나면 `true`,
+ * 그 몫이 다 되면 `false`다: 남은 것을 실패로 볼지는 부른 쪽이 정한다. 조회가 실패하면 그 원인으로, 기한 전체가 다 되면 그 단계(`stage`)로 실패한다.
+ * Playwright 전역 준비·정리에서도 돌아 `expect.poll` 대신 process `pollWithin`을 쓴다.
  */
-export async function gone(pid: number, ms: number, left: () => Error) {
-  await pollUntil(() => (alive(pid) ? undefined : true), {
-    timeoutMs: ms,
-    intervalMs: 50,
-    expired: left,
-  });
+export function gone(
+  deadline: Deadline,
+  pid: number,
+  ms: number,
+  stage: string
+): Promise<boolean> {
+  const share = deadline.part(ms);
+  return pollWithin(
+    deadline,
+    stage,
+    () => {
+      if (!alive(pid)) return true;
+      return share.remainingMs() === 0 ? false : undefined;
+    },
+    { intervalMs: 50 }
+  );
 }
