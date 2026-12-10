@@ -159,10 +159,12 @@ it("reports a provider call's rejection the test did not receive", async () => {
     )
   );
   // 정리는 그 호출의 실패를 원인으로 품은 획득 실패로 알린다.
-  await expect(test.cleanup()).rejects.toMatchObject({
-    message: "provider run failed",
-    cause: refused,
-  }); // 정리가 알린 뒤에 기다린 거절은 받은 것으로 치지 않는다(이미 알렸다).
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "provider run" },
+      cause: refused,
+    })
+  ); // 정리가 알린 뒤에 기다린 거절은 받은 것으로 치지 않는다(이미 알렸다).
   await expect(call).rejects.toBe(refused);
 });
 

@@ -9,9 +9,14 @@ import path from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import type { Clock } from "@babojubot/process";
 import { acquireListener, folderMakeMs } from "@babojubot/process/test-cleanup";
-import { manualClock, within } from "@babojubot/process/test-support";
+import {
+  ReadyLineFailure,
+  manualClock,
+  within,
+} from "@babojubot/process/test-support";
 import { orIfUnreadable, type RunResult } from "@babojubot/contracts";
 import {
+  failureOf,
   ownedSpy,
   ownedStep,
   readyLine,
@@ -1647,8 +1652,10 @@ describe("the OpenCode simulator's request contract (#305)", () => {
   it(
     "fails at the end of the simulator's output when it ends without its address",
     async () => {
-      await expect(simulator(["--exit-before-ready"])).rejects.toThrow(
-        `exited before printing ${String(addressLine)}`
+      await expect(simulator(["--exit-before-ready"])).rejects.toEqual(
+        failureOf(ReadyLineFailure, {
+          detail: { code: "EXITED", shown: '/^\\{"url":/' },
+        })
       );
     },
     runnerMs([folderMakeMs, waitMs])
