@@ -46,11 +46,7 @@ import {
   defaultShutdownDeadlineMs,
   shutdownBudget,
 } from "../src/shutdown-budget.ts";
-import {
-  acquireClosable,
-  acquireRun,
-  type Acquiring,
-} from "@babojubot/process/test-cleanup";
+import { acquireClosable, acquireRun } from "@babojubot/process/test-cleanup";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -590,23 +586,25 @@ export function acquireTreeCall<T>(
   what: string,
   ms: number
 ) {
-  const calling: Acquiring<T> = acquireRun(owner, call, what, {
+  // 정리는 획득 확인에서 호출의 끝을 `ms` 안에 한 번 기다린다. 끝 확인 단계는 그 뒤에 돌아 기다리지 않고 남은 결과만 읽는다: 결과가
+  // 없으면 획득 확인이 이미 끝나지 않음을 알렸다.
+  const ended: { failure?: unknown } = {};
+  const calling = acquireRun(owner, call, what, {
     startMs: ms,
-    endConfirmedBy: async (deadline) => {
-      const [outcome] = await deadline.within(
-        Promise.allSettled([calling]),
-        `${what} to end`
-      );
-      if (
-        outcome.status === "rejected" &&
-        stoppedTreeUnconfirmed(outcome.reason)
-      )
+    endConfirmedBy: async () => {
+      if ("failure" in ended && stoppedTreeUnconfirmed(ended.failure))
         throw new TreeCallFailure(
           { code: "TREE_UNCONFIRMED", what },
-          { cause: outcome.reason }
+          { cause: ended.failure }
         );
     },
   });
+  calling.then(
+    () => {},
+    (failure: unknown) => {
+      ended.failure = failure;
+    }
+  );
   return calling;
 }
 
