@@ -43,6 +43,61 @@ export function realWithin<T>(
   return withinOn(realTimers, promise, ms, expired);
 }
 
+type PollOptions = {
+  timeoutMs: number;
+  intervalMs: number;
+  /** 상한에 닿았을 때 던질 실패. 그때 만든다(그때의 출력 같은 값을 담을 수 있다). */
+  expired: () => Error;
+};
+
+/**
+ * `check`를 바로 한 번, 그 뒤 `intervalMs`마다 묻는다. 값을 돌려주면(`undefined`는 아직) 그 값으로 끝나고, 던지면 다시 묻지 않고 그 실패를
+ * 그대로 낸다. 상한(`timeoutMs`)이 먼저면 `expired()`로 거절하고 더 묻지 않는다. 상한은 시험이 가짜 시계를 켜도 실제 시간으로 잰다.
+ */
+export function pollUntil<T>(
+  check: () => T | undefined | Promise<T | undefined>,
+  options: PollOptions
+): Promise<T> {
+  return pollUntilOn(realTimers, check, options);
+}
+
+/** 패키지 안 seam: 받은 타이머로 간격과 상한을 잰다. 패키지 exports에 넣지 않는다. */
+export async function pollUntilOn<T>(
+  timers: Timers,
+  check: () => T | undefined | Promise<T | undefined>,
+  { timeoutMs, intervalMs, expired }: PollOptions
+): Promise<T> {
+  const stop = new AbortController();
+  const polling = (async (): Promise<T> => {
+    for (;;) {
+      const value = await check();
+      if (value !== undefined) return value;
+      await pauseOn(timers, intervalMs, stop.signal);
+      // 상한이 끝낸 묻기는 다시 묻지 않고 끝난다. 그 거절은 이미 끝난 상한 겨루기가 받는다.
+      stop.signal.throwIfAborted();
+    }
+  })();
+  try {
+    return await withinOn(timers, polling, timeoutMs, expired);
+  } finally {
+    stop.abort();
+  }
+}
+
+/** `ms`가 지나거나 `signal`이 멈추면 끝나는 쉼. 어느 쪽이든 타이머와 듣기를 뗀다. */
+function pauseOn(timers: Timers, ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      timers.clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = timers.setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
 /** 넘기면 던지고, 획득한 자원은 그대로 남는다(정리는 그것을 놓지 않고 실패한다). */
 export function settledWithin<T extends readonly unknown[] | []>(
   acquiring: T,

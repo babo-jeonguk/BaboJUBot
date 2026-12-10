@@ -32,7 +32,8 @@ import {
 } from "@babojubot/runtime";
 import { holdAfter, writes } from "@babojubot/runtime/testing";
 import { outerMarginMs } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { pollUntil, testFolders } from "@babojubot/process/testing";
+import { TimeoutFailure } from "@babojubot/process";
 import { describe, expect, it } from "vitest";
 import {
   calls,
@@ -48,7 +49,6 @@ import {
   childServerReadyMs,
   eventuallyMs,
   openEventStream,
-  pollUntil,
   serverStartMs,
   serverStopMs,
   serverTestMs,
@@ -609,7 +609,11 @@ async function crashAndRestart(
   await pollUntil(async () => (await committed(before, org.id)) || undefined, {
     timeoutMs: crashCommitSeenMs,
     intervalMs: 25,
-    what: () => `${stopAfter} was not seen committed`,
+    expired: () =>
+      new TimeoutFailure(
+        `${stopAfter} was not seen committed`,
+        crashCommitSeenMs
+      ),
   });
   if (alsoSay) await before.say(org.id, alsoSay);
   child.kill("SIGKILL");
@@ -818,7 +822,11 @@ describe("server start recovery barrier", () => {
           // 본문의 한 단계(`eventuallyMs`, 러너가 `recoveryTestMs`로 세는 값)다.
           timeoutMs: eventuallyMs,
           intervalMs: 25,
-          what: () => "the early run did not end with server_restart",
+          expired: () =>
+            new TimeoutFailure(
+              "the early run did not end with server_restart",
+              eventuallyMs
+            ),
         }
       );
       const stream = await listen(base);

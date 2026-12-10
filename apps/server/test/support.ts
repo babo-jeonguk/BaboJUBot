@@ -31,7 +31,7 @@ import {
   withinDeadline,
   type Deadline,
 } from "@babojubot/process/test-support";
-import { TimeoutFailure, TreeStopFailure } from "@babojubot/process";
+import { TreeStopFailure } from "@babojubot/process";
 import WebSocket from "ws";
 import {
   FailedStartCleanup,
@@ -1128,56 +1128,6 @@ function eventStreamOn(socket: WebSocket): {
 }
 
 export { within };
-
-// 시험이 가짜 시계를 켜도 기다림은 실제 시간으로 잰다(불러올 때의 실제 타이머).
-const realSetTimeout: (
-  callback: () => void,
-  ms: number
-) => ReturnType<typeof setTimeout> = setTimeout;
-const realClearTimeout = clearTimeout;
-
-/** `ms` 뒤에 `{ limit: true }`로 풀리는 상한과 그 타이머를 끄는 `end`. */
-function limitAfter(ms: number) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const reached = new Promise<{ limit: true }>((resolve) => {
-    timer = realSetTimeout(() => resolve({ limit: true }), ms);
-  });
-  return { reached, end: () => realClearTimeout(timer) };
-}
-
-/**
- * `check`를 바로 한 번, 그 뒤 `intervalMs`마다 묻는다. 값을 돌려주면(`undefined`는 아직) 그 값으로 끝나고, 던지면 다시 묻지 않고 그 실패를 그대로 낸다.
- * 상한(`timeoutMs`)은 확인·간격 대기와 겨루는 상태다: 상한이 먼저 오면 그때의 `what()`으로 `TimeoutFailure`를 던진다. 상한 뒤에 끝난 확인의 결과는 보지 않는다(`within`과 같다).
- */
-export async function pollUntil<T>(
-  check: () => T | undefined | Promise<T | undefined>,
-  {
-    timeoutMs,
-    intervalMs,
-    what,
-  }: { timeoutMs: number; intervalMs: number; what: () => string }
-): Promise<T> {
-  const limit = limitAfter(timeoutMs);
-  try {
-    for (;;) {
-      const checked = await Promise.race([
-        (async () => ({ value: await check() }))(),
-        limit.reached,
-      ]);
-      if ("limit" in checked) break;
-      if (checked.value !== undefined) return checked.value;
-      const pause = limitAfter(intervalMs);
-      const paused = await Promise.race([
-        pause.reached.then(() => ({ paused: true })),
-        limit.reached,
-      ]).finally(pause.end);
-      if ("limit" in paused) break;
-    }
-  } finally {
-    limit.end();
-  }
-  throw new TimeoutFailure(what(), timeoutMs);
-}
 
 /**
  * 이 시험 동안 가짜 시계를 켜고(`config`는 일부 타이머만 가짜로 둘 때의 `vi.useFakeTimers` 선택) 소유자(`owner`)가 정리에서 되돌린다.

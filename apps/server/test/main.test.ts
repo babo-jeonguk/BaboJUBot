@@ -27,10 +27,9 @@ import {
   eventuallyMs,
   migrationAllowanceMs,
   nodeLoadMs,
-  pollUntil,
   serverCalls,
 } from "./support.ts";
-import { psField } from "@babojubot/process";
+import { psField, TimeoutFailure } from "@babojubot/process";
 import {
   loggedCodes,
   outerMarginMs,
@@ -46,7 +45,7 @@ import {
   listenerListenMs,
   processAlive,
 } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { pollUntil, testFolders } from "@babojubot/process/testing";
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 /**
@@ -712,7 +711,8 @@ async function waitForPath(child: MainProcess, target: string) {
     {
       timeoutMs: embeddedStartObservedMs,
       intervalMs: 10,
-      what: () => `${target} did not appear (stderr: ${child.stderrText()})`,
+      expired: () =>
+        new TimeoutFailure(`${target} did not appear`, embeddedStartObservedMs),
     }
   );
 }
@@ -734,6 +734,7 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
  * macOS는 거두기 전의 프로세스만 남은 그룹에 EPERM으로 답해(`processAlive`가 원인과 함께 던짐) 그것만 아직 있음으로 보고 다시 본다.
  */
 async function groupEnded(child: ChildProcess, deadline: Deadline) {
+  const ms = deadline.remainingMs();
   await deadline.within(
     pollUntil(
       () => {
@@ -749,10 +750,13 @@ async function groupEnded(child: ChildProcess, deadline: Deadline) {
         }
       },
       {
-        timeoutMs: deadline.remainingMs(),
+        timeoutMs: ms,
         intervalMs: 20,
-        what: () =>
-          `the process group of server ${child.pid} still has members after the server ended`,
+        expired: () =>
+          new TimeoutFailure(
+            `the process group of server ${child.pid} still has members after the server ended`,
+            ms
+          ),
       }
     ),
     `the process group of server ${child.pid} to empty`
@@ -842,7 +846,8 @@ async function expectGone(postgres: ObservedPostgres, timeout = goneWaitMs) {
   await pollUntil(() => (running(postgres) ? undefined : true), {
     timeoutMs: timeout,
     intervalMs: 20,
-    what: () => `Postgres ${postgres.pid} did not end`,
+    expired: () =>
+      new TimeoutFailure(`Postgres ${postgres.pid} did not end`, timeout),
   });
   postgres.ended = true;
 }

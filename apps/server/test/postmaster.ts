@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { hasErrorCode } from "@babojubot/contracts";
-import { pollUntil } from "./support.ts";
+import { pollUntil } from "@babojubot/process/testing";
 
 /** 서버 자식 프로세스에서 Postgres 준비를 기다리는 데 필요한 관찰만 모은다. */
 export type ObservedChild = {
@@ -16,7 +16,8 @@ type PostmasterWaitDetail =
       signal: NodeJS.Signals | null;
       stderr: string;
     }
-  | { code: "PID_UNREADABLE"; file: string };
+  | { code: "PID_UNREADABLE"; file: string }
+  | { code: "NOT_READY"; ms: number; stderr: string };
 
 /** 읽기 실패의 OS code와 글. 원인이 오류가 아니면 그 값의 글이다. */
 function readFailureText(cause: unknown) {
@@ -30,10 +31,12 @@ function postmasterWaitMessage(detail: PostmasterWaitDetail, cause: unknown) {
       return `server ended before Postgres started (code ${detail.exitCode}, signal ${detail.signal}): ${detail.stderr}`;
     case "PID_UNREADABLE":
       return `could not read ${detail.file} while waiting for Postgres ${readFailureText(cause)}`;
+    case "NOT_READY":
+      return `Postgres did not start in ${detail.ms}ms: ${detail.stderr}`;
   }
 }
 
-/** Postgres 준비 기다림(`waitForPostmaster`)이 준비를 볼 수 없게 됐다: 서버가 먼저 끝났거나 pid 파일을 읽지 못했다(원인 `cause`는 그 읽기 오류). */
+/** Postgres 준비 기다림(`waitForPostmaster`)이 준비를 보지 못했다: 서버가 먼저 끝났거나, pid 파일을 읽지 못했거나(원인 `cause`는 그 읽기 오류), 상한까지 준비되지 않았다. */
 export class PostmasterWaitFailure extends Error {
   override readonly name = "PostmasterWaitFailure";
   readonly code: PostmasterWaitDetail["code"];
@@ -78,7 +81,12 @@ export async function waitForPostmaster<T = number>(
     {
       timeoutMs,
       intervalMs: 20,
-      what: () => `Postgres did not start (stderr: ${child.stderrText()})`,
+      expired: () =>
+        new PostmasterWaitFailure({
+          code: "NOT_READY",
+          ms: timeoutMs,
+          stderr: child.stderrText(),
+        }),
     }
   ).then(({ observed }) => observed);
 }
