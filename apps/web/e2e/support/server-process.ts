@@ -11,6 +11,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import {
   outerMarginMs,
+  pollUntil,
   readyLine,
   within,
   type Deadline,
@@ -65,6 +66,93 @@ export const serverScopeMs =
   serverStartMs + serverReleaseMs + folderRemoveMs + outerMarginMs;
 
 type Exit = { code: number | null; signal: string | null };
+
+/** 폴더를 남긴 까닭: 남은 Postgres를 확인하지 못함, 남은 프로세스를 확인하지 못함, 남은 프로세스가 있음. */
+type FolderKeptReason =
+  | { kind: "postgres_unchecked" }
+  | { kind: "processes_unchecked" }
+  | { kind: "processes_left"; pids: number[] };
+
+/** `output`은 그때까지 받은 서버의 stdout·stderr다. */
+export type ServerProcessFailureDetail =
+  /** `exit`가 `"unheard"`면 출력은 끝났지만 그 뒤 시한 안에 종료를 듣지 못했다. */
+  | {
+      code: "ENDED_BEFORE_START";
+      label: string;
+      exit: Exit | "unheard";
+      output: string;
+    }
+  | { code: "NOT_STARTED"; label: string; output: string }
+  | { code: "POSTGRES_LEFT"; label: string; pid: number; output: string }
+  | {
+      code: "TEMP_POSTGRES_LEFT";
+      label: string;
+      entries: string[];
+      output: string;
+    }
+  | {
+      code: "FOLDER_KEPT";
+      label: string;
+      folder: string;
+      reason: FolderKeptReason;
+    }
+  | { code: "LOCK_UNREADABLE"; file: string; osCode: string | undefined }
+  | { code: "STOP_TIMEOUT"; label: string; ms: number; output: string }
+  | { code: "STOP_UNSENT"; label: string; sendError: Error; output: string }
+  | { code: "ENDED_BEFORE_STOP"; label: string; exit: Exit; output: string }
+  | { code: "CLEANUP_FAILED"; label: string; exit: Exit; output: string };
+
+const exitNamed = ({ code, signal }: Exit) => `code ${code}, signal ${signal}`;
+
+function folderKeptMessage(label: string, reason: FolderKeptReason) {
+  switch (reason.kind) {
+    case "postgres_unchecked":
+      return `남은 Postgres를 확인하지 못해 ${label}의 폴더를 지우지 않았다`;
+    case "processes_unchecked":
+      return `남은 프로세스를 확인하지 못해 ${label}의 폴더를 지우지 않았다`;
+    case "processes_left":
+      return `남은 프로세스(pid ${reason.pids.join(", ")})가 있어 ${label}의 폴더를 지우지 않았다`;
+  }
+}
+
+function serverProcessMessage(detail: ServerProcessFailureDetail) {
+  switch (detail.code) {
+    case "ENDED_BEFORE_START":
+      return detail.exit === "unheard"
+        ? `${detail.label}가 시작 전에 끝났다: ${detail.output}`
+        : `${detail.label}가 시작 전에 끝났다(${exitNamed(detail.exit)}): ${detail.output}`;
+    case "NOT_STARTED":
+      return `${detail.label}가 시작하지 않았다: ${detail.output}`;
+    case "POSTGRES_LEFT":
+      return `${detail.label}가 끝났지만 내장 Postgres(pid ${detail.pid})가 남았다: ${detail.output}`;
+    case "TEMP_POSTGRES_LEFT":
+      return `${detail.label}가 끝났지만 임시 내장 Postgres 폴더가 남았다(${detail.entries.join(", ")}): ${detail.output}`;
+    case "FOLDER_KEPT":
+      return `${folderKeptMessage(detail.label, detail.reason)}: ${detail.folder}`;
+    case "LOCK_UNREADABLE":
+      return `잠금 파일을 읽지 못했다(${detail.osCode}): ${detail.file}`;
+    case "STOP_TIMEOUT":
+      return `${detail.label}가 멈춤 요청 뒤 ${detail.ms}ms 안에 끝나지 않아 강제로 끝냈다: ${detail.output}`;
+    case "STOP_UNSENT":
+      return `${detail.label}에 멈춤 요청을 보내지 못했다: ${detail.sendError.message}: ${detail.output}`;
+    case "ENDED_BEFORE_STOP":
+      return `${detail.label}가 멈추라고 하기 전에 끝났다(${exitNamed(detail.exit)}): ${detail.output}`;
+    case "CLEANUP_FAILED":
+      return `${detail.label}가 정리에 실패했다(${exitNamed(detail.exit)}): ${detail.output}`;
+  }
+}
+
+/** 서버 하나의 시작·멈춤·놓기(`startServerProcess`, `stopChild`)가 실패했다. */
+export class ServerProcessFailure extends Error {
+  override readonly name = "ServerProcessFailure";
+  readonly code: ServerProcessFailureDetail["code"];
+  readonly detail: ServerProcessFailureDetail;
+  constructor(detail: ServerProcessFailureDetail, options?: ErrorOptions) {
+    super(serverProcessMessage(detail), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
 
 export type ServerProcess = {
   url: string;
@@ -199,22 +287,29 @@ export async function startServerProcess(
         `${label}의 멈춤`
       );
       const left = temporaryPostgresEntries(temp);
-      if (
-        !(await deadline.within(
-          gone(postgresPid, postgresExitMs),
-          `${label}의 내장 Postgres가 끝나기`
-        ))
-      )
-        throw new Error(
-          `${label}가 끝났지만 내장 Postgres(pid ${postgresPid})가 남았다: ${output()}`
-        );
+      await deadline.within(
+        gone(postgresPid, postgresExitMs, () => postgresLeft(postgresPid)),
+        `${label}의 내장 Postgres가 끝나기`
+      );
       if (left.length > 0)
-        throw new Error(
-          `${label}가 끝났지만 임시 내장 Postgres 폴더가 남았다(${left.join(", ")}): ${output()}`
-        );
+        throw new ServerProcessFailure({
+          code: "TEMP_POSTGRES_LEFT",
+          label,
+          entries: left,
+          output: output(),
+        });
     } catch (error) {
       return forcedEnd(spawned, deadline, [error]);
     }
+  }
+
+  function postgresLeft(pid: number) {
+    return new ServerProcessFailure({
+      code: "POSTGRES_LEFT",
+      label,
+      pid,
+      output: output(),
+    });
   }
 
   /**
@@ -259,7 +354,7 @@ export async function startServerProcess(
         awaited.map(
           (pid) => () =>
             deadline.within(
-              gone(pid, postgresExitMs),
+              gone(pid, postgresExitMs, () => postgresLeft(pid)),
               `${label}의 Postgres(pid ${pid})가 끝나기`
             )
         )
@@ -287,24 +382,14 @@ export async function startServerProcess(
         )
       ))
     );
+    const kept = (reason: FolderKeptReason) =>
+      new ServerProcessFailure({ code: "FOLDER_KEPT", label, folder, reason });
     if (locked === undefined)
-      failures.push(
-        new Error(
-          `남은 Postgres를 확인하지 못해 ${label}의 폴더를 지우지 않았다: ${folder}`
-        )
-      );
+      failures.push(kept({ kind: "postgres_unchecked" }));
     else if (left === undefined)
-      failures.push(
-        new Error(
-          `남은 프로세스를 확인하지 못해 ${label}의 폴더를 지우지 않았다: ${folder}`
-        )
-      );
+      failures.push(kept({ kind: "processes_unchecked" }));
     else if (left.length > 0)
-      failures.push(
-        new Error(
-          `남은 프로세스(pid ${left.join(", ")})가 있어 ${label}의 폴더를 지우지 않았다: ${folder}`
-        )
-      );
+      failures.push(kept({ kind: "processes_left", pids: left }));
     if (failures.length > 0)
       throw combinedFailure(failures, `${label} could not be cleaned up`);
   }
@@ -354,9 +439,10 @@ export async function startServerProcess(
         error
       );
     if (!spawned.stdout?.readableEnded)
-      return new Error(`${label}가 시작하지 않았다: ${output()}`, {
-        cause: error,
-      });
+      return new ServerProcessFailure(
+        { code: "NOT_STARTED", label, output: output() },
+        { cause: error }
+      );
     let ended: Exit;
     try {
       ended = await within(
@@ -365,16 +451,22 @@ export async function startServerProcess(
         `${label} did not end after its output ended`
       );
     } catch (exitFailure) {
-      return new Error(`${label}가 시작 전에 끝났다: ${output()}`, {
-        cause: combinedFailure([error, exitFailure], `${label}의 끝`),
-      });
+      return new ServerProcessFailure(
+        {
+          code: "ENDED_BEFORE_START",
+          label,
+          exit: "unheard",
+          output: output(),
+        },
+        { cause: combinedFailure([error, exitFailure], `${label}의 끝`) }
+      );
     }
     return endedBeforeStart(ended, error);
   }
 
   function endedBeforeStart(ended: Exit, error: unknown) {
-    return new Error(
-      `${label}가 시작 전에 끝났다(code ${ended.code}, signal ${ended.signal}): ${output()}`,
+    return new ServerProcessFailure(
+      { code: "ENDED_BEFORE_START", label, exit: ended, output: output() },
       { cause: error }
     );
   }
@@ -398,9 +490,12 @@ export async function stopChild(
   }
 ) {
   if (child.exitCode !== null || child.signalCode !== null)
-    throw new Error(
-      `${label}가 멈추라고 하기 전에 끝났다(code ${child.exitCode}, signal ${child.signalCode}): ${output()}`
-    );
+    throw new ServerProcessFailure({
+      code: "ENDED_BEFORE_STOP",
+      label,
+      exit: { code: child.exitCode, signal: child.signalCode },
+      output: output(),
+    });
   // 보내기가 성공하면 이 약속은 끝나지 않는다. 서버가 채널을 읽지 않으면 보내기 콜백도 오지 않으므로, 시한이 보내기와 종료를 함께 덮는다.
   const sendFailed = new Promise<Error>((resolve) =>
     child.send(stopRequest, (error) => {
@@ -416,8 +511,13 @@ export async function stopChild(
       `${label} did not end after the stop request`
     );
   } catch (error) {
-    const unstopped = new Error(
-      `${label}가 멈춤 요청 뒤 ${limits.exitWaitMs}ms 안에 끝나지 않아 강제로 끝냈다: ${output()}`,
+    const unstopped = new ServerProcessFailure(
+      {
+        code: "STOP_TIMEOUT",
+        label,
+        ms: limits.exitWaitMs,
+        output: output(),
+      },
       { cause: error }
     );
     const failures = await attemptEach([
@@ -440,20 +540,31 @@ export async function stopChild(
         `${label} did not end after the stop request could not be sent`
       );
     } catch (error) {
-      throw new Error(
-        `${label}에 멈춤 요청을 보내지 못했다: ${stopped.message}: ${output()}`,
+      throw new ServerProcessFailure(
+        {
+          code: "STOP_UNSENT",
+          label,
+          sendError: stopped,
+          output: output(),
+        },
         { cause: error }
       );
     }
-    throw new Error(
-      `${label}가 멈추라고 하기 전에 끝났다(code ${early.code}, signal ${early.signal}): ${output()}`
-    );
+    throw new ServerProcessFailure({
+      code: "ENDED_BEFORE_STOP",
+      label,
+      exit: early,
+      output: output(),
+    });
   }
   const exit = await exited;
   if (exit.code !== 0)
-    throw new Error(
-      `${label}가 정리에 실패했다(code ${exit.code}, signal ${exit.signal}): ${output()}`
-    );
+    throw new ServerProcessFailure({
+      code: "CLEANUP_FAILED",
+      label,
+      exit,
+      output: output(),
+    });
 }
 
 /** 임시 내장 Postgres가 임시 폴더에 남기는 항목(dataDir와 그 주인 기록 `.owner`). */
@@ -476,11 +587,18 @@ function lockedPostgresPids(temp: string) {
     } catch (error) {
       // 잠금 파일이 없다: 정상 정지했거나 아직 쓰지 않았다. 읽지 못한 것은 남은 Postgres를 모르는 것이라 알린다.
       if (hasErrorCode("ENOENT")(error)) continue;
-      throw new Error(
-        `잠금 파일을 읽지 못했다(${(error as NodeJS.ErrnoException).code}): ${file}`,
+      throw new ServerProcessFailure(
         {
-          cause: error,
-        }
+          code: "LOCK_UNREADABLE",
+          file,
+          osCode:
+            error instanceof Error &&
+            "code" in error &&
+            typeof error.code === "string"
+              ? error.code
+              : undefined,
+        },
+        { cause: error }
       );
     }
     if (pid > 0) pids.push(pid);
@@ -506,22 +624,13 @@ function readPostgresPid(temp: string) {
 export const alive = processAlive;
 
 /**
- * 이 서버가 띄우지 않은 Postgres 후손은 종료를 알릴 수단이 없어 상태를 다시 확인한다. 어느 pid가 남았는지는 부른 쪽이 알린다.
- * Playwright 전역 준비·정리에서도 돌아 `expect.poll` 대신 상한을 직접 둔다.
+ * 이 서버가 띄우지 않은 Postgres 후손은 종료를 알릴 수단이 없어 상태를 다시 확인한다. `ms` 안에 끝나지 않으면 부른 쪽이 만든 실패(`left`)로,
+ * 조회가 실패하면 그 원인으로 실패한다. Playwright 전역 준비·정리에서도 돌아 `expect.poll` 대신 process `pollUntil`을 쓴다.
  */
-export function gone(pid: number, ms: number) {
-  const deadline = Date.now() + ms;
-  return new Promise<boolean>((resolve, reject) => {
-    const check = () => {
-      try {
-        if (!alive(pid)) resolve(true);
-        else if (Date.now() >= deadline) resolve(false);
-        else setTimeout(check, 50);
-      } catch (error) {
-        // 조회가 실패하면 끝났는지 모른다. 그 원인으로 실패한다.
-        reject(error);
-      }
-    };
-    check();
+export async function gone(pid: number, ms: number, left: () => Error) {
+  await pollUntil(() => (alive(pid) ? undefined : true), {
+    timeoutMs: ms,
+    intervalMs: 50,
+    expired: left,
   });
 }
