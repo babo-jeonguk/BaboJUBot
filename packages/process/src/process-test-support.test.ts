@@ -272,7 +272,7 @@ it("fails when the output ends without a line the pattern matches", async () => 
   const pattern = /^\{"url":/;
   await expect(readyLine(child, pattern)).rejects.toEqual(
     failureOf(ReadyLineFailure, {
-      detail: { code: "EXITED", shown: String(pattern) },
+      detail: { code: "EXITED", shown: '/^\\{"url":/' },
     })
   );
 });
