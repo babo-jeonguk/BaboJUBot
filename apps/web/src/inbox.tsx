@@ -1,4 +1,3 @@
-// 도메인 결정(승인·반려·수정 요청·최종 완료)은 항목 상세에서 하고, 행에는 결정 버튼을 두지 않는다.
 import {
   awaitsDecision,
   canArchiveInboxItem,
