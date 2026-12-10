@@ -43,6 +43,23 @@ export function realWithin<T>(
   return withinOn(realTimers, promise, ms, expired);
 }
 
+type Check<T> = () => T | undefined | Promise<T | undefined>;
+
+/**
+ * 묻기의 핵심: `check`를 바로 한 번 묻고, 값을 돌려주면(`undefined`는 아직) 그 값으로 끝난다. 던지면 다시 묻지 않고 그 실패를 그대로 낸다.
+ * 아직이면 `pause`가 끝난 뒤 다시 묻는다. `pause`가 `false`로 끝나면 더 묻지 않고 끝나지 않은 채 남는다: 끝은 바깥의 상한이나 기한이 낸다.
+ */
+async function askUntil<T>(
+  check: Check<T>,
+  pause: () => Promise<boolean>
+): Promise<T> {
+  for (;;) {
+    const value = await check();
+    if (value !== undefined) return value;
+    if (!(await pause())) return new Promise<T>(() => {});
+  }
+}
+
 type PollOptions = {
   timeoutMs: number;
   intervalMs: number;
@@ -51,11 +68,11 @@ type PollOptions = {
 };
 
 /**
- * `check`를 바로 한 번, 그 뒤 `intervalMs`마다 묻는다. 값을 돌려주면(`undefined`는 아직) 그 값으로 끝나고, 던지면 다시 묻지 않고 그 실패를
- * 그대로 낸다. 상한(`timeoutMs`)이 먼저면 `expired()`로 거절하고 더 묻지 않는다. 상한은 시험이 가짜 시계를 켜도 실제 시간으로 잰다.
+ * 묻기(`askUntil`)를 상한(`timeoutMs`) 안에서 한다: 상한이 먼저면 `expired()`로 거절하고 더 묻지 않는다. 상한은 시험이 가짜 시계를 켜도
+ * 실제 시간으로 잰다. 기한 안의 단계라면 `pollWithin`을 쓴다.
  */
 export function pollUntil<T>(
-  check: () => T | undefined | Promise<T | undefined>,
+  check: Check<T>,
   options: PollOptions
 ): Promise<T> {
   return pollUntilOn(realTimers, check, options);
@@ -64,37 +81,68 @@ export function pollUntil<T>(
 /** 패키지 안 seam: 받은 타이머로 간격과 상한을 잰다. 패키지 exports에 넣지 않는다. */
 export async function pollUntilOn<T>(
   timers: Timers,
-  check: () => T | undefined | Promise<T | undefined>,
+  check: Check<T>,
   { timeoutMs, intervalMs, expired }: PollOptions
 ): Promise<T> {
   const stop = new AbortController();
-  const polling = (async (): Promise<T> => {
-    for (;;) {
-      const value = await check();
-      if (value !== undefined) return value;
-      await pauseOn(timers, intervalMs, stop.signal);
-      // 상한이 끝낸 묻기는 다시 묻지 않고 끝난다. 그 거절은 이미 끝난 상한 겨루기가 받는다.
-      stop.signal.throwIfAborted();
-    }
-  })();
   try {
-    return await withinOn(timers, polling, timeoutMs, expired);
+    return await withinOn(
+      timers,
+      askUntil(check, async () => {
+        await pauseOn(timers, intervalMs, stop.signal);
+        return !stop.signal.aborted;
+      }),
+      timeoutMs,
+      expired
+    );
   } finally {
     stop.abort();
   }
 }
 
+/**
+ * 묻기(`askUntil`)를 기한(`deadline`)의 한 단계(`stage`)로 한다. 자기 상한은 없다: 쉼은 남은 시간을 넘지 않고, 기한이 다 되면 더 묻지 않으며
+ * 끝은 기한이 그 단계 이름과 함께 낸다. 첫 물음은 남은 시간과 상관없이 한다.
+ */
+export function pollWithin<T>(
+  deadline: Deadline,
+  stage: string,
+  check: Check<T>,
+  options: { intervalMs: number }
+): Promise<T> {
+  return pollWithinOn(realTimers, deadline, stage, check, options);
+}
+
+/** 패키지 안 seam: 받은 타이머로 쉰다. 패키지 exports에 넣지 않는다. */
+export function pollWithinOn<T>(
+  timers: Timers,
+  deadline: Deadline,
+  stage: string,
+  check: Check<T>,
+  { intervalMs }: { intervalMs: number }
+): Promise<T> {
+  return deadline.within(
+    askUntil(check, async () => {
+      const leftMs = deadline.remainingMs();
+      if (leftMs === 0) return false;
+      await pauseOn(timers, Math.min(intervalMs, leftMs));
+      return deadline.remainingMs() > 0;
+    }),
+    stage
+  );
+}
+
 /** `ms`가 지나거나 `signal`이 멈추면 끝나는 쉼. 어느 쪽이든 타이머와 듣기를 뗀다. */
-function pauseOn(timers: Timers, ms: number, signal: AbortSignal) {
+function pauseOn(timers: Timers, ms: number, signal?: AbortSignal) {
   return new Promise<void>((resolve) => {
-    if (signal.aborted) return resolve();
+    if (signal?.aborted) return resolve();
     const done = () => {
       timers.clearTimeout(timer);
-      signal.removeEventListener("abort", done);
+      signal?.removeEventListener("abort", done);
       resolve();
     };
     const timer = timers.setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
+    signal?.addEventListener("abort", done, { once: true });
   });
 }
 

@@ -796,6 +796,7 @@ export const processNonLaunchers = [
   "within",
   "withinDeadline",
   "pollUntil",
+  "pollWithin",
   "manualClock",
   "permissionDenial",
   "fileLinks",
