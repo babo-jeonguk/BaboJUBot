@@ -297,6 +297,7 @@ export default defineConfig([
   {
     // 주석 모양 규칙은 주석을 정리한 폴더에만 건다. 폴더를 정리할 때마다 한 줄씩 더하고, 전체를 덮으면 목록을 없앤다.
     files: [
+      `apps/server/**/*.${codeFormats}`,
       `packages/contracts/**/*.${codeFormats}`,
       `packages/core/**/*.${codeFormats}`,
       `packages/db/**/*.${codeFormats}`,

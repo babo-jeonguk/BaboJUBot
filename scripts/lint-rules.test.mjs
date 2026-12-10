@@ -327,9 +327,11 @@ const commentCleanedPlaces = [
   "packages/process/src/lint-sample.test.ts",
   "packages/runtime/src/lint-sample.ts",
   "packages/runtime/src/lint-sample.test.ts",
+  "apps/server/src/lint-sample.ts",
+  "apps/server/test/lint-sample.test.ts",
 ];
 const commentUncleanedPlaces = [
-  "apps/server/src/lint-sample.ts",
+  "apps/web/src/lint-sample.ts",
   "scripts/lint-sample.mjs",
 ];
 
