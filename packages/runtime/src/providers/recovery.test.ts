@@ -819,7 +819,9 @@ it(
 
     await recover(0, root);
 
-    expect(loggedCodes(warn.mock.calls)).toEqual(["ENOTDIR"]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/process records could not be listed.*\(ENOTDIR\)/)
+    );
   },
   runnerMs([folderMakeMs, recoveryMs(0)])
 );

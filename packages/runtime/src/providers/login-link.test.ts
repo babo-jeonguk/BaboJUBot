@@ -13,6 +13,7 @@ import type { RunRequest } from "@babojubot/contracts";
 import { folderMakeMs } from "@babojubot/process/test-cleanup";
 import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { hasErrorCode } from "@babojubot/contracts";
 import { loginLink } from "./login-link.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
@@ -320,9 +321,9 @@ describe("a file left at an organization's login place", () => {
       expect(await readFile(login, "utf8")).toBe('{"real":1}');
       expect(await readlink(planted)).toBe(login);
       // 치운 파일은 컨테이너에 넣는 조직 제품 폴더가 아니라 이 컴퓨터만 쓰는 연결 폴더에 둔다.
-      await expect(
-        readFile(`${planted}.set-aside`, "utf8")
-      ).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readFile(`${planted}.set-aside`, "utf8")).rejects.toSatisfy(
+        hasErrorCode("ENOENT")
+      );
       const kept = path.join(connection, "set-aside");
       const files = await readdir(kept);
       expect(files).toHaveLength(1);

@@ -12,6 +12,7 @@ import {
   egressRefusalMessages,
   type Destination,
   type EgressRefusal,
+  hasErrorCode,
 } from "@babojubot/contracts";
 import {
   acquireClosable,
@@ -1421,7 +1422,7 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       () => relay.close(),
       socketOf(relay, relaySockets.tools)
     );
-    await expect(ready(relay)).rejects.toMatchObject({ code: "EACCES" });
+    await expect(ready(relay)).rejects.toSatisfy(hasErrorCode("EACCES"));
     expect(refused).toEqual([socketOf(relay, relaySockets.egress)]);
     expect(
       await folders.rejection(

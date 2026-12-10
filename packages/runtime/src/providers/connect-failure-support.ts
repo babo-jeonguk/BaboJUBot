@@ -66,7 +66,7 @@ export class HoldsFailure extends Error {
   }
 }
 
-/** 포기하는 자리는 모두 이 실패를 쓴다. */
+/** 기다림을 포기하는 자리는 이 실패로 거절한다. 붙잡힌 소켓을 끊을 때만 제품이 보는 code(`ECONNABORTED`)를 단 오류에 같은 문구를 쓴다. */
 export function givenUpAtReset(what: string) {
   return new HoldsFailure({ code: "GIVEN_UP_AT_RESET", what });
 }

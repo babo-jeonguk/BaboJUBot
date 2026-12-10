@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { readdir, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -157,6 +157,22 @@ function diagnostics() {
   };
 }
 
+/** 지우지 못한 실행 시도 폴더 하나가 그대로 남고, 남긴 줄 하나가 그 폴더와 원인 코드를 함께 담는다. */
+function expectLeftFolder(
+  fault: Fault,
+  calls: readonly (readonly unknown[])[]
+) {
+  expect(fault.made).toHaveLength(1);
+  expect([...new Set(fault.failedAt)]).toEqual(fault.made);
+  expect(fault.made.map((folder) => existsSync(folder))).toEqual([true]);
+  expect(
+    loggedCauses(calls).map(({ line, code }) => ({
+      code,
+      namesFolder: fault.made.some((folder) => line.includes(folder)),
+    }))
+  ).toEqual([{ code: "EBUSY", namesFolder: true }]);
+}
+
 function expectDiagnostic(lines: string[], connection: string, runId: string) {
   expect(
     lines.some((line) => line.includes(connection) && line.includes(runId)),
@@ -222,15 +238,7 @@ describe("an attempt folder that cannot be removed", () => {
       );
 
       expect(result.stopReason).toBe("completed");
-      expect(fault.made).toHaveLength(1);
-      expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-      // 남긴 줄이 남은 폴더와 원인 코드를 함께 담는다.
-      expect(
-        loggedCauses(loggedCalls()).map(({ line, code }) => ({
-          code,
-          namesFolder: fault.made.some((folder) => line.includes(folder)),
-        }))
-      ).toEqual([{ code: "EBUSY", namesFolder: true }]);
+      expectLeftFolder(fault, loggedCalls());
       expectDiagnostic(logged(), "claude", input.identity.runId);
     },
     runnerMs([folderMakeMs, claudeCallLimits.execute])
@@ -275,15 +283,7 @@ describe("an attempt folder that cannot be removed", () => {
       );
 
       expect(result.stopReason).toBe("completed");
-      expect(fault.made).toHaveLength(1);
-      expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-      // 남긴 줄이 남은 폴더와 원인 코드를 함께 담는다.
-      expect(
-        loggedCauses(loggedCalls()).map(({ line, code }) => ({
-          code,
-          namesFolder: fault.made.some((folder) => line.includes(folder)),
-        }))
-      ).toEqual([{ code: "EBUSY", namesFolder: true }]);
+      expectLeftFolder(fault, loggedCalls());
       expectDiagnostic(logged(), "opencode", input.identity.runId);
     },
     runnerMs([folderMakeMs, openCodeCallLimits.execute])
@@ -352,15 +352,7 @@ describe("an attempt folder that cannot be removed", () => {
       );
 
       expect(result.stopReason).toBe("completed");
-      expect(fault.made).toHaveLength(1);
-      expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-      // 남긴 줄이 남은 폴더와 원인 코드를 함께 담는다.
-      expect(
-        loggedCauses(loggedCalls()).map(({ line, code }) => ({
-          code,
-          namesFolder: fault.made.some((folder) => line.includes(folder)),
-        }))
-      ).toEqual([{ code: "EBUSY", namesFolder: true }]);
+      expectLeftFolder(fault, loggedCalls());
       expectDiagnostic(logged(), "antigravity", input.identity.runId);
     },
     runnerMs([folderMakeMs, antigravityCallLimits.execute])

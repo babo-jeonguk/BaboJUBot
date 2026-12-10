@@ -245,8 +245,8 @@ describe.each(connections)(
         await expect(
           stat(path.join(connection, "processes"))
         ).resolves.toBeTruthy();
-        await expect(stat(path.join(homeA, "processes"))).rejects.toMatchObject(
-          { code: "ENOENT" }
+        await expect(stat(path.join(homeA, "processes"))).rejects.toSatisfy(
+          hasErrorCode("ENOENT")
         );
       },
       runnerMs([folderMakeMs, limits.execute, limits.execute])
@@ -492,7 +492,7 @@ describe("Codex", () => {
         "the readiness check did not end"
       );
       const original = path.join(connection, "login", "auth.json");
-      await expect(lstat(original)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(lstat(original)).rejects.toSatisfy(hasErrorCode("ENOENT"));
       await symlink(victim, original);
       await folders.within(
         provider.adapter.execute(
@@ -502,7 +502,7 @@ describe("Codex", () => {
         codexLimits.execute,
         "the run did not end"
       );
-      await expect(lstat(original)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(lstat(original)).rejects.toSatisfy(hasErrorCode("ENOENT"));
       expect(await readFile(victim, "utf8")).toBe("keep me");
     },
     runnerMs([folderMakeMs, codexLimits.checkReadiness, codexLimits.execute])
@@ -553,8 +553,8 @@ describe("OpenCode", () => {
           await readFile(path.join(data, "synthetic-credentials.json"), "utf8")
         )
       ).toEqual([login]);
-      await expect(stat(path.join(data, "ses_old.note"))).rejects.toMatchObject(
-        { code: "ENOENT" }
+      await expect(stat(path.join(data, "ses_old.note"))).rejects.toSatisfy(
+        hasErrorCode("ENOENT")
       );
     },
     runnerMs([folderMakeMs, openCodeLimits.execute])

@@ -485,9 +485,9 @@ describe.each(connections)("$name", (connection) => {
       expect(result.stopReason).toBe("cancelled");
       expect(spawned).toEqual([]);
       expect(await env.relayStatus(env.grants()[0]!)).toBe(401);
-      await expect(stat(path.dirname(attemptFile))).rejects.toMatchObject({
-        code: "ENOENT",
-      });
+      await expect(stat(path.dirname(attemptFile))).rejects.toSatisfy(
+        hasErrorCode("ENOENT")
+      );
       const left = await orIfMissing(
         () => readFile(env.loginAt(a), "utf8"),
         hasErrorCode("ENOENT"),
@@ -719,9 +719,9 @@ describe.each(connections)("$name", (connection) => {
         path.dirname(env.loginAt(organizationId)),
       ]);
       expect((await lstat(env.connectionPlace)).isFile()).toBe(true);
-      await expect(stat(env.original)).rejects.toMatchObject({
-        code: "ENOENT",
-      });
+      await expect(stat(env.original)).rejects.toSatisfy(
+        hasErrorCode("ENOENT")
+      );
     },
     runnerMs([...setupWaits, waitMs, waitMs, connection.limits.execute])
   );

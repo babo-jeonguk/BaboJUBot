@@ -721,7 +721,7 @@ describe("acquireRun", () => {
   });
 
   // 본문이 실행을 기다리는 시한은 소유자가 그 끝을 확인하는 시한을 넘지 못한다: 실행에 준 시한이 그 확인 시한이 된다.
-  it("confirms the end of a run within the limit the test gives it", async () => {
+  it("measures a wait for a run against the end limit the test gives it, not the owner's", async () => {
     const folders = drivenTestFolders({ stopTimeoutMs: 50 });
     const ended: string[] = [];
     const run = acquireRun(folders, untilCancelled(ended), "the run", {
