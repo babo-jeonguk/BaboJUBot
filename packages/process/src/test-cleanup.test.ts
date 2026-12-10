@@ -396,7 +396,10 @@ describe("acquireListener", () => {
       "the client"
     );
     // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 정리가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
-    const closed = awaitedLater(once(client, "close"));
+    // `close`만 듣는다: 끊김의 `error`는 아래 처리기가 받는 끝이라 이 기다림을 거절하지 않는다.
+    const closed = new Promise<void>((resolve) =>
+      client.once("close", () => resolve())
+    );
     // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
     client.on("error", (error) => {
       if (!isDisconnect(error)) throw error;
