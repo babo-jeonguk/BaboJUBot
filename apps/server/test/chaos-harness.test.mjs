@@ -130,15 +130,13 @@ const sceneServerReleaseMs =
 
 /**
  * @typedef {import("../../../scripts/live/chaos-server.mjs").FolderEnd} FolderEnd
+ * @typedef {{ dispose: () => Promise<{ home: FolderEnd }> }} SceneServer
+ * @typedef {Pick<ReturnType<typeof testFolders>, "acquire">} SceneOwner
  */
 
 /**
  * `create`는 서버를 만들기만 한다. 놓기는 dispose가 돌려준 홈의 끝과 그 홈의 Postgres를 함께 보고, 확인하지 못하면 소유자가 폴더를 하나도 지우지 않는다.
- * @template {{ dispose: () => Promise<{ home: FolderEnd }> }} S
- * @param {Pick<ReturnType<typeof testFolders>, "acquire">} by 장면 서버를 얻는 소유자
- * @param {string} home
- * @param {() => S} create
- * @param {number} [releaseMs] 놓기 기한. 기본은 실제 장면 서버 정리의 기한(`sceneServerReleaseMs`)이다.
+ * @type {<S extends SceneServer>(by: SceneOwner, home: string, create: () => S, releaseMs?: number) => import("@babojubot/process/test-cleanup").Acquiring<S>}
  */
 function acquireSceneServer(
   by,
