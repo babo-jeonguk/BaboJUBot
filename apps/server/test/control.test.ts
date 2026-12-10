@@ -45,13 +45,6 @@ import {
 
 const owner = testFolders();
 
-/** 조직 제어 명령이 남기는 Event 종류(멈춤·재개·중단). */
-const organizationControlEvents = new Set<string>([
-  "organization.paused",
-  "organization.resumed",
-  "organization.stopped",
-]);
-
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const organization = async (orgId: string) =>
@@ -252,35 +245,37 @@ describe("organization pause and resume", () => {
         eventsOf,
         researching,
       } = helpers(t);
-      const controlEventsOf = async (orgId: string) =>
-        (await eventsOf(orgId)).filter((event) =>
-          organizationControlEvents.has(event.type)
-        );
       const pauseAndResume = async (orgId: string, stage: string) => {
         expect((await organization(orgId)).stage).toBe(stage);
         expect((await control(orgId, "pause")).body).toMatchObject({
           stage: "paused",
           pausedFrom: stage,
         });
-        const before = (await eventsOf(orgId)).length;
+        const paused = await eventsOf(orgId);
         const again = await control(orgId, "pause");
         expect(again.status).toBe(200);
         expect(again.body).toMatchObject({
           stage: "paused",
           pausedFrom: stage,
         });
-        expect(await eventsOf(orgId)).toHaveLength(before);
+        expect(await eventsOf(orgId)).toEqual(paused);
         expect((await control(orgId, "resume")).body).toMatchObject({
           stage,
           pausedFrom: null,
         });
-        // 재개는 붙잡힌 깨우기를 깨워 실행 Event가 뒤에 붙을 수 있어 조직 제어 Event만 견준다.
-        const controlled = await controlEventsOf(orgId);
-        expect(controlled.at(-1)?.type).toBe("organization.resumed");
+        // 재개는 붙잡힌 깨우기를 깨울 수 있어, 그 실행이 끝난 뒤의 Event 목록 전체를 견준다.
+        await t.drain();
+        const resumed = await eventsOf(orgId);
+        expect(resumed.slice(0, paused.length)).toEqual(paused);
+        const resumeEvent = resumed[paused.length];
+        expect([resumeEvent?.type, resumeEvent?.payload]).toEqual([
+          "organization.resumed",
+          { by: "owner", stage },
+        ]);
         const unchanged = await control(orgId, "resume");
         expect(unchanged.status).toBe(200);
         expect(unchanged.body).toMatchObject({ stage, pausedFrom: null });
-        expect(await controlEventsOf(orgId)).toEqual(controlled);
+        expect(await eventsOf(orgId)).toEqual(resumed);
       };
 
       // 목표를 생성 때 받기 전에 만든 예전 조직.
@@ -305,8 +300,8 @@ describe("organization pause and resume", () => {
       const org = await researching(agents, "연구 진행 조직");
       await pauseAndResume(org.id, "researching");
     },
-    // 멈춤·재개 확인(`pauseAndResume`, 7단계)을 네 조직 단계에서 부른다.
-    serverTestMs(4 * 7 + createSteps + 3 + researchingSteps)
+    // 멈춤·재개 확인(`pauseAndResume`, 10단계: 조직 1 + 멈춤 2 + 목록 4 + 재개 2 + drain 1)을 네 조직 단계에서 부른다.
+    serverTestMs(4 * 10 + createSteps + 3 + researchingSteps)
   );
 });
 
