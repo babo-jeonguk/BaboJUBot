@@ -12,6 +12,7 @@ import type {
 import { testRunFolder } from "@babojubot/db/testing";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import {
+  TestAcquireFailure,
   TestResourceFailure,
   failureOf,
   drivenTestFolders,
@@ -28,13 +29,16 @@ import {
   allOwned,
   drivenWorkspace,
   confirmPortRefuses,
+  EventStreamFailure,
   eventuallyMs,
+  FailedStartEndFailure,
   openEventStream,
   pinnedReadMs,
   serveTest,
   serveTestMs,
   servedReleaseMs,
   serverStopMs,
+  TreeCallFailure,
   workspaceFolderMs,
   within,
 } from "./support.ts";
@@ -162,21 +166,9 @@ describe("a product call that runs a tree", () => {
       ).toBe(unconfirmed);
       const cleaning = driven.cleanup();
       await expect(cleaning).rejects.toEqual(
-        failureOf(TestResourceFailure, {
-          detail: {
-            code: "END_UNCONFIRMED",
-            what: "the read",
-            after: "start",
-          },
-          cause: failureOf(AggregateError, {
-            errors: [
-              unconfirmed,
-              expect.objectContaining({
-                message:
-                  "the read failed without confirming the end of the tree it ran",
-              }),
-            ],
-          }),
+        failureOf(TreeCallFailure, {
+          detail: { code: "TREE_UNCONFIRMED", what: "the read" },
+          cause: unconfirmed,
         })
       );
       expect(existsSync(dataDir)).toBe(true);
@@ -224,8 +216,8 @@ describe("a product call that runs a tree", () => {
         cause: failureOf(AggregateError, {
           errors: [
             refused,
-            expect.objectContaining({
-              message: "the read failed and the test did not take it",
+            failureOf(TestAcquireFailure, {
+              detail: { code: "RUN_FAILURE_UNTAKEN", what: "the read" },
             }),
           ],
         }),
@@ -304,9 +296,8 @@ it(
             expect.objectContaining({
               message: "exactly one notification channel is supported, got 0",
             }),
-            expect.objectContaining({
-              message:
-                "the test server failed before listening, so there is no address to confirm its end another way",
+            failureOf(FailedStartEndFailure, {
+              detail: { code: "NOT_LISTENED", what: "the test server" },
             }),
           ],
         }),
@@ -363,9 +354,8 @@ it(
             expect.objectContaining({
               message: "exactly one notification channel is supported, got 0",
             }),
-            expect.objectContaining({
-              message:
-                "the test server was not expected to fail its start, so its end is not confirmed",
+            failureOf(FailedStartEndFailure, {
+              detail: { code: "NOT_EXPECTED", what: "the test server" },
             }),
           ],
         }),
@@ -535,8 +525,9 @@ describe("an Event stream subscription", () => {
     {
       breaking: "the server cutting the connection",
       breakOn: (peer: WebSocket) => peer.terminate(),
-      failure:
-        /^the Event stream closed before the test closed it \(code 1006\)$/,
+      failure: failureOf(EventStreamFailure, {
+        detail: { code: "CLOSED_BY_PEER", closeCode: 1006, reason: "" },
+      }),
     },
   ])(
     "fails with $breaking after the first frames instead of handing them out",
@@ -566,14 +557,18 @@ describe("an Event stream subscription", () => {
         eventuallyMs,
         "the wait did not end at the close"
       )
-    ).toMatchObject({ message: "the test closed the Event stream" });
+    ).toEqual(
+      failureOf(EventStreamFailure, { detail: { code: "CLOSED_BY_TEST" } })
+    );
     await expect(
       within(
         subscription.received(),
         eventuallyMs,
         "a wait after the close did not end"
       )
-    ).rejects.toThrow("the test closed the Event stream");
+    ).rejects.toEqual(
+      failureOf(EventStreamFailure, { detail: { code: "CLOSED_BY_TEST" } })
+    );
   });
 
   // 기한이 던진 그 실패로 끝나므로 기한이 다시 알리지 않는다.

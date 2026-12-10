@@ -31,6 +31,7 @@ import {
 import {
   acquireServer,
   drivenWorkspace,
+  FailedStartEndFailure,
   fakeClock,
   serverStartMs,
   serverStopMs,
@@ -1133,9 +1134,11 @@ describe("channel replies", () => {
           cause: failureOf(AggregateError, {
             errors: [
               expect.any(FailedStartCleanup),
-              expect.objectContaining({
-                message:
-                  "the server whose start should fail failed to stop what its failed start opened, so its end is not confirmed",
+              failureOf(FailedStartEndFailure, {
+                detail: {
+                  code: "CLEANUP_FAILED",
+                  what: "the server whose start should fail",
+                },
               }),
             ],
           }),

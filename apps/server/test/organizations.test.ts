@@ -2,9 +2,14 @@ import {
   eventListSchema,
   organizationDetailSchema,
 } from "@babojubot/contracts";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { serveTest, serverTestMs, type ServedTest } from "./support.ts";
+import {
+  EventStreamFailure,
+  serveTest,
+  serverTestMs,
+  type ServedTest,
+} from "./support.ts";
 
 const owner = testFolders();
 
@@ -217,15 +222,18 @@ describe("Event stream scopes", () => {
     "refuses to subscribe to an unknown organization",
     async () => {
       const t = await serveTest(owner);
+      const notFound = failureOf(EventStreamFailure, {
+        detail: { code: "UPGRADE_REFUSED", status: 404 },
+      });
       await expect(
         t.subscribe({
           kind: "organization",
           organizationId: crypto.randomUUID(),
         })
-      ).rejects.toThrow(/404/);
+      ).rejects.toEqual(notFound);
       await expect(
         t.subscribe({ kind: "organization", organizationId: "nope" })
-      ).rejects.toThrow(/404/);
+      ).rejects.toEqual(notFound);
     },
     serverTestMs(2)
   );
@@ -236,7 +244,11 @@ describe("Event stream scopes", () => {
       const t = await serveTest(owner);
       await expect(
         t.subscribe({ kind: "all" }, { origin: "http://evil.example" })
-      ).rejects.toThrow(/403/);
+      ).rejects.toEqual(
+        failureOf(EventStreamFailure, {
+          detail: { code: "UPGRADE_REFUSED", status: 403 },
+        })
+      );
       // 같은 출처는 연결된다.
       await t.subscribe({ kind: "all" }, { origin: t.baseUrl });
     },

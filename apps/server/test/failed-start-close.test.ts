@@ -5,12 +5,13 @@ import {
   testDatabaseStartMs,
 } from "@babojubot/db/testing";
 import { outerMarginMs } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import { FailedStartCleanup } from "../src/index.ts";
 import {
   acquireServer,
   drivenWorkspace,
+  FailedStartEndFailure,
   servedReleaseMs,
   serverStartMs,
   serverStopMs,
@@ -129,10 +130,12 @@ it(
       cause: {
         errors: [
           expect.any(FailedStartCleanup),
-          {
-            message:
-              "the server whose start fails failed to stop what its failed start opened, so its end is not confirmed",
-          },
+          failureOf(FailedStartEndFailure, {
+            detail: {
+              code: "CLEANUP_FAILED",
+              what: "the server whose start fails",
+            },
+          }),
         ],
       },
     });
@@ -154,10 +157,12 @@ it(
       cause: {
         errors: [
           { message: "exactly one notification channel is supported, got 2" },
-          {
-            message:
-              "the server whose start fails failed before listening, so there is no address to confirm its end another way",
-          },
+          failureOf(FailedStartEndFailure, {
+            detail: {
+              code: "NOT_LISTENED",
+              what: "the server whose start fails",
+            },
+          }),
         ],
       },
     });

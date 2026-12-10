@@ -40,7 +40,7 @@ import {
   childEnded,
 } from "./files-volume.ts";
 
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import {
   allOwned,
   ownedTreeCall,
@@ -294,7 +294,11 @@ it.each(["파일", "폴더", "정션"] as const)(
   (kind) => {
     expect(() =>
       c34ShortName(kind, { ok: false, output: "COM unavailable" })
-    ).toThrow(`${kind} 짧은 이름 조회 실패: COM unavailable`);
+    ).toThrow(
+      failureOf(ShortNameQueryFailure, {
+        detail: { code: "QUERY_FAILED", kind, output: "COM unavailable" },
+      })
+    );
   }
 );
 it.for([

@@ -43,7 +43,11 @@ import {
 } from "../../../scripts/live/processes.mjs";
 import { attemptAll } from "@babojubot/contracts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
-import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import {
+  drivenTestFolders,
+  failureOf,
+  testFolders,
+} from "@babojubot/process/testing";
 import {
   outerMarginMs,
   preparingProcessMs,
@@ -1141,8 +1145,10 @@ describe("scene server cleanup", () => {
       }),
       fakeDisposeReleaseMs
     );
-    await expect(driven.cleanup()).rejects.toThrow(
-      `the scene server did not remove its home ${home} (unconfirmed)`
+    await expect(driven.cleanup()).rejects.toEqual(
+      failureOf(SceneHomeFailure, {
+        detail: { code: "HOME_NOT_REMOVED", home, end: "unconfirmed" },
+      })
     );
     expect(existsSync(harnessDir)).toBe(true);
   });
