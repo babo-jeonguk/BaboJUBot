@@ -313,7 +313,7 @@ const vanish = `{
 }
 `;
 withLinks.each(["gone", "file", "folder"])(
-  "names a link that is %s right after it is seen as a changed file",
+  "names a link that is %s right after it is seen as a changed file, not a server error",
   async (then) => {
     const { base } = await organizations();
     const link = path.join(base, "organization-one", "shared", "link.md");

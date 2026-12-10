@@ -698,7 +698,7 @@ withLinks(
 );
 
 withLinks(
-  "names a link loop",
+  "names a link loop instead of reporting a missing file",
   async () => {
     const { root, shared } = await folder();
     await symlink("b.md", path.join(shared, "a.md"));
