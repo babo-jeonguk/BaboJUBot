@@ -835,13 +835,33 @@ it(
     );
     await mkdir(path.join(root, "providers", "codex"), { recursive: true });
     await writeFile(path.join(root, "providers", "codex", "processes"), "");
+    // 읽지 못한 연결의 앞뒤 연결에 다른 부팅의 기록을 하나씩 둔다: 이어서 가면 둘 다 지운다.
+    const others = ["claude", "opencode"].map((provider) =>
+      path.join(root, "providers", provider, "processes")
+    );
+    for (const directory of others) {
+      await mkdir(directory, { recursive: true });
+      const finished = finishedPid();
+      await writeFile(
+        path.join(directory, `${finished}.json`),
+        JSON.stringify({
+          pid: finished,
+          start: testStart(),
+          group: finished,
+          boot: "another-boot",
+          lease: "x",
+        })
+      );
+    }
     warn.mockClear().mockImplementation(() => {});
 
-    await recover(0, root);
+    await recover(2, root);
 
     expect(loggedCodes(warn.mock.calls)).toEqual(["ENOTDIR"]);
+    for (const directory of others)
+      expect(await readdir(directory)).toEqual([]);
   },
-  runnerMs([folderMakeMs, recoveryMs(0)])
+  runnerMs([folderMakeMs, childCommandMs, recoveryMs(2)])
 );
 
 // 복구와 같은 자리·같은 이름 판정으로 남은 기록의 번호만 돌려주되, 복구와 달리 읽지 못한 자리를 넘기지 않고 던진다.

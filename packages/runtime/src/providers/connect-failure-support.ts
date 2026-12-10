@@ -396,7 +396,7 @@ async function releaseHeld({ socket, closed }: ReturnType<typeof heldSocket>) {
   if (!socket.destroyed)
     socket.destroy(
       codeError(
-        "a held connect was given up at the double's reset",
+        holdsMessage({ code: "GIVEN_UP_AT_RESET", what: "a held connect" }),
         "ECONNABORTED"
       )
     );
@@ -625,7 +625,7 @@ async function confirmRealCloses(fault: CloseFault, deadline: Deadline) {
  * 지우기는 소유자의 마지막 단계가 모든 놓기·판정이 실패 없이 끝났을 때만 한다. 거절의 모양은 읽지 않는다.
  * 대역이 아무것도 실패시키지 않았는데 거절했거나 실패를 알렸는데 닫기가 이행했으면 맞지 않으므로 던진다(목록은 비고 폴더는 남는다).
  */
-function ownKeptRelays(
+function keptRelaysJudgement(
   owner: Owner,
   fault: CloseFault,
   ending: () => Promise<unknown>
@@ -636,7 +636,7 @@ function ownKeptRelays(
     { removeFolders: (folders) => folders },
     "the relay folders a close fault kept"
   );
-  owner.own(async (deadline) => {
+  return async (deadline: Deadline) => {
     const ended = await deadline
       .within(ending(), "the relays did not close")
       .then(
@@ -653,7 +653,7 @@ function ownKeptRelays(
     }
     if (fault.failedAt.length === 0) throw ended.failure;
     kept.push(...fault.failedAt.map((address) => path.dirname(address)));
-  }, "the relays a close fault kept");
+  };
 }
 
 /**
@@ -668,7 +668,10 @@ export function failingRelayCloses(
 ) {
   const fault: CloseFault = { code, at, failedAt: [], closing: [] };
   serverFaults.close = fault;
-  ownKeptRelays(owner, fault, closing);
+  owner.own(
+    keptRelaysJudgement(owner, fault, closing),
+    "the relays a close fault kept"
+  );
   return { failedAt: fault.failedAt as readonly string[] };
 }
 
@@ -687,7 +690,8 @@ export function failingRelayClosesDuring<T>(
   // 제품 호출은 소유자의 획득이다: 등록한 뒤 무장의 문맥에서 시작하고, 호출이 결과 전에 던져도 그 실패를 거절된 결과로 받는다.
   // 무장의 끝은 정리의 첫 동기 단계라 그 뒤에 시작한 닫기는 결함에 걸리지 않는다. 무장 함수는 불린 순간 잡는다.
   const { run } = closeCalls;
-  // 호출의 거절은 "중계의 끝을 확인하지 못함"일 수 있어 거절만으로는 끝을 모른다: 대역이 잡은 진짜 닫기가 모두 닫혔는지로 끝을 확인한다.
+  // 호출의 거절은 "중계의 끝을 확인하지 못함"일 수 있어 거절만으로는 끝을 모른다: 남긴 중계의 판정이 진짜 닫기가 모두 닫혔는지로 끝을 확인한다.
+  const judged = keptRelaysJudgement(owner, fault, () => result);
   const result = acquireRun(
     owner,
     () =>
@@ -705,9 +709,8 @@ export function failingRelayClosesDuring<T>(
     "the call a relay close fault arms",
     {
       startMs: callEndMs,
-      endConfirmedBy: (deadline) => confirmRealCloses(fault, deadline),
+      endConfirmedBy: judged,
     }
   );
-  ownKeptRelays(owner, fault, () => result);
   return { failedAt: fault.failedAt as readonly string[], result };
 }

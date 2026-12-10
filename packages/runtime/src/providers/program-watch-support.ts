@@ -71,7 +71,7 @@ function problemCauses(problem: Problem) {
 
 type ProgramWatchDetail =
   | { code: "NOT_RETURNED"; owner: string }
-  | { code: "LATE_ACTIVITY"; owner: string; activity: unknown }
+  | Extract<Problem, { code: "LATE_ACTIVITY" }>
   | { code: "RUN_PROBLEMS"; what: string; problems: Problem[] };
 
 function programWatchMessage(detail: ProgramWatchDetail) {

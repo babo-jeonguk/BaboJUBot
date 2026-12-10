@@ -263,7 +263,7 @@ export function acquireClosable<T extends Closable>(
 }
 
 /**
- * 소유자의 확인 시한은 취소 뒤 실행이 끝나기까지의 상한 합(`treeRunEndMs`)보다 커야 한다: 작으면 실행이 원인과 함께 끝나기 전에 정리가 확인을 포기한다.
+ * 끝의 확인 시한(`startMs`, 없으면 소유자의 `stopTimeoutMs`)은 취소 뒤 실행이 끝나기까지의 상한 합(`treeRunEndMs`)보다 커야 한다: 작으면 실행이 원인과 함께 끝나기 전에 정리가 확인을 포기한다.
  * 실행의 거절은 "끝을 확인하지 못함"이라 정리가 그 실패로 실패하고 폴더를 남긴다. `endConfirmedBy`를 넘기고 시험이 `rejection`으로 받았을 때만 그 단계가 끝을 정한다.
  */
 export function acquireRun<T>(
