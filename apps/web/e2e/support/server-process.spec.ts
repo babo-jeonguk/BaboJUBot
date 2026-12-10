@@ -274,7 +274,12 @@ test("a Postgres that outlives its removed lock file is not killed and keeps the
   const { postgresPid, folder } = seen;
   if (postgresPid === undefined || folder === undefined)
     throw new Error("the server scope did not start the server");
-  expect(seen.error).toContainFailureOf(ServerProcessFailure, {
+  const ended = seen.error;
+  expect(ended).toBeInstanceOf(AggregateError);
+  if (!(ended instanceof AggregateError)) throw ended;
+  const [postgresLeft, folderKept, ...more] = ended.errors;
+  expect(more).toEqual([]);
+  expect(postgresLeft).toBeFailureOf(ServerProcessFailure, {
     detail: {
       code: "POSTGRES_LEFT",
       label,
@@ -282,7 +287,7 @@ test("a Postgres that outlives its removed lock file is not killed and keeps the
       output: readyOutput,
     },
   });
-  expect(seen.error).toContainFailureOf(ServerProcessFailure, {
+  expect(folderKept).toBeFailureOf(ServerProcessFailure, {
     detail: {
       code: "FOLDER_KEPT",
       label,
