@@ -297,7 +297,7 @@ export function resourceOwner(
    * 도착 기다림과 `end`는 대조하지 않는다: 도착은 끝이 아니고, `end`는 그 획득의 `startMs`로 기다린다.
    */
   const waitLongerThanConfirmed = (
-    entry: Entry,
+    entry: Pick<Entry, "what" | "startMs">,
     ms: number,
     failure: string
   ): Promise<never> | undefined =>
@@ -325,7 +325,9 @@ export function resourceOwner(
       acquiredWithin(acquired, ms, failure, { expired })
     );
   }
-  const bodyWithin = ownerWithin(bodyWithinFailing);
+  const bodyWithin = ownerWithin(bodyWithinFailing, (ms, failure, what) =>
+    waitLongerThanConfirmed({ what, startMs: stopTimeoutMs }, ms, failure)
+  );
   function acquiredRejection(
     acquired: Acquiring<unknown>,
     ms: number,

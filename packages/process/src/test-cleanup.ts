@@ -14,7 +14,7 @@ import { listenAttempt } from "./listen-attempt.ts";
 import { reportedPid, withinDeadline, type Deadline } from "./test-support.ts";
 import { runTree } from "./launch.ts";
 import { realWithin } from "./within-support.ts";
-import { ownerWithinFailing } from "./owner-within.ts";
+import { ownerStartWithin, ownerWithinFailing } from "./owner-within.ts";
 import {
   FolderCleanupFailure,
   ProcessCheckFailure,
@@ -325,14 +325,16 @@ export async function ownedTreeRun(
 }> {
   const { maxOutputBytes = ownedTreeRunOutputBytes, ...options } = launch;
   const ms = ownedTreeRunMs(launch.limitMs);
-  const run = await ownerWithinFailing(
+  const run = await ownerStartWithin(
     owner,
-    acquireRun(
-      owner,
-      (signal) =>
-        runTree({ ...options, signal, maxOutputBytes, overflow: "stop" }),
-      what
-    ),
+    () =>
+      acquireRun(
+        owner,
+        (signal) =>
+          runTree({ ...options, signal, maxOutputBytes, overflow: "stop" }),
+        what
+      ),
+    what,
     ms,
     `${what} did not end`,
     () => new TreeRunFailure({ code: "NOT_ENDED", what, ms })

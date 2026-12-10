@@ -1084,7 +1084,7 @@ describe("ownedTreeRun", () => {
     runTestMs
   );
 
-  // 소유자가 실행의 끝을 확인하는 시한이 실행이 쓸 수 있는 시간보다 짧으면 정리가 정상 길의 끝을 기다리지 못한다. 기다리기 전에 거절한다.
+  // 소유자가 실행의 끝을 확인하는 시한이 실행이 쓸 수 있는 시간보다 짧으면 정리가 정상 길의 끝을 기다리지 못한다. 띄우기 전에 거절한다.
   it(
     "refuses an owner that confirms a run's end sooner than the run may take",
     async () => {
