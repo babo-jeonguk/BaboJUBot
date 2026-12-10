@@ -734,10 +734,14 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
  * macOS는 거두기 전의 프로세스만 남은 그룹에 EPERM으로 답해(`processAlive`가 원인과 함께 던짐) 그것만 아직 있음으로 보고 다시 본다.
  */
 async function groupEnded(child: ChildProcess, deadline: Deadline) {
-  const ms = deadline.remainingMs();
-  await deadline.within(
+  const stage = `the process group of server ${child.pid} to empty`;
+  // 시한은 기한 하나다. 기한이 다 되면 묻기가 그 표시로 끝나(거절하지 않는다) 기한이 이 단계 이름과 함께 알리고 늦은 실패를 남기지 않는다.
+  // 묻기 자신의 상한은 기한 뒤에 여유를 둬 닿지 않는다.
+  const limitMs = deadline.remainingMs() + outerMarginMs;
+  const seen = await deadline.within(
     pollUntil(
-      () => {
+      (): true | "deadline used up" | undefined => {
+        if (deadline.remainingMs() === 0) return "deadline used up";
         try {
           return processAlive(-child.pid!) ? undefined : true;
         } catch (error) {
@@ -750,17 +754,15 @@ async function groupEnded(child: ChildProcess, deadline: Deadline) {
         }
       },
       {
-        timeoutMs: ms,
+        timeoutMs: limitMs,
         intervalMs: 20,
-        expired: () =>
-          new TimeoutFailure(
-            `the process group of server ${child.pid} still has members after the server ended`,
-            ms
-          ),
+        expired: () => new TimeoutFailure(stage, limitMs),
       }
     ),
-    `the process group of server ${child.pid} to empty`
+    stage
   );
+  // 기한의 타이머보다 먼저 남은 시간이 0이 되면 여기서 실패한다: 그룹이 빈 것을 보지 못했다.
+  if (seen !== true) throw new TimeoutFailure(stage, limitMs - outerMarginMs);
 }
 
 function testFolder(prefix = "babojubot-main-test-") {
