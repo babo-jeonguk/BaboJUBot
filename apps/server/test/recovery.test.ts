@@ -364,7 +364,7 @@ describe("server restart recovery", () => {
 const goalMessage =
   "목표: 음성 인식 오류율을 절반으로 줄인다\n완료 기준: 공개 평가셋 WER 10% 이하";
 
-describe("accepted steer across a restart (#159)", () => {
+describe("accepted steer across a restart", () => {
   it(
     "hands a message the stopped run had accepted by steering to the run after the first restart, once, and keeps both runs' records",
     async () => {

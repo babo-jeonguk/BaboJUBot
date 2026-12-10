@@ -535,7 +535,7 @@ describe("usage in the run detail", () => {
   );
 });
 
-describe("usage numbers outside the contract (#140)", () => {
+describe("usage numbers outside the contract", () => {
   it(
     "keeps a successful result, its next session and the other figures, and leaves only the bad figure unreported",
     async () => {

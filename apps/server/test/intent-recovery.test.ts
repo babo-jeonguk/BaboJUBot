@@ -383,7 +383,7 @@ async function heldOtherOrganization(
   };
 }
 
-describe("execution intent recovery across a server restart (#150)", () => {
+describe("execution intent recovery across a server restart", () => {
   it(
     "returns the first result of a write committed before the response was lost, both to the next run before the model and to a retransmission with a new token",
     async () => {
@@ -910,7 +910,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
   );
 });
 
-describe("recovery delivery and stored records at the edges (#150 PR #164 review)", () => {
+describe("recovery delivery and stored records at the edges", () => {
   /** 다음 Lead 요청 조립의 작업 폴더 준비(`Workspaces.forRun`)를 바꾼다. 정산과 모델 호출 사이의 경계를 고정한다. */
   const onLeadAssemble = (
     leadId: string,
@@ -1381,7 +1381,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
   );
 });
 
-describe("recovery delivery confirmed by the provider's session and counted across restarts (#150 PR #164 review round 2)", () => {
+describe("recovery delivery confirmed by the provider's session and counted across restarts", () => {
   /** 서버 재시작 뒤 복구 깨우기를 받은 Lead 요청을 프로바이더가 모델을 부르기 전에 실패로 끝낸다(세션 없음). `times`번까지. */
   const failBeforeModel = (
     agents: ReturnType<typeof scriptedAgents>,
@@ -1605,7 +1605,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
   );
 });
 
-describe("file artifact preparation outside the locks and its settlement through the shared write path (#142)", () => {
+describe("file artifact preparation outside the locks and its settlement through the shared write path", () => {
   /** 조직 폴더에 파일을 쓰고 그 경로를 가리키는 산출물 입력을 만든다. */
   const fileOf = async (
     held: RunRequest,
