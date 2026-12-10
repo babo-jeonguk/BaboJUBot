@@ -11,30 +11,22 @@ import {
   type DockerEnvironment,
 } from "@babojubot/runtime";
 
-/**
- * 서버가 자기 컨테이너에 붙이고 시작 정리에서 고르는 주인 표식(`babojubot.owner`). 절대 경로로 받은 제품 폴더의 SHA-256 앞
- * 16자다. 같은 Docker를 쓰는 다른 제품 폴더의 컨테이너는 이 값이 달라 건드리지 않는다.
- */
+/** 같은 Docker를 쓰는 다른 제품 폴더의 컨테이너는 이 값이 달라 건드리지 않는다. */
 export function containerOwner(productHome: string): string {
   return createHash("sha256").update(productHome).digest("hex").slice(0, 16);
 }
 
-/** 격리 실행을 시작하지 않은 이유. 제품이 쓴 안내라 실행 시도의 실패 문장으로 그대로 보인다. */
+/** 제품이 쓴 안내라 실행 시도의 실패 문장으로 그대로 보인다. */
 export class IsolationError extends Error {}
 
-/** 실행 시도·세션 정비가 돌 곳과 그때의 조직 도구 주소. */
 export type Placement = { execution?: "container"; toolsBaseUrl: string };
 
-/** 격리 실행에 필요한 연결의 면: 실제 프로그램 연결인지와 인증 중계. */
 export type IsolationTarget = Pick<
   ProviderConnection,
   "isolatable" | "credentialRelay"
 >;
 
-/**
- * 인증 중계 때문에 격리 실행을 할 수 없는 이유(#148). 로그인 원본은 컨테이너에 넣지 않으므로, 중계가 없거나 기존 구독으로 검증되지 않았으면
- * 실행하지 않는다(다른 경로로 원본을 넘기지 않는다). 중계가 연결의 로그인을 읽지 못해 실패 상태면 복구 전까지 새 실행을 막는다.
- */
+/** 로그인 원본은 컨테이너에 넣지 않으므로, 중계가 없거나 검증되지 않았으면 다른 경로로 원본을 넘기지 않고 실행하지 않는다. */
 function relayRefusal(
   target: IsolationTarget
 ): "credential_relay_unverified" | "credential_relay_failed" | null {
@@ -54,42 +46,29 @@ type Safety =
   | { status: "safe"; toolsBaseUrl: string }
   | { status: "unsafe" | "unavailable" };
 
-/** 격리 안전 확인 하나를 기다리는 시한의 기본값(ms). `IsolationGate`에 `timeoutMs`를 주지 않으면 이 값이다. */
 export const isolationCheckTimeoutMs = 60_000;
 
-/**
- * 격리 실행의 관문(#102, #149). 실행 시도 컨테이너에는 네트워크가 없고 실행 시도 밖의 중계(runtime relay)만 바깥·조직 도구로 잇는다.
- * 확인은 같은 컴퓨터의 Linux Docker Engine·이 제품 판의 이미지인지 본 뒤, 실행 시도와 같은 권한·중계의 시험 컨테이너로
- * 네트워크 장치가 없고 이 컴퓨터의 주소(사용자 API·DB 포트)에 직접 닿지 않으며, 중계를 거쳐도 그 포트가 열리지 않고,
- * 중계를 거친 조직 도구에는 닿는지(양성 대조) 본다.
- * 확인은 한 번 하고 결과를 나눠 쓰며 준비 확인을 다시 할 때 새로 한다. 확인을 통과하지 않으면 실제 연결은
- * 준비안됨이고 실행 시도는 컨테이너에서도 이 컴퓨터에서도 시작하지 않는다. 닫으면 진행 중인 확인을 끝내고 그 뒤로는 확인하지 않는다(격리 환경 없음).
- * Windows는 Docker 격리를 지원하지 않으므로 격리를 켜면 실제 연결은 준비안됨(격리 환경 없음)이고 실행 시도는 이 컴퓨터에서도 시작하지 않는다.
- */
+/** 확인은 한 번 하고 결과를 나눠 쓰며 준비 확인을 다시 할 때 새로 한다. 닫으면 진행 중인 확인을 끝내고 그 뒤로는 확인하지 않는다. */
 export class IsolationGate {
   readonly #docker: DockerEnvironment | undefined;
   readonly #protectedPorts: () => number[];
   readonly #readIsolated: () => Promise<boolean>;
   readonly #hostUrl: () => string;
   readonly #timeoutMs: number;
-  /** 이 컴퓨터의 운영체제가 Windows인지. Windows는 Docker 격리를 지원하지 않는다. */
   readonly #windows: boolean;
-  /** 관문의 수명. 닫으면 진행 중인 확인을 끝내고 새 확인을 하지 않는다. */
   readonly #lifetime = new AbortController();
   #current: Promise<Safety> | undefined;
-  /** 결과가 정해진 안전 확인. 아직 없는 확인을 기다리는 실행 시도만 진행 문구를 남긴다. */
+  /** 아직 없는 확인을 기다리는 실행 시도만 진행 문구를 남긴다. */
   readonly #settled = new WeakSet<Promise<Safety>>();
 
   constructor(options: {
     docker: DockerEnvironment | undefined;
-    /** 컨테이너에서 막혀야 하는 이 컴퓨터의 포트(사용자 API·DB). 부를 때 읽는다(사용자 API 포트는 listen 뒤에 정해짐). */
+    /** 사용자 API 포트는 listen 뒤에 정해지므로 부를 때 읽는다. */
     protectedPorts: () => number[];
     readIsolated: () => Promise<boolean>;
-    /** 격리하지 않는 실행의 조직 도구 주소(사용자 API 주소). */
     hostUrl: () => string;
-    /** 안전 확인 한 번의 시한. 넘으면 격리 환경 없음이다. 기본 60초. */
+    /** 넘으면 격리 환경 없음이다. */
     timeoutMs?: number;
-    /** 이 컴퓨터의 운영체제. Windows는 Docker 격리를 지원하지 않아 격리 환경 없음으로 둔다(docs/providers.md 격리 실행). 기본 process.platform. */
     platform?: NodeJS.Platform;
   }) {
     this.#docker = options.docker;
@@ -120,7 +99,7 @@ export class IsolationGate {
     this.#current = undefined;
   }
 
-  /** `waiting`은 아직 끝나지 않은 안전 확인을 기다리게 될 때 한 번 부른다(실행 활동의 진행 문구). */
+  /** `waiting`은 아직 끝나지 않은 안전 확인을 기다리게 될 때 한 번 부른다. */
   async place(
     target: IsolationTarget | undefined,
     waiting?: () => void
@@ -147,7 +126,7 @@ export class IsolationGate {
     );
   }
 
-  /** 준비 확인에서 먼저 보는 결과. 중계가 실패 상태면 로그인을 다시 읽어 보고, 실패할 때와 다른 로그인이 읽히면 풀어 준다(사용자가 로그인을 고친 뒤의 확인이 복구 경로다). */
+  /** 중계가 실패 상태면 로그인을 다시 읽어 보고, 실패할 때와 다른 로그인이 읽히면 풀어 준다(로그인을 고친 뒤의 확인이 복구 경로다). */
   async readiness(
     target: IsolationTarget | undefined
   ): Promise<ProviderReadinessCheck | null> {
@@ -216,8 +195,8 @@ export class IsolationGate {
         .flatMap((interfaces) => interfaces ?? [])
         .map((address) => address.address)
         .filter((address) => !address.startsWith("fe80:"));
-      // 중계는 요청한 이름을 정규 형태(`normalizeHost`)로 바꿔 목록과 비교하므로 목록도 그 형태로 적는다. 장치 주소는 줄인 형태("::1")로 오므로
-      // 그대로 적으면 목록에 없는 목적지(destination_not_allowed)로 거부되어, 주소 확인이 막는지 확인하지 못한 것으로 끝났다.
+      // 중계는 요청한 이름을 정규 형태(`normalizeHost`)로 바꿔 목록과 비교하므로 목록도 그 형태로 적는다.
+      // 장치 주소를 받은 그대로 적으면 목록에 없는 목적지로 거부되어 주소 확인이 막는지 보지 못한다.
       const hosts = [
         ...new Set(
           ["127.0.0.1", ...addresses].map((address) => {
@@ -258,13 +237,12 @@ export class IsolationGate {
     }
   }
 
-  /** 지난 실행이 남긴 이 제품 폴더의 컨테이너를 지운다. Windows는 격리 실행이 컨테이너를 띄우지 않으므로(안전 확인과 같은 규칙) Docker를 부르지 않고, Docker 환경이 없어도 하지 않는다. 지우지 못하면 던진다. */
+  /** Windows는 격리 실행이 컨테이너를 띄우지 않으므로 Docker를 부르지 않는다. */
   async removeOrphans(): Promise<void> {
     if (this.#windows) return;
     await this.#docker?.removeOrphans();
   }
 
-  /** 관문을 닫는다. 진행 중인 확인은 격리 환경 없음으로 끝나고 그 뒤로는 확인하지 않는다. */
   async close(): Promise<void> {
     this.#lifetime.abort();
   }

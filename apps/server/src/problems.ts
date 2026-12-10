@@ -16,7 +16,7 @@ import type {
 } from "@babojubot/db";
 import type { ProviderChoiceProblem } from "./providers.ts";
 
-/** 도구 규칙의 거부 → 응답 코드·HTTP 상태. 사용자 지도 편집의 지도 규칙 거부도 이 표를 쓴다. */
+/** 사용자 지도 편집의 지도 규칙 거부도 이 표를 쓴다. */
 export type ToolProblem =
   | ProposalProblem
   | TaskRuleProblem
@@ -59,10 +59,6 @@ export const problemResponses: Record<ToolProblem, [OrgToolErrorCode, number]> =
     file_unreadable: ["file_unreadable", 422],
   };
 
-/**
- * 사용자가 대시보드(사용자 HTTP)나 가짜 채널에서 한 일의 거부 → 응답 코드·HTTP 상태. 응답 본문은 `{ error: { code } }`다.
- * 지도 규칙의 거부는 조직 도구 표를 그대로 쓴다.
- */
 export type OwnerRefusal =
   | DecisionRefusal
   | ResultDecisionRefusal

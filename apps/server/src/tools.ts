@@ -91,31 +91,26 @@ const scopeLabel = {
   agent: "에이전트 기억",
 } as const;
 
-/** 공개 요약에 쓰는 글자 수. */
 const chars = (text: string) => [...text].length;
 
 const quote = (text: string) =>
   `“${chars(text) > 60 ? `${[...text].slice(0, 60).join("")}…` : text}”`;
 
-/** 처리 함수가 검사를 통과한 호출 하나에 쓰는 응답 수단. */
 type ToolReply = {
   run: ActiveRun;
-  /** 쓰기 도구: 실행 의도를 수락할 때 고정한 원본 자료(`record_artifact`의 파일 읽기 결과). 없으면 `undefined`. */
+  /** 실행 의도를 수락할 때 고정한 원본 자료(`record_artifact`의 파일 읽기 결과). */
   source: unknown;
-  /** 거부 응답. */
   refuse: (status: number, code: OrgToolErrorCode) => void;
-  /** 읽기 도구의 공개 요약을 남기고 값을 돌려준다. 그 사이 실행 시도가 끝났으면 401. */
+  /** 그 사이 실행 시도가 끝났으면 401. */
   read: (summary: string, value: unknown) => Promise<void>;
-  /** 쓰기 도구 호출 하나: 공개 활동 요약과 그 요청의 같은 호출 키. */
   call: (summary: string) => ToolCall;
-  /** 쓰기 결과를 응답으로. */
   write: <T, P extends ToolProblem>(
     result: ToolWrite<T, P>,
     status?: number
   ) => Promise<void>;
 };
 
-/** 도구별 처리 함수. 입력 검사와 Role·단계 검사를 통과한 입력만 받는다. 공개 활동 요약은 처리 결과에 달려 있어 여기서 정한다. */
+/** 입력 검사와 Role·단계 검사를 통과한 입력만 받는다. */
 type ToolHandlers = {
   [T in OrgToolName]: (
     input: OrgToolParsedInput<T>,
@@ -123,7 +118,6 @@ type ToolHandlers = {
   ) => Promise<void>;
 };
 
-/** 작업자 추가 응답 상태: 결과 갈래마다 여기서 정한다. */
 function addWorkerHttpStatus(
   result: ToolWrite<AddWorkerResult, AddWorkerProblem>
 ): number {
@@ -137,7 +131,6 @@ function addWorkerHttpStatus(
   }
 }
 
-/** 수락 때 원본 자료를 고정하는 도구의 입력. 도구가 늘면 여기서 정한다. */
 function artifactInput(
   name: OrgToolName,
   input: unknown
@@ -180,13 +173,7 @@ function artifactInput(
   }
 }
 
-/**
- * 조직 도구 HTTP. 사용자 API와 따로 실행 시도별 토큰으로만 인증하고, 조직·에이전트·실행 시도는 토큰에서만 정한다.
- * 경로는 도구 목록(contracts `orgTools`)에서 만든다. 실행 중이 아닌 실행 시도의 토큰은 읽기까지 모두 거부한다.
- * 모든 도구는 먼저 Role·생애주기 단계 규칙(core `checkToolCall`)을 통과해야 하며, 거부한 호출은 Event log에 남는다.
- * 그다음 같은 호출 키와 입력(경로 변수와 본문/query를 합친 하나)을 검사하고 도구별 처리 함수에 넘긴다.
- * 성공한 호출은 그 실행 시도의 공개 활동에 요약을 남긴다. 다른 에이전트를 깨운 쓰기는 commit 뒤 그 에이전트의 실행 시도를 촉진한다.
- */
+/** 조직·에이전트·실행 시도는 토큰에서만 정한다. 실행 중이 아닌 실행 시도의 토큰은 읽기까지 모두 거부한다. */
 export function orgToolsRouter({
   db,
   hub,
@@ -217,7 +204,7 @@ export function orgToolsRouter({
     source: "control_plane",
     activity: { type: "org_tool", tool, summary },
   });
-  /** 읽기 도구의 요약을 남긴다. 그 사이 실행 시도가 끝났으면 false. */
+  /** 그 사이 실행 시도가 끝났으면 false. */
   const recordRead = async (
     run: ActiveRun,
     tool: OrgToolName,
@@ -237,7 +224,7 @@ export function orgToolsRouter({
     const token = /^Bearer (\S+)$/.exec(header)?.[1];
     const run = token && (await authenticateRun(db, digestRunToken(token)));
     if (!run) return refuse(res, 401, "invalid_token");
-    // 격리 실행의 중계는 요청에 그 실행 시도의 신원을 덮어써 넣는다(#149). 다른 실행 시도·조직의 토큰은 그 중계로 쓰지 못한다.
+    // 격리 실행의 중계는 요청에 그 실행 시도의 신원을 덮어써 넣으므로 다른 실행 시도·조직의 토큰은 그 중계로 쓰지 못한다.
     const relayOrganization = req.headers[relayIdentityHeaders.organization];
     if (
       relayOrganization !== undefined &&
@@ -264,10 +251,7 @@ export function orgToolsRouter({
     reason === "role"
       ? failure(403, "forbidden")
       : failure(409, "stage_closed");
-  /**
-   * 쓰기 도구의 `Idempotency-Key` header. 없으면 `null`, 계약 밖이면 `false`.
-   * 같은 키에 다른 입력이 오는지는 경로 변수와 본문의 JSON 표기(실행 의도가 고정하는 입력)의 digest로 가린다.
-   */
+  /** 없으면 `null`, 계약 밖이면 `false`. 같은 키에 다른 입력이 오는지는 경로 변수와 본문의 JSON 표기 digest로 가린다. */
   const keyOf = (req: ToolRequest): string | null | false => {
     if (req.key === undefined) return null;
     const key = idempotencyKeySchema.safeParse(req.key);
@@ -275,10 +259,7 @@ export function orgToolsRouter({
   };
   const digestOf = (request: string) =>
     createHash("sha256").update(request).digest("hex");
-  /**
-   * 경로 변수와 본문(GET이면 query)을 도구 입력 하나로 합친다. 입력이 경로 변수뿐인 읽기 도구는 query를 읽지 않는다.
-   * 본문이 객체가 아니거나 경로 변수와 같은 이름의 칸이 있으면 계약 밖이다(`undefined`).
-   */
+  /** 본문이 객체가 아니거나 경로 변수와 같은 이름의 칸이 있으면 계약 밖이다(`undefined`). 입력이 경로 변수뿐인 읽기 도구는 query를 읽지 않는다. */
   const inputOf = (tool: OrgToolName, req: ToolRequest) => {
     const { params, bodyFields } = orgTools[tool];
     const names: readonly string[] = params;
@@ -292,10 +273,7 @@ export function orgToolsRouter({
     if (Object.keys(rest).some((key) => names.includes(key))) return undefined;
     return { ...rest, ...req.params };
   };
-  /**
-   * 조직 도구 쓰기 결과를 응답으로. 저장 때 단계가 바뀌어 거부됐어도 그 거부의 Event를 같은 commit 뒤 할 일로 알린다.
-   * 도구 규칙의 거부는 `problemResponses`의 응답 코드로 옮긴다.
-   */
+  /** 저장 때 단계가 바뀌어 거부됐어도 그 거부의 Event를 같은 commit 뒤 할 일로 알린다. */
   const respondWrite = async <T, P extends ToolProblem>(
     result: ToolWrite<T, P>,
     status = 201
@@ -323,7 +301,6 @@ export function orgToolsRouter({
   };
   const source = { newId: randomUUID, now };
 
-  /** 연구 지도 쓰기 하나. */
   const mapWrite = async (
     { run, call, write }: ToolReply,
     command: MapCommand,
@@ -346,7 +323,6 @@ export function orgToolsRouter({
     },
     async get_message({ messageId }, { run, refuse, read }) {
       const message = await findMessage(db, run.organizationId, messageId);
-      // 다른 조직의 메시지와 없는 메시지는 같은 응답이다.
       if (!message) return refuse(404, "not_found");
       await read("메시지 하나 조회", message);
     },
@@ -408,7 +384,6 @@ export function orgToolsRouter({
     },
     async get_task({ taskId }, { run, refuse, read }) {
       const task = await findTaskDetail(db, run.organizationId, taskId);
-      // 다른 조직의 작업과 없는 작업은 같은 응답이다.
       if (!task) return refuse(404, "not_found");
       await read(`작업 조회: ${quote(task.title)}`, task);
     },
@@ -460,9 +435,7 @@ export function orgToolsRouter({
         })
       );
     },
-    // 승인 정책이 꺼져 있으면 곧바로 작업자를 만들고(201), 켜져 있으면 승인 요청만 남긴다(202).
-    // Lead가 적은 프로바이더·모델은 하네스 라이브러리처럼 잠금 밖에서 받아 온 모델 목록으로 저장 규칙 안에서 확인한다.
-    // 그래서 같은 호출 키의 재시도는 목록이 바뀌었어도 저장된 결과를 받는다(초기 연구 승인 요청도 같다).
+    // Lead가 적은 프로바이더·모델은 잠금 밖에서 받아 온 모델 목록으로 저장 규칙 안에서 확인하므로, 같은 호출 키의 재시도는 목록이 바뀌었어도 저장된 결과를 받는다.
     async add_worker(input, { run, call, write }) {
       const choice = explicitProposedChoice(input);
       const result = await addWorker(db, run, input, {
@@ -482,7 +455,6 @@ export function orgToolsRouter({
     },
     async get_research_node({ nodeId }, { run, refuse, read }) {
       const node = await findResearchNodeDetail(db, run.organizationId, nodeId);
-      // 다른 조직의 노드와 없는 노드는 같은 응답이다.
       if (!node) return refuse(404, "not_found");
       await read(`연구 노드 조회: ${quote(node.title)}`, node);
     },
@@ -573,7 +545,6 @@ export function orgToolsRouter({
     },
   };
 
-  /** 처리 함수 하나를 부른다. 쓰기 도구면 정산할 실행 의도와 그 원본 자료를 함께 넘긴다. */
   const handle = async (
     name: OrgToolName,
     run: ActiveRun,
@@ -608,7 +579,7 @@ export function orgToolsRouter({
     return response;
   };
 
-  /** 실행 의도가 고정한 입력을 도구 입력으로. 계약 밖이면 `undefined`. */
+  /** 계약 밖이면 `undefined`. */
   const intentInput = (name: OrgToolName, request: IntentRequest) => {
     const { params, body } = request;
     const input = orgTools[name].input.safeParse(
@@ -617,9 +588,6 @@ export function orgToolsRouter({
     return input.success ? input.data : undefined;
   };
 
-  /**
-   * 조직 도구 호출 하나. HTTP와 MCP가 같이 쓴다. 읽기는 Role·단계 검사 뒤 처리하고, 쓰기는 실행 의도(GLOSSARY)로 처리한다(`write`).
-   */
   const dispatch: ToolDispatch = async (name, run, req) => {
     if (!isOrgToolRead(name)) return write(name, run, req);
     const gate = await gateToolCall(db, run, name);
@@ -634,19 +602,8 @@ export function orgToolsRouter({
   };
 
   /**
-   * 쓰기 도구 호출 하나를 실행 의도로 처리한다. 순서는 이 함수만 정하며 전송(HTTP·MCP)은 조립하지 않는다.
-   * 1. 같은 호출 키의 의도가 이미 있으면 도구·입력이 같은지만 보고(다르면 409 `idempotency_conflict`) 그 의도를 처리한다. 정산한 의도는
-   *    지금 단계가 그 쓰기를 막아도 최초 결과를 돌려주고 아무것도 다시 남기지 않는다(새 쓰기가 아님). 처음 조회와 단계 검사 사이에 의도가
-   *    정산되고 단계가 바뀌어도 마찬가지로 최초 결과를 받는다. 토큰은 언제나 지금 실행 시도의 것이어야 한다.
-   * 2. 새 쓰기는 Role·단계와 입력, 도구별 사전 확인(`prepare`)을 통과해야 한다. 그다음 원본 자료(파일 경로 산출물이면 그 파일)를
-   *    어떤 DB 잠금도 쥐지 않은 채 준비한다. 준비가 오래 걸려도 사용자 제어는 기다리지 않는다.
-   * 3. 준비한 입력·원본 자료를 고정해 의도를 수락한다(commit). 그사이 실행 시도가 취소·종료됐으면 401이며 아무것도 남기지 않는다.
-   *    같은 키를 다른 호출이 먼저 수락했으면 그 의도와 원본 자료를 쓴다.
-   * 4. 효과와 최초 결과를 한 transaction으로 정산한다(db `toolWrite`). 그때 실행 시도·Role·단계·작업 소속 등을 잠금 아래에서 다시 본다.
-   *    정산이 실패해도 수락한 의도와 원본 자료는 남아 같은 키의 재전송이나 서버 재시작 뒤 복구가 그것으로 정산한다.
-   * 준비가 던지면(파일을 읽지 못한 서버 쪽 문제) 그 사이 같은 키의 의도를 다른 호출이 수락했는지 본다. 있으면 그 의도를 1처럼 처리하고,
-   * 없으면 원래 오류를 그대로 던지며 의도를 남기지 않는다. 조직 폴더 표식 오류는 이렇게 합치지 않고 그대로 던진다.
-   * 키 없이 온 쓰기도 의도로 남긴다. 서버 재시작 뒤 다음 실행 시도가 그 결과를 받지만, 키가 없으니 같은 호출의 재전송은 가리지 못한다.
+   * 순서는 이 함수만 정하며 전송(HTTP·MCP)은 조립하지 않는다. 원본 자료는 DB 잠금 없이 준비해, 준비가 오래 걸려도 사용자 제어가 기다리지 않게 한다.
+   * 키 없이 온 쓰기도 의도로 남기지만, 키가 없으니 같은 호출의 재전송은 가리지 못한다.
    */
   const write = async (
     name: OrgToolName,
@@ -664,7 +621,7 @@ export function orgToolsRouter({
         return (await findActiveRun(db, run.id))
           ? failure(409, "idempotency_conflict")
           : failure(401, "invalid_token");
-      // 이 기능 전에 남은 기록은 입력을 고정하지 않았다. digest가 같으므로 이번 입력과 같다. 저장된 표기를 읽을 수 없어도 마찬가지다.
+      // 입력을 고정하지 않은 예전 기록도 digest가 같으므로 이번 입력과 같다. 저장된 표기를 읽을 수 없어도 마찬가지다.
       const input = intentInput(
         name,
         decodeIntentRequest(intent.request) ?? fixed
@@ -709,16 +666,11 @@ export function orgToolsRouter({
     }
   };
 
-  /** 새 쓰기의 준비 결과: 수락할 때 고정할 원본 자료, 또는 의도 없이 돌려줄 거부. */
   type Prepared =
     | { kind: "ready"; source: unknown }
     | { kind: "refused"; response: ToolResponse };
 
-  /**
-   * 새 쓰기의 도구별 사전 확인과 원본 자료 준비. DB 잠금 밖에서 돈다. 산출물은 연결 작업이 이 조직의 것인지 먼저 보고(다른 조직의 작업과
-   * 없는 작업은 같은 404이며 파일을 읽지 않는다), 파일 경로가 있으면 지금 경로의 파일을 경로 격리·변경 감지 규칙대로 읽는다.
-   * 읽기의 거부는 고정할 수 있는 결과라 원본 자료가 되고, 정산이 효과 없는 확정 거절로 남긴다. 다른 도구는 원본 자료가 없다.
-   */
+  /** DB 잠금 밖에서 돈다. 읽기의 거부는 고정할 수 있는 결과라 원본 자료가 되고, 정산이 효과 없는 확정 거절로 남긴다. */
   const prepare = async (
     name: OrgToolName,
     run: ActiveRun,
@@ -742,11 +694,8 @@ export function orgToolsRouter({
   };
 
   /**
-   * 서버 재시작으로 끝난 실행 시도가 수락한 실행 의도를 새 실행 시도(`run`)로 정산한다. 모델을 부르기 전에 dispatcher가 부른다.
-   * 지금 Role·단계·승인 규칙과 조직·에이전트 제어를 그대로 거치므로 막힌 쓰기는 효과 없이 확정 거절된다. 입력은 수락 때 고정한 것이고,
-   * 파일 경로 산출물은 그때 읽은 내용이다. 고정한 입력을 읽을 수 없거나 원본 자료가 없거나 기록이 맞지 않으면 정산 전에 `blocked`이며 아무것도
-   * 하지 않는다. 정산 뒤 다시 읽은 의도 기록이 없거나 아직 수락 상태인데 실행 시도가 진행 중이어도 `blocked`·`inconsistent_record`다. 이때는
-   * 정산의 효과가 이미 남았을 수 있다. 정산 중 실행 시도가 끝나면(사용자 제어 취소) `run_finished`다. 일시적 오류는 던지고 호출자가 다시 시도한다.
+   * 정산 뒤 다시 읽은 의도 기록이 없거나 아직 수락 상태인데 실행 시도가 진행 중이면 `inconsistent_record`이며 정산의 효과가 이미 남았을 수 있다.
+   * 일시적 오류는 던지고 호출자가 다시 시도한다.
    */
   const settle: IntentSettler = async (intent, run) => {
     const name = intent.tool as OrgToolName;
@@ -823,7 +772,6 @@ export function orgToolsRouter({
   return { router, settle };
 }
 
-/** 복구 정산 하나의 결과(`orgToolsRouter`의 `settle`). */
 export type IntentSettlement =
   | { kind: "settled" }
   | { kind: "run_finished" }

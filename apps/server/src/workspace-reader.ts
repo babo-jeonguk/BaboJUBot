@@ -1,15 +1,4 @@
-// 조직 폴더 안의 파일 하나를 고정한 폴더에서 읽는 별도 프로세스다. 서버(workspace.ts의 `readPinned`)가 `organizations` 폴더를
-// 현재 폴더로 띄우고, 인수는 JSON `[최대 바이트, 조직 ID, 요청 경로, 작업 폴더, 작업 폴더의 실제 경로]`다. 성공하면 표준 출력에
-// 고른 위치(JSON 한 줄)와 파일 내용을 쓰고, 거부하면 `readerExit`의 코드로 끝난다.
-//
-// Node에는 폴더 핸들로 여는 기능이 없어 경로를 여러 번 확인해도 그 사이의 바꿔치기를 막지 못한다. 작업 폴더는 커널이 폴더
-// 자체를 붙들므로 한 칸씩 들어가며 확인한 폴더인지 보고(@babojubot/files `enterFolder`), 고정된 폴더 안에서 연다(`openRegularFile`).
-// 들어간 뒤에 바깥 경로가 바뀌어도 영향이 없다. 작업 폴더는 프로세스에 하나라 서버 안이 아니라 이 프로세스에서 한다.
-// 요청 경로도 이 프로세스가 고정한 폴더 안에서 한 칸씩 직접 풀고, 링크는 안에 머무는 동안에만 따라간다. 바깥으로 나가는 `..`나
-// 링크는 그 너머를 보지 않고 거부한다. 본 바로 뒤에 바뀐 칸은 `changed`다. 절대 경로의 작업 폴더 부분은 이름 하나씩 대조하고,
-// 나머지는 글자로 먼저 줄이지 않고 상대 경로처럼 걸어가므로 링크 뒤의 `..`는 링크가 가리키는 자리에서 올라간다.
-// 경로를 고정해도 처음 고른 폴더가 다른 조직이면 소용없으므로, 고정한 폴더가 자기 ID를 말하게 해 대조한다.
-// Windows에서는 Win32가 다른 드라이브·장치·스트림으로 읽거나 끝의 점이나 공백을 떼는 이름을 파일 시스템에 닿기 전에 거부한다.
+// Node에는 폴더 핸들로 여는 기능이 없어, 작업 폴더(프로세스에 하나라 서버 밖의 이 프로세스)로 폴더를 붙들고 한 칸씩 확인하며 들어간다.
 // 파일 작업은 차례로 하나씩 기다린다. 동시에 도는 작업이 없어 상대 경로는 늘 그때의 작업 폴더를 기준으로 풀린다.
 import type { BigIntStats } from "node:fs";
 import { lstat, readlink, stat } from "node:fs/promises";
@@ -54,17 +43,13 @@ const typed = (value: string) => {
     : cleaned;
 };
 const separator = windows ? /[\\/]+/ : /\/+/;
-/** Names of a path, without empty names or ".". ".." stays where it is. */
 const names = (value: string) =>
   value.split(separator).filter((name) => name !== "" && name !== ".");
-/**
- * 작업 폴더 부분의 이름 대조. 대소문자까지 같아야 한다. Windows도 폴더마다 대소문자를 가리게 할 수 있어 대소문자만 다른 이름은
- * 다른 폴더일 수 있다. 같은 폴더를 대소문자만 다르게 적은 경로는 밖으로 보는 안전한 오거부다. 드라이브 문자는 늘 같은 드라이브다.
- */
+/** 대소문자까지 같아야 한다. Windows도 폴더마다 대소문자를 가리게 할 수 있어 대소문자만 다른 이름은 다른 폴더일 수 있다(안전한 오거부). */
 const sameName = (a: string, b: string) =>
   a === b ||
   (windows && /^[A-Za-z]:$/.test(a) && a.toLowerCase() === b.toLowerCase());
-/** Windows가 이름 하나를 다른 것으로 읽는 경우의 거부 종료 코드. 없으면 undefined다(Go filepath.IsLocal·os.Root, cap-std, node-tar). */
+/** 없으면 undefined다(Go filepath.IsLocal·os.Root, cap-std, node-tar와 같은 규칙). */
 const windowsName = (name: string) => {
   if (!windows) return undefined;
   // 드라이브 문자로 시작하면 그 드라이브의 현재 폴더 기준이다.
@@ -105,7 +90,6 @@ const inside = (absolute: string, clean: (value: string) => string) => {
   }
   return undefined;
 };
-/** 읽기를 막은 파일 시스템 오류를 거부 이유로 끝낸다. */
 function fail(error: unknown): never {
   process.exit(
     hasErrorCode("ENOENT", "ENOTDIR", "ENAMETOOLONG")(error)
@@ -117,7 +101,7 @@ function fail(error: unknown): never {
           : readerExit.failed
   );
 }
-/** 서버가 넘긴 폴더(조직 폴더·shared)로 들어간다. 확인하지 못하면 표식 불일치처럼 서버 쪽 문제로 끝낸다. */
+/** 확인하지 못하면 표식 불일치처럼 서버 쪽 문제로 끝낸다. */
 async function server(name: string) {
   const entered = await orIfProbeFailed(
     async () => {
@@ -132,7 +116,7 @@ async function server(name: string) {
   );
   if (!entered) process.exit(readerExit.identity);
 }
-/** 걸으며 확인한 폴더로 들어간다. 그 사이 사라지거나 바뀌었으면 `changed`, 확인한 그 폴더에 권한이 없으면 `unreadable`이다. */
+/** 그 사이 사라지거나 바뀌었으면 `changed`, 확인한 그 폴더에 권한이 없으면 `unreadable`이다. */
 async function into(name: string, expected: BigIntStats) {
   let entered: boolean;
   try {
@@ -157,7 +141,7 @@ async function into(name: string, expected: BigIntStats) {
   }
   if (!entered) process.exit(readerExit.changed);
 }
-/** 연 파일을 그 크기만큼 읽는다. 읽는 사이 줄었으면 읽은 만큼이다. */
+/** 읽는 사이 줄었으면 읽은 만큼이다. */
 async function readAll(handle: FileHandle, size: bigint) {
   const buffer = Buffer.alloc(Number(size));
   let length = 0;

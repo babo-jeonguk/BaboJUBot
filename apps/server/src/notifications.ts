@@ -10,12 +10,7 @@ import {
 import type { EventHub } from "./event-hub.ts";
 import { RerunLoop } from "./rerun-loop.ts";
 
-/**
- * 알림 outbox를 채널로 보낸다. 원본은 outbox이고 Event 알림은 빨리 보내라는 신호일 뿐이라, 서버 시작과 주기 확인이
- * 신호를 놓친 항목(commit 뒤 서버 종료, 전송 실패 뒤 재시도 예정)을 다시 찾는다.
- * 한 번에 한 차례만 돌며, 도는 동안 온 신호는 그 차례가 끝난 뒤 한 번 더 돌게 한다. 채널 전송은 DB transaction 밖이다.
- * 채널이 보낸 앱 메시지 번호를 돌려주면 전송 성공을 적을 때 그 알림에 잇는다(글 답장이 가리키는 알림).
- */
+/** 원본은 outbox이고 Event 알림은 빨리 보내라는 신호일 뿐이라, 서버 시작과 주기 확인이 신호를 놓친 항목을 다시 찾는다. 채널 전송은 DB transaction 밖이다. */
 export class NotificationRelay {
   #db: Database;
   #hub: EventHub;
@@ -40,9 +35,9 @@ export class NotificationRelay {
     hub: EventHub;
     channel: NotificationChannel;
     now: () => Date;
-    /** 신호 없이 outbox를 확인하는 간격(ms). 재시도 예정이 지난 항목도 이때 보낸다. */
+    /** 재시도 예정이 지난 항목도 이때 보낸다. */
     pollMs: number;
-    /** claim 유지 시간(ms). 이 안에 정산하지 못한 전송은 만료 뒤 다시 보낸다. */
+    /** 이 안에 정산하지 못한 전송은 만료 뒤 다시 보낸다. */
     leaseMs?: number;
   }) {
     this.#db = options.db;
@@ -62,7 +57,6 @@ export class NotificationRelay {
     this.#loop.request();
   }
 
-  /** 지금 보낼 차례인 알림을 모두 보내 볼 때까지 기다린다. 테스트 helper. */
   async flush() {
     this.#loop.request();
     await this.#loop.settled();
