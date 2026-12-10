@@ -34,7 +34,7 @@ Apply these five questions to fixes as well, and remove even previously accepted
 Assertions must fail when the unit under test breaks.
 
 - **Separate rejections from normal values:** Assert rejections and normal return values separately. When delivery is the contract, verify what the receiving peer (fake program or server) actually observed.
-- **Verify intentional failures by exit code and specific error:** Run intentional failure cases in isolation and assert both the exit code and the specific expected error message (`apps/web/e2e/support/playwright-run.ts`) so an earlier setup error cannot pass as the expected failure.
+- **Verify intentional failures by exit code and stable identifier:** Run intentional failure cases in isolation, assert the exit code, and verify that the only failure reported matches the expected stable identifier (`apps/web/e2e/support/shared-settings.spec.ts`), so an earlier setup error or extra failure does not pass as the expected failure.
 - **Verify presence before inequality:** Before asserting two optional values differ, assert each value is present.
 - **Assert expected items, not counts:** Compare concrete expected entries (order-independently when order is not part of the contract) rather than lengths alone.
 - **Prove ordering with gates:** When ordering is a contract, hold the earlier step with a gate to verify the later step has not started, and verify rejected steps produce no downstream effect.
