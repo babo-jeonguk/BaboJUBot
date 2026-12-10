@@ -29,8 +29,8 @@ import {
 const stopRequest = { type: "babojubot:stop" } as const;
 /**
  * 서버를 띄운 뒤 시작 줄을 기다리는 상한. 서버 시작 전체에는 제품 상한이 없어 시험이 정한다(프로세스 시작·migration·HTTP 듣기는 상한 없음).
- * 임시 cluster 얻기와 내장 Postgres 시작에는 제품 상한이 있고, 내장 Postgres 시작의 상한(75초)은 이 값보다 길다.
- * 이 패키지는 `@babojubot/db`에 기대지 않아 그 이름을 셈하지 않는다. 그보다 늦은 시작은 시작하지 못한 서버로 실패한다.
+ * 임시 cluster 얻기와 내장 Postgres 시작에는 제품 상한이 있고, 내장 Postgres 시작의 상한(75초, server 시험의 `embeddedStartWaitMs`)은
+ * 이 값보다 길다. 이 패키지는 `@babojubot/db`에 기대지 않아 그 이름으로 셈하지 않는다. 이 값보다 늦은 시작은 시작하지 못한 서버로 실패한다.
  */
 const readyTimeoutMs = 60_000;
 /** 서버가 끝난 뒤 그 출력이 끝나기를 기다리는 상한(시작 줄이 늦게 닿을 수 있다). */

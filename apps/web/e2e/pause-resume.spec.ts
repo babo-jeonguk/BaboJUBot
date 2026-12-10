@@ -242,7 +242,7 @@ test("the Lead chat composer follows the Lead: send when idle, stop while runnin
   expect(order("다음에 할 일 하나")).toBe(order("다음에 할 일 둘"));
 });
 
-/** 먼저 시작한 실행 시도가 작다. 실행 시도 목록은 최근 것부터이므로 뒤집어 센다. */
+/** 메시지 본문 → 그 메시지를 받은 실행 시도의 순서 번호. 먼저 시작한 실행 시도가 작다. 실행 시도 목록은 최근 것부터이므로 뒤집어 센다. */
 async function deliveryOrder(
   page: Page,
   org: { api: (path: string) => string }

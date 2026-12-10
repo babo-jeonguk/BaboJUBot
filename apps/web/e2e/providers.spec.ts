@@ -197,7 +197,7 @@ test("the owner picks the Lead's provider when creating an organization and late
   await expect(save).toBeDisabled();
   expect(await stored()).toEqual({ provider: "fake", model: "fake-max" });
 
-  // 다음 실행 시도는 서버가 새 값을 저장했다고 답하고 화면이 그 값을 받아들인 뒤에 시작해야 새 값을 쓴다.
+  // 서버가 새 값을 저장했다고 답하고 화면이 그 값을 받아들인 뒤에 다음 실행 시도를 시작한다.
   const saved = await held.release();
   expect(saved.status()).toBe(200);
   expect(await saved.json()).toMatchObject({ provider: "fake-2", model: null });

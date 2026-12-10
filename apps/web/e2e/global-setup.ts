@@ -8,7 +8,7 @@ import {
 
 // 공용 E2E API 서버. 모든 spec이 이 서버와 DB 하나를 같이 쓴다(화면 preview가 /api를 이 서버로 넘긴다).
 // 수명은 webServer가 아니라 이 globalSetup의 소유자 범위(`withOwner`)가 가진다: webServer는 Windows에서 서버를 taskkill /F로 끝내 정리할 기회를 주지 않는다.
-// 돌려준 정리 함수는 webServer(화면 preview)를 끄기 전에 불리므로 범위의 정리(server-process.ts)를 마칠 때까지 기다린다.
+// 돌려준 정리 함수는 webServer를 끄기 전에 불리므로 범위의 정리(server-process.ts)를 마칠 때까지 기다리고, 정리 실패는 실행 전체의 실패다.
 
 const main = fileURLToPath(
   new URL("../../server/src/main.ts", import.meta.url)
