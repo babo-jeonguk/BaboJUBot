@@ -65,18 +65,11 @@ export type CodexOptions = {
   id?: string;
   label?: string;
   container?: ContainerSettings;
-  /** 인증 중계 설정. 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨: 2026-11-12 실제 구독으로 확인)을 쓴다. */
+  /** 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨)을 쓴다. */
   relay?: { upstream?: string; verified?: boolean };
-  /** 시험이 줄이는 시한(ms). 제품은 기본값(일반 요청 120초, 끼워 넣기 10초, 모델 목록·로그인 갱신 전체 60초)을 쓴다. */
   timeouts?: Partial<Record<keyof typeof defaultTimeouts, number>>;
-  /** 위 시한이 쓰는 시계. 제품은 실제 시계를 쓰고, 시험은 시간을 직접 넘기는 시계를 넣는다(#215). */
   clock?: Clock;
 };
-/**
- * Codex의 인증 중계(#148). Codex의 ChatGPT 로그인은 custom provider(`requires_openai_auth`)를 거쳐 중계로 간다.
- * 중계는 실행 시도의 권한을 연결의 access token과 계정으로 바꿔 넣는다. 갱신은 컨테이너 밖이 맡고,
- * 컨테이너의 로그인 파일에는 갱신 값도 계정도 없다.
- */
 export const codexRelayProfile: RelayProfile = {
   upstream: "https://chatgpt.com/backend-api/codex",
   routes: [
@@ -122,15 +115,9 @@ export const codexRelayProfile: RelayProfile = {
 };
 const relayFailure =
   "인증 중계가 연결의 로그인을 쓰지 못해 실행을 끝냈습니다. 로그인을 확인한 뒤 다시 실행하세요.";
-/**
- * 컨테이너 로그인 파일의 id_token. JWT 모양이지만 payload가 비어 있다. Codex는 id_token이 JWT 모양일 때만
- * Authorization header를 보낸다.
- */
+/** Codex는 id_token이 JWT 모양일 때만 Authorization header를 보내므로, payload가 빈 JWT 모양으로 둔다. */
 const relayIdToken = "eyJhbGciOiJub25lIn0.e30.babojubot-relay";
-/**
- * 컨테이너에 넣는 가짜 로그인. 계정 ID도, OPENAI_API_KEY도, 갱신 값도 없다. 빈 갱신 값과 계정 ID가 없으므로
- * Codex는 갱신도 계정 확인도 하지 않는다. last_refresh를 지금으로 두어 8일 규칙도 걸리지 않는다.
- */
+/** 빈 갱신 값과 계정 ID가 없어 Codex는 갱신도 계정 확인도 하지 않는다. last_refresh를 지금으로 두어 8일 규칙도 걸리지 않는다. */
 const relayLogin = (token: string) => ({
   tokens: {
     id_token: relayIdToken,
@@ -139,7 +126,7 @@ const relayLogin = (token: string) => ({
   },
   last_refresh: new Date().toISOString(),
 });
-/** 이 어댑터가 남긴 가짜 로그인 파일인가. 서버가 실행 중에 멈춰 남은 파일이면 다음 실행을 시작한다. */
+/** 서버가 실행 중에 멈춰 남은 파일이면 다음 실행을 시작한다. */
 async function isRelayLogin(file: string): Promise<boolean> {
   const text = await readRegularFile(file);
   if (text === undefined) return false;
@@ -156,7 +143,6 @@ async function isRelayLogin(file: string): Promise<boolean> {
 /** Codex 자신은 접근 토큰 만료 5분 전, 또는 마지막 갱신 8일 뒤에 갱신한다. 서버는 그보다 조금 일찍 갱신한다. */
 const refreshWindowMs = 10 * 60 * 1000;
 const refreshIntervalMs = 8 * 24 * 60 * 60 * 1000 - 60 * 60 * 1000;
-/** JWT 모양 값의 만료 시각(ms). 읽지 못하면 undefined. */
 function jwtExpiry(token: string): number | undefined {
   const claims = orIfUnreadable(
     () =>
@@ -191,7 +177,7 @@ const failed = (): RunResult => ({
   nextSession: null,
 });
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-/** `thread/read`(턴 포함) 결과에 이 `clientId`를 단 사용자 메시지가 있는가(#206). 여럿이어도 있다. */
+/** 같은 `clientId`의 메시지가 여럿이어도 있다고 본다. */
 const holdsClientMessage = (read: Record<string, unknown>, clientId: string) =>
   list(record(read.thread).turns).some((turn) =>
     list(record(turn).items).some((raw) => {
@@ -199,12 +185,11 @@ const holdsClientMessage = (read: Record<string, unknown>, clientId: string) =>
       return item.type === "userMessage" && item.clientId === clientId;
     })
   );
-/** Codex가 알려 준 세션 누계 하나. */
 type CodexTotals = Record<
   "input" | "cachedInput" | "cacheWrite" | "output",
   UsageAmount
 >;
-/** 세션 상태에 남긴 누계를 읽는다. 키 이름은 경로(app-server·exec)마다 다르다. */
+/** 키 이름은 경로(app-server·exec)마다 다르다. */
 const readTotals = (
   value: unknown,
   keys: Record<keyof CodexTotals, string>
@@ -217,9 +202,8 @@ const readTotals = (
     output: usageAmount("tokens", saved[keys.output]),
   };
 };
-/** 세션 상태에 남기는 잘못된 누계 표시. 숫자가 아니므로 다음 실행 시도가 읽으면 보고 안 됨(0)이 아니라 이상값이 된다. */
+/** 숫자가 아니므로 다음 실행 시도가 읽으면 보고 안 됨(0)이 아니라 이상값이 된다. */
 const invalidSavedTotal = "invalid";
-/** 다음 실행 시도의 baseline으로 남길 누계. */
 const savedTotals = (
   totals: CodexTotals,
   keys: Record<keyof CodexTotals, string>
@@ -261,28 +245,23 @@ const execKeys = {
   cacheWrite: "cache_write_input_tokens",
   output: "output_tokens",
 };
-/** 지금부터 `limitMs` 뒤에 끝나는 시한 하나. 부를 때마다 남은 시간을 요청 제한으로 준다. */
 const remainingOf = (clock: Clock, limitMs: number) => {
   const deadline = clock.now() + limitMs;
   return () => ({ timeoutMs: deadline - clock.now() });
 };
-/** 요청 종류별 기본 제한. 시험은 끼워 넣기를 기다리는 시한을 이것으로 계산한다(내보내기만, 값은 그대로). */
 export const defaultTimeouts = {
-  /** 세션 시작·재개 같은 요청의 응답 제한. 큰 세션을 불러오면 오래 걸린다. 넘기면 실행 시도를 끝낸다. */
+  /** 큰 세션을 불러오면 오래 걸린다. 넘기면 실행 시도를 끝낸다. */
   request: 2 * 60 * 1000,
-  /** 끼워 넣기 응답 제한. 넘기면 전달 여부를 모르는 오류이며 실행 시도는 끝내지 않는다. */
+  /** 넘기면 전달 여부를 모르는 오류이며 실행 시도는 끝내지 않는다. */
   steer: 10_000,
-  /** 끼워 넣기 응답이 없을 때 대화 기록을 한 번 읽는 제한(#206). 끼워 넣기 제한과 합쳐 기다림은 20초를 넘지 않는다. */
+  /** 끼워 넣기 제한과 합쳐 기다림은 20초를 넘지 않는다. */
   steerRecord: 10_000,
-  /** 모델 목록 전체(초기화부터 마지막 페이지까지)의 한도. 페이지마다 다시 시작하지 않는다. */
   modelList: 60_000,
-  /** 로그인 갱신 전체(초기화와 account/read)의 한도. 단계마다 다시 시작하지 않는다. */
   refresh: 60_000,
 };
 
 export function createCodexProvider(options: CodexOptions): ProviderConnection {
   const id = options.id ?? "codex";
-  // 연결의 로그인 하나를 모든 조직이 같이 쓰고, 격리 실행에는 권한만 든 실행 시도 전용 로그인을 넣는다(#146·#148).
   const login = fileLogin(options.dataDir, id, {
     label: "Codex",
     loginFile: "auth.json",
@@ -293,7 +272,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
   const command = options.command ?? commandFor(id, "codex");
   const timeouts = { ...defaultTimeouts, ...options.timeouts };
   const clock = options.clock ?? realClock;
-  /** 모델 목록·로그인 갱신용 app-server. 이 컴퓨터의 연결 폴더에서 돈다. */
   const openAppServer = () =>
     openCodexConnection({
       stateDir: home,
@@ -306,15 +284,10 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
   const environment = (codexHome = home, isolated = false) =>
     providerEnvironment(id, codexHome, { CODEX_HOME: codexHome }, { isolated });
   let refreshing: Promise<void> | undefined;
-  /**
-   * 연결의 로그인을 이 컴퓨터의 Codex로 갱신한다(#148). 갱신은 컨테이너가 아니라 서버가 맡는다. 연결 폴더의 로그인 링크를 따라
-   * Codex가 원본 자리에 새 로그인을 쓰고, 링크를 만들 수 없는 컴퓨터면 연결 폴더 자리의 보통 파일에 쓴다(#209). 연결마다 한 번에 하나만 하고, 그동안 온 요청은 같은 갱신을 기다린다.
-   */
   const refreshLogin = () =>
     (refreshing ??= (async () => {
       await login.prepareConnection();
       const connection = openAppServer();
-      // 한도는 프로그램을 띄운 때부터 하나다. 초기화와 account/read가 이어 쓴다.
       const left = remainingOf(clock, timeouts.refresh);
       try {
         await connection.initialize(left());
@@ -335,10 +308,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     })().finally(() => {
       refreshing = undefined;
     }));
-  /**
-   * 중계가 쓸 연결의 로그인. 이 컴퓨터의 실행이 읽는 자리를 읽는다(#209). 곧 끝나면 먼저 갱신하고, 갱신한 뒤에도 끝나 가면
-   * 갱신 실패로 던진다(중계 실패, Q6).
-   */
   const currentLogin = async () => {
     const current = await login.read();
     if (!needsRefresh(current)) return current;
@@ -368,7 +337,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
         maxBuffer: 65536,
       });
     try {
-      // 프로그램이 있는지만 본다. 어떤 판이든 실제로 동작하면 쓴다.
       await probe(["--version"]);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT")
@@ -414,9 +382,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
       const connection = openAppServer();
       const stop = () => connection.close();
       signal.addEventListener("abort", stop, { once: true });
-      // 목록 전체의 한도 하나를 모든 페이지가 이어 쓴다.
       const left = remainingOf(clock, timeouts.modelList);
-      // 모든 페이지를 받은 목록만 쓴다. 중간에 끝나면 받은 페이지를 버린다.
       let models: { id: string; label: string }[] = [];
       try {
         await connection.initialize(left());
@@ -482,7 +448,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
       async execute(request, control) {
         if (control.signal.aborted)
           return { ...failed(), stopReason: "cancelled", error: null };
-        // 그 조직의 제품 폴더로 돈다. 로그인은 연결의 원본 하나를 같이 쓴다.
         const isolated = request.execution === "container";
         const prepared = await login.prepare(
           request.identity.organizationId,
@@ -621,19 +586,15 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               };
             return outcome;
           }
-          // 준비가 끝난 뒤 프로세스를 띄우기 직전에 취소를 다시 본다. 준비 중에 취소됐으면 띄우지 않는다.
           if (control.signal.aborted)
             return { ...failed(), stopReason: "cancelled", error: null };
           if (grant?.failed.aborted)
             return { ...failed(), error: relayFailure, nextSession: null };
           args.unshift("app-server");
-          // 이 실행 시도 폴더(격리 실행의 로그인 파일)를 쓰는 연결. 폴더가 있으면 폴더가 열고 맡으며, 폴더 정리가 연결을 닫고 그 끝을
-          // 기다린다.
           const connection = startIn(
             attempt,
             () =>
               openCodexConnection({
-                // 프로세스 기록은 에이전트가 고칠 수 있는 조직 폴더가 아니라 연결 폴더에 둔다.
                 stateDir: home,
                 command,
                 args,
@@ -667,7 +628,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
                         turn.status === "failed"
                           ? "프로바이더 실행이 실패했습니다."
                           : null,
-                      // 사용량은 실행 시도가 끝날 때 한 번 정한다.
                       usage: null,
                       nextSession: {
                         id: threadId,
@@ -687,7 +647,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               }),
             (opened) => ({ end: () => opened.close(), done: opened.done })
           );
-          /** 일반 요청. 응답이 없으면 실패이며 다시 보내지 않는다(아래 catch가 연결을 닫는다). */
+          /** 응답이 없으면 실패이며 다시 보내지 않는다(아래 catch가 연결을 닫는다). */
           const rpc = (method: string, params: unknown) =>
             connection.request(method, params, { timeoutMs: timeouts.request });
           const cancel = () => {
@@ -726,8 +686,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
                   }
                 );
               } catch (error) {
-                // 문구에 기대지 않는다. 프로그램이 재개를 명시적으로 거절했을 때만 새 세션으로 한 번 시작한다.
-                // 응답 없음·연결 닫힘·취소는 거절이 아니다.
                 if (
                   !request.previousSession ||
                   !(error instanceof ProtocolRejection) ||
@@ -762,10 +720,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               active.set(request.identity.runId, async (message) => {
                 if (ended()) return "rejected";
                 const expectedTurnId = turnId;
-                /**
-                 * 대화 기록에 이 메시지 번호가 남았는가(#206). 기록을 한 번만 읽고 모델 턴은 시작하지 않는다.
-                 * 읽지 못했거나 그사이 실행 시도가 끝났으면 받았다고 보지 않는다.
-                 */
+                /** 읽지 못했거나 그사이 실행 시도가 끝났으면 받았다고 보지 않는다. */
                 const recorded = async () =>
                   orIfProbeFailed(
                     async () => {
@@ -785,8 +740,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
                       )
                   );
                 try {
-                  // 응답이 없으면 기록을 한 번 확인하고, 거기에도 없으면 전달 여부를 모르는 오류로 알린다.
-                  // 실행 시도는 이어 가고 다시 보내지 않는다. 명시적 거절·연결 닫힘은 확인하지 않는다.
                   const ack = await connection.request(
                     "turn/steer",
                     {
@@ -826,7 +779,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
           runControl.signal.removeEventListener("abort", cancel);
           active.delete(request.identity.runId);
           await activities;
-          // 끝난 방식과 상관없이 마지막으로 받은 누계로 사용량을 한 번 정한다. 누계를 받지 못했으면 보고 안 됨이다.
           const usage = totals
             ? providerUsage(id, codexUsage(totals, baseline))
             : null;
@@ -853,16 +805,13 @@ async function executeExec(
   request: RunRequest,
   control: Parameters<RuntimeAdapter["execute"]>[1],
   launch: {
-    /** 운영 기록에 남길 연결 ID. */
     provider: string;
     command: readonly [string, ...string[]];
     config: string[];
-    /** 프로세스 기록 폴더(연결 폴더). */
     stateDir: string;
     cwd: string;
     env: NodeJS.ProcessEnv;
     container?: ContainerLaunch;
-    /** 이 실행 시도 폴더(격리 실행의 로그인 파일). 있으면 이 폴더가 프로그램을 띄우고 맡는다(`startIn`). */
     attempt?: AttemptFolder;
   }
 ): Promise<RunResult> {
@@ -884,10 +833,8 @@ async function executeExec(
   if (typeof request.previousSession?.id === "string")
     args.push("resume", request.previousSession.id);
   args.push("-");
-  // 준비(와 새 세션으로 다시 시도하기 전의 알림) 뒤 프로세스를 띄우기 직전에 취소를 다시 본다.
   if (control.signal.aborted)
     return { ...failed(), stopReason: "cancelled", error: null };
-  // 이 실행 시도 폴더(격리 실행의 로그인 파일)를 쓰는 프로그램. 폴더가 있으면 폴더가 띄우고 맡는다.
   const child = startIn(
     launch.attempt,
     () =>
@@ -957,7 +904,6 @@ async function executeExec(
         error: null,
         usage: result.usage,
       };
-    // 문구에 기대지 않는다. 이전 세션으로 시작조차 못 했으면 새 세션으로 한 번 다시 시도한다.
     if (!id && request.previousSession && !loginProblem) {
       await control.emit({
         type: "progress",

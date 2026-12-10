@@ -22,9 +22,8 @@ import { record } from "./record.ts";
 
 const unreadable = Symbol("unreadable");
 
-/** Claude's saved cumulative session cost, as written to the session transcript. A bad saved figure stays an anomaly. */
+/** A bad saved figure stays an anomaly. */
 export type ClaudeSessionCost = {
-  /** The 0-based index of the saved row's line in the transcript file. */
   line: number;
   costUsd: UsageAmount;
   inputTokens: UsageAmount;
@@ -33,7 +32,6 @@ export type ClaudeSessionCost = {
   cacheWriteTokens: UsageAmount;
 };
 
-/** Find a session's transcript file under the product's projects folder. */
 async function sessionTranscripts<T>(
   home: string,
   id: string,
@@ -54,8 +52,7 @@ async function sessionTranscripts<T>(
         `[provider] the Claude session folders could not be read (${failureCode(error)})`
       )
   );
-  // Transcripts are read for usage facts, not to allow anything. A folder we cannot look into is not the same as
-  // no transcript, so say why before skipping.
+  // A folder we cannot look into is not the same as no transcript, so say why before skipping.
   if (listed === undefined) return;
   switch (listed.state) {
     case "reached":
@@ -82,8 +79,7 @@ async function sessionTranscripts<T>(
           let file: OpenedRegularFile | undefined;
           try {
             const opened = await openRegularFile(folder.at(`${id}.jsonl`));
-            // 에이전트가 쓸 수 있는 폴더라 기록 자리가 바뀔 수 있다. 실제로 없는 것만 말없이 넘기고, 일반 파일 아님·여는
-            // 사이 바뀜·특수 파일은 확인하지 못한 것이라 까닭을 남긴다(사용량 사실 읽기라 허용 판정이 아니다).
+            // 에이전트가 쓸 수 있는 폴더라 실제로 없는 것만 말없이 넘기고, 확인하지 못한 것은 까닭을 남긴다.
             if (typeof opened !== "string") {
               file = opened;
               return await read(opened.handle, Number(opened.info.size));
@@ -110,7 +106,6 @@ async function sessionTranscripts<T>(
             console.warn(
               `[provider] a Claude session transcript could not be read (${failureCode(error)})`
             );
-            /* Missing/unsupported transcript cannot schedule a guessed maintenance request. */
           } finally {
             const opened = file;
             if (opened)
@@ -148,7 +143,7 @@ async function sessionTranscripts<T>(
   }
 }
 
-/** Product-owned transcripts only; bounded tail read, no transcript text leaves this module. */
+/** Bounded tail read; no transcript text leaves this module. */
 export async function claudeSessionFacts(
   home: string,
   id: string
@@ -199,7 +194,7 @@ export async function claudeSessionFacts(
   });
 }
 
-/** Claude's own saved cost for a session; the last `cost-state` row wins, field by field. */
+/** The last `cost-state` row wins, field by field. */
 export async function claudeSessionCost(
   home: string,
   id: string
@@ -220,7 +215,7 @@ export async function claudeSessionCost(
       if (row.type !== "cost-state" || row.sessionId !== id) continue;
       const total = row.totalCostUSD;
       const modelUsage = row.modelUsage;
-      /** All models' counts; a model without the count leaves the session's total unknown, a bad count makes it an anomaly. */
+      /** A model without the count leaves the session total unknown; a bad count makes it an anomaly. */
       const modelsTotal = (key: string): UsageAmount => {
         if (!modelUsage || typeof modelUsage !== "object") return null;
         const entries = Object.values(modelUsage as Record<string, unknown>);

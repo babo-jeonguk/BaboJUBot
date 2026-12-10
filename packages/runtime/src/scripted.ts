@@ -28,43 +28,35 @@ import {
 import { z } from "zod";
 import { createOrgToolClient, OrgToolError } from "./tools-client.ts";
 
-// 가짜 프로바이더. 모델을 부르지 않고 에이전트(Role)와 깨우기 사유에 맞는 시나리오 단계를 실행한다.
 // 각 단계는 실행 시도별 토큰으로 실제 조직 도구 HTTP 경로를 부르며 DB를 직접 쓰지 않는다.
 
-/** 조직 도구 호출 하나의 결과. 거부를 허용한 단계는 거부도 결과로 남긴다. */
+/** 거부를 허용한 단계는 거부도 결과로 남긴다. */
 export type ToolCallRecord =
   | { tool: OrgToolName; ok: true; output: unknown }
   | { tool: OrgToolName; ok: false; status: number; code: string | undefined };
 
-/** 시나리오가 진행하며 쌓는 상태. */
 export type ScriptState = {
   request: RunRequest;
   context: RunContextResponse | undefined;
   sent: ConversationMessage[];
   calls: ToolCallRecord[];
-  /** 이 실행 시도가 실행 중에 받은 끼워 넣은 메시지. 시나리오가 끝나면 받은 말을 반영해 답장한다. */
+  /** 시나리오가 끝나면 받은 말을 반영해 답장한다. */
   steered: SteerMessage[];
-  /** 세션 메모: 세션에 담아 다음 실행 시도로 이어 가는 말. 이어 간 세션의 메모로 시작한다(에이전트 기억과 다르다). */
+  /** 이어 간 세션의 메모로 시작한다(에이전트 기억과 다르다). */
   notes: string[];
 };
 
 export type ScriptStep =
-  /** 내 실행 맥락 조회. */
   | { do: "read_context" }
-  /** 공개 활동을 낸다. Control Plane이 허용하지 않는 값은 버려진다. */
+  /** Control Plane이 허용하지 않는 값은 버려진다. */
   | { do: "emit"; activity: unknown }
-  /** Lead 대화에 답장한다. `conversationId`가 없으면 서버가 받은 사용자 메시지의 대화(없으면 기본 대화)로 보낸다. */
   | {
       do: "send_message";
       body: (state: ScriptState) => string;
       conversationId?: string;
     }
-  /** 조직 안의 메시지 하나를 조회한다. */
   | { do: "read_message"; messageId: (state: ScriptState) => string }
-  /**
-   * 조직 도구 하나를 부른다. 입력은 경로 변수(`taskId` 등)까지 담은 하나다.
-   * `allowRefusal`이면 거부돼도 결과로 남기고 다음 단계로 간다. `when`이 거짓이면 부르지 않고 건너뛴다.
-   */
+  /** `allowRefusal`이면 거부돼도 결과로 남기고 다음 단계로 간다. `when`이 거짓이면 부르지 않고 건너뛴다. */
   | {
       do: "call";
       tool: OrgToolName;
@@ -72,15 +64,13 @@ export type ScriptStep =
       allowRefusal?: boolean;
       when?: (state: ScriptState) => boolean;
     }
-  /** 앞 단계의 결과로 이어서 실행할 단계를 정한다. 정한 단계는 바로 다음에 실행한다. */
+  /** 정한 단계는 바로 다음에 실행한다. */
   | { do: "then"; steps: (state: ScriptState) => ScriptStep[] }
-  /** 테스트가 정한 조건까지 멈춘다. 취소되면 reject해야 한다. */
+  /** 취소되면 reject해야 한다. */
   | { do: "hold"; until: (signal: AbortSignal) => Promise<void> }
-  /** 끼워 넣은 메시지를 하나 받을 때까지 멈춘다(이미 받았으면 바로 지나간다). 취소되면 취소로 끝난다. */
+  /** 이미 받았으면 바로 지나간다. 취소되면 취소로 끝난다. */
   | { do: "until_steered" }
-  /** 세션 메모에 말 하나를 더한다. 세션을 이어 가는 다음 실행 시도가 그 메모를 받는다. */
   | { do: "note"; note: string }
-  /** 프로바이더 오류를 흉내 낸다. */
   | { do: "fail"; error: string };
 
 export type Script = {
@@ -104,7 +94,6 @@ const approvalKindLabel = {
   add_worker: "작업자 추가 승인 요청",
 } as const;
 
-/** 승인 결정이 승인한 계획을 되돌려 보내는지 갈래마다 여기서 정한다. */
 function sendsBack(decision: ApprovalDecision): boolean {
   switch (decision) {
     case "approve":
@@ -115,7 +104,6 @@ function sendsBack(decision: ApprovalDecision): boolean {
   }
 }
 
-/** 깨우기 사유 한 줄. */
 export function describeWakeReason(reason: WakeReason): string {
   switch (reason.kind) {
     case "owner_message":
@@ -145,11 +133,10 @@ export function describeWakeReason(reason: WakeReason): string {
   }
 }
 
-/** Lead의 기본 대화. 사용자 메시지 없이 스스로 보내는 메시지가 간다. Lead가 아니면 대화가 없다. */
+/** 사용자 메시지 없이 스스로 보내는 메시지가 간다. Lead가 아니면 대화가 없다. */
 export const defaultConversationOf = (request: RunRequest) =>
   request.context.conversations.find((c) => c.isDefault)?.id;
 
-/** 깨우기 사유에 답장할 대화: 사용자 메시지는 그 메시지의 대화, 그 밖의 사유는 기본 대화. */
 export const replyConversationOf = (
   request: RunRequest,
   reason: WakeReason
@@ -172,7 +159,7 @@ export const replyConversationOf = (
   }
 };
 
-/** 받은 깨우기 사유를 답장할 대화별로 나눈다. 대화는 처음 나온 순서대로다. */
+/** 대화는 처음 나온 순서대로다. */
 function reasonsByConversation(request: RunRequest) {
   const groups = new Map<string | undefined, WakeReason[]>();
   for (const reason of request.wakeReasons) {
@@ -182,17 +169,13 @@ function reasonsByConversation(request: RunRequest) {
   return [...groups];
 }
 
-/** 받은 깨우기 사유를 모두 짚는 답장. */
 const replyToWakeReasons = (reasons: WakeReason[]) =>
   [
     `(가짜 프로바이더) 메시지 ${reasons.length}개를 받았습니다.`,
     ...reasons.map((r) => `- ${describeWakeReason(r)}`),
   ].join("\n");
 
-/**
- * 받은 깨우기 사유에 대화마다 하나씩 답장한다. 사용자 메시지는 그 메시지의 대화로, 그 밖의 사유는 기본 대화로 간다.
- * `extra`는 사용자 메시지가 있는 대화의 답장 끝에 붙인다.
- */
+/** `extra`는 사용자 메시지가 있는 대화의 답장 끝에 붙인다. */
 const leadReplySteps = (extra?: string): ScriptStep[] => [
   { do: "read_context" },
   {
@@ -218,7 +201,6 @@ const leadReplySteps = (extra?: string): ScriptStep[] => [
   },
 ];
 
-/** 사건 없이 heartbeat로만 깨어났을 때: 맥락을 읽고 활동만 남긴다. 사용자에게 답장하지 않는다. */
 export const heartbeatScript: Script = {
   steps: [
     { do: "read_context" },
@@ -233,25 +215,16 @@ export const heartbeatScript: Script = {
   summary: () => "heartbeat: 새 사건이 없습니다.",
 };
 
-/**
- * 사용자 메시지에 대한 Lead의 기본 시나리오: 맥락을 읽고 받은 깨우기 사유를 모두 짚어 답장한다.
- * 여러 대화의 사용자 메시지를 받으면 대화마다 답장하고, 사용자 메시지가 아닌 사유는 기본 대화에서 짚는다.
- */
 export const leadReplyScript: Script = {
   steps: leadReplySteps(),
   summary: ({ sent, request }) =>
     `깨우기 ${request.wakeReasons.length}개에 답장 ${sent.length}개를 보냈습니다.`,
 };
 
-/** 가짜 Lead가 목표에서 만드는 예시 완료 기준. 사용자가 완료 기준을 비워 둔 조직의 초기 연구 승인 요청에 낸다. */
 export function demoCompletionCriteria(goal: string): string {
   return `“${goal}”을 달성했음을 보여 주는 결과 요약과 근거 산출물이 있다. (가짜 프로바이더가 목표에서 만든 예시 기준입니다.)`;
 }
 
-/**
- * 데모용 초기 연구 승인 요청. 목표를 그대로 옮긴 계획, 연구원 두 명, 기본 연구 흐름 템플릿.
- * 조직에 완료 기준이 없으면 목표에서 만든 완료 기준을 제안한다. 반려·수정 요청을 받았으면 그 사유를 계획에 적는다.
- */
 export function demoProposal(
   organization: { goal: string; completionCriteria: string | null },
   feedback?: string | null
@@ -294,7 +267,7 @@ export function demoProposal(
   };
 }
 
-/** 사용자 메시지에서 `목표:`·`완료 기준:` 줄을 읽는다. 둘 다 있을 때만 목표로 기록한다. */
+/** 둘 다 있을 때만 목표로 기록한다. */
 export function parseGoalMessage(
   body: string
 ): { goal: string; completionCriteria: string } | undefined {
@@ -305,7 +278,6 @@ export function parseGoalMessage(
   return goal && completionCriteria ? { goal, completionCriteria } : undefined;
 }
 
-/** 이 단계가 계획을 제안하는 흐름인지 갈래마다 여기서 정한다. */
 function proposes(stage: LifecycleStage): boolean {
   switch (stage) {
     case "planning":
@@ -321,7 +293,6 @@ function proposes(stage: LifecycleStage): boolean {
   }
 }
 
-/** 이 단계에 초기 연구 승인 요청을 보내는지 갈래마다 여기서 정한다. */
 function requestsApproval(stage: LifecycleStage): boolean {
   switch (stage) {
     case "awaiting_approval":
@@ -338,29 +309,8 @@ function requestsApproval(stage: LifecycleStage): boolean {
 }
 
 /**
- * 가짜 Lead의 데모 흐름. 실제 판단 없이 단계와 깨우기 사유로 정한다.
- * - 계획 수립(조직 생성으로 깨어남): 사용자가 생성 때 적은 목표로 곧바로 초기 연구 승인을 요청한다.
- *   사용자가 완료 기준을 비워 두었으면 목표에서 만든 완료 기준을 함께 제안한다(`demoProposal`).
- * - 목표 설정(목표 없이 만든 예전 조직): `목표:`·`완료 기준:` 줄이 있는 메시지를 받으면 목표를 기록하고 곧바로 초기 연구 승인을 요청한다.
- * - 계획 수립(반려·수정 요청을 받음): 사유를 반영한 새 요청을 제출한다. 완료 기준이 아직 없으면 다시 제안한다.
- * - 연구 진행(초기 연구 승인을 받음): 작업자마다 작업을 하나씩 만들어 맡긴다.
- * - 부탁은 메시지 전체가 명령일 때만 인정한다(`requestMessage`). 부정문이나 단순 언급은 그 밖의 메시지로 답장만 한다.
- * - 연구 진행(사용자가 `작업자 추가`를 부탁함): `작업자 추가: <Role>` 줄의 Role(없으면 researcher)로 작업자를 추가한다.
- *   승인 정책이 켜져 있으면 승인 요청이 되었다고 알린다. 작업자 추가 요청의 결정에는 답장만 한다.
- * - 연구 진행(사용자가 `결과 제출`을 부탁하거나 제출한 결과에 수정을 요청함): 완료한 작업의 산출물을 근거로 결과를 제출한다.
- *   가짜 프로바이더는 완료 기준 충족을 판단하지 않으므로 사용자의 부탁이 제출 시점이다.
- * - 어느 단계든 사용자가 `실패 연습`을 부탁함: 아무것도 쓰지 않고 실행 시도를 실패로 끝낸다(Inbox·알림의 실패 항목 확인용).
- * - 어느 단계든 사용자가 `실행 유지 연습`을 부탁함: 맥락을 읽은 뒤(일을 시작했다는 신호) 아무것도 쓰지 않고 취소될 때까지 실행 시도를
- *   끝내지 않는다(대시보드의 실행 중 확인용).
- * - 어느 단계든 사용자가 `끼워 넣기 연습`을 부탁함: 맥락을 읽고 끼워 넣을 말을 기다린다는 진행 활동을 남긴 뒤, 실행 중에 끼워 넣은
- *   말을 받을 때까지 끝내지 않는다. 받은 말은 끝날 때 반영했다고 답한다(실행 중에 받은 말은 어느 시나리오든 이렇게 답한다).
- * - `메모해 주세요: <말>`: 그 말을 세션 메모에 담고 답한다. `세션 메모를 알려 주세요`: 이어 간 세션의 메모를 알린다(세션 이어가기 확인용).
- * - heartbeat로만 깨어남: 맥락만 읽고 답장하지 않는다(`heartbeatScript`).
- * - 그 밖(하위 작업 완료, 결과 검토 중의 메시지 등): 받은 깨우기 사유에 답장한다.
- *
- * 단계를 바꾸는 쓰기(목표 기록 → 계획 수립, 초기 연구 승인 요청 → 승인 대기, 결과 제출 → 결과 검토 중) 뒤에 서버가 멈추면,
- * 같은 깨우기를 다시 받은 실행 시도는 바뀐 단계에서 시작한다. 그때는 저장된 단계·목표로 이미 한 쓰기를 알아보고 건너뛰어
- * 그 흐름의 남은 단계부터 이어 간다. 단계 규칙은 그대로라 끝난 단계의 도구를 다시 부르지 않는다.
+ * 단계를 바꾸는 쓰기 뒤에 서버가 멈추면, 같은 깨우기를 다시 받은 실행 시도는 저장된 단계·목표로 이미 한 쓰기를 알아보고 남은 단계부터 이어 간다.
+ * 가짜 프로바이더는 완료 기준 충족을 판단하지 않으므로 사용자의 부탁이 결과 제출 시점이다.
  */
 export function demoLeadScript(request: RunRequest): Script {
   const {
@@ -469,8 +419,7 @@ export function demoLeadScript(request: RunRequest): Script {
       summary: () => "초기 연구 승인을 요청했습니다.",
     };
 
-  // 아래 목표 메시지 흐름은 목표 없이 만든 예전 조직용이다. 목표 설정에서는 마지막 목표 메시지를 기록한다. 계획 수립·승인 대기에서는 받은 목표 메시지 중 이미 기록한 목표가 있으면
-  // 그 흐름을 이어 간다. 다시 대기한 깨우기에 새 메시지가 합쳐져도 마지막 메시지와 상관없이 기록한 목표를 찾는다.
+  // 목표 메시지 흐름은 목표 없이 만든 예전 조직용이다. 다시 대기한 깨우기에 새 메시지가 합쳐져도 마지막 메시지와 상관없이 기록한 목표를 찾는다.
   let goal: (typeof goals)[number] | undefined;
   switch (stage) {
     case "goal_setting":
@@ -613,10 +562,6 @@ export function demoLeadScript(request: RunRequest): Script {
   return leadReplyScript;
 }
 
-/**
- * 승인 직후 가짜 Lead의 첫 분담: 작업자마다 목표를 나눈 작업 하나를 만들어 맡기고 Lead 대화로 알린다.
- * 작업자가 없으면 아무 작업도 만들지 않는다.
- */
 function assignInitialTasks(request: RunRequest): Script {
   const workers = request.context.team.filter((a) => a.role === "worker");
   const goal = request.context.organization.goal ?? "연구 목표";
@@ -643,21 +588,16 @@ function assignInitialTasks(request: RunRequest): Script {
   };
 }
 
-/**
- * 사용자가 가짜 Lead에게 부탁하는 메시지. 메시지 전체가 명령이고 뒤에는 부탁하는 끝맺음(`해 주세요`·`부탁해요` 등)만
- * 올 수 있어서, 부정문(`…하지 마세요`, 다음 줄의 `하지 마세요` 포함)이나 단순 언급(`…은 나중에`)은 부탁이 아니다.
- */
+/** 메시지 전체가 명령이고 뒤에는 부탁하는 끝맺음만 올 수 있어, 부정문(`…하지 마세요`, 다음 줄 포함)이나 단순 언급(`…은 나중에`)은 부탁이 아니다. */
 function requestMessage(command: string): RegExp {
   const ending = String.raw`(?:을|를)?\s*(?:(?:시도\s*)?해\s*(?:주세요|줘)|부탁(?:해요|합니다|드립니다)?)?\s*[.!]?`;
   return new RegExp(String.raw`^\s*${command}${ending}\s*$`);
 }
 
-/** 사용자가 작업자 추가를 부탁하는 메시지. `작업자 추가: <Role>`이면 그 Role을 고른다. */
 const workerRequestPattern = requestMessage(
   String.raw`작업자\s*추가(?:\s*[:：]\s*([a-z0-9-]+))?`
 );
 
-/** 가짜 Lead의 작업자 추가. 결과가 곧바로 생긴 작업자인지 승인 대기인지 부탁받은 대화로 알린다. */
 function addWorkerScript(role: string, conversationId?: string): Script {
   // 거부를 허용하지 않은 호출이므로 다음 단계에 닿았다면 호출은 성공했다.
   const added = ({ calls }: ScriptState) => {
@@ -687,24 +627,19 @@ function addWorkerScript(role: string, conversationId?: string): Script {
   };
 }
 
-/** 사용자가 실패한 실행 시도를 보고 싶어 부탁하는 메시지. */
 const failureDrill = requestMessage(String.raw`실패\s*연습`);
 
-/** 사용자가 실행 중인 실행 시도를 보고 싶어 부탁하는 메시지. */
 const holdDrill = requestMessage(String.raw`실행\s*유지\s*연습`);
 
-/** 사용자가 끼워 넣기를 보고 싶어 부탁하는 메시지. 끼워 넣은 말을 받을 때까지 끝내지 않고, 받으면 반영해 답장한다. */
 const steerDrill = requestMessage(String.raw`끼워\s*넣기\s*연습`);
 
-/** 세션 메모에 말을 담아 달라는 메시지: `메모해 주세요: <말>`. */
 const notePattern = /^\s*메모해\s*(?:주세요|줘)\s*[:：]\s*(.+)$/s;
 
-/** 이어 간 세션의 메모를 알려 달라는 메시지. */
 const notesDrill = requestMessage(
   String.raw`세션\s*메모(?:를)?\s*알려\s*(?:주세요|줘)`
 );
 
-/** 취소될 때까지 기다린다. 취소되면 reject해 실행 시도가 `취소됨`으로 끝난다. */
+/** 취소되면 reject해 실행 시도가 `취소됨`으로 끝난다. */
 const untilCancelled = (signal: AbortSignal) =>
   new Promise<void>((_, reject) => {
     if (signal.aborted) return reject(signal.reason);
@@ -713,15 +648,9 @@ const untilCancelled = (signal: AbortSignal) =>
     });
   });
 
-/** 사용자가 결과 제출을 부탁하는 메시지. */
 const resultRequest = requestMessage(String.raw`결과(?:를)?\s*제출`);
 
-/**
- * 가짜 Lead의 결과 제출: 작업 목록에서 완료한 작업을 읽어 그 산출물을 근거로 묶고, 자기 보고를 모은 요약으로 제출한다.
- * 수정 요청을 받았으면 그 의견을 요약에 적는다. 근거 산출물이 없으면 제출하지 않고 Lead 대화로 알린다.
- * 이미 제출해 결과 검토 중이면 제출은 건너뛰고 같은 근거로 알린다.
- * 알림은 `conversationId`(부탁받은 대화, 수정 요청만 받았으면 기본 대화)로 간다.
- */
+/** 근거 산출물이 없으면 제출하지 않고 Lead 대화로 알린다. 이미 제출해 결과 검토 중이면 제출은 건너뛰고 같은 근거로 알린다. */
 function submitResultScript(
   request: RunRequest,
   feedback: string | null,
@@ -800,10 +729,6 @@ function submitResultScript(
   };
 }
 
-/**
- * 가짜 Lead의 결과 요약: 완료한 작업의 자기 보고를 앞에서부터 담고, 제출 계약의 길이 상한을 넘을 보고는
- * 넣지 않고 그 수를 적는다.
- */
 function resultSummary(
   goal: string,
   done: TaskDetail[],
@@ -832,15 +757,6 @@ function resultSummary(
   return lines(n).join("\n");
 }
 
-/**
- * 가짜 작업자의 데모 흐름. 깨우기 사유마다 정해진 단계를 실행한다.
- * - 작업을 맡음: 작업을 읽고 착수해 Markdown 산출물을 남기고, 템플릿의 첫 종류로 연구 노드를 만들어 작업을 연결한 뒤
- *   자기 보고와 함께 완료한다. 착수가 거부되면 그 작업은 거기서 멈춘다.
- * - 사용자의 작업 댓글: 그 작업에 댓글로 답한다. 작업 상태는 바꾸지 않는다.
- * - 에이전트 메시지·하위 작업 완료·heartbeat: 읽었다는 활동만 남긴다.
- * - 사용자가 작업 댓글로 `실패 연습`·`실행 유지 연습`을 부탁함: Lead와 같이 실패로 끝내거나 취소될 때까지 끝내지 않는다
- *   (홈·Inbox에서 작업자의 실패·실행 중 확인용).
- */
 export function demoWorkerScript(request: RunRequest): Script {
   const comments = request.wakeReasons.flatMap((r) =>
     r.kind === "task_comment" ? [r.body] : []
@@ -865,7 +781,6 @@ export function demoWorkerScript(request: RunRequest): Script {
     switch (reason.kind) {
       case "task_assigned": {
         const taskId = { taskId: reason.taskId };
-        // 이 작업으로 만든 연구 노드.
         const recordedNode = ({ calls }: ScriptState) =>
           (
             calls.findLast(
@@ -979,33 +894,22 @@ export function demoWorkerScript(request: RunRequest): Script {
   };
 }
 
-/** 기본 선택: Lead와 작업자의 데모 흐름. */
 export const defaultScriptSelector: ScriptSelector = (request) =>
   request.context.agent.role === "lead"
     ? demoLeadScript(request)
     : demoWorkerScript(request);
 
-/**
- * 가짜 프로바이더의 설정(#96). 지원하는 일·준비 상태·사용량·끼워 넣기 응답을 바꿔 공통 검사와 화면을 확인한다.
- * 실행 시도마다 그때의 값을 읽으므로 테스트가 실행 중에 바꿀 수 있다(지원하는 일은 adapter를 만들 때 정해진다).
- */
+/** 실행 시도마다 그때의 값을 읽으므로 테스트가 실행 중에 바꿀 수 있다(지원하는 일은 adapter를 만들 때 정해진다). */
 export type FakeProviderSettings = {
-  /** 바꿀 항목만. 나머지는 {@link defaultFakeCapabilities}다. */
   capabilities?: Partial<ProviderCapabilities>;
-  /** 준비 확인 결과. 기본은 준비됨이다. */
   readiness?: ProviderReadinessCheck;
-  /** 실행 시도마다 보고할 사용량. 지원하지 않는 항목은 보고하지 않는다. */
+  /** 지원하지 않는 항목은 보고하지 않는다. */
   usage?: Usage;
-  /** 끼워 넣기를 받을지(`accepted`) 거절할지(`rejected`). 기본은 받는다. */
   steerOutcome?: SteerOutcome;
-  /** 제품 로그인 명령. */
   loginCommand?: string | null;
 };
 
-/**
- * 가짜 프로바이더가 기본으로 지원하는 일. 지침 사본을 주입하지 않으므로 재개 때 다시 넣지도 않고, 미리 압축은 후속(#99)이라
- * 지원하지 않는다.
- */
+/** 지침 사본을 주입하지 않으므로 재개 때 다시 넣지도 않는다. */
 export const defaultFakeCapabilities: ProviderCapabilities = {
   steer: true,
   resume: true,
@@ -1015,7 +919,7 @@ export const defaultFakeCapabilities: ProviderCapabilities = {
   precompact: false,
 };
 
-/** 가짜 프로바이더가 기본으로 보고하는 사용량. 천 단위·0·보고 안 됨이 모두 보이도록 고른 값이다. */
+/** 천 단위·0·보고 안 됨이 모두 보이도록 고른 값이다. */
 export const defaultFakeUsage: Usage = {
   inputTokens: 1234,
   outputTokens: 56,
@@ -1024,10 +928,9 @@ export const defaultFakeUsage: Usage = {
   costUsd: 0.0012,
 };
 
-/** 가짜 프로바이더가 이어 가지 못하는 세션. 공통 검사가 이어가기 실패를 재현할 때 넘긴다. */
+/** 공통 검사가 이어가기 실패를 재현할 때 넘긴다. */
 export const expiredFakeSession = { turns: 1, expired: true } as const;
 
-/** 이 깨우기 사유가 받은 묶음의 쓰기 키에 들어가는지 갈래마다 여기서 정한다. */
 function countsForBundle(kind: WakeKind): boolean {
   switch (kind) {
     case "intent_recovery":
@@ -1057,7 +960,7 @@ export function createScriptedRuntime({
   settings?: FakeProviderSettings;
 } = {}): RuntimeAdapter {
   const capabilities = { ...defaultFakeCapabilities, ...settings.capabilities };
-  /** 끼워 넣기를 받을 수 있는 진행 중 실행 시도의 받은 편지함. 실행 시도가 돌아오면 빠진다. */
+  /** 실행 시도가 돌아오면 빠진다. */
   const live = new Map<string, SteerInbox>();
   const usage = (): Usage => {
     const reported = { ...defaultFakeUsage, ...settings.usage };
@@ -1165,10 +1068,8 @@ export function createScriptedRuntime({
         });
       }
     };
-    // 쓰기 도구 호출의 키: 받은 깨우기 묶음과 그 안에서 그 도구의 몇 번째 쓰기인지. 서버 재시작 뒤 같은 깨우기를 다시 받으면
-    // 같은 시나리오가 같은 키로 호출하므로 이미 남긴 답장·작업·기억 등을 되풀이하지 않는다. 단계를 바꾼 쓰기 뒤에 멈췄으면
-    // 다시 받은 시나리오는 그 쓰기를 건너뛰는데, 도구별로 세므로 남은 쓰기의 키는 그대로다. 새 깨우기가 섞이면 키가 달라진다.
-    // 서버 재시작 뒤 함께 오는 실행 의도 복구 깨우기는 셈에서 뺀다. 가짜 모델은 같은 구체적 호출을 다시 보내는 모델이다.
+    // 서버 재시작 뒤 같은 깨우기를 다시 받으면 같은 시나리오가 같은 키로 호출해 이미 남긴 쓰기를 되풀이하지 않는다.
+    // 도구별로 세므로 단계를 바꾼 쓰기를 건너뛰어도 남은 쓰기의 키는 그대로다. 실행 의도 복구 깨우기는 셈에서 뺀다.
     const bundle = createHash("sha256")
       .update(
         request.wakeReasons
@@ -1279,7 +1180,6 @@ export function createScriptedRuntime({
     }
   }
 
-  /** 종료 결과. 세션을 이어 가면 실행 횟수를 하나 올리고 세션 메모를 담는다. */
   function endWith(
     { turns, notes }: { turns: number; notes: readonly string[] },
     stopReason: RunResult["stopReason"],
@@ -1298,11 +1198,11 @@ export function createScriptedRuntime({
   }
 }
 
-/** 진행 중인 실행 시도 하나가 끼워 넣은 메시지를 받는 곳. 받은 메시지 목록은 시나리오 상태의 `steered`와 같은 배열이다. */
+/** 받은 메시지 목록은 시나리오 상태의 `steered`와 같은 배열이다. */
 type SteerInbox = {
   steered: SteerMessage[];
   take: (message: SteerMessage) => void;
-  /** 아직 기다리지 않은 받은 메시지가 생길 때까지 기다린다. 취소되면 reject한다. */
+  /** 취소되면 reject한다. */
   next: (signal: AbortSignal) => Promise<void>;
 };
 

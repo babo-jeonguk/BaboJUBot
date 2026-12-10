@@ -18,84 +18,55 @@ import { inFolder, type Folder } from "@babojubot/files";
 import { relayIdentityHeaders } from "./relay.ts";
 import { passAnswer } from "./answer-flow.ts";
 
-/**
- * 인증 중계(#148). 격리 실행의 프로그램은 연결의 로그인 원본 대신 실행 시도 하나에 묶인 권한(grant)을 받고, 모델 요청을 이 중계로 보낸다.
- * 중계는 컨테이너 밖(서버)에서 돌며 권한을 확인한 뒤에만 원본을 읽어 정해진 상류에 실제 인증을 붙인다.
- *
- * 공통 경로가 맡는 것: 권한 발급·확인·회수(실행 중단·끝·서버 재시작), 허용 작업(메서드·경로) 확인, 요청 쪽 인증 header 제거와 실제 인증 주입,
- * 상류 고정(redirect 거부), 응답 쿠키 제거, stream 전달과 회수 때 끊기, 응답 header·본문에 원본이 그대로 나오면 막기, 압축 응답 거부,
- * 원본을 읽지 못하면 연결 실패 처리.
- * 연결마다 다른 것은 `RelayProfile`의 경로·주입·버리는 header와 원본 읽기뿐이다.
- * 같은 연결을 여러 조직이 쓰지만, 권한은 발급할 때 정한 조직·실행 시도에만 묶이며 요청의 어떤 값도 그것을 바꾸지 못한다.
- */
-
-/** 경로 하나가 프로그램의 권한 대신 상류 요청에 넣는 값. */
 export type RelayInjection = {
-  /** 상류 요청에 더하는 header. */
   headers: Record<string, string>;
-  /** 프로그램에 돌아가면 안 되는 값(header·본문). 계정 ID처럼 비밀이 아닌 값은 넣지 않는다. */
+  /** 계정 ID처럼 비밀이 아닌 값은 넣지 않는다. */
   secrets: readonly string[];
 };
 
-/** 중계가 허용하는 작업 하나. */
 export type RelayRoute = {
   method: string;
-  /** 중계 주소 뒤의 경로. 정확히 같아야 한다(query는 그대로 넘긴다). */
+  /** 정확히 같아야 한다(query는 그대로 넘긴다). */
   path: string;
-  /** 이 경로가 상류 기본 경로 뒤에 붙는 경로. 기본값은 `path`. */
   upstreamPath?: string;
-  /** 연결의 원본으로 이 경로의 주입을 만든다. 기본값은 프로필의 `authorize`. */
   authorize?: (credential: string) => RelayInjection;
-  /**
-   * 연결의 로그인을 쓰지 않는 경로의 고정 header(예: 공개 키를 쓰는 프로바이더의 무료 모델). 비밀이 아니다.
-   * 있으면 중계는 이 경로에서 연결의 원본을 읽지 않는다.
-   */
+  /** 비밀이 아니다. 있으면 중계는 이 경로에서 연결의 원본을 읽지 않는다. */
   fixed?: Record<string, string>;
 };
 
-/** 프로바이더별 중계 설정. 공통 확인을 건너뛰는 진입점은 없다. */
+/** 공통 확인을 건너뛰는 진입점은 없다. */
 export type RelayProfile = {
-  /** 고정 상류(origin과 기본 경로). 요청의 Host·경로가 상류를 바꾸지 못한다. */
+  /** 요청의 Host·경로가 상류를 바꾸지 못한다. */
   upstream: string;
-  /** 허용 작업. */
   routes: readonly RelayRoute[];
-  /** 연결의 원본으로 주입을 만든다. 던지면 그 원본을 쓸 수 없다. */
+  /** 던지면 그 원본을 쓸 수 없다. */
   authorize: (credential: string) => RelayInjection;
-  /** 이 연결에서 상류로 넘기지 않는 추가 요청 header(예: 계정을 고르는 header). 소문자 이름. */
+  /** 소문자 이름이다. */
   droppedHeaders?: readonly string[];
 };
 
-/** 실행 시도 하나의 권한. `token`은 그 실행 시도의 프로그램에만 준다. */
 export type RelayGrant = {
   token: string;
-  /** 발급할 때 정한 조직·실행. 기록과 시험에서 권한의 범위를 확인한다. */
   organizationId?: string;
   runId?: string;
-  /** 중계가 실패해 권한을 거둔 경우에만 끝나는 신호. 어댑터는 이것으로 프로그램을 멈추고 실행 시도를 실패로 끝낸다. */
+  /** 어댑터는 이것으로 프로그램을 멈추고 실행 시도를 실패로 끝낸다. */
   failed: AbortSignal;
-  /** 권한을 거둔다. 새 요청을 거부하고 진행 중인 요청·stream을 끊는다. 여러 번 불러도 된다. */
+  /** 여러 번 불러도 된다. */
   revoke: () => void;
 };
 
 export type CredentialRelay = CredentialRelayEndpoint & {
-  /**
-   * 실행 시도 하나의 권한을 발급한다. `signal`이 끝나면(실행 중단) 바로 거둔다. 중계가 실패 상태면 던진다.
-   * 실행 시도가 끝나면 부른 쪽이 `revoke`한다.
-   */
+  /** 실행 시도가 끝나면 부른 쪽이 `revoke`한다. */
   grant: (scope: RelayGrantScope) => RelayGrant;
 };
 
-/**
- * 권한을 묶을 범위. `signal`은 그 실행 시도의 중단 신호다. 조직·실행을 주면, #149의 실행 시도 중계가 요청에 덮어쓴 신원
- * (`x-babojubot-relay-*`)이 있을 때 그것과 맞는 요청만 받는다(조직 도구와 같은 규칙).
- */
+/** 조직·실행을 주면, 실행 시도 중계가 요청에 덮어쓴 신원(`x-babojubot-relay-*`)과 맞는 요청만 받는다. */
 export type RelayGrantScope = {
   signal: AbortSignal;
   organizationId?: string;
   runId?: string;
 };
 
-/** 실행 시도 권한의 상태. 권한은 그 실행 시도의 프로그램에만 준 값 자체이며, 요청의 어떤 값도 다른 조직·실행 시도로 바꾸지 못한다. */
 type GrantState = {
   organizationId?: string;
   runId?: string;
@@ -105,10 +76,9 @@ type GrantState = {
   release: () => void;
 };
 
-/** 권한의 최대 수명. 실행 시도가 끝나면 그 전에 거둔다. 거두지 못한 권한이 오래 남지 않게 한다. */
+/** 거두지 못한 권한이 오래 남지 않게 한다. */
 const grantLifetimeMs = 12 * 60 * 60 * 1000;
 
-/** 상류에 넘기지 않는 요청 header. 인증·쿠키·연결 관리·중계 경로 정보다. */
 const droppedRequestHeaders = new Set([
   "host",
   "authorization",
@@ -128,11 +98,10 @@ const droppedRequestHeaders = new Set([
   "x-forwarded-host",
   "x-forwarded-proto",
   "x-real-ip",
-  // 격리 실행의 실행 시도 중계(#149)가 덧붙이는 내부 신원. 상류에 조직·실행 시도 ID를 보내지 않는다.
+  // 상류에 조직·실행 시도 ID를 보내지 않는다.
   relayIdentityHeaders.organization,
   relayIdentityHeaders.run,
 ]);
-/** 프로그램에 돌려주지 않는 응답 header. 쿠키와 연결 관리다. */
 const droppedResponseHeaders = new Set([
   "set-cookie",
   "connection",
@@ -143,7 +112,6 @@ const droppedResponseHeaders = new Set([
   "proxy-authenticate",
 ]);
 
-/** 상류는 고정이다. 다른 곳으로 보내는 응답은 따라가지도 넘기지도 않는다. */
 const redirects = new Set([301, 302, 303, 307, 308]);
 
 function keep(
@@ -170,10 +138,7 @@ const deny = (res: http.ServerResponse, status: number, code: string): void => {
   res.end(JSON.stringify({ error: { code } }));
 };
 
-/**
- * 원본이 응답에 그대로 나오면 그 앞에서 끊는다. 원본의 앞부분일 수 있는 끝 조각만 다음 조각이 올 때까지 잡아 둔다.
- * 변형된 반향(인코딩·잘린 값)은 막지 못한다.
- */
+/** 원본의 앞부분일 수 있는 끝 조각만 다음 조각이 올 때까지 잡아 둔다. 변형된 반향(인코딩·잘린 값)은 막지 못한다. */
 function echoGuard(secrets: readonly string[]): Transform {
   const secretBytes = secrets
     .filter((secret) => secret.length > 0)
@@ -209,10 +174,8 @@ function echoGuard(secrets: readonly string[]): Transform {
 }
 
 /**
- * 요청이 실은 권한 값 후보. `Authorization: Bearer`와 `x-api-key`, `x-goog-api-key`에 둔다(프로그램마다 인증 header가 다르다).
- * OpenCode의 무료 모델처럼 `Authorization`에 공개 키를 그대로 두고 권한은 `x-api-key`에만 싣는 프로그램도 있다.
- * OpenCode의 Google 프로토콜 Go 모델은 키를 `x-goog-api-key`에 싣는데 그 경로는 중계에 없으므로, 로그인 문제("권한 없음")가 아니라
- * "경로 거부"가 된다. 그래도 이미 `droppedRequestHeaders`에 있어 상류에는 닿지 않는다.
+ * 프로그램마다 인증 header가 다르다: OpenCode의 무료 모델은 `Authorization`에 공개 키를 두고 권한은 `x-api-key`에만 싣는다.
+ * Google 프로토콜 Go 모델의 `x-goog-api-key` 경로는 중계에 없어 "경로 거부"가 되지만, 이미 `droppedRequestHeaders`에 있어 상류에는 닿지 않는다.
  */
 function presentedTokens(req: http.IncomingMessage): string[] {
   const found: string[] = [];
@@ -228,10 +191,8 @@ function presentedTokens(req: http.IncomingMessage): string[] {
   return found;
 }
 
-/** 원본을 읽지 못했거나(`unreadable`), 상류가 원본을 거부했거나(`rejected`), 요청에 넣을 수 없다(`unusable`). */
 type RelayFailure = "unreadable" | "rejected" | "unusable";
 
-/** 중계 실패 갈래가 남기는 문구를 갈래마다 여기서 정한다. */
 function relayFailureMessage(cause: RelayFailure): string {
   switch (cause) {
     case "rejected":
@@ -245,9 +206,8 @@ function relayFailureMessage(cause: RelayFailure): string {
 
 export function createCredentialRelay(options: {
   profile: RelayProfile;
-  /** 연결의 원본 인증을 읽는다. 던지거나 빈 값이면 중계 실패다. 권한을 확인한 요청에서만 부른다. */
+  /** 권한을 확인한 요청에서만 부른다. */
   credential: () => Promise<string | null | undefined>;
-  /** 이 연결의 기존 구독으로 격리 실행을 검증했는가. 아니면 서버가 격리 실행을 준비안됨으로 막는다. */
   verified: boolean;
   now?: () => number;
 }): CredentialRelay {
@@ -255,7 +215,6 @@ export function createCredentialRelay(options: {
   const now = options.now ?? Date.now;
   const upstream = new URL(profile.upstream);
   const client = upstream.protocol === "https:" ? https : http;
-  /** 이 연결에서 상류로 넘기지 않는 요청 header. 공통 목록에 프로필이 정한 이름을 더한다. */
   const dropped = new Set([
     ...droppedRequestHeaders,
     ...(profile.droppedHeaders ?? []).map((name) => name.toLowerCase()),
@@ -263,10 +222,9 @@ export function createCredentialRelay(options: {
   const grants = new Map<string, GrantState>();
   const listeners = new Set<() => void>();
   let failed = false;
-  /** 실패할 때의 주입 비밀 지문(쓸 수 있는 비밀이 없었으면 null). 같은 로그인이 다시 읽혀도 풀지 않는다: 로그인을 고쳐야 풀린다. */
+  /** 같은 로그인이 다시 읽혀도 풀지 않는다: 로그인을 고쳐야 풀린다. */
   let failedWith: string | null = null;
 
-  /** 프로필의 `authorize`로 얻는 주입 비밀. 던지거나 비어 있으면 그 원본을 쓸 수 없다. */
   const secretsOf = (credential: string): string[] | undefined =>
     orIfUnreadable(() => {
       const secrets = profile
@@ -360,7 +318,7 @@ export function createCredentialRelay(options: {
           revoke(token, false);
           return deny(res, 401, "relay_grant_invalid");
         }
-        // 격리 실행의 중계(#149)는 요청에 그 실행 시도의 신원을 덮어써 넣는다. 다른 조직·실행의 중계로 온 권한은 원본을 읽기 전에 거부한다.
+        // 격리 실행의 중계는 요청에 그 실행 시도의 신원을 덮어써 넣는다. 다른 조직·실행의 중계로 온 권한은 원본을 읽기 전에 거부한다.
         const relayOrganization =
           req.headers[relayIdentityHeaders.organization];
         if (
@@ -401,7 +359,6 @@ export function createCredentialRelay(options: {
         try {
           let headers: http.OutgoingHttpHeaders;
           if (route.fixed) {
-            // 연결의 로그인을 쓰지 않는 경로. 원본을 읽지 않고 고정 값만 붙인다.
             headers = {
               ...keep(req.headers, dropped),
               ...route.fixed,
@@ -436,8 +393,7 @@ export function createCredentialRelay(options: {
           if (!route.fixed) fail("unusable", credential);
           return deny(res, 503, "relay_unavailable");
         }
-        // 상류 요청 하나의 끝(답 전의 연결 실패, 답 중간의 끊김·형식 오류, 거르개의 멈춤, 프로그램의 떠남, 실행 취소·권한 회수)은 답
-        // 흐름 한 곳이 한 번 맡는다(`passAnswer`). 중계가 끊은 것(떠남·취소)이 먼저 알려지므로 뒤따르는 상류 오류를 상류 장애로 남기지 않는다.
+        // 중계가 끊은 것(떠남·취소)이 먼저 알려지므로 뒤따르는 상류 오류를 상류 장애로 남기지 않는다.
         const answer = passAnswer<"guard">(outgoing, res, (end) => {
           done();
           switch (end.by) {
@@ -478,8 +434,7 @@ export function createCredentialRelay(options: {
         const done = () => state.inflight.delete(inflight);
         outgoing.on("response", (incoming) => {
           const status = incoming.statusCode ?? 502;
-          // 중계가 스스로 거부하는 답(아래 넷)은 상류 답을 버리고 상류 요청을 끊는다. 거부로 먼저 끝냈으므로 그 뒤의 상류 오류가 거부를
-          // 끊지 않는다.
+          // 거부로 먼저 끝냈으므로 그 뒤의 상류 오류가 거부를 끊지 않는다.
           if (redirects.has(status)) {
             answer.refuse();
             return deny(res, 502, "relay_redirect_refused");
@@ -548,23 +503,20 @@ export function createCredentialRelay(options: {
   };
 }
 
-/** 조직 제품 폴더에 로그인이 남아 격리 실행을 시작하지 않은 실행 시도의 실패 문장. */
 export const residueRefusal =
   "조직 제품 폴더에 로그인 기록이 남아 있어 격리 실행을 시작하지 않았습니다.";
 
-/** 남은 로그인을 확인하지 못한 이유. `changed_while_checked`는 여는 사이 자리가 바뀌었거나 복사하는 사이 내용이 바뀐 경우다. */
+/** `changed_while_checked`는 여는 사이 자리가 바뀌었거나 복사하는 사이 내용이 바뀐 경우다. */
 export type ResidueUnverified =
   | "path_unverifiable"
   | "not_regular"
   | "unreadable"
   | "too_large"
   | "changed_while_checked";
-/** 조직 제품 폴더의 남은 로그인 확인 결과: 남음, 없음, 확인하지 못함(이유). */
 export type ResidueCheck =
   | { state: "left" }
   | { state: "none" }
   | { state: "unverified"; reason: ResidueUnverified };
-/** 남은 로그인을 확인하지 못해 격리 실행을 시작하지 않은 실행 시도의 실패 문장. */
 export const residueUnverifiedRefusal: Record<ResidueUnverified, string> = {
   path_unverifiable:
     "조직 제품 폴더의 로그인 자리로 가는 길에 링크나 폴더가 아닌 것이 있어 남은 로그인을 확인하지 못했습니다. 격리 실행을 시작하지 않았습니다. 그 자리를 확인하세요.",
@@ -578,7 +530,6 @@ export const residueUnverifiedRefusal: Record<ResidueUnverified, string> = {
     "로그인 저장소가 확인 중에 바뀌어 남은 로그인을 확인하지 못했습니다. 격리 실행을 시작하지 않았습니다. 다시 실행하세요.",
 };
 
-/** 확인 결과의 실패 문장. 없으면 `undefined`. 빠짐없는 switch로 쓴다. */
 export function residueRefusalFor(check: ResidueCheck): string | undefined {
   switch (check.state) {
     case "left":
@@ -590,18 +541,13 @@ export function residueRefusalFor(check: ResidueCheck): string | undefined {
   }
 }
 
-/** 확인하지 못한 결과의 기본 이유. 결과를 모르면 격리 실행을 시작하지 않는다(fail closed). */
+/** 결과를 모르면 격리 실행을 시작하지 않는다(fail closed). */
 const unreadableResidue: ResidueCheck = {
   state: "unverified",
   reason: "unreadable",
 };
 
-/**
- * 격리 실행에 넣으면 안 되는 로그인 흔적이 조직 제품 폴더에 남아 있는가. 남음·없음·확인하지 못함(이유)을 나눠 돌려준다.
- * 연결의 로그인 원본을 가리키는 알려진 링크(이 컴퓨터의 실행이 남긴 것)만 컨테이너 안에서 비어 있어 괜찮다.
- * 보통 파일·폴더, 다른 곳을 가리키는 링크는 남은 로그인이다. 확인할 수 없는 경로는 남은 로그인으로 접지 않고 확인하지
- * 못한 것으로 돌려준다(#286). 비밀값은 읽지 않는다.
- */
+/** 확인할 수 없는 경로는 남은 로그인으로 접지 않고 확인하지 못한 것으로 돌려준다. 비밀값은 읽지 않는다. */
 export async function credentialResidue(
   home: string,
   paths: readonly string[],
@@ -621,10 +567,7 @@ export async function credentialResidue(
   return { state: "none" };
 }
 
-/**
- * 조직 폴더 안 `parts`로 내려가 `use`로 남은 로그인을 본다. 남은 로그인이 없다고 할 수 있는 것은 가는 길의 칸이 실제로 없을 때뿐이다.
- * 링크·폴더가 아닌 것·바뀐 칸은 그 안을 확인할 수 없으므로 확인하지 못한 것으로 돌려준다(fail closed, #280 리뷰 1회차 STD-1, #286).
- */
+/** 남은 로그인이 없다고 할 수 있는 것은 가는 길의 칸이 실제로 없을 때뿐이다. 링크·폴더가 아닌 것·바뀐 칸은 확인하지 못한 것이다. */
 export async function residueInFolder(
   root: string,
   parts: readonly string[],
@@ -641,11 +584,7 @@ export async function residueInFolder(
   }
 }
 
-/**
- * 경로 하나가 남은 로그인인가. 가는 길의 칸이 실제로 없으면 없음이고, 알려진 원본을 가리키는 링크만 없음이다. 확인하지 못하면 던진다.
- * 경로의 폴더 칸은 확인한 폴더의 handle을 거쳐 내려가므로, 중간 칸이 링크로 바뀌어도 그 너머를 보지 않는다. 링크 너머는 확인할 수
- * 없으므로 남은 로그인으로 본다.
- */
+/** 알려진 원본을 가리키는 링크만 없음이다. 링크 너머는 확인할 수 없으므로 남은 로그인으로 본다. */
 async function residueAt(
   home: string,
   relative: string,

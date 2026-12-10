@@ -6,9 +6,8 @@ import spawn from "cross-spawn";
 import type { ProviderConnection } from "@babojubot/contracts";
 
 /**
- * 토큰 한 줄을 숨겨서 읽는다. 입력이 터미널이면 프롬프트를 쓰기 전에 커널 echo를 끄는 raw mode로 바꾸므로,
- * 프롬프트가 보이는 순간 붙여 넣은 토큰도 화면에 나타나지 않는다. readline에도 출력 스트림을 주지 않아
- * readline이 echo할 곳을 없앤다. 끝나면 입력의 raw 상태를 원래대로 되돌린다.
+ * 프롬프트를 쓰기 전에 raw mode로 바꿔야 프롬프트가 보이는 순간 붙여 넣은 토큰도 echo되지 않는다.
+ * readline에 출력 스트림을 주지 않는 것도 echo할 곳을 없애려는 것이다.
  */
 async function readHiddenLine(
   input: Readable,
@@ -74,12 +73,6 @@ async function readHiddenLine(
   });
 }
 
-/**
- * 연결의 제품 로그인. 실행 시도와 같은 환경으로 프로그램의 로그인을 띄우고, 토큰을 보여 주는 프로그램이면
- * 붙여 넣은 값을 제품 폴더에 저장한다. 토큰은 명령 인수와 화면에 남지 않는다. 모든 OS에서 같은 명령이다.
- * 입력이 터미널이면 붙여 넣은 토큰을 echo 없이 읽고, 모든 경로에서 끝나면 터미널을 원래 상태로 되돌린다.
- * Ctrl-C는 토큰을 저장하지 않고 AbortError로 끝난다. 연결에서는 ID와 로그인 방법만 읽는다.
- */
 export async function runLogin(
   connection: Pick<ProviderConnection, "id" | "login">,
   {
