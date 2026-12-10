@@ -11,14 +11,13 @@ import { test } from "./owner.ts";
 import {
   playwrightStartMs,
   readReport,
+  resultsOf,
   runPlaywright,
   runToEndStopMs,
 } from "./playwright-run.ts";
-import { alive, serverScopeMs, type ServerProcess } from "./server-process.ts";
+import { alive, serverScopeMs } from "./server-process.ts";
 import { serverCheckMs } from "./shared-server-run/limits.ts";
-
-/** 안쪽 실행의 setup이 적는 공용 서버(shared-server-run/setup.ts). */
-type SharedState = Pick<ServerProcess, "pid" | "postgresPid" | "folder">;
+import type { SharedRunState } from "./shared-server-run/state.ts";
 /** 안쪽 실행 하나의 시한: Playwright 시작, globalSetup이 연 공용 서버 범위(띄우기·놓기·폴더 지우기, `serverScopeMs`), 안쪽 시험 하나(`serverCheckMs`), 여유. */
 const runTimeoutMs =
   playwrightStartMs + serverScopeMs + serverCheckMs + outerMarginMs;
@@ -58,7 +57,7 @@ async function runShared(
     },
   });
   const state = existsSync(stateFile)
-    ? (JSON.parse(readFileSync(stateFile, "utf8")) as SharedState)
+    ? (JSON.parse(readFileSync(stateFile, "utf8")) as SharedRunState)
     : undefined;
   return { code, output, state, reportFile };
 }
@@ -69,7 +68,7 @@ function testCounts(reportFile: string) {
   return { expected, unexpected, flaky, skipped };
 }
 
-function expectNothingLeft(state: SharedState | undefined, output: string) {
+function expectNothingLeft(state: SharedRunState | undefined, output: string) {
   expect(state, output).toBeDefined();
   expect(alive(state!.pid), output).toBe(false);
   expect(alive(state!.postgresPid), output).toBe(false);
@@ -95,7 +94,16 @@ test("the shared server finishes its cleanup and the run keeps the failure when 
 }) => {
   const { code, output, state, reportFile } = await runShared(owner, "body");
   expect(code, output).toBe(1);
-  expect(output).toContain("body failed on purpose");
+  // 기록된 실패는 본문이 일부러 낸 것 하나이고, 러너가 알린 오류도 그 시험의 하나뿐이다.
+  expect(state?.failures, output).toEqual([{ code: "BODY_FAILED" }]);
+  const report = readReport(reportFile);
+  expect(report.errors, output).toEqual([]);
+  expect(
+    resultsOf(report.suites).map(({ results }) =>
+      results.map(({ errors }) => errors.length)
+    ),
+    output
+  ).toEqual([[1]]);
   expect(testCounts(reportFile), output).toEqual({
     expected: 0,
     unexpected: 1,
@@ -108,8 +116,12 @@ test("the shared server finishes its cleanup and the run keeps the failure when 
 test("the shared server finishes its cleanup and the run keeps the failure when setup fails after starting it", async ({
   owner,
 }) => {
-  const { code, output, state } = await runShared(owner, "setup");
+  const { code, output, state, reportFile } = await runShared(owner, "setup");
   expect(code, output).toBe(1);
-  expect(output).toContain("setup failed on purpose");
+  // 기록된 실패는 setup이 일부러 낸 것 하나이고, 러너가 알린 오류도 실행 전체의 그 하나뿐이다(시험은 돌지 않았다).
+  expect(state?.failures, output).toEqual([{ code: "SETUP_FAILED" }]);
+  const report = readReport(reportFile);
+  expect(report.errors, output).toHaveLength(1);
+  expect(resultsOf(report.suites), output).toEqual([]);
   expectNothingLeft(state, output);
 });

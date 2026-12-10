@@ -2,10 +2,6 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type APIRequestContext } from "@playwright/test";
-import type {
-  JSONReportSuite,
-  JSONReportTestResult,
-} from "@playwright/test/reporter";
 import {
   folderMakeMs,
   type ResourceOwner,
@@ -16,6 +12,7 @@ import { sharedFakeProviders } from "../global-setup.ts";
 import {
   playwrightStartMs,
   readReport,
+  resultsOf,
   runPlaywright,
   runToEndStopMs,
 } from "./playwright-run.ts";
@@ -56,18 +53,6 @@ const config = fileURLToPath(
   new URL("./shared-settings-run/playwright.config.ts", import.meta.url)
 );
 
-function resultsOf(suites: JSONReportSuite[] | undefined): {
-  title: string;
-  results: JSONReportTestResult[];
-}[] {
-  return (suites ?? []).flatMap((suite) => [
-    ...suite.specs.flatMap((spec) =>
-      spec.tests.map((t) => ({ title: spec.title, results: t.results }))
-    ),
-    ...resultsOf(suite.suites),
-  ]);
-}
-
 async function runCheck(owner: ResourceOwner, file: string, baseURL: string) {
   const dir = await owner.within(
     owner.make("babojubot-settings-run-"),
@@ -106,6 +91,14 @@ async function runCheck(owner: ResourceOwner, file: string, baseURL: string) {
   return { code, output, result: tests[0]!.results[0]!, log };
 }
 
+/** 기록 가운데 실패: 안쪽 시험이 일부러 낸 실패와 전역 설정 fixture가 낸 실패(fixture.ts). */
+const failuresIn = (log: Entry[]) =>
+  log.filter(
+    (entry) =>
+      entry.step === "failed on purpose" ||
+      entry.step === "settings fixture failed"
+  );
+
 async function expectSettingsAsBefore(
   request: APIRequestContext,
   before: Awaited<ReturnType<typeof readSettings>>,
@@ -138,15 +131,16 @@ test("a test that fails while a settings save is held keeps only its own failure
   owner,
 }) => {
   const before = await readSettings(request);
-  const { code, output, result } = await runCheck(
+  const { code, output, result, log } = await runCheck(
     owner,
     "fails-mid-save.check.ts",
     baseURL!
   );
-  expect(
-    result.errors.map((e) => e.message?.split("\n")[0]),
-    output
-  ).toEqual(["Error: mid-save body failed on purpose"]);
+  // 러너가 알린 오류는 하나이고, 기록된 실패는 본문이 일부러 낸 것 하나다(설정 변경이 앞서 실패하거나 fixture 정리가 실패하지 않았다).
+  expect(result.errors, output).toHaveLength(1);
+  expect(failuresIn(log), output).toEqual([
+    { step: "failed on purpose", detail: { code: "MID_SAVE_BODY" } },
+  ]);
   expect(result.status, output).toBe("failed");
   expect(code, output).toBe(1);
   await expectSettingsAsBefore(request, before, output);
@@ -189,12 +183,16 @@ test("a test whose sent settings save never gets a reply fails its cleanup in ti
     baseURL!
   );
   // 정리는 응답을 시한(10초) 안에서만 기다리고 그 사실 하나로 실패한다. 응답을 다시 기다려 멈추면 안쪽 시한(60초)에 걸려 다른 오류가 된다.
-  // 러너 보고에는 실패의 종류와 문구를 이은 첫 줄 말고 가릴 값이 없어 그 줄을 본다(첫 머리는 시한 실패의 종류 이름).
-  expect(
-    result.errors.map((e) => e.message?.split("\n")[0]),
-    output
-  ).toEqual([
-    "TimeoutFailure: the settings changes this test sent did not end within 10000 ms",
+  expect(result.errors, output).toHaveLength(1);
+  expect(failuresIn(log), output).toEqual([
+    {
+      step: "settings fixture failed",
+      failure: {
+        kind: "TimeoutFailure",
+        what: "the settings changes this test sent did not end",
+        ms: settleMs,
+      },
+    },
   ]);
   expect(result.status, output).toBe("failed");
   expect(code, output).toBe(1);
@@ -216,10 +214,16 @@ test("a test whose defaults cannot be restored still restores the other settings
     "restore-fails.check.ts",
     baseURL!
   );
-  expect(
-    result.errors.map((e) => e.message?.split("\n")[0]),
-    output
-  ).toEqual(["Error: /api/providers/defaults PUT을 일부러 실패시켰다"]);
+  // 되돌리기 PUT이 일부러 실패했고, 정리는 그 실패 하나로 끝났다.
+  const refused = { code: "PUT_REFUSED", path: "/api/providers/defaults" };
+  expect(result.errors, output).toHaveLength(1);
+  expect(failuresIn(log), output).toEqual([
+    { step: "failed on purpose", detail: refused },
+    {
+      step: "settings fixture failed",
+      failure: { kind: "IntendedCheckFailure", detail: refused },
+    },
+  ]);
   expect(result.status, output).toBe("failed");
   expect(code, output).toBe(1);
   expect(log, output).toEqual(
