@@ -16,7 +16,9 @@ import {
   DeadlineFailure,
   LateStageFailure,
   pollUntilOn,
+  pollWithinOn,
   withinDeadline,
+  type Deadline,
 } from "./within-support.ts";
 import { TimeoutFailure, withinOn } from "./within.ts";
 import { awaitedLater } from "./test-cleanup.ts";
@@ -176,6 +178,132 @@ describe("pollUntil", () => {
       made: 1,
       scheduled: [],
     });
+  });
+});
+
+describe("pollWithin", () => {
+  /**
+   * 시험이 옮기는 시계로 남은 시간을 재는 기한. 기다림은 실제 기한처럼 만료와 겨루고, 만료는 시험이 `expire`로 낸다. 단계 이름과 남은 시간
+   * 읽기 수를 남긴다.
+   */
+  function clockDeadline(clock: ReturnType<typeof manualClock>, ms: number) {
+    const record = { stages: [] as string[], reads: 0 };
+    const expiries: ((failure: Error) => void)[] = [];
+    const remainingMs = () => {
+      record.reads++;
+      return Math.max(0, ms - clock.now());
+    };
+    const deadline = {
+      within: <T>(promise: Promise<T>, stage: string) => {
+        record.stages.push(stage);
+        return Promise.race([
+          promise,
+          new Promise<never>((_, reject) => expiries.push(reject)),
+        ]);
+      },
+      remainingMs,
+      part: () => ({ remainingMs }),
+    } satisfies Deadline;
+    const expire = (failure: Error) => {
+      for (const reject of expiries) reject(failure);
+    };
+    return { deadline, record, expire };
+  }
+
+  const askedOf = () => {
+    const asked = { count: 0 };
+    const check = () => {
+      asked.count++;
+      return undefined;
+    };
+    return { asked, check };
+  };
+
+  it("asks at once and after each pause until the check returns a value, waiting under the stage it names", async () => {
+    const clock = manualClock();
+    const { deadline, record } = clockDeadline(clock, 100);
+    const answers = [undefined, "ready"];
+    let asked = 0;
+    const polling = awaitedLater(
+      pollWithinOn(
+        clock,
+        deadline,
+        "the group to empty",
+        () => {
+          asked++;
+          return answers.shift();
+        },
+        { intervalMs: 10 }
+      )
+    );
+    expect(asked).toBe(1);
+    await vi.waitFor(() => expect(clock.scheduled()).toEqual([10]));
+    clock.advance(10);
+    expect(await polling).toBe("ready");
+    expect({
+      asked,
+      stages: record.stages,
+      scheduled: clock.scheduled(),
+    }).toEqual({ asked: 2, stages: ["the group to empty"], scheduled: [] });
+  });
+
+  // 멈춘 묻기는 끝나지 않은 채 남고 끝은 기한이 낸다: 기한이 만료되기 전에 묻기가 스스로 끝났다면 거절이 그 만료가 아니다.
+  it("asks once though the deadline has no time left, and then stops asking until the deadline ends it", async () => {
+    const clock = manualClock();
+    const { deadline, record, expire } = clockDeadline(clock, 0);
+    const { asked, check } = askedOf();
+    const waiting = awaitedLater(
+      pollWithinOn(clock, deadline, "the group to empty", check, {
+        intervalMs: 10,
+      })
+    );
+    await vi.waitFor(() => expect(record.reads).toBe(1));
+    expect({ asked: asked.count, scheduled: clock.scheduled() }).toEqual({
+      asked: 1,
+      scheduled: [],
+    });
+    const passed = new Error("the deadline passed");
+    expire(passed);
+    await expect(waiting).rejects.toBe(passed);
+  });
+
+  it("cuts its pause to the time left and stops asking when the deadline is used up", async () => {
+    const clock = manualClock();
+    const { deadline, record, expire } = clockDeadline(clock, 4);
+    const { asked, check } = askedOf();
+    const waiting = awaitedLater(
+      pollWithinOn(clock, deadline, "the group to empty", check, {
+        intervalMs: 10,
+      })
+    );
+    await vi.waitFor(() => expect(clock.scheduled()).toEqual([4]));
+    clock.advance(4);
+    await vi.waitFor(() => expect(record.reads).toBe(2));
+    expect({ asked: asked.count, scheduled: clock.scheduled() }).toEqual({
+      asked: 1,
+      scheduled: [],
+    });
+    const passed = new Error("the deadline passed");
+    expire(passed);
+    await expect(waiting).rejects.toBe(passed);
+  });
+
+  it("rejects with the check's failure unchanged", async () => {
+    const clock = manualClock();
+    const { deadline } = clockDeadline(clock, 100);
+    const failure = new Error("the check failed");
+    await expect(
+      pollWithinOn(
+        clock,
+        deadline,
+        "the group to empty",
+        () => {
+          throw failure;
+        },
+        { intervalMs: 10 }
+      )
+    ).rejects.toBe(failure);
+    expect(clock.scheduled()).toEqual([]);
   });
 });
 

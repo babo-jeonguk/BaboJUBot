@@ -227,6 +227,31 @@ describe("a product call that runs a tree", () => {
     expect(existsSync(dataDir)).toBe(true);
   });
 
+  // 시한 안에 끝나지 않는 호출은 획득 확인이 그 시한(`ms`)으로 한 번 기다려 알린다. 끝 확인 단계는 그 결과를 이어받고 다시 기다리지 않는다.
+  it("waits once for a call that does not end within its limit, and keeps the folder", async () => {
+    const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-", {
+      kept: true,
+    });
+    const lateMs = 200;
+    const late = Promise.withResolvers<string>();
+    const call = awaitedLater(
+      acquireTreeCall(driven, () => late.promise, "the read", lateMs)
+    );
+    await expect(driven.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "TIMEOUT",
+          stage: "acquisition",
+          what: "the read",
+          ms: lateMs,
+        },
+      })
+    );
+    expect(existsSync(dataDir)).toBe(true);
+    late.resolve("ended after the cleanup");
+    expect(await call).toBe("ended after the cleanup");
+  });
+
   it("reports both an untaken failure and the tree's end it did not confirm", async () => {
     const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-", {
       kept: true,
