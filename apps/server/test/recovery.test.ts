@@ -367,10 +367,6 @@ describe("server restart recovery", () => {
 const goalMessage =
   "목표: 음성 인식 오류율을 절반으로 줄인다\n완료 기준: 공개 평가셋 WER 10% 이하";
 
-/**
- * `crashAndRestart`: 자식 서버에서 조직을 만들고 `stopAfter` 쓰기가 commit된 것을 `committed`로 확인한 뒤 SIGKILL하고, 같은 DB로 다시 띄워 재처리를 기다린다.
- * `legacy`면 목표 없이 만든 예전 조직의 Lead가 `say`를 받는다. `alsoSay`는 SIGKILL 전에 보내 다시 대기한 깨우기와 한 실행 시도로 합친다.
- */
 describe("accepted steer across a restart (#159)", () => {
   it(
     "hands a message the stopped run had accepted by steering to the run after the first restart, once, and keeps both runs' records",
@@ -484,6 +480,10 @@ describe("accepted steer across a restart (#159)", () => {
  */
 const crashAndRestartSteps = 6;
 
+/**
+ * 자식 서버에서 조직을 만들고 `stopAfter` 쓰기가 commit된 것을 `committed`로 확인한 뒤 SIGKILL하고, 같은 DB로 다시 띄워 재처리를 기다린다.
+ * `legacy`면 목표 없이 만든 예전 조직의 Lead가 `say`를 받는다. `alsoSay`는 SIGKILL 전에 보내 다시 대기한 깨우기와 한 실행 시도로 합친다.
+ */
 async function crashAndRestart(
   stopAfter: string,
   {
