@@ -592,8 +592,11 @@ export function acquireTreeCall<T>(
 ) {
   const calling: Acquiring<T> = acquireRun(owner, call, what, {
     startMs: ms,
-    endConfirmedBy: async () => {
-      const [outcome] = await Promise.allSettled([calling]);
+    endConfirmedBy: async (deadline) => {
+      const [outcome] = await deadline.within(
+        Promise.allSettled([calling]),
+        `${what} to end`
+      );
       if (
         outcome.status === "rejected" &&
         stoppedTreeUnconfirmed(outcome.reason)
