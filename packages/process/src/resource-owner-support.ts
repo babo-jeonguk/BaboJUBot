@@ -12,7 +12,7 @@ import { callAttribution } from "./call-arming-support.ts";
 import { folderMakeMs, removeFolderWithin } from "./test-cleanup.ts";
 import { deadlineOf, realWithin, within } from "./within-support.ts";
 import { TimeoutFailure } from "./within.ts";
-import { failingWithins, ownerWithinFailing } from "./owner-within.ts";
+import { ownerWithin, ownerWithinFailing } from "./owner-within.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
@@ -25,7 +25,6 @@ import {
 import type {
   Acquire,
   AcquiredRejection,
-  AcquiredWithin,
   AcquireOptions,
   Acquiring,
   OwnedGate,
@@ -328,14 +327,7 @@ export function resourceOwner(
       acquiredWithin(acquired, ms, failure, { expired })
     );
   }
-  function bodyWithin<T>(
-    acquired: Acquiring<T>,
-    ms: number,
-    failure: string
-  ): Promise<T> {
-    return bodyWithinFailing(acquired, ms, failure);
-  }
-  failingWithins.set(bodyWithin, bodyWithinFailing);
+  const bodyWithin = ownerWithin(bodyWithinFailing);
   function acquiredRejection(
     acquired: Acquiring<unknown>,
     ms: number,
@@ -572,7 +564,7 @@ export function resourceOwner(
   }
   const owner = {
     acquire: acquire satisfies Acquire,
-    within: bodyWithin satisfies AcquiredWithin,
+    within: bodyWithin,
     rejection: acquiredRejection satisfies AcquiredRejection,
     /** 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */
     async end(acquired: object): Promise<void> {
