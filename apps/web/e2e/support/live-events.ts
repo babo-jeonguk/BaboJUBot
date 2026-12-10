@@ -1,4 +1,6 @@
 import { eventStreamPath, streamFrameSchema } from "@babojubot/contracts";
+import { TimeoutFailure } from "@babojubot/process";
+import { within } from "@babojubot/process/test-support";
 import { test, type Page, type WebSocket } from "@playwright/test";
 
 export function isReadyFrame(payload: string | Buffer) {
@@ -42,21 +44,55 @@ export async function openWithLiveEvents(
   );
 }
 
+/** 화면(`path`)의 Event stream이 ready frame을 내기 전에 그 기다림이 실패했다. */
+export type LiveEventsFailureDetail =
+  | { code: "NO_READY"; path: string; ms: number }
+  /** `error`는 Playwright가 `socketerror`로 준 글이다. */
+  | { code: "SOCKET_ERROR"; path: string; error: string }
+  | { code: "CLOSED"; path: string }
+  | { code: "PAGE_CLOSED"; path: string };
+
+function liveEventsReason(detail: LiveEventsFailureDetail) {
+  switch (detail.code) {
+    case "NO_READY":
+      return `화면을 열기 시작한 뒤 ${detail.ms}ms 안에 ready frame을 받지 못했다`;
+    case "SOCKET_ERROR":
+      return `ready frame을 받기 전에 오류가 났다(${detail.error})`;
+    case "CLOSED":
+      return "ready frame을 받기 전에 닫혔다";
+    case "PAGE_CLOSED":
+      return "ready frame을 받기 전에 page가 닫혔다";
+  }
+}
+
+export class LiveEventsFailure extends Error {
+  override readonly name = "LiveEventsFailure";
+  readonly code: LiveEventsFailureDetail["code"];
+  readonly detail: LiveEventsFailureDetail;
+  constructor(detail: LiveEventsFailureDetail, options?: ErrorOptions) {
+    super(
+      `${detail.path} 화면의 Event stream(${eventStreamPath}): ${liveEventsReason(detail)}`,
+      options
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/** 시한은 listener를 등록할 때(화면을 열기 전) 재기 시작한다. 소켓 오류·닫힘·page 닫힘은 시한을 기다리지 않고 곧바로 실패한다. */
 function eventStreamReady(page: Page, path: string, timeout: number) {
   const sockets = new Set<WebSocket>();
   let dispose = () => {};
-  const done = new Promise<void>((resolve, reject) => {
-    const fail = (reason: string) =>
-      settle(
-        new Error(`${path} 화면의 Event stream(${eventStreamPath}): ${reason}`)
-      );
+  const ready = new Promise<void>((resolve, reject) => {
+    const fail = (detail: LiveEventsFailureDetail) =>
+      settle(new LiveEventsFailure(detail));
     const onFrame = ({ payload }: { payload: string | Buffer }) => {
       if (isReadyFrame(payload)) settle();
     };
     const onSocketError = (error: string) =>
-      fail(`ready frame을 받기 전에 오류가 났다(${error})`);
-    const onSocketClose = () => fail("ready frame을 받기 전에 닫혔다");
-    const onPageClose = () => fail("ready frame을 받기 전에 page가 닫혔다");
+      fail({ code: "SOCKET_ERROR", path, error });
+    const onSocketClose = () => fail({ code: "CLOSED", path });
+    const onPageClose = () => fail({ code: "PAGE_CLOSED", path });
     const onSocket = (ws: WebSocket) => {
       if (new URL(ws.url()).pathname !== eventStreamPath) return;
       sockets.add(ws);
@@ -64,15 +100,7 @@ function eventStreamReady(page: Page, path: string, timeout: number) {
       ws.on("socketerror", onSocketError);
       ws.on("close", onSocketClose);
     };
-    const timer = setTimeout(
-      () =>
-        fail(
-          `화면을 열기 시작한 뒤 ${timeout}ms 안에 ready frame을 받지 못했다`
-        ),
-      timeout
-    );
     dispose = () => {
-      clearTimeout(timer);
       page.off("websocket", onSocket);
       page.off("close", onPageClose);
       for (const ws of sockets) {
@@ -89,6 +117,17 @@ function eventStreamReady(page: Page, path: string, timeout: number) {
     }
     page.on("websocket", onSocket);
     page.on("close", onPageClose);
+  });
+  const done = within(
+    ready,
+    timeout,
+    `the ready frame of the event stream of ${path}`
+  ).catch((failure: unknown) => {
+    if (!(failure instanceof TimeoutFailure)) throw failure;
+    throw new LiveEventsFailure(
+      { code: "NO_READY", path, ms: timeout },
+      { cause: failure }
+    );
   });
   return { done, dispose: () => dispose() };
 }
