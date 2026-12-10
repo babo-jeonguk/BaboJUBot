@@ -698,21 +698,61 @@ const outputClosed = (child: MainProcess) =>
     `server ${child.pid} did not close its output`
   );
 
+type PathWaitDetail =
+  | {
+      code: "SERVER_ENDED";
+      target: string;
+      exitCode: number | null;
+      signal: NodeJS.Signals | null;
+      stderr: string;
+    }
+  | { code: "NOT_APPEARED"; target: string; ms: number; stderr: string };
+
+function pathWaitMessage(detail: PathWaitDetail) {
+  switch (detail.code) {
+    case "SERVER_ENDED":
+      return `server ended before ${detail.target} appeared (code ${detail.exitCode}, signal ${detail.signal}): ${detail.stderr}`;
+    case "NOT_APPEARED":
+      return `${detail.target} did not appear in ${detail.ms}ms: ${detail.stderr}`;
+  }
+}
+
+/** `waitForPath`의 실패. 어느 쪽이든 그때까지의 서버 stderr를 싣는다. */
+class PathWaitFailure extends Error {
+  override readonly name = "PathWaitFailure";
+  readonly code: PathWaitDetail["code"];
+  readonly detail: PathWaitDetail;
+  constructor(detail: PathWaitDetail) {
+    super(pathWaitMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 async function waitForPath(child: MainProcess, target: string) {
   await pollUntil(
     () => {
       if (existsSync(target)) return true;
       if (child.exitCode !== null || child.signalCode !== null)
-        throw new Error(
-          `server ended before ${target} appeared (code ${child.exitCode}, signal ${child.signalCode}): ${child.stderrText()}`
-        );
+        throw new PathWaitFailure({
+          code: "SERVER_ENDED",
+          target,
+          exitCode: child.exitCode,
+          signal: child.signalCode,
+          stderr: child.stderrText(),
+        });
       return undefined;
     },
     {
       timeoutMs: embeddedStartObservedMs,
       intervalMs: 10,
       expired: () =>
-        new TimeoutFailure(`${target} did not appear`, embeddedStartObservedMs),
+        new PathWaitFailure({
+          code: "NOT_APPEARED",
+          target,
+          ms: embeddedStartObservedMs,
+          stderr: child.stderrText(),
+        }),
     }
   );
 }
