@@ -66,7 +66,7 @@ describe("Markdown", () => {
     expect(out).toContain("&lt;b&gt;굵게&lt;/b&gt;");
   });
 
-  test("drops javascript: links and opens external links safely", () => {
+  test("drops javascript: links, opens external links safely, and turns external images into links instead of loading them", () => {
     const out = html(
       "[나쁨](javascript:alert(1)) [바깥](https://example.com) [안](/orgs/a) ![그림](https://example.com/a.png)"
     );

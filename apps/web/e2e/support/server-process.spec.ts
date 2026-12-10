@@ -203,7 +203,7 @@ test("a server that closed its channel is reported and killed with its Postgres"
   expect(existsSync(ended.folder)).toBe(false);
 });
 
-test("a Postgres that outlives its removed lock file keeps the folder, and the failure names it", async ({
+test("a Postgres that outlives its removed lock file is not killed and keeps the folder, and the failure names it", async ({
   owner,
 }) => {
   const fake = await misbehaving(owner, "leave-postgres-on-stop");
