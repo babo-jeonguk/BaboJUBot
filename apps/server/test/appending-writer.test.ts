@@ -76,7 +76,7 @@ it("fails by name when an append in progress never finishes", async () => {
   });
   await held.arrived();
   const ending = driven.cleanup();
-  // 기다리던 단계의 이름은 덧붙이기 도움이 지은 글이라 하나였는지만 본다.
+  // 기다리던 단계는 덧붙이기 도움이 준 code로 가린다(글은 도움이 지은 것이라 보지 않는다).
   await expect(ending).rejects.toEqual(
     failureOf(TestResourceFailure, {
       detail: {
@@ -84,7 +84,7 @@ it("fails by name when an append in progress never finishes", async () => {
         stage: "release",
         what: "appending to run.log",
         ms: 50,
-        waiting: [{ stage: expect.any(String) }],
+        waiting: [{ stage: expect.any(String), code: "APPEND_FINISH" }],
       },
     })
   );

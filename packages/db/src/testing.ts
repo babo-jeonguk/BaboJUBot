@@ -64,6 +64,13 @@ import {
 } from "@babojubot/contracts";
 import { outerMarginMs, type Deadline } from "@babojubot/process/test-support";
 
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시험 DB의 연결을 닫는 단계. 진행(`doing`)은 제품 client가 알린 닫기의 상태다. */
+    DATABASE_CLOSE: true;
+  }
+}
+
 export type TestDatabase = DatabaseHandle;
 /** 닫기(`close`)가 없다: 연결은 그 소유자의 정리만 닫고, 시험 중간에 닫으려면 소유자의 `end`를 부른다. */
 export type OwnedTestDatabase = Omit<DatabaseHandle, "close">;
@@ -77,7 +84,10 @@ function ownedOpening(open: () => Promise<DatabaseHandle>, stage: string) {
     },
     release: (_value: OwnedTestDatabase, deadline: Deadline) =>
       opened
-        ? deadline.within(opened.close(), stage, { progress: opened.progress })
+        ? deadline.within(opened.close(), stage, {
+            progress: opened.progress,
+            code: "DATABASE_CLOSE",
+          })
         : Promise.reject(
             new TypeError("the database to close was never opened")
           ),

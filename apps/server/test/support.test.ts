@@ -394,7 +394,7 @@ it(
   "fails naming what it waited for and cleans up when the startup readiness check does not finish within its limit",
   async () => {
     const { driven, dataDir } = await drivenWorkspace("babojubot-support-");
-    // 준비 확인을 시험이 붙잡아 끝나지 않게 한다. 상한 0이면 첫 확인에서 상한이 지나므로 실행기 속도와 상관없이 상한에 걸린다.
+    // 준비 확인을 시험이 붙잡아 끝나지 않게 한다. 상한 0이면 실행기 속도와 상관없이 상한에 걸린다.
     const [fake] = createFakeProviders(1);
     const held: ProviderConnection = {
       ...fake!,
@@ -416,7 +416,18 @@ it(
       failureOf(DeadlineFailure, {
         what: "the test server's providers did not finish their startup readiness check",
         ms: 0,
-        waiting: [{ stage: expect.any(String) }],
+        // 상한 0은 확인이 어느 단계에 있든 걸리게 할 뿐, 그때 기다리던 단계는 정하지 않는다(받은 신호 읽기와 목록 묻기 둘 다 나왔다). 그래서
+        // 준비 확인의 단계 하나에서 멈췄는지를 본다.
+        waiting: [
+          {
+            stage: expect.any(String),
+            code: expect.toBeOneOf([
+              "SETTINGS_RECEIVED",
+              "PROVIDERS_READ",
+              "SETTINGS_CHANGE",
+            ]),
+          },
+        ],
       })
     );
     // 서버는 얻은 것이라 정리가 끈다. 끈 것을 확인한 뒤에만 폴더를 지운다.

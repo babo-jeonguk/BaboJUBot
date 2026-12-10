@@ -48,6 +48,17 @@ import {
 } from "../src/shutdown-budget.ts";
 import { acquireClosable } from "@babojubot/process/test-cleanup";
 
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 시작 준비 확인: 지금까지 받은 설정 신호를 읽는 단계. */
+    SETTINGS_RECEIVED: true;
+    /** 시작 준비 확인: 프로바이더 목록을 묻는 단계. */
+    PROVIDERS_READ: true;
+    /** 시작 준비 확인: 준비가 끝나지 않은 프로바이더의 다음 설정 신호를 기다리는 단계. */
+    SETTINGS_CHANGE: true;
+  }
+}
+
 /**
  * 서버 작업·Event·준비 확인처럼 끝나는 신호가 오는 대기의 상한(#215). 신호가 오면 바로 끝나므로 넉넉해도 통과 시간은
  * 늘지 않는다. 느린 실행기(Windows 2 vCPU)에서는 서버 작업 하나가 기본 1~2초를 넘길 수 있어 그것을 감당하는 값이다.
@@ -375,17 +386,20 @@ async function readinessSignalled(
       for (;;) {
         const { settingsSignals } = await deadline.within(
           stream.received(stopped.signal),
-          "the settings signals received so far"
+          "the settings signals received so far",
+          { code: "SETTINGS_RECEIVED" }
         );
         const { body } = await deadline.within(
           calls.send("GET", "/api/providers"),
-          "GET /api/providers"
+          "GET /api/providers",
+          { code: "PROVIDERS_READ" }
         );
         const unsettled = unsettledProviders(body);
         if (unsettled.length === 0) return;
         await deadline.within(
           stream.settingsChanged(settingsSignals, stopped.signal),
-          `a settings signal while ${unsettled.join(", ")} settle`
+          `a settings signal while ${unsettled.join(", ")} settle`,
+          { code: "SETTINGS_CHANGE" }
         );
       }
     }

@@ -623,7 +623,7 @@ describe("acquireClosable", () => {
         }),
       "the stuck request"
     );
-    // 기다리던 단계의 이름은 도움이 지은 글이라 하나였는지만 본다.
+    // 기다리던 단계는 도움이 준 code로 가린다(글은 도움이 지은 것이라 보지 않는다). 그 글에 든 이름은 실패의 `what`으로 본다.
     await expect(folders.cleanup()).rejects.toEqual(
       failureOf(TestResourceFailure, {
         detail: {
@@ -631,7 +631,7 @@ describe("acquireClosable", () => {
           stage: "release",
           what: "the stuck request",
           ms: 50,
-          waiting: [{ stage: expect.any(String) }],
+          waiting: [{ stage: expect.any(String), code: "CLOSABLE_CLOSE" }],
         },
       })
     );

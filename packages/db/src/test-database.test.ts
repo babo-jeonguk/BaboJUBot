@@ -128,7 +128,8 @@ it(
           ).rows[0]!.n === 1,
         { timeout: answerMs, interval: 20 }
       );
-      // 기다리던 단계의 이름과 진행은 DB 도움이 지은 글이라 하나가 진행을 알렸는지만 본다.
+      // 기다리던 단계는 DB 도움이 준 code로 가린다(글은 도움이 지은 것이라 보지 않는다). 진행은 제품 client의 상태 글이라 식별 값이 없어
+      // 있는지만 본다.
       await expect(test.cleanup()).rejects.toEqual(
         failureOf(TestResourceFailure, {
           detail: {
@@ -136,7 +137,13 @@ it(
             stage: "release",
             what: "the test database connections",
             ms: releaseMs,
-            waiting: [{ stage: expect.any(String), doing: expect.any(String) }],
+            waiting: [
+              {
+                stage: expect.any(String),
+                code: "DATABASE_CLOSE",
+                doing: expect.any(String),
+              },
+            ],
           },
         })
       );

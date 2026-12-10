@@ -254,7 +254,9 @@ export function acquireClosable<T extends Closable>(
       if (!closed)
         throw new TestAcquireFailure({ code: "RELEASED_BEFORE_CLOSE", what });
       resource.destroy();
-      await deadline.within(closed, `${what} to close`);
+      await deadline.within(closed, `${what} to close`, {
+        code: "CLOSABLE_CLOSE",
+      });
     },
     what
   );

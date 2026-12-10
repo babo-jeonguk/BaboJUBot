@@ -52,22 +52,36 @@ export function settledWithin<T extends readonly unknown[] | []>(
   return within(Promise.allSettled(acquiring), ms, what);
 }
 
+/**
+ * 시험이 가려야 하는 단계에 도움이 주는 식별 값(`code`)의 목록. 키만 code이고 값은 쓰지 않는다. 이 패키지의 도움은 여기에 적고, 다른
+ * 패키지의 도움은 선언 병합(`declare module "@babojubot/process/test-support"`)으로 더한다.
+ */
+export interface StageCodes {
+  /** `acquireClosable`의 놓기가 닫힘을 기다리는 단계. */
+  CLOSABLE_CLOSE: true;
+}
+
+export type StageCode = keyof StageCodes;
+
 export type Deadline = {
   within<T>(
     promise: Promise<T>,
     stage: string,
-    options?: { progress?: () => string }
+    options?: { progress?: () => string; code?: StageCode }
   ): Promise<T>;
   /** 기한이 지났으면 시계와 상관없이 0이다: 타이머는 같은 시계로 재도 1 ms 안쪽만큼 일찍 울릴 수 있다. */
   remainingMs(): number;
   part(ms: number): { remainingMs(): number };
 };
 
+/** 단계의 글(`stage`)과, 도움이 준 단계면 그 식별 값(`code`). */
+type StageNamed = { stage: string } | { stage: string; code: StageCode };
+
 /** 기한이 지날 때 기다리던 단계. 진행을 알리는 단계는 그때 하던 일(`doing`)이나, 그것을 읽지 못한 원인(`progressFailure`)을 함께 둔다. */
 export type WaitingStage =
-  | { stage: string }
-  | { stage: string; doing: string }
-  | { stage: string; progressFailure: unknown };
+  | StageNamed
+  | (StageNamed & { doing: string })
+  | (StageNamed & { progressFailure: unknown });
 
 const stageNamed = (waiting: WaitingStage) => {
   if ("doing" in waiting) return `${waiting.stage}: ${waiting.doing}`;
@@ -147,7 +161,7 @@ export async function deadlineOf<T>(
   const end = realNow() + ms;
   /** 같은 이름의 단계가 여럿일 수 있어 항목마다 객체 하나다. */
   type Stage = {
-    stage: string;
+    named: StageNamed;
     progress?: () => string;
     waiting: boolean;
     failure?: { error: unknown };
@@ -175,13 +189,13 @@ export async function deadlineOf<T>(
     timer = realSetTimeout(() => {
       const waiting = stages
         .filter(({ waiting }) => waiting)
-        .map(({ stage, progress }): WaitingStage => {
-          if (!progress) return { stage };
+        .map(({ named, progress }): WaitingStage => {
+          if (!progress) return named;
           // 진행을 읽지 못해도 기한은 선다(읽기의 실패는 그 단계의 설명에 남긴다).
           try {
-            return { stage, doing: progress() };
+            return { ...named, doing: progress() };
           } catch (error) {
-            return { stage, progressFailure: error };
+            return { ...named, progressFailure: error };
           }
         });
       const failure = expiredFailure(waiting);
@@ -190,8 +204,10 @@ export async function deadlineOf<T>(
     }, ms);
   });
   const deadline: Deadline = {
-    async within(promise, stage, { progress } = {}) {
-      const entry: Stage = { stage, progress, waiting: !passed };
+    async within(promise, stage, { progress, code } = {}) {
+      const named: StageNamed =
+        code === undefined ? { stage } : { stage, code };
+      const entry: Stage = { named, progress, waiting: !passed };
       stages.push(entry);
       // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다: 그 뒤의 거절은 늦은 실패로 드러낸다.
       // 지난 실패를 앞에 두어, 이미 끝난 `promise`가 있어도 그 실패가 먼저다.

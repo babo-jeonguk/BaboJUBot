@@ -2,6 +2,13 @@ import { appendFile } from "node:fs/promises";
 import type { testFolders } from "@babojubot/process/testing";
 import type { Deadline } from "@babojubot/process/test-support";
 
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 덧붙이기를 멈추며 진행 중인 덧붙이기가 끝나기를 기다리는 단계. */
+    APPEND_FINISH: true;
+  }
+}
+
 type Append = (file: string, text: string) => Promise<void>;
 
 /**
@@ -61,7 +68,8 @@ export function keepAppending(
         // 소유자가 놓기마다 준 기한이 이 멈춤의 상한이다. 진행 중인 쓰기가 끝나기를 그 안에서 기다린다.
         const failure = await deadline.within(
           finished,
-          `appends to ${file} to finish`
+          `appends to ${file} to finish`,
+          { code: "APPEND_FINISH" }
         );
         if (failure) throw failure.reason;
       };
