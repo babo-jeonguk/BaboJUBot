@@ -56,7 +56,7 @@ export const removeRetries = {
   removeTimeoutMs: 30_000,
 } as const;
 /**
- * 시험이 띄운 프로그램이 시한에 닿아 SIGKILL을 받은 뒤 끝(`close`)을 확인하는 시한. 프로그램의 시한(`pinnedRunMs`·`commandMs`)은 신호를 보내는 때라 러너 시한은 둘을 따로 더한다.
+ * 시험이 띄운 프로그램이 시한에 닿아 SIGKILL을 받은 뒤 끝(`close`)을 확인하는 시한. 러너 시한은 프로그램마다 그 시한(`pinnedRunMs`·`commandMs`)과 이 몫을 더한다.
  * 10초: SIGKILL은 잡을 수 없어 남는 것은 출력이 닫히는 시간뿐이다(공유 시험 컴퓨터의 부하에서도 1초 안쪽).
  * 소유자가 시한을 정하지 않은 다른 획득·놓기의 기본 시한이기도 하다.
  */

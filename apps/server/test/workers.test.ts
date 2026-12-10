@@ -66,7 +66,7 @@ function capturingTokens(inner: RuntimeAdapter) {
   return { runtime, tokenOf: (agentId: string) => tokens.get(agentId)! };
 }
 
-/** 하나마다 서버 작업 하나다. */
+/** helper 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const organization = async (orgId: string) =>

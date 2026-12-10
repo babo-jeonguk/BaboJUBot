@@ -115,8 +115,8 @@ const chaosRun = chaosTestRun(chaosBounds, { scenes: 1 });
 const startedWithinMs = chaosBounds.prepareMs;
 
 /**
- * 장면 서버 정리(`dispose`)의 놓기 기한. 이 파일의 장면 서버는 대표를 이미 끝낸 중단된 시작 하나만 띄워 서버 정지가 바로 돌아오므로 세지 않는다.
- * 남은 프로바이더 기록도 가짜 연결이라 없어 세지 않고, 나머지는 dispose가 쓰는 상한의 이름으로 센다.
+ * 장면 서버 정리(`dispose`)의 놓기 기한. 대표를 이미 끝낸 중단된 시작 하나뿐이라 서버 정지는 바로 돌아오고, 프로바이더 기록은 가짜 연결이라 없어 세지 않는다.
+ * 항은 차례로 남은 영구 DB 열기(남은 Postgres 멈추기와 `pg_ctl start`)·마이그레이션·영구 DB 닫기·띄운 트리 하나 끄기·홈 지우기·홈의 Postgres 확인이다.
  * 넘기면 끝을 확인하지 못한 것으로 실패하고 폴더를 남긴다(fail closed).
  */
 const sceneServerReleaseMs =
@@ -969,7 +969,8 @@ describe("chaos harness on a fake connection", () => {
     "keeps the home and fails the scene when a provider process record cannot be recovered",
     async () => {
       // 대표는 끝나고 그룹의 구성원 하나만 남았다. 제품 복구는 우리 것인지 확인할 수 없어 기록을 남긴다.
-      // 정리는 구성원이 쥔 연결이 열려 있음을 본 직후에만 그 번호로 끄고 끝은 연결의 닫힘으로 본다. 대표가 거두어진 뒤의 그룹 번호는 다른 그룹에 쓰였을 수 있다.
+      // 정리는 구성원이 쥔 연결이 열려 있음을 본 직후에만 구성원 자신의 번호로 끄고 끝은 연결의 닫힘으로 본다.
+      // 그룹 번호로는 신호하지 않는다: 대표가 거두어지고 구성원이 끝난 뒤에는 그 번호가 다른 그룹에 쓰였을 수 있다.
       const lifelines = await acquireLifelines(owner);
       const memberFolder = await owner.within(
         owner.make("chaos-member-"),

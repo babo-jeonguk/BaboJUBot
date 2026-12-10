@@ -245,11 +245,12 @@ describe("organization dashboard", () => {
         await say(org.id, body);
         await t.drain();
       };
-      await reply("2026-10-14T14:59:59.999Z"); // 서울 10/14 23:59, UTC 10/14
-      await reply("2026-10-14T15:00:00.000Z"); // 서울 10/15 00:00, UTC 10/14
+      // 서울 자정의 직전·직후 두 쌍(10/14→10/15, 10/27→10/28)과 서울 10/28의 두 번째 응답. 자정 뒤의 셋은 UTC로는 앞날이다.
+      await reply("2026-10-14T14:59:59.999Z");
+      await reply("2026-10-14T15:00:00.000Z");
       await reply("2026-10-27T14:59:59.999Z");
-      await reply("2026-10-27T15:00:00.000Z"); // 서울 10/28 00:00, UTC 10/27
-      await reply("2026-10-27T15:30:00.000Z", "실패 연습"); // 서울 10/28, UTC 10/27
+      await reply("2026-10-27T15:00:00.000Z");
+      await reply("2026-10-27T15:30:00.000Z", "실패 연습");
       const gate = owner.gate();
       agents.queue(org.lead.id, {
         ...leadReplyScript,

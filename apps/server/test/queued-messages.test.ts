@@ -65,7 +65,7 @@ function helpers(t: ServedTest) {
     const org = organizationDetailSchema.parse(res.body);
     return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
   }
-  /** `received`는 끝까지 간 실행 시도만 담으므로 취소된 실행 시도가 받은 메시지는 빠진다. */
+  /** `received`는 받은 사용자 메시지를 실행 시도 순서대로 돌려준다. 끝까지 간 실행 시도만 담으므로 취소된 실행 시도가 받은 메시지는 빠진다. */
   async function heldLead(
     agents: ReturnType<typeof scriptedAgents>,
     name: string

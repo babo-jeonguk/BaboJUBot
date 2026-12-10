@@ -133,6 +133,7 @@ const faultedSaveSteps = 2 * competitorSteps;
 /** 실패를 건 저장 `saves`개가 그 사이에 들 수 있는 Event 하나의 기다림 상한: 그 저장들의 서버 작업과 Event 하나. */
 const eventAcrossSavesMs = (saves: number) =>
   (1 + saves * faultedSaveSteps) * eventuallyMs;
+/** 경쟁 소비자는 모두 공용 `db.transaction`을 써서(알림 가져가기는 매번 연다), 호출 순번에 건 주입이었다면 이들이 실패를 가져간다. */
 function competitors(t: ServedTest) {
   type Acquired = Parameters<typeof owner.within>[0];
   let started: Acquired[] | undefined;

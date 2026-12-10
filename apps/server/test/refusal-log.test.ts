@@ -2,6 +2,7 @@ import { testFolders, ownedSpy } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { RefusalLog } from "../src/refusal-log.ts";
 
+// 끝난 실행 시도의 상태를 버리는 것은 서버 메모리가 실행 이력에 비례해 늘지 않게 하려는 것이다.
 const owner = testFolders();
 
 function log({

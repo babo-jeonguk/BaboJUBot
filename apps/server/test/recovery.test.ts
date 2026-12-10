@@ -482,7 +482,7 @@ const crashAndRestartSteps = 6;
 
 /**
  * 자식 서버에서 조직을 만들고 `stopAfter` 쓰기가 commit된 것을 `committed`로 확인한 뒤 SIGKILL하고, 같은 DB로 다시 띄워 재처리를 기다린다.
- * `legacy`면 목표 없이 만든 예전 조직의 Lead가 `say`를 받는다. `alsoSay`는 SIGKILL 전에 보내 다시 대기한 깨우기와 한 실행 시도로 합친다.
+ * `say`는 새 조직이면 생성으로 깨어난 Lead가, `legacy`면 목표 없이 만든 예전 조직의 Lead가 받는다. `alsoSay`는 SIGKILL 전에 보내 다시 대기한 깨우기와 한 실행 시도로 합친다.
  */
 async function crashAndRestart(
   stopAfter: string,

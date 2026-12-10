@@ -1,5 +1,5 @@
 // 서버 진입점 시험의 preload(`node --import`): 이 프로세스의 DB pool은 닫기(`end`)가 실제로 닫은 뒤 실패를 알린다.
-// `pg`를 가져오는 모듈(DB 패키지, drizzle)이 `Pool`만 하위 클래스로 바꾼 이 모듈을 받는다(서버는 db와 같은 판의 `pg`를 devDependencies로 둔다).
+// `pg`의 prototype은 그대로 두고, `pg`를 가져오는 모듈(DB 패키지, drizzle)이 `Pool`만 바꾼 이 모듈을 받는다(서버가 db와 같은 판의 `pg`를 직접 둔다).
 // 실패시킨 닫기는 그 pool의 연결 주소로 `FAIL_DATABASE_CLOSE_RECORD`(그 시험 폴더의 파일)에 한 줄씩 남는다.
 import { appendFileSync } from "node:fs";
 import { registerHooks } from "node:module";

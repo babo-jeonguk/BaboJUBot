@@ -128,7 +128,7 @@ export const migrationAllowanceMs = 30_000;
 /**
  * 제품 진입점(main.ts)이나 fixture를 돌리는 자식 서버가 시작 줄을 내기까지의 상한(보고하는 시한).
  * 여는 DB는 외부 Postgres(연결뿐), 임시 내장 DB(임시 cluster 얻기와 내장 Postgres 시작), 영구 내장 DB(내장 Postgres 시작) 가운데 하나다.
- * 설정으로 DB가 정해지는 자리(main.ts `openConfiguredDatabase`)는 설정을 다시 해석하지 않고 가장 긴 `"ephemeral"`로 센다.
+ * 설정으로 DB가 정해지는 자리(main.ts `openConfiguredDatabase`)는 설정을 다시 해석하지 않고 가장 긴 `"ephemeral"`로 센다: 늦어지는 것은 실패의 보고뿐이다.
  */
 export const childServerReadyMs = (
   database: "external" | "ephemeral" | "persistent"
@@ -181,7 +181,7 @@ export type Subscription = {
   next: (timeoutMs?: number) => Promise<Event>;
   /**
    * 서버가 이 연결로 보낸 frame을 모두 받은 뒤 받은 것을 돌려준다: 시간 대신 ping의 pong을 순서 표시로 쓴다(한 연결의 frame은 보낸 순서로 온다).
-   * 서버는 요청의 Event와 설정 신호를 응답 전에 보내므로 끝난 요청이 남긴 것은 빠짐없이 본다. 응답 뒤에 도는 일은 그 끝(`drain` 등)을 먼저 기다린다.
+   * 서버는 요청의 Event와 설정 신호를 응답 전에 보내므로 끝난 요청이 남긴 것은 빠짐없이 본다. 응답 뒤에 도는 일이 남길 것은 그 끝(`drain` 등)을 먼저 기다린 뒤 부른다.
    * 연결이 실패했으면 그 실패로, `signal`(과 `settingsChanged`의 것)이 멈추면 그 이유로 곧바로 거절한다.
    */
   received: (signal?: AbortSignal) => Promise<Received>;
@@ -612,8 +612,8 @@ export function ownedTreeCall<T>(
 
 /**
  * 서로 기대지 않는 소유한 기다림 여럿을 함께 기다리는 한 단계: 모두 끝난 뒤 받은 차례대로 돌려주고, 실패는 모두 함께 알린다.
- * 함께 띄운 일은 서로의 정상 길을 늦출 수 있어 한 단계는 그 상한의 정상 길 안에 드는 만큼만 묶는다.
- * 작업 폴더 읽기 하나는 Windows SMB 볼륨에서도 1초 안팎이라(파일 경계 묶음의 읽기 수백 번이 5분 안), 스무 개 이하는 제품 상한 30초 안에 든다.
+ * 기다림마다 자기 상한이 있어 이 단계는 그 가장 긴 상한 안에 끝나지만, 함께 띄운 일은 서로를 늦출 수 있어 상한의 정상 길 안에 드는 만큼만 묶는다.
+ * 작업 폴더 읽기 하나는 Windows SMB에서도 1초 안팎이라(읽기 수백 번이 5분 안), 스무 개 이하는 제품 상한(`pinnedReadLimitMs` 30초) 안에 든다.
  */
 export async function allOwned<T>(waits: readonly Promise<T>[]): Promise<T[]> {
   const ended = await Promise.allSettled(waits);
