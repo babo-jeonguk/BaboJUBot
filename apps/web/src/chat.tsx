@@ -711,7 +711,6 @@ function Transcript({
   });
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {/* 키보드로 들어와 PageUp·PageDown·화살표로 스크롤할 수 있게 Tab에 둔다. */}
       <div
         ref={scroller}
         role="region"
