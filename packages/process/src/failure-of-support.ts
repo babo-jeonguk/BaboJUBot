@@ -1,27 +1,20 @@
 import { expect } from "vitest";
-
-type FailureKind = abstract new (...args: never[]) => Error;
-
-/** 글(`name`·`message`·`stack`)은 비교하지 않는다. 값은 그 class의 형이라 필드 이름이나 형이 바뀌면 형 검사가 알린다. */
-type FailureFields<K extends FailureKind> = {
-  [
-    P in Exclude<keyof InstanceType<K>, "name" | "message" | "stack">
-  ]?: InstanceType<K>[P];
-};
+import {
+  failureShape,
+  isFailureOf,
+  type FailureFields,
+  type FailureKind,
+} from "./failure-match.ts";
 
 expect.extend({
   failureOf(received: unknown, kind: FailureKind, fields: object) {
-    const pass =
-      received instanceof kind &&
-      Object.entries(fields).every(
-        ([key, value]) =>
-          Object.hasOwn(received, key) &&
-          this.equals(Reflect.get(received, key), value, this.customTesters)
-      );
+    const pass = isFailureOf(received, kind, fields, (actual, expected) =>
+      this.equals(actual, expected, this.customTesters)
+    );
     return {
       pass,
       message: () =>
-        `expected ${this.utils.printReceived(received)}${pass ? " not" : ""} to be a ${kind.name} with ${this.utils.printExpected(fields)}`,
+        `expected ${this.utils.printReceived(failureShape(received))}${pass ? " not" : ""} to be a ${kind.name} with ${this.utils.printExpected(fields)}`,
     };
   },
 });

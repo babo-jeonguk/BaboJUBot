@@ -743,7 +743,7 @@ export const processLaunchers = new Map([
 /**
  * 프로세스 패키지가 내보내지만 프로그램을 띄우지 않는 함수: 실패 형(띄우기 거절, 트리 끄기의 실패, 시한 초과, 시험 도움마다의 실패), 준비·조회(실행기 준비, 띄운 자식 받기, 그룹·표식·시작 시각 조회, 실행기에
  * 청하는 정리), 폴더 지우기, 시험 도움(정리·기다림·시계·환경 확인, 띄운 자식의 끝 기다리기와 끄기, 연결을 쥔 시험 프로그램의 시작 문장과 정리, 다른 프로세스가 알린 번호 확인,
- * 시험이 만든 소켓·요청·listener의 소유와 닫힘 확인, 시험이 시작하는 실행(넘긴 함수가 띄운다)의 소유와 취소, 시험이 시작한 실제 일 하나의 소유와 기다림, 파일 시스템 경계 대역의 경로 바꿔치기, 제품 호출에 시험의 무장을 묶기, 진단 로그의 원인 코드 읽기, 실패를 그 class로 견주는 비교 값).
+ * 시험이 만든 소켓·요청·listener의 소유와 닫힘 확인, 시험이 시작하는 실행(넘긴 함수가 띄운다)의 소유와 취소, 시험이 시작한 실제 일 하나의 소유와 기다림, 파일 시스템 경계 대역의 경로 바꿔치기, 제품 호출에 시험의 무장을 묶기, 진단 로그의 원인 코드 읽기, 실패를 그 class로 견주는 비교 값과 그 판정·실패 나무 펼치기).
  */
 export const processNonLaunchers = [
   "prepareSupervisor",
@@ -812,6 +812,9 @@ export const processNonLaunchers = [
   "loggedCodes",
   "failureOf",
   "sameAs",
+  "isFailureOf",
+  "failureShape",
+  "failureNodes",
 ];
 /** child_process·cross-spawn에서 프로그램을 띄우는 함수와 그 명령을 받는 자리(`line`은 명령줄 문자열 하나). */
 const nodeLaunchers = new Map([

@@ -35,6 +35,8 @@ export {
 } from "./resource-owner-support.ts";
 export type { Acquiring } from "./acquire-types.ts";
 export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
+// 소유자(`withOwner`)의 실패. vitest 밖(Playwright e2e)에서도 그 class로 견준다.
+export { TestResourceFailure } from "./resource-owner-failure.ts";
 
 export type CleanupStep = () => unknown;
 
