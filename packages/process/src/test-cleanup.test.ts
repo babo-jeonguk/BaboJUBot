@@ -1113,18 +1113,18 @@ describe("ownedTreeRun", () => {
   // 소유자가 실행의 끝을 확인하는 시한이 실행이 쓸 수 있는 시간보다 짧으면 정리가 정상 길의 끝을 기다리지 못한다. 띄우기 전에 거절한다.
   it("does not start an acquisition whose end its owner confirms sooner than the wait", async () => {
     const folders = drivenTestFolders({ stopTimeoutMs: 50 });
-    const start = vi.fn(() =>
-      folders.acquire(async () => undefined, "ends by itself", "the step")
+    const start = vi.fn((startMs: number) =>
+      folders.acquire(async () => undefined, "ends by itself", "the step", {
+        startMs,
+      })
     );
     await expect(
-      ownerStartWithin(
-        folders,
-        start,
-        "the step",
-        51,
-        "the step did not end",
-        () => new TimeoutFailure("the step did not end", 51)
-      )
+      ownerStartWithin(folders, start, {
+        acquisition: "the step",
+        ms: 51,
+        failure: "the step did not end",
+        expired: () => new TimeoutFailure("the step did not end", 51),
+      })
     ).rejects.toEqual(
       failureOf(TestResourceMisuse, {
         detail: {
@@ -1133,6 +1133,57 @@ describe("ownedTreeRun", () => {
           acquisition: "the step",
           ms: 51,
           startMs: 50,
+        },
+      })
+    );
+    expect(start).not.toHaveBeenCalled();
+    await folders.cleanup();
+  });
+
+  // 띄우기 전 판정과 획득은 같은 끝 확인 시한을 쓴다: 입구에 준 시한으로 판정하고 그 값을 그대로 획득에 넘긴다.
+  it("starts with the limit it judged the wait by, when that limit is longer than the owner's", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const start = vi.fn((startMs: number) =>
+      folders.acquire(async () => "done", "ends by itself", "the step", {
+        startMs,
+      })
+    );
+    expect(
+      await ownerStartWithin(folders, start, {
+        acquisition: "the step",
+        startMs: 60,
+        ms: 55,
+        failure: "the step did not end",
+        expired: () => new TimeoutFailure("the step did not end", 55),
+      })
+    ).toBe("done");
+    expect(start.mock.calls).toEqual([[60]]);
+    await folders.cleanup();
+  });
+
+  it("does not start when the limit it would hand the acquisition is shorter than the wait, though the owner's is longer", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const start = vi.fn((startMs: number) =>
+      folders.acquire(async () => "done", "ends by itself", "the step", {
+        startMs,
+      })
+    );
+    await expect(
+      ownerStartWithin(folders, start, {
+        acquisition: "the step",
+        startMs: 40,
+        ms: 45,
+        failure: "the step did not end",
+        expired: () => new TimeoutFailure("the step did not end", 45),
+      })
+    ).rejects.toEqual(
+      failureOf(TestResourceMisuse, {
+        detail: {
+          code: "WAITS_LONGER",
+          what: "the step did not end",
+          acquisition: "the step",
+          ms: 45,
+          startMs: 40,
         },
       })
     );
