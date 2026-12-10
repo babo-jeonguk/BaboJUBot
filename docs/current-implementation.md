@@ -20,7 +20,7 @@ Live behavior, rules, API endpoints, error codes, UI/accessibility interactions,
 - **Accessibility & Stale-Read Suppression:**
   - The message pane is a named region `대화 내용` reachable via `Tab` and scrollable with `PageUp`, `PageDown`, and arrow keys; incoming message counts are announced by a separate live status line.
   - Below `768px`, the `대화 목록` button shows a dot and appends `(읽지 않은 대화 있음)` to its accessible name while other Conversations have unread messages, clearing both once read.
-  - Before applying a successful mutation response, the UI cancels any older in-flight fetch for the same resource so stale list responses cannot re-add cleared unread dots (applies equally to organization settings, agent settings, global settings, and approval/review decisions).
+  - Before applying a successful mutation response, the UI cancels any older in-flight fetch for the same resource so stale list responses cannot re-add cleared unread dots (applies equally to organization settings, agent settings, global settings, and approval/review decisions). Owner mutations (settings, Organization and Agent Control Commands, approval and result-review decisions, and `Inbox Organizing`) update the UI only from a successful server response or a subsequent refetch, without optimistic updates before the response.
 
 ## Initial Research Approval and Harness Copies
 
