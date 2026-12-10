@@ -9,12 +9,8 @@ import { unused } from "./stand-ins.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { eventuallyMs, fakeClock, neverAborted } from "./support.ts";
 
-// 주기 확인(heartbeat·압축)이 DB를 몇 번 읽는지 센다. 첫 조회를 시험이 붙잡아 느린 확인을 만들고, 그동안 타이머 주기를
-// 여러 번 지나게 한다. 타이머는 가짜(setInterval)로 시험이 돌린다.
-/**
- * 시험이 얻는 것(스케줄러)과 그것이 쓰는 대역(조회 기록, 가짜 타이머)의 소유자. 정리 사슬 하나가 첫 동기 단계에서 붙잡은 조회를 풀고,
- * 스케줄러를 닫아 진행 중인 확인이 끝난 것을 본 뒤에 타이머와 조회 기록을 되돌린다.
- */
+// 첫 조회를 시험이 붙잡아 느린 확인을 만들고, 그동안 가짜 타이머(setInterval)로 주기를 여러 번 지나게 한다.
+/** 정리 사슬 하나가 첫 동기 단계에서 붙잡은 조회를 풀고, 스케줄러를 닫아 진행 중인 확인이 끝난 것을 본 뒤에 타이머와 조회 기록을 되돌린다. */
 const owner = testFolders();
 
 /** 한 시험이 보는 조회: 그 시험이 만든 db 대역(`db`)으로 받은 조회만 세고, 다음 조회 하나를 붙잡는다(`hold`). */
@@ -27,7 +23,7 @@ type Watched = {
 /** 다음 조회 하나를 붙잡는 결함. 붙잡은 조회를 `heldQueries`에 `<종류> <그 종류의 몇째 조회>`로 남긴다. */
 type Hold = { gate: ReturnType<typeof owner.gate>; heldQueries: string[] };
 const queries = vi.hoisted(() => ({
-  /** 지금 시험의 조회 기록. 다른 db로 온 조회(앞 시험의 늦은 확인)는 세지도 붙잡지도 않는다(#286). */
+  /** 지금 시험의 조회 기록. 다른 db로 온 조회(앞 시험의 늦은 확인)는 세지도 붙잡지도 않는다. */
   watched: undefined as Watched | undefined,
 }));
 /** 조회 하나를 대역이 불린 순간 잡은 시험 기록(`watched`)에 센다. 그 시험의 db면 붙잡기를 가져가 풀릴 때까지 기다린다. */
@@ -97,7 +93,7 @@ function holdNext(watched: Watched) {
   return { release: () => gate.open(), heldQueries: hold.heldQueries };
 }
 
-/** 스케줄러. 소유자에 등록한 뒤 만들고, 정리는 그것을 닫는다(진행 중인 확인을 기다린다). */
+/** 정리의 닫기는 진행 중인 확인을 기다린다. */
 const ownedScheduler = (kind: keyof typeof schedulers, db: Db) =>
   owner.acquire(
     () => schedulers[kind](db),

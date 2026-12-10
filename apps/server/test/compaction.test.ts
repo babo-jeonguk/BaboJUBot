@@ -12,7 +12,6 @@ import {
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { testFolders } from "@babojubot/process/testing";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const leadOf = (org: { agents: { id: string; role: string }[] }) =>

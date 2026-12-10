@@ -9,7 +9,6 @@ import { ReadinessMonitor } from "./readiness.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { eventuallyMs, neverAborted } from "../test/support.ts";
 
-/** 이 파일의 시험 자원 소유자(대역의 gate·signal). 시험마다 정리한다. */
 const owner = testFolders();
 
 const ready: ProviderReadinessCheck = { status: "ready", reason: null };

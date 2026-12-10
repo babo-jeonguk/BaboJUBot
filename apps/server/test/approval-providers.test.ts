@@ -24,9 +24,6 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-// Lead의 프로바이더·모델 제안과 사용자가 승인하며 바꾼 값(#95). 가짜 연결 둘(`fake`, `fake-2`)로 검증한다.
-
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const get = async (t: ServedTest, path: string) => {
@@ -127,7 +124,6 @@ async function leadProposes(created: Script) {
   });
   return Object.assign(agents, {
     t,
-    /** `fake-2`의 모델 목록에서 이 모델을 뺀다. */
     dropFake2Model(id: string) {
       fake2Models = fake2Models.filter((m) => m.id !== id);
     },
@@ -451,7 +447,6 @@ async function leadSession(name: string) {
         authorization: `Bearer ${token}`,
         ...(key ? { "idempotency-key": key } : {}),
       }),
-    /** `fake-2`의 모델 목록에서 이 모델을 뺀다. */
     dropFake2Model(id: string) {
       fake2Models = fake2Models.filter((m) => m.id !== id);
     },

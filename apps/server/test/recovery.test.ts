@@ -61,9 +61,6 @@ import {
 
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-// 서버 재시작 복구. 실행 중 서버가 멈추면 그 실행 시도는 `server_restart`로 끝나고, 받은 깨우기는 다시 처리되어 새 실행 시도가 생긴다.
-
-/** 이 파일의 시험 자원(DB·작업 폴더·서버·서버 프로세스·gate·Event stream) 소유자. */
 const owner = testFolders();
 
 /** 이 시험의 DB와 작업 폴더. 소유자가 얻고, 그것을 쓰는 서버를 모두 끈 것을 확인한 뒤에만 지운다. 복구는 같은 DB와 작업 폴더로 다시 띄운 서버가 한다. */
@@ -116,17 +113,14 @@ const crashCommitSeenMs =
  */
 const crashExitMs = 10_000;
 
-/**
- * 이 파일의 조회 도움. HTTP 요청은 공용 시험 서버 요청(`serverCalls`)이다: 요청마다 소유한 서버 작업 하나(상한 `eventuallyMs`).
- * `base`는 지금 서버 주소다(다시 띄우면 바뀐다).
- */
+/** 요청마다 소유한 서버 작업 하나(상한 `eventuallyMs`)다. `base`는 지금 서버 주소를 준다(다시 띄우면 바뀐다). */
 const api = (base: () => string) => {
   const { request } = serverCalls(owner, base);
   const call = (method: string, path: string, body?: unknown) =>
     request(method, path, body);
   return {
     call,
-    /** 사용자가 목표를 적어 만든 조직. 생성으로 깨어난 Lead의 실행 시도를 기다리지 않는다. */
+    /** 생성으로 깨어난 Lead의 실행 시도를 기다리지 않는다. */
     async createOrganization(name: string) {
       const org = organizationDetailSchema.parse(
         (await call("POST", "/api/organizations", { name, ...goal })).body
@@ -198,7 +192,6 @@ describe("server restart recovery", () => {
       await gate.arrived(eventuallyMs, "the run did not reach the hold");
       const [interrupted] = await http.runs(org.id);
 
-      // 소유자가 끈다(정리는 같은 끝을 받는다).
       await owner.end(server);
       const restarted = await started({ db: data.db, dataDir: data.dataDir });
       base = restarted.url;
@@ -310,7 +303,6 @@ describe("server restart recovery", () => {
       ]);
       const reply = conversation.at(-1)!;
       expect(reply.body).toContain("초기 연구 승인을 요청했습니다");
-      /** 시나리오마다 답장을 보낸 실행 시도를 정한다: `send_message`는 죽기 전 실행, 나머지는 이어 간 실행. */
       const sentBy = () => {
         switch (stopAfter) {
           case "send_message":
@@ -376,10 +368,8 @@ const goalMessage =
   "목표: 음성 인식 오류율을 절반으로 줄인다\n완료 기준: 공개 평가셋 WER 10% 이하";
 
 /**
- * 자식 서버 프로세스에서 조직을 만들고(새 조직이면 생성으로 깨어난 Lead가, `legacy`면 목표 없이 만든 예전 조직의 Lead가 `say`를 받아)
- * `stopAfter` 쓰기가 commit된 것을 `committed`로 확인한 뒤 SIGKILL한다.
- * `alsoSay`가 있으면 SIGKILL 전에 보내, 다시 대기한 깨우기와 새 깨우기가 한 실행 시도로 합쳐지게 한다.
- * 같은 DB로 기본 가짜 프로바이더 서버를 다시 띄워 재처리가 끝날 때까지 기다린다.
+ * `crashAndRestart`: 자식 서버에서 조직을 만들고 `stopAfter` 쓰기가 commit된 것을 `committed`로 확인한 뒤 SIGKILL하고, 같은 DB로 다시 띄워 재처리를 기다린다.
+ * `legacy`면 목표 없이 만든 예전 조직의 Lead가 `say`를 받는다. `alsoSay`는 SIGKILL 전에 보내 다시 대기한 깨우기와 한 실행 시도로 합친다.
  */
 describe("accepted steer across a restart (#159)", () => {
   it(
@@ -420,7 +410,6 @@ describe("accepted steer across a restart (#159)", () => {
       });
 
       // 정상 종료: 진행 중 실행 시도는 취소되어 돌아와 `server_restart`로 끝나고 받은 깨우기를 다시 대기시킨다.
-      // 소유자가 끈다(정리는 같은 끝을 받는다).
       await owner.end(server);
       let received: string[][] = [];
       const restarted = await started({
@@ -477,7 +466,6 @@ describe("accepted steer across a restart (#159)", () => {
         finished?.type === "run.finished" && finished.payload.requeuedWakeIds
       ).toHaveLength(2);
       // 다시 시작해도 더 받지 않는다.
-      // 소유자가 끈다(정리는 같은 끝을 받는다).
       await owner.end(restarted);
       received = [];
       const again = await started({ db: data.db, dataDir: data.dataDir });
@@ -532,7 +520,6 @@ async function crashAndRestart(
   let readyUrl: string | undefined;
   let readyError: Error | undefined;
   let spawnError: Error | undefined;
-  // 완전한 준비 줄(또는 읽지 못한 줄)을 받으면 알린다.
   const startLine = owner.signal();
   child.stdout!.setEncoding("utf8");
   child.stderr!.setEncoding("utf8");
@@ -590,7 +577,6 @@ async function crashAndRestart(
       }
     )
   );
-  // SIGKILL 뒤 종료가 보고되지 않으면 시험을 멈추지 않고 그 자식을 밝혀 실패한다.
   const exitedWithin = (ms: number) =>
     within(
       exited,
@@ -658,7 +644,6 @@ async function crashAndRestart(
   return { http, org: { id: orgId }, next: next!, old: old! };
 }
 
-// 같은 원인의 인접 흐름: 반려 뒤 재요청과 결과 제출도 단계를 바꾸는 쓰기 뒤에 서버가 멈추면 남은 단계부터 이어 간다.
 describe("demo Lead flows across a restart right after a stage-changing write", () => {
   /**
    * `restartAfter`가 차례로 기다리는 서버 작업 수(`trigger` 안의 작업과 서버 끄기·다시 띄우기는 따로 센다): 붙잡힌 실행에 닿기와 다시
@@ -798,7 +783,6 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
   );
 });
 
-// 서버 시작 복구는 실행 중으로 남은 실행 시도를 모두 저장한 뒤에야 Event를 알리고 실행 시도를 촉진한다.
 describe("server start recovery barrier", () => {
   it(
     "starts no run and publishes nothing until every interrupted run is saved, then publishes the ends before any run starts",
@@ -979,7 +963,6 @@ async function leftRunning(db: Database, count: number) {
   return left;
 }
 
-/** 맥락만 읽고 끝나는 가짜 프로바이더. 실행 시도를 받은 에이전트를 순서대로 남긴다. */
 function countingRuntime() {
   const inner = createScriptedRuntime({ select: () => idle });
   const executions: string[] = [];
@@ -995,7 +978,6 @@ function countingRuntime() {
   };
 }
 
-/** gate가 열릴 때까지 실행 시도 행을 잠근 transaction. */
 function holdRow(
   db: Database,
   runId: string,
@@ -1007,10 +989,7 @@ function holdRow(
   });
 }
 
-/**
- * 전체 Event stream을 구독한다. 서버가 듣기 시작한 뒤(`onListening`)에 부르므로 다시 시도하지 않는다(`openEventStream`). 연결은 이
- * 파일의 소유자가 얻어, 시험이 중간에 실패해도 정리가 끊고 그 닫힘을 확인한다(시험이 청한 닫힘이라 실패가 아니다).
- */
+/** 서버가 듣기 시작한 뒤(`onListening`)에 부르므로 다시 시도하지 않는 `openEventStream`을 쓴다. */
 function listen(base: string) {
   return openEventStream(owner, base.replace(/^http/, "ws") + eventStreamPath);
 }

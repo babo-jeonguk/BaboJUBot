@@ -4,7 +4,6 @@ import { closeStarted, type Started } from "./shutdown.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { eventuallyMs, neverAborted } from "../test/support.ts";
 
-/** 이 파일의 시험 자원 소유자(대역의 gate·signal). 시험마다 정리한다. */
 const owner = testFolders();
 
 // 서버 진입점(main.ts)의 정리 순서: 서버를 닫고 DB를 닫는다. 하나가 실패해도 나머지를 닫고, 실패는 알린 뒤 false로 돌려준다

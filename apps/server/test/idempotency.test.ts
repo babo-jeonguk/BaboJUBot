@@ -16,10 +16,8 @@ import {
 // 같은 호출 키(`Idempotency-Key`)는 모든 쓰기 도구에서 효과를 한 번만 남긴다. 서버 재시작 뒤 같은 깨우기를 다시 받은
 // 실행 시도는 새 토큰으로 같은 키를 보내므로, 여기서는 진행 중 실행 시도의 토큰으로 같은 호출을 되풀이해 그 경계를 본다.
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
-/** 시험 서버 하나에 묶은 helper. 시험마다 그 시험의 서버로 만든다. */
 function helpers(t: ServedTest) {
   return serverHelpers(() => t);
 }
@@ -81,7 +79,6 @@ describe("idempotency key on write tools", () => {
         "task.created",
         "run.activity",
       ]);
-      // 같은 키의 재호출은 처음 결과만 돌려주고 기록·Event를 새로 남기지 않는다.
       expect(await call("POST", "/tasks", task)).toEqual(first);
       expect(await events()).toEqual(recorded);
       expect(

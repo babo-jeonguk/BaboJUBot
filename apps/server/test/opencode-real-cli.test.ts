@@ -38,8 +38,7 @@ import {
 import { testFolders } from "@babojubot/process/testing";
 import { hasErrorCode } from "@babojubot/contracts";
 
-// #147: 실제 OpenCode CLI + 이 컴퓨터의 가짜 모델로, 조직 도구 MCP → OpenCode가 모델에 보내는 도구 정의 → 실행 시도 종료·저장·API까지를 본다.
-// 가짜 모델은 대상 upstream이 거부한 `\0` 표기의 도구 정의를 400으로 거부한다. 실제 모델 호출·로그인·모델 목록 다운로드는 없다.
+// 실제 OpenCode CLI와 이 컴퓨터의 가짜 모델로 조직 도구 MCP → 모델에 보내는 도구 정의 → 실행 시도 종료·저장·API까지 본다. 실제 모델 호출·로그인은 없다.
 // BABOJUBOT_TEST_OPENCODE로 실행 파일을 정하면 그것만 쓰고, 실행되지 않으면 건너뛰지 않고 실패한다(CI는 이 값을 준다).
 // 정하지 않았으면 PATH와 기본 설치 위치에서 찾고, 없으면 건너뛰며 그 사실을 출력한다.
 const version = (candidate: string) =>
@@ -88,7 +87,6 @@ const mainRequests = (requests: ModelRequest[]) =>
 const userText = (request: ModelRequest) =>
   JSON.stringify(request.body.messages?.filter((m) => m.role === "user") ?? []);
 
-/** 이 파일의 시험 자원(모델 서버·OpenCode dataDir·시험 서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 /** 시험마다 새 가짜 모델·OpenCode dataDir·시험 서버를 띄우고 그 서버에 묶은 helper를 돌려준다. */
@@ -310,7 +308,7 @@ describe.skipIf(!program)(
         serverTestMs(createSteps + 2 * researchingSteps + 19)
     );
 
-    // #150: 실제 OpenCode가 이 제품의 plugin으로 조직 쓰기 도구 호출마다 같은 호출 키를 MCP `params._meta`에 넣는다.
+    // 실제 OpenCode가 이 제품의 plugin으로 조직 쓰기 도구 호출마다 같은 호출 키를 MCP `params._meta`에 넣는다.
     // 가짜 모델은 한 응답에 내용이 같은 send_message 두 개를 병렬로 내고, 다음 메시지에도 같은 호출 ID로 같은 내용을 낸다.
     it(
       "injects a separate call key into every organization write call without touching the tool input, also for parallel calls and a resumed session",

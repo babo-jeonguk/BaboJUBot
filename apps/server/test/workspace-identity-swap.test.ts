@@ -12,7 +12,7 @@ import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
 import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
 
-// 조직 폴더 표식은 확인한 파일과 내용을 읽은 파일이 같아야 한다(#242). 경로로 종류·크기를 본 뒤 같은 경로를 다시 열면,
+// 조직 폴더 표식은 확인한 파일과 내용을 읽은 파일이 같아야 한다. 경로로 종류·크기를 본 뒤 같은 경로를 다시 열면,
 // 그 사이 바뀐 파일(다른 곳을 가리키는 링크, 상한보다 큰 파일)의 내용으로 조직을 판정한다.
 // 서버가 표식 경로에 처음 닿은 바로 뒤에 그 자리를 다른 것으로 바꿔 그 사이를 만든다. 판정은 처음 닿은 파일의 것이어야 한다.
 const swap = vi.hoisted(() => ({
@@ -201,7 +201,6 @@ describe("refusing what is not a mark", () => {
   );
 });
 
-// 표식을 쓰다 실패하면 조직 폴더에 임시 파일을 남기지 않고, 그 실패를 알린다(#280 리뷰 2회차 STD-2와 같은 모양).
 it("leaves no temporary file in the organization folder when writing the mark fails", async () => {
   const org = await organization();
   const failure = {

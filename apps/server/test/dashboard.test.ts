@@ -28,9 +28,8 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-// 조직 대시보드 요약과 홈 개요(#62). 수는 조직 원장에서 바로 센 값과 같아야 하고 다른 조직을 섞지 않는다.
+// 수는 조직 원장에서 바로 센 값과 같아야 하고 다른 조직을 섞지 않는다.
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const startTime = "2026-10-27T03:00:00Z";
@@ -46,7 +45,6 @@ function testClock(start = startTime) {
   };
 }
 
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const dashboard = async (orgId: string, timeZone = "UTC") =>
@@ -249,10 +247,9 @@ describe("organization dashboard", () => {
       };
       await reply("2026-10-14T14:59:59.999Z"); // 서울 10/14 23:59, UTC 10/14
       await reply("2026-10-14T15:00:00.000Z"); // 서울 10/15 00:00, UTC 10/14
-      await reply("2026-10-27T14:59:59.999Z"); // 서울 10/27, UTC 10/27
+      await reply("2026-10-27T14:59:59.999Z");
       await reply("2026-10-27T15:00:00.000Z"); // 서울 10/28 00:00, UTC 10/27
       await reply("2026-10-27T15:30:00.000Z", "실패 연습"); // 서울 10/28, UTC 10/27
-      // 서울 10/28에 시작해 UTC 기준으로도 날이 바뀐 뒤 끝나는 실행 시도.
       const gate = owner.gate();
       agents.queue(org.lead.id, {
         ...leadReplyScript,

@@ -13,7 +13,6 @@ import {
 // 빌드한 화면(SPA)을 API 밖의 경로에 낸다. 설치 경로에 점으로 시작하는 폴더(`~/.local`, git worktree의 `.worktrees`)가
 // 있어도 화면 주소가 index.html을 받아야 한다.
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 it(
@@ -44,7 +43,6 @@ it(
       expect(res.status, screen).toBe(200);
       expect(res.text, screen).toBe("<!doctype html>앱");
     }
-    // API 경로는 화면이 아니라 JSON 404다.
     const api = await t.request("GET", "/api/nothing");
     expect(api.status).toBe(404);
   },

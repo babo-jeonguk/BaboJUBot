@@ -13,10 +13,8 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
-/** 시험 서버 하나에 묶은 helper. 시험마다 그 시험의 서버로 만든다. */
 function helpers(t: ServedTest) {
   return serverHelpers(() => t);
 }
@@ -248,7 +246,6 @@ it(
   serverTestMs(2 * researchingSteps + 19)
 );
 
-// #147: 연구 단계에서 처음 열리는 record_artifact의 경로 규칙이 실제 tools/list 응답에 모델 서비스가 받는 표기로 나간다.
 it(
   "lists record_artifact once research starts, with the NUL rule in the accepted \\x00 form",
   async () => {

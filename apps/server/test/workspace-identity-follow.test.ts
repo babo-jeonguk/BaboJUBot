@@ -10,9 +10,9 @@ import { Workspaces } from "../src/workspace.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
 
-// Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없어 표식을 열 때 링크를 따라가고, 연 뒤 경로 항목이 연 파일인지 대조한다(#242).
-// 서버 시험은 Linux CI에서만 도므로 두 값을 지운 node:fs로 그 길을 돌린다. 링크를 따라가는 열기는 대상이 없는 링크에서도
-// ENOENT로 실패하므로, 열기 오류만으로는 정말 없는 표식과 표식 자리에 놓인 링크를 가르지 못한다.
+// Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없어 표식을 열 때 링크를 따라가고, 연 뒤 경로 항목이 연 파일인지 대조한다.
+// 서버 시험은 Linux CI에서만 도므로 두 값을 지운 node:fs로 그 길을 돌린다.
+// 링크를 따라가는 열기는 대상이 없는 링크에서도 ENOENT로 실패하므로, 열기 오류만으로는 정말 없는 표식과 표식 자리에 놓인 링크를 가르지 못한다.
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const constants = {

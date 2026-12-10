@@ -32,7 +32,6 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const harnessDir = path.resolve(import.meta.dirname, "../../../harness");
@@ -44,7 +43,6 @@ const workerDecisions = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
     (r) => r.kind === "approval_decision" && r.approvalKind === "add_worker"
   );
 
-/** 승인 결과(`status`)마다 새로 고용하는 작업자 수를 정한다. */
 function addedWorkers(status: ApprovalStatus): number {
   switch (status) {
     case "approved":
@@ -56,7 +54,6 @@ function addedWorkers(status: ApprovalStatus): number {
   }
 }
 
-/** 실행 시도마다 받은 토큰을 에이전트별로 모으는 프로바이더. */
 function capturingTokens(inner: RuntimeAdapter) {
   const tokens = new Map<string, string>();
   const runtime: RuntimeAdapter = {
@@ -69,7 +66,7 @@ function capturingTokens(inner: RuntimeAdapter) {
   return { runtime, tokenOf: (agentId: string) => tokens.get(agentId)! };
 }
 
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
+/** 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const organization = async (orgId: string) =>

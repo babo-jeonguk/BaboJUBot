@@ -1,4 +1,4 @@
-// 실제 OpenCode를 이 컴퓨터의 가짜 모델에만 연결해 띄운다(#147). 실제 모델 호출·로그인·모델 목록 다운로드는 없다.
+// 실제 OpenCode를 이 컴퓨터의 가짜 모델에만 연결해 띄운다. 실제 모델 호출·로그인·모델 목록 다운로드는 없다.
 // 사용: node opencode-local-model.mjs <opencode 실행 파일> <가짜 모델 주소(/v1까지)> <opencode 인자...>
 // 제품 adapter가 준 설정(OPENCODE_CONFIG_CONTENT: 조직 도구 MCP·권한)은 그대로 두고, 모델 공급자를 가짜 하나로 제한하는 설정만 더한다.
 import { spawn } from "node:child_process";

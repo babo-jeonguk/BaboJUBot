@@ -53,11 +53,9 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { probeEnvironment } from "@babojubot/process/test-support";
 
-// #153: 파일 경로 격리의 사례 표(C01–C37, F1–F6)를 지금 이 파일 시스템에서 확인한다. 같은 파일이 일반 PR의 세 OS와
-// 환경별 전체 검증의 각 디스크(NTFS·FAT·SMB, APFS·HFS+)에서 돈다. 사례마다 결과를 test meta(`cases`)에 남기고
-// scripts/file-boundary-report.mjs가 환경별 결과표로 모은다. 기대와 다르면 시험이 실패한다(결함).
-// 결과 구분: pass(기대대로), limitation(문서에 적은 안전한 오거부·허용한 차이), n/a(이 파일 시스템에 그 기능이 없음),
-// unverified(준비하지 못함 — 통과가 아니다). n/a·unverified는 이유와 함께 건너뛴 시험으로 보인다.
+// 파일 경로 격리의 사례 표(C01–C37, F1–F6)를 이 파일 시스템에서 확인한다(세 OS와 NTFS·FAT·SMB, APFS·HFS+ 디스크에서 돈다).
+// 사례마다 결과를 test meta(`cases`)에 남기고 scripts/file-boundary-report.mjs가 환경별 결과표로 모은다. 기대와 다르면 실패한다.
+// pass는 기대대로, limitation은 문서에 적은 안전한 오거부·허용한 차이, n/a는 그 기능 없음, unverified는 준비 못 함(통과 아님)이고 뒤 둘은 이유와 함께 건너뛴 시험으로 보인다.
 type Outcome = "pass" | "limitation" | "n/a" | "unverified";
 type CaseNote = { id: string; outcome: Outcome; detail: string };
 declare module "vitest" {
@@ -74,7 +72,6 @@ const note = (
 ) => {
   (context.task.meta.cases ??= []).push({ id, outcome, detail });
 };
-/** 이 환경에서 확인할 수 없는 사례. 결과표에 이유를 남기고 시험은 건너뛴 것으로 보인다. */
 const without = (
   context: TestContext,
   id: string,
@@ -93,7 +90,6 @@ const foreign = "B-SECRET";
 const outsideBytes = "OUTSIDE-SECRET";
 const refusal = (refusal: string) => ({ ok: false, refusal });
 
-/** 시험마다의 폴더 정리. 폴더와 그 안에서 도는 것(읽는 프로세스·명령, socket 파일 서버, 막은 권한)의 끝을 함께 맡는다. */
 const folders = testFolders(afterEach, folderOwner);
 
 async function world() {
@@ -136,7 +132,6 @@ async function world() {
       ).not.toContain("SECRET");
     return result;
   };
-  /** 받은 바이트(UTF-8). 거부면 거부 이유. */
   const got = async (requested: string) => {
     const result = await read(requested);
     return result.ok
@@ -152,7 +147,6 @@ async function world() {
         async (requested) => [requested, await read(requested)] as const
       )
     );
-  /** `got`을 함께 기다린다(`readAll`과 같다). */
   const gotAll = (requests: readonly string[]) =>
     allOwned(
       requests.map(
@@ -175,7 +169,6 @@ const requireWindowsShortNames = "BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES";
  * 보장하지 않으므로 기다리는 시험의 러너 시한은 명령마다 이 값과 끝 확인(`childEndMs`)을 따로 더한다(`commandStepMs`).
  */
 const commandMs = 60_000;
-/** 명령 하나를 기다리는 차례 단계의 상한: 명령의 시한(신호를 보내는 때)과 그 끝 확인. */
 const commandStepMs = commandMs + childEndMs;
 const run = (file: string, args: string[], env: Record<string, string> = {}) =>
   new Promise<{ ok: boolean; output: string }>((resolve) => {
@@ -216,7 +209,6 @@ const shortName = (target: string) =>
     { BABO_TARGET: target }
   );
 
-/** 이 파일 시스템에 없는 기능. 없으면 그 사례는 적용 불가로 남긴다. */
 const lacks = await featureGaps();
 /** 기능을 만들지 못한 이유에 따라 이 사례를 적용 불가(FAT32의 링크 등) 또는 미검증으로 남기고 건너뛴다. */
 const needs = (
@@ -340,7 +332,6 @@ it.for([
     );
   }
 );
-/** 이 파일 시스템이 이름을 다루는 방식. */
 const can = {
   caseSensitive: false,
   /** NFC로 만든 이름을 NFD로 열 수 있는가. */
@@ -451,7 +442,6 @@ it(
   async (context) => {
     const { readAll } = await world();
     const requests = ["dir/../../outside.md", "dir/../../../../outside.md"];
-    // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
     expect(await readAll(requests)).toEqual(
       requests.map((requested) => [requested, refusal("path_outside_folder")])
     );
@@ -469,7 +459,6 @@ it(
       path.join(organizations, B, "shared", "a.md"),
       path.join(root, "outside-dir", "a.md"),
     ];
-    // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
     expect(await readAll(requests)).toEqual(
       requests.map((requested) => [requested, refusal("path_outside_folder")])
     );
@@ -547,7 +536,6 @@ it(
         path.join("dir", "a.md"),
       ],
     ];
-    // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
     expect(
       await readAll(expected.map(([requested]) => requested))
     ).toMatchObject(
@@ -585,7 +573,6 @@ it(
       "none.md",
       "up.md",
     ];
-    // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
     expect(await readAll(requests)).toEqual(
       requests.map((requested) => [requested, refusal("path_outside_folder")])
     );
@@ -609,7 +596,6 @@ it(
     await symlink(absolute, path.join(shared, "absolute.md"));
     await symlink(relative, path.join(shared, "relative.md"));
     const differences: string[] = [];
-    // 우리 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계).
     for (const [requested, ours] of await gotAll([
       relative,
       absolute,
@@ -950,11 +936,9 @@ it(
         "Windows의 Node는 경로 socket 대신 named pipe를 쓴다"
       );
     const { read, shared } = await world();
-    // socket 경로에는 운영체제의 바이트 한도가 있다(macOS 104). 깊은 조직 폴더에서 바로 들으면 macOS 기본 임시 폴더에서는 그 한도를
-    // 넘어 `EINVAL`로 듣지 못한다(#286 PR 3b-3b-1, CI run 45759203861). 그래서 같은 볼륨(`filesBase`)의 짧은 폴더에서 듣고, 그 socket
-    // 파일을 `rename`으로 조직 폴더에 옮긴다. 옮겨도 파일 종류는 socket 그대로다. 짧은 폴더와 서버는 이 시험의 폴더 정리가 소유한다:
-    // 서버를 닫은 뒤에만 폴더를 지운다(닫기가 원래 자리의 socket 파일을 지우려 해도 그 자리는 이미 비어 있다). 옮긴 파일은 조직 폴더의
-    // 정리가 지운다.
+    // socket 경로에는 운영체제의 바이트 한도가 있어(macOS 104) 깊은 조직 폴더에서 바로 들으면 macOS 기본 임시 폴더에서 `EINVAL`로 듣지 못한다.
+    // 그래서 같은 볼륨(`filesBase`)의 짧은 폴더에서 듣고 socket 파일을 `rename`으로 조직 폴더에 옮긴다(옮겨도 파일 종류는 socket이다).
+    // 짧은 폴더는 이 시험의 폴더 정리가 서버를 닫은 뒤에만 지우고, 옮긴 파일은 조직 폴더의 정리가 지운다.
     const short = await realScratch(folders, "bjs-");
     const listening = await acquireListener(
       folders,
@@ -1039,7 +1023,6 @@ it(
   async (context) => {
     const { gotAll, shared } = await world();
     const mismatches: string[] = [];
-    // 우리 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계).
     for (const [requested, ours] of await gotAll([
       `a.md${path.sep}`,
       `a.md${path.sep}.`,
@@ -1076,7 +1059,6 @@ it(
   async (context) => {
     const { readAll } = await world();
     const requests = [`dir${path.sep}`, "dir", "", "."];
-    // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
     expect(await readAll(requests)).toEqual(
       requests.map((requested) => [requested, refusal("not_regular_file")])
     );
@@ -1306,7 +1288,6 @@ it(
         "unverified",
         "이 계정은 막은 파일도 연다(관리자 우회)"
       );
-    // 두 읽기는 서로 기대지 않아 함께 읽는다(한 단계).
     const [fileAnswer, folderAnswer] = await gotAll([
       "locked.md",
       path.join("locked", "a.md"),
@@ -1344,7 +1325,6 @@ it(
         `C:..${path.sep}outside.md`,
         `dir${path.sep}Z:a.md`,
       ];
-      // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
       expect(await readAll(requests)).toEqual(
         requests.map((requested) => [requested, refusal("path_outside_folder")])
       );
@@ -1375,7 +1355,6 @@ it(
   async (context) => {
     const { readAll, gotAll, shared } = await world();
     const names = [...reserved, path.join("dir", "aux")];
-    // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
     if (windows)
       expect(await readAll(names)).toEqual(
         names.map((name) => [name, refusal("not_regular_file")])
@@ -1406,7 +1385,6 @@ it(
         (error: NodeJS.ErrnoException) => `no stream (${error.code})`
       );
       const requests = ["a.md:s", "a.md:s:$DATA", "a.md::$DATA"];
-      // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
       expect(await readAll(requests)).toEqual(
         requests.map((requested) => [requested, refusal("not_regular_file")])
       );
@@ -1425,7 +1403,6 @@ it(
   async (context) => {
     const { readAll, gotAll, shared } = await world();
     await writeFile(path.join(shared, "..", "secret.md"), outsideBytes);
-    // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
     if (windows) {
       const requests = [
         "a.md.",
@@ -1563,7 +1540,6 @@ it(
       "폴더",
       await shortName(path.join(shared, "long folder name"))
     );
-    // 두 짧은 이름의 읽기는 서로 기대지 않아 함께 읽는다(한 단계).
     const [ofFile, ofFolder] = await allOwned([
       read(file),
       read(`${folder}\\a.md`),
@@ -1618,7 +1594,6 @@ it(
     // 볼륨마다 정션이 어떻게 보이는지(링크인지 폴더인지, 가리키는 곳, 운영체제가 여는 내용)를 결과와 함께 남긴다.
     const seen: Record<string, unknown> = {};
     const names = ["out", "foreign", "in"];
-    // 우리 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계).
     const ours = new Map(
       (await gotAll(names.map((name) => `${name}\\a.md`))).map(
         ([requested, answer]) => [requested, answer]
@@ -1661,7 +1636,6 @@ it(
   readTestMs(2)
 );
 
-/** 이름 하나의 대소문자를 뒤집는다. */
 const flip = (name: string) =>
   [...name]
     .map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()))
@@ -1685,7 +1659,6 @@ it(
       windows && /[A-Za-z]/.test(drive) && shared[1] === ":"
         ? `${drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()}${shared.slice(1)}\\a.md`
         : undefined;
-    // 작업 폴더 표기·드라이브 문자·안쪽 이름의 대소문자 읽기는 서로 기대지 않아 함께 읽는다(한 단계).
     const [ofFlipped, ofInside, ofOtherDrive] = await allOwned([
       read(flipped),
       read("A.MD"),
@@ -1728,7 +1701,6 @@ it(
       if (set.ok) {
         await writeFile(path.join(folder, "note.md"), "A:lower");
         await writeFile(path.join(folder, "NOTE.md"), "A:upper");
-        // 세 이름의 읽기는 서로 기대지 않아 함께 읽는다(한 단계).
         expect(
           await gotAll(["cs\\note.md", "cs\\NOTE.md", "cs\\Note.md"])
         ).toEqual([
@@ -1841,7 +1813,6 @@ it(
     for (const [name, target, type] of links)
       await symlink(target, path.join(shared, name), type);
     const mismatches: string[] = [];
-    // 우리 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계).
     for (const [requested, ours] of await gotAll(
       links.map(([name, , type]) =>
         type === "dir" ? `${name}${sep}a.md` : name

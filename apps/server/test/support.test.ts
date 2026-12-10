@@ -39,13 +39,9 @@ import {
   within,
 } from "./support.ts";
 
-// 시험 서버 입구(`serveTest`·`acquireServer`)는 시험 DB·작업 폴더·서버를 시험 자원 소유자 하나가 얻게 한다. 정리는 그 소유자의 사슬이다:
-// 서버를 끈 것을 확인한 뒤에만 DB를 지우고 폴더를 지운다. 시작이 거절되면 판정표(`confirmFailedStartEnded`)대로 끝을 확인하고, 확인하지
-// 못하면 남긴다(fail closed). 정리 순서를 보는 시험은 정리를 직접 부르는 소유자(`drivenTestFolders`) 하나에 모든 자원을 맡긴다. 끝을 일부러
-// 확인할 수 없게 한 시험은 그 폴더를 실행 단위 폴더(`testRunFolder()`) 아래에 만들어, 남긴 폴더를 모든 worker가 끝난 뒤 시험 cluster의
-// 정리가 지운다. 이 파일의 소유자는 이 시험의 로컬 서버와, 다른 소유자의 결과를 받은 뒤 넘겨받는 폴더만 맡는다.
+// 정리 순서를 보는 시험은 정리를 직접 부르는 소유자(`drivenTestFolders`) 하나에 모든 자원을 맡긴다.
+// 파일 소유자(`owner`)는 이 시험의 로컬 서버와, 다른 소유자의 결과를 받은 뒤 넘겨받는 폴더만 맡는다.
 
-/** 이 파일의 시험 자원 소유자(로컬 Event stream 서버, 결과를 받은 뒤 넘겨받는 폴더). */
 const owner = testFolders();
 
 /** 시험 서버를 띄우고 그 정리를 본문에서 기다리는 시험의 러너 시한(보고 없이 끊는 시한). */
@@ -53,7 +49,6 @@ const servedTestMs = serveTestMs + servedReleaseMs;
 /** 실패할 수 있는 시작(`startMayFail`)의 시험 서버로 같은 일을 하는 시험의 러너 시한: 그 시작은 끄기 몫(`serverStopMs`)을 더 기다린다. */
 const failingServedTestMs = servedTestMs + serverStopMs;
 
-/** 닫기가 시험이 정한 결과로 끝나는 알림 채널. 닫기가 몇 번 불렸는지 센다. */
 function closingChannel(close: () => Promise<void>) {
   const channel = {
     closes: 0,
@@ -68,8 +63,6 @@ function closingChannel(close: () => Promise<void>) {
   return channel;
 }
 
-// 함께 기다리는 한 단계(`allOwned`)는 모두 끝난 뒤에 답한다: 실패가 여럿이면 먼저 난 하나가 아니라 모두 알리고, 모두 성공하면 받은 차례대로
-// 값을 돌려준다(#270 PR 5c-2 외부 리뷰 2회차 권고).
 describe("waiting for owned waits together", () => {
   it("answers with every value in the order it was given, whatever order they ended in", async () => {
     const later = Promise.withResolvers<string>();
@@ -113,12 +106,11 @@ describe("waiting for owned waits together", () => {
   });
 });
 
-// 안에서 트리를 돌리는 제품 호출의 거절이 트리 끝을 확인하지 못한 것(`TreeStopFailure`, `runTree`의 계약)이면, 시험이 그 거절을 기대한
-// 거절로 받았어도 정리는 끝을 확인하지 못한 것으로 실패하고 폴더를 남긴다. 받은 거절로만 치면 아직 돌 수 있는 트리 밑에서 폴더를
-// 지웠다(#270 issuecomment-7372815283). 트리가 끝난 뒤의 거절(제품의 거부)은 받으면 그대로 끝난 것이다.
+// 안에서 트리를 돌리는 제품 호출의 거절이 트리 끝을 확인하지 못한 것(`TreeStopFailure`)이면, 시험이 기대한 거절이어도 정리는 실패하고 폴더를 남긴다.
+// 받은 거절로만 치면 아직 돌 수 있는 트리 밑에서 폴더를 지운다. 트리가 끝난 뒤의 거절(제품의 거부)은 받으면 그대로 끝난 것이다.
 describe("a product call that runs a tree", () => {
-  // 본문이 읽기를 기다리는 이름 값(`pinnedReadMs`)이 정리가 그 끝을 확인하는 시한이다. 소유자 기본값(10초)으로 확인하면 본문이 먼저 실패한
-  // 길에서 정상 길의 읽기(제품 상한 30초 + 서버 작업 하나)를 끝나지 않았다고 알린다(#270 PR 5c-2 외부 리뷰 1회차 STD-4).
+  // 정리가 그 끝을 확인하는 시한은 본문이 읽기를 기다리는 이름 값(`pinnedReadMs`)이다.
+  // 소유자 기본값(10초)이면 본문이 먼저 실패한 길에서 정상 길의 읽기(제품 상한 30초 + 서버 작업 하나)를 끝나지 않았다고 알린다.
   it("takes a wait as long as the named limit it confirms the call's end within", async () => {
     const { driven } = await drivenWorkspace("babojubot-tree-call-");
     const call = acquireTreeCall(
@@ -455,8 +447,6 @@ it(
   servedTestMs
 );
 
-// 본문이 끄기를 시작한 뒤 붙잡는 시간(`heldMs`)은 서버 놓기 기한에 더하는 몫이라 유한한 0 이상만 받는다(5b `heldMs`와 같다). 음수·무한·NaN은
-// 아무것도 얻지 않고 거절한다.
 it.each([-1, Number.POSITIVE_INFINITY, Number.NaN])(
   "refuses a held time of %s before acquiring anything",
   async (heldMs) => {
@@ -491,9 +481,8 @@ it(
   servedTestMs
 );
 
-// Event stream 구독은 받은 것을 연결이 실패하지 않았을 때만 관측 결과로 내준다(#298 외부 리뷰 2회차 SPEC-2-R1). 실제 로컬 WebSocket
-// 서버가 정상 frame(준비·Event·설정 신호) 뒤 연결을 깨뜨린다. 받은 원본을 그대로 읽게 두면 끊긴 연결에서 마지막 값을 정상 관측값으로 본다.
-// 연결은 시험 자원 소유자가 얻고, 정리가 끊고 그 닫힘을 확인한다.
+// Event stream 구독은 받은 것을 연결이 실패하지 않았을 때만 관측 결과로 내준다(끊긴 연결의 마지막 값을 정상 관측값으로 보지 않는다).
+// 실제 로컬 WebSocket 서버가 정상 frame(준비·Event·설정 신호) 뒤 연결을 깨뜨린다.
 describe("an Event stream subscription", () => {
   const event: Event = {
     id: 1,
@@ -570,11 +559,11 @@ describe("an Event stream subscription", () => {
     }
   );
 
-  // 시험이 닫은 연결 위의 기다림이 제 상한까지 남았다가 늦게 거절하면, 그 기다림을 기한으로 감싼 쪽(시험 서버의 준비 대기)에서 기한의
-  // 늦은 실패가 되어 시험 실행을 깨뜨렸다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2 (B)). 닫힘은 걸린 기다림과 그 뒤의 기다림을 곧바로 끝낸다.
+  // 시험이 닫은 연결 위의 기다림이 제 상한까지 남았다가 늦게 거절하면, 그 기다림을 기한으로 감싼 쪽(시험 서버의 준비 대기)에서
+  // 기한의 늦은 실패가 되어 시험 실행을 깨뜨린다. 닫힘은 걸린 기다림과 그 뒤의 기다림을 곧바로 끝낸다.
   it("ends the waits on it as soon as the test ends it through its owner, and refuses new ones", async () => {
     const { subscription } = await subscribed(owner);
-    // 끊기는 소유자가 쥔다: 구독은 소유자가 얻은 그 값이라 본문은 `owner.end(구독)`으로 청한다(#270 PR 5c-2 외부 리뷰 1회차 STD-5).
+    // 끊기는 소유자가 쥔다: 구독은 소유자가 얻은 그 값이라 본문은 `owner.end(구독)`으로 청한다.
     // @ts-expect-error -- 구독은 닫기(`close`)를 드러내지 않는다.
     expect(subscription.close).toBeUndefined();
     // @ts-expect-error -- 소유자의 놓기가 쓰는 끊기(`destroy`)도 형이 감춘다(실행 값에는 있다).
@@ -621,9 +610,8 @@ describe("an Event stream subscription", () => {
     ).toBe(reason);
   });
 
-  // 상한으로 끝난 `next()`가 다음 Event 듣기를 남기면, 그 뒤에 온 Event를 끝난 기다림이 가져가 다음 `next()`가 받지 못했다(#270 PR 5c-1
-  // 외부 리뷰 3회차 대응에서 고침, 4회차 권고로 고정). 받은 것(`received`)의 순서 표시로 Event가 이 연결에 온 것을 확인한 뒤 묻는다.
-  // 상한 0의 기다림은 받은 Event가 없으면 곧바로 끝난다.
+  // 상한으로 끝난 `next()`가 다음 Event 듣기를 남기면 그 뒤에 온 Event를 끝난 기다림이 가져가 다음 `next()`가 받지 못한다.
+  // 받은 것(`received`)의 순서 표시로 Event가 이 연결에 온 것을 확인한 뒤 묻는다. 상한 0의 기다림은 받은 Event가 없으면 곧바로 끝난다.
   it("leaves an Event that came after a timed-out wait to the next wait", async () => {
     const { subscription, peer } = await subscribed(owner);
     expect(await subscription.next()).toEqual(event);

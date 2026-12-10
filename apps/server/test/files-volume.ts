@@ -34,12 +34,10 @@ export const childEnded = (error: ExecFileException) =>
       ? `ended by ${error.signal}`
       : `failed (${error.code})`;
 
-/** 시험 파일의 폴더 정리(`testFolders`, `@babojubot/process/testing`). 폴더와 그 안에서 도는 것의 끝을 함께 맡는다. */
 export type Folders = ReturnType<typeof testFolders>;
 /**
- * 시험마다 새 임시 폴더(`filesBase()` 아래). 시험 파일의 폴더 정리(`folders`)에 먼저 등록한 뒤 만든다. 그 안에서 도는 것(읽는 프로세스,
- * socket 파일 서버, 막은 권한)도 `folders.acquire`·`folders.ownChild`로 얻으면, 정리가 그것을 모두 끝낸 뒤에만 폴더를 지운다(끝나지
- * 않으면 남기고 실패).
+ * 시험마다 새 임시 폴더(`filesBase()` 아래). 그 안에서 도는 것(읽는 프로세스, socket 파일 서버, 막은 권한)도
+ * `folders.acquire`·`folders.ownChild`로 얻어야 정리가 그것을 모두 끝낸 뒤에만 폴더를 지운다.
  */
 export const scratch = (folders: Folders, prefix: string) =>
   folders.within(
@@ -58,19 +56,11 @@ export const removeRetries = {
   removeTimeoutMs: 30_000,
 } as const;
 /**
- * 시험이 띄운 프로그램(읽는 프로세스 `runPinned`, workspace-cases의 명령)이 시한에 닿아 SIGKILL을 받은 뒤 끝(`close`)을 확인하는 시한.
- * 프로그램의 시한(`pinnedRunMs`·`commandMs`)은 신호를 보내는 때이고 끝은 이 몫이다: 그 프로그램을 맡은 소유자가 놓을 때 이 안에 끝을
- * 기다린다(`folderOwner`의 `stopTimeoutMs`, `ownChild`의 놓기 기한). 끝나지 않으면 정리가 실패로 알리고 폴더를 남긴다. 기다리는 시험의
- * 러너 시한은 프로그램마다 그 시한과 이 몫을 따로 더한다. 10초인 까닭: SIGKILL은 잡을 수 없어 프로세스는 곧바로 끝나고, 남는 것은
- * 출력이 닫히는 시간뿐이다(공유 시험 컴퓨터의 부하에서도 1초 안쪽). 이 값은 그 소유자가 시한을 정하지 않은 다른 획득·놓기의 기본
- * 시한이기도 하며, 소유자의 원래 기본값(`testFolders`의 `stopTimeoutMs` 10초)과 같다.
+ * 시험이 띄운 프로그램이 시한에 닿아 SIGKILL을 받은 뒤 끝(`close`)을 확인하는 시한. 프로그램의 시한(`pinnedRunMs`·`commandMs`)은 신호를 보내는 때라 러너 시한은 둘을 따로 더한다.
+ * 10초: SIGKILL은 잡을 수 없어 남는 것은 출력이 닫히는 시간뿐이다(공유 시험 컴퓨터의 부하에서도 1초 안쪽).
+ * 소유자가 시한을 정하지 않은 다른 획득·놓기의 기본 시한이기도 하다.
  */
 export const childEndMs = 10_000;
-/**
- * 시험 파일의 폴더 소유자 설정(`testFolders(afterEach, folderOwner)`): 지우기 다시 시도(`removeRetries`)와 정리 단계마다의 시한
- * (`stopTimeoutMs`). 단계 시한은 시험이 띄운 프로그램이 SIGKILL을 받은 뒤 그 끝(`close`)을 소유자가 기다리는 시한이기도 하다
- * (`childEndMs`, `ownChild`의 놓기).
- */
 export const folderOwner = {
   ...removeRetries,
   stopTimeoutMs: childEndMs,
@@ -152,10 +142,9 @@ export const featureGaps = () =>
     return withOwner(async (probeFolders) => {
       // 이 탐지가 정션을 만들었는데 운영체제가 보지 못한다고 쟀는가(`junctionSeen`의 INVISIBLE). 탐지 폴더의 지우기 목록이 읽는다.
       let junctionInvisible = false;
-      // 탐지 폴더는 소유자가 얻고, 쓰는 것이 모두 끝난 것을 확인한 뒤 폴더 단계에서 지운다(앞 단계의 실패가 있으면 남긴다). 하나만
-      // 예외다: 이 탐지가 정션을 만들었는데 보이지 않는다고 잰 폴더(SMB 공유)는 그 정션을 클라이언트가 지울 수 없어(rmdir ENOTEMPTY)
-      // 지우기 목록에서 빼고 볼륨의 주인에게 넘긴다. CI의 볼륨 정리(`scripts/files/cleanup-windows.ps1`, always)가 공유를 해제하고 디스크
-      // 이미지를 떼며 함께 없앤다. 그 밖의 지우기 실패는 정리의 실패다(main은 모든 지우기 실패를 경고로 넘겼다).
+      // 탐지가 정션을 만들었는데 보이지 않는다고 잰 폴더(SMB 공유)는 클라이언트가 그 정션을 지울 수 없어(rmdir ENOTEMPTY) 지우기 목록에서 빼고
+      // 볼륨의 주인에게 넘긴다: CI의 볼륨 정리(`scripts/files/cleanup-windows.ps1`, always)가 공유를 해제하고 디스크 이미지를 떼며 함께 없앤다.
+      // 그 밖의 지우기 실패는 정리의 실패다.
       const made = await probeFolders.within(
         probeFolders.acquire(
           () => mkdtemp(path.join(filesBase(), "bjc-probe-")),

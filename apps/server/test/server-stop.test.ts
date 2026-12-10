@@ -28,7 +28,7 @@ type Deferred<T> = {
   reject: (error: unknown) => void;
 };
 type Held = {
-  /** 붙잡을 호출의 DB(그 시험 서버의 것). 다른 DB로 온 호출(앞 시험 서버의 늦은 처리기)은 붙잡지 않는다(#286). */
+  /** 붙잡을 호출의 DB(그 시험 서버의 것). 다른 DB로 온 호출(앞 시험 서버의 늦은 처리기)은 붙잡지 않는다. */
   db: unknown;
   /** 처리기가 기다리는 문. 소유자가 만들어 정리의 첫 단계에서도 연다. 처리기가 닿으면 도착이 온다. */
   gate: ReturnType<ReturnType<typeof testFolders>["gate"]>;
@@ -44,7 +44,7 @@ vi.mock("@babojubot/db", async (original) => {
   const real = await original<typeof import("@babojubot/db")>();
   return {
     ...real,
-    // 조직 도구 처리기가 읽기 도구의 요약을 실행 활동에 남기는 저장(CI에서 닫힌 DB를 쓴 곳).
+    // 조직 도구 처리기가 읽기 도구의 요약을 실행 활동에 남기는 저장(서버를 끄는 동안 닫힌 DB를 쓸 수 있던 곳).
     appendRunActivity: (...args: Parameters<typeof real.appendRunActivity>) => {
       switch (args[2].activity.type) {
         case "org_tool":
@@ -72,7 +72,6 @@ vi.mock("@babojubot/db", async (original) => {
   };
 });
 
-/** 이 파일의 시험 자원(시험 서버·Event stream·요청·gate) 소유자. */
 const owner = testFolders();
 
 const deferred = <T>(): Deferred<T> => {
@@ -85,7 +84,6 @@ const passHeld = <T>(
   db: unknown,
   call: () => Promise<T>
 ) => (hold && hold.db === db ? hold.pass(call) : call());
-/** 그 시험 서버(`server`)의 `at` 첫 호출을 멈춰 둔다. */
 function arm(at: At, server: ServedTest): Held {
   let used = false;
   const gate = owner.gate();
@@ -201,8 +199,8 @@ const stopWhileHeldMs = 2 * eventuallyMs;
 const stopWhileHeldSteps = 4;
 
 /**
- * 처리기를 멈춰 둔 채 서버를 끈다. HTTP 단계가 시작하면 처리기를 풀고, 그 저장이 열린 DB에서 끝난 뒤에야
- * 끄기가 끝나는지 순서로 본다. 고치기 전의 끄기는 연결만 닫고 곧바로 끝나 저장보다 먼저 끝난다.
+ * 처리기를 멈춰 둔 채 서버를 끄고, HTTP 단계가 시작하면 처리기를 풀어 그 저장이 열린 DB에서 끝난 뒤에야 끄기가 끝나는지 순서로 본다.
+ * 연결만 닫고 곧바로 끝나는 끄기는 저장보다 먼저 끝나 이 순서에서 걸린다.
  */
 async function stopWhileHeld(t: ServedTest, hold: Held, waitingFor: string) {
   const stream = await observedEventStream(t.baseUrl);

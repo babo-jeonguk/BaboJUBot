@@ -56,7 +56,6 @@ const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const fakeDocker = fileURLToPath(
   new URL("fixtures/fake-docker.ts", import.meta.url)
 );
-/** DB 닫기를 실패시키는 preload(`startMain`의 `preload`). */
 const failDatabaseClose = fileURLToPath(
   new URL("./fixtures/fail-database-close.ts", import.meta.url)
 );
@@ -82,7 +81,6 @@ const killWaitMs = 10_000;
  * 컴퓨터에서 자식의 채널에 메시지 하나를 쓰는 일.
  */
 const messageSendMs = 10_000;
-/** `ps` 한 번의 시한. */
 const psWaitMs = 5_000;
 /** 멈춘 Postgres가 사라지기를 다시 보는 기본 상한(`expectGone`). */
 const goneWaitMs = 5_000;
@@ -114,9 +112,8 @@ const stopRequests = [
 ];
 
 /**
- * 이 파일의 시험 자원(DB·서버·폴더·듣는 서버·관찰한 Postgres)을 모두 맡는 소유자 하나. 시험마다 시작 전에 등록하고(`acquire`), 정리는
- * 나중에 얻은 것부터 놓으며, 폴더는 모든 끝을 확인한 뒤에만 지운다(서버가 쓰는 폴더는 서버의 끝 뒤에). 하나라도 확인하지 못하면 폴더를
- * 남기고 실패한다.
+ * 시험마다 시작 전에 등록하고(`acquire`), 정리는 나중에 얻은 것부터 놓는다.
+ * 폴더는 모든 끝을 확인한 뒤에만 지우고(서버가 쓰는 폴더는 서버의 끝 뒤에), 하나라도 확인하지 못하면 폴더를 남기고 실패한다.
  */
 const owner = testFolders();
 
@@ -334,9 +331,8 @@ it(
   listenerListenMs + failedStartExitMs + outerMarginMs
 );
 
-// 정리가 멈추면 정해진 시한(BABOJUBOT_SHUTDOWN_TIMEOUT_MS)에 실패로 끝난다. 서버를 감싼 실행기(Playwright·Docker·
-// Kubernetes)는 그보다 긴 시한을 두어, 서버가 스스로 끝나며 내장 Postgres를 멈출 기회를 갖는다.
-// 멈춘 Postgres로 정리가 끝나지 않는 상황을 만든다. 서버가 끝난 뒤 다시 움직인 Postgres는 받은 정지 신호로 끝난다.
+// 정리가 멈추면 정한 시한(BABOJUBOT_SHUTDOWN_TIMEOUT_MS)에 실패로 끝나고, 서버를 감싼 실행기는 그보다 긴 시한을 두어 서버가 내장 Postgres를 멈출 기회를 준다.
+// 멈춘 Postgres로 정리가 끝나지 않는 상황을 만들고, 서버가 끝난 뒤 다시 움직인 Postgres는 받은 정지 신호로 끝난다.
 // Postgres를 멈추는 SIGSTOP이 POSIX에만 있어 POSIX에서만 돈다. 멈춤 요청은 신호와 메시지 둘 다 같은 시한을 따른다.
 const posixStopRequests = process.platform === "win32" ? [] : stopRequests;
 posix.each(posixStopRequests)(
@@ -703,7 +699,6 @@ function waitForReady(
   });
 }
 
-/** 서버가 stderr에 남긴 줄. */
 function stderrLines(child: MainProcess) {
   return child.stderrText().split(/\r?\n/);
 }
@@ -714,10 +709,9 @@ function waitExit(child: MainProcess, ms: number): Promise<Exit> {
 }
 
 /**
- * 자식이 살아 있으면 끝내고, 이미 끝났으면 그 종료를 기다린다. 그룹으로 띄운 서버는 아직 거두지 않았으면 그룹 전체를 끄고, 끝난 뒤
- * 그룹에 남은 프로세스가 없는지 본다(남았으면 끄지 않고 그 그룹과 함께 알린다). 종료·출력 닫힘·그룹 비움은 저마다 상한을 두지 않고
- * 기한 하나(`deadline`)를 나눠 쓴다: 그 합이 정리의 상한을 넘지 못하고, 시한이 지나면 그때 기다리던 단계가 실패에 남는다(#286 PR
- * 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
+ * 자식이 살아 있으면 끝내고 이미 끝났으면 그 종료를 기다린다. 그룹으로 띄운 서버는 거두기 전이면 그룹 전체를 끄고, 끝난 뒤 그룹에 남은 프로세스가 없는지 본다.
+ * 남은 프로세스가 있으면 끄지 않고 그 그룹과 함께 알린다.
+ * 종료·출력 닫힘·그룹 비움은 기한(`deadline`) 하나를 나눠 써 그 합이 정리의 상한을 넘지 않고, 시한이 지나면 그때 기다리던 단계가 실패에 남는다.
  */
 async function endServer(
   child: MainProcess,

@@ -49,10 +49,8 @@ import {
   ownedSpy,
 } from "@babojubot/process/testing";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버·엿보기) 소유자. */
 const owner = testFolders();
 
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const { get } = served;
@@ -894,7 +892,7 @@ describe("channel replies", () => {
         (await t.request("POST", `/api/organizations/${org.id}/stop`)).status
       ).toBe(200);
 
-      // 대시보드의 작업자 추가 결정은 단계와 상관없이 받으므로(#58) 채널도 같다.
+      // 대시보드의 작업자 추가 결정은 단계와 상관없이 받으므로 채널도 같다.
       expect(await reply(message.id, { decision: "approve" })).toMatchObject({
         status: 200,
         body: { id: request.id, status: "approved" },

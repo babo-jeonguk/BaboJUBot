@@ -24,12 +24,10 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const minutes = (n: number) => n * 60_000;
 
-/** 테스트가 옮기는 서버 시계. */
 function clock(start = "2026-10-22T00:00:00.000Z") {
   let at = new Date(start).getTime();
   return {
@@ -44,9 +42,8 @@ function clock(start = "2026-10-22T00:00:00.000Z") {
 const agentPath = (orgId: string, agentId: string) =>
   `/api/organizations/${orgId}/agents/${agentId}`;
 
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
-  /** 사용자가 목표를 적어 만든 조직. 생성으로 깨어난 Lead의 실행 시도가 끝날 때까지 기다린다. */
+  /** 생성으로 깨어난 Lead의 실행 시도가 끝날 때까지 기다린다. */
   const createOrganization = async (name: string) => {
     const res = await t.request("POST", "/api/organizations", {
       name,
@@ -66,7 +63,7 @@ function helpers(t: ServedTest) {
     agentId: string,
     input: { enabled: boolean; intervalMinutes: number }
   ) => t.request("PUT", `${agentPath(orgId, agentId)}/heartbeat`, input);
-  /** 조직의 실행 시도(최근 것부터). 생성 깨우기를 받은 첫 실행 시도는 뺀다. */
+  /** 최근 것부터이고, 생성 깨우기를 받은 첫 실행 시도는 뺀다. */
   const runs = async (orgId: string) =>
     runSummaryListSchema
       .parse((await t.request("GET", `/api/organizations/${orgId}/runs`)).body)

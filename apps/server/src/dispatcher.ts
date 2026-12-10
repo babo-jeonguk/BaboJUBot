@@ -154,7 +154,7 @@ export class RunDispatcher {
   /**
    * 진행 중인 실행 시도에 사용자 메시지를 끼워 넣는다. 그 실행 시도를 맡은 adapter가 받았다고 확인해야 `accepted`이고,
    * 이 프로세스에서 진행 중이 아니거나(아직 등록 전·이미 끝남·취소됨) adapter가 거절하면 `rejected`다.
-   * 통신 오류는 거절로 처리한다. 실제로 전달됐으나 응답을 잃은 경우는 감수한다(#98).
+   * 통신 오류는 거절로 처리한다. 실제로 전달됐으나 응답을 잃은 경우는 감수한다.
    */
   async steer(message: SteerMessage): Promise<SteerOutcome> {
     const active = this.#active.get(message.runId);

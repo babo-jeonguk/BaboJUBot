@@ -29,12 +29,8 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-// 줄 세운 메시지: `중단하고 보내기`가 먼저 가고 줄 세운 메시지는 그 뒤 실행 시도가 받는다, 거두기·지금 보내기 API.
-
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const post = (orgId: string, path: string, body: unknown = {}) =>
@@ -69,10 +65,7 @@ function helpers(t: ServedTest) {
     const org = organizationDetailSchema.parse(res.body);
     return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
   }
-  /**
-   * 실행 중에 멈춰 있는 Lead가 있는 조직. `received`는 Lead의 실행 시도가 받은 사용자 메시지를 실행 시도 순서대로 돌려준다.
-   * 끝까지 간 실행 시도만 기록되므로 취소된 실행 시도는 빠진다.
-   */
+  /** `received`는 끝까지 간 실행 시도만 담으므로 취소된 실행 시도가 받은 메시지는 빠진다. */
   async function heldLead(
     agents: ReturnType<typeof scriptedAgents>,
     name: string
@@ -104,7 +97,7 @@ function helpers(t: ServedTest) {
 const bodies = (reasons: WakeReason[]) =>
   reasons.flatMap((r) => (r.kind === "owner_message" ? [r.body] : []));
 
-/** gate에서 멈췄다가 열리면 받은 깨우기에 답장하는 Lead 시나리오. 취소되면 gate가 reject해 그대로 끝난다. */
+/** 취소되면 gate가 reject해 그대로 끝난다. */
 const holding = (gate: ReturnType<typeof owner.gate>): Script => ({
   ...leadReplyScript,
   steps: [{ do: "hold", until: gate.wait }, ...leadReplyScript.steps],
@@ -132,7 +125,6 @@ describe("interrupt order", () => {
         status: "cancelled",
         cancelReason: "owner_interrupt",
       });
-      // 취소된 실행 시도는 끝까지 가지 않아 기록에 없다.
       expect(received()).toEqual([
         ["방향을 바꿔 주세요"],
         ["줄 선 하나", "줄 선 둘"],

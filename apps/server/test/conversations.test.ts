@@ -24,10 +24,8 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
-/** 이 시험 서버에 묶은 대화 helper. 시험마다 그 시험의 서버로 만든다. */
 function helpers(t: ServedTest) {
   /** 사용자가 목표를 적어 만든 조직. 이 파일의 서버는 `quietCreation`이라 생성으로 깨어난 Lead는 맥락만 읽고 끝난다. */
   async function createOrganization(name: string) {

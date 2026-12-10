@@ -34,7 +34,6 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const leadOf = (org: { agents: { id: string; role: string }[] }) =>
@@ -47,7 +46,6 @@ const library = (file: string) =>
 const base = (orgId: string, agentId: string) =>
   `/api/organizations/${orgId}/agents/${agentId}/instructions`;
 
-/** 시험 서버 하나에 묶은 조회·편집 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const instructions = async (orgId: string, agentId: string) =>
@@ -238,7 +236,6 @@ describe("Role·Soul·Skill copy editing", () => {
         await revisions(org.id, w2!.id, otherBefore.copies[0]!.id)
       ).toHaveLength(1);
       expect(library("roles/researcher/AGENTS.md")).toBe(libraryBefore);
-      // 복사 출처는 편집해도 그대로다.
       expect(await copyAt(org.id, w1!.id, "AGENTS.md")).toMatchObject({
         source: own.source,
         sourceDigest: own.sourceDigest,
@@ -508,7 +505,6 @@ describe("Role·Soul·Skill copy editing", () => {
           .status
       ).toBe(200);
 
-      // 결과를 제출하고 최종 완료한 조직.
       const done = await researching(agents, "완료 조직");
       agents.queue(
         done.lead.id,

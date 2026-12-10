@@ -50,13 +50,10 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { ownedConnect, testFolders } from "@babojubot/process/testing";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버·중계·listener) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
-/** 이 파일의 시험 자원 소유자 형. */
 type TestOwner = ReturnType<typeof testFolders>;
 
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const settings = async () => {
@@ -223,10 +220,9 @@ async function overSocket(
 }
 
 /**
- * 컨테이너 쪽처럼 egress.sock에 CONNECT를 보내고 중계의 답을 판정하지 않고 그대로 돌려준다: node:http가 읽은 상태와 거부 이유
- * 머리(`x-babojubot-refusal`), 그 연결(`tunnel`). 연결은 소유자가 얻고(등록한 뒤 만듦) CONNECT는 그 위에 탄다(`ownedConnect`, 터널은
- * 그 연결이다). 시험이 먼저 끊으려면 `owner.end(tunnel.socket)`. `tunnel.closed`는 연결을 만든 순간부터 들은 닫힘이다(거절하지 않음). 답 머리를 다 읽기 전에 끊기거나 형식이 틀리면
- * 그 실패다.
+ * 컨테이너 쪽처럼 egress.sock에 CONNECT를 보내고, 중계의 답을 판정하지 않고 node:http가 읽은 상태와 거부 이유 머리를 그대로 돌려준다.
+ * 시험이 먼저 끊으려면 `owner.end(tunnel.socket)`. `tunnel.closed`는 연결을 만든 순간부터 들은 닫힘이다(거절하지 않음).
+ * 답 머리를 다 읽기 전에 끊기거나 형식이 틀리면 그 실패다.
  */
 async function connectOver(
   owner: TestOwner,
@@ -263,11 +259,9 @@ type RelayAnswer =
   { status: number; refusal?: string | string[] } | { failed: string };
 
 /**
- * 실제 Docker 없이 쓰는 격리 환경. 중계는 실제 것(서버가 정책·조직 도구를 붙임)이다. 확인마다 받은 목표를 남기고, 시험 컨테이너 대신
- * 그 중계 소켓으로 조직 도구와 금지 목적지를 실제로 불러 중계의 답을 판정하지 않고 그대로 `answers`에 남긴다.
- * 서버에 돌려주는 확인 결과는 중계의 답에서 판정한 것이 아니라 시험이 정한 값이다: 금지 목적지는 열리지 않았고(`proxied` 빈 목록)
- * 조직 도구에는 닿았으며(`toolsReached`), 직접 닿은 곳·네트워크 장치·확인 불가는 옵션으로 정한다(기본 없음). 중계 답의 판정은 제품의
- * 확인 스크립트가 맡고(runtime 시험), 중계가 실제로 어떻게 답했는지는 시험이 `answers`를 기대값과 직접 비교한다.
+ * 실제 Docker 없이 쓰는 격리 환경. 중계는 실제 것이고, 확인마다 그 중계 소켓으로 조직 도구와 금지 목적지를 불러 답을 판정하지 않고 `answers`에 남긴다.
+ * 서버에 돌려주는 확인 결과는 시험이 정한다: 금지 목적지는 열리지 않았고 조직 도구에는 닿았으며, 직접 닿은 곳·네트워크 장치·확인 불가는 옵션(기본 없음)이다.
+ * 중계 답의 판정은 제품의 확인 스크립트가 맡고(runtime 시험), 이 시험은 `answers`를 기대값과 직접 비교한다.
  */
 function fakeDocker(
   options: {
@@ -339,7 +333,6 @@ function fakeDocker(
           }, failed),
         });
       answers.push({ tools, forbidden });
-      // 시험이 정한 값이다. 위의 답에서 판정하지 않는다.
       const result = {
         interfaces: options.interfaces ?? [],
         reached: options.reached ?? [],
@@ -369,7 +362,7 @@ function realConnection(
   received: RunRequest[];
 } {
   const [fake] = createFakeProviders(1);
-  // 이 연결의 인증 중계(#148). 시험의 상류는 닿지 않는 주소이며, 권한 없는 요청은 상류 전에 거부된다.
+  // 이 연결의 인증 중계. 시험의 상류는 닿지 않는 주소이며, 권한 없는 요청은 상류 전에 거부된다.
   const credentialRelay = createCredentialRelay({
     profile: {
       upstream: "http://127.0.0.1:1",
@@ -472,9 +465,8 @@ function realConnection(
   };
 }
 
-// 중계의 CONNECT 답은 손으로 읽거나 정규식으로 접지 않고 node:http가 읽은 그대로(상태·거부 이유 머리) 돌려준다(#298 외부 리뷰 3회차
-// SPEC-4). 실제 로컬 서버가 중계 소켓 자리에서 제품 중계와 같은 답을 보낸다. 200만 열림으로 읽으면 502(정책은 열었지만 목적지 연결 실패)와
-// 주소 확인이 아닌 이유의 403이 "막힘"으로 접혔다.
+// 중계의 CONNECT 답은 손으로 읽거나 정규식으로 접지 않고 node:http가 읽은 상태·거부 이유 머리 그대로 본다.
+// 실제 로컬 서버가 중계 소켓 자리에서 제품 중계와 같은 답을 보낸다. 502(정책은 열었지만 목적지 연결 실패)와 주소 확인이 아닌 이유의 403은 막힘이 아니다.
 describe("a CONNECT over the relay socket", () => {
   /**
    * `egress.sock` 자리에서 CONNECT마다 `answer`를 보내는 로컬 서버의 폴더. 폴더와 서버 닫기는 만든 직후 시험 소유자에 맡긴다(서버가 늦게
@@ -529,9 +521,8 @@ describe("a CONNECT over the relay socket", () => {
 });
 
 /**
- * 격리 설정을 바꾼 뒤 준비 상태가 다시 정해지기를 기다리는 상한: 제품의 격리 안전 확인과 연결 확인의 시한 합(`readinessSettleMs`). 그 안의
- * 가짜 Docker 확인은 중계 준비·도구 요청·금지 목적지마다 연결을 차례로 기다리고, 목적지 수는 이 컴퓨터의 주소 수에 달려 시험이 셀 수
- * 없으므로 제품이 그 확인을 끊는 시한으로 센다. 서버 작업 하나(`eventually`)로는 그 안쪽 정상 길을 덮지 못했다.
+ * 격리 설정을 바꾼 뒤 준비 상태가 다시 정해지기를 기다리는 상한: 제품의 격리 안전 확인과 연결 확인의 시한 합(`readinessSettleMs`).
+ * 그 안의 가짜 Docker 확인은 목적지마다 연결을 차례로 기다리고 목적지 수는 이 컴퓨터의 주소 수에 달려 시험이 셀 수 없으므로, 제품이 그 확인을 끊는 시한으로 센다.
  */
 const recheck = { timeout: readinessSettleMs };
 /** 본문 서버 작업 `steps`개와 준비 다시 확인(`recheck`) `rechecks`번을 차례로 기다리는 시험의 러너 시한. */
@@ -605,7 +596,7 @@ describe("isolated runs", () => {
             tools: (await mcp(session.directory)).status,
             // 다른 조직·실행 시도의 중계로는 이 실행 시도의 토큰을 쓰지 못한다.
             otherRelay: (await mcp(other.directory)).status,
-            // 인증 중계도 이 경로에 있고, 실행 시도 권한이 없는 요청은 상류 전에 거부한다(#148).
+            // 인증 중계도 이 경로에 있고, 실행 시도 권한이 없는 요청은 상류 전에 거부한다.
             credentialRelay: (
               await overSocket(owner, tools, "/api/relay/real/v1/messages", {
                 method: "POST",
@@ -704,7 +695,7 @@ describe("isolated runs", () => {
     isolationTestMs(9 + 8, 1)
   );
 
-  // #148: 로그인 원본을 컨테이너에 넣지 않으므로, 기존 구독으로 검증된 인증 중계가 없는 연결은 격리를 켜면 준비안됨이고 실행 시도를 시작하지 않는다.
+  // 로그인 원본을 컨테이너에 넣지 않으므로, 격리를 켜면 기존 구독으로 검증된 인증 중계가 없는 연결은 준비안됨이다.
   it(
     "shows a real connection without a verified credential relay as not ready under isolation and starts none of its runs",
     async () => {
@@ -736,7 +727,6 @@ describe("isolated runs", () => {
     isolationTestMs(4, 1)
   );
 
-  // 중계의 조직 도구도 사용자 API와 같은 서버 오류 처리를 거쳐 JSON 오류 계약으로 답한다(PR #131 리뷰 2회차 P4).
   it(
     "answers a broken request through the relay with the same JSON error as the user API",
     async () => {
@@ -860,7 +850,7 @@ describe("isolated runs", () => {
       reason: "isolation_unsafe",
     },
     {
-      // 확인하지 못한 검사가 있으면 안전하다고 보지 않는다(fail closed, #264 외부 리뷰 4회차 SPEC-3).
+      // 확인하지 못한 검사가 있으면 안전하다고 보지 않는다(fail closed).
       name: "the test container could not complete a check",
       docker: () => fakeDocker({ unverified: ["proxied"] }).docker,
       reason: "isolation_unavailable",

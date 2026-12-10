@@ -17,7 +17,6 @@ import {
   workspaceFolderMs,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(제품 폴더·DB·서버) 소유자. */
 const owner = testFolders();
 
 // 데이터 폴더를 넘기지 않은 서버는 제품 기본 폴더(BABOJUBOT_HOME)를 쓴다. 시험은 그 값을 이 시험 소유자의 폴더로 정해, 다른 시험과

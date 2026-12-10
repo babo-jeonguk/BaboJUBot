@@ -5,7 +5,7 @@ import { suiteTest } from "../../vitest.reports.ts";
 export default defineConfig({
   test: {
     ...suiteTest("server-files", configDefaults),
-    // 세 OS 모두 감독 실행기 없이 프로그램을 띄우지 않는다(#268). 파일 읽기 프로세스도 같다.
+    // 세 OS 모두 감독 실행기 없이 프로그램을 띄우지 않는다. 파일 읽기 프로세스도 같다.
     setupFiles: ["@babojubot/process/launcher-setup"],
     // 러너 시한을 적지 않은 시험(기다림 없는 판정)의 마지막 안전망. 기다리는 시험은 저마다 이름 식으로 러너 시한을 적는다.
     testTimeout: 240_000,

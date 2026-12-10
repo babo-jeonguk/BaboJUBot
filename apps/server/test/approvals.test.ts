@@ -28,7 +28,6 @@ import { testFolders } from "@babojubot/process/testing";
 import { createSteps } from "./scenarios.ts";
 import { serveTest, serverTestMs, type ServedTest } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const harnessDir = path.resolve(import.meta.dirname, "../../../harness");
@@ -56,7 +55,7 @@ const goal = {
 };
 const proposal: RequestInitialApprovalInput = {
   plan: "# 계획\n오류 유형을 분류하고 가설별로 검증한다.",
-  // 환경 점검 결과는 기존 환경 명세 칸에 함께 담는다(#170). 확인됨·없음·확인 불가를 모두 담은 fixture다.
+  // 환경 점검 결과는 기존 환경 명세 칸에 함께 담는다. 확인됨·없음·확인 불가를 모두 담은 fixture다.
   environment: [
     "# 연구 환경",
     "로컬 GPU 1장, 공개 평가셋",
@@ -120,7 +119,6 @@ function leadRuns(...scripts: Script[]) {
   };
 }
 
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   /**
    * 사용자가 목표와 완료 기준(`null`이면 비움)을 적어 만든 조직. 생성으로 깨어난 Lead의 실행 시도(`leadRuns`의 다음 시나리오)가

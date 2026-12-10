@@ -13,8 +13,8 @@ import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
 // 첫 준비가 기록을 확인하는 동안 다른 준비가 표식을 쓰고 기록까지 남기는 순간을 만든다.
 type OwnedGate = ReturnType<ReturnType<typeof testFolders>["gate"]>;
 /**
- * 붙잡을 기록 확인. 그 시험의 db(`db`, 시험이 만든 객체)에서 그 조직(`organizationId`)의 기록을 처음 확인하는 호출 하나를 gate에서
- * 붙잡는다. 다른 db·조직의 확인(앞 시험의 늦은 준비 등)은 붙잡지 않는다(#286). 붙잡은 조직은 `heldAt`에 남는다.
+ * 그 시험의 db(`db`)에서 그 조직(`organizationId`)의 기록을 처음 확인하는 호출 하나를 gate에서 붙잡는다.
+ * 다른 db·조직의 확인(앞 시험의 늦은 준비 등)은 붙잡지 않는다. 붙잡은 조직은 `heldAt`에 남는다.
  */
 type Hold = {
   db: unknown;

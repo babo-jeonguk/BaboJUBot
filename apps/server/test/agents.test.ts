@@ -19,12 +19,10 @@ import {
 } from "./scenarios.ts";
 import { serverTestMs, serveTest, type ServedTest } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const agentPath = (orgId: string, agentId: string) =>
   `/api/organizations/${orgId}/agents/${agentId}`;
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   return {
@@ -63,8 +61,8 @@ describe("agent profile", () => {
         (await organization(org.id)).agents.find((a) => a.id === worker!.id)
           ?.appearance
       ).toEqual(current);
-      // 바꿀 얼굴은 지금 얼굴과 반드시 다르다: 색을 지금과 다른 값으로 둔다. 기본 얼굴은 매번 새 ID에서 정해지므로, 고정 얼굴은
-      // 우연히 기본 얼굴과 같아 바뀐 것이 없게 될 수 있다(main CI run 45433539031: 그 ID의 기본 얼굴이 이 시험의 고정 얼굴이었다).
+      // 바꿀 얼굴은 지금 얼굴과 반드시 다르다: 색을 지금과 다른 값으로 둔다. 기본 얼굴은 매번 새 ID에서 정해지므로
+      // 고정 얼굴은 우연히 기본 얼굴과 같아 바뀐 것이 없게 될 수 있다.
       const chosen: AgentAppearance = {
         ...current,
         color: faceColors.find((color) => color !== current.color)!,

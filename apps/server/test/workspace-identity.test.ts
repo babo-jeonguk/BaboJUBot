@@ -22,7 +22,6 @@ import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
 import { permissionDenial } from "@babojubot/process/test-support";
 
-/** 이 파일의 시험 자원(작업 폴더·시험 서버) 소유자. */
 const owner = testFolders();
 
 // 조직 폴더는 자기 조직 ID를 안다. 경로 이름만으로는 다른 조직의 폴더를 구별할 수 없기 때문이다.

@@ -56,8 +56,8 @@ declare module "@babojubot/process/test-support" {
 }
 
 /**
- * 서버 작업·Event·준비 확인처럼 끝나는 신호가 오는 대기의 상한(#215). 신호가 오면 바로 끝나므로 넉넉해도 통과 시간은
- * 늘지 않는다. 느린 실행기(Windows 2 vCPU)에서는 서버 작업 하나가 기본 1~2초를 넘길 수 있어 그것을 감당하는 값이다.
+ * 서버 작업·Event·준비 확인처럼 끝나는 신호가 오는 대기의 상한. 신호가 오면 바로 끝나므로 넉넉해도 통과 시간은 늘지 않는다.
+ * 느린 실행기(Windows 2 vCPU)에서는 서버 작업 하나가 기본 1~2초를 넘길 수 있어 그것을 감당하는 값이다.
  */
 export const eventuallyMs = 15_000;
 
@@ -76,10 +76,9 @@ export const eventually = { timeout: eventuallyMs };
 export const readinessSettleMs =
   isolationCheckTimeoutMs + readinessCheckTimeoutMs + outerMarginMs;
 /**
- * 시험이 띄운 서버(`startServer`의 결과)의 끄기를 기다리는 상한(보고하는 시한). 제품의 서버 끄기(`app.ts`의 `stop`)는 단계마다 상한을
- * 두지 않고, 실행 진입점이 종료 시한(기본 `defaultShutdownDeadlineMs`)의 서버 정리 몫(`shutdownBudget`, 시험 서버는 내장 DB가 아니다)으로
- * 전체를 끊는다. 시험은 진입점을 거치지 않으므로 같은 값으로 기다린다: 제품이 정한 시한 안의 느린 끄기를 실패로 바꾸지 않고, 넘기면 끝을
- * 확인하지 못한 것으로 실패한다. 상한을 넘겨도 끄기는 멈추지 않는다.
+ * 시험이 띄운 서버의 끄기를 기다리는 상한(보고하는 시한). 제품의 서버 끄기(`app.ts`의 `stop`)는 단계마다 상한이 없고, 실행 진입점이
+ * 종료 시한(`defaultShutdownDeadlineMs`)의 서버 정리 몫(`shutdownBudget`, 시험 서버는 내장 DB가 아니다)으로 끊으므로 같은 값으로 기다린다.
+ * 제품 시한 안의 느린 끄기를 실패로 바꾸지 않고, 넘기면 끝을 확인하지 못한 것으로 실패한다. 상한을 넘겨도 끄기는 멈추지 않는다.
  */
 export const serverStopMs = shutdownBudget(
   defaultShutdownDeadlineMs,
@@ -92,11 +91,9 @@ export const serverStopMs = shutdownBudget(
  */
 const serverStartUncountedMs = 30_000;
 /**
- * 서버 시작(`startServer`)이 돌려주기까지의 상한(보고하는 시한, `acquireServer`의 `startMs`와 본문의 기다림). 제품 상한이 있는 몫은 감독
- * 실행기 준비(`preparingProcessMs`: 시험 실행 시한을 넘기면 실행기를 끄고 그 끝을 확인한 뒤 "실행기 없음"으로 답하고 서버는 뜬다)이고,
- * 나머지는 셀 수 없는 몫(`serverStartUncountedMs`)과 타이머 여유다. 시험 실행 시한을 넘긴 길도 서버가 성공으로 뜨는 제품의 대체 길이라
- * 정상 길로 덮는다(`trialLimitMs`만이 아니라 그 뒤 트리 끄기까지). 실패를 기대하는 시작은 제품이 스스로 끈 뒤에 거절하므로 끄기
- * 몫(`serverStopMs`)을 더 기다린다(`startMayFail`).
+ * 서버 시작(`startServer`)이 돌려주기까지의 상한(보고하는 시한): 감독 실행기 준비, 셀 수 없는 몫, 타이머 여유.
+ * 시험 실행 시한을 넘기면 실행기를 끄고 그 끝을 확인한 뒤 서버가 뜨는 제품의 대체 길도 정상 길로 덮는다.
+ * 실패를 기대하는 시작은 제품이 스스로 끈 뒤에 거절하므로 끄기 몫(`serverStopMs`)을 더 기다린다(`startMayFail`).
  */
 export const serverStartMs =
   preparingProcessMs + serverStartUncountedMs + outerMarginMs;
@@ -129,11 +126,9 @@ export const nodeLoadMs = 15_000;
  */
 export const migrationAllowanceMs = 30_000;
 /**
- * 제품 진입점(main.ts)이나 fixture를 돌리는 자식 서버가 시작 줄을 내기까지의 상한(보고하는 시한). 정상 길은 자식 node 불러오기
- * (`nodeLoadMs`), 그 자식이 여는 DB(`database`), 마이그레이션(`migrationAllowanceMs`), 서버 시작(`serverStartMs`)이다. 여는 DB는 외부
- * Postgres(연결뿐), 임시 내장 DB(임시 cluster 얻기와 내장 Postgres 시작), 제품 폴더의 영구 내장 DB(내장 Postgres 시작) 가운데 하나다.
- * 어느 DB를 여는지 자식의 설정으로 정해지는 자리(main.ts `openConfiguredDatabase`)는 그 설정을 시험이 다시 해석하지 않고 가장 긴 쪽
- * (`"ephemeral"`)으로 센다: 정상 길을 모두 덮고, 늦어지는 것은 실패의 보고뿐이다.
+ * 제품 진입점(main.ts)이나 fixture를 돌리는 자식 서버가 시작 줄을 내기까지의 상한(보고하는 시한).
+ * 여는 DB는 외부 Postgres(연결뿐), 임시 내장 DB(임시 cluster 얻기와 내장 Postgres 시작), 영구 내장 DB(내장 Postgres 시작) 가운데 하나다.
+ * 설정으로 DB가 정해지는 자리(main.ts `openConfiguredDatabase`)는 설정을 다시 해석하지 않고 가장 긴 `"ephemeral"`로 센다.
  */
 export const childServerReadyMs = (
   database: "external" | "ephemeral" | "persistent"
@@ -178,18 +173,16 @@ export const servedReleaseMs =
 export type Received = { events: Event[]; settingsSignals: number };
 
 /**
- * Event stream 구독. 받은 것은 연결이 실패하지 않았을 때만 내준다. 원본 배열·계수기를 내주면 연결이 끊긴 뒤에도 마지막 값이
- * 정상 관측값처럼 읽혀, 그 뒤 서버가 보내면 안 되는 것을 시험이 보지 못한 채 통과했다(#298 외부 리뷰 2회차 SPEC-2-R1).
+ * Event stream 구독. 받은 것은 연결이 실패하지 않았을 때만 내준다.
+ * 원본 배열·계수기를 내주면 끊긴 연결의 마지막 값이 정상 관측값처럼 읽혀, 그 뒤 서버가 보내면 안 되는 것을 시험이 보지 못한다.
  */
 export type Subscription = {
   /** 다음 Event를 기다린다. 이미 받은 것이 있으면 바로 돌려준다. 기본 상한은 `eventuallyMs`다. */
   next: (timeoutMs?: number) => Promise<Event>;
   /**
-   * 서버가 지금까지 이 연결로 보낸 frame을 모두 받은 뒤 받은 것을 돌려준다. 시간을 재지 않고 순서 표시를 쓴다: 이 연결로
-   * ping을 보내 pong을 받으면, 서버가 그 전에 이 연결로 보낸 frame은 모두 받은 것이다(한 연결의 frame은 보낸 순서로 온다).
-   * 서버는 요청의 Event와 설정 신호를 응답 전에 보내므로(commit 뒤 할 일), 끝난 요청이 남긴 것은 빠짐없이 본다.
-   * 응답 뒤에 따로 도는 일(실행 시도 등)이 남길 것은 그 끝(`drain` 등)을 먼저 기다린 뒤 부른다. 연결이 실패했으면 그 실패로 끝난다.
-   * `signal`(과 `settingsChanged`의 것)이 멈추면 그 이유로 곧바로 거절한다: 부른 쪽의 기한이 지난 뒤 그 기다림을 그 기한의 실패로 끝낸다.
+   * 서버가 이 연결로 보낸 frame을 모두 받은 뒤 받은 것을 돌려준다: 시간 대신 ping의 pong을 순서 표시로 쓴다(한 연결의 frame은 보낸 순서로 온다).
+   * 서버는 요청의 Event와 설정 신호를 응답 전에 보내므로 끝난 요청이 남긴 것은 빠짐없이 본다. 응답 뒤에 도는 일은 그 끝(`drain` 등)을 먼저 기다린다.
+   * 연결이 실패했으면 그 실패로, `signal`(과 `settingsChanged`의 것)이 멈추면 그 이유로 곧바로 거절한다.
    */
   received: (signal?: AbortSignal) => Promise<Received>;
   /** 이 구독이 받은 Event가 `since`개(기본 0)에서 늘지 않았는지 `received`로 확인한다. */
@@ -202,10 +195,8 @@ export type Subscription = {
 };
 
 /**
- * 소유자가 얻는 Event stream 연결: 구독 그 자체에 놓기가 쓰는 끊기(`destroy`, 즉시 끊기)와 닫힘 듣기(`once`)를 더한 것이다. 얻은 값과
- * 본문이 받는 구독이 같은 객체라 본문은 `owner.end(구독)`으로 끊기를 청한다. 본문에는 끊기를 뺀 형(`Subscription`)으로 돌려준다
- * (소유자가 놓는 것의 닫기를 돌려주지 않는다, #270 PR 5c-2 외부 리뷰 1회차 STD-5). 끊은 뒤의 닫힘은 실패가 아니고, 걸린 기다림과 그
- * 뒤에 시작한 기다림은 곧바로 닫혔다는 거절로 끝난다: 닫은 연결 위의 기다림이 제 상한까지 남지 않는다.
+ * 소유자가 얻는 Event stream 연결: 구독 그 자체에 놓기가 쓰는 끊기(`destroy`)와 닫힘 듣기(`once`)를 더해, 본문은 `owner.end(구독)`으로 끊기를 청한다.
+ * 본문에는 끊기를 뺀 형(`Subscription`)으로 돌려준다. 끊은 뒤의 닫힘은 실패가 아니고, 걸린 기다림과 그 뒤의 기다림은 곧바로 닫혔다는 거절로 끝난다.
  */
 type OwnedStream = Subscription & {
   destroy: () => void;
@@ -315,9 +306,9 @@ const acquiredStep = <T>(
 ) => owner.acquire(work, "ends by itself", what, { startMs: ms });
 
 /**
- * 시험 서버(`base`가 지금 주소를 준다: 다시 띄운 서버는 주소가 바뀐다)에 보내는 HTTP 요청. 일반 요청(`request`)은 소유한 서버 작업 하나다
- * (`ownedStep`, 상한 `eventuallyMs`). 붙잡는 요청(`send`, 시험이 gate로 일부러 끝나지 않게 둔 요청)은 실제 요청의 획득을 돌려주고, 부른
- * 쪽이 그 획득을 소유자의 `within`으로 기다린다. 파일마다 HTTP 몸과 시한을 따로 두지 않는다(같은 리뷰 STD-3-R2).
+ * 시험 서버(`base`는 지금 주소를 준다: 다시 띄운 서버는 주소가 바뀐다)에 보내는 HTTP 요청. 파일마다 HTTP 몸과 시한을 따로 두지 않는다.
+ * 일반 요청(`request`)은 소유한 서버 작업 하나다(`ownedStep`, 상한 `eventuallyMs`).
+ * 붙잡는 요청(`send`, 시험이 gate로 일부러 끝나지 않게 둔 요청)은 실제 요청의 획득을 돌려주고, 부른 쪽이 소유자의 `within`으로 기다린다.
  */
 export function serverCalls(
   owner: Pick<ServerOwner, "acquire" | "within">,
@@ -342,7 +333,6 @@ export function serverCalls(
   };
 }
 
-/** 시험 서버에 보내는 HTTP 요청(`serverCalls`). */
 export type ServerCalls = ReturnType<typeof serverCalls>;
 
 /** 시작 준비 확인이 끝나지 않은 연결(확인 중이거나 아직 확인하지 않음)을 `GET /api/providers`의 답에서 고른다. */
@@ -360,14 +350,9 @@ function unsettledProviders(body: {
 }
 
 /**
- * 시험 서버의 시작 준비 확인이 끝나기를 설정 신호(`settings_changed`)로 기다린다: 이 연결로 받은 신호 수를 센 뒤 연결 목록을 한 번
- * 읽고, 끝나지 않은 연결이 남았으면 그 뒤의 신호를 기다려 다시 읽는다. 제품은 확인을 시작할 때와 끝낼 때 신호를 보낸다
- * (`readiness.ts`). 시간 간격으로 다시 묻지 않는다. 전체를 `settleMs` 안에서 기다리고, 넘기면 그때 기다리던 단계(남은 연결)를 밝힌다.
- * - 연결 목록 읽기는 실제 요청을 소유자가 얻는다(`send`): 기한이 읽기 도중에 지나도 정리가 그 끝을 서버를 끄기 전에 확인하고, 그 뒤의
- *   실패는 기한의 늦은 실패로 드러난다.
- * - 구독 위의 기다림은 기한이 던진 그 실패로 끝낸다(`signal`): 기한이 지난 뒤 정리가 구독을 끊을 때까지 그 기다림이 제 상한까지 남았다가
- *   늦게 거절하면, 기한의 늦은 실패로 시험 실행을 깨뜨렸다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2). 기한이 던진 실패와 같은 객체의
- *   거절은 기한이 다시 알리지 않는다(`withinDeadline`의 계약).
+ * 제품은 준비 확인의 시작과 끝에 설정 신호를 보내므로(`readiness.ts`) 시간 간격으로 다시 묻지 않고, 받은 신호 수를 센 뒤 연결 목록을 읽는다.
+ * 연결 목록 읽기는 실제 요청을 소유자가 얻어(`send`), 기한이 읽기 도중에 지나도 정리가 그 끝을 서버를 끄기 전에 확인한다.
+ * 구독 위의 기다림은 기한이 던진 그 실패로 끝내(`signal`) 늦게 거절하지 않는다. 같은 객체의 거절은 기한이 다시 알리지 않는다.
  */
 async function readinessSignalled(
   stream: Subscription,
@@ -445,7 +430,6 @@ function servedView(
   } satisfies Omit<TestServerClient, "stopServer" | "subscribe">;
 }
 
-/** 시험 자원의 소유자(`testFolders`의 결과)에서 시험 서버 입구가 쓰는 것. */
 type ServerOwner = Pick<
   ReturnType<typeof testFolders>,
   "acquire" | "within" | "make" | "end" | "own"
@@ -494,7 +478,6 @@ export type ServerStart = Omit<ServerOptions, "port" | "dataDir"> & {
   dataDir: string | undefined;
 };
 
-/** 소유자가 얻는 서버의 이름과 끝 판정. */
 type ServerAcquireOptions = {
   /** 보고에 쓰는 이름. 기본은 `the test server`다. */
   what?: string;
@@ -505,12 +488,11 @@ type ServerAcquireOptions = {
   startMayFail?: true;
   /**
    * 본문이 끄기를 시작한 뒤 붙잡는 시간(gate를 열기까지 기다리는 보고하는 시한의 이름 붙인 합). 서버 놓기 기한(`serverStopMs`)에 더한다:
-   * 놓기 기한은 끄기를 시작한 때부터 재므로, 붙잡은 동안에도 흐른다. 유한한 0 이상만 받는다(5b 내장 Postgres 입구의 `heldMs`와 같다).
+   * 놓기 기한은 끄기를 시작한 때부터 재므로, 붙잡은 동안에도 흐른다. 유한한 0 이상만 받는다.
    */
   heldMs?: number;
 };
 
-/** 본문이 붙잡는 시간(`heldMs`)을 검사한다. 놓기 기한에 더하는 몫이라 유한한 0 이상만 받고, 아니면 아무것도 얻기 전에 던진다. */
 function checkedHeldMs(heldMs: number) {
   if (!Number.isFinite(heldMs) || heldMs < 0)
     throw new RangeError(
@@ -527,10 +509,9 @@ function checkedHeldMs(heldMs: number) {
 const refusalWaitMs = eventuallyMs - outerMarginMs;
 
 /**
- * `url`의 포트가 연결을 거부하는지(`ECONNREFUSED`) 본다: 끈 서버의 끝을 자기 보고 없이 바깥에서 보는 길이다. 연결되면 바로 끊고 그
- * 주소가 아직 답한다고 거절하며, 다른 오류와 `refusalWaitMs` 안에 답이 없는 것도 거절한다. 소켓은 어느 결과든 스스로 끝나고(거부·오류는
- * 닫힘, 연결과 답 없음은 바로 끊음) 돌려준 Promise는 그 닫힘에서 끝난다. 처음 정한 실패를 뒤의 사건이 덮지 않는다. 기다리는 쪽이 상한을 둔다: 판정은 소유자가 준 기한(`deadline.within`), 본문은 소유자에게 맡긴
- * 끝(`"ends by itself"`)을 소유자의 `within`으로 기다린다.
+ * `url`의 포트가 연결을 거부하는지(`ECONNREFUSED`) 본다: 끈 서버의 끝을 자기 보고 없이 바깥에서 보는 길이다. 연결되면 바로 끊고 거절하며,
+ * 다른 오류와 `refusalWaitMs` 안에 답이 없는 것도 거절한다. 소켓은 어느 결과든 스스로 끝나고 돌려준 Promise는 그 닫힘에서 끝난다.
+ * 처음 정한 실패를 뒤의 사건이 덮지 않는다. 상한은 기다리는 쪽이 둔다(판정은 소유자가 준 기한, 본문은 소유자의 `within`).
  */
 function refusedConnection(url: string, what: string): Promise<void> {
   const { hostname, port } = new URL(url);
@@ -588,20 +569,9 @@ function stoppedTreeUnconfirmed(failure: unknown): boolean {
 }
 
 /**
- * 안에서 공용 실행(`runTree`)으로 트리를 돌리는 제품 호출 하나(작업 폴더 읽기·준비)를 시험 자원의 소유자가 얻는다(스스로 끝나는 획득).
- * 돌려준 획득은 본문이 소유자의 `within`으로 기다리거나, 기대한 거절이면 `rejection`으로 받는다. `ms`는 그 호출이 끝나기까지의 상한이다:
- * 정리가 그 끝을 확인하는 시한이고, 본문은 같은 이름 값으로 기다린다(`acquiredStep`과 같은 모양, 작업 폴더 읽기는 `pinnedReadMs`). 거절된 호출의 끝은 시작 판정
- * (`failedStart`)이 `runTree`의 계약으로 정한다. 그 계약은 트리의 끝을 확인하지 못하면 `TreeStopFailure`로 던지고, 그 밖의 거절은 끝을
- * 확인한 뒤에만 난다는 것이다. 판정표:
- *
- * | 경우 | 판정 |
- * | --- | --- |
- * | 시험이 그 거절을 받지 않았다(`rejection`이 아님) | 실패: 받지 않은 거절을 원인과 함께 알린다 |
- * | 받은 거절의 원인 사슬에 `TreeStopFailure`가 있다 | 확인하지 못함: 트리가 아직 돌 수 있다 |
- * | 받은 거절에 그것이 없다(제품의 거부, 트리를 띄우기 전의 실패) | 확인됨 |
- *
- * 오류 정체로 끝을 짐작하는 것이 아니라, 공용 실행이 선언한 실패 형으로 가른다(`confirmFailedStartEnded`의 `FailedStartCleanup`과 같은
- * 수준). 확인하지 못하면 정리가 실패하고 폴더를 남긴다(#270 issuecomment-7372815283).
+ * 안에서 공용 실행(`runTree`)으로 트리를 돌리는 제품 호출 하나를 소유자가 얻는다(스스로 끝나는 획득). `ms`는 정리가 그 끝을 확인하는 시한이다.
+ * 거절된 호출의 끝은 `runTree`의 계약으로 가른다: 트리의 끝을 확인하지 못하면 `TreeStopFailure`로 던지고, 그 밖의 거절은 끝을 확인한 뒤에만 난다.
+ * 그래서 시험이 받지 않은 거절과 원인 사슬에 `TreeStopFailure`가 있는 거절은 끝을 확인하지 못한 것이라 정리가 실패하고 폴더를 남긴다.
  */
 export function acquireTreeCall<T>(
   owner: Pick<ServerOwner, "acquire">,
@@ -624,10 +594,8 @@ export function acquireTreeCall<T>(
 }
 
 /**
- * 트리를 도는 제품 호출 하나를 얻고(`acquireTreeCall`) 그 끝을 같은 상한 `ms`로 기다려 결과를 돌려준다: 정리가 끝을 확인하는 시한과
- * 본문의 기다림이 한 값이다(서버 작업의 `ownedStep`과 같은 모양, 작업 폴더 읽기는 `pinnedReadMs`). 넘기면 `<what> did not end`로
- * 실패한다. 기대한 거절은 `acquireTreeCall`의 획득을 소유자의 `rejection`으로 받는다. 서로 기대지 않는 호출 여럿은 함께 기다리는 한
- * 단계로 셀 수 있다(`readTestMs`).
+ * 트리를 도는 제품 호출 하나를 얻고(`acquireTreeCall`) 그 끝을 같은 상한 `ms`로 기다린다: 정리가 끝을 확인하는 시한과 본문의 기다림이 한 값이다.
+ * 기대한 거절은 `acquireTreeCall`의 획득을 소유자의 `rejection`으로 받는다. 서로 기대지 않는 호출 여럿은 함께 기다리는 한 단계로 센다(`readTestMs`).
  */
 export function ownedTreeCall<T>(
   owner: Pick<ServerOwner, "acquire" | "within">,
@@ -643,13 +611,9 @@ export function ownedTreeCall<T>(
 }
 
 /**
- * 서로 기대지 않는 소유한 기다림 여럿(`ownedTreeCall`·`ownedStep`·`owner.end`)을 함께 기다리는 한 단계. 모두 끝난 뒤 결과를 받은
- * 차례대로 돌려주고, 실패가 있으면 먼저 난 하나만이 아니라 모두 함께 알린다(`attemptAll`, 함께 기다린 일의 실패로). 기다림마다 자기
- * 상한이 있으므로 이 단계는 그 가장 긴 상한 안에 끝난다.
- *
- * 함께 띄운 일이 서로의 정상 길을 늦출 수 있으므로 한 단계의 수는 그 상한의 정상 길 안에 드는 만큼만 묶는다. 작업 폴더 읽기 하나는
- * 짧은 읽는 프로세스 하나다: 파일 경계 묶음 전체(시험 80여 개, 읽기 수백 번)가 CI의 느린 볼륨(Windows SMB)에서도 5분 안에 끝나므로
- * 읽기 하나의 정상 길은 1초 안팎이고, 스무 개 이하를 함께 띄워도 제품 상한(`pinnedReadLimitMs` 30초) 안에 넉넉히 든다.
+ * 서로 기대지 않는 소유한 기다림 여럿을 함께 기다리는 한 단계: 모두 끝난 뒤 받은 차례대로 돌려주고, 실패는 모두 함께 알린다.
+ * 함께 띄운 일은 서로의 정상 길을 늦출 수 있어 한 단계는 그 상한의 정상 길 안에 드는 만큼만 묶는다.
+ * 작업 폴더 읽기 하나는 Windows SMB 볼륨에서도 1초 안팎이라(파일 경계 묶음의 읽기 수백 번이 5분 안), 스무 개 이하는 제품 상한 30초 안에 든다.
  */
 export async function allOwned<T>(waits: readonly Promise<T>[]): Promise<T[]> {
   const ended = await Promise.allSettled(waits);
@@ -665,21 +629,9 @@ export async function allOwned<T>(waits: readonly Promise<T>[]): Promise<T[]> {
 }
 
 /**
- * 거절된 서버 시작의 끝을 다른 길로 확인하는 판정(소유자의 `failedStart`). 제품은 듣기 뒤에 실패한 시작이 연 것을 끈 뒤에만 거절하고, 그
- * 끄기가 실패하면 그 형(`FailedStartCleanup`, 제품이 선언한 계약)으로 거절한다. 그래서 듣기 뒤 실패의 거절이 그 형이 아니면 끄기를 마쳤다는
- * 제품의 보고이고(오류 종류로 끝을 짐작하는 것이 아니라, 보통 놓기가 `close()`의 이행을 받는 것과 같은 수준), 들었던 주소의 연결 거부가
- * 그 끝을 다른 길로 확인한다. 판정표:
- *
- * | 경우 | 판정 |
- * | --- | --- |
- * | 실패를 기대한 시작이 듣기 뒤에 실패했고, 거절이 `FailedStartCleanup`이 아니며, 들었던 주소가 연결을 거부한다(`ECONNREFUSED`) | 확인됨 |
- * | 거절이 `FailedStartCleanup`(끄기가 실패함) | 확인하지 못함: 끄기는 모든 단계를 시도하고 실패를 모아 던지므로 남은 단계는 오류 정체로만 가를 수 있고, 프로세스 안 단계(타이머·대기열·준비 확인·알림)는 바깥에서 볼 길이 없다 |
- * | 실패를 기대하지 않은 시작 | 확인하지 못함 |
- * | 듣기 전 실패(주소가 없다) | 확인하지 못함: 다른 길로 볼 주소가 없다 |
- * | 들었던 주소가 연결을 받거나 다른 이유로 실패함 | 확인하지 못함 |
- *
- * 서버가 쓰던 시험 DB는 이 판정이 아니라 그 DB의 놓기(풀 닫기)가 확인한다. 확인하지 못하면 던진다: 정리가 실패하고 폴더·DB를 남긴다.
- * 끝을 일부러 확인할 수 없게 한 시험은 폴더를 실행 단위 폴더(`testRunFolder()`) 아래에 만든다.
+ * 거절된 서버 시작의 끝을 다른 길로 확인하는 판정. 제품은 듣기 뒤 실패한 시작이 연 것을 끈 뒤에만 거절하고, 끄기가 실패하면 `FailedStartCleanup`으로 거절한다.
+ * 그래서 실패를 기대한 시작이 듣기 뒤 실패했고 거절이 그 형이 아니며 들었던 주소가 연결을 거부할 때만 끝을 확인한 것으로 본다.
+ * `FailedStartCleanup`이면 끄기가 실패를 모아 던져 남은 단계를 바깥에서 볼 수 없다. 서버가 쓰던 시험 DB의 끝은 그 DB의 놓기가 확인한다.
  */
 async function confirmFailedStartEnded(
   {
@@ -715,11 +667,9 @@ async function confirmFailedStartEnded(
 }
 
 /**
- * 제품 서버 하나(`startServer`)를 시험 자원의 소유자가 얻는다: 등록한 뒤 시작한다(닫힌 소유자는 시작하지 않고 던진다). 놓기는 서버를 끄고
- * 그 끝을 기한(`serverStopMs`, 본문이 붙잡으면 `heldMs`를 더해) 안에서 확인하며, 기한이 지나면 그때 끄기가 하던 단계를 밝힌다. 끄기가
- * 거절하면 끝을 확인하지 못한 것이다(판정 없음, `confirmFailedStartEnded`의 판정표와 같은 까닭). 같은 소유자가 뒤에 얻은 것(Event stream
- * 연결, 같은 DB를 쓰는 다음 서버)은 먼저 놓이고, 먼저 얻은 DB·폴더는 끈 것을 확인한 뒤에만 놓인다. 시작의 끝은 `serverStartMs`(실패할 수
- * 있는 시작은 끄기 몫을 더해) 안에서 확인한다. 돌려준 획득은 본문이 소유자의 `within`으로 기다린다.
+ * 제품 서버 하나를 소유자가 얻는다: 등록한 뒤 시작한다. 놓기는 서버를 끄고 그 끝을 `serverStopMs`(본문이 붙잡으면 `heldMs`를 더해) 안에서 확인한다.
+ * 기한이 지나면 그때 끄기가 하던 단계를 밝히고, 끄기가 거절하면 끝을 확인하지 못한 것이다(`confirmFailedStartEnded`와 같은 까닭).
+ * 같은 소유자가 뒤에 얻은 것(Event stream 연결, 같은 DB의 다음 서버)은 먼저 놓이고, 먼저 얻은 DB·폴더는 끈 것을 확인한 뒤에만 놓인다.
  */
 export function acquireServer(
   owner: Pick<ServerOwner, "acquire" | "within">,
@@ -731,7 +681,6 @@ export function acquireServer(
   }: ServerAcquireOptions = {}
 ) {
   const releaseMs = serverStopMs + checkedHeldMs(heldMs);
-  /** 서버가 듣기 시작한 주소. */
   let heard: string | undefined;
   let close: (() => Promise<void>) | undefined;
   return owner.acquire(
@@ -811,7 +760,6 @@ export type ServedTest = TestServerClient &
     dataDir: string;
   };
 
-/** 시험 서버 하나의 선택. */
 type ServeTestOptions = Omit<TestServerOptions, "dataDir"> &
   Pick<ServerAcquireOptions, "startMayFail" | "heldMs"> & {
     /** 쓸 DB. 없으면 소유자가 시험 DB를 얻는다(`acquireTestDatabase`). */
@@ -822,10 +770,9 @@ type ServeTestOptions = Omit<TestServerOptions, "dataDir"> &
   };
 
 /**
- * 시험 서버 하나를 시험 자원의 소유자가 띄운다: 시험 DB(없으면 얻는다), 작업 폴더(없으면 만든다), 서버(`acquireServer`)를 차례로 얻고
- * 서버 시작의 준비 확인을 `readinessSettleMs` 안에서 기다린다. 무엇이 실패하든 얻은 것은 그 소유자의 정리가 놓는다: 서버를 끈 것을
- * 확인한 뒤에만 DB를 지우고 폴더를 지운다. 본문이 서버를 중간에 끄려면 `stopServer`(연 Event stream을 먼저 끊고 소유자의 `end`)를 부른다.
- * 러너 시한은 `serveTestMs`를 담는다.
+ * 시험 서버 하나를 소유자가 띄운다: 시험 DB(없으면 얻는다), 작업 폴더(없으면 만든다), 서버를 차례로 얻고 준비 확인을 `readinessSettleMs` 안에서 기다린다.
+ * 무엇이 실패하든 얻은 것은 소유자의 정리가 놓는다: 서버를 끈 것을 확인한 뒤에만 DB와 폴더를 지운다.
+ * 본문이 서버를 중간에 끄려면 `stopServer`(연 Event stream을 먼저 끊고 소유자의 `end`)를 부른다. 러너 시한은 `serveTestMs`를 담는다.
  */
 export async function serveTest(
   owner: ServerOwner,
@@ -935,11 +882,9 @@ export function openEventStream(
 }
 
 /**
- * 연결을 만든 소켓 하나에 구독을 붙인다(듣기는 동기로 붙인다). 연결의 실패는 하나로 모은다: 연결 오류, 거절된 연결(업그레이드 응답),
- * 시험이 청하지 않은 닫힘, 읽지 못한 frame 가운데 먼저 온 것이다. 준비·다음 Event·받은 것(`received`) 대기가 모두 그 실패로 끝난다.
- * 준비 뒤의 실패를 버리면 연결이 끊겨도 다음 대기가 시한까지 기다리거나 받은 Event가 모자란 채 단언했다(#298 리뷰 1회차 SPEC-2).
- * 끊기(`destroy`)는 시험이 청한 닫힘이라 실패가 아니다. 소유자가 얻을 연결(`stream`: 구독과 그 끊기·닫힘 듣기)과 준비 frame을
- * `eventuallyMs` 안에서 기다리는 것(`ready`)을 돌려준다.
+ * 연결을 만든 소켓 하나에 구독을 붙인다(듣기는 동기로 붙인다). 연결 오류, 거절된 업그레이드, 시험이 청하지 않은 닫힘, 읽지 못한 frame 가운데
+ * 먼저 온 실패 하나로 준비·다음 Event·받은 것(`received`) 대기가 모두 끝난다: 준비 뒤의 실패도 버리지 않는다.
+ * 끊기(`destroy`)는 시험이 청한 닫힘이라 실패가 아니다.
  */
 function eventStreamOn(socket: WebSocket): {
   stream: OwnedStream;
@@ -962,10 +907,9 @@ function eventStreamOn(socket: WebSocket): {
     socket.terminate();
   };
   /**
-   * 안쪽 듣기(`listen`: 듣기를 걸고 그것을 떼는 함수를 돌려준다)가 값을 낼 때까지. 연결이 실패하거나 시험이 닫거나 `signal`이 멈추면
-   * 그 이유로 끝난다(이미 그렇게 됐으면 바로, 멈춘 신호의 거절은 그 이유 `signal.reason` 그대로). 어느 길로 끝나든 한 자리(`done`)가
-   * 기다림 목록·멈춤 듣기·안쪽 듣기를 함께 뗀다: 바깥이 끝난 뒤에도 안쪽 듣기가 남아 다음 사건을 받지 않는다(#270 PR 5c-1 외부 리뷰
-   * 3회차 STD-A-R3).
+   * 안쪽 듣기(`listen`: 듣기를 걸고 떼는 함수를 돌려준다)가 값을 낼 때까지. 연결이 실패하거나 시험이 닫거나 `signal`이 멈추면 그 이유로 끝난다.
+   * 이미 그렇게 됐으면 바로 끝나고, 멈춘 신호의 거절은 그 이유(`signal.reason`) 그대로다.
+   * 어느 길로 끝나든 한 자리(`done`)가 기다림 목록·멈춤 듣기·안쪽 듣기를 함께 떼어, 끝난 기다림의 안쪽 듣기가 다음 사건을 가져가지 않는다.
    */
   const waitOn = <T>(
     listen: (resolve: (value: T) => void) => () => void,
@@ -1130,12 +1074,11 @@ function eventStreamOn(socket: WebSocket): {
   };
 }
 
-/** 막힌 순서를 시한 안에 그 이름으로 알린다. 테스트 전체 시한까지 기다리지 않는다. 공용 시험 도움을 그대로 내보낸다. */
 export { within };
 
 /**
- * `check`를 바로 한 번, 그 뒤 `intervalMs`마다 묻는다. 값을 돌려주면(`undefined`는 "아직") 그 값으로 끝나고, 던지면 다시 묻지 않고
- * 그 실패로 끝난다. 실패를 "아직"으로 세면 원인을 버리고 상한까지 기다렸다(#286). 상한이 지나면 `timedOut()`의 문구로 실패한다.
+ * `check`를 바로 한 번, 그 뒤 `intervalMs`마다 묻는다. 값을 돌려주면(`undefined`는 아직) 그 값으로 끝나고, 던지면 다시 묻지 않고 그 실패로 끝난다.
+ * 실패를 아직으로 세면 원인을 버리고 상한까지 기다린다. 상한이 지나면 `timedOut()`의 문구로 실패한다.
  * `vi.waitUntil`은 확인의 실패와 상한을 같은 거절로 돌려주므로, 확인의 실패는 받아 두어 대기를 끝내고 대기가 끝난 뒤 다시 던진다.
  */
 export async function pollUntil<T>(
@@ -1169,9 +1112,8 @@ export async function pollUntil<T>(
 }
 
 /**
- * 이 시험 동안 가짜 시계를 켜고(`config`는 `vi.useFakeTimers`의 선택: 일부 타이머만 가짜로 둘 때) 시험 자원의 소유자(`owner`)가 정리에서
- * 되돌린다. 대상 코드가 microtask와 타이머로 움직이는 시험에서 쓴다. 그 위에서는
- * `vi.runAllTimersAsync()`나 `outcomeAfterDrain`으로 가짜 시계의 타이머와 microtask가 다 돈 뒤를 판정할 수 있다(#286).
+ * 이 시험 동안 가짜 시계를 켜고(`config`는 일부 타이머만 가짜로 둘 때의 `vi.useFakeTimers` 선택) 소유자(`owner`)가 정리에서 되돌린다.
+ * 그 위에서는 `vi.runAllTimersAsync()`나 `outcomeAfterDrain`으로 가짜 시계의 타이머와 microtask가 다 돈 뒤를 판정할 수 있다.
  */
 export function fakeClock(
   owner: Pick<ServerOwner, "own">,
@@ -1194,10 +1136,9 @@ export { neverAborted, ownedStep } from "@babojubot/process/testing";
 export type DrainedOutcome = "pending" | "resolved" | { rejected: unknown };
 
 /**
- * 가짜 시계의 타이머를 다 돌리고 microtask가 빈 뒤 `promise`가 어떻게 됐는가. 이 뒤에는 가짜 시계의 타이머도 microtask도
- * 남지 않는다. 이때 풀리지 않았으면(`"pending"`) 가짜 시계를 더 돌려도 그 자체로는 풀리지 않는다. 실제 시계의 상한(`within`)이나 입출력은
- * 이 뒤에도 따로 풀 수 있다(그것이 새 가짜 타이머·microtask를 만들 수도 있다). 틀린 구현이 기다리던 쪽을 microtask나 가짜 시계의
- * 타이머로 먼저 풀면 이 뒤에는 이미 풀려 있다. 이벤트 루프 한 차례만 기다리면 타이머로 미룬 풀림을 놓쳤다(#286).
+ * 가짜 시계의 타이머를 다 돌리고 microtask가 빈 뒤 `promise`가 어떻게 됐는가. `"pending"`이면 가짜 시계를 더 돌려도 그 자체로는 풀리지 않는다.
+ * 실제 시계의 상한(`within`)이나 입출력은 이 뒤에도 따로 풀 수 있다(그것이 새 가짜 타이머·microtask를 만들 수도 있다).
+ * microtask나 가짜 타이머로 먼저 푸는 틀린 구현은 이 뒤에 이미 풀려 있다. 이벤트 루프 한 차례만 기다리면 타이머로 미룬 풀림을 놓친다.
  */
 export async function outcomeAfterDrain(
   promise: Promise<unknown>

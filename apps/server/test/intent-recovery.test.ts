@@ -64,7 +64,6 @@ import {
 } from "./support.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-/** 이 파일의 시험 자원(작업 폴더·시험 서버·다시 띄운 서버·gate·붙잡힌 요청·엿보기) 소유자. */
 const owner = testFolders();
 
 /**
@@ -79,9 +78,7 @@ type ServerOwner = ReturnType<typeof testFolders>;
 /** 붙잡힌 읽기에 닿을 호출: 소유자의 획득. */
 type HeldCall = Parameters<ReturnType<ServerOwner["gate"]>["arrived"]>[2];
 
-// #150 실행 의도 복구. 모든 조직 쓰기 도구 호출은 효과보다 먼저 실행 의도(도구·입력·원본 자료)로 남고, 효과와 최초 결과는 함께 정산된다.
-// 서버가 멈추면 다음 실행 시도가 모델을 부르기 전에 남은 의도를 정산하고 그 결과를 깨우기 사유로 받는다. 정산이 막히면 에이전트는
-// 사용자가 복구 재시도를 고를 때까지 진행하지 않는다. 실제 모델은 없고, 서버 정지는 같은 프로세스의 정상 종료(`stopServer`)로 만든다.
+// 실제 모델은 없고, 서버 정지는 같은 프로세스의 정상 종료(`stopServer`)로 만든다.
 // 중단 지점은 진행 중 실행 시도의 토큰으로 직접 부른 도구 호출(효과 commit 뒤)과, 같은 입력 표기로 수락만 한 의도(효과 commit 전)로 고정한다.
 
 /**
@@ -90,7 +87,6 @@ type HeldCall = Parameters<ReturnType<ServerOwner["gate"]>["arrived"]>[2];
  */
 const vanished = vi.hoisted(() => ({
   ids: new Set<string>(),
-  /** 정산 뒤 실행 시도의 깨우기 사유를 다시 읽을 때 빠질 사유 종류. */
   wakeKinds: new Set<string>(),
 }));
 vi.mock("@babojubot/db", async (original) => {
@@ -151,7 +147,7 @@ vi.mock("../src/workspace.ts", async (original) => {
   return { ...real, Workspaces };
 });
 
-/** 시험이 바꾼 대역 상태(사라진 의도·깨우기, 조직 폴더 대역). 정리의 첫 동기 단계에서 비운다(서버를 끄기 전, 지금까지와 같은 차례). */
+/** 정리의 첫 동기 단계(서버를 끄기 전)에서 비운다. */
 const resetDoubles = () => {
   vanished.ids.clear();
   vanished.wakeKinds.clear();
@@ -169,7 +165,6 @@ beforeEach(() => {
  */
 const http = (base: () => string, by: ServerOwner = owner) => {
   const { request, send } = serverCalls(by, base);
-  /** 그 실행 시도의 토큰과 키로 조직 도구를 부르는 요청(경로·본문·header). */
   const toolRequest = (
     token: string,
     route: string,
@@ -188,10 +183,8 @@ const http = (base: () => string, by: ServerOwner = owner) => {
   const get = async (route: string) => (await request("GET", route)).body;
   return {
     request,
-    /** 그 실행 시도의 토큰으로 조직 도구를 부른다. 키를 주면 같은 호출 키 header로 보낸다. */
     tool: (token: string, route: string, body: unknown, key?: string) =>
       request(...toolRequest(token, route, body, key)),
-    /** 붙잡는 도구 호출: 실제 요청의 획득을 돌려준다(부른 쪽이 소유자의 `within`으로 기다린다). */
     sendTool: (token: string, route: string, body: unknown, key?: string) =>
       send(...toolRequest(token, route, body, key)),
     events: async (orgId: string) =>
@@ -342,7 +335,6 @@ async function heldLead(
     api,
     restart,
     root,
-    /** 지금 서버(다시 띄웠으면 그 서버). */
     current: (): Pick<OwnedServer, "drain" | "tickHeartbeats"> =>
       restarted ?? t,
     other: other && { org: other, task: otherTask! },
@@ -977,10 +969,8 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         eventuallyMs,
         "the Lead's request assembly was not held"
       );
-      // 본문이 실패해 gate를 열지 못한 길과 같다. 서버 끄기는 붙잡힌 요청 조립을 기다리므로, 정리가 서버를 닫기 전에 gate를 열어야
-      // 한다(PR #310 외부 리뷰 2회차 STD-1-R2). 소유자 gate는 정리의 첫 단계에서 열린다. 보는 것은 붙잡힌 콜백이 다시 움직이는 신호
-      // 하나이고 상한은 거기에만 둔다. 정리의 결과는 이 시험이 끝까지 받는다.
-      // 둘 다 본다: 신호가 오지 않아도 정리의 결과를 받고, 두 실패는 함께 알린다.
+      // 본문이 실패해 gate를 열지 못한 길과 같다. 서버 끄기는 붙잡힌 요청 조립을 기다리므로 소유자 gate가 정리의 첫 단계에서 열려야 한다.
+      // 보는 것은 붙잡힌 콜백이 다시 움직이는 신호 하나이고 상한은 거기에만 둔다. 신호가 오지 않아도 정리의 결과를 끝까지 받고, 두 실패는 함께 알린다.
       const closing = awaitedLater(driven.cleanup());
       await attemptAll(
         [
@@ -1386,9 +1376,8 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         }
         return real();
       };
-      // 두 호출은 소유자가 얻는다(스스로 끝나는 획득). 본문은 획득마다 소유자의 `within`으로 기다려 묶는다. 어느 호출의 거절이든
-      // 본문이 어느 길로 나가든(단언·`rm` 실패, race의 거절) 정리가 원인과 함께 알린다(#270 PR 5c-1 외부 리뷰 3회차 STD-1-R3). 뒤의
-      // `Promise.all`은 둘째 호출이 첫 호출과 같은 답을 받았는지 보는 단언이다.
+      // 두 호출은 소유자가 얻는다(스스로 끝나는 획득). 본문이 어느 길로 나가든(단언·`rm` 실패, race의 거절) 정리가 어느 호출의 거절이든 원인과 함께 알린다.
+      // 뒤의 `Promise.all`은 둘째 호출이 첫 호출과 같은 답을 받았는지 보는 단언이다.
       const calls = [1, 2].map(() =>
         api.sendTool(held.access.token, "/artifacts", input, "k-race")
       );
@@ -1692,7 +1681,6 @@ describe("file artifact preparation outside the locks and its settlement through
       requested
     ) => {
       reads.push(requested);
-      // 앞의 `held`개 읽기만 gate가 있다. 그 뒤의 읽기는 실제로 읽는다.
       const gate = gates[reads.length - 1];
       if (!gate) return real();
       await gate.wait(neverAborted);
@@ -1728,7 +1716,6 @@ describe("file artifact preparation outside the locks and its settlement through
       `/api/organizations/${orgId}/agents/${agentId}/interrupt`,
       {}
     );
-  /** 제어 명령마다 그 명령을 보내는 HTTP 호출을 정한다. */
   const controlRequest = (
     api: ReturnType<typeof http>,
     orgId: string,

@@ -35,10 +35,8 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
-/** 결과 제출 결정(`status`)마다 조직이 도달하는 단계와 수정 요청 수를 정한다. */
 function resultEffects(status: ResultSubmissionStatus): {
   stage: "completed" | "researching";
   changes: number;
@@ -52,7 +50,6 @@ function resultEffects(status: ResultSubmissionStatus): {
       return { stage: "researching", changes: 1 };
   }
 }
-/** 도구 메서드마다 보낼 본문을 정한다: GET은 본문이 없고 POST·PATCH는 받은 본문을 보낸다. */
 function requestBody(method: OrgToolMethod, body: unknown) {
   switch (method) {
     case "GET":
@@ -65,7 +62,6 @@ function requestBody(method: OrgToolMethod, body: unknown) {
 const changesRequested = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
   reasons(runs).filter((r) => r.kind === "result_changes_requested");
 
-/** 실행 시도마다 받은 토큰을 에이전트별로 모으는 프로바이더. */
 function capturingTokens(inner: RuntimeAdapter) {
   const tokens = new Map<string, string>();
   const runtime: RuntimeAdapter = {
@@ -78,7 +74,6 @@ function capturingTokens(inner: RuntimeAdapter) {
   return { runtime, tokenOf: (agentId: string) => tokens.get(agentId)! };
 }
 
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const { get, say, taskDetail, tasksOf, eventsOf, researching } =
     serverHelpers(() => t);
@@ -95,7 +90,7 @@ function helpers(t: ServedTest) {
     );
   const runsOf = async (orgId: string) =>
     runSummaryListSchema.parse(await get(`/api/organizations/${orgId}/runs`));
-  /** Inbox의 결과 제출 항목. 앞서 결정한 초기 연구 승인 요청은 결정 기록으로 남아 있다. */
+  /** 앞서 결정한 초기 연구 승인 요청도 결정 기록으로 Inbox에 남아 있어 결과 제출 항목만 고른다. */
   const inbox = async () =>
     inboxSchema
       .parse(await get("/api/inbox"))
@@ -897,8 +892,6 @@ describe("result submission and final completion", () => {
   );
 });
 
-// 가짜 Lead의 데모 흐름: 사용자가 결과 제출을 부탁하면 완료한 작업의 산출물을 근거로 제출하고,
-// 수정 요청을 받으면 의견을 반영해 다시 제출한다.
 describe("demo Lead result submission", () => {
   it(
     "submits the completed tasks' artifacts when asked and resubmits with the owner's note after a change request",

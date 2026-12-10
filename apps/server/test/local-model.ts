@@ -5,7 +5,7 @@ import { acquireListener } from "@babojubot/process/test-cleanup";
 import { eventuallyMs } from "./support.ts";
 
 /**
- * 실제 OpenCode가 부르는 OpenAI 호환 가짜 모델(#147). 받은 요청 본문을 모두 남기고, 계정·실제 모델 없이 답한다.
+ * 실제 OpenCode가 부르는 OpenAI 호환 가짜 모델. 받은 요청 본문을 모두 남기고, 계정·실제 모델 없이 답한다.
  * 대상 upstream이 거부한 것과 같은 도구 정의(`\0` 표기의 pattern)는 HTTP 400으로 거부한다. 그 밖의 거부는 마지막 사용자 메시지의 표지로 고른다.
  * 거부 응답에는 합성 비밀값과 받은 입력을 되돌려 실어, 제품이 원문을 공개하지 않는지 확인할 수 있게 한다.
  */
@@ -65,8 +65,8 @@ export async function startLocalModel(
 ) {
   const requests: ModelRequest[] = [];
   /**
-   * 마지막 메시지가 사용자 메시지인 요청에 도구 호출로 답할지 정한다(#150). 돌려준 호출을 한 응답에 함께 내고(병렬 호출),
-   * 그 결과가 돌아온 다음 요청에는 글로 끝낸다. 없으면 늘 글로 답한다.
+   * 마지막 메시지가 사용자 메시지인 요청에 도구 호출로 답할지 정한다. 없으면 늘 글로 답한다.
+   * 돌려준 호출은 한 응답에 함께 내고(병렬 호출), 그 결과가 돌아온 다음 요청에는 글로 끝낸다.
    */
   let toolCalls:
     ((request: ModelRequest) => ModelToolCall[] | undefined) | undefined;

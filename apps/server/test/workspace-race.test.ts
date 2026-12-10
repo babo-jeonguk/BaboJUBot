@@ -22,7 +22,6 @@ import {
 
 // 경로를 확인하는 사이에 폴더나 파일을 바꿔치기해도 다른 조직의 파일을 읽지 않는다.
 // 읽는 프로세스의 파일 작업 앞뒤 모든 시점에 바꿔치기(필요하면 원상 복구까지)를 넣어 본다.
-/** 시험마다의 폴더 정리. 폴더와 그 안에서 도는 읽는 프로세스의 끝을 함께 맡는다(`files-volume.ts` `runPinned`). */
 const folders = testFolders(afterEach, folderOwner);
 
 // 링크로 바꿔치는 시험은 링크를 만들 수 없는 파일 시스템(FAT32)에서 건너뛴다. 폴더째 옮겨 바꾸는 시험은 그대로 돈다.
@@ -114,7 +113,6 @@ const interrupt = `{
   process.chdir = (directory) => { tick(); chdir(directory); };
 }
 `;
-/** 한 번 읽어 본 결과. 끝난 코드(성공이면 0)와 읽은 내용이다. */
 const run = async (
   cwd: string,
   preload: string,
@@ -271,9 +269,8 @@ it.for(
   }
 );
 
-// 경로를 한 칸씩 풀어 가는 사이에 지나온 폴더를 바깥으로 가는 링크로 바꿔도, 답이 바깥에 무엇이 있는지에 따라
-// 달라지지 않는다. 바깥에 폴더와 파일이 있을 때와 아무것도 없을 때를 같은 시점의 바꿔치기로 비교한다(PR #131 리뷰 2회차 S2).
-// 계획 단위마다 한 시험이다(계획 27개 × 바깥 있음·없음).
+// 경로를 한 칸씩 풀어 가는 사이에 지나온 폴더를 바깥으로 가는 링크로 바꿔도, 답이 바깥에 무엇이 있는지에 따라 달라지지 않는다.
+// 바깥에 폴더와 파일이 있을 때와 아무것도 없을 때를 같은 시점의 바꿔치기로 비교한다. 계획 단위마다 한 시험이다(계획 27개 × 바깥 있음·없음).
 withLinks.for(units)(
   "answers the same whether or not anything is outside when a folder in the path turns into a link leading out at any moment (plans %d of 13)",
   { timeout: raceTestMs(2 * Math.ceil(plans().length / raceUnits)) },
@@ -311,15 +308,14 @@ withLinks.for(units)(
     const differing = [...answers.entries()].filter(
       ([, [first, second]]) => JSON.stringify(first) !== JSON.stringify(second)
     );
-    // Windows는 작업 폴더를 경로 문자열로 기억해, 바깥 링크로 바꿨다가 곧바로 되돌리면 바깥 폴더가 있을 때만 들어간 뒤
-    // 원래 폴더를 읽는다. Node에는 폴더 핸들 기준으로 여는 기능이 없어 막지 못한다. Windows는 Docker 격리를 지원하지 않아
-    // 에이전트가 서버와 같은 사용자로 바깥을 직접 볼 수 있으므로 이 차이는 경계가 아니다(docs/providers.md 격리 실행).
+    // Windows는 작업 폴더를 경로 문자열로 기억해, 바깥 링크로 바꿨다가 곧바로 되돌리면 바깥 폴더가 있을 때만 들어간 뒤 원래 폴더를 읽는다.
+    // Node에는 폴더 핸들 기준으로 여는 기능이 없어, 바깥 유무에 따른 답의 차이는 Windows에서 확인하지 않는다.
     // 다른 조직·바깥의 내용을 읽지 않는다는 위 검사는 Windows에서도 돈다.
     if (process.platform !== "win32") expect(differing).toEqual([]);
   }
 );
 
-// 링크를 링크로 확인한 바로 뒤에 그 링크가 사라지거나 다른 것으로 바뀌면 파일이 바뀐 것이다. 서버 오류가 아니다(리뷰 2회차 P3).
+// 링크를 링크로 확인한 바로 뒤에 그 링크가 사라지거나 다른 것으로 바뀌면 파일이 바뀐 것이다. 서버 오류가 아니다.
 const vanish = `{
   const fs = process.getBuiltinModule("node:fs");
   const plan = JSON.parse(process.env.PLAN);

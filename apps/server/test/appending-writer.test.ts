@@ -13,7 +13,6 @@ import {
 } from "./support.ts";
 import { keepAppending } from "./appending-writer.ts";
 
-/** 이 파일의 시험 자원 소유자(가짜 시계 되돌리기). 시험마다 정리한다. */
 const owner = testFolders();
 
 // timer를 멈춰도 이미 시작한 쓰기는 계속된다. 그 쓰기가 폴더 정리와 겹치면 끝난 시험 뒤에 오류가 난다.
@@ -102,7 +101,7 @@ it("does not start the next append before the one in progress has finished", asy
   held.release();
   await vi.advanceTimersByTimeAsync(50);
   expect(held.calls()).toBeGreaterThan(1);
-  // 멈춤은 소유자가 쥔다: 부른 쪽은 멈춤 없는 표지를 받고 소유자의 `end`로 멈춤을 청한다(#270 PR 5c-2 외부 리뷰 1회차 STD-5).
+  // 멈춤은 소유자가 쥔다: 부른 쪽은 멈춤 없는 표지를 받고 소유자의 `end`로 멈춤을 청한다.
   // @ts-expect-error -- writer는 멈춤(`stop`)을 드러내지 않는다.
   expect(writer.stop).toBeUndefined();
   await owner.end(writer);

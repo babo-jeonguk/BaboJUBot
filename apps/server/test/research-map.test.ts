@@ -25,10 +25,8 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
-/** 시험 서버 하나에 묶은 조회·편집 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const mapOf = async (orgId: string) =>
@@ -44,7 +42,6 @@ function helpers(t: ServedTest) {
       (e): e is Extract<Event, { type: "research_map.edited" }> =>
         e.type === "research_map.edited"
     );
-  /** 사용자 편집 요청. */
   const edit = (method: string, orgId: string, path: string, body?: unknown) =>
     t.request(method, `/api/organizations/${orgId}${path}`, body);
   /** 사용자가 만든 기본 지도: P ← H ← E(주 연결), P ← D(폐기). */
@@ -573,7 +570,6 @@ describe("research map", () => {
         `노드 “사용자가 세운 가설” 주 부모: “고친 문제 제목” → “두 번째 문제”`
       );
 
-      // 편집 기록에 편집자가 남는다.
       const history = (await nodeDetail(org.id, root)).edits;
       expect(history.map((e) => [e.operation, e.editor.author])).toEqual([
         ["create_node", "agent"],

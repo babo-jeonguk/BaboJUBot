@@ -32,9 +32,6 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-// 넓힌 프로바이더 계약(#96): 실행 중 끼워 넣기와 거절 뒤 줄 세우기, 준비 확인의 갱신 시점, 실행 시도 상세의 사용량.
-
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const get = async (t: ServedTest, path: string) => {

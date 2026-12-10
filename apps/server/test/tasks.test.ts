@@ -24,10 +24,8 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
-/** 시험 서버 하나에 묶은 helper. 시험마다 그 시험의 서버로 만든다. */
 function helpers(t: ServedTest) {
   return serverHelpers(() => t);
 }
@@ -119,7 +117,6 @@ describe("tasks and worker runs", () => {
           completedByAgentId: w1!.id,
         },
       ]);
-      // 다른 작업자는 깨어나지 않는다.
       expect(agents.of(org.workers[1]!.id)).toEqual([]);
 
       const types = (await eventsOf(org.id)).filter(
@@ -640,7 +637,6 @@ describe("tasks and worker runs", () => {
       expect(held!.request.wakeReasons.map((r) => r.kind)).toEqual([
         "task_assigned",
       ]);
-      // 다음 실행 시도 하나가 두 댓글을 순서대로 받는다.
       expect(
         next!.request.wakeReasons.map(
           (r) => r.kind === "task_comment" && r.commentId
@@ -665,7 +661,6 @@ describe("tasks and worker runs", () => {
       const { researching, say, tasksOf, taskDetail, eventsOf } = helpers(t);
       const a = await researching(agents, "조직 A");
       const b = await researching(agents, "조직 B");
-      // 조직 B: 기본 시나리오로 작업과 산출물을 만든다.
       agents.queue(
         b.lead.id,
         calls({
@@ -740,7 +735,6 @@ describe("tasks and worker runs", () => {
         "422 invalid_input",
         [],
       ]);
-      // 조직 B에는 아무것도 남지 않았고 B의 에이전트는 깨어나지 않았다.
       expect((await eventsOf(b.id)).length).toBe(bEvents);
       expect(b.workers.map((w) => agents.of(w.id).length)).toEqual(bRuns);
       expect(await taskDetail(b.id, bTask!.id)).toMatchObject({
@@ -749,7 +743,6 @@ describe("tasks and worker runs", () => {
       });
       expect(await tasksOf(a.id)).toEqual([]);
 
-      // 사용자 API도 다른 조직 경로로는 그 기록을 찾지 못한다.
       for (const path of [
         `/api/organizations/${a.id}/tasks/${bTask!.id}`,
         `/api/organizations/${a.id}/artifacts/${bArtifact.id}`,

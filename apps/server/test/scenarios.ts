@@ -45,9 +45,7 @@ export async function chatMessages(
   ];
 }
 
-// 가짜 프로바이더 시나리오로 조직을 진행시키는 API 테스트 helper. 실제 HTTP·조직 도구 경로만 쓴다.
-
-/** 조직 생성 깨우기만 받은 실행 시도인가. 새 조직의 Lead가 처음 받는 실행 시도다. */
+/** 새 조직의 Lead가 처음 받는 실행 시도다. */
 export const onlyCreationWake = (request: RunRequest) =>
   request.wakeReasons.every((r) => r.kind === "organization_created");
 
@@ -70,10 +68,9 @@ export function quietCreation(
 }
 
 /**
- * 에이전트마다 쌓아 둔 시나리오를 앞에서부터 하나씩 쓰고, 없으면 가짜 프로바이더의 기본 시나리오를 쓰는 프로바이더.
- * 쌓아 둔 항목이 함수면 받은 요청으로 시나리오를 정한다. 받은 요청과 시나리오 상태를 실행 시도 순서대로 기록한다.
- * 조직 생성 깨우기만 받은 실행 시도는 쌓아 둔 시나리오를 쓰지 않고 `created`(기본은 가짜 프로바이더의 기본 시나리오:
- * 초기 연구 승인 요청)를 쓰며 `of`에서 빠진다. 조직을 만든 응답보다 그 실행 시도가 먼저 시작해도 쌓은 순서가 어긋나지 않는다.
+ * 에이전트마다 쌓아 둔 시나리오(함수면 받은 요청으로 정한다)를 차례로 쓰고, 없으면 가짜 프로바이더의 기본 시나리오를 쓴다.
+ * 조직 생성 깨우기만 받은 실행 시도는 쌓은 것 대신 `created`(기본은 초기 연구 승인 요청)를 쓰고 `of`에서 빠진다.
+ * 그래서 조직을 만든 응답보다 그 실행 시도가 먼저 시작해도 쌓은 순서가 어긋나지 않는다.
  */
 export function scriptedAgents({
   created = (request) => defaultScriptSelector(request)!,
@@ -104,13 +101,12 @@ export function scriptedAgents({
     queue(agentId: string, ...scripts: (Script | ScriptSelector)[]) {
       queued.set(agentId, [...(queued.get(agentId) ?? []), ...scripts]);
     },
-    /** 이 에이전트의 실행 시도들. 조직 생성 깨우기만 받은 실행 시도는 뺀다. */
+    /** 조직 생성 깨우기만 받은 실행 시도는 뺀다. */
     of: (agentId: string) =>
       runs.filter(
         (r) =>
           r.request.identity.agentId === agentId && !onlyCreationWake(r.request)
       ),
-    /** 이 에이전트가 조직 생성 깨우기만 받은 실행 시도. */
     createdOf: (agentId: string) =>
       runs.filter(
         (r) =>
@@ -119,7 +115,6 @@ export function scriptedAgents({
   };
 }
 
-/** 테스트 조직의 기본 연구 목표와 완료 기준. */
 export const goal = {
   goal: "음성 인식 오류율을 절반으로 줄인다",
   completionCriteria: "공개 평가셋 WER 10% 이하",
@@ -140,7 +135,6 @@ export const proposeScript: Script = {
     },
   ],
 };
-/** 실행할 조직 도구 호출만 나열한 시나리오. 거부도 결과로 남긴다. */
 export const calls = (
   ...steps: {
     tool: Extract<Script["steps"][number], { do: "call" }>["tool"];
@@ -156,7 +150,6 @@ export const calls = (
 });
 /** 맥락만 읽고 끝나는 단계. 바뀌지 않는 값이라 스크립트를 만들 때마다 새 목록으로 담는다. */
 const idleSteps = [{ do: "read_context" }] as const;
-/** 아무 도구도 부르지 않고 읽기만 하는 시나리오. */
 export const idle: Script = { steps: [...idleSteps] };
 
 export const reasons = (runs: { request: Pick<RunRequest, "wakeReasons"> }[]) =>
@@ -175,7 +168,6 @@ export const createSteps = 2;
 /** `serverHelpers`의 `researching`이 차례로 기다리는 서버 작업 수: `create`, 승인 목록 조회, 승인 결정 요청, `drain`, 조직 조회. */
 export const researchingSteps = createSteps + 4;
 
-/** 지금 서버에 묶은 조회·메시지 helper. */
 export function serverHelpers(t: () => TestServerClient) {
   const get = async (path: string) => {
     const res = await t().request("GET", path);

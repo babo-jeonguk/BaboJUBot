@@ -69,7 +69,6 @@ import {
   workspaceFolderMs,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(폴더·lifelines·프로세스·장면 서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const ids = scenes.map((s) => s.id);
@@ -77,9 +76,7 @@ const launchAll = { scenes: ids, maxLiveRuns: 24 };
 const sceneById = (id) => scenes.find((s) => s.id === id);
 
 /**
- * 장면 홈을 데이터 폴더로 쓰는 Postgres 프로세스가 남지 않았음을 명령줄로 확인한다(`matchingPids`: `pgrep -f`, 상한 `pgrepLimitMs`,
- * 모르는 결과는 던짐). 남았으면 그 pid와 함께 던진다. 홈을 지운 뒤에도 쓴다: `pg_ctl status`는 데이터 폴더가 없으면 "돌지 않음"으로 답해,
- * 지운 폴더를 쥔 채 도는 postmaster를 놓쳤다.
+ * 홈을 지운 뒤에도 쓴다: `pg_ctl status`는 데이터 폴더가 없으면 "돌지 않음"으로 답해 지운 폴더를 쥔 채 도는 postmaster를 놓친다.
  * @param {string} home
  */
 const confirmHomePostgresEnded = (home) => {
@@ -118,11 +115,9 @@ const chaosRun = chaosTestRun(chaosBounds, { scenes: 1 });
 const startedWithinMs = chaosBounds.prepareMs;
 
 /**
- * 장면 서버 정리(`dispose`, `scripts/live/chaos-server.mjs`)를 기다리는 놓기 기한. 이 파일의 장면 서버는 중단된 시작 하나만 띄우고 그
- * 시작이 대표를 이미 끝냈으므로 서버 정지는 바로 돌아온다. 나머지는 dispose가 쓰는 상한의 이름으로 센다: 남은 영구 DB를 제품 경로로 열기
- * (`embeddedStartWaitMs`: 남은 Postgres 멈추기와 `pg_ctl start`) + 마이그레이션 몫 + 닫기(`embeddedReleaseMs(true)`) + 띄운 트리 하나
- * 끄기(`treeStopMs`) + 홈 지우기(`removeEndedFolder`의 기본 `folderRemoveMs`) + 홈의 Postgres 확인(`pgrepLimitMs`) + 여유. 남은 프로바이더 기록
- * 정리는 가짜 연결이라 기록이 없어 세지 않는다. 넘기면 끝을 확인하지 못한 것으로 실패하고 폴더를 남긴다(fail closed).
+ * 장면 서버 정리(`dispose`)의 놓기 기한. 이 파일의 장면 서버는 대표를 이미 끝낸 중단된 시작 하나만 띄워 서버 정지가 바로 돌아오므로 세지 않는다.
+ * 남은 프로바이더 기록도 가짜 연결이라 없어 세지 않고, 나머지는 dispose가 쓰는 상한의 이름으로 센다.
+ * 넘기면 끝을 확인하지 못한 것으로 실패하고 폴더를 남긴다(fail closed).
  */
 const sceneServerReleaseMs =
   embeddedStartWaitMs +
@@ -138,9 +133,7 @@ const sceneServerReleaseMs =
  */
 
 /**
- * 장면 서버를 소유자가 얻는다(`create`는 서버를 만들기만 하고 띄우지 않는다). 놓기는 서버 정리(`dispose`)를 기한 안에서 기다린 뒤 dispose가
- * 돌려준 홈의 끝과 그 홈의 Postgres를 함께 본다(`attemptAll`). dispose가 거절하거나 홈을 지웠다고 확인하지 못하면 놓기가 실패하고, 소유자는
- * 폴더(harness 폴더 포함)를 하나도 지우지 않는다. 본문이 실패해도 놓기는 돈다(#286 PR #300 외부 리뷰 2회차 STD-3의 요구를 소유자가 맡는다).
+ * `create`는 서버를 만들기만 한다. 놓기는 dispose가 돌려준 홈의 끝과 그 홈의 Postgres를 함께 보고, 확인하지 못하면 소유자가 폴더를 하나도 지우지 않는다.
  * @template {{ dispose: () => Promise<{ home: FolderEnd }> }} S
  * @param {Pick<ReturnType<typeof testFolders>, "acquire">} by 장면 서버를 얻는 소유자
  * @param {string} home
@@ -263,7 +256,6 @@ describe("chaos harness budget gate", () => {
       workspaceFolderMs,
       "the gate folder was not made"
     );
-    // 소유자가 시험 끝에 지운다(중간에 실패해도).
     const files = {
       ledgerFile: path.join(dir, "ledger.jsonl"),
       budgetFile: path.join(dir, "budget.json"),
@@ -402,7 +394,6 @@ describe("chaos harness budget gate", () => {
       workspaceFolderMs,
       "the gate folder was not made"
     );
-    // 소유자가 시험 끝에 지운다(중간에 실패해도).
     const files = {
       ledgerFile: path.join(dir, "ledger.jsonl"),
       budgetFile: path.join(dir, "budget.json"),
@@ -691,10 +682,8 @@ const hangRun = chaosTestRun(chaosBounds, { scenes: 1, sceneMs: hangSceneMs });
 
 // 시험마다 장면 하나를 시작한다(건너뛸 장면은 시작 전 검사가 정한다). 러너 시한은 그 장면의 정상 길로 센 시한 합이다(`chaosRun`).
 describe("chaos harness on a fake connection", () => {
-  // 강제 종료·재시작 장면을 하나씩 돌린다. 가짜 연결은 프로그램을 띄우지 않으므로 b의 프로세스 정리 검사만 미실행이다. 장면은 서버를 끝내거나
-  // 실행을 멈추기 전에 그 실행이 실행기에 닿을 때까지 기다린다. 그래서 실제 실행 수는 장면 구성으로 정해진다: b는 첫 실행과 복구 뒤 실행(2),
-  // c도 2, g는 첫 실행·복구 뒤 실행·두 번째 재시작 뒤 실행(3). 가짜 연결의 준비 확인에 시간이 들어, 기다리지 않으면 그 실행은 세지 않아
-  // 수가 줄어든다.
+  // 가짜 연결은 프로그램을 띄우지 않으므로 b의 프로세스 정리 검사만 미실행이다.
+  // 장면은 서버를 끝내거나 실행을 멈추기 전에 그 실행이 실행기에 닿기를 기다린다(준비 확인에 시간이 들어 기다리지 않으면 수가 준다). 그래서 실행 수는 b·c가 2(첫 실행·복구 뒤), g가 3(두 번째 재시작 뒤까지)이다.
   it.each([
     {
       id: "b",
@@ -726,7 +715,7 @@ describe("chaos harness on a fake connection", () => {
       serverStarts: 3,
       liveRuns: 3,
       notPassed: [],
-      // 수락 직후 강제 종료에도 메시지는 복구 뒤 실행이 받는다(수락된 메시지가 줄로 돌아오지 않던 결함의 회귀 검사).
+      // 수락 직후 강제 종료에도 메시지는 복구 뒤 실행이 받는다.
       passed: ["accepted_then_killed_steer_reaches_run_after_restart"],
       outcomes: ["passed", "partial"],
       summaryOutcomes: ["passed", "incomplete"],
@@ -982,10 +971,7 @@ describe("chaos harness on a fake connection", () => {
     "keeps the home and fails the scene when a provider process record cannot be recovered",
     async () => {
       // 대표는 끝나고 그룹의 구성원 하나만 남았다. 제품 복구는 우리 것인지 확인할 수 없어 기록을 남긴다.
-      // 구성원은 연결을 쥐고 돈다. 정리는 그 연결이 열려 있음을 본 직후에만 그 번호로 끄고, 끝은 연결의 닫힘으로 본다(`lifelineHolder`).
-      // 대표가 거두어진 뒤의 그룹 번호로는 신호하지 않는다. 구성원이 끝난 뒤에는 그 번호가 다른 그룹에 쓰였을 수 있다(#286).
-      // 대표와 구성원은 띄우기 전에 정리에 맡긴다: 대표는 아직 돌면 끄고 닫힘을 기다리며(`ownChild`가 띄우는 함수를 받음), 구성원은 `lifelineHolder`로 끈다.
-      // 둘이 끝난 뒤에만 구성원의 번호 파일 폴더를 지우고, 연결 서버는 그 뒤에 닫는다(소유자는 늦게 얻은 것부터 놓는다).
+      // 정리는 구성원이 쥔 연결이 열려 있음을 본 직후에만 그 번호로 끄고 끝은 연결의 닫힘으로 본다. 대표가 거두어진 뒤의 그룹 번호는 다른 그룹에 쓰였을 수 있다.
       const lifelines = await acquireLifelines(owner);
       const memberFolder = await owner.within(
         owner.make("chaos-member-"),
@@ -1083,8 +1069,6 @@ describe("chaos harness on a fake connection", () => {
   it(
     "stops waiting for a server start when the scene is aborted",
     async () => {
-      // 홈과 harness 폴더는 소유자가 만들어 맡고, 장면 서버는 그 뒤에 얻는다. 정리는 서버를 정리(`dispose`: 서버를 끄고 홈을 지움)하고 그
-      // 결과를 본 뒤, 모두 확인했을 때만 폴더를 지운다.
       const harnessDir = await owner.within(
         owner.make("chaos-abort-"),
         workspaceFolderMs,
@@ -1124,10 +1108,8 @@ describe("chaos harness on a fake connection", () => {
   );
 });
 
-// 장면 서버 놓기(`acquireSceneServer`)의 계약. dispose는 홈 지우기를 확인하지 못해도 거절하지 않고 `home: "unconfirmed"`를 돌려주므로
-// 놓기가 그 끝을 보고 실패해야 한다(#286 PR #300 외부 리뷰 2회차 STD-3). 실제 서버 없이 가짜 dispose로 본다. 정리를 시험이 부르는
-// 소유자(`drivenTestFolders`)로 그 실패와 남긴 폴더를 보고, 남길 폴더는 실행 단위 폴더 아래에 만들어 시험 cluster의 정리가 지운다. 본문의 실패와 정리의 실패는
-// 러너가 따로 알리므로(소유자의 정리는 본문과 따로 돈다) 둘을 묶는 옛 시험은 두지 않는다.
+// dispose는 홈 지우기를 확인하지 못해도 거절하지 않고 `home: "unconfirmed"`를 돌려주므로 놓기(`acquireSceneServer`)가 그 끝을 보고 실패해야 한다.
+// 실제 서버 없이 가짜 dispose로 보고, 정리를 시험이 부르는 소유자(`drivenTestFolders`)로 그 실패와 남긴 폴더를 본다.
 /** 가짜 dispose의 놓기 기한: 홈 지우기(`folderRemoveMs`, 지우는 가짜만)와 남은 Postgres 확인(`pgrepLimitMs`)에 여유. */
 const fakeDisposeReleaseMs = folderRemoveMs + pgrepLimitMs + outerMarginMs;
 describe("scene server cleanup", () => {

@@ -24,8 +24,8 @@ import {
 } from "../test/support.ts";
 
 /**
- * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir. 제품은 그 이름으로 경로를 만든다) 안에 링크를
- * 만들면 그 오류 코드로 거절하고, 거절한 링크 경로를 `failedAt`에 남긴다. 비어 있거나 다른 폴더의 링크는 실제로 만든다(#286).
+ * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir) 안에 링크를 만들면 그 오류 코드로 거절하고
+ * 거절한 링크 경로를 `failedAt`에 남긴다. 제품은 그 폴더 이름으로 경로를 만든다. 비어 있거나 다른 폴더의 링크는 실제로 만든다.
  */
 let refusal: { in: string; code: string; failedAt: string[] } | null = null;
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -47,10 +47,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-/**
- * 중계 실패 장면(`failedRelay`)이 얻는 것(dataDir, 서버, 관문, 제품 확인 호출)의 소유자. 정리 사슬 하나가 진행 중인 확인의 끝을
- * 확인한 뒤 늦게 얻은 것부터 놓고(관문 닫기 → 서버 닫기 → 링크 거절 끄기), 모두 확인했을 때만 폴더를 지운다.
- */
 const owner = testFolders();
 
 // 링크 거절 끄기는 시험마다 맨 먼저 맡겨 맨 나중에 돈다: 그 거절을 겪는 것(관문·서버·확인)을 모두 놓은 뒤에 끈다(다른 hook의 순서에
@@ -61,7 +57,7 @@ beforeEach(() => {
   }, "turning the link refusal off");
 });
 
-/** 이 시험의 격리 관문. 소유자에 등록한 뒤 만들고, 정리가 닫는다. 시험이 먼저 닫으려면 `owner.end(관문)`(정리는 그 결과를 받는다). */
+/** 시험이 먼저 닫으려면 `owner.end(관문)`을 부른다(정리는 그 결과를 받는다). */
 const ownedGate = (options: ConstructorParameters<typeof IsolationGate>[0]) =>
   owner.acquire(
     () => new IsolationGate(options),
@@ -82,7 +78,6 @@ const unresponsive: DockerEnvironment = {
   async removeOrphans() {},
 };
 
-/** 인증 중계를 흉내 낸다. 상태만 바꿀 수 있다. */
 function relay(state: {
   verified: boolean;
   failed: boolean;
@@ -103,14 +98,13 @@ function relay(state: {
   };
   return endpoint;
 }
-/** 검증된 인증 중계가 있는 실제 연결. */
 const verified = {
   isolatable: true,
   credentialRelay: relay({ verified: true, failed: false }),
 };
 
 describe("IsolationGate", () => {
-  // #148: 로그인 원본을 컨테이너에 넣지 않는다. 중계가 없거나 검증되지 않았거나 실패 상태면 Docker 확인 전에 막고 이 컴퓨터로도 돌리지 않는다.
+  // 로그인 원본을 컨테이너에 넣지 않는다. 중계가 없거나 검증되지 않았거나 실패 상태면 Docker 확인 전에 막고 이 컴퓨터로도 돌리지 않는다.
   it("refuses an isolated run whose connection has no verified credential relay, or whose relay failed until a different login can be read", async () => {
     const asked: string[] = [];
     const docker: DockerEnvironment = {
@@ -168,7 +162,7 @@ describe("IsolationGate", () => {
   });
 
   // Windows에서는 격리 실행이 컨테이너를 띄우지 않으므로 지울 남은 컨테이너도 없다. 시작 정리도 Docker를 부르지 않는다
-  // (docs/providers.md 격리 실행, 안전 확인과 같은 규칙). Docker가 없는 Windows에서 시작마다 정리 실패를 남기던 일이 있었다.
+  // (docs/providers.md 격리 실행, 안전 확인과 같은 규칙).
   it.each([
     ["win32", 0],
     ["linux", 1],
@@ -189,7 +183,7 @@ describe("IsolationGate", () => {
   );
 
   // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 격리를 켜면 Docker를 부르지 않고
-  // 격리 환경 없음으로 두며, 이 컴퓨터로 대신 돌리지 않는다(PR #131 리뷰 3회차 P6).
+  // 격리 환경 없음으로 두며, 이 컴퓨터로 대신 돌리지 않는다.
   it("treats isolation as unavailable on Windows without asking Docker, and starts no run", async () => {
     const asked: string[] = [];
     const docker: DockerEnvironment = {
@@ -368,7 +362,7 @@ describe("IsolationGate", () => {
   });
 
   // 끝까지 확인하지 못한 검사가 있으면 결과를 모르는 것이다. 모를 때 안전한 쪽은 "안전"이 아니라 "확인 불가"다
-  // (OWASP Fail Securely, #264 외부 리뷰 4회차 SPEC-3).
+  // (OWASP Fail Securely).
   it("finds the environment unavailable when a check could not be completed, even with nothing reached and the tools relay reached", async () => {
     const gate = ownedGate({
       docker: {
@@ -420,7 +414,7 @@ describe("IsolationGate", () => {
   });
 });
 
-// #209: 링크를 만들 수 없는 컴퓨터에서도 로그인을 고친 뒤의 준비 확인이 중계 실패를 푼다. 중계는 이 컴퓨터의 실행이 읽는 로그인을 읽는다.
+// 링크를 만들 수 없는 컴퓨터에서도 로그인을 고친 뒤의 준비 확인이 중계 실패를 푼다. 중계는 이 컴퓨터의 실행이 읽는 로그인을 읽는다.
 describe.each([
   {
     name: "Codex",
@@ -448,7 +442,6 @@ describe.each([
 ])(
   "readiness of a $name connection on a machine that cannot create links",
   (connection) => {
-    /** 안전 확인을 통과하는 Docker. */
     const safe: DockerEnvironment = {
       ...unresponsive,
       async checkDaemon() {},
@@ -462,10 +455,7 @@ describe.each([
         };
       },
     };
-    /**
-     * 연결 확인(dataDir 안의 로그인 자리를 준비하고 프로그램을 띄워 본다). 소유자에 등록한 뒤 시작해, 시험이 중간에 끊겨도 정리가 그
-     * 끝을 확인한 뒤에 폴더를 지운다. 확인이 끝나면 놓을 것은 없다.
-     */
+    /** 연결 확인은 dataDir 안의 로그인 자리를 준비하고 프로그램을 띄워 본다. */
     const checkedReadiness = (provider: {
       adapter: { checkReadiness(signal: AbortSignal): Promise<unknown> };
     }) =>
@@ -480,14 +470,11 @@ describe.each([
         "the readiness check did not end"
       );
     async function failedRelay() {
-      // 폴더는 소유자에 등록한 뒤 만들고, 그것을 쓰는 것(서버·관문·확인)을 모두 놓은 뒤에 지운다. 놓지 못한 것이 있으면 폴더를 남기고
-      // 알린다. 링크 거절은 그 폴더를 쓰는 것을 모두 놓은 뒤에 끈다(끄기를 그보다 먼저 맡긴다).
       const dataDir = await owner.within(
         owner.make("babojubot-gate-"),
         workspaceFolderMs,
         "the workspace folder was not made"
       );
-      // 서버의 닫기는 듣기 전에 폴더 정리에 맡긴다.
       const server = await acquireListener(
         owner,
         () => http.createServer((_req, res) => res.writeHead(200).end()),
@@ -505,7 +492,6 @@ describe.each([
       });
       const relay = provider.credentialRelay as CredentialRelay;
       const target = { isolatable: true, credentialRelay: relay };
-      // 관문은 이 폴더의 중계를 쓴다. 정리는 그 폴더의 서버를 닫기 전에 관문을 닫는다(늦게 얻은 것부터 놓는다).
       const gate = ownedGate({
         docker: safe,
         protectedPorts: () => [5432],
@@ -519,10 +505,9 @@ describe.each([
       };
       refusal = fault;
       const folder = path.join(dataDir, "providers", connection.id);
-      // 이 컴퓨터가 링크를 만들 수 없다는 것은 연결 확인이 로그인 자리를 준비할 때 드러난다(서버의 준비 확인이 격리 관문 다음에 부르는
-      // 그 확인. 아래 중계·관문·배치는 링크를 시도하지 않는다). 확인은 링크를 시도해 거절당하고, 링크 대신 연결 폴더의 자리를 쓰기로
-      // 한다. 옮길 로그인이 아직 없어 그 자리는 빈 채로 남는다(링크로 바뀌지 않는다). 그래서 뒤에 그 자리에 쓰는 로그인은 보통 파일이다.
-      // 거절이 실제로 그 자리 옆(그 자리의 폴더)의 링크에서 났는지, 대역이 받은 정확한 경로의 폴더로 본다.
+      // 링크를 만들 수 없다는 것은 연결 확인이 로그인 자리를 준비할 때 드러난다(아래 중계·관문·배치는 링크를 시도하지 않는다).
+      // 확인은 거절당하면 연결 폴더의 자리를 쓰고, 옮길 로그인이 아직 없어 그 자리는 빈 채로 남아 뒤에 쓰는 로그인은 보통 파일이다.
+      // 거절이 그 자리의 폴더에서 났는지는 대역이 받은 정확한 경로로 본다.
       await checkedReadiness(provider);
       expect([
         ...new Set(fault.failedAt.map((link) => path.dirname(link))),
@@ -542,7 +527,6 @@ describe.each([
         runId: crypto.randomUUID(),
       });
       const port = (relayServer.address() as net.AddressInfo).port;
-      // 요청은 소유자가 얻고 상한 안에서 기다린다(중계 서버보다 늦게 얻어 먼저 놓인다).
       const refused = await ownedStep(
         owner,
         `POST ${connection.route} to the relay server`,
@@ -566,7 +550,6 @@ describe.each([
         reason: "credential_relay_failed",
       });
       await expect(gate.place(target)).rejects.toThrow("로그인을 쓰지 못해");
-      /** 연결 폴더의 로그인 자리. */
       const place = path.join(folder, ...connection.place);
       /** 다시 로그인한다. 로그인 명령은 연결 폴더에서 돌아 그 자리에 보통 파일로 쓴다(앞의 거절로 그 자리는 링크가 아니다). */
       const logIn = async () => {

@@ -25,7 +25,6 @@ import {
   workspaceFolderMs,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 it(
@@ -166,12 +165,12 @@ it(
       path.join(workspace.cwd, "link.txt")
     );
     await mkdir(path.join(workspace.cwd, "directory"));
-    // #124: 거부 응답만 보고 에이전트가 원인을 가른다. 이유마다 코드가 다르고 고칠 방법을 담은 문장이 붙는다.
+    // 거부 응답만 보고 에이전트가 원인을 가른다. 이유마다 코드가 다르고 고칠 방법을 담은 문장이 붙는다.
     // 거부는 서로 독립이라(어느 것도 상태를 바꾸지 않는다) 소유한 요청을 함께 보내고 한 단계로 기다린다. 답마다 경로를 붙여 비교한다.
     const refusals = [
       // 작업 폴더(shared)에서 세 칸 올라가면 데이터 폴더의 outside.txt다.
       ["../../../outside.txt", "path_outside_folder"],
-      // 작업 폴더 밖은 거기 무엇이 있든 같은 응답이다(PR #131 리뷰 S1).
+      // 작업 폴더 밖은 거기 무엇이 있든 같은 응답이다.
       ["../outside.txt", "path_outside_folder"],
       [path.join(t.dataDir, "missing.txt"), "path_outside_folder"],
       [path.join(t.dataDir, "outside.txt"), "path_outside_folder"],
@@ -223,7 +222,7 @@ it(
       }
     );
     expect(refusedMcp.body.result.isError).toBe(true);
-    // 코드와 안내 문장이 두 전송에서 같다(PR #131 리뷰 R1).
+    // 코드와 안내 문장이 두 전송에서 같다.
     expect(refusedMcp.body.result.structuredContent).toEqual(refusedHttp.body);
     expect(refusedHttp.body.error).toEqual({
       code: "file_not_found",

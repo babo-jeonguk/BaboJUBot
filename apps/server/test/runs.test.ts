@@ -26,7 +26,7 @@ import { testFolders } from "@babojubot/process/testing";
 /**
  * 저장 경계에 건 실패. 실행 시도 admission(`claimNextRun`)과 종료 저장(`finishRun`) 중 대상(에이전트·실행 시도)이 맞는 호출만,
  * 그 저장의 실제 transaction을 끝까지 돌린 뒤 되돌리거나(`rollback`) commit한 뒤 응답을 잃게(`lost_commit`) 한다.
- * 알림·heartbeat·압축 같은 다른 `db.transaction` 소비자는 이 주입을 가져가지 못한다(#180).
+ * 알림·heartbeat·압축 같은 다른 `db.transaction` 소비자는 이 주입을 가져가지 못한다.
  */
 type StoreFault = {
   /** admission은 에이전트 ID, 종료 저장은 실행 시도 ID. */
@@ -123,11 +123,6 @@ function failAt(
  */
 const owner = testFolders();
 
-/**
- * 경쟁 소비자: 알림 보내기·heartbeat·압축을 한 번씩 돌린다. 모두 공용 `db.transaction`을 쓰므로(알림 가져가기는 매번 연다)
- * 호출 순번에 건 주입이었다면 이들이 실패를 가져간다. 돌릴 때마다 그 사이 시작한 transaction의 결과를 `passes`에 남긴다. 그
- * transaction은 소유자에 등록한 뒤 시작하므로, 시험이 끊겨도 정리가 그 끝을 확인한 뒤 서버와 DB를 닫는다.
- */
 /** 경쟁 소비자 한 번(`competitors().run`)이 차례로 기다리는 서버 작업 수: 알림 보내기·heartbeat·압축과 그사이 시작한 transaction 묶음. */
 const competitorSteps = 4;
 /**
@@ -139,7 +134,6 @@ const faultedSaveSteps = 2 * competitorSteps;
 const eventAcrossSavesMs = (saves: number) =>
   (1 + saves * faultedSaveSteps) * eventuallyMs;
 function competitors(t: ServedTest) {
-  /** 소유자의 `within`이 받는 획득의 형. */
   type Acquired = Parameters<typeof owner.within>[0];
   let started: Acquired[] | undefined;
   let traced = false;
@@ -236,7 +230,6 @@ function observed(inner: RuntimeAdapter) {
   return { runtime, requests, maxPerAgent: () => maxPerAgent };
 }
 
-/** 첫 실행 시도만 gate에서 멈추고 그 뒤에는 기본 답장 시나리오를 쓰는 가짜 프로바이더. */
 function holdFirstRun(gate: ReturnType<typeof owner.gate>) {
   let calls = 0;
   return createScriptedRuntime({
@@ -250,7 +243,6 @@ function holdFirstRun(gate: ReturnType<typeof owner.gate>) {
   });
 }
 
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   /**
    * 사용자가 목표를 적어 만든 조직. 이 파일의 서버는 모두 `quietCreation`이라 생성으로 깨어난 Lead는 맥락만 읽고 끝난다.
@@ -654,7 +646,6 @@ describe("Lead conversation", () => {
 });
 
 describe("organization tools", () => {
-  /** 실행 시도 하나를 gate에서 멈춰 두고 그 토큰을 돌려준다. */
   async function heldRun(
     say: (orgId: string, body: string) => Promise<unknown>,
     orgId: string,
