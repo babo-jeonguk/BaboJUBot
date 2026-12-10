@@ -22,7 +22,6 @@ const shot = async (page: Page, name: string) => {
 
 type Org = { id: string; agents: { id: string; role: string; name: string }[] };
 
-/** 초기 연구 승인까지 마쳐 작업자 두 명이 있는 조직. */
 async function teamOrganization(page: Page, name: string) {
   const created = await page.request.post("/api/organizations", {
     data: { name, ...goalInput },
@@ -56,7 +55,6 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
     chart.getByRole("link", {
       name: typeof name === "string" ? new RegExp(name) : name,
     });
-  // Lead가 위, 작업자가 아래에 나란히 있고 Lead와 연결된다.
   const [leadBox, workerBox, otherBox] = await settledBoxes([
     node(lead.name),
     node(worker!.name),
@@ -70,7 +68,6 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
   await expect(
     chart.getByRole("button", { name: "한눈에 보기" })
   ).toBeVisible();
-  // 포인터가 가까이 오면 얼굴이 따라보고, 멀어지면 가운데로 돌아온다.
   const leadFace = node(lead.name).locator("svg.face");
   await page.mouse.move(leadBox.x + leadBox.width + 40, leadBox.y);
   await expect(leadFace).toHaveAttribute("data-tracking", "");
@@ -83,7 +80,6 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
   const watched = watcher.getByRole("region", { name: "조직도" });
   await expect(watched).toContainText(worker!.name);
 
-  // 카드를 누르면 상세가 열리고, 이름을 눌러 바꾼다. Esc는 취소, Enter는 저장이다.
   await node(worker!.name).click();
   await expect(page).toHaveURL(new RegExp(`/agents/${worker!.id}$`));
   await page.getByRole("button", { name: worker!.name, exact: true }).click();
@@ -109,8 +105,7 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
   await expect(watched.getByRole("link", { name: /통계 담당/ })).toBeVisible();
   await shot(page, "agent-detail-1440");
 
-  // 얼굴 꾸미기: 고르는 대로 미리 보이고, 저장하면 다른 탭의 조직도도 바뀐다. 바뀌는 것을 보려면 고르는 얼굴이 지금 얼굴과 달라야
-  // 한다. 기본 얼굴은 매번 새 ID에서 정해지므로 지금 얼굴을 읽어 색을 그와 다른 것으로 고른다.
+  // 기본 얼굴은 매번 새 ID에서 정해지므로, 저장으로 바뀌는 것이 보이게 지금 얼굴을 읽어 그와 다른 색을 고른다.
   const current = (
     (await (
       await page.request.get(org.api(`/agents/${worker!.id}`))
@@ -148,7 +143,6 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
   ).toBeVisible();
   await watcher.close();
 
-  // 취소하면 저장하지 않는다.
   await page.getByRole("button", { name: "얼굴 꾸미기" }).click();
   await dialog.getByRole("radio", { name: "새싹" }).check();
   await dialog.getByRole("button", { name: "취소" }).click();
@@ -156,7 +150,6 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
     page.getByRole("button", { name: "얼굴 꾸미기" }).locator("svg.face")
   ).toHaveAttribute("data-accessory", "glasses");
 
-  // 활동에 이름 바꾸기가 남는다.
   await page.goto(`/orgs/${org.id}/activity`, pageLoad);
   await expect(page.getByRole("list", { name: "활동 stream" })).toContainText(
     `${worker!.name} → 통계 담당`,
@@ -187,7 +180,6 @@ test("the org chart stacks the team under the Lead at 390px without overflowing,
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(390);
   }
-  // Lead 아래로 작업자가 들여 쌓인다.
   expect(boxes[1]!.y).toBeGreaterThan(boxes[0]!.y + boxes[0]!.height);
   expect(boxes[2]!.y).toBeGreaterThan(boxes[1]!.y + boxes[1]!.height);
   expect(boxes[1]!.x).toBeGreaterThan(boxes[0]!.x);

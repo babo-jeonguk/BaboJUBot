@@ -4,9 +4,8 @@ import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
 
-// #150 복구 멈춤 화면. 서버 재시작 뒤 실행 의도 정산이 막힌 상태는 서버를 멈춰야만 생기므로(서버 회귀 시험
-// apps/server/test/intent-recovery.test.ts가 실제 상태 전이를 검사한다), 이 시험은 에이전트 상세 응답의 복구 상태만
-// 바꿔 화면의 안내·버튼·요청·갱신을 확인한다. 나머지 응답과 실시간 Event는 실제 E2E 서버의 것이다.
+// 서버 재시작 뒤 실행 의도 정산이 막힌 상태는 서버를 멈춰야만 생기므로(실제 상태 전이는 apps/server/test/intent-recovery.test.ts),
+// 이 시험은 에이전트 상세 응답의 복구 상태만 바꾸고, 나머지 응답과 실시간 Event는 실제 E2E 서버의 것을 쓴다.
 
 type Recovery = {
   state: "blocked" | "retrying";
@@ -23,7 +22,7 @@ async function createOrganization(page: Page, name: string) {
     id: string;
     agents: { id: string; role: string }[];
   };
-  // 생성으로 깨어난 가짜 Lead가 초기 연구 승인을 요청하고 실행 시도를 끝낼 때까지 기다린다. 그 뒤로는 이 시험이 보낸 메시지만 상세를 다시 부른다.
+  // 생성으로 깨어난 Lead의 실행 시도가 끝난 뒤로는 이 시험이 보낸 메시지만 상세를 다시 부른다.
   await expect
     .poll(async () => {
       const res = await page.request.get(`/api/organizations/${org.id}/runs`);
@@ -45,16 +44,13 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
     reason: "missing_source",
     since: new Date().toISOString(),
   };
-  /** 서버의 실제 에이전트 상세에 이 시험의 복구 상태만 덮는다. 화면 요청과 따로 읽어 상세를 만든다. */
   const detail = async () => ({
     ...((await (await page.request.get(agentPath)).json()) as object),
     recovery,
   });
   let recoverRequests = 0;
-  // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
   const held = heldRoutes(owner, page, "the agent detail and recovery routes");
 
-  // 남은 화면 요청이 fixture 자원을 쓰지 못하도록, 보류를 풀고 신규 가로채기를 해제한 뒤 진행 중인 callback 완료를 기다린다.
   await page.route(
     (url) => url.pathname === agentPath,
     async (route) => route.fulfill({ status: 200, json: await detail() })
@@ -79,7 +75,6 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
   const retry = notice.getByRole("button", { name: "↻ 복구 다시 시도" });
   await expect(retry).toBeEnabled();
 
-  // 요청하는 동안 버튼을 잠그고, 서버가 확정한 상태(다시 시도하는 중)로만 안내를 바꾼다.
   await retry.click();
   await expect(control.getByText("요청하는 중…")).toBeVisible();
   await expect(retry).toBeDisabled();
@@ -88,7 +83,7 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
   await expect(notice.getByRole("button")).toHaveCount(0);
   expect(recoverRequests).toBe(1);
 
-  // 정산이 끝나 막힘이 풀리면 다음 Event로 상세를 다시 불러와 안내가 사라진다.
+  // 막힘이 풀린 상태는 메시지로 생긴 다음 Event가 상세를 다시 불러와야 화면에 닿는다.
   recovery = null;
   expect(
     (

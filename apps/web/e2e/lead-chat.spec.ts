@@ -19,14 +19,13 @@ test("keeps a draft edited while the previous message is being sent", async ({
   });
   const org = (await created.json()) as { id: string };
   const input = page.getByLabel("Lead에게 보낼 메시지");
-  // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
   const held = heldRoutes(
     owner,
     page,
     "the held conversation and message loads"
   );
-  // 보내기 응답과 함께 대화 목록·메시지 칸의 조회도 붙잡아 두 칸을 불러오는 중으로 둔다. 두 칸의 숨은
-  // `불러오는 중…` 안내도 role="status"라 화면 전체에서 찾으면 전송 상태와 함께 잡힌다(#211).
+  // 보내기 응답과 함께 대화 목록·메시지 칸의 조회도 붙잡아 두 칸의 숨은 `불러오는 중…` 안내(role="status")를 띄워 둔다.
+  // 화면 전체에서 전송 상태를 찾으면 그 안내와 함께 잡힌다.
   await page.route(
     (url) =>
       url.pathname === `/api/organizations/${org.id}/conversations` ||
@@ -38,7 +37,6 @@ test("keeps a draft edited while the previous message is being sent", async ({
     }
   );
   await page.goto(`/orgs/${org.id}/chat`);
-  // 대화 목록 칸과 메시지 칸이 둘 다 불러오는 중이다. 숨은 안내라 본문 영역 안에서 세고, 하나는 대화 목록의 것이다.
   await expect(
     page
       .getByRole("main")
@@ -48,7 +46,6 @@ test("keeps a draft edited while the previous message is being sent", async ({
   await expect(
     page.getByRole("navigation", { name: "대화 목록" }).getByRole("status")
   ).toHaveText("불러오는 중…");
-  // 전송 상태는 입력창 영역 안에서 찾는다.
   const composer = leadComposer(page);
   const sending = composer
     .getByRole("status")
@@ -75,7 +72,6 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
   const org = (await created.json()) as { id: string };
 
   await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
-  // 조직을 만들면 가짜 Lead가 깨어나 초기 연구 승인을 요청했다고 먼저 알린다.
   await runsSettled(page.request, org.id);
   const conversation = page.getByRole("list", { name: "대화" });
   await expect(conversation.locator('[data-author="agent"]')).toContainText(
@@ -87,7 +83,6 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
     page.getByRole("button", { name: "보내기", exact: true }).click()
   );
 
-  // Lead의 답장은 새로고침 없이 Event stream으로 나타난다.
   await messageAnswered(page.request, org.id, asked);
   const reply = conversation
     .locator('[data-author="agent"]')
@@ -97,12 +92,10 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
   const owner = conversation.locator('[data-author="owner"]');
   await expect(owner.getByRole("link", { name: "✓ 전달됨" })).toBeVisible();
 
-  // 활동에서 실행 시도와 도구 호출 요약을 보고 실행 시도 상세로 간다.
   const sections = page.getByRole("navigation", { name: "조직 화면" });
   await sections.getByRole("link", { name: "활동" }).click();
   const stream = page.getByRole("list", { name: "활동 stream" });
-  // 답장한 실행 시도(가장 최근)가 끝나기를 서버에서 확인하고, 그 실행 시도의 줄을 ID로 고른다. 실행 시도 완료·도구 호출
-  // 문구는 생성으로 깨어난 앞선 실행 시도에도 있어 문구만으로는 이번 실행 시도를 가리지 못한다.
+  // 실행 시도 완료·도구 호출 문구는 생성으로 깨어난 앞선 실행 시도에도 있어, 이번 실행 시도의 줄은 ID로 고른다.
   let replyRunId = "";
   await expect
     .poll(
@@ -141,7 +134,6 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
     "답장 1개"
   );
 
-  // 에이전트 상세에서 Lead의 상태와 최근 실행 시도를 보고 그 실행 시도로 간다.
   const { agents } = (await (
     await page.request.get(`/api/organizations/${org.id}`)
   ).json()) as { agents: { id: string; role: string }[] };
@@ -167,7 +159,6 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
     "에이전트›Research Lead›실행 시도"
   );
 
-  // 좁은 화면에서도 실행 시도 상세를 읽을 수 있다.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByTestId("run-stop-reason")).toBeVisible();
   await expect(

@@ -4,8 +4,8 @@ import { goalInput } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
 import { heldRoutes } from "./support/route-work.ts";
 
-// 넓힌 프로바이더 계약(#96)의 화면. E2E 서버의 `fake`는 끼워 넣기를 하고 준비됨이며, `fake-2`는 끼워 넣기를 못 하고
-// 제품 로그인이 없어 준비안됨이다(playwright.config.ts `BABOJUBOT_FAKE_PROVIDER_SETTINGS`).
+// E2E 서버의 `fake`는 끼워 넣기를 하고 준비됨이며, `fake-2`는 끼워 넣기를 못 하고 제품 로그인이 없어 준비안됨이다
+// (global-setup.ts `BABOJUBOT_FAKE_PROVIDER_SETTINGS`).
 
 const runs = { timeout: 20_000 };
 
@@ -44,7 +44,7 @@ async function holdLead(
   ).toBe(201);
 }
 
-/** 조직을 멈추고 붙잡힌 실행 시도까지 끝났는지 본다. 성공 응답만으로는 실행 시도가 끝났는지 모른다. */
+/** 성공 응답만으로는 붙잡힌 실행 시도가 끝났는지 모른다. */
 async function stop(
   page: Page,
   org: {
@@ -88,8 +88,6 @@ test("the global settings show each connection's readiness with a recheck, and a
   });
   await expect(copy).toBeVisible();
 
-  // 다시 확인하는 동안 배지 자리는 spinner이고, 끝나면 같은 결과가 다시 보인다.
-  // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
   const held = heldRoutes(owner, page, "the held readiness check");
   await page.route("**/api/providers/fake-2/readiness", async (route) => {
     await held.released();
@@ -105,10 +103,8 @@ test("the global settings show each connection's readiness with a recheck, and a
   ).toBeVisible();
   held.release();
   await expect(fake2.getByTestId("readiness-badge")).toHaveText("!준비안됨");
-  // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
   await held.end();
 
-  // 준비안됨 연결도 고르기 목록에 남고, 고르면 칸 옆에 그 배지가 보인다.
   const lead = providers.getByRole("combobox", {
     name: "Lead 기본 프로바이더",
     exact: true,
@@ -158,7 +154,6 @@ test("the composer draws steer only for a Lead run whose provider can steer, and
     page.locator('[data-author="owner"]').getByText("이 방향으로 가 주세요")
   ).toBeVisible();
   await expect(page.getByTestId("queued-message")).toHaveCount(0);
-  // 그 실행 시도가 끼워 넣은 말을 반영해 답하고 끝난다.
   await expect(
     page
       .locator('[data-author="agent"]')

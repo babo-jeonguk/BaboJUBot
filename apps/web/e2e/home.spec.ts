@@ -7,10 +7,7 @@ const runs = { timeout: 20_000 };
 
 type Agent = { id: string; name: string; role: string };
 
-/**
- * API로 조직을 만든다. 다른 spec이 남긴 조직이 있으므로 화면 확인은 이 조직들의 방으로 좁힌다.
- * 조직을 만들면 가짜 Lead가 깨어나 곧바로 초기 연구 승인을 요청한다. 그 요청과 실행 시도의 끝을 기다린다.
- */
+/** 다른 spec이 남긴 조직이 있으므로 화면 확인은 이 조직들의 방으로 좁힌다. */
 async function createOrganization(page: Page, name: string) {
   const created = await page.request.post("/api/organizations", {
     data: { name, goal: `${name} 목표`, completionCriteria: "근거 메모" },
@@ -47,7 +44,6 @@ async function createOrganization(page: Page, name: string) {
     idle,
     say,
     agents: async () => (await get<{ agents: Agent[] }>("")).agents,
-    /** 초기 연구 승인. 가짜 Lead가 작업자마다 작업을 맡기고 작업자들이 끝낼 때까지 기다린다. */
     async approve() {
       expect(
         (
@@ -61,7 +57,7 @@ async function createOrganization(page: Page, name: string) {
         .toBeGreaterThan(0);
       await idle();
     },
-    /** 가짜 Lead에게 작업자 추가를 부탁하고 새 작업자가 생겨 Lead의 실행 시도가 끝날 때까지 기다린다(붙잡은 실행은 그대로). */
+    /** 붙잡은 실행 시도는 계속 돌므로 실행 중 수가 부탁 전 수로 돌아오기를 기다린다. */
     async addWorker() {
       const before = (await this.agents()).length;
       const busy = (await get<unknown[]>("/runs?status=running")).length;
@@ -87,7 +83,6 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   await first.approve();
   const second = await createOrganization(page, "홈 E2E 다음 방");
   await second.approve();
-  // 나중에 만든 조직이 사용자 결정을 기다린다.
   const later = await createOrganization(page, "홈 E2E 승인 기다리는 방");
   const closed = await createOrganization(page, "홈 E2E 중단한 방");
   expect(
@@ -105,7 +100,6 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     return [first, second, later].map((o) => ids.indexOf(o.id));
   };
 
-  // 만든 순서로 놓이고, 결정을 기다리는 방은 제자리에서 Lead의 물음표와 주의 표시로 알린다.
   await expect(room(later)).toBeVisible();
   const [a, b, c] = await order();
   expect(a).toBeGreaterThanOrEqual(0);
@@ -130,7 +124,6 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     room(first).getByTestId("organization-last-activity")
   ).toHaveText(/방금|분 전/);
 
-  // 작업을 끝낸 작업자들은 라운지 소파에서 쉬고, 책상에는 이름표만 남는다.
   const workers = (await first.agents()).filter((w) => w.role === "worker");
   const lounge = room(first).getByRole("group", { name: "라운지" });
   for (const w of workers)
@@ -141,7 +134,7 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     new RegExp(`^작업 중 0\\s*/ ${workers.length + 1}명$`)
   );
 
-  // 작업 댓글로 실행을 붙잡은 작업자는 책상으로 돌아와 일하고, 마우스를 올리면 맡은 작업을 말한다.
+  // 가짜 작업자는 `실행 유지 연습` 작업 댓글을 받으면 취소될 때까지 실행 시도를 끝내지 않는다.
   const [task] =
     await first.get<{ id: string; title: string; assigneeAgentId: string }[]>(
       "/tasks"
@@ -167,14 +160,12 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   await seat.hover();
   await expect(page.getByRole("tooltip")).toHaveText(task!.title);
-  // keyboard focus로도 말한다.
   await main.getByTestId("organization-count").hover();
   await expect(page.getByRole("tooltip", { name: task!.title })).toHaveCount(0);
   await seat.focus();
   await expect(page.getByRole("tooltip")).toHaveText(task!.title);
   await seat.blur();
 
-  // 먼저 만든 방이 주의를 받아도(실패) 방 순서는 그대로다.
   await second.say("실패 연습");
   await expect(room(second).getByTestId("organization-attention")).toHaveText(
     "주의 1",
@@ -216,10 +207,8 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     runs
   );
   await expect.poll(widthOf).toBeGreaterThan(0.95);
-  // 넓어져도 방 순서는 그대로다.
   expect(await order()).toEqual([a, b, c]);
 
-  // 끝난 조직은 아래에 접혀 있다. 펼치면 불 꺼진 작은 방으로 보인다.
   const closedToggle = main.locator("summary", { hasText: "끝난 조직" });
   await expect(room(closed)).toBeHidden();
   await expect(
@@ -230,12 +219,10 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   await expect(room(closed)).toContainText("중단됨");
   await expect(room(closed)).toHaveAttribute("data-mode", "closed");
 
-  // 주의 필요 수는 Inbox를 연다.
   await main.getByRole("button", { name: /^주의 필요 \d+개/ }).click();
   const inbox = page.getByRole("complementary", { name: "Inbox" });
   await expect(inbox).toBeVisible();
 
-  // 390px에서도 가로로 넘치지 않는다(붙어 있던 Inbox는 닫힌다).
   await page.setViewportSize({ width: 390, height: 844 });
   // 붙은 Inbox 닫힘과 좁은 화면 배치는 다음 frame의 media query 변화로 그려진다. 닫힌 뒤에 잰다.
   await expect(inbox).toBeHidden();
@@ -243,7 +230,6 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   await expectNoHorizontalOverflow(page);
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  // 방 머리는 조직 화면으로, 캐릭터는 그 에이전트 화면으로 간다.
   await room(first)
     .getByRole("link", { name: /홈 E2E 먼저 만든 방/ })
     .click();
@@ -256,7 +242,6 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     new RegExp(`/orgs/${first.id}/agents/${worker.id}$`)
   );
 
-  // 붙잡은 실행 시도를 정리한다. 두 조직은 서로 무관해 하나를 멈추지 못해도 다른 하나를 멈추고, 실행 시도가 끝났는지 본다.
   await attemptAll(
     [first, second].map((org) => async () => {
       expect(

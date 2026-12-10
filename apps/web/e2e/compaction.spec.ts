@@ -8,7 +8,6 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
   request,
   sharedSettings,
 }) => {
-  // 시작 값을 정해 두고, 끝나면 fixture가 테스트 전 값으로 되돌린다.
   const { leadDefault, workerDefault } = sharedSettings.initial;
   const before = { thresholdTokens: 400000, ratio: 0.9 };
   const start = await request.put("/api/providers/defaults", {
@@ -34,7 +33,6 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
   await ratio.blur();
   await expect(ratio).toHaveValue("95");
 
-  // 통신이 끊겨 저장하지 못하면 안내가 뜨고, 고친 값은 초안으로 남으며 서버 값은 그대로다.
   await page.route(
     "**/api/providers/defaults",
     (route) => route.abort("failed"),
@@ -47,7 +45,6 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
   await expect(threshold).toHaveValue("50000");
   expect(await storedCompaction()).toEqual(before);
 
-  // 저장하는 동안은 `저장하는 중…`이고 서버에도 아직 저장되지 않았다. 이때는 새로고침하지 않는다.
   const held = await sharedSettings.holdWrite(
     page,
     "**/api/providers/defaults"
@@ -58,7 +55,6 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
   await expect(save).toBeDisabled();
   expect(await storedCompaction()).toEqual(before);
 
-  // 서버가 저장값을 담아 성공으로 답하고 화면이 그 값을 받아들인 뒤에 새로고침한다.
   const saved = await held.release();
   expect(saved.status()).toBe(200);
   expect((await saved.json()).compaction).toEqual({

@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { goalInput } from "./support/organization.ts";
 
-// 조직 › 설정의 외부 연결 허용 목록(#149). 사용자가 이름·포트를 추가하고 지우면 바로 저장되고, 잘못 적은 이름은 저장하지 않는다.
 test("the owner adds and removes an allowed destination in settings, and a vague name is not saved", async ({
   page,
 }) => {
@@ -48,7 +47,6 @@ test("the owner adds and removes an allowed destination in settings, and a vague
     { host: "models.lan", port: 8000, addresses: ["10.0.0.5"] },
   ]);
 
-  // 바뀐 기록이 조직 활동에 남는다.
   const events = (await (
     await page.request.get(`/api/organizations/${org.id}/events`)
   ).json()) as { type: string }[];

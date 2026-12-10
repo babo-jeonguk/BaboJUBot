@@ -31,7 +31,6 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
     `/orgs/${org.id}/agents/${leadId}/instructions`
   );
 
-  // 개요에서 Role·Soul·Skill 탭으로. 주소가 탭을 정한다.
   await page
     .getByRole("navigation", { name: "에이전트 상세 탭" })
     .getByRole("link", { name: "Role·Soul·Skill" })
@@ -48,7 +47,6 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   await expect(revisions(page).first()).toContainText("revision 1");
   await expect(revisions(page).first()).toContainText("복사로 생김");
 
-  // 편집을 시작한다.
   await section(page).getByRole("button", { name: "✎ 편집" }).click();
   const editor = section(page).getByRole("textbox", { name: "AGENTS.md 편집" });
   await expect(editor).toHaveValue(original.content);
@@ -56,7 +54,6 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   await editor.fill(edited);
   await expect(section(page)).toContainText("저장하지 않은 편집이 있습니다");
 
-  // 저장하지 않은 편집이 있으면 다른 파일이나 화면으로 옮기기 전에 묻고, 계속 편집하면 그대로다.
   const ask = page.getByRole("dialog", {
     name: "편집한 내용을 버릴까요?",
   });
@@ -73,14 +70,12 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   await expect(page).toHaveURL(/\/instructions$/);
   await expect(editor).toHaveValue(edited);
 
-  // 브라우저 뒤로 가기도 같은 확인을 거친다.
   await page.goBack();
   await expect(ask).toBeVisible();
   await ask.getByRole("button", { name: "계속 편집" }).click();
   await expect(page).toHaveURL(/\/instructions$/);
   await expect(editor).toHaveValue(edited);
 
-  // 새로고침·탭 닫기는 브라우저 확인 창을 띄우고, 머무르면 편집 내용이 그대로다.
   // runBeforeUnload이면 close는 페이지가 닫히기를 기다리지 않는다. 확인 창은 그 뒤에 받아 닫는다.
   const prompt = awaitedLater(page.waitForEvent("dialog"));
   await page.close({ runBeforeUnload: true });
@@ -90,7 +85,6 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   expect(page.isClosed()).toBe(false);
   await expect(editor).toHaveValue(edited);
 
-  // 저장이 실패하면 편집 내용은 그대로다.
   let failed = false;
   await page.route(`**${api}/*`, (route) => {
     if (failed || route.request().method() !== "PUT") return route.continue();
@@ -108,7 +102,6 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   );
   await expect(editor).toHaveValue(edited);
 
-  // 저장하면 revision 2가 생기고 다른 탭(390px)도 새로고침 없이 따라온다.
   await save.click();
   for (const p of [page, other]) {
     await expect(section(p).getByTestId("copy-revision")).toHaveText("2");
@@ -121,7 +114,6 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   }
   await expect(editor).toHaveCount(0);
 
-  // 예전 revision은 읽기 전용으로 본다.
   await revisions(other).filter({ hasText: "revision 1" }).click();
   const view = section(other).getByTestId("revision-view");
   await expect(view).toContainText("revision 1 · 읽기 전용");
@@ -134,7 +126,6 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   await view.getByRole("button", { name: "지금 사본으로" }).click();
   await expect(section(other).getByTestId("revision-view")).toHaveCount(0);
 
-  // 편집하는 동안 다른 곳에서 먼저 저장하면 충돌을 알리고 편집 내용을 지키며, 명시적으로 다시 저장할 수 있다.
   await section(page).getByRole("button", { name: "✎ 편집" }).click();
   const mine = edited + "\n충돌 중에도 남아야 하는 줄\n";
   await editor.fill(mine);
@@ -148,7 +139,6 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   );
   await expect(save).toBeDisabled();
   await expect(editor).toHaveValue(mine);
-  // 편집 중에도 먼저 저장된 revision을 읽어 보고, 돌아오면 편집 내용이 그대로다.
   await revisions(page).filter({ hasText: "revision 3" }).click();
   const latest = section(page).getByTestId("revision-view");
   await expect(latest).toContainText("다른 탭이 먼저 저장");
@@ -163,7 +153,6 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
     revision: 4,
   });
 
-  // 뒤로 가기에서 편집을 버리면 이전 화면(개요)으로 가고 사본은 그대로다.
   await section(page).getByRole("button", { name: "✎ 편집" }).click();
   await editor.fill("버릴 편집");
   await page.goBack();
@@ -176,7 +165,6 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
     revision: 4,
   });
 
-  // 저장한 편집은 활동에 남는다.
   await page.goto(`/orgs/${org.id}/activity`);
   await expect(
     page.locator('[data-event-type="instruction_copy.edited"]')
