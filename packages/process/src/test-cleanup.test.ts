@@ -389,12 +389,14 @@ describe("acquireListener", () => {
     expect(server.listening).toBe(true);
     const { port } = server.address() as net.AddressInfo;
     const accepted = once(server, "connection");
-    // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 정리가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
+    // 클라이언트는 파일의 소유자가 쥔다: 이 소유자의 정리가 클라이언트를 놓아 닫으면 듣기의 놓기가 받은 연결을 끊지 않아도 닫혀 보인다.
     const client = acquireClosable(
-      folders,
+      programs,
       () => net.connect(port, "127.0.0.1"),
       "the client"
     );
+    // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 정리가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
+    const closed = awaitedLater(once(client, "close"));
     // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
     client.on("error", (error) => {
       if (!isDisconnect(error)) throw error;
@@ -402,7 +404,7 @@ describe("acquireListener", () => {
     await within(accepted, 5_000, "the listener did not take the connection");
     await folders.cleanup();
     expect(server.listening).toBe(false);
-    expect(client.closed).toBe(true);
+    await within(closed, 5_000, "the client was not cut");
   });
 
   // 시험 중간에 포트를 비우거나 닫힘 뒤를 보는 시험은 소유자에게 그 듣기의 놓기를 지금 청한다. 정리는 같은 닫기의 결과를 받는다.
