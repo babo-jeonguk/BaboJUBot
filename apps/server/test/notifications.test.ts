@@ -1093,7 +1093,7 @@ describe("channel replies", () => {
       });
       const tokenRefused = new Error("토큰 거부");
       let heard: string | undefined;
-      const starting = driven.within(
+      const failure = await driven.rejection(
         acquireServer(
           driven,
           {
@@ -1116,11 +1116,7 @@ describe("channel replies", () => {
           { what: "the server whose start should fail", startMayFail: true }
         ),
         serverStartMs + serverStopMs,
-        "the failed start did not end"
-      );
-      const failure = await starting.then(
-        () => "started",
-        (error: unknown) => error
+        "the failed start did not refuse"
       );
       expect(failure).toEqual(
         failureOf(FailedStartCleanup, {

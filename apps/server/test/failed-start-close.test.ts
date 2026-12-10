@@ -53,6 +53,7 @@ function refusingChannel(close: () => Promise<void> = async () => {}) {
 /**
  * 시험 DB와 작업 폴더 위에서 실패할 서버 시작을 `resources`가 얻는다(시험 서버 입구 `acquireServer`, 실패를 기대함). 정리는 입구의
  * 판정으로 시작의 끝을 확인한다. 작업 폴더(`dataDir`)를 주지 않으면 `resources`가 이 컴퓨터의 임시 폴더 아래에 만든다.
+ * 그 거절은 소유자의 `rejection`으로 받는다(`refused`): 시작이 성공하면 그 받기가 실패한다.
  */
 async function failingStart(
   options: Omit<ServerStart, "db" | "dataDir">,
@@ -60,7 +61,7 @@ async function failingStart(
     resources = owner,
     dataDir,
   }: {
-    resources?: Pick<typeof owner, "acquire" | "make" | "within">;
+    resources?: Pick<typeof owner, "acquire" | "make" | "rejection" | "within">;
     dataDir?: string;
   } = {}
 ) {
@@ -72,16 +73,16 @@ async function failingStart(
       workspaceFolderMs,
       "the workspace folder was not made"
     ));
-  const starting = resources.within(
+  const refused = resources.rejection(
     acquireServer(
       resources,
       { ...options, db: database.db, dataDir: folder },
       { what: "the server whose start fails", startMayFail: true }
     ),
     failedStartMs,
-    "the failed start did not end"
+    "the failed start did not refuse"
   );
-  return { starting, dataDir: folder };
+  return { refused, dataDir: folder };
 }
 
 /** 끝을 확인할 수 없는 시험의 소유자와, 실행 단위 폴더 아래에 만든 작업 폴더 위의 실패할 시작. */
@@ -92,8 +93,8 @@ async function keptFailingStart(options: Parameters<typeof failingStart>[0]) {
   return {
     driven,
     dataDir,
-    starting: (await failingStart(options, { resources: driven, dataDir }))
-      .starting,
+    refused: (await failingStart(options, { resources: driven, dataDir }))
+      .refused,
   };
 }
 
@@ -103,10 +104,10 @@ it(
   "stops what it opened before rejecting with the start error once its start failed after listening",
   async () => {
     const channel = refusingChannel();
-    const { starting } = await failingStart({
+    const { refused } = await failingStart({
       notificationChannels: [channel],
     });
-    await expect(starting).rejects.toBe(channel.refusal);
+    expect(await refused).toBe(channel.refusal);
     expect(channel.closes).toBe(1);
   },
   failedStartTestMs
@@ -116,19 +117,16 @@ it(
 it(
   "rejects with the start error and the stop failure together when stopping what it opened fails",
   async () => {
-    const refused = new Error("the channel did not close");
-    const channel = refusingChannel(() => Promise.reject(refused));
-    const { driven, starting, dataDir } = await keptFailingStart({
+    const closeRefused = new Error("the channel did not close");
+    const channel = refusingChannel(() => Promise.reject(closeRefused));
+    const { driven, refused, dataDir } = await keptFailingStart({
       notificationChannels: [channel],
     });
-    const failure = await starting.then(
-      () => "started",
-      (error: unknown) => error
-    );
+    const failure = await refused;
     expect(failure).toEqual(
       failureOf(FailedStartCleanup, {
         cause: sameAs(channel.refusal),
-        stopFailure: sameAs(refused),
+        stopFailure: sameAs(closeRefused),
       })
     );
     expect(channel.closes).toBe(1);
@@ -153,11 +151,11 @@ it(
 it(
   "rejects with the start error and leaves its end unconfirmed when the start failed before listening",
   async () => {
-    const { driven, starting, dataDir } = await keptFailingStart({
+    const { driven, refused, dataDir } = await keptFailingStart({
       notificationChannels: [refusingChannel(), refusingChannel()],
     });
-    await expect(starting).rejects.toThrow(
-      "exactly one notification channel is supported, got 2"
+    expect(await refused).toEqual(
+      new Error("exactly one notification channel is supported, got 2")
     );
     await expect(driven.cleanup()).rejects.toMatchObject({
       cause: {
@@ -182,12 +180,12 @@ it(
   "stops what it opened when the listening callback throws, and frees the port",
   async () => {
     const thrown = new Error("the listening callback failed");
-    const { starting } = await failingStart({
+    const { refused } = await failingStart({
       onListening: () => {
         throw thrown;
       },
     });
-    await expect(starting).rejects.toBe(thrown);
+    expect(await refused).toBe(thrown);
   },
   failedStartTestMs
 );
