@@ -50,10 +50,6 @@ import { acquireClosable } from "@babojubot/process/test-cleanup";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
-    /** 시작 준비 확인: 지금까지 받은 설정 신호를 읽는 단계. */
-    SETTINGS_RECEIVED: true;
-    /** 시작 준비 확인: 프로바이더 목록을 묻는 단계. */
-    PROVIDERS_READ: true;
     /** 시작 준비 확인: 준비가 끝나지 않은 프로바이더의 다음 설정 신호를 기다리는 단계. */
     SETTINGS_CHANGE: true;
   }
@@ -386,13 +382,11 @@ async function readinessSignalled(
       for (;;) {
         const { settingsSignals } = await deadline.within(
           stream.received(stopped.signal),
-          "the settings signals received so far",
-          { code: "SETTINGS_RECEIVED" }
+          "the settings signals received so far"
         );
         const { body } = await deadline.within(
           calls.send("GET", "/api/providers"),
-          "GET /api/providers",
-          { code: "PROVIDERS_READ" }
+          "GET /api/providers"
         );
         const unsettled = unsettledProviders(body);
         if (unsettled.length === 0) return;

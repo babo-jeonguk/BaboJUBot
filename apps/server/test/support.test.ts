@@ -394,7 +394,7 @@ it(
     const { driven, dataDir } = await drivenWorkspace("babojubot-support-");
     // 준비 확인을 시험이 붙잡아 끝나지 않게 한다. 그 연결이 끝나지 않은 채로 남아, 준비 확인은 신호 읽기와 목록 묻기를 지나 그 연결의
     // 다음 설정 신호를 기다리는 단계(`SETTINGS_CHANGE`)에 머문다. 상한(`eventuallyMs`)은 그 앞의 두 단계(받은 신호 읽기, 요청 하나)가
-    // 정상 길에서 끝나는 시간을 덮는다. 앞의 두 단계는 `serveTest` 안의 Event stream과 요청이라 이 시험이 붙잡을 자리가 없어 따로 보지 않는다.
+    // 정상 길에서 끝나는 시간을 덮는다. 앞의 두 단계는 `serveTest` 안의 Event stream과 요청이라 이 시험이 붙잡을 자리가 없어, 시험하지 않고 code도 주지 않았다.
     const [fake] = createFakeProviders(1);
     const held: ProviderConnection = {
       ...fake!,
