@@ -369,8 +369,8 @@ it(
     const { root } = await records();
     const home = path.join(root, "providers/claude");
     // 시험이 어디서 끝나든 트리를 끄되, 복구의 실행기 정리가 이 트리의 실행기에 성공했으면 부르지 않는다: 밖에서 끝난 실행기에 stop()을 부르면 던진다.
-    // 대상은 기록한 프로세스(번호·시작 시각)와 Linux·macOS에서는 요청이 실은 표식으로 본다. `tree.exited`는 실행기만 끝나도 이행해 끝의 증거가 아니다.
-    // 복구 판정을 Promise로 남겨 복구와 stop()이 같은 실행기를 함께 끄지 않고, 복구가 실패했거나 확인되지 않았으면 stop()이 끝을 확인한다.
+    // 그 정리의 성공은 실행기와, Linux·macOS에서는 표식을 가진 프로그램(대표 포함)이 남지 않았음을 확인한 것이다. `tree.exited`는 끝의 증거가 아니다.
+    // 복구 판정을 Promise로 남겨 복구와 stop()이 같은 실행기를 함께 끄지 않는다. 복구가 실패했거나 확인되지 않았으면 stop()이 끝을 확인하고, 그것도 실패하면 폴더를 남긴다.
     const recovery: { recovered?: Promise<boolean> } = {};
     const tree = folders.acquire(
       () =>
@@ -412,7 +412,7 @@ it(
       lease: tree.lease,
       supervisorStart: tree.supervisorStart,
     });
-    // 기록의 시작 시각은 이미 쓰였다: Linux는 `recordProcess`가 그 자리에서, 그 밖의 OS는 그것이 먼저 건 반응 안에서 동기로 쓴다.
+    // 기록의 시작 시각은 이미 쓰였다: Linux는 `recordProcess`가 그 자리에서, 그 밖의 OS는 그것이 `tree.supervisorStart`에 먼저 건 이행 반응 안에서 동기로 쓴다.
     // 같은 Promise의 반응은 건 차례로 돈다. 쓰기가 실패해 타이머로 미뤄졌으면 여기서 실패한다.
     const supervisorStart = await within(
       tree.supervisorStart,
@@ -420,6 +420,8 @@ it(
       "the supervisor did not report the tree's start"
     );
     expect(await readFile(file, "utf8")).toMatch(/"start"/);
+    // 대상은 요청의 기록한 프로세스가 이 트리의 실행기(번호와 실행기가 알린 시작 시각)인 정리다. 표식 정리가 없는 Windows에서는
+    // 실행기를 끄면 묶음이 닫혀 트리가 끝나는 것이 공용 실행(`launchTree`)의 계약이다.
     recovery.recovered = awaitedLater(
       recover(1, root).then(() =>
         lease.cleaned.some(

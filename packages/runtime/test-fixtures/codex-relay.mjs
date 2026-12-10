@@ -1,6 +1,6 @@
-// Synthetic Codex stand-in for the credential relay tests: like a ChatGPT login with `requires_openai_auth`, it reads CODEX_HOME/auth.json and calls the relay's `/responses`.
-// It logs the login it saw to CODEX_HOME/seen-auth.jsonl and retries until 200 or its input closes (then exits 1).
-// `--never-start-thread` leaves `thread/start` unanswered, `--die-on-thread` exits 1 there; as `exec` it prints a finished turn after a 200.
+// Synthetic Codex stand-in for the credential relay tests: like a ChatGPT login with `requires_openai_auth`, it reads the access token (and the account id,
+// when present) from CODEX_HOME/auth.json, calls `<base_url>/responses` of the `babojubot_relay` provider given with `-c`, and logs it to CODEX_HOME/seen-auth.jsonl.
+// On 200 the turn completes; otherwise it retries until its input closes, then exits 1. `--never-start-thread` leaves `thread/start` unanswered, `--die-on-thread` exits 1 there.
 import { createInterface } from "node:readline";
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -79,6 +79,7 @@ async function runTurn() {
   }
 }
 
+// As `exec` it calls the relay until it answers 200, then prints the exec JSON lines of a finished turn and exits 0; otherwise it retries until stopped.
 if (args[0] === "exec") {
   process.stdin.resume();
   for (;;) {

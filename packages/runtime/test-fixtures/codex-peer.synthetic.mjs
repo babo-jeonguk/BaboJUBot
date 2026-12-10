@@ -1,6 +1,6 @@
 // Synthetic Codex app-server peer; no model or network requests. Usage: codex-peer.synthetic.mjs <script.json> [adapter arguments...].
-// Script { log, steps: { "<method>": [{ holdUntil?, delayMs?, result?, error?, silent?, frames?, exit? }] } }: each request takes its method's next step (the last repeats);
-// lines are handled as they arrive. It logs every input line (first its pid) and exits when its input closes.
+// Script { log, steps: { "<method>": [step, ...] }, lifeline? }: each request takes its method's next step (the last repeats; a method without steps gets `{}`).
+// Lines are handled as they arrive, so a delayed step does not hold back the next. It logs every input line (first its pid) and exits when its input closes.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -37,6 +37,8 @@ function serve() {
     const index = seen.get(frame.method) ?? 0;
     seen.set(frame.method, index + 1);
     const step = steps[Math.min(index, steps.length - 1)];
+    // A step { holdUntil?, delayMs?, result?, error?, silent?, frames?, exit? } waits until the file `holdUntil` next to the script exists and `delayMs`,
+    // answers with `error`, or `result` (default `{}`) unless `silent`, then writes `frames` and exits with `exit`.
     if (step.holdUntil) {
       const release = path.join(scriptFolder, step.holdUntil);
       while (!existsSync(release)) await new Promise((r) => setTimeout(r, 10));
@@ -53,7 +55,8 @@ function serve() {
   });
   input.on("close", async () => process.exit(await afterOutput(0)));
 }
-// `lifeline`이 있으면 시험의 연결 서버가 이름을 받은 뒤에야 번호를 남기고 시작한다. 그래서 기록에 있는 프로그램은 모두 연결이 있고 그 끝은 연결 닫힘으로 보인다.
+// With `lifeline: { module, port, prefix }` it holds a connection named `<prefix><pid>` to the test's lifeline server and logs its pid only
+// once the server took that name, so every logged program has a connection and its end shows as that connection closing.
 if (script.lifeline) {
   const { hold } = await import(pathToFileURL(script.lifeline.module).href);
   hold(script.lifeline.port, `${script.lifeline.prefix}${process.pid}`, serve);

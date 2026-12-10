@@ -429,7 +429,8 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
 }
 
 /**
- * 자식은 끄라는 신호(SIGTERM)를 받을 때 중계가 아직 열려 있었는지 기록하고 끝난다. 연결(`held`)을 쥔 뒤 준비 프레임을 낸다.
+ * 출력을 함께 쥐는 자식 하나를 남기고 끝나는 컨테이너 프로그램. 자식은 끄라는 신호(SIGTERM)를 받을 때 중계가 아직 열려 있었는지 기록하고 끝나며,
+ * 연결(`held`)을 쥔 뒤 준비 프레임을 낸다.
  * 프로그램은 첫 입력 줄에, 또는 입력이 닫힌 뒤 `<log>.exit` 파일이 생기면 끝난다.
  */
 const leftBehind = (held: string) => `

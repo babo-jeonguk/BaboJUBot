@@ -66,9 +66,9 @@ const activePlugins = {
     },
   ],
 };
-// --catalog면 v2.4의 활성화 순서를 연기한다(활성화를 기다리지 않고 그 순간의 목록을 200으로 줌). 장면: `plugins`(처음 빈 목록 수)·`pluginBody`·`before`·`after`(차례로, 마지막 되풀이; `{ raw }`는 그대로),
-// `activating`(그 경로의 첫 요청에 503), `then`(`{ on, answer: "hold" | "endless", notify }`: 둘째 요청을 쥐거나 끝없이 보낸 뒤 `notify`에 POST).
-// 요청마다 `<파일>.asked`에 `GET plugin` 꼴로, 세션의 모델을 `<파일>.model`에 남긴다. 합성 재생이며 녹화가 아니다.
+// --catalog면 그 파일의 장면으로 v2.4의 활성화 순서를 연기한다: v2.4는 plugin 활성화를 기다리지 않고 그 순간의 목록을 200으로 준다.
+// `activating`(`"plugin" | "model"`)은 그 경로의 첫 요청에 503, `then`(`{ on, answer: "hold" | "endless", notify }`)은 둘째 요청을 쥐거나 끝없이 보낸 뒤 `notify`에 POST한다.
+// 요청마다 `<파일>.asked`에 `GET plugin` 꼴로, 세션에 정한 모델을 `<파일>.model`에 남긴다. 합성 재생이며 녹화가 아니다.
 const catalogFile = optionValue("--catalog");
 const catalog = catalogFile
   ? JSON.parse(await readFile(catalogFile, "utf8"))
@@ -100,6 +100,8 @@ async function heldAnswer(route, res) {
  */
 const recordAsked = (method, route) =>
   writeFile(catalogFile + ".asked", `${method} ${route}\n`, { flag: "a" });
+// 처음 `plugins`번의 plugin 요청은 빈 목록(활성화 중), 그 뒤는 `pluginBody`(없으면 활성화가 끝난 목록)다. 그동안 model 요청은 `before`(없으면 `{ data: [] }`)를 받는다.
+// 활성화 뒤 model 요청은 `after`를 차례로 받고 마지막을 되풀이한다. 본문이 `{ "raw": 문자열 }`이면 그 글자를 그대로 보낸다.
 async function catalogAnswer(method, route, res) {
   asked[route] += 1;
   await recordAsked(method, route);

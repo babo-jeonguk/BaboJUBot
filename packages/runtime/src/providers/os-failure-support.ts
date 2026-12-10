@@ -1,5 +1,5 @@
-// `vi.mock("node:os")` 대역의 factory가 이 파일을 불러오므로 `node:os`를 값으로 불러오는 모듈을 불러오지 않는다.
-// 그러면 대역이 만들어지기 전에 자기 자신을 기다려 시험이 불러오는 단계에서 멈춘다.
+// `vi.mock("node:os")` 대역의 factory가 이 파일을 불러오므로 `node:os`를 값으로 불러오는 모듈은 불러오지 않는다(`call-arming`은 값으로 불러오지 않는다).
+// 값으로 불러오면 대역이 만들어지기 전에 자기 자신을 기다려 시험이 불러오는 단계에서 멈춘다.
 import type * as osModule from "node:os";
 
 import { callArming, type ArmingOwner } from "@babojubot/process/call-arming";

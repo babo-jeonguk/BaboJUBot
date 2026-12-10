@@ -36,6 +36,7 @@ import {
 } from "./providers/program-watch-support.ts";
 import { type CallLimits } from "./providers/test-folders.ts";
 
+// 프로바이더 계약(contracts `RuntimeAdapter`)의 공통 검사: 장면 두 개로 같은 약속과 그 adapter가 선언한 일(`capabilities`)이 동작과 맞는지 본다.
 // 실행 맥락 조회와 Lead 대화 답장만 받는 작은 가짜 도구 HTTP 서버를 직접 띄우며, 그 밖의 도구는 501 `not_implemented`다.
 
 /** 신원은 공통 검사가 정하며, 같은 에이전트의 다음 실행 시도는 조직·에이전트를 그대로 두고 실행 시도 ID만 바꾼다. */
@@ -74,6 +75,7 @@ export type RuntimeContractOptions = {
   /** 세션 이어가기를 선언한 adapter는 꼭 준다. */
   unusableSession?: SessionState;
   /**
+   * 세션 이어가기를 선언한 adapter는 꼭 준다.
    * `plant(note)`가 세션에 말을 맡기고, 같은 에이전트의 다음 실행 시도 `recall`이 그 세션을 이어 가면 `recalled`가 참이다.
    * 같은 에이전트의 다른 세션에 맡긴 말과 세션 없이 시작했을 때는 거짓이어야 한다(최신 세션이 아니라 받은 세션을 이어 감).
    */
@@ -83,8 +85,8 @@ export type RuntimeContractOptions = {
     recalled: (evidence: RuntimeContractEvidence, note: string) => boolean;
   };
   /**
-   * `scene`은 끼워 넣은 말을 받으면 스스로 끝나는 요청이고, 받은 말이 그 실행 시도의 결과(종료 결과·답장)에 반영되면 `took`이 참이다.
-   * 받았다는 공개 활동은 반영의 근거가 아니므로 넘기지 않는다.
+   * 끼워 넣기를 선언한 adapter는 꼭 준다. `scene`은 끼워 넣은 말을 받을 때까지 일하다 받으면 스스로 끝나는 요청이다.
+   * 받은 말이 그 실행 시도의 결과(종료 결과·답장)에 반영되면 `took`이 참이다. 받았다는 공개 활동은 반영의 근거가 아니므로 넘기지 않는다.
    */
   steers?: {
     scene: RuntimeContractScene;
@@ -204,9 +206,9 @@ async function startFakeToolServer(
 const toolsSettleMs = 5_000;
 
 /**
- * 응답 모양(받음·완료)만으로는 선언한 일을 했다고 보지 않는다. 효과는 adapter가 주는 관찰 지점으로 결과·답장에서 확인한다.
- * 돌아온 뒤의 활동과 띄운 것, 어느 실행 시도에도 귀속되지 않고 띄운 것은 언제 오든 시험 끝에 실패로 드러난다.
- * adapter 안의 타이머가 활동을 내지 않는다는 것은 코드로 확인했을 뿐 신호로 보지 않는다.
+ * 응답 모양만으로는 선언한 일을 했다고 보지 않고 효과를 결과·답장에서 본다. 형식이 틀린 활동은 dispatcher가 버려 대시보드에서 사라지므로 형식도 본다.
+ * 돌아온 뒤의 활동과 띄운 것, 귀속 없이 띄운 것은 언제 오든 시험 끝에 실패로 드러난다. adapter 안 타이머가 활동을 내지 않음은 코드로만 확인했다.
+ * 지침 다시 넣기는 공개 결과로 보이지 않아 adapter 자체 검사가 확인하고, 미리 압축의 실행은 이 검사가 보지 않는다.
  */
 export function describeRuntimeContract(
   name: string,

@@ -27,6 +27,7 @@ export type Owner = {
   lateLaunches: Launch[];
   activities: unknown[];
   late: unknown[];
+  /** 돌아오기 전에는 없다. */
   readonly notEndedAtReturn: readonly Launch[] | undefined;
   /** 돌아온 뒤면 `late`에 남기고 거절한다(던짐). */
   record(activity: unknown): void;

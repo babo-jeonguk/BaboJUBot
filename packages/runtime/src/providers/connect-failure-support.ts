@@ -16,7 +16,8 @@ import {
 import { callArming } from "@babojubot/process/call-arming";
 
 // 닫은 포트에 다시 붙는 실제 연결은 그 사이 다른 프로그램이 그 번호를 잡으면 제품 결함 없이 실패하므로, 연결·서버 경계를 모듈 대역으로 감싼다.
-// 아무도 열지 않은 포트는 그 시험만의 자원이 아니므로 결함은 그 시험이 부른 제품 호출의 문맥에 묶는다. 정한 것이 없으면 진짜와 같다.
+// 아무도 열지 않은 포트는 그 시험만의 자원이 아니므로 결함은 그 시험이 부른 제품 호출의 문맥에 묶는다.
+// 결함을 건 동안에도 그 밖의 연결(시험이 띄운 listener, 파일 소켓)은 진짜로 간다.
 
 /** 단계는 소유자가 준 기한 하나를 받아 안의 차례 대기가 그것을 나눠 쓴다. */
 export type Owner = ArmingOwner & {
@@ -182,6 +183,7 @@ export function holdingTest(owner: Owner & Pick<ResourceOwner, "gate">) {
 /** 정한 것이 없으면 대역이 만든 서버도 진짜와 같다. */
 export const serverFaults = {
   /**
+   * `at`에 맞는 파일 소켓 서버의 닫기가 실제로 닫은 뒤 이 코드로 실패를 알린다(닫기 콜백의 오류).
    * 포트로 들은 서버는 대상이 아니고, 닫을 것이 없던 서버의 원래 오류(ERR_SERVER_NOT_RUNNING)는 그대로 넘긴다.
    * 기록은 닫기를 부를 때 잡은 결함에 남으므로, 닫기가 reset 뒤에 끝나도 다음 시험의 기록에 섞이지 않는다.
    */
@@ -194,7 +196,10 @@ export const serverFaults = {
         closing: Promise<RealClose>[];
       }
     | undefined,
-  /** 시험이 닫기가 시작된 뒤의 순간을 상태로 붙잡을 때 쓴다. */
+  /**
+   * `at`에 맞는 서버의 닫기를 `held`가 풀릴 때까지 미루고(그 뒤에는 위 `close` 결함까지 그대로), 미룬 닫기마다 `heldClose`를 그 주소로 부른다.
+   * 시험이 닫기가 시작된 뒤의 순간을 상태로 붙잡을 때 쓴다.
+   */
   holdClose: undefined as
     { at: (address: string) => boolean; held: Gate } | undefined,
   heldClose: vi.fn<(address: string) => void>(),
@@ -365,6 +370,8 @@ async function releaseHeld({ socket, closed }: ReturnType<typeof heldSocket>) {
   await closed;
 }
 
+// 시험 파일에서: `vi.mock("node:net", async (importOriginal) => (await import("./connect-failure-support.ts")).failingNet(await importOriginal()))`.
+// `http.request`로 붙는 코드면 `node:http`와 `failingHttp`를 건다.
 export function failingNet(real: typeof netModule) {
   const passThrough = real.connect as (...args: unknown[]) => netModule.Socket;
   const connect = ((...args: unknown[]) => {
@@ -487,6 +494,10 @@ const listenCalls = callArming<ListenFault>();
 /** 닫기 대역은 불린 순간 `serverFaults.close`(경로로 고른 결함)가 없으면 이 문맥의 결함을 잡는다. */
 const closeCalls = callArming<CloseFault>();
 
+/**
+ * `call`(그 시험이 부른 것, 그것이 만든 중계의 처리기 포함)이 `port`로 붙는 연결(`net.connect`·`createConnection`·`http.request`)을 실패시킨다.
+ * 실패는 실제 연결 오류와 같은 모양(`code`·`syscall`)이고, 실패시킨 대상(`dialed`)과 호출의 결과를 돌려준다.
+ */
 export function failingConnectsDuring<T>(
   owner: Owner,
   { port, code }: { port: number; code: string },
@@ -613,8 +624,8 @@ function ownKeptRelays(
 }
 
 /**
- * `at`은 그 시험만의 경로(그 시험이 연 중계의 소켓)를 골라야 한다.
- * `closing`은 시험이 이미 시작한 닫기면 그 promise를 그대로 돌려준다: hub의 `close`는 남은 중계만 닫는다.
+ * `at`에 맞는 중계 서버의 닫기가 실패를 알리게 한다(서버는 실제로 닫힌다). `at`은 그 시험만의 경로(그 시험이 연 중계의 소켓)를 골라야 한다.
+ * `closing`은 그 중계들의 닫기 전부가 끝나는 promise를 돌려준다. 시험이 이미 시작한 닫기면 그 promise를 그대로 준다: hub의 `close`는 남은 중계만 닫는다.
  */
 export function failingRelayCloses(
   owner: Owner,

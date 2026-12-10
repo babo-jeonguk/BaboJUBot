@@ -1,6 +1,6 @@
-// Fake `docker` (never talks to a daemon). argv: <stateDir> <programs JSON> <docker args...>; every call is logged to <stateDir>/calls.jsonl.
-// `run` runs programs[<program>] here with the container env and workdir; <stateDir>/pass-output shares its output, BABOJUBOT_INBOUND_PORT stands in for relay.mjs.
-// `rm` records `relayOpen` (fails with <stateDir>/rm-fails); `info`, `image inspect`, `context inspect` print their <stateDir> files or local defaults.
+// Fake `docker` that never talks to a daemon. argv: <stateDir> <programs JSON> <docker args...>.
+// Every call is one JSON line in <stateDir>/calls.jsonl: { args, env }, env being the container env of a `run`.
+// `run ... <image> <program> <args...>` runs programs[<program>] on this machine with that env and --workdir, forwarding stdin, stdout and signals.
 import { spawn } from "node:child_process";
 import {
   appendFileSync,
@@ -87,6 +87,8 @@ if (verb === "run") {
     (mount) => mount.target === "/run/babojubot"
   )?.source;
   if (relay) writeFileSync(path.join(stateDir, "relay-dir"), relay);
+  // With BABOJUBOT_INBOUND_PORT it stands in for the image's relay.mjs: once the program prints a `{"url":"http://127.0.0.1:N"}` frame,
+  // it keeps connections open to the relay folder's inbound.sock and joins each to port N on its first byte.
   const inbound = Boolean(env.BABOJUBOT_INBOUND_PORT);
   /**
    * @param {string} folder the relay folder (the `/run/babojubot` mount source)
@@ -112,6 +114,8 @@ if (verb === "run") {
       if (!used) setTimeout(() => offer(folder, port), 100).unref();
     });
   };
+  // With <stateDir>/pass-output the program shares this program's output directly, and this program ends when the program ends,
+  // even if a child it left keeps that output open.
   const passOutput = existsSync(path.join(stateDir, "pass-output"));
   const mapped =
     program === undefined || !Object.hasOwn(programs, program)
@@ -157,6 +161,8 @@ if (verb === "run") {
     process.exit(await afterOutput(code ?? (signal ? 137 : 1)))
   );
 } else {
+  // `rm` records whether the last run's relay socket (egress.sock) still existed. With <stateDir>/rm-fails it fails and the container stays,
+  // so `inspect` finds it; otherwise `inspect` answers "No such container".
   const failing = existsSync(path.join(stateDir, "rm-fails"));
   if (verb === "rm") {
     let relayOpen = false;
@@ -182,6 +188,8 @@ if (verb === "run") {
     process.stderr.write(`Error: No such container: ${args.at(-1)}\n`);
     process.exit(await afterOutput(1));
   }
+  // `info`, `context inspect` and `image inspect` print <stateDir>/info.json, context-host and runner-version, or a local Linux engine,
+  // the local socket and "2".
   const stored = (file, fallback) => {
     try {
       return readFileSync(path.join(stateDir, file), "utf8").trim();

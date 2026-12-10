@@ -26,7 +26,7 @@ import { recordedEndLimitMs } from "./recovery.ts";
 import type { CallLimits } from "./test-folders.ts";
 import { createRelayHub } from "./relay.ts";
 
-/** 느린 실행기를 감당하게 잡는다. */
+/** 시험 안의 보고하는 기다림 하나의 상한. 느린 실행기를 감당하게 잡는다. */
 export const waitMs = 10_000;
 /** 시험 폴더·가짜 프로그램 시작, 보고하는 기다림으로 감싸지 않은 실행 하나의 몫이다. 바쁜 기기에서는 평소 1초 안쪽인 실행이 6.6초까지 걸렸다. */
 export const unreportedRunMs = 15_000;

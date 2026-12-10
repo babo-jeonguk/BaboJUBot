@@ -1,6 +1,6 @@
 // Synthetic Codex for the login refresh tests; no network. Usage: codex-refresh.mjs <log file> <ok|slow|fail|fail-once|silent|exit|stall>.
-// ok/slow write a new login over the CODEX_HOME/auth.json link target (renamed over it, like Codex) and log a line; fail errors and changes nothing.
-// silent never answers `account/read`, exit ends (code 1), stall answers after 700 ms; fail-once fails once (leaving `<log>.failed`), then acts like ok.
+// As `app-server` it answers initialize and `account/read` with `refreshToken: true`. ok/slow write a login whose token expires in an hour over the auth.json link
+// target (renamed over it, like Codex) and log a line; fail errors and changes nothing; fail-once fails once (leaving `<log>.failed`), then acts like ok.
 import { createInterface } from "node:readline";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import {
@@ -68,6 +68,7 @@ input.on("line", async (line) => {
       out({ id: frame.id, result: { account: null } });
       return;
     }
+    // silent never answers `account/read`, exit ends (code 1) instead of answering it, and stall answers initialize and `account/read` each after 700 ms.
     if (mode === "silent") return;
     if (mode === "exit") process.exit(await afterOutput(1));
     if (mode === "stall") await pause(700);
