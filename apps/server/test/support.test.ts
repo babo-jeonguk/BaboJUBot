@@ -106,8 +106,7 @@ describe("waiting for owned waits together", () => {
   });
 });
 
-// 안에서 트리를 돌리는 제품 호출의 거절이 트리 끝을 확인하지 못한 것(`TreeStopFailure`)이면, 시험이 기대한 거절이어도 정리는 실패하고 폴더를 남긴다.
-// 받은 거절로만 치면 아직 돌 수 있는 트리 밑에서 폴더를 지운다. 트리가 끝난 뒤의 거절(제품의 거부)은 받으면 그대로 끝난 것이다.
+// 기대한 거절이어도 받은 거절로만 치면 아직 돌 수 있는 트리 밑에서 폴더를 지운다. 트리가 끝난 뒤의 거절(제품의 거부)은 받으면 그대로 끝난 것이다.
 describe("a product call that runs a tree", () => {
   // 정리가 그 끝을 확인하는 시한은 본문이 읽기를 기다리는 이름 값(`pinnedReadMs`)이다.
   // 소유자 기본값(10초)이면 본문이 먼저 실패한 길에서 정상 길의 읽기(제품 상한 30초 + 서버 작업 하나)를 끝나지 않았다고 알린다.
@@ -249,7 +248,6 @@ it(
     // 끝은 서버의 자기 보고가 아니라 들었던 주소의 연결 거부로 본다(정리가 끝난 소유자 대신 파일 소유자가 확인 소켓을 맡는다).
     await confirmPortRefuses(owner, served.baseUrl, "the cleaned up server");
     expect(existsSync(served.dataDir)).toBe(false);
-    // 닫힌 소유자는 서버를 시작하지 않는다.
     expect(() =>
       acquireServer(driven, { db: served.db, dataDir: served.dataDir })
     ).toThrow(failureOf(TestResourceFailure, { code: "CLOSED" }));
@@ -277,7 +275,6 @@ it(
   servedTestMs + eventuallyMs
 );
 
-// 듣기 전 실패는 다른 길로 볼 주소가 없어 끝을 확인하지 못한 것으로 둔다(fail closed).
 it(
   "rejects with the start error and keeps the folder when a start that may fail fails before listening",
   async () => {
@@ -343,7 +340,6 @@ it(
   failingServedTestMs
 );
 
-// 실패를 기대하지 않은 시작이 거절되면 그 끝을 확인하지 않는다(fail closed): 정리는 실패하고 폴더를 남긴다.
 it(
   "keeps the folder and fails the cleanup when a start that was not expected to fail fails",
   async () => {
@@ -393,7 +389,6 @@ it(
       id: "held",
       adapter: {
         ...fake!.adapter,
-        // 서버를 닫으면 멈춤 신호로 끝난다.
         checkReadiness: (signal) =>
           new Promise((_, reject) =>
             signal.addEventListener("abort", () => reject(signal.reason), {
@@ -415,20 +410,17 @@ it(
         waiting: [{ stage: expect.any(String), code: "SETTINGS_CHANGE" }],
       })
     );
-    // 서버는 얻은 것이라 정리가 끈다. 끈 것을 확인한 뒤에만 폴더를 지운다.
     await driven.cleanup();
     expect(existsSync(dataDir)).toBe(false);
   },
   servedTestMs
 );
 
-// 넘겨받은 데이터 폴더는 넘긴 쪽이 치운다. 시험 서버의 소유자는 그 폴더를 지우지 않는다(다른 소유자가 만든 폴더를 여러 서버가 차례로 쓴다).
-// 폴더를 쓰는 서버는 시험 소유자의 것이라, 이 파일의 소유자는 그 정리가 끝을 확인한 뒤에만 폴더를 넘겨받는다. 그 전에 실패하면 실행 단위
-// 폴더 아래에 남고 시험 실행의 정리가 지운다.
+// 다른 소유자가 만든 폴더를 여러 서버가 차례로 쓰므로 시험 서버의 소유자는 그 폴더를 지우지 않는다.
+// 넘겨받기 전에 실패하면 폴더는 실행 단위 폴더 아래에 남고 시험 실행의 정리가 지운다.
 it(
   "leaves a data folder it was given to the owner that made it",
   async () => {
-    // 넘겨줄 폴더는 이 파일의 소유자가 만들기만 한다(스스로 끝나는 획득). 지우기는 시험 소유자의 정리가 끝을 확인한 뒤에 넘겨받는다.
     const dataDir = await owner.within(
       owner.acquire(
         () => fsp.mkdtemp(path.join(testRunFolder(), "babojubot-given-")),
@@ -459,8 +451,7 @@ it.each([-1, Number.POSITIVE_INFINITY, Number.NaN])(
   servedTestMs
 );
 
-// 서버 끄기가 거절하면 끝을 확인하지 못한 것이다(fail closed): 끄기는 모든 단계를 시도하고 실패를 모아 던지므로 어느 단계가 남았는지는
-// 오류 정체로만 가를 수 있고, 프로세스 안 단계는 바깥에서 볼 길이 없다. 정리는 실패하고 폴더를 남긴다.
+// 끄기는 모든 단계를 시도하고 실패를 모아 던지므로 어느 단계가 남았는지는 오류 정체로만 가를 수 있고, 프로세스 안 단계는 바깥에서 볼 길이 없다.
 it(
   "keeps the folder and fails the cleanup when the server's stop fails",
   async () => {
@@ -473,7 +464,6 @@ it(
       dataDir,
       notificationChannels: [closingChannel(() => Promise.reject(refused))],
     });
-    // 본문이 청한 끝은 끄기의 실패를 그대로 받고, 정리는 같은 끝을 받는다.
     await expect(served.stopServer()).rejects.toBe(refused);
     await expect(driven.cleanup()).rejects.toBe(refused);
     expect(existsSync(dataDir)).toBe(true);
@@ -481,8 +471,6 @@ it(
   servedTestMs
 );
 
-// Event stream 구독은 받은 것을 연결이 실패하지 않았을 때만 관측 결과로 내준다(끊긴 연결의 마지막 값을 정상 관측값으로 보지 않는다).
-// 실제 로컬 WebSocket 서버가 정상 frame(준비·Event·설정 신호) 뒤 연결을 깨뜨린다.
 describe("an Event stream subscription", () => {
   const event: Event = {
     id: 1,
@@ -537,7 +525,7 @@ describe("an Event stream subscription", () => {
     });
   });
 
-  // 서버가 연결을 깨뜨린 뒤 구독에 묻는다. 읽지 못한 frame은 순서 표시(pong)보다 먼저 오고, 끊긴 연결에는 pong이 오지 않는다.
+  // 읽지 못한 frame은 순서 표시(pong)보다 먼저 오고, 끊긴 연결에는 pong이 오지 않는다.
   it.each([
     {
       breaking: "an unreadable frame",
@@ -563,7 +551,6 @@ describe("an Event stream subscription", () => {
   // 기한의 늦은 실패가 되어 시험 실행을 깨뜨린다. 닫힘은 걸린 기다림과 그 뒤의 기다림을 곧바로 끝낸다.
   it("ends the waits on it as soon as the test ends it through its owner, and refuses new ones", async () => {
     const { subscription } = await subscribed(owner);
-    // 끊기는 소유자가 쥔다: 구독은 소유자가 얻은 그 값이라 본문은 `owner.end(구독)`으로 청한다.
     // @ts-expect-error -- 구독은 닫기(`close`)를 드러내지 않는다.
     expect(subscription.close).toBeUndefined();
     // @ts-expect-error -- 소유자의 놓기가 쓰는 끊기(`destroy`)도 형이 감춘다(실행 값에는 있다).
@@ -589,7 +576,7 @@ describe("an Event stream subscription", () => {
     ).rejects.toThrow("the test closed the Event stream");
   });
 
-  // 기다리는 쪽의 기한이 지나면 그 기한의 실패로 기다림을 끝낸다(`signal`): 기한이 던진 그 실패라 기한이 다시 알리지 않는다.
+  // 기한이 던진 그 실패로 끝나므로 기한이 다시 알리지 않는다.
   it("ends a wait with the reason of the signal that stopped it", async () => {
     const { subscription } = await subscribed(owner);
     const stopped = new AbortController();

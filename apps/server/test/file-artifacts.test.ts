@@ -197,7 +197,6 @@ it(
         { code, message: expect.any(String) },
       ])
     );
-    // MCP도 같은 거부를 같은 모양으로 돌려준다.
     const refusedMcp = await t.request(
       "POST",
       "/api/tools/mcp",
@@ -222,7 +221,6 @@ it(
       }
     );
     expect(refusedMcp.body.result.isError).toBe(true);
-    // 코드와 안내 문장이 두 전송에서 같다.
     expect(refusedMcp.body.result.structuredContent).toEqual(refusedHttp.body);
     expect(refusedHttp.body.error).toEqual({
       code: "file_not_found",
@@ -289,8 +287,7 @@ it(
     gate.open();
     await t.drain();
     await t.stopServer();
-    // 작업 폴더 하나를 지우는 폴더 단계다. 실제 지우기를 소유자가 얻고 같은 시한(`workspaceFolderMs`)으로 기다린다: 넘겨도 정리가 그
-    // 끝을 확인한 뒤에만 폴더를 지운다.
+    // 작업 폴더 하나를 지우는 폴더 단계 하나다(시험 시한에 `workspaceFolderMs`로 더한다).
     await ownedStep(
       owner,
       "the work folder being removed",
@@ -349,7 +346,7 @@ it(
       broken.id,
       "shared"
     );
-    // 폴더 하나를 지우는 폴더 단계다(실제 지우기를 소유자가 얻고 같은 시한으로 기다린다).
+    // 폴더 하나를 지우는 폴더 단계 하나다(시험 시한에 `workspaceFolderMs`로 더한다).
     await ownedStep(
       owner,
       "the shared folder being removed",

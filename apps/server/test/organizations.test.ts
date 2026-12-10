@@ -237,7 +237,7 @@ describe("Event stream scopes", () => {
       await expect(
         t.subscribe({ kind: "all" }, { origin: "http://evil.example" })
       ).rejects.toThrow(/403/);
-      // 같은 출처는 연결된다(그 연결은 정리가 끊는다).
+      // 같은 출처는 연결된다.
       await t.subscribe({ kind: "all" }, { origin: t.baseUrl });
     },
     serverTestMs(2)

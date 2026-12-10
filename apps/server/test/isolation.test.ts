@@ -142,10 +142,7 @@ describe("isolation switch", () => {
   );
 });
 
-/**
- * 중계 소켓으로 보낸 요청 하나의 답을 상한 안에서 기다린다. `answered`가 답을 받는 법을 정하고, 요청 오류·상한은 실패다. 요청은
- * 만든 직후 소유자가 얻어(`acquireClosable`), 상한이 지나도 그 정리가 끊고 닫힘을 확인한다.
- */
+/** 중계 소켓으로 보낸 요청 하나의 답을 상한 안에서 기다린다. `answered`가 답을 받는 법을 정하고, 요청 오류·상한은 실패다. */
 async function untilAnswered<T>(
   request: http.ClientRequest,
   answered: (
@@ -307,8 +304,6 @@ function fakeDocker(
         eventuallyMs,
         "the isolation probe's relay session was not ready"
       );
-      // 답 전에 끝난 연결 오류(코드가 있는 시스템·파서 오류)는 접지 않고 원인 코드로 답한다. 코드가 없는 실패(닫힌 소유자가 연결을
-      // 만들지 않음, 답의 상한)는 중계의 답이 아니라 시험 장치의 실패라 값으로 바꾸지 않고 다시 던진다.
       const failed = (error: unknown): RelayAnswer => {
         if (!fromConnection(error)) throw error;
         return { failed: failureCode(error) };
@@ -405,9 +400,8 @@ function realConnection(
             eventuallyMs,
             "the run's relay session was not ready"
           );
-          // 컨테이너 안 시작 프로그램처럼 loopback 포트를 tools.sock에 잇는다. 이 실행 시도의 정리가 소유한다.
-          // 다리가 받은 오류 가운데 상대가 떠난 끊김(`isDisconnect`)이 아닌 것은 기록해 두고, 다리를 닫는 같은 정리 단계가 그것들을
-          // 원인으로 실패한다. 다리는 오류에 반대쪽을 끊으므로 연결을 쓰는 쪽에는 끊김만 보이고 원인은 여기에만 남는다.
+          // 다리가 받은 오류 가운데 상대가 떠난 끊김(`isDisconnect`)이 아닌 것은 기록해 두고, 다리를 닫는 같은 정리 단계가 그것들을 원인으로 실패한다.
+          // 다리는 오류에 반대쪽을 끊으므로 연결을 쓰는 쪽에는 끊김만 보이고 원인은 여기에만 남는다.
           const unexpected = vi.fn<(error: Error) => void>();
           const noted = (error: Error) => {
             if (!isDisconnect(error)) unexpected(error);
@@ -429,7 +423,6 @@ function realConnection(
                 const upstream = net.connect(
                   path.join(session.directory, "tools.sock")
                 );
-                // 한쪽이 끝나면 다른 쪽도 끊는다. 다리를 닫을 때 받은 연결(`client`)을 끊으면 그 상류도 함께 끝난다.
                 client.once("close", () => upstream.destroy());
                 upstream.once("close", () => client.destroy());
                 client.on("error", (error) => {
@@ -465,13 +458,9 @@ function realConnection(
   };
 }
 
-// 중계의 CONNECT 답은 손으로 읽거나 정규식으로 접지 않고 node:http가 읽은 상태·거부 이유 머리 그대로 본다.
-// 실제 로컬 서버가 중계 소켓 자리에서 제품 중계와 같은 답을 보낸다. 502(정책은 열었지만 목적지 연결 실패)와 주소 확인이 아닌 이유의 403은 막힘이 아니다.
+// 502(정책은 열었지만 목적지 연결 실패)와 주소 확인이 아닌 이유의 403은 막힘이 아니다.
 describe("a CONNECT over the relay socket", () => {
-  /**
-   * `egress.sock` 자리에서 CONNECT마다 `answer`를 보내는 로컬 서버의 폴더. 폴더와 서버 닫기는 만든 직후 시험 소유자에 맡긴다(서버가 늦게
-   * 얻은 것이라 먼저 닫히고, 폴더는 그 닫힘을 확인한 뒤에만 지워진다). 닫지 못하면 폴더를 남기고 그 실패를 알린다.
-   */
+  /** `egress.sock` 자리에서 CONNECT마다 `answer`를 보내는 로컬 서버의 폴더. */
   async function answering(answer: string) {
     const directory = await owner.within(
       owner.make("babojubot-egress-"),
@@ -594,7 +583,6 @@ describe("isolated runs", () => {
             health: (await overSocket(owner, tools, "/api/health")).status,
             settings: (await overSocket(owner, tools, "/api/providers")).status,
             tools: (await mcp(session.directory)).status,
-            // 다른 조직·실행 시도의 중계로는 이 실행 시도의 토큰을 쓰지 못한다.
             otherRelay: (await mcp(other.directory)).status,
             // 인증 중계도 이 경로에 있고, 실행 시도 권한이 없는 요청은 상류 전에 거부한다.
             credentialRelay: (
@@ -615,7 +603,6 @@ describe("isolated runs", () => {
       });
       const { createOrganization, readinessOf, runsOf } = helpers(t);
 
-      // 꺼져 있으면 지금처럼 이 컴퓨터에서 돌고 조직 도구는 사용자 API 주소다.
       const before = await createOrganization("real");
       await t.drain();
       expect(received).toHaveLength(1);
@@ -639,7 +626,6 @@ describe("isolated runs", () => {
       expect(isolated.execution).toBe("container");
       // 컨테이너 안에서 본 주소다. 이 컴퓨터에는 조직 도구 listener가 따로 없다.
       expect(isolated.access.toolsBaseUrl).toBe(containerToolsOrigin);
-      // 중계에는 조직 도구만 있다. 사용자 경로는 없다.
       expect(checks).toEqual([
         {
           health: 404,
@@ -649,7 +635,6 @@ describe("isolated runs", () => {
           credentialRelay: 401,
         },
       ]);
-      // 사용자 API에는 인증 중계가 없다.
       expect(
         await ownedStep(
           owner,
@@ -667,9 +652,7 @@ describe("isolated runs", () => {
       ).toBe(404);
       expect((await runsOf(org.id))[0]!.status).toBe("completed");
 
-      // 안전 확인은 사용자 API와 DB 포트를 직접·중계 양쪽에서 막혀야 할 곳으로 시험했다.
       expect(fake.probes.length).toBeGreaterThan(0);
-      // 그때 서버가 붙인 중계는 금지 목적지마다 주소 확인으로 거부했고(502·다른 이유의 거부가 아님), 조직 도구는 HTTP로 답했다.
       // 가짜 Docker가 서버에 돌려준 확인 결과는 시험이 정한 값이라, 중계의 실제 답은 여기서 기대값과 직접 비교한다.
       expect(fake.answers).toHaveLength(fake.probes.length);
       for (const [index, { tools, forbidden }] of fake.answers.entries()) {
@@ -695,7 +678,7 @@ describe("isolated runs", () => {
     isolationTestMs(9 + 8, 1)
   );
 
-  // 로그인 원본을 컨테이너에 넣지 않으므로, 격리를 켜면 기존 구독으로 검증된 인증 중계가 없는 연결은 준비안됨이다.
+  // 로그인 원본을 컨테이너에 넣지 않으므로 검증된 인증 중계가 없는 연결은 격리에서 돌 수 없다.
   it(
     "shows a real connection without a verified credential relay as not ready under isolation and starts none of its runs",
     async () => {
@@ -850,7 +833,6 @@ describe("isolated runs", () => {
       reason: "isolation_unsafe",
     },
     {
-      // 확인하지 못한 검사가 있으면 안전하다고 보지 않는다(fail closed).
       name: "the test container could not complete a check",
       docker: () => fakeDocker({ unverified: ["proxied"] }).docker,
       reason: "isolation_unavailable",
@@ -886,7 +868,7 @@ describe("isolated runs", () => {
         .poll(() => readinessOf("fake"), recheck)
         .toMatchObject({ status: "ready", reason: null, checking: false });
 
-      // 준비안됨이어도 고를 수 있지만, 안전하지 않은 구성으로는 컨테이너도 이 컴퓨터도 실행하지 않는다.
+      // 준비안됨이어도 연결을 고를 수 있다.
       const org = await createOrganization("real");
       await t.drain();
       expect(received).toEqual([]);
@@ -927,7 +909,7 @@ describe("isolated runs", () => {
 });
 
 describe("organization network allow list", () => {
-  /** 연결 수를 세는 loopback echo listener. 시험 소유자가 얻고 정리가 닫는다. */
+  /** 연결 수를 세는 loopback echo listener. */
   async function echo() {
     const accepted: net.Socket[] = [];
     const server = await acquireListener(
@@ -976,7 +958,6 @@ describe("organization network allow list", () => {
       expect(await get(`/api/organizations/${org.id}/network-policy`)).toEqual(
         expected
       );
-      // 그대로인 명령은 Event를 남기지 않는다.
       expect((await put(expected)).status).toBe(200);
       const changes = eventListSchema
         .parse(await get(`/api/organizations/${org.id}/events`))
@@ -1051,7 +1032,6 @@ describe("organization network allow list", () => {
         port: target.port,
         addresses: ["127.0.0.1", "::1"],
       };
-      // 연 중계는 바로 시험 소유자가 맡는다. 시험 안에서 먼저 닫아도 된다(닫기는 한 번만 돈다).
       const relayFor = (organizationId: string, agentId: string) =>
         owner.acquire(
           () =>
@@ -1063,7 +1043,6 @@ describe("organization network allow list", () => {
           "a relay session"
         );
 
-      // 계획 수립 중에는 목록에 있어도 연구 목적지를 열지 않는다.
       const planning = await create("승인 전 조직");
       await t.request(
         "PUT",
@@ -1095,14 +1074,12 @@ describe("organization network allow list", () => {
         eventuallyMs,
         "the researching organization's relay session was not ready"
       );
-      // 열린 터널은 이 시험의 정리가 소유한다(`connectOver`). 중계가 끊기를 기다리다 시험이 끝나도 남지 않는다.
       const open = await connectOver(
         owner,
         relay.directory,
         `localhost:${target.port}`
       );
       expect(open.status).toBe(200);
-      // 다른 조직의 목록은 이 조직의 중계에 쓰이지 않는다.
       const other = relayFor(planning.id, planning.agents[0]!.id);
       await within(
         other.ready,
@@ -1121,7 +1098,6 @@ describe("organization network allow list", () => {
       });
       await owner.end(other);
 
-      // 목적지를 지우기 전에는 터널이 아직 열려 있다. 중계가 일찍 닫았으면 그 이유로 실패한다.
       expect(open.tunnel.socket.closed).toBe(false);
       expect(
         (
@@ -1151,7 +1127,6 @@ describe("organization network allow list", () => {
       });
       expect(target.accepted).toHaveLength(1);
 
-      // 단계가 바뀌어 연구 목적지가 닫혀도(중단) 열린 연결을 끊는다.
       await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
         destinations: [entry],
       });
@@ -1161,7 +1136,6 @@ describe("organization network allow list", () => {
         `localhost:${target.port}`
       );
       expect(again.status).toBe(200);
-      // 멈추기 전에는 터널이 아직 열려 있다.
       expect(again.tunnel.socket.closed).toBe(false);
       expect(
         (await t.request("POST", `/api/organizations/${org.id}/stop`, {}))

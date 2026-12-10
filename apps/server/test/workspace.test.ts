@@ -62,8 +62,6 @@ const stoppedBySignal = () => ({
   stopped: "limit",
 });
 
-// 진행 중인 덧붙이기와 읽기(`acquire`)가 모두 끝난 것을 확인한 뒤에만 폴더를 지운다. 확인하지 못하면 폴더를 남기고 그 실패를 알린다.
-// 정리 실패는 hook 오류로 따로 보고되어 시험의 단언 실패를 가리지 않는다.
 const folders = testFolders(afterEach, folderOwner);
 
 // 링크를 만들 수 없는 파일 시스템(FAT32)에서는 링크가 필요한 시험을 건너뛴다. 그 볼륨의 링크 없는 경계 사례는
@@ -78,7 +76,6 @@ async function folder() {
     workspaceFolderMs,
     "the workspace folder was not made"
   );
-  // 시험이 거는 읽는 프로세스 결함은 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 끈다(끄기를 읽기보다 먼저 맡긴다).
   folders.own(async () => {
     tree.fault = undefined;
   }, "turning the file reader fault off");
@@ -90,7 +87,6 @@ async function folder() {
   );
   return { root, shared };
 }
-/** 읽기의 획득. 소유자에 등록한 뒤 시작해, 시험이 끊겨도 정리가 그 끝(읽는 프로세스 포함)을 확인한 뒤 폴더를 지운다. */
 const acquiredRead = (root: string, relative: string) =>
   acquireTreeCall(
     folders,
@@ -98,7 +94,6 @@ const acquiredRead = (root: string, relative: string) =>
     "a read of the data folder",
     pinnedReadMs
   );
-/** 읽기의 결과. 획득을 끝 확인 시한과 같은 이름의 상한(`pinnedReadMs`)으로 기다린다. */
 const read = (root: string, relative: string) =>
   ownedTreeCall(
     folders,
@@ -106,11 +101,7 @@ const read = (root: string, relative: string) =>
     `the read of ${relative}`,
     pinnedReadMs
   );
-/**
- * 읽기가 기대한 대로 거절하기를 소유자의 `rejection`으로 받는다(받은 거절은 정리가 다시 알리지 않는다).
- * 시한은 읽는 프로세스의 제품 상한(`pinnedReadLimitMs`)에 서버가 그 끝을 받아 거절하기까지의 서버 작업 하나(`eventuallyMs`)를 더한 `pinnedReadMs`다.
- * 실제 읽는 프로세스가 상한에 닿는 길은 기대한 거절이 아니라 시험이 그 문구로 실패하고, 끝나지 않은 트리는 정리가 확인한다.
- */
+/** 받은 거절은 정리가 다시 알리지 않는다. 읽는 프로세스가 상한에 닿는 길은 기대한 거절이 아니라 시험이 그 문구로 실패한다. */
 const refusedRead = (root: string, relative: string) =>
   folders.rejection(
     acquiredRead(root, relative),
@@ -118,7 +109,6 @@ const refusedRead = (root: string, relative: string) =>
     "the read did not fail"
   );
 const content = async (root: string, relative: string) => {
-  // 받는 길도 거절 길(`refusedRead`)과 같은 상한으로 기다린다(`read`).
   const result = await read(root, relative);
   if (!result.ok) throw new Error(`${relative} was refused: ${result.refusal}`);
   return result.snapshot.content;
@@ -187,7 +177,6 @@ withLinks.each(["shared", "."])(
       JSON.stringify({ version: 1, organizationId: "organization-two" })
     );
     await writeFile(path.join(other, "secret.md"), "다른 조직");
-    // 폴더 지우기는 저마다 지우기 시한(`remove`, `removeRetries.removeTimeoutMs`) 안에 끝나지 않으면 그 폴더를 밝혀 실패한다.
     await remove(folders, shared);
     if (replaced === "shared") await symlink(other, shared);
     else {
@@ -396,7 +385,6 @@ it(
   readTestMs(1)
 );
 
-// 셸에서 흔히 쓰는 절대 경로도 작업 폴더 안을 가리키면 받는다. 경계는 실제 경로로 정하므로 밖은 그대로 거부한다.
 withLinks(
   "accepts an absolute path inside the working folder and refuses one outside",
   async () => {
@@ -472,7 +460,6 @@ withLinks(
   readTestMs(1)
 );
 
-// 경로 끝의 구분자·`.`·겹친 구분자 같은 표기도 운영체제와 같게 다룬다. 운영체제가 열지 못하면 거부하고, 열면 같은 내용이다.
 // Linux·macOS는 파일 뒤에 `/`나 `/.`가 남으면 폴더가 아니므로 열 수 없다(ENOTDIR).
 // Windows는 입력한 경로의 끝 구분자는 떼고 열지만, 끝이 구분자인 링크 대상은 열지 못한다.
 withLinks(
@@ -504,7 +491,6 @@ withLinks(
       `${shared}${sep}${sep}dir${sep}a.md`,
       `${shared}${sep}`,
     ];
-    // 어긋난 표기를 한 번에 모두 보인다.
     const results = await allOwned(
       cases.map((requested) => read(root, requested))
     );
@@ -622,7 +608,6 @@ withLinks(
   readTestMs(2)
 );
 
-// 절대 경로의 작업 폴더 부분은 이름 그대로 같아야 한다. 그 안에 `..`를 섞어 돌아오는 드문 경로는 폴더 밖으로 본다.
 // Windows는 운영체제처럼 글자로 먼저 줄이므로 작업 폴더 안의 파일이다.
 it(
   "refuses an absolute path that wanders out of the working folder part and back, except on Windows",
@@ -637,7 +622,6 @@ it(
   readTestMs(1)
 );
 
-// 작업 폴더 밖은 그곳에 무엇이 있는지 보지 않고 거부한다. 있든 없든, 링크로 가리키든 같은 응답이다.
 withLinks(
   "refuses every path outside the working folder the same way, whether or not something is there",
   async () => {
@@ -665,7 +649,6 @@ withLinks(
         requests.map((requested) => [requested, refusal("path_outside_folder")])
       );
     await refusedAll(outside);
-    // 밖을 가리키는 링크도 대상이 있든 없든 같다. 폴더를 가리키는 링크를 거쳐도 같다.
     await symlink(
       path.join(root, "outside.md"),
       path.join(shared, "to-file.md")
@@ -708,14 +691,12 @@ withLinks(
         file: { path: path.join("data", "deep", "a.md") },
       },
     });
-    // 링크가 가리키는 곳에 없는 파일은 그대로 없는 파일이다.
     await symlink("data/none.md", path.join(shared, "dangling.md"));
     expect(await read(root, "dangling.md")).toEqual(refusal("file_not_found"));
   },
   readTestMs(2)
 );
 
-// 돌고 도는 링크는 없는 파일이 아니라 링크 문제로 알린다.
 withLinks(
   "names a link loop",
   async () => {

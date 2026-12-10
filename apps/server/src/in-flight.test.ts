@@ -56,7 +56,7 @@ describe("trackHandlers", () => {
       held.handle
     );
     const url = await serve(app);
-    // 요청은 서버보다 늦게 얻어 먼저 놓인다. 처리기에 닿기 전에 요청이 끝나면 도착을 기다리지 않고 그 끝으로 실패한다(`arrived(…, unless)`).
+    // 요청은 서버보다 늦게 얻어 서버보다 먼저 놓인다.
     const answered = owner.acquire(
       async () => (await fetch(url + path)).text(),
       "ends by itself",
@@ -70,7 +70,7 @@ describe("trackHandlers", () => {
     );
     expect(inFlight.pending()).toEqual([`GET ${path}`]);
     held.release();
-    // 답은 처리기가 끝난 뒤에 닿는다. 요청은 그 응답이 끝날 때 빠진다(응답의 끝은 받는 쪽이 본문을 받은 뒤에 서버에 알려질 수 있다).
+    // 응답의 끝은 받는 쪽이 본문을 받은 뒤에 서버에 알려질 수 있어, 답을 받은 뒤에도 요청이 빠지기를 기다린다.
     expect(
       await owner.within(answered, eventuallyMs, `GET ${path} did not end`)
     ).toBe("ok");

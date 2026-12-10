@@ -117,10 +117,6 @@ function failAt(
   return armed;
 }
 
-/**
- * 시험 서버와 그 DB를 쓰는 transaction의 소유자. 정리 사슬 하나가 진행 중인 transaction의 끝을 시한 안에서 확인한 뒤 서버를 닫고
- * (DB 닫기 포함) 결함 칸을 비운다. 서버는 `serveTest`가 같은 소유자로 얻으므로, 결함 칸을 비우는 이 단계보다 먼저 놓인다.
- */
 const owner = testFolders();
 
 /** 경쟁 소비자 한 번(`competitors().run`)이 차례로 기다리는 서버 작업 수: 알림 보내기·heartbeat·압축과 그사이 시작한 transaction 묶음. */
@@ -187,7 +183,6 @@ function competitors(t: ServedTest) {
     },
   };
 }
-/** 주입한 저장마다 그 앞뒤로 경쟁 소비자가 돌았고, 매번 transaction을 열어 모두 성공했다. */
 function expectCompetitorsUnharmed(
   passes: PromiseSettledResult<unknown>[][],
   fault: StoreFault
@@ -201,7 +196,7 @@ function expectCompetitorsUnharmed(
 
 const bodyOf = (reason: WakeReason) =>
   reason.kind === "owner_message" ? reason.body : undefined;
-// 서버는 `serveTest`가 같은 소유자로 얻으므로 먼저 맡긴 이 단계보다 먼저 놓인다. 이 단계는 시험마다 주입한 결함 칸을 비운다.
+// 서버는 `serveTest`가 같은 소유자로 얻으므로 먼저 맡긴 이 단계보다 먼저 놓인다.
 beforeEach(() =>
   owner.own(async () => {
     store.faults.admission = undefined;
@@ -296,7 +291,7 @@ describe("Lead conversation", () => {
         organizationId: org.id,
       });
       const rivals = competitors(t);
-      // 메시지 저장은 그대로 두고, 그 메시지로 실행 시도를 만든 admission만 되돌린다. 그 앞뒤에서 다른 transaction 소비자가 돈다.
+      // 메시지 저장은 그대로 두고, 그 메시지로 실행 시도를 만든 admission만 되돌린다.
       const admission = failAt("admission", {
         target: org.lead.id,
         mode: "rollback",
@@ -402,7 +397,6 @@ describe("Lead conversation", () => {
         if ((await stream.next(eventAcrossSavesMs(4))).type === "run.finished")
           remaining--;
       }
-      // 되돌린 네 번 모두 실행 시도를 실제로 끝낸 저장이었다.
       expect(finish!.injected).toEqual(
         Array(4).fill(expect.objectContaining({ kind: "ok", value: "ended" }))
       );
@@ -440,7 +434,6 @@ describe("Lead conversation", () => {
           async execute(request, control) {
             executions.push(request.identity.agentId);
             const result = await inner.execute(request, control);
-            // 이 실행 시도의 종료 저장은 commit되지만 그 응답을 잃는다.
             if (executions.length === 1)
               finish = failAt("finish", {
                 target: request.identity.runId,
@@ -486,7 +479,6 @@ describe("Lead conversation", () => {
       await owner.end(watchB);
       await t.drain();
 
-      // 응답을 잃은 저장은 실행 시도를 실제로 끝내고 commit했다.
       expect(finish!.injected).toEqual([
         expect.objectContaining({ kind: "ok", value: "ended" }),
       ]);

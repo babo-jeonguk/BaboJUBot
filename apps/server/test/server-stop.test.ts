@@ -30,10 +30,8 @@ type Deferred<T> = {
 type Held = {
   /** 붙잡을 호출의 DB(그 시험 서버의 것). 다른 DB로 온 호출(앞 시험 서버의 늦은 처리기)은 붙잡지 않는다. */
   db: unknown;
-  /** 처리기가 기다리는 문. 소유자가 만들어 정리의 첫 단계에서도 연다. 처리기가 닿으면 도착이 온다. */
   gate: ReturnType<ReturnType<typeof testFolders>["gate"]>;
   done: Deferred<unknown>;
-  /** 처음 닿은 호출 하나만 붙잡아 풀릴 때까지 기다린 뒤 실제로 돌리고 그 결과를 `done`에 남긴다. 붙잡기는 이 객체가 한 번만 한다. */
   pass<T>(call: () => Promise<T>): Promise<T>;
 };
 /** 걸어 둔 곳(`armed`)의 대역. 대역은 불린 순간 그 자리의 것을 잡고 그 객체에만 묻는다. */
@@ -44,7 +42,7 @@ vi.mock("@babojubot/db", async (original) => {
   const real = await original<typeof import("@babojubot/db")>();
   return {
     ...real,
-    // 조직 도구 처리기가 읽기 도구의 요약을 실행 활동에 남기는 저장(서버를 끄는 동안 닫힌 DB를 쓸 수 있던 곳).
+    // 조직 도구 처리기가 읽기 도구의 요약을 실행 활동에 남기는 저장(서버를 끄는 동안 처리기가 DB를 쓰는 자리).
     appendRunActivity: (...args: Parameters<typeof real.appendRunActivity>) => {
       switch (args[2].activity.type) {
         case "org_tool":
@@ -78,7 +76,6 @@ const deferred = <T>(): Deferred<T> => {
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   return { promise, resolve, reject };
 };
-/** 대역이 잡은 걸어 둔 것(`hold`)이 그 DB(`db`)의 것이면 그것으로, 아니면 그대로 돌린다. 칸은 대역이 불린 순간 잡아 넘긴다. */
 const passHeld = <T>(
   hold: Held | undefined,
   db: unknown,
@@ -114,7 +111,7 @@ function arm(at: At, server: ServedTest): Held {
   return hold;
 }
 
-/** Event stream 연결. 서버를 끄는 HTTP 단계가 시작하면 서버가 이 연결을 끊는다. 소유자가 얻어, 시험이 그 전에 끝나도 정리가 끊고 닫힘을 확인한다. */
+/** 서버를 끄는 HTTP 단계가 시작하면 서버가 이 연결을 끊는다. */
 async function observedEventStream(baseUrl: string) {
   // 연결은 공용 소켓 획득(`acquireClosable`)으로 얻는다. WebSocket에는 `destroy`가 없어 놓기의 끊기는 즉시 끊기(`terminate`)로 둔다. 닫힘은
   // 거절하지 않는다(`close`만 듣는다). 그래서 놓기와 시험이 뒤에서 기다려도 처리되지 않은 거절이 없다.
@@ -153,9 +150,7 @@ const abandonSteps = 2;
 /** 요청을 보내고 곧바로 떠난다(실행 시도가 멈춰 도구 요청을 끊는 것과 같다). 서버 처리기가 멈춘 뒤에 떠난다. */
 async function abandon(baseUrl: string, path: string, hold: Held) {
   const client = new AbortController();
-  // 처리기를 기다리다 시험이 끝나도 요청이 남지 않게 만든 직후 정리의 첫 단계에 맡긴다(이미 떠났으면 아무 일도 없다).
   owner.atClose(() => client.abort());
-  // 요청은 소유자가 얻는다(스스로 끝나는 획득): 정리는 그 끝을 확인한 뒤에야 다음 단계로 간다.
   const request = awaitedLater(
     owner.acquire(
       () =>
@@ -171,7 +166,6 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
       { startMs: eventuallyMs }
     )
   );
-  // 처리기에 닿기 전에 요청이 실패하면 도착을 기다리지 않고 그 실패로 끝난다(`arrived(…, unless)`).
   await hold.gate.arrived(
     eventuallyMs,
     `the handler of ${path} did not finish`,
@@ -218,7 +212,6 @@ async function stopWhileHeld(t: ServedTest, hold: Held, waitingFor: string) {
     eventuallyMs,
     "the HTTP step of stopping did not finish"
   );
-  // 정리 시한이 지나면 이 값이 무엇을 기다리다 멈췄는지 알린다.
   await vi.waitFor(
     () => expect(t.stopProgress()).toBe(`waiting for requests: ${waitingFor}`),
     eventually
@@ -228,14 +221,10 @@ async function stopWhileHeld(t: ServedTest, hold: Held, waitingFor: string) {
   await stopping;
   await within(handled, eventuallyMs, "the held save did not finish");
   expect(order).toEqual(["handled", "stopped"]);
-  // 멈추는 동안 끝난 요청은 실패하지 않는다. 서버는 어떤 진단도 남기지 않는다.
   expect(errors.mock.calls).toEqual([]);
 }
 
-/**
- * 연결 하나를 다시 쓰는 GET. 응답 header와 재사용 여부를 돌려준다. 부르는 쪽이 소유한 서버 작업(`ownedStep`)으로 얻고 상한을 정한다(처리기를
- * 붙잡은 동안 기다리는 요청이 있다). 끝나지 않은 요청은 `agent`를 만든 직후 정리에 맡긴 `destroy`가 끊고, 정리는 그 끝을 확인한다.
- */
+/** 연결 하나를 다시 쓰는 GET. 응답 header와 재사용 여부를 돌려준다. 상한은 부르는 쪽이 정한다(처리기를 붙잡은 동안 기다리는 요청이 있다). */
 function getOver(agent: http.Agent, url: string) {
   return new Promise<{ connection?: string; reused: boolean }>(
     (resolve, reject) => {
@@ -302,8 +291,7 @@ describe("stopping the server", () => {
     serverTestMs(abandonSteps + stopWhileHeldSteps) + serverStopMs
   );
 
-  // 끄기를 시작할 때 처리 중이던 연결은 서버가 바로 닫지 않는다. 그 연결로 끄는 중에 들어온 요청은 처리하되
-  // 응답 뒤 연결을 닫아, 같은 연결로 요청이 이어져 처리기 기다리기가 끝나지 않는 일이 없게 한다.
+  // 응답 뒤 연결을 닫지 않으면 같은 연결로 요청이 이어져 끄기의 처리기 기다리기가 끝나지 않는다.
   it(
     "closes a kept-alive connection after answering a request that arrived while stopping",
     async () => {
@@ -311,12 +299,9 @@ describe("stopping the server", () => {
       const heldMs = 3 * eventuallyMs;
       const t = await serveTest(owner, { heldMs });
       const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
-      // 끝나지 않은 요청까지 이 agent의 연결을 모두 끊는다.
       owner.atClose(() => agent.destroy());
       const inbox = arm("inbox", t);
-      // 처리기를 붙잡은 동안 기다리는 요청이다. 실제 요청을 소유자가 얻고(정리가 서버를 끄기 전에 그 끝을 확인한다, 그 시한은 붙잡는
-      // 시간과 답 하나), 처리기에 닿기 전에 실패하면 도착을 기다리지 않고 그 실패로 끝난다(`arrived(…, unless)`). 처리기를 푼 뒤에는
-      // 소유자의 `within`으로 받는다. 시험이 먼저 실패해 agent가 끊어도 처리하지 않은 거절로 남지 않는다.
+      // 처리기를 붙잡은 동안 기다리는 요청이라, 그 시한은 붙잡는 시간과 답 하나다.
       const first = awaitedLater(
         owner.acquire(
           () => getOver(agent, t.baseUrl + "/api/inbox"),

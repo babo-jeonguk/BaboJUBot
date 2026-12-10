@@ -188,7 +188,6 @@ describe("research map", () => {
       ]);
       expect(new Set(map.links.map((l) => l.id)).size).toBe(3);
 
-      // 노드 상세(도구와 사용자 조회)에 연결 작업과 편집 기록이 보인다.
       const detail = await nodeDetail(org.id, H);
       expect(run.state.calls[8]).toMatchObject({ ok: true, output: detail });
       expect(detail.tasks.map((x) => x.id)).toEqual([task!.id]);
@@ -198,7 +197,6 @@ describe("research map", () => {
         ["link_task", byWorker],
       ]);
 
-      // 편집마다 Event 하나. 에이전트 편집은 아무도 깨우지 않는다.
       const events = await mapEvents(org.id);
       expect(events.map((e) => e.payload.operation)).toEqual([
         "create_node",
@@ -218,7 +216,6 @@ describe("research map", () => {
           wokenAgentId: null,
         });
       expect(mapEdits(agents.of(org.lead.id))).toEqual([]);
-      // 작업자의 다음 실행 맥락에 조직 사본 템플릿의 종류 선언이 들어 있다.
       expect(
         run.request.context.researchFlow?.nodeKinds.map((k) => k.name)
       ).toEqual(["problem", "hypothesis", "method", "experiment", "result"]);
@@ -361,7 +358,7 @@ describe("research map", () => {
         "409 node_discarded",
         "409 node_discarded",
       ]);
-      // 지도는 그대로이고, 기록된 편집은 작업 연결·재연결·해제뿐이다(같은 노드 재연결은 편집이 아니다).
+      // 같은 노드 재연결은 편집이 아니다.
       expect(await mapOf(org.id)).toEqual(before);
       const added = (await mapEvents(org.id)).slice(editsBefore);
       expect(added.map((e) => e.payload.operation)).toEqual([
@@ -373,7 +370,6 @@ describe("research map", () => {
         null,
       ]);
 
-      // 사용자 편집도 같은 규칙으로 거부한다.
       const refusals = [
         await edit("PATCH", org.id, `/research-nodes/${D}`, { status: "done" }),
         await edit("POST", org.id, `/research-nodes/${P}/parent`, {
@@ -495,7 +491,6 @@ describe("research map", () => {
           targetNodeId: root,
         }),
       ]);
-      // 폐기된 노드를 다시 폐기하면 무변경 성공이다: 폐기 직전 상태를 덮지 않고 기록·Event·깨우기도 없다.
       const again = await edit(
         "POST",
         org.id,
@@ -517,7 +512,6 @@ describe("research map", () => {
         status: "in_progress",
         statusBeforeDiscard: null,
       });
-      // 지금과 같은 값은 편집이 아니다: 기록·Event·깨우기가 없다.
       const unchanged = [
         await edit("PATCH", org.id, `/research-nodes/${root}`, {
           title: "고친 문제 제목",
@@ -770,7 +764,6 @@ describe("research map", () => {
           .sort()
       ).toEqual(Object.values(aMap).sort());
 
-      // 사용자 API도 다른 조직 경로로는 그 노드를 찾거나 잇지 못한다.
       const refused = [
         await edit("GET", a.id, `/research-nodes/${foreign}`),
         await edit("PATCH", a.id, `/research-nodes/${foreign}`, { title: "x" }),

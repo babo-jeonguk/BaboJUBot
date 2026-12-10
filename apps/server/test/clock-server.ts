@@ -82,7 +82,6 @@ const startup = (async () => {
     });
     return { handle, server };
   } catch (error) {
-    // 시작 실패를 그대로 알린다. DB 닫기가 실패하면 그 실패를 함께 알린다.
     throw combinedFailure(
       [error, ...(await attemptEach([() => handle.close()]))],
       "the server did not start and closing its database failed",

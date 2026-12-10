@@ -57,9 +57,6 @@ export const refusedPattern = String.raw`"^[^\\0]*$"`;
 /** 가짜 모델이 한 응답에 내는 도구 호출 하나. `name`은 모델이 받은 도구 정의의 이름(예: `organization_send_message`)이다. */
 export type ModelToolCall = { id: string; name: string; arguments: unknown };
 
-/**
- * 로컬 가짜 모델 서버를 띄운다. 듣기 시도부터 닫힘까지 소유자가 얻는다(`acquireListener`). 시험이 끝나면 소유자가 받은 연결을 끊고 닫는다.
- */
 export async function startLocalModel(
   owner: Parameters<typeof acquireListener>[0]
 ) {

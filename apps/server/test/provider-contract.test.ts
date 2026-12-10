@@ -176,10 +176,8 @@ describe("steering into the running run", () => {
 
       gate.open();
       await t.drain();
-      // 받은 메시지는 다음 실행 시도에 다시 가지 않는다.
       expect(await runsOf(t, org.id)).toHaveLength(2);
       expect(received()).toEqual([["긴 일을 시작해 주세요"]]);
-      // 받은 실행 시도가 끼워 넣은 말을 반영해 그 대화에 답했다.
       expect(
         (await chatMessages(t, org.id))
           .filter((m) => m.author === "agent" && m.sentByRunId === running.id)
@@ -412,7 +410,6 @@ describe("provider readiness", () => {
           )
         ).status
       ).toBe(200);
-      // 먼저 시작해 늦게 끝난 확인은 새 결과를 덮지 않는다.
       expect(await readinessOf(t, "fake-2")).toMatchObject({
         reason: "credentials_invalid",
         checking: false,
@@ -595,7 +592,6 @@ describe("usage numbers outside the contract (#140)", () => {
           new RegExp(`${badRun.id}.*costUsd.*invalid_value`)
         ),
       ]);
-      // The session that run saved is the one the organization's next run continues; the other organization keeps its own.
       await send(t, bad.id, "다음 실행");
       await send(t, good.id, "다음 실행");
       await t.drain();

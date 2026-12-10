@@ -52,10 +52,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...actual, ...watched, default: { ...actual, ...watched } };
 });
 
-/**
- * 시험 폴더와 그 안을 읽는 제품 호출의 소유자. 정리 사슬 하나가 진행 중인 읽기의 끝을 확인한 뒤 바꿔치기 대역을 끄고, 그다음 폴더를
- * 지운다.
- */
 const folders = testFolders();
 const org = "organization-one";
 async function folder() {
@@ -66,7 +62,6 @@ async function folder() {
       "the resolve folder was not made"
     )
   );
-  // 시험이 거는 바꿔치기는 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 끈다(끄기를 읽기보다 먼저 맡긴다).
   folders.own(async () => {
     probe.after = undefined;
   }, "turning the swap off");
@@ -85,7 +80,6 @@ async function folder() {
  */
 async function read(root: string, requested: string) {
   probe.seen = [];
-  // 읽기는 소유자에 등록한 뒤 시작한다. 시험이 끊겨도 정리가 그 끝(읽는 프로세스 포함)을 확인한 뒤 폴더를 지운다.
   // 읽는 프로세스는 제품 상한 안에 끝나고, 서버가 그 끝을 받아 답하기까지 서버 작업 하나다(`pinnedReadMs`, 끝 확인 시한과 같은 이름).
   const result = await ownedTreeCall(
     folders,

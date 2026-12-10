@@ -163,7 +163,6 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       return new Promise(() => {});
     });
     const check = awaitedLater(monitor.check("p"));
-    // 안전 확인이 도는 중에 닫는다.
     await safetyCheckRunning.arrived(
       eventuallyMs,
       "the safety check did not start"

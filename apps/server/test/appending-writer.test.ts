@@ -63,7 +63,6 @@ it("reports a failed append once it has stopped instead of leaving it unhandled"
   await held.arrived();
   held.release();
   await expect(driven.end(writer)).rejects.toBe(refused);
-  // 같은 실패를 정리도 받는다(본문이 받은 끝의 결과를 정리가 다시 알린다).
   await expect(driven.cleanup()).rejects.toBe(refused);
 });
 
@@ -101,7 +100,6 @@ it("does not start the next append before the one in progress has finished", asy
   held.release();
   await vi.advanceTimersByTimeAsync(50);
   expect(held.calls()).toBeGreaterThan(1);
-  // 멈춤은 소유자가 쥔다: 부른 쪽은 멈춤 없는 표지를 받고 소유자의 `end`로 멈춤을 청한다.
   // @ts-expect-error -- writer는 멈춤(`stop`)을 드러내지 않는다.
   expect(writer.stop).toBeUndefined();
   await owner.end(writer);
@@ -116,7 +114,6 @@ it("waits for the append in progress when the cleanup stops the writer", async (
   });
   await vi.advanceTimersByTimeAsync(1);
   await held.arrived();
-  // 정리가 writer를 멈추고 진행 중인 쓰기를 기다린다.
   const cleanup = driven.cleanup();
   expect(await outcomeAfterDrain(cleanup)).toBe("pending");
   held.release();

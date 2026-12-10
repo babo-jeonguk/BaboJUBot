@@ -105,7 +105,6 @@ describe("Lead conversations", () => {
         helpers(t);
       const org = await createOrganization("여러 대화 조직");
 
-      // 처음에는 기본 대화 하나뿐이다.
       const [initial, ...none] = await conversationsOf(org.id);
       expect(none).toEqual([]);
       expect(initial).toMatchObject({
@@ -144,13 +143,11 @@ describe("Lead conversations", () => {
       expect(thread.map((m) => m.author)).toEqual(["owner", "agent"]);
       expect(thread[1]!.body).toContain("학습 데이터 후보");
       expect(thread[1]!.conversationId).toBe(started.conversation.id);
-      // 기본 대화는 그대로다.
       expect(await messagesOf(org.id)).toEqual(defaultBefore);
       expect(
         await messagesOf(org.id, initial!.id),
         "기본 대화는 ID 경로로도 같은 메시지"
       ).toEqual(defaultBefore);
-      // 새 대화의 메시지 Event는 그 대화를 가리킨다.
       const { events } = await stream.received();
       expect(events.filter((e) => e.type === "message.created")).toEqual([
         expect.objectContaining({
@@ -168,7 +165,6 @@ describe("Lead conversations", () => {
       ]);
       await owner.end(stream);
 
-      // 목록: 기본 대화가 맨 위, 새 대화는 Lead 답장을 아직 보지 않았다.
       const listed = await conversationsOf(org.id);
       expect(listed.map((c) => [c.id, c.unread])).toEqual([
         [initial!.id, true],
@@ -188,7 +184,6 @@ describe("Lead conversations", () => {
         false,
       ]);
 
-      // Lead 메시지 알림은 그 메시지의 대화로 간다.
       const outbox = outboxSchema
         .parse((await t.request("GET", "/api/notifications")).body)
         .filter((n) => n.organizationId === org.id);
@@ -228,7 +223,6 @@ describe("Lead conversations", () => {
         body: "첫 메시지",
       });
       await gate.arrived(eventuallyMs, "the run did not reach its hold");
-      // Lead가 실행 중일 때 두 대화에 보낸 메시지는 다음 실행 시도 하나에 묶인다.
       const a = await startOk(org.id, "A 대화 질문");
       const b = await startOk(org.id, "B 대화 질문");
       expect((await sendTo(org.id, a.conversation.id, "A 추가")).status).toBe(
@@ -256,12 +250,10 @@ describe("Lead conversations", () => {
       expect(inB).toHaveLength(2);
       expect(inB[1]).toContain("B 대화 질문");
       expect(inB[1]).not.toContain("A 대화 질문");
-      // 기본 대화에는 첫 실행 시도의 답장만 있다.
       expect((await messagesOf(org.id)).map((m) => m.author)).toEqual([
         "owner",
         "agent",
       ]);
-      // 전달 표시는 메시지마다 받은 실행 시도를 가리킨다.
       expect(
         (await messagesOf(org.id, a.conversation.id))
           .filter((m) => m.author === "owner")
@@ -305,7 +297,6 @@ describe("Lead conversations", () => {
         createdAt: "2026-10-27T09:05:00.000Z",
         deliveredAt: "2026-10-27T09:30:00.000Z",
       });
-      // Lead 메시지는 받은 시각이 없다.
       expect(
         (await messagesOf(org.id))
           .filter((m) => m.author === "agent")
@@ -430,7 +421,6 @@ describe("Lead conversations", () => {
           )
         ).status
       ).toBe(404);
-      // A의 목록·메시지에는 B의 대화가 없다.
       expect((await conversationsOf(a.id)).map((c) => c.title)).toEqual([
         "기본 대화",
       ]);
@@ -489,7 +479,6 @@ describe("Lead conversations", () => {
       expect(first).toMatchObject({ hasMore: false, before: null });
       expect(first.after).not.toBeNull();
 
-      // 새로 온 것만 `after`로 이어 받는다.
       expect(
         (await t.request("POST", `${base}/messages`, { body: "둘째 말" }))
           .status
@@ -546,7 +535,6 @@ describe("Lead conversations", () => {
       ).toBe(200);
 
       expect(await messagesOf(org.id, thread.conversation.id)).toHaveLength(2);
-      // 끝난 조직은 줄 세우기·중단하고 보내기 모두 받지 않고, 새 대화도 남지 않는다.
       for (const delivery of ["next_run", "interrupt"] as const) {
         const refused = await start(org.id, "멈춰", delivery);
         expect(refused.status).toBe(409);

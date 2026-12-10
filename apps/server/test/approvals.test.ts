@@ -34,7 +34,6 @@ const harnessDir = path.resolve(import.meta.dirname, "../../../harness");
 const library = (file: string) =>
   fs.readFileSync(path.join(harnessDir, file), "utf8");
 
-/** 승인 결과(`status`)마다 그 조직에 생기는 작업자 수와 다시 보낼 결정을 정한다. */
 function approvalEffects(status: ApprovalStatus): {
   workers: number;
   decision: "approve" | "reject";
@@ -180,7 +179,6 @@ function helpers(t: ServedTest) {
     expect(res.status).toBe(201);
   };
 
-  /** 새 조직의 Lead가 생성으로 깨어나 초기 연구 승인을 요청한 상태까지. */
   async function awaitingApproval(name: string) {
     const org = await createOrganization(name);
     const [pending] = await approvals(org.id);
@@ -220,7 +218,6 @@ describe("goal and initial research approval", () => {
       } = helpers(t);
       const org = await createOrganization("승인 조직");
 
-      // Lead는 사용자가 조직을 만들며 적은 목표로 깨어나 Lead 대화 없이 요청한다.
       expect(lead.requests[0]!.wakeReasons).toEqual([
         expect.objectContaining({ kind: "organization_created" }),
       ]);
@@ -318,7 +315,6 @@ describe("goal and initial research approval", () => {
         ...JSON.parse(library("templates/basic-research/template.json")),
       });
 
-      // Lead는 결정 사유로 깨어나 새 실행 시도를 받는다.
       const decisionRun = lead.requests.at(-1)!;
       expect(decisionRun.identity.agentId).toBe(org.lead.id);
       expect(decisionRun.wakeReasons).toEqual([
@@ -334,7 +330,6 @@ describe("goal and initial research approval", () => {
         ...goal,
       });
 
-      // 결정은 제어 명령으로 Event log에 남는다.
       const decided = (await events(org.id)).filter(
         (e) => e.type === "approval.decided"
       );
@@ -353,7 +348,6 @@ describe("goal and initial research approval", () => {
           },
         }),
       ]);
-      // 결정한 요청은 결정 상태와 함께 Inbox에 남고 주의 필요가 아니다.
       const [kept] = inboxSchema.parse(await get("/api/inbox"));
       expect(kept).toMatchObject({
         kind: "approval",
@@ -402,7 +396,6 @@ describe("goal and initial research approval", () => {
           content,
         })),
       });
-      // 다른 조직의 에이전트 사본은 없는 것과 같다.
       expect(
         (
           await t.request(
@@ -453,7 +446,6 @@ describe("goal and initial research approval", () => {
         { tool: "add_worker", ok: false, status: 409, code: "stage_closed" },
       ]);
       const after = await organization(org.id);
-      // 사용자가 정한 목표는 계획 수립에서 다시 기록해도 바뀌지 않는다.
       expect(after).toMatchObject({ stage: "planning", ...goal });
       expect(after.agents).toHaveLength(1);
       const [run] = runSummaryListSchema.parse(
@@ -774,7 +766,6 @@ describe("goal and initial research approval", () => {
         createdAgentIds: [],
       });
 
-      // 다시 제출하면 새 요청이 직전 요청을 가리키고, 직전 요청의 내용과 결정은 그대로 남는다.
       await say(org.id, "다시 제출해 주세요");
       await t.drain();
       const [resubmitted, previous] = await approvals(org.id);
@@ -832,7 +823,6 @@ describe("goal and initial research approval", () => {
       );
       expect(workers).toHaveLength(approvalEffects(winner.status).workers);
 
-      // 같은 결정을 다시 보내도 거부한다.
       const again = await decide(org.id, approvalId, {
         decision: approvalEffects(winner.status).decision,
         note: "다시",
@@ -922,7 +912,7 @@ describe("goal and initial research approval", () => {
       }
       expect(res.status).toBe(200);
       await t.drain();
-      // 요청의 환경 명세(환경 점검 결과 포함)는 결정 뒤에도 Lead가 올린 그대로다. 점검 결과로 승인을 막지 않는다.
+      // 환경 점검 결과로 승인을 막지 않는다.
       const decided = await approval(org.id, approvalId);
       expect(decided.status).toBe("approved");
       expect(decided.proposal).toEqual(requested.proposal);

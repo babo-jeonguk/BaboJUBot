@@ -18,8 +18,6 @@ import {
   type ServerStart,
 } from "./support.ts";
 
-// 듣기 뒤에 실패한 시작은 연 것을 끈 뒤에만 거절하고, 끄기가 실패하면 원래 오류(원인)와 끄기의 실패를 함께 담은 `FailedStartCleanup`으로 거절한다.
-// 정리는 시작의 끝을 시험 서버 입구(`acquireServer`)의 판정으로 확인한다: 거절이 그 형이 아니고 들었던 주소가 연결을 거부하면 확인된다.
 // 끝을 확인할 수 없는 시험은 정리를 직접 부르는 소유자에 맡기고 폴더를 실행 단위 폴더 아래에 만들어 정리의 실패와 남은 폴더를 단언한다.
 
 const owner = testFolders();
@@ -111,9 +109,7 @@ it(
   failedStartTestMs
 );
 
-// 끄기가 실패하면 그 실패는 시작의 거절에 담긴다: 원래 오류는 원인(`cause`), 끄기의 실패는 `stopFailure`다. 정리는 시작의 끝을 확인하지
-// 못한 것으로 둔다(fail closed): 끄기는 모든 단계를 시도하고 실패를 모아 던지므로 어느 단계가 남았는지는 오류 정체로만 가를 수 있고,
-// 프로세스 안 단계는 바깥에서 볼 길이 없다.
+// 정리는 시작의 끝을 확인하지 못한 것으로 둔다(fail closed): 끄기는 모든 단계를 시도하고 실패를 모아 던져 남은 단계를 바깥에서 볼 길이 없다.
 it(
   "rejects with the start error and the stop failure together when stopping what it opened fails",
   async () => {
@@ -145,7 +141,6 @@ it(
   keptFailedStartTestMs
 );
 
-// 듣기 전 실패는 다른 길로 볼 주소가 없어 정리는 끝을 확인하지 못한 것으로 둔다(fail closed).
 it(
   "rejects with the start error and leaves its end unconfirmed when the start failed before listening",
   async () => {
@@ -171,7 +166,6 @@ it(
   keptFailedStartTestMs
 );
 
-// 듣기 뒤 시작을 부른 쪽의 콜백(`onListening`)이 던져도 듣기 뒤의 실패다: 제품은 연 것을 끈 뒤 그 오류로 거절한다.
 // 듣기 전 실패로 보면 아직 듣는 서버를 끄지 않고 거절해, 부른 쪽이 그 DB와 폴더를 지운다.
 it(
   "stops what it opened when the listening callback throws, and frees the port",

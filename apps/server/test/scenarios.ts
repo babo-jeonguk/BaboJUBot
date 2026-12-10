@@ -45,7 +45,6 @@ export async function chatMessages(
   ];
 }
 
-/** 새 조직의 Lead가 처음 받는 실행 시도다. */
 export const onlyCreationWake = (request: RunRequest) =>
   request.wakeReasons.every((r) => r.kind === "organization_created");
 
@@ -101,7 +100,6 @@ export function scriptedAgents({
     queue(agentId: string, ...scripts: (Script | ScriptSelector)[]) {
       queued.set(agentId, [...(queued.get(agentId) ?? []), ...scripts]);
     },
-    /** 조직 생성 깨우기만 받은 실행 시도는 뺀다. */
     of: (agentId: string) =>
       runs.filter(
         (r) =>

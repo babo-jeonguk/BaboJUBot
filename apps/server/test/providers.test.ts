@@ -77,7 +77,6 @@ function twoConnections(inner: RuntimeAdapter) {
   return {
     providers,
     received,
-    /** 이 에이전트의 실행 시도를 받은 연결과 모델, 이전 세션 유무. */
     runsOf: (agentId: string) =>
       received
         .filter((r) => r.request.identity.agentId === agentId)
@@ -129,7 +128,6 @@ describe("concurrent global settings writes", () => {
       };
       const final = repeatChoice ? replacement : original;
       const calls = serverCalls(owner, () => t.baseUrl);
-      // 행을 붙잡은 transaction과 경쟁한 쓰기는 이 시험이 소유한다. 붙잡은 행을 풀고 모두 끝나기를 기다린다.
       const locked = owner.gate();
       const blocker = owner.acquire(
         () =>
@@ -137,16 +135,14 @@ describe("concurrent global settings writes", () => {
             await tx.execute(
               `select 1 from provider_defaults where role = 'worker' for update`
             );
-            // 받은 신호가 없는 기다림. 정리가 문을 먼저 연다.
             await locked.wait(neverAborted);
           }),
         "ends by itself",
         "the row hold transaction",
         { startMs: eventuallyMs }
       );
-      // 행을 잡은 transaction도 시험이 소유한 획득이라 그 끝을 `unless`로 지킨다.
       await locked.arrived(eventuallyMs, "the row hold was not held", blocker);
-      // 경쟁한 쓰기는 붙잡힌 행을 기다리므로 문을 연 뒤에 기다린다. 그 사이의 거절은 정리가 알린다.
+      // 경쟁한 쓰기는 붙잡힌 행을 기다리므로 문을 연 뒤에 기다린다.
       const changing = awaitedLater(
         calls.send("PUT", "/api/providers/defaults", replacement)
       );
@@ -221,7 +217,6 @@ describe("concurrent global settings writes", () => {
       const { settings } = helpers(t);
       const watcher = await t.subscribe({ kind: "all" });
       const calls = serverCalls(owner, () => t.baseUrl);
-      // 붙잡은 insert와 경쟁한 쓰기는 이 시험이 소유한다. 붙잡은 insert를 풀고 모두 끝나기를 기다린다.
       const inserted = owner.gate();
       // 상한 행이 아직 없을 때 다른 transaction이 1을 만들고 commit 직전이다.
       const inserting = owner.acquire(
@@ -230,20 +225,18 @@ describe("concurrent global settings writes", () => {
             await tx.execute(
               `insert into provider_limits (provider, max_concurrent_runs) values ('fake', 1)`
             );
-            // 받은 신호가 없는 기다림. 정리가 문을 먼저 연다.
             await inserted.wait(neverAborted);
           }),
         "ends by itself",
         "the held insert transaction",
         { startMs: eventuallyMs }
       );
-      // 붙잡은 insert도 시험이 소유한 획득이라 그 끝을 `unless`로 지킨다.
       await inserted.arrived(
         eventuallyMs,
         "the competing insert was not held",
         inserting
       );
-      // 경쟁한 쓰기는 붙잡힌 insert를 기다리므로 문을 연 뒤에 기다린다. 그 사이의 거절은 정리가 알린다.
+      // 경쟁한 쓰기는 붙잡힌 insert를 기다리므로 문을 연 뒤에 기다린다.
       const saving = awaitedLater(
         calls.send("PUT", "/api/providers/fake/limit", { maxConcurrentRuns: 2 })
       );
@@ -287,7 +280,6 @@ describe("provider connections and agent choices", () => {
       } = helpers(t);
       const watcher = await t.subscribe({ kind: "all" });
 
-      // 처음 기본값은 가짜 프로바이더·기본 모델이고, 연결마다 고정 모델 목록과 기본 상한 2가 있다.
       expect(await settings()).toMatchObject({
         leadDefault: { provider: "fake", model: null },
         workerDefault: { provider: "fake", model: null },
@@ -327,7 +319,6 @@ describe("provider connections and agent choices", () => {
         settingsSignals: 1,
       });
 
-      // 고르지 않은 Lead는 Lead 기본값, 승인으로 생긴 작업자는 작업자 기본값을 복사하고 각자의 연결로 실행된다.
       const org = await researching(agents, "기본값 조직");
       expect(org.lead).toMatchObject({
         provider: "fake-2",
@@ -354,7 +345,6 @@ describe("provider connections and agent choices", () => {
       expect(connections.runsOf(w1!.id)).toEqual([
         { provider: "fake", model: null, resumed: false },
       ]);
-      // 실행 시도 목록은 admission이 고정한 연결·모델을 보인다.
       const listed = await runsOf(org.id);
       expect(
         listed
@@ -362,7 +352,6 @@ describe("provider connections and agent choices", () => {
           .map((r) => [r.provider, r.model])
       ).toEqual([["fake", null]]);
 
-      // 기본값을 바꿔도 이미 있는 에이전트는 그대로이고, 고른 Lead는 그 값으로 만들어져 깨어난다.
       await t.request("PUT", "/api/providers/defaults", {
         leadDefault: { provider: "fake", model: null },
         workerDefault: { provider: "fake-2", model: "fake-2-mini" },
@@ -461,7 +450,6 @@ describe("provider connections and agent choices", () => {
         model: "fake-2-max",
         status: "running",
       });
-      // 바꾼 모델이 그 연결의 목록에 없으면 받지 않는다.
       const mismatch = await t.request(
         "PUT",
         `/api/organizations/${org.id}/agents/${lead.id}/provider`,
@@ -479,7 +467,6 @@ describe("provider connections and agent choices", () => {
       expect(connections.runsOf(lead.id)).toEqual([
         { provider: "fake", model: null, resumed: false },
         { provider: "fake", model: null, resumed: true },
-        // 프로바이더가 바뀌면 다른 연결의 세션을 이어받지 않는다.
         { provider: "fake-2", model: "fake-2-max", resumed: false },
       ]);
       const [latest, previous] = await runsOf(org.id);
@@ -531,7 +518,6 @@ describe("concurrent run cap per connection", () => {
       await expect
         .poll(() => connections.runsOf(leadOf(elsewhere).id).length, eventually)
         .toBe(1);
-      // 상한을 넘는 깨우기는 실행 시도 없이 기다린다.
       expect(await runsOf(second.id)).toEqual([]);
       expect(connections.runsOf(leadOf(second).id)).toEqual([]);
 
@@ -583,11 +569,10 @@ describe("concurrent run cap per connection", () => {
           ...(await runsOf(orgB.id)),
           ...(await runsOf(orgC.id)),
         ].filter((r) => r.status === "running").length;
-      // 줄여도 진행 중인 실행 시도는 끊지 않고, 새 깨우기는 기다린다.
       expect(await running()).toBe(2);
       expect(await runsOf(orgC.id)).toEqual([]);
 
-      // 0은 무제한이다. 올리면 기다리던 깨우기가 곧바로 시작한다.
+      // 0은 무제한이다.
       await t.request("PUT", "/api/providers/fake/limit", {
         maxConcurrentRuns: 0,
       });

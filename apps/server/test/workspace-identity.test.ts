@@ -222,7 +222,6 @@ it.skipIf(process.platform === "win32" || !permissionDenial())(
     const { agents, say, folder, latestRun, t } = await server();
     const org = await insertLegacyOrganization(t.db, "쓸 수 없는 표식");
     await mkdir(folder(org.id), { recursive: true });
-    // 막은 쓰기 권한의 되돌리기는 바꾸기 전에 맡긴다. 서버를 끈 뒤, 폴더를 지우기 전에 돈다.
     owner.own(
       () => chmod(folder(org.id), 0o755),
       "restoring the folder's write permission"

@@ -77,7 +77,6 @@ describe("RerunLoop", () => {
     loop.request();
     loop.request();
     loop.request();
-    // 도는 중의 요청은 지금 회차를 겹쳐 시작하지 않는다.
     expect(checks.passes()).toBe(1);
     checks.finish(1);
     await checks.entered(2);
@@ -198,7 +197,6 @@ describe("RerunLoop", () => {
     expect(errors).toEqual([failure]);
     expect(checks.log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
 
-    // 실패한 뒤에도 새 요청을 받고, 기다리는 쪽에 실패를 던지지 않는다.
     const ran = awaitedLater(loop.runNow());
     await checks.entered(3);
     checks.fail(3, failure);
@@ -351,14 +349,12 @@ describe("RerunLoop", () => {
 
     loop.request();
     expect(await outcomeAfterDrain(loop.settled())).toBe("resolved");
-    // 실패를 넘겨받을 곳이 던졌어도 두 오류 모두 버리지 않는다.
     expect(log.lines()).toEqual([
       [
         "[rerun-loop] onError threw while handling a failure; the failure was CHECK_FAILED and onError threw ON_ERROR_FAILED",
       ],
     ]);
 
-    // 회차 완료 표시가 풀렸으므로 다음 요청이 새 회차로 돈다.
     expect(await outcomeAfterDrain(loop.runNow())).toBe("resolved");
     expect(passes).toBe(2);
     expect(await outcomeAfterDrain(loop.close())).toBe("resolved");
@@ -421,7 +417,6 @@ describe("RerunLoop", () => {
       () => Promise.reject(idleBroken)
     );
     loop.request();
-    // 회차는 그 promise를 기다리지 않고 끝난다.
     expect(await outcomeAfterDrain(loop.settled())).toBe("resolved");
     const asyncReport = new RerunLoop(
       () => Promise.reject(coded("CHECK_FAILED")),
@@ -503,7 +498,6 @@ describe("RerunLoops", () => {
 
     loops.request("a");
     await checks.of("a").entered(1);
-    // a가 도는 동안에도 b는 따로 돈다.
     loops.request("b");
     await checks.of("b").entered(1);
     loops.request("a");

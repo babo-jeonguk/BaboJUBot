@@ -173,7 +173,6 @@ describe("Lead provider proposals in the initial research approval", () => {
           expect.objectContaining({ id: "fake-2", label: "가짜 프로바이더 2" }),
         ],
       });
-      // 동시 실행 상한 같은 운영 설정은 Lead에게 보이지 않는다.
       expect(catalog.providers[0]).not.toHaveProperty("maxConcurrentRuns");
       expect(requested).toMatchObject({ ok: true });
 
@@ -185,7 +184,6 @@ describe("Lead provider proposals in the initial research approval", () => {
       });
       expect(before.decidedWorkers).toBeNull();
 
-      // 생길 작업자 수와 다른 목록, 등록되지 않은 연결·모델, 승인 밖의 결정에 실은 값은 받지 않고 아무것도 바꾸지 않는다.
       const mine = { provider: "fake", model: "fake-mini" };
       for (const [body, code] of [
         [{ decision: "approve", choices: [mine] }, "invalid_input"],
@@ -229,7 +227,6 @@ describe("Lead provider proposals in the initial research approval", () => {
         ["연구원 2", "fake", "fake-mini"],
       ]);
       const after = await approval(t, org.id, pending!.id);
-      // 요청은 Lead가 올린 그대로이고, 결정에 작업자마다의 값이 남는다.
       expect(teamOf(after)).toEqual(teamOf(before));
       expect(after.decidedWorkers).toEqual(
         workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
@@ -237,7 +234,6 @@ describe("Lead provider proposals in the initial research approval", () => {
       expect(approvalSchema.parse(res.body).decidedWorkers).toEqual(
         after.decidedWorkers
       );
-      // 목록에는 결정 기록이 없다.
       const [summary] = await get(t, `/api/organizations/${org.id}/approvals`);
       expect(summary).not.toHaveProperty("decidedWorkers");
     },
@@ -265,7 +261,6 @@ describe("Lead provider proposals in the initial research approval", () => {
       const before = await approval(t, org.id, pending!.id);
       agents.dropFake2Model("fake-2-mini");
 
-      // 바꾼 값이 목록에 없으면 여전히 거부한다.
       const unchanged = { provider: "fake-2", model: "fake-2-mini" };
       const refused = await decide(t, org.id, pending!.id, {
         decision: "approve",
@@ -276,7 +271,6 @@ describe("Lead provider proposals in the initial research approval", () => {
         "unknown_model",
       ]);
 
-      // 첫 작업자는 Lead 제안 그대로, 둘째만 바꾼다. 바꾸지 않은 Lead 제안은 요청 때 확인한 그대로다.
       agents.queue(lead.id, idle);
       const res = await decide(t, org.id, pending!.id, {
         decision: "approve",
@@ -422,7 +416,6 @@ async function leadSession(name: string) {
       {
         ...fake2!,
         listModels: async (signal) => {
-          // 받은 신호가 없는 기다림. 정리가 문을 연다.
           await fake2Hold?.wait(signal);
           return fake2Models;
         },
@@ -450,7 +443,6 @@ async function leadSession(name: string) {
     dropFake2Model(id: string) {
       fake2Models = fake2Models.filter((m) => m.id !== id);
     },
-    /** 이제부터 `fake-2`의 모델 목록을 받아 오는 일을 돌려준 gate가 열릴 때까지 멈춘다. */
     holdFake2Models() {
       fake2Hold = owner.gate();
       return fake2Hold;
@@ -478,7 +470,6 @@ describe("Lead provider proposals when adding a worker", () => {
         provider: "fake-2",
         model: "fake-2-mini",
       });
-      // 모델만 적거나 등록되지 않은 값은 받지 않는다.
       expect(
         (await s.addWorker({ role: "researcher", model: "fake-mini" })).status
       ).toBe(422);
@@ -557,7 +548,6 @@ describe("Lead provider proposals when adding a worker", () => {
       const first = await s.addWorker(body, "add-1");
       expect(first.status).toBe(201);
       s.dropFake2Model("fake-2-mini");
-      // 같은 키·같은 입력은 이미 남긴 결과를 돌려준다. 새 키의 같은 입력은 지금 목록으로 거부한다.
       const retried = await s.addWorker(body, "add-1");
       expect([retried.status, retried.body]).toEqual([201, first.body]);
       const fresh = await s.addWorker(body, "add-2");
@@ -695,7 +685,7 @@ describe.each<Via>(["dashboard", "channel"])(
         );
         expect((await organization(t, org.id)).stage).toBe("researching");
 
-        // 결정한 뒤 목록이 바뀌어도 이미 결정한 요청이라는 판정이 먼저다. 작업자·Event가 더 생기지 않는다.
+        // 결정한 뒤 목록이 바뀌어도 이미 결정한 요청이라는 판정이 먼저다.
         agents.dropFake2Model("fake-2-mini");
         const again = await decideVia(t, via, org.id, pending!.id, {
           decision: "approve",

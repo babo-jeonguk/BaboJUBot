@@ -109,7 +109,6 @@ const chaosBounds = {
   recordRecoveryMs,
   marginMs: outerMarginMs,
 };
-/** 장면 하나를 시작하는 시험의 시간 adapter와 러너 시한. */
 const chaosRun = chaosTestRun(chaosBounds, { scenes: 1 });
 /** 서버 시작 횟수가 늘기를 기다리는 상한: 시작은 실행기 준비(`prepareMs`)를 마친 뒤에야 띄우고 센다. */
 const startedWithinMs = chaosBounds.prepareMs;
@@ -675,7 +674,6 @@ const leaderEndMs = 10_000;
 const memberConnectMs = 10_000;
 /** 시간 초과 시험의 장면 시한: 시간 초과를 내려고 정상 길보다 짧게 둔 값이다(판정 값이 아님). */
 const hangSceneMs = 30_000;
-/** 시간 초과 시험의 시간 adapter와 러너 시한. */
 const hangRun = chaosTestRun(chaosBounds, { scenes: 1, sceneMs: hangSceneMs });
 
 // 시험마다 장면 하나를 시작한다(건너뛸 장면은 시작 전 검사가 정한다). 러너 시한은 그 장면의 정상 길로 센 시한 합이다(`chaosRun`).

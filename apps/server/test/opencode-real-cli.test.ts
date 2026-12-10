@@ -89,7 +89,6 @@ const userText = (request: ModelRequest) =>
 
 const owner = testFolders();
 
-/** 시험마다 새 가짜 모델·OpenCode dataDir·시험 서버를 띄우고 그 서버에 묶은 helper를 돌려준다. */
 async function served() {
   const agents = scriptedAgents();
   const model = await startLocalModel(owner);
@@ -136,7 +135,6 @@ async function served() {
     );
     expect(res.status).toBe(201);
   };
-  /** 그 조직 ID만 나오는 본 실행 요청. 다른 조직의 ID가 섞이면 실패한다. */
   const requestsOf = (orgId: string, others: string[]) => {
     const own = mainRequests(model.requests).filter((request) =>
       userText(request).includes(orgId)
@@ -195,7 +193,6 @@ describe.skipIf(!program)(
         ).toBe(true);
         expect(artifactPath(planned!)).toBeUndefined();
 
-        // 연구 단계: 초기 연구 승인을 받은 조직 둘. 조직 A는 Lead와 작업자 하나, 조직 B는 Lead가 실제 OpenCode로 돈다.
         const a = await researching(agents, "조직 A");
         const b = await researching(agents, "조직 B");
         const worker = a.workers[0]!;
@@ -226,7 +223,6 @@ describe.skipIf(!program)(
           say(b.id, "조직 B 첫 질문"),
         ]);
         await t.drain();
-        // 이어서 각자 후속 실행 시도.
         await Promise.all([
           say(a.id, "조직 A 후속 질문"),
           comment(a.id, task.id, "조직 A 작업자 후속 댓글"),
@@ -251,7 +247,6 @@ describe.skipIf(!program)(
               error: null,
             });
         }
-        // 첫 실행 시도 셋은 실제로 겹쳤다.
         // 목록은 최근 순이므로 마지막이 첫 실행 시도다.
         const firstRuns = runsPerAgent.map((runs) => runs.at(-1)!);
         const latestStart = Math.max(
@@ -273,7 +268,6 @@ describe.skipIf(!program)(
           });
           expect(request.raw).not.toContain(refusedPattern);
         }
-        // 후속 실행 시도는 같은 세션을 이어 가 앞선 대화를 함께 보낸다. 다른 에이전트의 대화는 섞이지 않는다.
         const leadFollowUp = ofA.find((r) =>
           userText(r).includes("조직 A 후속 질문")
         )!;
@@ -289,7 +283,6 @@ describe.skipIf(!program)(
         )!;
         expect(userText(bFollowUp)).toContain("조직 B 첫 질문");
 
-        // 조직 상태·승인은 그대로다. 실행 시도가 조직을 끝내거나 승인을 바꾸지 않는다.
         for (const orgId of [a.id, b.id])
           expect(
             organizationDetailSchema.parse(
@@ -350,12 +343,11 @@ describe.skipIf(!program)(
         const intents = (await intentsOf(t.db, org.lead.id)).filter(
           (i) => i.tool === "send_message" && opencodeRuns.has(i.runId)
         );
-        // 네 호출 모두 키가 있고 서로 다르다. 같은 호출 ID라도 다음 assistant 메시지의 호출은 새 실행 의도다.
+        // 같은 호출 ID라도 다음 assistant 메시지의 호출은 새 실행 의도다.
         expect(intents).toHaveLength(4);
         for (const intent of intents) {
           expect(intent.key).toMatch(/^oc1:[0-9a-f]{64}$/);
           expect(intent.status).toBe("completed");
-          // 모델이 준 입력 그대로다. 키나 `_meta`가 도구 입력에 섞이지 않았다.
           expect(JSON.parse(intent.request!)).toEqual({
             params: {},
             body: { body: "같은 내용" },
@@ -369,7 +361,6 @@ describe.skipIf(!program)(
             (m) => m.author === "agent" && m.body === "같은 내용"
           );
         expect(replies).toHaveLength(4);
-        // 모델은 각 호출의 결과(저장된 메시지)를 도구 결과로 받았다.
         const followUps = mainRequests(model.requests).filter(
           (r) =>
             r.body.messages?.at(-1)?.role === "tool" &&
@@ -401,7 +392,6 @@ describe.skipIf(!program)(
           error:
             "모델 서비스가 요청을 거부했습니다(HTTP 400). 도구 정의나 입력이 이 모델과 맞지 않을 수 있습니다.",
         });
-        // 같은 요청을 다시 보내지 않았다.
         expect(
           mainRequests(model.requests).filter(
             (r) =>
@@ -429,7 +419,6 @@ describe.skipIf(!program)(
         expect(published).not.toContain("upstream_rejected_request");
         expect(published).not.toContain("invalid_api_key");
 
-        // 거부 뒤에도 조직은 그대로 다음 메시지를 처리한다.
         await say(org.id, "거부 뒤 질문");
         await t.drain();
         expect((await runsOf(org.id, org.lead.id))[0]).toMatchObject({

@@ -54,7 +54,6 @@ describe("tasks and worker runs", () => {
       await say(org.id, "작업을 나눠 주세요");
       await t.drain();
 
-      // 담당 작업자는 할당 사유로 깨어나 기본 시나리오로 착수·산출물 기록·완료를 했다.
       const [task] = await tasksOf(org.id);
       const workerRun = agents.of(w1!.id)[0]!;
       expect(workerRun.request.wakeReasons).toEqual([
@@ -88,7 +87,6 @@ describe("tasks and worker runs", () => {
         },
       });
 
-      // 산출물은 작업·작성 에이전트·실행 시도 출처와 함께 단건으로 열린다.
       const detail = await taskDetail(org.id, task!.id);
       expect(detail.artifacts).toEqual([
         expect.objectContaining({
@@ -213,7 +211,6 @@ describe("tasks and worker runs", () => {
           code: "already_completed",
         },
       ]);
-      // 부모 작업 담당자(연구원 1)가 하위 A 완료로 깨어난다. 하위 B는 아직 열려 있다.
       expect(
         reasons(agents.of(w1!.id)).filter((r) => r.kind === "task_completed")
       ).toEqual([
@@ -259,7 +256,7 @@ describe("tasks and worker runs", () => {
       const [task] = await tasksOf(org.id);
       const params = { taskId: task!.id };
 
-      // 다른 작업자는 착수도 완료도 못 한다. 연구원 1에게 메시지로 깨어난 연구원 2가 시도한다.
+      // 연구원 1에게 메시지로 깨어난 연구원 2가 시도한다.
       agents.queue(
         w2!.id,
         calls(
@@ -275,7 +272,6 @@ describe("tasks and worker runs", () => {
         }),
         idle
       );
-      // Lead는 착수는 못 하지만 조정으로 완료할 수 있다.
       agents.queue(
         org.lead.id,
         calls(
@@ -410,7 +406,6 @@ describe("tasks and worker runs", () => {
         ["start_task", "409 invalid_transition"],
         ["comment_task", "ok"],
       ]);
-      // 산출물도 두 번째 완료도 없고 Lead의 자기 보고가 그대로 남는다.
       expect(await taskDetail(org.id, task!.id)).toMatchObject({
         status: "completed",
         startedAt: null,
@@ -551,7 +546,6 @@ describe("tasks and worker runs", () => {
           body: "근거를 보강해 주세요",
         },
       ]);
-      // 작업자는 작업 댓글로 답하고, 댓글은 작업 상태를 바꾸지 않는다.
       const detail = await taskDetail(org.id, task!.id);
       expect(detail.status).toBe("completed");
       expect(detail.comments).toEqual([

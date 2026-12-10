@@ -39,10 +39,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...real, open, default: { ...real, open } };
 });
 
-/**
- * 시험이 얻는 것(DB, 조직 폴더, 그 폴더를 준비하는 제품 호출)의 소유자. 정리 사슬 하나가 진행 중인 준비의 끝을 확인한 뒤 열기 기록을
- * 끄고 DB를 닫고, 모두 확인했을 때만 폴더를 지운다.
- */
 const owner = testFolders();
 
 const markOf = (organizationId: string) =>
@@ -50,7 +46,6 @@ const markOf = (organizationId: string) =>
 
 /** 표식을 둘 조직 폴더가 있는, 아직 표식 기록이 없는 조직 하나. */
 async function organization() {
-  // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
   const database = await acquireTestDatabase(owner);
   const root = await owner.within(
     owner.make("identity-follow-"),
@@ -65,12 +60,10 @@ async function organization() {
   await mkdir(folder, { recursive: true });
   const marker = path.join(folder, "workspace-identity.json");
   const opened = { at: marker, flags: [] as unknown[] };
-  // 열기 기록은 그것을 쓰는 준비가 끝난 것을 확인한 뒤에 끈다(끄기를 준비보다 먼저 맡긴다).
   owner.own(async () => {
     opens.watched = undefined;
   }, "turning the open record off");
   opens.watched = opened;
-  // 조직 폴더 준비 하나를 소유자에 등록한 뒤 시작한다(스스로 끝나는 획득, 정리가 그 끝을 확인한다).
   const preparing = () =>
     owner.acquire(
       () => new Workspaces(root, database.db).ensure(org.id),
@@ -83,15 +76,12 @@ async function organization() {
     marker,
     /** 서버가 이 표식을 연 열기의 flags(겹친 것은 하나로). */
     openFlags: () => [...new Set(opened.flags)],
-    // 준비는 소유자에 등록한 뒤 시작하고 소유자의 `within`으로 상한 안에서 기다린다. 시한으로 기다림이 끝나도 정리가 그 준비의 끝을
-    // 확인한 뒤 DB를 닫고 폴더를 지운다. 준비가 거절하면 정리가 그 원인으로 실패한다.
     ensure: () =>
       owner.within(
         preparing(),
         workspacePreparationMs,
         "preparing the organization folder did not finish"
       ),
-    // 시험이 기대한 준비의 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받은 거절은 정리가 다시 알리지 않는다).
     refusal: () =>
       owner.rejection(
         preparing(),

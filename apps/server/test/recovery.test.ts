@@ -63,7 +63,7 @@ import { awaitedLater } from "@babojubot/process/test-cleanup";
 
 const owner = testFolders();
 
-/** 이 시험의 DB와 작업 폴더. 소유자가 얻고, 그것을 쓰는 서버를 모두 끈 것을 확인한 뒤에만 지운다. 복구는 같은 DB와 작업 폴더로 다시 띄운 서버가 한다. */
+/** 복구는 같은 DB와 작업 폴더로 다시 띄운 서버가 한다. */
 async function testData() {
   const database = await acquireTestDatabase(owner);
   const dataDir = await owner.within(
@@ -73,7 +73,6 @@ async function testData() {
   );
   return { db: database.db, url: database.url, dataDir };
 }
-/** 그 DB와 작업 폴더로 서버를 띄운다(소유자가 얻는다). 중간에 끄려면 `owner.end(server)`. */
 const started = (options: Omit<ServerStart, "port">) =>
   owner.within(
     acquireServer(owner, options),
@@ -113,7 +112,7 @@ const crashCommitSeenMs =
  */
 const crashExitMs = 10_000;
 
-/** 요청마다 소유한 서버 작업 하나(상한 `eventuallyMs`)다. `base`는 지금 서버 주소를 준다(다시 띄우면 바뀐다). */
+/** `base`는 지금 서버 주소를 준다(다시 띄우면 바뀐다). */
 const api = (base: () => string) => {
   const { request } = serverCalls(owner, base);
   const call = (method: string, path: string, body?: unknown) =>
@@ -234,7 +233,6 @@ describe("server restart recovery", () => {
       const conversation = await http.conversation(org.id);
       expect(conversation.map((m) => m.author)).toEqual(["agent"]);
       expect(conversation[0]!.sentByRunId).toBe(old.id);
-      // 돌려받은 호출은 기록·Event를 새로 남기지 않는다.
       const replies = (await http.events(org.id)).filter(
         (e) =>
           e.type === "run.activity" &&
@@ -255,8 +253,7 @@ describe("server restart recovery", () => {
       crashExitMs
   );
 
-  // 단계를 바꾸는 쓰기 뒤에 죽으면 새 실행 시도는 바뀐 단계에서 시작한다. 그래도 초기 연구 승인 흐름의 남은 단계를 이어 간다.
-  // 새 조직은 생성으로 깨어난 Lead가 곧바로 요청한다. 목표 없이 만든 예전 조직은 목표 메시지로 목표를 기록하고 요청한다.
+  // 새 조직은 생성으로 깨어난 Lead가 곧바로 요청하고, 목표 없이 만든 예전 조직은 목표 메시지로 목표를 기록하고 요청한다.
   it.each([
     ["request_initial_approval", "awaiting_approval", false],
     ["send_message", "awaiting_approval", false],
@@ -313,7 +310,6 @@ describe("server restart recovery", () => {
         }
       };
       expect(reply.sentByRunId).toBe(sentBy());
-      // 목표 기록·승인 요청·답장은 한 번씩만 남고, 새 실행 시도는 끝난 단계의 도구를 부르다 거부되지 않는다.
       const types = (await http.events(org.id)).map((e) => e.type);
       expect(types.filter((t) => t === "approval.requested")).toHaveLength(1);
       expect(
@@ -405,7 +401,6 @@ describe("accepted steer across a restart (#159)", () => {
         deliveredToRunId: running!.id,
       });
 
-      // 정상 종료: 진행 중 실행 시도는 취소되어 돌아와 `server_restart`로 끝나고 받은 깨우기를 다시 대기시킨다.
       await owner.end(server);
       let received: string[][] = [];
       const restarted = await started({
@@ -426,7 +421,6 @@ describe("accepted steer across a restart (#159)", () => {
       });
       base = restarted.url;
       await restarted.drain();
-      // 첫 재시작 한 번으로 다음 실행 시도가 끼워 넣어 받았던 메시지까지 한 번씩 받는다.
       expect(received).toEqual([["긴 일을 시작해 주세요", "받은 뒤 멈춤"]]);
       const [next, old] = await http.runs(org.id);
       expect(old).toMatchObject({ id: running!.id, status: "server_restart" });
@@ -443,7 +437,6 @@ describe("accepted steer across a restart (#159)", () => {
         "긴 일을 시작해 주세요",
         "받은 뒤 멈춤",
       ]);
-      // 대화에는 지금 받은 실행 시도의 메시지로 놓이고, 공개 활동에 끼워 넣기와 재대기가 남는다.
       const placed = (await http.conversation(org.id)).find(
         (m) => m.body === "받은 뒤 멈춤"
       );
@@ -461,7 +454,6 @@ describe("accepted steer across a restart (#159)", () => {
       expect(
         finished?.type === "run.finished" && finished.payload.requeuedWakeIds
       ).toHaveLength(2);
-      // 다시 시작해도 더 받지 않는다.
       await owner.end(restarted);
       received = [];
       const again = await started({ db: data.db, dataDir: data.dataDir });
@@ -499,7 +491,7 @@ async function crashAndRestart(
   }
 ) {
   const data = await testData();
-  // 자식 서버는 이 시험의 작업 폴더를 제품 폴더로 쓴다(다시 띄운 서버가 같은 폴더의 기록을 복구한다). 소유자가 정리에서 아직 돌면 끝내고 그 끝을 확인한다.
+  // 자식 서버는 이 시험의 작업 폴더를 제품 폴더로 쓴다(다시 띄운 서버가 같은 폴더의 기록을 복구한다).
   const child = owner.ownChild(() =>
     spawn(
       process.execPath,
@@ -799,10 +791,8 @@ describe("server start recovery barrier", () => {
         "ends by itself",
         "the row hold"
       );
-      // 행을 잠그기 전에 transaction이 끝나면 그 끝으로 실패한다. 문은 소유자가 정리의 첫 단계에서 연다(서버를 끄기 전).
       await held.arrived(eventuallyMs, "the row hold was not held", holding);
-      // 서버는 복구가 끝나기 전에 듣기 시작하므로, 포트 0에서 듣게 하고 듣기 시작할 때 알리는 주소를 받는다(소유자의 신호). 듣기 전에
-      // 시작이 끝나면 그 끝으로 실패하고, 상한이 먼저 끝난 뒤의 시작 실패는 정리가 알린다.
+      // 서버는 복구가 끝나기 전에 듣기 시작하므로, 포트 0에서 듣게 하고 듣기 시작할 때 알리는 주소를 받는다(소유자의 신호).
       const listening = owner.signal();
       let heard: string | undefined;
       const starting = acquireServer(owner, {
@@ -850,11 +840,9 @@ describe("server start recovery barrier", () => {
         "the server did not finish starting"
       );
       await running.drain();
-      // 끝난 실행 시도가 보낸 Event를 모두 받은 뒤에 닫는다. 그사이 연결이 실패했으면 그 실패로 끝난다.
       const afterRecovery = await stream.received();
       await owner.end(stream);
 
-      // 복구된 깨우기는 다시 처리되고, 복구 중에 보낸 메시지는 같은 조직의 다음 실행 시도가 받는다.
       expect(runtime.executions().sort()).toEqual(
         [early!.leadId, late!.leadId].sort()
       );
@@ -915,7 +903,6 @@ describe("server start recovery barrier", () => {
       expect(runtime.executions().sort()).toEqual(
         [early!.leadId, late!.leadId].sort()
       );
-      // 앞서 끝낸 실행 시도의 종료는 다시 남지 않는다.
       expect(
         (await http.events(early!.organizationId)).filter(
           (e) => e.type === "run.finished" && e.payload.runId === early!.runId

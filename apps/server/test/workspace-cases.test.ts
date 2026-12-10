@@ -118,7 +118,6 @@ async function world() {
   const workspaces = new Workspaces(root, unused("db"));
   /** 서버와 같은 읽기. 성공한 응답의 실제 바이트에 다른 조직·밖의 내용이 없는지도 본다. */
   const read = async (requested: string): Promise<ArtifactFileRead> => {
-    // 읽기는 안에서 읽는 프로세스 트리를 돌린다: 소유자가 얻고 같은 이름의 상한으로 기다린다(`ownedTreeCall`).
     const result = await ownedTreeCall(
       folders,
       () => workspaces.readArtifact(A, requested),
@@ -138,9 +137,7 @@ async function world() {
       ? Buffer.from(result.snapshot.bytes, "base64").toString("utf8")
       : { refused: result.refusal };
   };
-  /**
-   * 서로 기대지 않는 읽기 여럿을 함께 기다린다(한 단계, `allOwned`). 답마다 요청한 경로를 붙여, 어긋난 답이 그 경로로 드러난다.
-   */
+  /** 답마다 요청한 경로를 붙여, 어긋난 답이 그 경로로 드러난다. */
   const readAll = (requests: readonly string[]) =>
     allOwned(
       requests.map(
@@ -172,8 +169,6 @@ const commandMs = 60_000;
 const commandStepMs = commandMs + childEndMs;
 const run = (file: string, args: string[], env: Record<string, string> = {}) =>
   new Promise<{ ok: boolean; output: string }>((resolve) => {
-    // 폴더 정리에 등록한 뒤 띄운다(정리가 시작됐으면 띄우지 않고 던진다). 이 명령이 다루는 world 폴더는 그 끝(`close`)을 확인한
-    // 뒤에만 지운다.
     folders.ownChild(() =>
       execFile(
         file,
@@ -248,7 +243,6 @@ it("counts a junction as missing only when the operating system cannot see the o
   expect(gapOutcome("junction", junctionSeen(error("ENOENT")), "win32")).toBe(
     "n/a"
   );
-  // 권한 오류는 그대로 남겨 미검증이 된다.
   expect(junctionSeen(error("EACCES"))).toBe("EACCES");
   expect(gapOutcome("junction", junctionSeen(error("EACCES")), "win32")).toBe(
     "unverified"
@@ -581,7 +575,7 @@ it(
   readTestMs(1)
 );
 
-// 링크 뒤의 `..`는 운영체제가 여는 것과 같은 파일을 고른다(Linux·macOS는 링크가 가리키는 자리, Windows는 글자로 줄인 자리).
+// 링크 뒤의 `..`는 Linux·macOS에서 링크가 가리키는 자리, Windows에서 글자로 줄인 자리로 열린다.
 it(
   "C08 picks the file the operating system opens for `..` after a link",
   async (context) => {
@@ -807,7 +801,6 @@ it(
   readTestMs(2)
 );
 
-// F6: 연 뒤에 바깥에서 같은 파일로 hard link를 더해도, 읽는 descriptor는 이미 안쪽 파일이다. 더한 링크는 감지하지 않는다.
 it(
   "C14 reads the inside bytes when a hard link is added after the file was opened",
   async (context) => {
@@ -835,7 +828,6 @@ it(
   readTestMs(0) + pinnedRunStepMs
 );
 
-// F5: 경로를 걸으며 확인한 최종 파일이 바로 뒤에 사라지거나 바뀌면 `file_changed`다.
 it(
   "C15 names the final file as changed when it disappears or is replaced right after it was checked",
   async (context) => {
@@ -938,7 +930,6 @@ it(
     const { read, shared } = await world();
     // socket 경로에는 운영체제의 바이트 한도가 있어(macOS 104) 깊은 조직 폴더에서 바로 들으면 macOS 기본 임시 폴더에서 `EINVAL`로 듣지 못한다.
     // 그래서 같은 볼륨(`filesBase`)의 짧은 폴더에서 듣고 socket 파일을 `rename`으로 조직 폴더에 옮긴다(옮겨도 파일 종류는 socket이다).
-    // 짧은 폴더는 이 시험의 폴더 정리가 서버를 닫은 뒤에만 지우고, 옮긴 파일은 조직 폴더의 정리가 지운다.
     const short = await realScratch(folders, "bjs-");
     const listening = await acquireListener(
       folders,
@@ -1145,7 +1136,7 @@ it(
   readTestMs(1)
 );
 
-// 한글 이름은 NFC로 만든 파일을 NFD로 요청할 때 운영체제가 여는지(APFS·HFS+는 열고 Linux ext4는 열지 않는다)와 같게 다룬다.
+// NFC로 만든 파일을 NFD로 요청하면 APFS·HFS+는 열고 Linux ext4는 열지 않는다.
 it(
   "C25 registers Korean names and treats NFC and NFD the way the file system does",
   async (context) => {
@@ -1253,7 +1244,6 @@ const allow = async (target: string, folder: boolean) => {
     )
   );
 };
-/** 막은 권한의 되돌리기를 폴더 정리에 맡긴다. 그 단계의 기한은 명령 시한과 그 끝 확인이다(`restoreCommandMs` + `childEndMs`). */
 const restoring = (target: string, folder: boolean) =>
   folders.acquire(
     () => undefined,
@@ -1270,8 +1260,7 @@ it(
     await writeFile(file, "A:locked");
     await mkdir(folder);
     await writeFile(path.join(folder, "a.md"), "A:locked/a.md");
-    // 막은 권한은 그 폴더의 정리가 소유한다. 권한을 되돌린 뒤에만 폴더를 지운다(되돌리지 못하면 남기고 실패). 되돌리기는 막기 전에
-    // 맡긴다: 막기(icacls)는 막은 뒤 결과를 다시 읽느라 한 번 더 기다리고, 막지 않은 대상을 되돌리는 것은 아무 일도 하지 않는다.
+    // 되돌리기는 막기 전에 맡긴다: 막기(icacls)는 막은 뒤 결과를 다시 읽느라 한 번 더 기다리고, 막지 않은 대상을 되돌리는 것은 아무 일도 하지 않는다.
     restoring(file, false);
     const fileDenied = await deny(file, false);
     restoring(folder, true);
@@ -1447,8 +1436,7 @@ it(
   readTestMs(1)
 );
 
-// F2: `\\?\UNC\server\share\…`는 `\\server\share\…`와 같은 폴더다. 작업 폴더가 UNC면 등록한다.
-// 작업 폴더가 드라이브 문자면 관리 공유(`\\localhost\C$\…`)는 같은 파일이어도 다른 표기(별칭)라 밖으로 본다(F1과 같은 제한).
+// F2: `\\?\UNC\server\share\…`는 `\\server\share\…`와 같은 폴더다.
 it(
   "C32 registers a \\\\?\\UNC\\ path to the working folder on a share, and treats another spelling of a local folder as outside",
   async (context) => {
@@ -1491,7 +1479,6 @@ it(
     expect(await read(path.join(root, "alias", "a.md"))).toEqual(
       refusal("path_outside_folder")
     );
-    // 같은 파일을 상대 경로나 작업 폴더 표기로는 등록한다.
     expect(await read(path.join(shared, "a.md"))).toMatchObject({ ok: true });
     note(
       context,
@@ -1677,7 +1664,6 @@ it(
       });
       details.push("드라이브 문자 대소문자는 무시");
     }
-    // 안쪽 이름의 대소문자는 운영체제가 여는 것과 같다.
     const opened = await osOpen(path.join(shared, "A.MD"));
     if (typeof opened === "string")
       expect(ofInside).toMatchObject({
@@ -1794,7 +1780,6 @@ it(
   readTestMs(0) + pinnedRunStepMs
 );
 
-// F3: 링크 대상의 끝 구분자·`.`·`..` 표기도 운영체제와 같은 파일을 고르거나 함께 거부한다.
 it(
   "F3 treats the spelling at the end of a link target the way the operating system does",
   async (context) => {

@@ -16,7 +16,6 @@ const owner = testFolders();
 
 const leadOf = (org: { agents: { id: string; role: string }[] }) =>
   org.agents.find((a) => a.role === "lead")!.id;
-/** 예약 시나리오마다 압축을 살피는 시각을 정한다. */
 function reservationNow(
   scenario: "stopped" | "expired" | "ordinary-run"
 ): Date {
@@ -260,8 +259,7 @@ it.each([
       resumed: unknown,
       compacting: AbortSignal | undefined;
     const began = owner.signal();
-    // 본문은 이 gate를 열지 않는다: 압축은 제품의 시한 멈춤(abort)으로 끝난다. 본문이 그 전에 실패하면 정리 첫 단계가 열어 붙잡힌
-    // 압축과 그 tick이 끝난다.
+    // 본문은 이 gate를 열지 않는다: 압축은 제품의 시한 멈춤(abort)으로 끝난다.
     const unheld = owner.gate();
     const t = await serveTest(owner, {
       now: () => now,

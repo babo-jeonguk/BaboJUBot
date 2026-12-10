@@ -220,7 +220,6 @@ describe("heartbeat", () => {
       await t.stopServer();
 
       time.advance(minutes(55));
-      // 다시 띄운 서버는 시험 서버의 DB를 쓴다. 시험 서버(DB)는 다시 띄운 서버가 끝난 것을 확인한 뒤에만 닫는다(소유자의 정리).
       const restarted = await serveTest(owner, {
         db: t.db,
         dataDir: t.dataDir,

@@ -147,7 +147,6 @@ vi.mock("../src/workspace.ts", async (original) => {
   return { ...real, Workspaces };
 });
 
-/** 정리의 첫 동기 단계(서버를 끄기 전)에서 비운다. */
 const resetDoubles = () => {
   vanished.ids.clear();
   vanished.wakeKinds.clear();
@@ -158,11 +157,7 @@ beforeEach(() => {
   owner.atClose(resetDoubles);
 });
 
-/**
- * 이 파일의 조회·도구 도움. HTTP 요청은 공용 시험 서버 요청(`serverCalls`)이다: 일반 요청은 소유한 서버 작업 하나(상한 `eventuallyMs`),
- * 붙잡는 도구 호출(`sendTool`)은 실제 요청의 획득을 돌려주고 부른 쪽이 소유자의 `within`으로 기다린다. `base`는 지금 서버 주소다.
- * 요청은 그 서버를 얻은 소유자(`by`)가 얻는다: 서버보다 늦게 얻은 요청의 끝을 그 소유자의 정리가 서버를 끄기 전에 확인한다.
- */
+/** 요청은 그 서버를 얻은 소유자(`by`)가 얻는다: 서버보다 늦게 얻은 요청의 끝을 그 소유자의 정리가 서버를 끄기 전에 확인한다. */
 const http = (base: () => string, by: ServerOwner = owner) => {
   const { request, send } = serverCalls(by, base);
   const toolRequest = (
@@ -201,7 +196,7 @@ const http = (base: () => string, by: ServerOwner = owner) => {
       agentDetailSchema.parse(
         await get(`/api/organizations/${orgId}/agents/${agentId}`)
       ),
-    /** 이 시험이 보낸 답장(본문이 주어진 것)만. 조직을 준비하며 Lead가 남긴 답장은 뺀다. */
+    /** 본문을 주면 그 답장만 본다: 조직을 준비하며 Lead가 남긴 답장을 뺀다. */
     agentReplies: async (orgId: string, ...bodies: string[]) =>
       conversationPageSchema
         .parse(await get(`/api/organizations/${orgId}/messages`))
@@ -413,7 +408,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
         return idle;
       });
       await restart();
-      // 모델이 받은 첫 요청에 멈춘 실행 시도의 쓰기가 최초 결과와 함께 있다.
       const [recovery] = recoveries(next.wakeReasons);
       expect(recovery).toMatchObject({ interruptedRunId: held.identity.runId });
       expect(recovery!.intents).toEqual([
@@ -424,7 +418,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
           outcome: { status: "completed", result: first.body },
         },
       ]);
-      // 다시 대기한 사용자 메시지도 함께 받는다.
       expect(next.wakeReasons.map((r) => r.kind).sort()).toEqual([
         "intent_recovery",
         "owner_message",
@@ -432,7 +425,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
       expect(
         (await api.agentReplies(org.id, "보낸 답장")).map((m) => m.body)
       ).toEqual(["보낸 답장"]);
-      // 옛 토큰은 거부되고, 같은 의도를 새 실행 시도의 토큰으로 다시 보내면 최초 결과만 돌아온다(그 실행 시도는 끝났으므로 다시 멈춰 확인한다).
+      // 다음 실행 시도는 이미 끝났으므로 새 토큰의 재전송은 다시 멈춘 실행 시도에서 확인한다.
       expect(
         (await api.tool(token, "/messages", { body: "보낸 답장" }, "k-c"))
           .status
@@ -461,7 +454,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
       expect(
         (await api.agentReplies(org.id, "보낸 답장")).map((m) => m.body)
       ).toEqual(["보낸 답장"]);
-      // 돌려받은 호출은 메시지 Event를 새로 남기지 않았다.
       const agentMessages = (events: Awaited<ReturnType<typeof api.events>>) =>
         events.filter(
           (e) => e.type === "message.created" && e.payload.author === "agent"
@@ -482,7 +474,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
         draft("send_message", { body: "복구로 보낼 답장" }, "k-b")
       );
       expect(accepted.kind).toBe("accepted");
-      // 첫 복구 실행 시도는 정산 뒤 모델 안에서 멈추고, 서버가 다시 멈춘다.
       const gate = owner.gate();
       let second!: RunRequest;
       agents.queue(org.lead.id, (request) => {
@@ -506,7 +497,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
         return idle;
       });
       await restart();
-      // 다시 대기한 복구 깨우기를 다음 실행 시도가 한 번 받고, 효과는 여전히 하나다.
       const thirdRecoveries = recoveries(third.wakeReasons);
       expect(thirdRecoveries.map((r) => r.interruptedRunId)).toEqual([
         held.identity.runId,
@@ -536,7 +526,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
       const folder = held.workspace!.cwd;
       await writeFile(path.join(folder, "보고서.md"), "# 수락 때 원문");
       const input = { taskId: task.id, title: "보고서", path: "보고서.md" };
-      // 시험이 직접 하는 조직 폴더 읽기(고정할 원본 자료): 파일 소유자가 얻고 같은 이름의 상한으로 기다린다.
+      // 나중에 되찾을 고정 원본 자료를 미리 읽어 둔다.
       const source = await ownedTreeCall(
         owner,
         () => workspaces.readArtifact(org.id, "보고서.md"),
@@ -564,7 +554,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
       await writeFile(path.join(folder, "보고서.md"), "# 바뀐 내용");
       const modelRuns = agents.of(org.lead.id).length;
       await restart();
-      // 정산이 막혀 모델은 부르지 않았고, 에이전트는 막혔으며 실행 시도는 실패로 끝나 받은 깨우기를 되돌렸다.
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
       expect((await api.agent(org.id, org.lead.id)).recovery).toMatchObject({
         state: "blocked",
@@ -574,7 +563,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
       expect(blockedRun).toMatchObject({ status: "failed" });
       const types = (await api.events(org.id)).map((e) => e.type);
       expect(types).toContain("agent.recovery_blocked");
-      // 앞의 의도는 수락 때 바이트로 이미 정산됐다(효과는 하나).
       const taskArtifacts = async () =>
         taskDetailSchema.parse(
           (
@@ -587,7 +575,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
       const artifacts = async () => (await taskArtifacts()).map((a) => a.title);
       expect(await artifacts()).toEqual(["보고서"]);
 
-      // 새 메시지·heartbeat·서버 재시작은 막힘을 풀지 않는다.
       await api.say(org.id, "막힌 동안 보낸 말");
       await current().tickHeartbeats();
       await current().drain();
@@ -596,7 +583,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
       expect((await api.agent(org.id, org.lead.id)).recovery?.state).toBe(
         "blocked"
       );
-      // 사용자가 복구 재시도를 골라도 원본이 없으면 다시 막힌다.
       const retry = async () =>
         api.request(
           "POST",
@@ -609,7 +595,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
         "blocked"
       );
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
-      // 원본 자료를 되찾은 뒤 다시 시도하면 정산이 끝나고 그때서야 모델이 깨우기를 모두 받는다.
       await setIntentSource(db, lost.intent.id, source);
       expect((await retry()).status).toBe(200);
       await current().drain();
@@ -669,7 +654,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
       });
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
       expect(await api.agentReplies(org.id, "한도 뒤 답장")).toEqual([]);
-      // 막혀 실패한 실행 시도의 Inbox 항목을 읽고 보관해도, 서버를 다시 시작해도 풀리지 않는다.
       const [blockedRun] = await api.runs(org.id, org.lead.id);
       for (const change of [{ read: true }, { archived: true }])
         expect(
@@ -686,7 +670,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
         "blocked"
       );
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
-      // 사용자의 복구 재시도는 시도 횟수를 새로 세고 정산한 뒤에야 모델을 부른다.
       expect(
         (
           await api.request(
@@ -719,7 +702,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
       expect(same.map((r) => r.status)).toEqual([201, 201, 201, 201]);
       expect(new Set(same.map((r) => r.body.id)).size).toBe(1);
       expect(same[0]!.status).toBe(201);
-      // 같은 내용이라도 키가 다르거나 키가 없으면 별개의 의도다.
       expect(
         (await api.tool(token, "/messages", { body: "같은 의도" }, "k-other"))
           .status
@@ -727,7 +709,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
       expect(
         (await api.tool(token, "/messages", { body: "같은 의도" })).status
       ).toBe(201);
-      // 같은 키의 다른 입력·도구는 충돌이며 효과가 없다.
       expect(
         await api.tool(token, "/messages", { body: "다른 입력" }, "k-same")
       ).toEqual({
@@ -795,7 +776,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
           )
         ).body
       ).toMatchObject({ error: { code: "stage_closed" } });
-      // 끝난 의도의 최초 결과 조회는 새 쓰기가 아니다.
       expect(
         await api.tool(
           token,
@@ -855,7 +835,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
       await current().drain();
       const [cancelled] = await api.runs(org.id, org.lead.id);
       expect(cancelled).toMatchObject({ status: "cancelled" });
-      // 취소된 실행 시도의 수행하지 않은 의도는 되살리지 않는다.
       const gate = owner.gate();
       let next!: RunRequest;
       agents.queue(org.lead.id, (request) => {
@@ -896,7 +875,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
           (await controlAgent(db, org.id, org.lead.id, "pause")).kind
         ).toBe("ok");
       });
-      // 일시정지 동안에는 실행 시도도 정산도 없다. 의도는 수락한 채 남는다.
       expect(await api.agentReplies(org.id, "재개 뒤 답장")).toEqual([]);
       expect(await intentStatusOf(db, org.lead.id, "k-shared")).toBe(
         "accepted"
@@ -922,7 +900,6 @@ describe("execution intent recovery across a server restart (#150)", () => {
       expect(
         (await api.agentReplies(org.id, "재개 뒤 답장")).map((m) => m.body)
       ).toEqual(["재개 뒤 답장"]);
-      // 같은 키 문자열이라도 다른 에이전트·조직의 의도와 섞이지 않는다.
       const other = await heldOtherOrganization(api, agents, current);
       expect(other.replies).toEqual(["다른 조직 답장"]);
       expect(
@@ -1003,7 +980,6 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       );
       const modelRuns = agents.of(org.lead.id).length;
       await restart();
-      // 효과는 정산됐지만 모델은 결과를 받지 못했다. 복구 깨우기는 소모되지 않고, 한도까지 다시 시도한 뒤 에이전트가 막힌다.
       expect(
         (await api.agentReplies(org.id, "조립 전 답장")).map((m) => m.body)
       ).toEqual(["조립 전 답장"]);
@@ -1073,8 +1049,6 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       ).toBe(200);
       assembling.open();
       await current().drain();
-      // 취소된 실행 시도는 모델을 부르지 않았고, 사용자 취소는 막힘이 아니다. 취소한 사용자 메시지는 버리고
-      // 복구 깨우기만 다시 대기해 바로 다음 실행 시도가 그 결과를 받는다.
       const [after, cancelled] = await api.runs(org.id, org.lead.id);
       expect([after!.status, cancelled!.status]).toEqual([
         "completed",
@@ -1153,8 +1127,6 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       assembling.open();
       await current().drain();
 
-      // 막힘을 푼 뒤 취소가 오면 실행 시도는 취소로 끝나고 복구 깨우기는 다시 대기하며, 막힘은 풀린 채
-      // 다음 실행 시도가 정산된 결과를 이어 받는다(dispatcher `#prepare`).
       const [after, cancelled] = await api.runs(org.id, org.lead.id);
       expect([after!.status, cancelled!.status]).toEqual([
         "completed",
@@ -1259,7 +1231,6 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
       await current().drain();
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
       expect(await api.agentReplies(org.id, "손상된 답장")).toEqual([]);
-      // 깨우기 사유를 읽는 곳(실행 시도 상세)도 손상된 입력으로 실패하지 않고 입력을 모름으로 보인다.
       const [blockedRun] = await api.runs(org.id, org.lead.id);
       const detail = await api.run(org.id, blockedRun!.id);
       const recovery = detail.wakeReasons.find(
@@ -1300,7 +1271,6 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         { timeout: eventuallyMs, interval: 100 }
       );
       await current().drain();
-      // 확인하지 못한 정산을 성공으로 세지 않으므로 모델은 불리지 않는다.
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
     },
     intentTestMs(1, heldLeadSteps + 3)
@@ -1330,9 +1300,7 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         { timeout: eventuallyMs, interval: 100 }
       );
       await current().drain();
-      // 다시 읽지 못한 사유를 앞서 읽은 값으로 대신하지 않으므로 모델은 불리지 않는다.
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
-      // 사용자가 복구 재시도를 골라도 사유를 다시 읽지 못하면 막힘을 풀지 않은 채 다시 막힌다("복구됨" 뒤 "막힘"이 아니다).
       expect(
         (
           await api.request(
@@ -1376,8 +1344,6 @@ describe("recovery delivery and stored records at the edges (#150 PR #164 review
         }
         return real();
       };
-      // 두 호출은 소유자가 얻는다(스스로 끝나는 획득). 본문이 어느 길로 나가든(단언·`rm` 실패, race의 거절) 정리가 어느 호출의 거절이든 원인과 함께 알린다.
-      // 뒤의 `Promise.all`은 둘째 호출이 첫 호출과 같은 답을 받았는지 보는 단언이다.
       const calls = [1, 2].map(() =>
         api.sendTool(held.access.token, "/artifacts", input, "k-race")
       );
@@ -1503,13 +1469,11 @@ describe("recovery delivery confirmed by the provider's session and counted acro
       const failed = failBeforeModel(agents, org.lead.id, 100);
       const modelRuns = agents.of(org.lead.id).length;
       await restart();
-      // 모델 전 실패가 이어지면 전달 시도는 한도(3)에서 멈추고 에이전트가 막힌다.
       expect(failed).toHaveLength(3);
       expect((await api.agent(org.id, org.lead.id)).recovery).toMatchObject({
         state: "blocked",
         reason: "retry_exhausted",
       });
-      // 서버를 다시 시작해도 센 횟수는 남아 다시 시도하지 않는다.
       await restart();
       expect(failed).toHaveLength(3);
       expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
@@ -1664,8 +1628,7 @@ describe("file artifact preparation outside the locks and its settlement through
 
   /**
    * 조직 폴더 reader 대역(앞서 건 대역을 바꾼다). 읽은 경로를 `reads`에 남긴다. 앞의 `held`개 읽기는 모두 들어오면 `arrived`로 알리고
-   * `release`까지 기다린 뒤 `finish`대로 끝낸다(실제 읽기를 넘겨받음). 나머지 읽기는 실제로 읽는다. 각 gate는 만드는 순간 이 파일의 정리에
-   * 맡겨져, 본문이 `release`를 부르지 못해도 정리가 서버를 닫기 전에 연다.
+   * `release`까지 기다린 뒤 `finish`대로 끝낸다(실제 읽기를 넘겨받음). 나머지 읽기는 실제로 읽는다.
    */
   const holdReads = (
     finish: (
@@ -1700,7 +1663,6 @@ describe("file artifact preparation outside the locks and its settlement through
       },
     };
   };
-  /** 실제로 읽으며 읽은 경로만 남긴다. */
   const countReads = () => holdReads(undefined, 0).reads;
   const invalidToken = {
     status: 401,
@@ -1734,7 +1696,6 @@ describe("file artifact preparation outside the locks and its settlement through
         );
     }
   };
-  /** 이 조직에 산출물 효과가 남았는지: 산출물 기록 Event와, payload에 그 도구가 나오는 모든 Event. */
   const artifactEffects = async (api: ReturnType<typeof http>, orgId: string) =>
     (await api.events(orgId)).filter(
       (e) =>
@@ -1759,13 +1720,11 @@ describe("file artifact preparation outside the locks and its settlement through
         expect(
           await api.tool(held.access.token, "/artifacts", input, `k-${taskId}`)
         ).toMatchObject(notFound);
-        // 준비 전에 거부했으므로 수락한 의도도 없다.
         expect(await findIntentByKey(db, org.lead.id, `k-${taskId}`)).toBe(
           undefined
         );
       }
       expect(reads).toEqual([]);
-      // 다른 조직 작업을 가리키는 의도가 이미 수락됐어도(고정 자료 포함) 정산이 작업 소속을 다시 보아 효과 없이 거절한다.
       const workspaces = new Workspaces(root, db);
       const input = await fileOf(
         held,
@@ -1840,7 +1799,6 @@ describe("file artifact preparation outside the locks and its settlement through
           ? { status: 500, body: { error: { code: "internal" } } }
           : winner
       );
-      // 의도·원본 자료·효과는 승자의 것 하나다.
       expect(await findIntentByKey(db, org.lead.id, "k-race")).toMatchObject({
         status: "completed",
         result: winner.body,
@@ -1865,7 +1823,6 @@ describe("file artifact preparation outside the locks and its settlement through
         throw new Error("reader crashed");
       };
       const internal = { status: 500, body: { error: { code: "internal" } } };
-      // 같은 키의 다른 호출이 없으면 원래 오류이며 의도도 효과도 남기지 않는다.
       let reader = holdReads(crash);
       const alone = awaitedLater(
         api.sendTool(token, "/artifacts", input, "k-alone")
@@ -1880,7 +1837,6 @@ describe("file artifact preparation outside the locks and its settlement through
         )
       ).toEqual(internal);
       expect(await findIntentByKey(db, org.lead.id, "k-alone")).toBe(undefined);
-      // 키가 다른 호출의 성공은 쓰지 않는다.
       reader = holdReads(crash);
       const otherKey = awaitedLater(
         api.sendTool(token, "/artifacts", input, "k-mine")
@@ -1897,7 +1853,6 @@ describe("file artifact preparation outside the locks and its settlement through
         )
       ).toEqual(internal);
       expect(await findIntentByKey(db, org.lead.id, "k-mine")).toBe(undefined);
-      // 같은 키라도 입력이 다르면 충돌이다.
       reader = holdReads(crash);
       const otherInput = awaitedLater(
         api.sendTool(
@@ -1922,7 +1877,7 @@ describe("file artifact preparation outside the locks and its settlement through
         status: 409,
         body: { error: { code: "idempotency_conflict" } },
       });
-      // 같은 키의 성공이 있어도 그사이 사용자가 실행을 중단했으면 거부한다. 입력이 달라도 충돌보다 실행 신원이 먼저다.
+      // 입력이 달라도 충돌보다 실행 신원이 먼저다.
       reader = holdReads(crash, 2);
       const cancelled = awaitedLater(
         api.sendTool(token, "/artifacts", input, "k-cancelled")
@@ -2019,15 +1974,13 @@ describe("file artifact preparation outside the locks and its settlement through
       const { agents, org, task, held, api, restart, db } =
         await heldLead("정산 실패 조직");
       const input = await fileOf(held, task.id, "실패.md", "# 수락 때 내용");
-      // 넣은 DB 장애는 이 시험의 DB 안에 있어 DB와 함께 지워진다. 본문은 복구를 보기 전에 걷어 낸다.
+      // 넣은 DB 장애는 이 시험의 DB 안에 있어 DB와 함께 지워진다.
       const fault = await failArtifactRecord(db);
       expect(
         await api.tool(held.access.token, "/artifacts", input, "k-fail")
       ).toEqual({ status: 500, body: { error: { code: "internal" } } });
-      // 500은 넣은 장애가 그 정산의 산출물 기록을 실제로 실패시킨 결과다(한 번).
       expect(await fault.failed()).toBe(1);
       await fault.remove();
-      // 수락한 의도와 고정 자료는 남고(복구 대상), 정산 transaction의 것은 모두 없다.
       expect(await findIntentByKey(db, org.lead.id, "k-fail")).toMatchObject({
         status: "accepted",
         result: null,
@@ -2035,7 +1988,6 @@ describe("file artifact preparation outside the locks and its settlement through
       });
       expect(await artifactsOf(api, org.id, task.id)).toEqual([]);
       expect(await artifactEffects(api, org.id)).toEqual([]);
-      // 원본이 바뀌고 사라져도 복구는 고정 자료로 한 번만 정산한다.
       await writeFile(path.join(held.workspace!.cwd, "실패.md"), "# 바뀐 내용");
       const reads = countReads();
       agents.queue(org.lead.id, idle);

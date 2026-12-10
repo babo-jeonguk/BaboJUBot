@@ -49,15 +49,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const owner = testFolders();
 
-// 링크 거절 끄기는 시험마다 맨 먼저 맡겨 맨 나중에 돈다: 그 거절을 겪는 것(관문·서버·확인)을 모두 놓은 뒤에 끈다(다른 hook의 순서에
-// 기대지 않는다).
 beforeEach(() => {
   owner.own(async () => {
     refusal = null;
   }, "turning the link refusal off");
 });
 
-/** 시험이 먼저 닫으려면 `owner.end(관문)`을 부른다(정리는 그 결과를 받는다). */
 const ownedGate = (options: ConstructorParameters<typeof IsolationGate>[0]) =>
   owner.acquire(
     () => new IsolationGate(options),
@@ -104,7 +101,7 @@ const verified = {
 };
 
 describe("IsolationGate", () => {
-  // 로그인 원본을 컨테이너에 넣지 않는다. 중계가 없거나 검증되지 않았거나 실패 상태면 Docker 확인 전에 막고 이 컴퓨터로도 돌리지 않는다.
+  // 로그인 원본을 컨테이너에 넣지 않는다.
   it("refuses an isolated run whose connection has no verified credential relay, or whose relay failed until a different login can be read", async () => {
     const asked: string[] = [];
     const docker: DockerEnvironment = {
@@ -143,12 +140,10 @@ describe("IsolationGate", () => {
     });
     expect(broken.credentialRelay.recovered).toBe(1);
     expect(asked).toEqual([]);
-    // 사용자가 로그인을 고치고 다시 확인하면 풀린다(그 뒤로는 안전 확인으로 간다).
     state.readable = true;
     await gate.readiness(broken);
     expect(state.failed).toBe(false);
     expect(asked).toEqual(["checkDaemon"]);
-    // 격리를 끄면 중계와 상관없이 지금처럼 이 컴퓨터에서 돈다.
     const off = ownedGate({
       docker,
       protectedPorts: () => [5432],
@@ -161,8 +156,7 @@ describe("IsolationGate", () => {
     await owner.end(off);
   });
 
-  // Windows에서는 격리 실행이 컨테이너를 띄우지 않으므로 지울 남은 컨테이너도 없다. 시작 정리도 Docker를 부르지 않는다
-  // (docs/providers.md 격리 실행, 안전 확인과 같은 규칙).
+  // Windows에서는 격리 실행이 컨테이너를 띄우지 않으므로 지울 남은 컨테이너도 없다(docs/providers.md 격리 실행).
   it.each([
     ["win32", 0],
     ["linux", 1],
@@ -182,8 +176,7 @@ describe("IsolationGate", () => {
     }
   );
 
-  // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 격리를 켜면 Docker를 부르지 않고
-  // 격리 환경 없음으로 두며, 이 컴퓨터로 대신 돌리지 않는다.
+  // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
   it("treats isolation as unavailable on Windows without asking Docker, and starts no run", async () => {
     const asked: string[] = [];
     const docker: DockerEnvironment = {
@@ -217,7 +210,6 @@ describe("IsolationGate", () => {
       "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다."
     );
     expect(asked).toEqual([]);
-    // 격리가 꺼져 있으면 Windows에서도 지금처럼 이 컴퓨터에서 돈다.
     const off = ownedGate({
       docker,
       protectedPorts: () => [5432],
@@ -310,13 +302,11 @@ describe("IsolationGate", () => {
     const pending = awaitedLater(gate.readiness(verified));
     await calledCheck.arrived(eventuallyMs, "the daemon check was not called");
     await owner.end(gate);
-    // 닫으면 진행 중인 확인은 결과를 기다리지 않고 끝난다.
     await expect(pending).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
     });
     finished.open();
-    // 닫은 관문은 새 확인을 하지 않는다.
     gate.invalidate();
     await expect(gate.readiness(verified)).resolves.toEqual({
       status: "not_ready",
@@ -513,8 +503,7 @@ describe.each([
         ...new Set(fault.failedAt.map((link) => path.dirname(link))),
       ]).toEqual([path.dirname(path.join(folder, ...connection.place))]);
       // 로그인이 어디에도 없다. 격리 실행의 모델 요청이 중계 실패로 끝난다. 아래 세 단언(중계 503, 관문의 credential_relay_failed,
-      // 배치 거절)은 이 로그인 없음을 본다. 링크 거절 때문에 나는 것이 아니다(거절은 옮길 로그인이 없어 바꾼 것이 없다). 서버의 닫기는
-      // 듣기 전에 폴더 정리에 맡긴다(받은 연결을 먼저 끊는다).
+      // 배치 거절)은 이 로그인 없음을 본다. 링크 거절 때문에 나는 것이 아니다(거절은 옮길 로그인이 없어 바꾼 것이 없다).
       const relayServer = await acquireListener(
         owner,
         () => http.createServer((req, res) => relay.handle(req, res)),

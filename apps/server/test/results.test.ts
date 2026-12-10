@@ -95,7 +95,6 @@ function helpers(t: ServedTest) {
     inboxSchema
       .parse(await get("/api/inbox"))
       .filter((i) => i.kind === "result_submission");
-  /** 결정한 결과 제출은 결정 상태와 함께 Inbox에 남고, 결정했으니 읽음이며 주의 필요가 아니다. */
   async function expectKeptDecided(submissionId: string, status: string) {
     const items = await inbox();
     expect(items).toEqual([
@@ -218,7 +217,6 @@ describe("result submission and final completion", () => {
       const leadRun = agents.of(org.lead.id).at(-1)!;
       const output = resultSubmissionSchema.parse(ok(leadRun.state.calls[0]));
       expect((await organization(org.id)).stage).toBe("result_review");
-      // 제출은 서버가 정한 출처·검토 기준과 같은 조직 산출물을 묶어 고정한다. 다시 읽어도 같다.
       const detail = await submission(org.id, output.id);
       expect(detail).toEqual(output);
       expect(detail).toMatchObject({
@@ -300,7 +298,6 @@ describe("result submission and final completion", () => {
       const org = await submitted(agents, "수정 요청 조직");
       const leadRunsBefore = agents.of(org.lead.id).length;
 
-      // 수정 요청에는 의견이 필요하다.
       expect(
         (
           await decide(org.id, org.submissionId, {
@@ -333,7 +330,6 @@ describe("result submission and final completion", () => {
       await expectKeptDecided(org.submissionId, "changes_requested");
       await t.drain();
 
-      // Lead가 그 제출을 가리키는 수정 요청 사유로 깨어나 의견을 받는다.
       const woken = agents.of(org.lead.id).slice(leadRunsBefore);
       expect(changesRequested(woken)).toEqual([
         {
@@ -355,7 +351,6 @@ describe("result submission and final completion", () => {
         },
       });
 
-      // 다시 제출하면 직전 제출을 가리키는 새 제출이고, 직전 제출의 내용과 결정은 그대로 남는다.
       agents.queue(
         org.lead.id,
         calls({
@@ -379,7 +374,6 @@ describe("result submission and final completion", () => {
       );
       expect((await organization(org.id)).stage).toBe("result_review");
 
-      // 옛 제출로는 더 결정할 수 없다. 새 제출은 결정을 기다린다.
       const stale = await decide(org.id, org.submissionId, {
         decision: "complete",
       });
@@ -419,7 +413,6 @@ describe("result submission and final completion", () => {
       });
       expect((await organization(org.id)).stage).toBe("completed");
       await expectKeptDecided(org.submissionId, "completed");
-      // 최종 완료는 아무도 깨우지 않는다.
       expect((await resultEvents(org.id)).at(-1)).toMatchObject({
         type: "result.decided",
         payload: {
@@ -431,7 +424,6 @@ describe("result submission and final completion", () => {
       await t.drain();
       const runsAfterCompletion = await runsOf(org.id);
 
-      // 완료 뒤 Lead 대화는 메시지를 받지 않는다. 작업 댓글은 깨우기로 남지만 실행 시도는 시작되지 않는다.
       const late = await t.request(
         "POST",
         `/api/organizations/${org.id}/messages`,
@@ -450,7 +442,6 @@ describe("result submission and final completion", () => {
       expect((await chatMessages(t, org.id)).map((m) => m.body)).not.toContain(
         "완료 뒤 메시지"
       );
-      // 같은 결정을 다시 보내도 효과가 없다.
       expect(
         (await decide(org.id, org.submissionId, { decision: "complete" }))
           .status
@@ -458,7 +449,6 @@ describe("result submission and final completion", () => {
 
       // 서버를 다시 시작해 남은 깨우기를 다시 확인해도 실행 시도는 없다.
       await t.stopServer();
-      // 다시 띄운 서버는 시험 서버의 DB를 쓴다. 시험 서버(DB)는 다시 띄운 서버가 끝난 것을 확인한 뒤에만 닫는다(소유자의 정리).
       const restarted = await serveTest(owner, {
         db: t.db,
         dataDir: t.dataDir,
@@ -502,7 +492,6 @@ describe("result submission and final completion", () => {
         (await decide(org.id, org.submissionId, { decision: "complete" }))
           .status
       ).toBe(200);
-      // 완료 뒤에는 Lead 대화가 메시지를 받지 않는다.
       expect(
         (
           await t.request("POST", `/api/organizations/${org.id}/messages`, {
@@ -523,7 +512,6 @@ describe("result submission and final completion", () => {
         id: held.request.identity.runId,
         status: "completed",
       });
-      // 완료 뒤에는 새 실행 시도가 없다.
       expect(agents.of(org.lead.id).at(-1)).toBe(held);
       expect(await tasksOf(org.id)).toHaveLength(1);
     },
@@ -547,7 +535,6 @@ describe("result submission and final completion", () => {
       const org = await withArtifact(agents, "도구 경계 조직");
       const [w1] = org.workers;
 
-      // 작업자는 결과를 제출할 수 없고, 계약 밖 필드(단계·상태·출처)는 받지 않는다.
       agents.queue(
         w1!.id,
         calls({
@@ -675,7 +662,6 @@ describe("result submission and final completion", () => {
       expect((await resultEvents(org.id)).map((e) => e.type)).toEqual([
         "result.submitted",
       ]);
-      // 결과 검토 중에는 다시 제출할 수 없다.
       agents.queue(
         org.lead.id,
         calls({
@@ -740,7 +726,6 @@ describe("result submission and final completion", () => {
         stage: "completed",
         pausedFrom: null,
       });
-      // 최종 완료한 조직은 제어 명령을 받지 않는다.
       for (const command of ["pause", "stop"] as const) {
         const res = await control(completing.id, command);
         expect(res.status, command).toBe(409);
@@ -826,7 +811,6 @@ describe("result submission and final completion", () => {
       const a = await withArtifact(agents, "조직 A");
       const b = await submitted(agents, "조직 B");
 
-      // A의 Lead는 B의 산출물을 근거로 묶을 수 없다. 없는 산출물과 같은 404이고 아무것도 바뀌지 않는다.
       agents.queue(
         a.lead.id,
         calls(
@@ -858,7 +842,6 @@ describe("result submission and final completion", () => {
       expect(await submissions(a.id)).toEqual([]);
       expect((await organization(a.id)).stage).toBe("researching");
 
-      // A의 경로로는 B의 제출을 읽거나 결정할 수 없다.
       const viaA = `/api/organizations/${a.id}/results/${b.submissionId}`;
       expect((await t.request("GET", viaA)).status).toBe(404);
       expect(

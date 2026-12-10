@@ -143,7 +143,6 @@ describe("notification outbox and fake channel", () => {
       } = helpers(t);
       // 초기 연구 승인 요청 → 승인 → Lead 답장(Lead 메시지).
       const org = await researching(agents, "알림 조직");
-      // 작업자 추가 승인 요청.
       expect(
         (
           await t.request(
@@ -161,11 +160,9 @@ describe("notification outbox and fake channel", () => {
       );
       await say(org.id, "작업자를 더 두세요");
       await t.drain();
-      // 실패한 실행 시도.
       agents.queue(org.lead.id, failing("가짜 프로바이더 사고"));
       await say(org.id, "실패해 보세요");
       await t.drain();
-      // 결과 제출(근거 산출물을 남긴 작업 뒤).
       agents.queue(
         org.lead.id,
         calls({
@@ -192,7 +189,6 @@ describe("notification outbox and fake channel", () => {
       const [submission] = resultSubmissionSummaryListSchema.parse(
         await get(`/api/organizations/${org.id}/results`)
       );
-      // 결정을 기다리는 결과 제출도 보관할 수 없다.
       expect(
         await tidy(org.id, "result_submission", submission!.id, {
           archived: true,
@@ -254,10 +250,8 @@ describe("notification outbox and fake channel", () => {
           .map((m) => m.title)
           .sort()
       ).toEqual(["작업자 추가 승인 요청", "초기 연구 승인 요청"]);
-      // 알림을 누르면 Inbox 상세(요약)가 열린다. Lead 메시지는 Inbox 항목이 아니라 대화로 간다.
       for (const m of channel.filter((m) => m.kind === "approval_request"))
         expect(m.link).toBe(`/inbox/${org.id}/approval/${m.sourceId}`);
-      // 이 조직의 Lead 메시지는 모두 기본 대화에 있다.
       const [chat] = (await get(
         `/api/organizations/${org.id}/conversations`
       )) as {
@@ -267,7 +261,6 @@ describe("notification outbox and fake channel", () => {
         `/orgs/${org.id}/chat/${chat!.id}`
       );
 
-      // 다시 보내도 전송 기록은 늘지 않는다.
       await t.deliverNotifications();
       expect(await channelOf(org.id)).toHaveLength(channel.length);
     },
@@ -348,7 +341,6 @@ describe("notification outbox and fake channel", () => {
       await t.stopServer();
 
       const first = t;
-      // 다시 띄운 서버는 시험 서버의 DB와 작업 폴더를 쓴다. 소유자는 늦게 얻은 이 서버를 먼저 끄고, 둘 다 끈 것을 확인한 뒤에만 DB와 폴더를 지운다.
       const restarted = await owner.within(
         acquireServer(
           owner,
@@ -439,7 +431,6 @@ describe("notification outbox and fake channel", () => {
       expect(await effects(viaDashboard)).toEqual(expected);
       expect(await effects(viaChannel)).toEqual(expected);
 
-      // 이미 결정한 요청은 채널로도 대시보드로도 다시 결정되지 않는다.
       expect(
         await reply(message.id, { decision: "reject", note: "늦음" })
       ).toMatchObject({
@@ -492,7 +483,6 @@ describe("notification outbox and fake channel", () => {
         (m) => m.kind === "approval_request" && m.sourceId === request.id
       )!;
 
-      // 작업자 추가에는 수정 요청이 없다는 대시보드 명령의 거부가 그대로 돌아온다.
       expect(
         await reply(message.id, { decision: "request_changes", note: "다시" })
       ).toMatchObject({
@@ -553,7 +543,6 @@ describe("notification outbox and fake channel", () => {
       )!;
       const leadMessage = records.find((m) => m.kind === "lead_message")!;
 
-      // 결정 입력 계약 그대로: 사유 없는 반려, 다른 조직을 가리키려는 추가 필드는 받지 않는다.
       expect(
         (await reply(approvalMessage.id, { decision: "reject" })).status
       ).toBe(422);
@@ -642,7 +631,6 @@ describe("channel replies", () => {
       expect(
         (await chatMessages(t, org.id, conversationId)).map((m) => m.body)
       ).toContain("좋아, 진행해");
-      // 기본 대화에는 들어가지 않는다.
       expect(await chatMessages(t, org.id)).toEqual(before);
       expect(
         agents
@@ -652,7 +640,6 @@ describe("channel replies", () => {
           .map((r) => r.kind === "owner_message" && r.body)
       ).toContain("좋아, 진행해");
 
-      // 대시보드처럼 중단하고 보내기도 고를 수 있다.
       expect(
         await reply(message.id, {
           body: "멈추고 이것부터",
@@ -709,7 +696,6 @@ describe("channel replies", () => {
         status: 422,
         body: { error: { code: "reply_not_allowed" } },
       });
-      // 수정 요청의 의견 필수는 대시보드와 같다.
       expect(
         (await reply(message.id, { decision: "request_changes" })).status
       ).toBe(422);
@@ -720,7 +706,6 @@ describe("channel replies", () => {
         body: { id: message.sourceId, status: "completed" },
       });
       expect((await organization(org.id)).stage).toBe("completed");
-      // 이미 한 결정은 대시보드처럼 다시 하지 않는다.
       expect(await reply(message.id, { decision: "complete" })).toMatchObject({
         status: 409,
         body: { error: { code: "already_decided" } },
@@ -794,7 +779,6 @@ describe("channel replies", () => {
       expect(
         (await eventsOf(org.id)).filter((e) => e.type === "result.decided")
       ).toHaveLength(1);
-      // 최종 완료면 조직이 끝나 Lead가 깨지 않고, 수정 요청이면 Lead가 한 번 깬다.
       expect((await organization(org.id)).stage).toBe(
         winner.status === "completed" ? "completed" : "researching"
       );
@@ -938,14 +922,12 @@ describe("channel replies", () => {
       const fetched = ownedSpy(owner, () => vi.spyOn(globalThis, "fetch"));
       // 기록만 보는 엿보기다(출력을 바꾸지 않는다).
       const logged = ownedSpy(owner, () => vi.spyOn(console, "info"));
-      // 어느 알림도 가리키지 않는 글은 받지 않는다.
       expect(
         await inlet!({
           to: null,
           answer: { kind: "text", input: { body: "아무에게나" } },
         })
       ).toEqual({ kind: "refused", reason: "reply_not_allowed" });
-      // 다른 채널의 앱 메시지 번호처럼 모르는 번호도 받지 않는다.
       expect(
         await inlet!({
           to: { appMessageId: "m-없음" },
@@ -996,7 +978,7 @@ describe("channel replies", () => {
         listen: () => {},
         close: async () => {},
       });
-      // 거절을 기대한다. 그 시작은 아무것도 열기 전에 거절한다. 듣기 전 실패라 정리는 끝을 확인하지 못하고 폴더를 남긴다(fail closed).
+      // 듣기 전 실패라 정리는 끝을 확인하지 못하고 폴더를 남긴다(fail closed).
       const { driven, dataDir } = await drivenWorkspace(
         "babojubot-workspaces-",
         { kept: true }
@@ -1040,7 +1022,6 @@ describe("channel replies", () => {
       const { awaitingApproval } = helpers(t);
       await awaitingApproval(agents, "시작 실패 조직");
       await t.stopServer();
-      // 아래에서 시험 서버의 DB와 작업 폴더로 서버를 하나 더 시작한다. 소유자는 늦게 얻은 그 서버를 먼저 끈다.
       const first = t;
 
       // 시계가 부를 때마다 10초씩 가서, 멈추지 않은 relay라면 주기 확인마다 재시도 예정이 지난 알림을 다시 보낸다.
@@ -1061,7 +1042,6 @@ describe("channel replies", () => {
           closed++;
         },
       };
-      // 주기 확인(setInterval)을 시험이 돌린다.
       fakeClock(owner, { toFake: ["setInterval", "clearInterval"] });
       // 거절을 기대한다. 실패한 시작의 끝은 제품이 알린 끄기로 확인한다.
       const starting = owner.within(
@@ -1081,7 +1061,7 @@ describe("channel replies", () => {
         "the failed start did not end"
       );
       await expect(starting).rejects.toThrow("토큰 거부");
-      // 실패한 시작은 주기 확인을 하나도 남기지 않는다. 남았다면 시간을 옮길 때 재시도 예정이 지난 알림을 다시 보낸다.
+      // 주기 확인이 남았다면 시간을 옮길 때 재시도 예정이 지난 알림을 다시 보낸다.
       expect(vi.getTimerCount()).toBe(0);
       const seen = attempts;
       vi.advanceTimersByTime(200);
@@ -1141,7 +1121,6 @@ describe("channel replies", () => {
         stopFailure: refused,
       });
       if (heard === undefined) throw new Error("the server did not listen");
-      // 끈 서버의 포트는 연결을 거부한다(`ECONNREFUSED`).
       await confirmPortRefuses(driven, heard, "the failed start");
       const cleaning = driven.cleanup();
       await expect(cleaning).rejects.toEqual(
@@ -1246,7 +1225,6 @@ describe("Inbox", () => {
         "failed"
       );
 
-      // 다른 조직의 실행 시도, 실패하지 않은 실행 시도, 없는 종류와 빈 명령은 받지 않는다.
       expect(
         (await tidy(other.id, "run_failure", first, { read: true })).status
       ).toBe(404);
@@ -1295,7 +1273,6 @@ describe("Inbox", () => {
           .status
       ).toBe(404);
 
-      // 결정을 기다리는 항목은 보관할 수 없다. 함께 보낸 읽음도 반영하지 않는다.
       expect(
         await tidy(org.id, "approval", org.approvalId, {
           read: true,
@@ -1331,7 +1308,6 @@ describe("Inbox", () => {
       expect((await organization(org.id)).stage).toBe("awaiting_approval");
       expect(await runsOf(org.id)).toHaveLength(runsBefore);
 
-      // 결정해도 Inbox에 결정 상태와 함께 남고, 주의 필요에서만 빠진다. 사용자가 붙인 읽음은 그대로다.
       expect(
         (
           await t.request(
@@ -1350,7 +1326,6 @@ describe("Inbox", () => {
       });
       expect(needsAttention(decided!)).toBe(false);
 
-      // 결정한 항목은 보관하고 되돌릴 수 있으며, 결정은 그대로다.
       expect(
         await tidy(org.id, "approval", org.approvalId, { archived: true })
       ).toMatchObject({ status: 200, body: { read: true, archived: true } });
@@ -1364,7 +1339,6 @@ describe("Inbox", () => {
         await tidy(org.id, "approval", org.approvalId, { archived: false })
       ).toMatchObject({ status: 200, body: { read: true, archived: false } });
 
-      // 중단된 조직의 결정한 항목도 기록으로 남는다.
       expect(
         (await t.request("POST", `/api/organizations/${org.id}/stop`, {}))
           .status

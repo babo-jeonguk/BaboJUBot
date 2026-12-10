@@ -23,10 +23,6 @@ import { ownedStep, workspaceFolderMs } from "./support.ts";
  */
 export const filesBase = () => process.env.BABOJUBOT_FILES_TMPDIR || tmpdir();
 
-/**
- * 시험이 띄운 프로그램이 어떻게 끝났는지(실패 원인으로 남긴다). 시한(`timeout`)이나 정리가 죽였으면 그 신호를, 스스로 끝났으면 종료 코드나
- * 띄우기 실패 코드를 적는다.
- */
 export const childEnded = (error: ExecFileException) =>
   error.killed
     ? `killed with ${error.signal}`
@@ -35,10 +31,6 @@ export const childEnded = (error: ExecFileException) =>
       : `failed (${error.code})`;
 
 export type Folders = ReturnType<typeof testFolders>;
-/**
- * 시험마다 새 임시 폴더(`filesBase()` 아래). 그 안에서 도는 것(읽는 프로세스, socket 파일 서버, 막은 권한)도
- * `folders.acquire`·`folders.ownChild`로 얻어야 정리가 그것을 모두 끝낸 뒤에만 폴더를 지운다.
- */
 export const scratch = (folders: Folders, prefix: string) =>
   folders.within(
     folders.make(prefix, filesBase()),
@@ -65,10 +57,7 @@ export const folderOwner = {
   ...removeRetries,
   stopTimeoutMs: childEndMs,
 } as const;
-/**
- * 본문이 폴더 하나를 지운다(시험의 장면). 실제 지우기(`removeFolder`, 다시 시도 `removeRetries`)를 소유자가 스스로 끝나는 획득으로
- * 얻고 같은 시한(`removeRetries.removeTimeoutMs`)으로 기다린다: 넘겨도 정리가 그 끝을 확인한 뒤에만 상위 폴더를 지운다.
- */
+/** 본문이 폴더 하나를 지운다(시험의 장면). */
 export const remove = (folders: Folders, folder: string) =>
   ownedStep(
     folders,
@@ -103,7 +92,6 @@ export function gapOutcome(
     absentByFeature(feature, code, platform);
   return absent ? "n/a" : "unverified";
 }
-/** 기능마다 그 기능에만 있는 "없음"의 근거. */
 function absentByFeature(
   feature: keyof FeatureGaps,
   code: string,
@@ -121,10 +109,6 @@ function absentByFeature(
       return code === "INVISIBLE";
   }
 }
-/**
- * 만든 정션을 lstat한 결과. 링크로 보이면 "", 운영체제가 보지 못하면(ENOENT) INVISIBLE, 그 밖의 오류는 그 코드,
- * 보이지만 링크가 아니면 NOT_A_LINK.
- */
 export function junctionSeen(
   result: { isSymbolicLink(): boolean } | NodeJS.ErrnoException
 ) {
@@ -140,7 +124,6 @@ export const featureGaps = () =>
     // 탐지는 모듈을 읽는 때(수집 시점) 한 번 돈다. 시험마다 도는 소유자와 수명이 맞지 않아 탐지가 자기 소유자를 갖고(`withOwner`, 시험
     // 파일과 같은 설정 `folderOwner`), 몸이 끝나면(성공이든 실패든) 그 정리를 기다린다: 몸의 실패와 정리의 실패를 함께 알린다.
     return withOwner(async (probeFolders) => {
-      // 이 탐지가 정션을 만들었는데 운영체제가 보지 못한다고 쟀는가(`junctionSeen`의 INVISIBLE). 탐지 폴더의 지우기 목록이 읽는다.
       let junctionInvisible = false;
       // 탐지가 정션을 만들었는데 보이지 않는다고 잰 폴더(SMB 공유)는 클라이언트가 그 정션을 지울 수 없어(rmdir ENOTEMPTY) 지우기 목록에서 빼고
       // 볼륨의 주인에게 넘긴다: CI의 볼륨 정리(`scripts/files/cleanup-windows.ps1`, always)가 공유를 해제하고 디스크 이미지를 떼며 함께 없앤다.
@@ -199,7 +182,6 @@ export const featureGaps = () =>
 
 export const windows = process.platform === "win32";
 
-/** 읽는 프로세스 하나의 결과. 끝난 코드(성공이면 0), 고른 위치, 읽은 바이트다. */
 export type PinnedResult = {
   code: unknown;
   parts: string[] | null;
@@ -243,8 +225,6 @@ export const runPinned = (
   new Promise<PinnedResult>((resolve) => {
     const organizationId = options.organizationId ?? "organization-one";
     const shared = path.join(cwd, organizationId, "shared");
-    // 폴더 정리에 등록한 뒤 띄운다(정리가 시작됐으면 띄우지 않고 던진다). 그 폴더(`cwd`)는 이 프로세스의 끝(`close`)을 확인한 뒤에만
-    // 지운다.
     folders.ownChild(() =>
       execFile(
         process.execPath,

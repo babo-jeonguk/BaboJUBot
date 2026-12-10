@@ -160,7 +160,6 @@ describe("organization pause and resume", () => {
         }),
       ]);
 
-      // 일시정지 중 깨우기는 남지만 실행 시도가 되지 않는다. 다른 조직은 그대로 진행한다.
       await say(org.id, "둘");
       await say(org.id, "셋");
       await say(other.id, "옆 조직 메시지");
@@ -221,7 +220,6 @@ describe("organization pause and resume", () => {
       });
 
       expect((await control(org.id, "resume")).status).toBe(200);
-      // 다른 메시지나 drain 없이 실행 시도가 시작해 끝난다.
       // 재개 Event와 idle 실행이 남기는 run.started·run.activity(맥락 읽기)·run.finished 네 개가 상한이다.
       while ((await stream.next()).type !== "run.finished") {
         /* 완료 barrier */
@@ -253,7 +251,6 @@ describe("organization pause and resume", () => {
           stage: "paused",
           pausedFrom: stage,
         });
-        // 다시 일시정지해도 돌아갈 단계를 덮지 않고 아무것도 남기지 않는다.
         const before = (await eventsOf(orgId)).length;
         const again = await control(orgId, "pause");
         expect(again.status).toBe(200);
@@ -266,7 +263,6 @@ describe("organization pause and resume", () => {
           stage,
           pausedFrom: null,
         });
-        // 일시정지가 아니면 재개는 아무것도 바꾸지 않는다.
         const unchanged = await control(orgId, "resume");
         expect(unchanged.status).toBe(200);
         expect(unchanged.body).toMatchObject({ stage, pausedFrom: null });
@@ -276,7 +272,6 @@ describe("organization pause and resume", () => {
       const legacy = await insertLegacyOrganization(t.db, "목표 설정 조직");
       await pauseAndResume(legacy.id, "goal_setting");
 
-      // 생성으로 깨어난 Lead가 초기 연구 승인을 요청한 조직.
       const proposing = await createOrganization("승인 대기 조직");
       agents.queue(proposing.lead.id, idle);
       await pauseAndResume(proposing.id, "awaiting_approval");
@@ -386,7 +381,6 @@ describe("agent pause and resume", () => {
       expect(await runsOf(org.id, held!.id)).toEqual([]);
       expect(await runsOf(org.id, free!.id)).toHaveLength(1);
 
-      // 조직 일시정지·재개는 에이전트 일시정지를 풀지 않는다.
       await control(org.id, "pause");
       await control(org.id, "resume");
       await t.drain();
@@ -505,7 +499,6 @@ describe("organization stop", () => {
         }),
       ]);
 
-      // 끝난 조직은 줄 세우기·중단하고 보내기 모두 받지 않는다.
       for (const delivery of ["next_run", "interrupt"] as const) {
         const refused = await t.request(
           "POST",
@@ -529,7 +522,6 @@ describe("organization stop", () => {
       expect((await control(org.id, "interrupt", org.lead.id)).body).toEqual({
         error: { code: "organization_closed" },
       });
-      // 이미 중단한 조직의 중단은 아무것도 바꾸지 않는다.
       expect((await control(org.id, "stop")).status).toBe(200);
       expect(
         (await eventsOf(org.id)).filter(
@@ -547,7 +539,6 @@ describe("organization stop", () => {
       expect((await organization(org.id)).stage).toBe("stopped");
 
       await t.stopServer();
-      // 다시 띄운 서버는 시험 서버의 DB를 쓴다. 시험 서버(DB)는 다시 띄운 서버가 끝난 것을 확인한 뒤에만 닫힌다.
       const restarted = await serveTest(owner, {
         db: t.db,
         dataDir: t.dataDir,
@@ -611,7 +602,6 @@ describe("interrupt and send", () => {
         delivery: "interrupt",
         deliveredToRunId: null,
       });
-      // 제어 명령과 메시지 두 Event가 함께 저장된 뒤 알려진다.
       const first = [await stream.next(), await stream.next()];
       expect(first).toMatchObject([
         {
@@ -645,7 +635,6 @@ describe("interrupt and send", () => {
       expect(
         conversation.find((m: { id: string }) => m.id === message.id)
       ).toMatchObject({ deliveredToRunId: next!.id });
-      // 조직과 에이전트는 계속 쓸 수 있다.
       expect((await organization(org.id)).stage).toBe("planning");
       expect((await agentDetail(org.id, org.lead.id)).paused).toBe(false);
     },
@@ -702,7 +691,6 @@ describe("interrupt and send", () => {
 
       const first = await interrupt(org.id, "방향을 바꿔 주세요");
       const second = await interrupt(org.id, "이것도 반영해 주세요");
-      // 정리 중인 실행 시도도 실행 중이며, 처음 취소 사유를 그대로 둔다.
       expect(await runsOf(org.id)).toEqual([
         expect.objectContaining({
           id: running!.id,
@@ -773,7 +761,6 @@ describe("stop the current run", () => {
       await owner.end(stream);
 
       await t.drain();
-      // 취소된 실행 시도 뒤에 새 실행 시도는 없고, 메시지도 남지 않는다.
       expect(await runsOf(org.id)).toEqual([
         expect.objectContaining({
           id: running!.id,
@@ -784,7 +771,6 @@ describe("stop the current run", () => {
       expect(await chatMessages(t, org.id)).toHaveLength(before);
       expect((await organization(org.id)).stage).toBe("planning");
 
-      // 일시정지가 아니므로 다음 메시지는 평소처럼 실행 시도를 시작한다.
       await say(org.id, "이어서 해 주세요");
       await t.drain();
       const [next] = await runsOf(org.id);
@@ -831,7 +817,6 @@ describe("stop the current run", () => {
       expect((await control(org.id, "interrupt", org.lead.id)).status).toBe(
         200
       );
-      // 정리 중인 실행 시도에 다시 내린 실행 중단은 아무것도 남기지 않는다.
       expect((await control(org.id, "interrupt", org.lead.id)).status).toBe(
         200
       );
@@ -866,7 +851,6 @@ describe("cancellation boundary", () => {
     async () => {
       const held = owner.gate();
       const late: { status: number }[] = [];
-      // 취소를 무시하고 계속 도구를 쓰려는 프로바이더.
       async function stubbornExecute(
         request: Parameters<RuntimeAdapter["execute"]>[0],
         _control: Parameters<RuntimeAdapter["execute"]>[1]
@@ -989,7 +973,6 @@ describe("decisions while paused", () => {
         (await get(`/api/organizations/${stopping.id}/approvals/${pending.id}`))
           .status
       ).toBe("pending");
-      // 결정할 수 없는 요청은 Inbox에 나오지 않는다(결정한 요청만 기록으로 남는다).
       const inbox = await get("/api/inbox");
       expect(
         inbox.filter(
@@ -1030,14 +1013,12 @@ describe("decisions while paused", () => {
       expect(refused.status).toBe(409);
       expect(refused.body).toEqual({ error: { code: "organization_closed" } });
 
-      // 대시보드 개요도 이미 끝난 조직의 결정 대기 항목을 뺀다(양성 대조).
       const overview = overviewSchema.parse(await get("/api/overview"));
       expect(
         overview.organizations.find((o) => o.organizationId === org.id)!
           .pendingDecisions
       ).toEqual([]);
 
-      // 결정할 수 없는 요청은 Inbox에 나오지 않는다(결정한 요청만 기록으로 남는다).
       const inbox = await get("/api/inbox");
       expect(
         inbox.filter(

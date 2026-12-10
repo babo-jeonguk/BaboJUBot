@@ -152,7 +152,6 @@ it(
       expect([tool, value.id]).toEqual([tool, ids[orgTools[tool].params[0]!]]);
     };
 
-    // 목표 설정 → 초기 연구 승인 요청. 사용자가 승인하면 연구 진행이다.
     await call("record_goal", goal);
     await call("request_initial_approval", initialRequest);
     const [approval] = await get(`/api/organizations/${org.id}/approvals`);
@@ -225,7 +224,6 @@ it(
     await read("get_research_node");
     await call("recall_memory", {}, "?scope=organization");
 
-    // 작업을 마치고 결과를 낸다(결과 검토로 넘어간다).
     await call("complete_task", { summary: "끝" });
     await call("submit_result", {
       summary: "결과",
