@@ -392,7 +392,9 @@ it(
   "fails naming what it waited for and cleans up when the startup readiness check does not finish within its limit",
   async () => {
     const { driven, dataDir } = await drivenWorkspace("babojubot-support-");
-    // 준비 확인을 시험이 붙잡아 끝나지 않게 한다. 상한 0이면 실행기 속도와 상관없이 상한에 걸린다.
+    // 준비 확인을 시험이 붙잡아 끝나지 않게 한다. 그 연결이 끝나지 않은 채로 남아, 준비 확인은 신호 읽기와 목록 묻기를 지나 그 연결의
+    // 다음 설정 신호를 기다리는 단계(`SETTINGS_CHANGE`)에 머문다. 상한(`eventuallyMs`)은 그 앞의 두 단계(받은 신호 읽기, 요청 하나)가
+    // 정상 길에서 끝나는 시간을 덮는다. 앞의 두 단계는 `serveTest` 안의 Event stream과 요청이라 이 시험이 붙잡을 자리가 없어 따로 보지 않는다.
     const [fake] = createFakeProviders(1);
     const held: ProviderConnection = {
       ...fake!,
@@ -409,23 +411,16 @@ it(
       },
     };
     await expect(
-      serveTest(driven, { dataDir, providers: [held], readinessSettleMs: 0 })
+      serveTest(driven, {
+        dataDir,
+        providers: [held],
+        readinessSettleMs: eventuallyMs,
+      })
     ).rejects.toEqual(
       failureOf(DeadlineFailure, {
         what: "the test server's providers did not finish their startup readiness check",
-        ms: 0,
-        // 상한 0은 확인이 어느 단계에 있든 걸리게 할 뿐, 그때 기다리던 단계는 정하지 않는다(받은 신호 읽기와 목록 묻기 둘 다 나왔다). 그래서
-        // 준비 확인의 단계 하나에서 멈췄는지를 본다.
-        waiting: [
-          {
-            stage: expect.any(String),
-            code: expect.toBeOneOf([
-              "SETTINGS_RECEIVED",
-              "PROVIDERS_READ",
-              "SETTINGS_CHANGE",
-            ]),
-          },
-        ],
+        ms: eventuallyMs,
+        waiting: [{ stage: expect.any(String), code: "SETTINGS_CHANGE" }],
       })
     );
     // 서버는 얻은 것이라 정리가 끈다. 끈 것을 확인한 뒤에만 폴더를 지운다.
