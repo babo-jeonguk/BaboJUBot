@@ -79,7 +79,10 @@ export class LiveEventsFailure extends Error {
   }
 }
 
-/** 시한은 listener를 등록할 때(화면을 열기 전) 재기 시작한다. 소켓 오류·닫힘·page 닫힘은 시한을 기다리지 않고 곧바로 실패한다. */
+/**
+ * 시한은 listener를 등록할 때(화면을 열기 전) 재기 시작한다. 소켓 오류·닫힘·page 닫힘은 시한을 기다리지 않고 곧바로 실패한다.
+ * `dispose`는 부른 쪽이 `done`을 더 기다리지 않을 때 부른다. 듣기를 떼고, 화면 열기가 먼저 실패해 아직 끝나지 않은 기다림은 실패 없이 끝내 시한 타이머도 그때 치운다.
+ */
 function eventStreamReady(page: Page, path: string, timeout: number) {
   const sockets = new Set<WebSocket>();
   let dispose = () => {};
@@ -100,7 +103,7 @@ function eventStreamReady(page: Page, path: string, timeout: number) {
       ws.on("socketerror", onSocketError);
       ws.on("close", onSocketClose);
     };
-    dispose = () => {
+    const detach = () => {
       page.off("websocket", onSocket);
       page.off("close", onPageClose);
       for (const ws of sockets) {
@@ -111,10 +114,11 @@ function eventStreamReady(page: Page, path: string, timeout: number) {
       sockets.clear();
     };
     function settle(error?: Error) {
-      dispose();
+      detach();
       if (error) reject(error);
       else resolve();
     }
+    dispose = () => settle();
     page.on("websocket", onSocket);
     page.on("close", onPageClose);
   });
