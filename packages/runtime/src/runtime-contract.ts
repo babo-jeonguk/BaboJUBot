@@ -36,23 +36,17 @@ import {
 } from "./providers/program-watch-support.ts";
 import { type CallLimits } from "./providers/test-folders.ts";
 
-// 프로바이더 계약(contracts `RuntimeAdapter`)의 공통 검사. 프로바이더 adapter마다 장면 두 개를 주고 같은 약속과
-// 그 adapter가 선언한 일(`capabilities`)이 동작과 맞는지 확인한다.
 // 실행 맥락 조회와 Lead 대화 답장만 받는 작은 가짜 도구 HTTP 서버를 직접 띄우며, 그 밖의 도구는 501 `not_implemented`다.
 
-/**
- * 장면: 가짜 도구 서버의 주소·토큰과 실행 시도 신원을 받아 실행 시도 요청 한 장을 만든다. 신원은 공통 검사가 정하며,
- * 같은 에이전트의 다음 실행 시도를 재현할 때는 조직·에이전트를 그대로 두고 실행 시도 ID만 바꾼다.
- */
+/** 신원은 공통 검사가 정하며, 같은 에이전트의 다음 실행 시도는 조직·에이전트를 그대로 두고 실행 시도 ID만 바꾼다. */
 export type RuntimeContractScene = (
   access: RunRequest["access"],
   identity: RunIdentity
 ) => RunRequest;
 
-/** 공통 검사가 정하는 에이전트 신원(조직·에이전트). 같은 에이전트의 다음 실행 시도는 이 신원에 실행 시도 ID만 새로 붙인다. */
 export type RuntimeContractAgent = Omit<RunIdentity, "runId">;
 
-/** 실행 시도 하나에서 밖으로 보인 것: 종료 결과, 공개 활동, Lead 대화로 보낸 답장 글. 선언한 일의 효과를 이것으로 판정한다. */
+/** 선언한 일의 효과를 이것으로 판정한다. */
 export type RuntimeContractEvidence = {
   result: RunResult;
   activities: unknown[];
@@ -60,42 +54,28 @@ export type RuntimeContractEvidence = {
 };
 
 export type RuntimeContractOptions = {
-  /**
-   * 시험마다 만든 데이터 폴더(`dataDir`)로 이 프로바이더의 adapter를 만든다. 시험마다 새 폴더와 새 adapter다: 그 시험의 소유자 하나가
-   * 폴더·도구 서버·실행 시도를 모두 얻어, 실행 시도의 끝을 확인한 뒤에만 도구 서버를 닫고 폴더를 지운다.
-   */
+  /** 시험마다 새 폴더와 새 adapter다. */
   provider: (dataDir: string) => RuntimeAdapter;
-  /**
-   * 그 adapter의 실행·준비 확인이 멈춤(취소) 뒤 돌아오기까지의 제품 상한(providers/test-support.ts의 프로바이더별 `CallLimits`). 정리는
-   * 실행 시도와 준비 확인의 끝을 이 상한과 본문의 가장 긴 기다림 가운데 긴 쪽 안에서 확인한다.
-   */
+  /** 정리는 실행 시도와 준비 확인의 끝을 이 상한과 본문의 가장 긴 기다림 가운데 긴 쪽 안에서 확인한다. */
   callLimits: CallLimits;
-  /** adapter를 만들기 전에 데이터 폴더에 둘 것(로그인 파일 등). 시험 본문이 시작한 실제 일이라 소유자가 얻는다(`ownedStep`). */
+  /** 시험 본문이 시작한 실제 일이라 소유자가 얻는다(`ownedStep`). */
   prepare?: (dataDir: string) => Promise<void>;
-  /**
-   * 실행 시도마다 프로그램을 띄우는지(`programs`, 공용 실행 `startProcess`) 아니면 아무것도 띄우지 않는지(`nothing`, in-process 가짜).
-   * 실행 시도마다 본 프로그램 수가 이 선언과 맞는지 본다. 프로그램을 보지 못한 채 "끝난 프로그램만 있다"고 통과하지 않는다.
-   */
+  /** 실행 시도마다 본 프로그램 수가 이 선언과 맞는지 본다. 프로그램을 보지 못한 채 "끝난 프로그램만 있다"고 통과하지 않는다. */
   launches: "programs" | "nothing";
-  /** 스스로 끝나는 요청. 끝나기 전에 일을 시작했다는 신호(도구 호출·활동)를 낸다. 그 뒤부터 완료 시한을 잰다. */
+  /** 끝나기 전에 일을 시작했다는 신호(도구 호출·활동)를 내고, 그 뒤부터 완료 시한을 잰다. */
   finishes: RuntimeContractScene;
-  /** 취소할 때까지 일하는 요청. */
   worksUntilCancelled: RuntimeContractScene;
-  /** 취소를 받은 뒤 `cancelled`로 끝나야 하는 시간. 일을 시작한 뒤에 취소하므로 프로그램 시작은 들어가지 않는다. */
+  /** 일을 시작한 뒤에 취소하므로 프로그램 시작은 들어가지 않는다. */
   cancelWithinMs?: number;
-  /** 일을 시작한 뒤 스스로 끝나기까지 기다리는 시간. 프로그램 시작은 `startWithinMs`가 따로 잰다. */
+  /** 프로그램 시작은 `startWithinMs`가 따로 잰다. */
   finishWithinMs?: number;
-  /**
-   * 요청을 받고 일을 시작했다는 신호(도구 호출·활동)를 내기까지의 시간. 프로그램 시작처럼 검사 대상이 아닌 준비를 담아
-   * 느린 실행기를 감당하게 잡고, 취소·완료 시한과 따로 잰다(#215).
-   */
+  /** 프로그램 시작처럼 검사 대상이 아닌 준비를 담아 느린 실행기를 감당하게 잡고, 취소·완료 시한과 따로 잰다. */
   startWithinMs?: number;
-  /** 이 adapter가 이어 가지 못하는 세션(만료 등). 세션 이어가기를 선언한 adapter는 꼭 준다. */
+  /** 세션 이어가기를 선언한 adapter는 꼭 준다. */
   unusableSession?: SessionState;
   /**
-   * 받은 세션을 이어 갔다는 관찰 지점. 세션 이어가기를 선언한 adapter는 꼭 준다. `plant(note)`가 세션에 말을 맡기고, 같은 에이전트의
-   * 다음 실행 시도인 `recall`이 그 세션을 이어 가면 `recalled(evidence, note)`가 참이다. 같은 에이전트의 다른 세션에 맡긴 말과
-   * 세션 없이 시작했을 때는 거짓이어야 한다(에이전트의 최신 세션이 아니라 받은 세션을 이어 감).
+   * `plant(note)`가 세션에 말을 맡기고, 같은 에이전트의 다음 실행 시도 `recall`이 그 세션을 이어 가면 `recalled`가 참이다.
+   * 같은 에이전트의 다른 세션에 맡긴 말과 세션 없이 시작했을 때는 거짓이어야 한다(최신 세션이 아니라 받은 세션을 이어 감).
    */
   resumes?: {
     plant: (note: string) => RuntimeContractScene;
@@ -103,9 +83,8 @@ export type RuntimeContractOptions = {
     recalled: (evidence: RuntimeContractEvidence, note: string) => boolean;
   };
   /**
-   * 끼워 넣은 말이 실행 시도에 들어갔다는 관찰 지점. 끼워 넣기를 선언한 adapter는 꼭 준다. `scene`은 끼워 넣은 말을 받을 때까지
-   * 일하다 받으면 스스로 끝나는 요청이고, 받은 말(`body`)이 그 실행 시도의 결과(종료 결과·답장)에 반영되면 `took`이 참이다.
-   * 전달 직후 턴 종료의 경쟁은 허용하지만 이 검사는 정상 전달의 효과를 검증한다. 받았다는 공개 활동은 반영의 근거가 아니므로 넘기지 않는다(받았다는 결정도 그 활동을 기다리지 않는다).
+   * `scene`은 끼워 넣은 말을 받으면 스스로 끝나는 요청이고, 받은 말이 그 실행 시도의 결과(종료 결과·답장)에 반영되면 `took`이 참이다.
+   * 받았다는 공개 활동은 반영의 근거가 아니므로 넘기지 않는다.
    */
   steers?: {
     scene: RuntimeContractScene;
@@ -114,14 +93,11 @@ export type RuntimeContractOptions = {
       body: string
     ) => boolean;
   };
-  /** 준비 확인을 기다리는 시간. 확인은 프로그램을 띄우므로 제품의 확인 시한(`probeTimeoutMs`) 두 번을 담는다. */
+  /** 확인은 프로그램을 띄우므로 제품의 확인 시한(`probeTimeoutMs`) 두 번을 담는다. */
   readinessWithinMs?: number;
 };
 
-/**
- * 가짜 도구 서버. 지금 실행 시도의 요청 하나로 답하고, 도구 호출을 받을 때마다 알린다. 받은 요청이 모두 끝났는지(답을 다 쓰거나
- * 연결이 닫힘)도 알린다(`settled`). 실행 시도의 프로그램이 낸 도구 호출이 이 서버에서 끝난 것을 보는 신호다.
- */
+/** 받은 요청이 모두 끝났는지(답을 다 쓰거나 연결이 닫힘)도 알린다: 실행 시도의 도구 호출이 이 서버에서 끝난 것을 보는 신호다. */
 async function startFakeToolServer(
   owner: Pick<ReturnType<typeof testFolders>, "acquire" | "within">
 ) {
@@ -131,7 +107,6 @@ async function startFakeToolServer(
   const route = (tool: "get_run_context" | "send_message") =>
     `${orgTools[tool].method} ${orgToolsBasePath}${orgTools[tool].path}`;
   let requests = 0;
-  // 받았지만 아직 끝나지 않은 요청 수와, 그 수가 0이 되기를 기다리는 쪽.
   let open = 0;
   const onSettled = new Set<() => void>();
   const server = await acquireListener(
@@ -204,18 +179,15 @@ async function startFakeToolServer(
   const { port } = server.address() as AddressInfo;
   return {
     baseUrl: `http://127.0.0.1:${port}`,
-    /** 지금까지 받은 도구 호출 수. */
     get requests() {
       return requests;
     },
-    /** 이 요청으로 답하고, 받은 답장 글을 새로 모은다. 모은 글 목록을 돌려준다. */
     serve(request: RunRequest) {
       current = request;
       messages = [];
       return messages;
     },
     onRequest,
-    /** 받은 요청이 모두 끝나면 이행한다. 지금 열린 요청이 없으면 바로 이행한다. */
     settled: () =>
       new Promise<void>((resolve) => {
         if (open === 0) return resolve();
@@ -228,31 +200,13 @@ async function startFakeToolServer(
   };
 }
 
-/** 돌아온 실행 시도의 도구 호출이 이 서버에서 모두 끝나기를 기다리는 보고 상한(`tools.settled`). 러너 시한에는 이것과 여유를 따로 더한다. */
+/** 러너 시한에는 이것과 여유를 따로 더한다. */
 const toolsSettleMs = 5_000;
 
 /**
- * 프로바이더 adapter의 공통 검사를 등록한다. 두 장면에서 다음 약속을 확인한다.
- * 1. 취소를 받으면 정해진 시간 안에 `cancelled`로 끝난다.
- * 2. 돌아온 뒤 활동을 내지 않는다. 실행 시도는 자기 문맥에서 돌고, 그동안 띄운 것(실행 시도의 `startProcess`, 공용 실행
- *    `launchTree`·`runTree`)은 띄우는 순간 그 실행 시도에 귀속된다(providers/program-watch-support.ts). 돌아올 때 그 실행 시도가 띄운
- *    것이 모두 끝나 있어야 하고(실제로 시작한 프로그램 수는 선언 `launches`와 맞아야 한다), 도구 호출은 가짜 도구 서버에서 모두 끝나야
- *    한다. 돌아온 뒤의 활동과 돌아온 뒤에 띄운 것은 언제 오든 따로 남아 시험 끝에 실패로 드러나고, 어느 실행 시도에도 귀속되지 않고
- *    띄운 것도 시험마다 실패로 드러난다. adapter 안의 타이머는 활동을 내지 않는다는 것을 코드로 확인했을 뿐 신호로 보지 않는다.
- * 3. 내는 활동은 모두 공개 활동 형식(`runtimeActivitySchema`)에 맞는다. 맞지 않으면 dispatcher가 버려 대시보드에서 사라진다.
- * 4. 종료 결과가 계약 형식(`runResultSchema`)에 맞는다.
- * 5. 실행 시도 토큰이 오류 문구·요약·활동에 나오지 않는다.
- * 선언한 일은 이렇게 확인한다(지원한다고 하면 그 동작, 아니라고 하면 그 동작이 없음).
- * 6. 지원하는 일을 모두 기본값 없이 선언하고, 끼워 넣기 선언과 `steer`가 맞고, 지침 다시 넣기·미리 압축은 세션 이어가기와 함께다.
- *    지침 다시 넣기는 프로바이더 안에서 일어나 공개 결과로 보이지 않으므로 adapter 자체 검사가 확인하고, 미리 압축의 실행은 후속(#99)이다.
- * 7. 끼워 넣기: 일하는 실행 시도는 받고(`accepted`) 받은 말이 끝까지 간 그 실행 시도의 결과에 반영되며(`steers.took`),
- *    모르는 실행 시도와 돌아온 실행 시도는 거절한다(`rejected`). 받았다는 결정은 공개 활동 기록을 기다리지 않는다(받았다는 활동은 실행 흐름이 남김).
- * 8. 세션 이어가기: 같은 에이전트의 다음 실행 시도가 받은 세션을 이어 가 그 세션에 맡긴 말을 알고(`resumes`, 다른 세션의 말이나
- *    세션 없이는 모름), 이어 가지 못하는 세션이면 같은 실행 시도 안에서 새 세션으로 시작해 진행 활동을 남긴다.
- *    지원하지 않으면 다음 세션을 돌려주지 않는다.
- * 9. 사용량: 토큰·비용을 선언한 대로 보고한다(지원하지 않는 항목은 `null`).
- * 10. 준비 확인: 도구를 부르지 않고 정해진 시간 안에 형식에 맞는 결과를 낸다.
  * 응답 모양(받음·완료)만으로는 선언한 일을 했다고 보지 않는다. 효과는 adapter가 주는 관찰 지점으로 결과·답장에서 확인한다.
+ * 돌아온 뒤의 활동과 띄운 것, 어느 실행 시도에도 귀속되지 않고 띄운 것은 언제 오든 시험 끝에 실패로 드러난다.
+ * adapter 안의 타이머가 활동을 내지 않는다는 것은 코드로 확인했을 뿐 신호로 보지 않는다.
  */
 export function describeRuntimeContract(
   name: string,
@@ -282,9 +236,8 @@ export function describeRuntimeContract(
     agentId: crypto.randomUUID(),
   });
   /**
-   * 소유자가 실행 시도 하나의 끝을 확인하는 시한: 본문이 기다리는 상한 가운데 가장 긴 것(일을 시작했다는 신호, 스스로 끝남, 취소 뒤
-   * 끝남)과 제품이 멈춤 뒤 돌아오기까지의 상한(`callLimits.execute`) 가운데 긴 쪽. 본문의 상한 있는 기다림은 이것을 넘지 못하고, 정리는
-   * 취소한 뒤 이 안에서 끝을 확인한다(#270 PR #319 외부 리뷰 1회차, 감독 결정 1).
+   * 본문이 기다리는 상한 가운데 가장 긴 것과 제품이 멈춤 뒤 돌아오기까지의 상한(`callLimits.execute`) 가운데 긴 쪽이다.
+   * 본문의 상한 있는 기다림은 이것을 넘지 못하고, 정리는 취소한 뒤 이 안에서 끝을 확인한다.
    */
   const runConfirmMs = Math.max(
     startWithinMs,
@@ -292,12 +245,12 @@ export function describeRuntimeContract(
     cancelWithinMs,
     callLimits.execute
   );
-  /** 준비 확인의 끝을 확인하는 시한: 본문의 준비 시한(`readinessWithinMs`)과 제품이 멈춤 뒤 돌아오기까지의 상한 가운데 긴 쪽. */
+  /** 본문의 준비 시한과 제품이 멈춤 뒤 돌아오기까지의 상한 가운데 긴 쪽이다. */
   const readinessConfirmMs = Math.max(
     readinessWithinMs,
     callLimits.checkReadiness
   );
-  /** 시험마다의 준비(데이터 폴더 만들기, 그 폴더에 둘 것 쓰기, 도구 서버 듣기)를 기다리는 상한의 합. 러너 시한에 더한다. */
+  /** 러너 시한에 더한다. */
   const setupMs =
     folderMakeMs + (prepare ? folderMakeMs : 0) + listenerListenMs;
   describe(`${name} keeps the runtime contract`, () => {
@@ -323,10 +276,7 @@ export function describeRuntimeContract(
       }, "the check for programs launched outside any run");
     });
 
-    /**
-     * 이 시험의 데이터 폴더·adapter·도구 서버. 폴더를 먼저 얻어 맨 나중에 지운다. adapter가 선언한 일과 이 프로바이더가 준 장면이
-     * 맞는지 본다: 세션 이어가기·끼워 넣기를 선언하면 그 장면을 꼭 주고, 장면을 주면 그 일을 선언한다(장면이 시험 등록을 정한다).
-     */
+    /** 세션 이어가기·끼워 넣기를 선언하면 그 장면을 꼭 주고, 장면을 주면 그 일을 선언한다. */
     async function contract() {
       const dataDir = await resources.within(
         resources.make("babojubot-contract-"),
@@ -354,12 +304,7 @@ export function describeRuntimeContract(
       return { adapter, tools };
     }
 
-    /**
-     * 새 신원(또는 `agent`의 조직·에이전트에 새 실행 시도 ID)으로 장면 하나를 실행한다. 실행 시도는 자기 문맥(`runAs`)에서 돌아,
-     * 그동안 띄운 것과 낸 활동이 그 실행 시도에 귀속된다. 돌아온 뒤의 활동은 거절하고 따로 남기며, 돌아온 뒤에 띄운 것도 따로
-     * 남긴다. 둘 다 언제 오든 시험이 끝날 때 실패로 드러난다(`lateProblems`). `holdActivities`면 실행을 시작하기 전에 활동 기록을
-     * 붙잡는다(아래 `hold`).
-     */
+    /** 돌아온 뒤의 활동은 거절하고 따로 남기며 돌아온 뒤에 띄운 것도 따로 남긴다. 둘 다 시험이 끝날 때 실패로 드러난다(`lateProblems`). */
     function run(
       { adapter, tools }: Awaited<ReturnType<typeof contract>>,
       scene: RuntimeContractScene,
@@ -376,10 +321,8 @@ export function describeRuntimeContract(
       const owner = newOwner(name);
       const { activities, late } = owner;
       /**
-       * 이 실행 시도의 활동 기록 붙잡기(`holdActivities`일 때만). 실행을 시작하기 전에 건다: execute의 동기 구간에서 낸 활동도 붙잡힌다.
-       * 풀어 줄 때까지 `emit`이 돌아오지 않는다(기록은 그대로 한다). 붙잡힌 활동마다 그 활동과 `emit`이 돌아왔는지(`released`)를 `held`에
-       * 남기고, 처음 붙잡으면 `firstHeld`의 신호가 온다. `release`가 풀고 붙잡기를 끝낸다(그 뒤의 활동은 붙잡지 않는다). 붙잡는 문은
-       * 소유자의 문이라 본문이 풀지 못한 채 끝나도 정리가 첫 동기 단계에서 연다.
+       * 실행을 시작하기 전에 걸어 execute의 동기 구간에서 낸 활동도 붙잡는다. 풀어 줄 때까지 `emit`이 돌아오지 않는다(기록은 그대로 한다).
+       * 붙잡는 문은 소유자의 문이라 본문이 풀지 못한 채 끝나도 정리가 첫 동기 단계에서 연다.
        */
       const holding = holdActivities
         ? (() => {
@@ -445,10 +388,7 @@ export function describeRuntimeContract(
         "a run attempt",
         { startMs: runConfirmMs }
       );
-      /**
-       * 일을 시작했다는 신호를 `startWithinMs` 안에 기다린다. 준비가 끝난 뒤에 취소·완료 시한을 재려고 쓴다. 신호 없이 실행 시도가
-       * 끝나면 그 뒤의 시한이 아무것도 재지 못하므로 기다리지 않고 실패한다(완료를 시작으로 치면 완료 시한이 준비 상한에 묻힌다).
-       */
+      /** 신호 없이 실행 시도가 끝나면 그 뒤의 시한이 아무것도 재지 못하므로 기다리지 않고 실패한다(완료를 시작으로 치면 완료 시한이 준비 상한에 묻힌다). */
       const started = () =>
         working.arrived(
           startWithinMs,
@@ -463,10 +403,8 @@ export function describeRuntimeContract(
         activities,
         late,
         result,
-        /** 이 실행 시도가 띄운 것과 낸 활동. */
         owner,
         started,
-        /** 실행 시작 전에 건 활동 기록 붙잡기(`holdActivities`로 연 실행 시도만). */
         hold: holding?.view,
         get returned() {
           return owner.returned;
@@ -474,7 +412,6 @@ export function describeRuntimeContract(
       };
     }
 
-    /** 약속 2–5: 돌아온 뒤의 활동, 활동 형식, 종료 형식, 토큰 노출. */
     async function expectSettled(
       { tools }: Awaited<ReturnType<typeof contract>>,
       attempt: ReturnType<typeof run>,
@@ -504,7 +441,6 @@ export function describeRuntimeContract(
       expect(published).not.toContain(attempt.token);
     }
 
-    /** 실행 시도 하나를 스스로 끝날 때까지(`finishWithinMs`) 기다린다. */
     const finished = (attempt: ReturnType<typeof run>, failure: string) =>
       resources.within(attempt.result, finishWithinMs, failure);
 
@@ -555,7 +491,6 @@ export function describeRuntimeContract(
       messages: attempt.messages,
     });
 
-    /** 장면을 이전 세션만 바꿔 실행하고 스스로 끝날 때까지 기다린다. `agent`를 주면 그 에이전트의 다음 실행 시도다. */
     async function finish(
       env: Awaited<ReturnType<typeof contract>>,
       previousSession: SessionState | null = null,
@@ -722,7 +657,6 @@ export function describeRuntimeContract(
               `${name} gives steers but no steer limit in its call limits`
             );
           const steerConfirmMs = Math.max(finishWithinMs, steerLimit);
-          /** 끼워 넣기 하나는 본문이 시작한 제품 호출이라 소유자가 얻고 끝을 `steerConfirmMs` 안에서 기다린다. */
           const steer = (what: string, runId: string, body: string) =>
             ownedStep(
               resources,

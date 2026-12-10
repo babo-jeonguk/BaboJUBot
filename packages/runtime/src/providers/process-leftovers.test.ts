@@ -16,40 +16,30 @@ import { outerMarginMs, within } from "@babojubot/process/test-support";
 import { runEndMs, runnerMs, waitMs } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
-// Claude Code·Codex·Antigravity는 셸 명령을 새 세션에 띄운다. 프로그램이 어떻게 끝나든, 실행 시도의 정리가 끝나면(`done`)
-// 그 명령과 명령이 띄운 프로그램도 꺼져 있어야 한다. 프로세스 그룹 밖이므로 표식으로 찾는다(#219).
-// 남은 프로그램은 연결을 쥐고 돈다. 꺼짐은 번호가 아니라 연결의 닫힘으로 보고, 시험이 끄지 못한 것은 정리가 연결이 열려 있음을 본
-// 직후에만 그 번호로 끈다(`lifelineHolder`). 끝난 번호는 다른 프로그램에 다시 쓰일 수 있다.
-/** 이 파일 수명의 소유자: 자손이 쥐는 연결의 서버(lifelines). 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
+// Claude Code·Codex·Antigravity는 셸 명령을 새 세션에 띄우므로 그 명령과 그것이 띄운 프로그램은 표식으로 찾는다.
+// 프로그램이 어떻게 끝나든 실행 시도의 정리가 끝나면(`done`) 그것들도 꺼져 있어야 한다.
+// 끝난 번호는 다른 프로그램에 다시 쓰일 수 있어 꺼짐은 번호가 아니라 그 프로그램이 쥔 연결의 닫힘으로 본다.
+
+/** 자손이 쥐는 연결의 서버(lifelines)는 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
 const suite = testFolders(afterAll);
 let lifelines: LifelineWatch;
 beforeAll(async () => {
   lifelines = await acquireLifelines(suite);
 }, listenerListenMs + outerMarginMs);
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-/** 실행 시도의 끝(`done`)을 상한(`runEndMs`) 안에서 기다린다. */
 const finished = (run: ReturnType<typeof startProcess>) =>
   within(run.done, runEndMs, "the run did not finish");
-/** 그 프로그램이 아직 돈다: 그 프로그램이 쥔 연결 `name`이 열려 있다. 번호는 신호를 보낼 곳으로만 쓴다. */
 const running = (name: string) => lifelines.open(name);
-/** 연결이 닫혀 프로그램이 끝났음을 이름마다 상한(`waitMs`) 안에서 차례로 확인한다. */
 const stopped = async (...names: string[]) => {
   for (const name of names) await lifelines.closed(name, waitMs);
 };
-/**
- * 실행 시도 하나를 띄워 끝내는 시험의 차례 기다림: 폴더 만들기(`start`), 남긴 프로그램의 알림, 실행 시도의 끝(`finished`), 남긴 둘의
- * 닫힘(`stopped`). 러너 시한은 이것을 `runnerMs`로 더한다(실행 시도 하나 = 보고하지 않는 몫 하나).
- */
+/** 차례로 폴더 만들기, 남긴 프로그램의 알림, 실행 시도의 끝, 남긴 둘(자식·손자)의 닫힘이다. */
 const leftoverRunWaits = [folderMakeMs, waitMs, runEndMs, waitMs, waitMs];
 
 let count = 0;
 const keep = "setInterval(() => {}, 1000)";
-/**
- * 새 세션의 자식을 띄우고, 그 자식이 다시 새 세션의 손자를 띄운다. 둘 다 연결(`names`)을 쥐고 돈다. 둘이 연결을 쥔 뒤 둘의 번호를
- * 프레임으로 알리고 `then`을 한다.
- */
+/** 새 세션의 자식이 다시 새 세션의 손자를 띄우고, 둘 다 연결을 쥔 뒤 둘의 번호를 프레임으로 알리고 `then`을 한다. */
 async function start(then: string) {
   const folder = await folders.within(
     folders.make("babojubot-leftovers-"),
@@ -89,9 +79,7 @@ child.stdout.once("data", (data) => {
 ${keep};
 `;
   const reported = folders.signal();
-  // 정리는 폴더 정리 하나가 맡는다. 실행 시도를 띄운 직후 맡기고, 그 실행 시도가 띄울 자식·손자의 정리를 바로 뒤에 맡긴다. 정리는
-  // 늦게 맡긴 것부터 하므로 남은 프로그램을 먼저 끄고(그래서 실행 시도의 정리가 그것에 매이지 않는다), 그 뒤 실행 시도를 끝내고 그
-  // 끝을 확인한다(`ownRun`: 끝을 확인하지 못하면 정리 실패). 한 대상이 실패해도 나머지를 하고, 번호를 남긴 폴더는 모두 끝난 뒤에만 지운다.
+  // 정리는 늦게 맡긴 것부터 하므로 자식·손자를 실행 시도 뒤에 맡겨 먼저 끈다. 그래야 실행 시도의 정리가 그것에 매이지 않는다.
   const run = providers.ownRun(
     () =>
       startProcess({
@@ -107,7 +95,6 @@ ${keep};
   );
   folders.own(child.end, names.child);
   folders.own(grandchild.end, names.grandchild);
-  // 번호를 알리기 전에 프로그램이 끝나면 기다리지 않고 실패한다. 알림도 끝도 오지 않으면 보고 상한에 실패한다.
   const left = Promise.race([
     reported.arrived(
       waitMs,

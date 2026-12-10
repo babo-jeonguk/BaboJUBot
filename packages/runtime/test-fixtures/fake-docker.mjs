@@ -1,15 +1,6 @@
-// Fake `docker` for tests without Docker. Synthetic; never talks to a daemon.
-// argv: <stateDir> <programs JSON> <docker args...>
-// - records every call as one JSON line in <stateDir>/calls.jsonl ({ args, env } where env is the container env of `run`)
-// - `run ... <image> <program> <args...>`: runs programs[<program>] on this machine with the container env and --workdir,
-//   passes stdin/stdout through and forwards SIGINT/SIGTERM. With <stateDir>/pass-output the program shares this program's output
-//   directly and this program ends when the program itself ends, even if a child the program left keeps that output open. With BABOJUBOT_INBOUND_PORT it stands in for the image's relay.mjs:
-//   once the program prints a `{"url":"http://127.0.0.1:N"}` frame it keeps connections open to the relay folder's inbound.sock
-//   (the `/run/babojubot` mount source) and joins each to port N on its first byte.
-// - `rm`: succeeds and records whether the last run's relay socket (`egress.sock`) still existed (`relayOpen`).
-//   `inspect`/`container inspect`: "No such container". With <stateDir>/rm-fails, `rm` fails and the container stays.
-// - `info`: prints <stateDir>/info.json or a local Linux engine. `image inspect`: prints <stateDir>/runner-version or "2".
-//   `context inspect`: prints <stateDir>/context-host or the local socket.
+// Fake `docker` (never talks to a daemon). argv: <stateDir> <programs JSON> <docker args...>; every call is logged to <stateDir>/calls.jsonl.
+// `run` runs programs[<program>] here with the container env and workdir; <stateDir>/pass-output shares its output, BABOJUBOT_INBOUND_PORT stands in for relay.mjs.
+// `rm` records `relayOpen` (fails with <stateDir>/rm-fails); `info`, `image inspect`, `context inspect` print their <stateDir> files or local defaults.
 import { spawn } from "node:child_process";
 import {
   appendFileSync,

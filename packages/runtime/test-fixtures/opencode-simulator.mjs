@@ -1,4 +1,4 @@
-// Synthetic HTTP/SSE peer for the pinned 2.x public protocol. No model calls.
+// Synthetic HTTP/SSE peer for the OpenCode 2.x public protocol. No model calls.
 import http from "node:http";
 import { readFile, writeFile, mkdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
@@ -7,7 +7,7 @@ if (process.argv.includes("--version")) {
   console.log("opencode v9.9.9");
   process.exit(await afterOutput(0));
 }
-// --exit-before-ready면 서버 주소를 알리기 전에 실패 코드로 끝난다(서버 시작 실패, #305).
+// --exit-before-ready면 서버 주소를 알리기 전에 실패 코드로 끝난다(서버 시작 실패).
 if (process.argv.includes("--exit-before-ready"))
   process.exit(await afterOutput(1));
 /**
@@ -21,7 +21,6 @@ function optionValue(name) {
   if (value === undefined) throw new Error(`synthetic: ${name} needs a value`);
   return value;
 }
-/** 실행의 데이터 폴더(XDG_DATA_HOME). 시험이 실행마다 준다. */
 function dataHome() {
   const folder = process.env.XDG_DATA_HOME;
   if (!folder) throw new Error("synthetic: XDG_DATA_HOME is not set");
@@ -40,11 +39,9 @@ const usage =
 // --fail면 본 실행 요청에 그 파일의 `error`로 2.2.6 `session.execution.failed`(data.error: type·message·선택 status·response.body)를 낸다.
 // 합성 재생이며 실제 SSE 녹화가 아니다. `foreign`이면 먼저 다른 세션의 실패를 낸다. 본 실행 요청마다 `<파일>.prompts`에 한 줄 남긴다.
 const failFile = optionValue("--fail");
-// --plugins-activating이면 그 파일의 `busy`만큼 처음의 모델 목록 요청에 503으로 답한다. 본문은 파일의 `body`이고, 없으면 OpenCode
-// 2.2.6이 Location의 plugin 활성화를 5초 기다리고도 끝나지 않았을 때 내는 답(server/src/location.ts `awaitPlugins`)이다. 합성 재생이며
-// 녹화가 아니다. 모델 목록 요청마다 `<파일>.asked`에 한 줄 남긴다. 파일의 `then`은 `busy` 뒤 첫 모델 목록 요청의 답이다: 없으면 목록,
-// `"hold"`면 답하지 않고 연결을 쥔다(프로그램이 끝나면 끊긴다), `"endless-503"`이면 503 머리와 본문 일부만 보내고 끝내지 않는다.
-// 둘 다 그렇게 한 뒤 파일의 `notify` 주소로 POST를 한 번 보낸다(시험이 그 요청이 시한 전에 왔음을 상태로 안다).
+// --plugins-activating이면 처음 `busy`번의 모델 목록 요청에 503(본문 `body`, 없으면 2.2.6의 plugin 활성화 대기 답)으로 답하고 요청마다 `<파일>.asked`에 남긴다.
+// 그 뒤 첫 요청의 답은 `then`이다: 없으면 목록, `"hold"`면 연결을 쥐고, `"endless-503"`이면 503 머리와 본문 일부만 보낸다.
+// 둘 다 그 뒤 `notify` 주소로 POST를 한 번 보낸다. 합성 재생이며 녹화가 아니다.
 const activatingFile = optionValue("--plugins-activating");
 const activating = activatingFile
   ? JSON.parse(await readFile(activatingFile, "utf8"))
@@ -69,16 +66,9 @@ const activePlugins = {
     },
   ],
 };
-// --catalog면 그 파일의 장면으로 OpenCode v2.4의 활성화 순서를 연기한다(#305). v2.4는 plugin 활성화를 기다리지 않고 그 순간의
-// 목록을 200으로 준다(OpenCode #63814). 합성 재생이며 녹화가 아니다.
-// - `plugins`: 처음의 `/api/plugin` 요청 몇 번에 빈 목록으로 답한다(활성화 중). 그 뒤는 `pluginBody`(없으면 활성화가 끝난 목록).
-// - `before`: 활성화가 끝나기 전(빈 plugin 답이 다 나가기 전)의 `/api/model` 답 본문. 없으면 `{ data: [] }`.
-// - `after`: 활성화가 끝난 뒤 `/api/model` 요청마다 차례로 줄 답 본문 목록. 마지막 답을 되풀이한다.
-//   답 본문이 `{ "raw": 문자열 }`이면 그 글자를 그대로 보낸다(JSON이 아닌 본문).
-// - `activating`: `"plugin" | "model"` — 그 경로의 첫 요청에 503 "plugin 활성화 중"(`pluginsActivatingAnswer`)으로 답한다.
-// - `then`: `{ on: "plugin" | "model", answer: "hold" | "endless", notify }` — 그 경로의 둘째 요청(다시 묻기)에 `hold`면 답하지 않고
-//   연결을 쥐고, `endless`면 200 머리와 본문 일부만 보내고 끝내지 않는다. 그렇게 한 뒤 `notify`로 POST를 한 번 보낸다.
-// 요청마다 `<파일>.asked`에 메서드와 경로 이름(`GET plugin` 등)을 한 줄 남기고, 세션에 정한 모델을 `<파일>.model`에 남긴다.
+// --catalog면 v2.4의 활성화 순서를 연기한다(활성화를 기다리지 않고 그 순간의 목록을 200으로 줌). 장면: `plugins`(처음 빈 목록 수)·`pluginBody`·`before`·`after`(차례로, 마지막 되풀이; `{ raw }`는 그대로),
+// `activating`(그 경로의 첫 요청에 503), `then`(`{ on, answer: "hold" | "endless", notify }`: 둘째 요청을 쥐거나 끝없이 보낸 뒤 `notify`에 POST).
+// 요청마다 `<파일>.asked`에 `GET plugin` 꼴로, 세션의 모델을 `<파일>.model`에 남긴다. 합성 재생이며 녹화가 아니다.
 const catalogFile = optionValue("--catalog");
 const catalog = catalogFile
   ? JSON.parse(await readFile(catalogFile, "utf8"))
@@ -86,7 +76,6 @@ const catalog = catalogFile
 let emptyPlugins = catalog?.plugins ?? 0,
   modelAnswers = 0;
 const asked = { plugin: 0, model: 0 };
-/** 장면의 답 본문을 보낸다. */
 function answerWith(res, body) {
   res.setHeader("content-type", "application/json");
   const raw = body !== null && typeof body === "object" ? body.raw : undefined;
@@ -145,14 +134,14 @@ async function catalogAnswer(method, route, res) {
 // --exit-after-prompt면 본 실행 요청에 답한 뒤 종료 이벤트 없이 서버가 끝난다.
 const streamEnds = process.argv.includes("--stream-ends");
 // --hold-session <주소>면 세션 만들기 요청에 답하지 않고 연결을 쥔 채 그 주소로 POST를 한 번 보낸다(시험이 요청이 닿았음을 안다).
-// --drop-session before면 세션 만들기 요청에 답하지 않고 연결을 끊고, middle이면 200 머리와 본문 일부를 보낸 뒤 끊는다(#305).
+// --drop-session before면 세션 만들기 요청에 답하지 않고 연결을 끊고, middle이면 200 머리와 본문 일부를 보낸 뒤 끊는다.
 const holdSession = optionValue("--hold-session");
 const dropSession = optionValue("--drop-session");
 // --refuse-interrupt면 중단 요청에 500으로 답하고 실행을 멈추지 않는다.
 const refuseInterrupt = process.argv.includes("--refuse-interrupt");
 const exitAfterPrompt = process.argv.includes("--exit-after-prompt");
-// --session-answer <모양>이면 세션 만들기 요청에, --reread-answer <모양>이면 실행이 끝난 뒤 그 세션을 다시 읽는 요청에 그 모양의 답을
-// 준다(#305): `no-data`(data 없음), `null`(data가 null), `list`(data가 세션 목록), `another`(다른 세션), `no-id`(id 없는 세션).
+// --session-answer <모양>이면 세션 만들기 요청에, --reread-answer <모양>이면 실행 뒤 그 세션을 다시 읽는 요청에 그 모양으로 답한다:
+// `no-data`(data 없음), `null`(data가 null), `list`(data가 세션 목록), `another`(다른 세션), `no-id`(id 없는 세션).
 const sessionAnswer = optionValue("--session-answer");
 const rereadAnswer = optionValue("--reread-answer");
 /**
@@ -244,9 +233,7 @@ async function finish(body) {
   if (usage) session.cost = usage.after.cost;
   emit("session.execution.succeeded");
 }
-// 경로마다 받는 메서드: 이 연결이 부르는 OpenCode 2.x 공개 프로토콜의 요청만 둔다(OpenCode 라우터 전체가 아니다). 다른 메서드는 405로
-// 거절하고, 장면의 목록 경로(`name`)면 그 요청을 기록에 남긴다. 표에 없는 경로는 404다. 제품이 엉뚱한 메서드로 물으면 정상 답 대신
-// 실패를 받는다(#305).
+// 이 연결이 부르는 2.x 공개 프로토콜의 요청만 둔다. 다른 메서드는 405(목록 경로면 기록), 표에 없는 경로는 404라 제품이 엉뚱한 메서드로 물으면 실패를 받는다.
 const routes = [
   { path: /^\/api\/plugin$/, methods: ["GET"], name: "plugin" },
   { path: /^\/api\/model$/, methods: ["GET"], name: "model" },
@@ -496,7 +483,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(400).end("{}");
       return;
     }
-    // 이전 세션 읽기의 답 모양을 시험한다(#305): 객체가 아닌 data, 다른 세션의 data, 서버 오류.
+    // 이전 세션 읽기의 답 모양을 시험한다: 객체가 아닌 data, 다른 세션의 data, 서버 오류.
     if (id === "not-an-object" && req.method === "GET") {
       json({ data: "not a session" });
       return;
@@ -611,9 +598,8 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(500).end("{}");
   }
 });
-// --startup-race <gate>면 같은 데이터 폴더에서 다른 서버가 뜨는 중일 때 끝난다. 실제 2.2.6이 새 폴더의 DB를 둘이 함께 만들다
-// 하나가 끝나는 것(`table … already exists`, #147)의 합성이다. 뜨는 중인 구간은 시험이 정한다: `<gate>` 파일이 생길 때까지
-// 뜨지 않는다. gate에 닿으면 `<gate>.reached`를 남긴다. 시험은 다른 실행이 차례를 기다린다는 신호를 받은 뒤에 gate를 연다.
+// --startup-race <gate>면 2.2.6이 새 폴더의 DB를 둘이 함께 만들다 하나가 끝나는 것(`table … already exists`)을 합성한다.
+// `<gate>` 파일이 생길 때까지 뜨지 않고 닿으면 `<gate>.reached`를 남긴다. 시험은 다른 실행이 차례를 기다린다는 신호를 받은 뒤 gate를 연다.
 const gate = optionValue("--startup-race");
 if (gate !== null) {
   await mkdir(dataHome(), { recursive: true });

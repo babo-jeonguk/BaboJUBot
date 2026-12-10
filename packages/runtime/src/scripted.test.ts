@@ -67,7 +67,6 @@ const request: RunRequest = {
   previousSession: null,
 };
 
-/** 조직 도구 HTTP 호출을 기록하고 계약 모양으로 답한다. */
 function toolServer(status = 200) {
   const calls: {
     method: string;
@@ -125,7 +124,6 @@ const control = () => {
   };
 };
 
-/** 시험이 시작한 실행과 시나리오를 멈춰 두는 문의 소유자. 시험마다 정리한다. */
 const folders = testFolders();
 
 describe("scripted runtime", () => {
@@ -167,7 +165,6 @@ describe("scripted runtime", () => {
     });
     const c = control();
 
-    // 실행은 본문이 시작한 제품 호출이라 소유자가 얻는다. 시험이 어디서 실패하든 정리가 문을 열고 그 끝을 확인한다.
     const done = folders.acquire(
       () =>
         runtime.execute(request, {
@@ -407,7 +404,6 @@ describe("demo Lead scenario", () => {
       decision: "approve" as const,
       note: null,
     };
-    // 두 대화의 메시지와 승인 결정을 함께 받으면 대화마다 답장하고, 승인 결정은 기본 대화에서 짚는다.
     const mixed = at(
       "researching",
       [message("진행 상황은?", other), message("안녕"), decision],
@@ -737,7 +733,6 @@ describe("demo Lead scenario", () => {
     expect(result).toMatchObject({ stopReason: "completed", error: null });
     const [input] = submitted as { summary: string; artifactIds: string[] }[];
     expect(submitResultInputSchema.safeParse(input).success).toBe(true);
-    // 근거는 앞에서부터 상한까지, 요약에는 들어간 자기 보고만 담고 생략한 수를 밝힌다.
     expect(input!.artifactIds).toEqual(
       tasks.slice(0, resultArtifactsMax).map((t) => t.artifacts[0]!.id)
     );

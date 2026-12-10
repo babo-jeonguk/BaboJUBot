@@ -30,17 +30,14 @@ import {
 import { providerOwnership } from "./test-folders.ts";
 
 // 링크를 만들 수 없는 컴퓨터에서는 실행이 연결 폴더로 대신 돈다. 그때도 연결의 로그인 하나를 읽어야 한다.
-// 로그인 원본이 이미 로그인 전용 폴더로 옮겨진 뒤(다른 컴퓨터에서 옮긴 제품 폴더, 링크만 사라진 경우)도 같다(PR #135 SPEC-1).
+// 로그인 원본이 이미 로그인 전용 폴더로 옮겨진 뒤(다른 컴퓨터에서 옮긴 제품 폴더, 링크만 사라진 경우)도 같다.
 
 /**
- * 이 폴더(`in`, 그 시험의 폴더) 안의 링크 만들기를 이 오류 코드로 거절한다(권한 없는 Windows(EPERM)·링크를 모르는 파일
- * 시스템(ENOTSUP·EOPNOTSUPP)). 거절한 링크 자리를 `refused`에 남긴다(시험이 거절이 실제로 그 시험의 자리에서 났는지 본다, #286).
+ * 이 폴더(`in`) 안의 링크 만들기를 이 오류 코드로 거절한다(권한 없는 Windows(EPERM)·링크를 모르는 파일 시스템(ENOTSUP·EOPNOTSUPP)).
+ * 거절한 자리를 `refused`에 남겨 거절이 실제로 그 시험의 자리에서 났는지 본다.
  */
 let refusal: { in: string; code: string; refused: string[] } | undefined;
-/**
- * 이 폴더(`in`, 그 시험의 조직 자리 폴더) 안에서 옮기기(`rename`)와 지우기(`rm`)가 이 오류로 실패한다. 실패시킨 옮기기의
- * 출발·도착 경로를 `renamed`에, 지우기 경로를 `removed`에 남긴다.
- */
+/** 이 폴더(`in`) 안에서 옮기기(`rename`)와 지우기(`rm`)가 이 오류로 실패한다. */
 let linkFailures:
   | {
       in: string;
@@ -86,9 +83,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-// 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const createCodexProvider = providers.owning(
   unownedCodexProvider,
   codexCallLimits
@@ -97,8 +92,7 @@ const createAntigravityProvider = providers.owning(
   unownedAntigravityProvider,
   antigravityCallLimits
 );
-// 대역 칸 되돌리기는 그 시험의 폴더 정리 사슬 안의 단계다: 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 실행을 멈추고 그 돌아옴을
-// 확인한 뒤에 링크 거절·옮기기 실패를 끈다(다른 hook의 순서에 기대지 않는다).
+// 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 실행을 멈추고 그 돌아옴을 확인한 뒤에 링크 거절·옮기기 실패를 끈다.
 beforeEach(() => {
   folders.own(async () => {
     refusal = undefined;
@@ -139,13 +133,12 @@ async function setup() {
   return { root, requestFor };
 }
 
-/** 그 시험의 폴더 안 링크 만들기를 `code`로 거절하기 시작한다. 거절한 자리는 돌려준 무장의 `refused`에 남는다. */
 function refuseLinks(folder: string, code: string) {
   const armed = { in: folder, code, refused: [] as string[] };
   refusal = armed;
   return armed;
 }
-/** 링크 만들기가 거절된 폴더들(처음 거절된 차례). 제품은 링크를 그 자리의 폴더에 임시 이름으로 먼저 만든다. */
+/** 처음 거절된 차례다. 제품은 링크를 그 자리의 폴더에 임시 이름으로 먼저 만들므로 폴더로 가린다. */
 const refusedFolders = (refused: string[]) => [
   ...new Set(refused.map(path.dirname)),
 ];
@@ -279,8 +272,8 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
   }
 );
 
-// 격리 실행의 에이전트는 조직 제품 폴더에 쓸 수 있다. 거기 남은 파일을 나중에 이 컴퓨터의 실행이 연결의 로그인으로 가져가면,
-// 컨테이너가 연결의 로그인을 바꿔 놓을 수 있다(#148: 실행 결과를 원본으로 되가져오지 않는다).
+// 격리 실행의 에이전트는 조직 제품 폴더에 쓸 수 있다. 거기 남은 파일을 나중에 이 컴퓨터의 실행이 연결의 로그인으로 가져가면
+// 컨테이너가 연결의 로그인을 바꿔 놓을 수 있다(실행 결과를 원본으로 되가져오지 않는다).
 describe("a file left at an organization's login place", () => {
   it.each([
     ["Codex", "codex", ["auth.json"], "auth.json"],
@@ -325,7 +318,7 @@ describe("a file left at an organization's login place", () => {
       );
       expect(await readFile(login, "utf8")).toBe('{"real":1}');
       expect(await readlink(planted)).toBe(login);
-      // 치운 파일은 컨테이너에 넣는 조직 제품 폴더가 아니라 이 컴퓨터만 쓰는 연결 폴더에 둔다(#148 PR #171 SP-1).
+      // 치운 파일은 컨테이너에 넣는 조직 제품 폴더가 아니라 이 컴퓨터만 쓰는 연결 폴더에 둔다.
       await expect(readFile(`${planted}.set-aside`, "utf8")).rejects.toThrow();
       const kept = path.join(connection, "set-aside");
       const files = await readdir(kept);
@@ -366,9 +359,8 @@ describe("a file left at an organization's login place", () => {
 });
 
 // 링크로 같이 쓰던 컴퓨터가 링크를 더 만들 수 없게 된 장면(권한이 바뀐 Windows, 링크를 모르는 저장소로 옮긴 제품 폴더 등).
-// 이미 있는 링크와 대신 실행이 섞이면 조직마다 다른 로그인을 읽거나 원본이 사라진 링크를 읽는다(PR #135 SPEC-2).
+// 이미 있는 링크와 대신 실행이 섞이면 조직마다 다른 로그인을 읽거나 원본이 사라진 링크를 읽는다.
 describe("a machine that stops being able to create links", () => {
-  /** 받은 CODEX_HOME의 로그인을 한 줄씩 남기는 프로그램. */
   const codexReader = async (root: string) => {
     const dump = path.join(root, "auth.txt");
     const script = path.join(root, "read-login.cjs");
@@ -513,7 +505,6 @@ describe("a machine that stops being able to create links", () => {
   );
 });
 
-// 임시 링크를 제자리로 옮기지 못하고 그 임시 링크도 지우지 못하면, 지우기 실패가 원래 실패를 덮지 않는다(#280 리뷰 2회차 STD-2와 같은 모양).
 // Windows에서 링크를 만들려면 권한이 필요하다. 링크를 만들지 못하면 이 길을 타지 않는다.
 it.skipIf(process.platform === "win32")(
   "throws the failure to place the link, not the failure to remove the temporary link",

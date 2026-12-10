@@ -1,17 +1,12 @@
-// Synthetic Codex app-server stand-in for the credential relay tests (#148). No model or network requests beyond the given relay.
-// Like Codex with a ChatGPT login and a custom provider (`requires_openai_auth`), it reads the access token (and the account id, when
-// present) from CODEX_HOME/auth.json and calls `<base_url>/responses` of the `babojubot_relay` provider given with `-c`.
-// It appends the login it saw to CODEX_HOME/seen-auth.jsonl for the test. On 200 the turn completes; otherwise it keeps retrying like a
-// CLI would until its input closes, then exits 1. With `--never-start-thread` it leaves `thread/start` unanswered; with
-// `--die-on-thread` it ends (code 1) instead of answering it. As `exec` it calls the relay until it answers 200, then prints the exec
-// JSON lines of a finished turn and exits 0; it keeps retrying until it is stopped otherwise.
+// Synthetic Codex stand-in for the credential relay tests: like a ChatGPT login with `requires_openai_auth`, it reads CODEX_HOME/auth.json and calls the relay's `/responses`.
+// It logs the login it saw to CODEX_HOME/seen-auth.jsonl and retries until 200 or its input closes (then exits 1).
+// `--never-start-thread` leaves `thread/start` unanswered, `--die-on-thread` exits 1 there; as `exec` it prints a finished turn after a 200.
 import { createInterface } from "node:readline";
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
 
 const args = process.argv.slice(2);
-/** 시험이 이 프로그램에 주는 CODEX_HOME. */
 function codexHome() {
   const folder = process.env.CODEX_HOME;
   if (!folder) throw new Error("synthetic: CODEX_HOME is not set");

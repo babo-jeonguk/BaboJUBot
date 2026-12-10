@@ -38,8 +38,7 @@ it("passes only the variables named for that connection", () => {
   ).toBeUndefined();
 });
 
-// 이름은 사용자 설정에서 온다. process.env도 물려받은 이름(constructor·toString)에 함수를 돌려주므로 그 이름은 환경에 없는 변수다
-// (#281 리뷰 REC-1과 같은 모양).
+// 이름은 사용자 설정에서 온다. process.env도 물려받은 이름(constructor·toString)에 함수를 돌려주므로 그 이름은 환경에 없는 변수다.
 it("passes no inherited name written in the connection's list", () => {
   vi.stubEnv("BABOJUBOT_CLAUDE_WORK_PASS_ENV", "constructor, toString");
   const env = providerEnvironment("claude-work", "/product", {});

@@ -237,7 +237,7 @@ describe("ACP session client", () => {
     "stops a run whose initialize answer is outside the protocol instead of opening a session",
     async () => {
       for (const [label, answer] of [
-        // 공용 전송 계층은 `result`도 `error`도 없는 답을 빈 결과로 읽지 않는다(PR #306 3회차 SPEC-5).
+        // 공용 전송 계층은 `result`도 `error`도 없는 답을 빈 결과로 읽지 않는다.
         ["no-result", "{ id: msg.id }"],
         [
           "both",
@@ -515,7 +515,7 @@ describe("ACP session client", () => {
   it(
     "prefers the entry marked as the model category over an entry merely named model",
     async () => {
-      // 이 PR 전 실행의 우선순위를 지킨다(PR #306 5회차 설계 권고): `category: "model"` 항목이 먼저고, 없을 때만 `id: "model"`이다.
+      // `category: "model"` 항목이 없을 때만 `id: "model"` 항목을 쓴다.
       const { result } = await runAcpSessionReplay(folders, {
         prefix: "acp-config-priority-",
         steps: [

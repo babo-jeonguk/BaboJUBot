@@ -1,10 +1,6 @@
-// Synthetic Codex on this machine for the login refresh tests (#148). No network requests.
-// Usage: codex-refresh.mjs <log file> <ok|slow|fail|fail-once|silent|exit|stall>.
-// As `app-server`, it answers initialize and `account/read` with `refreshToken: true`. On ok/slow it writes a new login through the
-// CODEX_HOME/auth.json link onto its target (like Codex: a new file renamed over the target), with an access token that expires in an
-// hour, and appends a line to the log. On fail it answers with an error and changes nothing. On silent it never answers `account/read`,
-// on exit it ends (code 1) instead of answering it, and on stall it answers initialize and `account/read` each after 700 ms.
-// On fail-once it fails like fail the first time (leaving `<log>.failed`) and refreshes like ok after that.
+// Synthetic Codex for the login refresh tests; no network. Usage: codex-refresh.mjs <log file> <ok|slow|fail|fail-once|silent|exit|stall>.
+// ok/slow write a new login over the CODEX_HOME/auth.json link target (renamed over it, like Codex) and log a line; fail errors and changes nothing.
+// silent never answers `account/read`, exit ends (code 1), stall answers after 700 ms; fail-once fails once (leaving `<log>.failed`), then acts like ok.
 import { createInterface } from "node:readline";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import {
@@ -27,7 +23,6 @@ if (rest.includes("login")) process.exit(await afterOutput(0));
 if (logArgument === undefined)
   throw new Error("usage: codex-refresh.mjs <log> [mode] ...");
 const log = logArgument;
-/** 시험이 이 프로그램에 주는 CODEX_HOME. */
 function codexHome() {
   const folder = process.env.CODEX_HOME;
   if (!folder) throw new Error("synthetic: CODEX_HOME is not set");

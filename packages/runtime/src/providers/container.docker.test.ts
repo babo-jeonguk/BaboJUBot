@@ -51,19 +51,14 @@ import {
   relayHubCloseMs,
 } from "./test-support.ts";
 
-// 실제 Docker가 있는 환경에서만 도는 격리 경계 검사(#102, #149). 로컬에서 Docker를 쓸 수 없으면 원인을 출력하고 건너뛴다.
-// Linux CI는 BABOJUBOT_REQUIRE_DOCKER=1로 이 검사를 필수로 정한다(.github/workflows/scaffold.yml `tests / runtime`). 그때는
-// Docker 확인이 실패하면 건너뛰지 않고 명령·종료 코드·stderr와 함께 실패한다(test-support.ts `probeEnvironment`).
-// Windows·macOS 실행기에는 Linux 컨테이너용 Docker가 없어 건너뛴다.
-// 이미지는 Node 공개 이미지(기본 node:24-bookworm-slim, BABOJUBOT_TEST_CONTAINER_BASE로 바꿈)에 제품의 시작 프로그램
-// (docker/runner의 entry.sh·relay.mjs)만 얹어 만든다. 네 프로바이더가 든 제품 공통 이미지 검사는 아니다.
+// 실제 Docker에서만 돈다. Linux CI는 BABOJUBOT_REQUIRE_DOCKER=1로 필수로 정해 Docker 확인이 실패하면 건너뛰지 않고 실패한다.
+// 이미지는 Node 공개 이미지에 docker/runner의 시작 프로그램만 얹은 것이라 네 프로바이더가 든 제품 공통 이미지 검사는 아니다.
 const base =
   process.env.BABOJUBOT_TEST_CONTAINER_BASE || "node:24-bookworm-slim";
 const runnerDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../../docker/runner"
 );
-/** docker 명령 하나의 기본 상한(이미지 받기·만들기처럼 긴 명령은 따로 준다). */
 const dockerCommandMs = 60_000;
 const docker = (args: string[], timeout = dockerCommandMs, input?: string) =>
   execFileSync("docker", args, {
@@ -72,33 +67,25 @@ const docker = (args: string[], timeout = dockerCommandMs, input?: string) =>
     stdio: "pipe",
     ...(input !== undefined ? { input } : {}),
   });
-/**
- * 시험이 띄운 컨테이너를 강제로 지운다. 이미 없으면(조회가 빈 답) 넘어가고, 지우기 실패는 그 원인 그대로 알린다.
- */
 function removeContainer(id: string) {
   if (docker(["ps", "-aq", "--no-trunc", "--filter", `id=${id}`]).trim() === "")
     return;
   docker(["rm", "-f", id]);
 }
-/** `removeContainer`의 상한: docker 명령 두 번(조회·지우기)과 바깥 여유. 동기 명령이라 기한이 끊지 못하고 각 명령의 상한이 끊는다. */
+/** 동기 명령이라 기한이 끊지 못하고 각 docker 명령의 상한이 끊는다. */
 const removeContainerMs = 2 * dockerCommandMs + outerMarginMs;
-/**
- * 기반 이미지 받기(`docker pull`)의 상한. 느린 CI 망에서 기반 이미지(node slim)를 받는 시간을 덮는다. 동기 명령이라 이 상한(`timeout`)이
- * 명령을 끊는다.
- */
+/** 느린 CI 망에서 기반 이미지(node slim)를 받는 시간을 덮는다. 동기 명령이라 이 상한(`timeout`)이 명령을 끊는다. */
 const imagePullMs = 300_000;
-/** 시험 이미지 만들기(`docker build`)의 상한. 받아 둔 기반 이미지 위에 시작 프로그램 파일 둘을 얹는 빌드를 덮는다. 끊는 것은 위와 같다. */
+/** 받아 둔 기반 이미지 위에 시작 프로그램 파일 둘을 얹는 빌드를 덮는다. */
 const imageBuildMs = 300_000;
 /**
- * 이 파일이 띄우는 컨테이너 실행 수: `inContainer` 다섯 곳, 직접 띄우는 실행 시도 두 곳, 남은 컨테이너 시험이 띄우는 하나, 격리 확인
- * (`probe`)의 검사 컨테이너 하나(이 제품 폴더의 표식이 붙는다). 파일 끝의 남은 컨테이너 지우기(`orphansRemoveMs`)가 그 수만큼 지울 수 있다.
+ * `inContainer` 다섯 곳, 직접 띄우는 실행 시도 두 곳, 남은 컨테이너 시험의 하나, 격리 확인(`probe`)의 검사 컨테이너 하나다.
+ * 파일 끝의 남은 컨테이너 지우기가 이만큼 지울 수 있게 잡는다.
  */
 const fileContainerRuns = 9;
-/** 컨테이너 안 스크립트가 중계를 거친 연결 하나를 답 없이 기다리다 끊는 상한. */
 const proxyAttemptMs = 8_000;
-/** 컨테이너 안 스크립트가 직접 연결 하나를 답 없이 기다리다 포기하는 상한. */
 const directAttemptMs = 4_000;
-/** 우회 검사 스크립트가 차례로 기다리는 시간의 상한: 중계를 거친 연결 셋과 직접 연결 셋(UDP·DNS는 네트워크가 없어 곧 실패한다). */
+/** UDP·DNS는 네트워크가 없어 곧 실패하므로 더하지 않는다. */
 const bypassScriptMs = 3 * proxyAttemptMs + 3 * directAttemptMs;
 const available = probeEnvironment({
   variable: "BABOJUBOT_REQUIRE_DOCKER",
@@ -116,14 +103,9 @@ const available = probeEnvironment({
   },
 });
 
-// 시험이 띄운 실행 시도는 띄운 직후 정리에 맡긴다(`ownRun`): 시험이 어디서 실패하든 끝내고 그 끝을 확인한다.
 const programs = testFolders();
-/**
- * 이 파일 수명의 소유자: 시험 이미지, 중계 hub, 폴더 묶음. 모든 시험이 함께 쓰므로 파일 끝에 놓는다. 늦게 얻은 것부터 놓아 남은
- * 컨테이너를 지운 뒤에 이미지를 지우고, 폴더는 그것을 붙인 컨테이너가 없어진 뒤에 지운다.
- */
+/** 모든 시험이 함께 쓰므로 파일 끝에 놓는다. 늦게 얻은 것부터 놓아 남은 컨테이너를 먼저 지운 뒤 이미지·hub·폴더를 놓는다. */
 const suite = testFolders(afterAll);
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(programs);
 
 describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
@@ -134,8 +116,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
   let settings: ContainerSettings;
   let environment: DockerEnvironment;
   let root: string;
-  // 이미지 받기·만들기, hub, 폴더 묶음, 남은 컨테이너 지우기를 파일 소유자가 얻는다. 러너 시한은 그 상한의 합이다. CI runtime
-  // 단계 시한(.github/workflows/scaffold.yml `Run runtime tests`)이 이 러너 시한·가장 긴 시험·파일 놓기의 합으로 세므로 바뀌면 함께 고친다.
+  // CI runtime 단계 시한(.github/workflows/scaffold.yml `Run runtime tests`)이 이 러너 시한을 더해 세므로 바뀌면 함께 고친다.
   beforeAll(
     async () => {
       suite.acquire(
@@ -162,7 +143,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         "the test image",
         { releaseMs: dockerCommandMs + outerMarginMs }
       );
-      // hub를 닫으면 연 중계를 함께 닫는다. 닫기의 기한은 공용 이름(`relayHubCloseMs`, 제품 상한 없음)이다.
+      // hub를 닫으면 연 중계도 함께 닫는다. 제품에 닫기 상한이 없어 시험 공용 상한(`relayHubCloseMs`)을 쓴다.
       const relays = suite.acquire(
         () => createRelayHub(),
         (hub, deadline) => deadline.within(hub.close(), "the hub to close"),
@@ -192,7 +173,6 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
           "the docker folder was not made"
         )
       );
-      // 남은 컨테이너는 폴더·hub·이미지보다 먼저 지운다(늦게 얻은 것부터 놓음).
       suite.acquire(
         () => environment,
         (made, deadline) =>
@@ -247,7 +227,6 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
       identity: org.identity,
     })!.container!({ cwd: org.shared, program: "node", ...extra });
 
-  /** 컨테이너 안에서 node 스크립트를 돌려 마지막 JSON 줄을 받는다. */
   async function inContainer(
     org: Organization,
     script: string,
@@ -343,7 +322,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         await writeFile(file, `#!/bin/sh\necho planted >> ${marker}\nexit 0\n`);
         await chmod(file, 0o755);
       };
-      // 옛 시작 스크립트가 PATH 앞에 넣던 조직 폴더 가상환경, 제품 폴더(HOME)의 사용자 실행 파일 자리.
+      // 시작 스크립트가 PATH 앞에 둘 수 있는 자리다: 조직 폴더 가상환경, 제품 폴더(HOME)의 사용자 실행 파일 자리.
       for (const name of ["node", "python3", "python", "sh", "git"]) {
         await plant(path.join(org.shared, ".venv/bin", name));
         await plant(path.join(org.home, ".local/bin", name));
@@ -398,7 +377,6 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
     async () => {
       const org = await organization();
       const other = await organization();
-      // 장면: 조직 폴더 자리에 다른 조직을 가리키는 링크를 미리 둔다. 지우기는 소유자가 얻은 실제 일이다.
       await ownedStep(
         programs,
         "removing the organization folder for the planted link",
@@ -416,8 +394,6 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
   it(
     "finds no network and no direct path to this computer, the relay refusing the user API and DB, and the tools relay reachable",
     async () => {
-      // 확인 둘은 본문이 시작한 실제 일이라 이 시험의 소유자에 등록한 뒤 시작하고(`ownCall`: 정리가 멈춤 신호를 보내고 끝을 확인한다)
-      // 같은 이름 값으로 기다린다.
       await programs.within(
         providers.ownCall(
           neverAborted,
@@ -428,7 +404,6 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         "the Docker engine check did not end"
       );
       const accepted: number[] = [];
-      // 금지 목적지의 listener는 이 시험의 소유자가 얻는다(만들기 전에 등록, 듣기 상한, 받은 연결을 끊고 닫힘 확인).
       const listen = async (host: string, what: string) => {
         const server = await acquireListener(
           programs,
@@ -444,8 +419,8 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         );
         return (server.address() as net.AddressInfo).port;
       };
-      // 중계가 읽는 보호 포트는 이 시험이 띄운 것(listener, 검사 컨테이너)을 모두 놓은 뒤에 비운다: 그보다 먼저 맡겨 늦게 얻은 것보다
-      // 나중에 돈다. 정리의 첫 단계에서 비우면 아직 멈추지 않은 검사가 보호하지 않는 중계를 지난다.
+      // listener·검사 컨테이너보다 먼저 맡겨 그것들을 모두 놓은 뒤에 비운다.
+      // 먼저 비우면 아직 멈추지 않은 검사가 보호 포트 없는 중계를 지난다.
       programs.own(async () => {
         protectedPorts = [];
       }, "clearing the protected ports");
@@ -481,7 +456,6 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
         // 모든 검사를 끝까지 했다(예상 밖 오류·답 없음이 없다).
         unverified: [],
       });
-      // 금지 목적지의 listener는 연결을 한 번도 받지 않았다.
       expect(accepted).toEqual([]);
       expect(containersOf(settings.owner)).toBe("");
     },
@@ -500,12 +474,10 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
     async () => {
       const org = await organization();
       const hits: string[] = [];
-      // 중계가 읽는 허용 목적지는 이 시험이 띄운 것(목적지 서버, 컨테이너)을 모두 놓은 뒤에 비운다: 그보다 먼저 맡겨 늦게 얻은 것보다
-      // 나중에 돈다.
+      // 목적지 서버·컨테이너보다 먼저 맡겨 그것들을 모두 놓은 뒤에 비운다.
       programs.own(async () => {
         research = [];
       }, "clearing the allowed destinations");
-      // 두 목적지 서버는 이 시험의 소유자가 얻는다(만들기 전에 등록, 듣기 상한, 받은 연결을 끊고 닫힘 확인).
       const [allowed, forbidden] = await Promise.all([
         acquireListener(
           programs,
@@ -658,8 +630,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
           }),
         containerRunEndMs
       );
-      // 신호를 무시하는 컨테이너도 취소가 끝나면(마지막 단계로 지워져) 남지 않는다. 멈춤 단계의 순서는 가짜 docker로
-      // container.test.ts가 보고, 끝나지 않으면 시험 시한에 걸린다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#시간).
+      // 멈춤 단계의 순서는 가짜 docker로 container.test.ts가 본다. 여기서는 걸린 시간을 재지 않는다.
       const done = await within(
         child.done,
         containerRunEndMs,
@@ -719,7 +690,7 @@ describe.skipIf(!available)("isolated runs on a real Docker engine", () => {
           image,
           "300",
         ]).trim();
-      // 띄운 컨테이너는 이 시험의 소유자가 얻는다(띄우기 전에 등록). 이 제품의 것은 시험 대상이 지우므로 정리 때는 이미 없을 수 있다.
+      // 이 제품 폴더의 컨테이너는 시험 대상이 지우므로 정리 때 이미 없을 수 있다.
       const owned = (owner: string) =>
         programs.acquire(
           () => run(owner),

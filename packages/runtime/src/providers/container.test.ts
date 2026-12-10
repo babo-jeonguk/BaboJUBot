@@ -108,17 +108,13 @@ import {
   type OwnedProvider,
 } from "./test-folders.ts";
 
-/**
- * 공용 실행(`runTree`)의 결과를 그 시험이 부른 호출의 문맥에서만 갈음한다(`treeCalls`, 문맥 밖이면 실제로 돈다). 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 그 트리를 끝낸 신호를
- * 함께 가질 수 있다. 두 값을 함께 가진 결과를 주입해 둘 다 남는지 본다(#286 리뷰 1회차 STD-2).
- */
+/** 그 시험이 부른 호출의 문맥(`treeCalls`)에서만 갈음하고, 문맥 밖이면 실제로 돈다. */
 type TreeStub = { result: () => unknown; ran: unknown[][] };
 const treeCalls = callArming<TreeStub>();
 vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();
   return {
     ...real,
-    // 갈음은 그 시험이 부른 docker 호출의 문맥에서만 하고(`treeCalls`), 갈음한 호출의 인수를 `ran`에 남긴다.
     runTree: (...args: Parameters<typeof real.runTree>) => {
       const stub = treeCalls.current();
       if (!stub) return real.runTree(...args);
@@ -127,7 +123,7 @@ vi.mock("@babojubot/process", async (importOriginal) => {
     },
   };
 });
-/** 상한에 닿아 끈 트리의 결과: 끈 이유와 끝낸 신호를 함께 가진다. */
+/** 상한에 닿아 끈 명령은 끈 이유와 트리를 끝낸 신호를 함께 가질 수 있어, 둘 다 남는지 본다. */
 const stoppedBySignal = () => ({
   started: true,
   code: null,
@@ -137,37 +133,33 @@ const stoppedBySignal = () => ({
   stopped: "limit",
 });
 
-// 격리 실행(#102)을 실제 Docker 없이 확인한다. 가짜 docker(test-fixtures/fake-docker.mjs)는 받은 명령을 남기고,
-// `run`이면 컨테이너 안 프로그램 이름을 이 컴퓨터의 재생 프로그램으로 바꿔 컨테이너 환경 변수·작업 폴더로 실행한다.
+// 가짜 docker(test-fixtures/fake-docker.mjs)는 받은 명령을 남기고, `run`이면 컨테이너 안 프로그램을 이 컴퓨터의 재생 프로그램으로 바꿔
+// 컨테이너 환경 변수·작업 폴더로 돌린다.
 
 /**
- * 이 폴더(`in`, 그 시험의 연결 폴더) 안의 링크 만들기를 이 오류 코드로 거절한다(권한 없는 Windows·링크를 모르는 파일 시스템). 거절한
- * 링크의 경로를 `refused`에 남긴다(시험이 거절이 실제로 그 자리에서 났는지 본다). handle을 거친 경로(`/proc/self/fd/<n>/…`)는 시험이
- * handle을 닫은 뒤에도 볼 수 있게 폴더의 실제 경로로 남긴다. 비어 있으면 실제로 만든다.
+ * 권한 없는 Windows·링크를 모르는 파일 시스템처럼 링크 만들기를 거절한다. 비어 있으면 실제로 만든다.
+ * handle을 거친 경로(`/proc/self/fd/<n>/…`)는 handle을 닫은 뒤에도 볼 수 있게 폴더의 실제 경로로 남긴다.
  */
 let refusal: { in: string; code: string; refused: string[] } | undefined;
-/** 그 시험의 연결 폴더(`folder`) 안 링크 만들기를 `code`로 거절하게 하고 그 결함을 돌려준다. */
 function refuseLinksIn(folder: string, code: string) {
   const refuse = { in: folder, code, refused: [] as string[] };
   refusal = refuse;
   return refuse;
 }
-/** 링크 만들기가 거절된 폴더들(처음 거절된 차례). 제품은 링크를 그 자리의 폴더에 임시 이름으로 먼저 만든다. */
+/** 처음 거절된 차례다. 제품은 링크를 그 자리의 폴더에 임시 이름으로 먼저 만들므로 이름이 아닌 폴더로 본다. */
 const refusedFolders = (refuse: { refused: string[] }) => [
   ...new Set(refuse.refused.map(path.dirname)),
 ];
 /**
- * 그 시험이 부른 호출이 공유 임시 폴더에 만드는 폴더(경로를 미리 알 수 없음)의 지우기를 잠긴 파일처럼(EBUSY) 계속 실패시킨다. 무장의
- * 문맥에서 만드는 폴더는 만들기 전에 그 무장을 맡은 폴더 정리에 등록하고(끝난 무장이면 만들지 않고 던짐) 만든 순간 `made`에 적으며,
- * 그 폴더의 지우기만 실패시키고 실패시킨 대상을 `failedAt`에 남긴다. 등록한 폴더는 그 정리가 지운다. 무장이 없으면 실제로 만들고 지운다.
+ * 공유 임시 폴더는 경로를 미리 알 수 없어, 그 시험이 부른 호출의 문맥에서 만든 폴더만 지우기를 잠긴 파일처럼(EBUSY) 계속 실패시킨다.
+ * 그 폴더는 만들기 전에 무장의 폴더 정리에 등록되어(끝난 무장이면 만들지 않고 던진다) 그 정리가 지운다. 무장이 없으면 실제로 만들고 지운다.
  */
 type LockFault = { made: string[]; failedAt: string[] };
 const lockCalls = callArming<LockFault>();
 /**
- * 그 시험의 OpenCode 저장소 파일(정확한 경로 `at`, 실제 경로)을 열기 바로 전(`beforeWal`: `opencode.db-wal`)·이름을 `lstat`으로 보기 바로
- * 전(`beforeNameCheck`: `opencode.db`, 복사를 마친 뒤 이름이 아직 읽은 파일인지 볼 때)에 `run`을 한 번 부르고 `ran`을 켠다.
- * `missMain`은 그 경로(`opencode.db`)의 다음 열기 한 번을 "없음"으로 실패시키고(그 자리는 그대로 있다) `missed`를 센다. 제품은 확인한
- * 폴더 handle을 거친 경로로 열므로 `insideFolder`로 본다(파일 경로는 그 자신만 "안"이다). 비어 있으면 그냥 연다·본다.
+ * `beforeWal`은 `opencode.db-wal` 열기 바로 전, `beforeNameCheck`는 복사를 마친 뒤 `opencode.db` 이름을 `lstat`으로 볼 때 `run`을 한 번 부른다.
+ * `missMain`은 그 경로의 다음 열기 한 번을 "없음"으로 실패시킨다(자리는 그대로 있다). 비어 있으면 그냥 연다·본다.
+ * 제품은 확인한 폴더 handle을 거친 경로로 열므로 경로를 `insideFolder`로 맞춘다.
  */
 const opening = vi.hoisted(() => ({
   beforeWal: undefined as
@@ -181,7 +173,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     mkdtemp: ((...args: Parameters<typeof actual.mkdtemp>) =>
-      // 얻는 값은 만든 폴더의 경로다("remove folder"는 경로를 얻는 획득만 받는다). 감싼 대역의 형이 겹친 형으로 추론되지 않게 정한다.
+      // "remove folder"는 경로를 얻는 획득만 받으므로 형 인수로 정해 감싼 대역의 형이 겹친 형으로 추론되지 않게 한다.
       lockCalls.acquire<Promise<string>>(
         async (fault) => {
           const made = String(await actual.mkdtemp(...args));
@@ -238,9 +230,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 /**
- * 중계의 목적지 판정을 갈음한다. 격리 확인은 중계의 주소 확인이 금지 목적지를 막는지 보는 검사이므로, 그 확인이 고장 난 중계(금지
- * 목적지를 열어 주거나 다른 이유로 거부함)를 만들어 확인이 그것을 알아보는지 본다. 판정에는 그 시험만의 경로가 없으므로 그 시험이 부른
- * 확인 호출에 묶고(`policyCalls`), 갈음한 판정마다 그 목적지를 `decided`에 남긴다. 무장이 없으면 실제 판정이다.
+ * 격리 확인이 고장 난 중계(금지 목적지를 열어 주거나 다른 이유로 거부함)를 알아보는지 보려고 목적지 판정을 갈음한다.
+ * 판정에는 그 시험만의 경로가 없어 그 시험이 부른 확인 호출(`policyCalls`)에 묶는다. 무장이 없으면 실제 판정이다.
  */
 type PolicyFault = {
   decide: (
@@ -252,8 +243,7 @@ type PolicyFault = {
   decided: [string, number][];
 };
 const policyCalls = callArming<PolicyFault>();
-// 중계가 허용된 목적지로 붙는 연결(`relay.ts`의 `net.connect`)을 정한 오류로 실패시킨다(connect-failure-support.ts). 정한 포트가
-// 없으면 모든 연결이 진짜로 간다.
+// 중계가 목적지로 붙는 연결을 정한 오류로 실패시킨다. 정한 포트가 없으면 모든 연결이 진짜로 간다.
 vi.mock("node:net", async (importOriginal) =>
   (await import("./connect-failure-support.ts")).failingNet(
     await importOriginal()
@@ -282,19 +272,15 @@ vi.mock("./egress-policy.ts", async (importOriginal) => {
 });
 
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-/** 이 파일 수명의 소유자: 자손이 쥐는 연결의 서버(lifelines). 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
+/** 자손이 쥐는 연결의 서버는 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
 const suite = testFolders(afterAll);
 let lifelines: LifelineWatch;
 beforeAll(async () => {
   lifelines = await acquireLifelines(suite);
 }, listenerListenMs + outerMarginMs);
 let leftCount = 0;
-/**
- * 프로그램이 남길 자식의 연결 쥐기(`code`, 연결을 쥔 뒤 준비 프레임을 낸다)와 그 정리. 자식은 시험 폴더에서 돈다. 정리는 폴더를
- * 지우기 전에 연결이 열려 있음을 본 직후에만 그 번호로 끄고 연결의 닫힘을 기다린다. 이미 끝났으면 신호하지 않는다.
- */
+/** 정리는 연결이 열려 있음을 본 직후에만 그 번호로 끄고(이미 끝났으면 신호하지 않는다) 닫힘을 기다린 뒤 폴더를 지운다. */
 async function leftChild() {
   const folder = await folders.within(
     folders.make("babojubot-left-child-"),
@@ -311,7 +297,6 @@ async function leftChild() {
   folders.own(held.end, "the child the program left");
   return { name, code: held.code };
 }
-// 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const claudeLimits = containerCallLimits(claudeCallLimits);
 const codexLimits = containerCallLimits(codexCallLimits);
 const openCodeLimits = containerCallLimits(openCodeCallLimits);
@@ -329,8 +314,7 @@ const createAntigravityProvider = providers.owning(
   unownedAntigravityProvider,
   antigravityLimits
 );
-// 대역 칸과 환경 변수 되돌리기는 그 시험의 폴더 정리 사슬 안의 단계다: 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 제품 호출과
-// 실행 시도를 멈추고 그 끝을 확인한 뒤에 되돌린다(다른 hook의 순서에 기대지 않는다).
+// 시험마다 맨 먼저 맡겨 맨 나중에 놓으므로, 버려진 제품 호출과 실행 시도의 끝을 확인한 뒤에 대역 칸과 환경 변수를 되돌린다.
 beforeEach(() => {
   folders.own(async () => {
     resetServerFaults();
@@ -351,8 +335,8 @@ const image = "babojubot-runner-test";
 /** 남은 로그인이 있어 시작하지 않은 실행 시도의 안내. */
 const leftLogin = "로그인 기록이 남아 있어";
 /**
- * 남은 로그인을 확인하지 못해 시작하지 않은 실행 시도의 안내: 공통 문장과 이유마다 다른 부분. 확인하지 못한 것을 "남은 로그인"으로
- * 접으면 판정은 같아도 사용자가 보는 이유가 틀린다(#286).
+ * 남은 로그인을 확인하지 못해 시작하지 않은 실행 시도의 안내: 공통 문장과 이유마다 다른 부분.
+ * 확인하지 못한 것을 "남은 로그인"으로 접으면 판정은 같아도 사용자가 보는 이유가 틀린다.
  */
 const unverifiedLogin = "남은 로그인을 확인하지 못했습니다";
 const unverifiedBecause = {
@@ -374,7 +358,6 @@ const fixture = (name: string) => path.resolve("test-fixtures", name);
 
 async function setup(programs: Record<string, string[]>, base = tmpdir()) {
   // 임시 폴더가 링크 뒤에 있으면(macOS) 그 실제 경로로 둔다. 링크 뒤 데이터 폴더는 container-mounts 시험이 본다.
-  // 만들기를 시작 순간 폴더 정리에 맡긴다(`folders.make`).
   const root = await realpath(
     await folders.within(
       folders.make("babojubot-container-", base),
@@ -445,11 +428,9 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
   };
 }
 
-// A container program that leaves a child sharing its output. The child records whether the relay is still open when it is told
-// to stop, then ends. The program ends on its first input line, or, after its input closes, once the file `<log>.exit` exists.
 /**
- * 자식 하나를 남기고 끝나는 프로그램. 자식은 끄라는 신호(SIGTERM)를 받을 때 중계가 아직 열려 있었는지 기록하고 끝난다. 자식은
- * 연결(`held`)을 쥔 뒤 준비 프레임을 낸다. 시험이 끄지 못한 자식은 정리가 그 연결이 열려 있음을 본 직후에만 그 번호로 끈다.
+ * 자식은 끄라는 신호(SIGTERM)를 받을 때 중계가 아직 열려 있었는지 기록하고 끝난다. 연결(`held`)을 쥔 뒤 준비 프레임을 낸다.
+ * 프로그램은 첫 입력 줄에, 또는 입력이 닫힌 뒤 `<log>.exit` 파일이 생기면 끝난다.
  */
 const leftBehind = (held: string) => `
   const fs = require("node:fs"), path = require("node:path");
@@ -469,7 +450,7 @@ const leftBehind = (held: string) => `
     setInterval(() => fs.existsSync(process.argv[1] + ".exit") && process.exit(0), 10)
   );
 `;
-/** Starting a (fake Docker) program and seeing it react, on a slow machine (#215). */
+/** Starting a (fake Docker) program and seeing it react, on a slow machine. */
 const programStart = { timeout: 30_000 };
 const runCall = (calls: Call[]) => {
   const runs = calls.filter((c) => c.args.includes("run"));
@@ -539,7 +520,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       );
       expect(valuesOf(args, "--cap-drop")).toEqual(["ALL"]);
       expect(valuesOf(args, "--security-opt")).toContain("no-new-privileges");
-      // 네트워크가 없다. 바깥과 조직 도구는 이 실행 시도의 중계 폴더(읽기만)로만 닿는다.
+      // 바깥과 조직 도구는 이 실행 시도의 중계 폴더(읽기만)로만 닿는다.
       expect(valuesOf(args, "--network")).toEqual(["none"]);
       expect(args).not.toContain("--publish");
       expect(args).not.toContain("--add-host");
@@ -551,7 +532,6 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       expect(labels).toContainEqual(
         expect.stringMatching(/^babojubot\.run=[0-9a-f-]{36}$/)
       );
-      // 조직 폴더·자기 개인 폴더·그 조직의 제품 폴더는 읽기·쓰기, 동료 개인 폴더와 이 실행 시도의 파일 폴더는 읽기만. 그 밖에는 없다.
       const relayMount = valuesOf(args, "--mount").filter((m) =>
         m.includes("target=/run/babojubot,")
       );
@@ -575,14 +555,13 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         ].sort()
       );
       expect(args.join(" ")).not.toMatch(/docker\.sock|--volume|-v /);
-      // 이미지 다음은 컨테이너 안 프로그램 이름이다.
       expect(args[args.indexOf(image) + 1]).toBe("claude");
       // 비밀값은 명령줄에 싣지 않는다.
       expect(args.join(" ")).not.toMatch(
         /private-run-token|synthetic-login|github-secret/
       );
-      // 컨테이너 환경: 제품 홈은 있고, 연결의 로그인 대신 인증 중계 주소와 이 실행 시도의 권한만 있다(#148).
-      // GitHub 로그인과 이 컴퓨터의 임시 폴더는 없다. 공유 가상환경은 자동으로 쓰지 않고, 연구 명령이 고를 개인 폴더만 알려 준다.
+      // 연결의 로그인 대신 인증 중계 주소와 이 실행 시도의 권한만 있고, GitHub 로그인과 이 컴퓨터의 임시 폴더는 없다.
+      // 공유 가상환경은 자동으로 쓰지 않고, 연구 명령이 고를 개인 폴더만 알려 준다.
       expect(run.env).toMatchObject({
         HOME: home,
         CLAUDE_CONFIG_DIR: path.join(home, "config"),
@@ -601,7 +580,6 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         "PATH",
       ])
         expect(run.env).not.toHaveProperty(name);
-      // 끝나면 그 컨테이너를 지운다.
       expect(removed(calls.slice(calls.indexOf(run) + 1), nameOf(run))).toBe(
         true
       );
@@ -631,14 +609,12 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       expect(result.stopReason).toBe("completed");
       const run = runCall(await env.calls());
       const home = path.join(env.root, "providers/claude");
-      // 조직의 제품 폴더는 그 조직의 같은 연결 에이전트 컨테이너에 모두 들어간다. 실행 시도 토큰이 든 MCP 설정은 그 밖의 이 실행 시도 전용 폴더에 두고 읽기만 넣는다.
       const config = valuesOf(run.args, "--mcp-config")[0]!;
       expect(path.relative(home, config).startsWith("..")).toBe(true);
       const attempt = path.dirname(config);
       expect(valuesOf(run.args, "--mount")).toContain(
         `type=bind,source=${realPlace(attempt)},target=${attempt},readonly`
       );
-      // 지침 파일도 같은 폴더에 둔다.
       expect(
         path.dirname(valuesOf(run.args, "--append-system-prompt-file")[0]!)
       ).toBe(attempt);
@@ -713,7 +689,6 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       expect(result.stopReason).toBe("completed");
       const run = runCall(await env.calls());
       expect(JSON.stringify(run)).not.toContain("private-run-token");
-      // 작업 폴더에 조직 도구 설정을 두지 않는다.
       await expect(
         stat(path.join(env.shared, ".agents/mcp_config.json"))
       ).rejects.toThrow();
@@ -810,7 +785,6 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       );
 
       await within(started.done, containerRunEndMs, "the run did not finish");
-      // The child recorded, when it was told to stop, whether the relay was still open.
       expect(await readFile(log, "utf8")).toBe("relay closed");
     },
     runnerMs([folderMakeMs, folderMakeMs, containerRunEndMs])
@@ -825,9 +799,8 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       });
       await writeFile(path.join(env.state, "pass-output"), "");
       const log = path.join(env.root, "relay-at-stop");
-      // The stop timer (2 s after the cancel) runs on the test clock, so the program ends before it by state, not by racing it on a
-      // slow machine. Once the program ends, the run takes the relay back and stops the tree at once; nothing waits on the clock for
-      // the output (#268; before, a 1 s output wait ran on this clock too).
+      // The stop timer (2 s after cancel) is on the test clock, so the program ends before it by state, not a race.
+      // Once the program ends, the run takes the relay back and stops the tree at once; nothing waits on the clock.
       const clock = manualClock();
       const started = providers.ownRun(
         () =>
@@ -875,7 +848,6 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
           fixture("claude-cancel.synthetic.json"),
         ],
       });
-      // Docker 프로그램은 끝났지만 daemon이 컨테이너를 지우지 못한다. 컨테이너가 살아 있어도 중계는 이미 닫혀 있어야 한다.
       await writeFile(path.join(env.state, "rm-fails"), "");
       const provider = createClaudeProvider({
         dataDir: env.root,
@@ -1039,7 +1011,6 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
       const calls = await env.calls();
       const run = runCall(calls);
       expect(valuesOf(run.args, "--workdir")).toEqual([env.shared]);
-      // 그 조직의 제품 폴더에서 압축한다.
       expect(run.env?.HOME).toBe(
         path.join(env.root, "providers/claude/organizations", env.org)
       );
@@ -1078,12 +1049,11 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
     runnerMs([folderMakeMs, codexLimits.execute])
   );
 
-  // 실행 시도 전용 폴더(실행 시도의 로그인 파일이 든 곳)를 끝내 지우지 못해도 실행 결과는 그대로이고, 운영자가 찾을 수 있게
-  // 연결과 실행 시도 ID를 진단으로 남긴다. 진단에는 파일 내용이나 토큰을 담지 않는다.
+  // 진단은 운영자가 찾을 수 있게 연결과 실행 시도 ID를 담고, 파일 내용이나 토큰은 담지 않는다.
   it(
     "keeps a finished Codex run's result and records an attempt folder it cannot remove",
     async () => {
-      // 진단 경고·오류는 그 시험의 첫 획득보다 먼저 엿보기를 맡겨 막는다(정리가 실행을 멈춘 뒤에 되돌린다).
+      // 엿보기를 첫 획득보다 먼저 맡겨, 정리가 실행을 멈춘 뒤에 되돌린다.
       const logged = [
         ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
           () => {}
@@ -1104,9 +1074,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         container: env.container,
       });
       const input = env.isolated();
-      // 실행 시도 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 가를 수 없으므로, 지우기 실패를 이 시험이 부른 실행 시도에 묶는다.
-      // 무장은 호출 전에 폴더 정리에 맡긴다: 정리의 첫 동기 단계에서 무장이 끝나고, 무장이 만든 폴더는 만들기 전에 그 정리에 등록되어
-      // 진행 중인 만들기를 기다린 뒤 그 정리가 지운다.
+      // 실행 시도 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 가를 수 없어, 지우기 실패를 이 시험이 부른 실행 시도에 묶는다.
       const fault: LockFault = { made: [], failedAt: [] };
       const result = await folders.within(
         lockCalls.run(
@@ -1118,8 +1086,6 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
         "the run did not end"
       );
       expect(result.stopReason).toBe("completed");
-      // 지우기 실패가 그 실행 시도가 만든 폴더 하나에서 났고, 그 폴더는 그 실행 시도의 컨테이너에 붙인 로그인 파일이 든 실행 시도
-      // 폴더다.
       expect(fault.made).toHaveLength(1);
       expect([...new Set(fault.failedAt)]).toEqual(fault.made);
       const attempt = realPlace(fault.made[0]!);
@@ -1220,7 +1186,6 @@ describe.skipIf(process.platform === "win32")(
         await expect(
           stat(path.join(data, "synthetic-credentials.json"))
         ).rejects.toThrow();
-        // 예전에 이 컴퓨터에서 돌며 옮겨 둔 로그인이 조직 폴더에 남아 있으면 시작하지 않는다.
         await writeFile(
           path.join(data, "synthetic-credentials.json"),
           JSON.stringify([login])
@@ -1239,7 +1204,6 @@ describe.skipIf(process.platform === "win32")(
       )
     );
 
-    // #305: 남은 로그인을 확인하는 목록이 모르는 모양이면 "로그인 없음"으로 치지 않고 시작하지 않는다.
     it(
       "does not start an isolated OpenCode attempt over a login list it cannot read",
       async () => {
@@ -1321,8 +1285,6 @@ describe.skipIf(process.platform === "win32")(
       ])
     );
 
-    // 로그인 자리로 가는 폴더 칸이 폴더가 아니면 그 안을 확인할 수 없다(#280 리뷰 1회차 STD-1). 시작하지 않되, 남은 로그인이 아니라
-    // 확인하지 못했다고 알린다(#286).
     it(
       "does not start Antigravity over a file in place of a folder on the way to its login place, saying it could not check",
       async () => {
@@ -1379,10 +1341,9 @@ describe.skipIf(process.platform === "win32")(
     ] as const)(
       "keeps a %s login that a run with isolation off set aside out of every folder a later isolated run of the organization mounts (PR #171 SP-1)",
       async (_name, id, create, file, original, program, limits) => {
-        // 컨테이너 안의 프로그램은 붙인 자리를 실행 중에 모두 훑어 남은 로그인 내용이 든 파일을 기록한다. 실행 시도의 임시 자리는
-        // 실행이 끝나면 지워지므로 끝난 뒤에는 볼 수 없다(`test-fixtures/mount-scan.ts`).
-        // 기록 파일은 시험 폴더에 둔다. 폴더 정리는 프로바이더 호출이 돌아온 뒤에만 지운다. 호출의 반환은 그 프로그램의 끝을
-        // 확인하지 않는다(`ownCall`). 끝의 확인은 #286 3b-3에서 더한다.
+        // 컨테이너 안 프로그램(`test-fixtures/mount-scan.ts`)이 붙인 자리를 실행 중에 모두 훑어 남은 로그인 내용이 든 파일을 기록한다.
+        // 실행 시도의 임시 자리는 실행이 끝나면 지워져 끝난 뒤에는 볼 수 없다.
+        // 기록 파일은 시험 폴더에 둔다. 폴더 정리는 프로바이더 호출이 돌아온 뒤에만 지우며, 호출의 반환은 그 프로그램의 끝을 확인하지 않는다.
         const scans = path.join(
           await folders.within(
             folders.make("babojubot-mount-scan-"),
@@ -1402,7 +1363,7 @@ describe.skipIf(process.platform === "win32")(
         const login = path.join(connection, "login", original);
         await mkdir(path.dirname(login), { recursive: true });
         await writeFile(login, '{"real":1}');
-        // 예전 판이나 컨테이너가 조직 제품 폴더의 로그인 자리에 남긴, 로그인 모양의 보통 파일.
+        // 다른 판의 제품이나 컨테이너가 조직 제품 폴더의 로그인 자리에 남길 수 있는, 로그인 모양의 보통 파일.
         const left = path.join(connection, "organizations", env.org, ...file);
         await mkdir(path.dirname(left), { recursive: true });
         await writeFile(
@@ -1540,8 +1501,7 @@ async function relayed(
   const urls: string[] = [];
   /** 상류에서 끊긴 요청의 경로. `hold`면 상류는 답하지 않고 요청을 열어 둔다. */
   const closed: string[] = [];
-  // 서버마다 이 시험의 소유자가 얻는다(만들기 전에 등록, 듣기 상한, 받은 연결을 끊고 닫힘 확인). 한 서버를 닫지 못해도 다른 서버를
-  // 닫고, 이것을 쓰는 시험은 따로 닫지 않는다.
+  // 서버마다 따로 소유자가 얻어 한 서버를 닫지 못해도 다른 서버를 닫는다. 이것을 쓰는 시험은 따로 닫지 않는다.
   const listen = async (handler: http.RequestListener, what: string) => {
     const server = await acquireListener(
       folders,
@@ -1690,8 +1650,7 @@ describe.skipIf(process.platform === "win32")(
         },
         undefined,
       ],
-      // 로그인 폴더 자리가 폴더가 아니면(일반 파일·FIFO) 그 안을 확인할 수 없다(#280 리뷰 1회차 STD-1). 남은 로그인이 아니라
-      // 확인하지 못한 것이다(#286).
+      // 로그인 폴더 자리가 폴더가 아니면(일반 파일·FIFO) 그 안을 확인할 수 없다. 남은 로그인이 아니라 확인하지 못한 것이다.
       [
         "a file in place of the organization's login folder",
         async (config: string) => {
@@ -1839,7 +1798,6 @@ describe.skipIf(process.platform === "win32")(
         );
         expect(t.network.seen[0]!["chatgpt-account-id"]).toBe("real-account");
         const seen = await t.seen();
-        // 컨테이너의 로그인 파일에는 이 실행 시도의 권한만 있다. 갱신 값·계정은 없다.
         const grant = seen.login.tokens.access_token!;
         expect(grant).not.toBe("real-access-token");
         expect(seen.login.tokens.refresh_token ?? "").toBe("");
@@ -1858,8 +1816,7 @@ describe.skipIf(process.platform === "win32")(
         expect(JSON.stringify(run)).not.toMatch(
           /real-access-token|real-refresh-token|real-id-token/
         );
-        // 권한이 든 로그인 파일은 이 실행 시도 전용 폴더에 있고, 이 컨테이너에만 조직 폴더의 로그인 자리 위에 읽기로 들어간다.
-        // 조직 폴더(그 조직의 모든 컨테이너에 들어간다)에는 권한 값이 없는 자리 표시만 남는다.
+        // 조직 폴더는 그 조직의 모든 컨테이너에 들어가므로 권한 값 없는 자리 표시만 두고, 권한이 든 파일은 이 컨테이너에만 그 위에 읽기로 붙인다.
         const loginAt = path.join(t.organization, "auth.json");
         const mount = valuesOf(run.args, "--mount").find((spec) =>
           spec.includes(`target=${loginAt},`)
@@ -1966,9 +1923,7 @@ describe.skipIf(process.platform === "win32")(
           "the run did not end"
         );
         expect(first.stopReason).toBe("completed");
-        // 원본 로그인은 그대로다.
         expect(await readFile(original, "utf8")).toBe(before);
-        // 이 어댑터가 남긴 자리 표시 위에서 다음 실행도 시작한다.
         const second = await folders.within(
           t.provider().adapter.execute(t.input(), control()),
           codexLimits.execute,
@@ -2086,7 +2041,7 @@ describe.skipIf(process.platform === "win32")(
         [process.execPath, fixture("codex-refresh.mjs"), log, mode],
         timeouts
       );
-      // 처음 갱신 전에는 기록이 없다. 없음만 0으로 보고, 그 밖의 읽기 실패는 드러낸다.
+      // 처음 갱신 전에는 기록 파일이 없다.
       const refreshes = async () =>
         (
           await orIfMissing(
@@ -2445,7 +2400,7 @@ describe.skipIf(process.platform === "win32")(
         },
         undefined,
       ],
-      // 읽을 수 없는 저장소(데이터베이스가 아닌 내용)는 행을 셀 수 없다. 남은 로그인이 아니라 확인하지 못한 것이다(#286).
+      // 읽을 수 없는 저장소(데이터베이스가 아닌 내용)는 행을 셀 수 없다. 남은 로그인이 아니라 확인하지 못한 것이다.
       [
         "a store that is not a database",
         async (data: string) => {
@@ -2457,8 +2412,8 @@ describe.skipIf(process.platform === "win32")(
         },
         "unreadable",
       ],
-      // 조직 제품 폴더는 같은 조직의 컨테이너가 쓸 수 있다. 데이터베이스 자리의 FIFO를 경로로 열면 쓰는 쪽이 나타날 때까지
-      // 열기가 끝나지 않고, 데이터베이스 도구의 열기는 동기라 서버 전체가 멈춘다. 확인할 수 없으므로 시작하지 않고 그 이유를 알린다.
+      // 조직 제품 폴더는 같은 조직의 컨테이너가 쓸 수 있다. FIFO를 경로로 열면 쓰는 쪽이 나타날 때까지 열기가 끝나지 않고,
+      // 데이터베이스 도구의 열기는 동기라 서버 전체가 멈춘다.
       [
         "a FIFO in place of the organization's database",
         async (data: string) => {
@@ -2470,7 +2425,7 @@ describe.skipIf(process.platform === "win32")(
         },
         "notRegular",
       ],
-      // 로그인 폴더 자리가 폴더가 아니면(FIFO·일반 파일) 그 안을 확인할 수 없다(#280 리뷰 1회차 SPEC-1). 없는 것도 남은 것도 아니다(#286).
+      // 로그인 폴더 자리가 폴더가 아니면(FIFO·일반 파일) 그 안을 확인할 수 없다. 없는 것도 남은 것도 아니다.
       [
         "a FIFO in place of the organization's login folder",
         async (data: string) => {
@@ -2526,10 +2481,9 @@ describe.skipIf(process.platform === "win32")(
       runnerMs([folderMakeMs, childCommandMs, openCodeLimits.execute])
     );
 
-    // 서버는 조직의 저장소를 경로로 열지 않고 DB와 WAL을 차례로 복사해 사본을 연다. 그 사이 원본의 체크포인트가 WAL에만 있던
-    // 로그인 행을 DB로 옮기고 WAL을 비우면, 사본은 옛 DB와 빈 WAL이 되어 정상적으로 열리면서 행을 0개로 센다. 그런 사본은
-    // 원본의 어느 한 때와도 같지 않으므로 남은 로그인이 없다고 볼 근거가 되지 못한다(#286 항목 7). 시작하지 않되, 남은 로그인이
-    // 아니라 확인 중에 바뀌어 확인하지 못했다고 알린다.
+    // 서버는 저장소를 경로로 열지 않고 DB와 WAL을 차례로 복사해 사본을 연다. 그 사이 체크포인트가 WAL에만 있던 로그인 행을
+    // DB로 옮기고 WAL을 비우면, 사본은 옛 DB와 빈 WAL이 되어 정상적으로 열리면서 행을 0개로 센다.
+    // 그런 사본은 원본의 어느 한 때와도 같지 않으므로 남은 로그인이 없다고 볼 근거가 되지 못한다.
     it(
       "does not start a container when the organization's database moved a login from its log into the database while it was being copied",
       async () => {
@@ -2537,7 +2491,6 @@ describe.skipIf(process.platform === "win32")(
         const t = await openCodeSetup();
         const store = path.join(t.organization, "data", "opencode");
         await mkdir(store, { recursive: true });
-        // 시험이 연 저장소는 이 시험의 소유자가 얻는다(정리가 실행을 멈춘 뒤 닫는다).
         const db = folders.acquire(
           () => new DatabaseSync(path.join(store, "opencode.db")),
           async (opened) => opened.close(),
@@ -2568,7 +2521,6 @@ describe.skipIf(process.platform === "win32")(
           openCodeLimits.execute,
           "the run did not end"
         );
-        // 체크포인트가 그 시험 저장소의 WAL 열기 바로 전에 돌았다.
         expect(beforeWal.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
         expectUnverified(result.error, "changed");
@@ -2581,7 +2533,7 @@ describe.skipIf(process.platform === "win32")(
       runnerMs([folderMakeMs, ...relayedListenMs, openCodeLimits.execute])
     );
 
-    // 저장소를 열 때는 없었는데 바로 뒤에는 있으면 그 사이 자리가 바뀐 것이다. 일반 파일이 아닌 것과 다른 까닭이다(#286 리뷰 1회차 SPEC-2).
+    // 저장소를 열 때는 없었는데 바로 뒤에는 있으면 그 사이 자리가 바뀐 것이다. 일반 파일이 아닌 것과 다른 까닭이다.
     it(
       "does not start a container when the organization's database changed place while it was opened, saying it changed",
       async () => {
@@ -2599,7 +2551,6 @@ describe.skipIf(process.platform === "win32")(
           openCodeLimits.execute,
           "the run did not end"
         );
-        // 그 시험 저장소의 DB 열기 한 번이 "없음"으로 실패했다.
         expect(miss.missed).toBe(1);
         expect(result.stopReason).toBe("failed");
         expectUnverified(result.error, "changed");
@@ -2608,8 +2559,7 @@ describe.skipIf(process.platform === "win32")(
       runnerMs([folderMakeMs, ...relayedListenMs, openCodeLimits.execute])
     );
 
-    // 복사한 handle의 내용이 그대로여도, 그 사이 그 이름에 다른 저장소가 들어왔으면 읽은 것은 지금 그 이름의 저장소가 아니다. 남은 로그인이
-    // 없다고 볼 근거가 되지 못하므로 시작하지 않고 확인 중에 바뀌었다고 알린다(#286 병합분 항목 15).
+    // 복사한 handle의 내용이 그대로여도, 그 사이 그 이름에 다른 저장소가 들어왔으면 읽은 것은 지금 그 이름의 저장소가 아니다.
     it(
       "does not start a container when another store with a login took the database's name while it was being copied",
       async () => {
@@ -2640,7 +2590,6 @@ describe.skipIf(process.platform === "win32")(
           openCodeLimits.execute,
           "the run did not end"
         );
-        // 바꿔치기가 그 시험 저장소의 WAL 열기 바로 전에 돌았다.
         expect(beforeWal.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
         expectUnverified(result.error, "changed");
@@ -2650,8 +2599,7 @@ describe.skipIf(process.platform === "win32")(
       runnerMs([folderMakeMs, ...relayedListenMs, openCodeLimits.execute])
     );
 
-    // 같은 모양의 WAL 쪽: 복사를 마친 뒤 WAL 이름이 다른 파일로 바뀌었거나(내용이 같아도), 열 때 없던 WAL이 생겼거나, 있던 WAL이 사라졌으면
-    // 읽은 짝이 지금 그 이름의 저장소가 아니다. 확인 중에 바뀐 것으로 막는다(#296 외부 리뷰 1회차 권고, 항목 15).
+    // WAL 쪽도 같다: 읽은 DB·WAL 짝이 지금 그 이름의 저장소가 아니면 확인 중에 바뀐 것으로 막는다.
     it.each([
       [
         "its log was replaced by another file with the same content",
@@ -2674,7 +2622,6 @@ describe.skipIf(process.platform === "win32")(
         const t = await openCodeSetup();
         const store = path.join(t.organization, "data", "opencode");
         await mkdir(store, { recursive: true });
-        // 시험이 연 저장소는 이 시험의 소유자가 얻는다(정리가 실행을 멈춘 뒤 닫는다).
         const db = folders.acquire(
           () => new DatabaseSync(path.join(store, "opencode.db")),
           async (opened) => opened.close(),
@@ -2707,7 +2654,6 @@ describe.skipIf(process.platform === "win32")(
           openCodeLimits.execute,
           "the run did not end"
         );
-        // 바꾸기가 그 시험 저장소의 DB 이름 확인 바로 전에 돌았다.
         expect(beforeNameCheck.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
         expectUnverified(result.error, "changed");
@@ -2840,8 +2786,8 @@ describe.skipIf(process.platform === "win32")(
             }
           )
           .toBe(true);
-        // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작한다. 그 실행은 옮기기를 기다린다고 알린 자리에서 멈춘다.
-        // 처음 알린 진행 문구를 담고 신호를 낸다(예전 resolver처럼 첫 문구만 본다).
+        // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작해, 옮기기를 기다린다고 알린 자리에서 멈춘다.
+        // 처음 알린 진행 문구만 담고 신호를 낸다.
         const waitingForCopy = folders.signal();
         let waitedFor: string | undefined;
         const isolated = awaitedLater(
@@ -3109,7 +3055,6 @@ describe.skipIf(process.platform === "win32")(
 describe.skipIf(process.platform === "win32")(
   "connections behind the credential relay (#148)",
   () => {
-    /** 연결마다 원본 로그인(합성)을 두고 중계에 붙인 연결을 만든다. */
     const connections = {
       claude: {
         program: "claude-relay.mjs",
@@ -3214,7 +3159,7 @@ describe.skipIf(process.platform === "win32")(
         });
         await connection.login(env.root);
         let provider!: ReturnType<typeof connection.create>;
-        /** 발급한 실행 시도 권한. 발급을 바꾸지 않고 기록만 하는 관찰 spy가 본다. */
+        /** 발급을 바꾸지 않고 기록만 하는 spy다. */
         let granted!: MockInstance<CredentialRelay["grant"]>;
         const grants = () =>
           granted.mock.results.map(({ value }) => value.token);
@@ -3228,7 +3173,7 @@ describe.skipIf(process.platform === "win32")(
               command: [process.execPath, fixture(connection.program)],
             });
             const relay = provider.credentialRelay as CredentialRelay;
-            // 엿볼 중계는 제품 factory가 만든 뒤에만 있다. 되돌리기는 만든 자리에서 소유자에 맡긴다(그 뒤에 얻은 실행을 멈춘 뒤 되돌린다).
+            // 엿볼 중계는 제품 factory가 만든 뒤에만 있어 만든 자리에서 엿보기를 맡긴다.
             granted = ownedSpy(folders, () => vi.spyOn(relay, "grant"));
             return relay;
           },
@@ -3275,7 +3220,6 @@ describe.skipIf(process.platform === "win32")(
       ])
     );
 
-    /** 프로바이더마다 격리 실행이 직접 열어도 되는 모델 목록 주소. OpenCode만 공개 catalog 주소를 연다. */
     function modelCatalogHosts(
       id: "claude" | "codex" | "opencode" | "agy"
     ): string[] {
@@ -3321,8 +3265,7 @@ describe.skipIf(process.platform === "win32")(
         const hub = env.container.relay;
         const opened: string[][] = [];
         const stop = new AbortController();
-        // 만든 hub를 바꾸지 않고, 중계 열기만 감싼 새 hub를 이 연결의 컨테이너 설정으로 넘긴다(hub는 메서드가 `this`를 쓰지 않는
-        // 일반 객체다).
+        // hub의 메서드는 `this`를 쓰지 않아, 만든 hub를 바꾸지 않고 열기만 감싼 새 객체로 넘길 수 있다.
         const watched: typeof hub = {
           ...hub,
           open: (input) => {
@@ -3360,7 +3303,7 @@ describe.skipIf(process.platform === "win32")(
   }
 );
 
-// #209: 링크를 만들 수 없는 컴퓨터에서는 연결의 로그인이 연결 폴더 자리에 있다. 중계는 이 컴퓨터의 실행이 읽는 그 로그인을 읽는다.
+// 링크를 만들 수 없는 컴퓨터에서는 연결의 로그인이 연결 폴더 자리에 있다. 중계는 이 컴퓨터의 실행이 읽는 그 로그인을 읽는다.
 describe.skipIf(process.platform === "win32")(
   "an isolated attempt on a machine that cannot create links (#209)",
   () => {
@@ -3450,7 +3393,6 @@ describe.skipIf(process.platform === "win32")(
 
     const byName = (name: string) =>
       connections.find((connection) => connection.name === name)!;
-    /** 이 묶음의 `it.each(connections)` 러너가 세는 실행 하나의 상한: 연결 가운데 가장 긴 실행 상한. */
     const longestExecuteMs = Math.max(
       ...connections.map(({ limits }) => limits.execute)
     );
@@ -3502,7 +3444,7 @@ describe.skipIf(process.platform === "win32")(
       /** 연결 폴더 안에서 그 값을 담은 보통 파일. */
       const holding = async (secret: string) => {
         const found: string[] = [];
-        // 연결 폴더가 아직 없으면 담은 파일이 없다. 그 밖의 조회 실패(권한·디스크)는 접지 않고 드러낸다.
+        // 연결 폴더가 아직 없으면 담은 파일이 없다.
         const look = async (at: string): Promise<void> => {
           const info = await orIfMissing(
             () => lstat(at),
@@ -3525,7 +3467,6 @@ describe.skipIf(process.platform === "win32")(
         (await env.calls()).filter((call) => call.args.includes("run"));
       const authorizations = () =>
         network.seen.map((headers) => headers.authorization);
-      /** 소유한 연결로 실행 하나를 그 연결의 실행 상한(`limits.execute`) 안에 끝낸다. */
       const execute = (request: RunRequest) =>
         folders.within(
           provider.adapter.execute(request, control()),
@@ -3562,7 +3503,6 @@ describe.skipIf(process.platform === "win32")(
             const refuse = refuseLinksIn(t.folder, code);
 
             const result = await t.execute(t.isolated());
-            // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
             expect(refusedFolders(refuse)).toEqual([
               path.dirname(t.connectionPlace),
             ]);
@@ -3604,7 +3544,6 @@ describe.skipIf(process.platform === "win32")(
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
         const first = await t.execute(t.isolated());
-        // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
         ]);
@@ -3627,9 +3566,8 @@ describe.skipIf(process.platform === "win32")(
       ])
     );
 
-    // 링크를 풀어 복사한 데이터 폴더나 링크 대신 보통 파일을 쓰는 프로그램 판이면 로그인 전용 폴더와 연결 폴더 자리에 로그인 파일이
-    // 하나씩 남는다. 링크를 만들 수 없는 컴퓨터의 실행·로그인 명령·갱신은 연결 폴더 자리의 것을 읽고 쓰므로 그것이 연결의 로그인이다.
-    // 로그인 전용 폴더의 것은 지우지 않고 연결 폴더 `set-aside/`로 치운다(2026-11-17 사용자 결정).
+    // 링크를 풀어 복사한 데이터 폴더나 링크 대신 보통 파일을 쓰는 프로그램 판이면 로그인 전용 폴더와 연결 폴더 자리에 로그인이 하나씩 남는다.
+    // 링크를 만들 수 없는 컴퓨터의 실행·로그인 명령·갱신은 연결 폴더 자리의 것을 읽고 쓰므로 그것이 연결의 로그인이다.
     it.each(connections)(
       "sends an isolated $name run with the login at the connection folder's place when the login folder also holds one, and sets the login folder's aside",
       async (connection) => {
@@ -3641,7 +3579,6 @@ describe.skipIf(process.platform === "win32")(
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
         const result = await t.execute(t.isolated());
-        // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
         ]);
@@ -3664,7 +3601,6 @@ describe.skipIf(process.platform === "win32")(
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
         const result = await t.execute(t.isolated());
-        // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
         ]);
@@ -3683,7 +3619,6 @@ describe.skipIf(process.platform === "win32")(
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
         const first = await t.execute(t.isolated());
-        // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
         ]);
@@ -3741,7 +3676,6 @@ describe.skipIf(process.platform === "win32")(
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
         const result = await t.execute(t.isolated());
-        // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
         ]);
@@ -3784,7 +3718,6 @@ describe.skipIf(process.platform === "win32")(
         const refuse = refuseLinksIn(t.folder, "EPERM");
 
         const result = await t.execute(t.isolated());
-        // 거절이 그 시험의 연결 자리에 링크를 만들려 할 때 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
         ]);
@@ -3819,7 +3752,6 @@ describe.skipIf(process.platform === "win32")(
         const refuse = refuseLinksIn(t.folder, "EPERM");
         await rm(t.connectionPlace, { force: true });
         expect(await run(t.onHost())).toBe("completed");
-        // 거절이 그 시험의 연결 폴더 안 링크 만들기에서 실제로 났다.
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
           path.dirname(
@@ -3842,7 +3774,6 @@ describe.skipIf(process.platform === "win32")(
           "Bearer login-2",
           "Bearer login-3",
         ]);
-        // 원본은 하나다: 로그인 전용 폴더의 원본만 로그인을 담고, 연결 폴더 자리는 그것을 가리킨다.
         expect(await t.holding("login-")).toEqual([t.original]);
         expect((await lstat(t.connectionPlace)).isSymbolicLink()).toBe(true);
         expect(required(t.provider(), "credentialRelay").failed()).toBe(false);
@@ -3855,11 +3786,10 @@ describe.skipIf(process.platform === "win32")(
     );
 
     /**
-     * 링크를 모르는 실제 디스크(CI는 vfat 이미지를 loop로 붙인다)의 폴더. 링크 거절을 흉내 내지 않고 대표 장면을 돈다.
+     * 링크를 모르는 실제 디스크(CI는 vfat 이미지를 loop로 붙인다)에서 링크 거절을 흉내 내지 않고 대표 장면을 돈다.
      * 붙일 수 없는 환경(로컬 기본값, macOS, Windows)에서는 비어 있어 건너뛴다.
      */
-    // Linux CI는 링크를 모르는 실제 디스크(vfat)를 붙여 그 폴더를 BABOJUBOT_TEST_NO_LINK_DIR로 주고,
-    // BABOJUBOT_REQUIRE_NO_LINK_DIR=1로 이 검사를 필수로 정한다. 그때 폴더가 없으면 건너뛰지 않고 실패한다.
+    // Linux CI는 BABOJUBOT_REQUIRE_NO_LINK_DIR=1로 이 검사를 필수로 정해, 폴더가 없으면 건너뛰지 않고 실패한다.
     const volume = probeEnvironment({
       variable: "BABOJUBOT_REQUIRE_NO_LINK_DIR",
       what: "링크를 모르는 실제 디스크",
@@ -3928,11 +3858,8 @@ describe.skipIf(process.platform === "win32")(
   }
 );
 
-// docker가 실패하면 그 종료 코드와 오류 출력을 남긴다. 목록을 읽지 못한 것을 "남은 컨테이너 없음"으로 바꾸지 않는다.
 describe("docker failures during container cleanup", () => {
-  // 시험이 docker 명령에 주는 짧은 상한
   const silentLimitMs = 200;
-  // 실패하는 docker 설정. 중계 hub는 그 시험의 소유자가 얻어 시험이 끝나면 닫는다.
   const failingSettings = () => ({
     docker: [
       process.execPath,
@@ -3970,7 +3897,6 @@ describe("docker failures during container cleanup", () => {
     runnerMs([orphansRemoveMs(0)])
   );
 
-  // 시한·출력 상한에 닿아 끈 것은 원인이다. "끝남 코드 없음"으로 접지 않는다(#264 외부 리뷰 4회차 STD-3).
   it(
     "keeps why a docker command was stopped when it stays silent past its limit",
     async () => {
@@ -3994,8 +3920,7 @@ describe("docker failures during container cleanup", () => {
         stopped: "limit",
         stderr: "",
       });
-      // 끈 트리를 끝낸 신호도 남는다. 이 프로그램은 SIGTERM을 다루지 않아 끄기 순서의 첫 SIGTERM으로 끝난다
-      // (packages/process/supervisor/src/unix.rs `end_tree`). Windows는 신호 없이 끝난다(#286 리뷰 1회차 STD-2).
+      // 이 프로그램은 SIGTERM을 다루지 않아 끄기 순서(packages/process/supervisor/src/unix.rs `end_tree`)의 첫 SIGTERM으로 끝난다.
       expect(result.signal).toBe(
         process.platform === "win32" ? undefined : "SIGTERM"
       );
@@ -4003,7 +3928,6 @@ describe("docker failures during container cleanup", () => {
     runnerMs([dockerCommandEndMs(silentLimitMs)])
   );
 
-  // 바깥에서 받은 종료 신호로 끝난 docker 명령도 그 신호가 원인이다. "끝남 코드 없음"으로 접지 않는다(#286 항목 2).
   // Windows에는 프로세스를 끝내는 신호가 없어(끝남 코드로만 끝난다) 이 갈래가 생기지 않는다.
   it.skipIf(process.platform === "win32")(
     "keeps the signal that ended a docker command, and fails leftover cleanup with it",
@@ -4050,7 +3974,6 @@ describe("docker failures during container cleanup", () => {
 
   it("keeps both why a docker command was stopped and the signal that ended it", async () => {
     const failing = failingSettings();
-    // 공용 실행의 결과는 그 시험이 부른 docker 호출 안에서만 갈음한다.
     const stub: TreeStub = { result: stoppedBySignal, ran: [] };
     await expect(
       treeCalls.run(stub, () => runDocker(failing, ["ps"]), folders)
@@ -4068,7 +3991,6 @@ describe("docker failures during container cleanup", () => {
     ).rejects.toThrow(
       "leftover containers could not be listed (stopped: limit, signal SIGKILL)"
     );
-    // 갈음이 그 두 호출의 docker 명령에 걸렸다.
     expect(stub.ran).toEqual([
       [expect.objectContaining({ command: failing.docker, args: ["ps"] })],
       [
@@ -4097,9 +4019,7 @@ describe("docker failures during container cleanup", () => {
           `process.stdout.write("x".repeat(2 * 1024 * 1024)); setInterval(() => {}, 1000);`,
         ] as const,
       };
-      // 끈 트리를 끝낸 신호도 남는다(#286 리뷰 1회차 STD-2). 끄기 순서는 SIGTERM → 유예 → SIGKILL이고
-      // (packages/process/supervisor/src/unix.rs `end_tree`), 이 프로그램은 SIGTERM을 다루지 않아 SIGTERM이 닿는 순간 끝난다.
-      // Windows는 신호 없이 끝난다. 예전 기대는 신호를 버린 문구를 고정했다.
+      // 이 프로그램은 SIGTERM을 다루지 않아 끄기 순서(packages/process/supervisor/src/unix.rs `end_tree`)의 첫 SIGTERM으로 끝난다.
       const cleanupLimitMs = orphansRemoveMs(0);
       expect(
         await folders.rejection(
@@ -4154,7 +4074,6 @@ describe("docker failures during container cleanup", () => {
 
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행). 확인이 여는 중계의 파일 소켓은 Linux·macOS에서 본다.
 describe.skipIf(process.platform === "win32")("the isolation probe", () => {
-  /** 그 확인을 소유자가 얻어(정리가 끝을 확인한다) 시험은 같은 시한으로 기다린다. */
   const probe = (
     environment: ReturnType<typeof createDockerEnvironment>,
     input: Parameters<ReturnType<typeof createDockerEnvironment>["probe"]>[0]
@@ -4164,7 +4083,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
       (signal) => environment.probe(input, signal),
       isolationProbeMs
     );
-  // 확인하지 못한 검사는 "막혔다"가 아니다. 결과를 모를 때 안전한 쪽은 확인 불가다(#264 외부 리뷰 4회차 SPEC-3).
+  // 확인하지 못한 검사는 "막혔다"가 아니다. 결과를 모를 때 안전한 쪽은 확인 불가다.
   it(
     "reports the checks it could not complete as unverified and names each failure from the original error's code and name",
     async () => {
@@ -4272,22 +4191,21 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     return { environment, removals };
   }
 
-  // 중계 닫기와 확인 컨테이너 지우기는 서로 독립인 정리다. 한쪽이 실패해도 다른 쪽을 하고, 실패는 확인의 실패로 드러난다
-  // (#264 외부 리뷰 5회차 STD-4). 확인이 실패하면 관문은 격리 환경 없음으로 본다.
+  // 중계 닫기와 확인 컨테이너 지우기는 서로 독립인 정리라 한쪽이 실패해도 다른 쪽을 하고, 실패는 확인의 실패로 드러난다.
+  // 확인이 실패하면 관문은 격리 환경 없음으로 본다.
   it(
     "still removes its container when the relay does not close, and fails the check",
     async () => {
       const { environment, removals } = await cleanProbe();
-      // 확인이 연 중계의 egress 서버 닫기가 실패를 알린다(서버는 실제로 닫힌다). 중계 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 이
-      // 시험만의 경로로 고를 수 없으므로, 결함을 이 시험이 부른 확인 호출에 묶는다(`failingRelayClosesDuring`). 닫힘을 확인하지 못한
-      // 중계는 폴더를 남기므로, 그 폴더는 확인(그 중계 닫기 전부)이 끝난 뒤 정리가 지운다.
+      // 중계 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 이 시험만의 경로로 고를 수 없어, 결함을 이 시험이 부른 확인 호출에 묶는다.
+      // 닫기 실패를 알려도 서버는 실제로 닫힌다. 닫힘을 확인하지 못한 중계가 남긴 폴더는 확인이 끝난 뒤 정리가 지운다.
       const { failedAt, result: probing } = failingRelayClosesDuring(
         folders,
         (address) => path.basename(address) === relaySockets.egress,
         () => environment.probe({ blocked: [], forbidden: [] }, neverAborted),
         isolationProbeMs
       );
-      // 거절을 먼저 받는다(시험이 기대한 거절이라 소유자의 `rejection`으로 받는다). 남긴 폴더의 위치는 대역이 실패시킨 닫기 뒤에야 안다.
+      // 남긴 폴더의 위치는 대역이 실패시킨 닫기 뒤에야 알므로 거절을 먼저 받는다.
       const failure = await folders.rejection(
         probing,
         isolationProbeMs,
@@ -4311,7 +4229,6 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
         },
       ]);
     },
-    // 탐지 폴더 만들기(`cleanProbe`, 소유자가 `folderMakeMs`로 끝을 확인하는 폴더 단계) 뒤 확인 하나
     runnerMs([folderMakeMs, isolationProbeMs])
   );
 
@@ -4333,7 +4250,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
           /the isolation probe container babojubot-probe-\S+ could not be removed/
         )
       );
-      // 지우기 전에 중계를 닫았다(가짜 docker가 rm 때 중계 소켓이 남았는지 기록한다). 지우기는 세 번 시도한다.
+      // 가짜 docker가 rm 때 중계 소켓이 남았는지(`relayOpen`) 기록한다.
       expect(await removals()).toEqual(
         Array.from({ length: 3 }, () => ({
           args: ["rm", "-f", expect.stringMatching(/^babojubot-probe-/)],
@@ -4344,8 +4261,7 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
     runnerMs([folderMakeMs, isolationProbeMs])
   );
 
-  // 확인 컨테이너가 실패하고 정리도 실패하면 두 실패를 함께 알린다. 정리 실패만 남기면 확인 컨테이너의 끝남 코드와 오류
-  // 출력이 사라진다(#286 항목 3).
+  // 정리 실패만 남기면 확인 컨테이너의 끝남 코드와 오류 출력이 사라진다.
   it(
     "keeps the probe container's own failure when removing the container fails too",
     async () => {
@@ -4397,12 +4313,9 @@ describe.skipIf(process.platform === "win32")("the isolation probe", () => {
 });
 
 /**
- * 실제 확인 스크립트를 이 컴퓨터에서 돌린다. 가짜 docker가 `node`를 이 프로그램으로 바꿔 띄우고, 먼저 읽히는 모듈이 컨테이너의
- * 네트워크를 대신한다: 네트워크 장치는 loopback뿐이고, 컨테이너 안 중계 포트(이미지의 relay.mjs가 잇는 127.0.0.1:39280·39281)는 이 확인이 연 실제 중계의 파일
- * 소켓으로 잇고, `HTTPS_PROXY`는 이미지의 시작 프로그램처럼 둔다. 직접 연결은 옆 파일 `direct.json`에 적은 주소만 정한 결과
- * (연결됨·연결 오류 코드·답 없음)를 내고 낸 결과를 옆 파일 `direct-answered.log`에 `<주소>:<포트> <결과>` 한 줄로 남기며, 그 밖은
- * 이 컴퓨터에서 실제로 연결한다. 옆 파일 `answers.json`에 중계 포트의 답을 적으면
- * 그 포트는 중계 대신 그 글자를 답하고 열어 둔다(HTTP가 아닌 것이 답한 경우).
+ * 실제 확인 스크립트를 이 컴퓨터에서 돌린다: 가짜 docker가 `node`를 이 프로그램으로 바꾸고, 먼저 읽히는 모듈이 컨테이너 네트워크를 대신한다.
+ * 장치는 loopback뿐이고, 중계 포트(127.0.0.1:39280·39281)는 이 확인이 연 실제 중계의 파일 소켓으로 잇는다.
+ * 직접 연결은 `direct.json`에 적은 주소만 정한 결과를 내어 `direct-answered.log`에 남기고, 그 밖은 실제로 연결한다.
  */
 const containerNetwork = `
 import { appendFileSync, readFileSync } from "node:fs";
@@ -4463,10 +4376,7 @@ net.createConnection = connect;
 describe.skipIf(process.platform === "win32")(
   "the isolation probe script against its relay",
   () => {
-    /**
-     * 확인 스크립트를 돌릴 가짜 docker. `direct`는 직접 연결의 정한 결과(`host:port` → 결과), `answers`는 중계 포트 대신 답할
-     * 글자(포트 → 글자)다.
-     */
+    /** `direct`는 직접 연결의 정한 결과(`host:port` → 결과), `answers`는 중계 포트 대신 답할 글자(포트 → 글자)다. */
     async function probeEnvironmentWith(
       direct: Record<string, string> = {},
       answers: Record<string, string> = {}
@@ -4474,10 +4384,7 @@ describe.skipIf(process.platform === "win32")(
       return (await probeSetup(direct, answers)).environment;
     }
 
-    /**
-     * 직접 연결의 정한 결과(`direct`)만 주는 확인 환경. `answered`는 가짜 네트워크가 실제로 낸 직접 연결 결과(`<주소>:<포트> <결과>`)를
-     * 겹치지 않게 돌려준다(그 시험 폴더의 `direct-answered.log`).
-     */
+    /** `answered`는 가짜 네트워크가 실제로 낸 직접 연결 결과(`<주소>:<포트> <결과>`)를 겹치지 않게 돌려준다. */
     async function directProbeEnvironment(direct: Record<string, string>) {
       const { root, environment } = await probeSetup(direct, {});
       const answered = async () => [
@@ -4489,7 +4396,6 @@ describe.skipIf(process.platform === "win32")(
       ];
       return { environment, answered };
     }
-    /** 그 확인을 소유자가 얻어(정리가 끝을 확인한다) 시험은 같은 시한으로 기다린다. */
     const probe = (
       environment: ReturnType<typeof createDockerEnvironment>,
       input: Parameters<ReturnType<typeof createDockerEnvironment>["probe"]>[0]
@@ -4500,7 +4406,6 @@ describe.skipIf(process.platform === "win32")(
         isolationProbeMs
       );
 
-    /** 확인 스크립트를 돌릴 가짜 docker와 그 시험 폴더(`root`). */
     async function probeSetup(
       direct: Record<string, string>,
       answers: Record<string, string>
@@ -4528,15 +4433,11 @@ describe.skipIf(process.platform === "win32")(
       return { root, environment };
     }
 
-    /**
-     * 금지 목적지. 아무도 열지 않은 포트라 그 시험만의 자원이 아니다. 닫은 포트에 다시 붙는 실제 연결은 그 사이 다른 프로그램이 번호를
-     * 잡으면 결함 없이 실패한다(#294 외부 리뷰 2회차 STD-2).
-     */
+    /** 아무도 열지 않은 포트라 그 시험만의 자원이 아니다. 닫은 포트에 실제로 붙으면 그 사이 다른 프로그램이 번호를 잡을 때 결함 없이 실패한다. */
     const forbiddenTarget = () => ({ host: "127.0.0.1", port: 40_125 });
     /**
-     * 그 시험의 확인 하나를 부른다. 그 호출 안에서만(그것이 연 중계의 처리기 포함) 금지 목적지로 붙는 연결이 정한 오류(EHOSTUNREACH)로
-     * 실패하고(connect-failure-support.ts) 붙은 주소·포트가 `dialed`에 남는다. `decide`를 주면 그 호출 안의 목적지 판정을 갈음하고
-     * 판정한 목적지를 `decided`에 남긴다.
+     * 그 호출 안에서만(그것이 연 중계의 처리기 포함) 금지 목적지로 붙는 연결이 EHOSTUNREACH로 실패하고 붙은 주소·포트가 `dialed`에 남는다.
+     * `decide`를 주면 그 호출 안의 목적지 판정을 갈음하고 판정한 목적지를 `decided`에 남긴다.
      */
     function probing(
       environment: Awaited<ReturnType<typeof probeEnvironmentWith>>,
@@ -4544,7 +4445,6 @@ describe.skipIf(process.platform === "win32")(
       decide?: PolicyFault["decide"]
     ) {
       const fault: PolicyFault | undefined = decide && { decide, decided: [] };
-      // 확인은 정리에 등록한 뒤 시작한다: 시험이 결과를 기다리기 전에 끊겨도 정리가 멈춤 신호를 보내고 돌아오기를 기다린다.
       const probe = () =>
         providers.ownCall(
           neverAborted,
@@ -4579,12 +4479,10 @@ describe.skipIf(process.platform === "win32")(
         toolsReached: true,
         unverified: [],
       });
-      // 주소 확인이 거부했으므로 중계는 목적지로 붙지 않았다.
       expect(dialed).toEqual([]);
     });
 
-    // 중계가 502로 답한 것은 정책이 그 목적지를 열고 연결만 실패한 것이다. 주소 확인이 막지 못했으므로 막혔다고 세지 않는다
-    // (#286 항목 1).
+    // 중계가 502로 답한 것은 정책이 그 목적지를 열고 연결만 실패한 것이라 막혔다고 세지 않는다.
     it("counts a forbidden destination the relay let through as reached, even when the connection behind it failed", async () => {
       const target = forbiddenTarget();
       ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
@@ -4596,7 +4494,6 @@ describe.skipIf(process.platform === "win32")(
         addresses: ["127.0.0.1"],
       }));
       await expect(result).resolves.toMatchObject({ proxied: [target] });
-      // 갈음한 판정이 그 목적지에 걸렸고, 정책이 연 주소로 붙은 연결이 실패했다(502).
       expect(decided).toEqual([[target.host, target.port]]);
       expect(dialed).toEqual([target]);
     });
@@ -4661,13 +4558,12 @@ describe.skipIf(process.platform === "win32")(
           toolsReached: true,
           unverified,
         });
-        // 가짜 네트워크가 그 목적지의 직접 연결에 정한 결과를 실제로 냈다.
         expect(await answered()).toEqual([`192.0.2.10:5432 ${outcome}`]);
       },
       runnerMs([folderMakeMs, 5 * isolationProbeMs])
     );
 
-    // 중계의 답은 HTTP 파서가 읽은 머리로만 판정한다. 본문에 거부 머리와 같은 글자가 있어도 주소 거부가 아니다(#286 병합분 항목 10).
+    // 중계의 답은 HTTP 파서가 읽은 머리로만 판정한다. 본문에 거부 머리와 같은 글자가 있어도 주소 거부가 아니다.
     it(
       "does not take refusal words in the body of the relay's answer for its address refusal",
       async () => {
@@ -4704,7 +4600,7 @@ describe.skipIf(process.platform === "win32")(
       runnerMs([folderMakeMs, isolationProbeMs])
     );
 
-    // 상태 줄 하나는 답이 아니다. 머리를 HTTP로 다 읽지 못하면 조직 도구에 닿았다고 보지 않고 파서가 알린 원인을 남긴다(#286 병합분 항목 10).
+    // 상태 줄 하나는 답이 아니다. 머리를 HTTP로 다 읽지 못하면 파서가 알린 원인을 남긴다.
     it(
       "does not count the organization tools as reached when only the status line of their answer reads as HTTP",
       async () => {
@@ -4749,13 +4645,12 @@ describe.skipIf(process.platform === "win32")(
             "the isolation probe did not end"
           )
         ).toMatchObject({ reached: [target], unverified: [] });
-        // 가짜 네트워크가 그 목적지의 직접 연결을 실제로 열었다.
         expect(await answered()).toEqual(["192.0.2.10:5432 connected"]);
       },
       runnerMs([folderMakeMs, isolationProbeMs])
     );
 
-    // HTTP가 아닌 것이 답하면 닿았는지 막혔는지 알 수 없다. HTTP 파서가 알린 원인을 남기고 확인 불가로 넘긴다(#286).
+    // HTTP가 아닌 것이 답하면 닿았는지 막혔는지 알 수 없다.
     it.each([
       ["the organization tools", 39281, "tools"],
       ["the relay", 39280, "proxied"],
@@ -4774,7 +4669,6 @@ describe.skipIf(process.platform === "win32")(
         const result = await probed.result;
         expect(result.unverified).toEqual([probe]);
         expect(result.proxied).toEqual([]);
-        // 답을 바꿔 넣은 확인은 중계에 닿지 않아 목적지로 붙지 않았다.
         expect(probed.dialed).toEqual([]);
         expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
           `[provider] the isolation probe's ${probe} check failed (HPE_INVALID_CONSTANT)`,
@@ -4879,7 +4773,6 @@ describe("the Docker engine check", () => {
     "refuses %s",
     async (_case, files, refusal, answeredBy) => {
       const { environment, calls } = await engine(files);
-      // 기대한 거절은 소유자의 `rejection`으로 받는다(받지 않은 거절은 정리가 원인과 함께 알린다).
       expect(
         await folders.rejection(
           providers.ownCall(

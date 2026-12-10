@@ -46,10 +46,9 @@ import {
 } from "./test-folders.ts";
 
 /**
- * 그 시험의 로그인 자리(`at`, 실제 경로)가 있는 폴더에서 그 자리 파일이 아닌 파일의 읽기(`./regular-file.ts` `readRegularFile`)를
- * 이 오류 코드로 실패시킨다. 그 폴더에서 제품이 자리 파일 말고 읽는 것은 지우려고 옮겨 둔 그 파일(`@babojubot/files`
- * `removeConfirmed`)뿐이다. 제품은 그 폴더를 handle을 거친 경로(`/proc/self/fd/<n>/…`)로 다루므로 읽는 파일의 폴더를 실제 경로로
- * 바꿔 본다. 실패시킨 파일의 실제 경로를 `failedAt`에 남긴다(시험이 그 자리에서 실제로 났는지 본다, #286). 그 밖은 진짜로 읽는다.
+ * 로그인 자리(`at`)의 폴더에서 제품이 자리 파일 말고 읽는 것은 지우려고 옮겨 둔 그 파일뿐이라, 그 폴더의 다른 파일 읽기를 실패시킨다.
+ * 제품은 그 폴더를 handle을 거친 경로(`/proc/self/fd/<n>/…`)로 다루므로 읽는 파일의 폴더를 실제 경로로 바꿔 본다.
+ * `failedAt`은 실패가 그 자리에서 실제로 났는지 시험이 보는 기록이다.
  */
 let reading: { at: string; code: string; failedAt: string[] } | undefined;
 vi.mock("./regular-file.ts", async (importOriginal) => {
@@ -75,14 +74,10 @@ vi.mock("./regular-file.ts", async (importOriginal) => {
   };
 });
 
-// 조직별 제품 폴더(사용자 결정 2026-11-06, docs/research/org-product-folders-references.md).
-// 같은 연결이라도 조직마다 제품 폴더(설정·세션·확장)를 따로 쓴다. 연결 폴더는 로그인 원본·준비 확인·모델 목록·프로세스 기록에만 쓰고
-// 컨테이너에 넣지 않는다. 한 조직이 써 둔 설정을 다른 조직의 프로그램이 읽어 그 조직의 실행 시도 토큰을 내보내지 못하게 한다.
+// 한 조직이 써 둔 설정을 다른 조직의 프로그램이 읽어 그 조직의 실행 시도 토큰을 내보내지 못하게 조직마다 제품 폴더를 따로 쓴다.
 
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-// 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const claudeLimits = containerCallLimits(claudeCallLimits);
 const codexLimits = containerCallLimits(codexCallLimits);
 const openCodeLimits = containerCallLimits(openCodeCallLimits);
@@ -111,7 +106,6 @@ type Create = (options: {
   container?: ContainerSettings;
 }) => OwnedProvider<ProviderConnection>;
 const connections: [string, Create, string, string, CallLimits][] = [
-  // 이름, 만드는 함수, 연결 ID, 그 프로그램의 설정 폴더 변수, 그 연결의 호출 상한
   ["Claude", createClaudeProvider, "claude", "CLAUDE_CONFIG_DIR", claudeLimits],
   ["Codex", createCodexProvider, "codex", "CODEX_HOME", codexLimits],
   [
@@ -140,8 +134,8 @@ async function setup() {
     )
   );
   const dump = path.join(root, "env.jsonl");
-  // 받은 환경을 한 줄로 남기고 끝나는 프로그램. 프로바이더 실행은 실패하지만 어느 폴더로 띄웠는지는 남는다.
-  // 스크립트 파일로 둔다. `node -e`이면 프로바이더가 붙이는 `--print` 같은 인자를 node가 자기 옵션으로 읽는다.
+  // 받은 환경을 한 줄로 남기고 끝나는 프로그램이라 프로바이더 실행은 실패하지만 어느 폴더로 띄웠는지는 남는다.
+  // `node -e`이면 프로바이더가 붙이는 `--print` 같은 인자를 node가 자기 옵션으로 읽으므로 스크립트 파일로 둔다.
   const script = path.join(root, "dump-env.cjs");
   await writeFile(
     script,
@@ -291,7 +285,7 @@ describe.each(connections)(
             .filter((source) => inside(connection, source));
         const homeA = path.join(connection, "organizations", a);
         const homeB = path.join(connection, "organizations", b);
-        // 연결의 로그인 원본 폴더는 어느 프로바이더도 넣지 않는다(#148). 모델 인증은 컨테이너 밖의 인증 중계가 붙인다.
+        // 연결의 로그인 원본 폴더는 어느 프로바이더도 넣지 않는다. 모델 인증은 컨테이너 밖의 인증 중계가 붙인다.
         expect(product(mountsA)).toEqual([homeA]);
         expect(product(mountsB)).toEqual([homeB]);
         expect(mountsA).toContain(`type=bind,source=${homeA},target=${homeA}`);
@@ -441,7 +435,6 @@ describe("Codex", () => {
       const env = await setup();
       const connection = path.join(env.root, "providers/codex");
       await mkdir(connection, { recursive: true });
-      // 연결 폴더에 바로 있던 예전 로그인.
       await writeFile(path.join(connection, "auth.json"), '{"synthetic":1}');
       const provider = createCodexProvider({
         dataDir: env.root,
@@ -644,7 +637,7 @@ describe("OpenCode", () => {
 });
 
 describe("Antigravity", () => {
-  // 키링이 없는 컴퓨터·컨테이너에서 agy는 HOME의 이 파일로 로그인한다(1.5.3 실측, #126).
+  // 키링이 없는 컴퓨터·컨테이너에서 agy(1.5.3 실측)는 HOME의 이 파일로 로그인한다.
   const tokenAt = (home: string) =>
     path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
   const simulator = (root: string) =>
@@ -739,8 +732,8 @@ describe("Antigravity", () => {
     ])
   );
 
-  // 격리를 끈 실행은 조직 자리의 자리 표시를 확인해 지운다. 옮긴 자리 표시를 다시 읽지 못해(EIO) 확인이 실패하면 실행은 실패하고,
-  // 실행 기록에는 감싼 오류의 이름이 아니라 그 원인 코드가 남는다(#296 외부 리뷰 2회차 STD-3).
+  // 격리를 끈 실행은 조직 자리의 자리 표시를 확인해 지운다.
+  // 옮긴 자리 표시를 다시 읽지 못해(EIO) 확인이 실패하면 실행은 실패하고, 기록에는 감싼 오류의 이름이 아니라 원인 코드가 남는다.
   it(
     "leaves the code of a failed stand-in confirmation in the run's record",
     async () => {
@@ -789,7 +782,6 @@ describe("Antigravity", () => {
       expect(warned.mock.calls.map(([line]) => String(line))).toContain(
         "[provider] the Antigravity run failed (EIO)"
       );
-      // 읽기 실패는 그 조직 자리의 폴더에서, 자리 파일이 아닌 파일 하나(옮겨 둔 자리 표시)에서 났다.
       const failedAt = [...new Set(failing.failedAt)];
       expect(failedAt.map(path.dirname)).toEqual([path.dirname(place)]);
       expect(failedAt).not.toContain(place);

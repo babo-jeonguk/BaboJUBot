@@ -64,7 +64,7 @@ describe("listProviderModels", () => {
   it("answers from the fixed list when the wait runs out, then uses the list that arrives late", async () => {
     const fetched = [{ id: "live-1", label: "받아 온 모델" }];
     let calls = 0;
-    // The list arrives only when the test lets it, so the wait surely runs out first however slow the machine is (#215).
+    // The list arrives only when the test lets it, so the wait surely runs out first however slow the machine is.
     const late = folders.gate();
     const connection = {
       ...base!,
@@ -78,7 +78,6 @@ describe("listProviderModels", () => {
       fixed
     );
     late.open();
-    // The fetch the first caller gave up on goes on: a caller that waits gets its list, and a later one gets it at once.
     expect(await listProviderModels(connection, { timeoutMs: 15_000 })).toEqual(
       fetched
     );
@@ -120,7 +119,6 @@ describe("listProviderModels", () => {
     expect(await listProviderModels(connection, options)).toEqual([
       { id: "live-1", label: "모델" },
     ]);
-    // 뒤에서 받은 새 목록이 보일 때까지 기다린다.
     await expect
       .poll(() => listProviderModels(connection, options), { timeout: 5_000 })
       .toEqual([{ id: "live-2", label: "모델" }]);
@@ -160,7 +158,6 @@ describe("listProviderModels", () => {
     expect(
       await listProviderModels(connection, { timeoutMs: 5, fetchLimitMs: 20 })
     ).toEqual(fixed);
-    // The fetch is stopped by its limit; a fetch left running would never settle this and the test would run out (#215).
     await aborted.arrived(waitMs, "the fetch was not stopped by its limit");
   });
 });

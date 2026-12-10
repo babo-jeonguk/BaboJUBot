@@ -41,10 +41,7 @@ import {
 } from "@babojubot/process/test-support";
 import { recoveryMs, runnerMs, waitMs } from "./test-support.ts";
 
-/**
- * 이미 끝난 프로세스의 번호. 고정 번호는 다른 시스템에서 살아 있을 수 있어 Node를 한 번 띄워(프로그램 한 번, `childCommandMs`) 그
- * 끝난 번호를 쓴다.
- */
+/** 고정 번호는 다른 시스템에서 살아 있을 수 있어 Node를 한 번 띄워 그 끝난 번호를 쓴다. */
 function finishedPid(): number {
   const run = spawnSync(process.execPath, ["-e", ""], {
     timeout: childCommandMs,
@@ -59,11 +56,9 @@ function finishedPid(): number {
 }
 
 /**
- * 실행의 시작: 이 시험 프로세스의 시작 시각을 감독 실행기가 쓰는 단위로 나타낸 것. 기록의 시작 시각은 정리 요청의 실행 시작(`since`)으로도
- * 쓰이므로, 실제 기록처럼 과거의 값이어야 그 전부터 있던 이 컴퓨터의 숨은 프로그램(gpg-agent, macOS에서 정보가 막힌 로그인 때
- * 프로세스 등)을 "확인하지 못함"으로 세지 않고, 그 뒤에 생긴 것은 판정에 그대로 든다. 단위는 시스템마다 정해 고른다: Linux는
- * `/proc`의 부팅 뒤 clock tick(읽지 못하면 던진다. 다른 단위의 값으로 대신하면 실행 시작이 미래가 되어 판정이 꺼진다), macOS는
- * epoch 뒤 마이크로초, Windows는 100나노초 FILETIME.
+ * 기록의 시작 시각은 정리 요청의 실행 시작(`since`)으로도 쓰여, 과거 값이어야 그 전부터 있던 숨은 프로그램을 "확인하지 못함"으로 세지 않는다.
+ * Linux는 `/proc`의 부팅 뒤 clock tick이고 읽지 못하면 던진다: 다른 단위로 대신하면 실행 시작이 미래가 되어 판정이 꺼진다.
+ * macOS는 epoch 뒤 마이크로초, Windows는 100나노초 FILETIME이다.
  */
 function testStart(): string {
   switch (process.platform) {
@@ -88,13 +83,10 @@ function testStart(): string {
   }
 }
 
-// 감독 실행기의 표식 정리 실패를 주입하고, 정리를 청한 표식을 기록한다. 기록 칸은 afterEach가 새로 연다(시험이 본문에서 바꿔 끼우기도
-// 한다). 대역은 불린 순간(첫 `await` 전)의 칸을 잡고 그 칸에만 쓴다: 그 뒤에 칸이 바뀌어도 그 호출의 늦은 기록은 잡아 둔 칸에 남는다
-// (#286 PR #300 외부 리뷰 2회차 종류 A', 감독 결정). 시험이 시한을 넘겨 본문이 afterEach 뒤에도 돌면, 그 뒤에 불린 호출은 다음 시험의
-// 기록 칸을 잡는다(그 시험은 이미 실패했다). 정리 실패(`fails`)는 그 시험이 기록에 쓴 무작위 표식으로 고른다: 그 표식을 실은 요청만
-// 실패하므로 다른 시험의 늦은 요청은 걸리지 않는다.
+// 감독 실행기의 표식 정리 실패를 주입하고 정리를 청한 표식을 기록한다. 대역은 불린 순간(첫 `await` 전)의 기록 칸에만 쓴다.
+// 시험이 시한을 넘겨 본문이 afterEach 뒤에도 돌면, 그 뒤에 불린 호출은 다음 시험의 기록 칸을 잡는다.
+// 정리 실패(`fails`)는 그 시험이 기록에 쓴 무작위 표식을 실은 요청만 고르므로 다른 시험의 늦은 요청은 걸리지 않는다.
 const lease = vi.hoisted(() => ({
-  /** 이 표식(`lease`)을 실은 정리 요청이 실패하고, 실패시킨 표식을 `failedAt`에 남긴다. */
   fails: undefined as { lease: string; failedAt: string[] } | undefined,
   stopped: [] as unknown[],
   /** 실제 실행기 정리가 성공한(남은 것 없음을 실행기가 확인한) 요청. */
@@ -102,7 +94,6 @@ const lease = vi.hoisted(() => ({
     lease?: string;
     recorded?: { pid: number; start: string };
   }[],
-  /** 실행기에 청한 정리 요청 전부. */
   requests: [] as { recorded?: unknown }[],
 }));
 vi.mock("@babojubot/process/recovery", async (original) => {
@@ -126,31 +117,24 @@ vi.mock("@babojubot/process/recovery", async (original) => {
   };
 });
 
-// 복구 기록 하나 때문에 서버가 뜨지 못하면 안 된다. 경고하고 넘어간다.
 const folders = testFolders();
-// 시험이 띄운 프로그램과 그 정리는 모두 폴더 정리 하나가 맡는다(등록 역순으로 끄고 끝을 확인한 뒤에만 폴더를 지운다). 시험이 직접 띄운
-// 대표는 띄운 직후 `ownChild`에 맡겨, Node가 끝을 보기 전에만 신호하고 끝과 출력 닫힘을 확인한다. 대표가 끝난 뒤 그룹에 남는 구성원은
-// 연결을 쥐고 돌며, 연결이 열려 있음을 본 직후에만 그 번호로 끈다(`leavingMember`). 거둔 대표의 번호(그룹 번호)로는 신호하지도
-// 판정하지도 않는다.
+// 남은 구성원은 연결이 열려 있음을 본 직후에만 그 번호로 끄고(`leavingMember`), 거둔 대표의 번호(그룹 번호)로는 신호하지도 판정하지도 않는다.
 afterEach(() => {
   lease.fails = undefined;
   lease.stopped = [];
   lease.cleaned = [];
   lease.requests = [];
 });
-// 대표가 끝난 뒤 그룹에 남는 구성원은 연결을 쥐고 돈다. 구성원이 살아 있는 동안 그룹 번호는 다른 그룹에 쓰이지 않는다.
-/** 이 파일 수명의 소유자: 자손이 쥐는 연결의 서버(lifelines). 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
+// 구성원이 살아 있는 동안 그룹 번호는 다른 그룹에 쓰이지 않는다.
+/** 자손이 쥐는 연결의 서버(lifelines)는 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
 const suite = testFolders(afterAll);
 let lifelines: LifelineWatch;
 beforeAll(async () => {
   lifelines = await acquireLifelines(suite);
 }, listenerListenMs + outerMarginMs);
-/** 감독 실행기가 기록한 트리가 시작하기를 기다리는 상한. */
+/** 감독 실행기가 뜨고 첫 메시지를 보내는 데 걸리는 시간을 담는다(느린 Windows 실행기). */
 const treeStartMs = 20_000;
-/**
- * 복구(`recoverProviderProcesses`)를 이 파일의 소유자가 얻고 그 끝을 기다린다. `records`는 복구가 차례로 다룰 기록 파일 수(읽지 못하는
- * 것 포함)이고, 상한은 그 정상 길(`recoveryMs`)이다. 시험이 어디서 실패해도 정리가 복구의 끝을 확인한 뒤에 폴더를 지운다.
- */
+/** `records`는 복구가 차례로 다룰 기록 파일 수(읽지 못하는 것 포함)다. */
 const recover = (
   records: number,
   ...args: Parameters<typeof recoverProviderProcesses>
@@ -162,11 +146,7 @@ const recover = (
     recoveryMs(records)
   );
 let members = 0;
-/**
- * 연결을 쥔 구성원 하나를 자기 그룹에 띄우고, 구성원이 연결을 쥐었다고 알린 뒤 끝나는 대표의 문장(`leader`). 구성원의 정리(`end`)는
- * 연결이 열려 있음을 본 직후에만 그 번호로 끄고 연결의 닫힘까지 기다린다(`lifelineHolder`). 폴더 정리에도 맡겨, 시험이 중간에
- * 실패해도 폴더를 지우기 전에 끈다. 이미 끈 구성원에는 다시 신호하지 않는다.
- */
+/** `leader`는 구성원을 자기 그룹에 띄우고, 구성원이 연결을 쥐었다고 알린 뒤 끝나는 대표의 문장이다. */
 async function leavingMember() {
   const folder = await folders.within(
     folders.make("babojubot-member-"),
@@ -187,7 +167,7 @@ async function leavingMember() {
     leader: `const m = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(`${member.code} setInterval(() => {}, 1000);`)}], { stdio: ["ignore", "ignore", "ignore", "pipe"] }); m.stdio[3].once("data", () => process.exit(0));`,
   };
 }
-/** 대표가 끝나고 연결을 쥔 구성원만 남은 새 세션 그룹. 그룹 번호는 끝난 대표의 번호다. 대표는 띄운 직후 정리에 맡긴다. */
+/** 대표가 끝나고 연결을 쥔 구성원만 남은 새 세션 그룹이다. */
 async function leftGroup() {
   const member = await leavingMember();
   const leader = folders.ownChild(() =>
@@ -219,7 +199,6 @@ it(
   async () => {
     const { root, directory } = await records();
     await writeFile(path.join(directory, "123.json"), '{"pid":12');
-    // 이미 끝난 프로세스의 번호를 쓴다. 고정 번호는 다른 시스템에서 살아 있을 수 있다.
     const finished = finishedPid();
     await writeFile(
       path.join(directory, `${finished}.json`),
@@ -267,11 +246,9 @@ it.runIf(process.platform === "linux")(
       })
     );
     expect(await recover(1, root)).toBeUndefined();
-    // 끄지 않고 두었다: 남은 구성원의 연결이 열려 있다.
     expect(lifelines.open(left.name)).toBe(true);
     // 끝났음을 확인하지 못했으니 기록을 남겨 다음 시작 때 다시 본다.
     expect(await readdir(directory)).toEqual([`${group}.json`]);
-    // 그룹은 시험 중간에 끝내고, 끝난 뒤의 복구를 이어서 본다.
     await left.end();
     // 구성원이 끝나도 거두어질 때까지 그룹은 남는다(좀비). 시험은 그 상태를 알 수단이 없어, 그룹 번호를 보는 대신 복구가 기록을
     // 지울 때까지 상한 안에서 다시 확인한다. 끝내 지우지 않으면 그 상한에서 실패한다.
@@ -293,26 +270,21 @@ const longRunning = () =>
     detached: true,
     stdio: "ignore",
   });
-/**
- * 시험이 띄운 자식이 끝났는가. Node가 끝을 보기 전에는 거두어지지 않아 그 번호는 아직 그 자식이고, 거두어지기 전의 좀비도 끝난
- * 것으로 본다(`exited`).
- */
+/** Node가 끝을 보기 전에는 거두어지지 않아 그 번호는 아직 그 자식이다. 거두어지기 전의 좀비도 끝난 것으로 본다. */
 const gone = (child: ChildProcess) =>
   child.exitCode !== null || child.signalCode !== null || exited(child.pid!);
 
-// 번호가 같아도 시작 시각이 다르면 남이다. 기록의 시작 시각(감독 실행기가 알린 값)과 같은 프로세스만 실행기가 끈다. 시작 시각은 언제
-// 물어도 같으므로 여유를 두지 않는다.
+// 시작 시각은 언제 물어도 같으므로 비교에 여유를 두지 않는다.
 it(
   "leaves a process whose start differs from the recorded one",
   async () => {
     const { root, directory } = await records();
     const child = folders.ownChild(longRunning);
-    // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
     await once(child, "spawn");
 
     await writeFile(
       path.join(directory, `${child.pid}.json`),
-      // 다른 시작 시각: 이 시험 프로세스의 것(자식은 그 뒤에 시작했다). 실제 기록처럼 과거의 값이다.
+      // 이 시험 프로세스의 시작 시각이라 자식의 것과 다르다(자식은 그 뒤에 시작했다).
       JSON.stringify({
         pid: child.pid,
         lease: "lease",
@@ -326,8 +298,8 @@ it(
   runnerMs([folderMakeMs, recoveryMs(1)])
 );
 
-// #283 외부 리뷰 2회차 SPEC-3: 초 단위로만 남은 예전 기록(`ps -o lstart`)은 그 정보만으로 신원을 확정하지 않는다. 같은 초 안에 번호가
-// 다시 주어진 관계없는 프로그램일 수 있으므로, 그 번호의 프로세스를 정리 요청에 넣지 않고(신호 없음) 기록을 남겨 경고한다.
+// 이전 판이 남긴 초 단위 시작 시각(`ps -o lstart`)은 같은 초 안에 번호가 다시 주어진 남일 수 있어 신원으로 쓰지 않는다.
+// 그 번호를 정리 요청에 넣지 않고(신호 없음) 기록을 남겨 경고한다.
 it.skipIf(process.platform === "win32")(
   "does not take a recorded start kept only to the second as the process's identity",
   async () => {
@@ -336,11 +308,10 @@ it.skipIf(process.platform === "win32")(
     );
     const { root, directory } = await records();
     const child = folders.ownChild(longRunning);
-    // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
     await once(child, "spawn");
     const file = `${child.pid}.json`;
-    // 예전 서버가 남긴 그대로: ps가 초 단위로 알린 시작 시각을 밀리초로. ps가 실패하면 그 원인으로, 시각을 읽지 못하면 그 출력으로
-    // 여기서 멈춘다. 형식이 틀린 기록으로 넘어가 다른 단언에서 원인 없이 실패하지 않는다(#319 외부 리뷰 4회차 STD-6).
+    // 이전 서버가 남긴 모양 그대로 ps의 초 단위 시작 시각을 밀리초로 쓴다.
+    // ps가 실패하거나 시각을 읽지 못하면 여기서 멈춰, 틀린 기록이 다른 단언에서 원인 없이 실패하지 않게 한다.
     const lstart = execFileSync(
       "ps",
       ["-o", "lstart=", "-p", String(child.pid)],
@@ -370,13 +341,12 @@ it.skipIf(process.platform === "win32")(
   runnerMs([folderMakeMs, childCommandMs, recoveryMs(1)])
 );
 
-// 시작 시각을 남기기 전에 서버가 죽은 기록이다. 우리 것인지 모르니 건드리지 않고 남긴다.
+// 시작 시각을 남기기 전에 서버가 죽은 기록이라 우리 것인지 모른다.
 it(
   "keeps a record without a start and leaves the process alone",
   async () => {
     const { root, directory } = await records();
     const child = folders.ownChild(longRunning);
-    // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
     await once(child, "spawn");
     const file = `${child.pid}.json`;
 
@@ -391,23 +361,16 @@ it(
   runnerMs([folderMakeMs, recoveryMs(1)])
 );
 
-// 이 시스템의 실제 경로: 기록을 남기면 다음 시작 때 그 프로세스를 찾아 끝낸다.
-// 이 시스템의 실제 경로: 감독 실행기 아래 트리를 기록하면(실행기가 알린 시작 시각과 함께) 다음 시작의 복구가 실행기에 정리를 청해
-// 그 실행기(기록한 프로세스)와 표식을 가진 프로그램을 끈다. Windows는 실행기를 끄면 그 묶음이 닫혀 트리가 끝난다.
+// 이 시스템의 실제 경로: 복구가 감독 실행기에 정리를 청해 실행기(기록한 프로세스)와 표식을 가진 프로그램을 끈다.
+// Windows는 실행기를 끄면 그 묶음이 닫혀 트리가 끝난다.
 it(
   "stops a process it recorded itself",
   async () => {
     const { root } = await records();
     const home = path.join(root, "providers/claude");
-    // 시험이 어디서 끝나든 트리를 끈다(정리에 등록한 뒤 띄운다)(launchTree의 stop()은 끝을 그룹·표식·묶음으로 확인한다). 다만 복구의 실제 실행기 정리가 이
-    // 트리의 실행기를 대상으로 성공했으면 부르지 않는다: 밖에서 끝난 실행기에 stop()을 부르면 규약 위반으로 던진다(제품 쪽 후속 후보).
-    // 대상은 요청의 기록한 프로세스가 이 트리의 실행기인가(번호와 실행기가 알린 시작 시각), 그리고 Linux·macOS에서는 요청이 이 트리의
-    // 표식을 실었는가로 본다. 그 정리의 성공은 실행기가 기록한 실행기와, Linux·macOS에서는 표식을 가진 프로그램(대표 포함)이 남지
-    // 않았음을 확인한 것이다. 표식 정리가 없는
-    // Windows에서는 실행기를 끄면 묶음이 닫혀 트리가 끝나는 것이 공용 실행의 계약이다(`launchTree`). `tree.exited`는 실행기가 끝나도
-    // 이행하므로 대표의 끝의 증거로 쓰지 않는다. 복구가 실패했거나 확인되지 않았으면 stop()이 끝을 확인하고, 그것도 실패하면 폴더(기록
-    // 포함)를 남긴다. 복구 호출을 시작하면 그 판정을 담은 Promise를 남긴다(정지를 시작했다는 불리언이 아니다): 정리는 진행 중인 복구의
-    // 끝을 받아, 같은 실행기를 복구와 stop()이 함께 끄지 않는다. 복구가 실패했으면 그 실패는 본문이 알리고 정리는 stop()으로 끈다.
+    // 시험이 어디서 끝나든 트리를 끄되, 복구의 실행기 정리가 이 트리의 실행기에 성공했으면 부르지 않는다: 밖에서 끝난 실행기에 stop()을 부르면 던진다.
+    // 대상은 기록한 프로세스(번호·시작 시각)와 Linux·macOS에서는 요청이 실은 표식으로 본다. `tree.exited`는 실행기만 끝나도 이행해 끝의 증거가 아니다.
+    // 복구 판정을 Promise로 남겨 복구와 stop()이 같은 실행기를 함께 끄지 않고, 복구가 실패했거나 확인되지 않았으면 stop()이 끝을 확인한다.
     const recovery: { recovered?: Promise<boolean> } = {};
     const tree = folders.acquire(
       () =>
@@ -434,7 +397,6 @@ it(
       // 놓기는 진행 중인 복구(기록 하나)의 끝을 받은 뒤 트리를 끈다. 시작(`launchTree`)은 동기라 끝을 확인할 것이 없다.
       { releaseMs: recoveryMs(1) + treeStopMs }
     );
-    // 감독 실행기가 뜨고 첫 메시지를 보내는 데 걸리는 시간을 담는 상한(느린 Windows 실행기). 앞서 기록을 다시 읽던 대기의 상한과 같다.
     expect(
       (
         await within(
@@ -450,9 +412,8 @@ it(
       lease: tree.lease,
       supervisorStart: tree.supervisorStart,
     });
-    // 기록의 시작 시각은 이미 쓰였다: Linux는 `recordProcess`가 그 자리에서 쓰고, 그 밖의 OS는 `recordProcess`가 먼저 건
-    // `tree.supervisorStart`의 이행 반응 안에서 동기로 다시 쓴다(같은 Promise의 반응은 건 차례로 돈다). 쓰기가 실패해 타이머로 미뤄졌으면
-    // 기록 내용과 함께 여기서 실패한다(시간 간격으로 다시 읽지 않는다).
+    // 기록의 시작 시각은 이미 쓰였다: Linux는 `recordProcess`가 그 자리에서, 그 밖의 OS는 그것이 먼저 건 반응 안에서 동기로 쓴다.
+    // 같은 Promise의 반응은 건 차례로 돈다. 쓰기가 실패해 타이머로 미뤄졌으면 여기서 실패한다.
     const supervisorStart = await within(
       tree.supervisorStart,
       treeStartMs,
@@ -482,7 +443,6 @@ it(
   async () => {
     const { root, directory } = await records();
     const child = folders.ownChild(longRunning);
-    // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
     await once(child, "spawn");
 
     await writeFile(
@@ -511,10 +471,8 @@ it.skipIf(process.platform === "win32")(
       JSON.stringify({ pid: group, lease: "lease" })
     );
     await recover(1, root, { platform: withoutProc });
-    // 끄지 않고 두었다: 남은 구성원의 연결이 열려 있다.
     expect(lifelines.open(left.name)).toBe(true);
     expect(await readdir(directory)).toEqual([`${group}.json`]);
-    // 그룹은 시험 중간에 끝내고, 끝난 뒤의 복구를 이어서 본다.
     await left.end();
     // 구성원이 끝나도 거두어질 때까지 그룹은 남는다(좀비). 시험은 그 상태를 알 수단이 없어, 그룹 번호를 보는 대신 복구가 기록을
     // 지울 때까지 상한 안에서 다시 확인한다. 끝내 지우지 않으면 그 상한에서 실패한다.
@@ -529,21 +487,17 @@ it.skipIf(process.platform === "win32")(
   runnerMs([folderMakeMs, folderMakeMs, recoveryMs(1), waitMs, waitMs])
 );
 
-// 시작 시각을 알 수 없다고 끝난 것은 아니다. 프로세스가 살아 있으면 기록을 남긴다.
 it(
   "keeps the record of a live process whose start cannot be read",
   async () => {
     const { root, directory } = await records();
-    // 프로그램은 이 시험의 소유자가 얻는다(시험이 실패해도 정리가 끝내고 그 닫힘을 확인한다).
     const child = folders.ownChild(() =>
       spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
         stdio: "ignore",
       })
     );
-    // 띄워졌다(exec가 끝났다)는 신호를 기다린다. 고정 시간으로 기다리지 않는다(#215).
     await once(child, "spawn");
     const file = `${child.pid}.json`;
-    // 바꾼 환경은 실패해도 정리가 되돌린다(프로그램보다 먼저 되돌린다).
     folders.own(async () => {
       vi.unstubAllEnvs();
     }, "restoring the environment");
@@ -558,7 +512,6 @@ it(
     vi.unstubAllEnvs();
     expect(gone(child)).toBe(false);
     expect(await readdir(directory)).toEqual([file]);
-    // 프로그램은 시험 중간에 끝내고(정리와 같은 끝: SIGKILL 뒤 닫힘 확인), 끝난 뒤의 복구를 이어서 본다.
     await folders.end(child);
     await recover(1, root, { platform: withoutProc });
     expect(await readdir(directory)).toEqual([]);
@@ -583,16 +536,15 @@ it(
   runnerMs([folderMakeMs, recoveryMs(1)])
 );
 
-// 서버가 강제로 끝난 뒤 에이전트까지 죽으면 대표와 그룹은 사라지고 새 세션의 명령만 남는다. 표식으로 우리 것임을 확인해 끈다(#219).
+// 서버가 강제로 끝난 뒤 에이전트까지 죽으면 대표와 그룹은 사라지고 새 세션의 명령만 남는다.
 const platforms = [...new Set([process.platform, withoutProc])].filter(
   (platform) => platform !== "win32"
 );
-/** 표식을 가진 새 세션 프로그램. 표식은 exec 뒤에 보이므로 준비 줄을 낸 뒤에 돌려준다. */
+/** 표식은 exec 뒤에 보이므로 준비 줄을 낸 뒤에 돌려준다. */
 const marked = async (
   value: string,
   script = "setInterval(() => {}, 1000)"
 ) => {
-  // 정리에 등록한 뒤 띄운다: 시험이 실패해도 Node가 끝을 보기 전이면 끄고, 끝과 출력 닫힘을 확인한다.
   const child = folders.ownChild(() =>
     spawn(process.execPath, ["-e", `console.log("ready"); ${script}`], {
       detached: true,
@@ -608,7 +560,6 @@ const marked = async (
       within(closed, waitMs, `marked program ${child.pid} did not end`),
   };
 };
-/** 지금 부팅의 식별자. Linux만 기록에 남긴다. */
 const currentBoot = async () =>
   process.platform === "linux"
     ? (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim()
@@ -650,13 +601,13 @@ it.each(platforms)(
   ])
 );
 
-// 대표만 끝나고 그룹이 남았을 때 /proc가 없으면 번호만으로는 우리 것인지 몰랐다. 남은 것이 모두 표식을 가졌으면 끄고 기록을 지운다.
+// /proc가 없으면 대표만 끝나고 남은 그룹이 우리 것인지 번호만으로는 모른다.
 it.each(platforms)(
   "stops a leftover group whose members carry the run marker (%s)",
   async (platform) => {
     const { root, directory } = await records();
     const value = crypto.randomUUID();
-    // 구성원은 대표의 표식(환경)을 물려받는다. 대표는 구성원이 연결을 쥔 뒤 끝난다.
+    // 구성원은 대표의 표식(환경)을 물려받는다.
     const member = await leavingMember();
     const leader = await marked(value, member.leader);
     await leader.closed();
@@ -683,7 +634,6 @@ it.skipIf(process.platform === "win32")(
     const fails = { lease: marker, failedAt: [] as string[] };
     lease.fails = fails;
     await recover(1, root);
-    // 주입한 정리 실패는 그 기록의 표식을 실은 요청에서 났다.
     expect(fails.failedAt).toEqual([marker]);
     expect(await readdir(directory)).toEqual([`${finished}.json`]);
     expect(warn).toHaveBeenCalledWith(
@@ -693,7 +643,7 @@ it.skipIf(process.platform === "win32")(
   runnerMs([folderMakeMs, childCommandMs, recoveryMs(1)])
 );
 
-// 형식이 깨진 기록은 어떤 프로세스도 가리키지 않는다. 그 값으로 프로그램을 찾아 끄지 않고 기록만 지운다.
+// 형식이 깨진 기록은 어떤 프로세스도 가리키지 않으므로 그 값으로 프로그램을 찾지 않고 기록만 지운다.
 it.each([
   ["a run marker that is not text", { lease: 5 }],
   ["a leader start that is not text", { start: 5 }],
@@ -785,7 +735,7 @@ it.skipIf(process.platform === "win32")(
   ])
 );
 
-// 정상 기록: 쓰지 않는 필드(프로세스 상태 등)가 더 있어도 그대로 읽는다. Windows는 표식 정리를 하지 않아 건너뛴다.
+// Windows는 표식 정리를 하지 않아 건너뛴다.
 it.skipIf(process.platform === "win32")(
   "reads a complete record with the fields it does not use",
   async () => {
@@ -832,7 +782,6 @@ it.skipIf(process.platform !== "linux")(
   runnerMs([folderMakeMs, childCommandMs, recoveryMs(1)])
 );
 
-// 복구 기록을 담는 폴더 자체를 읽지 못해도 서버는 뜬다. 폴더가 없으면 조용히 넘어가고, 그 밖의 이유면 경고하고 넘어간다.
 it(
   "stays quiet when there is no provider record folder",
   async () => {
@@ -895,9 +844,8 @@ it(
   runnerMs([folderMakeMs, recoveryMs(0)])
 );
 
-// 기록 목록(#286 PR 3b-3b-1): 복구와 같은 자리·같은 이름 판정으로 남은 기록의 번호를 돌려준다. 판정은 하지 않는다(목록만). 복구와
-// 달리 읽지 못한 자리를 넘기지 않고 던진다: 목록을 부르는 쪽(chaos 장면 정리 등)은 "기록 없음"을 프로그램이 끝난 증거로 쓰므로,
-// 읽지 못함을 빈 목록으로 접으면 확인하지 못한 것을 끝난 것으로 센다.
+// 복구와 같은 자리·같은 이름 판정으로 남은 기록의 번호만 돌려주되, 복구와 달리 읽지 못한 자리를 넘기지 않고 던진다.
+// 부르는 쪽(chaos 장면 정리 등)은 "기록 없음"을 끝난 증거로 쓰므로, 빈 목록으로 접으면 확인하지 못한 것을 끝난 것으로 센다.
 it("lists the process records of every connection by their numbers", async () => {
   const root = await folders.within(
     folders.make("babojubot-records-"),

@@ -7,11 +7,9 @@ import { createAntigravityProvider as unownedAntigravityProvider } from "./antig
 import { request, runnerMs, antigravityCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
-// `agy acp`(Agent Client Protocol) 대화를 정해진 순서로 재생해 adapter를 본다. 프레임 모양은 agy 1.5.4의 실제 출력(#148)을 따른다.
+// 프레임 모양은 agy 1.5.4의 실제 출력을 따른다.
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-// 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const createAntigravityProvider = providers.owning(
   unownedAntigravityProvider,
   antigravityCallLimits
@@ -32,7 +30,6 @@ const update = (text: string) => ({
     },
   },
 });
-/** 세션을 열기까지의 대화. 조직 도구는 세션을 열 때 이 실행 시도의 토큰과 함께 받는다. */
 const opening = [
   { input: { method: "initialize" } },
   rpc(1, { result: { protocolVersion: 1 } }),
@@ -180,10 +177,7 @@ it(
 );
 
 describe("a turn the program ends with its error notice", () => {
-  /**
-   * 실제 프로그램(1.5.4)은 실행 오류를 실패 종료로 알리지 않는다. 문구 한 줄과 end_turn만 보내고, 이유는 `--log-file`의 기록에만 남긴다.
-   * 그 기록 한 줄을 쓰고 같은 대화를 하는 프로그램.
-   */
+  /** 실제 프로그램(1.5.4)은 실행 오류를 실패 종료로 알리지 않고 문구 한 줄과 end_turn만 보내며, 이유는 `--log-file`의 기록에만 남긴다. */
   async function failing(log: string) {
     const root = await folders.within(
       folders.make("agy-acp-error-"),

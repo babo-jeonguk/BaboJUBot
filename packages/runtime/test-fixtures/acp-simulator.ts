@@ -1,6 +1,5 @@
-// Synthetic behavioral ACP v1 peer for runtime contract tests.
-// No external CLI or model is invoked. CLI invocation flags and probe output are passed by the caller
-// via --acp-args / --probe-args / --probe-stdout / --store so this simulator stays provider-agnostic.
+// Synthetic behavioral ACP v1 peer; no external CLI or model is invoked.
+// CLI flags and probe output come from the caller (--acp-args / --probe-args / --probe-stdout / --store) so it stays provider-agnostic.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";

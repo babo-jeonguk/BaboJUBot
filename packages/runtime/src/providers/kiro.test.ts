@@ -17,14 +17,9 @@ import {
 import { required, request, runnerMs, kiroCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
-// `kiro-cli acp` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-/**
- * 모델 목록 조회의 기대한 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받지 않은 거절은 정리가 원인과 함께 알린다). 조회는
- * 가짜 프로그램 하나의 시작부터 끝까지라 보고하는 기다림 하나의 상한(`waitMs`)으로 기다린다.
- */
+/** 조회는 가짜 프로그램 하나의 시작부터 끝까지라 그 연결의 모델 목록 상한(`kiroCallLimits.listModels`)으로 기다린다. */
 const modelRefusal = (listing: Acquiring<unknown>) =>
   folders.rejection(
     listing,
@@ -60,7 +55,6 @@ const allowed = {
   },
 };
 
-/** 정확한 CLI 인자 배열을 검증하는 가짜 `kiro-cli`를 만든다. 출력 직후 `process.exit()` 대신 `process.exitCode`로 자연 종료한다. */
 async function createProbeFixture(root: string): Promise<string> {
   const program = path.join(root, "kiro.mjs");
   await writeFile(

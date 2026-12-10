@@ -9,8 +9,7 @@ import { expect, it } from "vitest";
 // 자식의 import에는 파일 주소를 넘긴다. Windows 경로(`C:\\…`)는 ESM import가 받지 않는다.
 const testing = new URL("./testing.ts", import.meta.url).href;
 
-// 가짜 HTTP 서버의 처리기가 실패하면 요청한 쪽은 500을 받고, 러너는 잡히지 않은 오류로 그 실패를 받는다(CODING_STANDARDS.md#단언).
-// 러너가 받는 것을 보려고 그 서버를 자식 프로그램으로 띄운다. 처리기가 실패하면 자식은 잡히지 않은 오류로 끝난다.
+// 러너가 잡히지 않은 오류로 받는 처리기 실패를 보려고 가짜 HTTP 서버를 자식 프로그램으로 띄운다.
 // 자식은 처리기에 닿은 단계를 한 줄씩 알린다(도착 신호).
 const script = `
   import http from "node:http";
@@ -41,12 +40,10 @@ const script = `
 const programs = testFolders();
 
 /**
- * 가짜 서버 자식을 띄우고 듣는 포트를 받는다. `line(text)`는 자식이 그 줄을 알릴 때까지 기다린다(`readyLine`: 자식이 끝난 뒤에도
- * 출력이 끝날 때까지 읽는다). `ended()`는 자식이 끝나고 출력이 닫힌 것을 함께 본 종료 코드를 상한 안에서 기다린다. 출력(`stderr()`)은
- * 그 뒤에 단언한다.
+ * `line(text)`는 자식이 끝난 뒤에도 출력이 끝날 때까지 읽는다(`readyLine`).
+ * 출력(`stderr()`)은 `ended()`가 끝과 출력 닫힘을 함께 본 뒤에 단언한다.
  */
 async function startFake() {
-  // 실패를 알리지 않아 끝나지 않으면 시험이 끝날 때 끄고, 끝(exit)과 출력 닫힘(close)을 상한 안에서 확인한다(`ownChild`).
   const child = programs.ownChild(() =>
     spawn(process.execPath, ["--input-type=module", "-e", script], {
       stdio: ["ignore", "pipe", "pipe"],
@@ -81,7 +78,6 @@ async function startFake() {
   };
 }
 
-/** 요청 머리(와 본문 일부)를 보낸 연결. 끊기는 시험이 정한다. */
 async function rawRequest(port: number, text: string) {
   const socket = net.connect(port, "127.0.0.1");
   await once(socket, "connect");

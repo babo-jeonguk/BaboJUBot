@@ -18,11 +18,8 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
 
-// 계약 시험(runtime-contract.ts)의 반환 뒤 판정이 실패해야 할 때 실패하는지 본다. 판정, 활동 기록, 띄운 것의 수집과 그것을 띄운
-// 실행 시도로의 귀속을 계약 시험 밖의 작은 단위로 떼어, 결함 사례를 넣으면 정확한 이유로 걸리는지 고정한다
-// (#294 외부 리뷰 1회차 SPEC-2 parent 점검, 2회차 SPEC-2-R1·REC-SPEC-1).
+// 계약 시험(runtime-contract.ts)의 반환 뒤 판정을 그 밖의 작은 단위로 떼어, 결함 사례가 정확한 이유로 걸리는지 본다.
 
-/** 시험이 끝을 정하는 약속. */
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
@@ -33,7 +30,6 @@ function deferred<T = void>() {
   return { promise, resolve, reject };
 }
 
-/** 실제로 시작한 트리 하나를 돌려주는 대역. 끄기·출력·시작 결과는 시험이 정한다. */
 function fakeTree(
   start: Promise<{ kind: "running" } | { kind: "failed"; reason: string }>
 ) {
@@ -50,7 +46,6 @@ function fakeTree(
   };
 }
 
-/** 공용 실행 대역. `launchTree`는 넘긴 트리를, `runTree`는 넘긴 결과를 돌려준다. */
 function processPackage(
   launch: () => ReturnType<typeof fakeTree>["tree"],
   run: () => Promise<{ started: boolean }> = () =>
@@ -266,15 +261,14 @@ describe("counting the programs a run actually started", () => {
 });
 
 describe("tying each launch to the run that made it", () => {
-  // 실행 시도가 일으킨 타이머·promise 이어짐·입출력 콜백은 그 실행 시도의 문맥에서 돈다(Node AsyncLocalStorage). 실제 adapter의
-  // 프로그램 출력 처리 같은 입출력 콜백은 계약 시험(runtime-contract.ts)이 귀속 없는 실행이 없는지로 본다.
+  // 귀속은 Node AsyncLocalStorage 문맥을 따른다.
+  // 입출력 콜백(실제 adapter의 프로그램 출력 처리)은 계약 시험(runtime-contract.ts)이 귀속 없는 실행이 없는지로 본다.
   it("keeps the run through timers, immediates and promise continuations it set up", async () => {
     takeUnowned();
     const owner = newOwner("adapter");
     const watched = processPackage(
       () => fakeTree(Promise.resolve({ kind: "running" })).tree
     );
-    // 띄운 실행의 결과는 그 약속이 넘겨받아 시험이 기다린다.
     const fromTimer = deferred<unknown>();
     const fromImmediate = deferred<unknown>();
     const continued = runAs(owner, () => {
@@ -346,7 +340,6 @@ describe("tying each launch to the run that made it", () => {
       runAs(first, () => later.promise.then(() => watched.runTree()))
     );
     first.markReturned();
-    // 다음 실행 시도가 일하는 동안 앞 실행 시도의 미룬 일이 프로그램을 띄운다.
     await runAs(second, async () => {
       later.resolve();
       await launching;
@@ -398,14 +391,10 @@ describe("the activity log of a run", () => {
   });
 });
 
-// 계약 시험은 돌아온 실행 시도의 판정을 그 시험 자원 소유자의 정리 사슬에 둔다(`judgeAtCleanup`). 본문이 판정(`expectSettled`) 전에
-// 실패해도 정리가 같은 판정을 돌려, 끝을 확인하지 못한 프로그램이 있으면 폴더를 지우지 않고 실패한다(#270 PR #319 외부 리뷰 1회차
-// SPEC-1). 판정하는 소유자는 정리를 시험이 부르는 소유자이고, 그것이 남긴 폴더는 이 파일의 소유자가 맡는다.
 describe("judging a run at its owner's cleanup", () => {
-  /** 판정하는 소유자가 일부러 남긴 폴더와 붙잡은 확인 명령을 맡는 이 묶음의 소유자. 시험마다 정리한다. */
+  /** 판정하는 소유자가 일부러 남긴 폴더와 붙잡은 확인 명령을 맡는다. */
   const leftovers = testFolders();
 
-  /** 판정하는 소유자와 그것이 지울 폴더. 남긴 폴더는 `leftovers`가 지운다. */
   async function judging() {
     const owner = drivenTestFolders();
     const folder = await owner.within(
@@ -425,7 +414,7 @@ describe("judging a run at its owner's cleanup", () => {
     const watched = processPackage(() => fake.tree);
     const tree = runAs(owner, () => watched.launchTree());
     await tree.started;
-    // 실행 시도가 프로그램을 끝내지 않은 채 돌아왔다. 본문은 판정 전에 실패해 정리로 간다(여기서는 판정을 부르지 않는다).
+    // 본문이 판정 전에 실패한 자리라 여기서는 판정을 부르지 않는다.
     owner.markReturned();
     await expect(resources.cleanup()).rejects.toThrow(
       "the check of the run after it returned: 1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned"

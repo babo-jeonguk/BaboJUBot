@@ -25,27 +25,19 @@ import { readyLine, testFolders } from "@babojubot/process/testing";
 import { runEndMs, runnerMs, waitMs } from "./test-support.ts";
 import type { Deadline } from "@babojubot/process/test-support";
 
-// Windows에는 프로세스 그룹이 없다. 실행 시도의 프로그램이 남긴 프로그램을 감독 실행기의 묶음(Job Object)이 끄는지를 startProcess
-// 바깥에서 본다(#205, #268).
-// 실제 에이전트 프로그램 대신 Node.js 합성 프로그램을 쓴다.
+// Windows에는 프로세스 그룹이 없어, 실행 시도의 프로그램이 남긴 프로그램을 감독 실행기의 묶음(Job Object)이 끄는지를 본다.
 const windows = process.platform === "win32";
 /** 시험이 띄운 서버가 감독 실행기를 준비하고(`preparingProcessMs`) 실행 시도를 띄워 그 자손을 알리기까지의 상한. */
 const serverReadyMs = preparingProcessMs + waitMs;
 /**
- * 실행 시도의 프로그램과 그 자손이 쥔 연결의 이름. 끝마다 그 연결이 닫혔는지(그 프로세스가 끝났는지) 본다. 번호(pid)로 나중에 다시
- * 보면 그사이 Windows가 그 번호를 다른 프로세스에 다시 줘 "살아 있음"으로 잘못 볼 수 있다(#259).
+ * 끝마다 이 이름의 연결이 닫혔는지로 그 프로세스의 끝을 본다.
+ * 번호로 나중에 다시 보면 그사이 Windows가 그 번호를 다른 프로세스에 다시 줘 "살아 있음"으로 잘못 볼 수 있다.
  */
 const descendants: string[] = [];
 let lifelines: LifelineWatch;
 let count = 0;
-/** 시험마다 겹치지 않는 연결 이름. */
 const unique = (label: string) => `${label}-${++count}`;
-/** 이 시험 프로세스가 준비한 감독 실행기 파일. 준비를 바꾼 시험은 끝에 이것으로 되돌린다. */
 let supervisorFile = "";
-/**
- * 시험마다의 자원 소유자: 폴더, 실행 시도, 시험이 직접 띄운 프로그램. 실행 시도는 끝을 청하고 그 끝을 `runEndMs` 안에서 확인한 뒤에만
- * 폴더를 지운다. 실행 시도가 남긴 자손의 끝 확인은 시험마다 맨 먼저 맡겨 맨 나중에 돈다(실행 시도가 끝난 뒤).
- */
 let folders: ReturnType<typeof testFolders>;
 
 const temp = (name: string) =>
@@ -55,7 +47,7 @@ const temp = (name: string) =>
     "the test folder was not made"
   );
 const record = (frame: unknown) => frame as Record<string, unknown>;
-/** 묶음 실행기 없이 지금처럼(cross-spawn) 띄운 결과. 인수 전달이 같은지 비교하는 기준이다. */
+/** 묶음 실행기 없이 cross-spawn으로 띄운 결과로, 인수 전달이 같은지 비교하는 기준이다. */
 const direct = (command: string, args: string[], cwd: string) =>
   JSON.parse(
     crossSpawn.sync(command, args, {
@@ -65,10 +57,6 @@ const direct = (command: string, args: string[], cwd: string) =>
     }).stdout as string
   ) as unknown;
 
-/**
- * 실행 시도가 띄운 프로세스가 모두 끝났는지 그 연결로 본다. 소유자가 이 단계에 준 기한 하나를 대기들이 나눠 쓴다. 기한 안에 닫히지 않은
- * 연결이 있으면 그 이름과 함께 실패한다.
- */
 async function descendantsGone(names: string[], deadline: Deadline) {
   const results = await Promise.allSettled(
     names.map((name) =>
@@ -85,7 +73,6 @@ async function descendantsGone(names: string[], deadline: Deadline) {
     );
 }
 
-/** 합성 프로그램을 실행 시도로 띄운다. `child` 프레임이 오면 그 연결 이름을 남겨 끝에 꺼졌는지 확인한다. */
 function run(
   script: string,
   options: {
@@ -97,8 +84,7 @@ function run(
   const frames: Record<string, unknown>[] = [];
   const reported = folders.signal();
   let childName: string | undefined;
-  // 실행 시도는 소유자가 얻는다(닫힌 소유자는 띄우지 않고 던진다). 정리는 끝을 청하고 실행기가 끝나 묶음이 닫히기를(그 안의 자손도
-  // 꺼진다) 기한 안에서 확인한다.
+  // 실행기가 끝나 묶음이 닫히면 그 안의 자손도 꺼진다.
   const attempt = folders.acquire(
     () =>
       startProcess({
@@ -122,7 +108,6 @@ function run(
     "a run attempt",
     { releaseMs: runEndMs }
   );
-  /** 프로그램이 남긴 자식의 연결 이름. 그 프레임을 `waitMs` 안에 기다린다. */
   const child = async () => {
     await reported.arrived(
       waitMs,
@@ -133,10 +118,7 @@ function run(
   return { attempt, frames, child };
 }
 
-/**
- * 감독 실행기 준비를 바꾸는 시험이 바꾸기 전에 부른다: 이 시험 프로세스가 준비한 실행기로 되돌리는 단계를 소유자에 맡긴다(시험 끝에
- * 실행 시도가 끝난 뒤 돈다). 되돌리기는 실행기 준비라 그 상한(`preparingProcessMs`)을 이 단계의 기한으로 받는다.
- */
+/** 감독 실행기 준비를 바꾸는 시험이 바꾸기 전에 부른다(되돌리기는 시험 끝에 실행 시도가 끝난 뒤 돈다). */
 function restoreSupervisor() {
   folders.acquire(
     () => undefined,
@@ -153,11 +135,9 @@ function restoreSupervisor() {
   );
 }
 
-/** 실행 시도가 스스로(또는 청한 끝으로) 끝나기를 `runEndMs` 안에서 기다린다. */
 const ended = (attempt: ReturnType<typeof startProcess>) =>
   within(attempt.done, runEndMs, "the run did not end");
 
-/** 받은 인수를 프레임 하나로 알리는 프로그램(`print.js`)을 둔 폴더. 공백·한글 경로다. */
 async function printer(name: string) {
   const root = await temp(`babojubot-job ${name} 한글-`);
   await writeFile(
@@ -166,7 +146,6 @@ async function printer(name: string) {
   );
   return root;
 }
-/** 프로그램이 돌았으면 남기는 표시 파일과, 그 파일을 남기는 프로그램. */
 async function marker() {
   const file = path.join(await temp("babojubot-job-refused-"), "ran");
   return {
@@ -174,10 +153,7 @@ async function marker() {
     script: `require("node:fs").writeFileSync(${JSON.stringify(file)}, "")`,
   };
 }
-/**
- * 정리 장치를 쓸 수 없으면 실행 시도를 띄우지 않고, 무엇이 없어 준비하지 못했는지 담은 이름 붙은 실패(`TreeLaunchRefused`)로 거절한다
- * (#262 사용자 결정: 묶음 없이 띄우는 길은 없다). 프로그램은 돌지 않는다.
- */
+/** 묶음 없이 띄우는 길은 없으므로, 정리 장치를 쓸 수 없으면 프로그램을 띄우지 않고 `TreeLaunchRefused`로 거절한다. */
 async function expectRefusedRun(reason: RegExp) {
   const ran = await marker();
   let refusal: unknown;
@@ -191,9 +167,9 @@ async function expectRefusedRun(reason: RegExp) {
   expect(existsSync(ran.file)).toBe(false);
 }
 
-// 남긴 자식을 띄운다. 자식이 연결을 쥐었다는 답을 받은 뒤에(넷째 핸들로 알림) 그 이름을 알리고 `then`을 한다. stdio는 남긴 자식이
-// 프로그램의 출력을 쥐는지 정한다. Windows의 Node.js는 detached가 아닌 자식을 자기가 끝날 때 함께 끄므로(libuv의 job) 프로그램보다
-// 오래 남는 자식은 detached로만 만들 수 있다.
+// 자식이 연결을 쥐었다는 답(넷째 핸들)을 받은 뒤에 그 이름을 알리고 `then`을 한다.
+// stdio는 남긴 자식이 프로그램의 출력을 쥐는지 정한다.
+// Windows의 Node.js는 detached가 아닌 자식을 자기가 끝날 때 함께 끄므로(libuv의 job) 오래 남는 자식은 detached로만 만든다.
 const leaveChild = (stdio: string, then: string) => {
   const name = unique("child");
   const child = `${lifelines.hold(name, 'require("node:fs").writeSync(3, "ready\\n");')} setInterval(() => {}, 1000);`;
@@ -202,8 +178,7 @@ const leaveChild = (stdio: string, then: string) => {
 };
 
 describe.runIf(windows)("startProcess on Windows", () => {
-  // 이 묶음 수명의 소유자: 자손이 쥐는 연결의 서버(lifelines)와 감독 실행기 준비. 시험의 실행 시도가 lifelines를 쓰지만 지울 폴더가
-  // 아니고 시험 대상 정리 뒤에도 살아 있어야 하는 것이라 묶음 끝에 닫는다.
+  // 자손이 쥐는 연결의 서버(lifelines)와 감독 실행기 준비는 시험 대상 정리 뒤에도 살아 있어야 해 묶음 끝에 닫는다.
   const suite = testFolders(afterAll);
   folders = testFolders();
   beforeAll(
@@ -248,7 +223,6 @@ describe.runIf(windows)("startProcess on Windows", () => {
     runnerMs([waitMs, runEndMs, waitMs])
   );
 
-  // 남긴 자식은 모두 detached다(leaveChild). 예전의 "detached로 띄운 자식" 시험은 이 시험과 같아져 합쳤다.
   it(
     "stops a child that does not hold the output after the program ends",
     async () => {
@@ -425,8 +399,7 @@ describe.runIf(windows)("startProcess on Windows", () => {
           },
         })
       );
-      // 실행 시도의 프로그램은 자식을 남긴 뒤에야 그 자식의 이름을 알린다: 그 줄이 오면 프로그램(이름은 이 시험이 정함)과 자식이 모두
-      // 돌고 있다. 서버가 그 전에 끝나면 줄 없이 실패한다.
+      // 프로그램은 자식을 남긴 뒤에야 그 이름을 알리므로, 그 줄이 오면 프로그램과 자식이 모두 돌고 있다.
       const childLine = await readyLine(server, /"child"/, serverReadyMs);
       const parsed: unknown = JSON.parse(childLine);
       if (
@@ -452,7 +425,7 @@ describe.runIf(windows)("startProcess on Windows", () => {
     runnerMs([folderMakeMs, serverReadyMs, waitMs, waitMs, waitMs, waitMs])
   );
 
-  // 프로그램을 찾지 못하면 지금처럼 시작 실패로 알린다. 실행기의 cmd.exe 경유로 바뀌어 종료 코드 1로 끝나지 않는다.
+  // 실행기가 cmd.exe를 거쳐도 찾지 못한 프로그램은 종료 코드 1이 아니라 시작 실패로 알린다.
   it(
     "reports a program that is not found as a start failure",
     async () => {

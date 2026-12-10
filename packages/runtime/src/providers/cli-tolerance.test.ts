@@ -22,11 +22,8 @@ import {
 } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
-// 실제 프로그램이 흔히 하는 행동 때문에 멀쩡한 실행 시도를 버리지 않는다. 최종 결과를 받았으면 성공이고, 모르는 출력은 건너뛴다.
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-// 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
   claudeCallLimits
@@ -140,7 +137,7 @@ describe("failures around the run", () => {
         "the run did not end"
       );
       expect(result.stopReason).toBe("completed");
-      // 실행이 남기려던 활동(시작 알림)의 기록이 실제로 실패했다. 한 번 실패한 뒤로는 활동을 더 남기려 하지 않았다.
+      // 한 번 실패한 뒤로는 활동을 더 남기려 하지 않는다.
       expect(recorded).toEqual([
         { type: "progress", text: "프로바이더가 작업을 시작했습니다." },
       ]);

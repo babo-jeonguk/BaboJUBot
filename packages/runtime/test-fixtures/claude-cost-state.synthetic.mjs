@@ -1,9 +1,6 @@
-// Synthetic peer, NOT a recording. Mimics how Claude Code 2.1.317 keeps a session's cumulative cost:
-// on exit it appends a `cost-state` row (cumulative, last wins per session) to the session transcript,
-// also when the run was interrupted. Scene file (argv[2]):
-// { "mode": "cancel" | "finish", "result"?: {...result frame}, "costState"?: {...cost-state fields} }
-// or { "mode": "script", "frames": [...frames, or "save" to append the cost row], "untilStopped"?: true }.
-// A script's frames get the session id. With untilStopped it waits for the stop signal, saves and exits.
+// Synthetic peer, NOT a recording: like Claude Code 2.1.317, on exit (also when interrupted) it appends a cumulative `cost-state` row to the transcript.
+// Scene (argv[2]): { "mode": "cancel" | "finish", "result"?, "costState"? } or { "mode": "script", "frames": [...frames | "save"], "untilStopped"?: true }.
+// Script frames get the session id; with untilStopped it waits for the stop signal, saves and exits.
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import path from "node:path";

@@ -24,10 +24,9 @@ import {
 } from "./test-support.ts";
 import { providerOwnership, type CallLimits } from "./test-folders.ts";
 
-// 느린 실제 자식 프로세스 시나리오. 지연은 줄이지 않는다. 시험마다의 소유자 하나가 홈과 실행을 맡고, 그 시험의 실행이 끝난 뒤 그 홈을
-// 지운다. 시험은 차례로 돈다: 동시 시험에서는 정리를 거는 hook이 어느 시험의 것인지 소유자가 알 수 없다.
+// 느린 실제 자식 프로세스 시나리오라 지연은 줄이지 않는다.
+// 시험은 차례로 돈다: 동시 시험에서는 정리를 거는 hook이 어느 시험의 것인지 소유자가 알 수 없다.
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
 const adapters = cliAdapters(providers);
 const createOpenCodeProvider = providers.owning(
@@ -41,10 +40,7 @@ const slowStartMs = 13_000;
 const slowAnswerMs = 3_500;
 /** 가짜 OpenCode가 모델 목록을 일부러 늦추는 시간(`test-fixtures/opencode-simulator.mjs`의 `--slow-model`). */
 const slowModelMs = 11_000;
-/**
- * 답하지 않는 끼워 넣기를 기다리는 제품 시한. 시험이 연결에 넘기는 값이라 제품이 이 이름의 시간에 포기한다(`codex.ts`의
- * `timeouts.steer`·`timeouts.steerRecord`, 기본값과 같게 둔다).
- */
+/** 시험이 연결에 넘기는 값이라 제품이 이 시간에 포기한다(`codex.ts`의 `timeouts.steer`·`timeouts.steerRecord` 기본값과 같게 둔다). */
 const steerAnswerMs = 10_000;
 const steerRecordMs = 10_000;
 /** 끼워 넣기가 답 없이 끝나기까지: 응답 시한 뒤 대화 기록을 한 번 읽는 시한, 그리고 여유. */

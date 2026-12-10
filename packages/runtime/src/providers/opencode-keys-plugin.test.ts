@@ -13,7 +13,6 @@ const folders = testFolders();
 // 실제 OpenCode 2.2.6에서의 동작은 apps/server/test/opencode-real-cli.test.ts가 본다.
 
 type Captured = { headers: http.IncomingHttpHeaders; body: any };
-/** 가짜 MCP 서버. 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다(`acquireListener`). */
 async function mcpServer(reply: (body: any) => unknown) {
   const captured: Captured[] = [];
   const handler = answering(async (req, res) => {
@@ -38,15 +37,11 @@ async function mcpServer(reply: (body: any) => unknown) {
   };
 }
 
-/**
- * plugin을 불러 setup하고, 조직 도구 둘과 다른 도구 하나가 있는 가짜 editor에 transform을 적용한다.
- * 권한 확인은 요청을 `permissions`에 남긴 뒤 `check`의 결과를 돌려준다. 시험은 `check`로 확인을 붙잡거나 거부한다.
- */
 async function loadPlugin(
   url: string,
   check: (request: unknown) => Promise<void> = async () => {}
 ) {
-  // plugin은 OpenCode가 넘긴 설정을 환경에서 읽는다. 시험이 끝나면 서버 닫기와 무관하게 시작 전 값으로 돌린다.
+  // plugin은 OpenCode가 넘긴 설정을 환경 변수에서 읽는다.
   folders.own(async () => {
     vi.unstubAllEnvs();
   }, "restoring the stubbed variables");
@@ -137,8 +132,6 @@ describe("OpenCode organization call key plugin", () => {
       ],
       structuredContent: { id: body.params.arguments.body },
     }));
-    // 세 호출의 권한 확인을 모두 이 시험의 소유자 gate에 붙잡는다(본문이 열지 못하고 실패해도 정리의 첫 동기 단계가 연다). 셋이
-    // 확인에 닿으면 소유자 신호가 나고, 시험은 그것을 보고하는 상한 안에서 기다린 뒤 풀어 준다.
     const held = folders.gate();
     const allChecking = folders.signal();
     let checks = 0;
@@ -162,7 +155,6 @@ describe("OpenCode organization call key plugin", () => {
       waitMs,
       "the three calls did not reach the permission check"
     );
-    // 권한 확인이 끝나기 전에는 아무것도 보내지 않는다.
     expect(server.captured).toEqual([]);
     held.open();
     const [a, b, c] = await sending;
@@ -192,7 +184,6 @@ describe("OpenCode organization call key plugin", () => {
         })
       )
     );
-    // 다른 도구는 건드리지 않는다.
     expect(tools.get("bash")!.execute).toBe("native");
     cleanup?.();
   });

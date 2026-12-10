@@ -11,14 +11,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readRegularFile } from "./regular-file.ts";
 import { runnerMs } from "./test-support.ts";
 
-// 파일 종류와 내용을 한 번 연 파일 하나로 확인한다. 확인한 뒤 같은 경로를 다시 열면, 그 사이 바뀐 파일의 내용을 앞서 확인한
-// 파일의 것으로 읽는다. 열린 직후 경로를 다른 파일로 바꿔 그 사이를 만든다.
+// 확인한 뒤 같은 경로를 다시 열면 그 사이 바뀐 파일을 앞서 확인한 파일로 읽으므로, 열린 직후 경로를 바꿔 그 사이를 만든다.
 const swap = vi.hoisted(() => ({
-  /** 이 경로를 열면 이 오류로 실패하고 그 경로를 `failedAt`에 남긴다. */
   failing: undefined as
     { path: string; error: Error; failedAt: string[] } | undefined,
 }));
-// 열린 직후 경로를 다른 파일로 바꾸는 것은 공용 바꿔치기 대역(`@babojubot/process/fs-swap`)이 한다. 시험은 `armSwap`으로 무장한다.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   const swapped = (await import("@babojubot/process/fs-swap")).swapAfter(real, [
@@ -35,15 +32,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...real, open, default: { ...real, open } };
 });
 
-// 링크를 만들 권한이 없는 Windows에서는 링크 시험을 이유와 함께 건너뛴다. CI는 필수로 정해 권한 있는 실행기에서 링크 시험이
-// 연 뒤 경로 항목과 연 파일을 대조하는 길을 실제로 돈다(`fileLinks`, #286 항목 16).
+// 링크를 만들 권한이 없는 Windows에서는 링크 시험을 이유와 함께 건너뛰고, CI는 필수로 정해 권한 있는 실행기에서 돈다(`fileLinks`).
 const canLink = fileLinks();
 
 const folders = testFolders();
-/** 로컬 파일 하나를 읽는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
+/** 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한을 쓴다. */
 const fileReadMs = folderMakeMs;
-// 쓰기 결함 끄기는 시험마다 맨 먼저 맡겨 맨 나중에 돈다(그 결함을 겪는 것을 놓은 뒤). 바꿔치기 무장의 끝은 같은 소유자가 정리의 첫
-// 동기 단계에서 정한다(`armSwap(folders, …)`).
+// 결함 끄기는 시험마다 맨 먼저 맡겨, 그 결함을 겪는 일을 놓은 뒤 맨 나중에 돈다.
 beforeEach(() => {
   folders.own(async () => {
     swap.failing = undefined;
@@ -88,12 +83,11 @@ describe("reading a file only if it is a regular file", () => {
     const failing = { path: file, error: denied, failedAt: [] as string[] };
     swap.failing = failing;
     await expect(readRegularFile(file)).rejects.toBe(denied);
-    // 주입한 권한 오류는 그 시험의 경로를 연 열기에서 났다.
     expect(failing.failedAt).toEqual([file]);
   });
 
-  // 열 때와 바로 뒤 사이에 자리가 바뀐 것은 없음이 아니라 확인하지 못한 것이다. 없음으로 접으면 부르는 쪽(자리 표시 확인)이
-  // 그 자리에 새로 게시해 다른 쪽이 둔 파일을 바꾼다(#286 항목 6).
+  // 열 때와 바로 뒤 사이에 자리가 바뀐 것은 없음이 아니라 확인하지 못한 것이다.
+  // 없음으로 접으면 부르는 쪽(자리 표시 확인)이 그 자리에 새로 게시해 다른 쪽이 둔 파일을 바꾼다.
   it("throws when the place changed between the open and the look right after", async () => {
     const root = await folders.within(
       folders.make("babojubot-regular-"),
@@ -111,7 +105,6 @@ describe("reading a file only if it is a regular file", () => {
     await expect(readRegularFile(file)).rejects.toMatchObject({
       code: "changed",
     });
-    // 주입한 "없음"은 그 시험의 경로를 연 열기에서 났다.
     expect(failing.failedAt).toEqual([file]);
   });
 

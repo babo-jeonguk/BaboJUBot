@@ -1,14 +1,6 @@
-// Synthetic Codex app-server peer for the connection lifetime tests (#145). No model or network requests.
-// Usage: codex-peer.synthetic.mjs <script.json> [adapter arguments...]
-// The script is { log, steps: { "<method>": [step, ...] } }. It appends every input line to `log` (first line: its pid), then answers
-// each request by the next step for its method (the last step repeats; a method without steps gets `{}`). Lines are handled one by one
-// as they arrive, so a delayed step does not hold back the next line. A step is
-// { holdUntil?, delayMs?, result?, error?, silent?, frames?, exit? }: once the file `holdUntil` (a name next to the script) exists
-// and after `delayMs`, it answers with `error`, or `result` (default `{}`), unless `silent`; then writes `frames`; then exits with
-// `exit`. `holdUntil` lets a test decide when a request is answered. The peer exits when its input closes.
-// With `lifeline: { module, port, prefix }` it first holds a connection named `<prefix><pid>` to the test's lifeline server
-// (@babojubot/process/lifelines) and logs its pid and starts reading only once the server took that name, so every logged
-// program has a connection and the test sees it run and end by that connection, not by its number.
+// Synthetic Codex app-server peer; no model or network requests. Usage: codex-peer.synthetic.mjs <script.json> [adapter arguments...].
+// Script { log, steps: { "<method>": [{ holdUntil?, delayMs?, result?, error?, silent?, frames?, exit? }] } }: each request takes its method's next step (the last repeats);
+// lines are handled as they arrive. It logs every input line (first its pid) and exits when its input closes.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -27,12 +19,10 @@ if (scriptFile === undefined)
     "usage: codex-peer.synthetic.mjs <script.json> [arguments...]"
   );
 const script = JSON.parse(readFileSync(scriptFile, "utf8"));
-/** 붙잡은 답을 풀어 주는 파일이 놓이는 폴더(스크립트 옆). */
 const scriptFolder = path.dirname(scriptFile);
 const out = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
-/** 요청 이름별로 받은 수. 이름은 상대가 보낸 프레임에서 오므로 일반 객체 대신 Map에 센다. */
+/** 이름은 상대가 보낸 프레임에서 오므로 일반 객체 대신 Map에 센다. */
 const seen = new Map();
-/** 자기 번호를 기록에 남기고 입력을 받기 시작한다. */
 function serve() {
   appendFileSync(script.log, JSON.stringify({ pid: process.pid }) + "\n");
   const input = createInterface({ input: process.stdin });
@@ -63,8 +53,7 @@ function serve() {
   });
   input.on("close", async () => process.exit(await afterOutput(0)));
 }
-// 시험의 연결 서버가 있으면 연결을 쥐고, 서버가 이름을 받은 뒤에야 번호를 남기고 시작한다. 그래서 기록에 있는 프로그램은 모두
-// 연결이 있고, 그 끝은 연결 닫힘으로 보인다.
+// `lifeline`이 있으면 시험의 연결 서버가 이름을 받은 뒤에야 번호를 남기고 시작한다. 그래서 기록에 있는 프로그램은 모두 연결이 있고 그 끝은 연결 닫힘으로 보인다.
 if (script.lifeline) {
   const { hold } = await import(pathToFileURL(script.lifeline.module).href);
   hold(script.lifeline.port, `${script.lifeline.prefix}${process.pid}`, serve);

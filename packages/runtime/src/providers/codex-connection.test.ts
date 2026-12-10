@@ -23,17 +23,15 @@ import { providerOwnership } from "./test-folders.ts";
 import { runnerMs, waitMs, runEndMs } from "./test-support.ts";
 
 // 합성 peer(replay.mjs)로 응답·종료를 정한다. 모델·네트워크는 쓰지 않는다.
-// 시험이 연 연결은 정리가 닫고 프로그램 정리(done)까지 기다린 뒤에 폴더를 지운다. 단언이 실패하거나 시한을 넘긴 시험도 같다.
 // 띄운 트리는 모두 공용 실행 경계 대역(`owningLaunchTree`)이 띄운 직후 그 실제 끄기를 폴더 정리에 맡긴다.
 vi.mock("@babojubot/process", async (original) =>
   (await import("./test-folders.ts")).owningLaunchTree(await original())
 );
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
 /**
- * 정리가 닫고 끝을 기다리는 연결. 소유자에 등록한 뒤 연다. 연결의 끝은 `ownRun`이 판정한다(`broken`이면 정리 실패). 일부러 `broken`으로 끝나는 장면은
- * `providers.ownBrokenRun`을 넘기고, 그때 프로그램과 감독 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인한다.
+ * 연결의 끝은 `ownRun`이 판정한다(`broken`이면 정리 실패).
+ * 일부러 `broken`으로 끝나는 장면은 `providers.ownBrokenRun`을 넘기고, 프로그램과 감독 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인한다.
  */
 function openOwned(
   options: Parameters<typeof openCodexConnection>[0],
@@ -54,8 +52,8 @@ beforeAll(async () => {
 }, listenerListenMs + outerMarginMs);
 let leftCount = 0;
 /**
- * 프로그램이 남기는 자식(`script`, 연결을 쥐고 돈다)과 그 정리(`end`). 자식은 연결을 쥔 뒤 넷째 핸들에 한 줄을 쓴다. 프로그램은 그
- * 줄을 받은 뒤에 자식을 알려, 프로그램이 곧 끝나 자식이 함께 꺼져도 그 끝이 연결 닫힘으로 보인다.
+ * 자식은 연결을 쥔 뒤 넷째 핸들에 한 줄을 쓰고, 프로그램은 그 줄을 받은 뒤에 자식을 알린다.
+ * 그래야 프로그램이 곧 끝나 자식이 함께 꺼져도 그 끝이 연결 닫힘으로 보인다.
  */
 function leftChild(root: string) {
   const name = `left-child-${++leftCount}`;
@@ -131,7 +129,7 @@ describe("a Codex app-server connection", () => {
   });
 
   it("fails a request it cannot write with that error and keeps the connection open", async () => {
-    // 쓰지 못한 요청(직렬화할 수 없는 값)은 프로그램에 닿지 않았다. 연결이 닫힌 것으로 바꾸지 않고 그 원인으로 실패한다.
+    // 쓰지 못한 요청(직렬화할 수 없는 값)은 프로그램에 닿지 않았으므로 연결이 닫힌 것이 아니다.
     const connection = await peer([
       { input: { id: 2, method: "next" } },
       { frame: { id: 2, result: {} } },
@@ -234,11 +232,9 @@ describe("a Codex app-server connection", () => {
         folderMakeMs,
         "the connection folder was not made"
       );
-      // 프로그램이 준비를 알리면 제품의 알림 콜백이 이 신호를 낸다. 시험은 그것을 보고하는 상한 안에서 기다린다.
       const closedInput = folders.signal();
-      // 프로그램은 연결을 쥔 뒤 준비를 알린다. 살아 있음은 그 연결로 본다. 입력이 깨져 연결의 끝은 `broken`이라(제품이 끝을
-      // 확인했다는 증거가 없다) `ownBrokenRun`에 맡긴다. 트리와 감독 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인하고, 프로그램의
-      // 끝은 그 연결의 정리가 연결의 닫힘으로 본다(남았으면 열려 있음을 본 직후에만 그 번호로 끈다).
+      // 입력이 깨져 연결의 끝은 `broken`이라(제품이 끝을 확인했다는 증거가 없다) `ownBrokenRun`에 맡긴다.
+      // 트리와 감독 실행기의 끝은 경계 대역의 실제 끄기가, 프로그램의 끝은 그 프로그램이 쥔 연결의 닫힘이 확인한다.
       const name = `write-fails-${++leftCount}`;
       const held = lifelineHolder(
         lifelines,
@@ -301,7 +297,6 @@ describe("a Codex app-server connection", () => {
           if (frame.method === "answered")
             process.stdout.write(JSON.stringify({ id: frame.id, result: { which: "answered" } }) + "\\n", () => process.exit(3));
         });`;
-      // 프로그램이 자식을 띄웠다고 알리면 제품의 알림 콜백이 이 신호를 낸다. 시험은 그것을 보고하는 상한 안에서 기다린다.
       const childStarted = folders.signal();
       const connection = openOwned({
         command: [process.execPath],
@@ -356,7 +351,6 @@ describe("a Codex app-server connection", () => {
         if (frame.method === "answered")
           process.stdout.write(JSON.stringify({ id: frame.id, result: { which: "answered" } }) + "\\n", () => process.exit(3));
       });`;
-      // 프로그램이 자식을 띄웠다고 알리면 제품의 알림 콜백이 이 신호를 낸다. 시험은 그것을 보고하는 상한 안에서 기다린다.
       const childStarted = folders.signal();
       const connection = openOwned({
         command: [process.execPath],
