@@ -48,7 +48,7 @@ export const inboxPanelId = "inbox-panel";
 type Panel = {
   open: boolean;
   scope: Scope;
-  /** 조직을 주면 그 조직 범위로 연다. `trigger`가 없으면 붙은 패널을 닫을 때 그때 포커스가 있던 요소로 돌린다. */
+  /** 조직을 주면 그 조직 범위로 연다. `trigger`가 없으면 붙은 패널을 닫을 때, 열 때 포커스가 있던 요소로 돌린다. */
   show: (organizationId?: string, trigger?: HTMLElement) => void;
   toggle: (trigger?: HTMLElement) => void;
   close: () => void;

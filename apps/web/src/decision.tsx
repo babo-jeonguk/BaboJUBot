@@ -62,7 +62,7 @@ export function DecisionFormFrame({
       className="card scroll-mt-4 p-4 ring-2 ring-amber-200"
     >
       <h2 className="mb-3 text-sm font-semibold">결정</h2>
-      {/* 시험·보조 기술이 역할(note)로 찾는다. */}
+      {/* 안내 칸은 시험·보조 기술이 역할(note)로 찾는다. */}
       {notice && (
         <p
           role="note"
