@@ -29,12 +29,19 @@ if (!Number.isInteger(deadlineMs) || deadlineMs < 1)
   );
 const budget = shutdownBudget(deadlineMs, true);
 
-/** 부모가 보낸 시각으로 옮기고 같은 id로 답한다. 답을 받은 뒤의 요청은 새 시각으로 기록·집계된다. 멈춤 메시지는 시각이 아니다. */
+/**
+ * 부모가 보낸 시각으로 옮기고 같은 id로 답한다. 답을 받은 뒤의 요청은 새 시각으로 기록·집계된다. 멈춤 메시지는 시각이 아니다.
+ * 거절하면 그 까닭을 갈래마다 하나인 `code`로, 사람이 읽을 글을 `error`로 답한다.
+ */
 process.on("message", (message: { id?: number; now?: unknown }) => {
   if (typeof message?.id !== "number" || !("now" in message)) return;
   const next = new Date(message.now as string);
   if (Number.isNaN(next.getTime())) {
-    process.send!({ id: message.id, error: `시각이 아니다: ${message.now}` });
+    process.send!({
+      id: message.id,
+      code: "NOT_A_TIME",
+      error: `시각이 아니다: ${message.now}`,
+    });
     return;
   }
   clock = next;

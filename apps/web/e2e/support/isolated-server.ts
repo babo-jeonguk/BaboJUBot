@@ -56,13 +56,54 @@ export async function startIsolatedServer(
   return { ...server, setNow: clockSetter(server.child, !!clock) };
 }
 
+/** 시계 서버(apps/server/test/clock-server.ts)가 옮기기를 거절한 까닭. 거절 갈래마다 code 하나다. */
+type ClockRefusal = "NOT_A_TIME";
+
+/** 시계 서버의 답. 거절이면 까닭(`code`)과 글(`error`)이 있다. */
+type ClockReply =
+  { id: number } | { id: number; code: ClockRefusal; error: string };
+
+export type ClockSetFailureDetail =
+  | { code: "CLOCK_DISABLED" }
+  | { code: "REFUSED"; iso: string; reason: ClockRefusal }
+  | { code: "ENDED_BEFORE_SET"; iso: string };
+
+/** 시계 서버가 그 까닭에 함께 보내는 글과 같다. */
+function refusalNamed(reason: ClockRefusal, iso: string) {
+  switch (reason) {
+    case "NOT_A_TIME":
+      return `시각이 아니다: ${iso}`;
+  }
+}
+
+function clockSetMessage(detail: ClockSetFailureDetail) {
+  switch (detail.code) {
+    case "CLOCK_DISABLED":
+      return "시계를 옮기려면 `clock`을 주고 서버를 띄워야 한다";
+    case "REFUSED":
+      return refusalNamed(detail.reason, detail.iso);
+    case "ENDED_BEFORE_SET":
+      return `시계를 ${detail.iso}로 옮기기 전에 서버가 끝났다`;
+  }
+}
+
+/** 시계 서버의 시계를 옮기지 못했다(`setNow`). */
+export class ClockSetFailure extends Error {
+  override readonly name = "ClockSetFailure";
+  readonly code: ClockSetFailureDetail["code"];
+  readonly detail: ClockSetFailureDetail;
+  constructor(detail: ClockSetFailureDetail) {
+    super(clockSetMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 function clockSetter(child: ChildProcess, enabled: boolean) {
   let nextId = 0;
   return (iso: string) => {
     if (!enabled)
-      return Promise.reject(
-        new Error("시계를 옮기려면 `clock`을 주고 서버를 띄워야 한다")
-      );
+      return Promise.reject(new ClockSetFailure({ code: "CLOCK_DISABLED" }));
     const id = ++nextId;
     return new Promise<void>((resolve, reject) => {
       const done = (error?: Error) => {
@@ -71,12 +112,20 @@ function clockSetter(child: ChildProcess, enabled: boolean) {
         if (error) reject(error);
         else resolve();
       };
-      const onMessage = (reply: { id: number; error?: string }) => {
+      const onMessage = (reply: ClockReply) => {
         if (reply.id === id)
-          done(reply.error ? new Error(reply.error) : undefined);
+          done(
+            "error" in reply
+              ? new ClockSetFailure({
+                  code: "REFUSED",
+                  iso,
+                  reason: reply.code,
+                })
+              : undefined
+          );
       };
       const onExit = () =>
-        done(new Error(`시계를 ${iso}로 옮기기 전에 서버가 끝났다`));
+        done(new ClockSetFailure({ code: "ENDED_BEFORE_SET", iso }));
       child.on("message", onMessage);
       child.on("exit", onExit);
       child.send({ id, now: iso }, (error) => error && done(error));
