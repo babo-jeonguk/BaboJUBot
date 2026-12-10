@@ -828,6 +828,7 @@ it(
   readTestMs(0) + pinnedRunStepMs
 );
 
+// 사례 표의 F5다.
 it(
   "C15 names the final file as changed when it disappears or is replaced right after it was checked",
   async (context) => {

@@ -50,6 +50,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const owner = testFolders();
 
 beforeEach(() => {
+  // 맨 먼저 맡겨 맨 나중에 돈다: 이 거절을 겪는 관문·서버·확인을 모두 놓은 뒤에 끈다(소유자는 늦게 얻은 것부터 놓는다).
   owner.own(async () => {
     refusal = null;
   }, "turning the link refusal off");

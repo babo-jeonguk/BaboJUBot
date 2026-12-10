@@ -70,6 +70,7 @@ function watch(): Watched {
     counted: { heartbeats: 0, compactions: 0 },
     hold: undefined,
   };
+  // 되돌리기를 스케줄러보다 먼저 맡겨, 기록을 쓰는 스케줄러를 닫은 뒤에 되돌린다.
   owner.own(async () => {
     queries.watched = undefined;
   }, "restoring the query record");

@@ -425,7 +425,7 @@ describe("execution intent recovery across a server restart (#150)", () => {
       expect(
         (await api.agentReplies(org.id, "보낸 답장")).map((m) => m.body)
       ).toEqual(["보낸 답장"]);
-      // 다음 실행 시도는 이미 끝났으므로 새 토큰의 재전송은 다시 멈춘 실행 시도에서 확인한다.
+      // 옛 토큰은 거부된다. 다음 실행 시도는 이미 끝났으므로 새 토큰의 재전송은 다시 멈춘 실행 시도에서 확인한다.
       expect(
         (await api.tool(token, "/messages", { body: "보낸 답장" }, "k-c"))
           .status

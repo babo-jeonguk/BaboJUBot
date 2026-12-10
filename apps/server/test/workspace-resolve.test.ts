@@ -62,6 +62,7 @@ async function folder() {
       "the resolve folder was not made"
     )
   );
+  // 끄기를 읽기보다 먼저 맡겨, 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 바꿔치기를 끈다.
   folders.own(async () => {
     probe.after = undefined;
   }, "turning the swap off");

@@ -106,7 +106,7 @@ describe("closeStarted", () => {
     ]);
   });
 
-  // 정리 시한이 지나면 진입점이 이 설명으로 멈춘 곳을 알린다.
+  // 정리 시한이 지나면 진입점이 멈춘 곳을 알린다: 서버·DB가 알리는 진행, 지금 단계에 머문 시간, 앞 단계마다 걸린 시간.
   it("names the step it is on while closing", async () => {
     const { report } = reporter();
     let where = () => "";

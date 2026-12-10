@@ -76,6 +76,7 @@ async function folder() {
     workspaceFolderMs,
     "the workspace folder was not made"
   );
+  // 끄기를 읽기보다 먼저 맡겨, 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 끈다.
   folders.own(async () => {
     tree.fault = undefined;
   }, "turning the file reader fault off");

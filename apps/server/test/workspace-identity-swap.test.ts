@@ -59,6 +59,7 @@ async function organization() {
     workspaceFolderMs,
     "the workspace folder was not made"
   );
+  // 끄기를 준비보다 먼저 맡겨, 쓰기 결함을 겪는 준비가 끝난 것을 확인한 뒤에 끈다.
   owner.own(async () => {
     swap.failWrite = undefined;
   }, "turning the write fault off");

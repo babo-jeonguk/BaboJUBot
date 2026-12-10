@@ -30,6 +30,7 @@ it(
       "the product folder was not made"
     );
     const previous = process.env.BABOJUBOT_HOME;
+    // 되돌리기를 바꾸기 전에 맡겨, 서버를 끈 뒤에 시작 전 값으로 돌린다.
     owner.own(async () => {
       vi.stubEnv("BABOJUBOT_HOME", previous);
     }, "restoring BABOJUBOT_HOME");

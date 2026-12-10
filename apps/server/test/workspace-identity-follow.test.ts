@@ -60,6 +60,7 @@ async function organization() {
   await mkdir(folder, { recursive: true });
   const marker = path.join(folder, "workspace-identity.json");
   const opened = { at: marker, flags: [] as unknown[] };
+  // 끄기를 준비보다 먼저 맡겨, 열기 기록을 쓰는 준비가 끝난 것을 확인한 뒤에 끈다.
   owner.own(async () => {
     opens.watched = undefined;
   }, "turning the open record off");
