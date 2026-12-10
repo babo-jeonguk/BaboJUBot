@@ -584,7 +584,10 @@ export async function residueInFolder(
   }
 }
 
-/** 알려진 원본을 가리키는 링크만 없음이다. 링크 너머는 확인할 수 없으므로 남은 로그인으로 본다. */
+/**
+ * 가는 길의 칸이 실제로 없으면 없음이고, 자리에 무엇이 있으면 알려진 원본을 가리키는 링크만 없음이다.
+ * 링크 너머는 확인할 수 없으므로 남은 로그인으로 본다.
+ */
 async function residueAt(
   home: string,
   relative: string,

@@ -10,7 +10,6 @@ import { probeTimeoutMs, startProcess, startupLimitMs } from "./process.ts";
 import { record } from "./record.ts";
 
 export const cancelGraceMs = 3_000;
-/** 과도기 ACP 에이전트의 모델 변경 fallback 판단에만 쓴다. */
 const jsonRpcMethodNotFound = -32601;
 const jsonRpcInvalidParams = -32602;
 

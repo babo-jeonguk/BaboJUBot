@@ -167,7 +167,10 @@ const inside = (parent: string, child: string) => {
   );
 };
 
-/** 에이전트 컨테이너에는 이 부모와 칸들이 들어가지 않으므로 확인 뒤 바꿀 수 없다. */
+/**
+ * `tail` 위(서버가 만든 부모, `anchor`)는 실제 경로로 풀고 `tail`의 칸마다 링크가 아닌 폴더인지 본다.
+ * 에이전트 컨테이너에는 이 부모와 칸들이 들어가지 않으므로 확인 뒤 바꿀 수 없다.
+ */
 function slot(
   logical: string,
   tail: string[]
@@ -586,8 +589,8 @@ export async function removeContainer(
   return false;
 }
 
-// 중계의 답은 손으로 읽지 않고 Node HTTP 파서가 다 읽은 머리로만 판정한다.
-// 그 밖의 답·오류·시한은 닿았는지 확인하지 못한 것이므로, 원인만 남겨 서버가 확인 불가로 넘기게 한다.
+// 막힘으로 세는 답은 직접 연결의 거부(연결 거부·경로 없음·권한 거부)와 중계의 주소 거부(403 address_not_allowed)뿐이다.
+// 중계의 답은 Node HTTP 파서가 다 읽은 머리로만 판정한다. 그 밖의 답·오류·시한은 닿았는지 확인하지 못한 것이라 원인만 남긴다.
 const probeScript = `
 const http = require("node:http");
 const net = require("node:net");

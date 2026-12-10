@@ -422,7 +422,7 @@ function goKey(dataHome: string): string | undefined {
     db?.close();
   }
 }
-/** 이보다 크면 확인하지 않고 남은 로그인으로 본다. */
+/** 이보다 크면 확인하지 않고 확인하지 못한 것(`too_large`)으로 본다. */
 const residueCopyMaxBytes = 512 * 1024 * 1024;
 const residueChunkBytes = 1024 * 1024;
 /** `destination` handle은 이 함수가 닫고, `from`은 부르는 쪽이 닫는다. */
