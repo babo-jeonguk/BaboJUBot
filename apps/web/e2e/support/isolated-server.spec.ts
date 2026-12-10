@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { expect } from "./failure-of.ts";
+import { detailOf, expect } from "./failure-of.ts";
 import {
   awaitedLater,
   folderRemoveMs,
@@ -74,16 +74,12 @@ test("a server that ended on its own during the test fails the teardown, even wi
             () => undefined,
             (error: unknown) => error
           );
-          expect(early).toBeFailureOf(ServerProcessFailure, {
-            code: "ENDED_BEFORE_STOP",
-          });
-          if (
-            !(early instanceof ServerProcessFailure) ||
-            early.detail.code !== "ENDED_BEFORE_STOP"
-          )
-            throw early;
           // 실제 서버의 출력(port·폴더·로그)은 실행마다 달라 견주지 않는다.
-          const { output: _output, ...earlyDetail } = early.detail;
+          const { output: _output, ...earlyDetail } = detailOf(
+            early,
+            ServerProcessFailure,
+            "ENDED_BEFORE_STOP"
+          );
           expect(earlyDetail).toEqual({
             code: "ENDED_BEFORE_STOP",
             label: "격리 E2E 서버",

@@ -1,4 +1,4 @@
-import { isDeepStrictEqual } from "node:util";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { expect as playwrightExpect, type Expect } from "@playwright/test";
 import {
   failureNodes,
@@ -44,3 +44,29 @@ export const expect: Expect = playwrightExpect.extend({
     };
   },
 });
+
+type CodedDetail = { code: string };
+
+function hasCode<D extends CodedDetail, C extends D["code"]>(
+  detail: D,
+  code: C
+): detail is Extract<D, { code: C }> {
+  return detail.code === code;
+}
+
+/**
+ * 받은 값이 그 class(`kind`)의 실패이고 `detail.code`가 `code`면 그 `detail`을 그 code의 형으로 돌려준다.
+ * 아니면 받은 값의 모양을 보이며 실패한다. 견줄 수 없는 필드를 뺀 나머지를 `toEqual`로 정확히 볼 때 쓴다.
+ */
+export function detailOf<D extends CodedDetail, C extends D["code"]>(
+  received: unknown,
+  kind: abstract new (...args: never[]) => Error & { readonly detail: D },
+  code: C
+): Extract<D, { code: C }> {
+  if (received instanceof kind && hasCode(received.detail, code))
+    return received.detail;
+  throw new Error(
+    `Expected: a ${kind.name} with detail.code ${JSON.stringify(code)}\nReceived: ${inspect(failureShape(received), { depth: 4 })}`,
+    { cause: received }
+  );
+}

@@ -1,5 +1,5 @@
 import { test, type Page } from "@playwright/test";
-import { expect } from "./failure-of.ts";
+import { detailOf, expect } from "./failure-of.ts";
 import {
   isReadyFrame,
   LiveEventsFailure,
@@ -75,14 +75,12 @@ test("a stream the server refuses fails at once with the reason", async ({
     () => undefined,
     (error: unknown) => error
   );
-  expect(refused).toBeFailureOf(LiveEventsFailure, { code: "SOCKET_ERROR" });
-  if (
-    !(refused instanceof LiveEventsFailure) ||
-    refused.detail.code !== "SOCKET_ERROR"
-  )
-    throw refused;
   // 소켓 오류는 Playwright(브라우저)가 준 글뿐이라 견주지 않는다.
-  const { error: _error, ...refusedDetail } = refused.detail;
+  const { error: _error, ...refusedDetail } = detailOf(
+    refused,
+    LiveEventsFailure,
+    "SOCKET_ERROR"
+  );
   expect(refusedDetail).toEqual({ code: "SOCKET_ERROR", path: "/" });
   expect(listeners(page)).toBe(before);
 });

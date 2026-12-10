@@ -16,7 +16,7 @@ import {
   outerMarginMs,
   within,
 } from "@babojubot/process/test-support";
-import { expect, SystemError } from "./failure-of.ts";
+import { detailOf, expect, SystemError } from "./failure-of.ts";
 import { test } from "./owner.ts";
 import {
   alive,
@@ -229,16 +229,12 @@ test("a server that closed its channel is reported and killed with its Postgres"
         () => undefined,
         (error: unknown) => error
       );
-      expect(unsent).toBeFailureOf(ServerProcessFailure, {
-        code: "STOP_UNSENT",
-      });
-      if (
-        !(unsent instanceof ServerProcessFailure) ||
-        unsent.detail.code !== "STOP_UNSENT"
-      )
-        throw unsent;
       // 보내기의 실패는 Node가 만든 오류라 그 code로 본다.
-      const { sendError, ...unsentDetail } = unsent.detail;
+      const { sendError, ...unsentDetail } = detailOf(
+        unsent,
+        ServerProcessFailure,
+        "STOP_UNSENT"
+      );
       expect(unsentDetail).toEqual({
         code: "STOP_UNSENT",
         label,
