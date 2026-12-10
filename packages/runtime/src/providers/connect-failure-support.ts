@@ -10,6 +10,7 @@ import type { ArmingOwner } from "@babojubot/process/call-arming";
 import { combinedFailure, parseIp } from "@babojubot/contracts";
 import type { Deadline } from "@babojubot/process/test-support";
 import {
+  acquireRun,
   neverAborted,
   type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
@@ -31,9 +32,43 @@ export type Gate = {
   readonly [gateBrand]: true;
 };
 
-/** 포기하는 자리는 모두 이 문구를 쓴다. */
+type HoldsDetail =
+  | { code: "GIVEN_UP_AT_RESET"; what: string }
+  | { code: "LEFT_AT_END"; unended: string[]; late: string[] };
+
+function holdsMessage(detail: HoldsDetail) {
+  switch (detail.code) {
+    case "GIVEN_UP_AT_RESET":
+      return `${detail.what} was given up at the double's reset`;
+    case "LEFT_AT_END":
+      return [
+        ...(detail.unended.length > 0
+          ? [
+              `the test ended while hook waits had not ended: ${detail.unended.join(", ")}`,
+            ]
+          : []),
+        ...(detail.late.length > 0
+          ? [`holds began after the double's reset: ${detail.late.join(", ")}`]
+          : []),
+      ].join("; ");
+  }
+}
+
+/** 붙잡기 도움(`holdsOwner`)의 실패: reset이 푼 기다림, 끝에 남은 기다림과 늦은 등록. */
+export class HoldsFailure extends Error {
+  override readonly name = "HoldsFailure";
+  readonly code: HoldsDetail["code"];
+  readonly detail: HoldsDetail;
+  constructor(detail: HoldsDetail) {
+    super(holdsMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/** 포기하는 자리는 모두 이 실패를 쓴다. */
 export function givenUpAtReset(what: string) {
-  return new Error(`${what} was given up at the double's reset`);
+  return new HoldsFailure({ code: "GIVEN_UP_AT_RESET", what });
 }
 
 /** 얻는 자리에서 그 소유자에 등록한다. */
@@ -150,17 +185,12 @@ export function holdsOwner(owner: Pick<ResourceOwner, "gate">) {
         default:
           state satisfies never;
       }
-      const problems = [
-        ...(unended.length > 0
-          ? [
-              `the test ended while hook waits had not ended: ${unended.join(", ")}`,
-            ]
-          : []),
-        ...(late.length > 0
-          ? [`holds began after the double's reset: ${late.join(", ")}`]
-          : []),
-      ];
-      if (problems.length > 0) throw new Error(problems.join("; "));
+      if (unended.length > 0 || late.length > 0)
+        throw new HoldsFailure({
+          code: "LEFT_AT_END",
+          unended: [...unended],
+          late: [...late],
+        });
     },
   };
 }
@@ -365,7 +395,10 @@ function heldSocket(real: typeof netModule, fault: HoldConnectFault) {
 async function releaseHeld({ socket, closed }: ReturnType<typeof heldSocket>) {
   if (!socket.destroyed)
     socket.destroy(
-      Object.assign(givenUpAtReset("a held connect"), { code: "ECONNABORTED" })
+      codeError(
+        "a held connect was given up at the double's reset",
+        "ECONNABORTED"
+      )
     );
   await closed;
 }
@@ -654,7 +687,9 @@ export function failingRelayClosesDuring<T>(
   // 제품 호출은 소유자의 획득이다: 등록한 뒤 무장의 문맥에서 시작하고, 호출이 결과 전에 던져도 그 실패를 거절된 결과로 받는다.
   // 무장의 끝은 정리의 첫 동기 단계라 그 뒤에 시작한 닫기는 결함에 걸리지 않는다. 무장 함수는 불린 순간 잡는다.
   const { run } = closeCalls;
-  const result = owner.acquire(
+  // 호출의 거절은 "중계의 끝을 확인하지 못함"일 수 있어 거절만으로는 끝을 모른다: 대역이 잡은 진짜 닫기가 모두 닫혔는지로 끝을 확인한다.
+  const result = acquireRun(
+    owner,
     () =>
       run(
         fault,
@@ -667,20 +702,10 @@ export function failingRelayClosesDuring<T>(
         },
         owner
       ),
-    "ends by itself",
     "the call a relay close fault arms",
     {
       startMs: callEndMs,
-      // 호출의 거절은 "중계의 끝을 확인하지 못함"일 수 있어 거절만으로는 끝을 모른다: 대역이 잡은 진짜 닫기가 모두 닫혔는지로 끝을
-      // 확인한다. 시험이 받지 않은 거절은 끝을 확인해도 원인과 함께 알린다(`acquireRun`과 같은 규칙).
-      failedStart: async (failure, deadline, { received }) => {
-        await confirmRealCloses(fault, deadline);
-        if (!received)
-          throw new Error(
-            "the call a relay close fault arms failed and the test did not take its failure",
-            { cause: failure }
-          );
-      },
+      endConfirmedBy: (deadline) => confirmRealCloses(fault, deadline),
     }
   );
   ownKeptRelays(owner, fault, () => result);

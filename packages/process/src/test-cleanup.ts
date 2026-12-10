@@ -279,7 +279,11 @@ export function acquireRun<T>(
   what: string,
   {
     endConfirmedBy,
-  }: { endConfirmedBy?: (deadline: Deadline) => Promise<unknown> } = {}
+    startMs,
+  }: {
+    endConfirmedBy?: (deadline: Deadline) => Promise<unknown>;
+    startMs?: number;
+  } = {}
 ): Acquiring<T> {
   const cancel = new AbortController();
   // 닫는 순간 취소한다. 닫힌 소유자는 여기서 던지므로 실행을 시작하지 않는다.
@@ -287,6 +291,7 @@ export function acquireRun<T>(
   // 끝을 확인하는 단계는 실행보다 먼저 같은 소유자에 맡긴다: 정리의 첫 단계가 실행의 끝을 확인한 뒤에 돈다.
   if (endConfirmedBy) owner.own(endConfirmedBy, `the end of ${what}`);
   return owner.acquire(() => run(cancel.signal), "ends by itself", what, {
+    startMs,
     failedStart: async (_failure, _deadline, { received }) => {
       if (endConfirmedBy && received) return;
       throw new TestAcquireFailure({

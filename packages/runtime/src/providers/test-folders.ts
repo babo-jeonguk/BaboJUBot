@@ -83,15 +83,36 @@ export type CallLimits = {
 
 type ProviderOwner = Pick<ResourceOwner, "acquire" | "own" | "atClose">;
 
-function limitOf(
-  limits: CallLimits,
-  call: "precompact" | "listModels" | "steer"
-) {
+type LimitedCall = "precompact" | "listModels" | "steer";
+
+type ProviderOwnershipDetail =
+  { code: "NO_CALL_LIMIT"; call: LimitedCall } | { code: "RUN_BROKEN" };
+
+function providerOwnershipMessage(detail: ProviderOwnershipDetail) {
+  switch (detail.code) {
+    case "NO_CALL_LIMIT":
+      return `the provider has ${detail.call} but no end limit was given for it (CallLimits.${detail.call})`;
+    case "RUN_BROKEN":
+      return "the run attempt ended without confirming that its programs and their cleanup ended (broken); its folder is kept";
+  }
+}
+
+/** 프로바이더 소유 도움(`providerOwnership`)의 실패: 끝 상한이 없는 호출, 끝을 확인하지 못한 실행 시도. */
+export class ProviderOwnershipFailure extends Error {
+  override readonly name = "ProviderOwnershipFailure";
+  readonly code: ProviderOwnershipDetail["code"];
+  readonly detail: ProviderOwnershipDetail;
+  constructor(detail: ProviderOwnershipDetail) {
+    super(providerOwnershipMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+function limitOf(limits: CallLimits, call: LimitedCall) {
   const ms = limits[call];
   if (ms === undefined)
-    throw new TypeError(
-      `the provider has ${call} but no end limit was given for it (CallLimits.${call})`
-    );
+    throw new ProviderOwnershipFailure({ code: "NO_CALL_LIMIT", call });
   return ms;
 }
 
@@ -291,9 +312,7 @@ export function providerOwnership(folders: ProviderOwner) {
           if (stop !== undefined) clock.advance(stop);
         }
         if ((await run.done).broken)
-          throw new Error(
-            "the run attempt ended without confirming that its programs and their cleanup ended (broken); its folder is kept"
-          );
+          throw new ProviderOwnershipFailure({ code: "RUN_BROKEN" });
       },
       "run attempt",
       { releaseMs: endMs }

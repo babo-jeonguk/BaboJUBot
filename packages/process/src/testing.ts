@@ -7,6 +7,7 @@ export {
 } from "./test-folders.ts";
 export { ownedConnect } from "./test-connect.ts";
 export { failureOf } from "./failure-of-support.ts";
+export { TestAcquireFailure } from "./test-cleanup-failure.ts";
 export {
   TestResourceFailure,
   TestResourceMisuse,

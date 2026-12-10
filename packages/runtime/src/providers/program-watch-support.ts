@@ -18,7 +18,84 @@ export type Launch = {
   end: Promise<void>;
 };
 
-export type Problem = { problem: string; causes: unknown[] };
+/** `causes`는 확인 신호가 거절한 값이다. */
+export type Problem =
+  | { code: "NO_PROGRAM_STARTED" }
+  | { code: "STARTED_DESPITE_NOTHING"; started: number }
+  | {
+      code: "START_UNCONFIRMED";
+      unconfirmed: number;
+      total: number;
+      causes: unknown[];
+    }
+  | {
+      code: "NOT_ENDED_AT_RETURN";
+      notEnded: number;
+      total: number;
+      causes: unknown[];
+    }
+  | { code: "LATE_ACTIVITY"; owner: string; activity: unknown }
+  | { code: "LATE_LAUNCH"; owner: string; launched: number; causes: unknown[] };
+
+const programs = (n: number) => `${n} program${n === 1 ? "" : "s"}`;
+
+function problemText(problem: Problem) {
+  switch (problem.code) {
+    case "NO_PROGRAM_STARTED":
+      return "declares that its runs start programs, but this run started none";
+    case "STARTED_DESPITE_NOTHING":
+      return `declares that it starts nothing, but this run started ${programs(problem.started)}`;
+    case "START_UNCONFIRMED":
+      return `the start of ${problem.unconfirmed} of the ${problem.total} launches the run made could not be confirmed`;
+    case "NOT_ENDED_AT_RETURN":
+      return `${problem.notEnded} of the ${problem.total} launches the run made had not ended (or their end was not confirmed) when it returned`;
+    case "LATE_ACTIVITY":
+      return `${problem.owner} emitted an activity after the run returned: ${JSON.stringify(problem.activity)}`;
+    case "LATE_LAUNCH":
+      return `${problem.owner} launched ${programs(problem.launched)} after the run returned`;
+  }
+}
+
+function problemCauses(problem: Problem) {
+  switch (problem.code) {
+    case "NO_PROGRAM_STARTED":
+    case "STARTED_DESPITE_NOTHING":
+    case "LATE_ACTIVITY":
+      return [];
+    case "START_UNCONFIRMED":
+    case "NOT_ENDED_AT_RETURN":
+    case "LATE_LAUNCH":
+      return problem.causes;
+  }
+}
+
+type ProgramWatchDetail =
+  | { code: "NOT_RETURNED"; owner: string }
+  | { code: "LATE_ACTIVITY"; owner: string; activity: unknown }
+  | { code: "RUN_PROBLEMS"; what: string; problems: Problem[] };
+
+function programWatchMessage(detail: ProgramWatchDetail) {
+  switch (detail.code) {
+    case "NOT_RETURNED":
+      return `${detail.owner}: the run has not returned yet`;
+    case "LATE_ACTIVITY":
+      return problemText(detail);
+    case "RUN_PROBLEMS":
+      return `${detail.what}: ${detail.problems.map(problemText).join("; ")}`;
+  }
+}
+
+/** 실행 시도 감시 도움의 실패: 돌아오기 전의 판정, 돌아온 뒤의 활동, 정리에서 판정한 문제. */
+export class ProgramWatchFailure extends Error {
+  override readonly name = "ProgramWatchFailure";
+  readonly code: ProgramWatchDetail["code"];
+  readonly detail: ProgramWatchDetail;
+  constructor(detail: ProgramWatchDetail, options?: ErrorOptions) {
+    super(programWatchMessage(detail), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
 
 export type Owner = {
   name: string;
@@ -66,9 +143,11 @@ export function newOwner(name: string): Owner {
         return;
       }
       owner.late.push(activity);
-      throw new Error(
-        `${name} emitted an activity after the run returned: ${JSON.stringify(activity)}`
-      );
+      throw new ProgramWatchFailure({
+        code: "LATE_ACTIVITY",
+        owner: name,
+        activity,
+      });
     },
     markReturned() {
       returned = true;
@@ -222,8 +301,6 @@ export function watchingPrograms(): boolean {
   return watched.processModule && watched.processPackage;
 }
 
-const programs = (n: number) => `${n} program${n === 1 ? "" : "s"}`;
-
 function startedProgram(launch: Launch): boolean {
   switch (launch.kind) {
     case "run":
@@ -273,16 +350,9 @@ export function settleProblems(
   const started = owner.launches.filter(startedProgram).length;
   const problems: Problem[] = [];
   if (launches === "programs" && started === 0)
-    problems.push({
-      problem:
-        "declares that its runs start programs, but this run started none",
-      causes: [],
-    });
+    problems.push({ code: "NO_PROGRAM_STARTED" });
   if (launches === "nothing" && started > 0)
-    problems.push({
-      problem: `declares that it starts nothing, but this run started ${programs(started)}`,
-      causes: [],
-    });
+    problems.push({ code: "STARTED_DESPITE_NOTHING", started });
   return [...problems, ...ending];
 }
 
@@ -290,7 +360,7 @@ export function settleProblems(
 export function endProblems(owner: Owner): Problem[] {
   const notEnded = owner.notEndedAtReturn;
   if (notEnded === undefined)
-    throw new Error(`${owner.name}: the run has not returned yet`);
+    throw new ProgramWatchFailure({ code: "NOT_RETURNED", owner: owner.name });
   const total = owner.launches.length;
   const startCauses = owner.launches.flatMap((launch) =>
     causeOf(launch.started)
@@ -298,13 +368,17 @@ export function endProblems(owner: Owner): Problem[] {
   const problems: Problem[] = [];
   if (startCauses.length > 0)
     problems.push({
-      problem: `the start of ${startCauses.length} of the ${total} launches the run made could not be confirmed`,
+      code: "START_UNCONFIRMED",
+      unconfirmed: startCauses.length,
+      total,
       causes: startCauses,
     });
   // 돌아올 때 끝나지 않은 것은 지금 상태로 원인을 본다(돌아온 뒤 끝 신호가 거절했으면 그 원인).
   if (notEnded.length > 0)
     problems.push({
-      problem: `${notEnded.length} of the ${total} launches the run made had not ended (or their end was not confirmed) when it returned`,
+      code: "NOT_ENDED_AT_RETURN",
+      notEnded: notEnded.length,
+      total,
       causes: notEnded.flatMap((launch) => causeOf(launch.state)),
     });
   return problems;
@@ -320,25 +394,28 @@ export function judgeAtCleanup(
     // 끝을 확인하지 못한 실행 시도는 돌아오지 않았을 수도 있다: 그때 `endProblems`가 던져 그것도 정리 실패로 남는다.
     const problems = [...endProblems(owner), ...lateProblems(owner)];
     if (problems.length > 0)
-      throw new Error(
-        `${what}: ${problems.map(({ problem }) => problem).join("; ")}`,
-        { cause: problems.flatMap(({ causes }) => causes) }
+      throw new ProgramWatchFailure(
+        { code: "RUN_PROBLEMS", what, problems },
+        { cause: problems.flatMap(problemCauses) }
       );
   }, what);
 }
 
 export function lateProblems(owner: Owner): Problem[] {
   return [
-    ...owner.late.map((activity) => ({
-      problem: `${owner.name} emitted an activity after the run returned: ${JSON.stringify(activity)}`,
-      causes: [],
+    ...owner.late.map((activity): Problem => ({
+      code: "LATE_ACTIVITY",
+      owner: owner.name,
+      activity,
     })),
     ...(owner.lateLaunches.length > 0
       ? [
           {
-            problem: `${owner.name} launched ${programs(owner.lateLaunches.length)} after the run returned`,
+            code: "LATE_LAUNCH",
+            owner: owner.name,
+            launched: owner.lateLaunches.length,
             causes: causesOf(owner.lateLaunches),
-          },
+          } satisfies Problem,
         ]
       : []),
   ];
