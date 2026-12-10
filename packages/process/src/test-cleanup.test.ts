@@ -8,7 +8,7 @@ import {
   TestResourceFailure,
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
-import { failureOf } from "./failure-of-support.ts";
+import { failureOf, sameAs } from "./failure-of-support.ts";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
@@ -1056,7 +1056,7 @@ describe("acquireRun", () => {
           },
         }
       )
-    ).toThrow(expect.toSatisfy((thrown) => thrown === failure));
+    ).toThrow(sameAs(failure));
     await folders.cleanup();
     expect(confirmed).toEqual(["the holder confirmed the end"]);
   });

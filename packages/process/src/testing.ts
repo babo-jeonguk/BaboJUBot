@@ -6,7 +6,7 @@ export {
   testFolders,
 } from "./test-folders.ts";
 export { ownedConnect } from "./test-connect.ts";
-export { failureOf } from "./failure-of-support.ts";
+export { failureOf, sameAs } from "./failure-of-support.ts";
 export { pollUntil, pollWithin } from "./within-support.ts";
 export { TestAcquireFailure } from "./test-cleanup-failure.ts";
 export {

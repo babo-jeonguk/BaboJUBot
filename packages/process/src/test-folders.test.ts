@@ -4,7 +4,7 @@ import {
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
 import { TimeoutFailure } from "./within.ts";
-import { failureOf } from "./failure-of-support.ts";
+import { failureOf, sameAs } from "./failure-of-support.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -393,7 +393,7 @@ it("hands back what a synchronous start returned, releases it, and throws what a
       },
       async () => {}
     )
-  ).toThrow(expect.toSatisfy((thrown) => thrown === failure));
+  ).toThrow(sameAs(failure));
   await test.cleanup();
   expect(released).toEqual([tree]);
 });

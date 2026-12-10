@@ -7,8 +7,8 @@ import {
   waitForPostmaster,
   type ObservedChild,
 } from "./postmaster.ts";
-import { failureOf, testFolders } from "@babojubot/process/testing";
-import { sameAs, workspaceFolderMs } from "./support.ts";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+import { workspaceFolderMs } from "./support.ts";
 
 // Postgres는 시작·종료 중에 pid 파일을 쓰고 지운다. 확인과 읽기 사이에 파일이 사라져도 준비 관찰을 이어가고,
 // 준비를 볼 수 없는 경우(시한·자식 종료·다른 읽기 오류)만 그 이유로 실패한다.

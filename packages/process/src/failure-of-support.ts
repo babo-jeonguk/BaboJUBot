@@ -43,3 +43,7 @@ export const failureOf = <K extends FailureKind>(
   kind: K,
   fields: FailureFields<K> = {}
 ) => expect.failureOf(kind, fields);
+
+/** 받은 값이 바로 그 값(같은 객체)인지 보는 비교 값. vitest의 오류 같음 비교는 이름·글·원인만 봐, 같은 글의 다른 오류도 통과한다. */
+export const sameAs = (expected: unknown): unknown =>
+  expect.toSatisfy((received: unknown) => received === expected);

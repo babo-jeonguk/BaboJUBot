@@ -40,13 +40,13 @@ import {
   serveTest,
   serverCalls,
   confirmPortRefuses,
-  sameAs,
   type ServedTest,
 } from "./support.ts";
 import { FailedStartCleanup } from "../src/index.ts";
 import {
   TestResourceFailure,
   failureOf,
+  sameAs,
   testFolders,
   ownedSpy,
 } from "@babojubot/process/testing";

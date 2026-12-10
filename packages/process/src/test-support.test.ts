@@ -1,4 +1,4 @@
-import { failureOf } from "./failure-of-support.ts";
+import { failureOf, sameAs } from "./failure-of-support.ts";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -369,7 +369,7 @@ describe("withinDeadline", () => {
         waiting: [
           {
             stage: "the close",
-            progressFailure: expect.toSatisfy((read) => read === unreadable),
+            progressFailure: sameAs(unreadable),
           },
         ],
       })

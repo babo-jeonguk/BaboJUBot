@@ -16,6 +16,7 @@ import {
   TestResourceFailure,
   failureOf,
   drivenTestFolders,
+  sameAs,
   testFolders,
 } from "@babojubot/process/testing";
 import { combinedFailure } from "@babojubot/contracts";
@@ -34,7 +35,6 @@ import {
   FailedStartEndFailure,
   openEventStream,
   pinnedReadMs,
-  sameAs,
   serveTest,
   serveTestMs,
   servedReleaseMs,
