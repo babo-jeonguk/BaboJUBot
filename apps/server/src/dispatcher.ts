@@ -98,7 +98,7 @@ export class RunDispatcher {
   readonly #settleIntent: IntentSettler | undefined;
   readonly #recovery = new AbortController();
   #closed = false;
-  /** 그 전의 촉진은 버리고, 복구가 끝난 뒤 대기 깨우기를 모두 다시 읽어 촉진한다. */
+  /** 서버 시작 복구(`start`)가 끝나기 전의 촉진은 버리고, 끝난 뒤 대기 깨우기를 모두 다시 읽어 촉진한다. */
   #recovered = false;
 
   constructor(options: {

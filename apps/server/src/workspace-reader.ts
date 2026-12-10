@@ -49,7 +49,7 @@ const names = (value: string) =>
 const sameName = (a: string, b: string) =>
   a === b ||
   (windows && /^[A-Za-z]:$/.test(a) && a.toLowerCase() === b.toLowerCase());
-/** 없으면 undefined다(Go filepath.IsLocal·os.Root, cap-std, node-tar와 같은 규칙). */
+/** Windows가 이름 하나를 다른 것으로 읽으면 그 거부 종료 코드, 아니면 undefined다(Go filepath.IsLocal·os.Root, cap-std, node-tar와 같은 규칙). */
 const windowsName = (name: string) => {
   if (!windows) return undefined;
   // 드라이브 문자로 시작하면 그 드라이브의 현재 폴더 기준이다.
@@ -116,7 +116,7 @@ async function server(name: string) {
   );
   if (!entered) process.exit(readerExit.identity);
 }
-/** 그 사이 사라지거나 바뀌었으면 `changed`, 확인한 그 폴더에 권한이 없으면 `unreadable`이다. */
+/** 걸으며 확인한 폴더가 들어가기 전에 사라지거나 바뀌었으면 `changed`, 그 폴더에 권한이 없으면 `unreadable`이다. */
 async function into(name: string, expected: BigIntStats) {
   let entered: boolean;
   try {

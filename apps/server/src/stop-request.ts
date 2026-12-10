@@ -1,4 +1,4 @@
-// Windows에서는 부모가 신호로 정리를 맡길 수 없어(Node의 `kill("SIGTERM")`은 강제 종료) IPC로 띄운 부모는 멈춤 메시지를 보낸다.
+// Windows에서는 부모가 신호로 정리를 맡길 수 없으므로(Node의 `kill("SIGTERM")`은 강제 종료) IPC로 띄운 부모는 모든 OS에서 멈춤 메시지를 보낸다.
 // 채널이 끊기면 서버를 챙길 쪽이 없으므로 같은 정리를 시작한다. `node --watch`의 채널은 감시자가 다시 띄우려고 끝낼 때만 끊긴다.
 
 /** 서버 밖의 부모(apps/web/e2e/support/server-process.ts)도 같은 모양을 보낸다. */

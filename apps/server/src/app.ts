@@ -326,7 +326,7 @@ export async function startServer({
     dispatcher,
     ensureWorkspace: (id: string) => workspaces.ensure(id),
   };
-  /** 사용자 메시지·승인 결정·결과 검토는 웹과 채널이 함께 쓰는 {@link createUserActions}가 이 순서를 맡는다. */
+  /** 저장한 뒤 commit 뒤 할 일을 한다. 사용자 메시지·승인 결정·결과 검토는 웹과 채널이 함께 쓰는 {@link createUserActions}가 같은 일을 맡는다. */
   const complete = async <T, R extends string>(result: Promise<Stored<T, R>>) =>
     completeStored(afterCommit, await result);
   const actions = createUserActions({
@@ -370,7 +370,7 @@ export async function startServer({
   toolsApp.use(orgToolsBasePath, organizationTools);
   toolsApp.use((_req, res) => notFound(res));
   toolsApp.use(serverErrors);
-  // 붙이기 전에는 실행 시도 컨테이너가 시작하지 않는다.
+  // 격리 실행의 중계에 정책·조직 도구를 붙이기(아래 `relay?.attach`) 전에는 실행 시도 컨테이너가 시작하지 않는다.
   const relay = isolation?.docker.settings.relay;
   const refusals = new RefusalLog({
     write: async (runId, text) => {
@@ -1176,7 +1176,10 @@ export async function startServer({
   const address = server.address() as net.AddressInfo;
   url = `http://${host}:${address.port}`;
   let stopStep: string | undefined;
-  /** 정상 종료와 시작 실패가 같은 길을 쓰므로, 각 부분은 시작하지 않았거나 일부만 시작했어도 닫을 수 있어야 한다. */
+  /**
+   * 정상 종료와 시작 실패가 같은 길을 쓰므로, 각 부분은 시작하지 않았거나 일부만 시작했어도 닫을 수 있어야 한다.
+   * heartbeat가 새 깨우기를 만들지 않게 먼저 닫은 뒤 실행 시도를 끝낸다. 그 사이 쌓인 알림은 outbox에 남아 다음 시작에 보낸다.
+   */
   const stop = async () => {
     stopping = true;
     // 한 부분을 닫다 실패해도 나머지(특히 포트)는 닫고, 실패는 모두 닫은 뒤에 알린다.

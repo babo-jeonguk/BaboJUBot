@@ -59,7 +59,7 @@ export class ReadinessMonitor {
     this.#before = options.before;
   }
 
-  /** 그보다 먼저 시작한 확인이 남아 있어도 보지 않는다(그 결과는 저장하지 않는다). */
+  /** 마지막에 시작한 확인만 보며, 그보다 먼저 시작해 남은 확인은 보지 않는다(그 결과는 저장하지 않는다). */
   checking(provider: string): boolean {
     const latest = this.#latest.get(provider);
     return latest !== undefined && this.#settled.get(provider) !== latest;

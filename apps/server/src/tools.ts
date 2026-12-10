@@ -98,10 +98,10 @@ const quote = (text: string) =>
 
 type ToolReply = {
   run: ActiveRun;
-  /** 실행 의도를 수락할 때 고정한 원본 자료(`record_artifact`의 파일 읽기 결과). */
+  /** 쓰기 도구가 실행 의도를 수락할 때 고정한 원본 자료(`record_artifact`의 파일 읽기 결과). 없으면 `undefined`. */
   source: unknown;
   refuse: (status: number, code: OrgToolErrorCode) => void;
-  /** 그 사이 실행 시도가 끝났으면 401. */
+  /** 공개 요약을 남기는 사이 실행 시도가 끝났으면 401. */
   read: (summary: string, value: unknown) => Promise<void>;
   call: (summary: string) => ToolCall;
   write: <T, P extends ToolProblem>(
@@ -204,7 +204,7 @@ export function orgToolsRouter({
     source: "control_plane",
     activity: { type: "org_tool", tool, summary },
   });
-  /** 그 사이 실행 시도가 끝났으면 false. */
+  /** 요약을 남기는 사이 실행 시도가 끝났으면 false. */
   const recordRead = async (
     run: ActiveRun,
     tool: OrgToolName,

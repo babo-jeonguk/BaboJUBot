@@ -55,7 +55,7 @@ function identityBlocked(action: string, file: string, error: unknown) {
   );
 }
 
-/** 닿으면 그 트리를 끄고 끝난 것을 확인한 뒤 서버 쪽 문제로 던진다. */
+/** 파일을 읽는 프로세스가 이 상한에 닿으면 그 트리를 끄고 끝난 것을 확인한 뒤 서버 쪽 문제로 던진다. */
 export const pinnedReadLimitMs = 30_000;
 
 async function readPinned(start: string, args: string[]): Promise<PinnedRead> {

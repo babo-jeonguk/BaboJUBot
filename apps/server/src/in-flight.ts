@@ -29,7 +29,7 @@ export class InFlight {
     return value;
   }
 
-  /** 그 사이 새로 시작한 일도 기다린다. */
+  /** 기다리는 사이 새로 시작한 일도 기다린다. */
   idle(): Promise<void> {
     if (this.running.size === 0) return Promise.resolve();
     return new Promise((resolve) => this.waiters.push(resolve));

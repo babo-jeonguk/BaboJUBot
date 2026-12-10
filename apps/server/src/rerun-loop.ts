@@ -16,7 +16,7 @@ export class AsyncCallbackError extends TypeError {
 }
 
 /**
- * 도는 동안 온 요청은 하나로 모아 그 회차가 끝난 뒤 한 번 더 돈다. 새 주기 확인도 이 두 클래스를 쓴다.
+ * 도는 동안 온 요청은 하나로 모아 그 회차가 끝난 뒤 한 번 더 돈다. 키마다 따로 도는 확인은 `RerunLoops`를 쓰며, 새 확인도 이 둘을 쓴다.
  * 회차의 실패는 `onError`에 넘기고 다음 요청을 받는다. 콜백이 던지거나 promise를 돌려주면 `onIdle`은 `onError`로, `onError`는 서버 로그로 보낸다.
  */
 export class RerunLoop<E = void, I = void> {
@@ -112,7 +112,7 @@ export class RerunLoop<E = void, I = void> {
     await this.#running;
   }
 
-  /** 그 뒤로 이어지는 재실행까지 기다린다. */
+  /** 지금 도는 회차와 그 뒤로 이어지는 재실행까지 기다린다. */
   async settled(): Promise<void> {
     while (this.#running) await this.#running;
   }
