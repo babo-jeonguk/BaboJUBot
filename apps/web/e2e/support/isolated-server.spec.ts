@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { expect } from "@playwright/test";
+import { expect } from "./failure-of.ts";
 import {
   awaitedLater,
   folderRemoveMs,
@@ -8,10 +8,15 @@ import {
   withOwner,
 } from "@babojubot/process/test-cleanup";
 import { outerMarginMs, within } from "@babojubot/process/test-support";
-import { startIsolatedServer } from "./isolated-server.ts";
+import { ClockSetFailure, startIsolatedServer } from "./isolated-server.ts";
 import { goalInput, leadRun } from "./organization.ts";
 import { test } from "./owner.ts";
-import { alive, exitWaitMs, serverScopeMs } from "./server-process.ts";
+import {
+  alive,
+  exitWaitMs,
+  serverScopeMs,
+  ServerProcessFailure,
+} from "./server-process.ts";
 
 // 모든 OS(Windows 포함)에서 같은 멈춤 경로(부모의 멈춤 메시지)로 확인한다.
 
@@ -65,9 +70,25 @@ test("a server that ended on its own during the test fails the teardown, even wi
             "the server did not end after the stop request"
           );
           expect(code).toBe(0);
-          await expect(scope.end(server.child)).rejects.toThrow(
-            /멈추라고 하기 전에 끝났다/
+          const early = await scope.end(server.child).then(
+            () => undefined,
+            (error: unknown) => error
           );
+          expect(early).toBeFailureOf(ServerProcessFailure, {
+            code: "ENDED_BEFORE_STOP",
+          });
+          if (
+            !(early instanceof ServerProcessFailure) ||
+            early.detail.code !== "ENDED_BEFORE_STOP"
+          )
+            throw early;
+          // 실제 서버의 출력(port·폴더·로그)은 실행마다 달라 견주지 않는다.
+          const { output: _output, ...earlyDetail } = early.detail;
+          expect(earlyDetail).toEqual({
+            code: "ENDED_BEFORE_STOP",
+            label: "격리 E2E 서버",
+            exit: { code: 0, signal: null },
+          });
           expect(alive(server.postgresPid)).toBe(false);
           return server;
         },
@@ -112,12 +133,17 @@ test("a clock server records and cuts days by the time the test sets, not the wa
   const after = await dashboard();
   expect(after.asOf).toBe("2026-03-10T15:00:01.000Z");
   expect(after.days.at(-1)!.date).toBe("2026-03-11");
-  await expect(server.setNow("어제")).rejects.toThrow(/시각이 아니다/);
+  await expect(server.setNow("어제")).rejects.toBeFailureOf(ClockSetFailure, {
+    detail: { code: "REFUSED", iso: "어제", reason: "NOT_A_TIME" },
+  });
 });
 
 test("only a server started with a clock can move it", async ({ owner }) => {
   const server = await startIsolatedServer(owner);
-  await expect(server.setNow("2026-03-10T15:00:01.000Z")).rejects.toThrow(
-    /`clock`/
+  await expect(server.setNow("2026-03-10T15:00:01.000Z")).rejects.toBeFailureOf(
+    ClockSetFailure,
+    {
+      detail: { code: "CLOCK_DISABLED" },
+    }
   );
 });

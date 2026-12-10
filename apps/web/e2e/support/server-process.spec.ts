@@ -12,12 +12,14 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { TimeoutFailure } from "@babojubot/process";
 import { outerMarginMs, within } from "@babojubot/process/test-support";
-import { expect } from "@playwright/test";
+import { expect, SystemError } from "./failure-of.ts";
 import { failureMessages as messages, test } from "./owner.ts";
 import {
   alive,
+  exitWaitMs,
   gone,
   serverScopeMs,
+  ServerProcessFailure,
   startServerProcess,
   stopChild,
   type StoppableChild,
@@ -28,6 +30,10 @@ const entry = fileURLToPath(
 );
 type FakeState = { postgresPid: number; temp: string };
 const killWaitMs = 10_000;
+const label = "고장 난 시험 서버";
+/** 가짜 서버의 출력(`ServerProcessFailure`의 `output`): 아무것도 내지 않았을 때와 시작 줄만 냈을 때. */
+const noOutput = 'stdout="" stderr=""';
+const readyOutput = `stdout=${JSON.stringify("BaboJUBot server on http://127.0.0.1:9 (misbehaving)\n")} stderr=""`;
 
 /** 건너뜀 이유는 scripts/check-e2e-report.mjs의 허용 목록과 같다. */
 const noFolderPermissionsOnWindows =
@@ -115,7 +121,7 @@ async function misbehaving(
       startServerProcess(server, {
         entry,
         env: { MISBEHAVE: mode, MISBEHAVE_STATE: file },
-        label: "고장 난 시험 서버",
+        label,
         stopFailureExpected,
       }),
     leftover: () => {
@@ -132,7 +138,14 @@ test("a server that ends before it is ready leaves behind no Postgres it started
   const fake = await misbehaving(owner, "exit-before-ready");
   const failure = await scopeFailure(owner, (server) => fake.start(server));
   const folder = fake.leftover();
-  expect(messages(failure)).toMatch(/시작 전에 끝났다\(code 1, signal null\)/);
+  expect(failure).toBeFailureOf(ServerProcessFailure, {
+    detail: {
+      code: "ENDED_BEFORE_START",
+      label,
+      exit: { code: 1, signal: null },
+      output: noOutput,
+    },
+  });
   expect(alive(fake.state().postgresPid)).toBe(false);
   expect(existsSync(folder)).toBe(false);
 });
@@ -143,7 +156,14 @@ test("a server that ends before it is ready while a descendant holds its output 
   const fake = await misbehaving(owner, "exit-before-ready-output-held");
   const failure = await scopeFailure(owner, (server) => fake.start(server));
   const folder = fake.leftover();
-  expect(messages(failure)).toMatch(/시작 전에 끝났다\(code 1, signal null\)/);
+  expect(failure).toBeFailureOf(ServerProcessFailure, {
+    detail: {
+      code: "ENDED_BEFORE_START",
+      label,
+      exit: { code: 1, signal: null },
+      output: noOutput,
+    },
+  });
   expect(alive(fake.state().postgresPid)).toBe(false);
   expect(existsSync(folder)).toBe(false);
 });
@@ -163,8 +183,16 @@ test("a server that stopped answering is killed with its Postgres within the dea
         type: "filler",
         data: "x".repeat(16 * 1024 * 1024),
       });
-      await expect(server.end(started.child)).rejects.toThrow(
-        /끝나지 않아 강제로 끝냈다/
+      await expect(server.end(started.child)).rejects.toBeFailureOf(
+        ServerProcessFailure,
+        {
+          detail: {
+            code: "STOP_TIMEOUT",
+            label,
+            ms: exitWaitMs,
+            output: readyOutput,
+          },
+        }
       );
       expect(alive(started.pid)).toBe(false);
       expect(alive(started.postgresPid)).toBe(false);
@@ -191,9 +219,28 @@ test("a server that closed its channel is reported and killed with its Postgres"
           disconnectMs,
           "the fake server did not close its channel"
         );
-      await expect(server.end(started.child)).rejects.toThrow(
-        /멈춤 요청을 보내지 못했다/
+      const unsent = await server.end(started.child).then(
+        () => undefined,
+        (error: unknown) => error
       );
+      expect(unsent).toBeFailureOf(ServerProcessFailure, {
+        code: "STOP_UNSENT",
+      });
+      if (
+        !(unsent instanceof ServerProcessFailure) ||
+        unsent.detail.code !== "STOP_UNSENT"
+      )
+        throw unsent;
+      // 보내기의 실패는 Node가 만든 오류라 그 code로 본다.
+      const { sendError, ...unsentDetail } = unsent.detail;
+      expect(unsentDetail).toEqual({
+        code: "STOP_UNSENT",
+        label,
+        output: readyOutput,
+      });
+      expect(sendError).toBeFailureOf(SystemError, {
+        code: "ERR_IPC_CHANNEL_CLOSED",
+      });
       expect(alive(started.pid)).toBe(false);
       expect(alive(started.postgresPid)).toBe(false);
       return started;
@@ -218,14 +265,29 @@ test("a Postgres that outlives its removed lock file is not killed and keeps the
     );
   });
   fake.leftover();
-  expect(messages(seen.error)).toMatch(
-    new RegExp(`내장 Postgres\\(pid ${seen.postgresPid}\\)가 남았다`)
-  );
-  expect(messages(seen.error)).toContain(seen.folder);
+  const { postgresPid, folder } = seen;
+  if (postgresPid === undefined || folder === undefined)
+    throw new Error("the server scope did not start the server");
+  expect(seen.error).toContainFailureOf(ServerProcessFailure, {
+    detail: {
+      code: "POSTGRES_LEFT",
+      label,
+      pid: postgresPid,
+      output: readyOutput,
+    },
+  });
+  expect(seen.error).toContainFailureOf(ServerProcessFailure, {
+    detail: {
+      code: "FOLDER_KEPT",
+      label,
+      folder,
+      reason: { kind: "processes_left", pids: [postgresPid] },
+    },
+  });
   // 범위의 정리도 같은 끝의 실패를 받는다(놓기는 한 번이다).
   expect(messages(failure)).toContain(messages(seen.error));
-  expect(alive(seen.postgresPid!)).toBe(true);
-  expect(existsSync(seen.folder!)).toBe(true);
+  expect(alive(postgresPid)).toBe(true);
+  expect(existsSync(folder)).toBe(true);
 });
 
 test("a server that ends before it is ready and whose folder cannot be removed reports both failures", async ({
@@ -239,7 +301,14 @@ test("a server that ends before it is ready and whose folder cannot be removed r
   expect(failure).toBeInstanceOf(AggregateError);
   if (!(failure instanceof AggregateError)) throw failure;
   const [started, cleanup] = failure.errors;
-  expect(messages(started)).toMatch(/시작 전에 끝났다/);
+  expect(started).toBeFailureOf(ServerProcessFailure, {
+    detail: {
+      code: "ENDED_BEFORE_START",
+      label,
+      exit: { code: 1, signal: null },
+      output: noOutput,
+    },
+  });
   expect(messages(cleanup)).toMatch(/EACCES/);
   expect(messages(cleanup)).toContain(folder);
   expect(alive(postgresPid)).toBe(false);
@@ -251,10 +320,23 @@ test("a cleanup step that fails does not hide the start failure, and an unchecke
   const fake = await misbehaving(owner, "exit-before-ready-without-temp");
   const failure = await scopeFailure(owner, (server) => fake.start(server));
   const folder = fake.leftover();
-  const reported = messages(failure);
-  expect(reported).toMatch(/시작 전에 끝났다/);
-  expect(reported).toMatch(/ENOENT/);
-  expect(reported).toContain(folder);
+  expect(failure).toContainFailureOf(ServerProcessFailure, {
+    detail: {
+      code: "ENDED_BEFORE_START",
+      label,
+      exit: { code: 1, signal: null },
+      output: noOutput,
+    },
+  });
+  expect(messages(failure)).toMatch(/ENOENT/);
+  expect(failure).toContainFailureOf(ServerProcessFailure, {
+    detail: {
+      code: "FOLDER_KEPT",
+      label,
+      folder,
+      reason: { kind: "postgres_unchecked" },
+    },
+  });
   expect(existsSync(folder)).toBe(true);
 });
 
@@ -266,12 +348,25 @@ test("a lock file that cannot be read is reported with its path, and the folder 
   const folder = fake.leftover();
   const { temp } = fake.state();
   const lock = path.join(temp, "babojubot-pg-unreadable", "postmaster.pid");
-  const reported = messages(failure);
-  expect(reported).toMatch(/시작 전에 끝났다/);
-  expect(reported).toContain(`잠금 파일을 읽지 못했다(EISDIR): ${lock}`);
-  expect(reported).toContain(
-    `남은 Postgres를 확인하지 못해 고장 난 시험 서버의 폴더를 지우지 않았다: ${folder}`
-  );
+  expect(failure).toContainFailureOf(ServerProcessFailure, {
+    detail: {
+      code: "ENDED_BEFORE_START",
+      label,
+      exit: { code: 1, signal: null },
+      output: noOutput,
+    },
+  });
+  expect(failure).toContainFailureOf(ServerProcessFailure, {
+    detail: { code: "LOCK_UNREADABLE", file: lock, osCode: "EISDIR" },
+  });
+  expect(failure).toContainFailureOf(ServerProcessFailure, {
+    detail: {
+      code: "FOLDER_KEPT",
+      label,
+      folder,
+      reason: { kind: "postgres_unchecked" },
+    },
+  });
   expect(existsSync(folder)).toBe(true);
 });
 
@@ -303,14 +398,11 @@ test("reports both the stop request deadline and the end check after SIGKILL whe
   expect(failure).toBeInstanceOf(AggregateError);
   if (!(failure instanceof AggregateError)) throw failure;
   const combined = failure;
-  expect(combined.message).toBe(
-    "fake server could not be stopped: fake server가 멈춤 요청 뒤 20ms 안에 끝나지 않아 강제로 끝냈다:  — 그리고 fake server did not end after SIGKILL within 20 ms"
-  );
   const [unstopped, unended, ...more] = combined.errors as Error[];
   expect(more).toEqual([]);
-  expect(unstopped?.message).toBe(
-    "fake server가 멈춤 요청 뒤 20ms 안에 끝나지 않아 강제로 끝냈다: "
-  );
+  expect(unstopped).toBeFailureOf(ServerProcessFailure, {
+    detail: { code: "STOP_TIMEOUT", label: "fake server", ms: 20, output: "" },
+  });
   expect(unstopped?.cause).toBeInstanceOf(TimeoutFailure);
   expect(unstopped?.cause).toMatchObject({
     what: "fake server did not end after the stop request",

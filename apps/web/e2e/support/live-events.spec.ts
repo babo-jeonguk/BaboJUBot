@@ -1,5 +1,10 @@
-import { expect, test, type Page } from "@playwright/test";
-import { isReadyFrame, openWithLiveEvents } from "./live-events.ts";
+import { test, type Page } from "@playwright/test";
+import { expect } from "./failure-of.ts";
+import {
+  isReadyFrame,
+  LiveEventsFailure,
+  openWithLiveEvents,
+} from "./live-events.ts";
 
 /** helper가 page에 남긴 listener 수. Playwright `Page`는 EventEmitter지만 타입에 `listenerCount`를 드러내지 않는다. */
 const listeners = (page: Page) => {
@@ -35,12 +40,12 @@ test("a page whose stream never sends ready fails within the deadline, naming wh
     } as typeof WebSocket;
   });
   const before = listeners(page);
-  // 실패 문구의 시한은 실패를 낸 타이머의 시한이다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#시간).
+  // 실패의 `ms`는 실패를 낸 시한이다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#시간).
   await expect(
     openWithLiveEvents(page, "/", { timeout: 2_000 })
-  ).rejects.toThrow(
-    "/ 화면의 Event stream(/api/events): 화면을 열기 시작한 뒤 2000ms 안에 ready frame을 받지 못했다"
-  );
+  ).rejects.toBeFailureOf(LiveEventsFailure, {
+    detail: { code: "NO_READY", path: "/", ms: 2_000 },
+  });
   expect(listeners(page)).toBe(before);
 });
 
@@ -62,12 +67,16 @@ test("a stream the server refuses fails at once with the reason", async ({
     };
   });
   const before = listeners(page);
-  // 시한까지 기다렸다면 시한 문구("…안에 ready frame을 받지 못했다")로 실패한다. 오류 문구로 실패했다는 것이 오류에서 바로
-  // 멈췄다는 뜻이다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#시간).
+  // 시한까지 기다렸다면 `NO_READY`로 실패한다. `SOCKET_ERROR`로 실패했다는 것이 오류에서 바로 멈췄다는 뜻이다. 걸린 시간은
+  // 재지 않는다(CODING_STANDARDS.md#시간).
   await expect(
     openWithLiveEvents(page, "/", { timeout: 30_000 })
-  ).rejects.toThrow(
-    /^\/ 화면의 Event stream\(\/api\/events\): ready frame을 받기 전에 오류가 났다\(.*404/
-  );
+  ).rejects.toBeFailureOf(LiveEventsFailure, {
+    detail: {
+      code: "SOCKET_ERROR",
+      path: "/",
+      error: "Error during WebSocket handshake: Unexpected response code: 404",
+    },
+  });
   expect(listeners(page)).toBe(before);
 });
