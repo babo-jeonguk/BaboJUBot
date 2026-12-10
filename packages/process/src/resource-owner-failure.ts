@@ -38,19 +38,33 @@ export type TestResourceFailureDetail =
 
 type TestResourceFailureCode = TestResourceFailureDetail["code"];
 
+/** 기한이 지난 정리 단계의 글에서 기다리던 단계를 뺀 앞부분. */
+export function deadlineSummary(
+  stage: TestResourceDeadlineStage,
+  what: string,
+  ms: number
+) {
+  switch (stage) {
+    case "release":
+      return `${what} did not stop within ${ms} ms`;
+    case "judgement":
+      return `${what} did not confirm its end after its start failed within ${ms} ms`;
+    case "release after the end":
+      return `${what} was not released within ${ms} ms`;
+  }
+}
+
 function timedOut(detail: TimeoutDetail) {
   const { what, ms } = detail;
   switch (detail.stage) {
     case "release":
-      return `${what} did not stop within ${ms} ms${stagesNamed(detail.waiting)}`;
+    case "judgement":
+    case "release after the end":
+      return `${deadlineSummary(detail.stage, what, ms)}${stagesNamed(detail.waiting)}`;
     case "acquisition":
       return `the acquisition of ${what} did not end within ${ms} ms`;
     case "acquisition on the real clock":
       return `the acquisition of ${what} did not end on the real clock within ${ms} ms`;
-    case "judgement":
-      return `${what} did not confirm its end after its start failed within ${ms} ms${stagesNamed(detail.waiting)}`;
-    case "release after the end":
-      return `${what} was not released within ${ms} ms${stagesNamed(detail.waiting)}`;
     case "step":
       return `${what} did not end within ${ms} ms`;
     case "acquisition before its end":
