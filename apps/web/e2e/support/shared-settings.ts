@@ -114,17 +114,24 @@ const isSettingsWrite = (request: Request) =>
   request.method() === "PUT" &&
   new URL(request.url()).pathname.startsWith("/api/providers/");
 
+/** `sharedSettings` fixture의 몸: 시작 값을 읽어 넘기고, 시험이 끝나면 되돌린다. 실패는 그대로 던진다. */
+export async function holdSharedSettings(
+  page: Page,
+  request: APIRequestContext,
+  use: (settings: SharedSettings) => Promise<void>
+) {
+  const initial = await readSettings(request);
+  await withOwner(
+    (owner) => settingsScope(owner, page, request, initial, use),
+    { stopTimeoutMs: cleanupMs(Object.keys(initial.limits).length) }
+  );
+}
+
 export const test = base.extend<{ sharedSettings: SharedSettings }>({
   // page에 기대어 page보다 먼저 정리하므로 붙잡은 route를 끊는 동안 page가 열려 있다.
   // 자원을 쥐는 fixture라 시한을 두지 않는다(`timeout: 0`): 정리의 끝은 소유자 단계의 기한(`cleanupMs`)이 정한다.
   sharedSettings: [
-    async ({ page, request }, use) => {
-      const initial = await readSettings(request);
-      await withOwner(
-        (owner) => settingsScope(owner, page, request, initial, use),
-        { stopTimeoutMs: cleanupMs(Object.keys(initial.limits).length) }
-      );
-    },
+    async ({ page, request }, use) => holdSharedSettings(page, request, use),
     { auto: true, timeout: 0 },
   ],
 });

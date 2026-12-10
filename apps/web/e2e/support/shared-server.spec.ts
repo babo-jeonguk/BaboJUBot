@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
@@ -17,7 +17,7 @@ import {
 } from "./playwright-run.ts";
 import { alive, serverScopeMs } from "./server-process.ts";
 import { serverCheckMs } from "./shared-server-run/limits.ts";
-import type { SharedRunState } from "./shared-server-run/state.ts";
+import { readState, type SharedRunState } from "./shared-server-run/state.ts";
 /** 안쪽 실행 하나의 시한: Playwright 시작, globalSetup이 연 공용 서버 범위(띄우기·놓기·폴더 지우기, `serverScopeMs`), 안쪽 시험 하나(`serverCheckMs`), 여유. */
 const runTimeoutMs =
   playwrightStartMs + serverScopeMs + serverCheckMs + outerMarginMs;
@@ -56,9 +56,7 @@ async function runShared(
       ...(failure === "setup" && { SHARED_SERVER_RUN_FAIL_SETUP: "1" }),
     },
   });
-  const state = existsSync(stateFile)
-    ? (JSON.parse(readFileSync(stateFile, "utf8")) as SharedRunState)
-    : undefined;
+  const state = existsSync(stateFile) ? readState(stateFile) : undefined;
   return { code, output, state, reportFile };
 }
 

@@ -1,0 +1,52 @@
+import { readFileSync, writeFileSync } from "node:fs";
+
+// 안쪽 실행이 바깥 시험(../shared-server.spec.ts)에 넘기는 상태 파일(SHARED_SERVER_RUN_STATE)의 모양과, 안쪽 실행이 일부러 내는 실패.
+// 시험 파일(`*.check.*`)과 따로 두어 바깥 시험이 불러도 안쪽 시험을 등록하지 않는다.
+
+/** 안쪽 실행이 일부러 내는 실패: 본문의 실패, 공용 서버를 띄운 뒤 setup의 실패. */
+export type SharedRunFailureCode = "BODY_FAILED" | "SETUP_FAILED";
+
+function intendedMessage(code: SharedRunFailureCode) {
+  switch (code) {
+    case "BODY_FAILED":
+      return "body failed on purpose";
+    case "SETUP_FAILED":
+      return "setup failed on purpose";
+  }
+}
+
+export class SharedRunFailure extends Error {
+  override readonly name = "SharedRunFailure";
+  readonly code: SharedRunFailureCode;
+  constructor(code: SharedRunFailureCode) {
+    super(intendedMessage(code));
+    this.code = code;
+  }
+}
+
+/** setup이 띄운 공용 서버와, 안쪽 실행이 일부러 낸 실패(낸 차례대로). */
+export type SharedRunState = {
+  url: string;
+  pid: number;
+  postgresPid: number;
+  folder: string;
+  failures: { code: SharedRunFailureCode }[];
+};
+
+export const stateFile = () => process.env.SHARED_SERVER_RUN_STATE!;
+
+export function writeState(state: SharedRunState) {
+  writeFileSync(stateFile(), JSON.stringify(state));
+}
+
+/** 바깥 시험은 자기가 정한 파일(`file`)을 읽는다. */
+export function readState(file = stateFile()) {
+  return JSON.parse(readFileSync(file, "utf8")) as SharedRunState;
+}
+
+/** 일부러 내는 실패를 상태 파일에 남기고 돌려준다(부른 쪽이 던진다). */
+export function failOnPurpose(code: SharedRunFailureCode) {
+  const state = readState();
+  writeState({ ...state, failures: [...state.failures, { code }] });
+  return new SharedRunFailure(code);
+}
