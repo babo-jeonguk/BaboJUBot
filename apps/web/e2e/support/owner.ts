@@ -15,12 +15,3 @@ export const test = base.extend<{ owner: ResourceOwner }>({
     { timeout: 0 },
   ],
 });
-
-export function failureMessages(failure: unknown): string {
-  if (!(failure instanceof Error)) return String(failure);
-  const inner = [
-    ...(failure instanceof AggregateError ? failure.errors : []),
-    ...(failure.cause === undefined ? [] : [failure.cause]),
-  ];
-  return [failure.message, ...inner.map(failureMessages)].join("\n");
-}

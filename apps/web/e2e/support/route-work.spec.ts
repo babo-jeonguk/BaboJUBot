@@ -1,7 +1,12 @@
-import { expect, type Route } from "@playwright/test";
-import { neverAborted, withOwner } from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
-import { failureMessages, test } from "./owner.ts";
+import type { Route } from "@playwright/test";
+import {
+  neverAborted,
+  TestResourceFailure,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
+import { failureNodes, outerMarginMs } from "@babojubot/process/test-support";
+import { expect } from "./failure-of.ts";
+import { test } from "./owner.ts";
 import { routeWork } from "./route-work.ts";
 
 const probe = "http://route-work.test";
@@ -82,9 +87,13 @@ test("a handler that failed before answering is reported with the handler that d
     testedScopeMs,
     "the tested owner's cleanup did not fail"
   );
-  const reported = failureMessages(cleanup);
-  expect(reported).toContain(failure.message);
-  expect(reported).toContain(
-    `the acquisition of the probe routes: the handler of GET ${probe}/stuck did not end within ${handlerEndMs} ms`
-  );
+  expect(failureNodes(cleanup)).toContain(failure);
+  expect(cleanup).toContainFailureOf(TestResourceFailure, {
+    detail: {
+      code: "TIMEOUT",
+      stage: "acquisition",
+      what: `the probe routes: the handler of GET ${probe}/stuck`,
+      ms: handlerEndMs,
+    },
+  });
 });

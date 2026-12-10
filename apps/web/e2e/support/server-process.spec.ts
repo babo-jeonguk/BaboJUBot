@@ -11,9 +11,13 @@ import {
   type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
 import { TimeoutFailure } from "@babojubot/process";
-import { outerMarginMs, within } from "@babojubot/process/test-support";
+import {
+  failureNodes,
+  outerMarginMs,
+  within,
+} from "@babojubot/process/test-support";
 import { expect, SystemError } from "./failure-of.ts";
-import { failureMessages as messages, test } from "./owner.ts";
+import { test } from "./owner.ts";
 import {
   alive,
   exitWaitMs,
@@ -287,7 +291,7 @@ test("a Postgres that outlives its removed lock file is not killed and keeps the
     },
   });
   // 범위의 정리도 같은 끝의 실패를 받는다(놓기는 한 번이다).
-  expect(messages(failure)).toContain(messages(seen.error));
+  expect(failureNodes(failure)).toContain(seen.error);
   expect(alive(postgresPid)).toBe(true);
   expect(existsSync(folder)).toBe(true);
 });
@@ -311,8 +315,10 @@ test("a server that ends before it is ready and whose folder cannot be removed r
       output: noOutput,
     },
   });
-  expect(messages(cleanup)).toMatch(/EACCES/);
-  expect(messages(cleanup)).toContain(folder);
+  expect(cleanup).toContainFailureOf(SystemError, {
+    code: "EACCES",
+    path: path.join(folder, "tmp", "undeletable", "file"),
+  });
   expect(alive(postgresPid)).toBe(false);
 });
 
@@ -330,7 +336,10 @@ test("a cleanup step that fails does not hide the start failure, and an unchecke
       output: noOutput,
     },
   });
-  expect(messages(failure)).toMatch(/ENOENT/);
+  expect(failure).toContainFailureOf(SystemError, {
+    code: "ENOENT",
+    path: fake.state().temp,
+  });
   expect(failure).toContainFailureOf(ServerProcessFailure, {
     detail: {
       code: "FOLDER_KEPT",

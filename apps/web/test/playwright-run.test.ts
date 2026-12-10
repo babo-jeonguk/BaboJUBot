@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { Writable } from "node:stream";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { TimeoutFailure } from "@babojubot/process";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import { outerMarginMs, readyLine } from "@babojubot/process/test-support";
 import { expect, it } from "vitest";
 import { runToEnd, runToEndStopMs } from "../e2e/support/playwright-run.ts";
@@ -51,15 +52,14 @@ it(
       runToEnd(child, { timeoutMs: runMs, what: "the child" })
     );
     await ready;
-    child.stdout.destroy(new Error("injected output failure"));
+    const injected = new Error("injected output failure");
+    child.stdout.destroy(injected);
     const failure = await running.then(
       () => undefined,
       (error: unknown) => error
     );
     expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).cause).toEqual(
-      new Error("injected output failure")
-    );
+    expect(failure).toEqual(failureOf(Error, { cause: sameAs(injected) }));
     // 거절된 때에는 도움이 SIGKILL로 끈 자식의 끝이 이미 보였다.
     expectKilled(child);
   },
@@ -85,20 +85,26 @@ it(
       runToEnd(child, { timeoutMs: runMs, what: "the child" })
     );
     await ready;
-    child.stdout.destroy(new Error("injected output failure"));
+    const injected = new Error("injected output failure");
+    child.stdout.destroy(injected);
     const failure = await running.then(
       () => undefined,
       (error: unknown) => error
     );
     expect(failure).toBeInstanceOf(Error);
-    const cause = (failure as Error).cause;
-    expect(cause).toBeInstanceOf(AggregateError);
-    expect(
-      (cause as AggregateError).errors.map((error: Error) => error.message)
-    ).toEqual([
-      "injected output failure",
-      `the child: the output of the stopped child did not close within ${runToEndStopMs} ms`,
-    ]);
+    expect(failure).toEqual(
+      failureOf(Error, {
+        cause: failureOf(AggregateError, {
+          errors: [
+            sameAs(injected),
+            failureOf(TimeoutFailure, {
+              what: "the child: the output of the stopped child did not close",
+              ms: runToEndStopMs,
+            }),
+          ],
+        }),
+      })
+    );
     expectKilled(child);
   },
   testMs

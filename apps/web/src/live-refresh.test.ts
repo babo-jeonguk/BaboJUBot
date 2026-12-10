@@ -6,6 +6,7 @@ import {
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createLiveRefresh } from "./live-refresh.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { sameAs } from "@babojubot/process/testing";
 
 /**
  * 조회 하나의 가짜 서버. 응답 내용(`version`)은 요청이 시작될 때 고정되고, 응답은 `release`로 하나씩 돌려준다.
@@ -328,7 +329,7 @@ describe("live refresh", () => {
     expect(catchUps).toBe(1);
     expect(warn).toHaveBeenCalledWith(
       "[live-refresh] a query's own live refresh failed",
-      failure
+      sameAs(failure)
     );
 
     live.refresh({ queryKey: key });

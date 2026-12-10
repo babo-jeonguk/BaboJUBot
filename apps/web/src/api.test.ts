@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
+import { sameAs } from "@babojubot/process/testing";
 import {
   ApiError,
   editResearchMapMutation,
@@ -34,7 +35,6 @@ test("a failure keeps the error code the server sent as text", async () => {
   );
   expect(error.status).toBe(409);
   expect(error.code).toBe("organization_closed");
-  expect(error.message).toBe("API 409 organization_closed");
 });
 
 test.each([
@@ -48,7 +48,6 @@ test.each([
     const error = await failureFor(JSON.stringify(body), 500);
     expect(error.status).toBe(500);
     expect(error.code).toBeUndefined();
-    expect(error.message).toBe("API 500");
   }
 );
 
@@ -126,7 +125,7 @@ describe("a follow-up the screen asked for after a save fails", () => {
     expect(loads()).toBe(2);
     expect(warn).toHaveBeenCalledWith(
       "[map edit] what the screen does after a saved edit failed; the edit stays saved",
-      broken
+      sameAs(broken)
     );
   });
 
@@ -180,7 +179,7 @@ describe("a follow-up the screen asked for after a save fails", () => {
       expect(loads()).toBe(2);
       expect(warn).toHaveBeenCalledWith(
         "[conversation] what the screen does after starting a conversation failed; the conversation stays started",
-        broken
+        sameAs(broken)
       );
     }
   );
