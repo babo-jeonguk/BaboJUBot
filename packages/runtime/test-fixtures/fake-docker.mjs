@@ -1,6 +1,6 @@
 // Fake `docker` that never talks to a daemon. argv: <stateDir> <programs JSON> <docker args...>.
 // Every call is one JSON line in <stateDir>/calls.jsonl: { args, env }, env being the container env of a `run`.
-// `run ... <image> <program> <args...>` runs programs[<program>] on this machine with that env and --workdir, forwarding stdin, stdout and signals.
+// `run ... <image> <program> <args...>` runs programs[<program>] on this machine with that env and --workdir.
 import { spawn } from "node:child_process";
 import {
   appendFileSync,
@@ -47,6 +47,7 @@ const flagsWithValue = new Set([
 ]);
 
 const verb = args[0] === "container" ? args[1] : args[0];
+// It passes stdin and stdout through and forwards SIGINT and SIGTERM to the program.
 if (verb === "run") {
   const rest = args.slice(args.indexOf("run") + 1);
   /** @type {Map<string, string[]>} */

@@ -67,7 +67,7 @@ const activePlugins = {
   ],
 };
 // --catalog면 그 파일의 장면으로 v2.4의 활성화 순서를 연기한다: v2.4는 plugin 활성화를 기다리지 않고 그 순간의 목록을 200으로 준다.
-// `activating`(`"plugin" | "model"`)은 그 경로의 첫 요청에 503, `then`(`{ on, answer: "hold" | "endless", notify }`)은 둘째 요청을 쥐거나 끝없이 보낸 뒤 `notify`에 POST한다.
+// `activating`(`"plugin" | "model"`)은 그 경로의 첫 요청에 503 "plugin 활성화 중"(`pluginsActivatingAnswer`)으로 답한다.
 // 요청마다 `<파일>.asked`에 `GET plugin` 꼴로, 세션에 정한 모델을 `<파일>.model`에 남긴다. 합성 재생이며 녹화가 아니다.
 const catalogFile = optionValue("--catalog");
 const catalog = catalogFile
@@ -81,7 +81,10 @@ function answerWith(res, body) {
   const raw = body !== null && typeof body === "object" ? body.raw : undefined;
   res.end(typeof raw === "string" ? raw : JSON.stringify(body));
 }
-/** 장면의 `then`이 이 경로의 다시 묻기면 그 답(멈춘 연결)을 하고 참을 돌려준다. */
+/**
+ * 장면의 `then`(`{ on: "plugin" | "model", answer: "hold" | "endless", notify }`)은 그 경로의 둘째 요청(다시 묻기)의 답이다.
+ * `hold`면 답하지 않고 연결을 쥐고, `endless`면 200 머리와 본문 일부만 보내고 끝내지 않는다. 그 뒤 `notify`로 POST를 한 번 보낸다.
+ */
 async function heldAnswer(route, res) {
   const then = catalog.then;
   if (then?.on !== route || asked[route] !== 2) return false;

@@ -1,7 +1,6 @@
-// Synthetic peer, NOT a recording: like Claude Code 2.1.317, on exit (also when interrupted) it appends a cumulative `cost-state` row (last wins per session).
-// Scene (argv[2]): { "mode": "cancel" | "finish", "result"?: {...result frame}, "costState"?: {...cost-state fields} }, or
-// { "mode": "script", "frames": [...frames, or "save" to append the cost row], "untilStopped"?: true }. Script frames get the session id.
-// With untilStopped a script waits for the stop signal, saves and exits.
+// Synthetic peer, NOT a recording. Like Claude Code 2.1.317, on exit (also when interrupted) it appends a cumulative
+// `cost-state` row to the session transcript; the last row per session wins.
+// Scene (argv[2]): { "mode": "cancel" | "finish", "result"?: {...result frame}, "costState"?: {...cost-state fields} }.
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import path from "node:path";
@@ -36,6 +35,8 @@ if (scene.mode === "cancel") {
   await saveCost();
   process.exit(await afterOutput(0));
 }
+// Or { "mode": "script", "frames": [...frames, or "save" to append the cost row], "untilStopped"?: true }.
+// Script frames get the session id. With untilStopped it waits for the stop signal, saves and exits.
 if (scene.mode === "script") {
   for (const frame of scene.frames) {
     if (frame === "save") await saveCost();

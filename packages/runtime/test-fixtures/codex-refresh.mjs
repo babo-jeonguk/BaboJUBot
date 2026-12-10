@@ -1,6 +1,6 @@
-// Synthetic Codex for the login refresh tests; no network. Usage: codex-refresh.mjs <log file> <ok|slow|fail|fail-once|silent|exit|stall>.
-// As `app-server` it answers initialize and `account/read` with `refreshToken: true`. ok/slow write a login whose token expires in an hour over the auth.json link
-// target (renamed over it, like Codex) and log a line; fail errors and changes nothing; fail-once fails once (leaving `<log>.failed`), then acts like ok.
+// Synthetic Codex on this machine for the login refresh tests; no network requests.
+// Usage: codex-refresh.mjs <log file> <ok|slow|fail|fail-once|silent|exit|stall>.
+// As `app-server` it answers initialize, and `account/read` with `refreshToken: true` as the mode says.
 import { createInterface } from "node:readline";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import {
@@ -35,6 +35,8 @@ const jwt = (claims) =>
     .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
     .join(".") + ".sig";
 
+// ok/slow write a new login whose access token expires in an hour through the CODEX_HOME/auth.json link onto its
+// target (like Codex: a new file renamed over the target), and append a line to the log.
 async function refresh() {
   const target = await realpath(path.join(codexHome(), "auth.json"));
   const login = JSON.parse(await readFile(target, "utf8"));
@@ -68,7 +70,9 @@ input.on("line", async (line) => {
       out({ id: frame.id, result: { account: null } });
       return;
     }
-    // silent never answers `account/read`, exit ends (code 1) instead of answering it, and stall answers initialize and `account/read` each after 700 ms.
+    // silent never answers `account/read`, exit ends (code 1) instead of answering it, and stall answers initialize and
+    // `account/read` each after 700 ms. fail answers with an error and changes nothing; fail-once fails like fail the
+    // first time (leaving `<log>.failed`) and refreshes like ok after that.
     if (mode === "silent") return;
     if (mode === "exit") process.exit(await afterOutput(1));
     if (mode === "stall") await pause(700);

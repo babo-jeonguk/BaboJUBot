@@ -1,6 +1,6 @@
-// Synthetic Codex app-server peer; no model or network requests. Usage: codex-peer.synthetic.mjs <script.json> [adapter arguments...].
-// Script { log, steps: { "<method>": [step, ...] }, lifeline? }: each request takes its method's next step (the last repeats; a method without steps gets `{}`).
-// Lines are handled as they arrive, so a delayed step does not hold back the next. It logs every input line (first its pid) and exits when its input closes.
+// Synthetic Codex app-server peer; no model or network requests.
+// Usage: codex-peer.synthetic.mjs <script.json> [adapter arguments...], the script being { log, steps, lifeline? }.
+// steps: { "<method>": [step, ...] }; each request takes its method's next step (the last repeats, no steps means `{}`).
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -23,6 +23,8 @@ const scriptFolder = path.dirname(scriptFile);
 const out = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
 /** 이름은 상대가 보낸 프레임에서 오므로 일반 객체 대신 Map에 센다. */
 const seen = new Map();
+// It logs every input line (first its pid) and handles lines as they arrive, so a delayed step does not hold back the
+// next line. It exits when its input closes.
 function serve() {
   appendFileSync(script.log, JSON.stringify({ pid: process.pid }) + "\n");
   const input = createInterface({ input: process.stdin });
