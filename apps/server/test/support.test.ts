@@ -176,6 +176,34 @@ describe("a product call that runs a tree", () => {
     }
   );
 
+  // 동기로 던진 호출도 거절로 받는다: 같은 판정이 원인 사슬을 보고 끝을 확인하지 못한 것을 알린다.
+  it("keeps the folder when a call that throws at once says the tree's end was not confirmed", async () => {
+    const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-", {
+      kept: true,
+    });
+    const unconfirmed = new Error("the file reader could not be read", {
+      cause: stopFailure(),
+    });
+    const call = acquireTreeCall(
+      driven,
+      () => {
+        throw unconfirmed;
+      },
+      "the read",
+      eventuallyMs
+    );
+    expect(
+      await driven.rejection(call, eventuallyMs, "the read did not fail")
+    ).toBe(unconfirmed);
+    await expect(driven.cleanup()).rejects.toEqual(
+      failureOf(TreeCallFailure, {
+        detail: { code: "TREE_UNCONFIRMED", what: "the read" },
+        cause: sameAs(unconfirmed),
+      })
+    );
+    expect(existsSync(dataDir)).toBe(true);
+  });
+
   it("removes the folder when the failure it took came after the tree ended", async () => {
     const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-");
     const refused = new Error("the organization folder is not this one");
