@@ -5,6 +5,7 @@ import {
   judgeAtCleanup,
   lateProblems,
   newOwner,
+  ProgramWatchFailure,
   runAs,
   settleProblems,
   takeUnowned,
@@ -16,7 +17,11 @@ import {
   folderMakeMs,
   neverAborted,
 } from "@babojubot/process/test-cleanup";
-import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import {
+  drivenTestFolders,
+  failureOf,
+  testFolders,
+} from "@babojubot/process/testing";
 
 // 계약 시험(runtime-contract.ts)의 반환 뒤 판정을 그 밖의 작은 단위로 떼어, 결함 사례가 정확한 이유로 걸리는지 본다.
 
@@ -85,8 +90,9 @@ describe("judging a run when it returns", () => {
     await Promise.all(owner.launches.map((launch) => launch.end));
     expect(settleProblems(owner, "programs")).toEqual([
       {
-        problem:
-          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        code: "NOT_ENDED_AT_RETURN",
+        notEnded: 1,
+        total: 1,
         causes: [],
       },
     ]);
@@ -105,8 +111,9 @@ describe("judging a run when it returns", () => {
     owner.markReturned();
     expect(settleProblems(owner, "nothing")).toEqual([
       {
-        problem:
-          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        code: "NOT_ENDED_AT_RETURN",
+        notEnded: 1,
+        total: 1,
         causes: [failure],
       },
     ]);
@@ -129,13 +136,15 @@ describe("judging a run when it returns", () => {
     owner.markReturned();
     expect(settleProblems(owner)).toEqual([
       {
-        problem:
-          "the start of 1 of the 1 launches the run made could not be confirmed",
+        code: "START_UNCONFIRMED",
+        unconfirmed: 1,
+        total: 1,
         causes: [startFailure],
       },
       {
-        problem:
-          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        code: "NOT_ENDED_AT_RETURN",
+        notEnded: 1,
+        total: 1,
         causes: [stopFailure],
       },
     ]);
@@ -153,8 +162,9 @@ describe("judging a run when it returns", () => {
     owner.markReturned();
     expect(settleProblems(owner)).toEqual([
       {
-        problem:
-          "1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned",
+        code: "NOT_ENDED_AT_RETURN",
+        notEnded: 1,
+        total: 1,
         causes: [failure],
       },
     ]);
@@ -174,8 +184,9 @@ describe("judging a run when it returns", () => {
     owner.markReturned();
     expect(settleProblems(owner, "programs")).toEqual([
       {
-        problem:
-          "2 of the 2 launches the run made had not ended (or their end was not confirmed) when it returned",
+        code: "NOT_ENDED_AT_RETURN",
+        notEnded: 2,
+        total: 2,
         causes: [],
       },
     ]);
@@ -206,11 +217,7 @@ describe("counting the programs a run actually started", () => {
     ]);
     expect(settleProblems(owner, "programs")).toEqual([]);
     expect(settleProblems(owner, "nothing")).toEqual([
-      {
-        problem:
-          "declares that it starts nothing, but this run started 1 program",
-        causes: [],
-      },
+      { code: "STARTED_DESPITE_NOTHING", started: 1 },
     ]);
   });
 
@@ -238,11 +245,7 @@ describe("counting the programs a run actually started", () => {
       { kind: "no" },
     ]);
     expect(settleProblems(owner, "programs")).toEqual([
-      {
-        problem:
-          "declares that its runs start programs, but this run started none",
-        causes: [],
-      },
+      { code: "NO_PROGRAM_STARTED" },
     ]);
     expect(settleProblems(owner, "nothing")).toEqual([]);
   });
@@ -300,7 +303,9 @@ describe("tying each launch to the run that made it", () => {
     expect(owner.launches).toEqual([]);
     expect(lateProblems(owner)).toEqual([
       {
-        problem: "adapter launched 1 program after the run returned",
+        code: "LATE_LAUNCH",
+        owner: "adapter",
+        launched: 1,
         causes: [],
       },
     ]);
@@ -323,7 +328,9 @@ describe("tying each launch to the run that made it", () => {
     await Promise.all(owner.lateLaunches.map((launch) => launch.end));
     expect(lateProblems(owner)).toEqual([
       {
-        problem: "adapter launched 1 program after the run returned",
+        code: "LATE_LAUNCH",
+        owner: "adapter",
+        launched: 1,
         causes: [failure],
       },
     ]);
@@ -347,7 +354,9 @@ describe("tying each launch to the run that made it", () => {
     expect(second.launches).toEqual([]);
     expect(lateProblems(first)).toEqual([
       {
-        problem: "adapter launched 1 program after the run returned",
+        code: "LATE_LAUNCH",
+        owner: "adapter",
+        launched: 1,
         causes: [],
       },
     ]);
@@ -374,18 +383,23 @@ describe("the activity log of a run", () => {
       .then(() => owner.record({ type: "progress", text: "after" }))
       .then(
         () => "accepted",
-        (error: unknown) =>
-          error instanceof Error ? error.message : String(error)
+        (error: unknown) => error
       );
-    expect(swallowed).toBe(
-      'adapter emitted an activity after the run returned: {"type":"progress","text":"after"}'
+    expect(swallowed).toEqual(
+      failureOf(ProgramWatchFailure, {
+        detail: {
+          code: "LATE_ACTIVITY",
+          owner: "adapter",
+          activity: { type: "progress", text: "after" },
+        },
+      })
     );
     expect(owner.activities).toEqual([{ type: "progress", text: "before" }]);
     expect(lateProblems(owner)).toEqual([
       {
-        problem:
-          'adapter emitted an activity after the run returned: {"type":"progress","text":"after"}',
-        causes: [],
+        code: "LATE_ACTIVITY",
+        owner: "adapter",
+        activity: { type: "progress", text: "after" },
       },
     ]);
   });
@@ -394,6 +408,17 @@ describe("the activity log of a run", () => {
 describe("judging a run at its owner's cleanup", () => {
   /** 판정하는 소유자가 일부러 남긴 폴더와 붙잡은 확인 명령을 맡는다. */
   const leftovers = testFolders();
+  /** 돌아올 때 끝나지 않은 하나(끝 신호가 거절하지 않아 원인은 없다)를 판정이 알린 정리 실패. */
+  const notEndedAtCleanup = (what: string) =>
+    failureOf(ProgramWatchFailure, {
+      detail: {
+        code: "RUN_PROBLEMS",
+        what,
+        problems: [
+          { code: "NOT_ENDED_AT_RETURN", notEnded: 1, total: 1, causes: [] },
+        ],
+      },
+    });
 
   async function judging() {
     const owner = drivenTestFolders();
@@ -416,8 +441,8 @@ describe("judging a run at its owner's cleanup", () => {
     await tree.started;
     // 본문이 판정 전에 실패한 자리라 여기서는 판정을 부르지 않는다.
     owner.markReturned();
-    await expect(resources.cleanup()).rejects.toThrow(
-      "the check of the run after it returned: 1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned"
+    await expect(resources.cleanup()).rejects.toEqual(
+      notEndedAtCleanup("the check of the run after it returned")
     );
     expect(existsSync(folder)).toBe(true);
     fake.close();
@@ -439,8 +464,8 @@ describe("judging a run at its owner's cleanup", () => {
     );
     const command = awaitedLater(runAs(owner, () => watched.runTree()));
     owner.markReturned();
-    await expect(resources.cleanup()).rejects.toThrow(
-      "the check of the readiness check after it returned: 1 of the 1 launches the run made had not ended (or their end was not confirmed) when it returned"
+    await expect(resources.cleanup()).rejects.toEqual(
+      notEndedAtCleanup("the check of the readiness check after it returned")
     );
     expect(existsSync(folder)).toBe(true);
     held.open();

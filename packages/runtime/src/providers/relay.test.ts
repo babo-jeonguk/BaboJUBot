@@ -22,8 +22,11 @@ import {
 } from "@babojubot/process/test-cleanup";
 import {
   drivenTestFolders,
+  failureOf,
   ownedConnect,
   ownedSpy,
+  TestAcquireFailure,
+  TestResourceFailure,
   testFolders,
 } from "@babojubot/process/testing";
 import { outerMarginMs, within } from "@babojubot/process/test-support";
@@ -35,6 +38,7 @@ import {
   failingRelayClosesDuring,
   givenUpAtReset,
   holdingTest,
+  HoldsFailure,
   holdsOwner,
   holdingConnectsDuring,
   resetServerFaults,
@@ -1154,13 +1158,22 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     owner.giveUp();
     await expect(
       fromHook(hooked.wait, "the wait for the event that never comes")
-    ).rejects.toMatchObject({
-      message: "the event that never comes was given up at the double's reset",
-    });
+    ).rejects.toEqual(
+      failureOf(HoldsFailure, {
+        detail: {
+          code: "GIVEN_UP_AT_RESET",
+          what: "the event that never comes",
+        },
+      })
+    );
     expect(() => owner.end()).toThrow(
-      new Error(
-        "the test ended while hook waits had not ended: the event that never comes"
-      )
+      failureOf(HoldsFailure, {
+        detail: {
+          code: "LEFT_AT_END",
+          unended: ["the event that never comes"],
+          late: [],
+        },
+      })
     );
     expect(await answer).toBe(refusal("policy_unavailable"));
     expect(target.accepted.length).toBe(0);
@@ -1180,10 +1193,14 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         relayStepMs,
         "the wait begun after the reset was not refused"
       )
-    ).rejects.toMatchObject({
-      message:
-        "a wait begun after the reset was given up at the double's reset",
-    });
+    ).rejects.toEqual(
+      failureOf(HoldsFailure, {
+        detail: {
+          code: "GIVEN_UP_AT_RESET",
+          what: "a wait begun after the reset",
+        },
+      })
+    );
     // 사건이 이미 왔어도 reset 뒤의 기다림은 거절한다(사건이 이기면 끝난 시험의 hook이 이어 돈다).
     await expect(
       within(
@@ -1194,10 +1211,14 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
         relayStepMs,
         "the wait whose event already came did not end"
       )
-    ).rejects.toMatchObject({
-      message:
-        "a wait whose event already came was given up at the double's reset",
-    });
+    ).rejects.toEqual(
+      failureOf(HoldsFailure, {
+        detail: {
+          code: "GIVEN_UP_AT_RESET",
+          what: "a wait whose event already came",
+        },
+      })
+    );
     const lateGate = owner.holds.gate();
     expect(
       await within(
@@ -1207,9 +1228,17 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
       )
     ).toBe("reset");
     expect(() => owner.end()).toThrow(
-      new Error(
-        "holds began after the double's reset: a wait begun after the reset, a wait whose event already came, a gate"
-      )
+      failureOf(HoldsFailure, {
+        detail: {
+          code: "LEFT_AT_END",
+          unended: [],
+          late: [
+            "a wait begun after the reset",
+            "a wait whose event already came",
+            "a gate",
+          ],
+        },
+      })
     );
   });
 
@@ -1231,6 +1260,49 @@ describe.skipIf(process.platform === "win32")("isolated run relay", () => {
     ).toBe(failure);
     await expect(owner.cleanup()).rejects.toBe(failure);
     expect(failedAt).toEqual([]);
+  });
+
+  // 시험이 받지 않은 호출의 거절은 끝을 확인해도 정리가 그 거절과 판정의 까닭을 함께 알린다(`acquireRun`의 규칙).
+  it("reports the call's failure with why it was judged when the test did not take it", async () => {
+    const owner = drivenTestFolders();
+    const failure = new Error("the call failed before it returned");
+    const { result } = failingRelayClosesDuring(
+      owner,
+      () => true,
+      () => {
+        throw failure;
+      },
+      outerMarginMs
+    );
+    // 본문은 호출의 결과를 정리가 끝난 뒤에야 받는다.
+    const late = awaitedLater(result);
+    // 중계 폴더 단계는 대역이 아무것도 실패시키지 않았으니 호출의 거절을 그대로 다시 던진다.
+    await expect(owner.cleanup()).rejects.toEqual(
+      failureOf(AggregateError, {
+        errors: [
+          failure,
+          failureOf(TestResourceFailure, {
+            detail: {
+              code: "END_UNCONFIRMED",
+              what: "the call a relay close fault arms",
+              after: "start",
+            },
+            cause: failureOf(AggregateError, {
+              errors: [
+                failure,
+                failureOf(TestAcquireFailure, {
+                  detail: {
+                    code: "RUN_FAILURE_UNTAKEN",
+                    what: "the call a relay close fault arms",
+                  },
+                }),
+              ],
+            }),
+          }),
+        ],
+      })
+    );
+    await expect(late).rejects.toBe(failure);
   });
 
   it("refuses requests that are not an HTTP proxy request", async () => {

@@ -6,7 +6,11 @@ import {
   drivenTestFolders,
   testFolders,
 } from "@babojubot/process/testing";
-import { providerOwnership, type CallLimits } from "./test-folders.ts";
+import {
+  providerOwnership,
+  ProviderOwnershipFailure,
+  type CallLimits,
+} from "./test-folders.ts";
 import type {
   RunResult,
   RuntimeAdapter,
@@ -251,7 +255,9 @@ it("refuses to own a provider whose steer has no end limit", () => {
       { execute: waitMs, checkReadiness: waitMs }
     )
   ).toThrow(
-    "the provider has steer but no end limit was given for it (CallLimits.steer)"
+    failureOf(ProviderOwnershipFailure, {
+      detail: { code: "NO_CALL_LIMIT", call: "steer" },
+    })
   );
 });
 
@@ -323,8 +329,10 @@ it.each([
     );
     const cleaned = test.cleanup();
     if (broken)
-      await expect(cleaned).rejects.toThrow(
-        "run attempt ended without confirming that its programs and their cleanup ended (broken)"
+      await expect(cleaned).rejects.toEqual(
+        failureOf(ProviderOwnershipFailure, {
+          detail: { code: "RUN_BROKEN" },
+        })
       );
     else await cleaned;
     expect(ended).toEqual(["end"]);

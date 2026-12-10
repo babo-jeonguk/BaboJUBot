@@ -720,6 +720,30 @@ describe("acquireRun", () => {
     expect(await run).toBe("stopped by its cancel");
   });
 
+  // 본문이 실행을 기다리는 시한은 소유자가 그 끝을 확인하는 시한을 넘지 못한다: 실행에 준 시한이 그 확인 시한이 된다.
+  it("confirms the end of a run within the limit the test gives it", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const ended: string[] = [];
+    const run = acquireRun(folders, untilCancelled(ended), "the run", {
+      startMs: 60,
+    });
+    await expect(
+      folders.within(run, 61, "the run did not end")
+    ).rejects.toEqual(
+      failureOf(TestResourceMisuse, {
+        detail: {
+          code: "WAITS_LONGER",
+          what: "the run did not end",
+          acquisition: "the run",
+          ms: 61,
+          startMs: 60,
+        },
+      })
+    );
+    await folders.cleanup();
+    expect(ended).toEqual(["the run"]);
+  });
+
   it("keeps the folders and fails the cleanup with the run's failure when a run the test did not receive cannot confirm its end", async () => {
     const folders = drivenTestFolders();
     const root = await folders.within(
