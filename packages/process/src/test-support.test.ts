@@ -15,6 +15,7 @@ import {
 import {
   DeadlineFailure,
   LateStageFailure,
+  pollUntilOn,
   withinDeadline,
 } from "./within-support.ts";
 import { TimeoutFailure, withinOn } from "./within.ts";
@@ -97,6 +98,85 @@ it("measures its limit on the timers it was given", async () => {
     await withinOn(clock, Promise.resolve("arrived"), 50, () => expired)
   ).toBe("arrived");
   expect(clock.scheduled()).toEqual([]);
+});
+
+describe("pollUntil", () => {
+  const limit = { timeoutMs: 30, intervalMs: 50 };
+
+  it("asks at once and again after each interval until the check returns a value", async () => {
+    const clock = manualClock();
+    const answers = [undefined, "ready"];
+    let asked = 0;
+    const polling = awaitedLater(
+      pollUntilOn(
+        clock,
+        () => {
+          asked++;
+          return answers.shift();
+        },
+        {
+          timeoutMs: 100,
+          intervalMs: 10,
+          expired: () => new Error("the limit passed"),
+        }
+      )
+    );
+    expect(asked).toBe(1);
+    await vi.waitFor(() => expect(clock.scheduled()).toEqual([100, 10]));
+    clock.advance(10);
+    expect(await polling).toBe("ready");
+    expect(asked).toBe(2);
+    expect(clock.scheduled()).toEqual([]);
+  });
+
+  it("rejects with the check's failure unchanged and asks no more", async () => {
+    const clock = manualClock();
+    const failure = new Error("the check failed");
+    let asked = 0;
+    await expect(
+      pollUntilOn(
+        clock,
+        () => {
+          asked++;
+          throw failure;
+        },
+        { ...limit, expired: () => new Error("the limit passed") }
+      )
+    ).rejects.toBe(failure);
+    expect(asked).toBe(1);
+    expect(clock.scheduled()).toEqual([]);
+  });
+
+  it("rejects with the failure its limit makes and asks no more after the limit", async () => {
+    const clock = manualClock();
+    const expired = new Error("the limit passed");
+    let asked = 0;
+    let made = 0;
+    const polling = awaitedLater(
+      pollUntilOn(
+        clock,
+        () => {
+          asked++;
+          return undefined;
+        },
+        {
+          ...limit,
+          expired: () => {
+            made++;
+            return expired;
+          },
+        }
+      )
+    );
+    await vi.waitFor(() => expect(clock.scheduled()).toEqual([30, 50]));
+    clock.advance(30);
+    await expect(polling).rejects.toBe(expired);
+    expect({ asked, made, scheduled: clock.scheduled() }).toEqual({
+      asked: 1,
+      made: 1,
+      scheduled: [],
+    });
+  });
 });
 
 /** 거절된 값. 기한 안에 이행하면 실패한다. */

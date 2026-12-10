@@ -2,7 +2,6 @@ import { writeFile } from "node:fs/promises";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { TimeoutFailure } from "@babojubot/process";
 import {
   PostmasterWaitFailure,
   waitForPostmaster,
@@ -106,9 +105,8 @@ it("fails at the deadline when Postgres never writes its pid", async () => {
   await expect(
     waitForPostmaster(running("still starting"), file, { timeoutMs: 100 })
   ).rejects.toEqual(
-    failureOf(TimeoutFailure, {
-      what: "Postgres did not start (stderr: still starting)",
-      ms: 100,
+    failureOf(PostmasterWaitFailure, {
+      detail: { code: "NOT_READY", ms: 100, stderr: "still starting" },
     })
   );
 });
