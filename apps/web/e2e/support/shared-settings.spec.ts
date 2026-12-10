@@ -200,11 +200,12 @@ test("a test whose sent settings save never gets a reply fails its cleanup in ti
     baseURL!
   );
   // 정리는 응답을 시한(10초) 안에서만 기다리고 그 사실 하나로 실패한다. 응답을 다시 기다려 멈추면 안쪽 시한(60초)에 걸려 다른 오류가 된다.
+  // 러너 보고에는 실패의 종류와 문구를 이은 첫 줄 말고 가릴 값이 없어 그 줄을 본다(첫 머리는 시한 실패의 종류 이름).
   expect(
     result.errors.map((e) => e.message?.split("\n")[0]),
     output
   ).toEqual([
-    "Error: the settings changes this test sent did not end within 10000 ms",
+    "TimeoutFailure: the settings changes this test sent did not end within 10000 ms",
   ]);
   expect(result.status, output).toBe("failed");
   expect(code, output).toBe(1);
