@@ -12,6 +12,7 @@ import {
   acquireServer,
   drivenWorkspace,
   FailedStartEndFailure,
+  sameAs,
   servedReleaseMs,
   serverStartMs,
   serverStopMs,
@@ -127,15 +128,15 @@ it(
     );
     expect(failure).toEqual(
       failureOf(FailedStartCleanup, {
-        cause: channel.refusal,
-        stopFailure: refused,
+        cause: sameAs(channel.refusal),
+        stopFailure: sameAs(refused),
       })
     );
     expect(channel.closes).toBe(1);
     await expect(driven.cleanup()).rejects.toMatchObject({
       cause: {
         errors: [
-          expect.toSatisfy((error: unknown) => error === failure),
+          sameAs(failure),
           failureOf(FailedStartEndFailure, {
             detail: {
               code: "CLEANUP_FAILED",

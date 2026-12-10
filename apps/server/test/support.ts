@@ -23,7 +23,7 @@ import {
   ownedStep,
   type testFolders,
 } from "@babojubot/process/testing";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import {
   outerMarginMs,
   preparingProcessMs,
@@ -1128,6 +1128,10 @@ function eventStreamOn(socket: WebSocket): {
 }
 
 export { within };
+
+/** 시험이 쥔 바로 그 값(같은 객체)인지 보는 비교 값. vitest의 오류 같음 비교는 이름·글·원인만 봐, 같은 글의 다른 오류도 통과한다. */
+export const sameAs = (expected: unknown): unknown =>
+  expect.toSatisfy((received: unknown) => received === expected);
 
 /**
  * 이 시험 동안 가짜 시계를 켜고(`config`는 일부 타이머만 가짜로 둘 때의 `vi.useFakeTimers` 선택) 소유자(`owner`)가 정리에서 되돌린다.

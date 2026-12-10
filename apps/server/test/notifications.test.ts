@@ -40,6 +40,7 @@ import {
   serveTest,
   serverCalls,
   confirmPortRefuses,
+  sameAs,
   type ServedTest,
 } from "./support.ts";
 import { FailedStartCleanup } from "../src/index.ts";
@@ -1123,8 +1124,8 @@ describe("channel replies", () => {
       );
       expect(failure).toEqual(
         failureOf(FailedStartCleanup, {
-          cause: tokenRefused,
-          stopFailure: refused,
+          cause: sameAs(tokenRefused),
+          stopFailure: sameAs(refused),
         })
       );
       if (heard === undefined) throw new Error("the server did not listen");
@@ -1139,7 +1140,7 @@ describe("channel replies", () => {
           },
           cause: failureOf(AggregateError, {
             errors: [
-              expect.toSatisfy((error: unknown) => error === failure),
+              sameAs(failure),
               failureOf(FailedStartEndFailure, {
                 detail: {
                   code: "CLEANUP_FAILED",

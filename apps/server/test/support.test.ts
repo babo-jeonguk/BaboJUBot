@@ -34,6 +34,7 @@ import {
   FailedStartEndFailure,
   openEventStream,
   pinnedReadMs,
+  sameAs,
   serveTest,
   serveTestMs,
   servedReleaseMs,
@@ -168,7 +169,7 @@ describe("a product call that runs a tree", () => {
       await expect(cleaning).rejects.toEqual(
         failureOf(TreeCallFailure, {
           detail: { code: "TREE_UNCONFIRMED", what: "the read" },
-          cause: unconfirmed,
+          cause: sameAs(unconfirmed),
         })
       );
       expect(existsSync(dataDir)).toBe(true);
@@ -215,7 +216,7 @@ describe("a product call that runs a tree", () => {
         },
         cause: failureOf(AggregateError, {
           errors: [
-            refused,
+            sameAs(refused),
             failureOf(TestAcquireFailure, {
               detail: { code: "RUN_FAILURE_UNTAKEN", what: "the read" },
             }),
