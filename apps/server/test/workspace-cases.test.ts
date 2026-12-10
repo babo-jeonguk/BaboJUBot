@@ -252,6 +252,23 @@ it("counts a junction as missing only when the operating system cannot see the o
     "unverified"
   );
 });
+type ShortNameQueryDetail = {
+  code: "QUERY_FAILED";
+  kind: "파일" | "폴더" | "정션";
+  output: string;
+};
+
+/** C34의 짧은 이름 조회 명령이 실패했다(`c34ShortName`). `output`은 그 명령의 출력이다. */
+class ShortNameQueryFailure extends Error {
+  override readonly name = "ShortNameQueryFailure";
+  readonly code: ShortNameQueryDetail["code"];
+  readonly detail: ShortNameQueryDetail;
+  constructor(detail: ShortNameQueryDetail) {
+    super(`${detail.kind} 짧은 이름 조회 실패: ${detail.output}`);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
 function c34ShortName(
   kind: "파일" | "폴더" | "정션",
   result: Ran | { gap: string }
@@ -263,7 +280,11 @@ function c34ShortName(
       : { missing: `정션 지원을 확인하지 못함(${gap})` };
   }
   if (!result.ok)
-    throw new Error(`${kind} 짧은 이름 조회 실패: ${result.output}`);
+    throw new ShortNameQueryFailure({
+      code: "QUERY_FAILED",
+      kind,
+      output: result.output,
+    });
   return result.output.includes("~")
     ? { value: result.output }
     : {

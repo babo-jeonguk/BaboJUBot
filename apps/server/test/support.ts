@@ -31,7 +31,7 @@ import {
   withinDeadline,
   type Deadline,
 } from "@babojubot/process/test-support";
-import { TreeStopFailure } from "@babojubot/process";
+import { TimeoutFailure, TreeStopFailure } from "@babojubot/process";
 import WebSocket from "ws";
 import {
   FailedStartCleanup,
@@ -46,7 +46,11 @@ import {
   defaultShutdownDeadlineMs,
   shutdownBudget,
 } from "../src/shutdown-budget.ts";
-import { acquireClosable } from "@babojubot/process/test-cleanup";
+import {
+  acquireClosable,
+  acquireRun,
+  type Acquiring,
+} from "@babojubot/process/test-cleanup";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -426,7 +430,7 @@ function servedView(
 
 type ServerOwner = Pick<
   ReturnType<typeof testFolders>,
-  "acquire" | "within" | "make" | "end" | "own"
+  "acquire" | "atClose" | "within" | "make" | "end" | "own"
 >;
 
 /**
@@ -558,29 +562,49 @@ function stoppedTreeUnconfirmed(failure: unknown): boolean {
   return [failure.cause, ...inner].some(stoppedTreeUnconfirmed);
 }
 
+type TreeCallDetail = { code: "TREE_UNCONFIRMED"; what: string };
+
+/** 트리를 도는 제품 호출(`acquireTreeCall`)이 그 트리의 끝을 확인하지 못하고 거절했다. 원인(`cause`)은 그 거절이다. */
+export class TreeCallFailure extends Error {
+  override readonly name = "TreeCallFailure";
+  readonly code: TreeCallDetail["code"];
+  readonly detail: TreeCallDetail;
+  constructor(detail: TreeCallDetail, options?: ErrorOptions) {
+    super(
+      `${detail.what} failed without confirming the end of the tree it ran`,
+      options
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
- * 안에서 공용 실행(`runTree`)으로 트리를 돌리는 제품 호출 하나를 소유자가 얻는다(스스로 끝나는 획득). `ms`는 정리가 그 끝을 확인하는 시한이다.
+ * 안에서 공용 실행(`runTree`)으로 트리를 돌리는 제품 호출 하나를 소유자가 얻는다(`acquireRun`). `ms`는 정리가 그 끝을 확인하는 시한이다.
  * 거절된 호출의 끝은 `runTree`의 계약으로 가른다: 트리의 끝을 확인하지 못하면 `TreeStopFailure`로 던지고, 그 밖의 거절은 끝을 확인한 뒤에만 난다.
- * 그래서 시험이 받지 않은 거절과 원인 사슬에 `TreeStopFailure`가 있는 거절은 끝을 확인하지 못한 것이라 정리가 실패하고 폴더를 남긴다.
+ * 그래서 원인 사슬에 `TreeStopFailure`가 있는 거절은 끝을 확인하지 못한 것이라 정리가 실패하고 폴더를 남긴다. 시험이 받지 않은 거절은 `acquireRun`의 규칙대로 알린다.
  */
 export function acquireTreeCall<T>(
-  owner: Pick<ServerOwner, "acquire">,
+  owner: Pick<ServerOwner, "acquire" | "atClose" | "own">,
   call: () => Promise<T>,
   what: string,
   ms: number
 ) {
-  return owner.acquire(call, "ends by itself", what, {
+  const calling: Acquiring<T> = acquireRun(owner, call, what, {
     startMs: ms,
-    failedStart: async (failure, _deadline, { received }) => {
-      // 정리가 원래 거절과 이 판정의 실패를 함께 알린다.
-      if (!received)
-        throw new Error(`${what} failed and the test did not take it`);
-      if (stoppedTreeUnconfirmed(failure))
-        throw new Error(
-          `${what} failed without confirming the end of the tree it ran`
+    endConfirmedBy: async () => {
+      const [outcome] = await Promise.allSettled([calling]);
+      if (
+        outcome.status === "rejected" &&
+        stoppedTreeUnconfirmed(outcome.reason)
+      )
+        throw new TreeCallFailure(
+          { code: "TREE_UNCONFIRMED", what },
+          { cause: outcome.reason }
         );
     },
   });
+  return calling;
 }
 
 /**
@@ -588,7 +612,7 @@ export function acquireTreeCall<T>(
  * 기대한 거절은 `acquireTreeCall`의 획득을 소유자의 `rejection`으로 받는다. 서로 기대지 않는 호출 여럿은 함께 기다리는 한 단계로 센다(`readTestMs`).
  */
 export function ownedTreeCall<T>(
-  owner: Pick<ServerOwner, "acquire" | "within">,
+  owner: Pick<ServerOwner, "acquire" | "atClose" | "own" | "within">,
   call: () => Promise<T>,
   what: string,
   ms: number
@@ -618,6 +642,34 @@ export async function allOwned<T>(waits: readonly Promise<T>[]): Promise<T[]> {
   );
 }
 
+type FailedStartEndDetail =
+  | { code: "NOT_EXPECTED"; what: string }
+  | { code: "CLEANUP_FAILED"; what: string }
+  | { code: "NOT_LISTENED"; what: string };
+
+function failedStartEndMessage(detail: FailedStartEndDetail) {
+  switch (detail.code) {
+    case "NOT_EXPECTED":
+      return `${detail.what} was not expected to fail its start, so its end is not confirmed`;
+    case "CLEANUP_FAILED":
+      return `${detail.what} failed to stop what its failed start opened, so its end is not confirmed`;
+    case "NOT_LISTENED":
+      return `${detail.what} failed before listening, so there is no address to confirm its end another way`;
+  }
+}
+
+/** 거절된 서버 시작의 끝을 확인하지 못했다(`confirmFailedStartEnded`의 판정). `what`은 시험 서버에 준 이름이다. */
+export class FailedStartEndFailure extends Error {
+  override readonly name = "FailedStartEndFailure";
+  readonly code: FailedStartEndDetail["code"];
+  readonly detail: FailedStartEndDetail;
+  constructor(detail: FailedStartEndDetail) {
+    super(failedStartEndMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
  * 거절된 서버 시작의 끝을 다른 길로 확인하는 판정. 제품은 듣기 뒤 실패한 시작이 연 것을 끈 뒤에만 거절하고, 끄기가 실패하면 `FailedStartCleanup`으로 거절한다.
  * 그래서 실패를 기대한 시작이 듣기 뒤 실패했고 거절이 그 형이 아니며 들었던 주소가 연결을 거부할 때만 끝을 확인한 것으로 본다.
@@ -638,17 +690,11 @@ async function confirmFailedStartEnded(
   deadline: Deadline
 ) {
   if (!expected)
-    throw new Error(
-      `${what} was not expected to fail its start, so its end is not confirmed`
-    );
+    throw new FailedStartEndFailure({ code: "NOT_EXPECTED", what });
   if (failure instanceof FailedStartCleanup)
-    throw new Error(
-      `${what} failed to stop what its failed start opened, so its end is not confirmed`
-    );
+    throw new FailedStartEndFailure({ code: "CLEANUP_FAILED", what });
   if (heard === undefined)
-    throw new Error(
-      `${what} failed before listening, so there is no address to confirm its end another way`
-    );
+    throw new FailedStartEndFailure({ code: "NOT_LISTENED", what });
   await deadline.within(
     refusedConnection(heard, `${what}'s failed start`),
     `the refused connection to ${what}`
@@ -857,6 +903,34 @@ export function openEventStream(
   return ownedEventStream(owner, url, origin).subscribed;
 }
 
+type EventStreamDetail =
+  | { code: "UPGRADE_REFUSED"; status: number | undefined }
+  | { code: "CLOSED_BY_TEST" }
+  | { code: "CLOSED_BY_PEER"; closeCode: number; reason: string };
+
+function eventStreamMessage(detail: EventStreamDetail) {
+  switch (detail.code) {
+    case "UPGRADE_REFUSED":
+      return `upgrade refused: ${detail.status}`;
+    case "CLOSED_BY_TEST":
+      return "the test closed the Event stream";
+    case "CLOSED_BY_PEER":
+      return `the Event stream closed before the test closed it (code ${detail.closeCode}${detail.reason.length ? `, ${detail.reason}` : ""})`;
+  }
+}
+
+/** 시험의 Event stream 구독(`eventStreamOn`)이 끝난 까닭: 거절된 업그레이드, 시험이 청한 닫힘, 시험이 청하지 않은 닫힘. */
+export class EventStreamFailure extends Error {
+  override readonly name = "EventStreamFailure";
+  readonly code: EventStreamDetail["code"];
+  readonly detail: EventStreamDetail;
+  constructor(detail: EventStreamDetail) {
+    super(eventStreamMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
  * 연결을 만든 소켓 하나에 구독을 붙인다(듣기는 동기로 붙인다). 연결 오류, 거절된 업그레이드, 시험이 청하지 않은 닫힘, 읽지 못한 frame 가운데
  * 먼저 온 실패 하나로 준비·다음 Event·받은 것(`received`) 대기가 모두 끝난다: 준비 뒤의 실패도 버리지 않는다.
@@ -876,7 +950,7 @@ function eventStreamOn(socket: WebSocket): {
   const destroy = () => {
     if (!closing) {
       closing = true;
-      fail(new Error("the test closed the Event stream"));
+      fail(new EventStreamFailure({ code: "CLOSED_BY_TEST" }));
     }
     socket.terminate();
   };
@@ -938,14 +1012,21 @@ function eventStreamOn(socket: WebSocket): {
   };
   socket.on("error", (error) => fail(error));
   socket.once("unexpected-response", (_req, res) =>
-    fail(new Error(`upgrade refused: ${res.statusCode}`))
+    fail(
+      new EventStreamFailure({
+        code: "UPGRADE_REFUSED",
+        status: res.statusCode,
+      })
+    )
   );
-  socket.on("close", (code, reason) => {
+  socket.on("close", (closeCode, reason) => {
     if (!closing)
       fail(
-        new Error(
-          `the Event stream closed before the test closed it (code ${code}${reason.length ? `, ${reason.toString()}` : ""})`
-        )
+        new EventStreamFailure({
+          code: "CLOSED_BY_PEER",
+          closeCode,
+          reason: reason.toString(),
+        })
       );
   });
   const events: Event[] = [];
@@ -1048,39 +1129,54 @@ function eventStreamOn(socket: WebSocket): {
 
 export { within };
 
+// 시험이 가짜 시계를 켜도 기다림은 실제 시간으로 잰다(불러올 때의 실제 타이머).
+const realSetTimeout: (
+  callback: () => void,
+  ms: number
+) => ReturnType<typeof setTimeout> = setTimeout;
+const realClearTimeout = clearTimeout;
+
+/** `ms` 뒤에 `{ limit: true }`로 풀리는 상한과 그 타이머를 끄는 `end`. */
+function limitAfter(ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reached = new Promise<{ limit: true }>((resolve) => {
+    timer = realSetTimeout(() => resolve({ limit: true }), ms);
+  });
+  return { reached, end: () => realClearTimeout(timer) };
+}
+
 /**
- * `check`를 바로 한 번, 그 뒤 `intervalMs`마다 묻는다. 값을 돌려주면(`undefined`는 아직) 그 값으로 끝나고, 던지면 다시 묻지 않고 그 실패로 끝난다.
- * 실패를 아직으로 세면 원인을 버리고 상한까지 기다린다. 상한이 지나면 `timedOut()`의 문구로 실패한다.
- * `vi.waitUntil`은 확인의 실패와 상한을 같은 거절로 돌려주므로, 확인의 실패는 받아 두어 대기를 끝내고 대기가 끝난 뒤 다시 던진다.
+ * `check`를 바로 한 번, 그 뒤 `intervalMs`마다 묻는다. 값을 돌려주면(`undefined`는 아직) 그 값으로 끝나고, 던지면 다시 묻지 않고 그 실패를 그대로 낸다.
+ * 상한(`timeoutMs`)은 확인·간격 대기와 겨루는 상태다: 상한이 먼저 오면 그때의 `what()`으로 `TimeoutFailure`를 던진다. 상한 뒤에 끝난 확인의 결과는 보지 않는다(`within`과 같다).
  */
 export async function pollUntil<T>(
   check: () => T | undefined | Promise<T | undefined>,
   {
     timeoutMs,
     intervalMs,
-    timedOut,
-  }: { timeoutMs: number; intervalMs: number; timedOut: () => string }
+    what,
+  }: { timeoutMs: number; intervalMs: number; what: () => string }
 ): Promise<T> {
-  let seen: { value: T } | { error: unknown } | undefined;
-  await vi
-    .waitUntil(
-      async () => {
-        try {
-          const value = await check();
-          if (value !== undefined) seen = { value };
-        } catch (error) {
-          seen = { error };
-        }
-        return seen !== undefined;
-      },
-      { timeout: timeoutMs, interval: intervalMs }
-    )
-    // 확인의 실패는 위에서 받아 대기를 끝내므로, 여기 오는 것은 상한뿐이다.
-    .catch(() => {
-      throw new Error(timedOut());
-    });
-  if ("error" in seen!) throw seen.error;
-  return seen!.value;
+  const limit = limitAfter(timeoutMs);
+  try {
+    for (;;) {
+      const checked = await Promise.race([
+        (async () => ({ value: await check() }))(),
+        limit.reached,
+      ]);
+      if ("limit" in checked) break;
+      if (checked.value !== undefined) return checked.value;
+      const pause = limitAfter(intervalMs);
+      const paused = await Promise.race([
+        pause.reached.then(() => ({ paused: true })),
+        limit.reached,
+      ]).finally(pause.end);
+      if ("limit" in paused) break;
+    }
+  } finally {
+    limit.end();
+  }
+  throw new TimeoutFailure(what(), timeoutMs);
 }
 
 /**

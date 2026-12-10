@@ -704,8 +704,7 @@ async function waitForPath(child: MainProcess, target: string) {
     {
       timeoutMs: embeddedStartObservedMs,
       intervalMs: 10,
-      timedOut: () =>
-        `${target} did not appear in ${embeddedStartObservedMs}ms: ${child.stderrText()}`,
+      what: () => `${target} did not appear (stderr: ${child.stderrText()})`,
     }
   );
 }
@@ -744,7 +743,7 @@ async function groupEnded(child: ChildProcess, deadline: Deadline) {
       {
         timeoutMs: deadline.remainingMs(),
         intervalMs: 20,
-        timedOut: () =>
+        what: () =>
           `the process group of server ${child.pid} still has members after the server ended`,
       }
     ),
@@ -835,7 +834,7 @@ async function expectGone(postgres: ObservedPostgres, timeout = goneWaitMs) {
   await pollUntil(() => (running(postgres) ? undefined : true), {
     timeoutMs: timeout,
     intervalMs: 20,
-    timedOut: () => `Postgres ${postgres.pid} did not end within ${timeout}ms`,
+    what: () => `Postgres ${postgres.pid} did not end`,
   });
   postgres.ended = true;
 }

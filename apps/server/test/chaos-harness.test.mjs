@@ -137,6 +137,29 @@ const sceneServerReleaseMs =
  * @typedef {Pick<ReturnType<typeof testFolders>, "acquire">} SceneOwner
  */
 
+/** @typedef {{ code: "HOME_NOT_REMOVED", home: string, end: FolderEnd } | { code: "HOME_STILL_THERE", home: string }} SceneHomeDetail */
+
+/** @param {SceneHomeDetail} detail */
+function sceneHomeMessage(detail) {
+  switch (detail.code) {
+    case "HOME_NOT_REMOVED":
+      return `the scene server did not remove its home ${detail.home} (${detail.end})`;
+    case "HOME_STILL_THERE":
+      return `the scene home ${detail.home} is still there although the scene server removed it`;
+  }
+}
+
+/** 장면 서버의 놓기(`acquireSceneServer`)가 홈 지우기를 확인하지 못했다. */
+class SceneHomeFailure extends Error {
+  name = "SceneHomeFailure";
+  /** @param {SceneHomeDetail} detail */
+  constructor(detail) {
+    super(sceneHomeMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
  * `create`는 서버를 만들기만 한다. 놓기는 dispose가 돌려준 홈의 끝과 그 홈의 Postgres를 함께 보고, 확인하지 못하면 소유자가 폴더를 하나도 지우지 않는다.
  * @type {<S extends SceneServer>(by: SceneOwner, home: string, create: () => S, releaseMs?: number) => import("@babojubot/process/test-cleanup").Acquiring<S>}
@@ -157,13 +180,9 @@ function acquireSceneServer(
       await attemptAll([
         () => {
           if (!folderOutcome(end).removed)
-            throw new Error(
-              `the scene server did not remove its home ${home} (${end})`
-            );
+            throw new SceneHomeFailure({ code: "HOME_NOT_REMOVED", home, end });
           if (existsSync(home))
-            throw new Error(
-              `the scene home ${home} is still there although the scene server removed it`
-            );
+            throw new SceneHomeFailure({ code: "HOME_STILL_THERE", home });
         },
         () => confirmHomePostgresEnded(home),
       ]);

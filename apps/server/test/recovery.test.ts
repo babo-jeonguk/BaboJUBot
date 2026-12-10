@@ -608,8 +608,7 @@ async function crashAndRestart(
   await pollUntil(async () => (await committed(before, org.id)) || undefined, {
     timeoutMs: crashCommitSeenMs,
     intervalMs: 25,
-    timedOut: () =>
-      `waited ${crashCommitSeenMs}ms for ${stopAfter} to be committed`,
+    what: () => `${stopAfter} was not seen committed`,
   });
   if (alsoSay) await before.say(org.id, alsoSay);
   child.kill("SIGKILL");
@@ -818,8 +817,7 @@ describe("server start recovery barrier", () => {
           // 본문의 한 단계(`eventuallyMs`, 러너가 `recoveryTestMs`로 세는 값)다.
           timeoutMs: eventuallyMs,
           intervalMs: 25,
-          timedOut: () =>
-            `waited ${eventuallyMs}ms for the early run to end with server_restart`,
+          what: () => "the early run did not end with server_restart",
         }
       );
       const stream = await listen(base);
