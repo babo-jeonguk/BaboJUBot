@@ -107,10 +107,8 @@ describe("waiting for owned waits together", () => {
       () => undefined,
       (error: unknown) => error
     );
-    expect(failure).toBeInstanceOf(AggregateError);
-    expect((failure as AggregateError).errors).toEqual([first, second]);
-    expect((failure as AggregateError).message).toBe(
-      "함께 기다린 일이 실패했다: the first refusal — 그리고 the second refusal"
+    expect(failure).toEqual(
+      failureOf(AggregateError, { errors: [first, second] })
     );
   });
 });

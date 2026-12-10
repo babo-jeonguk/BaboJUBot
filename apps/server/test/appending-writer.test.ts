@@ -56,15 +56,16 @@ it("waits for an append already in progress before it reports stopped", async ()
 
 it("reports a failed append once it has stopped instead of leaving it unhandled", async () => {
   const driven = drivenTestFolders();
-  const held = heldAppend(driven, new Error("ENOENT"));
+  const refused = new Error("ENOENT");
+  const held = heldAppend(driven, refused);
   const writer = keepAppending(driven, "run.log", "더\n", {
     append: held.append,
   });
   await held.arrived();
   held.release();
-  await expect(driven.end(writer)).rejects.toThrow("ENOENT");
+  await expect(driven.end(writer)).rejects.toBe(refused);
   // 같은 실패를 정리도 받는다(본문이 받은 끝의 결과를 정리가 다시 알린다).
-  await expect(driven.cleanup()).rejects.toThrow("ENOENT");
+  await expect(driven.cleanup()).rejects.toBe(refused);
 });
 
 it("fails by name when an append in progress never finishes", async () => {
