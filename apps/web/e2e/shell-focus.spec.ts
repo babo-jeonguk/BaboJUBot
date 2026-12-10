@@ -39,7 +39,7 @@ for (const size of widths) {
     test.use({ viewport: { width: size.width, height: size.height } });
     const mobile = size.width < 768;
 
-    test("moving between screens focuses the new heading and names the screen and organization in the title", async ({
+    test("moving between screens focuses the new heading and names the screen and organization in the title, and live updates do not take a focused input's focus", async ({
       page,
       owner,
     }) => {
@@ -158,7 +158,7 @@ for (const size of widths) {
       await expect(page).toHaveTitle("홈 · BaboJUBot");
     });
 
-    test("the instruction copy tabs use one tab stop, arrow keys and linked panels, and keep the unsaved draft guard", async ({
+    test("the instruction copy tabs use one tab stop, arrow keys and linked panels, keep their focus through a live update, and keep the unsaved draft guard", async ({
       page,
     }) => {
       const org = await createOrganization(page, `사본 탭 ${size.name} 조직`);
@@ -266,7 +266,7 @@ for (const size of widths) {
       await expect(editor).toHaveValue("키보드 전환 초안");
     });
 
-    test("cancelling the stop confirmation with Escape or the cancel button returns focus to the stop button without stopping", async ({
+    test("cancelling the stop confirmation with Escape or the cancel button returns focus to the stop button without stopping, and while sending it cannot be cancelled and closes when the request fails", async ({
       page,
       owner,
     }) => {
