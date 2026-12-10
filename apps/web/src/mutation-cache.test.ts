@@ -13,7 +13,6 @@ type Summary = { id: string; unread: boolean };
 const orgA = "00000000-0000-4000-8000-00000000000a";
 const orgB = "00000000-0000-4000-8000-00000000000b";
 
-/** 시간이 아니라 시험이 놓아줄 때 끝나는 조회 응답. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((r) => {
@@ -37,12 +36,9 @@ afterEach(() => {
 });
 
 /**
- * 화면처럼 그 key를 보고 있는 observer를 붙이고, 놓아줄 때까지 끝나지 않는 조회를 출발시킨다.
- * 출발했는지(조회 함수가 불렸는지)를 기다린 뒤 돌려준다.
- *
- * `release`는 응답을 놓아주고 라이브러리가 그 응답을 다 처리할 때까지 기다린다. 라이브러리는 조회를 출발시킬 때
- * 응답에 결과 처리를 먼저 걸어 두므로, 응답을 기다린 뒤에는 그 처리가 이미 돌았다. 그 조회를 기다리던 observer의
- * fetch는 결과를 캐시에 쓴 뒤에, 취소됐으면 취소 때 끝난다. 둘 다 끝난 뒤의 캐시가 최종 상태다.
+ * `release`는 응답을 놓아주고 라이브러리가 그 응답을 다 처리할 때까지 기다린다. 라이브러리는 조회를 출발시킬 때 응답에 결과 처리를 먼저 걸어 두므로,
+ * 응답을 기다린 뒤에는 그 처리가 이미 돌았다. 그 조회를 기다리던 observer의 fetch는 결과를 캐시에 쓴 뒤에, 취소됐으면 취소 때 끝난다.
+ * 둘 다 끝난 뒤의 캐시가 최종 상태다.
  */
 async function startHeldFetch<T>(queryKey: QueryKey) {
   const response = deferred<T>();
@@ -82,7 +78,6 @@ test("a fetch that started before the write and arrives after it does not overwr
   ]);
   expect(client.getQueryData(key)).toEqual([{ id: "c1", unread: false }]);
 
-  // 먼저 출발한 조회의 서버 응답(읽음 전)이 늦게 도착한다.
   await fetch.release([{ id: "c1", unread: true }]);
 
   expect(client.getQueryData(key)).toEqual([{ id: "c1", unread: false }]);
@@ -135,7 +130,6 @@ test("while the key is loading for the first time the mutation response shows an
 test("fetches of the same kind of key in another organization, and of other keys, are not cancelled and store their results", async () => {
   const key = queryKeys.organization(orgA);
   client.setQueryData(key, { id: orgA, name: "A 이전" });
-  // 같은 조직의 하위 key(대화 목록)와 다른 조직의 같은 종류 key.
   const child = await startHeldFetch<Summary[]>(queryKeys.conversations(orgA));
   const other = await startHeldFetch<{ id: string; name: string }>(
     queryKeys.organization(orgB)

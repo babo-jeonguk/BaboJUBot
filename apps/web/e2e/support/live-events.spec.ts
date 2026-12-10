@@ -27,7 +27,6 @@ test("opening the same page again and again leaves no listener behind", async ({
 test("a page whose stream never sends ready fails within the deadline, naming what it waited for", async ({
   page,
 }) => {
-  // 화면이 Event stream을 열지 못해 ready frame이 오지 않는다.
   await page.addInitScript(() => {
     // 연결을 시작하지 않는 대역. 화면이 쓰는 생성자와 close만 둔다.
     window.WebSocket = class {

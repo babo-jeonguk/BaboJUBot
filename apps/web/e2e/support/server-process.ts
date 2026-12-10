@@ -21,31 +21,16 @@ import {
   hasErrorCode,
 } from "@babojubot/contracts";
 
-// E2E가 직접 띄우고 멈추는 서버 프로세스. 공용 서버(e2e/global-setup.ts)와 테스트마다의 자기 서버(isolated-server.ts)가 같이 쓴다.
-// 서버와 그 폴더는 부른 쪽의 시험 자원 소유자(`withOwner`)가 얻는다.
-// - 제품 폴더와 임시 폴더(TMP)를 소유자가 만든 새 임시 폴더 하나 안에 만들어 넘긴다. 임시 내장 Postgres(BABOJUBOT_EPHEMERAL_DB)의
-//   dataDir도 그 안에 생겨 서버가 남긴 것만 볼 수 있다. 그 폴더는 소유자의 정리가 서버의 끝을 확인한 뒤에만 지운다.
-// - 멈춤: IPC 채널로 띄우고 멈춤 메시지(apps/server/src/stop-request.ts의 `stopRequest`)를 보낸 뒤 종료 코드를 기다린다.
-//   Windows에서는 신호로 정리를 맡길 수 없어(Node의 `kill(신호)`는 강제 종료) 모든 OS에서 이 길을 쓴다.
-// - 성공은 멈추라고 한 뒤 종료 코드 0으로 끝나고, 서버가 띄운 내장 Postgres가 끝났고 그 dataDir를 서버가 지웠을 때다.
-//   폴더를 지워 정리를 대신하지 않는다.
-// - 멈추라고 하기 전에 서버가 끝났으면 종료 코드가 0이어도 실패다. 시한을 넘기면 강제로 끝내고 실패로 알린다.
-//   실패하면(시작하지 못한 서버도) 이 서버와, 잠금 파일이 이 서버의 임시 폴더에 남은 모든 Postgres를 끝내고, 준비 때 읽은
-//   Postgres를 포함해 그들이 끝나기를 기다린다. 잠금 파일이 없는 Postgres는 이 서버의 것인지 확인할 수 없어 끝내지 않는다.
-//   남은 프로세스를 확인하지 못했거나 그래도 살아 있는 프로세스가 있으면 그 사실로 실패한다(소유자는 폴더를 남긴다). 멈춤에
-//   실패한 서버는 남은 것을 모두 끝냈어도 그 실패를 알린다(소유자가 폴더를 남긴다). 실패가 여럿이면 모두 모아 알린다.
+// 제품 폴더와 임시 폴더(TMP)를 소유자가 만든 한 폴더 안에 두어, 임시 내장 Postgres(BABOJUBOT_EPHEMERAL_DB)의 dataDir도 그 안에 생기게 한다.
+// 멈춤은 모든 OS에서 IPC 멈춤 메시지(apps/server/src/stop-request.ts의 `stopRequest`)로 한다: Windows에서는 Node의 `kill(신호)`가 강제 종료다.
+// 성공은 멈추라고 한 뒤 종료 코드 0으로 끝나고 서버가 내장 Postgres를 멈추고 그 dataDir를 지웠을 때다. 폴더를 지워 정리를 대신하지 않는다.
 
 /** apps/server/src/stop-request.ts의 `stopRequest`와 같은 모양. 서버 패키지 코드를 화면 시험에 들이지 않으려고 따로 적는다. */
 const stopRequest = { type: "babojubot:stop" } as const;
 /**
- * 서버를 띄운 뒤 시작 줄을 기다리는 상한. 서버 시작 전체에는 제품 상한이 없어(후속 후보로 #270에 기록) 시험이 정한 값이다. 덮는 단계:
- * - 프로세스 시작과 모듈 읽기: 제품 상한 없음.
- * - 임시 cluster 얻기(`openEphemeralDatabase` → `ephemeralCluster`, 죽은 주인이 남긴 것 치우기 포함): 단계마다 제품 상한이 있다(`@babojubot/db`
- *   시험 쪽 합 `ephemeralClusterWaitMs`).
- * - 내장 Postgres 시작(initdb, `pg_ctl start`): 제품 상한이 있다(`startSeconds` + `pgCtlMarginMs`, 시험 쪽 합 `embeddedStartWaitMs`). 그
- *   상한(75초)은 이 값보다 길다. 이 화면 시험 패키지는 `@babojubot/db`에 기대지 않아 그 이름을 셈하지 않는다. 그보다 늦은 시작은 여기서
- *   시작하지 못한 서버로 실패하고, 소유자가 서버를 끝낸 뒤 그 끝을 확인한다.
- * - migration과 HTTP 서버 듣기(`startServer`): 제품 상한 없음.
+ * 서버를 띄운 뒤 시작 줄을 기다리는 상한. 서버 시작 전체에는 제품 상한이 없어 시험이 정한다(프로세스 시작·migration·HTTP 듣기는 상한 없음).
+ * 임시 cluster 얻기와 내장 Postgres 시작에는 제품 상한이 있고, 내장 Postgres 시작의 상한(75초)은 이 값보다 길다.
+ * 이 패키지는 `@babojubot/db`에 기대지 않아 그 이름을 셈하지 않는다. 그보다 늦은 시작은 시작하지 못한 서버로 실패한다.
  */
 const readyTimeoutMs = 60_000;
 /** 서버가 끝난 뒤 그 출력이 끝나기를 기다리는 상한(시작 줄이 늦게 닿을 수 있다). */
@@ -54,7 +39,6 @@ const readyOutputEndMs = 10_000;
 const exitAfterOutputEndMs = 10_000;
 /** 서버의 정리 시한. 기다리는 쪽은 그보다 길게 기다려, 서버가 스스로 끝나며 내장 Postgres를 멈출 기회를 준다. */
 export const serverShutdownMs = 10_000;
-/** 멈춤 요청을 받은 서버가 스스로 끝나기를 기다리는 상한(서버의 정리 시한에 여유). */
 export const exitWaitMs = serverShutdownMs + outerMarginMs;
 const killWaitMs = 5_000;
 /**
@@ -83,16 +67,14 @@ export const serverScopeMs =
 type Exit = { code: number | null; signal: string | null };
 
 export type ServerProcess = {
-  /** 시작 줄(`BaboJUBot server on <url> (…)`)의 주소. */
   url: string;
   pid: number;
-  /** 서버가 띄운 임시 내장 Postgres의 프로세스 ID. */
   postgresPid: number;
-  /** 제품 폴더와 임시 폴더를 담은 폴더. 소유자의 정리가 서버의 끝을 확인한 뒤 지운다. */
+  /** 제품 폴더와 임시 폴더를 담은 폴더. */
   folder: string;
   /**
-   * 서버 프로세스(소유자가 얻은 것). 시험 중간에 멈추려면 소유자의 `end(child)`를 부른다(정리도 같은 끝의 결과를 받는다). 바깥에서
-   * 서버를 건드리는 helper 시험(server-process.spec.ts·isolated-server.spec.ts)과 시계 서버의 IPC만 직접 쓴다.
+   * 시험 중간에 멈추려면 소유자의 `end(child)`를 부른다(정리도 같은 끝의 결과를 받는다).
+   * 바깥에서 서버를 건드리는 helper 시험(server-process.spec.ts·isolated-server.spec.ts)과 시계 서버의 IPC만 직접 쓴다.
    */
   child: ChildProcess;
 };
@@ -120,15 +102,12 @@ function inheritedEnv() {
   return env;
 }
 
-/** 서버를 얻는 소유자의 면. */
 export type ServerOwner = Pick<ResourceOwner, "acquire" | "make" | "within">;
 
 /**
- * `entry`(서버 진입점)를 임시 내장 Postgres로 띄우고 시작 줄을 기다린다. 서버와 그 폴더는 `owner`가 얻는다: 정리가 서버를 멈추고
- * 남은 것의 끝을 확인한 뒤에만 폴더를 지운다. `env`는 위에서 정한 것 말고 더 넘길 서버 설정이다. 시작하지 못하면 그 까닭(출력·끝
- * 코드)으로 던지고, 띄운 것은 소유자의 정리가 실패 정리로 끝낸다. `stopFailureExpected`는 멈춤의 실패를 기대하는 helper 시험만 준다:
- * 그때는 멈춤이 실패해도 남은 것이 모두 끝났음을 다른 길로 확인하면(`failedRelease`) 끝난 것으로 보고 폴더를 지운다. 실패는 시험이
- * 청한 끝(`owner.end(child)`)이 받는다.
+ * `env`는 이 함수가 정하는 서버 설정(HOST·PORT·임시 폴더 등) 말고 더 넘길 것이다. 시작하지 못하면 그 까닭(출력·끝 코드)으로 던지고, 띄운 것은 소유자의 정리가 실패 정리로 끝낸다.
+ * `stopFailureExpected`는 멈춤의 실패를 기대하는 helper 시험만 준다: 그때는 멈춤이 실패해도 남은 것이 모두 끝났음을 다른 길로
+ * 확인하면(`failedRelease`) 끝난 것으로 보고 폴더를 지운다. 실패는 시험이 청한 끝(`owner.end(child)`)이 받는다.
  */
 export async function startServerProcess(
   owner: ServerOwner,
@@ -144,7 +123,6 @@ export async function startServerProcess(
     stopFailureExpected?: boolean;
   }
 ): Promise<ServerProcess> {
-  /** 서버가 시작 줄에 쓰는 주소. 줄의 나머지(괄호 안)는 시작 정보다. */
   const readyPattern = /^BaboJUBot server on (https?:\/\/\S+) \(.*\)$/;
   const folder = await owner.within(
     owner.make("babojubot-e2e-"),
@@ -159,9 +137,8 @@ export async function startServerProcess(
   let stderr = "";
   const output = () =>
     `stdout=${JSON.stringify(stdout)} stderr=${JSON.stringify(stderr)}`;
-  /** 띄운 서버의 끝(종료 관찰). 띄운 순간부터 듣는다: 시작 전에 끝나도 놓치지 않는다. 시작 실패의 까닭·멈추기·실패 정리가 늘 기다린다. */
+  /** 띄운 순간부터 종료를 듣는다: 시작 전에 끝나도 놓치지 않는다. */
   const watched: { exited?: Promise<Exit> } = {};
-  /** 시작 줄을 받고 Postgres pid를 읽은 서버만 정상 멈춤으로 놓는다. 그 전에 실패한 서버는 실패 정리로만 끝낸다. */
   const started: { postgresPid?: number } = {};
   const child = owner.acquire(
     () => {
@@ -212,10 +189,7 @@ export async function startServerProcess(
     return watched.exited;
   }
 
-  /**
-   * 서버를 놓는다. 시작한 서버는 멈추라고 하고 정리를 확인한다. 그 길이 실패했거나 시작하지 못한 서버는 남은 것을 끝내고(실패 정리)
-   * 그 끝을 확인한다. 멈춤의 실패와 확인하지 못한 것을 모아 던진다. 시작하지 못한 서버의 시작 실패는 부른 쪽이 이미 받았다.
-   */
+  /** 시작하지 못한 서버의 시작 실패는 부른 쪽이 이미 받았으므로 실패 정리에 넘기지 않는다. */
   async function endServer(spawned: ChildProcess, deadline: Deadline) {
     const { postgresPid } = started;
     if (postgresPid === undefined) return forcedEnd(spawned, deadline, []);
@@ -244,11 +218,8 @@ export async function startServerProcess(
   }
 
   /**
-   * 실패한 뒤 정리한다. 이 서버와, 이 서버의 임시 폴더에 잠금 파일을 남긴 모든 Postgres를 강제로 끝내고, 준비 때 읽은
-   * Postgres까지 끝나기를 기다린다. 잠금 파일이 없는 pid는 이 서버의 Postgres인지 확인할 수 없어 끝내지 않고 기다리기만 한다.
-   * 남은 프로세스가 있거나 남은 프로세스를 확인하지 못했으면 그 사실을 `failures`에 더한다. 모은 실패가 있으면 모두 던지고(소유자가
-   * 폴더를 남긴다), 없으면(시작하지 못한 서버의 끝을 모두 확인했으면) 끝난다. 각 단계는 `attempt`로 감싸 한 단계가 실패해도 다음
-   * 단계를 한다.
+   * 잠금 파일이 없는 pid는 이 서버의 Postgres인지 확인할 수 없어 끝내지 않고 기다리기만 한다.
+   * 모은 실패가 있으면 모두 던져 소유자가 폴더를 남기게 한다.
    */
   async function forcedEnd(
     spawned: ChildProcess,
@@ -262,8 +233,6 @@ export async function startServerProcess(
         async () => {
           if (spawned.exitCode === null && spawned.signalCode === null)
             spawned.kill("SIGKILL");
-          // 끝나기를 기한 안에 확인하지 못하면 그 이유로 실패를 남긴다(아래 남은 프로세스 확인과 별도로). 자식의 `error`로 거절하면
-          // 그 원인을 남긴다.
           await deadline.within(exitOf(), `${label}가 SIGKILL 뒤 끝나기`);
         },
         async () => {
@@ -271,7 +240,6 @@ export async function startServerProcess(
         },
       ]))
     );
-    // 이미 끝난 것(ESRCH)은 넘어가고, 보내지 못한 것은 실패로 남긴다.
     failures.push(
       ...(await attemptEach(
         (locked ?? []).map((pid) => () => {
@@ -279,8 +247,7 @@ export async function startServerProcess(
         })
       ))
     );
-    // 준비 때 읽은 pid는 잠금 파일이 지워져도 이 서버의 Postgres다. 끝내지는 않고, 끝나기를 기다린다. 대상마다 따로 기다려, 한
-    // 대상의 조회가 실패해도 나머지가 끝나기를 기다린다.
+    // 준비 때 읽은 pid는 잠금 파일이 지워져도 이 서버의 Postgres다. 끝내지는 않고, 끝나기를 기다린다.
     const awaited = [
       ...new Set([
         ...(locked ?? []),
@@ -298,7 +265,7 @@ export async function startServerProcess(
         )
       ))
     );
-    // 대상마다 따로 조회한다. 조회하지 못한 대상(권한·I/O 오류)은 끝났다고 보지 않고 `left`를 `undefined`로 둔다.
+    // 조회하지 못한 대상(권한·I/O 오류)은 끝났다고 보지 않는다.
     let left: number[] | undefined = [];
     failures.push(
       ...(await attemptEach(
@@ -342,10 +309,7 @@ export async function startServerProcess(
       throw combinedFailure(failures, `${label} could not be cleaned up`);
   }
 
-  /**
-   * 멈춤이 실패한 서버의 끝을 다른 길로 확인한다(멈춤의 실패를 기대하는 helper 시험의 판정): 서버가 끝났고, 이 서버의 임시 폴더에
-   * 잠금 파일을 남긴 Postgres가 없고, 준비 때 읽은 Postgres도 끝났다. 하나라도 아니면 그 까닭으로 던진다.
-   */
+  /** 멈춤의 실패를 기대하는 helper 시험에서, 멈춤이 실패한 서버가 끝났는지 다른 길로 확인한다. */
   function confirmEnded(spawned: ChildProcess) {
     if (spawned.exitCode === null && spawned.signalCode === null)
       throw new Error(`${label}(pid ${spawned.pid})가 아직 돈다`);
@@ -382,11 +346,7 @@ export async function startServerProcess(
     child,
   };
 
-  /**
-   * 시작 줄을 받지 못한 까닭. 이미 끝난 서버는 출력이 끝났는지와 상관없이 그 끝(종료 코드)으로 "시작 전에 끝났다"를 알린다(출력을
-   * 물려받은 자손이 출력을 쥐어도 종료 코드는 원인이다). 출력은 끝났는데 종료가 아직 닿지 않은 서버는 그 끝을 상한 안에서 받아 같이
-   * 알리고, 끝나지도 출력이 끝나지도 않은 서버는 시작하지 않은 것으로 알린다. 시작 줄 기다림의 실패는 원인(`cause`)으로 둔다.
-   */
+  /** 이미 끝난 서버는 출력이 끝났는지와 상관없이 종료 코드로 알린다: 출력을 물려받은 자손이 출력을 쥐어도 종료 코드가 원인이다. */
   async function startFailure(spawned: ChildProcess, error: unknown) {
     if (spawned.exitCode !== null || spawned.signalCode !== null)
       return endedBeforeStart(
@@ -412,7 +372,6 @@ export async function startServerProcess(
     return endedBeforeStart(ended, error);
   }
 
-  /** 시작 줄 전에 끝난 서버의 실패. 끝(종료 코드·신호)과 출력을 적고, 시작 줄 기다림의 실패를 원인으로 둔다. */
   function endedBeforeStart(ended: Exit, error: unknown) {
     return new Error(
       `${label}가 시작 전에 끝났다(code ${ended.code}, signal ${ended.signal}): ${output()}`,
@@ -421,10 +380,6 @@ export async function startServerProcess(
   }
 }
 
-/**
- * 멈춤 메시지로 정리를 맡기고 시한 안에 끝나기를 기다린다. 시한은 요청을 보내는 일부터 덮는다. 넘기면 강제로 끝내고 실패로 알린다.
- */
-/** 멈추기가 자식에게서 쓰는 것만. */
 export type StoppableChild = {
   readonly exitCode: number | null;
   readonly signalCode: NodeJS.Signals | null;
@@ -442,7 +397,6 @@ export async function stopChild(
     killWaitMs,
   }
 ) {
-  // 서버는 멈추라고 할 때까지 살아 있어야 한다. 그 전에 끝났으면 종료 코드가 0이어도 이상이다.
   if (child.exitCode !== null || child.signalCode !== null)
     throw new Error(
       `${label}가 멈추라고 하기 전에 끝났다(code ${child.exitCode}, signal ${child.signalCode}): ${output()}`
@@ -453,7 +407,7 @@ export async function stopChild(
       if (error) resolve(error);
     })
   );
-  // 시한은 거절로 끝난다(공용 within). 시한을 이행으로 접으면 그 뒤 종료 관찰의 거절이 아무 데도 닿지 않는다(#286 항목 21).
+  // 시한은 거절로 끝난다(공용 within). 시한을 이행으로 접으면 그 뒤 종료 관찰의 거절이 아무 데도 닿지 않는다.
   let stopped: "exited" | Error;
   try {
     stopped = await within(
@@ -462,8 +416,6 @@ export async function stopChild(
       `${label} did not end after the stop request`
     );
   } catch (error) {
-    // 시한 안에 끝나지 않았다. 그 실패를 먼저 만들어 두고, 강제로 끝내기와 그 끝 확인을 모두 시도한다. 끝 확인이 실패해도 첫 실패를
-    // 잃지 않고 함께 알린다(CODING_STANDARDS.md#제품-코드, 독립 단계의 실패를 모아 던지기).
     const unstopped = new Error(
       `${label}가 멈춤 요청 뒤 ${limits.exitWaitMs}ms 안에 끝나지 않아 강제로 끝냈다: ${output()}`,
       { cause: error }
@@ -497,7 +449,6 @@ export async function stopChild(
       `${label}가 멈추라고 하기 전에 끝났다(code ${early.code}, signal ${early.signal}): ${output()}`
     );
   }
-  // 종료가 먼저 왔다. 이미 정해진 그 결과를 읽는다.
   const exit = await exited;
   if (exit.code !== 0)
     throw new Error(
@@ -511,9 +462,8 @@ function temporaryPostgresEntries(temp: string) {
 }
 
 /**
- * 이 서버의 임시 폴더에 잠금 파일(postmaster.pid)이 남은 Postgres 프로세스 ID들. Postgres는 정상 정지할 때 postmaster.pid를
- * 지우므로, 잠금 파일이 이 서버의 임시 폴더에 남아 있으면 그 Postgres는 이 서버가 띄운 것이다. 이미 정상 정지한 Postgres는
- * pid가 다시 쓰였어도 대상이 되지 않는다.
+ * Postgres는 정상 정지할 때 postmaster.pid를 지우므로, 잠금 파일이 이 서버의 임시 폴더에 남아 있으면 그 Postgres는 이 서버가 띄운 것이다.
+ * 이미 정상 정지한 Postgres는 pid가 다시 쓰였어도 대상이 되지 않는다.
  */
 function lockedPostgresPids(temp: string) {
   const pids: number[] = [];
@@ -538,7 +488,6 @@ function lockedPostgresPids(temp: string) {
   return pids;
 }
 
-/** 준비된 서버가 띄운 임시 내장 Postgres의 프로세스 ID(임시 폴더의 잠금 파일). */
 function readPostgresPid(temp: string) {
   const dirs = temporaryPostgresEntries(temp).filter(
     (name) => !name.endsWith(".owner")
@@ -554,12 +503,10 @@ function readPostgresPid(temp: string) {
   return pid;
 }
 
-/** 프로세스가 아직 있는가. "프로세스 없음"만 끝난 것으로 보고, 다른 조회 실패는 pid·원인과 함께 던진다. */
 export const alive = processAlive;
 
 /**
- * 프로세스가 `ms` 안에 사라지면 true, 아니면 false. 이 서버가 띄우지 않은 Postgres 후손은 종료를 알릴 수단이 없어 상태를 다시 확인한다.
- * 첫 확인은 바로 하고, 아직 살아 있을 때만 50ms 뒤 다시 확인한다. 어느 pid가 남았는지는 부른 쪽이 알린다. 조회가 실패하면 그 원인으로 거절한다.
+ * 이 서버가 띄우지 않은 Postgres 후손은 종료를 알릴 수단이 없어 상태를 다시 확인한다. 어느 pid가 남았는지는 부른 쪽이 알린다.
  * Playwright 전역 준비·정리에서도 돌아 `expect.poll` 대신 상한을 직접 둔다.
  */
 export function gone(pid: number, ms: number) {

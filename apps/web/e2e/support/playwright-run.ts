@@ -36,12 +36,6 @@ function runEnv(prefix: string, env: Record<string, string>) {
   return { ...inherited, ...env };
 }
 
-/**
- * `config`로 Playwright를 돌리고 종료 코드와 출력(stdout·stderr)을 돌려준다. `args`는 `test` 뒤에 붙는다(파일 거르기 등).
- * `env`는 안쪽 실행이 읽는 시험 전용 키 전부이며 모두 `prefix`로 시작한다. 그 밖의 `prefix` 키는 안쪽 실행에 없다.
- * `timeoutMs`가 지나면 안쪽 실행을 끝내고 실패로 알린다. 안쪽 실행은 띄운 순간부터 시험의 소유자(`owner`)가 맡는다: 본문이 어디서
- * 실패하거나 시한을 넘겨도 정리가 끄고 그 끝을 확인한 뒤에야 안쪽 실행이 쓰는 폴더를 지운다.
- */
 export async function runPlaywright(
   owner: Pick<ResourceOwner, "ownChild">,
   options: {
@@ -79,11 +73,9 @@ export const playwrightStartMs = 30_000;
 export const runToEndStopMs = 10_000;
 
 /**
- * 띄운 자식(stdout·stderr가 파이프)을 끝까지 돌려 종료 코드와 출력(`output`은 stdout·stderr를 받은 차례대로, `stdout`은 표준
- * 출력만)을 돌려준다. 끝은 종료와 출력의 끝을 함께 본다(`exit` 때는 출력이 아직 열려 있을 수 있다, Node 문서 child_process `'exit'`).
- * 그 대기가 어떤 이유로든(`timeoutMs` 시한, 출력 읽기 오류, 시작 실패) 끝나지 않으면 자식을 끄고, 그 종료와 출력 닫힘을 각각 상한 안에
- * 확인한 뒤 원래 실패와 끄기의 실패를 함께(`cause`) 그때까지의 출력과 알린다(#287 리뷰 STD-3). 출력이 닫히지 않으면 그 출력을 물려받은 자손이 남은 것이다.
- * 띄운 직후 넘겨받아 자식을 남기는 길이 없다.
+ * 끝은 종료와 출력의 끝을 함께 본다(`exit` 때는 출력이 아직 열려 있을 수 있다, Node 문서 child_process `'exit'`). `output`은 stdout·stderr를 받은 차례대로다.
+ * 대기가 어떤 이유로든(`timeoutMs` 시한, 출력 읽기 오류, 시작 실패) 끝나지 않으면 자식을 끄고, 그 종료와 출력 닫힘을 각각 상한 안에 확인한다.
+ * 출력이 닫히지 않으면 그 출력을 물려받은 자손이 남은 것이다.
  */
 export async function runToEnd(
   child: ChildProcess,
@@ -140,7 +132,6 @@ export async function runToEnd(
               `${what}: the output of the stopped child did not close`
             ),
         ]);
-  // 원인(대기의 실패와 끄기의 실패)은 cause에, 그때까지의 출력은 문구에 둔다.
   throw new Error(`${what} did not run to its end. Output so far:\n${output}`, {
     cause: combinedFailure(
       [outcome.failure, ...failures],

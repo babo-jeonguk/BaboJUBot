@@ -32,7 +32,6 @@ describe("Markdown", () => {
         "```",
       ].join("\n")
     );
-    // 화면 h1·구역 h2 아래에 놓이게 두 단계 내린다.
     expect(out).toContain('<h3 class="md-h1">제목</h3>');
     expect(out).toContain('<h4 class="md-h2">소제목</h4>');
     expect(out).toContain("<strong>굵게</strong>");
@@ -77,7 +76,6 @@ describe("Markdown", () => {
       '<a href="https://example.com" target="_blank" rel="noopener noreferrer">바깥</a>'
     );
     expect(out).toContain('<a href="/orgs/a">안</a>');
-    // 바깥 이미지는 불러오지 않고 링크로 둔다.
     expect(out).not.toContain("<img");
     expect(out).toContain(
       '<a href="https://example.com/a.png" target="_blank" rel="noopener noreferrer">그림</a>'

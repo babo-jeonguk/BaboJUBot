@@ -112,7 +112,6 @@ test("rooms stay in creation order whatever needs attention or runs, and only cl
   const done = org(4, "completed");
   const stopped = org(5, "stopped");
   const latest = org(6, "result_review");
-  // 응답 순서가 섞여 와도 만든 순서로 놓는다.
   const home = arrangeHome(
     overview([latest, stopped, third, first, done, second]),
     [
@@ -158,7 +157,6 @@ test("where each agent is: the Lead waiting for the owner stands with the decisi
     state: "작업자 추가 승인 외 1 기다림",
     lounge: false,
   });
-  // 작업자는 결정을 기다리지 않는다.
   expect(placeOf(agent(1), room)).toMatchObject({
     lounge: true,
     pose: "away",

@@ -3,11 +3,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 /**
- * 확대한 브라우저가 시작하기를 기다리는 상한(Playwright `launchPersistentContext`의 `timeout`으로 넘긴다). 평소 몇 초 안에 뜬다.
+ * 확대한 브라우저가 시작하기를 기다리는 상한. 평소 몇 초 안에 뜬다.
  * 부르는 쪽이 이 시작을 소유자의 획득으로 기다리는 시한은 이 값에 바깥 여유를 더한다.
  */
 export const zoomedLaunchMs = 30_000;
-/** 확대한 브라우저를 닫는 상한. 시작에 쓰는 상한과 같다. */
 export const zoomedCloseMs = zoomedLaunchMs;
 
 /**

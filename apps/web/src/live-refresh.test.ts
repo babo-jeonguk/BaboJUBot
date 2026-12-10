@@ -36,7 +36,6 @@ function fakeServer() {
         })
       );
     },
-    /** 가장 오래 기다린 요청에 응답한다. */
     async release(ok = true) {
       await vi.waitFor(() => expect(gates.length).toBeGreaterThan(0));
       const gate = gates.shift()!;
@@ -88,7 +87,6 @@ function observe(queryKey: readonly unknown[], queryFn: () => Promise<number>) {
   return unsubscribe;
 }
 
-/** 관찰점(`onQueued`)이 알린 목록을 차례로 남긴다. */
 let queuedSeen: string[][];
 function startLiveRefresh() {
   queuedSeen = [];
@@ -141,7 +139,6 @@ describe("live refresh", () => {
     const key = ["organizations", "a"];
     observe(key, server.queryFn);
     await server.release();
-    // 화면 이동·focus 등으로 Event 이전에 시작된 조회.
     const earlier = awaitedLater(client.refetchQueries({ queryKey: key }));
     await flush();
     const live = startLiveRefresh();
@@ -263,7 +260,6 @@ describe("live refresh", () => {
     expect(data(key)).toBe(2);
     expect(client.getQueryState(key)?.status).toBe("success");
 
-    // 오류 뒤에도 다음 신호를 받는다.
     server.version = 3;
     live.refresh({ queryKey: key });
     await server.release();

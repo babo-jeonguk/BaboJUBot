@@ -19,7 +19,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** `body`를 오류 응답 본문으로 돌려주는 서버에 요청해 던져진 오류를 받는다. */
 async function failureFor(body: string, status = 409) {
   vi.stubGlobal("fetch", async () => new Response(body, { status }));
   const error: unknown = await request(z.unknown(), "/api/x").catch(

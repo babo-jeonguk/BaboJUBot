@@ -18,7 +18,6 @@ export type Entry =
       thresholdTokens: number | undefined;
     };
 
-/** 바깥 시험이 읽을 기록 파일(SHARED_SETTINGS_RUN_LOG)에 한 줄을 더한다. 안쪽 실행이 끝난 뒤에 읽으므로 바로 적는다. */
 export function record(entry: Entry) {
   appendFileSync(
     process.env.SHARED_SETTINGS_RUN_LOG!,
@@ -51,7 +50,6 @@ export const test = base.extend<{ failingPut: string | undefined }>({
   },
 });
 
-/** API로 전역 설정을 바꾸고, 화면에서 압축 기준 저장을 붙잡은 채 화면을 다시 연다. 붙잡은 저장은 서버에 가지 않았다. */
 export async function leaveSettingsMidSave(
   page: Page,
   request: APIRequestContext,
@@ -74,7 +72,7 @@ export async function leaveSettingsMidSave(
   ];
   for (const [path, data] of changes)
     expect((await request.put(path, { data })).status()).toBe(200);
-  // 성공 응답만으로는 저장됐는지 모른다. 서버에 저장된 값으로 확인한다. 저장되지 않았으면 되돌리기를 시험하지 못한다.
+  // 성공 응답만으로는 저장됐는지 모르고, 저장되지 않았으면 되돌리기를 시험하지 못한다.
   expect(await readSettings(request), "바꾼 전역 설정").toMatchObject({
     leadDefault: { provider: "fake-2", model: "fake-2-max" },
     workerDefault: { provider: "fake-2", model: null },
