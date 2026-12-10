@@ -587,9 +587,9 @@ export function acquireTreeCall<T>(
   ms: number
 ) {
   // 정리는 획득 확인에서 호출의 끝을 `ms` 안에 한 번 기다린다. 끝 확인 단계는 그 뒤에 돌아 기다리지 않고 남은 결과만 읽는다: 결과가
-  // 없으면 획득 확인이 이미 끝나지 않음을 알렸다.
+  // 없으면 획득 확인이 이미 끝나지 않음을 알렸다. 동기로 던진 호출도 거절로 만들어 그 결과가 같은 판정을 탄다.
   const ended: { failure?: unknown } = {};
-  const calling = acquireRun(owner, call, what, {
+  const calling = acquireRun(owner, async () => call(), what, {
     startMs: ms,
     endConfirmedBy: async () => {
       if ("failure" in ended && stoppedTreeUnconfirmed(ended.failure))
