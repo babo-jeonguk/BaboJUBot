@@ -111,7 +111,22 @@ Locations of CI verdict and reporting scripts are listed in [Code Map: Dev Envir
 - If `DATABASE_URL` is set, the server connects to that external Postgres instance. Otherwise it starts embedded Postgres under `postgres` inside `BABOJUBOT_HOME` (default: a Git-ignored local data folder in the repository; defined in [`apps/server/src/main.ts`](apps/server/src/main.ts)). Both paths run the same migrations on startup.
 - **One server per `BABOJUBOT_HOME`:** Embedded Postgres blocks a second server on the same folder, but running with `DATABASE_URL` or `BABOJUBOT_EPHEMERAL_DB=1` does not. Launching a second server on the same `BABOJUBOT_HOME` lets the newer server's startup cleanup delete containers and process records belonging to the first server, and organization login slots are not coordinated across servers.
 - For production-style operation, run `pnpm build` followed by `DATABASE_URL=… pnpm start` so the server serves both the API and the built dashboard.
-- Other server environment variables (`PORT`, `HOST`, `EMBEDDED_POSTGRES_PORT`, `BABOJUBOT_SHUTDOWN_TIMEOUT_MS`, `BABOJUBOT_FAKE_PROVIDERS`) are documented at the top of [`apps/server/src/main.ts`](apps/server/src/main.ts). Shutdown and data-folder behavior is detailed in [Current Implementation](docs/current-implementation.md#server-shutdown-and-data-directory). The technology stack follows [ADR-0004](docs/adr/0004-paperclip-aligned-stack.md).
+- Shutdown and data-folder behavior is detailed in [Current Implementation](docs/current-implementation.md#server-shutdown-and-data-directory). The technology stack follows [ADR-0004](docs/adr/0004-paperclip-aligned-stack.md).
+
+| Variable | Meaning & Default |
+| --- | --- |
+| `PORT` | Server listening port (default: `3100`). Setting `0` picks a free port on startup. |
+| `HOST` | Bind host (default: `127.0.0.1`). The Owner API has no authentication, so binding an external address exposes the API and Event stream to anyone on that network (see [Local trusted Owner API](docs/current-implementation.md#guarantees-and-unverified-scope)). |
+| `EMBEDDED_POSTGRES_PORT` | Embedded Postgres port (default: `54329`). Setting `0` picks a free port on startup. |
+| `BABOJUBOT_EPHEMERAL_DB=1` | Temporary embedded Postgres instance (E2E), deleted when the server exits. |
+| `BABOJUBOT_FAKE_PROVIDERS` | Number of fake Provider connections (default: `1`). Values of `2` or more add connections starting from `fake-2` (`가짜 프로바이더 2`) (E2E). |
+| `BABOJUBOT_FAKE_PROVIDER_SETTINGS` | Per-connection JSON settings for fake Providers: capabilities, readiness, usage, steer response, and login command (E2E). Example: `{"fake-2":{"capabilities":{"steer":false},"readiness":{"status":"not_ready","reason":"product_login_missing"}}}`. |
+| `BABOJUBOT_SHUTDOWN_TIMEOUT_MS` | Deadline in ms from a shutdown signal to process exit: integer `1`–`2147483647` (default: `30000`; other values prevent server startup). With embedded Postgres, cleanup is cut short so an emergency Postgres stop share (up to `1.5s`, at most half the timeout) remains within the deadline. Set stop timeouts for any tool wrapping the server (Docker, Kubernetes, Playwright) longer than this value: if it force-kills the server first, embedded Postgres remains and the next startup stops it cleanly. |
+| `BABOJUBOT_DOCKER_COMMAND` | Docker executable used by `격리 실행` (default: `docker`). Docker is used only when `격리 실행` is enabled. |
+| `BABOJUBOT_CONTAINER_IMAGE` | Shared container image for `격리 실행` (default: `babojubot-runner`, built from `docker/runner`; see [Image Build](docs/providers.md#probe-verification-image-build-and-platform-constraints)). |
+| `BABOJUBOT_MODEL_DESTINATIONS` | JSON array of extra model/login destinations (contracts `Destination`) opened for all connections, e.g., `[{"host":"models.lan","port":8000,"addresses":["10.0.0.5"]}]`. Added to each connection's required destinations and open before Initial Research Approval. |
+
+For `BABOJUBOT_PROVIDERS`, see [Real Provider Connections](docs/providers.md).
 
 ## Verification
 
