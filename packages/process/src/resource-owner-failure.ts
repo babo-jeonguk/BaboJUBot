@@ -38,8 +38,7 @@ export type TestResourceFailureDetail =
 
 type TestResourceFailureCode = TestResourceFailureDetail["code"];
 
-/** 기한이 지난 정리 단계의 글에서 기다리던 단계를 뺀 앞부분. */
-export function deadlineSummary(
+function deadlineSummary(
   stage: TestResourceDeadlineStage,
   what: string,
   ms: number
@@ -60,7 +59,7 @@ function timedOut(detail: TimeoutDetail) {
     case "release":
     case "judgement":
     case "release after the end":
-      return `${deadlineSummary(detail.stage, what, ms)}${stagesNamed(detail.waiting)}`;
+      return deadlineSummary(detail.stage, what, ms);
     case "acquisition":
       return `the acquisition of ${what} did not end within ${ms} ms`;
     case "acquisition on the real clock":
@@ -72,7 +71,8 @@ function timedOut(detail: TimeoutDetail) {
   }
 }
 
-export function testResourceMessage(detail: TestResourceFailureDetail) {
+/** 실패의 글에서 기다리던 단계를 뺀 앞부분. 기다리던 단계를 담지 않는 실패는 글 전체다. */
+function testResourceSummary(detail: TestResourceFailureDetail) {
   switch (detail.code) {
     case "CLOSED":
       return "the test folders were already cleaned up";
@@ -93,13 +93,23 @@ export function testResourceMessage(detail: TestResourceFailureDetail) {
   }
 }
 
+export function testResourceMessage(detail: TestResourceFailureDetail) {
+  const summary = testResourceSummary(detail);
+  return "waiting" in detail
+    ? `${summary}${stagesNamed(detail.waiting)}`
+    : summary;
+}
+
 /** 시험 자원 소유자(`testFolders`)의 실패. `what`은 획득에 준 이름이거나 부른 쪽이 준 기다림의 이름이다. */
 export class TestResourceFailure extends Error {
   override readonly name = "TestResourceFailure";
   readonly code: TestResourceFailureCode;
   readonly detail: TestResourceFailureDetail;
+  /** 글에서 기다리던 단계를 뺀 앞부분(기한이 지난 정리 단계가 아니면 글 전체). */
+  readonly summary: string;
   constructor(detail: TestResourceFailureDetail, options?: ErrorOptions) {
     super(testResourceMessage(detail), options);
+    this.summary = testResourceSummary(detail);
     this.code = detail.code;
     this.detail = detail;
   }

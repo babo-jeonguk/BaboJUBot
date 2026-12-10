@@ -103,20 +103,29 @@ export class DeadlineFailure extends Error {
   readonly what: string;
   readonly ms: number;
   readonly waiting: readonly WaitingStage[];
+  /** 글에서 기다리던 단계를 뺀 앞부분. */
+  readonly summary: string;
   constructor(what: string, ms: number, waiting: readonly WaitingStage[]) {
-    super(`${deadlineSummary(what, ms)}${stagesNamed(waiting)}`);
+    const summary = deadlineSummary(what, ms);
+    super(`${summary}${stagesNamed(waiting)}`);
+    this.summary = summary;
     this.what = what;
     this.ms = ms;
     this.waiting = waiting;
   }
 }
 
+/** 기한이 지날 때 내는 실패. `summary`는 그 글에서 기다리던 단계를 뺀 앞부분으로, 함께 알리는 실패와 늦은 실패의 글에 쓴다. */
+export type ExpiredFailure = Error & { readonly summary: string };
+
 /** 기한이 지난 뒤에 아직 돌던 단계가 실패했다. `expired`는 그 기한의 실패다. */
 export class LateStageFailure extends Error {
   override readonly name = "LateStageFailure";
   readonly expired: Error;
-  constructor(expired: Error, summary: string, cause: unknown) {
-    super(`${summary}, and a stage still running failed afterwards`, { cause });
+  constructor(expired: ExpiredFailure, cause: unknown) {
+    super(`${expired.summary}, and a stage still running failed afterwards`, {
+      cause,
+    });
     this.expired = expired;
   }
 }
@@ -135,26 +144,23 @@ export function withinDeadline<T>(
   { lateFailure = uncaught }: { lateFailure?: LateFailure } = {}
 ): Promise<T> {
   return deadlineOf(ms, run, {
-    summary: deadlineSummary(what, ms),
     expired: (waiting) => new DeadlineFailure(what, ms, waiting),
     lateFailure,
   });
 }
 
 /**
- * 패키지 안 seam: 기한이 지나면 부른 module이 만든 실패(`expired`, 그때 기다리던 단계)로 거절한다. `summary`는 그 실패의 글에서 기다리던
- * 단계를 뺀 것으로, 함께 알리는 실패와 늦은 실패의 글에 쓴다. 패키지 exports에 넣지 않는다.
+ * 패키지 안 seam: 기한이 지나면 부른 module이 만든 실패(`expired`, 그때 기다리던 단계)로 거절한다. 함께 알리는 실패와 늦은 실패의 글은
+ * 그 실패의 `summary`로 쓴다. 패키지 exports에 넣지 않는다.
  */
 export async function deadlineOf<T>(
   ms: number,
   run: (deadline: Deadline) => Promise<T>,
   {
-    summary,
     expired: expiredFailure,
     lateFailure = uncaught,
   }: {
-    summary: string;
-    expired: (waiting: readonly WaitingStage[]) => Error;
+    expired: (waiting: readonly WaitingStage[]) => ExpiredFailure;
     lateFailure?: LateFailure;
   }
 ): Promise<T> {
@@ -167,7 +173,7 @@ export async function deadlineOf<T>(
     failure?: { error: unknown };
   };
   const stages: Stage[] = [];
-  let passed: Error | undefined;
+  let passed: ExpiredFailure | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const known = (failure: unknown): boolean =>
     failure === passed ||
@@ -177,9 +183,13 @@ export async function deadlineOf<T>(
     (failure instanceof AggregateError &&
       failure.errors.length > 0 &&
       failure.errors.every(known));
-  const late = (after: Error, failure: unknown) =>
-    lateFailure(new LateStageFailure(after, summary, failure));
-  const watchLate = (entry: Stage, after: Error, promise: Promise<unknown>) => {
+  const late = (after: ExpiredFailure, failure: unknown) =>
+    lateFailure(new LateStageFailure(after, failure));
+  const watchLate = (
+    entry: Stage,
+    after: ExpiredFailure,
+    promise: Promise<unknown>
+  ) => {
     promise.catch((failure: unknown) => {
       if (!known(failure)) late(after, failure);
       entry.failure = { error: failure };
@@ -250,7 +260,7 @@ export async function deadlineOf<T>(
         passed,
         ...stages.flatMap(({ failure }) => (failure ? [failure.error] : [])),
       ],
-      summary
+      passed.summary
     );
   } finally {
     realClearTimeout(timer);

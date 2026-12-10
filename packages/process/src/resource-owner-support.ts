@@ -16,7 +16,6 @@ import { ownerWithin, ownerWithinFailing } from "./owner-within.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
-  deadlineSummary,
   testResourceMessage,
   type TestResourceFailureDetail,
   type TestResourceDeadlineStage,
@@ -200,7 +199,6 @@ export function resourceOwner(
         return { judged: failed.failure };
       },
       {
-        summary: deadlineSummary("release", entry.what, entry.releaseMs),
         expired: (waiting) =>
           deadlinePassed("release", entry.what, entry.releaseMs, waiting),
         lateFailure,
@@ -481,11 +479,6 @@ export function resourceOwner(
                   received: entry.received === true,
                 }),
               {
-                summary: deadlineSummary(
-                  "judgement",
-                  entry.what,
-                  entry.releaseMs
-                ),
                 expired: (waiting) =>
                   deadlinePassed(
                     "judgement",
@@ -520,11 +513,6 @@ export function resourceOwner(
                 releaseMs,
                 (deadline) => release.whenEnded(value, deadline),
                 {
-                  summary: deadlineSummary(
-                    "release after the end",
-                    what,
-                    releaseMs
-                  ),
                   expired: (waiting) =>
                     deadlinePassed(
                       "release after the end",
