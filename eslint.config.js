@@ -302,6 +302,7 @@ export default defineConfig([
       `packages/db/**/*.${codeFormats}`,
       `packages/files/**/*.${codeFormats}`,
       `packages/process/**/*.${codeFormats}`,
+      `packages/runtime/**/*.${codeFormats}`,
     ],
     plugins: { product: productRules },
     rules: {
