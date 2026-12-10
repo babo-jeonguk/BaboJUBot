@@ -226,6 +226,50 @@ describe("a product call that runs a tree", () => {
     );
     expect(existsSync(dataDir)).toBe(true);
   });
+
+  it("reports both an untaken failure and the tree's end it did not confirm", async () => {
+    const { driven, dataDir } = await drivenWorkspace("babojubot-tree-call-", {
+      kept: true,
+    });
+    const unconfirmed = new Error("the file reader could not be read", {
+      cause: stopFailure(),
+    });
+    const call = acquireTreeCall(
+      driven,
+      () => Promise.reject(unconfirmed),
+      "the read",
+      eventuallyMs
+    );
+    await expect(
+      driven.within(call, eventuallyMs, "the read did not end")
+    ).rejects.toBe(unconfirmed);
+    await expect(driven.cleanup()).rejects.toEqual(
+      failureOf(AggregateError, {
+        errors: [
+          failureOf(TreeCallFailure, {
+            detail: { code: "TREE_UNCONFIRMED", what: "the read" },
+            cause: sameAs(unconfirmed),
+          }),
+          failureOf(TestResourceFailure, {
+            detail: {
+              code: "END_UNCONFIRMED",
+              what: "the read",
+              after: "start",
+            },
+            cause: failureOf(AggregateError, {
+              errors: [
+                sameAs(unconfirmed),
+                failureOf(TestAcquireFailure, {
+                  detail: { code: "RUN_FAILURE_UNTAKEN", what: "the read" },
+                }),
+              ],
+            }),
+          }),
+        ],
+      })
+    );
+    expect(existsSync(dataDir)).toBe(true);
+  });
 });
 
 it(
