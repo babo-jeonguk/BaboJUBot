@@ -27,12 +27,10 @@ export function realPlace(file: string): string {
 // 시험의 대기 상한(`within`)은 node 기본 모듈을 불러오지 않는 파일 하나에 둔다(모듈 대역의 factory가 불러오는 지원 파일도 쓴다).
 export {
   DeadlineFailure,
-  LateStageFailure,
   outerMarginMs,
   within,
   withinDeadline,
   type Deadline,
-  type WaitingStage,
 } from "./within-support.ts";
 
 // 서버 시작은 `trialLimitMs`가 아니라 `preparingProcessMs`로 센다: 시험 실행이 시한을 넘겨도 준비가 실행기를 끄고 답하며 서버는 정상으로 뜨므로 그 대체 길도 정상 길이다.

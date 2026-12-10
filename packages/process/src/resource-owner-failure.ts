@@ -11,9 +11,6 @@ export type TestResourceLimitStage =
   | "step"
   | "acquisition before its end";
 
-export type TestResourceStage =
-  TestResourceDeadlineStage | TestResourceLimitStage;
-
 type TimeoutDetail =
   | {
       code: "TIMEOUT";
@@ -39,7 +36,7 @@ export type TestResourceFailureDetail =
   | { code: "ACQUIRED_NOT_REFUSED"; what: string }
   | { code: "ENDED_BEFORE_ARRIVAL"; what: string };
 
-export type TestResourceFailureCode = TestResourceFailureDetail["code"];
+type TestResourceFailureCode = TestResourceFailureDetail["code"];
 
 function timedOut(detail: TimeoutDetail) {
   const { what, ms } = detail;
@@ -94,7 +91,7 @@ export class TestResourceFailure extends Error {
   }
 }
 
-export type TestResourceMisuseDetail =
+type TestResourceMisuseDetail =
   | { code: "NOT_ACQUISITION"; what: string }
   | { code: "END_NOT_ACQUISITION" }
   | {
@@ -108,7 +105,7 @@ export type TestResourceMisuseDetail =
   | { code: "NO_RELEASE"; what: string }
   | { code: "NOT_OWNER" };
 
-export type TestResourceMisuseCode = TestResourceMisuseDetail["code"];
+type TestResourceMisuseCode = TestResourceMisuseDetail["code"];
 
 function misuseMessage(detail: TestResourceMisuseDetail) {
   switch (detail.code) {

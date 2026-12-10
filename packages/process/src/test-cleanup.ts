@@ -34,12 +34,7 @@ export {
   type ResourceOwnerOptions,
 } from "./resource-owner-support.ts";
 export type { Acquiring } from "./acquire-types.ts";
-export {
-  FolderCleanupFailure,
-  ProcessCheckFailure,
-  TestAcquireFailure,
-  TreeRunFailure,
-} from "./test-cleanup-failure.ts";
+export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 
 export type CleanupStep = () => unknown;
 

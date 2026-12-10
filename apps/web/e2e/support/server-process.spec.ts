@@ -10,6 +10,7 @@ import {
   withOwner,
   type ResourceOwner,
 } from "@babojubot/process/test-cleanup";
+import { TimeoutFailure } from "@babojubot/process";
 import { outerMarginMs, within } from "@babojubot/process/test-support";
 import { expect } from "@playwright/test";
 import { failureMessages as messages, test } from "./owner.ts";
@@ -332,13 +333,13 @@ test("reports both the stop request deadline and the end check after SIGKILL whe
   expect(unstopped?.message).toBe(
     "fake server가 멈춤 요청 뒤 20ms 안에 끝나지 않아 강제로 끝냈다: "
   );
+  expect(unstopped?.cause).toBeInstanceOf(TimeoutFailure);
   expect(unstopped?.cause).toMatchObject({
-    name: "TimeoutFailure",
     what: "fake server did not end after the stop request",
     ms: 20,
   });
+  expect(unended).toBeInstanceOf(TimeoutFailure);
   expect(unended).toMatchObject({
-    name: "TimeoutFailure",
     what: "fake server did not end after SIGKILL",
     ms: 20,
   });

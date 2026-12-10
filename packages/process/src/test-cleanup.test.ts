@@ -1,3 +1,14 @@
+import {
+  FolderCleanupFailure,
+  ProcessCheckFailure,
+  TestAcquireFailure,
+  TreeRunFailure,
+} from "./test-cleanup-failure.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+} from "./resource-owner-failure.ts";
+import { failureOf } from "./failure-of-support.ts";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
@@ -163,7 +174,7 @@ describe("folderCleanup", () => {
     const folder = folderCleanup(() => ran.push("remove"));
     const cleaning = folder.cleanUp();
     expect(() => folder.own(() => ran.push("late"))).toThrow(
-      expect.objectContaining({ name: "FolderCleanupFailure", code: "CLOSED" })
+      failureOf(FolderCleanupFailure, { code: "CLOSED" })
     );
     await cleaning;
     expect(ran).toEqual(["remove"]);
@@ -226,10 +237,11 @@ describe("processAlive", () => {
         error = thrown;
       }
       expect(error).toBeInstanceOf(Error);
-      expect(error).toMatchObject({
-        name: "ProcessCheckFailure",
-        detail: { code: "ALIVE_UNKNOWN", pid },
-      });
+      expect(error).toEqual(
+        failureOf(ProcessCheckFailure, {
+          detail: { code: "ALIVE_UNKNOWN", pid },
+        })
+      );
       expect((error as Error).cause).toBe(fault.cause);
       // 실패는 그 시험의 프로그램에 보낸 신호 0 하나에서 났다.
       expect(fault.failedAt).toEqual([[pid, 0]]);
@@ -269,10 +281,11 @@ describe("killUnlessGone", () => {
       } catch (thrown) {
         error = thrown;
       }
-      expect(error).toMatchObject({
-        name: "ProcessCheckFailure",
-        detail: { code: "SIGNAL_FAILED", pid, signal: "SIGTERM" },
-      });
+      expect(error).toEqual(
+        failureOf(ProcessCheckFailure, {
+          detail: { code: "SIGNAL_FAILED", pid, signal: "SIGTERM" },
+        })
+      );
       expect((error as Error).cause).toBe(fault.cause);
       // 실패는 그 시험의 프로그램에 보낸 SIGTERM 하나에서 났다.
       expect(fault.failedAt).toEqual([[pid, "SIGTERM"]]);
@@ -343,10 +356,11 @@ describe("removeFolderWithin", () => {
         5_000,
         "removeFolderWithin did not end"
       )
-    ).rejects.toMatchObject({
-      name: "FolderCleanupFailure",
-      detail: { code: "REMOVE_TIMEOUT", folder: "/the/stuck/folder", ms: 50 },
-    });
+    ).rejects.toEqual(
+      failureOf(FolderCleanupFailure, {
+        detail: { code: "REMOVE_TIMEOUT", folder: "/the/stuck/folder", ms: 50 },
+      })
+    );
   });
 });
 
@@ -447,11 +461,12 @@ describe("acquireListener", () => {
       )
     ).rejects.toMatchObject({ code: "EADDRINUSE" });
     // 도움이 안에서 기다려 돌려준 거절은 본문이 받아도 정리가 원인과 함께 다시 알린다(소유자는 본문이 받았는지 알 수 없다).
-    await expect(folders.cleanup()).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: { code: "UNRECEIVED_FAILURE", what: "the second listener" },
-      cause: { code: "EADDRINUSE" },
-    });
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: { code: "UNRECEIVED_FAILURE", what: "the second listener" },
+        cause: expect.objectContaining({ code: "EADDRINUSE" }),
+      })
+    );
     expect(second.closes).toBe(0);
     expect(held.listening).toBe(false);
   });
@@ -475,17 +490,19 @@ describe("acquireListener", () => {
         "the late listener",
         { listenMs: 50 }
       )
-    ).rejects.toMatchObject({
-      name: "TestAcquireFailure",
-      detail: { code: "LISTEN_TIMEOUT", what: "the late listener", ms: 50 },
-    });
+    ).rejects.toEqual(
+      failureOf(TestAcquireFailure, {
+        detail: { code: "LISTEN_TIMEOUT", what: "the late listener", ms: 50 },
+      })
+    );
     server.open();
     // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
-    await expect(folders.cleanup()).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: { code: "UNRECEIVED_FAILURE", what: "the late listener" },
-      cause: { code: "EADDRINUSE" },
-    });
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: { code: "UNRECEIVED_FAILURE", what: "the late listener" },
+        cause: expect.objectContaining({ code: "EADDRINUSE" }),
+      })
+    );
     expect(held.listening).toBe(false);
   });
 
@@ -516,28 +533,31 @@ describe("acquireListener", () => {
         "the late listener",
         { listenMs: 50 }
       )
-    ).rejects.toMatchObject({
-      name: "TestAcquireFailure",
-      detail: { code: "LISTEN_TIMEOUT", what: "the late listener", ms: 50 },
-    });
+    ).rejects.toEqual(
+      failureOf(TestAcquireFailure, {
+        detail: { code: "LISTEN_TIMEOUT", what: "the late listener", ms: 50 },
+      })
+    );
     // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
-    await expect(folders.cleanup()).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: {
-        code: "TIMEOUT",
-        stage: "acquisition",
-        what: "the late listener",
-        ms: 50,
-      },
-    });
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "TIMEOUT",
+          stage: "acquisition",
+          what: "the late listener",
+          ms: 50,
+        },
+      })
+    );
     server.open();
     expect(
       await within(reported, 5_000, "the late failure was not reported")
-    ).toMatchObject({
-      name: "TestResourceFailure",
-      detail: { code: "FAILED_AFTER_CLEANUP", what: "the late listener" },
-      cause: { code: "EADDRINUSE" },
-    });
+    ).toEqual(
+      failureOf(TestResourceFailure, {
+        detail: { code: "FAILED_AFTER_CLEANUP", what: "the late listener" },
+        cause: expect.objectContaining({ code: "EADDRINUSE" }),
+      })
+    );
   });
 });
 
@@ -602,16 +622,17 @@ describe("acquireClosable", () => {
       "the stuck request"
     );
     // 기다리던 단계의 이름은 도움이 지은 글이라 하나였는지만 본다.
-    await expect(folders.cleanup()).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: {
-        code: "TIMEOUT",
-        stage: "release",
-        what: "the stuck request",
-        ms: 50,
-        waiting: [{ stage: expect.any(String) }],
-      },
-    });
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "TIMEOUT",
+          stage: "release",
+          what: "the stuck request",
+          ms: 50,
+          waiting: [{ stage: expect.any(String) }],
+        },
+      })
+    );
     expect(destroyed).toEqual([[]]);
   });
 });
@@ -628,7 +649,7 @@ describe("ownedConnect", () => {
     await folders.cleanup();
     await expect(
       ownedConnect(folders, "egress.sock", "example.com:443")
-    ).rejects.toMatchObject({ name: "TestResourceFailure", code: "CLOSED" });
+    ).rejects.toEqual(failureOf(TestResourceFailure, { code: "CLOSED" }));
     expect(connect).not.toHaveBeenCalled();
   });
 });
@@ -655,22 +676,18 @@ describe("acquireRun", () => {
     failure: Error,
     judged: "RUN_NO_END_STEP" | "RUN_FAILURE_UNTAKEN"
   ) => {
-    await expect(cleaning).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: { code: "END_UNCONFIRMED", what: "the run", after: "start" },
-      cause: {
-        errors: [
-          failure,
-          {
-            name: "TestAcquireFailure",
-            detail: { code: judged, what: "the run" },
-          },
-        ],
-      },
-    });
-    await expect(cleaning).rejects.toHaveProperty(
-      "cause",
-      expect.any(AggregateError)
+    await expect(cleaning).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: { code: "END_UNCONFIRMED", what: "the run", after: "start" },
+        cause: failureOf(AggregateError, {
+          errors: [
+            failure,
+            failureOf(TestAcquireFailure, {
+              detail: { code: judged, what: "the run" },
+            }),
+          ],
+        }),
+      })
     );
   };
   const unconfirmedWhenCancelled = (failure: Error) => (signal: AbortSignal) =>
@@ -891,15 +908,16 @@ describe("acquireRun", () => {
     const run = awaitedLater(
       acquireRun(folders, () => finish.promise, "the run")
     );
-    await expect(folders.cleanup()).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: {
-        code: "TIMEOUT",
-        stage: "acquisition",
-        what: "the run",
-        ms: 50,
-      },
-    });
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "TIMEOUT",
+          stage: "acquisition",
+          what: "the run",
+          ms: 50,
+        },
+      })
+    );
     programs.adopt(root);
     expect(existsSync(root)).toBe(true);
     finish.resolve("ended");
@@ -929,15 +947,16 @@ describe("acquireRun", () => {
         "the run"
       )
     );
-    await expect(folders.cleanup()).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: {
-        code: "TIMEOUT",
-        stage: "acquisition",
-        what: "the run",
-        ms: 50,
-      },
-    });
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "TIMEOUT",
+          stage: "acquisition",
+          what: "the run",
+          ms: 50,
+        },
+      })
+    );
     programs.adopt(root);
     expect(late).toEqual([]);
     const failure = new Error("the run could not confirm its end");
@@ -945,11 +964,12 @@ describe("acquireRun", () => {
     await expect(run).rejects.toBe(failure);
     // 판정은 확인을 포기한 뒤의 거절을 판정할 수 없다: 소유자의 늦은 실패 자리가 실행의 실패를 원인으로 한 번 알린다.
     expect(late).toHaveLength(1);
-    expect(late[0]).toMatchObject({
-      name: "TestResourceFailure",
-      detail: { code: "FAILED_AFTER_CLEANUP", what: "the run" },
-      cause: failure,
-    });
+    expect(late[0]).toEqual(
+      failureOf(TestResourceFailure, {
+        detail: { code: "FAILED_AFTER_CLEANUP", what: "the run" },
+        cause: failure,
+      })
+    );
     expect(existsSync(root)).toBe(true);
   });
 
@@ -1022,9 +1042,7 @@ describe("acquireRun", () => {
         },
         "the run"
       )
-    ).toThrow(
-      expect.objectContaining({ name: "TestResourceFailure", code: "CLOSED" })
-    );
+    ).toThrow(failureOf(TestResourceFailure, { code: "CLOSED" }));
     expect(started).toEqual([]);
   });
 });
@@ -1068,15 +1086,17 @@ describe("ownedTreeRun", () => {
       const folders = drivenTestFolders({ stopTimeoutMs: 50 });
       await expect(
         ownedTreeRun(folders, launch(""), "the tool run")
-      ).rejects.toMatchObject({
-        name: "TestResourceMisuse",
-        detail: {
-          code: "WAITS_LONGER",
-          acquisition: "the tool run",
-          ms: ownedTreeRunMs(runLimitMs),
-          startMs: 50,
-        },
-      });
+      ).rejects.toEqual(
+        failureOf(TestResourceMisuse, {
+          detail: {
+            code: "WAITS_LONGER",
+            what: "the tool run did not end",
+            acquisition: "the tool run",
+            ms: ownedTreeRunMs(runLimitMs),
+            startMs: 50,
+          },
+        })
+      );
       await folders.cleanup();
     },
     runTestMs
@@ -1085,20 +1105,26 @@ describe("ownedTreeRun", () => {
   it(
     "fails with the reason when the program could not start",
     async () => {
-      await expect(
-        ownedTreeRun(
-          runs,
-          {
-            ...launch(""),
-            command: [path.join(process.cwd(), "no-such-program")],
+      const failure = await ownedTreeRun(
+        runs,
+        {
+          ...launch(""),
+          command: [path.join(process.cwd(), "no-such-program")],
+        },
+        "the tool run"
+      ).catch((error: unknown) => error);
+      // 까닭은 시작의 실패(원인)가 낸 글이다.
+      const cause = failure instanceof Error ? failure.cause : undefined;
+      expect(failure).toEqual(
+        failureOf(TreeRunFailure, {
+          detail: {
+            code: "NOT_STARTED",
+            what: "the tool run",
+            reason: cause instanceof Error ? cause.message : "",
           },
-          "the tool run"
-        )
-      ).rejects.toMatchObject({
-        name: "TreeRunFailure",
-        detail: { code: "NOT_STARTED", what: "the tool run" },
-        cause: expect.objectContaining({ code: "ENOENT" }),
-      });
+          cause: expect.objectContaining({ code: "ENOENT" }),
+        })
+      );
     },
     runTestMs
   );
@@ -1114,15 +1140,16 @@ describe("ownedTreeRun", () => {
           ),
           "the tool run"
         )
-      ).rejects.toMatchObject({
-        name: "TreeRunFailure",
-        detail: {
-          code: "STOPPED",
-          what: "the tool run",
-          stoppedBy: "limit",
-          stderr: "stuck",
-        },
-      });
+      ).rejects.toEqual(
+        failureOf(TreeRunFailure, {
+          detail: {
+            code: "STOPPED",
+            what: "the tool run",
+            stoppedBy: "limit",
+            stderr: "stuck",
+          },
+        })
+      );
     },
     runTestMs
   );
@@ -1141,15 +1168,16 @@ describe("ownedTreeRun", () => {
           },
           "the tool run"
         )
-      ).rejects.toMatchObject({
-        name: "TreeRunFailure",
-        detail: {
-          code: "STOPPED",
-          what: "the tool run",
-          stoppedBy: "output",
-          stderr: "",
-        },
-      });
+      ).rejects.toEqual(
+        failureOf(TreeRunFailure, {
+          detail: {
+            code: "STOPPED",
+            what: "the tool run",
+            stoppedBy: "output",
+            stderr: "",
+          },
+        })
+      );
     },
     runTestMs
   );

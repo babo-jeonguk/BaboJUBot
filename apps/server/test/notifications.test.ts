@@ -42,7 +42,12 @@ import {
   type ServedTest,
 } from "./support.ts";
 import { FailedStartCleanup } from "../src/index.ts";
-import { testFolders, ownedSpy } from "@babojubot/process/testing";
+import {
+  TestResourceFailure,
+  failureOf,
+  testFolders,
+  ownedSpy,
+} from "@babojubot/process/testing";
 
 /** 이 파일의 시험 자원(DB·작업 폴더·서버·엿보기) 소유자. */
 const owner = testFolders();
@@ -1005,14 +1010,15 @@ describe("channel replies", () => {
           startMayFail: true,
         })
       ).rejects.toThrow("exactly one notification channel");
-      await expect(driven.cleanup()).rejects.toMatchObject({
-        name: "TestResourceFailure",
-        detail: {
-          code: "END_UNCONFIRMED",
-          what: "the test server",
-          after: "start",
-        },
-      });
+      await expect(driven.cleanup()).rejects.toEqual(
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "END_UNCONFIRMED",
+            what: "the test server",
+            after: "start",
+          },
+        })
+      );
       expect(existsSync(dataDir)).toBe(true);
     },
     serverTestMs(0) + serverStopMs + servedReleaseMs
@@ -1140,26 +1146,23 @@ describe("channel replies", () => {
       // 끈 서버의 포트는 연결을 거부한다(`ECONNREFUSED`).
       await confirmPortRefuses(driven, heard, "the failed start");
       const cleaning = driven.cleanup();
-      await expect(cleaning).rejects.toMatchObject({
-        name: "TestResourceFailure",
-        detail: {
-          code: "END_UNCONFIRMED",
-          what: "the server whose start should fail",
-          after: "start",
-        },
-        cause: {
-          errors: [
-            expect.any(FailedStartCleanup),
-            {
-              message:
-                "the server whose start should fail failed to stop what its failed start opened, so its end is not confirmed",
-            },
-          ],
-        },
-      });
-      await expect(cleaning).rejects.toHaveProperty(
-        "cause",
-        expect.any(AggregateError)
+      await expect(cleaning).rejects.toEqual(
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "END_UNCONFIRMED",
+            what: "the server whose start should fail",
+            after: "start",
+          },
+          cause: failureOf(AggregateError, {
+            errors: [
+              expect.any(FailedStartCleanup),
+              expect.objectContaining({
+                message:
+                  "the server whose start should fail failed to stop what its failed start opened, so its end is not confirmed",
+              }),
+            ],
+          }),
+        })
       );
       expect(existsSync(dataDir)).toBe(true);
     },

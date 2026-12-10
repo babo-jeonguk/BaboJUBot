@@ -1,3 +1,7 @@
+import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
+import { ReadyLineFailure } from "./ready-line-support.ts";
+import { TimeoutFailure } from "./within.ts";
+import { failureOf } from "./failure-of-support.ts";
 import {
   spawn,
   type ChildProcess,
@@ -14,7 +18,7 @@ import {
   awaitedLater,
   killUnlessGone,
 } from "./test-cleanup.ts";
-import { reportedPid, within } from "./test-support.ts";
+import { NotAProcessNumber, reportedPid, within } from "./test-support.ts";
 import {
   endChild,
   exited,
@@ -147,10 +151,11 @@ it.skipIf(process.platform === "win32")(
       },
       "the program and its descendant"
     );
-    await expect(readyLine(child, "ready", 10_000, 500)).rejects.toMatchObject({
-      name: "ReadyLineFailure",
-      detail: { code: "OUTPUT_OPEN", shown: "ready", outputEndMs: 500 },
-    });
+    await expect(readyLine(child, "ready", 10_000, 500)).rejects.toEqual(
+      failureOf(ReadyLineFailure, {
+        detail: { code: "OUTPUT_OPEN", shown: "ready", outputEndMs: 500 },
+      })
+    );
   }
 );
 
@@ -257,19 +262,19 @@ it("fails when the chosen error output ends without the line", async () => {
       { stdio: ["ignore", "pipe", "pipe"] }
     )
   );
-  await expect(readyLine({ child, output: "stderr" })).rejects.toMatchObject({
-    name: "ReadyLineFailure",
-    detail: { code: "EXITED", shown: "ready" },
-  });
+  await expect(readyLine({ child, output: "stderr" })).rejects.toEqual(
+    failureOf(ReadyLineFailure, { detail: { code: "EXITED", shown: "ready" } })
+  );
 });
 
 it("fails when the output ends without a line the pattern matches", async () => {
   const child = printing("noise\n");
   const pattern = /^\{"url":/;
-  await expect(readyLine(child, pattern)).rejects.toMatchObject({
-    name: "ReadyLineFailure",
-    detail: { code: "EXITED", shown: String(pattern) },
-  });
+  await expect(readyLine(child, pattern)).rejects.toEqual(
+    failureOf(ReadyLineFailure, {
+      detail: { code: "EXITED", shown: String(pattern) },
+    })
+  );
 });
 
 /**
@@ -338,11 +343,12 @@ it("cleans up a descendant that connects and never answers, and fails only for t
     () => new Error("the scene passed without a ready line"),
     (error: unknown) => error
   );
-  expect(failure).toMatchObject({
-    name: "TimeoutFailure",
-    what: "readyLine did not take the late ready line",
-    ms: 2_000,
-  });
+  expect(failure).toEqual(
+    failureOf(TimeoutFailure, {
+      what: "readyLine did not take the late ready line",
+      ms: 2_000,
+    })
+  );
 });
 
 /** 출력의 이벤트 콜백은 줄을 모으기만 하고 확인은 그 뒤 Promise 사슬에서 한다: 콜백 안에서 던지면 기다리는 쪽에 가지 않고 처리되지 않은 예외가 된다. */
@@ -376,11 +382,12 @@ it("rejects the wait for a descendant's number with what the program reported in
       10_000,
       "the wait for the descendant's number did not settle"
     )
-  ).rejects.toMatchObject({
-    name: "NotAProcessNumber",
-    what: "the descendant the program reported",
-    value: "undefined",
-  });
+  ).rejects.toEqual(
+    failureOf(NotAProcessNumber, {
+      what: "the descendant the program reported",
+      value: "undefined",
+    })
+  );
 });
 
 /**
@@ -502,10 +509,9 @@ it("fails when the program's output ends without its ready line", async () => {
       stdio: ["ignore", "pipe", "ignore"],
     })
   );
-  await expect(readyLine(child)).rejects.toMatchObject({
-    name: "ReadyLineFailure",
-    detail: { code: "EXITED", shown: "ready" },
-  });
+  await expect(readyLine(child)).rejects.toEqual(
+    failureOf(ReadyLineFailure, { detail: { code: "EXITED", shown: "ready" } })
+  );
 });
 
 /** 시험이 끝날 때까지 도는 프로그램. 시험이 끝나면 끄고 끝날 때까지 기다린다. */
@@ -569,10 +575,9 @@ describe("exited", () => {
     }, "restoring the signal failure");
     injected.kill = fault;
     const error = thrown(() => exited(pid));
-    expect(error).toMatchObject({
-      name: "ProcessCheckFailure",
-      detail: { code: "ALIVE_UNKNOWN", pid },
-    });
+    expect(error).toEqual(
+      failureOf(ProcessCheckFailure, { detail: { code: "ALIVE_UNKNOWN", pid } })
+    );
     expect(error.cause).toBe(fault.cause);
     // 거절은 그 시험이 띄운 프로그램에 보낸 신호 0 하나에서 났다.
     expect(fault.failedAt).toEqual([[pid, 0]]);
@@ -593,10 +598,11 @@ describe("exited", () => {
       }, "restoring the status read");
       injected.read = fault;
       const error = thrown(() => exited(pid));
-      expect(error).toMatchObject({
-        name: "ProcessCheckFailure",
-        detail: { code: "STAT_UNREADABLE", pid, file: `/proc/${pid}/stat` },
-      });
+      expect(error).toEqual(
+        failureOf(ProcessCheckFailure, {
+          detail: { code: "STAT_UNREADABLE", pid, file: `/proc/${pid}/stat` },
+        })
+      );
       expect(error.cause).toBe(fault.cause);
       // 읽기 실패는 그 시험이 띄운 프로그램의 상태 파일 하나에서 났다.
       expect(fault.failedAt).toEqual([`/proc/${pid}/stat`]);
@@ -726,11 +732,12 @@ describe("untilExited", () => {
     ).toBe("still waiting");
     child.kill("SIGKILL");
     await within(exit, 10_000, "the killed program did not exit");
-    expect(await waiting).toMatchObject({
-      name: "ProcessCheckFailure",
-      detail: { code: "ALIVE_UNKNOWN", pid: refused },
-      cause,
-    });
+    expect(await waiting).toEqual(
+      failureOf(ProcessCheckFailure, {
+        detail: { code: "ALIVE_UNKNOWN", pid: refused },
+        cause,
+      })
+    );
     // 거절은 조회가 실패하게 한 그 프로그램에 보낸 신호 0에서만 났다(대기가 다시 확인하면 여러 번이다).
     expect([
       ...new Set(fault.failedAt.map(([pid, signal]) => `${pid} ${signal}`)),

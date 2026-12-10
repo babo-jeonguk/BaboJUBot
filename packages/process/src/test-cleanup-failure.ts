@@ -1,4 +1,4 @@
-export type ProcessCheckDetail =
+type ProcessCheckDetail =
   | { code: "ALIVE_UNKNOWN"; pid: number }
   | { code: "SIGNAL_FAILED"; pid: number; signal: NodeJS.Signals }
   | { code: "STAT_UNREADABLE"; pid: number; file: string };
@@ -26,7 +26,7 @@ export class ProcessCheckFailure extends Error {
   }
 }
 
-export type TreeRunDetail =
+type TreeRunDetail =
   | { code: "NOT_STARTED"; what: string; reason: string }
   | {
       code: "STOPPED";
@@ -65,7 +65,7 @@ export class TreeRunFailure extends Error {
   }
 }
 
-export type TestAcquireDetail =
+type TestAcquireDetail =
   | { code: "LISTEN_TIMEOUT"; what: string; ms: number }
   | { code: "RELEASED_BEFORE_CLOSE"; what: string }
   | { code: "RUN_FAILURE_UNTAKEN"; what: string }
@@ -96,7 +96,7 @@ export class TestAcquireFailure extends Error {
   }
 }
 
-export type FolderCleanupDetail =
+type FolderCleanupDetail =
   { code: "CLOSED" } | { code: "REMOVE_TIMEOUT"; folder: string; ms: number };
 
 function folderCleanupMessage(detail: FolderCleanupDetail) {

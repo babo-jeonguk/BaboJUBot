@@ -1,3 +1,5 @@
+import { TestResourceFailure } from "./resource-owner-failure.ts";
+import { failureOf } from "./failure-of-support.ts";
 import { existsSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -101,7 +103,7 @@ describe("withOwner", () => {
       kept = owner;
     });
     expect(() => kept?.make("with-owner-")).toThrow(
-      expect.objectContaining({ name: "TestResourceFailure", code: "CLOSED" })
+      failureOf(TestResourceFailure, { code: "CLOSED" })
     );
   });
 });

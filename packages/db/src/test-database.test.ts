@@ -1,9 +1,12 @@
-// 시험 DB는 소유자에 등록한 뒤 만들고, 그 연결을 모두 닫은 것을 확인한 뒤에만 지운다. 연결을 닫지 못하면 지우지 않고 그 원인으로 실패한다.
-// 정리를 시험이 부르고(`drivenTestFolders`) DB가 남았는지는 시험 cluster의 관리 연결로 본다.
 import { randomInt } from "node:crypto";
 import { DrizzleQueryError, sql } from "drizzle-orm";
 import type pg from "pg";
-import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import {
+  TestResourceFailure,
+  failureOf,
+  drivenTestFolders,
+  testFolders,
+} from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { outerMarginMs, within } from "@babojubot/process/test-support";
 import { expect, it, vi } from "vitest";
@@ -126,16 +129,17 @@ it(
         { timeout: answerMs, interval: 20 }
       );
       // 기다리던 단계의 이름과 진행은 DB 도움이 지은 글이라 하나가 진행을 알렸는지만 본다.
-      await expect(test.cleanup()).rejects.toMatchObject({
-        name: "TestResourceFailure",
-        detail: {
-          code: "TIMEOUT",
-          stage: "release",
-          what: "the test database connections",
-          ms: releaseMs,
-          waiting: [{ stage: expect.any(String), doing: expect.any(String) }],
-        },
-      });
+      await expect(test.cleanup()).rejects.toEqual(
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "TIMEOUT",
+            stage: "release",
+            what: "the test database connections",
+            ms: releaseMs,
+            waiting: [{ stage: expect.any(String), doing: expect.any(String) }],
+          },
+        })
+      );
     } finally {
       // 정상 길은 정리가 거절된 것을 본 뒤, 실패 길은 그 자리에서 잠금을 푼다: 트랜잭션이 끝나 빌린 연결이 돌아오고, 붙잡은 질의가 끝난다.
       // 정상 길에서는 기한이 지난 풀 닫기가 그 뒤에 끝난다.
@@ -191,10 +195,9 @@ it(
     // @ts-expect-error -- 곁 DB의 풀은 소유자만 닫는다. 시험은 질의만 받는다.
     expect(pool.end).toBeUndefined();
     await test.cleanup();
-    await expect(migrateAll()).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      code: "CLOSED",
-    });
+    await expect(migrateAll()).rejects.toEqual(
+      failureOf(TestResourceFailure, { code: "CLOSED" })
+    );
   },
   databaseTestTimeoutMs
 );

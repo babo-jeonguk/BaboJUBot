@@ -1,8 +1,9 @@
+import { failureOf } from "./failure-of-support.ts";
 import * as fsPromises from "node:fs/promises";
 import { open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { armSwap, swapAfter } from "./fs-swap-support.ts";
+import { SwapAlreadyArmed, armSwap, swapAfter } from "./fs-swap-support.ts";
 import { folderMakeMs } from "./test-cleanup.ts";
 import { neverAborted, testFolders } from "./test-folders.ts";
 
@@ -50,7 +51,7 @@ it("refuses to arm the same path twice", async () => {
   const { file, replacement } = await scene();
   armSwap(folders, { path: file, replacement });
   expect(() => armSwap(folders, { path: file, replacement })).toThrow(
-    expect.objectContaining({ name: "SwapAlreadyArmed", path: file })
+    failureOf(SwapAlreadyArmed, { path: file })
   );
 });
 

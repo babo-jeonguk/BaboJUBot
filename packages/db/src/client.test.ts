@@ -29,6 +29,7 @@ import {
 } from "./testing.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
+  ProcessCheckFailure,
   awaitedLater,
   folderMakeMs,
   killUnlessGone,
@@ -42,6 +43,7 @@ import {
   withinDeadline,
 } from "@babojubot/process/test-support";
 import {
+  failureOf,
   neverAborted,
   ownedStep,
   testFolders,
@@ -1574,9 +1576,8 @@ it("signals every leftover Postgres even when one of them refuses its signal", a
         )
       : outcome
   ).toEqual([
-    expect.objectContaining({
-      name: "ProcessCheckFailure",
-      detail: { code: "SIGNAL_FAILED", pid: refused.pid, signal: first },
+    failureOf(ProcessCheckFailure, {
+      detail: { code: "SIGNAL_FAILED", pid: fault.pid, signal: first },
       cause: failure,
     }),
     { keptPid: refused.pid, waitedMs: 10000 },

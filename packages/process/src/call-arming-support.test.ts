@@ -1,5 +1,6 @@
+import { failureOf } from "./failure-of-support.ts";
 import { expect, it } from "vitest";
-import { callArming } from "./call-arming-support.ts";
+import { CallArmingEnded, callArming } from "./call-arming-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { drivenTestFolders, neverAborted } from "./test-folders.ts";
 
@@ -84,7 +85,7 @@ it("refuses an acquisition that starts in an ended arming's context, without sta
   );
   await end();
   later.open();
-  await expect(late).rejects.toMatchObject({ name: "CallArmingEnded" });
+  await expect(late).rejects.toEqual(failureOf(CallArmingEnded));
   expect(arming.made).toEqual([]);
 });
 

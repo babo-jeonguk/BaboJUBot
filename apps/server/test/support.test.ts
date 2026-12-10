@@ -1,3 +1,4 @@
+import { DeadlineFailure } from "@babojubot/process/test-support";
 import { existsSync } from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
@@ -10,9 +11,14 @@ import type {
 } from "@babojubot/contracts";
 import { testRunFolder } from "@babojubot/db/testing";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
-import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import {
+  TestResourceFailure,
+  failureOf,
+  drivenTestFolders,
+  testFolders,
+} from "@babojubot/process/testing";
 import { combinedFailure } from "@babojubot/contracts";
-import { TreeStopFailure } from "@babojubot/process";
+import { TimeoutFailure, TreeStopFailure } from "@babojubot/process";
 import { createFakeProviders } from "@babojubot/runtime";
 import { describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -166,26 +172,23 @@ describe("a product call that runs a tree", () => {
         await driven.rejection(call, eventuallyMs, "the read did not fail")
       ).toBe(unconfirmed);
       const cleaning = driven.cleanup();
-      await expect(cleaning).rejects.toMatchObject({
-        name: "TestResourceFailure",
-        detail: {
-          code: "END_UNCONFIRMED",
-          what: "the read",
-          after: "start",
-        },
-        cause: {
-          errors: [
-            unconfirmed,
-            {
-              message:
-                "the read failed without confirming the end of the tree it ran",
-            },
-          ],
-        },
-      });
-      await expect(cleaning).rejects.toHaveProperty(
-        "cause",
-        expect.any(AggregateError)
+      await expect(cleaning).rejects.toEqual(
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "END_UNCONFIRMED",
+            what: "the read",
+            after: "start",
+          },
+          cause: failureOf(AggregateError, {
+            errors: [
+              unconfirmed,
+              expect.objectContaining({
+                message:
+                  "the read failed without confirming the end of the tree it ran",
+              }),
+            ],
+          }),
+        })
       );
       expect(existsSync(dataDir)).toBe(true);
     }
@@ -222,23 +225,22 @@ describe("a product call that runs a tree", () => {
       driven.within(call, eventuallyMs, "the read did not end")
     ).rejects.toBe(refused);
     const cleaning = driven.cleanup();
-    await expect(cleaning).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "the read",
-        after: "start",
-      },
-      cause: {
-        errors: [
-          refused,
-          { message: "the read failed and the test did not take it" },
-        ],
-      },
-    });
-    await expect(cleaning).rejects.toHaveProperty(
-      "cause",
-      expect.any(AggregateError)
+    await expect(cleaning).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "the read",
+          after: "start",
+        },
+        cause: failureOf(AggregateError, {
+          errors: [
+            refused,
+            expect.objectContaining({
+              message: "the read failed and the test did not take it",
+            }),
+          ],
+        }),
+      })
     );
     expect(existsSync(dataDir)).toBe(true);
   });
@@ -260,9 +262,7 @@ it(
     // 닫힌 소유자는 서버를 시작하지 않는다.
     expect(() =>
       acquireServer(driven, { db: served.db, dataDir: served.dataDir })
-    ).toThrow(
-      expect.objectContaining({ name: "TestResourceFailure", code: "CLOSED" })
-    );
+    ).toThrow(failureOf(TestResourceFailure, { code: "CLOSED" }));
   },
   // 본문의 서버 작업 둘(요청 하나와 끝을 보는 `confirmPortRefuses`, 하나마다 `eventuallyMs`)을 더한다.
   servedTestMs + 2 * eventuallyMs
@@ -305,26 +305,25 @@ it(
     ).rejects.toThrow("exactly one notification channel is supported, got 0");
     // 이 파일의 거절 단언: 거절은 오류 인스턴스라(stack·형) 값 전체를 견줄 수 없어 문구와 담긴 원인만 본다. 원인 목록(`errors`)은 길이까지 견준다.
     const cleaning = driven.cleanup();
-    await expect(cleaning).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "the test server",
-        after: "start",
-      },
-      cause: {
-        errors: [
-          { message: "exactly one notification channel is supported, got 0" },
-          {
-            message:
-              "the test server failed before listening, so there is no address to confirm its end another way",
-          },
-        ],
-      },
-    });
-    await expect(cleaning).rejects.toHaveProperty(
-      "cause",
-      expect.any(AggregateError)
+    await expect(cleaning).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "the test server",
+          after: "start",
+        },
+        cause: failureOf(AggregateError, {
+          errors: [
+            expect.objectContaining({
+              message: "exactly one notification channel is supported, got 0",
+            }),
+            expect.objectContaining({
+              message:
+                "the test server failed before listening, so there is no address to confirm its end another way",
+            }),
+          ],
+        }),
+      })
     );
     expect(existsSync(dataDir)).toBe(true);
   },
@@ -366,26 +365,25 @@ it(
       serveTest(driven, { dataDir, notificationChannels: [] })
     ).rejects.toThrow("exactly one notification channel is supported, got 0");
     const cleaning = driven.cleanup();
-    await expect(cleaning).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "the test server",
-        after: "start",
-      },
-      cause: {
-        errors: [
-          { message: "exactly one notification channel is supported, got 0" },
-          {
-            message:
-              "the test server was not expected to fail its start, so its end is not confirmed",
-          },
-        ],
-      },
-    });
-    await expect(cleaning).rejects.toHaveProperty(
-      "cause",
-      expect.any(AggregateError)
+    await expect(cleaning).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "the test server",
+          after: "start",
+        },
+        cause: failureOf(AggregateError, {
+          errors: [
+            expect.objectContaining({
+              message: "exactly one notification channel is supported, got 0",
+            }),
+            expect.objectContaining({
+              message:
+                "the test server was not expected to fail its start, so its end is not confirmed",
+            }),
+          ],
+        }),
+      })
     );
     expect(existsSync(dataDir)).toBe(true);
   },
@@ -414,13 +412,13 @@ it(
     };
     await expect(
       serveTest(driven, { dataDir, providers: [held], readinessSettleMs: 0 })
-    ).rejects.toMatchObject({
-      name: "DeadlineFailure",
-      what: "the test server's providers did not finish their startup readiness check",
-      ms: 0,
-      // 상한이 지난 때 기다리던 단계 하나를 밝힌다: 신호 수 읽기, 연결 목록 읽기, 남은 연결의 다음 신호 가운데 하나다.
-      waiting: [{ stage: expect.any(String) }],
-    });
+    ).rejects.toEqual(
+      failureOf(DeadlineFailure, {
+        what: "the test server's providers did not finish their startup readiness check",
+        ms: 0,
+        waiting: [{ stage: expect.any(String) }],
+      })
+    );
     // 서버는 얻은 것이라 정리가 끈다. 끈 것을 확인한 뒤에만 폴더를 지운다.
     await driven.cleanup();
     expect(existsSync(dataDir)).toBe(false);
@@ -625,11 +623,9 @@ describe("an Event stream subscription", () => {
   it("leaves an Event that came after a timed-out wait to the next wait", async () => {
     const { subscription, peer } = await subscribed(owner);
     expect(await subscription.next()).toEqual(event);
-    await expect(subscription.next(0)).rejects.toMatchObject({
-      name: "TimeoutFailure",
-      what: "no Event arrived",
-      ms: 0,
-    });
+    await expect(subscription.next(0)).rejects.toEqual(
+      failureOf(TimeoutFailure, { what: "no Event arrived", ms: 0 })
+    );
     const later: Event = { ...event, id: 2 };
     peer.send(JSON.stringify({ type: "event", event: later }));
     expect((await subscription.received()).events).toEqual([event, later]);

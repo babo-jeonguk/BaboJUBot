@@ -1,3 +1,5 @@
+import { TimeoutFailure } from "./within.ts";
+import { failureOf } from "./failure-of-support.ts";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -267,11 +269,12 @@ describe.skipIf(process.platform === "win32")(
         await lifelines.connected(leader.name);
         await lifelines.connected(moved.name);
         // 진단은 문구가 아니라 원인 코드와 실행기의 답(그대로)으로 남는다.
-        await expect(tree.stop()).rejects.toMatchObject({
-          name: "TreeStopFailure",
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-        });
+        await expect(tree.stop()).rejects.toEqual(
+          failureOf(TreeStopFailure, {
+            code: "TREE_LEFT",
+            left: "1 (the process group did not end)",
+          })
+        );
         expect(lifelines.open(moved.name)).toBe(true);
         expect(lifelines.open(leader.name)).toBe(true);
         expect(fault.replaced).toEqual([command]);
@@ -312,11 +315,12 @@ describe.skipIf(process.platform === "win32")(
           "TREE_LEFT"
         );
         await lifelines.connected(leader.name);
-        await expect(tree.stop()).rejects.toMatchObject({
-          name: "TreeStopFailure",
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-        });
+        await expect(tree.stop()).rejects.toEqual(
+          failureOf(TreeStopFailure, {
+            code: "TREE_LEFT",
+            left: "1 (the process group did not end)",
+          })
+        );
         expect(fault.replaced).toEqual([command]);
         expect(existsSync(termLog)).toBe(false);
       },
@@ -350,12 +354,12 @@ describe.skipIf(process.platform === "win32")(
           "TREE_END_UNCONFIRMED"
         );
         await lifelines.connected(leader.name);
-        await expect(tree.stop()).rejects.toMatchObject({
-          name: "TreeStopFailure",
-          code: "TREE_END_UNCONFIRMED",
-          protocolFailure: expect.stringContaining("broke the protocol"),
-          message: expect.stringMatching(/broke the protocol/),
-        });
+        await expect(tree.stop()).rejects.toEqual(
+          failureOf(TreeStopFailure, {
+            code: "TREE_END_UNCONFIRMED",
+            protocolFailure: expect.stringContaining("broke the protocol"),
+          })
+        );
         expect(fault.replaced).toEqual([command]);
       },
       treeStopTestMs
@@ -386,11 +390,12 @@ describe.skipIf(process.platform === "win32")(
           "TREE_LEFT"
         );
         await lifelines.connected(leader.name);
-        await expect(tree.stop()).rejects.toMatchObject({
-          name: "TreeStopFailure",
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-        });
+        await expect(tree.stop()).rejects.toEqual(
+          failureOf(TreeStopFailure, {
+            code: "TREE_LEFT",
+            left: "1 (the process group did not end)",
+          })
+        );
         expect(
           await within(
             tree.exited,
@@ -447,12 +452,12 @@ describe.skipIf(process.platform === "win32")(
             runEndMs,
             "the tree run did not fail at its limit"
           )
-        ).toMatchObject({
-          // 끝을 확인하지 못한 실행은 트리 끄기의 실패 형으로 거절한다(`runTree`의 계약, 시험의 끝 판정이 이 형을 쓴다).
-          name: "TreeStopFailure",
-          code: "TREE_LEFT",
-          left: "1 (the process group did not end)",
-        });
+        ).toEqual(
+          failureOf(TreeStopFailure, {
+            code: "TREE_LEFT",
+            left: "1 (the process group did not end)",
+          })
+        );
         expect(fault.replaced).toEqual([command]);
       },
       runTestMs
@@ -511,10 +516,11 @@ describe.skipIf(process.platform === "win32")(
           "the tree run did not fail on the output left open"
         );
         expect(failure).not.toBeInstanceOf(TreeStopFailure);
-        expect(failure).toMatchObject({
-          name: "TimeoutFailure",
-          what: "the output did not close after the tree ended",
-        });
+        expect(failure).toEqual(
+          failureOf(TimeoutFailure, {
+            what: "the output did not close after the tree ended",
+          })
+        );
         expect(lifelines.open(leaderName)).toBe(false);
         expect(lifelines.open(outside.name)).toBe(true);
         expect(fault.replaced).toEqual([command]);
@@ -585,10 +591,9 @@ describe("stopping a tree whose supervisor never reports its start", () => {
         "SUPERVISOR_START_UNREPORTED"
       );
       await lifelines.connected(silent.name);
-      await expect(tree.stop()).rejects.toMatchObject({
-        name: "TreeStopFailure",
-        code: "SUPERVISOR_START_UNREPORTED",
-      });
+      await expect(tree.stop()).rejects.toEqual(
+        failureOf(TreeStopFailure, { code: "SUPERVISOR_START_UNREPORTED" })
+      );
       await lifelines.closed(silent.name);
       expect(fault.replaced).toEqual([[process.execPath]]);
     },

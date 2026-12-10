@@ -1,3 +1,10 @@
+import { LateStageFailure } from "./within-support.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+} from "./resource-owner-failure.ts";
+import { TimeoutFailure } from "./within.ts";
+import { failureOf } from "./failure-of-support.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -172,16 +179,17 @@ it("makes a later call of its cleanup wait for the cleanup already running", asy
   const first = awaitedLater(test.cleanup());
   await test.cleanup();
   expect(releasedLast).toHaveBeenCalledOnce();
-  await expect(first).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: {
-      code: "TIMEOUT",
-      stage: "release",
-      what: "the held value",
-      ms: 50,
-      waiting: [],
-    },
-  });
+  await expect(first).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "TIMEOUT",
+        stage: "release",
+        what: "the held value",
+        ms: 50,
+        waiting: [],
+      },
+    })
+  );
 });
 
 it("waits for what uses the folder to finish before removing it", async () => {
@@ -285,10 +293,7 @@ it("ends the call armings it owns as the first synchronous step of its cleanup",
   expect(order).toEqual(["arming ended", "stopped"]);
 });
 
-const closed = expect.objectContaining({
-  name: "TestResourceFailure",
-  code: "CLOSED",
-});
+const closed = failureOf(TestResourceFailure, { code: "CLOSED" });
 
 // 정리가 시작된 뒤 맡기는 것은 그 정리가 보지 못한다. 받지 않고 던진다.
 it("refuses what is handed to it once its cleanup began", async () => {
@@ -447,10 +452,9 @@ it("refuses a late acquisition from a closed round's work even after a new round
   await cleanup();
   reopen();
   gate.resolve();
-  await expect(late).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    code: "CLOSED",
-  });
+  await expect(late).rejects.toEqual(
+    failureOf(TestResourceFailure, { code: "CLOSED" })
+  );
   expect(started).toEqual([]);
 });
 
@@ -528,15 +532,16 @@ it("keeps every folder, releases nothing it did not see acquired, and fails when
       }
     )
   );
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: {
-      code: "TIMEOUT",
-      stage: "acquisition",
-      what: "a test resource",
-      ms: 1,
-    },
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "TIMEOUT",
+        stage: "acquisition",
+        what: "a test resource",
+        ms: 1,
+      },
+    })
+  );
   outer.adopt(root);
   gate.resolve("late");
   expect(await acquiring).toBe("late");
@@ -587,16 +592,17 @@ it("gives each release one deadline that its stages share, and names the stage s
     stages.push("first ended");
     await deadline.within(new Promise<never>(() => {}), "the second stage");
   }, "the staged step");
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: {
-      code: "TIMEOUT",
-      stage: "release",
-      what: "the staged step",
-      ms: 50,
-      waiting: [{ stage: "the second stage" }],
-    },
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "TIMEOUT",
+        stage: "release",
+        what: "the staged step",
+        ms: 50,
+        waiting: [{ stage: "the second stage" }],
+      },
+    })
+  );
   outer.adopt(root);
   expect(stages).toEqual(["first ended"]);
   expect(existsSync(root)).toBe(true);
@@ -608,14 +614,15 @@ it("takes a folder removal only for an acquisition that yields a folder path", a
   // @ts-expect-error -- 경로가 아닌 값의 획득은 폴더 지우기로 놓을 수 없다.
   await test.acquire(async () => 123, "remove folder");
   // 형을 우회해도 경로로 바꿔 지우지 않고, 지우지 못한 것으로 정리가 실패한다.
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceMisuse",
-    detail: {
-      code: "NOT_FOLDER_PATH",
-      what: "a test resource",
-      valueType: "number",
-    },
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "NOT_FOLDER_PATH",
+        what: "a test resource",
+        valueType: "number",
+      },
+    })
+  );
 });
 
 // 만들기의 끝을 정리가 시한 안에 확인하지 못하면 그 정리는 이미 실패를 알렸다. 그 뒤에 끝난 폴더는 어느 정리도 가져가지 않고 남긴다
@@ -640,15 +647,16 @@ it("leaves a folder whose making ended only after its cleanup gave up on it", as
   const made = awaitedLater(test.make(path.basename(at), tmpdir()));
   await within(reached.promise, arrivalMs, "the folder making was not held");
   expect(hold.held).toEqual([at]);
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: {
-      code: "TIMEOUT",
-      stage: "acquisition",
-      what: "a test folder being made",
-      ms: folderMakeMs,
-    },
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "TIMEOUT",
+        stage: "acquisition",
+        what: "a test folder being made",
+        ms: folderMakeMs,
+      },
+    })
+  );
   gate.resolve();
   const late = await made;
   outer.adopt(late);
@@ -681,20 +689,19 @@ it("waits on one acquisition at a time, and reports the later failure of the one
   );
   expect(await Promise.race(waits)).toBe("first");
   // race가 받지 않은 둘째 기다림도 제 상한으로 끝난다. 그 상한은 획득의 거절을 받은 것이 아니라서 뒤의 거절은 정리가 알린다.
-  await expect(waits[1]).rejects.toMatchObject({
-    name: "TimeoutFailure",
-    what: "the call did not end",
-    ms: 50,
-  });
+  await expect(waits[1]).rejects.toEqual(
+    failureOf(TimeoutFailure, { what: "the call did not end", ms: 50 })
+  );
   // @ts-expect-error -- 소유자의 상한 있는 기다림은 다른 Promise를 대신 기다리지 않는다(넷째 인수가 없다).
   await test.within(calls[0]!, 50, "the first call did not end", calls[0]);
   gate.resolve();
   // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "UNRECEIVED_FAILURE", what: "the second call" },
-    cause: failure,
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the second call" },
+      cause: failure,
+    })
+  );
 });
 
 // 기다림이 끝났다고 부른 쪽이 그 결과를 받은 것은 아니다(race가 받지 않은 기다림, 단언 실패로 버린 기다림). 그래서 정리는 거절로 끝난 획득을
@@ -721,11 +728,12 @@ it("reports the failure of an acquisition the body left after a race, though its
   ).toBe("first");
   // 둘째 획득은 제 기다림의 상한보다 먼저 거절한다. 본문은 그 기다림을 다시 보지 않고 나간다.
   gate.resolve();
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "UNRECEIVED_FAILURE", what: "the second call" },
-    cause: failure,
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the second call" },
+      cause: failure,
+    })
+  );
 });
 
 // 거절을 기대하는 시험은 그 거절을 소유자의 `rejection`으로 받는다: 받은 거절은 정리가 다시 알리지 않는다. 이행하면 기대가 틀린
@@ -746,11 +754,15 @@ it("takes an expected failure of an acquisition, so its cleanup does not report 
   const accepted = test.acquire(async () => 1, "ends by itself", "the call");
   await expect(
     test.rejection(accepted, arrivalMs, "the call was not refused")
-  ).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "ACQUIRED_NOT_REFUSED", what: "the call was not refused" },
-    cause: 1,
-  });
+  ).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "ACQUIRED_NOT_REFUSED",
+        what: "the call was not refused",
+      },
+      cause: 1,
+    })
+  );
   const refusedAgain = test.acquire(
     async () => {
       throw failure;
@@ -765,10 +777,11 @@ it("takes an expected failure of an acquisition, so its cleanup does not report 
   await expect(
     // @ts-expect-error -- 기대한 거절은 그 소유자의 획득에서만 받는다.
     test.rejection(Promise.resolve(1), arrivalMs, "the stray promise")
-  ).rejects.toMatchObject({
-    name: "TestResourceMisuse",
-    detail: { code: "NOT_ACQUISITION", what: "the stray promise" },
-  });
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "NOT_ACQUISITION", what: "the stray promise" },
+    })
+  );
   await test.cleanup();
 });
 
@@ -786,17 +799,16 @@ it("reports an expected failure that came only after the wait for it timed out",
   );
   await expect(
     test.rejection(slow, 50, "the slow call was not refused")
-  ).rejects.toMatchObject({
-    name: "TimeoutFailure",
-    what: "the slow call was not refused",
-    ms: 50,
-  });
+  ).rejects.toEqual(
+    failureOf(TimeoutFailure, { what: "the slow call was not refused", ms: 50 })
+  );
   gate.resolve();
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "UNRECEIVED_FAILURE", what: "the slow call" },
-    cause: failure,
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the slow call" },
+      cause: failure,
+    })
+  );
 });
 
 // 러너가 시한으로 본문을 버리면 본문의 기다림은 남은 채 정리가 돈다. 정리가 닫으며 끝낸 획득의 거절은 버려진 기다림이 받아도 시험이
@@ -818,11 +830,12 @@ it("reports a failure the cleanup caused even when a wait the body left behind t
   const left = awaitedLater(
     test.rejection(call, arrivalMs, "the call was not refused")
   );
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "UNRECEIVED_FAILURE", what: "the call" },
-    cause: failure,
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the call" },
+      cause: failure,
+    })
+  );
   expect(await left).toBe(failure);
 });
 
@@ -832,10 +845,14 @@ it("refuses to wait on a promise that is not one of its acquisitions", async () 
   await expect(
     // @ts-expect-error -- 소유자의 상한 있는 기다림은 그 소유자의 획득만 받는다.
     test.within(Promise.resolve(1), 50, "the stray promise did not end")
-  ).rejects.toMatchObject({
-    name: "TestResourceMisuse",
-    detail: { code: "NOT_ACQUISITION", what: "the stray promise did not end" },
-  });
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "NOT_ACQUISITION",
+        what: "the stray promise did not end",
+      },
+    })
+  );
 });
 
 // 본문이 획득을 기다리는 시한은 정리가 그 끝을 확인하는 시한(`startMs`, 생략하면 소유자의 `stopTimeoutMs`)을 넘지 않는다. 넘으면 본문이
@@ -844,18 +861,17 @@ it("refuses to wait on a promise that is not one of its acquisitions", async () 
 it("refuses a bounded wait longer than its owner confirms the acquisition's end, and takes one as long or shorter", async () => {
   const test = drivenTestFolders({ stopTimeoutMs: 100 });
   const call = test.acquire(async () => 1, "ends by itself", "the call");
-  await expect(
-    test.within(call, 101, "the call did not end")
-  ).rejects.toMatchObject({
-    name: "TestResourceMisuse",
-    detail: {
-      code: "WAITS_LONGER",
-      what: "the call did not end",
-      acquisition: "the call",
-      ms: 101,
-      startMs: 100,
-    },
-  });
+  await expect(test.within(call, 101, "the call did not end")).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "WAITS_LONGER",
+        what: "the call did not end",
+        acquisition: "the call",
+        ms: 101,
+        startMs: 100,
+      },
+    })
+  );
   expect(await test.within(call, 100, "the call did not end")).toBe(1);
   expect(await test.within(call, 50, "the call did not end")).toBe(1);
   const failure = new Error("the call was refused");
@@ -869,16 +885,17 @@ it("refuses a bounded wait longer than its owner confirms the acquisition's end,
   );
   await expect(
     test.rejection(refused, 201, "the call was not refused")
-  ).rejects.toMatchObject({
-    name: "TestResourceMisuse",
-    detail: {
-      code: "WAITS_LONGER",
-      what: "the call was not refused",
-      acquisition: "the refused call",
-      ms: 201,
-      startMs: 200,
-    },
-  });
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "WAITS_LONGER",
+        what: "the call was not refused",
+        acquisition: "the refused call",
+        ms: 201,
+        startMs: 200,
+      },
+    })
+  );
   expect(await test.rejection(refused, 200, "the call was not refused")).toBe(
     failure
   );
@@ -928,21 +945,22 @@ it("reports a release that fails after its deadline passed as a late failure", a
     () => stopped,
     "the slow resource"
   );
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: {
-      code: "TIMEOUT",
-      stage: "release",
-      what: "the slow resource",
-      ms: 50,
-      waiting: [],
-    },
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "TIMEOUT",
+        stage: "release",
+        what: "the slow resource",
+        ms: 50,
+        waiting: [],
+      },
+    })
+  );
   const failure = new Error("stopping failed late");
   stopping.reject(failure);
   await expect(
     within(reported, arrivalMs, "the late failure was not reported")
-  ).resolves.toMatchObject({ name: "LateStageFailure", cause: failure });
+  ).resolves.toEqual(failureOf(LateStageFailure, { cause: failure }));
 }, 10_000);
 
 // 시험 중간에 놓아야 하는 자원(포트 비우기, 닫힘 뒤의 동작 보기)은 그 획득의 놓기를 지금 한 번 돌린다. 정리는 놓기를 다시 돌리지 않고 같은
@@ -1007,10 +1025,9 @@ it("hands its cleanup the failure of an end the test asked for", async () => {
 
 it("refuses to end what is not one of its acquisitions", async () => {
   const test = drivenTestFolders();
-  await expect(test.end({})).rejects.toMatchObject({
-    name: "TestResourceMisuse",
-    code: "END_NOT_ACQUISITION",
-  });
+  await expect(test.end({})).rejects.toEqual(
+    failureOf(TestResourceMisuse, { code: "END_NOT_ACQUISITION" })
+  );
 });
 
 // 획득마다 정하는 시한. 소유자 하나가 시작·놓기에 걸리는 시간이 다른 자원(시험 DB, 내장 Postgres, 폴더)을 함께 얻는다. 소유자
@@ -1032,20 +1049,19 @@ it("confirms each acquisition in progress within its own start limit and names t
   );
   await expect(
     test.within(stuck, 10, "the stuck start did not start")
-  ).rejects.toMatchObject({
-    name: "TimeoutFailure",
-    what: "the stuck start did not start",
-    ms: 10,
-  });
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: {
-      code: "TIMEOUT",
-      stage: "acquisition",
-      what: "the stuck start",
-      ms: 50,
-    },
-  });
+  ).rejects.toEqual(
+    failureOf(TimeoutFailure, { what: "the stuck start did not start", ms: 10 })
+  );
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "TIMEOUT",
+        stage: "acquisition",
+        what: "the stuck start",
+        ms: 50,
+      },
+    })
+  );
   outer.adopt(root);
   expect(existsSync(root)).toBe(true);
 }, 5_000);
@@ -1059,16 +1075,17 @@ it("gives a release its own deadline instead of the owner's", async () => {
     "the slow resource",
     { releaseMs: 50 }
   );
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: {
-      code: "TIMEOUT",
-      stage: "release",
-      what: "the slow resource",
-      ms: 50,
-      waiting: [{ stage: "the slow stop" }],
-    },
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "TIMEOUT",
+        stage: "release",
+        what: "the slow resource",
+        ms: 50,
+        waiting: [{ stage: "the slow stop" }],
+      },
+    })
+  );
 }, 5_000);
 
 /** 시계 seam 시험의 소유자 시한(`stopTimeoutMs`). seam은 확인마다 이 값을 실제 시간 안전망으로 두므로 그 시험들의 러너 시한은 이것에서 계산한다. */
@@ -1105,15 +1122,16 @@ it(
     try {
       expect(clock.scheduled()).toEqual([1]);
       clock.advance(1);
-      await expect(cleaning).rejects.toMatchObject({
-        name: "TestResourceFailure",
-        detail: {
-          code: "TIMEOUT",
-          stage: "acquisition",
-          what: "the stuck start",
-          ms: 1,
-        },
-      });
+      await expect(cleaning).rejects.toEqual(
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "TIMEOUT",
+            stage: "acquisition",
+            what: "the stuck start",
+            ms: 1,
+          },
+        })
+      );
     } finally {
       // 붙잡은 시작을 풀어, 위 단언이 실패해도 시작이 끝나게 한다.
       stuck.resolve("late");
@@ -1152,15 +1170,16 @@ it(
           backstopMs + outerMarginMs,
           "the cleanup did not end on the real clock"
         )
-      ).rejects.toMatchObject({
-        name: "TestResourceFailure",
-        detail: {
-          code: "TIMEOUT",
-          stage: "acquisition on the real clock",
-          what: "the stuck start",
-          ms: backstopMs,
-        },
-      });
+      ).rejects.toEqual(
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "TIMEOUT",
+            stage: "acquisition on the real clock",
+            what: "the stuck start",
+            ms: backstopMs,
+          },
+        })
+      );
     } finally {
       // 붙잡은 시작을 풀어, 위 단언이 실패해도 시험 끝의 정리가 끝나게 한다.
       stuck.resolve("late");
@@ -1209,15 +1228,16 @@ it(
       quick.resolve("the quick resource");
       expect(await late).toBe("the quick resource");
       slow.resolve("the slow resource");
-      await expect(cleaning).rejects.toMatchObject({
-        name: "TestResourceFailure",
-        detail: {
-          code: "TIMEOUT",
-          stage: "acquisition",
-          what: "the quick start",
-          ms: 1,
-        },
-      });
+      await expect(cleaning).rejects.toEqual(
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "TIMEOUT",
+            stage: "acquisition",
+            what: "the quick start",
+            ms: 1,
+          },
+        })
+      );
       expect(await slowStart).toBe("the slow resource");
       expect(released).toEqual([]);
     } finally {
@@ -1272,15 +1292,16 @@ it(
       quick.reject(failure);
       await expect(started).rejects.toBe(failure);
       slow.resolve("the slow resource");
-      await expect(cleaning).rejects.toMatchObject({
-        name: "TestResourceFailure",
-        detail: {
-          code: "TIMEOUT",
-          stage: "acquisition",
-          what: "the quick start",
-          ms: 1,
-        },
-      });
+      await expect(cleaning).rejects.toEqual(
+        failureOf(TestResourceFailure, {
+          detail: {
+            code: "TIMEOUT",
+            stage: "acquisition",
+            what: "the quick start",
+            ms: 1,
+          },
+        })
+      );
       await expect(quickStart).rejects.toBe(failure);
       expect(await slowStart).toBe("the slow resource");
       expect(
@@ -1289,11 +1310,12 @@ it(
           seamLateReportMs,
           "the late start failure was not reported"
         )
-      ).toMatchObject({
-        name: "TestResourceFailure",
-        detail: { code: "FAILED_AFTER_CLEANUP", what: "the quick start" },
-        cause: failure,
-      });
+      ).toEqual(
+        failureOf(TestResourceFailure, {
+          detail: { code: "FAILED_AFTER_CLEANUP", what: "the quick start" },
+          cause: failure,
+        })
+      );
       expect(judged).toEqual([]);
     } finally {
       // 앞 단언이 실패해도 두 시작이 끝나게 한다(이미 정해진 Promise는 그대로다).
@@ -1403,16 +1425,17 @@ it("gives a release after the end its own deadline and names its stage when it p
     "the database",
     { releaseMs: 50 }
   );
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: {
-      code: "TIMEOUT",
-      stage: "release after the end",
-      what: "the database",
-      ms: 50,
-      waiting: [{ stage: "the drop" }],
-    },
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "TIMEOUT",
+        stage: "release after the end",
+        what: "the database",
+        ms: 50,
+        waiting: [{ stage: "the drop" }],
+      },
+    })
+  );
 }, 5_000);
 
 it("runs no release after the end for a start that failed, since nothing was acquired", async () => {
@@ -1439,10 +1462,11 @@ it("refuses to end early a release that waits for everything to end", async () =
   const database = test.acquire(() => ({ name: "the database" }), {
     whenEnded: async () => undefined,
   });
-  await expect(test.end(database)).rejects.toMatchObject({
-    name: "TestResourceMisuse",
-    detail: { code: "NO_RELEASE", what: "a test resource" },
-  });
+  await expect(test.end(database)).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "NO_RELEASE", what: "a test resource" },
+    })
+  );
   await test.cleanup();
 });
 
@@ -1504,14 +1528,11 @@ it("still judges the end of a failed start the test took as expected, and keeps 
     )
   ).toBe(failure);
   const cleaning = test.cleanup();
-  await expect(cleaning).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "END_UNCONFIRMED", what: "the cluster", after: "start" },
-    cause: { errors: [failure, unconfirmed] },
-  });
-  await expect(cleaning).rejects.toHaveProperty(
-    "cause",
-    expect.any(AggregateError)
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "END_UNCONFIRMED", what: "the cluster", after: "start" },
+      cause: failureOf(AggregateError, { errors: [failure, unconfirmed] }),
+    })
   );
   outer.adopt(root);
   expect(existsSync(root)).toBe(true);
@@ -1545,14 +1566,11 @@ it("keeps the folders and reports both failures when the end of a failed start i
     )
   ).rejects.toBe(failure);
   const cleaning = test.cleanup();
-  await expect(cleaning).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "END_UNCONFIRMED", what: "the cluster", after: "start" },
-    cause: { errors: [failure, unconfirmed] },
-  });
-  await expect(cleaning).rejects.toHaveProperty(
-    "cause",
-    expect.any(AggregateError)
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "END_UNCONFIRMED", what: "the cluster", after: "start" },
+      cause: failureOf(AggregateError, { errors: [failure, unconfirmed] }),
+    })
   );
   outer.adopt(root);
   expect(dropped).toEqual([]);
@@ -1615,28 +1633,24 @@ it("gives the judgement of a failed start a deadline and names its stage when it
     )
   ).rejects.toBe(failure);
   const cleaning = test.cleanup();
-  await expect(cleaning).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "END_UNCONFIRMED", what: "the cluster", after: "start" },
-    cause: {
-      errors: [
-        failure,
-        {
-          name: "TestResourceFailure",
-          detail: {
-            code: "TIMEOUT",
-            stage: "judgement",
-            what: "the cluster",
-            ms: 50,
-            waiting: [{ stage: "Postgres to end" }],
-          },
-        },
-      ],
-    },
-  });
-  await expect(cleaning).rejects.toHaveProperty(
-    "cause",
-    expect.any(AggregateError)
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "END_UNCONFIRMED", what: "the cluster", after: "start" },
+      cause: failureOf(AggregateError, {
+        errors: [
+          failure,
+          failureOf(TestResourceFailure, {
+            detail: {
+              code: "TIMEOUT",
+              stage: "judgement",
+              what: "the cluster",
+              ms: 50,
+              waiting: [{ stage: "Postgres to end" }],
+            },
+          }),
+        ],
+      }),
+    })
   );
 }, 5_000);
 
@@ -1660,15 +1674,16 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
     )
   );
   try {
-    await expect(test.cleanup()).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: {
-        code: "TIMEOUT",
-        stage: "acquisition",
-        what: "the cluster",
-        ms: 50,
-      },
-    });
+    await expect(test.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "TIMEOUT",
+          stage: "acquisition",
+          what: "the cluster",
+          ms: 50,
+        },
+      })
+    );
   } finally {
     // 붙잡은 시작을 풀어, 위 단언이 실패해도 시작이 끝나게 한다.
     failing.emit("fail");
@@ -1679,11 +1694,12 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
     arrivalMs,
     "the late start failure was not reported"
   );
-  expect(reportedFailure).toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "FAILED_AFTER_CLEANUP", what: "the cluster" },
-    cause: failure,
-  });
+  expect(reportedFailure).toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "FAILED_AFTER_CLEANUP", what: "the cluster" },
+      cause: failure,
+    })
+  );
 }, 10_000);
 
 // 기한이 지난 뒤에 거절한 놓기는 판정할 자리가 없다(판정의 기한도 지났다). 그 거절은 원인과 함께 늦은 실패로 드러낸다: 판정이 그 거절을
@@ -1712,16 +1728,17 @@ it("reports a release that fails after its deadline, even when it has a judgemen
     }
   );
   try {
-    await expect(test.cleanup()).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: {
-        code: "TIMEOUT",
-        stage: "release",
-        what: "the cluster",
-        ms: 50,
-        waiting: [],
-      },
-    });
+    await expect(test.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "TIMEOUT",
+          stage: "release",
+          what: "the cluster",
+          ms: 50,
+          waiting: [],
+        },
+      })
+    );
   } finally {
     // 붙잡은 놓기를 풀어, 위 단언이 실패해도 놓기가 끝나게 한다.
     failing.emit("fail");
@@ -1731,10 +1748,9 @@ it("reports a release that fails after its deadline, even when it has a judgemen
     arrivalMs,
     "the late release failure was not reported"
   );
-  expect(reportedFailure).toMatchObject({
-    name: "LateStageFailure",
-    cause: failure,
-  });
+  expect(reportedFailure).toEqual(
+    failureOf(LateStageFailure, { cause: failure })
+  );
   expect(judged).toEqual([]);
 }, 10_000);
 
@@ -1797,14 +1813,15 @@ it("keeps the folders and reports both failures when the end of a failed release
     }
   );
   const cleaning = test.cleanup();
-  await expect(cleaning).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "END_UNCONFIRMED", what: "the cluster", after: "release" },
-    cause: { errors: [failure, unconfirmed] },
-  });
-  await expect(cleaning).rejects.toHaveProperty(
-    "cause",
-    expect.any(AggregateError)
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "the cluster",
+        after: "release",
+      },
+      cause: failureOf(AggregateError, { errors: [failure, unconfirmed] }),
+    })
   );
   outer.adopt(root);
   expect(existsSync(root)).toBe(true);
@@ -1845,18 +1862,15 @@ it("fails an arrival that does not come within its bound, naming what it waited 
   const signal = test.signal();
   await expect(
     gate.arrived(50, "the work did not reach the gate")
-  ).rejects.toMatchObject({
-    name: "TimeoutFailure",
-    what: "the work did not reach the gate",
-    ms: 50,
-  });
-  await expect(
-    signal.arrived(50, "the callback did not run")
-  ).rejects.toMatchObject({
-    name: "TimeoutFailure",
-    what: "the callback did not run",
-    ms: 50,
-  });
+  ).rejects.toEqual(
+    failureOf(TimeoutFailure, {
+      what: "the work did not reach the gate",
+      ms: 50,
+    })
+  );
+  await expect(signal.arrived(50, "the callback did not run")).rejects.toEqual(
+    failureOf(TimeoutFailure, { what: "the callback did not run", ms: 50 })
+  );
   await test.cleanup();
 });
 
@@ -1878,11 +1892,12 @@ it("fails an arrival with the failure of the work it waits on when that work fai
     )
   ).rejects.toBe(failure);
   // 본문이 도착 기다림으로 그 실패를 받았어도 정리가 원인과 함께 다시 알린다: 끝난 기다림의 결과를 본문이 받았는지 소유자는 알 수 없다.
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "UNRECEIVED_FAILURE", what: "the failing work" },
-    cause: failure,
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the failing work" },
+      cause: failure,
+    })
+  );
 });
 
 it("fails an arrival when the work it waits on ends without arriving", async () => {
@@ -1895,11 +1910,15 @@ it("fails an arrival when the work it waits on ends without arriving", async () 
       "the callback did not run",
       test.acquire(async () => "done", "ends by itself", "the work")
     )
-  ).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "ENDED_BEFORE_ARRIVAL", what: "the callback did not run" },
-    cause: "done",
-  });
+  ).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "ENDED_BEFORE_ARRIVAL",
+        what: "the callback did not run",
+      },
+      cause: "done",
+    })
+  );
   await test.cleanup();
 });
 
@@ -1921,17 +1940,19 @@ it("reports the failure of the work an arrival gave up waiting on", async () => 
         "the slow work"
       )
     )
-  ).rejects.toMatchObject({
-    name: "TimeoutFailure",
-    what: "the work did not reach the gate",
-    ms: 50,
-  });
+  ).rejects.toEqual(
+    failureOf(TimeoutFailure, {
+      what: "the work did not reach the gate",
+      ms: 50,
+    })
+  );
   late.resolve();
-  await expect(test.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "UNRECEIVED_FAILURE", what: "the slow work" },
-    cause: failure,
-  });
+  await expect(test.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the slow work" },
+      cause: failure,
+    })
+  );
 });
 
 it("ends a wait at its gate with the reason of the signal that aborted it", async () => {
@@ -1961,10 +1982,11 @@ it("lets an arrival through once the gate was reached or the signal fired, and l
   await expect(
     // @ts-expect-error -- 셋째 인수(`unless`)는 소유자의 획득(`Acquiring`)만 받는다.
     signal.arrived(50, "the stray work", Promise.resolve())
-  ).rejects.toMatchObject({
-    name: "TestResourceMisuse",
-    detail: { code: "NOT_ACQUISITION", what: "the stray work" },
-  });
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "NOT_ACQUISITION", what: "the stray work" },
+    })
+  );
   await test.cleanup();
 });
 
@@ -1974,7 +1996,7 @@ it("refuses an owned step on an owner whose bounded wait is not the one it regis
   const copy = { ...driven, within: driven.within.bind(driven) };
   await expect(
     ownedStep(copy, "the copied step", async () => "done", arrivalMs)
-  ).rejects.toMatchObject({ name: "TestResourceMisuse", code: "NOT_OWNER" });
+  ).rejects.toEqual(failureOf(TestResourceMisuse, { code: "NOT_OWNER" }));
   await driven.cleanup();
 });
 
@@ -2003,21 +2025,23 @@ it("owns the real work of a step, so its failure after the limit reaches the cle
       },
       50
     )
-  ).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: {
-      code: "TIMEOUT",
-      stage: "step",
-      what: "the held step",
-      ms: 50,
-    },
-  });
+  ).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "TIMEOUT",
+        stage: "step",
+        what: "the held step",
+        ms: 50,
+      },
+    })
+  );
   held.open();
-  await expect(driven.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "UNRECEIVED_FAILURE", what: "the held step" },
-    cause: failure,
-  });
+  await expect(driven.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the held step" },
+      cause: failure,
+    })
+  );
 });
 
 // 기대한 거절은 소유자의 획득에서만 받는다. 소유한 일(`ownedStep`)이 돌려준 것은 그 작업을 상한 안에서 기다린 결과라, 받으면 그
@@ -2034,16 +2058,18 @@ it("takes an expected failure only from an acquisition, not from an owned step's
   await expect(
     // @ts-expect-error -- 소유한 일이 돌려준 기다림은 획득이 아니다.
     driven.rejection(step, arrivalMs, "the step was not refused")
-  ).rejects.toMatchObject({
-    name: "TestResourceMisuse",
-    detail: { code: "NOT_ACQUISITION", what: "the step was not refused" },
-  });
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "NOT_ACQUISITION", what: "the step was not refused" },
+    })
+  );
   await expect(step).rejects.toBe(failure);
-  await expect(driven.cleanup()).rejects.toMatchObject({
-    name: "TestResourceFailure",
-    detail: { code: "UNRECEIVED_FAILURE", what: "the refused step" },
-    cause: failure,
-  });
+  await expect(driven.cleanup()).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the refused step" },
+      cause: failure,
+    })
+  );
 });
 
 // 소유한 일 여럿을 함께 기다리다 앞 작업의 거절로 본문이 나가도, 남은 작업이 제 상한 안에 거절한 원인은 정리가 알린다: 그 작업의
@@ -2080,16 +2106,14 @@ it("reports the failure of an owned step the body left when another step failed 
   expect(cleaned).toBeInstanceOf(AggregateError);
   expect(cleaned).toMatchObject({
     errors: [
-      {
-        name: "TestResourceFailure",
+      failureOf(TestResourceFailure, {
         detail: { code: "UNRECEIVED_FAILURE", what: "the first step" },
         cause: first,
-      },
-      {
-        name: "TestResourceFailure",
+      }),
+      failureOf(TestResourceFailure, {
         detail: { code: "UNRECEIVED_FAILURE", what: "the second step" },
         cause: second,
-      },
+      }),
     ],
   });
 });

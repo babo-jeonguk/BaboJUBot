@@ -1,3 +1,5 @@
+import { TestAcquireFailure } from "./test-cleanup-failure.ts";
+import { failureOf } from "./failure-of-support.ts";
 import { once } from "node:events";
 import net from "node:net";
 import { isDisconnect } from "@babojubot/contracts";
@@ -91,11 +93,10 @@ test("closes a lifeline server that began listening only after the wait for it e
   const owner = drivenTestFolders();
   const server = new GatedListen();
   gating.next = server;
-  await expect(acquireLifelines(owner, { listenMs: 50 })).rejects.toMatchObject(
-    {
-      name: "TestAcquireFailure",
+  await expect(acquireLifelines(owner, { listenMs: 50 })).rejects.toEqual(
+    failureOf(TestAcquireFailure, {
       detail: { code: "LISTEN_TIMEOUT", what: "the lifeline server", ms: 50 },
-    }
+    })
   );
   // lifelines가 그 서버를 가져갔다. 듣기를 청받지 않았으면 열기가 던진다.
   expect(gating.next).toBeUndefined();

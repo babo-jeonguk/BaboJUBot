@@ -1,14 +1,17 @@
-// 거절만으로는 켠 Postgres가 끝났는지 모르므로, 입구는 그 폴더의 `pg_ctl status`(`isRunning`)로 끝을 확인하고 Postgres가 돌면 정리가 실패하고 폴더를 남긴다.
-// 같은 폴더에서 Postgres를 돌리는 앞 시작은 파일 소유자가 맡고, 함께 쓰는 폴더는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 지우기를 맡긴다.
-// 한 데이터 폴더에는 postmaster가 하나만 돌아 파일 소유자의 정지 확인이 그 폴더에 Postgres가 없음까지 확인한다.
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import {
+  TestResourceFailure,
+  failureOf,
+  drivenTestFolders,
+  testFolders,
+} from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded.ts";
 import {
+  PostgresStillRuns,
   acquireClusterFolder,
   acquireEmbeddedCluster,
   acquireEmbeddedDatabase,
@@ -48,18 +51,17 @@ it(
       refused instanceof EmbeddedPostgresFailure ? refused.detail : refused
     ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: process.pid });
     const cleaning = test.cleanup();
-    await expect(cleaning).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "an embedded cluster",
-        after: "start",
-      },
-      cause: { errors: [refused, { name: "PostgresStillRuns", dataDir }] },
-    });
-    await expect(cleaning).rejects.toHaveProperty(
-      "cause",
-      expect.any(AggregateError)
+    await expect(cleaning).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "an embedded cluster",
+          after: "start",
+        },
+        cause: failureOf(AggregateError, {
+          errors: [refused, failureOf(PostgresStillRuns, { dataDir })],
+        }),
+      })
     );
     // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 폴더는 남는다.
     outer.adopt(dataDir);
@@ -86,18 +88,17 @@ it(
       refused instanceof EmbeddedPostgresFailure ? refused.detail : refused
     ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: process.pid });
     const cleaning = test.cleanup();
-    await expect(cleaning).rejects.toMatchObject({
-      name: "TestResourceFailure",
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "an embedded database",
-        after: "start",
-      },
-      cause: { errors: [refused, { name: "PostgresStillRuns", dataDir }] },
-    });
-    await expect(cleaning).rejects.toHaveProperty(
-      "cause",
-      expect.any(AggregateError)
+    await expect(cleaning).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "an embedded database",
+          after: "start",
+        },
+        cause: failureOf(AggregateError, {
+          errors: [refused, failureOf(PostgresStillRuns, { dataDir })],
+        }),
+      })
     );
     // 지우기는 둘째 시작의 거절과 시험 소유자의 정리 결과를 받은 뒤에만 맡긴다. 본문이 그 전에 실패하면 폴더는 남는다.
     outer.adopt(dataDir);
