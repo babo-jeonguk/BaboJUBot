@@ -335,6 +335,8 @@ test(
       repo.add("typed.ts");
       const result = await runDiffStep(owner, repo.cwd, undefined);
       assert.equal(result.status, 1, result.stdout + result.stderr);
-      assert.match(result.stdout, /^::error::no base to check new JavaScript/m);
+      assert.deepEqual(annotationHeads(result.stdout), [
+        "::error title=missing JavaScript base",
+      ]);
     }, stepOwner)
 );
