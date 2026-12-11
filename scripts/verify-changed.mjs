@@ -17,21 +17,21 @@ export const gitCommandMs = 60_000;
 const sharedSettings = new Set([
   "eslint.config.js",
   "tsconfig.base.json",
+  "scripts/tsconfig.json",
+  ".agents/tsconfig.json",
   "package.json",
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
-  "scripts/test-files.mjs",
   // 시험 묶음 정의와 Vitest 묶음 설정: 모든 패키지의 Vitest 설정과 CI 판정이 읽는다.
   "scripts/test-suites.ts",
   "vitest.reports.ts",
   // eslint.config.js가 불러오는 모듈: 바꾸면 모든 파일의 lint 결과가 바뀐다.
+  "scripts/test-files.mjs",
   "scripts/eslint-test-rules.mjs",
   "scripts/eslint-product-rules.mjs",
   "scripts/eslint-imports.mjs",
   "scripts/package-exports.ts",
   "scripts/work-history.mjs",
-  "scripts/tsconfig.json",
-  ".agents/tsconfig.json",
 ]);
 
 const lintExtensions = new Set(codeFormatNames.map((format) => `.${format}`));
