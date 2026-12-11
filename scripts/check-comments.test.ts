@@ -413,6 +413,38 @@ test("formats read broadly report a comment the shell, Docker, PowerShell, HTML 
       6,
     ],
     [
+      ".github/workflows/a.yml",
+      [
+        "jobs:",
+        "  a:",
+        "    steps:",
+        "      - uses: actions/github-script@v7",
+        "        with:",
+        "          script: |",
+        "            const a = 1;",
+        "            // PR 12",
+      ],
+      8,
+    ],
+    [
+      ".github/workflows/a.yml",
+      [
+        "jobs:",
+        "  a:",
+        "    steps:",
+        "      - uses: actions/github-script@v7",
+        "        with:",
+        "          script: |",
+        "            f(); /* PR 12 */",
+      ],
+      7,
+    ],
+    [
+      "compose.yml",
+      ["services:", "  a:", "    command: |", "      echo a # PR 12"],
+      4,
+    ],
+    [
       "a/action.yml",
       [
         "runs:",
@@ -682,6 +714,13 @@ test("a scan fails at the line of a shape it cannot read instead of passing it",
       4,
     ],
     ["a.yml", ["x:", '  run: "echo \\x23 PR 12"'], "UNSUPPORTED_SHAPE", 2],
+    [
+      "a.yml",
+      ["x:", "  script: >", "    a # PR", "    12"],
+      "UNSUPPORTED_SHAPE",
+      2,
+    ],
+    ["a.yml", ["- |", "  a", "- >", "  b", "  c"], "UNSUPPORTED_SHAPE", 3],
     [
       "a.html",
       ["<p>x</p>", '<a onclick="f() &#47;&#47; PR 12">x</a>'],
