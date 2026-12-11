@@ -295,7 +295,7 @@ test("every format counts a run of comments by lines of 120 characters, up to th
 const scan = (path: string, lines: string[]) =>
   commentsIn(path, `${lines.join("\n")}\n`);
 
-test("shell: a # starts a comment only after a blank or an operator, and never in quotes, ${#…}, $# or a heredoc", () => {
+test("shell: a # starts a comment at a line head or after a blank, and never inside a word, quotes, ${#…}, $# or a heredoc", () => {
   assert.deepEqual(
     scan("a.sh", [
       "#!/bin/sh",
@@ -307,13 +307,17 @@ test("shell: a # starts a comment only after a blank or an operator, and never i
       "cat <<-'END'",
       "\t# not either",
       "\tEND",
-      "a=1;# after an operator",
+      'w=$(echo a)#b "c"#d ${e}#f \\#g',
+      "joined\\",
+      "#h",
+      "spaced \\",
+      "# after a joined blank",
       "# last",
     ]),
     [
       { line: 2, endLine: 2, marker: "#", lines: [" real"] },
-      { line: 10, endLine: 10, marker: "#", lines: [" after an operator"] },
-      { line: 11, endLine: 11, marker: "#", lines: [" last"] },
+      { line: 14, endLine: 14, marker: "#", lines: [" after a joined blank"] },
+      { line: 15, endLine: 15, marker: "#", lines: [" last"] },
     ]
   );
 });
@@ -394,6 +398,7 @@ test("PowerShell: line and block comments outside quotes, here-strings and backt
       "   comment #>",
       '$d = "a`"b # not"',
       'Write-Host a`" # after an escaped quote',
+      "Write-Host a#b x_1#c",
     ]),
     [
       { line: 1, endLine: 1, marker: "#", lines: [" real"] },
@@ -560,6 +565,29 @@ test("a scan fails at the line of a shape it cannot read instead of passing it",
     ["a.sh", ["echo ok", 'echo "open'], "UNCLOSED", 2],
     ["a.sh", ["cat <<EOF", "never ends"], "UNCLOSED", 1],
     ["a.sh", ["echo $'a\\'b' # c"], "UNSUPPORTED_SHAPE", 1],
+    ["a.sh", ["echo a", "a=1;# c"], "UNSUPPORTED_SHAPE", 2],
+    ["a.sh", ["echo a|#c"], "UNSUPPORTED_SHAPE", 1],
+    ["a.sh", ["(#c", ")"], "UNSUPPORTED_SHAPE", 1],
+    ["a.sh", ["echo a >#c"], "UNSUPPORTED_SHAPE", 1],
+    ["a.sh", ["x=$(#c", ")"], "UNSUPPORTED_SHAPE", 1],
+    ["a.ps1", ["$a = 1", "$b = 1;# c"], "UNSUPPORTED_SHAPE", 2],
+    ["a.ps1", ["if ($a) {# c", "}"], "UNSUPPORTED_SHAPE", 1],
+    ["a.ps1", ["Write-Host 'a'#c"], "UNSUPPORTED_SHAPE", 1],
+    ["Dockerfile", ["FROM alpine", "RUN a=1;# c"], "UNSUPPORTED_SHAPE", 2],
+    [
+      ".github/workflows/a.yml",
+      [
+        "jobs:",
+        "  a:",
+        "    runs-on: ubuntu-24.04",
+        "    steps:",
+        "      - run: |",
+        "          echo a",
+        "          a=1;# c",
+      ],
+      "UNSUPPORTED_SHAPE",
+      7,
+    ],
     ["a.rs", ["let a = 1;", "/* open"], "UNCLOSED", 2],
     ["a.rs", ['let s = "open'], "UNCLOSED", 1],
     ["a.rs", ['let s = r#"open"'], "UNCLOSED", 1],
