@@ -294,7 +294,7 @@ it(
 );
 
 type Saved = Record<string, number | string | null>;
-describe("usage numbers outside the contract (#140)", () => {
+describe("usage numbers outside the contract", () => {
   /** The synthetic exchange with Codex's cumulative totals replaced, run on the saved session `thread-one`. */
   async function run(
     mode: "app-server" | "exec",
@@ -557,7 +557,7 @@ describe("usage numbers outside the contract (#140)", () => {
   );
 });
 
-describe("one app-server connection per call (#145)", () => {
+describe("one app-server connection per call", () => {
   // 가짜 app-server는 연결을 쥐고 돈다. 정리가 끄지 못한 프로그램은 연결이 열려 있음을 본 직후에만 그 번호로 끈다. 끝난 번호는 다른
   // 프로그램에 다시 쓰일 수 있다.
   /** 이 파일 수명의 소유자: 자손이 쥐는 연결의 서버(lifelines). 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */

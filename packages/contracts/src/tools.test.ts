@@ -84,7 +84,7 @@ describe("organization tool list", () => {
 });
 
 // 대상 upstream이 `\0` 표기의 pattern을 담은 도구 정의 요청을 HTTP 400으로 거부했고, 같은 뜻의 `\x00` 표기는 받아들였다.
-describe("record_artifact path rule (#147)", () => {
+describe("record_artifact path rule", () => {
   const input = orgTools.record_artifact.input;
   const base = {
     taskId: "8d0f4c1e-5b7a-4d2e-9a3c-1f2e3d4c5b6a",

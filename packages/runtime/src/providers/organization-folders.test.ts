@@ -298,7 +298,7 @@ describe.each(connections)(
     );
 
     it.skipIf(noIsolation)(
-      "passes the variables named for the connection to its program on this machine but never into a container (#148)",
+      "passes the variables named for the connection to its program on this machine but never into a container",
       async () => {
         folders.own(async () => {
           vi.unstubAllEnvs();

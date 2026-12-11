@@ -777,7 +777,7 @@ describe("the credential relay", () => {
   });
 });
 
-describe("the credential relay's per-connection differences (#148)", () => {
+describe("the credential relay's per-connection differences", () => {
   /**
    * Codex처럼 원본이 여러 값을 담은 문서다. 그중 비밀은 접근 토큰뿐이고 계정 ID는 비밀이 아니다.
    * OpenCode처럼 경로마다 상류 경로·인증 header가 다르고, 원본 없이 고정 값만 붙이는 무료 모델 경로도 있다.
@@ -1045,7 +1045,7 @@ describe("the credential relay's per-connection differences (#148)", () => {
   });
 });
 
-describe("the credential relay and the run identity the #149 relay adds (#148)", () => {
+describe("the credential relay and the run identity the Relay adds", () => {
   const identity = (organization: string, run: string) => ({
     [relayIdentityHeaders.organization]: organization,
     [relayIdentityHeaders.run]: run,
@@ -1097,7 +1097,7 @@ describe("the credential relay and the run identity the #149 relay adds (#148)",
   });
 });
 
-describe("the credential relay with runs that overlap (#148)", () => {
+describe("the credential relay with runs that overlap", () => {
   /** 원본 읽기를 하나씩 소유자 gate에 붙잡아 두고 `release(n)`으로 그 읽기를 끝낸다. */
   function heldReads(count: number, login = "real-account-secret") {
     const holds = Array.from({ length: count }, () => owner.gate());
@@ -1248,7 +1248,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
   });
 
   it(
-    "a run's first request that reaches the upstream only after the login was rejected is not a retry: every run's retry is refused and none reaches the upstream (#184)",
+    "a run's first request that reaches the upstream only after the login was rejected is not a retry: every run's retry is refused and none reaches the upstream",
     async () => {
       // A와 B가 같은 원본을 쓴다. B의 요청은 중계가 상류로 보냈지만 전송 구간에 붙잡혀 있다. 그 사이 A의 요청이 거부돼 연결이 실패하고
       // 중계는 B의 요청을 끊는다. 이미 보낸 B의 바이트는 실패 확정과 재시도가 끝난 뒤에야 상류에 도착한다.

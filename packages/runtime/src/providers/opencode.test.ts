@@ -138,7 +138,7 @@ it(
   runnerMs([folderMakeMs, openCodeCallLimits.execute])
 );
 
-describe("usage numbers outside the contract (#140)", () => {
+describe("usage numbers outside the contract", () => {
   async function run(usage: { before: unknown; after: unknown }) {
     const root = await folders.within(
       folders.make("opencode-usage-"),
@@ -230,7 +230,7 @@ describe("usage numbers outside the contract (#140)", () => {
 
 // OpenCode 2.2.6 `session.execution.failed`의 data.error(type·선택 status)만 읽어 제품 문구로 알린다.
 // 합성 재생이며 실제 SSE 녹화가 아니다.
-describe("failed executions (#147)", () => {
+describe("failed executions", () => {
   const secret = "sk-synthetic-147-secret";
   const research = "합성 연구 입력 147";
   async function run(failing: { error: unknown; foreign?: boolean }) {
@@ -400,7 +400,7 @@ describe("failed executions (#147)", () => {
 
 // 실제 OpenCode 2.2.6은 새 조직 폴더에 서버 둘이 함께 뜨면 DB를 함께 만들다 하나가 끝났다. `--startup-race`가 그 합성이다.
 // 먼저 차례를 잡은 서버는 시험이 gate를 열 때까지 뜨는 중에 머문다.
-describe("one organization folder (#147)", () => {
+describe("one organization folder", () => {
   const waitingText = "먼저 시작한 OpenCode가 준비될 때까지 기다립니다.";
   const isWaiting = (activity: unknown) =>
     isDeepStrictEqual(activity, { type: "progress", text: waitingText });
@@ -626,7 +626,7 @@ async function notifying() {
 // OpenCode 2.2.6(server/src/location.ts)은 서버를 연 뒤에도 plugin 활성화를 기다리며, 5초가 지나면 503으로 답한다.
 // 준비를 알리는 신호가 없어 adapter는 그 답만 상한 안에서 다시 묻는다(공식 Desktop 클라이언트와 같은 선례).
 // 그 밖의 실패 답은 바로 실패이고, 진단에는 HTTP 상태가 코드로 남는다.
-describe("plugins still activating (#286)", () => {
+describe("plugins still activating", () => {
   type Scene = {
     busy: number;
     body?: unknown;
@@ -763,7 +763,7 @@ describe("plugins still activating (#286)", () => {
 // OpenCode v2.4.0부터 모델 목록은 plugin 활성화를 기다리지 않고 그 순간의 목록(처음엔 비었거나 일부만 참)을 200으로 준다.
 // adapter는 같은 서버의 plugin 목록이 비지 않을 때(첫 활성화 회차가 끝남)까지 다시 묻고, 그 뒤 모델 목록을 다시 읽는다.
 // 시뮬레이터 `--catalog`는 활성화 전의 모델 요청에 `before`를, 뒤의 요청에 `after`를 차례로 답한다.
-describe("the model list while OpenCode activates (#305)", () => {
+describe("the model list while OpenCode activates", () => {
   type Body = unknown;
   type Scene = {
     plugins?: number;
@@ -1307,7 +1307,7 @@ describe("the model list while OpenCode activates (#305)", () => {
   );
 });
 
-describe("endings and answers the run cannot read (#305)", () => {
+describe("endings and answers the run cannot read", () => {
   async function run(
     args: string[],
     { previousSession, clock }: { previousSession?: string; clock?: Clock } = {}
@@ -1521,7 +1521,7 @@ describe("cancelling a run", () => {
 
 // 시뮬레이터는 경로마다 이 연결이 쓰는 메서드만 받고 다른 메서드는 405로 거절한다.
 // 그래서 제품이 엉뚱한 메서드로 물으면 정상 답 대신 실패를 받아 시험이 드러낸다.
-describe("the OpenCode simulator's request contract (#305)", () => {
+describe("the OpenCode simulator's request contract", () => {
   const password = "synthetic-password";
   const addressLine = /^\{"url":/;
   async function simulator(args: string[] = []) {

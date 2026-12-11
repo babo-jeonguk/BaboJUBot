@@ -1153,7 +1153,7 @@ describe.skipIf(process.platform === "win32")("an isolated attempt", () => {
 });
 
 describe.skipIf(process.platform === "win32")(
-  "an isolated attempt never receives the connection's login (#148)",
+  "an isolated attempt never receives the connection's login",
   () => {
     it(
       "copies no OpenCode login into the organization's product folder, and does not start over one left there",
@@ -1342,7 +1342,7 @@ describe.skipIf(process.platform === "win32")(
         antigravityLimits,
       ],
     ] as const)(
-      "keeps a %s login that a run with isolation off set aside out of every folder a later isolated run of the organization mounts (PR #171 SP-1)",
+      "keeps a %s login that a run with isolation off set aside out of every folder a later isolated run of the organization mounts",
       async (_name, id, create, file, original, program, limits) => {
         // 컨테이너 안 프로그램(`test-fixtures/mount-scan.ts`)이 붙인 자리를 실행 중에 모두 훑어 남은 로그인 내용이 든 파일을 기록한다.
         // 실행 시도의 임시 자리는 실행이 끝나면 지워져 끝난 뒤에는 볼 수 없다.
@@ -1539,7 +1539,7 @@ async function relayed(
 }
 
 describe.skipIf(process.platform === "win32")(
-  "an isolated Claude attempt through the credential relay (#148)",
+  "an isolated Claude attempt through the credential relay",
   () => {
     const relayProgram = {
       claude: [process.execPath, fixture("claude-relay.mjs")],
@@ -1706,7 +1706,7 @@ describe.skipIf(process.platform === "win32")(
 );
 
 describe.skipIf(process.platform === "win32")(
-  "an isolated Codex attempt through the credential relay (#148)",
+  "an isolated Codex attempt through the credential relay",
   () => {
     const relayProgram = {
       codex: [process.execPath, fixture("codex-relay.mjs")],
@@ -2269,7 +2269,7 @@ describe.skipIf(process.platform === "win32")(
 );
 
 describe.skipIf(process.platform === "win32")(
-  "an isolated OpenCode attempt through the credential relay (#148)",
+  "an isolated OpenCode attempt through the credential relay",
   () => {
     const relayProgram = {
       opencode: [
@@ -2669,7 +2669,7 @@ describe.skipIf(process.platform === "win32")(
     );
 
     it(
-      "copies no connection login into the organization's product folder while an isolated run of the organization is still going, even after isolation is turned off (PR #171 SP-2)",
+      "copies no connection login into the organization's product folder while an isolated run of the organization is still going, even after isolation is turned off",
       async () => {
         const t = await openCodeSetup(true, true);
 
@@ -2739,7 +2739,7 @@ describe.skipIf(process.platform === "win32")(
     );
 
     it(
-      "starts no container for an isolated run while a run with isolation off is still copying the login into the organization, and refuses once the copy has landed (PR #171 REC-1)",
+      "starts no container for an isolated run while a run with isolation off is still copying the login into the organization, and refuses once the copy has landed",
       async () => {
         const t = await openCodeSetup();
 
@@ -2873,7 +2873,7 @@ describe.skipIf(process.platform === "win32")(
 );
 
 describe.skipIf(process.platform === "win32")(
-  "an isolated Antigravity attempt through the credential relay (#148)",
+  "an isolated Antigravity attempt through the credential relay",
   () => {
     const simulator = [process.execPath, fixture("antigravity-simulator.mjs")];
     /** 연결의 로그인 원본(합성 값). 키링 없는 agy의 로그인 파일 형식이다. */
@@ -3056,7 +3056,7 @@ describe.skipIf(process.platform === "win32")(
 );
 
 describe.skipIf(process.platform === "win32")(
-  "connections behind the credential relay (#148)",
+  "connections behind the credential relay",
   () => {
     const connections = {
       claude: {
@@ -3308,7 +3308,7 @@ describe.skipIf(process.platform === "win32")(
 
 // 링크를 만들 수 없는 컴퓨터에서는 연결의 로그인이 연결 폴더 자리에 있다. 중계는 이 컴퓨터의 실행이 읽는 그 로그인을 읽는다.
 describe.skipIf(process.platform === "win32")(
-  "an isolated attempt on a machine that cannot create links (#209)",
+  "an isolated attempt on a machine that cannot create links",
   () => {
     const codexLogin = (access: string, refresh = "real-codex-refresh") =>
       JSON.stringify({

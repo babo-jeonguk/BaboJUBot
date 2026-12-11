@@ -328,7 +328,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.execute])
 );
 it(
-  "reports a cancelled run's own usage from the cost Claude saved, and the next run pays only its own requests (#128)",
+  "reports a cancelled run's own usage from the cost Claude saved, and the next run pays only its own requests",
   async () => {
     const root = await home();
     const first = request();
@@ -437,7 +437,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.execute, claudeCallLimits.execute])
 );
 it(
-  "reports zero, not unreported, when Claude saved a new row equal to the last one (PR #132 SPEC-01)",
+  "reports zero, not unreported, when Claude saved a new row equal to the last one",
   async () => {
     const root = await home();
     const input = request();
@@ -467,7 +467,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.execute])
 );
 it(
-  "leaves only the fields Claude did not save unreported (PR #132 SPEC-02)",
+  "leaves only the fields Claude did not save unreported",
   async () => {
     const root = await home();
     const input = request();
@@ -518,7 +518,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.execute])
 );
 it(
-  "does not guess a resumed run's cost when Claude's saved row has no cost (PR #132 SPEC-02)",
+  "does not guess a resumed run's cost when Claude's saved row has no cost",
   async () => {
     const root = await home();
     const input = request();
@@ -559,7 +559,7 @@ async function resumedFrom(root: string, saved: Record<string, unknown>) {
   return input;
 }
 it(
-  "reports the cost Claude saved when it exits with background work and no result (PR #132 SPEC-03)",
+  "reports the cost Claude saved when it exits with background work and no result",
   async () => {
     const root = await home();
     const input = await resumedFrom(
@@ -1169,7 +1169,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.execute])
 );
 
-describe("usage numbers outside the contract (#140)", () => {
+describe("usage numbers outside the contract", () => {
   const diagnostics = () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     return {

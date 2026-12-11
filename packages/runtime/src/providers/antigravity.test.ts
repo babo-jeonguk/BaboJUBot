@@ -249,7 +249,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   );
 });
 
-describe("usage numbers outside the contract (#140)", () => {
+describe("usage numbers outside the contract", () => {
   const warnings = () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     return {

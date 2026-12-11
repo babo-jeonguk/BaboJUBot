@@ -308,7 +308,7 @@ describe("steering into the running run", () => {
     await recoverInterruptedRuns(t.db, source);
   };
 
-  it("delivers a recovered accepted message once even when recovery repeats, also through the shutdown requeue, and keeps each run's record (#159)", async () => {
+  it("delivers a recovered accepted message once even when recovery repeats, also through the shutdown requeue, and keeps each run's record", async () => {
     const { org, running, messageId } = await acceptedSteer("받은 뒤 멈춤");
     await recover();
     // 다시 복구해도 메시지·깨우기가 늘지 않는다.
@@ -343,7 +343,7 @@ describe("steering into the running run", () => {
     ).toEqual([]);
   });
 
-  it("does not resend an accepted message of a run the owner cancelled before the server stopped, and holds a recovered one while the Lead is paused (#159)", async () => {
+  it("does not resend an accepted message of a run the owner cancelled before the server stopped, and holds a recovered one while the Lead is paused", async () => {
     const cancelled = await acceptedSteer("취소 뒤 멈춤");
     expect(
       (
