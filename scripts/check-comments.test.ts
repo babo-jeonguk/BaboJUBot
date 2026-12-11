@@ -455,6 +455,83 @@ test("Dockerfile: parser directives at the top are not comments; line comments a
   );
 });
 
+test("only the exact exempted shapes at their place and count are not comments: a script's interpreter line, Dockerfile parser directives and the migration breakpoint", () => {
+  const comment = (line: number, marker: string, text: string) => ({
+    line,
+    endLine: line,
+    marker,
+    lines: [text],
+  });
+  const cases: [path: string, lines: string[], comments: unknown[]][] = [
+    ["a.sh", ["#!/bin/sh", "echo a"], []],
+    ["a.sh", ["#!/usr/bin/env bash", "echo a"], []],
+    [
+      "a.sh",
+      ["#!/usr/bin/env bash and a note", "echo a"],
+      [comment(1, "#", "!/usr/bin/env bash and a note")],
+    ],
+    ["a.sh", [" #!/bin/sh"], [comment(1, "#", "!/bin/sh")]],
+    ["a.sh", ["echo a", "#!/bin/sh"], [comment(2, "#", "!/bin/sh")]],
+    [
+      ".github/workflows/a.yml",
+      [
+        "jobs:",
+        "  a:",
+        "    runs-on: ubuntu-24.04",
+        "    steps:",
+        "      - run: |",
+        "          #!/bin/sh",
+        "          echo a",
+      ],
+      [comment(6, "#", "!/bin/sh")],
+    ],
+    [
+      "Dockerfile",
+      ["# syntax = docker/dockerfile:1", "# check=error=true", "FROM alpine"],
+      [],
+    ],
+    [
+      "Dockerfile",
+      ["# syntax=docker/dockerfile:1 and a note", "FROM alpine"],
+      [comment(1, "#", " syntax=docker/dockerfile:1 and a note")],
+    ],
+    [
+      "Dockerfile",
+      ["# syntax=a", "# syntax=b", "FROM alpine"],
+      [comment(2, "#", " syntax=b")],
+    ],
+    [
+      "Dockerfile",
+      ["# real", "# syntax=a", "FROM alpine"],
+      [comment(1, "#", " real"), comment(2, "#", " syntax=a")],
+    ],
+    [
+      "Dockerfile",
+      ["", "# syntax=a", "FROM alpine"],
+      [comment(2, "#", " syntax=a")],
+    ],
+    [
+      "a.sql",
+      [
+        "SELECT 1;--> statement-breakpoint",
+        "SELECT 2;--> statement-breakpoint",
+      ],
+      [],
+    ],
+    [
+      "a.sql",
+      ["SELECT 1;--> statement-breakpoint and a note"],
+      [comment(1, "--", "> statement-breakpoint and a note")],
+    ],
+  ];
+  for (const [path, lines, comments] of cases)
+    assert.deepEqual(
+      scan(path, lines),
+      comments,
+      `${path}: ${lines.join(" / ")}`
+    );
+});
+
 test("TOML, hash-line and INI files: comments outside strings and escapes", () => {
   assert.deepEqual(
     scan("a.toml", [
@@ -575,6 +652,13 @@ test("a scan fails at the line of a shape it cannot read instead of passing it",
     ["a.ps1", ["if ($a) {# c", "}"], "UNSUPPORTED_SHAPE", 1],
     ["a.ps1", ["Write-Host 'a'#c"], "UNSUPPORTED_SHAPE", 1],
     ["Dockerfile", ["FROM alpine", "RUN a=1;# c"], "UNSUPPORTED_SHAPE", 2],
+    ["Dockerfile", ["# escape=`", "FROM alpine"], "UNSUPPORTED_SHAPE", 1],
+    [
+      "Dockerfile",
+      ["# real", "# escape=`", "FROM alpine"],
+      "UNSUPPORTED_SHAPE",
+      2,
+    ],
     [
       ".github/workflows/a.yml",
       [
