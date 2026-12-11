@@ -221,6 +221,28 @@ Rust Supervisor (own session; does NOT carry BABOJUBOT_PROCESS_LEASE)
 ```
 
 - **Framing & protocol state machine:** Every message is a [netstring](https://cr.yp.to/proto/netstrings.txt) (`[len]:[bytes],`) verified against shared test vectors (`protocol-vectors.txt`) and a single transition table (`protocol-transitions.txt`). Legacy unframed v1/v2 supervisors are rejected. Framing errors, unknown versions, or out-of-order messages distrust and force-kill the Supervisor as a launch failure; Supervisor treats broken pipes as server death and tears down its tree.
+- **Control messages:**
+  - **Supervisor → server:**
+    - `babojubot-supervisor <protocol> <start>`: written first, before launching the program, reporting this Supervisor's protocol version and its own start time in the system's finest unit (Linux: clock ticks after boot; macOS: microseconds since the epoch; Windows: creation time in 100-nanosecond intervals since 1601; `-` when unreadable). Restart recovery stores this value to distinguish this Supervisor from another process later.
+    - `ok <pid>`: the program is running with process ID `<pid>`.
+    - `failed: <why>`: Supervisor setup failed so the program did not run; nothing follows.
+    - `not-started <code>: <why>`: the program failed to start (`<code>` is an errno name such as `ENOENT`); nothing follows.
+    - `exit <code>` | `exit-signal <name>`: the program ended; descendants it started keep running until `stop`.
+    - `ended` | `left: <what>`: reply to `stop` reporting either that nothing remains in the tree (only after the program exits) or what is still running and why. The Supervisor exits right after.
+  - **Server → supervisor:**
+    - Before launch: `env <NAME>=<VALUE>`, `marker <VALUE>`, and `start`. Restart recovery sends `clean` in place of `start`, preceded by `marker <VALUE>`, `recorded <PID> <START>`, or both, plus an optional `since <N>`.
+    - After launch: `stop <grace ms>` (end the tree, report, and exit), `kill-leader` (end only the program itself, as in a crash), and `interrupt` (`SIGINT` to the program's process group; no-op on Windows).
+    - Channel EOF (server gone) and malformed messages (server protocol violation) perform the same teardown as `stop` with the default grace (`2s`). Well-formed messages unknown to this Supervisor are ignored.
+- **Shared protocol test files:** Both the TypeScript reader (`packages/process/src/supervised.ts`) and the Rust reader (`packages/process/supervisor/src/protocol.rs`) read `protocol-vectors.txt` and `protocol-transitions.txt` in tests. Blank lines and `#` lines are skipped; any unrecognized line kind fails the test.
+  - **`protocol-vectors.txt`:**
+    - `ok <message hex, or - when empty> <encoded hex>`: the message encodes to these bytes and decodes back from them.
+    - `bad <encoded hex>`: readers reject these bytes (leading zero, missing `:` or `,`, non-digit length, or over the 1 MiB limit).
+    - `hello <start or -> <message hex>`: the Supervisor's first message for that start value (`protocol::hello`), which the server parses as the current protocol and that start value (`readSupervisorLine`).
+    - `old-hello <message hex>`: a first message without the start-time field; the Supervisor never writes it, and the server rejects it as requiring a rebuild.
+  - **`protocol-transitions.txt`:**
+    - `transition <phase> <event> <next phase>`: the messages each phase accepts from the Supervisor and the resulting phase. Event `stop` is the server's stop request, and `clean` is restart recovery's request in place of `start` (no program runs; only the stop reply follows). Anything absent from the table breaks the protocol.
+    - `accept|reject <event> ...`: whether the table accepts or rejects a complete sequence from the first phase (`hello`).
+    - At runtime, the product TypeScript reader follows only this table; Rust tests check that Supervisor output conforms to it, and both sides verify the sequence lines.
 - **Pre-launch markers:** Server sends `env NAME=VALUE`, `marker <lease>` (protocol v4), and `start` over the pipe. Inherited leases not matching `randomUUID` format are refused; Supervisor rejects blank/NUL entries and injects markers into the child only—never itself, so marker sweeps never hit the Supervisor.
 - **Stop & clean-only modes:** `stop` (or broken control pipe, or `SIGTERM`/`SIGINT`/`SIGHUP` on Linux/macOS) tears down the tree and reports `ended` (with remaining count/reason) strictly after child exit; Supervisor runs in its own session so terminal `Ctrl-C` to the server group does not kill it. Restart recovery sends `clean` (with `since <N>`) instead of `start` to sweep tagged/recorded leftovers without launching a process.
 - **OS tree ownership:**

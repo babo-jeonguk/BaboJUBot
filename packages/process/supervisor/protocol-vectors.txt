@@ -1,13 +1,5 @@
-# Control channel framing (#274 review 2): every message in both directions is one netstring, [len]":"[bytes]","
-# (D. J. Bernstein, https://cr.yp.to/proto/netstrings.txt). The TS reader (src/supervised.ts) and the Rust reader
-# (src/protocol.rs) both read this file in their tests.
-#   ok <message hex, or - when empty> <encoded hex>   the message encodes to these bytes and reads back from them
-#   bad <encoded hex>                                 a reader refuses these bytes (leading zero, missing ":" or ",",
-#                                                     a length that is not digits, or over the 1 MiB limit)
-#   hello <start or -> <message hex>                 the supervisor's first message for that start (`protocol::hello`), and the
-#                                                     server reads it as this protocol with that start (`readSupervisorLine`)
-#   old-hello <message hex>                           a first message without the start field (protocol 4 before #283 review 2):
-#                                                     the supervisor never writes it, and the server refuses it as a build to redo
+# Control channel netstrings, read by the TS (src/supervised.ts) and Rust (src/protocol.rs) reader tests.
+# Line kinds: docs/providers.md › Supervisor.
 ok - 303a2c
 ok 7374617274 353a73746172742c
 ok 68656c6c6f20776f726c6421 31323a68656c6c6f20776f726c64212c

@@ -1,30 +1,6 @@
-//! Every control message, in both directions, is one netstring (<https://cr.yp.to/proto/netstrings.txt>),
-//! so no value inside a message (a newline in a marker, a carriage return in a reason) can split or forge another.
-//!
-//! The supervisor writes:
-//!
-//! ```text
-//! babojubot-supervisor <protocol> <start>
-//!                                     first, before anything runs: the protocol this supervisor speaks and its own start in the
-//!                                     system's finest measure (Linux: clock ticks after boot; macOS: microseconds since the epoch;
-//!                                     Windows: the creation time in 100-nanosecond intervals since 1601), or `-` when it cannot be
-//!                                     read. The restart recovery keeps it to tell this supervisor from another process later
-//! ok <pid>                            the program runs; <pid> is its process id
-//! failed: <why>                       the supervisor could not set up, so the program did not run; nothing follows
-//! not-started <code>: <why>           the program could not start (<code> is the errno name, ENOENT and so on); nothing follows
-//! exit <code> | exit-signal <name>    the program ended. What it started keeps running until stop
-//! ended | left: <what>                the reply to stop: nothing of the tree runs any more (only after the program's end), or
-//!                                     what was still running and why. The supervisor exits right after
-//! ```
-//!
-//! Before the program runs, the server writes `env <NAME>=<VALUE>`, `marker <VALUE>` and `start`; the restart
-//! recovery writes `clean` in its place, after a `marker <VALUE>`, a `recorded <PID> <START>` or both, and an
-//! optional `since <N>`.
-//!
-//! Then the server writes `stop <grace ms>` (end the tree, report, exit), `kill-leader` (end the program only, as a crash would)
-//! and `interrupt` (SIGINT to the program's process group; nothing on Windows). The end of the channel means the server is gone and
-//! does what `stop` does with the default grace; so does a malformed message (the server broke the protocol). A well-formed message
-//! this supervisor does not know is ignored.
+//! The control channel between the server and the supervisor. Every message, in both directions, is one netstring
+//! (<https://cr.yp.to/proto/netstrings.txt>), so no value inside a message can split or forge another.
+//! Messages, their order and the shared test files: docs/providers.md › Supervisor.
 
 use std::time::Duration;
 
