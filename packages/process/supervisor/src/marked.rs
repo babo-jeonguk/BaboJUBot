@@ -1,22 +1,8 @@
-//! Programs that carry this run's marker (#268 PR 2). Every program of a run gets the run's marker in its environment, and its
-//! descendants inherit it. The supervisor finds them by the marker and ends them with the tree, so what left the tree (a new session
-//! on macOS, another subreaper, `systemd-run`) does not outlive the run, also when the server is gone. When the server and the
-//! supervisor both died, the restart recovery runs a supervisor only for this (`clean`).
-//!
-//! A program gets a signal only as the very process whose marker was read:
-//! - Linux opens a process handle (pidfd, Linux 5.3) before the read that decides, checks after it that the handle still names a
-//!   running process (a number reused in between leaves the handle on the ended one), and signals through the handle.
-//! - macOS has no process handle. It reads the marker with the start time and reads the start time again right before each signal:
-//!   the gap between that check and the signal is narrowed, not closed.
-//!
-//! A program of this user whose environment cannot be read may be ours if it started after the run (on Linux, also in the
-//! supervisor's cgroup). It gets no signal and is reported as unverified, so the stop does not count as clean.
+//! Programs that carry this run's marker, ended with the tree also after they left it (a new session, `systemd-run`).
+//! Matching, safe signaling and unverified programs: docs/providers.md › Linux and macOS New-Session Cleanup.
 
-/// The marker's names: `BABOJUBOT_PROCESS_LEASE`, and `BABOJUBOT_PROCESS_LEASE_<n>` (a tree started inside a run keeps the outer
-/// markers under the lower numbers and its own under the next one).
 const MARKER_NAME: &[u8] = b"BABOJUBOT_PROCESS_LEASE";
 
-/// Whether one environment entry (`NAME=VALUE`) is this marker: one of the marker's names, and exactly this value.
 pub fn is_marker_entry(entry: &[u8], marker: &str) -> bool {
     let Some(equals) = entry.iter().position(|&byte| byte == b'=') else {
         return false;
@@ -33,21 +19,14 @@ pub fn is_marker_entry(entry: &[u8], marker: &str) -> bool {
     named && value == marker.as_bytes()
 }
 
-/// What one read of a process's environment told about the marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
-    /// It carries the marker.
     Carries,
-    /// Its environment was read and the marker is not in it.
     Clear,
-    /// It ended, or the number names no process.
     Gone,
-    /// It could not be read; it may carry the marker.
     Unreadable,
 }
 
-/// What one read of `/proc/<id>/environ` (`read`) tells (Linux). An empty read is judged with the process's state (`stat`). An
-/// error other than an ended or unreadable process is passed on.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn environ_reading(
     read: impl Fn() -> std::io::Result<Vec<u8>>,
@@ -55,8 +34,7 @@ fn environ_reading(
     stat: impl Fn() -> std::io::Result<String>,
 ) -> std::io::Result<Reading> {
     match read() {
-        // An empty read is judged on a read the state brackets: the state, the environment again, the state again. An exec between
-        // a read and a later look at the state would otherwise pass for an empty environment (#283 review 4, SPEC-5).
+        // The state brackets a second read: an exec between one read and a later look would pass for an empty environment.
         Ok(environment) if environment.is_empty() => {
             let before = stat();
             match read() {
@@ -68,8 +46,7 @@ fn environ_reading(
     }
 }
 
-/// What a read of `/proc/<id>/environ` that is not empty, or failed, tells (Linux). An empty one is judged with the state around it
-/// (`environ_reading`).
+/// Not for an empty read: that one is judged with the state around it (`environ_reading`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn environ_outcome(read: std::io::Result<Vec<u8>>, marker: &str) -> std::io::Result<Reading> {
     match read {
@@ -93,11 +70,9 @@ fn environ_outcome(read: std::io::Result<Vec<u8>>, marker: &str) -> std::io::Res
     }
 }
 
-/// What a `KERN_PROCARGS2` buffer tells (macOS). macOS gives another process's environment only when that process is not code-signing
-/// restricted (psutil quotes XNU: empty "unless ... target process is not cs_restricted", with SIP on), and the empty answer looks like
-/// a process whose environment really is empty (this supervisor runs with none). So no environment entry is Clear only when
-/// `restricted`, asked before and after a second read, says the process is not restricted both times; otherwise it is Unreadable. A read that fails (`read`) is
-/// Unreadable.
+/// With SIP on, macOS withholds a code-signing restricted process's environment (XNU, as psutil quotes), and the empty
+/// answer looks like an environment that really is empty. So no environment entry is Clear only when the restriction
+/// checks before and after a second read both say not restricted.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn procargs_reading(
     read: impl Fn() -> std::io::Result<Vec<u8>>,
@@ -106,8 +81,7 @@ fn procargs_reading(
 ) -> Reading {
     match procargs_entries(read(), marker) {
         Some(reading) => reading,
-        // No environment entry is judged on a read the restriction brackets: an exec swaps the image, and with it the restriction,
-        // while the start stays (#283 review 4, SPEC-5).
+        // Checked around a second read: an exec swaps the image, and with it the restriction, while the start stays.
         None => {
             let before = restricted();
             match procargs_entries(read(), marker) {
@@ -125,8 +99,8 @@ fn procargs_entries(read: std::io::Result<Vec<u8>>, marker: &str) -> Option<Read
     let Ok(buffer) = read else {
         return Some(Reading::Unreadable);
     };
-    // A buffer without the shape is no environment read: XNU reads the argument count, their length and the stack top apart, and an
-    // exec in progress may give stale or mismatched parts (`sysctl_procargsx`, bsd/kern/kern_sysctl.c) (#283 review 3).
+    // A buffer without the shape is no environment read: XNU reads the argument count, their length and the stack top
+    // apart, and an exec in progress may give stale or mismatched parts (`sysctl_procargsx`, bsd/kern/kern_sysctl.c).
     let Some(entries) = environment(&buffer) else {
         return Some(Reading::Unreadable);
     };
@@ -139,23 +113,16 @@ fn procargs_entries(read: std::io::Result<Vec<u8>>, marker: &str) -> Option<Read
     })
 }
 
-/// What an empty `/proc/<id>/environ` tells (Linux), given the process's state read before and after it. The kernel reads the environment from the process's
-/// memory, and a task without memory reads empty too: one that is ending, and one whose main thread is a zombie while other threads
-/// still run user code (and can fork). So an empty read is a read that found no marker only for a process that runs with its main
-/// thread (an environment that really is empty, `env -i`); one whose main thread is gone may carry the marker (#283 review 2).
+/// The kernel reads the environment from the process's memory, and a task without memory reads empty too: one that is
+/// ending, and one whose main thread is a zombie while other threads still run user code (and can fork).
+/// So an empty read is an empty environment only for a process that runs with its main thread.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn empty_environ(before: std::io::Result<String>, after: std::io::Result<String>) -> Reading {
     match after {
         Ok(stat) => match life_in_stat(&stat) {
-            // A process in the middle of exec runs with its main thread before its environment is placed: the kernel wakes the
-            // spawning parent (`mm_exit_exec_release`, fs/exec.c) before it attaches the new memory and well before it sets
-            // `env_end` (`create_elf_tables`, fs/binfmt_elf.c), and /proc/<id>/environ answers nothing until then (`if (!mm ||
-            // !mm->env_end) return 0;`, fs/proc/base.c, "Ensure the process spawned far enough to have an environment"). So only a
-            // set `env_end` makes an empty read an empty environment (#283 review 3). The kernel shows `env_end` as 0 also to a
-            // reader it does not permit (`if (mm && permitted)`, fs/proc/array.c, `permitted` from `ptrace_may_access`), which
-            // could not read the environment either (`environ_open` asks the same access, fs/proc/base.c): unreadable as well.
-            // Both looks around the read must show the same placed environment: an exec in between attaches new memory, and
-            // `env_end` moves (#283 review 4, SPEC-5).
+            // Mid-exec, the process runs with its main thread while environ reads empty until `env_end` is set (fs/proc/base.c).
+            // A reader the kernel does not permit sees `env_end` 0 as well (fs/proc/array.c) and could not read environ either.
+            // Only the same set `env_end` in both looks makes an empty read an empty environment: an exec in between moves it.
             Life::Runs => match (
                 before.ok().as_deref().and_then(env_end_in_stat),
                 env_end_in_stat(&stat),
@@ -173,19 +140,13 @@ fn empty_environ(before: std::io::Result<String>, after: std::io::Result<String>
     }
 }
 
-/// What the read made after the handle is open says about a candidate (Linux).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirmed {
-    /// Hold it: it carries the marker.
     Hold,
-    /// Pass it over.
     Pass,
-    /// It may be ours but could not be read: no signal, and the stop is not clean while it stays.
     Unverified,
 }
 
-/// Decides on a candidate from the read made after its handle was opened. A candidate that cannot be read now may still be ours (it
-/// carried the marker a moment ago): it stays unverified, not passed over. Another failure is a failed look.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn confirm(
     second: impl Fn() -> std::io::Result<Vec<u8>>,
@@ -202,23 +163,19 @@ fn confirm(
     }
 }
 
-/// Whether a held program still runs, as far as could be told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Running {
     Yes,
     Ended,
-    /// It could not be told: no signal, and the stop is not clean while it stays (the unverified way).
     Unknown,
 }
 
-/// What the kernel's record of a process says (macOS): its start (microseconds since the epoch), whether it is a zombie, its real
-/// user and its process group.
+/// The kernel's record of a process (macOS): `start` in microseconds since the epoch, `user` the real user.
 #[derive(Debug, Clone, Copy)]
 pub struct Seen {
     pub start: u64,
     pub zombie: bool,
     pub user: libc::uid_t,
-    /// Read by the macOS count of a process group's live members.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub group: libc::pid_t,
 }
@@ -237,15 +194,14 @@ const KINFO_GROUP: usize = 564;
 /// `SZOMB` (XNU `bsd/sys/proc.h`): the process ended and waits to be reaped.
 const SZOMB: u8 = 5;
 
-/// `N` bytes of a record at `at`, in range by the record's checked size.
+/// In range only after the record's size was checked (`seen_in_record`).
 fn record_bytes<const N: usize>(record: &[u8], at: usize) -> [u8; N] {
     let mut bytes = [0u8; N];
     bytes.copy_from_slice(&record[at..at + N]);
     bytes
 }
 
-/// What the kernel's record of a process (`sysctl(KERN_PROC_PID)`) says, or `None` for an empty answer: the process is gone (psutil
-/// takes it so). A record of another size, or with a start that is not a time, is not this record: an error, not a guess.
+/// `None` for an empty answer: the process is gone (psutil takes it so).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn seen_in_record(record: &[u8]) -> std::io::Result<Option<Seen>> {
     let invalid = |what: String| {
@@ -283,22 +239,16 @@ fn seen_in_record(record: &[u8]) -> std::io::Result<Option<Seen>> {
     }))
 }
 
-/// What a macOS candidate was decided to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Candidate {
-    /// Hold it: it carries the marker, read along with this start.
+    /// The start read along with the marker.
     Hold {
         start: u64,
     },
     Pass,
-    /// It may be ours but could not be read: no signal, and the stop is not clean while it stays.
     Unverified,
 }
 
-/// Decides on a process of this user's list (macOS) from its record read before and after its environment. The environment read in
-/// between is the process's only when the start read again is the same. A process whose environment cannot be read is told by its
-/// start: one that started before the run is not ours, one that started after it may be. One whose record cannot be read may be ours
-/// as well: passing it over would let a holder of the marker outlive a stop that answers `ended` (#283 review 2).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn candidate(
     first: std::io::Result<Option<Seen>>,
@@ -334,36 +284,29 @@ fn candidate(
     }
 }
 
-/// Whether the recorded start and the start read now are the same process's. Both are in the system's finest measure (the supervisor
-/// reports its own start so; macOS: microseconds), so they are compared exactly: two processes with one number can start within the
-/// same second (#283 review 2, SPEC-3).
+/// Compared exactly, in microseconds: two processes with one number can start within the same second.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn same_start(recorded: u64, now: u64) -> bool {
     recorded == now
 }
 
-/// Whether a held program that started at `start` still runs, from what reading its record gave (macOS).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn running_from(now: std::io::Result<Option<Seen>>, start: u64) -> Running {
     match now {
         Ok(Some(seen)) if seen.start == start && !seen.zombie => Running::Yes,
         Ok(Some(_) | None) => Running::Ended,
-        // Only a process that is not there (`None`) has ended; a read that failed tells nothing.
         Err(_) => Running::Unknown,
     }
 }
 
-/// What a line of `/proc/<id>/stat` tells of a process's life (Linux). The state is the main thread's: a process of several threads
-/// (Node.js ended by a signal) shows its main thread as a zombie while its other threads still run.
+/// The `/proc/<id>/stat` state is the main thread's: a process of several threads (Node.js ended by a signal) shows
+/// its main thread as a zombie while its other threads still run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Life {
-    /// It runs, its main thread included.
     Runs,
     /// Its main thread is a zombie while other threads still run (or the thread count cannot be read): it still runs.
     ThreadsRun,
-    /// It ended or is ending: dead, or a zombie of one thread.
     Ended,
-    /// The line holds no state.
     Unknown,
 }
 
@@ -389,14 +332,11 @@ pub fn life_in_stat(stat: &str) -> Life {
     }
 }
 
-/// Whether a held program still runs, from its handle's answer and its state (Linux). A process whose main thread is a zombie
-/// still runs while another thread does (Node.js ended by a signal).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn running_from_handle(handle: std::io::Result<()>, stat: std::io::Result<String>) -> Running {
     match handle {
         Ok(()) => {}
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Running::Ended,
-        // The handle could not tell: it may still run.
         Err(_) => return Running::Unknown,
     }
     match stat {
@@ -419,7 +359,6 @@ pub struct Search {
     pub since: Option<u64>,
 }
 
-/// A program found by the marker.
 pub trait Holder {
     fn pid(&self) -> libc::pid_t;
 }
@@ -430,13 +369,11 @@ impl<H: Holder> Holder for std::rc::Rc<H> {
     }
 }
 
-/// What one search found: the programs whose marker was read, and the programs that may be ours but could not be read.
 pub struct Found<H> {
     pub holders: Vec<H>,
     pub unverified: Vec<libc::pid_t>,
 }
 
-/// The fields of `/proc/<id>/stat` after the command name, which ends with the last ") ".
 #[cfg(target_os = "linux")]
 fn stat_fields(stat: &str) -> Vec<&str> {
     stat.rsplit_once(") ")
@@ -456,7 +393,6 @@ mod linux {
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-    /// A program whose marker was read, with the handle the read was checked against.
     pub struct Held {
         pid: libc::pid_t,
         handle: OwnedFd,
@@ -496,7 +432,7 @@ mod linux {
         }
     }
 
-    /// What the handle says: the process runs (or is an unreaped zombie), has ended (ESRCH), or it could not be told.
+    /// Signal 0 through the handle succeeds for an unreaped zombie too, so `Yes` may be a zombie.
     fn handle_state(handle: &OwnedFd) -> Running {
         match send(handle, 0) {
             Ok(()) => Running::Yes,
@@ -595,7 +531,6 @@ mod linux {
                     ));
                 }
             };
-            // What the handle says decides with the read: an ended process is passed over, one that cannot be told stays unverified.
             match (
                 confirm(|| environ(pid), &search.marker, || stat(pid))?,
                 handle_state(&handle),
@@ -609,7 +544,7 @@ mod linux {
         Ok(found)
     }
 
-    /// The recorded process, held by a handle, when it is still the one that started at `start` (clock ticks after boot) and runs.
+    /// `start` is in clock ticks after boot, as the run's supervisor reported its own start.
     pub fn hold(pid: libc::pid_t, start: u64) -> Result<Option<Held>, String> {
         let handle = match open_handle(pid) {
             Ok(handle) => handle,
@@ -646,13 +581,10 @@ mod linux {
         }
     }
 
-    /// Whether a held program still runs. Its handle says whether it ended; a process whose main thread is a zombie still runs while
-    /// another thread does (Node.js ended by a signal), and a state that cannot be read leaves it running.
     pub fn still_runs(held: &Held) -> Running {
         running_from_handle(send(&held.handle, 0), stat(held.pid))
     }
 
-    /// Whether the handle still reaches a running process (for the tests).
     #[cfg(test)]
     pub fn reaches(held: &Held) -> bool {
         handle_state(&held.handle) == Running::Yes
@@ -669,7 +601,7 @@ mod linux {
         }
     }
 
-    /// This supervisor's cgroup. A kernel without cgroups has none, and then nothing is compared.
+    /// `None` on a kernel without cgroups; then no cgroup is compared.
     fn own_cgroup() -> Result<Option<String>, String> {
         match std::fs::read_to_string("/proc/self/cgroup") {
             Ok(cgroup) => Ok(Some(cgroup)),
@@ -680,11 +612,8 @@ mod linux {
         }
     }
 
-    /// A program whose environment could not be read may be ours: this user's, still running, started after the run, and in the
-    /// supervisor's cgroup (a run's descendants inherit it; a desktop app or a systemd service runs in another one). Once it is this
-    /// user's, what cannot be read about it does not clear it: an unreadable state or cgroup leaves it possibly ours, and a kernel
-    /// without cgroups leaves the user and the start to decide. Its status cannot be read only when /proc hides another user's
-    /// process (hidepid), so then it is not ours.
+    /// Its status is unreadable only when /proc hides another user's process (hidepid): then it is not ours.
+    /// Once it is this user's, what cannot be read about it does not clear it.
     fn may_be_ours(pid: libc::pid_t, since: u64, own: Option<&str>) -> Result<bool, String> {
         enum Read {
             Text(String),
@@ -749,7 +678,6 @@ mod macos {
     };
     use std::io;
 
-    /// A program whose marker was read, with the start time read along with it.
     pub struct Held {
         pid: libc::pid_t,
         start: u64,
@@ -761,10 +689,8 @@ mod macos {
         }
     }
 
-    /// The kernel's record of the process (`sysctl(KERN_PROC_PID)`, what `ps` and psutil read), or `None` when it is gone. Unlike
-    /// `proc_pidinfo`, it is given for every process, also one whose information is refused to this credential (a set-id program,
-    /// another user's), so such a process is told by its start rather than passed over. A record longer than this one makes the
-    /// call fail (ENOMEM); a shorter one is refused by `seen_in_record`.
+    /// Unlike `proc_pidinfo`, `sysctl(KERN_PROC_PID)` answers also for a process refused to this credential (set-id,
+    /// another user's), so such a process is told by its start. A record longer than the buffer fails the call (ENOMEM).
     pub fn record(pid: libc::pid_t) -> io::Result<Option<Seen>> {
         let mut buffer = vec![0u8; KINFO_PROC_SIZE];
         let mut size = buffer.len();
@@ -801,7 +727,6 @@ mod macos {
     /// `CS_RESTRICT` (XNU `osfmk/kern/cs_blobs.h`): the process is restricted; its environment is not given to others.
     const CS_RESTRICT: u32 = 0x0000_0800;
 
-    /// Whether the kernel keeps this process's environment from others. A status that cannot be read leaves it kept.
     fn restricted(pid: libc::pid_t) -> bool {
         let mut flags: u32 = 0;
         // SAFETY: the buffer is a u32 of the size given.
@@ -826,7 +751,7 @@ mod macos {
     /// `PROC_RUID_ONLY` from XNU's libproc.h (`proc_listpids` type: processes of one real user).
     const PROC_RUID_ONLY: u32 = 5;
 
-    /// The processes whose real user is `uid`. A program this user started keeps this real user even when it runs set-id.
+    /// Real user: a program this user started keeps it even when it runs set-id.
     fn pids_of(uid: libc::uid_t) -> io::Result<Vec<libc::pid_t>> {
         let size = std::mem::size_of::<libc::pid_t>();
         // SAFETY: a null buffer asks for the size needed.
@@ -847,8 +772,6 @@ mod macos {
         Ok(pids)
     }
 
-    /// The process's arguments and environment as the kernel keeps them (`KERN_PROCARGS2`, what `ps` reads): the argument count,
-    /// the executable path, then the arguments and the environment entries, each ending with NUL.
     fn arguments(pid: libc::pid_t) -> io::Result<Vec<u8>> {
         let mut argmax: libc::c_int = 0;
         let mut size = std::mem::size_of::<libc::c_int>();
@@ -914,8 +837,7 @@ mod macos {
         Ok(found)
     }
 
-    /// The recorded process when it is still the one that started at `start` (microseconds since the epoch, as the run's supervisor
-    /// reported its own start).
+    /// `start` is in microseconds since the epoch, as the run's supervisor reported its own start.
     pub fn hold(pid: libc::pid_t, start: u64) -> Result<Option<Held>, String> {
         let now =
             record(pid).map_err(|error| format!("process {pid} could not be read: {error}"))?;
@@ -927,7 +849,6 @@ mod macos {
             }))
     }
 
-    /// Whether a held program still runs: the same start time, and not a zombie. Another user's process with its number now is not it.
     pub fn still_runs(held: &Held) -> Running {
         running_from(record(held.pid), held.start)
     }
@@ -1014,7 +935,6 @@ mod tests {
         assert!(!is_marker_entry(b"BABOJUBOT_PROCESS_LEASE", marker));
     }
 
-    /// A `KERN_PROCARGS2` buffer: the argument count, the executable path with padding, the arguments, then the environment.
     fn procargs(arguments: &[&str], environment: &[&str]) -> Vec<u8> {
         let mut buffer = (arguments.len() as i32).to_ne_bytes().to_vec();
         buffer.extend_from_slice(b"/bin/tool\0\0\0");
@@ -1025,9 +945,6 @@ mod tests {
         buffer
     }
 
-    /// #283 review 1, SPEC-1: macOS answers `KERN_PROCARGS2` for a restricted executable without its environment. A missing
-    /// environment of a restricted process is not a read that found no marker: it could not be read. One of a process that is not
-    /// restricted is an environment that really is empty (macOS CI showed this supervisor's own processes, which run with none).
     #[test]
     fn a_macos_process_without_an_environment_could_not_be_read() {
         let marker = "6f1c2a3e-1111-4222-8333-944455556666";
@@ -1059,8 +976,6 @@ mod tests {
             procargs_reading(|| Ok(procargs(&["tool"], &[])), marker, not_restricted),
             Reading::Clear
         );
-        // #283 review 3 CI: a buffer that does not hold the shape (read while the process execs, when the kernel may give stale or
-        // mismatched parts) is not an empty environment, restricted or not.
         let never_asked = || -> bool { panic!("a buffer without the shape is not asked about") };
         assert_eq!(
             procargs_reading(|| Ok(b"\x01".to_vec()), marker, never_asked),
@@ -1074,8 +989,6 @@ mod tests {
         );
     }
 
-    /// #283 review 2, STD-2: a held program whose state cannot be read has not ended; it could not be told (macOS EPERM or EACCES,
-    /// another failure). Only a process that is gone, a zombie, or another process with its number has ended.
     #[test]
     fn a_held_program_whose_state_cannot_be_read_has_not_ended() {
         fn error<T>(code: i32) -> std::io::Result<T> {
@@ -1121,9 +1034,6 @@ mod tests {
         );
     }
 
-    /// #283 review 2, STD-2 follow-up: a macOS process of this user whose information or environment is refused is told by
-    /// its start, not passed over. One that started before the run is not ours; one that started after it may be ours and is
-    /// unverified; one whose start cannot be read at all is unverified. Without a beginning nothing is unverified (round 1).
     #[test]
     fn a_macos_candidate_is_told_by_its_start_and_not_passed_over_when_refused() {
         fn error<T>(code: i32) -> std::io::Result<T> {
@@ -1142,7 +1052,6 @@ mod tests {
         };
         let since = Some(100);
         let unreadable = Reading::Unreadable;
-        // Started before the run: its environment being refused does not make it ours.
         assert_eq!(
             decide(
                 seen(50, false, 501),
@@ -1152,7 +1061,6 @@ mod tests {
             ),
             Some(Candidate::Pass)
         );
-        // Started after the run: it may be ours.
         assert_eq!(
             decide(
                 seen(150, false, 501),
@@ -1162,7 +1070,6 @@ mod tests {
             ),
             Some(Candidate::Unverified)
         );
-        // Its start could not be read: it may be ours, whatever the failure.
         assert_eq!(
             decide(error(libc::EPERM), since, unreadable, Ok(None)),
             Some(Candidate::Unverified)
@@ -1185,7 +1092,6 @@ mod tests {
             decide(error(libc::EPERM), None, unreadable, Ok(None)),
             Some(Candidate::Pass)
         );
-        // What is read decides the rest.
         assert_eq!(
             decide(
                 seen(50, false, 501),
@@ -1232,9 +1138,6 @@ mod tests {
         );
     }
 
-    /// The kernel's record of a process on 64-bit macOS (`sysctl(KERN_PROC_PID)`, `struct kinfo_proc`, 648 bytes): the start at 0
-    /// (seconds, then microseconds at 8), the state at 36, the real user at 392, the process group at 564 (the layout cgo generates
-    /// for golang.org/x/sys `KinfoProc`). An empty answer is a process that is gone (psutil); any other size is not this record.
     #[test]
     fn the_kernel_record_of_a_process_is_read_only_at_its_size() {
         let record = |stat: u8, usec: i32| {
@@ -1265,17 +1168,12 @@ mod tests {
         assert!(seen_in_record(&record(2, -1)).is_err());
     }
 
-    /// #283 review 2, SPEC-3: a recorded start is compared exactly. Two processes with the same number that started in the same
-    /// second are different processes.
     #[test]
     fn a_recorded_start_is_compared_exactly() {
         assert!(same_start(1_700_000_000_123_456, 1_700_000_000_123_456));
         assert!(!same_start(1_700_000_000_123_456, 1_700_000_000_654_321));
     }
 
-    /// #283 review 2 (follow-up check): an empty `/proc/<id>/environ` is a read that found no marker only when the process has memory
-    /// of its own. A process whose main thread is a zombie while other threads still run gives an empty read too, and it still runs
-    /// user code and can fork: it may be ours. One that ended or is ending is gone, and a state that cannot be read leaves it unread.
     #[test]
     fn an_empty_linux_environment_is_judged_by_the_process_state() {
         let marker = "6f1c2a3e-1111-4222-8333-944455556666";
@@ -1302,8 +1200,6 @@ mod tests {
         assert_eq!(read(stat("X", 1)), Some(Reading::Gone));
         assert_eq!(read(stat("S", 1)), Some(Reading::Clear));
         assert_eq!(read(stat("R", 4)), Some(Reading::Clear));
-        // #283 review 3 CI: a process in the middle of exec runs with its main thread but has no environment yet (`env_end` 0): it
-        // may carry the marker once exec ends. So does a stat line without `env_end`.
         assert_eq!(
             environ_reading(empty, marker, move || Ok(line("R", 1, 0))).ok(),
             Some(Reading::Unreadable)
@@ -1327,7 +1223,6 @@ mod tests {
             environ_reading(empty, marker, || Ok("garbage".to_string())).ok(),
             Some(Reading::Unreadable)
         );
-        // The read after the handle is open judges an empty read the same way.
         assert_eq!(
             confirm(empty, marker, stat("Z", 3)),
             Ok(Confirmed::Unverified)
@@ -1335,7 +1230,6 @@ mod tests {
         assert_eq!(confirm(empty, marker, stat("Z", 1)), Ok(Confirmed::Pass));
     }
 
-    /// Answers in order, one per call, and counts the calls; a call past the last answer fails the test.
     fn in_order<T: Clone>(
         answers: Vec<T>,
     ) -> (impl Fn() -> T, std::rc::Rc<std::cell::Cell<usize>>) {
@@ -1352,10 +1246,6 @@ mod tests {
         (answer, calls)
     }
 
-    /// #283 review 4, SPEC-5: an empty Linux environment is judged on what the state said around the very read judged. After an
-    /// empty read, the state is read, the environment again, and the state again: the read is an empty environment only when both
-    /// states hold the same `env_end`, not 0 (an exec in between attaches new memory and changes it). A second read that is not
-    /// empty is judged as it is.
     #[test]
     fn an_empty_linux_environment_is_judged_by_the_state_around_the_read() {
         let marker = "6f1c2a3e-1111-4222-8333-944455556666";
@@ -1395,7 +1285,6 @@ mod tests {
             judge(vec![empty(), marked()], vec![a]).0,
             Some(Reading::Carries)
         );
-        // The read after the handle is open goes the same way.
         let (read, _) = in_order(vec![Vec::new(), Vec::new()]);
         let (stat, _) = in_order(vec![a, b]);
         assert_eq!(
@@ -1404,9 +1293,6 @@ mod tests {
         );
     }
 
-    /// #283 review 4, SPEC-5 (the same shape on macOS): an exec swaps the image, and with it whether the kernel keeps the environment
-    /// from others, while the start stays. After a read with no environment entry, the restriction is checked, the buffer read
-    /// again, and the restriction checked again: no entry is an empty environment only when neither check says restricted.
     #[test]
     fn a_macos_empty_environment_is_judged_by_the_restriction_around_the_read() {
         let marker = "6f1c2a3e-1111-4222-8333-944455556666";
@@ -1436,8 +1322,6 @@ mod tests {
         );
     }
 
-    /// #283 review 1, SPEC-2: the read made after the handle is open decides. One that cannot be read is not a read that found no
-    /// marker; another failure is a failed look, not a pass.
     #[test]
     fn the_read_after_the_handle_decides_and_a_failure_is_not_a_pass() {
         let marker = "6f1c2a3e-1111-4222-8333-944455556666";
@@ -1484,12 +1368,10 @@ mod tests {
     }
 }
 
-/// macOS: the kernel's record is read at the right places, and a process refused to this credential still has one.
 #[cfg(all(test, target_os = "macos"))]
 mod macos_tests {
     use super::macos::record;
 
-    /// This process's own record gives its real user, its process group, and the start `proc_pidinfo` gives.
     #[test]
     fn the_record_of_this_process_is_read_at_the_right_places() {
         // SAFETY: getpid, getuid and getpgrp have no memory effects.
@@ -1520,7 +1402,6 @@ mod macos_tests {
         assert!(launchd.start > 0);
     }
 
-    /// A child that ended shows as a zombie until it is reaped, and has no record after.
     #[test]
     fn an_ended_child_is_a_zombie_and_then_has_no_record() {
         let mut child = std::process::Command::new("/usr/bin/true")
@@ -1540,18 +1421,14 @@ mod macos_tests {
     }
 }
 
-/// Linux: the handle a marked program is held by stays on that very process. Once it ended, a signal through the handle reaches
-/// nothing, whatever process gets its number later.
 #[cfg(all(test, target_os = "linux"))]
 mod linux_tests {
     use super::linux::reaches;
     use super::{Holder, Running, Search, find, hold, signal, stat_fields, still_runs};
     use std::process::{Child, Command, Stdio};
 
-    /// A program that carries `name=marker` and already runs. Right after spawn returns, the kernel may not have placed the child's
-    /// environment yet (the parent wakes before exec ends); that moment is what `an_empty_linux_environment_is_judged_by_the_process_state`
-    /// covers. So it is handed over once its own code has written a line (`read` is a shell builtin: no further process carries the
-    /// marker).
+    /// A program that carries `name=marker`, handed over once its own code wrote a line: right after spawn the kernel may
+    /// not have placed its environment yet. `read` is a shell builtin, so no further process carries the marker.
     fn running_with(name: &str, marker: &str) -> Child {
         let mut child = Command::new("sh")
             .args(["-c", "echo ready; read line"])
@@ -1621,7 +1498,6 @@ mod linux_tests {
         assert!(hold(pid, start).expect("it can be looked at").is_none());
     }
 
-    /// #283 review 1: a held program still runs until it has ended, even when a look no longer finds it by its environment.
     #[test]
     fn a_held_program_runs_until_it_has_ended() {
         let marker = format!(

@@ -1,11 +1,5 @@
-//! Steps that do not depend on each other are all tried, and their failures are kept (#274 external review 3, STD-4). The server's
-//! `attemptAll` (`@babojubot/contracts`) does the same. A `?` between independent steps, such as the signals to different parts of a
-//! tree, skips the steps after a failure; a failed signal must not keep the other parts from theirs, nor skip the end check.
-
 use std::time::{Duration, Instant};
 
-/// Joins the failures of steps that were all tried. Every result is taken, so an iterator that runs one step per item runs them all.
-/// Only Unix signals several targets at once (the group and each orphan); Windows ends one job.
 #[cfg(unix)]
 pub fn all_of(results: impl IntoIterator<Item = Result<(), String>>) -> Result<(), String> {
     let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
@@ -16,7 +10,7 @@ pub fn all_of(results: impl IntoIterator<Item = Result<(), String>>) -> Result<(
     }
 }
 
-/// The failures seen along a stop, each kept once: a signal repeated on every look fails the same way each time.
+/// Kept once each: a signal repeated on every look fails the same way each time.
 #[derive(Default)]
 pub struct Failures(Vec<String>);
 
@@ -29,7 +23,6 @@ impl Failures {
         }
     }
 
-    /// `<head> (<cause>; <failures>)`: what is left, why, and the failures on the way.
     pub fn reason(&self, head: &str, cause: &str) -> String {
         let mut parts = vec![cause.to_owned()];
         parts.extend(self.0.iter().cloned());
@@ -37,7 +30,6 @@ impl Failures {
     }
 }
 
-/// What a bounded wait found when it ended: how many still run, or why that could not be told.
 #[derive(Debug, PartialEq)]
 pub enum Left {
     Count(usize),
@@ -50,8 +42,7 @@ impl Left {
     }
 }
 
-/// Looks until nothing runs or until `limit`. A failed look is tried again until the limit: it tells nothing about whether the tree
-/// ended. `between` runs between looks (a repeated signal) and its failures go to `failures`.
+/// A failed look is tried again until the limit: it tells nothing about whether the tree ended.
 pub fn wait_until_empty(
     limit: Duration,
     mut look: impl FnMut() -> Result<usize, String>,
