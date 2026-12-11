@@ -4,6 +4,14 @@ import path from "node:path";
 import { test } from "node:test";
 import { ESLint } from "eslint";
 import { fileURLToPath } from "node:url";
+import {
+  historyLikeTexts,
+  historyTexts,
+  longRuns,
+  separatorLikeTexts,
+  separatorTexts,
+  shortRuns,
+} from "./comment-cases.ts";
 import { accessShapes } from "./lint-access-shapes.mjs";
 import { ruleLinter } from "./lint-rule-testing.mjs";
 
@@ -319,31 +327,24 @@ const commentPlaces = [
   "a-folder-added-later/src/lint-sample.ts",
 ];
 
+// 공용 판정 표(comment-cases.ts)를 줄 주석으로 적고, JS에만 있는 모양(문서·블록 주석, 문자열)을 더한다.
+const asLineComments = (texts) =>
+  Object.fromEntries(
+    Object.entries(texts).map(([shape, text]) => [shape, `// ${text}\n`])
+  );
+const asCommentRun = (lines) =>
+  `${lines.map((line) => (typeof line === "string" ? `// ${line}` : "code" in line ? "const b = 1;" : "")).join("\n")}\n`;
+const asCommentRuns = (runs) =>
+  Object.fromEntries(
+    Object.entries(runs).map(([shape, lines]) => [shape, asCommentRun(lines)])
+  );
+
 const historyComments = {
-  "an issue number": "// 이 값은 30초다(#270).\n",
+  ...asLineComments(historyTexts),
   "an issue number in a doc comment": "/** 인증 중계(#148). */\n",
-  "an issue number at the start": "// #286 뒤로 이 모양을 쓴다.\n",
-  "a color of digits only": "// 배경은 #000이다.\n",
-  "a PR name": "// PR 5b에서 옮겼다.\n",
-  "a PR number": "// PR #12에서 바꿨다.\n",
-  "a review round": "// 외부 리뷰 2회차 지적.\n",
-  "an English review round": "// fixed in review round 2\n",
-  "this repository's own issue":
-    "// 시한은 30초다(babo-jeonguk/BaboJUBot#270).\n",
-  "this repository's own issue in other case":
-    "// Babo-Jeonguk/babojubot#270 참고.\n",
-  "this repository's issue URL":
-    "// https://github.com/babo-jeonguk/BaboJUBot/issues/270 참고.\n",
-  "this repository's PR URL":
-    "// github.com/babo-jeonguk/BaboJUBot/pull/12 에서 바꿨다.\n",
 };
 const historyLikeComments = {
-  "a color": "// 배경은 #fff, 글자는 #1e1e1e다.\n",
-  "an issue in another repository": "// openat이 없다(nodejs/node#31110).\n",
-  "another repository's issue URL":
-    "// https://github.com/nodejs/node/issues/31110 참고.\n",
-  "a URL fragment": "// https://example.com/guide#3 참고.\n",
-  "a word starting with PR": "// PRNG 2개를 쓴다.\n",
+  ...asLineComments(historyLikeTexts),
   "an issue number in a string": 'export const label = "#270";\n',
 };
 
@@ -372,14 +373,11 @@ test("a comment may name a color, another repository's issue, a URL fragment or 
 });
 
 const separatorComments = {
-  "a titled line": "// ---------- 조회 ----------\n",
-  "a bare line": "// ==========\n",
+  ...asLineComments(separatorTexts),
   "a block": "/* ********** */\n",
 };
 const separatorLikeComments = {
-  "an arrow": "// 요청 --> 응답\n",
-  "a negative value": "// 값이 -1이면 없다.\n",
-  "a flag": "// --flag는 끈다.\n",
+  ...asLineComments(separatorLikeTexts),
   "a table": "/**\n * | 이름 | 값 |\n * | --- | --- |\n */\n",
 };
 
@@ -410,21 +408,20 @@ test("a comment may hold an arrow, a negative value, a flag or a table", async (
 const lines = (count, line) =>
   Array.from({ length: count }, (_, index) => line(index + 1)).join("\n");
 const longComments = {
-  "four line comments": `${lines(4, (n) => `// 줄 ${n}`)}\n`,
+  ...asCommentRuns(
+    Object.fromEntries(
+      Object.entries(longRuns).map(([shape, run]) => [shape, run.lines])
+    )
+  ),
   "a doc comment of four lines": `/**\n${lines(4, (n) => ` * 줄 ${n}`)}\n */\n`,
   "a block comment of four lines": `/* 줄 1\n${lines(3, (n) => `   줄 ${n + 1}`)} */\n`,
   "a line comment after code and three more": `const b = 1; // 줄 1\n${lines(3, (n) => `// 줄 ${n + 1}`)}\n`,
-  "one line of 400 characters": `// ${"가".repeat(400)}\n`,
   "a doc comment of two lines, one of them 250 characters": `/**\n * 짧은 줄\n * ${"가".repeat(250)}\n */\n`,
 };
 const shortComments = {
-  "three line comments": `${lines(3, (n) => `// 줄 ${n}`)}\n`,
+  ...asCommentRuns(shortRuns),
   "a doc comment of three lines": `/**\n${lines(3, (n) => ` * 줄 ${n}`)}\n */\n`,
   "a doc comment of three lines and a blank one": `/**\n * 줄 1\n *\n * 줄 2\n * 줄 3\n */\n`,
-  "two short comments apart": `${lines(3, (n) => `// 줄 ${n}`)}\nconst b = 1;\n${lines(3, (n) => `// 줄 ${n}`)}\n`,
-  "two short comments split by a blank line": `${lines(2, (n) => `// 줄 ${n}`)}\n\n${lines(2, (n) => `// 줄 ${n}`)}\n`,
-  "three lines of 120 characters": `${lines(3, () => `// ${"가".repeat(120)}`)}\n`,
-  "one line of 360 characters": `// ${"가".repeat(360)}\n`,
 };
 
 for (const [shape, code] of Object.entries(longComments))
