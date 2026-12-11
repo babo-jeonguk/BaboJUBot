@@ -383,6 +383,60 @@ test("tells where a called name came from, whether imported, required or taken f
   );
 });
 
+function tagOrigins(code) {
+  const origins = [];
+  const linter = new Linter({ configType: "flat" });
+  linter.verify(code, [
+    {
+      languageOptions: { parser: tseslint.parser, sourceType: "module" },
+      plugins: {
+        probe: {
+          rules: {
+            tags: {
+              /** @param {import("eslint").Rule.RuleContext} context */
+              create: (context) => ({
+                TaggedTemplateExpression(node) {
+                  const origin = originOf(
+                    context.sourceCode.getScope(node),
+                    node
+                  );
+                  origins.push(
+                    origin === undefined
+                      ? "-"
+                      : origin.global !== undefined
+                        ? `global:${[origin.global, ...origin.path].join(".")}`
+                        : `module:${origin.module}:${origin.path.join(".")}`
+                  );
+                },
+              }),
+            },
+          },
+        },
+      },
+      rules: { "probe/tags": "error" },
+    },
+  ]);
+  return origins;
+}
+
+test("tells a tagged template by the call of its tag, and nothing when the tag is a plain function or a parameter", () => {
+  const cases = {
+    "it.each`a`;\n": ["global:it.each()"],
+    'import { it } from "vitest";\nit.skip.each`a`;\n': [
+      "module:vitest:test.skip.each()",
+    ],
+    'import * as v from "vitest";\nv.describe.skip.each`a`;\n': [
+      "module:vitest:describe.skip.each()",
+    ],
+    "const each = it.each;\neach`a`;\n": ["global:it.each()"],
+    "it.each([1])`a`;\n": ["global:it.each()()"],
+    "test`a`;\n": ["-"],
+    "export const run = (tag) => tag`a`;\n": ["-"],
+  };
+  for (const [code, expected] of Object.entries(cases))
+    assert.deepEqual(tagOrigins(code), expected, code);
+});
+
 test("finds createRequire by where it comes from: renamed, a namespace, a default, required or taken from getBuiltinModule", () => {
   const loads = [
     `import { createRequire as make } from "node:module";\nconst load = make(import.meta.url);\nconst { a } = load("m1");\n`,
