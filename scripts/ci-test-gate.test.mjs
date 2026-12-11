@@ -819,14 +819,9 @@ test("does not take a report named only in a comment of a Vitest config", () =>
 test("refuses a workflow that does not require every suite run in CI to leave a report", () => {
   const flow = structuredClone(workflow);
   delete flow.env?.BABOJUBOT_REQUIRE_TEST_REPORTS;
-  assert.ok(
-    wiringProblems(flow).problems.some((problem) =>
-      problem.startsWith(
-        "the workflow env must set BABOJUBOT_REQUIRE_TEST_REPORTS"
-      )
-    ),
-    wiringProblems(flow).problems.join("\n")
-  );
+  assert.deepEqual(wiringProblems(flow).problems, [
+    { code: "REPORTS_NOT_REQUIRED" },
+  ]);
 });
 
 test("refuses a report folder given in a step's env", () => {
@@ -838,12 +833,9 @@ test("refuses a report folder given in a step's env", () => {
     ...run.env,
     BABOJUBOT_TEST_REPORTS: "${{ github.workspace }}/test-reports",
   };
-  assert.ok(
-    wiringProblems(flow).problems.includes(
-      "files-linux: a step's env sets BABOJUBOT_TEST_REPORTS; only a job that checks the counts gives its suites a folder"
-    ),
-    wiringProblems(flow).problems.join("\n")
-  );
+  assert.deepEqual(wiringProblems(flow).problems, [
+    { code: "STEP_REPORT_FOLDER", job: "files-linux" },
+  ]);
 });
 
 test("runs every node:test suite through the counting runner and gives every Vitest config its suite's report", () => {
@@ -1114,7 +1106,14 @@ test("the install guard reads every script a step runs and fails on an import it
         job("node scripts/first.mjs\nnode scripts/second.mjs"),
         base
       ),
-      ["judge: scripts/second.mjs imports yaml without pnpm install before it"]
+      [
+        {
+          code: "IMPORTS_BEFORE_INSTALL",
+          job: "judge",
+          script: "scripts/second.mjs",
+          packages: ["yaml"],
+        },
+      ]
     );
     assert.throws(
       () => installProblems(job("node scripts/computed.mjs"), base),
@@ -1141,7 +1140,12 @@ test("the install guard reads node's script past ./, and reports a runner whose 
     writeFileSync(path.join(base, "scripts", "second.mjs"), 'import "yaml";\n');
     const job = (run) => ({ jobs: { judge: { steps: [{ run }] } } });
     const imported = [
-      "judge: scripts/second.mjs imports yaml without pnpm install before it",
+      {
+        code: "IMPORTS_BEFORE_INSTALL",
+        job: "judge",
+        script: "scripts/second.mjs",
+        packages: ["yaml"],
+      },
     ];
     assert.deepEqual(
       installProblems(job("node ./scripts/second.mjs"), base),
@@ -1156,9 +1160,7 @@ test("the install guard reads node's script past ./, and reports a runner whose 
     ])
       assert.deepEqual(
         installProblems(job(run), base),
-        [
-          `judge: cannot tell what "${run}" runs, and no pnpm install comes before it`,
-        ],
+        [{ code: "RUNNER_UNREAD", job: "judge", run }],
         run
       );
     assert.deepEqual(
@@ -1206,9 +1208,7 @@ test("the install guard reads only node <script>, and fails on node options, NOD
     ])
       assert.deepEqual(
         installProblems(job(run), base),
-        [
-          `judge: cannot tell what "${run}" runs, and no pnpm install comes before it`,
-        ],
+        [{ code: "RUNNER_UNREAD", job: "judge", run }],
         run
       );
     assert.deepEqual(
@@ -1217,7 +1217,7 @@ test("the install guard reads only node <script>, and fails on node options, NOD
     );
     const run = "node scripts/first.mjs";
     const environment = (reason) => [
-      `judge: cannot tell what node loads (${reason}), and no pnpm install comes before it`,
+      { code: "ENVIRONMENT_UNKNOWN", job: "judge", reason },
     ];
     for (const flow of [
       {
@@ -1238,7 +1238,7 @@ test("the install guard reads only node <script>, and fails on node options, NOD
     ])
       assert.deepEqual(
         installProblems(flow, base),
-        environment("NODE_OPTIONS is set"),
+        environment("node_options"),
         JSON.stringify(flow)
       );
     assert.deepEqual(
@@ -1257,7 +1257,7 @@ test("the install guard reads only node <script>, and fails on node options, NOD
         },
         base
       ),
-      environment("a step before it writes $GITHUB_ENV")
+      environment("github_env")
     );
     assert.deepEqual(
       installProblems(
