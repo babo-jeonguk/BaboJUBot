@@ -1706,12 +1706,12 @@ const noHistoryTitle = {
     type: "suggestion",
     docs: {
       description:
-        "keep work history such as issue and PR numbers out of test and group titles",
+        "keep work history such as issue and PR numbers out of test, group and step titles",
     },
     schema: [repositoryOption],
     messages: {
       history:
-        "시험·묶음 제목에 작업 이력(이슈·PR 번호, 회차)이 있습니다. 제목은 그 시험이 지키는 동작을 말하게 하고 이력은 git과 PR에 남기세요. 다른 저장소의 이슈는 `owner/repo#번호`로 적습니다(CODING_STANDARDS.md#comments).",
+        "시험·묶음·단계 제목에 작업 이력(이슈·PR 번호, 회차)이 있습니다. 제목은 그 시험이 지키는 동작을 말하게 하고 이력은 git과 PR에 남기세요. 다른 저장소의 이슈는 `owner/repo#번호`로 적습니다(CODING_STANDARDS.md#comments).",
     },
   },
   create(context) {
@@ -1726,7 +1726,10 @@ const noHistoryTitle = {
         if (!origin) return;
         let { path } = origin;
         while (titleModifiers.has(path.at(-1))) path = path.slice(0, -1);
-        if (isTestOrGroup({ ...origin, path }))
+        const step =
+          path.at(-1) === "step" &&
+          isTestOrigin({ ...origin, path: path.slice(0, -1) }, true);
+        if (step || isTestOrGroup({ ...origin, path }))
           context.report({ node: node.arguments[0], messageId: "history" });
       },
     };

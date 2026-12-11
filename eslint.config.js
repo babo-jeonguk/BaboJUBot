@@ -16,7 +16,7 @@ import {
   typeScriptFormatNames,
 } from "./scripts/test-files.mjs";
 
-// 이 저장소 자신의 이슈 표기도 주석 속 작업 이력이다.
+// 이 저장소 자신의 이슈 표기도 주석·시험 제목 속 작업 이력이다.
 const ownRepository = githubRepository(
   JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
     .repository
