@@ -4,12 +4,10 @@ import ts from "typescript";
 import {
   type Document,
   isAlias,
-  isMap,
-  isNode,
   isScalar,
-  isSeq,
   parseAllDocuments,
   Parser,
+  visit,
 } from "yaml";
 import { codeFormatNames } from "./test-files.mjs";
 
@@ -47,7 +45,7 @@ const byExtension: Record<string, CommentFormat | "no-comments"> = {
   ".css": "css",
   ".html": "html",
   ".toml": "toml",
-  ".txt": "hashline",
+  ".txt": "text",
   ".json": "jsonc",
   ".yml": "yaml",
   ".yaml": "yaml",
@@ -83,19 +81,15 @@ export function fileFormat(file: string): FileFormat | undefined {
 type Place = "file-start" | "header";
 type Found = ScannedComment & { place?: Place };
 
-/** 글과 그 줄 번호. 다른 파일 안에 든 셸(workflow `run`, Dockerfile `RUN`)은 `fileLine`으로 바깥 파일의 줄을 낸다. */
+/** 글과 그 줄 번호. */
 class Source {
   readonly path: string;
   readonly text: string;
-  readonly #fileLine: (line: number) => number;
-  readonly #embedded: boolean;
   readonly #starts: number[] = [0];
 
-  constructor(file: string, text: string, fileLine?: (line: number) => number) {
+  constructor(file: string, text: string) {
     this.path = file;
     this.text = text;
-    this.#fileLine = fileLine ?? ((line) => line);
-    this.#embedded = fileLine !== undefined;
     for (
       let at = text.indexOf("\n");
       at !== -1;
@@ -107,9 +101,7 @@ class Source {
   /** 파서가 입력 끝을 가리키면 마지막 줄이다(끝 줄바꿈 뒤의 빈 자리는 파일의 줄이 아니다). */
   lineOf(offset: number): number {
     const at = Math.max(0, Math.min(offset, this.text.length - 1));
-    return this.#fileLine(
-      this.#starts.findLastIndex((start) => start <= at) + 1
-    );
+    return this.#starts.findLastIndex((start) => start <= at) + 1;
   }
 
   fail(code: ScanFailureCode, offset: number): never {
@@ -123,16 +115,13 @@ class Source {
 
   /** `start`에서 시작하는 줄 주석: 표시 `marker` 뒤부터 `end`(기본은 줄 끝)까지가 글이다. */
   lineComment(start: number, marker: string, end = this.lineEnd(start)): Found {
-    const line = this.lineOf(start);
     const comment = {
-      line,
-      endLine: line,
+      line: this.lineOf(start),
+      endLine: this.lineOf(end),
       marker,
-      lines: [this.text.slice(start + marker.length, end)],
+      lines: this.text.slice(start + marker.length, end).split("\n"),
     };
-    return start === 0 && !this.#embedded
-      ? { ...comment, place: "file-start" }
-      : comment;
+    return start === 0 ? { ...comment, place: "file-start" } : comment;
   }
 
   /** `start`에서 연 표시(`open` 글자)와 `close`에서 닫는 표시 사이의 글. 줄마다 앞 공백과 `*` 하나를 뗀다. */
@@ -192,190 +181,94 @@ const matchAt = (pattern: RegExp, text: string, at: number) => {
   return pattern.exec(text);
 };
 
-// 꼬리표는 따옴표 속이면 어떤 글자든, 아니면 셸 낱말이다. `\EOF`·따옴표 꼬리표는 본문을 펼치지 않는다.
-const heredocStart =
-  /<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;&|<>()'"\\`]+))/uy;
+/** 넓게 잡은 주석 하나와 그 글자 구간(`start`부터 `end` 앞까지). */
+type Taken = { start: number; end: number; comment: Found };
 
 /**
- * `#` 바로 앞에 읽은 것. 줄 머리·공백 뒤면 주석이 시작되고, 낱말 뒤면 낱말 안의 글자다.
- * 연산자(`| & ; ( ) < >`) 뒤는 셸마다 다르게 읽어 멈춘다.
+ * 줄 주석 표시가 `from`·`to` 사이에 나온 모든 자리부터 줄 끝까지. 따옴표·heredoc·치환 안이어도 잡는다:
+ * 이 형식들의 줄 주석은 표시 글자에서 시작해 줄 끝 전에 끝나므로, 진짜 주석의 글자는 모두 어떤 후보 안에 든다.
  */
-type Before = "blank" | "word" | "operator";
-
-/** 셸이 읽는 대로 따옴표·치환·산술·heredoc 본문을 건너뛰며 `#` 주석을 모은다. */
-class ShellReader {
-  readonly found: Found[] = [];
-  readonly #source: Source;
-  readonly #heredocs: { tag: string; tabs: boolean; at: number }[] = [];
-
-  constructor(source: Source) {
-    this.#source = source;
-  }
-
-  /** `stop`(`)`·`` ` ``)까지 명령으로 읽고 그 다음 자리를 낸다. 없으면 `opened`에서 닫히지 않은 것이다. */
-  command(
-    from: number,
-    stop?: ")" | "`",
-    opened = from,
-    start: Before = "blank"
-  ): number {
-    const { text } = this.#source;
-    let depth = 0;
-    let at = from;
-    let before = start;
-    while (at < text.length) {
-      const char = text[at];
-      if (char === stop && (stop === "`" || depth === 0)) return at + 1;
-      const heredoc = char === "<" ? matchAt(heredocStart, text, at) : null;
-      let after: Before = "word";
-      if (char === "\n") {
-        at = this.#heredocBodies(at + 1);
-        after = "blank";
-      } else if (char === " " || char === "\t") {
-        at++;
-        after = "blank";
-      } else if (text.startsWith("\\\n", at)) {
-        // 이어지는 줄은 셸이 `\`와 줄바꿈을 지우고 붙여 읽는다.
-        at += 2;
-        after = before;
-      } else if (char === "\\") at += 2;
-      else if (char === "'") at = this.#source.skipQuoted(at);
-      else if (char === '"') at = this.#doubleQuoted(at);
-      else if (char === "`") at = this.command(at + 1, "`", at, "operator");
-      else if (char === "$") at = this.#dollar(at, false);
-      else if (text.startsWith("((", at)) {
-        at = this.#doubleParen(at, before);
-        after = "operator";
-      } else if (char === "(" || char === ")") {
-        depth = char === "(" ? depth + 1 : Math.max(0, depth - 1);
-        at++;
-        after = "operator";
-      } else if (text.startsWith("<<<", at)) {
-        at += 3;
-        after = "operator";
-      } else if (heredoc) {
-        const [whole, tabs, single, double, bare] = heredoc;
-        const tag = single ?? double ?? bare ?? "";
-        this.#heredocs.push({ tag, tabs: tabs === "-", at });
-        at += whole.length;
-      } else if (/[;&|<>]/u.test(char ?? "")) {
-        at++;
-        after = "operator";
-      } else if (char === "#") at = this.#hash(at, before, stop, opened);
-      else at++;
-      before = after;
-    }
-    if (stop) this.#source.fail("UNCLOSED", opened);
-    const open = this.#heredocs[0];
-    if (open) this.#source.fail("UNCLOSED", open.at);
-    return at;
-  }
-
-  /** 명령 머리의 `((`는 산술이고, 낱말에 붙은 `((`는 셸 문법이 아니다. */
-  #doubleParen(at: number, before: Before): number {
-    switch (before) {
-      case "blank":
-      case "operator":
-        return this.#arithmetic(at);
-      case "word":
-        return this.#source.fail("UNSUPPORTED_SHAPE", at);
-    }
-  }
-
-  /** `#` 다음 자리. 주석이면 모으고 그 끝(줄 끝, 또는 닫는 `` ` ``)으로 간다. */
-  #hash(
-    at: number,
-    before: Before,
-    stop: ")" | "`" | undefined,
-    opened: number
+function markedLines(
+  source: Source,
+  marker: string,
+  from = 0,
+  to = source.text.length
+): Taken[] {
+  const { text } = source;
+  const found: Taken[] = [];
+  for (
+    let at = text.indexOf(marker, from);
+    at !== -1 && at < to;
+    at = text.indexOf(marker, at + 1)
   ) {
-    switch (before) {
-      case "word":
-        return at + 1;
-      case "operator":
-        return this.#source.fail("UNSUPPORTED_SHAPE", at);
-      case "blank": {
-        const end =
-          stop === "`"
-            ? Math.min(
-                this.#source.lineEnd(at),
-                this.#source.find("`", at, opened)
-              )
-            : this.#source.lineEnd(at);
-        this.found.push(this.#source.lineComment(at, "#", end));
-        return end;
-      }
-    }
+    const end = Math.min(source.lineEnd(at), to);
+    found.push({
+      start: at,
+      end,
+      comment: source.lineComment(at, marker, end),
+    });
   }
-
-  #heredocBodies(from: number): number {
-    const { text } = this.#source;
-    let at = from;
-    for (const heredoc of this.#heredocs.splice(0)) {
-      for (;;) {
-        if (at >= text.length) this.#source.fail("UNCLOSED", heredoc.at);
-        const end = this.#source.lineEnd(at);
-        const line = text.slice(at, end);
-        at = end + 1;
-        if ((heredoc.tabs ? line.replace(/^\t+/u, "") : line) === heredoc.tag)
-          break;
-      }
-    }
-    return Math.min(at, text.length);
-  }
-
-  #doubleQuoted(open: number): number {
-    const { text } = this.#source;
-    for (let at = open + 1; at < text.length;) {
-      const char = text[at];
-      if (char === '"') return at + 1;
-      if (char === "\\") at += 2;
-      else if (char === "$") at = this.#dollar(at, true);
-      else if (char === "`") at = this.command(at + 1, "`", at, "operator");
-      else at++;
-    }
-    return this.#source.fail("UNCLOSED", open);
-  }
-
-  /** `$((`·`$(`·`${`는 그 끝까지, ANSI-C 따옴표 `$'`는 읽지 않는다(따옴표 속 `$'`는 글자다). */
-  #dollar(at: number, quoted: boolean): number {
-    const { text } = this.#source;
-    if (text.startsWith("$((", at)) return this.#arithmetic(at + 1);
-    if (text.startsWith("$(", at))
-      return this.command(at + 2, ")", at, "operator");
-    if (text.startsWith("${", at)) return this.#braced(at);
-    if (!quoted && text[at + 1] === "'")
-      this.#source.fail("UNSUPPORTED_SHAPE", at);
-    return at + 1;
-  }
-
-  #arithmetic(open: number): number {
-    const { text } = this.#source;
-    let depth = 0;
-    for (let at = open; at < text.length; at++) {
-      if (text[at] === "(") depth++;
-      else if (text[at] === ")" && --depth === 0) return at + 1;
-    }
-    return this.#source.fail("UNCLOSED", open);
-  }
-
-  #braced(open: number): number {
-    const { text } = this.#source;
-    let depth = 0;
-    for (let at = open + 1; at < text.length; at++) {
-      if (text[at] === "\\") at++;
-      else if (text[at] === "{") depth++;
-      else if (text[at] === "}" && --depth === 0) return at + 1;
-    }
-    return this.#source.fail("UNCLOSED", open);
-  }
+  return found;
 }
 
-function shellComments(source: Source): Found[] {
-  const reader = new ShellReader(source);
-  reader.command(0);
-  return reader.found;
+/** `open`이 `from`·`to` 사이에 나온 모든 자리부터 다음 `close`까지(없으면 `to`까지). 블록 주석은 처음 나온 닫는 표시에서 끝난다. */
+function markedBlocks(
+  source: Source,
+  open: RegExp,
+  close: string,
+  from = 0,
+  to = source.text.length
+): Taken[] {
+  const { text } = source;
+  const found: Taken[] = [];
+  for (const match of text.slice(from, to).matchAll(open)) {
+    const start = from + match.index;
+    const closing = text.indexOf(close, start + match[0].length);
+    const shut = closing !== -1 && closing + close.length <= to;
+    const inner = shut ? closing : to;
+    found.push({
+      start,
+      end: shut ? closing + close.length : to,
+      comment: source.blockComment(start, match[0].length, inner),
+    });
+  }
+  return found;
 }
+
+/** 다른 후보 안에 든(남는 글자가 공백뿐인) 후보를 뺀다. 같은 주석을 두 번 세지 않는다. */
+function withoutCovered(source: Source, taken: Taken[]): Found[] {
+  const kept: Taken[] = [];
+  for (const candidate of taken.toSorted(
+    (a, b) => a.start - b.start || b.end - a.end
+  )) {
+    const covered = kept.some(
+      (other) =>
+        other.start <= candidate.start &&
+        candidate.start < other.end &&
+        !source.text.slice(other.end, candidate.end).trim()
+    );
+    if (!covered) kept.push(candidate);
+  }
+  return kept.map(({ comment }) => comment);
+}
+
+const shellComments = (source: Source): Found[] =>
+  withoutCovered(source, markedLines(source, "#"));
+
+const powershellComments = (source: Source): Found[] =>
+  withoutCovered(source, [
+    ...markedBlocks(source, /<#/gu, "#>"),
+    ...markedLines(source, "#"),
+  ]);
+
+/** HTML 주석, `<!`·`<?`·이름 없는 `</`로 여는 bogus comment, `<script>`·`<style>`·속성 값 속 `/* *\/`·`//`. */
+const htmlComments = (source: Source): Found[] =>
+  withoutCovered(source, [
+    ...markedBlocks(source, /<!--/gu, "-->"),
+    ...markedBlocks(source, /<!|<\?|<\/(?![A-Za-z>])/gu, ">"),
+    ...markedBlocks(source, /\/\*/gu, "*/"),
+    ...markedLines(source, "//"),
+  ]);
 
 const rustRawString = /(?<!\w)[bc]?r(#*)"/uy;
 
@@ -443,38 +336,6 @@ function sqlComments(source: Source): ScannedComment[] {
   return found;
 }
 
-const hereStringStart = /@(["'])[ \t]*\n/uy;
-
-function powershellComments(source: Source): ScannedComment[] {
-  const { text } = source;
-  const found: ScannedComment[] = [];
-  for (let at = 0; at < text.length;) {
-    const hereString = matchAt(hereStringStart, text, at);
-    const char = text[at];
-    if (char === "`") at += 2;
-    else if (text.startsWith("<#", at)) {
-      const close = source.find("#>", at + 2, at);
-      found.push(source.blockComment(at, 2, close));
-      at = close + 2;
-    } else if (char === "#") {
-      const before = text[at - 1] ?? "\n";
-      if (/[\p{L}\p{N}_]/u.test(before)) at++;
-      else if (!/\s/u.test(before)) source.fail("UNSUPPORTED_SHAPE", at);
-      else {
-        found.push(source.lineComment(at, "#"));
-        at = source.lineEnd(at);
-      }
-    } else if (hereString) {
-      const close = `\n${hereString[1] ?? ""}@`;
-      at = source.find(close, at + hereString[0].length - 1, at) + close.length;
-    } else if (char === "'") at = source.skipQuoted(at, { doubled: true });
-    else if (char === '"')
-      at = source.skipQuoted(at, { escape: "`", doubled: true });
-    else at++;
-  }
-  return found;
-}
-
 const cssUrl = /(?<![\w-])url\(\s*/iuy;
 
 function cssComments(source: Source): ScannedComment[] {
@@ -501,48 +362,6 @@ function cssComments(source: Source): ScannedComment[] {
     } else at++;
   }
   return found;
-}
-
-const htmlTag = /<(\/?)([A-Za-z][\w-]*)?/uy;
-
-function htmlComments(source: Source): ScannedComment[] {
-  const { text } = source;
-  const found: ScannedComment[] = [];
-  for (let at = 0; at < text.length;) {
-    if (text.startsWith("<!--", at)) {
-      const close = source.find("-->", at + 4, at);
-      found.push(source.blockComment(at, 4, close));
-      at = close + 3;
-    } else if (text[at] === "<" && /[A-Za-z/!?]/u.test(text[at + 1] ?? ""))
-      at = afterHtmlTag(source, at);
-    else at++;
-  }
-  return found;
-}
-
-/**
- * 태그 끝 다음 자리(따옴표로 연 값 속 `>`는 넘는다). `<textarea>`·`<title>`의 내용은 글이라 닫는 태그까지 넘고,
- * 내용이 있는 `<script>`·`<style>`은 그 안의 주석 문법을 읽지 않으므로 멈춘다.
- */
-function afterHtmlTag(source: Source, at: number): number {
-  const { text } = source;
-  let end = at + 1;
-  while (text[end] !== ">") {
-    if (end >= text.length) source.fail("UNCLOSED", at);
-    if (text[end] !== '"' && text[end] !== "'") end++;
-    else if (/=\s*$/u.test(text.slice(at, end))) end = source.skipQuoted(end);
-    // 따옴표는 `=` 바로 뒤에서만 값을 연다. 다른 자리의 따옴표는 HTML이 글자로 읽는 문법 오류라 읽지 않는다.
-    else source.fail("UNSUPPORTED_SHAPE", end);
-  }
-  const [, closing, name = ""] = matchAt(htmlTag, text, at) ?? [];
-  const code = /^(?:script|style)$/iu.test(name);
-  if (closing || text[end - 1] === "/") return end + 1;
-  if (!code && !/^(?:textarea|title)$/iu.test(name)) return end + 1;
-  const close = text.toLowerCase().indexOf(`</${name.toLowerCase()}`, end);
-  if (close === -1) source.fail("UNCLOSED", at);
-  if (code && text.slice(end + 1, close).trim())
-    source.fail("UNSUPPORTED_SHAPE", at);
-  return close;
 }
 
 function tomlComments(source: Source): ScannedComment[] {
@@ -582,90 +401,40 @@ const wholeLineComments =
       return [{ line, endLine: line, marker: found[0], lines }];
     });
 
-const dockerEscapeDirective = /^\s*#\s*escape\s*=/iu;
-const dockerHeredoc = /<<-?\s*["']?[A-Za-z_]/u;
-
-/** 명령 글이 셸 형식(JSON 배열이 아님)으로 셸에 넘어가는 명령인지. */
-function dockerShellForm(keyword: string, rest: string): boolean {
-  switch (keyword.toUpperCase()) {
-    case "RUN":
-    case "CMD":
-    case "ENTRYPOINT":
-      return !/^\s*(?:--\S+\s+)*\[/u.test(rest);
-    case "HEALTHCHECK": {
-      const command = /^\s*(?:--\S+\s+)*CMD\b(.*)$/isu.exec(rest)?.[1];
-      return command !== undefined && !/^\s*\[/u.test(command);
-    }
-    case "ONBUILD": {
-      const [, inner = "", innerRest = ""] =
-        /^\s*(\S+)(.*)$/su.exec(rest) ?? [];
-      return dockerShellForm(inner, innerRest);
-    }
-    default:
-      return false;
-  }
-}
-
 /**
- * `#` 줄이 주석이다(명령의 이어지는 줄 사이에 있어도 Docker가 뺀다). 셸 형식 명령의 글은 `sh`로 읽는다.
- * heredoc, 머리에서 escape 글자를 바꾸는 directive, 셸을 바꾸는 `SHELL`은 읽지 않는다.
+ * Docker는 줄 끝 `\`(escape directive면 `` ` ``)와 줄바꿈을 지우고 다음 줄을 이어 셸에 넘기므로, 그렇게 끝나는 후보는 다음 줄까지 잇는다.
+ * 머리(첫 줄부터 `#` 줄만 이어지는 곳)의 줄 머리 주석은 parser directive 자리다.
  */
 function dockerfileComments(source: Source): Found[] {
-  const found: Found[] = [];
-  let header = true;
-  let instruction:
-    { shell: boolean; pieces: { text: string; line: number }[] } | undefined;
-  for (const [index, text] of source.text.split("\n").entries()) {
-    const line = index + 1;
-    if (/^\s*#/u.test(text)) {
-      if (header && dockerEscapeDirective.test(text))
-        throw new CommentScanFailure("UNSUPPORTED_SHAPE", source.path, line);
-      const lines = [text.slice(text.indexOf("#") + 1)];
-      const comment = { line, endLine: line, marker: "#", lines };
-      found.push(header ? { ...comment, place: "header" } : comment);
-      continue;
-    }
-    header = false;
-    if (dockerHeredoc.test(text))
-      throw new CommentScanFailure("UNSUPPORTED_SHAPE", source.path, line);
-    if (!instruction) {
-      if (!text.trim()) continue;
-      const [, keyword = "", rest = ""] = /^\s*(\S+)(.*)$/su.exec(text) ?? [];
-      if (/^shell$/iu.test(keyword))
-        throw new CommentScanFailure("UNSUPPORTED_SHAPE", source.path, line);
-      instruction = { shell: dockerShellForm(keyword, rest), pieces: [] };
-      instruction.pieces.push({ text: rest, line });
-    } else if (text.trim()) instruction.pieces.push({ text, line });
-    if (!/\\\s*$/u.test(text)) {
-      if (instruction.shell)
-        found.push(...dockerShellComments(source.path, instruction.pieces));
-      instruction = undefined;
-    }
+  const { text } = source;
+  const header = text.split("\n").findIndex((line) => !/^\s*#/u.test(line));
+  const taken: Taken[] = [];
+  for (let at = text.indexOf("#"); at !== -1; at = text.indexOf("#", at + 1)) {
+    let end = source.lineEnd(at);
+    while (end < text.length && /[\\`][ \t]*$/u.test(text.slice(at, end)))
+      end = source.lineEnd(end + 1);
+    const comment = source.lineComment(at, "#", end);
+    const joined = {
+      ...comment,
+      lines: [comment.lines.join("\n").replace(/[\\`][ \t]*\n/gu, "")],
+    };
+    const lineHead = /^\s*$/u.test(
+      text.slice(text.lastIndexOf("\n", at) + 1, at)
+    );
+    taken.push({
+      start: at,
+      end,
+      comment:
+        lineHead && (header === -1 || comment.line <= header)
+          ? { ...joined, place: "header" }
+          : joined,
+    });
   }
-  if (instruction?.shell)
-    found.push(...dockerShellComments(source.path, instruction.pieces));
-  return found.sort((a, b) => a.line - b.line);
+  return withoutCovered(source, taken);
 }
 
-function dockerShellComments(
-  file: string,
-  pieces: { text: string; line: number }[]
-) {
-  const fileLine = (line: number) => {
-    const piece = pieces[line - 1];
-    if (!piece) throw new Error(`line ${line} is outside the instruction text`);
-    return piece.line;
-  };
-  const comments = shellComments(
-    new Source(file, pieces.map((piece) => piece.text).join("\n"), fileLine)
-  );
-  const last = pieces.at(-1)?.line;
-  for (const comment of comments)
-    // Docker가 줄 끝 `\`를 지우고 이으므로, 이어지는 줄의 셸 주석은 다음 줄까지 삼킨다.
-    if (comment.line !== last && /\\\s*$/u.test(comment.lines.join("")))
-      throw new CommentScanFailure("UNSUPPORTED_SHAPE", file, comment.line);
-  return comments;
-}
+const textComments = (source: Source): Found[] =>
+  withoutCovered(source, markedLines(source, "#"));
 
 function jsoncComments(source: Source): ScannedComment[] {
   // 주석을 가르는 것은 토큰이라, 토큰을 읽지 못하면(닫히지 않은 글·블록) 그 토큰을 연 자리에서 멈춘다.
@@ -733,9 +502,10 @@ function yamlComments(source: Source): ScannedComment[] {
   const tokens: { offset: number; source: string }[] = [];
   yamlCommentTokens([...new Parser().parse(source.text)], tokens);
   const found = tokens.map((token) => source.lineComment(token.offset, "#"));
-  for (const document of documents)
-    found.push(...new StepReader(source, document).comments());
-  // alias로 같은 `run`을 두 번 읽으면 같은 주석이 두 번 나오고, 줄 셈이 두 배가 된다.
+  const runs = new Map<number, Taken[]>();
+  for (const document of documents) runValues(source, document, runs);
+  found.push(...withoutCovered(source, [...runs.values()].flat()));
+  // `run: | # 설명`의 설명은 YAML 주석이자 run 값 머리의 `#`라 두 번 나온다.
   const unique = new Map(
     found.map((comment) => [
       `${comment.line}\n${comment.lines.join("\n")}`,
@@ -745,190 +515,38 @@ function yamlComments(source: Source): ScannedComment[] {
   return [...unique.values()].sort((a, b) => a.line - b.line);
 }
 
-type Shell = "shell" | "powershell";
-
-const startOf = (node: unknown): number => {
-  if (!isNode(node) || !node.range)
-    throw new Error("a parsed YAML node has no source range");
-  return node.range[0];
-};
-
-/** GitHub가 workflow로 읽는 곳은 `.github/workflows/` 바로 아래이고, action은 어디든 `action.yml`이다. */
-function yamlKind(file: string): "workflow" | "action" | "data" {
-  if (/^\.github\/workflows\/[^/]+\.ya?ml$/u.test(file)) return "workflow";
-  if (/^action\.ya?ml$/u.test(path.posix.basename(file))) return "action";
-  return "data";
-}
-
 /**
- * workflow의 `jobs.*.steps[].run`과 composite action의 `runs.steps[].run`을 그 셸로 읽는다.
- * 맨 위부터 모든 층이 같은 확인을 거친다: alias는 따라가고, 기대한 모양이 아니거나 merge 키(`<<`)가 있으면 그 자리에서 멈춘다.
+ * 열쇠 이름이 `run`(대소문자 무관, alias 열쇠 포함)인 모든 글 값을 셸·PowerShell 주석 표시로 넓게 잡는다(alias 값은 그 원본에서 한 번).
+ * 파일의 줄과 값의 줄이 같은 literal 블록(`|`)과 한 줄 값만 읽는다. 접히는 값과 escape가 든 큰따옴표 값은 글자가 달라져 멈춘다.
  */
-class StepReader {
-  readonly #source: Source;
-  readonly #document: Document.Parsed;
-
-  constructor(source: Source, document: Document.Parsed) {
-    this.#source = source;
-    this.#document = document;
-  }
-
-  comments(): ScannedComment[] {
-    switch (yamlKind(this.#source.path)) {
-      case "workflow":
-        return this.#workflow();
-      case "action":
-        return this.#action();
-      case "data":
-        return [];
-    }
-  }
-
-  /** 맨 위 map. 빈 문서이거나 map이 아니면 멈춘다. */
-  #top() {
-    return (
-      this.#map(this.#document.contents) ??
-      this.#source.fail("UNSUPPORTED_SHAPE", 0)
-    );
-  }
-
-  /** composite action만 셸 단계를 갖는다(`node*`·`docker` action은 `run`이 없다). */
-  #action(): ScannedComment[] {
-    const top = this.#top();
-    const runs =
-      this.#map(top.get("runs", true)) ??
-      this.#source.fail("UNSUPPORTED_SHAPE", startOf(top));
-    const using = this.#node(runs.get("using", true));
-    if (!isScalar(using) || using.value !== "composite") return [];
-    const steps =
-      this.#seq(runs.get("steps", true)) ??
-      this.#source.fail("UNSUPPORTED_SHAPE", startOf(runs));
-    return steps.items.flatMap((step) =>
-      this.#step(step, startOf(steps), (at) =>
-        this.#source.fail("UNSUPPORTED_SHAPE", at)
+function runValues(
+  source: Source,
+  document: Document.Parsed,
+  runs: Map<number, Taken[]>
+) {
+  const resolve = (node: unknown) =>
+    isAlias(node) ? node.resolve(document) : node;
+  visit(document, {
+    Pair(_, pair) {
+      const key = resolve(pair.key);
+      const value = resolve(pair.value);
+      if (!isScalar(key) || String(key.value).toLowerCase() !== "run") return;
+      if (!isScalar(value) || !value.range) return;
+      const [start, end] = value.range;
+      if (runs.has(start)) return;
+      const raw = source.text.slice(start, end);
+      const oneLine = source.lineOf(start) === source.lineOf(end - 1);
+      if (
+        (value.type !== "BLOCK_LITERAL" && !oneLine) ||
+        (value.type === "QUOTE_DOUBLE" && raw.includes("\\"))
       )
-    );
-  }
-
-  #workflow(): ScannedComment[] {
-    const top = this.#top();
-    const jobs =
-      this.#map(top.get("jobs", true)) ??
-      this.#source.fail("UNSUPPORTED_SHAPE", startOf(top));
-    const found: ScannedComment[] = [];
-    for (const { key, value } of jobs.items) {
-      const job =
-        this.#map(value) ??
-        this.#source.fail("UNSUPPORTED_SHAPE", startOf(key));
-      const steps = this.#seq(job.get("steps", true));
-      for (const step of steps?.items ?? [])
-        found.push(
-          ...this.#step(
-            step,
-            startOf(steps),
-            (at) =>
-              this.#defaultShell(job, at) ??
-              this.#defaultShell(top, at) ??
-              this.#runnerShell(job.get("runs-on", true), at)
-          )
-        );
-    }
-    return found;
-  }
-
-  /** 단계의 `run`을 그 셸로 읽는다. 단계가 `shell:`을 정하지 않으면 `fallback`이 정한다. */
-  #step(
-    node: unknown,
-    owner: number,
-    fallback: (at: number) => Shell
-  ): ScannedComment[] {
-    const step =
-      this.#map(node) ?? this.#source.fail("UNSUPPORTED_SHAPE", owner);
-    const run = this.#node(step.get("run", true));
-    if (run === undefined) return [];
-    const at = startOf(run);
-    const shell = this.#shellNamed(step.get("shell", true), at) ?? fallback(at);
-    return runComments(this.#source, run, at, shell);
-  }
-
-  /** `defaults.run.shell`(workflow·job)의 셸. */
-  #defaultShell(
-    owner: { get: (key: string, keepScalar: true) => unknown },
-    at: number
-  ) {
-    const defaults = this.#map(owner.get("defaults", true));
-    const run = defaults && this.#map(defaults.get("run", true));
-    return run && this.#shellNamed(run.get("shell", true), at);
-  }
-
-  /** `shell:` 값의 셸. 값이 없으면 undefined, 읽지 못하는 셸이면 `run`(`at`)에서 멈춘다. */
-  #shellNamed(node: unknown, at: number): Shell | undefined {
-    const value = this.#node(node);
-    if (value === undefined) return undefined;
-    const name = isScalar(value) ? value.value : undefined;
-    if (name === "bash" || name === "sh") return "shell";
-    if (name === "pwsh" || name === "powershell") return "powershell";
-    return this.#source.fail("UNSUPPORTED_SHAPE", at);
-  }
-
-  /** 값을 정하지 않은 단계는 GitHub가 러너에 따라 bash 또는 pwsh로 돌린다. */
-  #runnerShell(node: unknown, at: number): Shell {
-    const value = this.#node(node);
-    const runner = isScalar(value) ? value.value : undefined;
-    if (typeof runner !== "string" || runner.includes("${{"))
-      return this.#source.fail("UNSUPPORTED_SHAPE", at);
-    return runner.toLowerCase().startsWith("windows") ? "powershell" : "shell";
-  }
-
-  #node(node: unknown): unknown {
-    return isAlias(node) ? node.resolve(this.#document) : node;
-  }
-
-  #map(node: unknown) {
-    const value = this.#node(node);
-    if (value === undefined || value === null) return undefined;
-    if (!isMap(value))
-      return this.#source.fail("UNSUPPORTED_SHAPE", startOf(value));
-    const merge = value.items.find(
-      ({ key }) => isScalar(key) && key.value === "<<"
-    );
-    if (merge) this.#source.fail("UNSUPPORTED_SHAPE", startOf(merge.key));
-    return value;
-  }
-
-  #seq(node: unknown) {
-    const value = this.#node(node);
-    if (value === undefined || value === null) return undefined;
-    return isSeq(value)
-      ? value
-      : this.#source.fail("UNSUPPORTED_SHAPE", startOf(value));
-  }
-}
-
-/** literal 블록(`|`)은 내용 첫 줄이 머리 다음 줄이고, 한 줄 plain 글은 그 줄이다. 접는 글·따옴표 글은 줄이 어긋나 읽지 않는다. */
-function runComments(source: Source, run: unknown, at: number, shell: Shell) {
-  if (!isScalar(run) || typeof run.value !== "string" || !run.range)
-    return source.fail("UNSUPPORTED_SHAPE", at);
-  const first = source.lineOf(at);
-  const [start, end] = run.range;
-  let line: (index: number) => number;
-  switch (run.type) {
-    case "BLOCK_LITERAL":
-      line = (index) => first + index;
-      break;
-    case "PLAIN":
-      if (source.lineOf(end) !== source.lineOf(start))
-        return source.fail("UNSUPPORTED_SHAPE", at);
-      line = (index) => first + index - 1;
-      break;
-    case "BLOCK_FOLDED":
-    case "QUOTE_DOUBLE":
-    case "QUOTE_SINGLE":
-    case undefined:
-      return source.fail("UNSUPPORTED_SHAPE", at);
-  }
-  const inner = new Source(source.path, run.value, line);
-  return shell === "shell" ? shellComments(inner) : powershellComments(inner);
+        source.fail("UNSUPPORTED_SHAPE", start);
+      runs.set(start, [
+        ...markedBlocks(source, /<#/gu, "#>", start, end),
+        ...markedLines(source, "#", start, end),
+      ]);
+    },
+  });
 }
 
 type Syntax = {
@@ -948,7 +566,16 @@ const formats = {
   shell: { scan: shellComments, line: ["#"], block: [] },
   powershell: { scan: powershellComments, line: ["#"], block: [["<#", "#>"]] },
   css: { scan: cssComments, line: [], block: [["/*", "*/"]] },
-  html: { scan: htmlComments, line: [], block: [["<!--", "-->"]] },
+  html: {
+    scan: htmlComments,
+    line: ["//"],
+    block: [
+      ["<!--", "-->"],
+      ["/*", "*/"],
+      ["<!", ">"],
+      ["<?", ">"],
+    ],
+  },
   dockerfile: { scan: dockerfileComments, line: ["#"], block: [] },
   toml: { scan: tomlComments, line: ["#"], block: [] },
   hashline: { scan: wholeLineComments(/(?<=^\s*)#/u), line: ["#"], block: [] },
@@ -957,6 +584,7 @@ const formats = {
     line: ["#", ";"],
     block: [],
   },
+  text: { scan: textComments, line: ["#"], block: [] },
   jsonc: { scan: jsoncComments, line: ["//"], block: [["/*", "*/"]] },
   yaml: { scan: yamlComments, line: ["#"], block: [] },
 } satisfies Record<string, Syntax>;
