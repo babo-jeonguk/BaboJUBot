@@ -37,6 +37,16 @@ const byPlace = (
   b: { path: string; line: number }
 ) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line);
 
+/** 작업 폴더에서 지운 추적 파일(`git ls-files -z --deleted`)을 목록에서 뺀다. 읽을 글이 없다. */
+export function withoutDeleted(listing: string, deleted: string): string {
+  const gone = new Set(deleted.split("\0").filter(Boolean));
+  return listing
+    .split("\0")
+    .filter((entry) => entry && !gone.has(entry.slice(entry.indexOf("\t") + 1)))
+    .map((entry) => `${entry}\0`)
+    .join("");
+}
+
 /** 읽지 못한 모양은 그 파일의 발견이다. 다른 오류는 검사기의 잘못이라 그대로 던진다. */
 function scanned(
   path: string,
@@ -166,13 +176,18 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       ? manifest.repository
       : undefined
   );
-  const listing = execFileSync("git", ["ls-files", "-z", "-s"], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 30_000,
-    killSignal: "SIGKILL",
-  });
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: 30_000,
+      killSignal: "SIGKILL",
+    });
+  const listing = withoutDeleted(
+    git("ls-files", "-z", "-s"),
+    git("ls-files", "-z", "--deleted")
+  );
   const result = checkComments(
     listing,
     (path) => readFileSync(`${root}${path}`, "utf8"),
