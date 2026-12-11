@@ -8,6 +8,7 @@ import {
   propertyName,
   targetOf,
 } from "./eslint-imports.mjs";
+import { repositoryOption, workHistoryIn } from "./work-history.mjs";
 
 const comesFrom = (sourceCode, node, ...names) =>
   names.includes(originName(sourceCode, node));
@@ -1679,6 +1680,58 @@ function isTestOrGroup(origin) {
     isTestOrigin(base, true)
   );
 }
+
+// 제목 인자 앞에 오는 수식어: 표 돌리기, 조건 건너뜀, 실행 방식.
+const titleModifiers = new Set([
+  ...caseModifiers,
+  "each()",
+  "for()",
+  "skipIf()",
+  "runIf()",
+  "serial",
+  "parallel",
+]);
+
+function titleText(node) {
+  if (node?.type === "Literal" && typeof node.value === "string")
+    return node.value;
+  if (node?.type === "TemplateLiteral")
+    return node.quasis.map((quasi) => quasi.value.raw).join(" ");
+  return undefined;
+}
+
+const noHistoryTitle = {
+  meta: {
+    /** @type {"suggestion"} */
+    type: "suggestion",
+    docs: {
+      description:
+        "keep work history such as issue and PR numbers out of test and group titles",
+    },
+    schema: [repositoryOption],
+    messages: {
+      history:
+        "시험·묶음 제목에 작업 이력(이슈·PR 번호, 회차)이 있습니다. 제목은 그 시험이 지키는 동작을 말하게 하고 이력은 git과 PR에 남기세요. 다른 저장소의 이슈는 `owner/repo#번호`로 적습니다(CODING_STANDARDS.md#comments).",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const [{ repository }] = context.options;
+    const isHistory = workHistoryIn(repository);
+    return {
+      CallExpression(node) {
+        const title = titleText(node.arguments[0]);
+        if (title === undefined || !isHistory(title)) return;
+        const origin = originOf(sourceCode.getScope(node.callee), node.callee);
+        if (!origin) return;
+        let { path } = origin;
+        while (titleModifiers.has(path.at(-1))) path = path.slice(0, -1);
+        if (isTestOrGroup({ ...origin, path }))
+          context.report({ node: node.arguments[0], messageId: "history" });
+      },
+    };
+  },
+};
 
 const noExpectedFailure = {
   meta: {
@@ -4590,6 +4643,7 @@ export default {
     "no-unmarked-later-await": noUnmarkedLaterAwait,
     "no-elapsed-time-assertion": noElapsedTimeAssertion,
     "no-expected-failure": noExpectedFailure,
+    "no-history-title": noHistoryTitle,
     "no-fixed-time-wait": noFixedTimeWait,
     "hoisted-state-at-call": hoistedStateAtCall,
     "call-context-through-arming": callContextThroughArming,

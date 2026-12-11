@@ -17,6 +17,7 @@ import {
   skippedCleanupIn,
   skippedSyncCleanupIn,
 } from "./eslint-test-rules.mjs";
+import { repositoryOption, workHistoryIn } from "./work-history.mjs";
 
 const wrappers = new Set([
   "AwaitExpression",
@@ -2830,30 +2831,6 @@ function commentLines(comment) {
     );
 }
 
-// 다른 저장소의 이슈(`owner/repo#번호`)·URL 조각·색 값은 잡지 않는다.
-const historyMarker = /(?<![\w/])#\d+(?!\w)|\bPR ?#?\d|\d+ ?회차|\bround \d+/iu;
-const regexText = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const ownHistoryMarker = (repository) => {
-  const name = regexText(repository);
-  return new RegExp(
-    `(?<![\\w.-])${name}#\\d+(?!\\w)|github\\.com/${name}/(?:issues|pull)/\\d+`,
-    "iu"
-  );
-};
-
-export function githubRepository(repository) {
-  const url = typeof repository === "object" ? repository?.url : undefined;
-  const found =
-    typeof url === "string"
-      ? /^git\+https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)\.git$/u.exec(url)
-      : null;
-  if (!found)
-    throw new Error(
-      "package.json repository must be { url: git+https://github.com/<owner>/<repo>.git }"
-    );
-  return found[1];
-}
-
 const noHistoryComment = {
   meta: {
     /** @type {"suggestion"} */
@@ -2862,27 +2839,18 @@ const noHistoryComment = {
       description:
         "keep work history such as issue and PR numbers out of comments",
     },
-    schema: [
-      {
-        type: "object",
-        properties: {
-          repository: { type: "string", pattern: "^[\\w.-]+/[\\w.-]+$" },
-        },
-        required: ["repository"],
-        additionalProperties: false,
-      },
-    ],
+    schema: [repositoryOption],
     messages: {
       history: `주석에 작업 이력(이슈·PR 번호, 회차)이 있습니다. 이력은 git과 PR에 남으니 지우고, 코드로 알 수 없는 이유만 남기세요. 다른 저장소의 이슈는 \`owner/repo#번호\`로 적습니다${commentGuide}.`,
     },
   },
   create(context) {
     const [{ repository }] = context.options;
-    const own = ownHistoryMarker(repository);
+    const isHistory = workHistoryIn(repository);
     return {
       Program() {
         for (const comment of proseComments(context.sourceCode))
-          if (historyMarker.test(comment.value) || own.test(comment.value))
+          if (isHistory(comment.value))
             context.report({ loc: comment.loc, messageId: "history" });
       },
     };

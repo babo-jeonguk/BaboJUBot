@@ -6,11 +6,10 @@ import { defineConfig, globalIgnores } from "eslint/config";
 import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 import tseslint from "typescript-eslint";
-import productRules, {
-  githubRepository,
-} from "./scripts/eslint-product-rules.mjs";
+import productRules from "./scripts/eslint-product-rules.mjs";
 import { setupFilesIn, targetOf } from "./scripts/eslint-imports.mjs";
 import testRules from "./scripts/eslint-test-rules.mjs";
+import { githubRepository } from "./scripts/work-history.mjs";
 import {
   codeFormats,
   testFiles,
@@ -310,6 +309,7 @@ export default defineConfig([
       "tests/no-unawaited-later": "error",
       "tests/no-elapsed-time-assertion": "error",
       "tests/no-expected-failure": "error",
+      "tests/no-history-title": ["error", { repository: ownRepository }],
       "tests/no-fixed-time-wait": "error",
       "tests/hoisted-state-at-call": "error",
       "tests/no-ignored-close-error": "error",
