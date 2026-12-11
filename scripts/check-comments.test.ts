@@ -280,18 +280,19 @@ test("Rust: comments outside raw strings, strings and char literals, nested bloc
   );
 });
 
-test("SQL: comments outside quotes, E-strings and dollar quotes, nested blocks and the migration breakpoint", () => {
+test("SQL: comments outside quotes, E-strings and dollar quotes and nested blocks; only the exact migration breakpoint is the migrator's", () => {
   assert.deepEqual(
     scan("a.sql", [
       "SELECT '--not', \"a--b\" FROM t; -- real",
       "SELECT $$ -- not $$, $tag$ -- not $tag$, E'it\\'s -- no';",
-      "--> statement-breakpoint",
+      "SELECT 1;--> statement-breakpoint",
       "/* a /* b */ c */ SELECT 1;",
+      "--> statement-breakpoint and a note",
     ]),
     [
       { line: 1, endLine: 1, lines: [" real"] },
-      { line: 3, endLine: 3, lines: ["> statement-breakpoint"] },
       { line: 4, endLine: 4, lines: ["a /* b */ c "] },
+      { line: 5, endLine: 5, lines: ["> statement-breakpoint and a note"] },
     ]
   );
 });
