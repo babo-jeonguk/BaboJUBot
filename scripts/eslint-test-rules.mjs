@@ -1692,7 +1692,8 @@ const titleModifiers = new Set([
   "parallel",
 ]);
 
-// 보간 자리를 공백으로 이어 읽어 보간이 낸 번호(`#${n}`)는 보지 못한다. 문자열 이어붙임·변수로 넘긴 제목·`test.skip` 사유 글도 보지 않는다.
+// 보간 자리를 공백으로 이어 읽어 보간이 낸 번호(`#${n}`)는 보지 못하고, 보간된 저장소 이름 뒤의 `#`번호는 다른 저장소의 이슈라도 이력으로 본다.
+// 문자열 이어붙임·변수로 넘긴 제목·`test.skip` 사유 글은 보지 않는다.
 function titleText(node) {
   if (node?.type === "Literal" && typeof node.value === "string")
     return node.value;
