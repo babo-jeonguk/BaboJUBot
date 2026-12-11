@@ -89,7 +89,7 @@ test("every tracked kind of file has a format, and an unknown one has none", () 
       [".gitignore", "hashline"],
       [".gitattributes", "hashline"],
       [".prettierignore", "hashline"],
-      ["packages/process/supervisor/protocol-vectors.txt", "hashline"],
+      ["packages/process/supervisor/protocol-vectors.txt", "text"],
       [".editorconfig", "ini"],
       [".npmrc", "ini"],
       ["tsconfig.json", "jsonc"],
@@ -111,83 +111,92 @@ test("every tracked kind of file has a format, and an unknown one has none", () 
 });
 
 /**
- * 형식마다 그 형식의 파일 하나: 주석 사이의 코드 줄, 주석을 넣는 틀, 표의 첫 줄이 놓이는 파일 줄.
- * `syntax`는 주석 표시를 가져오는 형식이다(workflow `run` 안은 셸).
+ * 형식마다 그 형식의 파일 하나: 주석 사이의 코드 줄, 주석을 넣는 틀, 표의 첫 줄이 놓이는 파일 줄, 코드 뒤에 주석을 둘 수 있는지.
+ * `syntax`는 주석 표시를 가져오는 형식이다(workflow `run` 안은 셸·PowerShell).
  */
 type Fixture = {
   path: string;
   code: string;
   wrap?: (body: string) => string;
   first: number;
+  trailing: boolean;
   syntax?: CommentFormat;
 };
 
+const inRun = (body: string) =>
+  `jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n${body.replace(/^/gm, "          ")}\n`;
+
 const fixtures = {
-  rust: [{ path: "a.rs", code: "let b = 1;", first: 1 }],
-  sql: [{ path: "a.sql", code: "SELECT 1;", first: 1 }],
-  shell: [{ path: "a.sh", code: "echo b", first: 1 }],
-  powershell: [{ path: "a.ps1", code: "$b = 1", first: 1 }],
-  css: [{ path: "a.css", code: "a { color: red; }", first: 1 }],
-  html: [{ path: "a.html", code: "<p>b</p>", first: 1 }],
+  rust: [{ path: "a.rs", code: "let b = 1;", first: 1, trailing: true }],
+  sql: [{ path: "a.sql", code: "SELECT 1;", first: 1, trailing: true }],
+  shell: [{ path: "a.sh", code: "echo b", first: 1, trailing: true }],
+  powershell: [{ path: "a.ps1", code: "$b = 1", first: 1, trailing: true }],
+  css: [{ path: "a.css", code: "a { color: red; }", first: 1, trailing: true }],
+  html: [{ path: "a.html", code: "<p>b</p>", first: 1, trailing: true }],
   dockerfile: [
     {
       path: "Dockerfile",
       code: "RUN true",
       wrap: (body) => `FROM alpine\n${body}\n`,
       first: 2,
+      trailing: true,
     },
   ],
-  toml: [{ path: "a.toml", code: "b = 1", first: 1 }],
-  hashline: [{ path: ".gitignore", code: "dist/", first: 1 }],
-  ini: [{ path: ".editorconfig", code: "b = 1", first: 1 }],
+  toml: [{ path: "a.toml", code: "b = 1", first: 1, trailing: true }],
+  hashline: [{ path: ".gitignore", code: "dist/", first: 1, trailing: false }],
+  ini: [{ path: ".editorconfig", code: "b = 1", first: 1, trailing: false }],
+  text: [{ path: "a.txt", code: "ok 1", first: 1, trailing: true }],
   jsonc: [
     {
       path: "tsconfig.json",
       code: '"b": 1,',
       wrap: (body) => `{\n${body}\n"z": 0\n}\n`,
       first: 2,
+      trailing: true,
     },
   ],
   yaml: [
-    { path: "a.yml", code: "b: 1", first: 1 },
+    { path: "a.yml", code: "- b", first: 1, trailing: true },
     {
       path: ".github/workflows/a.yml",
       code: "echo b",
-      wrap: (body) =>
-        `jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n${body.replace(/^/gm, "          ")}\n`,
+      wrap: inRun,
       first: 6,
+      trailing: true,
       syntax: "shell",
     },
     {
       path: ".github/workflows/b.yml",
       code: "$b = 1",
-      wrap: (body) =>
-        `jobs:\n  a:\n    runs-on: windows-2025\n    steps:\n      - run: |\n${body.replace(/^/gm, "          ")}\n`,
+      wrap: inRun,
       first: 6,
+      trailing: true,
       syntax: "powershell",
     },
   ],
 } satisfies Record<CommentFormat, Fixture[]>;
 
-/** 형식의 파일 하나를 그 형식의 표시마다, 표시 뒤에 띄우거나 표시에 붙여 쓰는 두 모양으로 적는다. */
+/** 형식의 파일 하나를 그 형식의 표시마다 줄 머리·코드 뒤에, 표시 뒤에 띄우거나 표시에 붙여 쓰는 모양으로 적는다. */
 type Writing = Fixture & { style: string; comment: (text: string) => string };
 
 const writings: Writing[] = Object.values(fixtures).flatMap(
   (formatFixtures: Fixture[]) =>
     formatFixtures.flatMap((fixture) => {
       const syntax = commentSyntax[fixture.syntax ?? formatOf(fixture.path)];
-      return [" ", ""].flatMap((gap) => [
-        ...syntax.line.map((marker) => ({
-          ...fixture,
-          style: `${marker}${gap}`,
-          comment: (text: string) => `${marker}${gap}${text}`,
-        })),
-        ...syntax.block.map(([open, close]) => ({
-          ...fixture,
-          style: `${open}${gap}${close}`,
-          comment: (text: string) => `${open}${gap}${text}${gap}${close}`,
-        })),
-      ]);
+      const shapes = [
+        ...syntax.line.map((open) => ({ open, close: "" })),
+        ...syntax.block.map(([open, close]) => ({ open, close })),
+      ];
+      const leads = fixture.trailing ? ["", `${fixture.code} `] : [""];
+      return leads.flatMap((lead) =>
+        [" ", ""].flatMap((gap) =>
+          shapes.map(({ open, close }) => {
+            const comment = (text: string) =>
+              `${lead}${open}${gap}${text}${close && `${gap}${close}`}`;
+            return { ...fixture, style: comment("…"), comment };
+          })
+        )
+      );
     })
 );
 
@@ -295,53 +304,132 @@ test("every format counts a run of comments by lines of 120 characters, up to th
 const scan = (path: string, lines: string[]) =>
   commentsIn(path, `${lines.join("\n")}\n`);
 
-test("shell: a # starts a comment at a line head or after a blank, and never inside a word, quotes, ${#…}, $# or a heredoc", () => {
+test("shell, PowerShell, Dockerfile and plain text take every marker to its line end wherever it is, and drop a marker inside one already taken", () => {
   assert.deepEqual(
     scan("a.sh", [
       "#!/bin/sh",
       'echo "#1" # real',
-      "echo '#' ${#arr[@]} $# x#y",
       "cat <<EOF",
-      "# not a comment",
+      "# in a heredoc",
       "EOF",
-      "cat <<-'END'",
-      "\t# not either",
-      "\tEND",
-      'w=$(echo a)#b "c"#d ${e}#f \\#g',
-      "joined\\",
-      "#h",
-      "spaced \\",
-      "# after a joined blank",
-      "# last",
+      "x=${#arr[@]} $#",
     ]),
     [
-      { line: 2, endLine: 2, marker: "#", lines: [" real"] },
-      { line: 14, endLine: 14, marker: "#", lines: [" after a joined blank"] },
-      { line: 15, endLine: 15, marker: "#", lines: [" last"] },
+      { line: 2, endLine: 2, marker: "#", lines: ['1" # real'] },
+      { line: 4, endLine: 4, marker: "#", lines: [" in a heredoc"] },
+      { line: 6, endLine: 6, marker: "#", lines: ["arr[@]} $#"] },
     ]
   );
+  assert.deepEqual(
+    scan("a.ps1", [
+      '$a = "x # y"',
+      "<# block",
+      "   still #>",
+      "$b = 1 <# never closed",
+    ]),
+    [
+      { line: 1, endLine: 1, marker: "#", lines: [' y"'] },
+      { line: 2, endLine: 3, lines: ["block", "still "] },
+      { line: 4, endLine: 4, lines: ["never closed", ""] },
+    ]
+  );
+  assert.deepEqual(
+    scan("Dockerfile", [
+      "FROM alpine",
+      'RUN ["echo", "#1"]',
+      "RUN echo a # PR \\",
+      "12 fix",
+    ]),
+    [
+      { line: 2, endLine: 2, marker: "#", lines: ['1"]'] },
+      { line: 3, endLine: 4, marker: "#", lines: [" PR 12 fix"] },
+    ]
+  );
+  assert.deepEqual(scan("a.txt", ["ok 1 # PR 12", "# 머리"]), [
+    { line: 1, endLine: 1, marker: "#", lines: [" PR 12"] },
+    { line: 2, endLine: 2, marker: "#", lines: [" 머리"] },
+  ]);
 });
 
-test("shell: substitutions, arithmetic and quoted or escaped heredoc tags are read as the shell reads them", () => {
-  assert.deepEqual(
-    scan("a.sh", [
-      'x="$(echo "a # b")"',
-      "y=$((1 << n))",
-      "cat <<'END.TXT'",
-      "# not a comment",
-      "END.TXT",
-      "cat <<\\EOF",
-      "# not either",
-      "EOF",
-      "z=$(echo a # inside a substitution",
-      ")",
-      "w=`echo b`  # after backticks",
-    ]),
+test("formats read broadly report a comment the shell, Docker, PowerShell, HTML or a workflow would read, inside strings, heredocs, substitutions and quotes", () => {
+  const cases: [path: string, lines: string[], line: number][] = [
+    ["a.sh", ["((echo a) # PR 12", ")"], 1],
+    ["a.sh", ["x=$((echo a); echo b # PR 12", ")"], 1],
+    ["a.sh", ["x=${y:-'}'}", "# PR 12", "# don't stop"], 2],
+    ["a.sh", ["x=${y//'}'/z}", "# PR 12", "# don't stop"], 2],
+    ["a.sh", ['x=${y:-"}"}', "# PR 12", '# a " b'], 2],
+    ["a.sh", ["x=${y:-$(echo a # PR 12", ")}"], 1],
+    ["a.sh", ['x="$(case $y in', "a) echo 1 ;; # PR 12", 'esac)"'], 2],
+    ["Dockerfile", ["FROM alpine", "RUN [ -f /x ] && echo ok # PR 12"], 2],
+    ["Dockerfile", ["FROM alpine", 'CMD [ "$A" = 1 ] || exit 1 # PR 12'], 2],
+    ["Dockerfile", ["FROM alpine", "ENTRYPOINT [[ -n x ]] && run # PR 12"], 2],
+    ["Dockerfile", ["FROM alpine", 'RUN ["echo", "a"] # PR 12'], 2],
     [
-      { line: 9, endLine: 9, marker: "#", lines: [" inside a substitution"] },
-      { line: 11, endLine: 11, marker: "#", lines: [" after backticks"] },
-    ]
-  );
+      "Dockerfile",
+      ["FROM alpine", "RUN echo a && \\", "", "echo b # PR 12"],
+      4,
+    ],
+    ["Dockerfile", ["FROM alpine", "FOO echo b # PR 12"], 2],
+    ["a.ps1", ['$x = "r: $(', 'foo "a" # PR 12', ')"'], 2],
+    ["a.html", ["<script src=x />", "// PR 12", "</script>"], 2],
+    ["a.html", ['<a style="/* PR 12 */">x</a>'], 1],
+    ["a.html", ['<a onclick="f() // PR 12">x</a>'], 1],
+    ["a.html", ["<!PR 12 fixed>"], 1],
+    ["a.html", ["<?PR 12?>"], 1],
+    ["a.html", ["</ PR 12>"], 1],
+    [
+      ".github/workflows/a.yml",
+      [
+        "jobs:",
+        "  a:",
+        "    steps:",
+        "      - RUN: |",
+        "          echo a # PR 12",
+      ],
+      5,
+    ],
+    [
+      ".github/workflows/a.yml",
+      [
+        "jobs:",
+        "  a:",
+        "    Steps:",
+        "      - run: |",
+        "          echo a # PR 12",
+      ],
+      5,
+    ],
+    [
+      ".github/workflows/a.yml",
+      [
+        "x: &r run",
+        "jobs:",
+        "  a:",
+        "    steps:",
+        "      - *r : |",
+        "          echo a # PR 12",
+      ],
+      6,
+    ],
+    [
+      "a/action.yml",
+      [
+        "runs:",
+        "  using: Composite",
+        "  steps:",
+        "    - shell: bash",
+        "      run: |",
+        "        echo a # PR 12",
+      ],
+      6,
+    ],
+  ];
+  for (const [path, lines, line] of cases)
+    assert.deepEqual(
+      findingsOf(path, `${lines.join("\n")}\n`),
+      [{ path, line, kind: "history" }],
+      `${path}: ${lines.join(" / ")}`
+    );
 });
 
 test("Rust: comments outside raw strings, strings and char literals, nested blocks and doc comments", () => {
@@ -386,29 +474,7 @@ test("SQL: comments outside quotes, E-strings and dollar quotes and nested block
   );
 });
 
-test("PowerShell: line and block comments outside quotes, here-strings and backtick escapes", () => {
-  assert.deepEqual(
-    scan("a.ps1", [
-      '$a = "x # not" # real',
-      "$b = 'it''s # not'",
-      '$c = @"',
-      "# not in a here-string",
-      '"@',
-      "<# block",
-      "   comment #>",
-      '$d = "a`"b # not"',
-      'Write-Host a`" # after an escaped quote',
-      "Write-Host a#b x_1#c",
-    ]),
-    [
-      { line: 1, endLine: 1, marker: "#", lines: [" real"] },
-      { line: 6, endLine: 7, lines: ["block", "comment "] },
-      { line: 9, endLine: 9, marker: "#", lines: [" after an escaped quote"] },
-    ]
-  );
-});
-
-test("CSS and HTML: block comments outside strings and attribute values", () => {
+test("CSS: block comments outside strings and url()", () => {
   assert.deepEqual(
     scan("a.css", [
       'a { content: "/* not */"; } /* real */',
@@ -416,42 +482,23 @@ test("CSS and HTML: block comments outside strings and attribute values", () => 
     ]),
     [{ line: 1, endLine: 1, lines: ["real "] }]
   );
-  assert.deepEqual(
-    scan("a.html", [
-      '<p title="<!-- not -->">x</p> <!-- real -->',
-      "<a title = '-->'>x</a>",
-      "<textarea><!-- text --></textarea><title><!-- text --></title>",
-    ]),
-    [{ line: 1, endLine: 1, lines: ["real "] }]
-  );
 });
 
-test("Dockerfile: parser directives at the top are not comments; line comments and shell comments in RUN are", () => {
+test("HTML: comments, bogus comments and script or style comments are taken wherever their marker is, to their end or the end of the file", () => {
   assert.deepEqual(
-    scan("Dockerfile", [
-      "# syntax=docker/dockerfile:1",
-      "# real",
-      "FROM alpine",
-      'RUN echo "# not" \\',
-      "  # inside",
-      "  && echo b # shell comment",
-      'RUN ["echo", "# exec form"]',
-      "# escape=`",
-      "CMD echo a # cmd",
-      "ENTRYPOINT echo b # entrypoint",
-      "HEALTHCHECK --interval=5s CMD echo c # healthcheck",
-      "ONBUILD RUN echo d # onbuild",
-      'CMD ["echo", "# exec form"]',
+    scan("a.html", [
+      "<!DOCTYPE html>",
+      '<p title="<!-- in a value -->">x</p>',
+      "<script>// js</script>",
+      "<style>/* css */</style>",
+      "<!-- never closed",
     ]),
     [
-      { line: 2, endLine: 2, marker: "#", lines: [" real"] },
-      { line: 5, endLine: 5, marker: "#", lines: [" inside"] },
-      { line: 6, endLine: 6, marker: "#", lines: [" shell comment"] },
-      { line: 8, endLine: 8, marker: "#", lines: [" escape=`"] },
-      { line: 9, endLine: 9, marker: "#", lines: [" cmd"] },
-      { line: 10, endLine: 10, marker: "#", lines: [" entrypoint"] },
-      { line: 11, endLine: 11, marker: "#", lines: [" healthcheck"] },
-      { line: 12, endLine: 12, marker: "#", lines: [" onbuild"] },
+      { line: 1, endLine: 1, lines: ["DOCTYPE html"] },
+      { line: 2, endLine: 2, lines: ["in a value "] },
+      { line: 3, endLine: 3, marker: "//", lines: [" js</script>"] },
+      { line: 4, endLine: 4, lines: ["css "] },
+      { line: 5, endLine: 5, lines: ["never closed", ""] },
     ]
   );
 });
@@ -569,7 +616,7 @@ test("JSON with comments: line and block comments outside strings, under any roo
   ]);
 });
 
-test("YAML: comments outside strings and block scalars, and shell comments in each workflow run by the shell of its runner", () => {
+test("YAML: comments outside strings, and every run value under any run key read broadly, aliases followed once", () => {
   assert.deepEqual(
     scan(".github/workflows/a.yml", [
       'a: "# not"',
@@ -577,165 +624,45 @@ test("YAML: comments outside strings and block scalars, and shell comments in ea
       "  # not in a block scalar",
       "c: x # real",
       "jobs:",
-      "  linux:",
-      "    runs-on: ubuntu-24.04",
+      "  a:",
       "    steps:",
       "      - run: |",
       '          echo "#1" # shell real',
-      "          echo done",
-      "      - run: |",
-      '          echo "#1" # shell real',
-      "  windows:",
-      "    runs-on: windows-latest",
-      "    steps:",
-      "      - run: |",
-      '          $a = "x`" # not" # pwsh real',
-      "      - shell: bash",
-      "        run: echo '#' # bash real",
+      "      - RUN: echo a#b",
+      "      - with:",
+      "          run: |",
+      "            <# pwsh",
+      "            block #>",
     ]),
     [
       { line: 4, endLine: 4, marker: "#", lines: [" real"] },
-      { line: 10, endLine: 10, marker: "#", lines: [" shell real"] },
-      { line: 13, endLine: 13, marker: "#", lines: [" shell real"] },
-      { line: 18, endLine: 18, marker: "#", lines: [" pwsh real"] },
-      { line: 20, endLine: 20, marker: "#", lines: [" bash real"] },
+      { line: 9, endLine: 9, marker: "#", lines: ['1" # shell real'] },
+      { line: 10, endLine: 10, marker: "#", lines: ["b"] },
+      { line: 13, endLine: 14, lines: ["pwsh", "block "] },
     ]
   );
   assert.deepEqual(
-    scan(".github/workflows/b.yml", [
-      "jobs:",
-      "  reuse:",
-      "    uses: ./.github/workflows/a.yml",
+    scan("tools/a.yaml", [
+      "x: &s |",
+      "  echo a # shared",
+      "y:",
+      "  run: *s",
+      "z:",
+      "  run: *s",
     ]),
-    []
-  );
-  assert.deepEqual(
-    scan(".github/workflows/c.yml", [
-      "x: &j",
-      "  runs-on: ubuntu-24.04",
-      "  steps: &s",
-      "    - run: |",
-      "        echo a # shared",
-      "jobs:",
-      "  a: *j",
-      "  b:",
-      "    runs-on: windows-latest",
-      "    steps: *s",
-    ]),
-    [{ line: 5, endLine: 5, marker: "#", lines: [" shared"] }]
-  );
-  assert.deepEqual(
-    scan(".github/actions/setup/action.yml", [
-      "runs:",
-      "  using: composite",
-      "  steps:",
-      "    - shell: bash",
-      "      run: |",
-      "        echo a # composite",
-    ]),
-    [{ line: 6, endLine: 6, marker: "#", lines: [" composite"] }]
-  );
-});
-
-test("YAML: a workflow is a file directly in .github/workflows, an action is any action.yml, and a Windows runner is named in any case", () => {
-  assert.deepEqual(
-    scan(".github/workflows/sub/a.yml", [
-      "jobs:",
-      "  a:",
-      "    runs-on: ubuntu-24.04",
-      "    steps:",
-      "      - run: |",
-      "          echo a # not a workflow",
-    ]),
-    []
-  );
-  assert.deepEqual(
-    scan("tools/setup/action.yaml", [
-      "runs:",
-      "  using: composite",
-      "  steps:",
-      "    - shell: bash",
-      "      run: echo a # composite",
-    ]),
-    [{ line: 5, endLine: 5, marker: "#", lines: [" composite"] }]
-  );
-  assert.deepEqual(
-    scan("tools/node/action.yml", ["runs:", "  using: node24", "  main: a.js"]),
-    []
-  );
-  assert.deepEqual(
-    scan(".github/workflows/a.yml", [
-      "jobs:",
-      "  a:",
-      "    runs-on: Windows-2025",
-      "    steps:",
-      "      - run: |",
-      '          echo "a`" # b"',
-    ]),
-    []
+    [{ line: 2, endLine: 2, marker: "#", lines: [" shared"] }]
   );
 });
 
 test("a scan fails at the line of a shape it cannot read instead of passing it", () => {
   const cases: [path: string, lines: string[], code: string, line: number][] = [
-    ["a.sh", ["echo ok", "echo 'open"], "UNCLOSED", 2],
-    ["a.sh", ["echo ok", 'echo "open'], "UNCLOSED", 2],
-    ["a.sh", ["cat <<EOF", "never ends"], "UNCLOSED", 1],
-    ["a.sh", ["echo $'a\\'b' # c"], "UNSUPPORTED_SHAPE", 1],
-    ["a.sh", ["echo a", "a=1;# c"], "UNSUPPORTED_SHAPE", 2],
-    ["a.sh", ["echo a|#c"], "UNSUPPORTED_SHAPE", 1],
-    ["a.sh", ["(#c", ")"], "UNSUPPORTED_SHAPE", 1],
-    ["a.sh", ["echo a >#c"], "UNSUPPORTED_SHAPE", 1],
-    ["a.sh", ["x=$(#c", ")"], "UNSUPPORTED_SHAPE", 1],
-    ["a.sh", ["echo a", "a((1))"], "UNSUPPORTED_SHAPE", 2],
-    ["a.ps1", ["$a = 1", "$b = 1;# c"], "UNSUPPORTED_SHAPE", 2],
-    ["a.ps1", ["if ($a) {# c", "}"], "UNSUPPORTED_SHAPE", 1],
-    ["a.ps1", ["Write-Host 'a'#c"], "UNSUPPORTED_SHAPE", 1],
-    ["Dockerfile", ["FROM alpine", "RUN a=1;# c"], "UNSUPPORTED_SHAPE", 2],
-    ["Dockerfile", ["# escape=`", "FROM alpine"], "UNSUPPORTED_SHAPE", 1],
-    [
-      "Dockerfile",
-      ["# real", "# escape=`", "FROM alpine"],
-      "UNSUPPORTED_SHAPE",
-      2,
-    ],
-    [
-      ".github/workflows/a.yml",
-      [
-        "jobs:",
-        "  a:",
-        "    runs-on: ubuntu-24.04",
-        "    steps:",
-        "      - run: |",
-        "          echo a",
-        "          a=1;# c",
-      ],
-      "UNSUPPORTED_SHAPE",
-      7,
-    ],
     ["a.rs", ["let a = 1;", "/* open"], "UNCLOSED", 2],
     ["a.rs", ['let s = "open'], "UNCLOSED", 1],
     ["a.rs", ['let s = r#"open"'], "UNCLOSED", 1],
     ["a.sql", ["SELECT 1;", "/* a /* b */"], "UNCLOSED", 2],
     ["a.sql", ["SELECT $x$ open"], "UNCLOSED", 1],
-    ["a.ps1", ['$a = @"', "never ends"], "UNCLOSED", 1],
-    ["a.ps1", ["<# open"], "UNCLOSED", 1],
     ["a.css", ["a { background: url(a/*b); }"], "UNSUPPORTED_SHAPE", 1],
     ["a.css", ["/* open"], "UNCLOSED", 1],
-    ["a.html", ["<!-- open"], "UNCLOSED", 1],
-    ["a.html", ["<script>let a = 1;</script>"], "UNSUPPORTED_SHAPE", 1],
-    [
-      "Dockerfile",
-      ["FROM alpine", "RUN <<EOF", "echo a", "EOF"],
-      "UNSUPPORTED_SHAPE",
-      2,
-    ],
-    [
-      "Dockerfile",
-      ["FROM alpine", "COPY <<EOF /x", "# body", "EOF"],
-      "UNSUPPORTED_SHAPE",
-      2,
-    ],
     ["a.toml", ['a = """', "open"], "UNCLOSED", 1],
     ["tsconfig.json", ["{ /* open"], "UNPARSABLE", 1],
     ["a.json", ['{ "a": "open', "}"], "UNPARSABLE", 1],
@@ -745,95 +672,15 @@ test("a scan fails at the line of a shape it cannot read instead of passing it",
       [
         "jobs:",
         "  a:",
-        "    runs-on: ${{ matrix.os }}",
-        "    steps:",
-        "      - run: echo a # b",
-      ],
-      "UNSUPPORTED_SHAPE",
-      5,
-    ],
-    [
-      ".github/workflows/a.yml",
-      [
-        "jobs:",
-        "  a:",
-        "    runs-on: ubuntu-24.04",
-        "    steps:",
-        "      - shell: python",
-        "        run: print(1) # b",
-      ],
-      "UNSUPPORTED_SHAPE",
-      6,
-    ],
-    [
-      ".github/workflows/a.yml",
-      [
-        "jobs:",
-        "  a:",
-        "    runs-on: ubuntu-24.04",
         "    steps:",
         "      - run: >",
-        "          echo a # b",
+        "          echo a # PR",
+        "          12",
       ],
-      "UNSUPPORTED_SHAPE",
-      5,
-    ],
-    [
-      ".github/workflows/a.yml",
-      [
-        "jobs:",
-        "  a:",
-        "    runs-on: ubuntu-24.04",
-        "    steps:",
-        "      run: echo a",
-      ],
-      "UNSUPPORTED_SHAPE",
-      5,
-    ],
-    [
-      ".github/workflows/a.yml",
-      [
-        "x: &j",
-        "  runs-on: ubuntu-24.04",
-        "jobs:",
-        "  a:",
-        "    <<: *j",
-        "    steps:",
-        "      - run: echo a",
-      ],
-      "UNSUPPORTED_SHAPE",
-      5,
-    ],
-    [
-      ".github/actions/setup/action.yml",
-      ["runs:", "  using: composite", "  steps:", "    - run: echo a"],
       "UNSUPPORTED_SHAPE",
       4,
     ],
-    [".github/workflows/a.yml", ["- a", "- b"], "UNSUPPORTED_SHAPE", 1],
-    [
-      ".github/workflows/a.yml",
-      ["name: a", "on: push"],
-      "UNSUPPORTED_SHAPE",
-      1,
-    ],
-    [
-      ".github/workflows/a.yml",
-      ["x: &x", "  name: a", "<<: *x", "jobs: {}"],
-      "UNSUPPORTED_SHAPE",
-      3,
-    ],
-    ["a/action.yml", ["name: a"], "UNSUPPORTED_SHAPE", 1],
-    ["a/action.yml", ["- a"], "UNSUPPORTED_SHAPE", 1],
-    ["a/action.yml", ["runs:", "  using: composite"], "UNSUPPORTED_SHAPE", 2],
-    [
-      "Dockerfile",
-      ["FROM alpine", 'SHELL ["pwsh", "-c"]', "RUN echo a # b"],
-      "UNSUPPORTED_SHAPE",
-      2,
-    ],
-    ["a.html", ['<a title=x"y>z</a>'], "UNSUPPORTED_SHAPE", 1],
-    ["a.html", ['<p "x">z</p>'], "UNSUPPORTED_SHAPE", 1],
+    ["a.yml", ["x:", '  run: "echo \\x23 PR 12"'], "UNSUPPORTED_SHAPE", 2],
   ];
   for (const [path, lines, code, line] of cases)
     assert.deepEqual(
@@ -847,7 +694,7 @@ test("the check skips code, links and files without comments, fails on an unknow
   const files: Record<string, string> = {
     "b.rs": "// 이 값은 30초다(#270).\nlet a = 1;\n",
     "a.sql": "-- ==========\nSELECT 1;\n-- ok\n-- 줄 2\n-- 줄 3\n-- 줄 4\n",
-    "c.sh": "echo 'open\n",
+    "c.rs": "/* open\n",
     "README.md": "<!-- #270 -->\n",
     "x.ts": "// #270\n",
   };
@@ -861,7 +708,7 @@ test("the check skips code, links and files without comments, fails on an unknow
       listing(
         ["100644", "b.rs"],
         ["100644", "a.sql"],
-        ["100755", "c.sh"],
+        ["100644", "c.rs"],
         ["100644", "README.md"],
         ["100644", "x.ts"],
         ["120000", "link.rs"],
@@ -880,7 +727,7 @@ test("the check skips code, links and files without comments, fails on an unknow
       ],
       failures: [
         { path: "Makefile", line: 1, code: "UNKNOWN_FORMAT" },
-        { path: "c.sh", line: 1, code: "UNCLOSED" },
+        { path: "c.rs", line: 1, code: "UNCLOSED" },
       ],
     }
   );
