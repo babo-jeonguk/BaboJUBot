@@ -323,6 +323,7 @@ const historyComments = {
   "an issue number": "// 이 값은 30초다(#270).\n",
   "an issue number in a doc comment": "/** 인증 중계(#148). */\n",
   "an issue number at the start": "// #286 뒤로 이 모양을 쓴다.\n",
+  "a color of digits only": "// 배경은 #000이다.\n",
   "a PR name": "// PR 5b에서 옮겼다.\n",
   "a PR number": "// PR #12에서 바꿨다.\n",
   "a review round": "// 외부 리뷰 2회차 지적.\n",
@@ -1807,6 +1808,13 @@ test("a test, group or step title may not carry work history", async () => {
     "a Playwright step": `import { test } from "@playwright/test";\ntest("saves", async () => {\n  await test.step("open (#61)", async () => {\n    await open();\n  });\n});\n`,
     "a node:test title": `import { test } from "node:test";\ntest("saves (#270)", async () => {\n  await save();\n});\n`,
     "a test a workspace package extends": `import { settingsTest } from "@babojubot/process/testing";\nsettingsTest("saves (#270)", async () => {\n  await save();\n});\n`,
+    "a tagged-template test.each":
+      'it.each`\n  n\n  ${1}\n`("stores $n (#159)", async ({ n }) => {\n  await store(n);\n});\n',
+    "a tagged-template describe.each":
+      'describe.each`\n  n\n  ${1}\n`("store $n (#159)", () => {});\n',
+    "a color of digits only": `test("paints #000", async () => {\n  await paint();\n});\n`,
+    "an issue number after an interpolated repository":
+      "test(`links ${owner}/${repo}#12`, async () => {\n  await link();\n});\n",
   };
   for (const [shape, code] of Object.entries(shapes))
     for (const place of testPlaces)
@@ -1830,6 +1838,12 @@ test("a test title may name a color, another repository's issue or a word starti
       assert.deepEqual(await idsOf(code, place, titleRules), [], code);
 });
 
+test("the title rule does not see an issue number split by interpolation", async () => {
+  const code = "test(`fixes #${n}`, async () => {\n  await fix(n);\n});\n";
+  for (const place of testPlaces)
+    assert.deepEqual(await idsOf(code, place, titleRules), [], place);
+});
+
 const stateRules = ["tests/no-state-between-tests"];
 
 test("test code may not pass state from one test to another", async () => {
@@ -1839,6 +1853,8 @@ test("test code may not pass state from one test to another", async () => {
     "a describe-level value": `describe("outbox", () => {\n  let claim;\n  it("claims", async () => {\n    claim = await claimOne();\n  });\n  it("settles", async () => {\n    await settle(claim);\n  });\n});\n`,
     "a value that a beforeAll prepared and a test replaces": `let server;\nbeforeAll(async () => {\n  server = await start();\n});\nit("restarts", async () => {\n  server = await restart(server);\n});\nit("reads", async () => {\n  expect(await server.get()).toBe(1);\n});\n`,
     "test.each": `let last;\ntest.each([1, 2])("stores %s", async (n) => {\n  last = await store(n);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
+    "a tagged-template test.each":
+      'let last;\ntest.each`\n  n\n  ${1}\n`("stores $n", async ({ n }) => {\n  last = await store(n);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n',
     "test.for": `let last;\ntest.for([1, 2])("stores %s", async (n) => {\n  last = await store(n);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
     "an extended test's for": `import { holdsTest } from "./connect-failure-support.ts";\nlet last;\nholdsTest.for([1, 2])("stores %s", async (n, { holds }) => {\n  last = await store(n, holds);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
     "a made test's for": `import { holdingTest } from "./connect-failure-support.ts";\nconst holdsTest = holdingTest(owner);\nlet last;\nholdsTest.for([1, 2])("stores %s", async (n, { holds }) => {\n  last = await store(n, holds);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
