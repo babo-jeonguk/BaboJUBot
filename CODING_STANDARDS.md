@@ -198,9 +198,9 @@ These rules govern product code, development scripts (`scripts/`), and agent too
 
 Comments are not guaranteed to stay current when code changes, agents imitate surrounding comments as vetted conventions, and every comment line costs context whenever an agent opens a file—keep only what cannot be read from the code itself.
 
-- **Automated comment checks live in `eslint.config.js`:** Lint enforces `product/no-history-comment`, `product/no-separator-comment`, and `product/max-comment-lines` on the folder list configured in `eslint.config.js`.
+- **Automated checks live in `eslint.config.js`:** Lint enforces `product/no-history-comment`, `product/no-separator-comment`, and `product/max-comment-lines` on all JS/TS files, and `tests/no-history-title` on test and suite titles (*review check* for the three comment rules in files lint does not parse).
 - **Do not restate names or types:** Never repeat what an identifier or type already expresses; when intent is unclear, rename the symbol or narrow the type instead.
-- **Keep change history out of comments:** Past behavior, review rounds, and delivery scope belong in git history and PR descriptions, not source comments (*review check* for unnumbered history prose and folders not yet covered by `product/no-history-comment`).
+- **Keep change history out of comments and test titles:** Past behavior, review rounds, and delivery scope belong in git history and PR descriptions; test and suite titles state the guarded behavior (*review check* for unnumbered history prose).
 - **Place contracts in stronger homes first:** Enforce and record contracts in order of strength—types and names, then tests, then the owning doc ([docs/README.md](docs/README.md))—reserving comments for single-site facts that fit none of those.
 - **Keep surviving comments brief and focused on "why":** Limit comments to brief explanations of facts invisible in code—external constraints, reasons for counterintuitive choices, or the basis for a constant or threshold.
 - **Do not defend workarounds with comments:** Fix fragile patterns at the root or enforce their constraints structurally or with lint rather than excusing them in comments, which teaches agents to copy the workaround as convention.
