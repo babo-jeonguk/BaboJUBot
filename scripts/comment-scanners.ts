@@ -13,7 +13,12 @@ import {
 } from "yaml";
 import { codeFormatNames } from "./test-files.mjs";
 
-export type ScannedComment = { line: number; endLine: number; lines: string[] };
+export type ScannedComment = {
+  line: number;
+  endLine: number;
+  marker?: string;
+  lines: string[];
+};
 
 export type ScanFailureCode =
   "UNCLOSED" | "UNSUPPORTED_SHAPE" | "UNPARSABLE" | "UNKNOWN_FORMAT";
@@ -111,17 +116,18 @@ class Source {
     return end === -1 ? this.text.length : end;
   }
 
-  /** `start`의 주석 표시(`marker` 글자) 뒤부터 `end`(기본은 줄 끝)까지. */
+  /** `start`에서 시작하는 줄 주석: 표시 `marker` 뒤부터 `end`(기본은 줄 끝)까지가 글이다. */
   lineComment(
     start: number,
-    marker: number,
+    marker: string,
     end = this.lineEnd(start)
   ): ScannedComment {
     const line = this.lineOf(start);
     return {
       line,
       endLine: line,
-      lines: [this.text.slice(textStart(this.text, start, marker), end)],
+      marker,
+      lines: [this.text.slice(start + marker.length, end)],
     };
   }
 
@@ -175,15 +181,6 @@ class Source {
     }
     return this.fail("UNCLOSED", start);
   }
-}
-
-/**
- * 줄 주석의 글이 시작하는 곳. 표시 바로 뒤에 글자를 붙여 쓰면(`#` 뒤 번호, `###`, `----`) 표시도 글로 판정에 넘긴다:
- * 표시 글자가 이력·구분선 글자와 같은 형식에서 ESLint 쪽(`//` 뒤 글)과 같은 것을 잡는다.
- */
-function textStart(text: string, start: number, marker: number): number {
-  const next = text[start + marker];
-  return next === undefined || /\s/u.test(next) ? start + marker : start;
 }
 
 const matchAt = (pattern: RegExp, text: string, at: number) => {
@@ -243,7 +240,7 @@ class ShellReader {
                 this.#source.find("`", at, opened)
               )
             : this.#source.lineEnd(at);
-        this.found.push(this.#source.lineComment(at, 1, end));
+        this.found.push(this.#source.lineComment(at, "#", end));
         at = end;
       } else at++;
     }
@@ -330,7 +327,7 @@ function rustComments(source: Source): ScannedComment[] {
     const raw = matchAt(rustRawString, text, at);
     if (text.startsWith("//", at)) {
       const doc = /^\/\/(?:\/(?!\/)|!)/u.test(text.slice(at, at + 4));
-      found.push(source.lineComment(at, doc ? 3 : 2));
+      found.push(source.lineComment(at, text.slice(at, doc ? at + 3 : at + 2)));
       at = source.lineEnd(at);
     } else if (text.startsWith("/*", at)) {
       const close = source.nestedBlockClose(at);
@@ -374,7 +371,7 @@ function sqlComments(source: Source): ScannedComment[] {
     const breakpoint = matchAt(drizzleBreakpoint, text, at);
     if (breakpoint) at += breakpoint[0].length;
     else if (text.startsWith("--", at)) {
-      found.push(source.lineComment(at, 2));
+      found.push(source.lineComment(at, "--"));
       at = source.lineEnd(at);
     } else if (text.startsWith("/*", at)) {
       const close = source.nestedBlockClose(at);
@@ -408,7 +405,7 @@ function powershellComments(source: Source): ScannedComment[] {
       char === "#" &&
       (at === 0 || /[\s;&|({]/u.test(text[at - 1] ?? ""))
     ) {
-      found.push(source.lineComment(at, 1));
+      found.push(source.lineComment(at, "#"));
       at = source.lineEnd(at);
     } else if (hereString) {
       const close = `\n${hereString[1] ?? ""}@`;
@@ -494,7 +491,7 @@ function tomlComments(source: Source): ScannedComment[] {
   const found: ScannedComment[] = [];
   for (let at = 0; at < text.length;) {
     if (text[at] === "#") {
-      found.push(source.lineComment(at, 1));
+      found.push(source.lineComment(at, "#"));
       at = source.lineEnd(at);
     } else if (text.startsWith("'''", at))
       at = source.find("'''", at + 3, at) + 3;
@@ -522,8 +519,8 @@ const wholeLineComments =
       const found = marker.exec(text);
       const line = index + 1;
       if (!found) return [];
-      const from = textStart(text, found.index, found[0].length);
-      return [{ line, endLine: line, lines: [text.slice(from)] }];
+      const lines = [text.slice(found.index + found[0].length)];
+      return [{ line, endLine: line, marker: found[0], lines }];
     });
 
 const dockerDirective = /^#\s*(syntax|escape|check)\s*=/iu;
@@ -568,8 +565,8 @@ function dockerfileComments(source: Source): ScannedComment[] {
     }
     directives = false;
     if (/^\s*#/u.test(text)) {
-      const from = textStart(text, text.indexOf("#"), 1);
-      found.push({ line, endLine: line, lines: [text.slice(from)] });
+      const lines = [text.slice(text.indexOf("#") + 1)];
+      found.push({ line, endLine: line, marker: "#", lines });
       continue;
     }
     if (dockerHeredoc.test(text))
@@ -627,7 +624,7 @@ function jsoncComments(source: Source): ScannedComment[] {
         ended = true;
         break;
       case ts.SyntaxKind.SingleLineCommentTrivia:
-        found.push(source.lineComment(scanner.getTokenStart(), 2));
+        found.push(source.lineComment(scanner.getTokenStart(), "//"));
         break;
       case ts.SyntaxKind.MultiLineCommentTrivia:
         found.push(
@@ -676,7 +673,7 @@ function yamlComments(source: Source): ScannedComment[] {
   }
   const tokens: { offset: number; source: string }[] = [];
   yamlCommentTokens([...new Parser().parse(source.text)], tokens);
-  const found = tokens.map((token) => source.lineComment(token.offset, 1));
+  const found = tokens.map((token) => source.lineComment(token.offset, "#"));
   for (const document of documents)
     found.push(...new StepReader(source, document).comments());
   // alias로 같은 `run`을 두 번 읽으면 같은 주석이 두 번 나오고, 줄 셈이 두 배가 된다.

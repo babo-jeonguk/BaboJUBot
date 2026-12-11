@@ -1,11 +1,15 @@
 // 주석 판정(이력·구분선·길이). ESLint 규칙과 JS/TS 밖 형식의 검사(check-comments.ts)가 함께 쓴다.
 import type { Rule } from "eslint";
 
-/** 주석 하나: `lines`는 주석 표시(`//`·`#`·`--`·블록 여닫이·줄 앞 `*`)를 뗀 글 줄, `at`은 부르는 쪽이 문제 자리로 돌려받는 값. */
+/**
+ * 주석 하나: `lines`는 주석 표시(`//`·`#`·`--`·블록 여닫이·줄 앞 `*`)를 뗀 글 줄, `marker`는 줄 주석의 표시(블록은 없음),
+ * `at`은 부르는 쪽이 문제 자리로 돌려받는 값.
+ */
 export type CommentLines<T> = {
   at: T;
   line: number;
   endLine: number;
+  marker?: string;
   lines: string[];
 };
 type History<T> = { kind: "history"; at: T };
@@ -53,21 +57,34 @@ export const repositoryOption = {
   additionalProperties: false,
 } satisfies Rule.RuleMetaData["schema"];
 
+/** 이력·구분선은 글을, 그리고 표시에 붙여 쓴 모양(`#` 뒤 번호, `###`, `----`)도 잡도록 표시를 앞에 붙인 글을 읽는다. */
+const readings = ({ marker, lines }: CommentLines<unknown>): string[][] =>
+  marker === undefined
+    ? [lines]
+    : [lines, lines.map((line) => `${marker}${line}`)];
+
 export function historyComments<T>(
   comments: CommentLines<T>[],
   isHistory: (text: string) => boolean
 ): History<T>[] {
   return comments
-    .filter((comment) => isHistory(comment.lines.join("\n")))
+    .filter((comment) =>
+      readings(comment).some((lines) => isHistory(lines.join("\n")))
+    )
     .map((comment) => ({ kind: "history", at: comment.at }));
 }
+
+// 같은 기호 3개 이상이 줄 머리의 한 토막이면 구분선이다. 낱말에 붙은 기호(`--flag`, `***굵게`)는 글이다.
+const separatorLine = /^\s*([-=*#~_+])\1{2,}(?!\S)/u;
 
 export function separatorComments<T>(
   comments: CommentLines<T>[]
 ): Separator<T>[] {
   return comments
     .filter((comment) =>
-      comment.lines.some((line) => /^\s*([-=*#~_+])\1{2,}/u.test(line))
+      readings(comment).some((lines) =>
+        lines.some((line) => separatorLine.test(line))
+      )
     )
     .map((comment) => ({ kind: "separator", at: comment.at }));
 }

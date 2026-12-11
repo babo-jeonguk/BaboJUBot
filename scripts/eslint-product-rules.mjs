@@ -2837,6 +2837,7 @@ const judgedComments = (sourceCode) =>
     at: comment,
     line: comment.loc.start.line,
     endLine: comment.loc.end.line,
+    ...(comment.type === "Line" && { marker: "//" }),
     lines: comment.value
       .split("\n")
       .map((line) =>
