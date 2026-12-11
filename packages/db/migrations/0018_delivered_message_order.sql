@@ -1,6 +1,6 @@
 ALTER TABLE "messages" ADD COLUMN "delivered_seq" bigint;--> statement-breakpoint
 ALTER TABLE "messages" ADD CONSTRAINT "messages_delivered_check" CHECK ("messages"."delivered_seq" is null or "messages"."author" = 'owner');--> statement-breakpoint
--- 같은 실행 시도가 받은 메시지는 같은 delivered_seq가 되고, 그 안의 순서는 conversations.ts의 positionRank가 정한다.
+-- 같은 실행 시도가 받은 메시지는 같은 delivered_seq가 되고, 그 안의 순서는 조회(packages/db/src/conversations.ts)의 정렬 키가 정한다.
 UPDATE "messages" AS m SET "delivered_seq" = b."position"
 FROM (
   SELECT o."id", greatest(
