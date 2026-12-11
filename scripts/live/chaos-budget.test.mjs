@@ -178,6 +178,7 @@ test("a missing or unparsable budget refuses the live run as no budget", async (
     await withGate(prepare, async ({ run, executed, ledger }) => {
       const result = await run();
       assert.equal(result.stopReason, "failed");
+      assert.match(result.error, /no budget/);
       assert.deepEqual(executed, []);
       assert.deepEqual(
         ledger.read().map((e) => [e.kind, e.reason]),
@@ -193,6 +194,7 @@ test("a failing readiness check refuses the run and names the failure", async (t
     async ({ run, executed, ledger }) => {
       const result = await run();
       assert.equal(result.stopReason, "failed");
+      assert.match(result.error, /no free model/);
       assert.deepEqual(executed, []);
       assert.deepEqual(
         ledger.read().map((e) => [e.kind, e.reason]),
