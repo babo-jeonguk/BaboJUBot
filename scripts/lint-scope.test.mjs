@@ -376,9 +376,8 @@ function filesOf(root, config) {
 }
 
 /**
- * @param {string} root
- * @param {string[]} packages
- * @param {string[]} files
+ * 시험 쪽 설정(tsconfig.test.json)에는 제품 파일이 들어도 된다: 시험 타입 검사는 가져오는 제품 파일을 어차피 함께 검사한다.
+ * @type {(root: string, packages: string[], files: string[]) => string[]}
  */
 function splitGaps(root, packages, files) {
   const gaps = [];
