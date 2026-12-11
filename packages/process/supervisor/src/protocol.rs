@@ -109,7 +109,7 @@ pub enum Command {
     Interrupt,
 }
 
-/// A well-formed message this Supervisor does not know is None, and the control loop drops it.
+/// Any other message, including `stop` without a whole number of ms, is None and the control loop drops it.
 fn parse(message: &str) -> Option<Command> {
     if message == "kill-leader" {
         return Some(Command::KillLeader);
