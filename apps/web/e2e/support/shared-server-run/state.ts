@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import { failureNodes } from "@babojubot/process/test-support";
 
 // 안쪽 실행이 바깥 시험(../shared-server.spec.ts)에 넘기는 상태 파일(SHARED_SERVER_RUN_STATE)의 모양과, 안쪽 실행이 일부러 내는 실패.
 // 시험 파일(`*.check.*`)과 따로 두어 바깥 시험이 불러도 안쪽 시험을 등록하지 않는다.
@@ -55,4 +56,26 @@ export function failOnPurpose(code: SharedRunFailureCode) {
   const state = readState();
   writeState({ ...state, failures: [...state.failures, { code }] });
   return new SharedRunFailure(code);
+}
+
+/** 정리가 실패로 끝난 결과. `besides`(setup이 일부러 낸 실패)는 정리의 실패가 아니라 노드에서 뺀다. */
+export function failedCleanup(
+  failure: unknown,
+  besides?: unknown
+): SharedCleanup {
+  return {
+    ended: false,
+    failures: failureNodes(failure)
+      .filter((node) => node !== besides)
+      .map((node) => ({
+        kind: node instanceof Error ? node.constructor.name : typeof node,
+        ...(node instanceof Error &&
+          "code" in node &&
+          typeof node.code === "string" && { code: node.code }),
+      })),
+  };
+}
+
+export function recordCleanup(cleanup: SharedCleanup) {
+  writeState({ ...readState(), cleanup });
 }
