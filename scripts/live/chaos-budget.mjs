@@ -17,10 +17,9 @@ import {
   orIfUnreadable,
 } from "@babojubot/contracts";
 
-/**
- * @typedef {Readonly<{ maxLiveRuns: number, totalMs: number, sceneMs: number, serverReadyMs: number, cleanupMs: number, minSceneMs: number, longCommandSeconds: number, inputTokenAdvisory: number, sceneRuns: Readonly<Record<string, number> & { default: number }> }>} ChaosLimits
- * @type {ChaosLimits}
- */
+/** @typedef {Readonly<{ maxLiveRuns: number, totalMs: number, sceneMs: number, serverReadyMs: number, cleanupMs: number, minSceneMs: number, longCommandSeconds: number, inputTokenAdvisory: number, sceneRuns: Readonly<Record<string, number> & { default: number }> }>} ChaosLimits */
+
+/** @type {ChaosLimits} */
 export const limits = Object.freeze({
   /** 자동 재실행·실패·서버 복구로 시작한 실행도 센다. */
   maxLiveRuns: 24,

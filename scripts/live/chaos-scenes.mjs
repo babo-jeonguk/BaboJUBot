@@ -1018,17 +1018,12 @@ async function sessionScene(ctx) {
   };
 }
 
+/** @typedef {{ acceptedBeforeKill: boolean, acceptedRecovered: boolean, inFlightSaved?: boolean, inFlightSettledBeforeKill?: boolean | null, inFlightRecovered?: boolean, source: string }} SteerKillFacts */
+
 /**
- * 끼워 넣기 강제 종료 판정. 노린 순간(수락 직후·결과가 정해지기 전)에 끝냈을 때만 통과·실패를 정하고, 아니면 미실행이다.
+ * 노린 순간(수락 직후·결과가 정해지기 전)에 끝냈을 때만 통과·실패를 정하고, 아니면 미실행이다.
  * 끼워 넣는 중의 사실(`inFlight…`)은 그 단계를 돌렸을 때만 있다.
- * @param {{
- *   acceptedBeforeKill: boolean,
- *   acceptedRecovered: boolean,
- *   inFlightSaved?: boolean,
- *   inFlightSettledBeforeKill?: boolean | null,
- *   inFlightRecovered?: boolean,
- *   source: string,
- * }} facts
+ * @param {SteerKillFacts} facts
  */
 export function steerKillChecks({
   acceptedBeforeKill,

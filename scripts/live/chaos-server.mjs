@@ -47,16 +47,12 @@ export function scrubEnvironment(env) {
   return env;
 }
 
+/** @typedef {{ home: string, harnessDir: string, connection: string, database: string, brief?: string | null, ledgerFile?: string, budgetFile?: string, readyMs: number }} ChaosServerOptions */
+
 /**
- * 장면 하나의 서버 자원. `home`(임시 제품 홈)과 `harnessDir`(토큰·설정, 0700)는 부르는 쪽이 만든다.
- * 실행 기록·예산 파일은 장면을 건너 전체 한도를 세도록 부르는 쪽이 정한다(기본은 `harnessDir` 안).
- * - `connection`: `opencode`(실제) 또는 `fake-live`(자동 검사용 가짜. 실제처럼 예산·토큰 관문을 지난다)
- * - `database`: `ephemeral`(임시 DB) 또는 `persistent`(홈 아래 일회용 영속 내장 DB, 재시작 장면)
- * - `brief`: 실제 실행에 AGENTS.md로 넘길 지침(없으면 null)
- * - `readyMs`: 시작 하나가 서버의 준비를 기다리는 상한(실행기가 `limits.serverReadyMs`를 넘긴다)
- * 시작은 `maxServerStarts`번까지다. 넘으면 띄우지 않고 던진다.
- * @param {{ home: string, harnessDir: string, connection: string, database: string, brief?: string | null,
- *   ledgerFile?: string, budgetFile?: string, readyMs: number }} options
+ * `home`과 `harnessDir`(토큰·설정, 0700)는 부르는 쪽이 만든다. 실행 기록·예산 파일은 장면을 건너 전체 한도를 세도록 부르는 쪽이
+ * 정한다(기본은 `harnessDir` 안). `fake-live` 연결은 자동 검사용 가짜지만 실제처럼 예산·토큰 관문을 지난다.
+ * @param {ChaosServerOptions} options
  */
 export function chaosServer({
   home,

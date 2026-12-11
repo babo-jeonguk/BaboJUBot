@@ -2095,12 +2095,7 @@ const transparent = new Set([
   "ChainExpression",
 ]);
 
-/**
- * @param {any} statement
- * @param {(statement: any) => boolean} [also]
- * @param {(statement: any) => boolean} [failing]
- * @returns {boolean}
- */
+/** @type {(statement: any, also?: (statement: any) => boolean, failing?: (statement: any) => boolean) => boolean} */
 function skipsOrFails(statement, also = () => false, failing = () => false) {
   if (!statement) return false;
   if (statement.type === "BlockStatement") {

@@ -11,6 +11,8 @@ export const kindLabels = {
 /** @typedef {{ name: string, result: string, expected: string }} Failure */
 /** @typedef {Failure & { kind: Kind, reason: string }} Row */
 
+/** @typedef {{ apiUrl?: string, repository?: string, runId?: string, runAttempt?: string, token?: string, fetch?: typeof globalThis.fetch, deadline?: AbortSignal }} LookupContext */
+
 // 실행 컴퓨터를 받지 못한 job에 GitHub가 남기는 주석(실제 기록 run 48102620659·48145380708, level failure). 공개 API 계약은
 // 아니므로 전체 문구가 같을 때만, 그리고 다른 두 표시(실행기 0·단계 빈 배열)와 함께일 때만 믿는다.
 const notAcquired =
@@ -28,9 +30,8 @@ const passedConclusions = new Set(["success", "skipped"]);
 const recentRunCount = 20;
 
 /**
- * @param {Failure[]} failures 판정이 실패로 센 job
- * @param {{ apiUrl?: string, repository?: string, runId?: string, runAttempt?: string, token?: string,
- *   fetch?: typeof globalThis.fetch, deadline?: AbortSignal }} context 조회 전체 시한(`deadline`)은 시험이 신호로 넣는다. 기본은 60초다.
+ * @param {Failure[]} failures
+ * @param {LookupContext} context
  * @returns {Promise<Row[]>}
  */
 export async function classifyFailures(failures, context) {
@@ -228,12 +229,7 @@ const isUnassignedMacos = (row) =>
   row.kind === "unassigned" &&
   row.expected === "success";
 
-/**
- * @param {Failure[]} failures
- * @param {string[]} notes
- * @param {Parameters<typeof classifyFailures>[1] & { summary?: string }} context
- * @returns {Promise<{ ok: boolean, report: string, annotations: string[] }>}
- */
+/** @type {(failures: Failure[], notes: string[], context: LookupContext & { summary?: string }) => Promise<{ ok: boolean, report: string, annotations: string[] }>} */
 export async function judgeFailures(failures, notes, context) {
   // 이번 시도와 직전 시도의 조회가 시한 하나를 나눠 쓴다.
   context = {
@@ -336,12 +332,8 @@ async function classifyPrevious(rows, attempt, context) {
 }
 
 /**
- * CI 실행 하나(`runId`)가 첫 시도에서 실행 컴퓨터를 받지 못한 macOS job 때문에만 실패했으면 실패한 job(과 그 결과를 받는
- * `ci / test`)을 한 번 다시 돌린다(#321). 다시 돌리지 않는 경우는 이유와 함께 돌려준다. 조회나 재실행 요청이 실패하면 원인과 함께
- * 실패한다(다시 돌리지 않는다). 실행 상태는 이벤트가 아니라 지금의 API 기록으로 본다: 그사이 사람이 다시 돌렸으면 첫 시도가 아니다.
- * 그 확인(`rerunRefusal`)은 분류 전과 재실행 요청 직전에 두 번 한다.
- * @param {{ apiUrl?: string, repository?: string, runId?: string, token?: string,
- *   fetch?: typeof globalThis.fetch, deadline?: AbortSignal }} context 조회 전체 시한(`deadline`)의 기본은 60초다.
+ * 실행 상태는 이벤트가 아니라 지금의 API 기록으로 본다: 그사이 사람이 다시 돌렸으면 첫 시도가 아니다.
+ * @param {Omit<LookupContext, "runAttempt">} context
  * @returns {Promise<{ retried: boolean, reason: string }>}
  */
 export async function retryUnassigned(context) {

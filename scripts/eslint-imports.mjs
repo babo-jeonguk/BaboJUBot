@@ -12,14 +12,13 @@ import {
 import { codeFormatPattern } from "./test-files.mjs";
 
 /**
- * 가져오는 자리 하나.
- * - `kind`: `import`(정적 가져오기), `export`(다시 내보내기), `dynamic`(문자열 `import()`), `require`(`require`·createRequire가 만든
- *   함수·`getBuiltinModule`·TS `import x = require()`로 불러오기), `resolve`(`.resolve("…")`로 경로만 찾기).
- * - `names`: 가져오거나 다시 내보낸 이름. `imported`는 원래 이름이고 기본 가져오기는 `default`, 모듈 객체를 통째로 받으면 `*`다.
- *   `local`은 이 파일에서 그 값을 담은 이름(없으면 비움), `typeOnly`는 그 이름만 타입으로 가져왔는지다. `resolve`는 이름이 없다.
- * - `loader`: 메시지에 쓰는 가져오는 방법(`import`, `require`, `createRequire(…)`, 담은 이름, `getBuiltinModule`, `import =`).
- * @typedef {{ node: object, source: string, sourceNode: object, kind: string, loader: string, typeOnly: boolean,
- *   names: Array<{ imported: string, local?: string, node: object, typeOnly?: boolean }> }} ImportSite
+ * `imported`는 원래 이름이고 기본 가져오기는 `default`, 모듈 객체를 통째로 받으면 `*`다. `local`은 이 파일에서 그 값을 담은 이름(없으면 비움)이다.
+ * @typedef {{ imported: string, local?: string, node: object, typeOnly?: boolean }} ImportedName
+ */
+
+/**
+ * `resolve`는 `.resolve("…")`로 경로만 찾는 자리라 `names`가 비고, `loader`는 메시지에 쓰는 가져오는 방법이다.
+ * @typedef {{ node: object, source: string, sourceNode: object, kind: string, loader: string, typeOnly: boolean, names: ImportedName[] }} ImportSite
  */
 
 const literalPath = (node) =>

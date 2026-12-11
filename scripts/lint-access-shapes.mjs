@@ -220,12 +220,12 @@ function plan(value, local) {
   return { shapes, skipped };
 }
 
+/** @typedef {{ value: { module?: string, global?: string, path: string[] }, use: (ref: string) => string, head?: string, local?: boolean, localSkipped?: string }} AccessShapeOptions */
+
 /**
- * 값 `value`에 닿는 접근 모양마다 사례를 만든다(`plan`). `use(ref)`는 그 값을 `ref`로 쓰는 시험 코드, `head`는 모든 사례 앞에 둘 코드다.
- * 돌려주는 사례는 `{ shape, code, same }`이고, `same`이 참이면 정식 사례와 같은 판정, 거짓(같은 이름의 지역 값)이면 반대 판정이어야 한다.
- * `local: false`면 지역 값 사례를 만들지 않는다(그 이유를 `localSkipped`에 적는다).
- * @param {{ value: { module?: string, global?: string, path: string[] }, use: (ref: string) => string, head?: string,
- *   local?: boolean, localSkipped?: string }} options
+ * 사례의 `same`이 참이면 정식 사례와 같은 판정, 거짓(같은 이름의 지역 값)이면 반대 판정이어야 한다. `head`는 모든 사례 앞에 둘 코드다.
+ * `local: false`면 지역 값 사례를 만들지 않고 그 이유를 `localSkipped`에 적는다.
+ * @param {AccessShapeOptions} options
  */
 export function accessShapes({
   value,
