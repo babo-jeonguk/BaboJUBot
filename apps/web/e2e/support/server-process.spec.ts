@@ -407,21 +407,21 @@ test("reports both the stop request deadline and the end check after SIGKILL whe
     () => undefined,
     (error: unknown) => error
   );
-  expect(failure).toBeInstanceOf(AggregateError);
-  if (!(failure instanceof AggregateError)) throw failure;
-  const combined = failure;
-  const [unstopped, unended, ...more] = combined.errors as Error[];
+  // 묶음의 원소는 둘(멈춤 요청 시한, SIGKILL 뒤 끝 확인 시한)이고, 앞 원소의 원인이 멈춤 요청의 시한이다.
+  const [, unstopped, stopDeadline, unended, ...more] = failureNodes(failure);
   expect(more).toEqual([]);
+  expect(failure).toBeFailureOf(AggregateError, {
+    errors: [unstopped, unended],
+  });
   expect(unstopped).toBeFailureOf(ServerProcessFailure, {
     detail: { code: "STOP_TIMEOUT", label: "fake server", ms: 20, output: "" },
+    cause: stopDeadline,
   });
-  expect(unstopped?.cause).toBeInstanceOf(TimeoutFailure);
-  expect(unstopped?.cause).toMatchObject({
+  expect(stopDeadline).toBeFailureOf(TimeoutFailure, {
     what: "fake server did not end after the stop request",
     ms: 20,
   });
-  expect(unended).toBeInstanceOf(TimeoutFailure);
-  expect(unended).toMatchObject({
+  expect(unended).toBeFailureOf(TimeoutFailure, {
     what: "fake server did not end after SIGKILL",
     ms: 20,
   });
