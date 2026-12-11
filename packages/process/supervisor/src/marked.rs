@@ -34,7 +34,8 @@ fn environ_reading(
     stat: impl Fn() -> std::io::Result<String>,
 ) -> std::io::Result<Reading> {
     match read() {
-        // The state brackets a second read: an exec between one read and a later look would pass for an empty environment.
+        // The state brackets a second read: without it, an exec between a read and a later look passes for an
+        // empty environment.
         Ok(environment) if environment.is_empty() => {
             let before = stat();
             match read() {
@@ -120,9 +121,9 @@ fn procargs_entries(read: std::io::Result<Vec<u8>>, marker: &str) -> Option<Read
 fn empty_environ(before: std::io::Result<String>, after: std::io::Result<String>) -> Reading {
     match after {
         Ok(stat) => match life_in_stat(&stat) {
-            // Mid-exec, the process runs with its main thread while environ reads empty until `env_end` is set (fs/proc/base.c).
-            // A reader the kernel does not permit sees `env_end` 0 as well (fs/proc/array.c) and could not read environ either.
-            // Only the same set `env_end` in both looks makes an empty read an empty environment: an exec in between moves it.
+            // Mid-exec, a process runs with its main thread while environ reads empty until `env_end` is set
+            // (fs/proc/base.c); an unpermitted reader sees `env_end` 0 too (fs/proc/array.c). Only the same set
+            // `env_end` in both looks makes an empty read an empty environment: an exec in between moves it.
             Life::Runs => match (
                 before.ok().as_deref().and_then(env_end_in_stat),
                 env_end_in_stat(&stat),
@@ -183,9 +184,9 @@ pub struct Seen {
 /// The size of the kernel's record of a process on 64-bit macOS (`struct kinfo_proc`, XNU `bsd/sys/sysctl.h`): 0x288 in the layout
 /// cgo generates from the system headers for golang.org/x/sys `KinfoProc` (darwin/amd64 and darwin/arm64 alike).
 const KINFO_PROC_SIZE: usize = 648;
-/// Where the fields read are in that record (the same generated layout). `kp_proc` (`struct extern_proc`, XNU `bsd/sys/proc.h`) opens
-/// with the union `p_un`, whose `__p_starttime` (`struct timeval`: seconds as i64, then microseconds as i32) is at 0; `kp_proc.p_stat`
-/// is at 36; `kp_eproc` follows at 296, with `e_pcred.p_ruid` at 392 and `e_pgid` at 564.
+/// Offsets in that layout: `kp_proc` (`struct extern_proc`, XNU `bsd/sys/proc.h`) opens with `p_un.__p_starttime`
+/// (`struct timeval`: i64 seconds, then i32 microseconds) at 0 and has `p_stat` at 36; `kp_eproc` is at 296, with
+/// `e_pcred.p_ruid` at 392 and `e_pgid` at 564.
 const KINFO_START_SECONDS: usize = 0;
 const KINFO_START_MICROSECONDS: usize = 8;
 const KINFO_STAT: usize = 36;
@@ -689,8 +690,8 @@ mod macos {
         }
     }
 
-    /// Unlike `proc_pidinfo`, `sysctl(KERN_PROC_PID)` answers also for a process refused to this credential (set-id,
-    /// another user's), so such a process is told by its start. A record longer than the buffer fails the call (ENOMEM).
+    /// Unlike `proc_pidinfo`, `sysctl(KERN_PROC_PID)` answers also for a process refused to this credential
+    /// (set-id, another user's), so such a process is told by its start. A longer record fails the call (ENOMEM).
     pub fn record(pid: libc::pid_t) -> io::Result<Option<Seen>> {
         let mut buffer = vec![0u8; KINFO_PROC_SIZE];
         let mut size = buffer.len();
@@ -727,6 +728,7 @@ mod macos {
     /// `CS_RESTRICT` (XNU `osfmk/kern/cs_blobs.h`): the process is restricted; its environment is not given to others.
     const CS_RESTRICT: u32 = 0x0000_0800;
 
+    /// A status that cannot be read counts as restricted.
     fn restricted(pid: libc::pid_t) -> bool {
         let mut flags: u32 = 0;
         // SAFETY: the buffer is a u32 of the size given.
@@ -1427,8 +1429,8 @@ mod linux_tests {
     use super::{Holder, Running, Search, find, hold, signal, stat_fields, still_runs};
     use std::process::{Child, Command, Stdio};
 
-    /// A program that carries `name=marker`, handed over once its own code wrote a line: right after spawn the kernel may
-    /// not have placed its environment yet. `read` is a shell builtin, so no further process carries the marker.
+    /// A program that carries `name=marker`, handed over once its own code wrote a line: right after spawn the
+    /// kernel may not have placed its environment yet. `read` is a shell builtin, so no further process carries it.
     fn running_with(name: &str, marker: &str) -> Child {
         let mut child = Command::new("sh")
             .args(["-c", "echo ready; read line"])

@@ -17,8 +17,9 @@
 //!                                     what was still running and why. The supervisor exits right after
 //! ```
 //!
-//! Before the program runs, the server writes `env <NAME>=<VALUE>`, `marker <VALUE>` and `start`; the restart recovery
-//! writes `clean` in its place, after a `marker <VALUE>`, a `recorded <PID> <START>` or both, and an optional `since <N>`.
+//! Before the program runs, the server writes `env <NAME>=<VALUE>`, `marker <VALUE>` and `start`; the restart
+//! recovery writes `clean` in its place, after a `marker <VALUE>`, a `recorded <PID> <START>` or both, and an
+//! optional `since <N>`.
 //!
 //! Then the server writes `stop <grace ms>` (end the tree, report, exit), `kill-leader` (end the program only, as a crash would)
 //! and `interrupt` (SIGINT to the program's process group; nothing on Windows). The end of the channel means the server is gone and

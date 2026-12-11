@@ -47,7 +47,7 @@ fn catch_termination() -> io::Result<()> {
 struct Control;
 
 impl Control {
-    /// The program must not hold the channel: its end is how the supervisor learns that the server is gone.
+    /// The program must not hold the channel: the channel's end is how the supervisor learns that the server is gone.
     fn open() -> Result<Self, &'static str> {
         // SAFETY: fcntl on a descriptor number has no memory effects.
         let flags = unsafe { libc::fcntl(CONTROL, libc::F_GETFD) };
@@ -185,7 +185,7 @@ struct Leader {
     marked: Marked,
 }
 
-/// A program stays until what holds it says it ended: a dying process shows no environment, so a look may miss it.
+/// A program stays held until what holds it says it ended: a dying process shows no environment, so a look may miss it.
 struct Marked<H = marked::Held> {
     search: Option<marked::Search>,
     seen: std::cell::RefCell<Vec<std::rc::Rc<H>>>,
@@ -483,7 +483,8 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult 
     }
 }
 
-/// Rechecked for the default grace, as short-lived programs that hide their environment (`ssh`) come and go.
+/// An unverified program is rechecked for the default grace: short-lived ones that hide their environment (`ssh`)
+/// come and go.
 fn settle_unverified(reach: &impl Reach, failures: &mut attempt::Failures) -> StopResult {
     let deadline = std::time::Instant::now() + protocol::DEFAULT_GRACE;
     loop {
