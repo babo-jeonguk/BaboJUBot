@@ -1,3 +1,4 @@
+// 지도 쓰는 규칙은 docs/agents/code-map.md › Maintenance Rules에, 표기마다의 판정은 scripts/check-code-map.test.mjs의 시험 제목에 있다.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
