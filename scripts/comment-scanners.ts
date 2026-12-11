@@ -846,26 +846,43 @@ function runComments(source: Source, run: unknown, at: number, shell: Shell) {
   return shell === "shell" ? shellComments(inner) : powershellComments(inner);
 }
 
-const scanners = {
-  rust: rustComments,
-  sql: sqlComments,
-  shell: shellComments,
-  powershell: powershellComments,
-  css: cssComments,
-  html: htmlComments,
-  dockerfile: dockerfileComments,
-  toml: tomlComments,
-  hashline: wholeLineComments(/(?<=^\s*)#/u),
-  ini: wholeLineComments(/(?<=^\s*)[#;]/u),
-  jsonc: jsoncComments,
-  yaml: yamlComments,
-} satisfies Record<string, (source: Source) => ScannedComment[]>;
-type CommentFormat = keyof typeof scanners;
+type Syntax = {
+  scan: (source: Source) => ScannedComment[];
+  line: readonly string[];
+  block: readonly (readonly [open: string, close: string])[];
+};
+
+/** 형식마다 그 판독기와 주석 표시. 시험은 이 표의 표시로 모든 형식의 판정 표를 돈다. */
+const formats = {
+  rust: {
+    scan: rustComments,
+    line: ["//", "///", "//!"],
+    block: [["/*", "*/"]],
+  },
+  sql: { scan: sqlComments, line: ["--"], block: [["/*", "*/"]] },
+  shell: { scan: shellComments, line: ["#"], block: [] },
+  powershell: { scan: powershellComments, line: ["#"], block: [["<#", "#>"]] },
+  css: { scan: cssComments, line: [], block: [["/*", "*/"]] },
+  html: { scan: htmlComments, line: [], block: [["<!--", "-->"]] },
+  dockerfile: { scan: dockerfileComments, line: ["#"], block: [] },
+  toml: { scan: tomlComments, line: ["#"], block: [] },
+  hashline: { scan: wholeLineComments(/(?<=^\s*)#/u), line: ["#"], block: [] },
+  ini: {
+    scan: wholeLineComments(/(?<=^\s*)[#;]/u),
+    line: ["#", ";"],
+    block: [],
+  },
+  jsonc: { scan: jsoncComments, line: ["//"], block: [["/*", "*/"]] },
+  yaml: { scan: yamlComments, line: ["#"], block: [] },
+} satisfies Record<string, Syntax>;
+export type CommentFormat = keyof typeof formats;
+
+export const commentSyntax: Readonly<Record<CommentFormat, Syntax>> = formats;
 
 /** 파일의 주석을 파일 순서로 낸다. 주석 문법이 있는 형식만 읽는다. */
 export function commentsIn(file: string, text: string): ScannedComment[] {
   const format = fileFormat(file);
   if (format === undefined || format === "code" || format === "no-comments")
     throw new CommentScanFailure("UNKNOWN_FORMAT", file, 1);
-  return scanners[format](new Source(file, text.replace(/\r\n/gu, "\n")));
+  return formats[format].scan(new Source(file, text.replace(/\r\n/gu, "\n")));
 }
