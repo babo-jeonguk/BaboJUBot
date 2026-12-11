@@ -162,7 +162,7 @@ export function plan(
     )
   )
     commands.push("pnpm typecheck:tools", "pnpm typecheck:js");
-  commands.push("pnpm check:docs");
+  commands.push("pnpm check:docs", "pnpm check:comments");
   // 묶음마다 한 파일은 앞 묶음이 가져가 두 번 세지 않는다(lint 규칙 파일은 scripts 묶음을 부르지 않는다).
   const owner = (file) => checkGroups.find((group) => group.owns(file));
   for (const group of checkGroups)

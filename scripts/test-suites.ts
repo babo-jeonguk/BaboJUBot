@@ -158,6 +158,7 @@ export const testSuites: TestSuite[] = [
       "scripts/file-boundary-report.test.mjs",
       "scripts/typecheck-js.test.mjs",
       "scripts/javascript-files.test.ts",
+      "scripts/check-comments.test.ts",
       "scripts/check-e2e-report.test.mjs",
       "scripts/verify-changed.test.mjs",
       "scripts/live/check-server.test.mjs",
