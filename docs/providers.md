@@ -232,7 +232,7 @@ Rust Supervisor (own session; does NOT carry BABOJUBOT_PROCESS_LEASE)
   - **Server → supervisor:**
     - Before launch: `env <NAME>=<VALUE>`, `marker <VALUE>`, and `start`. Restart recovery sends `clean` in place of `start`, preceded by `marker <VALUE>`, `recorded <PID> <START>`, or both, plus an optional `since <N>`.
     - After launch: `stop <grace ms>` (end the tree, report, and exit), `kill-leader` (end only the program itself, as in a crash), and `interrupt` (`SIGINT` to the program's process group; no-op on Windows).
-    - Channel EOF (server gone) and malformed messages (server protocol violation) perform the same teardown as `stop` with the default grace (`2s`). Well-formed messages unknown to this Supervisor are ignored.
+    - Channel EOF (server gone) and malformed messages (server protocol violation) perform the same teardown as `stop` with the default grace (`2s`).
 - **Shared protocol test files:** Both the TypeScript reader (`packages/process/src/supervised.ts`) and the Rust reader (`packages/process/supervisor/src/protocol.rs`) read `protocol-vectors.txt` and `protocol-transitions.txt` in tests. Blank lines and `#` lines are skipped; any unrecognized line kind fails the test.
   - **`protocol-vectors.txt`:**
     - `ok <message hex, or - when empty> <encoded hex>`: the message encodes to these bytes and decodes back from them.
