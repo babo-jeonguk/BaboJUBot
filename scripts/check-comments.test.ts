@@ -419,6 +419,7 @@ test("CSS and HTML: block comments outside strings and attribute values", () => 
   assert.deepEqual(
     scan("a.html", [
       '<p title="<!-- not -->">x</p> <!-- real -->',
+      "<a title = '-->'>x</a>",
       "<textarea><!-- text --></textarea><title><!-- text --></title>",
     ]),
     [{ line: 1, endLine: 1, lines: ["real "] }]
@@ -636,6 +637,45 @@ test("YAML: comments outside strings and block scalars, and shell comments in ea
   );
 });
 
+test("YAML: a workflow is a file directly in .github/workflows, an action is any action.yml, and a Windows runner is named in any case", () => {
+  assert.deepEqual(
+    scan(".github/workflows/sub/a.yml", [
+      "jobs:",
+      "  a:",
+      "    runs-on: ubuntu-24.04",
+      "    steps:",
+      "      - run: |",
+      "          echo a # not a workflow",
+    ]),
+    []
+  );
+  assert.deepEqual(
+    scan("tools/setup/action.yaml", [
+      "runs:",
+      "  using: composite",
+      "  steps:",
+      "    - shell: bash",
+      "      run: echo a # composite",
+    ]),
+    [{ line: 5, endLine: 5, marker: "#", lines: [" composite"] }]
+  );
+  assert.deepEqual(
+    scan("tools/node/action.yml", ["runs:", "  using: node24", "  main: a.js"]),
+    []
+  );
+  assert.deepEqual(
+    scan(".github/workflows/a.yml", [
+      "jobs:",
+      "  a:",
+      "    runs-on: Windows-2025",
+      "    steps:",
+      "      - run: |",
+      '          echo "a`" # b"',
+    ]),
+    []
+  );
+});
+
 test("a scan fails at the line of a shape it cannot read instead of passing it", () => {
   const cases: [path: string, lines: string[], code: string, line: number][] = [
     ["a.sh", ["echo ok", "echo 'open"], "UNCLOSED", 2],
@@ -770,6 +810,30 @@ test("a scan fails at the line of a shape it cannot read instead of passing it",
       "UNSUPPORTED_SHAPE",
       4,
     ],
+    [".github/workflows/a.yml", ["- a", "- b"], "UNSUPPORTED_SHAPE", 1],
+    [
+      ".github/workflows/a.yml",
+      ["name: a", "on: push"],
+      "UNSUPPORTED_SHAPE",
+      1,
+    ],
+    [
+      ".github/workflows/a.yml",
+      ["x: &x", "  name: a", "<<: *x", "jobs: {}"],
+      "UNSUPPORTED_SHAPE",
+      3,
+    ],
+    ["a/action.yml", ["name: a"], "UNSUPPORTED_SHAPE", 1],
+    ["a/action.yml", ["- a"], "UNSUPPORTED_SHAPE", 1],
+    ["a/action.yml", ["runs:", "  using: composite"], "UNSUPPORTED_SHAPE", 2],
+    [
+      "Dockerfile",
+      ["FROM alpine", 'SHELL ["pwsh", "-c"]', "RUN echo a # b"],
+      "UNSUPPORTED_SHAPE",
+      2,
+    ],
+    ["a.html", ['<a title=x"y>z</a>'], "UNSUPPORTED_SHAPE", 1],
+    ["a.html", ['<p "x">z</p>'], "UNSUPPORTED_SHAPE", 1],
   ];
   for (const [path, lines, code, line] of cases)
     assert.deepEqual(
