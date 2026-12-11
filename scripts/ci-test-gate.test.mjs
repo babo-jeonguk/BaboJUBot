@@ -682,11 +682,9 @@ const conditionalFolder = (value) =>
 function wiringProblems(flow) {
   const problems = [];
   if (flow.env?.BABOJUBOT_REQUIRE_TEST_REPORTS !== "1")
-    problems.push(
-      'the workflow env must set BABOJUBOT_REQUIRE_TEST_REPORTS to "1" so a suite run outside a judged job fails'
-    );
+    problems.push({ code: "REPORTS_NOT_REQUIRED" });
   if (flow.env?.BABOJUBOT_TEST_REPORTS !== undefined)
-    problems.push("the workflow env gives every job a report folder");
+    problems.push({ code: "WORKFLOW_REPORT_FOLDER" });
   const counted = [];
   /** @type {Map<string, { always: string[], withoutFiles: string[] }>} */
   const expected = new Map();
@@ -694,43 +692,35 @@ function wiringProblems(flow) {
   for (const [id, job] of Object.entries(flow.jobs)) {
     const steps = job.steps ?? [];
     if (steps.some((each) => each.env?.BABOJUBOT_TEST_REPORTS !== undefined))
-      problems.push(
-        `${id}: a step's env sets BABOJUBOT_TEST_REPORTS; only a job that checks the counts gives its suites a folder`
-      );
+      problems.push({ code: "STEP_REPORT_FOLDER", job: id });
     const checks = steps.filter((each) =>
       /check-test-reports\.mjs/.test(each.run ?? "")
     );
     const folder = job.env?.BABOJUBOT_TEST_REPORTS;
     if (folder === undefined) {
       if (checks.length > 0)
-        problems.push(
-          `${id} checks counts but gives its suites no report folder`
-        );
+        problems.push({ code: "CHECK_WITHOUT_FOLDER", job: id });
       continue;
     }
     if (checks.length !== 1) {
-      problems.push(
-        `${id} gives a report folder but has ${checks.length} count checks; it needs exactly one`
-      );
+      problems.push({ code: "CHECK_COUNT", job: id, checks: checks.length });
       continue;
     }
     const [check] = checks;
     counted.push(id);
     const condition = conditionalFolder(folder);
     if (folder !== reportFolderValue && condition === undefined)
-      problems.push(`${id}: unexpected report folder ${folder}`);
+      problems.push({ code: "UNEXPECTED_FOLDER", job: id, folder });
     if (!/!cancelled\(\)/.test(check.if ?? ""))
-      problems.push(`${id}: count even after a failed test`);
+      problems.push({ code: "CHECK_SKIPPED_AFTER_FAILURE", job: id });
     if (condition !== undefined && !(check.if ?? "").includes(condition))
-      problems.push(
-        `${id}: the report folder is given when ${condition}, but the count check does not run on that condition`
-      );
+      problems.push({ code: "CHECK_CONDITION", job: id, condition });
     const [, listed, conditional] =
       /--expect ([\w,-]+)(?:\$\{\{ needs\.changes\.outputs\.files != 'true' && ',([\w-]+)' \|\| '' \}\})?$/.exec(
         check.run
       ) ?? [];
     if (!listed) {
-      problems.push(`${id}: ${check.run}`);
+      problems.push({ code: "UNREAD_EXPECT", job: id, run: check.run });
       continue;
     }
     const entry = {
@@ -739,9 +729,7 @@ function wiringProblems(flow) {
     };
     for (const name of [...entry.always, ...entry.withoutFiles])
       if (!names.has(name))
-        problems.push(
-          `${id}: expects ${name}, which scripts/test-suites.ts does not define`
-        );
+        problems.push({ code: "UNKNOWN_SUITE", job: id, suite: name });
     expected.set(id, entry);
   }
   return { problems, counted: counted.sort(), expected };
@@ -960,33 +948,32 @@ function installProblems(workflow, base) {
       if (installed) return;
       const runners = runnersIn(each.run ?? "", base);
       if (runners.length > 0) {
-        const environment =
+        const reason =
           [workflow.env, job.env, each.env].some(
             (env) => env?.NODE_OPTIONS !== undefined
           ) || /NODE_OPTIONS/.test(each.run ?? "")
-            ? "NODE_OPTIONS is set"
+            ? "node_options"
             : steps
                   .slice(0, index)
                   .some((before) => /GITHUB_ENV/.test(before.run ?? ""))
-              ? "a step before it writes $GITHUB_ENV"
+              ? "github_env"
               : undefined;
-        if (environment)
-          problems.push(
-            `${id}: cannot tell what node loads (${environment}), and no pnpm install comes before it`
-          );
+        if (reason)
+          problems.push({ code: "ENVIRONMENT_UNKNOWN", job: id, reason });
       }
       for (const runner of runners) {
         if ("unread" in runner) {
-          problems.push(
-            `${id}: cannot tell what "${runner.unread}" runs, and no pnpm install comes before it`
-          );
+          problems.push({ code: "RUNNER_UNREAD", job: id, run: runner.unread });
           continue;
         }
         const packages = [...new Set(packagesImportedBy(base, runner.script))];
         if (packages.length > 0)
-          problems.push(
-            `${id}: ${runner.script} imports ${packages.join(", ")} without pnpm install before it`
-          );
+          problems.push({
+            code: "IMPORTS_BEFORE_INSTALL",
+            job: id,
+            script: runner.script,
+            packages,
+          });
       }
     });
   }
