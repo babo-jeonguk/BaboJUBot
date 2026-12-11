@@ -85,12 +85,25 @@ it("leaves the fields it is not given unchecked and compares each given one with
   expect(compared).toEqual([["EACCES", "anything"]]);
 });
 
-it("shapes a failure as its class and its own fields without its text, and other values as they are", () => {
+it("judges two failures that differ only in their text alike", () => {
+  const first = new Refused("EACCES", "/a");
+  const second = new Refused("EACCES", "/a");
+  Object.defineProperty(second, "message", { value: "another text" });
+  const verdicts = (failure: Refused) =>
+    [{}, { code: "EACCES" }, { code: "EPERM" }].map((fields) =>
+      isFailureOf(failure, Refused, fields, equals)
+    );
+  expect(verdicts(first)).toEqual([true, true, false]);
+  expect(verdicts(second)).toEqual(verdicts(first));
+});
+
+it("shapes a failure as its class, its text to show, and its own fields, and other values as they are", () => {
   const cause = new Error("inner");
   const refused = new Refused("EACCES", "/a");
   Object.defineProperty(refused, "cause", { value: cause });
   expect(failureShape(refused)).toEqual({
     kind: "Refused",
+    message: "/a was refused (EACCES)",
     fields: { code: "EACCES", detail: { path: "/a" }, cause: sameAs(cause) },
   });
   expect(failureShape("not a failure")).toBe("not a failure");
