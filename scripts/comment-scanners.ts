@@ -601,8 +601,6 @@ const formats = {
     block: [
       ["<!--", "-->"],
       ["/*", "*/"],
-      ["<!", ">"],
-      ["<?", ">"],
     ],
   },
   dockerfile: { scan: dockerfileComments, line: ["#"], block: [] },

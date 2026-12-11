@@ -29,12 +29,37 @@ export const historyLikeTexts: Record<string, string> = {
 export const separatorTexts: Record<string, string> = {
   "a titled line": "---------- 조회 ----------",
   "a bare line": "==========",
+  "a title glued to its symbols": "-----제목-----",
+  "a bracketed title": "====[ 제목 ]====",
+  scissors: "----8<----",
+  "a heading glued to its symbols": "###제목",
+  "a split line": "---|---",
+  "a line ending in a colon": "----:",
+  "a line ending in a dot": "---.",
+  "a slash line with a title": "////////// 제목",
+  "a semicolon line": ";;;;;;",
+  "alternating symbols": "=-=-=-=-",
+  "stars and dashes": "-*-*-*-",
+  "hashes and dashes": "#-#-#-#",
+  "spaced stars": "* * * *",
+  "spaced dashes": "- - - - -",
+  "box drawing": "─────",
+  "heavy box drawing": "━━━━",
+  "double box drawing": "══════",
+  dots: "..........",
+  colons: "::::::::",
+  "em dashes": "—————",
+  "a title before its line": "제목 ----------",
 };
 
 export const separatorLikeTexts: Record<string, string> = {
   "an arrow": "요청 --> 응답",
+  "an arrow at the end": "다음으로 -->",
+  "an arrow back at the end": "이전 <---",
   "a negative value": "값이 -1이면 없다.",
   "a flag": "--flag는 끈다.",
+  "a table row": "| --- | --- |",
+  "a sentence ending in an ellipsis": "기다린다...",
 };
 
 /** 주석 한 줄, 주석 사이의 코드 한 줄, 빈 줄. */

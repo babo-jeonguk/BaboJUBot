@@ -382,6 +382,7 @@ test("a comment may name a color, another repository's issue, a URL fragment or 
 const separatorComments = {
   ...asLineComments(separatorTexts),
   "a block": "/* ********** */\n",
+  "a slash line": "////////////\n",
 };
 const separatorLikeComments = {
   ...asLineComments(separatorLikeTexts),
