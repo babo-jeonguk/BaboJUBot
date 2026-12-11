@@ -577,7 +577,8 @@ async function runSupervised(
       const problems = await cleanUpScope(scope, child, outputClosed);
       if (result) result.leftAfterCleanup = leftovers(scope);
       if (problems.length > 0)
-        throw new Error(
+        throw new SupervisedCleanupFailure(
+          { code: "CLEANUP_FAILED", scope, problems },
           `the supervisor could not clean up ${scope}${result ? `\n${describe(result)}` : ""}`,
           { cause: combinedFailure(problems, "cleanup steps failed") }
         );
@@ -619,11 +620,13 @@ async function forceStop(child, exited, graceMs) {
  * Postgres 멈추기가 실패해도 남은 프로세스는 마지막 확인이 따로 보므로, 그 실패만으로 폴더를 남기지 않는다.
  */
 async function cleanUpScope(scope, child, outputClosed) {
-  const step = (what, work) => async () => {
+  /** @type {(detail: StepDetail, what: string, work: () => unknown) => () => Promise<void>} */
+  const step = (detail, what, work) => async () => {
     try {
       await work();
     } catch (error) {
-      throw new Error(
+      throw new SupervisedCleanupFailure(
+        detail,
         `${what}: ${error instanceof Error ? error.message : String(error)}`,
         { cause: error }
       );
@@ -636,36 +639,61 @@ async function cleanUpScope(scope, child, outputClosed) {
     ...(groupStopped
       ? []
       : [
-          step("stop the process group", () => {
+          step({ code: "STOP_GROUP" }, "stop the process group", () => {
             signalGroup(child, "SIGKILL");
             groupStopped = true;
           }),
         ]),
-    step("stop the Postgres left in the folder", () => stopPostmasters(scope)),
-    step("wait for the folder's processes to end", async () => {
-      if (
-        !(await waitUntil(
-          () => runningIn(scope).length === 0,
-          folderProcessesEndMs
-        ))
-      )
-        throw new Error(`still running: ${runningIn(scope).join("; ")}`);
-      ended = true;
-    }),
+    step(
+      { code: "STOP_POSTGRES" },
+      "stop the Postgres left in the folder",
+      () => stopPostmasters(scope)
+    ),
+    async () => {
+      /** @type {string[] | undefined} */
+      let left;
+      await step(
+        { code: "WAIT_FOR_PROCESSES" },
+        "wait for the folder's processes to end",
+        async () => {
+          if (
+            !(await waitUntil(
+              () => runningIn(scope).length === 0,
+              folderProcessesEndMs
+            ))
+          )
+            left = runningIn(scope);
+        }
+      )();
+      if (left === undefined) {
+        ended = true;
+        return;
+      }
+      throw new SupervisedCleanupFailure(
+        { code: "PROCESSES_LEFT", running: left },
+        `wait for the folder's processes to end: still running: ${left.join("; ")}`
+      );
+    },
   ]);
   if (groupStopped && ended && outputClosed)
     problems.push(
       ...(await attemptEach([
-        step("remove the folder", () => removeFolderWithin(scope)),
+        step({ code: "REMOVE_FOLDER" }, "remove the folder", () =>
+          removeFolderWithin(scope)
+        ),
       ]))
     );
   else
     problems.push(
-      new Error(
-        outputClosed
-          ? `kept ${scope}: its processes were not confirmed to have ended`
-          : `kept ${scope}: a process still holds the run's output`
-      )
+      outputClosed
+        ? new SupervisedCleanupFailure(
+            { code: "FOLDER_KEPT", scope, reason: "processes_unconfirmed" },
+            `kept ${scope}: its processes were not confirmed to have ended`
+          )
+        : new SupervisedCleanupFailure(
+            { code: "FOLDER_KEPT", scope, reason: "output_held" },
+            `kept ${scope}: a process still holds the run's output`
+          )
     );
   return problems;
 }
