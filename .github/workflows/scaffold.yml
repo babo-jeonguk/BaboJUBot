@@ -54,7 +54,7 @@ jobs:
           else
             node scripts/ci-changes.mjs --full | tee -a "$GITHUB_OUTPUT"
             if ! javascript_base=$(git rev-parse --verify --quiet "origin/main^{commit}"); then
-              echo "::error::no base to check new JavaScript files against (origin/main is missing)"
+              echo "::error title=missing JavaScript base::no base to check new JavaScript files against (origin/main is missing)"
               exit 1
             fi
           fi
