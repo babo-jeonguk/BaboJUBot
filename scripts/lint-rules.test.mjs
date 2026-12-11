@@ -290,7 +290,7 @@ const commentRules = [
   "product/no-separator-comment",
   "product/max-comment-lines",
 ];
-const commentCleanedPlaces = [
+const commentPlaces = [
   "packages/contracts/src/lint-sample.ts",
   "packages/contracts/src/lint-sample.test.ts",
   "packages/files/src/lint-sample.ts",
@@ -315,8 +315,9 @@ const commentCleanedPlaces = [
   ".agents/scripts/lint-sample.test.ts",
   ".agents/skills/reference-first/scripts/lint-sample.ts",
   "lint-sample.config.js",
+  "docker/runner/lint-sample.mjs",
+  "a-folder-added-later/src/lint-sample.ts",
 ];
-const commentUncleanedPlaces = ["docker/runner/lint-sample.mjs"];
 
 const historyComments = {
   "an issue number": "// 이 값은 30초다(#270).\n",
@@ -347,7 +348,7 @@ const historyLikeComments = {
 
 for (const [shape, code] of Object.entries(historyComments))
   test(`a comment may not carry ${shape}`, async () => {
-    for (const place of commentCleanedPlaces) {
+    for (const place of commentPlaces) {
       const [message] = await reportedAs(
         `${code}export const a = 1;\n`,
         place,
@@ -360,7 +361,7 @@ for (const [shape, code] of Object.entries(historyComments))
   });
 
 test("a comment may name a color, another repository's issue, a URL fragment or a word starting with PR", async () => {
-  for (const place of commentCleanedPlaces)
+  for (const place of commentPlaces)
     for (const [shape, code] of Object.entries(historyLikeComments))
       assert.deepEqual(
         await idsOf(`${code}export const a = 1;\n`, place, commentRules),
@@ -383,7 +384,7 @@ const separatorLikeComments = {
 
 for (const [shape, code] of Object.entries(separatorComments))
   test(`a comment may not be ${shape} of symbols`, async () => {
-    for (const place of commentCleanedPlaces) {
+    for (const place of commentPlaces) {
       const [message] = await reportedAs(
         `${code}export const a = 1;\n`,
         place,
@@ -396,7 +397,7 @@ for (const [shape, code] of Object.entries(separatorComments))
   });
 
 test("a comment may hold an arrow, a negative value, a flag or a table", async () => {
-  for (const place of commentCleanedPlaces)
+  for (const place of commentPlaces)
     for (const [shape, code] of Object.entries(separatorLikeComments))
       assert.deepEqual(
         await idsOf(`${code}export const a = 1;\n`, place, commentRules),
@@ -427,7 +428,7 @@ const shortComments = {
 
 for (const [shape, code] of Object.entries(longComments))
   test(`a comment may not run longer than three lines: ${shape}`, async () => {
-    for (const place of commentCleanedPlaces) {
+    for (const place of commentPlaces) {
       const [message] = await reportedAs(
         `${code}export const a = 1;\n`,
         place,
@@ -442,19 +443,13 @@ for (const [shape, code] of Object.entries(longComments))
   });
 
 test("a comment may run up to three lines, and comments apart are counted apart", async () => {
-  for (const place of commentCleanedPlaces)
+  for (const place of commentPlaces)
     for (const [shape, code] of Object.entries(shortComments))
       assert.deepEqual(
         await idsOf(`${code}export const a = 1;\n`, place, commentRules),
         [],
         `${place}: ${shape}`
       );
-});
-
-test("comment rules leave packages that are not cleaned yet alone", async () => {
-  const code = `${historyComments["an issue number"]}${separatorComments["a titled line"]}${longComments["four line comments"]}export const a = 1;\n`;
-  for (const place of commentUncleanedPlaces)
-    assert.deepEqual(await idsOf(code, place, commentRules), [], place);
 });
 
 test("a Playwright fixture may take its dependencies as an empty pattern in test code without an exception", async () => {
