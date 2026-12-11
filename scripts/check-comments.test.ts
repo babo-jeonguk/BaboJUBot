@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { annotations, checkComments } from "./check-comments.ts";
+import {
+  annotations,
+  checkComments,
+  withoutDeleted,
+} from "./check-comments.ts";
 import {
   type CaseLine,
   historyLikeTexts,
@@ -260,6 +264,50 @@ test("shell: a # starts a comment only after a blank or an operator, and never i
   );
 });
 
+test("shell: substitutions, arithmetic and quoted or escaped heredoc tags are read as the shell reads them", () => {
+  assert.deepEqual(
+    scan("a.sh", [
+      'x="$(echo "a # b")"',
+      "y=$((1 << n))",
+      "cat <<'END.TXT'",
+      "# not a comment",
+      "END.TXT",
+      "cat <<\\EOF",
+      "# not either",
+      "EOF",
+      "z=$(echo a # inside a substitution",
+      ")",
+      "w=`echo b`  # after backticks",
+    ]),
+    [
+      { line: 9, endLine: 9, lines: [" inside a substitution"] },
+      { line: 11, endLine: 11, lines: [" after backticks"] },
+    ]
+  );
+});
+
+test("a comment written against its marker is judged with the marker", () => {
+  const cases: [path: string, text: string, line: number, kind: string][] = [
+    ["a.sh", "#270 fix\n", 1, "history"],
+    ["a.sh", "###\n", 1, "separator"],
+    ["a.ps1", "#270 fix\n", 1, "history"],
+    ["a.toml", "###\n", 1, "separator"],
+    [".gitignore", "#270 fix\n", 1, "history"],
+    [".editorconfig", "#270 fix\n", 1, "history"],
+    ["a.yml", "###\n", 1, "separator"],
+    ["Dockerfile", "FROM alpine\n#270 fix\n", 2, "history"],
+    ["a.sql", "----\n", 1, "separator"],
+    [
+      ".github/workflows/a.yml",
+      "jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n          #270 fix\n",
+      6,
+      "history",
+    ],
+  ];
+  for (const [path, text, line, kind] of cases)
+    assert.deepEqual(findingsOf(path, text), [{ path, line, kind }], path);
+});
+
 test("Rust: comments outside raw strings, strings and char literals, nested blocks and doc comments", () => {
   assert.deepEqual(
     scan("a.rs", [
@@ -292,7 +340,7 @@ test("SQL: comments outside quotes, E-strings and dollar quotes and nested block
     [
       { line: 1, endLine: 1, lines: [" real"] },
       { line: 4, endLine: 4, lines: ["a /* b */ c "] },
-      { line: 5, endLine: 5, lines: ["> statement-breakpoint and a note"] },
+      { line: 5, endLine: 5, lines: ["--> statement-breakpoint and a note"] },
     ]
   );
 });
@@ -308,10 +356,12 @@ test("PowerShell: line and block comments outside quotes, here-strings and backt
       "<# block",
       "   comment #>",
       '$d = "a`"b # not"',
+      'Write-Host a`" # after an escaped quote',
     ]),
     [
       { line: 1, endLine: 1, lines: [" real"] },
       { line: 6, endLine: 7, lines: ["block", "comment "] },
+      { line: 9, endLine: 9, lines: [" after an escaped quote"] },
     ]
   );
 });
@@ -325,7 +375,10 @@ test("CSS and HTML: block comments outside strings and attribute values", () => 
     [{ line: 1, endLine: 1, lines: ["real "] }]
   );
   assert.deepEqual(
-    scan("a.html", ['<p title="<!-- not -->">x</p> <!-- real -->']),
+    scan("a.html", [
+      '<p title="<!-- not -->">x</p> <!-- real -->',
+      "<textarea><!-- text --></textarea><title><!-- text --></title>",
+    ]),
     [{ line: 1, endLine: 1, lines: ["real "] }]
   );
 });
@@ -341,12 +394,21 @@ test("Dockerfile: parser directives at the top are not comments; line comments a
       "  && echo b # shell comment",
       'RUN ["echo", "# exec form"]',
       "# escape=`",
+      "CMD echo a # cmd",
+      "ENTRYPOINT echo b # entrypoint",
+      "HEALTHCHECK --interval=5s CMD echo c # healthcheck",
+      "ONBUILD RUN echo d # onbuild",
+      'CMD ["echo", "# exec form"]',
     ]),
     [
       { line: 2, endLine: 2, lines: [" real"] },
       { line: 5, endLine: 5, lines: [" inside"] },
       { line: 6, endLine: 6, lines: [" shell comment"] },
       { line: 8, endLine: 8, lines: [" escape=`"] },
+      { line: 9, endLine: 9, lines: [" cmd"] },
+      { line: 10, endLine: 10, lines: [" entrypoint"] },
+      { line: 11, endLine: 11, lines: [" healthcheck"] },
+      { line: 12, endLine: 12, lines: [" onbuild"] },
     ]
   );
 });
@@ -374,7 +436,7 @@ test("TOML, hash-line and INI files: comments outside strings and escapes", () =
   );
 });
 
-test("JSON with comments: line and block comments outside strings", () => {
+test("JSON with comments: line and block comments outside strings, under any root value", () => {
   assert.deepEqual(
     scan("tsconfig.json", ['{ "a": "// not", // real', ' /* b */ "c": 1 }']),
     [
@@ -382,6 +444,9 @@ test("JSON with comments: line and block comments outside strings", () => {
       { line: 2, endLine: 2, lines: ["b "] },
     ]
   );
+  assert.deepEqual(scan("a.json", ["[1, // one", '"two"]']), [
+    { line: 1, endLine: 1, lines: [" one"] },
+  ]);
 });
 
 test("YAML: comments outside strings and block scalars, and shell comments in each workflow run by the shell of its runner", () => {
@@ -416,6 +481,25 @@ test("YAML: comments outside strings and block scalars, and shell comments in ea
       { line: 20, endLine: 20, lines: [" bash real"] },
     ]
   );
+  assert.deepEqual(
+    scan(".github/workflows/b.yml", [
+      "jobs:",
+      "  reuse:",
+      "    uses: ./.github/workflows/a.yml",
+    ]),
+    []
+  );
+  assert.deepEqual(
+    scan(".github/actions/setup/action.yml", [
+      "runs:",
+      "  using: composite",
+      "  steps:",
+      "    - shell: bash",
+      "      run: |",
+      "        echo a # composite",
+    ]),
+    [{ line: 6, endLine: 6, lines: [" composite"] }]
+  );
 });
 
 test("a scan fails at the line of a shape it cannot read instead of passing it", () => {
@@ -441,8 +525,15 @@ test("a scan fails at the line of a shape it cannot read instead of passing it",
       "UNSUPPORTED_SHAPE",
       2,
     ],
+    [
+      "Dockerfile",
+      ["FROM alpine", "COPY <<EOF /x", "# body", "EOF"],
+      "UNSUPPORTED_SHAPE",
+      2,
+    ],
     ["a.toml", ['a = """', "open"], "UNCLOSED", 1],
     ["tsconfig.json", ["{ /* open"], "UNPARSABLE", 1],
+    ["a.json", ['{ "a": "open', "}"], "UNPARSABLE", 1],
     ["a.yml", ["a: [b"], "UNPARSABLE", 1],
     [
       ".github/workflows/a.yml",
@@ -481,6 +572,43 @@ test("a scan fails at the line of a shape it cannot read instead of passing it",
       ],
       "UNSUPPORTED_SHAPE",
       5,
+    ],
+    [
+      ".github/workflows/a.yml",
+      [
+        "x: &s",
+        "  - run: echo a",
+        "jobs:",
+        "  a:",
+        "    runs-on: ubuntu-24.04",
+        "    steps: *s",
+      ],
+      "UNSUPPORTED_SHAPE",
+      6,
+    ],
+    [
+      ".github/workflows/a.yml",
+      [
+        "jobs:",
+        "  a:",
+        "    runs-on: ubuntu-24.04",
+        "    steps:",
+        "      run: echo a",
+      ],
+      "UNSUPPORTED_SHAPE",
+      5,
+    ],
+    [
+      ".github/workflows/a.yml",
+      ["x: &j", "  runs-on: ubuntu-24.04", "jobs:", "  a: *j"],
+      "UNSUPPORTED_SHAPE",
+      4,
+    ],
+    [
+      ".github/actions/setup/action.yml",
+      ["runs:", "  using: composite", "  steps:", "    - run: echo a"],
+      "UNSUPPORTED_SHAPE",
+      4,
     ],
   ];
   for (const [path, lines, code, line] of cases)
@@ -531,6 +659,16 @@ test("the check skips code, links and files without comments, fails on an unknow
         { path: "c.sh", line: 1, code: "UNCLOSED" },
       ],
     }
+  );
+});
+
+test("files deleted from the work tree leave the listing", () => {
+  assert.equal(
+    withoutDeleted(
+      listing(["100644", "a.sh"], ["100644", "b c.sh"], ["100644", "d.sh"]),
+      "b c.sh\0d.sh\0"
+    ),
+    listing(["100644", "a.sh"])
   );
 });
 
