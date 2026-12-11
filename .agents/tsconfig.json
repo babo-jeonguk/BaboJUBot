@@ -1,6 +1,4 @@
-// agent 도구(.agents의 scripts·skills 스크립트)는 TypeScript다(#270 PR 3b-1). 제품 코드와 같은 엄격 설정을 받는다. eslint.config.js가
-// 타입 정보로 검사할 때 쓰고, 타입 검사는 tsconfig.tools.json(pnpm typecheck:tools)이 한다. 이 영역에 JS는 다시 두지 않는다
-// (scripts/typecheck-js.test.mjs).
+// eslint.config.js가 타입 정보로 검사할 때 쓰고, 타입 검사는 tsconfig.tools.json(pnpm typecheck:tools)이 한다.
 {
   "extends": "../tsconfig.base.json",
   "include": ["**/*"]
