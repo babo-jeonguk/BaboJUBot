@@ -675,11 +675,44 @@ const conditionalFolder = (value) =>
     value ?? ""
   )?.[1];
 
+/** @typedef {{ code: "REPORTS_NOT_REQUIRED" | "WORKFLOW_REPORT_FOLDER" } | { code: "STEP_REPORT_FOLDER" | "CHECK_WITHOUT_FOLDER" | "CHECK_SKIPPED_AFTER_FAILURE", job: string }} WiringPlace */
+
+/** @typedef {{ code: "CHECK_COUNT", job: string, checks: number } | { code: "UNEXPECTED_FOLDER", job: string, folder: string } | { code: "CHECK_CONDITION", job: string, condition: string }} WiringValue */
+
+/** @typedef {WiringPlace | WiringValue | { code: "UNREAD_EXPECT", job: string, run: string } | { code: "UNKNOWN_SUITE", job: string, suite: string }} WiringProblem */
+
+/** @type {Record<WiringProblem["code"], string>} */
+const wiringGuide = {
+  REPORTS_NOT_REQUIRED:
+    'the workflow env must set BABOJUBOT_REQUIRE_TEST_REPORTS to "1" so a suite run outside a judged job fails',
+  WORKFLOW_REPORT_FOLDER: "the workflow env gives every job a report folder",
+  STEP_REPORT_FOLDER:
+    "a step's env sets BABOJUBOT_TEST_REPORTS; only a job that checks the counts gives its suites a folder",
+  CHECK_WITHOUT_FOLDER:
+    "the job checks counts but gives its suites no report folder",
+  CHECK_COUNT:
+    "the job gives a report folder but does not have exactly one count check",
+  UNEXPECTED_FOLDER: "unexpected report folder",
+  CHECK_SKIPPED_AFTER_FAILURE: "count even after a failed test",
+  CHECK_CONDITION:
+    "the report folder is given on a condition the count check does not run on",
+  UNREAD_EXPECT: "the count check's --expect list cannot be read",
+  UNKNOWN_SUITE:
+    "the job expects a suite scripts/test-suites.ts does not define",
+};
+
+/** @type {<T extends { code: string }>(problems: T[], guide: Record<T["code"], string>) => string} */
+const explained = (problems, guide) =>
+  problems
+    .map((problem) => `${JSON.stringify(problem)}: ${guide[problem.code]}`)
+    .join("\n");
+
 /**
- * 보고서 배선의 문제마다 한 줄과 판정하는 job(counted), 그 job이 기대하는 묶음(expected: 늘, 전체 검증이 돌지 않을 때만)을 돌려준다.
+ * 보고서 배선의 문제(code와 그 값)와 판정하는 job(counted), 그 job이 기대하는 묶음(expected: 늘, 전체 검증이 돌지 않을 때만)을 돌려준다.
  * 보고 폴더를 workflow·단계 env에 두면 판정하지 않는 폴더에 보고서가 남거나 다른 실행의 보고기를 가로챈다.
  */
 function wiringProblems(flow) {
+  /** @type {WiringProblem[]} */
   const problems = [];
   if (flow.env?.BABOJUBOT_REQUIRE_TEST_REPORTS !== "1")
     problems.push({ code: "REPORTS_NOT_REQUIRED" });
@@ -737,7 +770,7 @@ function wiringProblems(flow) {
 
 test("each job that runs test suites gives them a report folder and checks their run and pass counts", () => {
   const { problems, counted } = wiringProblems(workflow);
-  assert.deepEqual(problems, []);
+  assert.deepEqual(problems, [], explained(problems, wiringGuide));
   assert.deepEqual(counted, [
     "check",
     "test-db",
@@ -937,7 +970,22 @@ function runnersIn(run, base) {
   return found;
 }
 
+/** @typedef {{ code: "ENVIRONMENT_UNKNOWN", job: string, reason: "node_options" | "github_env" } | { code: "RUNNER_UNREAD", job: string, run: string }} InstallUnread */
+
+/** @typedef {InstallUnread | { code: "IMPORTS_BEFORE_INSTALL", job: string, script: string, packages: string[] }} InstallProblem */
+
+/** @type {Record<InstallProblem["code"], string>} */
+const installGuide = {
+  ENVIRONMENT_UNKNOWN:
+    "cannot tell what node loads, and no pnpm install comes before it",
+  RUNNER_UNREAD:
+    "cannot tell what the runner runs, and no pnpm install comes before it",
+  IMPORTS_BEFORE_INSTALL:
+    "the script imports packages without pnpm install before it",
+};
+
 function installProblems(workflow, base) {
+  /** @type {InstallProblem[]} */
   const problems = [];
   for (const [id, job] of Object.entries(workflow.jobs)) {
     const steps = job.steps ?? [];
@@ -981,7 +1029,8 @@ function installProblems(workflow, base) {
 }
 
 test("a job installs the packages before it runs a repository script that imports them", () => {
-  assert.deepEqual(installProblems(workflow, root), []);
+  const problems = installProblems(workflow, root);
+  assert.deepEqual(problems, [], explained(problems, installGuide));
 });
 
 const retryWorkflow = Object.freeze(
@@ -1049,7 +1098,8 @@ test("reruns from a separate workflow that wakes when CI completes and runs only
       },
     },
   });
-  assert.deepEqual(installProblems(retryWorkflow, root), []);
+  const problems = installProblems(retryWorkflow, root);
+  assert.deepEqual(problems, [], explained(problems, installGuide));
 });
 
 test("the retry script fails with the cause when it cannot look up the run", () => {

@@ -487,11 +487,11 @@ function supervise(
   };
 }
 
-/** @typedef {{ code: "STOP_GROUP" | "STOP_POSTGRES" | "WAIT_FOR_PROCESSES" | "REMOVE_FOLDER" } | { code: "PROCESSES_LEFT", running: string[] }} StepDetail */
+/** @typedef {{ code: "STOP_GROUP" | "STOP_POSTGRES" | "WAIT_FOR_PROCESSES" | "REMOVE_FOLDER" }} StepDetail */
 
 /** @typedef {{ code: "FOLDER_KEPT", scope: string, reason: "processes_unconfirmed" | "output_held" }} KeptDetail */
 
-/** @typedef {{ code: "CLEANUP_FAILED", scope: string, problems: unknown[] } | StepDetail | KeptDetail} CleanupDetail */
+/** @typedef {{ code: "CLEANUP_FAILED", scope: string, problems: unknown[] } | StepDetail | { code: "PROCESSES_LEFT", running: string[] } | KeptDetail} CleanupDetail */
 
 /** 감독한 실행의 치우기 실패. 글은 사람에게 보이는 보고이고, 시험은 `detail`로 가린다. */
 class SupervisedCleanupFailure extends Error {

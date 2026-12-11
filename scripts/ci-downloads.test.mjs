@@ -150,7 +150,7 @@ test("fails at once on a permanent error such as 404", { skip: !hasCurl }, () =>
 );
 
 test(
-  "fails after three attempts and leaves each retry warning and the last error in the log",
+  "fails after three attempts and leaves the retry warnings and the last error in the log",
   { skip: !hasCurl },
   () =>
     withOwner(async (owner) => {
