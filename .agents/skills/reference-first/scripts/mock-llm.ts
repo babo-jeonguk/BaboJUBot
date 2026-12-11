@@ -1,21 +1,4 @@
 #!/usr/bin/env node
-// OpenAI-compatible stand-in for a self-hosted reference app, so its AI states render without a real key.
-// usage: node .agents/skills/reference-first/scripts/mock-llm.ts [--port <0-65535>] [--rules rules.json] [--log requests.jsonl]
-// Serves GET /v1/models and POST /v1/chat/completions (plain and stream: true). Point the app at
-// http://127.0.0.1:<port>/v1 with key sk-dummy. The port is 8787 when not given; 0 takes a free one, and the line
-// "mock-llm on <address>" names the port it got.
-//
-// rules.json is an array; the first rule whose `match` regex (case-insensitive; anchor it, "hang" matches "change") hits
-// the last user message wins (a rule without `match` hits every message). Each rule answers with one of:
-//   { "match": "^shorter", "reply": "A shorter sentence." }        normal answer
-//   { "match": "^fail", "status": 500, "error": "upstream down" }   error status with an OpenAI-shaped error body
-//   { "match": "^slow", "delay": 8000, "reply": "late" }            answer after a delay
-//   { "match": "^empty", "reply": "" }                              empty content
-//   { "match": "^hang", "hang": true }                              never answers (client timeout / cancel)
-//   { "match": "^tool", "message": { "role": "assistant", "content": null, "tool_calls": [...] } }  raw message
-// Without a matching rule the reply is "mock reply". "status" is 200 (with a reply or message) or an error status (400-599).
-// A wrong argument ends with exit code 2. A rule whose fields are not these types, or that does not answer, answers 500 naming
-// the rule; a request that is not a JSON object with a list of messages with roles answers 400, as the API does.
 import { appendFileSync, readFileSync } from "node:fs";
 import {
   createServer,
@@ -28,17 +11,29 @@ import { field, isObject, listField } from "../../../scripts/json-field.ts";
 const USAGE =
   "usage: node .agents/skills/reference-first/scripts/mock-llm.ts [--port <0-65535>] [--rules rules.json] [--log requests.jsonl]";
 
+const HELP = [
+  "OpenAI-compatible stand-in for a self-hosted reference app, so its AI states render without a real key.",
+  USAGE,
+  "Serves GET /v1/models and POST /v1/chat/completions (plain and stream: true). Point the app at",
+  "http://127.0.0.1:<port>/v1 with key sk-dummy. The port is 8787 when not given; 0 takes a free one, and the line",
+  '"mock-llm on <address>" names the port it got.',
+  "",
+  'rules.json is an array; the first rule whose `match` regex (case-insensitive; anchor it, "hang" matches "change") hits',
+  "the last user message wins (a rule without `match` hits every message). Each rule answers with one of:",
+  '  { "match": "^shorter", "reply": "A shorter sentence." }        normal answer',
+  '  { "match": "^fail", "status": 500, "error": "upstream down" }   error status with an OpenAI-shaped error body',
+  '  { "match": "^slow", "delay": 8000, "reply": "late" }            answer after a delay',
+  '  { "match": "^empty", "reply": "" }                              empty content',
+  '  { "match": "^hang", "hang": true }                              never answers (client timeout / cancel)',
+  '  { "match": "^tool", "message": { "role": "assistant", "content": null, "tool_calls": [...] } }  raw message',
+  'Without a matching rule the reply is "mock reply". "status" is 200 (with a reply or message) or an error status (400-599).',
+  "A wrong argument ends with exit code 2. A rule whose fields are not these types, or that does not answer, answers 500 naming",
+  "the rule; a request that is not a JSON object with a list of messages with roles answers 400, as the API does.",
+].join("\n");
+
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
-  // The comment lines after the first line (#!) are the help.
-  const lines = readFileSync(new URL(import.meta.url), "utf8")
-    .split("\n")
-    .slice(1);
-  const header = lines.slice(
-    0,
-    lines.findIndex((l) => !l.startsWith("//"))
-  );
-  console.log(header.map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+  console.log(HELP);
   process.exit(0);
 }
 

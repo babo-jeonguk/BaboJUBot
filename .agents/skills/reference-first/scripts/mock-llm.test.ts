@@ -48,7 +48,7 @@ test("refuses a missing, non-numeric or out-of-range port and unknown arguments 
   }
 });
 
-test("prints its header comment as help and does not listen", () => {
+test("prints its help and does not listen", () => {
   const help = execFileSync(process.execPath, [script, "--help"], {
     encoding: "utf8",
     timeout: childCommandMs,
