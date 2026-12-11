@@ -521,7 +521,7 @@ function htmlComments(source: Source): ScannedComment[] {
 }
 
 /**
- * 태그 끝 다음 자리(따옴표 속 `>`는 넘는다). `<textarea>`·`<title>`의 내용은 글이라 닫는 태그까지 넘고,
+ * 태그 끝 다음 자리(따옴표로 연 값 속 `>`는 넘는다). `<textarea>`·`<title>`의 내용은 글이라 닫는 태그까지 넘고,
  * 내용이 있는 `<script>`·`<style>`은 그 안의 주석 문법을 읽지 않으므로 멈춘다.
  */
 function afterHtmlTag(source: Source, at: number): number {
@@ -529,8 +529,10 @@ function afterHtmlTag(source: Source, at: number): number {
   let end = at + 1;
   while (text[end] !== ">") {
     if (end >= text.length) source.fail("UNCLOSED", at);
-    end =
-      text[end] === '"' || text[end] === "'" ? source.skipQuoted(end) : end + 1;
+    if (text[end] !== '"' && text[end] !== "'") end++;
+    else if (/=\s*$/u.test(text.slice(at, end))) end = source.skipQuoted(end);
+    // 따옴표는 `=` 바로 뒤에서만 값을 연다. 다른 자리의 따옴표는 HTML이 글자로 읽는 문법 오류라 읽지 않는다.
+    else source.fail("UNSUPPORTED_SHAPE", end);
   }
   const [, closing, name = ""] = matchAt(htmlTag, text, at) ?? [];
   const code = /^(?:script|style)$/iu.test(name);
@@ -605,8 +607,8 @@ function dockerShellForm(keyword: string, rest: string): boolean {
 }
 
 /**
- * `#` 줄이 주석이다(명령의 이어지는 줄 사이에 있어도 Docker가 뺀다). 셸 형식 명령의 글은 셸로 읽는다.
- * heredoc과, 머리에서 escape 글자를 바꾸는 directive는 Docker 문법이 달라 읽지 않는다.
+ * `#` 줄이 주석이다(명령의 이어지는 줄 사이에 있어도 Docker가 뺀다). 셸 형식 명령의 글은 `sh`로 읽는다.
+ * heredoc, 머리에서 escape 글자를 바꾸는 directive, 셸을 바꾸는 `SHELL`은 읽지 않는다.
  */
 function dockerfileComments(source: Source): Found[] {
   const found: Found[] = [];
@@ -629,6 +631,8 @@ function dockerfileComments(source: Source): Found[] {
     if (!instruction) {
       if (!text.trim()) continue;
       const [, keyword = "", rest = ""] = /^\s*(\S+)(.*)$/su.exec(text) ?? [];
+      if (/^shell$/iu.test(keyword))
+        throw new CommentScanFailure("UNSUPPORTED_SHAPE", source.path, line);
       instruction = { shell: dockerShellForm(keyword, rest), pieces: [] };
       instruction.pieces.push({ text: rest, line });
     } else if (text.trim()) instruction.pieces.push({ text, line });
@@ -749,9 +753,16 @@ const startOf = (node: unknown): number => {
   return node.range[0];
 };
 
+/** GitHub가 workflow로 읽는 곳은 `.github/workflows/` 바로 아래이고, action은 어디든 `action.yml`이다. */
+function yamlKind(file: string): "workflow" | "action" | "data" {
+  if (/^\.github\/workflows\/[^/]+\.ya?ml$/u.test(file)) return "workflow";
+  if (/^action\.ya?ml$/u.test(path.posix.basename(file))) return "action";
+  return "data";
+}
+
 /**
- * workflow(`.github/workflows/`)의 `jobs.*.steps[].run`과 composite action(`action.yml`)의 `runs.steps[].run`을
- * 그 셸로 읽는다. alias는 따라가고, 기대한 모양이 아니거나 merge 키(`<<`)가 있으면 그 자리에서 멈춘다.
+ * workflow의 `jobs.*.steps[].run`과 composite action의 `runs.steps[].run`을 그 셸로 읽는다.
+ * 맨 위부터 모든 층이 같은 확인을 거친다: alias는 따라가고, 기대한 모양이 아니거나 merge 키(`<<`)가 있으면 그 자리에서 멈춘다.
  */
 class StepReader {
   readonly #source: Source;
@@ -763,27 +774,49 @@ class StepReader {
   }
 
   comments(): ScannedComment[] {
-    const file = this.#source.path;
-    if (file.startsWith(".github/workflows/")) return this.#workflow();
-    if (
-      file.startsWith(".github/") &&
-      /^action\.ya?ml$/u.test(path.posix.basename(file))
-    ) {
-      const runs = this.#map(this.#document.get("runs", true));
-      const steps = runs && this.#seq(runs.get("steps", true));
-      return (steps?.items ?? []).flatMap((step) =>
-        this.#step(step, startOf(steps), (at) =>
-          this.#source.fail("UNSUPPORTED_SHAPE", at)
-        )
-      );
+    switch (yamlKind(this.#source.path)) {
+      case "workflow":
+        return this.#workflow();
+      case "action":
+        return this.#action();
+      case "data":
+        return [];
     }
-    return [];
+  }
+
+  /** 맨 위 map. 빈 문서이거나 map이 아니면 멈춘다. */
+  #top() {
+    return (
+      this.#map(this.#document.contents) ??
+      this.#source.fail("UNSUPPORTED_SHAPE", 0)
+    );
+  }
+
+  /** composite action만 셸 단계를 갖는다(`node*`·`docker` action은 `run`이 없다). */
+  #action(): ScannedComment[] {
+    const top = this.#top();
+    const runs =
+      this.#map(top.get("runs", true)) ??
+      this.#source.fail("UNSUPPORTED_SHAPE", startOf(top));
+    const using = this.#node(runs.get("using", true));
+    if (!isScalar(using) || using.value !== "composite") return [];
+    const steps =
+      this.#seq(runs.get("steps", true)) ??
+      this.#source.fail("UNSUPPORTED_SHAPE", startOf(runs));
+    return steps.items.flatMap((step) =>
+      this.#step(step, startOf(steps), (at) =>
+        this.#source.fail("UNSUPPORTED_SHAPE", at)
+      )
+    );
   }
 
   #workflow(): ScannedComment[] {
-    const jobs = this.#map(this.#document.get("jobs", true));
+    const top = this.#top();
+    const jobs =
+      this.#map(top.get("jobs", true)) ??
+      this.#source.fail("UNSUPPORTED_SHAPE", startOf(top));
     const found: ScannedComment[] = [];
-    for (const { key, value } of jobs?.items ?? []) {
+    for (const { key, value } of jobs.items) {
       const job =
         this.#map(value) ??
         this.#source.fail("UNSUPPORTED_SHAPE", startOf(key));
@@ -795,7 +828,7 @@ class StepReader {
             startOf(steps),
             (at) =>
               this.#defaultShell(job, at) ??
-              this.#defaultShell(this.#document, at) ??
+              this.#defaultShell(top, at) ??
               this.#runnerShell(job.get("runs-on", true), at)
           )
         );
@@ -844,7 +877,7 @@ class StepReader {
     const runner = isScalar(value) ? value.value : undefined;
     if (typeof runner !== "string" || runner.includes("${{"))
       return this.#source.fail("UNSUPPORTED_SHAPE", at);
-    return runner.startsWith("windows") ? "powershell" : "shell";
+    return runner.toLowerCase().startsWith("windows") ? "powershell" : "shell";
   }
 
   #node(node: unknown): unknown {
@@ -853,7 +886,7 @@ class StepReader {
 
   #map(node: unknown) {
     const value = this.#node(node);
-    if (value === undefined) return undefined;
+    if (value === undefined || value === null) return undefined;
     if (!isMap(value))
       return this.#source.fail("UNSUPPORTED_SHAPE", startOf(value));
     const merge = value.items.find(
@@ -865,7 +898,7 @@ class StepReader {
 
   #seq(node: unknown) {
     const value = this.#node(node);
-    if (value === undefined) return undefined;
+    if (value === undefined || value === null) return undefined;
     return isSeq(value)
       ? value
       : this.#source.fail("UNSUPPORTED_SHAPE", startOf(value));
