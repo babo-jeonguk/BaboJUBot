@@ -28,11 +28,12 @@ export function isFailureOf(
   );
 }
 
-/** 비교가 실패했을 때 보일 받은 값의 모양: 실패면 그 class 이름과 글을 뺀 자기 필드, 아니면 그 값. */
+/** 비교가 실패했을 때 보일 받은 값의 모양: 실패면 그 class 이름, 글, 글을 뺀 자기 필드, 아니면 그 값. 글은 보이기만 하고 판정(`isFailureOf`)에 쓰지 않는다. */
 export function failureShape(received: unknown): unknown {
   if (!(received instanceof Error)) return received;
   return {
     kind: received.constructor.name,
+    message: received.message,
     fields: Object.fromEntries(
       Object.getOwnPropertyNames(received)
         .filter((key) => !textFields.includes(key))
