@@ -39,7 +39,11 @@ const literal = (node: unknown) =>
   "value" in node &&
   typeof node.value === "string";
 
-export function importedSpecifiers(file: string, text: string): string[] {
+/** The specifiers a file loads by string literal, and why each other load (one whose target is computed) cannot be followed. */
+export function moduleLoads(
+  file: string,
+  text: string
+): { specifiers: string[]; unfollowable: string[] } {
   const found: string[] = [];
   const refusals: { at: number; length: number; why: string }[] = [];
   const collect: Rule.RuleModule = {
@@ -169,10 +173,23 @@ export function importedSpecifiers(file: string, text: string): string[] {
   // The rule reports nothing, so any message (a parse error, no matching configuration) means the file was not read.
   const [unread] = messages;
   if (unread) throw new Error(`${file} was not read: ${unread.message}`);
-  const [first] = refusals.sort((a, b) => a.at - b.at || a.length - b.length);
-  if (first)
+  return {
+    specifiers: found,
+    unfollowable: refusals
+      .sort((a, b) => a.at - b.at || a.length - b.length)
+      .map(({ why }) => why),
+  };
+}
+
+/** Every module a file can load, or an error at the first load whose target cannot be followed. */
+export function importedSpecifiers(file: string, text: string): string[] {
+  const {
+    specifiers,
+    unfollowable: [first],
+  } = moduleLoads(file, text);
+  if (first !== undefined)
     throw new Error(
-      `${file} ${first.why}; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)`
+      `${file} ${first}; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)`
     );
-  return found;
+  return specifiers;
 }

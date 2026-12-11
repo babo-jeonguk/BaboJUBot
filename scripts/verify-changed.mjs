@@ -12,6 +12,8 @@ import {
   isTestFile,
 } from "./test-files.mjs";
 import { afterOutput } from "./exit-after-output.ts";
+import { moduleLoads } from "./module-imports.ts";
+import { testSuites } from "./test-suites.ts";
 
 export const gitCommandMs = 60_000;
 const sharedSettings = new Set([
@@ -68,14 +70,66 @@ const checkGroups = [
 ];
 
 /**
+ * check 묶음마다 그 묶음 시험(scripts/test-suites.ts의 `check-<묶음>`)이 상대 경로로, 이어서 불러오는 저장소 모듈.
+ * @param {string} root
+ * @returns {Map<string, Set<string>>}
+ */
+export function checkImports(root) {
+  return new Map(
+    checkGroups.map((group) => {
+      const suite = testSuites.find(
+        (candidate) => candidate.name === `check-${group.name}`
+      );
+      if (suite?.runner !== "node")
+        throw new Error(
+          `check group ${group.name} needs a node test suite named check-${group.name} in scripts/test-suites.ts`
+        );
+      return [group.name, loadedModules(root, suite.files)];
+    })
+  );
+}
+
+/**
+ * 이름을 글자로 적은 불러오기를 코드 파일 안까지 따라간다. 이름을 계산해 불러오는 곳은 따라가지 않는다:
+ * 이 계획은 로컬 검증의 부분집합이고, CI는 check 묶음을 늘 모두 돈다.
+ */
+function loadedModules(root, files) {
+  const found = new Set();
+  const pending = [...files];
+  // 없는 파일은 불러올 것이 없다(시험 묶음 실행기가 없는 파일을 짚는다).
+  const read = (file) =>
+    orIfMissing(
+      () => fs.readFileSync(path.join(root, file), "utf8"),
+      hasErrorCode("ENOENT"),
+      ""
+    );
+  for (let file = pending.pop(); file !== undefined; file = pending.pop())
+    for (const specifier of moduleLoads(file, read(file)).specifiers) {
+      if (!specifier.startsWith(".")) continue;
+      const module = path.posix.join(path.posix.dirname(file), specifier);
+      if (found.has(module)) continue;
+      found.add(module);
+      if (lintExtensions.has(path.extname(module))) pending.push(module);
+    }
+  return found;
+}
+
+/** @typedef {{ exists?: (file: string) => boolean, tests?: boolean, configInputs?: Set<string>, checkImports?: Map<string, Set<string>> }} PlanOptions */
+
+/**
  * @param {string[]} files
  * @param {Record<string, { dir: string, deps: string[] }>} graph
- * @param {{ exists?: (file: string) => boolean, tests?: boolean, configInputs?: Set<string> }} [options]
+ * @param {PlanOptions} [options]
  */
 export function plan(
   files,
   graph,
-  { exists = () => true, tests = false, configInputs = new Set() } = {}
+  {
+    exists = () => true,
+    tests = false,
+    configInputs = new Set(),
+    checkImports = new Map(),
+  } = {}
 ) {
   const changed = [...new Set(files)].sort();
 
@@ -163,11 +217,15 @@ export function plan(
   )
     commands.push("pnpm typecheck:tools", "pnpm typecheck:js");
   commands.push("pnpm check:docs", "pnpm check:comments");
-  // 묶음마다 한 파일은 앞 묶음이 가져가 두 번 세지 않는다(lint 규칙 파일은 scripts 묶음을 부르지 않는다).
+  // 묶음 폴더의 파일은 앞 묶음이 가져가 두 번 세지 않는다(lint 규칙 파일은 scripts 묶음을 부르지 않는다).
+  // 다른 묶음 시험이 불러오는 모듈은 그 묶음도 부른다.
   const owner = (file) => checkGroups.find((group) => group.owns(file));
   for (const group of checkGroups)
     if (
-      changed.some((file) => owner(file) === group) ||
+      changed.some(
+        (file) =>
+          owner(file) === group || checkImports.get(group.name)?.has(file)
+      ) ||
       (root !== undefined && affected.has(root))
     )
       commands.push(`pnpm check:${group.name}`);
@@ -333,6 +391,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     exists,
     tests,
     configInputs: configInputs(root),
+    checkImports: checkImports(root),
   });
 
   if (dryRun) {
