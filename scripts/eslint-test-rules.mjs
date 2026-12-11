@@ -8,7 +8,7 @@ import {
   propertyName,
   targetOf,
 } from "./eslint-imports.mjs";
-import { repositoryOption, workHistoryIn } from "./work-history.mjs";
+import { repositoryOption, workHistoryIn } from "./work-history.ts";
 
 const comesFrom = (sourceCode, node, ...names) =>
   names.includes(originName(sourceCode, node));

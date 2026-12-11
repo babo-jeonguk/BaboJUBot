@@ -9,7 +9,7 @@ import tseslint from "typescript-eslint";
 import productRules from "./scripts/eslint-product-rules.mjs";
 import { setupFilesIn, targetOf } from "./scripts/eslint-imports.mjs";
 import testRules from "./scripts/eslint-test-rules.mjs";
-import { githubRepository } from "./scripts/work-history.mjs";
+import { githubRepository } from "./scripts/work-history.ts";
 import {
   codeFormats,
   testFiles,

@@ -17,7 +17,7 @@ import {
   skippedCleanupIn,
   skippedSyncCleanupIn,
 } from "./eslint-test-rules.mjs";
-import { repositoryOption, workHistoryIn } from "./work-history.mjs";
+import { repositoryOption, workHistoryIn } from "./work-history.ts";
 
 const wrappers = new Set([
   "AwaitExpression",
