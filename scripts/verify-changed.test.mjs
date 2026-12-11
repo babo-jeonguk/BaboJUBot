@@ -18,7 +18,7 @@ import { outerMarginMs } from "@babojubot/process/test-support";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormats, isTestFile } from "./test-files.mjs";
 import { fileListMs } from "./typecheck-js.mjs";
-import { gitCommandMs, plan } from "./verify-changed.mjs";
+import { checkImports, gitCommandMs, plan } from "./verify-changed.mjs";
 
 const script = fileURLToPath(new URL("./verify-changed.mjs", import.meta.url));
 
@@ -203,6 +203,23 @@ test("checks everything when a module the lint settings load changed", () => {
       ["pnpm lint", "pnpm typecheck", "pnpm check"],
       file
     );
+});
+
+test("runs a check group when a module its tests load changed, whichever group's folder holds it", () => {
+  const imports = checkImports(repositoryRoot);
+  assert.ok(
+    imports.get("rules")?.has("scripts/comment-cases.ts"),
+    [...(imports.get("rules") ?? [])].join()
+  );
+  for (const [group, modules] of imports)
+    for (const file of modules) {
+      const commands = plan([file], graph, { checkImports: imports });
+      assert.ok(
+        commands.includes(`pnpm check:${group}`) ||
+          commands.includes("pnpm check"),
+        `${group}: ${file}`
+      );
+    }
 });
 
 test("lints scripts outside packages without type-checking a package", () => {
