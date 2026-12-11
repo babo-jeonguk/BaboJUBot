@@ -57,7 +57,7 @@ export const repositoryOption = {
   additionalProperties: false,
 } satisfies Rule.RuleMetaData["schema"];
 
-/** 이력·구분선은 글을, 그리고 표시에 붙여 쓴 모양(`#` 뒤 번호, `###`, `----`)도 잡도록 표시를 앞에 붙인 글을 읽는다. */
+/** 이력은 글을, 그리고 표시에 붙여 쓴 모양(`#` 뒤 번호)도 잡도록 표시를 앞에 붙인 글을 읽는다. */
 const readings = ({ marker, lines }: CommentLines<unknown>): string[][] =>
   marker === undefined
     ? [lines]
@@ -74,17 +74,56 @@ export function historyComments<T>(
     .map((comment) => ({ kind: "history", at: comment.at }));
 }
 
-// 같은 기호 3개 이상이 줄 머리의 한 토막이면 구분선이다. 낱말에 붙은 기호(`--flag`, `***굵게`)는 글이다.
-const separatorLine = /^\s*([-=*#~_+])\1{2,}(?!\S)/u;
+// 구분선을 이루는 문장부호·상자 그림 글자.
+const symbol = /[-=*#~_+/\\;:.|^\u2010-\u2015\u2500-\u257F\u00B7\u2022]/u;
+
+/** 기호가 3개 이상 이어진 토막인지. 점만 이어진 것은 말줄임표라 4개부터다. */
+const isRun = (run: string) => run.length >= (/^\.+$/u.test(run) ? 4 : 3);
+
+/** 기호와 공백만으로 된 줄. */
+const symbolsOnly = (line: string) =>
+  [...line].every((char) => symbol.test(char) || /\s/u.test(char)) &&
+  isRun([...line].filter((char) => symbol.test(char)).join(""));
+
+/** 줄 머리의 기호 토막과 그 다음 글자. */
+function headRun(line: string): { run: string; next: string | undefined } {
+  const chars = [...line.trimStart()];
+  const end = chars.findIndex((char) => !symbol.test(char));
+  return end === -1
+    ? { run: chars.join(""), next: undefined }
+    : { run: chars.slice(0, end).join(""), next: chars[end] };
+}
+
+/** 줄 끝의 기호 토막. `<`가 앞에 붙은 토막은 화살표다. */
+function tailRun(line: string): string {
+  const chars = [...line.trimEnd()];
+  const start = chars.findLastIndex((char) => !symbol.test(char)) + 1;
+  return chars[start - 1] === "<" ? "" : chars.slice(start).join("");
+}
+
+/**
+ * 구분선 줄: 기호만으로 된 줄, 또는 머리나 끝에 기호 토막이 있는 줄. 표 행(`| --- |`)은 아니다. 글이 표시 바로 뒤에
+ * 기호로 이어지면 표시를 붙여 기호만으로 된 줄과 공백이 뒤따르는 머리 토막도 본다: `--` 표시에 붙여 쓴 `--flag`는 글이다.
+ */
+function separatorLine(text: string, marker: string | undefined): boolean {
+  if (text.trimStart().startsWith("|")) return false;
+  if (symbolsOnly(text) || isRun(headRun(text).run) || isRun(tailRun(text)))
+    return true;
+  if (marker === undefined || !symbol.test(text.charAt(0))) return false;
+  const glued = `${marker}${text}`;
+  const head = headRun(glued);
+  return (
+    symbolsOnly(glued) ||
+    (isRun(head.run) && (head.next === undefined || /\s/u.test(head.next)))
+  );
+}
 
 export function separatorComments<T>(
   comments: CommentLines<T>[]
 ): Separator<T>[] {
   return comments
     .filter((comment) =>
-      readings(comment).some((lines) =>
-        lines.some((line) => separatorLine.test(line))
-      )
+      comment.lines.some((line) => separatorLine(line, comment.marker))
     )
     .map((comment) => ({ kind: "separator", at: comment.at }));
 }
