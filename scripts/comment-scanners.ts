@@ -76,21 +76,26 @@ export function fileFormat(file: string): FileFormat | undefined {
   return byName[name] ?? byExtension[extension];
 }
 
+/**
+ * 면제(`exemptions`)가 보는 주석 자리. `file-start`는 파일 첫 글자에서 시작한 주석,
+ * `header`는 Dockerfile 머리(첫 줄부터 빈 줄·명령 전까지)의 주석이다.
+ */
+type Place = "file-start" | "header";
+type Found = ScannedComment & { place?: Place };
+
 /** 글과 그 줄 번호. 다른 파일 안에 든 셸(workflow `run`, Dockerfile `RUN`)은 `fileLine`으로 바깥 파일의 줄을 낸다. */
 class Source {
   readonly path: string;
   readonly text: string;
   readonly #fileLine: (line: number) => number;
+  readonly #embedded: boolean;
   readonly #starts: number[] = [0];
 
-  constructor(
-    file: string,
-    text: string,
-    fileLine: (line: number) => number = (line) => line
-  ) {
+  constructor(file: string, text: string, fileLine?: (line: number) => number) {
     this.path = file;
     this.text = text;
-    this.#fileLine = fileLine;
+    this.#fileLine = fileLine ?? ((line) => line);
+    this.#embedded = fileLine !== undefined;
     for (
       let at = text.indexOf("\n");
       at !== -1;
@@ -117,18 +122,17 @@ class Source {
   }
 
   /** `start`에서 시작하는 줄 주석: 표시 `marker` 뒤부터 `end`(기본은 줄 끝)까지가 글이다. */
-  lineComment(
-    start: number,
-    marker: string,
-    end = this.lineEnd(start)
-  ): ScannedComment {
+  lineComment(start: number, marker: string, end = this.lineEnd(start)): Found {
     const line = this.lineOf(start);
-    return {
+    const comment = {
       line,
       endLine: line,
       marker,
       lines: [this.text.slice(start + marker.length, end)],
     };
+    return start === 0 && !this.#embedded
+      ? { ...comment, place: "file-start" }
+      : comment;
   }
 
   /** `start`에서 연 표시(`open` 글자)와 `close`에서 닫는 표시 사이의 글. 줄마다 앞 공백과 `*` 하나를 뗀다. */
@@ -200,7 +204,7 @@ type Before = "blank" | "word" | "operator";
 
 /** 셸이 읽는 대로 따옴표·치환·산술·heredoc 본문을 건너뛰며 `#` 주석을 모은다. */
 class ShellReader {
-  readonly found: ScannedComment[] = [];
+  readonly found: Found[] = [];
   readonly #source: Source;
   readonly #heredocs: { tag: string; tabs: boolean; at: number }[] = [];
 
@@ -367,9 +371,9 @@ class ShellReader {
   }
 }
 
-function shellComments(source: Source): ScannedComment[] {
+function shellComments(source: Source): Found[] {
   const reader = new ShellReader(source);
-  reader.command(source.text.startsWith("#!") ? source.lineEnd(0) : 0);
+  reader.command(0);
   return reader.found;
 }
 
@@ -415,17 +419,13 @@ function afterRustQuote(source: Source, at: number): number {
 
 const sqlDollarQuote = /(?<![\w$])\$([A-Za-z_]\w*)?\$/uy;
 const sqlEscapeString = /(?<![\w$])[eE]'/uy;
-// drizzle 마이그레이션 실행기가 문장을 나누는 표시라 글이 아니다. 글자가 조금이라도 다르면 주석이다.
-const drizzleBreakpoint = /--> statement-breakpoint(?=\n|$)/uy;
 
 function sqlComments(source: Source): ScannedComment[] {
   const { text } = source;
   const found: ScannedComment[] = [];
   for (let at = 0; at < text.length;) {
     const dollar = matchAt(sqlDollarQuote, text, at);
-    const breakpoint = matchAt(drizzleBreakpoint, text, at);
-    if (breakpoint) at += breakpoint[0].length;
-    else if (text.startsWith("--", at)) {
+    if (text.startsWith("--", at)) {
       found.push(source.lineComment(at, "--"));
       at = source.lineEnd(at);
     } else if (text.startsWith("/*", at)) {
@@ -580,7 +580,7 @@ const wholeLineComments =
       return [{ line, endLine: line, marker: found[0], lines }];
     });
 
-const dockerDirective = /^#\s*(syntax|escape|check)\s*=/iu;
+const dockerEscapeDirective = /^\s*#\s*escape\s*=/iu;
 const dockerHeredoc = /<<-?\s*["']?[A-Za-z_]/u;
 
 /** 명령 글이 셸 형식(JSON 배열이 아님)으로 셸에 넘어가는 명령인지. */
@@ -605,27 +605,25 @@ function dockerShellForm(keyword: string, rest: string): boolean {
 }
 
 /**
- * 머리의 parser directive를 뺀 `#` 줄이 주석이다(명령의 이어지는 줄 사이에 있어도 Docker가 뺀다).
- * 셸 형식 명령의 글은 셸로 읽는다. heredoc과 다른 escape 글자는 Docker 문법이 달라 읽지 않는다.
+ * `#` 줄이 주석이다(명령의 이어지는 줄 사이에 있어도 Docker가 뺀다). 셸 형식 명령의 글은 셸로 읽는다.
+ * heredoc과, 머리에서 escape 글자를 바꾸는 directive는 Docker 문법이 달라 읽지 않는다.
  */
-function dockerfileComments(source: Source): ScannedComment[] {
-  const found: ScannedComment[] = [];
-  let directives = true;
+function dockerfileComments(source: Source): Found[] {
+  const found: Found[] = [];
+  let header = true;
   let instruction:
     { shell: boolean; pieces: { text: string; line: number }[] } | undefined;
   for (const [index, text] of source.text.split("\n").entries()) {
     const line = index + 1;
-    if (directives && dockerDirective.test(text)) {
-      if (/^#\s*escape/iu.test(text))
-        throw new CommentScanFailure("UNSUPPORTED_SHAPE", source.path, line);
-      continue;
-    }
-    directives = false;
     if (/^\s*#/u.test(text)) {
+      if (header && dockerEscapeDirective.test(text))
+        throw new CommentScanFailure("UNSUPPORTED_SHAPE", source.path, line);
       const lines = [text.slice(text.indexOf("#") + 1)];
-      found.push({ line, endLine: line, marker: "#", lines });
+      const comment = { line, endLine: line, marker: "#", lines };
+      found.push(header ? { ...comment, place: "header" } : comment);
       continue;
     }
+    header = false;
     if (dockerHeredoc.test(text))
       throw new CommentScanFailure("UNSUPPORTED_SHAPE", source.path, line);
     if (!instruction) {
@@ -901,7 +899,7 @@ function runComments(source: Source, run: unknown, at: number, shell: Shell) {
 }
 
 type Syntax = {
-  scan: (source: Source) => ScannedComment[];
+  scan: (source: Source) => Found[];
   line: readonly string[];
   block: readonly (readonly [open: string, close: string])[];
 };
@@ -933,10 +931,105 @@ export type CommentFormat = keyof typeof formats;
 
 export const commentSyntax: Readonly<Record<CommentFormat, Syntax>> = formats;
 
+type Exemption = {
+  format: CommentFormat;
+  place: Place | "anywhere";
+  shape: RegExp;
+  times: number;
+};
+
+/**
+ * 주석 문법으로 적지만 도구가 읽는 줄. 형식·자리·모양(표시까지 전체 일치)·횟수(`key` 묶음마다)가 다 맞을 때만 주석이 아니다.
+ * 스캐너는 면제를 모르고, `commentsIn`이 이 표만 보고 거른다.
+ */
+const exemptions: Exemption[] = [
+  // 셸 파일이 고르는 해석기 줄(`#!/경로`와 인수 하나).
+  {
+    format: "shell",
+    place: "file-start",
+    shape: /^#!\/\S+(?: [^\s#]+)?$/u,
+    times: 1,
+  },
+  // BuildKit parser directive(열쇠마다 한 번, 공백 없는 값). escape directive는 판독기가 멈춘다.
+  {
+    format: "dockerfile",
+    place: "header",
+    shape: /^#\s*(?<key>syntax|check)\s*=\s*\S+\s*$/iu,
+    times: 1,
+  },
+  // drizzle 마이그레이션 실행기가 문장을 나누는 표시.
+  {
+    format: "sql",
+    place: "anywhere",
+    shape: /^--> statement-breakpoint$/u,
+    times: Number.POSITIVE_INFINITY,
+  },
+];
+
+/** Docker는 머리에서 directive가 아닌 줄을 만나면 그 뒤 머리 줄도 directive로 읽지 않는다. */
+function withoutExempted(
+  format: CommentFormat,
+  found: Found[]
+): ScannedComment[] {
+  const rules = exemptions.filter((rule) => rule.format === format);
+  const used = new Map<string, number>();
+  let header = true;
+  const kept: ScannedComment[] = [];
+  for (const { place, ...comment } of found) {
+    const text = `${comment.marker ?? ""}${comment.lines.join("\n")}`;
+    const key = exemptionKey(rules, text, (rule) =>
+      placed(rule.place, place, header)
+    );
+    const times = key === undefined ? 0 : (used.get(key.name) ?? 0);
+    if (key !== undefined && times < key.rule.times) {
+      used.set(key.name, times + 1);
+      continue;
+    }
+    if (place === "header") header = false;
+    kept.push(comment);
+  }
+  return kept;
+}
+
+/** 자리와 모양이 맞는 면제와, 그 횟수를 세는 묶음 이름(면제마다, 모양의 `key`가 있으면 그 값마다). */
+function exemptionKey(
+  rules: Exemption[],
+  text: string,
+  inPlace: (rule: Exemption) => boolean
+): { rule: Exemption; name: string } | undefined {
+  for (const [index, rule] of rules.entries()) {
+    const match = inPlace(rule) ? rule.shape.exec(text) : null;
+    if (match)
+      return {
+        rule,
+        name: `${index}:${match.groups?.["key"]?.toLowerCase() ?? ""}`,
+      };
+  }
+  return undefined;
+}
+
+function placed(
+  rule: Exemption["place"],
+  place: Place | undefined,
+  header: boolean
+): boolean {
+  switch (rule) {
+    case "anywhere":
+      return true;
+    case "file-start":
+      return place === "file-start";
+    case "header":
+      return place === "header" && header;
+  }
+}
+
 /** 파일의 주석을 파일 순서로 낸다. 주석 문법이 있는 형식만 읽는다. */
 export function commentsIn(file: string, text: string): ScannedComment[] {
   const format = fileFormat(file);
   if (format === undefined || format === "code" || format === "no-comments")
     throw new CommentScanFailure("UNKNOWN_FORMAT", file, 1);
-  return formats[format].scan(new Source(file, text.replace(/\r\n/gu, "\n")));
+  return withoutExempted(
+    format,
+    formats[format].scan(new Source(file, text.replace(/\r\n/gu, "\n")))
+  );
 }
