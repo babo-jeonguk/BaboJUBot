@@ -17,7 +17,15 @@ import {
   skippedCleanupIn,
   skippedSyncCleanupIn,
 } from "./eslint-test-rules.mjs";
-import { repositoryOption, workHistoryIn } from "./work-history.ts";
+import {
+  commentLineWidth,
+  historyComments,
+  longCommentRuns,
+  maxCommentLines,
+  repositoryOption,
+  separatorComments,
+  workHistoryIn,
+} from "./comment-judgment.ts";
 
 const wrappers = new Set([
   "AwaitExpression",
@@ -2823,13 +2831,18 @@ function proseComments(sourceCode) {
     );
 }
 
-function commentLines(comment) {
-  return comment.value
-    .split("\n")
-    .map((line) =>
-      comment.type === "Block" ? line.replace(/^\s*\*?/, "") : line
-    );
-}
+/** 판정 모듈이 읽는 모양. 블록 주석은 줄 앞 `*`를 뗀다. */
+const judgedComments = (sourceCode) =>
+  proseComments(sourceCode).map((comment) => ({
+    at: comment,
+    line: comment.loc.start.line,
+    endLine: comment.loc.end.line,
+    lines: comment.value
+      .split("\n")
+      .map((line) =>
+        comment.type === "Block" ? line.replace(/^\s*\*?/, "") : line
+      ),
+  }));
 
 const noHistoryComment = {
   meta: {
@@ -2849,9 +2862,11 @@ const noHistoryComment = {
     const isHistory = workHistoryIn(repository);
     return {
       Program() {
-        for (const comment of proseComments(context.sourceCode))
-          if (isHistory(comment.value))
-            context.report({ loc: comment.loc, messageId: "history" });
+        for (const { at } of historyComments(
+          judgedComments(context.sourceCode),
+          isHistory
+        ))
+          context.report({ loc: at.loc, messageId: "history" });
       },
     };
   },
@@ -2870,21 +2885,14 @@ const noSeparatorComment = {
   create(context) {
     return {
       Program() {
-        for (const comment of proseComments(context.sourceCode))
-          if (
-            commentLines(comment).some((line) =>
-              /^\s*([-=*#~_+])\1{2,}/u.test(line)
-            )
-          )
-            context.report({ loc: comment.loc, messageId: "separator" });
+        for (const { at } of separatorComments(
+          judgedComments(context.sourceCode)
+        ))
+          context.report({ loc: at.loc, messageId: "separator" });
       },
     };
   },
 };
-
-const maxCommentLines = 3;
-// prettier는 주석을 접지 않으므로, 한 줄로 이어 붙인 긴 주석도 이 폭마다 한 줄로 센다.
-const commentLineWidth = 120;
 
 const maxCommentLinesRule = {
   meta: {
@@ -2901,28 +2909,14 @@ const maxCommentLinesRule = {
   create(context) {
     return {
       Program() {
-        // 줄이 이어진 주석(블록 하나, 또는 바로 다음 줄로 이어지는 주석들)을 한 덩어리로 센다. 빈 줄은 0줄이다.
-        const runs = [];
-        for (const comment of proseComments(context.sourceCode)) {
-          const last = runs.at(-1);
-          const lines = commentLines(comment).reduce(
-            (sum, line) =>
-              sum + Math.ceil(line.trim().length / commentLineWidth),
-            0
-          );
-          if (last && comment.loc.start.line <= last.end + 1) {
-            last.lines += lines;
-            last.end = comment.loc.end.line;
-          } else
-            runs.push({ first: comment, lines, end: comment.loc.end.line });
-        }
-        for (const run of runs)
-          if (run.lines > maxCommentLines)
-            context.report({
-              loc: run.first.loc,
-              messageId: "tooLong",
-              data: { count: String(run.lines) },
-            });
+        for (const { at, count } of longCommentRuns(
+          judgedComments(context.sourceCode)
+        ))
+          context.report({
+            loc: at.loc,
+            messageId: "tooLong",
+            data: { count: String(count) },
+          });
       },
     };
   },

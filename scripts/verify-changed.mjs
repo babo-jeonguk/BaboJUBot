@@ -31,7 +31,7 @@ const sharedSettings = new Set([
   "scripts/eslint-product-rules.mjs",
   "scripts/eslint-imports.mjs",
   "scripts/package-exports.ts",
-  "scripts/work-history.ts",
+  "scripts/comment-judgment.ts",
 ]);
 
 const lintExtensions = new Set(codeFormatNames.map((format) => `.${format}`));

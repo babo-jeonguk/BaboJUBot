@@ -785,6 +785,12 @@ permissions:
     resource: "*/packages/process/src/within-support.ts"
     effect: deny
   - action: edit
+    resource: "scripts/comment-judgment.ts"
+    effect: deny
+  - action: edit
+    resource: "*/scripts/comment-judgment.ts"
+    effect: deny
+  - action: edit
     resource: "scripts/eslint-imports.mjs"
     effect: deny
   - action: edit
@@ -819,12 +825,6 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/scripts/test-suites.ts"
-    effect: deny
-  - action: edit
-    resource: "scripts/work-history.ts"
-    effect: deny
-  - action: edit
-    resource: "*/scripts/work-history.ts"
     effect: deny
   - action: edit
     resource: "vitest.reports.ts"
