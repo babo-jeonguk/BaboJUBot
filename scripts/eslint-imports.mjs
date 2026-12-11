@@ -248,6 +248,16 @@ const same = (origin, expected) =>
 
 const madeRequire = { module: "module", path: ["createRequire()"] };
 
+// 호출 결과(태그 붙은 템플릿 포함)는 부른 함수의 출처 끝에 `()`를 붙여 적는다(createRequire(…)가 만든 함수는 `createRequire()`,
+// `test.extend(…)`의 결과는 `test.extend()`, `` it.each`…` ``의 결과는 `it.each()`).
+const calledOrigin = (callee) =>
+  callee && callee.path.length > 0
+    ? canonical({
+        ...callee,
+        path: [...callee.path.slice(0, -1), `${callee.path.at(-1)}()`],
+      })
+    : undefined;
+
 /**
  * 식이 어디서 왔는가. 가져온 모듈에서 왔으면 `{ module, path }`(모듈 이름은 `node:`를 뗌), 가려지지 않은 전역에서 왔으면
  * `{ global, path }`, 알 수 없으면(지역 값, 매개변수, 계산한 이름) `undefined`. `scope`는 `node`가 있는 자리의 scope다.
@@ -274,15 +284,10 @@ export function originOf(scope, node, depth = 0) {
     case "CallExpression": {
       const loaded = loadOf(scope, node, depth + 1);
       if (loaded) return moduleOrigin(loaded.source);
-      // 호출 결과는 부른 함수의 출처 끝에 `()`를 붙여 적는다(createRequire(…)가 만든 함수는 `createRequire()`, `test.extend(…)`의 결과는 `test.extend()`).
-      const callee = originOf(scope, node.callee, depth + 1);
-      return callee && callee.path.length > 0
-        ? canonical({
-            ...callee,
-            path: [...callee.path.slice(0, -1), `${callee.path.at(-1)}()`],
-          })
-        : undefined;
+      return calledOrigin(originOf(scope, node.callee, depth + 1));
     }
+    case "TaggedTemplateExpression":
+      return calledOrigin(originOf(scope, node.tag, depth + 1));
     case "Identifier": {
       const variable = variableIn(scope, node.name);
       if (!variable) {
