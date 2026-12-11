@@ -270,6 +270,9 @@ export default defineConfig([
       `packages/files/**/*.${codeFormats}`,
       `packages/process/**/*.${codeFormats}`,
       `packages/runtime/**/*.${codeFormats}`,
+      `scripts/**/*.${codeFormats}`,
+      `.agents/**/*.${codeFormats}`,
+      `*.${codeFormats}`,
     ],
     plugins: { product: productRules },
     rules: {
