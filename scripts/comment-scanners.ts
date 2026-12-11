@@ -261,14 +261,43 @@ const powershellComments = (source: Source): Found[] =>
     ...markedLines(source, "#"),
   ]);
 
-/** HTML 주석, `<!`·`<?`·이름 없는 `</`로 여는 bogus comment, `<script>`·`<style>`·속성 값 속 `/* *\/`·`//`. */
-const htmlComments = (source: Source): Found[] =>
-  withoutCovered(source, [
+// 속성 값은 문자 참조를 풀어 읽으므로 `/`를 번호로 적은 참조 둘도 `//`가 된다. 주석 표시 글자를 내는 참조는 표시를 글자로 찾을 수 없어 멈춘다.
+const markerReference =
+  /&(?:#(?<decimal>\d+)|#[xX](?<hex>[0-9a-fA-F]+)|(?<name>sol|ast|midast|lt|LT|gt|GT|excl));?/gu;
+const markerCharacters = new Set(["/", "*", "<", ">", "!", "-"]);
+const htmlCloseComment = /^(?:[^\n]*\*\/)?[ \t]*-->/gmu;
+
+/**
+ * HTML 주석, `<!`·`<?`·이름 없는 `</`로 여는 bogus comment, `<script>`·`<style>`·속성 값 속 `/* *\/`·`//`,
+ * 고전 script의 HTML 꼴 주석(줄에서 공백이나 닫힌 블록 주석 뒤에 온 `-->`부터 줄 끝까지).
+ */
+function htmlComments(source: Source): Found[] {
+  for (const reference of source.text.matchAll(markerReference)) {
+    const { decimal, hex, name } = reference.groups ?? {};
+    const code =
+      decimal === undefined
+        ? hex === undefined
+          ? undefined
+          : Number.parseInt(hex, 16)
+        : Number.parseInt(decimal, 10);
+    if (
+      name !== undefined ||
+      (code !== undefined && markerCharacters.has(String.fromCodePoint(code)))
+    )
+      source.fail("UNSUPPORTED_SHAPE", reference.index);
+  }
+  return withoutCovered(source, [
     ...markedBlocks(source, /<!--/gu, "-->"),
     ...markedBlocks(source, /<!|<\?|<\/(?![A-Za-z>])/gu, ">"),
     ...markedBlocks(source, /\/\*/gu, "*/"),
     ...markedLines(source, "//"),
+    ...[...source.text.matchAll(htmlCloseComment)].map((match) => {
+      const start = match.index + match[0].length - "-->".length;
+      const end = source.lineEnd(start);
+      return { start, end, comment: source.lineComment(start, "-->", end) };
+    }),
   ]);
+}
 
 const rustRawString = /(?<!\w)[bc]?r(#*)"/uy;
 
