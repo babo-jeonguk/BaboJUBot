@@ -46,17 +46,21 @@ const lint = (...files) =>
 const typecheck = (name, kind = "") =>
   `pnpm --filter ${name} run typecheck${kind ? `:${kind}` : ""}`;
 const docs = "pnpm check:docs";
+const comments = "pnpm check:comments";
 const outsidePackages = ["pnpm typecheck:tools", "pnpm typecheck:js"];
 const rules = "pnpm check:rules";
 const agents = "pnpm check:agents";
 const scripts = "pnpm check:scripts";
 
 test("runs only the document check for document changes", () => {
-  assert.deepEqual(plan(["README.md", "docs/agents/worker.md"], graph), [docs]);
+  assert.deepEqual(plan(["README.md", "docs/agents/worker.md"], graph), [
+    docs,
+    comments,
+  ]);
 });
 
 test("runs only the document check when nothing changed", () => {
-  assert.deepEqual(plan([], graph), [docs]);
+  assert.deepEqual(plan([], graph), [docs, comments]);
 });
 
 test("type-checks only the test side when only tests changed", () => {
@@ -65,6 +69,7 @@ test("type-checks only the test side when only tests changed", () => {
     typecheck("@babojubot/server", "test"),
     ...outsidePackages,
     docs,
+    comments,
   ]);
 });
 
@@ -75,6 +80,7 @@ test("type-checks the changed package and every package that uses it when produc
     typecheck("@babojubot/server"),
     ...outsidePackages,
     docs,
+    comments,
   ]);
 });
 
@@ -88,6 +94,7 @@ test("follows users of users", () => {
     typecheck("@babojubot/web"),
     ...outsidePackages,
     docs,
+    comments,
     rules,
     agents,
     scripts,
@@ -102,6 +109,7 @@ test("type-checks the test side of users when a shared test helper changed", () 
     typecheck("@babojubot/web", "test"),
     ...outsidePackages,
     docs,
+    comments,
     rules,
     agents,
     scripts,
@@ -118,6 +126,7 @@ test("a full type check wins over a test-side one for the same package", () => {
       typecheck("@babojubot/web"),
       ...outsidePackages,
       docs,
+      comments,
       rules,
       agents,
       scripts,
@@ -135,6 +144,7 @@ test("treats package settings outside src as product changes", () => {
       typecheck("@babojubot/web"),
       ...outsidePackages,
       docs,
+      comments,
     ]
   );
 });
@@ -202,6 +212,7 @@ test("lints scripts outside packages without type-checking a package", () => {
       lint(".agents/scripts/run-worker.ts", "scripts/ci-changes.mjs"),
       ...outsidePackages,
       docs,
+      comments,
       agents,
       scripts,
     ]
@@ -224,7 +235,7 @@ test("runs the lint rule tests when a lint rule or its test changed", () => {
   ])
     assert.deepEqual(
       plan([file], graph),
-      [lint(file), ...outsidePackages, docs, rules],
+      [lint(file), ...outsidePackages, docs, comments, rules],
       file
     );
 });
@@ -232,10 +243,12 @@ test("runs the lint rule tests when a lint rule or its test changed", () => {
 test("runs the worker tests when the agent tools changed", () => {
   assert.deepEqual(plan([".agents/agents/dev-worker.md"], graph), [
     docs,
+    comments,
     agents,
   ]);
   assert.deepEqual(plan([".opencode/agents/dev-worker.md"], graph), [
     docs,
+    comments,
     agents,
   ]);
 });
@@ -243,12 +256,14 @@ test("runs the worker tests when the agent tools changed", () => {
 test("runs the script tests when a script or the CI workflow changed", () => {
   assert.deepEqual(plan([".github/workflows/scaffold.yml"], graph), [
     docs,
+    comments,
     scripts,
   ]);
   assert.deepEqual(plan(["scripts/live/check-server.mjs"], graph), [
     lint("scripts/live/check-server.mjs"),
     ...outsidePackages,
     docs,
+    comments,
     scripts,
   ]);
 });
@@ -261,6 +276,7 @@ test("runs the rule, worker and script tests when a package the root uses change
     typecheck("@babojubot/web"),
     ...outsidePackages,
     docs,
+    comments,
     rules,
     agents,
     scripts,
@@ -298,6 +314,7 @@ test("with tests, runs the tests of the changed packages and the packages that u
       typecheck("@babojubot/server"),
       ...outsidePackages,
       docs,
+      comments,
       "pnpm --filter @babojubot/core --filter @babojubot/server run test",
     ]
   );
@@ -311,6 +328,7 @@ test("with tests, runs the tests of the changed packages and the packages that u
       typecheck("@babojubot/web", "test"),
       ...outsidePackages,
       docs,
+      comments,
       rules,
       agents,
       scripts,
@@ -329,7 +347,14 @@ test("with tests, runs the root tests when a root test or its script changed", (
   ])
     assert.deepEqual(
       plan([file], graph, { tests: true }),
-      [lint(file), ...outsidePackages, docs, scripts, "pnpm test:root"],
+      [
+        lint(file),
+        ...outsidePackages,
+        docs,
+        comments,
+        scripts,
+        "pnpm test:root",
+      ],
       file
     );
 });
@@ -337,6 +362,7 @@ test("with tests, runs the root tests when a root test or its script changed", (
 test("with tests, runs no test for document changes and every test for shared settings", () => {
   assert.deepEqual(plan(["docs/agents/worker.md"], graph, { tests: true }), [
     docs,
+    comments,
   ]);
   assert.deepEqual(plan(["pnpm-lock.yaml"], graph, { tests: true }), [
     "pnpm lint",
@@ -368,6 +394,7 @@ test("does not lint deleted files but still type-checks their package", () => {
       typecheck("@babojubot/server"),
       ...outsidePackages,
       docs,
+      comments,
     ]
   );
 });
@@ -388,6 +415,7 @@ test("lints each file once, in path order", () => {
       typecheck("@babojubot/server"),
       ...outsidePackages,
       docs,
+      comments,
     ]
   );
 });
@@ -401,6 +429,7 @@ test("type-checks the JS files when a code file or a tsconfig changed, also when
       typecheck("@babojubot/server"),
       ...outsidePackages,
       docs,
+      comments,
     ]
   );
   assert.deepEqual(plan(["packages/core/tsconfig.js.json"], graph), [
@@ -408,10 +437,11 @@ test("type-checks the JS files when a code file or a tsconfig changed, also when
     typecheck("@babojubot/server"),
     ...outsidePackages,
     docs,
+    comments,
   ]);
   assert.deepEqual(
     plan(["scripts/fixtures/test-exit-code/tsconfig.json"], graph),
-    [...outsidePackages, docs, scripts]
+    [...outsidePackages, docs, comments, scripts]
   );
 });
 
@@ -420,12 +450,13 @@ test("type-checks the JS files when a config the JS check reads changed, whateve
   assert.deepEqual(plan(["alternate-tsconfig.json"], graph), [
     ...outsidePackages,
     docs,
+    comments,
   ]);
   assert.deepEqual(
     plan(["config/strict.json"], graph, {
       configInputs: new Set(["tsconfig.json", "config/strict.json"]),
     }),
-    [...outsidePackages, docs]
+    [...outsidePackages, docs, comments]
   );
 });
 
@@ -434,6 +465,7 @@ test("does not lint files ESLint does not read", () => {
     typecheck("@babojubot/core"),
     typecheck("@babojubot/server"),
     docs,
+    comments,
   ]);
 });
 
@@ -606,6 +638,7 @@ ownedTest(
       "pnpm typecheck:tools",
       "pnpm typecheck:js",
       "pnpm check:docs",
+      "pnpm check:comments",
     ]);
   }
 );
@@ -632,6 +665,7 @@ ownedTest(
       "pnpm typecheck:tools",
       "pnpm typecheck:js",
       "pnpm check:docs",
+      "pnpm check:comments",
       "pnpm --filter @x/a --filter @x/b run test",
     ]);
   }
