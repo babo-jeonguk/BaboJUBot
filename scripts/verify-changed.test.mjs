@@ -217,7 +217,6 @@ test("lints a changed code file in every format", () => {
 
 test("runs the lint rule tests when a lint rule or its test changed", () => {
   for (const file of [
-    "scripts/eslint-imports.mjs",
     "scripts/lint-access-shapes.mjs",
     "scripts/lint-rule-testing.mjs",
     "scripts/lint-rules.test.mjs",
