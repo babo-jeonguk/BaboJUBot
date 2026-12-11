@@ -490,6 +490,21 @@ test("YAML: comments outside strings and block scalars, and shell comments in ea
     []
   );
   assert.deepEqual(
+    scan(".github/workflows/c.yml", [
+      "x: &j",
+      "  runs-on: ubuntu-24.04",
+      "  steps: &s",
+      "    - run: |",
+      "        echo a # shared",
+      "jobs:",
+      "  a: *j",
+      "  b:",
+      "    runs-on: windows-latest",
+      "    steps: *s",
+    ]),
+    [{ line: 5, endLine: 5, lines: [" shared"] }]
+  );
+  assert.deepEqual(
     scan(".github/actions/setup/action.yml", [
       "runs:",
       "  using: composite",
@@ -576,19 +591,6 @@ test("a scan fails at the line of a shape it cannot read instead of passing it",
     [
       ".github/workflows/a.yml",
       [
-        "x: &s",
-        "  - run: echo a",
-        "jobs:",
-        "  a:",
-        "    runs-on: ubuntu-24.04",
-        "    steps: *s",
-      ],
-      "UNSUPPORTED_SHAPE",
-      6,
-    ],
-    [
-      ".github/workflows/a.yml",
-      [
         "jobs:",
         "  a:",
         "    runs-on: ubuntu-24.04",
@@ -600,9 +602,17 @@ test("a scan fails at the line of a shape it cannot read instead of passing it",
     ],
     [
       ".github/workflows/a.yml",
-      ["x: &j", "  runs-on: ubuntu-24.04", "jobs:", "  a: *j"],
+      [
+        "x: &j",
+        "  runs-on: ubuntu-24.04",
+        "jobs:",
+        "  a:",
+        "    <<: *j",
+        "    steps:",
+        "      - run: echo a",
+      ],
       "UNSUPPORTED_SHAPE",
-      4,
+      5,
     ],
     [
       ".github/actions/setup/action.yml",
