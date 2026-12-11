@@ -307,11 +307,16 @@ const commentCleanedPlaces = [
   "apps/web/src/lint-sample.ts",
   "apps/web/src/lint-sample.tsx",
   "apps/web/e2e/lint-sample.spec.ts",
-];
-const commentUncleanedPlaces = [
   "scripts/lint-sample.mjs",
+  "scripts/lint-sample.test.mjs",
+  "scripts/live/lint-sample.mjs",
+  "scripts/test-fixtures/lint-sample.mjs",
   ".agents/scripts/lint-sample.ts",
+  ".agents/scripts/lint-sample.test.ts",
+  ".agents/skills/reference-first/scripts/lint-sample.ts",
+  "lint-sample.config.js",
 ];
+const commentUncleanedPlaces = ["docker/runner/lint-sample.mjs"];
 
 const historyComments = {
   "an issue number": "// 이 값은 30초다(#270).\n",
