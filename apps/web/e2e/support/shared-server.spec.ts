@@ -78,6 +78,7 @@ test("the shared server finishes its cleanup when the run passes", async ({
 }) => {
   const { code, output, state, reportFile } = await runShared(owner, "none");
   expect(code, output).toBe(0);
+  expect(state?.cleanup, output).toEqual({ ended: true });
   expect(testCounts(reportFile), output).toEqual({
     expected: 1,
     unexpected: 0,
@@ -94,6 +95,7 @@ test("the shared server finishes its cleanup and the run keeps the failure when 
   expect(code, output).toBe(1);
   // 기록된 실패는 본문이 일부러 낸 것 하나이고, 러너가 알린 오류도 그 시험의 하나뿐이다.
   expect(state?.failures, output).toEqual([{ code: "BODY_FAILED" }]);
+  expect(state?.cleanup, output).toEqual({ ended: true });
   const report = readReport(reportFile);
   expect(report.errors, output).toEqual([]);
   expect(
@@ -117,7 +119,9 @@ test("the shared server finishes its cleanup and the run keeps the failure when 
   const { code, output, state, reportFile } = await runShared(owner, "setup");
   expect(code, output).toBe(1);
   // 기록된 실패는 setup이 일부러 낸 것 하나이고, 러너가 알린 오류도 실행 전체의 그 하나뿐이다(시험은 돌지 않았다).
+  // 범위는 정리 실패를 setup 실패와 한 묶음으로 거절해 러너 오류 수로는 드러나지 않으므로 정리 결과를 따로 본다.
   expect(state?.failures, output).toEqual([{ code: "SETUP_FAILED" }]);
+  expect(state?.cleanup, output).toEqual({ ended: true });
   const report = readReport(reportFile);
   expect(report.errors, output).toHaveLength(1);
   expect(resultsOf(report.suites), output).toEqual([]);

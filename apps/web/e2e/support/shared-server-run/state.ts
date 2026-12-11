@@ -24,13 +24,19 @@ export class SharedRunFailure extends Error {
   }
 }
 
-/** setup이 띄운 공용 서버와, 안쪽 실행이 일부러 낸 실패(낸 차례대로). */
+/** 공용 서버 정리의 결과. 실패했으면 그 실패 나무의 노드마다 종류(class 이름)와 code(있으면)를 나무 차례대로 적는다. */
+export type SharedCleanup =
+  | { ended: true }
+  | { ended: false; failures: { kind: string; code?: string }[] };
+
+/** setup이 띄운 공용 서버, 안쪽 실행이 일부러 낸 실패(낸 차례대로), 정리가 끝나면 그 결과. */
 export type SharedRunState = {
   url: string;
   pid: number;
   postgresPid: number;
   folder: string;
   failures: { code: SharedRunFailureCode }[];
+  cleanup?: SharedCleanup;
 };
 
 export const stateFile = () => process.env.SHARED_SERVER_RUN_STATE!;
