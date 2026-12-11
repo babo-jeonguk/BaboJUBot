@@ -1791,7 +1791,7 @@ test("test code may not mark a test as unfinished", async () => {
 
 const titleRules = ["tests/no-history-title"];
 
-test("a test or group title may not carry work history", async () => {
+test("a test, group or step title may not carry work history", async () => {
   const shapes = {
     "an issue number in a test": `test("saves (#270)", async () => {\n  await save();\n});\n`,
     "a PR number in a group": `describe("saving (PR #132 SPEC-01)", () => {});\n`,
@@ -1804,6 +1804,7 @@ test("a test or group title may not carry work history", async () => {
     "a describe.each title": `describe.each([1, 2])("store %s (#159)", () => {});\n`,
     "a skipIf title": `it.skipIf(process.platform === "win32")("saves (#209)", async () => {\n  await save();\n});\n`,
     "a Playwright serial group": `import { test } from "@playwright/test";\ntest.describe.serial("saving (#61)", () => {});\n`,
+    "a Playwright step": `import { test } from "@playwright/test";\ntest("saves", async () => {\n  await test.step("open (#61)", async () => {\n    await open();\n  });\n});\n`,
     "a node:test title": `import { test } from "node:test";\ntest("saves (#270)", async () => {\n  await save();\n});\n`,
     "a test a workspace package extends": `import { settingsTest } from "@babojubot/process/testing";\nsettingsTest("saves (#270)", async () => {\n  await save();\n});\n`,
   };
