@@ -29,6 +29,12 @@ const workflow = fileURLToPath(
 const diff = (...entries: string[][]) =>
   entries.map((fields) => `${fields.join("\0")}\0`).join("");
 
+const annotationHeads = (stdout: string) =>
+  stdout
+    .split("\n")
+    .filter((line) => line.startsWith("::error"))
+    .map((line) => line.slice(0, line.indexOf("::", 2)));
+
 const check = (input: string) => {
   const result = spawnSync(process.execPath, [script], {
     input,
@@ -105,13 +111,10 @@ test("the command names each new JavaScript file and fails, and passes when ther
     diff(["A", "scripts/new.mjs"], ["A", "a folder/b.cjs"], ["A", "c.ts"])
   );
   assert.equal(refused.status, 1, refused.stderr);
-  assert.deepEqual(
-    refused.stdout
-      .split("\n")
-      .filter((line) => line.startsWith("::error"))
-      .map((line) => line.slice(0, line.indexOf("::", 2))),
-    ["::error file=scripts/new.mjs", "::error file=a folder/b.cjs"]
-  );
+  assert.deepEqual(annotationHeads(refused.stdout), [
+    "::error file=scripts/new.mjs",
+    "::error file=a folder/b.cjs",
+  ]);
   assert.match(refused.stdout, /TypeScript/);
 
   const passed = check(diff(["M", "scripts/gh-post.mjs"], ["A", "c.ts"]));
@@ -282,7 +285,9 @@ test(
       repo.add("new.mjs");
       const refused = await runDiffStep(owner, repo.cwd, repo.base);
       assert.equal(refused.status, 1, refused.stdout + refused.stderr);
-      assert.match(refused.stdout, /^::error file=new\.mjs::/m);
+      assert.deepEqual(annotationHeads(refused.stdout), [
+        "::error file=new.mjs",
+      ]);
     }, stepOwner)
 );
 
@@ -308,7 +313,11 @@ test(
           1,
           `${base}: ${refused.stdout}${refused.stderr}`
         );
-        assert.match(refused.stdout, /^::error file=new\.mjs::/m, `${base}`);
+        assert.deepEqual(
+          annotationHeads(refused.stdout),
+          ["::error file=new.mjs"],
+          `${base}`
+        );
         assert.match(refused.outputs, /^code=true\nfiles=true$/m, `${base}`);
       }
     }, stepOwner)

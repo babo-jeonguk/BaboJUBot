@@ -106,24 +106,28 @@ test("runs every step and cleans up once without a stop", () =>
 
 test("fails and still cleans up when a step fails", () =>
   withOwner(async (owner) => {
+    const openFailure = new Error("could not open");
     const { events, ops } = fakeRun(owner, {
-      open: () => Promise.reject(new Error("could not open")),
+      open: () => Promise.reject(openFailure),
     });
     const { code, failures } = await flow(owner, ops);
     assert.equal(code, 1);
-    assert.deepEqual(messagesOf(failures), ["could not open"]);
+    const [failure, ...rest] = failures;
+    assert.equal(failure, openFailure);
+    assert.deepEqual(rest, []);
     assert.equal(events.at(-1), "removeFolder");
     assert.equal(events.filter((event) => event === "removeFolder").length, 1);
   }));
 
 test("still stops the left Postgres and the servers when closing the database fails, and reports both", () =>
   withOwner(async (owner) => {
+    const closeFailure = new Error("could not close");
+    const notClean = new Error("not a clean start");
     const { events, ops } = fakeRun(owner, {
-      close: () => Promise.reject(new Error("could not close")),
+      close: () => Promise.reject(closeFailure),
     });
     ops.expectCleanStart = (label) => {
-      if (label === "open after another killed server")
-        throw new Error("not a clean start");
+      if (label === "open after another killed server") throw notClean;
     };
     const { code, failures } = await flow(owner, ops);
     assert.equal(code, 1);
@@ -132,10 +136,10 @@ test("still stops the left Postgres and the servers when closing the database fa
       "stop left Postgres",
       "stop servers",
     ]);
-    assert.match(
-      messagesOf(failures).join("\n"),
-      /not a clean start[\s\S]*could not close/
-    );
+    const [stepFailure, cleanupFailure, ...rest] = failures;
+    assert.equal(stepFailure, notClean);
+    assert.equal(cleanupFailure, closeFailure);
+    assert.deepEqual(rest, []);
   }));
 
 test("gives up after the stop grace when a step never finishes", (t) => {
@@ -213,11 +217,5 @@ function fakeRun(owner, overrides = {}) {
   };
   return { events, ops, stop, reached };
 }
-
-const messagesOf = (failures) =>
-  failures.map((failure) => {
-    assert.ok(failure instanceof Error, String(failure));
-    return failure.message;
-  });
 
 const after = (events, marker) => events.slice(events.indexOf(marker) + 1);

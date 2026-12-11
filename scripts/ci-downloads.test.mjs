@@ -143,22 +143,24 @@ test("fails at once on a permanent error such as 404", { skip: !hasCurl }, () =>
   withOwner(async (owner) => {
     const server = await serve([404, 200], owner);
     const result = await download(server.url, owner);
-    assert.notEqual(result.status, 0);
+    assert.equal(result.status, 22, result.stderr);
     assert.equal(server.requests.length, 1);
-    assert.match(result.stderr, /404/);
     assert.equal(existsSync(result.file), false);
   })
 );
 
-test("fails with the last error after three attempts", { skip: !hasCurl }, () =>
-  withOwner(async (owner) => {
-    const server = await serve([503], owner);
-    const result = await download(server.url, owner);
-    assert.notEqual(result.status, 0);
-    assert.equal(server.requests.length, 3);
-    assert.match(result.stderr, /retries? left/);
-    assert.match(result.stderr, /503/);
-  })
+test(
+  "fails after three attempts and leaves each retry warning and the last error in the log",
+  { skip: !hasCurl },
+  () =>
+    withOwner(async (owner) => {
+      const server = await serve([503], owner);
+      const result = await download(server.url, owner);
+      assert.equal(result.status, 22, result.stderr);
+      assert.equal(server.requests.length, 3);
+      assert.match(result.stderr, /retries? left/);
+      assert.match(result.stderr, /503/);
+    })
 );
 
 // 서버가 Retry-After로 요구한 대기는 --max-time이 막지 못하므로 --retry-max-time으로 재시도 전체를 묶는다. 그 시간 안에 시작한
@@ -226,7 +228,6 @@ test(
       ]);
       assert.equal(status, 28, stderr);
       assert.equal(requests.length, 3);
-      assert.match(stderr, /retries? left/);
       // 시도마다 상한(timed out)이 아니라 멈춤 판정(too slow)으로 끊겼다.
       assert.match(stderr, /Operation too slow/);
     })

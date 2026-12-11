@@ -492,7 +492,11 @@ test("record-cli's proxy never takes a request that has no target", async () => 
       eventMs,
       "the proxy did not close the connection after its answer"
     );
-    assert.match(connection.reply(), /^HTTP\/1\.1 400 /);
+    const reply = connection.reply();
+    assert.deepEqual(
+      reply.slice(0, reply.indexOf("\r\n")).split(" ").slice(0, 2),
+      ["HTTP/1.1", "400"]
+    );
     run.child.stdin.end();
     assert.equal(await run.ended(), 3, run.stderr());
     assert.deepEqual(

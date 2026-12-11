@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -572,7 +572,14 @@ test(
       assert.equal(skipped.status, 0, skipped.stderr);
       const failing = await run("fixture-fail", "fails.test.mjs");
       assert.equal(failing.status, 1);
-      assert.match(failing.stdout, /✖ breaks/);
+      assert.deepEqual(
+        JSON.parse(
+          readFileSync(path.join(dir, "fixture-fail.json"), "utf8")
+        ).testResults.map((file) =>
+          file.assertionResults.map((t) => [t.fullName, t.status])
+        ),
+        [[["breaks", "failed"]]]
+      );
       // 미완성 표시(todo)는 lint가 시험 코드에서 막으므로 저장소의 시험 입력에 두지 않고 여기서 만든다. `node --test`와 달리 todo 시험의
       // 실패도 실행을 실패시키고, 보고서에는 todo로 남겨 검사기가 거부한다.
       const unfinished = path.join(dir, "unfinished.test.mjs");
@@ -622,9 +629,7 @@ test(
         "passes.test.mjs"
       );
       assert.equal(local.status, 0, local.stderr);
-      assert.throws(() =>
-        readFileSync(path.join(dir, "fixture-local.json"), "utf8")
-      );
+      assert.equal(existsSync(path.join(dir, "fixture-local.json")), false);
       const unreported = await runIn(
         { ...childEnv(""), BABOJUBOT_REQUIRE_TEST_REPORTS: "1" },
         "fixture-unreported",

@@ -71,6 +71,20 @@ async function serve(owner: ResourceOwner, args: string[]) {
   );
 }
 
+function errorType(text: string): unknown {
+  const answer: unknown = JSON.parse(text);
+  assert.ok(
+    typeof answer === "object" &&
+      answer !== null &&
+      "error" in answer &&
+      typeof answer.error === "object" &&
+      answer.error !== null &&
+      "type" in answer.error,
+    text
+  );
+  return answer.error.type;
+}
+
 async function post(url: string, body: string) {
   const answer = await fetch(`${url}/chat/completions`, {
     method: "POST",
@@ -186,7 +200,7 @@ test("answers 400 to a request without a message list or with a stream flag that
     ]) {
       const answer = await post(url, body);
       assert.equal(answer.status, 400, `${body}: ${answer.text}`);
-      assert.match(answer.text, /"type":"invalid_request_error"/, body);
+      assert.equal(errorType(answer.text), "invalid_request_error", body);
     }
   });
 });

@@ -4,20 +4,27 @@ import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { withOwner } from "@babojubot/process/test-cleanup";
+import {
+  TestResourceFailure,
+  withOwner,
+} from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./check-server.mjs";
 
 /** `owner`가 있으면 서버가 제품 폴더를 받는 순간 그 폴더의 지우기를 시험의 소유자에게 맡긴다(닫기가 실패해 폴더가 남는 시험). */
 function resources(failing = [], owner) {
   const closed = [];
   const opened = {};
+  const closeFailures = Object.fromEntries(
+    failing.map((name) => [name, new Error(`${name} close failed`)])
+  );
   const closer = (name) => async () => {
     closed.push(name);
-    if (failing.includes(name)) throw new Error(`${name} close failed`);
+    if (Object.hasOwn(closeFailures, name)) throw closeFailures[name];
   };
   return {
     closed,
     opened,
+    closeFailures,
     options: {
       prefix: "babojubot-check-server-",
       openDatabase: async () => ({ close: closer("database") }),
@@ -43,17 +50,21 @@ test("a finished check closes the server and the database and removes the folder
 
 test("a failing server close still closes the database and keeps the folder, and the check failure stays visible", async () => {
   await withOwner(async (owner) => {
-    const { closed, opened, options } = resources(["server"], owner);
+    const { closed, opened, closeFailures, options } = resources(
+      ["server"],
+      owner
+    );
+    const checkFailure = new Error("check failed");
     await assert.rejects(
       withCheckServer(options, () => {
-        throw new Error("check failed");
+        throw checkFailure;
       }),
       (error) => {
-        assert.ok(error instanceof AggregateError);
-        assert.deepEqual(
-          error.errors.map((each) => each.message),
-          ["check failed", "server close failed"]
-        );
+        assert.ok(error instanceof AggregateError, String(error));
+        const [first, second, ...rest] = error.errors;
+        assert.equal(first, checkFailure);
+        assert.equal(second, closeFailures.server);
+        assert.deepEqual(rest, []);
         return true;
       }
     );
@@ -64,11 +75,15 @@ test("a failing server close still closes the database and keeps the folder, and
 
 test("a failing database close after a passed check is reported and the folder is kept", async () => {
   await withOwner(async (owner) => {
-    const { closed, opened, options } = resources(["database"], owner);
+    const { closed, opened, closeFailures, options } = resources(
+      ["database"],
+      owner
+    );
     await assert.rejects(
       withCheckServer(options, () => "checked"),
-      {
-        message: "database close failed",
+      (error) => {
+        assert.equal(error, closeFailures.database);
+        return true;
       }
     );
     assert.deepEqual(closed, ["server", "database"]);
@@ -80,18 +95,19 @@ test("a failing database close after a passed check is reported and the folder i
 test("a server that does not start still closes the database, reports the start failure and keeps the folder", async () => {
   await withOwner(async (owner) => {
     const { closed, opened, options } = resources([], owner);
+    const notStarted = new Error("server did not start");
     await assert.rejects(
       withCheckServer(
         {
           ...options,
           startServer: async (started) => {
             await options.startServer(started);
-            throw new Error("server did not start");
+            throw notStarted;
           },
         },
         () => assert.fail("the check ran without a server")
       ),
-      (error) => startFailure(error, "server did not start", "the check server")
+      (error) => startFailure(error, notStarted, "the check server")
     );
     assert.deepEqual(closed, ["database"]);
     assert.ok(opened.workspace, "the server was not started with a workspace");
@@ -102,6 +118,7 @@ test("a server that does not start still closes the database, reports the start 
 test("a database that does not open reports the failure and makes no folder", async () => {
   await withOwner(async (owner) => {
     const { closed, options } = resources();
+    const notOpened = new Error("database did not open");
     const before = new Set(
       readdirSync(tmpdir()).filter((name) => name.startsWith(options.prefix))
     );
@@ -109,7 +126,7 @@ test("a database that does not open reports the failure and makes no folder", as
       {
         ...options,
         openDatabase: async () => {
-          throw new Error("database did not open");
+          throw notOpened;
         },
       },
       () => assert.fail("the check ran without a database")
@@ -121,17 +138,19 @@ test("a database that does not open reports the failure and makes no folder", as
       (name) => name.startsWith(options.prefix) && !before.has(name)
     );
     for (const name of left) owner.adopt(path.join(tmpdir(), name));
-    startFailure(failure, "database did not open", "the check database");
+    startFailure(failure, notOpened, "the check database");
     assert.deepEqual(closed, []);
     assert.deepEqual(left, [], `the made folders: ${left.join(", ")}`);
   });
 });
 
-function startFailure(error, message, what) {
+function startFailure(error, thrown, what) {
   assert.ok(error instanceof AggregateError, String(error));
-  assert.deepEqual(
-    error.errors.map((each) => each.message),
-    [message, `${what} failed`]
-  );
+  const [first, second, ...rest] = error.errors;
+  assert.equal(first, thrown);
+  assert.ok(second instanceof TestResourceFailure, String(second));
+  assert.deepEqual(second.detail, { code: "UNRECEIVED_FAILURE", what });
+  assert.equal(second.cause, thrown);
+  assert.deepEqual(rest, []);
   return true;
 }
