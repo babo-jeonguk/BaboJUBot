@@ -513,12 +513,7 @@ const refusedLimitMs = 4 * gitCommandMs + childCommandMs;
 const usageLimitMs = childCommandMs;
 /** 임시 저장소 하나를 만드는 기다림: 폴더 만들기와 git 넷(init, add, commit, rev-parse). */
 const repositoryMs = folderMakeMs + 4 * childCommandMs;
-/**
- * @param {string} name
- * @param {number} limitMs
- * @param {(owner: import("@babojubot/process/test-cleanup").ResourceOwner) => Promise<void>} body
- * @param {{ runs?: number; gits?: number; skip?: string | false }} [options]
- */
+/** @type {(name: string, limitMs: number, body: (owner: import("@babojubot/process/test-cleanup").ResourceOwner) => Promise<void>, options?: { runs?: number; gits?: number; skip?: string | false }) => void} */
 function ownedTest(name, limitMs, body, { runs = 1, gits = 0, skip } = {}) {
   const owner = ownedTreeRunOwner(limitMs);
   test(

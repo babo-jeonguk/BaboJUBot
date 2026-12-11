@@ -14,9 +14,11 @@ import {
 /**
  * @typedef {{ file: string, title: string, status: string, expectedStatus: string,
  *   annotations?: { type: string, description: string }[] }} Case
- * @typedef {{ current: number, total: number }} Shard
- * @typedef {{ errors?: { message: string }[], shard?: Shard }} ReportOptions
  */
+
+/** @typedef {{ current: number, total: number }} Shard */
+/** @typedef {{ errors?: { message: string }[], shard?: Shard }} ReportOptions */
+
 /** @returns {Case} */
 const passing = (file, title = "works") => ({
   file,

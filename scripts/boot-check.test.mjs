@@ -468,12 +468,9 @@ async function occupyOldDefaultPort(owner) {
   return server && { requests: () => requests };
 }
 
-/**
- * @param {import("@babojubot/process/test-cleanup").ResourceOwner} owner
- * @param {string[]} args
- * @param {NodeJS.ProcessEnv} env
- * @param {{ overrunMs?: number, graceMs?: number, postmasters?: number }} [limits]
- */
+/** @typedef {{ overrunMs?: number, graceMs?: number, postmasters?: number }} SuperviseLimits */
+
+/** @type {(owner: import("@babojubot/process/test-cleanup").ResourceOwner, args: string[], env: NodeJS.ProcessEnv, limits?: SuperviseLimits) => { run: import("@babojubot/process/test-cleanup").Acquiring<Supervised>, ms: number }} */
 function supervise(
   owner,
   args,
@@ -501,12 +498,8 @@ function supervise(
  * @typedef {{ code: number | null, signal: NodeJS.Signals | null, error?: Error, stdout: string, stderr: string,
  *   overrun: boolean, leftBehind: Leftovers, leftAfterCleanup?: Leftovers }} Supervised
  */
-/**
- * @param {string[]} args
- * @param {NodeJS.ProcessEnv} env
- * @param {{ overrunMs?: number, graceMs?: number }} [limits]
- * @returns {Promise<Supervised>}
- */
+
+/** @type {(args: string[], env: NodeJS.ProcessEnv, limits?: { overrunMs?: number, graceMs?: number }) => Promise<Supervised>} */
 async function runSupervised(
   args,
   env,

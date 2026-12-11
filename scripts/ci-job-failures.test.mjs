@@ -28,6 +28,7 @@ const context = (overrides = {}) => ({
  *   runner_name: string, steps: { name: string, conclusion: string }[] }} Job
  * @typedef {{ annotation_level: string, message: string }} Note
  */
+
 /** @type {Job} */
 const unassignedJob = {
   id: 133451917895,
