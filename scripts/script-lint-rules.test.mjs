@@ -12,6 +12,11 @@ const repository = path.resolve(
   ".."
 );
 const lint = ruleLinter(repository);
+const idsOf = async (code, filePath, rules) =>
+  (await lint(code, filePath, rules)).map((message) => [
+    message.ruleId,
+    message.messageId,
+  ]);
 
 // 스크립트는 타입 정보로 검사하므로(scripts/tsconfig.json에 든 파일만) 있는 파일 자리를 빌린다.
 const scriptPlaces = [
@@ -100,10 +105,11 @@ test("development scripts and their tests import only declared packages", async 
     ...scriptPlaces,
     ...scriptTestPlaces.filter((p) => !p.includes("fixtures")),
   ]) {
-    const [message, ...rest] = await lint(reported, place, rule);
-    assert.ok(message, `${place}: not reported`);
-    assert.deepEqual(rest, [], place);
-    assert.match(message.message, /package\.json/);
+    assert.deepEqual(
+      await idsOf(reported, place, rule),
+      [["product/no-undeclared-import", "undeclared"]],
+      place
+    );
     assert.deepEqual(await lint(kept, place, rule), [], `${place}: ${kept}`);
   }
 });
@@ -167,26 +173,21 @@ const keptChains = [
   `import { closeSync, rmSync } from "node:fs";\nexport async function run(fd, dir, continueAfterFailure, report) {\n  try {\n    await fd.sync();\n  } finally {\n    continueAfterFailure(() => closeSync(fd), report);\n    rmSync(dir, { force: true });\n  }\n}\n`,
 ];
 
+/** @type {[Record<string, string>, string][]} */
+const chainReports = [
+  [chains, "skipped"],
+  [caughtChains, "caught"],
+];
+
 test("cleanup chains in finally and catch blocks are reported in product code and scripts", async () => {
   for (const place of chainPlaces) {
-    for (const [shape, code] of Object.entries({
-      ...chains,
-      ...caughtChains,
-    })) {
-      const [message, ...rest] = await lint(code, place, chainRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(
-        message.message,
-        Object.hasOwn(caughtChains, shape)
-          ? /한 try…catch/
-          : /차례로 기다리거나/
-      );
-      assert.match(message.message, /AggregateError/);
-      assert.match(message.message, /withOwner/);
-      assert.match(message.message, /Promise\.all/);
-      assert.match(message.message, /continueAfterFailure/);
-    }
+    for (const [shapes, messageId] of chainReports)
+      for (const [shape, code] of Object.entries(shapes))
+        assert.deepEqual(
+          await idsOf(code, place, chainRule),
+          [["product/no-cleanup-chain", messageId]],
+          `${place}: ${shape}`
+        );
     for (const code of keptChains)
       assert.deepEqual(
         await lint(code, place, chainRule),
@@ -260,6 +261,27 @@ const directLaunches = {
   "an alias of the module object": `import * as cp from "node:child_process";\nconst tools = cp;\ntools.spawn("x", []);\n`,
   "an alias of the cross-spawn function": `import crossSpawn from "cross-spawn";\nconst run = crossSpawn;\nrun("x", []);\n`,
 };
+const direct = ["product/no-direct-launch", "direct"];
+const loaded = ["product/no-direct-launch", "loaded"];
+const directLaunchReports = {
+  "spawn imported by name": [direct],
+  "execFile renamed": [direct],
+  "fork imported by name": [direct],
+  "exec imported by name": [direct],
+  "spawn from a namespace": [direct],
+  "execFile from the default import": [direct],
+  "a computed name on the module": [direct],
+  "cross-spawn called": [direct],
+  "cross-spawn spawn": [direct],
+  "spawn re-exported": [direct],
+  "child_process re-exported whole": [direct],
+  "child_process imported at run time": [loaded],
+  "child_process from require": [loaded],
+  "child_process from a renamed createRequire": [loaded],
+  "child_process from getBuiltinModule": [loaded],
+  "an alias of the module object": [direct],
+  "an alias of the cross-spawn function": [direct],
+};
 const keptLaunches = [
   `import { execFileSync, spawnSync } from "node:child_process";\nexecFileSync("x", [], { timeout: 1000, killSignal: "SIGKILL" });\nspawnSync("x", [], { timeout: 1000, killSignal: "SIGKILL" });\n`,
   `import crossSpawn from "cross-spawn";\ncrossSpawn.sync("x", [], { timeout: 1000, killSignal: "SIGKILL" });\n`,
@@ -279,12 +301,11 @@ test("long-running children are launched only through the shared launch", async 
   for (const place of launchPlaces) {
     for (const [shape, code] of Object.entries(directLaunches)) {
       if (place.endsWith(".mjs") && shape.includes("type")) continue;
-      const messages = await lint(code, place, launchRule);
-      assert.ok(messages.length > 0, `${place}: ${shape} not reported`);
-      assert.match(messages[0].message, /launchTree/);
-      assert.match(messages[0].message, /@babojubot\/process/);
-      assert.match(messages[0].message, /stop\(\)/);
-      assert.match(messages[0].message, /launchOwners/);
+      assert.deepEqual(
+        await idsOf(code, place, launchRule),
+        directLaunchReports[shape],
+        `${place}: ${shape}`
+      );
     }
     for (const code of keptLaunches) {
       if (place.endsWith(".mjs") && code.includes("import type")) continue;
@@ -458,6 +479,16 @@ const softCommands = {
   "spawn taken from getBuiltinModule": `const { spawn } = process.getBuiltinModule("node:child_process");\nspawn("csc", [], { timeout: 1000 });\n`,
   "a const alias of execFile": `import { execFile } from "node:child_process";\nconst run = execFile;\nrun("ps", [], () => {});\n`,
 };
+const softCommandReports = {
+  "an async execFile": "callback",
+  "an async exec": "callback",
+  "execFile from a namespace": "callback",
+  "a spawn with a timeout": "timeout",
+  "a renamed spawn with a timeout": "timeout",
+  "execFile taken from a dynamic import": "callback",
+  "spawn taken from getBuiltinModule": "timeout",
+  "a const alias of execFile": "callback",
+};
 // 막지 않는 모양: timeout 없는 spawn(끝은 boundChild가 맡음), 시한에 강제 종료하는 동기 실행, 짧은 명령 실행 함수.
 const boundedCommands = [
   `import { spawn } from "node:child_process";\nspawn("csc", [], { stdio: "ignore" });\n`,
@@ -472,13 +503,12 @@ test("launch owners end short commands at their time limit", async () => {
     "packages/runtime/src/providers/recovery.ts",
     "packages/db/src/embedded.ts",
   ]) {
-    for (const [shape, code] of Object.entries(softCommands)) {
-      const [message, ...rest] = await lint(code, place, boundedRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /SIGKILL/);
-      assert.match(message.message, /bounded-command/);
-    }
+    for (const [shape, code] of Object.entries(softCommands))
+      assert.deepEqual(
+        await idsOf(code, place, boundedRule),
+        [["product/bounded-command", softCommandReports[shape]]],
+        `${place}: ${shape}`
+      );
     for (const code of boundedCommands)
       assert.deepEqual(
         await lint(code, place, boundedRule),
@@ -503,124 +533,150 @@ test("other modules reach runtime and the process package only through their lis
     [
       "packages/db/src/client.ts",
       `import { createConnection } from "@babojubot/runtime";\nvoid createConnection;\n`,
+      "none",
     ],
     [
       "packages/db/src/client.ts",
       `import { runCommand } from "@babojubot/runtime/bounded-command";\nvoid runCommand;\n`,
+      "none",
     ],
     [
       "packages/db/src/client.test.ts",
       `import { removeFolder } from "@babojubot/runtime/remove-folder";\nvoid removeFolder;\n`,
+      "none",
     ],
     [
       "packages/db/src/client.ts",
       `import { withOwner } from "@babojubot/process/test-cleanup";\nvoid withOwner;\n`,
+      "outside",
     ],
     [
       "packages/db/src/client.ts",
       `import { cleanThroughSupervisor } from "@babojubot/process/recovery";\nvoid cleanThroughSupervisor;\n`,
+      "outside",
     ],
     [
       "scripts/provider-live.mjs",
       `import { acquireLifelines } from "@babojubot/runtime/lifelines";\nvoid acquireLifelines;\n`,
+      "outside",
     ],
     [
       ".agents/scripts/run-worker.ts",
       `export { removeFolder } from "@babojubot/runtime/remove-folder";\n`,
+      "outside",
     ],
     [
       ".agents/scripts/run-worker.ts",
       `import { holdsLease } from "@babojubot/process/recovery";\nvoid holdsLease;\n`,
+      "outside",
     ],
     [
       "apps/server/src/app.ts",
       `const recovery = await import("@babojubot/process/recovery");\nvoid recovery;\n`,
+      "outside",
     ],
     [
       "apps/server/src/dispatcher.ts",
       `import { TreeLaunchRefused } from "@babojubot/runtime/launch";\nvoid TreeLaunchRefused;\n`,
+      "outside",
     ],
     [
       "apps/server/src/app.ts",
       `import { testFolders } from "@babojubot/process/testing";\nvoid testFolders;\n`,
+      "outside",
     ],
     [
       "apps/server/src/app.ts",
       `import { createTestDatabase } from "@babojubot/db/testing";\nvoid createTestDatabase;\n`,
+      "outside",
     ],
     [
       "apps/server/src/app.ts",
       `import { withClient } from "@babojubot/db/admin";\nvoid withClient;\n`,
+      "outside",
     ],
     [
       "apps/server/src/app.ts",
       `import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nvoid load("@babojubot/db/admin");\n`,
+      "outside",
     ],
     [
       "apps/server/src/app.ts",
       `import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nconst { identity } = load("@babojubot/process/recovery");\nvoid identity;\n`,
+      "outside",
     ],
     [
       "apps/server/src/app.ts",
       `import { createRequire } from "node:module";\nvoid createRequire(import.meta.url).resolve("@babojubot/process/recovery");\n`,
+      "outside",
     ],
     [
       "apps/server/src/app.ts",
       `import { createRequire as make } from "node:module";\nconst load = make(import.meta.url);\nconst { identity } = load("@babojubot/process/recovery");\nvoid identity;\n`,
+      "outside",
     ],
     [
       "apps/server/src/app.ts",
       `import * as nodeModule from "node:module";\nvoid nodeModule.createRequire(import.meta.url)("@babojubot/db/admin");\n`,
+      "outside",
     ],
     [
       "scripts/live/chaos-run.mjs",
       `void require("@babojubot/runtime/testing");\n`,
+      "outside",
     ],
     [
       "packages/runtime/src/providers/process.ts",
       `import { holdsLease } from "@babojubot/process/recovery";\nvoid holdsLease;\n`,
+      "outside",
     ],
     [
       "packages/process/src/clock.ts",
       `import { identity } from "@babojubot/process/recovery";\nvoid identity;\n`,
+      "outside",
     ],
     [
       "packages/process/src/clock.ts",
       `import { identity } from "./recovery.ts";\nvoid identity;\n`,
+      "outside",
     ],
     [
       "packages/process/src/clock.ts",
       `import { withOwner } from "./test-cleanup";\nvoid withOwner;\n`,
+      "outside",
     ],
     [
       "packages/runtime/src/providers/claude.ts",
       `import { fakeDeclarations } from "../testing.ts";\nvoid fakeDeclarations;\n`,
+      "outside",
     ],
     [
       "packages/runtime/src/providers/claude.ts",
       `import { fakeDeclarations } from "@babojubot/runtime/testing";\nvoid fakeDeclarations;\n`,
+      "outside",
     ],
     [
       "packages/db/src/approvals.ts",
       `import { withClient } from "./admin.ts";\nvoid withClient;\n`,
+      "outside",
     ],
     [
       "packages/db/src/approvals.ts",
       `import startTestCluster from "@babojubot/db/test-cluster";\nvoid startTestCluster;\n`,
+      "outside",
     ],
     [
       "packages/runtime/src/providers/claude.ts",
       `import { identity } from "../../../process/src/recovery.ts";\nvoid identity;\n`,
+      "outside",
     ],
   ];
-  for (const [place, code] of refused) {
-    const [message, ...rest] = await lint(code, place, scopeRule);
-    assert.ok(message, `${place}: ${code} not reported`);
-    assert.deepEqual(rest, [], `${place}: ${code}`);
-    assert.match(message.message, /@babojubot\/process/);
-    assert.match(message.message, /launchTree/);
-    assert.match(message.message, /docs\/architecture\.md/);
-  }
+  for (const [place, code, messageId] of refused)
+    assert.deepEqual(
+      await idsOf(code, place, scopeRule),
+      [["product/package-import-scope", messageId]],
+      `${place}: ${code}`
+    );
   const kept = [
     [
       "packages/db/src/embedded.ts",
@@ -685,96 +741,119 @@ test("other modules reach runtime and the process package only through their lis
 
 const entryRule = ["product/package-entry-only"];
 
-test("other workspace packages are imported only through their exported entries", async () => {
+test("other workspace packages are imported only through their exported entries, and the report names the workspace package to import from", async () => {
   const refused = [
     [
       "scripts/live/chaos-run.mjs",
       `import { attemptAll } from "../../packages/contracts/src/failure.ts";\nvoid attemptAll;\n`,
+      "relative",
     ],
     [
       "scripts/provider-live.mjs",
       `import { startServer } from "../apps/server/src/index.ts";\nvoid startServer;\n`,
+      "relative",
     ],
     [
       "scripts/provider-live.mjs",
       `import { createConnection } from "../packages/runtime/src/index.ts";\nvoid createConnection;\n`,
+      "relative",
     ],
     [
       "scripts/live/chaos-run.mjs",
       `const { withClient } = await import("../../packages/db/src/client.ts");\nvoid withClient;\n`,
+      "relative",
     ],
     [
       ".agents/scripts/run-worker.ts",
       `export { attemptAll } from "../../packages/contracts/src/failure.ts";\n`,
+      "relative",
     ],
     [
       "apps/server/src/app.ts",
       `import { openDatabase } from "../../../packages/db/src/client.ts";\nvoid openDatabase;\n`,
+      "relative",
     ],
     [
       "packages/runtime/src/providers/process.ts",
       `import { holdsLease } from "../../../process/src/lease.ts";\nvoid holdsLease;\n`,
+      "relative",
     ],
     [
       "packages/db/src/client.ts",
       `import { recordProcess } from "../../runtime/src/providers/recovery.ts";\nvoid recordProcess;\n`,
+      "relative",
     ],
     [
       "apps/server/test/support.ts",
       `import { createTestDatabase } from "../../../packages/db/src/testing.ts";\nvoid createTestDatabase;\n`,
+      "relative",
     ],
     [
       "packages/db/src/client.test.ts",
       `import { planRunStart } from "../../core/src/run.ts";\nvoid planRunStart;\n`,
+      "relative",
     ],
     [
       "scripts/provider-live.mjs",
       `import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nload("../packages/db/src/client.ts");\n`,
+      "relative",
     ],
     [
       "scripts/provider-live.mjs",
       `import { createRequire } from "node:module";\nconst load = createRequire(import.meta.url);\nvoid load.resolve("@babojubot/db/src/schema.ts");\n`,
+      "unexported",
     ],
     [
       "scripts/live/chaos-run.mjs",
       `import { createRequire } from "node:module";\nvoid createRequire(import.meta.url)("../../apps/server/src/index.ts");\n`,
+      "relative",
     ],
     [
       "scripts/live/chaos-run.mjs",
       `import nodeModule from "node:module";\nvoid nodeModule.createRequire(import.meta.url).resolve("../../packages/contracts/src/failure.ts");\n`,
+      "relative",
     ],
     [
       "scripts/live/chaos-run.mjs",
       `void require("../../packages/db/src/client.ts");\n`,
+      "relative",
     ],
     [
       "scripts/live/chaos-run.mjs",
       `void require.resolve("../../packages/db/package.json");\n`,
+      "relative",
     ],
     [
       "apps/web/src/api.ts",
       `import { attemptAll } from "@babojubot/contracts/src/failure.ts";\nvoid attemptAll;\n`,
+      "unexported",
     ],
     [
       "apps/server/test/support.ts",
       `import { createTestDatabase } from "@babojubot/db/src/testing.ts";\nvoid createTestDatabase;\n`,
+      "unexported",
     ],
     [
       "scripts/provider-live.mjs",
       `import { launchTree } from "@babojubot/runtime/launch";\nvoid launchTree;\n`,
+      "unexported",
     ],
     [
       "packages/process/src/lease.ts",
       `import { identity } from "@babojubot/process/src/group.ts";\nvoid identity;\n`,
+      "unexported",
     ],
   ];
-  for (const [place, code] of refused) {
+  for (const [place, code, messageId] of refused) {
     const [message, ...rest] = await lint(code, place, entryRule);
     assert.ok(message, `${place}: ${code} not reported`);
     assert.deepEqual(rest, [], `${place}: ${code}`);
+    assert.deepEqual(
+      [message.ruleId, message.messageId],
+      ["product/package-entry-only", messageId],
+      `${place}: ${code}`
+    );
     assert.match(message.message, /@babojubot\//);
-    assert.match(message.message, /exports/);
-    assert.match(message.message, /docs\/architecture\.md/);
   }
   const kept = [
     [
@@ -845,6 +924,34 @@ test("failures are collected only through attemptAll, attemptEach and combinedFa
     "an AggregateError of kept failures": `export async function run(body, cleanUp) {\n  let failure;\n  try {\n    await body();\n  } catch (error) {\n    failure = error;\n  }\n  const problems = await cleanUp();\n  if (problems.length > 0)\n    throw AggregateError(failure ? [failure, ...problems] : problems, "cleanup failed");\n  if (failure) throw failure;\n}\n`,
     "text joined from failures": `export function check(a, b) {\n  let report = "";\n  try {\n    a();\n  } catch (error) {\n    report += \`a: \${error}\`;\n  }\n  try {\n    b();\n  } catch (error) {\n    report += \`b: \${error}\`;\n  }\n  return report;\n}\n`,
   };
+  const collectedAs = {
+    "a loop that pushes caught errors": "collected",
+    "a helper that pushes a caught error": "collected",
+    "a .catch handler that pushes": "collected",
+    "a .then rejection handler that pushes": "collected",
+    "a wrapped error with the cause": "collected",
+    "the error inside an object": "collected",
+    "the error inside an array": "collected",
+    "the error inside a template": "collected",
+    unshift: "collected",
+    splice: "collected",
+    "an index assignment": "collected",
+    "an alias of the error": "collected",
+    "a .catch handler that pushes a wrapped error": "collected",
+    "a Map of caught errors": "collected",
+    "a Set of caught errors": "collected",
+    "a named handler passed to .catch": "collected",
+    "a named handler passed as a rejection": "collected",
+    "a named handler called in catch": "collected",
+    "a continueAfterFailure report that pushes": "collected",
+    "a flag set by a named handler": "flagged",
+    "a flag set by inline handlers": "flagged",
+    "a flag set in catch clauses": "flagged",
+    "a counter of failures": "flagged",
+    "an AggregateError built by hand": "combined",
+    "an AggregateError of kept failures": "combined",
+    "text joined from failures": "flagged",
+  };
   const places = [
     "apps/server/src/app.ts",
     "packages/runtime/src/providers/claude.ts",
@@ -853,13 +960,12 @@ test("failures are collected only through attemptAll, attemptEach and combinedFa
     "apps/server/test/support.ts",
   ];
   for (const place of places)
-    for (const [shape, code] of Object.entries(collected)) {
-      const [message, ...rest] = await lint(code, place, collectingRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /attemptAll/);
-      assert.match(message.message, /combinedFailure/);
-    }
+    for (const [shape, code] of Object.entries(collected))
+      assert.deepEqual(
+        await idsOf(code, place, collectingRule),
+        [["product/no-failure-collecting", collectedAs[shape]]],
+        `${place}: ${shape}`
+      );
   const kept = [
     `import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";\nexport async function run(steps, error) {\n  await attemptAll(steps, "x");\n  const failures = await attemptEach(steps);\n  throw combinedFailure([error, ...failures], "y");\n}\n`,
     `export function read(text, seen) {\n  try {\n    return JSON.parse(text);\n  } catch (error) {\n    seen.push(text);\n    throw error;\n  }\n}\n`,

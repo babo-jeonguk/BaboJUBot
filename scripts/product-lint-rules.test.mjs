@@ -11,6 +11,11 @@ const repository = path.resolve(
 );
 const eslint = new ESLint({ cwd: repository });
 const lint = ruleLinter(repository);
+const idsOf = async (code, filePath, rules) =>
+  (await lint(code, filePath, rules)).map((message) => [
+    message.ruleId,
+    message.messageId,
+  ]);
 
 // src 안은 타입 정보로 검사하므로(TypeScript 프로젝트에 든 파일만) 있는 파일 자리를 빌린다.
 const productPlaces = [
@@ -55,8 +60,35 @@ const launches = {
   "a computed name on process": `const name = ["getBuiltin", "Module"].join("");\nprocess[name]("child_process");\n`,
   "a computed name on globalThis.process": `const name = ["getBuiltin", "Module"].join("");\nglobalThis.process[name]("child_process");\n`,
 };
+const boundary = ["product/launch-boundary", "launch"];
+const loader = ["product/launch-boundary", "loader"];
+const restricted = ["no-restricted-syntax", "restrictedSyntax"];
+const launchReports = {
+  "a named import": boundary,
+  "a namespace import": boundary,
+  "a re-export": boundary,
+  "a dynamic import": boundary,
+  "cross-spawn": boundary,
+  "cross-spawn dynamically": boundary,
+  "a require": boundary,
+  "an import-equals require": boundary,
+  "a computed dynamic import": restricted,
+  "a template literal dynamic import": restricted,
+  createRequire: loader,
+  "createRequire renamed": loader,
+  "createRequire on the module": loader,
+  "createRequire from a dynamic import": loader,
+  "createRequire re-exported": loader,
+  "createRequire by a string key": loader,
+  "Module._load": loader,
+  "process.getBuiltinModule": restricted,
+  "getBuiltinModule from node:process": restricted,
+  "getBuiltinModule destructured": restricted,
+  "a computed name on process": restricted,
+  "a computed name on globalThis.process": restricted,
+};
 
-test("runtime code launches programs only through the process owners", async () => {
+test("runtime code launches programs only through the process owners, and the report names startProcess, runProbe and providerEnvironment", async () => {
   for (const place of [
     "packages/runtime/src/providers/claude.ts",
     "packages/runtime/src/providers/codex-connection.ts",
@@ -66,13 +98,18 @@ test("runtime code launches programs only through the process owners", async () 
       const [message, ...rest] = await lint(code, place, launchRules);
       assert.ok(message, `${place}: ${shape} not reported`);
       assert.deepEqual(rest, [], `${place}: ${shape}`);
+      assert.deepEqual(
+        [message.ruleId, message.messageId],
+        launchReports[shape],
+        `${place}: ${shape}`
+      );
       assert.match(message.message, /startProcess/);
       assert.match(message.message, /runProbe/);
       assert.match(message.message, /providerEnvironment/);
     }
 });
 
-test("process package code launches programs only through its launch owners", async () => {
+test("process package code launches programs only through its launch owners, and the report names launchTree, runCommand and processPackageOwners", async () => {
   for (const place of [
     "packages/process/src/launch.ts",
     "packages/process/src/supervisor.ts",
@@ -84,6 +121,11 @@ test("process package code launches programs only through its launch owners", as
       const [message, ...rest] = await lint(code, place, launchRules);
       assert.ok(message, `${place}: ${shape} not reported`);
       assert.deepEqual(rest, [], `${place}: ${shape}`);
+      assert.deepEqual(
+        [message.ruleId, message.messageId],
+        launchReports[shape],
+        `${place}: ${shape}`
+      );
       assert.match(message.message, /launchTree/);
       assert.match(message.message, /runCommand/);
       assert.match(message.message, /processPackageOwners/);
@@ -510,14 +552,12 @@ test("product code runs a program synchronously only with a timeout", async () =
     "an alias of the module object": `import * as cp from "node:child_process";\nconst tools = cp;\nexport const out = () => tools.spawnSync("ps", []);\n`,
   };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(unbounded)) {
-      const [message, ...rest] = await lint(code, place, syncCommandRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /runTree/);
-      assert.match(message.message, /timeout/);
-      assert.match(message.message, /killSignal/);
-    }
+    for (const [shape, code] of Object.entries(unbounded))
+      assert.deepEqual(
+        await idsOf(code, place, syncCommandRule),
+        [["product/sync-command-timeout", "missing"]],
+        `${place}: ${shape}`
+      );
   // 시한은 있지만 시한에 신호(기본 SIGTERM)만 보내 끝을 보장하지 않는다.
   const soft = {
     "a timeout without a kill signal": `import { execFileSync } from "node:child_process";\nexport const out = () => execFileSync("ps", [], { timeout: 5000 });\n`,
@@ -525,12 +565,12 @@ test("product code runs a program synchronously only with a timeout", async () =
     "a kill signal in a variable": `import { execSync } from "node:child_process";\nconst killSignal = "SIGKILL";\nexport const out = () => execSync("ps", { timeout: 5000, killSignal });\n`,
   };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(soft)) {
-      const [message, ...rest] = await lint(code, place, syncCommandRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /killSignal: "SIGKILL"/);
-    }
+    for (const [shape, code] of Object.entries(soft))
+      assert.deepEqual(
+        await idsOf(code, place, syncCommandRule),
+        [["product/sync-command-timeout", "soft"]],
+        `${place}: ${shape}`
+      );
   const bounded = [
     `import { execFileSync } from "node:child_process";\nexport const out = () => execFileSync("ps", [], { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" });\n`,
     `import { spawnSync } from "node:child_process";\nconst timeout = 5000;\nexport const out = () => spawnSync("ps", ["-p", "1"], { timeout, killSignal: "SIGKILL" });\n`,
@@ -568,16 +608,24 @@ test("product code does not drop an error without naming it", async () => {
     "an underscored .then rejection parameter": `export const read = (work: Promise<string>) => work.then(undefined, (_error: unknown) => "");\n`,
     "a bracketed .catch handler without a parameter": `export const read = (work: Promise<string>) => work["catch"](() => "");\n`,
   };
+  const droppedAs = {
+    "a catch without an error variable": "unnamed",
+    "an empty catch without an error variable": "unnamed",
+    "a .catch handler without a parameter": "unnamed",
+    "a .catch function expression without a parameter": "unnamed",
+    "a .then rejection handler without a parameter": "unnamed",
+    "an underscored catch variable": "underscore",
+    "an underscored .catch parameter": "underscore",
+    "an underscored .then rejection parameter": "underscore",
+    "a bracketed .catch handler without a parameter": "unnamed",
+  };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(dropped)) {
-      const [message, ...rest] = await lint(code, place, ignoredErrorRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /orIfMissing/);
-      assert.match(message.message, /continueAfterFailure/);
-      assert.match(message.message, /orIfUnreadable/);
-      assert.match(message.message, /settled/);
-    }
+    for (const [shape, code] of Object.entries(dropped))
+      assert.deepEqual(
+        await idsOf(code, place, ignoredErrorRule),
+        [["product/no-ignored-error", droppedAs[shape]]],
+        `${place}: ${shape}`
+      );
   const kept = [
     `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (error) {\n    if (error instanceof SyntaxError) return undefined;\n    throw error;\n  }\n}\n`,
     `export const read = (work: Promise<string>) =>\n  work.catch((error: unknown) => {\n    console.warn("read failed", error);\n    return "";\n  });\n`,
@@ -693,6 +741,32 @@ const unreadableIo = {
   "a name taken from a dynamic import": `import { readFileSync } from "node:fs";\nconst { orIfUnreadable: parsed } = await import("@babojubot/contracts");\nexport const read = (file) => parsed(() => readFileSync(file, "utf8"), undefined);\n`,
 };
 
+const io = ["product/no-io-in-unreadable", "io"];
+const asyncRead = ["product/no-io-in-unreadable", "async"];
+const unreadableReports = {
+  "a file read": [io],
+  "a file read on the module": [io],
+  "a nested sync call": [io],
+  "a file status": [io],
+  "a command": [io],
+  "a spawned command": [io],
+  "a child_process exec": [io],
+  "a database opened": [io],
+  "a connection": [io],
+  "a request": [io],
+  "a fetch": [io],
+  "a name lookup": [io],
+  "a response body": [io],
+  "a file write": [io],
+  "an async callback": [asyncRead],
+  "an await": [asyncRead, asyncRead, io],
+  "a renamed import": [io],
+  "a namespace import": [io],
+  "a callback passed by name": [["product/no-io-in-unreadable", "named"]],
+  "a const alias": [io],
+  "a name taken from a dynamic import": [io],
+};
+
 /** 이미 손에 든 값의 동기 해석·확인 한 단계. 정규식의 exec는 명령이 아니다. */
 const unreadableKept = [
   `import { readFileSync } from "node:fs";\n${unreadableImport}void orIfUnreadable;\nexport const read = (orIfUnreadable, file) => orIfUnreadable(() => readFileSync(file, "utf8"), undefined);\n`,
@@ -708,14 +782,12 @@ const unreadableKept = [
 
 test("orIfUnreadable callbacks do no I/O in product code", async () => {
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(unreadableIo)) {
-      const messages = await lint(code, place, unreadableRule);
-      assert.ok(messages.length > 0, `${place}: ${shape} not reported`);
-      for (const { message } of messages) {
-        assert.match(message, /orIfProbeFailed/);
-        assert.match(message, /orIfMissing/);
-      }
-    }
+    for (const [shape, code] of Object.entries(unreadableIo))
+      assert.deepEqual(
+        await idsOf(code, place, unreadableRule),
+        unreadableReports[shape],
+        `${place}: ${shape}`
+      );
   for (const place of productPlaces)
     for (const code of unreadableKept)
       assert.deepEqual(
@@ -783,13 +855,25 @@ test("product code does not drop the error an error listener or an error-first c
     "a pipeline callback without a parameter": `import { pipeline } from "node:stream";\nexport const copy = (from, to, done) => pipeline(from, to, () => done());\n`,
     "a stream end callback without a parameter": `export const finish = (log, code) => log.end(() => process.exit(code));\n`,
   };
+  const droppedAs = {
+    "an error listener without a parameter": "unnamed",
+    "an empty once error listener": "unnamed",
+    "an error listener that names the error and does not use it": "unused",
+    "an underscored error listener": "underscore",
+    "a prepended error listener": "unnamed",
+    "an execFile callback without a parameter": "unnamed",
+    "an execFile callback that ignores the error": "unused",
+    "a server close callback without a parameter": "unnamed",
+    "a pipeline callback without a parameter": "unnamed",
+    "a stream end callback without a parameter": "unnamed",
+  };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(dropped)) {
-      const [message, ...rest] = await lint(code, place, ignoredErrorRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /isDisconnect/);
-    }
+    for (const [shape, code] of Object.entries(dropped))
+      assert.deepEqual(
+        await idsOf(code, place, ignoredErrorRule),
+        [["product/no-ignored-error", droppedAs[shape]]],
+        `${place}: ${shape}`
+      );
   const kept = [
     `import { failureCode, isDisconnect } from "@babojubot/contracts";\nexport const watch = (socket) =>\n  socket.on("error", (error) => {\n    if (!isDisconnect(error)) console.warn(\`socket failed (\${failureCode(error)})\`);\n    socket.destroy();\n  });\n`,
     `export const listen = (server, reject) => server.once("error", reject);\n`,
@@ -860,49 +944,53 @@ test("product code does not fold a non-zero exit of an outside command into an e
 
 const importRule = ["product/no-undeclared-import"];
 
-test("product code imports only the packages its package.json declares, as runtime dependencies", async () => {
+test("product code imports only the packages its package.json declares, as runtime dependencies, and the report names that package.json", async () => {
   // packages/runtime: zod는 dependencies, vitest는 devDependencies, left-pad는 선언되지 않았다.
   const place = "packages/runtime/src/providers/claude.ts";
-  /** @type {Record<string, [code: string, kind: RegExp]>} */
+  /** @type {Record<string, [code: string, messageId: string]>} */
   const reported = {
     "a dev-only package": [
       `import { expect } from "vitest";\nexport const check = () => expect(1).toBe(1);\n`,
-      /devDependencies/,
+      "devOnly",
     ],
     "a dev-only package re-exported": [
       `export { expect } from "vitest";\n`,
-      /devDependencies/,
+      "devOnly",
     ],
     "an undeclared package": [
       `import pad from "left-pad";\nexport const padded = pad("1", 3);\n`,
-      /선언하지 않고/,
+      "undeclared",
     ],
     "an undeclared package by a deep path": [
       `import { pad } from "left-pad/lib/pad.js";\nexport const padded = pad("1", 3);\n`,
-      /선언하지 않고/,
+      "undeclared",
     ],
     "an undeclared scoped package": [
       `export * from "@scope/missing";\n`,
-      /선언하지 않고/,
+      "undeclared",
     ],
     "an undeclared dynamic import": [
       `export const load = () => import("left-pad");\n`,
-      /선언하지 않고/,
+      "undeclared",
     ],
     "an undeclared package taken by require": [
       `export const pad = require("left-pad");\n`,
-      /선언하지 않고/,
+      "undeclared",
     ],
     "a dev-only package resolved": [
       `export const where = require.resolve("vitest");\n`,
-      /devDependencies/,
+      "devOnly",
     ],
   };
-  for (const [shape, [code, kind]] of Object.entries(reported)) {
+  for (const [shape, [code, messageId]] of Object.entries(reported)) {
     const [message, ...rest] = await lint(code, place, importRule);
     assert.ok(message, `${shape} not reported`);
     assert.deepEqual(rest, [], shape);
-    assert.match(message.message, kind, shape);
+    assert.deepEqual(
+      [message.ruleId, message.messageId],
+      ["product/no-undeclared-import", messageId],
+      shape
+    );
     assert.match(message.message, /packages\/runtime\/package\.json/, shape);
   }
   const kept = [
@@ -1112,11 +1200,6 @@ const unionPlaces = [
   ".agents/scripts/worker-run.ts",
 ];
 const unionHead = `type State = "ready" | "busy" | "failed";\ntype Result = { kind: "ok"; value: number } | { kind: "error"; error: Error } | { kind: "timeout" };\nenum Mode {\n  A,\n  B,\n  C,\n}\n`;
-const idsOf = async (code, filePath, rules) =>
-  (await lint(code, filePath, rules)).map((message) => [
-    message.ruleId,
-    message.messageId,
-  ]);
 
 test("typed code does not send two or more unnamed members of a union of three or more to a branch that does work", async () => {
   const folded = {
