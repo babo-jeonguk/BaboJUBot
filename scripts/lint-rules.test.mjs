@@ -1789,6 +1789,46 @@ test("test code may not mark a test as unfinished", async () => {
       );
 });
 
+const titleRules = ["tests/no-history-title"];
+
+test("a test or group title may not carry work history", async () => {
+  const shapes = {
+    "an issue number in a test": `test("saves (#270)", async () => {\n  await save();\n});\n`,
+    "a PR number in a group": `describe("saving (PR #132 SPEC-01)", () => {});\n`,
+    "a review round": `it("saves after review round 2", async () => {\n  await save();\n});\n`,
+    "this repository's own issue": `test("saves (babo-jeonguk/BaboJUBot#270)", async () => {\n  await save();\n});\n`,
+    "this repository's issue URL": `test("saves as github.com/babo-jeonguk/BaboJUBot/issues/270 asks", async () => {\n  await save();\n});\n`,
+    "a template title":
+      "test(`saves ${name} (#270)`, async () => {\n  await save(name);\n});\n",
+    "a test.each title": `it.each([1, 2])("stores %s (#159)", async (n) => {\n  await store(n);\n});\n`,
+    "a describe.each title": `describe.each([1, 2])("store %s (#159)", () => {});\n`,
+    "a skipIf title": `it.skipIf(process.platform === "win32")("saves (#209)", async () => {\n  await save();\n});\n`,
+    "a Playwright serial group": `import { test } from "@playwright/test";\ntest.describe.serial("saving (#61)", () => {});\n`,
+    "a node:test title": `import { test } from "node:test";\ntest("saves (#270)", async () => {\n  await save();\n});\n`,
+    "a test a workspace package extends": `import { settingsTest } from "@babojubot/process/testing";\nsettingsTest("saves (#270)", async () => {\n  await save();\n});\n`,
+  };
+  for (const [shape, code] of Object.entries(shapes))
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await idsOf(code, place, titleRules),
+        [["tests/no-history-title", "history"]],
+        `${place}: ${shape}`
+      );
+});
+
+test("a test title may name a color, another repository's issue or a word starting with PR, and other calls may take numbers", async () => {
+  const allowed = [
+    `test("paints #fff over #1e1e1e", async () => {\n  await paint();\n});\n`,
+    `test("works around nodejs/node#31110", async () => {\n  await open();\n});\n`,
+    `describe("PRNG seeds", () => {});\n`,
+    `test(name, async () => {\n  await save();\n});\n`,
+    `await save("#270");\nexpect(label).toBe("PR #12");\n`,
+  ];
+  for (const code of allowed)
+    for (const place of testPlaces)
+      assert.deepEqual(await idsOf(code, place, titleRules), [], code);
+});
+
 const stateRules = ["tests/no-state-between-tests"];
 
 test("test code may not pass state from one test to another", async () => {
