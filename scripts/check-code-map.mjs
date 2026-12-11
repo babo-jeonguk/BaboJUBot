@@ -1,32 +1,3 @@
-// 코드 지도(docs/agents/code-map.md와 docs/agents/code-map/의 절 파일)가 가리키는 파일·이름이 저장소에 있는지 확인한다(#250).
-// 링크가 열리는지는 check-project.mjs가 본다. 여기서는 링크 밖의 짧은 파일 표기와 코드 표기(백틱)를 본다.
-// Markdown은 CommonMark·GFM 구문 트리(scripts/markdown.mjs)로 읽는다. 판정 단위는 표의 행(머리 행 뺌)과 표 밖의 문단·제목이고,
-// 코드 블록·HTML 블록은 보지 않는다. 칸의 링크(참조식 링크는 CommonMark처럼 같은 이름의 첫 정의), 링크 밖 글, 코드 스팬을 트리에서
-// 얻고, 줄 번호는 노드의 위치다.
-// 코드 표기는 아래 순서로 한 갈래에 넣고, 어느 갈래에도 맞지 않으면 실패한다. 표기마다 예외를 두지 않는다.
-// - 파일 표기: 마지막 조각이 `이름.확장자`인 경로. 확장자는 저장소가 추적하는 파일의 확장자와 이 검사가 읽을 줄 아는 확장자
-//   (languages)다. 백틱 밖 글에서도 같은 판정으로 찾는다. 저장소 경로, 또는 `packages/<이름>/`·`apps/<이름>/` 뒤의
-//   `src/`·`test/`·`e2e/`를 뺀 짧은 경로(`packages/core/src/run.ts` → `core/run.ts`)의 끝과 맞는 파일 하나로 푼다.
-//   맞는 파일이 없거나 둘 이상이면 실패한다. Markdown 파일은 있는지만 보고 이름을 찾는 곳에 넣지 않는다.
-// - 폴더 표기: `/`로 끝나는 경로(`scripts/`). 그 경로 아래에 추적 파일이 있어야 한다.
-// - 패키지: `@범위/이름[/입구]`, 또는 어느 package.json이 의존성으로 적은 이름(`typescript`). workspace 패키지(뿌리·`packages/*`·
-//   `apps/*`)면 그 입구를 Node 자신의 해석기(scripts/package-exports.ts)로 푼 대상 파일이 있어야 하고(Node가 거부한 입구는 그 오류
-//   코드와 함께 실패, `exports`가 없으면 그 경로의 파일), 아니면 의존성으로 적혀 있어야 한다.
-// - pnpm 명령(`pnpm check:docs`, `pnpm --filter <패키지> run <스크립트>`): 돌리는 스크립트가 대상 package.json(`--filter`가 없으면
-//   뿌리)의 `scripts`에 있어야 한다. pnpm 자체 명령(`pnpm install`, `pnpm exec …`)과 모든 패키지에 도는 `-r`은 보지 않는다.
-// - 이름: 식별자 모양(영문·숫자·`_`·`$`, `-`로 이은 낱말, `.`로 이은 조각, 앞의 `#`, 뒤의 호출 괄호)의 코드 표기. 그 줄이 가리키는
-//   파일(링크·파일 표기)이 그 이름을 정의해야 하고(definitionsOf), 줄에 파일이 없으면 저장소 소스 코드(languages의 source) 전체의
-//   정의에서 찾는다. 설정·잠금·데이터 파일(JSON·YAML 등)의 이름은 그 파일을 같은 줄에서 가리킬 때만 받는다. 정의는 선언(함수·클래스·
-//   인터페이스·타입·변수·enum 멤버, export 여부 무관)과 객체·클래스·인터페이스·객체 타입의 속성·메서드, JSX 속성, 환경 변수를 읽는
-//   자리, 문자열 리터럴(상태 값·오류 코드, 모듈 경로 문자열은 뺌)이다. 주석, 다른 낱말의 일부, 가져오기·부르기만 한 이름은 아니다.
-//   호출 괄호를 붙인 표기(`stop()`)는 부를 수 있는 정의(함수·클래스 선언, 함수·클래스 값의 변수와 속성, 메서드, 함수 타입의 속성)만
-//   받는다. 같은 이름의 문자열이나 값 속성은 호출 표기를 통과시키지 않는다.
-//   `a.b`는 클래스·인터페이스·객체 상수·타입·enum의 경로(`RunDispatcher.handled`)이거나 글자 그대로의 문자열(`message.created`)이다.
-// - 시험 이름: 표의 `테스트` 열의 나머지 표기. 그 줄이 가리키는 시험 파일의 `describe`·`it`·`test` 제목과 같아야 하고(끝의 `…`는
-//   앞부분만 본다), 줄에 시험 파일이 없으면 저장소의 시험 파일 전체에서 찾는다. 이 열의 식별자 모양 표기는 시험 도움 이름도 적히므로
-//   시험 제목이거나 그 줄의 파일이 정의한 이름이면 된다.
-// - 제외 규칙(보지 않음): 문구(공백·ASCII 밖 글자·따옴표·백틱), HTTP 경로(`/`로 시작), 무늬(`*`·`{`), 점·대시로 시작하는 표기
-//   (CSS 선택자·사용자 속성, 확장자, 메서드 표시), 영문·숫자가 없는 기호.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -41,7 +12,6 @@ import {
   resolvePackageEntry,
 } from "./package-exports.ts";
 
-/** 저장소 파일 목록(git ls-files) 한 번의 상한. 시험은 이 이름으로 이 명령 한 번의 시한을 센다. */
 export const fileListMs = 60_000;
 const segment = "[A-Za-z_$#][\\w$]*(?:-[\\w$]+)*";
 const namePattern = new RegExp(
@@ -65,7 +35,6 @@ function isCodeMapFile(file) {
   );
 }
 
-/** `packages/core/src/run.ts` → `core/run.ts`. 패키지 폴더 밖 파일은 그대로 둔다. */
 function shortForm(file) {
   return file.replace(
     /^(?:packages|apps)\/([^/]+)\/(?:(?:src|test|e2e)\/)?/,
@@ -74,8 +43,7 @@ function shortForm(file) {
 }
 
 /**
- * 정의를 읽는 법을 아는 파일 종류(확장자별). script: TypeScript 구문 트리, json: TypeScript JSON 구문 트리, yaml: yaml,
- * comments: 지울 주석 문법(구문 분석기가 없는 소스). source: 줄에 파일이 없을 때 이름을 찾는 소스 코드인가.
+ * source: 줄에 파일이 없을 때 이름을 찾는 소스 코드인가. comments: 지울 주석 문법(구문 분석기가 없는 소스).
  * @typedef {{ script?: boolean, json?: boolean, yaml?: boolean, comments?: RegExp[], source: boolean }} Language
  */
 /** @type {Map<string, Language>} */
@@ -90,12 +58,12 @@ const languages = new Map([
   [".ps1", { comments: [/<#[\s\S]*?#>/g, /(^|\s)#.*$/gm], source: true }],
   [".html", { comments: [/<!--[\s\S]*?-->/g], source: true }],
 ]);
-// 코드 형식(scripts/test-files.mjs). TypeScript가 파일 이름으로 구문(TS·TSX·JS·JSX)을 고른다.
+// TypeScript가 파일 이름으로 구문(TS·TSX·JS·JSX)을 고른다.
 for (const format of codeFormatNames)
   languages.set(`.${format}`, { script: true, source: true });
 const titleCallees = new Set(["describe", "it", "test", "suite"]);
 
-/** 이름(식별자·비공개 이름·문자열·숫자). 계산한 이름(`[key]`)은 없다. */
+/** 계산한 이름(`[key]`)은 undefined다. */
 function textOf(name) {
   if (
     name &&
@@ -122,7 +90,6 @@ function unwrap(expression) {
   return current;
 }
 
-/** 경로의 다음 조각이 되는 멤버 목록(객체 리터럴·타입 리터럴·클래스·인터페이스·enum). */
 function membersOf(node) {
   if (!node) return undefined;
   if (
@@ -150,7 +117,6 @@ function membersOf(node) {
   return undefined;
 }
 
-/** 부른 함수의 맨 앞 이름(`describe.skipIf(x)("…")` → `describe`). */
 function calleeRoot(expression) {
   let current = expression;
   while (ts.isPropertyAccessExpression(current) || ts.isCallExpression(current))
@@ -158,7 +124,6 @@ function calleeRoot(expression) {
   return ts.isIdentifier(current) ? current.text : undefined;
 }
 
-/** 부를 수 있는 값인 식(함수·화살표 함수·클래스). */
 function isCallableValue(expression) {
   const value = unwrap(expression);
   return Boolean(
@@ -169,11 +134,7 @@ function isCallableValue(expression) {
   );
 }
 
-/**
- * 이름으로 부를 수 있는 정의인가. 이 검사는 타입 checker 없이 구문 트리만 읽으므로, 부를 수 있는 선언 종류를 한곳에서 정한다:
- * 이름 있는 함수·클래스(생성자로 부름), 메서드, 함수 타입의 속성, 함수·클래스 값을 담은 속성·변수. 함수처럼 생겼어도 이름으로 부를 수
- * 없는 것(접근자 get·set은 속성, 생성자·인덱스·호출·생성 시그니처는 이름이 없음)은 아니다(#289 외부 리뷰 SPEC-3).
- */
+/** 타입 checker 없이 구문 트리만 읽으므로 부를 수 있는 선언 종류를 이 한곳에서 정한다. */
 function isCallableDefinition(node) {
   if (
     ts.isFunctionDeclaration(node) ||
@@ -197,12 +158,7 @@ function isCallableDefinition(node) {
   );
 }
 
-/**
- * 파일 하나가 정의하는 이름. names: 선언·멤버 이름과 환경 변수를 읽는 자리, paths: `컨테이너.멤버` 경로, strings: 문자열 리터럴,
- * titles: `describe`·`it`·`test` 제목, callables·callablePaths: 그중 부를 수 있는 것(함수·클래스 선언, 함수·클래스 값의 변수와 속성,
- * 메서드, 함수 타입의 속성)의 이름과 경로. TS·JS·JSON은 TypeScript 구문 트리로, YAML은 yaml로 읽고, 그 밖의 파일은 주석을 지운
- * 낱말이다. 구문 트리로 읽지 않는 파일에는 부를 수 있는 것이 없다(무엇이 함수인지 알 수 없다).
- */
+/** 구문 트리로 읽지 않는 파일(YAML·주석을 지운 낱말)은 무엇이 함수인지 알 수 없어 부를 수 있는 것이 없다. */
 export function definitionsOf(file, text) {
   const found = {
     names: new Set(),
@@ -259,7 +215,6 @@ export function definitionsOf(file, text) {
     const source = language.json
       ? ts.parseJsonText(file, text)
       : ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
-    // 모듈 경로 문자열(`import … from "x"`, `import("x")`, `require("x")`, `import x = require("x")`, `import("x").T`)은 정의가 아니다.
     const moduleSpecifiers = new Set();
     const visit = (node) => {
       if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
@@ -311,10 +266,8 @@ export function definitionsOf(file, text) {
         ts.isObjectLiteralExpression(node) ||
         ts.isTypeLiteralNode(node)
       )
-        // 이름 없는 자리(인자·매개변수 타입)의 객체도 속성 이름을 정의한다. 이름 있는 자리는 위에서 경로까지 모았다.
         addMembers("", membersOf(node));
       else if (ts.isJsxAttribute(node)) {
-        // JSX 속성은 컴포넌트에 넘기는 props 객체의 속성이다.
         const name = textOf(node.name);
         if (name !== undefined) found.names.add(name);
       } else if (ts.isModuleDeclaration(node) || ts.isExportSpecifier(node)) {
@@ -326,7 +279,6 @@ export function definitionsOf(file, text) {
           (ts.isPropertyAccessExpression(node.expression) &&
             node.expression.name.text === "env"))
       )
-        // 환경 변수는 선언이 없고 읽는 자리가 정의다(`process.env.BABOJUBOT_PROVIDERS`).
         found.names.add(node.name.text);
       else if (
         ts.isCallExpression(node) &&
@@ -367,14 +319,12 @@ function defines(definitions, name) {
   );
 }
 
-/** 호출 괄호를 붙인 표기의 판정: 부를 수 있는 정의만 받는다. 같은 이름의 문자열·값 속성은 아니다. */
 function definesCallable(definitions, name) {
   return name.includes(".")
     ? definitions.callablePaths.has(name)
     : definitions.callables.has(name);
 }
 
-/** 노드 안의 글자(글·코드 스팬)를 이어 붙인다. */
 function plainTextOf(node) {
   let text = "";
   visit(node, (child) => {
@@ -384,10 +334,7 @@ function plainTextOf(node) {
   return text;
 }
 
-/**
- * 지도의 판정 단위: 표의 행(머리 행 뺌)과 표 밖의 문단·제목. 칸마다 그 노드와 `테스트` 열인가. 참조식 링크를 풀 정의도 돌려준다.
- * @returns {{ units: { node: object, testColumn: boolean }[][], definitions: Map<string, string> }}
- */
+/** @returns {{ units: { node: object, testColumn: boolean }[][], definitions: Map<string, string> }} */
 function unitsOf(tree) {
   const definitions = new Map();
   // CommonMark(§4.7 Link reference definitions): 같은 이름(대소문자·공백을 맞춘 identifier)의 정의가 여럿이면 첫 정의를 쓴다.
@@ -420,7 +367,6 @@ function unitsOf(tree) {
   return { units, definitions };
 }
 
-/** 칸 하나의 링크 대상(참조식은 그 정의), 링크 밖 글, 코드 스팬. 글·코드 스팬은 줄 번호와 함께. */
 function readCell(node, definitions) {
   const links = [];
   const texts = [];
@@ -454,7 +400,6 @@ function readCell(node, definitions) {
   };
 }
 
-/** workspace의 package.json(뿌리·`packages/*`·`apps/*`)과 어느 package.json이든 의존성으로 적은 패키지 이름. */
 function readManifests(present, read) {
   const manifests = present
     .filter((file) =>
@@ -480,12 +425,10 @@ function readManifests(present, read) {
   };
 }
 
-/** 정규식 안에 글자 그대로 넣는다. */
 function literal(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** 제외 규칙의 갈래. 어느 갈래에도 맞지 않으면 undefined. */
 function exclusionOf(span) {
   if (/[\s"'`]|[^ -~]/.test(span)) return "문구";
   if (span.startsWith("/")) return "HTTP 경로";
@@ -496,8 +439,7 @@ function exclusionOf(span) {
 }
 
 /**
- * 저장소 파일 목록(저장소 기준 경로)으로 코드 지도를 검사하고 문제 줄을 돌려준다. 목록에 있어도 작업 트리에서 지운 파일과
- * 일반 파일이 아닌 것(Git이 파일 하나로 적는 폴더 링크)은 뺀다.
+ * Git이 파일 하나로 적는 폴더 링크처럼 일반 파일이 아닌 것과 작업 트리에서 지운 파일은 뺀다.
  * @param {{ root: string, files: string[] }} options
  * @returns {string[]}
  */
@@ -508,14 +450,12 @@ export function findCodeMapProblems({ root, files }) {
     )
     .sort();
   const presentFiles = new Set(present);
-  // Markdown 밖 파일은 줄이 가리키면 그 정의를 읽는다. 줄이 아무 파일도 가리키지 않을 때는 소스 코드만 찾는다.
   const isCodeFile = new Set(present.filter((file) => !file.endsWith(".md")));
   const sourceFiles = present.filter(
     (file) => languages.get(path.extname(file))?.source
   );
   const testFiles = sourceFiles.filter((file) => isTestFile(file));
 
-  // 파일 표기 판정은 이 한 곳이다: 마지막 조각이 `이름.확장자`이고 확장자가 추적 파일의 것이거나 읽을 줄 아는 것.
   const extensions = [
     ...new Set([
       ...present.map((file) => path.extname(file).slice(1)).filter(Boolean),
@@ -572,7 +512,7 @@ export function findCodeMapProblems({ root, files }) {
       return `없는 패키지 입구 \`${specifier}\` — ${manifest.file}에 exports가 없고 ${file} 파일도 없음`;
     }
     const entry = subpath === undefined ? "." : `./${subpath}`;
-    // 입구는 Node 자신의 해석기로 푼다(scripts/package-exports.ts). Node는 대상 파일이 있는지 보지 않으므로 그것은 여기서 본다.
+    // Node 해석기는 대상 파일이 있는지 보지 않으므로 그것은 여기서 본다.
     const resolved = resolvePackageEntry(
       path.join(root, path.dirname(manifest.file)),
       manifest.json.name,
@@ -632,7 +572,6 @@ export function findCodeMapProblems({ root, files }) {
               line + (value.slice(0, match.index).match(/\n/g) ?? []).length,
           }))
         );
-        // 코드 표기를 한 갈래에 넣는다. 순서: 파일 → 폴더 → 패키지 → pnpm 명령 → (테스트 열) 시험 제목 → 이름 → 제외 → 실패.
         for (const { value: span, line } of spans) {
           const name = namePattern.exec(span)?.[1];
           if (fileNotation.test(span)) notations.push({ value: span, line });
@@ -696,7 +635,6 @@ export function findCodeMapProblems({ root, files }) {
       const scopeText = pointed.size
         ? `이 줄이 가리키는 파일: ${nameScope.join(", ")}`
         : "저장소 소스 코드 전체에서 찾음";
-      // 호출 괄호가 붙은 표기(`stop()`)는 부를 수 있는 정의, 나머지는 선언·멤버·문자열이다.
       const defined = ({ value: name, span }) =>
         span === name
           ? nameScope.some((file) => defines(definitions(file), name))

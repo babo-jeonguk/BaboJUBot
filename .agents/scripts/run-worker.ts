@@ -1,23 +1,7 @@
 #!/usr/bin/env node
-// Runs one code-edit worker turn under .agents/opencode-worker.json and waits for it, so the
-// parent wakes once: it relaunches a run that never starts a session, then prints a short summary
-// of the result. Contract: docs/agents/review-fixes.md 「코드 수정 worker」.
-//
-// usage: node .agents/scripts/run-worker.ts --model <provider/model> --title <title>
-//          --out <file.jsonl> (--brief <file> | --message <text>)
-//          [--session <sessionID>] [--start-check <seconds>] [--limit <minutes>]
-//
-// The brief (the --brief file's text as read once, or --message) goes to opencode on its standard input, never as a command
-// argument: opencode run reads a message from standard input when none is given as an argument, and on Windows an
-// npm-installed opencode is a .cmd that cmd.exe starts, which cuts an argument at its first line break (#284).
-//
-// Exit codes: 0 finished without an error event; 2 error event (move to the next model);
-// 3 no session started twice (parent takes over); 4 opencode failed without an error event, could not start (also when
-// the supervisor is not available: the runner refuses to start a worker it could not stop), the brief could not be sent to the
-// worker (a run failure, not a model's error event), the call reached
-// --limit (a limit on the whole call, retries included; default 110 minutes, inside the parent's 2-hour background limit), or
-// the worker's process tree could not be confirmed stopped (no retry after that), or the summary could not be written to
-// standard output; 128+n stopped by signal n; 1 usage.
+// The brief goes on standard input: opencode run reads it there when no message argument is given, and on Windows
+// cmd.exe cuts an argument at its first line break. The --limit default (110 minutes) stays inside the parent's 2-hour
+// background limit.
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,14 +43,12 @@ function parseArgs(argv: string[]) {
     "start-check",
     "limit",
   ]);
-  /** 인수 이름 → 값 */
   const values = new Map<string, string>();
   for (let i = 0; i < argv.length; i += 2) {
     const name = argv[i]?.replace(/^--/, "");
     const value = argv[i + 1];
     if (name === undefined || !known.has(name) || value === undefined)
       fail(`bad argument: ${argv[i]}`);
-    // 두 번 주면 어느 값을 쓸지 정하지 않는다(전에는 뒤 값이 조용히 이겼다).
     if (values.has(name)) fail(`--${name} given twice`);
     values.set(name, value);
   }
@@ -115,16 +97,8 @@ const config = resolve(
   "../opencode-worker.json"
 );
 
-/** The send result of a brief the runner stopped writing before it was all written (`abandonBrief`). */
 const unfinished = "not all written when the attempt ended";
 
-/**
- * Writes the brief to one worker's standard input and closes it, so opencode reads the whole brief and knows it ended. The
- * result belongs to that worker's attempt (worker-run.ts `delivered`, `abandonBrief`): `delivered` settles with why it could
- * not be sent (an error code, e.g. EPIPE when the worker ended without reading), or undefined once sent. `abandonBrief` ends a
- * write still going by closing the runner's end of the input (a live worker that never reads holds it otherwise), and returns
- * how the send stands.
- */
 function sendBrief(
   stdin: Writable | null,
   message: string
@@ -161,20 +135,16 @@ function sendBrief(
   };
 }
 
-/** What the summary reads from one of opencode's JSON event lines. */
 interface WorkerEvent {
   type: string | undefined;
   sessionID: string | undefined;
-  /** The `error` of an error event. */
   error: unknown;
-  /** The `part` of a tool, step or text event. */
   part: unknown;
 }
 
 /**
- * The events written so far and how many lines were not JSON objects. No output file yet means no events. A line that is not
- * a JSON object (a line opencode was stopped in the middle of, or one it never should have written) is not an event; it is
- * counted, so the summary can say so instead of dropping it.
+ * No output file yet means no events. A line that is not a JSON object (a line opencode was stopped in the middle of) is
+ * counted, not dropped, so the summary can say so.
  */
 function readEvents(out: string) {
   const lines = orIfMissing(
@@ -198,16 +168,9 @@ function readEvents(out: string) {
 const sessionOf = (events: WorkerEvent[]) =>
   events.find((e) => e.sessionID)?.sessionID ?? "";
 
-/** `count` of `noun`, with an s when not one. */
 const plural = (count: number, noun: string) =>
   `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-/**
- * Launches opencode through the product's shared launch, which returns the tree with the stop that matches how it was
- * launched: its own process group and a marker (Linux, macOS; commands that leave for a new session carry the marker), or
- * a Windows job object. The stop confirms the whole tree ended and rejects when it cannot. On Windows a worker is not
- * started without the job object (the launch throws, and the call ends with the reason).
- */
 function launch({
   out,
   errFile,
@@ -248,10 +211,6 @@ function launch({
   }
 }
 
-/**
- * One worker call from the runner's arguments to its exit, with the start check, --limit and the duration measured on `clock`
- * (the real clock when run as a program; a test entry gives one the test moves). Ends the process with the call's exit code.
- */
 export async function runWorker(argv: string[], clock: Clock): Promise<never> {
   const opts = parseArgs(argv);
   const message = opts.text;
@@ -271,12 +230,9 @@ export async function runWorker(argv: string[], clock: Clock): Promise<never> {
   ];
   if (opts.session) args.push("-s", opts.session);
 
-  // Every system starts the worker under the supervisor built from this checkout. If it cannot be prepared, the launch refuses with
-  // the reason.
+  // If the supervisor cannot be prepared, the launch refuses with the reason.
   await prepareSupervisor();
   const started = clock.now();
-  // The start check, --limit and a signal to the runner all stop through the tree's own stop, and the attempt ends with its
-  // result (worker-run.ts). A worker that ends on its own is stopped too, for what it left running.
   const workerRun = createWorkerRun({
     launch: () => launch({ out: opts.out, errFile, args, message }),
     hasSession: () => Boolean(sessionOf(readEvents(opts.out).events)),
@@ -299,12 +255,10 @@ export async function runWorker(argv: string[], clock: Clock): Promise<never> {
       : (textField(e.error, "message") ?? JSON.stringify(e.error))
   );
   const toolEvents = events.filter((e) => e.type === "tool_use");
-  /** A tool call: the tool, its state and the input it was given. A call without its tool or state is not read. */
   const tools = toolEvents.flatMap(({ part }) => {
     const tool = textField(part, "tool");
     const state = field(part, "state");
     if (tool === undefined || !isObject(state)) return [];
-    // The input names what the call touched; a call may have neither a command nor a file.
     const input = field(state, "input");
     return [
       {
@@ -331,7 +285,6 @@ export async function runWorker(argv: string[], clock: Clock): Promise<never> {
     .filter((t) => /Permission denied|rejected/i.test(t.error ?? ""))
     .map((t) => `${t.tool}: ${t.command ?? t.file ?? ""}`);
   const steps = events.filter((e) => e.type === "step_finish");
-  /** A step's token counts, when all four are numbers. */
   function tokensOf(part: unknown) {
     const counts = field(part, "tokens");
     const input = numberField(counts, "input");
@@ -400,9 +353,8 @@ export async function runWorker(argv: string[], clock: Clock): Promise<never> {
     "--- final report ---",
     report || "(none)",
   ];
-  // The summary is the parent's only report of the call. Writes to a pipe are asynchronous on POSIX and process.exit() drops
-  // what is not written yet (Node docs, process "A note on process I/O"), so the runner exits once the write is done; a summary
-  // that could not be written ends the call as a run failure.
+  // Writes to a pipe are asynchronous on POSIX and process.exit() drops what is not written yet (Node docs, process "A note
+  // on process I/O"), so the runner exits once the summary, the parent's only report of the call, is written.
   const reported = await new Promise<boolean>((resolve) =>
     process.stdout.write(`${lines.join("\n")}\n`, (error) => resolve(!error))
   );

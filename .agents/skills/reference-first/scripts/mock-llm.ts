@@ -47,7 +47,6 @@ function badArgument(message: string): never {
   process.exit(2);
 }
 
-/** The options given, by name. A name without its value, an unknown name or a name given twice is refused. */
 const options = new Map<string, string>();
 for (let i = 0; i < args.length; i += 2) {
   const name = args[i] ?? "";
@@ -57,7 +56,6 @@ for (let i = 0; i < args.length; i += 2) {
   if (options.has(name)) badArgument(`${name} given twice`);
   options.set(name, value);
 }
-// 8787 is the documented port when none is given.
 const portText = options.get("--port") ?? "8787";
 const port = Number(portText);
 if (!/^\d+$/.test(portText) || port > 65_535)
@@ -66,7 +64,6 @@ const rulesPath = options.get("--rules");
 const logPath = options.get("--log");
 const MODEL = "mock-model";
 
-/** A rule of the rules file, its fields checked against the documented types. */
 interface Rule {
   match: string;
   reply?: string;
@@ -78,7 +75,6 @@ interface Rule {
   message?: { value: object; toolCalls: object[] | undefined };
 }
 
-/** Reads rule `index`. A field of another type, or a rule that does not say how to answer, is a broken rules file. */
 function readRule(rule: unknown, index: number): Rule {
   const broken = (why: string) => new Error(`rule ${index} ${why}`);
   if (!isObject(rule)) throw broken("is not an object");
@@ -96,7 +92,6 @@ function readRule(rule: unknown, index: number): Rule {
   const isNumber = (value: unknown) => typeof value === "number";
   const isFlag = (value: unknown) => typeof value === "boolean";
   const read: Rule = {
-    // A rule without match hits every message (the empty pattern).
     match: optional("match", "text", isText) ?? "",
     reply: optional("reply", "text", isText),
     status: optional("status", "a number", isNumber),
@@ -138,7 +133,6 @@ function readRule(rule: unknown, index: number): Rule {
       toolCalls: Array.isArray(calls) ? calls.filter(isObject) : undefined,
     };
   }
-  // An error status answers by itself (an error body). A success answers with a reply or a message; or the rule hangs.
   const errorStatus = status !== undefined && status >= 400;
   if (
     !errorStatus &&
@@ -150,7 +144,6 @@ function readRule(rule: unknown, index: number): Rule {
   return read;
 }
 
-/** The rules file, read as it is now. No rules file means no rules: every message gets "mock reply". */
 function rules(): Rule[] {
   if (!rulesPath) return [];
   const parsed: unknown = JSON.parse(readFileSync(rulesPath, "utf8"));
@@ -165,10 +158,8 @@ const CORS = {
 };
 
 /**
- * The text of the last user message, or why the message list is malformed (the API answers such a request 400). Every message
- * is an object with a role. The last user message's content is text or a list of part objects whose text, when a part has
- * one, is text; a part without text (an image) carries no words to match. Other fields and other messages' content are not
- * read, so they are not checked.
+ * A part without text (an image) carries no words to match. Other fields and other messages' content are not read, so
+ * they are not checked.
  */
 function lastUserText(
   messages: unknown[]
@@ -206,7 +197,6 @@ function json(res: ServerResponse, status: number, value: unknown) {
 const invalid = (res: ServerResponse, message: string) =>
   json(res, 400, { error: { message, type: "invalid_request_error" } });
 
-/** The answer message and its tool calls. */
 type Answer = { value: object; toolCalls: object[] | undefined };
 
 function completion(answer: Answer) {
@@ -321,7 +311,6 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (status !== undefined && status !== 200) {
     return json(res, status, {
       error: {
-        // The rule's own error text, or this when it gives none.
         message: rule.error ?? "mock error",
         type: "mock_error",
         code: status,

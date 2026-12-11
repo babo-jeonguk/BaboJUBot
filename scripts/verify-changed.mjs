@@ -1,8 +1,4 @@
-// 바뀐 파일을 보고 돌릴 검사 명령을 정해 실행한다. `pnpm verify:changed -- --dry-run`은 명령만 출력한다.
-// 공용 설정이 바뀌면 전체 lint·typecheck·check를, 패키지 파일이 바뀌면 그 패키지와 그 패키지를 쓰는 패키지의
-// typecheck(제품 코드는 전체, 시험 코드는 시험 쪽)를, 코드 파일이나 JS 검사기가 읽는 설정이 바뀌면 패키지 밖 코드의 타입 검사(pnpm typecheck:tools·typecheck:js)를 고른다. pnpm check는 묶음으로 나눠, 문서 검사는 늘 돌리고(코드 지도 검사가
-// 코드의 파일·이름 변경도 보므로 코드만 바뀌어도 돈다) 나머지 묶음은 그 묶음의 시험이 보는 파일이나 저장소 뿌리(scripts·.agents)가 쓰는 패키지가 바뀌었을 때만 돌린다.
-// `--tests`는 완료 검사용으로, 같은 범위의 패키지 시험과 (뿌리에 닿으면) 뿌리 시험(pnpm test:root)을 더한다.
+// 문서 검사는 코드 지도 검사가 코드의 파일·이름 변경도 보므로 코드만 바뀌어도 늘 돌린다.
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,10 +13,6 @@ import {
 } from "./test-files.mjs";
 import { afterOutput } from "./exit-after-output.ts";
 
-/**
- * git 명령 한 번(저장소 뿌리 찾기, 기준 비교, 파일 목록·차이)의 상한. 시험은 이 이름으로 이 도구의 git 단계를 센다. 저장소 뿌리 찾기는
- * 따로 30 s였으나 같은 뜻의 git 한 번이라 이 이름 하나로 모은다(긴 쪽, 평소 시간은 그대로).
- */
 export const gitCommandMs = 60_000;
 const sharedSettings = new Set([
   "eslint.config.js",
@@ -38,9 +30,7 @@ const sharedSettings = new Set([
   ".agents/tsconfig.json",
 ]);
 
-/** lint가 검사하는 형식(eslint.config.js와 같은 목록). */
 const lintExtensions = new Set(codeFormatNames.map((format) => `.${format}`));
-/** lint 규칙과 그 시험. */
 const ruleFile = new RegExp(
   `^scripts/(eslint-|lint-|[\\w-]+-lint-rules\\.test\\.${codeFormatPattern}$)`
 );
@@ -56,10 +46,7 @@ function isRootTestFile(file) {
   );
 }
 
-/**
- * pnpm check의 묶음(package.json의 check:*)과 그 묶음의 시험이 보는 파일. 모든 묶음은 뿌리가 쓰는 패키지가 바뀌었을 때도 돈다
- * (lint 규칙 시험도 workspace 패키지의 package.json·파일 자리로 판정하고 @babojubot/process를 쓴다).
- */
+/** pnpm check의 묶음(package.json의 check:*)과 그 묶음의 시험이 보는 파일. */
 const checkGroups = [
   {
     name: "rules",
@@ -77,10 +64,9 @@ const checkGroups = [
 ];
 
 /**
- * @param {string[]} files 바뀐 파일(저장소 기준 경로)
- * @param {Record<string, { dir: string, deps: string[] }>} graph workspace 패키지와 그 의존성
+ * @param {string[]} files
+ * @param {Record<string, { dir: string, deps: string[] }>} graph
  * @param {{ exists?: (file: string) => boolean, tests?: boolean, configInputs?: Set<string> }} [options]
- *   configInputs: JS 검사기가 읽는 설정 파일(scripts/typecheck-js.mjs `configInputs`). 이름이 설정이 아닌 `extends` 대상도 든다.
  */
 export function plan(
   files,
@@ -161,9 +147,8 @@ export function plan(
       commands.push(
         `pnpm --filter ${name} run ${full.has(name) ? "typecheck" : "typecheck:test"}`
       );
-  // 패키지 밖 코드의 타입 검사: TypeScript(agent 도구·스크립트의 .ts, 엄격, pnpm typecheck:tools)와 JS(pnpm typecheck:js). 둘 다
-  // 패키지의 TypeScript를 가져오므로 코드 파일이나 설정이 바뀌면(지운 것 포함) 돈다. 무엇이 바뀐 파일을 가져오는지는 고르지 않는다.
-  // 설정은 JS 검사기와 같은 판정(isTypeScriptConfig)과 그 검사기가 읽는 `extends` 대상(configInputs)이다.
+  // typecheck:tools·typecheck:js는 패키지의 TypeScript를 가져오므로 코드 파일이나 설정이 바뀌면(지운 것 포함) 돈다.
+  // 무엇이 바뀐 파일을 가져오는지는 고르지 않는다.
   if (
     changed.some(
       (file) =>
@@ -198,7 +183,6 @@ export function plan(
 }
 
 export function readGraph(root) {
-  // 뿌리 package.json은 scripts·.agents가 쓰는 workspace 패키지를 적는다.
   const rootJson = JSON.parse(
     fs.readFileSync(path.join(root, "package.json"), "utf8")
   );
@@ -210,7 +194,6 @@ export function readGraph(root) {
   for (const group of ["apps", "packages"]) {
     const folder = path.join(root, group);
     const missing = hasErrorCode("ENOENT");
-    // 그 묶음 폴더나 package.json이 없으면 패키지가 아니다. 권한·디스크 오류는 드러낸다.
     const entries = orIfMissing(
       () => fs.readdirSync(folder, { withFileTypes: true }),
       missing,
@@ -235,7 +218,6 @@ export function readGraph(root) {
   return Object.fromEntries(packages);
 }
 
-/** package.json이 workspace에서 가져오는 패키지 이름. */
 function workspaceDeps(packageJson) {
   const dependencies = {
     ...packageJson.dependencies,
@@ -252,7 +234,7 @@ function workspaceDeps(packageJson) {
 
 /**
  * @param {string} message
- * @returns {Promise<number>} 끝낼 코드(출력이 다 닿은 뒤). 부르는 쪽은 `process.exit(await failure(…))`로 끝낸다.
+ * @returns {Promise<number>}
  */
 async function failure(message) {
   console.error(message);
@@ -324,8 +306,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const untracked = paths(
     git("ls-files", "-z", "--others", "--exclude-standard")
   );
-  // 새 JS 파일은 받지 않는다(scripts/javascript-files.ts). CI의 changes job과 같은 기준(merge-base, 이름 바꾸기 포함)에 아직 git이
-  // 추적하지 않는 파일을 더한다. 검사를 돌리기 전에 알리고 끝난다.
+  // CI의 changes job과 같은 기준(merge-base, 이름 바꾸기 포함)에 아직 git이 추적하지 않는 파일을 더한다.
   const added = [
     ...addedJavaScript(
       git("diff", "-z", "--name-status", "--find-renames", comparison)

@@ -1,14 +1,7 @@
-// 새 JS 파일을 받지 않는다(#270 PR 3b-1). 스크립트·시험·도구는 TypeScript로 쓰고, Node 24가 타입을 지우고 바로 돌린다. 남은 JS는
-// 영역별로 TypeScript로 옮긴다(옮긴 영역은 scripts/typecheck-js.test.mjs가 다시 JS로 돌아가지 못하게 본다).
-// 바뀐 파일 목록은 `git diff -z --name-status --find-renames <merge-base>`의 출력이다. CI의 changes job과 verify:changed가 같은 기준으로
-// 부른다. 새로 더한 JS, 복사한 JS, 다른 형식에서 JS로 이름을 바꾼 파일이 새 JS다. JS를 TypeScript로 옮기기와 기존 JS의 수정·이동·삭제는
-// 받는다. 예외 목록은 두지 않는다.
-// 사용: git diff -z --name-status --find-renames <base>...HEAD | node scripts/javascript-files.ts
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { javaScriptFormatNames } from "./test-files.mjs";
 
-/** TypeScript가 JS로 읽는 형식(scripts/test-files.mjs의 형식 목록에서 고른다). */
 const javaScriptExtensions = new Set(
   javaScriptFormatNames.map((name) => `.${name}`)
 );
@@ -16,7 +9,7 @@ const javaScriptExtensions = new Set(
 export const isJavaScript = (file: string) =>
   javaScriptExtensions.has(path.extname(file));
 
-/** 바뀐 파일 목록(`git diff -z --name-status --find-renames`)에서 새로 생긴 JS 파일. */
+/** `diff`는 `git diff -z --name-status --find-renames`의 출력이다. */
 export function addedJavaScript(diff: string): string[] {
   const fields = diff.split("\0");
   const added: string[] = [];
@@ -39,7 +32,6 @@ export function addedJavaScript(diff: string): string[] {
   return added;
 }
 
-/** 새 JS 파일마다 읽는 사람에게 남길 문구. */
 export const refusal = (file: string) =>
   `${file}: a new JavaScript file. Write scripts, tests and tools in TypeScript; Node runs .ts directly (CODING_STANDARDS.md).`;
 

@@ -1,5 +1,3 @@
-// 실모델 장애 검사의 실행기. 장면마다 새 임시 홈·서버를 만들고, 예산·시한 안에서 장면을 돌린 뒤 성공·실패·시간 초과·중단 모두에서 정리한다.
-// 결과는 메타데이터만 담은 JSON이다. 쓰기 전에 모델 원문·메시지 본문·토큰 같은 등록된 비밀값이 섞였는지 검사한다.
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -47,22 +45,16 @@ import {
   sceneOutcome,
 } from "./chaos-scenes.mjs";
 
-/** 장면 정리가 끈 시험용 명령의 끝을 확인하는 상한. 시험은 장면 정리를 기다리는 시한을 이것으로 계산한다(내보내기만, 값은 그대로). */
 export const commandEndWaitMs = 10_000;
 /**
  * 가짜 연결 장면 본문의 API 호출 몫. 셀 수 없음: 루프백 API 왕복, 조용함 판정(`quietMs`), 가짜 준비 확인. 덮는 것: 가짜 연결 장면
  * 본문에서 가짜 명령 밖의 시간.
  */
 const fakeSceneCallsMs = 30_000;
-/**
- * 가짜 연결 장면 본문의 몫: 장면의 실행 수 상한(가장 큰 장면 몫 `sceneRuns`) × 가짜 명령의 가장 긴 길이(`fakeRunMaxSeconds`) + 본문의
- * API 호출 몫(`fakeSceneCallsMs`).
- */
 const fakeSceneBodyMs =
   Math.max(...Object.values(limits.sceneRuns)) * fakeRunMaxSeconds * 1000 +
   fakeSceneCallsMs;
 
-/** `chaosTestRun`이 시험에서 받는 상한의 이름. */
 const boundNames = [
   "prepareMs",
   "serverReadyMs",
@@ -72,22 +64,12 @@ const boundNames = [
   "marginMs",
 ];
 /**
- * 자동 검사의 시간 adapter. 시험이 시작할 장면 수(`scenes`)와 harness가 들일 수 없는 시험 상한(`bounds`, 시험 상수의 이름 합)으로
- * 그 시험의 정상 길을 센 `limits`(`runChaos`에 넘김)와 러너 시한을 돌려준다. 건너뛸 장면은 세지 않는다(시작 전 검사가 건너뜀을 정한다).
- * - 장면 기한: 서버 시작 `maxServerStarts`번(준비 `prepareMs` + 서버 준비 `serverReadyMs`)과 그 사이 강제 종료 대기, 가짜 본문 몫.
- *   `sceneMs`를 주면 그 값이다(시간 초과를 내려고 정상 길보다 짧게 두는 시험만 준다).
- * - 기한 뒤 넘침(`startOverrunMs`): 준비(`prepareSupervisor`)는 중단할 수 없어, 기한이 시작 중에 오면 준비·한 번의 조회 간격·강제
- *   종료 대기만큼 넘칠 수 있다.
- * - 장면 정리: `cleanupScene`이 차례로 도는 상한의 합(서버 정지, 남은 DB 다시 열기, 기록마다의 제품 복구, 띄운 트리 끄기, 홈 지우기,
- *   명령 목록과 신호 직전 다시 보기의 `pgrep` 두 번, 명령 끝 확인, harness 폴더 지우기). 기록 복구는 기본 장면 몫(`sceneRuns.default`)
- *   만큼 센다: 이 자동 검사는 몫이 더 큰 장면(d)을 돌리지 않는다.
- * - `runnerMs`: 장면마다 (기한 + 넘침 + 정리)의 합에 실행 폴더 만들기·지우기와 바깥 여유(`marginMs`)를 더한 러너 시한(보고 없이 끊는 시한).
- * - `limits.totalMs`: 모든 장면이 시작 검사(`minSceneMs`)와 전체 한도에 걸리지 않을 만큼(장면 몫의 합 + `minSceneMs`).
  * @param {{ prepareMs: number, serverReadyMs: number, treeStopMs: number, databaseReopenMs: number, recordRecoveryMs: number, marginMs: number }} bounds
  * @param {{ scenes: number, sceneMs?: number }} run
  */
 export function chaosTestRun(bounds, { scenes, sceneMs }) {
-  // 빠진 상한은 NaN 시한이 되어 아무것도 끊지 못한다. 모든 상한과, 준 장면 시한은 양수여야 한다.
+  // 빠진 상한은 NaN 시한이 되어 아무것도 끊지 못한다. 기한 뒤 넘침은 준비(`prepareSupervisor`)를 중단할 수 없어 기한이 시작 중에 오면 생긴다.
+  // 기록 복구는 기본 장면 몫만큼 센다: 이 자동 검사는 몫이 더 큰 장면(d)을 돌리지 않는다. `sceneMs`는 시간 초과를 내려는 시험만 준다.
   const given = { ...bounds, ...(sceneMs === undefined ? {} : { sceneMs }) };
   for (const name of [...boundNames, ...Object.keys(given)]) {
     const ms = given[name];
@@ -131,13 +113,6 @@ export function chaosTestRun(bounds, { scenes, sceneMs }) {
   };
 }
 
-/**
- * 선택한 장면을 순서대로 돌린다. 결과 요약을 돌려준다(쓰기는 `writeEvidence`).
- * - `connection`: `opencode` 또는 `fake-live`(자동 검사)
- * - `scenes`: 장면 정의 전체(chaos-scenes.mjs `scenes`). `launch.scenes`에 없는 장면은 미실행(선택하지 않음)이다.
- * - `signal`: 사용자 중단. 지금 장면을 멈추고 정리한 뒤 나머지는 미실행으로 남긴다.
- * - `limits`: 예산과 시간 칸. 주지 않으면 라이브 값(chaos-budget.mjs `limits`)이고, 자동 검사는 `chaosTestRun`의 값을 준다.
- */
 export async function runChaos({
   launch,
   connection,
@@ -152,11 +127,8 @@ export async function runChaos({
   const secrets = new Set();
   const results = [];
   const fake = connection !== "opencode";
-  // 실행 기록·예산 폴더는 소유자가 얻는다. 장면 서버들이 이 폴더의 기록·예산 파일을 쓰므로, 띄운 장면의 정리가 모두 끝났음을 봤을
-  // 때만 지운다. 아니면 폴더를 남기고 알린다(정리가 끝나지 않은 장면은 실패 결과로 남고, 결과 없이 던진 장면은 그 오류가 이 실행의
-  // 실패로 나간다). 남기는 것은 실패가 아니라 소유자의 폴더 단계(`make`)가 아닌 놓기 함수로 고른다. 지우기 실패는 장면의 실패와 함께
-  // 알린다. 정리가 시한으로 기다림을 끝낸 뒤에 난 실패는 오류 출력에 한 줄로 알리고 종료 코드를 1로 둔다.
-  /** 띄웠지만 정리가 끝났음을 보지 못한 장면. 띄우기 전에 넣고, 정리가 끝났음을 본 뒤에만 뺀다. */
+  // 장면 서버들이 이 폴더의 기록·예산 파일을 쓰므로, 띄운 장면의 정리가 모두 끝났음을 봤을 때만 지운다. 남기는 것은 실패가 아니므로
+  // 소유자의 폴더 단계(`make`)가 아닌 놓기 함수로 고른다.
   const uncleaned = [];
   await withOwner(
     async (owner) => {
@@ -372,7 +344,6 @@ async function runScene({
         launch.maxLiveRuns -
           ledger.read().filter((e) => e.kind === "claim").length
       ),
-    /** 이 장면에서 실행 관문이 실행을 거절했으면 멈춘다. 그 뒤로는 새 실제 실행이 없다. */
     assertBudget: () => {
       const refused = ledger
         .read()
@@ -428,9 +399,7 @@ async function runScene({
         );
     }
   }
-  // 사용자 중단·시간 초과에서도 진행 중인 실행을 취소하고 서버·DB·프로세스·홈을 정리한다.
   const cleanup = await cleanupScene({ server, harnessDir, marker });
-  // 정리가 끝나지 않았으면(서버·홈·시험용 명령이 남음) 장면 결과와 상관없이 실패다.
   if (!sceneCleanedUp(cleanup)) {
     checks = [
       ...checks,
@@ -457,7 +426,6 @@ async function runScene({
   };
 }
 
-/** 장면 정리가 끝났는가: 서버가 멈추고 홈을 지웠고, 프로세스 기록·시험용 명령·정리 문제가 하나도 남지 않았다. */
 function sceneCleanedUp(cleanup) {
   return (
     cleanup.serverStopped &&
@@ -468,11 +436,6 @@ function sceneCleanedUp(cleanup) {
   );
 }
 
-/** 장면 정리. 정리에서 난 문제도 결과에 남긴다. */
-/**
- * 장면의 임시 홈과 검사 폴더(0700)를 만들고 `ready`(예산 쓰기)를 한다. 준비가 실패하면 그때까지 만든 폴더를 지우고 원래 실패를
- * 던진다(지우기 실패는 따로 알린다). 성공하면 두 폴더의 정리는 장면 끝의 `cleanupScene`이 맡는다. 폴더는 `root` 아래에 만든다.
- */
 export async function prepareScene(ready, root = tmpdir()) {
   const made = [];
   try {
@@ -506,11 +469,7 @@ export async function prepareScene(ready, root = tmpdir()) {
   }
 }
 
-/**
- * 시험용 명령들(`pids`)에 SIGKILL을 보낸다(`signal`, 기본 `killUnlessGone`: 이미 끝난 명령은 넘어간다). 모두 시도하고, 보내지 못한 명령은
- * 명령마다 번호와 원인 코드를 터미널에 한 줄씩 남긴 뒤 모아 거절한다. 모은 실패의 원인 코드는 하나("AggregateError")라, 원소를 아는 이
- * 자리에서 남기지 않으면 어느 명령인지 잃었다(#270 PR 5c-1 외부 리뷰 2회차 SPEC-1-R2). `signal`은 이 파일의 시험이 거절을 낼 때만 바꾼다.
- */
+/** `signal`은 이 파일의 시험이 거절을 낼 때만 바꾼다. */
 export function signalCommands(pids, signal = killUnlessGone) {
   return attemptAll(
     pids.map((pid) =>
@@ -525,7 +484,6 @@ export function signalCommands(pids, signal = killUnlessGone) {
 }
 
 export async function cleanupScene({ server, harnessDir, marker }) {
-  /** 정리 단계 하나(`reportedStep`). 실패 수는 `attemptEach`의 목록이다. */
   const step = reportedStep;
   const code = (error) => failureCode(error.cause ?? error);
   /** @type {Awaited<ReturnType<typeof server.dispose>> | undefined} */
@@ -551,11 +509,8 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   ]);
   let survivors = [];
   const commands = await attemptEach([
-    // 이미 끝난 명령(ESRCH)은 넘어가고, 끄지 못한 명령은 모두 시도한 뒤 함께 알리고 나머지 정리를 이어 간다. 목록을 만든 뒤 다른
-    // 정리를 기다렸으므로, 그 번호가 아직 이 장면의 명령인지(명령줄의 장면 표시) 신호 바로 앞에서 한 번 다시 본다. 신호는 동기라 보기와
-    // 신호 사이에 I/O 기다림이 없다. 다른 프로세스에 다시 쓰인 번호에는 보내지 않는다. 다시 보기는 한 번이라 `pgrep`은 명령 수와 상관없이
-    // 두 번이다(정리 상한이 명령 수로 늘지 않는다).
-    // 신호를 못 보낸 명령은 명령마다 한 줄씩 남는다(`signalCommands`). 문제 수는 이 단계 하나로 센다.
+    // 목록을 만든 뒤 다른 정리를 기다렸으므로, 그 번호가 아직 이 장면의 명령인지 신호 바로 앞에서 한 번 다시 본다(신호는 동기라 그 사이에
+    // I/O 기다림이 없다). 다시 보기는 한 번이라 `pgrep`은 명령 수와 상관없이 두 번이다(정리 상한이 명령 수로 늘지 않는다).
     step(
       (error) => `could not stop the test commands (${code(error)})`,
       async () => {
@@ -564,7 +519,6 @@ export async function cleanupScene({ server, harnessDir, marker }) {
         await signalCommands(left.filter((pid) => current.includes(pid)));
       }
     ),
-    // 신호만 보내고 떠나지 않는다. 끈 명령이 실제로 끝났는지 상한 안에서 확인하고, 남은 것은 세고 알린다.
     step(
       (error) => `could not confirm the test commands ended (${code(error)})`,
       async () => {
@@ -581,9 +535,8 @@ export async function cleanupScene({ server, harnessDir, marker }) {
       }
     ),
   ]);
-  // 장면 서버와 시험용 명령은 harness 폴더를 쓴다. 그 끝을 모두 확인했을 때만 지우고, 아니면 남기고 알린다(지우면 아직 쓰는
-  // 프로세스가 남은 채로 정리된 것처럼 보인다). 지우기를 확인하지 못하면(실패·상한 초과) 남긴 것이 아니라 확인 못 함으로 적고 정리
-  // 문제로 센다.
+  // 장면 서버와 시험용 명령은 harness 폴더를 쓴다. 그 끝을 모두 확인했을 때만 지운다: 지우면 아직 쓰는 프로세스가 남은 채로 정리된 것처럼
+  // 보인다.
   const notEnded = serverAndList.length + commands.length;
   /** @type {import("./chaos-server.mjs").FolderEnd} */
   let harness = "kept";
@@ -599,11 +552,8 @@ export async function cleanupScene({ server, harnessDir, marker }) {
         `[chaos] could not confirm that the scene harness folder was removed (${code(removal.failure)})`
       );
   }
-  // 폴더 칸(`FolderEnd`)은 지우기를 실제로 한 결과다(뒤에 조회해 짐작하지 않는다: 조회 실패도 "없음"으로 나온다).
-  // - 지움(removed): 지우기 이행을 확인함.
-  // - 남김(kept): 지우기를 시작하지 않음. 홈은 서버 정리(`dispose`)가 거절했거나(dispose 계약: 거절은 지우기를 시작하기 전에만 난다)
-  //   기록을 지키려 남긴 것, harness는 서버·명령의 끝을 확인하지 못한 것이다.
-  // - 확인 못 함(unconfirmed): 지우기를 시작했지만 실패했거나 상한 안에 끝을 보지 못함(그 뒤에 지워질 수 있다).
+  // 폴더 칸은 지우기를 실제로 한 결과다(뒤에 조회해 짐작하지 않는다: 조회 실패도 "없음"으로 나온다). 홈의 남김은 서버 정리(`dispose`)가
+  // 지우기를 시작하기 전에 거절했거나 기록을 지키려 남긴 것이다.
   /** @type {import("./chaos-server.mjs").FolderEnd} */
   const home = leftovers === undefined ? "kept" : leftovers.home;
   return {
@@ -623,11 +573,9 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   };
 }
 
-/** 증거에 남기지 않는 이름. 값이 무엇이든 지운다. */
 const forbiddenKeys =
   /^(body|bodies|text|content|token|tokens|secret|password|stdout|stderr|transcript|summary|session|sessionState|reply|replies|word|url|dbUrl)$/i;
 
-/** 결과를 증거로 쓸 모양으로 만든다. 금지된 이름은 지우고, 등록된 비밀값이 섞인 문자열은 가린 뒤 그 수를 센다. */
 export function sanitizeEvidence(summary, secrets) {
   const found = { forbiddenKeys: 0, secrets: 0 };
   const listed = [...secrets].filter(
@@ -665,12 +613,10 @@ export function sanitizeEvidence(summary, secrets) {
     ...found,
     clean: found.forbiddenKeys === 0 && found.secrets === 0,
   };
-  // 비밀값이 섞였으면 그 자체가 결함이다. 전체 결과를 통과로 두지 않는다.
   if (!evidence.evidenceCheck.clean) evidence.outcome = "failed";
   return evidence;
 }
 
-/** 증거를 `<dir>/results.json`(0600, 폴더 0700)에 쓴다. */
 export async function writeEvidence(dir, summary, secrets) {
   const evidence = sanitizeEvidence(summary, secrets);
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -682,6 +628,5 @@ export async function writeEvidence(dir, summary, secrets) {
   return { file, evidence };
 }
 
-/** 종료 코드: 전체 통과 0, 실패 1, 미실행이 있음 3. */
 export const exitCodeOf = (outcome) =>
   outcome === "passed" ? 0 : outcome === "failed" ? 1 : 3;

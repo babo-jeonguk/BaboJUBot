@@ -1,5 +1,3 @@
-// 이슈·PR 게시문을 검사한 뒤 gh에 넘긴다. 독자가 저장소에서 열 수 없는 로컬 전용 경로가 있으면 게시하지 않는다.
-// 사용: node scripts/gh-post.mjs <issue|pr> <subcommand> ... (gh와 같은 인수)
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -24,8 +22,6 @@ const scriptRoot = path.resolve(
 );
 
 /**
- * git 출력. `absent`에 든 종료 코드(없는 remote·ref)는 빈 문자열이고, git을 띄우지 못했거나 그 밖의 코드로 끝나면 원인과 함께 던진다.
- * 게시를 막는 검사이므로 모르는 것을 "없음"으로 보고 넘기지 않는다.
  * @param {string} root
  * @param {string[]} args
  * @param {{ absent?: number[] }} [options]
@@ -82,12 +78,10 @@ function mainCheckout(root) {
 }
 
 export function loadContext(root = scriptRoot) {
-  // 이 worktree와 메인 checkout의 절대 경로. 게시문에 붙은 이 접두사를 떼어 저장소 기준 경로로 본다.
   const roots = new Set([root]);
   const main = mainCheckout(root);
   if (main) roots.add(main);
   for (const location of [...roots]) {
-    // 없는 경로는 접두사로 쓰지 않는다. 그 밖의 오류는 드러낸다.
     const real = orIfMissing(
       () => fs.realpathSync(location),
       hasErrorCode("ENOENT"),
@@ -96,7 +90,7 @@ export function loadContext(root = scriptRoot) {
     if (real !== undefined) roots.add(real);
   }
   const refs = new Map();
-  /** @type {string[] | undefined} origin 브랜치 이름. 처음 물을 때 한 번 읽는다. */
+  /** @type {string[] | undefined} */
   let originBranches;
   let origin;
   return {
@@ -106,7 +100,7 @@ export function loadContext(root = scriptRoot) {
       `${location.split(path.sep).join("/")}/`,
     ]),
     dotFolderPath: ignoredDotFolderPattern(loadIgnoredDotFolders(root), "g"),
-    /** origin의 GitHub 저장소. GitHub 주소를 판정할 때 처음 묻는다. origin이 없으면(git 종료 코드 2) null이라 판정하지 않는다. */
+    /** origin이 없으면(git 종료 코드 2) null이라 GitHub 주소를 판정하지 않는다. */
     get repository() {
       origin ??= {
         repository: parseGitHubRepository(
@@ -116,9 +110,8 @@ export function loadContext(root = scriptRoot) {
       return origin.repository;
     },
     /**
-     * GitHub가 아는 것으로 확인한 ref: origin 브랜치 이름(원격 추적 ref `refs/remotes/origin/<이름>`, HEAD 제외)이나, origin 원격
-     * 추적 ref 가운데 하나에서 닿는 전체 커밋 SHA. 로컬에서만 풀리는 revision(로컬 브랜치·태그, `origin/…`, 짧은 SHA, push 안 된
-     * 커밋, ORIG_HEAD 같은 상태 이름)은 GitHub가 모를 수 있어 인정하지 않는다. 원격을 묻지 않으므로 마지막으로 내려받은 origin 기준이다.
+     * 로컬에서만 풀리는 revision은 GitHub가 모를 수 있어 origin 브랜치 이름(HEAD 제외)과 origin 원격 추적 ref에서 닿는 전체 SHA만 인정한다.
+     * 원격을 묻지 않으므로 마지막으로 내려받은 origin 기준이다.
      */
     knownRef(ref) {
       if (!refs.has(ref))
@@ -146,7 +139,7 @@ export function loadContext(root = scriptRoot) {
         );
       return refs.get(ref);
     },
-    /** 저장소 기준 경로가 `.gitignore`에 걸리는지. 경로는 `unknownPathShape`를 지난 아는 모양이다. 빈 경로는 저장소 자체다. */
+    /** 경로는 `unknownPathShape`를 지난 아는 모양이다. 빈 경로는 저장소 자체다. */
     isIgnored(relative) {
       if (!relative) return false;
       return [relative, `${relative.replace(/\/$/, "")}/`].some((candidate) =>
@@ -156,8 +149,7 @@ export function loadContext(root = scriptRoot) {
   };
 }
 
-// 이 저장소의 GitHub 파일 주소(blob/tree/raw)를 저장소 기준 경로로 바꾼다. github.com이 아닌 주소, 다른 저장소, 파일 주소가 아닌
-// 것은 null. 주소 해석기가 읽지 못한 주소, origin을 모름, 잘못된 퍼센트 인코딩, 아는 ref가 없음은 판정할 수 없음이다.
+// 이 저장소의 GitHub 파일 주소(blob/tree/raw)가 아니면 null이다.
 /** @returns {string | null | { undecidable: string }} */
 function repositoryPathFromUrl(url, context) {
   if (!URL.canParse(url))
@@ -180,7 +172,7 @@ function repositoryPathFromUrl(url, context) {
     rest.length < 2
   )
     return null;
-  // 브랜치 이름에 `/`가 들어갈 수 있어 어디까지가 ref인지는 아는 ref로 정한다. 맞는 경계가 정확히 하나일 때만 경로가 정해진다.
+  // 브랜치 이름에 `/`가 들어갈 수 있어 어디까지가 ref인지는 아는 ref로 정한다.
   const bounds = rest
     .slice(1)
     .map((_, index) => index + 1)
@@ -195,15 +187,14 @@ function repositoryPathFromUrl(url, context) {
   };
 }
 
-/** URL 인코딩을 푼 글자. 잘못된 인코딩(URIError)이면 undefined다. */
+/** 잘못된 인코딩(URIError)이면 undefined다. */
 function decoded(text) {
   return orIfUnreadable(() => decodeURIComponent(text), undefined);
 }
 
 /**
- * 아는 단순한 모양이 아닌 경로의 까닭. 아는 모양이면 undefined. 앞뒤 공백·제어 문자(탭·개행 포함)·역슬래시·`//`로 시작·`..` 조각·`:`는
- * GitHub·브라우저와 git이 다르게 풀 수 있어(주소 해석기는 공백을 떼고 역슬래시를 `/`로 읽고, git은 `:`를 pathspec 표기로 읽는다)
- * 판정하지 않는다.
+ * 아는 모양이면 undefined다. 아래 모양은 GitHub·브라우저와 git이 다르게 풀 수 있어 판정하지 않는다:
+ * 주소 해석기는 공백을 떼고 역슬래시를 `/`로 읽고, git은 `:`를 pathspec 표기로 읽는다.
  */
 function unknownPathShape(relative) {
   if (relative !== relative.trim()) return "path with space at either end";
@@ -216,8 +207,7 @@ function unknownPathShape(relative) {
 }
 
 /**
- * 링크가 가리키는 이 저장소 기준 경로(`{ path }`), 판정할 수 없는 경로(`{ undecidable }`), 저장소 파일이 아닌 대상(null).
- * http(s) 주소는 Node의 WHATWG 주소 해석기로 읽는다.
+ * 저장소 파일이 아닌 대상은 null이다.
  * @returns {{ path: string } | { undecidable: string } | null}
  */
 function linkedRepositoryPath(target, context) {
@@ -238,11 +228,6 @@ function linkedRepositoryPath(target, context) {
   return relative.startsWith("/") ? null : { path: relative };
 }
 
-/**
- * 게시문에서 독자가 열 수 없는 경로를 찾는다. 점 폴더 경로는 글자로(코드 표기 안 포함), 링크는 CommonMark·GFM 구문 트리로 본다
- * (인라인 링크·이미지·자동 링크·맨 주소·참조식 링크 정의, 코드 안 글은 링크가 아님). 이 컴퓨터의 저장소 절대 경로는 먼저 뗀다.
- * 줄마다 같은 대상은 한 번만 낸다. raw HTML의 href와 아는 모양이 아닌 링크 경로는 판정할 수 없음(`undecidable`)으로 낸다.
- */
 export function findLocalOnlyReferences(text, context) {
   let stripped = text;
   for (const prefix of context.roots)
@@ -277,7 +262,6 @@ export function findLocalOnlyReferences(text, context) {
   ];
 }
 
-// gh issue/pr 하위 명령에서 게시되는 글을 받는 옵션. 값이 파일이면 "file".
 const textOptions = {
   "--title": "text",
   "-t": "text",

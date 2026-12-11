@@ -1,5 +1,5 @@
-// 테스트가 실패하면 시험 실행도 실패 코드로 끝나는지 실제 vitest로 본다. 내장 DB를 싣는 라이브러리가 실패 코드를 0으로
-// 덮어써서 CI가 실패를 놓친 적이 있다. 이 문제가 다시 생기면 패키지 안의 테스트는 스스로 실패를 숨기므로 밖에서 확인한다.
+// 내장 DB를 싣는 라이브러리가 실패 코드를 0으로 덮어쓰면 패키지 안의 테스트는 그 실패를 스스로 숨기므로,
+// 실패한 테스트가 실패 코드로 끝나는지 밖에서 실제 vitest로 본다.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

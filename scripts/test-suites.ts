@@ -1,16 +1,9 @@
-// 시험 묶음 정의. CI의 시험 실행과 그 결과 판정이 이 한 곳을 읽는다(#286 항목 19·20):
-// - Vitest 설정은 묶음의 include·exclude와 보고기를 vitest.reports.ts의 suiteTest(<묶음>)로 받는다.
-// - node:test 묶음은 scripts/run-node-tests.mjs <묶음>이 여기 적은 파일을 돈다.
-// - scripts/check-test-reports.mjs는 묶음마다 기대하는 시험 파일을 실행과 따로, 저장소의 파일 목록(Git)과 이 정의로 정해 보고서와
-//   대조한다. 설정 필터나 명령에서 시험 파일 하나가 통째로 빠지면 그 파일이 돌지 않았다고 실패한다.
-// - 저장소의 시험 파일은 모두 어느 묶음에 들어야 한다(scripts/check-test-reports.test.mjs).
-// CI는 workflow env BABOJUBOT_REQUIRE_TEST_REPORTS=1로 보고서를 필수로 한다. 그때 보고 폴더(BABOJUBOT_TEST_REPORTS) 없이, 또는 그 job의
-// 판정이 끝난 뒤에 도는 묶음은 시작하지 않고 실패한다(reportFolder). 명령 모양으로 묶음을 찾지 않으므로 래퍼 스크립트로 옮겨도 빠지지 않는다.
+// 묶음은 명령 모양이 아니라 이 정의로 찾으므로 래퍼 스크립트로 옮겨도 판정에서 빠지지 않는다.
 import { statSync } from "node:fs";
 import path from "node:path";
 import { codeFormats } from "./test-files.mjs";
 
-/** Vitest 묶음: 패키지 폴더의 설정 하나. include·exclude는 그 폴더 기준 glob이다. */
+/** include·exclude는 `folder` 기준 glob이다. */
 export type VitestSuite = {
   name: string;
   runner: "vitest";
@@ -19,7 +12,7 @@ export type VitestSuite = {
   include: string[];
   exclude?: string[];
 };
-/** node:test 묶음: 저장소 기준 시험 파일 목록. */
+/** `files`는 저장소 기준 경로다. */
 export type NodeSuite = { name: string; runner: "node"; files: string[] };
 /** Playwright 묶음: 판정은 scripts/check-e2e-report.mjs가 E2E 폴더의 spec 목록으로 따로 한다. */
 export type PlaywrightSuite = {
@@ -66,8 +59,7 @@ export const testSuites: TestSuite[] = [
     folder: "apps/server",
     config: "vitest.config.ts",
     include: [allTests],
-    // 실제 OpenCode CLI가 있어야 하는 시험은 그 CLI를 설치하는 CI job이 따로 돈다(server-opencode). 실모델 장애 검사의 자동 검사는
-    // 러너 시한이 길어 CI의 따로 된 단계에서 돈다(server-chaos).
+    // 실제 OpenCode CLI가 있어야 하는 시험은 그 CLI를 설치하는 CI job이 따로 돈다(server-opencode).
     exclude: ["test/opencode-real-cli.test.ts", "test/chaos-harness.test.mjs"],
   },
   // 실모델 장애 검사의 자동 검사(가짜 연결). 시험 하나의 러너 시한이 장면 하나의 정상 길(서버 시작 세 번과 정리)이라 길어, CI 단계의
@@ -202,15 +194,11 @@ export const testSuites: TestSuite[] = [
   },
 ];
 
-/**
- * 시험 이름을 가졌지만 묶음이 아닌 파일: 시험이 일부러 돌려 결과를 보는 입력이다(실패·건너뜀 보고서를 만드는 node:test 파일,
- * 실패 종료 코드를 확인하는 vitest 파일). 묶음으로 돌리면 일부러 실패한다.
- */
+/** 시험이 일부러 돌려 결과를 보는 입력이라 묶음으로 돌리면 일부러 실패한다(실패·건너뜀 보고서를 만드는 node:test 파일, 실패 종료 코드를 확인하는 vitest 파일). */
 export const testInputs = ["scripts/fixtures/**"];
 
 const byName = new Map(testSuites.map((suite) => [suite.name, suite]));
 
-/** 이름의 묶음. 모르는 이름이면 던진다. */
 export function suiteNamed(name: string): TestSuite {
   const suite = byName.get(name);
   if (!suite)
@@ -222,10 +210,10 @@ export function suiteNamed(name: string): TestSuite {
 
 const posix = (file: string) => file.replaceAll("\\", "/");
 
-/** 묶음이 고르는 시험 파일(저장소 기준 경로, 정렬). `files`는 저장소의 파일 목록(Git)이다. */
+/** `files`는 저장소의 파일 목록(Git)이다. */
 export function suiteFiles(suite: TestSuite, files: string[]): string[] {
   switch (suite.runner) {
-    // node:test 묶음은 적은 파일 그대로다. 적은 파일이 저장소에 없으면 실행기가 실패하고, 시험(scripts/check-test-reports.test.mjs)도 짚는다.
+    // 적은 파일이 저장소에 없으면 실행기가 실패하고, 시험(scripts/check-test-reports.test.mjs)도 짚는다.
     case "node":
       return [...suite.files].sort();
     case "vitest":
@@ -235,7 +223,6 @@ export function suiteFiles(suite: TestSuite, files: string[]): string[] {
   }
 }
 
-/** `files` 중 `folder` 아래에서 `include`에 맞고 `exclude`에 맞지 않는 파일(저장소 기준 경로, 정렬). glob은 그 폴더 기준이다. */
 function matching(
   files: string[],
   folder: string,
@@ -256,7 +243,6 @@ function matching(
     .sort();
 }
 
-/** 묶음이 아닌 시험 입력인가. */
 export function isTestInput(file: string): boolean {
   return testInputs.some((pattern) =>
     path.posix.matchesGlob(posix(file), pattern)
@@ -266,10 +252,7 @@ export function isTestInput(file: string): boolean {
 /** 판정 단계가 보고 폴더에 남기는 표식. 그 뒤에 도는 묶음의 보고서는 판정되지 않으므로 시작하지 않는다. */
 export const judgedMarker = "judged";
 
-/**
- * 이 실행의 보고 폴더. 없으면(로컬) undefined. CI가 보고서를 필수로 했는데(BABOJUBOT_REQUIRE_TEST_REPORTS=1) 폴더가 없거나, 그
- * 폴더를 판정 단계가 이미 판정했으면 묶음 `name`을 시작하지 않고 던진다.
- */
+/** 보고 폴더가 없으면(로컬) undefined다. */
 export function reportFolder(
   name: string,
   env: NodeJS.ProcessEnv = process.env

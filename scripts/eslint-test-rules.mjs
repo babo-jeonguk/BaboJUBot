@@ -1,5 +1,4 @@
-// 시험 코드 전용 lint 규칙. 선택자만으로는 판단할 수 없는 규칙(값이 어디로 가는지, 타이머가 무엇을 하는지)을 둔다.
-// 설정은 eslint.config.js의 `testFiles` 범위에 걸고, 회귀 시험은 scripts/lint-rules.test.mjs가 맡는다.
+// 시험 코드 전용 lint 규칙 가운데 선택자만으로는 판단할 수 없는 것(값이 어디로 가는지, 타이머가 무엇을 하는지)을 둔다.
 import ts from "typescript";
 import {
   importSites,
@@ -10,49 +9,32 @@ import {
   targetOf,
 } from "./eslint-imports.mjs";
 
-/**
- * 식의 출처(공용 판정 `originName`의 `global:Promise.race`·`module:vitest:expect` 꼴)가 `names` 중 하나인가. JS 기본 전역과 시험
- * 도구도 글자 이름이 아니라 출처로 본다(#266 리뷰 SPEC-4): 별칭·다른 이름으로 가져와도 같고, 같은 이름의 지역 값은 아니다.
- */
 const comesFrom = (sourceCode, node, ...names) =>
   names.includes(originName(sourceCode, node));
-/** expect의 출처: Vitest 전역, vitest·Playwright에서 가져온 것. Playwright의 `test.expect`와 `expect.extend(…)`·`expect.configure(…)`가
- * 돌려준 값은 공용 판정이 `expect`로 맞춘다. */
 const expectOrigins = [
   "global:expect",
   "module:vitest:expect",
   "module:@playwright/test:expect",
 ];
-/** `node`가 expect인가(출처로 봄, 별칭·구조 분해 포함). */
 const isExpect = (sourceCode, node) =>
   comesFrom(sourceCode, node, ...expectOrigins);
-/** `node`가 expect의 `method`(`expect.poll`·`expect.soft`)인가. 별칭·구조 분해로 받아도 같다. */
 const isExpectMethod = (sourceCode, node, method) =>
   comesFrom(
     sourceCode,
     node,
     ...expectOrigins.map((origin) => `${origin}.${method}`)
   );
-/**
- * 단언 함수와 그 메서드: node:assert·node:assert/strict가 내보내는 것(기본·이름공간·`strict`·`ok` 같은 이름 있는 함수), vitest의
- * `assert`(= `chai.assert`·`expect.assert`, 공용 판정이 한 출처로 맞춤)와 `chai.expect`, Vitest 전역 `assert`(#266 리뷰 SPEC-5).
- * node:test의 `assert`는 단언 함수가 아니라 단언을 등록하는 객체(`assert.register`)이고, `console.assert`는 실패해도 던지지 않아 넣지 않는다.
- */
+/** node:test의 `assert`는 단언 함수가 아니라 단언을 등록하는 객체(`assert.register`)이고, `console.assert`는 실패해도 던지지 않아 넣지 않는다. */
 const isAssert = (sourceCode, node) =>
   /^(global:assert|module:assert(\/strict)?:.*|module:vitest:(assert|chai\.expect))(\..*)?$/.test(
     originName(sourceCode, node) ?? ""
   );
 
-// 실제 시계를 읽는 `Date.now()`·`performance.now()`(node:perf_hooks의 performance는 공용 판정이 전역으로 맞춘다).
 const clockReads = new Set(["global:Date.now", "global:performance.now"]);
 const readsClock = (node, sourceCode) =>
   node?.type === "CallExpression" &&
   clockReads.has(originName(sourceCode, node.callee) ?? "");
 
-/**
- * `expect(...)`·`expect(...).toBe(...)`·`assert(...)`·`assert.ok(...)`·`chai.assert.isBelow(...)`처럼 expect·단언 함수(출처로 봄)로
- * 시작하는 호출인가. 호출 사슬을 거슬러 올라가며 각 자리의 출처를 본다.
- */
 function isAssertion(call, sourceCode) {
   for (let callee = call.callee; ;) {
     if (isExpect(sourceCode, callee) || isAssert(sourceCode, callee))
@@ -63,7 +45,6 @@ function isAssertion(call, sourceCode) {
   }
 }
 
-/** 값이 계산을 거쳐도 경과 시간인 채로 남는 자리: 산술·비교(`ms / 1000`, `ms < 500`), 부정, 타입 단언, `Math.round(ms)` 같은 계산. */
 function keepsValue(parent, child, sourceCode) {
   switch (parent.type) {
     case "BinaryExpression":
@@ -74,7 +55,6 @@ function keepsValue(parent, child, sourceCode) {
     case "ChainExpression":
       return true;
     case "CallExpression":
-      // 전역 Math의 계산(`Math.round`·별칭·구조 분해로 받은 `round`). 부르는 모양과 무관하게 출처로 본다.
       return (
         parent.arguments.includes(child) &&
         /^global:Math\./.test(originName(sourceCode, parent.callee) ?? "")
@@ -110,7 +90,6 @@ const noElapsedTimeAssertion = {
   create(context) {
     const { sourceCode } = context;
 
-    /** `node`의 값이 단언에 닿는지 위로 따라간다. 변수에 담기면 그 변수를 읽는 곳마다 다시 따라간다. */
     function follow(node, seen) {
       let child = node;
       for (let parent = child.parent; parent; parent = child.parent) {
@@ -151,7 +130,6 @@ const noElapsedTimeAssertion = {
       );
     }
 
-    /** 실제 시계를 읽은 값인가: `Date.now()`·`performance.now()` 호출, 또는 그 호출로 초기화·대입한 적이 있는 변수. */
     function isClockTime(node) {
       if (readsClock(node, sourceCode)) return true;
       if (node.type !== "Identifier") return false;
@@ -192,7 +170,6 @@ const isFunction = (node) =>
   node?.type === "ArrowFunctionExpression" ||
   node?.type === "FunctionExpression";
 
-/** `Promise.race([...])`·`Promise.any([...])`의 한쪽으로 바로 넣은 값인가. */
 function raceMember(node, sourceCode) {
   const array = node.parent;
   if (array?.type !== "ArrayExpression") return false;
@@ -209,7 +186,6 @@ function raceMember(node, sourceCode) {
   );
 }
 
-/** `node`를 품은 가장 가까운 `new Promise(executor)`의 executor. */
 function enclosingExecutor(node, sourceCode) {
   for (let parent = node.parent; parent; parent = parent.parent)
     if (
@@ -222,7 +198,6 @@ function enclosingExecutor(node, sourceCode) {
   return undefined;
 }
 
-/** 타이머 콜백이 `resolve`를 인자 없이 부르기만 하는가(`resolve` 자체, `() => resolve()`, `() => { resolve(); }`). */
 function onlyWakes(callback, resolve) {
   if (callback?.type === "Identifier") return callback.name === resolve;
   if (!isFunction(callback)) return false;
@@ -240,7 +215,6 @@ function onlyWakes(callback, resolve) {
   );
 }
 
-/** 함수 몸이 식 하나뿐이면 그 식(`() => x`, `() => { x; }`). */
 function onlyExpression(callback) {
   if (!isFunction(callback)) return undefined;
   const body = callback.body;
@@ -250,36 +224,30 @@ function onlyExpression(callback) {
     : undefined;
 }
 
-/** 타이머 콜백이 무언가의 `abort(…)`만 부르는가(`() => cancel.abort()`, `() => { stop.abort(reason); }`). */
 const onlyAborts = (callback) => methodOf(onlyExpression(callback)) === "abort";
 
-/** 반복의 몸이 문 하나뿐이면 그 문(`for (…) x;`, `for (…) { x; }`). */
 function onlyStatement(body) {
   if (body.type !== "BlockStatement") return body;
   return body.body.length === 1 ? body.body[0] : undefined;
 }
 
-// 지연(ms)을 기다리는 timers/promises 함수(Node 문서: setTimeout·setInterval, setTimeout과 같은 scheduler.wait). node:timers의
-// `promises`로 꺼낸 것도 공용 판정이 timers/promises로 맞춘다.
+// Node 문서에서 `scheduler.wait`는 `setTimeout`과 같다.
 const delayWaits = new Set([
   "module:timers/promises:setTimeout",
   "module:timers/promises:setInterval",
   "module:timers/promises:scheduler.wait",
 ]);
-// 차례 하나만 넘기는 timers/promises 함수(Node 문서: setImmediate, setImmediate()와 같은 scheduler.yield).
+// Node 문서에서 `scheduler.yield`는 `setImmediate()`와 같다.
 const promiseTurns = new Set([
   "module:timers/promises:setImmediate",
   "module:timers/promises:scheduler.yield",
 ]);
-// 실제 타이머 `setTimeout`(node:timers에서 가져온 것도 공용 판정이 전역으로 맞춘다).
 const timeouts = new Set(["global:setTimeout"]);
-// 이벤트 루프 차례 하나를 넘기는 호출: 차례 예약(node:timers·node:process에서 가져온 것도 전역으로 맞춰진다).
 const turnSchedulers = new Set([
   "global:setImmediate",
   "global:queueMicrotask",
   "global:process.nextTick",
 ]);
-/** `call`이 executor의 `resolve`로 차례 하나를 넘기는가: `setTimeout(r)`·`setTimeout(r, 0)`·`setTimeout(() => r(), 0)`·`setImmediate(r)`·`process.nextTick(r)`. */
 function schedulesTurn(call, resolve, sourceCode) {
   if (call?.type !== "CallExpression") return false;
   const name = originName(sourceCode, call.callee) ?? "";
@@ -290,7 +258,6 @@ function schedulesTurn(call, resolve, sourceCode) {
   return onlyWakes(call.arguments[0], resolve);
 }
 
-/** 문이 이벤트 루프 차례 하나를 기다리기만 하는가: `await new Promise((r) => setTimeout(r, 0))`, `await Promise.resolve()`. */
 function waitsOneTurn(statement, sourceCode) {
   if (statement?.type !== "ExpressionStatement") return false;
   const awaited = statement.expression;
@@ -345,9 +312,7 @@ function waitsOneTurn(statement, sourceCode) {
  *   같다. 처리에 차례가 더 걸리면 끝나기 전에 본다. 조건을 다시 확인하는 `while`·`do…while`과
  *   도움 함수를 부르는 반복은 짚지 않는다.
  */
-// 중단 시한이 낸 거절의 이름.
 const abortNames = /TimeoutError|AbortError/;
-/** 기대하는 거절이 중단 시한의 이유인가: 그 이름을 담은 글자·정규식, 그런 값을 속성으로 둔 객체(`{ name: "TimeoutError" }`). */
 function namesAbort(node) {
   if (node.type === "Literal")
     return abortNames.test(String(node.regex?.pattern ?? node.value));
@@ -358,7 +323,6 @@ function namesAbort(node) {
 }
 
 const relations = new Set(["<", "<=", ">", ">=", "!==", "!="]);
-/** `node`가 `name` 변수를 늘리거나 줄이는가: `i++`·`--i`·`i += 1`·`i -= 1`. */
 const steps = (node, name) =>
   (node?.type === "UpdateExpression" &&
     node.argument.type === "Identifier" &&
@@ -367,10 +331,6 @@ const steps = (node, name) =>
     (node.operator === "+=" || node.operator === "-=") &&
     node.left.type === "Identifier" &&
     node.left.name === name);
-/**
- * 반복 조건이 수를 세는 변수와 숫자 리터럴의 비교면 그 변수 이름과, 조건 안에서 그 변수를 늘리거나 줄이는지(`left-- > 0`).
- * 아니면 undefined.
- */
 function countedTest(test) {
   if (test?.type !== "BinaryExpression" || !relations.has(test.operator))
     return undefined;
@@ -390,7 +350,6 @@ function countedTest(test) {
   return undefined;
 }
 
-/** 인자가 옵션 객체면 그 객체: 그 자리에 쓴 객체, 그런 객체를 담은 `const`. */
 function optionsObjectOf(sourceCode, argument) {
   if (argument.type === "ObjectExpression") return argument;
   if (argument.type !== "Identifier") return undefined;
@@ -427,14 +386,9 @@ const noFixedTimeWait = {
       if (waitsOneTurn(onlyStatement(node.body), sourceCode))
         context.report({ node, messageId: "turns" });
     };
-    /**
-     * 수를 세어 끝나는 반복의 몸이 차례 기다림과 그 변수 세기뿐이면 짚는다. 세는 조건은 반복 조건(`while (turn < 3)`)이거나, 끝없는
-     * 반복(`while (true)`·`for (;;)`)의 몸에서 수를 세는 조건으로 빠져나가기(`if (++turn > 3) break;`)다.
-     */
     const countedLoop = (node) => {
       const body =
         node.body.type === "BlockStatement" ? node.body.body : [node.body];
-      /** `if (세는 조건) break;`면 그 세는 조건. */
       const breaksOn = (statement) =>
         statement.type === "IfStatement" &&
         !statement.alternate &&
@@ -462,7 +416,6 @@ const noFixedTimeWait = {
       )
         context.report({ node, messageId: "turns" });
     };
-    /** 차례 넘기기를 잇달아 쓴 문 목록. 이어진 묶음마다 처음 문에서 한 번 알린다. */
     const consecutive = (statements) => {
       for (let i = 0; i + 1 < statements.length; i++) {
         if (
@@ -478,11 +431,10 @@ const noFixedTimeWait = {
           i++;
       }
     };
-    /** 전역 `AbortSignal.timeout(…)`이 돌려준 값인가(별칭으로 부른 것, 그 값을 담은 변수 포함). 호출 결과의 출처는 끝에 `()`가 붙는다. */
+    /** 호출 결과의 출처는 끝에 `()`가 붙는다. */
     const timedSignal = (node) =>
       comesFrom(sourceCode, node, "global:AbortSignal.timeout()");
     const optionsObject = (argument) => optionsObjectOf(sourceCode, argument);
-    /** 호출이 중단 시한을 받는가: 인자 자체이거나 옵션 객체(그것을 담은 `const` 포함)의 속성 값. */
     const takesTimedSignal = (call) =>
       call.arguments.some(
         (argument) =>
@@ -493,7 +445,6 @@ const noFixedTimeWait = {
           ) ??
             false)
       );
-    /** 호출이 중단 시한의 이유(`TimeoutError`·`AbortError`)로 거절되기를 기대하는가: `expect(call).rejects.…(이유)`, `assert.rejects(call, 이유)`. */
     const expectsAbort = (call) => {
       const parent = call.parent;
       if (parent?.type !== "CallExpression" || parent.arguments[0] !== call)
@@ -509,7 +460,6 @@ const noFixedTimeWait = {
           matcher.parent.arguments.some(namesAbort)
         );
       }
-      // node:assert의 rejects(별칭·구조 분해·이름 있는 가져오기 포함). 출처로 본다.
       return (
         /^(global:assert\.|module:assert(\/strict)?:)rejects$/.test(
           originName(sourceCode, parent.callee) ?? ""
@@ -531,9 +481,7 @@ const noFixedTimeWait = {
         const { callee } = node;
         if (takesTimedSignal(node) && expectsAbort(node))
           return context.report({ node, messageId: "abortAfter" });
-        // `page.waitForTimeout(…)`·`page["waitForTimeout"](…)`(Playwright).
         if (memberName(callee) === "waitForTimeout") return report(node);
-        // 지연을 기다리는 timers/promises 함수(Node 문서: setTimeout·setInterval·scheduler.wait). 출처로 본다.
         const name = originName(sourceCode, callee) ?? "";
         if (delayWaits.has(name)) return report(node);
         if (!timeouts.has(name)) return;
@@ -557,7 +505,6 @@ const noFixedTimeWait = {
   },
 };
 
-/** `node`가 `x.<이름>(…)` 호출이면 그 이름. */
 const methodOf = (node) =>
   node?.type === "CallExpression" &&
   node.callee.type === "MemberExpression" &&
@@ -567,7 +514,6 @@ const methodOf = (node) =>
     : undefined;
 const positions = new Set(["first", "last", "nth"]);
 const queries = /^(getBy[A-Z][A-Za-z]*|locator)$/;
-// 접근성 이름이나 글자로 찾는 검색.
 const nameQueries = new Set([
   "getByText",
   "getByLabel",
@@ -584,7 +530,6 @@ const hasOption = (argument, name) =>
       p.key.type === "Identifier" &&
       p.key.name === name
   );
-/** 이름·글자로 걸러 찾는 단계인가: `getByText(…)`·`getByRole(r, { name })`·`.filter({ hasText })` 등. */
 function matchesByName(call) {
   const method = methodOf(call);
   return (
@@ -610,7 +555,6 @@ const noPageWideLocator = {
     docs: {
       description:
         "disallow finding an E2E target by text on the whole page or by position among page-wide or same-name matches",
-      // 페이지·locator인지 타입으로 가린다. 타입 정보가 없으면 아무것도 짚지 않는다.
       requiresTypeChecking: true,
     },
     schema: [],
@@ -629,7 +573,6 @@ const noPageWideLocator = {
       throw new Error(
         "tests/no-page-wide-locator needs type information (parserOptions.projectService)"
       );
-    /** Playwright `Page` 값인가. */
     const isPage = (node) =>
       services.getTypeAtLocation(node).getSymbol()?.getName() === "Page";
     return {
@@ -638,7 +581,6 @@ const noPageWideLocator = {
         if (method === "getByText" && isPage(node.callee.object))
           return context.report({ node, messageId: "pageText" });
         if (!positions.has(method)) return;
-        // 고르기 직전의 거르기(`filter`·`and`)를 건너 찾은 단계까지 내려간다.
         let found = node.callee.object;
         let byName = false;
         for (;;) {
@@ -655,7 +597,6 @@ const noPageWideLocator = {
   },
 };
 
-// 화면 상태를 한 번 읽는 메서드와, 그 상태를 다시 시도하며 기다리는 web-first 단언.
 const locatorReads = new Map([
   ["isChecked", "toBeChecked"],
   ["isVisible", "toBeVisible"],
@@ -673,10 +614,8 @@ const locatorReads = new Map([
   ["count", "toHaveCount"],
 ]);
 const pageReads = new Map([["title", "toHaveTitle"]]);
-// 읽은 값이 바뀌지 않고 단언까지 가는 형변환 함수(`Number(await count())`).
 const conversions = ["global:Number", "global:String", "global:Boolean"];
 
-/** 점·문자열 대괄호로 쓴 속성 이름(`x.a`·`x["a"]`). */
 function memberName(member) {
   if (member.type !== "MemberExpression") return undefined;
   if (!member.computed) return member.property.name;
@@ -686,7 +625,6 @@ function memberName(member) {
     : undefined;
 }
 
-/** 읽은 값이 그대로(또는 꺼내·바꿔) 다음 식으로 가는 자리: 기다림, 부정·비교, 단언, `?? ""`, `.trim()`·`.length`, `Number(…)`. */
 function carriesRead(parent, child, sourceCode) {
   switch (parent.type) {
     case "AwaitExpression":
@@ -710,7 +648,6 @@ function carriesRead(parent, child, sourceCode) {
   }
 }
 
-/** `return` 문·화살표 함수의 식 몸이 속한 함수. */
 function returningFunction(node) {
   if (node.type === "ArrowFunctionExpression") return node;
   for (let parent = node.parent; parent; parent = parent.parent)
@@ -719,7 +656,6 @@ function returningFunction(node) {
   return undefined;
 }
 
-/** `value`가 다시 시도하는 자리에 넘겨지는가: `expect.poll(value)`·`expect(value).toPass()`. */
 function retriedArgument(value, sourceCode) {
   const call = value.parent;
   if (call?.type !== "CallExpression" || call.arguments[0] !== value)
@@ -731,10 +667,6 @@ function retriedArgument(value, sourceCode) {
   );
 }
 
-/**
- * `node`를 품은 가장 가까운 다시 시도하는 함수. 그 자리에 바로 넘긴 함수(`expect(async () => …).toPass()`)와, 이름을 붙여
- * 넘긴 같은 파일의 함수(`const check = async () => …; await expect(check).toPass()`)를 본다.
- */
 function retryingFunction(node, sourceCode) {
   for (let parent = node.parent; parent; parent = parent.parent) {
     if (!isFunction(parent) && parent.type !== "FunctionDeclaration") continue;
@@ -757,7 +689,6 @@ function retryingFunction(node, sourceCode) {
   return undefined;
 }
 
-/** `call`이 단언의 대상 자리 `expect(x)`·`expect.soft(x)`이고 `child`가 그 x인가. */
 function assertionSubject(call, child, sourceCode) {
   if (call.type !== "CallExpression" || call.arguments[0] !== child)
     return false;
@@ -783,7 +714,6 @@ const noOneShotUiRead = {
     docs: {
       description:
         "disallow asserting a UI state read once from a Playwright locator instead of a retrying web-first assertion",
-      // 페이지·locator인지 타입으로 가린다. 타입 정보가 없으면 아무것도 짚지 않는다.
       requiresTypeChecking: true,
     },
     schema: [],
@@ -802,9 +732,8 @@ const noOneShotUiRead = {
       services.getTypeAtLocation(node).getSymbol()?.getName();
 
     /**
-     * `node`의 값이 단언 대상에 닿는지 위로 따라간다. 변수에 담기면 그 변수를 읽는 곳마다, 함수가 돌려주면 그 함수를 부른 곳마다
-     * 다시 따라간다. `origin`은 값을 얻는 자리(읽기 또는 도움 함수 호출)다. 그 자리와 단언이 함께 다시 시도하는 함수
-     * (`expect.poll`·`toPass`) 안에 있으면 다시 읽으므로 한 번 읽기가 아니다. `then`에 넘긴 처리기는 읽은 값을 첫 매개변수로 받는다.
+     * `origin`은 값을 얻는 자리(읽기 또는 도움 함수 호출)다.
+     * 그 자리와 단언이 함께 다시 시도하는 함수(`expect.poll`·`toPass`) 안에 있으면 다시 읽으므로 한 번 읽기가 아니다.
      */
     function reachesSubject(node, seen, origin = node) {
       let child = node;
@@ -829,13 +758,11 @@ const noOneShotUiRead = {
           const variable = bindingOf(sourceCode, parent.left);
           return variable ? readsReach(variable, seen, origin) : false;
         }
-        // 읽은 값을 돌려주는 같은 파일의 도움 함수(`const idOf = (l) => l.getAttribute("id")`)는 그 호출을 읽기로 본다.
         if (
           parent.type === "ReturnStatement" ||
           (parent.type === "ArrowFunctionExpression" && parent.body === child)
         )
           return callsReach(returningFunction(parent), seen);
-        // `read().then((n) => expect(n)…)`: 읽은 값은 처리기의 첫 매개변수(구조 분해한 이름들 포함)로 간다.
         if (
           memberName(parent) === "then" &&
           parent.object === child &&
@@ -872,7 +799,6 @@ const noOneShotUiRead = {
       );
     }
 
-    /** 함수를 부른 곳마다 그 결과가 단언 대상에 닿는지 본다. */
     function callsReach(fn, seen) {
       const variable = functionVariable(sourceCode, fn);
       if (!variable || seen.has(fn)) return false;
@@ -907,7 +833,7 @@ const noOneShotUiRead = {
   },
 };
 
-/** `identifier`가 가리키는 변수. 선언 없는 전역(설정한 전역 포함)이면 undefined. */
+/** 선언 없는 전역(설정한 전역 포함)이면 undefined. */
 function bindingOf(sourceCode, identifier) {
   for (
     let scope = sourceCode.getScope(identifier);
@@ -920,11 +846,10 @@ function bindingOf(sourceCode, identifier) {
   return undefined;
 }
 
-/** `outer`가 `inner`를 품는가. */
 const contains = (outer, inner) =>
   outer.range[0] <= inner.range[0] && inner.range[1] <= outer.range[1];
 
-/** 함수의 이름 변수(`function f`·`const f = …`). 이름 없이 넘긴 함수면 undefined. 이름 따라가기를 쓰는 규칙이 함께 쓴다. */
+/** 이름 없이 넘긴 함수면 undefined. */
 function functionVariable(sourceCode, fn) {
   if (fn?.type === "FunctionDeclaration" && fn.id)
     return sourceCode
@@ -940,7 +865,6 @@ function functionVariable(sourceCode, fn) {
   return undefined;
 }
 
-/** 함수 몸(안에 정의한 함수는 빼고)의 노드를 `found`에 넘긴다. */
 function walkBody(fn, found) {
   const visit = (node) => {
     if (!node || typeof node.type !== "string") return;
@@ -960,16 +884,11 @@ function walkBody(fn, found) {
   visit(fn);
 }
 
-/**
- * `call`이 Node의 `process.kill`인가. 이름이 아니라 출처로 본다(공용 판정 `originOf`): 전역 `process`, `node:process`에서 가져온
- * `process`·`kill`(다른 이름으로 가져와도), 그 별칭. 같은 이름의 지역 값(`const process = fake`)은 아니다.
- */
 function processKill(call, sourceCode) {
-  // node:process에서 가져온 것도 공용 판정이 전역 process로 맞춘다.
   return comesFrom(sourceCode, call.callee, "global:process.kill");
 }
 
-/** 동기로 던지는 정리: `process.kill`(대상이 이미 사라지면 ESRCH)과 이름이 `Sync`로 끝나는 호출(`fs.rmSync`·`chmodSync` 등). */
+/** `process.kill`은 대상이 이미 사라지면 ESRCH로 던진다. */
 function throwsSync(call, sourceCode) {
   const { callee } = call;
   const name =
@@ -978,7 +897,6 @@ function throwsSync(call, sourceCode) {
       : callee.type === "MemberExpression" && !callee.computed
         ? callee.property.name
         : undefined;
-  // process.kill은 출처로(별칭·구조 분해 포함), `…Sync`는 이름의 모양으로 본다.
   return (
     processKill(call, sourceCode) || (name !== undefined && /Sync$/.test(name))
   );
@@ -1011,9 +929,6 @@ const noCleanupInFinally = {
   },
   create(context) {
     const reported = new Set();
-    /**
-     * `node`가 함수 경계를 넘지 않고 닿는 `finally` 블록. `guardable`이면 그 사이의 `try…catch` 본문 안은 지킨 것으로 보고 넘긴다.
-     */
     function enclosingFinally(node, guardable) {
       let child = node;
       for (let parent = node.parent; parent; parent = parent.parent) {
@@ -1051,21 +966,14 @@ const noCleanupInFinally = {
   },
 };
 
-/**
- * 시험 함수의 출처. 공용 판정이 같은 값을 한 이름으로 맞춘다(#266 리뷰 SPEC-5): Playwright의 `test`(기본 내보내기 포함), vitest의
- * `test`(`it`은 같은 함수), node:test 모듈 자체(기본 내보내기·`test`·`it`이 모두 그 함수).
- */
+/** vitest의 `it`은 `test`와 같은 함수이고, node:test는 모듈 자체가 시험 함수다(기본 내보내기·`test`·`it`이 모두 그 함수). */
 const testFunctions = new Set([
   "module:@playwright/test:test",
   "module:vitest:test",
   "module:node:test:",
 ]);
 
-/**
- * 출처가 시험 함수 값인가: 위 시험 함수, 저장소 지원 파일이 넓혀 내보낸 `test`·`…Test`(상대 경로나 패키지 이름으로 가져온 것),
- * 그것을 `extend(…)`한 값(출처 끝의 `extend()`). `global`이면 선언 없는 전역(Vitest globals와 다른 파일이 둔 `…Test`)도 받는다.
- * 판정은 출처의 이름(전역 이름·모듈의 속성)으로 한다. 별칭의 지금 이름은 보지 않는다(#266 리뷰 SPEC-7).
- */
+/** `global`이면 선언 없는 전역(Vitest globals와 다른 파일이 둔 `…Test`)도 받는다. */
 function isTestOrigin(origin, global) {
   if (!origin) return false;
   let { path } = origin;
@@ -1082,10 +990,6 @@ function isTestOrigin(origin, global) {
 }
 
 const hookModules = new Set(["vitest", "node:test"]);
-/**
- * 출처가 `names` 중 하나의 hook이면 그 이름: 선언 없는 전역 hook(Vitest globals), vitest·node:test 모듈의 hook, 시험 함수 값의 hook
- * (`test.afterEach`). 모두 출처의 이름으로 본다(다른 이름으로 가져오기·별칭·구조 분해 포함, 같은 이름의 지역 함수는 아님).
- */
 function hookOf(origin, names) {
   if (!origin) return undefined;
   if (origin.global !== undefined && origin.path.length === 0)
@@ -1099,18 +1003,14 @@ function hookOf(origin, names) {
     : undefined;
 }
 
-// 여러 자원을 함께 정리하는 hook: 시험마다(`afterEach`), 파일·describe마다(`afterAll`, node:test의 `after`). 자원 하나를 잡은
-// 직후 등록하는 정리(`onTestFinished`·`t.after`·`defer`)는 그 자원의 단계를 차례로 잇는 자리라 보지 않는다.
 const sharedHookNames = new Set(["afterEach", "afterAll", "after"]);
 
-/** `call`이 공용 정리 hook을 부르는가(`hookOf`). */
 const sharedHook = (call, sourceCode) =>
   hookOf(
     originOf(sourceCode.getScope(call.callee), call.callee),
     sharedHookNames
   ) !== undefined;
 
-/** `identifier`가 같은 파일에 하나만 정의하고 다시 대입하지 않는 함수를 가리키면 `{ fn, variable }`. */
 function localFunction(identifier, sourceCode) {
   const variable = bindingOf(sourceCode, identifier);
   if (variable?.defs.length !== 1) return undefined;
@@ -1133,13 +1033,8 @@ function localFunction(identifier, sourceCode) {
   return { fn, variable };
 }
 
-// 정리로 보는 호출 이름: 닫기·끄기·풀기·지우기.
 const cleanupNames =
   /^(close|dispose|destroy|end|release|terminate|cleanUp|cleanup|stop[A-Z]?\w*|remove[A-Z]?\w*|kill[A-Z]?\w*)$/;
-/**
- * 기다리는 값이 정리인가: 정리 호출(`server.close()`·`t?.close()`·`removeFolder(dir)`), 반복 변수의 호출(`cleanup()`),
- * 정리 호출 하나만 하는 Promise(`new Promise((r) => server.close(r))`).
- */
 function cleanupCall(argument, loopVariables, context) {
   const { sourceCode } = context;
   const call =
@@ -1152,7 +1047,6 @@ function cleanupCall(argument, loopVariables, context) {
     return only !== undefined && cleanupCall(only, new Set(), context);
   }
   if (call.type !== "CallExpression") return false;
-  // 출처가 확인된 정리 도구는 부르는 모양·이름과 무관하게 정리다(#266 리뷰 SPEC-9). 이름 휴리스틱은 그 밖의 정리를 넓게 잡는다.
   if (folderRemoval(call, context)) return true;
   const { callee } = call;
   if (callee.type === "Identifier")
@@ -1164,12 +1058,7 @@ function cleanupCall(argument, loopVariables, context) {
   );
 }
 
-/** removeFolder가 있는 파일(@babojubot/process/remove-folder). */
 const removeFolderFile = "packages/process/src/remove-folder";
-/**
- * 기다리는 값이 공용 폴더 지우기(`removeFolder(dir)`)인가. 이름이 아니라 출처로 본다(#266 리뷰 SPEC-7): 다른 이름으로 가져오기·
- * 별칭·모듈 객체의 속성이어도 같고, 같은 이름의 지역 함수는 아니다. 모듈은 대상 파일로 판정한다(`targetOf`).
- */
 function folderRemoval(argument, context) {
   const call =
     argument.type === "ChainExpression" ? argument.expression : argument;
@@ -1190,10 +1079,6 @@ const loopTypes = new Set([
   "WhileStatement",
   "DoWhileStatement",
 ]);
-/**
- * `node`의 실패가 어디로 가는지 `fn`까지 올라가며 본다. `guard`: 실패를 받는 가장 가까운 try(본문에 둔 것, catch가 있는 것).
- * `inLoop`: 그 try 안쪽(try가 없으면 `fn` 안)의 반복문 안이다. 한 번 실패하면 남은 차례를 건너뛴다. `loopVariables`: 지나는 반복 변수.
- */
 function failurePath(node, fn) {
   const loopVariables = new Set();
   let guard;
@@ -1231,14 +1116,12 @@ const statementsOf = (node) =>
       : undefined;
 const ends = (statement) =>
   statement.type === "ReturnStatement" || statement.type === "ThrowStatement";
-/** `parent`의 문 목록에서 `child` 뒤(`until` 앞까지)에 무조건 끝내는 문(return·throw)이 있는가. */
 function endsAfter(parent, child, until) {
   const list = statementsOf(parent);
   if (!list) return false;
   const to = until === undefined ? list.length : list.indexOf(until);
   return list.slice(list.indexOf(child) + 1, to).some(ends);
 }
-/** `a`가 끝난 뒤 `b`가 돌 수 있는가. 같은 if·삼항의 다른 갈래거나, `a`에서 `b`로 가는 길에 return·throw가 먼저 있으면 아니다. */
 function mayFollow(a, b) {
   const above = new Set();
   for (let node = a; node; node = node.parent) above.add(node);
@@ -1264,12 +1147,7 @@ function mayFollow(a, b) {
   return !endsAfter(common, aSide, bSide);
 }
 
-/**
- * `awaits`(`fn` 안의 기다림, 순서대로) 중 실패하면 뒤 정리를 건너뛰는 첫 정리. 짚을 것이 없으면 undefined.
- * - try 밖: 정리를 기다린 뒤 다른 기다림이 이어지거나, 정리를 반복문 안에서 기다린다(`skipped`).
- * - try 안(catch가 있는 것): 같은 try 본문에 정리 기다림이 더 이어지거나, 그 try가 정리 반복문 전체를 감싼다(`caught`).
- * 끄기 뒤에 폴더 지우기만 이어지면 짚지 않는다. 그 폴더를 쓰는 프로그램을 끈 뒤에 지우는 순서로, 끄기가 실패하면 폴더를 남기는 것이 맞다.
- */
+/** 끄기 뒤에 폴더 지우기만 이어지면 짚지 않는다: 그 폴더를 쓰는 프로그램을 끈 뒤에 지우는 순서라, 끄기가 실패하면 폴더를 남기는 것이 맞다. */
 function firstSkipped(fn, awaits, context) {
   for (const [index, node] of awaits.entries()) {
     const path = failurePath(node, fn);
@@ -1298,7 +1176,6 @@ function firstSkipped(fn, awaits, context) {
   return undefined;
 }
 
-/** `fn` 몸 안의 await(안쪽 함수의 것은 뺌), 순서대로. `forAwait`면 `for await` 반복문도 넣는다(그 반복도 매번 기다린다). */
 function awaitsIn(fn, { forAwait = false } = {}) {
   const awaits = [];
   walkBody(fn, (node) => {
@@ -1311,23 +1188,9 @@ function awaitsIn(fn, { forAwait = false } = {}) {
   return awaits;
 }
 
-/**
- * `block`(함수·`finally`·`catch`의 몸) 안의 기다림 중 실패하면 뒤 정리를 건너뛰는 첫 정리(`{ node, messageId }`). 없으면 undefined.
- * 제품 코드·스크립트의 정리 연쇄 규칙(scripts/eslint-product-rules.mjs `no-cleanup-chain`)이 이 판정을 그대로 쓴다. `context`는 규칙의
- * context다(가져온 경로를 그 파일 기준으로 푼다).
- */
 export const skippedCleanupIn = (block, context) =>
   firstSkipped(block, awaitsIn(block), context);
 
-/**
- * `block` 안에서 던질 수 있는 동기 정리(`process.kill`·`*Sync`, `no-cleanup-in-finally`와 같은 판정)가 실패하면 건너뛰는 뒤 정리가
- * 있는 첫 정리(`{ node, messageId }`). 정리 중 하나 이상이 동기인 연쇄만 본다(기다린 정리끼리는 `skippedCleanupIn`이 본다).
- * - try 밖: 동기 정리 뒤에 다른 정리(동기 정리·기다린 정리 호출)가 이어지거나, 기다린 정리 뒤에 동기 정리가 이어지거나, 동기 정리를
- *   반복문 안에서 부른다(`skipped`).
- * - 블록 안 try(catch가 있는 것) 본문: 같은 본문에 그런 정리가 이어진다(`caught`).
- * 블록 안에 정의한 함수(`continueAfterFailure(() => rmSync(…))` 등)의 몸은 따로 돈다고 보고 보지 않는다. `context`는 규칙의
- * context다(가져온 경로를 그 파일 기준으로 푼다).
- */
 export function skippedSyncCleanupIn(block, context) {
   const steps = [];
   walkBody(block, (node) => {
@@ -1391,11 +1254,8 @@ const noSkippedCleanup = {
   },
   create(context) {
     const { sourceCode } = context;
-    /** 공용 정리 hook이 받은 함수와 hook 호출. */
     const hooks = [];
-    /** fixture 함수와 그것이 `use`를 기다린 곳. */
     const fixtures = [];
-    /** hook이 받은 함수: 그 자리의 함수, 또는 같은 파일 함수의 이름(`afterAll(finish)`). */
     function hookFunction(call) {
       const argument = call.arguments.find(
         (a) => isFunction(a) || a.type === "Identifier"
@@ -1428,7 +1288,6 @@ const noSkippedCleanup = {
         if (at >= 0) fixtures.push({ fn: value, awaits: awaits.slice(at + 1) });
       }
     }
-    /** hook이 부르는 같은 파일 함수 중 hook만 부르는 것. */
     function helpersOf(hook, hookFunctions, hookCalls) {
       const helpers = [];
       walkBody(hook, (node) => {
@@ -1466,7 +1325,6 @@ const noSkippedCleanup = {
           const fn = hookFunction(call);
           if (fn) hooks.push({ fn, call });
         }
-        // 시험 함수 값의 extend(…)가 fixture를 받는다. 출처로 본다(별칭·구조 분해로 받아도 같다).
         const made = originOf(sourceCode.getScope(call.callee), call.callee);
         if (
           made?.path.at(-1) === "extend" &&
@@ -1489,7 +1347,6 @@ const noSkippedCleanup = {
   },
 };
 
-/** catch 몸(안에 정의한 함수는 빼고)이 던질 수 있는가: throw 문이 있다. */
 function rethrows(handler) {
   let found = false;
   walkBody(handler.body, (node) => {
@@ -1498,10 +1355,6 @@ function rethrows(handler) {
   return found;
 }
 
-/**
- * try 블록(안에 정의한 함수는 빼고)에서 실패가 이 try의 catch로 오는 `process.kill` 호출들. 안쪽 try의 catch가 받는 것은 빼되,
- * 그 catch가 다시 던질 수 있으면(`if (code !== "ESRCH") throw error`) 넣는다. 안쪽 catch·finally에서 부르는 것은 넣는다.
- */
 function killsIn(block, sourceCode) {
   const kills = [];
   const visit = (node) => {
@@ -1529,12 +1382,10 @@ function killsIn(block, sourceCode) {
   return kills;
 }
 
-/** `call`이 `console`의 메서드 호출(`console.warn(…)`, node:console에서 가져온 `warn(…)`·모듈 객체도 전역 console로 맞춰짐)인가. */
 const consoleCall = (call, sourceCode) =>
   call?.type === "CallExpression" &&
   /^global:console\.[^.]+$/.test(originName(sourceCode, call.callee) ?? "");
 
-/** `node`가 같은 함수 안에서 console 호출의 인자 안(몇 겹이든)에 있는가(`` console.warn(`${codeOf(error)}`) ``). */
 function inConsoleArgument(node, sourceCode) {
   for (
     let child = node, parent = node.parent;
@@ -1548,10 +1399,7 @@ function inConsoleArgument(node, sourceCode) {
   return false;
 }
 
-/**
- * catch가 받은 오류를 읽는 자리가 console에 남기거나 `void`로 버리기만 하는가(`console.warn(error)`·`` `${error.message}` ``·`void error`).
- * console에 남기는 글 안에서는 다른 호출로 읽어도(`codeOf(error)`) 로그로만 남긴 것이다.
- */
+/** console에 남기는 글 안에서는 다른 호출로 읽어도(`codeOf(error)`) 로그로만 남긴 것이다. */
 function onlyLogged(identifier, sourceCode) {
   if (inConsoleArgument(identifier, sourceCode)) return true;
   let child = identifier;
@@ -1581,7 +1429,6 @@ function onlyLogged(identifier, sourceCode) {
   return false;
 }
 
-/** catch의 문이 로그 남기기·`void` 버리기·상수 반환·빈 문뿐인가. */
 function loggingStatement(statement, sourceCode) {
   switch (statement.type) {
     case "EmptyStatement":
@@ -1608,14 +1455,6 @@ function loggingStatement(statement, sourceCode) {
   }
 }
 
-/**
- * `process.kill`의 실패를 오류 코드를 보지 않고 넘기면 권한·I/O 오류가 "이미 끝남"으로 숨는다(CODING_STANDARDS.md#cleanup).
- * 남은 프로그램의 폴더를 지우거나, 끄지 못한 프로그램을 끈 것으로 본다. `process.kill`을 부르는 try의 catch가 오류를 받지
- * 않거나 받은 오류를 읽지 않으면 짚고, 읽어도 console에 남기거나 `void`로 버리기만 하고 상수를 돌려주거나 그대로 끝나면 짚는다.
- * 안쪽 try의 catch가 받는 `kill`은 바깥 catch 탓으로 보지 않고, 안쪽 catch가 다시 던지면 바깥 catch도 본다.
- * `process.kill`은 이름이 아니라 출처로 본다(`node:process`에서 다른 이름으로 가져온 `kill`도, 같은 이름의 지역 `process`는 아니다).
- * 신호 0(살아 있는지 확인)과 다른 신호(끄기)를 나눠 알린다.
- */
 const noIgnoredKillError = {
   meta: {
     /** @type {"problem"} */
@@ -1651,10 +1490,7 @@ const noIgnoredKillError = {
   },
 };
 
-/**
- * Node 서버를 만드는 출처: net·http·https·tls의 `createServer`·`new Server`, http2의 `createServer`·`createSecureServer`. 모두
- * net.Server를 이어받아 `close(callback)`가 닫기 실패를 콜백의 첫 인수로 알린다(Node 문서 net·tls·http·https·http2).
- */
+/** net·http·https·tls·http2의 서버는 모두 net.Server를 이어받아 `close(callback)`가 닫기 실패를 콜백의 첫 인수로 알린다(Node 문서). */
 const serverMakers =
   /^module:(net|http|https|tls|http2):(createServer|createSecureServer)$/;
 const serverClasses = /^module:(net|http|https|tls):Server$/;
@@ -1685,7 +1521,6 @@ const SERVER = "server";
  */
 function serverShapes(sourceCode) {
   const visiting = new Set();
-  /** 서버 모듈의 `Server` 타입 표기(`Server`·`net.Server`). 왼쪽 이름의 출처로 본다. */
   const serverType = (name) =>
     name.type === "Identifier"
       ? serverClasses.test(originName(sourceCode, name) ?? "")
@@ -1814,7 +1649,6 @@ function serverShapes(sourceCode) {
   return shape;
 }
 
-/** `close`의 콜백이 오류를 버리고 Promise를 이행하는가: `resolve` 자체이거나, 오류를 받지 않거나 읽지 않고 `resolve`를 부른다. */
 function dropsCloseError(callback, resolver, sourceCode) {
   if (callback.type === "Identifier")
     return resolver.references.some(
@@ -1881,9 +1715,7 @@ const noIgnoredCloseError = {
   },
 };
 
-/** 시험 함수 이름: `it`·`test`, `base.extend`로 만든 `settingsTest` 같은 이름. 출처의 이름(전역 이름·지원 파일이 내보낸 이름)에 쓴다. */
 const testNames = /^(it|test)$|Test$/;
-// 시험 하나를 등록하는 수식어(`test.only(…)`·`it.skip(…)`). `describe`·hook·`step`은 시험이 아니다.
 const caseModifiers = new Set([
   "only",
   "skip",
@@ -1895,9 +1727,7 @@ const caseModifiers = new Set([
   "todo",
 ]);
 
-/** `call`이 시험 하나를 등록하면 그 본문 함수: `test(이름, fn)`, `it.only(이름, fn)`, `test.each(표)(이름, fn)`, `test.for(표)(이름, fn)`. */
 function testBody(call, sourceCode) {
-  // 부른 것의 출처에서 `each(…)`·`for(…)`의 결과와 수식어를 떼면 시험 함수여야 한다(별칭·구조 분해로 받아도 같다).
   const origin = originOf(sourceCode.getScope(call.callee), call.callee);
   if (!origin) return undefined;
   let { path } = origin;
@@ -1910,7 +1740,6 @@ function testBody(call, sourceCode) {
 }
 
 const groupNames = new Set(["describe", "suite"]);
-/** 출처가 시험 함수 값(`isTestOrigin`)이거나 시험 묶음(vitest·node:test의 `describe`·`suite`, 시험 함수 값의 `test.describe`, 전역 `describe`)인가. */
 function isTestOrGroup(origin) {
   if (isTestOrigin(origin, true)) return true;
   if (!origin) return false;
@@ -1924,14 +1753,6 @@ function isTestOrGroup(origin) {
   );
 }
 
-/**
- * 시험이 실패할 것으로 표시하면(Playwright `test.fail`, Vitest `it.fails`) 어떤 이유로 실패해도 기대한 실패로 통과한다
- * (CODING_STANDARDS.md#assertions). 설정 변경이 앞서 실패하거나 정리가 실패해도 드러나지 않는다. 시험 함수 이름(`it`·`test`·`…Test`)에
- * 붙은 `fail`·`fails`를 모두 짚는다(`test.fail(…)`·`test.fail.only(…)`·본문 안의 `test.fail(조건, 이유)`). `assert.fail`처럼 다른 값의
- * `fail`은 짚지 않는다.
- * 미완성으로 표시한 시험도 짚는다: node:test의 todo(`{ todo: … }` 선택, `test.todo(…)`, 시험 본문이 받은 문맥의 `t.todo()`)는 실패해도
- * 실행이 통과하고, Vitest의 `it.todo`와 Playwright의 `test.fixme`는 시험을 돌리지 않고 지나간다. 시험·묶음 함수는 출처로 본다.
- */
 const noExpectedFailure = {
   meta: {
     /** @type {"problem"} */
@@ -1954,7 +1775,6 @@ const noExpectedFailure = {
       CallExpression(node) {
         // `it.fails.each(표)(…)`의 바깥 호출은 안쪽 호출(`it.fails.each(표)`)에서 본다.
         if (node.callee.type === "CallExpression") return;
-        // 부른 것의 출처에 시험 함수 값의 `fail`·`fails`가 있으면 짚는다(별칭·구조 분해로 받아도 같다).
         const origin = originOf(sourceCode.getScope(node.callee), node.callee);
         const at =
           origin?.path.findIndex((name) => /^fails?(\(\))?$/.test(name)) ?? -1;
@@ -1964,7 +1784,6 @@ const noExpectedFailure = {
         )
           context.report({ node, messageId: "expected" });
         const report = () => context.report({ node, messageId: "unfinished" });
-        // 시험·묶음 함수의 `todo`·`fixme`(`test.todo(…)`, `test.fixme(…)`, 본문 안의 `test.fixme(조건)`).
         const marked =
           origin?.path.findIndex((name) =>
             /^(todo|fixme)(\(\))?$/.test(name)
@@ -1974,7 +1793,6 @@ const noExpectedFailure = {
           isTestOrGroup({ ...origin, path: origin.path.slice(0, marked) })
         )
           return report();
-        /** `identifier`가 시험 본문이 받은 문맥(첫 매개변수, node:test의 `t`)인가. */
         const testContext = (identifier) => {
           if (identifier?.type !== "Identifier") return false;
           const def = bindingOf(sourceCode, identifier)?.defs[0];
@@ -1985,8 +1803,6 @@ const noExpectedFailure = {
             testBody(def.node.parent, sourceCode) === def.node
           );
         };
-        // node:test의 todo 선택(`test(이름, { todo: true }, fn)`, 그 객체를 담은 const, 문맥의 하위 시험 `t.test(…)`). `todo: false`는
-        // 표시가 아니다.
         if (
           (isTestOrGroup(origin) ||
             (memberName(node.callee) === "test" &&
@@ -2004,7 +1820,6 @@ const noExpectedFailure = {
           )
         )
           return report();
-        // 시험 본문이 받은 문맥(첫 매개변수)의 `t.todo(…)`.
         if (
           memberName(node.callee) === "todo" &&
           testContext(node.callee.object)
@@ -2025,13 +1840,6 @@ const setupHookNames = new Set([
   "after",
 ]);
 
-/**
- * 시험 준비 파일(Vitest `setupFiles`, eslint.config.js가 러너 설정에서 읽은 파일)은 시험 파일보다 먼저 돈다. 거기서 바로 불러온
- * 저장소 모듈(workspace 패키지·상대 경로, 그 모듈이 따라 불러오는 제품 모듈)은 시험 파일의 대역(`vi.mock`)이 등록되기 전에 읽혀 그
- * 대역을 받지 못하고, 대역을 쓴다고 믿는 시험이 진짜 코드로 통과한다(#274, CODING_STANDARDS.md#isolation). 저장소 모듈을 불러오는 자리는
- * 모두 짚는다(정적 가져오기·다시 내보내기·require·동적 가져오기, 공용 가져오기 판정 `importSites`). 타입만 가져오기는 실행되지
- * 않아 받는다. 준비·정리 hook(`beforeAll` 등, 출처로 봄)에 넘긴 함수 안의 동적 가져오기·require만 받는다.
- */
 const noStaticImportInSetup = {
   meta: {
     /** @type {"problem"} */
@@ -2048,7 +1856,6 @@ const noStaticImportInSetup = {
   },
   create(context) {
     const { sourceCode } = context;
-    /** 불러오는 자리가 준비·정리 hook에 넘긴 함수 안인가. */
     const inHook = (node) => {
       for (let parent = node.parent; parent; parent = parent.parent) {
         if (!isFunction(parent) && parent.type !== "FunctionDeclaration")
@@ -2087,9 +1894,7 @@ const noStaticImportInSetup = {
 };
 
 const perTestHookNames = new Set(["beforeEach", "afterEach"]);
-/** `call`이 시험마다 도는 hook(`beforeEach(fn)`·`test.afterEach(fn)`)이면 그 함수. */
 function perTestHook(call, sourceCode) {
-  // 이름이 아니라 출처로 본다(`hookOf`): Vitest 전역, vitest·node:test의 hook, 시험 함수 값의 `test.afterEach`(별칭·구조 분해 포함).
   if (
     !hookOf(
       originOf(sourceCode.getScope(call.callee), call.callee),
@@ -2101,14 +1906,12 @@ function perTestHook(call, sourceCode) {
   return isFunction(body) ? body : undefined;
 }
 
-/** `node`를 품은 가장 가까운 시험 본문(또는 `bodies`에 든 함수). */
 function enclosingTestBody(node, bodies) {
   for (let parent = node.parent; parent; parent = parent.parent)
     if (bodies.has(parent)) return parent;
   return undefined;
 }
 
-/** 형 표기만 덧붙인 식(`x as T`·`x!`·`x satisfies T`)의 안쪽. */
 function unwrapType(node) {
   while (
     node &&
@@ -2120,7 +1923,6 @@ function unwrapType(node) {
   return node;
 }
 
-/** 그 파일이 새로 만든 그릇: 배열·객체 글자, `new`. */
 const isMadeContainer = (node) =>
   node?.type === "ArrayExpression" ||
   node?.type === "ObjectExpression" ||
@@ -2162,7 +1964,6 @@ function containerKind(variable, sourceCode) {
   return frozen && init.type !== "NewExpression" ? "frozen" : "open";
 }
 
-/** 형 표기(`x!`·`x as T`·`x satisfies T`)로 감싼 식이면 그 표기의 바깥(`node`가 그 안쪽일 때). */
 const typeNoteAround = (node) =>
   (node.parent?.type === "TSNonNullExpression" ||
     node.parent?.type === "TSAsExpression" ||
@@ -2171,7 +1972,6 @@ const typeNoteAround = (node) =>
     ? node.parent
     : undefined;
 
-/** `node`가 대입되는 자리인가: 대입·증감·지우기의 대상, 구조 분해(배열·객체 패턴, 나머지, 기본값)의 대상, `for … of`·`for … in`의 대상. */
 function isWriteTarget(node) {
   const parent = node.parent;
   switch (parent.type) {
@@ -2268,7 +2068,6 @@ const noStateBetweenTests = {
         if (body) bodies.add(body);
         const hook = perTestHook(node, sourceCode);
         if (hook) perTestHooks.add(hook);
-        // 시험 함수 값의 `describe.serial`·`describe.configure`. 출처로 본다(별칭·구조 분해 포함).
         const origin = originOf(sourceCode.getScope(node.callee), node.callee);
         const method = origin?.path.at(-1);
         const onDescribe =
@@ -2306,8 +2105,6 @@ const noStateBetweenTests = {
               )
             )
               continue;
-            // 그 파일이 만든 그릇은 내용을 바꾼 시험(본문 안의 콜백 포함)과 다른 시험이 읽으면 넘겨받은 것이다. 바꾸는 시험이 자기
-            // 혼자면 넘겨받지 않는다. 대입으로 넘기는 것은 아래에서 본다.
             const reported = new Set();
             const kind = containerKind(variable, sourceCode);
             if (kind) {
@@ -2339,9 +2136,7 @@ const noStateBetweenTests = {
               if (body) writers.add(body);
             }
             if (!writers.size) continue;
-            // 자기 값을 쓰는 시험: 그 본문에서 이 변수를 처음 만나는 곳이 그 자리를 품은 함수(본문이나 본문 안의 콜백)의 맨 위 문인
-            // 그냥 대입(`x = …`, 오른쪽에서 자기를 읽지 않음)이다. 없을 때만 넣기(`x ??= …`·`x = x ?? …`·`if (!x) x = …`)나 대입 전에
-            // 읽기는 다른 시험이 남긴 값을 읽는다.
+            // 자기 값을 쓰는 시험: 그 본문에서 이 변수를 처음 만나는 곳이 그 자리를 품은 함수(본문이나 본문 안의 콜백)의 맨 위 문인 그냥 대입(`x = …`)이다.
             const owners = new Set(
               [...writers].filter((body) => {
                 const first = variable.references.find(
@@ -2368,7 +2163,6 @@ const noStateBetweenTests = {
             for (const reference of variable.references) {
               if (!reference.isRead()) continue;
               const body = enclosingTestBody(reference.identifier, bodies);
-              // 자기 값을 쓰는 시험은 시험마다 대입하고 afterEach가 정리하는 모양이다. 읽는 값을 대입한 시험이 자기뿐이면 넘겨받지 않는다.
               if (
                 !body ||
                 owners.has(body) ||
@@ -2391,11 +2185,6 @@ const noStateBetweenTests = {
   },
 };
 
-/**
- * `node`가 `process.env` 객체인가: `process`의 `env`, `node:process`에서 가져온 `env`(다른 이름으로 가져와도), 그것을 한 번 받은
- * 변수·구조 분해(`const env = process.env`, `const { env } = process`). 출처로 본다. 새로 만든 객체(`{ ...process.env }`)·매개변수·
- * 같은 이름의 지역 값은 아니다.
- */
 const isProcessEnv = (node, sourceCode) =>
   comesFrom(sourceCode, node, "global:process.env");
 
@@ -2408,20 +2197,17 @@ const envChangingCalls = [
   "global:Reflect.defineProperty",
 ];
 
-// process 자신의 속성을 이름으로 바꾸는 호출: (대상, 이름, …).
 const propertyChangingCalls = [
   "global:Reflect.set",
   "global:Reflect.deleteProperty",
   "global:Reflect.defineProperty",
   "global:Object.defineProperty",
 ];
-// process 자신의 속성을 객체로 바꾸는 호출: (대상, { 이름: … }).
 const objectChangingCalls = [
   "global:Object.assign",
   "global:Object.defineProperties",
 ];
 
-/** 대입 자리(`=`의 왼쪽, 반복의 대상)가 구조 분해면 그 안의 대입 대상들, 아니면 그 자리 자신. */
 function assignedTargets(target) {
   switch (target?.type) {
     case "ArrayPattern":
@@ -2443,14 +2229,6 @@ function assignedTargets(target) {
   }
 }
 
-/**
- * 시험이 프로세스 환경을 직접 바꾸면 원래 값을 잃고, 복원을 빠뜨리거나 다른 정리 뒤에 두면 뒤 시험·같은 프로세스의 다른 파일이
- * 그 값을 물려받는다(CODING_STANDARDS.md#isolation). `process.env`의 항목 대입·복합 대입·증감·`delete`, `process.env` 자체의 대입,
- * `Object.assign`·`Reflect.set` 같은 호출로 바꾸기를 짚는다. 대입 자리는 반복의 대상(`for (process.env.A of …)`)과 구조 분해
- * 대입 안(`[process.env.A] = …`)도 같다. process 자신의 `env`를 바꾸는 호출(`Reflect.set(process, "env", …)`,
- * `Object.defineProperties(process, { env: … })`)과, 어떤 속성을 넣을지 모르는 `Object.assign(process, 값)`도 짚는다.
- * `process`·`process.env`는 이름이 아니라 출처로 본다(`isProcessEnv`).
- */
 const noProcessEnvChange = {
   meta: {
     /** @type {"problem"} */
@@ -2464,18 +2242,15 @@ const noProcessEnvChange = {
   },
   create(context) {
     const { sourceCode } = context;
-    /** 바꾸는 대상(`target`)이 `process.env`의 항목이거나 `process.env` 자체인가. */
     const changesEnv = (target) =>
       target.type === "MemberExpression" &&
       (isProcessEnv(target.object, sourceCode) ||
         isProcessEnv(target, sourceCode));
     const report = (node) => context.report({ node, messageId: "change" });
     const isProcess = (node) => comesFrom(sourceCode, node, "global:process");
-    /** 대입 자리 안에 `process.env`(의 항목)가 있으면 짚는다. */
     const assigns = (node, target) => {
       if (assignedTargets(target).some(changesEnv)) report(node);
     };
-    /** 객체 인자가 `env` 속성을 넣을 수 있는가: 그 이름의 속성, 계산한 이름, 펼친 값, 객체 리터럴이 아닌 값. */
     const mayCarryEnv = (argument) =>
       argument?.type !== "ObjectExpression" ||
       argument.properties.some(
@@ -2527,7 +2302,7 @@ const noProcessEnvChange = {
   },
 };
 
-/** 처리기(`catch` 절, `.catch`·`then`의 거절 처리기 함수)가 받은 오류의 변수. 받지 않거나 구조 분해로 받으면 undefined. */
+/** 받지 않거나 구조 분해로 받으면 undefined. */
 function errorVariable(handler, sourceCode) {
   const param =
     handler.type === "CatchClause" ? handler.param : handler.params[0];
@@ -2538,11 +2313,8 @@ function errorVariable(handler, sourceCode) {
 }
 
 /**
- * 처리기가 받은 오류를 보지 않는가: 오류를 받지 않거나(통째로 받지 않고 구조 분해로 받기 포함: 받은 오류를 다시 던지지 못한다),
- * 받은 오류를 읽지 않거나, 읽어도 console에 남기거나 `void`로 버리기만 하고
- * 상수를 돌려주거나 그대로 끝난다. 그 밖의 처리(종류 확인, 모으기, 다른 함수에 넘기기, 값으로 돌려주기)가 있으면 본 것이다. 모아 둔
- * 로그로 나중에 실패시키는 도움 함수가 있을 수 있어, 로그는 전역 console만 본다. 거절 처리기(`tests/no-dropped-rejection`)와
- * `process.kill`의 catch(`tests/no-ignored-kill-error`)가 같은 기준을 쓴다.
+ * 구조 분해로 받으면 받은 오류를 다시 던지지 못하므로 받지 않은 것으로 본다.
+ * 모아 둔 로그로 나중에 실패시키는 도움 함수가 있을 수 있어, 로그는 전역 console만 본다.
  */
 function ignoresError(handler, sourceCode) {
   const param =
@@ -2562,7 +2334,6 @@ function ignoresError(handler, sourceCode) {
   );
 }
 
-/** 블록 안(안쪽 함수 밖)에서 그 자리를 빠져나가는 문: return·break·continue. */
 function exitsIn(block) {
   const exits = [];
   walkBody(block, (node) => {
@@ -2579,17 +2350,6 @@ function exitsIn(block) {
 /** 오류의 종류를 담는 칸(Node·DOM 오류의 `code`·`name`). 문구(`message`)는 종류가 아니다. */
 const errorKindFields = new Set(["code", "name"]);
 
-/**
- * 다시 던지는 처리기가 아는 모양인가. 던지지 않는 길이 모두 받은 오류를 그 자리에서 종류로 확인한 길이어야 한다. 아는 모양은 둘이다.
- * (가) 마지막 문이 throw이고, 빠져나가는 문(return·break·continue)은 모두 맨 위 if(else 없음)의 몸 하나이며 그 if의 조건이 참이면
- *     오류가 확인한 종류다(`if (hasErrorCode("ENOENT")(error)) return; throw error;`). 빠져나가는 문이 없으면 모든 길에서 던진다.
- * (나) 첫 문이 다시 던지는 if(else 없음)이고 그 조건이 거짓이면 오류가 확인한 종류다(`if (!(error instanceof TypeError)) throw error;`).
- *     그 뒤는 확인한 종류의 처리다.
- * 종류 확인은 받은 오류를 그 자리에서 읽는 것만이다: `instanceof`, 그 오류(또는 감싼 오류 `error.cause`)를 인자로 받는 판정 호출(이
- * 파일에 정의·선언·import한 함수, `judgeCallee`), 그 오류와의 `===`·알려진 오류 목록의 `includes`, 그 오류의 `code`·`name`이나 판정
- * 호출의 값과 비어 있지 않은 글자의 `===`·글자 목록의 `includes`. `&&`·`||`·`!`는 참·거짓이 확인을 뜻하는지로 따진다(`확인 || stopping`은 참이어도 확인이 아니다).
- * 그 밖(const에 담은 확인, 겹친 if 안의 return, 오류 문구 확인)은 판정할 수 없다.
- */
 function knownRethrow(handler, block, sourceCode) {
   const error = errorVariable(handler, sourceCode);
   if (!error)
@@ -2601,7 +2361,6 @@ function knownRethrow(handler, block, sourceCode) {
     passThrough.has(node.type) ? bare(node.expression) : node;
   const isError = (node) =>
     error.references.some((reference) => reference.identifier === bare(node));
-  /** 받은 오류나 그것이 감싼 오류(`error.cause`). */
   const fromError = (node) => {
     const value = bare(node);
     return (
@@ -2611,14 +2370,12 @@ function knownRethrow(handler, block, sourceCode) {
         propertyName(value) === "cause")
     );
   };
-  /** 이 파일에 정의·선언·import한 함수(또는 그것이 돌려준 함수, `hasErrorCode("ENOENT")`)인가. 전역 변환(`String`)·메서드는 아니다. */
   const judgeCallee = (callee) => {
     const value = bare(callee);
     return value.type === "Identifier"
       ? bindingOf(sourceCode, value) !== undefined
       : value.type === "CallExpression" && judgeCallee(value.callee);
   };
-  /** 오류를 받는 판정 호출(`hasErrorCode("ENOENT")(error)`, `codeOf(error.cause)`). */
   const judges = (node) => {
     const call = bare(node);
     return (
@@ -2627,7 +2384,6 @@ function knownRethrow(handler, block, sourceCode) {
       call.arguments.some(fromError)
     );
   };
-  /** 오류의 종류: 종류 칸(`error.code`), 오류를 받는 판정 호출의 값(`codeOf(error)`). */
   const kindOf = (node) => {
     const value = bare(node);
     return (
@@ -2637,7 +2393,6 @@ function knownRethrow(handler, block, sourceCode) {
       judges(value)
     );
   };
-  /** 비어 있지 않은 글자(`null`·빈 글자는 종류가 아니다). */
   const kindText = (node) => {
     const value = bare(node);
     return (
@@ -2646,7 +2401,7 @@ function knownRethrow(handler, block, sourceCode) {
       value.value !== ""
     );
   };
-  /** 받은 오류 자신을 다른 값과, 또는 그 종류를 글자와 `operators`로 견주는가(자기 자신과 견주기는 언제나 참이다). */
+  /** 받은 오류를 자기 자신과 견주기는 언제나 참이라 확인이 아니다. */
   const compares = (binary, operators) =>
     operators.includes(binary.operator) &&
     [
@@ -2656,10 +2411,6 @@ function knownRethrow(handler, block, sourceCode) {
       ([side, other]) =>
         (isError(side) && !isError(other)) || (kindOf(side) && kindText(other))
     );
-  /**
-   * 목록의 includes로 확인하는가: 알려진 오류들에 그 오류 자신이 있는가(그 오류와의 `===`와 같다, `injected.includes(error)`), 글자
-   * 목록에 그 종류가 있는가(`["ENOENT", "EPERM"].includes(codeOf(error))`).
-   */
   const listed = (call) => {
     const callee = bare(call.callee);
     if (
@@ -2714,7 +2465,6 @@ function knownRethrow(handler, block, sourceCode) {
         return false;
     }
   };
-  /** if의 몸이 문 하나면 그 문. */
   const only = (statement) =>
     statement.type === "BlockStatement"
       ? statement.body.length === 1 && statement.body[0]
@@ -2745,11 +2495,6 @@ function knownRethrow(handler, block, sourceCode) {
   );
 }
 
-/**
- * 받은 오류를 읽는 자리가 판정 자리(if·반복·조건식의 조건)에만 닿는가: 그 오류나 그 칸, 그것을 받는 호출의 값이 비교·부정·
- * `&&`/`||`를 거쳐 조건이 된다(`if (missing(error)) return;`, `missing(error) ? "missing" : "other"`). 던지지 않는 처리기에서 그렇게만
- * 읽으면 어느 길이든 정상으로 끝나, 물은 종류 밖의 거절도 이행이 된다.
- */
 function judgedOnly(identifier) {
   let child = identifier;
   for (
@@ -2786,9 +2531,9 @@ function judgedOnly(identifier) {
 }
 
 /**
- * 처리기가 거절을 이행으로 바꾸는 모양: `"ignored"`(받은 오류를 보지 않고 정상으로 끝날 수 있다. 던지지 않으면서 오류를 조건으로만
- * 묻는 처리기도 같다, `judgedOnly`), `"unknown"`(다시 던지는 처리기가 아는 모양이 아니다), 아니면 undefined. 모든 길에서 던지면 오류를
- * 읽지 않아도 거절을 이행으로 바꾸지 않는다.
+ * `"ignored"`: 받은 오류를 보지 않고 정상으로 끝날 수 있다(던지지 않으면서 오류를 조건으로만 묻는 처리기 포함).
+ * `"unknown"`: 다시 던지는 처리기가 아는 모양이 아니다.
+ * undefined: 거절을 이행으로 바꾸지 않는다. 모든 길에서 던지면 오류를 읽지 않아도 그렇다.
  */
 function handlerVerdict(handler, sourceCode) {
   const block =
@@ -2814,7 +2559,6 @@ function handlerVerdict(handler, sourceCode) {
     : undefined;
 }
 
-/** 처리기 자리의 값이 함수면 그 함수. 같은 파일의 함수 이름(`const ignore = () => {}`, `function ignore() {}`)이면 그 정의. */
 function handlerFunction(handler, sourceCode) {
   if (handler?.type !== "Identifier")
     return isFunction(handler) ? handler : undefined;
@@ -2827,10 +2571,6 @@ function handlerFunction(handler, sourceCode) {
     : undefined;
 }
 
-/**
- * `identifier`의 변수(매개변수·지역 변수)를 그 변수를 만든 함수가 그대로 돌려주는가: 반환값(`function f(p) { …; return p; }`)이나 그
- * 함수가 돌려주는 객체의 속성(`return { p, settled }`, `returnedObject`).
- */
 function returnedAsIs(identifier, sourceCode) {
   const variable = bindingOf(sourceCode, identifier);
   if (!variable) return false;
@@ -2861,7 +2601,6 @@ function dropsHandlerErrors(call, services) {
   const declared = signature?.getDeclaration()?.getSourceFile().fileName;
   if (!/[\\/]node_modules[\\/]playwright(-core)?[\\/]/.test(declared ?? ""))
     return false;
-  /** 아는 칸: 정적 이름의 다른 칸, 글자 그대로 "wait"·"default"인 `behavior`. */
   const known = (property) => {
     const name = property.type === "Property" ? keyName(property) : undefined;
     if (name !== "behavior") return name !== undefined;
@@ -2884,16 +2623,7 @@ function dropsHandlerErrors(call, services) {
   });
 }
 
-/**
- * 거절 처리기(`.catch(처리기)`·`then`의 거절 처리기, 시험 코드의 `catch` 절)가 받은 오류를 보지 않고 정상으로 끝나면, 그 작업의 어떤
- * 실패도 통과나 그 값으로 바뀌어 시험이 실패를 보지 못하고 원인도 남지 않는다(CODING_STANDARDS.md#assertions). 빈 처리기, 오류를 받지 않고
- * 호출 하나를 하는 처리기, 모든 거절을 값으로 바꾸는 처리기(`.catch(() => "aborted")`)가 같은 종류다. 타입 정보 규칙
- * (`no-floating-promises`)은 `.catch(…)`가 붙은 Promise를 처리한 것으로 보므로 이 모양이 그 검사를 비켜 간다. 자리(문으로 버림·값으로
- * 씀)와 상관없이 짚는다. 보지 않는다는 것은 오류를 받지 않거나, 읽지 않거나, console·`void`로만 남기는 것이다(`ignoresError`). 다시
- * 던지는 처리기는 아는 모양(`knownRethrow`)만 받는다. 같은 Promise를 그대로 돌려주는 함수(`awaitedLater`처럼 나중에 기다릴 Promise를
- * 표시만 하는 함수)의 처리기는 부른 쪽이 그 거절을 받으므로 짚지 않는다. 오류 버리기를 라이브러리 옵션에 맡기는 것(Playwright가
- * 떼어 낸 route 처리기의 오류를 버리게 하는 `behavior: "ignoreErrors"`, `dropsHandlerErrors`)도 같은 종류로 짚는다.
- */
+/** 타입 정보 규칙 `no-floating-promises`는 `.catch(…)`가 붙은 Promise를 처리한 것으로 보므로 이 모양이 그 검사를 비켜 간다. */
 const noDroppedRejection = {
   meta: {
     /** @type {"problem"} */
@@ -2950,11 +2680,10 @@ const noDroppedRejection = {
   },
 };
 
-/** awaitedLater가 있는 파일. 경로 철자가 아니라 대상 파일로 본다(공용 판정의 targetOf, #266 리뷰 SPEC-5). */
 const cleanupFile = "packages/process/src/test-cleanup";
 /**
- * 속성의 경로: 루트 식별자(또는 `this`)의 이름과 속성 이름들(`child.exited`, `this.server.closed`). 루트가 식별자·`this`가
- * 아니거나(호출 결과 등) 계산된 이름이 끼면 따라갈 수 없어 undefined다. 같은 객체를 다른 이름으로 부르면 다른 경로다.
+ * 루트가 식별자·`this`가 아니거나(호출 결과 등) 계산된 이름이 끼면 따라갈 수 없어 undefined다.
+ * 같은 객체를 다른 이름으로 부르면 다른 경로다.
  */
 function objectPath(member) {
   const names = [];
@@ -2970,7 +2699,6 @@ function objectPath(member) {
   return undefined;
 }
 
-/** 함수 안까지 모든 노드를 `found`에 넘긴다. */
 function walkAll(node, found) {
   if (!node || typeof node.type !== "string") return;
   found(node);
@@ -2982,10 +2710,6 @@ function walkAll(node, found) {
   }
 }
 
-/**
- * 처리기(함수나 catch 절)가 모든 길에서 다시 던지는가: 몸의 마지막 문이 throw이고 안에 return이 없다(원인을 `cause`로 감싸 던지기
- * 포함). 받은 거절은 그대로 전파된다.
- */
 function alwaysThrows(handler) {
   const body = handler?.body;
   if (body?.type !== "BlockStatement") return false;
@@ -2997,7 +2721,6 @@ function alwaysThrows(handler) {
   return !returns;
 }
 
-/** 값이 그대로 지나가는 감싸기. */
 const passThrough = new Set([
   "TSAsExpression",
   "TSNonNullExpression",
@@ -3014,11 +2737,7 @@ const functionTypes = new Set([
   "ArrowFunctionExpression",
 ]);
 
-/**
- * `node`에서 그 함수의 끝(함수 경계)까지 지나는 분기 자리: if·조건식의 한쪽, `&&`·`||`·`??`의 오른쪽, switch의 case,
- * 반복의 몸(한 번도 돌지 않을 수 있다), catch. try 블록·finally·do-while 몸은 분기가 아니다. 안에서 밖으로 `{ node, branch }`.
- * `caught`(try 문)가 주어지면 그 try 블록 안은 "거절이 나지 않은 길"이라는 갈래(`not-thrown`, catch 절과 짝)를 더한다.
- */
+/** 반복의 몸은 한 번도 돌지 않을 수 있어 분기다. 안에서 밖으로 `{ node, branch }`를 돌려준다. */
 function branchesOf(node, caught = undefined) {
   const edges = [];
   let child = node;
@@ -3090,7 +2809,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
    * SPEC-1). 그 자리에서 부르는 이름 없는 함수와 then·catch·finally의 처리기도 그 호출의 결과로 잇는다. 내보낸·돌려준 함수, 그 밖에
    * 넘긴 이름 없는 콜백은 위 경계대로 실행으로 센다(받은 쪽의 소비는 따라갈 수 없다). `entered`는 이미 지난 함수다(순환 막기).
    */
-  /** 이름 `identifier`를 그대로 돌려주는 반환(return 문, 화살표 식 몸)이면 그 반환 자리. 반환하는 객체 식의 속성 값도 같다. */
   const returnOf = (identifier) => {
     let value = identifier;
     if (
@@ -3118,7 +2836,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     if (!fn || fn === boundary) return [inner];
     if (entered.has(fn)) return [];
     const next = new Set([...entered, fn]);
-    /** 함수를 부른 자리 `call`까지의 길. 거절이 전파되어야 하면 그 호출 결과가 그렇게 기다려지는 길이다. */
     const calledAt = (call) => {
       if (!propagate) return pathsTo(call, boundary, next);
       const found = waitOf(call, new Set(), true, boundary, next);
@@ -3181,11 +2898,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     }
     return outer.map((path) => [...path, ...inner]);
   };
-  /**
-   * race·any에서 표시한 Promise와 함께 넘긴 다른 값이 거절만 할 수 있는 Promise인가(`new Promise((_, reject) => …)`, 이행 함수를
-   * 받지 않거나 쓰지 않음). 그래야 표시한 Promise가 정해질 때까지 조합이 끝나지 않는다. 시한은 거절로 끝내는 모양이다(공용 within).
-   * 그런 Promise를 받은 const 이름도 같다(`seen`은 지난 이름이다).
-   */
   const onlyRejects = (node, seen = new Set()) => {
     if (node?.type === "Identifier") {
       const variable = bindingOf(sourceCode, node);
@@ -3217,7 +2929,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         .length === 0
     );
   };
-  /** 같은 파일에 정의한 함수(함수 선언, const로 받은 함수 식). */
   const functionOf = (variable) => {
     const def = variable.defs[0];
     if (def?.type === "FunctionName") return def.node;
@@ -3233,16 +2944,11 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     return undefined;
   };
 
-  /**
-   * 호출 `call`의 `index`번째 인자로 넘긴 값의 결과를 그 호출이 받는가. 받는 자리는 위치까지 맞아야 한다: 조합 함수는 첫 인자 배열,
-   * `expect`는 첫 인자(둘째는 문구), 가져온 시험 도움은 첫 인자(저장소의 기다림 도움 `within`·`settled`는 Promise를 첫 인자로
-   * 받는다), 같은 파일의 함수는 그 위치의 매개변수가 기다려질 때다.
-   */
+  /** 받는 자리는 위치까지 맞아야 한다. 가져온 시험 도움은 첫 인자다(저장소의 기다림 도움 `within`·`settled`는 Promise를 첫 인자로 받는다). */
   const callPasses = (call, index, isArray, seen, element, mustPropagate) => {
     const callee = call.callee;
     const never = { kind: "never", propagate: false };
-    // 출처가 확인된 받는 자리(Promise 조합·expect·저장소 시험 도움)를 부르는 모양과 무관하게 먼저 본다(이름 바꾼 가져오기·별칭·
-    // 이름공간 속성·구조 분해, #266 리뷰 SPEC-8·9). 저장소 도움은 그 함수 자체여야 한다(호출 결과 `()`는 무엇인지 모른다).
+    // 저장소 도움은 그 함수 자체여야 한다(호출 결과 `()`는 무엇인지 모른다).
     if (
       comesFrom(
         sourceCode,
@@ -3251,10 +2957,9 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       )
     ) {
       if (index !== 0 || !isArray) return never;
-      // race·any는 먼저 끝나는 쪽에서 끝난다. 다른 값이 먼저 이행할 수 있으면 표시한 Promise의 거절은 기다리지 않고 지나간다.
-      // 다른 값이 모두 거절만 하면(시한) 조합은 표시한 Promise의 결과나 시한의 거절로 끝난다. 시한의 거절로 끝나면 표시한 Promise는
-      // 보지 않았으므로, 그 거절이 시험 실패로 전파되는 자리에서만 센다(propagate). 거절만 하는 값(시한) 자신은 조합을 끝내려고만
-      // 있으므로, 다른 값이 먼저 끝나 그 뒤의 거절을 보지 않아도 넘긴 것이다.
+      // race·any는 먼저 끝나는 쪽에서 끝나므로, 다른 값이 먼저 이행할 수 있으면 표시한 Promise의 거절은 기다리지 않고 지나간다.
+      // 다른 값이 모두 거절만 하면(시한, 공용 within의 모양) 시한의 거절로 끝날 때 표시한 Promise를 보지 않았으므로, 그 거절이 시험 실패로 전파되는 자리에서만 센다.
+      // 거절만 하는 값(시한) 자신은 조합을 끝내려고만 있으므로, 다른 값이 먼저 끝나 그 뒤의 거절을 보지 않아도 넘긴 것이다.
       if (
         comesFrom(
           sourceCode,
@@ -3321,7 +3026,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     const parameter = sourceCode
       .getDeclaredVariables(fn)
       .find((each) => each.name === param.name);
-    // 받은 인자의 기다림은 그 함수 안에서 본다(분기도 그 함수 안까지, boundary).
     return classifyWaits(
       parameter.references
         .filter((reference) => reference.isRead())
@@ -3331,7 +3035,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       fn
     );
   };
-  /** `node`(await)의 거절을 받는 같은 함수 안의 가장 가까운 try 문(catch가 있고 `node`가 그 try 블록 안), 없으면 undefined. */
   const caughtBy = (node) => {
     let child = node;
     for (let parent = child.parent; parent; parent = child.parent) {
@@ -3357,9 +3060,8 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     // 아직 그 Promise 자신인가(호출 결과로 바뀌기 전). 자신의 속성은 then·catch·finally 호출만 결과를 받는다.
     let original = true;
     let conditional = false;
-    // 배열 안에 있는가. 배열은 그것을 받는 호출(Promise.all 등)을 거쳐야 기다림에 닿는다.
+    // 배열은 그것을 받는 호출(Promise.all 등)을 거쳐야 기다림에 닿는다.
     let inArray = false;
-    // 배열 안이면 그 배열의 원소 중 이 값을 담은 것.
     let element;
     for (let parent = child.parent; parent; parent = child.parent) {
       if (
@@ -3376,9 +3078,8 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
             ? caughtBy(parent)
             : undefined;
         const caught = alwaysThrows(catching?.handler) ? undefined : catching;
-        // 실행되지 않는 기다림은 기다림이 아니다: 도달할 수 없는 코드(조기 return 뒤 등), 아무도 부르지 않는 함수 안. 기다림까지의
-        // 길은 함수를 부르는 자리의 분기까지 이어 본다(pathsTo). try/catch가 받지 않은 거절은 그 함수의 결과로 나가므로, 거절이
-        // 전파되어야 하면 부르는 자리에서도 전파되어야 한다.
+        // 실행되지 않는 기다림은 기다림이 아니다: 도달할 수 없는 코드(조기 return 뒤 등), 아무도 부르지 않는 함수 안.
+        // try/catch가 받지 않은 거절은 그 함수의 결과로 나가므로, 거절이 전파되어야 하면 부르는 자리에서도 전파되어야 한다.
         if (unreachable.has(parent)) return undefined;
         const paths = pathsTo(
           node,
@@ -3469,10 +3170,7 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     }
     return undefined;
   };
-  /**
-   * 읽기 자리들의 기다림을 모아 `{ kind, propagate }`로: kind는 "always"·"branch"·"never", propagate는 센 기다림 중 결과의 거절이
-   * 전파되어야 하는 것(시한으로 끝날 수 있는 조합을 거친 것)이 있는지다. `boundary`가 있으면 분기를 그 함수 안까지만 본다.
-   */
+  /** propagate는 센 기다림 중 결과의 거절이 전파되어야 하는 것(시한으로 끝날 수 있는 조합을 거친 것)이 있는지다. */
   const classifyWaits = (
     nodes,
     seen = new Set(),
@@ -3492,11 +3190,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     };
   };
   const classify = (nodes) => classifyWaits(nodes).kind;
-  /**
-   * 호출 `call`이 `index`번째 인자(배열이면 그 원소 `element`)로 넘긴 Promise를 넘겨받는가: `callPasses`와 같은 기준(결과를 받는
-   * 호출. `race`·`any`는 다른 값이 거절만 할 때만 받는다: 다른 값이 먼저 이행하면 그 Promise의 뒤 거절은 아무도 보지 않는다)에,
-   * 가져온 저장소 함수가 그 자리를 Promise 타입으로 받는 것을 더한다.
-   */
   const takes = (call, index, isArray, element) =>
     callPasses(call, index, isArray, new Set(), element, false).kind !==
       "never" ||
@@ -3533,10 +3226,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
       )
     );
   };
-  /**
-   * 기다림까지의 분기 길(바깥부터)들이 모든 길을 덮는가: 분기 없는 기다림이 있거나, 한 분기 자리의 모든 쪽이 다시 덮인다. 부른 함수
-   * 안에서 한 분기에서만 기다린 갈래(`conditional`)는 무엇으로도 덮이지 않는다.
-   */
   const covers = (paths) => {
     if (paths.some((path) => path.length === 0)) return true;
     const rest = (node, branch) =>
@@ -3579,10 +3268,6 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
   return { classify, takes };
 }
 
-/**
- * 식이 test-cleanup의 awaitedLater인가. 이름이 아니라 출처로 본다(공용 판정 `originOf`): 다른 이름으로 가져오기, 이름공간의
- * `x.awaitedLater`, 그것을 받은 const·구조 분해, 동적 가져오기·require에서 꺼낸 것, 그 별칭. 같은 이름의 매개변수는 아니다.
- */
 function awaitedLaterOrigin(context, node) {
   const origin = originOf(context.sourceCode.getScope(node), node);
   return (
@@ -3593,10 +3278,6 @@ function awaitedLaterOrigin(context, node) {
   );
 }
 
-/**
- * 타입이 기다릴 수 있는 값인가: 부를 수 있는 `then`이 있다(유니온이면 그런 갈래가 있다). 함수가 아닌 `then` 속성(`then?: "hold"`)은
- * 기다릴 값이 아니다. `at`은 그 타입을 읽은 TypeScript 노드다.
- */
 function thenable(checker, type, at) {
   return (type.isUnion() ? type.types : [type]).some((each) => {
     const then = each.getProperty("then");
@@ -3607,7 +3288,6 @@ function thenable(checker, type, at) {
   });
 }
 
-/** `node`를 품은 가장 가까운 함수나 프로그램(기다림이 도는 자리). */
 function owningFunction(node) {
   for (let parent = node.parent; parent; parent = parent.parent)
     if (
@@ -3619,7 +3299,6 @@ function owningFunction(node) {
   return undefined;
 }
 
-/** `fn`의 몸에서(안에 정의한 함수는 빼고) 기다리는 자리: `await`, `for await`. */
 function waitsIn(fn) {
   const waits = [];
   walkBody(fn, (node) => {
@@ -3632,12 +3311,6 @@ function waitsIn(fn) {
   return waits;
 }
 
-/**
- * 읽은 Promise를 넘겨받는 자리인가: 기다림·반환, `then`·`catch`·`finally`, 화살표 함수의 식 몸, 결과를 받는 호출의 인자(`takes`:
- * `Promise.all` 등 조합, `expect(…).rejects`, 받은 인자를 기다리는 같은 파일의 함수, 저장소의 시험 도움). 결과를 받지 않는 호출
- * (`Boolean(p)`, `expect(p).toBeDefined()`)의 인자는 넘김이 아니다. 배열은 그것을 받는 호출을 거쳐야 하고, 배열을 그대로 기다리거나
- * 돌려주면(`await [p]`) 넘겨받기가 아니다.
- */
 function handsOver(read, takes) {
   let child = read;
   let parent = child.parent;
@@ -3671,10 +3344,7 @@ function handsOver(read, takes) {
   }
 }
 
-/**
- * 객체 식 `object`(속성 값으로 넣은 객체 포함)를 함수가 돌려주는가: return의 값이나 화살표 함수의 몸. 돌려준 객체에 넣은 Promise는
- * 부른 쪽에 넘긴 것이고, 부른 쪽이 받은 이름을 다시 본다. 기다리거나 인자로 넘긴 객체는 그 속성의 결과를 받지 않는다.
- */
+/** 돌려준 객체에 넣은 Promise는 부른 쪽에 넘긴 것이고, 부른 쪽이 받은 이름을 다시 본다. */
 function returnedObject(object) {
   let child = object;
   let parent = child.parent;
@@ -3692,10 +3362,7 @@ function returnedObject(object) {
   );
 }
 
-/**
- * `callee`가 전역 Promise의 실행기를 그대로 쓰는 생성자인가: 전역 Promise, 또는 전역 Promise를 잇고 자기 생성자를 두지 않은 같은
- * 파일의 클래스(`class Watched extends Promise<T> { then(…) {…} }`). 자기 생성자를 두면 실행기를 어떻게 부르는지 모른다.
- */
+/** 자기 생성자를 둔 하위 클래스는 실행기를 어떻게 부르는지 모르므로 넣지 않는다. */
 function promiseConstructor(sourceCode, callee) {
   if (comesFrom(sourceCode, callee, "global:Promise")) return true;
   if (callee.type !== "Identifier") return false;
@@ -3785,7 +3452,6 @@ const noUnmarkedLaterAwait = {
       throw new Error(
         "tests/no-unmarked-later-await needs type information (parserOptions.projectService)"
       );
-    /** 값이 Promise처럼 기다릴 수 있는가(`thenable`). */
     const promiseLike = (node) =>
       thenable(
         services.program.getTypeChecker(),
@@ -3796,10 +3462,7 @@ const noUnmarkedLaterAwait = {
       init?.type === "CallExpression" &&
       awaitedLaterOrigin(context, init.callee);
     const checker = services.program.getTypeChecker();
-    /**
-     * 타입이 thenable일 수 있는가: thenable이거나, 그렇지 않음이 증명되지 않는다(any·unknown·타입 매개변수, 무엇이든 담는 `object`·
-     * 속성 없는 객체 타입 `{}`).
-     */
+    /** thenable이 아님이 증명되지 않으면(any·unknown·타입 매개변수, 무엇이든 담는 `object`·속성 없는 객체 타입 `{}`) thenable일 수 있다고 본다. */
     const mayBeThenable = (type, at) =>
       (type.isUnion() ? type.types : [type]).some(
         (each) =>
@@ -3814,11 +3477,7 @@ const noUnmarkedLaterAwait = {
             each.getCallSignatures().length === 0 &&
             each.getConstructSignatures().length === 0)
       ) || thenable(checker, type, at);
-    /**
-     * resolve를 읽은 자리 `read`가 거절을 만들 수 없는가: 값 없이 부르기, thenable이 아님이 타입으로 증명되는 값 하나로 부르기, 그 자리가
-     * 바라는 함수 타입(넘기는 인자·대입하는 자리)이 인수를 받지 않거나 첫 인수가 thenable이 아님이 증명될 때 넘기기. 그 밖(무엇을
-     * 넘길지 모르는 자리, 나머지 인수)은 thenable을 넘겨 거절될 수 있다.
-     */
+    /** 무엇을 넘길지 모르는 자리와 나머지 인수는 thenable을 넘겨 거절될 수 있다. */
     const settlesPlainly = (read) => {
       const { parent } = read;
       if (parent.type === "CallExpression" && parent.callee === read) {
@@ -3868,9 +3527,8 @@ const noUnmarkedLaterAwait = {
       return fn;
     };
     /**
-     * `made`(만든 식)를 담은 `variable`을 같은 함수에서 넘겨받기 전에 다른 기다림이 오면 짚는다. 담는 식 자체를 그 자리에서 넘기면
-     * (`await (starting = start())`) 다른 기다림보다 먼저 넘겨받은 것이다. `readOf`는 변수를 읽은 자리에서 그 Promise를 읽은 식을
-     * 고른다(`withResolvers`의 결과는 `g.promise`). `known`이면 타입을 다시 보지 않는다.
+     * 담는 식 자체(`holder`)를 그 자리에서 넘기면(`await (starting = start())`) 다른 기다림보다 먼저 넘겨받은 것이다.
+     * `readOf`는 변수를 읽은 자리에서 그 Promise를 읽은 식을 고르고(`withResolvers`의 결과는 `g.promise`), `known`이면 타입을 다시 보지 않는다.
      */
     const check = ({
       variable,
@@ -3927,9 +3585,9 @@ const noUnmarkedLaterAwait = {
             !contains(wait, at)
         );
       /**
-       * 넘기는 읽기 `read`가 `top` 안에서 만든 자리부터의 모든 길에 있으면 넘긴 것으로 볼 자리. 만든 자리를 품은 곳에서 멈춘다(같은
-       * 반복의 몸·같은 분기 안에서 만들고 넘기면 그 안에서는 한 길이다). if·조건식의 한쪽이면 다른 쪽도 다른 기다림보다 먼저 넘겨야
-       * 하고, 그때 그 if가 넘긴 자리다. `&&`·`||`·`??`의 오른쪽, 반복의 몸, switch의 case, catch 절은 한 분기다.
+       * 넘기는 읽기 `read`가 `top` 안에서 만든 자리부터의 모든 길에 있으면 넘긴 것으로 볼 자리. 만든 자리를 품은 곳에서 멈춘다.
+       * 같은 반복의 몸·같은 분기 안에서 만들고 넘기면 그 안에서는 한 길이다.
+       * if·조건식의 한쪽이면 다른 쪽도 다른 기다림보다 먼저 넘겨야 하고, 그때 그 if가 넘긴 자리다.
        */
       const handOverAt = (read, top) => {
         let at = read;
@@ -3989,11 +3647,9 @@ const noUnmarkedLaterAwait = {
       if (between)
         context.report({ node: at, messageId: "unmarked", data: { name } });
     };
-    /** `Promise.withResolvers()`를 부른 식인가. */
     const resolvers = (init) =>
       init?.type === "CallExpression" &&
       comesFrom(sourceCode, init.callee, "global:Promise.withResolvers");
-    /** 변수를 읽은 자리가 `g.promise`면 그 식. */
     const promiseOf = (reference) => {
       const { parent } = reference.identifier;
       return parent.type === "MemberExpression" &&
@@ -4072,7 +3728,6 @@ const noUnmarkedLaterAwait = {
           }
           return;
         }
-        // 구조 분해한 이름도 저마다 같은 검사를 받는다.
         for (const variable of declared) {
           const at = variable.defs[0].name;
           check({ variable, made: node.init, at, name: at.name });
@@ -4111,7 +3766,6 @@ const noUnmarkedLaterAwait = {
   },
 };
 
-/** `parent`의 자식 `child`가 `parent` 안에서 한 분기인가: `&&`·`||`·`??`의 오른쪽, 반복의 몸·갱신, switch의 case, catch 절. */
 function oneBranch(parent, child) {
   return (
     (parent.type === "LogicalExpression" && parent.right === child) ||
@@ -4175,7 +3829,7 @@ const noUnawaitedLater = {
   },
   create(context) {
     const { sourceCode } = context;
-    /** 도달할 수 없는 코드의 기다림 자리(await·return). ESLint 코드 경로 분석으로 모은다. 화살표 함수의 식 몸은 그 함수가 실행되는지로 본다. */
+    /** 도달할 수 없는 코드의 기다림 자리(await·return). 화살표 함수의 식 몸은 그 함수가 실행되는지로 본다. */
     const unreachable = new WeakSet();
     /** 지금 지나는 코드 경로들의 현재 조각(no-unreachable과 같은 방식). */
     const segmentStack = [];
@@ -4187,18 +3841,11 @@ const noUnawaitedLater = {
     const { classify } = waiting(sourceCode, unreachable);
     /** 파일을 다 지난 뒤(뒤쪽 기다림과 도달성까지 모은 뒤) 판정할 일. */
     const pending = [];
-    /** 모듈 경로 `source`가 test-cleanup.ts를 가리키는가(패키지 입구·상대 경로·확장자 없는 철자 모두). */
     const fromCleanup = (source) =>
       targetOf(context.filename, source)?.file === cleanupFile;
-    /**
-     * 식이 test-cleanup의 awaitedLater인가. 이름이 아니라 출처로 본다(공용 판정 `originOf`): 다른 이름으로 가져오기, 이름공간의
-     * `x.awaitedLater`, 그것을 받은 const·구조 분해, 동적 가져오기·require에서 꺼낸 것, 그 별칭. 같은 이름의 매개변수는 아니다.
-     */
     const isLaterOrigin = (node) => awaitedLaterOrigin(context, node);
     const isAwaitedLater = (identifier) => isLaterOrigin(identifier);
-    /** `x.awaitedLater`의 x가 test-cleanup의 모듈 객체(그 별칭 포함)인가. */
     const namespaceMember = (member) => isLaterOrigin(member);
-    /** 기다림이 없거나 한 분기에만 있으면 알린다. */
     const reportWaiting = (call, reads) => {
       const found = classify(reads);
       if (found === "never")
@@ -4206,7 +3853,6 @@ const noUnawaitedLater = {
       else if (found === "branch")
         context.report({ node: call, messageId: "awaitedInBranch" });
     };
-    /** 부른 결과가 담긴 곳을 보고 알린다. */
     const checkCall = (call) => {
       const parent = call.parent;
       if (
@@ -4244,7 +3890,6 @@ const noUnawaitedLater = {
       }
       context.report({ node: call, messageId: "notStored" });
     };
-    /** awaitedLater를 가리키는 자리 하나. 부르는 자리면 결과를 보고, const로 다시 받는 자리는 넘기고, 그 밖은 값으로 넘긴 것이다. */
     const visit = (reference) => {
       const parent = reference.parent;
       if (parent.type === "CallExpression" && parent.callee === reference) {
@@ -4288,7 +3933,6 @@ const noUnawaitedLater = {
       },
       Identifier(node) {
         const parent = node.parent;
-        // 선언·가져오기·속성 이름 자리는 값을 쓰는 곳이 아니다.
         if (
           (parent.type === "MemberExpression" &&
             parent.property === node &&
@@ -4308,7 +3952,6 @@ const noUnawaitedLater = {
       MemberExpression(node) {
         if (namespaceMember(node)) visit(node);
       },
-      // 다시 내보내면 다른 파일에서 부른 결과를 따라갈 수 없다.
       ExportNamedDeclaration(node) {
         if (!node.source || !fromCleanup(node.source.value)) return;
         for (const specifier of node.specifiers)
@@ -4325,14 +3968,12 @@ const noUnawaitedLater = {
   },
 };
 
-/** 출처가 vitest의 `vi.<name>`인가(가져오기·별칭·구조 분해 포함, 같은 이름의 지역 값은 아님). */
 const isVi = (origin, name) =>
   origin?.module === "vitest" &&
   origin.path.length === 2 &&
   origin.path[0] === "vi" &&
   origin.path[1] === name;
 
-/** 초기값을 감싼 TS 단언·`await`를 벗긴다(`[] as string[]`, `await vi.hoisted(async () => …)`). */
 function unwrapped(node) {
   let at = node;
   while (
@@ -4358,7 +3999,6 @@ const unchangeablePrimitives =
   ts.TypeFlags.Void |
   ts.TypeFlags.Never;
 
-/** 그 선언이 `as const` 리터럴 안의 속성인가(객체·배열 리터럴, 괄호, satisfies만 거쳐 `as const`에 닿음). */
 function insideConstAssertion(declaration) {
   for (let at = declaration.parent; at; at = at.parent) {
     if (
@@ -4378,7 +4018,6 @@ function insideConstAssertion(declaration) {
   return false;
 }
 
-/** 속성이 읽기 전용인가: 모든 선언이 `readonly`이거나, 쓰기 접근자 없는 읽기 접근자이거나, `as const` 리터럴의 속성. */
 function readonlyProperty(property) {
   const declarations = property.getDeclarations() ?? [];
   if (declarations.length === 0) return false;
@@ -4457,14 +4096,13 @@ function unchangeableType(program, type, visiting = new Set()) {
   );
 }
 
-/** 원시 값 리터럴(숫자·문자열·불리언·null, 식 없는 template, 부호 붙인 숫자)인가. 정규식은 쓸 수 있는 `lastIndex`를 가진 객체다. */
+/** 정규식은 쓸 수 있는 `lastIndex`를 가진 객체라 원시 값이 아니다. */
 function primitive(node) {
   if (node?.type === "Literal") return !("regex" in node);
   if (node?.type === "TemplateLiteral") return node.expressions.length === 0;
   return node?.type === "UnaryExpression" && node.argument.type === "Literal";
 }
 
-/** 식 `outer`가 안의 식 `inner`의 값을 그대로 낼 수 있는가: TS 단언, `??`·`||`·`&&`의 한쪽, 조건식의 갈래. */
 function passesValue(outer, inner) {
   return (
     ((outer.type === "TSAsExpression" ||
@@ -4476,7 +4114,6 @@ function passesValue(outer, inner) {
   );
 }
 
-/** TS 단언으로 감싼 식이면 그 안의 식. */
 function unasserted(node) {
   let at = node;
   while (
@@ -4489,8 +4126,8 @@ function unasserted(node) {
 }
 
 /**
- * 칸의 초기값에 담긴 함수 리터럴(묶음의 함수, `vi.hoisted` 콜백 안의 함수, `vi.fn`의 구현). 이 함수들은 대역이 부르는 도움이라 그 안의 칸
- * 읽기는 어디서 불러도 짚는다(꺼내 두었다가 await 뒤에 불러도 칸을 그때 읽는다). `vi.hoisted`의 콜백 자신은 처음 한 번 도는 몸이라 뺀다.
+ * 칸의 초기값에 담긴 함수는 대역이 부르는 도움이라 그 안의 칸 읽기는 어디서 불러도 짚는다(꺼내 두었다가 await 뒤에 불러도 칸을 그때 읽는다).
+ * `vi.hoisted`의 콜백 자신은 처음 한 번 도는 몸이라 뺀다.
  */
 function keptFunctions(source, init) {
   const found = [];
@@ -4509,9 +4146,8 @@ function keptFunctions(source, init) {
 }
 
 /**
- * 한 파일의 대역이 시험이 바꿔 끼우는 그 파일의 칸을 아는 모양 밖에서 찾는 자리. 판정은 그 파일 안에서만 한다: 다른 파일의 값은 그
- * 파일이 자기 lint 차례에 같은 규칙으로 판정받는다. `factories`는 그 파일에서 대역을 만드는 들머리(vi.mock의 인라인 factory, 그 파일이
- * 내보낸 함수)다. 돌려주는 것: `{ node, messageId }` 목록.
+ * 판정은 그 파일 안에서만 한다: 다른 파일의 값은 그 파일이 자기 lint 차례에 같은 규칙으로 판정받는다.
+ * `factoriesFrom`은 그 파일에서 대역을 만드는 들머리(vi.mock의 인라인 factory, 그 파일이 내보낸 함수)다.
  */
 function doubleFindings(source, program, factoriesFrom, exported) {
   /** @type {{ node: import("eslint").Rule.Node, messageId: string }[]} */
@@ -4532,16 +4168,14 @@ function doubleFindings(source, program, factoriesFrom, exported) {
     (scope) => scope.type === "module"
   );
   const atModule = (node) => source.getScope(node) === moduleScope;
-  /** 형 자리(`typeof state` 형 주석)의 참조인가. 값을 읽지 않는다. */
   const inTypePosition = (node) => {
     for (let at = node.parent; at; at = at.parent)
       if (at.type === "TSTypeQuery") return true;
     return false;
   };
-  // 칸: 모듈 범위 선언과 대역 쪽 자리가 쓰는 hoisted 콜백의 지역 선언. 값이 칸인지는 타입이 정한다(#286 현행 기준
-  // 1절): 바뀔 수 없음이 증명되는 값만 칸이 아니다. 타입 정보가 없으면 선언만으로 증명되는 함수 리터럴·원시 값 리터럴만 칸이 아니다.
+  // 칸은 모듈 범위 선언과 대역 쪽 자리가 쓰는 hoisted 콜백의 지역 선언이고, 바뀔 수 없음이 증명되는 값만 칸이 아니다.
+  // 타입 정보가 없으면 선언만으로 증명되는 함수 리터럴·원시 값 리터럴만 칸이 아니다.
   const typed = source.parserServices;
-  /** 이 이름(`identifier`, 초기값 `init`)의 값이 바뀔 수 없음이 증명되는가. */
   const provenUnchangeable = (identifier, init) =>
     typed?.program
       ? unchangeableType(typed.program, typed.getTypeAtLocation(identifier))
@@ -4586,7 +4220,6 @@ function doubleFindings(source, program, factoriesFrom, exported) {
   const inRegion = (node) => [...roots].some((root) => contains(root, node));
   // 대역 쪽 자리에서 쓰는 hoisted 콜백의 지역 칸.
   const hoistedLocals = new Set();
-  /** 함수 몸의 최상위 문장 가운데 `node`를 담은 것이 첫 await 문장보다 앞인가. 식 몸이면 그 식에 await가 없을 때만. */
   const beforeFirstAwait = (fn, node) => {
     if (fn.body.type !== "BlockStatement")
       return awaitsIn(fn, { forAwait: true }).length === 0;
@@ -4604,7 +4237,7 @@ function doubleFindings(source, program, factoriesFrom, exported) {
     }
     return false;
   };
-  /** 판정 결과를 기억한다. 판정 중인 것은 거짓으로 두어 순환을 끊는다. 만드는 함수가 늘면 비운다. */
+  /** 판정 중인 것은 거짓으로 두어 순환을 끊는다. 만드는 함수가 늘면 비운다. */
   const memo = new Map();
   const remembered = (key, judge) => {
     if (memo.has(key)) return memo.get(key);
@@ -4630,7 +4263,6 @@ function doubleFindings(source, program, factoriesFrom, exported) {
       return handedOver(identifier);
     });
   };
-  /** 만든 대역 묶음을 담은 변수의 쓰임이 모두 건네는 자리이거나, 속성을 건네거나 대역 몸의 첫 await 전에 그 메서드를 부르는 자리인가. */
   const madeUses = (variable) =>
     variable.references.every(({ identifier, init }) => {
       if (init || !inRegion(identifier)) return true;
@@ -4648,7 +4280,6 @@ function doubleFindings(source, program, factoriesFrom, exported) {
         );
       return handedOver(identifier);
     });
-  /** 함수가 건네는 자리로만 가는 함수(대역)이거나 factory·만드는 함수인가: 그 함수가 돌려주는 값도 제품에 간다. */
   const returnsToProduct = (fn) =>
     factories.has(fn) ||
     remembered(fn, () =>
@@ -4656,10 +4287,6 @@ function doubleFindings(source, program, factoriesFrom, exported) {
         ? usedOnlyAsValue(functionVariable(source, fn))
         : handedOver(fn)
     );
-  /**
-   * 값(`node`)이 제품에 건네는 자리로만 가는가: factory(또는 만드는 함수)가 돌려주는 식 안(객체·배열·펼치기·TS 단언을 거쳐도 됨),
-   * 그런 자리로만 가는 const, 건네는 const 객체의 속성.
-   */
   const handedOver = (node) => {
     let child = node;
     for (let at = node.parent; at; at = at.parent) {
@@ -4737,7 +4364,6 @@ function doubleFindings(source, program, factoriesFrom, exported) {
       return usedOnlyAsValue(functionVariable(source, fn));
     return handedOver(fn);
   };
-  /** 모듈 범위에 함수 리터럴로 정의한 이름 붙은 함수인가(`function f`, `const f = 함수 리터럴`). */
   const moduleFunction = (fn) => {
     if (fn.type === "FunctionDeclaration")
       return (
@@ -4752,7 +4378,6 @@ function doubleFindings(source, program, factoriesFrom, exported) {
     }
     return false;
   };
-  /** 같은 파일 안 함수 정의(`function f`·`const f = 함수 리터럴`)가 가리키는 함수 노드. */
   const definitionOf = (callee) => {
     if (callee.type !== "Identifier") return undefined;
     const variable = bindingOf(source, callee);
@@ -4762,10 +4387,6 @@ function doubleFindings(source, program, factoriesFrom, exported) {
       return unwrapped(def.node.init);
     return undefined;
   };
-  /**
-   * 칸을 읽어도 되는 자리인가: (a) factory·만드는 함수의 몸, (b) 대역(factory 바로 안이나 모듈 범위 함수 리터럴, 생성기 아님, 제품에
-   * 건네는 값으로만 쓰임)의 몸에서 첫 await를 담은 문장보다 앞.
-   */
   const readAllowed = (identifier) => {
     const around = enclosingFunctions(identifier);
     const entry = (fn) =>
@@ -4788,10 +4409,8 @@ function doubleFindings(source, program, factoriesFrom, exported) {
     containerVars.add(variable);
     aliasesFrom(variable);
   };
-  /** 이 이름의 값을 담은 별칭(선언·대입)을 그릇으로 따라간다. */
   const aliasesFrom = (variable) => {
     for (const { identifier } of variable.references) {
-      // 값을 그대로 넘기는 식(TS 단언, `??`·`||`·`&&`, 조건식의 갈래)을 거쳐도 같은 값을 담은 별칭이다.
       let value = identifier;
       while (value.parent && passesValue(value.parent, value))
         value = value.parent;
@@ -4929,7 +4548,6 @@ function doubleFindings(source, program, factoriesFrom, exported) {
       }
     });
   }
-  // 대역 쪽 자리가 쓰는 hoisted 값이면 그 콜백의 지역 칸도 본다.
   for (const callback of hoistedCallbacks) {
     const declarator = callback.parent.parent;
     const variables =
@@ -5001,29 +4619,7 @@ function doubleFindings(source, program, factoriesFrom, exported) {
   return findings;
 }
 
-/**
- * 모듈 경계 대역(`vi.mock(…, factory)`·`vi.doMock`)이 시험이 바꿔 끼우는 칸을 대역이 불린 뒤에 다시 찾으면, 그 사이 afterEach·본문이
- * 칸을 바꿀 때 앞 시험의 늦은 호출이 다음 시험의 설정·기록에 닿는다(#286 PR #300 외부 리뷰 2회차 `lease`, PR 3b-3b-2). 아는 모양만
- * 통과시키고 그 밖은 모두 짚는다(판정할 수 없는 것도 짚는다).
- * 칸: 모듈 범위의 `vi.hoisted(…)` 값(구조 분해 선언 포함)·가짜 함수(`vi.fn(…)`), 타입이 바뀔 수 없음이 증명되지 않는 `const`와 그
- * 별칭, `let`·`var`(값이 바뀔 수 있으면 그 별칭은 그릇), 그리고 대역 쪽 자리가 쓰는 hoisted 콜백의 지역 `let`과 바뀔 수 있는 지역 값
- * (콜백 몸 밖, 곧 그 안의 함수에서 읽으면 짚는다). 바뀔 수 없음은 타입 검사기로 증명하고(`unchangeableType`), 타입 정보가 없으면
- * 선언만으로 증명되는 함수 리터럴·원시 값 리터럴만 칸이 아니다.
- * 판정은 그 파일 안에서만 한다. 다른 파일의 값(공용 대역이 내보낸 함수·칸)은 그 파일이 시험 코드 범위에서 자기 lint 차례에 같은
- * 규칙으로 판정받는다(그 파일의 들머리는 내보낸 함수다).
- * 대역 쪽 자리: 들머리(vi.mock의 인라인 factory, 그 파일이 내보낸 함수)와 만드는 함수(들머리·만드는 함수의 몸에서 부르고 결과를
- * 건네는 같은 파일의 함수) 안, 그 안에서 이름이 쓰인 모듈 범위 값의 정의 안(쓰인 값이 다시 쓰는 값까지), 그리고 대역 쪽 자리가 쓰는
- * 칸의 초기값에 담긴 함수(도움) 안.
- * 대역 쪽 자리의 칸 참조가 통과하는 것은 둘뿐이다.
- * - (a) 들머리·만드는 함수의 몸에 바로 있는 참조(대역을 만들 때나 시험이 부를 때 한 번 돈다).
- * - (b) 참조를 감싼 가장 안쪽 함수가 대역이고(가장 가까운 바깥 함수가 factory·만드는 함수인 함수, 또는 모듈 범위에 함수 리터럴로 정의한
- *   이름 붙은 함수), 생성기가 아니고, 참조가 그 몸의 최상위 문장 가운데 첫 await(`for await` 포함, 안쪽 함수의 것은 빼고)를 담은 문장보다
- *   앞선 문장 안에 있다. 대역이란 제품에 건네는 값으로만 쓰이는 함수다: factory·만드는 함수가 돌려주는 식 안(객체·배열·펼치기·TS 단언·그
- *   식에만 쓰이는 const·건네는 const 객체의 속성을 거쳐도 됨), 또는 그런 클래스의 메서드(같은 클래스에서 `this.<그 메서드>`로 부르면 도움).
- *   대역 쪽 자리 안에서 부르거나 인수로 넘기면(도움·콜백) 대역이 아니다.
- * 그릇 칸 참조는 속성을 읽는 자리(`state.x`, `state.x(…)`), 구조 분해 선언(`const { x } = state`), 별칭, 가짜 함수 부르기(`hook(…)`)에서만
- * 받는다. 그릇 값 자체를 인수·속성 값·돌려주는 값으로 넘기면 그 너머의 늦은 읽기를 볼 수 없어 짚는다. 인라인이 아닌 factory 인자도 짚는다.
- */
+/** 대역 쪽 자리: 들머리·만드는 함수 안, 그 안에서 이름이 쓰인 모듈 범위 값의 정의 안(쓰인 값이 다시 쓰는 값까지), 대역 쪽 자리가 쓰는 칸의 초기값에 담긴 함수 안. */
 const hoistedStateAtCall = {
   meta: {
     /** @type {"problem"} */
@@ -5044,9 +4640,7 @@ const hoistedStateAtCall = {
   create(context) {
     const { sourceCode } = context;
     const factories = [];
-    /** 이름으로 내보낸 것(`export { make }`). 끝에서 그 이름의 함수를 들머리로 푼다. */
     const exportedNames = [];
-    /** 그 파일이 내보낸 함수(들머리 가운데 vi.mock factory가 아닌 것). */
     const exportedEntries = [];
     return {
       // 그 파일이 내보낸 함수도 들머리다(공용 대역 파일의 만드는 함수·시험이 부르는 도움). 그 몸은 부른 순간 돌고, 건네는 함수는 대역이다.
@@ -5088,7 +4682,6 @@ const hoistedStateAtCall = {
           context.report({ node, messageId: "factory" });
       },
       "Program:exit"(program) {
-        // 이름으로 내보낸 함수(`export { make }`)도 들머리다.
         const moduleScope = sourceCode.scopeManager.scopes.find(
           (scope) => scope.type === "module"
         );
@@ -5118,15 +4711,9 @@ const hoistedStateAtCall = {
   },
 };
 
-/** 호출 문맥을 이어 주는 Node 모듈(`AsyncLocalStorage`·`createHook` 등). */
 const callContextModules = new Set(["async_hooks", "node:async_hooks"]);
 
-/**
- * 시험 코드는 호출 문맥을 공용 도움(@babojubot/process/call-arming의 `callArming`: 결함, `callAttribution`: 실행 시도 귀속)으로만
- * 쓴다(CODING_STANDARDS.md#cleanup). 문맥을 따로 만들면 무장을 잡는 때(불린 순간)와 문맥이 없거나 끝났을 때의 답(결함 없음)이 파일마다
- * 달라진다. 그 모듈을 가져오는 모든 자리를 공용 가져오기
- * 판정(scripts/eslint-imports.mjs)으로 본다. 그 도움 파일은 eslint.config.js가 이 규칙에서 뺀다.
- */
+/** 문맥을 따로 만들면 무장을 잡는 때(불린 순간)와 문맥이 없거나 끝났을 때의 답(결함 없음)이 파일마다 달라진다. */
 const callContextThroughArming = {
   meta: {
     /** @type {"problem"} */

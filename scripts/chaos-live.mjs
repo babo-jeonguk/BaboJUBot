@@ -1,7 +1,3 @@
-// 사람이 돌리는 실제 OpenCode 장애 검사. CI와 자동 검사는 실제 호출로 부르지 않는다. 구독 사용량이나 비용을 쓴다.
-// 실행 중 취소·서버 강제 종료 후 복구·재시작 전후 같은 호출 키·조직 간 동시 실행 제한·실행 중 메시지 전달·세션 재개와 설정 변경을
-// 장면마다 새 임시 제품 홈·서버로 확인한다. 결과는 메타데이터만 `.scratch/chaos/<시각>/results.json`에 남긴다.
-// 사용법: docs/providers.md "실모델 장애 검사".
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -46,15 +42,11 @@ try {
 // 실제 호출 전 확인과 서버가 개인 설정·자격 증명(PASS_ENV 등)을 읽지 않게 한다.
 scrubEnvironment(process.env);
 
-// 사용자 중단(Ctrl-C): 지금 장면을 멈추고 정리한 뒤 결과를 남긴다. 두 번째 Ctrl-C는 바로 끝낸다.
 const stop = new AbortController();
 installUserInterrupt(stop);
 
 /**
- * 준비 확인 결과에서 두 가지를 읽는다. `probe`: 확인 명령(`runProbe`)의 끝을 확인했는가. `runProbe`는 트리의 끝을 확인하지 못하면
- * `killed`로 던지고 준비 확인은 그것을 `check_failed`로 돌려주므로, 그 밖의 이유로 돌아왔으면 확인 명령은 시작하지 못했거나 끝났다.
- * `check_failed`에는 끝을 확인한 실패도 접혀 있지만 가를 수 없어 확인 못 함으로 센다. OpenCode 준비 확인이 내지 않는 이유도 확인 못
- * 함이다. `free`: 무료 모델이 있다(준비됨).
+ * `runProbe`가 끝을 확인하지 못하면 `check_failed`라 그 밖의 이유는 끝남이다. `check_failed`(끝난 실패도 접힘)와 OpenCode가 내지 않는 이유는 확인 못 함이다.
  * @param {import("@babojubot/contracts").ProviderReadinessCheck} readiness
  * @returns {{ probe: "ended" | "unconfirmed", free: boolean }}
  */
@@ -84,7 +76,6 @@ function readinessOf(readiness) {
   }
 }
 
-/** 실제 호출 전 확인(장면 밖)의 준비 확인 상한. 라이브 전용이다. */
 const checkInMs = 60_000;
 
 /**
@@ -104,12 +95,6 @@ async function checkIn(home) {
   };
 }
 
-/**
- * 실제 호출 전 확인: 프로그램·로그인 상태와 무료 모델. 임시 홈에서 하고, 그 확인이 띄운 프로그램의 끝을 확인했을 때만 지운다. 사용자
- * OpenCode 설정·자격 증명은 읽지 않는다. 끝을 확인하지 못하면 홈을 남기고(지우기를 시작하지 않음), 지우기를 확인하지 못하면(실패·상한
- * 초과, 그 뒤에 지워질 수 있다) 그 까닭을 알리며, 어느 쪽이든 위치와 함께 문제로 돌려줘 실제 호출로 넘어가지 않는다. 확인 자체가
- * 던지면 남긴 위치를 알린 뒤 그대로 던진다.
- */
 async function preflight() {
   const home = await mkdtemp(path.join(tmpdir(), "babojubot-chaos-preflight-"));
   let checked;

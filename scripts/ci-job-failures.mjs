@@ -1,9 +1,3 @@
-// `ci / test` 판정이 실패로 센 job마다 실패 이유를 붙인다(#218). 분류는 설명이다. 판정을 바꾸는 분류는 하나뿐이다: 실행 컴퓨터를
-// 받지 못한 macOS job(#321). 그 job은 첫 시도에서 실패이고(이 실패가 재시도 workflow를 깨운다), 직전 시도와 이번 시도 모두
-// 미배정이면 실패에서 빼고 "미검증"으로 남긴다(judgeFailures). 재시도 workflow는 같은 분류로 첫 시도의 실패 job을 한 번만 다시 돌린다(retryUnassigned).
-// 분류는 한 시도(run_attempt)의 job 기록과 그 check run 주석만 읽는다: 판정은 이번 시도와 (건너뛸지 볼 때) 직전 시도, 재시도는 시도 1.
-// 조회가 실패하면 그 job은 "알 수 없음"이고 판정은 실패다.
-// GitHub API 응답은 `fetch`로 주입받아 시험한다(scripts/ci-job-failures.test.mjs).
 import { appendFileSync } from "node:fs";
 
 export const kindLabels = {
@@ -14,7 +8,7 @@ export const kindLabels = {
 };
 
 /** @typedef {keyof typeof kindLabels} Kind */
-/** @typedef {{ name: string, result: string, expected: string }} Failure 판정이 실패로 센 job */
+/** @typedef {{ name: string, result: string, expected: string }} Failure */
 /** @typedef {Failure & { kind: Kind, reason: string }} Row */
 
 // 실행 컴퓨터를 받지 못한 job에 GitHub가 남기는 주석(실제 기록 run 48102620659·48145380708, level failure). 공개 API 계약은
@@ -26,14 +20,11 @@ const requestTimeoutMs = 10_000;
 const stoppedResults = new Set(["cancelled", "abandoned"]);
 // 판정 job(5분) 안에서 조회 전체가 끝나도록 둔 상한. 넘으면 남은 job은 "알 수 없음"이다.
 const lookupDeadlineMs = 60_000;
-// 실행 컴퓨터를 받지 못하면 한 번 다시 돌리고, 또 받지 못하면 미검증으로 건너뛰는 job(#321). macOS 실행 컴퓨터만 자주 모자란다.
+// macOS 실행 컴퓨터만 자주 모자라 이 목록의 job만 미배정이면 다시 돌리고 건너뛴다.
 // 이름은 workflow의 `runs-on: macos-latest` job과 같아야 한다(scripts/ci-test-gate.test.mjs).
 export const macosJobs = ["runtime on macos-latest", "files / macos"];
-// 각 시험 job의 결과를 판정하는 job. 재시도는 이 job과 미배정 macOS job만 실패한 첫 시도에서만 한다.
 export const gateJobName = "ci / test";
-// 끝난 job 가운데 실패가 아닌 결과. 나머지(failure·cancelled·timed_out 등)는 모두 실패로 센다.
 const passedConclusions = new Set(["success", "skipped"]);
-// 재시도 전에 이 실행이 같은 브랜치·이벤트의 가장 새 실행인지 볼 때 읽는 최근 실행 수. 그 안에 이 실행이 없으면 다시 돌리지 않는다.
 const recentRunCount = 20;
 
 /**
@@ -58,7 +49,6 @@ export async function classifyFailures(failures, context) {
 }
 
 /**
- * 이번 시도의 job 기록(`jobs`)으로 실패마다 이유를 붙인다. 판정 입력이 없는 실패(직전 시도)는 job 기록의 결론을 결과로 쓴다.
  * @param {(Omit<Failure, "result"> & { result?: string })[]} failures
  * @param {any[]} jobs
  * @returns {Promise<Row[]>}
@@ -68,7 +58,6 @@ async function classifyAgainst(failures, jobs, context) {
   /** @type {Row[]} */
   const rows = [];
   for (const each of failures) {
-    // 이전 시도의 같은 이름 job은 이번 판정의 근거가 아니다.
     const matches = jobs.filter(
       (job) => job.name === each.name && job.run_attempt === attempt
     );
@@ -91,7 +80,6 @@ async function classifyAgainst(failures, jobs, context) {
 }
 
 /**
- * 분류하지 못한 실패를 "알 수 없음"으로 남긴다.
  * @param {Failure[]} failures
  * @param {string} reason
  * @returns {Row[]}
@@ -101,8 +89,7 @@ export function unknownRows(failures, reason) {
 }
 
 /**
- * job 기록 하나를 실제로 본 모양과 견줘 분류한다. 실행기를 받지 못함은 `runner_id` 0·`steps` 빈 배열이고, 실행기를 받아 돎은
- * `runner_id` 양의 정수·`steps` 배열이다. 값이 없거나 모양이 다르면(누락·null·음수·문자열·객체) 어느 쪽 증거도 아니라 알 수 없음이다.
+ * 실행기·단계 표시는 실제 기록에서 본 모양만 믿고, 값이 없거나 모양이 다르면 알 수 없음이다.
  * @returns {Promise<{ kind: Kind, reason: string }>}
  */
 async function classifyJob(failure, job, context) {
@@ -156,15 +143,12 @@ async function classifyJob(failure, job, context) {
   if (runner === "없음" && steps.length === 0 && hasNotAcquiredNote)
     return { kind: "unassigned", reason: signs };
   // 실행기를 받아 단계가 돈 뒤 끊긴 job은 사람이 취소했거나 concurrency가 취소했다.
-  // 미배정 표시가 일부만 있으면(예: 대기 중 취소돼 실행기·단계·주석이 모두 없음) 알 수 없음이다(#218).
   if (ran && !hasNotAcquiredNote) return { kind: "cancelled", reason: signs };
   return { kind: "unknown", reason: signs };
 }
 
 /**
- * 한 시도의 job 기록 전체. 판정·건너뛰기·재실행 승인의 근거라 빠짐없이 한 번씩 왔을 때만 받는다: 한 쪽(100개)만 읽고,
- * `total_count`가 받은 job 수와 같고 job `id`가 서로 다른 정수여야 한다. 아니면 원인과 함께 실패한다. 그래서 job이 한 쪽
- * 상한(100개)을 넘는 실행은 늘 거부된다.
+ * 판정·건너뛰기·재실행 승인의 근거라 빠짐없이 한 번씩 왔을 때만 받고, 한 쪽(100개)을 넘는 실행은 거부한다.
  * @returns {Promise<any[]>}
  */
 async function listAttemptJobs(context) {
@@ -188,8 +172,7 @@ async function listAttemptJobs(context) {
   return jobs;
 }
 
-// 모든 쪽을 읽는다. 다음 쪽은 GitHub가 준 Link 헤더의 rel="next"를 따른다. 주석 조회만 쓴다: 덜 읽히면 미배정 주석을 못 찾아
-// "알 수 없음"(실패 쪽)이 되므로 개수를 맞춰 보지 않는다.
+// 주석 조회만 쓴다: 덜 읽히면 미배정 주석을 못 찾아 "알 수 없음"(실패 쪽)이 되므로 개수를 맞춰 보지 않는다.
 async function fetchAll(url, context) {
   const all = [];
   /** @type {string | undefined} */
@@ -207,7 +190,6 @@ async function fetchAll(url, context) {
   return all;
 }
 
-/** GitHub API 요청 하나. 성공(2xx)이 아니면 상태 코드와 함께 실패한다. 요청마다의 시한과 조회 전체의 시한(`deadline`)을 함께 건다. */
 async function request(url, context, method = "GET") {
   const fetch = context.fetch ?? globalThis.fetch;
   const response = await fetch(url, {
@@ -226,7 +208,6 @@ async function request(url, context, method = "GET") {
   return response;
 }
 
-/** 실패마다 원인을 붙여 다시 던진다. 어느 조회가 실패했는지 남긴다. */
 async function lookup(what, work) {
   try {
     return await work();
@@ -240,27 +221,18 @@ const base = (context) =>
 const message = (error) =>
   error instanceof Error ? error.message : String(error);
 
-// 건너뛴 job의 표시(#321 문구 그대로). 시도 번호는 근거 칸과 경고 본문에 따로 둔다.
 const unverifiedLabel = "macOS 미검증(실행 컴퓨터 미배정 2회)";
 
-/** 실행 컴퓨터를 받지 못한 macOS job. 시험 job으로 성공이 기대됐을 때만이다. */
 const isUnassignedMacos = (row) =>
   macosJobs.includes(row.name) &&
   row.kind === "unassigned" &&
   row.expected === "success";
 
 /**
- * `ci / test`의 판정. 판정 입력이 실패로 센 job(`failures`)과 job이 아닌 이유(`notes`)를 받아 분류한다. 직전 시도와 이번 시도
- * 모두 실행 컴퓨터를 받지 못한 macOS job만 실패에서 빼 미검증으로 남긴다(#321). 첫 시도의 미배정은 실패다(그 실패가 재시도
- * workflow를 깨운다). 직전 시도가 미배정이 아니었거나(시험 실패 뒤 사람이 다시 돌린 경우 등) 확인하지 못하면 건너뛰지 않는다.
- * 그 밖의 실패·알 수 없음·조회 실패는 모두 실패다. 표는 job summary 파일(`summary`)에도 쓴다. 미검증으로 건너뛴 job은 표와
- * 경고 주석 둘 다에 남아야 통과다(#321): 건너뛴 job이 있는데 표를 쓰지 못하면(경로 없음·쓰기 실패) 원인과 함께 실패다.
- * 건너뛴 job이 없으면 표는 판정을 바꾸지 않아 쓰지 못해도 경고만 남긴다.
  * @param {Failure[]} failures
  * @param {string[]} notes
- * @param {Parameters<typeof classifyFailures>[1] & { summary?: string }} context `runAttempt`는 이번 시도 번호
- *   (GITHUB_RUN_ATTEMPT), `summary`는 job summary 파일 경로(GITHUB_STEP_SUMMARY)다.
- * @returns {Promise<{ ok: boolean, report: string, annotations: string[] }>} `annotations`는 로그에 쓸 GitHub 주석 명령이다.
+ * @param {Parameters<typeof classifyFailures>[1] & { summary?: string }} context
+ * @returns {Promise<{ ok: boolean, report: string, annotations: string[] }>}
  */
 export async function judgeFailures(failures, notes, context) {
   // 이번 시도와 직전 시도의 조회가 시한 하나를 나눠 쓴다.
@@ -339,8 +311,6 @@ export async function judgeFailures(failures, notes, context) {
 }
 
 /**
- * 이번 시도에서 미배정인 macOS job(`rows`)이 직전 시도(`attempt`)에 어떻게 끝났는지 같은 분류로 읽는다. 순서는 `rows`와 같다.
- * 미배정 행이 없으면 아무것도 묻지 않는다. 목록 조회가 실패하면 모두 "알 수 없음"이다.
  * @param {Row[]} rows
  * @param {number} attempt
  * @returns {Promise<Row[]>}
@@ -400,8 +370,7 @@ export async function retryUnassigned(context) {
   const rows = await classifyAgainst(failures, jobs, attemptContext);
   const refused = retryRefusal(rows);
   if (refused) return refuse(refused);
-  // 분류하는 사이에 사람이 다시 돌렸거나 더 새 실행이 생겼으면 다시 돌리지 않는다. 이 확인과 재실행 요청 사이의 틈은 남는다
-  // (GitHub API에 시도 번호를 조건으로 하는 재실행이 없다).
+  // 이 확인과 재실행 요청 사이의 틈은 남는다(GitHub API에 시도 번호를 조건으로 하는 재실행이 없다).
   const changed = await rerunRefusal(context);
   if (changed) return refuse(`확인 사이에 상태가 바뀜: ${changed}`);
   await lookup("재실행 요청", () =>
@@ -415,9 +384,7 @@ export async function retryUnassigned(context) {
 }
 
 /**
- * 실행(`context.runId`)이 지금 다시 돌릴 수 있는 상태인지 API 기록으로 본다: 끝났고, 첫 시도이고, 결과가 failure이고, 같은
- * workflow·브랜치·이벤트에서 `run_number`가 가장 크다(목록 순서는 믿지 않는다). 아니면 거절 이유를, 맞으면 undefined를 돌려준다.
- * 조회가 실패하거나 실행 응답의 모양이 다르면 원인과 함께 실패한다. 재시도는 분류 전과 재실행 요청 직전에 이 확인을 두 번 부른다.
+ * 다시 돌릴 수 있으면 undefined, 아니면 거절 이유다.
  * @returns {Promise<string | undefined>}
  */
 async function rerunRefusal(context) {
@@ -462,7 +429,7 @@ async function rerunRefusal(context) {
 
 const refuse = (reason) => ({ retried: false, reason });
 
-/** 첫 시도의 실패 job 분류(`rows`)로 다시 돌리지 않을 이유를 찾는다. 없으면 undefined(다시 돌린다). */
+/** 다시 돌리지 않을 이유가 없으면 undefined(다시 돌린다). */
 function retryRefusal(rows) {
   const gate = rows.find((row) => row.name === gateJobName);
   if (gate?.result !== "failure") return `${gateJobName}가 실패하지 않음`;
@@ -477,7 +444,6 @@ function retryRefusal(rows) {
 }
 
 /**
- * 판정 job 로그와 job summary에 함께 쓰는 표. 실패가 없으면 "실패 없음"이다. 미검증으로 건너뛴 job(`unverified`)은 따로 표로 남긴다.
  * @param {Row[]} rows
  * @param {string[]} [notes]
  * @param {{ name: string, label: string, reason: string }[]} [unverified]

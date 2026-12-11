@@ -1,20 +1,13 @@
-// CI의 E2E 결과(Playwright JSON 보고서, apps/web/playwright.config.ts)를 판정하고 통과·실패·건너뜀 수를 로그에 남긴다.
-// 실행기의 종료 코드만으로는 알 수 없는 것을 막는다: 테스트가 하나도 돌지 않음, 예상 밖 건너뜀, 실패 예정(test.fail)으로 감춘
-// 실패, E2E 폴더의 spec이 통째로 빠짐.
-// 여러 보고서(Windows의 shard별 보고서)를 주면 shard마다 통과한 시험이 있는지 보고 합쳐서 한 실행으로 판정한다.
-// 사용: node scripts/check-e2e-report.mjs --os <linux|windows> <report.json> [<report.json> ...]
+// Playwright 종료 코드만으로는 테스트가 하나도 돌지 않음, 예상 밖 건너뜀, test.fail로 감춘 실패, spec이 통째로 빠짐을 알 수 없다.
 import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { codeFormats } from "./test-files.mjs";
 import { afterOutput } from "./exit-after-output.ts";
 
-/** 판정할 수 있는 실행 시스템. CI는 Linux job과 Windows shard job에서 E2E를 돈다. */
+/** CI는 Linux job과 Windows shard job에서 E2E를 돈다. */
 const systems = ["linux", "windows"];
 
-/**
- * 이유를 적은 의도된 건너뜀. 시스템·spec 경로(E2E 폴더 기준, `/`)·시험 이름·Playwright의 skip 설명이 모두 같아야 한다.
- * 같은 파일의 다른 시험이나 다른 시스템의 실행은 이 허용을 받지 않는다.
- */
+/** `file`은 E2E 폴더 기준 `/` 경로다. */
 export const allowedSkips = [
   {
     systems,
@@ -45,7 +38,6 @@ export function expectedSpecs() {
 /** 보고서의 파일 경로(testDir 기준, Windows는 `\\`일 수 있음)를 `/`로 맞춘다. */
 const normalized = (file) => (file ?? "").replaceAll("\\", "/");
 
-/** 이 시스템에서 허용 목록의 이유로 건너뛴 시험인가. */
 const allowedSkip = (t, os) =>
   t.status === "skipped" &&
   t.expectedStatus === "skipped" &&
@@ -57,13 +49,12 @@ const allowedSkip = (t, os) =>
       t.skipReasons.includes(skip.reason)
   );
 
-/** 기대한 대로 돌아 통과한 시험인가. 실패 예정 시험은 실패해도 결과 상태가 expected라서 기대 상태와 주석을 함께 본다. */
+/** 실패 예정(test.fail) 시험은 실패해도 결과 상태가 expected라서 기대 상태와 주석을 함께 본다. */
 const passed = (t) =>
   t.status === "expected" &&
   t.expectedStatus === "passed" &&
   !t.annotationTypes.includes("fail");
 
-/** 보고서의 모든 테스트를 `{ file, title, status, expectedStatus, annotationTypes, skipReasons }`로 편다. */
 function collect(suites, out = []) {
   for (const suite of suites ?? []) {
     for (const spec of suite.specs ?? [])
@@ -85,7 +76,6 @@ function collect(suites, out = []) {
   return out;
 }
 
-/** 보고서의 spec마다 위치·제목 열쇠를 모은다. */
 function specKeys(suites, out = new Set()) {
   for (const suite of suites ?? []) {
     for (const spec of suite.specs ?? [])
@@ -97,7 +87,6 @@ function specKeys(suites, out = new Set()) {
   return out;
 }
 
-/** 시험 하나가 통과도 허용된 건너뜀도 아니면 그 이유. */
 function problemOf(t, os) {
   const name = `${t.file} › ${t.title}`;
   if (t.status === "unexpected") return `failed: ${name}`;
@@ -112,10 +101,6 @@ function problemOf(t, os) {
   return undefined;
 }
 
-/**
- * 판정한다. `problems`가 비어 있어야 성공이다. `os`는 보고서를 만든 시스템, `specs`는 실행해야 하는 spec 목록이다.
- * 예상 spec마다 통과한 시험이 하나는 있어야 한다. 그 spec의 모든 시험이 이 시스템에서 허용된 건너뜀이면(성능 측정) 예외다.
- */
 export function judge(report, { os, specs }) {
   if (!systems.includes(os))
     throw new Error(`unknown system "${os}" (one of ${systems.join(", ")})`);
@@ -157,9 +142,8 @@ export function judge(report, { os, specs }) {
 }
 
 /**
- * 여러 보고서(shard별)를 한 보고서로 합친다. 합친 보고서에 shard 번호가 한 분할의 서로 다른 번호가 아닌 것, shard끼리 겹친
- * spec, 통과한 시험이 없는 shard를 실행 오류로 덧붙인다(같은 보고서를 두 번 넘기거나 두 job이 같은 절반을 돌면 나머지 절반이
- * 빠지고, 허용된 건너뜀만 있는 shard는 아무것도 확인하지 않았다). spec은 어느 shard에 있어도 된다.
+ * shard 번호·겹친 spec·통과 없는 shard를 실행 오류로 본다: 같은 보고서를 두 번 넘기거나 두 job이 같은 절반을 돌면
+ * 나머지 절반이 빠지고, 허용된 건너뜀만 있는 shard는 아무것도 확인하지 않았다.
  */
 export function combine(reports) {
   const errors = reports.flatMap((report) => report.errors ?? []);

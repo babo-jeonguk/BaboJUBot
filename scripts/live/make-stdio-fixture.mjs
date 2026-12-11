@@ -1,6 +1,4 @@
-// 사람이 돌리는 도구. 비공개 표준 입출력 기록에서 저장소에 넣을 정제본을 만든다.
 // 허용 목록 방식이다. 아래 키 외의 모든 글자는 가리므로 지침·답변·경로·ID가 들어갈 수 없다. 숫자와 구조는 그대로 둔다.
-// 사용: node scripts/live/make-stdio-fixture.mjs <claude|claude-background|codex-app-server|codex-exec|antigravity> <출력 파일> <녹화 폴더...>
 // claude-background는 provider-live의 background 장면을 replay.mjs 순서(입력 → 첫 결과 → 입력 닫힘 → 나머지 → 종료)로 만든다.
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -15,7 +13,6 @@ const versions = {
   "codex-exec": "codex-cli 0.166.0",
   antigravity: "1.4.12",
 };
-// 일반 객체의 `in`은 물려받은 이름(constructor·toString)도 통과시키므로 가진 키인지 본다(#281 리뷰 REC-1).
 if (!provider || !Object.hasOwn(versions, provider) || !output) {
   console.error(
     "Usage: node scripts/live/make-stdio-fixture.mjs <claude|claude-background|codex-app-server|codex-exec|antigravity> <output file> <recording folder...>"

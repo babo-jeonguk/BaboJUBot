@@ -17,13 +17,8 @@ import {
   isProtected,
 } from "../.agents/scripts/worker-permissions.ts";
 
-/**
- * 저장소 파일 목록(git ls-files) 한 번의 상한. 시험은 이 이름으로 이 명령 한 번의 시한을 센다(링크마다의 `git check-ignore`는
- * `ignoreCheckMs`).
- */
 export const fileListMs = 60_000;
 
-// 이 파일을 직접 돌릴 때만 검사한다. 시험은 위 상한을 이름으로 불러 쓴다.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const required = [
@@ -60,7 +55,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   for (const relative of repositoryFiles) {
     if (!relative.endsWith(".md")) continue;
     const location = path.join(root, relative);
-    // index에는 있지만 작업 트리에서 지운 파일은 검사하지 않는다. 그 밖의 읽기 오류는 드러낸다.
+    // index에는 있지만 작업 트리에서 지운 파일은 검사하지 않는다.
     const content = orIfMissing(
       () => fs.readFileSync(location, "utf8"),
       hasErrorCode("ENOENT"),
@@ -75,7 +70,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
           `Path to Git-ignored folder ${relative}:${index + 1}`
         );
       });
-    // 링크는 CommonMark·GFM 구문 트리로 읽는다: 참조식 링크 정의도 링크이고, 코드 안 글은 링크가 아니다.
     const targets = linkTargets(parseMarkdown(content));
     for (const { reason, line } of targets.undecidable)
       assert.fail(

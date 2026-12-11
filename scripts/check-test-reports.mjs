@@ -1,13 +1,5 @@
-// CI의 Vitest·node:test 실행이 실제로 돌아 통과했는지 판정하고 묶음마다 시험 수를 로그에 남긴다.
-// 두 실행기는 시험 파일의 시험이 모두 건너뛰어져도 0으로 끝난다(Vitest의 passWithNoTests는 시험 파일이 없을 때만 본다).
-// 그래서 보고서(Vitest의 json 보고, scripts/run-node-tests.mjs의 같은 모양 보고)를 읽어 다음을 실패로 본다.
-//   예상한 묶음의 보고서가 없거나 모르는 보고서가 있음, 묶음 정의(scripts/test-suites.ts)가 고르는 시험 파일이 보고서에 없음(설정
-//   필터·명령의 파일 목록에서 빠짐), 묶음이 고르지 않는 파일이 보고서에 있음, 통과한 시험이 하나도 없는 시험 파일, 실패하거나 모르는
-//   상태의 시험. 기대하는 파일은 실행과 따로 저장소의 파일 목록(Git)과 묶음 정의로 정한다. 시스템이 지원하지 않아 파일 전체를 건너뛰는
-//   시험은 아래 목록에 묶음·시스템·사유로 두고, 그 파일도 건너뛴 시험을 보고해야 한다.
-// 보고서는 CI가 job마다 준 BABOJUBOT_TEST_REPORTS 폴더의 `<묶음>.json`이다(vitest.reports.ts, scripts/run-node-tests.mjs). 판정한 뒤
-// 그 폴더에 표식을 남겨, 같은 job에서 판정 뒤에 도는 묶음은 시작하지 않고 실패한다(scripts/test-suites.ts reportFolder).
-// 사용: node scripts/check-test-reports.mjs --expect <묶음>[,<묶음> ...]
+// Vitest·node:test는 시험 파일의 시험이 모두 건너뛰어져도 0으로 끝나므로(Vitest의 passWithNoTests는 시험 파일이 없을 때만 본다)
+// 보고서를 읽어 실제로 돌아 통과했는지 판정한다.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -16,15 +8,11 @@ import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { judgedMarker, suiteFiles, suiteNamed } from "./test-suites.ts";
 import { afterOutput } from "./exit-after-output.ts";
 
-/** 저장소 파일 목록(git ls-files) 한 번의 상한. 시험은 이 이름으로 이 명령 한 번의 시한을 센다. */
 export const fileListMs = 60_000;
 const systems = ["linux", "macos", "windows"];
 const root = fileURLToPath(new URL("..", import.meta.url));
 
-/**
- * 시스템이 지원하지 않아 파일 전체를 건너뛰는 시험. 그 묶음·시스템에서만 통과 없이 끝나도 되고, 그때는 반드시 통과 없이 끝나야
- * 한다(그 시스템에서 돌기 시작했거나 파일이 빠졌으면 목록이 낡았다). 파일 안 일부 시험의 시스템별 건너뜀은 그 자리에 사유를 적는다.
- */
+/** 파일 안 일부 시험의 시스템별 건너뜀은 이 목록이 아니라 그 자리에 사유를 적는다. */
 export const intendedExclusions = [
   {
     report: "runtime",
@@ -97,19 +85,16 @@ export const intendedExclusions = [
   },
 ];
 
-/** Node의 `process.platform`을 이 검사의 시스템 이름으로 바꾼다. */
 export function systemOf(platform) {
   const os = { linux: "linux", darwin: "macos", win32: "windows" }[platform];
   if (!os) throw new Error(`unsupported platform "${platform}"`);
   return os;
 }
 
-/** 보고서의 절대 경로를 저장소 기준 `/` 경로로 바꾼다. */
 const relative = (file) => path.relative(root, file).split(path.sep).join("/");
 
 const statuses = ["passed", "failed", "skipped", "pending", "todo"];
 
-/** 보고서 하나를 판정한다. `selected`는 묶음 정의가 고르는 시험 파일이다. */
 function judgeReport(name, report, os, selected) {
   const problems = [];
   const files = (report.testResults ?? []).map((result) => ({
@@ -172,9 +157,6 @@ function judgeReport(name, report, os, selected) {
 }
 
 /**
- * 판정한다. `reports`는 묶음 이름 → 보고서, `expected`는 이 job이 돌린 묶음, `os`는 이 job의 시스템이다.
- * `problems`가 비어 있어야 성공이다.
- * `files`는 저장소의 파일 목록(Git, 저장소 기준 경로)이고 묶음마다 기대하는 시험 파일을 그것과 묶음 정의로 정한다.
  * @param {Map<string, any>} reports
  * @param {{ os: string, expected: string[], files: string[] }} options
  */
@@ -256,7 +238,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   });
   for (const line of lines) console.log(line);
   for (const problem of problems) console.error(problem);
-  // 이 job의 보고서를 판정했다. 뒤에 도는 묶음은 판정되지 않으므로 시작하지 않는다(reportFolder).
   mkdirSync(folder, { recursive: true });
   writeFileSync(
     path.join(folder, judgedMarker),
