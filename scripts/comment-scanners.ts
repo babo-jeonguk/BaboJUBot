@@ -191,7 +191,12 @@ const matchAt = (pattern: RegExp, text: string, at: number) => {
 // 꼬리표는 따옴표 속이면 어떤 글자든, 아니면 셸 낱말이다. `\EOF`·따옴표 꼬리표는 본문을 펼치지 않는다.
 const heredocStart =
   /<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;&|<>()'"\\`]+))/uy;
-const commandStart = /[\s;&|(]/u;
+
+/**
+ * `#` 바로 앞에 읽은 것. 줄 머리·공백 뒤면 주석이 시작되고, 낱말 뒤면 낱말 안의 글자다.
+ * 연산자(`| & ; ( ) < >`) 뒤는 셸마다 다르게 읽어 멈춘다.
+ */
+type Before = "blank" | "word" | "operator";
 
 /** 셸이 읽는 대로 따옴표·치환·산술·heredoc 본문을 건너뛰며 `#` 주석을 모은다. */
 class ShellReader {
@@ -204,35 +209,88 @@ class ShellReader {
   }
 
   /** `stop`(`)`·`` ` ``)까지 명령으로 읽고 그 다음 자리를 낸다. 없으면 `opened`에서 닫히지 않은 것이다. */
-  command(from: number, stop?: ")" | "`", opened = from): number {
+  command(
+    from: number,
+    stop?: ")" | "`",
+    opened = from,
+    start: Before = "blank"
+  ): number {
     const { text } = this.#source;
     let depth = 0;
     let at = from;
+    let before = start;
     while (at < text.length) {
       const char = text[at];
-      const starts = at === 0 || commandStart.test(text[at - 1] ?? "");
-      const heredoc = char === "<" ? matchAt(heredocStart, text, at) : null;
       if (char === stop && (stop === "`" || depth === 0)) return at + 1;
-      if (char === "\n") at = this.#heredocBodies(at + 1);
-      else if (char === "\\") at += 2;
+      const heredoc = char === "<" ? matchAt(heredocStart, text, at) : null;
+      let after: Before = "word";
+      if (char === "\n") {
+        at = this.#heredocBodies(at + 1);
+        after = "blank";
+      } else if (char === " " || char === "\t") {
+        at++;
+        after = "blank";
+      } else if (text.startsWith("\\\n", at)) {
+        // 이어지는 줄은 셸이 `\`와 줄바꿈을 지우고 붙여 읽는다.
+        at += 2;
+        after = before;
+      } else if (char === "\\") at += 2;
       else if (char === "'") at = this.#source.skipQuoted(at);
       else if (char === '"') at = this.#doubleQuoted(at);
-      else if (char === "`") at = this.command(at + 1, "`", at);
+      else if (char === "`") at = this.command(at + 1, "`", at, "operator");
       else if (char === "$") at = this.#dollar(at, false);
-      else if (starts && text.startsWith("((", at)) at = this.#arithmetic(at);
-      else if (char === "(") {
-        depth++;
+      else if (text.startsWith("((", at)) {
+        at = this.#doubleParen(at, before);
+        after = "operator";
+      } else if (char === "(" || char === ")") {
+        depth = char === "(" ? depth + 1 : Math.max(0, depth - 1);
         at++;
-      } else if (char === ")") {
-        depth = Math.max(0, depth - 1);
-        at++;
-      } else if (text.startsWith("<<<", at)) at += 3;
-      else if (heredoc) {
+        after = "operator";
+      } else if (text.startsWith("<<<", at)) {
+        at += 3;
+        after = "operator";
+      } else if (heredoc) {
         const [whole, tabs, single, double, bare] = heredoc;
         const tag = single ?? double ?? bare ?? "";
         this.#heredocs.push({ tag, tabs: tabs === "-", at });
         at += whole.length;
-      } else if (char === "#" && starts) {
+      } else if (/[;&|<>]/u.test(char ?? "")) {
+        at++;
+        after = "operator";
+      } else if (char === "#") at = this.#hash(at, before, stop, opened);
+      else at++;
+      before = after;
+    }
+    if (stop) this.#source.fail("UNCLOSED", opened);
+    const open = this.#heredocs[0];
+    if (open) this.#source.fail("UNCLOSED", open.at);
+    return at;
+  }
+
+  /** 명령 머리의 `((`는 산술이고, 낱말에 붙은 `((`는 셸 문법이 아니다. */
+  #doubleParen(at: number, before: Before): number {
+    switch (before) {
+      case "blank":
+      case "operator":
+        return this.#arithmetic(at);
+      case "word":
+        return this.#source.fail("UNSUPPORTED_SHAPE", at);
+    }
+  }
+
+  /** `#` 다음 자리. 주석이면 모으고 그 끝(줄 끝, 또는 닫는 `` ` ``)으로 간다. */
+  #hash(
+    at: number,
+    before: Before,
+    stop: ")" | "`" | undefined,
+    opened: number
+  ) {
+    switch (before) {
+      case "word":
+        return at + 1;
+      case "operator":
+        return this.#source.fail("UNSUPPORTED_SHAPE", at);
+      case "blank": {
         const end =
           stop === "`"
             ? Math.min(
@@ -241,13 +299,9 @@ class ShellReader {
               )
             : this.#source.lineEnd(at);
         this.found.push(this.#source.lineComment(at, "#", end));
-        at = end;
-      } else at++;
+        return end;
+      }
     }
-    if (stop) this.#source.fail("UNCLOSED", opened);
-    const open = this.#heredocs[0];
-    if (open) this.#source.fail("UNCLOSED", open.at);
-    return at;
   }
 
   #heredocBodies(from: number): number {
@@ -273,7 +327,7 @@ class ShellReader {
       if (char === '"') return at + 1;
       if (char === "\\") at += 2;
       else if (char === "$") at = this.#dollar(at, true);
-      else if (char === "`") at = this.command(at + 1, "`", at);
+      else if (char === "`") at = this.command(at + 1, "`", at, "operator");
       else at++;
     }
     return this.#source.fail("UNCLOSED", open);
@@ -283,7 +337,8 @@ class ShellReader {
   #dollar(at: number, quoted: boolean): number {
     const { text } = this.#source;
     if (text.startsWith("$((", at)) return this.#arithmetic(at + 1);
-    if (text.startsWith("$(", at)) return this.command(at + 2, ")", at);
+    if (text.startsWith("$(", at))
+      return this.command(at + 2, ")", at, "operator");
     if (text.startsWith("${", at)) return this.#braced(at);
     if (!quoted && text[at + 1] === "'")
       this.#source.fail("UNSUPPORTED_SHAPE", at);
@@ -401,12 +456,14 @@ function powershellComments(source: Source): ScannedComment[] {
       const close = source.find("#>", at + 2, at);
       found.push(source.blockComment(at, 2, close));
       at = close + 2;
-    } else if (
-      char === "#" &&
-      (at === 0 || /[\s;&|({]/u.test(text[at - 1] ?? ""))
-    ) {
-      found.push(source.lineComment(at, "#"));
-      at = source.lineEnd(at);
+    } else if (char === "#") {
+      const before = text[at - 1] ?? "\n";
+      if (/[\p{L}\p{N}_]/u.test(before)) at++;
+      else if (!/\s/u.test(before)) source.fail("UNSUPPORTED_SHAPE", at);
+      else {
+        found.push(source.lineComment(at, "#"));
+        at = source.lineEnd(at);
+      }
     } else if (hereString) {
       const close = `\n${hereString[1] ?? ""}@`;
       at = source.find(close, at + hereString[0].length - 1, at) + close.length;
