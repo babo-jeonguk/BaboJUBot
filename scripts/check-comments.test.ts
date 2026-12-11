@@ -15,7 +15,9 @@ import {
   shortRuns,
 } from "./comment-cases.ts";
 import {
+  type CommentFormat,
   CommentScanFailure,
+  commentSyntax,
   commentsIn,
   fileFormat,
 } from "./comment-scanners.ts";
@@ -108,67 +110,119 @@ test("every tracked kind of file has a format, and an unknown one has none", () 
   );
 });
 
-/** 형식마다 공용 판정 표를 그 형식의 주석 표시로 적는다. `first`는 표의 첫 줄이 놓이는 파일 줄이다. */
-const formats: {
+/**
+ * 형식마다 그 형식의 파일 하나: 주석 사이의 코드 줄, 주석을 넣는 틀, 표의 첫 줄이 놓이는 파일 줄.
+ * `syntax`는 주석 표시를 가져오는 형식이다(workflow `run` 안은 셸).
+ */
+type Fixture = {
   path: string;
-  comment: (text: string) => string;
   code: string;
   wrap?: (body: string) => string;
   first: number;
-}[] = [
-  { path: "a.rs", comment: (t) => `// ${t}`, code: "let b = 1;", first: 1 },
-  { path: "a.sql", comment: (t) => `-- ${t}`, code: "SELECT 1;", first: 1 },
-  { path: "a.sh", comment: (t) => `# ${t}`, code: "echo b", first: 1 },
-  { path: "a.ps1", comment: (t) => `# ${t}`, code: "$b = 1", first: 1 },
-  {
-    path: "a.css",
-    comment: (t) => `/* ${t} */`,
-    code: "a { color: red; }",
-    first: 1,
-  },
-  {
-    path: "Dockerfile",
-    comment: (t) => `# ${t}`,
-    code: "RUN true",
-    wrap: (body) => `FROM alpine\n${body}`,
-    first: 2,
-  },
-  { path: "a.toml", comment: (t) => `# ${t}`, code: "b = 1", first: 1 },
-  { path: ".gitignore", comment: (t) => `# ${t}`, code: "dist/", first: 1 },
-  { path: ".editorconfig", comment: (t) => `; ${t}`, code: "b = 1", first: 1 },
-  {
-    path: "tsconfig.json",
-    comment: (t) => `// ${t}`,
-    code: '"b": 1,',
-    wrap: (body) => `{\n${body}\n"z": 0\n}`,
-    first: 2,
-  },
-  { path: "a.yml", comment: (t) => `# ${t}`, code: "b: 1", first: 1 },
-  {
-    path: ".github/workflows/a.yml",
-    comment: (t) => `# ${t}`,
-    code: "echo b",
-    wrap: (body) =>
-      `jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n${body.replace(/^/gm, "          ")}\n`,
-    first: 6,
-  },
-];
+  syntax?: CommentFormat;
+};
 
-const render = (
-  format: (typeof formats)[number],
-  lines: CaseLine[]
-): string => {
+const fixtures = {
+  rust: [{ path: "a.rs", code: "let b = 1;", first: 1 }],
+  sql: [{ path: "a.sql", code: "SELECT 1;", first: 1 }],
+  shell: [{ path: "a.sh", code: "echo b", first: 1 }],
+  powershell: [{ path: "a.ps1", code: "$b = 1", first: 1 }],
+  css: [{ path: "a.css", code: "a { color: red; }", first: 1 }],
+  html: [{ path: "a.html", code: "<p>b</p>", first: 1 }],
+  dockerfile: [
+    {
+      path: "Dockerfile",
+      code: "RUN true",
+      wrap: (body) => `FROM alpine\n${body}\n`,
+      first: 2,
+    },
+  ],
+  toml: [{ path: "a.toml", code: "b = 1", first: 1 }],
+  hashline: [{ path: ".gitignore", code: "dist/", first: 1 }],
+  ini: [{ path: ".editorconfig", code: "b = 1", first: 1 }],
+  jsonc: [
+    {
+      path: "tsconfig.json",
+      code: '"b": 1,',
+      wrap: (body) => `{\n${body}\n"z": 0\n}\n`,
+      first: 2,
+    },
+  ],
+  yaml: [
+    { path: "a.yml", code: "b: 1", first: 1 },
+    {
+      path: ".github/workflows/a.yml",
+      code: "echo b",
+      wrap: (body) =>
+        `jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n${body.replace(/^/gm, "          ")}\n`,
+      first: 6,
+      syntax: "shell",
+    },
+    {
+      path: ".github/workflows/b.yml",
+      code: "$b = 1",
+      wrap: (body) =>
+        `jobs:\n  a:\n    runs-on: windows-2025\n    steps:\n      - run: |\n${body.replace(/^/gm, "          ")}\n`,
+      first: 6,
+      syntax: "powershell",
+    },
+  ],
+} satisfies Record<CommentFormat, Fixture[]>;
+
+/** 형식의 파일 하나를 그 형식의 표시마다, 표시 뒤에 띄우거나 표시에 붙여 쓰는 두 모양으로 적는다. */
+type Writing = Fixture & { style: string; comment: (text: string) => string };
+
+const writings: Writing[] = Object.values(fixtures).flatMap(
+  (formatFixtures: Fixture[]) =>
+    formatFixtures.flatMap((fixture) => {
+      const syntax = commentSyntax[fixture.syntax ?? formatOf(fixture.path)];
+      return [" ", ""].flatMap((gap) => [
+        ...syntax.line.map((marker) => ({
+          ...fixture,
+          style: `${marker}${gap}`,
+          comment: (text: string) => `${marker}${gap}${text}`,
+        })),
+        ...syntax.block.map(([open, close]) => ({
+          ...fixture,
+          style: `${open}${gap}${close}`,
+          comment: (text: string) => `${open}${gap}${text}${gap}${close}`,
+        })),
+      ]);
+    })
+);
+
+function formatOf(path: string): CommentFormat {
+  const format = fileFormat(path);
+  if (format === undefined || format === "code" || format === "no-comments")
+    return assert.fail(`${path} has no comment format`);
+  return format;
+}
+
+test("every comment format has a file the shared cases are written into", () => {
+  assert.deepEqual(
+    Object.keys(fixtures).sort(),
+    Object.keys(commentSyntax).sort()
+  );
+  for (const [format, formatFixtures] of Object.entries(fixtures))
+    for (const fixture of formatFixtures)
+      assert.equal(formatOf(fixture.path), format, fixture.path);
+});
+
+const render = (writing: Writing, lines: CaseLine[]): string => {
   const body = lines
     .map((line) =>
       typeof line === "string"
-        ? format.comment(line)
+        ? writing.comment(line)
         : "code" in line
-          ? format.code
+          ? writing.code
           : ""
     )
     .join("\n");
-  return format.wrap ? format.wrap(body) : `${body}\n`;
+  return writing.wrap ? writing.wrap(body) : `${body}\n`;
 };
+
+const named = (writing: Writing, shape: string) =>
+  `${writing.path} ${JSON.stringify(writing.style)}: ${shape}`;
 
 const findingsOf = (path: string, text: string) => {
   const { problems, failures } = checkComments(
@@ -181,59 +235,59 @@ const findingsOf = (path: string, text: string) => {
 };
 
 test("every format reports work history in a comment and passes look-alikes", () => {
-  for (const format of formats) {
+  for (const writing of writings) {
     for (const [shape, text] of Object.entries(historyTexts))
       assert.deepEqual(
-        findingsOf(format.path, render(format, [text])),
-        [{ path: format.path, line: format.first, kind: "history" }],
-        `${format.path}: ${shape}`
+        findingsOf(writing.path, render(writing, [text])),
+        [{ path: writing.path, line: writing.first, kind: "history" }],
+        named(writing, shape)
       );
     for (const [shape, text] of Object.entries(historyLikeTexts))
       assert.deepEqual(
-        findingsOf(format.path, render(format, [text])),
+        findingsOf(writing.path, render(writing, [text])),
         [],
-        `${format.path}: ${shape}`
+        named(writing, shape)
       );
   }
 });
 
 test("every format reports a separator comment and passes arrows, negative values and flags", () => {
-  for (const format of formats) {
+  for (const writing of writings) {
     for (const [shape, text] of Object.entries(separatorTexts))
       assert.deepEqual(
-        findingsOf(format.path, render(format, [text])),
-        [{ path: format.path, line: format.first, kind: "separator" }],
-        `${format.path}: ${shape}`
+        findingsOf(writing.path, render(writing, [text])),
+        [{ path: writing.path, line: writing.first, kind: "separator" }],
+        named(writing, shape)
       );
     for (const [shape, text] of Object.entries(separatorLikeTexts))
       assert.deepEqual(
-        findingsOf(format.path, render(format, [text])),
+        findingsOf(writing.path, render(writing, [text])),
         [],
-        `${format.path}: ${shape}`
+        named(writing, shape)
       );
   }
 });
 
 test("every format counts a run of comments by lines of 120 characters, up to three", () => {
-  for (const format of formats) {
+  for (const writing of writings) {
     for (const [shape, run] of Object.entries(longRuns))
       assert.deepEqual(
-        findingsOf(format.path, render(format, run.lines)),
+        findingsOf(writing.path, render(writing, run.lines)),
         [
           {
-            path: format.path,
-            line: format.first,
+            path: writing.path,
+            line: writing.first,
             kind: "tooLong",
             count: run.count,
           },
         ],
-        `${format.path}: ${shape}`
+        named(writing, shape)
       );
     for (const [shape, lines] of Object.entries(shortRuns))
       assert.deepEqual(
-        findingsOf(format.path, render(format, lines)),
+        findingsOf(writing.path, render(writing, lines)),
         [],
-        `${format.path}: ${shape}`
+        named(writing, shape)
       );
   }
 });
@@ -257,9 +311,9 @@ test("shell: a # starts a comment only after a blank or an operator, and never i
       "# last",
     ]),
     [
-      { line: 2, endLine: 2, lines: [" real"] },
-      { line: 10, endLine: 10, lines: [" after an operator"] },
-      { line: 11, endLine: 11, lines: [" last"] },
+      { line: 2, endLine: 2, marker: "#", lines: [" real"] },
+      { line: 10, endLine: 10, marker: "#", lines: [" after an operator"] },
+      { line: 11, endLine: 11, marker: "#", lines: [" last"] },
     ]
   );
 });
@@ -280,32 +334,10 @@ test("shell: substitutions, arithmetic and quoted or escaped heredoc tags are re
       "w=`echo b`  # after backticks",
     ]),
     [
-      { line: 9, endLine: 9, lines: [" inside a substitution"] },
-      { line: 11, endLine: 11, lines: [" after backticks"] },
+      { line: 9, endLine: 9, marker: "#", lines: [" inside a substitution"] },
+      { line: 11, endLine: 11, marker: "#", lines: [" after backticks"] },
     ]
   );
-});
-
-test("a comment written against its marker is judged with the marker", () => {
-  const cases: [path: string, text: string, line: number, kind: string][] = [
-    ["a.sh", "#270 fix\n", 1, "history"],
-    ["a.sh", "###\n", 1, "separator"],
-    ["a.ps1", "#270 fix\n", 1, "history"],
-    ["a.toml", "###\n", 1, "separator"],
-    [".gitignore", "#270 fix\n", 1, "history"],
-    [".editorconfig", "#270 fix\n", 1, "history"],
-    ["a.yml", "###\n", 1, "separator"],
-    ["Dockerfile", "FROM alpine\n#270 fix\n", 2, "history"],
-    ["a.sql", "----\n", 1, "separator"],
-    [
-      ".github/workflows/a.yml",
-      "jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n          #270 fix\n",
-      6,
-      "history",
-    ],
-  ];
-  for (const [path, text, line, kind] of cases)
-    assert.deepEqual(findingsOf(path, text), [{ path, line, kind }], path);
 });
 
 test("Rust: comments outside raw strings, strings and char literals, nested blocks and doc comments", () => {
@@ -320,10 +352,10 @@ test("Rust: comments outside raw strings, strings and char literals, nested bloc
       'let u = "a // b \\" // c";',
     ]),
     [
-      { line: 2, endLine: 2, lines: [" after lifetimes"] },
+      { line: 2, endLine: 2, marker: "//", lines: [" after lifetimes"] },
       { line: 4, endLine: 4, lines: ["outer /* inner */ still "] },
-      { line: 5, endLine: 5, lines: [" doc"] },
-      { line: 6, endLine: 6, lines: [" inner doc"] },
+      { line: 5, endLine: 5, marker: "///", lines: [" doc"] },
+      { line: 6, endLine: 6, marker: "//!", lines: [" inner doc"] },
     ]
   );
 });
@@ -338,9 +370,14 @@ test("SQL: comments outside quotes, E-strings and dollar quotes and nested block
       "--> statement-breakpoint and a note",
     ]),
     [
-      { line: 1, endLine: 1, lines: [" real"] },
+      { line: 1, endLine: 1, marker: "--", lines: [" real"] },
       { line: 4, endLine: 4, lines: ["a /* b */ c "] },
-      { line: 5, endLine: 5, lines: ["--> statement-breakpoint and a note"] },
+      {
+        line: 5,
+        endLine: 5,
+        marker: "--",
+        lines: ["> statement-breakpoint and a note"],
+      },
     ]
   );
 });
@@ -359,9 +396,9 @@ test("PowerShell: line and block comments outside quotes, here-strings and backt
       'Write-Host a`" # after an escaped quote',
     ]),
     [
-      { line: 1, endLine: 1, lines: [" real"] },
+      { line: 1, endLine: 1, marker: "#", lines: [" real"] },
       { line: 6, endLine: 7, lines: ["block", "comment "] },
-      { line: 9, endLine: 9, lines: [" after an escaped quote"] },
+      { line: 9, endLine: 9, marker: "#", lines: [" after an escaped quote"] },
     ]
   );
 });
@@ -401,14 +438,14 @@ test("Dockerfile: parser directives at the top are not comments; line comments a
       'CMD ["echo", "# exec form"]',
     ]),
     [
-      { line: 2, endLine: 2, lines: [" real"] },
-      { line: 5, endLine: 5, lines: [" inside"] },
-      { line: 6, endLine: 6, lines: [" shell comment"] },
-      { line: 8, endLine: 8, lines: [" escape=`"] },
-      { line: 9, endLine: 9, lines: [" cmd"] },
-      { line: 10, endLine: 10, lines: [" entrypoint"] },
-      { line: 11, endLine: 11, lines: [" healthcheck"] },
-      { line: 12, endLine: 12, lines: [" onbuild"] },
+      { line: 2, endLine: 2, marker: "#", lines: [" real"] },
+      { line: 5, endLine: 5, marker: "#", lines: [" inside"] },
+      { line: 6, endLine: 6, marker: "#", lines: [" shell comment"] },
+      { line: 8, endLine: 8, marker: "#", lines: [" escape=`"] },
+      { line: 9, endLine: 9, marker: "#", lines: [" cmd"] },
+      { line: 10, endLine: 10, marker: "#", lines: [" entrypoint"] },
+      { line: 11, endLine: 11, marker: "#", lines: [" healthcheck"] },
+      { line: 12, endLine: 12, marker: "#", lines: [" onbuild"] },
     ]
   );
 });
@@ -422,16 +459,16 @@ test("TOML, hash-line and INI files: comments outside strings and escapes", () =
       "'''",
       "c = 'x#y'",
     ]),
-    [{ line: 1, endLine: 1, lines: [" real"] }]
+    [{ line: 1, endLine: 1, marker: "#", lines: [" real"] }]
   );
   assert.deepEqual(scan(".gitignore", ["dist/", "# real", "\\#not"]), [
-    { line: 2, endLine: 2, lines: [" real"] },
+    { line: 2, endLine: 2, marker: "#", lines: [" real"] },
   ]);
   assert.deepEqual(
     scan(".editorconfig", ["root = true", "; semi", "# hash", "key = a ; b"]),
     [
-      { line: 2, endLine: 2, lines: [" semi"] },
-      { line: 3, endLine: 3, lines: [" hash"] },
+      { line: 2, endLine: 2, marker: ";", lines: [" semi"] },
+      { line: 3, endLine: 3, marker: "#", lines: [" hash"] },
     ]
   );
 });
@@ -440,12 +477,12 @@ test("JSON with comments: line and block comments outside strings, under any roo
   assert.deepEqual(
     scan("tsconfig.json", ['{ "a": "// not", // real', ' /* b */ "c": 1 }']),
     [
-      { line: 1, endLine: 1, lines: [" real"] },
+      { line: 1, endLine: 1, marker: "//", lines: [" real"] },
       { line: 2, endLine: 2, lines: ["b "] },
     ]
   );
   assert.deepEqual(scan("a.json", ["[1, // one", '"two"]']), [
-    { line: 1, endLine: 1, lines: [" one"] },
+    { line: 1, endLine: 1, marker: "//", lines: [" one"] },
   ]);
 });
 
@@ -474,11 +511,11 @@ test("YAML: comments outside strings and block scalars, and shell comments in ea
       "        run: echo '#' # bash real",
     ]),
     [
-      { line: 4, endLine: 4, lines: [" real"] },
-      { line: 10, endLine: 10, lines: [" shell real"] },
-      { line: 13, endLine: 13, lines: [" shell real"] },
-      { line: 18, endLine: 18, lines: [" pwsh real"] },
-      { line: 20, endLine: 20, lines: [" bash real"] },
+      { line: 4, endLine: 4, marker: "#", lines: [" real"] },
+      { line: 10, endLine: 10, marker: "#", lines: [" shell real"] },
+      { line: 13, endLine: 13, marker: "#", lines: [" shell real"] },
+      { line: 18, endLine: 18, marker: "#", lines: [" pwsh real"] },
+      { line: 20, endLine: 20, marker: "#", lines: [" bash real"] },
     ]
   );
   assert.deepEqual(
@@ -502,7 +539,7 @@ test("YAML: comments outside strings and block scalars, and shell comments in ea
       "    runs-on: windows-latest",
       "    steps: *s",
     ]),
-    [{ line: 5, endLine: 5, lines: [" shared"] }]
+    [{ line: 5, endLine: 5, marker: "#", lines: [" shared"] }]
   );
   assert.deepEqual(
     scan(".github/actions/setup/action.yml", [
@@ -513,7 +550,7 @@ test("YAML: comments outside strings and block scalars, and shell comments in ea
       "      run: |",
       "        echo a # composite",
     ]),
-    [{ line: 6, endLine: 6, lines: [" composite"] }]
+    [{ line: 6, endLine: 6, marker: "#", lines: [" composite"] }]
   );
 });
 

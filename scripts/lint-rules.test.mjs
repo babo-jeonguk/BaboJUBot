@@ -328,15 +328,22 @@ const commentPlaces = [
 ];
 
 // 공용 판정 표(comment-cases.ts)를 줄 주석으로 적고, JS에만 있는 모양(문서·블록 주석, 문자열)을 더한다.
+// 표시 뒤에 띄운 모양과 표시에 붙여 쓴 모양을 둘 다 적는다.
 const asLineComments = (texts) =>
   Object.fromEntries(
-    Object.entries(texts).map(([shape, text]) => [shape, `// ${text}\n`])
+    Object.entries(texts).flatMap(([shape, text]) => [
+      [shape, `// ${text}\n`],
+      [`${shape} written against //`, `//${text}\n`],
+    ])
   );
-const asCommentRun = (lines) =>
-  `${lines.map((line) => (typeof line === "string" ? `// ${line}` : "code" in line ? "const b = 1;" : "")).join("\n")}\n`;
+const asCommentRun = (lines, marker) =>
+  `${lines.map((line) => (typeof line === "string" ? `${marker}${line}` : "code" in line ? "const b = 1;" : "")).join("\n")}\n`;
 const asCommentRuns = (runs) =>
   Object.fromEntries(
-    Object.entries(runs).map(([shape, lines]) => [shape, asCommentRun(lines)])
+    Object.entries(runs).flatMap(([shape, lines]) => [
+      [shape, asCommentRun(lines, "// ")],
+      [`${shape} written against //`, asCommentRun(lines, "//")],
+    ])
   );
 
 const historyComments = {
