@@ -274,15 +274,12 @@ test(
           ms,
           "the supervisor did not report the failed step"
         );
-        assert.ok(error instanceof Error, String(error));
-        assert.match(
-          String(
-            error.cause instanceof Error ? error.cause.message : error.cause
-          ),
-          /stop the Postgres left in the folder: .*EACCES/
-        );
-        const scope = /could not clean up (\S+)/.exec(error.message)?.[1];
-        assert.ok(scope, error.message);
+        const { scope, problems } = cleanupOf(error);
+        const [problem, ...rest] = problems;
+        assert.deepEqual(rest, []);
+        assert.ok(problem instanceof SupervisedCleanupFailure, String(problem));
+        assert.deepEqual(problem.detail, { code: "STOP_POSTGRES" });
+        assert.ok(hasErrorCode("EACCES")(problem.cause), String(problem.cause));
         assert.equal(existsSync(scope), false, `${scope} was not removed`);
       },
       { stopTimeoutMs: defaultStopTimeoutMs }
@@ -327,23 +324,15 @@ test(
           ms,
           "the supervisor did not report the running process"
         );
-        const reported = refused instanceof Error ? refused : undefined;
-        const scope = /could not clean up (\S+)/.exec(
-          reported?.message ?? ""
-        )?.[1];
-        if (scope) owner.adopt(scope);
-        assert.ok(
-          reported,
-          `the supervisor did not report the running process: ${String(refused)}`
-        );
-        assert.ok(scope, reported.message);
-        assert.ok(reported.cause instanceof Error, reported.message);
-        const messages = reported.cause.message;
-        assert.match(
-          messages,
-          /wait for the folder's processes to end: still running/
-        );
-        assert.ok(messages.includes(`kept ${scope}`), messages);
+        const { scope, problems } = cleanupOf(refused, owner);
+        const [left, ...rest] = problems;
+        assert.ok(left instanceof SupervisedCleanupFailure, String(left));
+        const { detail } = left;
+        assert.ok(detail.code === "PROCESSES_LEFT", JSON.stringify(detail));
+        assert.notDeepEqual(detail.running, []);
+        assert.deepEqual(details(rest), [
+          { code: "FOLDER_KEPT", scope, reason: "processes_unconfirmed" },
+        ]);
         assert.equal(existsSync(scope), true, `${scope} was removed`);
       },
       { stopTimeoutMs: defaultStopTimeoutMs }
@@ -383,26 +372,31 @@ test(
           ms,
           "the supervisor did not report the held output"
         );
-        const reported = refused instanceof Error ? refused : undefined;
-        const scope = /could not clean up (\S+)/.exec(
-          reported?.message ?? ""
-        )?.[1];
-        if (scope) owner.adopt(scope);
-        assert.ok(
-          reported,
-          `the supervisor did not report the held output: ${String(refused)}`
-        );
-        assert.ok(scope, reported.message);
-        assert.ok(reported.cause instanceof Error, reported.message);
-        assert.ok(
-          reported.cause.message.includes(`kept ${scope}`),
-          reported.cause.message
-        );
+        const { scope, problems } = cleanupOf(refused, owner);
+        assert.deepEqual(details(problems), [
+          { code: "FOLDER_KEPT", scope, reason: "output_held" },
+        ]);
         assert.equal(existsSync(scope), true, `${scope} was removed`);
       },
       { stopTimeoutMs: defaultStopTimeoutMs }
     )
 );
+
+/** @type {(failure: unknown, owner?: import("@babojubot/process/test-cleanup").ResourceOwner) => { scope: string, problems: unknown[] }} */
+function cleanupOf(failure, owner) {
+  assert.ok(failure instanceof SupervisedCleanupFailure, String(failure));
+  const { detail } = failure;
+  assert.equal(detail.code, "CLEANUP_FAILED", failure.message);
+  owner?.adopt(detail.scope);
+  return { scope: detail.scope, problems: detail.problems };
+}
+
+/** @type {(problems: unknown[]) => CleanupDetail[]} */
+const details = (problems) =>
+  problems.map((problem) => {
+    assert.ok(problem instanceof SupervisedCleanupFailure, String(problem));
+    return problem.detail;
+  });
 
 const noLeftovers = { folders: [], processes: [] };
 
@@ -491,6 +485,23 @@ function supervise(
     ),
     ms,
   };
+}
+
+/** @typedef {{ code: "STOP_GROUP" | "STOP_POSTGRES" | "WAIT_FOR_PROCESSES" | "REMOVE_FOLDER" } | { code: "PROCESSES_LEFT", running: string[] }} StepDetail */
+
+/** @typedef {{ code: "FOLDER_KEPT", scope: string, reason: "processes_unconfirmed" | "output_held" }} KeptDetail */
+
+/** @typedef {{ code: "CLEANUP_FAILED", scope: string, problems: unknown[] } | StepDetail | KeptDetail} CleanupDetail */
+
+/** 감독한 실행의 치우기 실패. 글은 사람에게 보이는 보고이고, 시험은 `detail`로 가린다. */
+class SupervisedCleanupFailure extends Error {
+  name = "SupervisedCleanupFailure";
+  /** @param {CleanupDetail} detail @param {string} message @param {ErrorOptions} [options] */
+  constructor(detail, message, options) {
+    super(message, options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
 }
 
 /**
