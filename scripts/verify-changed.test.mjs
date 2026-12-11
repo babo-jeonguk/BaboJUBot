@@ -15,6 +15,7 @@ import {
   withOwner,
 } from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
+import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormats, isTestFile } from "./test-files.mjs";
 import { fileListMs } from "./typecheck-js.mjs";
 import { gitCommandMs, plan } from "./verify-changed.mjs";
@@ -159,6 +160,40 @@ for (const file of [
     ]);
   });
 }
+
+const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+
+function lintSettingModules() {
+  const found = new Set();
+  const pending = ["eslint.config.js"];
+  for (let file = pending.pop(); file; file = pending.pop())
+    for (const specifier of importedSpecifiers(
+      file,
+      fs.readFileSync(path.join(repositoryRoot, file), "utf8")
+    )) {
+      if (!specifier.startsWith(".")) continue;
+      const module = path.posix.join(path.posix.dirname(file), specifier);
+      assert.ok(fs.existsSync(path.join(repositoryRoot, module)), module);
+      if (found.has(module)) continue;
+      found.add(module);
+      pending.push(module);
+    }
+  return [...found].sort();
+}
+
+test("checks everything when a module the lint settings load changed", () => {
+  const modules = lintSettingModules();
+  assert.ok(
+    modules.includes("scripts/eslint-product-rules.mjs"),
+    modules.join()
+  );
+  for (const file of modules)
+    assert.deepEqual(
+      plan([file, "packages/core/src/policy.ts"], graph),
+      ["pnpm lint", "pnpm typecheck", "pnpm check"],
+      file
+    );
+});
 
 test("lints scripts outside packages without type-checking a package", () => {
   assert.deepEqual(
