@@ -821,6 +821,12 @@ permissions:
     resource: "*/scripts/test-suites.ts"
     effect: deny
   - action: edit
+    resource: "scripts/work-history.mjs"
+    effect: deny
+  - action: edit
+    resource: "*/scripts/work-history.mjs"
+    effect: deny
+  - action: edit
     resource: "vitest.reports.ts"
     effect: deny
   - action: edit
