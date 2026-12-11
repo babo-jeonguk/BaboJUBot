@@ -96,7 +96,7 @@ const downloadFolder = (owner) =>
     "the download folder was not made"
   );
 
-/** 꺼진 curl의 종료 코드 없음(null)을 결과로 돌려주면 "0이 아니다" 단언이 시한 초과를 curl의 실패로 읽어 통과하므로, 시한을 넘기면 그 까닭으로 실패한다. */
+/** 시한을 넘기면 꺼진 curl의 종료 코드 없음(null)을 결과로 돌려주지 않고 그 까닭으로 실패한다. */
 async function runCurl(owner, args) {
   const child = owner.ownChild(() =>
     spawn("curl", args, { stdio: ["ignore", "ignore", "pipe"] })

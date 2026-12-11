@@ -499,7 +499,6 @@ class SupervisedCleanupFailure extends Error {
   /** @param {CleanupDetail} detail @param {string} message @param {ErrorOptions} [options] */
   constructor(detail, message, options) {
     super(message, options);
-    this.code = detail.code;
     this.detail = detail;
   }
 }

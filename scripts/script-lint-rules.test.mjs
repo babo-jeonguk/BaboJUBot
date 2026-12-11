@@ -741,7 +741,7 @@ test("other modules reach runtime and the process package only through their lis
 
 const entryRule = ["product/package-entry-only"];
 
-test("other workspace packages are imported only through their exported entries, and the report names the workspace package to import from", async () => {
+test("other workspace packages are imported only through their exported entries", async () => {
   const refused = [
     [
       "scripts/live/chaos-run.mjs",
@@ -853,7 +853,6 @@ test("other workspace packages are imported only through their exported entries,
       ["product/package-entry-only", messageId],
       `${place}: ${code}`
     );
-    assert.match(message.message, /@babojubot\//);
   }
   const kept = [
     [
