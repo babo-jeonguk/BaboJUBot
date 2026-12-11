@@ -49,7 +49,7 @@ test("a page whose stream never sends ready fails within the deadline, naming wh
   expect(listeners(page)).toBe(before);
 });
 
-test("a stream the server refuses fails at once with the reason", async ({
+test("a stream the server refuses fails at once as a socket error on its path", async ({
   page,
 }) => {
   // 없는 조직의 구독을 요청하게 해 실제 서버가 연결을 거부(404)한다.
