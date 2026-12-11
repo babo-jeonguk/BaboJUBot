@@ -531,9 +531,9 @@ function yamlComments(source: Source): ScannedComment[] {
   const tokens: { offset: number; source: string }[] = [];
   yamlCommentTokens([...new Parser().parse(source.text)], tokens);
   const found = tokens.map((token) => source.lineComment(token.offset, "#"));
-  const runs = new Map<number, Taken[]>();
-  for (const document of documents) runValues(source, document, runs);
-  found.push(...withoutCovered(source, [...runs.values()].flat()));
+  const scripts = new Map<number, Taken[]>();
+  for (const document of documents) scriptValues(source, document, scripts);
+  found.push(...withoutCovered(source, [...scripts.values()].flat()));
   // `run: | # 설명`의 설명은 YAML 주석이자 run 값 머리의 `#`라 두 번 나온다.
   const unique = new Map(
     found.map((comment) => [
@@ -545,35 +545,51 @@ function yamlComments(source: Source): ScannedComment[] {
 }
 
 /**
- * 열쇠 이름이 `run`(대소문자 무관, alias 열쇠 포함)인 모든 글 값을 셸·PowerShell 주석 표시로 넓게 잡는다(alias 값은 그 원본에서 한 번).
- * 파일의 줄과 값의 줄이 같은 literal 블록(`|`)과 한 줄 값만 읽는다. 접히는 값과 escape가 든 큰따옴표 값은 글자가 달라져 멈춘다.
+ * 스크립트일 수 있는 글 값을 넓게 잡는다: 여러 줄 값은 모두(`with.script`·compose `command` 등) `#`·`<# #>`·`//`·`/* *\/`로,
+ * 한 줄 값은 열쇠 이름이 `run`(대소문자 무관, alias 열쇠 포함)일 때 `#`·`<# #>`로. alias 값은 그 원본에서 한 번 읽는다.
+ * 파일의 줄과 값의 줄이 같은 literal 블록(`|`)과 한 줄 값만 읽고, 접히는 값과 escape가 든 큰따옴표 값은 글자가 달라져 멈춘다.
  */
-function runValues(
+function scriptValues(
   source: Source,
   document: Document.Parsed,
-  runs: Map<number, Taken[]>
+  scripts: Map<number, Taken[]>
 ) {
   const resolve = (node: unknown) =>
     isAlias(node) ? node.resolve(document) : node;
+  const read = (start: number, end: number, markers: "script" | "run") => {
+    if (scripts.has(start)) return;
+    scripts.set(start, [
+      ...markedBlocks(source, /<#/gu, "#>", start, end),
+      ...markedLines(source, "#", start, end),
+      ...(markers === "script"
+        ? [
+            ...markedBlocks(source, /\/\*/gu, "*/", start, end),
+            ...markedLines(source, "//", start, end),
+          ]
+        : []),
+    ]);
+  };
+  const oneLine = ([start, end]: [number, number, number]) =>
+    source.lineOf(start) === source.lineOf(end - 1);
   visit(document, {
+    Scalar(_, value) {
+      if (!value.range || oneLine(value.range)) return;
+      if (value.type !== "BLOCK_LITERAL")
+        source.fail("UNSUPPORTED_SHAPE", value.range[0]);
+      read(value.range[0], value.range[1], "script");
+    },
     Pair(_, pair) {
       const key = resolve(pair.key);
       const value = resolve(pair.value);
       if (!isScalar(key) || String(key.value).toLowerCase() !== "run") return;
-      if (!isScalar(value) || !value.range) return;
+      if (!isScalar(value) || !value.range || !oneLine(value.range)) return;
       const [start, end] = value.range;
-      if (runs.has(start)) return;
-      const raw = source.text.slice(start, end);
-      const oneLine = source.lineOf(start) === source.lineOf(end - 1);
       if (
-        (value.type !== "BLOCK_LITERAL" && !oneLine) ||
-        (value.type === "QUOTE_DOUBLE" && raw.includes("\\"))
+        value.type === "QUOTE_DOUBLE" &&
+        source.text.slice(start, end).includes("\\")
       )
         source.fail("UNSUPPORTED_SHAPE", start);
-      runs.set(start, [
-        ...markedBlocks(source, /<#/gu, "#>", start, end),
-        ...markedLines(source, "#", start, end),
-      ]);
+      read(start, end, "run");
     },
   });
 }

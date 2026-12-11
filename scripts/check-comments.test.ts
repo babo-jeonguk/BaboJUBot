@@ -649,12 +649,12 @@ test("JSON with comments: line and block comments outside strings, under any roo
   ]);
 });
 
-test("YAML: comments outside strings, and every run value under any run key read broadly, aliases followed once", () => {
+test("YAML: comments outside strings, every multi-line value and every one-line value under a run key read broadly, aliases followed once", () => {
   assert.deepEqual(
     scan(".github/workflows/a.yml", [
       'a: "# not"',
       "b: |",
-      "  # not in a block scalar",
+      "  # in a block value",
       "c: x # real",
       "jobs:",
       "  a:",
@@ -668,6 +668,7 @@ test("YAML: comments outside strings, and every run value under any run key read
       "            block #>",
     ]),
     [
+      { line: 3, endLine: 3, marker: "#", lines: [" in a block value"] },
       { line: 4, endLine: 4, marker: "#", lines: [" real"] },
       { line: 9, endLine: 9, marker: "#", lines: ['1" # shell real'] },
       { line: 10, endLine: 10, marker: "#", lines: ["b"] },
