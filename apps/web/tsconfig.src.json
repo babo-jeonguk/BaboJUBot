@@ -1,5 +1,5 @@
-// 화면 제품 코드의 타입 검사. 브라우저에 싣는 코드라 ES2023 API까지만 받는다. 시험 코드(tsconfig.test.json)는 러너 중립 시험 도움
-// (`@babojubot/process/test-cleanup`의 소유자, ES2024 `Promise.withResolvers`)을 읽어 ES2024이고, lint 프로젝트(tsconfig.json)는 둘을 함께 덮는다.
+// 브라우저에 싣는 코드라 ES2023 API까지만 받는다. 시험 코드는 `@babojubot/process/test-cleanup`이 쓰는
+// ES2024 `Promise.withResolvers` 때문에 tsconfig.json의 ES2024를 그대로 쓴다.
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "lib": ["ES2023", "DOM", "DOM.Iterable"] },

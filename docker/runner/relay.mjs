@@ -1,10 +1,5 @@
-// 격리 실행의 컨테이너 안 시작 프로그램(#149). entry.sh가 신뢰된 PATH·환경으로 부른다.
-// 컨테이너에는 네트워크가 없다(--network none). 실행 시도 밖의 중계(packages/runtime/src/providers/relay.ts)가
-// /run/babojubot에 읽기로 넣은 파일 소켓만 바깥으로 이어진다. 이 프로그램은 loopback 포트를 그 소켓에 잇기만 하며
-// 판정은 하지 않는다. 에이전트가 이 프로그램을 끝내도 자기 통신만 끊긴다.
-// - 127.0.0.1:39280 → egress.sock (HTTP 프록시)
-// - 127.0.0.1:39281 → tools.sock (조직 도구)
-// - BABOJUBOT_INBOUND_PORT가 있으면 inbound.sock에 연결을 미리 붙여 두고, 첫 바이트가 오면 컨테이너 안의 그 포트에 잇는다.
+// 이 프로그램은 컨테이너 loopback 포트를 /run/babojubot의 중계 소켓에 잇기만 하고 판정은 하지 않는다.
+// 에이전트가 이 프로그램을 끝내도 자기 통신만 끊긴다.
 // 포트와 소켓 이름은 packages/runtime/src/providers/container.ts의 relayPorts·relay.ts의 relaySockets와 같아야 한다.
 import { spawn } from "node:child_process";
 import net from "node:net";

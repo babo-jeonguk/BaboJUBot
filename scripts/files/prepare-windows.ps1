@@ -1,5 +1,3 @@
-# Windows 파일 경계 시험용 NTFS·FAT32 가상 디스크와 NTFS 위의 SMB loopback 공유를 준비한다.
-# RUNNER_TEMP에는 디스크 이미지와 복구 기록을 둔다. 정리는 cleanup-windows.ps1이 맡는다.
 $ErrorActionPreference = 'Stop'
 $work = Join-Path $env:RUNNER_TEMP 'file-volumes'
 $statePath = Join-Path $work 'state.json'

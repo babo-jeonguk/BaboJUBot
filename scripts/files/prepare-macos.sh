@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# macOS CI에서 파일 경계 시험용 볼륨을 준비한다. 기본 볼륨(APFS, 대소문자 무시)의 폴더와 시험 전용 RAM 디스크
-# 세 개(대소문자 구분 APFS, HFS+, 대소문자 구분 HFS+)를 포맷해 붙이고, 실제 파일 시스템 종류를 diskutil로 확인한 뒤
-# 폴더 경로를 GITHUB_ENV에 남긴다. 파일에 둔 디스크 이미지는 runner에서 가끔 수십 배 느려져(10 MiB 읽기가 30초를
-# 넘김) RAM 디스크를 쓴다. 사용자 디스크는 건드리지 않는다. 정리는 cleanup-macos.sh.
+# 파일에 둔 디스크 이미지는 runner에서 가끔 수십 배 느려져(10 MiB 읽기가 30초를 넘김) 따로 붙이는 시험 볼륨은 RAM 디스크로 만든다.
+# 사용자 디스크는 건드리지 않는다.
 set -euo pipefail
 work="${RUNNER_TEMP:?}/file-volumes"
 mkdir -p "$work"
@@ -31,7 +29,7 @@ mkdir -p "$apfs"
 check "$apfs" "^APFS$" ""
 echo "FILES_APFS=$apfs" >> "$GITHUB_ENV"
 
-# 512 MiB RAM 디스크(512-byte sector 1048576개)를 만들어 포맷한다. 떼는 데 쓸 장치 이름도 남긴다.
+# ram://의 수는 512-byte sector 개수다(1048576 → 512 MiB).
 ram() {
   local name=$1 fs=$2 key=$3 want=$4 refuse=$5
   local device
