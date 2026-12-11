@@ -377,6 +377,7 @@ test("formats read broadly report a comment the shell, Docker, PowerShell, HTML 
     ["a.html", ["<!PR 12 fixed>"], 1],
     ["a.html", ["<?PR 12?>"], 1],
     ["a.html", ["</ PR 12>"], 1],
+    ["a.html", ["<script>", "--> PR 12", "</script>"], 2],
     [
       ".github/workflows/a.yml",
       [
@@ -681,6 +682,18 @@ test("a scan fails at the line of a shape it cannot read instead of passing it",
       4,
     ],
     ["a.yml", ["x:", '  run: "echo \\x23 PR 12"'], "UNSUPPORTED_SHAPE", 2],
+    [
+      "a.html",
+      ["<p>x</p>", '<a onclick="f() &#47;&#47; PR 12">x</a>'],
+      "UNSUPPORTED_SHAPE",
+      2,
+    ],
+    [
+      "a.html",
+      ['<a style="&sol;* PR 12 *&sol;">x</a>'],
+      "UNSUPPORTED_SHAPE",
+      1,
+    ],
   ];
   for (const [path, lines, code, line] of cases)
     assert.deepEqual(
