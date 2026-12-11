@@ -40,7 +40,6 @@ function git(cwd, ...args) {
   );
 }
 
-// 실제 .gitignore와 스크립트를 담은 저장소를 만든다. origin은 acme/demo, origin에 슬래시가 든 브랜치 fix/1-x가 있다.
 async function createFixture(owner) {
   const fixture = await owner.within(
     owner.make("babojubot-gh-post-"),
@@ -71,7 +70,7 @@ async function createFixture(owner) {
   git(fixture, "add", ".");
   git(fixture, "commit", "-q", "-m", "init");
   git(fixture, "branch", "fix/1-x");
-  // 내려받은 origin처럼 원격 추적 ref를 둔다: 브랜치 main·fix/1-x와 origin의 HEAD.
+  // 내려받은 origin처럼 원격 추적 ref를 둔다.
   git(fixture, "update-ref", "refs/remotes/origin/main", "HEAD");
   git(fixture, "update-ref", "refs/remotes/origin/fix/1-x", "HEAD");
   git(
@@ -89,7 +88,6 @@ async function createFixture(owner) {
   return fixture;
 }
 
-/** 이 범위의 소유자가 만든 임시 저장소에서 `run`을 돌린다. 범위가 끝나면(단언이 실패해도) 지운다. */
 async function withFixture(run) {
   return withOwner(async (owner) => await run(await createFixture(owner)));
 }
@@ -218,9 +216,6 @@ test("a body with a local-only path is not posted", async () => {
   });
 });
 
-// 링크 경로는 아는 단순한 모양만 판정한다. 앞뒤 공백, 제어 문자(인코딩을 푼 탭 포함), 역슬래시, `//`로 시작, `..` 조각, `:`가 든
-// 경로는 GitHub·브라우저가 git과 다르게 풀 수 있어 판정할 수 없음이다. 저장소 밖(`../../outside.md`)도 `..`라 예전처럼 허용하지
-// 않는다(#295 외부 리뷰 1회차 SPEC-1).
 test("published text rejects a link path it cannot judge", async () => {
   await withFixture((fixture) => {
     const context = loadContext(fixture);
@@ -264,8 +259,7 @@ test("published text rejects a link path it cannot judge", async () => {
         "https://github.com/acme/demo/blob/main/test-results%5Ca%5Ctrace.zip",
         "a link path with a backslash",
         "https://github.com/acme/demo/blob/main/test-results%5Ca%5Ctrace.zip",
-      ], // 잘못된 퍼센트 인코딩은 그대로 판정하지 않는다. 아는 ref가 없는 주소의 첫 마디를 ref로 짐작하지 않는다. 주소 해석기가
-      // 읽지 못한 http(s) 주소를 "이 저장소 파일 아님"으로 접지 않는다(#295 2회차 parent 점검).
+      ],
       [
         "[문서](docs/%E0%A4%A.md)",
         "a link path with invalid percent-encoding",
@@ -296,9 +290,6 @@ test("published text rejects a link path it cannot judge", async () => {
   });
 });
 
-// GitHub 파일 주소의 ref는 GitHub가 아는 것만 인정한다: origin 브랜치 이름(원격 추적 ref, HEAD 제외)과, origin 원격 추적 ref에서
-// 닿는 전체 커밋 SHA. 로컬에서 풀리는 revision(origin/main, refs/remotes/origin/main, ORIG_HEAD, 로컬 브랜치·태그, 짧은 SHA, push 안 된
-// 커밋)은 GitHub가 모를 수 있다. ref 경계가 둘 이상 맞아도 어느 경로인지 모른다(#295 외부 리뷰 2회차 STD-3·SPEC-2·REC-4).
 test("published text judges a GitHub file link only by an origin branch or a full commit SHA reachable from origin", async () => {
   await withFixture((fixture) => {
     const head = git(fixture, "rev-parse", "HEAD").trim();
@@ -355,7 +346,6 @@ test("published text judges a GitHub file link only by an origin branch or a ful
   });
 });
 
-// origin 저장소를 모르면 github.com 파일 주소가 이 저장소를 가리키는지 알 수 없다. 다른 저장소로 접지 않는다.
 test("published text rejects a GitHub link when the checkout has no GitHub origin", async () => {
   await withFixture((fixture) => {
     git(fixture, "remote", "remove", "origin");
@@ -369,8 +359,7 @@ test("published text rejects a GitHub link when the checkout has no GitHub origi
   });
 });
 
-// 브라우저는 속성 값의 문자 참조를 풀어 `playwright-report/index.html`로 읽는다. 그 값을 글자 그대로 판정하면 열 수 없는 경로가
-// 게시된다. 판정할 수 없는 HTML 링크는 게시하지 않는다(#286 병합분 감사 항목 1).
+// 브라우저는 속성 값의 문자 참조를 풀어 `playwright-report/index.html`로 읽는다.
 test("a body with an HTML link that cannot be read is not posted", async () => {
   await withFixture((fixture) => {
     fs.writeFileSync(

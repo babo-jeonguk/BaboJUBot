@@ -1,6 +1,5 @@
-// 스크립트가 출력한 뒤 바로 process.exit()하면, 파이프로 이어진 표준 출력·오류에 아직 쓰지 못한 출력이 버려진다(POSIX의 파이프 쓰기는
-// 비동기다, Node 문서 process `A note on process I/O`). 4MB를 쓰고 바로 끝낸 자식에서 부모가 받은 것은 146176바이트였다
-// (#286, PR #287 같은 모양 수색의 PR 4 그룹 몫). 스크립트는 `process.exit(await afterOutput(code))`로 쓴 출력이 모두 닿은 뒤 끝낸다.
+// 스크립트가 출력한 뒤 바로 process.exit()하면 파이프로 이어진 표준 출력·오류에 아직 쓰지 못한 출력이 버려진다
+// (POSIX의 파이프 쓰기는 비동기다, Node 문서 process `A note on process I/O`). 4MB를 쓰고 바로 끝낸 자식에서 부모가 받은 것은 146176바이트였다.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -44,10 +43,7 @@ test("hands back the exit code once everything written to stdout and stderr has 
   assert.equal(result.stderr.length, size);
 });
 
-// checkout 경로에 공백·`%`가 있어도 도움을 찾아야 한다. URL의 pathname은 퍼센트 인코딩된 글이라 그것을 다시 파일 URL로 만들면
-// `%20`이 `%2520`이 되어 도움 파일을 찾지 못한다(#292 외부 리뷰 1회차 STD-1). 그런 폴더에 도움을 두고, 같은 폴더의 스크립트가 이 시험
-// 파일처럼 자기 URL에서 도움을 풀어 가져와 쓰고 끝내게 한다. 안쪽 시험 러너의 보고 글은 판마다 바뀔 수 있어 판정에 쓰지 않는다(#292
-// 외부 리뷰 5회차 STD-5). 종료 코드와 출력을 정확한 값으로 본다.
+// checkout 경로에 공백·`%`가 있으면 pathname을 다시 파일 URL로 만들 때 `%20`이 `%2520`이 되어 도움 파일을 찾지 못한다.
 test("resolves the helper by URL from a path holding a space and a percent sign", () =>
   withOwner(async (owner) => {
     const folder = path.join(
@@ -91,11 +87,8 @@ process.exit(await afterOutput(3));
     assert.equal(result.stderr, "e".repeat(size));
   }));
 
-// 출력을 다 쓰지 못하면 성공 코드(0)로 끝내지 않고 1로 끝내며, 0이 아닌 코드는 그대로 둔다(#292 외부 리뷰 1회차 권고). 부모가 자식
-// 표준 출력의 읽는 쪽을 먼저 닫아 쓰기가 EPIPE로 실패하게 한다. 자식은 신호(표준 입력)를 받은 뒤에야 쓴다. 종료와 출력의 끝(표준
-// 오류의 end, 닫은 표준 출력의 close)을 띄운 직후 각각 기록하고, 모두 상한 안에 끝난 뒤 단언한다: exit 때는 표준 오류가 아직 열려
-// 있을 수 있다(CODING_STANDARDS.md, #292 외부 리뷰 2회차 STD-2). 정리는 소유자가 자식을 끄고 닫힘(close)을 확인한 뒤 폴더를
-// 지운다(#292 외부 리뷰 3회차 권고).
+// 부모가 자식 표준 출력의 읽는 쪽을 먼저 닫아 쓰기가 EPIPE로 실패하게 하고, 자식은 신호(표준 입력)를 받은 뒤에야 쓴다.
+// exit 때는 표준 오류가 아직 열려 있을 수 있어 종료와 출력의 끝을 모두 상한 안에 확인한 뒤 단언한다.
 test("hands back 1 instead of 0, and keeps any other code, when the output cannot be written", () =>
   withOwner(async (owner) => {
     const folder = await owner.within(

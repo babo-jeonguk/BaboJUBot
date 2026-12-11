@@ -1,5 +1,4 @@
-// 가져오는 자리를 모으는 공용 판정(scripts/eslint-imports.mjs)이 모든 가져오기 모양에서 경로·종류·이름을 내는지 본다(#266 리뷰 SPEC-1).
-// 가져오기를 보는 저장소 규칙은 모두 이 판정을 쓰므로, 여기서 한 모양을 놓치면 모든 규칙이 함께 놓친다.
+// 가져오기를 보는 저장소 규칙은 모두 scripts/eslint-imports.mjs의 판정을 쓰므로, 여기서 한 모양을 놓치면 모든 규칙이 함께 놓친다.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -15,7 +14,6 @@ import {
   setupFilesIn,
 } from "./eslint-imports.mjs";
 
-/** `code`의 가져오는 자리를 `{ kind, source, loader, typeOnly, names }`로 모은다. 이름은 `imported>local` 문자열. */
 function sitesOf(code) {
   const sites = [];
   const linter = new Linter({ configType: "flat" });
@@ -319,7 +317,6 @@ test("reads resolve calls as paths without names", () => {
   );
 });
 
-/** `code`에서 부른 이름마다 그 출처(`originOf`)를 `이름: 모듈 속성` 문자열로 모은다. 모듈에서 오지 않았으면 `이름: -`. */
 function originsOf(code) {
   const origins = [];
   const linter = new Linter({ configType: "flat" });
@@ -386,8 +383,6 @@ test("tells where a called name came from, whether imported, required or taken f
   );
 });
 
-// 불러오는 함수는 글자 이름이 아니라 출처로 알아본다(#266 리뷰 SPEC-2). 본보기는 @eslint-community/eslint-utils의 ReferenceTracker다:
-// 가려지지 않은 전역에서 시작하고, 가져온 이름은 원래 이름으로, 별칭·구조 분해·속성 사슬을 따라간다.
 test("finds createRequire by where it comes from: renamed, a namespace, a default, required or taken from getBuiltinModule", () => {
   const loads = [
     `import { createRequire as make } from "node:module";\nconst load = make(import.meta.url);\nconst { a } = load("m1");\n`,
@@ -397,7 +392,7 @@ test("finds createRequire by where it comes from: renamed, a namespace, a defaul
     `const make = process.getBuiltinModule("module").createRequire;\nvoid make(import.meta.url)("m5");\n`,
     `import { createRequire } from "node:module";\nconst make = createRequire;\nconst load = make(import.meta.url);\nvoid load("m6");\n`,
     `void globalThis.process.getBuiltinModule("m7");\n`,
-    // node:module의 Module은 모듈 자신이라 Module.createRequire도 같은 함수다(#266 리뷰 SPEC-5).
+    // node:module의 Module은 모듈 자신이라 Module.createRequire도 같은 함수다.
     `import { Module } from "node:module";\nconst { createRequire: make } = Module;\nvoid make(import.meta.url)("m8");\n`,
   ];
   assert.deepEqual(
@@ -441,10 +436,6 @@ test("does not take a local function named like require, createRequire or getBui
   );
 });
 
-// 다른 패키지의 입구는 Node가 푸는 대로 판정한다(scripts/package-exports.ts). exports 키만 보면 null로 막은 입구도 가져올 수 있는 것으로,
-// 조건 객체·`*` 무늬 입구는 대상 파일이 없는 것으로 읽어, 막힌 입구를 쓰는 가져오기를 놓치고 무늬 입구를 쓰는 가져오기를 막는다
-// (#286 항목 24와 같은 모양).
-/** 임시 저장소에 둔 표본 workspace 패키지(packages/sample). 입구는 Node가 그 폴더에서 푼다. */
 async function samplePackage(owner, exports) {
   const root = await owner.within(
     owner.make("eslint-imports-package-"),
@@ -486,8 +477,6 @@ test("resolves a workspace package entry as Node does: blocked, conditional and 
     );
   }));
 
-// Node 자신의 해석기와 같아야 한다(#289 외부 리뷰 SPEC-1·2): `..`·`node_modules` 대상은 가져올 수 없고, 접두사가 같은 와일드카드는 더
-// 긴 키가 이긴다(선언 순서와 무관).
 test("resolves workspace package entries with Node's own resolver: invalid targets and wildcard key order", () =>
   withOwner(async (owner) => {
     for (const order of ["short first", "long first"]) {
@@ -516,8 +505,6 @@ test("resolves workspace package entries with Node's own resolver: invalid targe
     }
   }));
 
-// 러너 설정의 setupFiles는 정적 속성 이름으로 찾는다: 식별자, 글자 그대로 적은 이름(`"setupFiles"`·`["setupFiles"]`). 값은 글자 그대로 적은
-// 경로의 배열만 읽고, 그 밖의 값(줄여 쓴 속성·변수·한 경로)은 읽을 수 없어 던진다(#307 외부 리뷰 1회차 TH-4).
 test("the setup files of a runner config are found by their static property name", () => {
   const read = (code) =>
     setupFilesIn(tseslint.parser.parseForESLint(code).ast, "vitest.config.ts");
@@ -532,7 +519,6 @@ test("the setup files of a runner config are found by their static property name
     `const setupFiles = ["./a.ts"];\nexport default { test: { setupFiles } };\n`,
     `const a = "./a.ts";\nexport default { test: { setupFiles: [a] } };\n`,
     `export default { test: { "setupFiles": "./a.ts" } };\n`,
-    // 대입으로 넣는 setupFiles도 읽을 수 없다(#307 변경분 점검).
     `const config = { test: {} as { setupFiles?: string[] } };\nconfig.test.setupFiles = ["./a.ts"];\nexport default config;\n`,
   ])
     assert.throws(

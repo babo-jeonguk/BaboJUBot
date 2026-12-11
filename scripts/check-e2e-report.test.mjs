@@ -11,7 +11,6 @@ import {
   withOwner,
 } from "@babojubot/process/test-cleanup";
 
-// Playwright JSON 보고서의 모양(파일별 suite → specs → tests, 시험마다 기대 상태·주석·결과 상태)을 줄여 만든다.
 /**
  * @typedef {{ file: string, title: string, status: string, expectedStatus: string,
  *   annotations?: { type: string, description: string }[] }} Case
@@ -129,7 +128,6 @@ test("reads the expected specs from the E2E folder", () => {
     perf,
   ])
     assert.ok(found.includes(spec), `${spec} in ${found.join(", ")}`);
-  // 안쪽 실행의 check 파일과 도움 파일은 spec이 아니다.
   assert.ok(found.every((spec) => spec.endsWith(".spec.ts")));
   assert.ok(found.every((spec) => !spec.includes("\\")));
 });
@@ -195,7 +193,6 @@ const rejected = [
     ],
   ],
   ["no test at all", []],
-  // Windows 전용 건너뜀은 Linux에서, 다른 시험에서, 다른 경로에서 허용하지 않는다.
   [
     "the Windows-only skip on Linux",
     replace(helperTitle, skipped(helper, helperTitle, helperReason)),
@@ -211,7 +208,6 @@ const rejected = [
     [...allPassing(), skipped(`other/${helper}`, helperTitle, helperReason)],
     "windows",
   ],
-  // 예상 spec이 통째로 빠지거나, 돌았지만 하나도 통과하지 않거나, 모르는 spec이 섞이면 거부한다.
   [
     "a missing spec such as the shared settings one",
     allPassing().filter((t) => t.file !== "support/shared-settings.spec.ts"),
@@ -259,13 +255,11 @@ test("judges shard reports together, with any spec in either shard", () => {
   assert.equal(summary.total, 5);
   const problemsOf = (reports) =>
     judge(combine(reports), { os: "linux", specs }).problems;
-  // 같은 보고서를 두 번 넘기면 shard가 겹친 것을 실행 오류로 본다.
   assert.ok(
     problemsOf([shards[1], shards[1]]).some((problem) =>
       /shard reports overlap: .*works/.test(problem)
     )
   );
-  // 시험이 하나도 없는 shard도, 허용된 건너뜀만 있는 shard도 아무것도 확인하지 않았다.
   assert.ok(
     problemsOf([
       report(allPassing(), { shard: { current: 1, total: 2 } }),
@@ -309,14 +303,12 @@ test("judges shard reports together, with any spec in either shard", () => {
       ]).some((problem) => /shard/.test(problem)),
       name
     );
-  // shard 하나만 보면 다른 shard에 있는 spec이 빠진다.
   assert.notDeepEqual(
     judge(report([first]), { os: "linux", specs }).problems,
     []
   );
 });
 
-/** 디스크의 spec마다 통과한 시험 하나를 담은 보고서. */
 const everySpec = () =>
   expectedSpecs().flatMap((file) =>
     file === perf ? [skipped(perf, perfTitle, perfReason)] : [passing(file)]

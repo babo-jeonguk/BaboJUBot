@@ -1,5 +1,3 @@
-// 실모델 장애 검사의 실행 관문(gateConnection)이 읽기 실패를 "예산 없음"·"준비 안 됨"으로 숨기지 않고, 실행 시도 토큰을 쓴 뒤
-// 실패해도 토큰 파일을 남기지 않는지 본다(#255 리뷰 SPEC-2·STD-1). 실제 모델은 부르지 않는다.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -21,8 +19,7 @@ import {
 } from "./chaos-budget.mjs";
 import { permissionDenial } from "@babojubot/process/test-support";
 
-// Windows는 파일 권한으로 읽기를 막을 수 없고, root는 권한과 상관없이 읽는다.
-// root는 권한을 넘어 읽으므로 그 시험은 root에서 건너뛴다. CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 필수로 정한다.
+// CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 권한 거부 시험을 필수로 정한다.
 const noPermissionDenial =
   process.platform === "win32"
     ? "file modes cannot make a file unreadable on Windows"
@@ -45,7 +42,6 @@ const request = {
   model: null,
 };
 
-/** 관문 하나와 그 파일들. `prepare(files)`로 예산·제어 파일을 망가뜨린다. 안쪽 실행은 부른 횟수만 센다. */
 async function withGate(prepare, check, readiness) {
   await withOwner(async (owner) => {
     const dir = await owner.within(
@@ -212,7 +208,6 @@ test("a failing readiness check refuses the run and names the failure", async (t
   );
 });
 
-/** 예산 파일이 없는 상태를 만든다(파일 하나만 지운다). */
 function removeBudget(files) {
   rmSync(files.budgetFile);
 }

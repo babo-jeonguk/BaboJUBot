@@ -1,7 +1,5 @@
-// lint 규칙 시험(scripts/*lint-rules.test.mjs)이 짧은 코드를 저장소 lint 설정(eslint.config.js)으로 검사하는 도구.
 // 타입 정보를 쓰는 검사는 코드를 바꿀 때마다 TypeScript 프로그램을 다시 만들어 한 번에 100ms 가까이 든다. 그래서 확인할 규칙만 켜고,
-// 그 규칙 중 하나라도 타입 정보를 쓸 때(`meta.docs.requiresTypeChecking`)만 타입 정보를 만든다. 파일별 범위(files·ignores)와
-// 규칙 설정은 저장소 설정 그대로다.
+// 그 규칙 중 하나라도 타입 정보를 쓸 때(`meta.docs.requiresTypeChecking`)만 타입 정보를 만든다.
 import { pathToFileURL } from "node:url";
 import { ESLint } from "eslint";
 
@@ -9,7 +7,7 @@ const withoutTypes = {
   languageOptions: { parserOptions: { projectService: false, project: null } },
 };
 
-/** 설정이 거는 규칙 이름 → 그 규칙의 meta. 플러그인 규칙은 `<이름공간>/<규칙>`이고, ESLint 기본 규칙은 타입 정보를 쓰지 않는다. */
+/** ESLint 기본 규칙은 플러그인에 없어 빈 meta가 되고, 타입 정보를 쓰지 않는다. */
 async function configuredRules(repository) {
   const configs = (
     await import(pathToFileURL(`${repository}/eslint.config.js`).href)
@@ -26,14 +24,11 @@ async function configuredRules(repository) {
   return rules;
 }
 
-/**
- * `lint(code, filePath, rules)`: `filePath` 자리에 둔 `code`를 검사해 `rules`의 메시지만 돌려준다. 파일은 만들지 않는다.
- * 읽지 못한 코드(fatal)는 그 자리에서 실패로 드러낸다. `rules`를 빼면 설정 전체(타입 정보 포함)로 검사해 모든 메시지를 돌려준다.
- */
+/** `rules`를 빼면 설정 전체(타입 정보 포함)로 검사해 모든 메시지를 돌려준다. */
 export function ruleLinter(repository) {
   const everything = new ESLint({ cwd: repository });
   const known = configuredRules(repository);
-  /** 규칙 묶음마다 하나씩 만든다. 같은 묶음은 타입 정보 프로그램을 함께 쓴다. */
+  /** 같은 묶음은 타입 정보 프로그램을 함께 쓴다. */
   const linters = new Map();
 
   async function linterFor(rules) {

@@ -20,7 +20,6 @@ import { fileListMs, findCodeMapProblems } from "./check-code-map.mjs";
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const area = "docs/agents/code-map/area.md";
 
-/** 코드 지도 절 파일의 표. 행마다 [작업, 진입점, 테스트] 칸을 받는다. */
 function table(...rows) {
   return [
     "# 영역",
@@ -39,7 +38,6 @@ function writeFiles(root, files) {
   }
 }
 
-/** 가짜 저장소(파일 이름 → 내용)에서 지도를 검사한다. */
 async function problemsOf(files) {
   return withOwner(async (owner) => {
     const root = await owner.within(
@@ -200,7 +198,6 @@ const workspace = {
     scripts: { "test:e2e": "playwright test" },
   }),
   "apps/web/src/main.tsx": "export {};\n",
-  // exports가 가리키는 파일. 입구는 대상 파일까지 있어야 쓸 수 있다.
   "packages/process/src/index.ts": "export {};\n",
   "packages/process/src/remove-folder.ts": "export {};\n",
   "packages/process/src/fixtures/lifeline.ts": "export {};\n",
@@ -239,8 +236,6 @@ test("fails a package specifier whose entry is not exported, whose workspace pac
   );
 });
 
-// 입구 이름만 exports에 있어도 Node가 풀지 못하는 입구는 쓸 수 없다: null로 막은 입구, 대상 파일이 없는 입구, 와일드카드가 가리키는
-// 파일이 없는 입구(#286 항목 24). Node 자신의 해석기로 대상을 풀어 그 파일이 있는지 본다.
 test("fails a package entry Node cannot resolve to a file: blocked with null, a missing target or a wildcard without its file", async () => {
   const process = {
     name: "@babojubot/process",
@@ -275,8 +270,6 @@ test("fails a package entry Node cannot resolve to a file: blocked with null, a 
   );
 });
 
-// 입구는 Node 자신의 해석기로 푼다(#289 외부 리뷰 SPEC-1·2). 손으로 다시 짠 해석기는 `..`·`node_modules` 대상을 받고, 접두사가 같은
-// 와일드카드 키 중 더 긴 키를 고르는 규칙(PATTERN_KEY_COMPARE)을 빠뜨렸다. 선언 순서를 뒤집어도 같아야 한다.
 test("resolves package entries as Node does: invalid targets and the longer of two wildcard keys", async () => {
   for (const order of ["short first", "long first"]) {
     const wildcards =
@@ -316,7 +309,6 @@ test("resolves package entries as Node does: invalid targets and the longer of t
   }
 });
 
-// 접근자(get·set)는 속성이라 부를 수 없다. 함수를 지우고 같은 이름의 getter만 남아도 호출 표기가 통과하면 안 된다(#289 외부 리뷰 SPEC-3).
 test("does not take accessors, constructors or signatures as callable definitions", async () => {
   assert.deepEqual(
     await problemsOf({
@@ -424,8 +416,6 @@ test("reads dotted names as paths of classes, interfaces, object constants, type
   ]);
 });
 
-// 괄호를 붙인 표기는 부를 수 있는 것을 가리킨다. 함수를 지워도 같은 이름의 이벤트명·로그 문자열이나 값 속성이 남으면, 괄호를 떼고 문자열과
-// 같은 판정에 넣는 검사는 지도를 통과시킨다(#286 항목 22).
 test("checks a notation with call parentheses against what can be called, not strings or value properties", async () => {
   const selection = [
     'export const selectionEvent = "watchSelection";',
@@ -836,7 +826,6 @@ test("reads a bare package name as a package that some package.json must declare
       ]),
     }),
     [
-      // 가져오기만 한 이름(\`import ts\`)도 모듈 경로 문자열도 정의가 아니다.
       `${area}:5: 없는 이름 \`leftpad\` — 이 줄이 가리키는 파일: scripts/tool.mjs`,
       `${area}:5: 없는 이름 \`lazypkg\` — 이 줄이 가리키는 파일: scripts/tool.mjs`,
       `${area}:5: 없는 이름 \`reqpkg\` — 이 줄이 가리키는 파일: scripts/tool.mjs`,
@@ -938,8 +927,7 @@ test("reads blocks by the parser: reference links point to files, block quotes a
   );
 });
 
-// CommonMark(§4.7)는 같은 이름의 참조 정의가 둘이면 첫 정의를 쓴다. 마지막 정의로 풀면 렌더러가 가리키지 않는 파일에서 이름을 찾아
-// 통과한다(#286 항목 23).
+// CommonMark(§4.7)는 같은 이름의 참조 정의가 둘이면 첫 정의를 쓴다.
 test("resolves a reference link by its first definition, as CommonMark renders it", async () => {
   assert.deepEqual(
     await problemsOf({
@@ -968,12 +956,8 @@ test("resolves a reference link by its first definition, as CommonMark renders i
  * 이 시험의 지도에는 패키지 지정자가 없어 패키지 입구 풀기(package-exports)는 돌지 않는다.
  */
 const commandLimitMs = fileListMs + childCommandMs;
-/** 명령 시험의 소유자: 진행 중인 명령의 끝 확인은 본문이 명령을 기다리는 상한을 덮고, 폴더는 지우기의 이름 상한으로 지운다. */
 const commandOwner = ownedTreeRunOwner(commandLimitMs);
-/**
- * 명령 시험의 러너 시한(#270 항목 19): 본문 차례 합(폴더 만들기, git init, 명령) + 정리(진행 중인 명령의 끝 확인, 폴더 지우기) +
- * 여유.
- */
+/** 명령 시험의 러너 시한: 본문 차례 합(폴더 만들기, git init, 명령) + 정리(진행 중인 명령의 끝 확인, 폴더 지우기) + 여유. */
 const commandTestMs =
   folderMakeMs +
   childCommandMs +
@@ -1024,7 +1008,6 @@ test(
         stdio: "ignore",
       });
 
-      // 명령은 git을 띄우므로 트리로 끝까지 돌린다(`ownedTreeRun`).
       const result = await ownedTreeRun(
         owner,
         {

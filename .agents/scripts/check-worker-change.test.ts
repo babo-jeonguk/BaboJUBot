@@ -50,25 +50,20 @@ const fullPath: CheckPath = { gits: 9, repositoryFiles: 1, tests: 1 };
  * (`workspaceEntryResolutions` × `entryResolveMs`). 모든 경로가 인수를 읽기 전에 거친다.
  */
 const toolLoadMs = workspaceEntryResolutions * entryResolveMs;
-/** check 한 번(도구와 그것이 띄우는 Node·git·시험 명령, 트리)의 상한: 불러올 때의 몫, 안쪽 상한의 차례 합과 도구 자기 몫(`childCommandMs`). */
+/** 끝의 `childCommandMs`는 도구 자기 몫이다. */
 const checkLimitMs = ({ gits, repositoryFiles, tests }: CheckPath) =>
   toolLoadMs +
   gits * gitCommandMs +
   repositoryFiles * repositoryFilesMs +
   tests * TEST_LIMIT_MS +
   childCommandMs;
-/** check 한 번을 기다리는 상한(`ownedTreeRunMs`: 실행의 상한과 그 뒤 트리 끄기·출력 닫힘). */
 const checkRunMs = (checkPath: CheckPath) =>
   ownedTreeRunMs(checkLimitMs(checkPath));
 /** 임시 저장소 하나를 만드는 기다림: 폴더 만들기와 git 넷(init, add, commit, rev-parse). */
 const repositoryMs = folderMakeMs + 4 * childCommandMs;
-/** 시험의 소유자: 그 시험의 check는 모두 한 경로(`checkPath`)라 그 상한으로 정한다(`ownedTreeRunOwner`). */
 const ownerFor = (checkPath: CheckPath) =>
   ownedTreeRunOwner(checkLimitMs(checkPath));
-/**
- * `withOwner` 시험의 러너 시한(#270 항목 19): 본문 차례 합(저장소, 본문의 git `gits`번, check들) + 정리(진행 중 check의 끝 확인,
- * 폴더 지우기) + 여유. check는 모두 같은 경로(`checkPath`)를 `checks`번 돈다.
- */
+/** `withOwner` 시험의 러너 시한: 본문 차례 합 + 정리(진행 중 check의 끝 확인, 폴더 지우기) + 여유. */
 const checkTestMs = ({
   checkPath,
   checks = 1,
@@ -84,10 +79,7 @@ const checkTestMs = ({
   ownerFor(checkPath).stopTimeoutMs +
   folderRemoveMs +
   outerMarginMs;
-/**
- * 경로 하나를 도는 check 시험: 러너 시한(`checkTestMs`)과 그 경로의 소유자(`ownerFor`)를 함께 둔다. `gits`는 본문이 저장소를 만든
- * 뒤에 더 부르는 git 수, `checks`는 같은 경로의 check 수다.
- */
+/** `gits`는 본문이 저장소를 만든 뒤에 더 부르는 git 수, `checks`는 같은 경로의 check 수다. */
 function ownedTest(
   name: string,
   checkPath: CheckPath,
@@ -156,7 +148,6 @@ function write(cwd: string, file: string, content: string) {
   fs.writeFileSync(path.join(cwd, file), content);
 }
 
-/** 이 범위의 소유자가 만든 임시 저장소(범위가 끝나면 지운다). */
 async function repository(
   owner: Pick<ResourceOwner, "make" | "within">,
   definition = workerDefinition
@@ -178,7 +169,6 @@ async function repository(
   return { cwd, base: git(cwd, "rev-parse", "HEAD") };
 }
 
-/** 도구를 트리로 끝까지 돌린다(소유자의 실행, `ownedTreeRun`). 그 경로(`checkPath`)의 상한으로 기다린다. */
 async function run(
   owner: ResourceOwner,
   cwd: string,
@@ -287,7 +277,6 @@ ownedTest("reports a deleted test", problemPath, async (owner) => {
   assertProblem(result, /protected file changed: src\/a\.test\.ts/);
 });
 
-// The after-check does not read the permissions, so a change that loosens them cannot loosen the check either.
 ownedTest(
   "does not let a change to the worker's permissions loosen what it may change",
   problemPath,
@@ -307,8 +296,7 @@ ownedTest(
   }
 );
 
-// 사후 확인은 OpenCode 권한을 흉내 내지 않고 보호할 파일의 정의(설정 이름·시험 파일·비밀 파일)를 경로 조각으로 판정한다. OpenCode의
-// `*`는 `/`를 넘어 권한이 다시 연 폴더 안의 실제 설정을 놓칠 수 있고, 같은 판정기를 쓰면 사후 확인도 똑같이 놓친다(#286 항목 27).
+// OpenCode의 `*`는 `/`를 넘어 권한이 다시 연 폴더 안의 실제 설정을 놓칠 수 있어, 같은 판정기를 쓰면 사후 확인도 똑같이 놓친다.
 ownedTest(
   "judges protected files by their names, not by OpenCode's patterns",
   problemPath,
@@ -331,7 +319,6 @@ ownedTest(
         "src/vitest.d/eslint.config.js",
       ],
     });
-    // 다시 연 폴더 안의 실제 설정 둘은 보고하고, 설정 이름이 아닌 파일은 보고하지 않는다.
     assert.deepEqual(
       [result.status, result.output],
       [
@@ -415,8 +402,7 @@ ownedTest(
   }
 );
 
-// 신호로 끝난 시험 명령은 종료 코드가 없다. "exit null"로 접지 않고 끝낸 신호를 알린다. 셸이 자기 자신을 끝내는 명령이라 POSIX만이다
-// (check:agents는 Linux에서 돈다).
+// 셸이 자기 자신을 끝내는 명령이라 POSIX만이다(check:agents는 Linux에서 돈다).
 ownedTest(
   "names the signal that ended a test command",
   failedTestPath,
@@ -469,8 +455,6 @@ ownedTest(
   }
 );
 
-// 실제 worker 권한(dev-worker.md)으로 경우마다 저장소 하나에서 판정한다. 경우는 서로 독립이라 시험 하나씩이다: 보호한 개발 스크립트는
-// 시험 명령 전에 문제로 끝나고, 고칠 수 있는 제품 코드는 시험 명령까지 지나 통과한다.
 const realDefinition = () =>
   fs.readFileSync(
     fileURLToPath(
@@ -524,7 +508,6 @@ ownedTest("reports a run that changed nothing", problemPath, async (owner) => {
   );
 });
 
-// 빠진 인수마다 도구는 인수를 읽고 git 전에 끝난다(usage, 2).
 const required = ["--base", "--allow", "--reported", "--test"];
 ownedTest(
   "requires a base, allowed files, the reported files and a test command",

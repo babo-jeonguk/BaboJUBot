@@ -1,6 +1,4 @@
-// scripts/boot-check.test.mjs의 감독 시험용. boot-check가 멈춘 경우를 흉내 낸다: 임시 폴더에 자리를 만들고,
-// 같은 프로세스 그룹의 자식 하나와 그룹을 벗어난 자식 하나(pg_ctl이 띄운 Postgres처럼)를 띄운 뒤 멈춤 요청을 무시하고 멈춰 있다.
-// 그룹을 벗어난 자식의 pid는 Postgres처럼 postmaster.pid에 남긴다. 두 자식은 명령줄에 그 폴더를 가진다.
+// boot-check가 멈춘 경우를 흉내 낸다: 멈춤 요청을 무시하고, 그룹을 벗어난 자식은 pg_ctl이 띄운 Postgres처럼 pid를 postmaster.pid에 남긴다.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

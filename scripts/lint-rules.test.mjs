@@ -1,5 +1,3 @@
-// 저장소 lint 설정(eslint.config.js)이 시험 코드 규칙과 예외 주석 규칙을 실제로 거는지 본다. 규칙의 조건에 오타가 나면
-// 아무것도 잡지 않은 채 lint가 통과하므로, 잡아야 할 모양과 잡지 말아야 할 모양을 짧은 코드로 넣어 확인한다.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -13,20 +11,14 @@ const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
 );
-/** `filePath` 자리에 둔 `code`의 lint 결과 중 `rules`의 메시지(빼면 모든 메시지). 파일은 만들지 않는다. */
 const lint = ruleLinter(repository);
 
-/** `filePath` 자리에 둔 `code`의 `rules` 메시지를 [규칙, 메시지 종류]로. 판정은 문구가 아니라 이 둘로 본다. */
 const idsOf = async (code, filePath, rules) =>
   (await lint(code, filePath, rules)).map((message) => [
     message.ruleId,
     message.messageId,
   ]);
 
-/**
- * `filePath` 자리에 둔 `code`의 `rules` 메시지가 정확히 `expected`([규칙, 메시지 종류]의 목록)인지 단언하고 그 메시지들을 돌려준다.
- * 판정은 종류로 하고, 안내 문구(대안·기준 문서의 절)는 돌려받은 메시지에 따로 단언한다.
- */
 const reportedAs = async (code, filePath, rules, expected, label) => {
   const messages = await lint(code, filePath, rules);
   assert.deepEqual(
@@ -36,10 +28,8 @@ const reportedAs = async (code, filePath, rules, expected, label) => {
   );
   return messages;
 };
-/** 같은 [규칙, 메시지 종류]가 `count`번. */
 const times = (count, id) => Array.from({ length: count }, () => id);
 
-/** 시험 코드로 보는 자리들. 규칙은 이 모든 자리에 걸려야 한다. */
 const testPlaces = Object.freeze([
   "apps/server/test/lint-sample.test.ts",
   "apps/server/test/lint-sample-support.ts",
@@ -64,7 +54,6 @@ const folderRemovals = {
   "fsp.rmdir": `import fsp from "node:fs/promises";\nawait fsp.rmdir("dir");\n`,
 };
 
-/** 폴더 지우기 규칙의 메시지만. */
 const removalRules = ["no-restricted-syntax"];
 
 for (const [shape, code] of Object.entries(folderRemovals))
@@ -77,7 +66,6 @@ for (const [shape, code] of Object.entries(folderRemovals))
         [["no-restricted-syntax", "restrictedSyntax"]],
         place
       );
-      // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(
         message.message,
         /removeFolder\(@babojubot\/process\/remove-folder\)/
@@ -107,9 +95,7 @@ test("test code may remove files, use recursive elsewhere and call removeFolder"
     // 파일 하나 지우기는 폴더 잠김과 다른 일이다.
     `import { rm } from "node:fs/promises";\nawait rm("file");\nawait rm("file", { force: true });\n`,
     `import fs from "node:fs";\nfs.rmSync("file", { force: true });\n`,
-    // 같은 recursive를 쓰는 다른 함수.
     `import { cp, mkdir, readdir } from "node:fs/promises";\nawait mkdir("dir", { recursive: true });\nawait cp("a", "b", { recursive: true });\nawait readdir("dir", { recursive: true });\n`,
-    // 이름 그대로 가져오기, fs가 아닌 곳의 같은 이름.
     `import { rm } from "node:fs/promises";\nimport { rm as other } from "./elsewhere.mjs";\nawait rm("file");\nawait other("x");\n`,
     `import { removeFolder } from "@babojubot/process/remove-folder";\nawait removeFolder("dir");\nawait removeFolder("dir", { retries: 10, retryDelayMs: 200 });\n`,
   ];
@@ -119,7 +105,6 @@ test("test code may remove files, use recursive elsewhere and call removeFolder"
 });
 
 test("a fake program outside tests may remove a folder directly", async () => {
-  // 외부 프로그램을 흉내 내는 가짜 CLI는 시험 코드 규칙도 스크립트 규칙도 받지 않는다.
   assert.deepEqual(
     await lint(
       folderRemovals["rm with recursive"],
@@ -130,16 +115,12 @@ test("a fake program outside tests may remove a folder directly", async () => {
   );
 });
 
-/** 손으로 돌리는 스크립트 자리들. 시험이 아닌 스크립트도 폴더를 상한 안에서 지운다(#286 PR 3b-3b-1). */
 const scriptPlaces = [
   "scripts/lint-sample.mjs",
   "scripts/live/lint-sample.mjs",
   ".agents/scripts/lint-sample.mjs",
 ];
 
-// 이 시험이 바꾼 것: 예전에는 scripts의 recursive 지우기를 허용한다고 단언했다(위 시험의 scripts 두 자리). 스크립트의 지우기도
-// 상한 없이 매달리거나 끝을 확인하지 않은 폴더를 지우는 모양이 되므로(chaos-live·chaos-run·chaos-server·boot-check), 스크립트에도
-// 같은 규칙을 걸고 그 단언을 이 시험으로 옮겼다.
 for (const [shape, code] of Object.entries(folderRemovals))
   test(`a script may not remove a folder by ${shape}`, async () => {
     for (const place of scriptPlaces) {
@@ -183,9 +164,6 @@ test("a script may remove files and call removeFolderWithin", async () => {
     );
 });
 
-// 주석은 lint 규칙을 바꾸지 못한다(#270). 주석 한 줄로 파일 전체·구간·줄에서 규칙을 끄거나 경고로 낮추면 그 위반이 사라지고, 주석의 설정은
-// 설정 파일보다 우선해 막는 규칙까지 같은 주석으로 끌 수 있다. 예외는 eslint.config.js에 파일·규칙을 좁혀 이유와 함께 둔다.
-// 시험 코드는 시험 규칙(`tests/no-fixed-time-wait`)으로, 제품 코드·스크립트는 모든 코드가 받는 규칙(`no-empty-pattern`)으로 본다.
 const sleep = "await new Promise((resolve) => setTimeout(resolve, 50));\n";
 const commentedAreas = [
   { places: testPlaces, rule: "tests/no-fixed-time-wait", violation: sleep },
@@ -230,7 +208,6 @@ for (const [shape, comment] of Object.entries(liftingComments))
           [2],
           `${place}: ${code}`
         );
-        // 효과 없는 주석도 남지 않게 오류로 짚는다(본보기로 베껴지지 않게).
         assert.ok(
           messages.some((m) => m.ruleId === directive && m.severity === 2),
           `${place}: the comment is not reported`
@@ -238,10 +215,9 @@ for (const [shape, comment] of Object.entries(liftingComments))
       }
   });
 
-// no-use가 알아보는 지시 주석 종류 전부(@eslint-community/eslint-plugin-eslint-comments 4.8.1 `lib/internal/utils.js`의
-// DIRECTIVE_PATTERN, https://eslint-community.github.io/eslint-plugin-eslint-comments/rules/no-use.html). 블록 주석이면 모두, 줄 주석이면
-// 두 `-line` 종류만 지시 주석이다(같은 파일의 LINE_COMMENT_PATTERN). ESLint가 지시 주석으로 읽는 것(주석 설정을 읽지 않을 때 "has no
-// effect"로 알림)과 no-use가 짚는 것이 모양마다 같아야, ESLint가 새로 읽는 모양이 생겨도 효과 없는 주석이 오류 없이 남지 않는다.
+// no-use가 알아보는 지시 주석 종류 전부(@eslint-community/eslint-plugin-eslint-comments `lib/internal/utils.js`의 DIRECTIVE_PATTERN).
+// 블록 주석이면 모두, 줄 주석이면 두 `-line` 종류만 지시 주석이다(같은 파일의 LINE_COMMENT_PATTERN).
+// ESLint는 주석 설정을 읽지 않을 때 자기가 지시 주석으로 읽은 것마다 "has no effect"로 알린다.
 const directiveKinds = {
   eslint: 'eslint no-empty-pattern: "off"',
   "eslint-env": "eslint-env browser",
@@ -314,7 +290,6 @@ const commentRules = [
   "product/no-separator-comment",
   "product/max-comment-lines",
 ];
-/** 주석 규칙을 거는 자리(제품 코드와 시험 코드)와 아직 걸지 않는 자리. */
 const commentCleanedPlaces = [
   "packages/contracts/src/lint-sample.ts",
   "packages/contracts/src/lint-sample.test.ts",
@@ -455,7 +430,6 @@ for (const [shape, code] of Object.entries(longComments))
         [["product/max-comment-lines", "tooLong"]],
         place
       );
-      // 몇 줄로 셌는지와 세는 방식(긴 줄은 120자마다 한 줄), 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /[4-9]줄/);
       assert.match(message.message, /120자/);
       assert.match(message.message, /CODING_STANDARDS\.md#comments/);
@@ -486,7 +460,6 @@ test("a Playwright fixture may take its dependencies as an empty pattern in test
       [],
       place
     );
-  // 매개변수가 아닌 빈 분해는 그대로 짚는다.
   for (const place of testPlaces)
     await reportedAs(
       "const {} = {};\n",
@@ -497,8 +470,6 @@ test("a Playwright fixture may take its dependencies as an empty pattern in test
     );
 });
 
-// NUL을 일부러 담는 정규식은 도구 정의의 pattern으로 나가는 nulFree 하나다. 그 파일 전체에서 no-control-regex를 끄면 같은 파일에 더한
-// 다른 제어 문자 정규식도 짚지 않는다(#286 항목 25). 그 파일은 그 선언 하나만 담을 수 있어 예외가 그 정규식 하나만 덮는다.
 const controlRegexRules = ["no-control-regex", "product/nul-free-file-shape"];
 const nulFreeDeclaration = "export const nulFree = /^[^\\x00]*$/;\n";
 
@@ -546,7 +517,6 @@ test("the file of the NUL-free pattern reports anything beside the pattern, any 
     );
 });
 
-/** 경과 시간 단언 규칙의 메시지만. */
 const elapsedRules = ["tests/no-elapsed-time-assertion"];
 
 test("test code may not assert real elapsed time", async () => {
@@ -557,14 +527,11 @@ test("test code may not assert real elapsed time", async () => {
     "assert on a comparison": `assert(Date.now() - started < 5000);\n`,
     "the expected side": `expect(5000).toBeGreaterThan(Date.now() - started);\n`,
     "a rounded value": `expect(Math.round((Date.now() - started) / 1000)).toBe(0);\n`,
-    // 변수에 담았다 비교하는 우회.
     "a variable": `const elapsed = Date.now() - started;\nexpect(elapsed).toBeLessThan(5000);\n`,
     "a reassigned variable": `let elapsed = 0;\nelapsed = Date.now() - started;\nassert.ok(elapsed < 5000);\n`,
     "a value computed from a variable": `const ms = Date.now() - started;\nconst seconds = ms / 1000;\nexpect(seconds).toBeLessThan(5);\n`,
-    // 두 시각을 따로 담아 빼는 우회(외부 리뷰 SPEC-A).
     "two stored times": `const started = Date.now();\nconst finished = Date.now();\nexpect(finished - started).toBeLessThan(500);\n`,
     "a reassigned stored time": `let started = 0;\nlet finished = 0;\nstarted = performance.now();\nfinished = performance.now();\nassert.ok(finished - started < 500);\n`,
-    // 시계는 이름이 아니라 출처로 본다: 이름을 바꿔 가져온 node:perf_hooks의 performance(#266 리뷰 SPEC-2).
     "performance from perf_hooks under another name": `import { performance as perf } from "node:perf_hooks";\nconst started = perf.now();\nexpect(perf.now() - started).toBeLessThan(500);\n`,
   };
   for (const [shape, code] of Object.entries(asserted))
@@ -576,7 +543,6 @@ test("test code may not assert real elapsed time", async () => {
         [["tests/no-elapsed-time-assertion", "elapsed"]],
         `${place}: ${shape}`
       );
-      // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /manualClock/);
       assert.match(message.message, /순서·상태/);
     }
@@ -584,22 +550,16 @@ test("test code may not assert real elapsed time", async () => {
 
 test("test code may make past times, log or record durations, wait to a deadline and assert a fake clock", async () => {
   const allowed = [
-    // 지난 시각을 데이터로 만든다.
     `expect(isExpired({ expiry: new Date(Date.now() - 60_000).toISOString() })).toBe(true);\n`,
     `expect(judge({ deadlineAt: Date.now() - 1 })).toBe("expired");\n`,
     `const serverNow = () => new Date(Date.now() - 5 * 60_000);\nexpect(serverNow()).toBeDefined();\n`,
-    // 걸린 시간을 로그로 남기거나 측정값으로 기록한다(성능 측정).
     "console.log(`prepared in ${Date.now() - started} ms`);\n",
     `const openMs = Date.now() - opened;\nconsole.log(JSON.stringify({ openMs }));\n`,
     `const fps = () => Math.round((frames * 1000) / (Date.now() - t0));\nconsole.log(fps());\n`,
-    // 시각 변수를 로그·데이터에만 쓰거나, 그 시각에서 상수를 빼 지난 시각을 만든다.
     "const finished = Date.now();\nconsole.log(`took ${finished - started} ms`);\nexpect(new Date(finished)).toBeDefined();\n",
     `const finished = Date.now();\nexpect(isExpired({ expiry: finished - 60_000 })).toBe(true);\nexpect(finished - 60_000).toBeLessThan(finished);\n`,
-    // 대기의 상한과 남은 시간.
     `const deadline = Date.now() + 5000;\nwhile (Date.now() < deadline) await tick();\nawait wait(deadline - Date.now());\nexpect(done).toBe(true);\n`,
-    // 가짜 시계의 시간은 시험이 정한다.
     `expect(clock.now() - begin).toBe(1000);\n`,
-    // 같은 이름의 지역 값(가짜 시계)은 실제 시계가 아니다.
     `const performance = fakeClock;\nconst started = performance.now();\nexpect(performance.now() - started).toBe(1000);\n`,
   ];
   for (const code of allowed)
@@ -623,10 +583,8 @@ test("code outside tests may assert elapsed time", async () => {
     );
 });
 
-/** 대역의 hoisted 칸 규칙의 메시지만. */
 const hoistedRules = ["tests/hoisted-state-at-call"];
 const hoistedHead = `import { vi } from "vitest";\nconst state = vi.hoisted(() => ({ seen: [], fails: undefined, release: undefined }));\n`;
-/** `double`을 값으로 내보내는 모듈 대역(`vi.mock`의 factory). */
 const mocked = (double) =>
   `${hoistedHead}vi.mock("node:fs/promises", async (importOriginal) => {\n  const real = await importOriginal();\n  ${double}\n  return { ...real, open: double };\n});\n`;
 
@@ -674,7 +632,6 @@ test("a module double may not look up state the tests swap after an await or in 
       `const double = (files) => files.filter((file) => state.seen.includes(file));`,
       1,
     ],
-    // 그릇 칸을 그대로 담은 별칭도 같은 칸이다(선언 별칭, 대입 별칭, 대역 안의 별칭).
     "an alias of the state": [
       `const kept = state;\n  const double = async (file) => {\n  const handle = await real.open(file);\n  kept.seen.push(file);\n  return handle;\n};`,
       1,
@@ -687,7 +644,6 @@ test("a module double may not look up state the tests swap after an await or in 
       `const double = async (file) => {\n  let kept;\n  kept = state;\n  const handle = await real.open(file);\n  kept.seen.push(file);\n  return handle;\n};`,
       1,
     ],
-    // 칸을 읽는 도움을 await 뒤에 부르거나 콜백으로 넘긴다(#286 PR 3b-3b-2 설계 점검 1회차 [2]).
     "a helper called after an await": [
       `const fault = () => state.fails;\n  const double = async (file) => {\n  const handle = await real.open(file);\n  if (fault()) throw new Error("x");\n  return handle;\n};`,
       1,
@@ -700,7 +656,6 @@ test("a module double may not look up state the tests swap after an await or in 
       `const record = (handle) => {\n    state.seen.push(handle);\n    return handle;\n  };\n  const double = (file) => real.open(file).then(record);`,
       1,
     ],
-    // 가짜 함수 호출은 투명하다: 인수 자리에 둔 가짜 함수의 구현은 콜백이다(#286 PR 3b-3b-2 설계 점검 2회차 [3]).
     "a callback wrapped in vi.fn": [
       `const double = (file) => real.open(file).then(vi.fn((handle) => {\n  state.seen.push(handle);\n  return handle;\n}));`,
       1,
@@ -709,7 +664,7 @@ test("a module double may not look up state the tests swap after an await or in 
       `const record = vi.fn((handle) => state.seen.push(handle));\n  const double = (file) => real.open(file).then(record);`,
       1,
     ],
-    // 아는 모양만 통과한다(외부 리뷰 1회차, 설계 점검): 아래는 모두 짚는다.
+    // 아는 모양만 통과한다: 아래는 모두 짚는다.
     "a read inside the awaited call": [
       `const double = async (file) => {\n  const handle = await real.open(state.seen.at(-1) ?? file);\n  return handle;\n};`,
       1,
@@ -726,7 +681,6 @@ test("a module double may not look up state the tests swap after an await or in 
       `const double = vi.fn().mockImplementation(async (file) => {\n  const { fails } = state;\n  await real.open(file);\n  if (fails) throw fails;\n});`,
       1,
     ],
-    // 만드는 함수(factory 몸에서 부르고 결과를 건넴)가 돌려준 안쪽 함수는 대역으로 판정받는다: await 뒤에 읽으면 짚는다.
     "an inner function a maker returns, reading after its await": [
       `const wrap = (call) => async (...args) => {\n  const result = await call(...args);\n  if (state.fails) throw state.fails;\n  return result;\n};\n  const double = wrap(real.open);`,
       2,
@@ -782,11 +736,8 @@ test("a module double may not look up state the tests swap after an await or in 
         times(count, ["tests/hoisted-state-at-call", "late"]),
         `${place}: ${shape}`
       );
-      // 메시지가 맞는 모양과 기준 문서의 절을 알려 준다.
       assert.match(messages[0].message, /첫 await 전에 칸을 지역 값으로 잡고/);
     }
-  // 칸은 hoisted 값만이 아니다(#286 PR 3b-3b-2 설계 점검 1회차 [1]·[2], 2회차 [4]·[5]·[6]): 구조 분해로 선언한 hoisted 값, 모듈 범위의
-  // let(바인딩), 그릇으로 만든 let·const, 가짜 함수 const. await 뒤의 참조가 걸린다.
   const fs = `vi.mock("node:fs/promises", async (importOriginal) => {\n  const real = await importOriginal();\n`;
   const otherState = {
     "a destructured hoisted declaration": [
@@ -813,7 +764,7 @@ test("a module double may not look up state the tests swap after an await or in 
       `import { vi } from "vitest";\nconst state = vi.hoisted(() => ({ fails: undefined }));\nfunction fault() {\n  return state.fails;\n}\n${fs}  const open = async (file) => {\n    const handle = await real.open(file);\n    if (fault()) throw new Error("x");\n    return handle;\n  };\n  return { ...real, open };\n});\n`,
       1,
     ],
-    // 모듈 범위 도움이 자기 안에서 await 뒤나 콜백에서 칸을 읽으면, 대역이 첫 await 전에 불러도 늦다(변경분 점검 1회차 [1]).
+    // 모듈 범위 도움이 자기 안에서 await 뒤나 콜백에서 칸을 읽으면, 대역이 첫 await 전에 불러도 늦다.
     "a module helper reading after its own await": [
       `import { vi } from "vitest";\nconst state = vi.hoisted(() => ({ seen: [] }));\nasync function record(file) {\n  await work();\n  state.seen.push(file);\n}\n${fs}  const open = async (file) => {\n    await record(file);\n    return real.open(file);\n  };\n  return { ...real, open };\n});\n`,
       1,
@@ -822,7 +773,6 @@ test("a module double may not look up state the tests swap after an await or in 
       `import { vi } from "vitest";\nconst state = vi.hoisted(() => ({ fails: undefined }));\nfunction closeWith(server, done) {\n  server.close((error) => done(state.fails ?? error));\n}\n${fs}  const createServer = (...args) => {\n    const server = real.createServer(...args);\n    return { close: (done) => closeWith(server, done) };\n  };\n  return { ...real, createServer };\n});\n`,
       1,
     ],
-    // 모듈 범위 도움 안의 이름 붙은 지역 함수도 도움 기준으로 본다(변경분 점검 2회차 [1]).
     "a named callback inside a module helper": [
       `import { vi } from "vitest";\nconst state = vi.hoisted(() => ({ fails: undefined }));\nfunction closeWith(server, done) {\n  const onClose = (error) => done(state.fails ?? error);\n  server.close(onClose);\n}\n${fs}  const createServer = (...args) => {\n    const server = real.createServer(...args);\n    return { close: (done) => closeWith(server, done) };\n  };\n  return { ...real, createServer };\n});\n`,
       1,
@@ -831,7 +781,6 @@ test("a module double may not look up state the tests swap after an await or in 
       `import { vi } from "vitest";\nconst state = vi.hoisted(() => ({ seen: [] }));\nasync function record(file) {\n  const push = () => state.seen.push(file);\n  await work();\n  push();\n}\n${fs}  const open = async (file) => {\n    await record(file);\n    return real.open(file);\n  };\n  return { ...real, open };\n});\n`,
       1,
     ],
-    // 외부 리뷰 1회차가 든 놓친 모양: 모듈 함수를 factory가 바로 돌려줌·반환 객체에 넣음·다른 변수에 담아 돌려줌, 밖에서 선언한 factory.
     "a module function the factory returns": [
       `${hoistedHead}async function open(file) {\n  await work();\n  state.seen.push(file);\n}\nvi.mock("node:fs/promises", () => open);\n`,
       1,
@@ -847,10 +796,8 @@ test("a module double may not look up state the tests swap after an await or in 
     "a factory declared outside the call": [
       `${hoistedHead}const factory = async (importOriginal) => {\n  const real = await importOriginal();\n  return { ...real, open: async (file) => {\n    await real.open(file);\n    state.seen.push(file);\n  } };\n};\nvi.mock("node:fs/promises", factory);\n`,
       1,
-      // 밖에 선언한 factory는 그 자체를 알린다.
       "factory",
     ],
-    // 모듈 값이 다른 모듈 값을 거쳐도(간접·별칭) 대역 쪽 자리다.
     "a module helper reached through a module function": [
       `${hoistedHead}async function helper(file) {\n  await work();\n  state.seen.push(file);\n}\nasync function open(file) {\n  return helper(file);\n}\nvi.mock("node:fs/promises", () => ({ open }));\n`,
       1,
@@ -875,9 +822,6 @@ test("a module double may not look up state the tests swap after an await or in 
         times(count, ["tests/hoisted-state-at-call", kind]),
         `${place}: ${shape}`
       );
-  // 판정은 그 파일 안에서만 한다(감독 결정 2026-11-26). 공용 대역 파일은 시험 코드 범위에서 자기 차례에 같은 규칙으로 판정받고, 그
-  // 파일이 내보낸 함수가 들머리다: 그 몸은 부른 순간 돌고(시험이 부르는 도움도 같음), 건네는 함수가 대역이며, 콜백은 늦게 돈다. 시험
-  // 파일의 factory가 가져온 값에 일을 넘기는 것은 그 자리에서 판정하지 않는다(그 값을 내보낸 파일이 자기 차례에 판정받는다).
   const supportHead = `export const faults = { fails: undefined };\n`;
   const supportCases = {
     "a double an exported maker hands over, reading after its await": [
@@ -910,7 +854,6 @@ test("a module double may not look up state the tests swap after an await or in 
         times(count, ["tests/hoisted-state-at-call", "late"]),
         `${place}: ${shape}`
       );
-  // 칸에 담긴 함수(같은 파일의 묶음)는 도움이라 꺼내 두었다가 await 뒤에 불러도 그 안의 칸 읽기가 걸린다.
   for (const place of testPlaces) {
     const head = `import { vi } from "vitest";\n`;
     const kitHere = (body) =>
@@ -928,7 +871,6 @@ test("a module double may not look up state the tests swap after an await or in 
       `${place}: a kit's function that reads no state`
     );
   }
-  // 대역 쪽 자리가 쓰는 hoisted 콜백의 지역 칸: 콜백 안의 함수(대역이 부르는 도움)가 읽거나 쓰면 짚는다(감독 결정 2026-11-26).
   const hoistedLocal = `import { vi } from "vitest";\nconst queries = vi.hoisted(() => {\n  let held = false;\n  return {\n    hold: () => {\n      held = true;\n    },\n    query: async () => {\n      if (!held) return;\n      held = false;\n    },\n  };\n});\nvi.mock("m", async () => ({ run: async () => {\n  const { query } = queries;\n  await query();\n} }));\n`;
   for (const place of testPlaces)
     await reportedAs(
@@ -938,7 +880,6 @@ test("a module double may not look up state the tests swap after an await or in 
       times(3, ["tests/hoisted-state-at-call", "late"]),
       `${place}: hoisted locals read in its functions`
     );
-  // TS로 감싼 그릇·비동기 hoisted도 칸이다(TS 자리만).
   const wrapped = {
     "a container under as": `import { vi } from "vitest";\nconst made = [] as string[];\n${fs}  const mkdtemp = async (prefix: string) => {\n    const folder = await real.mkdtemp(prefix);\n    made.push(folder);\n    return folder;\n  };\n  return { ...real, mkdtemp };\n});\n`,
     "an awaited hoisted value": `import { vi } from "vitest";\nconst state = await vi.hoisted(async () => ({ made: [] as string[] }));\n${fs}  const mkdtemp = async (prefix: string) => {\n    const folder = await real.mkdtemp(prefix);\n    state.made.push(folder);\n    return folder;\n  };\n  return { ...real, mkdtemp };\n});\n`,
@@ -960,8 +901,7 @@ test("a module double may take the state the tests swap before its first await a
     "a synchronous double": `const double = (file) => {\n  state.seen.push(file);\n  if (state.fails) throw state.fails;\n  return real.open(file);\n};`,
     "a callback that uses what was taken": `const double = (server, done) => {\n  const failure = state.fails;\n  return server.close((error) => done(failure ?? error));\n};`,
     "Promise.withResolvers instead of an executor": `const double = (file) => {\n  const { promise, resolve } = Promise.withResolvers();\n  state.release = resolve;\n  return promise.then(() => real.open(file));\n};`,
-    // 건네는 const 객체의 속성에 담은 대역, factory 안 클래스의 메서드(대역이 만든 서버처럼)도 대역이다.
-    // 만드는 함수가 돌려준 안쪽 함수가 첫 await 전에 잡으면 맞다(공용 `swapAfter`·`failingNet`과 같은 모양).
+    // 만드는 함수가 돌려준 안쪽 함수가 첫 await 전에 잡는 모양은 공용 `swapAfter`·`failingNet`과 같다.
     "an inner function a maker returns, taking first": `const wrap = (call) => async (...args) => {\n  const { fails } = state;\n  const result = await call(...args);\n  if (fails) throw fails;\n  return result;\n};\n  const double = wrap(real.open);`,
     "a method of a class the factory hands over": `class Server {\n  close(done) {\n    const failure = state.fails;\n    return done(failure);\n  }\n}\n  const double = () => new Server();`,
   };
@@ -986,7 +926,6 @@ test("a module double may take the state the tests swap before its first await a
         [],
         `${place}: ${code}`
       );
-  // hoisted 콜백의 지역 칸은 대역 쪽 자리가 그 hoisted 값을 쓸 때만 본다(시험만 쓰면 대역이 아니다). 콜백 몸에서 처음 한 번 쓰는 것은 받는다.
   const hoistedForTests = `import { vi } from "vitest";\nconst counter = vi.hoisted(() => {\n  let count = 0;\n  count += 1;\n  return { next: () => ++count };\n});\nvi.mock("m", async () => ({ run: () => 1 }));\nit("counts", () => {\n  expect(counter.next()).toBe(2);\n});\n`;
   for (const place of testPlaces)
     assert.deepEqual(
@@ -1014,7 +953,6 @@ test("a module double may take the state the tests swap before its first await a
       `${place}: a container aliased inside the double`
     );
   }
-  // 칸을 늦게 읽는 모듈 범위 도움이라도 시험 본문에서만 부르면 대역이 아니다.
   const helperInBody = `import { vi } from "vitest";\nconst state = vi.hoisted(() => ({ seen: [] }));\nasync function record(file) {\n  await work();\n  state.seen.push(file);\n}\nvi.mock("node:fs/promises", async (importOriginal) => ({ ...(await importOriginal()) }));\nit("records", async () => {\n  await record("a");\n});\n`;
   for (const place of testPlaces)
     assert.deepEqual(
@@ -1030,7 +968,6 @@ test("a module double may take the state the tests swap before its first await a
       [],
       `${place}: constants`
     );
-  // 같은 이름의 지역 값은 hoisted 칸이 아니다.
   const local = mocked(
     `const double = async (file) => {\n  const state = { seen: [] };\n  await real.open(file);\n  state.seen.push(file);\n};`
   );
@@ -1043,7 +980,6 @@ test("a module double may take the state the tests swap before its first await a
       );
 });
 
-/** 고정 시간 기다림 규칙의 메시지만. */
 const waitRules = ["tests/no-fixed-time-wait"];
 
 test("test code may not wait a fixed time", async () => {
@@ -1052,20 +988,17 @@ test("test code may not wait a fixed time", async () => {
     "a timer that only calls resolve": `await new Promise((r) => setTimeout(() => r(), 50));\n`,
     "a timer block that only calls resolve": `await new Promise((r) => {\n  setTimeout(() => {\n    r();\n  }, 50);\n});\n`,
     "a sleep chained with then": `const sent = new Promise((r) => setTimeout(r, 1000)).then(() => send());\nawait sent;\n`,
-    // 도움 함수로 감싸는 우회: 정의에서 짚는다.
     "a sleep helper": `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\nawait sleep(50);\n`,
     "a sleep between checks": `while (!done()) await new Promise((r) => setTimeout(r, 10));\n`,
     "timers/promises": `import { setTimeout } from "node:timers/promises";\nawait setTimeout(50);\n`,
     "timers/promises under another name": `import { setTimeout as sleep } from "timers/promises";\nawait sleep(50);\n`,
     "the timers/promises scheduler": `import { scheduler } from "node:timers/promises";\nawait scheduler.wait(50);\n`,
-    // 공용 가져오기 판정: dynamic import·require에서 구조 분해한 이름도 같다(#266 리뷰 SPEC-1).
     "timers/promises from a dynamic import": `const { setTimeout: sleep } = await import("node:timers/promises");\nawait sleep(50);\n`,
     "timers/promises from require": `const { setTimeout: sleep } = require("node:timers/promises");\nawait sleep(50);\n`,
-    // 출처로 본다: const 별칭, 구조 분해한 scheduler.wait, 지연마다 값을 내는 setInterval(Node 문서: 지연을 기다리는 함수, #266 리뷰 SPEC-4).
+    // timers/promises의 setInterval은 지연마다 값을 내므로 지연을 기다리는 함수다(Node 문서).
     "a const alias of timers/promises setTimeout": `import { setTimeout as original } from "node:timers/promises";\nconst wait = original;\nawait wait(50);\n`,
     "scheduler.wait taken apart": `import { scheduler } from "node:timers/promises";\nconst { wait } = scheduler;\nawait wait(50);\n`,
     "a timers/promises interval": `import { setInterval } from "node:timers/promises";\nfor await (const _ of setInterval(50)) break;\n`,
-    // 타이머는 이름이 아니라 출처로 본다: 이름을 바꿔 가져온 node:timers의 setTimeout(#266 리뷰 SPEC-2).
     "setTimeout from node:timers under another name": `import { setTimeout as later } from "node:timers";\nawait new Promise((resolve) => later(resolve, 50));\n`,
     waitForTimeout: `await page.waitForTimeout(300);\n`,
   };
@@ -1078,7 +1011,6 @@ test("test code may not wait a fixed time", async () => {
         [["tests/no-fixed-time-wait", "fixed"]],
         `${place}: ${shape}`
       );
-      // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /vi\.waitFor·expect\.poll/);
       assert.match(message.message, /manualClock/);
     }
@@ -1086,7 +1018,6 @@ test("test code may not wait a fixed time", async () => {
 
 test("test code may use timers that bound a wait, answer late, check again or come from a clock", async () => {
   const allowed = [
-    // 시계를 주입한 타이머는 시험이 시간을 정한다.
     `await new Promise((resolve) => clock.setTimeout(resolve, 1000));\n`,
     `const { setTimeout } = clock;\nawait new Promise((resolve) => setTimeout(resolve, 1000));\n`,
     // 실패를 알리는 상한과 경주의 상한.
@@ -1096,7 +1027,6 @@ test("test code may use timers that bound a wait, answer late, check again or co
     // 값을 넘기는 타이머: 가짜의 늦은 응답, 상한의 표지.
     `const check = () => new Promise((resolve) => setTimeout(() => resolve(unavailable), 100));\nawait check();\n`,
     `const timedOut = new Promise((resolve) => setTimeout(() => resolve(undefined), 1000));\nawait Promise.race([exit, timedOut]);\n`,
-    // 가짜가 응답을 보내는 타이머.
     `setTimeout(() => res.end("late"), 50);\n`,
     `await new Promise((resolve, reject) => setTimeout(() => route.fulfill({ response }).then(resolve, reject), 50));\n`,
     // 깨어나 같은 조건을 다시 확인하는 타이머.
@@ -1105,9 +1035,7 @@ test("test code may use timers that bound a wait, answer late, check again or co
     `await new Promise((resolve) => setTimeout(resolve, 0));\n`,
     `await new Promise((resolve) => setImmediate(resolve));\n`,
     `await new Promise((resolve) => setTimeout(resolve));\n`,
-    // timers/promises가 아닌 곳의 같은 이름, Playwright의 다른 대기.
     `import { setTimeout as later } from "./elsewhere.mjs";\nawait later(50);\nawait page.waitForURL("/");\n`,
-    // 가져온 이름을 지역 매개변수가 가리면 그 함수가 아니다(#266 리뷰 SPEC-4).
     `import { setTimeout } from "node:timers/promises";\nexport async function run(setTimeout) {\n  await setTimeout(50);\n}\n`,
     // timers/promises의 차례 넘기기(setImmediate·scheduler.yield)는 시간을 기다리지 않는다(Node 문서: setImmediate와 같음). 잇달아 쓰면 횟수 세기로 짚는다.
     `import { setImmediate, scheduler } from "node:timers/promises";\nawait setImmediate();\nexpect(done).toBe(true);\nawait scheduler.yield();\n`,
@@ -1137,7 +1065,6 @@ test("code outside tests may wait a fixed time", async () => {
 test("test code may not abort after a fixed time or count event loop turns as the end of the work", async () => {
   /** @type {Record<string, [string, string, number?]>} */
   const ordered = {
-    // 정해진 시간 뒤 중단.
     "an abort timer": [`setTimeout(() => cancel.abort(), 50);\n`, "abortAfter"],
     "an abort timer block with a reason": [
       `setTimeout(() => {\n  stop.abort(new Error("stop"));\n}, 100);\n`,
@@ -1147,7 +1074,6 @@ test("test code may not abort after a fixed time or count event loop turns as th
       `setTimeout(() => controller.abort(), delay);\n`,
       "abortAfter",
     ],
-    // 정해진 횟수만큼 차례 넘기기.
     "a counted zero timer": [
       `for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));\n`,
       "turns",
@@ -1165,12 +1091,10 @@ test("test code may not abort after a fixed time or count event loop turns as th
       "turns",
       3,
     ],
-    // 차례 예약도 출처로 본다: 이름을 바꿔 가져온 node:timers의 setImmediate(#266 리뷰 SPEC-2).
     "a counted setImmediate under another name": [
       `import { setImmediate as soon } from "node:timers";\nfor (let i = 0; i < 3; i++) await new Promise((resolve) => soon(resolve));\n`,
       "turns",
     ],
-    // timers/promises의 차례 넘기기도 횟수를 세면 같다(#266 리뷰 SPEC-4).
     "counted timers/promises turns": [
       `import { setImmediate as soon, scheduler } from "node:timers/promises";\nfor (let i = 0; i < 3; i++) await soon();\nawait scheduler.yield();\nawait scheduler.yield();\n`,
       "turns",
@@ -1187,7 +1111,6 @@ test("test code may not abort after a fixed time or count event loop turns as th
         `${place}: ${shape}`
       );
       for (const message of messages) {
-        // 메시지가 대안과 기준 문서의 절을 알려 준다.
         assert.match(message.message, /신호/);
       }
     }
@@ -1205,9 +1128,7 @@ test("test code may not abort after a fixed time or count event loop turns as th
 
 test("test code may abort on a signal, keep an abort timer as a bound and repeat a turn until a condition holds", async () => {
   const allowed = [
-    // 신호를 받은 뒤 중단한다.
     `await waiting;\ncancel.abort();\nentered.then(() => stop.abort());\n`,
-    // 담아 두고 푸는 상한.
     `const deadline = setTimeout(() => cancel.abort(), 5000);\nclearTimeout(deadline);\n`,
     // 조건을 다시 확인하는 반복.
     `while (!closed) await new Promise((r) => setImmediate(r));\n`,
@@ -1248,7 +1169,6 @@ test("test code may not reach a fixed wait or counted turns through a computed n
       `let turn = 0;\nwhile (true) {\n  await Promise.resolve();\n  if (++turn > 3) break;\n}\n`,
       "turns",
     ],
-    // 판정 조건 시험: 고정 차례를 for…in으로 세는 것도 같다.
     "turns counted with for…in": [
       `for (const _ in { a: 1, b: 2 }) await Promise.resolve();\n`,
       "turns",
@@ -1263,7 +1183,6 @@ test("test code may not reach a fixed wait or counted turns through a computed n
       );
 });
 
-/** 화면 전체 검색 규칙의 메시지만. */
 const locatorRules = ["tests/no-page-wide-locator"];
 
 // E2E는 타입 정보로 페이지를 가리므로 있는 E2E 파일 자리를 빌린다.
@@ -1271,13 +1190,11 @@ const e2ePlaces = [
   "apps/web/e2e/home.spec.ts",
   "apps/web/e2e/support/organization.ts",
 ];
-// 시험이 받는 page와 다른 탭(`context.newPage()`), 영역 locator.
 const e2eHead = `import type { BrowserContext, Locator, Page } from "@playwright/test";\ndeclare const page: Page;\ndeclare const context: BrowserContext;\ndeclare const area: Locator;\nconst other = await context.newPage();\nexport {};\n`;
 
 test("an E2E may not search the whole page by text or pick by position among page-wide or same-name matches", async () => {
   /** @type {Record<string, [string, string]>} */
   const found = {
-    // 화면 전체에서 글자로 찾기.
     "page text": [`await page.getByText("대기").click();\n`, "pageText"],
     "another tab's text": [
       `await other.getByText("조직이 일시정지 중입니다").isVisible();\n`,
@@ -1287,7 +1204,6 @@ test("an E2E may not search the whole page by text or pick by position among pag
       `await area.or(page.getByText("실패")).waitFor();\n`,
       "pageText",
     ],
-    // 화면 전체 검색에서 순서로 고르기.
     "page role first": [
       `await page.getByRole("link", { name: "설정" }).first().click();\n`,
       "pagePosition",
@@ -1300,7 +1216,6 @@ test("an E2E may not search the whole page by text or pick by position among pag
       `await page.locator("[data-author]").nth(1).click();\n`,
       "pagePosition",
     ],
-    // 이름·글자로 찾은 것 중 순서로 고르기(영역 안이어도).
     "area text first": [
       `await area.getByText("실행 시도 완료").first().waitFor();\n`,
       "namePosition",
@@ -1331,14 +1246,12 @@ test("an E2E may not search the whole page by text or pick by position among pag
         [["tests/no-page-wide-locator", kind]],
         `${place}: ${shape}`
       );
-      // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /영역|ID/);
     }
 });
 
 test("an E2E may find areas on the page, search inside them, pick list items by order and wait for either of two", async () => {
   const allowed = [
-    // 영역·대화상자·조작 요소를 페이지에서 찾고 그 안에서 글자로 찾는다.
     `const map = page.getByRole("region", { name: "연구 지도" });\nawait map.getByText("연구 문제").click();\nawait page.getByRole("dialog", { name: "새 연구 조직" }).getByLabel("조직 이름").fill("x");\n`,
     `await page.getByRole("button", { name: "저장" }).click();\nawait page.getByLabel("Lead에게 보낼 메시지").fill("x");\nawait page.getByTestId("run-stop-reason").waitFor();\n`,
     `await other.getByRole("main").getByText("찾을 수 없는 승인 요청").waitFor();\n`,
@@ -1352,7 +1265,6 @@ test("an E2E may find areas on the page, search inside them, pick list items by 
   ];
   for (const code of allowed)
     for (const place of e2ePlaces) {
-      // 코드가 읽히지 않으면 lint가 실패로 드러낸다. 읽히지 않아 통과하는 것이 아니다.
       assert.deepEqual(
         await lint(e2eHead + code, place, locatorRules),
         [],
@@ -1378,7 +1290,6 @@ test("code outside the E2E may search a whole page", async () => {
     );
 });
 
-/** finally 정리 규칙의 메시지만. */
 const finallyRules = ["tests/no-cleanup-in-finally"];
 
 test("test code may not wait or call a failing cleanup in finally", async () => {
@@ -1392,7 +1303,6 @@ test("test code may not wait or call a failing cleanup in finally", async () => 
     "a swallowed close": `try {\n  check();\n} finally {\n  await client.end().catch(() => {});\n}\n`,
     "a close inside a nested try": `try {\n  check();\n} finally {\n  try {\n    await server.close();\n  } catch (error) {\n    failures.push(error);\n  }\n}\n`,
     "for await": `try {\n  check();\n} finally {\n  for await (const line of lines) handle(line);\n}\n`,
-    // Playwright fixture가 use 뒤에 정리하는 모양.
     "a fixture's cleanup": `const fixture = async ({}, use) => {\n  const server = await start();\n  try {\n    await use(server.url);\n  } finally {\n    await server.stop();\n  }\n};\nexport { fixture };\n`,
   };
   const thrown = {
@@ -1417,7 +1327,6 @@ test("test code may not wait or call a failing cleanup in finally", async () => 
           [["tests/no-cleanup-in-finally", kind]],
           `${place}: ${shape}`
         );
-        // 메시지가 원래 실패를 가리는 까닭, 대안과 기준 문서의 절을 알려 준다.
         assert.match(
           message.message,
           /원래 실패를 가리고/,
@@ -1432,16 +1341,11 @@ test("test code may not wait or call a failing cleanup in finally", async () => 
 
 test("test code may release without waiting in finally and register cleanups where it takes a resource", async () => {
   const allowed = [
-    // 기다리지 않고 실패하지 않는 되돌리기·풀기.
     `try {\n  await check();\n} finally {\n  clearTimeout(timer);\n  warn.mockRestore();\n  gate.open();\n  vi.useRealTimers();\n}\n`,
-    // 기다림은 본문과 catch에서 한다.
     `try {\n  await check();\n} catch (error) {\n  await report(error);\n}\n`,
-    // 이미 사라진 대상만 넘어가는 동기 끄기.
     `try {\n  check();\n} finally {\n  try {\n    process.kill(pid, "SIGKILL");\n  } catch (error) {\n    if (error.code !== "ESRCH") failures.push(error);\n  }\n}\n`,
-    // 자원을 잡은 직후 러너에 정리를 등록하거나 withOwner의 소유자로 얻는다.
     `import { onTestFinished } from "vitest";\nconst server = await start();\nonTestFinished(async () => {\n  await server.close();\n  await removeFolder(dir);\n});\n`,
     `import { withOwner } from "@babojubot/process/test-cleanup";\nawait withOwner(async (owner) => {\n  const child = owner.ownChild(() => spawn());\n  await check(child);\n});\n`,
-    // finally 밖의 끄기·지우기와 Promise의 finally 메서드.
     `process.kill(pid, "SIGKILL");\nfs.rmSync("file", { force: true });\nawait work().finally(() => clearTimeout(timer));\n`,
   ];
   for (const code of allowed)
@@ -1466,12 +1370,10 @@ test("code outside tests may wait in finally", async () => {
     );
 });
 
-/** 정리 hook 규칙의 메시지만. */
 const skippedCleanupRules = ["tests/no-skipped-cleanup"];
 
 test("a shared cleanup hook may not stop at the first failing cleanup", async () => {
   const shapes = {
-    // 앞 정리가 실패하면 뒤 모델 서버를 닫지 않는다(#243).
     "two closes one after another": `afterAll(async () => {\n  await t?.close();\n  await model?.close();\n});\n`,
     "a list of cleanups in a loop": `afterEach(async () => {\n  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();\n});\n`,
     "a close in a loop block": `afterEach(async () => {\n  for (const server of servers) {\n    await server.close();\n  }\n});\n`,
@@ -1493,7 +1395,6 @@ test("a shared cleanup hook may not stop at the first failing cleanup", async ()
     }
 });
 
-/** 정리 hook 규칙의 메시지가 이유, 대안(모두 시도·각각 등록·폴더 순서)과 기준 문서의 절을 알려 준다. */
 function assertCleanupAdvice(message) {
   assert.match(message.message, /뒤 자원/);
   assert.match(message.message, /attemptAll/);
@@ -1503,9 +1404,7 @@ function assertCleanupAdvice(message) {
 
 test("catching every cleanup in one try still skips the later ones", async () => {
   const shapes = {
-    // 서버 닫기가 실패하면 catch로 넘어가 모델 서버를 닫지 않는다(#248 리뷰).
     "two closes in one try": `afterAll(async () => {\n  try {\n    await server.close();\n    await model.close();\n  } catch (error) {\n    failures.push(error);\n  }\n});\n`,
-    // 한 서버가 실패하면 남은 서버를 닫지 않는다.
     "a try around the whole loop": `afterEach(async () => {\n  try {\n    for (const server of servers) await server.close();\n  } catch (error) {\n    failures.push(error);\n  }\n});\n`,
     "a later close nested in the same try": `afterEach(async () => {\n  try {\n    await server.close();\n    if (model) {\n      await model.close();\n    }\n  } catch (error) {\n    failures.push(error);\n  }\n});\n`,
   };
@@ -1537,7 +1436,6 @@ test("cleanup hooks are told by where they come from, and the same check covers 
       `import nodeTest from "node:test";\nnodeTest.after(async () => {\n  await server.close();\n  await model.close();\n});\n`,
       "skipped",
     ],
-    // 저장소 지원 파일이 넓혀 다시 내보낸 Playwright test(apps/web/e2e/support/shared-settings-run/fixture.ts).
     "a Playwright test a support file re-exports": [
       `import { test } from "./fixture.ts";\ntest.afterAll(async () => {\n  await server.stop();\n  await relays.close();\n});\n`,
       "skipped",
@@ -1559,7 +1457,6 @@ test("cleanup hooks are told by where they come from, and the same check covers 
       `const finish = async () => {\n  await server.close();\n  await model.close();\n};\nafterEach(finish);\n`,
       "skipped",
     ],
-    // fixture의 use 뒤 정리도 hook과 같다.
     "cleanups after use in a Playwright fixture": [
       `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  servers: async ({ page }, provide) => {\n    await provide(page);\n    await server.close();\n    await model.close();\n  },\n});\n`,
       "skipped",
@@ -1585,18 +1482,14 @@ test("cleanup hooks are told by where they come from, and the same check covers 
 test("a shared cleanup hook may try every cleanup, and a resource's own cleanup may chain its steps", async () => {
   const allowed = [
     `afterAll(() => attemptAll([() => folder?.cleanUp(), () => model?.close()]));\n`,
-    // 그 폴더를 쓰는 서버를 끈 뒤에 지운다. 끄기가 실패하면 폴더를 남긴다. 폴더 지우기는 출처(공용 removeFolder)로 알아본다
-    // (#266 리뷰 SPEC-7: 선언 없는 같은 이름은 그 도구가 아니다).
+    // 그 폴더를 쓰는 서버를 끈 뒤에 지운다. 끄기가 실패하면 폴더를 남긴다. 폴더 지우기는 출처(공용 removeFolder)로 알아본다.
     `import { removeFolder } from "@babojubot/process/remove-folder";\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n  if (root) await removeFolder(root);\n});\n`,
     // 앞 단계가 끝나야 하는 단계는 한 단계 안에 둔다.
     `afterAll(() =>\n  attemptAll([\n    async () => {\n      await environment.removeOrphans();\n      await removeFolder(root);\n    },\n    () => relays.close(),\n  ])\n);\n`,
-    // 실패를 모은다.
     `afterEach(async () => {\n  for (const server of servers)\n    try {\n      await server.close();\n    } catch (error) {\n      failures.push(error);\n    }\n  report(failures);\n});\n`,
     // 정리가 아닌 기다림과 정리 하나.
     `afterEach(async () => {\n  await Promise.allSettled(preparations.splice(0));\n  await server?.close();\n});\n`,
-    // 자원 하나를 잡은 직후 등록한 정리는 그 단계를 차례로 잇는다.
     `onTestFinished(async () => {\n  await chmod(locked, 0o700);\n  await removeFolder(root);\n});\n`,
-    // 정리마다 따로 catch한다.
     `afterAll(async () => {\n  try {\n    await server.close();\n  } catch (error) {\n    failures.push(error);\n  }\n  try {\n    await model.close();\n  } catch (error) {\n    failures.push(error);\n  }\n  report(failures);\n});\n`,
     // 서로 다른 갈래의 정리는 한 번에 하나만 돈다.
     `afterEach(async () => {\n  if (remote) await remote.close();\n  else await local.close();\n});\n`,
@@ -1605,7 +1498,6 @@ test("a shared cleanup hook may try every cleanup, and a resource's own cleanup 
     `import { removeFolder } from "@babojubot/process/remove-folder";\nafterEach(async () => {\n  try {\n    await server.stop();\n    await removeFolder(root);\n  } catch (error) {\n    failures.push(error);\n  }\n});\n`,
     // return 뒤의 정리는 앞 정리와 이어지지 않는다.
     `afterEach(async () => {\n  if (shared) {\n    await shared.close();\n    return;\n  }\n  await own.close();\n});\n`,
-    // 같은 이름의 지역 함수는 hook이 아니다(scripts/boot-check-flow.test.mjs의 after).
     `const after = (run) => run();\nafter(async () => {\n  await server.close();\n  await model.close();\n});\n`,
     `import { afterAll } from "./schedule.ts";\nafterAll(async () => {\n  await server.close();\n  await model.close();\n});\n`,
     // 시험도 부르는 함수는 호출마다 자원·순서가 달라 그 함수만 보고 판단하지 않는다.
@@ -1624,12 +1516,11 @@ test("a shared cleanup hook may try every cleanup, and a resource's own cleanup 
       );
 });
 
-/** 끄기 오류 규칙의 메시지만. */
 const killErrorRules = ["tests/no-ignored-kill-error"];
 
 test("test code may not ignore the error of process.kill", async () => {
   const shapes = {
-    // 권한 오류도 "끝났다"가 된다(#243).
+    // 권한 오류도 "끝났다"가 된다.
     "a liveness check answering false": [
       `function alive(pid) {\n  try {\n    process.kill(pid, 0);\n    return true;\n  } catch {\n    return false;\n  }\n}\n`,
       "probe",
@@ -1655,7 +1546,6 @@ test("test code may not ignore the error of process.kill", async () => {
       `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  void error;\n}\n`,
       "signal",
     ],
-    // 출처로 본다: 다른 이름으로 가져온 kill, node:process에서 가져온 process.
     "kill imported under another name": [
       `import { kill as signal } from "node:process";\ntry {\n  signal(pid, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
       "signal",
@@ -1664,7 +1554,6 @@ test("test code may not ignore the error of process.kill", async () => {
       `import proc from "node:process";\nfunction alive(pid) {\n  try {\n    proc.kill(pid, 0);\n    return true;\n  } catch {\n    return false;\n  }\n}\n`,
       "probe",
     ],
-    // 공용 가져오기 판정: dynamic import·require에서 꺼낸 kill도 같다(#266 리뷰 SPEC-1).
     "kill taken from a dynamic import": [
       `const { kill } = await import("node:process");\ntry {\n  kill(pid, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
       "signal",
@@ -1688,7 +1577,6 @@ test("test code may not ignore the error of process.kill", async () => {
         [["tests/no-ignored-kill-error", kind]],
         `${place}: ${shape}`
       );
-      // 메시지가 이유, 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /EPERM/);
       assert.match(
         message.message,
@@ -1705,7 +1593,6 @@ test("test code may pass over a finished process by its error code", async () =>
     `expect(() => process.kill(pid, 0)).not.toThrow();\n`,
     // 끄기가 아닌 조회의 실패는 이 규칙이 보지 않는다.
     `try {\n  parse(text);\n} catch {\n  return undefined;\n}\n`,
-    // 같은 이름의 지역 값은 Node의 process가 아니다.
     `function stop(process) {\n  try {\n    process.kill();\n  } catch {\n    /* the fake has no process */\n  }\n}\n`,
     // 안쪽 catch가 오류 코드를 보고 처리한 kill은 바깥 catch 탓이 아니다.
     `try {\n  try {\n    process.kill(pid, "SIGKILL");\n  } catch (error) {\n    if (error.code !== "ESRCH") failures.push(error);\n  }\n  await removeFolder(root);\n} catch {\n  /* the folder was already gone */\n}\n`,
@@ -1724,9 +1611,7 @@ test("test code may pass over a finished process by its error code", async () =>
       );
 });
 
-/** 서버 닫기 오류 규칙의 메시지만. */
 const closeErrorRules = ["tests/no-ignored-close-error"];
-/** 타입 표기를 쓰는 예를 돌릴 TypeScript 자리. */
 const typedPlaces = testPlaces.filter((place) => place.endsWith(".ts"));
 
 test("test code may not fulfil a Promise with the error of a Node server's close", async () => {
@@ -1741,7 +1626,6 @@ test("test code may not fulfil a Promise with the error of a Node server's close
       `import http from "node:http";\nconst server = http.createServer();\nawait new Promise((r) => server.close(() => r()));\n`,
       testPlaces,
     ],
-    // 같은 파일 함수가 돌려준 객체의 서버(scripts/boot-check.test.mjs).
     "a server a same-file function returns": [
       `import http from "node:http";\nasync function occupy() {\n  const server = http.createServer();\n  return { server };\n}\nconst listener = await occupy();\nawait new Promise((resolve) => listener.server.close(resolve));\n`,
       testPlaces,
@@ -1750,7 +1634,7 @@ test("test code may not fulfil a Promise with the error of a Node server's close
       `import net from "node:net";\nexport const closing = (probe: net.Server) =>\n  new Promise<void>((resolve) => probe.close(() => resolve()));\n`,
       typedPlaces,
     ],
-    // net.Server를 이어받는 다른 서버 모듈(tls·http2)도 같은 close 계약이다(#266 리뷰 SPEC-5).
+    // net.Server를 이어받는 다른 서버 모듈(tls·http2)도 같은 close 계약이다.
     "a tls server": [
       `import tls from "node:tls";\nconst server = tls.createServer({});\nawait new Promise((resolve) => server.close(resolve));\n`,
       testPlaces,
@@ -1779,7 +1663,6 @@ test("test code may not fulfil a Promise with the error of a Node server's close
         `${place}: ${shape}`
       );
       for (const message of messages) {
-        // 메시지가 이유, 대안과 기준 문서의 절을 알려 준다.
         assert.match(message.message, /Promise가 이행/);
         assert.match(message.message, /reject\(error\)/);
         assert.match(message.message, /attemptAll/);
@@ -1803,7 +1686,6 @@ test("test code may reject with a close error and leave other close callbacks al
     // 출처를 모르는 값과 성공만 알리는 close(dgram 소켓)는 보지 않는다.
     `await new Promise((resolve) => watcher.close(resolve));\n`,
     `import dgram from "node:dgram";\nconst socket = dgram.createSocket("udp4");\nawait new Promise((resolve) => socket.close(resolve));\n`,
-    // 같은 이름의 지역 값은 서버 모듈이 아니다.
     `const tls = { createServer: () => watcher };\nconst server = tls.createServer();\nawait new Promise((resolve) => server.close(resolve));\n`,
   ];
   for (const code of allowed)
@@ -1830,19 +1712,15 @@ test("code outside tests may chain cleanups and ignore kill and close errors", a
   }
 });
 
-/** 기대 실패 규칙의 메시지만. */
 const expectedFailureRules = ["tests/no-expected-failure"];
 
 test("test code may not mark a test as expected to fail", async () => {
   const shapes = {
-    // 본문 맨 앞에 두면 그 뒤의 어느 실패든 기대한 실패가 된다.
     "Playwright test.fail in the body": `test("saves", async () => {\n  test.fail(true, "on purpose");\n  await save();\n});\n`,
     "Playwright test.fail declaring a test": `test.fail("saves", async () => {\n  await save();\n});\n`,
     "test.fail.only": `test.fail.only("saves", async () => {\n  await save();\n});\n`,
     "a test made by extend": `settingsTest.fail("saves", async () => {\n  await save();\n});\n`,
     "Vitest it.fails": `it.fails("saves", async () => {\n  await save();\n});\n`,
-    // 시험 함수는 이름이 아니라 출처로 본다: vitest·node:test에서 다른 이름으로 가져와도 시험 함수다.
-    // 저장소 지원 파일이 넓혀 내보낸 시험 함수는 상대 경로든 패키지 이름이든 같다.
     "a test a workspace package extends": `import { settingsTest } from "@babojubot/process/testing";\nsettingsTest.fail("saves", async () => {\n  await save();\n});\n`,
     "Vitest it imported under another name": `import { it as check } from "vitest";\ncheck.fails("saves", async () => {\n  await save();\n});\n`,
   };
@@ -1855,7 +1733,6 @@ test("test code may not mark a test as expected to fail", async () => {
         [["tests/no-expected-failure", "expected"]],
         `${place}: ${shape}`
       );
-      // 메시지가 까닭, 대안(따로 돌린 실행의 종료 코드·고유 문구)과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /어떤 이유로 실패해도/);
       assert.match(message.message, /runPlaywright/);
       assert.match(message.message, /rejects\.toThrow/);
@@ -1868,7 +1745,6 @@ test("test code may fail on purpose through other values and check a failure by 
     `gate.fail();\nrun.fails = 1;\n`,
     `await expect(save()).rejects.toThrow("저장 실패");\n`,
     `test.skip(process.platform === "win32", "Windows에서는 막을 수 없다");\n`,
-    // 시험 함수 이름을 가린 지역 매개변수의 `fails`는 시험 표시가 아니다.
     `export function count(it) {\n  return it.fails;\n}\n`,
   ];
   for (const code of allowed)
@@ -1913,7 +1789,6 @@ test("test code may not mark a test as unfinished", async () => {
       );
 });
 
-/** 시험 사이 상태 규칙의 메시지만. */
 const stateRules = ["tests/no-state-between-tests"];
 
 test("test code may not pass state from one test to another", async () => {
@@ -1923,10 +1798,8 @@ test("test code may not pass state from one test to another", async () => {
     "a describe-level value": `describe("outbox", () => {\n  let claim;\n  it("claims", async () => {\n    claim = await claimOne();\n  });\n  it("settles", async () => {\n    await settle(claim);\n  });\n});\n`,
     "a value that a beforeAll prepared and a test replaces": `let server;\nbeforeAll(async () => {\n  server = await start();\n});\nit("restarts", async () => {\n  server = await restart(server);\n});\nit("reads", async () => {\n  expect(await server.get()).toBe(1);\n});\n`,
     "test.each": `let last;\ntest.each([1, 2])("stores %s", async (n) => {\n  last = await store(n);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
-    // 시험 문맥을 받는 표 시험(`test.for`)과 저장소 지원 파일이 넓힌 시험 함수의 표 시험(#286 PR 3b-3b-2 설계 점검 1회차 [4]).
     "test.for": `let last;\ntest.for([1, 2])("stores %s", async (n) => {\n  last = await store(n);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
     "an extended test's for": `import { holdsTest } from "./connect-failure-support.ts";\nlet last;\nholdsTest.for([1, 2])("stores %s", async (n, { holds }) => {\n  last = await store(n, holds);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
-    // 저장소 도움이 만들어 돌려준 시험 함수(`holdingTest(소유자)`, #286 PR 3b-3b-2 외부 리뷰 3회차).
     "a made test's for": `import { holdingTest } from "./connect-failure-support.ts";\nconst holdsTest = holdingTest(owner);\nlet last;\nholdsTest.for([1, 2])("stores %s", async (n, { holds }) => {\n  last = await store(n, holds);\n});\ntest("reads", () => {\n  expect(last).toBe(2);\n});\n`,
   };
   const serial = {
@@ -1948,15 +1821,10 @@ test("test code may not pass state from one test to another", async () => {
           [["tests/no-state-between-tests", kind]],
           `${place}: ${shape}`
         );
-        // 메시지가 혼자 돌릴 때 실패하는 까닭, 대안과 기준 문서의 절을 알려 준다.
         assert.match(message.message, /beforeEach·fixture/, shape);
       }
 });
 
-// 시험 밖 그릇(배열·객체·`new`)의 내용을 한 시험이 바꾸고 다른 시험이 읽는 것도 넘겨받은 상태다. 대입이 아니라 내용 바꾸기라 앞 규칙이
-// 놓쳤다: 한 시험의 놓기 콜백이 describe의 배열에 넣고 다음 시험이 그 배열을 단언해, 뒤 시험만 이름으로 돌리면 결함 없이 실패했다
-// (#270 PR 5a 외부 리뷰 1회차 STD-1). 바꾸는지는 메서드 이름으로 가르지 않는다: 그릇과 그 속성의 메서드 부르기, 속성 대입·증감·지우기는
-// 모두 바꾼 것으로 보고, 읽기 전용으로 만든 그릇(`Object.freeze`·`as const`)의 메서드만 읽기로 안다.
 test("test code may not read an outer container whose contents another test changes", async () => {
   const changed = {
     "an array a test's callback adds to": `const released = [];\ntest("leaves", async () => {\n  await owner.acquire(async () => "held", async (value) => {\n    released.push(value);\n  });\n});\ntest("checks", () => {\n  expect(released).toEqual(["held"]);\n});\n`,
@@ -1968,7 +1836,6 @@ test("test code may not read an outer container whose contents another test chan
     // 얕게 얼린 그릇의 속성은 얼지 않았다.
     // 얼려도 Map·Set의 안 상태는 바뀐다: `new`로 만든 그릇은 얼려도 읽기 전용이 아니다.
     "a frozen map": `const seen = Object.freeze(new Map());\ntest("fills", () => {\n  seen.set("a", 1);\n});\ntest("reads", () => {\n  expect(seen.size).toBe(1);\n});\n`,
-    // 구조 분해·반복의 대입 대상도 속성 대입이다.
     "a property a destructuring sets": `const state = { last: 0 };\ntest("sets", () => {\n  [state.last] = [1];\n});\ntest("reads", () => {\n  expect(state.last).toBe(1);\n});\n`,
     "a property an object pattern sets": `const state = { last: 0 };\ntest("sets", () => {\n  ({ value: state.last } = { value: 1 });\n});\ntest("reads", () => {\n  expect(state.last).toBe(1);\n});\n`,
     "a property a loop sets": `const state = { last: 0 };\ntest("sets", () => {\n  for (state.last of [1, 2]) use(state.last);\n});\ntest("reads", () => {\n  expect(state.last).toBe(2);\n});\n`,
@@ -1992,15 +1859,12 @@ test("test code may not read an outer container whose contents another test chan
     `const places = Object.freeze(["a", "b"]);\ntest("a", () => {\n  for (const place of places.filter(Boolean)) use(place);\n});\ntest("b", () => {\n  use(places.map(String), places.length);\n});\n`,
     // 그릇을 값으로 넘기고 읽기만 한다(넘겨받은 함수가 하는 일은 따라가지 않는다).
     `const options = { cwd: "." };\ntest("a", () => run(options));\ntest("b", () => {\n  for (const key of Object.keys(options)) use(key, options.cwd);\n  use([...Object.values(options)]);\n});\n`,
-    // 시험마다 도는 hook이 새 그릇을 대입한다.
     `let calls = [];\nbeforeEach(() => {\n  calls = [];\n});\ntest("a", () => {\n  calls.push(1);\n});\ntest("b", () => {\n  expect(calls).toEqual([]);\n});\n`,
-    // 함수가 돌려준 값(소유자·도움 객체)은 그 상태를 만든 함수가 정한다.
     `const folders = testFolders();\ntest("a", async () => {\n  await folders.make("a-");\n});\ntest("b", async () => {\n  await folders.make("b-");\n});\n`,
   ];
   for (const code of allowed)
     for (const place of testPlaces)
       assert.deepEqual(await lint(code, place, stateRules), [], code);
-  // 형 표기(`x!`·`x as T`)를 거친 바꾸기도 같은 그릇을 바꾼다.
   const typed = `const seen: string[] = [];\ntest("adds", () => {\n  seen!.push("a");\n  (seen as string[]).push("b");\n});\ntest("reads", () => {\n  expect(seen.length).toBe(2);\n});\n`;
   for (const place of testPlaces.filter((p) => p.endsWith(".ts")))
     assert.deepEqual(
@@ -2008,7 +1872,6 @@ test("test code may not read an outer container whose contents another test chan
       [["tests/no-state-between-tests", "shared"]],
       place
     );
-  // TypeScript의 읽기 전용 그릇(`as const`)도 메서드를 읽기로 안다.
   const constTable = `const places = ["a", "b"] as const;\ntest("a", () => {\n  use(places.filter(Boolean));\n});\ntest("b", () => {\n  use(places.map(String));\n});\n`;
   for (const place of testPlaces.filter((p) => p.endsWith(".ts")))
     assert.deepEqual(await lint(constTable, place, stateRules), [], place);
@@ -2032,7 +1895,6 @@ test("test code may not share a value two tests set only when it is missing, or 
         ],
         `${place}: ${shape}`
       );
-  // 대입하기 전에 읽는 시험은 다른 시험이 남긴 값을 읽는다.
   const readFirst = `let last;\ntest("a", () => {\n  expect(last).toBeUndefined();\n  last = 1;\n});\ntest("b", () => {\n  last = 2;\n  expect(last).toBe(2);\n});\n`;
   for (const place of testPlaces)
     assert.deepEqual(
@@ -2044,17 +1906,13 @@ test("test code may not share a value two tests set only when it is missing, or 
 
 test("test code may prepare state in hooks and keep each test's own values", async () => {
   const allowed = [
-    // hook이 시험마다 만들고 정리한다.
     `let t;\nbeforeEach(async () => {\n  t = await createTestDatabase();\n});\nit("a", async () => {\n  await use(t);\n});\nit("b", async () => {\n  await use(t);\n});\n`,
-    // 파일 하나에 한 번 준비하고 시험은 읽기만 한다.
     `let server;\nbeforeAll(async () => {\n  server = await start();\n});\nafterAll(() => server.close());\nit("a", async () => {\n  await server.get();\n});\nit("b", async () => {\n  await server.get();\n});\n`,
-    // 시험마다 자기 서버를 대입하고 afterEach가 닫고 비운다. 도움 함수가 대입하는 시험도 같다.
     `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nasync function session() {\n  t = await startTestServer();\n  return t;\n}\nit("a", async () => {\n  t = await startTestServer();\n  await t.get();\n});\nit("b", async () => {\n  await session();\n  await t.get();\n});\n`,
     // 본문 안 콜백의 맨 위에서 먼저 그냥 대입하는 시험도 자기 값을 쓴다.
     `let t;\nafterEach(async () => {\n  await t?.close();\n  t = undefined;\n});\nit("a", async () => {\n  await withOwner(async () => {\n    t = await start();\n    await t.get();\n  });\n});\nit("b", async () => {\n  t = await start();\n  await t.get();\n});\n`,
     // 시험이 남긴 것을 afterEach가 쓴다(본문이 끝난 뒤 보내기).
     `let sendLate;\ntest.afterEach(() => {\n  sendLate?.();\n  sendLate = undefined;\n});\ntest("a", async () => {\n  sendLate = () => send();\n});\n`,
-    // 시험 안의 변수, 한 시험이 쓰고 읽는 바깥 변수, 다른 모드.
     `let count = 0;\ntest("a", () => {\n  let local;\n  local = 1;\n  count += local;\n  expect(count).toBe(1);\n});\ntest("b", () => {\n  let local = 2;\n  expect(local).toBe(2);\n});\ntest.describe.configure({ mode: "parallel", timeout: 1000 });\n`,
   ];
   for (const code of allowed)
@@ -2076,20 +1934,16 @@ test("code outside tests may share state between calls and mark failures", async
   }
 });
 
-// ---------- 시험 데이터의 타입 단언 (#243) ----------
-
 /** 시험 데이터 단언은 금지 구문 규칙의 한 갈래다. */
 const fixtureRules = ["no-restricted-syntax"];
-/** 시험 데이터 단언 규칙의 메시지만. */
 const fixtureMessages = (messages) =>
   messages.filter(
     (m) => m.ruleId === "no-restricted-syntax" && /satisfies T/.test(m.message)
   );
-/** TypeScript 시험 코드 자리. 타입 단언은 .mjs에 쓸 수 없다. */
+/** 타입 단언은 .mjs에 쓸 수 없다. */
 const typedTestPlaces = testPlaces.filter((place) => place.endsWith(".ts"));
 
 const fixtureAssertions = {
-  // 감사가 찾은 모양: 일부 필드만 넣은 객체를 unknown을 거쳐 실제 타입으로 바꾼다.
   "a partial object through unknown": `type Item = { kind: "a"; id: string; at: string };\nexport const item = { kind: "a" } as unknown as Item;\n`,
   "a value through any": `declare const value: string;\nexport const n = value as any as number;\n`,
   "angle-bracket assertions through unknown": `declare const value: string;\nexport const n = <number>(<unknown>value);\n`,
@@ -2098,7 +1952,7 @@ const fixtureAssertions = {
   "an object literal as its type": `type Result = { stopReason: string; error: string | null };\nexport const result = { stopReason: "cancelled" } as Result;\n`,
   "an object literal argument": `type Options = { a: number };\ndeclare function f(options: Options): void;\nf({} as Options);\n`,
   "an angle-bracket object literal": `type Options = { a: number };\nexport const options = <Options>{};\n`,
-  // never는 어느 자리에도 들어가 그 자리의 타입 검사를 끈다. 쓰지 않는 의존성 채우기와 일부러 넣는 틀린 값이 이 모양이었다.
+  // never는 어느 자리에도 들어가 그 자리의 타입 검사를 끈다.
   "a placeholder as never": `declare class Workspaces {\n  constructor(root: string, db: { query(): void });\n}\nexport const w = new Workspaces("root", null as never);\n`,
   "an object literal as never": `declare function set(value: { color: "sky" }): void;\nset({ color: "neon" } as never);\n`,
   "an angle-bracket never": `declare const value: string;\nexport const n: number = <never>value;\n`,
@@ -2114,12 +1968,10 @@ for (const [shape, code] of Object.entries(fixtureAssertions))
         place
       );
       const [message] = messages;
-      // 메시지가 이유와 대안(satisfies·완전한 값·좁은 매개변수 타입)을 알려 준다.
       assert.match(message.message, /필드/);
       assert.match(message.message, /satisfies T/);
       assert.match(message.message, /fakeDeclarations/);
       assert.match(message.message, /Pick<T, …>/);
-      // never는 쓰지 않는 의존성의 대역과 일부러 넣는 틀린 값의 자리를 알려 준다.
       if (shape.includes("never")) {
         assert.match(message.message, /unused/);
         assert.match(message.message, /outsideContract/);
@@ -2129,17 +1981,14 @@ for (const [shape, code] of Object.entries(fixtureAssertions))
 
 test("test code may check data against its type, add properties with one assertion and narrow known values", async () => {
   const allowed = [
-    // 완전한 값과 그 타입의 확인.
     `type Result = { stopReason: string; error: string | null };\nexport const a: Result = { stopReason: "cancelled", error: null };\nexport const b = { stopReason: "cancelled", error: null } satisfies Result;\n`,
     // as const, 객체 리터럴을 unknown·any로 바꾸기(T라고 주장하지 않는다).
     `export const a = { kind: "a" } as const;\nexport const b = { kind: "a" } as unknown;\nexport const c = { kind: "a" } as any;\n`,
     // 이름 붙은 대역과 타입 밖 값(stand-ins.ts의 모양): 단언 하나가 그 함수 안에만 있다.
     `export function unused<T extends object>(name: string): T {\n  const target: object = Object.create(null);\n  return new Proxy(target, { get: () => { throw new Error(name); } }) as T;\n}\nexport const outsideContract = <T>(value: unknown): T => value as T;\n`,
-    // never를 돌려주는 함수와 never 타입 표기는 단언이 아니다.
     `export const fail = (message: string): never => {\n  throw new Error(message);\n};\nexport function assertNever(value: never): never {\n  throw new Error(String(value));\n}\n`,
     // 있는 객체에 속성을 덧붙여 읽기, 이미 검사한 값·식의 단언 한 번, 빈 배열의 원소 타입, non-null.
     `declare const window: { name: string };\nexport const marker = (window as typeof window & { marker: number }).marker;\nexport const parsed = JSON.parse("{}") as { a: number };\nexport const list = [] as string[];\ndeclare const maybe: string | undefined;\nexport const sure = maybe!;\n`,
-    // 단언 하나 안의 unknown(이중 단언이 아님).
     `declare const value: unknown;\nexport const n = value as number;\n`,
   ];
   for (const code of allowed)
@@ -2152,7 +2001,7 @@ test("test code may check data against its type, add properties with one asserti
 });
 
 test("product code may assert types", async () => {
-  // 제품 코드는 시험 데이터 규칙을 받지 않는다(타입 정보로 검사하므로 있는 파일 자리를 빌린다).
+  // 타입 정보로 검사하므로 있는 파일 자리를 빌린다.
   assert.deepEqual(
     fixtureMessages(
       await lint(
@@ -2165,54 +2014,42 @@ test("product code may assert types", async () => {
   );
 });
 
-// ---------- 프로세스 환경 직접 변경 (#243) ----------
-
-/** process.env 직접 변경 규칙의 메시지만. */
 const envRules = ["tests/no-process-env-change"];
 
 const envChanges = {
-  // 감사가 찾은 모양: 원래 값을 덮어쓰고, 복원은 서버 닫기 뒤에서 지운다.
   "an assignment to an entry": `process.env.OPENCODE_CONFIG_CONTENT = "{}";\n`,
   "a computed entry": `const name = "SETTING";\nprocess.env[name] = "1";\n`,
   "a compound assignment": `process.env.PATH += ":/extra";\n`,
   "an update": `process.env.COUNT++;\n`,
   "a deleted entry": `delete process.env.OPENCODE_CONFIG_CONTENT;\n`,
   "a deleted computed entry": `const name = "SETTING";\ndelete process.env[name];\n`,
-  // 시험이 저장해 둔 사본으로 환경 전체를 바꾸기.
   "a replaced environment": `const saved = { ...process.env };\nprocess.env = { ...saved };\n`,
   "a computed env member": `process["env"].SETTING = "1";\n`,
   "Object.assign": `Object.assign(process.env, { SETTING: "1" });\n`,
   "Reflect.set": `Reflect.set(process.env, "SETTING", "1");\n`,
   "Reflect.deleteProperty": `Reflect.deleteProperty(process.env, "SETTING");\n`,
-  // 계산된 문자열 메서드 이름.
   'Object["assign"]': `Object["assign"](process.env, { SETTING: "1" });\n`,
   'Reflect["set"]': `Reflect["set"](process.env, "SETTING", "1");\n`,
-  // 전역 객체를 거친 process.
   "globalThis.process": `globalThis.process.env.SETTING = "1";\n`,
   "a deleted entry through global": `delete global.process.env["SETTING"];\n`,
   "Object.assign through globalThis": `Object.assign(globalThis.process.env, { SETTING: "1" });\n`,
-  // node:process에서 가져온 env·process(다른 이름으로 가져와도).
   "an imported env": `import { env } from "node:process";\nenv.SETTING = "1";\n`,
   "an imported env under another name": `import { env as variables } from "process";\ndelete variables.SETTING;\n`,
   "a default-imported process": `import proc from "node:process";\nproc.env.SETTING = "1";\n`,
   "a namespace-imported process": `import * as proc from "node:process";\nproc.env = {};\n`,
-  // 같은 파일에서 그 값을 받은 변수.
   "a destructured env": `const { env } = process;\nenv.SETTING = "1";\n`,
   "a renamed destructured env from globalThis": `const { env: variables } = globalThis.process;\nconst name = "SETTING";\ndelete variables[name];\n`,
   "a variable holding process.env": `const env = process.env;\nReflect.set(env, "SETTING", "1");\n`,
   "a variable holding process": `const proc = process;\nproc.env.SETTING = "1";\n`,
-  // 대입 자리가 되는 다른 문법: 반복의 대상, 구조 분해 대입.
   "a for-of target": `for (process.env.SETTING of ["1"]) break;\n`,
   "a for-in target": `for (process.env.SETTING in { a: 1 }) break;\n`,
   "an array destructuring target": `[process.env.SETTING] = ["1"];\n`,
   "an object destructuring target": `({ value: process.env.SETTING } = { value: "1" });\n`,
-  // process 자신의 env 속성을 바꾸는 호출.
   "Reflect.set on process": `Reflect.set(process, "env", {});\n`,
   "Reflect.deleteProperty on process": `Reflect.deleteProperty(process, "env");\n`,
   "Object.defineProperty on process": `Object.defineProperty(process, "env", { value: {} });\n`,
   "Object.defineProperties on process": `Object.defineProperties(process, { env: { value: {} } });\n`,
   "Object.assign on process": `Object.assign(process, { env: {} });\n`,
-  // 판정 조건 시험: 여러 항목을 한 번에 정의하는 호출.
   "Object.defineProperties on env": `Object.defineProperties(process.env, { SETTING: { value: "1" } });\n`,
 };
 
@@ -2226,7 +2063,6 @@ for (const [shape, code] of Object.entries(envChanges))
         [["tests/no-process-env-change", "change"]],
         place
       );
-      // 메시지가 이유와 대안(stub과 복원, 자식 환경, globalSetup이 넘기는 값)을 알려 준다.
       assert.match(message.message, /원래 값을 잃고/);
       assert.match(message.message, /vi\.stubEnv/);
       assert.match(message.message, /vi\.unstubAllEnvs/);
@@ -2237,26 +2073,18 @@ for (const [shape, code] of Object.entries(envChanges))
 
 test("test code may read process.env, stub it, build a child's environment from it and change values of the same names that are not it", async () => {
   const allowed = [
-    // 읽기와 runner의 stub·복원.
     `export const home = process.env.HOME;\nexport const has = "PATH" in process.env;\n`,
     `import { onTestFinished, vi } from "vitest";\nvi.stubEnv("SETTING", "1");\nonTestFinished(() => {\n  vi.unstubAllEnvs();\n});\n`,
-    // 자식에 줄 환경은 새 객체로 만들고 그 객체를 바꾼다.
     `const env = { ...process.env, SETTING: "1" };\nenv.OTHER = "2";\ndelete env.PATH;\nObject.assign(env, { MORE: "3" });\nexport { env };\n`,
-    // 다른 객체의 env 속성.
     `const options = { env: {} };\noptions.env = { SETTING: "1" };\noptions.env.SETTING = "2";\n`,
-    // 같은 이름의 지역 값·매개변수(그림자 바인딩).
     `const process = { env: {} };\nprocess.env.SETTING = "1";\ndelete process.env.SETTING;\n`,
     `export function set(process, env) {\n  process.env.SETTING = "1";\n  env.SETTING = "1";\n  Object.assign(env, {});\n}\n`,
     `const globalThis = { process: { env: {} } };\nglobalThis.process.env.SETTING = "1";\n`,
-    // 다른 모듈의 env, 다른 객체에서 꺼낸 env, 다른 이름의 속성.
     `import { env } from "./config.js";\nenv.SETTING = "1";\n`,
     `const config = { env: {} };\nconst { env } = config;\nenv.SETTING = "1";\n`,
     `const { argv } = process;\nargv[0] = "node";\ndelete argv[1];\n`,
-    // 바꾸지 않는 메서드는 계산된 이름이어도 짚지 않는다.
     `export const keys = Object["keys"](process.env);\nexport const has = Reflect["has"](process.env, "PATH");\n`,
-    // process의 다른 속성을 바꾸거나 env를 읽기만 하는 호출.
     `Reflect.set(process, "exitCode", 1);\nObject.assign(process, { title: "x" });\nexport const env = Reflect.get(process, "env");\n`,
-    // 새 값을 다시 받은 변수는 더는 process.env가 아니다.
     `let env = process.env;\nenv = { ...env };\nenv.SETTING = "1";\n`,
   ];
   for (const code of allowed)
@@ -2279,13 +2107,12 @@ test("code outside tests may set process.env", async () => {
   );
 });
 
-/** 기다리지 않은 Promise 규칙(타입 정보)의 메시지만. */
 const promiseRules = [
   "@typescript-eslint/no-floating-promises",
   "@typescript-eslint/no-misused-promises",
 ];
 
-// 타입 정보는 TypeScript 프로젝트에 든 파일에만 생기므로 있는 시험 파일 자리를 빌린다. 서버·화면·패키지·E2E.
+// 타입 정보는 TypeScript 프로젝트에 든 파일에만 생기므로 있는 시험 파일 자리를 빌린다.
 const promisePlaces = Object.freeze([
   "apps/server/test/main.test.ts",
   "apps/web/src/live-refresh.test.ts",
@@ -2295,7 +2122,6 @@ const promisePlaces = Object.freeze([
   "apps/web/e2e/support/organization.ts",
 ]);
 const isE2E = (place) => place.startsWith("apps/web/e2e/");
-// 러너마다 같은 모양을 쓴다. E2E는 Playwright, 나머지는 Vitest의 expect다.
 const promiseHead = (place) =>
   `import { expect } from "${isE2E(place) ? "@playwright/test" : "vitest"}";\nimport http from "node:http";\ndeclare const reply: Promise<number>;\ndeclare function work(): Promise<void>;\nexport {};\n`;
 const e2eOnly = `import type { Locator } from "@playwright/test";\ndeclare const status: Locator;\n`;
@@ -2349,7 +2175,6 @@ test("tests may not leave a promise unawaited, drop it with void, or hand an asy
         `${place}: ${shape}`
       );
     }
-  // Playwright의 web-first 단언을 기다리지 않은 모양.
   for (const place of promisePlaces.filter(isE2E))
     for (const code of [
       `expect(status).toHaveText("저장됨");\n`,
@@ -2371,13 +2196,9 @@ test("tests may await, return, collect or later await a promise and hand failure
     `await expect(reply).resolves.toBe(1);\nawait expect.poll(() => 1).toBe(1);\nawait work();\n`,
     `export function started() {\n  return work();\n}\nexport const arrow = () => work();\n`,
     `await Promise.all([work(), work()]);\n`,
-    // 먼저 시작해 두고 뒤에서 기다린다.
     `const later = work();\nawait reply;\nawait later;\n`,
-    // 나중에 기다릴 Promise의 표시.
     `import { awaitedLater } from "@babojubot/process/test-cleanup";\nconst exited = awaitedLater(work());\nawait exited;\n`,
-    // 실패를 받는 처리기가 있다.
     `reply.then(\n  (value) => value,\n  (error: unknown) => {\n    throw error;\n  }\n);\n`,
-    // 가짜 서버의 실패는 요청한 쪽에 응답으로 돌려준다.
     `import { answering } from "@babojubot/runtime/testing";\nhttp.createServer(\n  answering(async (_req, res) => {\n    await work();\n    res.end();\n  })\n);\n`,
   ];
   for (const code of allowed)
@@ -2401,7 +2222,6 @@ test("tests may await, return, collect or later await a promise and hand failure
     );
 });
 
-/** 빈 처리기로 거절 버리기 규칙의 메시지만. */
 const droppedRules = ["tests/no-dropped-rejection"];
 const droppedHead = `declare const p: Promise<number>;\ndeclare const failures: unknown[];\nexport {};\n`;
 
@@ -2420,25 +2240,22 @@ test("tests may not end a rejection handler normally without looking at the erro
     "a declared empty function": `function ignore() {}\np.catch(ignore);\n`,
     "a catch on a promise another function keeps": `export function keep(q: Promise<number>) {\n  q.catch(() => {});\n  failures.push(q);\n}\n`,
     "a catch on a promise only an inner function returns": `export function keep(q: Promise<number>) {\n  q.catch(() => {});\n  return () => {\n    return q;\n  };\n}\n`,
-    // 값으로 써도 같다: 처리기가 받은 오류를 보지 않고 정상으로 끝나면 모든 거절이 그 값이 된다.
     "a used catch returning undefined": `export const value = await p.catch(() => undefined);\n`,
     "a catch turning every rejection into a value": `export const value = await p.catch(() => "aborted");\n`,
     "a caught value kept in a variable that is read": `const settled = p.catch(() => 0);\nexport const value = await settled;\n`,
-    // 오류를 받지 않은 채 다른 일을 하거나, 받은 오류를 로그로만 남겨도 같다.
     "a catch calling something without the error": `declare function look(): void;\nawait p.catch(() => {\n  look();\n});\n`,
     "a catch that only logs the error": `p.catch((error: unknown) => {\n  console.warn(error);\n});\n`,
     "a catch that logs the error and returns a value": `export const value = await p.catch((error: unknown) => {\n  console.warn(error);\n  return 0;\n});\n`,
-    // try/catch의 catch 절도 같다.
     "an empty catch clause": `export async function read() {\n  try {\n    await p;\n  } catch {}\n}\n`,
     "a catch clause calling something without the error": `declare function look(): void;\nexport async function read() {\n  try {\n    await p;\n  } catch (error) {\n    look();\n  }\n}\n`,
     "a catch clause returning a value": `export async function read() {\n  try {\n    return await p;\n  } catch {\n    return 0;\n  }\n}\n`,
-    // 받은 오류를 조건으로만 묻고 다시 던지지 않으면 어느 길이든 정상으로 끝나, 물은 종류 밖의 거절도 이행이 된다(#307 변경분 점검).
+    // 받은 오류를 조건으로만 묻고 다시 던지지 않으면 어느 길이든 정상으로 끝나, 물은 종류 밖의 거절도 이행이 된다.
     "a catch that asks the kind and returns": `declare function missing(error: unknown): boolean;\np.catch((error: unknown) => {\n  if (missing(error)) return;\n});\n`,
     "a catch that turns each kind into a value": `declare function missing(error: unknown): boolean;\nexport const value = await p.catch((error: unknown) => (missing(error) ? "missing" : "other"));\n`,
     "a catch clause that asks the kind and returns": `declare function missing(error: unknown): boolean;\nexport async function read() {\n  try {\n    return await p;\n  } catch (error) {\n    if (missing(error)) return 0;\n    return 1;\n  }\n}\n`,
     // console에 남기는 글 안에서 다른 호출로 읽어도 로그로만 남긴 것이다.
     "a catch that logs the error through a call": `declare function codeOf(error: unknown): string;\np.catch((error: unknown) => {\n  console.warn(\`failed: \${codeOf(error)}\`);\n});\n`,
-    // 오류를 통째로 받지 않고 구조 분해로 받으면 받은 오류를 다시 던지지 못해, 꺼낸 칸 밖의 거절이 정상으로 끝난다(#307 외부 리뷰 2회차 TH-6).
+    // 오류를 통째로 받지 않고 구조 분해로 받으면 받은 오류를 다시 던지지 못해, 꺼낸 칸 밖의 거절이 정상으로 끝난다.
     "a catch clause taking the error apart": `export async function read() {\n  try {\n    await p;\n  } catch ({ code }) {\n    if (code === "ENOENT") return;\n  }\n}\n`,
     "a catch taking the error apart": `export const value = await p.catch(({ code }: { code?: string }) => code);\n`,
     "a catch clause taking the error apart and throwing anew": `export async function read() {\n  try {\n    await p;\n  } catch ({ code }) {\n    if (code === "ENOENT") return;\n    throw new Error(String(code));\n  }\n}\n`,
@@ -2452,14 +2269,11 @@ test("tests may not end a rejection handler normally without looking at the erro
         [["tests/no-dropped-rejection", "dropped"]],
         `${place}: ${shape}`
       );
-      // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /awaitedLater/);
     }
 });
 
-// Playwright의 `behavior: "ignoreErrors"`는 떼어 낸 route 처리기가 그 뒤 낸 오류를 Playwright가 버리게 한다. 오류를 버리는 일을 시험
-// 코드에서 라이브러리 옵션으로 옮긴 것이라 같은 종류다(#307 외부 리뷰 2회차 SPEC-2). Playwright가 선언한 메서드인지는 타입으로 보고,
-// 옵션은 글자 그대로 적은 "wait"·"default"만 받는다(그 밖의 값·변수·펼친 객체·계산한 이름은 판정할 수 없다).
+// Playwright의 `behavior: "ignoreErrors"`는 떼어 낸 route 처리기가 그 뒤 낸 오류를 Playwright가 버리게 한다.
 test("an E2E may not have Playwright drop the errors of the handlers it takes off", async () => {
   const found = {
     "a page dropping handler errors": `await page.unrouteAll({ behavior: "ignoreErrors" });\n`,
@@ -2482,7 +2296,6 @@ test("an E2E may not have Playwright drop the errors of the handlers it takes of
         [["tests/no-dropped-rejection", "handlerErrorsDropped"]],
         `${place}: ${shape}`
       );
-      // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, /wait/);
     }
   const allowed = [
@@ -2490,7 +2303,6 @@ test("an E2E may not have Playwright drop the errors of the handlers it takes of
     `await page.unrouteAll({ behavior: "wait" });\n`,
     `await context.unrouteAll({ "behavior": "default" });\n`,
     `await page.unroute("**/api/**");\n`,
-    // Playwright가 선언하지 않은 같은 이름의 메서드는 Playwright 옵션이 아니다.
     `declare const fake: { unrouteAll(options: { behavior: string }): Promise<void> };\nawait fake.unrouteAll({ behavior: "ignoreErrors" });\n`,
   ];
   for (const code of allowed)
@@ -2528,7 +2340,6 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     "a used value of a catch rethrowing in one branch": `export const value = await p.catch((error: unknown) => {\n  if (error instanceof TypeError) throw error;\n});\n`,
     // 넘기는 조건이 받은 오류를 보지 않으면 그 동안의 모든 거절을 넘긴다.
     "a return under a condition that does not read the error": `let stopping = false;\nexport const stop = () => {\n  stopping = true;\n};\np.catch((error: unknown) => {\n  if (stopping) return;\n  throw error;\n});\n`,
-    // try/catch의 catch 절도 같다.
     "a catch clause rethrowing in one branch": `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (error instanceof TypeError) throw error;\n  }\n}\n`,
     // 판정할 수 있는 모양은 받은 오류를 그 자리에서 종류로 확인한 조건 하나다. 다른 조건과의 `||`, const에 담은 확인(부정이든 긍정이든),
     // 겹친 if 안의 return, 오류 문구 확인은 판정할 수 없다.
@@ -2544,7 +2355,7 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     "a return under a method call taking the error": `p.catch((error: unknown) => {\n  if (failures.push(error)) return;\n  throw error;\n});\n`,
     "a return when the error has no code": `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code == null) return;\n  throw error;\n});\n`,
     "a rethrow only when the error has a code": `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code != null) throw error;\n});\n`,
-    // 받은 오류를 자기 자신과 견주면 언제나 참이라 종류 확인이 아니다(#307 외부 리뷰 2회차 TH-5).
+    // 받은 오류를 자기 자신과 견주면 언제나 참이라 종류 확인이 아니다.
     "a return under a comparison of the error with itself": `p.catch((error: unknown) => {\n  if (error === error) return;\n  throw error;\n});\n`,
     "a rethrow under a comparison of the error with itself": `p.catch((error: unknown) => {\n  if (error !== error) throw error;\n});\n`,
   };
@@ -2556,21 +2367,16 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
         `${place}: ${shape}`
       );
   const allowed = [
-    // 기대한 한 종류만 넘기고 나머지는 마지막 문에서 다시 던진다.
     `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code === "ENOENT") return;\n  throw error;\n});\n`,
-    // 종류는 이름·판정 호출로도 확인한다. 넘기는 길은 값을 돌려줘도 된다.
     `export const value = await p.catch((error: unknown) => {\n  if ((error as Error).name === "AbortError") return "aborted";\n  throw error;\n});\n`,
     `declare function aborted(error: unknown): boolean;\nexport const value = await p.catch((error: unknown) => {\n  if (aborted(error)) return "aborted";\n  throw error;\n});\n`,
-    // 감싼 오류(`cause`)를 판정 호출에 넘기거나, 오류를 받는 호출의 값을 글자와 견줘도 종류 확인이다.
     `declare function hasCode(...codes: string[]): (error: unknown) => boolean;\np.catch((error: unknown) => {\n  if (hasCode("EPERM")((error as Error).cause)) return;\n  throw error;\n});\n`,
     `declare function codeOf(error: unknown): string | undefined;\np.catch((error: unknown) => {\n  if (codeOf(error) === "ESRCH") return;\n  throw error;\n});\n`,
-    // 반복 안의 catch 절은 확인한 종류에서 다음 차례로 넘어가도 된다.
     `export async function read() {\n  for (const _ of [1, 2]) {\n    try {\n      await p;\n    } catch (error) {\n      if (error instanceof TypeError) continue;\n      throw error;\n    }\n  }\n}\n`,
     // 모든 길에서 던지면 오류를 읽지 않아도 거절을 이행으로 바꾸지 않는다.
     `p.catch(() => {\n  throw new Error("timed out");\n});\n`,
-    // 받은 오류를 값으로 넘겨 단언한다.
     `export const outcome = await p.then(\n  () => undefined,\n  (error: unknown) => error\n);\n`,
-    // catch 절도 기대한 한 종류만 넘기고 마지막 문에서 다시 던지면 된다. 던지지 않고 처리하는 catch 절은 이 판정이 아니다.
+    // 던지지 않고 처리하는 catch 절은 이 판정이 아니다.
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if ((error as { code?: string }).code === "ENOENT") return;\n    throw error;\n  }\n}\n`,
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    failures.push(error);\n  }\n}\n`,
     // 마지막 문이 늘 다시 던지면 그 앞의 조건부 throw는 던지지 않는 길을 만들지 않는다.
@@ -2579,7 +2385,6 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
     `p.catch((error: unknown) => {\n  if ((error as { code?: string }).code !== "ENOENT") throw error;\n});\n`,
     `export async function read() {\n  try {\n    await p;\n  } catch (error) {\n    if (!(error instanceof TypeError)) throw error;\n  }\n  await p;\n}\n`,
     `export async function read(expected: unknown) {\n  try {\n    await p;\n  } catch (error) {\n    if (expected === undefined || (error !== expected && !(error instanceof Error && error.cause === expected))) throw error;\n  }\n}\n`,
-    // 글자 목록의 includes로 종류를 확인해도 된다.
     `declare function endingOf(error: unknown): string;\np.catch((error: unknown) => {\n  if (["stopped: SIGKILL", "stopped: SIGTERM"].includes(endingOf(error))) return;\n  throw error;\n});\n`,
     // 알려진 오류 목록에 그 오류 자신이 있는지 보는 것은 그 오류와의 `===`와 같다.
     `declare const injected: unknown[];\np.catch((error: unknown) => {\n  if (injected.includes(error)) return;\n  throw error;\n});\n`,
@@ -2597,18 +2402,15 @@ test("tests may not drop a rejection through an unread variable, a chain, an awa
 
 test("tests may handle the error they catch or mark a promise they hand back for a later wait", async () => {
   const allowed = [
-    // 오류를 받아 남기거나 다시 던진다.
     `p.catch((error: unknown) => {\n  failures.push(error);\n});\n`,
     `p.catch((error: unknown) => {\n  throw new Error("failed", { cause: error });\n});\n`,
     `p.then(undefined, (error: unknown) => failures.push(error));\n`,
-    // 같은 Promise를 그대로 돌려줘 나중에 기다리게 한다(awaitedLater).
     `export function awaitedLater<T>(promise: Promise<T>) {\n  promise.catch(() => {});\n  return promise;\n}\n`,
     `export const mark = <T,>(promise: Promise<T>) => {\n  promise.catch(() => {});\n  return promise;\n};\n`,
     // 돌려주는 객체에 같은 Promise를 넣어도 부른 쪽이 그 거절을 받는다.
     `export function watch(q: Promise<number>) {\n  let settled = false;\n  const done = () => {\n    settled = true;\n  };\n  q.then(done, done);\n  return { q, settled: () => settled };\n}\n`,
     // 오류를 남기고 실패 코드로 프로세스를 끝내면 정상으로 끝나지 않는다.
     `p.then(undefined, (error: unknown) => {\n  console.error("failed", error);\n  process.exit(1);\n});\n`,
-    // 실패를 받지 않는 finally.
     `p.finally(() => {});\n`,
   ];
   for (const code of allowed)
@@ -2631,7 +2433,6 @@ test("code outside tests may drop a rejection", async () => {
   );
 });
 
-/** 화면 상태 한 번 읽기 규칙의 메시지만. */
 const oneShotRules = ["tests/no-one-shot-ui-read"];
 const oneShotHead = `import { expect, type Locator, type Page } from "@playwright/test";\ndeclare const page: Page;\ndeclare const box: Locator;\nexport {};\n`;
 
@@ -2733,7 +2534,6 @@ test("an E2E may not assert a UI state it read once from a locator", async () =>
       "isChecked",
       "toBeChecked",
     ],
-    // 변수에 담아 읽는 우회.
     "a read kept in a variable": [
       `const checked = await box.isChecked();\nexpect(checked).toBe(true);\n`,
       "isChecked",
@@ -2749,7 +2549,6 @@ test("an E2E may not assert a UI state it read once from a locator", async () =>
       "count",
       "toHaveCount",
     ],
-    // 같은 파일의 도움 함수로 감싸는 우회.
     "a helper returning a read": [
       `const idOf = (l: Locator) => l.getAttribute("id");\nexpect(await idOf(box)).toBe("x");\n`,
       "getAttribute",
@@ -2777,7 +2576,6 @@ test("an E2E may not assert a UI state it read once from a locator", async () =>
         `${place}: ${shape}`
       );
       assert.match(message.message, new RegExp(`${method}\\(\\)`), shape);
-      // 메시지가 대안과 기준 문서의 절을 알려 준다.
       assert.match(message.message, new RegExp(matcher), shape);
       assert.match(message.message, /expect\.poll/);
     }
@@ -2801,11 +2599,9 @@ test("an E2E may not assert a UI state it read once and handed to a then callbac
 test("an E2E may wait with web-first assertions, compare against a value read before an action, and read inside a retried block", async () => {
   const allowed = [
     `await expect(box).toBeChecked();\nawait expect(box).toHaveAttribute("id", /.+/);\nawait expect(box).toHaveCount(2);\nawait expect(page).toHaveTitle("홈");\n`,
-    // 동작 전에 읽은 순간 값은 기대값 자리에 둔다.
     `const before = await box.isChecked();\nawait box.click();\nawait expect(box).toBeChecked({ checked: !before });\n`,
     `const loaded = await box.count();\nawait expect.poll(() => box.count()).toBeGreaterThan(loaded);\n`,
     `await expect(box).toHaveAttribute("aria-controls", (await box.getAttribute("id"))!);\n`,
-    // 다시 시도하는 자리 안에서 읽고 단언한다.
     `await expect.poll(async () => (await box.textContent())?.trim()).toBe("x");\n`,
     `await expect(async () => {\n  expect(await box.count()).toBe(1);\n}).toPass();\n`,
     `const check = async () => {\n  const n = await box.count();\n  expect(n).toBe(1);\n};\nawait expect(check).toPass();\n`,
@@ -2814,7 +2610,6 @@ test("an E2E may wait with web-first assertions, compare against a value read be
     `await expect\n  .poll(async () => {\n    const n = await box.count();\n    expect(n).toBeGreaterThan(0);\n    return n;\n  })\n  .toBe(2);\n`,
     // 흐름을 가르는 읽기, 단언하지 않는 읽기.
     `if ((await box.getAttribute("aria-expanded")) !== "true") await box.click();\nconst name = await box.textContent();\nawait page.getByRole("link", { name: name! }).click();\n`,
-    // Playwright locator가 아닌 같은 이름의 메서드.
     `const fake = { count: async () => 1, isChecked: async () => true };\nexpect(await fake.count()).toBe(1);\nexpect(await fake.isChecked()).toBe(true);\n`,
   ];
   for (const code of allowed)
@@ -2829,7 +2624,6 @@ test("an E2E may wait with web-first assertions, compare against a value read be
 test("test code may not end a start on a fixed time or count event loop turns in a row", async () => {
   /** @type {Record<string, [string, string]>} */
   const found = {
-    // 중단 시한의 이유로 거절되기를 기대한다.
     "an expected timeout": [
       `await expect(server.start(AbortSignal.timeout(200))).rejects.toMatchObject({ name: "TimeoutError" });\n`,
       "abortAfter",
@@ -2846,7 +2640,6 @@ test("test code may not end a start on a fixed time or count event loop turns in
       `await assert.rejects(server.start(AbortSignal.timeout(200)), { name: "AbortError" });\n`,
       "abortAfter",
     ],
-    // 잇달아 차례 넘기기.
     "two zero timers in a row": [
       `await new Promise((r) => setTimeout(r, 0));\nawait new Promise((r) => setTimeout(r, 0));\n`,
       "turns",
@@ -2871,11 +2664,8 @@ test("test code may not end a start on a fixed time or count event loop turns in
 
 test("test code may bound a wait with a timed signal, expect another failure under it, and take a single turn", async () => {
   const allowed = [
-    // 성공을 기다리는 상한, 다른 이유의 거절을 기대하는 상한.
     `await expect(check(AbortSignal.timeout(10_000))).resolves.toBeUndefined();\nawait expect(check(AbortSignal.timeout(10_000))).rejects.toThrow(/not on this computer/);\nawait expect(check(AbortSignal.timeout(10_000))).rejects.toThrow();\n`,
-    // 신호를 받은 뒤 중단한다.
     `const scene = new AbortController();\nconst starting = server.start(scene.signal);\nawait arrived;\nscene.abort(new Error("stop"));\nawait expect(starting).rejects.toThrow("stop");\n`,
-    // 같은 이름의 지역 AbortSignal.
     `const AbortSignal = { timeout: (ms: number) => ms };\nawait expect(start(AbortSignal.timeout(1))).rejects.toMatchObject({ name: "TimeoutError" });\n`,
     // 차례 하나, 사이에 다른 일이 있는 차례.
     `await new Promise((r) => setImmediate(r));\nexpect(done).toBe(false);\nawait new Promise((r) => setImmediate(r));\n`,
@@ -2889,8 +2679,7 @@ test("test code may bound a wait with a timed signal, expect another failure und
       );
 });
 
-// JS 시험(node:test·가짜 서버)도 타입 정보로 본다. scripts는 그 폴더의 tsconfig.json, 시험 폴더의 .mjs는 기본 프로젝트다. agent 도구의
-// 시험은 TypeScript다(scripts/script-lint-rules.test.mjs가 Promise 규칙을 본다).
+// agent 도구의 시험은 TypeScript라 scripts/script-lint-rules.test.mjs가 Promise 규칙을 본다.
 const jsPromisePlaces = [
   "scripts/gh-post.test.mjs",
   "scripts/live/processes.test.mjs",
@@ -2899,7 +2688,6 @@ const jsPromisePlaces = [
 ];
 const jsPromiseHead = `import assert from "node:assert/strict";\nimport { describe, test } from "node:test";\nasync function work() {}\n`;
 
-/** 다른 기다림보다 먼저 만든 Promise 규칙(타입 정보)의 메시지만. */
 const markRules = ["tests/no-unmarked-later-await"];
 
 test("tests may not make a promise, wait for something else and only then wait for it, unless they mark it with awaitedLater", async () => {
@@ -2916,7 +2704,6 @@ test("tests may not make a promise, wait for something else and only then wait f
     // 결과를 받지 않는 호출의 인자로 넣는 것은 넘김이 아니다.
     "a promise passed to a call that does not take its result": `const answer = work();\nconst seen = (value: unknown) => value !== undefined;\nseen(answer);\nawait work();\nawait answer;\n`,
     "a promise checked with expect before another wait": `const answer = work();\nexpect(answer).toBeDefined();\nawait work();\nawait answer;\n`,
-    // 구조 분해한 이름, 거절할 수 있는 withResolvers도 같다.
     "a destructured promise": `const [answer] = [work()];\nawait work();\nawait answer;\n`,
     "a withResolvers whose reject is handed out": `const settle = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => settle.reject(new Error("exit")));\nawait work();\nawait settle.promise;\n`,
     "a destructured withResolvers with its reject": `const { promise, reject } = Promise.withResolvers<void>();\nprocess.once("beforeExit", () => reject(new Error("exit")));\nawait work();\nawait promise;\n`,
@@ -2960,7 +2747,6 @@ test("tests may not make a promise, wait for something else and only then wait f
         [["tests/no-unmarked-later-await", "unmarked"]],
         `${place}: ${shape}`
       );
-  // JS 시험도 타입 정보로 본다.
   assert.deepEqual(
     await idsOf(
       `import { once } from "node:events";\nimport { spawn } from "node:child_process";\nconst child = spawn("node");\nconst exited = once(child, "exit");\nawait once(child, "spawn");\nawait exited;\n`,
@@ -2983,7 +2769,6 @@ test("tests may not make a promise, wait for something else and only then wait f
     // reject를 쓰지 않는 withResolvers는 거절할 수 없는 gate다.
     `const gate = Promise.withResolvers<void>();\nawait work();\ngate.resolve();\nawait gate.promise;\n`,
     `const { promise, resolve } = Promise.withResolvers<void>();\nawait work();\nresolve();\nawait promise;\n`,
-    // 결과를 받는 호출(Promise.all, expect(…).rejects)로 넘긴 뒤에는 다른 것을 기다려도 된다.
     `const answer = work();\nconst both = Promise.all([answer, work()]);\nawait both;\n`,
     // allSettled는 결과로 받고, 다른 값이 거절만 하는 race(시한)는 그 Promise로 끝난다.
     `const answer = work();\nawait Promise.allSettled([answer, work()]);\nawait work();\n`,
@@ -3006,7 +2791,6 @@ test("tests may not make a promise, wait for something else and only then wait f
     `const expired = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("late")), 1000));\nconst answer = work();\nawait Promise.race([answer, expired]);\nawait work();\n`,
     // Promise의 실행기는 그 자리에서 돈다.
     `export function unless<T>(until: Promise<T>) {\n  return new Promise<T>((resolve, reject) => {\n    until.then(resolve, reject);\n  });\n}\n`,
-    // 받은 Promise를 다른 기다림보다 먼저 넘기면 된다.
     `export async function both(exited: Promise<void>) {\n  await Promise.all([exited, work()]);\n  await work();\n}\n`,
     // 값 없이 이행한 Promise는 거절할 수 없다.
     `let pending = Promise.resolve();\nawait work();\nawait pending;\npending = Promise.resolve();\n`,
@@ -3082,7 +2866,6 @@ test("JS tests may not leave a promise unawaited either, while node:test's own t
     );
 });
 
-/** awaitedLater 규칙의 메시지만. */
 const laterRules = ["tests/no-unawaited-later"];
 const laterImport = `import { awaitedLater } from "@babojubot/process/test-cleanup";\n`;
 const laterHead = `const p = Promise.resolve(1);\nconst use = (value) => value;\nconst child = {};\n`;
@@ -3147,13 +2930,12 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
       `${laterImport}${laterHead}const key = "exited";\nchild[key] = awaitedLater(p);\nawait child[key];\n`,
       "notAwaited",
     ],
-    // 출처로 판정한다: 다른 이름, 상대 경로, 이름공간, 다시 받은 const.
     "an aliased import": [
       `import { awaitedLater as later } from "@babojubot/process/test-cleanup";\n${laterHead}later(p);\n`,
       "notStored",
     ],
     // 상대 경로로 가져온 것은 자리마다 실제 test-cleanup.ts를 가리키는 경로로 아래 "awaitedLater is told by the file it comes from"이
-    // 본다. 모든 자리에 같은 `../test-cleanup.ts`를 쓰면 다른 파일을 가리킨다(경로 철자로 보던 판정이 받던 모양, #266 리뷰 SPEC-5).
+    // 본다. 모든 자리에 같은 `../test-cleanup.ts`를 쓰면 다른 파일을 가리킨다.
     "a namespace import": [
       `import * as cleanup from "@babojubot/process/test-cleanup";\n${laterHead}cleanup.awaitedLater(p);\n`,
       "notStored",
@@ -3166,7 +2948,6 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
       `${laterImport}${laterHead}[p].map(awaitedLater);\n`,
       "notCalled",
     ],
-    // 출처는 이름공간에서 꺼낸 const, 구조 분해, 이름공간의 별칭, 동적 가져오기까지 따라간다(#269).
     "a const taken from the namespace": [
       `import * as cleanup from "@babojubot/process/test-cleanup";\n${laterHead}const mark = cleanup.awaitedLater;\nmark(p);\n`,
       "notStored",
@@ -3183,12 +2964,10 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
       `${laterHead}const { awaitedLater } = await import("@babojubot/process/test-cleanup");\nawaitedLater(p);\n`,
       "notStored",
     ],
-    // 출처로 본다: 이름공간에서 꺼낸 이름의 const 별칭(#266 리뷰 SPEC-4).
     "a const alias of a name taken from the namespace": [
       `import * as cleanup from "@babojubot/process/test-cleanup";\n${laterHead}const { awaitedLater } = cleanup;\nconst mark = awaitedLater;\nmark(p);\n`,
       "notStored",
     ],
-    // 공용 가져오기 판정: require·createRequire에서 꺼낸 이름도 같다(#266 리뷰 SPEC-1).
     "a name taken from a renamed createRequire": [
       `import { createRequire as make } from "node:module";\nconst load = make(import.meta.url);\nconst { awaitedLater: mark } = load("@babojubot/process/test-cleanup");\n${laterHead}mark(p);\n`,
       "notStored",
@@ -3233,7 +3012,6 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
       `${laterImport}import * as fsp from "node:fs/promises";\n${laterHead}const later = awaitedLater(p);\nawait fsp.readFile(later);\n`,
       "notAwaited",
     ],
-    // 결과를 받는 자리는 인자 위치까지 맞아야 한다. 조합 함수는 첫 인자 배열만, expect는 첫 인자만, 가져온 도움은 첫 인자만 받는다(#272 외부 리뷰 F1).
     "a second argument of Promise.all": [
       `${laterImport}${laterHead}const later = awaitedLater(p);\nawait Promise.all([], later);\n`,
       "notAwaited",
@@ -3307,7 +3085,6 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
       `${laterImport}${laterHead}const later = awaitedLater(p);\nconst wait = async (value) => {\n  if (Math.random() > 0.5) await value;\n};\nawait wait(later);\n`,
       "awaitedInBranch",
     ],
-    // 실행되지 않는 기다림은 기다림이 아니다(#286 항목 21): 아무도 부르지 않는 함수 안, 그런 함수만 부르는 함수 안, 조기 return 뒤.
     "an await in a function nobody calls": [
       `${laterImport}${laterHead}const later = awaitedLater(p);\nconst never = async () => {\n  await later;\n};\n`,
       "notAwaited",
@@ -3316,7 +3093,7 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
       `${laterImport}${laterHead}const later = awaitedLater(p);\nasync function inner() {\n  await later;\n}\nconst outer = () => inner();\n`,
       "notAwaited",
     ],
-    // 함수를 읽기만 하는 것(인자로 넘기기·다른 이름에 담기)은 부르는 것이 아니다. 넘겨받은 쪽이 부르는지는 모른다(#291 외부 리뷰 1회차 STD-2).
+    // 함수를 읽기만 하는 것(인자로 넘기기·다른 이름에 담기)은 부르는 것이 아니다. 넘겨받은 쪽이 부르는지는 모른다.
     "an await in a function that is only logged": [
       `${laterImport}${laterHead}const later = awaitedLater(p);\nconst never = async () => {\n  await later;\n};\nconsole.log(never);\n`,
       "notAwaited",
@@ -3343,7 +3120,6 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
       `${laterImport}${laterHead}const later = awaitedLater(p);\nawait Promise.any([p, later]);\n`,
       "notAwaited",
     ],
-    // 한 분기에서만 부르는 함수 안의 기다림은 그 분기에서만 기다린다(#291 외부 리뷰 2회차 STD-3). 함수를 부르는 자리의 분기까지 본다.
     "an await in a function called in one branch": [
       `${laterImport}${laterHead}const later = awaitedLater(p);\nconst wait = async () => {\n  await later;\n};\nif (Math.random() > 0.5) await wait();\n`,
       "awaitedInBranch",
@@ -3357,7 +3133,7 @@ test("a promise marked with awaitedLater must be stored and awaited later in the
       "awaitedInBranch",
     ],
     // 다른 값이 거절만 하는 race·any도, 그 조합의 거절을 받아 성공으로 바꾸는 자리(expect(…).rejects, .catch, then의 거절 처리기,
-    // try/catch)에서는 시한의 거절로 끝나 표시한 Promise를 보지 않고 통과한다(#291 외부 리뷰 2회차 SPEC-1).
+    // try/catch)에서는 시한의 거절로 끝나 표시한 Promise를 보지 않고 통과한다.
     "a deadline race whose rejection an expect takes as success": [
       `${laterImport}${laterHead}const later = awaitedLater(p);\nawait expect(Promise.race([later, new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 1000))])).rejects.toThrow("late");\n`,
       "notAwaited",
@@ -3431,7 +3207,6 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
     `const later = awaitedLater(p);\nexport const read = () => later;\n`,
     // 대입 식의 값은 대입한 값이다: 한 번만 만들어 두는 stopped ??= stop()도 그 결과를 돌려준다.
     `const later = awaitedLater(p);\nlet stopped;\nconst stopOnce = async () => {\n  await Promise.race([later, ${rejectsLate}]);\n};\nexport const stop = () => (stopped ??= stopOnce());\n`,
-    // 속성은 같은 파일의 다른 함수에서 읽어 기다려도 된다.
     `child.exited = awaitedLater(p);\nexport async function wait() {\n  return await Promise.race([child.exited, ${rejectsLate}]);\n}\n`,
     `child.exited = awaitedLater(p);\nawait child.exited;\n`,
     // 같은 이름으로 넘겨받은 객체, 깊은 경로, this.
@@ -3443,19 +3218,17 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
     `const later = awaitedLater(p);\nfunction race(value) {\n  return Promise.race([value, ${rejectsLate}]);\n}\nawait race(later);\n`,
     // race·any는 다른 쪽이 거절만 할 수 있을 때(시한) 표시한 Promise의 결과를 받는다.
     `const later = awaitedLater(p);\nawait Promise.any([later, ${rejectsLate}]);\n`,
-    // 함수 안의 기다림은 그 함수를 부르거나 내보내거나 콜백으로 넘기면 된다.
     `const later = awaitedLater(p);\nconst run = async () => {\n  await later;\n};\nawait run();\n`,
     `const later = awaitedLater(p);\nexport async function run() {\n  await later;\n}\n`,
     `const later = awaitedLater(p);\ntest("waits", async () => {\n  await later;\n});\n`,
     `const later = awaitedLater(p);\nasync function inner() {\n  await later;\n}\nexport const outer = () => inner();\n`,
-    // 시한 race를 try에서 기다리고 catch에서 표시한 Promise를 다시 기다리면 모든 길이다(#291 외부 리뷰 2회차 SPEC-1).
+    // 시한 race를 try에서 기다리고 catch에서 표시한 Promise를 다시 기다리면 모든 길이다.
     `const later = awaitedLater(p);\ntry {\n  await Promise.race([later, ${rejectsLate}]);\n} catch {\n  await later.catch(() => undefined);\n}\n`,
     // 돌려준 함수(반환값, 반환하는 객체 식의 속성 값)는 내보내기처럼 받은 쪽이 부른다.
     `export function start() {\n  const later = awaitedLater(p);\n  const stop = async () => {\n    await later;\n  };\n  return { stop };\n}\n`,
     // 돌려주는 객체 식의 속성 값은 돌려준 것이다(받은 쪽이 기다린다).
     `export async function open() {\n  const later = awaitedLater(p);\n  await use(1);\n  return { later };\n}\n`,
     `export async function open() {\n  const later = awaitedLater(p);\n  await use(1);\n  return { ...child, closed: later };\n}\n`,
-    // 함수를 부르는 자리가 모든 분기를 덮으면 된다(#291 외부 리뷰 2회차 STD-3).
     `const later = awaitedLater(p);\nconst wait = async () => {\n  await later;\n};\nif (Math.random() > 0.5) await wait();\nelse await wait();\n`,
     // 경계(CODING_STANDARDS.md#assertions): 이름 없는 콜백은 넘겨받은 함수가 부른다고 본다. 그 함수가 부르지 않아도 lint는 세고, 리뷰가 본다.
     `const later = awaitedLater(p);\nconst ignore = () => undefined;\nignore(async () => {\n  await later;\n});\n`,
@@ -3463,14 +3236,13 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
     `import * as support from "./support.ts";\nconst later = awaitedLater(p);\nawait support.within(later, 1000);\n`,
     `const later = awaitedLater(p);\nawait expect(later).resolves.toBe(1);\n`,
     `const later = awaitedLater(p);\nawait later.finally(() => undefined);\n`,
-    // 모든 분기에서 기다리거나 분기 밖에서 기다리면 된다. try 블록 안의 기다림은 분기가 아니다.
+    // try 블록 안의 기다림은 분기가 아니다.
     `const later = awaitedLater(p);\nif (Math.random() > 0.5) await later;\nelse await Promise.all([later]);\n`,
     `const later = awaitedLater(p);\nif (Math.random() > 0.5) use(1);\nawait later;\n`,
     `const later = awaitedLater(p);\ntry {\n  await later;\n} finally {\n  use(1);\n}\n`,
     `const later = awaitedLater(p);\nswitch (Math.floor(Math.random() * 3)) {\n  case 0:\n  case 1:\n    await later;\n    break;\n  default:\n    await later;\n}\n`,
     `const later = awaitedLater(p);\nif (Math.random() > 0.5) {\n  if (Math.random() > 0.5) await later;\n  else await later;\n} else await later;\n`,
     `import { within } from "@babojubot/runtime/testing";\nconst later = awaitedLater(p);\nawait within(later, 1000);\n`,
-    // 가져온 이름을 지역 매개변수가 가리면 그 함수가 아니다(#266 리뷰 SPEC-4).
     `export function mark(awaitedLater, value) {\n  awaitedLater(value);\n}\n`,
   ];
   for (const code of allowed)
@@ -3480,7 +3252,6 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
         [],
         `${place}: ${code}`
       );
-  // 같은 이름의 지역 함수와 다른 모듈의 함수는 보지 않는다.
   for (const code of [
     `const awaitedLater = (x) => x;\nconst p = Promise.resolve(1);\nawaitedLater(p);\n`,
     `import { awaitedLater } from "./elsewhere.mjs";\nconst p = Promise.resolve(1);\nawaitedLater(p);\n`,
@@ -3493,9 +3264,6 @@ test("a promise marked with awaitedLater may be awaited, collected, expected, re
       );
 });
 
-// 가져온 도움이 돌려준 객체의 메서드(소유자의 `within`)도 다른 저장소 파일에 몸과 함께 선언했고 첫 인자를 Promise 타입으로 받으면
-// 가져온 도움처럼 기다림으로 센다(`tests/no-unmarked-later-await`와 같은 기준, 타입 정보가 있는 자리). 첫 인자가 아닌 자리(gate의
-// `arrived(…, unless)`: 도착과 겨루기만 한다)는 세지 않는다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
 test("a marked promise counts as awaited by the first argument of a repository helper's method, and only there", async () => {
   const place = "apps/server/test/main.test.ts";
   // 타입 정보를 쓰는 규칙과 함께 걸어 실제 lint처럼 타입 정보가 있는 자리로 검사한다(표시한 Promise라 그 규칙은 짚지 않는다).
@@ -3519,10 +3287,8 @@ test("a marked promise counts as awaited by the first argument of a repository h
   );
 });
 
-// 시한으로 끝날 수 있는 조합(다른 값이 거절만 하는 race·any, 가져온 저장소 도움)의 기다림은 함수로 뽑아도 직접 쓴 것과 같은
-// 판정이다(#291 외부 리뷰 3회차 SPEC-1): 함수 안의 기다림은 그 함수의 결과가 거절되는 것이라, 부르는 자리에서 그 결과를 받는 모양
-// (expect(…).rejects·.catch·then의 거절 처리기·allSettled·try/catch)까지 본다. 여러 단계로 감싼 함수, 그 자리에서 부르는 이름 없는
-// 함수, then의 처리기도 같다. 각 줄은 [직접 쓴 모양, 함수로 뽑은 모양들…, 기대: 짚는 문구 또는 null(통과)].
+// 함수 안의 기다림은 그 함수의 결과가 거절되는 것이라, 부르는 자리에서 그 결과를 받는 모양(expect(…).rejects·.catch·then의
+// 거절 처리기·allSettled·try/catch)까지 본다. 각 줄은 [직접 쓴 모양, 함수로 뽑은 모양들…, 기대한 메시지 종류 또는 null(통과)]이다.
 test("a deadline wait gets the same verdict written directly or moved into a local function", async () => {
   const race = `Promise.race([later, ${rejectsLate}])`;
   const pairs = [
@@ -3605,21 +3371,16 @@ test("a deadline wait gets the same verdict written directly or moved into a loc
   }
 });
 
-// 시험 규칙은 JS 기본 전역(Promise·Math·console·process 등)과 시험 도구(expect·assert·test)도 글자 이름이 아니라 출처로 본다(#266
-// 리뷰 SPEC-4): 별칭·다른 이름으로 가져와도 같고, 같은 이름의 지역 값으로 가리면 그것이 아니다.
 test("test rules tell globals and test tools by origin, not by name", async () => {
   const reported = [
-    // 다른 이름으로 가져온 expect로 경과 시간을 단언한다.
     [
       "tests/no-elapsed-time-assertion",
       `import { expect as check } from "vitest";\ncheck(Date.now() - started).toBeLessThan(5000);\n`,
     ],
-    // 별칭으로 받은 Promise로 잠든다.
     [
       "tests/no-fixed-time-wait",
       `const P = Promise;\nawait new P((resolve) => setTimeout(resolve, 50));\n`,
     ],
-    // 별칭으로 받은 process의 kill 실패를 넘긴다.
     [
       "tests/no-ignored-kill-error",
       `const proc = process;\ntry {\n  proc.kill(pid, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
@@ -3631,7 +3392,6 @@ test("test rules tell globals and test tools by origin, not by name", async () =
       assert.ok(messages.length > 0, `${place}: ${rule} not reported: ${code}`);
     }
   const kept = [
-    // 같은 이름의 지역 값은 그 전역·도구가 아니다.
     [
       "tests/no-elapsed-time-assertion",
       `const expect = (value) => ({ toBeLessThan: () => value });\nexpect(Date.now() - started).toBeLessThan(5000);\n`,
@@ -3654,16 +3414,14 @@ test("test rules tell globals and test tools by origin, not by name", async () =
       );
 });
 
-// 옛 이름 판정이 잡던 도구는 그 이름을 내보내는 모든 모듈에서 잡는다(#266 리뷰 SPEC-5). 같은 값을 다른 이름으로도 내놓는 곳
-// (vitest의 assert = chai.assert, Playwright의 test.expect = expect, node:test의 기본 내보내기 = test, node:timers의 promises =
-// timers/promises, node:console = 전역 console)은 공용 판정이 한 출처로 맞춘다.
+// 같은 값을 다른 이름으로도 내놓는 곳(vitest의 assert = chai.assert, Playwright의 test.expect = expect, node:test의 기본 내보내기 = test,
+// node:timers의 promises = timers/promises, node:console = 전역 console)은 공용 판정이 한 출처로 맞춘다.
 test("test rules see a tool under every name its module exports it", async () => {
   const kill = (log) =>
     `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  ${log}(error);\n}\n`;
   const shared = (runner) =>
     `let before;\n${runner}("changes", async () => {\n  before = await read();\n});\n${runner}("restores", async () => {\n  assert.equal(await read(), before);\n});\n`;
   const reported = [
-    // 리뷰의 재현: vitest의 assert로 경과 시간을 단언한다.
     [
       "tests/no-elapsed-time-assertion",
       `import { assert } from "vitest";\nconst started = Date.now();\nassert(Date.now() - started < 500);\n`,
@@ -3732,7 +3490,6 @@ test("test rules see a tool under every name its module exports it", async () =>
       assert.ok(messages.length > 0, `${place}: ${rule} not reported: ${code}`);
     }
   const kept = [
-    // 같은 이름의 지역 값은 그 도구가 아니다.
     [
       "tests/no-elapsed-time-assertion",
       `export function check(assert) {\n  assert(Date.now() - started < 500);\n}\n`,
@@ -3768,9 +3525,7 @@ test("test rules see a tool under every name its module exports it", async () =>
       );
 });
 
-// 출처로 판정하는 시험 규칙은 모두 같은 두 가지를 지킨다(#266 리뷰 SPEC-7·8·9): 같은 값에 닿는 접근 모양(정식 이름·이름 바꾼 가져오기·
-// const 별칭·이름공간 속성·구조 분해·require, 전역이면 별칭·구조 분해·전역 객체 속성)이 달라도 같은 판정을 내고, 같은 이름의 지역 값에는
-// 반대 판정을 낸다. 사례는 정식 이름으로 하나만 적고 모양은 scripts/lint-access-shapes.mjs가 만든다. `kept`면 정식 사례가 통과하는 사례다.
+// 사례는 정식 이름으로 하나만 적고 모양은 scripts/lint-access-shapes.mjs가 만든다. `kept`면 정식 사례가 통과하는 사례다.
 const shareState = (runner) =>
   `let shared;\n${runner}("first", () => {\n  shared = 1;\n});\n${runner}("second", () => {\n  expect(shared).toBe(1);\n});\n`;
 const hookCleanups = (hook) =>
@@ -3781,7 +3536,6 @@ const laterHeadImport = `import { awaitedLater } from "@babojubot/process/test-c
  *   use: (ref: string) => string, head?: string, local?: boolean, localSkipped?: string }>}
  */
 const originCases = [
-  // 대역의 hoisted 칸: 칸을 만드는 `vi.hoisted`와 대역을 거는 `vi.mock`을 각각 모든 접근 모양으로.
   {
     rule: "tests/hoisted-state-at-call",
     value: { module: "vitest", path: ["vi", "hoisted"] },
@@ -3799,7 +3553,6 @@ const originCases = [
     use: (r) =>
       `const state = hoisting.hoisted(() => ({ seen: [] }));\n${r}("node:fs/promises", async () => ({ open: async (file) => {\n  await work();\n  state.seen.push(file);\n} }));\n`,
   },
-  // 경과 시간 단언: 단언 도구·시계·계산.
   ...[
     { module: "vitest", path: ["expect"] },
     { module: "@playwright/test", path: ["expect"] },
@@ -3835,7 +3588,6 @@ const originCases = [
     value: { global: "Math", path: ["round"] },
     use: (r) => `expect(${r}(Date.now() - started)).toBeLessThan(5);\n`,
   },
-  // 정해진 시간 대기·중단·차례 세기.
   ...[
     { global: "setTimeout", path: [] },
     { module: "node:timers", path: ["setTimeout"] },
@@ -3895,7 +3647,6 @@ const originCases = [
     value,
     use: (r) => `for (let i = 0; i < 5; i++) await ${r}();\n`,
   })),
-  // 나중에 기다릴 표시와 그것을 받는 자리(Promise 조합·expect·저장소 도움).
   {
     rule: "tests/no-unawaited-later",
     value: {
@@ -3924,7 +3675,6 @@ const originCases = [
     use,
     kept: true,
   })),
-  // process.env 바꾸기.
   ...[
     { global: "process", path: ["env"] },
     { module: "node:process", path: ["env"] },
@@ -3941,7 +3691,6 @@ const originCases = [
     value,
     use: (r) => `${r}(process.env, "SETTING", "1");\n`,
   })),
-  // process 자신의 env를 바꾸는 호출.
   {
     rule: "tests/no-process-env-change",
     value: { global: "process", path: [] },
@@ -3955,14 +3704,12 @@ const originCases = [
     value,
     use: (r) => `${r}(process, "env", { value: {} });\n`,
   })),
-  // 중단 시한을 담은 옵션 객체.
   {
     rule: "tests/no-fixed-time-wait",
     value: { global: "AbortSignal", path: ["timeout"] },
     use: (r) =>
       `const options = { signal: ${r}(200) };\nawait expect(start(options)).rejects.toMatchObject({ name: "TimeoutError" });\n`,
   },
-  // process.kill의 실패 넘기기·finally의 동기 정리·로그만 남기기.
   ...[
     { global: "process", path: ["kill"] },
     { module: "node:process", path: ["kill"] },
@@ -3989,7 +3736,6 @@ const originCases = [
     use: (r) =>
       `try {\n  process.kill(pid, "SIGKILL");\n} catch (error) {\n  ${r}(error);\n}\n`,
   })),
-  // 공용 정리 hook·fixture의 정리 연쇄.
   ...[
     { module: "vitest", path: ["afterAll"] },
     { module: "vitest", path: ["afterEach"] },
@@ -4037,7 +3783,6 @@ const originCases = [
     localSkipped:
       "정리 동사 이름(remove…)으로 알아보는 휴리스틱이 같은 이름의 지역 함수도 정리로 본다(출처 판정은 그 위에 덧붙인다).",
   },
-  // 서버 닫기의 실패 버리기.
   ...[
     { module: "node:http", path: ["createServer"] },
     { module: "node:tls", path: ["createServer"] },
@@ -4054,7 +3799,6 @@ const originCases = [
     use: (r) =>
       `const server = new ${r}();\nawait new Promise((resolve) => server.close(resolve));\n`,
   },
-  // 기대한 실패 표시.
   ...[
     { global: "it", path: ["fails"] },
     { module: "vitest", path: ["it", "fails"] },
@@ -4065,7 +3809,6 @@ const originCases = [
     value,
     use: (r) => `${r}("saves", async () => {\n  await save();\n});\n`,
   })),
-  // 미완성 표시(node:test todo, Vitest todo, Playwright fixme)와 node:test의 todo 선택.
   ...[
     { global: "it", path: ["todo"] },
     { module: "vitest", path: ["test", "todo"] },
@@ -4086,7 +3829,6 @@ const originCases = [
     use: (r) =>
       `${r}("saves", { todo: true }, async () => {\n  await save();\n});\n`,
   })),
-  // 시험 사이 상태·직렬 모드, 시험마다 도는 hook의 비우기.
   ...[
     { global: "test", path: [] },
     { module: "vitest", path: ["test"] },
@@ -4123,7 +3865,6 @@ const originCases = [
   })),
 ];
 
-/** E2E 규칙(타입 정보): 한 번 읽은 화면 상태의 단언. expect와 변환 함수도 출처로 본다. */
 const oneShotCases = [
   {
     value: { module: "@playwright/test", path: ["expect"] },
@@ -4136,7 +3877,6 @@ const oneShotCases = [
 ];
 
 test("every test rule that judges by origin sees its tool through every access shape and passes a same-named local", async () => {
-  // 어긋난 사례를 모두 모아 한 번에 보인다(한 규칙의 여러 모양이 함께 깨지는 일이 많다).
   const wrong = [];
   const check = async (rule, place, { shape, code, same }, kept) => {
     const found = (await lint(code, place, [rule])).length > 0;
@@ -4162,11 +3902,10 @@ test("every test rule that judges by origin sees its tool through every access s
   assert.deepEqual(wrong, []);
 });
 
-/** 시험 준비 파일(setupFiles)의 가져오기 규칙의 메시지만. */
 const setupRules = ["tests/no-static-import-in-setup"];
 
 test("a setup file a runner config names loads repository modules only inside its hooks", async () => {
-  // 러너 설정이 setupFiles로 가리키는 파일(상대 경로와 패키지 입구 모두).
+  // 러너 설정이 setupFiles로 가리키는 파일이라야 준비 파일로 판정받는다.
   const setupPlaces = ["packages/process/src/launcher-setup-support.ts"];
   const found = {
     "a workspace package": `import { folderCleanup } from "@babojubot/process/test-cleanup";\nfolderCleanup(() => undefined);\n`,
@@ -4194,7 +3933,6 @@ test("a setup file a runner config names loads repository modules only inside it
         [],
         `${place}: ${code}`
       );
-  // 준비 파일이 아닌 시험 도움은 바로 가져와도 된다.
   assert.deepEqual(
     await idsOf(
       found["a workspace package"],
@@ -4205,7 +3943,6 @@ test("a setup file a runner config names loads repository modules only inside it
   );
 });
 
-/** awaitedLater는 경로 철자가 아니라 대상 파일(@babojubot/process의 test-cleanup.ts)로 본다(#266 리뷰 SPEC-5). */
 test("awaitedLater is told by the file it comes from, not by how the path is spelled", async () => {
   const marked = (source) =>
     `import { awaitedLater } from "${source}";\nawaitedLater(work());\n`;
@@ -4229,7 +3966,6 @@ test("awaitedLater is told by the file it comes from, not by how the path is spe
       (await lint(code, place, laterRules)).length > 0,
       `${place}: ${code} not reported`
     );
-  // 다른 폴더의 같은 이름 파일은 그 도움이 아니다.
   for (const place of testPlaces)
     for (const code of [
       marked("./test-cleanup.ts"),
@@ -4243,9 +3979,6 @@ test("awaitedLater is told by the file it comes from, not by how the path is spe
       );
 });
 
-// ---------- 호출 문맥 (#286 PR 3b-3b-2 외부 리뷰 1회차) ----------
-
-/** 호출 문맥 규칙의 메시지만. */
 const callContextMessages = async (code, place) =>
   await lint(code, place, ["tests/call-context-through-arming"]);
 
@@ -4280,8 +4013,6 @@ test("the shared call-arming helper is the one place that holds a call's context
   assert.match(code, /AsyncLocalStorage/);
   assert.deepEqual(await callContextMessages(code, helper), []);
 });
-
-// ---------- 모듈 const가 칸인지: 타입으로 (#286 PR 3b-3b-2 외부 리뷰 1회차, 현행 기준 1절) ----------
 
 /** 모듈 const 하나(`declaration`)를 대역이 await 뒤에 읽는(`use`) 파일. */
 const constRead = (declaration, use) =>

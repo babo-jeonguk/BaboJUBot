@@ -1,6 +1,3 @@
-// 시험 러너가 모으는 파일이면 확장자와 상관없이 같은 시험 규칙과 타입 정보를 받는지 본다(#270). 러너는 vitest 기본 include
-// (`**/*.{test,spec}.?(c|m)[jt]s?(x)`)와 Playwright 기본 testMatch로 여덟 형식을 모두 모으는데, lint의 시험 범위·화면 규칙·TypeScript
-// 프로젝트는 각자 몇 형식만 담아 확장자만 바꾸면 규칙을 피할 수 있었다. 파일은 만들지 않고 설정을 판정한다.
 import assert from "node:assert/strict";
 import {
   copyFileSync,
@@ -45,7 +42,6 @@ const runnerFormats = Object.freeze([
   "mjs",
   "cjs",
 ]);
-/** 시험 파일·시험 도움이 놓이는 자리(확장자 앞까지). */
 const testPlaces = [
   "packages/core/src/sample.test",
   "packages/core/src/sample.spec",
@@ -62,9 +58,7 @@ const testPlaces = [
   ".agents/scripts/sample.test",
 ];
 const e2ePlaces = ["apps/web/e2e/sample.spec", "apps/web/e2e/support/sample"];
-/** 개발 스크립트(시험이 아닌 파일)의 자리. */
 const scriptPlaces = ["scripts/sample", "scripts/live/sample"];
-/** 시험 러너 설정의 자리(형식 앞까지). */
 const runnerConfigPlaces = [
   "packages/core/vitest.sample.config",
   "apps/server/vitest.sample.config",
@@ -72,7 +66,7 @@ const runnerConfigPlaces = [
   "apps/web/playwright.sample.config",
   "packages/process/src/sample-run/vitest.config",
 ];
-/** 제품 코드와 그 밖의 자리. lint 설정이 영역(패키지 경계·프로그램 띄우기·db·서버)마다 규칙을 거는 곳을 모두 담는다. */
+/** lint 설정이 영역(패키지 경계·프로그램 띄우기·db·서버)마다 규칙을 거는 곳을 모두 담는다. */
 const productPlaces = Object.freeze([
   "packages/contracts/src/sample",
   "packages/core/src/sample",
@@ -93,7 +87,6 @@ const rulesOf = async (file) =>
 const isError = (setting) =>
   setting !== undefined && [2, "error"].includes(setting[0] ?? setting);
 
-/** 빠진 조합을 모두 모아 한 번에 보인다. */
 async function missing(places, rules) {
   const gaps = [];
   for (const place of places)
@@ -137,8 +130,6 @@ test("every development script format gets the script rules", async () => {
 });
 
 test("product code in every format and development scripts get the union rules", async () => {
-  // 유니온 갈래 규칙은 타입 정보로 판정해 타입 정보를 받는 파일에 건다(#270 PR 4b). 제품 코드는 자리만으로 정해지고(src 아래에서 시험
-  // 도움 `*-support`를 뺀 곳), 개발 스크립트는 디스크에 있는 파일만 타입 정보를 받으므로 저장소의 스크립트 파일(TypeScript와 JS 형식)로 본다.
   const rules = [
     "product/no-folded-union-branch",
     "@typescript-eslint/switch-exhaustiveness-check",
@@ -152,7 +143,7 @@ test("product code in every format and development scripts get the union rules",
     ),
     []
   );
-  // 설정의 스크립트 glob마다 실제 파일: scripts 바로 아래와 하위 폴더, .agents/scripts, .agents/skills/*/scripts.
+  // 개발 스크립트는 디스크에 있는 파일만 타입 정보를 받으므로 설정의 스크립트 glob마다 실제 파일 하나씩 본다.
   const gaps = [];
   for (const file of [
     ".agents/scripts/worker-run.ts",
@@ -190,7 +181,6 @@ test("runner configs get the test rules", async () => {
 
 test("a file gets the same rules in every format", async () => {
   // 형식으로 갈리는 규칙은 typescript-eslint가 TypeScript 형식에서 컴파일러와 겹치는 핵심 규칙을 바꾸는 것뿐이다(eslintRecommended).
-  // 그 밖의 규칙(패키지 입구·영역 경계·프로그램 띄우기·시험 규칙과 그 완화)은 같은 자리의 파일이면 형식과 상관없이 같아야 한다.
   const recommended = tseslint.configs.eslintRecommended;
   assert.ok(
     "files" in recommended &&
@@ -199,9 +189,7 @@ test("a file gets the same rules in every format", async () => {
     "typescript-eslint eslintRecommended has no files or rules"
   );
   const { files, rules: compilerChecked } = recommended;
-  // 자리마다 `.ts`와 다른 형식과 그 규칙을 모은다.
   const gaps = [];
-  // 위 자리 목록에 더해 workspace 패키지마다 제품·시험 자리를 둔다(새 패키지도 대조한다).
   const packageFolders = globSync("{apps,packages}/*/package.json", {
     cwd: repository,
   }).map((file) => path.dirname(file).replaceAll("\\", "/"));
@@ -240,7 +228,6 @@ test("a file gets the same rules in every format", async () => {
   assert.deepEqual(gaps, []);
 });
 
-/** 표본 파일에서 가장 가까운 tsconfig.json(저장소 안). */
 function nearestConfig(relative) {
   for (let dir = path.dirname(relative); ; dir = path.dirname(dir)) {
     const config = path.join(dir, "tsconfig.json");
@@ -250,9 +237,8 @@ function nearestConfig(relative) {
 }
 
 /**
- * 저장소의 tsconfig.base.json과 표본마다 가장 가까운 tsconfig.json(같은 폴더의 tsconfig.*.json 포함)을 같은 상대 위치로 임시 폴더에
- * 옮기고 그 옆에 표본을 만든다. TypeScript는 디스크에 있는 파일만 프로그램에 넣으므로 표본은 실제 파일이어야 한다. 타입 선언
- * (`types`)을 찾게 node_modules는 저장소 것을 잇는다.
+ * TypeScript는 디스크에 있는 파일만 프로그램에 넣으므로 표본은 실제 파일이어야 한다.
+ * 타입 선언(`types`)을 찾게 node_modules는 저장소 것을 잇는다.
  */
 async function mirrorOf(owner, samples) {
   const mirror = await owner.within(
@@ -288,10 +274,8 @@ async function mirrorOf(owner, samples) {
 }
 
 /**
- * 표본 파일마다 lint의 타입 정보 경로가 그 파일을 TypeScript 프로젝트에서 찾는지(`true`) 못 찾는지(`false`). lint는 typescript-eslint의
- * project service로 가장 가까운 tsconfig.json의 프로그램에서 타입을 얻고, 프로그램에 없는 파일은 "was not found by the project
- * service"로 거부한다(기본 프로젝트 특별 목록은 없다). 임시 폴더(mirrorOf)에서 같은 parser 설정으로 검사한다. ESLint가 검사하지
- * 않은 파일(무시 목록 등)은 판정할 수 없으므로 실패로 드러낸다.
+ * lint는 typescript-eslint의 project service로 가장 가까운 tsconfig.json의 프로그램에서 타입을 얻고,
+ * 프로그램에 없는 파일은 "was not found by the project service"로 거부한다(기본 프로젝트 특별 목록은 없다).
  */
 async function projectMembership(owner, samples) {
   const mirror = await mirrorOf(owner, samples);
@@ -320,7 +304,6 @@ async function projectMembership(owner, samples) {
   );
 }
 
-/** 표본 중 프로젝트에서 찾지 못한 것. lint가 표본을 하나라도 검사하지 않았으면 실패한다. */
 async function outsideProjects(owner, samples) {
   const found = await projectMembership(owner, samples);
   assert.deepEqual(
@@ -333,8 +316,8 @@ async function outsideProjects(owner, samples) {
 
 test("the project check tells a file in a project from one outside every project", () =>
   withOwner(async (owner) => {
-    // 패키지 뿌리와 빌드 산출물(dist) 폴더의 파일은 그 tsconfig.json의 include(src·러너 설정)에 들지 않는다. 판정이 늘 "있음"이면 아래
-    // 시험은 아무것도 지키지 않는다(저장소 lint는 dist를 무시 목록으로 건너뛰지만, 이 판정은 무시 목록 없이 parser 경로만 본다).
+    // 패키지 뿌리와 빌드 산출물(dist) 폴더의 파일은 그 tsconfig.json의 include(src·러너 설정)에 들지 않는다.
+    // 저장소 lint는 dist를 무시 목록으로 건너뛰지만, 이 판정은 무시 목록 없이 parser 경로만 본다.
     assert.deepEqual(
       await outsideProjects(owner, [
         "packages/core/src/sample.test.ts",
@@ -360,7 +343,6 @@ test("every test file format and runner config belongs to a TypeScript project",
         (format) => `${place.replace("sample", `sample-${format}`)}.${format}`
       )
     );
-    // 저장소의 시험 러너 설정(vitest·Playwright)도 시험 코드라 타입 정보로 검사한다.
     const configs = globSync("**/{vitest,playwright}{,.*}.config.*", {
       cwd: repository,
       exclude: (entry) => /(^|[\\/])node_modules$/.test(entry),
@@ -372,7 +354,6 @@ test("every test file format and runner config belongs to a TypeScript project",
     );
   }));
 
-/** tsconfig 파일이 고르는 파일(tsc -p와 같은 판정, 저장소 기준 경로). */
 function filesOf(root, config) {
   const parsed = ts.getParsedCommandLineOfConfigFile(
     path.join(root, config),
@@ -395,10 +376,6 @@ function filesOf(root, config) {
 }
 
 /**
- * 제품 타입 검사(tsconfig.src.json)와 시험 타입 검사(tsconfig.test.json)가 lint 프로젝트(tsconfig.json)의 파일을 시험 범위
- * (scripts/test-files.mjs)대로 나누는가. 시험 코드는 시험 쪽에만, 그 밖은 제품 쪽에 든다(시험 쪽은 가져오는 제품 파일을 어차피 함께
- * 검사하므로 제품 파일이 들어도 된다). 패키지마다 세 설정이 있어야 하고, `files`(저장소의 파일 목록) 중 그 패키지의 시험 파일은 설정과
- * 따로 열거해 lint 프로젝트와 시험 쪽에 모두 들어야 한다. 어긋난 파일을 모두 돌려준다.
  * @param {string} root
  * @param {string[]} packages
  * @param {string[]} files
@@ -435,10 +412,6 @@ function splitGaps(root, packages, files) {
   return gaps;
 }
 
-/**
- * 제품·시험 타입 검사로 나눌 패키지 폴더: workspace 패키지(package.json이 있는 `apps/*`·`packages/*`). 설정 파일과 따로 찾아, 설정이
- * 빠진 새 패키지도 splitGaps가 짚는다.
- */
 function packagesToSplit(root) {
   return globSync("{apps,packages}/*/package.json", {
     cwd: root,
@@ -463,7 +436,6 @@ test("the product and test type checks split files the way the test scope does",
       .split("\0")
       .filter(Boolean);
     assert.deepEqual(splitGaps(repository, packages, tracked), []);
-    // 패키지마다 제품·시험·러너 설정 자리를 두어(새 패키지도 표본을 받는다) 위의 자리 목록과 함께 쓴다.
     const samples = [
       ...packages.flatMap((folder) => [
         `${folder}/src/sample`,
@@ -487,7 +459,6 @@ test("the product and test type checks split files the way the test scope does",
     );
   }));
 
-/** 표본 저장소: { 저장소 기준 경로: 내용 }. JSON 내용은 객체로 받는다. */
 async function sampleRepository(owner, files) {
   const root = await owner.within(
     owner.make("lint-scope-split-"),
@@ -505,8 +476,6 @@ async function sampleRepository(owner, files) {
 }
 const sampleOptions = { allowJs: true, noEmit: true, types: [] };
 
-// 나눌 패키지를 tsconfig.test.json이 있는 폴더에서 고르면, 그 파일이 빠진 새 패키지는 표본도 실제 파일도 검사받지 않는다(#286 항목 26).
-// 패키지는 설정과 따로 workspace(package.json)에서 찾는다.
 test("finds the packages to split by their package.json, not by a test config they may lack", () =>
   withOwner(async (owner) => {
     const root = await sampleRepository(owner, {
@@ -517,8 +486,6 @@ test("finds the packages to split by their package.json, not by a test config th
     assert.deepEqual(packagesToSplit(root), ["packages/fresh"]);
   }));
 
-// lint 프로젝트(tsconfig.json)가 시험 파일을 통째로 빼면, 그 프로젝트의 파일만 훑는 판정은 그 시험 파일을 보지 못한다(#286 항목 26).
-// 저장소의 시험 파일을 설정과 따로 열거해 세 프로젝트의 소속을 각각 본다.
 test("reports a test file the lint project leaves out", () =>
   withOwner(async (owner) => {
     const root = await sampleRepository(owner, {
@@ -550,9 +517,7 @@ test("reports a test file the lint project leaves out", () =>
     );
   }));
 
-/** 시험 러너가 모으는 형식의 이름 하나(앞의 `.`이나 정규식의 `\.` 포함). */
 const formatName = `(?:${runnerFormats.join("|")})`;
-/** 형식 목록이나 형식 glob을 손으로 적은 모양. */
 const handWrittenFormats = [
   // 형식 이름만 적은 문자열(".ts", "mjs").
   new RegExp(`^(?:\\\\?\\.)?${formatName}$`),
@@ -566,7 +531,6 @@ const handWrittenFormats = [
   new RegExp(`[*+][^\\s/"'\`]*?\\\\?\\.${formatName}(?![\\w-])`),
 ];
 
-/** 코드 파일(TypeScript 구문 트리)의 문자열·template 조각·정규식. 주석은 보지 않는다. */
 function codeLiterals(file, text) {
   const literals = [];
   const visit = (node) => {
@@ -585,7 +549,7 @@ function codeLiterals(file, text) {
   return literals;
 }
 
-/** JSON·YAML 값 안의 문자열(키는 이름이라 보지 않는다). */
+/** 키는 이름이라 보지 않는다. */
 function valueStrings(value) {
   if (typeof value === "string") return [value];
   if (Array.isArray(value)) return value.flatMap(valueStrings);
@@ -595,10 +559,8 @@ function valueStrings(value) {
 }
 
 test("format lists and format globs are built from codeFormats", () => {
-  // 형식 목록은 scripts/test-files.mjs의 codeFormats 하나다. lint·검사 스크립트·러너와 TypeScript 설정·CI가 손으로 적은 형식 목록이나
-  // 형식 glob을 두면 형식이 하나 빠진 사본이 생겨(확장자만 바꾸면 규칙·검사 밖) 그 목록에서 만들어 쓴다. 일부 형식만 받는 곳은
-  // codeFormats에서 이름 붙여 걸러 낸다. 시험 파일의 표본 이름·입력은 형식 목록이 아니어서 보지 않는다. agent 정의(.opencode)는
-  // 머리말(YAML)의 권한 경로를 본다(코드 worker가 고치지 못하는 시험 파일).
+  // 형식 목록은 scripts/test-files.mjs의 codeFormats 하나다. 손으로 적은 형식 목록·glob은 형식이 빠진 사본이 되어 확장자만 바꾸면
+  // 규칙·검사 밖이 된다. 시험 파일의 표본 이름·입력은 형식 목록이 아니어서 보지 않는다. agent 정의(.opencode)는 머리말(YAML)의 권한 경로를 본다.
   const files = execFileSync("git", ["ls-files", "-z"], {
     timeout: childCommandMs,
     killSignal: "SIGKILL",

@@ -1,5 +1,3 @@
-// 새 JS 파일 금지(#270 PR 3b-1). 스크립트·시험·도구는 TypeScript로 쓴다. 바뀐 파일 목록(merge-base와의 `git diff`, 이름 바꾸기
-// 포함)에서 새로 더해진 JS를 찾는다. JS를 TypeScript로 옮기기(이름 바꾸기)와 기존 JS 고치기·옮기기·지우기는 받는다. 예외 목록은 없다.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -31,7 +29,6 @@ const workflow = fileURLToPath(
 const diff = (...entries: string[][]) =>
   entries.map((fields) => `${fields.join("\0")}\0`).join("");
 
-/** 명령에 바뀐 파일 목록을 표준 입력으로 준다. */
 const check = (input: string) => {
   const result = spawnSync(process.execPath, [script], {
     input,
@@ -122,10 +119,7 @@ test("the command names each new JavaScript file and fails, and passes when ther
   assert.equal(passed.stdout, "");
 });
 
-// CI는 바뀐 파일을 고르는 job(changes)에서 같은 기준으로 본다: pull request는 base와의 merge-base, push는 앞 push와의 merge-base다.
-// 이벤트가 기준을 주지 않는 실행(수동 실행, 첫 push)도 건너뛰지 않고 main과의 merge-base로 보며, main이 없으면 실패한다(#285 리뷰
-// SPEC-1). 그 job은 타입을 지우고 .ts를 바로 돌리는 Node 24를 준비한다. 단계의 셸 스크립트를 임시 저장소에서 GitHub과 같은 셸
-// 옵션으로 실제로 돌린다.
+// changes job은 타입을 지우고 .ts를 바로 돌리는 Node 24를 준비한다.
 const changesJob = () => {
   const jobs = field(parse(readFileSync(workflow, "utf8")), "jobs");
   return field(jobs, "changes");
@@ -144,7 +138,6 @@ test("the job that picks the changes prepares Node 24", () => {
   );
 });
 
-/** changes job의 바뀐 파일 단계(id: diff) 스크립트. */
 function diffStep() {
   const steps = field(changesJob(), "steps");
   assert.ok(Array.isArray(steps), "no changes steps");
@@ -154,7 +147,6 @@ function diffStep() {
   return String(run);
 }
 
-/** 임시 저장소: 검사 스크립트를 두고 기준 commit을 만든다. `main`이면 origin/main을 그 commit에 둔다. */
 async function changesRepository(
   owner: ResourceOwner,
   { main }: { main: boolean }
@@ -204,7 +196,6 @@ async function changesRepository(
   return {
     cwd,
     base,
-    /** 파일 하나를 더한 commit을 만든다. */
     add: (file: string) => {
       writeFileSync(path.join(cwd, file), "export const a = 1;\n");
       return commit(`add ${file}`);
@@ -229,10 +220,6 @@ const repositoryGits = (main: boolean) => 4 + (main ? 1 : 0);
 const addGits = 3;
 /** 단계 시험의 소유자: 진행 중인 단계의 끝 확인은 본문이 단계를 기다리는 상한을 덮고, 폴더는 지우기의 이름 상한으로 지운다. */
 const stepOwner = ownedTreeRunOwner(diffStepLimitMs);
-/**
- * 단계 시험의 러너 시한(#270 항목 19): 본문 차례 합(폴더 만들기, git `gits`번, 단계 `runs`번) + 정리(진행 중인 단계의 끝 확인,
- * 폴더 지우기) + 여유.
- */
 const stepTestMs = ({ gits, runs }: { gits: number; runs: number }) =>
   folderMakeMs +
   gits * childCommandMs +
@@ -282,7 +269,6 @@ test(
   },
   () =>
     withOwner(async (owner) => {
-      // 분류도 NUL 구분 목록을 받는다(scripts/ci-changes.mjs).
       assert.match(
         diffStep(),
         /git diff -z --name-only "\$BASE" HEAD \| node scripts\/ci-changes\.mjs/
@@ -323,7 +309,6 @@ test(
           `${base}: ${refused.stdout}${refused.stderr}`
         );
         assert.match(refused.stdout, /^::error file=new\.mjs::/m, `${base}`);
-        // 기준이 없으면 모든 검사를 돈다.
         assert.match(refused.outputs, /^code=true\nfiles=true$/m, `${base}`);
       }
     }, stepOwner)

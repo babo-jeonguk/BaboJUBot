@@ -44,12 +44,7 @@ const lint = (...files) =>
   `pnpm exec eslint --no-warn-ignored ${files.join(" ")}`;
 const typecheck = (name, kind = "") =>
   `pnpm --filter ${name} run typecheck${kind ? `:${kind}` : ""}`;
-/** 문서 검사는 늘 돈다. 나머지 묶음은 그 묶음의 시험이 보는 파일이 바뀌었을 때만 돈다. */
 const docs = "pnpm check:docs";
-/**
- * 패키지 밖 코드의 타입 검사: TypeScript(agent 도구·스크립트의 .ts, 엄격)와 JS. 코드 파일이나 tsconfig가 바뀌면(지운 것 포함) 돈다.
- * 둘 다 패키지의 TypeScript를 가져오므로 어느 패키지가 바뀌어도 돈다.
- */
 const outsidePackages = ["pnpm typecheck:tools", "pnpm typecheck:js"];
 const rules = "pnpm check:rules";
 const agents = "pnpm check:agents";
@@ -179,7 +174,6 @@ test("lints scripts outside packages without type-checking a package", () => {
 });
 
 test("lints a changed code file in every format", () => {
-  // lint가 검사하는 형식(scripts/test-files.mjs의 codeFormats)이면 어느 것이든 바뀐 파일을 lint한다(#270).
   for (const format of codeFormats.slice(1, -1).split(",")) {
     const file = `packages/core/src/a.${format}`;
     assert.equal(plan([file], graph)[0], lint(file), file);
@@ -226,7 +220,6 @@ test("runs the script tests when a script or the CI workflow changed", () => {
 });
 
 test("runs the rule, worker and script tests when a package the root uses changed", () => {
-  // 뿌리 패키지가 쓰는 runtime이 바뀌면 lint 규칙·scripts·.agents의 시험도 돈다. 쓰지 않는 core만 바뀌면 돌지 않는다.
   assert.deepEqual(plan(["packages/runtime/src/run.ts"], graph), [
     lint("packages/runtime/src/run.ts"),
     typecheck("@babojubot/runtime"),
@@ -388,8 +381,7 @@ test("type-checks the JS files when a code file or a tsconfig changed, also when
   );
 });
 
-// JS 검사기(scripts/typecheck-js.mjs)는 이름에 `tsconfig`가 든 JSON을 모두 설정으로 읽고, 설정이 `extends`로 읽는 JSON도 그 결과를
-// 바꾼다. 변경 검증이 다른 이름 규칙을 쓰면, 검사기가 읽는 설정만 바뀐 변경에서 JS 검사 없이 끝난다(#286 항목 30).
+// JS 검사기(scripts/typecheck-js.mjs)는 이름에 `tsconfig`가 든 JSON을 모두 설정으로 읽고, 설정이 `extends`로 읽는 JSON도 그 결과를 바꾼다.
 test("type-checks the JS files when a config the JS check reads changed, whatever its name", () => {
   assert.deepEqual(plan(["alternate-tsconfig.json"], graph), [
     ...outsidePackages,
@@ -493,7 +485,6 @@ async function repository(owner) {
   return { cwd, base: git(cwd, "rev-parse", "HEAD") };
 }
 
-/** 작업 폴더의 모든 변경을 커밋한다. */
 function commit(cwd, message) {
   git(cwd, "add", "--all");
   git(
@@ -510,8 +501,7 @@ function commit(cwd, message) {
   );
 }
 
-// 명령 한 번(verify-changed.mjs와 그것이 띄우는 git, 트리)의 상한: 그 경로에서 차례로 도는 도구의 이름 상한 합과 도구 자기 몫
-// (`childCommandMs`).
+// 명령 한 번(verify-changed.mjs와 그것이 띄우는 git, 트리)의 상한: 그 경로에서 차례로 도는 도구의 이름 상한 합 + 도구 자기 몫(`childCommandMs`).
 /**
  * 검사 계획을 내는 경로(`--dry-run`): git 다섯(뿌리 찾기, 기준 비교, 새 파일 목록, 이름 바꿈을 센 차이, 바뀐 파일 차이; `gitCommandMs`)과
  * tsconfig 목록(typecheck-js의 `fileListMs`).
@@ -524,9 +514,6 @@ const usageLimitMs = childCommandMs;
 /** 임시 저장소 하나를 만드는 기다림: 폴더 만들기와 git 넷(init, add, commit, rev-parse). */
 const repositoryMs = folderMakeMs + 4 * childCommandMs;
 /**
- * 경로(`limitMs`)를 `runs`번 도는 시험. 소유자의 끝 확인은 본문이 명령을 기다리는 상한을 덮고, 폴더는 지우기의 이름 상한으로 지운다.
- * 러너 시한(#270 항목 19)은 본문 차례 합(저장소, 본문의 git `gits`번, 명령들) + 정리(진행 중인 명령의 끝 확인, 폴더 지우기) + 여유다.
- *
  * @param {string} name
  * @param {number} limitMs
  * @param {(owner: import("@babojubot/process/test-cleanup").ResourceOwner) => Promise<void>} body
@@ -550,7 +537,6 @@ function ownedTest(name, limitMs, body, { runs = 1, gits = 0, skip } = {}) {
   );
 }
 
-/** 명령을 트리로 끝까지 돌린다(git을 띄우므로 `ownedTreeRun`). */
 async function run(owner, cwd, args, limitMs) {
   const result = await ownedTreeRun(
     owner,
@@ -629,8 +615,6 @@ ownedTest("rejects an unknown option", usageLimitMs, async (owner) => {
   assert.match(result.stderr, /--bogus/);
 });
 
-// 새 JS 파일은 받지 않는다(#270 PR 3b-1, scripts/javascript-files.ts). 기준과의 merge-base에서 새로 더한 JS를 커밋한 것과 아직 커밋하지
-// 않은 것 모두 이름을 알리고 실패한다. 검사 계획만 출력할 때도 같다.
 // 두 명령 모두 검사를 돌리기 전에 거절한다(검사 명령의 상한은 이 경로에 없다). 본문의 git 둘은 커밋(add, commit)이다.
 ownedTest(
   "refuses new JavaScript files, committed or not, naming each",
@@ -680,9 +664,8 @@ ownedTest(
   { gits: 2 }
 );
 
-// Git은 줄바꿈·따옴표·탭이 든 이름을 줄 단위 출력에서 따옴표로 감싸 이스케이프한다(core.quotePath를 꺼도). 그런 이름을 줄 단위로 읽으면
-// 확장자가 `.mjs"`가 되어 새 JS를 놓치고, 검사 계획에 없는 경로를 넣는다. 경로 목록은 NUL 구분(-z)으로 읽는다(#285 리뷰 STD-1).
-// Windows는 이런 이름을 만들 수 없다.
+// Git은 줄바꿈·따옴표·탭이 든 이름을 줄 단위 출력에서 따옴표로 감싸 이스케이프한다(core.quotePath를 꺼도).
+// 그런 이름을 줄 단위로 읽으면 확장자가 `.mjs"`가 되어 새 JS를 놓치고, 검사 계획에 없는 경로를 넣는다.
 const quotedNames =
   process.platform === "win32"
     ? "Windows file names cannot hold these characters"

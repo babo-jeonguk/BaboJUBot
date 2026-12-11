@@ -1,4 +1,3 @@
-// 바깥 JSON의 필드 읽기(json-field.ts). 객체에서만, 그 필드가 실제로 가진 타입으로만 읽는다.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { field, listField, numberField, textField } from "./json-field.ts";

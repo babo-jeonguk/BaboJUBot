@@ -1,7 +1,5 @@
-// 접근 모양 생성기(scripts/lint-access-shapes.mjs)가 만든 모양이 실제로 정식 이름과 같은 값에 닿는지 본다(#266 리뷰 SPEC-10).
-// 생성한 사례를 실제 모듈로 평가해(가져오기·require·전역 읽기만, 무거운 실행 없음) 같은 값인지 비교한다. 같은 이름의 지역 값 사례는
-// 다른 값이어야 한다. 모듈 형식마다 대표 하나씩: Node 내장, module.exports가 함수인 CJS(cross-spawn), ESM 전용(vitest), CJS와 ESM
-// 입구를 함께 둔 패키지(@playwright/test), 저장소 패키지.
+// 표본 값은 모듈 형식마다 대표 하나씩이다: Node 내장, module.exports가 함수인 CJS(cross-spawn), ESM 전용(vitest),
+// CJS와 ESM 입구를 함께 둔 패키지(@playwright/test), 저장소 패키지.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
@@ -58,7 +56,6 @@ test("every access shape the generator makes reaches the same value as the canon
     const wrong = [];
     for (const entry of values) {
       const { value, home } = entry;
-      // 평가 폴더는 그 패키지의 node_modules 아래에 소유자가 만들고 정리 때 지운다.
       const folder = await owner.within(
         owner.make(
           ".access-shapes-",
@@ -79,7 +76,6 @@ test("every access shape the generator makes reaches the same value as the canon
           `case-${values.indexOf(entry)}-${index}.mjs`
         );
         writeFileSync(file, `${prelude}${code}`);
-        // 평가 결과는 값과 오류를 같은 모양의 값으로 남긴다.
         evaluated.push({
           shape,
           same,
@@ -113,17 +109,15 @@ test("every access shape the generator makes reaches the same value as the canon
 test("the generator leaves out shapes a module's format cannot reach, with the reason", () => {
   const reasons = (value) =>
     skippedShapes(value).map(({ shape, reason }) => `${shape}: ${reason}`);
-  // vitest의 CJS 입구는 require하면 던진다.
   assert.match(
     reasons({ module: "vitest", path: ["expect"] }).join("\n"),
     /^require: require하면 던진다: Vitest cannot be imported/m
   );
-  // CJS와 ESM 입구를 함께 둔 패키지는 require 모양을 만들지 않는다.
   assert.match(
     reasons({ module: "@playwright/test", path: ["test"] }).join("\n"),
     /^require: CJS 입구와 ESM 입구가 따로/m
   );
-  // module.exports가 함수인 CJS는 require 결과 자체가 기본 값이고, 빠지는 모양이 없다.
+  // module.exports가 함수인 CJS는 require 결과 자체가 `default` 값이다.
   assert.deepEqual(reasons({ module: "cross-spawn", path: ["default"] }), []);
   assert.ok(
     accessShapes({
@@ -133,7 +127,6 @@ test("the generator leaves out shapes a module's format cannot reach, with the r
       code.includes('const requiredTool = require("cross-spawn")')
     )
   );
-  // 전역은 가져오는 모양이 없다.
   const [globalReason] = reasons({ global: "JSON", path: ["parse"] });
   assert.ok(globalReason !== undefined, "no reason for a global");
   assert.match(globalReason, /전역 값은 가져오는 모양이 없다/);

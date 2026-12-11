@@ -1,7 +1,3 @@
-// CI의 OpenCode 내려받기(.github/workflows/scaffold.yml `Install OpenCode`)가 쓰는 curl 옵션을 그대로 꺼내
-// 이 컴퓨터의 HTTP 서버에 돌린다. 일시적인 오류 뒤에는 회복하고, 영구 오류는 바로 실패하고,
-// 시도가 다 떨어지면 마지막 오류로 실패하는지 본다(#218). curl이 없으면 건너뛰지만, CI(문서 검사 job)는
-// BABOJUBOT_REQUIRE_CURL=1로 필수로 정해 curl이 없으면 건너뛰지 않고 원인과 함께 실패한다.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -59,10 +55,8 @@ test("downloads to a file with curl's transient-only retries", () => {
   assert.match(install.run, /tar -xzf "\$archive"/);
 });
 
-/** 시험마다 curl에 주는 시한. 넘기면 시험이 그 까닭으로 실패하고, 소유자의 정리가 curl을 끄고 그 끝을 확인한다. */
 const curlLimitMs = 20_000;
 
-/** listen한 서버의 port. */
 function portOf(server) {
   const address = server.address();
   assert.ok(
@@ -72,7 +66,6 @@ function portOf(server) {
   return address.port;
 }
 
-/** 시험의 소유자가 내려받기 서버를 127.0.0.1의 빈 포트에서 듣게 한다. 닫기(받은 연결 끊기 포함)는 소유자가 맡는다. */
 const listening = (owner, handler) =>
   acquireListener(
     owner,
@@ -81,7 +74,6 @@ const listening = (owner, handler) =>
     "the download server"
   );
 
-// statuses[i]는 i번째 요청의 응답 코드다. 모자라면 마지막 값을 쓴다.
 async function serve(statuses, owner) {
   const requests = [];
   const server = await listening(owner, (request, response) => {
@@ -97,7 +89,6 @@ async function serve(statuses, owner) {
   };
 }
 
-/** 받을 폴더(소유자가 만들고 정리 때 지운다). */
 const downloadFolder = (owner) =>
   owner.within(
     owner.make("ci-download-"),
@@ -105,11 +96,7 @@ const downloadFolder = (owner) =>
     "the download folder was not made"
   );
 
-/**
- * curl을 소유자가 띄워 끝(close)까지 돌리고 종료 코드와 오류 출력을 돌려준다. 시한(`curlLimitMs`) 안에 끝나지 않으면 그 까닭으로
- * 실패한다: 꺼진 curl의 종료 코드 없음(null)을 결과로 돌려주면 "0이 아니다" 단언이 시한 초과를 curl의 실패로 읽어 통과한다. 시한을
- * 넘겼든 시험이 먼저 실패했든 정리가 curl을 끄고 그 끝을 확인한다.
- */
+/** 꺼진 curl의 종료 코드 없음(null)을 결과로 돌려주면 "0이 아니다" 단언이 시한 초과를 curl의 실패로 읽어 통과하므로, 시한을 넘기면 그 까닭으로 실패한다. */
 async function runCurl(owner, args) {
   const child = owner.ownChild(() =>
     spawn("curl", args, { stdio: ["ignore", "ignore", "pipe"] })
@@ -174,10 +161,8 @@ test("fails with the last error after three attempts", { skip: !hasCurl }, () =>
   })
 );
 
-// 모든 시도가 전송 시한까지 기다리거나 서버가 Retry-After로 긴 대기를 요구해도, 단계 시한 안에서 마지막 오류와 안내를
-// 남겨야 한다(PR #221 외부 리뷰 SPEC-2·SPEC-3). 서버가 정한 대기는 --max-time이 막지 못하므로 --retry-max-time으로
-// 재시도 전체를 묶는다. 그 시간 안에 시작한 마지막 시도는 --max-time까지 돌 수 있다(curl --retry-max-time 문서).
-// 최악 시간 = --retry-max-time + --max-time + 압축 풀기·안내 여유 30초.
+// 서버가 Retry-After로 요구한 대기는 --max-time이 막지 못하므로 --retry-max-time으로 재시도 전체를 묶는다. 그 시간 안에 시작한
+// 마지막 시도는 --max-time까지 돌 수 있다(curl --retry-max-time 문서). 최악 시간의 30초는 압축 풀기·안내 여유다.
 test("fits the retries' worst case, server-requested waits included, inside the install step's time limit", () => {
   assert.ok(flags, install.run);
   const value = (name) => Number(flags[flags.indexOf(name) + 1]);
@@ -192,7 +177,6 @@ test("fits the retries' worst case, server-requested waits included, inside the 
   );
 });
 
-// 서버가 429와 함께 단계 시한보다 긴 대기(Retry-After 600초)를 요구하면 기다리지 않고 그 오류로 바로 끝난다.
 test(
   "fails at once with the last error when the server asks to wait longer than the retry budget",
   { skip: !hasCurl },
@@ -215,8 +199,7 @@ test(
     })
 );
 
-// 연결은 됐는데 본문이 멈추는 서버. 멈춤 판정(--speed-limit 아래로 --speed-time 동안)만 1초로 줄인다(뒤에 준 값이 앞의 값을 덮는다).
-// 시도마다의 상한(--max-time)까지 기다리지 않고 멈춤만으로 끊는지 본다.
+// 연결은 됐는데 본문이 멈추는 서버. 멈춤 판정(--speed-limit 아래로 --speed-time 동안)만 1초로 줄인다(curl은 뒤에 준 값이 앞의 값을 덮는다).
 test(
   "retries a stalled transfer as a timeout without waiting for the per-attempt limit and fails with that error after three attempts",
   { skip: !hasCurl },
@@ -231,7 +214,6 @@ test(
       });
       assert.ok(flags, install.run);
       const dir = await downloadFolder(owner);
-      // 멈춤으로 끊지 못하면 시도마다 상한까지 기다리므로 curl의 시한(`curlLimitMs`)을 넘겨 실패한다.
       const { status, stderr } = await runCurl(owner, [
         ...flags,
         "--speed-time",
@@ -250,9 +232,7 @@ test(
     })
 );
 
-// OpenCode 묶음은 약 122MB다. 느리지만 받고 있는 전송은 끊지 않고(시도마다 --max-time 동안 받으면 끝나는 속도 이상),
-// 멈춘 전송만 --speed-limit·--speed-time으로 끊는다. #221 CI에서 Ubuntu 미러가 느려 3분 시한에 설치가 끊긴 일이 있다
-// (run 44222170536). 시도마다 상한은 이 묶음을 초당 400KB로 받을 시간 이상이다.
+// OpenCode 묶음은 약 122MB다. Ubuntu 미러가 느릴 때도 받도록 시도마다 상한(--max-time)은 이 묶음을 초당 400KB로 받을 시간 이상이다.
 test("cuts only a stalled download and gives a slow one time to finish", () => {
   assert.ok(flags, install.run);
   const value = (name) => Number(flags[flags.indexOf(name) + 1]);

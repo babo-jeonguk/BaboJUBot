@@ -1,4 +1,3 @@
-// 시험용 명령 찾기가 "없음"과 조회 실패를 구분하는지 본다(#255). 판정은 어느 OS에서나 보고, 실제 pgrep은 POSIX에서만 돌린다.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -52,7 +51,6 @@ test("a lookup that fails is an error with its cause, not an empty list", () => 
   );
 });
 
-// Windows에는 pgrep이 없다. 실제 도구와의 연결은 POSIX에서만 본다.
 const noPgrep =
   process.platform === "win32" ? "pgrep does not exist on Windows" : false;
 const marker = `babojubot-pgrep-${process.pid}-${Date.now()}`;
@@ -62,8 +60,6 @@ test(
   { skip: noPgrep },
   async () => {
     await withOwner(async (owner) => {
-      // 시험이 띄운 자식은 이 시험의 소유자가 맡는다: 정리가 자식 객체로 끄고(끝난 자식의 번호에는 보내지 않는다, #287 리뷰 STD-4)
-      // 종료를 확인한다.
       const child = owner.ownChild(() =>
         spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", marker], {
           stdio: "ignore",
@@ -87,8 +83,6 @@ test(
 test("a stopped process is no longer running, and one left alive is named", async () => {
   await withOwner(async (owner) => {
     const spawnIdle = () => {
-      // 시험이 띄운 자식은 이 시험의 소유자가 맡는다: 정리가 자식 객체로 끄고(끝난 자식의 번호에는 보내지 않는다, #287 리뷰 STD-4)
-      // 종료를 확인한다.
       const child = owner.ownChild(() =>
         spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
           stdio: "ignore",
