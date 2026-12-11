@@ -65,13 +65,8 @@ function keepsValue(parent, child, sourceCode) {
 }
 
 /**
- * 시험이 실제 시계로 잰 경과 시간(`Date.now() - 시작`)을 단언하면 결과가 실행기 속도에 달린다(CODING_STANDARDS.md#time).
- * 경과 시간이 계산·비교를 거쳐 단언 호출의 인자가 되면 짚는다(`expect(Date.now() - t)`, `assert.ok(Date.now() - t < 5000)`).
- * 실제 시계로 초기화·대입한 변수에서 빼는 것도 경과 시간이다(`const finished = Date.now(); expect(finished - started)`).
- * 시각을 객체 속성이나 Promise에 담았다 빼는 것(`signal.at - term.at`)은 따라가지 않는다.
- * 변수에 담은 경과 시간은 그 변수를 읽는 곳까지 따라간다. 시작 시각이 상수인 것(`Date.now() - 60_000`, 지난 시각 만들기)과
- * 객체·`new Date(...)`·다른 함수에 넘긴 값, 로그·측정값으로 남기는 것, 남은 시간(`시한 - Date.now()`), 시한 비교(`Date.now() < deadline`)는 짚지 않는다.
- * 경과 시간으로 시험의 흐름을 가르는 것(`Date.now() - t < 900 ? a : b`)은 대기 상한과 모양으로 구분되지 않아 짚지 않는다.
+ * 시각을 객체 속성·Promise에 담았다 뺀 값(`signal.at - term.at`), 다른 함수에 넘긴 값, 경과 시간으로 흐름을 가르는 것
+ * (`Date.now() - t < 900 ? a : b`)은 짚지 않는다.
  */
 const noElapsedTimeAssertion = {
   meta: {
@@ -288,29 +283,8 @@ function waitsOneTurn(statement, sourceCode) {
 }
 
 /**
- * 시험이 정해진 시간만큼 잠들어 기다리면 결과가 실행기 속도에 달린다(CODING_STANDARDS.md#time).
- * 타이머가 잠든 쪽을 깨우기만 하면 기다림으로 보고 짚는다.
- * - `new Promise((r) => setTimeout(r, N))`·`setTimeout(() => r(), N)`: await하든, `.then`으로 잇든, 함수가 돌려주든(잠듦 도움 함수) 같다.
- * - `node:timers/promises`에서 가져온 것(`setTimeout`·`scheduler.wait` 등)의 호출, `.waitForTimeout(…)`(Playwright).
- * 타이머가 무언가를 하면 기다림이 아니다: 실패를 알리는 상한(`reject`·중단·kill), 값을 넘기는 타이머(가짜의 늦은 응답, 상한의 표지),
- * 가짜가 응답을 보내는 타이머, 깨어나 같은 조건을 다시 확인하는 타이머(`setTimeout(poll, N)`), 시계 주입 타이머(`clock.setTimeout`).
- * `Promise.race`·`Promise.any`의 한쪽으로 바로 넣은 타이머는 다른 쪽을 기다리는 상한이다. 지연이 0이거나 없는 것은 시간을 기다리지 않는다.
- * 그래서 표지 값으로 "아무 일도 없었다"를 확인하는 경주(`resolve("open")`)는 짚지 않는다. 다시 확인하는 반복의 상한 유무도 보지 않는다.
- *
- * 시간·횟수를 순서 신호로 쓰는 두 모양도 짚는다(CODING_STANDARDS.md#ordering).
- * - 정해진 시간 뒤 중단: `setTimeout(() => x.abort(), N)`처럼 돌려받은 타이머를 버리고 콜백이 `abort`만 부르는 것. 상대가 그때쯤 어떤
- *   분기에 들어갔으리라 보고 중단하므로, 늦으면 그 분기를 거치지 않고 통과한다. 타이머를 담아 두는 상한(`const t = setTimeout(…)`·
- *   `clearTimeout(t)`)과 kill·reject는 짚지 않는다.
- *   중단 시한(`AbortSignal.timeout(N)`)을 넘긴 호출이 그 시한의 이유(`TimeoutError`·`AbortError`)로 거절되기를 기대하는 것
- *   (`await expect(start(AbortSignal.timeout(200))).rejects.toMatchObject({ name: "TimeoutError" })`, `assert.rejects(…, 이유)`)도
- *   같다. 시한이 오기 전에 그 분기에 들어가리라 보고 중단 시점을 시간으로 맞춘다. 같은 파일에서 그 시한을 담은 `const`와 옵션
- *   객체의 속성(`{ signal: AbortSignal.timeout(N) }`)도 본다. 다른 이유의 거절이나 성공을 기다리는 상한은 짚지 않는다.
- * - 정해진 횟수만큼 차례 넘기기: `for (…) await new Promise((r) => setTimeout(r, 0))`처럼 반복의 몸이 이벤트 루프 차례를 기다리기만
- *   하는 것(`setTimeout(r)`·`setImmediate(r)`·`queueMicrotask(r)`·`process.nextTick(r)`·`Promise.resolve()`), 그런 기다림을
- *   두 번 이상 잇달아 쓰는 것. 수를 세어 끝나는 `while`·`do…while`(조건이 숫자 리터럴과 견주는 변수를 반복이 늘리거나 줄이고, 몸은
- *   차례 기다림과 그 변수 세기뿐)도 같다. 끝없는 반복(`while (true)`·`for (;;)`)이 그런 조건으로 빠져나가는 것(`if (++i > 3) break;`)도
- *   같다. 처리에 차례가 더 걸리면 끝나기 전에 본다. 조건을 다시 확인하는 `while`·`do…while`과
- *   도움 함수를 부르는 반복은 짚지 않는다.
+ * 깨어나 같은 조건을 다시 확인하는 타이머(`setTimeout(poll, N)`)와 조건을 다시 확인하는 반복은 상한이 있는지 보지 않고,
+ * 도움 함수를 부르는 반복도 짚지 않는다.
  */
 const abortNames = /TimeoutError|AbortError/;
 function namesAbort(node) {
@@ -539,15 +513,7 @@ function matchesByName(call) {
   );
 }
 
-/**
- * E2E가 대상을 화면 전체나 순서로 찾으면 같은 문구가 다른 영역에 생길 때 다른 요소를 잡거나 여럿이 잡힌다(CODING_STANDARDS.md#ui).
- * 세 모양을 짚는다. 페이지인지는 타입(Playwright `Page`)으로 가린다.
- * - 화면 전체에서 글자로 찾기: `page.getByText(…)`.
- * - 화면 전체에서 찾은 것 중 순서로 고르기: `page.getByRole(…)[.filter(…)·.and(…)].first()`·`.last()`·`.nth(…)`.
- * - 이름·글자로 찾은 것 중 순서로 고르기(영역 안이어도): `area.getByText(…).first()`, `getByRole(r, { name }).nth(i)`, `.filter({ hasText }).first()`.
- * 영역·대화상자·조작 요소를 페이지에서 찾는 것, 이름 없는 목록 항목을 순서로 고르는 것(순서 확인), `a.or(b).first()`(둘 중 먼저 뜨는 것)는 짚지 않는다.
- * 변수에 담은 locator는 따라가지 않는다. 화면에 하나뿐인지(오류·상태 안내, 이동 주소)는 판단이 필요해 CODING_STANDARDS.md에 둔다.
- */
+/** 변수에 담은 locator는 따라가지 않는다. */
 const noPageWideLocator = {
   meta: {
     /** @type {"problem"} */
@@ -699,13 +665,8 @@ function assertionSubject(call, child, sourceCode) {
 }
 
 /**
- * E2E가 화면 상태를 한 번 읽어(`await locator.isChecked()`·`getAttribute`·`count`·`textContent` 등) 그 값을 단언하면, 읽는
- * 순간 화면이 아직 바뀌지 않았을 때 실패하고 바뀌기 전의 값을 읽어 통과하기도 한다(CODING_STANDARDS.md#ui).
- * 읽은 값이 기다림·부정·비교·꺼내기(`.trim()`)·형변환을 거쳐 `expect(…)`의 대상이 되면 짚고, 변수에 담으면 그 변수를 읽는 곳까지,
- * 같은 파일의 이름 있는 함수가 돌려주면 그 함수를 부른 곳까지 따라간다. Playwright `Locator`·`Page`인지는 타입으로 가리므로 같은
- * 이름의 다른 메서드는 보지 않는다.
- * 읽은 값을 기대값 자리에 두는 것(`toBeChecked({ checked: !before })`, 동작 전에 읽은 ID)과 흐름을 가르는 것(`if`), 다시 시도하는
- * 함수(`expect.poll`·`expect(fn).toPass()`) 안에서 읽고 단언하는 것은 짚지 않는다. 객체·배열에 담았다 꺼내는 값, 다른 파일의 함수가 돌려준 값, `evaluate`로 읽은 값은 따라가지 않는다.
+ * 객체·배열에 담았다 꺼낸 값, 다른 파일의 함수가 돌려준 값, `evaluate`로 읽은 값은 따라가지 않고, 읽은 값으로 흐름을 가르는 것(`if`)은
+ * 짚지 않는다.
  */
 const noOneShotUiRead = {
   meta: {
@@ -902,15 +863,7 @@ function throwsSync(call, sourceCode) {
   );
 }
 
-/**
- * 시험의 `finally`에서 정리가 실패하면 그 오류가 시험의 원래 실패를 가리고, 앞 정리가 실패하면 뒤 정리를 건너뛴다
- * (CODING_STANDARDS.md#cleanup). 두 모양을 짚는다.
- * - `finally` 안의 기다림(`await`·`for await`). 하나뿐이어도, 끝나기만 하는 기다림이어도 짚는다. 이 모양이 남으면 실패할 수
- *   있는 새 정리가 그것을 따라 한다. 정리는 자원을 잡기 전에 시험의 소유자(`testFolders`·`withOwner`)에 등록한다(`onTestFinished`도 같은 자리).
- * - `finally` 안에서 `try…catch` 밖에 둔 동기 `process.kill`과 `*Sync` 호출. 살아 있는지 먼저 확인해도 그 사이에 끝날 수 있다.
- * `finally` 안에 정의한 함수의 몸은 따로 돈다고 보고 보지 않는다. 기다리지 않는 다른 호출(`clearTimeout`·`mockRestore`·`child.kill`)은
- * 던지는지 모양으로 알 수 없어 짚지 않는다.
- */
+/** `finally` 안에 정의한 함수의 몸과 기다리지 않는 다른 호출(`clearTimeout`·`mockRestore`·`child.kill`)은 보지 않는다. */
 const noCleanupInFinally = {
   meta: {
     /** @type {"problem"} */
@@ -1220,22 +1173,7 @@ export function skippedSyncCleanupIn(block, context) {
   return undefined;
 }
 
-/**
- * 공용 정리 hook이 정리를 차례로 기다리면 앞 정리가 실패한 순간 hook이 끝나 뒤 자원(listener·폴더·서버)이 남는다
- * (CODING_STANDARDS.md#cleanup). hook 함수 안(안에 정의한 함수는 빼고)의 모양을 짚는다.
- * - 정리 호출을 기다린 뒤에 다른 기다림이 있다(`await t.close(); await model.close();`).
- * - 반복문 안에서 정리 호출을 기다린다(`for (const cleanup of cleanups) await cleanup();`). 한 번 실패하면 남은 차례를 건너뛴다.
- * - 실패를 catch로 모아도, 한 try 본문에 정리 기다림이 둘 이상이거나(`try { await a.close(); await b.close(); } catch …`) try가
- *   정리 반복문 전체를 감싸면(`try { for (…) await close(); } catch …`) 앞 정리가 실패한 순간 catch로 넘어가 뒤 정리를 건너뛴다.
- * 정리마다 따로 catch하는 모양, 반복의 차례마다 catch하는 모양, 서로 다른 갈래(if·else)의 정리, return·throw 뒤의 문은 짚지 않는다.
- * 정리인지는 호출 이름(닫기·끄기·지우기), 반복 변수, 정리 하나만 하는 Promise로 본다.
- * 같은 규칙을 두 자리에 더 건다. 한 자리에서 하나만 알린다.
- * - hook이 부르는(또는 hook으로 넘긴) 같은 파일 함수 한 단계. 그 함수를 hook만 부르고 다시 대입하지 않을 때만 본다. 다른 곳에서도
- *   부르는 함수는 호출마다 자원·순서가 달라 그 함수만 보고 판단하지 않는다.
- * - `@playwright/test`의 `test.extend` fixture에서 `use`(두 번째 매개변수)를 기다린 뒤의 정리.
- * 훅과 `test`는 이름이 아니라 출처로 가린다(같은 이름의 지역 함수는 hook이 아니다). 그 밖에 앞 단계가 끝나야 안전한 단계인지는 모양으로
- * 알 수 없어 한 단계로 묶어 등록하게 한다.
- */
+/** hook이 부르는 같은 파일 함수는 hook만 부르고 다시 대입하지 않는 한 단계까지만 보고, 다른 곳에서도 부르는 함수는 보지 않는다. */
 const noSkippedCleanup = {
   meta: {
     /** @type {"problem"} */
@@ -1513,12 +1451,7 @@ const elementCallbacks = new Set([
 ]);
 const SERVER = "server";
 
-/**
- * 값이 Node 서버(net·http·https·tls·http2, `serverMakers`)인지 출처로 본다. 타입 정보 없이 같은 파일 안에서 확인할 수 있는 범위만 따라간다:
- * `createServer(…)`·`new Server(…)`(그 모듈에서 가져온 것), `net.Server` 같은 타입 표기, 그 값을 담은 변수·배열·객체 속성,
- * 배열을 도는 반복 변수와 `map` 같은 콜백의 매개변수, 그 값을 돌려주는 같은 파일 함수. 돌려받는 값은 `SERVER`, 배열은 `{ element }`,
- * 객체는 `{ property(name) }`.
- */
+/** 타입 정보 없이 같은 파일 안에서 확인할 수 있는 출처만 따라가므로, 다른 파일에서 받은 서버는 Node 서버로 보지 않는다. */
 function serverShapes(sourceCode) {
   const visiting = new Set();
   const serverType = (name) =>
@@ -1671,13 +1604,7 @@ function dropsCloseError(callback, resolver, sourceCode) {
   );
 }
 
-/**
- * Node 서버의 `close(callback)`는 닫기 실패(이미 닫힘·열린 적 없음)를 콜백의 첫 인수로 알린다. 전역 Promise의 `resolve`를 그대로
- * 넘기거나(`new Promise((r) => server.close(r))`) 오류를 읽지 않고 `resolve`를 부르면 Promise가 이행해, 정리 등록 도우미
- * (onTestFinished·attemptAll·withOwner)가 닫기 실패를 보고하지 못한다(CODING_STANDARDS.md#cleanup).
- * 오류 계약을 아는 Node 서버(net·http·https)만 본다: 같은 파일에서 출처를 확인할 수 있는 값(`serverShapes`). 성공만 알리는 다른
- * `close` 콜백(dgram 소켓 등)과 출처를 모르는 값은 짚지 않는다.
- */
+/** 같은 파일에서 출처를 확인할 수 없는 서버의 `close` 콜백은 짚지 않는다. */
 const noIgnoredCloseError = {
   meta: {
     /** @type {"problem"} */
@@ -1995,13 +1922,7 @@ function isWriteTarget(node) {
   }
 }
 
-/**
- * 그릇을 가리키는 `identifier`의 쓰임이 그 내용을 바꾸지 않는다고 아는 모양인가. 아는 모양은 속성 읽기(`x.length`·`x.a.b`),
- * 그릇 자체를 값으로 쓰기(반복·펼치기·단언·함수에 넘기기 — 넘겨받은 함수가 하는 일은 따라가지 않는다), 읽기 전용으로 만든
- * 그릇(`frozen`)의 메서드 부르기다. 그 밖의 쓰임, 곧 그릇과 그 속성의 메서드 부르기(`x.push(…)`·`x.a.add(…)`)와 속성을 대입하는
- * 모든 자리(대입·증감·지우기, 구조 분해·반복의 대상)는 내용을 바꾸는지 모양으로 알 수 없어(메서드 이름으로 가르지 않는다) 바꾼 것으로
- * 본다. 형 표기(`x!.push(…)`·`(x as T).push(…)`)는 건너뛰고 본다.
- */
+/** 그릇을 넘겨받은 함수가 그 그릇에 하는 일은 따라가지 않는다. */
 function knownUnchanged(identifier, kind) {
   let node = identifier;
   let member = false;
@@ -2028,18 +1949,8 @@ function knownUnchanged(identifier, kind) {
 }
 
 /**
- * 시험끼리 상태를 넘기면 앞 시험이 실패하거나 한 시험만 이름으로 돌릴 때 엉뚱한 곳에서 실패한다(CODING_STANDARDS.md#isolation).
- * 세 모양을 짚는다.
- * - 시험 밖(파일·describe)에 선언한 변수를 한 시험 본문이 대입하고, 다른 시험 본문이 읽는 것. 읽는 시험이 그 변수를 처음 만나는
- *   곳이 그 자리를 품은 함수의 맨 위 문인 그냥 대입(`x = …`)이면 자기 값을 쓰는 것이라 짚지 않는다. 없을 때만 넣기(`x ??= …`·`x ||= …`·`if (!x) x = …`)와
- *   대입하기 전에 읽기는 다른 시험이 남긴 값을 읽는다. 본문 안에 정의한 함수(route
- *   callback 등)도 그 시험으로 본다. hook의 대입·읽기는 준비·정리하는 모양이라 짚지 않고, `beforeEach`·`afterEach`가 대입하는
- *   변수(시험마다 만들거나 비우는 값)는 시험이 대입해도 다음 시험에 남지 않으므로 짚지 않는다. 시험 밖에 정의한 도움 함수가 대입하거나
- *   읽는 것은 따라가지 않는다.
- * - 시험 밖에 그 파일이 만든 그릇(배열·객체 글자, `new`)의 내용을 한 시험 본문(본문 안의 콜백 포함)이 바꾸고, 다른 시험 본문이 그
- *   그릇을 쓰는 것(`knownUnchanged`). 바꾸는 시험이 자기뿐이면 짚지 않고, 시험마다 도는 hook이 새 그릇을 대입하는 변수도 짚지 않는다.
- *   그릇을 함수에 넘기거나 다른 이름에 담은 뒤의 일과 함수가 돌려준 값(소유자·도움 객체)의 상태는 따라가지 않는다.
- * - 시험을 차례대로 묶는 것: `describe.configure({ mode: "serial" })`, `describe.serial(…)`.
+ * 시험 밖에 정의한 도움 함수의 대입·읽기, 함수에 넘기거나 다른 이름에 담은 그릇, 함수가 돌려준 값(소유자·도움 객체)의 상태는
+ * 따라가지 않는다.
  */
 const noStateBetweenTests = {
   meta: {
@@ -2588,10 +2499,8 @@ function returnedAsIs(identifier, sourceCode) {
 }
 
 /**
- * Playwright가 선언한 메서드(`unrouteAll`·`removeAllListeners`)의 `behavior` 옵션이 떼어 낸 처리기의 오류를 버리게 할 수 있는가
- * (`"ignoreErrors"`). Playwright 메서드인지는 부른 서명의 선언 파일로, 옵션 자리는 그 인자 타입에 `behavior`가 있는지로 본다. 그 자리는
- * `behavior`를 글자 그대로 "wait"·"default"로 적거나 적지 않은 객체만 받는다. 그 밖(변수, 펼친 객체, 계산한 이름)은 판정할 수 없다.
- * 타입 정보가 없으면(디스크에 없는 lint 시험 자리) 보지 않는다.
+ * `behavior`는 글자 그대로 "wait"·"default"로 적거나 적지 않은 객체만 받는다. 타입 정보가 없으면(디스크에 없는 lint 시험 자리)
+ * 보지 않는다.
  */
 function dropsHandlerErrors(call, services) {
   if (!services?.program) return false;
@@ -2777,18 +2686,7 @@ function branchesOf(node, caught = undefined) {
   return edges;
 }
 
-/**
- * 같은 파일에서 Promise를 기다리는지 판정한다(awaitedLater, CODING_STANDARDS.md#assertions).
- * `waitOf(node)`: `node`의 값이 기다려지는 길이면 `{ edges, conditional }`(그 기다림까지 지난 분기, 넘긴 함수 안에서 한 분기에서만
- * 기다렸는지), 아니면 undefined. 기다림은 `await`·`return`(화살표 식 몸 포함)이다. 그 사이에 값을 넘기는 자리는 결과를 받는 것만이다:
- * 그 값의 `then`·`catch`·`finally`, 배열을 받는 `Promise.all`·`race`·`allSettled`·`any`, `expect(x).rejects`·`.resolves`, 같은 파일의
- * 함수 중 받은 인자를 기다리는 것, 이 저장소의 다른 파일(상대 경로·`@babojubot/…`)에서 가져온 함수(따라갈 수 없다), 타입 정보가
- * 있으면 다른 저장소 파일에 몸과 함께 선언하고 첫 인자를 Promise 타입으로 받는 메서드(소유자의 `within`, `promiseParameter`). 전역 함수
- * (`Boolean`·`console.log`), 내장·외부 패키지의 함수(`node:util`의 `inspect`), 받은 인자를 기다리지 않는 같은 파일의 함수는 결과를
- * 받지 않는다. 배열은 그것을 받는 `Promise.all` 등을 거쳐야 하고, 배열을 그대로 기다리면(`await [p]`) 기다림이 아니다.
- * `classify(nodes)`: 여러 읽기 자리를 모아 "always"(분기 없이 기다리거나, if·조건식의 두 쪽 또는 default가 있는 switch의 모든 case에서
- * 기다림, 중첩 포함), "branch"(한 분기에서만), "never"로 나눈다.
- */
+/** 이 저장소의 다른 파일에서 가져온 함수에 넘긴 값은 따라갈 수 없어 기다린 것으로 센다. */
 function waiting(sourceCode, unreachable = new WeakSet()) {
   const enclosingFunction = (node) => {
     for (let at = node.parent; at; at = at.parent)
@@ -2796,19 +2694,7 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         return at;
     return undefined;
   };
-  /**
-   * `node`까지 가는 분기 길들(바깥부터). 함수 안의 자리는 그 함수가 실행되는 길에 이어 붙인다: 이름 있는 함수는 내보냈으면(다른 파일이
-   * 부른다) 분기 없이, 자기 밖에서 부르는 자리(호출·new의 callee, 도달할 수 있는 것)나 돌려주는 자리(반환값·반환하는 객체 식의 속성
-   * 값: 내보내기처럼 받은 쪽이 부른다)마다 그 자리까지의 길에 잇는다. 이름을
-   * 읽기만 하는 자리(인자로 넘기기, 다른 이름에 담기)는 넘겨받은 쪽이 부르는지 모르므로 길이 아니다. 이름 없는 함수(그 자리에 쓴
-   * 콜백·메서드)는 넘겨받은 함수가 부른다고 보고 그 함수를 쓴 자리까지의 길에 잇는다. 파일의 맨 위와 `boundary` 함수(받은 인자의
-   * 기다림을 그 함수 안에서 볼 때)에서 멈춘다. 길이 없으면 실행되지 않는다. 한 분기에서만 부르는 함수 안의 기다림은 그 분기의 길만
-   * 갖는다(#291 외부 리뷰 2회차 STD-3).
-   * `propagate`(시한으로 끝날 수 있는 기다림의 거절이 전파되어야 함)면 함수 안의 기다림의 거절은 그 함수의 결과가 거절되는 것이므로,
-   * 함수를 부르는 자리에서는 부른 결과가 거절이 전파되게 기다려지는 길만 잇는다(`waitOf`로 그 호출 결과를 본다, #291 외부 리뷰 3회차
-   * SPEC-1). 그 자리에서 부르는 이름 없는 함수와 then·catch·finally의 처리기도 그 호출의 결과로 잇는다. 내보낸·돌려준 함수, 그 밖에
-   * 넘긴 이름 없는 콜백은 위 경계대로 실행으로 센다(받은 쪽의 소비는 따라갈 수 없다). `entered`는 이미 지난 함수다(순환 막기).
-   */
+  /** 내보낸·돌려준 함수와 넘긴 이름 없는 콜백은 받은 쪽이 부르는지 따라갈 수 없어 실행되는 것으로 센다. */
   const returnOf = (identifier) => {
     let value = identifier;
     if (
@@ -2996,10 +2882,8 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
         ? never
         : { kind: "always", propagate: false };
     }
-    // 가져온 도움이 돌려준 객체의 메서드(소유자의 `within`)는 출처로 구현을 알 수 없어, 타입 정보로 다른 저장소 파일에 몸과 함께
-    // 선언했고 첫 인자를 Promise 타입으로 받는 것만 가져온 저장소 도움처럼 센다(`promiseParameter`: `takes`와 같은 선언·형 판정이다.
-    // `takes`는 처리기를 붙였는지 보아 모든 인자 자리를 세고, 여기는 결과를 받았는지 보아 첫 인자만 센다). 뒤 인자로 받는
-    // Promise(gate의 `arrived(…, unless)`)는 도착과 겨루기만 한다(#270 PR 5c-1 외부 리뷰 2회차 STD-1-R2).
+    // 가져온 도움이 돌려준 객체의 메서드는 출처로 구현을 알 수 없어, 다른 저장소 파일에 몸과 함께 선언했고 첫 인자를 Promise 타입으로
+    // 받으면 기다린 것으로 센다.
     if (
       !isArray &&
       index === 0 &&
@@ -3194,12 +3078,7 @@ function waiting(sourceCode, unreachable = new WeakSet()) {
     callPasses(call, index, isArray, new Set(), element, false).kind !==
       "never" ||
     (!isArray && promiseParameter(call, index));
-  /**
-   * 부른 함수가 다른 저장소 파일에 몸과 함께 선언한 구현이고(타입 정보의 서명 선언이 `node_modules` 밖의 다른 파일에 있고 몸이 있다:
-   * 가져온 도움, 그 도움이 돌려준 객체의 메서드) 그 자리의 인자를 Promise 타입으로 받는가. 그 함수는 자기 파일에서 받은 Promise를 같은
-   * 기준으로 검사받는다(`tests/no-unmarked-later-await`의 매개변수 검사). 같은 파일의 함수는 몸으로 보고(`callPasses`), 함수 타입만
-   * 있는 콜백은 무엇을 하는지 모른다. 받은 Promise를 담아 두기만 하는 구현과 이 규칙이 걸리지 않는 파일의 구현은 한계다.
-   */
+  /** 다른 저장소 파일의 구현이 받은 Promise를 담아 두기만 하는 것과 이 규칙이 걸리지 않는 파일의 구현도 기다린 것으로 센다. */
   const promiseParameter = (call, index) => {
     const services = sourceCode.parserServices;
     if (!services?.program) return false;
@@ -3383,13 +3262,7 @@ function promiseConstructor(sourceCode, callee) {
   );
 }
 
-/**
- * 거절할 수 없는 Promise(gate)인가: 값 없이 이행한 전역 `Promise.resolve()`, 또는 전역 Promise(그 실행기를 그대로 쓰는 하위 클래스
- * 포함)의 실행기가 아무것도 받지 않거나 `resolve` 하나만 이름으로 받고, 그 resolve를 읽은 자리가 모두 거절을 만들 수 없다
- * (`settlesPlainly`: 값 없이 부르기 등, `new Promise((resolve) => child.once("exit", () => resolve()))`). resolve에 thenable을 넘기면
- * 그 거절을 따르고, 나머지 인수(`...settle`)·구조 분해로 받거나 function 실행기가 `arguments`를 읽으면 reject에 닿을 수 있다. 그러면 남은 거절의 길은 실행기가 만드는 동안
- * 동기로 던지는 것뿐이다(한계, CODING_STANDARDS.md#assertions). 값을 넘긴 `Promise.resolve(x)`는 그 값의 거절을 따른다.
- */
+/** 실행기가 만드는 동안 동기로 던지는 거절은 판정하지 않는다. */
 function neverRejects(init, sourceCode, settlesPlainly) {
   const value = unwrapped(init) ?? init;
   if (
@@ -3422,14 +3295,7 @@ function neverRejects(init, sourceCode, settlesPlainly) {
     );
 }
 
-/**
- * 먼저 만든 Promise를 다른 것을 기다린 뒤에야 기다리면, 그 사이에 거절될 때 처리기가 없어 처리되지 않은 거절이 되고(실행 전체가
- * 엉뚱한 곳에서 실패), 앞의 기다림이 실패하면 그 Promise는 아무도 보지 않고 버려진다(CODING_STANDARDS.md#assertions, #287 STD-2).
- * 변수에 담은(선언·대입) Promise(타입 정보로 봄: `then`이 있는 값)를 같은 함수에서 넘겨받기(기다림·반환·인자·`then`·`catch`) 전에
- * 다른 `await`·`for await`가 오면 짚는다. 안에 정의한 함수(정리 콜백 등)에서의 기다림은 그 사이의 거절을 받지 않으므로 넘겨받기가
- * 아니다. 같은 함수에서 넘기지 않고 안에 정의한 함수만 읽으면(정리 단계에서만 기다림) 그 함수가 돌 때까지 처리기가 없으므로 짚는다. awaitedLater(@babojubot/process/test-cleanup)로 표시한 것과 거절할 수 없는 gate(`neverRejects`)는 짚지 않는다.
- * 객체 속성에 담은 Promise는 따라가지 않는다.
- */
+/** 객체 속성에 담은 Promise는 따라가지 않는다. */
 const noUnmarkedLaterAwait = {
   meta: {
     /** @type {"problem"} */
@@ -3784,28 +3650,8 @@ function oneBranch(parent, child) {
 }
 
 /**
- * `awaitedLater`(먼저 만들고 뒤에서 기다리는 Promise의 표시)는 빈 처리기를 붙이므로, 표시한 Promise를 정말 뒤에서 기다려야 한다
- * (CODING_STANDARDS.md#assertions). 기다리지 않으면 `tests/no-dropped-rejection`이 막는 거절 버리기가 이 함수 안으로 옮겨진 것과 같다.
- * 출처로 판정한다: `@babojubot/process/test-cleanup`·상대 경로 `test-cleanup`에서 가져온 `awaitedLater`(다른 이름 포함), 이름공간
- * 가져오기(그것을 받은 const 포함)의 `x.awaitedLater`, 그것을 받은 `const`, 이름공간·동적 가져오기에서 구조 분해한 이름. 짚는 모양:
- * - 부른 결과를 `const` 변수나 객체 속성(`child.exited = …`)에 바로 담지 않는 것(`awaitedLater(p);`, `await awaitedLater(p)`, 인자로 넘기기).
- * - 담은 `const`를 같은 파일 어디서도 기다리지 않는 것. 기다림의 판정은 `waiting`이 한다: 결과를 받는 호출(`Promise.all`,
- *   `expect(x).rejects`, 받은 인자를 기다리는 같은 파일의 함수, 가져온 함수, 타입 정보로 본 저장소 메서드의 첫 인자)만 값을 넘기고,
- *   무관한 호출(`await Boolean(x)`)은 아니다.
- * - 한 분기(if·조건식의 한쪽, `&&`의 오른쪽, 반복의 몸, catch)에서만 기다리는 것. 두 쪽에서 모두 기다리면 된다.
- * - 담은 속성을 같은 파일에서 같은 경로(루트 식별자·`this`의 이름과 속성 이름들, `child.exited`)로 읽어 기다리는 곳이 없는 것.
- *   경로로 따라갈 수 없는 자리(계산된 이름, 호출 결과의 속성)와 같은 객체를 다른 이름으로 읽는 것은 기다리지 않은 것으로 본다.
- * - 부르지 않고 함수 값으로 넘기거나 다시 내보내는 것(`items.map(awaitedLater)`, `export { awaitedLater } from …`). 결과를 따라갈 수 없다.
- * 속성을 다른 파일에서 읽어 기다리는 것은 따라가지 않아 짚는다. 루트는 이름으로 맞추므로 같은 이름으로 넘겨받은 객체(다른 함수의
- * 매개변수 `child`)는 같은 경로다. 실행되지 않는 기다림은 세지 않는다(#286 항목 21): 도달할 수 없는 코드(조기 `return`·`throw` 뒤)와,
- * 부르는 자리(호출의 callee)가 없거나 그런 함수만 부르는 이름 있는 함수 안(이름을 인자로 넘기거나 다른 이름에 담기만 한 것은 부르는
- * 것이 아니다; 내보내거나 돌려준 함수, 그 자리에 쓴 이름 없는 콜백, 메서드는 실행된다고 본다). 함수 안의 기다림은 그 함수를 부르는
- * 자리의 분기까지 이어 본다: 한 분기에서만 부르면 한 분기다(#291 외부 리뷰 2회차 STD-3).
- * `Promise.race`·`any` 안의 기다림은 다른 값이 모두 거절만 할 수 있을 때(시한을 거절로 끝내는 공용 within의 모양)만 센다. 다른 값이
- * 먼저 이행할 수 있으면 표시한 Promise가 정해지기 전에 끝나, 그 뒤의 거절을 기다리지 않는다. 그런 조합(과 가져온 저장소 도움)은 시한의
- * 거절로 끝날 수 있으므로, 그 거절이 시험 실패로 전파되는 자리에서만 센다: 거절을 성공으로 받는 `expect(…).rejects`·`.catch`·`then`의
- * 거절 처리기·`allSettled`를 거치면 세지 않고, try/catch로 받으면 거절이 나지 않은 길만 덮어 catch에서 다시 기다려야 한다
- * (#291 외부 리뷰 2회차 SPEC-1). 함수 안에서 그렇게 기다리면 그 함수를 부른 결과도 같은 기준으로 본다(#291 외부 리뷰 3회차 SPEC-1).
+ * 속성은 루트 이름으로 맞추므로 같은 이름으로 넘겨받은 다른 객체(다른 함수의 매개변수 `child`)를 같은 경로로 보고,
+ * 가져온 저장소 도움에 넘긴 값은 기다린 것으로 센다.
  */
 const noUnawaitedLater = {
   meta: {
@@ -4032,12 +3878,8 @@ function readonlyProperty(property) {
 }
 
 /**
- * 값의 선언된 타입이 바뀔 수 없는 모양인가(시험 코드의 공용 타입 판정). 선언으로 보장한 모양만 판정하고, 실행 중의 불변성은 증명하지
- * 않는다: 쓸 수 있는 원본을 읽기 전용 타입으로 담은 별칭, 쓸 수 있는 상태를 읽는 getter, 부를 때 바뀌는 상태를 읽는 함수도 참일 수
- * 있다(그 자리는 리뷰가 본다, CODING_STANDARDS.md#cleanup). 원시 타입, 함수 타입(속성 없음), 모든 속성이 읽기 전용이고 그
- * 속성 타입도 바뀔 수 없는 객체(`as const` 리터럴), 원소도 바뀔 수 없는 ReadonlyArray·읽기 전용 튜플만 참이다. any·unknown, 쓸 수 있는
- * 속성·색인, 바뀔 수 있는 배열·Map·Set·클래스 인스턴스(메서드는 쓸 수 있는 속성), 유니온의 한 갈래라도 바뀔 수 있으면 거짓이다. 순환하는
- * 타입은 방문 표시로 끊는다(판정 중인 것은 다른 갈래가 정한다).
+ * 쓸 수 있는 원본을 읽기 전용 타입으로 담은 별칭, 쓸 수 있는 상태를 읽는 getter, 부를 때 바뀌는 상태를 읽는 함수도
+ * 바뀔 수 없다고 판정한다.
  */
 function unchangeableType(program, type, visiting = new Set()) {
   const checker = program.getTypeChecker();
