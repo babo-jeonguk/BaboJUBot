@@ -713,6 +713,12 @@ permissions:
     resource: "*/packages/process/src/driven-end-run/limits.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/failure-of-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/failure-of-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/lifeline-support.ts"
     effect: deny
   - action: edit
@@ -777,6 +783,12 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/packages/process/src/within-support.ts"
+    effect: deny
+  - action: edit
+    resource: "scripts/comment-judgment.ts"
+    effect: deny
+  - action: edit
+    resource: "*/scripts/comment-judgment.ts"
     effect: deny
   - action: edit
     resource: "scripts/eslint-imports.mjs"

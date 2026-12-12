@@ -1,5 +1,3 @@
-// 저장소의 모든 JS가 타입 검사를 받는지(#270 PR 3a). JS 검사(checkJs)를 켠 tsconfig 중 하나에 들지 않은 JS는 lint만 받고, 공용 함수에
-// 인수를 잘못 넘겨도 실행해야 드러난다(#272).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -37,7 +35,6 @@ const git = (cwd, ...args) =>
     killSignal: "SIGKILL",
   });
 
-// 검사는 pnpm typecheck에 들어 있어야 CI(ci / typecheck)와 완료 검사가 돌린다. 따로 두면 아무것도 막지 않는다(#270 PR 3a-1이 그랬다).
 test("pnpm typecheck runs the JS check after the package type checks", () => {
   const { scripts } = JSON.parse(
     readFileSync(path.join(root, "package.json"), "utf8")
@@ -51,7 +48,6 @@ test("pnpm typecheck runs the JS check after the package type checks", () => {
   assert.equal(scripts["typecheck:js"], "node scripts/typecheck-js.mjs");
 });
 
-// TypeScript로 옮긴 영역(#270 PR 3b). 다시 JS로 돌아가지 못한다. 새 JS 파일은 어디서든 받지 않는다(scripts/javascript-files.ts).
 const typeScriptAreas = Object.freeze([".agents/"]);
 
 test("an area moved to TypeScript has no JS file", () => {
@@ -73,9 +69,7 @@ test("an area moved to TypeScript has no JS file", () => {
   );
 });
 
-// 패키지 밖의 TypeScript(agent 도구, 개발 스크립트의 .ts)는 패키지 typecheck가 보지 않는다. tsconfig.tools.json이 제품 코드와 같은
-// 엄격 설정으로 모두 검사한다(pnpm typecheck:tools). 각 폴더의 tsconfig.json은 lint가 타입 정보를 얻는 설정이다. 옮긴 영역의 설정은
-// 느슨하게 두지 않는다. 아직 옮기지 않은 scripts의 설정은 그 JS 때문에 느슨하므로, 그 안의 .ts는 tools 설정이 엄격하게 본다.
+// 각 폴더의 tsconfig.json은 lint가 타입 정보를 얻는 설정이다. scripts의 설정은 남은 JS 때문에 느슨하므로 그 안의 .ts는 tools 설정이 엄격하게 본다.
 test("every TypeScript file outside the packages is type-checked strictly", () => {
   const tools = readConfig(path.join(root, "tsconfig.tools.json"));
   assert.equal(tools.options.strict, true);
@@ -86,8 +80,7 @@ test("every TypeScript file outside the packages is type-checked strictly", () =
       path.relative(root, file).replaceAll("\\", "/")
     )
   );
-  // 그 폴더 설정(.agents/tsconfig.json, scripts/tsconfig.json)에 드는 TypeScript다. 자기 설정을 가진 시험 묶음(scripts/fixtures의
-  // 실패 확인용 vitest 전역)은 그 설정이 맡는다.
+  // 자기 설정을 가진 시험 묶음(scripts/fixtures의 실패 확인용 vitest 전역)은 여기 들지 않고 그 설정이 맡는다.
   const typeScript = [
     ...typeScriptAreas.map((area) => `${area}tsconfig.json`),
     "scripts/tsconfig.json",
@@ -129,9 +122,6 @@ test("every JS file in the repository is type-checked", () => {
   assert.deepEqual(ownershipProblems(), []);
 });
 
-// 패키지·앱 안 어디에 새 JS를 두어도 검사 설정 하나가 맡는다. 손 목록이나 폴더별 설정에 기대면 새 폴더의 JS가 빠진다: #274가 더한
-// packages/process/supervisor/build.mjs가 어느 설정에도 들지 않아, #281과 연달아 병합된 main에서 위 시험이 실패했다. 두 설정에 들면
-// 같은 오류를 두 번 알리므로 정확히 하나여야 한다. 저장소 tsconfig를 같은 자리에 옮긴 임시 저장소에 형식마다 표본을 둔다.
 test("a JS file added anywhere in a package or app is type-checked by exactly one config", () =>
   withOwner(async (owner) => {
     const mirror = await owner.within(
@@ -176,7 +166,7 @@ test("a JS file added anywhere in a package or app is type-checked by exactly on
       mkdirSync(path.join(mirror, path.dirname(sample)), { recursive: true });
       writeFileSync(path.join(mirror, sample), "export const a = 1;\n");
     }
-    /** @type {Map<string, string[]>} 표본마다 그 표본을 고른 설정 */
+    /** @type {Map<string, string[]>} */
     const owners = new Map(samples.map((sample) => [sample, []]));
     for (const { file, parsed } of javaScriptConfigs(mirror))
       for (const name of parsed.fileNames)
@@ -217,8 +207,7 @@ test("the JS check finds JS checking configs, reports the mistakes of their JS f
       path.join(folder, "tsconfig.unchecked.json"),
       JSON.stringify({ compilerOptions: { checkJs: false } })
     );
-    // TypeScript 함수에 인수 수를 틀린 JS 호출(#272의 실수)은 잡는다. 같은 프로그램의 TypeScript 파일은 엄격 설정의 자기 검사가 맡아
-    // 보지 않는다(암시적 any를 끄면 빈 배열이 never[]로 읽혀 거기서 오류가 난다).
+    // typed.mts의 빈 배열은 암시적 any를 끈 이 설정에서 never[]로 읽혀 오류가 나지만, TypeScript 파일은 엄격 설정의 자기 검사가 맡아 보지 않는다.
     writeFileSync(
       path.join(folder, "typed.mts"),
       "export function pick(value: number, fallback: number, isMissing: (value: number) => boolean) {\n  return isMissing(value) ? fallback : value;\n}\nconst values = [];\nvalues.push(1);\nexport { values };\n"
@@ -243,7 +232,6 @@ test("the JS check finds JS checking configs, reports the mistakes of their JS f
     );
   }));
 
-/** JS 검사 설정을 둔 표본 저장소. `configs`는 { 설정 경로: include }, `files`는 표본 JS 경로다. */
 async function sampleRepository(owner, configs, files) {
   const folder = await owner.within(
     owner.make("typecheck-js-owners-"),
@@ -268,8 +256,7 @@ async function sampleRepository(owner, configs, files) {
   return folder;
 }
 
-// 파일마다 소속 설정 수를 센다. 두 설정에 든 파일을 한 집합으로 합치면 "들었음"으로 통과하지만, 같은 오류를 두 번 알리고 두 설정 중
-// 어느 쪽 옵션으로 검사되는지 정해지지 않는다(#286 항목 28).
+// 두 설정에 든 파일은 같은 오류를 두 번 알리고 두 설정 중 어느 쪽 옵션으로 검사되는지 정해지지 않는다.
 test("reports a JS file that two JS checking configs both include", () =>
   withOwner(async (owner) => {
     const folder = await sampleRepository(
@@ -282,7 +269,6 @@ test("reports a JS file that two JS checking configs both include", () =>
     ]);
   }));
 
-// TypeScript는 한 폴더에서 확장자만 다른 같은 이름의 JS 중 하나만 프로그램에 넣는다. 빠진 쪽은 어느 설정에도 들지 않은 파일로 잡는다.
 test("reports the JS file TypeScript leaves out beside a same-named JS file of another format", () =>
   withOwner(async (owner) => {
     const folder = await sampleRepository(
@@ -298,7 +284,7 @@ test("reports the JS file TypeScript leaves out beside a same-named JS file of a
     );
   }));
 
-// verify:changed는 이 목록이 바뀌면 JS 검사를 돌린다. 이름이 설정 모양이 아닌 `extends` 대상도 검사 결과를 바꾸므로 든다.
+// verify:changed는 이 목록이 바뀌면 JS 검사를 돌린다.
 test("lists the configs the JS check reads with the files they extend", () =>
   withOwner(async (owner) => {
     const folder = await sampleRepository(owner, {}, []);

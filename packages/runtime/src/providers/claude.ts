@@ -62,14 +62,9 @@ export type ClaudeOptions = {
   id?: string;
   label?: string;
   container?: ContainerSettings;
-  /** 인증 중계 설정. 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨: 2026-11-12 실제 구독으로 확인)을 쓴다. */
+  /** 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨)을 쓴다. */
   relay?: { upstream?: string; verified?: boolean };
 };
-/**
- * Claude의 인증 중계(#148). 공식 LLM gateway 경로(`ANTHROPIC_BASE_URL` + claude.ai 로그인)를 쓴다. 프로그램에는 실행 시도의 권한을
- * `CLAUDE_CODE_OAUTH_TOKEN`으로 주고, 중계가 그것을 연결의 setup-token(access token)으로 바꿔 Messages API에만 보낸다.
- * setup-token에는 refresh token이 없으므로 중계가 갱신하지 않는다. 기존 구독으로 확인해(2026-11-12) 격리 실행을 연다.
- */
 export const claudeRelayProfile: RelayProfile = {
   upstream: "https://api.anthropic.com",
   routes: [
@@ -81,7 +76,6 @@ export const claudeRelayProfile: RelayProfile = {
     secrets: [credential],
   }),
 };
-/** 조직 제품 폴더에 남으면 격리 실행을 시작하지 않는 로그인 흔적(프로그램 안에서 로그인한 기록). */
 const credentialFiles = ["config/.credentials.json"];
 const launchSchema = z.object({
   instructions: z.string(),
@@ -96,17 +90,14 @@ type ClaudeAttempt = z.infer<typeof launchSchema> & {
   execution?: RunRequest["execution"];
   workspace?: RunRequest["workspace"];
   identity?: RunRequest["identity"];
-  /** 이 실행 시도의 조직. 그 조직의 제품 폴더에서 돈다. */
   organizationId: string;
-  /** 세션 압축처럼 세션을 다듬는 실행 시도. 이전 세션을 잇지 못하면 새 세션으로 다시 시도하지 않고 실패한다. */
+  /** 이전 세션을 잇지 못하면 새 세션으로 다시 시도하지 않고 실패한다. */
   maintenance?: boolean;
 };
-/** 실행 시도마다 같은 연결의 값. */
 type ClaudeConnection = {
   id: string;
   folders: ReturnType<typeof connectionFolders>;
   command: readonly [string, ...string[]];
-  /** 그 제품 폴더로 띄우는 프로그램 환경. */
   environment: (home: string, isolated?: boolean) => NodeJS.ProcessEnv;
   active: Map<string, (message: SteerMessage) => SteerOutcome>;
   container?: ContainerSettings;
@@ -119,10 +110,7 @@ const failed = (): RunResult => ({
   usage: null,
   nextSession: null,
 });
-/**
- * Claude's saved totals after the run minus the baseline for this run, field by field. A field either side did not save stays unreported;
- * a total that went down is not taken as zero.
- */
+/** A field either side did not save stays unreported; a total that went down is not taken as zero. */
 const runUsage = (
   after: ClaudeSessionCost,
   baseline: ClaudeSessionCost
@@ -145,7 +133,7 @@ const runUsage = (
   ),
   costUsd: subtractUsage("usd", after.costUsd, baseline.costUsd),
 });
-/** 연결 폴더의 제품 로그인 토큰이 있으면 환경에 넣는다. 모든 조직이 이 로그인 하나를 쓴다. 토큰 파일이 없으면 프로그램에 다른 로그인이 있을 수 있으므로 넘어가고, 그 밖의 읽기 오류는 던진다. */
+/** 토큰 파일이 없으면 프로그램에 다른 로그인이 있을 수 있으므로 넘어가고, 그 밖의 읽기 오류는 던진다. */
 async function withLogin(connection: string, env: NodeJS.ProcessEnv) {
   const text = await orIfMissing(
     () => readFile(path.join(connection, "setup-token"), "utf8"),
@@ -158,7 +146,6 @@ async function withLogin(connection: string, env: NodeJS.ProcessEnv) {
 }
 const relayFailure =
   "인증 중계가 연결의 로그인을 쓰지 못해 실행을 끝냈습니다. 로그인을 확인한 뒤 다시 실행하세요.";
-/** 격리 실행 환경에는 원본 인증 변수가 처음부터 없다(providerEnvironment). 중계 주소와 이 실행 시도의 권한만 넣는다. */
 function relayEnvironment(
   env: NodeJS.ProcessEnv,
   toolsBaseUrl: string,
@@ -237,7 +224,6 @@ export function createClaudeProvider(
       loginCommand: `pnpm provider:login ${id}`,
       async checkReadiness(signal) {
         await mkdir(connectionHome, { recursive: true, mode: 0o700 });
-        // 파일 위치를 가정하지 않고 프로그램에 묻는다.
         try {
           await runProbe(command, ["auth", "status"], {
             env: await withLogin(connectionHome, environment(connectionHome)),
@@ -321,7 +307,7 @@ export function createClaudeProvider(
   };
 }
 
-/** 실행 시도가 실패로 끝났는가. 시작조차 못 했는지는 부르는 쪽의 `!ready`가 본다. 갈래마다 여기서 정한다. */
+/** 시작조차 못 했는지는 부르는 쪽의 `!ready`가 본다. */
 function endedInFailure(stopReason: RunStopReason): boolean {
   switch (stopReason) {
     case "failed":
@@ -346,14 +332,12 @@ async function executeClaude(
   if (!placement) return failed();
   const env = connection.environment(home, Boolean(placement.container));
   await mkdir(home, { recursive: true, mode: 0o700 });
-  // 격리 실행에는 연결의 로그인을 넣지 않는다. 조직 폴더에 로그인이 남아 있으면 컨테이너가 읽을 수 있으므로 시작하지 않는다.
   if (placement.container) {
     const refusal = residueRefusalFor(
       await credentialResidue(home, credentialFiles)
     );
     if (refusal !== undefined) return { ...failed(), error: refusal };
   }
-  // 컨테이너에서는 조직의 제품 폴더가 그 조직의 같은 연결 에이전트 컨테이너에 모두 들어가므로, 토큰이 든 이 실행 시도의 파일은 그 밖에 두고 이 컨테이너에만 읽기로 넣는다.
   const attempt = attemptFolder(
     placement.container
       ? await mkdtemp(path.join(os.tmpdir(), "babojubot-attempt-"))
@@ -385,7 +369,7 @@ async function executeClaude(
           connection.relay.grant({
             signal: control.signal,
             organizationId: request.organizationId,
-            // 세션 정비(압축)에는 실행이 없다. #149 중계도 그때는 실행 신원을 넣지 않는다.
+            // 세션 정비(압축)에는 실행이 없어 중계도 실행 신원을 넣지 않는다.
             ...(request.runId ? { runId: request.runId } : {}),
           }),
         (error) =>
@@ -395,7 +379,6 @@ async function executeClaude(
       );
       if (!grant) return { ...failed(), error: relayFailure };
     }
-    // 조직 도구 토큰이 든 설정은 이 실행 시도 폴더에 넣은 자격 증명 사본이다.
     const config = await attempt.credential(
       "mcp.json",
       JSON.stringify({
@@ -444,12 +427,11 @@ async function executeClaude(
       compacting = false,
       compactBoundary = false,
       sessionId: string | undefined;
-    // Claude가 마지막으로 알린 살아 있는 백그라운드 일의 수(ambient 제외). 시작·끝 신호를 짝짓지 않고 이 목록을 그대로 쓴다.
+    // 시작·끝 신호를 짝짓지 않고 Claude가 마지막으로 알린 목록을 그대로 쓴다(ambient 제외).
     let background = 0;
-    /** 턴마다 보고된 사용량의 합과, 세션 누계 비용에서 뺀 이 실행 시도의 비용. 잘못된 턴이 섞인 합은 되살아나지 않는다. */
+    /** 잘못된 턴이 섞인 합은 되살아나지 않는다. */
     // 비용은 합이 아니라 세션 누계 차이이므로 마지막 result의 누계가 앞의 값을 대신한다.
     const reported: Record<UsageField, UsageAmount> = { ...unreportedUsage };
-    /** Claude's saved cost to subtract for this run; undefined means unknown. */
     const baseline = (): ClaudeSessionCost | undefined => {
       if (
         typeof sessionId === "string" &&
@@ -468,10 +450,8 @@ async function executeClaude(
     const processEnv = grant
       ? relayEnvironment(env, request.access.toolsBaseUrl, connection.id, grant)
       : await withLogin(folders.connection, env);
-    // 이 실행 시도 폴더를 쓰는 프로그램. 폴더가 띄우고 맡으며, 폴더 정리가 끝내고 그 끝을 기다린다.
     const process = attempt.usedBy(() =>
       startProcess({
-        // 프로세스 기록은 에이전트가 고칠 수 있는 조직 폴더가 아니라 연결 폴더에 둔다.
         stateDir: folders.connection,
         command,
         args,
@@ -543,7 +523,6 @@ async function executeClaude(
             stopReason: success ? "completed" : "failed",
             error: success ? null : "프로바이더 실행이 실패했습니다.",
             summary: null,
-            // 사용량은 실행 시도가 끝날 때 한 번 정한다.
             usage: null,
             nextSession:
               success && typeof frame.session_id === "string"
@@ -566,7 +545,7 @@ async function executeClaude(
             result.errorCode = "login_required";
           if (!hasResult) {
             hasResult = true;
-            // 입력을 닫으면 더 보낼 턴이 없다고 알린다. Claude는 기다리던 백그라운드 작업을 마치고 그 결과로 한 턴 더 한 뒤 스스로 끝나며, 프로세스 종료가 실행 시도를 끝낸다.
+            // 입력을 닫으면 Claude는 기다리던 백그라운드 작업을 마치고 그 결과로 한 턴 더 한 뒤 스스로 끝난다.
             process.endInput();
           }
           if (background > 0)
@@ -611,7 +590,7 @@ async function executeClaude(
     control.signal.addEventListener("abort", cancel, { once: true });
     // 중계가 실패해 권한을 거뒀으면 프로그램을 멈춘다. 프로그램이 다시 시도해도 거둔 권한으로는 상류에 닿지 못한다.
     grant?.failed.addEventListener("abort", cancel, { once: true });
-    /** 취소됐거나 result 프레임 없이 끝났으면 Claude가 종료 때 저장한 비용을 읽는다. 새로 저장한 기록이 없으면 null이다. */
+    /** 새로 저장한 기록이 없으면 null이다. */
     const savedUsage = async () => {
       if (typeof sessionId !== "string") return null;
       const sessionBaseline = baseline();
@@ -636,7 +615,6 @@ async function executeClaude(
           parent_tool_use_id: null,
         });
       await process.done;
-      // 사용량은 끝난 방식과 상관없이 한 번 정한다. 취소됐거나 결과 프레임이 없었으면 Claude가 종료 때 저장한 비용(진행 중이던 턴 포함)을 먼저 쓰고, 새 기록이 없으면 이미 받은 결과의 사용량을 쓴다.
       const usage =
         (control.signal.aborted || !hasResult ? await savedUsage() : null) ??
         (hasResult ? providerUsage(connection.id, reported) : null);
@@ -649,7 +627,6 @@ async function executeClaude(
         };
       if (grant?.failed.aborted)
         return { ...failed(), error: relayFailure, usage, nextSession: null };
-      // Claude가 마지막으로 알린 살아 있는 백그라운드 일이 남은 채 프로그램이 끝났다. 앞 턴의 결과는 중간 결과이므로 성공으로 남기지 않고 세션도 저장하지 않지만, 사용량(보고된 결과 또는 결과 프레임이 없을 때 Claude가 저장한 비용)과 로그인 판정은 남긴다.
       if (background > 0)
         return {
           ...result,
@@ -658,7 +635,6 @@ async function executeClaude(
           nextSession: null,
           usage,
         };
-      // 문구에 기대지 않는다. 이전 세션으로 시작조차 못 했으면 새 세션으로 한 번 다시 시도한다.
       if (
         !ready &&
         endedInFailure(result.stopReason) &&

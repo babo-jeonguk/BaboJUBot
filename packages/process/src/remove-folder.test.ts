@@ -1,8 +1,7 @@
 import { expect, it } from "vitest";
 import { removeFolder } from "./remove-folder.ts";
 
-// Windows는 핸들이 늦게 닫히거나 검사 프로그램이 파일을 잠시 붙잡아 폴더 삭제가 잠깐 실패한다. 그런 일시적인 오류만
-// 정해진 횟수 안에서 다시 시도하고, 소진하거나 다른 오류면 원래 오류로 실패한다. 오류는 삭제 함수를 바꿔 끼워 만든다.
+// 오류는 삭제 함수를 바꿔 끼워 만든다.
 
 const failure = (code: string) =>
   Object.assign(new Error(`${code}: injected`), { code });

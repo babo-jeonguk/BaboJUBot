@@ -12,7 +12,6 @@ import {
   settled,
 } from "./failure.ts";
 
-/** Node 파일 오류처럼 `code`를 가진 오류. */
 const coded = (code: string) =>
   Object.assign(new Error(`${code}: failed`), { code });
 const missing = (error: unknown) => hasErrorCode("ENOENT", "ESRCH")(error);
@@ -229,7 +228,6 @@ describe("orIfUnreadable", () => {
   });
 
   it("refuses an asynchronous read instead of hiding its failure", async () => {
-    // 비동기 입출력(연결·이름 풀이·파일 읽기)은 확인 호출이다. 원인을 남기는 orIfProbeFailed로 감싼다.
     // @ts-expect-error promise를 돌려주는 읽기는 타입 검사에서 거부된다.
     expect(() => orIfUnreadable(() => Promise.resolve(true), false)).toThrow(
       AsyncReadError
@@ -292,7 +290,7 @@ describe("failureCode", () => {
 });
 
 describe("attemptAll", () => {
-  // 서로 독립인 정리(끄기·닫기·지우기)를 차례로 기다리면 앞 정리가 실패한 곳에서 뒤 정리를 건너뛴다(#263 외부 리뷰 S1·S2).
+  // 서로 독립인 정리(끄기·닫기·지우기)를 차례로 기다리면 앞 정리가 실패한 곳에서 뒤 정리를 건너뛴다.
   it("does every step though an earlier one fails, and throws the failures together", async () => {
     const done: string[] = [];
     const first = new Error("first failed");

@@ -1,9 +1,5 @@
-// The files the code worker may not edit, read from its definition (.opencode/agents/dev-worker.md) the way OpenCode
-// applies the permissions. check-worker-change.ts judges a worker's change with it, and worker-permissions.test.ts
-// keeps the denied files in line with the repository's test scope. Contract: docs/agents/worker.md.
 import { parse } from "yaml";
 
-/** One edit permission of a worker definition, with the matcher of its resource pattern. */
 export interface EditRule {
   action: "edit";
   resource: string;
@@ -20,7 +16,6 @@ export function matcher(pattern: string) {
   return new RegExp(`^${source}$`, "s");
 }
 
-/** The permission list of a definition's frontmatter. A rule that is not action, resource and effect text is a broken definition. */
 function permissions(frontmatter: unknown) {
   if (
     typeof frontmatter !== "object" ||

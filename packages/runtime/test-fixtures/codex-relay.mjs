@@ -1,17 +1,12 @@
-// Synthetic Codex app-server stand-in for the credential relay tests (#148). No model or network requests beyond the given relay.
-// Like Codex with a ChatGPT login and a custom provider (`requires_openai_auth`), it reads the access token (and the account id, when
-// present) from CODEX_HOME/auth.json and calls `<base_url>/responses` of the `babojubot_relay` provider given with `-c`.
-// It appends the login it saw to CODEX_HOME/seen-auth.jsonl for the test. On 200 the turn completes; otherwise it keeps retrying like a
-// CLI would until its input closes, then exits 1. With `--never-start-thread` it leaves `thread/start` unanswered; with
-// `--die-on-thread` it ends (code 1) instead of answering it. As `exec` it calls the relay until it answers 200, then prints the exec
-// JSON lines of a finished turn and exits 0; it keeps retrying until it is stopped otherwise.
+// Synthetic Codex stand-in for the credential relay tests; no model or network requests beyond the given relay.
+// Like Codex with a ChatGPT login and a custom provider (`requires_openai_auth`), it calls `<base_url>/responses`
+// of the `babojubot_relay` provider given with `-c`. On 200 the turn completes; otherwise it keeps retrying.
 import { createInterface } from "node:readline";
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterOutput } from "../../../scripts/exit-after-output.ts";
 
 const args = process.argv.slice(2);
-/** 시험이 이 프로그램에 주는 CODEX_HOME. */
 function codexHome() {
   const folder = process.env.CODEX_HOME;
   if (!folder) throw new Error("synthetic: CODEX_HOME is not set");
@@ -22,7 +17,9 @@ const provider = args.find((arg) =>
   arg.startsWith("model_providers.babojubot_relay=")
 );
 const baseUrl = provider ? /base_url="([^"]+)"/.exec(provider)?.[1] : undefined;
-// Inside a container a per-attempt file may be mounted over CODEX_HOME/auth.json; the fake docker lists its mounts.
+// It reads the access token (and the account id, when present) from CODEX_HOME/auth.json and logs the login it saw to
+// CODEX_HOME/seen-auth.jsonl. Inside a container a per-attempt file may be mounted over that auth.json; the fake docker
+// lists its mounts.
 const loginAt = path.join(codexHome(), "auth.json");
 const mounted = JSON.parse(process.env.FAKE_DOCKER_MOUNTS ?? "[]").find(
   (mount) => mount.target === loginAt
@@ -84,6 +81,7 @@ async function runTurn() {
   }
 }
 
+// As `exec` it calls the relay until it answers 200, then prints the exec JSON lines of a finished turn and exits 0; otherwise it retries until stopped.
 if (args[0] === "exec") {
   process.stdin.resume();
   for (;;) {
@@ -108,6 +106,7 @@ input.on("line", async (line) => {
     frame.method === "thread/start" ||
     frame.method === "thread/resume"
   ) {
+    // `--never-start-thread` leaves `thread/start` unanswered; `--die-on-thread` ends (code 1) instead of answering it.
     if (args.includes("--never-start-thread")) return;
     if (args.includes("--die-on-thread")) process.exit(await afterOutput(1));
     out({ id: frame.id, result: { thread: { id: threadId } } });
@@ -116,6 +115,7 @@ input.on("line", async (line) => {
     void runTurn();
   } else if (typeof frame.id === "number") out({ id: frame.id, result: {} });
 });
+// Retrying goes on until the input closes; then it exits 1 unless the turn completed.
 input.on("close", async () => {
   closed = true;
   process.exit(await afterOutput(completed ? 0 : 1));

@@ -21,12 +21,11 @@ import { folderMakeMs, neverAborted } from "@babojubot/process/test-cleanup";
 import { providerOwnership } from "./test-folders.ts";
 import { insideFolder, realPlace } from "@babojubot/process/test-support";
 
-// Codex 로그인 하나를 연결의 모든 조직이 링크로 같이 쓴다(docs/research/org-product-folders-references.md 사용자 결정).
-// 링크를 만들 수 없는 컴퓨터와 여러 조직이 한꺼번에 시작하는 장면에서도 로그인이 남아야 한다.
+// Codex 로그인 하나를 연결의 모든 조직이 링크로 같이 쓴다.
 
 /**
- * 이 폴더(`in`, 그 시험의 폴더) 안의 링크 만들기를 거절한다(권한 없는 Windows·링크를 모르는 파일 시스템). 거절한 링크 자리를
- * `refused`에 남긴다(시험이 거절이 실제로 그 시험의 자리에서 났는지 본다, #286).
+ * 이 폴더(`in`, 그 시험의 폴더) 안의 링크 만들기를 권한 없는 Windows·링크를 모르는 파일 시스템처럼 거절한다.
+ * `refused`는 거절이 실제로 그 시험의 자리에서 났는지 보려고 남긴다.
  */
 let refusal: { in: string; refused: string[] } | undefined;
 // 원본 로그인을 옮기는 rename 하나를 그 시험의 소유자 gate로 붙잡아 둔다(본문이 열지 못하고 실패해도 정리의 첫 동기 단계가 연다).
@@ -72,11 +71,8 @@ afterEach(() => {
   heldOriginalRename = undefined;
   originalRenames = 0;
 });
-// 시험이 시작한 준비 확인·실행은 정리가 멈추고 끝나기를 기다린 뒤에 폴더를 지운다(ownProvider). 단언이 실패하거나 시한을 넘긴 시험도 같다.
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-// 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const createCodexProvider = providers.owning(
   unownedCodexProvider,
   codexCallLimits
@@ -118,7 +114,7 @@ async function setup() {
     await mkdir(shared, { recursive: true });
     return { ...input, workspace: { cwd: shared, organization: shared } };
   };
-  // 프로그램이 돌기 전에는 파일이 없다. 없음만 빈 기록으로 보고, 그 밖의 읽기 실패는 드러낸다.
+  // 프로그램이 돌기 전에는 파일이 없다.
   const dumps = async (): Promise<NodeJS.ProcessEnv[]> =>
     (
       await orIfMissing(
@@ -157,12 +153,11 @@ describe("Codex login link", () => {
       expect(await readFile(login, "utf8")).toBe('{"synthetic":1}');
       await expect(
         lstat(path.join(env.connection, "login", "auth.json"))
-      ).rejects.toThrow();
+      ).rejects.toSatisfy(hasErrorCode("ENOENT"));
       const dumped = await env.dumps();
       expect(dumped.length).toBeGreaterThan(0);
       for (const one of dumped) expect(one.CODEX_HOME).toBe(env.connection);
-      // 거절은 준비 확인과 실행이 연결 자리에, 실행이 그 조직 자리에 링크를 만들려 할 때 났다(제품은 링크를 그 자리의 폴더에
-      // 임시 이름으로 먼저 만든다. 대역이 받은 정확한 경로의 폴더로 본다).
+      // 제품은 링크를 그 자리의 폴더에 임시 이름으로 먼저 만들므로, 거절된 자리는 대역이 받은 경로의 폴더로 견준다.
       expect([...new Set(refused.refused.map(path.dirname))]).toEqual([
         env.connection,
         path.join(
@@ -182,7 +177,6 @@ describe("Codex login link", () => {
   it(
     "moves the connection's login once when several organizations start together",
     async () => {
-      // 첫 실행 직후 여러 조직과 준비 확인이 한꺼번에 같은 로그인을 옮긴다.
       const env = await setup();
       const organizations = [1, 2, 3].map(() => crypto.randomUUID());
       const requests = await Promise.all(organizations.map(env.requestFor));
@@ -292,7 +286,7 @@ describe("Codex login link", () => {
       )
     );
     // 첫 호출이 원본 로그인을 옮기는 rename에 들어갔다. 그동안 다른 호출은 그 rename에 들어오지 못한다.
-    // 다른 호출이 시작하는 시간을 담아 느린 실행기를 감당하게 기다린다(#215).
+    // 15초는 다른 호출이 시작하는 시간을 담으려고 정한 손 숫자다.
     await vi.waitFor(
       () => {
         expect(originalRenames).toBe(1);
@@ -300,7 +294,6 @@ describe("Codex login link", () => {
       },
       { timeout: 15_000 }
     );
-    // 붙잡은 rename을 풀고 모든 호출이 끝난 뒤에 결과를 본다.
     held.open();
     const results = await Promise.all(
       operations.map((operation) =>

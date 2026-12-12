@@ -12,7 +12,7 @@ import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
 import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
 
-// 조직 폴더 표식은 확인한 파일과 내용을 읽은 파일이 같아야 한다(#242). 경로로 종류·크기를 본 뒤 같은 경로를 다시 열면,
+// 조직 폴더 표식은 확인한 파일과 내용을 읽은 파일이 같아야 한다. 경로로 종류·크기를 본 뒤 같은 경로를 다시 열면,
 // 그 사이 바뀐 파일(다른 곳을 가리키는 링크, 상한보다 큰 파일)의 내용으로 조직을 판정한다.
 // 서버가 표식 경로에 처음 닿은 바로 뒤에 그 자리를 다른 것으로 바꿔 그 사이를 만든다. 판정은 처음 닿은 파일의 것이어야 한다.
 const swap = vi.hoisted(() => ({
@@ -23,8 +23,6 @@ const swap = vi.hoisted(() => ({
   failWrite: undefined as
     { in: string; error: Error; failedAt: string[] } | undefined,
 }));
-// 경로에 처음 닿은 호출이 끝난 직후 그 자리를 바꾸는 것은 공용 바꿔치기 대역(`@babojubot/process/fs-swap`)이 한다. 시험은 `armSwap`으로
-// 무장한다.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   const swapped = (await import("@babojubot/process/fs-swap")).swapAfter(real, [
@@ -48,11 +46,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...real, ...watched, default: { ...real, ...watched } };
 });
 
-/**
- * 시험이 얻는 것(DB, 조직 폴더, 그 폴더를 준비하는 제품 호출)의 소유자. 정리 사슬 하나가 진행 중인 준비의 끝을 시한 안에서 확인한 뒤
- * 바꿔치기·쓰기 결함을 끄고 DB를 닫고, 모두 확인했을 때만 폴더를 지운다. 시한이 지나도 만들기·준비는 멈추지 않으므로, 끝을 확인하지
- * 못하면 둘 다 남기고 실패한다.
- */
 const owner = testFolders();
 
 const markOf = (organizationId: string, padding = 0) =>
@@ -60,22 +53,19 @@ const markOf = (organizationId: string, padding = 0) =>
 
 /** 표식을 둘 조직 폴더가 있는, 아직 표식 기록이 없는 조직 하나. */
 async function organization() {
-  // DB와 폴더는 소유자에 등록한 뒤 만든다(닫힌 정리면 만들지 않고 던진다).
   const database = await acquireTestDatabase(owner);
   const root = await owner.within(
     owner.make("identity-swap-"),
     workspaceFolderMs,
     "the workspace folder was not made"
   );
-  // 시험이 거는 쓰기 결함은 그것을 쓰는 준비가 끝난 것을 확인한 뒤에 끈다(끄기를 준비보다 먼저 맡긴다). 바꿔치기 무장의 끝은 같은
-  // 소유자가 정리의 첫 동기 단계에서 정한다(`armSwap(owner, …)`).
+  // 끄기를 준비보다 먼저 맡겨, 쓰기 결함을 겪는 준비가 끝난 것을 확인한 뒤에 끈다.
   owner.own(async () => {
     swap.failWrite = undefined;
   }, "turning the write fault off");
   const org = await insertLegacyOrganization(database.db, "표식 바꿔치기");
   const folder = path.join(root, "organizations", org.id);
   await mkdir(folder, { recursive: true });
-  // 조직 폴더 준비 하나를 소유자에 등록한 뒤 시작한다(스스로 끝나는 획득, 정리가 그 끝을 확인한다).
   const preparing = () =>
     owner.acquire(
       () => new Workspaces(root, database.db).ensure(org.id),
@@ -87,15 +77,12 @@ async function organization() {
     root,
     folder,
     marker: path.join(folder, "workspace-identity.json"),
-    // 준비는 소유자에 등록한 뒤 시작하고 소유자의 `within`으로 상한 안에서 기다린다. 시한으로 기다림이 끝나도 정리가 그 준비의 끝을
-    // 확인한 뒤 DB를 닫고 폴더를 지운다. 준비가 거절하면 정리가 그 원인으로 실패한다.
     ensure: () =>
       owner.within(
         preparing(),
         workspacePreparationMs,
         "preparing the organization folder did not finish"
       ),
-    // 시험이 기대한 준비의 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받은 거절은 정리가 다시 알리지 않는다).
     refusal: () =>
       owner.rejection(
         preparing(),
@@ -201,7 +188,6 @@ describe("refusing what is not a mark", () => {
   );
 });
 
-// 표식을 쓰다 실패하면 조직 폴더에 임시 파일을 남기지 않고, 그 실패를 알린다(#280 리뷰 2회차 STD-2와 같은 모양).
 it("leaves no temporary file in the organization folder when writing the mark fails", async () => {
   const org = await organization();
   const failure = {
@@ -210,9 +196,7 @@ it("leaves no temporary file in the organization folder when writing the mark fa
     failedAt: [] as string[],
   };
   swap.failWrite = failure;
-  // 결함이 그 조직 폴더의 쓰기에서 실제로 났다: 주입한 오류 그대로가 실패의 원인이고, 실패시킨 쓰기는 그 폴더 안의 한 파일이다.
   const refused = await org.refusal();
-  expect(refused).toMatchObject({ message: expect.stringMatching(/ENOSPC/) });
   expect((refused as Error).cause).toBe(failure.error);
   expect(failure.failedAt.map((file) => path.dirname(file))).toEqual([
     org.folder,

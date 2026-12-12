@@ -30,7 +30,6 @@ type Described = { icon: string; title: string; detail?: string };
 const cancelledRuns = (count: number) =>
   count ? `, 실행 시도 ${count}개 취소 요청` : "";
 
-/** 실행 시도 종료 사유마다 여기서 아이콘을 정한다. 완료만 ■, 나머지는 ⚠. */
 function runEndIcon(stopReason: RunEndReason): string {
   switch (stopReason) {
     case "completed":
@@ -42,12 +41,11 @@ function runEndIcon(stopReason: RunEndReason): string {
   }
 }
 
-/** 승인 결정의 아이콘. 승인하는 결정만 ✅, 나머지는 ↺(contracts `approves`). */
 function decisionIcon(decision: ApprovalDecision): string {
   return approves(decision) ? "✅" : "↺";
 }
 
-/** Event 하나를 화면 문장으로. 공개 기록에 있는 값만 보이며 내용을 추측하지 않는다. `choiceLabel`은 `프로바이더 · 모델` 이름이다. */
+/** 공개 기록에 있는 값만 보이며 내용을 추측하지 않는다. */
 export function describeEvent(
   event: Event,
   agentName: string,
@@ -114,7 +112,7 @@ export function describeEvent(
         detail: `목표: ${event.payload.goal}\n완료 기준: ${event.payload.completionCriteria}`,
       };
     case "organization.approval_policy_changed": {
-      // 이 항목이 생기기 전의 Event에는 `GitHub에 올리기`가 없다(꺼짐).
+      // `previous`·`policy`에 `GitHub에 올리기`가 없을 수 있고, 없으면 꺼짐이다.
       const { previous, policy } = event.payload;
       const changed = approvalPolicyItems.filter(
         (item) => !!previous[item] !== !!policy[item]
@@ -425,10 +423,6 @@ export function EventRow({
   );
 }
 
-/**
- * 조직 › 활동: 실행 시도·도구 호출 요약·메시지·상태 변화 stream. 최근 것이 위.
- * 에이전트 필터는 주소(`?agent=`)에 두어 대시보드에서 그 에이전트의 활동으로 바로 올 수 있다. 서버가 조직과 함께 거른다.
- */
 export function ActivityScreen({
   orgId,
   agents,

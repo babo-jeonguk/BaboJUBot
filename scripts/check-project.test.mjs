@@ -33,12 +33,8 @@ function copyFromRepository(relative, destination) {
  * 그 전에 실패한다).
  */
 const checkerLimitMs = fileListMs + childCommandMs;
-/** 시험의 소유자: 진행 중인 검사기의 끝 확인은 본문이 검사기를 기다리는 상한을 덮고, 폴더는 지우기의 이름 상한으로 지운다. */
 const checkerOwner = ownedTreeRunOwner(checkerLimitMs);
-/**
- * 시험의 러너 시한(#270 항목 19): 본문 차례 합(폴더 만들기, git `gits`번, 검사기 `runs`번) + 정리(진행 중인 검사기의 끝 확인, 폴더
- * 지우기) + 여유.
- */
+/** 시험의 러너 시한: 본문 차례 합(폴더 만들기, git `gits`번, 검사기 `runs`번) + 정리(진행 중인 검사기의 끝 확인, 폴더 지우기) + 여유. */
 const checkerTestMs = ({ gits, runs }) =>
   folderMakeMs +
   gits * childCommandMs +
@@ -47,7 +43,6 @@ const checkerTestMs = ({ gits, runs }) =>
   folderRemoveMs +
   outerMarginMs;
 
-/** 검사기를 트리로 끝까지 돌린다(git을 띄우므로 `ownedTreeRun`). */
 function runCheckerOnce(owner, fixture) {
   return ownedTreeRun(
     owner,
@@ -74,7 +69,6 @@ async function runCheckerFailure(owner, fixture) {
   return { status: result.code, output: `${result.stdout}${result.stderr}` };
 }
 
-/** check-project.mjs를 돌릴 임시 저장소. 필수 파일과 스크립트를 넣고 저장소의 node_modules를 잇는다. */
 async function createFixture(owner) {
   const fixture = await owner.within(
     owner.make("babojubot-check-project-"),
@@ -114,7 +108,6 @@ test(
     await withOwner(async (owner) => {
       const fixture = await createFixture(owner);
 
-      // Git이 무시하는 worktree의 깨진 문서·점 폴더 언급은 검사 대상이 아니다.
       fs.mkdirSync(path.join(fixture, ".worktrees/other"), { recursive: true });
       fs.writeFileSync(
         path.join(fixture, ".worktrees/other/broken.md"),
@@ -178,14 +171,12 @@ test(
         stdio: "ignore",
       });
 
-      // 코드 블록·코드 스팬 안 글은 링크가 아니다(CommonMark §4.5·§6.1).
       fs.writeFileSync(
         path.join(fixture, "docs/code.md"),
         "```md\n[예시](./missing.md)\n```\n\n`[예시](./missing.md)`\n"
       );
       assert.match(await runChecker(owner, fixture), /Checked local links/);
 
-      // 참조식 링크 정의(§4.7)는 링크다.
       fs.writeFileSync(
         path.join(fixture, "docs/reference.md"),
         "[예시][r]\n\n[r]: ./missing.md\n"
@@ -200,8 +191,7 @@ test(
   }
 );
 
-// 문법이 태그로 읽지 못한 `<a/href=…>`를 건너뛰면 브라우저가 여는 링크를 검사하지 않는다. 판정할 수 없음으로 실패한다
-// (#286 병합분 감사 항목 1).
+// Markdown 파서가 태그로 읽지 못하는 `<a/href=…>`도 브라우저는 링크로 연다.
 test(
   "check-project fails on an HTML link it cannot read",
   { timeout: checkerTestMs({ gits: 1, runs: 1 }) },

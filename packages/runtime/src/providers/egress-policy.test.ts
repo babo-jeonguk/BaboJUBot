@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { loggedCodes } from "@babojubot/process/test-support";
 import {
   destinationSchema,
   parseIp,
@@ -12,12 +13,9 @@ import {
   type EgressRules,
 } from "./egress-policy.ts";
 
-// 격리 실행의 외부 통신 판정(#149). 이름·포트가 허용 목록에 있고, 실제로 연결할 주소가 모두 금지 주소가 아닐 때만 연다.
-
 const folders = testFolders();
 const destination = (value: unknown): Destination =>
   destinationSchema.parse(value);
-/** 시험이 적은 이 컴퓨터의 주소(판정은 해석된 주소를 받는다). */
 const ip = (text: string): IpAddress => {
   const parsed = parseIp(text);
   if (!parsed) throw new Error(`not an IP: ${text}`);
@@ -117,8 +115,8 @@ describe("egress destination decision", () => {
       ).toEqual({ allowed: false, reason: "address_not_allowed" });
   });
 
-  // 이 컴퓨터의 공인 주소(금지 대역 밖)를 막는 것은 이 컴퓨터의 주소 목록뿐이다. 그 주소는 목적지 예외에 적었을 때만 열리고, 적어도
-  // 보호 포트는 열리지 않는다(#286 PR #299 외부 리뷰 3회차 SPEC-4 설계 점검: 이 비교를 지키는 시험이 없었다).
+  // 이 컴퓨터의 공인 주소(금지 대역 밖)를 막는 것은 이 컴퓨터의 주소 목록뿐이다.
+  // 그 주소는 목적지 예외에 적었을 때만 열리고, 적어도 보호 포트는 열리지 않는다.
   it("closes this computer's public address only because it is on this computer's address list", async () => {
     const resolve = resolver({ "self.example.com": ["93.184.216.40"] });
     const listed = [{ host: "self.example.com", port: 443 }];
@@ -216,8 +214,8 @@ describe("egress destination decision", () => {
     ).toEqual({ allowed: false, reason: "address_not_allowed" });
   });
 
-  // 보호 포트를 읽지 못하면 이 컴퓨터의 모든 포트를 보호한다(모름을 허용으로 바꾸지 않음, #286 PR #299 외부 리뷰 2회차 대응). 이 컴퓨터가
-  // 아닌 주소(사용자가 적은 내부 주소 포함)는 보호 포트와 상관이 없다.
+  // 보호 포트를 읽지 못하면 모름을 허용으로 바꾸지 않고 이 컴퓨터의 모든 포트를 보호한다.
+  // 이 컴퓨터가 아닌 주소(사용자가 적은 내부 주소 포함)는 보호 포트와 상관이 없다.
   it("protects every port of this computer when the protected ports are unknown", async () => {
     const policy = rules(
       [
@@ -243,9 +241,8 @@ describe("egress destination decision", () => {
     ).toEqual({ allowed: true, addresses: ["93.184.216.34"] });
   });
 
-  // 이 컴퓨터의 주소를 읽지 못하면 어느 주소가 이 컴퓨터인지 모르므로 모든 주소를 이 컴퓨터의 주소로 본다(빈 목록으로 접지 않음,
-  // #286 PR #299 외부 리뷰 3회차 SPEC-4). 목적지에 적은 주소만 열리고, 보호 포트는 적은 주소로도 열리지 않는다. 다시 보기
-  // (`allowsConnection`)도 같은 규칙이다.
+  // 이 컴퓨터의 주소를 읽지 못하면 빈 목록으로 접지 않고 모든 주소를 이 컴퓨터의 주소로 본다.
+  // 목적지에 적은 주소만 열리고, 보호 포트는 적은 주소로도 열리지 않는다. 다시 보기(`allowsConnection`)도 같은 규칙이다.
   it("treats every address as this computer's when its addresses are unknown", async () => {
     const policy = rules(
       [
@@ -320,7 +317,7 @@ describe("egress destination decision", () => {
         }
       )
     ).toEqual({ allowed: false, reason: "not_resolved" });
-    expect(warned).toHaveBeenCalledWith(expect.stringContaining("(EAI_AGAIN)"));
+    expect(loggedCodes(warned.mock.calls)).toEqual(["EAI_AGAIN"]);
   });
 
   it("rejects ambiguous names in the policy itself", () => {

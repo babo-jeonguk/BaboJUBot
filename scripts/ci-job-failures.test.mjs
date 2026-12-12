@@ -28,7 +28,7 @@ const context = (overrides = {}) => ({
  *   runner_name: string, steps: { name: string, conclusion: string }[] }} Job
  * @typedef {{ annotation_level: string, message: string }} Note
  */
-// 실제 미배정 기록(run 43910774802의 runtime on macos-latest)과 같은 모양이다.
+
 /** @type {Job} */
 const unassignedJob = {
   id: 133451917895,
@@ -63,9 +63,7 @@ const ranJob = (overrides) => ({
   ...overrides,
 });
 
-// GitHub REST 응답을 흉내 낸다. 주소(경로+질의)마다 응답 하나를 준다. 응답이 배열이면 같은 주소의 n번째 호출에 n번째 응답을
-// 준다(다 쓰면 마지막 응답). 준비하지 않은 주소는 404로 답하되 기록해 그 시험(`t`)이 끝날 때 실패시킨다: 실패를 기대하는 시험이
-// 시험하려는 조건이 아니라 준비 누락(조회 실패) 때문에 통과하지 않게 한다. 조회 실패를 시험하려면 실패 응답을 명시해 준비한다.
+// 준비하지 않은 주소는 404로 답하되 기록해 시험이 끝날 때 실패시킨다: 실패를 기대하는 시험이 준비 누락 때문에 통과하지 않게 한다.
 /** @param {import("node:test").TestContext} t */
 function fakeApi(t, routes) {
   const calls = [];
@@ -83,7 +81,6 @@ function fakeApi(t, routes) {
     const nth = calls.filter((call) => call.url === String(url)).length;
     const route = answers[Math.min(nth, answers.length) - 1];
     if (route instanceof Error) throw route;
-    // 응답하지 않는 서버: 호출자가 신호로 끊을 때까지 기다린다.
     if (route === "hang")
       return new Promise((_, reject) =>
         init.signal.addEventListener("abort", () => reject(init.signal.reason))
@@ -228,7 +225,6 @@ test("calls every failure unknown without a token or run, and asks nothing", asy
   assert.equal(calls.length, 0);
 });
 
-// job 목록은 한 쪽(100개)만 읽는다. 다음 쪽을 따라가지 않고, 목록이 덜 왔으면 그 실행의 실패는 모두 알 수 없음이다.
 test("refuses a job list longer than one page and does not follow the next page", async (t) => {
   const filler = Array.from({ length: 99 }, (_, i) =>
     ranJob({ id: 1000 + i, name: `other ${i}`, conclusion: "success" })
@@ -321,7 +317,7 @@ test("reports no failures", () => {
   assert.match(renderReport([]), /실패 없음/);
 });
 
-// 대기 중에 사람이나 concurrency가 취소한 job은 실행기·단계·주석이 모두 없다. 미배정 표시 일부만 맞으므로 알 수 없음이다.
+// 대기 중에 사람이나 concurrency가 취소한 job은 실행기·단계·주석이 모두 없다.
 test("calls a job cancelled while still queued unknown", async (t) => {
   const { fetch } = fakeApi(t, {
     [jobsPath()]: { body: { total_count: 1, jobs: [unassignedJob] } },
@@ -359,8 +355,6 @@ test("gives up within the overall lookup deadline and calls the rest unknown", a
   assert.match(row.reason, /주석 조회 실패: 전체 조회 시한이 지났다/);
 });
 
-// run 44134168705의 files / macos: 실행 컴퓨터를 받지 못한 job이 판정 입력(needs.<job>.result)에는 'abandoned'로,
-// job 기록에는 cancelled로 왔다. 판정 입력 값이 아니라 job 기록과 주석으로 분류한다.
 test("calls an unassigned job unassigned when the gate input says abandoned", async (t) => {
   const job = { ...unassignedJob, id: 134219118748, name: "files / macos" };
   const { fetch } = fakeApi(t, {
@@ -375,15 +369,12 @@ test("calls an unassigned job unassigned when the gate input says abandoned", as
   assert.equal(row.kind, "unassigned");
 });
 
-// ---- 미배정 macOS job: 첫 시도는 실패(재시도를 부른다), 두 번째 이후 시도는 미검증으로 건너뛴다(#321) ----
-
 const filesMacosJob = Object.freeze({
   ...unassignedJob,
   id: 134219118748,
   name: "files / macos",
 });
 /**
- * 미배정 job 기록과 주석(`notes`)을 시도 번호에 맞춰 둔다.
  * @param {number | string} attempt
  * @param {Record<string, unknown>[]} jobs
  * @param {unknown[]} [notes]
@@ -406,19 +397,15 @@ const unassignedRoutes = (
 
 /** 직전 시도의 같은 job. 실제처럼 시도마다 job id가 다르다. */
 const earlier = (job) => ({ ...job, id: job.id + 1_000_000 });
-/** 이번 시도(`attempt`)와 직전 시도 모두 미배정인 job 기록과 주석. */
 const unassignedTwiceRoutes = (attempt, jobs) => ({
   ...unassignedRoutes(attempt - 1, jobs.map(earlier)),
   ...unassignedRoutes(attempt, jobs),
 });
 const unassignedSigns = "실행기 없음, 단계 0개, 미배정 주석 있음";
-/** 이번 시도(`attempt`)와 직전 시도 모두 미배정이라 건너뛴 job(`name`)의 경고 주석. */
 const unverifiedWarning = (name, attempt) =>
   `::warning title=macOS 미검증::${name}: macOS 미검증(실행 컴퓨터 미배정 2회), 시도 ${attempt - 1}·${attempt} 모두 미배정`;
-/** 파일 쓰기 실패 주석에서 Node 오류 문구(경로 등)를 떼고 코드(ENOENT)만 남긴다. */
 const withoutNodeDetail = (annotations) =>
   annotations.map((each) => each.replace(/: ENOENT: .*$/, ": ENOENT"));
-/** 건너뛰기 후보로 보지 않은 채 실패로 남은 미배정 행. 근거에 직전 시도 이야기가 없다. */
 const unassignedRow = `| runtime on macos-latest | cancelled | success | 실행 컴퓨터 미배정 | ${unassignedSigns} |`;
 
 test("fails an unassigned macOS job on the first attempt so that the retry can run", async (t) => {
@@ -446,7 +433,6 @@ test("passes and marks unverified the macOS jobs unassigned on both the previous
     context({ fetch, runAttempt: "2", summary: devNull })
   );
   assert.equal(verdict.ok, true, verdict.report);
-  // 표시는 이슈 #321의 문구 그대로이고, 시도 번호는 근거 칸과 경고 본문에 따로 둔다.
   assert.deepEqual(verdict.annotations, [
     "::warning title=macOS 미검증::runtime on macos-latest: macOS 미검증(실행 컴퓨터 미배정 2회), 시도 1·2 모두 미배정",
     "::warning title=macOS 미검증::files / macos: macOS 미검증(실행 컴퓨터 미배정 2회), 시도 1·2 모두 미배정",
@@ -461,7 +447,6 @@ test("passes and marks unverified the macOS jobs unassigned on both the previous
     );
 });
 
-// 직전 시도만 본다: 시도 3은 시도 2를 보고 시도 1은 묻지 않는다.
 test("looks only at the attempt right before this one", async (t) => {
   const { fetch, calls } = fakeApi(
     t,
@@ -482,7 +467,6 @@ test("looks only at the attempt right before this one", async (t) => {
   );
 });
 
-// 미검증으로 건너뛴 job은 job summary 표와 경고 주석 둘 다에 남아야 통과다(#321). 표를 쓰지 못하면 원인과 함께 실패다.
 test("writes the unverified table to the job summary and passes", (t) =>
   withOwner(async (owner) => {
     const dir = await owner.within(
@@ -535,7 +519,7 @@ test("fails with the cause when it skips an unassigned macOS job but cannot writ
     }
   }));
 
-// 건너뛴 job이 없으면 표는 판정을 바꾸지 않는다: 쓰지 못해도 판정은 그대로이고 경고만 남긴다. 경로가 없으면(로컬 실행) 아무것도 남기지 않는다.
+// 경로가 없으면(로컬 실행) 아무것도 남기지 않는다.
 test("keeps the verdict when it skips nothing and cannot write the job summary", (t) =>
   withOwner(async (owner) => {
     const dir = await owner.within(
@@ -671,7 +655,6 @@ test("skips only the macOS job that was also unassigned on the previous attempt 
   );
 });
 
-// 이번 시도에 미배정 macOS job이 없으면 직전 시도를 묻지 않는다.
 test("asks the previous attempt nothing without an unassigned macOS job", async (t) => {
   const { fetch, calls } = fakeApi(t, {
     [jobsPath(2)]: {
@@ -699,8 +682,7 @@ test("asks the previous attempt nothing without an unassigned macOS job", async 
   );
 });
 
-// 아래 시험은 모두 시험하려는 조건 하나만 빼고 건너뛰기가 성립하는 기록(시도 1·2 모두 미배정)에서 시작한다. 그리고 실패로 남은
-// 행을 단언해 그 조건 때문에 실패했음을 고정한다.
+// 아래 시험은 모두 시험하려는 조건 하나만 빼고 건너뛰기가 성립하는 기록(시도 1·2 모두 미배정)에서 시작한다.
 const windowsJob = Object.freeze({
   ...unassignedJob,
   id: 77,
@@ -855,7 +837,6 @@ test("keeps failing when an unknown changes output came with the unassigned macO
     context({ fetch, runAttempt: "2", summary: devNull })
   );
   assert.equal(verdict.ok, false);
-  // macOS job 자체는 미검증으로 빠졌다. 실패는 job이 아닌 이유(notes) 하나 때문이다.
   assert.deepEqual(verdict.annotations, [
     unverifiedWarning(unassignedJob.name, 2),
   ]);
@@ -878,7 +859,6 @@ const unreadableAttempts = Object.freeze([
     unassignedRoutes("two", [unassignedJob]),
     "| runtime on macos-latest | cancelled | success | 알 수 없음 | 시도 NaN의 job 기록 0개 |",
   ],
-  // 정수가 아니거나 2보다 작은 시도 번호: 이번 시도와 직전 시도 모두 미배정이어도 건너뛰기 후보로 보지 않는다.
   ["2.5", unassignedTwiceRoutes(2.5, [unassignedJob]), unassignedRow],
   ["0", unassignedTwiceRoutes(0, [unassignedJob]), unassignedRow],
 ]);
@@ -906,8 +886,6 @@ test("passes with no failures and asks nothing", async (t) => {
   });
   assert.equal(calls.length, 0);
 });
-
-// ---- 재시도 workflow의 결정: 첫 시도이고 실패가 미배정 macOS job과 ci / test뿐일 때만 실패 job을 한 번 다시 돌린다(#321) ----
 
 const workflowId = 5551;
 const runPath = `/repos/${repository}/actions/runs/${runId}`;
@@ -975,15 +953,11 @@ function retryRoutes({
 const reruns = (calls) =>
   calls.filter((call) => call.url === `${api}${rerunPath}`);
 
-/** 같은 workflow·브랜치·이벤트의 다른 실행. */
 const otherRun = (offset) => ({
   id: Number(runId) + offset,
   run_number: runNumber + offset,
 });
 
-// job 목록은 그 시도의 job이 빠짐없이 한 번씩 왔을 때만 믿는다(재실행 승인의 근거다). 아니면 세 길 모두 실패 쪽으로 닫힌다:
-// 판정은 그 실패를 알 수 없음으로, 건너뛰기는 직전 시도를 알 수 없음으로 보고, 재시도는 원인과 함께 실패한다(다시 돌리지 않는다).
-// 각 모양은 온전한 목록(`jobs`, passedJob 포함)을 받아 응답 본문과 기대 원인을 준다.
 /** @type {readonly [string, (jobs: Record<string, unknown>[]) => { body: Record<string, unknown>, cause: string }][]} */
 const incompleteJobLists = Object.freeze([
   [
@@ -1103,7 +1077,6 @@ test("reruns the failed jobs once when the first attempt failed only on unassign
   }
 });
 
-// 다시 돌릴 수 있는 상태(끝남·시도 1·failure·가장 새 실행)인지는 분류 전과 재실행 요청 직전에 같은 확인으로 두 번 본다.
 test("checks the run again right before it asks for the rerun", async (t) => {
   const { fetch, calls } = fakeApi(t, retryRoutes());
   const result = await retryUnassigned(context({ fetch }));
@@ -1122,7 +1095,6 @@ test("checks the run again right before it asks for the rerun", async (t) => {
   );
 });
 
-// 최근 실행 목록의 순서가 아니라 run_number로 가장 새 실행인지 본다.
 test("reruns whatever order the recent runs come in", async (t) => {
   const self = { id: Number(runId), run_number: runNumber };
   for (const recent of [
@@ -1328,7 +1300,6 @@ for (const [what, broken, error] of brokenLookups) {
   });
 }
 
-// 실행 응답의 모양이 다르면(가장 새 실행을 견줄 run_number나 이 실행의 id를 읽지 못함) 거절이 아니라 조회 실패다.
 /** @type {readonly [string, Record<string, unknown>, unknown[]][]} */
 const malformedRuns = Object.freeze([
   [
@@ -1354,7 +1325,6 @@ for (const [what, runOverrides, recent] of malformedRuns) {
   });
 }
 
-// 시도 1의 job 목록에 시도 번호가 없거나 다른 job이 있으면 그 job을 거르지 않고 거절한다(빠진 실패를 보지 못한 채 다시 돌리지 않게).
 test("does not rerun when a job in the first attempt's list has no attempt number", async (t) => {
   const unit = ranJob({ id: 3, name: "tests / unit", conclusion: "failure" });
   delete unit.run_attempt;
@@ -1381,14 +1351,10 @@ test("fails without a token or run, and asks nothing", async (t) => {
   assert.equal(calls.length, 0);
 });
 
-// ---- 미배정은 실제로 본 기록 모양과 정확히 같을 때만이다(#321 리뷰 S1) ----
-
-/** 실제 미배정 기록(`unassignedJob`)에서 열쇠 하나(`key`)를 뺀 기록. */
 const unassignedWithout = (key) =>
   Object.fromEntries(
     Object.entries(unassignedJob).filter(([each]) => each !== key)
   );
-// 실제 미배정 기록과 한 곳만 다른 모양. 값이 없거나 모양이 다르면 "실행기 없음·단계 0개·미배정 주석"의 증거가 아니다.
 /** @type {readonly [string, Record<string, unknown>, unknown[]][]} */
 const notQuiteUnassigned = Object.freeze([
   ["no runner_id", unassignedWithout("runner_id"), [unassignedNote]],
@@ -1433,7 +1399,6 @@ for (const [what, job, notes] of notQuiteUnassigned) {
     );
     assert.equal(row?.kind, "unknown", row?.reason);
 
-    // 이번 시도가 이 모양이고 직전 시도는 실제 미배정이어도, 그 반대여도 건너뛰지 않는다.
     for (const routes of [
       {
         ...unassignedRoutes(1, [earlier(unassignedJob)]),
@@ -1470,7 +1435,6 @@ for (const [what, job, notes] of notQuiteUnassigned) {
   });
 }
 
-// 실행기를 받아 돈 job(시험 실패·돈 뒤 취소)도 실행기 번호가 양의 정수이고 단계가 배열일 때만 그렇게 부른다.
 /** @type {readonly [string, Record<string, unknown>, string][]} */
 const notQuiteRan = Object.freeze([
   [

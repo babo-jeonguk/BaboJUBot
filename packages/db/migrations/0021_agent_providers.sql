@@ -19,5 +19,4 @@ ALTER TABLE "runs" ADD COLUMN "provider" text NOT NULL DEFAULT 'fake';--> statem
 ALTER TABLE "runs" ALTER COLUMN "provider" DROP DEFAULT;--> statement-breakpoint
 ALTER TABLE "runs" ADD COLUMN "model" text;--> statement-breakpoint
 CREATE INDEX "runs_running_provider_idx" ON "runs" USING btree ("provider") WHERE "runs"."status" = 'running';--> statement-breakpoint
--- 전역 Lead·작업자 기본값은 가짜 프로바이더·기본 모델로 시작한다.
 INSERT INTO "provider_defaults" ("role", "provider", "model") VALUES ('lead', 'fake', NULL), ('worker', 'fake', NULL);

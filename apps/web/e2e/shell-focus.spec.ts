@@ -1,5 +1,4 @@
-// 셸 이동·포커스·탭·인라인 확인·건너뛰기 링크의 접근성 회귀(#151 F1·F2·F3·F7·F14·F16). 역할 기반 locator, 포커스, 페이지 제목,
-// ARIA 연결로 확인한다. 실제 스크린 리더 낭독은 이 검사 범위 밖이다.
+// 실제 스크린 리더 낭독은 이 검사 범위 밖이다.
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
 import {
   goalInput,
@@ -19,7 +18,7 @@ const widths = [
 
 type Org = { id: string; name: string; agents: { id: string; role: string }[] };
 
-/** 조직을 만든다. 같은 spec을 다시 돌려도 이름이 겹치지 않게 뒤에 짧은 표지를 붙인다. */
+/** 같은 spec을 다시 돌려도 이름이 겹치지 않게 뒤에 짧은 표지를 붙인다. */
 async function createOrganization(page: Page, label: string) {
   const name = `${label} ${Math.random().toString(36).slice(2, 7)}`;
   const created = await page.request.post("/api/organizations", {
@@ -29,8 +28,7 @@ async function createOrganization(page: Page, label: string) {
   return (await created.json()) as Org;
 }
 
-/** 요소의 id. ARIA 연결(`aria-controls`·`aria-labelledby`)을 비교할 때 쓴다. */
-/** 요소의 id. 이 화면의 id는 요소를 그릴 때 정해지고 바뀌지 않으므로, 있는 것을 확인한 뒤 한 번 읽어 기대값으로 쓴다. */
+/** 이 화면의 id는 요소를 그릴 때 정해지고 바뀌지 않으므로, 있는 것을 확인한 뒤 한 번 읽어 기대값으로 쓴다. */
 const idOf = async (locator: Locator) => {
   await expect(locator).toHaveAttribute("id", /.+/);
   return (await locator.getAttribute("id"))!;
@@ -41,7 +39,7 @@ for (const size of widths) {
     test.use({ viewport: { width: size.width, height: size.height } });
     const mobile = size.width < 768;
 
-    test("moving between screens focuses the new heading and names the screen and organization in the title", async ({
+    test("moving between screens focuses the new heading and names the screen and organization in the title, and live updates do not take a focused input's focus", async ({
       page,
       owner,
     }) => {
@@ -55,13 +53,11 @@ for (const size of widths) {
       );
 
       await openWithLiveEvents(page, "/");
-      // 홈에는 홈을 알리는 h1이 하나 있다.
       const h1 = page.getByRole("heading", { level: 1 });
       await expect(h1).toHaveCount(1);
       await expect(h1).toHaveText("연구 조직 홈");
       await expect(page).toHaveTitle("홈 · BaboJUBot");
 
-      // 홈의 조직 방에서 대시보드로.
       await page
         .getByRole("region", { name: first.name, exact: true })
         .getByRole("link")
@@ -72,7 +68,6 @@ for (const size of widths) {
       await expect(h1).toBeFocused();
       await expect(page).toHaveTitle(`대시보드 · ${first.name} · BaboJUBot`);
 
-      // 섹션 목록에서 Lead 대화로. 좁은 화면에서는 탐색 시트를 연다.
       const sections = mobile
         ? page.getByRole("dialog", { name: "탐색" })
         : page.getByRole("navigation", { name: "조직 화면" });
@@ -83,7 +78,6 @@ for (const size of widths) {
       await expect(h1).toBeFocused();
       await expect(page).toHaveTitle(`Lead 대화 · ${first.name} · BaboJUBot`);
 
-      // 같은 화면의 실시간 갱신은 사용자가 쓰고 있는 입력의 포커스를 빼앗지 않는다.
       const composer = page.getByRole("textbox", {
         name: "Lead에게 보낼 메시지",
       });
@@ -109,8 +103,6 @@ for (const size of widths) {
       await expect(posted).toContainText("다른 탭에서 보낸 메시지");
       await expect(composer).toBeFocused();
 
-      // 다른 조직으로 옮기면 그 조직 정보를 불러오는 동안에도 앞 조직 이름이 제목에 남지 않는다.
-      // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
       const held = heldRoutes(owner, page, "the held organization load");
       await page.route(`**/api/organizations/${second.id}`, async (route) => {
         await held.released();
@@ -130,13 +122,11 @@ for (const size of widths) {
       }
       await expect(page).toHaveURL(new RegExp(`/orgs/${second.id}$`));
       await expect(page).toHaveTitle("대시보드 · BaboJUBot");
-      // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
       await held.end();
       await expect(h1).toHaveText(second.name);
       await expect(h1).toBeFocused();
       await expect(page).toHaveTitle(`대시보드 · ${second.name} · BaboJUBot`);
 
-      // 홈으로 돌아와도 제목에 조직이 남지 않는다.
       if (mobile) await page.getByRole("button", { name: "탐색 열기" }).click();
       await (mobile ? page.getByRole("dialog", { name: "탐색" }) : page)
         .getByRole("navigation", { name: "연구 조직" })
@@ -168,7 +158,7 @@ for (const size of widths) {
       await expect(page).toHaveTitle("홈 · BaboJUBot");
     });
 
-    test("the instruction copy tabs use one tab stop, arrow keys and linked panels, and keep the unsaved draft guard", async ({
+    test("the instruction copy tabs use one tab stop, arrow keys and linked panels, keep their focus through a live update, and keep the unsaved draft guard", async ({
       page,
     }) => {
       const org = await createOrganization(page, `사본 탭 ${size.name} 조직`);
@@ -185,7 +175,6 @@ for (const size of widths) {
       const afterSecond = 2 % count;
       const panel = page.getByRole("tabpanel");
 
-      /** 고른 탭이 하나뿐이고 그 탭만 Tab 순서에 있으며 패널과 서로 이어진다. */
       const expectSelected = async (index: number) => {
         const tab = tabs.nth(index);
         await expect(tab).toHaveAttribute("aria-selected", "true");
@@ -210,7 +199,6 @@ for (const size of widths) {
       );
       expect(new Set(ids).size).toBe(count);
 
-      // 화살표는 포커스만 옮기고(수동 선택), Enter·Space로 고른다. 양 끝에서 순환하고 Home/End는 처음·끝으로 간다.
       await tabs.first().focus();
       await page.keyboard.press("ArrowRight");
       await expect(tabs.nth(1)).toBeFocused();
@@ -232,7 +220,6 @@ for (const size of widths) {
       await page.keyboard.press("Space");
       await expectSelected(afterSecond);
 
-      // Tab은 고른 탭 하나만 지나 패널 안으로 간다.
       await page.keyboard.press("Shift+Tab");
       await expect(tabs.nth(afterSecond)).not.toBeFocused();
       await page.keyboard.press("Tab");
@@ -240,7 +227,6 @@ for (const size of widths) {
       await page.keyboard.press("Tab");
       await expect(panel.getByRole("button", { name: "✎ 편집" })).toBeFocused();
 
-      // 같은 화면의 실시간 갱신(다른 곳에서 고른 사본을 저장)은 탭의 포커스를 빼앗지 않는다.
       await tabs.nth(afterSecond).focus();
       const revision = panel.getByTestId("copy-revision");
       const before = Number(await revision.textContent());
@@ -266,7 +252,6 @@ for (const size of widths) {
       await expect(tabs.nth(afterSecond)).toBeFocused();
       await page.keyboard.press("Tab");
 
-      // 저장하지 않은 편집이 있으면 키보드로 다른 탭을 골라도 버릴지 묻고, 계속 편집하면 초안이 남는다.
       await page.keyboard.press("Enter");
       const editor = panel.getByRole("textbox");
       await editor.fill("키보드 전환 초안");
@@ -281,7 +266,7 @@ for (const size of widths) {
       await expect(editor).toHaveValue("키보드 전환 초안");
     });
 
-    test("cancelling the stop confirmation with Escape or the cancel button returns focus to the stop button without stopping", async ({
+    test("cancelling the stop confirmation with Escape or the cancel button returns focus to the stop button without stopping, and while sending it cannot be cancelled and closes when the request fails", async ({
       page,
       owner,
     }) => {
@@ -313,8 +298,6 @@ for (const size of widths) {
       expect(stops).toEqual([]);
       await expect(page.getByTestId("org-stage")).not.toHaveText("중단됨");
 
-      // 중단 요청을 보내는 동안에는 Escape·취소로 닫히지 않는다. 요청이 실패하면 확인이 닫힌다.
-      // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
       const held = heldRoutes(owner, page, "the held stop request");
       await page.route(`**/api/organizations/${org.id}/stop`, async (route) => {
         await held.released();
@@ -327,7 +310,6 @@ for (const size of widths) {
       ).toBeDisabled();
       await page.keyboard.press("Escape");
       await expect(confirm).toBeVisible();
-      // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
       await held.end();
       await expect(confirm).toBeHidden();
       await expect(page.getByTestId("org-stage")).not.toHaveText("중단됨");
@@ -376,7 +358,6 @@ test("the docked Inbox takes focus when opened, is linked from its triggers, and
     await expect(trigger).toHaveAttribute("aria-controls", await idOf(panel));
     await expect(trigger).toHaveAttribute("aria-expanded", "true");
 
-    // 패널 안에서 Tab으로 이어 간다.
     await page.keyboard.press("Tab");
     await expect(
       panel.getByRole("button", { name: "Inbox 닫기" })
@@ -388,7 +369,6 @@ test("the docked Inbox takes focus when opened, is linked from its triggers, and
     await expect(trigger).not.toHaveAttribute("aria-controls");
   }
 
-  // 홈의 `주의 필요` 칸도 같은 패널을 연다. Inbox가 비어 있어도 패널 제목이 포커스를 받는다.
   await page.route("**/api/inbox", (route) => route.fulfill({ json: [] }));
   await openWithLiveEvents(page, "/");
   const attention = page.getByRole("button", { name: /Inbox 열기$/ });
@@ -422,7 +402,6 @@ test("the narrow Inbox drawer still traps focus and returns it to its trigger", 
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  // 초기 승인 요청이 Inbox 항목이 된다.
   const org = await createOrganization(page, "Inbox drawer 조직");
   await openWithLiveEvents(page, "/");
   // drawer가 열리면 바깥이 접근성 트리에서 숨으므로 트리거는 속성으로 찾는다.
@@ -443,7 +422,6 @@ test("the narrow Inbox drawer still traps focus and returns it to its trigger", 
   await expect(drawer).toBeHidden();
   await expect(trigger).toBeFocused();
 
-  // 항목을 골라 화면을 옮기면 drawer가 닫히고 새 화면 제목이 포커스를 받는다.
   await trigger.click();
   // 공용 DB의 다른 조직 항목이나 늦게 도착한 항목으로 순서가 바뀔 수 있어, 이 조직의 항목을 조직 ID로 고른다.
   const item = inboxOrganizationLinks(drawer, org.id);
@@ -454,7 +432,6 @@ test("the narrow Inbox drawer still traps focus and returns it to its trigger", 
   await expect(page).toHaveURL(/\/inbox\//);
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
 
-  // 지금 보고 있는 항목을 다시 고르면 화면이 그대로라서 연 버튼으로 돌아간다.
   await trigger.click();
   await drawer.locator(`a[href="${href}"]`).click();
   await expect(drawer).toBeHidden();
@@ -504,7 +481,6 @@ test("cancelling the final completion confirmation returns focus to its button w
     if (r.method() === "POST" && r.url().includes("/decision"))
       decisions.push(r.url());
   });
-  // 원래 상세와 Inbox 상세가 같은 확인을 쓴다.
   const paths = [
     `/orgs/${org.id}/results/${submissionId}`,
     `/inbox/${org.id}/result_submission/${submissionId}`,
@@ -532,11 +508,8 @@ test("cancelling the final completion confirmation returns focus to its button w
   expect(decisions).toEqual([]);
   await expect(page.getByRole("main")).toContainText("검토 대기");
 
-  // 보내는 동안에는 Escape로도 취소로도 닫히지 않고, 성공하면 최종 포커스는 트리거가 아니라 결정 기록이다.
   await page.setViewportSize({ width: 1280, height: 800 });
   await openWithLiveEvents(page, paths[1]!);
-  // 결정 POST는 이 시험의 소유자가 맡은 gate에서 붙잡는다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다). 처리기에 닿으면
-  // 소유자 신호가 난다.
   const released = heldRoutes(owner, page, "the held decision");
   const sent = owner.signal();
   await page.route(/\/decision$/, async (route: Route) => {
@@ -557,7 +530,6 @@ test("cancelling the final completion confirmation returns focus to its button w
   await expect(decision).toContainText("연구를 최종 완료했습니다");
   await expect(decision).toBeFocused();
   await expect(page).toHaveURL(paths[1]!);
-  // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
   await released.end();
   expect(decisions).toHaveLength(1);
 });

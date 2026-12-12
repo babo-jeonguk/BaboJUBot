@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { sameAs } from "@babojubot/process/testing";
 import {
   choiceProblem,
   firstChoiceProblem,
@@ -90,7 +91,7 @@ test("a list that could not be fetched is reported and leaves focus alone", asyn
     refused
   );
   expect(getElementById).not.toHaveBeenCalled();
-  expect(warn).toHaveBeenCalledWith(expect.any(String), failure);
+  expect(warn).toHaveBeenCalledWith(expect.any(String), sameAs(failure));
 });
 
 test("a failed refresh is reported and the list already held is still used", async () => {
@@ -103,5 +104,5 @@ test("a failed refresh is reported and the list already held is still used", asy
     refused
   );
   expect(focus).toHaveBeenCalledOnce();
-  expect(warn).toHaveBeenCalledWith(expect.any(String), failure);
+  expect(warn).toHaveBeenCalledWith(expect.any(String), sameAs(failure));
 });

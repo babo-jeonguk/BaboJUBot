@@ -34,9 +34,7 @@ if (!CSS.supports("field-sizing", "content"))
     el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
   });
 
-/**
- * 셸 바깥의 공통: 실시간 Event 구독, 조직 생성 dialog, Inbox 패널 상태, 되돌리기 토스트. data router라서 화면은 이동 차단(`useBlocker`)을 쓸 수 있다.
- */
+/** data router라서 화면은 이동 차단(`useBlocker`)을 쓸 수 있다. */
 function Root() {
   useLiveEvents();
   return (

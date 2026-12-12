@@ -1,53 +1,13 @@
-//! The control protocol every system shares (#268). The server and the supervisor exchange messages over the control channel: a
-//! byte stream that only the server and this supervisor hold. Every message, in both directions, is one netstring
-//! (`[length]":"[bytes]","`, D. J. Bernstein, <https://cr.yp.to/proto/netstrings.txt>), so no value inside a message can split or
-//! forge another message (a newline in a marker, a carriage return in a reason). The same framing vectors are in
-//! `protocol-vectors.txt`, and the order the supervisor keeps is the table in `protocol-transitions.txt`; the server reads both.
-//!
-//! The supervisor writes:
-//!
-//! ```text
-//! babojubot-supervisor <protocol> <start>
-//!                                     first, before anything runs: the protocol this supervisor speaks and its own start in the
-//!                                     system's finest measure (Linux: clock ticks after boot; macOS: microseconds since the epoch;
-//!                                     Windows: the creation time in 100-nanosecond intervals since 1601), or `-` when it cannot be
-//!                                     read. The restart recovery keeps it to tell this supervisor from another process later
-//! ok <pid>                            the program runs; <pid> is its process id
-//! failed: <why>                       the supervisor could not set up, so the program did not run; nothing follows
-//! not-started <code>: <why>           the program could not start (<code> is the errno name, ENOENT and so on); nothing follows
-//! exit <code> | exit-signal <name>    the program ended. What it started keeps running until stop
-//! ended | left: <what>                the reply to stop: nothing of the tree runs any more (only after the program's end), or
-//!                                     what was still running and why. The supervisor exits right after
-//! ```
-//!
-//! Before the program runs, the server writes `env <NAME>=<VALUE>` messages (the run's markers: the program gets them on top of the
-//! supervisor's own environment, and the supervisor itself does not carry them, so marker cleanup never reaches the supervisor),
-//! `marker <VALUE>` (this run's own marker: a stop also ends the programs that carry it, wherever they run; protocol 4) and then
-//! `start`. The supervisor starts the program only after `start`; the end of the channel before it ends the supervisor.
-//!
-//! Instead of `start`, the server may write `clean` (protocol 4): the restart recovery's request when the run's server and supervisor
-//! both died. No program runs; the supervisor ends the programs that carry `marker`, answers `ended` or `left: <what>` and exits.
-//! `since <N>` before it says when that run began (Linux: clock ticks after boot; macOS: microseconds since the epoch), so a program
-//! of this user that started after it and whose environment cannot be read is reported as unverified instead of passed over.
-//! `recorded <PID> <START>` names the process the run's record kept (the run's supervisor) with the start it reported in its first
-//! message: it is ended too when it is still that process (the start is compared exactly). A clean needs a marker, a recorded process,
-//! or both.
-//!
-//! Then the server writes `stop <grace ms>` (end the tree, report, exit), `kill-leader` (end the program only, as a crash would)
-//! and `interrupt` (SIGINT to the program's process group; nothing on Windows). The end of the channel means the server is gone and
-//! does what `stop` does with the default grace; so does a malformed message (the server broke the protocol). A well-formed message
-//! this supervisor does not know is ignored.
+//! The control channel between the server and the supervisor. Every message, in both directions, is one netstring
+//! (<https://cr.yp.to/proto/netstrings.txt>), so no value inside a message can split or forge another.
+//! Messages, their order and the shared test files: docs/providers.md › Supervisor.
 
 use std::time::Duration;
 
 pub const PROTOCOL: u32 = 4;
-/// The grace after SIGTERM when the channel ends without a stop (the server is gone).
 pub const DEFAULT_GRACE: Duration = Duration::from_millis(2000);
-/// How long a stop waits, after the last signal, until nothing of the tree runs.
 pub const END_LIMIT: Duration = Duration::from_secs(10);
-/// How often the loop looks at the program and the channel when nothing arrives.
 pub const POLL: Duration = Duration::from_millis(20);
-/// The longest message either side accepts.
 pub const MESSAGE_LIMIT: usize = 1024 * 1024;
 
 pub fn hello(start: Option<u64>) -> String {
@@ -55,7 +15,6 @@ pub fn hello(start: Option<u64>) -> String {
     format!("babojubot-supervisor {PROTOCOL} {start}")
 }
 
-/// One message as a netstring.
 pub fn frame(text: &str) -> Vec<u8> {
     let mut bytes = format!("{}:", text.len()).into_bytes();
     bytes.extend_from_slice(text.as_bytes());
@@ -63,14 +22,12 @@ pub fn frame(text: &str) -> Vec<u8> {
     bytes
 }
 
-/// Reads netstrings from what arrives on the channel. A message may arrive in pieces, and several may arrive together.
 #[derive(Default)]
 pub struct Messages {
     pending: Vec<u8>,
 }
 
 impl Messages {
-    /// The messages complete so far. A malformed netstring (or one over `MESSAGE_LIMIT`, or not UTF-8) is an error.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
         self.pending.extend_from_slice(bytes);
         let mut messages = Vec::new();
@@ -124,7 +81,6 @@ impl Messages {
     }
 }
 
-/// How the program ended.
 pub enum Exit {
     Code(i32),
     #[cfg_attr(windows, allow(dead_code))]
@@ -138,7 +94,6 @@ pub fn exit_message(exit: &Exit) -> String {
     }
 }
 
-/// What a stop found: the tree ended, or what was still running (and why) when the stop gave up.
 pub type StopResult = Result<(), String>;
 
 pub fn end_message(result: &StopResult) -> String {
@@ -154,6 +109,7 @@ pub enum Command {
     Interrupt,
 }
 
+/// Any other message, including `stop` without a whole number of ms, is None and the control loop drops it.
 fn parse(message: &str) -> Option<Command> {
     if message == "kill-leader" {
         return Some(Command::KillLeader);
@@ -165,19 +121,14 @@ fn parse(message: &str) -> Option<Command> {
     Some(Command::Stop(Duration::from_millis(grace)))
 }
 
-/// What the server asked for before the start: the environment entries for the program, this run's own marker, and what arrived
-/// after `start`.
 pub struct Start {
     pub env: Vec<(String, String)>,
-    /// Windows ends a run with its job object and has no marker search.
     #[cfg_attr(windows, allow(dead_code))]
     pub marker: Option<String>,
     pub rest: Messages,
     pub waiting: Vec<String>,
 }
 
-/// The restart recovery's request: end what carries `marker` and the `recorded` process (its id and start time); `since` is when that
-/// run began. Windows refuses it.
 #[cfg_attr(windows, allow(dead_code))]
 pub struct Clean {
     pub marker: Option<String>,
@@ -185,17 +136,13 @@ pub struct Clean {
     pub recorded: Option<(i32, u64)>,
 }
 
-/// How reading the start request ended.
 pub enum StartRequest {
     Start(Start),
     Clean(#[cfg_attr(windows, allow(dead_code))] Clean),
-    /// The channel ended or termination was requested first: nothing ran.
     Ended,
-    /// The server sent something the supervisor must not use (a malformed message, an environment entry that cannot be one).
     Refused(String),
 }
 
-/// An environment entry the program can get: a name without `=` or NUL, a value without NUL.
 fn environment_entry(entry: &str) -> Result<(String, String), String> {
     let (name, value) = entry
         .split_once('=')
@@ -206,7 +153,6 @@ fn environment_entry(entry: &str) -> Result<(String, String), String> {
     Ok((name.to_owned(), value.to_owned()))
 }
 
-/// A marker the supervisor can compare: not empty, without NUL.
 fn marker_value(value: &str) -> Result<String, String> {
     if value.is_empty() || value.contains('\0') {
         return Err("the run's marker is empty or has a NUL byte".to_owned());
@@ -214,7 +160,6 @@ fn marker_value(value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-/// Reads the server's `env`, `marker` and `since` messages until `start` or `clean`.
 pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) -> StartRequest {
     let mut messages = Messages::default();
     let mut env = Vec::new();
@@ -295,42 +240,32 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
     }
 }
 
-/// What reading the channel gave.
 pub enum Read {
     Bytes(Vec<u8>),
-    /// Nothing arrived within the wait.
     Nothing,
     /// The channel ended or failed: the server is gone.
     Closed,
 }
 
-/// The control channel as the supervisor loop uses it.
 pub trait Channel {
-    /// Waits at most `wait` for bytes.
     fn read(&mut self, wait: Duration) -> Read;
     /// Writes one message, framed. A failure means the server is gone; the next read reports the end.
     fn write_message(&mut self, message: &str);
 }
 
-/// The tree under one supervisor: the program it started and everything the system ties to it (process group, job object).
 pub trait Tree {
-    /// Housekeeping on every turn of the loop, before and after the program ends (Linux reaps the orphans that ended).
     fn tend(&mut self) {}
     /// The program's end, without releasing its process id: the id is not reused until the stop's last signal.
     fn leader_exit(&mut self) -> Option<Exit>;
     fn interrupt(&mut self);
     fn kill_leader(&mut self);
-    /// Ends the whole tree and checks within a limit that nothing of it runs. Also gives the program's end when it is known only now.
     fn stop(&mut self, grace: Duration) -> (Option<Exit>, StopResult);
 }
 
-/// A request from outside the channel to end the tree (SIGTERM, SIGINT or SIGHUP to the supervisor on Linux and macOS).
 pub trait Termination {
     fn requested(&self) -> bool;
 }
 
-/// Runs the tree until a stop, the end of the channel or a termination request, then ends the tree and reports. `start` carries
-/// what arrived after `start`. Returns the exit code of the supervisor.
 pub fn supervise(
     channel: &mut impl Channel,
     tree: &mut impl Tree,
@@ -374,7 +309,6 @@ pub fn supervise(
                         .filter_map(|message| parse(message))
                         .collect()
                 }
-                // The server broke the protocol: treat it as gone and end the tree.
                 Err(_) => break DEFAULT_GRACE,
             },
         }
@@ -383,7 +317,6 @@ pub fn supervise(
     if !exited {
         match exit {
             Some(exit) => channel.write_message(&exit_message(&exit)),
-            // `ended` comes only after the program's end: without it, the tree's end is not confirmed.
             None if result.is_ok() => {
                 result = Err("unknown (the program's end could not be read)".to_owned())
             }
@@ -407,7 +340,6 @@ mod tests {
             .collect()
     }
 
-    /// A kind of row in a shared file, and whether a row of that kind may have this many fields after its kind.
     type Shape = [(&'static str, fn(usize) -> bool)];
 
     const VECTORS: &Shape = &[
@@ -423,9 +355,8 @@ mod tests {
         ("reject", |fields| fields >= 1),
     ];
 
-    /// Where the rows leave their shape (#286): rows of an unknown kind or with the wrong number of fields, and kinds with no row.
-    /// The tests below go through the rows by kind, so a kind removed or misspelled would otherwise drop its cases without failing.
-    /// The server's tests check the same shape.
+    /// The tests go through the rows by kind, so a kind removed or misspelled would drop its cases without failing.
+    /// This finds rows of an unknown kind or field count, and kinds with no row.
     fn off_shape(rows: &[Vec<&str>], shape: &Shape) -> (Vec<String>, Vec<&'static str>) {
         let rows_off = rows
             .iter()
@@ -444,7 +375,6 @@ mod tests {
         (rows_off, empty_kinds)
     }
 
-    /// The rows of a shared file, after checking that none leaves its shape.
     fn shaped_rows<'a>(text: &'a str, shape: &Shape) -> Vec<Vec<&'a str>> {
         let rows = rows(text);
         assert_eq!(
@@ -513,7 +443,6 @@ mod tests {
                     let error = Messages::default().push(&bytes(row[1])).unwrap_err();
                     assert!(error.contains("malformed control message"), "{error}");
                 }
-                // The first message (#283 review 4, SPEC-4): the same rows as the server's reader.
                 "hello" => {
                     let start = (row[1] != "-").then(|| row[1].parse::<u64>().unwrap());
                     let line = String::from_utf8(bytes(row[2])).unwrap();
@@ -567,7 +496,6 @@ mod tests {
         }
     }
 
-    /// A channel that gives scripted reads and records what the supervisor writes.
     struct Script {
         reads: VecDeque<Read>,
         written: Vec<String>,
@@ -588,7 +516,6 @@ mod tests {
         }
     }
 
-    /// A tree whose program ends after `exits_after` turns, and whose stop gives `stop`.
     struct Fake {
         turns: u32,
         exits_after: Option<u32>,
@@ -617,8 +544,7 @@ mod tests {
         }
     }
 
-    /// The events the server sees: hello and ok (written before `supervise`), then the stop it sends and what the supervisor writes,
-    /// in order.
+    /// The events the server sees, in order; hello and ok come before `supervise`.
     fn events(
         stop_after_reads: usize,
         exits_after: Option<u32>,

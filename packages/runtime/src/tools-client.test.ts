@@ -1,9 +1,6 @@
 import { expect, it } from "vitest";
 import { createOrgToolClient, OrgToolError } from "./tools-client.ts";
 
-// 조직 도구 HTTP 응답 본문 읽기. 본문을 받다 끊긴 것은 응답의 거절이 아니므로 그대로 드러낸다.
-
-/** `respond`가 돌려주는 응답을 받는 조직 도구 client. 서버 주소는 쓰지 않는다. */
 const clientAnswering = (respond: () => Response) =>
   createOrgToolClient({
     baseUrl: "http://127.0.0.1:9",
@@ -12,7 +9,6 @@ const clientAnswering = (respond: () => Response) =>
     fetch: async () => respond(),
   });
 
-/** 읽기 시작하자마자 `error`로 끊기는 본문. */
 const brokenBody = (error: Error) =>
   new ReadableStream({
     pull(controller) {

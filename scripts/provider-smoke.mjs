@@ -1,4 +1,3 @@
-// Manual model invocation. Never imported by CI or the automatic test suite.
 import path from "node:path";
 import {
   createClaudeProvider,
@@ -64,7 +63,6 @@ const controller = new AbortController();
 const ready = await connection.adapter.checkReadiness(controller.signal);
 console.log("readiness:", ready);
 if (ready.status === "not_ready") process.exit(await afterOutput(1));
-/** 서버를 띄운다. 임시 폴더·DB와 함께 withCheckServer가 확인 뒤에 모두 정리한다. */
 const startSmokeServer = ({ database, workspace }) =>
   startServer({
     db: database.db,
@@ -98,7 +96,7 @@ const startSmokeServer = ({ database, workspace }) =>
     ],
   });
 
-/** 조직 하나를 만들어 한 번 답하는지 본다. 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 한다. */
+/** 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 한다. */
 async function smoke({ server }) {
   const timer = setTimeout(() => controller.abort(), 60000);
   try {
@@ -122,7 +120,6 @@ async function check(server) {
   });
   if (!created.ok)
     throw new Error("Could not create isolated smoke organization");
-  // 응답은 화면(apps/web/src/api.ts)과 같은 계약 스키마로 읽는다.
   const organization = organizationDetailSchema.parse(await created.json());
   await server.drain();
   const runs = runSummaryListSchema.parse(
@@ -171,10 +168,7 @@ async function check(server) {
   process.exitCode = succeeded(run.status) && reply && contextCalled ? 0 : 1;
 }
 
-/**
- * Whether the smoke run ended as a success. Each run status decides here.
- * @param {import("@babojubot/contracts").RunStatus} status
- */
+/** @param {import("@babojubot/contracts").RunStatus} status */
 function succeeded(status) {
   switch (status) {
     case "completed":

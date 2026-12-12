@@ -41,7 +41,7 @@ if (variant === "banner")
   console.log("A new version is available. Run the update command.");
 const finish = async () => {
   if (variant === "exits-1") process.exit(await afterOutput(1));
-  // 결과를 낸 뒤 입력이 닫혀도 몇 초 더 머문다. 끝나기를 기다리는 adapter(Claude, #125)도 시험 시간 안에 결과를 받는다.
+  // 결과를 낸 뒤 입력이 닫혀도 몇 초 더 머문다. 끝나기를 기다리는 adapter(Claude)도 시험 시간 안에 결과를 받는다.
   if (variant === "slow-exit") {
     process.stdin.pause();
     setInterval(() => {}, 1000);
@@ -206,7 +206,6 @@ if (kind === "codex")
       });
   }
 
-// `agy acp`(Agent Client Protocol, 줄 단위 JSON-RPC).
 if (kind === "antigravity")
   for await (const line of input) {
     const { id, method } = JSON.parse(line);

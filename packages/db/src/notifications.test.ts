@@ -17,11 +17,14 @@ import { insertOrganizationCreation } from "./organizations.ts";
 import { claimNextRun } from "./runs.ts";
 import { insertEvent } from "./rows.ts";
 import { events, notificationOutbox } from "./schema.ts";
-import { acquireTestDatabase, type OwnedTestDatabase } from "./testing.ts";
+import {
+  acquireTestDatabase,
+  type OwnedTestDatabase,
+  databaseRefusal,
+} from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 
 // claim은 DB 전체에서 보낼 항목을 가져가므로, 검사마다 자기 DB에서 자기가 만든 항목만 본다.
-/** 시험이 얻는 것(DB, …)의 소유자. 정리는 늦게 얻은 것부터 놓고, DB는 그 연결과 쓰는 것을 모두 끈 것을 확인한 뒤에 지운다. */
 const owner = testFolders();
 let t: OwnedTestDatabase;
 beforeEach(async () => {
@@ -93,13 +96,14 @@ describe("notification outbox", () => {
     const org = await organization();
     const { messageId, event } = await org.leadMessage("보고합니다");
     // Event를 남긴 transaction이 되돌려지면 전송 의도도 남지 않는다.
+    const rollback = new Error("rollback");
     await expect(
       t.db.transaction(async (tx) => {
         const { id: _id, createdAt: _createdAt, ...again } = event;
         await insertEvent(tx, again as NewEvent);
-        throw new Error("rollback");
+        throw rollback;
       })
-    ).rejects.toThrow("rollback");
+    ).rejects.toBe(rollback);
 
     expect(await outboxOf(org.organizationId)).toEqual([
       expect.objectContaining({
@@ -115,14 +119,21 @@ describe("notification outbox", () => {
         },
       }),
     ]);
-    await expect(
-      t.db.insert(notificationOutbox).values({
-        organizationId: org.organizationId,
-        eventId: event.id,
-        kind: "lead_message",
-        sourceId: messageId,
-      })
-    ).rejects.toThrow();
+    expect(
+      await databaseRefusal(
+        t.db.insert(notificationOutbox).values({
+          organizationId: org.organizationId,
+          eventId: event.id,
+          kind: "lead_message",
+          sourceId: messageId,
+        })
+      )
+    ).toEqual({
+      code: "23505",
+      constraint: "notification_outbox_event_unique",
+      table: "notification_outbox",
+      column: undefined,
+    });
   });
 
   it("does not queue owner messages", async () => {
@@ -153,14 +164,22 @@ describe("notification outbox", () => {
           eq(events.type, "organization.created")
         )
       );
-    await expect(
-      t.db.insert(notificationOutbox).values({
-        organizationId: b.organizationId,
-        eventId: created!.id,
-        kind: "lead_message",
-        sourceId: messageId,
-      })
-    ).rejects.toThrow();
+    expect(
+      await databaseRefusal(
+        t.db.insert(notificationOutbox).values({
+          organizationId: b.organizationId,
+          eventId: created!.id,
+          kind: "lead_message",
+          sourceId: messageId,
+        })
+      )
+    ).toEqual({
+      code: "23503",
+      constraint:
+        "notification_outbox_organization_id_event_id_events_organizatio",
+      table: "notification_outbox",
+      column: undefined,
+    });
   });
 
   it("claims each due entry once, assembles the content, and settles only with the current claim", async () => {
@@ -319,8 +338,9 @@ describe("notification content", () => {
       status: "pending",
       attempts: 1,
       nextAttemptAt: new Date(now.getTime() + 1_000).toISOString(),
-      lastError: expect.stringContaining("원본"),
     });
+    // 원인은 기록된다(저장된 글의 내용은 보지 않는다).
+    expect(entry.delivery.lastError?.length).toBeGreaterThan(0);
   });
 });
 

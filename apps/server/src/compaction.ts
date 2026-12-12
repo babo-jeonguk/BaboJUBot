@@ -62,7 +62,7 @@ export class CompactionScheduler {
       const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
       const entry = token && this.tokens.get(digestRunToken(token));
       if (!entry) return next("router");
-      // 격리 실행의 중계를 거친 요청은 그 조직의 세션 정비 중계에서 온 것이어야 한다(#149).
+      // 격리 실행의 중계를 거친 요청은 그 조직의 세션 정비 중계에서 온 것이어야 한다.
       const relayOrganization = req.headers[relayIdentityHeaders.organization];
       if (
         relayOrganization !== undefined &&

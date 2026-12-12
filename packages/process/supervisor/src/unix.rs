@@ -1,12 +1,3 @@
-//! Linux and macOS (#268). The supervisor starts the program in a new process group and does not reap it until after the last
-//! signal to that group: while the program is unreaped (even as a zombie), the system gives neither its process id nor its group id
-//! to another process, so the group signals cannot reach an unrelated program. The control channel is file descriptor 3, a socket
-//! that Node.js makes; the program does not inherit it.
-//!
-//! Command line: `<this program> <program> <arguments...>`. The program is looked up on the PATH of the environment this supervisor
-//! was given, as Node.js does, and inherits that environment, the working folder and file descriptors 0–2. Once the program runs,
-//! the supervisor points its own 0–2 at /dev/null, so the program's output closes when the program's tree closes it.
-
 use crate::attempt;
 use crate::marked::{self, Holder};
 use crate::protocol::{self, Channel, Exit, Read, StopResult, Termination, Tree};
@@ -37,8 +28,7 @@ impl Termination for Signals {
     }
 }
 
-/// SIGTERM, SIGINT and SIGHUP to the supervisor end the tree as a stop does. The program gets the default handling back when it
-/// starts (exec resets caught signals).
+/// The program gets the default handling back when it starts (exec resets caught signals).
 fn catch_termination() -> io::Result<()> {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         // SAFETY: a zeroed sigaction is valid, and the handler only stores to an atomic.
@@ -57,8 +47,7 @@ fn catch_termination() -> io::Result<()> {
 struct Control;
 
 impl Control {
-    /// The channel must be open, and it must not reach the program: the end of the channel is how the supervisor learns that the
-    /// server is gone, so only the server may hold the other end and only this supervisor this end.
+    /// The program must not hold the channel: the channel's end is how the supervisor learns that the server is gone.
     fn open() -> Result<Self, &'static str> {
         // SAFETY: fcntl on a descriptor number has no memory effects.
         let flags = unsafe { libc::fcntl(CONTROL, libc::F_GETFD) };
@@ -191,14 +180,12 @@ fn exit_of(code: libc::c_int, status: libc::c_int) -> Option<Exit> {
     }
 }
 
-/// The program, which is also its process group's leader, and its group. `marked` finds the programs that carry this run's marker.
 struct Leader {
     pid: libc::pid_t,
     marked: Marked,
 }
 
-/// The programs that carry this run's marker, as a stop sees them. One a later look no longer finds (a dying process shows no
-/// environment) still counts until what holds it says it ended (#283 review 1): not finding it again is not its end.
+/// A program stays held until what holds it says it ended: a dying process shows no environment, so a look may miss it.
 struct Marked<H = marked::Held> {
     search: Option<marked::Search>,
     seen: std::cell::RefCell<Vec<std::rc::Rc<H>>>,
@@ -218,8 +205,6 @@ impl<H: Holder> Marked<H> {
         }
     }
 
-    /// This look's programs, and those held before that still run as `runs` tells (`marked::still_runs`). One whose state cannot be
-    /// told is unverified and stays held; one is let go only when it was told to have ended.
     fn keep(
         &self,
         found: marked::Found<H>,
@@ -236,8 +221,6 @@ impl<H: Holder> Marked<H> {
             match runs(&held) {
                 marked::Running::Yes => holders.push(held),
                 marked::Running::Ended => {}
-                // It could not be told: no signal, unverified, and still held for the next look, which may neither find it nor
-                // read it (#283 review 3, STD-3). Only an end that was told lets it go.
                 marked::Running::Unknown => {
                     if !unverified.contains(&held.pid()) {
                         unverified.push(held.pid());
@@ -255,8 +238,8 @@ impl<H: Holder> Marked<H> {
 }
 
 impl Leader {
-    /// The program's end if it has ended, without reaping it (`WNOWAIT`): its id stays taken. Stopped or continued states are not
-    /// an end (Darwin can report them).
+    /// Does not reap (`WNOWAIT`), so the id stays taken.
+    /// Stopped or continued states, which Darwin can report, are not an end.
     fn peek(&self) -> Option<Exit> {
         // SAFETY: a zeroed siginfo_t is valid; waitid fills it.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -273,8 +256,7 @@ impl Leader {
         exit_of(info.si_code, status)
     }
 
-    /// After the last group signal: reaps the program and gives its end. A program that left its group is ended here, while its id
-    /// is still ours.
+    /// Only after the last group signal. A program that left its group is ended here, while its id is still ours.
     fn reap(&self) -> Result<Exit, String> {
         if self.peek().is_none() {
             // SAFETY: kill has no memory effects; the id is the unreaped program's.
@@ -310,22 +292,17 @@ impl Leader {
     }
 }
 
-/// The system calls a stop makes on the tree: the program's group, on Linux the orphans outside it that this supervisor took in, and
-/// the programs outside the group that carry this run's marker (`marked.rs`). Kept apart from the stop's order (`end_tree`) so that
-/// order can be tested without real processes.
 trait Reach {
-    /// A program found by the marker, held so that its signal reaches that very process.
     type Held: Holder;
     fn group_live(&self) -> Result<usize, String>;
     fn orphans(&self) -> Result<Vec<libc::pid_t>, String>;
-    /// The programs outside the group that carry this run's marker, and those that may be ours but could not be read.
+    /// Leaves out the group's members, which the group signals and count already cover.
     fn marked(&self) -> Result<marked::Found<Self::Held>, String>;
     fn signal_group(&self, signal: libc::c_int) -> Result<(), String>;
     fn signal_orphan(&self, orphan: libc::pid_t, signal: libc::c_int) -> Result<(), String>;
     fn signal_marked(&self, held: &Self::Held, signal: libc::c_int) -> Result<(), String>;
 }
 
-/// The programs that carry `search`'s marker, leaving out the members of `group` (the group signals reach them).
 fn marked_outside(
     search: Option<&marked::Search>,
     group: Option<libc::pid_t>,
@@ -395,8 +372,6 @@ impl Reach for Leader {
     }
 }
 
-/// The restart recovery's request when the run's server and supervisor both died: no program and no group, only what carries the
-/// run's marker and the process the run's record kept, when it is still that process (`clean`).
 struct Stray {
     marked: Marked,
     recorded: Option<(libc::pid_t, u64)>,
@@ -437,8 +412,6 @@ impl Reach for Stray {
     }
 }
 
-/// What still runs of the tree: the group, the orphans, and the marked programs that are neither. The count needs every list, so
-/// any failing leaves it unknown.
 fn live_members(reach: &impl Reach) -> Result<usize, String> {
     let orphans = reach.orphans()?;
     let marked = reach.marked()?;
@@ -450,7 +423,6 @@ fn live_members(reach: &impl Reach) -> Result<usize, String> {
     Ok(reach.group_live()? + orphans.len() + outside)
 }
 
-/// The group, every orphan and every marked program are separate targets: each gets the signal whatever the others answer.
 fn signal_tree(reach: &impl Reach, signal: libc::c_int) -> Result<(), String> {
     attempt::all_of([
         reach.signal_group(signal),
@@ -459,7 +431,6 @@ fn signal_tree(reach: &impl Reach, signal: libc::c_int) -> Result<(), String> {
     ])
 }
 
-/// Every marked program found now gets the signal whatever the others answer, through what holds it (`Reach::signal_marked`).
 fn signal_marked(reach: &impl Reach, signal: libc::c_int) -> Result<(), String> {
     let found = reach.marked()?;
     attempt::all_of(
@@ -470,7 +441,6 @@ fn signal_marked(reach: &impl Reach, signal: libc::c_int) -> Result<(), String> 
     )
 }
 
-/// Every orphan gets the signal whatever the others answer. Without their list there is nothing to signal.
 fn signal_orphans(reach: &impl Reach, signal: libc::c_int) -> Result<(), String> {
     let orphans = reach.orphans()?;
     attempt::all_of(
@@ -480,14 +450,8 @@ fn signal_orphans(reach: &impl Reach, signal: libc::c_int) -> Result<(), String>
     )
 }
 
-/// SIGTERM, the grace, SIGKILL, then a bounded wait (`limit`) until nothing of the tree runs. The steps keep their order, and none is
-/// skipped because a signal or a look before it failed: a failed signal leaves the next one and the end check to tell, and a failed
-/// look tells nothing. During the last wait SIGKILL goes again to the orphans outside the group, so it also reaches those taken in
-/// meanwhile (a program's children are taken in when it ends); a group being killed cannot grow. The tree counts as ended only when
-/// a look finds nothing; otherwise the result names what is left with the failures on the way. The restart recovery's group stop
-/// (`packages/process/src/group.ts`) keeps the same rules with one difference: it finds the group by a recorded number, which can go
-/// to another group once the group is empty, so it signals only right after a look saw the group. Here the unreaped program keeps
-/// the number, so the signals go whatever the looks say.
+/// During the last wait SIGKILL goes again to what is outside the group, so it reaches orphans taken in meanwhile
+/// (a program's children are taken in when it ends); a group being killed cannot grow.
 fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult {
     let mut failures = attempt::Failures::default();
     let look = || live_members(reach);
@@ -519,9 +483,8 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult 
     }
 }
 
-/// After the tree ended: a program that may carry the run's marker but could not be read gets no signal. It is looked at again for
-/// the default grace, as short-lived programs that hide their environment (`ssh`) come and go; one that becomes readable and
-/// carries the marker gets SIGKILL. What is still unverified (or marked) then makes the stop not clean.
+/// An unverified program is rechecked for the default grace: short-lived ones that hide their environment (`ssh`)
+/// come and go.
 fn settle_unverified(reach: &impl Reach, failures: &mut attempt::Failures) -> StopResult {
     let deadline = std::time::Instant::now() + protocol::DEFAULT_GRACE;
     loop {
@@ -552,7 +515,6 @@ fn settle_unverified(reach: &impl Reach, failures: &mut attempt::Failures) -> St
     }
 }
 
-/// Reaps the children that ended (on Linux, also the orphans this supervisor took in as their subreaper).
 fn reap_ended_children() {
     let mut status = 0;
     // SAFETY: valid pointer to status.
@@ -580,7 +542,7 @@ impl Tree for Leader {
 
     fn stop(&mut self, grace: Duration) -> (Option<Exit>, StopResult) {
         if let Err(left) = end_tree(self, grace, protocol::END_LIMIT) {
-            // Something of the group still runs. The program stays unreaped so its ids stay taken.
+            // The program stays unreaped so its ids stay taken.
             return (self.peek(), Err(left));
         }
         let exit = self.reap();
@@ -620,9 +582,6 @@ fn live_group_members(group: libc::pid_t) -> io::Result<usize> {
     Ok(count)
 }
 
-/// Linux: whether `/proc/<id>/stat` is of a process in `group` that still runs. The state is the main thread's: a process of several
-/// threads (Node.js) shows its main thread as a zombie while its other threads still end, and its children go to the supervisor only
-/// once the last thread is gone. So a zombie still runs while it counts more than one thread.
 #[cfg(target_os = "linux")]
 fn group_member_runs(stat: &str, group: libc::pid_t) -> bool {
     // The fields after the command name, which ends with the last ") ": state, parent, process group, ...
@@ -668,8 +627,8 @@ fn live_group_members(group: libc::pid_t) -> io::Result<usize> {
         if pid == 0 {
             continue;
         }
-        // The kernel's record is given for every process, also a set-id member whose `proc_pidinfo` is refused, so a member that still
-        // runs is not missed (#283 review 2). One that ended in the meantime has none; one that cannot be read fails the look.
+        // The kernel's record is given also for a set-id member whose `proc_pidinfo` is refused.
+        // One that ended in the meantime has none; one that cannot be read fails the look.
         match marked::record(pid)? {
             Some(seen) if seen.group == group && !seen.zombie => count += 1,
             Some(_) | None => {}
@@ -678,12 +637,6 @@ fn live_group_members(group: libc::pid_t) -> io::Result<usize> {
     Ok(count)
 }
 
-/// Linux: the supervisor takes in the tree's orphans (subreaper): a live orphan's id cannot go to another process, because only this
-/// supervisor reaps it. Like an init process (tini, dumb-init), the supervisor reaps an orphan as soon as it ends, so an ended program
-/// does not linger as a zombie that looks alive to others. Only the program itself stays unreaped until the last group signal. A stop
-/// ends the orphans that left the group (a new session) along with the group, so what left the group ends with the tree even when
-/// the server's marker cleanup does not get to it. A descendant that left the group while its parent still runs is reached once the
-/// stop ends that parent. The program also dies with the supervisor (parent-death signal).
 #[cfg(target_os = "linux")]
 fn prepare_system() -> Result<(), String> {
     // SAFETY: a zeroed sigaction is valid, and the handler only stores to an atomic.
@@ -723,8 +676,7 @@ extern "C" fn on_child_ended(_: libc::c_int) {
     CHILD_ENDED.store(true, Ordering::SeqCst);
 }
 
-/// Linux: the supervisor's children, live or ended but not reaped (the program and the orphans it took in). The kernel lists them
-/// in `/proc/self/task/<id>/children`; without that file (`CONFIG_PROC_CHILDREN` off), every process's parent is read instead.
+/// Without `/proc/self/task/<id>/children` (no `CONFIG_PROC_CHILDREN` in the kernel), every process's parent is read.
 #[cfg(target_os = "linux")]
 fn children() -> io::Result<Vec<libc::pid_t>> {
     // SAFETY: getpid has no memory effects.
@@ -748,7 +700,6 @@ fn children() -> io::Result<Vec<libc::pid_t>> {
         else {
             continue;
         };
-        // A process that ended meanwhile is not a child; one whose state cannot be read leaves the children unknown.
         let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(stat) => stat,
             Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
@@ -781,8 +732,6 @@ fn reap_ended_orphans(program: libc::pid_t) {
     }
 }
 
-/// Linux: the orphans this supervisor took in that still run outside the program's group (those in it go with the group signals).
-/// Ended ones are reaped on the way. Each one is this supervisor's unreaped child, so its id is not given to another process.
 #[cfg(target_os = "linux")]
 fn orphans_outside(program: libc::pid_t) -> Result<Vec<libc::pid_t>, String> {
     let children = children().map_err(|error| {
@@ -804,11 +753,11 @@ fn orphans_outside(program: libc::pid_t) -> Result<Vec<libc::pid_t>, String> {
     Ok(running)
 }
 
-/// macOS has no subreaper: the program is the supervisor's only child, and it stays unreaped until the last group signal.
+/// macOS has no subreaper: the program is the supervisor's only child.
 #[cfg(target_os = "macos")]
 fn reap_ended_orphans(_program: libc::pid_t) {}
 
-/// macOS: what left the group is not this supervisor's child; the server's marker cleanup ends it after the supervisor ends.
+/// macOS: what left the group is not this supervisor's child; only the run's marker search reaches it.
 #[cfg(target_os = "macos")]
 fn orphans_outside(_program: libc::pid_t) -> Result<Vec<libc::pid_t>, String> {
     Ok(Vec::new())
@@ -872,7 +821,6 @@ fn start(arguments: &[OsString], env: &[(String, String)]) -> Result<Leader, Sta
     }
 }
 
-/// Points the supervisor's own 0–2 at /dev/null: the program holds its own copies, and the output closes when its tree closes it.
 fn release_standard_streams() {
     // SAFETY: open, dup2 and close on descriptors this process owns.
     unsafe {
@@ -937,8 +885,7 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    // Programs of this user that started after this supervisor and cannot be read may be the run's (`marked.rs`).
-    // Without its own start, the widest beginning: every unreadable program of this user may then be ours.
+    // Without the supervisor's own start, the widest beginning: every unreadable program of this user may be the run's.
     leader.marked = Marked::new(start_request.marker.clone().map(|marker| marked::Search {
         marker,
         since: Some(marked::start_of_self().unwrap_or(0)),
@@ -952,7 +899,7 @@ pub fn run() -> i32 {
 mod tests {
     use super::group_member_runs;
 
-    /// A `/proc/<id>/stat` line of process 200 in group 100 (the command name has the separator in it), with its state and threads.
+    /// Process 200 in group 100; its command name holds the separator `) `.
     fn stat(state: &str, threads: u32) -> String {
         format!(
             "200 (node ) S x) {state} 100 100 100 0 -1 4194304 92 0 0 0 0 0 0 0 20 0 {threads} 0 148788766 5980160 392"
@@ -976,8 +923,6 @@ mod tests {
     }
 }
 
-/// The stop's order with signals and looks that fail (#274 external review 3, STD-4): one failure must not keep the other parts of the
-/// tree from their signals, nor skip the grace, SIGKILL and the end check.
 #[cfg(test)]
 mod stop_tests {
     use super::{Reach, end_tree};
@@ -986,14 +931,11 @@ mod stop_tests {
     use std::collections::BTreeSet;
     use std::time::Duration;
 
-    /// A tree whose group members and orphans ignore SIGTERM and end on SIGKILL. `refuses` lists the (target, signal) pairs that
-    /// fail, as for a program of another user (EPERM); the group is target 0. `failed_looks` is how many looks fail first.
+    /// Group members and orphans ignore SIGTERM and end on SIGKILL. The group is target 0.
     struct Fake {
         group: Cell<usize>,
         orphans: RefCell<BTreeSet<libc::pid_t>>,
-        /// Programs outside the tree that carry the run's marker; they end on SIGKILL too.
         marked: RefCell<BTreeSet<libc::pid_t>>,
-        /// Programs of this user that may carry the marker but cannot be read, and for how many looks they are still there.
         unverified: Vec<libc::pid_t>,
         unverified_for: Cell<usize>,
         refuses: Vec<(libc::pid_t, libc::c_int)>,
@@ -1177,10 +1119,8 @@ mod stop_tests {
         assert!(tree.sent.borrow().iter().all(|&(target, _)| target != 41));
     }
 
-    /// #283 review 3, STD-3: a held program whose state cannot be told keeps being held, unverified and without a signal, until
-    /// what holds it says it ended. Forgetting it would let a later look that neither finds it again nor reads it answer that
-    /// nothing is left; in a clean request for a record kept without a start (no beginning), the search itself does not count an
-    /// unreadable program as unverified.
+    /// Without a beginning (a clean request whose record has no start) the search does not count an unreadable
+    /// program as unverified, so only this hold keeps a later look from answering that nothing is left.
     #[test]
     fn a_held_program_whose_state_cannot_be_told_stays_held_until_it_has_ended() {
         use super::Marked;
@@ -1216,7 +1156,6 @@ mod stop_tests {
         state.set(Running::Unknown);
         assert_eq!(pids(&marked.keep(nothing(), runs)), (vec![], vec![7]));
         assert_eq!(pids(&marked.keep(nothing(), runs)), (vec![], vec![7]));
-        // Unverified once, also when the search counts it too.
         assert_eq!(
             pids(&marked.keep(
                 Found {

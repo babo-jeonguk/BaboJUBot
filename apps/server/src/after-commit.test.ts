@@ -7,7 +7,6 @@ import { describe, expect, it, vi } from "vitest";
 import { applyAfterCommit, completeStored } from "./after-commit.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-/** 이 파일의 시험 자원 소유자(가짜 시계 되돌리기). 시험마다 정리한다. */
 const owner = testFolders();
 
 const event = (id: number): Event => ({
@@ -19,9 +18,8 @@ const event = (id: number): Event => ({
 });
 
 /**
- * 부른 순서를 남기는 가짜 hub·dispatcher. 조직 재개 처리는 `release`를 부를 때까지 끝나지 않는다.
- * 동기 효과는 기록의 길이(`push`의 값)를 돌려준다. 타입은 `void`를 돌려주는 함수에 값을 돌려주는 함수를 받으므로, promise가 아닌
- * 반환값은 끝난 동기 효과로 다뤄야 한다(promise인지는 thenable로 본다). 참인 값을 promise로 보면 `.catch`가 없어 실패로 남았다.
+ * 조직 재개 처리는 `release`를 부를 때까지 끝나지 않는다. 동기 효과는 기록의 길이(`push`의 값)를 돌려준다.
+ * 형은 `void`를 돌려주는 함수 자리에 값을 돌려주는 함수를 받으므로, 제품은 promise가 아닌 반환값을 끝난 동기 효과로 다뤄야 한다(promise인지는 thenable로 본다).
  */
 const fakes = () => {
   const calls: string[] = [];

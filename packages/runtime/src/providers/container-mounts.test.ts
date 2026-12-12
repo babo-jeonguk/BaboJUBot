@@ -21,9 +21,6 @@ import {
 import { createRelayHub } from "./relay.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 
-// 격리 실행의 폴더 권한(#149). 서버가 정한 신원(조직·에이전트)에 맞는 자리만, 링크를 따라가지 않고 확인한 실제 폴더로 넣는다.
-// 맞지 않으면 프로바이더를 띄우기 전에 거부한다. 거부 이유에는 이 컴퓨터의 경로를 넣지 않는다.
-
 const org = "00000000-0000-4000-8000-00000000000a";
 const otherOrg = "00000000-0000-4000-8000-0000000000ff";
 const agent = "00000000-0000-4000-8000-00000000000b";
@@ -136,7 +133,7 @@ async function attemptDir() {
 // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
 describe.skipIf(process.platform === "win32")("container mount grants", () => {
   it("mounts the organization folder and own folder writable, peers read-only and the product folder, nothing else", () => {
-    // 연결의 로그인 원본 폴더는 제품 폴더 옆에 있어도 넣지 않는다(#148).
+    // 연결의 로그인 원본 폴더는 제품 폴더 옆에 있어도 넣지 않는다.
     const { mounts } = launch();
     const base = path.join(data, "organizations", org);
     expect(

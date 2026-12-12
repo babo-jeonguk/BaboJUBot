@@ -14,13 +14,16 @@ import {
   awaitedLater,
   folderMakeMs,
 } from "@babojubot/process/test-cleanup";
-import { drivenTestFolders, testFolders } from "@babojubot/process/testing";
+import {
+  drivenTestFolders,
+  failureOf,
+  TestResourceFailure,
+  testFolders,
+} from "@babojubot/process/testing";
 
-/** 시험마다의 자원(폴더·서버)과 대역 되돌리기의 소유자. */
 const folders = testFolders();
 
-// 연결 붙잡기 대역(`holdingConnectsDuring`)이 붙잡은 연결은 그 무장을 맡은 시험 자원 소유자가 얻고 놓는다. 모듈 칸에 담아 다른
-// hook(afterEach)이 끊던 것은 그 hook과 무장 끝의 순서에 기대, 끝나지 않은 무장의 늦은 연결이 다음 시험의 묶음에 들어갔다.
+// 붙잡은 연결은 그 무장을 맡은 시험 자원 소유자가 얻고 놓는다: 다른 hook이 끊으면 무장 끝과의 순서에 기대 늦은 연결이 다음 시험에 들어간다.
 vi.mock("node:net", async (importOriginal) =>
   (await import("./connect-failure-support.ts")).failingNet(
     await importOriginal()
@@ -59,10 +62,9 @@ it("hands a held connect to the owner of its arming, whose cleanup ends it and c
 /** 대역이 잡은 닫기가 끝나지 않는 장면에서 판정 단계가 받는 기한. 짧을수록 시험이 빨리 끝나고, 결과(기한 실패)는 길이와 무관하다. */
 const heldCloseMs = 200;
 
-// 닫기 결함의 판정 단계는 받은 중계 닫기의 거절을 그 기한 안의 단계 실패로 남긴다: 그 뒤 대역이 잡은 닫기를 기다리다 기한이 지나도
-// 그 거절이 기한 실패와 함께 드러난다(#270 기록 7333373901). 거절을 값으로 바꾼 뒤 단계에 넘기면 단계는 이행으로 남아 거절이 사라졌다.
-// 이 단계가 판정하는 중계(relay.ts의 egress·tools·inbound 파일 소켓)는 격리 실행에만 있고, Windows는 Docker 격리를 지원하지 않아
-// (docs/providers.md 「격리 실행」) 그 중계가 없다. Windows의 Node는 파일 소켓 경로로 듣지도 않는다(named pipe만).
+// 판정 단계는 받은 중계 닫기의 거절을 기한 안의 단계 실패로 남겨, 그 뒤 기한이 지나도 그 거절이 기한 실패와 함께 드러난다.
+// 거절을 값으로 바꾼 뒤 단계에 넘기면 단계는 이행으로 남아 거절이 사라진다.
+// 이 중계(relay.ts의 파일 소켓)는 Docker 격리에만 있는데 Windows는 그 격리를 지원하지 않고, Node도 파일 소켓 경로로 듣지 않는다.
 it.skipIf(process.platform === "win32")(
   "reports the relays' close failure with the deadline when a close the double caught does not end",
   async () => {
@@ -103,7 +105,22 @@ it.skipIf(process.platform === "win32")(
         return Promise.reject(refused);
       }
     );
-    await expect(judging.cleanup()).rejects.toThrow(refused.message);
+    await expect(judging.cleanup()).rejects.toEqual(
+      failureOf(AggregateError, {
+        errors: [
+          refused,
+          failureOf(TestResourceFailure, {
+            detail: {
+              code: "TIMEOUT",
+              stage: "release",
+              what: "the relay server",
+              ms: heldCloseMs,
+              waiting: [{ stage: "the relay server to close" }],
+            },
+          }),
+        ],
+      })
+    );
     expect(late).toEqual([]);
   }
 );

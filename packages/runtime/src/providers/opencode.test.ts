@@ -9,9 +9,14 @@ import path from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import type { Clock } from "@babojubot/process";
 import { acquireListener, folderMakeMs } from "@babojubot/process/test-cleanup";
-import { manualClock, within } from "@babojubot/process/test-support";
+import {
+  ReadyLineFailure,
+  manualClock,
+  within,
+} from "@babojubot/process/test-support";
 import { orIfUnreadable, type RunResult } from "@babojubot/contracts";
 import {
+  failureOf,
   ownedSpy,
   ownedStep,
   readyLine,
@@ -35,21 +40,15 @@ import {
 import { providerOwnership } from "./test-folders.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-// 시험 폴더는 정리가 지운다(시험이 실패해도 같다).
 const folders = testFolders();
-/**
- * 모델 목록 조회의 기대한 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받지 않은 거절은 정리가 원인과 함께 알린다). 조회는
- * 가짜 프로그램 하나의 시작부터 끝까지라 그 연결의 모델 목록 상한(`openCodeCallLimits.listModels`)으로 기다린다.
- */
+/** 조회는 가짜 프로그램 하나의 시작부터 끝까지라 그 연결의 모델 목록 상한으로 기다린다. */
 const modelRefusal = (listing: Acquiring<unknown>) =>
   folders.rejection(
     listing,
     openCodeCallLimits.listModels,
     "the model list was not refused"
   );
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-// 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const createOpenCodeProvider = providers.owning(
   unownedOpenCodeProvider,
   openCodeCallLimits
@@ -139,7 +138,7 @@ it(
   runnerMs([folderMakeMs, openCodeCallLimits.execute])
 );
 
-describe("usage numbers outside the contract (#140)", () => {
+describe("usage numbers outside the contract", () => {
   async function run(usage: { before: unknown; after: unknown }) {
     const root = await folders.within(
       folders.make("opencode-usage-"),
@@ -229,8 +228,9 @@ describe("usage numbers outside the contract (#140)", () => {
   );
 });
 
-// #147: 2.2.6 `session.execution.failed`의 data.error(type·선택 status)만 읽어 제품이 쓴 문구로 알린다. 합성 재생이며 실제 SSE 녹화가 아니다.
-describe("failed executions (#147)", () => {
+// OpenCode 2.2.6 `session.execution.failed`의 data.error(type·선택 status)만 읽어 제품 문구로 알린다.
+// 합성 재생이며 실제 SSE 녹화가 아니다.
+describe("failed executions", () => {
   const secret = "sk-synthetic-147-secret";
   const research = "합성 연구 입력 147";
   async function run(failing: { error: unknown; foreign?: boolean }) {
@@ -345,8 +345,6 @@ describe("failed executions (#147)", () => {
     runnerMs([folderMakeMs, openCodeCallLimits.execute])
   );
 
-  // #305: 예전에는 모르는 종류와 읽을 수 없는 오류를 일반 문구 하나로 접었다. 모양이 맞지 않는 종료 정보와 모르는 실패 종류를 서로
-  // 다른 제품 문구로 나눈다(원문 message·body는 여전히 옮기지 않는다).
   const unknownKind = (http: string) =>
     `OpenCode가 실행을 실패로 끝냈습니다${http}. 다시 실행해 보고, 같은 일이 계속되면 프로바이더 상태를 확인해 주세요.`;
   const unreadableEnding =
@@ -400,19 +398,15 @@ describe("failed executions (#147)", () => {
   );
 });
 
-// #147: 실제 2.2.6은 새 조직 폴더에 서버 둘이 함께 뜨면 DB를 함께 만들다 하나가 끝났다. 시뮬레이터 `--startup-race`가 그 합성이다.
-// 먼저 차례를 잡은 서버는 시험이 gate를 열 때까지 뜨는 중에 머문다. 뒤 실행이 차례를 기다린다고 알린 것을 받은 뒤에 열거나 취소한다.
-describe("one organization folder (#147)", () => {
+// 실제 OpenCode 2.2.6은 새 조직 폴더에 서버 둘이 함께 뜨면 DB를 함께 만들다 하나가 끝났다. `--startup-race`가 그 합성이다.
+// 먼저 차례를 잡은 서버는 시험이 gate를 열 때까지 뜨는 중에 머문다.
+describe("one organization folder", () => {
   const waitingText = "먼저 시작한 OpenCode가 준비될 때까지 기다립니다.";
   const isWaiting = (activity: unknown) =>
     isDeepStrictEqual(activity, { type: "progress", text: waitingText });
   type Run = Promise<{ stopReason: string }>;
   /** 도착 신호(앞 서버가 뜨는 중에 닿음·차례 대기 알림)의 상한. 앞 서버의 시작을 기다리므로 기다림 하나의 두 배다. */
   const arrivalMs = 2 * waitMs;
-  /**
-   * 도착 신호를 다시 확인해 기다린다. 상한(`arrivalMs`)을 넘으면 `check`가 던진 오류(못 받은 신호)로 실패하고,
-   * 그 전에 실행이 끝나면 그 결과와 함께 실패한다.
-   */
   const arrival = (check: () => unknown, runs: Run[]) =>
     Promise.race([
       vi.waitFor(check, { timeout: arrivalMs }),
@@ -440,7 +434,6 @@ describe("one organization folder (#147)", () => {
     }).adapter;
     return {
       adapter,
-      /** 먼저 차례를 잡은 서버가 gate에 닿을 때까지 기다린다. */
       atGate: (run: Run) =>
         arrival(async () => {
           try {
@@ -460,7 +453,6 @@ describe("one organization folder (#147)", () => {
     input.context.organization.id = organizationId;
     return input;
   };
-  /** 실행 활동에 차례 대기 문구가 왔는지 기록하고, 그 도착을 기다린다. */
   const waitingSignal = () => {
     let seen = false;
     return {
@@ -494,7 +486,6 @@ describe("one organization folder (#147)", () => {
             },
           })
       );
-      // 먼저 차례를 잡은 서버는 gate가 닫혀 있는 동안 뜨는 중이다. 뒤 실행이 기다린다고 알린 뒤에 연다.
       await waiting.before(runs);
       await openGate();
       // 두 실행을 함께 기다리므로 러너는 실행 상한 한 칸으로 센다.
@@ -507,7 +498,6 @@ describe("one organization folder (#147)", () => {
         "completed",
         "completed",
       ]);
-      // 뒤의 실행 하나만 기다렸다고 알린다.
       expect(activities.filter(isWaiting)).toHaveLength(1);
       // 두 실행 모두 세션을 남겼는지 먼저 본다. 한쪽이 비어 있으면 아래 비교는 다르다는 이유로 통과한다.
       const sessions = results.map((r) => r.nextSession?.id);
@@ -587,16 +577,13 @@ describe("one organization folder (#147)", () => {
   );
 });
 
-// 활성화 기다림 전체(다시 물을지 정하기·쉼·다시 묻기의 답·503 본문 판독)는 서버 주소 뒤 시한 하나를 함께 쓴다(#286 PR #299 외부 리뷰
-// 1회차 SPEC-1). 시험 시계로 그 시한을 옮기고, 쉼이 걸린 것(시계에 쉼 타이머가 걸림)과 다시 묻기가 시뮬레이터에 닿은 것(알림)을 본
-// 뒤에만 옮긴다.
-/** plugin 활성화가 시한 안에 끝나지 않았을 때 실행 시도에 남는 이유(#305). 503 "준비 중" 기다림과 plugin 목록 기다림이 같다. */
+// 활성화 기다림 전체(다시 물을지 정하기·쉼·다시 묻기의 답·503 본문 판독)는 서버 주소 뒤 시한 하나를 함께 쓴다.
+// 시험 시계로 그 시한을 옮기되, 쉼 타이머가 걸린 것과 다시 묻기가 시뮬레이터에 닿은 것(알림)을 본 뒤에만 옮긴다.
+/** plugin 활성화가 시한 안에 끝나지 않은 실행 시도의 이유다. 503 "준비 중" 기다림과 plugin 목록 기다림이 같다. */
 const notReady = `OpenCode가 ${pluginActivationMs / 1000}초 안에 준비를 마치지 못해 실행을 시작하지 않았습니다. OpenCode 설정과 plugin을 확인한 뒤 다시 실행해 주세요.`;
-/** 시험 시계. 길이가 `pauseMs`인 쉼 타이머(`activationPauseMs`·`catalogPauseMs`)가 걸릴 때마다 차례로 알린다(`pause(n)`: n번째 쉼이 걸렸다). */
 function pausingClock(pauseMs: number) {
   const clock = manualClock();
-  // 쉼 타이머는 제품 코드가 시험 시계에 거는 것이라 정리 중에도 걸릴 수 있다. 닫힌 소유자는 새 신호를 만들지 않으므로(던짐) 차례
-  // 알림은 그 사건(`pause`)을 그대로 기다린다: 걸린 쉼의 수가 n에 닿을 때까지 사건을 하나씩 받는다.
+  // 쉼 타이머는 제품 코드가 걸어 정리 중에도 걸릴 수 있고 닫힌 소유자는 새 신호를 만들면 던지므로, 소유자 신호 대신 사건을 기다린다.
   const paused = new EventEmitter();
   let count = 0;
   const reached = async (n: number) => {
@@ -615,7 +602,7 @@ function pausingClock(pauseMs: number) {
     pause: (n: number) => within(reached(n), waitMs, `pause ${n} was not set`),
   };
 }
-/** 시뮬레이터가 받은 요청(시한 전의 다시 묻기, 붙잡아 둔 요청)을 알리는 loopback listener. `arrived`는 첫 알림이다. */
+/** 시뮬레이터가 요청(시한 전의 다시 묻기, 붙잡아 둔 요청)을 받으면 이 listener에 알린다. */
 async function notifying() {
   const arrived = folders.signal();
   const server = await acquireListener(
@@ -636,17 +623,16 @@ async function notifying() {
     arrived: () => arrived.arrived(waitMs, "the asking again did not arrive"),
   };
 }
-// OpenCode는 서버를 연 뒤에도 Location의 plugin 활성화를 기다리며, 5초 안에 끝나지 않으면 모델 목록 등에 503 "plugin 활성화 중"으로
-// 답한다(2.2.6 server/src/location.ts). 준비를 알리는 신호가 없어 adapter는 그 답만 상한 안에서 다시 묻는다(공식 Desktop 클라이언트와
-// 같은 선례). 그 밖의 실패 답은 바로 실패이고, 진단에는 HTTP 상태가 코드로 남는다(#298 조사: 그동안 `(Error)`로 접혔다).
-describe("plugins still activating (#286)", () => {
+// OpenCode 2.2.6(server/src/location.ts)은 서버를 연 뒤에도 plugin 활성화를 기다리며, 5초가 지나면 503으로 답한다.
+// 준비를 알리는 신호가 없어 adapter는 그 답만 상한 안에서 다시 묻는다(공식 Desktop 클라이언트와 같은 선례).
+// 그 밖의 실패 답은 바로 실패이고, 진단에는 HTTP 상태가 코드로 남는다.
+describe("plugins still activating", () => {
   type Scene = {
     busy: number;
     body?: unknown;
     then?: "hold" | "endless-503";
     notify?: string;
   };
-  /** 실행을 시작한다. `asked`는 시뮬레이터가 받은 모델 목록 요청 수, `warned`는 지금까지의 경고다. */
   async function start(scene: Scene, clock?: Clock) {
     // 경고는 그대로 내보내고 기록만 한다. 엿보기는 그 시험의 첫 획득(폴더)보다 먼저 맡긴다.
     const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
@@ -774,10 +760,10 @@ describe("plugins still activating (#286)", () => {
   );
 });
 
-// OpenCode v2.4.0(#63814)부터 모델 목록은 plugin 활성화를 기다리지 않고 그 순간의 목록을 200으로 준다. 처음엔 비었거나 일부만 찼다.
-// adapter는 같은 서버의 plugin 목록(`/api/plugin`)이 비지 않을 때(첫 활성화 회차가 끝남)까지 다시 묻고, 그 뒤 모델 목록을 다시 읽는다.
-// 시뮬레이터 장면(`--catalog`)은 실제 v2.4 순서를 연기한다: 활성화 전의 모델 요청은 `before`, 뒤의 요청은 `after`를 차례로 받는다.
-describe("the model list while OpenCode activates (#305)", () => {
+// OpenCode v2.4.0부터 모델 목록은 plugin 활성화를 기다리지 않고 그 순간의 목록(처음엔 비었거나 일부만 참)을 200으로 준다.
+// adapter는 같은 서버의 plugin 목록이 비지 않을 때(첫 활성화 회차가 끝남)까지 다시 묻고, 그 뒤 모델 목록을 다시 읽는다.
+// 시뮬레이터 `--catalog`는 활성화 전의 모델 요청에 `before`를, 뒤의 요청에 `after`를 차례로 답한다.
+describe("the model list while OpenCode activates", () => {
   type Body = unknown;
   type Scene = {
     plugins?: number;
@@ -824,7 +810,6 @@ describe("the model list while OpenCode activates (#305)", () => {
   const unreadable =
     "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.";
 
-  /** 장면을 연기하는 연결. `asked`는 시뮬레이터가 받은 목록 요청의 차례(메서드와 `plugin`·`model`), `chosen`은 세션에 정한 모델이다. */
   async function connect(scene: Scene, clock?: Clock) {
     const root = await folders.within(
       folders.make("opencode-catalog-"),
@@ -852,7 +837,6 @@ describe("the model list while OpenCode activates (#305)", () => {
         JSON.parse(await readFile(file + ".model", "utf8")) as unknown,
     };
   }
-  /** 장면으로 실행을 시작한다. `model`이 있으면 그 모델을 지정한다. */
   async function start(
     scene: Scene,
     options: { model?: string; clock?: Clock; signal?: AbortSignal } = {}
@@ -987,7 +971,7 @@ describe("the model list while OpenCode activates (#305)", () => {
       "a plugin list whose data is not a list",
       { pluginBody: { data: "active" }, after: [list(free)] },
     ],
-    // 목록의 항목이 하나라도 `Plugin.Info`의 모양이 아니면 활성화가 끝난 목록으로 세지 않는다(#318 외부 리뷰 1회차 SPEC-1).
+    // 목록의 항목이 하나라도 `Plugin.Info`의 모양이 아니면 활성화가 끝난 목록으로 세지 않는다.
     [
       "a plugin list with an item that is not an object",
       { pluginBody: list(null), after: [list(free)] },
@@ -1045,7 +1029,6 @@ describe("the model list while OpenCode activates (#305)", () => {
       const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const scene = { plugins: 0, ...body };
       const listed = await connect(scene);
-      // 읽을 수 없는 답이라서 거절해야 한다. 서버 시작 실패 같은 다른 실패는 이 시험의 통과가 아니다.
       expect(
         await modelRefusal(
           required(listed.provider, "listModels")(new AbortController().signal)
@@ -1076,7 +1059,6 @@ describe("the model list while OpenCode activates (#305)", () => {
     )
   );
 
-  // 시한은 서버 주소 뒤 `pluginActivationMs` 하나다. 시험 시계로 옮기고, 쉼이 걸린 것을 본 뒤에만 옮긴다.
   it.each([
     [
       "the plugins never finish activating",
@@ -1160,9 +1142,8 @@ describe("the model list while OpenCode activates (#305)", () => {
     runnerMs([folderMakeMs, waitMs, waitMs, openCodeCallLimits.execute])
   );
 
-  // "준비 중"(503) 답 뒤에 다시 물은 요청은 답 본문을 다 읽을 때까지 활성화 시한에 묶인다. 200 머리만 오고 본문이 끝나지 않아도
-  // 요청 상한이 아니라 활성화 시한에 끝난다(#318 외부 리뷰 1회차 SPEC-2). 시한과 요청 상한이 같은 길이라, 503 쉼 뒤에 건 요청
-  // 상한보다 시한이 먼저 온다.
+  // "준비 중"(503) 답 뒤에 다시 물은 요청은 답 본문을 다 읽을 때까지 요청 상한이 아니라 활성화 시한에 묶인다.
+  // 시한과 요청 상한이 같은 길이라, 503 쉼 뒤에 건 요청 상한보다 시한이 먼저 온다.
   it.each([
     ["the plugin list", "plugin"],
     ["the model list", "model"],
@@ -1191,8 +1172,7 @@ describe("the model list while OpenCode activates (#305)", () => {
     runnerMs([folderMakeMs, waitMs, waitMs, openCodeCallLimits.execute])
   );
 
-  // 끝난 요청은 그 상한 타이머를 남기지 않는다(#318 외부 리뷰 1회차 STD-3). 실행이 시작된 뒤(진행 알림) 시계에 남은 타이머는 서버의
-  // 활성화 시한 하나다. 이벤트 흐름은 상한이 없다.
+  // 실행이 시작된 뒤(진행 알림) 시계에 남는 타이머는 서버의 활성화 시한 하나뿐이다. 이벤트 흐름은 상한이 없다.
   it(
     "leaves no timer of a finished request on the clock while the run goes on",
     async () => {
@@ -1327,8 +1307,7 @@ describe("the model list while OpenCode activates (#305)", () => {
   );
 });
 
-// #305: 실행이 끝났는지 알 수 없는 길과 읽을 수 없는 답, 서버의 실패 답도 일반 문구로 접지 않고 각자의 제품 문구로 남긴다.
-describe("endings and answers the run cannot read (#305)", () => {
+describe("endings and answers the run cannot read", () => {
   async function run(
     args: string[],
     { previousSession, clock }: { previousSession?: string; clock?: Clock } = {}
@@ -1390,8 +1369,8 @@ describe("endings and answers the run cannot read (#305)", () => {
     runnerMs([folderMakeMs, openCodeCallLimits.execute])
   );
 
-  // 세션 답은 만들기·이전 세션 조회·실행 뒤 다시 읽기가 같은 판독을 쓴다: 객체이고 id가 글자이며, 조회한 세션이면 그 id다. 실행
-  // 뒤 다시 읽은 답이 그 세션이 아니면 다른 세션의 누계로 사용량을 세지 않는다(#318 외부 리뷰 1회차 SPEC-3).
+  // 세션 답은 만들기·이전 세션 조회·실행 뒤 다시 읽기가 같은 판독을 쓴다: 객체이고 id가 글자이며, 조회한 세션이면 그 id다.
+  // 실행 뒤 다시 읽은 답이 그 세션이 아니면 다른 세션의 누계로 사용량을 세지 않는다.
   const shapes = [
     ["without its data", "no-data"],
     ["whose data is null", "null"],
@@ -1484,16 +1463,67 @@ describe("endings and answers the run cannot read (#305)", () => {
   );
 });
 
-// 시뮬레이터는 경로마다 이 연결이 쓰는 메서드만 받고, 다른 메서드는 405로 거절한다. 제품이 엉뚱한 메서드로 물으면 정상 답 대신 실패를
-// 받아 시험이 드러낸다(#318 외부 리뷰 1회차 STD-2, CODING_STANDARDS 「anti-pattern」 1: 기대한 요청을 확인하는 가짜).
-describe("the OpenCode simulator's request contract (#305)", () => {
+describe("cancelling a run", () => {
+  it(
+    "closes the connection and leaves the cause when the interrupt request fails",
+    async () => {
+      // 경고는 그대로 내보내고 기록만 한다. 엿보기는 이 시험의 첫 획득(폴더)보다 먼저 맡긴다.
+      const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const root = await folders.within(
+        folders.make("opencode-interrupt-"),
+        folderMakeMs,
+        "the interrupt folder was not made"
+      );
+      const input = request();
+      input.wakeReasons = saying("실행 유지 연습")(
+        input.access,
+        input.identity
+      ).wakeReasons;
+      const began = folders.signal();
+      const controller = new AbortController();
+      const running = awaitedLater(
+        createOpenCodeProvider({
+          dataDir: root,
+          command: [
+            process.execPath,
+            path.resolve("test-fixtures/opencode-simulator.mjs"),
+            "--refuse-interrupt",
+          ],
+        }).adapter.execute(input, {
+          signal: controller.signal,
+          emit: async (activity) => {
+            if (
+              isDeepStrictEqual(activity, {
+                type: "progress",
+                text: "프로바이더가 작업을 시작했습니다.",
+              })
+            )
+              began.fire();
+          },
+        })
+      );
+      await began.arrived(waitMs, "the run did not begin");
+      controller.abort();
+      expect(
+        await folders.within(
+          running,
+          openCodeCallLimits.execute,
+          "the run did not end"
+        )
+      ).toMatchObject({ stopReason: "cancelled" });
+      expect(warn).toHaveBeenCalledWith(
+        "[provider] the OpenCode interrupt request failed; the connection is closed (HTTP_500)"
+      );
+    },
+    runnerMs([folderMakeMs, waitMs, openCodeCallLimits.execute])
+  );
+});
+
+// 시뮬레이터는 경로마다 이 연결이 쓰는 메서드만 받고 다른 메서드는 405로 거절한다.
+// 그래서 제품이 엉뚱한 메서드로 물으면 정상 답 대신 실패를 받아 시험이 드러낸다.
+describe("the OpenCode simulator's request contract", () => {
   const password = "synthetic-password";
-  /** 시뮬레이터 주소 줄(`{"url":…}`, 포트가 바뀐다). */
   const addressLine = /^\{"url":/;
-  /**
-   * 시뮬레이터를 띄워 주소를 받고, 메서드와 경로로 묻는 함수를 돌려준다(답은 상태 코드). 주소 줄은 공용 준비 줄 기다림(`readyLine`)으로
-   * 받아, 주소 없이 출력이 끝나면 시한을 기다리지 않고 그 이유로 실패한다. 시험이 끝나면 정리가 끈다.
-   */
   async function simulator(args: string[] = []) {
     const root = await folders.within(
       folders.make("opencode-contract-"),
@@ -1530,8 +1560,6 @@ describe("the OpenCode simulator's request contract (#305)", () => {
       throw new Error(
         `the simulator printed an address line without an http address: ${line}`
       );
-    // 요청 하나(fetch와 본문 버리기)는 파일 소유자가 얻는 실제 일이다. 상한(`waitMs`)을 넘기면 그 요청 이름으로 실패하고, 그 뒤의 일은
-    // 소유자의 정리가 끝을 확인한다(CODING_STANDARDS 「정리」, `ownedStep`).
     return (method: string, route: string) =>
       ownedStep(
         folders,
@@ -1552,7 +1580,6 @@ describe("the OpenCode simulator's request contract (#305)", () => {
       );
   }
 
-  /** 이 연결이 쓰지 않는 메서드로 묻는 요청(경로마다 하나). */
   const wrong = [
     ["POST", "/api/plugin"],
     ["POST", "/api/model"],
@@ -1565,14 +1592,13 @@ describe("the OpenCode simulator's request contract (#305)", () => {
     ["GET", "/api/session/ses_x/interrupt"],
     ["POST", "/api/experimental/session/ses_x/instructions/entries/babojubot"],
   ];
-  /** 묻는 요청 전부: 잘못된 메서드들과 맞는 메서드 하나. */
   const asked = [...wrong, ["GET", "/api/plugin"]];
 
   it(
     "refuses each route asked with a method the connection does not use",
     async () => {
       const ask = await simulator();
-      // 요청은 차례로 하나씩, 저마다 상한(`waitMs`) 안에서 묻는다. 마지막의 맞는 메서드는 받는다(모든 요청을 거절하는 가짜가 아니다).
+      // 마지막의 맞는 메서드는 받으므로 모든 요청을 거절하는 가짜가 아님을 함께 본다.
       const statuses: [string, number][] = [];
       for (const [method, route] of asked)
         statuses.push([`${method} ${route}`, await ask(method!, route!)]);
@@ -1591,8 +1617,10 @@ describe("the OpenCode simulator's request contract (#305)", () => {
   it(
     "fails at the end of the simulator's output when it ends without its address",
     async () => {
-      await expect(simulator(["--exit-before-ready"])).rejects.toThrow(
-        `exited before printing ${String(addressLine)}`
+      await expect(simulator(["--exit-before-ready"])).rejects.toEqual(
+        failureOf(ReadyLineFailure, {
+          detail: { code: "EXITED", shown: '/^\\{"url":/' },
+        })
       );
     },
     runnerMs([folderMakeMs, waitMs])

@@ -63,11 +63,9 @@ ALTER TABLE "wakes" ADD CONSTRAINT "wakes_source_check" CHECK (("wakes"."kind" =
           and num_nonnulls("wakes"."message_id", "wakes"."approval_id", "wakes"."task_id", "wakes"."comment_id", "wakes"."agent_to_agent_message_id", "wakes"."map_edit_id", "wakes"."result_submission_id") = 0)
         or num_nonnulls("wakes"."message_id", "wakes"."approval_id", "wakes"."task_id", "wakes"."comment_id", "wakes"."agent_to_agent_message_id", "wakes"."map_edit_id", "wakes"."result_submission_id") = 1
         and (("kind" = 'owner_message' and "message_id" is not null) or ("kind" = 'approval_decision' and "approval_id" is not null) or ("kind" = 'task_assigned' and "task_id" is not null) or ("kind" = 'task_completed' and "task_id" is not null) or ("kind" = 'task_comment' and "comment_id" is not null) or ("kind" = 'agent_to_agent_message' and "agent_to_agent_message_id" is not null) or ("kind" = 'research_map_edit' and "map_edit_id" is not null) or ("kind" = 'result_changes_requested' and "result_submission_id" is not null)));--> statement-breakpoint
--- 지금까지 실행 시도가 받은 깨우기 기록을 옮긴다. 이 migration 전에는 깨우기 하나가 실행 시도 하나에만 묶였다.
 INSERT INTO "run_wakes" ("organization_id", "run_id", "wake_id")
   SELECT "organization_id", "run_id", "id" FROM "wakes" WHERE "run_id" IS NOT NULL;
 --> statement-breakpoint
--- 이 migration 전에 생긴 에이전트는 공통 기본 간격(60분)을 받는다. 연구원 Role(roles/researcher)로 생긴 에이전트는 새 연구원처럼
--- 이 migration 시점의 Role 기본 간격(harness/roles/researcher/role.json, 30분)으로 덮어쓴다.
+-- 연구원 Role로 생긴 에이전트는 이 migration 시점의 Role 기본 간격(harness/roles/researcher/role.json, 30분)을 받는다.
 UPDATE "agents" SET "heartbeat_interval_minutes" = 30, "heartbeat_default_minutes" = 30
   WHERE "id" IN (SELECT "agent_id" FROM "instruction_copies" WHERE "source" LIKE 'roles/researcher/%');

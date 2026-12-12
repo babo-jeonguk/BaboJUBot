@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -33,7 +33,6 @@ import { outerMarginMs } from "@babojubot/process/test-support";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const at = (file) => path.join(root, file);
 
-// Vitest JSON 보고서(Jest 호환 모양)를 줄여 만든다. files는 { 저장소 기준 경로: [상태, …] }.
 function report(files) {
   return {
     testResults: Object.entries(files).map(([file, statuses]) => ({
@@ -46,7 +45,6 @@ function report(files) {
     })),
   };
 }
-/** 저장소의 파일 목록(Git). 명령은 이 목록과 묶음 정의로 기대하는 시험 파일을 정한다. */
 const repositoryFiles = execFileSync(
   "git",
   ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -60,7 +58,7 @@ const repositoryFiles = execFileSync(
   .split("\0")
   .filter(Boolean);
 const reportsOf = (entries) => new Map(Object.entries(entries));
-/** 보고서들에 든 시험 파일. 이 표본의 저장소 파일 목록으로 쓴다: 묶음 정의가 고르는 파일이 모두 돈 경우다. */
+/** 보고서들에 든 시험 파일을 이 표본의 저장소 파일 목록으로 써서, 묶음 정의가 고르는 파일이 모두 돈 경우로 만든다. */
 const filesIn = (entries) =>
   Object.values(entries).flatMap((entry) =>
     entry.testResults.map((result) =>
@@ -92,8 +90,8 @@ test("accepts reports where every test file passed a test, skips beside passes i
   ]);
 });
 
-// 미완성으로 표시한 시험(node:test·Vitest의 todo)은 실패해도 실행이 통과하거나 돌지 않는다. lint가 시험 코드의 표시를 막고, lint가
-// 보지 못하는 모양(계산한 이름 등)으로 남은 것은 보고서의 todo로 여기서 거부한다.
+// 미완성으로 표시한 시험(node:test·Vitest의 todo)은 실패해도 실행이 통과하거나 돌지 않는다. lint가 보지 못하는 모양(계산한 이름 등)으로
+// 남은 것은 보고서의 todo로 여기서 거부한다.
 test("rejects a todo test even beside passing ones", () => {
   assert.deepEqual(
     problemsOf({
@@ -147,8 +145,6 @@ test("lists each intended exclusion with its suite, systems and reason, and only
   }
 });
 
-// 묶음 정의 밖의 시험 파일은 어느 판정도 기대하지 않아, 돌지 않아도 아무것도 실패하지 않는다. 저장소의 시험 파일은 모두 어느 묶음이
-// 고르거나 시험 입력이어야 한다(#286 항목 19).
 test("every test file in the repository is selected by a suite or is a test input", () => {
   const testFile = new RegExp(`\\.(?:test|spec)\\.${codeFormatPattern}$`);
   const tests = repositoryFiles.filter((file) => testFile.test(file));
@@ -160,7 +156,7 @@ test("every test file in the repository is selected by a suite or is a test inpu
     tests.filter((file) => !selected.has(file) && !isTestInput(file)),
     []
   );
-  // 시험 입력은 묶음이 고르지 않는다(묶음으로 돌리면 일부러 실패한다).
+  // 시험 입력은 묶음으로 돌리면 일부러 실패하므로 묶음이 고르지 않는다.
   assert.deepEqual(
     [...selected].filter((file) => isTestInput(file)),
     []
@@ -241,7 +237,6 @@ const rejected = [
       server: report({ "apps/server/test/a.test.ts": ["passed", "disabled"] }),
     },
   ],
-  // 의도한 제외는 그 묶음·시스템에만 적용한다.
   [
     "the Windows-only launcher test skipped on Windows",
     { runtime: report({ [jobObject]: ["skipped"] }) },
@@ -255,7 +250,6 @@ const rejected = [
     "the Docker test skipped on Linux, where CI requires Docker",
     { runtime: report({ [docker]: ["skipped"], [jobObject]: ["skipped"] }) },
   ],
-  // 제외한 파일이 그 시스템에서 돌기 시작하거나 빠지면 목록이 낡았다.
   [
     "a listed file that now passes on its system",
     {
@@ -269,7 +263,6 @@ const rejected = [
     "a listed file missing from its suite",
     { runtime: report({ "packages/runtime/src/a.test.ts": ["passed"] }) },
   ],
-  // 예상한 보고서가 빠지거나 모르는 보고서가 있으면 그 묶음을 확인하지 못했다.
   [
     "a missing report",
     { server: report({ "apps/server/test/a.test.ts": ["passed"] }) },
@@ -292,8 +285,6 @@ for (const [name, entries, os = "linux", expected] of rejected) {
   });
 }
 
-// 보고서에 남은 파일만 판정하면, 묶음 설정의 필터나 명령의 파일 목록에서 시험 파일 하나가 통째로 빠져도 남은 파일이 통과해 성공한다
-// (#286 항목 19). 기대하는 시험 파일은 실행과 따로, 저장소의 파일 목록(Git)과 묶음 정의로 정한다.
 test("rejects a suite whose report misses a test file the suite selects", () => {
   const files = [
     "packages/contracts/src/a.test.ts",
@@ -332,7 +323,6 @@ test("rejects a report that ran a test file its suite does not select", () => {
   );
 });
 
-// 시스템이 지원하지 않아 건너뛰는 파일도 시험을 모아 건너뛴 기록이 있어야 한다. 시험이 0개면 파일을 읽지 못했거나 시험이 사라진 것이다.
 test("rejects an intended exclusion that ran no test at all", () => {
   const relay = "packages/runtime/src/providers/relay.test.ts";
   const skippedOnWindows = Object.fromEntries(
@@ -383,7 +373,6 @@ const fixtures = fileURLToPath(
   new URL("./fixtures/test-reports/", import.meta.url)
 );
 
-/** 묶음 정의가 이 저장소에서 고르는 시험 파일마다 `statuses`를 둔 보고서. */
 const fullReport = (name, statuses = ["passed"]) =>
   report(
     Object.fromEntries(
@@ -401,10 +390,6 @@ const fullReport = (name, statuses = ["passed"]) =>
 const checkerLimitMs = fileListMs + childCommandMs;
 /** 검사기 시험의 검사기 실행 횟수: 판정 여섯 번과 보고 폴더 없는 장면 두 번. */
 const checkerRuns = 8;
-/**
- * 트리 실행 시험의 러너 시한(#270 항목 19): 본문 차례 합(폴더 만들기, 실행 `runs`번) + 정리(진행 중인 실행의 끝 확인, 폴더 지우기)
- * + 여유.
- */
 const runsTestMs = (limitMs, runs) =>
   folderMakeMs +
   runs * ownedTreeRunMs(limitMs) +
@@ -422,7 +407,6 @@ test(
         folderMakeMs,
         "the test-reports folder was not made"
       );
-      // 검사기는 git을 띄우므로 트리로 끝까지 돌린다(`ownedTreeRun`).
       const runWith = async (reports, ...args) => {
         const result = await ownedTreeRun(
           owner,
@@ -452,12 +436,10 @@ test(
           "m"
         )
       );
-      // 판정한 폴더에는 표식이 남아, 같은 job에서 판정 뒤에 도는 묶음이 시작하지 않는다(scripts/test-suites.ts reportFolder).
       assert.match(
         readFileSync(path.join(dir, judgedMarker), "utf8"),
         /contracts/
       );
-      // 묶음 정의가 고르는 파일 하나가 보고서에서 빠지면 실패한다.
       const [dropped, ...kept] = contracts.testResults;
       writeFileSync(
         path.join(dir, "contracts.json"),
@@ -497,7 +479,6 @@ test(
       const unknown = await run("--expect", "contracts,no-such-suite");
       assert.notEqual(unknown.status, 0);
       assert.match(unknown.stderr, /unknown test suite "no-such-suite"/);
-      // 보고 폴더를 줬는데 아무 묶음도 보고서를 남기지 않았으면 묶음마다 보고서가 없다고 알린다(#272 외부 리뷰 S1).
       const empty = await runWith(
         path.join(dir, "never-made"),
         "--expect",
@@ -525,8 +506,6 @@ function childEnv(reports) {
   return { ...env, BABOJUBOT_TEST_REPORTS: reports };
 }
 
-// node:test 묶음은 run-node-tests.mjs로 돌린다. 사람이 읽는 줄 보고는 그대로 내고, 보고 폴더가 있으면 같은 모양의 보고서를 남긴다.
-// 묶음 정의 밖의 시험 입력(scripts/fixtures)은 실행기의 runNodeTests로 돌린다.
 /**
  * 실행기 한 번(드라이버 node와 그것이 띄우는 시험 파일 프로세스, 트리)의 상한. node:test의 `run`에는 이름 있는 상한이 없어 차례로
  * 거치는 프로그램마다 `childCommandMs`를 더한다: 드라이버 자기 몫과 입력 파일 하나의 프로세스(이 시험은 실행마다 파일을 하나만 준다).
@@ -551,7 +530,6 @@ test(
         driver,
         `import { runNodeTests } from ${JSON.stringify(pathToFileURL(runner).href)};\nrunNodeTests(process.argv[2], process.argv.slice(3));\n`
       );
-      // 드라이버는 시험 파일 프로세스를 띄우므로 트리로 끝까지 돌린다(`ownedTreeRun`).
       const runIn = async (env, name, ...files) => {
         const result = await ownedTreeRun(
           owner,
@@ -594,7 +572,14 @@ test(
       assert.equal(skipped.status, 0, skipped.stderr);
       const failing = await run("fixture-fail", "fails.test.mjs");
       assert.equal(failing.status, 1);
-      assert.match(failing.stdout, /✖ breaks/);
+      assert.deepEqual(
+        JSON.parse(
+          readFileSync(path.join(dir, "fixture-fail.json"), "utf8")
+        ).testResults.map((file) =>
+          file.assertionResults.map((t) => [t.fullName, t.status])
+        ),
+        [[["breaks", "failed"]]]
+      );
       // 미완성 표시(todo)는 lint가 시험 코드에서 막으므로 저장소의 시험 입력에 두지 않고 여기서 만든다. `node --test`와 달리 todo 시험의
       // 실패도 실행을 실패시키고, 보고서에는 todo로 남겨 검사기가 거부한다.
       const unfinished = path.join(dir, "unfinished.test.mjs");
@@ -644,10 +629,7 @@ test(
         "passes.test.mjs"
       );
       assert.equal(local.status, 0, local.stderr);
-      assert.throws(() =>
-        readFileSync(path.join(dir, "fixture-local.json"), "utf8")
-      );
-      // CI가 보고서를 필수로 했는데 보고 폴더가 없으면 시험을 돌리지 않고 실패한다(래퍼 스크립트로 옮긴 실행도 같다).
+      assert.equal(existsSync(path.join(dir, "fixture-local.json")), false);
       const unreported = await runIn(
         { ...childEnv(""), BABOJUBOT_REQUIRE_TEST_REPORTS: "1" },
         "fixture-unreported",
@@ -659,7 +641,7 @@ test(
         /test suite fixture-unreported runs where CI requires a report/
       );
       assert.doesNotMatch(unreported.stdout, /✔ adds/);
-      // 그 job의 판정이 끝난 폴더면 돌리지 않는다. 판정 뒤의 보고서는 아무도 판정하지 않는다.
+      // 그 job의 판정이 끝난 뒤에 남긴 보고서는 아무도 판정하지 않는다.
       writeFileSync(path.join(dir, judgedMarker), "judged\n");
       const afterJudging = await run("fixture-late", "passes.test.mjs");
       assert.notEqual(afterJudging.status, 0);

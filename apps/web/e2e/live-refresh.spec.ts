@@ -13,13 +13,7 @@ import {
 import { test } from "./support/owner.ts";
 import { routeWork } from "./support/route-work.ts";
 
-/**
- * 탭이 `under`로 시작하는 주소에 보내는 GET을 지켜본다. 주소별 최대 동시 진행 수와 경로별 요청 수를 센다.
- * `hold(path)`는 그 경로의 다음 GET을 서버 응답을 받은 뒤(요청 시작 때의 상태로 고정) 붙잡고, 시험이 `release`를 부를 때 탭에 돌려준다.
- * 처리기의 일은 시험의 소유자가 얻는다(`routeWork`, support/route-work.ts): 시험이 실패해도 정리가 붙잡은 응답을 풀고 처리기마다의
- * 일을 상한(`leadRun`) 안에서 확인한 뒤 route를 떼고, 처리기의 실패와 끝나지 않은 일을 함께 알린다(page가 닫히기 전).
- * 붙잡을 때까지의 도착은 소유자 신호로 기다린다.
- */
+/** `hold(path)`는 그 경로의 다음 GET을 서버 응답을 받은 뒤 붙잡아, 탭에 가는 응답이 요청 시작 때의 상태로 고정된다. */
 async function watchGets(owner: ResourceOwner, page: Page, under: string) {
   const routes = routeWork(owner, page, "the GET routes", leadRun.timeout);
   const inFlight = new Map<string, number>();
@@ -61,7 +55,6 @@ async function watchGets(owner: ResourceOwner, page: Page, under: string) {
       const { released, release } = routes.hold();
       holding = { path, held: reached.fire, released };
       return {
-        /** 그 GET을 붙잡을 때까지(상한 `leadRun`). */
         held: () =>
           reached.arrived(
             leadRun.timeout,
@@ -73,16 +66,11 @@ async function watchGets(owner: ResourceOwner, page: Page, under: string) {
   };
 }
 
-/**
- * 탭의 Event stream을 실제 서버에 잇되, 서버가 보낸 frame을 탭에 넘기는 것을 시험이 멈췄다 다시 흘린다(멈춘 동안은 모아 둔다).
- * 후속 조회가 붙잡혔던 조회의 표시 때문에 시작됐는지 보려면 그동안 새 Event가 탭에 닿지 않아야 한다.
- * `routeWebSocket`으로 가로챈 page라 구독 준비는 `openWithLiveEvents` 대신 `ready` frame으로 본다.
- */
+/** `routeWebSocket`으로 가로챈 page라 구독 준비는 `openWithLiveEvents` 대신 `ready` frame으로 본다. */
 async function pausableEvents(owner: ResourceOwner, page: Page) {
   let paused = false;
   const held: (string | Buffer)[] = [];
   let toPage: WebSocketRoute | undefined;
-  // 첫 구독 준비 frame이 오면 이 시험의 소유자 신호가 난다.
   const ready = owner.signal();
   await page.routeWebSocket(/\/api\/events/, (ws) => {
     const server = ws.connectToServer();
@@ -94,7 +82,6 @@ async function pausableEvents(owner: ResourceOwner, page: Page) {
     toPage = ws;
   });
   return {
-    /** 첫 구독 준비(상한 `pageLoad`). */
     ready: () =>
       ready.arrived(pageLoad.timeout, "the first ready frame did not happen"),
     pause: () => {
@@ -107,10 +94,7 @@ async function pausableEvents(owner: ResourceOwner, page: Page) {
   };
 }
 
-/**
- * 탭이 진행 중인 조회 `queryKey`에 후속 신호를 받아 끝난 뒤 다시 불러오기로 표시할 때까지. 화면 코드의 관찰점
- * (문서 루트의 `data-live-refresh-queued`, `apps/web/src/live-events.ts`)을 본다. 후속 Event는 Lead의 실행이 낸다.
- */
+/** 화면 코드의 관찰점(`apps/web/src/live-events.ts`)을 본다. 후속 Event는 Lead의 실행이 낸다. */
 const queuedAfterEvent = (page: Page, queryKey: readonly string[]) =>
   expect
     .poll(
@@ -124,7 +108,6 @@ const queuedAfterEvent = (page: Page, queryKey: readonly string[]) =>
     )
     .toContain(JSON.stringify(queryKey));
 
-/** 가짜 Lead가 목표를 기록하고 초기 연구 승인을 요청한 조직. */
 async function awaitingApproval(page: Page, name: string) {
   const created = await page.request.post("/api/organizations", {
     data: { name, ...goalInput },
@@ -159,8 +142,6 @@ test("another tab follows the burst of Events from an initial approval while the
   const team = watcher.getByRole("region", { name: "조직도" });
   await expect(team.locator("[data-agent-node]")).toHaveCount(1);
 
-  // 승인하면 작업자가 생기고 Lead가 깨어나 Event가 몰린다. 그 첫 Event가 부른 조직 조회(팀이 들어 있음)의 응답을 붙잡은 동안
-  // 후속 Event가 탭에 닿게 하고, 풀어 준 뒤 탭이 마지막 Event 뒤의 조직을 다시 불러오는지 본다.
   const organizationPath = api("");
   const held = gets.hold(organizationPath);
   await approve();
@@ -197,7 +178,6 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
   };
   const role = copies.find((c) => c.path === "AGENTS.md")!;
 
-  // 지켜보는 탭은 사본·revision을 보고 있고, 편집 중인 draft가 있다.
   const watcher = await context.newPage();
   const gets = await watchGets(owner, watcher, api);
   const events = await pausableEvents(owner, watcher);
@@ -211,8 +191,6 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
   const draft = "# 지켜보는 탭의 편집\n\n저장하지 않았다.\n";
   await editor.fill(draft);
 
-  // 다른 곳에서 저장하면 Lead가 깨어나 Event가 몰린다. 첫 Event가 부른 사본 조회의 응답을 붙잡은 동안 후속 Event가 탭에
-  // 닿게 하고, 풀어 준 뒤 탭이 다시 불러와 새 revision을 알리고 draft를 지키는지 본다.
   const held = gets.hold(api);
   const saved = await page.request.put(`${api}/${role.id}`, {
     data: { content: "# 다른 곳에서 저장\n", expectedRevision: 1 },
@@ -254,10 +232,7 @@ test("after the Event stream drops and reconnects, another tab shows what change
   });
   const org = (await created.json()) as { id: string };
 
-  // 지켜보는 탭의 Event stream을 실제 서버에 잇되, 끊은 뒤 다시 잇는 시점을 테스트가 정한다.
   const watcher = await context.newPage();
-  // 끊은 뒤의 다시 잇기는 이 시험의 소유자 gate에서 기다린다(시험이 실패해도 정리의 첫 동기 단계가 연다). 구독 준비 frame은
-  // 기다릴 때마다 새 소유자 신호로 받는다.
   const reconnect: { gate?: Pick<ReturnType<ResourceOwner["gate"]>, "wait"> } =
     {};
   let onReady = () => {};
@@ -284,7 +259,7 @@ test("after the Event stream drops and reconnects, another tab shows what change
     .getByRole("checkbox", { name: /작업자 추가/ });
   await expect(policy).not.toBeChecked();
 
-  // 끊긴 동안 승인 정책을 켠다. 이 변경은 Event 하나만 남기고 아무도 깨우지 않으므로, 그 Event를 놓치면 뒤따르는 Event도 없다.
+  // 승인 정책 변경은 Event 하나만 남기고 아무도 깨우지 않으므로, 끊긴 동안 그 Event를 놓치면 뒤따르는 Event도 없다.
   const reconnecting = owner.gate();
   reconnect.gate = reconnecting;
   await connection!.close();
@@ -295,7 +270,6 @@ test("after the Event stream drops and reconnects, another tab shows what change
   expect(changed.status()).toBe(200);
   await expect(policy).not.toBeChecked();
 
-  // 다시 이어지면 ready가 전체를 다시 불러와, 사용자 입력 없이 바뀐 정책이 보인다.
   const second = nextReady();
   reconnecting.open();
   await second.arrived(

@@ -3,6 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/babo-jeonguk/BaboJUBot.git"
+  },
   "type": "module",
   "packageManager": "pnpm@10.33.0",
   "engines": {
@@ -21,8 +25,9 @@
     "typecheck:src": "pnpm -r --if-present run typecheck:src",
     "typecheck:test": "pnpm -r --if-present run typecheck:test",
     "lint": "eslint .",
-    "check": "pnpm run check:docs && pnpm run check:rules && pnpm run check:agents && pnpm run check:scripts",
+    "check": "pnpm run check:docs && pnpm run check:comments && pnpm run check:rules && pnpm run check:agents && pnpm run check:scripts",
     "check:docs": "node scripts/check-project.mjs && node scripts/check-code-map.mjs",
+    "check:comments": "node scripts/check-comments.ts",
     "check:rules": "node scripts/run-node-tests.mjs check-rules",
     "check:agents": "node scripts/run-node-tests.mjs check-agents",
     "check:scripts": "node scripts/run-node-tests.mjs check-scripts",

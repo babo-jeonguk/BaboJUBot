@@ -30,14 +30,10 @@ import {
   wakes,
 } from "./schema.ts";
 
-/** Database 또는 그 안의 transaction. */
 export type Executor =
   Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
 
-/**
- * Event를 저장한다. payload의 에이전트·실행 시도 귀속을 조회용 열로도 남긴다.
- * 알림을 쌓는 사건(core `notificationOf`)이면 같은 transaction에 알림 outbox 항목도 남긴다.
- */
+/** 알림을 쌓는 사건(core `notificationOf`)이면 같은 transaction에 알림 outbox 항목도 남긴다. */
 export async function insertEvent(
   db: Executor,
   event: NewEvent
@@ -65,7 +61,7 @@ export async function insertEvent(
 export const isUuid = (s: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 
-/** `error`(drizzle이 감싼 원인 포함)가 이름이 `constraint`인 unique 제약 위반(23505)인가. */
+/** drizzle이 감싼 원인도 본다. */
 export function violatesUnique(error: unknown, constraint: string): boolean {
   for (let e = error; e instanceof Error; e = e.cause) {
     const pgError = e as Error & { code?: unknown; constraint?: unknown };
@@ -75,7 +71,6 @@ export function violatesUnique(error: unknown, constraint: string): boolean {
   return false;
 }
 
-/** DB 행의 시각을 계약의 ISO 문자열로 바꾼다. */
 export const withIsoTime = <T extends { createdAt: Date }>(row: T) => ({
   ...row,
   createdAt: row.createdAt.toISOString(),
@@ -94,7 +89,6 @@ export const toOrganization = ({
     publishToGitHub: publishToGitHubApproval,
   },
 });
-/** 승인 정책 → 조직 행의 정책 열. */
 export const approvalPolicyColumns = (policy: ApprovalPolicy) => ({
   addWorkerApproval: policy.addWorker,
   publishToGitHubApproval: policy.publishToGitHub,
@@ -127,12 +121,10 @@ export const toAgent = ({
     model,
     createdAt,
   });
-/** 저장한 얼굴이 없거나 지금 프리셋에 없는 값이면 ID에서 정한 기본 얼굴이다. */
 export const resolveAppearance = (id: string, stored: unknown) => {
   const parsed = agentAppearanceSchema.safeParse(stored);
   return parsed.success ? parsed.data : defaultAgentAppearance(id);
 };
-/** 새 에이전트 행. heartbeat는 꺼져 있고 간격은 Role의 기본 간격이다. */
 export const agentRow = ({
   heartbeatMinutes,
   ...agent
@@ -156,10 +148,7 @@ export const toEvent = ({
   ...row
 }: typeof events.$inferSelect): Event => withIsoTime(row) as Event;
 
-/**
- * 조직 도구를 쓸 수 있는 실행 시도 행을 `FOR SHARE`로 잠근다. 종료와 취소 요청(`FOR UPDATE`)이 이 잠금으로 직렬화되므로
- * 끝났거나 취소를 요청받은 실행 시도의 토큰으로는 아무것도 남지 않는다. 쓸 수 없으면 `undefined`.
- */
+/** 종료와 취소 요청(`FOR UPDATE`)이 이 잠금으로 직렬화되므로 끝났거나 취소를 요청받은 실행 시도의 토큰으로는 아무것도 남지 않는다. */
 export async function lockRunningRun(tx: Executor, runId: string) {
   const [run] = await tx
     .select({
@@ -176,11 +165,8 @@ export async function lockRunningRun(tx: Executor, runId: string) {
 }
 
 /**
- * 조직 행을 `FOR NO KEY UPDATE`로 잠근다. 단계 전이는 모두 이 잠금 아래에서 단계를 다시 확인한다.
- * (Inbox 정리 상태·알림 outbox 행 잠금은 그 뒤에 다른 행을 기다리지 않는 마지막 잠금이라 이 순서 밖이다.)
- * 다른 기록의 FK 확인(`KEY SHARE`)과는 부딪히지 않는다. 행 잠금 순서는 어디서나 조직 → 에이전트 → 실행 시도다.
- * 실행 시도 admission은 같은 행을 `FOR SHARE`로 잠근 뒤 에이전트 행을 잠그고, 도구 쓰기는 이 잠금 뒤에 실행 시도 행을,
- * 제어 명령은 이 잠금 뒤에 취소할 실행 시도 행을 잠그므로 이 잠금 아래에서 다른 행을 기다려도 교착하지 않는다.
+ * 단계 전이는 모두 이 잠금 아래에서 단계를 다시 확인한다. `NO KEY UPDATE`라 다른 기록의 FK 확인(`KEY SHARE`)과 부딪히지 않는다.
+ * Inbox 정리 상태·알림 outbox 행 잠금은 그 뒤에 다른 행을 기다리지 않는 마지막 잠금이라 잠금 순서 밖이다.
  */
 export async function lockOrganization(tx: Executor, organizationId: string) {
   const [row] = await tx
@@ -191,10 +177,7 @@ export async function lockOrganization(tx: Executor, organizationId: string) {
   return row;
 }
 
-/**
- * 취소를 요청받지 않은 진행 중 실행 시도를 잠그고 ID를 돌려준다. 종료 저장이 먼저 잠갔으면 그 종료를 기다린 뒤
- * 끝난 실행 시도는 빼고 돌려준다(Read Committed의 재확인).
- */
+/** 종료 저장이 먼저 잠갔으면 그 종료를 기다린 뒤 끝난 실행 시도는 빼고 돌려준다(Read Committed의 재확인). */
 export async function lockCancellableRuns(
   tx: Executor,
   where: ReturnType<typeof eq>
@@ -208,11 +191,7 @@ export async function lockCancellableRuns(
   return rows.map((r) => r.id);
 }
 
-/**
- * 에이전트의 진행 중 실행 시도를 잠그고 ID를 돌려준다. 취소 정리 중인 실행 시도도 끝날 때까지 진행 중이므로 포함한다.
- * `중단하고 보내기`는 그 정리에 합류하고(일시정지로 붙잡힌 메시지면 core `planInterrupt`가 중단할 것이 없다고 정한다),
- * 취소 사유는 `requestCancellation`이 처음 것을 그대로 둔다.
- */
+/** 취소 정리 중인 실행 시도도 끝날 때까지 진행 중이므로 포함한다. */
 export async function lockRunningRunOfAgent(
   tx: Executor,
   agentId: string
@@ -225,7 +204,6 @@ export async function lockRunningRunOfAgent(
   return run?.id ?? null;
 }
 
-/** 잠근 실행 시도에 취소 요청을 남긴다. 이미 요청받은 실행 시도는 처음 사유를 그대로 둔다. */
 export async function requestCancellation(
   tx: Executor,
   cancellation: RunCancellation | null
@@ -243,10 +221,7 @@ export async function requestCancellation(
     );
 }
 
-/**
- * 조직 안의 에이전트 행을 `FOR NO KEY UPDATE`로 잠근다. 실행 시도 행을 잠근 채 Event FK로 에이전트 행(KEY SHARE)을
- * 기다리는 쓰기와 교착하지 않는다. 다른 조직의 에이전트와 없는 에이전트는 `undefined`다.
- */
+/** `NO KEY UPDATE`라 실행 시도 행을 잠근 채 Event FK로 에이전트 행(`KEY SHARE`)을 기다리는 쓰기와 교착하지 않는다. */
 export async function lockAgent(
   tx: Executor,
   organizationId: string,
@@ -262,7 +237,6 @@ export async function lockAgent(
   return agent;
 }
 
-/** 아직 실행 시도가 받지 않은 heartbeat 깨우기가 있는가. 에이전트마다 하나뿐이다(부분 unique). */
 export async function hasPendingHeartbeat(tx: Executor, agentId: string) {
   const [pending] = await tx
     .select({ id: wakes.id })
@@ -277,7 +251,6 @@ export async function hasPendingHeartbeat(tx: Executor, agentId: string) {
   return pending !== undefined;
 }
 
-/** 조직의 모든 에이전트(Lead·작업자) 이름. 새 작업자 이름이 이 가운데 어느 것과도 겹치지 않게 정할 때 쓴다(core `nextWorkerName`). */
 export const agentNamesOf = async (tx: Executor, organizationId: string) =>
   (
     await tx
@@ -322,7 +295,6 @@ export const toTask = (row: typeof tasks.$inferSelect): Task => ({
   createdAt: row.createdAt.toISOString(),
 });
 
-/** 산출물 요약(본문 제외) 열. */
 export const artifactSummaryColumns = {
   id: artifacts.id,
   organizationId: artifacts.organizationId,

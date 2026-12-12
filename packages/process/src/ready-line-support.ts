@@ -1,22 +1,40 @@
-// 시험이 띄운 프로그램의 준비 줄 기다림. vitest·node 값 모듈을 불러오지 않아 vitest·node:test·Playwright가 함께 쓴다
-// (`@babojubot/process/test-support`·`/testing`이 내보낸다). 화면 패키지의 시험 타입 검사도 이 파일을 읽는다.
+// vitest·node 값 모듈을 불러오지 않아 vitest·node:test·Playwright가 함께 쓴다. 화면 패키지의 시험 타입 검사도 이 파일을 읽는다.
 import type { ChildProcess } from "node:child_process";
 
-/**
- * 준비 줄을 읽을 곳. 프로그램만 주면 표준 출력을 읽는다. 준비 줄을 오류 출력에 쓰는 프로그램(표준 출력은 다른 데 쓰거나 일부러 읽지
- * 않는 장면)은 `{ child, output: "stderr" }`로 고른다.
- */
 export type ReadySource =
   ChildProcess | { child: ChildProcess; output: "stdout" | "stderr" };
 
+export type ReadyLineDetail =
+  | { code: "EXITED"; shown: string }
+  | { code: "OUTPUT_OPEN"; shown: string; outputEndMs: number }
+  | { code: "NO_LINE"; shown: string; timeoutMs: number };
+
+function readyLineMessage(detail: ReadyLineDetail) {
+  switch (detail.code) {
+    case "EXITED":
+      return `exited before printing ${detail.shown}`;
+    case "OUTPUT_OPEN":
+      return `exited without printing ${detail.shown}, and its output did not end within ${detail.outputEndMs} ms (a descendant may hold it)`;
+    case "NO_LINE":
+      return `no ${detail.shown} line within ${detail.timeoutMs} ms`;
+  }
+}
+
+/** 프로그램이 준비 줄을 쓰지 않았다. `shown`은 기다린 줄(글이나 정규식)을 글로 쓴 것이다. */
+export class ReadyLineFailure extends Error {
+  override readonly name = "ReadyLineFailure";
+  readonly code: ReadyLineDetail["code"];
+  readonly detail: ReadyLineDetail;
+  constructor(detail: ReadyLineDetail) {
+    super(readyLineMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
- * 시험이 띄운 프로그램의 준비 줄을 기다려 그 줄을 돌려준다. `line`이 글자면 앞뒤 공백을 뺀 완전한 줄이 그와 같을 때, 정규식이면
- * 그 정규식이 맞는 첫 완전한 줄(앞뒤 공백을 뺀 것)에서 끝난다. 바뀌는 값을 담은 줄(서버 주소 등)은 정규식으로 받고, 그 값의 해석과
- * 검증은 부르는 쪽이 한다. 그 전에 오류·시한이면 실패한다. 읽는 출력은 `source`가 정한다(기본 표준 출력, `ReadySource`).
- * 프로그램이 끝난(`exit`) 뒤에도 출력이 끝나기(`end`) 전까지는 줄이 닿을 수 있어 계속 읽는다(#286). 출력이 줄 없이 끝나면 준비 전에
- * 끝난 것이다. 출력을 물려받은 자손이 출력을 쥐고 있으면 끝이 오지 않으므로, exit 뒤 출력의 끝은 `outputEndMs` 안에서 확인하고
- * 넘기면 끝을 확인하지 못했다고 실패한다(끝났다고 보지 않는다). 전체 시한(`timeoutMs`)은 따로 둔다. 맞은 줄 뒤에 같은 조각으로 온
- * 출력은 읽지 않고 버린다: 같은 출력에서 다음 줄을 기다리려면 첫 기다림이 끝난 바로 그 차례에 다음 기다림을 건다.
+ * 프로그램이 끝난(`exit`) 뒤에도 출력이 끝나기(`end`) 전까지는 줄이 닿을 수 있어 계속 읽고, exit 뒤 출력의 끝은 `outputEndMs` 안에서 확인한다(넘기면 실패).
+ * 맞은 줄 뒤에 같은 조각으로 온 출력은 버린다: 다음 줄을 기다리려면 첫 기다림이 끝난 바로 그 차례에 다음 기다림을 건다.
  */
 export function readyLine(
   source: ReadySource,
@@ -40,7 +58,6 @@ export function readyLine(
   return new Promise<string>((resolve, reject) => {
     let buffer = "";
     let outputEnd: ReturnType<typeof setTimeout> | undefined;
-    /** 듣기·타이머를 풀고 `end`로 끝낸다(받은 줄 또는 실패). */
     const settle = (end: () => void) => {
       clearTimeout(timer);
       clearTimeout(outputEnd);
@@ -60,20 +77,18 @@ export function readyLine(
       }
     };
     const fail = (error: Error) => done(error);
-    const ended = () => done(new Error(`exited before printing ${shown}`));
+    const ended = () => done(new ReadyLineFailure({ code: "EXITED", shown }));
     const exited = () => {
       outputEnd = setTimeout(
         () =>
           done(
-            new Error(
-              `exited without printing ${shown}, and its output did not end within ${outputEndMs} ms (a descendant may hold it)`
-            )
+            new ReadyLineFailure({ code: "OUTPUT_OPEN", shown, outputEndMs })
           ),
         outputEndMs
       );
     };
     const timer = setTimeout(
-      () => done(new Error(`no ${shown} line within ${timeoutMs} ms`)),
+      () => done(new ReadyLineFailure({ code: "NO_LINE", shown, timeoutMs })),
       timeoutMs
     );
     stream.on("data", read);

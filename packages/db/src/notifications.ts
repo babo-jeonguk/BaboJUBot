@@ -24,23 +24,13 @@ import {
   runs,
 } from "./schema.ts";
 
-// 알림 outbox. 전송 의도는 사건의 Event와 같은 transaction에 남고(rows.ts `insertEvent`),
-// 전송은 짧은 claim → transaction 밖 채널 전송 → 같은 claim일 때만 정산(`settleNotification`)이다.
-
-/** 가져간 알림. 정산은 `id`와 이 claim의 `claimToken`이 맞을 때만 반영된다. */
 export type ClaimedNotification = {
   id: string;
   claimToken: string;
-  /** 이번이 몇 번째 전송 시도(claim)인가. */
   attempts: number;
   notification: Notification;
 };
 
-/**
- * 보낼 차례인 알림을 오래된 것부터 가져간다(claim). 아직 안 보냈고, 재시도 예정이 지났으며, 다른 claim이 없거나 만료된 항목이다.
- * 동시에 가져가도 항목마다 한 claim만 이기며(`SKIP LOCKED`), claim마다 새 token과 시도 번호를 받는다. 내용은 원본에서 읽어 만든다.
- * 내용을 만들지 못한 항목은 그 claim의 실패로 정산해 재시도로 미루고, 나머지 항목은 그대로 돌려준다.
- */
 export async function claimNotifications(
   db: Database,
   { now, leaseMs, limit }: { now: Date; leaseMs: number; limit: number }
@@ -132,7 +122,7 @@ async function buildNotification(
 const missingSource = (row: typeof notificationOutbox.$inferSelect) =>
   new Error(`알림의 원본(${row.kind} ${row.sourceId})을 찾을 수 없습니다`);
 
-/** 알림 내용을 만들 원본의 사실. 원본은 outbox 항목과 같은 조직에서만 찾는다. */
+/** 원본은 outbox 항목과 같은 조직에서만 찾는다. */
 async function factsOf(
   db: Database,
   row: typeof notificationOutbox.$inferSelect
@@ -190,13 +180,11 @@ async function factsOf(
   }
 }
 
-/** 채널이 보낸 앱 메시지. 그 메시지에 대한 글 답장이 이 알림을 가리킨다. */
 export type ChannelMessageLink = { channel: string; appMessageId: string };
 
 /**
- * claim의 전송 결과를 남긴다. 그 claim의 token이 아직 항목에 있을 때만 반영하고(`true`), 만료 뒤 다른 claim이 가져갔거나
- * 이미 정산했으면 아무것도 바꾸지 않는다(`false`). 만료됐어도 아직 아무도 다시 가져가지 않았으면 그 결과가 유효하므로 반영한다. 실패면 시도 횟수에 따라 다음 시도를 미룬다.
- * 보낸 앱 메시지(`link`)는 같은 transaction에서 그 알림에 잇는다. 메시지는 이미 앱에 있으므로 claim을 잃었어도 남기며, 다시 보낸 같은 메시지는 처음 연결을 그대로 둔다.
+ * 만료됐어도 아직 아무도 다시 가져가지 않았으면 그 결과가 유효하므로 반영한다.
+ * 보낸 앱 메시지는 이미 앱에 있으므로 claim을 잃었어도 잇고, 다시 보낸 같은 메시지는 처음 연결을 그대로 둔다.
  */
 export async function settleNotification(
   db: Database,
@@ -262,7 +250,6 @@ async function settleClaim(
   return rows.length > 0;
 }
 
-/** outbox 항목과 전송 상태. 쌓인 순서다. */
 export async function listOutbox(db: Database): Promise<OutboxEntry[]> {
   const rows = await db
     .select()
@@ -285,10 +272,6 @@ export async function listOutbox(db: Database): Promise<OutboxEntry[]> {
   }));
 }
 
-/**
- * 답한 알림과 그 원본. 알림 ID(버튼)나 그 채널이 보낸 앱 메시지 번호(글 답장)로 찾는다. 다른 채널의 앱 메시지 번호와 모르는 알림은 없다.
- * Lead 메시지 알림이면 그 메시지가 있는 대화도 준다.
- */
 export async function findRepliedNotification(
   db: Database,
   channel: string,
@@ -340,7 +323,6 @@ export async function findRepliedNotification(
   return entry && { notificationId, ...entry };
 }
 
-/** 가짜 채널의 전송 기록을 남기고 그 기록 ID(가짜 채널의 앱 메시지 번호)를 돌려준다. 같은 알림을 다시 받으면 처음 기록을 그대로 둔다. */
 export async function recordFakeChannelMessage(
   db: Database,
   notification: Notification
@@ -368,7 +350,6 @@ const toFakeChannelMessage = ({
   deliveredAt: deliveredAt.toISOString(),
 });
 
-/** 가짜 채널이 받은 알림. 받은 순서다. */
 export async function listFakeChannelMessages(
   db: Database
 ): Promise<FakeChannelMessage[]> {

@@ -11,8 +11,6 @@ import { testFolders } from "./test-folders.ts";
 import { folderMakeMs, lifelineHolder } from "./test-cleanup.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 
-// 공용 실행 위에 놓을 수 없는 짧은 명령도 시한에 끝을 보장한다(#262). Node.js의 timeout은 신호만 보내고 기다리므로, 신호를 무시하는
-// 조회나 출력을 물려받은 자손이 남은 조회에서 끝나지 않았다. 남았는지는 번호가 아니라 그 프로세스가 쥔 연결로 본다(#259).
 const folders = testFolders();
 // lifelines는 파일의 시험이 함께 쓴다. 파일 소유자가 hook 안에서 얻고 파일이 끝나면 닫는다(모듈을 불러오는 단계에서 얻지 않는다).
 const files = testFolders(afterAll);
@@ -59,12 +57,10 @@ describe("runCommand", () => {
     );
     const pidFile = path.join(folder, "child.pid");
     const name = unique("holder");
-    // 폴더를 지우기 전에 그 자식을 끄고 끝나기를 기다린다(`lifelineHolder`).
     const holder = lifelineHolder(lifelines, name, pidFile);
     folders.own(holder.end, "the child holding the output");
     const child = `${holder.code} ${keep}`;
-    // 자식은 번호를 먼저 남긴 뒤 연결을 쥔다(#286: 연결이 보이면 정리가 그 번호를 읽을 수 있다). 대표는 자식이 번호를 남긴 뒤
-    // 끝난다. 자식은 대표의 출력을 물려받아 쥔 채 남는다.
+    // 자식은 번호를 먼저 남긴 뒤 연결을 쥔다(연결이 보이면 정리가 그 번호를 읽을 수 있다). 자식은 대표의 출력을 물려받아 쥔 채 남는다.
     const result = await node(
       `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ["ignore", "inherit", "ignore"], detached: true });
        c.unref();

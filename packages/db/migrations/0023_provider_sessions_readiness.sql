@@ -29,7 +29,7 @@ ALTER TABLE "agent_sessions" ADD CONSTRAINT "agent_sessions_organization_id_agen
 ALTER TABLE "agent_sessions" ADD CONSTRAINT "agent_sessions_organization_id_task_id_tasks_organization_id_id_fk" FOREIGN KEY ("organization_id","task_id") REFERENCES "public"."tasks"("organization_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "agent_sessions" ADD CONSTRAINT "agent_sessions_organization_id_run_id_runs_organization_id_id_fk" FOREIGN KEY ("organization_id","run_id") REFERENCES "public"."runs"("organization_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "messages" ADD CONSTRAINT "messages_delivery_check" CHECK ("messages"."delivery" in ('next_run', 'interrupt', 'steer'));--> statement-breakpoint
--- 이 표 전에는 에이전트의 마지막 실행 시도가 남긴 세션을 다음 실행 시도가 이어 갔다. 그 세션을 에이전트 세션으로 옮긴다.
+-- 에이전트 세션은 그 에이전트의 마지막 실행 시도가 남긴 세션(다음 실행 시도가 이어 가던 세션)으로 채운다.
 -- 마지막 실행 시도가 아직 실행 중으로 남았으면 서버 시작의 복구가 그 실행 시도 전 세션을 저장한다.
 INSERT INTO "agent_sessions" ("organization_id", "agent_id", "task_id", "provider", "instructions_bundle_version", "state", "run_id")
 SELECT "organization_id", "agent_id", NULL, "provider", "instructions_bundle_version", "session_after", "id"

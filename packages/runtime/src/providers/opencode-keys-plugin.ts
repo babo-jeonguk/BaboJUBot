@@ -1,18 +1,7 @@
 /**
- * OpenCode 2.2.6 plugin: 조직 도구(MCP 서버 `organization`)의 `execute`를 바꿔, 호출마다 같은 호출 키(`idempotency-key`)를
- * MCP 요청의 `params._meta`에 넣어 보낸다(#150). 키는 OpenCode가 준 호출 신원(세션·assistant 메시지·도구 호출 ID)으로 만들므로
- * 같은 구체적 호출의 재전송은 같은 키이고, 내용이 같아도 다른 호출은 다른 키다. 도구 입력(`arguments`)에는 아무것도 더하지 않는다.
- * 호출 신원이 없으면 키 없이 보내지 않고 도구 오류로 끝낸다. 제품 서버는 이 연결의 키 없는 쓰기를 거부한다(contracts `callKeyRequiredHeader`).
- *
- * 근거(OpenCode v2.2.6, `dc2ffcf8bf26f9e669b6aa22b95f50e12be15e06`): 설정 폴더의 `plugins/*.js`를 자동으로 읽고 기본 내보내기
- * `{ id, setup(ctx) }`를 쓴다(`core/src/plugin/source-directory.ts`, `core/src/plugin/module.ts`). `ctx.tool.transform`의 editor는
- * `update(id, draft => draft.execute = …)`로 실행을 바꾸며, MCP 도구 ID는 `organization_<도구>`이고 `options.namespace`가 서버 이름이다
- * (`plugin/src/promise/tool.ts`, `core/src/tool/mcp.ts`). 바꾼 실행은 원래 실행처럼 먼저 권한을 확인하고(`permission.assert`),
- * 원래 MCP 실행의 기본 시한(12시간, `core/src/mcp/client.ts`)을 지키고, 결과의 `structuredContent`를 `output`으로, 글 조각을 `content`로 돌려주며 `isError`면 그 글로 던진다(`core/src/tool/mcp.ts` 84–105).
- * 제품 서버는 글 조각과 `structuredContent`만 보내므로 그 밖의 조각(이미지·자원)은 옮기지 않는다.
- * transform은 등록 순서대로 다시 적용되므로, MCP 도구가 나중에 등록돼 이 transform이 그 도구를 보지 못했으면 다시 등록해 뒤로 보낸다.
- *
- * 제품은 실행 시도마다 OpenCode 설정 폴더의 `plugins/`에 이 글을 파일로 써 넣는다. Bun이 그대로 읽는 ESM JavaScript다.
+ * 바꾼 실행은 OpenCode v2.2.6 원래 MCP 실행(`core/src/tool/mcp.ts`)처럼 권한 확인·12시간 시한·결과 모양을 지킨다.
+ * transform은 등록 순서대로 다시 적용되므로, 나중에 등록된 MCP 도구를 보지 못했으면 다시 등록해 뒤로 보낸다.
+ * 제품이 실행 시도마다 `plugins/`에 써 넣는 글이며 Bun이 그대로 읽는 ESM JavaScript다.
  */
 export const organizationKeysPluginSource = String.raw`// BaboJUBot이 실행 시도마다 써 넣는 파일이다. 고치지 않는다.
 import { createHash } from "node:crypto";

@@ -1,6 +1,4 @@
-// 사람이 돌리는 도구. 비공개 OpenCode 원본 기록에서 저장소에 넣을 정제본을 만든다.
 // 허용 목록 방식이다. 아래 키 외의 모든 글자는 가리므로 지침·답변·경로·ID가 들어갈 수 없다. 숫자와 구조는 그대로 둔다.
-// 사용: node scripts/live/make-opencode-fixture.mjs <녹화 폴더> <출력 파일>
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { orIfUnreadable } from "@babojubot/contracts";

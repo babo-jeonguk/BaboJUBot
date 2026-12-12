@@ -1,19 +1,12 @@
-// 코드 파일이 가져오는 모듈 지정자를 읽는 한 곳. 검사 설정의 가져오기 닫힘(.agents/scripts/protected-files.ts)과 CI의 설치 확인
-// (scripts/ci-test-gate.test.mjs)이 함께 쓴다. 가져오는 자리와 불러오는 함수(`require`·createRequire가 만든 함수·getBuiltinModule)는
-// lint 규칙들과 같은 판정(scripts/eslint-imports.mjs의 importSites·loaderOf)으로 찾는다: 부르는 모양이 아니라 출처로(이름 있는
-// 가져오기·별칭·구조 분해·globalThis 포함). 따라갈 수 없는 불러오기(글자가 아닌 import()·불러오는 함수의 글자 아닌 이름, CommonJS 규칙으로
-// 푸는 require, node:module의 불러오는 이름, 불러오는 함수를 값으로 넘기기)는 "가져오는 것 없음"으로 접지 않고 던진다.
 import path from "node:path";
 import { Linter, type Rule } from "eslint";
 import tseslint from "typescript-eslint";
 import { importSites, loaderOf } from "./eslint-imports.mjs";
 import { codeFormatNames } from "./test-files.mjs";
 
-/** Formats Node reads as CommonJS (.cjs, and TypeScript's .cts that compiles to it): codeFormats' names that start with c. */
 const commonJsFormats = new Set(
   codeFormatNames.filter((name) => name.startsWith("c"))
 );
-/** Formats that hold JSX: codeFormats' names that end with x. */
 const jsxFormats = new Set(
   codeFormatNames.filter((name) => name.endsWith("x"))
 );
@@ -24,13 +17,11 @@ const loadsNothing = new Set(["builtinModules", "isBuiltin"]);
 
 type Node = Rule.Node;
 
-/** The `key` property of a syntax node, or undefined. */
 const field = (node: unknown, key: string): unknown =>
   typeof node === "object" && node !== null && Object.hasOwn(node, key)
     ? Object.getOwnPropertyDescriptor(node, key)?.value
     : undefined;
 
-/** Where a syntax node starts and how long it is. */
 const rangeOf = (node: unknown) => {
   const range = field(node, "range");
   return Array.isArray(range) &&
@@ -40,7 +31,6 @@ const rangeOf = (node: unknown) => {
     : { at: 0, length: 0 };
 };
 
-/** Is `node` the string literal a load names. */
 const literal = (node: unknown) =>
   typeof node === "object" &&
   node !== null &&
@@ -49,17 +39,12 @@ const literal = (node: unknown) =>
   "value" in node &&
   typeof node.value === "string";
 
-/**
- * The module specifiers a code file imports: static imports and re-exports, TypeScript's import x = require("..."),
- * import() with a literal, and the built-in modules getBuiltinModule loads. A load it cannot follow throws rather than
- * drop out of the closure: import() or a loader called with a name that is not a string literal, require and the
- * functions createRequire makes (they resolve by CommonJS rules this check does not apply), node:module taken for
- * anything but the names that load nothing (createRequire, Module, register load modules), and a loader handed on as a
- * value.
- */
-export function importedSpecifiers(file: string, text: string): string[] {
+/** The specifiers a file loads by string literal, and why each other load (one whose target is computed) cannot be followed. */
+export function moduleLoads(
+  file: string,
+  text: string
+): { specifiers: string[]; unfollowable: string[] } {
   const found: string[] = [];
-  /** What cannot be followed, with where it is: the earliest and innermost place is told first. */
   const refusals: { at: number; length: number; why: string }[] = [];
   const collect: Rule.RuleModule = {
     create(context) {
@@ -99,7 +84,6 @@ export function importedSpecifiers(file: string, text: string): string[] {
           );
         found.push(site.source);
       }) as Rule.RuleListener;
-      /** A loader may be called, aliased (a variable's initial value) or asked for `.resolve`; anything else hands it on. */
       const handsOn = (node: Node) => {
         const parent = field(node, "parent");
         const type = field(parent, "type");
@@ -126,7 +110,6 @@ export function importedSpecifiers(file: string, text: string): string[] {
           `hands on a module loader (${context.sourceCode.getText(node)}) as a value, which this check cannot follow`
         );
       };
-      /** A name is a value unless it stands in a declaration place (patterns, import specifiers) or is a property name. */
       const checkName = (node: Node & { type: "Identifier" }) => {
         const parent = field(node, "parent");
         const type = field(parent, "type");
@@ -190,10 +173,23 @@ export function importedSpecifiers(file: string, text: string): string[] {
   // The rule reports nothing, so any message (a parse error, no matching configuration) means the file was not read.
   const [unread] = messages;
   if (unread) throw new Error(`${file} was not read: ${unread.message}`);
-  const [first] = refusals.sort((a, b) => a.at - b.at || a.length - b.length);
-  if (first)
+  return {
+    specifiers: found,
+    unfollowable: refusals
+      .sort((a, b) => a.at - b.at || a.length - b.length)
+      .map(({ why }) => why),
+  };
+}
+
+/** Every module a file can load, or an error at the first load whose target cannot be followed. */
+export function importedSpecifiers(file: string, text: string): string[] {
+  const {
+    specifiers,
+    unfollowable: [first],
+  } = moduleLoads(file, text);
+  if (first !== undefined)
     throw new Error(
-      `${file} ${first.why}; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)`
+      `${file} ${first}; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)`
     );
-  return found;
+  return specifiers;
 }

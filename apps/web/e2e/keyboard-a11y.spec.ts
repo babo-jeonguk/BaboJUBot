@@ -14,7 +14,7 @@ import { heldRoutes, routeWork } from "./support/route-work.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
 
-// 키보드·포커스·접근 이름과 상태·실패 복구·실제 대비(#152). 실제 화면 읽기 프로그램은 실행하지 않고 Chromium 접근성 트리로 확인한다.
+// 실제 화면 읽기 프로그램은 실행하지 않고 Chromium 접근성 트리로 확인한다.
 
 const runs = { timeout: 30_000 };
 
@@ -25,7 +25,6 @@ type Org = {
   api: (path: string) => string;
 };
 
-/** 조직을 만들고 가짜 Lead가 초기 연구 승인을 요청하고 실행 시도를 끝낼 때까지 기다린다. */
 async function createOrganization(page: Page, name: string): Promise<Org> {
   const created = await page.request.post("/api/organizations", {
     data: { name, ...goalInput },
@@ -61,7 +60,6 @@ async function createOrganization(page: Page, name: string): Promise<Org> {
   };
 }
 
-/** 승인해 가짜 작업자들이 연구 노드 둘을 만든 조직. */
 async function researchingOrganization(page: Page, name: string) {
   const org = await createOrganization(page, name);
   await page.request.post(org.api(`/approvals/${org.approvalId}/decision`), {
@@ -88,7 +86,6 @@ async function openMap(page: Page, path: string) {
   ).toBeVisible({ timeout: 20_000 });
 }
 
-/** Tab을 눌러 대상에 닿을 때까지 간다. 닿지 못하면 실패한다. */
 async function tabTo(page: Page, target: Locator, limit = 20) {
   for (let i = 0; i < limit; i++) {
     await page.keyboard.press("Tab");
@@ -118,7 +115,6 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
   };
   const longId = await start(long);
   const otherId = await start("읽지 않을 다른 대화");
-  // 두 대화 모두 가짜 Lead의 답장이 와서 읽지 않음이다.
   await expect
     .poll(async () => {
       const list = (await (
@@ -137,7 +133,6 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
   await expect(transcript.locator('[data-author="agent"]')).toContainText(
     "긴 대화 1번째 줄"
   );
-  // 다른 대화의 읽지 않음은 점과 같이 목록 버튼 이름으로도 알린다.
   const listButton = page.getByRole("button", { name: /^대화 목록/ });
   await expect(listButton).toHaveAccessibleName(
     "대화 목록 (읽지 않은 대화 있음)"
@@ -145,7 +140,6 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
   await expect(listButton.getByTestId("unread-elsewhere")).toBeVisible();
   await expect(transcript.getByRole("list", { name: "대화" })).toBeVisible();
 
-  // Tab으로 대화 영역에 들어가 PageUp·PageDown으로 스크롤한다. 위로 가면 `맨 아래로`가 보인다.
   await page.getByRole("link", { name: "새 대화" }).focus();
   await tabTo(page, transcript);
   const top = () => transcript.evaluate((el) => el.scrollTop);
@@ -159,7 +153,6 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
   await expect.poll(top).toBeGreaterThan(up);
   await expectReadable(page);
 
-  // 펼친 목록의 읽지 않음 글은 그대로이고, 그 대화를 읽으면 버튼의 안내와 점이 함께 사라진다.
   await listButton.click();
   const sheet = page.getByRole("dialog", { name: "대화 목록" });
   const other = sheet.getByRole("link", { name: /읽지 않을 다른 대화/ });
@@ -170,7 +163,7 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
       .getByRole("region", { name: "대화 내용" })
       .locator('[data-author="agent"]')
   ).toContainText("읽지 않을 다른 대화");
-  // 조직을 만들 때의 기본 대화도 Lead의 첫 메시지로 읽지 않음이다. 남은 대화를 모두 읽는 동안 버튼은 안내를 유지한다.
+  // 조직을 만들 때의 기본 대화도 Lead의 첫 메시지로 읽지 않음이라, 그것까지 읽어야 버튼의 안내가 사라진다.
   await expect(
     page.getByRole("button", { name: /^대화 목록/ })
   ).toHaveAccessibleName("대화 목록 (읽지 않은 대화 있음)");
@@ -201,14 +194,12 @@ test("the dashboard bars leave the Tab order and the number table gives every da
   await openWithLiveEvents(page, `/orgs/${org.id}/dashboard`);
   const chart = page.getByRole("figure", { name: "실행 시도" });
   await expect(chart.locator("[data-date]")).toHaveCount(14);
-  // 막대 56개(4개 차트 × 14일)는 Tab 순서에 없다.
+  // 막대 56개는 4개 차트 × 14일이다.
   await expect(page.locator("[data-date]")).toHaveCount(56);
   await expect(page.locator("[data-date][tabindex]")).toHaveCount(0);
-  // 포인터는 여전히 막대에서 그날의 수를 본다.
   await chart.locator("[data-date]").last().hover();
   await expect(chart.getByRole("tooltip")).toContainText("(오늘)");
 
-  // `숫자로 보기`는 키보드로 열고, 넘치는 표 영역에도 Tab으로 들어간다.
   const summary = chart.getByText("숫자로 보기");
   await summary.focus();
   await page.keyboard.press("Enter");
@@ -256,7 +247,6 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   const panel = page.getByRole("complementary", { name: "노드 상세" });
   const heading = panel.getByTestId("node-heading");
 
-  // Enter로 고르면 상세 제목으로 가고, 고른 노드는 aria-current다. 닫으면 그 노드로 돌아오고 다시 옮기지 않는다.
   await first.focus();
   await page.keyboard.press("Enter");
   await expect(heading).toBeFocused();
@@ -269,7 +259,6 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(first).toBeFocused();
   await expect(first).not.toHaveAttribute("aria-current", /.*/);
 
-  // Escape는 선택을 풀고 포커스는 노드에 남는다. 이미 고른 노드의 Enter는 다시 제목으로 간다.
   await page.keyboard.press("Enter");
   await expect(heading).toBeFocused();
   await first.focus();
@@ -281,7 +270,6 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(page).not.toHaveURL(/node=/);
   await expect(first).toBeFocused();
 
-  // 포인터로 골라도 제목으로 간다.
   await second.click();
   await expect(heading).toBeFocused();
   await expect(heading).toContainText("연구 문제 정리 2");
@@ -302,7 +290,6 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(panel.getByLabel("새 노드 제목")).toBeFocused();
   await panel.getByRole("button", { name: "닫기", exact: true }).click();
 
-  // 주 부모 검색 결과: listbox 하나가 Tab 정지이고 화살표·Home·End로 옮기면 바로 골라진다.
   await panel.getByRole("button", { name: "주 부모 변경" }).click();
   const search = panel.getByLabel("새 주 부모 검색");
   const options = panel.getByRole("listbox", { name: "찾은 노드" });
@@ -338,7 +325,6 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   ).toBeVisible();
   await panel.getByRole("button", { name: "닫기", exact: true }).click();
 
-  // 보조 연결: 결과가 없으면 목록은 Tab 정지가 아니다. 키보드로 대상과 연결 종류를 골라 추가한다.
   await panel.getByRole("button", { name: "보조 연결" }).click();
   const target = panel.getByLabel("연결할 노드 검색");
   await target.fill("없는 노드 이름");
@@ -366,7 +352,6 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await panel.getByRole("button", { name: "보조 연결 추가" }).click();
   await expect(panel.getByRole("group", { name: "연결 종류" })).toBeHidden();
 
-  // 폐기: 토스트와 패널이 패널의 `폐기 취소`를 글로 알리고, 포커스는 같은 버튼(이제 폐기 취소)에 남는다.
   await panel.getByRole("button", { name: "폐기", exact: true }).focus();
   await page.keyboard.press("Enter");
   const toast = page.getByTestId("toast");
@@ -381,7 +366,6 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(panel.getByTestId("node-status")).toHaveText("폐기");
   await expectReadable(page);
 
-  // 글로 보기: 모든 노드의 종류·상태·주 부모와 방향·종류가 있는 보조 연결. 폐기한 노드도 상태로 보인다.
   const text = page.getByTestId("map-text-view");
   await text.getByText(/노드·연결을 글로 보기/).focus();
   await page.keyboard.press("Enter");
@@ -397,17 +381,14 @@ test("research map nodes move focus to the detail heading and back, the pickers 
     `“연구 문제 정리 2” → “연구 문제 정리 1”: ${kindLabel}`
   );
   await expectReadable(page);
-  // 표의 노드 이름은 지도에서 고른 것과 같이 상세를 연다.
   await text.getByRole("button", { name: "연구 문제 정리 1" }).click();
   await expect(heading).toBeFocused();
   await expect(heading).toContainText("연구 문제 정리 1");
 
-  // 패널에서 폐기를 되돌린다(시간이 지난 토스트를 놓쳐도 같은 버튼이 남는다).
   await text.getByRole("button", { name: "연구 문제 정리 2" }).click();
   await panel.getByRole("button", { name: /폐기 취소/ }).click();
   await expect(panel.getByTestId("node-status")).not.toHaveText("폐기");
 
-  // 고른 노드가 지도에서 사라지면(다른 곳의 조회 결과) 패널이 닫히고 포커스는 지도의 `한눈에 보기`로 간다.
   await heading.focus();
   const gone = new URL(page.url()).searchParams.get("node")!;
   await page.route(`**${org.api("/research-map")}`, async (route) => {
@@ -429,7 +410,6 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(page.getByRole("button", { name: "한눈에 보기" })).toBeFocused();
   await page.unrouteAll({ behavior: "wait" });
 
-  // 조직도: 다른 이름과 실제로 되는 조작만 적은 안내, 같은 구성원의 글 목록.
   await openWithLiveEvents(page, `/orgs/${org.id}/agents`);
   const chart = page.getByRole("application", {
     name: "에이전트 조직도 그래프",
@@ -456,7 +436,7 @@ test("field errors are linked to their field and focused on submit, while server
 }) => {
   const org = await createOrganization(page, "A11y forms");
 
-  // 승인: 사용자가 바꾼 작업자 칸만 서버가 다시 확인한다. Lead 제안 그대로인 칸(여기서는 서버에 없는 연결)은 막지 않는다.
+  // 사용자가 바꾼 작업자 칸만 서버가 다시 확인하므로, Lead 제안 그대로인 첫 칸은 서버에 없는 연결이어도 막지 않는다.
   await page.route(
     `**${org.api(`/approvals/${org.approvalId}`)}`,
     async (route) => {
@@ -478,7 +458,7 @@ test("field errors are linked to their field and focused on submit, while server
   const approve = decision.getByRole("button", { name: "승인", exact: true });
   await field(1, "provider").selectOption({ label: "가짜 프로바이더 2" });
   await field(1, "model").selectOption({ label: "미니" });
-  // 고른 뒤 서버의 모델 목록이 바뀌어 서버가 그 모델을 거부한다. 목록을 다시 받아 그 칸의 오류로 알리고 그 칸으로 간다.
+  // 고른 뒤 서버의 모델 목록이 바뀌어 서버가 그 모델을 거부하는 경우다.
   await page.route("**/api/providers", async (route) => {
     const response = await route.fetch();
     const body = (await response.json()) as {
@@ -507,10 +487,8 @@ test("field errors are linked to their field and focused on submit, while server
   await expect(decision.getByRole("alert")).toContainText(
     "서버가 고른 프로바이더나 모델을 받지 않았습니다"
   );
-  // Lead 제안 그대로인 칸은 서버에 없는 연결이어도 잘못됐다고 하지 않는다.
   await expect(field(0, "provider")).not.toHaveAttribute("aria-invalid", /.*/);
   await expectReadable(page);
-  // 고치지 않고 다시 승인하면 보내지 않고 그 칸으로 간다. 고치면 오류와 연결이 사라진다.
   await field(0, "provider").focus();
   await approve.click();
   await expect(field(1, "model")).toBeFocused();
@@ -518,7 +496,6 @@ test("field errors are linked to their field and focused on submit, while server
   await field(1, "model").selectOption({ label: "기본 모델" });
   await expect(field(1, "model")).not.toHaveAttribute("aria-invalid", /.*/);
   await expect(field(1, "model")).toHaveAccessibleDescription("");
-  // 통신·서버 오류와 이미 결정됨은 폼 아래 안내이고 어느 칸도 잘못됐다고 하지 않는다.
   await approve.click();
   await expect(decision.getByRole("alert")).toHaveText(
     "보내지 못했습니다. 다시 시도하세요."
@@ -532,7 +509,6 @@ test("field errors are linked to their field and focused on submit, while server
   expect(decisions).toBe(3);
   await page.unrouteAll({ behavior: "wait" });
 
-  // 에이전트 이름: 같은 이름은 이름 칸의 오류, 저장 실패는 칸과 잇지 않는 안내다.
   await page.request.post(org.api(`/approvals/${org.approvalId}/decision`), {
     data: { decision: "approve" },
   });
@@ -578,7 +554,6 @@ test("field errors are linked to their field and focused on submit, while server
   await name.press("Escape");
   await page.unrouteAll({ behavior: "wait" });
 
-  // 전역 설정: 서버에 없는 Lead 기본 연결은 저장할 때 그 칸으로 간다. 보내지 않는다.
   let saves = 0;
   await page.route("**/api/providers", async (route) => {
     const response = await route.fetch();
@@ -626,7 +601,6 @@ settingsTest(
     const label = (await policy.evaluate(
       (el) => (el as HTMLInputElement).labels![0]!.textContent
     ))!.trim();
-    // 처음 연 화면에는 저장 결과가 없다.
     await expect(policy).toHaveAccessibleDescription("");
     const before = await policy.isChecked();
     await policy.focus();
@@ -634,7 +608,6 @@ settingsTest(
     await expect(policy).toHaveAccessibleDescription(`${label} 저장됨`);
     await expect(policy).toBeChecked({ checked: !before });
     await expect(policy).toBeFocused();
-    // 실패하면 성공을 알리지 않고, 오류와 함께 저장된 값으로 돌아간다.
     await page.route(`**${org.api("/approval-policy")}`, (route) =>
       route.fulfill({ status: 500, json: { error: { code: "internal" } } })
     );
@@ -650,14 +623,12 @@ settingsTest(
     await expect(policy).toBeChecked({ checked: before });
     await expectReadable(page);
 
-    // 전역 격리 실행: 두 번째 저장 동안은 `저장하는 중…`이고, 끝나야 다시 `저장됨`이다. 켠 것은 되돌린다.
     await openWithLiveEvents(page, "/settings");
     const isolation = page.getByRole("switch", { name: "격리 실행" });
     await expect(isolation).toHaveAccessibleDescription("");
     const was = await isolation.isChecked();
     await isolation.click();
     await expect(isolation).toHaveAccessibleDescription("격리 실행 저장됨");
-    // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
     const held = heldRoutes(owner, page, "the held isolation check");
     await page.route("**/api/providers/isolation", async (route) => {
       await held.released();
@@ -708,8 +679,6 @@ test("a policy switch's saving or saved state stays with its organization when h
     await expect(page).toHaveURL(new RegExp(`/orgs/${a.id}/settings$`));
   };
 
-  // A의 저장이 끝나기 전에 B로 가면 B 스위치는 잠기지 않고 B의 저장된 값·빈 상태를 보인다. A가 끝나도 그대로다.
-  // 붙잡은 응답은 이 시험의 소유자가 맡은 gate에서 기다린다(본문이 풀지 못하고 실패해도 정리가 열고 route를 뗀다).
   const held = heldRoutes(owner, page, "the held approval policy save");
   await page.route(`**${a.api("/approval-policy")}`, async (route) => {
     await held.released();
@@ -728,12 +697,10 @@ test("a policy switch's saving or saved state stays with its organization when h
   await expect(policy).toHaveAccessibleDescription("");
   held.release();
   await saved;
-  // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
   await held.end();
   await expect(policy).not.toBeChecked();
   await expect(policy).toHaveAccessibleDescription("");
 
-  // A에서 저장을 마친 `저장됨`도 B에 따라오지 않는다.
   await backToOwner();
   await expect(policy).toBeChecked();
   await policy.click();
@@ -770,7 +737,6 @@ test("a clipped Inbox excerpt says so and links to the original screen, where th
   const more = excerpt.getByRole("link", {
     name: "초기 연구 계획 전체를 원래 화면에서 보기 →",
   });
-  // 잘리지 않은 발췌에는 안내가 없다. 펼치기 버튼은 두지 않는다.
   await expect(
     page.getByRole("region", { name: "연구 환경 명세" })
   ).not.toContainText("앞부분만 보입니다");
@@ -781,7 +747,6 @@ test("a clipped Inbox excerpt says so and links to the original screen, where th
   await expect(page).toHaveURL(
     new RegExp(`/orgs/${org.id}/approvals/${org.approvalId}$`)
   );
-  // 원래 화면의 같은 이름 영역에는 계획 전체가 있다.
   const last = page
     .getByRole("region", { name: "초기 연구 계획" })
     .getByText("마지막 계획 줄");
@@ -812,9 +777,6 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   expect(await probe()).toEqual(["spin 1", "pulse 1"]);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   expect(await probe()).toEqual(["spin infinite", "pulse infinite"]);
-  // 불러오는 중 자리 표시도 글로 읽힌다.
-  // 대시보드 조회에 답하지 않고 붙잡아 둔다. 정리가 놓아 주면 붙잡은 요청을 끊는다(abort). 처리기마다의 일은 시험의 소유자가 얻어
-  // 정리가 상한 안에서 끝을 확인하고, 그 뒤 route를 뗀다(support/route-work.ts).
   const routes = routeWork(
     owner,
     page,
@@ -837,7 +799,6 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   ).not.toHaveCount(0);
 });
 
-/** 주요 화면이 옆으로 넘치지 않고 핵심 조작이 화면에 닿는지 본다. */
 async function expectMainScreensFit(page: Page, org: Org, at: string) {
   for (const [path, ready] of [
     [
@@ -882,7 +843,6 @@ test("at 200% browser zoom of a 1280 px window the main screens do not scroll si
   baseURL,
 }, testInfo) => {
   const org = await researchingOrganization(page, "A11y zoom");
-  // 확대한 브라우저는 이 시험의 소유자가 얻는다: 시작을 기다리는 사이 시험이 끝나도 정리가 시작의 끝을 확인한 뒤 닫는다.
   const zoomed = await owner.within(
     owner.acquire(
       () =>

@@ -1,4 +1,3 @@
-# 준비가 어디서 끝났든 이번 실행에 기록된 공유·디스크·설정을 정리한다.
 $ErrorActionPreference = 'Stop'
 $work = Join-Path $env:RUNNER_TEMP 'file-volumes'
 $statePath = Join-Path $work 'state.json'

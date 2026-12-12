@@ -8,7 +8,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { runSummaryListSchema } from "@babojubot/contracts";
+import { hasErrorCode, runSummaryListSchema } from "@babojubot/contracts";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { expect, it } from "vitest";
 import {
@@ -22,7 +22,6 @@ import { removeFolder } from "@babojubot/process/remove-folder";
 import { testFolders } from "@babojubot/process/testing";
 import { permissionDenial } from "@babojubot/process/test-support";
 
-/** 이 파일의 시험 자원(작업 폴더·시험 서버) 소유자. */
 const owner = testFolders();
 
 // 조직 폴더는 자기 조직 ID를 안다. 경로 이름만으로는 다른 조직의 폴더를 구별할 수 없기 때문이다.
@@ -94,7 +93,9 @@ it(
     const failed = await latestRun(org.id);
     expect(failed.status).toBe("failed");
     expect(failed.error).toContain("workspace-identity.json");
-    await expect(readFile(marker(org.id))).rejects.toThrow();
+    await expect(readFile(marker(org.id))).rejects.toSatisfy(
+      hasErrorCode("ENOENT")
+    );
   },
   serverTestMs(researchingSteps + 3)
 );
@@ -223,7 +224,7 @@ it.skipIf(process.platform === "win32" || !permissionDenial())(
     const { agents, say, folder, latestRun, t } = await server();
     const org = await insertLegacyOrganization(t.db, "쓸 수 없는 표식");
     await mkdir(folder(org.id), { recursive: true });
-    // 막은 쓰기 권한의 되돌리기는 바꾸기 전에 맡긴다. 서버를 끈 뒤, 폴더를 지우기 전에 돈다.
+    // 되돌리기를 바꾸기 전에 맡겨, 서버를 끈 뒤·폴더를 지우기 전에 돈다.
     owner.own(
       () => chmod(folder(org.id), 0o755),
       "restoring the folder's write permission"

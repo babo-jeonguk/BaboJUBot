@@ -7,12 +7,6 @@ type Defaults<Reporter> = {
   reporters: readonly Reporter[];
 };
 
-/**
- * Vitest 설정 하나가 도는 시험 묶음(scripts/test-suites.ts)의 파일 고르기와 보고기. 각 설정은
- * `test: { ...suiteTest("runtime", configDefaults), … }`로 받는다. include·exclude는 묶음 정의 그대로이고(기본 exclude 뒤에 묶음의
- * exclude), 보고 폴더(BABOJUBOT_TEST_REPORTS)가 있으면 기본 보고기 뒤에 그 폴더의 `<묶음>.json` JSON 보고기를 붙인다.
- * scripts/check-test-reports.mjs가 그 보고서를 묶음 정의와 대조한다. CI가 보고서를 필수로 했는데 폴더가 없으면 설정을 읽을 때 던진다.
- */
 export function suiteTest<Reporter>(
   name: string,
   defaults: Defaults<Reporter>

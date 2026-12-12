@@ -25,9 +25,11 @@ import {
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,
   testDatabaseStartMs,
+  embeddedFailure,
 } from "./testing.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
+  ProcessCheckFailure,
   awaitedLater,
   folderMakeMs,
   killUnlessGone,
@@ -41,20 +43,17 @@ import {
   withinDeadline,
 } from "@babojubot/process/test-support";
 import {
+  failureOf,
   neverAborted,
   ownedStep,
   testFolders,
 } from "@babojubot/process/testing";
 
-/**
- * 붙잡을 단계(#286). 놓기 전까지 그 단계는 끝나지 않는다. `stop`은 그 폴더(`target`, 그 시험의 dataDir)의 다음 `pg_ctl stop` 호출,
- * `remove`는 그 폴더의 다음 지우기다. 붙잡지 않으면 실제 함수를 그대로 부른다.
- */
+/** 놓기 전까지 그 단계는 끝나지 않는다. `stop`은 `target` 폴더의 다음 `pg_ctl stop` 호출, `remove`는 그 폴더의 다음 지우기다. */
 type Hold = {
   target: string;
   reached: () => void;
   released: Promise<void>;
-  /** 붙잡은 대상. 붙잡기가 실제로 그 시험의 대상에서 났는지 시험이 본다. */
   heldAt: string[];
 };
 const holds = vi.hoisted(() => ({
@@ -64,7 +63,6 @@ const holds = vi.hoisted(() => ({
 vi.mock("@babojubot/process", async (original) => {
   const real = await original<typeof import("@babojubot/process")>();
   const runCommand = (async (...args: Parameters<typeof real.runCommand>) => {
-    // 칸은 불린 순간(첫 await를 담은 문장 앞) 읽고 비운다. 기다림은 잡아 둔 것만 본다(tests/hoisted-state-at-call).
     // 인수는 `["stop", "-D", dataDir, …]`다(embedded.ts).
     const [verb, , dataDir] = args[1];
     const hold =
@@ -81,20 +79,12 @@ vi.mock("@babojubot/process", async (original) => {
   }) as typeof real.runCommand;
   return { ...real, runCommand };
 });
-/** `process.kill`의 신호(번호 또는 이름). */
 type Signal = string | number | undefined;
-/** 보낸 신호 하나: `[번호, 신호]`. */
 type Sent = [number, Signal];
-// 시험 정리 도움(`@babojubot/process/test-cleanup`의 `killUnlessGone`·`processAlive`)은 신호를 `node:process`의 `kill`로 보낸다.
-// 그 모듈 경계에서 대역하고, 전역 `process.kill`은 바꾸지 않는다(#286).
+// 시험 정리 도움(`killUnlessGone`·`processAlive`)은 `node:process`의 `kill`로 신호를 보내므로 그 모듈 경계에서 대역한다.
 const signals = vi.hoisted(() => ({
-  /**
-   * 정확히 이 번호(`pid`, 그 시험이 띄운 프로그램)에 이 신호(`signal`)를 보내면 `cause`로 실패하고 그 `[번호, 신호]`를 `failedAt`에
-   * 남긴다.
-   */
   fault: undefined as
     { pid: number; signal: Signal; cause: Error; failedAt: Sent[] } | undefined,
-  /** 그 시험이 듣는 보낸 신호(실패시키지 않고 실제로 보낸 것). */
   heard: undefined as ((...sent: Sent) => void) | undefined,
 }));
 vi.mock("node:process", async (original) => {
@@ -113,7 +103,6 @@ vi.mock("node:process", async (original) => {
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
   const rm: typeof real.rm = async (target, options) => {
-    // 칸은 불린 순간(첫 await를 담은 문장 앞) 읽고 비운다. 기다림은 잡아 둔 것만 본다(tests/hoisted-state-at-call).
     const hold =
       holds.remove && String(target) === holds.remove.target
         ? holds.remove
@@ -129,15 +118,9 @@ vi.mock("node:fs/promises", async (original) => {
   return { ...real, rm, default: { ...real, rm } };
 });
 
-/**
- * 시험이 얻는 것(폴더, 내장 DB, 자식 프로그램, 남은 Postgres 끄기, 붙잡은 단계 풀기)의 소유자. 정리 사슬 하나가 진행 중인 획득의 끝을
- * 확인한 뒤 늦게 얻은 것부터 놓는다.
- */
 const owner = testFolders();
 
-/**
- * 시험이 열린 시험 DB에서 트랜잭션 하나를 빌려 쥐는 정상 길(풀에서 연결 하나를 얻어 트랜잭션을 연다). DB를 여는 시한을 그대로 쓴다.
- */
+/** 풀에서 연결 하나를 얻어 트랜잭션을 여는 정상 길이라 DB를 여는 시한을 그대로 쓴다. */
 const borrowConnectionMs = testDatabaseStartMs;
 /** 시험이 서버에 연결해 한 질의의 답을 받는 정상 길(같은 컴퓨터의 내장 Postgres). 묻기와 그 연결 닫기 확인이 각각 받는다(`askServer`). */
 const serverAskMs = 10_000;
@@ -152,10 +135,7 @@ const postgresGoneMs = postgresEndMs + endAnswerMs;
  * `SIGKILL_CHILDREN_AFTER_SECS`).
  */
 const stoppedChildKillMs = 5_000;
-/**
- * Postgres를 켜지 않은 프로그램(짧은 node·`sleep`, 신호를 받은 프로그램)이 끝나기까지. 제품에 상한이 없는 프로세스 종료라 셀 수 없는 몫이며
- * 시험이 정한 값이다(예전에 이 자리들이 쓰던 10 s).
- */
+/** Postgres를 켜지 않은 프로그램(짧은 node·`sleep`, 신호를 받은 프로그램)이 끝나기까지. 제품에 상한이 없는 프로세스 종료라 시험이 정한 값이다. */
 const programExitMs = 10_000;
 /**
  * 내장 Postgres를 켠 자식이 끝나기까지: 종료 때의 즉시 정지(`stopNow`, 상한 `emergencyStopMs`)와 그 뒤 프로세스 종료(`programExitMs`),
@@ -169,10 +149,7 @@ const processStateMs = 10_000;
 /** 벽시계가 다음 초로 넘어가기를 기다리는 정상 길(`ps`의 시작 시각은 초 단위다). */
 const clockSecondMs = 2_000;
 
-/**
- * 그 폴더(`target`)의 다음 그 단계를 붙잡는다. `reached`는 그 단계에 닿았을 때(시험이 `arrived`로 기다리는 신호), `release`는 놓는다
- * (여러 번 불러도 된다. 대역은 소유자 gate가 정리 첫 단계에서 열리므로 시험이 실패해도 풀린다). `heldAt`은 붙잡은 대상이다.
- */
+/** `release`는 여러 번 불러도 된다. 소유자 gate는 정리 첫 단계에서 열리므로 시험이 실패해도 풀린다. */
 function holdNext(step: "stop" | "remove", target: string) {
   const reached = owner.signal();
   const released = owner.gate();
@@ -201,11 +178,7 @@ const leftoverFolderMs = () =>
 const folderAndLeftoverStopMs =
   folderMakeMs + leftoverFolderMs() + outerMarginMs;
 
-/**
- * 그 폴더에 남는 Postgres(자식이 띄우고 정리 없이 끝난 것 등)를 끄는 일을 소유자에 맡긴다. 그 Postgres를 띄울 자식보다 먼저 맡겨,
- * 자식을 끝낸 뒤에 돈다(늦게 얻은 것부터). 돌려주는 값은 시험 중간에 `owner.end`로 넘기는 표지이고 끄는 함수를 담지 않는다(끄기는
- * 소유자의 놓기만 한다). 폴더 여럿을 차례로 보는 단계는 `folders`로 그 수를 넘긴다.
- */
+/** 그 Postgres를 띄울 자식보다 먼저 맡겨 자식을 끝낸 뒤에 돈다(늦게 얻은 것부터). 돌려주는 값은 `owner.end`에 넘기는 표지이고 끄는 함수를 담지 않는다. */
 function ownLeftoverStop(
   stop: () => Promise<unknown>,
   { folders = 1 }: { folders?: number } = {}
@@ -220,9 +193,8 @@ function ownLeftoverStop(
 }
 
 describe("embedded Postgres lifetime", () => {
-  // 정리 시한이 지나면 서버가 DB를 닫다 어디서 멈췄는지 알린다(apps/server/src/shutdown.ts). 단계마다 그 단계를 붙잡아 둔 동안
-  // 알리는 단계를 본다(#286): 연결 닫기는 빌려 둔 연결이, Postgres 정지는 `pg_ctl stop` 호출이, 임시 폴더 지우기는 그 폴더의 지우기가
-  // 놓일 때까지 끝나지 않는다. 이벤트 루프 차례마다 표본으로 읽으면 짧은 단계는 놓치고, 본 단계도 그 단계에서 본 것인지 모른다.
+  // 정리 시한이 지나면 서버가 DB를 닫다 어디서 멈췄는지 알린다(apps/server/src/shutdown.ts). 단계마다 그 단계를 붙잡아 둔 동안 알리는 단계를 본다.
+  // 이벤트 루프 차례마다 표본으로 읽으면 짧은 단계는 놓치고, 본 단계가 그 단계에서 본 것인지도 모른다.
   it(
     "reports what closing is doing, from the connections to stopping Postgres",
     async () => {
@@ -239,7 +211,7 @@ describe("embedded Postgres lifetime", () => {
       );
       const stop = holdNext("stop", dataDir);
       const remove = holdNext("remove", dataDir);
-      // 닫기는 이 시험의 대상이다. 시험이 닫기 전에 실패해도 정리가 붙잡은 단계를 놓고 닫은 뒤에 폴더를 지운다(닫기는 소유자의 `end`로 한 번만).
+      // 닫기는 이 시험의 대상이라 소유자의 `end`로 한 번만 한다.
       // 연결 하나를 트랜잭션으로 빌려 둔다. 놓을 때까지 연결 닫기(pool.end)는 끝나지 않는다. 트랜잭션도 소유자가 얻는다(그 끝을 정리가 확인한다).
       const given = owner.gate();
       const connectionBorrowed = owner.signal();
@@ -294,8 +266,6 @@ describe("embedded Postgres lifetime", () => {
     embeddedTestTimeoutMs
   );
 
-  // 임시 cluster는 멈출 때 지우므로 디스크에 확정 기록(fsync)을 기다릴 까닭이 없다. 기다리면 정지 때 밀린 기록을 확정하느라
-  // 디스크가 느린 곳(Windows CI의 OS 디스크)에서 몇 초씩 걸려 서버 정리 시한을 넘긴다. 영구 DB는 확정 기록을 그대로 한다.
   it.each([
     { kind: "a temporary", persistent: false, setting: "off" },
     { kind: "a persistent", persistent: true, setting: "on" },
@@ -334,11 +304,9 @@ describe("embedded Postgres lifetime", () => {
   it(
     "closes and removes a non-persistent dataDir after Postgres died on its own",
     async () => {
-      // 폴더·DB는 소유자에 등록한 뒤 얻는다. 정리는 남은 Postgres를 끄고, DB를 닫고, 그 뒤에 폴더를 지운다(늦게 얻은 것부터).
       const dataDir = await acquireClusterFolder(owner);
       const seen: { postgres?: Postgres } = {};
-      // 닫기는 소유자의 `end`로 한 번만 한다. 시험이 닫기를 시작했으면 정리는 그 결과를 받는다. Postgres가 먼저 죽어도 닫기는
-      // 성공해야 한다(이 시험이 보는 것). 실패하면 그 오류를 알린다.
+      // Postgres가 먼저 죽어도 닫기는 성공해야 한다(이 시험이 보는 것).
       const handle = await acquireEmbeddedDatabase(owner, {
         dataDir,
         persistent: false,
@@ -397,7 +365,7 @@ describe("embedded Postgres lifetime", () => {
       const script = `
       const { openDatabase } = await import(${JSON.stringify(clientModule)});
       await openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } })
-        .then(() => console.log("started"), (error) => console.log("failed:", error.message));
+        .then(() => console.log("started"), (error) => console.log(JSON.stringify({ code: error.code, message: error.message })));
     `;
       const child = owner.ownChild(() =>
         spawn(process.execPath, ["--input-type=module", "-e", script], {
@@ -409,11 +377,10 @@ describe("embedded Postgres lifetime", () => {
       child.stdout!.on("data", (chunk) => {
         output += chunk;
       });
-      // `exit` 때 출력은 아직 열려 있을 수 있다. 출력의 끝은 따로 기다린 뒤 읽는다(#286).
+      // `exit` 때 출력은 아직 열려 있을 수 있어 출력의 끝은 따로 기다린 뒤 읽는다.
       const outputEnded = awaitedLater(finished(child.stdout!));
       // 시작에 실패한 뒤 프로세스를 붙잡는 것이 없어 스스로(신호 없이 0으로) 끝난다. 붙잡혔다면 이 기다림이 실패한다.
-      // 이 시험을 만들 때 가르던 것(embedded-postgres가 등록한 exit-hook이 멈춘 종료 hook을 5초 뒤에야 강제로 끝냄)은 그
-      // 등록을 지운 pnpm 패치(patches/embedded-postgres@18.6.0-beta.19.patch)로 없어졌다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#시간).
+      // embedded-postgres가 등록하던 exit-hook은 pnpm 패치(patches/embedded-postgres@18.6.0-beta.19.patch)가 지운다. 걸린 시간은 재지 않는다.
       expect(
         await within(
           exited,
@@ -427,10 +394,11 @@ describe("embedded Postgres lifetime", () => {
         "the child's output did not end"
       );
 
-      // 왜 끝났는지 알 수 있어야 한다. 시스템마다 이유가 달라 Postgres가 남긴 말을 그대로 보인다.
-      expect(output).toMatch(
-        /failed: embedded Postgres exited before it was ready: \S+/
-      );
+      // 왜 끝났는지 알 수 있어야 한다. 시스템마다 이유가 달라 Postgres가 남긴 말을 그대로 보이므로, 문구 끝에 그 말이 붙었는지만 본다.
+      expect(JSON.parse(output)).toEqual({
+        code: "EMBEDDED_EXITED_BEFORE_READY",
+        message: expect.stringMatching(/: \S/),
+      });
     },
     embeddedTestTimeoutMs
   );
@@ -603,7 +571,7 @@ describe("embedded Postgres lifetime", () => {
       const exited = exitOf(child);
       let output = "";
       child.stdout!.on("data", (chunk) => (output += chunk));
-      // `exit` 때 출력은 아직 열려 있을 수 있다. 출력의 끝은 따로 기다린 뒤 읽는다(#286).
+      // `exit` 때 출력은 아직 열려 있을 수 있어 출력의 끝은 따로 기다린 뒤 읽는다.
       const outputEnded = awaitedLater(finished(child.stdout!));
       await within(
         exited,
@@ -628,7 +596,7 @@ describe("embedded Postgres lifetime", () => {
   );
 });
 
-// 서버가 정리 없이 끝나면(SIGKILL·IDE 강제 정지·OOM) Postgres가 남아 다음 시작이 dataDir 잠금으로 실패했다.
+// 서버가 정리 없이 끝나면(SIGKILL·IDE 강제 정지·OOM) Postgres가 남는다.
 // 다음 시작은 기록된 주인이 죽었고 그 서버가 이 dataDir를 쓰는 것이 확인될 때만 남은 Postgres를 정상 정지한다.
 describe("a Postgres left by a killed process", () => {
   it(
@@ -683,24 +651,21 @@ describe("a Postgres left by a killed process", () => {
       const postgres = identified(readPostmaster(dataDir));
       seen.postgres = postgres;
       const postmaster = postgres.pid;
-      await expect(
-        acquireEmbeddedDatabase(owner, {
-          dataDir,
-          persistent: true,
-        })
-      ).rejects.toMatchObject({
-        code: "EMBEDDED_IN_USE",
-        message: expect.stringContaining(
-          `in use by a running process (pid ${child.pid})`
-        ),
-      });
+      expect(
+        await embeddedFailure(
+          acquireEmbeddedDatabase(owner, {
+            dataDir,
+            persistent: true,
+          })
+        )
+      ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: child.pid });
       expect(isAlive(postmaster)).toBe(true);
     },
     embeddedTestTimeoutMs
   );
 
-  // #288 리뷰 2회차 STD-2와 같은 모양: 자식이 Postgres를 띄운 뒤 준비 줄 전에 죽으면(SIGKILL이라 종료 hook도 돌지 않음), 시험은 그
-  // Postgres의 번호를 받지 못한다. 정리는 그래도 그 Postgres를 끄고 나서 폴더를 지운다.
+  // 자식이 Postgres를 띄운 뒤 준비 줄 전에 죽으면(SIGKILL이라 종료 hook도 돌지 않음) 시험은 그 Postgres의 번호를 받지 못한다.
+  // 정리는 그래도 그 Postgres를 끄고 나서 폴더를 지운다.
   it(
     "stops the Postgres a child started when the child dies before its ready line",
     async () => {
@@ -721,8 +686,7 @@ describe("a Postgres left by a killed process", () => {
     embeddedTestTimeoutMs
   );
 
-  // #288 parent 점검(번호 신원): Postgres가 이미 죽고 잠금 파일만 남은 뒤 그 번호를 무관한 프로그램이 받았으면, 정리는 그 번호로
-  // 신호하지 않고 확인하지 못한 이유로 실패한다. 잠금 파일의 번호만 믿으면 남의 프로그램에 신호한다.
+  // Postgres가 이미 죽고 잠금 파일만 남은 뒤 그 번호를 무관한 프로그램이 받았으면, 정리는 그 번호로 신호하지 않고 확인하지 못한 이유로 실패한다.
   it(
     "does not signal the pid of a lock file left behind when an unrelated program has that pid",
     async () => {
@@ -766,17 +730,17 @@ describe("a Postgres left by a killed process", () => {
         );
       // 정리 도움이 보내는 신호는 이 대역이 듣는다(같은 파일 "signals every leftover Postgres…"가 그 목록을 정확히 단언한다).
       expect(sentToUnrelated).toEqual([]);
-      expect(stopping).toMatchObject({
-        message: expect.stringContaining("could not be confirmed"),
-      });
+      expect(
+        stopping instanceof PostgresUnconfirmed
+          ? { dataDir: stopping.dataDir }
+          : stopping
+      ).toEqual({ dataDir });
     },
     folderAndLeftoverStopMs + outerMarginMs
   );
 
-  // 주인이 살아 있는지는 기록한 번호가 아니라 주인이 쥔 연결로 본다(#268). 번호는 주인이 죽은 뒤 다른 프로그램에 다시 주어지거나,
-  // 거두지 않은 채(좀비) 남아 "살아 있음"으로 보일 수 있다. 연결은 주인이 죽으면 OS가 닫는다. 기록한 번호의 프로그램이 돌아도
-  // 연결이 없으면 주인이 죽은 것이다. 주인 기록과 연결은 제품이 만든다(#286 항목 11): 그 기록으로 주인이 살아 있는 동안은 거부되고,
-  // 같은 기록을 둔 채 주인이 죽은 뒤에야 넘겨받는다. 손으로 쓴 기록이면 해석기가 그 기록을 버려도 같은 결과라 인과를 보지 못한다.
+  // 주인이 살아 있는지는 기록한 번호가 아니라 주인이 쥔 연결로 본다. 기록한 번호의 프로그램이 돌아도 연결이 없으면 주인이 죽은 것이다.
+  // 주인 기록과 연결은 제품이 만든다: 손으로 쓴 기록이면 해석기가 그 기록을 버려도 같은 결과라 인과를 보지 못한다.
   // 시작을 셋(자식, 거절되는 열기, 넘겨받는 열기) 기다려 러너 시한에 시작 대기 하나를 더한다.
   it(
     "takes over a folder whose recorded owner no longer holds its connection, even when its process id belongs to a running program",
@@ -809,14 +773,11 @@ describe("a Postgres left by a killed process", () => {
       });
 
       // 주인이 살아 있는 동안은 그 기록으로 거부된다.
-      await expect(
-        acquireEmbeddedDatabase(owner, { dataDir, persistent: true })
-      ).rejects.toMatchObject({
-        code: "EMBEDDED_IN_USE",
-        message: expect.stringContaining(
-          `in use by a running process (pid ${holder.pid})`
-        ),
-      });
+      expect(
+        await embeddedFailure(
+          acquireEmbeddedDatabase(owner, { dataDir, persistent: true })
+        )
+      ).toEqual({ code: "EMBEDDED_IN_USE", ownerPid: holder.pid });
 
       // 주인이 죽어 연결이 닫히고, 기록한 번호는 다른 프로그램에 다시 주어졌다(번호 재사용은 OS가 정해 시험이 일으킬 수 없어, 같은
       // 기록의 번호만 지금 도는 무관한 프로그램의 번호로 바꾼다). 주인 연결의 자리는 제품이 쓴 그대로다.
@@ -868,17 +829,15 @@ describe("a Postgres left by a killed process", () => {
   it.each([
     {
       recorded: "a dead process",
-      message: "could not be confirmed as its server",
       code: "EMBEDDED_POSTGRES_UNCONFIRMED",
     },
     {
       recorded: "no record",
-      message: "has no record of starting it",
       code: "EMBEDDED_POSTGRES_UNKNOWN",
     },
   ])(
     "does not stop a process it cannot confirm as its Postgres ($recorded)",
-    async ({ recorded, message, code }) => {
+    async ({ recorded, code }) => {
       const dataDir = await acquireClusterFolder(owner);
       const opened = await acquireEmbeddedDatabase(owner, {
         dataDir,
@@ -905,15 +864,11 @@ describe("a Postgres left by a killed process", () => {
         );
         await recordOwner(dataDir, { pid: gone.pid!, persistent: true });
       }
-      await expect(
-        acquireEmbeddedDatabase(owner, {
-          dataDir,
-          persistent: true,
-        })
-      ).rejects.toMatchObject({
-        code,
-        message: expect.stringContaining(message),
-      });
+      expect(
+        await embeddedFailure(
+          acquireEmbeddedDatabase(owner, { dataDir, persistent: true })
+        )
+      ).toEqual({ code, postgresPid: unrelated.pid });
       expect(isAlive(unrelated.pid!)).toBe(true);
     },
     embeddedTestTimeoutMs
@@ -966,24 +921,21 @@ describe("a Postgres left by a killed process", () => {
       }, "resuming the stopped backend");
       process.kill(backend.pid, "SIGSTOP");
       // 멈춤은 OS가 보이는 그 프로세스의 상태(T: 멈춤)로 확인한 뒤 다음으로 간다. 이 뒤로 시험은 멈춘 backend에 묻지 않는다. 시작이
-      // 그 Postgres를 멈추지 못하고 포기하는 것은 제품의 정지 시한(10초, 아래 실패 문구)이 정하고, 그 거절이 기다림의 끝이다.
+      // 그 Postgres를 멈추지 못하고 포기하는 것은 제품의 정지 시한(10초, 아래 단언의 `stopSeconds`)이 정하고, 그 거절이 기다림의 끝이다.
       await vi.waitUntil(
         () => psField(backend.pid, "state", 5_000)?.startsWith("T") === true,
         { timeout: processStateMs, interval: 20 }
       );
       await owner.end(held.child);
 
-      await expect(
-        acquireEmbeddedDatabase(owner, {
-          dataDir,
-          persistent: true,
-        })
-      ).rejects.toMatchObject({
-        code: "EMBEDDED_STOP_TIMEOUT",
-        message: expect.stringMatching(
-          /did not stop in 10s\. Stop it with: .*pg_ctl.* stop -D /
-        ),
-      });
+      expect(
+        await embeddedFailure(
+          acquireEmbeddedDatabase(owner, {
+            dataDir,
+            persistent: true,
+          })
+        )
+      ).toEqual({ code: "EMBEDDED_STOP_TIMEOUT", stopSeconds: 10 });
       expect(isAlive(postmaster)).toBe(true);
     },
     embeddedTestTimeoutMs
@@ -992,8 +944,7 @@ describe("a Postgres left by a killed process", () => {
   it(
     "is stopped and removed by the next temporary cluster when it was temporary",
     async () => {
-      // 자식과 이 시험의 임시 폴더를 이 시험 소유 폴더로 둔다. 자식은 임시 cluster의 자리를 준비 줄로 알리므로, 그 줄 전에 실패해도
-      // 정리가 이 폴더 안의 임시 cluster마다 켜진 Postgres를 찾아 끈다(#288 리뷰 2회차 STD-2와 같은 모양).
+      // 자식과 이 시험의 임시 폴더를 이 시험 소유 폴더로 둔다. 자식이 준비 줄 전에 실패해도 정리가 이 폴더 안의 임시 cluster마다 켜진 Postgres를 찾아 끈다.
       const base = await owner.within(
         owner.make("babojubot-ephemeral-"),
         folderMakeMs,
@@ -1082,7 +1033,7 @@ describe("a Postgres left by a killed process", () => {
       const handle = await db
         .openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } })
         .catch((error) => {
-          process.stdout.write("failed: " + error.message + "\\n", () => process.exit(0));
+          process.stdout.write("failed: " + error.code + " " + error.detail.ownerPid + "\\n", () => process.exit(0));
         });
       console.log("opened");
       process.stdin.once("data", async () => {
@@ -1109,7 +1060,9 @@ describe("a Postgres left by a killed process", () => {
       const winnerIndex = lines.indexOf("opened");
       for (const [index, line] of lines.entries()) {
         if (index === winnerIndex) continue;
-        expect(line).toContain("in use by a running process");
+        expect(line).toBe(
+          `failed: EMBEDDED_IN_USE ${children[winnerIndex]?.pid}`
+        );
         await within(
           exits[index]!,
           programExitMs,
@@ -1243,9 +1196,9 @@ describe("a Postgres left by a killed process", () => {
       );
       // 비어 있지 않은 폴더에는 initdb가 cluster를 만들지 않는다.
       fs.writeFileSync(path.join(options.dataDir, "unrelated"), "");
-      await expect(acquireEmbeddedCluster(owner, options)).rejects.toThrow(
-        "could not create embedded Postgres"
-      );
+      expect(
+        await embeddedFailure(acquireEmbeddedCluster(owner, options))
+      ).toEqual({ code: "EMBEDDED_CREATE_FAILED" });
       expect(fs.existsSync(options.dataDir)).toBe(false);
       expect(fs.existsSync(`${options.dataDir}.owner`)).toBe(false);
     },
@@ -1343,7 +1296,6 @@ describe("a Postgres left by a killed process", () => {
 
 const isAlive = processAlive;
 
-/** 주인 기록을 그 프로세스가 지금 주인인 것으로 바꿔 둔다. */
 async function recordOwner(
   dataDir: string,
   owner: { pid: number; persistent: boolean; handle?: string }
@@ -1364,26 +1316,29 @@ function readPostmaster(dataDir: string) {
 }
 
 /**
- * 시험이 끌 Postgres 프로세스: 번호와 그 번호를 받은 때(살아 있을 때) 본 OS 생성 신원(`processIdentity`, 제품의 즉시 정지가 번호
- * 재사용을 가리는 데 쓰는 신원). 정리는 신호 직전에 같은 신원인지 다시 보고, 같을 때만 그 번호로 신호한다. 번호만 보관해 두면 그
- * 프로세스가 끝난 뒤 같은 번호를 받은 다른 프로그램에 신호한다(#288 parent 점검, #287 리뷰 2회차 STD-4와 같은 모양).
+ * 번호와, 살아 있을 때 본 OS 생성 신원(`processIdentity`). 정리는 신호 직전에 같은 신원인지 다시 보고 같을 때만 신호한다.
+ * 번호만 두면 그 프로세스가 끝난 뒤 같은 번호를 받은 다른 프로그램에 신호한다.
  */
 type Postgres = { pid: number; identity: string };
 
 /**
- * 자식이 띄운 Postgres를 부모에게 알리는 줄을 만드는 식(자식 코드에 그대로 넣는다. 자식에 `pid`와 `processIdentity`가 있어야
- * 한다). 부모는 `postgresReport`로 읽는다. 두 쪽의 모양을 한곳에 둔다. 신원은 OS마다 모양이 달라(macOS는 공백이 든 시작 시각)
- * 구분 글자로 잇지 않고 JSON 한 줄로 보낸다.
+ * 자식 코드에 그대로 넣는 식이라 자식에 `pid`와 `processIdentity`가 있어야 한다. 부모는 `postgresReport`로 읽는다.
+ * 신원은 OS마다 모양이 달라(macOS는 공백이 든 시작 시각) 구분 글자로 잇지 않고 JSON 한 줄로 보낸다.
  */
 const reportPostgres = `JSON.stringify({ pid, identity: processIdentity(pid) })`;
 
-/**
- * 자식이 `reportPostgres`로 알린 줄의 Postgres. 번호는 양의 정수, 신원은 비어 있지 않은 글자여야 한다. 아니면(자식이 신원을 읽지
- * 못함 등) 받은 줄과 함께 던진다.
- */
+/** 자식이 알린 줄에서 Postgres를 읽지 못했다. */
+class ReportUnreadable extends Error {
+  readonly line: string;
+  constructor(line: string, options?: ErrorOptions) {
+    super(`the child did not report its Postgres: ${line}`, options);
+    this.line = line;
+  }
+}
+
+/** 번호는 양의 정수, 신원은 비어 있지 않은 글자여야 한다. 아니면(자식이 신원을 읽지 못함 등) 받은 줄과 함께 던진다. */
 function postgresReport(line: string): Postgres {
-  const fail = (cause?: unknown) =>
-    new Error(`the child did not report its Postgres: ${line}`, { cause });
+  const fail = (cause?: unknown) => new ReportUnreadable(line, { cause });
   let report: unknown;
   try {
     report = JSON.parse(line);
@@ -1408,10 +1363,7 @@ function identified(pid: number): Postgres {
   return { pid, identity };
 }
 
-/**
- * 그 Postgres가 지금도 같은 프로세스로 도는가. 신원이 같으면 돈다. 번호의 프로세스가 없거나(ESRCH) 신원이 다르면(번호를 다른
- * 프로그램이 받음) 끝났다. 살아 있는데 신원을 읽지 못하면 모르는 것이라 던진다(끝남으로 접지 않는다).
- */
+/** 번호의 프로세스가 없거나(ESRCH) 신원이 다르면 끝났다. 살아 있는데 신원을 읽지 못하면 끝남으로 접지 않고 던진다. */
 function stateOf(target: Postgres): "running" | "ended" {
   const identity = processIdentity(target.pid);
   if (identity === target.identity) return "running";
@@ -1422,10 +1374,8 @@ function stateOf(target: Postgres): "running" | "ended" {
 }
 
 /**
- * 시험이 번호를 받지 못한 채 남은 그 폴더의 Postgres(#288 리뷰 2회차 STD-2와 같은 모양: 자식이 Postgres를 띄운 뒤 준비 줄 전에 실패).
- * 잠금 파일이 없으면(ENOENT) 켜진 Postgres가 없다. 있으면 그 포트의 서버에 연결해, 이 폴더를 쓰는지와 연결을 받은 backend의 부모를
- * 묻는다. 연결이 열려 있는 동안 그 부모(postmaster)는 살아 있으므로 그때 번호와 신원을 잡는다. 연결하지 못하거나 이 폴더의 서버가
- * 아니면 신호하지 않고 그 이유로 던진다(잠금 파일의 번호만 믿지 않는다: 서버가 죽은 뒤 그 번호를 다른 프로그램이 받았을 수 있다).
+ * 잠금 파일이 없으면(ENOENT) 켜진 Postgres가 없다. 있으면 그 포트의 서버에 연결해 이 폴더를 쓰는지와 연결을 받은 backend의 부모(postmaster)를 물어 번호와 신원을 잡는다.
+ * 연결하지 못하거나 이 폴더의 서버가 아니면 신호하지 않고 던진다: 서버가 죽은 뒤 그 번호를 다른 프로그램이 받았을 수 있다.
  */
 async function runningPostgresIn(
   dataDir: string
@@ -1456,17 +1406,13 @@ async function runningPostgresIn(
       `the server on port ${port} did not answer`
     );
   } catch (error) {
-    throw new Error(
-      `a Postgres may still run in ${dataDir}, but it could not be confirmed, so it was not signalled`,
-      { cause: error }
-    );
+    throw new PostgresUnconfirmed(dataDir, { cause: error });
   }
 }
 
 /**
- * 시험이 여는 pg 연결. 연결의 소켓은 시험이 만든다(pg 설정 `stream`, `@types/pg` `ConnectionConfig.stream`). `close`는 `end()`를
- * 부르고(pg가 이 끝을 예상한 끝으로 다뤄 오류 이벤트를 내지 않는다) 소켓을 늘 끊은 뒤, 그 소켓의 닫힘(`close`)을 `limitMs` 안에서
- * 확인한다. 시험의 연결이라 정중히 끝낼 까닭이 없고, 끝은 소켓의 닫힘으로 본다(`end()`의 Promise는 그 거절을 알리려고 함께 기다린다).
+ * 연결의 소켓은 시험이 만든다(pg 설정 `stream`). `close`는 `end()`를 불러 pg가 이 끝을 예상한 끝으로 다루게 하고(오류 이벤트 없음) 소켓을 늘 끊는다.
+ * 끝은 그 소켓의 닫힘을 `limitMs` 안에서 확인해 보고, `end()`의 Promise는 그 거절을 알리려고 함께 기다린다.
  * 제품 `withClient`는 시한을 두지 않으므로 시험의 연결에 쓰지 않는다.
  */
 function testConnection(url: string) {
@@ -1485,10 +1431,8 @@ function testConnection(url: string) {
 }
 
 /**
- * 시험이 서버(`url`)에 `ask`로 묻는다(`testConnection`). 연결과 묻기를 합쳐 `limitMs` 안에 끝나지 않으면 `what`으로 실패하고, 성공·실패
- * 모두 그 연결을 끝내고 끝난 것을 `limitMs` 안에서 확인한 뒤 두 실패를 함께 알린다(`attemptAll`, CODING_STANDARDS 「정리」). 상한이 거절만
- * 하면 연결 시도나 묻기가 그대로 돌아 연결이 남는다. 연결은 이 안에서 끝내고 소유자에 맡기지 않는다: 남은 Postgres를 끄는 정리
- * (`ownLeftoverStop`의 놓기, 소유자가 이미 닫힌 때)도 이것으로 묻는다.
+ * 연결과 묻기를 합쳐 `limitMs` 안에 끝나지 않으면 `what`으로 실패한다. 성공·실패 모두 그 연결을 끝내고 끝난 것을 `limitMs` 안에서 확인한 뒤 두 실패를 함께 알린다.
+ * 연결은 이 안에서 끝내고 소유자에 맡기지 않는다: 소유자가 이미 닫힌 정리(`ownLeftoverStop`의 놓기)도 이것으로 묻는다.
  */
 async function askServer<T>(
   url: string,
@@ -1515,20 +1459,26 @@ async function askServer<T>(
   return asked;
 }
 
-/**
- * `askServer` 하나가 스스로 끝나기까지의 상한: 묻기(`limitMs`)와 그 연결의 닫힘 확인(`limitMs`)이 차례로 돈다. 시험 본문의 묻기는
- * 연결·질의라는 실제 일이라 소유자가 얻고 이 값으로 기다린다(`ownedStep`). 소유자가 이미 닫힌 정리 안의 묻기(`runningPostgresIn`)와
- * 소유자가 얻은 일 안의 묻기는 `askServer`를 그대로 쓴다.
- */
+/** 그 폴더에 Postgres가 돌 수 있으나 그 서버인지 확인하지 못해 신호하지 않았다. */
+class PostgresUnconfirmed extends Error {
+  readonly dataDir: string;
+  constructor(dataDir: string, options?: ErrorOptions) {
+    super(
+      `a Postgres may still run in ${dataDir}, but it could not be confirmed, so it was not signalled`,
+      options
+    );
+    this.dataDir = dataDir;
+  }
+}
+
+/** `askServer` 하나가 스스로 끝나기까지의 상한: 묻기와 그 연결의 닫힘 확인이 차례로 돈다. */
 const askEndMs = (limitMs: number) => 2 * limitMs;
 
-/** 이미 잡았으면 그것, 아니면 그 폴더에 남은 것(`runningPostgresIn`). */
 async function postgresIn(dataDir: string, known: Postgres | undefined) {
   return known ?? (await runningPostgresIn(dataDir));
 }
 
-// 자식이 알린 Postgres의 번호와 신원은 프로세스 경계를 넘는다. 신원은 OS마다 모양이 달라 macOS(ps의 시작 시각)에는 공백이
-// 있다. 받은 쪽이 그 값을 통째로 받지 못하면 살아 있는 Postgres를 끝났다고 보고 정리가 건너뛴다(#288 외부 리뷰 3회차 STD-4/SPEC-1).
+// 신원은 OS마다 모양이 달라 macOS(ps의 시작 시각)에는 공백이 있다. 받은 쪽이 통째로 받지 못하면 살아 있는 Postgres를 끝났다고 보고 정리가 건너뛴다.
 // db 시험은 CI에서 Linux로만 돌므로, 신원을 주입한 실제 자식으로 그 줄을 만들어 Linux에서도 본다.
 describe("the line a child reports its Postgres on", () => {
   /** `reportPostgres`를 `pid`·`processIdentity`가 주어진 식으로 정해진 자식에서 돌려 받은 줄. */
@@ -1559,14 +1509,12 @@ describe("the line a child reports its Postgres on", () => {
     { what: "no pid", pid: 'Number("")', identity: '"1234"' },
   ])("fails when the child reports $what", ({ pid, identity }) => {
     const line = reported(pid, identity);
-    expect(() => postgresReport(line)).toThrow(
-      `the child did not report its Postgres: ${line}`
-    );
+    expect(reportFailure(() => postgresReport(line))).toEqual({ line });
   });
 });
 
-// 남은 Postgres를 끄는 정리는 한 대상의 신호가 실패해도 다른 대상에 신호를 보내고 끝나기를 기다린 뒤, 그 실패를 함께 알린다
-// (#248 리뷰 SPEC-1). 대상은 신원과 함께 잡은 것이고, 신호 직전의 신원 확인은 `/proc`·ps로 하므로 신호 거부와 따로 돈다.
+// 남은 Postgres를 끄는 정리는 한 대상의 신호가 실패해도 다른 대상에 신호를 보내고 끝나기를 기다린 뒤 그 실패를 함께 알린다.
+// 신호 직전의 신원 확인은 `/proc`·ps로 하므로 신호 거부와 따로 돈다.
 it("signals every leftover Postgres even when one of them refuses its signal", async () => {
   const sleeper = () =>
     spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
@@ -1618,18 +1566,21 @@ it("signals every leftover Postgres even when one of them refuses its signal", a
     signal: "SIGKILL",
   });
   // 보내지 못한 첫 신호와, 그 대상이 시한 안에 끝나지 않은 것을 함께 알린다.
-  expect(outcome).toBeInstanceOf(AggregateError);
+  // 신호 실패는 `@babojubot/process`의 도움이 낸 종류·code와 담긴 원인으로 견준다.
   expect(
-    (outcome as AggregateError).errors.map((error: Error) => [
-      error.message,
-      error.cause,
-    ])
+    outcome instanceof AggregateError
+      ? outcome.errors.map((error: unknown) =>
+          error instanceof PostgresKept
+            ? { keptPid: error.pid, waitedMs: error.waitedMs }
+            : error
+        )
+      : outcome
   ).toEqual([
-    [`프로세스 ${refused.pid}에 ${first}을 보내지 못했다`, failure],
-    [
-      `Postgres ${refused.pid} did not end within 10000 ms after SIGKILL; its folder is kept`,
-      undefined,
-    ],
+    failureOf(ProcessCheckFailure, {
+      detail: { code: "SIGNAL_FAILED", pid: fault.pid, signal: first },
+      cause: failure,
+    }),
+    { keptPid: refused.pid, waitedMs: 10000 },
   ]);
 });
 
@@ -1663,10 +1614,8 @@ async function stopPostgres(target: Postgres | undefined) {
 }
 
 /**
- * 남은 Postgres를 강제로 끝내고 사라진 것을 확인한다. 모두에게 신호를 먼저 보낸 뒤 하나씩 기다린다. 시한 안에 끝나지 않으면 실패하므로,
- * 뒤따르는 폴더 삭제는 일어나지 않고 폴더가 남는다(쓰는 중인 폴더를 지워 원인을 가리지 않는다).
- * 대상마다 따로 시도한다. 한 대상의 신호나 조회가 실패해도 다른 대상에 보내고 기다린 뒤 그 실패를 함께 알린다. 신호는 같은 신원으로
- * 도는 것을 본 직후에만 보내고, 끝은 신원으로 본다(`stateOf`).
+ * 모두에게 신호를 먼저 보낸 뒤 하나씩 기다린다. 시한 안에 끝나지 않으면 실패해 뒤따르는 폴더 삭제가 일어나지 않는다(쓰는 중인 폴더를 지워 원인을 가리지 않는다).
+ * 한 대상의 신호나 조회가 실패해도 다른 대상에 보내고 기다린 뒤 그 실패를 함께 알린다.
  */
 async function killPostgres(...targets: Postgres[]) {
   await attemptAll([
@@ -1683,11 +1632,22 @@ async function killPostgres(...targets: Postgres[]) {
     ...targets.map((target) => async () => {
       // SIGKILL 뒤 시한 안에 끝나지 않았으면 남은 것으로 알린다. 끝을 묻는 조회가 실패하면 그 원인 그대로 알린다.
       if (!(await endsWithin(target, postgresEndMs)))
-        throw new Error(
-          `Postgres ${target.pid} did not end within ${postgresEndMs} ms after SIGKILL; its folder is kept`
-        );
+        throw new PostgresKept(target.pid, postgresEndMs);
     }),
   ]);
+}
+
+/** SIGKILL 뒤 `waitedMs` 안에 끝나지 않아 그 폴더를 남긴다. */
+class PostgresKept extends Error {
+  readonly pid: number;
+  readonly waitedMs: number;
+  constructor(pid: number, waitedMs: number) {
+    super(
+      `Postgres ${pid} did not end within ${waitedMs} ms after SIGKILL; its folder is kept`
+    );
+    this.pid = pid;
+    this.waitedMs = waitedMs;
+  }
 }
 
 type Spawned = ReturnType<typeof spawn>;
@@ -1752,7 +1712,6 @@ async function holdDatabase(open: string) {
 }
 
 // 쓰는 중인 연결이 끊기면(Postgres 재시작·종료) 그 일만 실패하고 프로세스는 살아 있어야 한다.
-// 서버 종료 때 Postgres가 먼저 멈추면 처리되지 않은 오류로 죽어 임시 DB 폴더를 지우지 못했다.
 it(
   "fails only the work on a connection cut while in use, without crashing the process",
   async () => {
@@ -1817,23 +1776,32 @@ it(
       () => new Error("the last query on the cut connection did not fail"),
       (error: unknown) => error
     );
-    expect(lastError).toBeInstanceOf(DrizzleQueryError);
-    expect(failure).toBeInstanceOf(DrizzleQueryError);
+    // 원인은 code 없는 pg의 글뿐이라 drizzle이 감싼 질의와 인자, 원인이 오류임까지 본다.
     expect(
-      [lastError, failure].map((error) => [
-        (error as Error).message,
-        ((error as Error).cause as Error).message,
-      ])
+      [lastError, failure].map((error) =>
+        error instanceof DrizzleQueryError
+          ? {
+              query: error.query,
+              params: error.params,
+              causedByError: error.cause instanceof Error,
+            }
+          : error
+      )
     ).toEqual([
-      [
-        "Failed query: select 1\nparams: ",
-        "Client has encountered a connection error and is not queryable",
-      ],
-      [
-        "Failed query: rollback\nparams: ",
-        "Client has encountered a connection error and is not queryable",
-      ],
+      { query: "select 1", params: [], causedByError: true },
+      { query: "rollback", params: [], causedByError: true },
     ]);
   },
   databaseTestTimeoutMs
 );
+
+/** 자식이 알린 줄을 읽지 못한 실패의 그 줄. 던지지 않거나 다른 실패면 던진다. */
+function reportFailure(run: () => unknown) {
+  try {
+    run();
+  } catch (failure) {
+    if (failure instanceof ReportUnreadable) return { line: failure.line };
+    throw failure;
+  }
+  throw new Error("nothing was thrown");
+}

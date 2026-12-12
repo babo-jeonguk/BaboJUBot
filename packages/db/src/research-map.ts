@@ -57,11 +57,8 @@ import {
   type ToolWrite,
 } from "./tool-calls.ts";
 
-// 연구 지도의 저장. 에이전트 도구와 사용자 편집 모두 조직 행 잠금 아래에서 최신 지도(조직 사본 템플릿·모든 노드)를 따로 읽어
-// core 규칙을 적용하므로, 같은 조직의 동시 구조 편집이 순환을 남기지 않는다. 변경·편집 기록·Event와 사용자 편집의 Lead 깨우기는
-// 한 transaction에 저장한다. 다른 조직의 기록과 없는 기록은 같은 `not_found`다.
+// 조직 행 잠금 아래에서 최신 지도를 따로 읽어 core 규칙을 적용하므로, 같은 조직의 동시 구조 편집이 순환을 남기지 않는다.
 
-/** 연구 지도 편집 명령 하나. 에이전트 도구와 사용자 편집이 같은 명령과 규칙을 쓴다. */
 export type MapCommand =
   | {
       op: "create_node";
@@ -79,14 +76,12 @@ export type MapCommand =
   | { op: "link_task" | "relink_task"; taskId: string; researchNodeId: string }
   | { op: "unlink_task"; taskId: string };
 
-/** 명령이 돌려주는 기록: 보조 연결 추가는 보조 연결, 작업 연결 명령은 작업, 나머지는 노드. */
 export type MapCommandValue<C extends MapCommand> = C extends { op: "add_link" }
   ? ResearchLink
   : C extends { op: "link_task" | "relink_task" | "unlink_task" }
     ? Task
     : ResearchNode;
 
-/** 작업 연결 명령이 고정할 연구 노드를 갈래마다 여기서 정한다. */
 function linkedResearchNodeId(
   command: Extract<
     MapCommand,
@@ -102,7 +97,6 @@ function linkedResearchNodeId(
   }
 }
 
-/** 명령마다 쓰는 조직 도구. 거부 Event와 공개 활동이 이 이름으로 남는다. */
 export const mapCommandTools = {
   create_node: "create_research_node",
   update_node: "update_research_node",
@@ -116,7 +110,6 @@ export const mapCommandTools = {
   unlink_task: "unlink_task_research_node",
 } as const satisfies Record<MapCommand["op"], OrgToolName>;
 
-/** 에이전트의 연구 지도 편집 도구. 조직 → 실행 시도 잠금과 취소·단계 확인은 `toolWrite`가 맡는다. 에이전트 편집은 아무도 깨우지 않는다. */
 export function writeResearchMap<C extends MapCommand>(
   db: Database,
   run: ActiveRunRef,
@@ -154,11 +147,6 @@ export function writeResearchMap<C extends MapCommand>(
 
 export type OwnerMapEditRefusal = MapRuleProblem | "stage_closed";
 
-/**
- * 사용자의 연구 지도 편집. 조직 행을 잠근 뒤 편집을 받는 단계(초기 연구 승인 뒤, 최종 완료·중단 전)인지 확인하고, 변경·편집 기록·
- * Lead 깨우기·Event를 한 transaction에 저장한다. 지금과 같은 값이면 아무것도 남기지 않는다. 없는 조직은 `not_found`다.
- * Lead가 실행 중이면 편집은 다음 실행 시도에 반영된다.
- */
 export async function editResearchMap<C extends MapCommand>(
   db: Database,
   organizationId: string,
@@ -193,9 +181,6 @@ export async function editResearchMap<C extends MapCommand>(
   });
 }
 
-// ---------- 조회 ----------
-
-/** 조직의 연구 지도 전체. 없는 조직은 빈 지도다. */
 export async function getResearchMap(
   db: Executor,
   organizationId: string
@@ -214,7 +199,6 @@ export async function getResearchMap(
   return { nodes: nodes.map(toNode), links: links.map(toLink) };
 }
 
-/** 노드 상세: 연결 작업과 그 산출물, 편집 기록(들어오는 보조 연결 포함). 다른 조직의 노드와 없는 노드를 구별하지 않는다. */
 export async function findResearchNodeDetail(
   db: Executor,
   organizationId: string,
@@ -292,9 +276,7 @@ export async function findResearchNodeDetail(
   };
 }
 
-// ---------- 내부 ----------
-
-/** 조직 사본 템플릿과 모든 노드. 템플릿이 없으면(초기 연구 승인 전) `undefined`. 잠금 뒤 별도 statement로 읽는다. */
+/** 조직 행 잠금 뒤 별도 statement로 읽어 최신 지도를 본다. */
 async function loadMap(
   tx: Executor,
   organizationId: string
@@ -322,7 +304,6 @@ type Applied<T> =
   | { kind: "ok"; value: T; event: Event | undefined; wake: Wake | undefined }
   | { kind: "invalid"; problem: MapRuleProblem };
 
-/** 명령에 규칙을 적용하고, 편집이면 변경·편집 기록·깨우기·Event를 저장한다. */
 async function apply<C extends MapCommand>(
   tx: Executor,
   map: MapSnapshot,
@@ -391,10 +372,7 @@ async function apply<C extends MapCommand>(
   };
 }
 
-/**
- * 작업 생성 때의 연구 노드 연결. 작업 생성과 같은 transaction에서 연결 편집 기록·Event를 남긴다.
- * 노드가 같은 조직의 폐기되지 않은 노드인지는 작업을 쓰기 전에 확인해야 한다(여기서 거부되면 오류다).
- */
+/** 노드가 같은 조직의 폐기되지 않은 노드인지는 작업을 쓰기 전에 확인해야 한다(여기서 거부되면 오류다). */
 export async function linkCreatedTask(
   tx: Executor,
   run: { id: string; organizationId: string; agentId: string },

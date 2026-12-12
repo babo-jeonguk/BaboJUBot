@@ -14,7 +14,7 @@ import {
 } from "./schema.ts";
 import { lockProviderSlot, readProviderDefaults } from "./providers.ts";
 
-/** 에이전트의 세션 하나라도 압축 중인가. 압축과 실행 시도는 세션이 달라도 에이전트 단위로 배타다. */
+/** 압축과 실행 시도는 세션이 달라도 에이전트 단위로 배타다. */
 export async function hasRunningMaintenance(db: Executor, agentId: string) {
   const [row] = await db
     .select({ id: leases.id })

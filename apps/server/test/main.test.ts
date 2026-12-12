@@ -27,10 +27,9 @@ import {
   eventuallyMs,
   migrationAllowanceMs,
   nodeLoadMs,
-  pollUntil,
   serverCalls,
 } from "./support.ts";
-import { psField } from "@babojubot/process";
+import { psField, TimeoutFailure } from "@babojubot/process";
 import {
   outerMarginMs,
   reportedPid,
@@ -45,18 +44,16 @@ import {
   listenerListenMs,
   processAlive,
 } from "@babojubot/process/test-cleanup";
-import { testFolders } from "@babojubot/process/testing";
+import { pollUntil, pollWithin, testFolders } from "@babojubot/process/testing";
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 /**
- * 서버 시작의 남은 컨테이너 정리가 부르는 docker. 이 컴퓨터의 Docker 유무·권한에 따라 시작 출력이 달라지지 않게, 이 제품 폴더의
- * 컨테이너 목록 명령 하나만 받아 "남은 것 없음"으로 답하는 가짜를 쓴다(Windows는 그 정리가 Docker를 부르지 않는다). 받은 명령은
- * 서버마다 따로 둔 Docker 설정 폴더에 남는다(`startMain`). 실제 Docker는 runtime의 실제 Docker 묶음만 쓴다.
+ * 서버 시작의 남은 컨테이너 정리가 부르는 docker. 이 컴퓨터의 Docker 유무·권한에 따라 시작 출력이 달라지지 않게 가짜를 쓴다.
+ * 실제 Docker는 runtime의 실제 Docker 묶음만 쓴다.
  */
 const fakeDocker = fileURLToPath(
   new URL("fixtures/fake-docker.ts", import.meta.url)
 );
-/** DB 닫기를 실패시키는 preload(`startMain`의 `preload`). */
 const failDatabaseClose = fileURLToPath(
   new URL("./fixtures/fail-database-close.ts", import.meta.url)
 );
@@ -82,20 +79,16 @@ const killWaitMs = 10_000;
  * 컴퓨터에서 자식의 채널에 메시지 하나를 쓰는 일.
  */
 const messageSendMs = 10_000;
-/** `ps` 한 번의 시한. */
 const psWaitMs = 5_000;
-/** 멈춘 Postgres가 사라지기를 다시 보는 기본 상한(`expectGone`). */
 const goneWaitMs = 5_000;
-/** 다시 움직인 Postgres가 받아 둔 정지 신호로 사라지기를 다시 보는 상한. */
 const resumedGoneWaitMs = 15_000;
 /** `expectGone` 하나의 끝: 다시 보기 상한(`waitMs`)과 그때 돌던 `ps` 하나(동기라 다시 보기의 상한이 끊지 못한다). */
 const goneMs = (waitMs: number) => waitMs + psWaitMs;
-/** 멈춤 요청이 아닌 메시지들. 서버가 받고도 계속 응답하는지 본다. */
 const notStopMessages = ["shutdown", { type: "stop" }, { id: 1 }];
 // Windows의 `kill(신호)`는 정리를 맡기지 않고 강제로 끝낸다. 신호·프로세스 그룹·SIGSTOP 시험은 POSIX에서만 돈다.
 // 모든 OS에서 같은 정리 경로는 부모의 멈춤 메시지(IPC) 시험이 확인한다.
 const posix = process.platform === "win32" ? it.skip : it;
-/** 서버를 멈추라는 요청. 신호는 POSIX에서만, 멈춤 메시지는 모든 OS에서 정리를 맡긴다. */
+/** 신호는 POSIX에서만, 멈춤 메시지는 모든 OS에서 정리를 맡긴다. */
 const stopRequests = [
   ...(process.platform === "win32"
     ? []
@@ -113,11 +106,6 @@ const stopRequests = [
   },
 ];
 
-/**
- * 이 파일의 시험 자원(DB·서버·폴더·듣는 서버·관찰한 Postgres)을 모두 맡는 소유자 하나. 시험마다 시작 전에 등록하고(`acquire`), 정리는
- * 나중에 얻은 것부터 놓으며, 폴더는 모든 끝을 확인한 뒤에만 지운다(서버가 쓰는 폴더는 서버의 끝 뒤에). 하나라도 확인하지 못하면 폴더를
- * 남기고 실패한다.
- */
 const owner = testFolders();
 
 // 외부 DB는 시험마다 새로 만든다. 같이 쓰면 앞 시험이 남긴 일(예: 조직 생성의 Lead 깨우기)을 뒤 시험의 서버가 이어받아
@@ -130,7 +118,6 @@ beforeEach(async () => {
 it(
   "starts against an external Postgres URL and leaves that Postgres running on shutdown",
   async () => {
-    // 서버를 끈 뒤에 외부 DB가 남았는지 본다. 본문이 먼저 실패하면 소유자의 정리가 서버를 끈다.
     const child = startMain({ DATABASE_URL: external.url });
     await child.ready();
     expect(child.stdoutText()).toContain("external Postgres");
@@ -144,7 +131,6 @@ it(
     expect(res.status).toBe(201);
     await child.stop();
 
-    // The server only owned its connections: the external database still answers.
     expect((await listOrganizations(external.db)).map((o) => o.name)).toContain(
       "외부 DB 조직"
     );
@@ -152,8 +138,7 @@ it(
   childReadyMs + eventuallyMs + killWaitMs + outerMarginMs
 );
 
-// 부모 셸의 서버 설정(BABOJUBOT_*)은 이 파일의 서버 시험에 새지 않는다. 시험이 고르지 않은 설정이 고장 나 있어도
-// 서버는 그 설정과 무관하게 뜬다. 고장 난 모델 목적지 설정으로 확인한다(서버가 시작할 때 JSON으로 읽는다).
+// 고장 난 모델 목적지 설정은 서버가 시작할 때 JSON으로 읽다 실패하므로, 시작 줄이 나오면 그 설정이 새지 않은 것이다.
 it(
   "ignores the parent's server settings that the test did not choose",
   async () => {
@@ -168,8 +153,7 @@ it(
   childReadyMs + outerMarginMs
 );
 
-// 서버 시작은 지난 실행이 남긴 컨테이너 가운데 이 제품 폴더의 것(주인 표식)만 골라 지운다. 같은 Docker를 쓰는 다른 제품 폴더의
-// 컨테이너는 건드리지 않는다. 가짜 docker가 받은 명령을 그대로 본다. 시작 정리는 듣기 전에 끝나므로 시작 줄 뒤에는 기록이 다 있다.
+// 시작 정리는 듣기 전에 끝나므로 시작 줄 뒤에는 가짜 docker가 받은 명령이 다 있다.
 // Windows는 격리 실행이 컨테이너를 띄우지 않아 그 정리가 Docker를 부르지 않는다(isolation.ts `removeOrphans`).
 it(
   "lists only this product folder's leftover containers at startup",
@@ -186,7 +170,6 @@ it(
   childReadyMs + outerMarginMs
 );
 
-// 종료 신호는 서버 진입점 하나가 받아, 서버 정리를 끝낸 뒤 DB를 닫고 성공으로 끝난다.
 // 라이브러리가 같은 신호로 먼저 프로세스를 끝내면 서버 정리가 잘리고 종료 코드가 128+신호 번호가 된다.
 posix.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
   "finishes its own shutdown on %s with an external Postgres",
@@ -201,12 +184,11 @@ posix.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
   childReadyMs + shutdownWaitMs + outerMarginMs
 );
 
-// 터미널의 Ctrl+C와 창 닫힘은 서버와 같은 프로세스 그룹 전체에 간다. 내장 Postgres가 그 신호로 따로 멈추면
-// 서버가 정리하는 동안 연결이 끊긴다. 서버가 정리를 마치고 DB를 닫을 때까지 Postgres가 살아 있어야 한다.
+// 터미널의 Ctrl+C와 창 닫힘은 서버와 같은 프로세스 그룹 전체에 간다.
+// 내장 Postgres가 그 신호로 따로 멈추면 서버가 정리하는 동안 연결이 끊긴다.
 posix.each(["SIGINT", "SIGHUP"] as const)(
   "closes the embedded Postgres only after its own shutdown when the terminal sends %s to the whole group",
   async (signal) => {
-    // 임시 Postgres는 이 시험의 임시 폴더에 띄운다. 정리는 서버와 관찰한 Postgres의 끝을 확인한 뒤에만 그 폴더를 지운다.
     const temp = temporaryFolder();
     const leftover = observedPostgres();
     const child = startMain(
@@ -223,8 +205,6 @@ posix.each(["SIGINT", "SIGHUP"] as const)(
   childReadyMs + psWaitMs + shutdownWaitMs + outerMarginMs
 );
 
-// 시작하는 동안 온 멈춤 요청에도 서버가 띄운 내장 Postgres를 멈추고 끝난다. 남으면 다음 시작이 그 폴더를 못 쓴다.
-// 서버는 띄우지 않는다(시작 줄이 없다).
 it.each(stopRequests)(
   "stops the embedded Postgres it was starting when $name arrives during startup",
   async ({ ipc, send }) => {
@@ -257,12 +237,10 @@ it.each(stopRequests)(
     outerMarginMs
 );
 
-// 시작이 실패하면 그 사이 멈춤 요청이 왔어도 실패로 끝나야 서비스 관리자가 알 수 있다.
 // Postgres port 범위(1..65535) 밖의 번호는 initdb 뒤 Postgres 시작에서 반드시 실패한다.
 it.each(stopRequests)(
   "ends with a failure when the start fails after $name arrived during startup",
   async ({ ipc, send }) => {
-    // 폴더와 그 안에서 도는 것(서버·Postgres)은 시작 전에 소유자에 맡긴다.
     const home = testFolder();
     // 이 시험은 Postgres를 관찰하지 않는다. 그 끝의 증거는 서버 진단 전체다: 시작 실패 진단 하나뿐이면 제품이 시작 실패 뒤 Postgres를
     // 멈췄다(멈추지 못하면 그 진단이 따로 남는다). 시험이 그 진단을 확인하기 전에 끝나면 끝을 확인할 수 없어 폴더를 남긴다(fail closed).
@@ -281,7 +259,6 @@ it.each(stopRequests)(
     send(child);
     const { code } = await waitExit(child, shutdownWaitMs);
     expect(code, child.stderrText()).toBe(1);
-    // 끝난 뒤에도 출력이 남아 있을 수 있어, 출력이 닫힌 뒤에 진단 전체를 읽는다.
     await outputClosed(child);
     // 진단은 오류 문구(Postgres 로그가 섞임) 대신 원인 코드만 남긴다. 진단 전체가 이것뿐이면 시작 실패 뒤 Postgres 정리(`embedded.ts`가
     // 시작에 실패하면 멈추기를 시도하고 실패하면 진단으로 남김)가 실패하지 않은 것이다(CODING_STANDARDS.md 「제품 코드」의 정리 규칙).
@@ -294,7 +271,6 @@ it.each(stopRequests)(
   embeddedStartObservedMs + shutdownWaitMs + killWaitMs + outerMarginMs
 );
 
-// HTTP 서버가 시작하지 못하면 그 오류로 실패한다. 뒤이어 DB를 닫다 난 오류는 원래 오류를 덮지 않고 따로 남는다.
 it(
   "ends with the HTTP start error and records the database close failure when both fail",
   async () => {
@@ -305,7 +281,6 @@ it(
       "the port-taking server"
     );
     const { port } = taken.address() as { port: number };
-    // 결함이 실패시킨 닫기의 기록은 이 시험의 폴더에 남는다. 폴더는 만들기 전에 소유자에 맡기고, 서버의 끝을 확인한 뒤에만 지운다.
     const records = testFolder();
     const closeRecord = path.join(records, "failed-closes.txt");
     const child = startMain(
@@ -319,11 +294,10 @@ it(
     const { code } = await waitExit(child, failedStartExitMs);
     expect(code, child.stderrText()).toBe(1);
     expect(child.stderrText()).toContain("EADDRINUSE");
-    // 닫기 실패는 오류 문구 대신 원인 코드로 따로 남는다. 주입한 실패는 code가 없는 Error다.
+    // 주입한 실패는 code가 없는 Error다.
     expect(stderrLines(child)).toContain(
       "[server] closing the database after a failed start failed (Error)"
     );
-    // 그 실패는 이 시험의 DB를 닫은 pool 하나에서 났다.
     expect(readFileSync(closeRecord, "utf8")).toBe(
       `pool end ${external.url}\n`
     );
@@ -334,10 +308,7 @@ it(
   listenerListenMs + failedStartExitMs + outerMarginMs
 );
 
-// 정리가 멈추면 정해진 시한(BABOJUBOT_SHUTDOWN_TIMEOUT_MS)에 실패로 끝난다. 서버를 감싼 실행기(Playwright·Docker·
-// Kubernetes)는 그보다 긴 시한을 두어, 서버가 스스로 끝나며 내장 Postgres를 멈출 기회를 갖는다.
-// 멈춘 Postgres로 정리가 끝나지 않는 상황을 만든다. 서버가 끝난 뒤 다시 움직인 Postgres는 받은 정지 신호로 끝난다.
-// Postgres를 멈추는 SIGSTOP이 POSIX에만 있어 POSIX에서만 돈다. 멈춤 요청은 신호와 메시지 둘 다 같은 시한을 따른다.
+// 멈춘 Postgres로 정리가 끝나지 않게 만든다. Postgres를 멈추는 SIGSTOP이 POSIX에만 있어 POSIX에서만 돈다.
 const posixStopRequests = process.platform === "win32" ? [] : stopRequests;
 posix.each(posixStopRequests)(
   "ends with a failure at its configured shutdown deadline after $name and leaves no Postgres behind",
@@ -375,8 +346,6 @@ posix.each(posixStopRequests)(
     outerMarginMs
 );
 
-// 서버를 IPC 채널로 띄운 부모는 멈춤 메시지로 정리를 맡긴다(Windows에서도 정상 정리하는 길). 서버는 정리를 끝내고 0으로 끝나며
-// 임시 내장 Postgres를 멈추고 그 dataDir를 지운다. 임시 폴더(TMP)를 이 시험의 폴더로 바꿔 서버가 만든 임시 DB만 본다.
 it(
   "finishes its own shutdown on a stop request from the parent and leaves no temporary Postgres behind",
   async () => {
@@ -403,8 +372,7 @@ it(
     outerMarginMs
 );
 
-// 부모가 사라져 채널이 끊겨도 서버를 챙길 쪽이 없으므로 같은 정리를 하고 끝난다. 부모와 서버가 함께 강제로 끝나는 경우는
-// 정리할 기회가 없어 다음 시작이 남은 Postgres를 멈춘다(db/embedded.ts).
+// 부모와 서버가 함께 강제로 끝나는 경우는 정리할 기회가 없어 다음 시작이 남은 Postgres를 멈춘다(db/embedded.ts).
 it(
   "finishes its own shutdown when the parent's channel closes",
   async () => {
@@ -426,7 +394,7 @@ it(
   childReadyMs + psWaitMs + shutdownWaitMs + goneMs(goneWaitMs) + outerMarginMs
 );
 
-// 멈춤 요청이 겹쳐도(같은 메시지 여러 번, 신호와 메시지) 정리는 한 번이다. 두 번 닫으면 DB 연결 닫기가 오류를 낸다.
+// 두 번 닫으면 DB 연결 닫기가 오류를 낸다.
 it(
   "cleans up once when stop requests repeat",
   async () => {
@@ -443,8 +411,7 @@ it(
   childReadyMs + shutdownWaitMs + outerMarginMs
 );
 
-// 멈춤 메시지가 아닌 메시지로는 멈추지 않는다. 어떤 메시지가 요청인지는 단위 시험(src/stop-request.test.ts)이 정하고,
-// 여기서는 실제 채널로 받은 다른 메시지 뒤에도 API가 응답하고 마지막 멈춤 메시지로 정상 종료하는지 본다.
+// 어떤 메시지가 멈춤 요청인지는 src/stop-request.test.ts가 본다.
 it(
   "keeps serving after messages that are not a stop request",
   async () => {
@@ -477,8 +444,7 @@ it(
     outerMarginMs
 );
 
-// 정리 시한이 잘못 설정되면 시작하지 않고 설정 오류로 알린다. Node 타이머는 1ms 미만이나 2147483647ms 초과를
-// 1ms로 바꾸므로, 그대로 쓰면 첫 종료 신호에 정리가 바로 끊긴다.
+// Node 타이머는 1ms 미만이나 2147483647ms 초과를 1ms로 바꾸므로, 그대로 쓰면 첫 종료 신호에 정리가 바로 끊긴다.
 it.each(["-1", "0", "1.5", "Infinity", "2147483648", "soon"])(
   "refuses to start with the shutdown deadline %s",
   async (value) => {
@@ -486,7 +452,6 @@ it.each(["-1", "0", "1.5", "Infinity", "2147483648", "soon"])(
       DATABASE_URL: external.url,
       BABOJUBOT_SHUTDOWN_TIMEOUT_MS: value,
     });
-    // 설정을 읽다 던지고 끝난다. 끝나지 않으면 시한의 실패가 그대로 이 시험의 실패다.
     const { code } = await waitExit(child, shutdownWaitMs);
     expect(code, child.stderrText()).toBe(1);
     expect(child.stdoutText()).not.toContain("BaboJUBot server on");
@@ -505,21 +470,16 @@ type MainProcess = ChildProcess & {
   closed: Promise<void>;
   ready: () => Promise<void>;
   /**
-   * 이 서버를 끝내고 그 끝과 출력 닫힘을 확인한다. 서버마다 한 번만 하고 그 결과를 나눈다: 그 서버가 쓰는 폴더·DB의 정리와 시험
-   * 본문이 모두 같은 끝을 기다리고, 끄지 못한 실패는 한 번 원인과 함께 보인다. 그룹으로 띄운 서버는 그룹 전체를 끈다. 처음 부른 쪽의
-   * 기한(정리는 소유자가 준 것, 본문은 `killWaitMs`) 하나를 그 끝의 단계들이 나눠 쓴다.
+   * 서버마다 한 번만 끄고 그 결과를 나눈다: 폴더·DB의 정리와 시험 본문이 같은 끝을 기다리고, 끄지 못한 실패는 한 번 원인과 함께 보인다.
+   * 처음 부른 쪽의 기한(정리는 소유자가 준 것, 본문은 `killWaitMs`) 하나를 그 끝의 단계들이 나눠 쓴다.
    */
   stop: (deadline?: Deadline) => Promise<void>;
   /** 이 서버의 제품 폴더(BABOJUBOT_HOME). */
   home: string;
-  /** 가짜 docker가 받은 명령의 인수. 받은 차례대로다. */
   dockerCalls: () => unknown[];
 };
 
-/**
- * 부모 셸의 서버 설정이 테스트가 고른 환경을 이기지 않게 지운다. 서버가 읽는 설정은 `BABOJUBOT_*`와 아래 이름이다.
- * 목록으로 지우면 서버에 설정이 늘 때마다 빠진다. BABOJUBOT_HOME은 `startMain`이 서버마다 정한다.
- */
+/** 서버가 읽는 설정은 `BABOJUBOT_*`와 아래 이름이다. `BABOJUBOT_*`를 목록으로 지우면 서버에 설정이 늘 때마다 빠진다. */
 const serverSettings = [
   "DATABASE_URL",
   "HOST",
@@ -539,7 +499,6 @@ function inheritedEnv() {
   return env;
 }
 
-/** `ipc`면 부모와의 IPC 채널을 열어 띄운다(멈춤 메시지·채널 끊김 시험). `preload`는 서버보다 먼저 불러올 모듈이다. */
 function startMain(
   env: Record<string, string>,
   {
@@ -553,9 +512,8 @@ function startMain(
     : [main];
   const inherited = inheritedEnv();
   const home = env.BABOJUBOT_HOME ?? testFolder("babojubot-main-home-");
-  // 서버는 docker 클라이언트에 자기 환경을 넘기지 않고 Docker 설정 폴더(DOCKER_CONFIG)만 넘긴다. 서버마다 그 폴더를 따로 두어
-  // 가짜 docker에 이 서버의 주인 표식을 알리고, 가짜가 받은 명령을 그 폴더에서 읽는다. 폴더는 모든 끝(이 서버 포함)을 확인한 뒤에만
-  // 지운다. 끄지 못하면 폴더(가짜가 받은 명령의 기록)를 남기고 그 실패를 알린다.
+  // 서버는 docker 클라이언트에 자기 환경을 넘기지 않고 Docker 설정 폴더(DOCKER_CONFIG)만 넘긴다. 그래서 서버마다 그 폴더를 따로 두어
+  // 가짜 docker에 이 서버의 주인 표식을 알리고, 가짜가 받은 명령을 그 폴더에서 읽는다.
   const dockerConfig = owner.acquire(
     () => mkdtempSync(path.join(tmpdir(), "babojubot-fake-docker-")),
     "remove folder",
@@ -565,8 +523,6 @@ function startMain(
     path.join(dockerConfig, "fake-docker.json"),
     JSON.stringify({ owner: containerOwner(path.resolve(home)) })
   );
-  // 서버는 띄우기 전에 소유자에 맡긴다. 정리는 그 끝(`stop`)을 확인한 뒤에야 이 서버가 쓰는 폴더를 지우고, 그 시험의 DB는 이 서버를 끈
-  // 것을 확인한 뒤에만 지운다(소유자 정리).
   const server = owner.acquire(
     () => {
       const child = spawn(process.execPath, args, {
@@ -594,7 +550,6 @@ function startMain(
       child.stdoutText = () => stdout;
       child.stderrText = () => stderr;
       child.home = home;
-      // 시험이 실패하면 그때 이 서버의 종료 상태와 출력 끝을 남긴다. 대기 시한뿐 아니라 이 서버가 있는 모든 실패에서 남는다.
       onTestFailed(() => {
         console.error(
           `server ${child.pid} when the test failed (exit code ${child.exitCode}, signal ${child.signalCode}): stdout=${JSON.stringify(stdout.slice(-2000))} stderr=${JSON.stringify(stderr.slice(-2000))}`
@@ -609,14 +564,13 @@ function startMain(
           .split("\n")
           .filter((line) => line !== "")
           .map((line): unknown => JSON.parse(line));
-      // 정리(`stop`)가 늘 기다린다. 시작하자마자 spawn 오류로 거절돼도 그 전에 처리되지 않은 거절이 되지 않는다.
       child.exited = awaitedLater(
         new Promise<Exit>((resolve, reject) => {
           child.once("exit", (code, signal) => resolve({ code, signal }));
           child.once("error", reject);
         })
       );
-      // 출력(stdout·stderr)이 닫힌 때. 자식의 close 이벤트는 IPC 채널까지 세어 부모가 채널을 끊으면 오지 않을 수 있어 출력만 본다.
+      // 자식의 close 이벤트는 IPC 채널까지 세어 부모가 채널을 끊으면 오지 않을 수 있어 출력(stdout·stderr)만 본다.
       child.closed = Promise.all(
         [child.stdout!, child.stderr!].map(
           (stream) =>
@@ -626,7 +580,6 @@ function startMain(
             })
         )
       ).then(() => {});
-      // 시작 줄은 기다리는 시험만 본다. 일찍 끝나는 것을 확인하는 시험은 종료(exited)를 본다.
       let ready: Promise<void> | undefined;
       child.ready = () =>
         (ready ??= waitForReady(
@@ -634,7 +587,6 @@ function startMain(
           () => stdout,
           () => stderr
         ));
-      // 서버의 끝은 한 작업이 맡는다. 이 서버가 쓰는 폴더와 그 시험의 DB는 그 끝을 기다린 뒤에 정리한다.
       let ending: Promise<void> | undefined;
       child.stop = (deadline) =>
         (ending ??= deadline
@@ -652,7 +604,7 @@ function startMain(
   return server;
 }
 
-/** 시작 줄이 나올 때까지 기다린다. stdout은 끝까지 읽어 둔다(멈추면 서버의 쓰기가 막힌다). */
+/** stdout은 끝까지 읽어 둔다(멈추면 서버의 쓰기가 막힌다). */
 function waitForReady(
   child: MainProcess,
   stdout: () => string,
@@ -696,29 +648,21 @@ function waitForReady(
     child.stdout!.on("data", onData);
     child.once("exit", onExit);
     child.once("error", onError);
-    // 기다리기 전에 이미 나온 시작 줄과 이미 끝난 자식도 본다.
     onData();
     if (child.exitCode !== null || child.signalCode !== null)
       onExit(child.exitCode, child.signalCode);
   });
 }
 
-/** 서버가 stderr에 남긴 줄. */
 function stderrLines(child: MainProcess) {
   return child.stderrText().split(/\r?\n/);
 }
 
-/** 이미 붙여 둔 종료 관찰을 시한 안에서 기다린다. 시한은 기다리기 시작할 때부터 센다. */
 function waitExit(child: MainProcess, ms: number): Promise<Exit> {
   return within(child.exited, ms, `server ${child.pid} did not exit`);
 }
 
-/**
- * 자식이 살아 있으면 끝내고, 이미 끝났으면 그 종료를 기다린다. 그룹으로 띄운 서버는 아직 거두지 않았으면 그룹 전체를 끄고, 끝난 뒤
- * 그룹에 남은 프로세스가 없는지 본다(남았으면 끄지 않고 그 그룹과 함께 알린다). 종료·출력 닫힘·그룹 비움은 저마다 상한을 두지 않고
- * 기한 하나(`deadline`)를 나눠 쓴다: 그 합이 정리의 상한을 넘지 못하고, 시한이 지나면 그때 기다리던 단계가 실패에 남는다(#286 PR
- * 3b-3b-2 외부 리뷰 4회차 STD-1-R4).
- */
+/** 끝난 뒤 그룹에 남은 프로세스가 있으면 끄지 않고 그 그룹과 함께 알린다. */
 async function endServer(
   child: MainProcess,
   { group }: { group: boolean },
@@ -728,7 +672,7 @@ async function endServer(
     if (group) signalGroup(child, "SIGKILL");
     else child.kill("SIGKILL");
   }
-  // 끝을 확인한다. 종료 관찰이 `error`로 끝나면(띄우지 못함, 신호를 보내지 못함) 확인하지 못한 것으로 알린다.
+  // 종료 관찰이 `error`로 끝나면(띄우지 못함, 신호를 보내지 못함) 확인하지 못한 것으로 알린다.
   await deadline.within(child.exited, `server ${child.pid} to exit`);
   // 폴더를 지우기 전에 stdio 닫힘까지 확인한다.
   await deadline.within(
@@ -738,7 +682,7 @@ async function endServer(
   if (group) await groupEnded(child, deadline);
 }
 
-/** 서버의 출력(stdout·stderr)이 닫혔다. 끝난 뒤에도 남은 출력이 있을 수 있어, 출력 전체를 읽거나 폴더를 지우기 전에 기다린다. */
+/** 끝난 뒤에도 남은 출력이 있을 수 있어, 출력 전체를 읽기 전에 기다린다. */
 const outputClosed = (child: MainProcess) =>
   within(
     child.closed,
@@ -746,21 +690,61 @@ const outputClosed = (child: MainProcess) =>
     `server ${child.pid} did not close its output`
   );
 
+type PathWaitDetail =
+  | {
+      code: "SERVER_ENDED";
+      target: string;
+      exitCode: number | null;
+      signal: NodeJS.Signals | null;
+      stderr: string;
+    }
+  | { code: "NOT_APPEARED"; target: string; ms: number; stderr: string };
+
+function pathWaitMessage(detail: PathWaitDetail) {
+  switch (detail.code) {
+    case "SERVER_ENDED":
+      return `server ended before ${detail.target} appeared (code ${detail.exitCode}, signal ${detail.signal}): ${detail.stderr}`;
+    case "NOT_APPEARED":
+      return `${detail.target} did not appear in ${detail.ms}ms: ${detail.stderr}`;
+  }
+}
+
+/** `waitForPath`의 실패. 어느 쪽이든 그때까지의 서버 stderr를 싣는다. */
+class PathWaitFailure extends Error {
+  override readonly name = "PathWaitFailure";
+  readonly code: PathWaitDetail["code"];
+  readonly detail: PathWaitDetail;
+  constructor(detail: PathWaitDetail) {
+    super(pathWaitMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 async function waitForPath(child: MainProcess, target: string) {
   await pollUntil(
     () => {
       if (existsSync(target)) return true;
       if (child.exitCode !== null || child.signalCode !== null)
-        throw new Error(
-          `server ended before ${target} appeared (code ${child.exitCode}, signal ${child.signalCode}): ${child.stderrText()}`
-        );
+        throw new PathWaitFailure({
+          code: "SERVER_ENDED",
+          target,
+          exitCode: child.exitCode,
+          signal: child.signalCode,
+          stderr: child.stderrText(),
+        });
       return undefined;
     },
     {
       timeoutMs: embeddedStartObservedMs,
       intervalMs: 10,
-      timedOut: () =>
-        `${target} did not appear in ${embeddedStartObservedMs}ms: ${child.stderrText()}`,
+      expired: () =>
+        new PathWaitFailure({
+          code: "NOT_APPEARED",
+          target,
+          ms: embeddedStartObservedMs,
+          stderr: child.stderrText(),
+        }),
     }
   );
 }
@@ -778,38 +762,29 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
 }
 
 /**
- * 거둔 서버의 그룹에 남은 프로세스가 없다. 구성원이 하나라도 살아 있으면 그 그룹 번호는 이 그룹이므로 신호 0으로 본다. 신호는 보내지
- * 않는다. macOS는 거두기 전의 프로세스만 남은 그룹에 EPERM으로 답해(`processAlive`가 원인과 함께 던짐) 그것만 "아직 있음"으로 보고
- * 다시 본다. 그 밖의 실패는 확인하지 못한 것이라 다시 묻지 않고 그 실패로 끝난다(`pollUntil`).
+ * 거둔 서버의 그룹에 남은 프로세스가 없다. 구성원이 하나라도 살아 있으면 그 그룹 번호는 이 그룹이므로 신호 0으로 본다.
+ * macOS는 거두기 전의 프로세스만 남은 그룹에 EPERM으로 답해(`processAlive`가 원인과 함께 던짐) 그것만 아직 있음으로 보고 다시 본다.
  */
 async function groupEnded(child: ChildProcess, deadline: Deadline) {
-  await deadline.within(
-    pollUntil(
-      () => {
-        try {
-          return processAlive(-child.pid!) ? undefined : true;
-        } catch (error) {
-          if (
-            process.platform === "darwin" &&
-            hasErrorCode("EPERM")((error as Error).cause)
-          )
-            return undefined;
-          throw error;
-        }
-      },
-      {
-        // 다시 보기의 상한은 서버의 끝이 나눠 쓰는 기한의 남은 몫이다.
-        timeoutMs: deadline.remainingMs(),
-        intervalMs: 20,
-        timedOut: () =>
-          `the process group of server ${child.pid} still has members after the server ended`,
+  await pollWithin(
+    deadline,
+    `the process group of server ${child.pid} to empty`,
+    () => {
+      try {
+        return processAlive(-child.pid!) ? undefined : true;
+      } catch (error) {
+        if (
+          process.platform === "darwin" &&
+          hasErrorCode("EPERM")((error as Error).cause)
+        )
+          return undefined;
+        throw error;
       }
-    ),
-    `the process group of server ${child.pid} to empty`
+    },
+    { intervalMs: 20 }
   );
 }
 
-/** 이 시험의 폴더. 만들기 전에 소유자에 맡기고, 모든 끝(그 안에서 돈 서버·Postgres)을 확인한 뒤에만 지운다. */
 function testFolder(prefix = "babojubot-main-test-") {
   return owner.acquire(
     () => mkdtempSync(path.join(tmpdir(), prefix)),
@@ -818,14 +793,13 @@ function testFolder(prefix = "babojubot-main-test-") {
   );
 }
 
-/** 서버의 임시 폴더. 임시 내장 Postgres(`openEphemeralDatabase`)는 이 안에 dataDir를 만든다. */
+/** 서버의 임시 폴더(TMP)를 이 시험의 폴더로 바꿔, 서버가 만든 임시 내장 Postgres의 dataDir만 본다. */
 function temporaryFolder() {
   const dir = testFolder("babojubot-main-tmp-");
   // Node는 POSIX에서 TMPDIR, Windows에서 TEMP·TMP를 읽는다.
   return { dir, env: { TMPDIR: dir, TEMP: dir, TMP: dir } };
 }
 
-/** 준비된 서버가 임시 폴더에 띄운 임시 내장 Postgres 하나를 찾는다. */
 function temporaryPostgres(temp: string): ObservedPostgres {
   const dirs = temporaryPostgresEntries(temp).filter(
     (name) => !name.endsWith(".owner")
@@ -849,7 +823,7 @@ function observePostgres(pid: number): ObservedPostgres {
   return { pid, started, ended: false };
 }
 
-/** 그 dataDir의 잠금 파일에 적힌 Postgres. 읽기와 관찰 사이에 기다림이 없다. */
+/** 잠금 파일 읽기와 관찰 사이에 기다림이 없다. */
 function lockedPostgres(dataDir: string): ObservedPostgres {
   return observePostgres(
     reportedPid(
@@ -881,7 +855,7 @@ function signalPostgres(postgres: ObservedPostgres, signal: NodeJS.Signals) {
   return killUnlessGone(postgres.pid, signal);
 }
 
-/** 임시 내장 Postgres가 임시 폴더에 남기는 항목(dataDir와 그 주인 기록 `.owner`). 정상 정지 뒤에는 없다. */
+/** 임시 내장 Postgres가 임시 폴더에 남기는 항목: dataDir와 그 주인 기록 `.owner`. */
 function temporaryPostgresEntries(temp: string) {
   return readdirSync(temp).filter((name) => name.startsWith("babojubot-pg-"));
 }
@@ -891,29 +865,23 @@ function temporaryPostgresEntries(temp: string) {
  * 남을 수 있어(Windows는 완전히 끝날 때까지 살아 있다고 답함) 짧은 시한 안에서 기다린다.
  */
 async function expectGone(postgres: ObservedPostgres, timeout = goneWaitMs) {
-  // 확인이 실패하면(`ps`·신호 0을 읽지 못함) 다시 묻지 않고 그 실패로 끝난다(`pollUntil`).
   await pollUntil(() => (running(postgres) ? undefined : true), {
     timeoutMs: timeout,
     intervalMs: 20,
-    timedOut: () => `Postgres ${postgres.pid} did not end within ${timeout}ms`,
+    expired: () =>
+      new TimeoutFailure(`Postgres ${postgres.pid} did not end`, timeout),
   });
   postgres.ended = true;
 }
 
-/**
- * 서버가 띄울 Postgres의 끝. 서버를 띄우기 전에 소유자에 맡긴다(정리는 역순이라 서버의 끝 뒤에 돌고, 폴더는 그 뒤에 지운다). 관찰한
- * Postgres는 `leftover.postgres`에 넣는다. 관찰하지 못하면 끝을 확인할 수 없어 폴더를 남기고 실패한다(`stopLeftover`).
- */
+/** 서버보다 먼저 맡겨 정리가 서버의 끝 뒤에 돌도록 서버를 띄우기 전에 부른다. 관찰한 Postgres는 `leftover.postgres`에 넣는다. */
 function observedPostgres() {
   const leftover: { postgres?: ObservedPostgres } = {};
   owner.own(() => stopLeftover(leftover.postgres), "the observed Postgres");
   return leftover;
 }
 
-/**
- * 시험이 끝남을 확인하지 못한 Postgres만 끝내고, 끝난 것을 확인한다. 그 뒤에야 폴더를 지운다. 확인한 뒤에는 그 번호를 다시 보지
- * 않는다(다른 프로세스가 썼을 수 있다).
- */
+/** 시험이 끝남을 확인한 뒤에는 그 번호를 다시 보지 않는다(다른 프로세스가 썼을 수 있다). */
 async function stopLeftover(postgres: ObservedPostgres | undefined) {
   // 관찰하지 못한 Postgres는 같은 프로세스인지 알 근거가 없어 끄지도, 끝났다고 보지도 않는다. 폴더를 남기고 실패한다(fail closed).
   if (!postgres)

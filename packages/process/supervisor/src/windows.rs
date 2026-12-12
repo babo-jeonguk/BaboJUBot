@@ -1,13 +1,4 @@
-//! Windows (#205, #262, #268). Windows has no process groups: once a program ends, nothing finds what it left. The supervisor starts
-//! the program already inside a new job object that ends every process in it when the job closes, and only this supervisor holds the
-//! job, so the job also closes (and ends the tree) when the supervisor is killed. Programs in the job cannot leave it.
-//!
-//! Command line: `<this program> <application path, hex of UTF-8> <program command line, passed on verbatim>`. The server resolves
-//! the program and builds its command line as cross-spawn does (`.cmd` files through cmd.exe included), so nothing is re-quoted here.
-//!
-//! The control channel is the fourth handle that Node.js (libuv) passes in the C runtime's handle table (`stdio[3]`). The program
-//! inherits only the standard handles (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), and once it runs the supervisor closes its own copies,
-//! so the program's output closes when the program's tree closes it.
+//! Windows has no process groups (nothing finds what an ended program left), so the program runs in a job object.
 
 use crate::attempt;
 use crate::protocol::{self, Channel, Exit, Read, StopResult, Termination, Tree};
@@ -187,8 +178,8 @@ fn decode_hex(text: &[u16]) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// Splits `<this program> <hex> <rest>` without unquoting the rest, so the program gets the exact command line the server built.
-/// Both are given back NUL-terminated.
+/// Splits `<this program> <application path as UTF-8 hex> <rest>` without unquoting the rest, so the program gets the
+/// exact command line the server built.
 fn arguments() -> Result<(Vec<u16>, Vec<u16>), StartFailure> {
     // SAFETY: GetCommandLineW returns a NUL-terminated string that lives as long as the process.
     let line: Vec<u16> = unsafe {
@@ -239,8 +230,7 @@ fn arguments() -> Result<(Vec<u16>, Vec<u16>), StartFailure> {
     Ok((application, command_line))
 }
 
-/// A job object that ends its programs when it closes. The handle is not inheritable and the job has no name, so only this program
-/// holds it. No breakaway flag: programs in the job cannot leave it.
+/// Unnamed and not inheritable, so only this program holds the job; with no breakaway flag, nothing in it can leave.
 fn kill_on_close_job() -> Result<HANDLE, StartFailure> {
     // SAFETY: null attributes and name.
     let job = unsafe { CreateJobObjectW(null(), null()) };
@@ -274,7 +264,6 @@ fn kill_on_close_job() -> Result<HANDLE, StartFailure> {
     Ok(job)
 }
 
-/// The supervisor's standard handles, each once, made inheritable: the only handles the program inherits.
 fn standard_handles() -> Vec<HANDLE> {
     let mut handles: Vec<HANDLE> = Vec::new();
     for which in STANDARD {
@@ -297,7 +286,6 @@ fn standard_handles() -> Vec<HANDLE> {
     handles
 }
 
-/// The process attribute list for the start: the job to start in, and the handles to inherit.
 struct Attributes {
     // usize elements keep the list pointer-aligned.
     buffer: Vec<usize>,
@@ -417,8 +405,8 @@ impl Job {
         Ok(accounting.ActiveProcesses)
     }
 
-    /// The job counts a process out before the process's handle is signalled, so an emptied job does not yet mean the program's end
-    /// can be read. Waits for the handle within the limit.
+    /// The job counts a process out before the process's handle is signalled, so an emptied job does not yet mean the
+    /// program's end can be read.
     fn wait_for_program(&self) -> StopResult {
         let limit = protocol::END_LIMIT.as_millis() as u32;
         // SAFETY: valid handle.
@@ -432,13 +420,9 @@ impl Job {
     }
 }
 
-/// The system calls a stop makes on the job, kept apart from the stop's order (`end_job`) so that order can be tested without a job.
 trait JobReach {
-    /// Ends everything in the job.
     fn terminate(&self) -> Result<(), String>;
-    /// How many processes of the job still run.
     fn active(&self) -> Result<usize, String>;
-    /// Waits, within a limit, until the program's end can be read.
     fn wait_for_program(&self) -> StopResult;
 }
 
@@ -463,8 +447,6 @@ impl JobReach for Job {
     }
 }
 
-/// Ends everything in the job and waits, within `limit`, until nothing in it runs and the program's end can be read. A failed end
-/// does not skip the wait: whether the job emptied is still what tells. A failed read is tried again until the limit.
 fn end_job(reach: &impl JobReach, limit: Duration) -> StopResult {
     let mut failures = attempt::Failures::default();
     failures.note(reach.terminate());
@@ -478,8 +460,8 @@ fn end_job(reach: &impl JobReach, limit: Duration) -> StopResult {
     }
 }
 
-/// The process a run's record kept (its supervisor; before the supervisor, its job launcher), held by a handle so that what is checked
-/// and what is ended is that very process (#268 PR 2). Ending it closes the job it holds, and the job ends the run's tree.
+/// The run's recorded process, held by a handle so the process checked is the one ended.
+/// Ending it closes the job it holds, and the job ends the run's tree.
 struct Recorded {
     process: HANDLE,
 }
@@ -520,17 +502,13 @@ fn creation_time(process: HANDLE) -> Option<u64> {
     Some((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
 }
 
-/// This supervisor's own creation time, reported in its first message for the restart recovery's record.
 fn own_start() -> Option<u64> {
     // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
     creation_time(unsafe { GetCurrentProcess() })
 }
 
-/// The system calls that end a recorded process, kept apart from their order (`end_recorded`) so that order can be tested.
 trait RecordedReach {
-    /// When the process was created, in 100-nanosecond intervals since 1601 (what the supervisor reported and the record keeps).
     fn created(&self) -> Result<u64, String>;
-    /// Whether it has ended, waiting at most `limit`.
     fn ended_within(&self, limit: Duration) -> bool;
     fn terminate(&self) -> Result<(), String>;
 }
@@ -564,8 +542,6 @@ impl RecordedReach for Recorded {
     }
 }
 
-/// Ends the recorded process when it is still the one created at `start`, and checks within `limit` that it ended. Another process
-/// with its id now, or one that already ended, is left alone. A failed end does not skip the check.
 fn end_recorded(reach: &impl RecordedReach, start: u64, limit: Duration) -> StopResult {
     if reach.created()? != start || reach.ended_within(Duration::ZERO) {
         return Ok(());
@@ -606,7 +582,7 @@ fn start() -> Result<Job, StartFailure> {
     // SAFETY: a zeroed structure is valid.
     let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    // Hidden like Node.js's windowsHide (SW_HIDE is 0), with this supervisor's standard handles.
+    // Hidden like Node.js's windowsHide (SW_HIDE is 0).
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     startup.StartupInfo.wShowWindow = 0;
     // SAFETY: GetStdHandle has no memory effects.
@@ -661,8 +637,6 @@ fn start() -> Result<Job, StartFailure> {
     })
 }
 
-/// Closes the supervisor's own standard handles, each once: the program holds its own copies, and the output closes when its tree
-/// closes it.
 fn release_standard_handles() {
     let mut closed: Vec<HANDLE> = Vec::new();
     for which in STANDARD {
@@ -698,7 +672,6 @@ pub fn run() -> i32 {
     let start_request = match protocol::read_start(&mut control, &NoTermination) {
         protocol::StartRequest::Start(start) => start,
         protocol::StartRequest::Clean(clean) => {
-            // Windows ends a run with its job object; no marker search runs here.
             if clean.marker.is_some() {
                 control.write_message(
                     "failed: Windows has no marker cleanup; the job object ends the tree",
@@ -750,8 +723,6 @@ pub fn run() -> i32 {
     protocol::supervise(&mut control, &mut job, &NoTermination, start_request)
 }
 
-/// The job stop's order with an end and reads that fail (#274 external review 3, STD-4): neither may skip the wait for the job to
-/// empty, and a failed read tells nothing about whether it emptied.
 #[cfg(test)]
 mod stop_tests {
     use super::{JobReach, end_job};
@@ -759,7 +730,6 @@ mod stop_tests {
     use std::cell::Cell;
     use std::time::Duration;
 
-    /// A job whose processes end after `runs_for` reads, or at once when the end works. `failed_reads` reads fail first.
     struct Fake {
         end_works: bool,
         runs_for: Cell<usize>,
@@ -847,7 +817,6 @@ mod stop_tests {
     }
 }
 
-/// The order of ending a recorded process (#268 PR 2): only the process created at the recorded time is ended, and its end is checked.
 #[cfg(test)]
 mod recorded_tests {
     use super::{RecordedReach, end_recorded};

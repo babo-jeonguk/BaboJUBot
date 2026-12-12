@@ -1,10 +1,3 @@
-// 저장소의 JS(개발 스크립트·agent 도구·가짜 프로그램·시험의 JS·뿌리 설정)를 타입 검사한다(#270 PR 3a). 대상은 JS 검사(checkJs)를 켠
-// tsconfig이고 저장소의 tsconfig(isTypeScriptConfig)에서 찾는다: 목록을 손으로 두지 않아 새 tsconfig도 빠지지 않는다. 저장소의 JS가
-// 파일마다 정확히 그중 하나에 드는지도 이 검사가 본다(ownershipProblems). 패키지·앱은 tsconfig.js.json 하나가 폴더를 고르지 않고 전체를
-// 덮어, 새 폴더의 JS도 빠지지 않는다.
-// JS를 .ts로 옮기면 그 영역은 엄격 설정을 받는다(패키지는 패키지 typecheck, 패키지 밖은 tsconfig.tools.json의 pnpm typecheck:tools).
-// pnpm typecheck가 패키지 typecheck 뒤에 부르므로 CI(ci / typecheck)와 완료 검사가 돌리고, verify:changed는 코드 파일이나 이 검사가 읽는
-// 설정(configInputs)이 바뀌면 돌린다(#270 PR 3a-2).
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -29,15 +22,10 @@ export function readConfig(file) {
   return parsed;
 }
 
-/**
- * 이 검사가 tsconfig로 읽는 파일인가: 파일 이름에 `tsconfig`가 들고 `.json`으로 끝난다(`tsconfig.js.json`, `alternate-tsconfig.json`).
- * verify:changed가 JS 검사를 계획할 때도 이 판정을 쓴다.
- */
 export function isTypeScriptConfig(file) {
   return path.posix.matchesGlob(path.posix.basename(file), "*tsconfig*.json");
 }
 
-/** 저장소 기준 `/` 경로. */
 const relative = (root, file) =>
   path.relative(root, file).replaceAll("\\", "/");
 
@@ -59,8 +47,8 @@ function repositoryFiles(root) {
 }
 
 /**
- * JS 검사를 켠 저장소의 tsconfig(저장소 기준 경로)와 그 설정. 설정은 패키지 전체를 덮으므로, 설정이 고른 파일 중 git이
- * 무시하는 파일(빌드 결과 `dist`, Rust `target`, 내려받은 모듈)은 뺀다. 폴더를 하나씩 적어 빼면 새 빌드 폴더가 다시 들어온다.
+ * 설정은 패키지 전체를 덮으므로 git이 무시하는 파일(빌드 결과 `dist`, Rust `target`, 내려받은 모듈)은 뺀다.
+ * 폴더를 하나씩 적어 빼면 새 빌드 폴더가 다시 들어온다.
  */
 export function javaScriptConfigs(root = repository) {
   const files = repositoryFiles(root);
@@ -80,13 +68,8 @@ export function javaScriptConfigs(root = repository) {
     }));
 }
 
-/** TypeScript가 JS로 읽는 형식인가. 새 JS 금지(scripts/javascript-files.ts)와 같은 판정이다. */
 export { isJavaScript };
 
-/**
- * 이 검사가 읽는 설정 파일(저장소 기준 경로): 저장소의 tsconfig와 그 설정이 `extends`로 읽는 파일. 이 중 하나가 바뀌면 JS 검사 결과가
- * 달라질 수 있다(verify:changed).
- */
 export function configInputs(root = repository) {
   const inputs = new Set();
   for (const file of repositoryFiles(root).filter(isTypeScriptConfig)) {
@@ -101,11 +84,6 @@ export function configInputs(root = repository) {
   return inputs;
 }
 
-/**
- * 저장소의 JS 파일마다 JS 검사를 켠 설정이 정확히 하나 맡는지. 어느 설정에도 들지 않은 파일(TypeScript가 같은 폴더의 같은 이름
- * 다른 형식 JS와 함께 두지 않아 뺀 파일 포함)과 둘 이상에 든 파일마다 문제 한 줄을 돌려준다. 파일마다 센다: 한 집합으로 합치면 두
- * 설정에 든 파일도 "들었음"으로 통과한다.
- */
 export function ownershipProblems(root = repository) {
   const javaScript = repositoryFiles(root).filter(isJavaScript);
   /** @type {Map<string, string[]>} JS 파일마다 그 파일을 고른 설정 */
@@ -128,8 +106,8 @@ export function ownershipProblems(root = repository) {
 }
 
 /**
- * 설정마다 그 설정에 든 JS 파일의 타입 검사 진단. 같은 프로그램의 TypeScript 파일은 패키지 typecheck가 엄격 설정으로 검사하므로 여기서는
- * 보지 않는다(암시적 any를 끄면 TypeScript의 빈 배열 추론이 달라져, 엄격 설정에서 맞는 코드도 다르게 읽힌다).
+ * 같은 프로그램의 TypeScript 파일은 패키지 typecheck가 엄격 설정으로 보므로 여기서는 보지 않는다(암시적 any를 끄면
+ * TypeScript의 빈 배열 추론이 달라져, 엄격 설정에서 맞는 코드도 다르게 읽힌다).
  */
 export function diagnosticsOf(root = repository) {
   return javaScriptConfigs(root).map(({ file, parsed }) => {

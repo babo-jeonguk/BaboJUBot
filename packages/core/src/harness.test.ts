@@ -1,4 +1,7 @@
-import type { InstructionCopy, LifecycleStage } from "@babojubot/contracts";
+import {
+  type InstructionCopy,
+  type LifecycleStage,
+} from "@babojubot/contracts";
 import { describe, expect, it } from "vitest";
 import {
   decodeInstructionText,
@@ -6,6 +9,7 @@ import {
   instructionsBundleVersion,
   parseSkillFrontmatter,
   planInstructionEdit,
+  SkillFrontmatterRefused,
 } from "./harness.ts";
 
 const bundle = {
@@ -63,14 +67,22 @@ describe("parseSkillFrontmatter", () => {
   });
 
   it("rejects a missing frontmatter, a bad name or an empty description", () => {
-    for (const text of [
-      "# 본문만\n",
-      "---\nname: Record_Node\ndescription: x\n---\n",
-      "---\nname: a--b\ndescription: x\n---\n",
-      "---\nname: ok\ndescription:\n---\n",
-      "---\nname: ok\ndescription: x\n",
-    ])
-      expect(() => parseSkillFrontmatter(text), text).toThrow();
+    for (const name of ["Record_Node", "a--b"])
+      expect(
+        rejectedIssues(() =>
+          parseSkillFrontmatter(`---\nname: ${name}\ndescription: x\n---\n`)
+        ),
+        name
+      ).toEqual([{ code: "invalid_format", path: [] }]);
+    for (const [text, code] of [
+      ["# 본문만\n", "frontmatter_missing"],
+      ["---\nname: ok\ndescription:\n---\n", "description_length"],
+      ["---\nname: ok\ndescription: x\n", "frontmatter_unclosed"],
+    ] as const)
+      expect(
+        frontmatterRefusal(() => parseSkillFrontmatter(text)),
+        text
+      ).toEqual({ code });
   });
 });
 
@@ -79,9 +91,17 @@ describe("decodeInstructionText", () => {
     expect(decodeInstructionText(new TextEncoder().encode("한글 ✓"))).toBe(
       "한글 ✓"
     );
-    expect(() =>
-      decodeInstructionText(new Uint8Array([0x61, 0xff, 0x62]))
-    ).toThrow();
+    expect(
+      decodingFailure(() =>
+        decodeInstructionText(new Uint8Array([0x61, 0xff, 0x62]))
+      )
+    ).toEqual({ code: "ERR_ENCODING_INVALID_ENCODED_DATA" });
+  });
+
+  it("keeps a byte order mark as content, so it counts toward the bundle version", () => {
+    expect(
+      decodeInstructionText(new Uint8Array([0xef, 0xbb, 0xbf, 0x61]))
+    ).toBe("\uFEFFa");
   });
 });
 
@@ -222,3 +242,48 @@ describe("planInstructionEdit", () => {
     ).toBe("object");
   });
 });
+
+/** 이름 schema가 거절한 issue의 code·path. 글은 zod 판의 문구라 보지 않는다. 던지지 않거나 다른 실패면 던진다. */
+function rejectedIssues(run: () => unknown) {
+  try {
+    run();
+  } catch (failure) {
+    if (
+      failure instanceof Error &&
+      failure.name === "ZodError" &&
+      "issues" in failure &&
+      Array.isArray(failure.issues)
+    )
+      return failure.issues.map((issue: unknown) =>
+        issue instanceof Object && "code" in issue && "path" in issue
+          ? { code: issue.code, path: issue.path }
+          : issue
+      );
+    throw failure;
+  }
+  throw new Error("nothing was thrown");
+}
+
+/** Node의 `TextDecoder`가 거절한 code. 글은 Node 판의 문구라 보지 않는다. 던지지 않거나 다른 실패면 던진다. */
+function decodingFailure(run: () => unknown) {
+  try {
+    run();
+  } catch (failure) {
+    if (failure instanceof TypeError && "code" in failure)
+      return { code: failure.code };
+    throw failure;
+  }
+  throw new Error("nothing was thrown");
+}
+
+/** SKILL.md frontmatter를 거절한 code. 던지지 않거나 다른 실패면 던진다. */
+function frontmatterRefusal(run: () => unknown) {
+  try {
+    run();
+  } catch (failure) {
+    if (failure instanceof SkillFrontmatterRefused)
+      return { code: failure.code };
+    throw failure;
+  }
+  throw new Error("nothing was thrown");
+}

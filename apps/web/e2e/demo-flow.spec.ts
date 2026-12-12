@@ -8,7 +8,6 @@ import {
 } from "./support/organization.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-/** 레일의 Inbox 버튼으로 Inbox 패널을 연다. 이미 열려 있으면 그대로 둔다(버튼은 여닫기). */
 async function openInbox(page: Page) {
   const button = page
     .getByRole("navigation", { name: "연구 조직" })
@@ -19,8 +18,7 @@ async function openInbox(page: Page) {
 
 const runs = { timeout: 20_000 };
 
-// CONTRIBUTING.md 데모 시나리오의 손 조작 순서와 같은 판 1 데모 시나리오를 대시보드에서 처음부터 끝까지 누른다.
-// 주요 사용자 행동은 모두 화면으로 하고, 조회 API는 쓰지 않는다.
+// CONTRIBUTING.md 데모 시나리오의 손 조작 순서와 같다. 주요 사용자 행동은 모두 화면으로 하고, 조회 API는 쓰지 않는다.
 test("the demo scenario walks one organization from creation with a goal through the initial approval, worker results, pause and resume, a worker approval and the result review to final completion", async ({
   page,
   context,
@@ -40,7 +38,6 @@ test("the demo scenario walks one organization from creation with a goal through
   const decision = page.getByRole("region", { name: "결정" });
   const controls = page.getByRole("region", { name: "조직 제어" });
   const main = page.getByRole("main");
-  // 승인 결과를 다른 탭의 작업 목록이 새로고침 없이 따라오는지 본다. 작업 결과를 확인하면 닫는다.
   const watcher = await context.newPage();
   let orgId = "";
   const orgPath = (path: string) => `/orgs/${orgId}${path}`;
@@ -178,7 +175,7 @@ test("the demo scenario walks one organization from creation with a goal through
       .getByRole("region", { name: "승인 정책" })
       .getByRole("checkbox", { name: /작업자 추가/ });
     await expect(policy).not.toBeChecked();
-    // 저장 확정은 서버의 성공 응답이다. `저장하는 중…`이 없다는 것은 저장을 시작하기 전에도 참이라 확정이 아니다(#215).
+    // 저장 확정은 서버의 성공 응답이다. `저장하는 중…`이 없다는 것은 저장을 시작하기 전에도 참이라 확정이 아니다.
     const saved = awaitedLater(
       page.waitForResponse(
         (res) =>
@@ -188,7 +185,6 @@ test("the demo scenario walks one organization from creation with a goal through
     );
     await policy.check();
     expect((await saved).ok()).toBe(true);
-    // 다시 불러와도 켜져 있으면 서버에 저장된 값이다.
     await page.reload();
     await expect(policy).toBeChecked();
   });
@@ -286,7 +282,6 @@ test("the demo scenario walks one organization from creation with a goal through
     await expect(decision.getByRole("button")).toHaveCount(0);
     await expect(stageLink("최종 완료")).toBeVisible();
 
-    // 이 조직의 Inbox에는 더 결정할 것이 없다.
     await openInbox(page);
     const panel = page.getByRole("complementary", { name: "Inbox" });
     await panel.getByRole("button", { name: "현재 조직" }).click();

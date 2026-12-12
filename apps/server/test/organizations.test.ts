@@ -2,16 +2,19 @@ import {
   eventListSchema,
   organizationDetailSchema,
 } from "@babojubot/contracts";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { serveTest, serverTestMs, type ServedTest } from "./support.ts";
+import {
+  EventStreamFailure,
+  serveTest,
+  serverTestMs,
+  type ServedTest,
+} from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const goal = "음성 인식 오류율을 절반으로 줄인다";
 
-/** 시험 서버 하나에 묶은 조직 만들기 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const create = async (
     name: string,
@@ -219,15 +222,18 @@ describe("Event stream scopes", () => {
     "refuses to subscribe to an unknown organization",
     async () => {
       const t = await serveTest(owner);
+      const notFound = failureOf(EventStreamFailure, {
+        detail: { code: "UPGRADE_REFUSED", status: 404 },
+      });
       await expect(
         t.subscribe({
           kind: "organization",
           organizationId: crypto.randomUUID(),
         })
-      ).rejects.toThrow(/404/);
+      ).rejects.toEqual(notFound);
       await expect(
         t.subscribe({ kind: "organization", organizationId: "nope" })
-      ).rejects.toThrow(/404/);
+      ).rejects.toEqual(notFound);
     },
     serverTestMs(2)
   );
@@ -238,8 +244,12 @@ describe("Event stream scopes", () => {
       const t = await serveTest(owner);
       await expect(
         t.subscribe({ kind: "all" }, { origin: "http://evil.example" })
-      ).rejects.toThrow(/403/);
-      // 같은 출처는 연결된다(그 연결은 정리가 끊는다).
+      ).rejects.toEqual(
+        failureOf(EventStreamFailure, {
+          detail: { code: "UPGRADE_REFUSED", status: 403 },
+        })
+      );
+      // 같은 출처는 연결된다.
       await t.subscribe({ kind: "all" }, { origin: t.baseUrl });
     },
     serverTestMs(2)

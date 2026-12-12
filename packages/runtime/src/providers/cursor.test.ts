@@ -33,18 +33,13 @@ vi.mock("@babojubot/process", async (original) =>
   (await import("./test-folders.ts")).owningLaunchTree(await original())
 );
 
-// `agent acp` 대화를 재생한다. 프레임 순서는 ACP v1의 initialize, session/new(또는 session/load), session/prompt다.
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
 const createCursorProvider = providers.owning(
   unownedCursorProvider,
   cursorCallLimits
 );
-/**
- * 가짜 ACP 프로그램으로 모델 목록을 묻는 회차 `passes`번의 러너 시한: 회차마다 폴더 만들기(`folderMakeMs`)·그 회차가 더 기다리는
- * 것(`alsoEachPass`, 취소 gate 서버의 듣기 등)·조회의 거절 기다림(`cursorCallLimits.listModels`)·보고하지 않는 실행 하나(`runnerMs`의 `runs`).
- */
+/** 회차마다 폴더 만들기·그 회차가 더 기다리는 것(`alsoEachPass`)·조회의 거절 기다림을 더하고, 보고하지 않는 실행을 회차마다 하나 둔다. */
 const probePassesMs = (passes: number, alsoEachPass: readonly number[] = []) =>
   runnerMs(
     Array.from({ length: passes }, () => [
@@ -54,17 +49,13 @@ const probePassesMs = (passes: number, alsoEachPass: readonly number[] = []) =>
     ]).flat(),
     passes
   );
-/**
- * 모델 목록 조회의 기대한 거절을 소유자의 `rejection`으로 받아 그 이유를 돌려준다(받지 않은 거절은 정리가 원인과 함께 알린다). 조회는
- * 가짜 ACP 프로그램 하나의 시작부터 끝까지라 그 연결의 모델 목록 상한(`cursorCallLimits.listModels`)으로 기다린다.
- */
+/** 조회는 가짜 ACP 프로그램 하나의 시작부터 끝까지라 그 연결의 모델 목록 상한(`cursorCallLimits.listModels`)으로 기다린다. */
 const refusal = (models: Acquiring<unknown>) =>
   folders.rejection(
     models,
     cursorCallLimits.listModels,
     "the model list was not refused"
   );
-/** 소유한 Cursor 연결의 모델 목록 조회를 새 신호로 시작한다. */
 const listing = (provider: ReturnType<typeof createCursorProvider>) =>
   required(provider, "listModels")(new AbortController().signal);
 
@@ -92,7 +83,6 @@ const allowed = {
   },
 };
 
-/** 가짜 `agent status --format json`의 답: stdout·stderr와 종료 코드. */
 type StatusAnswer = { stdout?: string; stderr?: string; code?: number };
 const json = (value: unknown) => `${JSON.stringify(value)}\n`;
 const statusAnswers = {
@@ -152,7 +142,7 @@ const statusAnswers = {
     stdout: json({ isAuthenticated: false }),
     stderr: "Not logged in\n",
   },
-  // 공백·줄바꿈만 있어도 stderr에 낸 출력이다(PR #306 5회차 SPEC-4).
+  // 공백·줄바꿈만 있어도 stderr에 낸 출력이다.
   "ready-with-newline-stderr": {
     stdout: json({ isAuthenticated: true }),
     stderr: "\n",
@@ -171,11 +161,7 @@ const statusAnswers = {
 } satisfies Record<string, StatusAnswer>;
 type StatusMode = keyof typeof statusAnswers;
 
-/**
- * 가짜 `agent status`를 만든다. `status --format json`에는 고른 답을 내고, 그 밖의 인자에는 `You are logged in.`을 내고 끝나
- * 평문 재시도가 없다는 것을 판정 결과와 호출 기록 양쪽으로 드러낸다. 받은 인자는 모두 `calls`에 한 줄씩 남긴다.
- * 출력 직후 `process.exit()` 대신 `process.exitCode`로 자연 종료한다.
- */
+/** 그 밖의 인자에는 `You are logged in.`을 내어, 평문 재시도가 없다는 것을 판정 결과와 호출 기록 양쪽으로 드러낸다. */
 async function createStatusFixture(
   root: string
 ): Promise<{ program: string; calls: string }> {
@@ -202,7 +188,6 @@ async function createStatusFixture(
   return { program, calls };
 }
 
-/** 가짜가 받은 인자 목록들. */
 async function statusCalls(calls: string): Promise<unknown[]> {
   return (await readFile(calls, "utf8"))
     .split("\n")
@@ -210,7 +195,6 @@ async function statusCalls(calls: string): Promise<unknown[]> {
     .map((line): unknown => JSON.parse(line));
 }
 
-/** 자식이 요청을 보낼 때 `onHit`을 실행하고 즉시 응답하는 1회용 HTTP 게이트를 연다. */
 async function openHttpGate(onHit: () => void): Promise<string> {
   const server = await acquireListener(
     folders,
@@ -479,7 +463,6 @@ describe("Cursor Agent ACP", () => {
 });
 
 describe("Cursor readiness", () => {
-  /** 모드마다 새 연결로 준비 확인을 돌려 결과를 모은다. */
   const checkModes = async (
     prefix: string,
     modes: readonly StatusMode[]
@@ -580,7 +563,6 @@ describe("Cursor readiness", () => {
         },
         "console.warn observation spy"
       );
-      // 예전에는 평문 상태 줄·평문 재시도·stderr의 상태·문구 필드를 해석했다. 리뷰마다 새 모양이 나와 알려진 JSON 상태 객체만 받는다(PR #306 4회차 범위 축소).
       const { results, calls } = await checkModes(
         "cursor-fail-closed-",
         failClosedCases.map(([mode]) => mode)
@@ -657,12 +639,12 @@ describe("Cursor readiness that did not end on its own", () => {
       const controller = new AbortController();
       const gate = await openHttpGate(() => controller.abort());
       const program = path.join(root, "cursor-status-aborted.mjs");
-      // 유효한 로그아웃 상태 객체를 낸 뒤 취소를 부르고 끝나지 않는다. 남은 출력은 취소로 끊긴 실행의 것이라 로그인 상태가 아니다
-      // (PR #306 3회차 STD-7). 출력만으로는 product_login_missing이 되는 답이어야 취소가 앞서는지 확인된다(5회차 STD-2).
+      // 유효한 로그아웃 상태 객체를 낸 뒤 취소를 부르고 끝나지 않는다. 남은 출력은 취소로 끊긴 실행의 것이라 로그인 상태가 아니다.
+      // 출력만으로는 product_login_missing이 되는 답이어야 취소가 앞서는지 확인된다.
       await writeFile(
         program,
         [
-          // 출력이 파이프에 다 넘어간 뒤에 취소를 부른다(PR #306 6회차 STD-2).
+          // 출력이 파이프에 다 넘어간 뒤에 취소를 부른다.
           `await new Promise((resolve) => process.stdout.write(${JSON.stringify(JSON.stringify({ isAuthenticated: false }))}, resolve));`,
           `await fetch(${JSON.stringify(gate)});`,
           "setInterval(() => {}, 1000);",
@@ -743,7 +725,6 @@ describe("Cursor ACP model discovery", () => {
         },
       });
       expect(received[1]?.params).toMatchObject({ mcpServers: [] });
-      // 확장 목록 요청은 인수 없이(`{}`) 한 번만 간다(PR #306 3회차 STD-8).
       expect(received[2]).toEqual({
         jsonrpc: "2.0",
         id: 3,
@@ -864,7 +845,7 @@ describe("Cursor ACP model discovery", () => {
             id: "model",
             category: "model",
             type: "select",
-            // 이름 없는 선택지 하나 말고는 정상인 묶음 목록이다(PR #306 6회차 STD-1).
+            // 이름 없는 선택지 하나 말고는 정상인 묶음 목록이다.
             options: [
               {
                 group: "featured",
@@ -955,7 +936,7 @@ describe("Cursor ACP model discovery", () => {
       },
       undefined,
     ],
-    // 식별자 없는 항목이 섞이면 모델 항목이 없다고 믿을 수 없다(PR #306 3회차 SPEC-2). `id` 말고는 정상인 항목이다(6회차 STD-1).
+    // 식별자 없는 항목이 섞이면 모델 항목이 없다고 믿을 수 없다. `id` 말고는 정상인 항목이다.
     [
       "config-entry-without-id",
       {
@@ -1045,7 +1026,7 @@ describe("Cursor ACP model discovery", () => {
         },
       },
     ],
-    // 모델 항목을 가르는 필드가 깨진 항목, 고르기가 아닌 모델 항목, 선택지와 묶음을 섞은 목록(PR #306 4회차).
+    // 모델 항목을 가르는 필드가 깨진 항목, 고르기가 아닌 모델 항목, 선택지와 묶음을 섞은 목록.
     [
       "non-model-entry-bad-category",
       {
@@ -1208,12 +1189,12 @@ describe("Cursor ACP model discovery", () => {
 
   /** 모델 목록 답(`cursor/list_available_models`)이 잘못된 회차들. */
   const malformedCatalogs = [
-    // 빈 ID 말고는 정상인 모델이다. 다른 필수 값이 빠지면 빈 ID 검증 없이도 거절된다(PR #306 5회차 STD-2).
+    // 빈 ID 말고는 정상인 모델이다. 다른 필수 값이 빠지면 빈 ID 검증 없이도 거절된다.
     [
       "empty-id",
       { models: [{ value: "", name: "Broken", configOptions: [] }] },
     ],
-    // 계약(`modelIdSchema`)의 200자를 넘는 ID와 선택지·묶음이 섞인 항목(PR #306 3회차 SPEC-2).
+    // 계약(`modelIdSchema`)의 200자를 넘는 ID와 선택지·묶음이 섞인 항목.
     [
       "too-long",
       {
@@ -1222,7 +1203,7 @@ describe("Cursor ACP model discovery", () => {
         ],
       },
     ],
-    // Cursor 확장 목록의 모델은 그 모델의 설정 목록을 함께 낸다(PR #306 4회차 SPEC-2).
+    // Cursor 확장 목록의 모델은 그 모델의 설정 목록을 함께 낸다.
     [
       "without-config-options",
       { models: [{ value: "default", name: "Auto" }] },
@@ -1308,7 +1289,7 @@ describe("Cursor ACP model discovery", () => {
         message: expect.stringMatching(/^Cursor returned no models$/),
       });
       const emptyFrames = await readRecordedFrames(empty.logFile);
-      // 권한 요청에는 취소 하나만 답한다. 같은 요청 번호로 `selected`가 함께 가면 실패한다(PR #306 3회차 STD-8).
+      // 권한 요청에는 취소 하나만 답한다. 같은 요청 번호로 `selected`가 함께 가면 실패한다.
       expect(emptyFrames.filter((frame) => frame.id === 99)).toEqual([
         {
           jsonrpc: "2.0",
@@ -1413,7 +1394,7 @@ describe("Cursor ACP model discovery", () => {
         command: [process.execPath, script],
       }).listModels;
       if (!listModels) throw new Error("listModels missing");
-      // 같은 peer의 응답은 정리가 성공하면 목록이 된다. 그래서 아래 실패는 응답 해석이 아니라 정리 실패에서 온다(PR #306 3회차 STD-8).
+      // 같은 peer의 응답은 정리가 성공하면 목록이 된다. 그래서 아래 실패는 응답 해석이 아니라 정리 실패에서 온다.
       expect(
         await folders.within(
           listModels(new AbortController().signal),
@@ -1467,7 +1448,6 @@ describe("Cursor ACP model discovery", () => {
       },
       "console.warn observation spy"
     );
-    // 정리 실패가 먼저 난 응답 해석 실패를 덮지 않는다(PR #306 3회차 STD-7).
     expect(
       await refusal(
         providers.treeScene({ failProductStop: "after-stopping" }, () =>
@@ -1497,7 +1477,7 @@ describe("Cursor ACP model discovery", () => {
         "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-exit-fail' } });",
         "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
       ].join("\n"),
-      // 입력이 닫힌 뒤(목록을 보낸 뒤) 실패 코드로 끝난다(PR #306 3회차 SPEC-4).
+      // 입력이 닫힌 뒤(목록을 보낸 뒤) 실패 코드로 끝난다.
       afterClose: "process.exitCode = 3;",
     });
     const warnSpy = folders.acquire(
@@ -1527,7 +1507,7 @@ describe("Cursor ACP model discovery", () => {
 
   /** 규약 밖의 JSON-RPC 답(초기화·목록 요청)과 그 회차에 보낸 요청들. */
   const outsideAnswers = [
-    // `result`도 `error`도 없는 initialize 답, 협상 결과가 아닌 initialize 답(PR #306 3회차 SPEC-5).
+    // `result`도 `error`도 없는 initialize 답, 협상 결과가 아닌 initialize 답.
     ["initialize-without-result", "{ id: msg.id }", undefined, ["initialize"]],
     [
       "initialize-without-version",
@@ -1548,7 +1528,6 @@ describe("Cursor ACP model discovery", () => {
       "{ id: msg.id, result: { models: [] }, error: { code: -32601, message: 'Method not found' } }",
       ["initialize", "session/new", "cursor/list_available_models"],
     ],
-    // `jsonrpc: "2.0"`이 없는 답(PR #306 4회차 SPEC-5).
     [
       "initialize-without-jsonrpc",
       "{ id: msg.id, result: { protocolVersion: 1 }, jsonrpc: undefined }",
@@ -1613,9 +1592,9 @@ describe("Cursor ACP model discovery", () => {
 
   /** fallback 근거가 아닌 -32601 오류 답의 회차들. */
   const malformedFallbackErrors = [
-    // 문구가 문자열이 아닌 -32601은 규약 오류가 아니라 fallback 근거가 아니다(PR #306 4회차 SPEC-5).
+    // 문구가 문자열이 아닌 -32601은 규약 오류가 아니라 fallback 근거가 아니다.
     ["no-message", "{ id: msg.id, error: { code: -32601 } }"],
-    // 문자열로 바꿀 수 없는 문구: 예전에는 기다리던 요청을 지운 뒤 처리가 던져 조회가 끝나지 않았다.
+    // 문자열로 바꿀 수 없는 문구: 기다리던 요청을 지운 뒤 처리가 던져도 조회는 끝나야 한다.
     [
       "unconvertible-message",
       "{ id: msg.id, error: { code: -32601, message: { toString: 'x' } } }",
@@ -1674,7 +1653,7 @@ describe("Cursor ACP model discovery", () => {
           "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-late', configOptions: [] } });",
           "  else if (msg.method === 'cursor/list_available_models') {",
           "    out({ id: msg.id, error: { code: -32601, message: 'Method not found' } });",
-          // 미지원 답 바로 뒤에 같은 출력으로 갱신이 온다(PR #306 4회차 SPEC-2).
+          // 미지원 답 바로 뒤에 같은 출력으로 갱신이 온다.
           "    out({ method: 'session/update', params: { sessionId: 'probe-late', update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', category: 'model', type: 'select', options: [{ value: 'composer-2.5', name: 'Composer 2.5' }] }] } } });",
           "  }",
         ].join("\n"),
@@ -1711,7 +1690,7 @@ describe("Cursor ACP model discovery", () => {
           "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-own-stop' } });",
           "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
         ].join("\n"),
-        // 입력이 닫혀도 끝나지 않는다. 이쪽이 상한 뒤 트리를 끈 끝은 정상이다(PR #306 4회차 SPEC-4).
+        // 입력이 닫혀도 끝나지 않는다. 이쪽이 상한 뒤 트리를 끈 끝은 정상이다.
         afterClose: "setInterval(() => {}, 1000);",
       });
       expect(
@@ -1744,7 +1723,7 @@ describe("Cursor ACP model discovery", () => {
         "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-self-kill' } });",
         "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } });",
       ].join("\n"),
-      // 이쪽이 끄지 않은 신호 끝(PR #306 4회차 SPEC-4).
+      // 이쪽이 끄지 않은 신호 끝이다.
       afterClose: "process.kill(process.pid, 'SIGKILL');",
     });
     // Linux·macOS는 신호로 끝나고, Windows는 신호 없이 종료 코드 1로 끝난다(Node `process.kill`).
@@ -1783,7 +1762,6 @@ describe("Cursor ACP model discovery", () => {
         "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 'probe-fail-abort' } });",
         "  else if (msg.method === 'cursor/list_available_models') out({ id: msg.id, result: { models: 'not-a-list' } });",
       ].join("\n"),
-      // 응답 해석이 실패한 뒤(정리 중) 취소가 온다. 먼저 난 원인을 알린다(PR #306 4회차 STD-7).
       afterClose: `await fetch(${JSON.stringify(gate)});`,
     });
     expect(

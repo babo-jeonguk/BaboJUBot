@@ -31,10 +31,10 @@ import {
   databaseBefore,
   databaseTestTimeoutMs,
   type OwnedTestDatabase,
+  databaseRefusal,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 
-/** 시험이 얻는 것(DB, …)의 소유자. 정리는 늦게 얻은 것부터 놓고, DB는 그 연결과 쓰는 것을 모두 끈 것을 확인한 뒤에 지운다. */
 const owner = testFolders();
 let t: OwnedTestDatabase;
 beforeEach(async () => {
@@ -387,13 +387,20 @@ describe("migration 0014_lead_conversations", () => {
         conversationId: defaultA.id,
       });
       // 옮긴 뒤에는 대화 없는 메시지를 남길 수 없다.
-      await expect(
-        pool.query(
-          `insert into messages (id, organization_id, agent_id, author, body, delivery, created_at)
+      expect(
+        await databaseRefusal(
+          pool.query(
+            `insert into messages (id, organization_id, agent_id, author, body, delivery, created_at)
         values ($1, $2, $3, 'owner', 'x', 'next_run', now())`,
-          [randomUUID(), orgB, leadB]
+            [randomUUID(), orgB, leadB]
+          )
         )
-      ).rejects.toThrow();
+      ).toEqual({
+        code: "23502",
+        constraint: undefined,
+        table: "messages",
+        column: "conversation_id",
+      });
     },
     databaseTestTimeoutMs
   );
@@ -610,16 +617,30 @@ describe("delivery time", () => {
     const org = await organization();
     await org.send(org.defaultConversation, "A");
     await org.claim();
-    await expect(
-      t.db.execute(
-        sql`update messages set delivered_at = null where body = 'A' and organization_id = ${org.organizationId}`
+    expect(
+      await databaseRefusal(
+        t.db.execute(
+          sql`update messages set delivered_at = null where body = 'A' and organization_id = ${org.organizationId}`
+        )
       )
-    ).rejects.toThrow();
-    await expect(
-      t.db.execute(
-        sql`update messages set delivered_seq = null where body = 'A' and organization_id = ${org.organizationId}`
+    ).toEqual({
+      code: "23514",
+      constraint: "messages_delivered_at_check",
+      table: "messages",
+      column: undefined,
+    });
+    expect(
+      await databaseRefusal(
+        t.db.execute(
+          sql`update messages set delivered_seq = null where body = 'A' and organization_id = ${org.organizationId}`
+        )
       )
-    ).rejects.toThrow();
+    ).toEqual({
+      code: "23514",
+      constraint: "messages_delivered_at_check",
+      table: "messages",
+      column: undefined,
+    });
   });
 });
 
@@ -855,18 +876,24 @@ async function withoutDeliveredAtCheck(fn: () => Promise<void>) {
   );
 }
 
-// 조직의 기본 대화는 하나뿐이다.
 describe("default conversation", () => {
   it("allows a single default conversation per organization", async () => {
     const org = await organization();
-    await expect(
-      t.db.insert(conversations).values({
-        id: randomUUID(),
-        organizationId: org.organizationId,
-        title: "또 하나의 기본 대화",
-        isDefault: true,
-        createdAt: new Date(),
-      })
-    ).rejects.toThrow();
+    expect(
+      await databaseRefusal(
+        t.db.insert(conversations).values({
+          id: randomUUID(),
+          organizationId: org.organizationId,
+          title: "또 하나의 기본 대화",
+          isDefault: true,
+          createdAt: new Date(),
+        })
+      )
+    ).toEqual({
+      code: "23505",
+      constraint: "conversations_one_default_per_organization",
+      table: "conversations",
+      column: undefined,
+    });
   });
 });

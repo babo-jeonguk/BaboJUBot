@@ -9,13 +9,11 @@ import { dedupeModelOptions, isAuthProblem } from "./host-cli.ts";
 import { probeTimeoutMs, startProcess, startupLimitMs } from "./process.ts";
 import { record } from "./record.ts";
 
-/** 취소를 알린 뒤 프로그램이 스스로 멈추기를 기다리는 한도. */
 export const cancelGraceMs = 3_000;
-/** JSON-RPC 오류 코드: 메서드 미지원(-32601), 잘못된 매개변수(-32602). 과도기 ACP 에이전트의 모델 변경 fallback 판단에만 쓴다. */
 const jsonRpcMethodNotFound = -32601;
 const jsonRpcInvalidParams = -32602;
 
-/** JSON-RPC로 거절한 요청. 문구는 공개 기록에 넣지 않고 로그인 문제·오류 코드만 가른다. */
+/** 문구는 공개 기록에 넣지 않고 로그인 문제·오류 코드만 가른다. */
 class AcpRejection extends Error {
   readonly code: number | undefined;
   constructor(message: string, code?: number) {
@@ -25,10 +23,7 @@ class AcpRejection extends Error {
   }
 }
 
-/**
- * JSON-RPC 응답이 규약 밖의 모양이다: `result`와 `error`가 둘 다 있거나 둘 다 없음, 객체가 아닌 `error`,
- * 협상 결과가 아닌 `initialize` 답. 성공도 거절도 아니라 판정할 수 없는 답이다. 메서드 이름만 남기고 답 내용은 남기지 않는다.
- */
+/** 성공도 거절도 아니라 판정할 수 없는 답이다. 메서드 이름만 남기고 답 내용은 남기지 않는다. */
 class AcpProtocolError extends Error {
   constructor(method: string) {
     super(`ACP peer answered ${method} outside the protocol`);
@@ -36,17 +31,12 @@ class AcpProtocolError extends Error {
   }
 }
 
-/** JSON-RPC 2.0 오류 객체(§5.1). 코드가 정수이고 문구가 문자열인 오류만 코드로 가른다(예: `-32601` 미지원). */
 const jsonRpcErrorSchema = z.object({
   code: z.number().int(),
   message: z.string(),
 });
 
-/**
- * JSON-RPC 응답 하나로 기다리던 요청을 끝낸다. 규약(§5)의 응답은 `jsonrpc: "2.0"`이고 `result`와 `error` 가운데 정확히 하나를
- * 가지며 `error`는 객체다. 그 밖은 판정할 수 없는 답(`AcpProtocolError`)이다. 규약 오류 객체가 아닌 오류(코드 없는 오류 등)는
- * 예전 에이전트와의 호환으로 코드 없는 거절로 두고, 코드로 가르는 판정(미지원 fallback)의 근거로 쓰지 않는다.
- */
+/** 규약 오류 객체가 아닌 오류(코드 없는 오류 등)는 예전 에이전트와의 호환으로 코드 없는 거절로 두고, 미지원 fallback의 근거로 쓰지 않는다. */
 function settleAnswer(
   waiter: {
     method: string;
@@ -72,7 +62,6 @@ function settleAnswer(
   waiter.reject(new AcpRejection(typeof message === "string" ? message : ""));
 }
 
-/** 응답을 기다리는 동안 ACP 프로세스·파이프가 먼저 닫힌 경우. 호출자가 종료 코드·원인과 함께 진단한다. */
 class AcpProtocolClosed extends Error {
   constructor() {
     super("Protocol closed");
@@ -90,23 +79,16 @@ const acpFailed = (
   nextSession: null,
 });
 
-/** `configOptions` 항목을 모델 설정으로 보는 두 규칙. 앞의 규칙이 우선이다. */
 const modelConfigRules = [
   (entry: Record<string, unknown>) => entry.category === "model",
   (entry: Record<string, unknown>) => entry.id === "model",
 ] as const;
 
-/** `configOptions` 항목이 모델 설정인가. 모델 조회(`modelsFromConfigOptions`)와 실행의 모델 변경(`findModelConfigId`)이 같은 규칙을 쓴다. */
 const isModelConfigEntry = (entry: Record<string, unknown>): boolean =>
   modelConfigRules.some((rule) => rule(entry));
 
-/** 비지 않은(공백만이 아닌) 식별자. 값은 바꾸지 않고 그대로 쓴다. */
 const acpIdSchema = z.string().refine((id) => id.trim().length > 0);
 
-/**
- * ACP `configOptions` 배열에서 모델 설정 항목의 `id`를 찾는다. 없으면 `undefined`다.
- * `category: "model"` 항목을 먼저 찾고, 없을 때만 `id: "model"` 항목을 쓴다(이 PR 전 실행의 우선순위).
- */
 function findModelConfigId(configOptions: unknown): string | undefined {
   if (!Array.isArray(configOptions)) return undefined;
   const entries = configOptions.map(record);
@@ -118,7 +100,6 @@ function findModelConfigId(configOptions: unknown): string | undefined {
   return undefined;
 }
 
-/** ACP `initialize` 요청의 `clientCapabilities`를 만든다. 프로바이더별 `_meta` 협상이 있으면 함께 붙인다. */
 function buildClientCapabilities(
   meta: Record<string, unknown> | undefined
 ): Record<string, unknown> {
@@ -134,31 +115,24 @@ type ModelListParseResult =
   | { status: "absent" }
   | { status: "invalid" };
 
-/**
- * ACP 모델 선택지 하나(`SessionConfigSelectOption`, Cursor 확장 목록의 항목). ID는 계약(`modelIdSchema`)의 범위여야 한다.
- * 묶음 필드(`group`·`options`)를 함께 가진 항목은 선택지도 묶음도 아니라 받지 않는다.
- */
+/** 묶음 필드(`group`·`options`)를 함께 가진 항목은 선택지도 묶음도 아니라 받지 않는다. */
 const acpModelChoiceSchema = z.object({
   value: modelIdSchema,
   name: z.string(),
   group: z.never().optional(),
   options: z.never().optional(),
 });
-/** Cursor 확장 목록의 모델 하나: 선택지에 그 모델의 설정 목록(`configOptions`)이 붙는다(Paseo 참조 구현과 같은 모양). */
+/** Paseo 참조 구현과 같은 모양이다. */
 const acpCatalogModelSchema = acpModelChoiceSchema.extend({
   configOptions: z.array(z.unknown()),
 });
-/** ACP 모델 선택지 묶음(`SessionConfigSelectGroup`). */
 const acpModelGroupSchema = z.object({
   group: z.string(),
   name: z.string(),
   options: z.array(acpModelChoiceSchema),
   value: z.never().optional(),
 });
-/**
- * `configOptions` 항목 하나(`SessionConfigOption`). 모델 항목인지 가르는 `id`·`category`와 종류(`type`)가 알려진 타입이어야
- * "모델 항목이 없음"을 믿고 다음 목록으로 넘어갈 수 있다. 다른 설정의 선택지는 쓰지 않으므로 보지 않는다.
- */
+/** `id`·`category`·`type`이 알려진 타입이어야 "모델 항목이 없음"을 믿고 다음 목록으로 넘어갈 수 있다. */
 const acpConfigOptionsSchema = z.array(
   z.looseObject({
     id: acpIdSchema,
@@ -166,7 +140,7 @@ const acpConfigOptionsSchema = z.array(
     type: z.string(),
   })
 );
-/** 모델 설정 항목: 고르기(`select`)이고, 선택지 목록이나 묶음 목록 하나를 가진다(ACP는 두 모양을 한 목록에 섞지 않는다). */
+/** ACP는 선택지 목록과 묶음 목록을 한 목록에 섞지 않는다. */
 const acpModelConfigSchema = z.looseObject({
   type: z.literal("select"),
   options: z.union([
@@ -174,18 +148,11 @@ const acpModelConfigSchema = z.looseObject({
     z.array(acpModelGroupSchema),
   ]),
 });
-/** 구형 `session/new`의 `models.availableModels`(`ModelInfo`). */
 const acpAvailableModelsSchema = z.array(
   z.object({ modelId: modelIdSchema, name: z.string() })
 );
-/** 프로바이더 확장 모델 목록 응답(`{ models: [...] }`). 묶음은 없다. */
 const acpCatalogSchema = z.object({ models: z.array(acpCatalogModelSchema) });
 
-/**
- * `session/new`·`config_option_update`의 `configOptions`에서 모델 선택 목록을 3상태로 읽는다(fail-closed).
- * 값이 없을 때(`undefined`·`null`)와 모든 항목이 유효하면서 모델 항목이 없을 때만 `"absent"`이고,
- * 항목·모델 항목·선택지가 하나라도 어긋나거나 모델 항목이 둘 이상이면 `"invalid"`다.
- */
 function modelsFromConfigOptions(configOptions: unknown): ModelListParseResult {
   if (configOptions === undefined || configOptions === null)
     return { status: "absent" };
@@ -207,10 +174,6 @@ function modelsFromConfigOptions(configOptions: unknown): ModelListParseResult {
   };
 }
 
-/**
- * `session/new`의 구형 `models.availableModels`를 3상태로 읽는다(fail-closed).
- * 필드가 없으면 `"absent"`, 구조·항목이 하나라도 어긋나면 부분 목록 대신 `"invalid"`다.
- */
 function modelsFromAvailableModels(modelsField: unknown): ModelListParseResult {
   if (modelsField === undefined || modelsField === null)
     return { status: "absent" };
@@ -230,14 +193,10 @@ function modelsFromAvailableModels(modelsField: unknown): ModelListParseResult {
 }
 
 type SessionConfigUpdateRecord = {
-  /** `config_option_update`가 전달한 `configOptions` 원시 값(누락·비배열이면 `invalid` 판정 대상). */
   configOptions: unknown;
 };
 
-/**
- * `session/new`의 응답과 그 세션의 마지막 `config_option_update`에서 모델 목록을 읽는다.
- * 어느 목록이든 모양이 어긋나면 `undefined`(판정할 수 없음), 두 목록이 모두 없으면 빈 목록이다.
- */
+/** 어느 목록이든 모양이 어긋나면 `undefined`(판정할 수 없음), 두 목록이 모두 없으면 빈 목록이다. */
 function modelsFromSessionResponse(
   opened: Record<string, unknown>,
   configUpdate: SessionConfigUpdateRecord | undefined
@@ -270,7 +229,6 @@ function modelsFromSessionResponse(
   }
 }
 
-/** 프로바이더 ACP 확장 모델 목록 응답(`{ models: [{ value, name, ... }] }`)을 검증하고 읽는다(fail-closed). */
 function parseExtensionCatalogModels(response: unknown): ModelOption[] {
   const catalog = acpCatalogSchema.safeParse(response);
   if (!catalog.success)
@@ -283,7 +241,6 @@ function parseExtensionCatalogModels(response: unknown): ModelOption[] {
   );
 }
 
-/** `session/request_permission` 선택지에서 `allow_once`를 우선 고르고, 없으면 다른 `allow*` 선택을 고른다. */
 function choosePermissionOption(
   listed: unknown
 ): { optionId: string } | undefined {
@@ -302,7 +259,7 @@ function choosePermissionOption(
   return anyAllow ? { optionId: anyAllow.optionId } : undefined;
 }
 
-/** 지침과 이번 깨우기. 실행 시도 토큰은 조직 도구 헤더에만 있고 여기 넣지 않는다. */
+/** 실행 시도 토큰은 조직 도구 헤더에만 있고 여기 넣지 않는다. */
 function promptText(request: RunRequest): string {
   return (
     request.instructions.map((file) => file.content).join("\n\n") +
@@ -323,10 +280,6 @@ type AcpStdioConnection = {
   done: ReturnType<typeof startProcess>["done"];
 };
 
-/**
- * 공용 ACP v1 JSON-RPC stdio 연결을 열고 요청/응답·권한 요청·`session/update` 프레임을 중계한다.
- * 실행 세션(`runAcpSession`)과 모델 목록 프로브(`probeAcpModels`)가 같은 전송 계층을 공유한다.
- */
 function openAcpStdio(options: {
   stateDir: string;
   command: readonly [string, ...string[]];
@@ -430,36 +383,19 @@ function openAcpStdio(options: {
 }
 
 export type AcpSessionOptions = {
-  /** 진단 로그에 남길 연결 이름. */
   logName: string;
-  /** 제품 데이터 폴더(`BABOJUBOT_HOME`). 연결 폴더(복구 기록)와 조직별 작업 폴더를 `connectionFolders`로 나눈다. */
   dataDir: string;
-  /** 연결 ID. */
   connectionId: string;
   command: readonly [string, ...string[]];
   args: readonly string[];
   env: NodeJS.ProcessEnv;
-  /** `initialize`의 `clientCapabilities._meta`에 실을 프로바이더 협상 메타데이터. */
   clientCapabilityMeta?: Record<string, unknown>;
 };
 
 export type AcpModelProbeOptions = AcpSessionOptions & {
-  /**
-   * `session/new` 뒤에 호출할 프로바이더 확장 모델 목록 RPC(예: `"cursor/list_available_models"`).
-   * `-32601`(Method not found)로 거절되면 `session/new`의 `configOptions`·`models.availableModels`로 fallback한다.
-   */
   catalogExtensionMethod?: string;
 };
 
-/**
- * 표준 ACP(Agent Client Protocol) v1 stdio 세션을 한 번 실행한다.
- * - 격리 실행 요청(`request.execution === "container"`)은 인증 중계 없는 호스트 연결이 우회 실행되지 않도록 거절한다.
- * - 프로세스 복구 기록은 연결 폴더(`providers/<연결>`)에만 두고, `workspace`가 없는 `planning` 실행의 `cwd`는
- *   조직별 폴더(`providers/<연결>/organizations/<조직>`)로 분리해 복구 기록과 다른 조직에서 격리한다.
- * - 조직 도구 bearer는 ACP `session/new`·`session/load`의 `mcpServers`로만 넘기고 디스크나 명령 인수에 쓰지 않는다.
- * - `initialize`의 `agentCapabilities.loadSession`과 세션 `configOptions`(`config_option_update` 포함)를 읽어
- *   모델 변경 메서드(`session/set_config_option` / 과도기·구버전 `session/set_model`)를 일반화한다.
- */
 export async function runAcpSession(
   options: AcpSessionOptions,
   request: RunRequest,
@@ -533,7 +469,6 @@ export async function runAcpSession(
           configOptions = update.configOptions;
       },
       onPermissionRequest: (params) =>
-        // 취소된 실행에 뒤늦게 도착한 권한 요청은 승인하지 않고 cancelled로 거절한다.
         control.signal.aborted
           ? undefined
           : choosePermissionOption(params.options),
@@ -556,7 +491,6 @@ export async function runAcpSession(
     let outcome: Record<string, unknown> | undefined;
     let done: Awaited<ReturnType<typeof startProcess>["done"]> | undefined;
 
-    /** 첫 시도가 `fallbackCodes`에 해당하는 거절일 때만 `fallback`을 한 번 더 시도한다. */
     const tryModelWithFallback = async (
       primary: () => Promise<Record<string, unknown>>,
       fallback: () => Promise<Record<string, unknown>>,
@@ -712,13 +646,7 @@ export async function runAcpSession(
   }
 }
 
-/**
- * 짧은 ACP v1 stdio 프로브 세션을 열어 선택 가능한 모델 목록을 조회한다.
- * - `initialize` → `session/new(mcpServers: [])`만 수행하며, CLI의 저장된 기본 모델을 바꾸지 않도록 모델 전환 RPC를 보내지 않는다.
- * - `catalogExtensionMethod`가 지정되면 우선 호출하고, `-32601`(Method not found)일 때만 `session/new`의 `configOptions`·`models.availableModels`로 fallback한다.
- * - 시한(`probeTimeoutMs`)과 호출자 `signal`을 하나의 절대 기한으로 묶어 종료·정리를 보장하고,
- *   원시 peer 오류 문구는 밖으로 내보내지 않는다.
- */
+/** CLI의 저장된 기본 모델을 바꾸지 않도록 모델 전환 RPC를 보내지 않는다. */
 export async function probeAcpModels(
   options: AcpModelProbeOptions,
   signal: AbortSignal
@@ -767,7 +695,6 @@ export async function probeAcpModels(
   deadline.addEventListener("abort", onAbort, { once: true });
 
   let models: ModelOption[] | undefined;
-  /** 확장 목록이 미지원(`-32601`)이라 세션 목록을 쓸 세션. 목록은 프로그램이 끝나 그 출력을 모두 처리한 뒤에 정한다. */
   let fallbackSession:
     { opened: Record<string, unknown>; id: string } | undefined;
   let failure: unknown;
@@ -813,11 +740,7 @@ export async function probeAcpModels(
       : undefined);
   const listed = models ?? sessionModels;
 
-  /**
-   * 프로브 프로그램이 정상으로 끝났는가. 끝을 확인했고(`ended`), 실패한 시작·입력·정리가 없고, 종료 코드 0으로 끝났거나
-   * 입력을 닫은 뒤에도 돌아서 이쪽이 껐어야 한다. 이쪽이 끈 끝의 신호·종료 코드는 운영체제가 정하므로 보지 않는다
-   * (POSIX는 신호, Windows는 종료 코드 1). 스스로 죽었거나 바깥이 끈 끝은 정상이 아니다.
-   */
+  /** 이쪽이 끈 끝의 신호·종료 코드는 운영체제가 정하므로 보지 않는다(POSIX는 신호, Windows는 종료 코드 1). */
   const ending = ((): Error | undefined => {
     if (!done.ended)
       return new Error(
@@ -834,10 +757,7 @@ export async function probeAcpModels(
         : `${options.logName} model probe exited with code ${done.code}`
     );
   })();
-  /**
-   * 프로브를 멈춘 첫 원인. 연결이 닫히기 전에 난 요청 실패(거절·규약 밖 답·응답 해석 실패)가 가장 먼저이고, 그다음이 취소와 시한이다.
-   * 연결이 닫혀 끝난 요청은 그 닫힘의 원인(취소·시한·프로그램의 끝)을 말한다. 원시 peer 문구는 담지 않는다.
-   */
+  /** 연결이 닫히기 전에 난 요청 실패가 가장 먼저이고, 그다음이 취소와 시한이다. 원시 peer 문구는 담지 않는다. */
   const first = ((): Error | undefined => {
     if (requestFailure instanceof AcpRejection)
       return new Error(

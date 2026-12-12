@@ -29,8 +29,8 @@ vi.mock("@babojubot/process", async (importOriginal) =>
   )
 );
 /**
- * 시험마다 만든 데이터 폴더에 Antigravity 로그인(합성)을 둔다. `pnpm provider:login antigravity`가 남기는 자리(연결 폴더)에만 로그인이
- * 있다. 실행 시도는 조직 폴더로 돌므로 이 로그인이 조직 실행에서 보여야 공통 검사(녹화 재생 포함)가 통과한다(#126).
+ * 로그인은 `pnpm provider:login antigravity`가 남기는 자리(연결 폴더)에만 있다.
+ * 실행 시도는 조직 폴더로 돌므로 이 로그인이 조직 실행에서 보여야 공통 검사(녹화 재생 포함)가 통과한다.
  */
 async function antigravityLogin(dataDir: string) {
   const login = path.join(

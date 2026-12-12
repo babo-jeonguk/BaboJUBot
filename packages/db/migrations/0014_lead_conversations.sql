@@ -12,7 +12,6 @@ CREATE TABLE "conversations" (
 ALTER TABLE "messages" ADD COLUMN "conversation_id" uuid;--> statement-breakpoint
 ALTER TABLE "conversations" ADD CONSTRAINT "conversations_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "conversations_one_default_per_organization" ON "conversations" USING btree ("organization_id") WHERE "conversations"."is_default";--> statement-breakpoint
--- 조직마다 기본 대화를 만들고 기존 Lead 대화 메시지를 모두 그 대화로 옮긴다. 기존 메시지는 이미 본 것으로 둔다.
 INSERT INTO "conversations" ("id", "organization_id", "title", "is_default", "read_message_seq", "created_at")
 SELECT gen_random_uuid(), "o"."id", '기본 대화', true,
   (SELECT max("m"."seq") FROM "messages" "m" WHERE "m"."organization_id" = "o"."id"),

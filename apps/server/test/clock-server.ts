@@ -8,13 +8,9 @@ import { closeStarted } from "../src/shutdown.ts";
 import { shutdownBudget } from "../src/shutdown-budget.ts";
 import { onStopRequest } from "../src/stop-request.ts";
 
-// 시각을 테스트가 정하는 E2E 서버(apps/web/e2e/support/isolated-server.ts의 `clock` 서버). 제품 진입점(src/main.ts)에는
-// 시계를 바꾸는 길을 두지 않고, 이 시험용 진입점만 서버의 `now`를 부모 프로세스가 IPC로 보낸 시각에 고정한다.
-// 시계는 다음 시각을 받을 때까지 멈춰 있다. 기록 시각과 대시보드 기준 시각이 같은 시계에서 나와 날짜 경계가 실행 시각과 무관하다.
-// 서버가 `now`로 적는 시각(실행 시도의 시작·종료 등)과 대시보드 기준 시각만 이 시계다. DB 기본값으로 적는 시각(조직 생성 시각 등)은 실제 시계다.
-// 임시 embedded Postgres와 가짜 프로바이더(BABOJUBOT_FAKE_PROVIDERS개)를 쓴다. 시작 줄과 멈춤 요청(신호·부모의 멈춤 메시지·
-// 채널 끊김, src/stop-request.ts)·정리 시한(BABOJUBOT_SHUTDOWN_TIMEOUT_MS)은 제품 진입점과 같은 방식이다. 시작 중에 온 요청도
-// 시작을 마친 뒤 정리한다.
+// 시각을 테스트가 정하는 E2E 서버(apps/web/e2e/support/isolated-server.ts의 `clock` 서버). 제품 진입점에는 시계를 바꾸는 길을 두지 않고,
+// 이 진입점만 서버의 `now`를 부모가 IPC로 보낸 시각에 고정한다. 그 밖의 시작·멈춤 요청·정리 시한은 제품 진입점과 같은 방식이다.
+// `now`로 적는 시각과 대시보드 기준 시각만 이 시계이고, DB 기본값으로 적는 시각(조직 생성 시각 등)은 실제 시계다.
 
 const env = process.env;
 const repoRoot = path.resolve(
@@ -33,12 +29,19 @@ if (!Number.isInteger(deadlineMs) || deadlineMs < 1)
   );
 const budget = shutdownBudget(deadlineMs, true);
 
-/** 부모가 보낸 시각으로 옮기고 같은 id로 답한다. 답을 받은 뒤의 요청은 새 시각으로 기록·집계된다. 멈춤 메시지는 시각이 아니다. */
+/**
+ * 부모가 보낸 시각으로 옮기고 같은 id로 답한다. 답을 받은 뒤의 요청은 새 시각으로 기록·집계된다. 멈춤 메시지는 시각이 아니다.
+ * 거절하면 그 까닭을 갈래마다 하나인 `code`로, 사람이 읽을 글을 `error`로 답한다.
+ */
 process.on("message", (message: { id?: number; now?: unknown }) => {
   if (typeof message?.id !== "number" || !("now" in message)) return;
   const next = new Date(message.now as string);
   if (Number.isNaN(next.getTime())) {
-    process.send!({ id: message.id, error: `시각이 아니다: ${message.now}` });
+    process.send!({
+      id: message.id,
+      code: "NOT_A_TIME",
+      error: `시각이 아니다: ${message.now}`,
+    });
     return;
   }
   clock = next;
@@ -86,7 +89,6 @@ const startup = (async () => {
     });
     return { handle, server };
   } catch (error) {
-    // 시작 실패를 그대로 알린다. DB 닫기가 실패하면 그 실패를 함께 알린다.
     throw combinedFailure(
       [error, ...(await attemptEach([() => handle.close()]))],
       "the server did not start and closing its database failed",

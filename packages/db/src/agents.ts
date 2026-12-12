@@ -22,12 +22,7 @@ export type AgentProfileChangeResult = Stored<
   "name_taken" | "not_found"
 >;
 
-/**
- * 사용자의 에이전트 이름·얼굴 변경. 조직 행 → 에이전트 행 잠금 아래에서 같은 조직의 다른 이름을 읽고 바꾸며 그 Event를 같은
- * transaction에 남긴다. 작업자 추가·승인 결정도 조직 행을 잠근 뒤 이름을 읽으므로, 새 작업자와 바꾼 이름이 겹치지 않는다.
- * 그 잠금을 거치지 않은 쓰기와 겹쳐 DB의 이름 unique index에 걸려도 같은 `name_taken`이다.
- * 다른 조직의 에이전트와 없는 에이전트는 같은 `not_found`다. 값은 변경 뒤의 에이전트 상세다.
- */
+/** 작업자 추가·승인 결정도 조직 행을 잠근 뒤 이름을 읽으므로, 조직 행 잠금이 바꾼 이름과 새 작업자 이름의 겹침을 막는다. */
 export async function updateAgentProfile(
   db: Database,
   organizationId: string,

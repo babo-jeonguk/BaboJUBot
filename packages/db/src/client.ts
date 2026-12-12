@@ -25,12 +25,12 @@ export {
 
 export type Database = NodePgDatabase<typeof schema>;
 
-/** 열린 DB. `close`는 이 handle이 소유한 자원(연결, embedded cluster)만 정리한다. */
+/** `close`는 이 handle이 소유한 자원(연결, embedded cluster)만 정리한다. */
 export type DatabaseHandle = {
   db: Database;
   url: string;
   close: () => Promise<void>;
-  /** `close`가 지금 하는 일(연결 정리, embedded Postgres 정지 등). 정리 시한이 지났을 때 어디서 멈췄는지 알린다. */
+  /** `close`가 지금 하는 일. 정리 시한이 지났을 때 어디서 멈췄는지 알린다. */
   progress: () => string;
 };
 
@@ -48,7 +48,6 @@ export async function migrateDatabase(db: Database): Promise<void> {
   await migrate(db, { migrationsFolder });
 }
 
-/** 연결하고 migration을 적용한다. embedded든 외부든 같은 migration 경로를 쓴다. */
 export async function openDatabase(
   options: DatabaseOptions
 ): Promise<DatabaseHandle> {
@@ -79,7 +78,6 @@ async function ensureDatabase(url: string) {
   });
 }
 
-/** 연결 하나를 열어 쓰고 닫는다. DB 만들기·지우기처럼 pool 밖에서 하는 일에 쓴다. */
 export async function withClient<T>(
   url: string,
   use: (client: pg.Client) => Promise<T>
@@ -121,7 +119,7 @@ async function connect(
   );
   const db = drizzle(pool, { schema });
   let closing: "open" | "connections" | "release" | "closed" = "open";
-  // 연결 닫기와 DB 놓기는 서로 독립이다. 앞이 실패해도 뒤를 하고 실패를 모아 던진다.
+  // 연결 닫기와 DB 놓기는 서로 독립이다.
   const close = async () => {
     try {
       await attemptAll(
@@ -165,10 +163,7 @@ async function connect(
   return { db, url, close, progress };
 }
 
-/**
- * 임시 dataDir와 빈 port에 embedded Postgres를 띄운다. `close`가 cluster와 dataDir를 지운다. 테스트와 E2E용.
- * `emergencyStopMs`는 프로세스 종료 때 즉시 정지에 쓸 수 있는 시간이다(`EmbeddedOptions`).
- */
+/** 테스트와 E2E용이다. `close`가 cluster와 dataDir를 지운다. */
 export async function openEphemeralDatabase({
   emergencyStopMs,
 }: { emergencyStopMs?: number } = {}): Promise<DatabaseHandle> {

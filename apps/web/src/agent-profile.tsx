@@ -19,16 +19,9 @@ import {
 } from "./agent-face.tsx";
 import { ApiError, useUpdateAgentProfile } from "./api.ts";
 
-// 에이전트 상세 머리의 이름 바꾸기와 얼굴 꾸미기. 둘 다 사용자 변경이며 서버가 확정한 값만 보인다.
-
-/** 같은 이름은 이름 칸의 오류이고, 그 밖의 실패(통신·서버)는 칸과 잇지 않는 저장 실패 안내다. */
 const nameTaken = (error: unknown) =>
   error instanceof ApiError && error.code === "name_taken";
 
-/**
- * 이름을 누르면 입력칸이 되고, Enter·포커스 이동은 저장, Esc는 취소다. 비우거나 그대로면 저장하지 않는다.
- * 같은 이름이라 거부되면 그 이름 그대로는 다시 보내지 않고, 다른 곳으로 포커스를 옮기지 않았으면 입력칸으로 돌아온다.
- */
 export function AgentNameEditor({
   orgId,
   agent,
@@ -128,7 +121,6 @@ export function AgentNameEditor({
   );
 }
 
-/** 얼굴을 누르면 꾸미기 창이 열린다. 고르는 대로 미리 보이고, 저장해야 다른 화면에도 바뀐다. */
 export function FaceCustomizer({
   orgId,
   agent,
@@ -290,7 +282,7 @@ export function FaceCustomizer({
   );
 }
 
-/** 프리셋 하나를 고르는 묶음. 실제 radio라 화살표 키로 옮겨 다닌다. */
+/** 실제 radio라 화살표 키로 옮겨 다닌다. */
 function Choices({ label, children }: { label: string; children: ReactNode }) {
   return (
     <fieldset className="mt-3">
@@ -334,7 +326,6 @@ function Choice({
   );
 }
 
-/** 지금 얼굴과 다른 무작위 조합. */
 function randomAppearance(current: AgentAppearance): AgentAppearance {
   const pick = <T,>(options: readonly T[]) =>
     options[Math.floor(Math.random() * options.length)]!;

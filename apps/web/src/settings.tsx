@@ -13,11 +13,6 @@ import {
 } from "./api.ts";
 import { approvalPolicyItemLabel, SaveStatus } from "./ui.tsx";
 
-/**
- * 조직 › 설정. 첫 판은 승인 정책 스위치뿐이다(예산·job 한도·연결 채널은 후속).
- * 항목마다 누르면 바로 그 항목만 저장한다. `GitHub에 올리기`는 에이전트 지침으로 지키는 항목이다(ADR-0005).
- * 끌 수 없는 초기 연구 승인·최종 완료는 잠긴 스위치로 보인다.
- */
 export function SettingsScreen({ org }: { org: OrganizationDetail }) {
   return (
     <div className="space-y-5">
@@ -46,14 +41,9 @@ export function SettingsScreen({ org }: { org: OrganizationDetail }) {
   );
 }
 
-/** 목적지 한 줄의 글자. */
 const destinationLabel = (entry: Destination) =>
   `${entry.host.includes(":") ? `[${entry.host}]` : entry.host}:${entry.port}`;
 
-/**
- * 외부 연결 허용 목록(#149). 격리 실행에서 초기 연구 승인 뒤 에이전트가 연결할 수 있는 이름·포트다. 목록에 없으면 연결하지 않는다.
- * 추가·삭제는 누르면 바로 목록 전체를 저장한다. 모델·로그인 연결은 연결마다 따로 열려 있어 여기에 적지 않는다.
- */
 function NetworkPolicySection({ org }: { org: OrganizationDetail }) {
   const policy = useNetworkPolicy(org.id);
   const update = useUpdateNetworkPolicy(org.id);
@@ -181,11 +171,7 @@ function NetworkPolicySection({ org }: { org: OrganizationDetail }) {
   );
 }
 
-/**
- * 승인 정책 항목 하나의 스위치. 서버가 저장한 값만 보여 주고, 저장하는 동안에는 보낸 값으로 잠가 둔다. 실패하면 저장된 값으로 돌아간다.
- * 저장 결과는 스위치 옆 상태(`SaveStatus`)로, 실패는 항목 이름과 함께 그 아래에 알린다.
- * 보낸 값은 누른 순간 지역 상태에 둔다. mutation 상태는 한 박자 늦게 바뀌어, 그 사이 controlled 스위치가 옛 값으로 되돌아가지 않게 한다.
- */
+/** 보낸 값은 누른 순간 지역 상태에 둔다. mutation 상태는 한 박자 늦게 바뀌어, 그 사이 controlled 스위치가 옛 값으로 되돌아가지 않게 한다. */
 function PolicySwitch({
   org,
   item,

@@ -40,12 +40,10 @@ import {
   useInlineConfirm,
 } from "./ui.tsx";
 
-/** 결과 제출 상태마다 여기서 목록 행 강조 class를 정한다. 결정을 기다리는 제출만 강조한다(contracts 판정). */
 function pendingRowClass(status: ResultSubmissionStatus): string {
   return submissionAwaitsDecision(status) ? "bg-amber-50/40" : "";
 }
 
-/** 결과 제출 상태마다 여기서 결정 기록 문장을 정한다. */
 function receiptNote(status: ResultSubmissionStatus): string {
   switch (status) {
     case "completed":
@@ -56,10 +54,6 @@ function receiptNote(status: ResultSubmissionStatus): string {
   }
 }
 
-/**
- * 조직 › 결과 검토: Lead가 제출한 결과 목록. 결정을 기다리는 제출이 맨 위에 강조되고, 각 제출은 별도 페이지에서 검토한다.
- * 옛 제출의 내용과 결정도 그대로 다시 열 수 있다.
- */
 export function ResultReviewScreen({
   orgId,
   stage,
@@ -109,10 +103,6 @@ export function ResultReviewScreen({
   );
 }
 
-/**
- * 결과 제출 상세: 제출 요약, 제출 때 고정한 완료 기준, 근거 산출물을 함께 보고 수정 요청 또는 최종 완료를 결정한다.
- * 결정 뒤에는 폼 대신 결정 기록을 보이며, 지금 조직 단계는 이 제출의 결정과 따로 표시한다.
- */
 export function ResultSubmissionPage() {
   const { orgId = "", submissionId = "" } = useParams();
   const submission = useResultSubmission(orgId, submissionId);
@@ -208,7 +198,6 @@ export function ResultSubmissionPage() {
   );
 }
 
-/** 근거 산출물. 각 항목은 산출물 단건 페이지로 열린다. 산출물은 작성자의 기록이며 검증된 결과가 아니다. */
 function Evidence({
   orgId,
   submission,
@@ -240,10 +229,6 @@ function Evidence({
   );
 }
 
-/**
- * 결정 영역: 검토 대기면 결정 폼, 아니면 결정 기록(`DecisionArea`). 결과 제출 상세와 Inbox 상세가 함께 쓰며,
- * 의견 초안·완료 확인과 "이 화면에서 결정함"은 제출마다 따로다(`key`).
- */
 export function ResultDecision({
   orgId,
   submission: s,
@@ -265,12 +250,6 @@ export function ResultDecision({
   );
 }
 
-/**
- * 결과 검토 결정 폼. 두 결정이 한 제출 상태를 함께 쓰므로 하나를 보내는 동안 모두 잠근다.
- * 수정 요청은 의견이 있어야 보낼 수 있고 의견과 함께 Lead를 깨운다. 최종 완료는 되돌릴 수 없어 한 번 더 확인한다.
- * 실패하면 의견을 그대로 둔다. 일시정지 중의 수정 요청은 조직을 재개하고 최종 완료는 연구를 끝내므로 미리 알린다.
- * 최종 완료·중단 조직에서는 결정할 수 없다(서버와 같은 `isClosedStage`).
- */
 function DecisionForm({
   stage,
   decide,
@@ -369,7 +348,6 @@ function DecisionForm({
   );
 }
 
-/** 결정 기록. 이 화면에서 방금 결정했으면 사라진 버튼 대신 기록으로 포커스를 옮긴다(`DecisionRecord`). */
 function DecisionReceipt({
   submission: s,
   focus,

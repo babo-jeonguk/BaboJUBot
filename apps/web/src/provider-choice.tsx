@@ -16,12 +16,9 @@ import {
   type ChoiceProblem,
 } from "./choice-problems.ts";
 
-// 프로바이더·모델 고르기(#94). 새 연구 조직 창·에이전트 설정·전역 설정의 기본값이 같은 Select 쌍을 쓴다.
-
-/** 모델을 비운 선택. 실행 시도 요청의 모델이 비어 프로바이더가 기본 모델을 쓴다. */
 export const defaultModelLabel = "기본 모델";
 
-/** 프로바이더 이름과 모델 이름. 서버에 없는 연결·목록에 없는 모델은 ID 그대로다. */
+/** 서버에 없는 연결·목록에 없는 모델은 ID 그대로 보인다. */
 export function choiceParts(
   providers: readonly ProviderSummary[] | undefined,
   { provider, model }: ProviderChoice
@@ -34,13 +31,12 @@ export function choiceParts(
   return [connection?.label ?? provider, modelLabel];
 }
 
-/** `프로바이더 · 모델`. */
 export const choiceLabel = (
   providers: readonly ProviderSummary[] | undefined,
   choice: ProviderChoice
 ) => choiceParts(providers, choice).join(" · ");
 
-/** 지금 프로바이더 설정으로 `프로바이더 · 모델`을 만드는 함수. 설정을 읽기 전에는 ID를 보인다. */
+/** 설정을 읽기 전에는 ID를 보인다. */
 export function useChoiceLabel() {
   const providers = useProviderSettings().data?.providers;
   return useCallback(
@@ -49,7 +45,6 @@ export function useChoiceLabel() {
   );
 }
 
-/** 지금 프로바이더 설정으로 프로바이더 이름과 모델 이름을 따로 내는 함수. */
 export function useChoiceParts() {
   const providers = useProviderSettings().data?.providers;
   return useCallback(
@@ -65,7 +60,7 @@ export const sameDefaults = (
   sameProviderChoice(a.leadDefault, b.leadDefault) &&
   sameProviderChoice(a.workerDefault, b.workerDefault);
 
-/** 준비 상태 배지의 라벨·톤·앞 아이콘. 색만으로 구분하지 않도록 아이콘과 라벨이 함께 간다. */
+/** 색만으로 구분하지 않도록 아이콘과 라벨이 함께 간다. */
 const readinessBadge: Record<
   ProviderReadinessStatus,
   { label: string; icon: string; tone: string }
@@ -79,7 +74,6 @@ const readinessBadge: Record<
   },
 };
 
-/** 준비 상태의 이유. */
 export const readinessReasonLabel: Record<ProviderReadinessReason, string> = {
   program_missing: "프로그램 없음",
   product_login_missing: "제품 로그인 없음",
@@ -94,10 +88,6 @@ export const readinessReasonLabel: Record<ProviderReadinessReason, string> = {
   credential_relay_failed: "인증 중계 실패",
 };
 
-/**
- * 프로바이더 연결의 준비 상태 배지: 앞 아이콘 + 짧은 라벨 + 톤. 확인 중이면 라벨 없는 spinner이며, 화면 읽기 프로그램에는
- * 연결 이름과 함께 `확인 중`으로 읽힌다.
- */
 export function ReadinessBadge({
   provider,
   readiness,
@@ -133,12 +123,6 @@ export function ReadinessBadge({
 const selectClass =
   "mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200 transition outline-none focus:bg-white focus:ring-2 focus:ring-brand-400 disabled:opacity-60 aria-invalid:ring-2 aria-invalid:ring-rose-400";
 
-/**
- * 프로바이더 Select와 모델 Select. 모델의 첫 옵션은 `기본 모델`(값 없음)이고, 프로바이더를 바꾸면 모델은 `기본 모델`이 된다.
- * 서버에 없는 연결이나 목록에 없는 모델이 지금 값이면 그 값도 옵션에 남겨 보인다. 고른 연결의 준비 상태 배지가 칸 옆에 있고,
- * 준비안됨 연결도 목록에 그대로 남는다. `showProblem`이면 서버가 거부할 값(`choiceProblem`)을 그 칸의 오류로 잇는다
- * (`aria-invalid`·`aria-describedby`). 값을 고치면 오류와 연결이 함께 사라진다.
- */
 export function ProviderChoiceFields({
   idPrefix,
   label,
@@ -158,14 +142,12 @@ export function ProviderChoiceFields({
   disabled?: boolean;
   /** 표의 한 줄로 쓴다: 열 머리가 칸 이름을 보이므로 칸 이름은 화면 읽기 프로그램에만 남기고, 두 칸을 늘 나란히 둔다. */
   inTableRow?: boolean;
-  /** 제출을 시도한 뒤라 잘못된 칸을 알린다. */
   showProblem?: boolean;
 }) {
   const connection = providers.find((p) => p.id === value.provider);
   const problem = showProblem ? choiceProblem(providers, value) : undefined;
   const ids = choiceFieldIds(idPrefix);
   const errorId = problem && `${ids[problem]}-error`;
-  /** 문제가 있는 칸의 오류 연결과, 그 칸 아래의 오류 글. */
   const invalid = (field: ChoiceProblem) =>
     problem === field
       ? { "aria-invalid": true, "aria-describedby": errorId }

@@ -6,7 +6,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanupAntigravityWorkspaces } from "./antigravity.ts";
 import { ownerMark } from "./antigravity-config.ts";
 
-// 예전 판이 작업 폴더에 남긴 설정을 서버 시작 때 치운다. 치우는 횟수를 센다.
 const helper = vi.hoisted(() => ({ clears: 0 }));
 vi.mock("./antigravity-config.ts", async (original) => {
   const real = await original<typeof import("./antigravity-config.ts")>();
@@ -47,7 +46,6 @@ it("checks at server start only the organizations that have a configuration fold
   expect(await readdir(agents)).toEqual([]);
 });
 
-// 서버 시작은 이 정리 때문에 멈추지 않는다. 조직 폴더가 없으면 조용히 넘어가고, 그 밖의 이유로 목록을 읽지 못하면 경고하고 넘어간다.
 it("stays quiet at server start when there is no organization folder", async () => {
   const warn = ownedSpy(folders, () =>
     vi.spyOn(console, "warn")

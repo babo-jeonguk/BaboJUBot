@@ -1,5 +1,3 @@
-// 기록한 프로세스와 그 그룹 보기(신호는 보내지 않는다). runtime의 재시작 복구만 쓴다. 트리를 끄는 일은 감독 실행기가 한다(#268):
-// 실행 중인 트리는 그 실행기가, 서버와 실행기가 함께 죽은 뒤에는 복구가 정리만 청한 실행기가 표식으로 끈다.
 import { readFileSync, readdirSync } from "node:fs";
 import { statFields, statRuns } from "./proc-stat.ts";
 function fieldsOf(pid: number) {

@@ -1,5 +1,3 @@
-// 저장소 lint 설정(eslint.config.js)이 제품 코드 규칙을 실제로 거는지 본다. 규칙의 범위에 오타가 나면
-// 아무것도 잡지 않은 채 lint가 통과하므로, 잡아야 할 모양과 잡지 말아야 할 모양을 짧은 코드로 넣어 확인한다.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
@@ -12,8 +10,12 @@ const repository = path.resolve(
   ".."
 );
 const eslint = new ESLint({ cwd: repository });
-/** `filePath` 자리에 둔 `code`의 lint 결과 중 `rules`의 메시지. 파일은 만들지 않는다. */
 const lint = ruleLinter(repository);
+const idsOf = async (code, filePath, rules) =>
+  (await lint(code, filePath, rules)).map((message) => [
+    message.ruleId,
+    message.messageId,
+  ]);
 
 // src 안은 타입 정보로 검사하므로(TypeScript 프로젝트에 든 파일만) 있는 파일 자리를 빌린다.
 const productPlaces = [
@@ -27,8 +29,7 @@ const testPlaces = [
   "packages/runtime/src/providers/test-support.ts",
 ];
 
-// 실행 경계: 가져오기는 공용 가져오기 판정을 쓰는 product/launch-boundary가, 가져오기 검사를 피하는 문법(계산한 경로, getBuiltinModule,
-// process의 계산한 이름)은 no-restricted-syntax가 본다.
+// 가져오기는 product/launch-boundary가, 가져오기 검사를 피하는 문법(계산한 경로, getBuiltinModule, process의 계산한 이름)은 no-restricted-syntax가 본다.
 const launchRules = ["product/launch-boundary", "no-restricted-syntax"];
 
 const launches = {
@@ -39,7 +40,6 @@ const launches = {
   // runtime이 의존하는 cross-spawn도 같은 실행이다.
   "cross-spawn": `import spawn from "cross-spawn";\nspawn("x");\n`,
   "cross-spawn dynamically": `const { default: spawn } = await import("cross-spawn");\nspawn("x");\n`,
-  // 공용 가져오기 판정: require와 TypeScript의 import-equals도 같다(#266 리뷰 SPEC-1).
   "a require": `const cp = require("node:child_process");\ncp.spawn("x");\n`,
   "an import-equals require": `import cp = require("child_process");\ncp.spawn("x");\n`,
   // 실행 경계 검사를 거치지 않고 모듈을 불러오는 길도 막는다. 계산한 경로·template literal의 import는 무엇을 가져오는지 lint가 볼 수 없다.
@@ -60,8 +60,35 @@ const launches = {
   "a computed name on process": `const name = ["getBuiltin", "Module"].join("");\nprocess[name]("child_process");\n`,
   "a computed name on globalThis.process": `const name = ["getBuiltin", "Module"].join("");\nglobalThis.process[name]("child_process");\n`,
 };
+const boundary = ["product/launch-boundary", "launch"];
+const loader = ["product/launch-boundary", "loader"];
+const restricted = ["no-restricted-syntax", "restrictedSyntax"];
+const launchReports = {
+  "a named import": boundary,
+  "a namespace import": boundary,
+  "a re-export": boundary,
+  "a dynamic import": boundary,
+  "cross-spawn": boundary,
+  "cross-spawn dynamically": boundary,
+  "a require": boundary,
+  "an import-equals require": boundary,
+  "a computed dynamic import": restricted,
+  "a template literal dynamic import": restricted,
+  createRequire: loader,
+  "createRequire renamed": loader,
+  "createRequire on the module": loader,
+  "createRequire from a dynamic import": loader,
+  "createRequire re-exported": loader,
+  "createRequire by a string key": loader,
+  "Module._load": loader,
+  "process.getBuiltinModule": restricted,
+  "getBuiltinModule from node:process": restricted,
+  "getBuiltinModule destructured": restricted,
+  "a computed name on process": restricted,
+  "a computed name on globalThis.process": restricted,
+};
 
-test("runtime code launches programs only through the process owners", async () => {
+test("runtime code launches programs only through the process owners, and the report names startProcess, runProbe and providerEnvironment", async () => {
   for (const place of [
     "packages/runtime/src/providers/claude.ts",
     "packages/runtime/src/providers/codex-connection.ts",
@@ -71,15 +98,18 @@ test("runtime code launches programs only through the process owners", async () 
       const [message, ...rest] = await lint(code, place, launchRules);
       assert.ok(message, `${place}: ${shape} not reported`);
       assert.deepEqual(rest, [], `${place}: ${shape}`);
-      // 메시지가 가야 할 실행 함수와 그 함수가 맡는 일을 알려 준다.
+      assert.deepEqual(
+        [message.ruleId, message.messageId],
+        launchReports[shape],
+        `${place}: ${shape}`
+      );
       assert.match(message.message, /startProcess/);
       assert.match(message.message, /runProbe/);
       assert.match(message.message, /providerEnvironment/);
     }
 });
 
-// 프로세스 패키지 안에서도 공용 실행·짧은 명령·감독 실행기 준비 밖의 파일은 프로그램을 직접 띄우지 않는다(#266).
-test("process package code launches programs only through its launch owners", async () => {
+test("process package code launches programs only through its launch owners, and the report names launchTree, runCommand and processPackageOwners", async () => {
   for (const place of [
     "packages/process/src/launch.ts",
     "packages/process/src/supervisor.ts",
@@ -91,7 +121,11 @@ test("process package code launches programs only through its launch owners", as
       const [message, ...rest] = await lint(code, place, launchRules);
       assert.ok(message, `${place}: ${shape} not reported`);
       assert.deepEqual(rest, [], `${place}: ${shape}`);
-      // 메시지가 띄우기와 끄기를 한 쌍으로 두는 함수와 짧은 명령 함수, 예외를 올리는 곳을 알려 준다.
+      assert.deepEqual(
+        [message.ruleId, message.messageId],
+        launchReports[shape],
+        `${place}: ${shape}`
+      );
       assert.match(message.message, /launchTree/);
       assert.match(message.message, /runCommand/);
       assert.match(message.message, /processPackageOwners/);
@@ -106,18 +140,15 @@ test("process owners, type imports and code outside runtime may use child_proces
     "packages/runtime/src/providers/container.ts",
     "packages/runtime/src/providers/recovery.ts",
     "packages/runtime/src/providers/login.ts",
-    // 시험 코드와 다른 패키지는 이 경계 밖이다.
     "packages/process/src/process-test-support.ts",
     "packages/runtime/src/providers/process.test.ts",
     "packages/db/src/embedded.ts",
     "apps/server/src/workspace.ts",
   ])
     assert.deepEqual(await lint(named, place, launchRules), [], place);
-  // 실행 경계 밖의 모듈 불러오기는 막지 않는다: 문자열 경로의 import, node:module의 다른 함수.
   for (const [shape, code] of Object.entries({
     "a string dynamic import": `const claude = await import("./claude.ts");\nvoid claude;\n`,
     "a type from node:module": `import type { Module } from "node:module";\nexport type Loader = Module;\n`,
-    // 계산한 이름은 process 자신에만 막는다. process.env 같은 그 안의 값은 그대로 읽는다.
     "a computed name under process": `const name = String(Date.now());\nvoid process.env[name];\nvoid process.argv[Number(name)];\nvoid process["pid"];\n`,
   }))
     assert.deepEqual(
@@ -125,7 +156,6 @@ test("process owners, type imports and code outside runtime may use child_proces
       [],
       shape
     );
-  // 실행 소유 파일과 runtime 밖은 node:module·계산한 경로의 import·process의 계산한 이름을 쓸 수 있다.
   const bypasses = `import { createRequire } from "node:module";\nconst name = String(Date.now());\nawait import(name);\ncreateRequire(import.meta.url)(name);\nvoid process[name as keyof typeof process];\n`;
   for (const place of [
     "packages/process/src/supervised.ts",
@@ -144,8 +174,7 @@ test("process owners, type imports and code outside runtime may use child_proces
   );
 });
 
-// 화면 파일(.tsx)도 같은 제품 규칙을 받는다. 확장자만 바꿔 규칙을 피하지 못한다. packages의 src에는 아직 .tsx가 없어
-// 파일 자리를 빌릴 수 없으므로, 그 자리에 걸리는 설정을 본다.
+// packages의 src에는 아직 .tsx가 없어 파일 자리를 빌릴 수 없으므로, 그 자리에 걸리는 설정을 본다.
 test("product rules reach .tsx files in packages as they reach .ts files", async () => {
   const productRuleNames = [
     "product/no-ignored-error",
@@ -166,7 +195,6 @@ test("product rules reach .tsx files in packages as they reach .ts files", async
       assert.deepEqual(tsx.rules[rule], ts.rules[rule], `${place}: ${rule}`);
     }
     assert.ok(typed(tsx), `${place}: no type information`);
-    // 서버·runtime의 경계 금지도 같은 모양이다.
     assert.deepEqual(
       tsx.rules["no-restricted-syntax"],
       ts.rules["no-restricted-syntax"],
@@ -178,7 +206,6 @@ test("product rules reach .tsx files in packages as they reach .ts files", async
       `${place}: no-restricted-imports`
     );
   }
-  // 시험 파일은 .tsx여도 제품 규칙 밖이다.
   const testTsx = await eslint.calculateConfigForFile(
     "packages/db/src/view.test.tsx"
   );
@@ -264,7 +291,6 @@ test("product code compares strictly except for the null check", async () => {
         1,
         `${place}: ${code}`
       );
-    // `== null`은 null과 undefined를 함께 보는 관용 표현이다.
     assert.deepEqual(
       await lint(
         `export const missing = (a: unknown) => a == null || a != null;\n`,
@@ -287,8 +313,7 @@ test("product code compares strictly except for the null check", async () => {
     );
 });
 
-// 계산한 키를 `in`으로 확인하면 물려받은 이름(constructor·toString)도 있다고 답해, 허용 목록 검사를 바깥 입력이 지나간다
-// (#281 리뷰 REC-1). 객체가 어디서 왔든(지역 객체 리터럴, 읽은 JSON, 설정) 같으므로 제품 코드·스크립트·시험·가짜 프로그램·설정 모두 본다.
+// 물려받은 이름은 객체가 어디서 왔든(지역 객체 리터럴, 읽은 JSON, 설정) 있으므로 제품 코드·스크립트·시험·가짜 프로그램·설정 모두 본다.
 const computedInRule = ["product/no-computed-in"];
 const everyCodePlace = [
   ...productPlaces,
@@ -316,7 +341,6 @@ test("code does not check a computed key with in", async () => {
       const [message, ...rest] = await lint(code, place, computedInRule);
       assert.ok(message, `${place}: ${shape} not reported`);
       assert.deepEqual(rest, [], `${place}: ${shape}`);
-      // 무엇이 틀리는지와 쓸 수단을 알려 준다.
       assert.match(message.message, /constructor/);
       assert.match(message.message, /Object\.hasOwn/);
       assert.match(message.message, /Map/);
@@ -370,7 +394,6 @@ test("product code handles the failure of every promise it starts", async () => 
       [],
       shape
     );
-  // 시험 코드도 같은 규칙을 받는다(시험 규칙은 `void`로 버리는 것까지 짚는다, scripts/lint-rules.test.mjs).
   for (const place of testPlaces)
     assert.equal(
       (await lint(floating["a bare call"], place, floatingRule)).length,
@@ -394,7 +417,6 @@ test("product code does not pass an async function where the result is dropped",
         1,
         `${place}: ${shape}`
       );
-  // 화면 이벤트 처리기도 같은 자리다.
   assert.equal(
     (
       await lint(
@@ -413,7 +435,6 @@ test("product code does not pass an async function where the result is dropped",
     ),
     []
   );
-  // 시험 코드도 같은 규칙을 받는다(scripts/lint-rules.test.mjs).
   for (const place of testPlaces)
     assert.equal(
       (await lint(misused["a callback"], place, misusedRule)).length,
@@ -444,7 +465,6 @@ const parsedRule = ["product/no-assertion-on-parsed-data"];
 test("product code does not assert a type on data it has just read", async () => {
   const asserted = {
     "parsed text": `type Row = { id: number };\nexport const read = (text: string) => JSON.parse(text) as Row;\n`,
-    // 출처로 본다: const 별칭·구조 분해로 받은 JSON.parse(#266 리뷰 SPEC-7).
     "a const alias of JSON.parse": `type Row = { id: number };\nconst parse = JSON.parse;\nexport const read = (text: string) => parse(text) as Row;\n`,
     "a destructured JSON.parse": `type Row = { id: number };\nconst { parse } = JSON;\nexport const read = (text: string) => parse(text) as Row;\n`,
     "parsed text or null": `type Row = { id: number };\nexport const read = (text: string) => JSON.parse(text) as Row | null;\n`,
@@ -461,7 +481,6 @@ test("product code does not assert a type on data it has just read", async () =>
       const [message, ...rest] = await lint(code, place, parsedRule);
       assert.ok(message, `${place}: ${shape} not reported`);
       assert.deepEqual(rest, [], `${place}: ${shape}`);
-      // 메시지가 가야 할 모양을 알려 준다.
       assert.match(message.message, /unknown/);
       assert.match(message.message, /safeParse/);
     }
@@ -472,7 +491,6 @@ test("product code does not assert a type on data it has just read", async () =>
     "another value": `export const read = (value: unknown) => value as string;\n`,
     "another then": `export const read = (work: Promise<unknown>) => work.then((value) => String(value)) as Promise<string>;\n`,
   };
-  // JSON은 글자 이름이 아니라 출처로 본다(#266 리뷰 SPEC-4): 별칭은 같고, 같은 이름의 지역 값은 아니다.
   const [aliased] = await lint(
     `type Row = { id: number };\nconst Json = JSON;\nexport const read = (text: string) => Json.parse(text) as Row;\n`,
     productPlaces[0],
@@ -499,7 +517,6 @@ test("the read-assertion rule does not replace the bans already on server and ru
     ["no-restricted-syntax"]
   );
   assert.ok(hub, "the server's commit-effect ban is gone");
-  // runtime의 실행 경계: 가져오기 검사를 피하는 문법은 no-restricted-syntax가, 가져오기는 product/launch-boundary가 본다.
   const [bypass] = await lint(
     `const name = ["node", "child_process"].join(":");\nconst cp = await import(name);\nvoid cp;\n`,
     "packages/runtime/src/providers/claude.ts",
@@ -529,43 +546,36 @@ test("product code runs a program synchronously only with a timeout", async () =
     "an undefined timeout": `import { spawnSync } from "node:child_process";\nexport const out = () => spawnSync("ps", [], { timeout: undefined });\n`,
     // 옵션을 변수로 넘기면 상한이 있는지 확인할 수 없다.
     "options in a variable": `import { execFileSync } from "node:child_process";\nconst options = { timeout: 1000 };\nexport const out = () => execFileSync("ps", [], options);\n`,
-    // 공용 가져오기 판정: dynamic import·getBuiltinModule에서 구조 분해한 이름도 같다(#266 리뷰 SPEC-1).
     "a name taken from a dynamic import": `const { execFileSync } = await import("node:child_process");\nexport const out = () => execFileSync("ps", []);\n`,
     "a name taken from getBuiltinModule": `const { spawnSync: run } = process.getBuiltinModule("node:child_process");\nexport const out = () => run("ps", []);\n`,
-    // 출처로 본다: const 별칭과 모듈 객체의 별칭(#266 리뷰 SPEC-4).
     "a const alias": `import { execFileSync } from "node:child_process";\nconst run = execFileSync;\nexport const out = () => run("ps", []);\n`,
     "an alias of the module object": `import * as cp from "node:child_process";\nconst tools = cp;\nexport const out = () => tools.spawnSync("ps", []);\n`,
   };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(unbounded)) {
-      const [message, ...rest] = await lint(code, place, syncCommandRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      // 비동기 실행(공용 실행)과 상한·강제 종료 옵션을 안내한다.
-      assert.match(message.message, /runTree/);
-      assert.match(message.message, /timeout/);
-      assert.match(message.message, /killSignal/);
-    }
-  // 시한은 있지만 시한에 신호(기본 SIGTERM)만 보내 끝을 보장하지 않는다(#262).
+    for (const [shape, code] of Object.entries(unbounded))
+      assert.deepEqual(
+        await idsOf(code, place, syncCommandRule),
+        [["product/sync-command-timeout", "missing"]],
+        `${place}: ${shape}`
+      );
+  // 시한은 있지만 시한에 신호(기본 SIGTERM)만 보내 끝을 보장하지 않는다.
   const soft = {
     "a timeout without a kill signal": `import { execFileSync } from "node:child_process";\nexport const out = () => execFileSync("ps", [], { timeout: 5000 });\n`,
     "a timeout with SIGTERM": `import { spawnSync } from "node:child_process";\nexport const out = () => spawnSync("ps", [], { timeout: 5000, killSignal: "SIGTERM" });\n`,
     "a kill signal in a variable": `import { execSync } from "node:child_process";\nconst killSignal = "SIGKILL";\nexport const out = () => execSync("ps", { timeout: 5000, killSignal });\n`,
   };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(soft)) {
-      const [message, ...rest] = await lint(code, place, syncCommandRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      assert.match(message.message, /killSignal: "SIGKILL"/);
-    }
+    for (const [shape, code] of Object.entries(soft))
+      assert.deepEqual(
+        await idsOf(code, place, syncCommandRule),
+        [["product/sync-command-timeout", "soft"]],
+        `${place}: ${shape}`
+      );
   const bounded = [
     `import { execFileSync } from "node:child_process";\nexport const out = () => execFileSync("ps", [], { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" });\n`,
     `import { spawnSync } from "node:child_process";\nconst timeout = 5000;\nexport const out = () => spawnSync("ps", ["-p", "1"], { timeout, killSignal: "SIGKILL" });\n`,
     `import { execSync } from "node:child_process";\nexport const out = () => execSync("ps", { timeout: 5000, "killSignal": "SIGKILL" });\n`,
-    // child_process가 아닌 같은 이름의 함수는 대상이 아니다.
     `const execFileSync = (name: string) => name;\nexport const out = () => execFileSync("ps");\n`,
-    // 가져온 이름을 지역 매개변수가 가리거나, 지역 객체의 같은 이름 메서드는 그 함수가 아니다(#266 리뷰 SPEC-4).
     `import { execFileSync } from "node:child_process";\nvoid execFileSync;\nexport const out = (execFileSync: (name: string) => string) => execFileSync("ps");\n`,
     `const fake = { spawnSync: (name: string) => name };\nexport const out = () => fake.spawnSync("ps");\n`,
   ];
@@ -598,29 +608,33 @@ test("product code does not drop an error without naming it", async () => {
     "an underscored .then rejection parameter": `export const read = (work: Promise<string>) => work.then(undefined, (_error: unknown) => "");\n`,
     "a bracketed .catch handler without a parameter": `export const read = (work: Promise<string>) => work["catch"](() => "");\n`,
   };
+  const droppedAs = {
+    "a catch without an error variable": "unnamed",
+    "an empty catch without an error variable": "unnamed",
+    "a .catch handler without a parameter": "unnamed",
+    "a .catch function expression without a parameter": "unnamed",
+    "a .then rejection handler without a parameter": "unnamed",
+    "an underscored catch variable": "underscore",
+    "an underscored .catch parameter": "underscore",
+    "an underscored .then rejection parameter": "underscore",
+    "a bracketed .catch handler without a parameter": "unnamed",
+  };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(dropped)) {
-      const [message, ...rest] = await lint(code, place, ignoredErrorRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      // 쓸 이름 붙은 함수와 작성 기준을 안내한다.
-      assert.match(message.message, /orIfMissing/);
-      assert.match(message.message, /continueAfterFailure/);
-      assert.match(message.message, /orIfUnreadable/);
-      assert.match(message.message, /settled/);
-    }
+    for (const [shape, code] of Object.entries(dropped))
+      assert.deepEqual(
+        await idsOf(code, place, ignoredErrorRule),
+        [["product/no-ignored-error", droppedAs[shape]]],
+        `${place}: ${shape}`
+      );
   const kept = [
-    // 오류를 받아 검사한다.
     `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (error) {\n    if (error instanceof SyntaxError) return undefined;\n    throw error;\n  }\n}\n`,
     `export const read = (work: Promise<string>) =>\n  work.catch((error: unknown) => {\n    console.warn("read failed", error);\n    return "";\n  });\n`,
     `export const read = (work: Promise<string>) =>\n  work.then(\n    (text) => text,\n    (error: unknown) => {\n      throw new Error("read failed", { cause: error });\n    }\n  );\n`,
     // 다른 오류를 던지는 한 문장뿐인 처리는 버리는 것이 아니다.
     `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch {\n    throw new Error("unreadable");\n  }\n}\n`,
     `export const read = (work: Promise<string>) =>\n  work.catch(() => {\n    throw new Error("unreadable");\n  });\n`,
-    // `_`를 붙였어도 쓰는 오류는 버리는 것이 아니다.
     `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (_error) {\n    throw new Error("unreadable", { cause: _error });\n  }\n}\n`,
-    // 이름 붙은 함수와 성공 처리만 있는 then.
-    `import { orIfUnreadable, settled } from "@babojubot/contracts";\nexport const read = (text: string) => orIfUnreadable((): unknown => JSON.parse(text), undefined);\nexport const wait = (work: Promise<string>) => settled(work.then((text) => text.trim()));\n`,
+    `import { orIfUnreadable, settled } from "@babojubot/contracts";\nexport const read = (text: string) => orIfUnreadable((): unknown => JSON.parse(text), undefined);\nexport const wait = (work: Promise<string>) => settled(work);\nexport const trim = (work: Promise<string>) => work.then((text) => text.trim());\n`,
   ];
   for (const place of productPlaces)
     for (const code of kept)
@@ -638,10 +652,71 @@ test("product code does not drop an error without naming it", async () => {
       );
 });
 
+const chainedSettledRule = ["product/no-chained-settled"];
+const settledImport = `import { settled } from "@babojubot/contracts";\n`;
+
+test("product code does not chain follow-up work inside settled", async () => {
+  const chained = {
+    "a then": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled(work.then(done));\n`,
+    "a finally": `${settledImport}export const save = (work: Promise<string>, done: () => void) => void settled(work.finally(done));\n`,
+    "a catch": `${settledImport}export const save = (work: Promise<string>) => settled(work.catch((error: unknown) => console.warn(error)));\n`,
+    "a bracketed then": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled(work["then"](done));\n`,
+    "a chain after a call": `${settledImport}export const save = (send: () => Promise<string>, done: () => void) => settled(send().then(done));\n`,
+    "a chain in parentheses": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled((work.then(done)));\n`,
+    "a renamed import": `import { settled as waited } from "@babojubot/contracts";\nexport const save = (work: Promise<string>, done: () => void) => waited(work.then(done));\n`,
+    "a namespace import": `import * as failure from "@babojubot/contracts";\nexport const save = (work: Promise<string>, done: () => void) => failure.settled(work.then(done));\n`,
+    "a chain kept in a variable that only settled reads": `${settledImport}export const save = (work: Promise<string>, done: () => void) => {\n  const saving = work.then(done);\n  return settled(saving);\n};\n`,
+    "a chain inside Promise.all": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled(Promise.all([work.then(done)]));\n`,
+    "an async function called at once": `${settledImport}export const save = (work: Promise<string>, done: () => void) =>\n  settled(\n    (async () => {\n      await work;\n      done();\n    })()\n  );\n`,
+    "a chain in one branch of a condition": `${settledImport}export const save = (work: Promise<string>, done: () => void, ready: boolean) => settled(ready ? work.then(done) : work);\n`,
+    "a chain kept in a let that only settled reads": `${settledImport}export const save = (work: Promise<string>, done: () => void) => {\n  let saving = work.then(done);\n  return settled(saving);\n};\n`,
+    "a chain passed through another call": `${settledImport}export const save = (work: Promise<string>, done: () => void) => settled(Promise.resolve(work.then(done)));\n`,
+    "a chain in a function mapped over the works": `${settledImport}export const save = (works: Promise<string>[], done: () => void) => settled(Promise.all(works.map((work) => work.then(done))));\n`,
+    "an async function mapped over the works": `${settledImport}export const save = (works: Promise<string>[], done: () => void) =>\n  settled(\n    Promise.all(\n      works.map(async (work) => {\n        await work;\n        done();\n      })\n    )\n  );\n`,
+  };
+  for (const place of [...productPlaces, "apps/web/src/chat.tsx"])
+    for (const [shape, code] of Object.entries(chained)) {
+      const [message, ...rest] = await lint(code, place, chainedSettledRule);
+      assert.ok(message, `${place}: ${shape} not reported`);
+      assert.deepEqual(rest, [], `${place}: ${shape}`);
+      assert.match(message.message, /onSuccess/);
+      assert.match(message.message, /continueAfterFailure/);
+      assert.match(message.message, /CODING_STANDARDS\.md/);
+    }
+  const kept = [
+    `${settledImport}export const wait = (work: Promise<string>) => settled(work);\n`,
+    // settled 뒤에 이은 일의 실패는 버려지지 않고 돌려준 promise로 간다.
+    `${settledImport}export const after = (work: Promise<string>, next: () => Promise<void>) => settled(work).then(next);\n`,
+    `${settledImport}export const all = (works: Promise<string>[]) => settled(Promise.all(works));\n`,
+    // 담은 변수를 다른 곳이 기다려 실패를 받으면 settled는 순서만 지킨다(apps/server/src/readiness.ts의 모양).
+    `${settledImport}export async function save(work: Promise<string>, done: () => void, report: (error: unknown) => void) {\n  const saving = work.then(done);\n  void settled(saving);\n  try {\n    await saving;\n  } catch (error) {\n    report(error);\n  }\n}\n`,
+    // `await`로 이미 끝난 값을 담은 변수: 그 안의 잇기 실패는 바깥 함수로 간다.
+    `${settledImport}export async function save(load: () => Promise<string>, store: (value: string | void) => Promise<void>, report: (error: unknown) => void) {\n  const value = await load().catch(report);\n  await settled(store(value));\n}\n`,
+    `${settledImport}export async function save(list: string[], load: (name: string) => Promise<string>, store: (items: string[]) => Promise<void>) {\n  const items = await Promise.all(list.map(async (name) => (await load(name)).trim()));\n  await settled(store(items));\n}\n`,
+    // 이름으로 부른 async 함수 안은 모양으로 볼 수 없다(CODING_STANDARDS.md의 지침과 리뷰가 본다).
+    `${settledImport}const run = async (work: Promise<string>) => (await work).trim();\nexport const save = (work: Promise<string>) => settled(run(work));\n`,
+    `const settled = (work: Promise<unknown>) => work;\nexport const save = (work: Promise<string>, done: () => void) => settled(work.then(done));\n`,
+    `${settledImport}void settled;\nexport const save = (settled: (work: Promise<unknown>) => void, work: Promise<string>, done: () => void) => settled(work.then(done));\n`,
+  ];
+  for (const place of productPlaces)
+    for (const code of kept)
+      assert.deepEqual(
+        await lint(code, place, chainedSettledRule),
+        [],
+        `${place}: ${code}`
+      );
+  for (const place of testPlaces)
+    for (const code of Object.values(chained))
+      assert.deepEqual(
+        await lint(code, place, chainedSettledRule),
+        [],
+        `${place}: ${code}`
+      );
+});
+
 const unreadableRule = ["product/no-io-in-unreadable"];
 const unreadableImport = `import { orIfUnreadable } from "@babojubot/contracts";\n`;
 
-/** orIfUnreadable 콜백 안의 입출력. 제품 코드와 개발 스크립트가 같은 모양을 받는다(scripts/script-lint-rules.test.mjs). */
 const unreadableIo = {
   "a file read": `import { readFileSync } from "node:fs";\n${unreadableImport}export const read = (file) => orIfUnreadable(() => JSON.parse(readFileSync(file, "utf8")), undefined);\n`,
   "a file read on the module": `import fs from "node:fs";\n${unreadableImport}export const read = (file) => orIfUnreadable(() => fs.readFileSync(file, "utf8").split(" ")[19], undefined);\n`,
@@ -662,15 +737,38 @@ const unreadableIo = {
   "a renamed import": `import { readFileSync } from "node:fs";\nimport { orIfUnreadable as parsed } from "@babojubot/contracts";\nexport const read = (file) => parsed(() => readFileSync(file, "utf8"), undefined);\n`,
   "a namespace import": `import { readFileSync } from "node:fs";\nimport * as failure from "@babojubot/contracts";\nexport const read = (file) => failure.orIfUnreadable(() => readFileSync(file, "utf8"), undefined);\n`,
   "a callback passed by name": `${unreadableImport}const parse = () => JSON.parse("1");\nexport const read = () => orIfUnreadable(parse, undefined);\n`,
-  // 출처로 본다: const 별칭(#266 리뷰 SPEC-4).
   "a const alias": `import { readFileSync } from "node:fs";\n${unreadableImport}const parsed = orIfUnreadable;\nexport const read = (file) => parsed(() => readFileSync(file, "utf8"), undefined);\n`,
-  // 공용 가져오기 판정: dynamic import에서 구조 분해한 이름도 같다(#266 리뷰 SPEC-1).
   "a name taken from a dynamic import": `import { readFileSync } from "node:fs";\nconst { orIfUnreadable: parsed } = await import("@babojubot/contracts");\nexport const read = (file) => parsed(() => readFileSync(file, "utf8"), undefined);\n`,
+};
+
+const io = ["product/no-io-in-unreadable", "io"];
+const asyncRead = ["product/no-io-in-unreadable", "async"];
+const unreadableReports = {
+  "a file read": [io],
+  "a file read on the module": [io],
+  "a nested sync call": [io],
+  "a file status": [io],
+  "a command": [io],
+  "a spawned command": [io],
+  "a child_process exec": [io],
+  "a database opened": [io],
+  "a connection": [io],
+  "a request": [io],
+  "a fetch": [io],
+  "a name lookup": [io],
+  "a response body": [io],
+  "a file write": [io],
+  "an async callback": [asyncRead],
+  "an await": [asyncRead, asyncRead, io],
+  "a renamed import": [io],
+  "a namespace import": [io],
+  "a callback passed by name": [["product/no-io-in-unreadable", "named"]],
+  "a const alias": [io],
+  "a name taken from a dynamic import": [io],
 };
 
 /** 이미 손에 든 값의 동기 해석·확인 한 단계. 정규식의 exec는 명령이 아니다. */
 const unreadableKept = [
-  // 가져온 이름을 지역 매개변수가 가리거나, 지역 객체의 같은 이름 메서드는 그 함수가 아니다(#266 리뷰 SPEC-4).
   `import { readFileSync } from "node:fs";\n${unreadableImport}void orIfUnreadable;\nexport const read = (orIfUnreadable, file) => orIfUnreadable(() => readFileSync(file, "utf8"), undefined);\n`,
   `import { readFileSync } from "node:fs";\nconst tools = { orIfUnreadable: (read) => read() };\nexport const read = (file) => tools.orIfUnreadable(() => readFileSync(file, "utf8"));\n`,
   `${unreadableImport}export const read = (text) => orIfUnreadable(() => JSON.parse(text), undefined);\n`,
@@ -679,21 +777,17 @@ const unreadableKept = [
   `${unreadableImport}export const claims = (token) => orIfUnreadable(() => JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8")), undefined);\n`,
   `${unreadableImport}export const uid = (status) => orIfUnreadable(() => Number(/^Uid:\\s+(\\d+)/m.exec(status)[1]), undefined);\n`,
   `${unreadableImport}export const valid = (schema, text) => orIfUnreadable(() => schema.safeParse(JSON.parse(text)), undefined);\n`,
-  // 입출력은 콜백 밖에서 하고, 확인 호출은 원인을 남기는 함수로 감싼다.
   `import { readFileSync } from "node:fs";\nimport { hasErrorCode, orIfMissing, orIfProbeFailed, orIfUnreadable } from "@babojubot/contracts";\nexport const read = (file, report) => {\n  const text = orIfMissing(() => readFileSync(file, "utf8"), hasErrorCode("ENOENT"), undefined);\n  const start = orIfProbeFailed(() => readFileSync("/proc/1/stat", "utf8"), undefined, report);\n  return [text === undefined ? undefined : orIfUnreadable(() => JSON.parse(text), undefined), start];\n};\n`,
 ];
 
 test("orIfUnreadable callbacks do no I/O in product code", async () => {
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(unreadableIo)) {
-      const messages = await lint(code, place, unreadableRule);
-      assert.ok(messages.length > 0, `${place}: ${shape} not reported`);
-      // 이유와 쓸 함수, 작성 기준을 안내한다.
-      for (const { message } of messages) {
-        assert.match(message, /orIfProbeFailed/);
-        assert.match(message, /orIfMissing/);
-      }
-    }
+    for (const [shape, code] of Object.entries(unreadableIo))
+      assert.deepEqual(
+        await idsOf(code, place, unreadableRule),
+        unreadableReports[shape],
+        `${place}: ${shape}`
+      );
   for (const place of productPlaces)
     for (const code of unreadableKept)
       assert.deepEqual(
@@ -710,8 +804,6 @@ test("orIfUnreadable callbacks do no I/O in product code", async () => {
       );
 });
 
-// orIfUnreadable은 경로 철자가 아니라 대상 파일로 본다(공용 판정의 targetOf, #266 리뷰 SPEC-5): contracts의 failure.ts를 패키지
-// 이름·하위 입구·상대 경로 어느 것으로 가리켜도 같고, 다른 파일의 같은 이름 함수는 아니다(그 파일 이름이 failure.ts여도).
 test("orIfUnreadable is told by the file it comes from, not by how the path is spelled", async () => {
   const body = `export const read = (file) => orIfUnreadable(() => readFileSync(file, "utf8"), undefined);\n`;
   const read = `import { readFileSync } from "node:fs";\n`;
@@ -763,16 +855,26 @@ test("product code does not drop the error an error listener or an error-first c
     "a pipeline callback without a parameter": `import { pipeline } from "node:stream";\nexport const copy = (from, to, done) => pipeline(from, to, () => done());\n`,
     "a stream end callback without a parameter": `export const finish = (log, code) => log.end(() => process.exit(code));\n`,
   };
+  const droppedAs = {
+    "an error listener without a parameter": "unnamed",
+    "an empty once error listener": "unnamed",
+    "an error listener that names the error and does not use it": "unused",
+    "an underscored error listener": "underscore",
+    "a prepended error listener": "unnamed",
+    "an execFile callback without a parameter": "unnamed",
+    "an execFile callback that ignores the error": "unused",
+    "a server close callback without a parameter": "unnamed",
+    "a pipeline callback without a parameter": "unnamed",
+    "a stream end callback without a parameter": "unnamed",
+  };
   for (const place of productPlaces)
-    for (const [shape, code] of Object.entries(dropped)) {
-      const [message, ...rest] = await lint(code, place, ignoredErrorRule);
-      assert.ok(message, `${place}: ${shape} not reported`);
-      assert.deepEqual(rest, [], `${place}: ${shape}`);
-      // 끊김을 고르는 함수와 작성 기준을 안내한다.
-      assert.match(message.message, /isDisconnect/);
-    }
+    for (const [shape, code] of Object.entries(dropped))
+      assert.deepEqual(
+        await idsOf(code, place, ignoredErrorRule),
+        [["product/no-ignored-error", droppedAs[shape]]],
+        `${place}: ${shape}`
+      );
   const kept = [
-    // 상대가 끊은 것만 넘기고 그 밖의 오류는 원인을 남긴다.
     `import { failureCode, isDisconnect } from "@babojubot/contracts";\nexport const watch = (socket) =>\n  socket.on("error", (error) => {\n    if (!isDisconnect(error)) console.warn(\`socket failed (\${failureCode(error)})\`);\n    socket.destroy();\n  });\n`,
     `export const listen = (server, reject) => server.once("error", reject);\n`,
     `export const stop = (server) => new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));\n`,
@@ -817,10 +919,8 @@ test("product code does not fold a non-zero exit of an outside command into an e
       assert.match(message.message, /없음/);
     }
   const kept = [
-    // 그 명령의 "없음" 계약만 그 코드로 고르고, 나머지는 원인과 함께 던진다.
     `export const pids = (result) => {\n  if (result.status === 1) return [];\n  if (result.status !== 0) throw new Error(\`pgrep failed (exit \${result.status}): \${result.stderr}\`);\n  return result.stdout.split("\\n");\n};\n`,
     `const gone = (result) => result.status === 1 && !result.stdout && !result.stderr;\nexport const field = (result) => {\n  if (gone(result)) return undefined;\n  if (result.status !== 0) throw new Error(\`ps failed (exit \${result.status})\`);\n  return result.stdout.trim();\n};\n`,
-    // 성공 쪽이 빈 값인 것은 접는 것이 아니다.
     `export const problem = (code, output) => (code === 0 ? undefined : \`compiler ended with code \${code}: \${output}\`);\n`,
     `export const text = (result) => (result.status === 0 ? result.stdout : \`unknown (\${result.stderr})\`);\n`,
     // HTTP 상태처럼 0과 견주지 않는 비교는 보지 않는다.
@@ -844,50 +944,53 @@ test("product code does not fold a non-zero exit of an outside command into an e
 
 const importRule = ["product/no-undeclared-import"];
 
-test("product code imports only the packages its package.json declares, as runtime dependencies", async () => {
+test("product code imports only the packages its package.json declares, as runtime dependencies, and the report names that package.json", async () => {
   // packages/runtime: zod는 dependencies, vitest는 devDependencies, left-pad는 선언되지 않았다.
   const place = "packages/runtime/src/providers/claude.ts";
-  /** @type {Record<string, [code: string, kind: RegExp]>} 모양 → 코드와 알림 문구 */
+  /** @type {Record<string, [code: string, messageId: string]>} */
   const reported = {
     "a dev-only package": [
       `import { expect } from "vitest";\nexport const check = () => expect(1).toBe(1);\n`,
-      /devDependencies/,
+      "devOnly",
     ],
     "a dev-only package re-exported": [
       `export { expect } from "vitest";\n`,
-      /devDependencies/,
+      "devOnly",
     ],
     "an undeclared package": [
       `import pad from "left-pad";\nexport const padded = pad("1", 3);\n`,
-      /선언하지 않고/,
+      "undeclared",
     ],
     "an undeclared package by a deep path": [
       `import { pad } from "left-pad/lib/pad.js";\nexport const padded = pad("1", 3);\n`,
-      /선언하지 않고/,
+      "undeclared",
     ],
     "an undeclared scoped package": [
       `export * from "@scope/missing";\n`,
-      /선언하지 않고/,
+      "undeclared",
     ],
     "an undeclared dynamic import": [
       `export const load = () => import("left-pad");\n`,
-      /선언하지 않고/,
+      "undeclared",
     ],
-    // 공용 가져오기 판정: require·require.resolve로 불러오거나 찾는 패키지도 같다(#266 리뷰 SPEC-1).
     "an undeclared package taken by require": [
       `export const pad = require("left-pad");\n`,
-      /선언하지 않고/,
+      "undeclared",
     ],
     "a dev-only package resolved": [
       `export const where = require.resolve("vitest");\n`,
-      /devDependencies/,
+      "devOnly",
     ],
   };
-  for (const [shape, [code, kind]] of Object.entries(reported)) {
+  for (const [shape, [code, messageId]] of Object.entries(reported)) {
     const [message, ...rest] = await lint(code, place, importRule);
     assert.ok(message, `${shape} not reported`);
     assert.deepEqual(rest, [], shape);
-    assert.match(message.message, kind, shape);
+    assert.deepEqual(
+      [message.ruleId, message.messageId],
+      ["product/no-undeclared-import", messageId],
+      shape
+    );
     assert.match(message.message, /packages\/runtime\/package\.json/, shape);
   }
   const kept = [
@@ -895,14 +998,12 @@ test("product code imports only the packages its package.json declares, as runti
     // 타입만 가져오면 실행에 남지 않는다.
     `import type { Mock } from "vitest";\nexport type M = Mock;\n`,
     `import { type Mock } from "vitest";\nexport type M = Mock;\n`,
-    // Node 기본 모듈, 상대 경로, 자기 패키지, 선언한 workspace 패키지.
     `import { readFileSync } from "node:fs";\nimport path from "path";\nimport { record } from "./record.ts";\nexport const read = (p: string) => record(readFileSync(path.join(p), "utf8"));\n`,
     `export { removeFolder } from "@babojubot/process/remove-folder";\n`,
     `import { failureCode } from "@babojubot/contracts";\nexport const code = failureCode;\n`,
   ];
   for (const code of kept)
     assert.deepEqual(await lint(code, place, importRule), [], code);
-  // 시험 코드는 devDependencies까지 받는다. 선언하지 않은 패키지만 막는다.
   for (const test of testPlaces) {
     assert.deepEqual(
       await lint(
@@ -923,8 +1024,7 @@ test("product code imports only the packages its package.json declares, as runti
 });
 const reopenRule = ["product/no-check-then-reopen"];
 
-// 경로로 상태를 확인한 뒤 같은 경로를 다시 열면 그 사이 바뀐 파일을 읽거나 쓴다(#242, CWE-367). 선례 CodeQL js/file-system-race의
-// 확인·사용 목록과 같은 모양이고, 출처는 공용 판정(`originOf`)으로 본다.
+// 확인·사용 목록은 선례 CodeQL js/file-system-race와 같은 모양이다.
 test("product code does not reopen by name a path it has just checked by name", async () => {
   const reopened = {
     "lstat then readFile": `import { lstat, readFile } from "node:fs/promises";\nexport async function read(file: string) {\n  const info = await lstat(file);\n  if (!info.isFile()) return undefined;\n  return readFile(file, "utf8");\n}\n`,
@@ -944,7 +1044,6 @@ test("product code does not reopen by name a path it has just checked by name", 
       assert.match(message.message, /CWE-367/);
     }
   const kept = {
-    // 고친 모양: 한 번 연 handle에서 확인하고 읽는다.
     "one opened handle": `import { constants } from "node:fs";\nimport { open } from "node:fs/promises";\nexport async function read(file: string) {\n  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));\n  try {\n    if (!(await handle.stat()).isFile()) return undefined;\n    return await handle.readFile("utf8");\n  } finally {\n    await handle.close();\n  }\n}\n`,
     // 연 뒤에 경로가 연 파일을 가리키는지 보는 것은 확인한 뒤 다시 여는 것이 아니다.
     "a check after the open": `import { lstat, open } from "node:fs/promises";\nexport async function read(file: string) {\n  const handle = await open(file, "r");\n  const entry = await lstat(file);\n  return { handle, entry };\n}\n`,
@@ -974,8 +1073,7 @@ test("product code does not reopen by name a path it has just checked by name", 
 });
 const notRunningRule = ["product/no-server-not-running"];
 
-// 서버 닫기의 ERR_SERVER_NOT_RUNNING을 "닫을 것 없음"으로 받으면, 듣기 시도가 끝나기 전에 부른 닫기가 취소한 듣기를 닫힘으로 접는다
-// (#286 PR #299 외부 리뷰 1회차 SPEC-2). 제품은 듣기 시도의 끝(`listenAttempt`)을 본 뒤 들은 서버만 닫으므로 그 이름이 쓰일 곳이 없다.
+// ERR_SERVER_NOT_RUNNING을 "닫을 것 없음"으로 받으면, 듣기 시도가 끝나기 전에 부른 닫기가 취소한 듣기를 닫힘으로 접는다.
 test("product code does not take ERR_SERVER_NOT_RUNNING as a closed server", async () => {
   const folded = {
     "a code comparison": `export const nothing = (error: { code?: string }) => error.code === "ERR_SERVER_NOT_RUNNING";\n`,
@@ -1009,9 +1107,6 @@ test("product code does not take ERR_SERVER_NOT_RUNNING as a closed server", asy
 });
 const ownOpenRule = ["product/no-own-untrusted-open"];
 
-// 다른 쪽이 바꿀 수 있는 자리의 파일·폴더를 확인한 대상 그대로 여는 방식(링크를 따라가지 않고 FIFO에서 기다리지 않는 열기, 파일
-// 식별 dev·ino 대조)은 @babojubot/files만 정한다(#277·#278). 밖에서 다시 적으면 판마다 어긋난다. 글로 넣는 코드(별도 프로세스의
-// 스크립트 문자열)도 같은 이름을 담으면 본다.
 test("product code outside @babojubot/files does not write its own open of a place others can change", async () => {
   const own = {
     "an O_NOFOLLOW open": `import { constants } from "node:fs";\nimport { open } from "node:fs/promises";\nexport const read = (file: string) => open(file, constants.O_RDONLY | constants.O_NOFOLLOW);\n`,
@@ -1048,7 +1143,6 @@ test("product code outside @babojubot/files does not write its own open of a pla
         [],
         `${place}: ${shape}`
       );
-  // 열기 방식을 정하는 곳(@babojubot/files)과 시험 코드는 보지 않는다.
   for (const place of [
     "packages/files/src/regular-file.ts",
     "packages/files/src/regular-file.test.ts",
@@ -1064,8 +1158,6 @@ test("product code outside @babojubot/files does not write its own open of a pla
 
 const absentCallRule = ["product/no-absent-call-as-empty"];
 
-// 선택 사슬로 부른 결과의 없음을 빈 배열·빈 객체로 접으면, 정책·권한 조회에서 "붙지 않음(모름)"이 "제한 없음"이 된다. 중계가 떼어진
-// 정책의 보호 포트를 빈 목록으로 접었다(#286 PR #299 외부 리뷰 2회차 대응).
 test("product code does not fold an optional call's absent result into an empty value", async () => {
   const folded = {
     "an optional call": `export const ports = (hooks?: { ports(): number[] }) => hooks?.ports() ?? [];\n`,
@@ -1099,8 +1191,6 @@ test("product code does not fold an optional call's absent result into an empty 
       );
 });
 
-// 셋 이상 갈래의 유니온 가르기: 타입 정보가 있는 코드(시험 파일·시험 도움·E2E, 제품 코드, 개발 스크립트)에 같은 규칙을 건다(제품 코드와
-// 개발 스크립트는 #270 PR 4b). 규칙은 시험에만 있는 모양을 가정하지 않는다.
 const unionRules = ["product/no-folded-union-branch"];
 const unionPlaces = [
   ...testPlaces,
@@ -1110,12 +1200,6 @@ const unionPlaces = [
   ".agents/scripts/worker-run.ts",
 ];
 const unionHead = `type State = "ready" | "busy" | "failed";\ntype Result = { kind: "ok"; value: number } | { kind: "error"; error: Error } | { kind: "timeout" };\nenum Mode {\n  A,\n  B,\n  C,\n}\n`;
-/** [규칙, 메시지 종류]로. 판정은 문구가 아니라 이 둘로 본다. */
-const idsOf = async (code, filePath, rules) =>
-  (await lint(code, filePath, rules)).map((message) => [
-    message.ruleId,
-    message.messageId,
-  ]);
 
 test("typed code does not send two or more unnamed members of a union of three or more to a branch that does work", async () => {
   const folded = {
@@ -1145,7 +1229,7 @@ test("typed code does not send two or more unnamed members of a union of three o
     // 표준 배열이 아닌 값의 flatMap은 무엇을 하는지 모른다.
     "a flatMap of something that is not an array": `declare const stream: { flatMap(pick: (r: Result) => Result[]): void };\nexport const kept = () => stream.flatMap((r) => (r.kind === "ok" ? [r, r] : [r]));\n`,
     // 다른 쪽이 같은 값을 다른 이름(const 별칭)·글자 키·선택적 접근으로 읽으면 그 값을 읽지 않음도, 같은 값을 다시 묻는 판정임도 증명할
-    // 수 없어 짚는다(#307 변경분 점검). 같은 글자로 다시 물으면(`isReady(e.type)`) 다시 묻는 판정이다.
+    // 수 없어 짚는다. 같은 글자로 다시 물으면(`isReady(e.type)`) 다시 묻는 판정이다.
     "a pick or the same field through a const": `type Event = { type: State; payload: unknown };\ndeclare function isReady(s: State | undefined): boolean;\nexport const go = (e: Event) => {\n  const t = e.type;\n  return e.type === "busy" || isReady(t);\n};\n`,
     "a pick or the same field by a string key": `type Event = { type: State; payload: unknown };\ndeclare function isReady(s: State | undefined): boolean;\nexport const go = (e: Event) => e.type === "busy" || isReady(e["type"]);\n`,
     "a pick or the same field read optionally": `type Event = { type: State; payload: unknown };\ndeclare function isReady(s: State | undefined): boolean;\nexport const go = (e: Event | undefined) => e!.type === "busy" || isReady(e?.type);\n`,
@@ -1222,7 +1306,7 @@ test("typed code does not send two or more unnamed members of a union of three o
     "a flatMap that keeps the others": `export const expand = (results: Result[]) => results.flatMap((r) => (r.kind === "ok" ? [r, r] : [r]));\n`,
     "a step joined with && for one member": `export const note = (state: State, log: string[]) => {\n  state === "failed" && log.push("failed");\n};\n`,
     // 가르는 값을 읽지 않는 조건(그 값을 가진 객체의 다른 속성 포함)과의 `||`는 고른 갈래와 그 조건으로 고른 것의 합이다. 그 조건만으로
-    // 고르는 것은 갈래를 접지 않으므로, 합도 접지 않는다(#307 외부 리뷰 1회차 SPEC-R1).
+    // 고르는 것은 갈래를 접지 않으므로, 합도 접지 않는다.
     "a pick or another field of the object": `export const go = (results: Array<Result & { retry: boolean }>) => results.filter((r) => r.kind === "ok" || r.retry);\n`,
     "a pick or another check": `export const go = (states: State[], ok: boolean) => states.filter((s) => s === "ready" || ok);\n`,
     "a pick or a look at another field": `type Event = { type: State; payload: unknown };\nexport const effects = (events: Event[]) => events.filter((e) => e.type === "busy" || JSON.stringify(e.payload).includes("record"));\n`,

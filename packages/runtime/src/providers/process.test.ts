@@ -10,23 +10,25 @@ import {
   listenerListenMs,
   neverAborted,
 } from "@babojubot/process/test-cleanup";
-import { manualClock, within } from "@babojubot/process/test-support";
+import {
+  loggedCodes,
+  manualClock,
+  within,
+} from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
 import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
 import { runnerMs, waitMs, runEndMs, probeEndMs } from "./test-support.ts";
 
 /**
- * 시험이 감싼 호출(`treeCalls.run`) 안의 공용 실행(`runTree`) 결과를 `result`로 갈음하고, 갈음한 명령을 `ran`에 남긴다(시험이 그
- * 호출에서 실제로 갈음했는지 본다, #286). 확인 명령은 시험끼리 같은 스크립트·작업 폴더로 돌 수 있어 인수로 그 시험의 것을 가를 수
- * 없으므로 호출 문맥으로 가른다(`@babojubot/process/call-arming`). 감싸지 않은 실행은 실제로 돈다. 상한에 닿아 끈 명령은 끈
- * 이유(`stopped`)와 그 트리를 끝낸 신호를 함께 가질 수 있다. 두 값을 함께 가진 결과를 주입해 둘 다 남는지 본다(#286 리뷰 1회차 STD-2).
+ * 확인 명령은 시험끼리 같은 스크립트·작업 폴더로 돌 수 있어 인수로 그 시험의 것을 가를 수 없으므로 호출 문맥으로 가른다.
+ * `ran`은 시험이 그 호출에서 실제로 갈음했는지 보는 기록이다.
+ * 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 끝낸 신호를 함께 가질 수 있어, 둘을 함께 가진 결과를 주입해 둘 다 남는지 본다.
  */
 type TreeFake = { result: unknown; ran: string[][] };
 const treeCalls = callArming<TreeFake>();
-// 실행 시도(`startProcess`)가 띄운 트리는 공용 실행 경계 대역(`owningLaunchTree`)이 띄운 직후 그 실제 끄기를 폴더 정리에 맡긴다.
-// 짧은 확인 명령(`runProbe`→`runTree`)의 트리는 대역을 거치지 않는다: `runTree`가 트리 전체의 끝을 확인한 뒤에만 돌려주고 확인하지
-// 못하면 던지므로, 시험은 그 결과를 기다리거나(취소한 probe는 정리가 결과를 받는다) 그 거절로 실패한다.
+// 짧은 확인 명령(`runProbe`→`runTree`)의 트리는 대역을 거치지 않는다.
+// `runTree`가 트리 전체의 끝을 확인한 뒤에만 돌려주고 못 하면 던지므로, 시험은 그 결과(취소한 probe는 정리가 받는다)나 거절을 기다린다.
 vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();
   return {
@@ -41,7 +43,6 @@ vi.mock("@babojubot/process", async (importOriginal) => {
     },
   };
 });
-/** 상한에 닿아 끈 트리의 결과: 끈 이유와 끝낸 신호를 함께 가진다. */
 const stoppedBySignal = () => ({
   started: true,
   code: null,
@@ -51,9 +52,7 @@ const stoppedBySignal = () => ({
   stopped: "limit",
 });
 const folders = testFolders();
-/** 이 파일의 실행 시도를 같은 소유자에 맡기는 입구(공용 실행 경계 대역이 띄우는 트리도 이 소유자가 맡는다). */
 const providers = providerOwnership(folders);
-/** 시험이 띄운 프로그램(연결을 쥐는 Node.js 프로그램)이 연결하기까지의 상한. 이 파일의 예전 값을 그대로 이름으로 둔다. */
 const holderConnectMs = 20_000;
 
 const run = async (
@@ -100,9 +99,8 @@ it(
 it(
   "logs only the exit code of a failed run, never its error output",
   async () => {
-    // 기록만 하고 출력은 그대로 두는 관찰 spy. 복원은 이 시험의 정리(`folders`)가 맡는다(PR #306 4회차 STD-9).
     const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-    // 32자보다 짧은 계정 식별자·토큰도 서버 로그에 남지 않아야 한다(PR #306 3회차 STD-7). 오류 출력은 판단에만 쓰고 `done.stderr`로만 넘긴다.
+    // 32자보다 짧은 계정 식별자·토큰도 서버 로그에 남지 않아야 한다.
     const { exit } = await run(
       `process.stderr.write("account acct-7f3a token sk-short-secret\\n"); process.exitCode = 3;`
     );
@@ -164,8 +162,8 @@ it(
   runnerMs([runEndMs])
 );
 
-// 프로그램이 남긴 자식이 출력을 쥐면 출력이 닫히지 않아 종료 뒤 잠깐만 읽고 정리한다. 그때도 프로그램이 줄바꿈 없이 끝낸 마지막 줄은
-// 그 프로그램의 출력이다(Windows에서는 실행기가 끝날 때까지 출력의 닫힘이 늦게 올 수 있다). 남긴 자식은 실행 시도의 끄기가 끈다.
+// 프로그램이 남긴 자식이 출력을 쥐어 출력이 닫히지 않아도, 프로그램이 줄바꿈 없이 끝낸 마지막 줄은 그 프로그램의 출력이다.
+// Windows에서는 실행기가 끝날 때까지 출력의 닫힘이 늦게 올 수 있다. 남긴 자식은 실행 시도의 끄기가 끈다.
 it(
   "reads a last line that has no newline when a child keeps the output open",
   async () => {
@@ -179,8 +177,8 @@ it(
   runnerMs([runEndMs])
 );
 
-// 프로그램이 끝나면 남긴 자식이 출력을 쥐고 있어도 출력이 닫히기를 시간으로 기다리지 않는다. 바로 트리를 끄고, 끈 뒤 닫힌 출력의
-// 끝(줄바꿈 없는 마지막 줄 포함)까지 읽는다(#268). 시계를 돌리지 않아도 끝나므로, 정리가 시계의 기다림에 매이지 않는다.
+// 프로그램이 끝나면 남긴 자식이 출력을 쥐고 있어도 닫힘을 시간으로 기다리지 않고 바로 트리를 끈 뒤 출력의 끝까지 읽는다.
+// 그래서 시계를 돌리지 않아도 끝나고, 정리가 시계의 기다림에 매이지 않는다.
 it(
   "finishes a run when its program ends without waiting on the clock for a child that holds the output",
   async () => {
@@ -262,7 +260,6 @@ describe("runProbe", () => {
       timeout,
       maxBuffer: 1024 * 1024,
     });
-  /** 정리에 맡긴 확인 명령: 끝나기를 소유자가 확인하고, 시험은 그 시한(실행 상한 + 확인 명령의 끝)으로 기다린다. */
   const probeCall = (script: string, timeout = probeArgTimeoutMs) =>
     providers.ownCall(
       neverAborted,
@@ -308,8 +305,8 @@ describe("runProbe", () => {
       const logged = ownedSpy(folders, () =>
         vi.spyOn(console, "error")
       ).mockImplementation(() => {});
-      // 띄우지 못하는 실행 시도라 그 끝은 `broken`이다. 그래서 `ownBrokenRun`에 맡긴다. Linux·macOS에서는 감독 실행기가 실제로 떠서
-      // 시작 실패를 알린다(못 찾은 프로그램을 띄우지 않는 것은 Windows뿐). 실행기의 끝은 경계 대역이 맡은 실제 끄기가 확인한다(성공만 받음).
+      // 띄우지 못하는 실행 시도라 그 끝은 `broken`이므로 `ownBrokenRun`에 맡긴다.
+      // Linux·macOS에서는 감독 실행기가 실제로 떠서 시작 실패를 알린다(못 찾은 프로그램을 띄우지 않는 것은 Windows뿐).
       const child = providers.ownBrokenRun(
         () =>
           startProcess({
@@ -324,7 +321,7 @@ describe("runProbe", () => {
       expect(
         (await within(child.done, runEndMs, "the run did not finish")).broken
       ).toBe(true);
-      expect(logged).toHaveBeenCalledWith(expect.stringContaining("(ENOENT)"));
+      expect(loggedCodes(logged.mock.calls)).toEqual(["ENOENT"]);
     },
     runnerMs([runEndMs])
   );
@@ -354,7 +351,7 @@ describe("runProbe", () => {
     runnerMs([probeArgTimeoutMs + probeEndMs])
   );
 
-  // 끈 이유(시한·취소)와 끝낸 신호는 원인이다. 일반 문구("killed")로 접지 않는다(#264 외부 리뷰 4회차 STD-3).
+  // 끈 이유(시한·취소)와 끝낸 신호는 원인이라 일반 문구("killed")로 접지 않는다.
   it(
     "stops a program that outlives its limit and names the limit as the cause",
     async () => {
@@ -365,9 +362,8 @@ describe("runProbe", () => {
           "the probe was not refused"
         )
       ).toSatisfy(
-        // 끄기 순서는 SIGTERM → 유예 → SIGKILL이다(packages/process/supervisor/src/unix.rs `end_tree`). 이 프로그램은 SIGTERM을
-        // 다루지 않아 그 기본 동작으로 SIGTERM이 닿는 순간 끝난다. 그래서 POSIX에서는 SIGTERM으로 정해져 있다. Windows는 신호 없이
-        // 끝난다. 예전 기대는 신호를 버린 문구를 고정했다(#286 리뷰 1회차 STD-2).
+        // 끄기 순서는 SIGTERM → 유예 → SIGKILL이다(packages/process/supervisor/src/unix.rs `end_tree`).
+        // 이 프로그램은 SIGTERM을 다루지 않아 SIGTERM이 닿는 순간 끝나므로 POSIX에서는 SIGTERM이다. Windows는 신호 없이 끝난다.
         (error) =>
           probeEnding(error) ===
           (process.platform === "win32"
@@ -396,7 +392,6 @@ describe("runProbe", () => {
       ).toSatisfy(
         (error) => probeEnding(error) === "stopped: limit, signal SIGKILL"
       );
-      // 갈음은 그 시험의 확인 명령 하나에서 났다.
       expect(faked.ran).toEqual([[process.execPath, "-e", script]]);
     },
     runnerMs([shortProbeTimeoutMs + probeEndMs])
@@ -419,7 +414,6 @@ describe("runProbe", () => {
     runnerMs([probeArgTimeoutMs + probeEndMs])
   );
 
-  // 취소해 종료 신호를 보내도 끝나지 않는 프로그램은 유예 뒤 강제로 끝낸다. 호출자의 기다림이 그 프로그램에 매이지 않는다.
   // Windows의 종료는 프로그램이 거부할 수 없어 이 상황을 만들 수 없다.
   it.skipIf(process.platform === "win32")(
     "forces a cancelled program that ignores the stop signal to end",
@@ -429,8 +423,6 @@ describe("runProbe", () => {
         folderMakeMs,
         "the probe folder was not made"
       );
-      // 프로그램은 연결을 쥐고 돈다. 시험이 먼저 실패해도 정리가 연결이 열려 있음을 본 직후 그 번호로 끝낸 뒤 폴더를 지운다. 연결을
-      // 받는 서버도 같은 정리가 맡아, 연결 정리가 끝난 뒤에 닫는다.
       const lifelines = await acquireLifelines(folders);
       const held = lifelineHolder(
         lifelines,
@@ -439,10 +431,9 @@ describe("runProbe", () => {
       );
       folders.own(held.end, "the check program");
       const controller = new AbortController();
-      // probe는 그 일 자체를 정리에 등록한 뒤 띄운다(연결 정리보다 늦게 얻어 그보다 먼저 끝을 확인한다). 시험이 먼저 실패해도 정리의 첫
-      // 단계가 probe를 취소하고 그 끝을 확인한다. 취소로 멈춘 거절은 공용 실행이 트리 전체의 끝을 확인한 뒤의 거절이라 끝난 것이다(시작
-      // 판정). 아는 모양은 둘이다: 무시하도록 정한 뒤면 유예 뒤의 SIGKILL, 그 전이면 SIGTERM. 그 밖의 거절(끝을 확인하지 못함 포함)은
-      // 정리 실패로 넘겨 폴더를 남긴다. 본문은 연결을 본 뒤에 그 거절을 받는다(그 전의 거절이 처리되지 않은 거절로 새지 않게 표시한다).
+      // 취소로 멈춘 거절은 공용 실행이 트리 전체의 끝을 확인한 뒤의 거절이라 끝난 것이다.
+      // 아는 모양은 둘이다: SIGTERM을 무시하도록 정한 뒤면 유예 뒤의 SIGKILL, 그 전이면 SIGTERM.
+      // 그 밖의 거절(끝을 확인하지 못함 포함)은 정리 실패로 넘겨 폴더를 남긴다.
       folders.atClose(() => controller.abort());
       const probing = awaitedLater(
         folders.acquire(
@@ -490,7 +481,6 @@ describe("runProbe", () => {
         )
       ).resolves.toSatisfy(
         // 이 프로그램은 SIGTERM을 무시하므로 유예 뒤의 SIGKILL로만 끝난다(packages/process/supervisor/src/unix.rs `end_tree`).
-        // 예전 기대는 신호를 버린 문구를 고정했다(#286 리뷰 1회차 STD-2).
         (error) => probeEnding(error) === "stopped: aborted, signal SIGKILL"
       );
       // 끝은 번호가 아니라 그 프로그램이 쥔 연결의 닫힘으로 본다. 끝난 번호는 다른 프로그램에 다시 쓰일 수 있다.
@@ -505,15 +495,9 @@ describe("runProbe", () => {
     ])
   );
 
-  // 프로그램이 끝났는데 그 출력을 물려받은 다른 프로그램이 남으면, 출력이 닫히기를 기다리지 않고 바로 트리를 끈다(공용 실행의 트리
-  // 끄기). 출력을 쥔 그 프로그램까지 끝나 출력이 닫히고, 결과는 프로그램의 결과다. 예전에는 출력 닫힘을 1초 기다린 뒤 트리를 껐다
-  // (#268, 시간 기다림 제거). 그 기다림이 돌아오는지를 시간이 아니라 시계로 가린다: probe가 도는 동안 이 시험 프로세스의
-  // `setTimeout`을 가짜 시계로 두고 옮기지 않는다(#288 `lateReadyLine`과 같은 방식). 출력 닫힘을 시간으로 기다리는 어떤 대기도 지나지
-  // 않으므로, 그런 회귀는 끝나지 않고 가짜 시계와 무관한 실제 시간 상한(공용 `within`)에서 그 이유로 실패한다. 공용 실행의
-  // 끄기 길에 있는 타이머(`runTree`의 `limitMs`, `within`, 실행기 끝 확인)는 모두 넘기면 실패하는 상한이라, 올바른 실행은 시계가
-  // 흐르지 않아도 끝난다. 실행 상한(`limitMs`)도 가짜 시계 위라 결과에 끼어들지 않는다. probe가 끝나면 바로 실제 시계로 돌리고 그 뒤의
-  // 대기(출력을 쥔 프로그램의 끝)는 자기 상한으로 기다린다. 예전의 500ms 실제 시한은 결함 없이도 부하가 큰 실행에서 프로그램 둘을
-  // 띄우는 준비만으로 닿았다(#213, #286 이월분). `node:timers/promises`의 기다림은 가짜 시계가 덮지 않는다(한계).
+  // probe가 도는 동안 이 시험 프로세스의 `setTimeout`을 가짜 시계로 두고 옮기지 않아, 출력 닫힘을 시간으로 기다리는 회귀는 실제 시간 상한에서 실패한다.
+  // 공용 실행의 끄기 길 타이머는 모두 넘기면 실패하는 상한이라 올바른 실행은 시계가 흐르지 않아도 끝나고, probe 뒤에는 실제 시계로 돌린다.
+  // `node:timers/promises`의 기다림은 가짜 시계가 덮지 않아, 그것으로 시간을 기다리는 회귀는 이 시험이 잡지 못한다.
   it(
     "stops what the program left holding its output as soon as the program ends, and returns the program's result",
     async () => {
@@ -523,12 +507,8 @@ describe("runProbe", () => {
         "the probe folder was not made"
       );
       const holderFile = path.join(folder, "holder");
-      // 정리는 늦게 얻은 것부터 놓는다. probe를 취소하고 그 끝을 확인한 뒤(트리를 끄며 출력을 쥔 프로그램도 끝난다), 출력을 쥔 프로그램의
-      // 연결 정리가 그 끝을 확인하고, 연결을 받는 서버를 닫고서 폴더를 지운다. probe의 성공(트리 전체가 끝난 것을 확인하고 종료 코드
-      // 0)만 정리 성공이다. 끝을 확인하지 못한 거절(`Program did not stop`)을 포함해 그 밖의 결과는 정리 실패로 넘겨 폴더를 남긴다.
       const lifelines = await acquireLifelines(folders);
-      // 출력을 쥔 프로그램이 연결을 쥐었다고 알린 뒤에(넷째 핸들) 프로그램이 끝난다. 시험이 먼저 실패하면 정리가 연결이 열려 있음을
-      // 본 직후 그 번호로 끝낸다.
+      // 출력을 쥔 프로그램이 연결을 쥐었다고 알린 뒤에(넷째 핸들) 프로그램이 끝난다.
       const held = lifelineHolder(
         lifelines,
         "holder",
@@ -541,8 +521,6 @@ describe("runProbe", () => {
       // 본문이 어디서 실패해도 정리의 첫 동기 단계가 실제 시계로 되돌린다. 본문은 probe를 받은 바로 뒤에 되돌린다.
       folders.atClose(() => vi.useRealTimers());
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      // probe는 그 일 자체를 정리에 등록한 뒤 띄운다(닫힌 정리면 띄우지 않고 던진다). 시험이 먼저 실패하면 정리의 첫 단계가 취소하고
-      // 그 끝을 확인한다.
       folders.atClose(() => cancel.abort());
       // 실제 시간 상한(소유자의 기다림은 가짜 시계와 무관하다). 출력 닫힘을 시간으로 기다리는 회귀는 끝나지 않고 이 상한에서 실패한다.
       const result = await ownedStep(

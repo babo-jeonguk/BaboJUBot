@@ -4,29 +4,26 @@ import os from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
 import { testFolders } from "@babojubot/process/testing";
+import { loggedCauses, loggedCodes } from "@babojubot/process/test-support";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ephemeralCluster } from "./embedded.ts";
 import {
   acquireEmbeddedCluster,
   embeddedTestTimeoutMs,
   ephemeralClusterWaitMs,
+  embeddedFailure,
 } from "./testing.ts";
 
-// 임시 cluster를 만들다 실패한 뒤 그 폴더를 지우는 정리까지 실패하게 한다. 지우기·주인 기록 폴더 만들기·주인 기록 읽기를 그 시험의
-// 경로에서만 실패시킨다(#286).
+// 임시 cluster를 만들다 실패한 뒤 그 폴더를 지우는 정리까지 실패하게 한다. 지우기·주인 기록 폴더 만들기·주인 기록 읽기를 그 시험의 경로에서만 실패시킨다.
 const inject = vi.hoisted(() => ({
-  /** 정확히 이 경로(`at`, 그 시험의 임시 cluster 폴더)를 지우면 이 오류로 실패하고 그 경로를 `failedAt`에 남긴다. */
   removeFails: undefined as
     { at: string; error: Error; failedAt: string[] } | undefined,
-  /** 이 폴더(`in`, 그 시험의 `<dataDir>.owner`) 안의 주인 기록 파일을 읽으면 이 오류로 실패하고 그 파일을 `failedAt`에 남긴다. */
   ownerReadFails: undefined as
     { in: string; error: Error; failedAt: string[] } | undefined,
 }));
 /**
- * 제품이 안에서 만드는 임시 cluster 폴더는 시험이 그 경로를 미리 알 수 없다. 시험은 제품 호출을
- * `madeCalls.run(무장, () => 제품 호출, owner)`로 감싸고(끝은 그 시험의 정리가 첫 동기 단계에서 정함), 대역은 불린 순간 그 호출의
- * 무장을 잡는다. 그 호출이 만든 폴더를 `made`에 남기고, 그 폴더의 지우기·주인 기록 폴더 만들기만 실패시키고 실패시킨 경로를
- * `failedAt`에 남긴다. 다른 시험의 호출이나 문맥 밖 호출은 무장이 없어 실패하지 않는다(#286).
+ * 제품이 안에서 만드는 임시 cluster 폴더는 경로를 미리 알 수 없어, 시험은 제품 호출을 `madeCalls.run(무장, …)`로 감싸고 대역은 불린 순간 그 호출의 무장을 잡는다.
+ * 다른 시험의 호출이나 문맥 밖 호출은 무장이 없어 실패하지 않는다.
  */
 const madeCalls = callArming<{
   made: string[];
@@ -101,28 +98,13 @@ vi.mock("node:fs", async (importOriginal) => {
 function logged() {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  return () => [...error.mock.calls, ...warn.mock.calls].flat();
+  return () => [...error.mock.calls, ...warn.mock.calls];
 }
 
-/** 진단은 오류 문구·객체 대신 원인 코드로 남는다(#286, failureCode). 남긴 줄에 그 코드가 있고, 오류 객체는 남기지 않는다. */
-function expectLoggedCode(values: unknown[], code: string) {
-  expect(values.filter((value) => value instanceof Error)).toEqual([]);
-  expect(values).toContainEqual(expect.stringContaining(`(${code})`));
-}
-
-/** 임시 cluster 폴더(`dataDir`)와 그 주인 기록 폴더. 소유자가 모두 확인한 뒤에만 지운다(`removeFolders`). */
 const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
 
-/**
- * 시험이 얻는 것(임시 cluster 폴더, 그것을 쓰는 제품 호출, 호출 무장)의 소유자. 정리 사슬 하나가 무장을 끝내고, 진행 중인 획득(제품
- * 호출 포함)의 끝을 확인한 뒤, 얻은 것을 늦게 맡긴 것부터 놓는다.
- */
 const owner = testFolders();
-/**
- * 실패 주입을 거는 시험은 걸기를 소유자의 획득으로 한다(등록한 뒤 걸고, 놓기가 끈다). 그 주입을 겪는 호출이 끝난 것을 확인한 뒤에 끈다.
- * 시험 중간에 끄려면 돌려받은 값으로 소유자의 `end`를 부른다(정리는 그 결과를 받는다). 주입이 지우기를 막는 폴더는 이보다 먼저 얻어,
- * 끈 뒤에 지운다(놓기는 늦게 맡긴 것부터).
- */
+/** 실패 주입은 소유자의 획득으로 건다(놓기가 끈다). 주입이 지우기를 막는 폴더는 이보다 먼저 얻어 끈 뒤에 지운다. */
 function injectUntilCleanup<K extends keyof typeof inject>(
   key: K,
   fault: (typeof inject)[K]
@@ -174,14 +156,16 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
         failedAt: [] as string[],
       };
       injectUntilCleanup("removeFails", removeFails);
-      await expect(
-        acquireEmbeddedCluster(owner, options, {
-          what: "a cluster start that should fail",
-        })
-      ).rejects.toThrow("could not create embedded Postgres");
+      expect(
+        await embeddedFailure(
+          acquireEmbeddedCluster(owner, options, {
+            what: "a cluster start that should fail",
+          })
+        )
+      ).toEqual({ code: "EMBEDDED_CREATE_FAILED" });
       // 지우기 실패는 그 시험의 cluster 폴더에서 났다.
       expect([...new Set(removeFails.failedAt)]).toEqual([options.dataDir]);
-      expectLoggedCode(logs(), "EACCES");
+      expect(loggedCodes(logs())).toEqual(["EACCES"]);
     },
     embeddedTestTimeoutMs
   );
@@ -224,7 +208,7 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
       const [made] = arming.made;
       expect([...new Set(arming.failedAt)]).toEqual([`${made}.owner`, made]);
       // 지우기 실패는 소유 오류와 다른 원인 코드로 남는다.
-      expectLoggedCode(logs(), "EBUSY");
+      expect(loggedCodes(logs())).toEqual(["EBUSY"]);
     },
     embeddedTestTimeoutMs
   );
@@ -337,14 +321,11 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
       expect(fs.readdirSync(owners)).toEqual(["1"]);
       // 남긴 줄이 그 남은 cluster와 원인 코드를 함께 담는다.
       expect(
-        logs().filter(
-          (value) =>
-            typeof value === "string" &&
-            value.includes(leftover) &&
-            value.includes("(EACCES)")
-        )
-      ).toHaveLength(1);
-      expectLoggedCode(logs(), "EACCES");
+        loggedCauses(logs()).map(({ line, code }) => ({
+          code,
+          namesLeftover: line.includes(leftover),
+        }))
+      ).toEqual([{ code: "EACCES", namesLeftover: true }]);
     },
     embeddedTestTimeoutMs
   );

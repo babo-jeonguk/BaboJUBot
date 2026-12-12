@@ -1,3 +1,7 @@
+import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
+import { ReadyLineFailure } from "./ready-line-support.ts";
+import { TimeoutFailure } from "./within.ts";
+import { failureOf } from "./failure-of-support.ts";
 import {
   spawn,
   type ChildProcess,
@@ -14,7 +18,7 @@ import {
   awaitedLater,
   killUnlessGone,
 } from "./test-cleanup.ts";
-import { reportedPid, within } from "./test-support.ts";
+import { NotAProcessNumber, reportedPid, within } from "./test-support.ts";
 import {
   endChild,
   exited,
@@ -24,8 +28,7 @@ import {
 import { testFolders } from "./test-folders.ts";
 import type { Deadline } from "./within-support.ts";
 
-// 종료 확인에 조회 실패를 넣는 자리. 시험마다 그 시험이 띄운 프로그램의 번호·상태 파일로 고르고, 고른 호출을 기록한다. 그 밖의
-// 호출은 실제 함수를 그대로 부른다(#286).
+// 종료 확인에 조회 실패를 넣는 자리. 시험마다 그 시험이 띄운 프로그램의 번호·상태 파일로 고르고, 그 밖의 호출은 실제 함수를 부른다.
 const injected = vi.hoisted(() => ({
   /** 정확히 이 파일(`at`, 그 시험이 띄운 프로그램의 `/proc/<pid>/stat`)을 읽으면 `cause`로 실패하고 그 파일을 `failedAt`에 남긴다. */
   read: undefined as
@@ -50,9 +53,7 @@ const injected = vi.hoisted(() => ({
   /** 그 시험이 듣는 보낸 신호(실패시키지 않고 실제로 보낸 것). */
   heard: undefined as ((...sent: Sent) => void) | undefined,
 }));
-/** `process.kill`의 신호(번호 또는 이름). */
 type Signal = string | number | undefined;
-/** 보낸 신호 하나: `[번호, 신호]`. */
 type Sent = [number, Signal];
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
@@ -66,8 +67,7 @@ vi.mock("node:fs", async (original) => {
   }) as typeof fs.readFileSync;
   return { ...fs, readFileSync };
 });
-// 시험 지원 모듈(test-cleanup의 `processAlive`·`killUnlessGone`)은 신호를 `node:process`의 `kill`로 보낸다. 그 모듈 경계에서
-// 대역하고, 전역 `process.kill`은 바꾸지 않는다(#286).
+// 시험 지원 모듈은 신호를 `node:process`의 `kill`로 보낸다: 그 모듈 경계에서 대역하고 전역 `process.kill`은 바꾸지 않는다.
 vi.mock("node:process", async (original) => {
   const real = await original<typeof import("node:process")>();
   const kill = ((pid: number, signal?: string | number) => {
@@ -100,12 +100,9 @@ vi.mock("node:child_process", async (original) => {
   return { ...cp, spawnSync };
 });
 
-/** 이 파일의 시험 자원 소유자. 시험마다 정리한다. */
 const folders = testFolders();
 
-// 준비 줄 없이 끝난 프로그램을 전체 시한(10초)까지 기다리지 않는다(PR #220 외부 리뷰 STD-1). 출력을 물려받은 자손이 남아 출력이
-// 끝나지 않으면, 프로그램이 끝난 뒤 출력의 끝을 기다리는 상한(여기서는 500ms)에서 끝을 확인하지 못했다고 실패한다(#286: 준비 전에
-// 끝났다고 단정하지 않는다). 자손은 시험이 끌 때까지 끝나지 않는다.
+// 준비 줄 없이 끝난 프로그램을 전체 시한까지 기다리지 않는다. 출력을 물려받은 자손이 남으면 출력 끝 상한(여기서는 500ms)에서 끝을 확인하지 못했다고 실패한다.
 it.skipIf(process.platform === "win32")(
   "fails soon after the program exits without its ready line, even while a descendant holds its output",
   async () => {
@@ -154,8 +151,10 @@ it.skipIf(process.platform === "win32")(
       },
       "the program and its descendant"
     );
-    await expect(readyLine(child, "ready", 10_000, 500)).rejects.toThrow(
-      "exited without printing ready, and its output did not end within 500 ms"
+    await expect(readyLine(child, "ready", 10_000, 500)).rejects.toEqual(
+      failureOf(ReadyLineFailure, {
+        detail: { code: "OUTPUT_OPEN", shown: "ready", outputEndMs: 500 },
+      })
     );
   }
 );
@@ -193,9 +192,8 @@ const addedSince = (
 };
 const noListeners = { exit: [], error: [], data: [], end: [] };
 
-// 준비 줄로 끝난 기다림은 프로그램과 그 출력에 듣기를 남기지 않는다. 끝난 기다림이 끝 뒤에 타이머를 걸 수 있는 길은 남은 듣기뿐이다:
-// 끝 듣기가 남으면 프로그램이 끝날 때 출력 끝 상한 타이머가 새로 걸렸다(#291 외부 리뷰 3회차 STD-4, e2e 시작 줄 기다림 사본의 시험을
-// 이 공용 기다림으로 옮김). 프로세스 전체의 타이머 수는 같은 작업자의 무관한 일까지 세므로 보지 않는다.
+// 끝난 기다림이 끝 뒤에 타이머를 걸 수 있는 길은 남은 듣기뿐이다: 끝 듣기가 남으면 프로그램이 끝날 때 출력 끝 상한 타이머가 새로 걸린다.
+// 프로세스 전체의 타이머 수는 같은 작업자의 무관한 일까지 세므로 보지 않는다.
 it("leaves no listener on the program or its output once it took the ready line, also after the program exits", async () => {
   const child = folders.ownChild(() =>
     spawn(
@@ -216,7 +214,7 @@ it("leaves no listener on the program or its output once it took the ready line,
   expect(addedSince(before, child)).toEqual(noListeners);
 });
 
-// 바뀌는 값을 담은 준비 줄(서버 주소 등)은 정규식으로 받고, 맞은 완전한 줄을 돌려받는다. 끝 처리는 정한 줄과 같다(#305).
+// 바뀌는 값을 담은 준비 줄(서버 주소 등)은 정규식으로 받고 맞은 완전한 줄을 돌려받는다. 끝 처리는 정한 줄과 같다.
 const addressLine = '{"url":"http://127.0.0.1:4096"}';
 /** `lines`를 출력한 뒤 끝나는 프로그램. */
 const printing = (lines: string) =>
@@ -236,8 +234,7 @@ it("returns the first complete line a pattern matches", async () => {
   await expect(readyLine(child, /^\{"url":/)).resolves.toBe(addressLine);
 });
 
-// 준비 줄을 오류 출력에 쓰는 프로그램(표준 출력은 다른 데 쓰거나 읽지 않음)도 같은 계약으로 기다린다: 고른 출력의 끝에서 포기하고 맞은
-// 줄을 돌려준다(#270 PR 5d+5e 감독 결정 7, chaos-interrupt의 손 줄 기다림을 대신함).
+// 준비 줄을 오류 출력에 쓰는 프로그램도 같은 계약으로 기다린다: 고른 출력의 끝에서 포기하고 맞은 줄을 돌려준다.
 it("reads the ready line from the error output when the test chooses it", async () => {
   const child = folders.ownChild(() =>
     spawn(
@@ -265,28 +262,24 @@ it("fails when the chosen error output ends without the line", async () => {
       { stdio: ["ignore", "pipe", "pipe"] }
     )
   );
-  await expect(readyLine({ child, output: "stderr" })).rejects.toThrow(
-    "exited before printing ready"
+  await expect(readyLine({ child, output: "stderr" })).rejects.toEqual(
+    failureOf(ReadyLineFailure, { detail: { code: "EXITED", shown: "ready" } })
   );
 });
 
 it("fails when the output ends without a line the pattern matches", async () => {
   const child = printing("noise\n");
-  await expect(readyLine(child, /^\{"url":/)).rejects.toThrow(
-    'exited before printing /^\\{"url":/'
+  const pattern = /^\{"url":/;
+  await expect(readyLine(child, pattern)).rejects.toEqual(
+    failureOf(ReadyLineFailure, {
+      detail: { code: "EXITED", shown: '/^\\{"url":/' },
+    })
   );
 });
 
-// #286: 프로그램이 끝난(`exit`) 뒤에도 출력이 끝나기 전까지는 준비 줄이 닿을 수 있다. 출력의 끝을 시간(exit 뒤 잠깐)으로 판정하면
-// 늦게 닿은 줄을 놓친다. 출력을 물려받은 자손이 프로그램이 끝난 뒤, 시험이 연결로 시킬 때 준비 줄을 쓰게 해 그 순서를 상태로 만든다
-// (자식의 입력은 자식이 끝날 때 Node가 닫으므로 신호 통로로 쓰지 않는다). 자손은 따로 떼어 띄운다: Windows의 libuv는 떼지 않은 자식을
-// 부모가 끝나면 함께 끝나는 묶음에 넣는다. 프로그램은 자손이 연결한 뒤 시험이 시킬 때 끝난다. readyLine의 시계는 가짜라 exit 뒤
-// 시간이 얼마나 지나도(아래 5초) 출력이 열려 있는 동안은 기다린다.
 /**
- * 프로그램의 출력을 물려받은 자손의 끝을 지켜본다(#288 parent 점검: 번호 신원). 띄운 직후 부르고, 출력을 곧바로 흐르게 해(읽는 쪽이
- * 없어도) 출력의 끝이 늦지 않게 알려지게 한다. 이 장면들의 프로그램은 준비 줄을 읽기 전에는 출력에 쓰지 않는다.
- * `end`는 프로그램이 끝난 것을 Node가 본 뒤에 부른다: 그때 출력이 아직 열려 있으면 출력을 쥔 쪽은 그 자손뿐이라 자손이 살아 있으므로,
- * 그것을 본 직후에만 그 번호로 끈다. 이미 끝났으면 신호하지 않는다. 끝은 번호 조회가 아니라 출력의 끝으로 확인한다.
+ * `end`는 프로그램이 끝난 것을 Node가 본 뒤에 부른다: 그때 출력이 열려 있으면 출력을 쥔 쪽은 그 자손뿐이라 그것을 본 직후에만 그 번호로 끈다.
+ * 띄운 직후 불러 출력을 곧바로 흐르게 해(읽는 쪽이 없어도) 끝이 늦지 않게 알려지게 한다: 이 장면의 프로그램은 준비 줄을 읽기 전에는 출력에 쓰지 않는다.
  */
 function outputHolder(child: ChildProcess, limitMs: number) {
   const output = child.stdout!;
@@ -324,8 +317,7 @@ it("keeps reading after the program exits until its output ends", async () => {
   await lateReadyLine(folders, answering);
 });
 
-// #288 parent 점검(번호 신원): 자손이 준비 줄을 쓰고 스스로 끝났으면, 정리는 그 번호에 신호하지 않는다. 끝난 프로세스의 번호는 다른
-// 프로그램이 받을 수 있다.
+// 자손이 준비 줄을 쓰고 스스로 끝났으면 정리는 그 번호에 신호하지 않는다: 끝난 프로세스의 번호는 다른 프로그램이 받을 수 있다.
 it("does not signal the descendant after it ended by itself", async () => {
   const sent: Sent[] = [];
   folders.own(async () => {
@@ -340,8 +332,7 @@ it("does not signal the descendant after it ended by itself", async () => {
   ).toEqual([]);
 });
 
-// #288 리뷰 2회차 STD-2: 자손이 연결만 하고 아무 답도 하지 않아도(멈춤), 정리는 받은 연결을 닫고 자손과 프로그램의 끝을 확인한다.
-// 시험은 준비 줄이 오지 않은 그 실패 하나로만 끝난다(정리가 시한에 걸리거나 자손을 남기지 않는다).
+// 자손이 연결만 하고 답하지 않아도 정리는 받은 연결을 닫고 자손과 프로그램의 끝을 확인한다. 시험은 준비 줄이 오지 않은 그 실패 하나로만 끝난다.
 it("cleans up a descendant that connects and never answers, and fails only for the missing line", async () => {
   const failure: unknown = await lateReadyLine(
     folders,
@@ -352,16 +343,15 @@ it("cleans up a descendant that connects and never answers, and fails only for t
     () => new Error("the scene passed without a ready line"),
     (error: unknown) => error
   );
-  expect(failure).toMatchObject({
-    message: "readyLine did not take the late ready line within 2000 ms",
-  });
+  expect(failure).toEqual(
+    failureOf(TimeoutFailure, {
+      what: "readyLine did not take the late ready line",
+      ms: 2_000,
+    })
+  );
 });
 
-/**
- * 프로그램이 오류 출력의 첫 줄로 알린 자손의 번호. 줄 없이 출력이 끝나면 거절하고, 번호가 아니면 받은 값과 함께 거절한다. 출력의
- * 이벤트 콜백은 줄을 모으기만 하고(던질 일이 없다), 확인은 그 뒤 Promise 사슬에서 한다: 콜백 안에서 던지면 기다리는 쪽에 가지 않고
- * 처리되지 않은 예외가 된다(#288 외부 리뷰 4회차 STD-5/SPEC-2).
- */
+/** 출력의 이벤트 콜백은 줄을 모으기만 하고 확인은 그 뒤 Promise 사슬에서 한다: 콜백 안에서 던지면 기다리는 쪽에 가지 않고 처리되지 않은 예외가 된다. */
 function reportedDescendant(errors: Readable) {
   return new Promise<string>((resolve, reject) => {
     let text = "";
@@ -379,8 +369,7 @@ function reportedDescendant(errors: Readable) {
   }).then((line) => reportedPid(line, "the descendant the program reported"));
 }
 
-// #288 외부 리뷰 4회차 STD-5/SPEC-2: 프로그램이 번호 아닌 것을 알리면, 그 번호를 기다리는 쪽이 받은 값과 함께 거절된다. 출력
-// 이벤트 콜백 안에서 확인이 던지면 기다리는 쪽에 가지 않고 처리되지 않은 예외가 되어, 정리가 원래 실패로 받지 못한다.
+// 프로그램이 번호 아닌 것을 알리면 그 번호를 기다리는 쪽이 받은 값과 함께 거절된다.
 it("rejects the wait for a descendant's number with what the program reported instead", async () => {
   const child = folders.ownChild(() =>
     spawn(process.execPath, ["-e", `process.stderr.write("undefined\\n");`], {
@@ -393,14 +382,18 @@ it("rejects the wait for a descendant's number with what the program reported in
       10_000,
       "the wait for the descendant's number did not settle"
     )
-  ).rejects.toThrow(
-    'the descendant the program reported is not a process number: "undefined"'
+  ).rejects.toEqual(
+    failureOf(NotAProcessNumber, {
+      what: "the descendant the program reported",
+      value: "undefined",
+    })
   );
 });
 
 /**
- * 늦은 준비 줄 장면. 프로그램은 출력을 물려받은 자손을 떼어 띄우고, 시험이 시킬 때 끝난다. 자손(`descendant(port)`)은 시험의 서버에
- * 연결하고, 시험이 프로그램의 끝 뒤 가짜 시계를 5초 옮긴 다음 그 연결로 신호를 보낸다. 대기마다 `limitMs`를 상한으로 둔다.
+ * 늦은 준비 줄 장면: 출력의 끝을 시간으로 판정하면 늦게 닿은 줄을 놓치므로, 자손이 프로그램이 끝난 뒤 시험이 시킬 때 준비 줄을 써 순서를 상태로 만든다.
+ * 프로그램은 출력을 물려받은 자손을 떼어 띄우고 시험이 시킬 때 끝난다. 자손(`descendant(port)`)은 시험의 서버에 연결하고, 시험은 프로그램의
+ * 끝 뒤 가짜 시계를 5초 옮긴 다음 그 연결로 시킨다(자식의 입력은 자식이 끝날 때 Node가 닫아 통로가 되지 못한다). 대기마다 `limitMs`가 상한이다.
  */
 async function lateReadyLine(
   folders: ReturnType<typeof testFolders>,
@@ -416,8 +409,7 @@ async function lateReadyLine(
         cause: socketFailure,
       });
   }, "the connection with the descendant");
-  // (b) 받은 연결은 받는 즉시 정리 대상이다(#288 리뷰 2회차 STD-2). 연결의 정보(무엇을 보냈는지)를 기다리지 않는다. 서버는
-  // 듣기를 시작하기 전에 소유자에 맡겨지고, 놓기는 받은 연결을 끊고 닫는다.
+  // (b) 받은 연결은 받는 즉시 정리 대상이다. 서버는 듣기를 시작하기 전에 소유자에 맡겨지고, 놓기는 받은 연결을 끊고 닫는다.
   const server = await acquireListener(
     folders,
     () => {
@@ -440,6 +432,7 @@ async function lateReadyLine(
   // (c) 프로그램은 자손을 띄운 즉시 그 번호를 오류 출력에 한 줄로 남긴다. 자손의 끝은 띄운 쪽이 알린 이 번호로 확인한다(연결과 무관).
   const started = folders.acquire(
     () => {
+      // 자손은 떼어 띄운다: Windows의 libuv는 떼지 않은 자식을 부모와 함께 끝나는 묶음에 넣는다.
       const child = spawn(
         process.execPath,
         [
@@ -490,6 +483,7 @@ async function lateReadyLine(
   );
   child.stdin!.write("exit\n");
   await exited;
+  // readyLine의 시계는 가짜라 exit 뒤 시간이 얼마나 지나도 출력이 열려 있는 동안은 기다린다.
   vi.advanceTimersByTime(5_000);
   // readyLine의 시한은 가짜 시계에 남긴 채 실제 시계로 돌아와, 준비 줄을 기다리는 상한을 둔다.
   vi.useRealTimers();
@@ -515,8 +509,8 @@ it("fails when the program's output ends without its ready line", async () => {
       stdio: ["ignore", "pipe", "ignore"],
     })
   );
-  await expect(readyLine(child)).rejects.toThrow(
-    "exited before printing ready"
+  await expect(readyLine(child)).rejects.toEqual(
+    failureOf(ReadyLineFailure, { detail: { code: "EXITED", shown: "ready" } })
   );
 });
 
@@ -553,7 +547,7 @@ function thrown(run: () => unknown) {
   throw new Error("expected a failure");
 }
 
-// 종료 확인은 "없음"만 끝난 것으로 본다. 조회가 실패하면 끝났다고 답하지 않고 pid·원인과 함께 실패한다(#243).
+// 종료 확인은 "없음"만 끝난 것으로 본다. 조회가 실패하면 끝났다고 답하지 않고 pid·원인과 함께 실패한다.
 describe("exited", () => {
   it("answers false for a running program and true once it has exited", async () => {
     const child = folders.ownChild(() =>
@@ -581,7 +575,9 @@ describe("exited", () => {
     }, "restoring the signal failure");
     injected.kill = fault;
     const error = thrown(() => exited(pid));
-    expect(error.message).toBe(`프로세스 ${pid}가 있는지 확인하지 못했다`);
+    expect(error).toEqual(
+      failureOf(ProcessCheckFailure, { detail: { code: "ALIVE_UNKNOWN", pid } })
+    );
     expect(error.cause).toBe(fault.cause);
     // 거절은 그 시험이 띄운 프로그램에 보낸 신호 0 하나에서 났다.
     expect(fault.failedAt).toEqual([[pid, 0]]);
@@ -602,8 +598,10 @@ describe("exited", () => {
       }, "restoring the status read");
       injected.read = fault;
       const error = thrown(() => exited(pid));
-      expect(error.message).toBe(
-        `프로세스 ${pid}의 상태(/proc/${pid}/stat)를 읽지 못했다`
+      expect(error).toEqual(
+        failureOf(ProcessCheckFailure, {
+          detail: { code: "STAT_UNREADABLE", pid, file: `/proc/${pid}/stat` },
+        })
       );
       expect(error.cause).toBe(fault.cause);
       // 읽기 실패는 그 시험이 띄운 프로그램의 상태 파일 하나에서 났다.
@@ -694,8 +692,7 @@ describe("exited", () => {
   });
 });
 
-// 한 대상의 조회가 실패해도 나머지 대상이 끝나기를 계속 기다리고, 그 실패를 pid·원인과 함께 알린다(#243). 앞 대상의 조회
-// 실패가 뒤 대상의 대기를 끝내면, 아직 살아 있는 프로그램의 폴더를 정리가 지우러 간다.
+// 앞 대상의 조회 실패가 뒤 대상의 대기를 끝내면 아직 살아 있는 프로그램의 폴더를 정리가 지우러 간다. 그래서 나머지 대상을 계속 기다린다.
 describe("untilExited", () => {
   it("keeps waiting for the other programs when one lookup fails, and reports that failure", async () => {
     const child = folders.ownChild(() =>
@@ -735,10 +732,12 @@ describe("untilExited", () => {
     ).toBe("still waiting");
     child.kill("SIGKILL");
     await within(exit, 10_000, "the killed program did not exit");
-    expect(await waiting).toMatchObject({
-      message: `프로세스 ${refused}가 있는지 확인하지 못했다`,
-      cause,
-    });
+    expect(await waiting).toEqual(
+      failureOf(ProcessCheckFailure, {
+        detail: { code: "ALIVE_UNKNOWN", pid: refused },
+        cause,
+      })
+    );
     // 거절은 조회가 실패하게 한 그 프로그램에 보낸 신호 0에서만 났다(대기가 다시 확인하면 여러 번이다).
     expect([
       ...new Set(fault.failedAt.map(([pid, signal]) => `${pid} ${signal}`)),

@@ -29,7 +29,6 @@ const workflow = parse(
   )
 );
 // macOS·Windows도 필수다. 실제 프로그램 연결·파일 경계·부팅 검사가 시스템마다 달라 그 시스템에서만 드러나는 결함을 막는다.
-// Windows의 서버 정상 종료와 화면 E2E(두 shard job e2e-windows-1·2와 보고서 판정 e2e-windows)도 코드 변경마다 성공해야 한다.
 const suites = [
   "unit",
   "runtime",
@@ -43,7 +42,6 @@ const suites = [
   "e2e-windows-2",
   "e2e-windows",
 ];
-// 파일 시스템별 전체 검증 job. changes의 files 출력이 true일 때만 돌고 그때는 모두 성공해야 한다.
 const fileSuites = ["files-linux", "files-windows", "files-macos"];
 const gate = workflow.jobs.test;
 const step = gate.steps.find(
@@ -53,16 +51,11 @@ const gateCommand = step.run.match(
   /^node (scripts\/check-ci-test-gate\.mjs)\s*$/
 );
 assert.ok(gateCommand, `Unsupported gate command: ${step.run}`);
-// Resolve the checked-in script from the workflow's captured relative path.
-// fileURLToPath keeps Windows drive letters and spaces intact.
+// fileURLToPath는 Windows 드라이브 문자와 공백을 그대로 둔다.
 const gateScript = fileURLToPath(
   new URL(`../${gateCommand[1]}`, import.meta.url)
 );
 
-// Replay the reported boundary: a legacy matrix summary says success even though
-// an individual test did not succeed. Resolve the workflow's actual env bindings
-// and run its actual Node gate with the current Node binary; do not substitute a
-// second gate implementation.
 /**
  * @param {{ code?: string, files?: string, changes?: string, results?: Record<string, string>,
  *   fileResults?: Record<string, string>, executablePath?: string, summary?: string }} [options]
@@ -155,7 +148,6 @@ test("each mandatory suite has its own job result and direct gate dependency", (
   }
 });
 
-// macOS·Windows job은 각자 그 시스템에서 돌고, 상태 이름은 예전 matrix와 같다.
 test("runs the macOS and Windows suites on their own systems", () => {
   assert.equal(workflow.jobs.portable, undefined);
   for (const os of ["macos", "windows"]) {
@@ -164,7 +156,6 @@ test("runs the macOS and Windows suites on their own systems", () => {
     assert.equal(job.name, `runtime on ${os}-latest`);
     assert.equal(job.if, "needs.changes.outputs.code == 'true'");
   }
-  // 일반 Windows 파일 시험은 8.3 확인을 필수로 두고, 나머지 단계는 macOS와 같다.
   const windows = [...workflow.jobs["test-windows"].steps];
   const fileStepIndex = windows.findIndex(
     (step) =>
@@ -178,9 +169,7 @@ test("runs the macOS and Windows suites on their own systems", () => {
   assert.deepEqual(windows, workflow.jobs["test-macos"].steps);
 });
 
-// 실제 OpenCode CLI 시험은 판마다 독립 job이다(#305). 판마다 결과와 시험 수가 따로 판정되고 한 판이 실패해도 다른 판이 돈다. 단계
-// 정의는 test-opencode에 하나만 있고 다른 판의 job은 그 anchor의 alias를 쓴다: 단계를 복사해 두면 한쪽만 고쳐져 한 판에서만 시험이
-// 빠지거나 건너뛸 수 있다. 판은 job의 OPENCODE_VERSION(시험 입력)이고, 둘이 같으면 한 판만 검사하게 된다.
+// 단계를 복사해 두면 한쪽만 고쳐져 한 판에서만 시험이 빠지거나 건너뛸 수 있어 anchor의 alias로 같은 단계를 쓴다.
 test("runs the real OpenCode CLI suite once per version from one step definition", () => {
   const document = parseDocument(
     readFileSync(
@@ -215,7 +204,6 @@ test("runs the real OpenCode CLI suite once per version from one step definition
   assert.equal(newest["timeout-minutes"], oldest["timeout-minutes"]);
 });
 
-// Windows E2E는 두 job으로 나눠(Playwright shard) 동시에 돌고, 판정 job이 두 보고서를 합쳐 결과 수·예상 spec을 판정한다.
 test("splits the Windows E2E into two shard jobs and judges their reports together", () => {
   const shards = [1, 2].map((n) => workflow.jobs[`test-e2e-windows-${n}`]);
   const stopCheck = (each) =>
@@ -254,13 +242,11 @@ test("splits the Windows E2E into two shard jobs and judges their reports togeth
     );
     assert.equal(traces?.if, "failure()");
   });
-  // 서버 멈춤 시험은 1/2에서만 돈다.
   assert.deepEqual(
     shards.map((job) => job.steps.some(stopCheck)),
     [true, false]
   );
-  // 두 job은 shard 번호와 멈춤 시험 말고 같은 단계를 돈다. 한쪽만 고치면 그 shard만 다르게 돈다.
-  // 멈춤 시험의 수 확인도 1/2에만 있다.
+  // 멈춤 시험의 수 확인(check-test-reports)도 1/2에만 있어 견주지 않는다.
   const stopOnly = (each) =>
     stopCheck(each) || /check-test-reports\.mjs/.test(each.run ?? "");
   const shape = (job, n) =>
@@ -269,7 +255,6 @@ test("splits the Windows E2E into two shard jobs and judges their reports togeth
       .replaceAll(`-${n}"`, '-N"');
   assert.equal(shape(shards[0], 1), shape(shards[1], 2));
 
-  // 판정 job은 shard가 실패해도 돌아 두 보고서를 합쳐 판정한다. 보고서가 빠지면 실패한다.
   const judge = workflow.jobs["test-e2e-windows"];
   assert.equal(judge.name, "e2e on windows-latest");
   assert.deepEqual(judge.needs, [
@@ -302,7 +287,6 @@ test("splits the Windows E2E into two shard jobs and judges their reports togeth
   assert.equal(check.if, "${{ !cancelled() }}");
   for (const each of judge.steps)
     assert.notEqual(each["continue-on-error"], true);
-  // Linux E2E도 같은 보고서 판정을 하고, E2E가 실패해도 수를 남긴다.
   const linux = workflow.jobs.check.steps.find((each) =>
     /check-e2e-report\.mjs/.test(each.run ?? "")
   );
@@ -310,7 +294,6 @@ test("splits the Windows E2E into two shard jobs and judges their reports togeth
     linux?.if,
     "${{ !cancelled() && env.RUN == 'true' && matrix.script == 'test:e2e' }}"
   );
-  // 시스템별 건너뜀을 판정하도록 각 판정이 보고서를 만든 시스템을 밝힌다.
   assert.equal(
     linux.run,
     "node scripts/check-e2e-report.mjs --os linux apps/web/test-results/e2e-report.json"
@@ -347,7 +330,6 @@ test("each file-system verification has its own job, runs only for file-boundary
   }
 });
 
-// 일반 PR의 macOS·Windows job은 기본 볼륨의 파일 경계 검사를 돌다가, 전체 검증이 도는 변경에서는 같은 검사를 거듭하지 않는다.
 test("runs the default-volume file checks in the macOS and Windows jobs unless the full verification runs", () => {
   for (const os of ["macos", "windows"]) {
     const files = workflow.jobs[`test-${os}`].steps.find((each) =>
@@ -445,8 +427,7 @@ test("rejects a partial rerun where one test recovered but another still failed"
   assertRejected({ results: { unit: "success", runtime: "failure" } });
 });
 
-// Windows development requires Node/Git, not a shell installation. Reproduce
-// that boundary on any OS by removing every executable from the child PATH.
+// Windows 개발에는 셸 설치 없이 Node·Git만 필요하다.
 test("runs the real workflow gate without any executable on PATH", () =>
   withOwner(async (owner) => {
     const emptyPath = await owner.within(
@@ -525,8 +506,7 @@ test("writes 'no failures' to the job summary when the gate passes", () =>
     assert.match(readFileSync(summary, "utf8"), /실패 없음/);
   }));
 
-// 건너뛴 job이 없으면 job summary는 판정을 바꾸지 않는다: 쓰지 못해도 판정은 그대로이고 경고만 남긴다(#321). 건너뛴 job이 있을 때
-// 표를 못 쓰면 실패하는 규칙은 GitHub API가 있어야 생기므로 judgeFailures 시험이 본다(scripts/ci-job-failures.test.mjs).
+// 건너뛴 job이 있을 때 표를 못 쓰면 실패하는 규칙은 GitHub API가 있어야 생기므로 judgeFailures 시험이 본다(scripts/ci-job-failures.test.mjs).
 test("keeps the verdict and warns when it cannot write the job summary and skipped nothing", () =>
   withOwner(async (owner) => {
     const dir = await owner.within(
@@ -558,7 +538,6 @@ test("lets the gate read job records and notes but not rerun anything", () => {
   });
 });
 
-// 실행 컴퓨터를 받지 못한 macOS job의 규칙(#321)은 이름으로 job을 고른다. 그 이름이 실제로 macOS에서 도는 job과 같아야 한다.
 test("covers exactly the jobs that run on macOS with the unassigned macOS rule", () => {
   const onMacos = Object.values(workflow.jobs)
     .filter((job) => job["runs-on"] === "macos-latest")
@@ -568,9 +547,7 @@ test("covers exactly the jobs that run on macOS with the unassigned macOS rule",
 });
 
 const runSteps = (job) => job.steps.filter((each) => each.run);
-// 시험·내려받기 단계마다 시한을 두고, 한 job 안의 단계 시한 합은 job 시한보다 5분 이상 짧다. 그래서 어떤 단계가 멈춰도
-// job 시한보다 먼저 그 단계 시한에 걸려 그 단계만 실패하고, 뒤의 보고 단계(`!cancelled()`·`failure()`)가 돈다.
-// 단계 시한에 걸린 단계는 실패로 끝나고 두 보고 단계가 모두 돈다(#218, GitHub Actions run 44133006534에서 확인).
+// 단계 시한에 걸린 단계는 실패로 끝나고 뒤의 두 보고 단계(`!cancelled()`·`failure()`)가 모두 돈다(GitHub Actions run 44133006534에서 확인).
 test("gives test and install steps time limits that fit inside the job's with room for reports", () => {
   /** @type {[string, RegExp][]} */
   const timed = [
@@ -624,8 +601,6 @@ test("lets apt retry transient download failures before every apt install", () =
   assert.deepEqual(aptUsers, ["check", "test-runtime"]);
 });
 
-// #218이 시한을 요구한 것은 시험 실행이다. check matrix의 문서 검사·타입·lint·빌드는 예전처럼 job 시한만 받고,
-// E2E 실행만 따로 단계 시한을 받는다(PR #221 외부 리뷰 SPEC-1).
 test("limits only the E2E run in the check matrix, not check, typecheck, lint or build", () => {
   const runs = runSteps(workflow.jobs.check).filter((each) =>
     /^pnpm run /.test(each.run)
@@ -647,8 +622,7 @@ test("limits only the E2E run in the check matrix, not check, typecheck, lint or
   );
 });
 
-// 단계 시한은 느리지만 진행 중인 설치를 끊지 않을 만큼 넉넉해야 한다. Linux의 Chromium·시스템 의존성 설치는 최근 35회 중
-// 최대 511초였고, #221 CI(run 44222170536)에서는 Ubuntu 미러가 느려 3분 시한에 끊겼다.
+// Linux의 Chromium·시스템 의존성 설치는 최근 35회 중 최대 511초였고, Ubuntu 미러가 느리면 3분 시한을 넘긴다.
 test("gives the Linux Chromium and system dependency install room for a slow package mirror", () => {
   const install = runSteps(workflow.jobs.check).find((each) =>
     /--with-deps/.test(each.run)
@@ -659,10 +633,6 @@ test("gives the Linux Chromium and system dependency install room for a slow pac
   );
 });
 
-// Vitest·node:test는 시험 파일의 시험이 모두 건너뛰어져도 0으로 끝난다. 그래서 시험 묶음마다 보고서를 남기고 job의 마지막 단계가
-// 실행·통과 수를 판정한다(scripts/check-test-reports.mjs). 어느 묶음을 돌리는지는 명령 글자로 찾지 않는다(래퍼 스크립트로 옮기면
-// 놓친다, #286 항목 20): CI 전체가 보고서를 필수로 하고(BABOJUBOT_REQUIRE_TEST_REPORTS), 보고 폴더를 준 job만 묶음을 돌릴 수 있으며,
-// 판정은 보고서를 묶음 정의(scripts/test-suites.ts)와 대조해 빠지거나 모르는 보고서를 실패로 본다. 여기서는 그 배선을 본다.
 const root = fileURLToPath(new URL("..", import.meta.url));
 const packageJson = (folder) =>
   JSON.parse(readFileSync(path.join(root, folder, "package.json"), "utf8"));
@@ -700,28 +670,54 @@ function reportOf(config) {
   return json ? path.basename(json[1].outputFile, ".json") : undefined;
 }
 
-/** `${{ <조건> && format('{0}/test-reports', github.workspace) || '' }}`의 조건. 그런 모양이 아니면 undefined. */
 const conditionalFolder = (value) =>
   /^\$\{\{ (.+) && format\('\{0\}\/test-reports', github\.workspace\) \|\| '' \}\}$/.exec(
     value ?? ""
   )?.[1];
 
+/** @typedef {{ code: "REPORTS_NOT_REQUIRED" | "WORKFLOW_REPORT_FOLDER" } | { code: "STEP_REPORT_FOLDER" | "CHECK_WITHOUT_FOLDER" | "CHECK_SKIPPED_AFTER_FAILURE", job: string }} WiringPlace */
+
+/** @typedef {{ code: "CHECK_COUNT", job: string, checks: number } | { code: "UNEXPECTED_FOLDER", job: string, folder: string } | { code: "CHECK_CONDITION", job: string, condition: string }} WiringValue */
+
+/** @typedef {WiringPlace | WiringValue | { code: "UNREAD_EXPECT", job: string, run: string } | { code: "UNKNOWN_SUITE", job: string, suite: string }} WiringProblem */
+
+/** @type {Record<WiringProblem["code"], string>} */
+const wiringGuide = {
+  REPORTS_NOT_REQUIRED:
+    'the workflow env must set BABOJUBOT_REQUIRE_TEST_REPORTS to "1" so a suite run outside a judged job fails',
+  WORKFLOW_REPORT_FOLDER: "the workflow env gives every job a report folder",
+  STEP_REPORT_FOLDER:
+    "a step's env sets BABOJUBOT_TEST_REPORTS; only a job that checks the counts gives its suites a folder",
+  CHECK_WITHOUT_FOLDER:
+    "the job checks counts but gives its suites no report folder",
+  CHECK_COUNT:
+    "the job gives a report folder but does not have exactly one count check",
+  UNEXPECTED_FOLDER: "unexpected report folder",
+  CHECK_SKIPPED_AFTER_FAILURE: "count even after a failed test",
+  CHECK_CONDITION:
+    "the report folder is given on a condition the count check does not run on",
+  UNREAD_EXPECT: "the count check's --expect list cannot be read",
+  UNKNOWN_SUITE:
+    "the job expects a suite scripts/test-suites.ts does not define",
+};
+
+/** @type {<T extends { code: string }>(problems: T[], guide: Record<T["code"], string>) => string} */
+const explained = (problems, guide) =>
+  problems
+    .map((problem) => `${JSON.stringify(problem)}: ${guide[problem.code]}`)
+    .join("\n");
+
 /**
- * 보고서 배선의 문제마다 한 줄. 판정하는 job(counted)과 그 job이 기대하는 묶음(expected: 늘, 전체 검증이 돌지 않을 때만)도 돌려준다.
- * - workflow env가 보고서를 필수로 한다. 보고 폴더 없이 도는 묶음은 시작하지 않고 실패한다(scripts/test-suites.ts reportFolder).
- * - 보고 폴더는 판정하는 job의 env에만 둔다. workflow·단계 env에 두면 판정하지 않는 폴더에 보고서가 남거나 다른 실행의 보고기를
- *   가로챈다(run 44670627223).
- * - 보고 폴더를 준 job에는 시험이 실패해도 도는 판정 단계가 하나 있고, 폴더가 조건부면 판정도 같은 조건에서 돈다.
- * - 판정 단계가 기대하는 묶음은 묶음 정의에 있다.
+ * 보고서 배선의 문제(code와 그 값)와 판정하는 job(counted), 그 job이 기대하는 묶음(expected: 늘, 전체 검증이 돌지 않을 때만)을 돌려준다.
+ * 보고 폴더를 workflow·단계 env에 두면 판정하지 않는 폴더에 보고서가 남거나 다른 실행의 보고기를 가로챈다.
  */
 function wiringProblems(flow) {
+  /** @type {WiringProblem[]} */
   const problems = [];
   if (flow.env?.BABOJUBOT_REQUIRE_TEST_REPORTS !== "1")
-    problems.push(
-      'the workflow env must set BABOJUBOT_REQUIRE_TEST_REPORTS to "1" so a suite run outside a judged job fails'
-    );
+    problems.push({ code: "REPORTS_NOT_REQUIRED" });
   if (flow.env?.BABOJUBOT_TEST_REPORTS !== undefined)
-    problems.push("the workflow env gives every job a report folder");
+    problems.push({ code: "WORKFLOW_REPORT_FOLDER" });
   const counted = [];
   /** @type {Map<string, { always: string[], withoutFiles: string[] }>} */
   const expected = new Map();
@@ -729,43 +725,35 @@ function wiringProblems(flow) {
   for (const [id, job] of Object.entries(flow.jobs)) {
     const steps = job.steps ?? [];
     if (steps.some((each) => each.env?.BABOJUBOT_TEST_REPORTS !== undefined))
-      problems.push(
-        `${id}: a step's env sets BABOJUBOT_TEST_REPORTS; only a job that checks the counts gives its suites a folder`
-      );
+      problems.push({ code: "STEP_REPORT_FOLDER", job: id });
     const checks = steps.filter((each) =>
       /check-test-reports\.mjs/.test(each.run ?? "")
     );
     const folder = job.env?.BABOJUBOT_TEST_REPORTS;
     if (folder === undefined) {
       if (checks.length > 0)
-        problems.push(
-          `${id} checks counts but gives its suites no report folder`
-        );
+        problems.push({ code: "CHECK_WITHOUT_FOLDER", job: id });
       continue;
     }
     if (checks.length !== 1) {
-      problems.push(
-        `${id} gives a report folder but has ${checks.length} count checks; it needs exactly one`
-      );
+      problems.push({ code: "CHECK_COUNT", job: id, checks: checks.length });
       continue;
     }
     const [check] = checks;
     counted.push(id);
     const condition = conditionalFolder(folder);
     if (folder !== reportFolderValue && condition === undefined)
-      problems.push(`${id}: unexpected report folder ${folder}`);
+      problems.push({ code: "UNEXPECTED_FOLDER", job: id, folder });
     if (!/!cancelled\(\)/.test(check.if ?? ""))
-      problems.push(`${id}: count even after a failed test`);
+      problems.push({ code: "CHECK_SKIPPED_AFTER_FAILURE", job: id });
     if (condition !== undefined && !(check.if ?? "").includes(condition))
-      problems.push(
-        `${id}: the report folder is given when ${condition}, but the count check does not run on that condition`
-      );
+      problems.push({ code: "CHECK_CONDITION", job: id, condition });
     const [, listed, conditional] =
       /--expect ([\w,-]+)(?:\$\{\{ needs\.changes\.outputs\.files != 'true' && ',([\w-]+)' \|\| '' \}\})?$/.exec(
         check.run
       ) ?? [];
     if (!listed) {
-      problems.push(`${id}: ${check.run}`);
+      problems.push({ code: "UNREAD_EXPECT", job: id, run: check.run });
       continue;
     }
     const entry = {
@@ -774,9 +762,7 @@ function wiringProblems(flow) {
     };
     for (const name of [...entry.always, ...entry.withoutFiles])
       if (!names.has(name))
-        problems.push(
-          `${id}: expects ${name}, which scripts/test-suites.ts does not define`
-        );
+        problems.push({ code: "UNKNOWN_SUITE", job: id, suite: name });
     expected.set(id, entry);
   }
   return { problems, counted: counted.sort(), expected };
@@ -784,7 +770,7 @@ function wiringProblems(flow) {
 
 test("each job that runs test suites gives them a report folder and checks their run and pass counts", () => {
   const { problems, counted } = wiringProblems(workflow);
-  assert.deepEqual(problems, []);
+  assert.deepEqual(problems, [], explained(problems, wiringGuide));
   assert.deepEqual(counted, [
     "check",
     "test-db",
@@ -799,10 +785,8 @@ test("each job that runs test suites gives them a report folder and checks their
   ]);
 });
 
-// 묶음 정의에 있어도 어느 job도 기대하지 않으면 그 묶음의 파일은 CI에서 판정받지 않는다. Linux에서 늘 도는 job이 모든 Vitest·node:test
-// 묶음을 기대하고(같은 파일을 macOS·Windows만 돌리는 묶음은 Linux에서 다른 묶음이 같은 파일을 돈다), E2E는 자기 판정 단계가 있다.
 /**
- * 묶음이 CI의 시험 단계에서 판정받는가. E2E(Playwright)는 자기 판정 단계가 있다. 실행기마다 여기서 정한다.
+ * E2E(Playwright)는 자기 판정 단계가 있다.
  * @param {import("./test-suites.ts").TestSuite["runner"]} runner
  */
 const judgedByTestStep = (runner) => {
@@ -838,7 +822,6 @@ test("every suite in the suite definition is judged in CI", () => {
   assert.ok(e2eChecks.length > 0, "no E2E report check");
 });
 
-// 보고서 이름을 설정 글자에서 찾으면 주석에만 남은 `testReport("web")`도 보고기로 센다(#286 항목 20). 설정이 실제로 만드는 보고기를 본다.
 test("does not take a report named only in a comment of a Vitest config", () =>
   withOwner(async (owner) => {
     const folder = await owner.within(
@@ -854,23 +837,14 @@ test("does not take a report named only in a comment of a Vitest config", () =>
     assert.equal(reportOf(config), undefined);
   }));
 
-// 시험 실행을 래퍼 스크립트로 옮기면 명령 모양으로 묶음을 찾는 판정은 그 job이 묶음을 돌리지 않는다고 본다(#286 항목 20). 판정을
-// 명령 글자에 기대지 않고, CI 전체에 보고서가 필수라고 알려 보고 폴더 없이 도는 묶음이 실행에서 실패하게 한다.
 test("refuses a workflow that does not require every suite run in CI to leave a report", () => {
   const flow = structuredClone(workflow);
   delete flow.env?.BABOJUBOT_REQUIRE_TEST_REPORTS;
-  assert.ok(
-    wiringProblems(flow).problems.some((problem) =>
-      problem.startsWith(
-        "the workflow env must set BABOJUBOT_REQUIRE_TEST_REPORTS"
-      )
-    ),
-    wiringProblems(flow).problems.join("\n")
-  );
+  assert.deepEqual(wiringProblems(flow).problems, [
+    { code: "REPORTS_NOT_REQUIRED" },
+  ]);
 });
 
-// run 44670627223에서 고친 보고 폴더 누출은 workflow·job env만 보았다. 단계 env에 같은 변수를 두면 그 단계의 묶음이 판정하지 않는
-// 폴더에 보고서를 남기거나 다른 실행의 보고기를 가로챈다(#286 항목 20).
 test("refuses a report folder given in a step's env", () => {
   const flow = structuredClone(workflow);
   const run = flow.jobs["files-linux"].steps.find((each) =>
@@ -880,12 +854,9 @@ test("refuses a report folder given in a step's env", () => {
     ...run.env,
     BABOJUBOT_TEST_REPORTS: "${{ github.workspace }}/test-reports",
   };
-  assert.ok(
-    wiringProblems(flow).problems.includes(
-      "files-linux: a step's env sets BABOJUBOT_TEST_REPORTS; only a job that checks the counts gives its suites a folder"
-    ),
-    wiringProblems(flow).problems.join("\n")
-  );
+  assert.deepEqual(wiringProblems(flow).problems, [
+    { code: "STEP_REPORT_FOLDER", job: "files-linux" },
+  ]);
 });
 
 test("runs every node:test suite through the counting runner and gives every Vitest config its suite's report", () => {
@@ -901,7 +872,6 @@ test("runs every node:test suite through the counting runner and gives every Vit
       /node --test/,
       `use scripts/run-node-tests.mjs: ${command}`
     );
-  // 저장소의 Vitest 설정은 모두 묶음 정의의 설정이고, 그 묶음의 보고서를 남긴다(설정이 없으면 Vitest 기본값으로 돌아 보고서가 없다).
   const configs = globSync(
     `{apps,packages}/*/vitest{,.*}.config.${codeFormats}`,
     { cwd: root }
@@ -921,7 +891,6 @@ test("runs every node:test suite through the counting runner and gives every Vit
     );
 });
 
-/** 저장소 `base`의 스크립트가 (자기가 가져오는 저장소 파일을 거쳐) 가져오는 저장소 밖 패키지 이름. `node:` 기본 모듈은 뺀다. */
 function packagesImportedBy(base, script, seen = new Set()) {
   if (seen.has(script)) return [];
   seen.add(script);
@@ -940,11 +909,6 @@ function packagesImportedBy(base, script, seen = new Set()) {
   });
 }
 
-/**
- * 저장소 코드를 돌릴 수 있는 실행기. Node 자신(`node`, 파일을 돌림), Node·corepack이 주거나 pnpm/action-setup이 까는 패키지 관리자
- * (`npm`·`npx`·`pnpm`·`pnpx`·`yarn`·`corepack`, package.json 스크립트와 패키지 실행 파일을 돌림), 저장소 코드를 바로 돌리는 TypeScript
- * 실행기와 다른 JS 실행 환경(`tsx`·`ts-node`·`bun`·`bunx`·`deno`).
- */
 const codeRunners = new Set([
   "node",
   "npm",
@@ -961,7 +925,6 @@ const codeRunners = new Set([
 ]);
 const codeFile = new RegExp(`\\.(?:${codeFormatNames.join("|")})$`);
 
-/** 저장소 `base` 안 코드 파일이면 그 경로(`./` 접두 허용), 아니면 undefined. */
 function repositoryFile(base, word) {
   const file = path.posix.normalize(word.replace(/^\.\//, ""));
   return !file.startsWith("../") &&
@@ -971,11 +934,7 @@ function repositoryFile(base, word) {
     : undefined;
 }
 
-/**
- * `words[at]`이 `node`일 때 그 명령이 돌리는 저장소 스크립트와 node가 가져간 낱말의 끝(`end`), 또는 읽지 못하면 undefined. 아는
- * 모양 `node <저장소 상대 경로 스크립트> [인수…]`만 읽는다. 스크립트 앞에 node 옵션(`-`로 시작하는 낱말)이 하나라도 있으면 무엇을
- * 불러오는지(선적재, 글로 넣는 코드, 환경 파일 등) 읽지 않는다. 스크립트 뒤의 낱말은 node가 아니라 그 스크립트가 받는다.
- */
+/** `end`는 node가 가져간 낱말의 끝이다. 아는 모양 `node <저장소 상대 경로 스크립트> [인수…]`이 아니면 undefined. */
 function nodeTargets(words, at, base) {
   const entry = words[at + 1];
   const file =
@@ -985,11 +944,7 @@ function nodeTargets(words, at, base) {
   return file ? { targets: [{ script: file }], end: at + 2 } : undefined;
 }
 
-/**
- * 단계 명령 `run`이 부르는 실행기마다: 읽어 낸 저장소 스크립트(`{ script }`), 또는 무엇을 돌리는지 읽지 못한 그 줄(`{ unread }`).
- * 셸을 해석하지 않는다: 줄을 셸 구분 기호(공백·`|`·`;`·`&`·괄호·`$(`·백틱)로 낱말로 나눠 실행기 이름인 낱말을 찾는다. `node`는 아는
- * 모양만 읽는다(nodeTargets). 다른 실행기는 대상을 읽지 않는다(`pnpm install`은 설치 자체).
- */
+/** 셸을 해석하지 않고 셸 구분 기호로 나눈 낱말에서 실행기를 찾는다. node 밖의 실행기는 대상을 읽지 않는다(`pnpm install`은 설치 자체라 넘긴다). */
 function runnersIn(run, base) {
   /** @type {({ script: string } | { unread: string })[]} */
   const found = [];
@@ -1010,18 +965,27 @@ function runnersIn(run, base) {
         taken = read.end;
       } else unread = true;
     });
-    // 한 줄에서 읽지 못한 실행기가 여럿이어도 그 줄을 한 번 알린다.
     if (unread) found.push({ unread: line.trim() });
   }
   return found;
 }
 
-/**
- * workflow에서 설치 전에 저장소 `base`의 패키지를 가져오는 스크립트를 돌리는 단계, 또는 설치 전에 무엇을 돌리는지 읽지 못한 실행기를
- * 부르는 단계. 실행기를 부르는 단계에 NODE_OPTIONS가 있거나(workflow·job·그 단계의 env, 그 단계의 셸) 그 job의 앞 단계가
- * `$GITHUB_ENV`에 쓰면 node가 무엇을 불러오는지 읽지 않는다. 읽지 못한 것을 "패키지 없음"으로 접지 않는다.
- */
+/** @typedef {{ code: "ENVIRONMENT_UNKNOWN", job: string, reason: "node_options" | "github_env" } | { code: "RUNNER_UNREAD", job: string, run: string }} InstallUnread */
+
+/** @typedef {InstallUnread | { code: "IMPORTS_BEFORE_INSTALL", job: string, script: string, packages: string[] }} InstallProblem */
+
+/** @type {Record<InstallProblem["code"], string>} */
+const installGuide = {
+  ENVIRONMENT_UNKNOWN:
+    "cannot tell what node loads, and no pnpm install comes before it",
+  RUNNER_UNREAD:
+    "cannot tell what the runner runs, and no pnpm install comes before it",
+  IMPORTS_BEFORE_INSTALL:
+    "the script imports packages without pnpm install before it",
+};
+
 function installProblems(workflow, base) {
+  /** @type {InstallProblem[]} */
   const problems = [];
   for (const [id, job] of Object.entries(workflow.jobs)) {
     const steps = job.steps ?? [];
@@ -1030,51 +994,45 @@ function installProblems(workflow, base) {
         .slice(0, index)
         .some((before) => /^pnpm install\b/.test(before.run ?? ""));
       if (installed) return;
-      // 한 단계가 부르는 실행기를 모두 본다.
       const runners = runnersIn(each.run ?? "", base);
       if (runners.length > 0) {
-        const environment =
+        const reason =
           [workflow.env, job.env, each.env].some(
             (env) => env?.NODE_OPTIONS !== undefined
           ) || /NODE_OPTIONS/.test(each.run ?? "")
-            ? "NODE_OPTIONS is set"
+            ? "node_options"
             : steps
                   .slice(0, index)
                   .some((before) => /GITHUB_ENV/.test(before.run ?? ""))
-              ? "a step before it writes $GITHUB_ENV"
+              ? "github_env"
               : undefined;
-        if (environment)
-          problems.push(
-            `${id}: cannot tell what node loads (${environment}), and no pnpm install comes before it`
-          );
+        if (reason)
+          problems.push({ code: "ENVIRONMENT_UNKNOWN", job: id, reason });
       }
       for (const runner of runners) {
         if ("unread" in runner) {
-          problems.push(
-            `${id}: cannot tell what "${runner.unread}" runs, and no pnpm install comes before it`
-          );
+          problems.push({ code: "RUNNER_UNREAD", job: id, run: runner.unread });
           continue;
         }
         const packages = [...new Set(packagesImportedBy(base, runner.script))];
         if (packages.length > 0)
-          problems.push(
-            `${id}: ${runner.script} imports ${packages.join(", ")} without pnpm install before it`
-          );
+          problems.push({
+            code: "IMPORTS_BEFORE_INSTALL",
+            job: id,
+            script: runner.script,
+            packages,
+          });
       }
     });
   }
   return problems;
 }
 
-// 의존성을 설치하지 않는 job(판정만 하는 가벼운 job)이 돌리는 저장소 스크립트는 저장소 밖 패키지를 가져오지 않아야 한다. 가져오면 그
-// job에서만 패키지를 찾지 못하고 실패한다(#292 외부 리뷰 1회차 CI run 45297151227: check-e2e-report.mjs → exit-after-output.ts →
-// @babojubot/contracts). 스크립트의 가져오기를 구문 트리로 따라가, 패키지가 필요하면 그 단계 앞에 설치가 있어야 한다.
 test("a job installs the packages before it runs a repository script that imports them", () => {
-  assert.deepEqual(installProblems(workflow, root), []);
+  const problems = installProblems(workflow, root);
+  assert.deepEqual(problems, [], explained(problems, installGuide));
 });
 
-// 재시도는 CI가 끝난 뒤 깨어나는 별도 workflow가 한다(#321). 이 workflow는 쓰기 토큰으로 돌므로 PR의 코드를 받거나 돌리지 않는다:
-// 기본 브랜치의 checkout(ref 없음)에 있는 스크립트만 돌리고, 토큰을 checkout에 남기지 않는다. 쓰기 권한은 재실행(actions)뿐이다.
 const retryWorkflow = Object.freeze(
   parse(
     readFileSync(
@@ -1105,7 +1063,7 @@ test("reruns from a separate workflow that wakes when CI completes and runs only
   assert.deepEqual(retryWorkflow, {
     name: "CI unassigned retry",
     on: { workflow_run: { workflows: [workflow.name], types: ["completed"] } },
-    // 같은 CI 실행에 재시도 workflow 둘이 함께 돌지 않게 한다(#321 리뷰 P1).
+    // 같은 CI 실행에 재시도 workflow 둘이 함께 돌지 않게 한다.
     concurrency: {
       group: "ci-unassigned-retry-${{ github.event.workflow_run.id }}",
       "cancel-in-progress": false,
@@ -1140,8 +1098,8 @@ test("reruns from a separate workflow that wakes when CI completes and runs only
       },
     },
   });
-  // 설치 없이 도는 job이므로 스크립트가 저장소 밖 패키지를 가져오지 않아야 한다.
-  assert.deepEqual(installProblems(retryWorkflow, root), []);
+  const problems = installProblems(retryWorkflow, root);
+  assert.deepEqual(problems, [], explained(problems, installGuide));
 });
 
 test("the retry script fails with the cause when it cannot look up the run", () => {
@@ -1165,8 +1123,6 @@ test("the retry script fails with the cause when it cannot look up the run", () 
   );
 });
 
-// 한 단계가 여러 스크립트를 돌리면 모두 본다. 따라갈 수 없는 불러오기(글자가 아닌 import() 등)는 "패키지 없음"으로 접지 않고 멈춘다
-// (#291 parent 점검의 같은 모양 수색).
 test("the install guard reads every script a step runs and fails on an import it cannot follow", () =>
   withOwner(async (owner) => {
     const base = await owner.within(
@@ -1187,7 +1143,14 @@ test("the install guard reads every script a step runs and fails on an import it
         job("node scripts/first.mjs\nnode scripts/second.mjs"),
         base
       ),
-      ["judge: scripts/second.mjs imports yaml without pnpm install before it"]
+      [
+        {
+          code: "IMPORTS_BEFORE_INSTALL",
+          job: "judge",
+          script: "scripts/second.mjs",
+          packages: ["yaml"],
+        },
+      ]
     );
     assert.throws(
       () => installProblems(job("node scripts/computed.mjs"), base),
@@ -1199,8 +1162,6 @@ test("the install guard reads every script a step runs and fails on an import it
     );
   }));
 
-// 설치가 앞서지 않은 단계가 저장소 코드를 돌릴 수 있는 실행기를 부르면, 그 대상을 읽어 내거나 판정할 수 없다고 보고한다. 읽지 못한
-// 실행 모양을 "패키지 없음"으로 접지 않는다(#292 parent 점검).
 test("the install guard reads node's script past ./, and reports a runner whose target it cannot read", () =>
   withOwner(async (owner) => {
     const base = await owner.within(
@@ -1216,7 +1177,12 @@ test("the install guard reads node's script past ./, and reports a runner whose 
     writeFileSync(path.join(base, "scripts", "second.mjs"), 'import "yaml";\n');
     const job = (run) => ({ jobs: { judge: { steps: [{ run }] } } });
     const imported = [
-      "judge: scripts/second.mjs imports yaml without pnpm install before it",
+      {
+        code: "IMPORTS_BEFORE_INSTALL",
+        job: "judge",
+        script: "scripts/second.mjs",
+        packages: ["yaml"],
+      },
     ];
     assert.deepEqual(
       installProblems(job("node ./scripts/second.mjs"), base),
@@ -1231,12 +1197,9 @@ test("the install guard reads node's script past ./, and reports a runner whose 
     ])
       assert.deepEqual(
         installProblems(job(run), base),
-        [
-          `judge: cannot tell what "${run}" runs, and no pnpm install comes before it`,
-        ],
+        [{ code: "RUNNER_UNREAD", job: "judge", run }],
         run
       );
-    // 저장소 코드를 돌리지 않는 명령과, 설치 뒤의 실행기는 보지 않는다.
     assert.deepEqual(
       installProblems(job("echo done\nnode scripts/first.mjs"), base),
       []
@@ -1259,8 +1222,7 @@ test("the install guard reads node's script past ./, and reports a runner whose 
     );
   }));
 
-// node는 아는 모양(`node <저장소 스크립트> [인수…]`)만 따라간다. node 옵션, NODE_OPTIONS, 앞 단계의 $GITHUB_ENV 쓰기는 node가 무엇을
-// 불러오는지 바꿀 수 있어 읽지 못한다고 보고한다(#292 정리: node 옵션 해석을 흉내 내지 않는다).
+// node 옵션, NODE_OPTIONS, 앞 단계의 $GITHUB_ENV 쓰기는 node가 무엇을 불러오는지 바꿀 수 있다. node 옵션 해석은 흉내 내지 않는다.
 test("the install guard reads only node <script>, and fails on node options, NODE_OPTIONS or an earlier $GITHUB_ENV write", () =>
   withOwner(async (owner) => {
     const base = await owner.within(
@@ -1283,19 +1245,16 @@ test("the install guard reads only node <script>, and fails on node options, NOD
     ])
       assert.deepEqual(
         installProblems(job(run), base),
-        [
-          `judge: cannot tell what "${run}" runs, and no pnpm install comes before it`,
-        ],
+        [{ code: "RUNNER_UNREAD", job: "judge", run }],
         run
       );
-    // 스크립트 뒤의 낱말은 그 스크립트의 인수다.
     assert.deepEqual(
       installProblems(job("node scripts/first.mjs --full"), base),
       []
     );
     const run = "node scripts/first.mjs";
     const environment = (reason) => [
-      `judge: cannot tell what node loads (${reason}), and no pnpm install comes before it`,
+      { code: "ENVIRONMENT_UNKNOWN", job: "judge", reason },
     ];
     for (const flow of [
       {
@@ -1316,7 +1275,7 @@ test("the install guard reads only node <script>, and fails on node options, NOD
     ])
       assert.deepEqual(
         installProblems(flow, base),
-        environment("NODE_OPTIONS is set"),
+        environment("node_options"),
         JSON.stringify(flow)
       );
     assert.deepEqual(
@@ -1335,9 +1294,8 @@ test("the install guard reads only node <script>, and fails on node options, NOD
         },
         base
       ),
-      environment("a step before it writes $GITHUB_ENV")
+      environment("github_env")
     );
-    // 실행기를 부르지 않는 단계에는 닿지 않는다.
     assert.deepEqual(
       installProblems(
         {

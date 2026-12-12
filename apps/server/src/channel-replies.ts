@@ -21,15 +21,7 @@ import {
 import type { Outcome } from "./after-commit.ts";
 import type { UserActions } from "./user-actions.ts";
 
-/**
- * 채널 하나의 받는 입구. 답한 알림을 찾아 그 알림의 조직·원본에만 대시보드와 같은 사용자 행동({@link UserActions})을 하고 그 결과를
- * 답으로 바꾼다. commit 뒤 처리는 사용자 행동이 이미 마쳤으므로 여기서 다시 하지 않는다.
- * Lead 메시지 알림의 글 답장은 그 메시지가 있는 대화에 사용자 메시지로, 승인 요청·결과 제출 알림의 결정은 그 원본의 결정으로 들어간다.
- * 알림 종류에 맞지 않는 답·알림을 가리키지 않는 답은 `reply_not_allowed`, 모르는 알림은 `not_found`이며 아무것도 남기지 않는다.
- * 끝난 조직의 거부(`organization_closed`)와 이미 한 결정의 거부는 대시보드와 같은 저장 규칙이 조직 잠금 아래에서 한다.
- * 자기 서버를 HTTP로 다시 부르지 않는다.
- * 답마다 서버 로그 한 줄(채널, 알림 ID, 답 종류, 받음 또는 거부 이유)을 남기고 답의 글 내용은 적지 않는다. DB·Event에는 출처를 남기지 않는다.
- */
+/** 자기 서버를 HTTP로 다시 부르지 않는다. 답의 글 내용은 로그에 적지 않고, DB·Event에는 출처를 남기지 않는다. */
 export function channelInlet({
   channel,
   db,
@@ -101,7 +93,6 @@ export function channelInlet({
   };
 }
 
-/** 받은 답의 로그 글: 갈래마다 여기서 정한다. */
 function answerText(result: ChannelReplyResult): string {
   switch (result.kind) {
     case "ok":
@@ -113,10 +104,6 @@ function answerText(result: ChannelReplyResult): string {
   }
 }
 
-/**
- * 알림 종류마다 받는 답을 가리고 입력을 그 알림 원본의 대시보드 입력 계약으로 검사한다. Lead 메시지는 글 답장만, 승인 요청·결과 제출은
- * 결정만 받고 실행 시도 실패는 답을 받지 않는다.
- */
 function parseAnswer(
   kind: NotificationKind,
   answer: ChannelAnswer

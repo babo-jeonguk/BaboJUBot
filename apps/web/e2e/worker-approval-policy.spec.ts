@@ -6,7 +6,6 @@ import {
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 
-/** 레일의 Inbox 버튼으로 Inbox 패널을 연다. 이미 열려 있으면 그대로 둔다(버튼은 여닫기). */
 async function openInbox(page: Page) {
   const button = page
     .getByRole("navigation", { name: "연구 조직" })
@@ -40,7 +39,6 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   };
   await expect.poll(workerCount, runs).toBe(2);
 
-  // 두 탭에서 설정을 연다. 한쪽에서 체크하면 다른 쪽도 새로고침 없이 바뀐다.
   await openWithLiveEvents(page, `/orgs/${org.id}/settings`);
   const other = await context.newPage();
   await other.setViewportSize({ width: 390, height: 844 });
@@ -63,7 +61,6 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   await expect(policy(page)).toBeChecked();
   await expect(policy(other)).toBeChecked();
 
-  // 정책이 켜져 있으니 Lead의 작업자 추가는 승인 요청이 되고 작업자는 아직 없다.
   await page.goto(`/orgs/${org.id}/chat`);
   await page.getByLabel("Lead에게 보낼 메시지").fill("작업자 추가: researcher");
   await page.getByRole("button", { name: "보내기", exact: true }).click();
@@ -76,7 +73,6 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   await expect(requested).toHaveCount(1, runs);
   expect(await workerCount()).toBe(2);
 
-  // Inbox → 작업자 추가 요청의 Inbox 상세(요약). 수정 요청은 없고, 반려에는 사유가 필요하다.
   const openRequest = async () => {
     await openInbox(page);
     await inboxOrganizationLinks(
@@ -104,12 +100,10 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   await expect(decision).toContainText("작업자를 만들지 않았습니다");
   expect(await workerCount()).toBe(2);
 
-  // 다시 부탁해 승인하면 작업자가 생긴다.
   await page.goto(`/orgs/${org.id}/chat`);
   await page.getByLabel("Lead에게 보낼 메시지").fill("작업자 추가: researcher");
   await page.getByRole("button", { name: "보내기", exact: true }).click();
   await expect(requested).toHaveCount(2, runs);
-  // 이번에는 원래 화면에서 사본 내용을 보고 승인한다.
   await openRequest();
   await page.getByRole("link", { name: /원래 화면에서 자세히 보기/ }).click();
   await expect(page).toHaveURL(/\/approvals\/[0-9a-f-]{36}$/);
@@ -119,7 +113,6 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   await expect(decision).toContainText("작업자가 팀에 더해졌습니다");
   await expect.poll(workerCount, runs).toBe(3);
 
-  // 다른 탭(390px)에서 끄면 첫 탭도 새로고침 없이 꺼진다.
   await page.goto(`/orgs/${org.id}/settings`);
   await expect(policy(page)).toBeChecked();
   await policy(other).uncheck();

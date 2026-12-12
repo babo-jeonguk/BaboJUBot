@@ -50,17 +50,10 @@ import { providerDestinations } from "./destinations.ts";
 import { fileLogin } from "./file-login.ts";
 import { record } from "./record.ts";
 import { attemptFolder, type AttemptFolder } from "./attempt-folder.ts";
-/** 프로그램이 JSON-RPC 오류로 거절한 요청. */
 class AcpRejection extends Error {}
-/** 취소를 알린 뒤 프로그램이 스스로 멈추기를 기다리는 한도. */
 export const cancelGraceMs = 3_000;
 const relayFailure =
   "인증 중계가 연결의 로그인을 쓰지 못해 실행을 끝냈습니다. 로그인을 확인한 뒤 다시 실행하세요.";
-/**
- * Antigravity의 인증 중계(#148). `agy acp`의 Code Assist 호출(`CLOUD_CODE_URL`)을 중계로 보내고, 중계가 실행 시도의 권한을
- * 연결의 접근 토큰으로 바꿔 넣는다. 상류는 주소를 바꾸지 않은 agy가 부르는 곳이다(1.5.4 합성 확인, 실제 호스트 미확인).
- * 로그인 확인(www.googleapis.com)·사용 기록은 중계로 보낼 수 없고, ACP에서는 실패해도 실행이 이어진다.
- */
 export const antigravityRelayProfile: RelayProfile = {
   upstream: "https://daily-cloudcode-pa.googleapis.com",
   routes: [
@@ -79,9 +72,9 @@ export const antigravityRelayProfile: RelayProfile = {
     secrets: [accessToken],
   }),
 };
-/** 컨테이너에 넣는 로그인의 만료 시각. 실제 로그인에는 없는 값이라 이 어댑터가 둔 파일을 알아본다. 이 시각이 멀어 agy가 갱신하지 않는다. */
+/** 실제 로그인에는 없는 값이라 이 어댑터가 둔 파일을 알아본다. 이 시각이 멀어 agy가 갱신하지 않는다. */
 const relayExpiry = "2099-01-01T00:00:00Z";
-/** 컨테이너에 넣는 가짜 로그인. 갱신 값이 없다. 권한이 빈 것은 조직 폴더의 자리 표시다. */
+/** 갱신 값이 없다. 권한이 빈 것은 조직 폴더의 자리 표시다. */
 const relayToken = (accessToken: string) => ({
   token: {
     access_token: accessToken,
@@ -90,7 +83,6 @@ const relayToken = (accessToken: string) => ({
   },
   auth_method: "consumer",
 });
-/** 이 어댑터가 둔 가짜 로그인(자리 표시)인가. */
 async function isRelayToken(file: string): Promise<boolean> {
   const text = await readRegularFile(file);
   if (text === undefined) return false;
@@ -102,9 +94,8 @@ async function isRelayToken(file: string): Promise<boolean> {
     (token.refresh_token === undefined || token.refresh_token === "")
   );
 }
-/** 갱신을 서두르는 여유. 만료가 이보다 가까우면 쓰기 전에 갱신한다. */
 const refreshWindowMs = 10 * 60 * 1000;
-/** 원본 로그인의 접근 토큰. 곧 끝나면 `undefined`가 아니라 `expiring`이 참이다. */
+/** 곧 끝나면 `undefined`가 아니라 `expiring`이 참이다. */
 function accessOf(text: string): { token?: string; expiring: boolean } {
   const token = orIfUnreadable(
     () => record(record(JSON.parse(text)).token),
@@ -122,7 +113,7 @@ function accessOf(text: string): { token?: string; expiring: boolean } {
     expiring: Number.isFinite(expiry) && expiry - Date.now() <= refreshWindowMs,
   };
 }
-/** ACP `session/prompt` 결과의 사용량. 입력은 이미 캐시 읽기를 뺀 값이다(1.5.4). */
+/** 입력은 이미 캐시 읽기를 뺀 값이다(1.5.4). */
 function promptUsage(connectionId: string, raw: unknown) {
   const usage = record(raw);
   return providerUsage(connectionId, {
@@ -159,7 +150,7 @@ export async function cleanupAntigravityWorkspaces(dataDir: string) {
   for (const org of entries) {
     if (!org.isDirectory()) continue;
     const shared = path.join(organizations, org.name, "shared");
-    // 정리는 조직마다 별도 프로세스를 띄운다. 설정 폴더가 없으면 지울 것이 없으므로 띄우지 않는다.
+    // 설정 폴더가 없으면 지울 것이 없으므로 정리 프로세스를 띄우지 않는다.
     if (await missing(path.join(shared, ".agents"))) continue;
     await continueAfterFailure(
       () => clearOwnedConfig(shared),
@@ -181,13 +172,11 @@ export function createAntigravityProvider(options: {
   id?: string;
   label?: string;
   container?: ContainerSettings;
-  /** 인증 중계 설정. 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨: 2026-11-12 실제 구독으로 확인)을 쓴다. */
+  /** 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨)을 쓴다. */
   relay?: { upstream?: string; verified?: boolean };
 }): ProviderConnection {
   const connectionId = options.id ?? "antigravity";
   const command = options.command ?? commandFor(connectionId, "agy");
-  // 연결의 로그인 하나를 모든 조직이 같이 쓰고, 격리 실행에는 권한만 든 실행 시도 전용 로그인을 넣는다(#146·#148).
-  // 키링이 없는 컴퓨터·컨테이너에서 agy는 HOME의 이 파일로 로그인하고, 갱신하면 링크를 따라 원본 자리에 덮어쓴다(1.5.3 실측, #126).
   const login = fileLogin(options.dataDir, connectionId, {
     label: "Antigravity",
     loginFile: path.join(
@@ -222,10 +211,6 @@ export function createAntigravityProvider(options: {
     ).stdout.trim();
   };
   let refreshing: Promise<void> | undefined;
-  /**
-   * 연결의 로그인을 이 컴퓨터의 agy로 갱신한다(#148). `agy models`는 만료된 로그인을 갱신해 연결 폴더의 링크를 따라 원본 자리에 쓴다
-   * (1.5.4 합성 확인). 링크를 만들 수 없는 컴퓨터면 연결 폴더 자리의 보통 파일에 덮어쓴다(1.5.9 실행 확인, #209). 연결마다 한 번에 하나만 하고, 그동안 온 요청은 같은 갱신을 기다린다.
-   */
   const refreshLogin = () =>
     (refreshing ??= (async () => {
       await login.prepareConnection();
@@ -239,10 +224,6 @@ export function createAntigravityProvider(options: {
     })().finally(() => {
       refreshing = undefined;
     }));
-  /**
-   * 중계가 쓸 연결의 접근 토큰. 이 컴퓨터의 실행이 읽는 자리를 읽는다(#209). 곧 끝나면 먼저 갱신하고, 갱신한 뒤에도 끝나 가면
-   * 갱신 실패로 던진다(중계 실패, Q6).
-   */
   const currentAccess = async () => {
     let current = accessOf(await login.read());
     if (current.expiring) {
@@ -274,7 +255,7 @@ export function createAntigravityProvider(options: {
       const checked = await continueAfterFailure(
         async () => {
           await login.prepareConnection();
-          // 실행이 읽는 로그인(링크면 원본, 링크를 만들 수 없는 컴퓨터면 연결 폴더의 파일)을 다시 쓰지 못하면 조직 실행이 낡은 로그인을 읽는다. 없으면(키링에 둔 로그인 등) 프로그램의 응답으로 판단한다.
+          // 실행이 읽는 로그인을 다시 쓰지 못하면 조직 실행이 낡은 로그인을 읽는다. 없으면(키링에 둔 로그인 등) 프로그램의 응답으로 판단한다.
           // Windows의 access는 링크를 따라가지 않으므로 실제 파일을 찾아 본다.
           const file = await realpath(login.loginFileIn(home)).catch(
             (error: NodeJS.ErrnoException) => {
@@ -291,7 +272,6 @@ export function createAntigravityProvider(options: {
           )
       );
       if (!checked) return { status: "not_ready", reason: "check_failed" };
-      // 로그인이 맞는지는 프로그램의 응답으로 판단한다. 목록 조회는 모델을 부르지 않는다.
       try {
         await probe(["models"], signal);
         return { status: "ready", reason: null };
@@ -311,12 +291,10 @@ export function createAntigravityProvider(options: {
       }
     },
     async execute(request, control) {
-      // 이 실행 시도가 쓰는 폴더 하나: 격리 실행이면 실행 시도 폴더(로그인 파일), 아니면 기록 폴더. 띄우기 전 두 갈래에서 정한다.
       let grant: RelayGrant | undefined, folder: AttemptFolder | undefined;
       try {
         if (control.signal.aborted)
           return { ...failure(), stopReason: "cancelled", error: null };
-        // 그 조직의 제품 폴더로 돈다. 로그인은 연결의 원본 하나를 같이 쓴다.
         const isolated = request.execution === "container";
         const prepared = await login.prepare(
           request.identity.organizationId,
@@ -328,7 +306,6 @@ export function createAntigravityProvider(options: {
         if (!placement) return failure();
         const cwd = await realpath(request.workspace?.cwd ?? productHome);
         let container: ContainerLaunch | undefined;
-        /** 기록 폴더로 돌면 그 안의 기록 파일. */
         let logFile: string | undefined;
         if (placement.container && prepared.attemptLogin) {
           grant = continueAfterFailure(
@@ -394,7 +371,6 @@ export function createAntigravityProvider(options: {
           "--dangerously-skip-permissions",
           ...(logFile ? ["--log-file", logFile] : []),
         ];
-        // 조직 도구는 세션을 열 때 이 실행 시도에만 준다. 작업 폴더에 토큰이 든 설정 파일을 두지 않는다.
         const mcpServers = [
           {
             type: "http",
@@ -423,14 +399,11 @@ export function createAntigravityProvider(options: {
             reject: (error: Error) => void;
           }
         >();
-        // 준비가 끝난 뒤 프로세스를 띄우기 직전에 취소를 다시 본다. 준비 중에 취소됐으면 띄우지 않는다.
         if (control.signal.aborted)
           return { ...failure(), stopReason: "cancelled", error: null };
         if (grant?.failed.aborted) return failure(relayFailure);
-        // 이 실행 시도의 폴더(로그인 파일, 기록)를 쓰는 프로그램. 폴더가 띄우고 맡으며, 폴더 정리가 끝내고 그 끝을 기다린다.
         const child = folder.usedBy(() =>
           startProcess({
-            // 프로세스 기록은 에이전트가 고칠 수 있는 조직 폴더가 아니라 연결 폴더에 둔다.
             stateDir: home,
             command,
             args,
@@ -439,7 +412,6 @@ export function createAntigravityProvider(options: {
               ...env(productHome, isolated),
               ...(grant
                 ? {
-                    // 모델 통신(Code Assist)을 인증 중계로 보낸다. 컨테이너에는 바깥으로 직접 나가는 길이 없다.
                     CLOUD_CODE_URL: relayBase,
                     AGY_CLI_DISABLE_AUTO_UPDATE: "1",
                   }
@@ -515,7 +487,6 @@ export function createAntigravityProvider(options: {
         const startup = setTimeout(() => child.end(), startupLimitMs);
         let ending: ReturnType<typeof setTimeout> | undefined;
         const cancel = () => {
-          // 진행 중인 요청을 프로그램에 멈추게 하고, 멈추지 않으면 끝낸다.
           if (sessionId && prompting) {
             child.write({
               jsonrpc: "2.0",
@@ -553,7 +524,6 @@ export function createAntigravityProvider(options: {
                   sessionError = error.message;
                   throw error;
                 }
-                // 문구에 기대지 않는다. 프로그램이 그 세션을 열지 못하면 새 세션으로 시작한다.
                 await runControl.emit({
                   type: "progress",
                   text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
@@ -611,7 +581,6 @@ export function createAntigravityProvider(options: {
             console.warn(
               `[provider] the Antigravity session ended without a result (${failureCode(error)})`
             );
-          /* 결과 없이 끝났다. 아래에서 끝난 방식으로 정한다. */
         } finally {
           clearTimeout(startup);
           child.end();

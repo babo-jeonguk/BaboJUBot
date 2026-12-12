@@ -1,7 +1,4 @@
 #!/bin/sh
-# 실행 시도마다 돈다(#149). 프로바이더는 이미지의 프로그램과 신뢰된 PATH·환경으로 시작한다.
-# 조직 폴더·개인 폴더·제품 폴더의 가상환경이나 실행 파일은 자동으로 쓰지 않는다. 연구 패키지는 연구 명령이
-# 개인 폴더의 가상환경을 직접 골라 쓴다(예: python3 -m venv "$BABOJUBOT_PERSONAL/.venv" 뒤 "$BABOJUBOT_PERSONAL/.venv/bin/python").
 set -e
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # 시작할 때 다른 코드를 끌어들이는 환경 값은 지운다.

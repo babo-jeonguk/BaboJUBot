@@ -13,7 +13,7 @@ import {
   type RunContextResponse,
 } from "@babojubot/contracts";
 
-/** 조직 도구가 요청을 거부했다. 메시지에 토큰을 담지 않는다. */
+/** 메시지에 토큰을 담지 않는다. */
 export class OrgToolError extends Error {
   readonly status: number;
   readonly code: string | undefined;
@@ -25,18 +25,12 @@ export class OrgToolError extends Error {
 }
 
 export type OrgToolClient = {
-  /**
-   * 도구 하나를 부른다. 입력은 경로 변수까지 담은 하나이며, 도구 목록대로 경로 변수를 경로에 채우고
-   * 나머지를 GET은 query string으로, 그 밖은 본문으로 보낸다. 거부되면 {@link OrgToolError}.
-   * `idempotencyKey`는 같은 효과를 한 번만 남기는 호출 키다(contracts `idempotencyKeyHeader`).
-   */
   call<T extends OrgToolName>(
     tool: T,
     input?: OrgToolInput<T>,
     options?: { idempotencyKey?: string }
   ): Promise<OrgToolOutput<T>>;
   getRunContext(): Promise<RunContextResponse>;
-  /** Lead 대화에 답장한다. `conversationId`가 없으면 서버가 받은 사용자 메시지의 대화(없으면 기본 대화)로 보낸다. */
   sendMessage(
     input: { body: string; conversationId?: string },
     options?: { idempotencyKey?: string }
@@ -44,7 +38,6 @@ export type OrgToolClient = {
   getMessage(messageId: string): Promise<ConversationMessage>;
 };
 
-/** 실행 시도별 토큰으로 조직 도구 HTTP를 부른다. 조직·에이전트는 토큰이 정하므로 따로 보내지 않는다. */
 export function createOrgToolClient({
   baseUrl,
   token,

@@ -32,7 +32,6 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const harnessDir = path.resolve(import.meta.dirname, "../../../harness");
@@ -44,7 +43,6 @@ const workerDecisions = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
     (r) => r.kind === "approval_decision" && r.approvalKind === "add_worker"
   );
 
-/** 승인 결과(`status`)마다 새로 고용하는 작업자 수를 정한다. */
 function addedWorkers(status: ApprovalStatus): number {
   switch (status) {
     case "approved":
@@ -56,7 +54,6 @@ function addedWorkers(status: ApprovalStatus): number {
   }
 }
 
-/** 실행 시도마다 받은 토큰을 에이전트별로 모으는 프로바이더. */
 function capturingTokens(inner: RuntimeAdapter) {
   const tokens = new Map<string, string>();
   const runtime: RuntimeAdapter = {
@@ -69,7 +66,7 @@ function capturingTokens(inner: RuntimeAdapter) {
   return { runtime, tokenOf: (agentId: string) => tokens.get(agentId)! };
 }
 
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
+/** helper 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const organization = async (orgId: string) =>
@@ -80,7 +77,7 @@ function helpers(t: ServedTest) {
     (await organization(orgId)).agents.filter((a) => a.role === "worker");
   const fullInbox = async () =>
     inboxSchema.parse(await served.get("/api/inbox"));
-  /** 결정을 기다리는 Inbox 항목. 앞서 결정한 초기 연구 승인 요청은 결정 기록으로 남아 있다. */
+  /** 앞서 결정한 초기 연구 승인 요청도 결정 기록으로 Inbox에 남아 있어 걸러 낸다. */
   const inbox = async () => (await fullInbox()).filter(awaitsDecision);
   const approval = async (orgId: string, approvalId: string) =>
     approvalSchema.parse(
@@ -282,7 +279,6 @@ describe("add_worker approval policy", () => {
         wokenAgentId: s.org.lead.id,
       });
       expect(await inbox()).toEqual([]);
-      // 결정한 요청은 결정 상태와 함께 Inbox에 남고, 결정했으니 읽음이며 주의 필요가 아니다.
       const kept = (await fullInbox()).find(
         (i) => i.kind === "approval" && i.approval.id === approvalId
       )!;
@@ -519,7 +515,6 @@ describe("add_worker approval policy", () => {
       ]);
       await s.finish();
       const [first, , last] = results;
-      // 정책 Event 앞에 저장된 호출은 곧바로, 뒤에 저장된 호출은 승인 요청이 된다.
       const events = await eventsOf(s.org.id);
       const changedAt = events.find(
         (e) => e.type === "organization.approval_policy_changed"
@@ -553,7 +548,6 @@ describe("add_worker approval policy", () => {
         organizationId: s.org.id,
       });
 
-      // 정책을 바꾸는 조직 도구는 없다. 도구 입력으로 정책을 실어 보내도 받지 않는다.
       expect(orgToolNames.some((name) => /polic/.test(name))).toBe(false);
       const lead = s.capture.tokenOf(s.org.lead.id);
       for (const method of ["GET", "PUT", "POST", "PATCH"])
@@ -721,7 +715,6 @@ describe("add_worker approval policy", () => {
         ).status
       ).toBe(404);
       expect((await organization(other.id)).agents).toHaveLength(1);
-      // B에는 자기 생성·초기 연구 승인 요청 기록만 있고 A의 정책 변경·작업자 추가 요청은 없다.
       const otherEvents = await eventsOf(other.id);
       expect(otherEvents.map((e) => e.type)).not.toContain(
         "organization.approval_policy_changed"

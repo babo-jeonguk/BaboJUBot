@@ -1,4 +1,3 @@
-// 제품 로그인. 사용: pnpm provider:login <연결> [--home <제품 폴더>]. 연결 이름은 claude, claude:work 처럼 쓴다.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createConnection, runLogin } from "@babojubot/runtime";

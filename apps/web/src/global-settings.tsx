@@ -27,11 +27,6 @@ import {
 } from "./provider-choice.tsx";
 import { Loading, LoadError, Page, SaveStatus } from "./ui.tsx";
 
-/**
- * 전역 설정. 프로바이더 칸은 Lead·작업자 기본 프로바이더·모델과 연결별 준비 상태·동시 실행 상한이다(#94, #96).
- * 화면을 열면 서버가 모든 연결의 준비 상태를 다시 확인한다.
- * 나머지 칸(연구 환경 템플릿, 비밀값, 메시지 앱 연결)은 자리만 있고, 지금 쓰는 것을 그대로 알리며 동작하는 것처럼 보이지 않는다.
- */
 export function GlobalSettingsPage() {
   return (
     <Page width="reading">
@@ -90,10 +85,6 @@ type DefaultsValue = Pick<
   "leadDefault" | "workerDefault" | "compaction"
 >;
 
-/**
- * Lead·작업자 기본값. 고치는 동안의 값은 초안으로 두어 다른 탭의 변경이 덮지 않고 저장에 실패해도 남는다.
- * 바뀐 값이 있을 때만 `저장`을 누를 수 있다. 기본값은 이후에 만드는 에이전트에만 복사된다.
- */
 function Defaults({ settings }: { settings: ProviderSettings }) {
   const update = useUpdateProviderDefaults();
   const saved: DefaultsValue = {
@@ -108,8 +99,6 @@ function Defaults({ settings }: { settings: ProviderSettings }) {
     !sameDefaults(value, saved) ||
     compact.thresholdTokens !== saved.compaction!.thresholdTokens ||
     compact.ratio !== saved.compaction!.ratio;
-  // 서버가 거부할 프로바이더·모델은 보내기 전에 그 칸의 오류로 알린다. 그사이 목록이 바뀌어 서버가 거부하면 목록을 다시 받아
-  // 그 칸에 알린다. 그 밖의 저장 실패(통신·서버)는 칸과 잇지 않는 폼 아래 안내다.
   const [showProblem, setShowProblem] = useState(false);
   const list = useProviderSettings();
   const fields = (v: DefaultsValue) => [
@@ -205,14 +194,8 @@ function Defaults({ settings }: { settings: ProviderSettings }) {
   );
 }
 
-/** 0은 무제한이다. */
 const limitText = (n: number) => (n === 0 ? "무제한" : String(n));
 
-/**
- * 연결 한 줄: 이름, 준비 상태 배지·이유, `다시 확인`(이유가 제품 로그인 없음이면 `로그인 명령 복사`도), 동시 실행 상한 stepper.
- * stepper는 −·＋와 숫자 칸으로 바꾸며 바꾸면 곧바로 저장한다. 0(무제한)에서 −는 누를 수 없고,
- * 1에서 −를 누르면 무제한, 무제한에서 ＋를 누르면 1이다. 숫자 칸은 Enter나 칸을 벗어날 때 저장하고, 0 이상 정수가 아니면 되돌린다.
- */
 function ProviderRow({ provider }: { provider: ProviderSummary }) {
   const update = useUpdateProviderLimit();
   const [typed, setTyped] = useState<string | null>(null);
@@ -281,10 +264,6 @@ function ProviderRow({ provider }: { provider: ProviderSummary }) {
   );
 }
 
-/**
- * 연결의 준비 상태: 배지와 이유, `다시 확인`, 이유가 제품 로그인 없음이고 연결이 로그인 명령을 줄 때만 `로그인 명령 복사`.
- * 확인 중에는 배지 자리에 spinner가 있고 이유는 마지막 확인의 것이다.
- */
 function Readiness({ provider }: { provider: ProviderSummary }) {
   const recheck = useRecheckProvider();
   const [copied, setCopied] = useState(false);
@@ -292,7 +271,6 @@ function Readiness({ provider }: { provider: ProviderSummary }) {
   const checking = readiness.checking || recheck.isPending;
   const copy = async () => {
     if (!loginCommand) return;
-    // 복사하지 못하면 버튼은 그대로다.
     await continueAfterFailure(
       async () => {
         await navigator.clipboard.writeText(loginCommand);
@@ -434,10 +412,7 @@ function CompactionNumber({
   );
 }
 
-/**
- * 격리 실행 스위치. 누르면 바로 저장하고 설명문은 두지 않으며, 저장 결과는 스위치 옆 상태(`SaveStatus`)로 알린다. 저장하는 동안은 보낸 값으로 잠그고, 실패하면 서버에 저장된 값으로 돌아간다.
- * 보낸 값은 누른 순간 지역 상태에 둔다. mutation 상태는 한 박자 늦게 바뀌어, 그 사이 controlled 스위치가 옛 값으로 되돌아가지 않게 한다.
- */
+/** 보낸 값은 누른 순간 지역 상태에 둔다. mutation 상태는 한 박자 늦게 바뀌어, 그 사이 controlled 스위치가 옛 값으로 되돌아가지 않게 한다. */
 function IsolationSwitch({ isolated }: { isolated: boolean }) {
   const update = useUpdateIsolation();
   const [requested, setRequested] = useState<boolean | null>(null);

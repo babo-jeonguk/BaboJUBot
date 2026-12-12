@@ -2,9 +2,7 @@ import { testFolders, ownedSpy } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { RefusalLog } from "../src/refusal-log.ts";
 
-// 격리 실행의 외부 연결 거부를 실행 활동에 남기는 기록. 같은 거부는 실행 시도마다 한 번, 많아도 정해진 수까지 남긴다.
-// 실행 시도가 끝나면 그 실행 시도의 상태를 버려 서버 메모리가 실행 이력에 비례해 늘지 않는다.
-/** 이 파일의 시험 자원(엿보기 되돌리기) 소유자. 시험마다 정리한다. */
+// 끝난 실행 시도의 상태를 버리는 것은 서버 메모리가 실행 이력에 비례해 늘지 않게 하려는 것이다.
 const owner = testFolders();
 
 function log({

@@ -1,5 +1,4 @@
-// 실제 시험의 녹화 중계(record-cli.mjs)가 정상 입출력과 잘못된 입력·실패에서 어떻게 끝나는지(#284 리뷰 SPEC-REC-1). 실제 프로바이더
-// CLI 대신 가짜 프로그램을 녹화하고, PATH를 비워 다른 프로그램을 띄울 수 없게 한다. 중계는 감독 실행기로 프로그램을 띄운다.
+// 실제 프로바이더 CLI 대신 가짜 프로그램을 녹화하고, PATH를 비워 다른 프로그램을 띄울 수 없게 한다.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -36,8 +35,7 @@ const environment = {
   PATH: "",
 };
 
-// 가짜 상위 프로그램: FAKE_URL이 있으면 OpenCode `serve --stdio`처럼 그 주소를 JSON 한 줄로 알리고, 받은 줄마다 `echo:`를 붙여
-// 돌려준 뒤, 입력이 끝나면 종료 코드 3으로 끝난다. FAKE_BULK가 있으면 입력을 읽기 전에 그 수만큼의 줄을 쓴다.
+// 가짜 상위 프로그램: FAKE_URL이 있으면 OpenCode `serve --stdio`처럼 그 주소를 JSON 한 줄로 알린다.
 const fakeProgram = `import { createInterface } from "node:readline";
 if (process.env.FAKE_BULK)
   process.stdout.write(bulkLines(Number(process.env.FAKE_BULK)));
@@ -55,7 +53,6 @@ function bulkLines(count) {
 const bulkLines = (count) =>
   Array.from({ length: count }, (_, i) => `line ${i}\n`).join("");
 
-/** 녹화 폴더와 가짜 프로그램. 폴더는 시험의 소유자가 만들고 정리 때 지운다. */
 async function folders(owner) {
   const dir = await owner.within(
     owner.make("babojubot-record-cli-"),
@@ -69,10 +66,6 @@ async function folders(owner) {
   return { dir, recordings, program };
 }
 
-/**
- * 녹화 폴더의 녹화 파일에 지금까지 쓰인 기록(줄마다 한 기록). 중계 한 번은 녹화 파일 하나를 남긴다. 아직 파일이 없으면 기록도 없다.
- * 줄바꿈으로 끝난 줄만 기록이고, 그 뒤에 남은 글(쓰는 중인 줄)은 `partial`로 따로 돌려준다.
- */
 function writtenRows(recordings) {
   const files = readdirSync(recordings);
   assert.ok(files.length <= 1, files.join(", "));
@@ -90,7 +83,6 @@ function writtenRows(recordings) {
   };
 }
 
-/** 끝난 중계의 녹화 하나. 녹화 파일이 하나 있고, 마지막 줄까지 줄바꿈으로 끝나야 한다. */
 function recording(recordings) {
   assert.equal(readdirSync(recordings).length, 1);
   const { rows, partial } = writtenRows(recordings);
@@ -126,15 +118,13 @@ function recordedRow(recordings, kind) {
   );
 }
 
-/** 시험 안의 사건 대기 상한. 넘기면 무엇을 기다렸는지 알리고 실패한다. */
 const eventMs = 10_000;
 /** 중계가 끝나기까지의 상한. 감독 실행기의 준비·끄기 확인이 그 안에 든다. */
 const runMs = 60_000;
 
 /**
- * 중계를 띄운다. 시험이 먼저 실패해도 소유자의 정리가 끄고 닫힘(close: 종료와 출력의 끝)을 기다린다. 끝남은 종료와 출력의 끝을 따로
- * 본다: `exit` 때는 출력이 아직 열려 있을 수 있어(마지막 조각이 뒤에 온다, Node 문서 child_process `'exit'`) 출력을 단언하기 전에 출력의
- * 끝(`end`)까지 확인한다.
+ * `exit` 때는 출력이 아직 열려 있을 수 있어(마지막 조각이 뒤에 온다, Node 문서 child_process `'exit'`)
+ * 출력을 단언하기 전에 출력의 끝(`end`)까지 확인한다.
  */
 function recordCli(owner, args, env = {}) {
   const child = owner.ownChild(() =>
@@ -147,10 +137,8 @@ function recordCli(owner, args, env = {}) {
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
   child.stderr.on("data", (chunk) => (stderr += chunk));
-  // 표준 출력의 첫 완전한 줄(공용 준비 줄 기다림). 띄운 직후부터 읽어야 `firstLine()`을 부르기 전에 온 줄도 놓치지 않는다. 줄 없이
-  // 출력이 끝나면 더 기다리지 않고 거절한다.
+  // 띄운 직후부터 읽어야 `firstLine()`을 부르기 전에 온 줄도 놓치지 않는다.
   const line = awaitedLater(readyLine(child, /(?:)/, runMs, eventMs));
-  // 시작 실패(`error`)와 출력 오류는 기다리기 전에 올 수 있다. 그 거절은 `ended()`가 받는다.
   const exited = awaitedLater(once(child, "exit"));
   const outputEnded = awaitedLater(
     Promise.all([once(child.stdout, "end"), once(child.stderr, "end")])
@@ -159,15 +147,10 @@ function recordCli(owner, args, env = {}) {
     child,
     stdout: () => stdout,
     stderr: () => stderr,
-    /** 표준 출력의 첫 줄(앞뒤 공백을 뺀 것). 줄 없이 출력이 끝나거나 상한 안에 줄이 오지 않으면 그 까닭과 오류 출력으로 실패한다. */
     firstLine: () =>
       line.catch((error) => {
         throw new Error(`no output line: ${stderr}`, { cause: error });
       }),
-    /**
-     * 중계의 종료 코드. 종료와 출력의 끝을 각각 상한 안에 확인한 뒤 돌려주므로, 그 뒤의 `stdout()`·`stderr()`는 출력 전부다.
-     * 상한 안에 오지 않으면 무엇이 오지 않았는지 알리고 실패한다.
-     */
     ended: async () => {
       const [code] = await within(exited, runMs, "record-cli did not exit");
       await within(
@@ -180,7 +163,6 @@ function recordCli(owner, args, env = {}) {
   };
 }
 
-/** 시험의 소유자가 서버를 127.0.0.1의 빈 포트에서 듣게 하고 그 포트를 돌려준다. 닫기는 소유자가 맡는다(`acquireListener`). */
 async function listen(owner, server) {
   const listening = await acquireListener(
     owner,
@@ -193,7 +175,6 @@ async function listen(owner, server) {
   return address.port;
 }
 
-/** 중계가 알린 주소. 가짜 프로그램이 알린 주소 대신 같은 경로의 녹화 프록시 주소다. */
 async function proxyUrl(run, announced) {
   const frame = JSON.parse(await run.firstLine());
   assert.equal(typeof frame.url, "string", JSON.stringify(frame));
@@ -204,12 +185,8 @@ async function proxyUrl(run, announced) {
   return url;
 }
 
-/**
- * 시험이 연 프록시 연결(`target`은 `net.connect`의 연결할 곳). 연결이 실패하면 그 실패로 거절한다. 시험 쪽은 끝까지 닫지 않으므로(정리만 끊는다) `closed()`의 이행은
- * 프록시가 끊었다는 뜻이다. `reply()`는 그때까지 받은 답이다.
- */
+/** 시험 쪽은 끝까지 닫지 않으므로(정리만 끊는다) `closed()`의 이행은 프록시가 끊었다는 뜻이다. */
 async function openToProxy(owner, target) {
-  // 소유자가 얻는다. 정리는 끊고 그 닫힘을 기한 안에서 확인한다.
   const socket = acquireClosable(
     owner,
     () => net.connect(target),
@@ -217,9 +194,8 @@ async function openToProxy(owner, target) {
   );
   let reply = "";
   socket.on("data", (chunk) => (reply += chunk));
-  // 연결의 끝은 처음부터 기록한다(연결 직후의 닫힘도 놓치지 않는다). 기록은 거절하지 않고 끝난 까닭(오류)을 값으로 담는다. 판정은
-  // 닫힘을 기다리는 쪽(`closed`)이 그때 한다. 그래서 연결이 실패하면 그 실패는 연결 대기가 알리고, 아무도 받지 않는 거절이 남지
-  // 않는다(#287 리뷰 STD-2).
+  // 연결의 끝은 처음부터 기록한다(연결 직후의 닫힘도 놓치지 않는다). 끝난 까닭(오류)은 거절하지 않고 값으로 담아 `closed`가 판정하므로,
+  // 연결이 실패해도 아무도 받지 않는 거절이 남지 않는다.
   const ended = awaitedLater(
     new Promise((resolve) => {
       /** @type {Error | undefined} */
@@ -235,7 +211,6 @@ async function openToProxy(owner, target) {
   );
   return {
     socket,
-    /** 연결이 닫히면 이행한다. 프록시가 끊어 생긴 끊김(재설정 등)도 닫힘이고, 그 밖의 오류로 끝났으면 그 오류로 거절한다. */
     closed: async () => {
       const failure = await ended;
       if (failure !== undefined && !isDisconnect(failure)) throw failure;
@@ -244,9 +219,7 @@ async function openToProxy(owner, target) {
   };
 }
 
-// 시험의 프록시 연결 도움 자체(#287 리뷰 STD-2): 연결이 실패하면 그 실패로 실패하고, 닫힘을 기다리기 전에 실패해도 처리되지 않은
-// 거절을 남기지 않는다. 남기면 러너가 시험 밖의 오류로 실패를 알린다. 실패할 곳은 이 시험의 폴더 안 소켓 경로다. 잠깐 듣고 닫은
-// 포트는 그 사이 다른 프로그램이 받을 수 있지만, 이 경로는 아무도 만들지 않는다.
+// 실패할 곳은 이 시험의 폴더 안 소켓 경로다: 잠깐 듣고 닫은 포트는 그 사이 다른 프로그램이 받을 수 있지만, 이 경로는 아무도 만들지 않는다.
 test("the test's proxy connection fails with a failed connection and leaves no unhandled rejection", async () => {
   await withOwner(async (owner) => {
     const { dir } = await folders(owner);
@@ -318,9 +291,8 @@ test("record-cli passes a program's input, output and exit code through and reco
   });
 });
 
-// 중계는 프로그램의 출력을 자기 표준 출력(파이프)으로 넘긴다. POSIX의 파이프 쓰기는 비동기라 `process.exit()`가 아직 넘기지 못한
-// 출력을 버린다(Node 문서 process `A note on process I/O`·`process.exit()`). 또 프로그램이 끝난 뒤에도 그 출력의 마지막 조각은 늦게
-// 닿을 수 있다(child_process `'exit'`). 파이프 버퍼보다 훨씬 큰 출력도 빠짐없이 넘기고 끝나는지 본다.
+// POSIX의 파이프 쓰기는 비동기라 `process.exit()`가 아직 넘기지 못한 출력을 버린다(Node 문서 process `A note on process I/O`·`process.exit()`).
+// 프로그램이 끝난 뒤에도 그 출력의 마지막 조각은 늦게 닿을 수 있다(child_process `'exit'`).
 test("record-cli passes all of a program's output through, however large, before it ends", async () => {
   await withOwner(async (owner) => {
     const { recordings, program } = await folders(owner);
@@ -342,7 +314,7 @@ test("record-cli passes all of a program's output through, however large, before
 test("record-cli puts a recording proxy in front of the address the program announces", async () => {
   await withOwner(async (owner) => {
     const { recordings, program } = await folders(owner);
-    /** @type {(string | undefined)[]} 상위 서버가 받은 압축 요청 머리 */
+    /** @type {(string | undefined)[]} */
     const encodings = [];
     const upstream = http.createServer((req, res) => {
       encodings.push(req.headers["accept-encoding"]);
@@ -424,8 +396,7 @@ test("record-cli cuts and records a reply that has no valid status line", async 
       FAKE_URL: announced,
     });
     const proxy = await proxyUrl(run, announced);
-    // 연결을 이어 쓰는 요청(HTTP/1.1 기본)이라 프록시가 답을 마쳐도 스스로 닫지 않는다. 닫힘은 프록시가 끊은 것이고, 시험의 상한을
-    // 넘기면 끊김으로 받지 않고 그렇게 알리고 실패한다. 상태 줄을 쓰기 전에 끊으므로 받은 답은 없다.
+    // 연결을 이어 쓰는 요청(HTTP/1.1 기본)이라 프록시가 답을 마쳐도 스스로 닫지 않으므로, 닫힘은 프록시가 끊은 것이다.
     const connection = await openToProxy(owner, {
       host: "127.0.0.1",
       port: Number(proxy.port),
@@ -452,13 +423,12 @@ test("record-cli cuts and records a reply that has no valid status line", async 
   });
 });
 
-// 요청자가 본문을 다 보내기 전에 떠나면 그 요청은 끝나지 않는다. 중계는 그 실패를 남기고, 받다 만 본문을 상류로 넘기지 않는다.
-// `Expect: 100-continue`에 Node 서버가 처리기를 부르며 보내는 100 답으로, 중계가 그 요청을 받아 든 뒤에 떠난다. 중계는 떠난
-// 요청자에게 알릴 것이 없으므로, 시험은 녹화에 그 기록이 닿기를 기다린 뒤에 중계를 끝낸다.
+// `Expect: 100-continue`에 Node 서버가 처리기를 부르며 보내는 100 답으로, 중계가 그 요청을 받아 든 뒤에 떠난다.
+// 중계는 떠난 요청자에게 알릴 것이 없으므로, 시험은 녹화에 그 기록이 닿기를 기다린 뒤에 중계를 끝낸다.
 test("record-cli records a request whose requester left before the whole body, and sends nothing on", async () => {
   await withOwner(async (owner) => {
     const { recordings, program } = await folders(owner);
-    /** @type {(string | undefined)[]} 상위 서버가 받은 요청 */
+    /** @type {(string | undefined)[]} */
     const received = [];
     const upstream = http.createServer((req, res) => {
       received.push(req.url);
@@ -522,7 +492,11 @@ test("record-cli's proxy never takes a request that has no target", async () => 
       eventMs,
       "the proxy did not close the connection after its answer"
     );
-    assert.match(connection.reply(), /^HTTP\/1\.1 400 /);
+    const reply = connection.reply();
+    assert.deepEqual(
+      reply.slice(0, reply.indexOf("\r\n")).split(" ").slice(0, 2),
+      ["HTTP/1.1", "400"]
+    );
     run.child.stdin.end();
     assert.equal(await run.ended(), 3, run.stderr());
     assert.deepEqual(

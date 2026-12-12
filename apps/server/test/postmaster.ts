@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { hasErrorCode } from "@babojubot/contracts";
-import { pollUntil } from "./support.ts";
+import { pollUntil } from "@babojubot/process/testing";
 
 /** 서버 자식 프로세스에서 Postgres 준비를 기다리는 데 필요한 관찰만 모은다. */
 export type ObservedChild = {
@@ -8,6 +8,45 @@ export type ObservedChild = {
   signalCode: NodeJS.Signals | null;
   stderrText: () => string;
 };
+
+type PostmasterWaitDetail =
+  | {
+      code: "SERVER_ENDED";
+      exitCode: number | null;
+      signal: NodeJS.Signals | null;
+      stderr: string;
+    }
+  | { code: "PID_UNREADABLE"; file: string }
+  | { code: "NOT_READY"; ms: number; stderr: string };
+
+/** 읽기 실패의 OS code와 글. 원인이 오류가 아니면 그 값의 글이다. */
+function readFailureText(cause: unknown) {
+  if (!(cause instanceof Error)) return String(cause);
+  return `(${"code" in cause ? String(cause.code) : undefined}): ${cause.message}`;
+}
+
+function postmasterWaitMessage(detail: PostmasterWaitDetail, cause: unknown) {
+  switch (detail.code) {
+    case "SERVER_ENDED":
+      return `server ended before Postgres started (code ${detail.exitCode}, signal ${detail.signal}): ${detail.stderr}`;
+    case "PID_UNREADABLE":
+      return `could not read ${detail.file} while waiting for Postgres ${readFailureText(cause)}`;
+    case "NOT_READY":
+      return `Postgres did not start in ${detail.ms}ms: ${detail.stderr}`;
+  }
+}
+
+/** Postgres 준비 기다림(`waitForPostmaster`)이 준비를 보지 못했다: 서버가 먼저 끝났거나, pid 파일을 읽지 못했거나(원인 `cause`는 그 읽기 오류), 상한까지 준비되지 않았다. */
+export class PostmasterWaitFailure extends Error {
+  override readonly name = "PostmasterWaitFailure";
+  readonly code: PostmasterWaitDetail["code"];
+  readonly detail: PostmasterWaitDetail;
+  constructor(detail: PostmasterWaitDetail, options?: ErrorOptions) {
+    super(postmasterWaitMessage(detail, options?.cause), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
 
 /**
  * 서버가 띄운 Postgres가 pid 파일에 번호를 쓸 때까지 기다린다. `observe`는 번호를 읽은 같은 동기 단계에서 그 프로세스를 관찰해
@@ -30,17 +69,24 @@ export async function waitForPostmaster<T = number>(
   return pollUntil(
     () => {
       if (child.exitCode !== null || child.signalCode !== null)
-        throw new Error(
-          `server ended before Postgres started (code ${child.exitCode}, signal ${child.signalCode}): ${child.stderrText()}`
-        );
+        throw new PostmasterWaitFailure({
+          code: "SERVER_ENDED",
+          exitCode: child.exitCode,
+          signal: child.signalCode,
+          stderr: child.stderrText(),
+        });
       const pid = readPid(pidFile, read);
       return pid === undefined ? undefined : { observed: observe(pid) };
     },
     {
       timeoutMs,
       intervalMs: 20,
-      timedOut: () =>
-        `Postgres did not start in ${timeoutMs}ms: ${child.stderrText()}`,
+      expired: () =>
+        new PostmasterWaitFailure({
+          code: "NOT_READY",
+          ms: timeoutMs,
+          stderr: child.stderrText(),
+        }),
     }
   ).then(({ observed }) => observed);
 }
@@ -55,8 +101,8 @@ function readPid(pidFile: string, read: (file: string) => string) {
     text = read(pidFile);
   } catch (error) {
     if (hasErrorCode("ENOENT")(error)) return undefined;
-    throw new Error(
-      `could not read ${pidFile} while waiting for Postgres (${(error as NodeJS.ErrnoException).code}): ${(error as Error).message}`,
+    throw new PostmasterWaitFailure(
+      { code: "PID_UNREADABLE", file: pidFile },
       { cause: error }
     );
   }

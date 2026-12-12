@@ -6,6 +6,7 @@ import {
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createLiveRefresh } from "./live-refresh.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { sameAs } from "@babojubot/process/testing";
 
 /**
  * 조회 하나의 가짜 서버. 응답 내용(`version`)은 요청이 시작될 때 고정되고, 응답은 `release`로 하나씩 돌려준다.
@@ -36,7 +37,6 @@ function fakeServer() {
         })
       );
     },
-    /** 가장 오래 기다린 요청에 응답한다. */
     async release(ok = true) {
       await vi.waitFor(() => expect(gates.length).toBeGreaterThan(0));
       const gate = gates.shift()!;
@@ -77,6 +77,7 @@ afterEach(() => {
   client.unmount();
   onlineManager.setOnline(true);
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 /** 화면이 조회를 보고 있는 상태(active observer)를 만든다. 첫 조회가 바로 시작된다. */
@@ -87,7 +88,6 @@ function observe(queryKey: readonly unknown[], queryFn: () => Promise<number>) {
   return unsubscribe;
 }
 
-/** 관찰점(`onQueued`)이 알린 목록을 차례로 남긴다. */
 let queuedSeen: string[][];
 function startLiveRefresh() {
   queuedSeen = [];
@@ -140,7 +140,6 @@ describe("live refresh", () => {
     const key = ["organizations", "a"];
     observe(key, server.queryFn);
     await server.release();
-    // 화면 이동·focus 등으로 Event 이전에 시작된 조회.
     const earlier = awaitedLater(client.refetchQueries({ queryKey: key }));
     await flush();
     const live = startLiveRefresh();
@@ -262,7 +261,6 @@ describe("live refresh", () => {
     expect(data(key)).toBe(2);
     expect(client.getQueryState(key)?.status).toBe("success");
 
-    // 오류 뒤에도 다음 신호를 받는다.
     server.version = 3;
     live.refresh({ queryKey: key });
     await server.release();
@@ -304,6 +302,41 @@ describe("live refresh", () => {
     expect(server.calls).toBe(2);
     expect(catchUps).toBe(2);
     await own;
+  });
+
+  test("a query's own live refresh that fails leaves its cause, and the next refresh still runs", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const server = fakeServer();
+    const key = ["organizations", "a", "conversations", "default", "messages"];
+    const failure = new Error("catch-up failed");
+    let catchUps = 0;
+    const observer = new QueryObserver(client, {
+      queryKey: key,
+      queryFn: server.queryFn,
+      meta: {
+        liveRefresh: () => {
+          catchUps++;
+          return catchUps === 1 ? Promise.reject(failure) : Promise.resolve();
+        },
+      },
+    });
+    cleanups.push(observer.subscribe(() => {}));
+    await server.release();
+    const live = startLiveRefresh();
+
+    live.refresh({ queryKey: key });
+    await flush();
+    expect(catchUps).toBe(1);
+    expect(warn).toHaveBeenCalledWith(
+      "[live-refresh] a query's own live refresh failed",
+      sameAs(failure)
+    );
+
+    live.refresh({ queryKey: key });
+    await flush();
+    expect(catchUps).toBe(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(server.calls).toBe(1);
   });
 
   test("a query no screen is watching is only marked stale", async () => {

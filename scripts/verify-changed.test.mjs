@@ -15,9 +15,10 @@ import {
   withOwner,
 } from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
+import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormats, isTestFile } from "./test-files.mjs";
 import { fileListMs } from "./typecheck-js.mjs";
-import { gitCommandMs, plan } from "./verify-changed.mjs";
+import { checkImports, gitCommandMs, plan } from "./verify-changed.mjs";
 
 const script = fileURLToPath(new URL("./verify-changed.mjs", import.meta.url));
 
@@ -44,23 +45,22 @@ const lint = (...files) =>
   `pnpm exec eslint --no-warn-ignored ${files.join(" ")}`;
 const typecheck = (name, kind = "") =>
   `pnpm --filter ${name} run typecheck${kind ? `:${kind}` : ""}`;
-/** 문서 검사는 늘 돈다. 나머지 묶음은 그 묶음의 시험이 보는 파일이 바뀌었을 때만 돈다. */
 const docs = "pnpm check:docs";
-/**
- * 패키지 밖 코드의 타입 검사: TypeScript(agent 도구·스크립트의 .ts, 엄격)와 JS. 코드 파일이나 tsconfig가 바뀌면(지운 것 포함) 돈다.
- * 둘 다 패키지의 TypeScript를 가져오므로 어느 패키지가 바뀌어도 돈다.
- */
+const comments = "pnpm check:comments";
 const outsidePackages = ["pnpm typecheck:tools", "pnpm typecheck:js"];
 const rules = "pnpm check:rules";
 const agents = "pnpm check:agents";
 const scripts = "pnpm check:scripts";
 
 test("runs only the document check for document changes", () => {
-  assert.deepEqual(plan(["README.md", "docs/agents/worker.md"], graph), [docs]);
+  assert.deepEqual(plan(["README.md", "docs/agents/worker.md"], graph), [
+    docs,
+    comments,
+  ]);
 });
 
 test("runs only the document check when nothing changed", () => {
-  assert.deepEqual(plan([], graph), [docs]);
+  assert.deepEqual(plan([], graph), [docs, comments]);
 });
 
 test("type-checks only the test side when only tests changed", () => {
@@ -69,6 +69,7 @@ test("type-checks only the test side when only tests changed", () => {
     typecheck("@babojubot/server", "test"),
     ...outsidePackages,
     docs,
+    comments,
   ]);
 });
 
@@ -79,6 +80,7 @@ test("type-checks the changed package and every package that uses it when produc
     typecheck("@babojubot/server"),
     ...outsidePackages,
     docs,
+    comments,
   ]);
 });
 
@@ -92,6 +94,7 @@ test("follows users of users", () => {
     typecheck("@babojubot/web"),
     ...outsidePackages,
     docs,
+    comments,
     rules,
     agents,
     scripts,
@@ -106,6 +109,7 @@ test("type-checks the test side of users when a shared test helper changed", () 
     typecheck("@babojubot/web", "test"),
     ...outsidePackages,
     docs,
+    comments,
     rules,
     agents,
     scripts,
@@ -122,6 +126,7 @@ test("a full type check wins over a test-side one for the same package", () => {
       typecheck("@babojubot/web"),
       ...outsidePackages,
       docs,
+      comments,
       rules,
       agents,
       scripts,
@@ -139,6 +144,7 @@ test("treats package settings outside src as product changes", () => {
       typecheck("@babojubot/web"),
       ...outsidePackages,
       docs,
+      comments,
     ]
   );
 });
@@ -165,6 +171,57 @@ for (const file of [
   });
 }
 
+const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+
+function lintSettingModules() {
+  const found = new Set();
+  const pending = ["eslint.config.js"];
+  for (let file = pending.pop(); file; file = pending.pop())
+    for (const specifier of importedSpecifiers(
+      file,
+      fs.readFileSync(path.join(repositoryRoot, file), "utf8")
+    )) {
+      if (!specifier.startsWith(".")) continue;
+      const module = path.posix.join(path.posix.dirname(file), specifier);
+      assert.ok(fs.existsSync(path.join(repositoryRoot, module)), module);
+      if (found.has(module)) continue;
+      found.add(module);
+      pending.push(module);
+    }
+  return [...found].sort();
+}
+
+test("checks everything when a module the lint settings load changed", () => {
+  const modules = lintSettingModules();
+  assert.ok(
+    modules.includes("scripts/eslint-product-rules.mjs"),
+    modules.join()
+  );
+  for (const file of modules)
+    assert.deepEqual(
+      plan([file, "packages/core/src/policy.ts"], graph),
+      ["pnpm lint", "pnpm typecheck", "pnpm check"],
+      file
+    );
+});
+
+test("runs a check group when a module its tests load changed, whichever group's folder holds it", () => {
+  const imports = checkImports(repositoryRoot);
+  assert.ok(
+    imports.get("rules")?.has("scripts/comment-cases.ts"),
+    [...(imports.get("rules") ?? [])].join()
+  );
+  for (const [group, modules] of imports)
+    for (const file of modules) {
+      const commands = plan([file], graph, { checkImports: imports });
+      assert.ok(
+        commands.includes(`pnpm check:${group}`) ||
+          commands.includes("pnpm check"),
+        `${group}: ${file}`
+      );
+    }
+});
+
 test("lints scripts outside packages without type-checking a package", () => {
   assert.deepEqual(
     plan(["scripts/ci-changes.mjs", ".agents/scripts/run-worker.ts"], graph),
@@ -172,6 +229,7 @@ test("lints scripts outside packages without type-checking a package", () => {
       lint(".agents/scripts/run-worker.ts", "scripts/ci-changes.mjs"),
       ...outsidePackages,
       docs,
+      comments,
       agents,
       scripts,
     ]
@@ -179,7 +237,6 @@ test("lints scripts outside packages without type-checking a package", () => {
 });
 
 test("lints a changed code file in every format", () => {
-  // lint가 검사하는 형식(scripts/test-files.mjs의 codeFormats)이면 어느 것이든 바뀐 파일을 lint한다(#270).
   for (const format of codeFormats.slice(1, -1).split(",")) {
     const file = `packages/core/src/a.${format}`;
     assert.equal(plan([file], graph)[0], lint(file), file);
@@ -188,7 +245,6 @@ test("lints a changed code file in every format", () => {
 
 test("runs the lint rule tests when a lint rule or its test changed", () => {
   for (const file of [
-    "scripts/eslint-imports.mjs",
     "scripts/lint-access-shapes.mjs",
     "scripts/lint-rule-testing.mjs",
     "scripts/lint-rules.test.mjs",
@@ -196,7 +252,7 @@ test("runs the lint rule tests when a lint rule or its test changed", () => {
   ])
     assert.deepEqual(
       plan([file], graph),
-      [lint(file), ...outsidePackages, docs, rules],
+      [lint(file), ...outsidePackages, docs, comments, rules],
       file
     );
 });
@@ -204,10 +260,12 @@ test("runs the lint rule tests when a lint rule or its test changed", () => {
 test("runs the worker tests when the agent tools changed", () => {
   assert.deepEqual(plan([".agents/agents/dev-worker.md"], graph), [
     docs,
+    comments,
     agents,
   ]);
   assert.deepEqual(plan([".opencode/agents/dev-worker.md"], graph), [
     docs,
+    comments,
     agents,
   ]);
 });
@@ -215,18 +273,19 @@ test("runs the worker tests when the agent tools changed", () => {
 test("runs the script tests when a script or the CI workflow changed", () => {
   assert.deepEqual(plan([".github/workflows/scaffold.yml"], graph), [
     docs,
+    comments,
     scripts,
   ]);
   assert.deepEqual(plan(["scripts/live/check-server.mjs"], graph), [
     lint("scripts/live/check-server.mjs"),
     ...outsidePackages,
     docs,
+    comments,
     scripts,
   ]);
 });
 
 test("runs the rule, worker and script tests when a package the root uses changed", () => {
-  // 뿌리 패키지가 쓰는 runtime이 바뀌면 lint 규칙·scripts·.agents의 시험도 돈다. 쓰지 않는 core만 바뀌면 돌지 않는다.
   assert.deepEqual(plan(["packages/runtime/src/run.ts"], graph), [
     lint("packages/runtime/src/run.ts"),
     typecheck("@babojubot/runtime"),
@@ -234,6 +293,7 @@ test("runs the rule, worker and script tests when a package the root uses change
     typecheck("@babojubot/web"),
     ...outsidePackages,
     docs,
+    comments,
     rules,
     agents,
     scripts,
@@ -271,6 +331,7 @@ test("with tests, runs the tests of the changed packages and the packages that u
       typecheck("@babojubot/server"),
       ...outsidePackages,
       docs,
+      comments,
       "pnpm --filter @babojubot/core --filter @babojubot/server run test",
     ]
   );
@@ -284,6 +345,7 @@ test("with tests, runs the tests of the changed packages and the packages that u
       typecheck("@babojubot/web", "test"),
       ...outsidePackages,
       docs,
+      comments,
       rules,
       agents,
       scripts,
@@ -302,7 +364,14 @@ test("with tests, runs the root tests when a root test or its script changed", (
   ])
     assert.deepEqual(
       plan([file], graph, { tests: true }),
-      [lint(file), ...outsidePackages, docs, scripts, "pnpm test:root"],
+      [
+        lint(file),
+        ...outsidePackages,
+        docs,
+        comments,
+        scripts,
+        "pnpm test:root",
+      ],
       file
     );
 });
@@ -310,6 +379,7 @@ test("with tests, runs the root tests when a root test or its script changed", (
 test("with tests, runs no test for document changes and every test for shared settings", () => {
   assert.deepEqual(plan(["docs/agents/worker.md"], graph, { tests: true }), [
     docs,
+    comments,
   ]);
   assert.deepEqual(plan(["pnpm-lock.yaml"], graph, { tests: true }), [
     "pnpm lint",
@@ -341,6 +411,7 @@ test("does not lint deleted files but still type-checks their package", () => {
       typecheck("@babojubot/server"),
       ...outsidePackages,
       docs,
+      comments,
     ]
   );
 });
@@ -361,6 +432,7 @@ test("lints each file once, in path order", () => {
       typecheck("@babojubot/server"),
       ...outsidePackages,
       docs,
+      comments,
     ]
   );
 });
@@ -374,6 +446,7 @@ test("type-checks the JS files when a code file or a tsconfig changed, also when
       typecheck("@babojubot/server"),
       ...outsidePackages,
       docs,
+      comments,
     ]
   );
   assert.deepEqual(plan(["packages/core/tsconfig.js.json"], graph), [
@@ -381,25 +454,26 @@ test("type-checks the JS files when a code file or a tsconfig changed, also when
     typecheck("@babojubot/server"),
     ...outsidePackages,
     docs,
+    comments,
   ]);
   assert.deepEqual(
     plan(["scripts/fixtures/test-exit-code/tsconfig.json"], graph),
-    [...outsidePackages, docs, scripts]
+    [...outsidePackages, docs, comments, scripts]
   );
 });
 
-// JS 검사기(scripts/typecheck-js.mjs)는 이름에 `tsconfig`가 든 JSON을 모두 설정으로 읽고, 설정이 `extends`로 읽는 JSON도 그 결과를
-// 바꾼다. 변경 검증이 다른 이름 규칙을 쓰면, 검사기가 읽는 설정만 바뀐 변경에서 JS 검사 없이 끝난다(#286 항목 30).
+// JS 검사기(scripts/typecheck-js.mjs)는 이름에 `tsconfig`가 든 JSON을 모두 설정으로 읽고, 설정이 `extends`로 읽는 JSON도 그 결과를 바꾼다.
 test("type-checks the JS files when a config the JS check reads changed, whatever its name", () => {
   assert.deepEqual(plan(["alternate-tsconfig.json"], graph), [
     ...outsidePackages,
     docs,
+    comments,
   ]);
   assert.deepEqual(
     plan(["config/strict.json"], graph, {
       configInputs: new Set(["tsconfig.json", "config/strict.json"]),
     }),
-    [...outsidePackages, docs]
+    [...outsidePackages, docs, comments]
   );
 });
 
@@ -408,6 +482,7 @@ test("does not lint files ESLint does not read", () => {
     typecheck("@babojubot/core"),
     typecheck("@babojubot/server"),
     docs,
+    comments,
   ]);
 });
 
@@ -493,7 +568,6 @@ async function repository(owner) {
   return { cwd, base: git(cwd, "rev-parse", "HEAD") };
 }
 
-/** 작업 폴더의 모든 변경을 커밋한다. */
 function commit(cwd, message) {
   git(cwd, "add", "--all");
   git(
@@ -510,8 +584,7 @@ function commit(cwd, message) {
   );
 }
 
-// 명령 한 번(verify-changed.mjs와 그것이 띄우는 git, 트리)의 상한: 그 경로에서 차례로 도는 도구의 이름 상한 합과 도구 자기 몫
-// (`childCommandMs`).
+// 명령 한 번(verify-changed.mjs와 그것이 띄우는 git, 트리)의 상한: 그 경로에서 차례로 도는 도구의 이름 상한 합 + 도구 자기 몫(`childCommandMs`).
 /**
  * 검사 계획을 내는 경로(`--dry-run`): git 다섯(뿌리 찾기, 기준 비교, 새 파일 목록, 이름 바꿈을 센 차이, 바뀐 파일 차이; `gitCommandMs`)과
  * tsconfig 목록(typecheck-js의 `fileListMs`).
@@ -523,15 +596,7 @@ const refusedLimitMs = 4 * gitCommandMs + childCommandMs;
 const usageLimitMs = childCommandMs;
 /** 임시 저장소 하나를 만드는 기다림: 폴더 만들기와 git 넷(init, add, commit, rev-parse). */
 const repositoryMs = folderMakeMs + 4 * childCommandMs;
-/**
- * 경로(`limitMs`)를 `runs`번 도는 시험. 소유자의 끝 확인은 본문이 명령을 기다리는 상한을 덮고, 폴더는 지우기의 이름 상한으로 지운다.
- * 러너 시한(#270 항목 19)은 본문 차례 합(저장소, 본문의 git `gits`번, 명령들) + 정리(진행 중인 명령의 끝 확인, 폴더 지우기) + 여유다.
- *
- * @param {string} name
- * @param {number} limitMs
- * @param {(owner: import("@babojubot/process/test-cleanup").ResourceOwner) => Promise<void>} body
- * @param {{ runs?: number; gits?: number; skip?: string | false }} [options]
- */
+/** @type {(name: string, limitMs: number, body: (owner: import("@babojubot/process/test-cleanup").ResourceOwner) => Promise<void>, options?: { runs?: number; gits?: number; skip?: string | false }) => void} */
 function ownedTest(name, limitMs, body, { runs = 1, gits = 0, skip } = {}) {
   const owner = ownedTreeRunOwner(limitMs);
   test(
@@ -550,7 +615,6 @@ function ownedTest(name, limitMs, body, { runs = 1, gits = 0, skip } = {}) {
   );
 }
 
-/** 명령을 트리로 끝까지 돌린다(git을 띄우므로 `ownedTreeRun`). */
 async function run(owner, cwd, args, limitMs) {
   const result = await ownedTreeRun(
     owner,
@@ -591,6 +655,7 @@ ownedTest(
       "pnpm typecheck:tools",
       "pnpm typecheck:js",
       "pnpm check:docs",
+      "pnpm check:comments",
     ]);
   }
 );
@@ -617,6 +682,7 @@ ownedTest(
       "pnpm typecheck:tools",
       "pnpm typecheck:js",
       "pnpm check:docs",
+      "pnpm check:comments",
       "pnpm --filter @x/a --filter @x/b run test",
     ]);
   }
@@ -629,8 +695,6 @@ ownedTest("rejects an unknown option", usageLimitMs, async (owner) => {
   assert.match(result.stderr, /--bogus/);
 });
 
-// 새 JS 파일은 받지 않는다(#270 PR 3b-1, scripts/javascript-files.ts). 기준과의 merge-base에서 새로 더한 JS를 커밋한 것과 아직 커밋하지
-// 않은 것 모두 이름을 알리고 실패한다. 검사 계획만 출력할 때도 같다.
 // 두 명령 모두 검사를 돌리기 전에 거절한다(검사 명령의 상한은 이 경로에 없다). 본문의 git 둘은 커밋(add, commit)이다.
 ownedTest(
   "refuses new JavaScript files, committed or not, naming each",
@@ -680,9 +744,8 @@ ownedTest(
   { gits: 2 }
 );
 
-// Git은 줄바꿈·따옴표·탭이 든 이름을 줄 단위 출력에서 따옴표로 감싸 이스케이프한다(core.quotePath를 꺼도). 그런 이름을 줄 단위로 읽으면
-// 확장자가 `.mjs"`가 되어 새 JS를 놓치고, 검사 계획에 없는 경로를 넣는다. 경로 목록은 NUL 구분(-z)으로 읽는다(#285 리뷰 STD-1).
-// Windows는 이런 이름을 만들 수 없다.
+// Git은 줄바꿈·따옴표·탭이 든 이름을 줄 단위 출력에서 따옴표로 감싸 이스케이프한다(core.quotePath를 꺼도).
+// 그런 이름을 줄 단위로 읽으면 확장자가 `.mjs"`가 되어 새 JS를 놓치고, 검사 계획에 없는 경로를 넣는다.
 const quotedNames =
   process.platform === "win32"
     ? "Windows file names cannot hold these characters"

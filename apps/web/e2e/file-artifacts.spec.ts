@@ -54,7 +54,6 @@ async function openArtifactsFixture(
     createdByRunId: runId,
     createdAt: "2026-11-01T00:00:00.000Z",
   }));
-  // Use an actual organization for the shell; only artifact responses are fixtures.
   const created = await page.request.post("/api/organizations", {
     data: { name: "파일 화면", goal: "파일 검증" },
   });

@@ -13,9 +13,7 @@ import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-// 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
   claudeCallLimits
@@ -330,7 +328,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.execute])
 );
 it(
-  "reports a cancelled run's own usage from the cost Claude saved, and the next run pays only its own requests (#128)",
+  "reports a cancelled run's own usage from the cost Claude saved, and the next run pays only its own requests",
   async () => {
     const root = await home();
     const first = request();
@@ -439,7 +437,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.execute, claudeCallLimits.execute])
 );
 it(
-  "reports zero, not unreported, when Claude saved a new row equal to the last one (PR #132 SPEC-01)",
+  "reports zero, not unreported, when Claude saved a new row equal to the last one",
   async () => {
     const root = await home();
     const input = request();
@@ -469,7 +467,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.execute])
 );
 it(
-  "leaves only the fields Claude did not save unreported (PR #132 SPEC-02)",
+  "leaves only the fields Claude did not save unreported",
   async () => {
     const root = await home();
     const input = request();
@@ -520,7 +518,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.execute])
 );
 it(
-  "does not guess a resumed run's cost when Claude's saved row has no cost (PR #132 SPEC-02)",
+  "does not guess a resumed run's cost when Claude's saved row has no cost",
   async () => {
     const root = await home();
     const input = request();
@@ -554,7 +552,6 @@ const backgroundTask = (count: number) => ({
     task_type: "local_bash",
   })),
 });
-/** 이어 간 세션 session-one의 실행 전 기록과 그 세션으로 시작하는 요청. */
 async function resumedFrom(root: string, saved: Record<string, unknown>) {
   const input = request();
   await saveCost(root, input.identity.organizationId, "session-one", saved);
@@ -562,7 +559,7 @@ async function resumedFrom(root: string, saved: Record<string, unknown>) {
   return input;
 }
 it(
-  "reports the cost Claude saved when it exits with background work and no result (PR #132 SPEC-03)",
+  "reports the cost Claude saved when it exits with background work and no result",
   async () => {
     const root = await home();
     const input = await resumedFrom(
@@ -918,7 +915,6 @@ it(
       "the run did not end"
     );
     expect(result.stopReason).toBe("cancelled");
-    // 취소가 끝났을 때 고아 자식도 이미 끝났어야 한다.
     const orphan = Number(
       await readFile(
         path.join(
@@ -971,8 +967,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.precompact])
 );
 
-// #125: 첫 턴이 끝난 뒤에도 Claude는 띄운 백그라운드 명령을 기다렸다가 그 결과로 한 턴 더 한다(입력을 닫은 뒤).
-// 제품은 입력만 닫고 프로그램이 스스로 끝날 때까지 기다리며, 마지막 턴의 결과로 실행 시도를 끝낸다.
+// 첫 턴이 끝나 입력을 닫은 뒤에도 Claude는 띄운 백그라운드 명령을 기다렸다가 그 결과로 한 턴 더 한다.
 // 실제 Claude 2.1.317 녹화: 기다리는 서브에이전트 → 45초 백그라운드 명령 → 첫 결과 → 명령 끝 → 두 번째 턴(init이 다시 온다) → 결과.
 it(
   "keeps the run open for a background command and finishes with the turn that handles its outcome",
@@ -1024,7 +1019,7 @@ it(
       costUsd: 0.006115485,
     });
     expect(result.nextSession?.id).toBe("<session>");
-    // 기다리는 동안 활동에 그 사실이 한 번 보인다. 두 번째 턴의 init은 실행 시도의 시작이 아니다(리뷰 3회차).
+    // 두 번째 턴의 init은 실행 시도의 시작이 아니므로 시작 활동은 한 번이다.
     expect(progress).toEqual([
       "프로바이더가 작업을 시작했습니다.",
       "백그라운드 작업이 끝나기를 기다립니다.",
@@ -1035,7 +1030,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.execute, claudeCallLimits.steer])
 );
 
-// PR #130 리뷰 SPEC-03: 기다리는(foreground) 서브에이전트는 시작 신호만 내고 끝 신호를 약속하지 않는다.
+// 기다리는(foreground) 서브에이전트는 시작 신호만 내고 끝 신호를 약속하지 않는다.
 // 백그라운드 일은 Claude가 내는 살아 있는 목록으로만 판단하므로, 이 실행은 결과대로 끝난다.
 it(
   "finishes with its result when a foreground task never reports back",
@@ -1134,9 +1129,8 @@ async function runBackgroundLost(
   );
 }
 
-// PR #130 리뷰 SPEC-01: 띄운 백그라운드 작업이 끝났다고 알리기 전에 프로그램이 끝나면 일은 끝나지 않았다.
-// 첫 턴의 성공 결과는 중간 결과이므로 실행 시도를 성공으로 남기지 않고, 그 세션도 저장하지 않는다.
-// 리뷰 SPEC-02: 그래도 이미 보고된 턴의 사용량은 실제로 쓴 것이므로 실행 기록에 남긴다.
+// 띄운 백그라운드 작업이 끝났다고 알리기 전에 프로그램이 끝나면 일은 끝나지 않았으므로, 첫 턴의 성공 결과는 중간 결과다.
+// 그래서 실행 시도를 성공으로 남기지 않고 세션도 저장하지 않지만, 이미 보고된 턴의 사용량은 실제로 쓴 것이라 남긴다.
 it.each([1, 0])(
   "fails a run whose program exits with code %i before a background command reports back",
   async (code) => {
@@ -1157,7 +1151,7 @@ it.each([1, 0])(
   runnerMs([folderMakeMs, claudeCallLimits.execute])
 );
 
-// 리뷰 SPEC-02: 마지막 결과가 로그인 문제였으면 백그라운드 작업이 남아도 그 판정을 남겨 준비 상태를 다시 확인하게 한다.
+// 로그인 판정은 준비 상태를 다시 확인하게 하므로 백그라운드 작업이 남아도 남긴다.
 it(
   "keeps a login problem when the program exits before a background command reports back",
   async () => {
@@ -1175,7 +1169,7 @@ it(
   runnerMs([folderMakeMs, claudeCallLimits.execute])
 );
 
-describe("usage numbers outside the contract (#140)", () => {
+describe("usage numbers outside the contract", () => {
   const diagnostics = () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     return {

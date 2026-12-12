@@ -1,4 +1,3 @@
-/* 대시보드 시각 기준선(#50 결정 C). */
 @import "tailwindcss";
 @import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 
@@ -9,7 +8,7 @@
     "Liberation Mono", "Noto Sans Mono", "Pretendard Variable", monospace;
 
   --color-canvas: #f4f5f9;
-  /* 보조 글자색. Tailwind 기본(L 0.554)은 바탕(canvas)·slate-100 위에서 4.4:1이라 4.5:1을 넘도록 조금 어둡게 둔다(#152). */
+  /* 보조 글자색. Tailwind 기본(L 0.554)은 바탕(canvas)·slate-100 위에서 4.4:1이라 4.5:1을 넘도록 조금 어둡게 둔다. */
   --color-slate-500: oklch(0.53 0.046 257.417);
   --color-brand-50: #eef0ff;
   --color-brand-100: #e0e3ff;
@@ -170,7 +169,6 @@ body {
   scrollbar-width: thin;
 }
 
-/* 키보드 첫 Tab에서 레일·섹션 목록을 건너뛰고 본문으로 가는 링크. 포커스 전에는 화면에서 감춘다. */
 .skip-link {
   @apply sr-only;
 }
@@ -189,8 +187,7 @@ body {
   white-space: normal;
 }
 
-/* 움직임 줄이기: 들어오는 효과는 바로 끝내고, 반복하는 spin·pulse·흐르는 연결은 한 번(사실상 0초)만 돌고 멈춘다.
-   상태는 글·아이콘·status가 계속 알린다. */
+/* 움직임 줄이기: 애니메이션은 한 번(사실상 0초)만 돌고 멈추며, 상태는 글·아이콘·status가 계속 알린다. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

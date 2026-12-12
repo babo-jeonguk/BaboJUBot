@@ -1,9 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { firstApprovalId, goalInput } from "./support/organization.ts";
 
-// 연구 지도 성능 측정(#51 통과 기준 조합). 기본 검사에서는 건너뛰고 `MAP_PERF=1 pnpm test:e2e research-map-perf`로 실행한다(노드 수는 MAP_PERF_SIZES=50,200).
-// Playwright 설정은 화면을 프로덕션 빌드(vite preview)로 띄운다. 헤드리스 Chromium 소프트웨어 렌더링 값이라 실제 GPU
-// 프레임이 아니며, 변경 전후·조합끼리 비교하는 용도다.
+// 연구 지도 성능 측정. 기본 검사에서는 건너뛰고 `MAP_PERF=1 pnpm test:e2e research-map-perf`로 실행한다(노드 수는 MAP_PERF_SIZES=50,200).
+// 화면은 프로덕션 빌드(vite preview)이고 값은 헤드리스 Chromium 소프트웨어 렌더링이라 실제 GPU 프레임이 아니며,
+// 변경 전후·조합끼리 비교하는 용도다.
 test.skip(!process.env.MAP_PERF, "MAP_PERF=1일 때만 측정한다");
 // 실패 대비 trace 기록은 동작마다 화면을 남겨 측정값을 낮춘다.
 test.use({ trace: "off" });
@@ -41,7 +41,6 @@ async function researchingOrganization(page: Page, name: string) {
   return org.id;
 }
 
-/** 주 연결 forest: 노드마다 앞선 노드(깊이 4 미만) 하나를 주 부모로 고르거나 root가 된다. */
 async function seedNodes(page: Page, orgId: string, count: number) {
   const rand = random(count);
   const nodes: { id: string; depth: number }[] = [];
@@ -109,7 +108,6 @@ type Row = {
   editMs: number;
 };
 
-/** fn 동안 그려진 animation frame의 초당 수. */
 async function fps(page: Page, fn: () => Promise<void>) {
   await page.evaluate(() => {
     const w = window as typeof window & { frames_: number; stop_: boolean };
@@ -131,7 +129,6 @@ async function fps(page: Page, fn: () => Promise<void>) {
   return Math.round((frames * 1000) / (Date.now() - t0));
 }
 
-/** 지도 화면 안에 다 보이는 카드의 노드 ID와 가운데 좌표. */
 const cardsInView = (page: Page) =>
   page.evaluate(() => {
     const c = document
@@ -155,10 +152,7 @@ const cardsInView = (page: Page) =>
       }));
   });
 
-/**
- * 화면 이동·배치·패널 효과가 멈출 때까지: 지도 viewport 변환과 카드 위치를 다시 읽어 연달아 두 번 같아질 때까지 기다린다.
- * 다음 측정이 앞 동작의 효과와 겹치지 않게 한다.
- */
+/** 다음 측정이 앞 동작의 화면 이동·배치·패널 효과와 겹치지 않게 한다. */
 async function settled(page: Page) {
   let last = "";
   await expect
@@ -188,7 +182,6 @@ async function settled(page: Page) {
     .toBe(true);
 }
 
-/** 화면 안 카드 n개. 모자라면 화면 맞춤을 누른다. */
 async function cards(page: Page, n: number) {
   let found = await cardsInView(page);
   if (found.length < n) {
@@ -200,7 +193,6 @@ async function cards(page: Page, n: number) {
   return found;
 }
 
-/** 노드를 눌러 상세 패널 머리에 그 노드가 보이고 다음 프레임이 그려질 때까지. */
 const selectMs = (page: Page, id: string) =>
   page.evaluate(async (id) => {
     const t = performance.now();
@@ -218,10 +210,6 @@ const selectMs = (page: Page, id: string) =>
     }
   }, id);
 
-/**
- * 지도를 열어 첫 카드가 보일 때까지, 화면 끌기·휠 확대 축소·노드 끌기(하위 함께) fps, 노드 선택(패널 열기)과 다른 노드 선택
- * 지연, 보조 연결 대상 찾기, 제목 편집이 카드에 반영되기까지를 잰다.
- */
 async function measure(
   page: Page,
   orgId: string,
@@ -238,7 +226,6 @@ async function measure(
   const openMs = Date.now() - opened;
   await settled(page);
 
-  // 화면 끌기: 빈 pane 한 점을 잡고 끈다.
   const canvas = (await page.getByTestId("map-canvas").boundingBox())!;
   const start = await page.evaluate((box) => {
     for (let y = box.y + 20; y < box.y + box.height - 60; y += 15)
@@ -263,7 +250,6 @@ async function measure(
     await page.mouse.up();
   });
 
-  // 휠 확대 뒤 축소.
   const zoomFps = await fps(page, async () => {
     await page.mouse.move(
       canvas.x + canvas.width / 2,
@@ -273,7 +259,7 @@ async function measure(
   });
   await settled(page);
 
-  // 노드 끌기: 화면 안 카드 하나를 하위 노드와 함께 끈다(보기 상태).
+  // 보기 상태의 노드 끌기는 하위 노드도 함께 옮긴다.
   const [grab] = await cards(page, 1);
   const dragFps = await fps(page, async () => {
     await page.mouse.move(grab!.x, grab!.y);
@@ -285,14 +271,12 @@ async function measure(
   await page.getByRole("button", { name: /자동 정렬로 되돌리기/ }).click();
   await settled(page);
 
-  // 노드 선택(상세 패널이 열린다)과, 패널이 열린 채 다른 노드 선택.
   const [first] = await cards(page, 1);
   const select = await selectMs(page, first!.id);
   await settled(page);
   const second = (await cards(page, 2)).find((c) => c.id !== first!.id)!;
   const reselect = await selectMs(page, second.id);
 
-  // 찾기: 보조 연결 대상 목록에서 마지막에 만든 노드를 ID로 찾는다.
   const panel = page.getByRole("complementary", { name: "노드 상세" });
   await panel.getByRole("button", { name: "보조 연결" }).click();
   const findStart = Date.now();
@@ -302,7 +286,6 @@ async function measure(
   ).toBeVisible();
   const findMs = Date.now() - findStart;
 
-  // 편집: 고른 노드의 제목을 바꿔 카드에 반영될 때까지.
   // 보이는 노드만 그리는 지도도 같은 순서로 잴 수 있게 먼저 그 노드로 이동한다.
   await page.goto(`/orgs/${orgId}/map?node=${target.id}`);
   await panel.getByRole("button", { name: "지도에서 이 노드로 이동" }).click();

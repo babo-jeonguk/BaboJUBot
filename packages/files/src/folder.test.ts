@@ -7,14 +7,13 @@ import { outerMarginMs } from "@babojubot/process/test-support";
 import { hasErrorCode } from "@babojubot/contracts";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { inFolder, openRegularFile } from "./index.ts";
+import { FolderStepRefused, inFolder, openRegularFile } from "./index.ts";
 
 const folders = testFolders();
-/** 로컬 파일 하나를 열고 닫는 상한. 폴더 만들기와 같은 로컬 파일 시스템 한 단계라 그 상한(`folderMakeMs`)을 쓴다. */
+/** 폴더 만들기와 같은 로컬 파일 시스템 한 단계다. */
 const fileOpenMs = folderMakeMs;
 const windows = process.platform === "win32";
 
-/** `root/parts…` 폴더를 만들고 그 안에 `name` 파일을 둔다. */
 async function placed(parts: string[], name: string, content: string) {
   const root = await folders.within(
     folders.make("babojubot-folder-"),
@@ -26,7 +25,6 @@ async function placed(parts: string[], name: string, content: string) {
   return root;
 }
 
-/** 확인한 폴더 안의 이름을 `openRegularFile`로 열어 내용이나 열지 않은 이유를 돌려준다. */
 async function openedIn(root: string, parts: string[], name: string) {
   return inFolder(root, parts, async (folder) => {
     const result = await folders.within(
@@ -46,7 +44,6 @@ async function openedIn(root: string, parts: string[], name: string) {
   });
 }
 
-// 다른 쪽(격리 실행의 컨테이너)이 쓸 수 있는 폴더 안으로 한 칸씩 확인하며 들어가, 확인한 폴더 안의 이름만 연다(#278).
 describe("reaching a name inside folders others can change", () => {
   it("reaches a nested folder and opens a file in it", async () => {
     const root = await placed(["data", "store"], "file.db", "content");
@@ -114,18 +111,17 @@ describe("reaching a name inside folders others can change", () => {
       "the test folder was not made"
     );
     for (const step of ["", ".", "..", path.join("a", "b"), "a/b"])
-      await expect(
-        inFolder(root, [step], async () => undefined),
+      expect(
+        await stepRefusal(inFolder(root, [step], async () => undefined)),
         JSON.stringify(step)
-      ).rejects.toThrow(/one name/);
-    await expect(
-      inFolder(root, [], async (folder) => folder.at(".."))
-    ).rejects.toThrow(/one name/);
+      ).toEqual({ step });
+    expect(
+      await stepRefusal(inFolder(root, [], async (folder) => folder.at("..")))
+    ).toEqual({ step: ".." });
   });
 
-  // 폴더 자리의 링크는 모든 시스템에서 본다. Windows의 폴더 링크(junction)는 권한 없이 만들 수 있고, 그 시스템에서 다른 쪽이
-  // 폴더를 바꿔 두는 모양이다. 다른 시스템은 `"junction"`을 무시하고 폴더를 가리키는 링크를 만든다(Node `fs.symlink`). junction의
-  // 대상은 절대 경로여야 한다.
+  // Windows의 폴더 링크(junction)는 권한 없이 만들 수 있어 모든 시스템에서 본다.
+  // 다른 시스템은 `"junction"`을 무시한다. junction의 대상은 절대 경로여야 한다.
   it("calls a link in place of a folder unverifiable without following it", async () => {
     const root = await placed(["elsewhere"], "file.db", "elsewhere");
     await symlink(
@@ -139,9 +135,7 @@ describe("reaching a name inside folders others can change", () => {
     });
   });
 
-  // Windows에는 FIFO가 없고, 파일 링크를 만들려면 관리자 권한이나 개발자 모드가 필요하다. FIFO·파일 링크 경우는 POSIX에서 본다.
-
-  // FIFO 자리를 폴더로 열 때 쓰는 쪽을 기다리지 않고, 없는 것이 아니라 확인할 수 없는 것으로 답한다(#280 리뷰 1회차 STD-1).
+  // Windows에는 FIFO가 없고 파일 링크는 권한이 있어야 만든다(아래 두 시험).
   it.skipIf(windows)(
     "calls a FIFO in place of a folder unverifiable without waiting",
     { timeout: folderMakeMs + childCommandMs + outerMarginMs },
@@ -196,8 +190,7 @@ describe("reaching a name inside folders others can change", () => {
     }
   );
 
-  // Linux에서는 확인한 폴더의 handle을 거쳐 열므로, 들어간 뒤 그 폴더가 옮겨지고 그 자리가 다른 곳을 가리키는 링크로 바뀌어도
-  // 원래 폴더 안을 연다. 격리 실행(Docker)은 Linux에서만 돌아 그 밖의 시스템에는 이 사이에 바꾸는 쪽이 없다.
+  // handle을 거쳐 여는 것은 Linux뿐이다. 다른 시스템은 격리 실행이 없어 경로로 확인한다.
   it.skipIf(process.platform !== "linux")(
     "keeps the folder it reached when the path is swapped for a link right after",
     async () => {
@@ -214,3 +207,14 @@ describe("reaching a name inside folders others can change", () => {
     }
   );
 });
+
+/** 한 이름이 아니라서 거절된 단계. 일이 성공하거나 다른 실패면 던진다. */
+async function stepRefusal(work: PromiseLike<unknown>) {
+  try {
+    await work;
+  } catch (failure) {
+    if (failure instanceof FolderStepRefused) return { step: failure.step };
+    throw failure;
+  }
+  throw new Error("the work did not fail");
+}

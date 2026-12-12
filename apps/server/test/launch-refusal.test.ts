@@ -10,11 +10,10 @@ import {
 } from "./scenarios.ts";
 import { serveTest, serverTestMs } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
-// 감독 실행기를 준비하지 못하면 프로그램을 띄우지 않는다(#262·#268 사용자 결정). 그 이유는 실행 시도의 실패 원인으로 남아 대시보드에
-// 보인다. 실제 거절은 @babojubot/process의 launch 시험과 runtime의 Windows 시험이 보고, 여기서는 그 거절이 실행 시도까지 가는 길을 본다.
+// 감독 실행기를 준비하지 못하면 프로그램을 띄우지 않고, 그 이유는 실행 시도의 실패 원인으로 남아 대시보드에 보인다.
+// 실제 거절은 @babojubot/process의 launch 시험과 runtime의 Windows 시험이 보고, 여기서는 그 거절이 실행 시도까지 가는 길을 본다.
 it(
   "fails the run with the reason when the program is refused for want of a supervisor, and the next run goes on",
   async () => {

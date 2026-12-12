@@ -23,11 +23,7 @@ import { findAgentDetail } from "./run-views.ts";
 import { agents, organizations, wakes } from "./schema.ts";
 import { refused, stored, type AfterCommit, type Stored } from "./stored.ts";
 
-/**
- * 사용자의 heartbeat 설정 변경. 조직 행 → 에이전트 행 잠금 아래에서 바꾸고 그 Event를 같은 transaction에 남긴다.
- * scheduler도 같은 에이전트 행을 잠근 뒤 설정을 다시 읽으므로, 끈 뒤에 옛 설정으로 heartbeat가 생기지 않는다.
- * 일시정지 중에도 바꿀 수 있다. 다른 조직의 에이전트와 없는 에이전트는 같은 `not_found`다. 값은 변경 뒤의 에이전트 상세다.
- */
+/** scheduler도 같은 에이전트 행을 잠근 뒤 설정을 다시 읽으므로, 끈 뒤에 옛 설정으로 heartbeat가 생기지 않는다. */
 export async function updateHeartbeat(
   db: Database,
   organizationId: string,
@@ -67,11 +63,7 @@ export async function updateHeartbeat(
   });
 }
 
-/**
- * 예정이 지난 heartbeat를 처리한다. 에이전트마다 따로 저장하며, 깨우기·다음 예정·Event가 한 transaction이다.
- * 여러 호출이 겹쳐도 에이전트 행 잠금 아래에서 예정을 다시 읽으므로 같은 예정은 한 번만 처리된다.
- * commit 뒤 할 일의 `woken`은 새 heartbeat 깨우기가 생긴 에이전트다.
- */
+/** 에이전트 행 잠금 아래에서 예정을 다시 읽으므로 호출이 겹쳐도 같은 예정은 한 번만 처리된다. */
 export async function runDueHeartbeats(
   db: Database,
   source: RecordSource
@@ -93,7 +85,7 @@ export async function runDueHeartbeats(
   const woken: string[] = [];
   for (const { id, organizationId } of due) {
     const done = await db.transaction(async (tx) => {
-      // 잠금 순서는 조직 → 에이전트다. 조직 행 FOR SHARE로 단계 전이와 직렬화한다(admission과 같다).
+      // 조직 행 FOR SHARE로 단계 전이와 직렬화한다(admission과 같다).
       const [org] = await tx
         .select({ stage: organizations.stage })
         .from(organizations)

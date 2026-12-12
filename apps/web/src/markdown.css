@@ -87,7 +87,6 @@
 .md hr {
   @apply border-slate-200;
 }
-/* 넓은 표는 글 폭 안에서 가로로 민다. */
 .md .md-table {
   @apply overflow-x-auto;
 }
@@ -101,7 +100,6 @@
   @apply bg-slate-50 font-semibold;
 }
 
-/* 진한 바탕(내 대화 말풍선) 위 */
 .md-inverse :where(h1, h2, h3, h4, h5, h6),
 .md-inverse a {
   @apply text-white;

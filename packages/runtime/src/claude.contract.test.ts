@@ -17,7 +17,6 @@ vi.mock("@babojubot/process", async (importOriginal) =>
     await importOriginal()
   )
 );
-/** 시험마다 만든 데이터 폴더에 Claude 로그인 파일(합성)을 둔다. */
 async function claudeLogin(dataDir: string) {
   await mkdir(path.join(dataDir, "providers/claude"), { recursive: true });
   await writeFile(

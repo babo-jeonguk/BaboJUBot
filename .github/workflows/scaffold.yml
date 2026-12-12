@@ -4,8 +4,6 @@ on:
     branches: [main]
   push:
     branches: [main]
-  # 에이전트가 특정 브랜치나 commit에서 파일 시스템별 전체 검증을 포함한 모든 검사를 명시적으로 돌린다
-  # (`gh workflow run CI --ref <branch> [-f sha=<40자 SHA>]`). 모든 checkout이 `inputs.sha`를 받는다.
   workflow_dispatch:
     inputs:
       sha:
@@ -14,16 +12,12 @@ on:
         type: string
 permissions:
   contents: read
-# CI에서 도는 시험 묶음은 모두 보고서를 남기고 판정받는다(scripts/test-suites.ts). 보고 폴더(BABOJUBOT_TEST_REPORTS)는 판정하는 job만
-# job env로 두고, 그 밖에서 묶음이 돌면(래퍼 스크립트로 옮긴 실행 포함) 시작하지 않고 실패한다. 판정 단계 뒤에 도는 묶음도 그렇다.
 env:
   BABOJUBOT_REQUIRE_TEST_REPORTS: "1"
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # 바뀐 파일이 Markdown뿐이면 문서 검사(check)만 실제로 돌린다. 나머지 job은 이름을 유지한 채 바로 성공한다.
-  # 파일 읽기 경계에 닿는 변경이면 파일 시스템별 전체 검증(`files / …`)도 돈다(scripts/ci-changes.mjs).
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -35,7 +29,6 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           fetch-depth: 0
-      # 짧은 SHA·브랜치 이름을 주면 checkout이 다른 commit을 받을 수 있다. 지정한 그 commit이 아니면 모든 job을 막는다.
       - if: inputs.sha != ''
         env:
           SHA: ${{ inputs.sha }}
@@ -60,33 +53,20 @@ jobs:
             javascript_base="$BASE"
           else
             node scripts/ci-changes.mjs --full | tee -a "$GITHUB_OUTPUT"
-            # 이벤트가 기준을 주지 않은 실행(수동 실행, 첫 push)도 새 JS를 본다: main과 비교한다. main이 없으면 판정할 수 없어 실패한다.
             if ! javascript_base=$(git rev-parse --verify --quiet "origin/main^{commit}"); then
-              echo "::error::no base to check new JavaScript files against (origin/main is missing)"
+              echo "::error title=missing JavaScript base::no base to check new JavaScript files against (origin/main is missing)"
               exit 1
             fi
           fi
-          # 새 JS 파일은 받지 않는다. 기준과의 merge-base에서 더한 JS를 이름과 함께 알리고 이 job을 실패시킨다(ci / test가 그 결과를 본다).
           git diff -z --name-status --find-renames "$javascript_base"...HEAD | node scripts/javascript-files.ts
   check:
     name: ci / ${{ matrix.script }}
     needs: changes
     # 로컬 개발 환경과 같은 Ubuntu LTS를 사용하고 OS 판 변경은 별도로 검증한다.
     runs-on: ubuntu-24.04
-    # job 시한은 가장 긴 check(문서 검사)로 센다. node:test 세 묶음(check-rules → check-agents → check-scripts)은 차례로 돌고, 묶음마다
-    # 가장 긴 파일 길을 더한다. 파일 길은 불러올 때의 자식 실행 시한 합 + 감독 실행기 준비(그 준비를 쓰는 파일만, `before` 시한
-    # `launcherSetupMs` 82 s) + 가장 긴 시험 길이다. 시험 길은 러너 시한이 있으면 그 값(정리를 포함한다, #270 항목 19)이고, 없으면 자식
-    # 실행 시한 합 + 폴더 만들기·지우기 10 + 10 s다. 아래 네 파일은 불러올 때 lint 가져오기 규칙(scripts/eslint-imports.mjs)이 저장소
-    # 패키지의 무늬 없는 입구 24개(`workspaceEntryResolutions`)를 하나씩 `entryResolveMs` 60 s 상한으로 푼다(1440 s). 60 s 항은 도구의
-    # 상한, 30 s 항은 프로그램 한 번의 childCommandMs(@babojubot/process/test-cleanup)다.
-    # check-rules eslint-imports 1440 + 8 × 60 + 20 = 1940 s.
-    # check-agents check-worker-change 1440 + 82 + "reports a change that the test commands leave behind" 러너 8029 s = 9551 s. 러너는
-    # 저장소 130 s + 시험 명령까지 지나는 check 하나 `ownedTreeRunMs` 3942 s + 정리의 진행 중인 check 끝 확인 3942 s + 폴더 지우기 10 s
-    # + 여유 5 s다. check 하나는 도구를 불러올 때의 입구 풀기 1440 s + git 9 × `gitCommandMs` 60 s + 원본 판정의 파일 목록
-    # `repositoryFilesMs` 60 s + 시험 명령 `TEST_LIMIT_MS` 1800 s + 도구 자기 몫 30 s + 트리 끝 `treeRunEndMs` 72 s다.
-    # check-scripts ci-test-gate 1440 + 14 × 30 + 20 = 1880 s(다음은 check-test-reports 30 + 82 + 1483 = 1595 s).
-    # 합 13371 s에 평소 3분(준비 36 s, check 103 s)을 더해 13551 s → 226분. 정상 실행 시간은 그대로이고 실패 길의 상한만 덮는다.
-    # 다른 matrix 항목(typecheck·lint·build·test:e2e)도 같은 job 시한을 받는다. test:e2e 단계 시한 합 24분은 그 안에 든다.
+    # job 시한은 가장 긴 check(문서 검사)로 센다: node:test 세 묶음이 차례로 돌아 묶음마다 가장 긴 파일 길을 더한다(eslint-imports,
+    # check-worker-change, ci-test-gate의 합 13371 s). 파일 길은 불러올 때의 자식 실행 시한 합 + `launcherSetupMs`(쓰는 파일만) + 가장 긴
+    # 시험 길(러너 시한, 없으면 자식 실행 시한 합 + 폴더 만들기·지우기 20 s)이다. 평소 3분을 더해 13551 s → 226분.
     timeout-minutes: 226
     strategy:
       fail-fast: false
@@ -94,8 +74,6 @@ jobs:
         script: [check, typecheck, lint, build, "test:e2e"]
     env:
       RUN: ${{ matrix.script == 'check' || needs.changes.outputs.code == 'true' }}
-      # 문서 검사(check)의 node:test 묶음이 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(scripts/run-node-tests.mjs).
-      # 판정은 check일 때만 돌므로 보고 폴더도 그때만 준다. 다른 matrix 항목에서 묶음이 돌면 보고 폴더가 없어 실패한다.
       BABOJUBOT_TEST_REPORTS: ${{ matrix.script == 'check' && format('{0}/test-reports', github.workspace) || '' }}
     steps:
       - if: env.RUN != 'true'
@@ -114,13 +92,11 @@ jobs:
           cache: true
       - if: env.RUN == 'true'
         run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). 프로세스를 띄우는 검사(check의 작업자 실행기 시험, E2E)만 빌드한다.
-      # build는 그 스크립트가 같은 빌드를 돌린다.
+      # check(작업자 실행기 시험)와 E2E만 프로세스를 띄운다. build는 그 스크립트가 같은 빌드를 돌린다.
       - name: Build the supervisor
         if: env.RUN == 'true' && (matrix.script == 'check' || matrix.script == 'test:e2e')
         run: pnpm --filter @babojubot/process run build
-      # 감독 실행기의 Rust 소스: 형식과 clippy(세 OS 대상 모두, 시험 코드 포함, 링크 없이 검사), 그리고 Rust 시험(제어 통로의 틀과
-      # 전이 표를 서버 시험과 같은 자료 protocol-vectors.txt·protocol-transitions.txt로 확인). macOS·Windows의 시험은 그 시스템의
+      # clippy는 링크하지 않아 세 OS 대상 모두 여기서 검사한다. Rust 시험은 이 시스템 것만 돌고 macOS·Windows는 그 시스템의
       # runtime job이 돌린다.
       - name: Check the supervisor's Rust source
         if: env.RUN == 'true' && matrix.script == 'lint'
@@ -133,8 +109,7 @@ jobs:
           done
           cargo test --locked
       # Playwright는 브라우저 내려받기를 스스로 5번까지 시도하고 실패한 시도의 파일을 지운다(playwright-core
-      # downloadBrowserWithProgressBar). 시스템 의존성은 apt가 받으므로 apt의 받기 재시도만 켠다(아래 단계).
-      # 느린 미러에서는 설치가 8분 넘게 걸린 적이 있다(최근 35회 최대 511초). 그래서 설치 단계 시한을 12분으로 둔다.
+      # downloadBrowserWithProgressBar). 시스템 의존성은 apt가 받으므로 apt의 받기 재시도만 켠다.
       - name: Let apt retry transient download failures
         if: env.RUN == 'true' && matrix.script == 'test:e2e'
         run: echo 'Acquire::Retries "2";' | sudo tee /etc/apt/apt.conf.d/zzz-babojubot-retries
@@ -145,22 +120,18 @@ jobs:
         env:
           DEBUG: pw:install
         run: pnpm --filter @babojubot/web exec playwright install --with-deps chromium
-      # 문서 검사의 내려받기 재시도 시험은 curl, 장애 검사 관문 시험은 권한으로 막은 파일이 필수다. 없으면 건너뛰지 않고 실패한다.
       - if: env.RUN == 'true' && matrix.script != 'test:e2e'
         env:
           BABOJUBOT_REQUIRE_CURL: "1"
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
         run: pnpm run ${{ matrix.script }}
-      # 문서 검사의 node:test 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다.
       - name: Check test counts
         if: ${{ !cancelled() && env.RUN == 'true' && matrix.script == 'check' }}
         run: node scripts/check-test-reports.mjs --expect check-rules,check-agents,check-scripts
-      # 시험 실행인 E2E만 단계 시한을 둔다(#218). 문서 검사·타입·lint·빌드는 job 시한만 받는다.
       - name: Run E2E
         if: env.RUN == 'true' && matrix.script == 'test:e2e'
         timeout-minutes: 12
         run: pnpm run test:e2e
-      # 통과·실패·건너뜀 수를 남기고, 실패 예정 결과·예상 밖 건너뜀·통과 없이 빠진 spec을 실패로 본다(scripts/check-e2e-report.mjs).
       - name: Check E2E report
         if: ${{ !cancelled() && env.RUN == 'true' && matrix.script == 'test:e2e' }}
         run: node scripts/check-e2e-report.mjs --os linux apps/web/test-results/e2e-report.json
@@ -172,14 +143,12 @@ jobs:
           path: apps/web/test-results/
           if-no-files-found: ignore
           retention-days: 3
-  # 테스트는 서로 독립인 다섯 job으로 나눠 겹쳐 돌린다. 코드가 바뀐 PR은 다섯 job이 모두 성공해야 한다.
   test-unit:
     name: tests / unit
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -196,7 +165,6 @@ jobs:
       - name: Run unit tests
         timeout-minutes: 12
         run: pnpm --filter @babojubot/contracts --filter @babojubot/core --filter @babojubot/web run test
-      # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect contracts,core,web
@@ -205,9 +173,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 단계 시한의 합(디스크 준비 3 + runtime 시험 65분)에 준비·빌드·보고의 몫 5분(평소 1분 안쪽)을 더해 덮는다.
     timeout-minutes: 73
-    # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -221,17 +187,13 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
-      # 링크를 모르는 실제 디스크(vfat)를 loop로 붙인다. 격리 실행의 인증 중계 시험(#209)이 거기에 데이터 폴더를 두고 모의 없이 돈다.
       - name: Prepare a disk that refuses links
         timeout-minutes: 3
         run: |
           img="$RUNNER_TEMP/no-links.img"
           dir="$RUNNER_TEMP/no-links"
-          # apt의 받기 재시도는 시간 초과·연결 실패 같은 일시적인 오류에만 걸린다. 잘못된 패키지 이름·404는 바로 실패한다.
           echo 'Acquire::Retries "2";' | sudo tee /etc/apt/apt.conf.d/zzz-babojubot-retries
           command -v mkfs.vfat >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q dosfstools; }
           truncate -s 64M "$img"
@@ -240,27 +202,11 @@ jobs:
           sudo mount -o "loop,uid=$(id -u),gid=$(id -g),umask=077" "$img" "$dir"
           [ "$(findmnt -n -o FSTYPE -T "$dir")" = vfat ] || { echo "::error::$dir is not on vfat"; exit 1; }
           echo "BABOJUBOT_TEST_NO_LINK_DIR=$dir" >> "$GITHUB_ENV"
-      # 프로세스 바탕(@babojubot/process)과 파일 열기(@babojubot/files)의 시험이 먼저 돌고 그 위의 runtime 시험이 돈다(의존 순서).
       - name: Run runtime tests
-        # 보고 없이 끊는 시한이라 안에서 가장 긴 길을 덮는다. 그 길은 실제 Docker 격리 시험(packages/runtime/src/providers/container.docker.test.ts)이다.
-        # - 파일 준비(beforeAll) 러너 시한 675 s: `dockerCommandMs` + `imagePullMs` + `imageBuildMs` + `folderMakeMs` + `outerMarginMs`.
-        # - 가장 긴 시험 길 1098 s("shows an attempt's own file over the organization folder's file only inside that attempt's container"):
-        #   러너 시한 554 s(`runnerMs([folderMakeMs, containerRunEndMs, containerRunEndMs])`)와 그 시험 소유자의 정리 544 s. 정리는 러너
-        #   시한 밖이다(process test-folders.ts `Hook`): 진행 중인 획득의 끝 확인(함께, 가장 긴 `folderMakeMs`), 실행 시도 둘의 놓기
-        #   (`containerRunEndMs` 262 s씩, 차례로), 폴더 지우기(`folderRemoveMs`). `containerRunEndMs` = `runEndMs` 79 s + 제품 컨테이너 지우기
-        #   `containerRemoveMs` 183 s(시도 셋 × (명령 둘 + 쉼), 감독 결정 1 정정). 다음으로 긴 길은 남은 컨테이너 시험 946 s, 격리 확인 시험 845 s다.
-        # - 파일 소유자의 놓기 합 1762 s: 남은 컨테이너 `orphansRemoveMs(9)` 1682 s, 이미지 `dockerCommandMs` + `outerMarginMs`,
-        #   hub `relayHubCloseMs`, 폴더 `folderRemoveMs`.
-        # - 평소 묶음 시간: 최근 4.4분이라 300 s로 센다.
-        # - vitest 정리: 기본 `teardownTimeout` 10 s.
-        # Docker 밖에서 가장 긴 길(container.test.ts의 링크를 만들 수 없는 컴퓨터 시험, 아래 macOS·Windows 단계 주석)은 러너 2435 s + 그
-        # 시험 소유자의 정리 310 s + 평소 300 s + vitest 정리 10 s = 3055 s로 이보다 짧다.
-        # 합 3845 s → 65분이다. 정상 실행 시간은 그대로이고 실패 길의 상한만 덮는다. 그 러너 시한이나 정리의 놓기 시한이 바뀌면 이 값도
-        # 다시 계산한다(#270 PR 5d·5e).
+        # 보고 없이 끊는 시한이라 가장 긴 길(container.docker.test.ts)을 덮는다: 파일 준비 러너 시한 675 s + 가장 긴 시험
+        # "shows an attempt's own file over the organization folder's file only inside that attempt's container"의
+        # 러너 시한과 그 소유자의 정리 1098 s + 파일 소유자의 놓기 1762 s + 평소 300 s + vitest 정리 10 s = 3845 s → 65분.
         timeout-minutes: 65
-        # 바깥 환경이 필요한 시험은 이 job에서 필수다. 확인이 실패하면 건너뛰지 않고 원인과 함께 실패한다(@babojubot/process/test-support의 probeEnvironment):
-        # 실제 Docker 격리(container.docker.test.ts), python pty 실제 터미널(login.test.ts), systemd 사용자 scope(process의 lease-hidden.alone.test.ts),
-        # 위에서 붙인 링크를 모르는 디스크(container.test.ts), root가 아니어서 권한으로 막을 수 있는 파일(permissionDenial), 파일 링크(fileLinks).
         env:
           BABOJUBOT_REQUIRE_DOCKER: "1"
           BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
@@ -269,7 +215,6 @@ jobs:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
           BABOJUBOT_REQUIRE_FILE_LINKS: "1"
         run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run test
-      # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect process,process-alone,files,runtime,runtime-alone
@@ -278,9 +223,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 단계 시한의 합(DB 시험 27 + 종료 코드 3 + boot 28분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
     timeout-minutes: 63
-    # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -294,32 +237,21 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
-      # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(packages/db/src/client.test.ts 넘겨받기 시험의 `embeddedTestTimeoutMs` +
-      # `embeddedStartWaitMs`, 18분)과 그 시험 소유자의 정리 기한 합(내장 DB 놓기 둘·자식·남은 Postgres 끄기·폴더, 약 4분), 평소 묶음
-      # 시간(2분 안쪽)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#315,
-      # #270 PR 5c-2).
+      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(packages/db/src/client.test.ts 넘겨받기 시험, 18분)과 그 시험 소유자의 정리
+      # (약 4분), 평소 묶음 시간(2분 안쪽)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다.
       - name: Run DB tests
         timeout-minutes: 27
         run: pnpm --filter @babojubot/db run test
-      # DB 테스트가 실패 코드를 0으로 덮어쓰지 않는지, 실패한 서버 테스트와 실패한 DB 준비도 실패로 끝나는지 본다.
       - name: Check test exit codes
         timeout-minutes: 3
         run: node scripts/check-test-exit-code.mjs
-      # 단계 시한: boot-check 묶음의 가장 긴 시험 길 + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다). node:test는 소유자의 정리가 러너
-      # 시한 안에서 돌므로 그 길은 러너 시한이다: scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(`ownedTestMs`: lifeline 듣기 10 s
-      # + 번호 폴더 10 s + 감독한 실행 `supervisedRunMs` 762 s + 정리의 진행 중인 감독 실행 끝 확인 762 s + 정리 단계 넷
-      # `defaultStopTimeoutMs` 40 s + 여유 5 s). 감독한 실행의 ps 조회는 프로그램 한 번이라 `childCommandMs` 30 s씩이다.
-      # 러너 시한이 없는 boot-check-flow.test.mjs는 시험마다 `eventMs` 기다림 둘과 그 정리로 짧다. 1589 + 60 = 1649 s → 28분(Windows는
-      # 그 시험을 건너뛰고 멈춤 유예 대신 taskkill `childCommandMs`라 더 짧지만 macOS·Windows 단계는 같다). 그 러너
-      # 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
+      # 단계 시한: 가장 긴 길 scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(node:test는 소유자의 정리가 러너 시한 안에서
+      # 돈다) + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다) = 1649 s → 28분.
       - name: Check boot script isolation
         timeout-minutes: 28
         run: node scripts/run-node-tests.mjs boot-check
-      # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect db,boot-check
@@ -328,9 +260,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 시험 단계 시한의 합(서버 42 + 장애 검사 62분)에 보고 단계의 몫 5분과 준비·빌드(평소 2분 안쪽)를 더해 덮는다.
+    # 단계 시한 합에 보고 단계 몫 5분과 준비·빌드 몫(평소 2분 안쪽)을 더한다.
     timeout-minutes: 111
-    # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -344,49 +275,36 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
       - name: Run server tests
-        # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/control.test.ts 실행 중 목록 시험
-        # `serverTestMs(researchingSteps + 5 + 50 * 2 + 2)` = `serveTestMs` 282 s + 단계 113개 × 15 s = 1977 s: 시험 서버 하나, Lead 실행
-        # 51번), 그 시험 소유자의 정리(`servedReleaseMs`, 60 s), 평소 묶음 시간(최근 4.4분이라 300 s로 셈)과 시험 cluster의 정리
-        # (`testRunTeardownMs`, 150 s)를 덮는다: 2487 s → 42분. 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-2).
+        # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/control.test.ts 실행 중 목록 시험, 1977 s), 그 시험 소유자의
+        # 정리(`servedReleaseMs`, 60 s), 평소 묶음 시간(최근 4.4분이라 300 s로 셈)과 시험 cluster의 정리(`testRunTeardownMs`, 150 s)를
+        # 덮는다: 2487 s → 42분.
         timeout-minutes: 42
-        # 권한으로 막은 표식 파일 시험(workspace-identity.test.ts)은 필수다. root로 돌면 건너뛰지 않고 실패한다.
         env:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
         run: pnpm --filter @babojubot/server exec vitest run
-      # 실모델 장애 검사의 자동 검사(가짜 연결, 묶음 server-chaos). 서버 시험이 실패해도 돌아 그 결과를 남긴다. 보고 없이 끊는 시한이라
-      # 안의 가장 긴 러너 시한(apps/server/test/chaos-harness.test.mjs 남은 프로세스 시험: 장면 하나의 `chaosRun.runnerMs` 약 54.2분(서버
-      # 시작 세 번과 정리)에 본문 앞 단계와 홈 확인을 더한 약 54.7분), 평소 묶음 시간(4분 안쪽)과 시험 cluster의 정리(2.5분)를 덮는다. 그
-      # 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-1).
+      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/chaos-harness.test.mjs 남은 프로세스 시험, 약 54.7분),
+      # 평소 묶음 시간(4분 안쪽)과 시험 cluster의 정리(2.5분)를 덮는다.
       - name: Run chaos harness tests
         if: ${{ !cancelled() }}
         timeout-minutes: 62
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.chaos.config.ts
-      # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect server,server-chaos
-  # 실제 OpenCode CLI 시험은 판마다 독립 job이다. 판 하나가 실패해도 다른 판의 결과가 남고, `ci / test`가 각 결과를 따로 판정한다
-  # (matrix 요약은 판 하나의 실패를 묶어 보이고, 실패 이유 분류는 job 이름으로 job 기록을 찾는다). 제품은 판 번호로 실행을 가르지 않으며
-  # 이 판들은 시험 입력이다. test-opencode는 지원하는 가장 오래된 기준(#147 프로토콜, 2.2.6), test-opencode-newest는 확인한 최신
-  # 안정판이다. 새 안정판을 확인하고 올리는 절차는 docs/providers.md 「새 OpenCode 판 확인」.
+  # 판마다 독립 job이다: matrix 요약은 판 하나의 실패를 묶어 보이고, 실패 이유 분류는 job 이름으로 job 기록을 찾는다.
   test-opencode:
     name: tests / opencode
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 아래 단계 시한의 합(설치 10 + 시험 19분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
     timeout-minutes: 34
-    # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
-    # OPENCODE_VERSION은 이 job이 받는 실제 CLI 판이다. 두 OpenCode job은 이 값만 다르고 단계는 같다(scripts/ci-test-gate.test.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       OPENCODE_VERSION: "2.2.6"
-    # 단계 정의는 여기 하나다. 다른 판의 job은 YAML alias로 같은 단계를 쓴다(GitHub Actions는 anchor·alias를 받고 merge key `<<`는 받지 않는다).
+    # GitHub Actions는 anchor·alias를 받고 merge key `<<`는 받지 않아 다른 판의 job은 단계만 alias로 쓴다.
     steps: &opencode-steps
       - uses: actions/checkout@v7.0.1
         with:
@@ -398,15 +316,8 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
-      # 실제 OpenCode CLI + 이 컴퓨터의 가짜 모델 검사(apps/server/test/opencode-real-cli.test.ts)용. 모델 호출·로그인은 없다.
-      # 공식 설치 스크립트와 npm은 1.x라 GitHub 릴리스 묶음을 받는다(docker/runner와 같은 방식). 판은 job의 OPENCODE_VERSION이다.
-      # 일시적인 오류(시간 초과·연결 거부·HTTP 408·429·5xx)만 두 번 더 받는다(curl --retry). 404 같은 오류는 바로 실패한다.
-      # 파일로 받아야 curl이 다시 받기 전에 받다 만 내용을 버린다. 시도마다 남는 경고와 마지막 오류가 로그에 남는다.
-      # 약 122MB 묶음이다. 초당 100KB 아래로 30초 멈춘 시도만 끊고, 느리게 받는 시도는 6분까지 둔다. 서버가 요구한 대기를 포함한 재시도 전체는 180초로 묶어, 그 안에 시작한 마지막 시도가 6분을 다 써도(최악 9분 반) 단계 시한 10분 안에 마지막 오류와 안내가 남는다.
       - name: Install OpenCode
         timeout-minutes: 10
         run: |
@@ -418,15 +329,12 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP/opencode" opencode
           "$RUNNER_TEMP/opencode/opencode" --version
           echo "BABOJUBOT_TEST_OPENCODE=$RUNNER_TEMP/opencode/opencode" >> "$GITHUB_ENV"
-      # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/opencode-real-cli.test.ts 첫 시험 `eventuallyMs +
-      # workspaceFolderMs + serverTestMs(createSteps + 2 * researchingSteps + 19)` = 802 s, `serveTestMs` 282 s 포함), 그 시험 소유자의
-      # 정리(`servedReleaseMs` + `workspaceFolderMs`, 70 s), 평소 묶음 시간(CI x64 2.2.6 26초, 로컬 aarch64 2.2.6–2.4.2 48–51초라 60 s로 셈)과
-      # 시험 cluster의 정리(`testRunTeardownMs`, 150 s, 서버 시험 설정을 펼쳐 받아 이 단계에서 돈다)를 덮는다: 1082 s → 19분. 모델 목록이 차기를
-      # 기다리는 시간(#305, 실행마다 최대 `pluginActivationMs`)은 그 러너 시한 안의 일이다. 그 러너 시한이 바뀌면 이 값도 다시 계산한다.
+      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/opencode-real-cli.test.ts 첫 시험, 802 s), 그 시험 소유자의
+      # 정리 70 s, 평소 묶음 시간(최근 최대 51초라 60 s로 셈)과 시험 cluster의 정리(`testRunTeardownMs`, 150 s, 서버 시험 설정을
+      # 펼쳐 받아 이 단계에서 돈다)를 덮는다: 1082 s → 19분.
       - name: Run real OpenCode CLI tests
         timeout-minutes: 19
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.opencode.config.ts
-      # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect server-opencode
@@ -435,17 +343,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # 단계는 test-opencode의 정의(alias)라 시한도 같은 셈이다: 단계 시한의 합(설치 10 + 시험 19분)과 준비·빌드·보고 단계 몫 5분.
     timeout-minutes: 34
-    # 보고서와 판정은 test-opencode와 같다. 다른 것은 받는 판(OPENCODE_VERSION)뿐이다(scripts/ci-test-gate.test.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       OPENCODE_VERSION: "2.4.2"
     steps: *opencode-steps
-  # 지점 보호가 기대하는 `ci / test` 이름을 유지하는 집계 job. 각 테스트 job의 성공·건너뜀·취소를 하나씩 판정한다.
-  # 실패한 job마다 이유(시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 job summary 표로 남긴다. 분류가 판정을 바꾸는 것은 하나뿐이다:
-  # 직전 시도와 이번 시도 모두 실행 컴퓨터를 받지 못한 macOS job은 실패에서 빼고 미검증으로 표와 경고 주석에 남긴다(#321). 첫 시도에서는
-  # 실패로 남고, CI 완료 이벤트와 실행 결론 failure가 재시도 workflow(ci-unassigned-retry.yml)의 job을 돌린다.
   test:
     name: ci / test
     needs:
@@ -469,8 +371,8 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # 실패 이유를 붙이려고 이번 시도의 job 기록과 주석을 읽어 분류하고, 건너뛸 후보가 있으면 직전 시도의 것도 읽는다. 다시 돌리는 권한(actions: write)은 두지 않는다: PR의 코드로 도는
-    # job이기 때문이다. 다시 돌리기는 기본 브랜치의 코드만 돌리는 재시도 workflow(ci-unassigned-retry.yml)가 한다.
+    # job 기록과 주석은 실패 이유를 붙이려고 읽는다. PR의 코드로 도는 job이라 다시 돌리는 권한(actions: write)은 두지 않고
+    # 재시도 workflow(ci-unassigned-retry.yml)가 다시 돌린다.
     permissions:
       contents: read
       actions: read
@@ -503,16 +405,13 @@ jobs:
           FILES_MACOS_RESULT: ${{ needs.files-macos.result }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/check-ci-test-gate.mjs
-  # 실제 프로그램 연결은 세 OS를 지원한다. DB가 필요 없는 연결 검사만 돈다. 시스템마다 하나의 독립 job이며
-  # `ci / test`가 각 결과를 직접 판정한다(matrix 요약은 개별 실패를 가릴 수 있다). 두 job의 단계는 같아야 한다(scripts/ci-test-gate.test.mjs).
+  # 시스템마다 독립 job이다: matrix 요약은 개별 실패를 가릴 수 있다.
   test-macos:
     name: runtime on macos-latest
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
-    # job 시한: 시한을 둔 단계의 합(52 + 14 + 28 + 7)과 시한 없는 준비 단계(checkout·설치·실행기 빌드·Rust 시험·typecheck, 평소 2분 미만)의 몫.
     timeout-minutes: 106
-    # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -526,71 +425,38 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
-      # 실행기의 Rust 시험을 이 시스템에서 돌린다. 끄기 순서 시험은 시스템마다 다르다(macOS는 unix.rs, Windows는 windows.rs의 묶음).
       - name: Test the supervisor on this system
         working-directory: packages/process/supervisor
         run: cargo test --locked
-      # 집계 판정과 그 회귀 검사가 Bash 없이 이 시스템의 Node에서도 도는지 본다. PATH를 비운 검사도 포함한다.
       - name: Check CI gate portability
         run: node scripts/run-node-tests.mjs ci-gate
       - run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run typecheck
-      # python pty 실제 터미널 시험(login.test.ts)과 권한으로 막은 파일 시험(permissionDenial)은 필수다. Windows는 POSIX pty·권한
-      # 비트가 없어 그 시험만 OS 이유로 건너뛴다. 파일 링크 시험(fileLinks)도 필수다: Windows 실행기는 관리자라 링크를 만들 수 있다.
-      # 단계 시한: 이 시스템에서 도는 process·files·runtime 시험 가운데 가장 긴 길(Docker 시험은 건너뛴다). 그 길은
-      # packages/runtime/src/providers/container.test.ts "keeps one $name login while links become impossible and possible again …"이다:
-      # 러너 시한 2435 s(`runnerMs([folderMakeMs, ...relayedListenMs, 실행 아홉 × longestExecuteMs])`: 폴더 10 s, 가짜 상류·도구 listener
-      # 듣기 `listenerListenMs` 10 s씩 둘, `longestExecuteMs`는 연결 실행 상한 가운데 가장 긴 Antigravity의 것 265 s =
-      # `antigravityRunEndMs` 82 s + 컨테이너 지우기 `containerRemoveMs` 183 s, 보고 밖 몫 `unreportedRunMs` 15 s, 여유 5 s)와 그 시험
-      # 소유자의 정리 310 s(진행 중인 실행의 끝 확인 265 s, listener 닫기 둘 `defaultStopTimeoutMs` 10 s씩, relay hub `relayHubCloseMs`
-      # 5 s, 대역 되돌리기 단계 10 s, 폴더 `folderRemoveMs` 10 s). 평소 묶음 시간(macOS 최근 5.8분, 360 s로 센다)과 vitest 정리
-      # (`teardownTimeout` 10 s)를 더해 3115 s → 52분. 같은 단계의 process·files 시험은 더 짧다(가장 긴 러너 process 172 s, files 65 s).
-      # Windows는 그 시험을 건너뛰어 더 짧지만 두 job의 단계는 같다
-      # (scripts/ci-test-gate.test.mjs). 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
+      # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
+      # 단계 시한: 가장 긴 길 packages/runtime/src/providers/container.test.ts "keeps one $name login while links become
+      # impossible and possible again …"의 러너 시한 2435 s + 그 소유자의 정리 310 s + 평소 360 s + vitest 정리 10 s = 3115 s → 52분.
       - timeout-minutes: 52
         env:
           BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
           BABOJUBOT_REQUIRE_FILE_LINKS: "1"
         run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime test
-      # 조직 경계의 파일 읽기는 시스템마다 파일 식별이 달라 실제로 돌려 본다. 파일 시스템별 전체 검증이 도는 변경이면
-      # 그 job이 이 시스템의 기본 볼륨을 포함해 같은 시험을 돌므로 여기서는 거듭하지 않는다.
-      # 단계 시한(결정 A): files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)` = 단위 폴더 10 s + 여유 5 s
-      # + 7차례 × (시도 준비 `tryPrepMs` 30 s + 읽는 프로세스 `pinnedRunStepMs` 40 s) = 505 s) + 그 시험 소유자의 정리 기한(진행 중인 시도
-      # 준비의 끝 확인 30 s(함께) + 도는 읽는 프로세스 8개 × `childEndMs` 10 s + 단위 폴더 지우기 30 s = 140 s) + 평소(main 최근 3회 최대
-      # 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
+      # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
+      # 140 s + 평소(main 최근 3회 최대 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
       - if: needs.changes.outputs.files != 'true'
         timeout-minutes: 14
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts
-      # 기본 설정의 서버가 이 시스템에서 실제로 뜨는지 본다. 내장 DB와 migration, 강제 종료 뒤 남은 DB의 정상 정지까지 포함한다.
-      # 내장 DB는 pg_ctl로 켜므로 Windows CI의 관리자 계정에서도 뜬다. 부모 설정 격리와 시한에서의 정리(Windows는 묶음 실행기로
-      # 띄운 서버와 쓰는 중인 파일, 대소문자를 가리지 않는 환경 변수)도 이 시스템에서 확인한다.
-      # 단계 시한: boot-check 묶음의 가장 긴 시험 길 + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다). node:test는 소유자의 정리가 러너
-      # 시한 안에서 돌므로 그 길은 러너 시한이다: scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(`ownedTestMs`: lifeline 듣기 10 s
-      # + 번호 폴더 10 s + 감독한 실행 `supervisedRunMs` 762 s + 정리의 진행 중인 감독 실행 끝 확인 762 s + 정리 단계 넷
-      # `defaultStopTimeoutMs` 40 s + 여유 5 s). 감독한 실행의 ps 조회는 프로그램 한 번이라 `childCommandMs` 30 s씩이다.
-      # 러너 시한이 없는 boot-check-flow.test.mjs는 시험마다 `eventMs` 기다림 둘과 그 정리로 짧다. 1589 + 60 = 1649 s → 28분(Windows는
-      # 그 시험을 건너뛰고 멈춤 유예 대신 taskkill `childCommandMs`라 더 짧지만 macOS·Windows 단계는 같다). 그 러너
-      # 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
+      # 단계 시한: 가장 긴 길 scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(node:test는 소유자의 정리가 러너 시한 안에서
+      # 돈다) + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다) = 1649 s → 28분.
       - name: Check boot script on this system
         timeout-minutes: 28
         run: node scripts/run-node-tests.mjs boot-check
-      # 작업자 실행기가 worker의 트리 전체(SIGTERM을 무시하는 명령, 새 세션으로 나간 명령)를 끄는지 이 시스템의 실제 프로세스로
-      # 본다(#262). macOS는 프로세스 그룹과 표식(ps), Windows는 묶음 실행기다.
-      # 단계 시한: 가장 긴 시험 길 + 평소 묶음 시간(최근 25 s 안쪽, 30 s로 센다). 러너 시한이 없는 node:test 시험이라 본문 기다림의 차례
-      # 합과 정리로 센다. 그 길은 .agents/scripts/run-worker.test.ts "a runner sends a multi-line brief …"이다: 회차 둘마다 폴더 10 s +
-      # lifeline 듣기 10 s + runner 끝 `runnerEndMs` 129 s + 출력의 끝 `outputAfterExitMs` 10 s = 318 s와 정리 60 s(runner 둘·lifeline
-      # 서버 둘·폴더 둘을 차례로 놓는 단계 여섯, 소유자 기한 `defaultStopTimeoutMs` 10 s씩) = 378 s. 다음으로 긴 길은 "a runner refuses
-      # missing, repeated, conflicting and unknown arguments …"로, 폴더 `folderMakeMs` 10 s + 인수 경우 11개(경우 7 + 물려받는 이름 4)를
-      # 차례로 도는 동기 실행(프로그램 한 번, `childCommandMs` 30 s씩) 330 s + 정리의 폴더 지우기 10 s = 350 s다. 378 + 30 = 408 s → 7분.
+      # 단계 시한: 러너 시한이 없는 node:test라 본문 기다림의 차례 합과 정리로 센다. 가장 긴 길 .agents/scripts/run-worker.test.ts
+      # "a runner sends a multi-line brief …" 378 s + 평소 묶음 시간(최근 25 s 안쪽, 30 s로 센다) = 408 s → 7분.
       - name: Check worker runner on this system
         timeout-minutes: 7
         run: node scripts/run-node-tests.mjs worker-runner
-      # 파일 경계 시험은 전체 검증이 돌지 않는 변경에서만 여기서 돈다(위 단계). 그때만 그 보고서를 기다린다.
-      # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect ci-gate,process,process-alone,files,runtime,runtime-alone,boot-check,worker-runner${{ needs.changes.outputs.files != 'true' && ',server-files' || '' }}
@@ -599,9 +465,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    # job 시한: 시한을 둔 단계의 합(52 + 14 + 28 + 7)과 시한 없는 준비 단계(checkout·설치·실행기 빌드·Rust 시험·typecheck, 평소 2분 미만)의 몫.
     timeout-minutes: 106
-    # 시험 묶음마다 보고서를 남겨 마지막 단계가 실행·통과 수를 판정한다(vitest.reports.ts, scripts/run-node-tests.mjs).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -615,88 +479,49 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
-      # 실행기의 Rust 시험을 이 시스템에서 돌린다. 끄기 순서 시험은 시스템마다 다르다(macOS는 unix.rs, Windows는 windows.rs의 묶음).
       - name: Test the supervisor on this system
         working-directory: packages/process/supervisor
         run: cargo test --locked
-      # 집계 판정과 그 회귀 검사가 Bash 없이 이 시스템의 Node에서도 도는지 본다. PATH를 비운 검사도 포함한다.
       - name: Check CI gate portability
         run: node scripts/run-node-tests.mjs ci-gate
       - run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run typecheck
-      # python pty 실제 터미널 시험(login.test.ts)과 권한으로 막은 파일 시험(permissionDenial)은 필수다. Windows는 POSIX pty·권한
-      # 비트가 없어 그 시험만 OS 이유로 건너뛴다. 파일 링크 시험(fileLinks)도 필수다: Windows 실행기는 관리자라 링크를 만들 수 있다.
-      # 단계 시한: 이 시스템에서 도는 process·files·runtime 시험 가운데 가장 긴 길(Docker 시험은 건너뛴다). 그 길은
-      # packages/runtime/src/providers/container.test.ts "keeps one $name login while links become impossible and possible again …"이다:
-      # 러너 시한 2435 s(`runnerMs([folderMakeMs, ...relayedListenMs, 실행 아홉 × longestExecuteMs])`: 폴더 10 s, 가짜 상류·도구 listener
-      # 듣기 `listenerListenMs` 10 s씩 둘, `longestExecuteMs`는 연결 실행 상한 가운데 가장 긴 Antigravity의 것 265 s =
-      # `antigravityRunEndMs` 82 s + 컨테이너 지우기 `containerRemoveMs` 183 s, 보고 밖 몫 `unreportedRunMs` 15 s, 여유 5 s)와 그 시험
-      # 소유자의 정리 310 s(진행 중인 실행의 끝 확인 265 s, listener 닫기 둘 `defaultStopTimeoutMs` 10 s씩, relay hub `relayHubCloseMs`
-      # 5 s, 대역 되돌리기 단계 10 s, 폴더 `folderRemoveMs` 10 s). 평소 묶음 시간(macOS 최근 5.8분, 360 s로 센다)과 vitest 정리
-      # (`teardownTimeout` 10 s)를 더해 3115 s → 52분. 같은 단계의 process·files 시험은 더 짧다(가장 긴 러너 process 172 s, files 65 s).
-      # Windows는 그 시험을 건너뛰어 더 짧지만 두 job의 단계는 같다
-      # (scripts/ci-test-gate.test.mjs). 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
+      # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
+      # 단계 시한: 가장 긴 길 packages/runtime/src/providers/container.test.ts "keeps one $name login while links become
+      # impossible and possible again …"의 러너 시한 2435 s + 그 소유자의 정리 310 s + 평소 360 s + vitest 정리 10 s = 3115 s → 52분.
       - timeout-minutes: 52
         env:
           BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
           BABOJUBOT_REQUIRE_FILE_LINKS: "1"
         run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime test
-      # 파일 시스템별 전체 검증이 선택되면 전용 볼륨에서 같은 시험을 돈다. 일반 Windows 경로는
-      # 기본 임시 폴더에서 실행하며 짧은 이름(C34)을 확인할 수 없으면 실패한다.
-      # 단계 시한(결정 A): files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)` = 단위 폴더 10 s + 여유 5 s
-      # + 7차례 × (시도 준비 `tryPrepMs` 30 s + 읽는 프로세스 `pinnedRunStepMs` 40 s) = 505 s) + 그 시험 소유자의 정리 기한(진행 중인 시도
-      # 준비의 끝 확인 30 s(함께) + 도는 읽는 프로세스 8개 × `childEndMs` 10 s + 단위 폴더 지우기 30 s = 140 s) + 평소(main 최근 3회 최대
-      # 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
+      # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
+      # 140 s + 평소(main 최근 3회 최대 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
       - if: needs.changes.outputs.files != 'true'
         timeout-minutes: 14
         env:
           BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1"
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts
-      # 기본 설정의 서버가 이 시스템에서 실제로 뜨는지 본다. 내장 DB와 migration, 강제 종료 뒤 남은 DB의 정상 정지까지 포함한다.
-      # 내장 DB는 pg_ctl로 켜므로 Windows CI의 관리자 계정에서도 뜬다. 부모 설정 격리와 시한에서의 정리(Windows는 묶음 실행기로
-      # 띄운 서버와 쓰는 중인 파일, 대소문자를 가리지 않는 환경 변수)도 이 시스템에서 확인한다.
-      # 단계 시한: boot-check 묶음의 가장 긴 시험 길 + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다). node:test는 소유자의 정리가 러너
-      # 시한 안에서 돌므로 그 길은 러너 시한이다: scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(`ownedTestMs`: lifeline 듣기 10 s
-      # + 번호 폴더 10 s + 감독한 실행 `supervisedRunMs` 762 s + 정리의 진행 중인 감독 실행 끝 확인 762 s + 정리 단계 넷
-      # `defaultStopTimeoutMs` 40 s + 여유 5 s). 감독한 실행의 ps 조회는 프로그램 한 번이라 `childCommandMs` 30 s씩이다.
-      # 러너 시한이 없는 boot-check-flow.test.mjs는 시험마다 `eventMs` 기다림 둘과 그 정리로 짧다. 1589 + 60 = 1649 s → 28분(Windows는
-      # 그 시험을 건너뛰고 멈춤 유예 대신 taskkill `childCommandMs`라 더 짧지만 macOS·Windows 단계는 같다). 그 러너
-      # 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5d·5e).
+      # 단계 시한: 가장 긴 길 scripts/boot-check.test.mjs `keptFolderTestMs` 1589 s(node:test는 소유자의 정리가 러너 시한 안에서
+      # 돈다) + 평소 묶음 시간(최근 30 s 안쪽, 60 s로 센다) = 1649 s → 28분.
       - name: Check boot script on this system
         timeout-minutes: 28
         run: node scripts/run-node-tests.mjs boot-check
-      # 작업자 실행기가 worker의 트리 전체(SIGTERM을 무시하는 명령, 새 세션으로 나간 명령)를 끄는지 이 시스템의 실제 프로세스로
-      # 본다(#262). macOS는 프로세스 그룹과 표식(ps), Windows는 묶음 실행기다.
-      # 단계 시한: 가장 긴 시험 길 + 평소 묶음 시간(최근 25 s 안쪽, 30 s로 센다). 러너 시한이 없는 node:test 시험이라 본문 기다림의 차례
-      # 합과 정리로 센다. 그 길은 .agents/scripts/run-worker.test.ts "a runner sends a multi-line brief …"이다: 회차 둘마다 폴더 10 s +
-      # lifeline 듣기 10 s + runner 끝 `runnerEndMs` 129 s + 출력의 끝 `outputAfterExitMs` 10 s = 318 s와 정리 60 s(runner 둘·lifeline
-      # 서버 둘·폴더 둘을 차례로 놓는 단계 여섯, 소유자 기한 `defaultStopTimeoutMs` 10 s씩) = 378 s. 다음으로 긴 길은 "a runner refuses
-      # missing, repeated, conflicting and unknown arguments …"로, 폴더 `folderMakeMs` 10 s + 인수 경우 11개(경우 7 + 물려받는 이름 4)를
-      # 차례로 도는 동기 실행(프로그램 한 번, `childCommandMs` 30 s씩) 330 s + 정리의 폴더 지우기 10 s = 350 s다. 378 + 30 = 408 s → 7분.
+      # 단계 시한: 러너 시한이 없는 node:test라 본문 기다림의 차례 합과 정리로 센다. 가장 긴 길 .agents/scripts/run-worker.test.ts
+      # "a runner sends a multi-line brief …" 378 s + 평소 묶음 시간(최근 25 s 안쪽, 30 s로 센다) = 408 s → 7분.
       - name: Check worker runner on this system
         timeout-minutes: 7
         run: node scripts/run-node-tests.mjs worker-runner
-      # 파일 경계 시험은 전체 검증이 돌지 않는 변경에서만 여기서 돈다(위 단계). 그때만 그 보고서를 기다린다.
-      # 묶음마다 실행·통과 수를 남기고, 통과한 시험이 없는 시험 파일과 빠진 보고서를 실패로 본다. 시험이 실패해도 수를 남긴다.
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect ci-gate,process,process-alone,files,runtime,runtime-alone,boot-check,worker-runner${{ needs.changes.outputs.files != 'true' && ',server-files' || '' }}
-  # Windows의 서버 정상 종료와 화면 E2E(#189). Windows에서는 부모가 신호로 서버에 정리를 맡길 수 없어 멈춤 메시지를 쓴다.
-  # 서버 진입점의 멈춤 시험(POSIX 전용 신호·프로세스 그룹 시험은 건너뜀)과 Chromium 전체 E2E를 이 시스템에서 돈다.
-  # 전체 시간을 줄이려고 E2E를 두 job으로 나눠(Playwright shard) 동시에 돈다. 두 job은 shard 번호와 멈춤 시험(1/2만) 말고
-  # 단계가 같아야 한다(scripts/ci-test-gate.test.mjs). 각 job은 JSON 보고서를 artifact로 넘기고, 실패하면 trace도 남긴다.
   test-e2e-windows-1:
     name: e2e on windows-latest (1/2)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    # 아래 단계 시한의 합(멈춤 시험 16 + Chromium 5 + E2E 25분)에 준비·빌드와 보고 단계 몫 5분을 더한다(scripts/ci-test-gate.test.mjs).
     timeout-minutes: 51
-    # 서버 멈춤 시험이 보고서를 남겨 그 실행·통과 수를 판정한다(vitest.reports.ts).
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -710,14 +535,11 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
-      # 보고 없이 끊는 시한이라 안의 가장 긴 러너 시한(apps/server/test/main.test.ts의 멈춤 요청이 아닌 메시지 시험: 자식 준비
-      # `childServerReadyMs("ephemeral")`, 메시지 셋, 요청 하나와 종료, 약 10.6분)과 그 시험 소유자의 정리(자식 서버·폴더, 약 0.5분),
-      # 평소 묶음 시간(최근 62초라 1분으로 셈)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분)를 덮는다(서버 시험 설정을 펼쳐 받아 그
-      # 정리도 이 단계에서 돈다). 그 러너 시한이 바뀌면 이 값도 다시 계산한다(#270 PR 5c-2).
+      # 보고 없이 끊는 시한이라 가장 긴 러너 시한(apps/server/test/main.test.ts의 멈춤 요청이 아닌 메시지 시험, 약 10.6분), 그 시험
+      # 소유자의 정리(약 0.5분), 평소 묶음 시간(최근 62초라 1분으로 셈)과 시험 cluster의 정리(`testRunTeardownMs`, 2.5분, 서버 시험
+      # 설정을 펼쳐 받아 이 단계에서 돈다)를 덮는다.
       - name: Check server stop on this system
         timeout-minutes: 16
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.stop.config.ts
@@ -734,7 +556,6 @@ jobs:
       - name: Run E2E
         timeout-minutes: 25
         run: pnpm --filter @babojubot/web exec playwright test --shard=1/2
-      # 다시 돌린 시도(re-run)에서도 판정 job이 같은 이름으로 찾도록 시도 번호를 붙이지 않고 덮어쓴다.
       - name: Keep E2E report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7.0.2
@@ -769,8 +590,6 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
       # Playwright가 브라우저 내려받기를 스스로 5번까지 시도하고 실패한 시도의 파일을 지운다.
@@ -783,7 +602,6 @@ jobs:
       - name: Run E2E
         timeout-minutes: 25
         run: pnpm --filter @babojubot/web exec playwright test --shard=2/2
-      # 다시 돌린 시도(re-run)에서도 판정 job이 같은 이름으로 찾도록 시도 번호를 붙이지 않고 덮어쓴다.
       - name: Keep E2E report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7.0.2
@@ -801,14 +619,11 @@ jobs:
           path: apps/web/test-results/
           if-no-files-found: ignore
           retention-days: 3
-  # 두 shard의 보고서를 합쳐 판정한다. 결과 수를 남기고 실패 예정 결과·예상 밖 건너뜀·통과 없이 빠진 spec, 통과한 시험이 없는 shard를 실패로 본다.
-  # shard가 실패해도 돌아 수를 남기고, 보고서가 빠지면 실패한다.
   test-e2e-windows:
     name: e2e on windows-latest
     needs: [changes, test-e2e-windows-1, test-e2e-windows-2]
     if: ${{ always() && needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-24.04
-    # 시한은 받기·설치·판정 전체를 잰다. 판정 스크립트가 저장소 패키지를 가져오므로(scripts/exit-after-output.ts) 설치가 들어간다.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
@@ -820,7 +635,6 @@ jobs:
       - uses: pnpm/action-setup@v6.1.0
         with:
           cache: true
-      # 판정 스크립트가 가져오는 저장소 패키지(@babojubot/contracts 등)를 설치한다(scripts/ci-test-gate.test.mjs가 본다).
       - run: pnpm install --frozen-lockfile
       - name: Get E2E report 1/2
         uses: actions/download-artifact@v8.0.2
@@ -836,10 +650,6 @@ jobs:
       - name: Check E2E report
         if: ${{ !cancelled() }}
         run: node scripts/check-e2e-report.mjs --os windows e2e-reports/1/e2e-report.json e2e-reports/2/e2e-report.json
-  # 파일 시스템별 전체 검증(#153). 조직 경계의 파일 읽기에 닿는 변경(scripts/ci-changes.mjs)과 수동 실행에서만 돈다.
-  # OS마다 job 하나가 시험용 볼륨을 한 번 준비하고 볼륨마다 같은 시험(apps/server/vitest.files.config.ts)을 돈다.
-  # 앞 볼륨이 실패해도 남은 볼륨·결과표·정리는 돌고(`!cancelled()`·`always()`), job은 실패로 남는다.
-  # 결과표(C01–C37, F1–F6)는 job 요약과 `file-boundary-*` artifact에 남는다.
   files-linux:
     name: files / linux
     needs: changes
@@ -857,8 +667,6 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
       # 장치 노드 시험(C18)은 sudo로 만들고 일반 사용자로 읽는다.
@@ -872,9 +680,9 @@ jobs:
           id
           sudo -n true
           echo "FILES_EXT4=$dir" >> "$GITHUB_ENV"
-      # 단계 시한(결정 A): files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)` = 505 s) + 그 시험 소유자의
-      # 정리 기한(140 s) + 평소(main 최근 3회 최대 147 s) + teardown(vitest 기본값 10 s) = 802 s → 14분. job 20분은 준비 3 + 이 단계 14와
-      # 시한 없는 준비·보고 단계(평소 2분 미만)를 덮는다.
+      # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
+      # 140 s + 평소(main 최근 3회 최대 147 s) + teardown(vitest 기본값 10 s) = 802 s → 14분. job 20분은 시한을 둔 단계 합
+      # 17분과 시한 없는 준비·보고 단계(평소 2분 미만)를 덮는다.
       - name: Check ext4
         if: ${{ !cancelled() }}
         timeout-minutes: 14
@@ -894,8 +702,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.files == 'true'
     runs-on: windows-latest
-    # job 시한: 시한을 둔 단계의 합(준비 5 + NTFS 14 + FAT32 12 + SMB 16 + 정리 3)과 시한 없는 준비·보고 단계(checkout·설치·실행기
-    # 빌드·결과표·올리기, 평소 최대 67 s)의 몫 2분.
+    # job 시한: 시한을 둔 단계의 합 50분과 시한 없는 준비·보고 단계(평소 최대 67 s)의 몫 2분.
     timeout-minutes: 52
     steps:
       - uses: actions/checkout@v7.0.1
@@ -908,8 +715,6 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
       - name: Prepare volumes
@@ -923,9 +728,8 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 12
         run: node scripts/file-boundary-run.mjs --volume FAT32 --fs FAT32 --dir "$env:FILES_FAT32" --case insensitive --nfd sensitive
-      # 볼륨 단계 시한(결정 A): files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)` = 505 s) + 그 시험
-      # 소유자의 정리 기한(140 s) + 평소(main 최근 3회 최대) + teardown(vitest 기본값 10 s). SMB는 평소 266 s라 921 s → 16분, NTFS는
-      # 171 s라 826 s → 14분, FAT32는 39 s라 694 s → 12분.
+      # 볼륨 단계 시한: files 설정의 가장 긴 러너 시한(`raceTestMs(54)`) 505 s + 그 시험 소유자의 정리 140 s + teardown 10 s에
+      # 볼륨마다 평소(main 최근 3회 최대)를 더한다: SMB 266 s → 16분, NTFS 171 s → 14분, FAT32 39 s → 12분.
       - name: Check SMB loopback
         if: ${{ !cancelled() }}
         timeout-minutes: 16
@@ -949,9 +753,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.files == 'true'
     runs-on: macos-latest
-    # job 시한: 시한을 둔 단계의 합(준비 5 + 볼륨 4 × 14 + 정리 3)과 시한 없는 준비·보고 단계의 몫 2분. 볼륨 단계 14분은 files 설정의
-    # 가장 긴 러너 시한(workspace-race 바깥 비교 단위, 505 s) + 그 시험 소유자의 정리 기한 140 s + 평소(최대 163 s) + teardown(vitest
-    # 기본값 10 s) = 818 s를 덮는다.
+    # job 시한: 시한을 둔 단계의 합 64분과 시한 없는 준비·보고 단계의 몫 2분. 볼륨 단계 14분은 files 설정의 가장 긴
+    # 러너 시한 505 s + 그 시험 소유자의 정리 140 s + 평소(최대 163 s) + teardown 10 s = 818 s를 덮는다.
     timeout-minutes: 66
     steps:
       - uses: actions/checkout@v7.0.1
@@ -964,8 +767,6 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
-      # 세 OS 모두 실행 시도를 감독 실행기로 띄운다(#268). checkout의 Rust 소스에서 이 시스템의 실행기를 빌드한다(Rust 판은
-      # packages/process/supervisor/rust-toolchain.toml, 의존성은 Cargo.lock 그대로).
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
       - name: Prepare volumes

@@ -37,7 +37,6 @@ const tracked = execFileSync("git", ["ls-files", "-z"], {
   .split("\0")
   .filter(Boolean);
 
-/** Brace expansion, innermost first (`{a,b}` → a, b). */
 function expand(pattern: string): string[] {
   const group = /\{([^{}]*)\}/.exec(pattern);
   if (!group) return [pattern];
@@ -53,7 +52,6 @@ function expand(pattern: string): string[] {
     );
 }
 
-/** One concrete file for each shape a test scope pattern names: `**` becomes folders, `*` a name. */
 function samples(pattern: string) {
   return expand(pattern).map((shape) =>
     shape
@@ -74,7 +72,6 @@ test("the samples come from the test scope", () => {
 });
 
 test("the code worker may not edit any test file", () => {
-  // Every shape the test scope names, in every format, and every test file the repository has.
   const files = [...testFiles.flatMap(samples), ...tracked.filter(isTestFile)];
   assert.deepEqual(
     files.filter((file) => !isProtected(rules, file)),
@@ -83,7 +80,6 @@ test("the code worker may not edit any test file", () => {
 });
 
 test("the code worker may edit product code", () => {
-  // The worker changes product code (src outside the test scope). A denial there blocks the work it is given.
   const product = tracked.filter(
     (file) => /^(?:apps|packages)\/[^/]+\/src\//.test(file) && !isTestFile(file)
   );
@@ -95,8 +91,6 @@ test("the code worker may edit product code", () => {
 });
 
 test("the code worker may edit a product file named like a test helper or placed like a test folder", () => {
-  // The denied names come from the test scope, which names helpers only in some packages and folders. The same name
-  // elsewhere in product code (another package's src, a sub folder) is product code and stays editable.
   const sources = execFileSync("git", ["ls-files", "-z"], {
     timeout: childCommandMs,
     killSignal: "SIGKILL",
@@ -117,8 +111,8 @@ test("the code worker may edit a product file named like a test helper or placed
       `${src}${tail}`,
     ]);
   });
-  // A folder whose name starts with a helper's name (`runtime-contract.schema/index.ts`) holds product code. OpenCode's
-  // `*` crosses `/`, so a helper rule such as `runtime-contract.*` also reaches into that folder (#286 item 27).
+  // A folder whose name starts with a helper's name (`runtime-contract.schema/index.ts`) holds product code, but OpenCode's
+  // `*` crosses `/`, so a helper rule such as `runtime-contract.*` also reaches into that folder.
   const helperFolders = testFiles.flatMap(samples).map((file) => {
     const stem = path.posix.basename(file).split(".")[0] ?? "";
     return `${path.posix.dirname(file)}/${stem}.schema/index.ts`;
@@ -140,9 +134,8 @@ test("the code worker may edit a product file named like a test helper or placed
   );
 });
 
-// OpenCode의 `*`는 `/`도 넘는다(설치된 OpenCode의 판정: `*` → `.*`). 설정 파일 이름 패턴(`*vitest*config*`, `*tsconfig*.json`,
-// `*package.json` 등)이 폴더 경계를 넘으면, 이름에 그 글자가 든 폴더 안의 제품 파일까지 막는다(#286 항목 27과 같은 모양). 설정 파일은
-// 경로의 마지막 조각(파일 이름)으로 판정해야 한다.
+// OpenCode의 `*`는 `/`도 넘는다(설치된 OpenCode의 판정: `*` → `.*`).
+// 설정 파일 이름 패턴이 폴더 경계를 넘으면 이름에 그 글자가 든 폴더 안의 제품 파일까지 막으므로, 설정 파일은 파일 이름으로 판정해야 한다.
 test("the code worker may edit product code in folders whose names hold a check setting's words", () => {
   const product = [
     "packages/core/src/vitest-tools/config.ts",
@@ -189,7 +182,6 @@ test("the code worker may edit product code in folders whose names hold a check 
   );
 });
 
-// OpenCode의 설정 거부 묶음은 보호할 파일의 정의(protected-files.ts)에서 만든다. 손으로 고쳐 둘이 어긋나면 실패한다.
 test("the check settings block of the permissions is the one generated from the definition", () => {
   const definition = readFileSync(
     path.join(root, ".opencode/agents/dev-worker.md"),
@@ -206,8 +198,6 @@ test("the check settings block of the permissions is the one generated from the 
   );
 });
 
-// 사후 확인(정의를 경로 조각으로 판정)이 보호하는 파일은 OpenCode 권한도 막아야 한다. OpenCode의 `*`는 `/`를 넘어 두 판정은 다를 수
-// 있지만, 다른 쪽은 OpenCode가 더 막는 경우뿐이어야 한다(아래 나열).
 test("the permissions deny every file the definition protects, and deny more only below doubly reopened folders", () => {
   const crafted = [
     "packages/core/src/vitest.d/eslint.config.js",
@@ -229,15 +219,12 @@ test("the permissions deny every file the definition protects, and deny more onl
     all.filter((file) => protectedReason(file) && !isProtected(rules, file)),
     []
   );
-  // OpenCode가 정의보다 더 막는 경우: 두 겹으로 다시 연 폴더 안(정의로는 제품 코드).
   assert.deepEqual(
     all.filter((file) => !protectedReason(file) && isProtected(rules, file)),
     ["packages/core/src/vitest.a/b/vitest.c/d.config.ts"]
   );
 });
 
-// 검사 설정이 가져오는 저장소 안 모듈도 검사 설정이다: vitest.reports.ts의 suiteTest가 모든 Vitest 설정의 파일 고르기와 보고기를 정한다.
-// 보호 범위를 설정 파일 이름으로만 정하면 그 모듈은 권한도 사후 확인도 통과한다(#291 외부 리뷰 1회차 SPEC-2).
 test("protects the repository modules the check settings import, in the permissions and the after-check", () => {
   for (const file of ["vitest.reports.ts", "scripts/test-suites.ts"]) {
     assert.ok(
@@ -248,8 +235,6 @@ test("protects the repository modules the check settings import, in the permissi
   }
 });
 
-// 닫힘 전체: 검사 설정이 가져오는 저장소 안 모듈(제품 코드에서 멈춤)은 모두 권한이 막고 사후 확인이 사유를 낸다. 하나도 없으면 이 시험이
-// 아무것도 보지 않는 것이다.
 test("every repository module a check setting imports is denied and protected, and there are some", () => {
   const modules = [...repositorySettingModules().keys()];
   assert.ok(modules.includes("vitest.reports.ts"), modules.join(", "));
@@ -270,9 +255,6 @@ test("every repository module a check setting imports is denied and protected, a
   }
 });
 
-// 검사 설정이 가져오는데 풀지 못한 저장소 안 모듈은 "보호할 것 없음"이 아니라 "확인 못함"이다. 말없이 닫힘에서 빼면 그 모듈이 worker에게
-// 열린 채 시험이 통과한다(parent 자체 점검, #291 외부 리뷰 1회차 뒤). 저장소 안을 가리키는 지정자(상대 경로, 작업 공간 패키지)를 풀지
-// 못하면 그 지정자·가져온 파일과 함께 실패한다. 저장소 밖 패키지는 닫힘 밖이다.
 test("fails on a repository import of a check setting it cannot resolve or follow, naming the specifier and the importing file", () =>
   withOwner(async (owner) => {
     const sample = async (files: Record<string, string>) => {
@@ -313,7 +295,6 @@ test("fails on a repository import of a check setting it cannot resolve or follo
           'eslint.config.js imports "@babojubot/kit/hidden", which Node refuses (ERR_PACKAGE_PATH_NOT_EXPORTED); the files a check setting imports must resolve to protect them (.agents/scripts/protected-files.ts)',
       }
     );
-    // 이름을 글자로 적지 않은 import()와 require로 불러오는 길(node:module·CommonJS)은 따라가지 못하므로 건너뛰지 않고 멈춘다.
     for (const [setting, text, reason] of [
       [
         "vitest.config.ts",
@@ -341,8 +322,6 @@ test("fails on a repository import of a check setting it cannot resolve or follo
         { name: "Error", message: reason },
         setting
       );
-    // getBuiltinModule은 부르는 모양(속성 이름)이 아니라 출처로 알아본다: node:process의 이름 있는 가져오기·별칭, 구조 분해,
-    // globalThis.process. 출처를 따라갈 수 없게 값으로 넘기면 따라가지 못한다고 멈춘다(#291 외부 리뷰 2회차 SPEC-3).
     const viaModule = {
       name: "Error",
       message:
@@ -374,7 +353,6 @@ test("fails on a repository import of a check setting it cannot resolve or follo
           "eslint.config.js hands on a module loader (process.getBuiltinModule) as a value, which this check cannot follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
       }
     );
-    // 코드가 아닌 파일(JSON 등)도 설정이 읽으면 보호한다. 그 안은 따라가지 않는다.
     assert.deepEqual(
       [
         ...(
@@ -387,7 +365,6 @@ test("fails on a repository import of a check setting it cannot resolve or follo
       ],
       ["suites.json"]
     );
-    // 저장소 밖 패키지와 기본 모듈은 닫힘 밖이다.
     assert.deepEqual(
       [
         ...(

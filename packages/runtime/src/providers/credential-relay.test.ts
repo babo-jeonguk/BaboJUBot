@@ -18,13 +18,11 @@ import {
   folderMakeMs,
   neverAborted,
 } from "@babojubot/process/test-cleanup";
-import { permissionDenial } from "@babojubot/process/test-support";
+import { loggedCodes, permissionDenial } from "@babojubot/process/test-support";
 import { ownedSpy, ownedStep, testFolders } from "@babojubot/process/testing";
 import { hasErrorCode } from "@babojubot/contracts";
 
-// 인증 중계(#148)를 실제 HTTP로 시험한다. 상류는 이 컴퓨터의 모의 서버이며 받은 요청을 남긴다.
-
-// 상류로 가는 요청(`credential-relay.ts`의 `http.request`)의 연결을 정한 오류로 실패시킨다(connect-failure-support.ts).
+// `credential-relay.ts`가 상류로 여는 연결을 시험이 정한 오류로 실패시킬 수 있게 한다.
 vi.mock("node:http", async (importOriginal) =>
   (await import("./connect-failure-support.ts")).failingHttp(
     await importOriginal(),
@@ -35,10 +33,6 @@ vi.mock("node:http", async (importOriginal) =>
 const owner = testFolders();
 
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders };
-/**
- * 시험이 띄우는 HTTP 서버. 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다(`acquireListener`: 등록한 뒤 만들고 듣고, 듣기 오류는
- * 거절, 정리는 받은 연결을 끊고 닫는다). 서버와 주소를 돌려준다(모듈 목록에 넣었다가 "방금 것"을 다시 찾지 않는다).
- */
 async function listen(handler: http.RequestListener) {
   const server = await acquireListener(
     owner,
@@ -51,7 +45,6 @@ async function listen(handler: http.RequestListener) {
     server,
   };
 }
-/** 서버에 열린 연결 수. */
 const connections = (server: http.Server) =>
   new Promise<number>((resolve, reject) =>
     server.getConnections((error, count) =>
@@ -59,11 +52,9 @@ const connections = (server: http.Server) =>
     )
   );
 
-/** 모의 상류. `/v1/stream`은 첫 조각을 보낸 뒤 닫힐 때까지 열어 둔다. */
 async function upstream() {
   const seen: Seen[] = [];
   const closed: string[] = [];
-  /** 열려 있는 `/v1/stream` 응답(도착 순서). 시험이 조각을 더 보낼 수 있다. */
   const streams: http.ServerResponse[] = [];
   const { url, server } = await listen((req, res) => {
     seen.push({ method: req.method!, url: req.url!, headers: req.headers });
@@ -78,7 +69,6 @@ async function upstream() {
       res.end();
       return;
     }
-    // 상류가 답하기 전에 연결을 끊는다(TCP RST). 프로그램은 아직 답을 기다린다.
     if (req.url?.startsWith("/base/v1/reset")) {
       req.socket.resetAndDestroy();
       return;
@@ -88,7 +78,6 @@ async function upstream() {
       res.end();
       return;
     }
-    // 상류가 받은 인증을 그대로 돌려주는 경우. 중계가 붙인 원본이 프로그램에 돌아가면 안 된다.
     const echoed = String(req.headers.authorization ?? "").replace(
       /^Bearer /,
       ""
@@ -131,7 +120,7 @@ async function upstream() {
     });
     res.end(JSON.stringify({ ok: true }));
   });
-  /** 상류가 받은 연결 수(닫힌 것 포함). */
+  /** 닫힌 연결도 센다. */
   let opened = 0;
   server.on("connection", () => opened++);
   return {
@@ -144,24 +133,21 @@ async function upstream() {
   };
 }
 
-/** 시험 요청마다 붙이는 이름. 중계는 이 header를 그대로 상류에 넘기므로, 상류가 받은 요청이 어느 요청인지 가린다. */
-/** Waiting for the relay to close or reach a connection: a socket event, bounded for a slow runner (#215). */
+/** 중계가 이 header를 그대로 상류에 넘기므로, 상류가 받은 요청이 어느 요청인지 가린다. */
+/** Waiting for the relay to close or reach a connection: a socket event, bounded for a slow runner. */
 const settles = { timeout: 15_000 };
 const requestTag = "x-test-request";
 const tag = (name: string) => ({ [requestTag]: name });
-/** 권한으로 이름 붙인 요청을 보내고 상태만 돌려준다. */
 const statusOf = (url: string, token: string, name: string) =>
   send(url, token, "/v1/messages", tag(name)).then(
     (response) => response.status
   );
-/** 상류가 받은 요청의 이름(도착 순서). */
 const arrived = (seen: readonly Seen[]) =>
   seen.map((request) => String(request.headers[requestTag]));
 
 /**
- * 중계와 모의 상류 사이의 전송 구간. 연결마다 바이트를 그대로 넘기되, 이름이 `parkedTag`인 요청의 연결은 상류에 넘기지 않고
- * 붙잡아 둔다(`parked` 신호가 난다: 이 시험의 소유자 신호라 시험은 보고하는 상한 안에서 기다린다). 중계가 그 연결을 끊어도 `deliver()`로 붙잡아 둔 바이트를 상류에 보낸다:
- * 이미 보낸 요청은 소켓을 끊어도 돌아오지 않고 상류에 늦게 도착할 수 있다.
+ * 이름이 `parkedTag`인 요청의 바이트는 상류에 넘기지 않고 붙잡아 두었다가 `deliver()`로 보낸다.
+ * 이미 보낸 요청은 중계가 소켓을 끊어도 돌아오지 않고 상류에 늦게 도착할 수 있어서다.
  */
 async function holdingTransport(target: string, parkedTag: string) {
   const to = new URL(target);
@@ -183,8 +169,8 @@ async function holdingTransport(target: string, parkedTag: string) {
   const connect = () => track(net.connect(Number(to.port), to.hostname));
   let held = Buffer.alloc(0);
   const parked = owner.signal();
-  // 이 구간이 상류로 연 연결(넘기기, `deliver`)은 listener가 받은 연결이 아니라 그 놓기가 끊지 않는다. 정리 단계로 끊고 닫힘을 확인한다:
-  // listener보다 먼저 맡겨 그 놓기(받은 연결을 끊고 닫음) 뒤에 돈다.
+  // 상류로 연 연결은 listener가 받은 연결이 아니라 그 놓기가 끊지 않는다.
+  // listener보다 먼저 맡겨 그 놓기 뒤에 돈다.
   owner.own(async (deadline) => {
     const closing = [...sockets].map(([socket, closed]) => {
       socket.destroy();
@@ -195,7 +181,6 @@ async function holdingTransport(target: string, parkedTag: string) {
       "the holding transport's upstream connections to close"
     );
   }, "the holding transport's upstream connections");
-  // 소유자가 듣기 시도부터 닫힘까지를 얻는다(듣기를 기다리는 사이 시험이 끝나도 정리가 듣기 시도의 끝을 확인한 뒤 받은 연결을 끊고 닫는다).
   const server = await acquireListener(
     owner,
     () =>
@@ -238,7 +223,6 @@ async function holdingTransport(target: string, parkedTag: string) {
   return {
     url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}${to.pathname}`,
     parked,
-    /** 붙잡아 둔 요청을 새 연결로 상류에 보낸다. 상류의 답은 버린다. */
     deliver: () => {
       const late = connect();
       late.resume();
@@ -309,11 +293,10 @@ const send = (
 
 const scope = (signal = new AbortController().signal) => ({ signal });
 
-/** 중계가 연결을 끊어 읽기가 끊긴 것인가: fetch(undici)의 `TypeError`가 감싼 소켓 오류(`UND_ERR_SOCKET`). */
+/** fetch(undici)는 소켓 끊김을 `TypeError`의 cause(`UND_ERR_SOCKET`)로 감싼다. */
 const cutBySocket = (error: unknown) =>
   error instanceof TypeError && hasErrorCode("UND_ERR_SOCKET")(error.cause);
 
-/** 응답 본문을 끝까지 읽는다. 중계가 끊으면 그때까지 받은 것과 끊김을 돌려준다. */
 async function received(response: Response) {
   const decoder = new TextDecoder();
   const reader = response.body!.getReader();
@@ -331,8 +314,7 @@ async function received(response: Response) {
 }
 
 describe("the credential relay", () => {
-  // 상류에 닿지 못한 연결의 원인은 그 연결이 받은 오류 코드다. 연결 경계에 실제 연결에서 나오지 않는 코드(EHOSTUNREACH)를 넣어
-  // 이 시스템의 포트 상태와 상관없이 본다(#294 외부 리뷰 2회차 STD-2 같은 모양).
+  // 실제 연결에서 나오지 않는 코드(EHOSTUNREACH)를 연결 경계에 넣어 이 시스템의 포트 상태와 상관없이 본다.
   it("answers 502 and leaves why when it cannot reach the upstream", async () => {
     const warned = ownedSpy(owner, () =>
       vi.spyOn(console, "warn")
@@ -363,8 +345,7 @@ describe("the credential relay", () => {
     ]);
   });
 
-  // 상류가 끊은 것은 상류 장애다. 프로그램이 떠나거나 실행이 취소되어 중계가 끊은 것과 같은 오류 코드(ECONNRESET)여도 원인을
-  // 남긴다(#286 항목 4).
+  // 중계가 스스로 끊은 것과 같은 오류 코드(ECONNRESET)여도 상류가 끊은 것은 상류 장애로 원인을 남긴다.
   it("answers 502 and leaves why when the upstream resets the connection while the program still waits", async () => {
     const warned = ownedSpy(owner, () =>
       vi.spyOn(console, "warn")
@@ -395,20 +376,18 @@ describe("the credential relay", () => {
       (async () => {
         for (;;) if ((await reader.read()).done) return "ended";
       })()
-    ).rejects.toThrow();
+    ).rejects.toSatisfy(cutBySocket);
     expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
       "[provider] an upstream answer broke off in the credential relay (ECONNRESET)",
     ]);
   });
 
-  // 답 중간에 HTTP 형식이 깨지면 상류 요청이 그 원인(파서 오류)을 알린다. 뒤따르는 연결 끊김(ECONNRESET)으로 바꿔 남기지 않는다
-  // (#286 병합분 항목 11).
+  // 뒤따르는 연결 끊김(ECONNRESET)으로 파서 오류를 바꿔 남기지 않는다.
   it("leaves the parser's cause once when the upstream's answer turns malformed mid-way", async () => {
     const warned = ownedSpy(owner, () =>
       vi.spyOn(console, "warn")
     ).mockImplementation(() => {});
     const answering: net.Socket[] = [];
-    // 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다.
     const malformed = await acquireListener(
       owner,
       () =>
@@ -436,19 +415,17 @@ describe("the credential relay", () => {
       (async () => {
         for (;;) if ((await reader.read()).done) return "ended";
       })()
-    ).rejects.toThrow();
+    ).rejects.toSatisfy(cutBySocket);
     expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
       "[provider] an upstream answer broke off in the credential relay (HPE_INVALID_CHUNK_SIZE)",
     ]);
   });
 
-  // 상류가 넘길 답 없이 요청을 닫으면(요청하지 않은 101 Switching Protocols 등) 그 끝도 알린다. 프로그램에는 502로 답한다
-  // (#296 외부 리뷰 1회차 SPEC-1). 어떤 이유로 닫혔든 같은 끝이다.
+  // 넘길 답 없이 닫힌 요청의 예로 요청하지 않은 101 Switching Protocols를 쓴다. 어떤 이유로 닫혔든 같은 끝이다.
   it("answers 502 and leaves why when the upstream closes the request without an answer", async () => {
     const warned = ownedSpy(owner, () =>
       vi.spyOn(console, "warn")
     ).mockImplementation(() => {});
-    // 이 파일의 소유자가 듣기 시도부터 닫힘까지를 얻는다(받은 연결은 그 놓기가 끊는다).
     const switching = await acquireListener(
       owner,
       () =>
@@ -466,7 +443,6 @@ describe("the credential relay", () => {
     const { relay, url } = await setup({
       through: async (up) => `http://127.0.0.1:${port}${new URL(up).pathname}`,
     });
-    // 요청은 소유자가 얻는다: 상한을 넘겨도 정리가 그 끝을 확인하고, 그 뒤의 실패를 알린다.
     const response = await ownedStep(
       owner,
       "the relay's answer",
@@ -482,7 +458,6 @@ describe("the credential relay", () => {
     ]);
   });
 
-  // 중계가 스스로 상류 요청을 끊은 것(프로그램이 떠남·실행 취소)은 답이다. 상류 장애로 남기지 않는다.
   it("leaves no upstream failure when it cuts the upstream itself, because the program hung up or the run was cancelled", async () => {
     const warned = ownedSpy(owner, () =>
       vi.spyOn(console, "warn")
@@ -532,7 +507,7 @@ describe("the credential relay", () => {
       host: "attacker.invalid",
       "x-forwarded-host": "attacker.invalid",
       "anthropic-beta": "oauth-2025-04-20",
-      // #149의 실행 시도 중계가 덧붙이는 내부 신원. 상류로 내보내지 않는다.
+      // 실행 시도 중계가 덧붙이는 내부 신원이다. 상류로 내보내지 않는다.
       "x-babojubot-relay-organization": "organization-id",
       "x-babojubot-relay-run": "run-id",
     });
@@ -597,7 +572,7 @@ describe("the credential relay", () => {
       (async () => {
         for (;;) if ((await reader.read()).done) return "ended";
       })()
-    ).rejects.toThrow();
+    ).rejects.toSatisfy(cutBySocket);
     expect((await send(url, grant.token)).status).toBe(401);
     expect(up.seen).toHaveLength(1);
     await expect.poll(() => up.closed, settles).toEqual(["/base/v1/stream"]);
@@ -724,7 +699,6 @@ describe("the credential relay", () => {
     expect(relay.failed()).toBe(true);
     expect(two.failed.aborted).toBe(true);
     expect((await send(url, two.token, "/v1/messages")).status).toBe(401);
-    // 같은 로그인이 다시 읽혀도 풀지 않는다. 사용자가 로그인을 고쳐야 풀린다.
     await relay.recover();
     expect(relay.failed()).toBe(true);
     login = "new-login";
@@ -736,8 +710,7 @@ describe("the credential relay", () => {
   });
 
   it("does not reach the upstream for a request whose program hung up while the credential was being read", async () => {
-    // 원본 읽기는 이 시험의 소유자 gate에 붙잡힌다(본문이 열지 못하고 실패해도 정리의 첫 동기 단계가 연다). 멈춤 신호는 받지 않는다:
-    // 프로그램이 끊어도 읽기는 이어진다는 장면이다. 읽기에 들어오면 소유자 신호가 난다.
+    // 멈춤 신호는 받지 않는다: 프로그램이 끊어도 원본 읽기는 이어지는 장면이다.
     const reading = owner.gate();
     const startedReading = owner.signal();
     const { up, relay, url, server } = await setup({
@@ -792,7 +765,6 @@ describe("the credential relay", () => {
     expect(notified).toEqual([true]);
     expect(one.failed.aborted).toBe(true);
     expect(two.failed.aborted).toBe(true);
-    // 프로그램이 스스로 다시 시도해도 거둔 권한으로는 상류에 닿지 못한다.
     expect((await send(url, two.token)).status).toBe(401);
     expect(() => relay.grant(scope())).toThrow();
     await relay.recover();
@@ -805,10 +777,10 @@ describe("the credential relay", () => {
   });
 });
 
-describe("the credential relay's per-connection differences (#148)", () => {
+describe("the credential relay's per-connection differences", () => {
   /**
-   * Codex처럼 원본이 여러 값을 담은 문서인 연결. 상류에 붙이는 값 중 비밀은 접근 토큰뿐이고, 계정 ID는 비밀이 아니다.
-   * OpenCode처럼 경로마다 상류 경로·인증 header가 다르고, 무료 모델처럼 원본 없이 고정 값만 붙이는 경로도 있다.
+   * Codex처럼 원본이 여러 값을 담은 문서다. 그중 비밀은 접근 토큰뿐이고 계정 ID는 비밀이 아니다.
+   * OpenCode처럼 경로마다 상류 경로·인증 header가 다르고, 원본 없이 고정 값만 붙이는 무료 모델 경로도 있다.
    */
   const documentProfile = (url: string): RelayProfile => ({
     upstream: url,
@@ -1002,13 +974,12 @@ describe("the credential relay's per-connection differences (#148)", () => {
     expect(relay.failed()).toBe(false);
     expect(grant.failed.aborted).toBe(false);
     expect(reads()).toBe(0);
-    // 실행이 끝나면 고정 값 경로도 거부한다.
     grant.revoke();
     expect((await send(url, grant.token, "/free/responses")).status).toBe(401);
     expect(up.seen).toHaveLength(2);
   });
 
-  // 고정 값 경로는 거르개 없이 상류 답을 그대로 넘긴다. 상류 끊김 하나는 원인 하나로 남는다(#290 3회차 SPEC-5).
+  // 고정 값 경로는 거르개 없이 상류 답을 그대로 넘긴다.
   it("leaves why once when the upstream resets an answer it was streaming on a fixed-value route", async () => {
     const warned = ownedSpy(owner, () =>
       vi.spyOn(console, "warn")
@@ -1027,7 +998,7 @@ describe("the credential relay's per-connection differences (#148)", () => {
       (async () => {
         for (;;) if ((await reader.read()).done) return "ended";
       })()
-    ).rejects.toThrow();
+    ).rejects.toSatisfy(cutBySocket);
     expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
       "[provider] an upstream answer broke off in the credential relay (ECONNRESET)",
     ]);
@@ -1074,7 +1045,7 @@ describe("the credential relay's per-connection differences (#148)", () => {
   });
 });
 
-describe("the credential relay and the run identity the #149 relay adds (#148)", () => {
+describe("the credential relay and the run identity the Relay adds", () => {
   const identity = (organization: string, run: string) => ({
     [relayIdentityHeaders.organization]: organization,
     [relayIdentityHeaders.run]: run,
@@ -1097,7 +1068,6 @@ describe("the credential relay and the run identity the #149 relay adds (#148)",
       ).toBe(401);
     expect(reads()).toBe(0);
     expect(up.seen).toHaveLength(0);
-    // 같은 실행 시도의 중계로 온 요청은 받고, 신원 header는 상류에 넘기지 않는다.
     const response = await send(
       url,
       grant.token,
@@ -1127,11 +1097,8 @@ describe("the credential relay and the run identity the #149 relay adds (#148)",
   });
 });
 
-describe("the credential relay with runs that overlap (#148)", () => {
-  /**
-   * 원본 읽기를 하나씩 이 시험의 소유자 gate에 붙잡아 둔다(본문이 열지 못하고 실패해도 정리의 첫 동기 단계가 연다). 읽기마다 소유자
-   * 신호가 나고 `started(n)`이 그것을 보고하는 상한 안에서 기다린다. `release(n)`으로 그 읽기를 끝낸다.
-   */
+describe("the credential relay with runs that overlap", () => {
+  /** 원본 읽기를 하나씩 소유자 gate에 붙잡아 두고 `release(n)`으로 그 읽기를 끝낸다. */
   function heldReads(count: number, login = "real-account-secret") {
     const holds = Array.from({ length: count }, () => owner.gate());
     const starts = Array.from({ length: count }, () => owner.signal());
@@ -1153,9 +1120,9 @@ describe("the credential relay with runs that overlap (#148)", () => {
       for (;;) if ((await reader.read()).done) return "ended";
     })();
   /**
-   * 재시도가 상류에 닿지 않았다는 판정의 관찰 시점. 재시도에 대한 답을 받았다고 중계가 그 재시도로 상류에 보낼 일을 끝낸 것은 아니다
-   * (답을 먼저 보내고 상류로 보내는 잘못된 구현). 로그인을 바꿔 복구한 뒤 새 권한으로 보낸 확인 요청(`probe`)이 상류의 답까지 받은
-   * 다음에 상류 기록을 본다. 중계가 확인 요청보다 먼저 시작한 전송은 그 사이에 상류에 닿는다. 그보다 더 미룬 전송은 유한한 시험으로 배제할 수 없다.
+   * 재시도에 답했다고 중계가 그 재시도를 상류에 보내지 않았다고 볼 수 없다(답을 먼저 보내고 상류로 보내는 잘못된 구현).
+   * 새 로그인으로 보낸 확인 요청이 상류의 답까지 받은 다음에 본다: 그보다 먼저 시작한 전송은 그 사이에 상류에 닿는다.
+   * 그보다 더 미룬 전송은 유한한 시험으로 배제할 수 없다.
    */
   async function probeAfterNewLogin(
     relay: ReturnType<typeof createCredentialRelay>,
@@ -1186,7 +1153,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
     cancel.abort();
     held.release(0);
     expect(await request).not.toBe(200);
-    // 판정 시점은 위 시험과 같이 확인 요청이 상류의 답까지 받은 다음이다.
+    // 확인 요청이 상류의 답까지 받은 다음에 판정한다: 중계가 그보다 먼저 시작한 전송은 그 사이에 상류에 닿는다.
     expect(await statusOf(url, relay.grant(scope()).token, "probe")).toBe(200);
     expect(arrived(up.seen)).toEqual(["probe"]);
     expect(up.opened()).toBe(1);
@@ -1203,8 +1170,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
     await streamA.read();
     await streamB.read();
     cancelA.abort();
-    await expect(cutOff(streamA)).rejects.toThrow();
-    // B의 stream은 그대로 이어진다: 상류가 더 보낸 조각이 B에 닿는다.
+    await expect(cutOff(streamA)).rejects.toSatisfy(cutBySocket);
     up.streams[1]!.write("data: after\n\n");
     expect(new TextDecoder().decode((await streamB.read()).value)).toBe(
       "data: after\n\n"
@@ -1227,7 +1193,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
     ).body!.getReader();
     await stream.read();
     expect((await send(url, rejected.token, "/v1/rejected")).status).toBe(503);
-    await expect(cutOff(stream)).rejects.toThrow();
+    await expect(cutOff(stream)).rejects.toSatisfy(cutBySocket);
     expect(streaming.failed.aborted).toBe(true);
     expect(rejected.failed.aborted).toBe(true);
     const before = up.seen.length;
@@ -1268,14 +1234,12 @@ describe("the credential relay with runs that overlap (#148)", () => {
         (await send(url, grant.token, "/v1/messages", tag(`retry-${n}`))).status
       ).toBe(401);
     expect(() => relay.grant(scope())).toThrow();
-    // 같은 로그인으로는 풀리지 않는다.
     await relay.recover();
     expect(relay.failed()).toBe(true);
     await probeAfterNewLogin(relay, url, () => {
       login = "new-login";
     });
     // 처음 보낸 요청은 중계가 끊기 전에 이미 상류로 나갔을 수 있어 늦게 도착할 수 있다(아래 시험이 그 순서를 강제한다).
-    // 상류가 받은 요청은 처음 보낸 것과 확인 요청뿐이고, 실패 뒤의 재시도는 하나도 없다.
     const initials = grants.map((_, n) => `initial-${n}`);
     const reached = arrived(up.seen).filter((name) => name !== "probe");
     for (const name of reached) expect(initials).toContain(name);
@@ -1284,7 +1248,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
   });
 
   it(
-    "a run's first request that reaches the upstream only after the login was rejected is not a retry: every run's retry is refused and none reaches the upstream (#184)",
+    "a run's first request that reaches the upstream only after the login was rejected is not a retry: every run's retry is refused and none reaches the upstream",
     async () => {
       // A와 B가 같은 원본을 쓴다. B의 요청은 중계가 상류로 보냈지만 전송 구간에 붙잡혀 있다. 그 사이 A의 요청이 거부돼 연결이 실패하고
       // 중계는 B의 요청을 끊는다. 이미 보낸 B의 바이트는 실패 확정과 재시도가 끝난 뒤에야 상류에 도착한다.
@@ -1318,7 +1282,6 @@ describe("the credential relay with runs that overlap (#148)", () => {
       await transport.parked.arrived(waitMs, "B's request was not parked");
       held.release(0);
       expect((await first).status).toBe(503);
-      // 중계가 실패를 확정하며 B의 진행 중 요청을 끊는다.
       expect(await second).toBe("cut");
 
       expect(relay.failed()).toBe(true);
@@ -1331,13 +1294,11 @@ describe("the credential relay with runs that overlap (#148)", () => {
 
       transport.deliver();
       await expect.poll(() => arrived(up.seen), settles).toContain("initial-b");
-      // 늦게 도착한 B의 첫 요청 뒤에도 재시도는 여전히 거부된다.
       expect(await statusOf(url, a.token, "retry-a-again")).toBe(401);
       expect(await statusOf(url, b.token, "retry-b-again")).toBe(401);
       await probeAfterNewLogin(relay, url, () => {
         login = "new-login";
       });
-      // 상류가 받은 것은 두 실행의 첫 요청과 확인 요청뿐이다. 어느 재시도도 닿지 않았다.
       expect(arrived(up.seen)).toEqual(["initial-a", "initial-b", "probe"]);
       // 차례로 도는 보고하는 기다림: 두 읽기의 시작과 B의 붙잡힘(`waitMs` 셋), 늦게 도착한 B의 기록(`settles`).
     },
@@ -1345,7 +1306,6 @@ describe("the credential relay with runs that overlap (#148)", () => {
   );
 
   it("a request still reading the credential when another run's login is rejected does not reach the upstream", async () => {
-    // 두 실행이 같은 원본을 쓴다. B가 원본을 읽는 동안 A의 요청이 거부되면, B의 요청은 거둔 권한으로 상류에 가지 않는다.
     const held = heldReads(2, "expired-login");
     const { up, relay, url } = await setup({ credential: held.credential });
     const a = relay.grant(scope());
@@ -1373,8 +1333,7 @@ describe("the credential relay with runs that overlap (#148)", () => {
 });
 
 describe("login residue in an organization's product folder", () => {
-  // 남음·없음·확인하지 못함을 따로 돌려준다. 확인하지 못한 것을 "남은 로그인"으로 접으면 판정(격리 실행을 시작하지 않음)은
-  // 같아도 사용자가 보는 이유가 틀린다(#286).
+  // 확인하지 못한 것을 "남은 로그인"으로 접으면 판정(격리 실행을 시작하지 않음)은 같아도 사용자가 보는 이유가 틀린다.
   it("tells a login left as a file, folder or foreign link from none, and from a place it cannot look into", async () => {
     const root = await owner.within(
       owner.make("babojubot-relay-"),
@@ -1408,7 +1367,7 @@ describe("login residue in an organization's product folder", () => {
     expect(
       await credentialResidue(root, ["auth.json", "config/.credentials.json"])
     ).toEqual({ state: "left" });
-    // 상위 칸이 폴더가 아니면(파일·FIFO) 그 안을 확인할 수 없다. 없는 것도 남은 것도 아니다(#280 리뷰 1회차 STD-1).
+    // 상위 칸이 폴더가 아니면(파일·FIFO) 그 안을 확인할 수 없다. 없는 것도 남은 것도 아니다.
     await writeFile(path.join(root, "file"), "");
     expect(await credentialResidue(root, ["file/auth.json"], login)).toEqual({
       state: "unverified",
@@ -1437,7 +1396,7 @@ describe("login residue in an organization's product folder", () => {
       expect(
         await credentialResidue(root, ["locked/auth.json"], login)
       ).toEqual({ state: "unverified", reason: "unreadable" });
-      expect(warned).toHaveBeenCalledWith(expect.stringContaining("(EACCES)"));
+      expect(loggedCodes(warned.mock.calls)).toEqual(["EACCES"]);
     }
   );
 });

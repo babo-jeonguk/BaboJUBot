@@ -37,15 +37,6 @@ import {
   type ToolWrite,
 } from "./tool-calls.ts";
 
-// 결과 제출과 사용자의 결과 검토 결정의 저장. 단계 전이는 모두 조직 행 잠금 아래에서 단계를 다시 확인하고,
-// 결정은 `pending`인 제출에만 조건부로 적용해 한 번만 일어난다. 제출·결정과 그 효과(단계·근거 산출물·Lead 깨우기·Event)는
-// 같은 transaction에 저장하고, 알림과 실행 시도 촉진만 commit 뒤에 한다.
-
-/**
- * Lead의 결과 제출. 근거 산출물이 모두 이 조직의 산출물이어야 하며(다른 조직의 것과 없는 것은 같은 `not_found`),
- * 지금 조직의 목표·완료 기준을 검토 기준으로 고정해 저장하고 조직을 결과 검토 중으로 넘긴다.
- * 수정 요청 뒤의 재제출이면 직전 제출을 가리킨다.
- */
 export function submitResult(
   db: Database,
   run: ActiveRunRef,
@@ -106,14 +97,6 @@ export function submitResult(
 export type ResultDecisionRefusal =
   "already_decided" | "organization_closed" | "not_found";
 
-/**
- * 사용자의 결과 검토 제어 명령(수정 요청·최종 완료). 조직 행을 잠근 뒤 결정을 기다리는 제출에만 조건부로 결정을 적용하고,
- * 단계·(수정 요청이면) Lead 깨우기·Event를 같은 transaction에 저장한다. 이미 결정한 제출은 같은 결정이라도
- * 다시 적용하지 않는다(재제출 뒤 옛 제출에 대한 결정도 여기서 거부된다). 다른 조직의 제출과 없는 제출은 같은 `not_found`다.
- * 일시정지 중이면 조직을 재개하며 결정하고(최종 완료는 곧바로 완료), 최종 완료·중단 조직(contracts `isClosedStage`)에서는 `organization_closed`다.
- * commit 뒤에는 재개·결정 Event 순서로 알리고, 재개했으면 그 조직의 대기 깨우기를 다시 처리한 뒤 수정 요청이면 Lead를 깨운다.
- * 최종 완료 뒤에는 남은 깨우기가 있어도 admission이 실행 시도를 시작하지 않는다.
- */
 export async function decideResult(
   db: Database,
   organizationId: string,
@@ -180,9 +163,6 @@ export async function decideResult(
   });
 }
 
-// ---------- Surface 조회 ----------
-
-/** 조직의 결과 제출. 최근 것부터. */
 export async function listResultSubmissions(
   db: Database,
   organizationId: string
@@ -196,7 +176,6 @@ export async function listResultSubmissions(
   return rows.map(toResultSubmissionSummary);
 }
 
-/** 결과 제출 상세. 다른 조직의 제출과 없는 제출을 구별하지 않는다. */
 export async function findResultSubmission(
   db: Database,
   organizationId: string,
@@ -205,8 +184,6 @@ export async function findResultSubmission(
   if (!isUuid(organizationId) || !isUuid(submissionId)) return undefined;
   return selectSubmission(db, organizationId, submissionId);
 }
-
-// ---------- 내부 ----------
 
 async function selectSubmission(
   db: Executor,
@@ -243,7 +220,7 @@ async function selectSubmission(
   return toResultSubmission(row, evidence.map(withIsoTime));
 }
 
-/** 이 조직의 산출물 요약을 주어진 ID 순서대로. 다른 조직의 것과 없는 것은 빠진다. */
+/** 다른 조직의 것과 없는 것은 빠진다. */
 async function selectArtifactSummaries(
   db: Executor,
   organizationId: string,

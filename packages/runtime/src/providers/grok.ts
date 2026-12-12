@@ -16,13 +16,6 @@ import {
 } from "./host-cli.ts";
 import { runAcpSession } from "./acp-session.ts";
 
-/**
- * Grok Build CLI의 ACP(`grok agent --no-leader stdio`). 로그인은 이 컴퓨터의 `grok login`(grok.com, `~/.grok`)이다.
- * 제품 폴더로 HOME을 바꾸면 `~/.grok`의 로그인이 보이지 않으므로 사용자 HOME을 그대로 쓴다.
- * 실제 프로그램을 띄우는 연결(`isolatable: true`)이지만 인증 중계가 아직 없으므로,
- * 격리 실행 스위치가 꺼져 있을 때만 이 컴퓨터에서 돌고 격리 실행 스위치를 켜면 fail-closed로 거부한다.
- * 조직 도구 토큰은 ACP 세션 인자로만 넘기고 `~/.grok`와 작업 폴더에는 쓰지 않는다.
- */
 export function createGrokProvider(options: {
   dataDir: string;
   command?: readonly [string, ...string[]];
@@ -44,7 +37,6 @@ export function createGrokProvider(options: {
     capabilities: {
       steer: false,
       resume: true,
-      // 매 실행의 첫 입력에 지침을 다시 붙인다. 세션을 이어 가도 같다.
       reinjectInstructionsOnResume: true,
       usageTokens: false,
       usageCost: false,

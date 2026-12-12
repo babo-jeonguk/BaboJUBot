@@ -29,7 +29,6 @@ export const control = (
   emit,
 });
 
-/** 이 시험들이 쓰는 CLI 연결. 만든 연결은 시험 정리가 실행을 맡는다(`providerOwnership(folders).owning`). */
 export const cliAdapters = (
   providers: ReturnType<typeof providerOwnership>
 ) => ({
@@ -62,10 +61,7 @@ export const cliAdapters = (
   ),
 });
 
-/**
- * 로그인이 든 CLI 홈. 시험의 폴더 정리(`make`)가 만들기를 시작 순간 맡으므로, 시험이 만들기 도중 끝나도 정리가 그 끝을 확인한 뒤
- * 지운다.
- */
+/** 폴더 정리(`make`)가 만들기를 시작 순간 맡으므로, 시험이 만들기 도중 끝나도 정리가 그 끝을 확인한 뒤 지운다. */
 export async function createCliHome(
   folders: Pick<ResourceOwner, "make" | "within">
 ): Promise<string> {

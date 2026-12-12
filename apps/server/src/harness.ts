@@ -20,28 +20,22 @@ import {
 } from "@babojubot/core";
 import { z } from "zod";
 
-/** 저장소의 하네스 라이브러리. 사용자가 고치는 원본이며, 요청마다 읽어 그때 내용을 사본·승인 대상으로 고정한다. */
+/** 사용자가 고치는 원본이며, 요청마다 읽어 그때 내용을 사본·승인 대상으로 고정한다. */
 export const defaultHarnessDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../harness"
 );
 
-/** Lead가 조직 생성 때 사본을 받는 하네스 Role. */
 export const leadHarnessRole = "lead";
 
 const roleManifestSchema = z.strictObject({
   label: z.string().trim().min(1),
   agent: agentRoleSchema,
   skills: z.array(harnessNameSchema),
-  /** 이 Role의 에이전트가 받는 기본 heartbeat 간격(분). 사용자가 에이전트마다 조정한다. */
   heartbeatMinutes: heartbeatIntervalSchema.default(defaultHeartbeatMinutes),
 });
 
-/**
- * 하네스 라이브러리를 읽는다. 구조는 `roles/<name>/{role.json,AGENTS.md,SOUL.md}`,
- * `skills/<name>/SKILL.md`, `templates/<name>/template.json`이다. 이름은 Agent Skills name 규칙을 따르고,
- * 파일은 UTF-8이어야 한다. 하나라도 어긋나면 무엇이 틀렸는지 담아 실패한다.
- */
+/** 구조는 `roles/<name>/{role.json,AGENTS.md,SOUL.md}`, `skills/<name>/SKILL.md`, `templates/<name>/template.json`이다. */
 export async function loadHarnessLibrary(
   dir: string
 ): Promise<HarnessLibraryContents> {
@@ -126,7 +120,6 @@ export async function loadHarnessLibrary(
   return { roles, templates };
 }
 
-/** Lead가 보는 라이브러리 목록. 파일 내용은 담지 않는다. */
 export function listHarnessLibrary(
   contents: HarnessLibraryContents
 ): HarnessLibrary {
@@ -143,7 +136,6 @@ export function listHarnessLibrary(
   };
 }
 
-/** 새 Lead가 받을 Role·Soul(·Skill) 원본과 기본 heartbeat 간격. 라이브러리에 Lead Role이 없으면 조직을 만들지 않는다. */
 export function leadRoleOf(contents: HarnessLibraryContents): AgentRoleSource {
   const role = contents.roles.get(leadHarnessRole);
   if (!role || role.agent !== "lead")

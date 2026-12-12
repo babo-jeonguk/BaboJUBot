@@ -18,7 +18,6 @@ test("the owner watches tasks appear and complete live, reads the self-report an
     pageLoad
   );
 
-  // 승인하면 가짜 Lead가 작업자마다 작업을 맡기고, 작업자가 완료한다. 새로고침 없이 목록에 보인다.
   await page.request.post(
     `/api/organizations/${org.id}/approvals/${approvalId}/decision`,
     { data: { decision: "approve" } }
@@ -33,7 +32,6 @@ test("the owner watches tasks appear and complete live, reads the self-report an
   await expect(rows.nth(1)).toContainText("담당 연구원 2");
   await expect(rows.nth(0).getByTestId("task-status")).toHaveText("완료", runs);
 
-  // 작업 상세: 자기 보고 요약, 산출물, 작업자가 만들어 연결한 연구 노드.
   await rows.nth(0).click();
   await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]{36}$/);
   const taskUrl = page.url();
@@ -49,7 +47,6 @@ test("the owner watches tasks appear and complete live, reads the self-report an
     page.getByRole("region", { name: "연결된 연구 노드" })
   ).toContainText("연구 문제 · 제안됨");
 
-  // 댓글은 담당자를 깨우고, 작업자의 답 댓글이 새로고침 없이 thread에 붙는다. 작업은 완료 그대로다.
   const comments = page.getByRole("region", { name: "댓글" });
   await comments.getByLabel("작업 댓글").fill("근거를 보강해 주세요");
   await comments.getByRole("button", { name: "댓글 달기" }).click();
@@ -69,7 +66,6 @@ test("the owner watches tasks appear and complete live, reads the self-report an
     "완료"
   );
 
-  // 저장을 확인하지 못한 댓글은 입력을 지우지 않는다.
   await page.route(`**/api/organizations/${org.id}/tasks/*/comments`, (route) =>
     route.fulfill({ status: 500, body: "{}" })
   );
@@ -81,11 +77,9 @@ test("the owner watches tasks appear and complete live, reads the self-report an
   await expect(comments.getByLabel("작업 댓글")).toHaveValue("저장 안 될 댓글");
   await page.unrouteAll({ behavior: "wait" });
 
-  // 산출물 단건 보기와 원 작업 복귀.
   const artifacts = page.getByRole("region", { name: "산출물" });
   await artifacts.getByRole("link", { name: /연구 문제 정리 1 메모/ }).click();
   await expect(page).toHaveURL(/\/artifacts\/[0-9a-f-]{36}$/);
-  // Markdown 산출물은 기호가 아니라 제목·목록으로 보인다.
   const content = page.getByTestId("artifact-content");
   await expect(
     content.getByRole("heading", { name: "연구 문제 정리 1 메모" })
@@ -102,7 +96,6 @@ test("the owner watches tasks appear and complete live, reads the self-report an
     .click();
   await expect(page).toHaveURL(taskUrl);
 
-  // 좁은 화면에서도 댓글 입력에 닿는다.
   await page.setViewportSize({ width: 390, height: 844 });
   await comments.getByLabel("작업 댓글").scrollIntoViewIfNeeded();
   await expect(comments.getByLabel("작업 댓글")).toBeInViewport();
@@ -116,7 +109,7 @@ test("shows a missing task or artifact as not found", async ({ page }) => {
     data: { name: "없는 작업 조직", ...goalInput },
   });
   const org = (await created.json()) as { id: string };
-  // 서버가 404로 답했는지 보고, 새로 연 화면이 그것을 처음 그리기까지는 화면 로드 상한으로 기다린다(#215).
+  // 서버가 404로 답했는지 보고, 새로 연 화면이 그것을 처음 그리기까지는 화면 로드 상한으로 기다린다.
   const notFound = async (kind: "tasks" | "artifacts", text: string) => {
     const id = crypto.randomUUID();
     const answered = awaitedLater(

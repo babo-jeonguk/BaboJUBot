@@ -2,8 +2,12 @@ import { writeFile } from "node:fs/promises";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { waitForPostmaster, type ObservedChild } from "./postmaster.ts";
-import { testFolders } from "@babojubot/process/testing";
+import {
+  PostmasterWaitFailure,
+  waitForPostmaster,
+  type ObservedChild,
+} from "./postmaster.ts";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import { workspaceFolderMs } from "./support.ts";
 
 // Postgres는 시작·종료 중에 pid 파일을 쓰고 지운다. 확인과 읽기 사이에 파일이 사라져도 준비 관찰을 이어가고,
@@ -58,16 +62,22 @@ it("keeps waiting while the pid file is missing, empty, or still initdb's", asyn
 it("fails with the read error when the pid file cannot be read for another reason", async () => {
   const file = await pidFile();
   await writeFile(file, "1\n");
+  const denied = Object.assign(new Error("permission denied"), {
+    code: "EACCES",
+  });
   await expect(
     waitForPostmaster(running(), file, {
       timeoutMs: 5_000,
       read: () => {
-        throw Object.assign(new Error("permission denied"), {
-          code: "EACCES",
-        });
+        throw denied;
       },
     })
-  ).rejects.toThrow(/could not read .*postmaster\.pid.*EACCES/s);
+  ).rejects.toEqual(
+    failureOf(PostmasterWaitFailure, {
+      detail: { code: "PID_UNREADABLE", file },
+      cause: sameAs(denied),
+    })
+  );
 });
 
 it("fails when the server ends before Postgres starts", async () => {
@@ -78,12 +88,25 @@ it("fails when the server ends before Postgres starts", async () => {
       file,
       { timeoutMs: 5_000 }
     )
-  ).rejects.toThrow(/server ended before Postgres started.*code 1.*boom/s);
+  ).rejects.toEqual(
+    failureOf(PostmasterWaitFailure, {
+      detail: {
+        code: "SERVER_ENDED",
+        exitCode: 1,
+        signal: null,
+        stderr: "boom",
+      },
+    })
+  );
 });
 
 it("fails at the deadline when Postgres never writes its pid", async () => {
   const file = await pidFile();
   await expect(
     waitForPostmaster(running("still starting"), file, { timeoutMs: 100 })
-  ).rejects.toThrow(/Postgres did not start in 100ms: still starting/);
+  ).rejects.toEqual(
+    failureOf(PostmasterWaitFailure, {
+      detail: { code: "NOT_READY", ms: 100, stderr: "still starting" },
+    })
+  );
 });

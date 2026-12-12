@@ -64,6 +64,6 @@ CREATE UNIQUE INDEX "inbox_states_result_submission_unique" ON "inbox_states" US
 CREATE UNIQUE INDEX "inbox_states_run_unique" ON "inbox_states" USING btree ("run_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "notification_outbox_event_unique" ON "notification_outbox" USING btree ("event_id");--> statement-breakpoint
 CREATE INDEX "notification_outbox_due_idx" ON "notification_outbox" USING btree ("seq") WHERE "notification_outbox"."sent_at" is null;--> statement-breakpoint
--- 이 판 전에 실패한 실행 시도는 Inbox에 읽음으로 남긴다(주의 수를 늘리지 않음). 지난 사건의 알림은 소급해 보내지 않는다.
+-- 지난 실패는 Inbox에 읽음으로 넣어 주의 수를 늘리지 않고, 지난 사건의 알림은 소급해 보내지 않는다.
 INSERT INTO "inbox_states" ("organization_id", "kind", "run_id", "read")
 SELECT "organization_id", 'run_failure', "id", true FROM "runs" WHERE "status" = 'failed';

@@ -1,9 +1,4 @@
-// node:test 묶음을 `node --test`와 같게 돌린다(파일마다 프로세스, 동시 실행 수는 CPU 수 - 1, 사람이 읽는 spec 보고).
-// 묶음의 파일은 묶음 정의(scripts/test-suites.ts)에서 온다. CI가 BABOJUBOT_TEST_REPORTS에 폴더를 주면 그 폴더의 `<이름>.json`에 시험마다
-// 파일·이름·상태를 남긴다. 모양은 Vitest JSON 보고서(Jest 호환)와 같아 scripts/check-test-reports.mjs가 두 실행기의 보고서를 같이
-// 판정한다. node:test는 시험이 모두 건너뛰어져도 0으로 끝나므로 실행 수는 그 검사기가 본다. CI가 보고서를 필수로 했는데 폴더가
-// 없거나 이미 판정한 폴더면 돌리지 않고 실패한다(reportFolder).
-// 사용: node scripts/run-node-tests.mjs <묶음>
+// 보고서 모양은 Vitest JSON 보고서(Jest 호환)와 같아 scripts/check-test-reports.mjs가 두 실행기의 보고서를 같이 판정한다.
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { run } from "node:test";
@@ -13,22 +8,19 @@ import { reportFolder, suiteNamed } from "./test-suites.ts";
 import { afterOutput } from "./exit-after-output.ts";
 
 /**
- * 시험 파일을 `name` 묶음으로 돌리고 보고 폴더가 있으면 보고서를 남긴다. 실패하면 process.exitCode를 1로 둔다. 묶음 정의에 없는
- * 시험 입력(scripts/fixtures)을 돌리는 시험도 이 함수를 쓴다.
+ * 묶음 정의에 없는 시험 입력(scripts/fixtures)을 돌리는 시험도 쓰므로 파일을 따로 받는다.
  * @param {string} name
  * @param {string[]} files
  */
 export function runNodeTests(name, files) {
   const folder = reportFolder(name);
-  /** 파일별 시험 결과. 묶음(describe)은 세지 않는다. */
   const byFile = new Map();
-  /** 파일별로 지금 열려 있는 묶음 이름(nesting 깊이 순). */
   const suites = new Map();
   const openSuites = (file) => {
     if (!suites.has(file)) suites.set(file, []);
     return suites.get(file);
   };
-  /** node:test의 skip·todo 표시(이유 문자열 또는 true)가 붙었는가. */
+  /** node:test의 skip·todo 표시는 이유 문자열 또는 true다. */
   const marked = (flag) => flag !== undefined && flag !== false;
   const record = (data, failed) => {
     const open = openSuites(data.file);

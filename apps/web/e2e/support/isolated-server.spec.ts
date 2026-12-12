@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { expect } from "@playwright/test";
+import { detailOf, expect } from "./failure-of.ts";
 import {
   awaitedLater,
   folderRemoveMs,
@@ -8,16 +8,18 @@ import {
   withOwner,
 } from "@babojubot/process/test-cleanup";
 import { outerMarginMs, within } from "@babojubot/process/test-support";
-import { startIsolatedServer } from "./isolated-server.ts";
+import { ClockSetFailure, startIsolatedServer } from "./isolated-server.ts";
 import { goalInput, leadRun } from "./organization.ts";
 import { test } from "./owner.ts";
-import { alive, exitWaitMs, serverScopeMs } from "./server-process.ts";
+import {
+  alive,
+  exitWaitMs,
+  serverScopeMs,
+  ServerProcessFailure,
+} from "./server-process.ts";
 
-// 모든 OS(Windows 포함)에서 같은 멈춤 경로(부모의 멈춤 메시지)로 확인한다. fixture가 쓰는 소유자 범위(`withOwner`)를 시험이 직접 열어,
-// 시험 중간의 멈춤(`end`)과 범위의 정리가 지운 폴더를 본다. 범위 실행은 시험의 소유자(시한 없는 fixture)가 스스로 끝나는 일로 얻는다:
-// 본문이 시한을 넘겨도 fixture의 정리가 그 끝을 확인하고 실패를 알린다.
+// 모든 OS(Windows 포함)에서 같은 멈춤 경로(부모의 멈춤 메시지)로 확인한다.
 
-/** 서버 범위 하나를 띄우고 멈추는 시험의 범위 상한(`serverScopeMs`)과 그 시험의 시한(범위 + 여유). */
 const stoppingTestMs = serverScopeMs + outerMarginMs;
 
 test("stopping a server that is still running succeeds after it stops its Postgres and removes its data", async ({
@@ -35,7 +37,6 @@ test("stopping a server that is still running succeeds after it stops its Postgr
           await expect(scope.end(server.child)).resolves.toBeUndefined();
           expect(alive(server.pid)).toBe(false);
           expect(alive(server.postgresPid)).toBe(false);
-          // 다시 멈춰도 같은 결과다.
           await expect(scope.end(server.child)).resolves.toBeUndefined();
           return server;
         },
@@ -43,13 +44,9 @@ test("stopping a server that is still running succeeds after it stops its Postgr
       ),
     serverScopeMs
   );
-  // 폴더는 범위의 정리가 서버의 끝을 확인한 뒤 지운다.
   expect(existsSync(stopped.folder)).toBe(false);
 });
 
-// 시험 중간의 멈춤(`end`)은 fixture의 정리와 같은 놓기를 돈다. 멈춤의 실패를 기대하므로 남은 것이 모두 끝났음을 다른 길로 확인하면
-// 범위의 정리가 폴더를 지운다(`stopFailureExpected`).
-/** 스스로 끝나는 서버를 기다리는 시험의 범위 상한: 서버 범위(`serverScopeMs`)에 멈춤 요청 뒤의 끝 기다림(`exitWaitMs`)을 더한다. */
 const selfEndScopeMs = serverScopeMs + exitWaitMs;
 
 test("a server that ended on its own during the test fails the teardown, even with exit code 0", async ({
@@ -65,7 +62,6 @@ test("a server that ended on its own during the test fails the teardown, even wi
           const server = await startIsolatedServer(scope, {
             stopFailureExpected: true,
           });
-          // fixture가 멈추라고 하기 전에, fixture 밖에서 보낸 멈춤 요청으로 서버가 정상 정리 경로(종료 코드 0)로 스스로 끝난다.
           const exited = awaitedLater(once(server.child, "exit"));
           server.child.send({ type: "babojubot:stop" });
           const [code] = await within(
@@ -74,9 +70,21 @@ test("a server that ended on its own during the test fails the teardown, even wi
             "the server did not end after the stop request"
           );
           expect(code).toBe(0);
-          await expect(scope.end(server.child)).rejects.toThrow(
-            /멈추라고 하기 전에 끝났다/
+          const early = await scope.end(server.child).then(
+            () => undefined,
+            (error: unknown) => error
           );
+          // 실제 서버의 출력(port·폴더·로그)은 실행마다 달라 견주지 않는다.
+          const { output: _output, ...earlyDetail } = detailOf(
+            early,
+            ServerProcessFailure,
+            "ENDED_BEFORE_STOP"
+          );
+          expect(earlyDetail).toEqual({
+            code: "ENDED_BEFORE_STOP",
+            label: "격리 E2E 서버",
+            exit: { code: 0, signal: null },
+          });
           expect(alive(server.postgresPid)).toBe(false);
           return server;
         },
@@ -99,8 +107,6 @@ test("a clock server records and cuts days by the time the test sets, not the wa
   });
   expect(created.status()).toBe(201);
   const org = (await created.json()) as { id: string };
-  // 생성으로 깨어난 Lead의 실행 시도는 서버 시계로 시작·종료 시각을 적는다.
-  // 새로 띄운 서버에서 생성으로 깨어난 Lead의 실행 시도 전체를 기다리므로 기본 5초보다 넉넉히 둔다(다른 spec과 같은 30초).
   await expect
     .poll(
       async () =>
@@ -119,17 +125,21 @@ test("a clock server records and cuts days by the time the test sets, not the wa
       )
     ).json()) as { asOf: string; days: { date: string }[] };
   expect((await dashboard()).days.at(-1)!.date).toBe("2026-03-10");
-  // 시계는 멈춰 있다가 옮긴 시각부터 그 시각이다.
   await server.setNow("2026-03-10T15:00:01.000Z");
   const after = await dashboard();
   expect(after.asOf).toBe("2026-03-10T15:00:01.000Z");
   expect(after.days.at(-1)!.date).toBe("2026-03-11");
-  await expect(server.setNow("어제")).rejects.toThrow(/시각이 아니다/);
+  await expect(server.setNow("어제")).rejects.toBeFailureOf(ClockSetFailure, {
+    detail: { code: "REFUSED", iso: "어제", reason: "NOT_A_TIME" },
+  });
 });
 
 test("only a server started with a clock can move it", async ({ owner }) => {
   const server = await startIsolatedServer(owner);
-  await expect(server.setNow("2026-03-10T15:00:01.000Z")).rejects.toThrow(
-    /`clock`/
+  await expect(server.setNow("2026-03-10T15:00:01.000Z")).rejects.toBeFailureOf(
+    ClockSetFailure,
+    {
+      detail: { code: "CLOCK_DISABLED" },
+    }
   );
 });

@@ -1,12 +1,7 @@
-// `ci / test` 집계 job의 판정을 shell 없이 Node로 한 번만 구현한다. Windows 개발 환경은 Node·Git만 약속하므로
-// workflow가 Bash를 요구하지 않게 한다. 입력은 workflow가 넘기는 각 job의 결과·changes 출력 환경 변수다.
-// 아래 decide()는 기대와 다른 job과 job이 아닌 이유(notes)를 모은다. 최종 판정은 judgeFailures()가 한다: 실패 job마다 이유
-// (시험 실패·실행 컴퓨터 미배정·취소·알 수 없음)를 붙여 로그와 job summary에 표로 남기고(#218), 직전 시도와 이번 시도 모두 실행
-// 컴퓨터를 받지 못한 macOS job은 실패에서 빼 미검증으로 표와 경고 주석에 남긴다(#321). 뺀 job을 뺀 나머지 실패나 notes가 있거나,
-// 건너뛴 job의 표를 job summary에 쓰지 못하면 실패다.
+// Windows 개발 환경은 Node·Git만 약속하므로 workflow가 Bash를 요구하지 않게 판정을 Node로 한 번만 구현한다.
 import { judgeFailures } from "./ci-job-failures.mjs";
 
-// [job 이름(GitHub가 보여 주는 name), 결과 환경 변수]. 이름은 workflow와 같아야 한다(scripts/ci-test-gate.test.mjs).
+// 이름은 workflow job의 name(GitHub가 보여 주는 이름)과 같아야 한다(scripts/ci-test-gate.test.mjs).
 const suites = [
   ["tests / unit", process.env.UNIT_RESULT],
   ["tests / runtime", process.env.RUNTIME_RESULT],
@@ -20,15 +15,13 @@ const suites = [
   ["e2e on windows-latest (2/2)", process.env.E2E_WINDOWS_2_RESULT],
   ["e2e on windows-latest", process.env.E2E_WINDOWS_RESULT],
 ];
-// 파일 시스템별 전체 검증. 파일 읽기 경계에 닿는 변경(changes의 files 출력)에서만 돌고, 그때는 셋 모두 성공해야 한다.
 const fileSuites = [
   ["files / linux", process.env.FILES_LINUX_RESULT],
   ["files / windows", process.env.FILES_WINDOWS_RESULT],
   ["files / macos", process.env.FILES_MACOS_RESULT],
 ];
 
-// 기대와 다른 job을 모두 모은다. job이 아닌 이유(알 수 없는 changes 출력)는 notes에 남는다. 빠진 값은 빈 문자열처럼 다뤄 모두
-// 거부한다. 판정은 이 둘로 judgeFailures()가 한다. 통과할 때의 안내는 여기서 남긴다.
+// 빠진 환경 변수 값은 빈 문자열처럼 다뤄 모두 거부한다.
 function decide() {
   const failures = [];
   const notes = [];
@@ -91,7 +84,6 @@ for (const each of failures)
     `${each.name} did not finish as ${each.expected}: '${each.result}'`
   );
 for (const note of notes) console.error(note);
-// 분류 조회는 실패한 경우에만 한다. 조회가 실패한 job은 "알 수 없음"이고 판정은 실패다.
 const { ok, report, annotations } = await judgeFailures(failures, notes, {
   apiUrl: process.env.GITHUB_API_URL,
   repository: process.env.GITHUB_REPOSITORY,

@@ -5,6 +5,7 @@ import {
   createCodexProvider as unownedCodexProvider,
   type CodexOptions,
 } from "./codex.ts";
+import { ProtocolTimeout } from "./codex-connection.ts";
 import type { Clock } from "@babojubot/process";
 import { manualClock } from "@babojubot/process/test-support";
 import {
@@ -13,7 +14,7 @@ import {
   runnerMs,
   codexCallLimits,
 } from "./test-support.ts";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import {
   attemptEach,
   combinedFailure,
@@ -34,9 +35,7 @@ import {
 import { outerMarginMs, reportedPid } from "@babojubot/process/test-support";
 import { providerOwnership, type CallLimits } from "./test-folders.ts";
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-// 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const createCodexProvider = providers.owning(
   unownedCodexProvider,
   codexCallLimits
@@ -295,7 +294,7 @@ it(
 );
 
 type Saved = Record<string, number | string | null>;
-describe("usage numbers outside the contract (#140)", () => {
+describe("usage numbers outside the contract", () => {
   /** The synthetic exchange with Codex's cumulative totals replaced, run on the saved session `thread-one`. */
   async function run(
     mode: "app-server" | "exec",
@@ -558,7 +557,7 @@ describe("usage numbers outside the contract (#140)", () => {
   );
 });
 
-describe("one app-server connection per call (#145)", () => {
+describe("one app-server connection per call", () => {
   // 가짜 app-server는 연결을 쥐고 돈다. 정리가 끄지 못한 프로그램은 연결이 열려 있음을 본 직후에만 그 번호로 끈다. 끝난 번호는 다른
   // 프로그램에 다시 쓰일 수 있다.
   /** 이 파일 수명의 소유자: 자손이 쥐는 연결의 서버(lifelines). 시험마다의 정리 뒤에도 살아 있어야 해 파일 끝에 닫는다. */
@@ -580,14 +579,8 @@ describe("one app-server connection per call (#145)", () => {
     frames?: unknown[];
     exit?: number;
   };
-  /**
-   * A provider whose program is the scripted peer. `sent()` lists the frames the program received, in order. With a `clock`, the
-   * request limits run on it instead of real time.
-   */
-  /**
-   * `callLimits`는 그 연결을 맡기는 끝 상한이다. 시험이 제품 기본값과 다른 시한(`timeouts`)을 주면 그 시한에서 센 객체를 넘기고, 본문도
-   * 같은 객체의 칸으로 기다린다.
-   */
+  /** With a `clock`, the request limits run on it instead of real time. */
+  /** 시험이 제품 기본값과 다른 시한(`timeouts`)을 주면 `callLimits`는 그 시한에서 센 객체이고, 본문도 같은 객체의 칸으로 기다린다. */
   async function scripted(
     steps: Record<string, Step[]>,
     timeouts?: CodexOptions["timeouts"],
@@ -623,7 +616,7 @@ describe("one app-server connection per call (#145)", () => {
       }),
       callLimits
     );
-    // 프로그램이 뜨기 전에는 기록이 없다. 그 밖의 읽기 실패는 그대로 드러낸다.
+    // 프로그램이 뜨기 전에는 기록이 없다.
     const lines = async () =>
       (
         await orIfMissing(
@@ -639,13 +632,11 @@ describe("one app-server connection per call (#145)", () => {
       (await lines()).filter((line) => line.pid === undefined);
     const methods = async () => (await sent()).map((line) => line.method);
     /**
-     * 이 프로바이더가 띄운 프로그램이 쥔 연결의 이름: 연결 서버가 받은, 이 장면의 접두사를 가진 이름. 프로그램은 시작하자마자 연결을
-     * 쥐고 그 뒤에 요청 기록에 번호를 남기므로, 소유는 기록이 아니라 연결로 정한다(기록은 받은 요청의 단언에만 쓴다). 살아 있음·끝남은
-     * 이 연결로 보고, 이름의 번호는 정리의 신호를 보낼 곳으로만 쓴다.
+     * 프로그램은 시작하자마자 연결을 쥐고 그 뒤에 요청 기록에 번호를 남기므로, 소유는 기록이 아니라 연결로 정한다.
+     * 살아 있음·끝남은 이 연결로 보고, 이름의 번호는 정리의 신호를 보낼 곳으로만 쓴다.
      */
     const programs = () =>
       lifelines.names().filter((name) => name.startsWith(prefix));
-    /** 띄운 프로그램이 모두 끝났다: 프로그램마다 연결이 닫힌 것을 상한 안에서 본다. */
     const allEnded = async () => {
       for (const name of programs()) await lifelines.closed(name);
     };
@@ -663,17 +654,15 @@ describe("one app-server connection per call (#145)", () => {
         .toBe(true);
     /** Lets the program answer the steps held with `holdUntil: name`. */
     const release = (name: string) => writeFile(path.join(root, name), "");
-    // However the test ends, let every held answer go and see the programs end before the folder is removed (#215). The
-    // cleanup first stops the provider's calls (registered later, stopped first), which ends their programs; their connections then
-    // close. A program that still runs then is stopped, and that is reported as a cleanup failure apart from the test's own. Every
-    // scene registers this, held answers or not. The two waits share the one deadline the owner gives this step: the closes of
-    // programs already ending (at most `endingMs` of it), then the closes of the ones stopped here (the rest of it).
+    // However the test ends, let every held answer go and see the programs end before the folder is removed.
+    // Provider calls, registered later, stop first; a program still running is stopped and reported as a cleanup failure.
+    // The two waits share this step's deadline: programs already ending get at most `endingMs`, the stopped ones the rest.
     const held = Object.values(steps)
       .flat()
       .flatMap((step) => (step.holdUntil ? [step.holdUntil] : []));
     folders.own(async (deadline) => {
-      // 풀기 하나가 실패해도 나머지를 풀고 프로그램 확인으로 넘어간다. 그 실패는 마지막에 함께 알린다. 풀기마다 이 단계의 기한 안의
-      // 단계로 기다려, 그 뒤 기한이 지나도 이미 난 풀기 실패가 기한 실패와 함께 드러난다(#270 기록 7333373901).
+      // 풀기 하나가 실패해도 나머지를 풀고 프로그램 확인으로 넘어가며, 그 실패는 마지막에 함께 알린다.
+      // 풀기마다 이 단계의 기한 안에서 기다려, 그 뒤 기한이 지나도 이미 난 풀기 실패가 기한 실패와 함께 드러난다.
       const unreleased = await attemptEach(
         held.map(
           (name) => () =>
@@ -724,7 +713,7 @@ describe("one app-server connection per call (#145)", () => {
       promise.then(() => true),
       new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
     ]);
-  /** Starting the program and answering the handshake take longer than the request limit under test (#213 A). */
+  /** Starting the program and answering the handshake take longer than the request limit under test. */
   const slowHandshake = { initialize: [{ delayMs: 2_500 }] };
   const page = (models: string[], nextCursor: string | null) => ({
     result: {
@@ -1013,7 +1002,7 @@ describe("one app-server connection per call (#145)", () => {
             codexCallLimits.steer,
             "the steer was not refused"
           ),
-        }).toEqual({ error: expect.any(Error) });
+        }).toEqual({ error: failureOf(ProtocolTimeout) });
         expect(result.stopReason).toBe("completed");
         expect(
           (await t.methods()).filter((m) => m === "turn/steer")
@@ -1057,10 +1046,9 @@ describe("one app-server connection per call (#145)", () => {
         steer: limits.steer + limits.steerRecord + outerMarginMs,
       } satisfies CallLimits;
       /**
-       * A run that steers once, with the limits on the test clock. By default the steer is never answered: its limit runs
-       * out once the program has it, and the record read decides. The record limit runs out only when a test moves the clock
-       * on, so a slow answer is never taken for no answer. The turn completes only when a step says so (`thenCompletes`).
-       * `steered()` settles to `{ outcome }` or `{ error }`.
+       * By default the steer is never answered: its limit runs out once the program has it, and the record read decides.
+       * The record limit runs out only when a test moves the clock on, so a slow answer is never taken for no answer.
+       * The turn completes only when a step says so (`thenCompletes`); `steered()` settles to `{ outcome }` or `{ error }`.
        */
       async function steerOnce({
         steer = { silent: true },
@@ -1107,8 +1095,8 @@ describe("one app-server connection per call (#145)", () => {
       }
 
       /**
-       * The record answers 350 ms late in real time, past the 300 ms record limit. The limit runs on the test clock, so a slow
-       * answer is still read (#213: on the real clock this answer was taken for none, and `outcome` was undefined).
+       * The record answers 350 ms late in real time, past the 300 ms record limit.
+       * The limit runs on the test clock, so a slow answer is still read, not taken for none.
        */
       const slowRead = (step: Step): Step => ({ ...step, delayMs: 350 });
 
@@ -1191,7 +1179,7 @@ describe("one app-server connection per call (#145)", () => {
               steerLimits.steer,
               "the steer was not refused"
             )
-          ).toEqual(expect.any(Error));
+          ).toEqual(failureOf(ProtocolTimeout));
           expect(
             (
               await folders.within(
@@ -1221,7 +1209,7 @@ describe("one app-server connection per call (#145)", () => {
                 steerLimits.steer,
                 "the steer was not refused"
               )
-            ).toEqual(expect.any(Error));
+            ).toEqual(failureOf(ProtocolTimeout));
             expect(
               (
                 await folders.within(
@@ -1258,7 +1246,7 @@ describe("one app-server connection per call (#145)", () => {
               steerLimits.steer,
               "the steer was not refused"
             )
-          ).toEqual(expect.any(Error));
+          ).toEqual(failureOf(ProtocolTimeout));
           await t.release("turn-ends");
           expect(
             (
@@ -1327,7 +1315,7 @@ describe("one app-server connection per call (#145)", () => {
               steerLimits.steer,
               "the steer was not refused"
             )
-          ).toEqual(expect.any(Error));
+          ).toEqual(failureOf(ProtocolTimeout));
           if (ending === "cancel") await t.release("after-cancel");
           const result = await folders.within(
             t.run,
@@ -1472,6 +1460,38 @@ describe("one app-server connection per call (#145)", () => {
         expect(w.progress).toEqual([]);
         await t.allEnded();
         expect(w.late()).toBe(0);
+      },
+      runnerMs([folderMakeMs, codexCallLimits.execute])
+    );
+
+    // 취소하면 곧 연결을 닫으므로 그 중단 요청의 답은 받을 수 없다.
+    it(
+      "sends the running turn an interrupt when cancelled and ends without waiting for its answer",
+      async () => {
+        const t = await scripted({
+          "thread/resume": [{ result: { thread: { id: "thread-old" } } }],
+          "turn/start": [{ result: { turn: { id: "turn-one" } } }],
+          "turn/interrupt": [{ silent: true }],
+        });
+        const w = watch();
+        const cancel = new AbortController();
+        const running = awaitedLater(
+          t.provider.adapter.execute(resumed(), w.control(cancel.signal))
+        );
+        await t.arrived("turn/start");
+        cancel.abort();
+        const result = await folders.within(
+          running,
+          codexCallLimits.execute,
+          "the run did not end"
+        );
+        w.returned();
+        expect(result.stopReason).toBe("cancelled");
+        await t.allEnded();
+        expect((await t.sent()).at(-1)).toMatchObject({
+          method: "turn/interrupt",
+          params: { threadId: "thread-old", turnId: "turn-one" },
+        });
       },
       runnerMs([folderMakeMs, codexCallLimits.execute])
     );

@@ -1,7 +1,6 @@
 import { outerMarginMs } from "@babojubot/process/test-support";
 
-// 전역 설정 정리 시험의 안쪽 실행(이 폴더)이 쓰는 시한. 설정(playwright.config.ts)·시험 파일과 바깥 시험(../shared-settings.spec.ts)이
-// 같은 이름을 쓴다. 시험 파일(`*.check.*`)과 따로 두어, 바깥 시험이 불러도 안쪽 시험을 등록하지 않는다.
+// 설정·시험 파일과 바깥 시험(../shared-settings.spec.ts)이 같이 쓰는 시한. 시험 파일(`*.check.*`)과 따로 두어 바깥 시험이 불러도 안쪽 시험을 등록하지 않는다.
 
 /** 안쪽 시험 하나의 시한(설정 `timeout`). 시험 본문의 화면 조작과 API 요청을 담는다. */
 export const checkTimeoutMs = 60_000;

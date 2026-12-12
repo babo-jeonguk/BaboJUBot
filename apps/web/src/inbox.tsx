@@ -1,10 +1,3 @@
-// Inbox 패널 하나(#50 결정): 1280px 이상에서는 본문 오른쪽에 340px로 붙고, 그보다 좁으면 오른쪽 drawer로 열려
-// 항목을 고르면 닫힌다. 범위는 전체 조직 / 현재 조직, 필터는 주의 필요·전체·읽지 않음·보관됨이다.
-// 항목을 열면(Inbox 상세) 읽음이 된다. 패널에서는 체크한 항목을 한꺼번에 읽음으로 하고, 읽은 항목을 읽지 않음으로 되돌리거나 보관한다.
-// 행 앞 아바타를 누르면 그 행이 체크되고, 하나라도 체크돼 있는 동안 모든 행의 아바타가 체크박스로 바뀐다(Gmail 방식).
-// 결정한 승인 요청·결과 제출은 결정 상태와 함께 남는다(주의 필요는 아니다).
-// 도메인 결정(승인·반려·수정 요청·최종 완료)은 항목 상세(Inbox 상세 또는 원래 상세)에서 한다.
-// 행에는 결정 버튼을 두지 않는다(docs/research/inbox-detail-references.md D07).
 import {
   awaitsDecision,
   canArchiveInboxItem,
@@ -51,20 +44,15 @@ import {
 } from "./ui.tsx";
 
 type Scope = "all" | "organization";
-/** 패널(붙은 패널·drawer)의 id. 열려 있는 동안 여는 버튼의 `aria-controls`가 가리킨다(닫히면 DOM에 없다). */
 export const inboxPanelId = "inbox-panel";
 type Panel = {
   open: boolean;
   scope: Scope;
-  /**
-   * 패널을 연다. 조직을 주면 그 조직 범위로 연다. 여는 버튼(`trigger`)을 주면 붙은 패널을 닫을 때 그 버튼으로 포커스를
-   * 돌린다. 주지 않으면 그때 포커스가 있던 요소로 돌린다.
-   */
+  /** 조직을 주면 그 조직 범위로 연다. `trigger`가 없으면 붙은 패널을 닫을 때, 열 때 포커스가 있던 요소로 돌린다. */
   show: (organizationId?: string, trigger?: HTMLElement) => void;
   toggle: (trigger?: HTMLElement) => void;
   close: () => void;
   setScope: (scope: Scope) => void;
-  /** 붙은 패널을 닫을 때 포커스를 돌릴 요소. */
   opener: () => HTMLElement | null;
 };
 const PanelContext = createContext<Panel | null>(null);
@@ -113,12 +101,7 @@ export function useInboxPanel() {
   return panel;
 }
 
-/**
- * Inbox 패널을 여는 버튼의 속성(`onClick`·`aria-expanded`·`aria-controls`). 누른 버튼을 연 버튼으로 기억해 붙은 패널을
- * 닫을 때 그리로 포커스를 돌린다. `aria-controls`는 패널이 DOM에 있는 동안(열려 있을 때)만 가리키고,
- * `data-inbox-trigger` 표시는 닫혀 있어도 남아 다른 보이는 Inbox 버튼을 찾는 데 쓴다. 조직을 주면 그 조직 범위로 열고,
- * `toggle`이면 열려 있을 때 닫는다.
- */
+/** `data-inbox-trigger` 표시는 닫혀 있어도 남아, 연 버튼이 사라졌을 때 다른 보이는 Inbox 버튼을 찾는 데 쓴다. */
 export function useInboxTrigger({
   organizationId,
   toggle = false,
@@ -135,7 +118,6 @@ export function useInboxTrigger({
   };
 }
 
-/** 예전 Inbox 주소. 패널을 열고 홈으로 간다. */
 export function InboxRedirect() {
   const { show } = useInboxPanel();
   useEffect(() => show(), [show]);
@@ -154,10 +136,7 @@ function useDocked() {
   );
 }
 
-/**
- * 주의 필요 수. 레일·조직 카드·패널이 같은 판정(`needsAttention`)을 쓴다. 조직을 주면 그 조직만 센다.
- * 불러오는 중·오류는 0이 아니라 `undefined`다.
- */
+/** 불러오는 중·오류는 0이 아니라 `undefined`다. */
 export function useAttention(organizationId?: string) {
   const inbox = useInbox();
   const count = inbox.data?.filter(
@@ -225,17 +204,13 @@ export function InboxPanel() {
   );
 }
 
-/** 패널을 연 버튼으로 포커스를 돌린다. 그 버튼이 사라졌거나 숨었으면 보이는 다른 Inbox 버튼으로 돌린다. */
 function focusOpener(opener: HTMLElement | null) {
   [opener, ...document.querySelectorAll<HTMLElement>("[data-inbox-trigger]")]
     .find((el) => el?.isConnected && el.checkVisibility())
     ?.focus();
 }
 
-/**
- * 1280px 이상에서 본문 옆에 붙는 패널(#151 F7). 모달이 아니라서 포커스를 가두지 않는다. 열면 패널 제목으로 포커스를
- * 옮기고(본문 뒤 DOM이라 Tab으로는 멀다), 패널 안에 포커스가 있던 채로 닫히면 연 버튼으로 돌린다.
- */
+/** 열면 패널 제목으로 포커스를 옮긴다. 본문 뒤 DOM이라 Tab으로는 멀다. */
 function DockedInbox() {
   const { opener } = useInboxPanel();
   const aside = useRef<HTMLElement>(null);
@@ -266,13 +241,12 @@ function InboxContent({
   heading,
 }: {
   onPick: () => void;
-  /** 붙은 패널의 제목. 없으면 drawer라서 dialog 제목을 쓴다. */
+  /** 없으면 drawer라서 dialog 제목을 쓴다. */
   heading?: RefObject<HTMLHeadingElement | null>;
 }) {
   const inDialog = !heading;
   const panel = useInboxPanel();
   const inbox = useInbox();
-  // Inbox 상세도 그 항목의 조직을 현재 조직으로 본다.
   const orgPageOrg = useMatch("/orgs/:orgId/*")?.params.orgId;
   const inboxDetailOrg = useMatch("/inbox/:orgId/*")?.params.orgId;
   const currentOrg = orgPageOrg ?? inboxDetailOrg;
@@ -284,10 +258,8 @@ function InboxContent({
   const shown = inScope
     .filter(inboxFilters[filter])
     .sort((a, b) => inboxItemTime(b).localeCompare(inboxItemTime(a)));
-  // 체크한 항목. 지금 보이는 항목 중에서만 센다(필터·범위를 바꾸면 보이지 않는 항목은 빠진다).
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const checkedShown = shown.filter((item) => checked.has(itemKey(item)));
-  // 선택 중: 보이는 항목이 하나라도 체크돼 있으면 모든 행이 아바타 대신 체크박스를 보인다.
   const selecting = checkedShown.length > 0;
   const toggle = (item: InboxItem) =>
     setChecked((prev) => {
@@ -421,7 +393,6 @@ function InboxContent({
   );
 }
 
-/** 항목 → 제목·부가 설명. */
 function describe(item: InboxItem) {
   if (item.kind === "approval")
     return {
@@ -439,7 +410,6 @@ function describe(item: InboxItem) {
   };
 }
 
-/** 결정한 승인 요청·결과 제출의 결정 상태. 결정을 기다리는 항목과 실패에는 없다. */
 function DecidedBadge({ item }: { item: InboxItem }) {
   if (awaitsDecision(item)) return null;
   switch (item.kind) {
@@ -452,10 +422,6 @@ function DecidedBadge({ item }: { item: InboxItem }) {
   }
 }
 
-/**
- * 행 앞의 선택 단추. 평소에는 조직 아바타이고(마우스를 올리거나 키보드로 오면 빈 체크박스), 누르면 체크된다.
- * 선택 중(`selecting`)에는 모든 행이 체크박스를 보인다.
- */
 function SelectToggle({
   label,
   organizationId,
@@ -524,7 +490,6 @@ function InboxRow({
   const organizationId = inboxOrganizationId(item);
   const { title, detail } = describe(item);
   const to = inboxDetailPath(organizationId, item.kind, inboxSourceId(item));
-  // 지금 연 항목을 표시한다.
   const current = useMatch(to) !== null;
   const at = inboxItemTime(item);
   return (
@@ -588,13 +553,6 @@ function InboxRow({
   );
 }
 
-/**
- * 알림 정리 버튼. 읽음이 주의 필요를 정하는 실패한 실행 시도만 읽지 않음으로 되돌릴 수 있다(읽음은 항목을 열거나
- * 체크해 한꺼번에). 승인 요청·결과 제출은 결정 여부가 주의를 정하므로 읽음을 되돌리지 않는다.
- * 결정을 기다리지 않는 항목(결정한 승인 요청·결과 제출, 실패한 실행 시도)은 보관·보관 해제한다.
- * 결정을 기다리는 항목은 보관 버튼이 없다(결정해야 한다).
- * 패널 행은 마우스를 올렸을 때 오른쪽 위에 아이콘으로(`compact`), Inbox 상세는 글자 버튼으로 같은 명령을 쓴다.
- */
 export function InboxItemOrganize({
   item,
   label,
@@ -680,7 +638,6 @@ function EnvelopeIcon() {
   );
 }
 
-/** 보관함 상자. 보관 해제는 화살표가 위로 나온다. */
 function ArchiveIcon({ restore }: { restore: boolean }) {
   return (
     <svg {...iconProps}>

@@ -27,7 +27,7 @@ import {
 
 export { pinnedReaderFile, readerExit } from "./workspace-reader-contract.ts";
 
-/** 거부 종료 코드 → 거부 이유. 표식 불일치는 거부가 아니라 서버 쪽 문제라 따로 던진다. */
+/** 표식 불일치는 거부가 아니라 서버 쪽 문제라 따로 던진다. */
 const readerRefusals: Record<number, ArtifactFileRefusal> = {
   [readerExit.changed]: "file_changed",
   [readerExit.notFile]: "not_regular_file",
@@ -43,10 +43,10 @@ type PinnedRead =
   | { ok: true; parts: string[]; bytes: Buffer }
   | { ok: false; refusal: ArtifactFileRefusal };
 
-/** 조직 폴더가 이 조직의 것이라고 확인되지 않았다. 다른 조직의 폴더를 잘못 쓰지 않도록 실행을 멈춘다. */
+/** 다른 조직의 폴더를 잘못 쓰지 않도록 실행을 멈춘다. */
 export class WorkspaceIdentityError extends Error {}
 
-/** 파일 시스템이 표식을 막았을 때의 안내. 원본 오류는 원인으로 남겨 서버 기록에 보인다. */
+/** 원본 오류는 원인으로 남겨 서버 기록에 보인다. */
 function identityBlocked(action: string, file: string, error: unknown) {
   const code = (error as NodeJS.ErrnoException).code ?? "unknown";
   return new WorkspaceIdentityError(
@@ -55,14 +55,9 @@ function identityBlocked(action: string, file: string, error: unknown) {
   );
 }
 
-/** 파일 하나를 읽는 프로세스의 상한. 닿으면 그 트리를 끄고 끝난 것을 확인한 뒤 서버 쪽 문제로 던진다. */
+/** 파일을 읽는 프로세스가 이 상한에 닿으면 그 트리를 끄고 끝난 것을 확인한 뒤 서버 쪽 문제로 던진다. */
 export const pinnedReadLimitMs = 30_000;
 
-/**
- * 고정한 폴더에서 파일 하나를 읽는 Node.js 프로세스(workspace-reader.ts)를 공용 실행으로 끝까지 돌린다. Node에는 폴더 핸들로 여는
- * 기능이 없어, 작업 폴더로 폴더를 붙드는 그 프로세스가 한 칸씩 확인하며 들어가 고정된 폴더 안에서 연다(자세한 것은 그 파일). 상한(30초)이나 출력 상한에 닿으면 그 트리를 끄고
- * 끝난 것을 확인한 뒤 서버 쪽 문제로 던진다.
- */
 async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
   const run = await runTree({
     command: [process.execPath],
@@ -109,7 +104,7 @@ async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
   return { ok: false, refusal };
 }
 
-/** Server-owned folder layout. Folder access permissions are enforced by the future container adapter, or instructions on the host. */
+/** Folder access is enforced by isolated execution mounts, or by instructions on the host. */
 export class Workspaces {
   private readonly root: string;
   private readonly db: Database;
@@ -123,10 +118,7 @@ export class Workspaces {
   private identityPath(id: string) {
     return path.resolve(this.root, "organizations", id, identityFile);
   }
-  /**
-   * 이 조직 폴더가 정말 이 조직의 것인지 본다. 처음 쓰는 폴더에는 ID를 적는다. 한 번 적은 뒤로는 표식이 없는 폴더를
-   * 믿지 않는다. 없다고 다시 적으면 옮겨 온 다른 조직의 폴더에도 이 조직의 표식이 붙기 때문이다.
-   */
+  /** 한 번 적은 뒤로는 표식이 없는 폴더를 믿지 않는다. 없다고 다시 적으면 옮겨 온 다른 조직의 폴더에도 이 조직의 표식이 붙는다. */
   private async confirmIdentity(id: string) {
     const file = this.identityPath(id);
     // 기록은 표식을 쓴 뒤에 남긴다. 기록을 먼저 읽어야 함께 도는 준비가 막 쓴 표식을 없다고 오판하지 않는다.
@@ -189,10 +181,8 @@ export class Workspaces {
     };
   }
   /**
-   * 조직 폴더 안의 파일을 읽어 산출물로 만들 내용을 돌려준다. 경로는 에이전트의 작업 폴더(`forRun`의 `cwd`) 기준이거나
-   * 절대 경로다. 경로는 고정한 폴더 안에서 읽는 프로세스가 한 칸씩 풀므로, 서버 프로세스는 조직 폴더 안을 들여다보지
-   * 않는다. 바깥을 가리키는 경로는 그곳에 무엇이 있든 같은 거부를 받는다.
-   * 거부하면 그 이유를 돌려주고, 조직 폴더의 표식이 이 조직과 맞지 않으면 `WorkspaceIdentityError`를 던진다.
+   * 경로는 고정한 폴더 안에서 읽는 프로세스가 한 칸씩 풀므로 서버 프로세스는 조직 폴더 안을 들여다보지 않는다.
+   * 표식이 이 조직과 맞지 않으면 `WorkspaceIdentityError`를 던진다.
    */
   async readArtifact(
     orgId: string,
@@ -263,12 +253,7 @@ export class Workspaces {
   }
 }
 
-/**
- * 표식 파일이 말하는 조직 ID. 없으면 `undefined`, 있는데 읽을 수 없으면 `null`이다. 표식은 `@babojubot/files`의
- * `openRegularFile`로 한 번 열고, 그 handle의 종류·크기·내용으로 판정한다. `"changed"`(열 때와 그 직후 사이에 자리가 바뀜)는
- * 읽을 수 없는 것으로 본다. 열기가 던진 오류(위 칸이 폴더가 아님·위 폴더 순환·권한 등)는 "표식을 읽을 수 없습니다(코드)"로
- * 알린다.
- */
+/** 없으면 `undefined`, 있는데 읽을 수 없으면 `null`이다. 열 때와 그 직후 사이에 자리가 바뀐 `"changed"`도 읽을 수 없는 것으로 본다. */
 async function readIdentity(file: string) {
   let opened;
   try {

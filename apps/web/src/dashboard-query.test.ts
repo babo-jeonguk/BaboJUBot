@@ -18,7 +18,6 @@ const orgId = "00000000-0000-4000-8000-000000000001";
 const zeros = <K extends string>(keys: readonly K[]) =>
   Object.fromEntries(keys.map((k) => [k, 0])) as Record<K, number>;
 
-/** 서버처럼 `now`를 UTC 날짜로 자른 요약. 다음 날은 다음 UTC 자정에 시작한다. */
 function utcDashboard(now: Date): OrganizationDashboard {
   const today = Date.UTC(
     now.getUTCFullYear(),
@@ -93,18 +92,16 @@ test("after falling back to UTC, refetches at the next UTC midnight rather than 
   await vi.waitFor(() => expect(today()).toBe("2026-10-27"));
   expect(asked).toEqual(["Asia/Seoul", "UTC"]);
 
-  // 서울 자정이 지나도 UTC 날짜는 그대로이므로 다시 묻지 않는다.
   await vi.advanceTimersByTimeAsync(2 * 3_600_000);
   expect(asked).toHaveLength(2);
 
-  // UTC 자정이 지나면 Event 없이 다시 불러와 오늘이 하루 밀린다.
   await vi.advanceTimersByTimeAsync(8 * 3_600_000 + 2_000);
   await vi.waitFor(() => expect(today()).toBe("2026-10-28"));
   expect(asked).toEqual(["Asia/Seoul", "UTC", "Asia/Seoul", "UTC"]);
 });
 
 test("waits by the server's clock, so a browser clock running ahead does not refetch before the day turns", async () => {
-  // 브라우저 시계가 서버보다 5분 빠르다. 브라우저 자정에 다시 물으면 서버는 아직 어제라 하루 동안 밀리지 않는다.
+  // 브라우저 시계가 서버보다 빠를 때 브라우저 자정에 다시 물으면 서버는 아직 어제라 하루 동안 밀리지 않는다.
   vi.setSystemTime(new Date("2026-10-27T23:50:00Z"));
   const serverNow = () => new Date(Date.now() - 5 * 60_000);
   vi.stubGlobal("fetch", async () => Response.json(utcDashboard(serverNow())));

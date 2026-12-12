@@ -49,12 +49,6 @@ const ResearchMapScreen = lazy(() =>
   import("./research-map.tsx").then((m) => ({ default: m.ResearchMapScreen }))
 );
 
-// ---------- 조직 화면 ----------
-
-/**
- * 조직 전체의 일시정지·재개·중단. 서버가 확정한 단계만 보이고, 요청 중에는 버튼을 잠근다.
- * 중단은 되돌릴 수 없으므로 한 번 더 확인한다. 최종 완료·중단 조직에서는 버튼을 보이되 누를 수 없다.
- */
 function OrganizationControl({ org }: { org: OrganizationDetail }) {
   const control = useControlOrganization(org.id);
   const { trigger: stopTrigger, ...stop } = useInlineConfirm(control.isPending);
@@ -137,7 +131,7 @@ function OrganizationControl({ org }: { org: OrganizationDetail }) {
   );
 }
 
-/** 조직 화면. 대화 하나를 여는 주소(`/chat/:conversationId`)는 섹션이 경로에 없어 `section`으로 받는다. */
+/** 대화 하나를 여는 주소(`/chat/:conversationId`)는 섹션이 경로에 없어 `section`으로 받는다. */
 export function OrganizationScreen({ section: fixed }: { section?: string }) {
   const params = useParams();
   const { orgId = "", conversationId } = params;
@@ -225,10 +219,6 @@ export function OrganizationScreen({ section: fixed }: { section?: string }) {
   );
 }
 
-/**
- * 조직 › 대시보드: 단계와 조직 제어(일시정지·재개·중단), 결정을 기다리는 승인 요청·결과 제출, 지표·14일 차트·최근 활동,
- * 연구 목표·완료 기준, 실행 중인 에이전트, 팀과 연구 흐름 템플릿, 승인 이력.
- */
 function OrganizationDashboard({ org }: { org: OrganizationDetail }) {
   const approvals = useApprovals(org.id);
   const results = useResultSubmissions(org.id);

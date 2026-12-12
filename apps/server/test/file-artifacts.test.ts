@@ -25,8 +25,13 @@ import {
   workspaceFolderMs,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
+
+/** 거절 본문의 오류에서 사람에게 보이는 안내 글(`message`)을 뺀 식별 필드(`code` 등). */
+const besideMessage = ({
+  message: _message,
+  ...fields
+}: Record<string, unknown>) => fields;
 
 it(
   "passes organization and personal folders, freezes files, replays across HTTP/MCP after deletion, and refuses escaping paths",
@@ -166,12 +171,12 @@ it(
       path.join(workspace.cwd, "link.txt")
     );
     await mkdir(path.join(workspace.cwd, "directory"));
-    // #124: 거부 응답만 보고 에이전트가 원인을 가른다. 이유마다 코드가 다르고 고칠 방법을 담은 문장이 붙는다.
+    // 거부 응답만 보고 에이전트가 원인을 가른다. 이유마다 코드가 다르고 고칠 방법을 담은 문장이 붙는다.
     // 거부는 서로 독립이라(어느 것도 상태를 바꾸지 않는다) 소유한 요청을 함께 보내고 한 단계로 기다린다. 답마다 경로를 붙여 비교한다.
     const refusals = [
       // 작업 폴더(shared)에서 세 칸 올라가면 데이터 폴더의 outside.txt다.
       ["../../../outside.txt", "path_outside_folder"],
-      // 작업 폴더 밖은 거기 무엇이 있든 같은 응답이다(PR #131 리뷰 S1).
+      // 작업 폴더 밖은 거기 무엇이 있든 같은 응답이다.
       ["../outside.txt", "path_outside_folder"],
       [path.join(t.dataDir, "missing.txt"), "path_outside_folder"],
       [path.join(t.dataDir, "outside.txt"), "path_outside_folder"],
@@ -188,17 +193,12 @@ it(
           "/artifacts",
           { ...input, path: invalid }
         );
-        return [invalid, result.status, result.body.error];
+        return [invalid, result.status, besideMessage(result.body.error)];
       })
     );
     expect(refused).toEqual(
-      refusals.map(([invalid, code]) => [
-        invalid,
-        422,
-        { code, message: expect.any(String) },
-      ])
+      refusals.map(([invalid, code]) => [invalid, 422, { code }])
     );
-    // MCP도 같은 거부를 같은 모양으로 돌려준다.
     const refusedMcp = await t.request(
       "POST",
       "/api/tools/mcp",
@@ -223,11 +223,9 @@ it(
       }
     );
     expect(refusedMcp.body.result.isError).toBe(true);
-    // 코드와 안내 문장이 두 전송에서 같다(PR #131 리뷰 R1).
     expect(refusedMcp.body.result.structuredContent).toEqual(refusedHttp.body);
-    expect(refusedHttp.body.error).toEqual({
+    expect(besideMessage(refusedHttp.body.error)).toEqual({
       code: "file_not_found",
-      message: expect.stringContaining("working directory"),
     });
     // NUL이 든 경로는 파일 시스템에 닿기 전에 입력 계약에서 거부한다.
     expect(
@@ -290,8 +288,7 @@ it(
     gate.open();
     await t.drain();
     await t.stopServer();
-    // 작업 폴더 하나를 지우는 폴더 단계다. 실제 지우기를 소유자가 얻고 같은 시한(`workspaceFolderMs`)으로 기다린다: 넘겨도 정리가 그
-    // 끝을 확인한 뒤에만 폴더를 지운다.
+    // 작업 폴더 하나를 지우는 폴더 단계 하나다(시험 시한에 `workspaceFolderMs`로 더한다).
     await ownedStep(
       owner,
       "the work folder being removed",
@@ -350,7 +347,7 @@ it(
       broken.id,
       "shared"
     );
-    // 폴더 하나를 지우는 폴더 단계다(실제 지우기를 소유자가 얻고 같은 시한으로 기다린다).
+    // 폴더 하나를 지우는 폴더 단계 하나다(시험 시한에 `workspaceFolderMs`로 더한다).
     await ownedStep(
       owner,
       "the shared folder being removed",

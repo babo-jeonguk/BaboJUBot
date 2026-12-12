@@ -32,9 +32,6 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-// 넓힌 프로바이더 계약(#96): 실행 중 끼워 넣기와 거절 뒤 줄 세우기, 준비 확인의 갱신 시점, 실행 시도 상세의 사용량.
-
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const get = async (t: ServedTest, path: string) => {
@@ -179,10 +176,8 @@ describe("steering into the running run", () => {
 
       gate.open();
       await t.drain();
-      // 받은 메시지는 다음 실행 시도에 다시 가지 않는다.
       expect(await runsOf(t, org.id)).toHaveLength(2);
       expect(received()).toEqual([["긴 일을 시작해 주세요"]]);
-      // 받은 실행 시도가 끼워 넣은 말을 반영해 그 대화에 답했다.
       expect(
         (await chatMessages(t, org.id))
           .filter((m) => m.author === "agent" && m.sentByRunId === running.id)
@@ -415,7 +410,6 @@ describe("provider readiness", () => {
           )
         ).status
       ).toBe(200);
-      // 먼저 시작해 늦게 끝난 확인은 새 결과를 덮지 않는다.
       expect(await readinessOf(t, "fake-2")).toMatchObject({
         reason: "credentials_invalid",
         checking: false,
@@ -541,7 +535,7 @@ describe("usage in the run detail", () => {
   );
 });
 
-describe("usage numbers outside the contract (#140)", () => {
+describe("usage numbers outside the contract", () => {
   it(
     "keeps a successful result, its next session and the other figures, and leaves only the bad figure unreported",
     async () => {
@@ -598,7 +592,6 @@ describe("usage numbers outside the contract (#140)", () => {
           new RegExp(`${badRun.id}.*costUsd.*invalid_value`)
         ),
       ]);
-      // The session that run saved is the one the organization's next run continues; the other organization keeps its own.
       await send(t, bad.id, "다음 실행");
       await send(t, good.id, "다음 실행");
       await t.drain();

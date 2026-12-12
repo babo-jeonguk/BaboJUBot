@@ -1,7 +1,3 @@
-// 이 시스템에서 기본 설정의 서버가 실제로 뜨는지 본다. 내장 DB 시작·migration·DB를 읽는 API 하나까지 확인한다.
-// 서버가 정리 없이 끝나 내장 DB가 남으면 다음 시작이 그 DB를 정상 정지하고 다시 뜨는지, 닫을 때 정상 정지하는지도 본다.
-// CI의 macOS·Windows 작업이 부른다. 상속 환경과 상관없이 임시 폴더·빈 port만 쓰고, 끝나면 DB가 실제로 멈춘 것을 기다린 뒤 폴더를 지운다.
-// 멈춤(자기 시한·SIGTERM·SIGINT)은 진행 중인 단계를 끊지 않고 다음 단계 경계에서 받아 한 곳의 정리로 끝낸다(boot-check-flow.mjs).
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,7 +20,6 @@ import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
 import { overviewFields } from "./boot-check-overview.ts";
 
 // main.ts가 서버를 띄운 뒤 내는 완전한 한 줄. 내장 DB로 띄운 서버만 받는다.
-// 예: `BaboJUBot server on http://127.0.0.1:PORT (embedded Postgres …, product folder …)`
 const readyLinePattern =
   /^BaboJUBot server on (https?:\/\/[^\s)]+) \(embedded Postgres [^\r\n]*\)\r?\n/m;
 const fetchTimeoutMs = 2_000;
@@ -33,7 +28,7 @@ const stopWaitMs = 10_000;
 
 const httpPort = readPort("BOOT_CHECK_PORT");
 const dbPort = readPort("BOOT_CHECK_DB_PORT");
-// 시험이 실행 시한을 줄일 때 쓴다(scripts/boot-check.test.mjs). 없으면 boot-check-limits.mjs의 값이다.
+// 시험이 실행 시한을 줄일 때 쓴다(scripts/boot-check.test.mjs).
 const runDeadlineMs = readTimeout("BOOT_CHECK_TIMEOUT_MS") ?? runTimeoutMs;
 const home = mkdtempSync(path.join(tmpdir(), "babojubot-boot-"));
 const dataDir = path.join(home, "postgres");
@@ -41,11 +36,7 @@ const pidFile = path.join(dataDir, "postmaster.pid");
 const log = path.join(dataDir, "postgres.log");
 console.log(`boot check folder: ${home}`);
 
-/**
- * 부모 환경의 실제 서비스 설정이 이 검사를 바꾸지 않게 서버 환경을 따로 만든다.
- * 서버가 읽는 `BABOJUBOT_*` 설정과 DATABASE_URL·HOST·PORT·EMBEDDED_POSTGRES_PORT는 이름을 나열하지 않고 규칙으로 지우므로,
- * 서버에 설정이 늘어도 부모 환경이 새지 않는다. 알려진 값만 아래에서 넣는다.
- */
+/** 서버가 읽는 `BABOJUBOT_*` 설정을 이름 나열 없이 접두어로 지워, 서버에 설정이 늘어도 부모 환경이 새지 않는다. */
 function serverEnv() {
   const env = { ...process.env };
   // Windows는 환경 변수 이름의 대소문자를 가리지 않으므로 대문자로 바꿔 비교한다.
@@ -69,10 +60,7 @@ function serverEnv() {
   };
 }
 
-/**
- * 서버를 띄워 그 서버가 알린 URL의 API가 답하면 서버 프로세스만 강제로 끝낸다(IDE 강제 정지·OOM과 같은 상황). 내장 DB는 따로 남는다.
- * 서버는 공용 실행으로 띄워, 남은 것은 마지막 정리가 그 트리째 끄고 확인한다.
- */
+/** 서버 프로세스만 강제로 끝내 IDE 강제 정지·OOM과 같은 상황을 만든다. 내장 DB는 따로 남는다. */
 async function serveAndKill(label) {
   // 감독 실행기 없이는 띄우지 않는다(남긴 서버를 끌 수 없다). 준비하지 못하면 launchTree가 그 이유로 거절한다.
   await prepareSupervisor();
@@ -112,7 +100,6 @@ async function serveAndKill(label) {
       readyUrl = match[1];
       return;
     }
-    // 아직 완성되지 않은 줄만 남긴다. 완성된 줄은 준비 줄 판정에 이미 쓰였다.
     const lastNewline = pendingLine.lastIndexOf("\n");
     if (lastNewline !== -1) pendingLine = pendingLine.slice(lastNewline + 1);
     if (pendingLine.length > 4000) pendingLine = pendingLine.slice(-4000);
@@ -121,7 +108,6 @@ async function serveAndKill(label) {
     stderrTail = (stderrTail + String(chunk)).slice(-4000);
   });
 
-  // 준비를 기다리고, 그 성패와 상관없이 서버를 강제로 끝내고 그 끝을 확인한다. 둘 다 실패하면 둘 다 알린다.
   await attemptAll(
     [
       async () => {
@@ -137,10 +123,8 @@ async function serveAndKill(label) {
           await delay(50);
         }
 
-        // 마지막 시도가 왜 답을 받지 못했는지. 시한에 닿아 멈출 때 원인으로 함께 알린다.
         let lastAttempt = "no attempt yet";
         for (;;) {
-          // 멈춤 문구는 다른 단계와 같은 "단계: 이유"로 시작하고, 마지막 시도가 답을 받지 못한 원인을 뒤에 붙인다.
           if (stop.reason)
             throw new Error(
               `${label}: ${stop.reason} (last /api/overview attempt: ${lastAttempt})`
@@ -187,7 +171,6 @@ async function serveAndKill(label) {
   );
 }
 
-/** 사고 재현: 서버 프로세스만 강제로 끝내고 그 끝을 상한 안에서 확인한다. 서버가 남긴 것(DB)은 남는다. */
 async function crashServer(server) {
   server.killLeader();
   let timer;
@@ -243,8 +226,7 @@ function readPostmaster() {
 }
 
 /**
- * 실패했을 때 남은 Postgres를 멈추고, 실제로 멈출 때까지 기다린다. 멈추지 않았는데 폴더를 지우지 않는다.
- * 제품처럼 Postgres의 pg_ctl로 즉시 정지한다. postmaster가 자기 자식까지 끝내므로, Windows에서 postmaster만 강제로 끝내
+ * 제품처럼 pg_ctl로 즉시 정지한다. postmaster가 자기 자식까지 끝내므로, Windows에서 postmaster만 강제로 끝내
  * 자식이 남아 폴더와 출력을 잡는 일이 없다. pg_ctl은 그 폴더의 postmaster에만 보낸다.
  */
 async function stopLeftPostgres() {
@@ -301,7 +283,6 @@ function readPort(name) {
   return port;
 }
 
-/** 밀리초 시한. 비었으면 undefined. 1~2147483647 정수가 아니면 시작하지 않는다. */
 function readTimeout(name) {
   const value = process.env[name];
   if (value === undefined || value === "") return undefined;
@@ -318,17 +299,12 @@ function outputTail(...texts) {
   return output ? `\n${output.slice(-4000)}` : "\n(no output)";
 }
 
-/** 이 검사가 띄운 모든 서버 트리. 강제로 끝낸 서버가 남긴 것은 다음 시작이 정리하고, 마지막 정리가 트리째 끄고 확인한다. */
 const servers = [];
 const stop = createStop({
   graceMs: stopGraceMs,
   log: (message) => console.log(message),
-  // 멈춤 시한 안에 흐름이 끝나지 않았다(단계 하나가 끝나지 않음). 떠 있는 서버만 끝내고 남았을 수 있는 것을 밝혀 실패한다.
   onGraceExpired: () => void killServerAndExit(),
 });
-/**
- * 멈춤 시한이 지났을 때: 띄운 서버 트리를 모두 끄고 끝난 것을 확인한 뒤 실패로 끝낸다. 확인하지 못한 트리는 그 이유를 밝힌다.
- */
 async function killServerAndExit() {
   const results = await Promise.allSettled(servers.map((tree) => tree.stop()));
   for (const result of results)
@@ -345,7 +321,6 @@ setTimeout(
   () => stop.request(`boot check did not finish in ${runDeadlineMs / 1000}s`),
   runDeadlineMs
 ).unref();
-// 바깥에서 멈추라고 하면(CI 취소·Ctrl+C·감독자) 같은 멈춤으로 받는다. 진행 중인 단계를 마친 뒤 정리하고 끝난다.
 for (const signal of ["SIGTERM", "SIGINT"])
   process.on(signal, () => stop.request(`stopped by ${signal}`));
 
@@ -377,10 +352,8 @@ const { code } = await runBootCheckFlow({
       throw new Error("the embedded Postgres was still running after close");
     console.log("embedded Postgres stopped normally on close");
   },
-  // 서로 독립인 끄기: 남은 DB를 pg_ctl로 멈추고, 띄운 서버 트리마다 끝난 것을 확인한다. 하나가 실패해도 나머지는 한다.
   stops: () => [stopLeftPostgres, ...servers.map((tree) => () => tree.stop())],
-  // 끄기가 모두 성공한 뒤에만 부른다.
-  // 상한 안에서 지운다. 내장 Postgres를 멈춘 직후 Windows가 잠깐 쥐는 파일을 기다리려고 다시 시도를 5번으로 둔다(예전 지우기와 같은 수).
+  // 내장 Postgres를 멈춘 직후 Windows가 잠깐 쥐는 파일을 기다리려고 다시 시도를 5번으로 둔다.
   // 이 서버는 실제 프로바이더 연결 없이 뜨므로(BABOJUBOT_PROVIDERS 빈 값) 프로바이더 프로그램과 그 복구 기록은 생기지 않는다.
   removeFolder: () => removeFolderWithin(home, { retries: 5 }),
 });

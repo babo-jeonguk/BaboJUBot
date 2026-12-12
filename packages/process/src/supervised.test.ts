@@ -8,8 +8,7 @@ import {
   supervisorProtocol,
 } from "./supervised.ts";
 
-// 제어 통로의 틀과 순서(#274 외부 리뷰 2회차 SPEC-3·SPEC-4). 실행기의 Rust 시험과 같은 자료(`supervisor/protocol-*.txt`)를 읽어,
-// 두 쪽이 같은 인코딩과 같은 전이 표를 지키는지 본다.
+// 실행기의 Rust 시험과 같은 자료(`supervisor/protocol-*.txt`)를 읽어 두 쪽이 같은 인코딩과 전이 표를 지키는지 본다.
 const parse = (text: string) =>
   text
     .split("\n")
@@ -34,10 +33,7 @@ const transitionShape: Shape = {
   accept: (fields) => fields >= 1,
   reject: (fields) => fields >= 1,
 };
-/**
- * 자료가 모양을 벗어난 곳(#286): 모르는 종류이거나 칸 수가 맞지 않는 줄, 사례가 하나도 없는 종류. 아래 시험들은 종류별로 줄을 골라
- * 만들어지므로, 한 종류를 지우거나 이름을 틀리면 그 사례의 시험이 실패 없이 사라진다. 그래서 둘 다 비었는지를 따로 본다.
- */
+/** 아래 시험들은 종류별로 줄을 골라 만들어지므로, 한 종류를 지우거나 이름을 틀리면 그 사례의 시험이 실패 없이 사라진다. 그래서 빈 것을 따로 본다. */
 const offShape = (rows: string[][], shape: Shape) => ({
   rows: rows
     .filter(
@@ -103,7 +99,7 @@ describe("control channel framing", () => {
       );
     });
 
-  // 실행기의 첫 메시지(#283 외부 리뷰 4회차 SPEC-4): 실행기의 Rust 시험과 같은 줄을 읽는다. 시작 시각 칸은 반드시 있다(값 또는 -).
+  // 실행기의 첫 메시지: 시작 시각 칸은 반드시 있다(값 또는 -).
   for (const [, start, line] of vectors.filter(([kind]) => kind === "hello")) {
     const text = bytes(line!).toString("utf8");
     it(`reads the first message ${JSON.stringify(text)}`, () => {

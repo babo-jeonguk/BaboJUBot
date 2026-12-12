@@ -1,6 +1,4 @@
-// 사람이 돌리는 실제 모델 호출 시험. CI와 자동 검사는 부르지 않는다. 구독 사용량이나 비용을 쓴다.
-// 실제 서버의 조직 도구(MCP) 위에서 종료·세션 재개·끼워 넣기·취소·세션 실패·미리 압축을 한 번씩 돈다.
-// 출력은 메타데이터뿐이다. 모델 원문·토큰은 찍지 않는다. `--record`면 원본을 Git 밖 로컬 기록 폴더(`BABOJUBOT_RECORDINGS`로 지정)에 남긴다.
+// 출력은 메타데이터뿐이다. 모델 원문·토큰은 찍지 않는다.
 import { mkdir, chmod } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -118,7 +116,6 @@ const brief =
 let scene = { transform: (input) => input };
 let clockShiftMs = 0;
 const results = [];
-/** 서버를 띄운다. 임시 폴더·DB와 함께 withCheckServer가 확인 뒤에 모두 정리한다. */
 const startLiveServer = ({ database, workspace }) =>
   startServer({
     db: database.db,
@@ -147,7 +144,7 @@ const startLiveServer = ({ database, workspace }) =>
     ],
   });
 
-/** 장면들을 돌리고 모두 통과했는지 돌려준다. 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 한다. */
+/** 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 한다. */
 async function runScenes({ database, server }) {
   try {
     return await scenes({ database, server });
@@ -210,7 +207,6 @@ async function scenes({ database, server }) {
     };
   };
   const newest = async () => (await runs())[0];
-  /** 다음 실행 시도가 시작해 활동을 낼 때까지 기다린다. */
   const started = async (previousId, withinMs = 90000) => {
     const deadline = Date.now() + withinMs;
     while (Date.now() < deadline) {
@@ -223,7 +219,6 @@ async function scenes({ database, server }) {
     }
     throw new Error("run did not start");
   };
-  /** 실행이 끝날 때까지(running이 아니게 될 때까지) `everyMs`마다 다시 본다. 상한이 지나면 그 실행을 밝혀 실패한다. */
   const ended = async (id, everyMs) => {
     const deadline = Date.now() + runEndMs;
     while ((await detail(id)).status === "running") {
@@ -236,7 +231,6 @@ async function scenes({ database, server }) {
   const attempt = async (name, body) => {
     if (!wanted(name)) return;
     const at = Date.now();
-    // 장면 결과는 성공과 실패를 같은 값(결과표의 한 줄)으로 만들어 한 곳에서 남긴다.
     results.push({
       scene: name,
       ...(await body().then(
@@ -264,7 +258,7 @@ async function scenes({ database, server }) {
     };
   });
 
-  // #125: 기다리는 서브에이전트와 45초 백그라운드 명령을 띄운 작업이 실행 하나에서 끝나고, 기다리는 동안 활동에 보인다.
+  // 기다리는 서브에이전트와 45초 백그라운드 명령을 띄운 작업이 실행 하나에서 끝나고, 기다리는 동안 활동에 보인다.
   await attempt("background", async () => {
     await server.drain();
     const previous = (await newest())?.id;
@@ -328,7 +322,6 @@ async function scenes({ database, server }) {
     };
   });
 
-  // 세션 유지 정보는 미리 압축을 하는 연결만 남긴다(장면 목록의 needs). 정보가 실제로 남았을 때만 성공이다.
   await attempt("usage-and-transcript", async () =>
     usageFacts(await session())
   );
@@ -371,7 +364,7 @@ async function scenes({ database, server }) {
     );
     const run = await started(previous);
     await sleep(6000);
-    // 이 장면의 명령 수. 찾지 못한 것과 조회 실패를 구분한다(조회 실패는 장면 실패로 드러난다).
+    // 찾지 못한 것과 조회 실패를 구분한다(조회 실패는 장면 실패로 드러난다).
     const listed = () => String(matchingPids(`^node ${busy} ${marker}`).length);
     const runningBefore = listed();
     const at = Date.now();
@@ -449,7 +442,6 @@ async function scenes({ database, server }) {
       };
     });
 
-  // 고른 장면이 모두 돌아 성공했을 때만 성공이다. 돌지 않은 장면은 따로 밝힌다.
   const judged = verdict(results, chosen.scenes);
   console.log(
     JSON.stringify({

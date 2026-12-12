@@ -25,9 +25,7 @@ import { runnerMs, waitMs, claudeCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 const folders = testFolders();
-/** 이 파일의 프로바이더 연결·실행 시도·트리를 같은 소유자에 맡기는 입구. */
 const providers = providerOwnership(folders);
-// 이 파일이 만드는 프로바이더 연결은 모두 정리가 실행을 맡는다(시험 표에 담아 넘긴 factory도 같다).
 const createClaudeProvider = providers.owning(
   unownedClaudeProvider,
   claudeCallLimits
@@ -68,7 +66,6 @@ it(
         { startMs: waitMs }
       )
     );
-    // 로그인 프로그램이 끝나고 토큰을 묻는 프롬프트가 나온 뒤에 붙여 넣는다.
     await typeAfterPrompt(input, text, ["pasted-token\n"]);
     input.end();
     await folders.within(done, waitMs, "the login program did not end");
@@ -82,9 +79,8 @@ it(
   runnerMs([folderMakeMs, waitMs])
 );
 
-// ---------- 터미널 입력 (#123) ----------
-// 터미널의 echo는 입력 터미널 드라이버가 한다. 출력 스트림만 봐서는 보이지 않으므로, 입력이 raw mode로
-// 바뀌었다가 원래대로 돌아오는지와 출력에 토큰이 없는지를 함께 본다. 모든 OS에서 돈다.
+// 터미널 echo는 입력 쪽 드라이버가 하므로 출력 스트림만 봐서는 보이지 않는다.
+// 그래서 입력이 raw mode로 바뀌었다가 원래대로 돌아오는지와 출력에 토큰이 없는지를 함께 본다.
 
 function stubConnection(dir: string): Pick<ProviderConnection, "id" | "login"> {
   return {
@@ -112,7 +108,7 @@ function fakeTerminalInput() {
   return { input, modes };
 }
 
-/** 출력에 쓴 글과, 프롬프트를 쓰는 순간 입력이 이미 raw였는지를 남긴다. 프롬프트가 보이면 바로 붙여 넣을 수 있다. */
+/** 프롬프트가 보이면 바로 붙여 넣을 수 있으므로, 프롬프트를 쓰는 순간 입력이 이미 raw였는지를 남긴다. */
 function recordedOutput(isTTY: boolean, input?: { isRaw: boolean }) {
   const output = Object.assign(new PassThrough(), { isTTY, columns: 80 });
   let text = "";
@@ -127,7 +123,7 @@ function recordedOutput(isTTY: boolean, input?: { isRaw: boolean }) {
   return { output, text: () => text, rawAtPrompt: () => rawAtPrompt };
 }
 
-/** 프롬프트가 나온 뒤에 입력을 보낸다. 프롬프트 전 입력은 실제 터미널에서도 echo되므로 계약 밖이다. */
+/** 프롬프트 전 입력은 실제 터미널에서도 echo되므로 계약 밖이다. */
 async function typeAfterPrompt(
   input: PassThrough,
   text: () => string,
@@ -261,13 +257,11 @@ it(
         { startMs: waitMs }
       )
     );
-    await typeAfterPrompt(input, text, [
-      "partial-secret",
-      new Error("input broke"),
-    ]);
+    const broke = new Error("input broke");
+    await typeAfterPrompt(input, text, ["partial-secret", broke]);
     expect(
       await folders.rejection(done, waitMs, "the login program was not refused")
-    ).toMatchObject({ message: "input broke" });
+    ).toBe(broke);
     expect(modes).toContain(true);
     expect(input.isRaw).toBe(false);
     await expect(stat(connection.login!.tokenFile!)).rejects.toMatchObject({
@@ -303,9 +297,8 @@ it(
   runnerMs([folderMakeMs, waitMs])
 );
 
-// ---------- 실제 PTY (#123) ----------
-// POSIX에서 python3 pty로 실제 터미널을 만들어 커널 line discipline의 echo까지 본다. Windows ConPTY는 범위 밖이며
-// 위의 크로스플랫폼 검사가 같은 계약을 본다.
+// POSIX에서 python3 pty로 실제 터미널을 만들어 커널 line discipline의 echo까지 본다.
+// Windows ConPTY는 범위 밖이며 위의 크로스플랫폼 검사가 같은 계약을 본다.
 
 const fixture = fileURLToPath(
   new URL("../../test-fixtures/login-pty.mjs", import.meta.url)
@@ -332,7 +325,6 @@ const python = probeEnvironment({
   },
 });
 
-// 프롬프트를 기다렸다가 입력을 보내고, 끝까지 읽은 transcript와 종료 코드를 JSON으로 낸다.
 const driver = String.raw`
 import json, os, pty, select, sys, time
 argv, sends, marker_seconds = json.loads(sys.argv[1]), json.loads(sys.argv[2]), float(sys.argv[3])
@@ -364,18 +356,16 @@ _, status = os.waitpid(pid, 0)
 print(json.dumps({"transcript": out.decode("utf8", "replace"), "code": os.waitstatus_to_exitcode(status)}))
 `;
 
-/** 드라이버가 표식 하나(프롬프트, 프로그램의 끝)를 기다리는 상한. 드라이버에 인수로 넘겨 값이 이 한 곳에만 있다. */
+/** 드라이버가 표식 하나(프롬프트, 프로그램의 끝)를 기다리는 상한이다. */
 const ptyMarkerMs = 20_000;
 /**
- * PTY 실행 한 번(드라이버와 그 안의 로그인 프로그램, 트리)의 상한: 보낼 입력마다 프롬프트를 기다리고 끝을 한 번 더 기다리는
- * 표식 기다림(`ptyMarkerMs`)과 드라이버 자기 몫(`childCommandMs`). 드라이버가 띄운 로그인 프로그램과 그 하위 프로그램은 표식 기다림
- * 동안 돌고 그 출력이 표식이다(끝도 표식 하나로 기다린다). 그래서 차례로 더할 하위 프로그램 몫이 따로 없다.
+ * 보낼 입력마다 프롬프트를, 마지막에 끝을 표식 하나씩 기다리고 드라이버 자기 몫(`childCommandMs`)을 더한다.
+ * 로그인 프로그램과 그 하위 프로그램은 표식을 기다리는 동안 돌고 그 출력이 표식이라 따로 더할 몫이 없다.
  */
 const ptyLimitMs = (sends: number) =>
   (sends + 1) * ptyMarkerMs + childCommandMs;
-/** `runInPty` 하나가 돌려주기까지(`ownedTreeRunMs`: 실행의 상한과 그 뒤 트리 끄기·출력 닫힘). */
 const ptyRunMs = (sends: number) => ownedTreeRunMs(ptyLimitMs(sends));
-/** 프롬프트가 뜨는 순간 붙여 넣는 장면을 되풀이하는 횟수(틈이 있으면 대부분 보인다, 리뷰 재현 27/30). */
+/** 프롬프트와 echo 끄기 사이에 틈이 있으면 토큰이 대부분(재현 30번 중 27번) 보인다. */
 const pasteAttempts = 10;
 const pastedSends: Array<[string, string]> = [
   ["empty to skip", "synthetic-pty-token-7f3a\r"],
@@ -390,9 +380,6 @@ const cancelSends: Array<[string, string]> = [
   ["empty to skip", "\x03"],
   ["after: ", "visible-after\r"],
 ];
-/**
- * PTY 시험의 폴더와 실행의 소유자: 세 시험이 함께 쓰므로 가장 긴 PTY 실행의 상한으로 정한다(`ownedTreeRunOwner`).
- */
 const ptyFolders = testFolders(
   afterEach,
   ownedTreeRunOwner(
@@ -410,7 +397,6 @@ async function ptyDir() {
     "the login PTY folder was not made"
   );
 }
-/** PTY 안에서 로그인 프로그램을 돌린다. 드라이버와 그 안의 프로그램을 트리로 끝까지 돌리고(`ownedTreeRun`) transcript를 받는다. */
 async function runInPty(dir: string, sends: Array<[string, string]>) {
   const run = await ownedTreeRun(
     ptyFolders,
@@ -455,11 +441,10 @@ it.skipIf(!python)(
   runnerMs([folderMakeMs, ptyRunMs(pastedSends.length)])
 );
 
-// 프롬프트와 echo 끄기 사이에 틈이 있으면 바로 붙여 넣은 토큰이 대부분 보인다(리뷰 재현 27/30). 여러 번 돌려 틈이 없음을 본다.
+// 프롬프트와 echo 끄기 사이에 틈이 있으면 바로 붙여 넣은 토큰이 대부분 보이므로, 여러 번 돌려 틈이 없음을 본다.
 it.skipIf(!python)(
   "does not echo a token pasted the moment the prompt appears on a real terminal",
   async () => {
-    // 회차마다 새 홈을 시험 폴더 하나 안에 둔다. 회차마다 PTY 실행 하나의 상한(`ptyRunMs`)을 받는다.
     const root = await ptyDir();
     for (let attempt = 0; attempt < pasteAttempts; attempt++) {
       const dir = path.join(root, `attempt-${attempt}`);

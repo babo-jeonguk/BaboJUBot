@@ -14,18 +14,12 @@ import {
 import { hostProviderEnvironment, probeErrorFields } from "./host-cli.ts";
 import { probeAcpModels, runAcpSession } from "./acp-session.ts";
 
-/**
- * Cursor ACP의 매개변수화 모델 선택기 협상 메타데이터.
- * 이를 보내야 Cursor ACP가 `default[]`·`gpt-5.4[...]` 대신 `default`·`composer-2.5` 같은 일반 ACP 모델 ID를 반환한다.
- */
+/** 이를 보내야 Cursor ACP가 `default[]`·`gpt-5.4[...]` 대신 `default`·`composer-2.5` 같은 일반 ACP 모델 ID를 돌려준다. */
 const cursorClientCapabilityMeta = {
   parameterizedModelPicker: true,
 };
 
-/**
- * `agent status --format json`이 내는 상태 객체의 알려진 모양. 인증 값은 `isAuthenticated`(참·거짓)나
- * `status`(`authenticated`·`unauthenticated`)로 온다. 문구 필드(`message`·`error`)가 있는 답은 문구를 해석하지 않고 판정할 수 없음으로 둔다.
- */
+/** 문구 필드(`message`·`error`)가 있는 답은 문구를 해석하지 않고 판정할 수 없음으로 둔다. */
 const cursorStatusSchema = z.looseObject({
   isAuthenticated: z.boolean().optional(),
   status: z.enum(["authenticated", "unauthenticated"]).optional(),
@@ -33,13 +27,8 @@ const cursorStatusSchema = z.looseObject({
   error: z.never().optional(),
 });
 
-/** 읽지 못한 JSON. 들어온 값과 겹치지 않는다. */
 const unreadable = Symbol("unreadable");
 
-/**
- * stdout 전체가 알려진 상태 객체 하나일 때 그 인증 값을 돌려준다. 그 밖(JSON이 아님, 다른 모양, 인증 값 없음, 두 인증 값이
- * 서로 다름)은 `undefined`다.
- */
 function readCursorStatus(stdout: string): boolean | undefined {
   const parsed = orIfUnreadable(
     (): unknown => JSON.parse(stdout.trim()),
@@ -58,12 +47,6 @@ function readCursorStatus(stdout: string): boolean | undefined {
     : undefined;
 }
 
-/**
- * 종료 코드로 끝난 `agent status --format json` 한 번을 판정한다(fail-closed). stderr는 공백·줄바꿈도 없이 비어 있어야 한다.
- * - `ready`: 종료 코드 0이고 stdout이 인증된 상태 객체
- * - `product_login_missing`: stdout이 인증되지 않은 상태 객체(종료 코드와 상관없음)
- * - 그 밖: 경고 후 `check_failed`
- */
 function decideCursorReadiness(
   stdout: string,
   stderr: string,
@@ -82,13 +65,6 @@ function decideCursorReadiness(
   return { status: "not_ready", reason: "check_failed" };
 }
 
-/**
- * Cursor Agent CLI의 ACP(`agent acp`). 로그인은 이 컴퓨터의 `agent login`(`~/.cursor`)이다.
- * 제품 폴더로 HOME을 바꾸면 그 로그인이 보이지 않으므로 사용자 HOME을 그대로 쓴다.
- * 실제 프로그램을 띄우는 연결(`isolatable: true`)이지만 인증 중계가 아직 없으므로,
- * 격리 실행 스위치가 꺼져 있을 때만 이 컴퓨터에서 돌고 격리 실행 스위치를 켜면 fail-closed로 거부한다.
- * 조직 도구 토큰은 ACP 세션 인자로만 넘기고 `~/.cursor`와 작업 폴더에는 쓰지 않는다.
- */
 export function createCursorProvider(options: {
   dataDir: string;
   command?: readonly [string, ...string[]];
@@ -111,7 +87,6 @@ export function createCursorProvider(options: {
     capabilities: {
       steer: false,
       resume: true,
-      // 매 실행의 첫 입력에 지침을 다시 붙인다. 세션을 이어 가도 같다.
       reinjectInstructionsOnResume: true,
       usageTokens: false,
       usageCost: false,
@@ -146,7 +121,6 @@ export function createCursorProvider(options: {
       }
     },
     execute(request, control) {
-      // 예전 CLI 카탈로그 id(`auto`)로 저장된 값은 매개변수화 ACP의 Auto id(`default`)로 호환 매핑한다.
       const model = request.model === "auto" ? "default" : request.model;
       return runAcpSession(
         {

@@ -1,10 +1,25 @@
-import { afterEach, expect, test, vi } from "vitest";
+import {
+  MutationObserver,
+  QueryClient,
+  QueryObserver,
+  type QueryKey,
+} from "@tanstack/react-query";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
-import { ApiError, request } from "./api.ts";
+import { sameAs } from "@babojubot/process/testing";
+import {
+  ApiError,
+  editResearchMapMutation,
+  queryKeys,
+  request,
+  startConversationMutation,
+} from "./api.ts";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
-/** `body`를 오류 응답 본문으로 돌려주는 서버에 요청해 던져진 오류를 받는다. */
 async function failureFor(body: string, status = 409) {
   vi.stubGlobal("fetch", async () => new Response(body, { status }));
   const error: unknown = await request(z.unknown(), "/api/x").catch(
@@ -20,7 +35,6 @@ test("a failure keeps the error code the server sent as text", async () => {
   );
   expect(error.status).toBe(409);
   expect(error.code).toBe("organization_closed");
-  expect(error.message).toBe("API 409 organization_closed");
 });
 
 test.each([
@@ -34,7 +48,6 @@ test.each([
     const error = await failureFor(JSON.stringify(body), 500);
     expect(error.status).toBe(500);
     expect(error.code).toBeUndefined();
-    expect(error.message).toBe("API 500");
   }
 );
 
@@ -63,4 +76,111 @@ test("a failure whose body cannot be read surfaces that read failure instead of 
       )
   );
   await expect(request(z.unknown(), "/api/x")).rejects.toBe(broken);
+});
+
+describe("a follow-up the screen asked for after a save fails", () => {
+  const orgId = "00000000-0000-4000-8000-000000000001";
+  const at = "2026-12-09T00:00:00.000Z";
+  const broken = new Error("the follow-up failed");
+  let client: QueryClient;
+  let stopWatching = () => {};
+
+  afterEach(() => {
+    stopWatching();
+    client.clear();
+  });
+
+  /** 화면처럼 `queryKey`를 보고 있게 하고, 그 key를 서버에서 불러온 횟수를 돌려주는 함수를 준다. 첫 조회는 끝난 뒤다. */
+  async function watched(queryKey: QueryKey) {
+    client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    let loads = 0;
+    const queryFn = async () => {
+      loads += 1;
+      return loads;
+    };
+    await client.prefetchQuery({ queryKey, queryFn });
+    stopWatching = new QueryObserver(client, { queryKey, queryFn }).subscribe(
+      () => {}
+    );
+    return () => loads;
+  }
+
+  test("a saved map edit stays saved, reloads the map once, and leaves the cause", async () => {
+    const loads = await watched(queryKeys.researchMap(orgId));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const edit = new MutationObserver(client, {
+      ...editResearchMapMutation(client, orgId, () => {
+        throw broken;
+      }),
+      mutationFn: async () => ({ id: "node-1" }),
+    });
+
+    await expect(
+      edit.mutate({ op: "discard_node", nodeId: "node-1" })
+    ).resolves.toEqual({ id: "node-1" });
+
+    expect(edit.getCurrentResult().status).toBe("success");
+    expect(loads()).toBe(2);
+    expect(warn).toHaveBeenCalledWith(
+      "[map edit] what the screen does after a saved edit failed; the edit stays saved",
+      sameAs(broken)
+    );
+  });
+
+  // 화면 일은 곧바로 던지거나(상태 바꾸기), 돌려준 promise로 나중에 실패한다(화면 이동).
+  test.each([
+    [
+      "throws",
+      () => {
+        throw broken;
+      },
+    ],
+    ["fails later", () => Promise.reject(broken)],
+  ])(
+    "a started conversation whose follow-up %s stays started, reloads the list once, and leaves the cause before it settles",
+    async (_how, onStarted) => {
+      const loads = await watched(queryKeys.conversations(orgId));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const conversationId = "00000000-0000-4000-8000-000000000002";
+      const started = {
+        conversation: {
+          id: conversationId,
+          organizationId: orgId,
+          title: "새 대화",
+          isDefault: false,
+          createdAt: at,
+        },
+        message: {
+          id: "00000000-0000-4000-8000-000000000003",
+          organizationId: orgId,
+          agentId: "00000000-0000-4000-8000-000000000004",
+          conversationId,
+          author: "owner" as const,
+          body: "시작",
+          delivery: null,
+          sentByRunId: null,
+          deliveredToRunId: null,
+          deliveredAt: null,
+          createdAt: at,
+        },
+      };
+      const start = new MutationObserver(client, {
+        ...startConversationMutation(client, orgId, onStarted),
+        mutationFn: async () => started,
+      });
+
+      await expect(
+        start.mutate({ body: "시작", delivery: "next_run" })
+      ).resolves.toBe(started);
+
+      expect(start.getCurrentResult().status).toBe("success");
+      expect(loads()).toBe(2);
+      expect(warn).toHaveBeenCalledWith(
+        "[conversation] what the screen does after starting a conversation failed; the conversation stays started",
+        sameAs(broken)
+      );
+    }
+  );
 });

@@ -27,16 +27,12 @@ import { readRegularFile } from "./regular-file.ts";
 import { attemptFolder } from "./attempt-folder.ts";
 import { waitMs } from "./test-support.ts";
 
-/** 시험 폴더를 실행 시도 폴더로 감싼다. 로그인 파일은 그 폴더의 자격 증명 사본으로 기록된다(정리는 시험 폴더가 맡는다). */
 const attemptAt = (folder: string) =>
   attemptFolder(folder, { kind: "attempt folder", connection: "test" });
 
-// 같은 조직의 두 실행 시도가 함께 자리 표시를 두는 순서를 고정한다. 자리 표시 폴더의 첫 쓰기를 잡아 그 사이에 다른 시도를 돌리고,
-// 그 시도의 열기가 "없음"으로 실패하면 첫 쓰기가 끝날 때까지 그 실패를 붙든다. 결함·붙잡기는 모두 그 시험이 고른 폴더(`in`, 실제
-// 경로)에서만 건다: 제품은 그 폴더를 handle을 거친 경로(Linux `/proc/self/fd/<n>/…`, #278)로 다루므로 대역은 쓰는 자리의 폴더를
-// 실제 경로로 풀어(`realpathSync`) 비교한다.
+// 결함·붙잡기는 그 시험이 고른 폴더(`in`, 실제 경로)에서만 건다.
+// 제품은 그 폴더를 handle을 거친 경로(Linux `/proc/self/fd/<n>/…`)로 다루므로 대역은 쓰는 자리의 폴더를 실제 경로로 풀어 비교한다.
 const race = vi.hoisted(() => ({
-  /** 이 폴더의 첫 쓰기를 붙잡는다. */
   holdFirstWrite: undefined as
     | undefined
     | { in: string; hold: (write: () => Promise<void>) => Promise<void> },
@@ -45,9 +41,8 @@ const race = vi.hoisted(() => ({
     undefined | { in: string; missing: () => Promise<void>; opened: string[] },
   /** 이 폴더의 쓰기가 파일을 만든 뒤 이 오류로 실패한다(디스크가 찬 경우처럼). */
   failAfterCreate: undefined as undefined | { in: string; error: Error },
-  /** 이 폴더에서 로그인 자리 이름(`token`)으로 옮긴 대상. 자리 표시를 게시한 자리다. */
+  /** 로그인 자리 이름(`token`)으로 옮긴 것이 자리 표시를 게시한 것이다. */
   published: undefined as undefined | { in: string; renamed: string[] },
-  /** 제품이 이 키(`at`, 그 시험의 로그인 자리)의 차례를 청하면(`oneAtATime`) `requested`에 남기고 `arrived`를 부른다. */
   turnRequested: undefined as
     undefined | { at: string; requested: string[]; arrived: () => void },
 }));
@@ -70,7 +65,7 @@ vi.mock("./one-at-a-time.ts", async (importOriginal) => {
 });
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  /** 쓰거나 여는 자리의 폴더의 실제 경로. 그 폴더가 없으면 시험이 고른(있는) 폴더가 아니다. */
+  /** 그 폴더가 없으면 시험이 고른(있는) 폴더가 아니다. */
   const folderOf = (file: unknown) =>
     orIfMissing(
       () => realpathSync(path.dirname(String(file))),
@@ -100,7 +95,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     } catch (error) {
       // 불린 순간 잡은 동작만 부른다. 그 동작(시험이 둔 것)은 여러 번 불려도 같은 결과다(표시와 풀기).
       if (watched && hasErrorCode("ENOENT")(error)) {
-        // 주입한 동작이 실패해도 원래 열기 실패를 잃지 않는다. 둘을 함께 던진다.
         const failures = await attemptEach([watched.missing]);
         if (failures.length)
           throw combinedFailure(
@@ -257,11 +251,9 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     expect(await readFile(original, "utf8")).toBe("REAL LOGIN");
   });
 
-  // 같은 조직의 두 실행 시도가 함께 자리 표시를 둔다(#279 CI macOS 간헐 실패). 자리 표시는 완성된 파일로 한 번에 나타나야 하고,
-  // 먼저 게시한 자리 표시는 바뀌면 안 된다: 그 실행 시도의 컨테이너가 그 파일 위에 로그인을 넣었고, 파일이 바뀌면 그 마운트가
-  // 떨어져 나간다. 그래서 자리를 확인하고 게시하는 일은 자리마다 하나씩 한다. 먼저 온 시도가 게시하는 도중(임시 파일 쓰기)에
-  // 다른 시도를 시작하고, 그 시도가 차례를 청하거나(차례로 함) 자리를 확인해 없음을 보면(함께 함) 먼저 온 시도의 쓰기를 푼다
-  // (#286 항목 6). 이 시험은 앞서 두 시도가 함께 확인하는 것을 전제로 했으나, 그 동작이 먼저 게시한 파일을 바꾸므로 고쳤다.
+  // 자리 표시는 완성된 파일로 한 번에 나타나야 하고, 먼저 게시한 것은 바뀌면 안 된다(그 위에 넣은 컨테이너의 마운트가 떨어진다).
+  // 그래서 자리를 확인하고 게시하는 일은 자리마다 하나씩 한다.
+  // 먼저 온 시도가 임시 파일을 쓰는 도중, 다른 시도가 차례를 청하거나(차례로 함) 자리를 확인해 없음을 보면(함께 함) 그 쓰기를 푼다.
   it("lets two attempts of one organization place the stand-in one after the other, never replacing the one placed first", async () => {
     const root = await folders.within(
       folders.make("babojubot-file-login-"),
@@ -281,8 +273,8 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       organizationId,
       nested.loginFile
     );
-    // 붙잡기·감시·게시 기록은 이 시험의 자리 표시 폴더에서만 한다(준비가 연결 폴더에 `token`으로 옮기는 것은 세지 않는다). 그 폴더는
-    // 제품이 나중에 만들므로 있는 `root`의 실제 경로 아래로 적는다(대역은 쓰는 자리의 폴더를 실제 경로로 푼다).
+    // 붙잡기·감시·게시 기록은 이 시험의 자리 표시 폴더에서만 한다(준비가 연결 폴더에 `token`으로 옮기는 것은 세지 않는다).
+    // 그 폴더는 제품이 나중에 만들므로 있는 `root`의 실제 경로 아래로 적는다.
     const placeFolder = path.join(
       realpathSync(root),
       path.relative(root, path.dirname(place))
@@ -308,8 +300,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     race.holdFirstWrite = {
       in: placeFolder,
       hold: async (write) => {
-        // 둘째 시도가 그 자리의 차례를 청하거나(`oneAtATime`) 자리 표시가 없다고 보면 이 시험의 소유자 신호가 난다. 붙잡은 쓰기는
-        // 그것을 보고하는 상한 안에서 기다리고, 둘째 시도가 먼저 실패하면 그 실패로 끝난다(`arrived`의 `unless`).
+        // 둘째 시도가 그 자리의 차례를 청하거나(`oneAtATime`) 자리 표시가 없다고 보면 신호가 난다.
         const secondArrived = folders.signal();
         race.turnRequested = {
           at: place,
@@ -325,8 +316,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
           },
           opened,
         };
-        // 둘째 시도는 그 일 자체를 정리에 등록한 뒤 시작한다: 시험이 그 끝을 기다리기 전에 실패해도 정리가 그 시도가 끝난 것을
-        // 확인한 뒤에만 폴더를 지운다. 본문은 첫 시도가 끝난 뒤에 그 결과를 받는다.
+        // 본문은 첫 시도가 끝난 뒤에 둘째 시도의 결과를 받는다.
         secondAttempt.done = awaitedLater(
           folders.acquire(
             () => attemptLogin(attemptAt(second), "grant-two"),
@@ -368,14 +358,11 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       JSON.stringify({ token: "grant-two" })
     );
     expect(await readFile(place, "utf8")).toBe(JSON.stringify({ token: "" }));
-    // 쓰다 만 임시 파일을 남기지 않는다.
     expect(await readdir(path.dirname(place))).toEqual(["token"]);
   });
 
-  // 격리를 끈 실행은 조직 자리의 자리 표시를 지우고 연결의 로그인 링크를 둔다. 자리 표시인지 확인한 뒤 그 이름에 그 조직의
-  // 컨테이너가 다른 파일을 두면, 그 파일은 확인한 것이 아니므로 지우지 않는다(#286 항목 8과 같은 모양). 링크를 둘 때 그 자리의
-  // 보통 파일은 연결 폴더의 set-aside로 옮겨진다.
-  // 링크를 만들 권한이 없는 Windows에서는 이유와 함께 건너뛴다. CI는 필수로 정한다(`fileLinks`, #286 항목 16).
+  // 격리를 끈 실행은 조직 자리의 자리 표시를 지우고 연결의 로그인 링크를 두며, 그 자리의 보통 파일은 연결 폴더의 set-aside로 옮긴다.
+  // 링크를 만들 권한이 없는 Windows에서는 이유와 함께 건너뛴다. CI는 필수로 정한다(`fileLinks`).
   it.skipIf(!fileLinks())(
     "does not remove a file put in place of the stand-in after it was checked, when a host run links the login",
     async () => {
@@ -421,7 +408,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       warned.mockClear().mockImplementation(() => {});
       await login.prepare(organizationId, false);
       expect(swapped).toBe(true);
-      // 확인해 보니 자리 표시가 아니어서 되돌린 것은 지운 것이 아니다. 그 까닭을 남긴다(#286 리뷰 1회차 SPEC-1).
+      // 확인해 보니 자리 표시가 아니어서 되돌린 것은 지운 것이 아니다. 그 까닭을 남긴다.
       expect(warned.mock.calls.map(([line]) => String(line))).toContain(
         "[provider] a file put in place of the Nested login stand-in after it was checked was put back; it is not removed"
       );
@@ -436,9 +423,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     }
   );
 
-  // 옮긴 자리 표시를 다시 확인하는 사이 원래 이름에 다른 파일이 저장돼 되돌리지 못하면 옮긴 이름에 남긴다. 그 위치는 폴더 handle의
-  // 경로(Linux `/proc/self/fd/…`)가 아니라 조직 폴더 기준으로 남겨, handle을 닫은 뒤에도 그 위치로 찾을 수 있다(#296 외부 리뷰
-  // 1회차 STD-1·SPEC-2).
+  // 옮긴 자리 표시를 다시 확인하는 사이 원래 이름에 다른 파일이 저장돼 되돌리지 못하면 옮긴 이름에 남긴다.
   it.skipIf(windows)(
     "records where it kept an unconfirmed file relative to the organization folder, so it can be found after the folder is let go",
     async () => {
@@ -508,7 +493,6 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     }
   );
 
-  // 자리 표시를 쓰다 실패해도 조직 폴더에 임시 파일을 남기지 않는다(#280 리뷰 2회차 STD-2).
   it("leaves no temporary file in the organization folder when writing the stand-in fails", async () => {
     const root = await folders.within(
       folders.make("babojubot-file-login-"),

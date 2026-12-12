@@ -1,6 +1,5 @@
-// 실제 프로바이더 스크립트가 받는 프로바이더 이름은 정한 목록 안에서만 고른다(#281 리뷰 REC-1). 일반 객체를 허용 목록으로 두고
-// `이름 in 객체`로 확인하면 모든 객체가 물려받는 이름(constructor·toString)도 통과해, 사용법 오류 대신 물려받은 함수를 프로바이더로
-// 쓴다. 실제 모델은 부르지 않는다: 사용법 경로만 보고, PATH를 비워 어떤 프로바이더 CLI도 띄울 수 없게 한다.
+// 일반 객체를 허용 목록으로 두고 `이름 in 객체`로 확인하면 모든 객체가 물려받는 이름(constructor·toString)도 통과한다.
+// PATH를 비워 어떤 프로바이더 CLI도 띄울 수 없게 한다(실제 모델은 부르지 않는다).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";

@@ -1,4 +1,4 @@
-/* 에이전트 얼굴(agent-face.tsx). 눈 깜빡임·말하기·조는 모양은 여기서 정하고, 눈동자 따라보기는 컴포넌트가 transform으로 옮긴다. */
+/* 눈동자 따라보기는 agent-face.tsx가 transform으로 옮긴다. */
 
 .face {
   display: inline-block;
@@ -29,7 +29,6 @@
   transition: transform 0.18s ease-out;
 }
 
-/* 실행 중: 몸이 살짝 들썩이고 입이 말하듯 움직이며, 눈은 무언가를 읽듯 좌우로 오간다. */
 .face[data-mood="working"] .face-body {
   animation: face-bob 1.1s ease-in-out infinite;
 }
@@ -80,7 +79,6 @@
   }
 }
 
-/* 일시정지: 조는 얼굴. z가 떠오른다. */
 .face[data-mood="sleepy"] .face-body {
   animation: face-breathe 3.2s ease-in-out infinite;
 }
@@ -110,7 +108,6 @@
   }
 }
 
-/* 실패: 걱정하며 살짝 떤다. */
 .face[data-mood="worried"] .face-body {
   animation: face-shiver 2.8s ease-in-out infinite;
 }
@@ -131,7 +128,6 @@
   }
 }
 
-/* 움직임 줄이기: 표정은 그대로 두고 움직임만 멈춘다. */
 @media (prefers-reduced-motion: reduce) {
   .face *,
   .face[data-mood] .face-body,

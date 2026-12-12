@@ -9,7 +9,6 @@ import { ReadinessMonitor } from "./readiness.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { eventuallyMs, neverAborted } from "../test/support.ts";
 
-/** 이 파일의 시험 자원 소유자(대역의 gate·signal). 시험마다 정리한다. */
 const owner = testFolders();
 
 const ready: ProviderReadinessCheck = { status: "ready", reason: null };
@@ -164,7 +163,6 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       return new Promise(() => {});
     });
     const check = awaitedLater(monitor.check("p"));
-    // 안전 확인이 도는 중에 닫는다.
     await safetyCheckRunning.arrived(
       eventuallyMs,
       "the safety check did not start"

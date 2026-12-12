@@ -1,14 +1,6 @@
 #!/usr/bin/env node
-// Checks a code worker's uncommitted change so the parent can decide whether to accept it. The files a worker may
-// not edit come from their definition (protected-files.ts), judged by path pieces. It does not reuse the OpenCode
-// permissions: OpenCode's `*` crosses `/`, and a check that read the same rules would miss what they let through.
-// Contract: docs/agents/worker.md.
-//
-// usage: node .agents/scripts/check-worker-change.ts --base <sha> --allow <pattern>...
-//          --reported <file>... --test <command>...
-//
-// `*` in an --allow pattern matches any characters, `/` included, as in OpenCode permissions.
-// Exit codes: 0 no problem found; 1 problem found; 2 usage.
+// The files a worker may not edit come from their definition (protected-files.ts), judged by path pieces, not by the
+// OpenCode permissions: OpenCode's `*` crosses `/`, and a check that read the same rules would miss what they let through.
 import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { protectedReason } from "./protected-files.ts";
@@ -17,10 +9,8 @@ import { matcher } from "./worker-permissions.ts";
 const USAGE =
   "usage: check-worker-change.ts --base <sha> --allow <pattern>... --reported <file>... --test <command>...";
 const OUTPUT_LINES = 40;
-// A stuck test command must not hold the parent forever. The repository's full check fits well inside this. Exported so the
-// tests count the path of a check by these names.
+// A stuck test command must not hold the parent forever; the repository's full check fits well inside this.
 export const TEST_LIMIT_MS = 30 * 60_000;
-/** The limit of one git command (finding the repository, listing the change). */
 export const gitCommandMs = 60_000;
 
 interface Options {
@@ -134,7 +124,6 @@ function checkChange(
   return files;
 }
 
-// Checks only when run directly; the tests import the limits above.
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const options = parseArgs(process.argv.slice(2));
   const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();

@@ -15,8 +15,8 @@ import { claudeSessionCost, claudeSessionFacts } from "./claude-transcript.ts";
 import { runnerMs } from "./test-support.ts";
 
 /**
- * 그 시험의 세션 기록 파일(`at`, 실제 경로) 열기가 "없음"으로 실패한다(그 자리는 그대로 있다: 여는 사이 바뀐 장면). 실패시킨 자리를
- * `missed`에 남긴다(시험이 그 기록에서 실제로 났는지 본다, #286).
+ * 그 시험의 세션 기록 파일(`at`, 실제 경로) 열기가 자리는 그대로인 채 "없음"으로 실패한다(여는 사이 바뀐 장면).
+ * `missed`는 시험이 그 기록에서 실제로 실패시켰는지 보려고 남긴다.
  */
 let missing: { at: string; missed: string[] } | undefined;
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -55,14 +55,12 @@ const transcript = [
     modelUsage: {},
   }),
 ].join("\n");
-/** 세션 기록을 읽는 두 함수. 둘 다 같은 길로 기록을 찾고 연다. */
+/** 두 함수는 같은 길로 기록을 찾고 열므로 같은 경우를 함께 본다. */
 const readers = [
   ["claudeSessionFacts", claudeSessionFacts],
   ["claudeSessionCost", claudeSessionCost],
 ] as const;
 
-// Claude의 세션 기록은 조직 제품 폴더에 있고, 격리 실행에서는 같은 조직의 컨테이너가 그 폴더에 쓸 수 있다.
-// 서버는 그 폴더 안을 링크를 따라가거나 FIFO에서 기다리며 열지 않는다.
 describe.each(readers)(
   "%s reading a session transcript in a folder an isolated agent can write",
   (_name, readTranscript) => {
@@ -78,8 +76,8 @@ describe.each(readers)(
       expect(await readTranscript(home, session)).toBeDefined();
     });
 
-    // 에이전트가 쓸 수 있는 폴더라 기록 자리가 폴더나 링크로 바뀔 수 있다. 그것은 "기록 없음"이 아니라 확인하지 못한 것이다.
-    // 사용량 사실 읽기라 건너뛰되 그 까닭을 남긴다. 실제로 없는 기록만 말없이 넘긴다(#286 PR 1 parent 점검).
+    // 에이전트가 쓸 수 있는 폴더라 기록 자리가 폴더나 링크로 바뀔 수 있고, 그것은 "기록 없음"이 아니라 확인하지 못한 것이다.
+    // 사용량 사실 읽기라 건너뛰되 그 까닭을 남기고, 실제로 없는 기록만 말없이 넘긴다.
     it("skips a folder in place of the transcript, saying it is not a regular file", async () => {
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const home = await folders.within(
@@ -96,7 +94,7 @@ describe.each(readers)(
       ]);
     });
 
-    // 파일 링크를 만들 권한이 없는 Windows에서는 이유와 함께 건너뛴다. CI는 필수로 정한다(`fileLinks`, #286 항목 16).
+    // 파일 링크를 만들 권한이 없는 Windows에서는 이유와 함께 건너뛰고, CI는 `fileLinks`를 필수로 정한다.
     it.skipIf(!fileLinks())(
       "skips a link in place of the transcript, saying it is not a regular file",
       async () => {
@@ -119,7 +117,6 @@ describe.each(readers)(
       }
     );
 
-    // 실제로 없는 기록은 기록이 없는 것이다. 말없이 넘긴다.
     it("says nothing when the transcript is simply missing", async () => {
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const home = await folders.within(
@@ -135,7 +132,6 @@ describe.each(readers)(
       expect(warned).not.toHaveBeenCalled();
     });
 
-    // 기록을 여는 사이 자리가 바뀌었으면 읽지 못한 것이다. 건너뛰되 그 까닭을 남긴다(#286 리뷰 2회차 SPEC-3 같은 모양).
     it("skips a transcript that changed while it was opened, saying so", async () => {
       const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
       const home = await realpath(
@@ -179,7 +175,6 @@ describe.each(readers)(
       await symlink(elsewhere, path.join(home, "config"), "junction");
       warned.mockClear().mockImplementation(() => {});
       expect(await readTranscript(home, session)).toBeUndefined();
-      // 확인하지 못한 폴더는 "기록 없음"과 같지 않다. 건너뛰되 그 까닭을 남긴다(#286 리뷰 2회차 SPEC-3 같은 모양).
       expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
         "[provider] a Claude session transcript folder could not be checked (link)",
       ]);
@@ -224,7 +219,6 @@ describe.each(readers)(
             fileReadMs
           )
         ).toBeUndefined();
-        // 기록 자리의 특수 파일은 기록이 없는 것이 아니라 확인하지 못한 것이다. 건너뛰되 그 까닭을 남긴다(#286 PR 1 parent 점검).
         expect(warned.mock.calls.map(([line]) => String(line))).toEqual([
           "[provider] a Claude session transcript is not a regular file",
         ]);

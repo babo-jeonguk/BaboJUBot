@@ -1,7 +1,4 @@
-// 파일 경계 시험(apps/server/vitest.files.config.ts)을 준비한 볼륨 하나에서 돌리고 결과를 file-boundary-reports/에 남긴다.
-//   node scripts/file-boundary-run.mjs --volume FAT32 --fs FAT32 --dir F:\files [--case insensitive] [--nfd sensitive]
-// --case·--nfd는 준비한 설정이다. 시험이 실제 동작을 관찰해 다르면 실패한다(준비가 틀렸다). 폴더가 없으면 운영체제 임시
-// 폴더로 대신하지 않고 실패한다. 결과 모으기는 scripts/file-boundary-report.mjs가 한다.
+// --case·--nfd는 준비한 설정이다. 시험이 실제 동작을 관찰해 다르면 실패한다(준비가 틀렸다).
 import { spawnSync } from "node:child_process";
 import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -25,7 +22,7 @@ if (!volume || !/^[\w.-]+$/.test(volume) || !fileSystem) {
   process.exit(await afterOutput(2));
 }
 mkdirSync(reports, { recursive: true });
-// 수동 실행은 지정한 commit을 checkout하므로 GITHUB_SHA가 아니라 실제로 받은 commit을 남긴다. 읽지 못하면 그 이유를 남긴다.
+// 수동 실행은 지정한 commit을 checkout하므로 GITHUB_SHA가 아니라 실제로 받은 commit을 남긴다.
 const head = spawnSync("git", ["rev-parse", "HEAD"], {
   cwd: root,
   encoding: "utf8",

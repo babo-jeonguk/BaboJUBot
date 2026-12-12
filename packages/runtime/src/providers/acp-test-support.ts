@@ -37,7 +37,6 @@ export const acpOpening = [
   acpRpc(2, { result: { sessionId: "saved" } }),
 ];
 
-/** 시험용 임시 작업 폴더 구성을 만든다. */
 export const acpWorkspace = (
   root: string,
   cwd = root
@@ -48,7 +47,6 @@ export const acpWorkspace = (
   peers: [],
 });
 
-/** 공용 `TestAcp` 세션 실행 옵션을 만든다. */
 export const testAcpSessionOptions = (
   root: string,
   command: readonly [string, ...string[]]
@@ -61,11 +59,7 @@ export const testAcpSessionOptions = (
   env: { ...process.env },
 });
 
-/**
- * `runAcpSession`을 소유자가 얻어 실행한다. 정리는 첫 동기 단계에서 멈춤 신호를 보내고(`atClose`), 실행이 돌아온 것을 ACP 실행의 끝
- * 상한(`acpRunEndMs`: 취소 유예와 실행 시도의 끝) 안에서 확인한 뒤에만 임시 폴더를 지운다(CODING_STANDARDS.md#정리). 본문도 같은 상한으로
- * 기다린다. `controller`를 주면 시험이 그것으로도 멈춘다.
- */
+/** 정리는 첫 동기 단계에서 멈춤 신호를 보내고, 실행이 돌아온 것을 `acpRunEndMs` 안에서 확인한 뒤에만 임시 폴더를 지운다. 본문도 같은 상한으로 기다린다. */
 export async function runOwnedAcpSession(
   folders: ResourceOwner,
   options: AcpSessionOptions,
@@ -93,10 +87,7 @@ export async function runOwnedAcpSession(
   return { result, activity };
 }
 
-/**
- * 수신한 모든 JSON-RPC 프레임을 파일에 기록하는 합성 ACP peer 스크립트를 만든다.
- * 실패·취소 경로에서도 peer가 실제로 받은 메서드와 응답을 직접 단언할 수 있게 한다.
- */
+/** 실패·취소 경로에서도 peer가 실제로 받은 메서드와 응답을 직접 단언하게 한다. */
 export async function writeRecordingAcpPeer(
   root: string,
   options: {
@@ -138,7 +129,6 @@ export async function writeRecordingAcpPeer(
   return { script, logFile };
 }
 
-/** `writeRecordingAcpPeer`가 기록한 JSON-RPC 프레임 목록을 읽는다. */
 export async function readRecordedFrames(
   logFile: string
 ): Promise<Record<string, unknown>[]> {
@@ -149,7 +139,6 @@ export async function readRecordedFrames(
     .map((line) => record(JSON.parse(line)));
 }
 
-/** 공용 ACP replay 실행기. `runOwnedAcpSession`으로 자식 수명을 소유한다. */
 export async function runAcpSessionReplay(
   folders: ResourceOwner,
   options: {
@@ -199,7 +188,6 @@ export async function runAcpSessionReplay(
   return { result, activity, root, realRoot, runRequest };
 }
 
-/** 프로바이더 factory(`folders.owning`으로 감싼 것)로 replay를 한 번 실행한다. */
 export async function runProviderAcpReplay(
   folders: ResourceOwner,
   createProvider: (options: {

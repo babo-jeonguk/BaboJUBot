@@ -28,14 +28,10 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-// 조직 대시보드 요약과 홈 개요(#62). 수는 조직 원장에서 바로 센 값과 같아야 하고 다른 조직을 섞지 않는다.
-
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
 const startTime = "2026-10-27T03:00:00Z";
 
-/** 이 시험만의 서버 시계. 시험 사이에 상태를 넘기지 않는다. */
 function testClock(start = startTime) {
   let now = new Date(start);
   return {
@@ -46,7 +42,6 @@ function testClock(start = startTime) {
   };
 }
 
-/** 시험 서버 하나에 묶은 조회·변경 helper. 시험마다 그 시험의 서버로 만든다. 하나마다 서버 작업 하나다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const dashboard = async (orgId: string, timeZone = "UTC") =>
@@ -86,12 +81,10 @@ function helpers(t: ServedTest) {
   };
 }
 
-/** 상태별 수. 빠진 상태는 0이다. */
 const countBy = <K extends string>(keys: readonly K[], values: K[]) =>
   Object.fromEntries(
     keys.map((k) => [k, values.filter((v) => v === k).length])
   ) as Record<K, number>;
-/** 날짜별 값만 뽑되 0인 날은 뺀다. */
 const nonZero = (days: { date: string }[], pick: (d: any) => number) =>
   Object.fromEntries(days.flatMap((d) => (pick(d) ? [[d.date, pick(d)]] : [])));
 
@@ -166,7 +159,6 @@ describe("organization dashboard", () => {
           runningRuns: [],
         });
         expect(summary.artifacts).toBeGreaterThan(0);
-        // 최근 활동은 이 조직의 마지막 Event들이다. 최근 것이 먼저다.
         expect(summary.recentEvents).toEqual(events.slice(-10).reverse());
 
         // 모든 기록이 오늘 생겼으므로 오늘 bucket이 전체 수와 같다.
@@ -212,7 +204,7 @@ describe("organization dashboard", () => {
         expect(res.status, timeZone).toBe(422);
         expect(res.body).toEqual({ error: { code: "invalid_time_zone" } });
       }
-      // 시간대를 주지 않으면 UTC다. 작업·산출물이 없는 조직도 14일이 모두 있다. 실행 시도는 생성으로 깨어난 Lead의 것 하나다.
+      // 실행 시도는 생성으로 깨어난 Lead의 것 하나다.
       const empty = organizationDashboardSchema.parse(
         await get(`/api/organizations/${org.id}/dashboard`)
       );
@@ -247,12 +239,12 @@ describe("organization dashboard", () => {
         await say(org.id, body);
         await t.drain();
       };
-      await reply("2026-10-14T14:59:59.999Z"); // 서울 10/14 23:59, UTC 10/14
-      await reply("2026-10-14T15:00:00.000Z"); // 서울 10/15 00:00, UTC 10/14
-      await reply("2026-10-27T14:59:59.999Z"); // 서울 10/27, UTC 10/27
-      await reply("2026-10-27T15:00:00.000Z"); // 서울 10/28 00:00, UTC 10/27
-      await reply("2026-10-27T15:30:00.000Z", "실패 연습"); // 서울 10/28, UTC 10/27
-      // 서울 10/28에 시작해 UTC 기준으로도 날이 바뀐 뒤 끝나는 실행 시도.
+      // 서울 자정의 직전·직후 두 쌍(10/14→10/15, 10/27→10/28)과 서울 10/28의 두 번째 응답. 자정 뒤의 셋은 UTC로는 앞날이다.
+      await reply("2026-10-14T14:59:59.999Z");
+      await reply("2026-10-14T15:00:00.000Z");
+      await reply("2026-10-27T14:59:59.999Z");
+      await reply("2026-10-27T15:00:00.000Z");
+      await reply("2026-10-27T15:30:00.000Z", "실패 연습");
       const gate = owner.gate();
       agents.queue(org.lead.id, {
         ...leadReplyScript,
@@ -353,7 +345,6 @@ describe("running runs on the dashboard and home", () => {
       const stuck = owner.gate();
       const held = owner.gate();
       const heldB = owner.gate();
-      // 작업자 1의 첫 실행 시도는 취소를 무시하는 gate에 붙잡고, 그 밖은 가짜 프로바이더에 넘긴다.
       const stuckOn = { agentId: "" };
       let stuckRuns = 0;
       const t = await serveTest(owner, {
@@ -477,7 +468,6 @@ describe("running runs on the dashboard and home", () => {
           }),
         ])
       );
-      // 대시보드의 진행 중 수·목록은 실제 진행 중 실행 시도와 같다.
       const summary = await dashboard(a.id);
       const running = await runningRuns(a.id);
       expect(summary.runs.running).toBe(running.length);
@@ -531,7 +521,6 @@ describe("last activity on the home", () => {
         Date.parse(await latest(quiet.id))
       );
       expect(Date.parse(at[busy.id]!)).toBe(Date.parse(await latest(busy.id)));
-      // 다른 조직의 Event는 조용한 조직의 시각을 바꾸지 않는다.
       expect(Date.parse(at[busy.id]!)).toBeGreaterThan(
         Date.parse(at[quiet.id]!)
       );
@@ -631,7 +620,6 @@ describe("rooms on the home", () => {
 
       const before = await overview();
       const orgs = (await get("/api/organizations")) as { id: string }[];
-      // 만든 순서(목록 API와 같은 순서). 상태가 바뀌어도 순서는 그대로다.
       expect(before.organizations.map((o) => o.organizationId)).toEqual(
         orgs.map((o) => o.id)
       );

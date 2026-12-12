@@ -14,7 +14,6 @@ import { heldRoutes } from "./support/route-work.ts";
 
 const uuidPath = /\/chat\/[0-9a-f-]{36}$/;
 
-/** 대화 목록(넓은 화면의 왼쪽, 좁은 화면의 시트) 안의 대화 링크. */
 const listOf = (page: Page) =>
   page.getByRole("navigation", { name: "대화 목록" });
 const thread = (page: Page) => page.getByRole("list", { name: "대화" });
@@ -29,7 +28,6 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   });
   const org = (await created.json()) as { id: string };
   const input = page.getByLabel("Lead에게 보낼 메시지");
-  /** 화면에서 보내고 서버가 저장한 메시지를 돌려준다. */
   const send = async (p: Page, body: string) => {
     await p.getByLabel("Lead에게 보낼 메시지").fill(body);
     return sendingMessage(p, () =>
@@ -37,14 +35,12 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     );
   };
 
-  // 생성으로 깨어난 Lead는 사용자 메시지 없이 한 일(초기 연구 승인 요청)을 기본 대화로 알린다.
   await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
   await expect(page.getByRole("heading", { name: "기본 대화" })).toBeVisible();
   await runsSettled(page.request, org.id);
   await expect(thread(page).locator('[data-author="agent"]')).toContainText(
     "초기 연구 승인을 요청했습니다"
   );
-  // 기본 대화에서 한 번 주고받는다.
   await messageAnswered(
     page.request,
     org.id,
@@ -56,7 +52,6 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
       .filter({ hasText: "기본 대화의 질문입니다" })
   ).toBeVisible();
 
-  // 다른 탭은 기본 대화를 보고 있다.
   const other = await context.newPage();
   await openWithLiveEvents(other, `/orgs/${org.id}/chat`);
   await expect(listOf(other).getByRole("link")).toHaveText(
@@ -64,7 +59,6 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     pageLoad
   );
 
-  // 새 대화는 빈 화면에서 입력창에 바로 쓸 수 있고, 보내기 전에는 목록에 생기지 않는다.
   await listOf(page).getByRole("link", { name: "새 대화" }).click();
   await expect(page).toHaveURL(/\/chat\/new$/);
   await expect(page.getByRole("heading", { name: "새 대화" })).toBeVisible();
@@ -92,22 +86,19 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   ]);
   await expect(items.nth(2)).toHaveAttribute("aria-current", "page");
 
-  // 다른 탭의 목록이 새로고침 없이 새 대화를 보인다.
   await expect(listOf(other).getByRole("link")).toHaveText([
     /새 대화/,
     /기본 대화/,
     /학습 데이터 후보를 비교해 주세요/,
   ]);
-  // 기본 대화는 그대로다(생성 알림과 처음 주고받은 두 메시지).
+  // 기본 대화의 셋은 생성 알림과 처음 주고받은 두 메시지다.
   await expect(thread(other).locator("[data-author]")).toHaveCount(3);
   await expect(thread(other)).not.toContainText("학습 데이터 후보");
 
-  // 다른 탭이 새 대화를 열면, 이 탭에서 이어 보낸 메시지와 Lead의 답을 새로고침 없이 따라간다.
   await listOf(other)
     .getByRole("link", { name: /학습 데이터 후보를 비교해 주세요/ })
     .click();
   await expect(other).toHaveURL(conversationUrl);
-  // 서버가 메시지를 받아 Lead가 답할 때까지 기다린 뒤 다른 탭의 화면을 본다.
   await messageAnswered(
     page.request,
     org.id,
@@ -121,7 +112,6 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     thread(other).locator('[data-author="agent"]').nth(1)
   ).toContainText("라이선스도 같이 봐 주세요");
 
-  // 아무 화면도 보고 있지 않은 대화에 Lead가 답하면 목록에 읽지 않음 점이 붙고, 열면 사라진다.
   const started = await page.request.post(
     `/api/organizations/${org.id}/conversations`,
     { data: { body: "평가 지표를 정리해 주세요" } }
@@ -135,12 +125,10 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   await messageAnswered(page.request, org.id, unseenMessage);
   await expect(unread).toBeVisible();
 
-  // 읽음 기록보다 먼저 서버 상태(읽지 않음)를 받은 목록 조회가, 읽음이 화면에 반영된 뒤에야 도착하게 한다. 늦게 온 옛 목록이
-  // 읽음을 덮으면 점이 다시 나타난다(#211). 옛 목록은 이 시험이 낸 Event로 다시 불러오게 해 붙잡는다. 화면이 스스로 다시
-  // 부르는 때(늦게 온 다른 Event)에 기대면 그 조회가 대화를 열기 전에 모두 끝난 실행에서 붙잡을 목록이 오지 않는다.
+  // 읽음 기록보다 먼저 서버 상태(읽지 않음)를 받은 목록 조회가 읽음이 화면에 반영된 뒤에야 도착하게 한다(옛 목록이 읽음을 덮으면 점이 다시 나타난다).
+  // 옛 목록은 이 시험이 낸 Event로 다시 불러오게 해 붙잡는다. 화면이 스스로 다시 부르는 때(늦게 온 다른 Event)에 기대면,
+  // 그 조회가 대화를 열기 전에 모두 끝난 실행에서 붙잡을 목록이 오지 않는다.
   const listPath = `/api/organizations/${org.id}/conversations`;
-  // 옛 목록 조회는 이 시험의 소유자가 맡은 gate에서 붙잡는다(본문이 풀지 못하고 실패해도 정리가 열고 다른 탭의 route를 뗀다).
-  // 붙잡으면 그 요청을 남기고 소유자 신호를 낸다.
   const stale = owner.signal();
   const staleSeen: { request?: Request } = {};
   const staleHeld = heldRoutes(owner, other, "the held conversation list");
@@ -207,10 +195,8 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
       )
   );
   await expect(unread).toHaveCount(0);
-  // 붙잡기는 여기서 끝낸다: gate를 열고 route를 뗀 뒤에 다음 단계를 본다.
   await staleHeld.end();
 
-  // 기본 대화로 돌아가도 생성 알림과 처음 주고받은 두 메시지뿐이다.
   await listOf(page)
     .getByRole("link", { name: /기본 대화/ })
     .click();
@@ -236,7 +222,6 @@ test("on a narrow screen the conversation list opens from the chat header and th
 
   await page.setViewportSize({ width: 390, height: 844 });
   await openWithLiveEvents(page, `/orgs/${org.id}/chat`);
-  // 목록은 접혀 있고 머리의 버튼으로 연다.
   await expect(listOf(page)).toBeHidden();
   await page.getByRole("button", { name: "대화 목록" }).click();
   const sheet = page.getByRole("dialog", { name: "대화 목록" });
@@ -252,10 +237,8 @@ test("on a narrow screen the conversation list opens from the chat header and th
   await expect(input).toBeInViewport();
   const [box] = await settledBoxes([input]);
   expect(box.y + box.height).toBeGreaterThan(844 * 0.7);
-  // 화면이 옆으로 넘치지 않는다.
   await expectNoHorizontalOverflow(page);
 
-  // 머리의 새 대화 버튼으로 빈 새 대화를 시작한다.
   await page.getByRole("link", { name: "새 대화" }).click();
   await expect(page).toHaveURL(/\/chat\/new$/);
   await expect(input).toBeFocused();

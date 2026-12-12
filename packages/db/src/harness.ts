@@ -34,7 +34,6 @@ import {
   wakes,
 } from "./schema.ts";
 
-/** 사본 하나를 가리키는 범위. 조직·에이전트·사본이 모두 맞아야 찾는다. */
 export type InstructionCopyRef = {
   organizationId: string;
   agentId: string;
@@ -44,10 +43,6 @@ export type InstructionCopyRef = {
 const isCopyRef = (ref: InstructionCopyRef) =>
   [ref.organizationId, ref.agentId, ref.copyId].every(isUuid);
 
-/**
- * 새 에이전트의 지침 사본을 저장한다. 복사한 처음 내용을 사본마다 revision 1(편집자 `copy`, 시각은 사본을 만든 때)로 함께 남긴다.
- * 사본을 만드는 transaction(조직 생성·승인 결정·작업자 추가) 안에서 부른다.
- */
 export async function insertInstructionCopies(
   tx: Executor,
   copies: InstructionCopy[]
@@ -67,7 +62,6 @@ export async function insertInstructionCopies(
   );
 }
 
-/** 에이전트의 Role·Soul·Skill 사본과 그 내용의 bundle 버전. 다른 조직의 에이전트와 없는 에이전트를 구별하지 않는다. */
 export async function findAgentInstructions(
   db: Database,
   organizationId: string,
@@ -99,12 +93,7 @@ export async function findAgentInstructions(
   };
 }
 
-/**
- * 사용자의 사본 편집. 조직 행을 잠근 뒤 그 조직·에이전트의 사본을 읽어 core 규칙을 적용하고, 바뀐 사본·새 revision·편집 사유의
- * Lead 깨우기·Event를 한 transaction에 저장한 뒤 commit 뒤 Lead를 깨운다. 값은 바뀐 사본이다. 실행 시도 admission도 조직 행을 잠근 뒤
- * 사본을 읽으므로 실행 시도는 편집 전이나 뒤의 사본 하나를 받는다. 진행 중 실행 시도는 시작할 때 받은 지침으로 끝까지 간다.
- * 다른 조직·다른 에이전트의 사본과 없는 사본은 같은 `not_found`다.
- */
+/** 실행 시도 admission도 조직 행을 잠근 뒤 사본을 읽으므로 실행 시도는 편집 전이나 뒤의 사본 하나를 받는다. */
 export async function editInstructionCopy(
   db: Database,
   ref: InstructionCopyRef,
@@ -167,7 +156,6 @@ export async function editInstructionCopy(
   });
 }
 
-/** 사본의 revision 목록(최근 것부터). 본문은 담지 않는다. 다른 조직·다른 에이전트의 사본과 없는 사본은 없다(`undefined`). */
 export async function listInstructionRevisions(
   db: Executor,
   ref: InstructionCopyRef
@@ -186,7 +174,6 @@ export async function listInstructionRevisions(
   return rows.map(toRevisionSummary);
 }
 
-/** 사본 revision 하나와 그때의 전체 본문. 다른 조직·다른 에이전트의 사본과 없는 번호를 구별하지 않는다. */
 export async function findInstructionRevision(
   db: Executor,
   ref: InstructionCopyRef,
@@ -211,7 +198,6 @@ export async function findInstructionRevision(
   return { ...toRevisionSummary(summary), path, content };
 }
 
-/** 조직의 연구 흐름 템플릿 사본. 초기 연구 승인 전에는 없다. */
 export async function findFlowTemplate(
   db: Database,
   organizationId: string
@@ -256,7 +242,6 @@ const editorRow = (editor: InstructionEditor) => ({
   editorRunId: editor.author === "agent" ? editor.runId : null,
 });
 
-/** revision을 남긴 편집자를 갈래마다 여기서 정한다. */
 function editorOf(
   editorAuthor: InstructionEditor["author"],
   editorAgentId: string | null,

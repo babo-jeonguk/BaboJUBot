@@ -25,7 +25,6 @@ vi.mock("@babojubot/process", async (importOriginal) =>
   )
 );
 
-/** 연구 진행 중인 조직의 Lead가 사용자 메시지 하나로 깨어난 요청. 신원은 공통 검사가 준다. */
 function leadRequest(
   access: RunRequest["access"],
   identity: RunIdentity,
@@ -88,10 +87,7 @@ const scenes = {
   worksUntilCancelled: saying("실행 유지 연습"),
 };
 
-/**
- * 시험용 runtime의 호출 끝 상한. 프로그램을 띄우지 않고 취소를 받으면 곧 돌아와 제품 상한이 없는 일이라, 시험의 보고하는 기다림 하나
- * (`waitMs`)를 준다.
- */
+/** 프로그램을 띄우지 않고 취소를 받으면 곧 돌아와 제품 상한이 없는 일이라, 시험의 보고하는 기다림 하나(`waitMs`)를 준다. */
 const scriptedCallLimits = {
   execute: waitMs,
   checkReadiness: waitMs,
@@ -99,8 +95,7 @@ const scriptedCallLimits = {
   steer: waitMs,
 } satisfies CallLimits;
 
-// 가짜 프로바이더가 첫 adapter다. 실제 HTTP로 가짜 도구 서버에 붙는다. 기본 설정(끼워 넣기·세션·사용량 지원)과
-// 아무것도 지원하지 않는 설정 둘 다 같은 공통 검사를 통과한다.
+// 가짜 프로바이더도 실제 HTTP로 가짜 도구 서버에 붙는다.
 describeRuntimeContract("scripted runtime", {
   launches: "nothing",
   callLimits: scriptedCallLimits,

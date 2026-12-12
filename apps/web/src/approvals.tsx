@@ -58,13 +58,11 @@ import {
   Page,
 } from "./ui.tsx";
 
-/** 대시보드에서 결정을 기다리는 요청 아래에 붙이는 안내. */
 export const approvalKindHint: Record<ApprovalKind, string> = {
   initial_research: "계획·팀·연구 환경 명세를 검토하고 결정하세요.",
   add_worker: "추가할 작업자의 Role과 받을 사본을 검토하고 결정하세요.",
 };
 
-/** 결정한 승인 요청의 상태마다 여기서 결정 뒤 안내를 정한다. 승인되면 팀으로, 아니면 되돌아간 곳을 적는다. */
 function decisionOutcome(approval: Approval, orgId: string): ReactNode {
   switch (approval.status) {
     case "approved":
@@ -90,11 +88,6 @@ function decisionOutcome(approval: Approval, orgId: string): ReactNode {
   }
 }
 
-/**
- * 승인 요청 상세. 초기 연구 승인은 목표·완료 기준, 계획, 팀 구성, 연구 환경 명세, 연구 흐름 템플릿을,
- * 작업자 추가는 추가할 작업자의 Role과 받을 사본을 함께 보고 결정한다.
- * 보이는 내용은 요청 때 고정한 snapshot이며 승인하면 이 내용 그대로 작업자와 사본이 생긴다.
- */
 export function ApprovalDetailPage() {
   const { orgId = "", approvalId = "" } = useParams();
   const approval = useApproval(orgId, approvalId);
@@ -154,10 +147,6 @@ export function ApprovalDetailPage() {
   );
 }
 
-/**
- * 초기 연구 승인 요청의 완료 기준 항목(`dt`·`dd`). 사용자가 비워 둬 Lead가 이 요청에서 제안한 기준이면
- * `Lead 제안` 표시를 붙인다. 승인하면 조직의 완료 기준이 된다. Inbox 상세와 같이 쓴다.
- */
 export function ProposedCriteria({
   proposal,
 }: {
@@ -265,7 +254,6 @@ function InitialResearchContent({
   );
 }
 
-/** 작업자 추가 요청: Lead가 고른 Role과, 승인하면 새 작업자가 받을 Role·Soul·Skill 사본의 내용. */
 function AddWorkerContent({
   proposal,
 }: {
@@ -339,10 +327,6 @@ const decisionStyle: Record<ApprovalDecision, string> = {
 
 const noteLabel = "결정 사유";
 
-/**
- * 결정 영역: 결정 대기면 결정 폼, 아니면 결정 기록(`DecisionArea`). 승인 요청 상세와 Inbox 상세가 함께 쓰며,
- * 사유 초안과 "이 화면에서 결정함"은 요청마다 따로다(`key`).
- */
 export function ApprovalDecision({
   orgId,
   approval: a,
@@ -372,8 +356,8 @@ export function ApprovalDecision({
   );
 }
 
-// 작업자마다의 프로바이더·모델 초안. 승인 요청마다 따로 두며, 화면을 닫거나 Inbox와 승인 상세 사이를 오가도 남는다.
-// 바꾸지 않은 작업자는 비어 있고(Lead 제안), 결정에 성공하면 지운다.
+// 화면을 닫거나 Inbox와 승인 상세 사이를 오가도 남도록 모듈에 둔다.
+// 바꾸지 않은 작업자 칸은 비어 있다(Lead 제안).
 const choiceDrafts = new Map<string, ChoiceDraft>();
 const draftListeners = new Set<() => void>();
 function setChoiceDraft(key: string, draft: ChoiceDraft | undefined) {
@@ -391,7 +375,6 @@ function useChoiceDraft(key: string) {
   );
 }
 
-/** 바꾼 칸의 배지: 앞 아이콘 + 짧은 라벨. */
 function ChangedBadge() {
   return (
     <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700 ring-1 ring-amber-200">
@@ -403,11 +386,7 @@ function ChangedBadge() {
   );
 }
 
-/**
- * 결정 전 작업자 표: 승인하면 생길 작업자마다 역할·순번과 프로바이더·모델 Select를 Lead 제안으로 채운다.
- * 바꾼 줄에는 `변경` 배지와 `되돌리기`가 붙는다. 프로바이더를 바꾸면 모델은 `기본 모델`이 된다.
- * 프로바이더 설정을 읽기 전에는 값만 보인다.
- */
+/** 프로바이더 설정을 읽기 전에는 값만 보인다. */
 function WorkerChoiceTable({
   idPrefix,
   workers,
@@ -420,14 +399,13 @@ function WorkerChoiceTable({
 }: {
   idPrefix: string;
   workers: ProposedWorker[];
-  /** 표의 값. 아직 모르는 칸은 비어 있다(`decisionChoices`). */
+  /** 아직 모르는 칸은 비어 있다(`decisionChoices`). */
   shown: (ProviderChoice | undefined)[];
   /** 바꾸지 않았을 때의 값. 이 값으로 고르면 바꾼 값을 지운다. */
   base: (ProviderChoice | undefined)[];
   draft: ChoiceDraft | undefined;
   onChange: (index: number, choice: ProviderChoice | undefined) => void;
   disabled: boolean;
-  /** 승인을 시도한 뒤라 서버가 거부할 프로바이더·모델 칸을 알린다. 서버처럼 사용자가 바꾼 칸만 본다. */
   showProblem: boolean;
 }) {
   const providers = useProviderSettings().data?.providers;
@@ -505,11 +483,7 @@ function WorkerChoiceTable({
   );
 }
 
-/**
- * 결정 뒤 작업자 표(읽기 전용): 승인으로 생긴 작업자마다 `Lead 제안`과 `결정`의 프로바이더·모델을 나란히 보이고,
- * 프로바이더와 모델 가운데 다른 칸에만 `변경` 배지를 붙인다.
- * Lead 제안이 없는 예전 요청은 `—`이다.
- */
+/** Lead 제안이 없는 요청은 `—`이다. */
 function DecidedWorkerTable({
   orgId,
   approval: a,
@@ -583,13 +557,6 @@ function DecidedWorkerTable({
   );
 }
 
-/**
- * 결정 폼. 종류마다 내릴 수 있는 결정이 다르고(작업자 추가에는 수정 요청이 없다), 모든 결정이 한 요청 상태를
- * 함께 쓰므로 하나를 보내는 동안 모두 잠근다. 승인 밖의 결정은 사유가 있어야 보낼 수 있고, 사유는 Lead를 깨우는
- * 사유가 된다. 실패하면 사유를 그대로 둔다.
- * 일시정지 중의 초기 연구 승인 결정은 조직을 재개하므로 미리 알린다. 최종 완료·중단 조직에서는 결정할 수 없다(서버와 같은 `isClosedStage`).
- * 작업자 추가 결정은 단계와 상관없이 받으며 일시정지를 풀지 않는다.
- */
 function DecisionForm({
   orgId,
   approval,
@@ -613,7 +580,6 @@ function DecisionForm({
   const [showProblem, setShowProblem] = useState(false);
   const draftKey = `${orgId}/${approvalId}`;
   const draft = useChoiceDraft(draftKey);
-  // 표의 값과 승인할 때 보낼 값은 한 곳에서 나온다. 모르는 칸이 있으면 승인할 수 없다.
   const choices = decisionChoices(workers, draft, workerDefault);
   const base = decisionChoices(workers, undefined, workerDefault).shown;
   const trimmed = note.trim();
@@ -678,8 +644,7 @@ function DecisionForm({
               (approves(decision) ? !choices.ready : !trimmed)
             }
             onClick={() => {
-              // 사용자가 바꾼 작업자 칸만 서버가 다시 확인한다(Lead 제안은 요청 때 확인함). 그 칸이 서버가 거부할 값이면
-              // 보내기 전에 그 칸의 오류로 알리고 그 칸으로 간다. 그사이 목록이 바뀌어 서버가 거부하면 목록을 다시 받아 알린다.
+              // 서버처럼 사용자가 바꾼 칸만 확인한다(Lead 제안은 요청 때 서버가 확인했다).
               const changedFields = (shown: typeof choices.shown) =>
                 shown.flatMap((choice, i) =>
                   draft?.[i] === undefined

@@ -4,10 +4,8 @@ import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
 import { AsyncCallbackError, RerunLoop, RerunLoops } from "./rerun-loop.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-/** 이 파일의 시험 자원 소유자(가짜 시계 되돌리기). 시험마다 정리한다. */
 const owner = testFolders();
 
-/** 풀거나 거절할 수 있는 Promise. 시험이 회차의 시작과 끝을 정한다. */
 function gate() {
   let resolve!: () => void;
   let reject!: (error: unknown) => void;
@@ -18,10 +16,6 @@ function gate() {
   return { promise, resolve, reject };
 }
 
-/**
- * 시험이 열 때까지 멈춰 있는 확인. n번째 회차가 시작하면 `entered(n)`이 풀리고, `finish(n)`·`fail(n, error)`로 끝난다.
- * 회차의 시작·끝과 시험이 덧붙인 기록은 `log`에 차례대로 남는다.
- */
 function heldChecks() {
   const log: string[] = [];
   const gates = new Map<
@@ -54,16 +48,12 @@ function heldChecks() {
   };
 }
 
-/** 확인 실패를 모은다. 공용 함수는 실패를 넘겨받은 함수에 맡기고 다음 요청을 계속 처리한다. */
 function failures() {
   const errors: unknown[] = [];
   return { errors, onError: (error: unknown) => errors.push(error) };
 }
 
-/**
- * 서버 로그(console.error)에 남긴 줄. 시험 출력에는 찍지 않는다. 진단에는 오류 문구 대신 원인 코드를 남기므로(CODING_STANDARDS.md#제품-코드),
- * 어느 오류가 남았는지 가리려고 시험의 오류마다 다른 코드를 둔다(`coded`).
- */
+/** 진단에는 오류 문구 대신 원인 코드를 남기므로, 어느 오류가 남았는지 가리려고 시험의 오류마다 다른 코드를 둔다(`coded`). */
 function serverLog() {
   const logged = ownedSpy(owner, () =>
     vi.spyOn(console, "error").mockImplementation(() => {})
@@ -71,10 +61,8 @@ function serverLog() {
   return { lines: () => logged.mock.calls };
 }
 
-/** 원인 코드 `code`를 단 오류. */
 const coded = (code: string) => Object.assign(new Error(code), { code });
 
-// 가짜 시계 위에서, 그 타이머와 microtask가 다 돈 뒤를 판정한다(`outcomeAfterDrain`).
 beforeEach(() => {
   fakeClock(owner);
 });
@@ -89,7 +77,6 @@ describe("RerunLoop", () => {
     loop.request();
     loop.request();
     loop.request();
-    // 도는 중의 요청은 지금 회차를 겹쳐 시작하지 않는다.
     expect(checks.passes()).toBe(1);
     checks.finish(1);
     await checks.entered(2);
@@ -210,7 +197,6 @@ describe("RerunLoop", () => {
     expect(errors).toEqual([failure]);
     expect(checks.log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
 
-    // 실패한 뒤에도 새 요청을 받고, 기다리는 쪽에 실패를 던지지 않는다.
     const ran = awaitedLater(loop.runNow());
     await checks.entered(3);
     checks.fail(3, failure);
@@ -363,14 +349,12 @@ describe("RerunLoop", () => {
 
     loop.request();
     expect(await outcomeAfterDrain(loop.settled())).toBe("resolved");
-    // 실패를 넘겨받을 곳이 던졌어도 두 오류 모두 버리지 않는다.
     expect(log.lines()).toEqual([
       [
         "[rerun-loop] onError threw while handling a failure; the failure was CHECK_FAILED and onError threw ON_ERROR_FAILED",
       ],
     ]);
 
-    // 회차 완료 표시가 풀렸으므로 다음 요청이 새 회차로 돈다.
     expect(await outcomeAfterDrain(loop.runNow())).toBe("resolved");
     expect(passes).toBe(2);
     expect(await outcomeAfterDrain(loop.close())).toBe("resolved");
@@ -433,7 +417,6 @@ describe("RerunLoop", () => {
       () => Promise.reject(idleBroken)
     );
     loop.request();
-    // 회차는 그 promise를 기다리지 않고 끝난다.
     expect(await outcomeAfterDrain(loop.settled())).toBe("resolved");
     const asyncReport = new RerunLoop(
       () => Promise.reject(coded("CHECK_FAILED")),
@@ -498,7 +481,6 @@ describe("RerunLoop", () => {
   });
 });
 
-/** 키마다 따로 멈춰 있는 확인. 키의 n번째 회차는 `of(key).entered(n)`·`of(key).finish(n)`로 다룬다. */
 function heldChecksByKey() {
   const byKey = new Map<string, ReturnType<typeof heldChecks>>();
   const of = (key: string) => {
@@ -516,7 +498,6 @@ describe("RerunLoops", () => {
 
     loops.request("a");
     await checks.of("a").entered(1);
-    // a가 도는 동안에도 b는 따로 돈다.
     loops.request("b");
     await checks.of("b").entered(1);
     loops.request("a");

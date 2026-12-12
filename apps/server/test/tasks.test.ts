@@ -24,10 +24,8 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
-/** 시험 서버 하나에 묶은 helper. 시험마다 그 시험의 서버로 만든다. */
 function helpers(t: ServedTest) {
   return serverHelpers(() => t);
 }
@@ -56,7 +54,6 @@ describe("tasks and worker runs", () => {
       await say(org.id, "작업을 나눠 주세요");
       await t.drain();
 
-      // 담당 작업자는 할당 사유로 깨어나 기본 시나리오로 착수·산출물 기록·완료를 했다.
       const [task] = await tasksOf(org.id);
       const workerRun = agents.of(w1!.id)[0]!;
       expect(workerRun.request.wakeReasons).toEqual([
@@ -90,7 +87,6 @@ describe("tasks and worker runs", () => {
         },
       });
 
-      // 산출물은 작업·작성 에이전트·실행 시도 출처와 함께 단건으로 열린다.
       const detail = await taskDetail(org.id, task!.id);
       expect(detail.artifacts).toEqual([
         expect.objectContaining({
@@ -119,7 +115,6 @@ describe("tasks and worker runs", () => {
           completedByAgentId: w1!.id,
         },
       ]);
-      // 다른 작업자는 깨어나지 않는다.
       expect(agents.of(org.workers[1]!.id)).toEqual([]);
 
       const types = (await eventsOf(org.id)).filter(
@@ -216,7 +211,6 @@ describe("tasks and worker runs", () => {
           code: "already_completed",
         },
       ]);
-      // 부모 작업 담당자(연구원 1)가 하위 A 완료로 깨어난다. 하위 B는 아직 열려 있다.
       expect(
         reasons(agents.of(w1!.id)).filter((r) => r.kind === "task_completed")
       ).toEqual([
@@ -262,7 +256,7 @@ describe("tasks and worker runs", () => {
       const [task] = await tasksOf(org.id);
       const params = { taskId: task!.id };
 
-      // 다른 작업자는 착수도 완료도 못 한다. 연구원 1에게 메시지로 깨어난 연구원 2가 시도한다.
+      // 연구원 1에게 메시지로 깨어난 연구원 2가 시도한다.
       agents.queue(
         w2!.id,
         calls(
@@ -278,7 +272,6 @@ describe("tasks and worker runs", () => {
         }),
         idle
       );
-      // Lead는 착수는 못 하지만 조정으로 완료할 수 있다.
       agents.queue(
         org.lead.id,
         calls(
@@ -413,7 +406,6 @@ describe("tasks and worker runs", () => {
         ["start_task", "409 invalid_transition"],
         ["comment_task", "ok"],
       ]);
-      // 산출물도 두 번째 완료도 없고 Lead의 자기 보고가 그대로 남는다.
       expect(await taskDetail(org.id, task!.id)).toMatchObject({
         status: "completed",
         startedAt: null,
@@ -554,7 +546,6 @@ describe("tasks and worker runs", () => {
           body: "근거를 보강해 주세요",
         },
       ]);
-      // 작업자는 작업 댓글로 답하고, 댓글은 작업 상태를 바꾸지 않는다.
       const detail = await taskDetail(org.id, task!.id);
       expect(detail.status).toBe("completed");
       expect(detail.comments).toEqual([
@@ -640,7 +631,6 @@ describe("tasks and worker runs", () => {
       expect(held!.request.wakeReasons.map((r) => r.kind)).toEqual([
         "task_assigned",
       ]);
-      // 다음 실행 시도 하나가 두 댓글을 순서대로 받는다.
       expect(
         next!.request.wakeReasons.map(
           (r) => r.kind === "task_comment" && r.commentId
@@ -665,7 +655,6 @@ describe("tasks and worker runs", () => {
       const { researching, say, tasksOf, taskDetail, eventsOf } = helpers(t);
       const a = await researching(agents, "조직 A");
       const b = await researching(agents, "조직 B");
-      // 조직 B: 기본 시나리오로 작업과 산출물을 만든다.
       agents.queue(
         b.lead.id,
         calls({
@@ -740,7 +729,6 @@ describe("tasks and worker runs", () => {
         "422 invalid_input",
         [],
       ]);
-      // 조직 B에는 아무것도 남지 않았고 B의 에이전트는 깨어나지 않았다.
       expect((await eventsOf(b.id)).length).toBe(bEvents);
       expect(b.workers.map((w) => agents.of(w.id).length)).toEqual(bRuns);
       expect(await taskDetail(b.id, bTask!.id)).toMatchObject({
@@ -749,7 +737,6 @@ describe("tasks and worker runs", () => {
       });
       expect(await tasksOf(a.id)).toEqual([]);
 
-      // 사용자 API도 다른 조직 경로로는 그 기록을 찾지 못한다.
       for (const path of [
         `/api/organizations/${a.id}/tasks/${bTask!.id}`,
         `/api/organizations/${a.id}/artifacts/${bArtifact.id}`,

@@ -25,7 +25,7 @@ export function ignoredDotFolderPattern(names, flags = "") {
 /** `git check-ignore` 한 번의 상한. 링크를 검사하는 도구(check-project)의 시한은 링크마다 이 이름으로 센다. */
 const ignoreCheckMs = 30_000;
 
-/** Git이 무시하는 경로인가. check-ignore는 무시하면 0, 아니면 1로 끝난다. 그 밖의 실패는 "아니다"가 아니라 오류다. */
+/** check-ignore는 무시하면 0, 아니면 1로 끝난다. */
 export function gitIgnores(root, location) {
   const result = spawnSync(
     "git",

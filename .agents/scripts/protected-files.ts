@@ -1,10 +1,3 @@
-// The files the code worker may not edit, defined once (docs/agents/worker.md): test files (the test scope,
-// scripts/test-files.mjs), secrets, check settings by the names their tools read, and whole settings folders.
-// - check-worker-change.ts judges a worker's change with protectedReason, by path pieces: a name matches the last piece
-//   only, a folder matches a whole piece.
-// - The check-settings block of .opencode/agents/dev-worker.md is generated from this definition
-//   (`node .agents/scripts/protected-files.ts` prints it; worker-permissions.test.ts keeps them equal). OpenCode's `*`
-//   crosses `/` (it turns `*` into `.*`), so that block is built to deny at least what this definition protects.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -16,13 +9,9 @@ import {
 } from "../../scripts/package-exports.ts";
 import { codeFormatNames, isTestFile } from "../../scripts/test-files.mjs";
 
-/** Script formats a tool's config loader reads (no JSX): the repository's code formats without tsx and jsx. */
+/** Tools' config loaders do not read JSX formats. */
 const scriptFormats = codeFormatNames.filter((format) => !format.endsWith("x"));
 
-/**
- * Check settings by the file names each tool reads. Every name is exact except where the tool reads a name the
- * repository chooses (a `*` inside the name, matched within the file name only).
- */
 export const settingNames: { tool: string; source: string; names: string[] }[] =
   [
     {
@@ -82,7 +71,6 @@ export const settingNames: { tool: string; source: string; names: string[] }[] =
       ],
     },
     {
-      // The JS type check reads every JSON whose name holds tsconfig (scripts/typecheck-js.mjs isTypeScriptConfig).
       tool: "TypeScript",
       source: "scripts/typecheck-js.mjs",
       names: ["*tsconfig*.json"],
@@ -110,7 +98,6 @@ export const settingNames: { tool: string; source: string; names: string[] }[] =
     { tool: "Paseo", source: "paseo.json", names: ["paseo.json"] },
   ];
 
-/** Folders protected whole, by name: any path piece with that name protects what lies below it. */
 export const settingFolders = [
   ".github",
   ".husky",
@@ -129,7 +116,6 @@ const exactNames = new Set(names.filter((name) => !name.includes("*")));
 const namePatterns = names.filter((name) => name.includes("*"));
 const folders = new Set(settingFolders);
 
-/** Is `name` (a file name) a check setting by the names the tools read? */
 function isSettingName(name: string) {
   return (
     exactNames.has(name) ||
@@ -137,7 +123,6 @@ function isSettingName(name: string) {
   );
 }
 
-/** Product code: the source of an app or package outside the test scope. */
 export function isProductCode(file: string) {
   return /^(?:apps|packages)\/[^/]+\/src\//.test(file) && !isTestFile(file);
 }
@@ -145,11 +130,8 @@ export function isProductCode(file: string) {
 const codeFile = new RegExp(`\\.(?:${codeFormatNames.join("|")})$`);
 
 /**
- * The repository modules the check settings import, closed over their own imports: a setting's code decides what the checks
- * do (vitest.reports.ts sets every Vitest config's files and reports), so it is protected like the setting. A relative
- * specifier resolves as ESM does (a URL against the importing file); a workspace package name resolves with Node's own
- * resolver (scripts/package-exports.ts); other packages are not in the repository. The closure stops at product code,
- * which the checks test and the worker changes (isProductCode). Maps each module to the setting that first reached it.
+ * A setting's code decides what the checks do (vitest.reports.ts sets every Vitest config's files and reports), so the
+ * modules it imports are protected like the setting.
  */
 export function settingModules(
   root: string,
@@ -171,11 +153,8 @@ export function settingModules(
     )
       packages.set(manifest.name, path.posix.dirname(file));
   }
-  // A specifier that points into the repository (a relative or absolute path, a workspace package name) must resolve. One
-  // that does not is "not checked", not "nothing to protect", so it throws with the specifier, the importing file and the
-  // reason. A relative path resolves as ESM does (a URL against the importing file), with no tool-specific guess such as
-  // finding x.ts for ./x.js: the repository writes extensions as they are. Only packages outside the repository and
-  // built-in modules stay outside the closure.
+  // A repository specifier that does not resolve is "not checked", not "nothing to protect", so it throws. There is no
+  // tool-specific guess such as finding x.ts for ./x.js: the repository writes extensions as they are.
   const unresolved = (from: string, specifier: string, why: string) =>
     new Error(
       `${from} imports "${specifier}", which ${why}; the files a check setting imports must resolve to protect them (.agents/scripts/protected-files.ts)`
@@ -244,10 +223,8 @@ export function settingModules(
 }
 
 const repository = path.resolve(import.meta.dirname, "../..");
-/** Limit of the one `git ls-files` that reads this repository's file list. Tests that run a tool through here count it by name. */
 export const repositoryFilesMs = 60_000;
 let repositoryModules: Map<string, string> | undefined;
-/** settingModules of this repository (Git's file list), read once. */
 export function repositorySettingModules() {
   repositoryModules ??= settingModules(
     repository,
@@ -284,11 +261,9 @@ export function protectedReason(file: string): string | undefined {
 }
 
 /**
- * The OpenCode edit rules of the check-settings block, in order (the last match wins). A name with a `*` inside could
- * match into a folder (`vitest.helpers/run.ts`), so after its denials the folders it names are reopened; exact names,
- * the names with a `*` again below a reopened folder, and the settings folders are denied after that, so a real setting
- * below a reopened folder stays denied. Below a reopened folder two levels deep the block may deny more than the
- * definition (`vitest.a/b/vitest.c/d.config.ts`); it never denies less.
+ * OpenCode's last match wins and its `*` crosses `/`, so a name with a `*` inside could match into a folder
+ * (`vitest.helpers/run.ts`): those folders are reopened after the name's denials, and the exact names, the `*` names
+ * below a reopened folder and the settings folders are denied after that.
  */
 export function openCodeSettingRules(): { resource: string; effect: string }[] {
   const rules: { resource: string; effect: string }[] = [];
@@ -297,7 +272,6 @@ export function openCodeSettingRules(): { resource: string; effect: string }[] {
     else
       rules.push({ resource, effect }, { resource: `*/${resource}`, effect });
   };
-  // The folder a pattern's inner `*` could reach into: the pattern up to and including its inner `*`.
   const reopened = [
     ...new Set(
       namePatterns.map((pattern) => {
@@ -309,7 +283,6 @@ export function openCodeSettingRules(): { resource: string; effect: string }[] {
   for (const pattern of namePatterns) both(pattern, "deny");
   for (const folder of reopened) both(`${folder}/*`, "allow");
   for (const name of exactNames) both(name, "deny");
-  // The repository modules the settings import, by their exact paths (settingModules).
   for (const module of [...repositorySettingModules().keys()].sort())
     both(module, "deny");
   for (const folder of reopened)
@@ -321,7 +294,7 @@ export function openCodeSettingRules(): { resource: string; effect: string }[] {
   return rules;
 }
 
-/** The generated block as it stands in dev-worker.md, between its two marker comments. */
+/** The block of .opencode/agents/dev-worker.md between its two marker comments; running this file prints it. */
 export function openCodeSettingBlock() {
   return openCodeSettingRules()
     .map(

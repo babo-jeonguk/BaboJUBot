@@ -34,7 +34,6 @@ test("cannot approve a request from before Lead proposals until the worker defau
     ready: false,
     send: undefined,
   });
-  // 기본값을 읽으면 그 값을 보이고, 승인하면 보인 값 그대로 보낸다.
   expect(decisionChoices(legacy, undefined, other)).toEqual({
     shown: [other],
     ready: true,

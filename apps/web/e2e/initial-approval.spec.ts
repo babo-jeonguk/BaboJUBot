@@ -3,7 +3,6 @@ import { openWithLiveEvents, pageLoad } from "./support/live-events.ts";
 import { inboxOrganizationLinks, runsSettled } from "./support/organization.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 
-/** 레일의 Inbox 버튼으로 Inbox 패널을 연다. 이미 열려 있으면 그대로 둔다(버튼은 여닫기). */
 async function openInbox(page: Page) {
   const button = page
     .getByRole("navigation", { name: "연구 조직" })
@@ -16,7 +15,6 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   page,
 }) => {
   const name = "승인 E2E 조직";
-  // 사용자가 목표와 완료 기준을 적어 조직을 만들면 가짜 Lead가 깨어나 곧바로 초기 연구 승인을 요청한다.
   const created = await page.request.post("/api/organizations", {
     data: {
       name,
@@ -32,7 +30,6 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
     page.getByRole("list", { name: "대화" }).locator('[data-author="agent"]')
   ).toContainText("초기 연구 승인을 요청했습니다");
 
-  // Inbox → Inbox 상세(요약) → 원래 화면의 승인 요청 상세.
   await openInbox(page);
   const inbox = page.getByRole("list", { name: "주의 필요" });
   await inboxOrganizationLinks(inbox, org.id, new RegExp(name)).click();
@@ -45,7 +42,6 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   await expect(
     page.getByRole("region", { name: "연구 목표와 완료 기준" })
   ).toContainText("WER 10% 이하");
-  // 사용자가 정한 완료 기준은 Lead 제안이 아니다.
   await expect(
     page.getByRole("region", { name: "연구 목표와 완료 기준" })
   ).not.toContainText("Lead 제안");
@@ -61,7 +57,6 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   await expect(
     page.getByRole("region", { name: "연구 환경 명세" })
   ).toContainText("compute");
-  // 환경 점검 결과는 환경 명세 칸 안의 표로 보인다.
   await expect(
     page.getByRole("region", { name: "연구 환경 명세" }).getByRole("table")
   ).toContainText("확인 불가");
@@ -69,7 +64,6 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
     page.getByRole("region", { name: "연구 흐름 템플릿" })
   ).toContainText("가설·아이디어");
 
-  // 수정 요청은 사유가 있어야 보낼 수 있고, 보내면 결정 receipt가 남는다.
   const decision = page.getByRole("region", { name: "결정" });
   await expect(
     decision.getByRole("button", { name: "수정 요청" })
@@ -80,8 +74,6 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   await expect(decision).toContainText("데이터셋을 먼저 정해 주세요");
   await expect(decision.getByRole("button")).toHaveCount(0);
 
-  // Lead가 사유를 받아 다시 제출한 새 요청이 Inbox에 새로고침 없이 나타난다.
-  // 이번에는 Inbox 상세의 요약에서 결정한다. 계획은 앞부분만 보이고 줄였다는 안내가 있다.
   await openInbox(page);
   // 앞서 결정한 첫 요청 항목이 아직 목록에 남아 있을 수 있어, 첫 요청과 다른 승인 요청의 항목을 고른다.
   const firstId = firstUrl.split("/").pop()!;
@@ -92,7 +84,6 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
     /\/inbox\/[0-9a-f-]{36}\/approval\/[0-9a-f-]{36}$/
   );
   const summaryUrl = page.url();
-  // 다시 제출된 요청은 새 승인 요청이다.
   expect(summaryUrl.split("/").pop()).not.toBe(firstUrl.split("/").pop());
   const main = page.getByRole("main");
   await expect(main).toContainText("다시 제출됨");
@@ -108,7 +99,6 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
     page.getByRole("region", { name: "연구 흐름 템플릿" })
   ).toBeVisible();
 
-  // 좁은 화면에서도 요약의 결정 영역에 닿고, 결정하면 그 자리에 결정 기록이 남는다(다음 항목으로 가지 않는다).
   await page.setViewportSize({ width: 390, height: 844 });
   await decision.scrollIntoViewIfNeeded();
   await expect(decision.getByRole("button", { name: "승인" })).toBeInViewport();
@@ -119,7 +109,6 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   await expectNoHorizontalOverflow(page);
   await page.setViewportSize({ width: 1280, height: 800 });
 
-  // 원래 화면도 같은 결정 기록이다.
   await page.getByRole("link", { name: /원래 화면에서 자세히 보기/ }).click();
   await expect(page).toHaveURL(/\/approvals\/[0-9a-f-]{36}$/);
   await expect(decision).toContainText("승인됨");
@@ -127,11 +116,9 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
     page.getByRole("link", { name: "직전 요청 보기" })
   ).toBeVisible();
 
-  // 승인으로 생긴 팀이 에이전트 화면에 보인다.
   await decision.getByRole("link", { name: "팀 보기" }).click();
   const team = page.getByRole("region", { name: "조직도" });
   await expect(team).toContainText("작업자 2명");
-  /** 작업자의 Role·Soul·Skill 사본 화면을 열고 그 사본의 ID 자리를 돌려준다. */
   const openCopies = async (worker: string) => {
     await page.goto(`/orgs/${org.id}/agents`);
     await team.getByRole("link", { name: new RegExp(worker) }).click();
@@ -155,7 +142,6 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
     await expect(
       copies.getByRole("tabpanel").getByRole("heading", { name: "Soul" })
     ).toBeVisible();
-    // 편집을 시작하기 전에는 편집 입력이 없다.
     await expect(
       copies.locator("textarea, input, [contenteditable]")
     ).toHaveCount(0);
@@ -167,7 +153,6 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   const first = (await (await openCopies("연구원 1")).textContent())!;
   await expect(await openCopies("연구원 2")).not.toHaveText(first);
 
-  // 조직 대시보드에 단계와 목표·완료 기준이 보인다.
   await page.goto(`/orgs/${org.id}`);
   await expect(page.getByTestId("goal")).toHaveText(
     "음성 인식 오류율을 절반으로 줄인다"
@@ -201,7 +186,6 @@ test("an organization created with empty completion criteria gets the Lead's pro
     page.getByRole("list", { name: "대화" }).locator('[data-author="agent"]')
   ).toContainText("제가 제안한 완료 기준");
 
-  // Inbox 상세의 요약에서 Lead가 제안한 완료 기준을 보고 승인한다.
   await openInbox(page);
   await inboxOrganizationLinks(
     page.getByRole("list", { name: "주의 필요" }),
@@ -217,7 +201,6 @@ test("an organization created with empty completion criteria gets the Lead's pro
   await decision.getByRole("button", { name: "승인" }).click();
   await expect(decision).toContainText("승인됨");
 
-  // 원래 화면도 Lead 제안으로 표시하고, 승인한 제안이 조직의 완료 기준이 된다.
   await page.getByRole("link", { name: /원래 화면에서 자세히 보기/ }).click();
   await expect(page.getByTestId("proposal-completion-criteria")).toContainText(
     "Lead 제안"

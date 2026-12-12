@@ -10,16 +10,8 @@ import type {
 import { useEffect, useId, useRef } from "react";
 import "./agent-face.css";
 
-/**
- * 에이전트 얼굴: 저장한 프리셋 조합(contracts `AgentAppearance`)을 SVG로 그린다.
- * 가만히 있을 때 눈을 깜빡이고, 포인터가 가까이 오면 눈동자가 따라보며, 표정은 에이전트 상태를 따른다.
- * 움직임 줄이기 설정이면 표정만 바꾸고 움직이지 않는다.
- */
-
-/** 표정. 대기는 평온, 실행 중은 말하며 들썩임, 마지막 실행 시도 실패는 걱정, 일시정지는 졸음. */
 export type FaceMood = "idle" | "working" | "worried" | "sleepy";
 
-/** 마지막 실행 시도 상태마다 여기서 표정을 정한다. 실패만 걱정, 나머지는 평온. */
 function lastRunMood(status: RunStatus): FaceMood {
   switch (status) {
     case "failed":
@@ -32,7 +24,6 @@ function lastRunMood(status: RunStatus): FaceMood {
   }
 }
 
-/** 기분마다 여기서 포인터를 따라보는지 정한다. 졸음만 따라보지 않는다. */
 function looksAround(mood: FaceMood): boolean {
   switch (mood) {
     case "sleepy":
@@ -44,7 +35,6 @@ function looksAround(mood: FaceMood): boolean {
   }
 }
 
-/** 졸음이 아닌 기분마다 여기서 눈동자를 내리는 정도를 정한다. */
 function eyeDrop(mood: "idle" | "working" | "worried"): number {
   switch (mood) {
     case "worried":
@@ -125,7 +115,7 @@ export function AgentFace({
   label?: string;
   /** 깜빡임 박자를 얼굴마다 다르게 하는 값(에이전트 ID 등). */
   seed?: string;
-  /** 포인터 따라보기. 작은 목록 아이콘처럼 많이 모인 곳에서는 끈다. */
+  /** 작은 목록 아이콘처럼 많이 모인 곳에서는 끈다. */
   track?: boolean;
 }) {
   const ref = useRef<SVGSVGElement>(null);
@@ -419,8 +409,6 @@ function hashOf(seed: string) {
   return h;
 }
 
-// ---------- 포인터 따라보기 ----------
-
 type Watcher = (x: number, y: number) => void;
 const watchers = new Set<Watcher>();
 let frame = 0;
@@ -434,7 +422,6 @@ const onMove = (event: PointerEvent) => {
   });
 };
 
-/** 창 하나에 포인터 listener 하나를 두고, 얼굴마다 가까운 포인터 쪽으로 눈동자를 옮긴다. 멀어지면 가운데로 돌아온다. */
 function useLookAt(
   ref: React.RefObject<SVGSVGElement | null>,
   enabled: boolean,

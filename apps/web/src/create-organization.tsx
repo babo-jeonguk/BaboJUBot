@@ -1,7 +1,6 @@
 import {
   goalMaxLength,
   organizationNameMaxLength,
-  settled,
   type ProviderChoice,
 } from "@babojubot/contracts";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -21,13 +20,9 @@ const fieldClass =
   "mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200 transition outline-none focus:bg-white focus:ring-2 focus:ring-brand-400";
 
 const OpenCreate = createContext<() => void>(() => {});
-/** 레일 ＋와 조직 없음 빈 상태가 같은 dialog를 연다. */
 export const useOpenCreateOrganization = () => useContext(OpenCreate);
 
-/**
- * 조직 생성 dialog. 입력은 이 provider가 가지므로 `닫기`·Esc·바깥 누르기로 닫아도 초안으로 남고, 만든 뒤에만 비운다.
- * Lead 프로바이더·모델은 고르기 전까지 전역 Lead 기본값을 따르고, 고르면 그 값이 초안이다. 좁은 화면에서는 아래에서 올라오는 시트다.
- */
+/** 입력을 이 provider가 가지므로 닫아도 초안으로 남고, 만든 뒤에만 비운다. */
 export function CreateOrganizationProvider({
   children,
 }: {
@@ -58,26 +53,25 @@ export function CreateOrganizationProvider({
   };
   const ready = !!name.trim() && !!goal.trim();
 
-  const submit = async () => {
+  const submit = () => {
     if (!ready || create.isPending) return;
     const mine = ++attempt.current;
-    // 실패는 create.error로 보이고 입력은 그대로 둔다.
-    await settled(
-      // 완료 기준을 비우면 보내지 않는다. Lead가 초기 연구 승인 요청에서 제안한다.
-      create
-        .mutateAsync({
-          name: name.trim(),
-          goal: goal.trim(),
-          ...(criteria.trim() ? { completionCriteria: criteria.trim() } : {}),
-          // 설정을 읽지 못했으면 보내지 않는다. 서버가 전역 Lead 기본값을 쓴다.
-          ...(leadChoice ? { lead: leadChoice } : {}),
-        })
-        .then((org) => {
+    create.mutate(
+      {
+        name: name.trim(),
+        goal: goal.trim(),
+        ...(criteria.trim() ? { completionCriteria: criteria.trim() } : {}),
+        // 설정을 읽지 못했으면 보내지 않는다. 서버가 전역 Lead 기본값을 쓴다.
+        ...(leadChoice ? { lead: leadChoice } : {}),
+      },
+      {
+        onSuccess: (org) => {
           if (attempt.current !== mine) return;
           setOpen(false);
           clear();
           void navigate(`/orgs/${org.id}/chat`);
-        })
+        },
+      }
     );
   };
 
@@ -98,7 +92,7 @@ export function CreateOrganizationProvider({
               className="mt-4 space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                void submit();
+                submit();
               }}
             >
               <div>

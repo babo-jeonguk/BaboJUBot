@@ -18,8 +18,6 @@ import {
 } from "./transcript-window.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-// 맨 아래를 따라가는 동안 불러 둔 메시지는 가장 최근 창만 남기고, 덜어 낸 쪽은 커서로 다시 받는다.
-
 const message = (n: number): ConversationMessage => ({
   id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
   organizationId: "00000000-0000-4000-8000-000000000001",
@@ -33,7 +31,6 @@ const message = (n: number): ConversationMessage => ({
   deliveredAt: null,
   createdAt: "2026-10-28T00:00:00.000Z",
 });
-/** `from`..`to` 메시지를 담은 쪽. 커서는 맨 앞·맨 뒤 메시지 번호다. */
 const page = (
   from: number,
   to: number,
@@ -69,7 +66,6 @@ test("appends each arrived page as its own newest page, keeping its cursor to ol
   ]);
   expect(next.pageParams).toEqual([null, null, null]);
   expect(bodies(next).at(-1)).toBe("m151");
-  // 빈 응답은 그대로 둔다.
   expect(appendArrivals(next, [{ ...page(1, 1, false), messages: [] }])).toBe(
     next
   );
@@ -176,7 +172,6 @@ test("a catch-up whose response comes back after a later one's keeps the deliver
   const second = awaitedLater(catchUpConversation(client, "org"));
   await vi.waitFor(() => expect(server.requests).toHaveLength(2));
 
-  // 늦게 시작한 쪽(101~103)이 먼저 오고, 먼저 시작한 쪽(101~102)이 나중에 온다.
   await server.respond(1);
   await second;
   // 먼저 시작한 쪽은 기준 커서가 지난 응답이라 버리고, 지금 가장 새 메시지 뒤를 다시 받는다.

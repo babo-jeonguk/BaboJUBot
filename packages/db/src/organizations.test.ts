@@ -19,13 +19,13 @@ import {
   databaseBefore,
   databaseTestTimeoutMs,
   type OwnedTestDatabase,
+  databaseRefusal,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 import { listAgentsWithPendingWakes } from "./runs.ts";
 import { agents, organizations, wakes } from "./schema.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 
-/** 시험이 얻는 것(DB, …)의 소유자. 정리는 늦게 얻은 것부터 놓고, DB는 그 연결과 쓰는 것을 모두 끈 것을 확인한 뒤에 지운다. */
 const owner = testFolders();
 let t: OwnedTestDatabase;
 beforeEach(async () => {
@@ -102,13 +102,20 @@ describe("organization records", () => {
     const lead = creation.agents[0]!;
     expect(await listAgentsWithPendingWakes(t.db)).toContain(lead.id);
     // 조직 생성은 깨우기 하나만 만든다.
-    await expect(
-      t.db.insert(wakes).values({
-        ...creation.wake,
-        id: randomUUID(),
-        createdAt: new Date(),
-      })
-    ).rejects.toThrow();
+    expect(
+      await databaseRefusal(
+        t.db.insert(wakes).values({
+          ...creation.wake,
+          id: randomUUID(),
+          createdAt: new Date(),
+        })
+      )
+    ).toEqual({
+      code: "23505",
+      constraint: "wakes_one_organization_created_per_organization",
+      table: "wakes",
+      column: undefined,
+    });
   });
 
   it("rolls everything back when one write fails", async () => {
@@ -120,7 +127,14 @@ describe("organization records", () => {
       agents: [lead, { ...lead, id: randomUUID() }],
     };
 
-    await expect(insertOrganizationCreation(t.db, broken)).rejects.toThrow();
+    expect(
+      await databaseRefusal(insertOrganizationCreation(t.db, broken))
+    ).toEqual({
+      code: "23505",
+      constraint: "agents_one_lead_per_organization",
+      table: "agents",
+      column: undefined,
+    });
     expect(
       await findOrganization(t.db, creation.organization.id)
     ).toBeUndefined();
@@ -137,7 +151,14 @@ describe("organization records", () => {
       ...creation,
       instructionCopies: [role!, { ...role!, id: randomUUID() }],
     };
-    await expect(insertOrganizationCreation(t.db, broken)).rejects.toThrow();
+    expect(
+      await databaseRefusal(insertOrganizationCreation(t.db, broken))
+    ).toEqual({
+      code: "23505",
+      constraint: "instruction_copies_agent_path_unique",
+      table: "instruction_copies",
+      column: undefined,
+    });
     expect(
       await findOrganization(t.db, creation.organization.id)
     ).toBeUndefined();
@@ -160,25 +181,39 @@ describe("organization records", () => {
     const creation = plan("조직 C");
     await insertOrganizationCreation(t.db, creation);
     const lead = creation.agents[0]!;
-    await expect(
-      t.db.insert(agents).values({
-        ...lead,
-        id: randomUUID(),
-        name: "두 번째 Lead",
-        createdAt: new Date(),
-      })
-    ).rejects.toThrow();
+    expect(
+      await databaseRefusal(
+        t.db.insert(agents).values({
+          ...lead,
+          id: randomUUID(),
+          name: "두 번째 Lead",
+          createdAt: new Date(),
+        })
+      )
+    ).toEqual({
+      code: "23505",
+      constraint: "agents_one_lead_per_organization",
+      table: "agents",
+      column: undefined,
+    });
   });
 
   it("rejects a stage outside the lifecycle", async () => {
     const { organization } = plan("조직 D");
-    await expect(
-      t.db.insert(organizations).values({
-        ...organization,
-        stage: "unknown" as "planning",
-        createdAt: new Date(),
-      })
-    ).rejects.toThrow();
+    expect(
+      await databaseRefusal(
+        t.db.insert(organizations).values({
+          ...organization,
+          stage: "unknown" as "planning",
+          createdAt: new Date(),
+        })
+      )
+    ).toEqual({
+      code: "23514",
+      constraint: "organizations_stage_check",
+      table: "organizations",
+      column: undefined,
+    });
   });
 
   it("treats a malformed organization ID as not found", async () => {
@@ -284,16 +319,23 @@ describe("agent names", () => {
 
   it("refuses a second agent whose name differs only in case, but not in another organization", async () => {
     const { orgId } = await withWorker("이름 index 조직", "Analyst 1");
-    await expect(
-      t.db.insert(agents).values({
-        id: randomUUID(),
-        organizationId: orgId,
-        role: "worker",
-        name: "analyst 1",
-        provider: "fake",
-        createdAt: new Date(),
-      })
-    ).rejects.toThrow();
+    expect(
+      await databaseRefusal(
+        t.db.insert(agents).values({
+          id: randomUUID(),
+          organizationId: orgId,
+          role: "worker",
+          name: "analyst 1",
+          provider: "fake",
+          createdAt: new Date(),
+        })
+      )
+    ).toEqual({
+      code: "23505",
+      constraint: "agents_organization_name_unique",
+      table: "agents",
+      column: undefined,
+    });
     const other = await withWorker("다른 이름 index 조직", "analyst 1");
     expect(await namesOf(other.orgId)).toEqual(["Research Lead", "analyst 1"]);
   });
@@ -344,7 +386,7 @@ describe("agent names", () => {
         name: "statistician",
       })
     );
-    // 이름 변경이 unique index에서 기다리기 시작할 때까지. 상한은 느린 실행기에서 질의가 잠금에 닿기까지를 감당한다(#215).
+    // 이름 변경이 unique index에서 기다리기 시작할 때까지. 상한은 느린 실행기에서 질의가 잠금에 닿기까지를 감당한다.
     await expect
       .poll(
         async () =>

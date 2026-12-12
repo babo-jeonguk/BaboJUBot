@@ -10,50 +10,36 @@ import {
 import { runTree, TreeLaunchRefused, type TreeRun } from "@babojubot/process";
 import type { RelayHub, RelayIdentity } from "./relay.ts";
 
-/** 격리 실행의 Docker 설정. 서버가 시작할 때 정한다. */
 export type ContainerSettings = {
-  /** docker 프로그램(앞부분 인자 포함). */
   docker: readonly [string, ...string[]];
-  /** 네 프로바이더·git·Python·Node와 시작 프로그램(docker/runner)을 담은 공통 이미지. 받아 오지 않으므로 미리 만들어 둔다. */
   image: string;
-  /** 이 제품 폴더가 띄운 컨테이너의 표식(`babojubot.owner` label). 재시작 때 남은 것만 골라 지운다. */
   owner: string;
-  /** 실행 시도 밖의 중계. 컨테이너에는 네트워크가 없고 이 중계의 파일 소켓으로만 바깥·조직 도구에 닿는다. 서버가 정책을 붙인다. */
   relay: RelayHub;
-  /** 모든 연결이 더 여는 모델·로그인 목적지(운영자가 서버 시작 때 정함). 연결마다 정한 필수 목적지에 더한다. */
   destinations?: readonly Destination[];
 };
 
-/** 컨테이너에 넣는 폴더·파일 하나. `path`는 컨테이너 안 경로(프로그램이 쓰는 이 컴퓨터 경로와 같음), `source`는 확인한 실제 경로다. */
+/** `path`는 컨테이너 안 경로(프로그램이 쓰는 이 컴퓨터 경로와 같음), `source`는 확인한 실제 경로다. */
 export type ContainerMount = {
   path: string;
   writable: boolean;
   source: string;
 };
 
-/** 실행 시도 한 번의 컨테이너 배치. */
 export type ContainerLaunch = {
   settings: ContainerSettings;
-  /** 권한에서 만든 폴더·파일. 모두 링크 없이 확인한 실제 경로다. */
   mounts: ContainerMount[];
-  /** `babojubot.owner` 밖에 더 붙일 label(예: run, organization). */
   labels: Record<string, string>;
-  /** 컨테이너 안 프로그램 이름. 이미지의 신뢰된 PATH에서 찾는다. 이 컴퓨터의 프로그램 위치 설정은 쓰지 않는다. */
+  /** 이미지의 신뢰된 PATH에서 찾는다. 이 컴퓨터의 프로그램 위치 설정은 쓰지 않는다. */
   program: string;
-  /** 컨테이너 안 환경에 더할 값. */
   env: Record<string, string>;
-  /** 이 실행 시도의 중계. 주인 신원과 그 연결이 늘 여는 목적지, 이 컴퓨터가 부를 컨테이너 안 포트. */
   relay: { identity: RelayIdentity; required: Destination[]; inbound?: number };
 };
 
-/** 컨테이너 안 시작 프로그램(docker/runner/relay.mjs)이 여는 loopback 포트. */
 export const relayPorts = { proxy: 39280, tools: 39281 } as const;
-/** 컨테이너 안에서 본 조직 도구 주소. */
 export const containerToolsOrigin = `http://127.0.0.1:${relayPorts.tools}`;
-/** 중계 폴더가 들어가는 컨테이너 안 경로. 이미지의 시작 프로그램과 같아야 한다. */
+/** 이미지의 시작 프로그램과 같아야 한다. */
 const relayTarget = "/run/babojubot";
 
-/** 컨테이너에 넘기지 않는 환경 변수. 이 컴퓨터의 실행 경로·임시 폴더·Windows 값은 컨테이너에 맞지 않고, GitHub 로그인은 컨테이너에 두지 않는다. 시작 때 다른 코드를 끌어들이는 값과 프록시 설정도 넘기지 않는다(이미지가 정한다). */
 const excluded = new Set([
   "PATH",
   "TMPDIR",
@@ -101,29 +87,24 @@ const excluded = new Set([
   "LOCALAPPDATA",
 ]);
 
-/** 프로바이더마다 다른 배치 부분. */
 export type AttemptContainer = {
-  /** 컨테이너 안 작업 폴더. 넣은 폴더 안이어야 한다(따로 넣지 않는다). */
+  /** 넣은 폴더 안이어야 한다(따로 넣지 않는다). */
   cwd: string;
-  /** 컨테이너 안 프로그램 이름. */
   program: string;
-  /** 이 실행 시도만의 파일(조직 도구 토큰이 든 설정 등)이 든 폴더. 임시 폴더 바로 아래의 `babojubot-attempt-*`(이 사용자만 접근)만 읽기로 넣는다. */
   attempt?: string;
-  /** 실행 시도 전용 폴더의 보통 파일을 컨테이너 안 `target` 위에 읽기로 넣는다. `target`은 넣은 폴더 안이어야 한다. */
+  /** `target`은 넣은 폴더 안이어야 한다. */
   files?: { source: string; target: string }[];
-  /** 이 연결이 늘 여는 모델·로그인 목적지. */
   destinations?: readonly Destination[];
-  /** 이 컴퓨터가 부를 컨테이너 안 서버 포트(OpenCode). 중계의 역방향 연결로 부른다. */
+  /** 중계의 역방향 연결로 부른다. */
   inbound?: number;
 };
 
-/** 실행 시도 한 번이 돌 곳. `container`가 있으면 컨테이너에서, 없으면 이 컴퓨터에서 돈다. */
 export type AttemptPlacement = {
-  /** 프로바이더마다 다른 부분을 받아 이 실행 시도의 컨테이너 배치를 만든다. 권한에 맞지 않으면 `ContainerRefusal`을 던진다. */
+  /** 권한에 맞지 않으면 `ContainerRefusal`을 던진다. */
   container?: (options: AttemptContainer) => ContainerLaunch;
 };
 
-/** 폴더 권한 확인에서 거부한 이유. 공개 실패 문장에는 이 코드만 넣고 이 컴퓨터의 경로는 넣지 않는다. */
+/** 공개 실패 문장에는 이 코드만 넣고 이 컴퓨터의 경로는 넣지 않는다. */
 export type ContainerRefusalCode =
   | "mount_missing"
   | "mount_link"
@@ -133,7 +114,6 @@ export type ContainerRefusalCode =
   | "mount_attempt"
   | "cwd_outside";
 
-/** 격리 실행의 폴더를 권한대로 넣을 수 없어 프로바이더를 띄우지 않았다. */
 export class ContainerRefusal extends Error {
   readonly code: ContainerRefusalCode;
   constructor(code: ContainerRefusalCode) {
@@ -145,10 +125,8 @@ export class ContainerRefusal extends Error {
 }
 
 /**
- * 실행 시도가 돌 곳을 고른다. 격리 실행인데 컨테이너 설정이 없으면 `null`이며, 이때 프로바이더는 이 컴퓨터에서 대신 돌리지 않고 실패로 끝낸다.
- * 넣는 폴더는 서버가 정한 신원(조직·에이전트)의 자리에서만 만든다. `home`은 그 조직의 제품 폴더(`.../organizations/<조직>`)다.
+ * 격리 실행인데 컨테이너 설정이 없으면 `null`이며, 이때 프로바이더는 이 컴퓨터에서 대신 돌리지 않고 실패로 끝낸다.
  * 세션 정비(미리 압축)는 실행 시도·에이전트가 없어 `organizationId`만 준다.
- * 연결의 로그인 원본(연결 폴더의 로그인 폴더·토큰 파일)은 어떤 프로바이더도 넣을 수 없다. 모델 인증은 인증 중계(credential-relay.ts)가 컨테이너 밖에서 붙인다(#148).
  */
 export function placeAttempt(
   settings: ContainerSettings | undefined,
@@ -180,7 +158,6 @@ export function placeAttempt(
   };
 }
 
-/** 경로의 이름들(빈 이름 없음). */
 const names = (value: string) => value.split(path.sep).filter(Boolean);
 const inside = (parent: string, child: string) => {
   const relative = path.relative(parent, child);
@@ -191,8 +168,8 @@ const inside = (parent: string, child: string) => {
 };
 
 /**
- * 자리 하나를 확인한다. `logical`의 끝 이름들이 `tail`과 같아야 하고, 그 위(서버가 만든 부모)는 실제 경로로 풀며,
- * `tail`의 칸마다 링크가 아닌 폴더인지 본다. 에이전트 컨테이너에는 이 부모와 칸들이 들어가지 않으므로 확인 뒤 바꿀 수 없다.
+ * `tail` 위(서버가 만든 부모, `anchor`)는 실제 경로로 풀고 `tail`의 칸마다 링크가 아닌 폴더인지 본다.
+ * 에이전트 컨테이너에는 이 부모와 칸들이 들어가지 않으므로 확인 뒤 바꿀 수 없다.
  */
 function slot(
   logical: string,
@@ -229,7 +206,6 @@ function slot(
   return { source: current, target };
 }
 
-/** 임시 폴더 바로 아래, 이 사용자만 쓰는 `babojubot-attempt-*` 폴더. 실제 경로를 돌려준다. */
 function attemptFolder(logical: string): string {
   const target = path.resolve(logical);
   let base: string;
@@ -379,7 +355,6 @@ function containerLaunch(
         }
       : { organization: organizationId },
     program: options.program,
-    // 연구 패키지는 연구 명령이 개인 폴더의 가상환경을 직접 골라 쓴다. 자동으로 PATH에 넣지 않는다.
     env: {
       ...(personal ? { BABOJUBOT_PERSONAL: personal } : {}),
       // 이미지의 시작 프로그램이 이 포트로 역방향 연결을 잇는다.
@@ -405,7 +380,6 @@ export function dockerRunArgs(
     cwd: string;
     env: NodeJS.ProcessEnv;
     args: readonly string[];
-    /** 이 실행 시도의 중계 폴더(이 컴퓨터 경로). 컨테이너 안 `/run/babojubot`에 읽기로 넣는다. */
     relay: string;
   }
 ): string[] {
@@ -434,7 +408,6 @@ export function dockerRunArgs(
   }
   if (process.getuid && process.getgid)
     args.push("--user", `${process.getuid()}:${process.getgid()}`);
-  // 네트워크가 없다. 바깥·조직 도구는 중계 폴더의 파일 소켓으로만 닿는다.
   args.push(
     "--cap-drop",
     "ALL",
@@ -463,7 +436,7 @@ export function dockerRunArgs(
   return args;
 }
 
-/** docker CLI 자체의 환경. `-e NAME` 변수의 값은 CLI가 자기 환경에서 읽는다. */
+/** `-e NAME` 변수의 값은 CLI가 자기 환경에서 읽는다. */
 export function dockerClientEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {
     ...env,
@@ -482,29 +455,20 @@ export function dockerClientEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return result;
 }
 
-/** `runDocker`가 돌려주는 결과: 끝남 코드(또는 `null`)와 출력, 끈 경우 그 이유(공용 실행이 정한 값), 명령을 끝낸 신호. */
 type DockerResult = {
   code: number | null;
   stdout: string;
   stderr: string;
   stopped?: Extract<TreeRun, { started: true }>["stopped"];
-  /** 공용 실행이 알린, 명령을 끝낸 신호. */
   signal?: NodeJS.Signals;
-  /** 끝남 코드·끈 이유·신호가 없는 까닭(띄우지 못함, 끝났음을 확인하지 못함). */
   failure?: "not-started" | "not-confirmed-stopped";
 };
 
-/** docker 클라이언트 명령 하나의 기본 상한. 닿으면 그 트리를 끄고 끝난 것을 확인한다. */
 export const dockerCommandLimitMs = 30_000;
-/** 격리 확인(`probe`)이 검사 컨테이너 실행 하나에 주는 상한. */
 export const probeRunLimitMs = 60_000;
-/** daemon 확인(`checkDaemon`)의 docker 명령(context inspect·info·image inspect) 하나의 상한. */
 export const daemonCommandLimitMs = 60_000;
 
-/**
- * docker 클라이언트 명령 하나를 공용 실행으로 끝까지 돌린다. 상한·취소에 닿으면 그 트리를 끄고 확인한다. 실패해도 던지지 않고
- * `code: null`로 돌려준다(띄우지 못함, 상한·취소·출력 상한, 끝났음을 확인하지 못함). 바깥 신호로 끝났으면 그 신호를 함께 돌려준다.
- */
+/** 실패해도 던지지 않고 `code: null`로 돌려준다(띄우지 못함, 상한·취소·출력 상한, 끝났음을 확인하지 못함). */
 export async function runDocker(
   settings: ContainerSettings,
   args: string[],
@@ -531,7 +495,6 @@ export async function runDocker(
         error instanceof TreeLaunchRefused
           ? "not-started"
           : "not-confirmed-stopped",
-      // 감독 실행기를 쓸 수 없어 띄우지 않았거나, 띄운 클라이언트가 끝났음을 확인하지 못했다.
       stderr:
         error instanceof TreeLaunchRefused
           ? error.message
@@ -563,7 +526,6 @@ export async function runDocker(
   };
 }
 
-/** docker 명령이 실패로 남긴 갈래가 말하는 끝(종료 코드·멈춤·신호가 없을 때)을 갈래마다 여기서 정한다. */
 function failureEnding(failure: DockerResult["failure"]): string {
   switch (failure) {
     case "not-started":
@@ -575,7 +537,7 @@ function failureEnding(failure: DockerResult["failure"]): string {
   }
 }
 
-/** docker 명령이 어떻게 끝났는지: 종료 코드(없으면 띄우지 못했거나 시한·취소·출력 상한에 멈춤, 바깥 신호로 끝남, 끝났음을 확인하지 못함과 그 이유)와 오류 출력의 끝(`runDocker`는 띄우지 못한 이유를 여기 담는다). 진단에만 쓴다. */
+/** `runDocker`는 띄우지 못한 이유를 오류 출력의 끝에 담는다. 진단에만 쓴다. */
 function dockerEnding(
   result: Pick<
     DockerResult,
@@ -593,9 +555,8 @@ function dockerEnding(
   return `${ending}${reported ? `: ${reported}` : ""}`;
 }
 
-/** 컨테이너 지우기(`removeContainer`)의 시도 수. 시도마다 지우기와 조회 두 명령을 낸다(각 `dockerCommandLimitMs`). */
+/** 시도마다 지우기와 조회 두 명령을 낸다(각 `dockerCommandLimitMs`). */
 export const removeContainerAttempts = 3;
-/** 컨테이너가 아직 보이면 다음 지우기 시도 전에 쉬는 시간. */
 export const removeContainerPauseMs = 1000;
 
 export async function removeContainer(
@@ -628,10 +589,8 @@ export async function removeContainer(
   return false;
 }
 
-// 컨테이너 안에서 돈다(이미지 시작 프로그램 뒤). 네트워크 장치, 직접 연결, 중계를 거친 금지 목적지, 조직 도구 연결(양성 대조)을 본다.
 // 막힘으로 세는 답은 직접 연결의 거부(연결 거부·경로 없음·권한 거부)와 중계의 주소 거부(403 address_not_allowed)뿐이다.
-// 중계의 답은 손으로 읽지 않고 Node HTTP 파서가 다 읽은 머리로만 판정한다. 그 밖의 답·오류·시한, 머리를 다 읽기 전의 형식 오류·끊김은
-// 닿았는지 확인하지 못한 것이므로, 원인만 남겨 서버가 확인 불가로 넘기게 한다.
+// 중계의 답은 Node HTTP 파서가 다 읽은 머리로만 판정한다. 그 밖의 답·오류·시한은 닿았는지 확인하지 못한 것이라 원인만 남긴다.
 const probeScript = `
 const http = require("node:http");
 const net = require("node:net");
@@ -745,7 +704,6 @@ const tools = () =>
 })();
 `;
 
-/** 이 제품이 아는 시작 프로그램의 판(docker/runner/Dockerfile의 `babojubot.runner` label). */
 export const runnerVersion = "2";
 
 const isTarget = (value: unknown): value is { host: string; port: number } =>
@@ -754,10 +712,7 @@ const isTarget = (value: unknown): value is { host: string; port: number } =>
   typeof (value as { host?: unknown }).host === "string" &&
   typeof (value as { port?: unknown }).port === "number";
 
-/**
- * 확인 스크립트가 보낸 실패: 어느 확인인지와 원래 오류의 사실(`code`는 없거나 문자열이 아닐 수 있다. HTTP 파서의 형식 오류·
- * 머리 전 끊김도 여기다), 답이 없었으면 기다린 시간, 중계가 답한 상태(주소 거부가 아닌 이유).
- */
+/** `code`는 없거나 문자열이 아닐 수 있다(HTTP 파서의 형식 오류·머리 전 끊김도 여기다). */
 type ProbeFailure =
   | { probe: string; code?: unknown; name: string }
   | { probe: string; timeoutMs: number }
@@ -779,7 +734,7 @@ const isProbeFailure = (value: unknown): value is ProbeFailure => {
   return false;
 };
 
-/** 확인 실패를 한 문구로 적는다. 모든 갈래를 다루며, 오류는 원래 이름·코드만 남긴다. */
+/** 오류는 원래 이름·코드만 남긴다. */
 function probeFailureText(failure: ProbeFailure): string {
   if ("timeoutMs" in failure) return `no answer within ${failure.timeoutMs} ms`;
   if ("status" in failure)
@@ -881,7 +836,6 @@ export function createDockerEnvironment(
         })),
       });
       let output: string | undefined;
-      // 본문(확인 컨테이너 실행)의 실패도 서로 독립인 정리(중계 닫기, 확인 컨테이너 지우기)의 실패와 함께 알린다.
       // 중계를 먼저 닫아, 컨테이너가 늦게 지워지거나 못 지워져도 그 사이 밖에 닿지 못하게 한다.
       await attemptAll(
         [
@@ -996,37 +950,25 @@ export function createDockerEnvironment(
   };
 }
 
-/** 격리 안전 확인 한 번의 목표. */
 export type IsolationProbe = {
-  /** 컨테이너에서 직접 닿으면 안 되는 곳(이 컴퓨터의 주소 × 사용자 API·DB 포트). */
   blocked: { host: string; port: number }[];
-  /** 중계를 거쳐도 열리면 안 되는 곳. 목록에 올려 두고도 주소 확인이 막는지 본다. */
   forbidden: { host: string; port: number }[];
 };
 export type IsolationProbeResult = {
-  /** loopback 밖의 네트워크 장치. 없어야 한다. */
   interfaces: string[];
   reached: { host: string; port: number }[];
-  /** 중계 정책이 열어 준 금지 목적지(연결됨 200, 정책은 열었지만 목적지 연결 실패 502). */
+  /** 연결됨 200, 정책은 열었지만 목적지 연결 실패 502다. */
   proxied: { host: string; port: number }[];
-  /** 중계를 거쳐 조직 도구에 닿았고 이미지의 시작 프로그램이 프록시 환경을 정했는지. */
   toolsReached: boolean;
-  /**
-   * 끝까지 확인하지 못한 검사(`direct`·`proxied`·`tools`)의 이름. 닿지 못했다는 답(연결 거부·경로 없음·권한 거부)과
-   * 중계의 주소 거부(403 address_not_allowed)는 들지 않는다. 하나라도 있으면 결과를 모르는 것이므로 안전하다고 보지 않는다(fail closed).
-   */
+  /** 하나라도 있으면 결과를 모르는 것이므로 안전하다고 보지 않는다(fail closed). */
   unverified: string[];
 };
-/** 격리 실행의 Docker 환경. 서버가 안전 확인·남은 컨테이너 정리에 쓴다. */
 export type DockerEnvironment = {
   settings: ContainerSettings;
-  /** 같은 컴퓨터의 Linux Docker Engine이고 이미지가 이 제품의 시작 프로그램 판인지 본다. 아니면 던진다. */
   checkDaemon(signal: AbortSignal): Promise<void>;
-  /** 실행 시도와 같은 권한·네트워크 없음·중계의 시험 컨테이너로 목표를 본다. */
   probe(
     input: IsolationProbe,
     signal: AbortSignal
   ): Promise<IsolationProbeResult>;
-  /** 이 제품 폴더(`owner`)가 띄웠다가 남은 컨테이너를 지운다. */
   removeOrphans(): Promise<void>;
 };

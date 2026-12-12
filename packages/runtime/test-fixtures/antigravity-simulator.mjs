@@ -1,5 +1,5 @@
-// Synthetic behavioral peer for `agy acp` (Agent Client Protocol, newline-delimited JSON-RPC over stdio) and `agy models`.
-// No Antigravity or model is invoked. Frame shapes follow agy 1.5.4 transcripts against a mock upstream (#148).
+// Synthetic behavioral peer for `agy acp` (newline-delimited JSON-RPC over stdio) and `agy models`; no Antigravity or model is invoked.
+// Frame shapes follow agy 1.5.4 transcripts against a mock upstream.
 import { createInterface } from "node:readline";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
@@ -17,7 +17,6 @@ if (args.includes("--version")) {
   console.log("9.9.9");
   process.exit(await afterOutput(0));
 }
-/** 시험이 이 프로그램에 주는 HOME. */
 function home() {
   const folder = process.env.HOME;
   if (!folder) throw new Error("synthetic: HOME is not set");
@@ -39,7 +38,7 @@ const loginText = await orIfMissing(
   null
 );
 const login = loginText === null ? null : JSON.parse(loginText);
-/** 만료된 로그인을 갱신해 같은 자리에 덮어쓴다(링크면 원본 자리). 컨테이너에 넣은 실행 시도 전용 파일은 읽기만 된다. */
+/** 링크면 원본 자리에 덮어쓴다. 컨테이너에 넣은 실행 시도 전용 파일은 읽기만 된다. */
 async function refresh() {
   if (!login?.expired || mounted) return;
   login.expired = false;
@@ -79,7 +78,7 @@ const say = (text) =>
     sessionUpdate: "agent_message_chunk",
     content: { type: "text", text },
   });
-/** 인증 중계를 거치는 모델 호출(CLOUD_CODE_URL이 있을 때). 실제 프로그램처럼 저장된 접근 토큰을 Bearer로 싣는다. */
+/** 실제 프로그램처럼 저장된 접근 토큰을 Bearer로 싣는다. */
 const callModel = () =>
   fetch(
     `${process.env.CLOUD_CODE_URL}/v1internal:streamGenerateContent?alt=sse`,

@@ -39,9 +39,6 @@ import { refused } from "./stored.ts";
 import { acquireTestDatabase, type OwnedTestDatabase } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 
-// 줄 세운 메시지: `중단하고 보내기` 실행 시도의 깨우기 묶음, 거두기·지금 보내기와 admission의 직렬화.
-
-/** 이 파일의 시험이 함께 쓰는 DB의 소유자. 파일이 끝날 때 연결을 닫은 것을 확인한 뒤 DB를 지운다. */
 const fileOwner = testFolders(afterAll);
 let t: OwnedTestDatabase;
 beforeAll(async () => {
@@ -311,7 +308,7 @@ describe("steering into the running run", () => {
     await recoverInterruptedRuns(t.db, source);
   };
 
-  it("delivers a recovered accepted message once even when recovery repeats, also through the shutdown requeue, and keeps each run's record (#159)", async () => {
+  it("delivers a recovered accepted message once even when recovery repeats, also through the shutdown requeue, and keeps each run's record", async () => {
     const { org, running, messageId } = await acceptedSteer("받은 뒤 멈춤");
     await recover();
     // 다시 복구해도 메시지·깨우기가 늘지 않는다.
@@ -346,7 +343,7 @@ describe("steering into the running run", () => {
     ).toEqual([]);
   });
 
-  it("does not resend an accepted message of a run the owner cancelled before the server stopped, and holds a recovered one while the Lead is paused (#159)", async () => {
+  it("does not resend an accepted message of a run the owner cancelled before the server stopped, and holds a recovered one while the Lead is paused", async () => {
     const cancelled = await acceptedSteer("취소 뒤 멈춤");
     expect(
       (

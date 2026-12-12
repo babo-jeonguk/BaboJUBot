@@ -29,19 +29,17 @@ test("the owner turns an agent's heartbeat on, changes its interval, sees the ne
   const save = (p: Page) => section(p).getByRole("button", { name: "저장" });
   const status = (p: Page) => section(p).getByRole("status");
 
-  // 새 에이전트는 꺼져 있고 간격은 Role 기본값이다.
+  // 간격 60은 Role 기본값이다.
   await expect(status(page)).toHaveText("꺼짐");
   await expect(interval(page)).toHaveValue("60");
   await expect(save(page)).toBeDisabled();
 
-  // 계약 밖의 간격은 저장할 수 없고 무엇이 틀렸는지 보인다.
   await toggle(page).check();
   await interval(page).fill("0");
   await expect(save(page)).toBeDisabled();
   await expect(interval(page)).toHaveAttribute("aria-invalid", "true");
   await expect(section(page)).toContainText("1~10080분");
 
-  // 저장이 실패하면 입력은 그대로이고 저장된 설정을 알린다.
   await interval(page).fill("15");
   let failed = false;
   await page.route("**/agents/*/heartbeat", (route) => {
@@ -78,13 +76,11 @@ test("the owner turns an agent's heartbeat on, changes its interval, sees the ne
   expect(minutesAhead).toBeGreaterThan(13);
   expect(minutesAhead).toBeLessThanOrEqual(15);
 
-  // 좁은 화면의 다른 탭에서도 고치고 저장할 수 있다.
   await interval(other).fill("45");
   await save(other).scrollIntoViewIfNeeded();
   await save(other).click();
   await expect(status(page)).toContainText("45분마다");
 
-  // 에이전트를 일시정지하면 예정은 남지만 깨우지 않는다고 보인다.
   await page
     .getByRole("region", { name: "에이전트 제어" })
     .getByRole("button", { name: /에이전트 일시정지/ })

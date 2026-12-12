@@ -32,9 +32,9 @@ import {
 import { testFolders } from "@babojubot/process/testing";
 
 /**
- * 공용 실행(`runTree`)의 결과를 갈음한다. 정확히 그 폴더(`at`, 그 시험 root의 `organizations` 실제 경로)에서 도는 실행만 `result`로
- * 갈음하고 그 폴더를 `ranAt`에 남긴다. 비어 있거나 다른 폴더의 실행은 실제로 돈다(#286). 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 그
- * 트리를 끝낸 신호를 함께 가질 수 있다. 두 값을 함께 가진 결과를 주입해 둘 다 남는지 본다(#286 리뷰 1회차 STD-2).
+ * 정확히 그 폴더(`at`, 그 시험 root의 `organizations` 실제 경로)에서 도는 공용 실행(`runTree`)만 `result`로 갈음하고 그 폴더를 `ranAt`에 남긴다.
+ * 비어 있거나 다른 폴더의 실행은 실제로 돈다.
+ * 상한에 닿아 끈 명령은 끈 이유(`stopped`)와 그 트리를 끝낸 신호를 함께 가질 수 있어, 두 값을 함께 가진 결과를 주입해 둘 다 남는지 본다.
  */
 const tree = vi.hoisted(() => ({
   fault: undefined as
@@ -53,7 +53,6 @@ vi.mock("@babojubot/process", async (importOriginal) => {
     },
   };
 });
-/** 상한에 닿아 끈 트리의 결과: 끈 이유와 끝낸 신호를 함께 가진다. */
 const stoppedBySignal = () => ({
   started: true,
   code: null,
@@ -63,8 +62,6 @@ const stoppedBySignal = () => ({
   stopped: "limit",
 });
 
-// 진행 중인 덧붙이기와 읽기(`acquire`)가 모두 끝난 것을 확인한 뒤에만 폴더를 지운다. 확인하지 못하면 폴더를 남기고 그 실패를 알린다.
-// 정리 실패는 hook 오류로 따로 보고되어 시험의 단언 실패를 가리지 않는다.
 const folders = testFolders(afterEach, folderOwner);
 
 // 링크를 만들 수 없는 파일 시스템(FAT32)에서는 링크가 필요한 시험을 건너뛴다. 그 볼륨의 링크 없는 경계 사례는
@@ -79,7 +76,7 @@ async function folder() {
     workspaceFolderMs,
     "the workspace folder was not made"
   );
-  // 시험이 거는 읽는 프로세스 결함은 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 끈다(끄기를 읽기보다 먼저 맡긴다).
+  // 끄기를 읽기보다 먼저 맡겨, 그 폴더를 읽는 호출이 끝난 것을 확인한 뒤에 끈다.
   folders.own(async () => {
     tree.fault = undefined;
   }, "turning the file reader fault off");
@@ -91,7 +88,6 @@ async function folder() {
   );
   return { root, shared };
 }
-/** 읽기의 획득. 소유자에 등록한 뒤 시작해, 시험이 끊겨도 정리가 그 끝(읽는 프로세스 포함)을 확인한 뒤 폴더를 지운다. */
 const acquiredRead = (root: string, relative: string) =>
   acquireTreeCall(
     folders,
@@ -99,7 +95,6 @@ const acquiredRead = (root: string, relative: string) =>
     "a read of the data folder",
     pinnedReadMs
   );
-/** 읽기의 결과. 획득을 끝 확인 시한과 같은 이름의 상한(`pinnedReadMs`)으로 기다린다. */
 const read = (root: string, relative: string) =>
   ownedTreeCall(
     folders,
@@ -107,21 +102,14 @@ const read = (root: string, relative: string) =>
     `the read of ${relative}`,
     pinnedReadMs
   );
-/**
- * 읽기가 기대한 대로 거절하기를 소유자의 `rejection`으로 받는다(받은 거절은 정리가 다시 알리지 않는다). 기대한 길은 읽는 프로세스가 제품
- * 상한(`pinnedReadLimitMs`) 안에 끝나 서버가 거절하는 것이고, 그 끝을 받아 거절하기까지의 몫(서버 작업 하나, `eventuallyMs`)을 더한다
- * (`pinnedReadMs`, 읽기 획득의 끝 확인 시한과 같은 이름).
- * 실제 읽는 프로세스가 상한에 닿는 길은 기대한 거절이 아니라 시험이 그 문구로 실패하고, 끝나지 않은 트리는 정리가 확인한다.
- */
+/** 받은 거절은 정리가 다시 알리지 않는다. 읽는 프로세스가 상한에 닿는 길은 기대한 거절이 아니라 시험이 그 문구로 실패한다. */
 const refusedRead = (root: string, relative: string) =>
   folders.rejection(
     acquiredRead(root, relative),
     pinnedReadMs,
     "the read did not fail"
   );
-/** 받은 파일의 본문. 거부됐으면 실패한다. */
 const content = async (root: string, relative: string) => {
-  // 받는 길도 거절 길(`refusedRead`)과 같은 상한으로 기다린다(`read`).
   const result = await read(root, relative);
   if (!result.ok) throw new Error(`${relative} was refused: ${result.refusal}`);
   return result.snapshot.content;
@@ -173,7 +161,7 @@ withLinks(
 );
 
 // 조직 폴더 자체가 다른 조직을 가리키면 그 안에서 경로를 비교해도 소용없다. 경계는 데이터 폴더에서 정한다.
-// 서버가 만든 폴더 배치가 어긋난 것이라 에이전트가 고칠 경로 문제가 아니다(PR #131 리뷰 S1).
+// 서버가 만든 폴더 배치가 어긋난 것이라 에이전트가 고칠 경로 문제가 아니다.
 withLinks.each(["shared", "."])(
   "refuses another organization's files when the organization's %s folder is replaced by a link",
   async (replaced) => {
@@ -190,7 +178,6 @@ withLinks.each(["shared", "."])(
       JSON.stringify({ version: 1, organizationId: "organization-two" })
     );
     await writeFile(path.join(other, "secret.md"), "다른 조직");
-    // 폴더 지우기는 저마다 지우기 시한(`remove`, `removeRetries.removeTimeoutMs`) 안에 끝나지 않으면 그 폴더를 밝혀 실패한다.
     await remove(folders, shared);
     if (replaced === "shared") await symlink(other, shared);
     else {
@@ -205,8 +192,7 @@ withLinks.each(["shared", "."])(
   readTestMs(1) + 2 * removeRetries.removeTimeoutMs
 );
 
-// 온전한 다른 조직의 폴더가 이 이름으로 옮겨져도 폴더가 자기 ID를 말하므로 구별된다.
-// 읽는 프로세스를 상한에서 끈 것은 서버 쪽 문제다. 끈 이유와 끝낸 신호를 함께 남긴다(#286 리뷰 1회차 STD-2).
+// 읽는 프로세스를 상한에서 끈 것은 서버 쪽 문제다.
 it(
   "names both why the file reader was stopped and the signal that ended it",
   async () => {
@@ -320,7 +306,6 @@ withLinks(
     expect(await content(root, "inner.md")).toBe("내용");
     await writeFile(path.join(root, "outside.md"), "밖");
     await symlink(path.join(root, "outside.md"), path.join(shared, "out.md"));
-    // 밖을 가리키는 두 경로는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
     const outside = ["out.md", "../../../outside.md"];
     expect(
       await allOwned(
@@ -367,7 +352,7 @@ it(
   readTestMs(appendingReadWaves)
 );
 
-// #124: 에이전트가 스스로 고칠 수 있게 거부마다 이유가 다르다. 경로는 에이전트의 작업 폴더(조직 공유 폴더) 기준이다.
+// 에이전트가 스스로 고칠 수 있게 거부마다 이유가 다르다. 경로는 에이전트의 작업 폴더(조직 공유 폴더) 기준이다.
 it(
   "tells why a path is refused",
   async () => {
@@ -378,7 +363,7 @@ it(
       path.join(shared, "big.bin"),
       Buffer.alloc(10 * 1024 * 1024 + 1)
     );
-    // 작업 폴더의 이름을 한 번 더 붙인 경로(#103 시연의 실수)는 없는 파일이다.
+    // 작업 폴더의 이름을 한 번 더 붙인 경로는 없는 파일이다.
     const expected: [string, string][] = [
       ["shared/a.md", "file_not_found"],
       ["missing.md", "file_not_found"],
@@ -387,7 +372,6 @@ it(
       [".", "not_regular_file"],
       ["big.bin", "file_too_large"],
     ];
-    // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
     expect(
       await allOwned(
         expected.map(async ([requested]) => [
@@ -402,14 +386,12 @@ it(
   readTestMs(1)
 );
 
-// 셸에서 흔히 쓰는 절대 경로도 작업 폴더 안을 가리키면 받는다. 경계는 실제 경로로 정하므로 밖은 그대로 거부한다.
 withLinks(
   "accepts an absolute path inside the working folder and refuses one outside",
   async () => {
     const { root, shared } = await folder();
     await writeFile(path.join(shared, "a.md"), "내용");
     await writeFile(path.join(root, "outside.md"), "밖");
-    // 안과 밖의 읽기는 서로 기대지 않아 함께 읽는다(한 단계).
     const [inside, outside] = await allOwned([
       read(root, path.join(shared, "a.md")),
       read(root, path.join(root, "outside.md")),
@@ -438,7 +420,7 @@ withLinks(
 );
 
 // 링크 뒤의 `..`는 운영체제가 여는 것과 같은 파일을 고른다. Linux·macOS는 링크를 따라간 자리에서 올라가고,
-// Windows는 경로의 `..`를 글자로 줄여 연다(Win32). 절대 경로를 서버가 글자로 먼저 줄이면 Linux·macOS에서 다른 파일이 된다(PR #131 리뷰 3회차 P5).
+// Windows는 경로의 `..`를 글자로 줄여 연다(Win32). 절대 경로를 서버가 글자로 먼저 줄이면 Linux·macOS에서 다른 파일이 된다.
 withLinks(
   "registers the file the operating system opens for `..` after a link, in relative and absolute paths and link targets",
   async () => {
@@ -462,7 +444,6 @@ withLinks(
         ),
         requested
       ).toBe(process.platform === "win32" ? "WRONG" : "INTENDED");
-    // 우리 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
     expect(
       await allOwned(
         requests.map(async (requested) => [
@@ -480,8 +461,8 @@ withLinks(
   readTestMs(1)
 );
 
-// 경로 끝의 구분자·`.`·겹친 구분자 같은 표기도 운영체제와 같게 다룬다. 운영체제가 열지 못하면 거부하고, 열면 같은 내용이다.
-// Linux·macOS는 파일 뒤에 `/`나 `/.`가 남으면 폴더가 아니므로 열 수 없다(ENOTDIR, PR #131 리뷰 4회차 P7). Windows는 입력한 경로의 끝 구분자는 떼고 열지만, 끝이 구분자인 링크 대상은 열지 못한다.
+// Linux·macOS는 파일 뒤에 `/`나 `/.`가 남으면 폴더가 아니므로 열 수 없다(ENOTDIR).
+// Windows는 입력한 경로의 끝 구분자는 떼고 열지만, 끝이 구분자인 링크 대상은 열지 못한다.
 withLinks(
   "treats the spelling of a path the way the operating system does",
   async () => {
@@ -511,7 +492,6 @@ withLinks(
       `${shared}${sep}${sep}dir${sep}a.md`,
       `${shared}${sep}`,
     ];
-    // 어긋난 표기를 한 번에 모두 보인다. 우리 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계).
     const results = await allOwned(
       cases.map((requested) => read(root, requested))
     );
@@ -556,8 +536,8 @@ withLinks(
   readTestMs(2)
 );
 
-// Windows는 이름 하나를 다른 드라이브·장치·스트림으로 읽거나 끝의 점·공백을 떼어 읽는다(Win32). 그런 이름은 파일 시스템에 넘기기 전에
-// 거부한다. 다른 드라이브를 가리키는 이름은 폴더 밖이다(Go filepath.IsLocal·os.Root, cap-std, node-tar CVE-2021-37713, PR #131 리뷰 5회차 S3).
+// Windows는 이름 하나를 다른 드라이브·장치·스트림으로 읽거나 끝의 점·공백을 떼어 읽으므로(Win32) 파일 시스템에 넘기기 전에 거부한다.
+// 다른 드라이브를 가리키는 이름은 폴더 밖이다(Go filepath.IsLocal·os.Root, cap-std, node-tar CVE-2021-37713).
 // 끝에 공백을 붙인 ".. "는 Windows에서 위 폴더로 올라가므로 이것도 막는다. Linux·macOS에서는 모두 보통 파일 이름이다.
 withLinks(
   "refuses names Windows reads as another drive, a device, a stream or a shortened name, and keeps them as plain names elsewhere",
@@ -593,7 +573,6 @@ withLinks(
           `.. ${sep}.. ${sep}secret.md`,
         ].map((requested): [string, string] => [requested, "not_regular_file"]),
       ];
-      // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 이름을 붙여 비교한다).
       expect(
         await allOwned(
           expected.map(async ([requested]) => [
@@ -615,7 +594,6 @@ withLinks(
         "report.md ",
       ];
       for (const name of names) await writeFile(path.join(shared, name), name);
-      // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 이름을 붙여 비교한다).
       expect(
         await allOwned(
           names.map(async (name) => [name, await read(root, name)])
@@ -631,7 +609,6 @@ withLinks(
   readTestMs(2)
 );
 
-// 절대 경로의 작업 폴더 부분은 이름 그대로 같아야 한다. 그 안에 `..`를 섞어 돌아오는 드문 경로는 폴더 밖으로 본다.
 // Windows는 운영체제처럼 글자로 먼저 줄이므로 작업 폴더 안의 파일이다.
 it(
   "refuses an absolute path that wanders out of the working folder part and back, except on Windows",
@@ -646,7 +623,6 @@ it(
   readTestMs(1)
 );
 
-// PR #131 리뷰 S1: 작업 폴더 밖은 그곳에 무엇이 있는지 보지 않고 거부한다. 있든 없든, 링크로 가리키든 같은 응답이다.
 withLinks(
   "refuses every path outside the working folder the same way, whether or not something is there",
   async () => {
@@ -662,7 +638,6 @@ withLinks(
       path.join(root, "missing.md"),
       path.join(root, "missing-dir", "x.md"),
     ];
-    // 읽기끼리는 서로 기대지 않아 함께 읽는다(한 단계, 답마다 경로를 붙여 비교한다).
     const refusedAll = async (requests: string[]) =>
       expect(
         await allOwned(
@@ -675,7 +650,6 @@ withLinks(
         requests.map((requested) => [requested, refusal("path_outside_folder")])
       );
     await refusedAll(outside);
-    // 밖을 가리키는 링크도 대상이 있든 없든 같다. 폴더를 가리키는 링크를 거쳐도 같다.
     await symlink(
       path.join(root, "outside.md"),
       path.join(shared, "to-file.md")
@@ -705,7 +679,6 @@ withLinks(
     await symlink("data/deep", path.join(shared, "short"));
     await symlink("short/a.md", path.join(shared, "chain.md"));
     await symlink(path.join(shared, "chain.md"), path.join(shared, "abs.md"));
-    // 두 읽기는 서로 기대지 않아 함께 읽는다(한 단계).
     const [viaShort, viaChain] = await allOwned([
       read(root, "short/a.md"),
       read(root, "abs.md"),
@@ -719,16 +692,14 @@ withLinks(
         file: { path: path.join("data", "deep", "a.md") },
       },
     });
-    // 링크가 가리키는 곳에 없는 파일은 그대로 없는 파일이다.
     await symlink("data/none.md", path.join(shared, "dangling.md"));
     expect(await read(root, "dangling.md")).toEqual(refusal("file_not_found"));
   },
   readTestMs(2)
 );
 
-// PR #131 리뷰 P2: 돌고 도는 링크는 없는 파일이 아니라 링크 문제로 알린다.
 withLinks(
-  "names a link loop",
+  "names a link loop instead of reporting a missing file",
   async () => {
     const { root, shared } = await folder();
     await symlink("b.md", path.join(shared, "a.md"));

@@ -21,7 +21,7 @@ const meta = {
   exitCode: 0,
 };
 
-/** Vitest JSON 결과를 흉내 낸다. 사례마다 시험 하나, `outcomes`로 일부 사례의 결과를 바꾼다. */
+/** Vitest JSON 결과를 흉내 낸다. */
 function report(outcomes = {}) {
   /** @type {{ title: string, status: string, meta: Record<string, unknown> }[]} */
   const tests = [

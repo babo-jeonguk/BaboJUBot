@@ -22,13 +22,11 @@ import {
   type ServedTest,
 } from "./support.ts";
 
-/** 이 파일의 시험 자원(DB·작업 폴더·서버) 소유자. 시험마다 정리한다. */
 const owner = testFolders();
 
-/** 시험 서버 하나에 묶은 helper. 시험마다 그 시험의 서버로 만든다. */
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
-  /** 사용자가 목표를 적어 만든 조직. 생성으로 깨어난 Lead의 실행 시도가 끝날 때까지 기다린다. */
+  /** 생성으로 깨어난 Lead의 실행 시도가 끝날 때까지 기다린다. */
   async function createOrganization(name: string) {
     const res = await t.request("POST", "/api/organizations", {
       name,
@@ -50,7 +48,6 @@ const recall = (
   query?: Record<string, string>
 ) => ({ tool: "recall_memory" as const, input: { scope, ...query } });
 
-/** 그 에이전트 마지막 실행 시도의 도구 호출 결과. */
 const lastCalls = (
   agents: ReturnType<typeof scriptedAgents>,
   agentId: string
