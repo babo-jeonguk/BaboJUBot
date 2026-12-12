@@ -261,7 +261,7 @@ test("every format reports work history in a comment and passes look-alikes", ()
   }
 });
 
-test("every format reports a separator comment and passes arrows, negative values and flags", () => {
+test("every format reports a separator comment and passes arrows, negative values and ellipses", () => {
   for (const writing of writings) {
     for (const [shape, text] of Object.entries(separatorTexts))
       assert.deepEqual(

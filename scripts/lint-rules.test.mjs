@@ -415,7 +415,7 @@ for (const [shape, code] of Object.entries(separatorComments))
     }
   });
 
-test("a comment may hold an arrow, a negative value, a flag or a doc comment", async () => {
+test("a comment may hold an arrow, a negative value or a doc comment", async () => {
   for (const place of commentPlaces)
     for (const [shape, code] of Object.entries(separatorLikeComments))
       assert.deepEqual(
