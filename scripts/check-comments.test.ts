@@ -313,11 +313,11 @@ test("every format counts a run of comments by lines of 120 characters, up to th
   }
 });
 
-/** 후보를 표시 앞 글자(`lead`) 없이 본다. 앞 글자는 이력 판정의 표(`owner/repo#번호`)에서 본다. */
-const withoutLead = (path: string, text: string) =>
-  commentsIn(path, text).map(({ lead: _lead, ...candidate }) => candidate);
+/** 후보를 표시 앞 글(`before`) 없이 본다. 앞 글은 이력 판정의 표(`owner/repo#번호`)에서 본다. */
+const withoutBefore = (path: string, text: string) =>
+  commentsIn(path, text).map(({ before: _before, ...candidate }) => candidate);
 const scan = (path: string, lines: string[]) =>
-  withoutLead(path, `${lines.join("\n")}\n`);
+  withoutBefore(path, `${lines.join("\n")}\n`);
 
 /** 한 줄 후보: 표시와 그 뒤 글. */
 const lineAt = (line: number, open: string, text: string) => ({
@@ -838,7 +838,7 @@ test("YAML: comments outside strings, every multi-line value and every one-line 
 });
 
 test("CRLF line ends read as LF", () => {
-  assert.deepEqual(withoutLead("a.sh", "echo a\r\n# b\r\n"), [
+  assert.deepEqual(withoutBefore("a.sh", "echo a\r\n# b\r\n"), [
     lineAt(2, "#", " b"),
   ]);
 });

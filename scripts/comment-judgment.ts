@@ -2,14 +2,14 @@
 import type { Rule } from "eslint";
 
 /**
- * 주석 하나: `lines`는 글 줄, `open`·`close`는 여닫는 표시(줄 주석은 `close`가 빈 글), `lead`는 같은 줄에서 여는 표시 바로 앞 글자(줄 머리면 빈 글),
+ * 주석 하나: `lines`는 글 줄, `open`·`close`는 여닫는 표시(줄 주석은 `close`가 빈 글), `before`는 같은 줄에서 여는 표시 앞의 글,
  * `counted`는 줄 수에 셀지(다른 후보 안에 든 후보는 판정만 받는다), `at`은 부르는 쪽이 문제 자리로 돌려받는 값.
  */
 export type CommentLines<T> = {
   at: T;
   line: number;
   endLine: number;
-  lead: string;
+  before: string;
   open: string;
   close: string;
   counted: boolean;
@@ -68,14 +68,8 @@ const markedLine = (
 ) =>
   `${index === 0 ? open : ""}${line}${index === lines.length - 1 ? close : ""}`;
 
-/** 이력은 글과, 표시에 붙여 쓴 모양(`#` 뒤 번호)도 잡도록 앞 글자와 표시를 붙인 줄을 읽는다. 앞 글자는 `owner/repo#번호`를 가른다. */
-const readings = (comment: CommentLines<unknown>): string[][] => [
-  comment.lines,
-  comment.lines.map(
-    (line, index) =>
-      `${index === 0 ? comment.lead : ""}${markedLine(comment, line, index)}`
-  ),
-];
+// 표시 바로 앞에 붙은 저장소 이름(`owner/repo`).
+const repositoryBefore = /(?<![\w.-])[\w.-]+\/[\w.-]+$/u;
 
 /** 같은 종류의 문제를 같은 자리에 한 번만 낸다. 넓게 잡은 후보는 한 줄에 여럿일 수 있다. */
 function oncePerPlace<T, P extends { at: T }>(problems: P[]): P[] {
@@ -87,10 +81,28 @@ function oncePerPlace<T, P extends { at: T }>(problems: P[]): P[] {
   });
 }
 
+/**
+ * 이력은 글과, 표시에 붙여 쓴 모양(`#` 뒤 번호)도 잡도록 표시를 붙인 줄을 읽는다. 표시 앞에 이 저장소가 아닌 `owner/repo`가
+ * 붙어 있으면 표시에 붙은 `#번호`는 그 저장소의 이슈라, 표시를 붙인 줄은 읽지 않는다.
+ */
 export function historyComments<T>(
   comments: CommentLines<T>[],
-  isHistory: (text: string) => boolean
+  repository: string
 ): History<T>[] {
+  const isHistory = workHistoryIn(repository);
+  const otherRepository = (before: string) => {
+    const name = repositoryBefore.exec(before)?.[0];
+    return (
+      name !== undefined && name.toLowerCase() !== repository.toLowerCase()
+    );
+  };
+  const readings = (comment: CommentLines<T>) =>
+    otherRepository(comment.before)
+      ? [comment.lines]
+      : [
+          comment.lines,
+          comment.lines.map((line, index) => markedLine(comment, line, index)),
+        ];
   return oncePerPlace(
     comments
       .filter((comment) =>
@@ -111,12 +123,16 @@ const tailRun = /([\p{P}\p{S}])\1*$/u;
 const longEnough = (found: string) =>
   [...found].length >= (/^[.…]/u.test(found) ? 4 : 3);
 
+/** `start`부터 `end` 앞까지의 토막이 글(`open`부터 `textEnd` 앞까지)과 겹치는지. 표시만으로 된 토막은 겹치지 않는다. */
+const inText = (start: number, end: number, open: number, textEnd: number) =>
+  Math.max(start, open) < Math.min(end, textEnd);
+
 const glyphs = (text: string) => [...text.replace(/\s/gu, "")].length;
 
 /** 줄(표시를 붙인 것)의 머리나 끝에 같은 기호가 3개 이상 이어진 토막이 있는지. 표시만으로 된 토막은 세지 않는다. */
 function edgeRun(line: string, open: number, textEnd: number): boolean {
   const reaches = (start: number, found: string) =>
-    start < textEnd && start + found.length > open && longEnough(found);
+    inText(start, start + found.length, open, textEnd) && longEnough(found);
   const textHead = line.slice(open).search(/\S/u);
   const heads = [line.search(/\S/u), textHead === -1 ? -1 : open + textHead];
   const tails = [line.trimEnd(), line.slice(0, textEnd).trimEnd()];
@@ -140,7 +156,7 @@ function runShare(line: string, open: number, textEnd: number): number {
   let marks = 0;
   for (const found of line.matchAll(run)) {
     const end = found.index + found[0].length;
-    if (end <= open || found.index >= textEnd) continue;
+    if (!inText(found.index, end, open, textEnd)) continue;
     inRuns += glyphs(found[0]);
     marks +=
       glyphs(line.slice(found.index, open)) + glyphs(line.slice(textEnd, end));
@@ -205,7 +221,7 @@ export function commentProblems<T>(
   repository: string
 ): CommentProblem<T>[] {
   return [
-    ...historyComments(comments, workHistoryIn(repository)),
+    ...historyComments(comments, repository),
     ...separatorComments(comments),
     ...longCommentRuns(comments),
   ];

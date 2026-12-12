@@ -24,7 +24,6 @@ import {
   maxCommentLines,
   repositoryOption,
   separatorComments,
-  workHistoryIn,
 } from "./comment-judgment.ts";
 
 const wrappers = new Set([
@@ -2831,13 +2830,16 @@ function proseComments(sourceCode) {
     );
 }
 
-/** 판정 모듈이 읽는 모양. 블록 주석은 문서 주석의 `/**` 뒤 `*`와 둘째 줄부터의 줄 앞 `*`를 뗀다. */
+/** 판정 모듈이 읽는 모양. 블록 주석은 `/**`·`/*!` 뒤 `*`·`!`와 둘째 줄부터의 줄 앞 `*`를 뗀다. */
 const judgedComments = (sourceCode) =>
   proseComments(sourceCode).map((comment) => ({
     at: comment,
     line: comment.loc.start.line,
     endLine: comment.loc.end.line,
-    lead: sourceCode.text.charAt(comment.range[0] - 1).replace("\n", ""),
+    before: sourceCode.text.slice(
+      comment.range[0] - comment.loc.start.column,
+      comment.range[0]
+    ),
     open: comment.type === "Line" ? "//" : "/*",
     close: comment.type === "Line" ? "" : "*/",
     counted: true,
@@ -2845,7 +2847,7 @@ const judgedComments = (sourceCode) =>
       .split("\n")
       .map((line, index) =>
         comment.type === "Block"
-          ? line.replace(index === 0 ? /^\*/u : /^\s*\*/u, "")
+          ? line.replace(index === 0 ? /^[*!]/u : /^\s*\*/u, "")
           : line
       ),
   }));
@@ -2865,12 +2867,11 @@ const noHistoryComment = {
   },
   create(context) {
     const [{ repository }] = context.options;
-    const isHistory = workHistoryIn(repository);
     return {
       Program() {
         for (const { at } of historyComments(
           judgedComments(context.sourceCode),
-          isHistory
+          repository
         ))
           context.report({ loc: at.loc, messageId: "history" });
       },

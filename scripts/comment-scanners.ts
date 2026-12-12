@@ -11,11 +11,11 @@ import {
 } from "yaml";
 import { codeFormatNames } from "./test-files.mjs";
 
-/** 주석 후보 하나. 다른 후보 안에 든 후보는 `counted`가 거짓이다(판정은 받고 줄 수에는 세지 않는다). `lead`는 표시 바로 앞 글자다. */
+/** 주석 후보 하나. 다른 후보 안에 든 후보는 `counted`가 거짓이다(판정은 받고 줄 수에는 세지 않는다). `before`는 같은 줄에서 표시 앞의 글이다. */
 export type ScannedComment = {
   line: number;
   endLine: number;
-  lead: string;
+  before: string;
   open: string;
   close: string;
   counted: boolean;
@@ -123,9 +123,9 @@ class Source {
     return !this.text.slice(start, offset).trim();
   }
 
-  /** `offset` 바로 앞 글자. 줄 머리면 빈 글이다. */
-  leadOf(offset: number): string {
-    return this.text.charAt(offset - 1).replace("\n", "");
+  /** 같은 줄에서 `offset` 앞의 글. */
+  beforeOf(offset: number): string {
+    return this.text.slice(this.text.lastIndexOf("\n", offset - 1) + 1, offset);
   }
 
   /** `start`에서 시작하는 줄 주석: 표시 `marker` 뒤부터 `end`(기본은 줄 끝)까지가 글이다. */
@@ -133,7 +133,7 @@ class Source {
     const comment = {
       line: this.lineOf(start),
       endLine: this.lineOf(end),
-      lead: this.leadOf(start),
+      before: this.beforeOf(start),
       open: marker,
       close: "",
       counted: true,
@@ -144,21 +144,21 @@ class Source {
 
   /**
    * `start`의 여는 표시 `open`부터 `at`의 닫는 표시 `close`(닫히지 않았으면 빈 글) 앞까지의 글.
-   * `/* *\/`만 문서 주석의 `/**` 뒤 `*`와 둘째 줄부터의 줄 앞 `*`를 뗀다.
+   * 블록 `/* *\/`만 문서 주석 여는 표시(`/**`, `/*!`)의 셋째 글자와, 둘째 줄부터 줄 앞의 별표를 뗀다.
    */
   blockComment(start: number, open: string, at: number, close: string): Found {
     const lines = this.text.slice(start + open.length, at).split("\n");
     return {
       line: this.lineOf(start),
       endLine: this.lineOf(at),
-      lead: this.leadOf(start),
+      before: this.beforeOf(start),
       open,
       close,
       counted: true,
       lines:
         open === "/*"
           ? lines.map((line, index) =>
-              line.replace(index === 0 ? /^\*/u : /^\s*\*/u, "")
+              line.replace(index === 0 ? /^[*!]/u : /^\s*\*/u, "")
             )
           : lines,
     };
