@@ -612,6 +612,52 @@ test("block markers are measured with the text: a run glued to them counts, and 
   assert.deepEqual(findingsOf("a.css", "/**\n * 문서.\n * - 항목\n */\n"), []);
 });
 
+test("a block opener alone on its line, `/*!` included, and an empty block are markers only, not separators", () => {
+  const cases: [path: string, lines: string[]][] = [
+    ["a.css", ["/*!", " * License MIT", " */"]],
+    ["a.rs", ["/*!", " * crate doc", " */"]],
+    ["a.css", ["/**/"]],
+    ["a.css", ["a{}/**/b{}"]],
+    ["a.css", ["/***/"]],
+    ["a.css", ["/*! normalize.css v8.0.1 | MIT License */"]],
+  ];
+  for (const [path, lines] of cases)
+    assert.deepEqual(
+      findingsOf(path, `${lines.join("\n")}\n`),
+      [],
+      `${path}: ${lines.join(" / ")}`
+    );
+});
+
+test("a work history number glued to a value before the marker is history; only another repository's `owner/repo#번호` is not", () => {
+  const history: [path: string, lines: string[], line: number][] = [
+    ["a.toml", ["x = 1#123 fix"], 1],
+    ["a.toml", ["x = true#123"], 1],
+    ["a.toml", ["x = 1979-05-27#123"], 1],
+    ["a.toml", ["x = inf#12"], 1],
+    ["a.toml", ["x = 0xff#12 a"], 1],
+    ["a.toml", ["x = 1.5#12"], 1],
+    ["a.toml", ["x = 12:00:00#12"], 1],
+    ["a.ps1", ["$a = 1#123 fix"], 1],
+    ["a.ps1", ["$a=$b#123"], 1],
+    ["a.ps1", ["f $a#123"], 1],
+    ["a.yml", ["x: |", "  $a = 1#123"], 2],
+    ["a.txt", ["a#123"], 1],
+    ["a.sh", ["echo a # 참고 babo-jeonguk/BaboJUBot#12"], 1],
+  ];
+  for (const [path, lines, line] of history)
+    assert.deepEqual(
+      findingsOf(path, `${lines.join("\n")}\n`),
+      [{ path, line, kind: "history" }],
+      `${path}: ${lines.join(" / ")}`
+    );
+  for (const lines of [
+    ["echo a # 없다(nodejs/node#31110)."],
+    ["echo nodejs/node#31110"],
+  ])
+    assert.deepEqual(findingsOf("a.sh", `${lines.join("\n")}\n`), [], lines[0]);
+});
+
 test("HTML: comments, bogus comments and script or style comments are taken wherever their marker is, to their end or the end of the file; `<!--` is not a bogus comment", () => {
   assert.deepEqual(
     scan("a.html", [

@@ -394,6 +394,10 @@ const separatorComments = {
 const separatorLikeComments = {
   ...asLineComments(separatorLikeTexts),
   "a doc comment": "/**\n * 문서.\n * - 항목\n */\n",
+  "a license header": "/*!\n * License MIT\n */\n",
+  "an empty block": "/**/\n",
+  "an empty doc block": "/***/\n",
+  "a one-line license header": "/*! normalize.css v8.0.1 | MIT License */\n",
   "a one-line doc comment": "/** @type {string} */\n",
 };
 // `//` 표시로 적은 포기한 모양은 ESLint 규칙에서도 표에 적힌 대로 잡히거나 지나간다.
