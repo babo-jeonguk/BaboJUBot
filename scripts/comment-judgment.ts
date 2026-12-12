@@ -2,14 +2,17 @@
 import type { Rule } from "eslint";
 
 /**
- * 주석 하나: `lines`는 주석 표시(`//`·`#`·`--`·블록 여닫이·줄 앞 `*`)를 뗀 글 줄, `marker`는 줄 주석의 표시(블록은 없음),
- * `at`은 부르는 쪽이 문제 자리로 돌려받는 값.
+ * 주석 하나: `lines`는 글 줄, `open`·`close`는 여닫는 표시(줄 주석은 `close`가 빈 글), `lead`는 같은 줄에서 여는 표시 바로 앞 글자(줄 머리면 빈 글),
+ * `counted`는 줄 수에 셀지(다른 후보 안에 든 후보는 판정만 받는다), `at`은 부르는 쪽이 문제 자리로 돌려받는 값.
  */
 export type CommentLines<T> = {
   at: T;
   line: number;
   endLine: number;
-  marker?: string;
+  lead: string;
+  open: string;
+  close: string;
+  counted: boolean;
   lines: string[];
 };
 type History<T> = { kind: "history"; at: T };
@@ -57,85 +60,101 @@ export const repositoryOption = {
   additionalProperties: false,
 } satisfies Rule.RuleMetaData["schema"];
 
-/** 이력은 글을, 그리고 표시에 붙여 쓴 모양(`#` 뒤 번호)도 잡도록 표시를 앞에 붙인 글을 읽는다. */
-const readings = ({ marker, lines }: CommentLines<unknown>): string[][] =>
-  marker === undefined
-    ? [lines]
-    : [lines, lines.map((line) => `${marker}${line}`)];
+/** 표시를 붙인 줄: 첫 줄 앞에 여는 표시, 끝 줄 뒤에 닫는 표시. */
+const markedLine = (
+  { open, close, lines }: CommentLines<unknown>,
+  line: string,
+  index: number
+) =>
+  `${index === 0 ? open : ""}${line}${index === lines.length - 1 ? close : ""}`;
+
+/** 이력은 글과, 표시에 붙여 쓴 모양(`#` 뒤 번호)도 잡도록 앞 글자와 표시를 붙인 줄을 읽는다. 앞 글자는 `owner/repo#번호`를 가른다. */
+const readings = (comment: CommentLines<unknown>): string[][] => [
+  comment.lines,
+  comment.lines.map(
+    (line, index) =>
+      `${index === 0 ? comment.lead : ""}${markedLine(comment, line, index)}`
+  ),
+];
+
+/** 같은 종류의 문제를 같은 자리에 한 번만 낸다. 넓게 잡은 후보는 한 줄에 여럿일 수 있다. */
+function oncePerPlace<T, P extends { at: T }>(problems: P[]): P[] {
+  const seen = new Set<T>();
+  return problems.filter(({ at }) => {
+    if (seen.has(at)) return false;
+    seen.add(at);
+    return true;
+  });
+}
 
 export function historyComments<T>(
   comments: CommentLines<T>[],
   isHistory: (text: string) => boolean
 ): History<T>[] {
-  return comments
-    .filter((comment) =>
-      readings(comment).some((lines) => isHistory(lines.join("\n")))
-    )
-    .map((comment) => ({ kind: "history", at: comment.at }));
+  return oncePerPlace(
+    comments
+      .filter((comment) =>
+        readings(comment).some((lines) => isHistory(lines.join("\n")))
+      )
+      .map((comment): History<T> => ({ kind: "history", at: comment.at }))
+  );
 }
 
-// 구분선을 이루는 문장부호·상자 그림 글자.
-const symbol = /[-=*#~_+/\\;:.|^\u2010-\u2015\u2500-\u257F\u00B7\u2022]/u;
+// 기호는 유니코드 문장부호·기호 글자다. 토막은 기호가 3개 이상 바로 이어진 것, 또는 기호 하나씩 공백 하나를 두고 3개 이상 이어진 것(`* * *`)이다.
+const run =
+  /[\p{P}\p{S}]{3,}|(?<![\p{P}\p{S}])[\p{P}\p{S}](?![\p{P}\p{S}])(?: [\p{P}\p{S}](?![\p{P}\p{S}])){2,}/gu;
+/** 줄에서 토막 글자가 이만큼 이상이면 구분선이다. */
+export const separatorShare = 0.6;
 
-/** 기호가 3개 이상 이어진 토막인지. 점만 이어진 것은 말줄임표라 4개부터다. */
-const isRun = (run: string) => run.length >= (/^\.+$/u.test(run) ? 4 : 3);
-
-/** 기호와 공백만으로 된 줄. */
-const symbolsOnly = (line: string) =>
-  [...line].every((char) => symbol.test(char) || /\s/u.test(char)) &&
-  isRun([...line].filter((char) => symbol.test(char)).join(""));
-
-/** 줄 머리의 기호 토막과 그 다음 글자. */
-function headRun(line: string): { run: string; next: string | undefined } {
-  const chars = [...line.trimStart()];
-  const end = chars.findIndex((char) => !symbol.test(char));
-  return end === -1
-    ? { run: chars.join(""), next: undefined }
-    : { run: chars.slice(0, end).join(""), next: chars[end] };
-}
-
-/** 줄 끝의 기호 토막. `<`가 앞에 붙은 토막은 화살표다. */
-function tailRun(line: string): string {
-  const chars = [...line.trimEnd()];
-  const start = chars.findLastIndex((char) => !symbol.test(char)) + 1;
-  return chars[start - 1] === "<" ? "" : chars.slice(start).join("");
-}
+const glyphs = (text: string) => [...text.replace(/\s/gu, "")].length;
 
 /**
- * 구분선 줄: 기호만으로 된 줄, 또는 머리나 끝에 기호 토막이 있는 줄. 표 행(`| --- |`)은 아니다. 글이 표시 바로 뒤에
- * 기호로 이어지면 표시를 붙여 기호만으로 된 줄과 공백이 뒤따르는 머리 토막도 본다: `--` 표시에 붙여 쓴 `--flag`는 글이다.
+ * 표시를 붙인 한 줄이 구분선인지: 글과 그 토막에 붙은 표시 글자를 합친 공백 뺀 글자 가운데 토막 글자의 몫으로 정한다.
+ * 표시만으로 된 토막(`///`·`<!--`)은 글이 아니라 세지 않는다.
  */
-function separatorLine(text: string, marker: string | undefined): boolean {
-  if (text.trimStart().startsWith("|")) return false;
-  if (symbolsOnly(text) || isRun(headRun(text).run) || isRun(tailRun(text)))
-    return true;
-  if (marker === undefined || !symbol.test(text.charAt(0))) return false;
-  const glued = `${marker}${text}`;
-  const head = headRun(glued);
-  return (
-    symbolsOnly(glued) ||
-    (isRun(head.run) && (head.next === undefined || /\s/u.test(head.next)))
-  );
+function separatorLine(open: string, text: string, close: string): boolean {
+  const line = `${open}${text}${close}`;
+  const textEnd = line.length - close.length;
+  let inRuns = 0;
+  let marks = 0;
+  for (const found of line.matchAll(run)) {
+    const end = found.index + found[0].length;
+    if (end <= open.length || found.index >= textEnd) continue;
+    inRuns += glyphs(found[0]);
+    marks +=
+      glyphs(line.slice(found.index, open.length)) +
+      glyphs(line.slice(textEnd, end));
+  }
+  const total = glyphs(text) + marks;
+  return total > 0 && inRuns >= total * separatorShare;
 }
 
 export function separatorComments<T>(
   comments: CommentLines<T>[]
 ): Separator<T>[] {
-  return comments
-    .filter((comment) =>
-      comment.lines.some((line) => separatorLine(line, comment.marker))
-    )
-    .map((comment) => ({ kind: "separator", at: comment.at }));
+  return oncePerPlace(
+    comments
+      .filter(({ open, close, lines }) =>
+        lines.some((line, index) =>
+          separatorLine(
+            index === 0 ? open : "",
+            line,
+            index === lines.length - 1 ? close : ""
+          )
+        )
+      )
+      .map((comment): Separator<T> => ({ kind: "separator", at: comment.at }))
+  );
 }
 
 export const maxCommentLines = 3;
 // 포매터는 주석을 접지 않으므로, 한 줄로 이어 붙인 긴 주석도 이 폭마다 한 줄로 센다.
 export const commentLineWidth = 120;
 
-/** 줄이 이어진 주석(블록 하나, 또는 바로 다음 줄로 이어지는 주석들)을 한 덩어리로 세고, 그 자리는 덩어리의 첫 주석이다. 빈 줄은 0줄이다. */
+/** 셀 주석 가운데 줄이 이어진 것(블록 하나, 또는 바로 다음 줄로 이어지는 주석들)을 한 덩어리로 세고, 그 자리는 덩어리의 첫 주석이다. 빈 줄은 0줄이다. */
 export function longCommentRuns<T>(comments: CommentLines<T>[]): TooLong<T>[] {
   const runs: { at: T; count: number; end: number }[] = [];
-  for (const comment of comments) {
+  for (const comment of comments.filter(({ counted }) => counted)) {
     const count = comment.lines.reduce(
       (sum, line) => sum + Math.ceil(line.trim().length / commentLineWidth),
       0

@@ -2831,17 +2831,22 @@ function proseComments(sourceCode) {
     );
 }
 
-/** 판정 모듈이 읽는 모양. 블록 주석은 줄 앞 `*`를 뗀다. */
+/** 판정 모듈이 읽는 모양. 블록 주석은 문서 주석의 `/**` 뒤 `*`와 둘째 줄부터의 줄 앞 `*`를 뗀다. */
 const judgedComments = (sourceCode) =>
   proseComments(sourceCode).map((comment) => ({
     at: comment,
     line: comment.loc.start.line,
     endLine: comment.loc.end.line,
-    ...(comment.type === "Line" && { marker: "//" }),
+    lead: sourceCode.text.charAt(comment.range[0] - 1).replace("\n", ""),
+    open: comment.type === "Line" ? "//" : "/*",
+    close: comment.type === "Line" ? "" : "*/",
+    counted: true,
     lines: comment.value
       .split("\n")
-      .map((line) =>
-        comment.type === "Block" ? line.replace(/^\s*\*?/, "") : line
+      .map((line, index) =>
+        comment.type === "Block"
+          ? line.replace(index === 0 ? /^\*/u : /^\s*\*/u, "")
+          : line
       ),
   }));
 

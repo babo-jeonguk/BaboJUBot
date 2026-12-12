@@ -11,10 +11,14 @@ import {
 } from "yaml";
 import { codeFormatNames } from "./test-files.mjs";
 
+/** 주석 후보 하나. 다른 후보 안에 든 후보는 `counted`가 거짓이다(판정은 받고 줄 수에는 세지 않는다). `lead`는 표시 바로 앞 글자다. */
 export type ScannedComment = {
   line: number;
   endLine: number;
-  marker?: string;
+  lead: string;
+  open: string;
+  close: string;
+  counted: boolean;
   lines: string[];
 };
 
@@ -113,26 +117,50 @@ class Source {
     return end === -1 ? this.text.length : end;
   }
 
+  /** `offset` 앞이 그 줄에서 공백뿐인지. */
+  atLineHead(offset: number): boolean {
+    const start = this.text.lastIndexOf("\n", offset - 1) + 1;
+    return !this.text.slice(start, offset).trim();
+  }
+
+  /** `offset` 바로 앞 글자. 줄 머리면 빈 글이다. */
+  leadOf(offset: number): string {
+    return this.text.charAt(offset - 1).replace("\n", "");
+  }
+
   /** `start`에서 시작하는 줄 주석: 표시 `marker` 뒤부터 `end`(기본은 줄 끝)까지가 글이다. */
   lineComment(start: number, marker: string, end = this.lineEnd(start)): Found {
     const comment = {
       line: this.lineOf(start),
       endLine: this.lineOf(end),
-      marker,
+      lead: this.leadOf(start),
+      open: marker,
+      close: "",
+      counted: true,
       lines: this.text.slice(start + marker.length, end).split("\n"),
     };
     return start === 0 ? { ...comment, place: "file-start" } : comment;
   }
 
-  /** `start`에서 연 표시(`open` 글자)와 `close`에서 닫는 표시 사이의 글. 줄마다 앞 공백과 `*` 하나를 뗀다. */
-  blockComment(start: number, open: number, close: number): ScannedComment {
+  /**
+   * `start`의 여는 표시 `open`부터 `at`의 닫는 표시 `close`(닫히지 않았으면 빈 글) 앞까지의 글.
+   * `/* *\/`만 문서 주석의 `/**` 뒤 `*`와 둘째 줄부터의 줄 앞 `*`를 뗀다.
+   */
+  blockComment(start: number, open: string, at: number, close: string): Found {
+    const lines = this.text.slice(start + open.length, at).split("\n");
     return {
       line: this.lineOf(start),
-      endLine: this.lineOf(close),
-      lines: this.text
-        .slice(start + open, close)
-        .split("\n")
-        .map((line) => line.replace(/^\s*\*?/u, "")),
+      endLine: this.lineOf(at),
+      lead: this.leadOf(start),
+      open,
+      close,
+      counted: true,
+      lines:
+        open === "/*"
+          ? lines.map((line, index) =>
+              line.replace(index === 0 ? /^\*/u : /^\s*\*/u, "")
+            )
+          : lines,
     };
   }
 
@@ -184,15 +212,17 @@ const matchAt = (pattern: RegExp, text: string, at: number) => {
 /** 넓게 잡은 주석 하나와 그 글자 구간(`start`부터 `end` 앞까지). */
 type Taken = { start: number; end: number; comment: Found };
 
+/** 읽을 구간(`from`부터 `to` 앞까지)과, 줄 주석이 줄 끝 전에 끝날 수 있는 글자(`ends`). */
+type Span = { from?: number; to?: number; ends?: RegExp };
+
 /**
- * 줄 주석 표시가 `from`·`to` 사이에 나온 모든 자리부터 줄 끝까지. 따옴표·heredoc·치환 안이어도 잡는다:
- * 이 형식들의 줄 주석은 표시 글자에서 시작해 줄 끝 전에 끝나므로, 진짜 주석의 글자는 모두 어떤 후보 안에 든다.
+ * 줄 주석 표시가 구간 안에 나온 모든 자리부터 줄 끝(구간 끝)까지, 그리고 그 사이의 `ends` 글자 앞까지. 따옴표·heredoc·치환 안이어도 잡는다:
+ * 이 형식들의 줄 주석은 표시 글자에서 시작해 줄 끝이나 `ends` 글자에서 끝나므로, 진짜 주석과 글자가 같은 후보가 있다.
  */
 function markedLines(
   source: Source,
   marker: string,
-  from = 0,
-  to = source.text.length
+  { from = 0, to = source.text.length, ends }: Span = {}
 ): Taken[] {
   const { text } = source;
   const found: Taken[] = [];
@@ -200,24 +230,38 @@ function markedLines(
     let at = text.indexOf(marker, from);
     at !== -1 && at < to;
     at = text.indexOf(marker, at + 1)
-  ) {
-    const end = Math.min(source.lineEnd(at), to);
-    found.push({
-      start: at,
-      end,
-      comment: source.lineComment(at, marker, end),
-    });
-  }
+  )
+    found.push(...lineCandidates(source, at, marker, { to, ends }));
   return found;
 }
 
-/** `open`이 `from`·`to` 사이에 나온 모든 자리부터 다음 `close`까지(없으면 `to`까지). 블록 주석은 처음 나온 닫는 표시에서 끝난다. */
+/** `at`의 표시에서 시작해 줄 끝(구간 끝)과 그 사이 `ends` 글자 앞에서 끝나는 후보들. */
+function lineCandidates(
+  source: Source,
+  at: number,
+  marker: string,
+  { to = source.text.length, ends }: Span
+): Taken[] {
+  const lineEnd = Math.min(source.lineEnd(at), to);
+  const body = at + marker.length;
+  const stops = ends
+    ? [...source.text.slice(body, lineEnd).matchAll(ends)].map(
+        (stop) => body + stop.index
+      )
+    : [];
+  return [lineEnd, ...stops].map((end) => ({
+    start: at,
+    end,
+    comment: source.lineComment(at, marker, end),
+  }));
+}
+
+/** `open`이 구간 안에 나온 모든 자리부터 다음 `close`까지(없으면 구간 끝까지). 블록 주석은 처음 나온 닫는 표시에서 끝난다. */
 function markedBlocks(
   source: Source,
   open: RegExp,
   close: string,
-  from = 0,
-  to = source.text.length
+  { from = 0, to = source.text.length }: Span = {}
 ): Taken[] {
   const { text } = source;
   const found: Taken[] = [];
@@ -225,38 +269,46 @@ function markedBlocks(
     const start = from + match.index;
     const closing = text.indexOf(close, start + match[0].length);
     const shut = closing !== -1 && closing + close.length <= to;
-    const inner = shut ? closing : to;
     found.push({
       start,
       end: shut ? closing + close.length : to,
-      comment: source.blockComment(start, match[0].length, inner),
+      comment: shut
+        ? source.blockComment(start, match[0], closing, close)
+        : source.blockComment(start, match[0], to, ""),
     });
   }
   return found;
 }
 
-/** 다른 후보 안에 든(남는 글자가 공백뿐인) 후보를 뺀다. 같은 주석을 두 번 세지 않는다. */
-function withoutCovered(source: Source, taken: Taken[]): Found[] {
+/**
+ * 후보를 모두 글 순서로 낸다. 다른 후보 안에 든(남는 글자가 공백뿐인) 후보는 판정만 받고 줄 수에는 세지 않는다:
+ * 진짜 주석은 그 표시에서 시작하는 후보와 같으므로 판정에서 빠지지 않고, 같은 글자를 두 번 세지도 않는다.
+ */
+function countedOnce(source: Source, taken: Taken[]): Found[] {
   const kept: Taken[] = [];
-  for (const candidate of taken.toSorted(
-    (a, b) => a.start - b.start || b.end - a.end
-  )) {
-    const covered = kept.some(
-      (other) =>
-        other.start <= candidate.start &&
-        candidate.start < other.end &&
-        !source.text.slice(other.end, candidate.end).trim()
-    );
-    if (!covered) kept.push(candidate);
-  }
-  return kept.map(({ comment }) => comment);
+  return taken
+    .toSorted((a, b) => a.start - b.start || b.end - a.end)
+    .map((candidate) => {
+      const covered = kept.some(
+        (other) =>
+          other.start <= candidate.start &&
+          candidate.start < other.end &&
+          !source.text.slice(other.end, candidate.end).trim()
+      );
+      if (covered) return { ...candidate.comment, counted: false };
+      kept.push(candidate);
+      return candidate.comment;
+    });
 }
 
+// 셸의 줄 주석은 `` ` ``로 연 명령 치환 안에서 닫는 `` ` `` 앞에서도 끝난다.
+const shellEnds = /`/gu;
+
 const shellComments = (source: Source): Found[] =>
-  withoutCovered(source, markedLines(source, "#"));
+  countedOnce(source, markedLines(source, "#", { ends: shellEnds }));
 
 const powershellComments = (source: Source): Found[] =>
-  withoutCovered(source, [
+  countedOnce(source, [
     ...markedBlocks(source, /<#/gu, "#>"),
     ...markedLines(source, "#"),
   ]);
@@ -265,11 +317,14 @@ const powershellComments = (source: Source): Found[] =>
 const markerReference =
   /&(?:#(?<decimal>\d+)|#[xX](?<hex>[0-9a-fA-F]+)|(?<name>sol|ast|midast|lt|LT|gt|GT|excl));?/gu;
 const markerCharacters = new Set(["/", "*", "<", ">", "!", "-"]);
-const htmlCloseComment = /^(?:[^\n]*\*\/)?[ \t]*-->/gmu;
+// 고전 script가 줄 머리로 보는 자리: 줄 첫머리, 또는 같은 줄에서 닫힌 블록 주석 뒤. 그 뒤 공백을 지나 `-->`가 오면 HTML 꼴 주석이다.
+const htmlCloseComment = /^(?:[^\n]*\*\/)?(?<space>[^\S\n]*)-->/gmu;
+// script·속성 값 속 줄 주석은 `</script>`·`</style>`의 `<`나 속성 값을 닫는 따옴표 앞에서도 끝난다.
+const htmlEnds = /[<"']/gu;
 
 /**
- * HTML 주석, `<!`·`<?`·이름 없는 `</`로 여는 bogus comment, `<script>`·`<style>`·속성 값 속 `/* *\/`·`//`,
- * 고전 script의 HTML 꼴 주석(줄에서 공백이나 닫힌 블록 주석 뒤에 온 `-->`부터 줄 끝까지).
+ * HTML 주석, `<!`(뒤가 `--`가 아닐 때)·`<?`·이름 없는 `</`로 여는 bogus comment, `<script>`·`<style>`·속성 값 속 `/* *\/`·`//`,
+ * 고전 script의 HTML 꼴 주석(줄에서 공백이나 닫힌 블록 주석 뒤에 온 `-->`부터 줄 끝까지). 그 공백에 스페이스·탭 밖의 글자가 있으면 멈춘다.
  */
 function htmlComments(source: Source): Found[] {
   for (const reference of source.text.matchAll(markerReference)) {
@@ -286,15 +341,16 @@ function htmlComments(source: Source): Found[] {
     )
       source.fail("UNSUPPORTED_SHAPE", reference.index);
   }
-  return withoutCovered(source, [
+  return countedOnce(source, [
     ...markedBlocks(source, /<!--/gu, "-->"),
-    ...markedBlocks(source, /<!|<\?|<\/(?![A-Za-z>])/gu, ">"),
+    ...markedBlocks(source, /<!(?!--)|<\?|<\/(?![A-Za-z>])/gu, ">"),
     ...markedBlocks(source, /\/\*/gu, "*/"),
-    ...markedLines(source, "//"),
-    ...[...source.text.matchAll(htmlCloseComment)].map((match) => {
+    ...markedLines(source, "//", { ends: htmlEnds }),
+    ...[...source.text.matchAll(htmlCloseComment)].flatMap((match) => {
       const start = match.index + match[0].length - "-->".length;
-      const end = source.lineEnd(start);
-      return { start, end, comment: source.lineComment(start, "-->", end) };
+      if (/[^ \t]/u.test(match.groups?.["space"] ?? ""))
+        source.fail("UNSUPPORTED_SHAPE", start);
+      return lineCandidates(source, start, "-->", { ends: htmlEnds });
     }),
   ]);
 }
@@ -312,7 +368,7 @@ function rustComments(source: Source): ScannedComment[] {
       at = source.lineEnd(at);
     } else if (text.startsWith("/*", at)) {
       const close = source.nestedBlockClose(at);
-      found.push(source.blockComment(at, 2, close));
+      found.push(source.blockComment(at, "/*", close, "*/"));
       at = close + 2;
     } else if (raw) {
       const close = `"${raw[1] ?? ""}`;
@@ -339,59 +395,18 @@ function afterRustQuote(source: Source, at: number): number {
   return text[at + 1 + width] === "'" ? at + 2 + width : at + 1;
 }
 
-const sqlDollarQuote = /(?<![\w$])\$([A-Za-z_]\w*)?\$/uy;
-const sqlEscapeString = /(?<![\w$])[eE]'/uy;
-
-function sqlComments(source: Source): ScannedComment[] {
-  const { text } = source;
-  const found: ScannedComment[] = [];
-  for (let at = 0; at < text.length;) {
-    const dollar = matchAt(sqlDollarQuote, text, at);
-    if (text.startsWith("--", at)) {
-      found.push(source.lineComment(at, "--"));
-      at = source.lineEnd(at);
-    } else if (text.startsWith("/*", at)) {
-      const close = source.nestedBlockClose(at);
-      found.push(source.blockComment(at, 2, close));
-      at = close + 2;
-    } else if (dollar)
-      at = source.find(dollar[0], at + dollar[0].length, at) + dollar[0].length;
-    else if (matchAt(sqlEscapeString, text, at))
-      at = source.skipQuoted(at + 1, { escape: "\\", doubled: true });
-    else if (text[at] === "'" || text[at] === '"')
-      at = source.skipQuoted(at, { doubled: true });
-    else at++;
+/** PostgreSQL은 블록 주석을 겹쳐 쓸 수 있는데 후보는 첫 `*\/`에서 끝나므로, 후보 안에 `/*`가 또 있으면 멈춘다. */
+function sqlComments(source: Source): Found[] {
+  const blocks = markedBlocks(source, /\/\*/gu, "*/");
+  for (const { start, end } of blocks) {
+    const inner = source.text.slice(start + 2, end).indexOf("/*");
+    if (inner !== -1) source.fail("UNSUPPORTED_SHAPE", start + 2 + inner);
   }
-  return found;
+  return countedOnce(source, [...markedLines(source, "--"), ...blocks]);
 }
 
-const cssUrl = /(?<![\w-])url\(\s*/iuy;
-
-function cssComments(source: Source): ScannedComment[] {
-  const { text } = source;
-  const found: ScannedComment[] = [];
-  for (let at = 0; at < text.length;) {
-    const url = matchAt(cssUrl, text, at);
-    const char = text[at];
-    if (text.startsWith("/*", at)) {
-      const close = source.find("*/", at + 2, at);
-      found.push(source.blockComment(at, 2, close));
-      at = close + 2;
-    } else if (char === "'" || char === '"')
-      at = source.skipQuoted(at, { escape: "\\" });
-    else if (url) {
-      const start = at + url[0].length;
-      if (text[start] === "'" || text[start] === '"') at = start;
-      else {
-        const close = source.find(")", start, at);
-        if (text.slice(start, close).includes("/*"))
-          source.fail("UNSUPPORTED_SHAPE", at);
-        at = close + 1;
-      }
-    } else at++;
-  }
-  return found;
-}
+const cssComments = (source: Source): Found[] =>
+  countedOnce(source, markedBlocks(source, /\/\*/gu, "*/"));
 
 function tomlComments(source: Source): ScannedComment[] {
   const { text } = source;
@@ -418,52 +433,48 @@ function afterBasicMultiline(source: Source, start: number): number {
   return source.fail("UNCLOSED", start);
 }
 
-/** 앞 공백 다음 첫 글자가 `marker`인 줄만 주석이다. */
-const wholeLineComments =
-  (marker: RegExp) =>
-  (source: Source): ScannedComment[] =>
-    source.text.split("\n").flatMap((text, index) => {
-      const found = marker.exec(text);
-      const line = index + 1;
-      if (!found) return [];
-      const lines = [text.slice(found.index + found[0].length)];
-      return [{ line, endLine: line, marker: found[0], lines }];
-    });
+/** 앞 공백 다음 첫 글자가 `#`인 줄만 주석이다. */
+const hashlineComments = (source: Source): Found[] =>
+  markedLines(source, "#")
+    .filter(({ start }) => source.atLineHead(start))
+    .map(({ comment }) => comment);
+
+const iniComments = (source: Source): Found[] =>
+  countedOnce(source, [
+    ...markedLines(source, "#"),
+    ...markedLines(source, ";"),
+  ]);
 
 /**
- * Docker는 줄 끝 `\`(escape directive면 `` ` ``)와 줄바꿈을 지우고 다음 줄을 이어 셸에 넘기므로, 그렇게 끝나는 후보는 다음 줄까지 잇는다.
- * 머리(첫 줄부터 `#` 줄만 이어지는 곳)의 줄 머리 주석은 parser directive 자리다.
+ * 머리(첫 줄부터 `#` 줄만 이어지는 곳)의 줄 머리 주석은 parser directive 자리다. Docker가 줄 끝 `\`로 다음 줄을 잇는 모양과
+ * 이음 글자를 바꾸는 escape directive는 주석이 어디서 끝나는지 따라 읽지 않고 멈춘다.
  */
 function dockerfileComments(source: Source): Found[] {
   const { text } = source;
   const header = text.split("\n").findIndex((line) => !/^\s*#/u.test(line));
-  const taken: Taken[] = [];
-  for (let at = text.indexOf("#"); at !== -1; at = text.indexOf("#", at + 1)) {
-    let end = source.lineEnd(at);
-    while (end < text.length && /[\\`][ \t]*$/u.test(text.slice(at, end)))
-      end = source.lineEnd(end + 1);
-    const comment = source.lineComment(at, "#", end);
-    const joined = {
-      ...comment,
-      lines: [comment.lines.join("\n").replace(/[\\`][ \t]*\n/gu, "")],
-    };
-    const lineHead = /^\s*$/u.test(
-      text.slice(text.lastIndexOf("\n", at) + 1, at)
-    );
-    taken.push({
-      start: at,
-      end,
-      comment:
-        lineHead && (header === -1 || comment.line <= header)
-          ? { ...joined, place: "header" }
-          : joined,
-    });
-  }
-  return withoutCovered(source, taken);
+  const taken = markedLines(source, "#", { ends: shellEnds }).map(
+    (candidate): Taken => {
+      const written = text.slice(candidate.start, candidate.end);
+      if (/\\[ \t]*$/u.test(written))
+        source.fail("UNSUPPORTED_SHAPE", candidate.start);
+      if (
+        !source.atLineHead(candidate.start) ||
+        (header !== -1 && candidate.comment.line > header)
+      )
+        return candidate;
+      if (/^#\s*escape\s*=/iu.test(written))
+        source.fail("UNSUPPORTED_SHAPE", candidate.start);
+      return {
+        ...candidate,
+        comment: { ...candidate.comment, place: "header" },
+      };
+    }
+  );
+  return countedOnce(source, taken);
 }
 
 const textComments = (source: Source): Found[] =>
-  withoutCovered(source, markedLines(source, "#"));
+  countedOnce(source, markedLines(source, "#"));
 
 function jsoncComments(source: Source): ScannedComment[] {
   // 주석을 가르는 것은 토큰이라, 토큰을 읽지 못하면(닫히지 않은 글·블록) 그 토큰을 연 자리에서 멈춘다.
@@ -487,8 +498,9 @@ function jsoncComments(source: Source): ScannedComment[] {
         found.push(
           source.blockComment(
             scanner.getTokenStart(),
-            2,
-            scanner.getTokenEnd() - 2
+            "/*",
+            scanner.getTokenEnd() - 2,
+            "*/"
           )
         );
         break;
@@ -498,13 +510,10 @@ function jsoncComments(source: Source): ScannedComment[] {
   return found;
 }
 
-/** CST의 어느 깊이에 있든 주석 토큰을 모은다. */
-function yamlCommentTokens(
-  node: unknown,
-  found: { offset: number; source: string }[]
-) {
+/** CST의 어느 깊이에 있든 주석 토큰의 자리를 모은다. */
+function yamlCommentOffsets(node: unknown, found: number[]) {
   if (Array.isArray(node)) {
-    for (const item of node) yamlCommentTokens(item, found);
+    for (const item of node) yamlCommentOffsets(item, found);
     return;
   }
   if (typeof node !== "object" || node === null) return;
@@ -512,36 +521,33 @@ function yamlCommentTokens(
     "type" in node &&
     node.type === "comment" &&
     "offset" in node &&
-    typeof node.offset === "number" &&
-    "source" in node &&
-    typeof node.source === "string"
+    typeof node.offset === "number"
   ) {
-    found.push({ offset: node.offset, source: node.source });
+    found.push(node.offset);
     return;
   }
-  for (const value of Object.values(node)) yamlCommentTokens(value, found);
+  for (const value of Object.values(node)) yamlCommentOffsets(value, found);
 }
 
-function yamlComments(source: Source): ScannedComment[] {
+/** YAML 주석과 스크립트 값의 후보. `run: | # 설명`의 설명은 YAML 주석이자 run 값 머리의 `#`라 한 번만 센다. */
+function yamlComments(source: Source): Found[] {
   const documents = parseAllDocuments(source.text);
   for (const document of documents) {
     const [error] = document.errors;
     if (error) source.fail("UNPARSABLE", error.pos[0]);
   }
-  const tokens: { offset: number; source: string }[] = [];
-  yamlCommentTokens([...new Parser().parse(source.text)], tokens);
-  const found = tokens.map((token) => source.lineComment(token.offset, "#"));
+  const tokens: number[] = [];
+  yamlCommentOffsets([...new Parser().parse(source.text)], tokens);
   const scripts = new Map<number, Taken[]>();
   for (const document of documents) scriptValues(source, document, scripts);
-  found.push(...withoutCovered(source, [...scripts.values()].flat()));
-  // `run: | # 설명`의 설명은 YAML 주석이자 run 값 머리의 `#`라 두 번 나온다.
-  const unique = new Map(
-    found.map((comment) => [
-      `${comment.line}\n${comment.lines.join("\n")}`,
-      comment,
-    ])
-  );
-  return [...unique.values()].sort((a, b) => a.line - b.line);
+  return countedOnce(source, [
+    ...tokens.map((offset) => ({
+      start: offset,
+      end: source.lineEnd(offset),
+      comment: source.lineComment(offset, "#"),
+    })),
+    ...[...scripts.values()].flat(),
+  ]);
 }
 
 /**
@@ -556,15 +562,15 @@ function scriptValues(
 ) {
   const resolve = (node: unknown) =>
     isAlias(node) ? node.resolve(document) : node;
-  const read = (start: number, end: number, markers: "script" | "run") => {
-    if (scripts.has(start)) return;
-    scripts.set(start, [
-      ...markedBlocks(source, /<#/gu, "#>", start, end),
-      ...markedLines(source, "#", start, end),
+  const read = (from: number, to: number, markers: "script" | "run") => {
+    if (scripts.has(from)) return;
+    scripts.set(from, [
+      ...markedBlocks(source, /<#/gu, "#>", { from, to }),
+      ...markedLines(source, "#", { from, to, ends: shellEnds }),
       ...(markers === "script"
         ? [
-            ...markedBlocks(source, /\/\*/gu, "*/", start, end),
-            ...markedLines(source, "//", start, end),
+            ...markedBlocks(source, /\/\*/gu, "*/", { from, to }),
+            ...markedLines(source, "//", { from, to }),
           ]
         : []),
     ]);
@@ -584,12 +590,23 @@ function scriptValues(
       if (!isScalar(key) || String(key.value).toLowerCase() !== "run") return;
       if (!isScalar(value) || !value.range || !oneLine(value.range)) return;
       const [start, end] = value.range;
-      if (
-        value.type === "QUOTE_DOUBLE" &&
-        source.text.slice(start, end).includes("\\")
-      )
-        source.fail("UNSUPPORTED_SHAPE", start);
-      read(start, end, "run");
+      // 따옴표 값은 따옴표 안쪽을 읽는다: 값 속 셸 주석은 닫는 따옴표 앞에서 끝난다.
+      switch (value.type) {
+        case "QUOTE_DOUBLE":
+          if (source.text.slice(start, end).includes("\\"))
+            source.fail("UNSUPPORTED_SHAPE", start);
+          read(start + 1, end - 1, "run");
+          break;
+        case "QUOTE_SINGLE":
+          read(start + 1, end - 1, "run");
+          break;
+        case "PLAIN":
+        case "BLOCK_FOLDED":
+        case "BLOCK_LITERAL":
+        case undefined:
+          read(start, end, "run");
+          break;
+      }
     },
   });
 }
@@ -621,12 +638,8 @@ const formats = {
   },
   dockerfile: { scan: dockerfileComments, line: ["#"], block: [] },
   toml: { scan: tomlComments, line: ["#"], block: [] },
-  hashline: { scan: wholeLineComments(/(?<=^\s*)#/u), line: ["#"], block: [] },
-  ini: {
-    scan: wholeLineComments(/(?<=^\s*)[#;]/u),
-    line: ["#", ";"],
-    block: [],
-  },
+  hashline: { scan: hashlineComments, line: ["#"], block: [] },
+  ini: { scan: iniComments, line: ["#", ";"], block: [] },
   text: { scan: textComments, line: ["#"], block: [] },
   jsonc: { scan: jsoncComments, line: ["//"], block: [["/*", "*/"]] },
   yaml: { scan: yamlComments, line: ["#"], block: [] },
@@ -680,7 +693,7 @@ function withoutExempted(
   let header = true;
   const kept: ScannedComment[] = [];
   for (const { place, ...comment } of found) {
-    const text = `${comment.marker ?? ""}${comment.lines.join("\n")}`;
+    const text = `${comment.open}${comment.lines.join("\n")}${comment.close}`;
     const key = exemptionKey(rules, text, (rule) =>
       placed(rule.place, place, header)
     );
@@ -727,13 +740,16 @@ function placed(
   }
 }
 
-/** 파일의 주석을 파일 순서로 낸다. 주석 문법이 있는 형식만 읽는다. */
+/**
+ * 파일의 주석 후보를 파일 순서로 낸다. 주석 문법이 있는 형식만 읽는다. 줄바꿈으로 읽힐 수 있는 다른 글자(CR 하나, U+2028·U+2029,
+ * 폼 피드)가 든 파일은 줄 번호와 줄 주석의 끝이 도구마다 달라 멈춘다.
+ */
 export function commentsIn(file: string, text: string): ScannedComment[] {
   const format = fileFormat(file);
   if (format === undefined || format === "code" || format === "no-comments")
     throw new CommentScanFailure("UNKNOWN_FORMAT", file, 1);
-  return withoutExempted(
-    format,
-    formats[format].scan(new Source(file, text.replace(/\r\n/gu, "\n")))
-  );
+  const source = new Source(file, text.replace(/\r\n/gu, "\n"));
+  const otherBreak = source.text.search(/[\r\u2028\u2029\f]/u);
+  if (otherBreak !== -1) source.fail("UNSUPPORTED_SHAPE", otherBreak);
+  return withoutExempted(format, formats[format].scan(source));
 }
