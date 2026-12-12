@@ -104,29 +104,59 @@ export function historyComments<T>(
 const run =
   /[\p{P}\p{S}]{3,}|(?<![\p{P}\p{S}])[\p{P}\p{S}](?![\p{P}\p{S}])(?: [\p{P}\p{S}](?![\p{P}\p{S}])){2,}/gu;
 /** 줄에서 토막 글자가 이만큼 이상이면 구분선이다. */
-export const separatorShare = 0.6;
+export const separatorShare = 0.65;
+// 줄 머리·끝에서 같은 기호가 이어진 토막. 점만은 말줄임표라 4개부터다.
+const headRun = /([\p{P}\p{S}])\1*/uy;
+const tailRun = /([\p{P}\p{S}])\1*$/u;
+const longEnough = (found: string) =>
+  [...found].length >= (/^[.…]/u.test(found) ? 4 : 3);
 
 const glyphs = (text: string) => [...text.replace(/\s/gu, "")].length;
 
-/**
- * 표시를 붙인 한 줄이 구분선인지: 글과 그 토막에 붙은 표시 글자를 합친 공백 뺀 글자 가운데 토막 글자의 몫으로 정한다.
- * 표시만으로 된 토막(`///`·`<!--`)은 글이 아니라 세지 않는다.
- */
-function separatorLine(open: string, text: string, close: string): boolean {
-  const line = `${open}${text}${close}`;
-  const textEnd = line.length - close.length;
+/** 줄(표시를 붙인 것)의 머리나 끝에 같은 기호가 3개 이상 이어진 토막이 있는지. 표시만으로 된 토막은 세지 않는다. */
+function edgeRun(line: string, open: number, textEnd: number): boolean {
+  const reaches = (start: number, found: string) =>
+    start < textEnd && start + found.length > open && longEnough(found);
+  const textHead = line.slice(open).search(/\S/u);
+  const heads = [line.search(/\S/u), textHead === -1 ? -1 : open + textHead];
+  const tails = [line.trimEnd(), line.slice(0, textEnd).trimEnd()];
+  return (
+    heads.some((at) => {
+      if (at === -1) return false;
+      headRun.lastIndex = at;
+      const found = headRun.exec(line);
+      return found !== null && reaches(at, found[0]);
+    }) ||
+    tails.some((before) => {
+      const found = tailRun.exec(before);
+      return found !== null && reaches(found.index, found[0]);
+    })
+  );
+}
+
+/** 토막 글자의 몫: 글과 그 토막에 붙은 표시 글자를 합친 공백 뺀 글자 가운데. 표시만으로 된 토막(`///`·`<!--`)은 세지 않는다. */
+function runShare(line: string, open: number, textEnd: number): number {
   let inRuns = 0;
   let marks = 0;
   for (const found of line.matchAll(run)) {
     const end = found.index + found[0].length;
-    if (end <= open.length || found.index >= textEnd) continue;
+    if (end <= open || found.index >= textEnd) continue;
     inRuns += glyphs(found[0]);
     marks +=
-      glyphs(line.slice(found.index, open.length)) +
-      glyphs(line.slice(textEnd, end));
+      glyphs(line.slice(found.index, open)) + glyphs(line.slice(textEnd, end));
   }
-  const total = glyphs(text) + marks;
-  return total > 0 && inRuns >= total * separatorShare;
+  const total = glyphs(line.slice(open, textEnd)) + marks;
+  return total === 0 ? 0 : inRuns / total;
+}
+
+/** 표시를 붙인 한 줄이 구분선인지: 머리·끝의 같은 기호 토막, 또는 토막 글자의 몫. */
+function separatorLine(open: string, text: string, close: string): boolean {
+  const line = `${open}${text}${close}`;
+  const textEnd = line.length - close.length;
+  return (
+    edgeRun(line, open.length, textEnd) ||
+    runShare(line, open.length, textEnd) >= separatorShare
+  );
 }
 
 export function separatorComments<T>(
