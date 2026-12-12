@@ -26,7 +26,7 @@ export const historyLikeTexts: Record<string, string> = {
   "a word starting with PR": "PRNG 2개를 쓴다.",
 };
 
-// 구분선 판정(comment-judgment.ts)은 한 줄에서 기호 토막의 몫이 문턱 이상인지 본다. 아래 두 표는 모든 형식·표시·띄어쓰기에서 그 결과다.
+// 구분선 판정(comment-judgment.ts)은 줄 머리·끝의 같은 기호 토막이나, 기호 토막의 몫이 문턱 이상인지 본다. 아래 두 표는 모든 형식·표시·띄어쓰기에서 그 결과다.
 export const separatorTexts: Record<string, string> = {
   "a titled line": "---------- 조회 ----------",
   "a bare line": "==========",
@@ -141,7 +141,7 @@ export const separatorTradeoffs: Record<
   },
   // 토막 글자의 몫으로만 잡힌다. 옛 판정은 잡지 않았다.
   "an increment": line("// x++;", true),
-  "a glob alone": line("// ./**/*.ts", true),
+  "a glob alone": line("// ./**/*.md", true),
   "a path alone": line("// ../..", true),
   "an arrow at the end in SQL": {
     file: "a.sql",
@@ -174,7 +174,7 @@ export const separatorTradeoffs: Record<
   "a flag": line("// --flag는 끈다.", false),
   "a relative path": line("// ../../a를 읽는다", false),
   "an editor mode line": line("// -*- mode: sh -*-", false),
-  "a glob in a sentence": line("// **/*.ts를 읽는다", false),
+  "a glob in a sentence": line("// **/*.md를 읽는다", false),
 };
 
 /** 주석 한 줄, 주석 사이의 코드 한 줄, 빈 줄. */
