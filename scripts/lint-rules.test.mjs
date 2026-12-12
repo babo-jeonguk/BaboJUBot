@@ -10,6 +10,7 @@ import {
   longRuns,
   separatorLikeTexts,
   separatorTexts,
+  separatorTradeoffs,
   shortRuns,
 } from "./comment-cases.ts";
 import { accessShapes } from "./lint-access-shapes.mjs";
@@ -383,11 +384,22 @@ const separatorComments = {
   ...asLineComments(separatorTexts),
   "a block": "/* ********** */\n",
   "a slash line": "////////////\n",
+  "slashes glued to a title": "////제목\n",
+  "dashes glued to the marker": "//--제목\n",
+  "equals glued to the marker": "//==제목\n",
+  "a block whose markers are glued to stars": "/*** 제목 ***/\n",
+  "a table rule in a doc comment":
+    "/**\n * | 이름 | 값 |\n * | --- | --- |\n */\n",
 };
 const separatorLikeComments = {
   ...asLineComments(separatorLikeTexts),
-  "a table": "/**\n * | 이름 | 값 |\n * | --- | --- |\n */\n",
+  "a doc comment": "/**\n * 문서.\n * - 항목\n */\n",
+  "a one-line doc comment": "/** @type {string} */\n",
 };
+// `//` 표시로 적은 포기한 모양은 ESLint 규칙에서도 표에 적힌 대로 잡히거나 지나간다.
+const separatorTradeoffComments = Object.entries(separatorTradeoffs).filter(
+  ([, { file }]) => file === "tsconfig.json"
+);
 
 for (const [shape, code] of Object.entries(separatorComments))
   test(`a comment may not be ${shape} of symbols`, async () => {
@@ -403,12 +415,22 @@ for (const [shape, code] of Object.entries(separatorComments))
     }
   });
 
-test("a comment may hold an arrow, a negative value, a flag or a table", async () => {
+test("a comment may hold an arrow, a negative value, a flag or a doc comment", async () => {
   for (const place of commentPlaces)
     for (const [shape, code] of Object.entries(separatorLikeComments))
       assert.deepEqual(
         await idsOf(`${code}export const a = 1;\n`, place, commentRules),
         [],
+        `${place}: ${shape}`
+      );
+});
+
+test("the shapes the separator share cannot tell apart are caught or passed as the table says", async () => {
+  for (const place of commentPlaces)
+    for (const [shape, { comment, caught }] of separatorTradeoffComments)
+      assert.deepEqual(
+        await idsOf(`${comment}\nexport const a = 1;\n`, place, commentRules),
+        caught ? [["product/no-separator-comment", "separator"]] : [],
         `${place}: ${shape}`
       );
 });

@@ -12,6 +12,7 @@ import {
   longRuns,
   separatorLikeTexts,
   separatorTexts,
+  separatorTradeoffs,
   shortRuns,
 } from "./comment-cases.ts";
 import {
@@ -277,6 +278,17 @@ test("every format reports a separator comment and passes arrows, negative value
   }
 });
 
+test("the shapes the separator share cannot tell apart are caught or passed as the table says", () => {
+  for (const [shape, { file, comment, caught }] of Object.entries(
+    separatorTradeoffs
+  ))
+    assert.deepEqual(
+      findingsOf(file, `${comment}\n`),
+      caught ? [{ path: file, line: 1, kind: "separator" }] : [],
+      shape
+    );
+});
+
 test("every format counts a run of comments by lines of 120 characters, up to three", () => {
   for (const writing of writings) {
     for (const [shape, run] of Object.entries(longRuns))
@@ -301,10 +313,36 @@ test("every format counts a run of comments by lines of 120 characters, up to th
   }
 });
 
+/** 후보를 표시 앞 글자(`lead`) 없이 본다. 앞 글자는 이력 판정의 표(`owner/repo#번호`)에서 본다. */
+const withoutLead = (path: string, text: string) =>
+  commentsIn(path, text).map(({ lead: _lead, ...candidate }) => candidate);
 const scan = (path: string, lines: string[]) =>
-  commentsIn(path, `${lines.join("\n")}\n`);
+  withoutLead(path, `${lines.join("\n")}\n`);
 
-test("shell, PowerShell, Dockerfile and plain text take every marker to its line end wherever it is, and drop a marker inside one already taken", () => {
+/** 한 줄 후보: 표시와 그 뒤 글. */
+const lineAt = (line: number, open: string, text: string) => ({
+  line,
+  endLine: line,
+  open,
+  close: "",
+  counted: true,
+  lines: [text],
+});
+
+/** 블록 후보: 여닫는 표시와 그 사이 글 줄. 닫히지 않았으면 `close`가 빈 글이다. */
+const blockAt = (
+  [line, endLine]: [number, number],
+  [open, close]: [string, string],
+  lines: string[]
+) => ({ line, endLine, open, close, counted: true, lines });
+
+/** 다른 후보 안에 든 후보: 판정은 받고 줄 수에는 세지 않는다. */
+const inside = <C extends { counted: boolean }>(candidate: C): C => ({
+  ...candidate,
+  counted: false,
+});
+
+test("shell, PowerShell, Dockerfile and plain text take every marker to its line end wherever it is, and keep a marker inside one already taken out of the line count only", () => {
   assert.deepEqual(
     scan("a.sh", [
       "#!/bin/sh",
@@ -313,11 +351,17 @@ test("shell, PowerShell, Dockerfile and plain text take every marker to its line
       "# in a heredoc",
       "EOF",
       "x=${#arr[@]} $#",
+      "y=`echo a # sub` # after",
     ]),
     [
-      { line: 2, endLine: 2, marker: "#", lines: ['1" # real'] },
-      { line: 4, endLine: 4, marker: "#", lines: [" in a heredoc"] },
-      { line: 6, endLine: 6, marker: "#", lines: ["arr[@]} $#"] },
+      lineAt(2, "#", '1" # real'),
+      inside(lineAt(2, "#", " real")),
+      lineAt(4, "#", " in a heredoc"),
+      lineAt(6, "#", "arr[@]} $#"),
+      inside(lineAt(6, "#", "")),
+      lineAt(7, "#", " sub` # after"),
+      inside(lineAt(7, "#", " sub")),
+      inside(lineAt(7, "#", " after")),
     ]
   );
   assert.deepEqual(
@@ -328,30 +372,61 @@ test("shell, PowerShell, Dockerfile and plain text take every marker to its line
       "$b = 1 <# never closed",
     ]),
     [
-      { line: 1, endLine: 1, marker: "#", lines: [' y"'] },
-      { line: 2, endLine: 3, lines: ["block", "still "] },
-      { line: 4, endLine: 4, lines: ["never closed", ""] },
+      lineAt(1, "#", ' y"'),
+      blockAt([2, 3], ["<#", "#>"], [" block", "   still "]),
+      inside(lineAt(2, "#", " block")),
+      inside(lineAt(3, "#", ">")),
+      blockAt([4, 4], ["<#", ""], [" never closed", ""]),
+      inside(lineAt(4, "#", " never closed")),
     ]
   );
-  assert.deepEqual(
-    scan("Dockerfile", [
-      "FROM alpine",
-      'RUN ["echo", "#1"]',
-      "RUN echo a # PR \\",
-      "12 fix",
-    ]),
-    [
-      { line: 2, endLine: 2, marker: "#", lines: ['1"]'] },
-      { line: 3, endLine: 4, marker: "#", lines: [" PR 12 fix"] },
-    ]
-  );
+  assert.deepEqual(scan("Dockerfile", ["FROM alpine", 'RUN ["echo", "#1"]']), [
+    lineAt(2, "#", '1"]'),
+  ]);
   assert.deepEqual(scan("a.txt", ["ok 1 # PR 12", "# 머리"]), [
-    { line: 1, endLine: 1, marker: "#", lines: [" PR 12"] },
-    { line: 2, endLine: 2, marker: "#", lines: [" 머리"] },
+    lineAt(1, "#", " PR 12"),
+    lineAt(2, "#", " 머리"),
   ]);
 });
 
-test("formats read broadly report a comment the shell, Docker, PowerShell, HTML or a workflow would read, inside strings, heredocs, substitutions and quotes", () => {
+test("a candidate inside another is judged on its own and each kind is reported once per line", () => {
+  const cases: [path: string, lines: string[], kind: string][] = [
+    ["a.sh", ["x=${#arr[@]} # ===== 제목"], "separator"],
+    ["a.sh", ['echo "$#" # ---------- 조회'], "separator"],
+    ["a.sh", ["x=`echo a # ===== 제목`"], "separator"],
+    ["a.sh", ["x=${#arr[@]} # PR 12"], "history"],
+    ["a.html", ['<p title="//"> // ===== 제목</p>'], "separator"],
+    ["a.html", ["<script>a(); // ===== 제목</script>"], "separator"],
+    ["a.html", ["<script>", "--> ===== 제목</script>"], "separator"],
+    [
+      ".github/workflows/a.yml",
+      ["x:", '  run: "echo a # ===== 제목"'],
+      "separator",
+    ],
+  ];
+  for (const [path, lines, kind] of cases)
+    assert.deepEqual(
+      findingsOf(path, `${lines.join("\n")}\n`),
+      [{ path, line: lines.length, kind }],
+      `${path}: ${lines.join(" / ")}`
+    );
+  assert.deepEqual(
+    findingsOf(
+      "a.sh",
+      [
+        'echo "#" # 줄 1',
+        'echo "#" # 줄 2',
+        'echo "#" # 줄 3',
+        'echo "#" # 줄 4',
+      ]
+        .map((line) => `${line}\n`)
+        .join("")
+    ),
+    [{ path: "a.sh", line: 1, kind: "tooLong", count: 4 }]
+  );
+});
+
+test("formats read broadly report a comment the shell, Docker, PowerShell, HTML, SQL, CSS, INI or a workflow would read, inside strings, heredocs, substitutions and quotes", () => {
   const cases: [path: string, lines: string[], line: number][] = [
     ["a.sh", ["((echo a) # PR 12", ")"], 1],
     ["a.sh", ["x=$((echo a); echo b # PR 12", ")"], 1],
@@ -378,6 +453,11 @@ test("formats read broadly report a comment the shell, Docker, PowerShell, HTML 
     ["a.html", ["<?PR 12?>"], 1],
     ["a.html", ["</ PR 12>"], 1],
     ["a.html", ["<script>", "--> PR 12", "</script>"], 2],
+    ["a.sql", ["DO $$ BEGIN -- PR 12", "END $$;"], 1],
+    ["a.sql", ["SELECT 'a -- PR 12';"], 1],
+    ["a.css", ['a { content: "x', "/* PR 12 */ }"], 2],
+    [".npmrc", ["save-exact=true # PR 12"], 1],
+    [".editorconfig", ["indent_style = space ; PR 12"], 1],
     [
       ".github/workflows/a.yml",
       [
@@ -477,47 +557,62 @@ test("Rust: comments outside raw strings, strings and char literals, nested bloc
       'let u = "a // b \\" // c";',
     ]),
     [
-      { line: 2, endLine: 2, marker: "//", lines: [" after lifetimes"] },
-      { line: 4, endLine: 4, lines: ["outer /* inner */ still "] },
-      { line: 5, endLine: 5, marker: "///", lines: [" doc"] },
-      { line: 6, endLine: 6, marker: "//!", lines: [" inner doc"] },
+      lineAt(2, "//", " after lifetimes"),
+      blockAt([4, 4], ["/*", "*/"], [" outer /* inner */ still "]),
+      lineAt(5, "///", " doc"),
+      lineAt(6, "//!", " inner doc"),
     ]
   );
 });
 
-test("SQL: comments outside quotes, E-strings and dollar quotes and nested blocks; only the exact migration breakpoint is the migrator's", () => {
+test("SQL and CSS: every `--` to its line end and every `/*` to the first `*/` wherever they are; only the exact migration breakpoint is the migrator's", () => {
   assert.deepEqual(
     scan("a.sql", [
-      "SELECT '--not', \"a--b\" FROM t; -- real",
-      "SELECT $$ -- not $$, $tag$ -- not $tag$, E'it\\'s -- no';",
+      "SELECT '--in', 1 FROM t; -- real",
+      "SELECT $$ -- in dollars $$;",
       "SELECT 1;--> statement-breakpoint",
-      "/* a /* b */ c */ SELECT 1;",
+      "/* a */ SELECT 1;",
       "--> statement-breakpoint and a note",
     ]),
     [
-      { line: 1, endLine: 1, marker: "--", lines: [" real"] },
-      { line: 4, endLine: 4, lines: ["a /* b */ c "] },
-      {
-        line: 5,
-        endLine: 5,
-        marker: "--",
-        lines: ["> statement-breakpoint and a note"],
-      },
+      lineAt(1, "--", "in', 1 FROM t; -- real"),
+      inside(lineAt(1, "--", " real")),
+      lineAt(2, "--", " in dollars $$;"),
+      blockAt([4, 4], ["/*", "*/"], [" a "]),
+      lineAt(5, "--", "> statement-breakpoint and a note"),
+    ]
+  );
+  assert.deepEqual(
+    scan("a.css", [
+      'a { content: "/* in a string */"; } /* real */',
+      "/* never closed",
+    ]),
+    [
+      blockAt([1, 1], ["/*", "*/"], [" in a string "]),
+      blockAt([1, 1], ["/*", "*/"], [" real "]),
+      blockAt([2, 2], ["/*", ""], [" never closed", ""]),
     ]
   );
 });
 
-test("CSS: block comments outside strings and url()", () => {
-  assert.deepEqual(
-    scan("a.css", [
-      'a { content: "/* not */"; } /* real */',
-      "b { background: url(x.png); }",
-    ]),
-    [{ line: 1, endLine: 1, lines: ["real "] }]
-  );
+test("block markers are measured with the text: a run glued to them counts, and only `/* */` drops the leading `*` of its lines", () => {
+  const cases: [path: string, lines: string[]][] = [
+    ["a.css", ["/*** 제목 ***/"]],
+    ["a.html", ["<!--- 제목 --->"]],
+    ["a.html", ["<!--", " *** ", "-->"]],
+    ["a.ps1", ["<#", " *** ", "#>"]],
+    ["a.ps1", ["<#### 제목 ####>"]],
+  ];
+  for (const [path, lines] of cases)
+    assert.deepEqual(
+      findingsOf(path, `${lines.join("\n")}\n`),
+      [{ path, line: 1, kind: "separator" }],
+      `${path}: ${lines.join(" / ")}`
+    );
+  assert.deepEqual(findingsOf("a.css", "/**\n * 문서.\n * - 항목\n */\n"), []);
 });
 
-test("HTML: comments, bogus comments and script or style comments are taken wherever their marker is, to their end or the end of the file", () => {
+test("HTML: comments, bogus comments and script or style comments are taken wherever their marker is, to their end or the end of the file; `<!--` is not a bogus comment", () => {
   assert.deepEqual(
     scan("a.html", [
       "<!DOCTYPE html>",
@@ -527,22 +622,18 @@ test("HTML: comments, bogus comments and script or style comments are taken wher
       "<!-- never closed",
     ]),
     [
-      { line: 1, endLine: 1, lines: ["DOCTYPE html"] },
-      { line: 2, endLine: 2, lines: ["in a value "] },
-      { line: 3, endLine: 3, marker: "//", lines: [" js</script>"] },
-      { line: 4, endLine: 4, lines: ["css "] },
-      { line: 5, endLine: 5, lines: ["never closed", ""] },
+      blockAt([1, 1], ["<!", ">"], ["DOCTYPE html"]),
+      blockAt([2, 2], ["<!--", "-->"], [" in a value "]),
+      lineAt(3, "//", " js</script>"),
+      inside(lineAt(3, "//", " js")),
+      blockAt([4, 4], ["/*", "*/"], [" css "]),
+      blockAt([5, 5], ["<!--", ""], [" never closed", ""]),
     ]
   );
 });
 
 test("only the exact exempted shapes at their place and count are not comments: a script's interpreter line, Dockerfile parser directives and the migration breakpoint", () => {
-  const comment = (line: number, marker: string, text: string) => ({
-    line,
-    endLine: line,
-    marker,
-    lines: [text],
-  });
+  const comment = lineAt;
   const cases: [path: string, lines: string[], comments: unknown[]][] = [
     ["a.sh", ["#!/bin/sh", "echo a"], []],
     ["a.sh", ["#!/usr/bin/env bash", "echo a"], []],
@@ -613,7 +704,7 @@ test("only the exact exempted shapes at their place and count are not comments: 
     );
 });
 
-test("TOML, hash-line and INI files: comments outside strings and escapes", () => {
+test("TOML outside strings, hash-line files at the line head only, and INI files at every marker", () => {
   assert.deepEqual(
     scan("a.toml", [
       'a = "# not" # real',
@@ -622,30 +713,24 @@ test("TOML, hash-line and INI files: comments outside strings and escapes", () =
       "'''",
       "c = 'x#y'",
     ]),
-    [{ line: 1, endLine: 1, marker: "#", lines: [" real"] }]
+    [lineAt(1, "#", " real")]
   );
-  assert.deepEqual(scan(".gitignore", ["dist/", "# real", "\\#not"]), [
-    { line: 2, endLine: 2, marker: "#", lines: [" real"] },
+  assert.deepEqual(scan(".gitignore", ["dist/ # not", "# real", "\\#not"]), [
+    lineAt(2, "#", " real"),
   ]);
   assert.deepEqual(
     scan(".editorconfig", ["root = true", "; semi", "# hash", "key = a ; b"]),
-    [
-      { line: 2, endLine: 2, marker: ";", lines: [" semi"] },
-      { line: 3, endLine: 3, marker: "#", lines: [" hash"] },
-    ]
+    [lineAt(2, ";", " semi"), lineAt(3, "#", " hash"), lineAt(4, ";", " b")]
   );
 });
 
 test("JSON with comments: line and block comments outside strings, under any root value", () => {
   assert.deepEqual(
     scan("tsconfig.json", ['{ "a": "// not", // real', ' /* b */ "c": 1 }']),
-    [
-      { line: 1, endLine: 1, marker: "//", lines: [" real"] },
-      { line: 2, endLine: 2, lines: ["b "] },
-    ]
+    [lineAt(1, "//", " real"), blockAt([2, 2], ["/*", "*/"], [" b "])]
   );
   assert.deepEqual(scan("a.json", ["[1, // one", '"two"]']), [
-    { line: 1, endLine: 1, marker: "//", lines: [" one"] },
+    lineAt(1, "//", " one"),
   ]);
 });
 
@@ -668,11 +753,29 @@ test("YAML: comments outside strings, every multi-line value and every one-line 
       "            block #>",
     ]),
     [
-      { line: 3, endLine: 3, marker: "#", lines: [" in a block value"] },
-      { line: 4, endLine: 4, marker: "#", lines: [" real"] },
-      { line: 9, endLine: 9, marker: "#", lines: ['1" # shell real'] },
-      { line: 10, endLine: 10, marker: "#", lines: ["b"] },
-      { line: 13, endLine: 14, lines: ["pwsh", "block "] },
+      lineAt(3, "#", " in a block value"),
+      lineAt(4, "#", " real"),
+      lineAt(9, "#", '1" # shell real'),
+      inside(lineAt(9, "#", " shell real")),
+      lineAt(10, "#", "b"),
+      blockAt([13, 14], ["<#", "#>"], [" pwsh", "            block "]),
+      inside(lineAt(13, "#", " pwsh")),
+      inside(lineAt(14, "#", ">")),
+    ]
+  );
+  assert.deepEqual(
+    scan(".github/workflows/b.yml", [
+      "jobs:",
+      "  a:",
+      "    steps:",
+      "      - run: | # 머리",
+      "          echo a",
+      "      - run: 'echo a # 끝'",
+    ]),
+    [
+      lineAt(4, "#", " 머리"),
+      inside(lineAt(4, "#", " 머리")),
+      lineAt(6, "#", " 끝"),
     ]
   );
   assert.deepEqual(
@@ -684,8 +787,14 @@ test("YAML: comments outside strings, every multi-line value and every one-line 
       "z:",
       "  run: *s",
     ]),
-    [{ line: 2, endLine: 2, marker: "#", lines: [" shared"] }]
+    [lineAt(2, "#", " shared")]
   );
+});
+
+test("CRLF line ends read as LF", () => {
+  assert.deepEqual(withoutLead("a.sh", "echo a\r\n# b\r\n"), [
+    lineAt(2, "#", " b"),
+  ]);
 });
 
 test("a scan fails at the line of a shape it cannot read instead of passing it", () => {
@@ -693,10 +802,41 @@ test("a scan fails at the line of a shape it cannot read instead of passing it",
     ["a.rs", ["let a = 1;", "/* open"], "UNCLOSED", 2],
     ["a.rs", ['let s = "open'], "UNCLOSED", 1],
     ["a.rs", ['let s = r#"open"'], "UNCLOSED", 1],
-    ["a.sql", ["SELECT 1;", "/* a /* b */"], "UNCLOSED", 2],
-    ["a.sql", ["SELECT $x$ open"], "UNCLOSED", 1],
-    ["a.css", ["a { background: url(a/*b); }"], "UNSUPPORTED_SHAPE", 1],
-    ["a.css", ["/* open"], "UNCLOSED", 1],
+    ["a.sql", ["SELECT 1;", "/* a /* b */ c */"], "UNSUPPORTED_SHAPE", 2],
+    [
+      "Dockerfile",
+      ["FROM alpine", "RUN echo a # PR \\", "12"],
+      "UNSUPPORTED_SHAPE",
+      2,
+    ],
+    [
+      "Dockerfile",
+      ["FROM alpine", 'RUN echo "#" && \\', "# ===== 제목", "echo b"],
+      "UNSUPPORTED_SHAPE",
+      2,
+    ],
+    [
+      "Dockerfile",
+      ["# escape=`", "FROM alpine", "RUN echo a # PR `", "12"],
+      "UNSUPPORTED_SHAPE",
+      1,
+    ],
+    ["a.sh", ["echo a", "echo b\r# PR 12"], "UNSUPPORTED_SHAPE", 2],
+    ["a.sh", ["# a\u2028PR 12"], "UNSUPPORTED_SHAPE", 1],
+    ["a.sh", ["# a\u2029PR 12"], "UNSUPPORTED_SHAPE", 1],
+    ["a.sh", ["echo a", "# a\fPR 12"], "UNSUPPORTED_SHAPE", 2],
+    [
+      "a.html",
+      ["<script>", "\u00a0--> PR 12", "</script>"],
+      "UNSUPPORTED_SHAPE",
+      2,
+    ],
+    [
+      "a.html",
+      ["<script>", "\v--> PR 12", "</script>"],
+      "UNSUPPORTED_SHAPE",
+      2,
+    ],
     ["a.toml", ['a = """', "open"], "UNCLOSED", 1],
     ["tsconfig.json", ["{ /* open"], "UNPARSABLE", 1],
     ["a.json", ['{ "a": "open', "}"], "UNPARSABLE", 1],
