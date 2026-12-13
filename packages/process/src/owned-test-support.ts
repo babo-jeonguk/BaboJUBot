@@ -14,10 +14,10 @@ export function ownedTestOn(
   tier: TierName,
   body: (owner: TieredOwner) => Promise<void> | void,
   options?: { lateFailure?: (failure: Error) => void }
-) {
-  // 모르는 티어는 시험을 선언하기 전에 거절한다.
+): void {
+  // 모르는 티어는 시험을 선언하기 전에 거절한다. 선언한 시험의 Promise는 node:test가 받는다.
   const rounds = tieredRoundsOn(clock, tier, options);
-  return test(name, { timeout: nodeTestMs(tier) }, async () => {
+  test(name, { timeout: nodeTestMs(tier) }, async () => {
     rounds.open();
     const ended = await rounds
       .bounded(async () => {

@@ -9,4 +9,4 @@ export const ownedTest = (
   name: string,
   tier: TierName,
   body: (owner: TieredOwner) => Promise<void> | void
-) => ownedTestOn(realMonotonicClock, name, tier, body);
+): void => ownedTestOn(realMonotonicClock, name, tier, body);
