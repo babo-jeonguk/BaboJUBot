@@ -14,8 +14,7 @@ const realClearTimeout = clearTimeout;
 // 켜거나(`vi.setSystemTime`) 시스템 시각이 바뀌면 타이머와 갈린다.
 const realNow: () => number = performance.now.bind(performance);
 
-/** 안쪽 상한이 먼저 끝나 원인과 함께 실패하도록 감싸는 시한에 더하는 여유. 타이머는 정한 때보다 늦게 돌 수 있다(느린 실행기). */
-export const outerMarginMs = 5_000;
+export { outerMarginMs } from "./test-tiers.ts";
 
 /**
  * 상한이 지나도 `promise`가 쥔 자원은 그대로라 정리는 부른 쪽이 맡는다. 소유자의 획득은 받지 않는다(`NotAcquiring`): 상한 뒤 실패는 소유자의 `within`만 알린다.

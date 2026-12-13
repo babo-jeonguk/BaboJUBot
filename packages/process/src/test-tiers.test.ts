@@ -11,7 +11,7 @@ import {
   type TierName,
 } from "./test-tiers.ts";
 
-const tiers: TierName[] = ["quick", "process", "system"];
+const everyTier = (): TierName[] => ["quick", "process", "system"];
 
 it("holds the chosen tier values", () => {
   expect(bodyTierMs).toEqual({
@@ -32,15 +32,15 @@ it("keeps a step shorter than a boot and a boot shorter than the cleanup limit",
 
 // vitest의 시험·hook 시한과 Playwright의 시험 칸이 함께 쓴다.
 it("gives a test runner timeout a margin after the body tier", () => {
-  expect(tiers.map(runnerTestMs)).toEqual([65_000, 305_000, 905_000]);
-  for (const tier of tiers)
+  expect(everyTier().map(runnerTestMs)).toEqual([65_000, 305_000, 905_000]);
+  for (const tier of everyTier())
     expect(bodyTierMs[tier]).toBeLessThan(runnerTestMs(tier));
 });
 
 // node:test는 정리가 시험 함수 안에서 돌아 러너 시한이 정리 상한까지 덮는다.
 it("gives a node:test timeout the cleanup limit and a margin after the body tier", () => {
-  expect(tiers.map(nodeTestMs)).toEqual([365_000, 605_000, 1_205_000]);
-  for (const tier of tiers)
+  expect(everyTier().map(nodeTestMs)).toEqual([365_000, 605_000, 1_205_000]);
+  for (const tier of everyTier())
     expect(bodyTierMs[tier] + cleanupLimitMs).toBeLessThan(nodeTestMs(tier));
 });
 
