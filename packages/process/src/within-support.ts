@@ -282,8 +282,12 @@ type Progress = { progress?: () => string };
 type Watched<W> =
   W | (W & { doing: string }) | (W & { progressFailure: unknown });
 
+// 글로 가린 단계를 받는 기한(`Deadline`)이 이 형으로 넘어가지 않게 하는 표시. 값으로는 `openStagedDeadline`만 붙인다.
+const coded: unique symbol = Symbol("stage deadline");
+
 /** 시험 쪽 놓기·판정 단계가 받는 기한: 단계는 등록한 code로 가리고 글(`what`)은 선택이다. */
 export type StageDeadline = {
+  readonly [coded]: true;
   readonly within: <T>(
     promise: Promise<T>,
     code: StageCode,
@@ -456,6 +460,7 @@ export function openStagedDeadline(
 ) {
   const { within: staged, ...control } = openStages(clock, ms, options);
   const deadline: StageDeadline = {
+    [coded]: true,
     within: (promise, code, { what, progress } = {}) =>
       staged(promise, what === undefined ? { code } : { code, what }, progress),
     remainingMs: control.remainingMs,

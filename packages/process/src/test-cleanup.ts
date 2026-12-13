@@ -33,7 +33,8 @@ export {
   type ResourceOwner,
   type ResourceOwnerOptions,
 } from "./resource-owner-support.ts";
-export type { Acquiring } from "./acquire-types.ts";
+export type { Acquiring, Observation } from "./acquire-types.ts";
+export type { TieredOwner } from "./tiered-owner-support.ts";
 export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 // 소유자(`withOwner`)의 실패. vitest 밖(Playwright e2e)에서도 그 class로 견준다.
 export { TestResourceFailure } from "./resource-owner-failure.ts";

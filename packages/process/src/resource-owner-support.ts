@@ -10,7 +10,18 @@ import {
 } from "@babojubot/contracts";
 import { callAttribution } from "./call-arming-support.ts";
 import { folderMakeMs, removeFolderWithin } from "./test-cleanup.ts";
-import { deadlineOf, realWithin, within } from "./within-support.ts";
+import type { Clock } from "./clock.ts";
+import type { InProgress } from "./stage-timeout.ts";
+import {
+  deadlineOf,
+  realMonotonicClock,
+  realWithin,
+  within,
+  type Deadline,
+  type StageCode,
+  type StageDeadline,
+  type WaitingStage,
+} from "./within-support.ts";
 import { TimeoutFailure } from "./within.ts";
 import { ownerWithin, ownerWithinFailing } from "./owner-within.ts";
 import {
@@ -23,16 +34,20 @@ import {
 } from "./resource-owner-failure.ts";
 import type {
   Acquire,
+  AcquireDeclared,
   AcquiredRejection,
   AcquireOptions,
   Acquiring,
   OwnedGate,
   OwnedSignal,
   Release,
+  StagedRelease,
 } from "./acquire-types.ts";
-import type { Deadline, WaitingStage } from "./within-support.ts";
 
 export const defaultStopTimeoutMs = 10_000;
+
+/** 받은 취소 신호가 없는 기다림(대역 콜백·DB 트랜잭션 안의 gate)이 넘기는 신호. 멈추지 않아도 소유자 gate가 정리의 첫 동기 단계에서 열려 풀린다. */
+export const neverAborted = new AbortController().signal;
 
 /** 진행 중인 획득의 끝 확인만 받은 시계로 잰다(`drivenTestFoldersOn`). 놓기·지우기 기한과 본문의 기다림은 실제 시간이다. */
 export type ConfirmWithin = (
@@ -55,83 +70,149 @@ const deadlinePassed = (
   waiting: readonly WaitingStage[]
 ) => new TestResourceFailure({ code: "TIMEOUT", stage, what, ms, waiting });
 
-/** 끝 확인 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 폴더와 함께 남긴다: 언제 끝날지 모르는 획득을 놓을 정리가 없고, 그 실패는 이미 알렸다. */
-export function resourceOwner(
-  confirmWithin: ConfirmWithin,
-  {
-    stopTimeoutMs = defaultStopTimeoutMs,
-    retries,
-    retryDelayMs,
-    removeTimeoutMs = stopTimeoutMs,
-    lateFailure = (failure) =>
-      queueMicrotask(() => {
-        throw failure;
-      }),
-  }: {
-    stopTimeoutMs?: number;
-    /** 지운 항목이 잠시 남는 볼륨(SMB 등)에서 `retryDelayMs`와 함께 늘린다. */
-    retries?: number;
-    retryDelayMs?: number;
-    removeTimeoutMs?: number;
-    /** 정리가 시한으로 기다림을 끝낸 뒤에 난 실패를 받는 곳(기본: 러너의 잡히지 않은 오류). */
-    lateFailure?: (failure: Error) => void;
-  } = {}
-) {
-  type ReleaseFunction = (
-    acquired: unknown,
-    deadline: Deadline
+type LateFailure = (failure: Error) => void;
+
+export const uncaughtLate: LateFailure = (failure) =>
+  queueMicrotask(() => {
+    throw failure;
+  });
+
+type AnyDeadline = Deadline | StageDeadline;
+type ReleaseFunction = (
+  acquired: unknown,
+  deadline: AnyDeadline
+) => Promise<unknown>;
+/** 놓기가 거절됐지만 판정(`failedRelease`)이 끝을 확인했으면 그 거절이 `judged`에 있고, 본문의 `end`가 그것을 받는다. */
+type Ending = { judged: unknown } | undefined;
+
+/** 등록부에서 아직 끝나지 않은 것 하나. 기한이 지날 때 진단(`InProgress`)으로 옮긴다. */
+export type Progress = {
+  kind: InProgress["kind"];
+  what: string;
+  stage: StageCode | undefined;
+  capMs: number;
+  startedAt: number;
+  cancelled: () => boolean;
+};
+
+/**
+ * `received`: 시험이 그 거절을 받았다(`rejection`으로 받았거나 시작이 동기로 던졌다). 표시가 없는 거절은 정리가 알린다.
+ * `owning`: 그 획득을 맡은 정리 회차. 그 회차가 닫힌 뒤에 받은 거절은 표시하지 않는다.
+ * `startMs`는 본문이 기다릴 수 있는 상한, `confirmMs`는 정리가 끝을 확인하는 상한이다(취소를 선언한 획득은 멈춘 뒤의 상한).
+ */
+export type OwnerEntry = {
+  acquiring: Promise<unknown>;
+  owning: OwnerRound;
+  // 획득마다 값의 형이 다르다. 등록할 때 형이 맞춘 놓기를 값의 형을 지우고 담는다(`"remove folder"`는 문자열 값만 받았다).
+  release:
+    | ReleaseFunction
+    | "remove folder"
+    | "ends by itself"
+    | { removeFolders: (acquired: unknown) => readonly string[] }
+    | { whenEnded: ReleaseFunction };
+  what: string;
+  startMs: number;
+  confirmMs: number;
+  releaseMs: number;
+  independent: boolean;
+  /** `start`가 받는 신호. 취소를 선언한 획득(`cancellable`)만 정리의 첫 동기 단계에서 회차의 취소 사유로 멈춘다. */
+  controller: AbortController;
+  cancellable: boolean;
+  progress: Progress;
+  failedStart?: (
+    failure: unknown,
+    deadline: AnyDeadline,
+    start: { received: boolean }
   ) => Promise<unknown>;
-  /** 놓기가 거절됐지만 판정(`failedRelease`)이 끝을 확인했으면 그 거절이 `judged`에 있고, 본문의 `end`가 그것을 받는다. */
-  type Ending = { judged: unknown } | undefined;
-  /**
-   * `received`: 시험이 그 거절을 받았다(`rejection`으로 받았거나 시작이 동기로 던졌다). 표시가 없는 거절은 정리가 알린다.
-   * `owning`: 그 획득을 맡은 정리 회차. 그 회차가 닫힌 뒤에 받은 거절은 표시하지 않는다.
-   */
-  type Entry = {
-    acquiring: Promise<unknown>;
-    owning: Round;
-    // 획득마다 값의 형이 다르다. 등록할 때 형이 맞춘 놓기를 값의 형을 지우고 담는다(`"remove folder"`는 문자열 값만 받았다).
-    release:
-      | ReleaseFunction
-      | "remove folder"
-      | "ends by itself"
-      | { removeFolders: (acquired: unknown) => readonly string[] }
-      | { whenEnded: ReleaseFunction };
-    what: string;
-    startMs: number;
-    releaseMs: number;
-    failedStart?: (
-      failure: unknown,
-      deadline: Deadline,
-      start: { received: boolean }
-    ) => Promise<unknown>;
-    failedRelease?: (
-      failure: unknown,
-      acquired: unknown,
-      deadline: Deadline
-    ) => Promise<unknown>;
-    outcome?:
-      | { acquired: true; value: unknown }
-      | { acquired: false; failure: unknown };
-    received?: true;
-    /** 이 획득의 놓기 실행(한 번만). 시험이 중간에 끝을 청했으면(`end`) 그때 시작하고, 정리는 같은 실행의 결과를 받는다. */
-    ending?: Promise<Ending>;
-  };
-  type Round = {
-    closed: boolean;
-    cleaning?: Promise<void>;
-    entries: Entry[];
-    armings: (() => void)[];
-  };
+  failedRelease?: (
+    failure: unknown,
+    acquired: unknown,
+    deadline: AnyDeadline
+  ) => Promise<unknown>;
+  outcome?:
+    { acquired: true; value: unknown } | { acquired: false; failure: unknown };
+  received?: true;
+  /** 이 획득의 놓기 실행(한 번만). 시험이 중간에 끝을 청했으면(`end`) 그때 시작하고, 정리는 같은 실행의 결과를 받는다. */
+  ending?: Promise<Ending>;
+};
+
+/** `cancelReason`: 이 회차가 멈춘 획득에 준 사유. 그 사유로 거절한 끝만 정상 끝이다. */
+export type OwnerRound = {
+  closed: boolean;
+  cleaning?: Promise<void>;
+  entries: OwnerEntry[];
+  armings: (() => void)[];
+  progress: Set<Progress>;
+  cancelReason: TestResourceFailure;
+};
+
+export type FolderGroup = { what: string; folders: readonly unknown[] };
+
+/** 정리 단계의 시한을 재는 방법. 옛 소유자는 실제 시간과 `TestResourceFailure`, 티어 소유자는 소유자 시계와 `StageTimeout`이다. */
+export type CleanupTiming = {
+  /** 등록하기 전의 판정. 던지면 등록하지 않고 `start`도 부르지 않는다. */
+  admit?: (entry: OwnerEntry, owning: OwnerRound) => void;
+  confirm: (entry: OwnerEntry) => Promise<unknown>;
+  stage: <T>(
+    kind: CleanupKind,
+    entry: OwnerEntry,
+    run: (deadline: AnyDeadline) => Promise<T>
+  ) => Promise<T>;
+  folderSteps: (groups: readonly FolderGroup[]) => (() => Promise<void>)[];
+};
+
+export type CleanupKind = "release" | "judgement" | "release after the end";
+
+export type EntryOptions<R> = {
+  startMs: number;
+  confirmMs?: number;
+  releaseMs: number;
+  cancellable?: boolean;
+  independent?: boolean;
+  kind?: "step";
+  /** 그 획득을 기다리는 단계가 늘 같으면(`step`) 그 code. 진단에 적는다. */
+  stage?: StageCode;
+  failedStart?:
+    AcquireOptions<R>["failedStart"] | AcquireDeclared<R>["failedStart"];
+  failedRelease?:
+    AcquireOptions<R>["failedRelease"] | AcquireDeclared<R>["failedRelease"];
+};
+
+/** 형이 막는 것을 우회한 값은 경로로 바꿔 지우지 않는다. */
+export function folderPath(folder: unknown, what: string): string {
+  if (typeof folder !== "string")
+    throw new TestResourceMisuse({
+      code: "NOT_FOLDER_PATH",
+      what,
+      valueType: typeof folder,
+    });
+  return folder;
+}
+
+/**
+ * 두 소유자(옛 소유자, 티어 소유자)가 함께 쓰는 등록부와 정리 차례. 단계의 시한은 `timing`이 잰다.
+ * 끝 확인 시한 뒤에 끝난 획득은 어느 정리도 가져가지 않고 폴더와 함께 남긴다: 언제 끝날지 모르는 획득을 놓을 정리가 없고, 그 실패는 이미 알렸다.
+ */
+export function ownerCore(
+  timing: CleanupTiming,
+  clock: Clock,
+  lateFailure: LateFailure
+) {
   const hasReleaseFunction = (
-    entry: Entry
-  ): entry is Entry & { release: ReleaseFunction } =>
+    entry: OwnerEntry
+  ): entry is OwnerEntry & { release: ReleaseFunction } =>
     typeof entry.release === "function";
-  const opened = (): Round => ({ closed: false, entries: [], armings: [] });
+  const opened = (): OwnerRound => ({
+    closed: false,
+    entries: [],
+    armings: [],
+    progress: new Set(),
+    cancelReason: new TestResourceFailure({ code: "CLOSED" }),
+  });
   let round = opened();
   // 획득의 시작은 그 회차의 문맥에서 돈다. 그 시작이 일으킨 늦은 일(제품이 늦게 띄운 트리 등)은 다음 회차가 열렸어도 자기 회차를 찾아,
   // 닫혔으면 시작하지 않고 던진다. 문맥 밖(시험 본문)은 지금 회차다.
-  const rounds = callAttribution<Round>();
+  const rounds = callAttribution<OwnerRound>();
   const open = () => {
     const owning = rounds.current() ?? round;
     if (owning.closed) throw new TestResourceFailure({ code: "CLOSED" });
@@ -142,50 +223,62 @@ export function resourceOwner(
     if (round.closed) round = opened();
   };
   const register = <R>(
-    release: Release<R>,
+    release: Release<R> | StagedRelease<R>,
     what: string,
-    {
-      startMs = stopTimeoutMs,
-      releaseMs = stopTimeoutMs,
-      failedStart,
-      failedRelease,
-    }: AcquireOptions<R>
+    options: EntryOptions<R>
   ) => {
     const owning = open();
     const acquired = Promise.withResolvers<R>();
-    const entry: Entry = {
+    const controller = new AbortController();
+    const progress: Progress = {
+      kind: options.kind ?? "acquisition",
+      what,
+      stage: options.stage,
+      capMs: options.startMs,
+      startedAt: clock.now(),
+      cancelled: () => controller.signal.aborted,
+    };
+    const entry: OwnerEntry = {
       acquiring: acquired.promise,
       owning,
-      release: release as Entry["release"],
+      release: release as OwnerEntry["release"],
       what,
-      startMs,
-      releaseMs,
-      failedStart,
+      startMs: options.startMs,
+      confirmMs: options.confirmMs ?? options.startMs,
+      releaseMs: options.releaseMs,
+      independent: options.independent ?? false,
+      controller,
+      cancellable: options.cancellable ?? false,
+      progress,
       // 획득마다 값의 형이 다르다. 등록할 때 형이 맞춘 판정을 값의 형을 지우고 담는다.
-      failedRelease: failedRelease as Entry["failedRelease"],
+      failedStart: options.failedStart as OwnerEntry["failedStart"],
+      failedRelease: options.failedRelease as OwnerEntry["failedRelease"],
     };
+    timing.admit?.(entry, owning);
+    owning.progress.add(progress);
     acquired.promise.then(
       (value) => {
+        owning.progress.delete(progress);
         entry.outcome = { acquired: true, value };
       },
       (failure: unknown) => {
+        owning.progress.delete(progress);
         entry.outcome = { acquired: false, failure };
       }
     );
     owning.entries.push(entry);
     return { acquired, owning, entry };
   };
-  const byStarted = new WeakMap<Promise<unknown>, Entry>();
-  const byValue = new WeakMap<object, Entry>();
+  const byStarted = new WeakMap<Promise<unknown>, OwnerEntry>();
+  const byValue = new WeakMap<object, OwnerEntry>();
   /** 판정의 거절은 기한 안에서 그대로 던진다: 기한이 지나 난 거절은 기한이 자기 실패로 알아보고 늦은 실패로 다시 알리지 않는다. */
   const releaseOnce = (
-    entry: Entry & { release: ReleaseFunction },
+    entry: OwnerEntry & { release: ReleaseFunction },
     value: unknown
   ) => {
     let released: { failure: unknown } | undefined;
-    return (entry.ending ??= deadlineOf(
-      entry.releaseMs,
-      async (deadline): Promise<Ending> => {
+    return (entry.ending ??= timing
+      .stage("release", entry, async (deadline): Promise<Ending> => {
         const failed = await entry.release(value, deadline).then(
           () => undefined,
           (failure: unknown) => ({ failure })
@@ -197,16 +290,11 @@ export function resourceOwner(
         released = failed;
         await entry.failedRelease(failed.failure, value, deadline);
         return { judged: failed.failure };
-      },
-      {
-        expired: (waiting) =>
-          deadlinePassed("release", entry.what, entry.releaseMs, waiting),
-        lateFailure,
-      }
-    ).catch((error: unknown) => {
-      if (released === undefined || !entry.failedRelease) throw error;
-      throw unconfirmedEnd(entry.what, "release", released.failure, error);
-    }));
+      })
+      .catch((error: unknown) => {
+        if (released === undefined || !entry.failedRelease) throw error;
+        throw unconfirmedEnd(entry.what, "release", released.failure, error);
+      }));
   };
   const unconfirmedEnd = (
     what: string,
@@ -223,28 +311,16 @@ export function resourceOwner(
       cause: combinedFailure([failure, judgement], testResourceMessage(detail)),
     });
   };
-  function acquire<V>(
-    start: () => Promise<V>,
-    release: Release<V>,
-    what?: string,
-    options?: AcquireOptions<V>
-  ): Acquiring<V>;
   function acquire<R>(
-    start: () => R,
-    release: Release<Awaited<R>>,
-    what?: string,
-    options?: AcquireOptions<Awaited<R>>
-  ): R;
-  function acquire<R>(
-    start: () => R,
-    release: Release<Awaited<R>>,
-    what = "a test resource",
-    options: AcquireOptions<Awaited<R>> = {}
+    start: (signal: AbortSignal) => R,
+    release: Release<Awaited<R>> | StagedRelease<Awaited<R>>,
+    what: string,
+    options: EntryOptions<Awaited<R>>
   ): R {
     const { acquired, owning, entry } = register(release, what, options);
-    let started: ReturnType<typeof start>;
+    let started: R;
     try {
-      started = rounds.run(owning, start);
+      started = rounds.run(owning, () => start(entry.controller.signal));
     } catch (error) {
       // 동기로 던진 시작은 부른 쪽이 그 자리에서 받는다(묶거나 버릴 Promise가 없다).
       entry.received = true;
@@ -266,6 +342,317 @@ export function resourceOwner(
       byValue.set(started, entry);
     // 시작이 돌려준 Promise가 이 소유자의 획득이라는 표시(`Acquiring`)는 형에만 있다(겹친 형). 실행 중에는 `byStarted`가 그것을 가린다.
     return started;
+  }
+  /** 끝을 청할 획득을 찾는다. 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */
+  const endable = (acquired: object) => {
+    const entry =
+      acquired instanceof Promise
+        ? byStarted.get(acquired)
+        : byValue.get(acquired);
+    if (!entry) throw new TestResourceMisuse({ code: "END_NOT_ACQUISITION" });
+    if (!hasReleaseFunction(entry))
+      throw new TestResourceMisuse({ code: "NO_RELEASE", what: entry.what });
+    return entry;
+  };
+  const close = async () => {
+    const ending = round;
+    if (!ending.cleaning) {
+      ending.cleaning = clean(ending);
+      return ending.cleaning;
+    }
+    // 앞 실행의 실패는 그것을 부른 쪽이 받는다. 다시 부른 쪽은 그 끝만 기다린다(같은 실패를 두 번 알리지 않는다).
+    await Promise.allSettled([ending.cleaning]);
+  };
+  async function clean(ending: OwnerRound) {
+    ending.closed = true;
+    for (const entry of ending.entries)
+      if (entry.cancellable) entry.controller.abort(ending.cancelReason);
+    const endFailures = ending.armings.splice(0).flatMap((end) => {
+      try {
+        end();
+        return [];
+      } catch (error) {
+        return [error];
+      }
+    });
+    const entries = ending.entries.splice(0);
+    const confirmations = await Promise.all(
+      entries.map(async (entry) => {
+        try {
+          // 끝남만 본다. 획득의 결과와 실패는 등록이 받아 둔다(`outcome`, 등록이 먼저 단 반응이라 이 확인보다 먼저 선다).
+          await timing.confirm(entry);
+          const { outcome } = entry;
+          // 등록이 결과를 받지 못했으면 끝을 확인하지 못한 것이다(지우지 않는다).
+          if (outcome === undefined)
+            throw new TestResourceFailure({
+              code: "NO_OUTCOME",
+              what: entry.what,
+            });
+          return { entry, confirmed: true as const, outcome };
+        } catch (failure) {
+          return { entry, confirmed: false as const, failure };
+        }
+      })
+    );
+    const confirmed = confirmations.flatMap((confirmation) =>
+      confirmation.confirmed ? [confirmation] : []
+    );
+    const unconfirmedFailures = confirmations.flatMap((confirmation) =>
+      confirmation.confirmed ? [] : [confirmation.failure]
+    );
+    const unconfirmed = unconfirmedFailures.length
+      ? combinedFailure(
+          unconfirmedFailures,
+          "test resources being acquired did not end"
+        )
+      : undefined;
+    // 회차가 멈춘 획득이 그 사유로 거절한 것은 정상 끝이다.
+    const reported = (failure: unknown) => failure !== ending.cancelReason;
+    // 기다림이 끝났다고 부른 쪽이 결과를 받은 것은 아니라서 `received` 표시가 없는 거절은 모두 알린다(두 번 보여도 잃지 않는 쪽).
+    const failedAcquisitions = confirmed.flatMap(({ entry, outcome }) =>
+      !outcome.acquired &&
+      !entry.failedStart &&
+      !entry.received &&
+      reported(outcome.failure)
+        ? [
+            new TestResourceFailure(
+              { code: "UNRECEIVED_FAILURE", what: entry.what },
+              { cause: outcome.failure }
+            ),
+          ]
+        : []
+    );
+    for (const confirmation of confirmations)
+      if (!confirmation.confirmed) {
+        const { entry } = confirmation;
+        entry.acquiring.catch((late: unknown) => {
+          // 판정이 있는 시작은 확인을 포기한 뒤의 거절을 판정할 수 없다: 그 끝을 확인하지 못한 것이라 원인과 함께 알린다.
+          if ((!entry.received || entry.failedStart) && reported(late))
+            lateFailure(
+              new TestResourceFailure(
+                { code: "FAILED_AFTER_CLEANUP", what: entry.what },
+                { cause: late }
+              )
+            );
+        });
+      }
+    const taken = confirmed.flatMap(({ entry, outcome }) =>
+      outcome.acquired ? [{ entry, value: outcome.value }] : []
+    );
+    const releasing = (independent: boolean) =>
+      taken
+        .flatMap(({ entry, value }) =>
+          hasReleaseFunction(entry) && entry.independent === independent
+            ? [() => releaseOnce(entry, value)]
+            : []
+        )
+        .reverse();
+    // 판정은 놓기를 모두 한 뒤에 돈다: 그 시작보다 먼저 얻어 같은 것을 쓰던 것(폴더의 Postgres를 쥔 프로그램 등)이 놓여야 거절된 시작이 남긴 것을 가를 수 있다.
+    const judgements = confirmed
+      .flatMap(({ entry, outcome }) => {
+        const { failedStart } = entry;
+        if (outcome.acquired || !failedStart) return [];
+        return [
+          () =>
+            timing
+              .stage("judgement", entry, (deadline) =>
+                failedStart(outcome.failure, deadline, {
+                  received: entry.received === true,
+                })
+              )
+              .catch((error: unknown) => {
+                throw unconfirmedEnd(
+                  entry.what,
+                  "start",
+                  outcome.failure,
+                  error
+                );
+              }),
+        ];
+      })
+      .reverse();
+    // 서로 기대지 않는 놓기(`independent`)는 차례 사슬과 함께 돈다.
+    const [ordered, beside] = await Promise.all([
+      attemptEach(releasing(false)),
+      Promise.allSettled(releasing(true).map((release) => release())),
+    ]);
+    const failures = [
+      ...endFailures,
+      ...(unconfirmed === undefined ? [] : [unconfirmed]),
+      ...failedAcquisitions,
+      ...ordered,
+      ...beside.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : []
+      ),
+      ...(await attemptEach(judgements)),
+    ];
+    if (failures.length) throw combinedFailure(failures, "test cleanup failed");
+    await attemptAll([
+      ...taken
+        .flatMap(({ entry, value }) => {
+          const { release } = entry;
+          if (typeof release !== "object" || !("whenEnded" in release))
+            return [];
+          return [
+            () =>
+              timing.stage("release after the end", entry, (deadline) =>
+                release.whenEnded(value, deadline)
+              ),
+          ];
+        })
+        .reverse(),
+      ...timing.folderSteps(
+        taken.flatMap(({ entry: { release, what }, value }): FolderGroup[] =>
+          release === "remove folder"
+            ? [{ what, folders: [value] }]
+            : typeof release === "object" && "removeFolders" in release
+              ? [{ what, folders: release.removeFolders(value) }]
+              : []
+        )
+      ),
+    ]);
+  }
+  return {
+    acquire,
+    open,
+    reopen,
+    close,
+    current: () => round,
+    byStarted,
+    releaseOnce,
+    endable,
+  };
+}
+
+/** gate 하나: 정리의 첫 동기 단계에서 열린다. `reached`는 일이 gate에 닿았는지다. */
+export function ownedGateParts(owning: OwnerRound) {
+  const reached = Promise.withResolvers<void>();
+  const opened = Promise.withResolvers<void>();
+  owning.armings.push(() => opened.resolve());
+  return {
+    reached: reached.promise,
+    async wait(signal: AbortSignal) {
+      reached.resolve();
+      signal.throwIfAborted();
+      let abort!: () => void;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+          opened.promise.then(resolve, reject);
+        });
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    },
+    open: () => opened.resolve(),
+  };
+}
+
+/** 출력을 물려받은 자손이 남으면 `close`가 오지 않으므로 그런 자손은 시험이 따로 끝낸다. */
+export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
+  const ending: { closed?: Promise<void> } = {};
+  return {
+    start: () => {
+      const child = launch();
+      // 띄운 직후부터 듣는다. 정리 전에 이미 닫혔어도 놓치지 않는다. spawn이 실패하면 close 없이 error만 온다.
+      ending.closed = new Promise<void>((resolve) => {
+        child.once("close", () => resolve());
+        child.once("error", () => {
+          if (child.pid === undefined) resolve();
+        });
+      });
+      return child;
+    },
+    release: async (child: T) => {
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill("SIGKILL");
+      await ending.closed;
+    },
+  };
+}
+
+export function resourceOwner(
+  confirmWithin: ConfirmWithin,
+  {
+    stopTimeoutMs = defaultStopTimeoutMs,
+    retries,
+    retryDelayMs,
+    removeTimeoutMs = stopTimeoutMs,
+    lateFailure = uncaughtLate,
+  }: {
+    stopTimeoutMs?: number;
+    /** 지운 항목이 잠시 남는 볼륨(SMB 등)에서 `retryDelayMs`와 함께 늘린다. */
+    retries?: number;
+    retryDelayMs?: number;
+    removeTimeoutMs?: number;
+    /** 정리가 시한으로 기다림을 끝낸 뒤에 난 실패를 받는 곳(기본: 러너의 잡히지 않은 오류). */
+    lateFailure?: (failure: Error) => void;
+  } = {}
+) {
+  const core = ownerCore(
+    {
+      confirm: (entry) =>
+        confirmWithin(
+          settled(entry.acquiring),
+          entry.startMs,
+          (ms, onRealClock) =>
+            timeout(
+              onRealClock ? "acquisition on the real clock" : "acquisition",
+              entry.what,
+              ms
+            )
+        ),
+      stage: (kind, entry, run) =>
+        deadlineOf(entry.releaseMs, run, {
+          expired: (waiting) =>
+            deadlinePassed(kind, entry.what, entry.releaseMs, waiting),
+          lateFailure,
+        }),
+      folderSteps: (groups) =>
+        groups.flatMap(({ what, folders }) =>
+          folders.map((folder) => async () => {
+            await removeFolderWithin(folderPath(folder, what), {
+              retries,
+              retryDelayMs,
+              removeTimeoutMs,
+            });
+          })
+        ),
+    },
+    realMonotonicClock,
+    lateFailure
+  );
+  const { byStarted } = core;
+  function acquire<V>(
+    start: () => Promise<V>,
+    release: Release<V>,
+    what?: string,
+    options?: AcquireOptions<V>
+  ): Acquiring<V>;
+  function acquire<R>(
+    start: () => R,
+    release: Release<Awaited<R>>,
+    what?: string,
+    options?: AcquireOptions<Awaited<R>>
+  ): R;
+  function acquire<R>(
+    start: () => R,
+    release: Release<Awaited<R>>,
+    what = "a test resource",
+    {
+      startMs = stopTimeoutMs,
+      releaseMs = stopTimeoutMs,
+      failedStart,
+      failedRelease,
+    }: AcquireOptions<Awaited<R>> = {}
+  ): R {
+    return core.acquire(() => start(), release, what, {
+      startMs,
+      releaseMs,
+      failedStart,
+      failedRelease,
+    });
   }
   /**
    * `waited`는 이 파일의 도착 기다림(`arrivalWithin`)만 넘긴다.
@@ -297,7 +684,7 @@ export function resourceOwner(
    * 도착 기다림과 `end`는 대조하지 않는다: 도착은 끝이 아니고, `end`는 그 획득의 `startMs`로 기다린다.
    */
   const waitLongerThanConfirmed = (
-    entry: Pick<Entry, "what" | "startMs">,
+    entry: Pick<OwnerEntry, "what" | "startMs">,
     ms: number,
     failure: string
   ): Promise<never> | undefined =>
@@ -377,196 +764,13 @@ export function resourceOwner(
           ]),
         })
       : within(arrival, ms, failure);
-  const close = async () => {
-    const ending = round;
-    if (!ending.cleaning) {
-      ending.cleaning = clean(ending);
-      return ending.cleaning;
-    }
-    // 앞 실행의 실패는 그것을 부른 쪽이 받는다. 다시 부른 쪽은 그 끝만 기다린다(같은 실패를 두 번 알리지 않는다).
-    await Promise.allSettled([ending.cleaning]);
-  };
-  async function clean(ending: Round) {
-    ending.closed = true;
-    const endFailures = ending.armings.splice(0).flatMap((end) => {
-      try {
-        end();
-        return [];
-      } catch (error) {
-        return [error];
-      }
-    });
-    const entries = ending.entries.splice(0);
-    const confirmations = await Promise.all(
-      entries.map(async (entry) => {
-        try {
-          // 끝남만 본다. 획득의 결과와 실패는 등록이 받아 둔다(`outcome`, 등록이 먼저 단 반응이라 이 확인보다 먼저 선다).
-          await confirmWithin(
-            settled(entry.acquiring),
-            entry.startMs,
-            (ms, onRealClock) =>
-              timeout(
-                onRealClock ? "acquisition on the real clock" : "acquisition",
-                entry.what,
-                ms
-              )
-          );
-          const { outcome } = entry;
-          // 등록이 결과를 받지 못했으면 끝을 확인하지 못한 것이다(지우지 않는다).
-          if (outcome === undefined)
-            throw new TestResourceFailure({
-              code: "NO_OUTCOME",
-              what: entry.what,
-            });
-          return { entry, confirmed: true as const, outcome };
-        } catch (failure) {
-          return { entry, confirmed: false as const, failure };
-        }
-      })
-    );
-    const confirmed = confirmations.flatMap((confirmation) =>
-      confirmation.confirmed ? [confirmation] : []
-    );
-    const unconfirmedFailures = confirmations.flatMap((confirmation) =>
-      confirmation.confirmed ? [] : [confirmation.failure]
-    );
-    const unconfirmed = unconfirmedFailures.length
-      ? combinedFailure(
-          unconfirmedFailures,
-          "test resources being acquired did not end"
-        )
-      : undefined;
-    // 기다림이 끝났다고 부른 쪽이 결과를 받은 것은 아니라서 `received` 표시가 없는 거절은 모두 알린다(두 번 보여도 잃지 않는 쪽).
-    const failedAcquisitions = confirmed.flatMap(({ entry, outcome }) =>
-      !outcome.acquired && !entry.failedStart && !entry.received
-        ? [
-            new TestResourceFailure(
-              { code: "UNRECEIVED_FAILURE", what: entry.what },
-              { cause: outcome.failure }
-            ),
-          ]
-        : []
-    );
-    for (const confirmation of confirmations)
-      if (!confirmation.confirmed) {
-        const { entry } = confirmation;
-        entry.acquiring.catch((late: unknown) => {
-          // 판정이 있는 시작은 확인을 포기한 뒤의 거절을 판정할 수 없다: 그 끝을 확인하지 못한 것이라 원인과 함께 알린다.
-          if (!entry.received || entry.failedStart)
-            lateFailure(
-              new TestResourceFailure(
-                { code: "FAILED_AFTER_CLEANUP", what: entry.what },
-                { cause: late }
-              )
-            );
-        });
-      }
-    const taken = confirmed.flatMap(({ entry, outcome }) =>
-      outcome.acquired ? [{ entry, value: outcome.value }] : []
-    );
-    // 판정은 놓기를 모두 한 뒤에 돈다: 그 시작보다 먼저 얻어 같은 것을 쓰던 것(폴더의 Postgres를 쥔 프로그램 등)이 놓여야 거절된 시작이 남긴 것을 가를 수 있다.
-    const releases = taken
-      .flatMap(({ entry, value }) =>
-        hasReleaseFunction(entry) ? [() => releaseOnce(entry, value)] : []
-      )
-      .reverse();
-    const judgements = confirmed
-      .flatMap(({ entry, outcome }) => {
-        const { failedStart } = entry;
-        if (outcome.acquired || !failedStart) return [];
-        return [
-          () =>
-            deadlineOf(
-              entry.releaseMs,
-              (deadline) =>
-                failedStart(outcome.failure, deadline, {
-                  received: entry.received === true,
-                }),
-              {
-                expired: (waiting) =>
-                  deadlinePassed(
-                    "judgement",
-                    entry.what,
-                    entry.releaseMs,
-                    waiting
-                  ),
-                lateFailure,
-              }
-            ).catch((error: unknown) => {
-              throw unconfirmedEnd(entry.what, "start", outcome.failure, error);
-            }),
-        ];
-      })
-      .reverse();
-    const failures = [
-      ...endFailures,
-      ...(unconfirmed === undefined ? [] : [unconfirmed]),
-      ...failedAcquisitions,
-      ...(await attemptEach([...releases, ...judgements])),
-    ];
-    if (failures.length) throw combinedFailure(failures, "test cleanup failed");
-    await attemptAll([
-      ...taken
-        .flatMap(({ entry, value }) => {
-          const { release, releaseMs, what } = entry;
-          if (typeof release !== "object" || !("whenEnded" in release))
-            return [];
-          return [
-            () =>
-              deadlineOf(
-                releaseMs,
-                (deadline) => release.whenEnded(value, deadline),
-                {
-                  expired: (waiting) =>
-                    deadlinePassed(
-                      "release after the end",
-                      what,
-                      releaseMs,
-                      waiting
-                    ),
-                  lateFailure,
-                }
-              ),
-          ];
-        })
-        .reverse(),
-      ...taken
-        .flatMap(({ entry: { release, what }, value }) =>
-          release === "remove folder"
-            ? [{ folder: value, what }]
-            : typeof release === "object" && "removeFolders" in release
-              ? release.removeFolders(value).map((folder) => ({ folder, what }))
-              : []
-        )
-        .map(({ folder, what }) => async () => {
-          // 형이 막는 것을 우회한 값은 경로로 바꿔 지우지 않는다.
-          if (typeof folder !== "string")
-            throw new TestResourceMisuse({
-              code: "NOT_FOLDER_PATH",
-              what,
-              valueType: typeof folder,
-            });
-          await removeFolderWithin(folder, {
-            retries,
-            retryDelayMs,
-            removeTimeoutMs,
-          });
-        }),
-    ]);
-  }
   const owner = {
     acquire: acquire satisfies Acquire,
     within: bodyWithin,
     rejection: acquiredRejection satisfies AcquiredRejection,
     /** 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */
     async end(acquired: object): Promise<void> {
-      const entry =
-        acquired instanceof Promise
-          ? byStarted.get(acquired)
-          : byValue.get(acquired);
-      if (!entry) throw new TestResourceMisuse({ code: "END_NOT_ACQUISITION" });
-      if (!hasReleaseFunction(entry))
-        throw new TestResourceMisuse({ code: "NO_RELEASE", what: entry.what });
+      const entry = core.endable(acquired);
       const value =
         acquired instanceof Promise
           ? await acquiredWithin(
@@ -583,37 +787,21 @@ export function resourceOwner(
               }
             )
           : acquired;
-      const ended = await releaseOnce(entry, value);
+      const ended = await core.releaseOnce(entry, value);
       // 판정이 끝을 확인한 놓기의 실패도 본문은 그대로 받는다(일부러 주입한 끄기 실패를 시험이 단언한다).
       if (ended) throw ended.judged;
     },
     gate() {
-      const owning = open();
-      const reached = Promise.withResolvers<void>();
-      const opened = Promise.withResolvers<void>();
-      owning.armings.push(() => opened.resolve());
+      const gate = ownedGateParts(core.open());
       return {
-        async wait(signal: AbortSignal) {
-          reached.resolve();
-          signal.throwIfAborted();
-          let abort!: () => void;
-          try {
-            await new Promise<void>((resolve, reject) => {
-              abort = () => reject(signal.reason);
-              signal.addEventListener("abort", abort, { once: true });
-              opened.promise.then(resolve, reject);
-            });
-          } finally {
-            signal.removeEventListener("abort", abort);
-          }
-        },
-        open: () => opened.resolve(),
+        wait: gate.wait,
+        open: gate.open,
         arrived: (ms: number, failure: string, unless?: Acquiring<unknown>) =>
-          arrivalWithin(reached.promise, ms, failure, unless),
+          arrivalWithin(gate.reached, ms, failure, unless),
       } satisfies OwnedGate;
     },
     signal() {
-      open();
+      core.open();
       const fired = Promise.withResolvers<void>();
       return {
         fire: () => fired.resolve(),
@@ -647,33 +835,14 @@ export function resourceOwner(
     },
     /** 정리가 무엇을 기다리기 전에 풀어야 하는 것(호출 무장의 끝, 대역이 붙잡은 것, gate)에 쓴다. */
     atClose(end: () => void) {
-      open().armings.push(end);
+      core.open().armings.push(end);
     },
-    /** 출력을 물려받은 자손이 남으면 `close`가 오지 않으므로 그런 자손은 시험이 따로 끝낸다. */
     ownChild<T extends ChildProcess>(launch: () => T): T {
-      const ending: { closed?: Promise<void> } = {};
-      return acquire(
-        () => {
-          const child = launch();
-          // 띄운 직후부터 듣는다. 정리 전에 이미 닫혔어도 놓치지 않는다. spawn이 실패하면 close 없이 error만 온다.
-          ending.closed = new Promise<void>((resolve) => {
-            child.once("close", () => resolve());
-            child.once("error", () => {
-              if (child.pid === undefined) resolve();
-            });
-          });
-          return child;
-        },
-        async (child) => {
-          if (child.exitCode === null && child.signalCode === null)
-            child.kill("SIGKILL");
-          await ending.closed;
-        },
-        "a test program"
-      );
+      const child = ownedChildParts(launch);
+      return acquire(child.start, child.release, "a test program");
     },
   };
-  return { owner, close, reopen };
+  return { owner, close: core.close, reopen: core.reopen };
 }
 
 export type ResourceOwnerOptions = NonNullable<
@@ -735,6 +904,3 @@ export function ownedSpy<S extends { mockRestore(): void }>(
   made.spy = spy();
   return made.spy;
 }
-
-/** 받은 취소 신호가 없는 기다림(대역 콜백·DB 트랜잭션 안의 gate)이 넘기는 신호. 멈추지 않아도 소유자 gate가 정리의 첫 동기 단계에서 열려 풀린다. */
-export const neverAborted = new AbortController().signal;

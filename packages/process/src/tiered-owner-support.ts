@@ -1,0 +1,664 @@
+import type { ChildProcess } from "node:child_process";
+import type { EventEmitter } from "node:events";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { combinedFailure, settled } from "@babojubot/contracts";
+import type {
+  AcquireDeclared,
+  Acquiring,
+  Observation,
+  StagedRelease,
+  TieredAcquire,
+} from "./acquire-types.ts";
+import type { Clock } from "./clock.ts";
+import { removeFolder } from "./remove-folder.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+  type CleanupTerm,
+} from "./resource-owner-failure.ts";
+import {
+  folderPath,
+  ownedChildParts,
+  ownedGateParts,
+  ownerCore,
+  uncaughtLate,
+  type CleanupKind,
+  type CleanupTiming,
+  type OwnerEntry,
+  type OwnerRound,
+  type Progress,
+} from "./resource-owner-support.ts";
+import {
+  StageTimeout,
+  type InProgress,
+  type WaitingCoded,
+} from "./stage-timeout.ts";
+import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
+import {
+  bodyTierMs,
+  cleanupLimitMs,
+  stageTierMs,
+  type TierName,
+} from "./test-tiers.ts";
+import {
+  LateStageFailure,
+  openStagedDeadline,
+  realMonotonicClock,
+  realWithin,
+  type StageCode,
+  type StageCodes,
+  type StageDeadline,
+} from "./within-support.ts";
+import { withinOn } from "./within.ts";
+
+/** 구조 필드가 없는 단계. 본문의 기다림과 소유자의 정리 단계는 이것만 받는다. */
+type BareStageCode = {
+  [C in StageCode]: StageCodes[C] extends Record<string, never> ? C : never;
+}[StageCode];
+
+const cleanupCodes = {
+  release: "RELEASE",
+  judgement: "JUDGEMENT",
+  "release after the end": "RELEASE_AFTER_END",
+} as const satisfies Record<CleanupKind, BareStageCode>;
+
+/**
+ * 러너가 준 본문의 끝 값과 그 뜻. vitest `task.result.state`, Playwright `testInfo.status`, node:test 어댑터의 값이 함께 있다.
+ * 건너뛴 본문은 실패하지 않고 끝난 것이다. 러너 시한이 버린 본문은 실패로 끝난 것이다.
+ */
+const bodyEnds: Readonly<Record<string, "passed" | "failed">> = {
+  pass: "passed",
+  passed: "passed",
+  skip: "passed",
+  skipped: "passed",
+  fail: "failed",
+  failed: "failed",
+  timedOut: "failed",
+  interrupted: "failed",
+};
+
+const sum = (terms: readonly CleanupTerm[]) =>
+  terms.reduce((total, { ms }) => total + ms, 0);
+
+const longest = (terms: readonly CleanupTerm[]) =>
+  terms.reduce<CleanupTerm | undefined>(
+    (found, term) => (found === undefined || term.ms > found.ms ? term : found),
+    undefined
+  );
+
+/**
+ * 정리가 걸릴 수 있는 가장 긴 시간과 그 항들. 끝 확인은 함께 돌아 가장 긴 것 하나, 차례 놓기는 합과 가장 긴 독립 놓기 중 긴 쪽,
+ * 판정·끝난 뒤 놓기·폴더 지우기는 하나씩 차례로 돈다. 항은 정리가 도는 차례(늦게 얻은 것부터)다.
+ */
+function cleanupChain(entries: readonly OwnerEntry[]) {
+  const later = [...entries].reverse();
+  const term = (
+    entry: OwnerEntry,
+    named: CleanupTerm["term"],
+    ms: number
+  ): CleanupTerm => ({ what: entry.what, term: named, ms });
+  const released = (entry: OwnerEntry, independent: boolean) =>
+    typeof entry.release === "function" && entry.independent === independent;
+  const confirmation = longest(
+    entries.map((entry) => term(entry, "end confirmation", entry.confirmMs))
+  );
+  const ordered = later
+    .filter((entry) => released(entry, false))
+    .map((entry) => term(entry, "release", entry.releaseMs));
+  const beside = longest(
+    entries
+      .filter((entry) => released(entry, true))
+      .map((entry) => term(entry, "independent release", entry.releaseMs))
+  );
+  const chain = [
+    ...(confirmation ? [confirmation] : []),
+    ...(beside !== undefined && beside.ms > sum(ordered) ? [beside] : ordered),
+    ...later
+      .filter((entry) => entry.failedStart !== undefined)
+      .map((entry) => term(entry, "judgement", entry.releaseMs)),
+    ...later
+      .filter(
+        ({ release }) => typeof release === "object" && "whenEnded" in release
+      )
+      .map((entry) => term(entry, "release after the end", entry.releaseMs)),
+    ...later
+      .filter(
+        ({ release }) =>
+          release === "remove folder" ||
+          (typeof release === "object" && "removeFolders" in release)
+      )
+      .map((entry) => term(entry, "folder removal", folderRemoveMs)),
+  ];
+  return { ms: sum(chain), chain };
+}
+
+type Observing = { arrived: Promise<unknown>; detach?: () => void };
+
+/**
+ * 패키지 안 seam: 티어 하나의 소유자를 받은 시계로 만든다. 러너 어댑터가 시험마다 회차를 열고(`open`) 본문의 끝 값으로 닫는다(`finish`).
+ * 소유자 시계가 실제 단조 시계가 아니면 정리 전체를 실제 시간 `cleanupLimitMs`로도 끊는다.
+ */
+export function tieredRoundsOn(
+  clock: Clock,
+  tier: TierName,
+  {
+    lateFailure = uncaughtLate,
+  }: { lateFailure?: (failure: Error) => void } = {}
+) {
+  if (!Object.hasOwn(bodyTierMs, tier))
+    throw new TestResourceMisuse({ code: "UNKNOWN_TIER", tier: String(tier) });
+  const budgetMs = bodyTierMs[tier];
+  const inProgress = (owning: OwnerRound): InProgress[] =>
+    [...owning.progress].map(
+      ({ kind, what, stage, capMs, startedAt, cancelled }: Progress) => ({
+        kind,
+        what,
+        stage,
+        capMs,
+        elapsedMs: clock.now() - startedAt,
+        cancelled: cancelled(),
+      })
+    );
+  const stageTimeout = (
+    stage: BareStageCode,
+    ms: number,
+    what: string | undefined,
+    owning: OwnerRound,
+    waiting: readonly WaitingCoded[] = []
+  ) =>
+    new StageTimeout({
+      budget: "stage",
+      stage,
+      subject: {},
+      ms,
+      what,
+      waiting,
+      inProgress: inProgress(owning),
+    });
+  const timing: CleanupTiming = {
+    admit: (entry, owning) => {
+      if (!entry.cancellable && entry.startMs > stageTierMs.boot)
+        throw new TestResourceMisuse({
+          code: "UNCANCELLABLE_CAP",
+          what: entry.what,
+          capMs: entry.startMs,
+        });
+      const { ms, chain } = cleanupChain([...owning.entries, entry]);
+      if (ms > cleanupLimitMs)
+        throw new TestResourceMisuse({
+          code: "CLEANUP_OVER_LIMIT",
+          what: entry.what,
+          wMs: ms,
+          chain,
+        });
+    },
+    confirm: (entry) =>
+      withinOn(clock, settled(entry.acquiring), entry.confirmMs, () =>
+        stageTimeout(
+          "ACQUISITION_END",
+          entry.confirmMs,
+          entry.what,
+          entry.owning
+        )
+      ),
+    stage: async (kind, entry, run) => {
+      const stage = cleanupCodes[kind];
+      const progress: Progress = {
+        kind,
+        what: entry.what,
+        stage,
+        capMs: entry.releaseMs,
+        startedAt: clock.now(),
+        cancelled: () => false,
+      };
+      entry.owning.progress.add(progress);
+      const opened = openStagedDeadline(clock, entry.releaseMs, {
+        expired: (waiting) =>
+          stageTimeout(
+            stage,
+            entry.releaseMs,
+            entry.what,
+            entry.owning,
+            waiting
+          ),
+        lateFailure,
+      });
+      try {
+        return await opened.bound(() => run(opened.deadline));
+      } finally {
+        opened.close();
+        entry.owning.progress.delete(progress);
+      }
+    },
+    // 한 획득이 넘긴 폴더들은 서로 기대지 않아 함께 지운다: 정리 시한에는 폴더 지우기 하나로 센다.
+    folderSteps: (groups) =>
+      groups.map(({ what, folders }) => async () => {
+        const removed = await Promise.allSettled(
+          folders.map(async (named) => {
+            const folder = folderPath(named, what);
+            await withinOn(clock, removeFolder(folder), folderRemoveMs, () => {
+              return new StageTimeout({
+                budget: "stage",
+                stage: "FOLDER_REMOVE",
+                subject: { folder },
+                ms: folderRemoveMs,
+                what,
+              });
+            });
+          })
+        );
+        const failures = removed.flatMap((result): unknown[] =>
+          result.status === "rejected" ? [result.reason] : []
+        );
+        if (failures.length)
+          throw combinedFailure(failures, `${what} was not removed`);
+      }),
+  };
+  const core = ownerCore(timing, clock, lateFailure);
+  const bodies = new WeakMap<
+    OwnerRound,
+    ReturnType<typeof openStagedDeadline>
+  >();
+  // 처음 회차는 닫힌 채로 둔다: 회차는 어댑터가 시험을 시작할 때 연다.
+  core.current().closed = true;
+
+  const refusedCap = (stage: BareStageCode, capMs: number) =>
+    capMs > budgetMs
+      ? new TestResourceMisuse({
+          code: "CAP_OVER_BUDGET",
+          stage,
+          capMs,
+          tier,
+          budgetMs,
+        })
+      : undefined;
+  /**
+   * 본문의 기다림 하나: 상한은 `min(cap, 남은 예산)`이다. 단계 시한은 `cap`이 남은 예산보다 짧을 때만 걸고, 아니면 본문 기한이 낸다.
+   * `capMs`가 없으면 기다리는 일이 자기 시한을 가진다. 일(`work`)은 판정을 모두 지난 뒤에 시작한다. 기다린 일의 늦은 끝은 정리가
+   * 확인하므로 기한은 그 결과만 받는다.
+   */
+  async function bodyWait<T>(
+    stage: BareStageCode,
+    capMs: number | undefined,
+    what: string | undefined,
+    work: () => Promise<T>
+  ): Promise<T> {
+    const refused = capMs === undefined ? undefined : refusedCap(stage, capMs);
+    if (refused) throw refused;
+    const owning = core.open();
+    const body = bodies.get(owning);
+    if (!body) throw new TestResourceFailure({ code: "CLOSED" });
+    const limitMs =
+      capMs !== undefined && capMs < body.deadline.remainingMs()
+        ? capMs
+        : undefined;
+    const outcome = await body.deadline.within(
+      limited(
+        work().then(
+          (value) => ({ ended: true as const, value }),
+          (failure: unknown) => ({ ended: false as const, failure })
+        ),
+        limitMs,
+        () => stageTimeout(stage, limitMs ?? 0, what, owning)
+      ),
+      stage,
+      what === undefined ? {} : { what }
+    );
+    if (!outcome.ended) throw outcome.failure;
+    return outcome.value;
+  }
+  const limited = <T>(
+    promise: Promise<T>,
+    ms: number | undefined,
+    expired: () => Error
+  ) => (ms === undefined ? promise : withinOn(clock, promise, ms, expired));
+  /** 획득을 기다리는 동안 그 획득의 진단에 기다리는 단계를 적는다. */
+  const acquiredWait = <T>(
+    entry: OwnerEntry,
+    stage: BareStageCode,
+    work: () => Promise<T>
+  ): Promise<T> => {
+    entry.progress.stage = stage;
+    return bodyWait(stage, entry.startMs, entry.what, work).finally(() => {
+      entry.progress.stage = undefined;
+    });
+  };
+  const notAcquisition = (stage: BareStageCode) =>
+    Promise.reject(
+      new TestResourceMisuse({ code: "NOT_ACQUISITION", what: stage })
+    );
+
+  function acquire<V>(
+    start: (signal: AbortSignal) => Promise<V>,
+    release: StagedRelease<V>,
+    what?: string,
+    declared?: AcquireDeclared<V>
+  ): Acquiring<V>;
+  function acquire<R>(
+    start: (signal: AbortSignal) => R,
+    release: StagedRelease<Awaited<R>>,
+    what?: string,
+    declared?: AcquireDeclared<Awaited<R>>
+  ): R;
+  function acquire<R>(
+    start: (signal: AbortSignal) => R,
+    release: StagedRelease<Awaited<R>>,
+    what = "a test resource",
+    {
+      cap = stageTierMs.step,
+      cancel,
+      releaseCap = stageTierMs.step,
+      independent,
+      failedStart,
+      failedRelease,
+    }: AcquireDeclared<Awaited<R>> = {}
+  ): R {
+    return core.acquire(start, release, what, {
+      startMs: cap,
+      confirmMs: cancel?.endMs,
+      releaseMs: releaseCap,
+      cancellable: cancel !== undefined,
+      independent: independent === true,
+      failedStart,
+      failedRelease,
+    });
+  }
+
+  const observations = new WeakMap<object, Observing>();
+  const observation = <T>(
+    arrived: Promise<T>,
+    detach?: () => void
+  ): Observation<T> => {
+    const key = Object.freeze({});
+    observations.set(key, { arrived, detach });
+    return key as Observation<T>;
+  };
+  function observe<T extends unknown[]>(
+    target: EventEmitter,
+    event: string,
+    options: { until: (args: unknown[]) => args is T }
+  ): Observation<T>;
+  function observe(
+    target: EventEmitter,
+    event: string,
+    options?: { until?: (args: unknown[]) => boolean }
+  ): Observation<unknown[]>;
+  function observe<T extends Event>(
+    target: EventTarget,
+    event: string,
+    options: { until: (event: Event) => event is T }
+  ): Observation<T>;
+  function observe(
+    target: EventTarget,
+    event: string,
+    options?: { until?: (event: Event) => boolean }
+  ): Observation<Event>;
+  /** 듣기는 지금 달아 그 뒤의 사건을 놓치지 않는다. 그 사건을 기다린 단계가 끝나거나 회차가 닫히면 뗀다. */
+  function observe(
+    target: EventEmitter | EventTarget,
+    event: string,
+    options: { until?: (value: never) => boolean } = {}
+  ): Observation<unknown> {
+    const owning = core.open();
+    const arrived = Promise.withResolvers<unknown>();
+    const until = options.until as ((value: unknown) => boolean) | undefined;
+    const heard = (value: unknown) => {
+      if (until && !until(value)) return;
+      detach();
+      arrived.resolve(value);
+    };
+    let detach: () => void;
+    if ("addEventListener" in target) {
+      const listener = (value: Event) => heard(value);
+      target.addEventListener(event, listener);
+      detach = () => target.removeEventListener(event, listener);
+    } else {
+      const listener = (...args: unknown[]) => heard(args);
+      target.on(event, listener);
+      detach = () => target.off(event, listener);
+    }
+    owning.armings.push(detach);
+    return observation(arrived.promise, detach);
+  }
+
+  const owner = {
+    acquire: acquire satisfies TieredAcquire,
+    /** 획득을 그 `cap`과 남은 예산 중 짧은 쪽까지 기다린다. */
+    within: <T>(acquired: Acquiring<T>, stage: BareStageCode): Promise<T> => {
+      const entry = core.byStarted.get(acquired);
+      if (!entry) return notAcquisition(stage);
+      // 획득의 거절은 등록이 받아 둔다: 기다림이 판정에서 거절돼도 버려지지 않는다.
+      const waited = awaitedLater(acquired);
+      return acquiredWait(entry, stage, () => waited);
+    },
+    /** 획득의 거절을 기다려 받는다. 받은 거절은 정리가 다시 알리지 않는다. */
+    rejection: (
+      acquired: Acquiring<unknown>,
+      stage: BareStageCode
+    ): Promise<unknown> => {
+      const entry = core.byStarted.get(acquired);
+      if (!entry) return notAcquisition(stage);
+      const refusing = awaitedLater(acquired);
+      return acquiredWait(entry, stage, () =>
+        refusing.then(
+          (value: unknown) => {
+            throw new TestResourceFailure(
+              { code: "ACQUIRED_NOT_REFUSED", what: entry.what },
+              { cause: value }
+            );
+          },
+          (reason: unknown) => ({ reason })
+        )
+      ).then(({ reason }) => {
+        // 정리가 시작된 뒤에 받은 거절은 시험이 받은 것으로 치지 않는다.
+        if (!entry.owning.closed) entry.received = true;
+        return reason;
+      });
+    },
+    /** 본문이 상한을 두고 기다리는 실제 일. 일은 획득으로 남아, 상한 뒤의 끝도 정리가 확인한다. */
+    step: <T>(
+      stage: BareStageCode,
+      work: (signal: AbortSignal) => Promise<T>,
+      {
+        cap = stageTierMs.step,
+        cancel,
+      }: { cap?: number; cancel?: { endMs: number } } = {}
+    ): Promise<T> =>
+      bodyWait(stage, cap, undefined, () =>
+        core.acquire(work, "ends by itself", stage, {
+          startMs: cap,
+          confirmMs: cancel?.endMs,
+          releaseMs: stageTierMs.step,
+          cancellable: cancel !== undefined,
+          kind: "step",
+          stage,
+        })
+      ),
+    /** 소유자가 만든 관찰만 기다린다. `unless` 획득이 먼저 끝나면 그 실패다. */
+    wait: <T>(
+      observed: Observation<T>,
+      stage: BareStageCode,
+      {
+        cap = stageTierMs.step,
+        unless,
+      }: { cap?: number; unless?: Acquiring<unknown> } = {}
+    ): Promise<T> => {
+      const observing = observations.get(observed);
+      if (!observing)
+        return Promise.reject(
+          new TestResourceMisuse({ code: "NOT_OBSERVATION", stage })
+        );
+      if (unless !== undefined && !core.byStarted.has(unless))
+        return notAcquisition(stage);
+      return bodyWait(stage, cap, undefined, () =>
+        Promise.race([
+          // 관찰의 형 인수는 그 관찰을 만든 입구가 정했다. 도착은 이행만 한다.
+          observing.arrived as Promise<T>,
+          ...(unless === undefined
+            ? []
+            : [
+                unless.then((value: unknown) => {
+                  throw new TestResourceFailure(
+                    { code: "ENDED_BEFORE_ARRIVAL", what: stage },
+                    { cause: value }
+                  );
+                }),
+              ]),
+        ])
+      ).finally(() => observing.detach?.());
+    },
+    observe,
+    /** 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */
+    end: async (acquired: object): Promise<void> => {
+      const entry = core.endable(acquired);
+      const value =
+        acquired instanceof Promise
+          ? await acquiredWait<unknown>(
+              entry,
+              "ACQUISITION_BEFORE_END",
+              () => acquired
+            )
+          : acquired;
+      const ended = await bodyWait("RELEASE", undefined, entry.what, () =>
+        core.releaseOnce(entry, value)
+      );
+      // 판정이 끝을 확인한 놓기의 실패도 본문은 그대로 받는다.
+      if (ended) throw ended.judged;
+    },
+    gate: () => {
+      const gate = ownedGateParts(core.open());
+      return {
+        wait: gate.wait,
+        open: gate.open,
+        arrived: observation(gate.reached),
+      };
+    },
+    signal: () => {
+      core.open();
+      const fired = Promise.withResolvers<void>();
+      return {
+        fire: () => fired.resolve(),
+        arrived: observation(fired.promise),
+      };
+    },
+    make: (prefix: string, base = tmpdir()) =>
+      acquire(
+        () => mkdtemp(path.join(base, prefix)),
+        "remove folder",
+        "a test folder being made"
+      ),
+    adopt: (folder: string) =>
+      acquire(() => folder, "remove folder", "an adopted test folder"),
+    /** 얻는 것이 없는 정리 단계(판정·기록 확인 등)만 맡긴다. 자원은 `acquire`로 얻는다. */
+    own: (
+      step: (deadline: StageDeadline) => Promise<unknown>,
+      what = "a test cleanup step"
+    ) => {
+      acquire(
+        () => undefined,
+        (_, deadline) => step(deadline),
+        what
+      );
+    },
+    /** 정리가 무엇을 기다리기 전에 풀어야 하는 것(호출 무장의 끝, 대역이 붙잡은 것, gate)에 쓴다. */
+    atClose: (end: () => void) => {
+      core.open().armings.push(end);
+    },
+    ownChild: <T extends ChildProcess>(launch: () => T): T => {
+      const child = ownedChildParts(launch);
+      return acquire(child.start, child.release, "a test program");
+    },
+  };
+
+  return {
+    owner,
+    /** 시험 하나의 회차를 열고 그 본문 기한을 시작한다. */
+    open: () => {
+      if (!core.current().closed)
+        throw new TestResourceMisuse({
+          code: "RUNNER_STATE",
+          state: "round",
+          actual: "open",
+        });
+      core.reopen();
+      const owning = core.current();
+      bodies.set(
+        owning,
+        openStagedDeadline(clock, budgetMs, {
+          expired: (waiting) =>
+            new StageTimeout({
+              budget: "test",
+              tier,
+              ms: budgetMs,
+              waiting,
+              inProgress: inProgress(owning),
+            }),
+          lateFailure,
+        })
+      );
+    },
+    /**
+     * 러너가 준 본문의 끝 값(`status`)으로 회차를 닫는다. 기한이 지났으면 그 실패를 던진다. 단, 본문이 실패했고 그 실패가 이미 기다리던
+     * 단계에 닿았으면 다시 던지지 않는다. 모르는 값이면 실패다. 정리는 어느 쪽이든 돈다.
+     */
+    finish: (status: string): Promise<void> => {
+      const owning = core.current();
+      const body = bodies.get(owning);
+      body?.close();
+      const ended = Object.hasOwn(bodyEnds, status)
+        ? bodyEnds[status]
+        : undefined;
+      const passed = body?.passed();
+      const failures: unknown[] = [];
+      if (ended === undefined)
+        failures.push(
+          new TestResourceMisuse({
+            code: "RUNNER_STATE",
+            state: "status",
+            actual: status,
+          })
+        );
+      if (passed !== undefined && (ended !== "failed" || !body?.delivered()))
+        failures.push(passed);
+      // 백스톱이 끊은 뒤에도 정리는 돈다: 그 뒤의 실패는 늦은 실패로 보낸다.
+      const backstopped: { failure?: StageTimeout } = {};
+      const cleaned = core.close().then(
+        () => [],
+        (failure: unknown) => {
+          if (backstopped.failure)
+            lateFailure(new LateStageFailure(backstopped.failure, failure));
+          return [failure];
+        }
+      );
+      return (
+        clock === realMonotonicClock
+          ? cleaned
+          : realWithin(cleaned, cleanupLimitMs, () => {
+              backstopped.failure = stageTimeout(
+                "CLEANUP_REAL_BACKSTOP",
+                cleanupLimitMs,
+                undefined,
+                owning
+              );
+              return backstopped.failure;
+            })
+      ).then(
+        (cleanup) => {
+          const all = [...failures, ...cleanup];
+          if (all.length)
+            throw combinedFailure(all, "the test failed at its end");
+        },
+        (backstop: unknown) => {
+          throw combinedFailure(
+            [...failures, backstop],
+            "the test failed at its end"
+          );
+        }
+      );
+    },
+  };
+}
+
+export type TieredOwner = ReturnType<typeof tieredRoundsOn>["owner"];

@@ -1,4 +1,9 @@
-import { stagesNamed, type WaitingStage } from "./within-support.ts";
+import type { TierName } from "./test-tiers.ts";
+import {
+  stagesNamed,
+  type StageCode,
+  type WaitingStage,
+} from "./within-support.ts";
 
 /** 기한 하나를 단계들이 나눠 쓰는 정리 단계. 기한이 지나면 그때 기다리던 단계(`waiting`)를 함께 담는다. */
 export type TestResourceDeadlineStage =
@@ -127,9 +132,58 @@ type TestResourceMisuseDetail =
     }
   | { code: "NOT_FOLDER_PATH"; what: string; valueType: string }
   | { code: "NO_RELEASE"; what: string }
-  | { code: "NOT_OWNER" };
+  | { code: "NOT_OWNER" }
+  | { code: "NOT_OBSERVATION"; stage: StageCode }
+  | {
+      code: "CAP_OVER_BUDGET";
+      stage: StageCode;
+      capMs: number;
+      tier: TierName;
+      budgetMs: number;
+    }
+  | { code: "UNCANCELLABLE_CAP"; what: string; capMs: number }
+  | {
+      code: "CLEANUP_OVER_LIMIT";
+      what: string;
+      wMs: number;
+      chain: readonly CleanupTerm[];
+    }
+  | { code: "RUNNER_STATE"; state: "status" | "round"; actual: string }
+  | {
+      code: "RUNNER_STATE";
+      state: "timeout";
+      expectedMs: number;
+      actual: string;
+    }
+  | { code: "UNKNOWN_TIER"; tier: string };
+
+/** 정리 시한의 합을 이루는 항 하나: 어느 획득(`what`)의 어느 단계(`term`)가 몇 ms(`ms`)인지. */
+export type CleanupTerm = {
+  what: string;
+  term:
+    | "end confirmation"
+    | "release"
+    | "independent release"
+    | "judgement"
+    | "release after the end"
+    | "folder removal";
+  ms: number;
+};
 
 type TestResourceMisuseCode = TestResourceMisuseDetail["code"];
+
+function runnerStateMessage(
+  detail: Extract<TestResourceMisuseDetail, { code: "RUNNER_STATE" }>
+) {
+  switch (detail.state) {
+    case "timeout":
+      return `the runner's timeout ${detail.actual} is not the ${detail.expectedMs} ms of the test tier`;
+    case "status":
+      return `the runner's body result ${detail.actual} is not one the owner knows`;
+    case "round":
+      return `the runner opened a test while its round was still ${detail.actual}`;
+  }
+}
 
 function misuseMessage(detail: TestResourceMisuseDetail) {
   switch (detail.code) {
@@ -145,6 +199,18 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return `${detail.what} has no release to run before the cleanup; the cleanup ends it`;
     case "NOT_OWNER":
       return "the owner was not made by testFolders";
+    case "NOT_OBSERVATION":
+      return `${detail.stage}: the awaited value is not an observation made by this owner`;
+    case "CAP_OVER_BUDGET":
+      return `${detail.stage}: its cap of ${detail.capMs} ms is longer than the ${detail.tier} tier of ${detail.budgetMs} ms`;
+    case "UNCANCELLABLE_CAP":
+      return `${detail.what}: a cap of ${detail.capMs} ms is longer than the boot stage; declare how it is cancelled`;
+    case "CLEANUP_OVER_LIMIT":
+      return `${detail.what} would make the cleanup take up to ${detail.wMs} ms: ${detail.chain.map(({ what, term, ms }) => `${term} of ${what} ${ms} ms`).join(" + ")}`;
+    case "RUNNER_STATE":
+      return runnerStateMessage(detail);
+    case "UNKNOWN_TIER":
+      return `${detail.tier} is not a test tier`;
   }
 }
 

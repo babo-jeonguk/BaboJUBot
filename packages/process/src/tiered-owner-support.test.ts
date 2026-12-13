@@ -16,7 +16,7 @@ import type { ResourceOwner } from "./resource-owner-support.ts";
 import { StageTimeout, stagesOf } from "./stage-timeout.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { manualClock } from "./test-support.ts";
-import { tieredRoundsOn } from "./tiered-owner.ts";
+import { tieredRoundsOn } from "./tiered-owner-support.ts";
 import type { Deadline, StageDeadline } from "./within-support.ts";
 
 declare module "./within-support.ts" {
@@ -561,7 +561,7 @@ it("names what the test was waiting for and every acquisition still in progress 
   const { clock, owner, finish } = opened();
   const stuck = Promise.withResolvers<string>();
   const waited = owner.acquire(
-    () => stuck.promise,
+    async () => stuck.promise,
     "ends by itself",
     "the waited start",
     { cap: 60_000 }
@@ -569,7 +569,11 @@ it("names what the test was waiting for and every acquisition still in progress 
   const others = awaitedLater(
     Promise.all(
       Array.from({ length: 20 }, (_, at) =>
-        owner.acquire(() => stuck.promise, "ends by itself", `start ${at}`)
+        owner.acquire(
+          async () => stuck.promise,
+          "ends by itself",
+          `start ${at}`
+        )
       )
     )
   );
