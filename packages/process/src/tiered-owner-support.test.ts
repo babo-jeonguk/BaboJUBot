@@ -630,3 +630,25 @@ it("keeps the old and the tiered shapes apart in their types", async () => {
   expectTypeOf(owner.gate().arrived).not.toExtend<() => unknown>();
   await finish("passed");
 });
+
+it("refuses a tier the tier module does not have", () => {
+  expect(() =>
+    // @ts-expect-error 형을 우회한 티어 이름
+    tieredRoundsOn(manualClock(), "unheard of")
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "UNKNOWN_TIER", tier: "unheard of" },
+    })
+  );
+});
+
+it("refuses to open a round while the last one is still open", async () => {
+  const rounds = tieredRoundsOn(manualClock(), "quick");
+  rounds.open();
+  expect(() => rounds.open()).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "RUNNER_STATE", state: "round", actual: "open" },
+    })
+  );
+  await rounds.finish("passed");
+});
