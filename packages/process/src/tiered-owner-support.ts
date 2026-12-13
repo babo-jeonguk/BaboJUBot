@@ -599,6 +599,13 @@ export function tieredRoundsOn(
         })
       );
     },
+    /** 본문을 지금 회차의 기한 안에서 돌린다: 단계 밖에서 멈춘 본문도 기한이 지나면 그 실패로 끝난다(시험 함수가 정리를 함께 맡는 러너). */
+    bounded: <T>(work: () => Promise<T>): Promise<T> => {
+      const body = bodies.get(core.open());
+      if (!body)
+        return Promise.reject(new TestResourceFailure({ code: "CLOSED" }));
+      return body.bound(work);
+    },
     /**
      * 러너가 준 본문의 끝 값(`status`)으로 회차를 닫는다. 기한이 지났으면 그 실패를 던진다. 단, 본문이 실패했고 그 실패가 이미 기다리던
      * 단계에 닿았으면 다시 던지지 않는다. 모르는 값이면 실패다. 정리는 어느 쪽이든 돈다.

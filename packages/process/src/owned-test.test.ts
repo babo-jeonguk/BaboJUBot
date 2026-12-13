@@ -37,7 +37,12 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
   const events = await owner.step(
     "NODE_CHILD_RUN",
     async (signal) => {
-      const seen: unknown[] = [];
+      const seen: {
+        type: string;
+        name?: string;
+        message?: string;
+        cause?: unknown;
+      }[] = [];
       for await (const event of run({ files: [childFile], signal })) {
         if (event.type === "test:fail")
           seen.push({
@@ -60,26 +65,34 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
     tier: "quick",
     ms: 60_000,
   };
-  expect(events).toEqual([
-    { type: "test:stdout", message: "released\n" },
-    {
-      type: "test:fail",
-      name: "stays outside any stage past its tier",
-      cause: {
-        ...passed,
-        stages: {
-          waiting: [],
-          inProgress: [
-            { kind: "acquisition", stage: undefined, cancelled: false },
-          ],
+  // 자식의 출력 줄은 결과 사건과 섞여 오는 차례가 정해져 있지 않아 갈래마다 본다.
+  expect({
+    output: events.filter(({ type }) => type === "test:stdout"),
+    results: events.filter(({ type }) => type !== "test:stdout"),
+  }).toEqual({
+    output: [
+      { type: "test:stdout", message: "released\n" },
+      { type: "test:stdout", message: "late: LateStageFailure\n" },
+    ],
+    results: [
+      {
+        type: "test:fail",
+        name: "stays outside any stage past its tier",
+        cause: {
+          ...passed,
+          stages: {
+            waiting: [],
+            inProgress: [
+              { kind: "acquisition", stage: undefined, cancelled: false },
+            ],
+          },
         },
       },
-    },
-    { type: "test:stdout", message: "late: LateStageFailure\n" },
-    {
-      type: "test:fail",
-      name: "fails by itself after its tier",
-      cause: { ...passed, stages: { waiting: [], inProgress: [] } },
-    },
-  ]);
+      {
+        type: "test:fail",
+        name: "fails by itself after its tier",
+        cause: { ...passed, stages: { waiting: [], inProgress: [] } },
+      },
+    ],
+  });
 });

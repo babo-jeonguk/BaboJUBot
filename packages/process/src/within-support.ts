@@ -413,6 +413,8 @@ function openStages<W extends object>(
         return await Promise.race([running, expired]);
       } catch (error) {
         if (!passed || error !== passed) throw error;
+        // 기한의 실패가 부른 쪽에 거절로 닿는다.
+        delivered = true;
         const after = passed;
         running.catch((failure: unknown) => {
           if (!known(failure)) late(after, failure);
