@@ -577,6 +577,162 @@ test("gives test and install steps time limits that fit inside the job's with ro
   }
 });
 
+/**
+ * 평소 실행 몫을 기록한 step. 여기에 적은 스위트의 step·job 시한은 티어 식이 정한다.
+ * @type {TimedJob[]}
+ */
+const timedJobs = [];
+
+test("sets the time limit of every step that runs a suite with a declared tier from the tier formula", () => {
+  assert.deepEqual(timeLimitProblems(workflow, testSuites, timedJobs), []);
+});
+
+/** @type {import("./test-suites.ts").TestSuite[]} */
+const tieredSuites = [
+  {
+    name: "db",
+    runner: "vitest",
+    folder: "packages/db",
+    config: "vitest.config.ts",
+    include: ["**/*.test.ts"],
+    tier: "process",
+    owner: { test: true, suite: true },
+  },
+  {
+    name: "boot-check",
+    runner: "node",
+    files: ["scripts/boot-check.test.mjs"],
+    tier: "process",
+    owner: { test: true, suite: false },
+  },
+  {
+    name: "e2e",
+    runner: "playwright",
+    folder: "apps/web",
+    include: ["e2e/**/*.spec.ts"],
+    tier: "process",
+    owner: { test: true, suite: true },
+  },
+  {
+    name: "runtime",
+    runner: "vitest",
+    folder: "packages/runtime",
+    config: "vitest.config.ts",
+    include: ["**/*.test.ts"],
+    tier: "system",
+    owner: { test: true, suite: false },
+  },
+];
+const tiered = Object.fromEntries(
+  tieredSuites.map((suite) => [suite.name, suite])
+);
+
+test("covers one stuck test, its cleanup and the suite cleanup in each runner's step limit", () => {
+  assert.equal(stepMs(tiered.db, 120_000), 1_025_000);
+  assert.equal(stepMs(tiered["boot-check"], 60_000), 665_000);
+  assert.equal(stepMs(tiered.e2e, 240_000), 1_150_000);
+});
+
+test("refuses a Vitest step limit while the cleanup of a suite without a suite owner is undecided", () => {
+  assert.throws(() => stepMs(tiered.runtime, 300_000), SuiteCleanupUndecided);
+});
+
+const dbJob = {
+  id: "test-db",
+  reserveMinutes: 5,
+  steps: [
+    { name: "Run DB tests", suite: "db", usualMs: 120_000 },
+    {
+      name: "Check boot script isolation",
+      suite: "boot-check",
+      usualMs: 60_000,
+    },
+  ],
+};
+const dbFlow = () => ({
+  jobs: {
+    "test-db": {
+      "timeout-minutes": 38,
+      steps: [
+        { run: "pnpm install --frozen-lockfile" },
+        { name: "Run DB tests", "timeout-minutes": 18 },
+        { name: "Check test exit codes", "timeout-minutes": 3 },
+        { name: "Check boot script isolation", "timeout-minutes": 12 },
+      ],
+    },
+  },
+});
+const recorded = tieredSuites.filter(
+  (suite) => suite.name !== "runtime" && suite.name !== "e2e"
+);
+
+test("finds the step and job limits that no longer follow a changed tier", () => {
+  assert.deepEqual(timeLimitProblems(dbFlow(), recorded, [dbJob]), []);
+  const changed = recorded.map((suite) =>
+    suite.name === "db" ? { ...suite, tier: "system" } : suite
+  );
+  assert.deepEqual(timeLimitProblems(dbFlow(), changed, [dbJob]), [
+    {
+      code: "STEP_LIMIT",
+      job: "test-db",
+      step: "Run DB tests",
+      expected: 28,
+      actual: 18,
+    },
+    { code: "JOB_LIMIT", job: "test-db", expected: 48, actual: 38 },
+  ]);
+});
+
+test("refuses a time limit table it cannot match to the workflow and the suites", () => {
+  const flow = dbFlow();
+  const steps = flow.jobs["test-db"].steps;
+  steps[1].name = "Run the DB tests";
+  steps.push({ name: "Prepare", "timeout-minutes": "${{ inputs.prepare }}" });
+  const untiered = {
+    ...tiered.db,
+    name: "plain",
+    tier: undefined,
+    owner: undefined,
+  };
+  const untimedStep = {
+    name: "Check test exit codes",
+    suite: "plain",
+    usualMs: 0,
+  };
+  assert.deepEqual(
+    timeLimitProblems(
+      flow,
+      [...recorded, tiered.e2e, untiered],
+      [
+        { ...dbJob, steps: [...dbJob.steps, untimedStep] },
+        { id: "test-e2e", reserveMinutes: 5, steps: [] },
+        dbJob,
+      ]
+    ),
+    [
+      { code: "STEP_MISSING", job: "test-db", step: "Run DB tests" },
+      {
+        code: "SUITE_UNTIMED",
+        job: "test-db",
+        step: "Check test exit codes",
+        suite: "plain",
+      },
+      { code: "UNREAD_LIMIT", job: "test-db", step: "Prepare" },
+      { code: "JOB_MISSING", job: "test-e2e" },
+      { code: "JOB_LISTED_TWICE", job: "test-db" },
+      { code: "SUITE_UNRECORDED", suite: "e2e" },
+    ]
+  );
+});
+
+test("refuses to derive the limit of a job whose matrix branches share it", () => {
+  const flow = dbFlow();
+  flow.jobs["test-db"].strategy = { matrix: { part: ["a", "b"] } };
+  assert.deepEqual(timeLimitProblems(flow, recorded, [dbJob]), [
+    { code: "MATRIX_JOB", job: "test-db" },
+  ]);
+});
+
 // apt는 시간 초과·연결 실패 같은 일시적인 받기 오류에만 Acquire::Retries를 쓴다. 종료 코드 100만 보고 다시 돌리지 않는다.
 test("lets apt retry transient download failures before every apt install", () => {
   const config = /Acquire::Retries "2";.*\/etc\/apt\/apt\.conf\.d\/zzz-/;

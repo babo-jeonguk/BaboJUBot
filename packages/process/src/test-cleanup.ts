@@ -35,6 +35,8 @@ export {
 } from "./resource-owner-support.ts";
 export type { Acquiring, Observation } from "./acquire-types.ts";
 export type { TieredOwner } from "./tiered-owner-support.ts";
+// 스위트 정의(scripts)가 티어 이름을 형으로 받는 입구다. 티어 값은 시험 쪽 입구(test-support)에만 둔다.
+export type { TierName } from "./test-tiers.ts";
 export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 // 소유자(`withOwner`)의 실패. vitest 밖(Playwright e2e)에서도 그 class로 견준다.
 export { TestResourceFailure } from "./resource-owner-failure.ts";
