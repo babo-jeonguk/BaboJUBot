@@ -1,0 +1,628 @@
+import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { attemptAll } from "@babojubot/contracts";
+import { expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
+import type { Release, StagedRelease } from "./acquire-types.ts";
+import { failureOf, sameAs } from "./failure-of-support.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+} from "./resource-owner-failure.ts";
+import { removeFolder } from "./remove-folder.ts";
+import type { ResourceOwner } from "./resource-owner-support.ts";
+import { StageTimeout, stagesOf } from "./stage-timeout.ts";
+import { awaitedLater } from "./test-cleanup.ts";
+import { manualClock } from "./test-support.ts";
+import { tieredRoundsOn } from "./tiered-owner.ts";
+import type { Deadline, StageDeadline } from "./within-support.ts";
+
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 이 파일의 시험이 획득을 기다리는 단계. */
+    TIERED_ACQUIRED: Record<string, never>;
+    /** 이 파일의 시험이 맡긴 일을 기다리는 단계. */
+    TIERED_STEP: Record<string, never>;
+    /** 이 파일의 시험이 도착을 기다리는 단계. */
+    TIERED_ARRIVAL: Record<string, never>;
+  }
+}
+
+const opened = () => {
+  const clock = manualClock();
+  const late = vi.fn<(failure: Error) => void>();
+  const rounds = tieredRoundsOn(clock, "quick", { lateFailure: late });
+  rounds.open();
+  return { clock, late, owner: rounds.owner, finish: rounds.finish };
+};
+
+it("fails a wait on an acquisition at its cap when the cap ends before the test's budget", async () => {
+  const { clock, owner, finish } = opened();
+  const stuck = Promise.withResolvers<string>();
+  const acquiring = owner.acquire(
+    () => stuck.promise,
+    "ends by itself",
+    "a slow start",
+    { cap: 1_000 }
+  );
+  const waiting = awaitedLater(owner.within(acquiring, "TIERED_ACQUIRED"));
+  expect(clock.scheduled()).toEqual([60_000, 1_000]);
+  clock.advance(1_000);
+  await expect(waiting).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TIERED_ACQUIRED",
+      subject: {},
+      ms: 1_000,
+    })
+  );
+  stuck.resolve("started");
+  await finish("failed");
+});
+
+it.each([
+  { spentMs: 50_000, capMs: 30_000, leftMs: 10_000 },
+  { spentMs: 30_000, capMs: 30_000, leftMs: 30_000 },
+])(
+  "leaves a wait to the test's budget when its cap is not shorter than what is left ($leftMs ms)",
+  async ({ spentMs, capMs, leftMs }) => {
+    const { clock, owner, finish } = opened();
+    clock.advance(spentMs);
+    const stuck = Promise.withResolvers<string>();
+    const acquiring = owner.acquire(
+      () => stuck.promise,
+      "ends by itself",
+      "a slow start",
+      { cap: capMs }
+    );
+    const waiting = awaitedLater(owner.within(acquiring, "TIERED_ACQUIRED"));
+    expect(clock.scheduled()).toEqual([60_000]);
+    clock.advance(leftMs);
+    await expect(waiting).rejects.toEqual(
+      failureOf(StageTimeout, { budget: "test", tier: "quick", ms: 60_000 })
+    );
+    stuck.resolve("started");
+    await finish("failed");
+  }
+);
+
+it("gives a step's value back and fails a step and an arrival wait at their caps", async () => {
+  const { clock, owner, finish } = opened();
+  expect(await owner.step("TIERED_STEP", async () => "done")).toBe("done");
+  const work = Promise.withResolvers<void>();
+  const stepping = awaitedLater(
+    owner.step("TIERED_STEP", () => work.promise, { cap: 1_000 })
+  );
+  const gate = owner.gate();
+  const arriving = awaitedLater(
+    owner.wait(gate.arrived, "TIERED_ARRIVAL", { cap: 2_000 })
+  );
+  clock.advance(1_000);
+  await expect(stepping).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TIERED_STEP",
+      ms: 1_000,
+    })
+  );
+  clock.advance(1_000);
+  await expect(arriving).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TIERED_ARRIVAL",
+      ms: 2_000,
+    })
+  );
+  work.resolve();
+  await finish("failed");
+});
+
+it("reports the failure of a step's work that fails after its cap ended the wait", async () => {
+  const { clock, owner, finish } = opened();
+  let failWork!: (failure: Error) => void;
+  const stepping = awaitedLater(
+    owner.step(
+      "TIERED_STEP",
+      () =>
+        new Promise<void>((_, reject) => {
+          failWork = reject;
+        }),
+      { cap: 1_000 }
+    )
+  );
+  clock.advance(1_000);
+  await expect(stepping).rejects.toEqual(
+    failureOf(StageTimeout, { stage: "TIERED_STEP" })
+  );
+  const late = new Error("the work failed late");
+  failWork(late);
+  await expect(finish("failed")).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      code: "UNRECEIVED_FAILURE",
+      cause: sameAs(late),
+    })
+  );
+});
+
+it("ends a step it cancelled at the cleanup without reporting the cancellation, and reports any other failure", async () => {
+  const { owner, finish } = opened();
+  const other = new Error("stopped badly");
+  const stopped =
+    (failure: (signal: AbortSignal) => unknown) => (signal: AbortSignal) =>
+      new Promise<void>((_, reject) =>
+        signal.addEventListener("abort", () => reject(failure(signal)), {
+          once: true,
+        })
+      );
+  const quiet = awaitedLater(
+    owner.step(
+      "TIERED_STEP",
+      stopped((signal) => signal.reason),
+      { cancel: { endMs: 1_000 } }
+    )
+  );
+  const loud = awaitedLater(
+    owner.step(
+      "TIERED_STEP",
+      stopped(() => other),
+      { cancel: { endMs: 1_000 } }
+    )
+  );
+  await expect(finish("passed")).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      code: "UNRECEIVED_FAILURE",
+      cause: sameAs(other),
+    })
+  );
+  await expect(quiet).rejects.toEqual(
+    failureOf(TestResourceFailure, { code: "CLOSED" })
+  );
+  await expect(loud).rejects.toEqual(sameAs(other));
+});
+
+it("refuses a wait on a value the owner did not make", async () => {
+  const { owner, finish } = opened();
+  await expect(
+    // @ts-expect-error 맨 Promise는 관찰이 아니다
+    owner.wait(Promise.resolve(), "TIERED_ARRIVAL")
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "NOT_OBSERVATION", stage: "TIERED_ARRIVAL" },
+    })
+  );
+  await finish("passed");
+});
+
+it("cancels at the cleanup only the acquisitions that declared they can be cancelled", async () => {
+  const { owner, finish } = opened();
+  const signals: AbortSignal[] = [];
+  owner.acquire(
+    (signal) => {
+      signals.push(signal);
+      return "declared";
+    },
+    "ends by itself",
+    "a cancellable start",
+    { cancel: { endMs: 1_000 } }
+  );
+  owner.acquire(
+    (signal) => {
+      signals.push(signal);
+      return "undeclared";
+    },
+    "ends by itself",
+    "a plain start"
+  );
+  await finish("passed");
+  expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+});
+
+it("still releases what it confirmed when another acquisition does not end, and keeps that failure", async () => {
+  const { clock, owner, finish } = opened();
+  const released = vi.fn<() => void>();
+  await owner.within(
+    owner.acquire(
+      async () => "server",
+      async () => {
+        released();
+      },
+      "a server"
+    ),
+    "TIERED_ACQUIRED"
+  );
+  const stuck = Promise.withResolvers<string>();
+  const stuckStart = awaitedLater(
+    owner.acquire(() => stuck.promise, "ends by itself", "a stuck start", {
+      cap: 1_000,
+    })
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  clock.advance(1_000);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "ACQUISITION_END",
+      ms: 1_000,
+    })
+  );
+  expect(released).toHaveBeenCalledOnce();
+  stuck.resolve("late");
+  expect(await stuckStart).toBe("late");
+});
+
+it("fails a release that does not end within its release cap and still runs the earlier ones", async () => {
+  const { clock, owner, finish } = opened();
+  const released = vi.fn<() => void>();
+  await owner.within(
+    owner.acquire(
+      async () => "first",
+      async () => {
+        released();
+      },
+      "the first"
+    ),
+    "TIERED_ACQUIRED"
+  );
+  const started = Promise.withResolvers<void>();
+  await owner.within(
+    owner.acquire(
+      async () => "stuck",
+      async () => {
+        started.resolve();
+        await new Promise(() => {});
+      },
+      "a stuck release",
+      { releaseCap: 1_000 }
+    ),
+    "TIERED_ACQUIRED"
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  await started.promise;
+  clock.advance(1_000);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(StageTimeout, { budget: "stage", stage: "RELEASE", ms: 1_000 })
+  );
+  expect(released).toHaveBeenCalledOnce();
+});
+
+it("releases in reverse order one after another, and runs an independent release beside that order", async () => {
+  const { owner, finish } = opened();
+  const order: string[] = [];
+  const held = Promise.withResolvers<void>();
+  const beside = Promise.withResolvers<void>();
+  const release = (name: string) => async () => {
+    order.push(name);
+  };
+  await owner.within(
+    owner.acquire(async () => "first", release("first"), "the first"),
+    "TIERED_ACQUIRED"
+  );
+  await owner.within(
+    owner.acquire(
+      async () => "second",
+      async () => {
+        await held.promise;
+        order.push("second");
+      },
+      "the second"
+    ),
+    "TIERED_ACQUIRED"
+  );
+  await owner.within(
+    owner.acquire(
+      async () => "beside",
+      async () => {
+        order.push("beside");
+        beside.resolve();
+      },
+      "the independent one",
+      { independent: true }
+    ),
+    "TIERED_ACQUIRED"
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  await beside.promise;
+  expect(order).toEqual(["beside"]);
+  held.resolve();
+  await cleaning;
+  expect(order).toEqual(["beside", "second", "first"]);
+});
+
+it("removes the folders an acquisition names together, and keeps every folder when an end is not confirmed", async () => {
+  const made = () => mkdtemp(path.join(tmpdir(), "tiered-owner-"));
+  const pair = [await made(), await made()] as const;
+  const kept = await made();
+  onTestFinished(async () => {
+    await attemptAll(
+      [...pair, kept].map((folder) => () => removeFolder(folder))
+    );
+  });
+  const removing = opened();
+  await removing.owner.within(
+    removing.owner.acquire(
+      async () => pair,
+      { removeFolders: (folders) => folders },
+      "two folders"
+    ),
+    "TIERED_ACQUIRED"
+  );
+  await removing.finish("passed");
+  expect(pair.map((folder) => existsSync(folder))).toEqual([false, false]);
+
+  const keeping = opened();
+  keeping.owner.adopt(kept);
+  const stuck = Promise.withResolvers<void>();
+  const stuckStart = awaitedLater(
+    keeping.owner.acquire(
+      () => stuck.promise,
+      "ends by itself",
+      "a program using the folder",
+      { cap: 1_000 }
+    )
+  );
+  const cleaning = awaitedLater(keeping.finish("passed"));
+  keeping.clock.advance(1_000);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(StageTimeout, { stage: "ACQUISITION_END" })
+  );
+  expect(existsSync(kept)).toBe(true);
+  stuck.resolve();
+  await stuckStart;
+});
+
+it("refuses at registration a cap above the boot stage that cannot be cancelled", async () => {
+  const { owner, finish } = opened();
+  const start = vi.fn(() => "never");
+  expect(() =>
+    owner.acquire(start, "ends by itself", "a long start", { cap: 120_001 })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "UNCANCELLABLE_CAP",
+        what: "a long start",
+        capMs: 120_001,
+      },
+    })
+  );
+  expect(start).not.toHaveBeenCalled();
+  await finish("passed");
+});
+
+it("refuses at registration what would make the cleanup longer than its limit, naming each term of that cleanup", async () => {
+  const { owner, finish } = opened();
+  const release = async () => undefined;
+  owner.acquire(() => "server", release, "a server", {
+    cap: 120_000,
+    releaseCap: 120_000,
+  });
+  const start = vi.fn(() => "client");
+  expect(() =>
+    owner.acquire(start, release, "a client", { releaseCap: 70_000 })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "a client",
+        wMs: 310_000,
+        chain: [
+          { what: "a server", term: "end confirmation", ms: 120_000 },
+          { what: "a client", term: "release", ms: 70_000 },
+          { what: "a server", term: "release", ms: 120_000 },
+        ],
+      },
+    })
+  );
+  expect(start).not.toHaveBeenCalled();
+  await finish("passed");
+});
+
+it("counts the longest independent release instead of the ordered ones when it is longer", async () => {
+  const { owner, finish } = opened();
+  const release = async () => undefined;
+  owner.acquire(() => "watcher", release, "a watcher", {
+    releaseCap: 250_000,
+    independent: true,
+  });
+  owner.acquire(() => "server", release, "a server");
+  expect(() =>
+    owner.acquire(() => "log", { whenEnded: release }, "a log")
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "a log",
+        wMs: 310_000,
+        chain: [
+          { what: "a watcher", term: "end confirmation", ms: 30_000 },
+          { what: "a watcher", term: "independent release", ms: 250_000 },
+          { what: "a log", term: "release after the end", ms: 30_000 },
+        ],
+      },
+    })
+  );
+  await finish("passed");
+});
+
+it("refuses a wait whose cap is longer than the test's budget without starting the work", async () => {
+  const { owner, finish } = opened();
+  const work = vi.fn(async () => undefined);
+  await expect(
+    owner.step("TIERED_STEP", work, { cap: 60_001 })
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CAP_OVER_BUDGET",
+        stage: "TIERED_STEP",
+        capMs: 60_001,
+        tier: "quick",
+        budgetMs: 60_000,
+      },
+    })
+  );
+  expect(work).not.toHaveBeenCalled();
+  await finish("passed");
+});
+
+it("waits for an acquisition before ending it only up to its cap", async () => {
+  const { clock, owner, finish } = opened();
+  const stuck = Promise.withResolvers<string>();
+  const acquiring = awaitedLater(
+    owner.acquire(
+      () => stuck.promise,
+      async () => undefined,
+      "a slow server",
+      {
+        cap: 1_000,
+      }
+    )
+  );
+  const ending = awaitedLater(owner.end(acquiring));
+  clock.advance(1_000);
+  await expect(ending).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "ACQUISITION_BEFORE_END",
+      ms: 1_000,
+    })
+  );
+  stuck.resolve("server");
+  await acquiring;
+  await finish("failed");
+});
+
+it("does not throw again at the end the budget failure a waiting stage already gave the test", async () => {
+  const { clock, owner, finish } = opened();
+  const gate = owner.gate();
+  const arriving = awaitedLater(
+    owner.wait(gate.arrived, "TIERED_ARRIVAL", { cap: 60_000 })
+  );
+  clock.advance(60_000);
+  await expect(arriving).rejects.toEqual(
+    failureOf(StageTimeout, { budget: "test" })
+  );
+  await finish("failed");
+});
+
+it.each(["passed", "failed"])(
+  "throws the budget failure at the end of a test that %s after its budget ran out outside any stage",
+  async (status) => {
+    const { clock, finish } = opened();
+    clock.advance(60_000);
+    await expect(finish(status)).rejects.toEqual(
+      failureOf(StageTimeout, {
+        budget: "test",
+        tier: "quick",
+        ms: 60_000,
+        waiting: [],
+        inProgress: [],
+      })
+    );
+  }
+);
+
+it("throws the budget failure at the end of a test that caught it in a stage and passed anyway", async () => {
+  const { clock, owner, finish } = opened();
+  const gate = owner.gate();
+  const arriving = awaitedLater(
+    owner.wait(gate.arrived, "TIERED_ARRIVAL", { cap: 60_000 })
+  );
+  clock.advance(60_000);
+  const caught = await arriving.then(
+    () => undefined,
+    (failure: unknown) => failure
+  );
+  await expect(finish("passed")).rejects.toEqual(sameAs(caught));
+});
+
+it("fails on a body result its value table does not know, after running the cleanup", async () => {
+  const { owner, finish } = opened();
+  const released = vi.fn<() => void>();
+  await owner.within(
+    owner.acquire(
+      async () => "server",
+      async () => {
+        released();
+      },
+      "a server"
+    ),
+    "TIERED_ACQUIRED"
+  );
+  await expect(finish("unheard of")).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "RUNNER_STATE", state: "status", actual: "unheard of" },
+    })
+  );
+  expect(released).toHaveBeenCalledOnce();
+});
+
+it("names what the test was waiting for and every acquisition still in progress when its budget runs out", async () => {
+  const { clock, owner, finish } = opened();
+  const stuck = Promise.withResolvers<string>();
+  const waited = owner.acquire(
+    () => stuck.promise,
+    "ends by itself",
+    "the waited start",
+    { cap: 60_000 }
+  );
+  const others = awaitedLater(
+    Promise.all(
+      Array.from({ length: 20 }, (_, at) =>
+        owner.acquire(() => stuck.promise, "ends by itself", `start ${at}`)
+      )
+    )
+  );
+  const waiting = awaitedLater(owner.within(waited, "TIERED_ACQUIRED"));
+  clock.advance(60_000);
+  const failure = await waiting.then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  if (!(failure instanceof StageTimeout)) throw failure;
+  expect(stagesOf(failure)).toEqual({
+    waiting: [{ code: "TIERED_ACQUIRED", progress: "none" }],
+    inProgress: [
+      { kind: "acquisition", stage: "TIERED_ACQUIRED", cancelled: false },
+      ...Array.from({ length: 20 }, () => ({
+        kind: "acquisition",
+        stage: undefined,
+        cancelled: false,
+      })),
+    ],
+  });
+  stuck.resolve("started");
+  await others;
+  await finish("failed");
+});
+
+it("listens for an observed event only until the wait for it ends or the round closes", async () => {
+  const { owner, finish } = opened();
+  const target = new EventEmitter();
+  const ready = owner.observe(target, "ready", {
+    until: (args) => args[0] === "yes",
+  });
+  owner.observe(target, "other");
+  expect(target.listenerCount("ready")).toBe(1);
+  const waiting = awaitedLater(owner.wait(ready, "TIERED_ARRIVAL"));
+  target.emit("ready", "no");
+  target.emit("ready", "yes");
+  expect(await waiting).toEqual(["yes"]);
+  expect(target.listenerCount("ready")).toBe(0);
+  expect(target.listenerCount("other")).toBe(1);
+  await finish("passed");
+  expect(target.listenerCount("other")).toBe(0);
+});
+
+it("keeps the old and the tiered shapes apart in their types", async () => {
+  const { owner, finish } = opened();
+  const oldRelease = async (_value: string, deadline: Deadline) =>
+    deadline.within(Promise.resolve(), "a stage");
+  const stagedRelease = async (_value: string, deadline: StageDeadline) =>
+    deadline.within(Promise.resolve(), "TIERED_STEP");
+  expectTypeOf(oldRelease).not.toExtend<StagedRelease<string>>();
+  expectTypeOf(stagedRelease).not.toExtend<Release<string>>();
+  expectTypeOf(owner).not.toExtend<Pick<ResourceOwner, "within">>();
+  expectTypeOf(owner.gate().arrived).not.toExtend<() => unknown>();
+  await finish("passed");
+});
