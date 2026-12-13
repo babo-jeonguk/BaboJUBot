@@ -290,30 +290,27 @@ export function tieredRoundsOn(
     const owning = core.open();
     const body = bodies.get(owning);
     if (!body) throw new TestResourceFailure({ code: "CLOSED" });
-    const limitMs =
+    const named = what === undefined ? {} : { what };
+    // 기한이 지난 뒤 부른 기다림은 일을 시작하지 않고 지난 기한의 실패를 받는다.
+    if (body.passed())
+      await body.deadline.within(Promise.resolve(), stage, named);
+    const outcome = () =>
+      work().then(
+        (value) => ({ ended: true as const, value }),
+        (failure: unknown) => ({ ended: false as const, failure })
+      );
+    const ended = await body.deadline.within(
       capMs !== undefined && capMs < body.deadline.remainingMs()
-        ? capMs
-        : undefined;
-    const outcome = await body.deadline.within(
-      limited(
-        work().then(
-          (value) => ({ ended: true as const, value }),
-          (failure: unknown) => ({ ended: false as const, failure })
-        ),
-        limitMs,
-        () => stageTimeout(stage, limitMs ?? 0, what, owning)
-      ),
+        ? withinOn(clock, outcome(), capMs, () =>
+            stageTimeout(stage, capMs, what, owning)
+          )
+        : outcome(),
       stage,
-      what === undefined ? {} : { what }
+      named
     );
-    if (!outcome.ended) throw outcome.failure;
-    return outcome.value;
+    if (!ended.ended) throw ended.failure;
+    return ended.value;
   }
-  const limited = <T>(
-    promise: Promise<T>,
-    ms: number | undefined,
-    expired: () => Error
-  ) => (ms === undefined ? promise : withinOn(clock, promise, ms, expired));
   /** 획득을 기다리는 동안 그 획득의 진단에 기다리는 단계를 적는다. */
   const acquiredWait = <T>(
     entry: OwnerEntry,
@@ -612,6 +609,15 @@ export function tieredRoundsOn(
      */
     finish: (status: string): Promise<void> => {
       const owning = core.current();
+      // 닫힌 회차를 또 닫으면 지난 시험의 실패가 이 시험에 다시 붙는다.
+      if (owning.closed)
+        return Promise.reject(
+          new TestResourceMisuse({
+            code: "RUNNER_STATE",
+            state: "round",
+            actual: "closed",
+          })
+        );
       const body = bodies.get(owning);
       body?.close();
       const ended = Object.hasOwn(bodyEnds, status)

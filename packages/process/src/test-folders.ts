@@ -62,13 +62,14 @@ function tieredFolders(tier: TierName) {
   const runnerMs = runnerTestMs(tier);
   vi.setConfig({ testTimeout: runnerMs, hookTimeout: runnerMs });
   beforeEach(({ task }) => {
+    // 거절한 시험의 회차도 열어 둔다: 그 시험의 afterEach가 이 회차를 닫는다.
+    rounds.open();
     // 이 소유자보다 먼저 선언한 시험과 자기 시한을 준 시험은 러너 시한이 티어 시한과 다르다.
     const refused = runnerTimeoutRefused(runnerMs, task.timeout);
     if (refused) {
       task.meta.testRound = roundRecord(tier, runnerMs, refused);
       throw refused;
     }
-    rounds.open();
   });
   // 정리는 시험 칸과 따로 정리 상한의 칸에서 돈다.
   afterEach(async ({ task }) => {
