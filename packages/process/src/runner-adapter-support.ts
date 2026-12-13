@@ -42,6 +42,17 @@ const identified = (failure: unknown): string => {
   return failure instanceof Error ? failure.name : typeof failure;
 };
 
+/** 러너가 시험에 준 시한이 티어의 러너 시한과 다르면 그 거절. 다르면 본문 기한이 러너 시한보다 먼저 선다는 보장이 없다. */
+export const runnerTimeoutRefused = (runnerMs: number, actual: unknown) =>
+  actual === runnerMs
+    ? undefined
+    : new TestResourceMisuse({
+        code: "RUNNER_STATE",
+        state: "timeout",
+        expectedMs: runnerMs,
+        actual: String(actual),
+      });
+
 export function roundRecord(
   tier: TierName,
   runnerMs: number,

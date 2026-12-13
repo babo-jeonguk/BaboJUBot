@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, onTestFinished, vi } from "vitest";
-import { TestResourceMisuse } from "./resource-owner-failure.ts";
 import {
   defaultStopTimeoutMs,
   realConfirmation,
@@ -10,6 +9,7 @@ import {
 } from "./resource-owner-support.ts";
 import {
   roundRecord,
+  runnerTimeoutRefused,
   tieredRounds,
   type RoundRecord,
   type TieredOwner,
@@ -62,16 +62,11 @@ function tieredFolders(tier: TierName) {
   const runnerMs = runnerTestMs(tier);
   vi.setConfig({ testTimeout: runnerMs, hookTimeout: runnerMs });
   beforeEach(({ task }) => {
-    // 러너 시한이 티어 시한과 다르면(이 소유자보다 먼저 선언한 시험, 자기 시한을 준 시험) 본문 기한이 러너 시한보다 먼저 선다는 보장이 없다.
-    if (task.timeout !== runnerMs) {
-      const failure = new TestResourceMisuse({
-        code: "RUNNER_STATE",
-        state: "timeout",
-        expectedMs: runnerMs,
-        actual: String(task.timeout),
-      });
-      task.meta.testRound = roundRecord(tier, runnerMs, failure);
-      throw failure;
+    // 이 소유자보다 먼저 선언한 시험과 자기 시한을 준 시험은 러너 시한이 티어 시한과 다르다.
+    const refused = runnerTimeoutRefused(runnerMs, task.timeout);
+    if (refused) {
+      task.meta.testRound = roundRecord(tier, runnerMs, refused);
+      throw refused;
     }
     rounds.open();
   });
