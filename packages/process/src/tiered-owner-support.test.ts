@@ -678,3 +678,103 @@ it("fails a step called after the test's budget ran out without starting its wor
   expect(work).not.toHaveBeenCalled();
   await finish("failed");
 });
+
+it("fails a release after the end that does not end within its release cap", async () => {
+  const { clock, owner, finish } = opened();
+  const started = Promise.withResolvers<void>();
+  await owner.within(
+    owner.acquire(
+      async () => "ended",
+      {
+        whenEnded: async () => {
+          started.resolve();
+          await new Promise(() => {});
+        },
+      },
+      "a stuck release after the end",
+      { releaseCap: 1_000 }
+    ),
+    "TIERED_ACQUIRED"
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  await started.promise;
+  clock.advance(1_000);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "RELEASE_AFTER_END",
+      ms: 1_000,
+    })
+  );
+});
+
+it("fails a judgement of a failed start that does not end within its release cap", async () => {
+  const { clock, owner, finish } = opened();
+  const judging = Promise.withResolvers<void>();
+  const startFailure = new Error("did not start");
+  const refused = owner.acquire(
+    async () => {
+      throw startFailure;
+    },
+    "ends by itself",
+    "a refused start",
+    {
+      releaseCap: 1_000,
+      failedStart: async () => {
+        judging.resolve();
+        await new Promise(() => {});
+      },
+    }
+  );
+  await owner.rejection(refused, "TIERED_ACQUIRED");
+  const cleaning = awaitedLater(finish("passed"));
+  await judging.promise;
+  clock.advance(1_000);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "a refused start",
+        after: "start",
+      },
+      cause: failureOf(AggregateError, {
+        errors: [
+          sameAs(startFailure),
+          failureOf(StageTimeout, {
+            budget: "stage",
+            stage: "JUDGEMENT",
+            ms: 1_000,
+          }),
+        ],
+      }),
+    })
+  );
+});
+
+it("fails a wait whose acquisition ends before the observed arrival", async () => {
+  const { owner, finish } = opened();
+  await expect(
+    owner.wait(owner.gate().arrived, "TIERED_ARRIVAL", {
+      unless: owner.acquire(async () => "ended", "ends by itself", "work"),
+    })
+  ).rejects.toEqual(
+    failureOf(TestResourceFailure, {
+      detail: { code: "ENDED_BEFORE_ARRIVAL", what: "TIERED_ARRIVAL" },
+    })
+  );
+  await finish("failed");
+});
+
+it("hears an event target only until the wait for its event ends", async () => {
+  const { owner, finish } = opened();
+  const target = new EventTarget();
+  const until = vi.fn((event: Event) => event.type === "ready");
+  const ready = owner.observe(target, "ready", { until });
+  const waiting = awaitedLater(owner.wait(ready, "TIERED_ARRIVAL"));
+  const sent = new Event("ready");
+  target.dispatchEvent(sent);
+  expect(await waiting).toBe(sent);
+  target.dispatchEvent(new Event("ready"));
+  expect(until).toHaveBeenCalledOnce();
+  await finish("passed");
+});

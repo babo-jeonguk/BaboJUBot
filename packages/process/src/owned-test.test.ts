@@ -84,12 +84,7 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
         name: "stays outside any stage past its tier",
         cause: {
           ...passed,
-          stages: {
-            waiting: [],
-            inProgress: [
-              { kind: "acquisition", stage: undefined, cancelled: false },
-            ],
-          },
+          stages: { waiting: [], inProgress: [] },
         },
       },
       {
