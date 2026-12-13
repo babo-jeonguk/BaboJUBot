@@ -155,12 +155,26 @@ export function settledWithin<T extends readonly unknown[] | []>(
 }
 
 /**
- * 시험이 가려야 하는 단계에 도움이 주는 식별 값(`code`)의 목록. 키만 code이고 값은 쓰지 않는다. 이 패키지의 도움은 여기에 적고, 다른
- * 패키지의 도움은 선언 병합(`declare module "@babojubot/process/test-support"`)으로 더한다.
+ * 시험이 가려야 하는 단계의 식별 값(`code`)과, 그 단계의 시한 실패가 싣는 구조 필드(`subject`)의 형. 이 패키지의 단계는 여기에 적고,
+ * 다른 패키지의 단계는 선언 병합(`declare module "@babojubot/process/test-support"`)으로 더한다.
  */
 export interface StageCodes {
   /** `acquireClosable`의 놓기가 닫힘을 기다리는 단계. */
-  CLOSABLE_CLOSE: true;
+  CLOSABLE_CLOSE: Record<string, never>;
+  /** 정리가 진행 중인 획득의 끝을 확인하는 단계. */
+  ACQUISITION_END: Record<string, never>;
+  /** 본문이 끝을 청한 획득이 먼저 얻어지기를 기다리는 단계. */
+  ACQUISITION_BEFORE_END: Record<string, never>;
+  /** 주입한 시계로 재는 소유자의 정리 전체를 실제 시간으로 끊는 백스톱. */
+  CLEANUP_REAL_BACKSTOP: Record<string, never>;
+  /** 얻은 자원의 놓기. */
+  RELEASE: Record<string, never>;
+  /** 시작이 거절된 획득의 끝을 판정하는 단계. */
+  JUDGEMENT: Record<string, never>;
+  /** 끝난 획득이 남긴 것을 놓는 단계. */
+  RELEASE_AFTER_END: Record<string, never>;
+  /** 폴더 하나를 지우는 단계. */
+  FOLDER_REMOVE: { folder: string };
 }
 
 export type StageCode = keyof StageCodes;

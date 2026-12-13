@@ -2,14 +2,22 @@
 
 export type FailureKind = abstract new (...args: never[]) => Error;
 
-/** 글(`name`·`message`·`stack`)은 비교하지 않는다. 값은 그 class의 형이라 필드 이름이나 형이 바뀌면 형 검사가 알린다. */
+/** 글(`name`·`message`·`stack`, 글의 앞부분 `summary`)은 비교하지 않는다. 값은 그 class의 형이라 필드 이름이나 형이 바뀌면 형 검사가 알린다. */
 export type FailureFields<K extends FailureKind> = {
   [
-    P in Exclude<keyof InstanceType<K>, "name" | "message" | "stack">
+    P in Exclude<
+      keyof InstanceType<K>,
+      "name" | "message" | "stack" | "summary"
+    >
   ]?: InstanceType<K>[P];
 };
 
-const textFields: readonly PropertyKey[] = ["name", "message", "stack"];
+const textFields: readonly PropertyKey[] = [
+  "name",
+  "message",
+  "stack",
+  "summary",
+];
 
 /** 받은 값이 그 class(`kind`)의 실패이고, 적은 필드마다 자기 필드로 그 값을 담는다(`equals`). 적지 않은 필드는 보지 않는다. */
 export function isFailureOf(

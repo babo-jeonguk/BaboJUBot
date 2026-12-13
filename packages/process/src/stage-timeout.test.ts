@@ -96,8 +96,10 @@ it("keeps the text out of the fields a test can compare", () => {
     ms: 1,
     what: "a release",
   });
-  // @ts-expect-error: 글(`what`)은 필드가 아니다.
-  expect(failure).toEqual(failureOf(StageTimeout, { what: "a release" }));
+  expect(failure).not.toEqual(
+    // @ts-expect-error: 글(`what`)은 필드가 아니다.
+    failureOf(StageTimeout, { what: "a release" })
+  );
   expect(failure).not.toEqual(
     // @ts-expect-error: 글(`summary`)은 비교할 수 있는 필드가 아니다.
     failureOf(StageTimeout, { summary: "RELEASE (a release) did not end" })

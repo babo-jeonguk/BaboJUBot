@@ -67,7 +67,7 @@ import { outerMarginMs, type Deadline } from "@babojubot/process/test-support";
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 시험 DB의 연결을 닫는 단계. 진행(`doing`)은 제품 client가 알린 닫기의 상태다. */
-    DATABASE_CLOSE: true;
+    DATABASE_CLOSE: Record<string, never>;
   }
 }
 

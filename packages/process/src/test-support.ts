@@ -37,6 +37,13 @@ export {
 } from "./within-support.ts";
 
 export {
+  StageTimeout,
+  stagesOf,
+  type InProgress,
+  type StageTimeoutDetail,
+  type WaitingCoded,
+} from "./stage-timeout.ts";
+export {
   bodyTierMs,
   cleanupLimitMs,
   diagnosticLimits,
