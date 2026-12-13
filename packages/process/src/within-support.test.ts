@@ -56,12 +56,17 @@ it("leaves a deadline that passed with no stage waiting undelivered until a late
 
 it("reports a stage that fails after the deadline passed as a late failure", async () => {
   const { clock, late, deadline } = opened();
-  const stage = Promise.withResolvers<never>();
-  const waiting = deadline.deadline.within(stage.promise, "a step");
+  let failStage!: (failure: Error) => void;
+  const waiting = deadline.deadline.within(
+    new Promise<never>((_, reject) => {
+      failStage = reject;
+    }),
+    "a step"
+  );
   clock.advance(100);
   await expect(waiting).rejects.toEqual(failureOf(Passed, {}));
   const failure = new Error("the step failed");
-  stage.reject(failure);
+  failStage(failure);
   await vi.waitFor(() => expect(late).toHaveBeenCalledTimes(1));
   expect(late.mock.calls[0]?.[0]).toEqual(
     failureOf(LateStageFailure, { cause: sameAs(failure) })
@@ -95,8 +100,10 @@ it("gives staged waits their code and optional text", async () => {
       { code: "JUDGEMENT" },
     ],
   });
-  await expect(first).rejects.toEqual(expected);
-  await expect(second).rejects.toEqual(expected);
+  await Promise.all([
+    expect(first).rejects.toEqual(expected),
+    expect(second).rejects.toEqual(expected),
+  ]);
   expectTypeOf(deadline.deadline.within)
     .parameter(1)
     .toEqualTypeOf<StageCode>();
