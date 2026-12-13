@@ -9,13 +9,9 @@ import type { TierName } from "./test-tiers.ts";
 import { tieredRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock } from "./within-support.ts";
 
-export type { TieredOwner } from "./tiered-owner-support.ts";
-
 /** 티어 하나의 소유자를 실제 단조 시계로 만든다. 어댑터가 시험마다 회차를 열고(`open`) 러너가 준 본문의 끝 값으로 닫는다(`finish`). */
-export const tieredRounds = (
-  tier: TierName,
-  options?: { lateFailure?: (failure: Error) => void }
-) => tieredRoundsOn(realMonotonicClock, tier, options);
+export const tieredRounds = (tier: TierName) =>
+  tieredRoundsOn(realMonotonicClock, tier);
 
 /** 회차가 낸 실패를 다른 프로세스로 옮기는 기록(vitest 보고서의 `meta`, Playwright annotation, node:test 실패의 원인). */
 export type RoundRecord = {

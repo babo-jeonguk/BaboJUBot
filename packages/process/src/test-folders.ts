@@ -12,9 +12,9 @@ import {
   runnerTimeoutRefused,
   tieredRounds,
   type RoundRecord,
-  type TieredOwner,
 } from "./runner-adapter-support.ts";
 import { ownerCleanupMs, runnerTestMs, type TierName } from "./test-tiers.ts";
+import type { TieredOwner } from "./tiered-owner-support.ts";
 import { realWithin } from "./within-support.ts";
 import { withinOn, type Timers } from "./within.ts";
 

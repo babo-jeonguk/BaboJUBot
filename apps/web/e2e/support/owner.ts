@@ -1,6 +1,7 @@
-import { test as base } from "@playwright/test";
+import { test as base, type TestInfo } from "@playwright/test";
 import { combinedFailure } from "@babojubot/contracts";
 import {
+  TestResourceFailure,
   withOwner,
   type ResourceOwner,
   type TieredOwner,
@@ -37,16 +38,16 @@ export const test = base.extend<{ owner: ResourceOwner }>({
  */
 export function tieredTest(tier: TierName) {
   const runnerMs = runnerTestMs(tier);
-  return base.extend<{
-    owner: TieredOwner;
-    tieredRound: ReturnType<typeof tieredRounds>;
-  }>({
+  // 회차는 시험 본문이 받는 fixture 값으로 넘기지 않는다: 본문이 회차를 직접 여닫으면 티어와 러너 시한이 어긋난다.
+  const rounds = new WeakMap<TestInfo, ReturnType<typeof tieredRounds>>();
+  return base.extend<{ owner: TieredOwner; tieredRound: void }>({
     tieredRound: [
       async ({}, use, testInfo) => {
+        const round = tieredRounds(tier);
         testInfo.setTimeout(runnerMs);
-        const rounds = tieredRounds(tier);
-        rounds.open();
-        await use(rounds);
+        round.open();
+        rounds.set(testInfo, round);
+        await use();
       },
       { auto: true },
     ],
@@ -54,10 +55,13 @@ export function tieredTest(tier: TierName) {
     owner: [
       async ({ page, tieredRound }, use, testInfo) => {
         void page;
-        await use(tieredRound.owner);
+        void tieredRound;
+        const round = rounds.get(testInfo);
+        if (!round) throw new TestResourceFailure({ code: "CLOSED" });
+        await use(round.owner);
         const refused = runnerTimeoutRefused(runnerMs, testInfo.timeout);
         const [cleanup] = await Promise.allSettled([
-          tieredRound.finish(String(testInfo.status)),
+          round.finish(String(testInfo.status)),
         ]);
         const failures = [
           ...(refused ? [refused] : []),
