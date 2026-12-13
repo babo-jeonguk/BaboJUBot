@@ -652,3 +652,29 @@ it("refuses to open a round while the last one is still open", async () => {
   );
   await rounds.finish("passed");
 });
+
+it("refuses to close a round that is not open, without giving the last round's failure again", async () => {
+  const clock = manualClock();
+  const rounds = tieredRoundsOn(clock, "quick");
+  const notOpen = failureOf(TestResourceMisuse, {
+    detail: { code: "RUNNER_STATE", state: "round", actual: "closed" },
+  });
+  await expect(rounds.finish("passed")).rejects.toEqual(notOpen);
+  rounds.open();
+  clock.advance(60_000);
+  await expect(rounds.finish("passed")).rejects.toEqual(
+    failureOf(StageTimeout, { budget: "test", tier: "quick", ms: 60_000 })
+  );
+  await expect(rounds.finish("passed")).rejects.toEqual(notOpen);
+});
+
+it("fails a step called after the test's budget ran out without starting its work", async () => {
+  const { clock, owner, finish } = opened();
+  clock.advance(60_000);
+  const work = vi.fn(async () => undefined);
+  await expect(owner.step("TIERED_STEP", work)).rejects.toEqual(
+    failureOf(StageTimeout, { budget: "test", tier: "quick", ms: 60_000 })
+  );
+  expect(work).not.toHaveBeenCalled();
+  await finish("failed");
+});

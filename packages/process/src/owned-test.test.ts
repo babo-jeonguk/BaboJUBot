@@ -1,8 +1,12 @@
 import { run } from "node:test";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { failureOf } from "./failure-of-support.ts";
+import { ownedTestOn } from "./owned-test-support.ts";
+import { TestResourceMisuse } from "./resource-owner-failure.ts";
 import { stagesOf, type StageTimeout } from "./stage-timeout.ts";
 import { testFolders } from "./test-folders.ts";
+import { manualClock } from "./test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
 
 declare module "./within-support.ts" {
@@ -95,4 +99,20 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
       },
     ],
   });
+});
+
+it("refuses a tier the tier module does not have before declaring the node:test test", () => {
+  expect(() =>
+    ownedTestOn(
+      manualClock(),
+      "never declared",
+      // @ts-expect-error 형을 우회한 티어 이름
+      "unheard of",
+      async () => undefined
+    )
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "UNKNOWN_TIER", tier: "unheard of" },
+    })
+  );
 });
