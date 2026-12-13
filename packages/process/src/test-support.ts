@@ -48,7 +48,7 @@ export {
   cleanupLimitMs,
   diagnosticLimits,
   nodeTestMs,
-  ownerFixtureMs,
+  ownerCleanupMs,
   runnerTestMs,
   stageTierMs,
   type TierName,

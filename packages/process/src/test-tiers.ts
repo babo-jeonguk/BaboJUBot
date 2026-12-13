@@ -30,5 +30,5 @@ export const runnerTestMs = (tier: TierName) =>
 export const nodeTestMs = (tier: TierName) =>
   bodyTierMs[tier] + cleanupLimitMs + outerMarginMs;
 
-/** Playwright 소유자 fixture의 자기 칸: 시험 칸과 따로 정리 상한을 덮는다. */
-export const ownerFixtureMs = cleanupLimitMs + outerMarginMs;
+/** 시험의 정리가 도는 러너 칸(vitest 소유자의 afterEach, Playwright 소유자 fixture의 자기 칸): 시험 칸과 따로 정리 상한을 덮는다. */
+export const ownerCleanupMs = cleanupLimitMs + outerMarginMs;

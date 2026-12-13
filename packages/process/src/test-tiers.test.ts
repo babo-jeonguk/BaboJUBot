@@ -5,7 +5,7 @@ import {
   diagnosticLimits,
   nodeTestMs,
   outerMarginMs,
-  ownerFixtureMs,
+  ownerCleanupMs,
   runnerTestMs,
   stageTierMs,
   type TierName,
@@ -44,7 +44,7 @@ it("gives a node:test timeout the cleanup limit and a margin after the body tier
     expect(bodyTierMs[tier] + cleanupLimitMs).toBeLessThan(nodeTestMs(tier));
 });
 
-it("gives a Playwright owner fixture its own slot of the cleanup limit and a margin", () => {
-  expect(ownerFixtureMs).toBe(305_000);
-  expect(cleanupLimitMs).toBeLessThan(ownerFixtureMs);
+it("gives the owner's cleanup its own runner slot of the cleanup limit and a margin", () => {
+  expect(ownerCleanupMs).toBe(305_000);
+  expect(cleanupLimitMs).toBeLessThan(ownerCleanupMs);
 });
