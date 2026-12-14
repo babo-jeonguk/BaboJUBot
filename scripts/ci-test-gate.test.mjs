@@ -1322,6 +1322,7 @@ test("refuses a tiered suite that runs more than once in a job however its runs 
     steps,
   });
   const listedTwice = [{ ...filesStep, suites: ["files", "files"] }];
+  const aliased = { name: "Run files tests again", run: filesRun };
   const cases = [
     {
       what: "two recorded steps",
@@ -1331,7 +1332,7 @@ test("refuses a tiered suite that runs more than once in a job however its runs 
     },
     {
       what: "a recorded and an unrecorded step",
-      unrecorded: { name: "Run files tests again", run: filesRun },
+      unrecorded: [{ name: "Run files tests again", run: filesRun }],
       problems: [twice(["Run files tests", "Run files tests again"])],
     },
     {
@@ -1347,10 +1348,21 @@ test("refuses a tiered suite that runs more than once in a job however its runs 
     },
     {
       what: "two unrecorded steps of a job missing from the step table",
-      unrecorded: { name: "Run files tests again", run: filesRun },
+      unrecorded: [{ name: "Run files tests again", run: filesRun }],
       untabled: true,
       problems: [
         twice(["Run files tests", "Run files tests again"]),
+        { code: "SUITE_STEP_UNKNOWN", job: "test-files", suite: "files" },
+        { code: "SUITE_UNRECORDED", suite: "files" },
+      ],
+    },
+    {
+      what: "one aliased step that appears twice in a job missing from the step table",
+      runs: { "Run files tests": "pnpm install" },
+      unrecorded: [aliased, aliased],
+      untabled: true,
+      problems: [
+        twice(["Run files tests again", "Run files tests again"]),
         { code: "SUITE_STEP_UNKNOWN", job: "test-files", suite: "files" },
         { code: "SUITE_UNRECORDED", suite: "files" },
       ],
@@ -1384,7 +1396,7 @@ test("refuses a tiered suite that runs more than once in a job however its runs 
     steps = [filesStep],
     runs = {},
     packages = runtimePackages,
-    unrecorded,
+    unrecorded = [],
     untabled = false,
     problems,
   } of cases) {
@@ -1394,8 +1406,9 @@ test("refuses a tiered suite that runs more than once in a job however its runs 
       runsByStep: { "Run files tests": filesRun, ...runs },
       listsByJob: { "test-files": "files" },
     });
-    if (unrecorded !== undefined)
-      fixtureValue(flow.jobs["test-files"], "files job").steps.push(unrecorded);
+    fixtureValue(flow.jobs["test-files"], "files job").steps.push(
+      ...unrecorded
+    );
     assert.deepEqual(
       timeLimitProblems(flow, [filesSuite], untabled ? [] : [job], packages),
       problems,
