@@ -1,31 +1,58 @@
 import { ChildProcess, execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { launchTree, prepareSupervisor, runTree } from "./launch.ts";
 import {
   acquireLifelines,
-  lifelineWaitMs,
-  type LifelineWatch,
+  type TieredLifelineWatch,
 } from "./lifeline-support.ts";
 import { supervisorProtocol } from "./supervisor.ts";
-import {
-  acquireRun,
-  childCommandMs,
-  folderMakeMs,
-  lifelineHolder,
-} from "./test-cleanup.ts";
+import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
+import { stageTierMs } from "./test-tiers.ts";
 import {
   outerMarginMs,
   preparingProcessMs,
   treeRunEndMs,
   treeStopMs,
 } from "./tree-limits-support.ts";
-import { reportedPid, within } from "./test-support.ts";
+import { reportedPid } from "./test-support.ts";
+
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 시험이 실행할 스크립트를 둘 폴더를 만드는 단계. */
+    LAUNCH_FOLDER: Record<string, never>;
+    /** 놓기에서 트리를 끄고 끝나기를 기다리는 단계. */
+    LAUNCH_TREE_RELEASE: Record<string, never>;
+    /** 본문이 트리를 끄고 끝나기를 기다리는 단계. */
+    LAUNCH_TREE_STOP: Record<string, never>;
+    /** 트리가 시작을 알리기까지. */
+    LAUNCH_TREE_STARTED: Record<string, never>;
+    /** 트리의 대표가 끝나기까지. */
+    LAUNCH_TREE_EXITED: Record<string, never>;
+    /** 시험이 실행할 스크립트를 쓰는 단계. */
+    LAUNCH_SCRIPT_WRITE: Record<string, never>;
+    /** 스크립트에 실행 권한을 주는 단계. */
+    LAUNCH_SCRIPT_MODE: Record<string, never>;
+    /** 프로그램의 표준 출력이 닫히기까지. */
+    LAUNCH_STDOUT_CLOSE: Record<string, never>;
+    /** 프로그램의 표준 오류가 닫히기까지. */
+    LAUNCH_STDERR_CLOSE: Record<string, never>;
+    /** 실행 시도의 표식 파일을 읽는 단계. */
+    LAUNCH_MARKER_READ: Record<string, never>;
+    /** 프로그램이 남긴 번호 파일을 읽는 단계. */
+    LAUNCH_PID_READ: Record<string, never>;
+    /** 정리에서 감독 실행기를 다시 준비하는 단계. */
+    LAUNCH_SUPERVISOR_RESTORE: Record<string, never>;
+    /** 감독 실행기의 끝 확인 답을 기다리는 단계. */
+    LAUNCH_SUPERVISOR_CONFIRM: Record<string, never>;
+    /** runTree 실행이 끝나기를 기다리는 단계. */
+    LAUNCH_TREE_RUN_END: Record<string, never>;
+  }
+}
 
 const windows = process.platform === "win32";
 const launchModule = JSON.stringify(
@@ -33,36 +60,24 @@ const launchModule = JSON.stringify(
 );
 /** runTree 시험이 실행에 주는 상한 가운데 가장 긴 것. */
 const treeRunLimitMs = 10_000;
-const treeRunMs = treeRunLimitMs + treeRunEndMs;
+const owner = testFolders({ tier: "process" });
 /**
- * 놓기와 진행 중인 실행의 확인은 제품 단계 상한의 합(`treeStopMs`, `treeRunEndMs`)보다 긴 기한을 받는다: 짧으면 제대로 끝날 끄기를 정리가 먼저 시한으로 실패시킨다.
- * runTree 시험의 본문은 실행을 `treeRunMs`로 기다리므로 진행 중인 실행의 끝 확인도 그 값을 덮는다.
+ * `separately`가 동기 자식으로 띄우는 프로세스의 상한: 자식 안의 정상 길(`preparingProcessMs`)에
+ * 자식 node가 뜨는 몫(`outerMarginMs`)을 더한다. 러너 시한이 아니라 동기 자식의 제품 옵션 `timeout`이다.
  */
-const each = testFolders(afterEach, {
-  stopTimeoutMs: Math.max(treeRunEndMs + outerMarginMs, treeRunMs),
-});
-/** 본문에서 트리를 끄는 시험의 러너 시한: 본문의 기다림 하나 가운데 가장 긴 트리 끄기(`treeStopMs`)보다 길다. */
-const treeStopTestMs = treeStopMs + outerMarginMs;
-/** 실행기를 준비하는 프로세스를 따로 띄우는 시험(`separately`)의 상한과 그 시험의 러너 시한. 동기 호출의 상한이 그 시험의 기다림이다. */
 const separatelyMs = preparingProcessMs + outerMarginMs;
-const separatelyTestMs = separatelyMs + outerMarginMs;
-/**
- * 표식 시험의 러너 시한: 대표의 연결 기다림(`lifelineWaitMs`)과 프로세스 둘의 표식 읽기(macOS는 `ps` 한 번씩, `childCommandMs`), 여유.
- */
-const markerTestMs = lifelineWaitMs + 2 * childCommandMs + outerMarginMs;
-let lifelines: LifelineWatch;
+let lifelines: TieredLifelineWatch;
 let dataDir = "";
 
 // lifelines는 시험마다 그 시험의 소유자가 얻는다: 스위트 범위 소유자를 두지 않는다(스위트 정의의 `owner.suite`).
 beforeEach(async () => {
-  lifelines = await acquireLifelines(each);
+  lifelines = await acquireLifelines(owner);
 });
 // 시험 스크립트 폴더는 시험마다 그 시험의 트리 소유자가 만든다. 트리를 끈 것을 확인한 뒤에만 지운다.
 beforeEach(async () => {
-  dataDir = await each.within(
-    each.make("babojubot-launch-"),
-    folderMakeMs,
-    "the launch script folder was not made"
+  dataDir = await owner.within(
+    owner.make("babojubot-launch-"),
+    "LAUNCH_FOLDER"
   );
 });
 
@@ -84,7 +99,7 @@ function carriesLease(pid: number, lease: string): boolean {
   const listing = execFileSync(
     "ps",
     ["-E", "-ww", "-o", "command=", "-p", String(pid)],
-    { encoding: "utf8", timeout: childCommandMs, killSignal: "SIGKILL" }
+    { encoding: "utf8", timeout: stageTierMs.step, killSignal: "SIGKILL" }
   );
   return new RegExp(
     `(^|\\s)BABOJUBOT_PROCESS_LEASE(_\\d+)?=${lease}(\\s|$)`
@@ -94,10 +109,11 @@ let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
 
 function ownedTree(options: Parameters<typeof launchTree>[0]) {
-  return each.acquire(
+  return owner.acquire(
     () => launchTree(options),
-    (tree, deadline) => deadline.within(tree.stop(), "the tree to stop"),
-    "a launched tree"
+    (tree, deadline) => deadline.within(tree.stop(), "LAUNCH_TREE_RELEASE"),
+    "a launched tree",
+    { releaseCap: treeStopMs }
   );
 }
 
@@ -112,111 +128,102 @@ function launch(script: string) {
 }
 
 describe("launchTree", () => {
-  it(
-    "stops the leader and a child that ignores SIGTERM",
-    async () => {
-      const leader = unique("leader");
-      const stubborn = unique("stubborn");
-      const tree = launch(
-        `${lifelines.hold(leader)} ${child(stubborn, '{ stdio: "ignore" }', ignoreTerm)} ${keep}`
-      );
-      expect(
-        await within(tree.started, 30_000, "the tree did not report its start")
-      ).toEqual({ kind: "running" });
-      await lifelines.connected(leader);
-      await lifelines.connected(stubborn);
-      await tree.stop();
-      await lifelines.closed(leader);
-      await lifelines.closed(stubborn);
-    },
-    treeStopTestMs
-  );
+  it("stops the leader and a child that ignores SIGTERM", async () => {
+    const leader = unique("leader");
+    const stubborn = unique("stubborn");
+    const tree = launch(
+      `${lifelines.hold(leader)} ${child(stubborn, '{ stdio: "ignore" }', ignoreTerm)} ${keep}`
+    );
+    expect(await owner.step("LAUNCH_TREE_STARTED", () => tree.started)).toEqual(
+      { kind: "running" }
+    );
+    await lifelines.connected(leader);
+    await lifelines.connected(stubborn);
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopMs,
+    });
+    await lifelines.closed(leader);
+    await lifelines.closed(stubborn);
+  });
 
-  it(
-    "stops a child that left for a new session",
-    async () => {
-      const leader = unique("leader");
-      const moved = unique("moved");
-      const tree = launch(
-        `${lifelines.hold(leader)} ${child(moved, '{ stdio: "ignore", detached: true }', ignoreTerm)} ${keep}`
-      );
-      await lifelines.connected(moved);
-      await tree.stop();
-      await lifelines.closed(leader);
-      await lifelines.closed(moved);
-    },
-    treeStopTestMs
-  );
+  it("stops a child that left for a new session", async () => {
+    const leader = unique("leader");
+    const moved = unique("moved");
+    const tree = launch(
+      `${lifelines.hold(leader)} ${child(moved, '{ stdio: "ignore", detached: true }', ignoreTerm)} ${keep}`
+    );
+    await lifelines.connected(moved);
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopMs,
+    });
+    await lifelines.closed(leader);
+    await lifelines.closed(moved);
+  });
 
   // 대표가 먼저 끝나도 그 자손은 stop()까지 돈다(모든 시스템이 같다). Windows에서 대표가 끝나며 남긴 자손도 stop()이 끈다.
   // Windows의 Node.js는 detached가 아닌 자식을 자기가 끝날 때 함께 끄므로, 대표보다 오래 남는 자식은 detached로 만든다.
-  it(
-    "keeps what a leader left until stop, then stops it",
-    async () => {
-      const left = unique("left");
-      const tree = launch(
-        `${child(left, '{ stdio: "ignore", detached: true }')} setTimeout(() => process.exit(3), 200);`
-      );
-      await lifelines.connected(left);
-      expect(
-        await within(tree.exited, 10_000, "the leader did not exit by itself")
-      ).toMatchObject({ code: 3 });
-      expect(lifelines.open(left)).toBe(true);
-      await tree.stop();
-      await lifelines.closed(left);
-    },
-    treeStopTestMs
-  );
+  it("keeps what a leader left until stop, then stops it", async () => {
+    const left = unique("left");
+    const tree = launch(
+      `${child(left, '{ stdio: "ignore", detached: true }')} setTimeout(() => process.exit(3), 200);`
+    );
+    await lifelines.connected(left);
+    expect(
+      await owner.step("LAUNCH_TREE_EXITED", () => tree.exited)
+    ).toMatchObject({ code: 3 });
+    expect(lifelines.open(left)).toBe(true);
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopMs,
+    });
+    await lifelines.closed(left);
+  });
 
-  it(
-    "ends only the leader on killLeader, and the rest on stop",
-    async () => {
-      const leader = unique("leader");
-      const left = unique("left");
-      const tree = launch(
-        `${lifelines.hold(leader)} ${child(left, '{ stdio: "ignore", detached: true }')} ${keep}`
-      );
-      await lifelines.connected(leader);
-      await lifelines.connected(left);
-      tree.killLeader();
-      await within(tree.exited, 10_000, "the killed leader did not exit");
-      await lifelines.closed(leader);
-      expect(lifelines.open(left)).toBe(true);
-      await tree.stop();
-      await lifelines.closed(left);
-    },
-    treeStopTestMs
-  );
+  it("ends only the leader on killLeader, and the rest on stop", async () => {
+    const leader = unique("leader");
+    const left = unique("left");
+    const tree = launch(
+      `${lifelines.hold(leader)} ${child(left, '{ stdio: "ignore", detached: true }')} ${keep}`
+    );
+    await lifelines.connected(leader);
+    await lifelines.connected(left);
+    tree.killLeader();
+    await owner.step("LAUNCH_TREE_EXITED", () => tree.exited);
+    await lifelines.closed(leader);
+    expect(lifelines.open(left)).toBe(true);
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopMs,
+    });
+    await lifelines.closed(left);
+  });
 
-  it(
-    "leaves other trees running",
-    async () => {
-      const ours = unique("ours");
-      const theirs = unique("theirs");
-      const tree = launch(
-        `${child(ours, '{ stdio: "ignore", detached: true }')} ${keep}`
-      );
-      const other = launch(
-        `${child(theirs, '{ stdio: "ignore", detached: true }')} ${keep}`
-      );
-      await lifelines.connected(ours);
-      await lifelines.connected(theirs);
-      await tree.stop();
-      await lifelines.closed(ours);
-      expect(lifelines.open(theirs)).toBe(true);
-      await other.stop();
-      await lifelines.closed(theirs);
-    },
-    treeStopTestMs
-  );
+  it("leaves other trees running", async () => {
+    const ours = unique("ours");
+    const theirs = unique("theirs");
+    const tree = launch(
+      `${child(ours, '{ stdio: "ignore", detached: true }')} ${keep}`
+    );
+    const other = launch(
+      `${child(theirs, '{ stdio: "ignore", detached: true }')} ${keep}`
+    );
+    await lifelines.connected(ours);
+    await lifelines.connected(theirs);
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopMs,
+    });
+    await lifelines.closed(ours);
+    expect(lifelines.open(theirs)).toBe(true);
+    await owner.step("LAUNCH_TREE_STOP", () => other.stop(), {
+      cap: treeStopMs,
+    });
+    await lifelines.closed(theirs);
+  });
 
   // 트리 안에서 다시 띄운 트리(작업자가 돌리는 시험 등)가 새 세션·새 묶음으로 나가도, 바깥 트리의 stop()이 닿는다.
-  it(
-    "stops a tree started inside it",
-    async () => {
-      const inner = unique("inner");
-      const script = path.join(dataDir, `${inner}.mjs`);
-      await writeFile(
+  it("stops a tree started inside it", async () => {
+    const inner = unique("inner");
+    const script = path.join(dataDir, `${inner}.mjs`);
+    await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+      writeFile(
         script,
         `import { launchTree, prepareSupervisor } from ${launchModule};
        const supervisor = await prepareSupervisor();
@@ -229,20 +236,21 @@ describe("launchTree", () => {
          stdio: ["ignore", "ignore", "ignore"],
        });
        setInterval(() => {}, 1000);`
-      );
-      const tree = ownedTree({
-        command: [process.execPath, script],
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-        stdio: ["ignore", "ignore", "ignore"],
-      });
-      await lifelines.connected(inner, 30_000);
-      await tree.stop();
-      await lifelines.closed(inner);
-    },
-    treeStopTestMs
-  );
+      )
+    );
+    const tree = ownedTree({
+      command: [process.execPath, script],
+      args: [],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    await lifelines.connected(inner);
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopMs,
+    });
+    await lifelines.closed(inner);
+  });
 
   it("reports a program that cannot start, and stops at once", async () => {
     const tree = ownedTree({
@@ -254,23 +262,24 @@ describe("launchTree", () => {
     });
     // 시작 오류는 Node.js의 spawn과 같은 이름(ENOENT)으로 남는다. 실행기가 띄우지 못한 프로그램도 마찬가지다.
     expect(
-      await within(tree.started, 30_000, "the tree did not report its start")
+      await owner.step("LAUNCH_TREE_STARTED", () => tree.started)
     ).toMatchObject({
       kind: "failed",
       error: expect.objectContaining({ code: "ENOENT" }),
     });
-    await tree.stop();
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopMs,
+    });
   });
 
   // 서버가 강제로 끝나면 제어 통로가 끊기고 감독 실행기가 자기 트리를 끄고 끝을 확인한다(다음 시작의 복구에 맡기지 않는다).
   // 서버는 이 시험이 띄운 트리의 대표이고, killLeader로 서버만 강제로 끝낸다.
-  it(
-    "stops the tree when the process that launched it is killed",
-    async () => {
-      const leader = unique("leader");
-      const stubborn = unique("stubborn");
-      const script = path.join(dataDir, `${leader}.mjs`);
-      await writeFile(
+  it("stops the tree when the process that launched it is killed", async () => {
+    const leader = unique("leader");
+    const stubborn = unique("stubborn");
+    const script = path.join(dataDir, `${leader}.mjs`);
+    await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+      writeFile(
         script,
         `import { launchTree, prepareSupervisor } from ${launchModule};
        const supervisor = await prepareSupervisor();
@@ -283,23 +292,22 @@ describe("launchTree", () => {
          stdio: ["ignore", "ignore", "ignore"],
        });
        setInterval(() => {}, 1000);`
-      );
-      const server = ownedTree({
-        command: [process.execPath, script],
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-        stdio: ["ignore", "ignore", 2],
-      });
-      await lifelines.connected(leader, 30_000);
-      await lifelines.connected(stubborn);
-      server.killLeader();
-      await within(server.exited, 10_000, "the killed leader did not exit");
-      await lifelines.closed(leader);
-      await lifelines.closed(stubborn);
-    },
-    treeStopTestMs
-  );
+      )
+    );
+    const server = ownedTree({
+      command: [process.execPath, script],
+      args: [],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      stdio: ["ignore", "ignore", 2],
+    });
+    await lifelines.connected(leader);
+    await lifelines.connected(stubborn);
+    server.killLeader();
+    await owner.step("LAUNCH_TREE_EXITED", () => server.exited);
+    await lifelines.closed(leader);
+    await lifelines.closed(stubborn);
+  });
 
   // 서버가 죽으면 서버 쪽 정리는 돌지 못한다. 트리 밖으로 나가 이 실행 시도의 표식만 지닌 프로그램도 감독 실행기가 표식으로 찾아 끈다.
   it.skipIf(windows)(
@@ -311,9 +319,10 @@ describe("launchTree", () => {
       const script = path.join(dataDir, `${leader}.mjs`);
       // 대표의 표식 가운데 번호가 가장 큰 것이 이 실행 시도의 것이다(앞 번호는 바깥 트리, 여기서는 서버를 띄운 트리의 것).
       const writeOwnMarker = `{ const marks = Object.entries(process.env).filter(([name]) => /^BABOJUBOT_PROCESS_LEASE(_\\d+)?$/.test(name)).sort(([a], [b]) => Number(a.split("_").at(-1)) - Number(b.split("_").at(-1)) || a.length - b.length); process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(markerFile)}, marks.at(-1)[1]); }`;
-      await writeFile(
-        script,
-        `import { launchTree, prepareSupervisor } from ${launchModule};
+      await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+        writeFile(
+          script,
+          `import { launchTree, prepareSupervisor } from ${launchModule};
          const supervisor = await prepareSupervisor();
          if (!supervisor.ok) throw new Error(supervisor.reason);
          launchTree({
@@ -324,6 +333,7 @@ describe("launchTree", () => {
            stdio: ["ignore", "ignore", "ignore"],
          });
          setInterval(() => {}, 1000);`
+        )
       );
       const server = ownedTree({
         command: [process.execPath, script],
@@ -332,9 +342,11 @@ describe("launchTree", () => {
         env: { PATH: process.env.PATH },
         stdio: ["ignore", "ignore", 2],
       });
-      await lifelines.connected(leader, 30_000);
-      const marker = await readFile(markerFile, "utf8");
-      each.ownChild(() =>
+      await lifelines.connected(leader);
+      const marker = await owner.step("LAUNCH_MARKER_READ", () =>
+        readFile(markerFile, "utf8")
+      );
+      owner.ownChild(() =>
         spawn(
           process.execPath,
           ["-e", `${lifelines.hold(outside)} ${ignoreTerm} ${keep}`],
@@ -347,77 +359,64 @@ describe("launchTree", () => {
       );
       await lifelines.connected(outside);
       server.killLeader();
-      await within(server.exited, 10_000, "the killed leader did not exit");
+      await owner.step("LAUNCH_TREE_EXITED", () => server.exited);
       await lifelines.closed(leader);
-      await lifelines.closed(outside, 30_000);
-    },
-    treeStopTestMs
+      await lifelines.closed(outside);
+    }
   );
 
   // 실행기 자신은 표식을 지니지 않는다: 그래야 표식 정리가 트리를 끄는 중인 실행기에 신호를 보내지 않는다. Windows는 표식 정리가 없다.
-  it.skipIf(windows)(
-    "keeps the run's marker off its supervisor",
-    async () => {
-      const leader = unique("leader");
-      const pidFile = path.join(dataDir, `${leader}.pid`);
-      const tree = launch(
-        `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${lifelines.hold(leader)} ${keep}`
-      );
-      await lifelines.connected(leader);
-      const marked = (pid: number) => carriesLease(pid, tree.lease);
-      expect(
-        marked(
-          reportedPid(
-            await readFile(pidFile, "utf8"),
-            `the pid file of ${leader}`
-          )
+  it.skipIf(windows)("keeps the run's marker off its supervisor", async () => {
+    const leader = unique("leader");
+    const pidFile = path.join(dataDir, `${leader}.pid`);
+    const tree = launch(
+      `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${lifelines.hold(leader)} ${keep}`
+    );
+    await lifelines.connected(leader);
+    const marked = (pid: number) => carriesLease(pid, tree.lease);
+    expect(
+      marked(
+        reportedPid(
+          await owner.step("LAUNCH_PID_READ", () => readFile(pidFile, "utf8")),
+          `the pid file of ${leader}`
         )
-      ).toBe(true);
-      expect(marked(tree.pid!)).toBe(false);
-    },
-    markerTestMs
-  );
+      )
+    ).toBe(true);
+    expect(marked(tree.pid!)).toBe(false);
+  });
 
   // 실행기는 물려준 표준 입력·출력·오류의 자기 사본을 쥐지 않으므로 프로그램이 끝나면 실행기가 살아 있어도 출력이 닫힌다. 닫힘을 시간으로 기다리지 않는다.
-  it(
-    "closes the output when the program ends, while its supervisor still runs",
-    async () => {
-      const tree = ownedTree({
-        command: [
-          process.execPath,
-          "-e",
-          `process.stdout.write("tail"); process.stderr.write("err");`,
-        ],
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      const out: Buffer[] = [];
-      const err: Buffer[] = [];
-      tree.stdout!.on("data", (chunk: Buffer) => out.push(chunk));
-      tree.stderr!.on("data", (chunk: Buffer) => err.push(chunk));
-      await Promise.all([
-        within(
-          once(tree.stdout!, "close"),
-          10_000,
-          "the program's stdout did not close"
-        ),
-        within(
-          once(tree.stderr!, "close"),
-          10_000,
-          "the program's stderr did not close"
-        ),
-      ]);
-      expect(Buffer.concat(out).toString()).toBe("tail");
-      expect(Buffer.concat(err).toString()).toBe("err");
-      expect(
-        await within(tree.exited, 10_000, "the leader did not exit by itself")
-      ).toMatchObject({ code: 0 });
-      await tree.stop();
-    },
-    treeStopTestMs
-  );
+  it("closes the output when the program ends, while its supervisor still runs", async () => {
+    const tree = ownedTree({
+      command: [
+        process.execPath,
+        "-e",
+        `process.stdout.write("tail"); process.stderr.write("err");`,
+      ],
+      args: [],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    tree.stdout!.on("data", (chunk: Buffer) => out.push(chunk));
+    tree.stderr!.on("data", (chunk: Buffer) => err.push(chunk));
+    const stdoutClosed = owner.observe(tree.stdout!, "close");
+    const stderrClosed = owner.observe(tree.stderr!, "close");
+    await Promise.all([
+      owner.wait(stdoutClosed, "LAUNCH_STDOUT_CLOSE"),
+      owner.wait(stderrClosed, "LAUNCH_STDERR_CLOSE"),
+    ]);
+    expect(Buffer.concat(out).toString()).toBe("tail");
+    expect(Buffer.concat(err).toString()).toBe("err");
+    expect(
+      await owner.step("LAUNCH_TREE_EXITED", () => tree.exited)
+    ).toMatchObject({ code: 0 });
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopMs,
+    });
+  });
 });
 
 /** 감독 실행기 준비는 프로세스 전체의 상태라, 준비하지 않았거나 다른 실행기를 준비한 프로세스는 따로 띄워 본다. */
@@ -439,41 +438,33 @@ const tryLaunch = `try {
 }`;
 
 describe("launchTree without a supervisor", () => {
-  it(
-    "refuses to start when no supervisor was prepared",
-    () => {
-      expect(
-        separately(`import { launchTree } from ${launchModule};
+  it("refuses to start when no supervisor was prepared", () => {
+    expect(
+      separately(`import { launchTree } from ${launchModule};
         ${tryLaunch}`)
-      ).toEqual([
-        "TreeLaunchRefused: 감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다. 이유: the supervisor was not prepared in this process (prepareSupervisor)",
-      ]);
-    },
-    separatelyTestMs
-  );
+    ).toEqual([
+      "TreeLaunchRefused: 감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다. 이유: the supervisor was not prepared in this process (prepareSupervisor)",
+    ]);
+  });
 
   // 실행기 파일이 없으면(빌드하지 않음, 설치에서 빠짐) 준비는 던지지 않고 그 이유를 돌려주며, 실행은 그 이유로 거절한다.
-  it(
-    "names a supervisor program that is not there, and refuses with that reason",
-    () => {
-      const missing = path.join(dataDir, "no-such-supervisor");
-      const [prepared, launched] = separately(
-        `import { launchTree, prepareSupervisor } from ${launchModule};
+  it("names a supervisor program that is not there, and refuses with that reason", () => {
+    const missing = path.join(dataDir, "no-such-supervisor");
+    const [prepared, launched] = separately(
+      `import { launchTree, prepareSupervisor } from ${launchModule};
        console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(missing)} })));
        ${tryLaunch}`
-      );
-      expect(JSON.parse(prepared!)).toEqual({
-        ok: false,
-        reason: expect.stringContaining(
-          `the supervisor program was not found at ${missing}`
-        ),
-      });
-      expect(launched).toMatch(
-        /^TreeLaunchRefused: 감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다\. 이유: the supervisor program was not found at /
-      );
-    },
-    separatelyTestMs
-  );
+    );
+    expect(JSON.parse(prepared!)).toEqual({
+      ok: false,
+      reason: expect.stringContaining(
+        `the supervisor program was not found at ${missing}`
+      ),
+    });
+    expect(launched).toMatch(
+      /^TreeLaunchRefused: 감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다\. 이유: the supervisor program was not found at /
+    );
+  });
 
   /**
    * 가짜 실행기가 제어 통로에 쓰는 셸 명령. 약속 판 3부터는 메시지 하나가 netstring 하나다(`[길이]:[내용],`), 그 전에는 한 줄이다.
@@ -485,8 +476,10 @@ describe("launchTree without a supervisor", () => {
   /** 셸 스크립트로 만든 가짜 실행기. 넷째 핸들(제어 통로)에 쓰고 읽는다. */
   async function fakeSupervisor(name: string, body: string) {
     const file = path.join(dataDir, name);
-    await writeFile(file, `#!/bin/sh\n${body}`);
-    await chmod(file, 0o755);
+    await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+      writeFile(file, `#!/bin/sh\n${body}`)
+    );
+    await owner.step("LAUNCH_SCRIPT_MODE", () => chmod(file, 0o755));
     return file;
   }
   /** `sleep`처럼 번호만 남기면 그 번호가 아직 그 프로그램인지 볼 수단이 없어, 번호를 남긴 뒤 연결을 쥐는 Node 프로그램을 띄운다. */
@@ -495,9 +488,11 @@ describe("launchTree without a supervisor", () => {
     const pidFile = path.join(dataDir, `${name}.pid`);
     const file = path.join(dataDir, `${name}.cjs`);
     const held = lifelineHolder(lifelines, name, pidFile);
-    await writeFile(file, `${held.code} ${keep}`);
+    await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+      writeFile(file, `${held.code} ${keep}`)
+    );
     // 시험이 동기 실행(`separately`)으로 막혀 있는 동안 온 연결은 그 뒤에야 처리된다. 정리는 먼저 연결을 기다린다(`lifelineHolder`).
-    each.own((deadline) => held.end(deadline), "the shell holder");
+    owner.own((deadline) => held.end(deadline), "the shell holder");
     const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
     return `${quote(process.execPath)} ${quote(file)}`;
   }
@@ -518,8 +513,7 @@ describe("launchTree without a supervisor", () => {
         ok: false,
         reason: expect.stringContaining("broke the protocol"),
       });
-    },
-    separatelyTestMs
+    }
   );
 
   // 잘못 만든 실행기가 제어 통로를 자손에게 넘기고 끝나 통로가 닫히지 않아도 준비는 시한 안에 원인과 함께 실패한다.
@@ -536,8 +530,7 @@ describe("launchTree without a supervisor", () => {
         ok: false,
         reason: expect.stringMatching(/within \d+ ms/),
       });
-    },
-    separatelyTestMs
+    }
   );
 
   // 강제 종료 신호가 닿지 않게 막아 끝을 확인하지 못하게 한다: "시한 초과"와 "끝 확인 실패"를 둘 다 알려야 한다.
@@ -551,41 +544,47 @@ describe("launchTree without a supervisor", () => {
         "stuck-supervisor",
         `${say(`babojubot-supervisor ${supervisorProtocol} -`)}\n${child} &\nexec ${supervisor}\n`
       );
-      each.own(async (deadline) => {
-        vi.restoreAllMocks();
-        expect(
-          await deadline.within(
-            prepareSupervisor(),
-            "the supervisor to prepare"
-          )
-        ).toMatchObject({ ok: true });
-      }, "restoring the child kill");
+      owner.acquire(
+        () => undefined,
+        async (_made, deadline) => {
+          vi.restoreAllMocks();
+          expect(
+            await deadline.within(
+              prepareSupervisor(),
+              "LAUNCH_SUPERVISOR_RESTORE"
+            )
+          ).toMatchObject({ ok: true });
+        },
+        "restoring the child kill",
+        { releaseCap: preparingProcessMs }
+      );
       vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(() => true);
-      expect(await prepareSupervisor({ file })).toEqual({
+      expect(
+        await owner.step(
+          "LAUNCH_SUPERVISOR_CONFIRM",
+          () => prepareSupervisor({ file }),
+          { cap: preparingProcessMs }
+        )
+      ).toEqual({
         ok: false,
         reason: expect.stringMatching(
           /did not finish within \d+ ms.*could not be confirmed/s
         ),
       });
-    },
-    treeStopTestMs
+    }
   );
 
   // 물려받은 표식을 그대로 넘기면 새 실행 시도의 표식이 빠진 채 프로그램이 돌아 표식 정리가 그 자손을 놓친다.
-  it(
-    "refuses to pass on an inherited marker that this product did not make",
-    () => {
-      const lines = separately(
-        `import { launchTree, prepareSupervisor } from ${launchModule};
+  it("refuses to pass on an inherited marker that this product did not make", () => {
+    const lines = separately(
+      `import { launchTree, prepareSupervisor } from ${launchModule};
        const supervisor = await prepareSupervisor();
        if (!supervisor.ok) throw new Error(supervisor.reason);
        ${tryLaunch}`,
-        { ...process.env, BABOJUBOT_PROCESS_LEASE: "outer\nstart" }
-      );
-      expect(lines.at(-1)).toMatch(/^TreeLaunchRefused: 실행 시도의 표식이 /);
-    },
-    separatelyTestMs
-  );
+      { ...process.env, BABOJUBOT_PROCESS_LEASE: "outer\nstart" }
+    );
+    expect(lines.at(-1)).toMatch(/^TreeLaunchRefused: 실행 시도의 표식이 /);
+  });
 
   // 다른 판의 실행기(예전에 빌드한 것, 다른 판의 패키지)는 약속이 달라 쓰지 않는다. 실행기가 첫 줄로 알리는 약속 판으로 가린다.
   // 그 판만 알리는 가짜 실행기는 셸 스크립트로 만든다(Windows에는 넷째 핸들에 쓰는 셸 스크립트가 없다).
@@ -593,11 +592,13 @@ describe("launchTree without a supervisor", () => {
     "refuses a supervisor that speaks another protocol",
     async () => {
       const other = path.join(dataDir, "other-supervisor");
-      await writeFile(
-        other,
-        `#!/bin/sh\necho "babojubot-supervisor 99" >&3\nexec cat <&3 >/dev/null\n`
+      await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+        writeFile(
+          other,
+          `#!/bin/sh\necho "babojubot-supervisor 99" >&3\nexec cat <&3 >/dev/null\n`
+        )
       );
-      await chmod(other, 0o755);
+      await owner.step("LAUNCH_SCRIPT_MODE", () => chmod(other, 0o755));
       const [prepared, launched] = separately(
         `import { launchTree, prepareSupervisor } from ${launchModule};
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(other)} })));
@@ -608,8 +609,7 @@ describe("launchTree without a supervisor", () => {
         reason: expect.stringContaining("speaks protocol 99"),
       });
       expect(launched).toMatch(/speaks protocol 99/);
-    },
-    separatelyTestMs
+    }
   );
 
   // 같은 판 4라도 첫 메시지에 시작 시각 칸이 없는 실행기는 기록이 시작 시각 없이 남지 않게 준비에서 거절한다.
@@ -618,11 +618,13 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const old = path.join(dataDir, "old-supervisor");
       const hello = `babojubot-supervisor ${supervisorProtocol}`;
-      await writeFile(
-        old,
-        `#!/bin/sh\nprintf '%s' ${JSON.stringify(`${Buffer.byteLength(hello)}:${hello},`)} >&3\nexec cat <&3 >/dev/null\n`
+      await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+        writeFile(
+          old,
+          `#!/bin/sh\nprintf '%s' ${JSON.stringify(`${Buffer.byteLength(hello)}:${hello},`)} >&3\nexec cat <&3 >/dev/null\n`
+        )
       );
-      await chmod(old, 0o755);
+      await owner.step("LAUNCH_SCRIPT_MODE", () => chmod(old, 0o755));
       const [prepared, launched] = separately(
         `import { launchTree, prepareSupervisor } from ${launchModule};
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(old)} })));
@@ -635,21 +637,17 @@ describe("launchTree without a supervisor", () => {
         ),
       });
       expect(launched).toMatch(/does not report its start/);
-    },
-    separatelyTestMs
+    }
   );
 });
 
 describe("runTree", () => {
-  /** 실행을 기다리는 시험의 러너 시한: 실행 하나 + 남긴 프로그램이 끝나기를 기다리는 `closed`(`lifelineWaitMs`) `closedWaits`번 + 여유. */
-  const runTestMs = (closedWaits: number) =>
-    treeRunMs + closedWaits * lifelineWaitMs + outerMarginMs;
-  // 실행은 시험의 소유자가 얻고, 본문은 그 끝 확인이 덮는 이름 값(`treeRunMs`)으로 기다린다. 본문이 먼저 실패하면 정리가 실행을 끄고
+  // 실행은 시험의 소유자가 얻고, 본문은 그 끝 확인이 덮는 `treeRunEndMs`로 기다린다. 본문이 먼저 실패하면 정리가 실행을 끄고
   // 그 끝을 확인한다. runTree 자신의 계약 시험이라 `ownedTreeRun`(실패를 던지는 공용 입구) 대신 원시 입구로 날 결과(`stopped` 등)를 본다.
   const run = (script: string, limitMs = treeRunLimitMs) =>
-    each.within(
+    owner.within(
       acquireRun(
-        each,
+        owner,
         (signal) =>
           runTree({
             command: [process.execPath, "-e", script],
@@ -661,53 +659,39 @@ describe("runTree", () => {
             maxOutputBytes: 1024,
             overflow: "stop",
           }),
-        "a tree run"
+        "a tree run",
+        { cap: treeRunEndMs, endMs: treeRunEndMs }
       ),
-      treeRunMs,
-      "the tree run did not end"
+      "LAUNCH_TREE_RUN_END"
     );
 
   // 대표는 남길 자식이 연결을 쥔 것을 그 자식의 신호로 본 뒤에 끝난다: 시간으로 기다리면 느린 실행기에서 자식이 연결하기 전에 트리 끄기로 끝난다.
-  it(
-    "returns the output and exit code, and stops what the program left",
-    async () => {
-      const left = unique("left");
-      const held = `${lifelines.hold(left, 'process.stdout.write("held\\n");')} ${keep}`;
-      const result = await run(
-        `const c = process.getBuiltinModule("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(held)}], { stdio: ["ignore", "pipe", "ignore"] }); c.stdout.once("data", () => process.stdout.write("done", () => process.exit(4)));`
-      );
-      expect(result).toMatchObject({ started: true, code: 4 });
-      expect(result.started && result.stdout.toString()).toBe("done");
-      await lifelines.closed(left);
-    },
-    runTestMs(1)
-  );
+  it("returns the output and exit code, and stops what the program left", async () => {
+    const left = unique("left");
+    const held = `${lifelines.hold(left, 'process.stdout.write("held\\n");')} ${keep}`;
+    const result = await run(
+      `const c = process.getBuiltinModule("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(held)}], { stdio: ["ignore", "pipe", "ignore"] }); c.stdout.once("data", () => process.stdout.write("done", () => process.exit(4)));`
+    );
+    expect(result).toMatchObject({ started: true, code: 4 });
+    expect(result.started && result.stdout.toString()).toBe("done");
+    await lifelines.closed(left);
+  });
 
-  it(
-    "stops the tree at its limit",
-    async () => {
-      const leader = unique("leader");
-      const stubborn = unique("stubborn");
-      const result = await run(
-        `${lifelines.hold(leader)} ${child(stubborn, '{ stdio: "ignore", detached: true }', ignoreTerm)} ${ignoreTerm} ${keep}`,
-        2_000
-      );
-      expect(result).toMatchObject({ started: true, stopped: "limit" });
-      await lifelines.closed(leader);
-      await lifelines.closed(stubborn);
-    },
-    runTestMs(2)
-  );
+  it("stops the tree at its limit", async () => {
+    const leader = unique("leader");
+    const stubborn = unique("stubborn");
+    const result = await run(
+      `${lifelines.hold(leader)} ${child(stubborn, '{ stdio: "ignore", detached: true }', ignoreTerm)} ${ignoreTerm} ${keep}`,
+      2_000
+    );
+    expect(result).toMatchObject({ started: true, stopped: "limit" });
+    await lifelines.closed(leader);
+    await lifelines.closed(stubborn);
+  });
 
-  it(
-    "stops the tree when the output goes over its limit",
-    async () => {
-      const result = await run(
-        `process.stdout.write("x".repeat(4096)); ${keep}`
-      );
-      expect(result).toMatchObject({ started: true, stopped: "output" });
-      expect(result.started && result.stdout.length).toBe(1024);
-    },
-    runTestMs(0)
-  );
+  it("stops the tree when the output goes over its limit", async () => {
+    const result = await run(`process.stdout.write("x".repeat(4096)); ${keep}`);
+    expect(result).toMatchObject({ started: true, stopped: "output" });
+    expect(result.started && result.stdout.length).toBe(1024);
+  });
 });
