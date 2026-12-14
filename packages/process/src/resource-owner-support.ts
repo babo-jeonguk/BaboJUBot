@@ -1,3 +1,4 @@
+import type { TieredOwner } from "./tiered-owner-support.ts";
 import type { ChildProcess } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -908,9 +909,20 @@ export async function ownedStep<T>(
   );
 }
 
-/** 그 시험의 첫 획득보다 먼저 부른다: 정리는 늦게 얻은 것부터 놓으므로 서버를 끈 뒤에 되돌려, 끄는 서버가 바뀐 메서드를 그대로 본다. */
+/**
+ * 그 시험의 첫 획득보다 먼저 부른다: 정리는 늦게 얻은 것부터 놓으므로 서버를 끈 뒤에 되돌려, 끄는 서버가 바뀐 메서드를 그대로 본다.
+ * @untiered
+ */
 export function ownedSpy<S extends { mockRestore(): void }>(
   owner: Pick<ResourceOwner, "own">,
+  spy: () => S
+): S;
+export function ownedSpy<S extends { mockRestore(): void }>(
+  owner: Pick<TieredOwner, "own">,
+  spy: () => S
+): S;
+export function ownedSpy<S extends { mockRestore(): void }>(
+  owner: Pick<ResourceOwner, "own"> | Pick<TieredOwner, "own">,
   spy: () => S
 ): S {
   // 되돌리기는 엿보기를 만들기 전에 맡긴다. 만들기가 던지면 되돌릴 것이 없다.
