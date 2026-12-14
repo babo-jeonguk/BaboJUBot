@@ -2,12 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  attemptAll,
-  attemptEach,
-  combinedFailure,
-  settled,
-} from "@babojubot/contracts";
+import { attemptEach, combinedFailure, settled } from "@babojubot/contracts";
 import { callAttribution } from "./call-arming-support.ts";
 import { folderMakeMs, removeFolderWithin } from "./test-cleanup.ts";
 import type { Clock } from "./clock.ts";
@@ -139,7 +134,8 @@ export type OwnerEntry = {
 /** `cancelReason`: 이 회차가 멈춘 획득에 준 사유. 그 사유로 거절한 끝만 정상 끝이다. */
 export type OwnerRound = {
   closed: boolean;
-  cleaning?: Promise<void>;
+  /** 정리가 낸 실패들. 정리는 던지지 않고 이것으로 끝난다. */
+  cleaning?: Promise<unknown[]>;
   entries: OwnerEntry[];
   armings: (() => void)[];
   progress: Set<Progress>;
@@ -358,16 +354,21 @@ export function ownerCore(
       throw new TestResourceMisuse({ code: "NO_RELEASE", what: entry.what });
     return entry;
   };
-  const close = async () => {
+  /** 회차를 닫고 정리를 돌려 그 실패들을 돌려준다. 앞 실행의 실패는 그것을 부른 쪽이 받고, 다시 부른 쪽은 그 끝만 기다린다. */
+  const cleanUp = async (): Promise<unknown[]> => {
     const ending = round;
     if (!ending.cleaning) {
       ending.cleaning = clean(ending);
       return ending.cleaning;
     }
-    // 앞 실행의 실패는 그것을 부른 쪽이 받는다. 다시 부른 쪽은 그 끝만 기다린다(같은 실패를 두 번 알리지 않는다).
     await Promise.allSettled([ending.cleaning]);
+    return [];
   };
-  async function clean(ending: OwnerRound) {
+  const close = async () => {
+    const failures = await cleanUp();
+    if (failures.length) throw combinedFailure(failures, "test cleanup failed");
+  };
+  async function clean(ending: OwnerRound): Promise<unknown[]> {
     ending.closed = true;
     for (const entry of ending.entries)
       if (entry.cancellable) entry.controller.abort(ending.cancelReason);
@@ -494,8 +495,8 @@ export function ownerCore(
       ),
       ...(await attemptEach(judgements)),
     ];
-    if (failures.length) throw combinedFailure(failures, "test cleanup failed");
-    await attemptAll([
+    if (failures.length) return failures;
+    return attemptEach([
       ...taken
         .flatMap(({ entry, value }) => {
           const { release } = entry;
@@ -525,6 +526,7 @@ export function ownerCore(
     open,
     reopen,
     close,
+    cleanUp,
     current: () => round,
     byStarted,
     releaseOnce,

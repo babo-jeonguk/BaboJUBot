@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import { combinedFailure } from "@babojubot/contracts";
 import type { Clock } from "./clock.ts";
+import { roundRecord } from "./runner-adapter-support.ts";
 import { nodeTestMs, type TierName } from "./test-tiers.ts";
 import { tieredRoundsOn, type TieredOwner } from "./tiered-owner-support.ts";
 
@@ -17,7 +18,8 @@ export function ownedTestOn(
 ): void {
   // 모르는 티어는 시험을 선언하기 전에 거절한다. 선언한 시험의 Promise는 node:test가 받는다.
   const rounds = tieredRoundsOn(clock, tier, options);
-  test(name, { timeout: nodeTestMs(tier) }, async () => {
+  const runnerMs = nodeTestMs(tier);
+  test(name, { timeout: runnerMs }, async (context) => {
     rounds.open();
     const ended = await rounds
       .bounded(async () => {
@@ -28,6 +30,9 @@ export function ownedTestOn(
         (failure: unknown) => ({ status: "failed" as const, failure })
       );
     const [cleanup] = await Promise.allSettled([rounds.finish(ended.status)]);
+    // 기록은 시험의 진단으로 남긴다: 회차가 기한의 실패를 다시 던지지 않은 시험에도 남는다.
+    const record = roundRecord(tier, runnerMs, rounds.ended(), []);
+    if (record) context.diagnostic(JSON.stringify(record));
     const failures = [
       ...(ended.status === "failed" ? [ended.failure] : []),
       ...(cleanup.status === "rejected" ? [cleanup.reason] : []),

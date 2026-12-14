@@ -137,6 +137,9 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
 
 type Observing = { arrived: Promise<unknown>; detach?: () => void };
 
+/** 닫힌 회차가 남긴 것: 본문 기한의 실패(본문이 받았든 아니든)와 그 밖에 회차가 낸 실패. 러너 어댑터는 기록을 이것에서만 만든다. */
+export type RoundEnd = { budget?: StageTimeout; failures: unknown[] };
+
 /**
  * 패키지 안 seam: 티어 하나의 소유자를 받은 시계로 만든다. 러너 어댑터가 시험마다 회차를 열고(`open`) 본문의 끝 값으로 닫는다(`finish`).
  * 소유자 시계가 실제 단조 시계가 아니면 정리 전체를 실제 시간 `cleanupLimitMs`로도 끊는다.
@@ -316,8 +319,9 @@ export function tieredRoundsOn(
   let { core, observations } = roundParts();
   const bodies = new WeakMap<
     OwnerRound,
-    ReturnType<typeof openStagedDeadline>
+    ReturnType<typeof openStagedDeadline<StageTimeout>>
   >();
+  const ends = new WeakMap<OwnerRound, RoundEnd>();
   // 처음 회차는 닫힌 채로 둔다: 회차는 어댑터가 시험을 시작할 때 연다.
   core.current().closed = true;
 
@@ -691,22 +695,35 @@ export function tieredRoundsOn(
       const ended = Object.hasOwn(bodyEnds, status)
         ? bodyEnds[status]
         : undefined;
-      const passed = body?.passed();
-      const failures: unknown[] = [];
-      if (ended === undefined)
-        failures.push(
-          new TestResourceMisuse({
-            code: "RUNNER_STATE",
-            state: "status",
-            actual: status,
-          })
-        );
-      if (passed !== undefined && (ended !== "failed" || !body?.delivered()))
-        failures.push(passed);
+      const budget = body?.passed();
+      const misuse =
+        ended === undefined
+          ? [
+              new TestResourceMisuse({
+                code: "RUNNER_STATE",
+                state: "status",
+                actual: status,
+              }),
+            ]
+          : [];
+      // 본문이 실패했고 기한의 실패가 이미 기다리던 단계에 닿았으면 다시 던지지 않는다. 회차의 끝에는 어느 쪽이든 남는다.
+      const rethrown =
+        budget !== undefined && (ended !== "failed" || !body?.delivered())
+          ? [budget]
+          : [];
       // 백스톱이 끊은 뒤에도 정리는 돈다: 그 뒤의 실패는 늦은 실패로 보낸다.
       const backstopped: { failure?: StageTimeout } = {};
-      const cleaned = core.close().then(
-        () => [],
+      const cleaned = core.cleanUp().then(
+        (cleanup) => {
+          if (backstopped.failure && cleanup.length)
+            lateFailure(
+              new LateStageFailure(
+                backstopped.failure,
+                combinedFailure(cleanup, "test cleanup failed")
+              )
+            );
+          return cleanup;
+        },
         (failure: unknown) => {
           if (backstopped.failure)
             lateFailure(new LateStageFailure(backstopped.failure, failure));
@@ -725,19 +742,31 @@ export function tieredRoundsOn(
               );
               return backstopped.failure;
             })
-      ).then(
-        (cleanup) => {
-          const all = [...failures, ...cleanup];
-          if (all.length)
-            throw combinedFailure(all, "the test failed at its end");
-        },
-        (backstop: unknown) => {
-          throw combinedFailure(
-            [...failures, backstop],
-            "the test failed at its end"
-          );
-        }
-      );
+      )
+        .then(
+          (cleanup) => cleanup,
+          (backstop: unknown) => [backstop]
+        )
+        .then((cleanup) => {
+          const failures = [...misuse, ...cleanup];
+          ends.set(owning, { ...(budget ? { budget } : {}), failures });
+          if (rethrown.length || failures.length)
+            throw combinedFailure(
+              [...rethrown, ...failures],
+              "the test failed at its end"
+            );
+        });
+    },
+    /** 마지막으로 닫은 회차의 끝. `finish`가 끝나기 전에는 없다. */
+    ended: (): RoundEnd => {
+      const found = ends.get(core.current());
+      if (!found)
+        throw new TestResourceMisuse({
+          code: "RUNNER_STATE",
+          state: "round",
+          actual: "open",
+        });
+      return found;
     },
   };
 }

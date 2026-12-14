@@ -297,19 +297,19 @@ export type StageDeadline = {
   readonly part: (ms: number) => { remainingMs(): number };
 };
 
-type DeadlineOptions<W> = {
-  expired: (waiting: readonly Watched<W>[]) => ExpiredFailure;
+type DeadlineOptions<W, F extends ExpiredFailure = ExpiredFailure> = {
+  expired: (waiting: readonly Watched<W>[]) => F;
   lateFailure?: LateFailure;
 };
 
 /**
  * 기한 하나를 열어 두고 단계들이 나눠 쓴다. 지났는지(`passed`), 지난 실패가 단계에 거절로 닿았는지(`delivered`)를 묻고, 닫으면(`close`)
- * 더 재지 않는다. 단계의 모양(`W`)은 두 판(`openDeadline`, `openStagedDeadline`)이 정한다.
+ * 더 재지 않는다. 단계의 모양(`W`)은 두 판(`openDeadline`, `openStagedDeadline`)이, 지난 실패의 형(`F`)은 부른 module이 정한다.
  */
-function openStages<W extends object>(
+function openStages<W extends object, F extends ExpiredFailure>(
   clock: Clock,
   ms: number,
-  { expired: expiredFailure, lateFailure = uncaught }: DeadlineOptions<W>
+  { expired: expiredFailure, lateFailure = uncaught }: DeadlineOptions<W, F>
 ) {
   const end = clock.now() + ms;
   /** 같은 이름의 단계가 여럿일 수 있어 항목마다 객체 하나다. */
@@ -320,7 +320,7 @@ function openStages<W extends object>(
     failure?: { error: unknown };
   };
   const stages: Stage[] = [];
-  let passed: ExpiredFailure | undefined;
+  let passed: F | undefined;
   let delivered = false;
   let timer: unknown;
   const known = (failure: unknown): boolean =>
@@ -461,10 +461,10 @@ export function openDeadline(
 }
 
 /** 패키지 안 seam: 단계 code를 받는 기한(`StageDeadline`)을 받은 시계로 연다. 패키지 exports에 넣지 않는다. */
-export function openStagedDeadline(
+export function openStagedDeadline<F extends ExpiredFailure>(
   clock: Clock,
   ms: number,
-  options: DeadlineOptions<WaitingCodedStage>
+  options: DeadlineOptions<WaitingCodedStage, F>
 ) {
   const { within: staged, ...control } = openStages(clock, ms, options);
   const deadline: StageDeadline = {

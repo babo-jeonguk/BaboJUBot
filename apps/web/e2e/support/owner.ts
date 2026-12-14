@@ -60,20 +60,23 @@ export function tieredTest(tier: TierName) {
         if (!round) throw new TestResourceFailure({ code: "CLOSED" });
         await use(round.owner);
         const refused = runnerTimeoutRefused(runnerMs, testInfo.timeout);
+        const refusals = refused ? [refused] : [];
         const [cleanup] = await Promise.allSettled([
           round.finish(String(testInfo.status)),
         ]);
+        // 기록은 회차가 무엇을 다시 던지든 회차의 끝에서 만든다.
+        const record = roundRecord(tier, runnerMs, round.ended(), refusals);
+        if (record)
+          testInfo.annotations.push({
+            type: "test-round",
+            description: JSON.stringify(record),
+          });
         const failures = [
-          ...(refused ? [refused] : []),
+          ...refusals,
           ...(cleanup.status === "rejected" ? [cleanup.reason] : []),
         ];
-        if (failures.length === 0) return;
-        const failure = combinedFailure(failures, "the test's round failed");
-        testInfo.annotations.push({
-          type: "test-round",
-          description: JSON.stringify(roundRecord(tier, runnerMs, failure)),
-        });
-        throw failure;
+        if (failures.length)
+          throw combinedFailure(failures, "the test's round failed");
       },
       { auto: true, timeout: ownerCleanupMs },
     ],

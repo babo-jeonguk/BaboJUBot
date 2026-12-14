@@ -66,19 +66,22 @@ function tieredFolders(tier: TierName) {
     rounds.open();
     // 이 소유자보다 먼저 선언한 시험과 자기 시한을 준 시험은 러너 시한이 티어 시한과 다르다.
     const refused = runnerTimeoutRefused(runnerMs, task.timeout);
-    if (refused) {
-      task.meta.testRound = roundRecord(tier, runnerMs, refused);
-      throw refused;
-    }
+    if (refused) throw refused;
   });
-  // 정리는 시험 칸과 따로 정리 상한의 칸에서 돈다.
+  // 정리는 시험 칸과 따로 정리 상한의 칸에서 돈다. 기록은 회차가 무엇을 다시 던지든 회차의 끝에서 만든다.
   afterEach(async ({ task }) => {
-    try {
-      await rounds.finish(String(task.result?.state));
-    } catch (failure) {
-      task.meta.testRound = roundRecord(tier, runnerMs, failure);
-      throw failure;
-    }
+    const [finished] = await Promise.allSettled([
+      rounds.finish(String(task.result?.state)),
+    ]);
+    const refused = runnerTimeoutRefused(runnerMs, task.timeout);
+    const record = roundRecord(
+      tier,
+      runnerMs,
+      rounds.ended(),
+      refused ? [refused] : []
+    );
+    if (record) task.meta.testRound = record;
+    if (finished.status === "rejected") throw finished.reason;
   }, ownerCleanupMs);
   return rounds.owner;
 }
