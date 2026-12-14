@@ -333,9 +333,9 @@ export function tieredRoundsOn(
       );
     },
   };
-  const nestedTerms = (owning: OwnerRound, except?: NestedRound) =>
-    owning.nested.flatMap((nested): CleanupTerm[] => {
-      const ms = nested === except ? undefined : nested.cleanupMs();
+  const nestedTerms = (owning: OwnerRound, except?: number) =>
+    owning.nested.flatMap((nested, index): CleanupTerm[] => {
+      const ms = index === except ? undefined : nested.cleanupMs();
       return ms === undefined
         ? []
         : [
@@ -752,6 +752,8 @@ export function tieredRoundsOn(
      * 시한과 백스톱이 보장한다. `make`가 받는 길이는 그 회차 몫을 뺀 이 정리의 길이다.
      */
     nest: <N extends NestedRound>(make: (sharedMs: () => number) => N): N => {
+      if (sharedMs !== undefined)
+        throw new TestResourceMisuse({ code: "NESTED_TWICE" });
       const owning = core.open();
       liveBody(owning);
       overLimit(
@@ -766,8 +768,9 @@ export function tieredRoundsOn(
           },
         ]
       );
-      const made: N = make(
-        () => cleanupChain(owning.entries).ms + sum(nestedTerms(owning, made))
+      const slot = owning.nested.length;
+      const made = make(
+        () => cleanupChain(owning.entries).ms + sum(nestedTerms(owning, slot))
       );
       owning.nested.push(made);
       return made;
@@ -877,6 +880,9 @@ export function tieredRoundsOn(
           state: "round",
           actual: "open",
         });
+      // 맡긴 회차를 다시 열면 바깥 정리가 그 몫을 다시 잡는다: 그 사이 바깥이 얻은 것까지 함께 센다.
+      if (sharedMs !== undefined)
+        overLimit("the round under test", core.current(), []);
       ({ core, observations } = roundParts());
       const owning = core.current();
       bodies.set(

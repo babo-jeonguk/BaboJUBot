@@ -133,13 +133,13 @@ export type OwnerEntry = {
   ending?: Promise<Ending>;
 };
 
-/** `cancelReason`: 이 회차가 멈춘 획득에 준 사유. 그 사유로 거절한 끝만 정상 끝이다. */
 /** 소유자에 맡긴 시험 대상 회차: 남은 정리의 길이(닫을 것이 없으면 없음)와, 그 회차를 닫거나 닫는 중이면 기다려 낸 실패들. */
 export type NestedRound = {
   cleanupMs: () => number | undefined;
   close: () => Promise<unknown[]>;
 };
 
+/** `cancelReason`: 이 회차가 멈춘 획득에 준 사유. 그 사유로 거절한 끝만 정상 끝이다. */
 export type OwnerRound = {
   closed: boolean;
   /** 정리가 낸 실패들. 정리는 던지지 않고 이것으로 끝난다. */

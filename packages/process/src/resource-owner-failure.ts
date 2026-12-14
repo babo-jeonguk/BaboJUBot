@@ -137,6 +137,7 @@ type TestResourceMisuseDetail =
   | { code: "NOT_FOLDER_PATH"; what: string; valueType: string }
   | { code: "NO_RELEASE"; what: string }
   | { code: "NOT_OWNER" }
+  | { code: "NESTED_TWICE" }
   | { code: "NOT_OBSERVATION"; stage: StageCode }
   | {
       code: "CAP_OVER_BUDGET";
@@ -228,6 +229,8 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return `${detail.what} has no release to run before the cleanup; the cleanup ends it`;
     case "NOT_OWNER":
       return "the owner was not made by testFolders";
+    case "NESTED_TWICE":
+      return "a round under test cannot hold another round under test: the shared cleanup limit counts one level";
     case "NOT_OBSERVATION":
       return `${detail.stage}: the awaited value is not an observation made by this owner`;
     case "CAP_OVER_BUDGET":
