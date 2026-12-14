@@ -11,7 +11,11 @@ import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
-import { tieredRoundsOn, type TieredOwner } from "./tiered-owner-support.ts";
+import {
+  testedRoundsOn,
+  tieredRoundsOn,
+  type TieredOwner,
+} from "./tiered-owner-support.ts";
 import { LateStageFailure } from "./within-support.ts";
 
 declare module "./within-support.ts" {
@@ -991,6 +995,38 @@ it("hears an event target only until the wait for its event ends", async () => {
   target.dispatchEvent(new Event("ready"));
   expect(until).toHaveBeenCalledOnce();
   await finish("passed");
+});
+
+// 본문이 시험 대상 회차를 닫기 전에 실패해도 그 회차가 얻은 것은 남지 않는다: 바깥 소유자의 정리가 한 번 닫는다.
+it("closes a round under test at the outer cleanup when the body ended without closing it", async () => {
+  const folder = await made();
+  const outerRounds = tieredRoundsOn(manualClock(), "quick");
+  outerRounds.open();
+  const tested = testedRoundsOn(outerRounds.owner, manualClock(), "quick");
+  const released: string[] = [];
+  tested.owner.adopt(folder);
+  tested.owner.acquire(
+    () => "held",
+    async (value) => {
+      released.push(value);
+    },
+    "a resource of the body"
+  );
+  await outerRounds.finish("failed");
+  expect({
+    released,
+    left: existsSync(folder),
+    failures: tested.ended().failures,
+  }).toEqual({ released: ["held"], left: false, failures: [] });
+});
+
+it("does not close again a round under test that the body closed", async () => {
+  const outerRounds = tieredRoundsOn(manualClock(), "quick");
+  outerRounds.open();
+  const tested = testedRoundsOn(outerRounds.owner, manualClock(), "quick");
+  await tested.finish("passed");
+  await outerRounds.finish("passed");
+  expect(outerRounds.ended().failures).toEqual([]);
 });
 
 // 끝이 뒤의 놓기에 달린 promise(트리의 끝 등)는 갖지 않고 그 도착만 본다: 정리는 그 끝을 기다리지 않고, 거절은 잃지 않는다.
