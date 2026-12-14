@@ -9,7 +9,6 @@ import {
   ownerCleanupMs,
   runnerTestMs,
   stageTierMs,
-  SuiteCleanupUndecided,
   suiteSetupMs,
   UnjudgedStep,
   type TierName,
@@ -139,7 +138,12 @@ it("refuses a Playwright CI step limit while the cleanup of a suite without a su
       ],
       240_000
     )
-  ).toThrow(failureOf(SuiteCleanupUndecided, { runner: "playwright" }));
+  ).toThrow(
+    failureOf(UnjudgedStep, {
+      code: "SUITE_CLEANUP_UNDECIDED",
+      runners: ["playwright"],
+    })
+  );
 });
 
 // 스위트 범위 준비(감독 실행기 준비)는 준비 단계 티어 안에 끝나는 제품 상한을 기다린다.
@@ -151,7 +155,6 @@ it("bounds suite-scope preparation by the boot stage and a margin, above the pro
 // 설정 파일과 CI 판정이 읽는 입구는 파생 값과 함수만 내보낸다: 여유를 더하는 일은 티어 모듈 안에만 있다.
 it("exports derived limits but not the margin through the tier entry", () => {
   expect(Object.keys(tierEntry).sort()).toEqual([
-    "SuiteCleanupUndecided",
     "UnjudgedStep",
     "bodyTierMs",
     "ciStepMs",
