@@ -759,6 +759,30 @@ mod tests {
     }
 
     #[test]
+    fn the_stop_without_the_program_s_end_is_pinned() {
+        let mut channel = Script {
+            reads: VecDeque::from([Read::Bytes(frame("stop 0"))]),
+            written: Vec::new(),
+        };
+        let mut tree = Fake {
+            turns: 0,
+            exits_after: None,
+            stop: (None, Ok(())),
+        };
+        let start = Start {
+            env: Vec::new(),
+            marker: None,
+            rest: Messages::default(),
+            waiting: Vec::new(),
+        };
+        supervise(&mut channel, &mut tree, &Never, start);
+        assert_eq!(
+            channel.written.last().map(String::as_str),
+            Some("left PROGRAM_END_UNREAD: unknown (the program's end could not be read)")
+        );
+    }
+
+    #[test]
     fn the_start_request_refuses_entries_the_program_cannot_get() {
         for entry in ["env A", "env =x", "env A=x\0y"] {
             let mut channel = Script {

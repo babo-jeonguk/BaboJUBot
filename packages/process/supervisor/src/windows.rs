@@ -743,7 +743,7 @@ pub fn run() -> i32 {
 #[cfg(test)]
 mod stop_tests {
     use super::{JobReach, end_job};
-    use crate::protocol::{LeftReason, StopResult};
+    use crate::protocol::{LeftReason, Leftover, StopResult, end_message};
     use std::cell::Cell;
     use std::time::Duration;
 
@@ -752,6 +752,7 @@ mod stop_tests {
         runs_for: Cell<usize>,
         failed_reads: Cell<usize>,
         waited_for_program: Cell<bool>,
+        end_unread: bool,
     }
 
     impl Fake {
@@ -761,6 +762,7 @@ mod stop_tests {
                 runs_for: Cell::new(runs_for),
                 failed_reads: Cell::new(failed_reads),
                 waited_for_program: Cell::new(false),
+                end_unread: false,
             }
         }
     }
@@ -789,6 +791,14 @@ mod stop_tests {
 
         fn wait_for_program(&self) -> StopResult {
             self.waited_for_program.set(true);
+            if self.end_unread {
+                let what =
+                    "unknown (the job object emptied, but the program's end could not be read)";
+                return Err(Leftover {
+                    reason: LeftReason::ProgramEndUnread,
+                    what: what.to_owned(),
+                });
+            }
             Ok(())
         }
     }
@@ -837,17 +847,48 @@ mod stop_tests {
             left.what
         );
     }
+
+    #[test]
+    fn the_job_not_emptied_text_is_pinned() {
+        let job = Fake::new(false, usize::MAX, 0);
+        let result = stop(&job);
+        assert_eq!(
+            end_message(&result),
+            "left JOB_NOT_EMPTIED: 1 (the job object did not empty; the job object could not be ended: error 5)"
+        );
+    }
+
+    #[test]
+    fn the_job_uncounted_text_is_pinned() {
+        let job = Fake::new(true, 0, usize::MAX);
+        let result = stop(&job);
+        assert_eq!(
+            end_message(&result),
+            "left UNCOUNTED: unknown (the job object could not be read: error 6)"
+        );
+    }
+
+    #[test]
+    fn the_emptied_job_end_unread_text_is_pinned() {
+        let mut job = Fake::new(true, 0, 0);
+        job.end_unread = true;
+        let result = stop(&job);
+        assert_eq!(
+            end_message(&result),
+            "left PROGRAM_END_UNREAD: unknown (the job object emptied, but the program's end could not be read)"
+        );
+    }
 }
 
 #[cfg(test)]
 mod recorded_tests {
     use super::{RecordedReach, end_recorded};
-    use crate::protocol::LeftReason;
+    use crate::protocol::{LeftReason, end_message};
     use std::cell::Cell;
     use std::time::Duration;
 
     struct Fake {
-        created: u64,
+        created: Result<u64, String>,
         ended: Cell<bool>,
         ends_when_terminated: bool,
         terminated: Cell<bool>,
@@ -855,7 +896,7 @@ mod recorded_tests {
 
     impl RecordedReach for Fake {
         fn created(&self) -> Result<u64, String> {
-            Ok(self.created)
+            self.created.clone()
         }
 
         fn ended_within(&self, _limit: Duration) -> bool {
@@ -873,7 +914,7 @@ mod recorded_tests {
 
     fn fake(created: u64, ends_when_terminated: bool) -> Fake {
         Fake {
-            created,
+            created: Ok(created),
             ended: Cell::new(false),
             ends_when_terminated,
             terminated: Cell::new(false),
@@ -903,6 +944,28 @@ mod recorded_tests {
             left.what.starts_with("1 (the recorded process did not end"),
             "{}",
             left.what
+        );
+    }
+
+    #[test]
+    fn the_recorded_not_ended_text_is_pinned() {
+        let stuck = fake(1_000, false);
+        let result = end_recorded(&stuck, 1_000, Duration::ZERO);
+        assert_eq!(
+            end_message(&result),
+            "left RECORDED_NOT_ENDED: 1 (the recorded process did not end)"
+        );
+    }
+
+    #[test]
+    fn the_recorded_creation_time_failure_text_is_pinned() {
+        let why = "the recorded process's creation time could not be read: error 5";
+        let mut recorded = fake(1_000, false);
+        recorded.created = Err(why.to_owned());
+        let result = end_recorded(&recorded, 1_000, Duration::ZERO);
+        assert_eq!(
+            end_message(&result),
+            "left UNCOUNTED: the recorded process's creation time could not be read: error 5"
         );
     }
 }

@@ -949,7 +949,7 @@ mod tests {
 mod stop_tests {
     use super::{Reach, end_tree};
     use crate::marked::{Found, Holder};
-    use crate::protocol::{LeftReason, StopResult};
+    use crate::protocol::{LeftReason, StopResult, end_message};
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
     use std::time::Duration;
@@ -965,6 +965,8 @@ mod stop_tests {
         marked_hidden_for: Cell<usize>,
         refuses: Vec<(libc::pid_t, libc::c_int)>,
         failed_looks: Cell<usize>,
+        stubborn: Cell<bool>,
+        group_look_fails: Cell<usize>,
         sent: RefCell<Vec<(libc::pid_t, libc::c_int)>>,
     }
 
@@ -991,6 +993,8 @@ mod stop_tests {
                 marked_hidden_for: Cell::new(0),
                 refuses: refuses.to_vec(),
                 failed_looks: Cell::new(0),
+                stubborn: Cell::new(false),
+                group_look_fails: Cell::new(0),
                 sent: RefCell::new(Vec::new()),
             }
         }
@@ -1001,10 +1005,8 @@ mod stop_tests {
 
         fn deliver(&self, target: libc::pid_t, signal: libc::c_int) -> Result<(), String> {
             self.sent.borrow_mut().push((target, signal));
-            if self.refuses.contains(&(target, signal)) {
-                return Err(format!(
-                    "{target} could not be signalled: Operation not permitted"
-                ));
+            if self.stubborn.get() {
+                return Ok(());
             }
             if signal == libc::SIGKILL {
                 if target == 0 {
@@ -1015,6 +1017,19 @@ mod stop_tests {
                 }
             }
             Ok(())
+        }
+
+        fn refuse(
+            &self,
+            target: libc::pid_t,
+            signal: libc::c_int,
+            why: &str,
+        ) -> Result<(), String> {
+            if self.refuses.contains(&(target, signal)) {
+                self.sent.borrow_mut().push((target, signal));
+                return Err(why.to_owned());
+            }
+            self.deliver(target, signal)
         }
     }
 
@@ -1041,27 +1056,47 @@ mod stop_tests {
         }
 
         fn signal_marked(&self, held: &FakeHeld, signal: libc::c_int) -> Result<(), String> {
-            self.deliver(held.0, signal)
+            let why = format!(
+                "program {}, which carries this run's marker, could not be signalled: Operation not permitted (os error 1)",
+                held.0
+            );
+            self.refuse(held.0, signal, &why)
         }
 
         fn group_live(&self) -> Result<usize, String> {
+            if self.group_look_fails.get() > 0 {
+                self.group_look_fails.set(self.group_look_fails.get() - 1);
+                let why = "the process group could not be listed: Permission denied (os error 13)";
+                return Err(why.to_owned());
+            }
             Ok(self.group.get())
         }
 
         fn orphans(&self) -> Result<Vec<libc::pid_t>, String> {
             if self.failed_looks.get() > 0 {
                 self.failed_looks.set(self.failed_looks.get() - 1);
-                return Err("the orphans could not be listed".to_owned());
+                let why = concat!(
+                    "the programs that left the process group could not be listed: ",
+                    "Permission denied (os error 13)"
+                );
+                return Err(why.to_owned());
             }
             Ok(self.orphans.borrow().iter().copied().collect())
         }
 
         fn signal_group(&self, signal: libc::c_int) -> Result<(), String> {
-            self.deliver(0, signal)
+            self.refuse(
+                0,
+                signal,
+                "the process group could not be signalled: Operation not permitted (os error 1)",
+            )
         }
 
         fn signal_orphan(&self, orphan: libc::pid_t, signal: libc::c_int) -> Result<(), String> {
-            self.deliver(orphan, signal)
+            let why = format!(
+                "program {orphan}, which left the process group, could not be signalled: Operation not permitted (os error 1)"
+            );
+            self.refuse(orphan, signal, &why)
         }
     }
 
@@ -1079,7 +1114,7 @@ mod stop_tests {
         assert_eq!(left.reason, LeftReason::TreeNotEnded);
         assert!(left.what.starts_with("1 ("), "{}", left.what);
         assert!(
-            left.what.contains("11 could not be signalled"),
+            left.what.contains("which left the process group, could not be signalled"),
             "{}",
             left.what
         );
@@ -1095,7 +1130,7 @@ mod stop_tests {
         assert_eq!(left.reason, LeftReason::TreeNotEnded);
         assert!(left.what.starts_with("1 ("), "{}", left.what);
         assert!(
-            left.what.contains("0 could not be signalled"),
+            left.what.contains("the process group could not be signalled"),
             "{}",
             left.what
         );
@@ -1138,7 +1173,7 @@ mod stop_tests {
         assert_eq!(left.reason, LeftReason::TreeNotEnded);
         assert!(left.what.starts_with("1 ("), "{}", left.what);
         assert!(
-            left.what.contains("31 could not be signalled"),
+            left.what.contains("which carries this run's marker, could not be signalled"),
             "{}",
             left.what
         );
@@ -1238,4 +1273,76 @@ mod stop_tests {
         state.set(Running::Yes);
         assert_eq!(pids(&marked.keep(nothing(), runs)), (vec![], vec![]));
     }
+
+    #[test]
+    fn the_count_left_text_is_pinned() {
+        let tree = Fake::new(1, &[], &[]);
+        tree.stubborn.set(true);
+        let result = stop(&tree);
+        assert_eq!(end_message(&result), "left TREE_NOT_ENDED: 1 (the tree did not end)");
+    }
+
+    #[test]
+    fn the_failed_look_text_is_pinned() {
+        let tree = Fake::new(1, &[], &[]);
+        tree.group_look_fails.set(usize::MAX);
+        let result = stop(&tree);
+        assert_eq!(
+            end_message(&result),
+            "left UNCOUNTED: unknown (the process group could not be listed: Permission denied (os error 13))"
+        );
+    }
+
+    #[test]
+    fn the_settle_with_unverified_pids_text_is_pinned() {
+        let mut tree = Fake::new(1, &[], &[]);
+        tree.unverified = vec![41];
+        let result = stop(&tree);
+        assert_eq!(
+            end_message(&result),
+            "left UNCHECKED 41: 1 (programs of this user that may carry the run's marker could not be checked, so they got no signal: 41)"
+        );
+    }
+
+    #[test]
+    fn the_settle_with_no_unverified_pid_text_is_pinned() {
+        let tree = Fake::new(0, &[], &[(31, libc::SIGKILL)]);
+        tree.marked.borrow_mut().insert(31);
+        tree.marked_hidden_for.set(1);
+        let result = stop(&tree);
+        assert_eq!(
+            end_message(&result),
+            "left TREE_NOT_ENDED: 1 (programs of this user that may carry the run's marker could not be checked, so they got no signal: ; program 31, which carries this run's marker, could not be signalled: Operation not permitted (os error 1))"
+        );
+    }
+
+    #[test]
+    fn the_several_refused_signals_text_is_pinned() {
+        let tree = Fake::new(
+            1,
+            &[11],
+            &[
+                (0, libc::SIGTERM),
+                (11, libc::SIGKILL),
+                (31, libc::SIGKILL),
+            ],
+        );
+        tree.marked.borrow_mut().insert(31);
+        let result = stop(&tree);
+        assert_eq!(
+            end_message(&result),
+            "left TREE_NOT_ENDED: 2 (the tree did not end; the process group could not be signalled: Operation not permitted (os error 1); program 11, which left the process group, could not be signalled: Operation not permitted (os error 1); program 31, which carries this run's marker, could not be signalled: Operation not permitted (os error 1))"
+        );
+    }
+
+    #[test]
+    fn the_repeated_refusal_text_is_pinned() {
+        let tree = Fake::new(1, &[11], &[(0, libc::SIGKILL), (11, libc::SIGKILL)]);
+        let result = stop(&tree);
+        assert_eq!(
+            end_message(&result),
+            "left TREE_NOT_ENDED: 2 (the tree did not end; the process group could not be signalled: Operation not permitted (os error 1); program 11, which left the process group, could not be signalled: Operation not permitted (os error 1); program 11, which left the process group, could not be signalled: Operation not permitted (os error 1))"
+        );
+    }
+
 }
