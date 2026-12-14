@@ -7,7 +7,5 @@ export default defineConfig({
     ...suiteTest("process-alone", configDefaults),
     setupFiles: ["src/launcher-setup-support.ts"],
     fileParallelism: false,
-    hookTimeout: 60_000,
-    testTimeout: 60_000,
   },
 });

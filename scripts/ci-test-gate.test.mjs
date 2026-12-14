@@ -173,7 +173,28 @@ test("runs the macOS and Windows suites on their own systems", () => {
   const { env, ...fileStep } = windows[fileStepIndex];
   assert.deepEqual(env, { BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1" });
   windows[fileStepIndex] = fileStep;
-  assert.deepEqual(windows, workflow.jobs["test-macos"].steps);
+  // 기록표에 적은 step의 시한은 job마다의 평소 몫으로 티어 식이 정하므로 두 시스템에서 다를 수 있다.
+  const formulaLimitsDropped = (
+    /** @type {string} */ id,
+    /** @type {{ name?: string, "timeout-minutes"?: unknown }[]} */ steps
+  ) => {
+    const timed = new Set(
+      timedJobs.find((each) => each.id === id)?.steps.map((each) => each.name)
+    );
+    return steps.map((step) => {
+      if (step.name === undefined || !timed.has(step.name)) return step;
+      const { "timeout-minutes": _formula, ...rest } = step;
+      return rest;
+    });
+  };
+  assert.deepEqual(
+    formulaLimitsDropped("test-windows", windows),
+    formulaLimitsDropped("test-macos", workflow.jobs["test-macos"].steps)
+  );
+  assert.deepEqual(
+    workflow.jobs["test-windows"].env,
+    workflow.jobs["test-macos"].env
+  );
 });
 
 // 단계를 복사해 두면 한쪽만 고쳐져 한 판에서만 시험이 빠지거나 건너뛸 수 있어 anchor의 alias로 같은 단계를 쓴다.
@@ -793,7 +814,7 @@ const expectedStepProblems = (flow, suites, timedById) => {
   return problems;
 };
 
-/** @type {(flow: Workflow, suites: TestSuite[], jobs: TimedJob[], packages: WorkspacePackages) => LimitProblem[]} */
+/** @type {(flow: Workflow, suites: TestSuite[], jobs: readonly TimedJob[], packages: WorkspacePackages) => LimitProblem[]} */
 const timeLimitProblems = (flow, suites, jobs, packages) => {
   /** @type {LimitProblem[]} */
   const problems = [];
@@ -874,9 +895,26 @@ const timeLimitProblems = (flow, suites, jobs, packages) => {
 
 /**
  * 평소 실행 몫과 job의 준비·보고 몫(고른 값)을 적은 표. 여기 적은 스위트의 step·job 시한은 티어 식이 정한다.
- * @type {TimedJob[]}
+ * @type {readonly TimedJob[]}
  */
-const timedJobs = [];
+const timedJobs = Object.freeze([
+  // 평소 몫은 job마다 지금 process 묶음을 돌린 최근 CI 3회의 최댓값이다. 준비·보고 몫은 나누기 전 job 시한에서 step 시한 합을 뺀 값이다.
+  ...[
+    { id: "test-runtime", usualMs: 83_000 },
+    { id: "test-macos", usualMs: 109_400 },
+    { id: "test-windows", usualMs: 80_200 },
+  ].map(({ id, usualMs }) => ({
+    id,
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Run process tests",
+        suites: ["process", "process-alone"],
+        usualMs,
+      },
+    ],
+  })),
+]);
 
 test("sets the time limit of every step that runs a suite with a declared tier from the tier formula", () => {
   assert.deepEqual(
@@ -1095,7 +1133,7 @@ const fixtureValue = (value, what) => {
 
 /**
  * 기록한 step마다 식이 정한 시한을 단 워크플로.
- * @param {TimedJob[]} jobs
+ * @param {readonly TimedJob[]} jobs
  * @param {{ runsByStep: Record<string, string>, listsByJob: Record<string, string> }} commands
  */
 function flowOf(jobs, { runsByStep: runs, listsByJob: lists }) {
