@@ -4265,3 +4265,99 @@ test("an array is proven readonly only by the default library's ReadonlyArray, n
     );
   }
 });
+
+// 옛 입구 금지의 범위는 이행을 마친 패키지에 eslint.config.js가 켠다. 규칙의 판정은 그 범위와 따로 process 시험 자리에서 본다.
+const untieredPlace = "packages/process/src/owner-within.test.ts";
+const untieredLinter = new ESLint({
+  cwd: repository,
+  ruleFilter: ({ ruleId }) => ruleId === "tests/no-untiered-entry",
+  overrideConfig: [
+    {
+      files: ["packages/process/src/**"],
+      rules: { "tests/no-untiered-entry": "error" },
+    },
+  ],
+});
+const untieredIds = async (code) => {
+  const [result] = await untieredLinter.lintText(code, {
+    filePath: untieredPlace,
+  });
+  assert.ok(result, "ESLint gave no result");
+  const fatal = result.messages.filter((message) => message.fatal);
+  if (fatal.length) throw new Error(fatal.map((m) => m.message).join("\n"));
+  return result.messages.map((message) => message.messageId);
+};
+const cleanupEntry = `import * as t from "./test-cleanup.ts";\n`;
+
+/** 이름 목록 없이 선언의 `@untiered` 표시로 가린다: 부른 서명, 기호를 가리키는 모든 길, 옛 형으로 풀리는 값. 보고의 종류를 견준다. */
+const untieredShapes = {
+  "an old overload call": [
+    `import { testFolders } from "./test-folders.ts";\ntestFolders();\n`,
+    ["call"],
+  ],
+  "a tiered overload call": [
+    `import { testFolders } from "./test-folders.ts";\ntestFolders({ tier: "quick" });\n`,
+    [],
+  ],
+  "an any argument, which resolves to the old overload declared first": [
+    `import { testFolders } from "./test-folders.ts";\ndeclare const hook: any;\ntestFolders(hook);\n`,
+    ["call"],
+  ],
+  "an old entry imported and called": [
+    `import { withOwner } from "./test-cleanup.ts";\nawait withOwner(async () => {});\n`,
+    ["call", "reference"],
+  ],
+  "an old entry imported under another name": [
+    `import { withOwner as owned } from "./test-cleanup.ts";\nexport const entry = owned;\n`,
+    ["reference", "typed"],
+  ],
+  "an old entry exported again": [
+    `export { withOwner } from "./test-cleanup.ts";\n`,
+    ["reference"],
+  ],
+  "an old entry through a namespace": [
+    `${cleanupEntry}await t.withOwner(async () => {});\n`,
+    ["call"],
+  ],
+  "an old entry by bracket access": [
+    `${cleanupEntry}export const entry = t["withOwner"];\n`,
+    ["reference", "typed"],
+  ],
+  "an old constant": [
+    `${cleanupEntry}export const ms = t.childCommandMs;\n`,
+    ["reference"],
+  ],
+  "an old entry through call and bind": [
+    `${cleanupEntry}await t.withOwner.call(undefined, async () => {});\nexport const bound = t.withOwner.bind(undefined);\n`,
+    ["reference", "typed"],
+  ],
+  "an old type imported as a type": [
+    `import type { ResourceOwner } from "./test-cleanup.ts";\nexport declare const owner: ResourceOwner;\n`,
+    ["reference", "typed"],
+  ],
+  "an old entry from a dynamic import": [
+    `const { withOwner } = await import("./test-cleanup.ts");\nexport const entry = withOwner;\n`,
+    ["typed"],
+  ],
+  "an old entry named through typeof import": [
+    `export declare const entry: typeof import("./test-cleanup.ts").withOwner;\n`,
+    ["reference", "typed"],
+  ],
+  "an old entry from the real module of a double": [
+    `import { vi } from "vitest";\nconst real = await vi.importActual<typeof import("./test-cleanup.ts")>("./test-cleanup.ts");\nawait real.withOwner(async () => {});\n`,
+    ["call"],
+  ],
+  "an old owner a support module returned": [
+    `import { realConfirmation, resourceOwner } from "./resource-owner-support.ts";\nexport const { owner } = resourceOwner(realConfirmation);\n`,
+    ["typed"],
+  ],
+  "an overloaded entry passed as a value": [
+    `import { testFolders } from "./test-folders.ts";\nexport const entries = [testFolders];\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(untieredShapes))
+  test(`the old-entry rule judges ${shape}`, async () => {
+    assert.deepEqual([...new Set(await untieredIds(code))].sort(), expected);
+  });
