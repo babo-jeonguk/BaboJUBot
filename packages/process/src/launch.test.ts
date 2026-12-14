@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -61,27 +61,27 @@ declare module "./within-support.ts" {
   }
 }
 
-// 실행기를 강제로 끝내도 그 끝을 확인하지 못한 길: 무장한 호출의 시험 실행만 끝 확인이 실패한다.
-const unconfirmedEnds = callArming<{ abandoned: number }, TieredArmingOwner>();
-vi.mock("./supervised.ts", async (original) => {
-  const real = await original<typeof import("./supervised.ts")>();
-  return {
-    ...real,
-    superviseTree: (...args: Parameters<typeof real.superviseTree>) => {
-      const arming = unconfirmedEnds.current();
-      const supervised = real.superviseTree(...args);
-      if (!arming) return supervised;
-      return {
-        ...supervised,
-        abandon: () => {
-          arming.abandoned++;
-          return Promise.reject(
-            new real.TreeStopFailure("SUPERVISOR_NOT_ENDED", "not ended", {})
-          );
-        },
-      };
-    },
+// 강제 종료 신호가 실행기에 닿지 않는 길: 무장한 호출이 띄운 자식만, 실제 자식은 그대로 두고 kill을 받지 않는 얼굴로 넘긴다.
+const unkillable = callArming<{ refused: number }, TieredArmingOwner>();
+vi.mock("node:child_process", async (original) => {
+  const real = await original<typeof import("node:child_process")>();
+  const spawn = (...args: unknown[]) => {
+    const child = (real.spawn as (...a: unknown[]) => ChildProcess)(...args);
+    const arming = unkillable.current();
+    if (!arming) return child;
+    return new Proxy(child, {
+      get(target, key) {
+        if (key === "kill")
+          return () => {
+            arming.refused++;
+            return true;
+          };
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
   };
+  return { ...real, spawn };
 });
 
 const windows = process.platform === "win32";
@@ -640,16 +640,12 @@ describe("launchTree without a supervisor", () => {
         "preparing the supervisor again",
         { releaseCap: preparingCapMs }
       );
-      const arming = { abandoned: 0 };
+      const arming = { refused: 0 };
       expect(
         await owner.step(
           "LAUNCH_SUPERVISOR_CONFIRM",
           () =>
-            unconfirmedEnds.run(
-              arming,
-              () => prepareSupervisor({ file }),
-              owner
-            ),
+            unkillable.run(arming, () => prepareSupervisor({ file }), owner),
           { cap: preparingCapMs }
         )
       ).toEqual(
@@ -659,7 +655,7 @@ describe("launchTree without a supervisor", () => {
           endConfirmed: false,
         })
       );
-      expect(arming.abandoned).toBe(1);
+      expect(arming.refused).toBeGreaterThan(0);
     }
   );
 
