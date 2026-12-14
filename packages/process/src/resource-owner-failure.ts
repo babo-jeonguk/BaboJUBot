@@ -160,6 +160,10 @@ type TestResourceMisuseDetail =
       actual: string;
     }
   | { code: "UNKNOWN_TIER"; tier: string }
+  | { code: "SUITE_UNDECLARED" }
+  | { code: "SUITE_UNREADABLE"; value: string }
+  | { code: "SUITE_OWNERLESS"; suite: string }
+  | { code: "SUITE_TIER"; suite: string; tier: TierName; suiteTier: TierName }
   | {
       code: "LIMIT_NOT_DURATION";
       limit: "cap" | "releaseCap" | "endMs" | "suiteSetupMs";
@@ -233,6 +237,14 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return runnerStateMessage(detail);
     case "UNKNOWN_TIER":
       return `${detail.tier} is not a test tier`;
+    case "SUITE_UNDECLARED":
+      return "the suite config provides no suite context (testSuite); declare the suite's tier and owner in scripts/test-suites.ts";
+    case "SUITE_UNREADABLE":
+      return `the suite context ${detail.value} is not a suite name, a test tier and an owner of two booleans`;
+    case "SUITE_OWNERLESS":
+      return `the suite ${detail.suite} declares no owner for its tests`;
+    case "SUITE_TIER":
+      return `a ${detail.tier} file runs in the ${detail.suite} suite of the ${detail.suiteTier} tier, whose CI step limit does not cover it`;
     case "LIMIT_NOT_DURATION":
       return `${detail.limit} of ${detail.value} is not a duration in milliseconds`;
   }

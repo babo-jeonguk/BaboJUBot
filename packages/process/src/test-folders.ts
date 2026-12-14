@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, inject, onTestFinished, vi } from "vitest";
 import {
   defaultStopTimeoutMs,
   realConfirmation,
@@ -10,6 +10,7 @@ import {
 import {
   roundRecord,
   runnerTimeoutRefused,
+  suiteRefusal,
   tieredRounds,
   type RoundRecord,
 } from "./runner-adapter-support.ts";
@@ -60,12 +61,18 @@ export function testFolders(
 function tieredFolders(tier: TierName) {
   const rounds = tieredRounds(tier);
   const runnerMs = runnerTestMs(tier);
+  // 싣는 중에는 판정만 한다: 던지면 파일 전체가 기록 없이 실패한다.
+  const suiteRefused = suiteRefusal(tier, inject("testSuite"));
+  // 이 소유자보다 먼저 선언한 시험과 자기 시한을 준 시험은 러너 시한이 티어 시한과 다르다.
+  const refusals = (timeout: unknown) =>
+    [suiteRefused, runnerTimeoutRefused(runnerMs, timeout)].filter(
+      (refused) => refused !== undefined
+    );
   vi.setConfig({ testTimeout: runnerMs, hookTimeout: runnerMs });
   beforeEach(({ task }) => {
     // 거절한 시험의 회차도 열어 둔다: 그 시험의 afterEach가 이 회차를 닫는다.
     rounds.open();
-    // 이 소유자보다 먼저 선언한 시험과 자기 시한을 준 시험은 러너 시한이 티어 시한과 다르다.
-    const refused = runnerTimeoutRefused(runnerMs, task.timeout);
+    const [refused] = refusals(task.timeout);
     if (refused) throw refused;
   });
   // 정리는 시험 칸과 따로 정리 상한의 칸에서 돈다. 기록은 회차가 무엇을 다시 던지든 회차의 끝에서 만든다.
@@ -73,12 +80,11 @@ function tieredFolders(tier: TierName) {
     const [finished] = await Promise.allSettled([
       rounds.finish(String(task.result?.state)),
     ]);
-    const refused = runnerTimeoutRefused(runnerMs, task.timeout);
     const record = roundRecord(
       tier,
       runnerMs,
       rounds.ended(),
-      refused ? [refused] : []
+      refusals(task.timeout)
     );
     if (record) task.meta.testRound = record;
     if (finished.status === "rejected") throw finished.reason;
