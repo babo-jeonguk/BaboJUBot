@@ -4708,7 +4708,7 @@ const noMonkeyPatch = {
       shared:
         "전역이나 가져온 값(모듈, 그 클래스·프로토타입, 그 멤버)의 속성을 바꿉니다. 같은 객체를 다른 시험과 제품 코드가 함께 보아, 복구가 빠지거나 늦으면 시험끼리 결과가 바뀝니다. 제품이 그 값을 읽는 곳에 인자나 선택 값으로 이음매를 두고 시험은 그 이음매로 값을 주세요. 모듈 경계의 대역은 `vi.mock`과 `callArming`으로 그 호출에만 겁니다.",
       method:
-        "실제 객체의 메서드를 대입으로 바꿉니다. 그 객체를 받은 제품 코드가 바뀐 메서드를 부르는지 시험이 보장하지 못하고, 객체의 다른 메서드가 원래 메서드에 기대면 결과가 어긋납니다. 바뀐 동작이 필요한 면만 가진 대역 객체를 호출 경계에 넘기거나, 하위 클래스로 그 메서드를 다시 정의하세요.",
+        "실제 객체의 메서드를 대입이나 속성 정의로 바꿉니다. 그 객체를 받은 제품 코드가 바뀐 메서드를 부르는지 시험이 보장하지 못하고, 객체의 다른 메서드가 원래 메서드에 기대면 결과가 어긋납니다. 바뀐 동작이 필요한 면만 가진 대역 객체를 호출 경계에 넘기거나, 하위 클래스로 그 메서드를 다시 정의하세요.",
       spy: "모듈 객체나 이 파일의 객체 리터럴이 아닌 값에 spy를 겁니다. 전역·가져온 클래스·받은 객체의 메서드를 그 자리에서 바꾸는 것이라 다른 시험과 제품이 같은 객체를 봅니다. 모듈 경계에서 보거나 바꾸려면 그 모듈 객체에 걸고, 그 밖의 값은 대역을 호출 경계에 넘기세요.",
     },
   },
@@ -4748,6 +4748,33 @@ const noMonkeyPatch = {
         defs[0].node.init?.type === "ObjectExpression"
       );
     };
+    const hasMethod = (target, name) => {
+      const type = checker.getTypeAtLocation(
+        services.esTreeNodeToTSNodeMap.get(target)
+      );
+      const property = type.getProperty(name);
+      return (
+        property !== undefined && (property.flags & ts.SymbolFlags.Method) !== 0
+      );
+    };
+    const literalKeys = (object) =>
+      object?.type === "ObjectExpression"
+        ? object.properties.flatMap((property) => {
+            if (property.type !== "Property") return [];
+            const name = keyName(property);
+            return name === undefined ? [] : [name];
+          })
+        : [];
+    // 정의하는 함수가 이름을 글자로 받은 속성: 그 이름이 대상 형의 메서드면 실제 객체의 메서드를 바꾸는 것이다.
+    const definedNames = (callee, [, ...rest]) => {
+      if (callee.endsWith(".defineProperty"))
+        return rest[0]?.type === "Literal" && typeof rest[0].value === "string"
+          ? [rest[0].value]
+          : [];
+      if (callee.endsWith(".defineProperties")) return literalKeys(rest[0]);
+      if (callee === "global:Object.assign") return rest.flatMap(literalKeys);
+      return [];
+    };
     return {
       AssignmentExpression(node) {
         const { left } = node;
@@ -4755,11 +4782,29 @@ const noMonkeyPatch = {
         if (shared(left.object)) context.report({ node, messageId: "shared" });
         else if (isMethod(left)) context.report({ node, messageId: "method" });
       },
+      UnaryExpression(node) {
+        if (
+          node.operator === "delete" &&
+          node.argument.type === "MemberExpression" &&
+          shared(node.argument.object)
+        )
+          context.report({ node, messageId: "shared" });
+      },
       CallExpression(node) {
         const callee = originName(sourceCode, node.callee);
         const [target] = node.arguments;
+        if (callee === "module:vitest:vi.stubGlobal")
+          context.report({ node, messageId: "shared" });
         if (propertyDefiners.has(callee) && target && shared(target))
           context.report({ node, messageId: "shared" });
+        else if (
+          propertyDefiners.has(callee) &&
+          target &&
+          definedNames(callee, node.arguments).some((name) =>
+            hasMethod(target, name)
+          )
+        )
+          context.report({ node, messageId: "method" });
         if (
           callee === "module:vitest:vi.spyOn" &&
           !(target && (moduleObject(target) || localLiteral(target)))
