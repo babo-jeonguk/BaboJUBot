@@ -270,7 +270,7 @@ it.runIf(process.platform === "linux")(
       { timeout: waitMs, interval: 50 }
     );
   },
-  runnerMs([folderMakeMs, recoveryMs(1), waitMs])
+  runnerMs([folderMakeMs, recoveryMs(1), stageTierMs.step, waitMs])
 );
 
 // /proc가 없는 경로는 프로세스 시작 시각으로 판단하므로 Linux에서도 시험할 수 있다. 다른 OS는 자기 경로를 시험한다.
@@ -500,7 +500,14 @@ it.skipIf(process.platform === "win32")(
       { timeout: waitMs, interval: 50 }
     );
   },
-  runnerMs([folderMakeMs, folderMakeMs, recoveryMs(1), waitMs, waitMs])
+  runnerMs([
+    folderMakeMs,
+    folderMakeMs,
+    recoveryMs(1),
+    waitMs,
+    stageTierMs.step,
+    waitMs,
+  ])
 );
 
 it(
