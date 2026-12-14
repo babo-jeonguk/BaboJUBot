@@ -1,17 +1,24 @@
 import { failureOf } from "./failure-of-support.ts";
 import { expect, it } from "vitest";
-import { CallArmingEnded, callArming } from "./call-arming-support.ts";
+import {
+  CallArmingEnded,
+  callArming,
+  type TieredArmingOwner,
+} from "./call-arming-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
-import { drivenTestFolders, neverAborted } from "./test-folders.ts";
+import { manualClock } from "./test-support.ts";
+import { neverAborted } from "./test-folders.ts";
+import { tieredRoundsOn } from "./tiered-owner-support.ts";
 
-function owner() {
-  const folders = drivenTestFolders();
-  return { owner: folders, end: () => folders.cleanup() };
+function opened() {
+  const rounds = tieredRoundsOn(manualClock(), "quick");
+  rounds.open();
+  return { owner: rounds.owner, end: () => rounds.finish("passed") };
 }
 
 it("gives a call and the work it starts its arming, and nothing outside it", async () => {
-  const calls = callArming<{ name: string }>();
-  const { owner: own } = owner();
+  const calls = callArming<{ name: string }, TieredArmingOwner>();
+  const { owner: own } = opened();
   const later = own.gate();
   const seen = calls.run(
     { name: "a" },
@@ -28,8 +35,8 @@ it("gives a call and the work it starts its arming, and nothing outside it", asy
 });
 
 it("finds no arming in a call's late work once its owner ended the arming", async () => {
-  const calls = callArming<{ name: string }>();
-  const { owner: own, end } = owner();
+  const calls = callArming<{ name: string }, TieredArmingOwner>();
+  const { owner: own, end } = opened();
   const later = own.gate();
   const late = awaitedLater(
     calls.run(
@@ -44,8 +51,8 @@ it("finds no arming in a call's late work once its owner ended the arming", asyn
 });
 
 it("keeps one call's arming apart from another's", async () => {
-  const calls = callArming<{ name: string }>();
-  const { owner: own } = owner();
+  const calls = callArming<{ name: string }, TieredArmingOwner>();
+  const { owner: own } = opened();
   const later = own.gate();
   const run = (name: string) =>
     calls.run(
@@ -62,8 +69,8 @@ it("keeps one call's arming apart from another's", async () => {
 });
 
 it("refuses an acquisition that starts in an ended arming's context, without starting it", async () => {
-  const calls = callArming<{ made: string[] }>();
-  const { owner: own, end } = owner();
+  const calls = callArming<{ made: string[] }, TieredArmingOwner>();
+  const { owner: own, end } = opened();
   const later = own.gate();
   const arming = { made: [] as string[] };
   const late = awaitedLater(
@@ -90,7 +97,7 @@ it("refuses an acquisition that starts in an ended arming's context, without sta
 });
 
 it("makes no acquisition outside an arming's context", () => {
-  const calls = callArming<{ made: string[] }>();
+  const calls = callArming<{ made: string[] }, TieredArmingOwner>();
   const started: string[] = [];
   expect(
     calls.acquire(
@@ -105,8 +112,8 @@ it("makes no acquisition outside an arming's context", () => {
 });
 
 it("hands an acquisition in the call to the run's owner, which registers it before starting it and releases it after it ended", async () => {
-  const calls = callArming<{ made: string[] }>();
-  const { owner: own, end } = owner();
+  const calls = callArming<{ made: string[] }, TieredArmingOwner>();
+  const { owner: own, end } = opened();
   const gate = Promise.withResolvers<string>();
   const released: string[] = [];
   let ending: Promise<void> | undefined;

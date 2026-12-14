@@ -6,16 +6,28 @@ import {
   runCommand,
   type WatchedChild,
 } from "./bounded-command.ts";
-import { acquireLifelines, type LifelineWatch } from "./lifeline-support.ts";
+import {
+  acquireLifelines,
+  type TieredLifelineWatch,
+} from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
-import { folderMakeMs, lifelineHolder } from "./test-cleanup.ts";
-import { awaitedLater } from "./test-cleanup.ts";
+import { awaitedLater, lifelineHolder } from "./test-cleanup.ts";
+import { stageTierMs } from "./test-tiers.ts";
 
-const folders = testFolders();
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 자식이 출력을 쥔 채 남는 시험의 폴더를 만드는 단계. */
+    BOUNDED_FOLDER: Record<string, never>;
+    /** 프로그램 한 번을 끝까지 기다리는 단계. */
+    BOUNDED_COMMAND_RUN: Record<string, never>;
+  }
+}
+
+const owner = testFolders({ tier: "process" });
 // lifelines는 시험마다 그 시험의 소유자가 얻는다: 스위트 범위 소유자를 두지 않는다(스위트 정의의 `owner.suite`).
-let lifelines: LifelineWatch;
+let lifelines: TieredLifelineWatch;
 beforeEach(async () => {
-  lifelines = await acquireLifelines(folders);
+  lifelines = await acquireLifelines(owner);
 });
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
@@ -30,9 +42,11 @@ const node = (script: string, limitMs: number) =>
 describe("runCommand", () => {
   it("returns what the program printed and its exit code", async () => {
     expect(
-      await node(
-        `process.stdout.write("hello", () => process.exit(3));`,
-        10_000
+      await owner.step("BOUNDED_COMMAND_RUN", () =>
+        node(
+          `process.stdout.write("hello", () => process.exit(3));`,
+          stageTierMs.step
+        )
       )
     ).toMatchObject({ code: 3, killed: false, stdout: "hello" });
   });
@@ -40,7 +54,9 @@ describe("runCommand", () => {
   it("ends a command that ignores SIGTERM at its limit", async () => {
     const name = unique("stubborn");
     const run = awaitedLater(
-      node(`${ignoreTerm} ${lifelines.hold(name)} ${keep}`, 1_000)
+      owner.step("BOUNDED_COMMAND_RUN", () =>
+        node(`${ignoreTerm} ${lifelines.hold(name)} ${keep}`, 1_000)
+      )
     );
     await lifelines.connected(name);
     expect(await run).toMatchObject({ killed: true });
@@ -49,23 +65,24 @@ describe("runCommand", () => {
 
   // 끝난 프로그램의 출력을 물려받은 자손이 남아도 기다림은 끝난다. 그 자손은 이 실행이 끄지 않으므로(트리 끄기가 아님) 시험이 끈다.
   it("does not wait for output that a child keeps open", async () => {
-    const folder = await folders.within(
-      folders.make("babojubot-bounded-"),
-      folderMakeMs,
-      "the output-holding folder was not made"
+    const folder = await owner.within(
+      owner.make("babojubot-bounded-"),
+      "BOUNDED_FOLDER"
     );
     const pidFile = path.join(folder, "child.pid");
     const name = unique("holder");
     const holder = lifelineHolder(lifelines, name, pidFile);
-    folders.own(holder.end, "the child holding the output");
+    owner.own(holder.end, "the child holding the output");
     const child = `${holder.code} ${keep}`;
     // 자식은 번호를 먼저 남긴 뒤 연결을 쥔다(연결이 보이면 정리가 그 번호를 읽을 수 있다). 자식은 대표의 출력을 물려받아 쥔 채 남는다.
-    const result = await node(
-      `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ["ignore", "inherit", "ignore"], detached: true });
+    const result = await owner.step("BOUNDED_COMMAND_RUN", () =>
+      node(
+        `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ["ignore", "inherit", "ignore"], detached: true });
        c.unref();
        process.stdout.write("leader");
        const wait = setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(pidFile)})) { clearInterval(wait); process.exit(0); } }, 20);`,
-      30_000
+        stageTierMs.step
+      )
     );
     expect(result).toMatchObject({ code: 0, killed: false });
     expect(result.stdout).toContain("leader");
@@ -74,12 +91,19 @@ describe("runCommand", () => {
   });
 
   it("throws the start error of a missing program", async () => {
-    await expect(
-      runCommand(path.join(process.cwd(), "no-such-program"), [], {
-        limitMs: 10_000,
-        maxOutputBytes: 1024,
-      })
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    const reason = await owner.rejection(
+      owner.acquire(
+        () =>
+          runCommand(path.join(process.cwd(), "no-such-program"), [], {
+            limitMs: stageTierMs.step,
+            maxOutputBytes: 1024,
+          }),
+        "ends by itself",
+        "the missing program"
+      ),
+      "BOUNDED_COMMAND_RUN"
+    );
+    expect(reason).toMatchObject({ code: "ENOENT" });
   });
 });
 
