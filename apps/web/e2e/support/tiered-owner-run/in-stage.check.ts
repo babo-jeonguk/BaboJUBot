@@ -1,4 +1,5 @@
 import { tieredTest } from "../owner.ts";
+import { receivedBudget } from "./received.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -9,8 +10,13 @@ declare module "@babojubot/process/test-support" {
 
 const test = tieredTest("quick");
 
-test("waits in a stage past its tier", async ({ owner }) => {
-  await owner.wait(owner.signal().arrived, "TIERED_NEVER_SIGNALLED", {
-    cap: 60_000,
-  });
+test("waits in a stage past its tier", async ({ owner }, testInfo) => {
+  try {
+    await owner.wait(owner.signal().arrived, "TIERED_NEVER_SIGNALLED", {
+      cap: 60_000,
+    });
+  } catch (failure) {
+    receivedBudget(testInfo, failure);
+    throw failure;
+  }
 });

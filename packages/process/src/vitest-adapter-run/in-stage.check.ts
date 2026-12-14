@@ -1,5 +1,6 @@
 import { it } from "vitest";
 import { testFolders } from "../test-folders.ts";
+import { receivedBudget } from "./received.ts";
 
 declare module "../within-support.ts" {
   interface StageCodes {
@@ -10,8 +11,13 @@ declare module "../within-support.ts" {
 
 const owner = testFolders({ tier: "quick" });
 
-it("waits in a stage past its tier", async () => {
-  await owner.wait(owner.signal().arrived, "ADAPTER_NEVER_SIGNALLED", {
-    cap: 60_000,
-  });
+it("waits in a stage past its tier", async ({ task }) => {
+  try {
+    await owner.wait(owner.signal().arrived, "ADAPTER_NEVER_SIGNALLED", {
+      cap: 60_000,
+    });
+  } catch (failure) {
+    receivedBudget(task.meta, failure);
+    throw failure;
+  }
 });

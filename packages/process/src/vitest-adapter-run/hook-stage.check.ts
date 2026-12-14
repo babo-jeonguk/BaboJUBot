@@ -1,5 +1,6 @@
 import { beforeEach, it } from "vitest";
 import { testFolders } from "../test-folders.ts";
+import { receivedBudget } from "./received.ts";
 
 declare module "../within-support.ts" {
   interface StageCodes {
@@ -10,10 +11,15 @@ declare module "../within-support.ts" {
 
 const owner = testFolders({ tier: "quick" });
 
-beforeEach(async () => {
-  await owner.wait(owner.signal().arrived, "ADAPTER_NEVER_SIGNALLED", {
-    cap: 60_000,
-  });
+beforeEach(async ({ task }) => {
+  try {
+    await owner.wait(owner.signal().arrived, "ADAPTER_NEVER_SIGNALLED", {
+      cap: 60_000,
+    });
+  } catch (failure) {
+    receivedBudget(task.meta, failure);
+    throw failure;
+  }
 });
 
 it("never starts its body after a stage in its hook", () => {});

@@ -1,5 +1,6 @@
 import { it } from "vitest";
 import { testFolders } from "../test-folders.ts";
+import { receivedBudget } from "./received.ts";
 
 declare module "../within-support.ts" {
   interface StageCodes {
@@ -10,12 +11,16 @@ declare module "../within-support.ts" {
 
 const owner = testFolders({ tier: "quick" });
 
-it("ends with another failure after catching its tier's failure", async () => {
+it("ends with another failure after catching its tier's failure", async ({
+  task,
+}) => {
   try {
     await owner.wait(owner.signal().arrived, "ADAPTER_NEVER_SIGNALLED", {
       cap: 60_000,
     });
-  } catch {
-    throw new Error("the body failed in its own way");
+  } catch (failure) {
+    // 티어 기한의 실패만 다른 실패로 바꾼다. 그 밖의 실패는 그대로 드러낸다.
+    if (!receivedBudget(task.meta, failure)) throw failure;
+    throw new Error("the body failed in its own way", { cause: failure });
   }
 });
