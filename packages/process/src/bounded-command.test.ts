@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  BoundChildFailure,
   boundChild,
   runCommand,
   type WatchedChild,
@@ -10,6 +11,7 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
+import { failureOf } from "./failure-of-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { awaitedLater, lifelineHolder } from "./test-cleanup.ts";
 import { outerMarginMs, stageTierMs } from "./test-tiers.ts";
@@ -130,7 +132,11 @@ describe("boundChild", () => {
     }) satisfies WatchedChild;
     await expect(
       boundChild(stuck, { limitMs: 10, graceMs: 50 })
-    ).rejects.toThrow("process 4242 did not end within 50 ms after SIGKILL");
+    ).rejects.toEqual(
+      failureOf(BoundChildFailure, {
+        detail: { code: "NOT_ENDED_AFTER_KILL", pid: 4242, graceMs: 50 },
+      })
+    );
     expect(signals).toEqual(["SIGKILL"]);
   });
 });
