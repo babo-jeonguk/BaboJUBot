@@ -547,9 +547,7 @@ const noPageWideLocator = {
   create(context) {
     const services = context.sourceCode.parserServices;
     if (!services?.program)
-      throw new Error(
-        "tests/no-page-wide-locator needs type information (parserOptions.projectService)"
-      );
+      throw new NeedsTypeInformation("tests/no-page-wide-locator");
     const isPage = (node) =>
       services.getTypeAtLocation(node).getSymbol()?.getName() === "Page";
     return {
@@ -697,9 +695,7 @@ const noOneShotUiRead = {
     const { sourceCode } = context;
     const services = sourceCode.parserServices;
     if (!services?.program)
-      throw new Error(
-        "tests/no-one-shot-ui-read needs type information (parserOptions.projectService)"
-      );
+      throw new NeedsTypeInformation("tests/no-one-shot-ui-read");
     const typeName = (node) =>
       services.getTypeAtLocation(node).getSymbol()?.getName();
 
@@ -2566,12 +2562,8 @@ function returnedAsIs(identifier, sourceCode) {
   });
 }
 
-/**
- * `behavior`는 글자 그대로 "wait"·"default"로 적거나 적지 않은 객체만 받는다. 타입 정보가 없으면(디스크에 없는 lint 시험 자리)
- * 보지 않는다.
- */
+/** `behavior`는 글자 그대로 "wait"·"default"로 적거나 적지 않은 객체만 받는다. */
 function dropsHandlerErrors(call, services) {
-  if (!services?.program) return false;
   const checker = services.program.getTypeChecker();
   const node = services.esTreeNodeToTSNodeMap.get(call);
   const signature = checker.getResolvedSignature(node);
@@ -2601,6 +2593,35 @@ function dropsHandlerErrors(call, services) {
 }
 
 /** 타입 정보 규칙 `no-floating-promises`는 `.catch(…)`가 붙은 Promise를 처리한 것으로 보므로 이 모양이 그 검사를 비켜 간다. */
+const noDroppedHandlerErrors = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow a Playwright call in tests that drops the errors of the handlers it takes off",
+      // Playwright 메서드인지는 타입으로 본다.
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      handlerErrorsDropped:
+        'Playwright가 떼어 낸 처리기의 오류를 버리게 합니다(`behavior: "ignoreErrors"`이거나 판정할 수 없는 옵션 값). 처리기가 실패해도 시험이 보지 못하고, 진행 중인 처리기의 끝도 확인하지 않습니다. 처리기마다 그 일의 결과(Promise)를 시험의 소유자가 받아 두고, 붙잡은 응답을 푼 뒤 `unrouteAll({ behavior: "wait" })`로 처리기가 끝나기를 상한 안에서 기다려 그 결과를 확인하세요. 옵션 값은 글자 그대로 "wait"·"default"로 적습니다.',
+    },
+  },
+  create(context) {
+    const services = context.sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-dropped-handler-errors");
+    return {
+      CallExpression(node) {
+        if (dropsHandlerErrors(node, services))
+          context.report({ node, messageId: "handlerErrorsDropped" });
+      },
+    };
+  },
+};
+
 const noDroppedRejection = {
   meta: {
     /** @type {"problem"} */
@@ -2608,13 +2629,9 @@ const noDroppedRejection = {
     docs: {
       description:
         "disallow a rejection handler in tests that ends normally without looking at the error it got",
-      // Playwright 메서드인지는 타입으로 본다. 타입 정보가 없으면 그 판정만 하지 않는다.
-      requiresTypeChecking: true,
     },
     schema: [],
     messages: {
-      handlerErrorsDropped:
-        'Playwright가 떼어 낸 처리기의 오류를 버리게 합니다(`behavior: "ignoreErrors"`이거나 판정할 수 없는 옵션 값). 처리기가 실패해도 시험이 보지 못하고, 진행 중인 처리기의 끝도 확인하지 않습니다. 처리기마다 그 일의 결과(Promise)를 시험의 소유자가 받아 두고, 붙잡은 응답을 푼 뒤 `unrouteAll({ behavior: "wait" })`로 처리기가 끝나기를 상한 안에서 기다려 그 결과를 확인하세요. 옵션 값은 글자 그대로 "wait"·"default"로 적습니다.',
       oneBranch:
         '다시 던지는 거절 처리기의 모양을 판정할 수 없습니다. 던지지 않는 길이 받은 오류의 종류를 확인한 길인지 알 수 없어, 그 밖의 거절을 조용히 이행으로 바꿀 수 있습니다. 아는 모양으로 쓰세요: 받은 오류를 그 자리에서 종류(instanceof·판정 호출·code·name)로 확인한 맨 위 if에서만 return하고 마지막 문에서 다시 던지거나(`if (hasErrorCode("ENOENT")(error)) return; throw error;`), 첫 문에서 그 확인의 부정으로 다시 던지세요(`if (!hasErrorCode("ENOENT")(error)) throw error;`).',
       dropped:
@@ -2625,8 +2642,6 @@ const noDroppedRejection = {
     const { sourceCode } = context;
     return {
       CallExpression(node) {
-        if (dropsHandlerErrors(node, sourceCode.parserServices))
-          return context.report({ node, messageId: "handlerErrorsDropped" });
         const method = methodOf(node);
         const handler = handlerFunction(
           method === "catch"
@@ -3383,9 +3398,7 @@ const noUnmarkedLaterAwait = {
     const { sourceCode } = context;
     const services = sourceCode.parserServices;
     if (!services?.program)
-      throw new Error(
-        "tests/no-unmarked-later-await needs type information (parserOptions.projectService)"
-      );
+      throw new NeedsTypeInformation("tests/no-unmarked-later-await");
     const promiseLike = (node) =>
       thenable(
         services.program.getTypeChecker(),
@@ -4693,7 +4706,8 @@ const noUntieredEntry = {
   },
   create(context) {
     const services = context.sourceCode.parserServices;
-    if (!services?.program) return {};
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-untiered-entry");
     const checker = services.program.getTypeChecker();
     const tsNode = (node) => services.esTreeNodeToTSNodeMap.get(node);
     const target = (symbol) =>
@@ -4782,6 +4796,7 @@ export default {
   meta: { name: "babojubot-tests" },
   rules: {
     "no-cleanup-in-finally": noCleanupInFinally,
+    "no-dropped-handler-errors": noDroppedHandlerErrors,
     "no-dropped-rejection": noDroppedRejection,
     "no-unawaited-later": noUnawaitedLater,
     "no-unmarked-later-await": noUnmarkedLaterAwait,

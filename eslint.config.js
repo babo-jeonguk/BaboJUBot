@@ -302,7 +302,6 @@ export default defineConfig([
     languageOptions: { globals: globals.vitest },
   },
   {
-    // `tests/no-dropped-rejection`은 Playwright 메서드를 타입으로 가리고, 디스크의 시험 파일은 타입 정보를 주는 다른 블록에서 그 정보를 받는다.
     files: testFiles,
     plugins: { tests: testRules },
     rules: {
@@ -404,6 +403,7 @@ export default defineConfig([
         },
       ],
       "@typescript-eslint/no-misused-promises": "error",
+      "tests/no-dropped-handler-errors": "error",
       "tests/no-unmarked-later-await": "error",
     },
   },

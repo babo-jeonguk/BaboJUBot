@@ -2312,6 +2312,7 @@ test("tests may await, return, collect or later await a promise and hand failure
 });
 
 const droppedRules = ["tests/no-dropped-rejection"];
+const handlerRules = ["tests/no-dropped-handler-errors"];
 const droppedHead = `declare const p: Promise<number>;\ndeclare const failures: unknown[];\nexport {};\n`;
 
 test("tests may not end a rejection handler normally without looking at the error it got", async () => {
@@ -2381,8 +2382,8 @@ test("an E2E may not have Playwright drop the errors of the handlers it takes of
       const [message] = await reportedAs(
         e2eHead + code,
         place,
-        droppedRules,
-        [["tests/no-dropped-rejection", "handlerErrorsDropped"]],
+        handlerRules,
+        [["tests/no-dropped-handler-errors", "handlerErrorsDropped"]],
         `${place}: ${shape}`
       );
       assert.match(message.message, /wait/);
@@ -2397,7 +2398,7 @@ test("an E2E may not have Playwright drop the errors of the handlers it takes of
   for (const code of allowed)
     for (const place of e2ePlaces)
       assert.deepEqual(
-        await idsOf(e2eHead + code, place, droppedRules),
+        await idsOf(e2eHead + code, place, handlerRules),
         [],
         `${place}: ${code}`
       );
