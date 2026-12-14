@@ -1,6 +1,7 @@
 import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 import { ReadyLineFailure } from "./ready-line-support.ts";
-import { failureOf } from "./failure-of-support.ts";
+import { failureOf, sameAs } from "./failure-of-support.ts";
+import { PsQueryFailure } from "./ps.ts";
 import {
   spawn,
   type ChildProcess,
@@ -736,8 +737,17 @@ describe("exited", () => {
         injected.ps = undefined;
       }, "restoring the ps query");
       injected.ps = asking;
-      expect(thrown(() => exited(pid)).message).toBe(
-        `ps could not read stat of process ${pid} (exit 1): ps: injected failure`
+      expect(thrown(() => exited(pid))).toEqual(
+        failureOf(PsQueryFailure, {
+          detail: {
+            code: "EXIT",
+            pid,
+            field: "stat",
+            status: 1,
+            signal: null,
+            reported: "ps: injected failure",
+          },
+        })
       );
       // 가짜 답은 그 시험이 띄운 프로그램을 물은 ps 한 번에 갔다.
       expect(asking.asked).toEqual([
@@ -764,11 +774,18 @@ describe("exited", () => {
         injected.ps = undefined;
       }, "restoring the ps query");
       injected.ps = asking;
-      const error = thrown(() => exited(pid));
-      expect(error.message).toBe(
-        `ps could not read stat of process ${pid} (ENOENT)`
+      expect(thrown(() => exited(pid))).toEqual(
+        failureOf(PsQueryFailure, {
+          detail: {
+            code: "NOT_STARTED",
+            pid,
+            field: "stat",
+            error: "ENOENT",
+            reported: "",
+          },
+          cause: sameAs(cause),
+        })
       );
-      expect(error.cause).toBe(cause);
       // 띄우지 못한 답은 그 시험이 띄운 프로그램을 물은 ps 한 번에 갔다.
       expect(asking.asked).toEqual([
         ["ps", ["-o", "stat=", "-p", String(pid)]],

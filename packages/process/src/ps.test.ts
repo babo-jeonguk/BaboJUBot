@@ -1,7 +1,8 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { psField } from "./ps.ts";
+import { failureOf } from "./failure-of-support.ts";
+import { PsQueryFailure, psField } from "./ps.ts";
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs } from "./test-tiers.ts";
 
@@ -47,23 +48,51 @@ describe.skipIf(process.platform === "win32")("a ps field query", () => {
     expect(psField(4242, "lstart", stageTierMs.step)).toBeUndefined();
   });
 
+  const asked = { pid: 4242, field: "lstart" };
   it.each([
     [
       "exits 1 with an error message",
       `process.stderr.write("ps: illegal option -- o", () => process.exit(1));`,
-      /4242.*exit 1.*illegal option/,
+      {
+        code: "EXIT",
+        ...asked,
+        status: 1,
+        signal: null,
+        reported: "ps: illegal option -- o",
+      },
     ],
-    ["exits with another code", "process.exit(2);", /4242.*exit 2/],
-    ["succeeds without output", "process.exit(0);", /4242.*no output/],
-  ])("fails with the cause when ps %s", async (_case, script, cause) => {
-    await fakePs(script);
-    expect(() => psField(4242, "lstart", stageTierMs.step)).toThrow(cause);
-  });
+    [
+      "exits with another code",
+      "process.exit(2);",
+      { code: "EXIT", ...asked, status: 2, signal: null, reported: "" },
+    ],
+    [
+      "succeeds without output",
+      "process.exit(0);",
+      { code: "NO_OUTPUT", ...asked, reported: "" },
+    ],
+  ] as const)(
+    "fails with the cause when ps %s",
+    async (_case, script, detail) => {
+      await fakePs(script);
+      expect(() => psField(4242, "lstart", stageTierMs.step)).toThrow(
+        failureOf(PsQueryFailure, { detail })
+      );
+    }
+  );
 
   it("fails with the cause when ps cannot be started", () => {
     vi.stubEnv("PATH", "");
     expect(() => psField(4242, "lstart", stageTierMs.step)).toThrow(
-      /4242.*ENOENT/
+      failureOf(PsQueryFailure, {
+        detail: {
+          code: "NOT_STARTED",
+          ...asked,
+          error: "ENOENT",
+          reported: "",
+        },
+        cause: expect.objectContaining({ code: "ENOENT" }),
+      })
     );
   });
 });
