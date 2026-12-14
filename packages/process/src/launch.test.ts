@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FakeSupervisor } from "./fake-supervisor-support.ts";
 import { launchTree, prepareSupervisor, runTree } from "./launch.ts";
+import { supervisorBuild } from "./supervisor.ts";
 import {
   acquireLifelines,
   type TieredLifelineWatch,
@@ -794,16 +795,12 @@ describe("launchTree without a supervisor", () => {
     }
   );
 
-  // 빌드가 없는 체제에서는 파일을 찾지 않고 그 체제를 남긴다.
+  // 빌드가 없는 체제에서는 파일을 찾지 않고 그 체제를 남긴다. 준비는 이 체제 값으로 같은 판정을 쓴다.
   it("names a system that has no supervisor build", () => {
-    const [prepared] = separately(
-      `Object.defineProperty(process, "platform", { value: "aix" });
-       const { prepareSupervisor } = await import(${launchModule});
-       console.log(JSON.stringify(await prepareSupervisor()));`
-    );
-    expect(JSON.parse(prepared!)).toEqual(
-      notPrepared({ code: "NO_BUILD", platform: "aix", arch: process.arch })
-    );
+    expect(supervisorBuild({ platform: "aix", arch: process.arch })).toEqual({
+      reason: expect.any(String),
+      problem: { code: "NO_BUILD", platform: "aix", arch: process.arch },
+    });
   });
 
   // 준비하지 않은 프로세스의 정리 요청은 거절되고, 그 까닭은 실행 거절과 같은 구조로 남는다.

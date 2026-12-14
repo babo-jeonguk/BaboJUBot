@@ -610,15 +610,6 @@ function running() {
   return child.pid!;
 }
 
-/** 이 시험 동안 `process.platform`을 `platform`으로 보이게 한다. */
-function pretendPlatform(platform: NodeJS.Platform) {
-  const original = Object.getOwnPropertyDescriptor(process, "platform")!;
-  owner.own(async () => {
-    Object.defineProperty(process, "platform", original);
-  }, "restoring the platform");
-  Object.defineProperty(process, "platform", { ...original, value: platform });
-}
-
 /** `code` 오류. */
 const failure = (code: string) =>
   Object.assign(new Error(`injected ${code}`), { code });
@@ -698,7 +689,6 @@ describe("exited", () => {
   // /proc가 없는 시스템(macOS)의 경로를 Linux에서도 돌린다. Windows에는 ps가 없고 그 경로도 쓰지 않는다.
   describe.skipIf(process.platform === "win32")("without /proc", () => {
     it("asks ps whether the program runs", async () => {
-      pretendPlatform("darwin");
       const child = owner.ownChild(() =>
         spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
           stdio: "ignore",
@@ -710,19 +700,18 @@ describe("exited", () => {
         injected.ps = undefined;
       }, "restoring the ps query");
       injected.ps = asking;
-      expect(exited(child.pid!)).toBe(false);
+      expect(exited(child.pid!, "darwin")).toBe(false);
       // 살아 있는 동안의 답은 그 프로그램을 물은 ps에서 왔다.
       expect(asking.asked).toEqual([
         ["ps", ["-o", "stat=", "-p", String(child.pid)]],
       ]);
       child.kill("SIGKILL");
       await owner.wait(exit, "PROCESS_SUPPORT_PROGRAM_EXIT");
-      expect(exited(child.pid!)).toBe(true);
+      expect(exited(child.pid!, "darwin")).toBe(true);
     });
 
     it("fails with the pid and what ps reported when ps fails", () => {
       const pid = running();
-      pretendPlatform("darwin");
       const asking = {
         pid,
         reply: {
@@ -737,7 +726,7 @@ describe("exited", () => {
         injected.ps = undefined;
       }, "restoring the ps query");
       injected.ps = asking;
-      expect(thrown(() => exited(pid))).toEqual(
+      expect(thrown(() => exited(pid, "darwin"))).toEqual(
         failureOf(PsQueryFailure, {
           detail: {
             code: "EXIT",
@@ -757,7 +746,6 @@ describe("exited", () => {
 
     it("fails with the pid and the cause when ps cannot start", () => {
       const pid = running();
-      pretendPlatform("darwin");
       const cause = failure("ENOENT");
       const asking = {
         pid,
@@ -774,7 +762,7 @@ describe("exited", () => {
         injected.ps = undefined;
       }, "restoring the ps query");
       injected.ps = asking;
-      expect(thrown(() => exited(pid))).toEqual(
+      expect(thrown(() => exited(pid, "darwin"))).toEqual(
         failureOf(PsQueryFailure, {
           detail: {
             code: "NOT_STARTED",
