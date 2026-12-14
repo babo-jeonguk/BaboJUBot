@@ -10,6 +10,7 @@ import { StageTimeout, stagesOf } from "./stage-timeout.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
+import { stageTierMs } from "./test-tiers.ts";
 import { tieredRoundsOn, type TieredOwner } from "./tiered-owner-support.ts";
 import { LateStageFailure } from "./within-support.ts";
 
@@ -990,6 +991,80 @@ it("hears an event target only until the wait for its event ends", async () => {
   target.dispatchEvent(new Event("ready"));
   expect(until).toHaveBeenCalledOnce();
   await finish("passed");
+});
+
+// 끝이 뒤의 놓기에 달린 promise(트리의 끝 등)는 갖지 않고 그 도착만 본다: 정리는 그 끝을 기다리지 않고, 거절은 잃지 않는다.
+it("waits for an arrival whose end a later release decides without owning it, and still removes the folders after the wait failed", async () => {
+  const folder = await made();
+  const { clock, owner, finish, ended } = opened();
+  owner.adopt(folder);
+  const exited = Promise.withResolvers<string>();
+  owner.acquire(
+    () => ({}),
+    async () => exited.resolve("exited"),
+    "a program that ends at its release"
+  );
+  const waiting = awaitedLater(
+    owner.wait(
+      owner.observe(exited.promise, "the program's exit"),
+      "TIERED_ARRIVAL"
+    )
+  );
+  clock.advance(stageTierMs.step);
+  await expect(waiting).rejects.toEqual(
+    failureOf(StageTimeout, { budget: "stage", stage: "TIERED_ARRIVAL" })
+  );
+  await finish("failed");
+  expect(ended().failures).toEqual([]);
+  expect(existsSync(folder)).toBe(false);
+});
+
+it("gives the rejection of an observed arrival to its wait, and the cleanup does not report it again", async () => {
+  const { owner, finish } = opened();
+  const failure = new Error("the program could not be watched");
+  const exited = Promise.withResolvers<never>();
+  const waiting = awaitedLater(
+    owner.wait(
+      owner.observe(exited.promise, "the program's exit"),
+      "TIERED_ARRIVAL"
+    )
+  );
+  exited.reject(failure);
+  await expect(waiting).rejects.toBe(failure);
+  await finish("passed");
+});
+
+it("reports at the cleanup the rejection of an observed arrival that no wait took", async () => {
+  const { owner, finish, ended } = opened();
+  const failure = new Error("the program could not be watched");
+  const rejected = Promise.reject(failure);
+  owner.observe(rejected, "the program's exit");
+  await Promise.allSettled([rejected]);
+  await expect(finish("passed")).rejects.toBeDefined();
+  expect(ended().failures).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the program's exit" },
+      cause: sameAs(failure),
+    }),
+  ]);
+});
+
+it("reports as a late failure the rejection of an observed arrival that came after the cleanup", async () => {
+  const { owner, finish, late } = opened();
+  const failure = new Error("the program could not be watched");
+  const exited = Promise.withResolvers<never>();
+  owner.observe(exited.promise, "the program's exit");
+  await finish("passed");
+  exited.reject(failure);
+  await Promise.allSettled([exited.promise]);
+  expect(late.mock.calls).toEqual([
+    [
+      failureOf(TestResourceFailure, {
+        detail: { code: "FAILED_AFTER_CLEANUP", what: "the program's exit" },
+        cause: sameAs(failure),
+      }),
+    ],
+  ]);
 });
 
 /** 바깥 소유자가 지켜보는 소유자: 폴더 지우기의 시작과 늦은 실패를 바깥 소유자의 신호로 알리고, 지우기의 끝은 시험이 정한다. */
