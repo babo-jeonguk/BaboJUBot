@@ -826,3 +826,31 @@ export function tieredRoundsOn(
 }
 
 export type TieredOwner = ReturnType<typeof tieredRoundsOn>["owner"];
+
+/**
+ * 시험 대상 회차를 열어 준다. 본문이 그 회차를 닫지 못하고 끝나도(단언 실패 등) 바깥 소유자의 정리가 `finish("failed")`로 한 번 닫는다.
+ * 회차를 다시 여는 시험도 마지막에 연 회차를 닫는다.
+ */
+export function testedRoundsOn(
+  outer: Pick<TieredOwner, "own">,
+  ...made: Parameters<typeof tieredRoundsOn>
+) {
+  const rounds = tieredRoundsOn(...made);
+  let open = false;
+  const opening = () => {
+    rounds.open();
+    open = true;
+  };
+  opening();
+  outer.own(async () => {
+    if (open) await rounds.finish("failed");
+  }, "the round under test");
+  return {
+    ...rounds,
+    open: opening,
+    finish: (status: Parameters<typeof rounds.finish>[0]) => {
+      open = false;
+      return rounds.finish(status);
+    },
+  };
+}
