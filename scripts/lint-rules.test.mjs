@@ -4406,6 +4406,23 @@ const patchShapes = {
     `const seen = new Map<string, number>();\nseen.get = () => 1;\n`,
     ["method"],
   ],
+  "a real object's method defined": [
+    `const server = net.createServer();\nObject.defineProperty(server, "listen", { value: () => server });\n`,
+    ["method"],
+  ],
+  "a real object's method merged into": [
+    `const server = net.createServer();\nObject.assign(server, { listen: () => server });\n`,
+    ["method"],
+  ],
+  "a global stubbed": [
+    `vi.stubGlobal("fetch", () => undefined);\n`,
+    ["shared"],
+  ],
+  "a global's member deleted": [`delete process.env.A;\n`, ["shared"]],
+  "a local fixture's field merged into": [
+    `const error = new Error("a");\nObject.assign(error, { code: "X" });\n`,
+    [],
+  ],
   "a global spied on": [`vi.spyOn(console, "log");\n`, ["spy"]],
   "an imported prototype spied on": [
     `vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(() => true);\n`,
