@@ -43,31 +43,25 @@ export type SuiteStep = {
   owner: { test: boolean; suite: boolean };
 };
 
-/** 스위트 범위 소유자가 없는 Playwright 스위트의 정리 몫은 아직 정하지 않아 그 step 시한을 셈하지 않는다. */
-export class SuiteCleanupUndecided extends Error {
-  readonly runner: SuiteStep["runner"];
-  constructor(runner: SuiteStep["runner"]) {
-    super(
-      `the cleanup share of a ${runner} suite without a suite owner is undecided`
-    );
-    this.name = "SuiteCleanupUndecided";
-    this.runner = runner;
-  }
-}
+const unjudgedMessages = {
+  NO_SUITES: () => "a CI step limit needs the suites the step runs",
+  MIXED_RUNNERS: (runners: readonly SuiteStep["runner"][]) =>
+    `a CI step limit needs one runner, not ${runners.join(", ")}`,
+  SUITE_CLEANUP_UNDECIDED: (runners: readonly SuiteStep["runner"][]) =>
+    `the cleanup share of a ${runners.join(", ")} suite without a suite owner is undecided`,
+};
 
-/** 스위트가 없거나 러너가 섞인 step은 식 하나로 셀 수 없다. */
+/**
+ * 식 하나로 셀 수 없는 step. 스위트 범위 소유자가 없는 Playwright 스위트의 정리 몫은 아직 정하지 않아 그 step도 셈하지 않는다.
+ */
 export class UnjudgedStep extends Error {
-  readonly code: "NO_SUITES" | "MIXED_RUNNERS";
+  readonly code: keyof typeof unjudgedMessages;
   readonly runners: readonly SuiteStep["runner"][];
   constructor(
     code: UnjudgedStep["code"],
     runners: readonly SuiteStep["runner"][]
   ) {
-    super(
-      code === "NO_SUITES"
-        ? "a CI step limit needs the suites the step runs"
-        : `a CI step limit needs one runner, not ${runners.join(", ")}`
-    );
+    super(unjudgedMessages[code](runners));
     this.name = "UnjudgedStep";
     this.code = code;
     this.runners = runners;
@@ -85,7 +79,8 @@ function suiteCleanupShareMs({ runner, owner }: SuiteStep) {
     case "vitest":
       return owner.suite ? ownerCleanupMs : stageTierMs.step;
     case "playwright":
-      if (!owner.suite) throw new SuiteCleanupUndecided(runner);
+      if (!owner.suite)
+        throw new UnjudgedStep("SUITE_CLEANUP_UNDECIDED", [runner]);
       return cleanupLimitMs;
   }
 }

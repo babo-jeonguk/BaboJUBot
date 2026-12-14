@@ -724,7 +724,6 @@ export const processNonLaunchers = [
   "ciStepMs",
   "nodeTestMs",
   "runnerTestMs",
-  "SuiteCleanupUndecided",
   "UnjudgedStep",
   "roundRecord",
   "tieredRounds",
