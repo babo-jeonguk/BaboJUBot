@@ -579,7 +579,7 @@ test("gives test and install steps time limits that fit inside the job's with ro
 });
 
 /** @typedef {import("./test-suites.ts").TestSuite} TestSuite */
-/** @typedef {TestSuite & { tier: import("@babojubot/process/test-cleanup").TierName, owner: import("./test-suites.ts").SuiteOwners }} TieredSuite */
+/** @typedef {TestSuite & Pick<import("@babojubot/process/test-cleanup").SuiteStep, "tier" | "owner">} TieredSuite */
 
 const minuteMs = 60_000;
 

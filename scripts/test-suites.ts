@@ -1,19 +1,19 @@
 // 묶음은 명령 모양이 아니라 이 정의로 찾으므로 래퍼 스크립트로 옮겨도 판정에서 빠지지 않는다.
 import { statSync } from "node:fs";
 import path from "node:path";
-import type { TierName } from "@babojubot/process/test-cleanup";
+import type { SuiteStep } from "@babojubot/process/test-cleanup";
 import { codeFormats } from "./test-files.mjs";
 
-/** 시험의 소유자(`test`)와 스위트 범위 소유자(`suite`)가 있는지. */
-export type SuiteOwners = { test: boolean; suite: boolean };
 /** 둘을 함께 적은 스위트만 CI 시한 판정(`ci-test-gate.test.mjs`)이 워크플로와 견준다. */
 type SuiteLimits =
-  { tier?: never; owner?: never } | { tier: TierName; owner: SuiteOwners };
+  { tier?: never; owner?: never } | Pick<SuiteStep, "tier" | "owner">;
+/** 러너 이름은 CI 시한 식이 받는 러너와 같은 출처다. */
+type Runner<R extends SuiteStep["runner"]> = R;
 
 /** include·exclude는 `folder` 기준 glob이다. */
 export type VitestSuite = {
   name: string;
-  runner: "vitest";
+  runner: Runner<"vitest">;
   folder: string;
   config: string;
   include: string[];
@@ -22,13 +22,13 @@ export type VitestSuite = {
 /** `files`는 저장소 기준 경로다. */
 export type NodeSuite = {
   name: string;
-  runner: "node";
+  runner: Runner<"node">;
   files: string[];
 } & SuiteLimits;
 /** Playwright 묶음: 판정은 scripts/check-e2e-report.mjs가 E2E 폴더의 spec 목록으로 따로 한다. */
 export type PlaywrightSuite = {
   name: string;
-  runner: "playwright";
+  runner: Runner<"playwright">;
   folder: string;
   include: string[];
 } & SuiteLimits;
