@@ -401,6 +401,7 @@ pub fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::leftover::{Cause, Leftover, ReadFailure, StopFailure, StopResult, end_message};
     use std::collections::{HashMap, VecDeque};
 
     // The codes the shared vectors name; the server's reader has every one but NOT_A_NUMBER, which it cannot reach.
@@ -510,37 +511,70 @@ mod tests {
             .collect()
     }
 
-    /// Every reason, so the shared vectors can be checked to name each one.
-    fn every_left_reason() -> Vec<LeftReason> {
-        use LeftReason::*;
+    fn representative(code: &str) -> Option<Leftover> {
+        let cause = match code {
+            "TREE_NOT_ENDED" => Cause::TreeNotEnded { left: 1 },
+            "UNCOUNTED" => Cause::Uncounted(StopFailure::ProcessGroupListed {
+                error: ReadFailure::Errno(13),
+            }),
+            "UNCHECKED" => Cause::Unchecked {
+                pids: vec![41, 52],
+                left: 2,
+            },
+            "PROGRAM_NOT_ENDED" => Cause::ProgramNotEnded,
+            "PROGRAM_END_UNREAD" => Cause::ProgramEndUnread(None),
+            "JOB_NOT_EMPTIED" => Cause::JobNotEmptied { left: 1 },
+            "RECORDED_NOT_ENDED" => Cause::RecordedNotEnded,
+            _ => return None,
+        };
+        Some(Leftover {
+            cause,
+            failures: Vec::new(),
+        })
+    }
+
+    /// Every cause, so the shared vectors can be checked to name each one.
+    fn every_cause() -> Vec<Cause> {
         let all = vec![
-            TreeNotEnded,
-            Uncounted,
-            Unchecked(vec![41, 52]),
-            ProgramNotEnded,
-            ProgramEndUnread,
-            JobNotEmptied,
-            RecordedNotEnded,
+            Cause::TreeNotEnded { left: 1 },
+            Cause::Unchecked {
+                pids: vec![41, 52],
+                left: 2,
+            },
+            Cause::ProgramNotEnded,
+            Cause::ProgramEndUnread(None),
+            Cause::Uncounted(StopFailure::ProcessGroupListed {
+                error: ReadFailure::Errno(13),
+            }),
+            Cause::JobNotEmptied { left: 1 },
+            Cause::JobEmptiedEndUnread,
+            Cause::RecordedNotEnded,
         ];
-        // A new reason does not compile here until it is listed above.
-        for reason in &all {
-            match reason {
-                TreeNotEnded | Uncounted | Unchecked(_) | ProgramNotEnded | ProgramEndUnread
-                | JobNotEmptied | RecordedNotEnded => {}
-            }
+        // A new cause does not compile here until it is listed above.
+        for cause in &all {
+            let _ = match cause {
+                Cause::TreeNotEnded { .. } => 0,
+                Cause::Unchecked { .. } => 1,
+                Cause::ProgramNotEnded => 2,
+                Cause::ProgramEndUnread(_) => 3,
+                Cause::Uncounted(_) => 4,
+                Cause::JobNotEmptied { .. } => 5,
+                Cause::JobEmptiedEndUnread => 6,
+                Cause::RecordedNotEnded => 7,
+            };
         }
         all
     }
 
     #[test]
-    fn every_left_reason_has_a_shared_vector() {
+    fn every_cause_code_has_a_shared_vector() {
         let shared: Vec<&str> = shaped_rows(include_str!("../protocol-vectors.txt"), VECTORS)
             .into_iter()
             .filter(|row| row[0] == "left")
             .map(|row| row[1])
             .collect();
-        for reason in every_left_reason() {
-            assert!(shared.contains(&reason.code()), "{}", reason.code());
+        for cause in every_cause() {
+            assert!(shared.contains(&cause.code()), "{}", cause.code());
         }
     }
 
@@ -578,17 +612,9 @@ mod tests {
                     assert_ne!(hello(Some(1)), line);
                 }
                 "left" => {
-                    let line = String::from_utf8(bytes(row[2])).unwrap();
-                    let (_, what) = line.split_once(": ").unwrap();
-                    let reason = every_left_reason()
-                        .into_iter()
-                        .find(|reason| reason.code() == row[1])
-                        .unwrap_or_else(|| panic!("no reason {}", row[1]));
-                    let left = Leftover {
-                        reason,
-                        what: what.to_owned(),
-                    };
-                    assert_eq!(end_message(&Err(left)), line);
+                    let leftover = representative(row[1])
+                        .unwrap_or_else(|| panic!("no representative for {}", row[1]));
+                    assert_eq!(end_message(&Err(leftover)).into_bytes(), bytes(row[2]));
                 }
                 other => unreachable!("shaped_rows refuses the kind {other}"),
             }
@@ -738,8 +764,8 @@ mod tests {
                     (
                         None,
                         Err(Leftover {
-                            reason: LeftReason::TreeNotEnded,
-                            what: "1 (left)".to_owned(),
+                            cause: Cause::TreeNotEnded { left: 1 },
+                            failures: Vec::new(),
                         }),
                     ),
                 ),

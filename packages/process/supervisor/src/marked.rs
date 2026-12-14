@@ -906,6 +906,7 @@ mod tests {
         environment, is_marker_entry, procargs_reading, running_from, running_from_handle,
         same_start, seen_in_record,
     };
+    use crate::leftover::{ReadFailure, StopFailure};
 
     #[test]
     fn a_marker_entry_has_a_marker_name_and_exactly_the_value() {
@@ -1038,8 +1039,8 @@ mod tests {
 
     #[test]
     fn a_macos_candidate_is_told_by_its_start_and_not_passed_over_when_refused() {
-        fn error<T>(code: i32) -> std::io::Result<T> {
-            Err(std::io::Error::from_raw_os_error(code))
+        fn error<T>(code: i32) -> Result<T, ReadFailure> {
+            Err(ReadFailure::Errno(code))
         }
         let seen = |start, zombie, user| {
             Ok(Some(Seen {
@@ -1165,9 +1166,27 @@ mod tests {
                 .zombie
         );
         assert!(seen_in_record(&[]).expect("read").is_none());
-        assert!(seen_in_record(&record(2, 0)[..647]).is_err());
-        assert!(seen_in_record(&[record(2, 0), vec![0]].concat()).is_err());
-        assert!(seen_in_record(&record(2, -1)).is_err());
+        assert_eq!(
+            seen_in_record(&record(2, 0)[..647]).unwrap_err(),
+            ReadFailure::KernelRecordSize {
+                bytes: 647,
+                expected: 648,
+            }
+        );
+        assert_eq!(
+            seen_in_record(&[record(2, 0), vec![0]].concat()).unwrap_err(),
+            ReadFailure::KernelRecordSize {
+                bytes: 649,
+                expected: 648,
+            }
+        );
+        assert_eq!(
+            seen_in_record(&record(2, -1)).unwrap_err(),
+            ReadFailure::KernelRecordStart {
+                seconds: 1_700_000_000,
+                microseconds: -1,
+            }
+        );
     }
 
     #[test]
@@ -1355,7 +1374,12 @@ mod tests {
             confirm(|| error(libc::EPERM), marker, never),
             Ok(Confirmed::Unverified)
         );
-        assert!(confirm(|| error(libc::EIO), marker, never).is_err());
+        assert_eq!(
+            confirm(|| error(libc::EIO), marker, never),
+            Err(StopFailure::CandidateEnvironmentRead {
+                errno: libc::EIO,
+            })
+        );
     }
 
     #[test]

@@ -743,7 +743,7 @@ pub fn run() -> i32 {
 #[cfg(test)]
 mod stop_tests {
     use super::{JobReach, end_job};
-    use crate::protocol::{LeftReason, Leftover, StopResult, end_message};
+    use crate::leftover::{Cause, Leftover, StopFailure, StopResult, end_message};
     use std::cell::Cell;
     use std::time::Duration;
 
@@ -768,18 +768,18 @@ mod stop_tests {
     }
 
     impl JobReach for Fake {
-        fn terminate(&self) -> Result<(), String> {
+        fn terminate(&self) -> Result<(), StopFailure> {
             if !self.end_works {
-                return Err("the job object could not be ended: error 5".to_owned());
+                return Err(StopFailure::JobEnd { error: 5 });
             }
             self.runs_for.set(0);
             Ok(())
         }
 
-        fn active(&self) -> Result<usize, String> {
+        fn active(&self) -> Result<usize, StopFailure> {
             if self.failed_reads.get() > 0 {
                 self.failed_reads.set(self.failed_reads.get() - 1);
-                return Err("the job object could not be read: error 6".to_owned());
+                return Err(StopFailure::JobRead { error: 6 });
             }
             let runs_for = self.runs_for.get();
             if runs_for == usize::MAX {
@@ -792,11 +792,9 @@ mod stop_tests {
         fn wait_for_program(&self) -> StopResult {
             self.waited_for_program.set(true);
             if self.end_unread {
-                let what =
-                    "unknown (the job object emptied, but the program's end could not be read)";
                 return Err(Leftover {
-                    reason: LeftReason::ProgramEndUnread,
-                    what: what.to_owned(),
+                    cause: Cause::JobEmptiedEndUnread,
+                    failures: Vec::new(),
                 });
             }
             Ok(())
@@ -818,13 +816,13 @@ mod stop_tests {
     fn a_job_that_does_not_empty_after_a_failed_end_names_both() {
         let job = Fake::new(false, usize::MAX, 0);
         let left = stop(&job).expect_err("the job still runs");
-        assert_eq!(left.reason, LeftReason::JobNotEmptied);
-        assert!(
-            left.what.starts_with("1 (the job object did not empty; "),
-            "{}",
-            left.what
+        assert_eq!(
+            left,
+            Leftover {
+                cause: Cause::JobNotEmptied { left: 1 },
+                failures: vec![StopFailure::JobEnd { error: 5 }],
+            }
         );
-        assert!(left.what.contains("could not be ended"), "{}", left.what);
         assert!(!job.waited_for_program.get());
     }
 
@@ -839,12 +837,12 @@ mod stop_tests {
     fn reads_that_keep_failing_leave_the_end_unknown() {
         let job = Fake::new(true, 0, usize::MAX);
         let left = stop(&job).expect_err("the end could not be read");
-        assert_eq!(left.reason, LeftReason::Uncounted);
-        assert!(
-            left.what
-                .starts_with("unknown (the job object could not be read"),
-            "{}",
-            left.what
+        assert_eq!(
+            left,
+            Leftover {
+                cause: Cause::Uncounted(StopFailure::JobRead { error: 6 }),
+                failures: Vec::new(),
+            }
         );
     }
 
@@ -883,19 +881,19 @@ mod stop_tests {
 #[cfg(test)]
 mod recorded_tests {
     use super::{RecordedReach, end_recorded};
-    use crate::protocol::{LeftReason, end_message};
+    use crate::leftover::{Cause, Leftover, StopFailure, end_message};
     use std::cell::Cell;
     use std::time::Duration;
 
     struct Fake {
-        created: Result<u64, String>,
+        created: Result<u64, StopFailure>,
         ended: Cell<bool>,
         ends_when_terminated: bool,
         terminated: Cell<bool>,
     }
 
     impl RecordedReach for Fake {
-        fn created(&self) -> Result<u64, String> {
+        fn created(&self) -> Result<u64, StopFailure> {
             self.created.clone()
         }
 
@@ -903,7 +901,7 @@ mod recorded_tests {
             self.ended.get()
         }
 
-        fn terminate(&self) -> Result<(), String> {
+        fn terminate(&self) -> Result<(), StopFailure> {
             self.terminated.set(true);
             if self.ends_when_terminated {
                 self.ended.set(true);
@@ -939,11 +937,12 @@ mod recorded_tests {
     fn a_recorded_process_that_does_not_end_is_reported() {
         let stuck = fake(1_000, false);
         let left = end_recorded(&stuck, 1_000, Duration::ZERO).expect_err("it still runs");
-        assert_eq!(left.reason, LeftReason::RecordedNotEnded);
-        assert!(
-            left.what.starts_with("1 (the recorded process did not end"),
-            "{}",
-            left.what
+        assert_eq!(
+            left,
+            Leftover {
+                cause: Cause::RecordedNotEnded,
+                failures: Vec::new(),
+            }
         );
     }
 
@@ -959,13 +958,14 @@ mod recorded_tests {
 
     #[test]
     fn the_recorded_creation_time_failure_text_is_pinned() {
-        let why = "the recorded process's creation time could not be read: error 5";
         let mut recorded = fake(1_000, false);
-        recorded.created = Err(why.to_owned());
+        recorded.created = Err(StopFailure::RecordedCreation {
+            error: 5,
+        });
         let result = end_recorded(&recorded, 1_000, Duration::ZERO);
         assert_eq!(
             end_message(&result),
-            "left UNCOUNTED: the recorded process's creation time could not be read: error 5"
+            "left UNCOUNTED: unknown (the recorded process's creation time could not be read: error 5)"
         );
     }
 }

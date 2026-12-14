@@ -69,6 +69,14 @@ mod tests {
     use std::cell::Cell;
     use std::time::Duration;
 
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    enum TestFailure {
+        #[default]
+        Refused,
+        Failed(usize),
+        CouldNotLook,
+    }
+
     #[cfg(unix)]
     #[test]
     fn every_step_runs_and_every_failure_is_kept() {
@@ -77,29 +85,29 @@ mod tests {
         let step = |fails: bool| {
             ran.set(ran.get() + 1);
             if fails {
-                Err(format!("step {} failed", ran.get()))
+                Err(TestFailure::Failed(ran.get()))
             } else {
                 Ok(())
             }
         };
         assert_eq!(
             all_of([true, false, true].map(step)),
-            Err("step 1 failed; step 3 failed".to_owned())
+            Err(vec![TestFailure::Failed(1), TestFailure::Failed(3)])
         );
         assert_eq!(ran.get(), 3);
-        assert_eq!(all_of([Ok(()), Ok(())]), Ok(()));
+        assert_eq!(all_of([Ok::<(), TestFailure>(()), Ok(())]), Ok(()));
     }
 
     #[test]
     fn a_failed_look_is_tried_again_until_the_limit() {
         let looks = Cell::new(0);
-        let mut failures = Failures::default();
+        let mut failures: Failures<TestFailure> = Failures::default();
         let left = wait_until_empty(
             Duration::from_secs(5),
             || {
                 looks.set(looks.get() + 1);
                 if looks.get() == 1 {
-                    Err("could not look".to_owned())
+                    Err(TestFailure::CouldNotLook)
                 } else {
                     Ok(0)
                 }
@@ -110,22 +118,19 @@ mod tests {
         assert_eq!(left, Left::Count(0));
         let left = wait_until_empty(
             Duration::ZERO,
-            || Err("could not look".to_owned()),
+            || Err(TestFailure::CouldNotLook),
             || Ok(()),
             &mut failures,
         );
-        assert_eq!(left, Left::Unknown("could not look".to_owned()));
+        assert_eq!(left, Left::Unknown(TestFailure::CouldNotLook));
     }
 
     #[test]
     fn a_repeated_failure_is_kept_once() {
-        let mut failures = Failures::default();
-        failures.note(Err("refused".to_owned()));
+        let mut failures: Failures<TestFailure> = Failures::default();
+        failures.note(Err(vec![TestFailure::Refused, TestFailure::Refused]));
         failures.note(Ok(()));
-        failures.note(Err("refused".to_owned()));
-        assert_eq!(
-            failures.reason("1", "it did not end"),
-            "1 (it did not end; refused)"
-        );
+        failures.note(Err(vec![TestFailure::Refused]));
+        assert_eq!(failures.0, vec![TestFailure::Refused]);
     }
 }
