@@ -584,7 +584,9 @@ test("gives test and install steps time limits that fit inside the job's with ro
 const minuteMs = 60_000;
 
 /** @typedef {{ jobs: Record<string, { "timeout-minutes"?: unknown, strategy?: { matrix?: unknown }, steps: { name?: string, run?: string, "timeout-minutes"?: unknown }[] }> }} Workflow */
-/** @typedef {{ id: string, reserveMinutes: number, steps: { name: string, suite: string, usualMs: number }[] }} TimedJob */
+/** @typedef {{ id: string, reserveMinutes: number, steps: { name: string, suites: string[], usualMs: number }[] }} TimedJob */
+
+/** @typedef {Map<string, { folder: string, scripts: Record<string, string> }>} WorkspacePackages */
 
 /**
  * @param {Workflow} flow
@@ -678,7 +680,10 @@ function timeLimitProblems(flow, suites, jobs) {
 const timedJobs = [];
 
 test("sets the time limit of every step that runs a suite with a declared tier from the tier formula", () => {
-  assert.deepEqual(timeLimitProblems(workflow, testSuites, timedJobs), []);
+  assert.deepEqual(
+    timeLimitProblems(workflow, testSuites, timedJobs, workspacePackages()),
+    []
+  );
 });
 
 /** @type {TieredSuite} */
@@ -712,20 +717,43 @@ const dbJob = {
   id: "test-db",
   reserveMinutes: 5,
   steps: [
-    { name: "Run DB tests", suite: "db", usualMs: 120_000 },
+    { name: "Run DB tests", suites: ["db"], usualMs: 120_000 },
     {
       name: "Check boot script isolation",
-      suite: "boot-check",
+      suites: ["boot-check"],
       usualMs: 60_000,
     },
   ],
 };
+/** @param {string} list */
+const countCheck = (list) => ({
+  name: "Check test counts",
+  if: "${{ !cancelled() }}",
+  run: `node scripts/check-test-reports.mjs --expect ${list}`,
+});
 const dbSteps = () => [
   { run: "pnpm install --frozen-lockfile" },
-  { name: "Run DB tests", "timeout-minutes": 18 },
-  { name: "Check test exit codes", "timeout-minutes": 3 },
-  { name: "Check boot script isolation", "timeout-minutes": 12 },
+  {
+    name: "Run DB tests",
+    "timeout-minutes": 18,
+    run: "pnpm --filter @babojubot/db run test",
+  },
+  {
+    name: "Check test exit codes",
+    "timeout-minutes": 3,
+    run: "node scripts/check-test-exit-code.mjs",
+  },
+  {
+    name: "Check boot script isolation",
+    "timeout-minutes": 12,
+    run: "node scripts/run-node-tests.mjs boot-check",
+  },
+  countCheck("db,boot-check"),
 ];
+/** @type {WorkspacePackages} */
+const dbPackages = new Map([
+  ["@babojubot/db", { folder: "packages/db", scripts: { test: "vitest run" } }],
+]);
 /**
  * @param {Partial<Workflow["jobs"][string]>} [changes]
  * @returns {Workflow}
@@ -736,11 +764,14 @@ const dbFlow = (changes) => ({
 const recorded = [dbSuite, bootCheckSuite];
 
 test("finds the step and job limits that no longer follow a changed tier", () => {
-  assert.deepEqual(timeLimitProblems(dbFlow(), recorded, [dbJob]), []);
+  assert.deepEqual(
+    timeLimitProblems(dbFlow(), recorded, [dbJob], dbPackages),
+    []
+  );
   /** @type {TieredSuite} */
   const systemDb = { ...dbSuite, tier: "system" };
   const changed = [systemDb, bootCheckSuite];
-  assert.deepEqual(timeLimitProblems(dbFlow(), changed, [dbJob]), [
+  assert.deepEqual(timeLimitProblems(dbFlow(), changed, [dbJob], dbPackages), [
     {
       code: "STEP_LIMIT",
       job: "test-db",
@@ -773,7 +804,7 @@ test("refuses a time limit table it cannot match to the workflow and the suites"
   };
   const untimedStep = {
     name: "Check test exit codes",
-    suite: "plain",
+    suites: ["plain"],
     usualMs: 0,
   };
   assert.deepEqual(
@@ -784,7 +815,8 @@ test("refuses a time limit table it cannot match to the workflow and the suites"
         { ...dbJob, steps: [...dbJob.steps, untimedStep] },
         { id: "test-e2e", reserveMinutes: 5, steps: [] },
         dbJob,
-      ]
+      ],
+      dbPackages
     ),
     [
       { code: "STEP_MISSING", job: "test-db", step: "Run DB tests" },
@@ -804,9 +836,268 @@ test("refuses a time limit table it cannot match to the workflow and the suites"
 
 test("refuses to derive the limit of a job whose matrix branches share it", () => {
   const flow = dbFlow({ strategy: { matrix: { part: ["a", "b"] } } });
-  assert.deepEqual(timeLimitProblems(flow, recorded, [dbJob]), [
+  assert.deepEqual(timeLimitProblems(flow, recorded, [dbJob], dbPackages), [
     { code: "MATRIX_JOB", job: "test-db" },
   ]);
+});
+
+/** @type {TieredSuite} */
+const processSuite = {
+  name: "process",
+  runner: "vitest",
+  folder: "packages/process",
+  config: "vitest.config.ts",
+  include: ["**/*.test.ts"],
+  tier: "process",
+  owner: { test: true, suite: false },
+};
+/** @type {TieredSuite} */
+const processAloneSuite = {
+  ...processSuite,
+  name: "process-alone",
+  config: "vitest.alone.config.ts",
+  tier: "system",
+  owner: { test: false, suite: false },
+};
+/** @type {TieredSuite} */
+const filesSuite = {
+  name: "files",
+  runner: "vitest",
+  folder: "packages/files",
+  config: "vitest.config.ts",
+  include: ["**/*.test.ts"],
+  tier: "quick",
+  owner: { test: false, suite: false },
+};
+/** @type {WorkspacePackages} */
+const runtimePackages = new Map([
+  [
+    "@babojubot/process",
+    {
+      folder: "packages/process",
+      scripts: {
+        test: "vitest run && vitest run --config vitest.alone.config.ts",
+      },
+    },
+  ],
+  [
+    "@babojubot/files",
+    { folder: "packages/files", scripts: { test: "vitest run" } },
+  ],
+]);
+const runtimeSuites = [processSuite, processAloneSuite, filesSuite];
+
+/**
+ * 기록한 step마다 식이 정한 시한을 단 워크플로.
+ * @param {TimedJob[]} jobs
+ * @param {{ runsByStep: Record<string, string>, listsByJob: Record<string, string> }} commands
+ */
+function flowOf(jobs, { runsByStep: runs, listsByJob: lists }) {
+  const byName = new Map(runtimeSuites.map((suite) => [suite.name, suite]));
+  /** @type {Workflow["jobs"]} */
+  const flowJobs = {};
+  for (const timed of jobs) {
+    const steps = timed.steps.map((each) => ({
+      name: each.name,
+      "timeout-minutes": Math.ceil(
+        ciStepMs(
+          each.suites.map((name) => byName.get(name)),
+          each.usualMs
+        ) / minuteMs
+      ),
+      run: runs[each.name],
+    }));
+    flowJobs[timed.id] = {
+      "timeout-minutes": steps.reduce(
+        (sum, step) => sum + step["timeout-minutes"],
+        timed.reserveMinutes
+      ),
+      steps: [...steps, countCheck(lists[timed.id])],
+    };
+  }
+  return { jobs: flowJobs };
+}
+
+const runtimeJobs = [
+  {
+    id: "test-runtime",
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Run runtime tests",
+        suites: ["process", "process-alone", "files"],
+        usualMs: 300_000,
+      },
+    ],
+  },
+  {
+    id: "test-alone",
+    reserveMinutes: 5,
+    steps: [
+      { name: "Run alone tests", suites: ["process-alone"], usualMs: 60_000 },
+      { name: "Run files tests", suites: ["files"], usualMs: 60_000 },
+    ],
+  },
+];
+const runtimeCommands = {
+  runsByStep: {
+    "Run runtime tests":
+      "pnpm --filter @babojubot/process --filter @babojubot/files run test",
+    "Run alone tests":
+      "pnpm --filter @babojubot/process exec vitest run --config vitest.alone.config.ts",
+    "Run files tests": "pnpm --filter @babojubot/files exec vitest run",
+  },
+  listsByJob: {
+    "test-runtime": "process,process-alone,files",
+    "test-alone": "process-alone,files",
+  },
+};
+
+test("reads the suites a step runs from its command and the package scripts and derives one limit over them", () => {
+  assert.deepEqual(
+    timeLimitProblems(
+      flowOf(runtimeJobs, runtimeCommands),
+      runtimeSuites,
+      runtimeJobs,
+      runtimePackages
+    ),
+    []
+  );
+});
+
+test("refuses a recorded step whose command the gate cannot read", () => {
+  const [runtimeJob] = runtimeJobs;
+  const unread = {
+    code: "UNREAD_COMMAND",
+    job: "test-runtime",
+    step: "Run runtime tests",
+  };
+  for (const run of [
+    "pnpm run test",
+    "pnpm --filter @babojubot/process --filter @babojubot/files run test -- --shard=1/2",
+    "pnpm --filter @babojubot/process --filter @babojubot/files run test ${{ inputs.extra }}",
+    "pnpm --filter @babojubot/process --filter @babojubot/other run test",
+    "pnpm --filter @babojubot/process --filter @babojubot/files run typecheck",
+  ])
+    assert.deepEqual(
+      timeLimitProblems(
+        flowOf([runtimeJob], {
+          ...runtimeCommands,
+          runsByStep: { "Run runtime tests": run },
+        }),
+        runtimeSuites,
+        [runtimeJob],
+        runtimePackages
+      ),
+      [unread],
+      run
+    );
+  /** @type {WorkspacePackages} */
+  const covered = new Map([
+    ...runtimePackages,
+    [
+      "@babojubot/files",
+      { folder: "packages/files", scripts: { test: "vitest run --coverage" } },
+    ],
+  ]);
+  assert.deepEqual(
+    timeLimitProblems(
+      flowOf([runtimeJob], runtimeCommands),
+      runtimeSuites,
+      [runtimeJob],
+      covered
+    ),
+    [unread]
+  );
+  const otherConfig = {
+    ...runtimeJob,
+    steps: [{ ...runtimeJob.steps[0], suites: ["process-alone"] }],
+  };
+  assert.deepEqual(
+    timeLimitProblems(
+      flowOf([otherConfig], {
+        runsByStep: {
+          "Run runtime tests":
+            "pnpm --filter @babojubot/process exec vitest run --config vitest.other.config.ts",
+        },
+        listsByJob: { "test-runtime": "process-alone" },
+      }),
+      runtimeSuites,
+      [otherConfig],
+      runtimePackages
+    ),
+    [unread]
+  );
+});
+
+test("refuses a count check whose --expect list the gate cannot read", () => {
+  const [runtimeJob] = runtimeJobs;
+  const flow = flowOf([runtimeJob], {
+    ...runtimeCommands,
+    listsByJob: {
+      "test-runtime": "process,process-alone,files${{ inputs.more }}",
+    },
+  });
+  assert.deepEqual(
+    timeLimitProblems(flow, runtimeSuites, [runtimeJob], runtimePackages),
+    [{ code: "UNREAD_COMMAND", job: "test-runtime", step: "Check test counts" }]
+  );
+});
+
+test("refuses a step table that does not match what each step of a job runs", () => {
+  const [runtimeJob, aloneJob] = runtimeJobs;
+  const flow = flowOf(runtimeJobs, runtimeCommands);
+  const job = flow.jobs["test-runtime"];
+  job.steps = [job.steps[0], ...job.steps];
+  const wrongSuites = {
+    ...aloneJob,
+    steps: [{ ...aloneJob.steps[0], suites: ["files"] }, aloneJob.steps[1]],
+  };
+  assert.deepEqual(
+    timeLimitProblems(
+      flow,
+      runtimeSuites,
+      [runtimeJob, wrongSuites],
+      runtimePackages
+    ),
+    [
+      {
+        code: "STEP_NAME_TWICE",
+        job: "test-runtime",
+        step: "Run runtime tests",
+      },
+      {
+        code: "STEP_SUITES",
+        job: "test-alone",
+        step: "Run alone tests",
+        expected: ["files"],
+        actual: ["process-alone"],
+      },
+      { code: "SUITE_STEP_UNKNOWN", job: "test-alone", suite: "process-alone" },
+      {
+        code: "SUITE_RUN_TWICE",
+        job: "test-alone",
+        suite: "files",
+        steps: ["Run alone tests", "Run files tests"],
+      },
+    ]
+  );
+});
+
+test("refuses a job that expects a tiered suite but is missing from the step table", () => {
+  const [runtimeJob, aloneJob] = runtimeJobs;
+  assert.deepEqual(
+    timeLimitProblems(
+      flowOf(runtimeJobs, runtimeCommands),
+      runtimeSuites,
+      [runtimeJob],
+      runtimePackages
+    ),
+    [
+      { code: "SUITE_STEP_UNKNOWN", job: aloneJob.id, suite: "process-alone" },
+      { code: "SUITE_STEP_UNKNOWN", job: aloneJob.id, suite: "files" },
+    ]
+  );
 });
 
 // apt는 시간 초과·연결 실패 같은 일시적인 받기 오류에만 Acquire::Retries를 쓴다. 종료 코드 100만 보고 다시 돌리지 않는다.
@@ -868,6 +1159,22 @@ test("gives the Linux Chromium and system dependency install room for a slow pac
 const root = fileURLToPath(new URL("..", import.meta.url));
 const packageJson = (folder) =>
   JSON.parse(readFileSync(path.join(root, folder, "package.json"), "utf8"));
+/** pnpm 작업 공간(pnpm-workspace.yaml)의 패키지. @returns {WorkspacePackages} */
+function workspacePackages() {
+  const { packages } = parse(
+    readFileSync(path.join(root, "pnpm-workspace.yaml"), "utf8")
+  );
+  return new Map(
+    globSync(
+      packages.map((/** @type {string} */ each) => `${each}/package.json`),
+      { cwd: root }
+    ).map((file) => {
+      const folder = path.dirname(file).replaceAll("\\", "/");
+      const { name, scripts = {} } = packageJson(folder);
+      return [name, { folder, scripts }];
+    })
+  );
+}
 const reportFolderValue = "${{ github.workspace }}/test-reports";
 
 /**
