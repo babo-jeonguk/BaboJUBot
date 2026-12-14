@@ -12,6 +12,7 @@ import type {
   TieredAcquire,
 } from "./acquire-types.ts";
 import type { Clock } from "./clock.ts";
+import { tieredWithin } from "./owner-within.ts";
 import { removeFolder } from "./remove-folder.ts";
 import {
   TestResourceFailure,
@@ -485,13 +486,15 @@ export function tieredRoundsOn(
   const owner = {
     acquire: acquire satisfies TieredAcquire,
     /** 획득을 그 `cap`과 남은 예산 중 짧은 쪽까지 기다린다. */
-    within: <T>(acquired: Acquiring<T>, stage: BareStageCode): Promise<T> => {
-      const entry = core.byStarted.get(acquired);
-      if (!entry) return notAcquisition(stage);
-      // 획득의 거절은 등록이 받아 둔다: 기다림이 판정에서 거절돼도 버려지지 않는다.
-      const waited = awaitedLater(acquired);
-      return acquiredWait(entry, stage, () => waited);
-    },
+    within: tieredWithin(
+      <T>(acquired: Acquiring<T>, stage: BareStageCode): Promise<T> => {
+        const entry = core.byStarted.get(acquired);
+        if (!entry) return notAcquisition(stage);
+        // 획득의 거절은 등록이 받아 둔다: 기다림이 판정에서 거절돼도 버려지지 않는다.
+        const waited = awaitedLater(acquired);
+        return acquiredWait(entry, stage, () => waited);
+      }
+    ),
     /** 획득의 거절을 기다려 받는다. 받은 거절은 정리가 다시 알리지 않는다. */
     rejection: (
       acquired: Acquiring<unknown>,

@@ -16,10 +16,11 @@ type RefusedBeforeStart = (
 ) => Promise<never> | undefined;
 /** 띄우기 전 판정: 소유자의 기본 끝 확인 시한과 그것으로 거절을 정하는 함수. */
 type StartJudgement = { defaultStartMs: number; refused: RefusedBeforeStart };
-const seams = new WeakMap<
-  AcquiredWithin,
-  { failing: FailingWithin; beforeStart: StartJudgement }
->();
+/** 소유자의 출처. 옛 소유자만 시한에 낼 실패를 받는 기다림을 둔다. */
+type Seam =
+  | { origin: "untiered"; failing: FailingWithin; beforeStart: StartJudgement }
+  | { origin: "tiered" };
+const seams = new WeakMap<object, Seam>();
 
 /** 소유자의 `within`을 시한에 낼 실패를 받는 기다림(`failing`)으로 만든다. 그 기다림은 여기서 만든 `within`으로만 찾을 수 있다. */
 export function ownerWithin(
@@ -33,9 +34,30 @@ export function ownerWithin(
   ): Promise<T> {
     return failing(acquired, ms, failure);
   }
-  seams.set(within, { failing, beforeStart });
+  seams.set(within, { origin: "untiered", failing, beforeStart });
   return within;
 }
+
+/** 패키지 안 seam: 티어 소유자가 자기 `within`을 등록한다. 펼친 사본도 같은 함수를 가지므로 같은 출처다. */
+export function tieredWithin<W extends object>(within: W): W {
+  seams.set(within, { origin: "tiered" });
+  return within;
+}
+
+/** 두 얼굴을 받는 도움이 갈래를 정하는 한 곳. 소유자를 만든 곳이 등록하지 않은 `within`(손으로 만든 소유자)은 거절한다. */
+export function ownerOrigin(owner: object): Seam["origin"] {
+  const seam =
+    "within" in owner && typeof owner.within === "function"
+      ? seams.get(owner.within)
+      : undefined;
+  if (!seam) throw new TestResourceMisuse({ code: "NOT_OWNER" });
+  return seam.origin;
+}
+
+const untieredSeam = (owner: { within: AcquiredWithin }) => {
+  const seam = seams.get(owner.within);
+  return seam?.origin === "untiered" ? seam : undefined;
+};
 
 const notOwner = () =>
   Promise.reject(new TestResourceMisuse({ code: "NOT_OWNER" }));
@@ -48,7 +70,7 @@ export function ownerWithinFailing<T>(
   failure: string,
   expired: () => Error
 ): Promise<T> {
-  const seam = seams.get(owner.within);
+  const seam = untieredSeam(owner);
   if (!seam) return notOwner();
   return seam.failing(acquired, ms, failure, expired);
 }
@@ -68,7 +90,7 @@ export function ownerStartWithin<T>(
     expired: () => Error;
   }
 ): Promise<T> {
-  const seam = seams.get(owner.within);
+  const seam = untieredSeam(owner);
   if (!seam) return notOwner();
   const { acquisition, ms, failure, expired } = wait;
   const startMs = wait.startMs ?? seam.beforeStart.defaultStartMs;
