@@ -487,7 +487,11 @@ test("an attempt that failed to start while the brief is still being written end
     const run = createWorkerRun({
       launch: () => {
         const tree = unfinishedBrief(owner, launch(), abandoned);
-        tree.started = Promise.resolve({ kind: "failed", reason: "ENOENT" });
+        tree.started = Promise.resolve({
+          kind: "failed",
+          reason: "ENOENT",
+          failure: { code: "NOT_STARTED", errno: "ENOENT" },
+        });
         return tree;
       },
       hasSession: () => false,
