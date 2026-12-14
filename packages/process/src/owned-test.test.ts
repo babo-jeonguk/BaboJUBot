@@ -7,7 +7,7 @@ import { TestResourceMisuse } from "./resource-owner-failure.ts";
 import { stagesOf, type StageTimeout } from "./stage-timeout.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
-import { nodeTestMs, stageTierMs } from "./test-tiers.ts";
+import { stageTierMs } from "./test-tiers.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -64,10 +64,12 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
         else if (
           event.type === "test:diagnostic" &&
           event.data.file !== undefined
-        )
-          seen
-            .findLast(({ round }) => round !== undefined)
-            ?.round?.push(JSON.parse(event.data.message));
+        ) {
+          const result = seen.findLast(({ round }) => round !== undefined);
+          if (!result?.round)
+            throw new Error("a test diagnostic came before any test result");
+          result.round.push(JSON.parse(event.data.message));
+        }
       }
       return seen;
     },
@@ -82,7 +84,7 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
   const round = (waiting: { code: string; progress: string }[]) => [
     {
       tier: "quick",
-      runnerMs: nodeTestMs("quick"),
+      runnerMs: 365_000,
       budget: { ms: 60_000, stages: { waiting, inProgress: [] } },
       failures: [],
     },
