@@ -39,6 +39,7 @@ export {
 export {
   StageTimeout,
   stagesOf,
+  testBudgetOf,
   type InProgress,
   type StageTimeoutDetail,
   type WaitingCoded,

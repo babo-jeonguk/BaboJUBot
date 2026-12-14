@@ -120,6 +120,15 @@ export class StageTimeout extends Error {
   }
 }
 
+/** 시험 본문 기한의 실패면 다른 프로세스로 옮길 그 구조 값, 아니면 `undefined`. 자식 시험이 받은 실패가 그 기한의 실패였는지 가린다. */
+export function testBudgetOf(
+  failure: unknown
+): Pick<StageTimeout, "budget" | "tier" | "ms"> | undefined {
+  if (!(failure instanceof StageTimeout) || failure.budget !== "test")
+    return undefined;
+  return { budget: failure.budget, tier: failure.tier, ms: failure.ms };
+}
+
 /**
  * 진단 필드에서 시간 값과 글을 뺀 투영. 시험은 이 결과 전체를 차례까지 비교한다. 구조 필드만 읽어 다른 프로세스에서 건너온
  * 실패(class가 `Error`로 바뀐 것)에도 쓴다.

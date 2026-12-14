@@ -721,6 +721,7 @@ export const processNonLaunchers = [
   "failureNodes",
   "StageTimeout",
   "stagesOf",
+  "testBudgetOf",
   "ciStepMs",
   "nodeTestMs",
   "runnerTestMs",
