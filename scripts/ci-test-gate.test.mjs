@@ -1346,6 +1346,16 @@ test("refuses a tiered suite that runs more than once in a job however its runs 
       problems: [twice(["Run files tests", "Run files tests"])],
     },
     {
+      what: "two unrecorded steps of a job missing from the step table",
+      unrecorded: { name: "Run files tests again", run: filesRun },
+      untabled: true,
+      problems: [
+        twice(["Run files tests", "Run files tests again"]),
+        { code: "SUITE_STEP_UNKNOWN", job: "test-files", suite: "files" },
+        { code: "SUITE_UNRECORDED", suite: "files" },
+      ],
+    },
+    {
       what: "a repeated filter",
       runs: {
         "Run files tests":
@@ -1375,6 +1385,7 @@ test("refuses a tiered suite that runs more than once in a job however its runs 
     runs = {},
     packages = runtimePackages,
     unrecorded,
+    untabled = false,
     problems,
   } of cases) {
     /** @type {TimedJob} */
@@ -1386,7 +1397,7 @@ test("refuses a tiered suite that runs more than once in a job however its runs 
     if (unrecorded !== undefined)
       fixtureValue(flow.jobs["test-files"], "files job").steps.push(unrecorded);
     assert.deepEqual(
-      timeLimitProblems(flow, [filesSuite], [job], packages),
+      timeLimitProblems(flow, [filesSuite], untabled ? [] : [job], packages),
       problems,
       what
     );
