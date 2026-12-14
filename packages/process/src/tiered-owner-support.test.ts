@@ -1242,6 +1242,47 @@ it("reports the failures of a round under test that the body began to close but 
   await expect(closing).rejects.toBeDefined();
 });
 
+// 맡긴 회차의 정리 셈은 한 겹만 센다: 그 안에 또 맡기면 바깥이 그 몫을 세지 못한다.
+it("refuses to nest a round in a round under test", async () => {
+  const { outerRounds, tested } = nestedRounds();
+  const clock = manualClock();
+  expect(() => testedRoundsOn(tested.owner, clock, "quick")).toThrow(
+    failureOf(TestResourceMisuse, { detail: { code: "NESTED_TWICE" } })
+  );
+  expect(clock.scheduled()).toEqual([]);
+  await tested.finish("passed");
+  await outerRounds.finish("passed");
+});
+
+it("refuses to reopen a round under test when the outer cleanup has no room left for it", async () => {
+  const { outerRounds, tested } = nestedRounds();
+  const release = async () => undefined;
+  outerRounds.owner.acquire(() => "server", release, "an outer server", {
+    releaseCap: 200_000,
+  });
+  await tested.finish("passed");
+  outerRounds.owner.acquire(() => "client", release, "an outer client", {
+    releaseCap: 65_000,
+  });
+  expect(() => tested.open()).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "the round under test",
+        wMs: 295_000 + reserveMs,
+        chain: [
+          {
+            what: "the owner around this round",
+            term: "outer cleanup",
+            ms: 295_000 + reserveMs,
+          },
+        ],
+      },
+    })
+  );
+  await outerRounds.finish("passed");
+});
+
 it("keeps releasing the outer owner when a nested round fails to close", async () => {
   const outerRounds = tieredRoundsOn(manualClock(), "quick");
   outerRounds.open();
