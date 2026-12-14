@@ -841,10 +841,10 @@ export function testedRoundsOn(
     rounds.open();
     open = true;
   };
-  opening();
   outer.own(async () => {
     if (open) await rounds.finish("failed");
   }, "the round under test");
+  opening();
   return {
     ...rounds,
     open: opening,
