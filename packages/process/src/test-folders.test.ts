@@ -14,7 +14,7 @@ import { expect, it } from "vitest";
 import { removeFolder } from "./remove-folder.ts";
 import { testFolders } from "./test-folders.ts";
 import { awaitedLater } from "./test-cleanup.ts";
-import { tieredRoundsOn } from "./tiered-owner-support.ts";
+import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock } from "./within-support.ts";
 
 declare module "./within-support.ts" {
@@ -46,11 +46,8 @@ const outer = testFolders({ tier: "process" });
 const closed = failureOf(TestResourceFailure, { code: "CLOSED" });
 
 /** 시험 하나의 시험 대상 소유자. 회차를 열고, 시험이 정한 곳에서 닫는다. */
-const opened = (options?: Parameters<typeof tieredRoundsOn>[2]) => {
-  const rounds = tieredRoundsOn(realMonotonicClock, "process", options);
-  rounds.open();
-  return rounds;
-};
+const opened = (options?: Parameters<typeof tieredRoundsOn>[2]) =>
+  testedRoundsOn(outer, realMonotonicClock, "process", options);
 
 it("waits for what uses the folder to finish before removing it", async () => {
   const removals: string[] = [];

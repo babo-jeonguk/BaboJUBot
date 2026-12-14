@@ -11,7 +11,7 @@ import { GatedListen } from "./gated-listen-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import { stageTierMs } from "./test-tiers.ts";
-import { tieredRoundsOn } from "./tiered-owner-support.ts";
+import { testedRoundsOn } from "./tiered-owner-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -101,8 +101,7 @@ test("closing the lifelines also closes a connection that never sent its name", 
 // 듣기를 기다리는 상한이 먼저 끝난 뒤에 듣기 시작한 lifelines 서버도 정리가 닫는다.
 test("closes a lifeline server that began listening only after the wait for it ended", async () => {
   const clock = manualClock();
-  const rounds = tieredRoundsOn(clock, "process");
-  rounds.open();
+  const rounds = testedRoundsOn(owner, clock, "process");
   const server = new GatedListen();
   gating.next = server;
   const listening = acquireLifelines(rounds.owner);

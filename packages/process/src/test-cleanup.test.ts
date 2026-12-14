@@ -14,7 +14,7 @@ import { ownedSpy } from "./resource-owner-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import { attemptAll } from "@babojubot/contracts";
-import { tieredRoundsOn } from "./tiered-owner-support.ts";
+import { testedRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock, type StageDeadline } from "./within-support.ts";
 
 declare module "./within-support.ts" {
@@ -209,8 +209,7 @@ describe("killUnlessGone", () => {
 describe("lifelineHolder", () => {
   it("signals the holder right after it sees the connection open, with nothing awaited in between", async () => {
     // 정리를 시험이 직접 불러 그 뒤의 신호를 본다: 러너의 정리 차례에 기대지 않는다.
-    const rounds = tieredRoundsOn(realMonotonicClock, "process");
-    rounds.open();
+    const rounds = testedRoundsOn(owner, realMonotonicClock, "process");
     const folder = await rounds.owner.within(
       rounds.owner.make("babojubot-holder-"),
       "TEST_CLEANUP_HOLDER_FOLDER"

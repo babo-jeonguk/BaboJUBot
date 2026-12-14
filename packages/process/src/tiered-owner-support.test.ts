@@ -45,8 +45,7 @@ const made = () =>
 const opened = () => {
   const clock = manualClock();
   const late = vi.fn<(failure: Error) => void>();
-  const rounds = tieredRoundsOn(clock, "quick", { lateFailure: late });
-  rounds.open();
+  const rounds = testedRoundsOn(outer, clock, "quick", { lateFailure: late });
   return {
     clock,
     late,
@@ -712,8 +711,7 @@ it("refuses a tier the tier module does not have", () => {
 });
 
 it("refuses to open a round while the last one is still open", async () => {
-  const rounds = tieredRoundsOn(manualClock(), "quick");
-  rounds.open();
+  const rounds = testedRoundsOn(outer, manualClock(), "quick");
   expect(() => rounds.open()).toThrow(
     failureOf(TestResourceMisuse, {
       detail: { code: "RUNNER_STATE", state: "round", actual: "open" },
@@ -848,8 +846,7 @@ it.each<{
 );
 
 it("does not take an acquisition or an observation of an earlier round as its own", async () => {
-  const rounds = tieredRoundsOn(manualClock(), "quick");
-  rounds.open();
+  const rounds = testedRoundsOn(outer, manualClock(), "quick");
   const earlier = rounds.owner.acquire(
     async () => ({ ended: false }),
     async () => undefined,
@@ -876,8 +873,7 @@ it("does not take an acquisition or an observation of an earlier round as its ow
 });
 
 it("refuses late work that an earlier round's acquisition started, after the next round opened", async () => {
-  const rounds = tieredRoundsOn(manualClock(), "quick");
-  rounds.open();
+  const rounds = testedRoundsOn(outer, manualClock(), "quick");
   const later = Promise.withResolvers<void>();
   const late = awaitedLater(
     rounds.owner.acquire(
@@ -1120,7 +1116,7 @@ const watched = (folders: readonly string[] = []) => {
     if (!found) throw new Error(`${folder} is not a folder of this test`);
     return found;
   };
-  const rounds = tieredRoundsOn(clock, "quick", {
+  const rounds = testedRoundsOn(outer, clock, "quick", {
     lateFailure: (failure) => {
       late(failure);
       lateArrived.fire();
@@ -1132,7 +1128,6 @@ const watched = (folders: readonly string[] = []) => {
       await end.promise;
     },
   });
-  rounds.open();
   return {
     clock,
     late,

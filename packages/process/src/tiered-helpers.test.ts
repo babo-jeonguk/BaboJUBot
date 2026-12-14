@@ -27,7 +27,7 @@ import { manualClock } from "./test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import type { TreeLaunch } from "./supervised.ts";
 import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
-import { tieredRoundsOn } from "./tiered-owner-support.ts";
+import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock, type StageCode } from "./within-support.ts";
 
 declare module "./within-support.ts" {
@@ -53,11 +53,8 @@ declare module "./within-support.ts" {
 const outer = testFolders({ tier: "process" });
 
 /** 시험 대상 소유자: 실제 시계면 실제 일의 정상 길을, 주입 시계면 시한 code를 본다. */
-const opened = (clock: Parameters<typeof tieredRoundsOn>[0]) => {
-  const rounds = tieredRoundsOn(clock, "process");
-  rounds.open();
-  return rounds;
-};
+const opened = (clock: Parameters<typeof tieredRoundsOn>[0]) =>
+  testedRoundsOn(outer, clock, "process");
 
 const stageTimeout = (stage: StageCode) =>
   failureOf(StageTimeout, { budget: "stage", stage, ms: stageTierMs.step });

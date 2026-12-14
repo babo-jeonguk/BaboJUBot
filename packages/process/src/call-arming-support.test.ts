@@ -7,12 +7,14 @@ import {
 } from "./call-arming-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { manualClock } from "./test-support.ts";
-import { neverAborted } from "./test-folders.ts";
-import { tieredRoundsOn } from "./tiered-owner-support.ts";
+import { neverAborted, testFolders } from "./test-folders.ts";
+import { testedRoundsOn } from "./tiered-owner-support.ts";
+
+// 시험 대상 회차를 본문이 닫지 못해도 이 파일 소유자의 정리가 닫는다.
+const outer = testFolders({ tier: "quick" });
 
 function opened() {
-  const rounds = tieredRoundsOn(manualClock(), "quick");
-  rounds.open();
+  const rounds = testedRoundsOn(outer, manualClock(), "quick");
   return { owner: rounds.owner, end: () => rounds.finish("passed") };
 }
 

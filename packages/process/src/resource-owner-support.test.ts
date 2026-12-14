@@ -1,13 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { ownedSpy } from "./resource-owner-support.ts";
 import { manualClock } from "./test-support.ts";
-import { tieredRoundsOn } from "./tiered-owner-support.ts";
+import { testFolders } from "./test-folders.ts";
+import { testedRoundsOn } from "./tiered-owner-support.ts";
 
-const opened = () => {
-  const rounds = tieredRoundsOn(manualClock(), "quick");
-  rounds.open();
-  return rounds;
-};
+// 시험 대상 회차를 본문이 닫지 못해도 이 파일 소유자의 정리가 닫는다.
+const outer = testFolders({ tier: "quick" });
+const opened = () => testedRoundsOn(outer, manualClock(), "quick");
 
 describe("ownedSpy", () => {
   it("restores the spied method after what was acquired later is released", async () => {
