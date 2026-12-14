@@ -134,8 +134,9 @@ describe.runIf(process.platform === "linux")(
           `python ended its output before reporting its forked child (${JSON.stringify(line)})`
         );
       };
-      const line = await owner.step("LEASE_HIDDEN_FIRST_LINE", () =>
-        firstLine()
+      const line = await owner.wait(
+        owner.observe(firstLine(), "the first line"),
+        "LEASE_HIDDEN_FIRST_LINE"
       );
       const zombie = reportedPid(
         line,

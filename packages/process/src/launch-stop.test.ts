@@ -404,7 +404,10 @@ describe.skipIf(process.platform === "win32")(
         })
       );
       expect(
-        await owner.step("LAUNCH_STOP_TREE_EXITED", () => tree.exited)
+        await owner.wait(
+          owner.observe(tree.exited, "the tree's exit"),
+          "LAUNCH_STOP_TREE_EXITED"
+        )
       ).toEqual({ code: null, signal: null });
       expect(fault.replaced).toEqual([command]);
     });

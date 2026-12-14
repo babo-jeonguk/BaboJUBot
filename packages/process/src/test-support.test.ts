@@ -409,9 +409,9 @@ describe("withinDeadline", () => {
         });
       })
     ).rejects.toEqual(expired);
-    const { checked } = await owner.step(
-      "TEST_SUPPORT_SECOND_STAGE",
-      () => second.promise
+    const { checked } = await owner.wait(
+      owner.observe(second.promise, "the second stage's check"),
+      "TEST_SUPPORT_SECOND_STAGE"
     );
     await checked;
   });
@@ -472,7 +472,7 @@ describe("withinDeadline", () => {
   // 기한이 먼저 끝나도 단계는 계속 돈다: 그 뒤의 실패는 원인과 함께 늦은 실패 자리로 드러낸다.
   it("reports a stage that fails after the deadline passed as a late failure", async () => {
     const late = Promise.withResolvers<Error>();
-    const reported = awaitedLater(late.promise);
+    const reported = owner.observe(late.promise, "the late failure");
     const stage = Promise.withResolvers<never>();
     const running = awaitedLater(stage.promise);
     const thrown = await rejectionOf(
@@ -492,9 +492,9 @@ describe("withinDeadline", () => {
     );
     const failure = new Error("the stage failed late");
     stage.reject(failure);
-    const reportedFailure = await owner.step(
-      "TEST_SUPPORT_LATE_FAILURE",
-      () => reported
+    const reportedFailure = await owner.wait(
+      reported,
+      "TEST_SUPPORT_LATE_FAILURE"
     );
     expect(reportedFailure).toEqual(
       failureOf(LateStageFailure, { cause: failure })
@@ -508,7 +508,7 @@ describe("withinDeadline", () => {
   // 기한이 던진 오류로 도는 단계를 끝내도 늦은 실패가 아니다: 부른 쪽은 그 오류를 이미 받았다. 그 밖의 늦은 실패는 그대로 알린다.
   it("does not report a stage ended late with the very failure the deadline threw", async () => {
     const late = Promise.withResolvers<Error>();
-    const reported = awaitedLater(late.promise);
+    const reported = owner.observe(late.promise, "the late failure");
     const cancelled = Promise.withResolvers<never>();
     const cancelledStage = awaitedLater(cancelled.promise);
     const other = Promise.withResolvers<never>();
@@ -539,9 +539,9 @@ describe("withinDeadline", () => {
     cancelled.reject(thrown);
     const failure = new Error("the other stage failed late");
     other.reject(failure);
-    const reportedFailure = await owner.step(
-      "TEST_SUPPORT_LATE_FAILURE",
-      () => reported
+    const reportedFailure = await owner.wait(
+      reported,
+      "TEST_SUPPORT_LATE_FAILURE"
     );
     expect(reportedFailure).toEqual(
       failureOf(LateStageFailure, { cause: failure })
@@ -556,7 +556,7 @@ describe("withinDeadline", () => {
   // 값 없는 거절(`reject()`)도 실패다. 이미 알린 실패인지는 실패한 단계의 실패와만 견주어, 실패하지 않은 단계와 같다고 보지 않는다.
   it("reports a failure without a value that comes after the deadline", async () => {
     const late = Promise.withResolvers<Error>();
-    const reported = awaitedLater(late.promise);
+    const reported = owner.observe(late.promise, "the late failure");
     const body = Promise.withResolvers<never>();
     const running = awaitedLater(body.promise);
     const thrown = await rejectionOf(
@@ -578,9 +578,9 @@ describe("withinDeadline", () => {
       })
     );
     body.reject(undefined);
-    const reportedFailure = await owner.step(
-      "TEST_SUPPORT_LATE_FAILURE",
-      () => reported
+    const reportedFailure = await owner.wait(
+      reported,
+      "TEST_SUPPORT_LATE_FAILURE"
     );
     expect(reportedFailure).toEqual(
       failureOf(LateStageFailure, { cause: undefined })

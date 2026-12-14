@@ -8,7 +8,7 @@ import {
 } from "node:child_process";
 import { once } from "node:events";
 import { createServer, Socket, type AddressInfo } from "node:net";
-import { isDisconnect } from "@babojubot/contracts";
+import { combinedFailure, isDisconnect } from "@babojubot/contracts";
 import type { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { describe, expect, it, vi } from "vitest";
@@ -246,14 +246,14 @@ it("leaves no listener on the program or its output once it took the ready line,
       { stdio: ["pipe", "pipe", "ignore"] }
     )
   );
-  const exited = awaitedLater(once(child, "exit"));
+  const exited = owner.observe(once(child, "exit"), "the program's exit");
   const before = listenersOn(child);
   expect(
     await owner.step("PROCESS_SUPPORT_READY_LINE", () => readyLine(child))
   ).toBe("ready");
   expect(addedSince(before, child)).toEqual(noListeners);
   child.stdin!.end();
-  await owner.step("PROCESS_SUPPORT_PROGRAM_EXIT", () => exited);
+  await owner.wait(exited, "PROCESS_SUPPORT_PROGRAM_EXIT");
   expect(addedSince(before, child)).toEqual(noListeners);
 });
 
@@ -394,7 +394,8 @@ it("does not signal the descendant after it ended by itself", async () => {
   ).toEqual([]);
 });
 
-// 자손이 연결만 하고 답하지 않아도 정리는 받은 연결을 닫고 자손과 프로그램의 끝을 확인한다. 시험은 준비 줄이 오지 않은 그 실패 하나로만 끝난다.
+// 자손이 연결만 하고 답하지 않아도 정리는 받은 연결을 닫고 자손과 프로그램의 끝을 확인한다. 시험은 준비 줄이 오지 않은 실패(기다림의 시한과
+// 자손을 끈 뒤 준비 줄 자신의 판정)로만 끝난다.
 it("cleans up a descendant that connects and never answers, and fails only for the missing line", async () => {
   const failure: unknown = await lateReadyLine(
     owner,
@@ -406,10 +407,17 @@ it("cleans up a descendant that connects and never answers, and fails only for t
     (error: unknown) => error
   );
   expect(failure).toEqual(
-    failureOf(StageTimeout, {
-      budget: "stage",
-      stage: "PROCESS_SUPPORT_READY_LINE",
-      ms: 2_000,
+    failureOf(AggregateError, {
+      errors: [
+        failureOf(StageTimeout, {
+          budget: "stage",
+          stage: "PROCESS_SUPPORT_READY_LINE",
+          ms: 2_000,
+        }),
+        failureOf(ReadyLineFailure, {
+          detail: { code: "EXITED", shown: "ready" },
+        }),
+      ],
     })
   );
 });
@@ -532,13 +540,7 @@ async function lateReadyLine(
     vi.useRealTimers();
   }, "restoring the real clock");
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const told = owner.signal();
-  const ready = awaitedLater(
-    readyLine(child).then((line) => {
-      told.fire();
-      return line;
-    })
-  );
+  const ready = owner.observe(readyLine(child), "the ready line");
   // 프로그램의 끝은 소유자의 진짜 시계로 기다린다(가짜 시계와 무관).
   const exited = owner.observe(child, "exit");
   child.stdin!.write("exit\n");
@@ -549,17 +551,31 @@ async function lateReadyLine(
   vi.useRealTimers();
   output.write("go");
   // 준비 줄의 끝은 자손을 끄는 정리에 달려 있어 획득으로 두지 않고 그 도착만 기다린다.
-  await owner.wait(told.arrived, "PROCESS_SUPPORT_READY_LINE", {
-    cap: readyCapMs,
-  });
-  await ready;
+  const missed = await owner
+    .wait(ready, "PROCESS_SUPPORT_READY_LINE", { cap: readyCapMs })
+    .then(
+      () => undefined,
+      (failure: unknown) => failure
+    );
+  if (missed !== undefined) {
+    // 줄이 오지 않았다: 자손을 지금 끄면 준비 줄은 그 끝으로 거절된다. 그 판정까지 받아 기다림의 실패와 함께 던진다.
+    await owner.end(started);
+    const verdict = await owner.wait(ready, "PROCESS_SUPPORT_READY_LINE").then(
+      () => new Error("the ready line came after its wait failed"),
+      (failure: unknown) => failure
+    );
+    throw combinedFailure([missed, verdict], "no ready line", {
+      cause: missed,
+    });
+  }
   // 답한 자손은 연결을 닫고 스스로 끝난다. 그 끝을 본 뒤에 정리로 넘어간다.
-  await owner.step("PROCESS_SUPPORT_DESCENDANT_OUTPUT_END", () =>
-    holder.ended()
+  await owner.wait(
+    owner.observe(holder.ended(), "the descendant's output end"),
+    "PROCESS_SUPPORT_DESCENDANT_OUTPUT_END"
   );
-  const descendantPid = await owner.step(
-    "PROCESS_SUPPORT_DESCENDANT_PID",
-    () => started.descendantPid
+  const descendantPid = await owner.wait(
+    owner.observe(started.descendantPid, "the descendant's number"),
+    "PROCESS_SUPPORT_DESCENDANT_PID"
   );
   // 자손을 끄는 정리가 끝난 자손에 신호하지 않는지가 이 도움을 쓰는 시험의 대상이다. 돌려주기 전에 그 놓기를 지금 돌려, 시험이 그
   // 정리가 보낸 신호까지 보고 단언한다(정리는 같은 놓기의 결과를 받는다).
@@ -769,7 +785,7 @@ describe("untilExited", () => {
         stdio: "ignore",
       })
     );
-    const exit = awaitedLater(once(child, "exit"));
+    const exit = owner.observe(once(child, "exit"), "the program's exit");
     const refused = running();
     const cause = failure("EPERM");
     // 남은 대상을 두 번째로 확인하면, 조회 실패 뒤에도 기다리고 있다는 도착 신호다.
@@ -800,7 +816,7 @@ describe("untilExited", () => {
       ])
     ).toBe("still waiting");
     child.kill("SIGKILL");
-    await owner.step("PROCESS_SUPPORT_PROGRAM_EXIT", () => exit);
+    await owner.wait(exit, "PROCESS_SUPPORT_PROGRAM_EXIT");
     expect(
       await owner.rejection(waiting, "PROCESS_SUPPORT_UNTIL_EXITED")
     ).toEqual(

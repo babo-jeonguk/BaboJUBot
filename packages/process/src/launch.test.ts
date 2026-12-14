@@ -136,9 +136,12 @@ describe("launchTree", () => {
     const tree = launch(
       `${lifelines.hold(leader)} ${child(stubborn, '{ stdio: "ignore" }', ignoreTerm)} ${keep}`
     );
-    expect(await owner.step("LAUNCH_TREE_STARTED", () => tree.started)).toEqual(
-      { kind: "running" }
-    );
+    expect(
+      await owner.wait(
+        owner.observe(tree.started, "the tree's start"),
+        "LAUNCH_TREE_STARTED"
+      )
+    ).toEqual({ kind: "running" });
     await lifelines.connected(leader);
     await lifelines.connected(stubborn);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
@@ -171,7 +174,10 @@ describe("launchTree", () => {
     );
     await lifelines.connected(left);
     expect(
-      await owner.step("LAUNCH_TREE_EXITED", () => tree.exited)
+      await owner.wait(
+        owner.observe(tree.exited, "the tree's exit"),
+        "LAUNCH_TREE_EXITED"
+      )
     ).toMatchObject({ code: 3 });
     expect(lifelines.open(left)).toBe(true);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
@@ -189,7 +195,10 @@ describe("launchTree", () => {
     await lifelines.connected(leader);
     await lifelines.connected(left);
     tree.killLeader();
-    await owner.step("LAUNCH_TREE_EXITED", () => tree.exited);
+    await owner.wait(
+      owner.observe(tree.exited, "the tree's exit"),
+      "LAUNCH_TREE_EXITED"
+    );
     await lifelines.closed(leader);
     expect(lifelines.open(left)).toBe(true);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
@@ -264,7 +273,10 @@ describe("launchTree", () => {
     });
     // 시작 오류는 Node.js의 spawn과 같은 이름(ENOENT)으로 남는다. 실행기가 띄우지 못한 프로그램도 마찬가지다.
     expect(
-      await owner.step("LAUNCH_TREE_STARTED", () => tree.started)
+      await owner.wait(
+        owner.observe(tree.started, "the tree's start"),
+        "LAUNCH_TREE_STARTED"
+      )
     ).toMatchObject({
       kind: "failed",
       error: expect.objectContaining({ code: "ENOENT" }),
@@ -306,7 +318,10 @@ describe("launchTree", () => {
     await lifelines.connected(leader);
     await lifelines.connected(stubborn);
     server.killLeader();
-    await owner.step("LAUNCH_TREE_EXITED", () => server.exited);
+    await owner.wait(
+      owner.observe(server.exited, "the tree's exit"),
+      "LAUNCH_TREE_EXITED"
+    );
     await lifelines.closed(leader);
     await lifelines.closed(stubborn);
   });
@@ -361,7 +376,10 @@ describe("launchTree", () => {
       );
       await lifelines.connected(outside);
       server.killLeader();
-      await owner.step("LAUNCH_TREE_EXITED", () => server.exited);
+      await owner.wait(
+        owner.observe(server.exited, "the tree's exit"),
+        "LAUNCH_TREE_EXITED"
+      );
       await lifelines.closed(leader);
       await lifelines.closed(outside);
     }
@@ -413,7 +431,10 @@ describe("launchTree", () => {
     expect(Buffer.concat(out).toString()).toBe("tail");
     expect(Buffer.concat(err).toString()).toBe("err");
     expect(
-      await owner.step("LAUNCH_TREE_EXITED", () => tree.exited)
+      await owner.wait(
+        owner.observe(tree.exited, "the tree's exit"),
+        "LAUNCH_TREE_EXITED"
+      )
     ).toMatchObject({ code: 0 });
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
       cap: treeStopCapMs,
