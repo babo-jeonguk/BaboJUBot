@@ -344,7 +344,7 @@ mod tests {
 
     const VECTORS: &Shape = &[
         ("ok", |fields| fields == 2),
-        ("bad", |fields| fields == 1),
+        ("bad", |fields| fields == 2),
         ("hello", |fields| fields == 2),
         ("old-hello", |fields| fields == 1),
     ];
@@ -393,7 +393,7 @@ mod tests {
         );
         assert_eq!(
             off_shape(
-                &rows("ok - 303a2c\nbad 00\nbda 00\nhello 00\nold-hello 00"),
+                &rows("ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00"),
                 VECTORS
             ),
             (vec!["bda 00".to_owned(), "hello 00".to_owned()], vec![])
@@ -440,8 +440,8 @@ mod tests {
                     assert_eq!(read, vec![text]);
                 }
                 "bad" => {
-                    let error = Messages::default().push(&bytes(row[1])).unwrap_err();
-                    assert!(error.contains("malformed control message"), "{error}");
+                    let error = Messages::default().push(&bytes(row[2])).unwrap_err();
+                    assert_eq!(error.code(), row[1], "{error}");
                 }
                 "hello" => {
                     let start = (row[1] != "-").then(|| row[1].parse::<u64>().unwrap());

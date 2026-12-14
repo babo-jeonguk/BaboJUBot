@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { failureOf } from "./failure-of-support.ts";
 import {
+  ControlMessageMalformed,
   encodeMessage,
   MessageReader,
   nextPhase,
@@ -24,7 +26,7 @@ const bytes = (hex: string) => Buffer.from(hex === "-" ? "" : hex, "hex");
 type Shape = Record<string, (fields: number) => boolean>;
 const vectorShape: Shape = {
   ok: (fields) => fields === 2,
-  bad: (fields) => fields === 1,
+  bad: (fields) => fields === 2,
   hello: (fields) => fields === 2,
   "old-hello": (fields) => fields === 1,
 };
@@ -55,7 +57,7 @@ it("finds a kind with no rows and rows of an unknown kind or shape", () => {
   ).toEqual({ rows: [], emptyKinds: ["bad"] });
   expect(
     offShape(
-      parse("ok - 303a2c\nbad 00\nbda 00\nhello 00\nold-hello 00"),
+      parse("ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00"),
       vectorShape
     )
   ).toEqual({ rows: ["bda 00", "hello 00"], emptyKinds: [] });
@@ -92,10 +94,10 @@ describe("control channel framing", () => {
     });
   }
 
-  for (const [, encoded] of vectors.filter(([kind]) => kind === "bad"))
-    it(`refuses ${JSON.stringify(bytes(encoded!).toString("latin1"))}`, () => {
+  for (const [, code, encoded] of vectors.filter(([kind]) => kind === "bad"))
+    it(`refuses ${JSON.stringify(bytes(encoded!).toString("latin1"))} with ${code}`, () => {
       expect(() => new MessageReader().push(bytes(encoded!))).toThrow(
-        /malformed control message/
+        failureOf(ControlMessageMalformed, { code })
       );
     });
 
