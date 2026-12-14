@@ -662,6 +662,7 @@ export const processNonLaunchers = [
   "RequiredTestFailure",
   "NotAProcessNumber",
   "ProcessCheckFailure",
+  "PsQueryFailure",
   "TestAcquireFailure",
   "SwapAlreadyArmed",
   "CallArmingEnded",
