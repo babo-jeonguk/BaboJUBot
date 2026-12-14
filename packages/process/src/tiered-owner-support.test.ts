@@ -784,8 +784,8 @@ it("hears an event target only until the wait for its event ends", async () => {
   await finish("passed");
 });
 
-/** 지우기를 시험이 쥐는 소유자: 폴더마다 지우기의 시작을 바깥 소유자의 신호로 알리고, 그 끝을 시험이 정한다. */
-const removing = (folders: readonly string[]) => {
+/** 바깥 소유자가 지켜보는 소유자: 폴더 지우기의 시작과 늦은 실패를 바깥 소유자의 신호로 알리고, 지우기의 끝은 시험이 정한다. */
+const watched = (folders: readonly string[] = []) => {
   const clock = manualClock();
   const late = vi.fn<(failure: Error) => void>();
   const lateArrived = outer.signal();
@@ -829,7 +829,7 @@ const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 it("fails a folder removal past its limit with what is in progress, and sends its later rejection to the late failures", async () => {
   const { clock, late, ended, owner, finish, removalStarted, lateArrived } =
-    removing(["adopted"]);
+    watched(["adopted"]);
   owner.adopt("adopted");
   const cleaning = awaitedLater(finish("passed"));
   await removalStarted("adopted");
@@ -865,7 +865,7 @@ it("fails a folder removal past its limit with what is in progress, and sends it
 });
 
 it("removes the folders of later acquisitions first, and the folders of one acquisition together", async () => {
-  const { started, ended, owner, finish, removalStarted } = removing([
+  const { started, ended, owner, finish, removalStarted } = watched([
     "first",
     "second",
     "third",
@@ -891,3 +891,99 @@ it("removes the folders of later acquisitions first, and the folders of one acqu
   await cleaning;
   expect(started).toEqual(["second", "third", "first"]);
 });
+
+const cancelled = new Error("stopped otherwise");
+const afterwards = new Error("ended after the cleanup gave up");
+it.each([
+  {
+    on: "accepts the cancellation",
+    abort: (signal: AbortSignal): unknown => signal.reason,
+    start: failureOf(TestResourceFailure, { code: "CLOSED" }),
+    cleanup: undefined,
+    late: [],
+  },
+  {
+    on: "ignores the cancellation",
+    abort: undefined,
+    start: undefined,
+    cleanup: failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "a held start",
+        after: "cancel",
+      },
+      cause: failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "ACQUISITION_END",
+        ms: 1_000,
+      }),
+    }),
+    late: [],
+  },
+  {
+    on: "stops for another reason",
+    abort: () => cancelled,
+    start: sameAs(cancelled),
+    cleanup: failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "a held start" },
+      cause: sameAs(cancelled),
+    }),
+    late: [],
+  },
+  {
+    on: "fails after the cleanup gave up",
+    abort: undefined,
+    rejectAfter: afterwards,
+    start: sameAs(afterwards),
+    cleanup: failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "a held start",
+        after: "cancel",
+      },
+    }),
+    late: [
+      [
+        failureOf(TestResourceFailure, {
+          detail: { code: "FAILED_AFTER_CLEANUP", what: "a held start" },
+          cause: sameAs(afterwards),
+        }),
+      ],
+    ],
+  },
+])(
+  "ends a cancelled acquisition that $on with the end its cancellation contract gives",
+  async ({ abort, rejectAfter, cleanup, late: expectedLate, start }) => {
+    const { clock, late, owner, finish, lateArrived } = watched();
+    const control = {
+      end: (_failure?: Error): void => {
+        throw new Error("the start did not run");
+      },
+    };
+    const kept = awaitedLater(
+      owner.acquire(
+        (signal) =>
+          new Promise<void>((resolve, reject) => {
+            control.end = (failure) =>
+              failure === undefined ? resolve() : reject(failure);
+            if (abort)
+              signal.addEventListener("abort", () => reject(abort(signal)), {
+                once: true,
+              });
+          }),
+        "ends by itself",
+        "a held start",
+        { cancel: { endMs: 1_000 } }
+      )
+    );
+    const cleaning = awaitedLater(finish("passed"));
+    if (abort === undefined) clock.advance(1_000);
+    if (cleanup === undefined) await cleaning;
+    else await expect(cleaning).rejects.toEqual(cleanup);
+    control.end(rejectAfter);
+    if (rejectAfter) await lateArrived();
+    if (start === undefined) await kept;
+    else await expect(kept).rejects.toEqual(start);
+    expect(late.mock.calls).toEqual(expectedLate);
+  }
+);
