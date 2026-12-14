@@ -85,28 +85,50 @@ async function childRun(owner: TieredOwner, file: string) {
   };
 }
 
-test("fails a test stuck outside any stage with its tier's failure from its owner's own cleanup slot", async ({
+// 티어 예산(60 s)을 실제로 기다리는 두 길이라 한 시험에서 자식 둘을 함께 돌린다.
+test("records its tier's failure from its owner's own cleanup slot for a test past its budget, whether it waited in a stage or not", async ({
   owner,
 }) => {
-  const run = await childRun(owner, "stuck-body.check.ts");
-  expect({ code: run.code, tests: run.tests }, run.output).toEqual({
-    code: 1,
-    tests: [
-      {
-        title: "stays outside any stage past its tier",
-        status: "timedOut",
-        errors: 2,
-        round: [
-          {
-            tier: "quick",
-            runnerMs: 65_000,
-            budget: { ms: 60_000, stages: { waiting: [], inProgress: [] } },
-            failures: [],
-          },
-        ],
-      },
-    ],
-  });
+  const runs = await Promise.all(
+    ["stuck-body.check.ts", "in-stage.check.ts"].map((file) =>
+      childRun(owner, file)
+    )
+  );
+  const round = (waiting: { code: string; progress: string }[]) => [
+    {
+      tier: "quick",
+      runnerMs: 65_000,
+      budget: { ms: 60_000, stages: { waiting, inProgress: [] } },
+      failures: [],
+    },
+  ];
+  expect(
+    runs.map(({ code, tests }) => ({ code, tests })),
+    runs.map(({ output }) => output).join("\n")
+  ).toEqual([
+    {
+      code: 1,
+      tests: [
+        {
+          title: "stays outside any stage past its tier",
+          status: "timedOut",
+          errors: 2,
+          round: round([]),
+        },
+      ],
+    },
+    {
+      code: 1,
+      tests: [
+        {
+          title: "waits in a stage past its tier",
+          status: "failed",
+          errors: 1,
+          round: round([{ code: "TIERED_NEVER_SIGNALLED", progress: "none" }]),
+        },
+      ],
+    },
+  ]);
 });
 
 test("refuses at its cleanup a test whose runner timeout is not its tier's", async ({

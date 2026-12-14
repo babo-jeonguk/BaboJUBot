@@ -46,8 +46,47 @@ const opened = () => {
   const late = vi.fn<(failure: Error) => void>();
   const rounds = tieredRoundsOn(clock, "quick", { lateFailure: late });
   rounds.open();
-  return { clock, late, owner: rounds.owner, finish: rounds.finish };
+  return {
+    clock,
+    late,
+    owner: rounds.owner,
+    finish: rounds.finish,
+    ended: rounds.ended,
+  };
 };
+
+it.each([
+  {
+    status: "failed",
+    settled: "fulfilled",
+    finished: "the round does not fail it again",
+  },
+  {
+    status: "passed",
+    settled: "rejected",
+    finished: "the round fails it again",
+  },
+])(
+  "keeps the test's budget failure the body received as the round's end when $finished",
+  async ({ status, settled }) => {
+    const { clock, owner, finish, ended } = opened();
+    const budget = failureOf(StageTimeout, {
+      budget: "test",
+      tier: "quick",
+      ms: 60_000,
+    });
+    const waited = owner.wait(owner.signal().arrived, "TIERED_ARRIVAL", {
+      cap: 60_000,
+    });
+    clock.advance(60_000);
+    await expect(waited).rejects.toEqual(budget);
+    const [finished] = await Promise.allSettled([finish(status)]);
+    expect({ finished: finished.status, ended: ended() }).toEqual({
+      finished: settled,
+      ended: { budget, failures: [] },
+    });
+  }
+);
 
 it("fails a wait on an acquisition at its cap when the cap ends before the test's budget", async () => {
   const { clock, owner, finish } = opened();

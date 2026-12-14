@@ -7,7 +7,7 @@ import { TestResourceMisuse } from "./resource-owner-failure.ts";
 import { stagesOf, type StageTimeout } from "./stage-timeout.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
-import { stageTierMs } from "./test-tiers.ts";
+import { nodeTestMs, stageTierMs } from "./test-tiers.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -46,6 +46,7 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
         name?: string;
         message?: string;
         cause?: unknown;
+        round?: unknown[];
       }[] = [];
       for await (const event of run({ files: [childFile], signal })) {
         if (event.type === "test:fail")
@@ -53,11 +54,20 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
             type: event.type,
             name: event.data.name,
             cause: crossed(event.data.details.error),
+            round: [],
           });
         else if (event.type === "test:pass")
-          seen.push({ type: event.type, name: event.data.name });
+          seen.push({ type: event.type, name: event.data.name, round: [] });
         else if (event.type === "test:stdout")
           seen.push({ type: event.type, message: event.data.message });
+        // 시험의 진단은 그 시험의 결과 바로 뒤에 온다. 실행 전체의 요약 진단은 시험 파일 위치가 없다.
+        else if (
+          event.type === "test:diagnostic" &&
+          event.data.file !== undefined
+        )
+          seen
+            .findLast(({ round }) => round !== undefined)
+            ?.round?.push(JSON.parse(event.data.message));
       }
       return seen;
     },
@@ -69,6 +79,15 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
     tier: "quick",
     ms: 60_000,
   };
+  const round = (waiting: { code: string; progress: string }[]) => [
+    {
+      tier: "quick",
+      runnerMs: nodeTestMs("quick"),
+      budget: { ms: 60_000, stages: { waiting, inProgress: [] } },
+      failures: [],
+    },
+  ];
+  const inStage = [{ code: "NODE_NEVER_SIGNALLED", progress: "none" }];
   // 자식의 출력 줄은 결과 사건과 섞여 오는 차례가 정해져 있지 않아 갈래마다 본다.
   expect({
     output: events.filter(({ type }) => type === "test:stdout"),
@@ -86,11 +105,19 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
           ...passed,
           stages: { waiting: [], inProgress: [] },
         },
+        round: round([]),
       },
       {
         type: "test:fail",
         name: "fails by itself after its tier",
         cause: { ...passed, stages: { waiting: [], inProgress: [] } },
+        round: round([]),
+      },
+      {
+        type: "test:fail",
+        name: "waits in a stage past its tier",
+        cause: { ...passed, stages: { waiting: inStage, inProgress: [] } },
+        round: round(inStage),
       },
     ],
   });

@@ -96,40 +96,44 @@ async function childRun(file: string) {
   };
 }
 
-// 실제 러너 시한(65 s)을 기다리는 두 길이라 한 시험에서 두 자식을 함께 돌린다.
-it("fails a test stuck outside any stage, in its body or in a per-test hook, with the failure of its tier", async () => {
-  const [body, hook] = await Promise.all([
-    childRun("stuck-body.check.ts"),
-    childRun("stuck-hook.check.ts"),
-  ]);
-  const round = {
+// 실제 러너 시한(65 s)이나 티어 예산(60 s)을 기다리는 길들이라 한 시험에서 자식들을 함께 돌린다.
+it("records the failure of its tier for a test past its budget, whether it waited in a stage or not and whether its round failed it", async () => {
+  const runs = await Promise.all(
+    [
+      "stuck-body.check.ts",
+      "stuck-hook.check.ts",
+      "in-stage.check.ts",
+      "hook-stage.check.ts",
+      "caught-budget.check.ts",
+    ].map(childRun)
+  );
+  const round = (waiting: { code: string; progress: string }[]) => ({
     tier: "quick",
     runnerMs: 65_000,
-    budget: { ms: 60_000, stages: { waiting: [], inProgress: [] } },
+    budget: { ms: 60_000, stages: { waiting, inProgress: [] } },
     failures: [],
-  };
-  expect({ code: body.code, tests: body.tests }, body.output).toEqual({
-    code: 1,
-    tests: [
-      {
-        title: "stays outside any stage past its tier",
-        status: "failed",
-        failures: 2,
-        round,
-      },
-    ],
   });
-  expect({ code: hook.code, tests: hook.tests }, hook.output).toEqual({
+  const inStage = round([
+    { code: "ADAPTER_NEVER_SIGNALLED", progress: "none" },
+  ]);
+  const failed = (title: string, failures: number, recorded: unknown) => ({
     code: 1,
-    tests: [
-      {
-        title: "never starts its body",
-        status: "failed",
-        failures: 2,
-        round,
-      },
-    ],
+    tests: [{ title, status: "failed", failures, round: recorded }],
   });
+  expect(
+    runs.map(({ code, tests }) => ({ code, tests })),
+    runs.map(({ output }) => output).join("\n")
+  ).toEqual([
+    failed("stays outside any stage past its tier", 2, round([])),
+    failed("never starts its body", 2, round([])),
+    failed("waits in a stage past its tier", 1, inStage),
+    failed("never starts its body after a stage in its hook", 1, inStage),
+    failed(
+      "ends with another failure after catching its tier's failure",
+      1,
+      inStage
+    ),
+  ]);
 });
 
 it("refuses a test whose runner timeout is not its tier's", async () => {
