@@ -668,6 +668,7 @@ export const processNonLaunchers = [
   "TestAcquireFailure",
   "SwapAlreadyArmed",
   "CallArmingEnded",
+  "BoundChildFailure",
   "boundChild",
   "psField",
   "listenAttempt",

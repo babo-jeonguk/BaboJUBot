@@ -13,6 +13,7 @@ export {
 } from "./launch.ts";
 export { TreeStopFailure, type TreeStopCode } from "./supervised.ts";
 export {
+  BoundChildFailure,
   boundChild,
   runCommand,
   type BoundedExit,
