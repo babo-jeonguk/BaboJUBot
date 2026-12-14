@@ -1023,15 +1023,14 @@ it("gives the rejection of an observed arrival to its wait, and the cleanup does
   const { owner, finish } = opened();
   const failure = new Error("the program could not be watched");
   const exited = Promise.withResolvers<never>();
+  const exit = awaitedLater(exited.promise);
   const waiting = awaitedLater(
-    owner.wait(
-      owner.observe(exited.promise, "the program's exit"),
-      "TIERED_ARRIVAL"
-    )
+    owner.wait(owner.observe(exit, "the program's exit"), "TIERED_ARRIVAL")
   );
   exited.reject(failure);
   await expect(waiting).rejects.toBe(failure);
   await finish("passed");
+  await expect(exit).rejects.toBe(failure);
 });
 
 it("reports at the cleanup the rejection of an observed arrival that no wait took", async () => {
@@ -1053,10 +1052,11 @@ it("reports as a late failure the rejection of an observed arrival that came aft
   const { owner, finish, late } = opened();
   const failure = new Error("the program could not be watched");
   const exited = Promise.withResolvers<never>();
-  owner.observe(exited.promise, "the program's exit");
+  const exit = awaitedLater(exited.promise);
+  owner.observe(exit, "the program's exit");
   await finish("passed");
   exited.reject(failure);
-  await Promise.allSettled([exited.promise]);
+  await Promise.allSettled([exit]);
   expect(late.mock.calls).toEqual([
     [
       failureOf(TestResourceFailure, {
