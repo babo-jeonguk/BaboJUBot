@@ -1,7 +1,9 @@
 //! Windows has no process groups (nothing finds what an ended program left), so the program runs in a job object.
 
 use crate::attempt;
-use crate::protocol::{self, Channel, Exit, Read, StopResult, Termination, Tree};
+use crate::protocol::{
+    self, Channel, Exit, LeftReason, Leftover, Read, StopResult, Termination, Tree,
+};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -411,10 +413,11 @@ impl Job {
         let limit = protocol::END_LIMIT.as_millis() as u32;
         // SAFETY: valid handle.
         if unsafe { WaitForSingleObject(self.process, limit) } != WAIT_OBJECT_0 {
-            return Err(
-                "unknown (the job object emptied, but the program's end could not be read)"
+            return Err(Leftover {
+                reason: LeftReason::ProgramEndUnread,
+                what: "unknown (the job object emptied, but the program's end could not be read)"
                     .to_owned(),
-            );
+            });
         }
         Ok(())
     }
@@ -453,10 +456,14 @@ fn end_job(reach: &impl JobReach, limit: Duration) -> StopResult {
     let left = attempt::wait_until_empty(limit, || reach.active(), || Ok(()), &mut failures);
     match left {
         attempt::Left::Count(0) => reach.wait_for_program(),
-        attempt::Left::Count(left) => {
-            Err(failures.reason(&left.to_string(), "the job object did not empty"))
-        }
-        attempt::Left::Unknown(why) => Err(failures.reason("unknown", &why)),
+        attempt::Left::Count(left) => Err(Leftover {
+            reason: LeftReason::JobNotEmptied,
+            what: failures.reason(&left.to_string(), "the job object did not empty"),
+        }),
+        attempt::Left::Unknown(why) => Err(Leftover {
+            reason: LeftReason::Uncounted,
+            what: failures.reason("unknown", &why),
+        }),
     }
 }
 
@@ -543,7 +550,11 @@ impl RecordedReach for Recorded {
 }
 
 fn end_recorded(reach: &impl RecordedReach, start: u64, limit: Duration) -> StopResult {
-    if reach.created()? != start || reach.ended_within(Duration::ZERO) {
+    let created = reach.created().map_err(|why| Leftover {
+        reason: LeftReason::Uncounted,
+        what: why,
+    })?;
+    if created != start || reach.ended_within(Duration::ZERO) {
         return Ok(());
     }
     let mut failures = attempt::Failures::default();
@@ -551,7 +562,10 @@ fn end_recorded(reach: &impl RecordedReach, start: u64, limit: Duration) -> Stop
     if reach.ended_within(limit) {
         return Ok(());
     }
-    Err(failures.reason("1", "the recorded process did not end"))
+    Err(Leftover {
+        reason: LeftReason::RecordedNotEnded,
+        what: failures.reason("1", "the recorded process did not end"),
+    })
 }
 
 impl Tree for Job {
@@ -682,7 +696,10 @@ pub fn run() -> i32 {
                 Some((pid, start)) => match Recorded::open(pid) {
                     Ok(Some(recorded)) => end_recorded(&recorded, start, protocol::END_LIMIT),
                     Ok(None) => Ok(()),
-                    Err(why) => Err(format!("unknown ({why})")),
+                    Err(why) => Err(Leftover {
+                        reason: LeftReason::Uncounted,
+                        what: format!("unknown ({why})"),
+                    }),
                 },
                 None => Ok(()),
             };

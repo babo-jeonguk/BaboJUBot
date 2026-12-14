@@ -7,7 +7,7 @@ import { leaseEnvironment } from "./lease.ts";
 import { within } from "./within.ts";
 
 /** 실행기 `protocol.rs`의 `PROTOCOL`과 같아야 한다. */
-export const supervisorProtocol = 4;
+export const supervisorProtocol = 5;
 
 export type TreeStdio =
   | "pipe"
@@ -40,10 +40,24 @@ export type TreeStopCode =
   | "PROGRAM_END_UNREPORTED"
   | "MARKER_CLEANUP_UNSUPPORTED"
   | "SUPERVISOR_UNAVAILABLE";
+/** 끄기 뒤 프로그램이 남은 이유. 실행기 `protocol.rs`의 `LeftReason`과 시험 벡터로 맞춘다. */
+export const leftReasons = [
+  "TREE_NOT_ENDED",
+  "UNCOUNTED",
+  "UNCHECKED", // 확인하지 못해 신호를 받지 않은 프로그램(`unchecked`)
+  "PROGRAM_NOT_ENDED",
+  "PROGRAM_END_UNREAD",
+  "JOB_NOT_EMPTIED",
+  "RECORDED_NOT_ENDED",
+] as const;
+export type LeftReason = (typeof leftReasons)[number];
+
 export class TreeStopFailure extends Error {
   override readonly name = "TreeStopFailure";
   readonly code: TreeStopCode;
   declare readonly left?: string;
+  declare readonly leftReason?: LeftReason;
+  declare readonly unchecked?: readonly number[];
   declare readonly protocolFailure?: string;
   declare readonly controlFailure?: string;
   declare readonly supervisorExit?: TreeExit;
@@ -52,6 +66,8 @@ export class TreeStopFailure extends Error {
     message: string,
     details: {
       left?: string;
+      leftReason?: LeftReason;
+      unchecked?: readonly number[];
       protocolFailure?: string;
       controlFailure?: string;
       supervisorExit?: TreeExit;
@@ -167,7 +183,29 @@ export type SupervisorMessage =
   | { kind: "not-started"; code: string; reason: string }
   | { kind: "exit"; code: number | null; signal: NodeJS.Signals | null }
   | { kind: "ended" }
-  | { kind: "left"; detail: string };
+  | {
+      kind: "left";
+      reason: LeftReason;
+      unchecked?: number[];
+      detail: string;
+    };
+
+/** 확인하지 못한 프로그램 번호는 그 이유에만, 그리고 반드시 붙는다. */
+function leftAnswer(
+  reason: string,
+  pids: string | undefined,
+  detail: string
+): SupervisorMessage | undefined {
+  const known = leftReasons.find((each) => each === reason);
+  if (known === undefined || (known === "UNCHECKED") !== (pids !== undefined))
+    return undefined;
+  return {
+    kind: "left",
+    reason: known,
+    ...(pids !== undefined && { unchecked: pids.split(",").map(Number) }),
+    detail,
+  };
+}
 
 export function readSupervisorLine(
   text: string
@@ -193,8 +231,8 @@ export function readSupervisorLine(
   if ((match = /^exit-signal (SIG[A-Z0-9]+)$/.exec(line)))
     return { kind: "exit", code: null, signal: match[1] as NodeJS.Signals };
   if (line === "ended") return { kind: "ended" };
-  if ((match = /^left: (.*)$/.exec(line)))
-    return { kind: "left", detail: match[1]! };
+  if ((match = /^left ([A-Z_]+)(?: (\d+(?:,\d+)*))?: (.*)$/.exec(line)))
+    return leftAnswer(match[1]!, match[2], match[3]!);
   return undefined;
 }
 
@@ -380,7 +418,7 @@ export function superviseTree(
     reportExit({ code: null, signal: null });
   });
 
-  let leftDetail: string | undefined;
+  let leftAnswered: Extract<SupervisorMessage, { kind: "left" }> | undefined;
   /** `undefined`는 답 없이 통로가 닫혔다는 뜻이다. */
   let reportEnd!: (end: string | undefined) => void;
   const ended = new Promise<string | undefined>((resolve) => {
@@ -518,7 +556,7 @@ export function superviseTree(
           reportEnd("ended");
           break;
         case "left":
-          leftDetail = message.detail;
+          leftAnswered = message;
           reportEnd(`left: ${message.detail}`);
           break;
       }
@@ -589,7 +627,11 @@ export function superviseTree(
       throw new TreeStopFailure(
         "TREE_LEFT",
         `programs of this tree did not end (${answer})`,
-        { left: leftDetail }
+        {
+          left: leftAnswered?.detail,
+          leftReason: leftAnswered?.reason,
+          unchecked: leftAnswered?.unchecked,
+        }
       );
     if (supervisorExit?.code !== 0)
       throw new TreeStopFailure(

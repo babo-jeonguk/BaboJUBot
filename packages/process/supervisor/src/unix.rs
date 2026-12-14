@@ -1,6 +1,8 @@
 use crate::attempt;
 use crate::marked::{self, Holder};
-use crate::protocol::{self, Channel, Exit, Read, StopResult, Termination, Tree};
+use crate::protocol::{
+    self, Channel, Exit, LeftReason, Leftover, Read, StopResult, Termination, Tree,
+};
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -257,14 +259,17 @@ impl Leader {
     }
 
     /// Only after the last group signal. A program that left its group is ended here, while its id is still ours.
-    fn reap(&self) -> Result<Exit, String> {
+    fn reap(&self) -> Result<Exit, Leftover> {
         if self.peek().is_none() {
             // SAFETY: kill has no memory effects; the id is the unreaped program's.
             unsafe { libc::kill(self.pid, libc::SIGKILL) };
             let deadline = Instant::now() + protocol::END_LIMIT;
             while self.peek().is_none() {
                 if Instant::now() >= deadline {
-                    return Err("1 (the program did not end)".to_owned());
+                    return Err(Leftover {
+                        reason: LeftReason::ProgramNotEnded,
+                        what: "1 (the program did not end)".to_owned(),
+                    });
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -279,10 +284,13 @@ impl Leader {
             if reaped < 0 && errno() == libc::EINTR {
                 continue;
             }
-            return Err(format!(
-                "unknown (the program's end could not be read: {})",
-                io::Error::last_os_error()
-            ));
+            return Err(Leftover {
+                reason: LeftReason::ProgramEndUnread,
+                what: format!(
+                    "unknown (the program's end could not be read: {})",
+                    io::Error::last_os_error()
+                ),
+            });
         }
         Ok(if libc::WIFSIGNALED(status) {
             Exit::Signal(signal_name(libc::WTERMSIG(status)))
@@ -476,10 +484,14 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult 
     }
     match left {
         attempt::Left::Count(0) => settle_unverified(reach, &mut failures),
-        attempt::Left::Count(left) => {
-            Err(failures.reason(&left.to_string(), "the tree did not end"))
-        }
-        attempt::Left::Unknown(why) => Err(failures.reason("unknown", &why)),
+        attempt::Left::Count(left) => Err(Leftover {
+            reason: LeftReason::TreeNotEnded,
+            what: failures.reason(&left.to_string(), "the tree did not end"),
+        }),
+        attempt::Left::Unknown(why) => Err(Leftover {
+            reason: LeftReason::Uncounted,
+            what: failures.reason("unknown", &why),
+        }),
     }
 }
 
@@ -488,9 +500,10 @@ fn end_tree(reach: &impl Reach, grace: Duration, limit: Duration) -> StopResult 
 fn settle_unverified(reach: &impl Reach, failures: &mut attempt::Failures) -> StopResult {
     let deadline = std::time::Instant::now() + protocol::DEFAULT_GRACE;
     loop {
-        let found = reach
-            .marked()
-            .map_err(|why| failures.reason("unknown", &why))?;
+        let found = reach.marked().map_err(|why| Leftover {
+            reason: LeftReason::Uncounted,
+            what: failures.reason("unknown", &why),
+        })?;
         if found.unverified.is_empty() && found.holders.is_empty() {
             return Ok(());
         }
@@ -503,13 +516,22 @@ fn settle_unverified(reach: &impl Reach, failures: &mut attempt::Failures) -> St
         if std::time::Instant::now() >= deadline {
             let pids: Vec<String> = found.unverified.iter().map(ToString::to_string).collect();
             let left = found.unverified.len() + found.holders.len();
-            return Err(failures.reason(
-                &left.to_string(),
-                &format!(
-                    "programs of this user that may carry the run's marker could not be checked, so they got no signal: {}",
-                    pids.join(", ")
+            // With every program checked, the marked ones left are the tree's, as `live_members` counts them.
+            let reason = if found.unverified.is_empty() {
+                LeftReason::TreeNotEnded
+            } else {
+                LeftReason::Unchecked(found.unverified.clone())
+            };
+            return Err(Leftover {
+                reason,
+                what: failures.reason(
+                    &left.to_string(),
+                    &format!(
+                        "programs of this user that may carry the run's marker could not be checked, so they got no signal: {}",
+                        pids.join(", ")
+                    ),
                 ),
-            ));
+            });
         }
         std::thread::sleep(protocol::POLL);
     }
@@ -1104,7 +1126,7 @@ mod stop_tests {
         let left = stop(&tree).expect_err("program 31 still runs");
         assert!(tree.got(0, libc::SIGKILL));
         assert!(tree.got(12, libc::SIGKILL));
-        assert_eq!(left.reason, LeftReason::MarkedNotEnded);
+        assert_eq!(left.reason, LeftReason::TreeNotEnded);
         assert!(left.what.starts_with("1 ("), "{}", left.what);
         assert!(
             left.what.contains("31 could not be signalled"),

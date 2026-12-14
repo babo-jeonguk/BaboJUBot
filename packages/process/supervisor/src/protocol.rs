@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 pub const DEFAULT_GRACE: Duration = Duration::from_millis(2000);
 pub const END_LIMIT: Duration = Duration::from_secs(10);
 pub const POLL: Duration = Duration::from_millis(20);
@@ -116,12 +116,58 @@ pub fn exit_message(exit: &Exit) -> String {
     }
 }
 
-pub type StopResult = Result<(), String>;
+/// Why programs are left after a stop; the server reads the code, the text after it is for people.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LeftReason {
+    #[cfg_attr(windows, allow(dead_code))]
+    TreeNotEnded,
+    /// The programs could not be counted.
+    Uncounted,
+    /// Programs of this user that may carry the run's marker could not be checked, so they got no signal.
+    #[cfg_attr(windows, allow(dead_code))]
+    Unchecked(Vec<i32>),
+    #[cfg_attr(windows, allow(dead_code))]
+    ProgramNotEnded,
+    ProgramEndUnread,
+    #[cfg_attr(unix, allow(dead_code))]
+    JobNotEmptied,
+    #[cfg_attr(unix, allow(dead_code))]
+    RecordedNotEnded,
+}
+
+impl LeftReason {
+    pub fn code(&self) -> &'static str {
+        match self {
+            LeftReason::TreeNotEnded => "TREE_NOT_ENDED",
+            LeftReason::Uncounted => "UNCOUNTED",
+            LeftReason::Unchecked(_) => "UNCHECKED",
+            LeftReason::ProgramNotEnded => "PROGRAM_NOT_ENDED",
+            LeftReason::ProgramEndUnread => "PROGRAM_END_UNREAD",
+            LeftReason::JobNotEmptied => "JOB_NOT_EMPTIED",
+            LeftReason::RecordedNotEnded => "RECORDED_NOT_ENDED",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Leftover {
+    pub reason: LeftReason,
+    pub what: String,
+}
+
+pub type StopResult = Result<(), Leftover>;
 
 pub fn end_message(result: &StopResult) -> String {
     match result {
         Ok(()) => "ended".to_owned(),
-        Err(what) => format!("left: {what}"),
+        Err(Leftover {
+            reason: LeftReason::Unchecked(pids),
+            what,
+        }) => {
+            let pids: Vec<String> = pids.iter().map(ToString::to_string).collect();
+            format!("left UNCHECKED {}: {what}", pids.join(","))
+        }
+        Err(Leftover { reason, what }) => format!("left {}: {what}", reason.code()),
     }
 }
 
@@ -340,7 +386,10 @@ pub fn supervise(
         match exit {
             Some(exit) => channel.write_message(&exit_message(&exit)),
             None if result.is_ok() => {
-                result = Err("unknown (the program's end could not be read)".to_owned())
+                result = Err(Leftover {
+                    reason: LeftReason::ProgramEndUnread,
+                    what: "unknown (the program's end could not be read)".to_owned(),
+                })
             }
             None => {}
         }
@@ -468,7 +517,6 @@ mod tests {
             TreeNotEnded,
             Uncounted,
             Unchecked(vec![41, 52]),
-            MarkedNotEnded,
             ProgramNotEnded,
             ProgramEndUnread,
             JobNotEmptied,
@@ -477,8 +525,8 @@ mod tests {
         // A new reason does not compile here until it is listed above.
         for reason in &all {
             match reason {
-                TreeNotEnded | Uncounted | Unchecked(_) | MarkedNotEnded | ProgramNotEnded
-                | ProgramEndUnread | JobNotEmptied | RecordedNotEnded => {}
+                TreeNotEnded | Uncounted | Unchecked(_) | ProgramNotEnded | ProgramEndUnread
+                | JobNotEmptied | RecordedNotEnded => {}
             }
         }
         all

@@ -104,7 +104,10 @@ describe("control channel framing", () => {
   for (const [, code, encoded] of vectors.filter(([kind]) => kind === "bad"))
     it(`refuses ${JSON.stringify(bytes(encoded!).toString("latin1"))} with ${code}`, () => {
       expect(() => new MessageReader().push(bytes(encoded!))).toThrow(
-        failureOf(ControlMessageMalformed, { code })
+        // 벡터의 코드가 틀리면 이 비교가 실패한다.
+        failureOf(ControlMessageMalformed, {
+          code: code as ControlMessageMalformed["code"],
+        })
       );
     });
 
