@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { testFolders } from "./test-folders.ts";
-import { callArming } from "./call-arming-support.ts";
+import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
 import {
   NotAProcessNumber,
   RequiredTestFailure,
@@ -24,6 +24,15 @@ import { TimeoutFailure, withinOn } from "./within.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
 
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 기한 시험이 둘째 단계를 시작했는지 기다리는 단계. */
+    TEST_SUPPORT_SECOND_STAGE: Record<string, never>;
+    /** 늦은 실패가 보고되기를 기다리는 단계. */
+    TEST_SUPPORT_LATE_FAILURE: Record<string, never>;
+  }
+}
+
 // 파일 링크 만들기와 지우기를 대신한다(모듈 경계 대역). 실제 링크는 만들지 않아 권한 없는 Windows에서도 같은 결과다. 받은 인수를 남겨
 // 무엇을 만들고 지웠는지 본다. 실제 링크 만들기는 `fileLinks`를 쓰는 링크 시험(CI는 필수)이 본다.
 const linking = vi.hoisted(() => ({
@@ -31,12 +40,15 @@ const linking = vi.hoisted(() => ({
   removed: [] as unknown[][],
 }));
 /** 확인 링크의 이름은 무작위라 시험이 경로를 미리 알 수 없어, `fileLinks()`를 `linkCalls.run(결함, …, owner)`로 감싸 호출 문맥으로 결함을 고른다. */
-const linkCalls = callArming<{
-  refuse?: string;
-  failRemove?: string;
-  failedAt: string[];
-}>();
-const owner = testFolders();
+const linkCalls = callArming<
+  {
+    refuse?: string;
+    failRemove?: string;
+    failedAt: string[];
+  },
+  TieredArmingOwner
+>();
+const owner = testFolders({ tier: "quick" });
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const failure = (code: string) =>
@@ -84,7 +96,7 @@ it("measures its limit in real time while a test fakes the clock", async () => {
   ).rejects.toEqual(
     failureOf(TimeoutFailure, { what: "nothing arrived", ms: 50 })
   );
-}, 5_000);
+});
 
 // 패키지 안 seam: 시험이 시계를 옮겨 상한이 끝나는 때를 상태로 정한다.
 it("measures its limit on the timers it was given", async () => {
@@ -330,7 +342,7 @@ describe("withinDeadline", () => {
         waiting: [{ stage: "the second stage" }],
       })
     );
-  }, 5_000);
+  });
 
   // 모으는 정리를 한 단계로 기다리면 기한 오류가 그 단계 이름만 남겨, 그 안의 어디에서 멈췄는지 가린다.
   it("names what a stage was doing when the deadline passed, from the progress it reports", async () => {
@@ -349,7 +361,7 @@ describe("withinDeadline", () => {
         waiting: [{ stage: "the close", doing: "closing connections" }],
       })
     );
-  }, 5_000);
+  });
 
   // 진행을 읽지 못해도 기한은 선다: 읽기가 던져 기한의 실패를 만들지 못하면 기한이 지난 정리가 끝없이 기다린다.
   it("still ends at the deadline when a stage's progress cannot be read", async () => {
@@ -374,7 +386,7 @@ describe("withinDeadline", () => {
         ],
       })
     );
-  }, 5_000);
+  });
 
   it("gives a stage begun after the deadline no time of its own", async () => {
     const expired = failureOf(DeadlineFailure, {
@@ -397,10 +409,9 @@ describe("withinDeadline", () => {
         });
       })
     ).rejects.toEqual(expired);
-    const { checked } = await within(
-      second.promise,
-      5_000,
-      "the step did not begin its second stage"
+    const { checked } = await owner.step(
+      "TEST_SUPPORT_SECOND_STAGE",
+      () => second.promise
     );
     await checked;
   });
@@ -431,7 +442,7 @@ describe("withinDeadline", () => {
         failure,
       ],
     });
-  }, 5_000);
+  });
 
   // 값 없는 거절(`reject()`)도 기한 안에 난 단계의 실패다. 아직 지나지 않은 기한의 실패와 같다고 보지 않는다.
   it("keeps a stage failure without a value that came before the deadline", async () => {
@@ -456,7 +467,7 @@ describe("withinDeadline", () => {
         undefined,
       ],
     });
-  }, 5_000);
+  });
 
   // 기한이 먼저 끝나도 단계는 계속 돈다: 그 뒤의 실패는 원인과 함께 늦은 실패 자리로 드러낸다.
   it("reports a stage that fails after the deadline passed as a late failure", async () => {
@@ -481,10 +492,9 @@ describe("withinDeadline", () => {
     );
     const failure = new Error("the stage failed late");
     stage.reject(failure);
-    const reportedFailure = await within(
-      reported,
-      5_000,
-      "the late failure was not reported"
+    const reportedFailure = await owner.step(
+      "TEST_SUPPORT_LATE_FAILURE",
+      () => reported
     );
     expect(reportedFailure).toEqual(
       failureOf(LateStageFailure, { cause: failure })
@@ -493,7 +503,7 @@ describe("withinDeadline", () => {
       reportedFailure instanceof LateStageFailure && reportedFailure.expired
     ).toBe(thrown);
     await expect(running).rejects.toBe(failure);
-  }, 10_000);
+  });
 
   // 기한이 던진 오류로 도는 단계를 끝내도 늦은 실패가 아니다: 부른 쪽은 그 오류를 이미 받았다. 그 밖의 늦은 실패는 그대로 알린다.
   it("does not report a stage ended late with the very failure the deadline threw", async () => {
@@ -529,10 +539,9 @@ describe("withinDeadline", () => {
     cancelled.reject(thrown);
     const failure = new Error("the other stage failed late");
     other.reject(failure);
-    const reportedFailure = await within(
-      reported,
-      5_000,
-      "the late failure was not reported"
+    const reportedFailure = await owner.step(
+      "TEST_SUPPORT_LATE_FAILURE",
+      () => reported
     );
     expect(reportedFailure).toEqual(
       failureOf(LateStageFailure, { cause: failure })
@@ -542,7 +551,7 @@ describe("withinDeadline", () => {
     ).toBe(thrown);
     await expect(cancelledStage).rejects.toBe(thrown);
     await expect(otherStage).rejects.toBe(failure);
-  }, 10_000);
+  });
 
   // 값 없는 거절(`reject()`)도 실패다. 이미 알린 실패인지는 실패한 단계의 실패와만 견주어, 실패하지 않은 단계와 같다고 보지 않는다.
   it("reports a failure without a value that comes after the deadline", async () => {
@@ -569,10 +578,9 @@ describe("withinDeadline", () => {
       })
     );
     body.reject(undefined);
-    const reportedFailure = await within(
-      reported,
-      5_000,
-      "the late failure was not reported"
+    const reportedFailure = await owner.step(
+      "TEST_SUPPORT_LATE_FAILURE",
+      () => reported
     );
     expect(reportedFailure).toEqual(
       failureOf(LateStageFailure, { cause: undefined })
@@ -581,7 +589,7 @@ describe("withinDeadline", () => {
       reportedFailure instanceof LateStageFailure && reportedFailure.expired
     ).toBe(thrown);
     await expect(running).rejects.toBeUndefined();
-  }, 10_000);
+  });
 
   it("returns what its stages return when they end in time", async () => {
     await expect(
