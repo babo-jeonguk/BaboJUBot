@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { assert, expect, expectTypeOf, it, vi } from "vitest";
 import type { Release, StagedRelease } from "./acquire-types.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
@@ -12,7 +12,7 @@ import { StageTimeout, stagesOf } from "./stage-timeout.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
-import { tieredRoundsOn } from "./tiered-owner-support.ts";
+import { tieredRoundsOn, type TieredOwner } from "./tiered-owner-support.ts";
 import {
   LateStageFailure,
   type Deadline,
@@ -673,15 +673,124 @@ it("refuses to close a round that is not open, without giving the last round's f
   await expect(rounds.finish("passed")).rejects.toEqual(notOpen);
 });
 
-it("fails a step called after the test's budget ran out without starting its work", async () => {
-  const { clock, owner, finish } = opened();
-  clock.advance(60_000);
-  const work = vi.fn(async () => undefined);
-  await expect(owner.step("TIERED_STEP", work)).rejects.toEqual(
-    failureOf(StageTimeout, { budget: "test", tier: "quick", ms: 60_000 })
+it.each<{
+  entry: string;
+  call: (owner: TieredOwner, started: () => never, base: string) => unknown;
+}>([
+  {
+    entry: "acquire",
+    call: (owner, started) => owner.acquire(started, "ends by itself", "work"),
+  },
+  {
+    entry: "step",
+    call: (owner, started) => owner.step("TIERED_STEP", started),
+  },
+  { entry: "make", call: (owner, _, base) => owner.make("late-", base) },
+  { entry: "adopt", call: (owner, _, base) => owner.adopt(base) },
+  { entry: "own", call: (owner, started) => owner.own(started) },
+  { entry: "ownChild", call: (owner, started) => owner.ownChild(started) },
+])(
+  "fails $entry called after the test's budget ran out without starting its work",
+  async ({ call }) => {
+    const base = await made();
+    const { clock, owner, finish } = opened();
+    clock.advance(60_000);
+    const started = vi.fn<() => never>(() => {
+      throw new Error("the work started");
+    });
+    await expect(
+      Promise.resolve().then(() => call(owner, started, base))
+    ).rejects.toEqual(
+      failureOf(StageTimeout, { budget: "test", tier: "quick", ms: 60_000 })
+    );
+    await finish("failed");
+    expect(started).not.toHaveBeenCalled();
+    expect(readdirSync(base)).toEqual([]);
+  }
+);
+
+it.each<{
+  limit: "cap" | "releaseCap" | "endMs";
+  value: number;
+  call: (owner: TieredOwner) => unknown;
+}>([
+  {
+    limit: "cap",
+    value: Number.NaN,
+    call: (owner) =>
+      owner.acquire(async () => undefined, "ends by itself", "work", {
+        cap: Number.NaN,
+      }),
+  },
+  {
+    limit: "cap",
+    value: -1,
+    call: (owner) =>
+      owner.step("TIERED_STEP", async () => undefined, { cap: -1 }),
+  },
+  {
+    limit: "cap",
+    value: Number.POSITIVE_INFINITY,
+    call: (owner) =>
+      owner.wait(owner.gate().arrived, "TIERED_ARRIVAL", {
+        cap: Number.POSITIVE_INFINITY,
+      }),
+  },
+  {
+    limit: "releaseCap",
+    value: Number.NaN,
+    call: (owner) =>
+      owner.acquire(async () => undefined, "ends by itself", "work", {
+        releaseCap: Number.NaN,
+      }),
+  },
+  {
+    limit: "endMs",
+    value: -5,
+    call: (owner) =>
+      owner.acquire(async () => undefined, "ends by itself", "work", {
+        cancel: { endMs: -5 },
+      }),
+  },
+])(
+  "refuses a $limit of $value that is not a duration",
+  async ({ limit, value, call }) => {
+    const { owner, finish } = opened();
+    await expect(Promise.resolve().then(() => call(owner))).rejects.toEqual(
+      failureOf(TestResourceMisuse, {
+        detail: { code: "LIMIT_NOT_DURATION", limit, value: String(value) },
+      })
+    );
+    await finish("passed");
+  }
+);
+
+it("does not take an acquisition or an observation of an earlier round as its own", async () => {
+  const rounds = tieredRoundsOn(manualClock(), "quick");
+  rounds.open();
+  const earlier = rounds.owner.acquire(
+    async () => ({ ended: false }),
+    async () => undefined,
+    "an earlier acquisition"
   );
-  expect(work).not.toHaveBeenCalled();
-  await finish("failed");
+  const value = await rounds.owner.within(earlier, "TIERED_ACQUIRED");
+  const arrived = rounds.owner.gate().arrived;
+  await rounds.finish("passed");
+  rounds.open();
+  await expect(rounds.owner.within(earlier, "TIERED_ACQUIRED")).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "NOT_ACQUISITION", what: "TIERED_ACQUIRED" },
+    })
+  );
+  await expect(rounds.owner.end(value)).rejects.toEqual(
+    failureOf(TestResourceMisuse, { detail: { code: "END_NOT_ACQUISITION" } })
+  );
+  await expect(rounds.owner.wait(arrived, "TIERED_ARRIVAL")).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "NOT_OBSERVATION", stage: "TIERED_ARRIVAL" },
+    })
+  );
+  await rounds.finish("passed");
 });
 
 it("fails a release after the end that does not end within its release cap", async () => {
