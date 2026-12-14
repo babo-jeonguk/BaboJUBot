@@ -590,6 +590,7 @@ export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
   };
 }
 
+/** @untiered */
 export function resourceOwner(
   confirmWithin: ConfirmWithin,
   {
