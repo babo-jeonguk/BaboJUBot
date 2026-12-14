@@ -714,7 +714,14 @@ it("refuses to close a round that is not open, without giving the last round's f
 
 it.each<{
   entry: string;
-  call: (owner: TieredOwner, started: () => never, base: string) => unknown;
+  /** 기한이 지나기 전에 얻어 두는 것(끝을 청할 획득). */
+  held?: (owner: TieredOwner, started: () => never) => object;
+  call: (
+    owner: TieredOwner,
+    started: () => never,
+    base: string,
+    held?: object
+  ) => unknown;
 }>([
   {
     entry: "acquire",
@@ -728,23 +735,34 @@ it.each<{
   { entry: "adopt", call: (owner, _, base) => owner.adopt(base) },
   { entry: "own", call: (owner, started) => owner.own(started) },
   { entry: "ownChild", call: (owner, started) => owner.ownChild(started) },
+  {
+    entry: "end",
+    held: (owner, started) =>
+      owner.acquire(
+        () => ({}),
+        async () => {
+          started();
+        },
+        "held"
+      ),
+    call: (owner, _, __, held) => owner.end(held ?? {}),
+  },
 ])(
   "fails $entry called after the test's budget ran out without starting its work",
-  async ({ call }) => {
+  async ({ held, call }) => {
     const base = await made();
     const { clock, owner, finish } = opened();
+    const started = vi.fn<() => never>();
+    const acquired = held?.(owner, started);
     clock.advance(60_000);
-    const started = vi.fn<() => never>(() => {
-      throw new Error("the work started");
-    });
     await expect(
-      Promise.resolve().then(() => call(owner, started, base))
+      Promise.resolve().then(() => call(owner, started, base, acquired))
     ).rejects.toEqual(
       failureOf(StageTimeout, { budget: "test", tier: "quick", ms: 60_000 })
     );
-    await finish("failed");
     expect(started).not.toHaveBeenCalled();
     expect(readdirSync(base)).toEqual([]);
+    await finish("failed");
   }
 );
 
@@ -828,6 +846,28 @@ it("does not take an acquisition or an observation of an earlier round as its ow
     failureOf(TestResourceMisuse, {
       detail: { code: "NOT_OBSERVATION", stage: "TIERED_ARRIVAL" },
     })
+  );
+  await rounds.finish("passed");
+});
+
+it("refuses late work that an earlier round's acquisition started, after the next round opened", async () => {
+  const rounds = tieredRoundsOn(manualClock(), "quick");
+  rounds.open();
+  const later = Promise.withResolvers<void>();
+  const late = awaitedLater(
+    rounds.owner.acquire(
+      () => ({
+        work: later.promise.then(() => rounds.owner.own(async () => undefined)),
+      }),
+      "ends by itself",
+      "a start that leaves late work"
+    ).work
+  );
+  await rounds.finish("passed");
+  rounds.open();
+  later.resolve();
+  await expect(late).rejects.toEqual(
+    failureOf(TestResourceFailure, { detail: { code: "CLOSED" } })
   );
   await rounds.finish("passed");
 });
@@ -969,15 +1009,21 @@ const watched = (folders: readonly string[] = []) => {
     ...rounds,
     removalStarted: (folder: string) =>
       outer.wait(removal(folder).signal.arrived, "TIERED_FOLDER_REMOVAL"),
-    ended: (folder: string) => removal(folder).end,
+    removalEnd: (folder: string) => removal(folder).end,
     lateArrived: () => outer.wait(lateArrived.arrived, "TIERED_LATE_FAILURE"),
   };
 };
-const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 it("fails a folder removal past its limit with what is in progress, and sends its later rejection to the late failures", async () => {
-  const { clock, late, ended, owner, finish, removalStarted, lateArrived } =
-    watched(["adopted"]);
+  const {
+    clock,
+    late,
+    removalEnd,
+    owner,
+    finish,
+    removalStarted,
+    lateArrived,
+  } = watched(["adopted"]);
   owner.adopt("adopted");
   const cleaning = awaitedLater(finish("passed"));
   await removalStarted("adopted");
@@ -1005,7 +1051,7 @@ it("fails a folder removal past its limit with what is in progress, and sends it
   expect(caught).toEqual(passed);
   assert(caught instanceof StageTimeout);
   const afterwards = new Error("removed after its limit");
-  ended("adopted").reject(afterwards);
+  removalEnd("adopted").reject(afterwards);
   await lateArrived();
   expect(late.mock.calls).toEqual([
     [failureOf(LateStageFailure, { expired: caught, cause: afterwards })],
@@ -1013,7 +1059,7 @@ it("fails a folder removal past its limit with what is in progress, and sends it
 });
 
 it("removes the folders of later acquisitions first, and the folders of one acquisition together", async () => {
-  const { started, ended, owner, finish, removalStarted } = watched([
+  const { started, removalEnd, owner, finish, removalStarted } = watched([
     "first",
     "second",
     "third",
@@ -1030,14 +1076,70 @@ it("removes the folders of later acquisitions first, and the folders of one acqu
   const cleaning = awaitedLater(finish("passed"));
   await removalStarted("second");
   await removalStarted("third");
-  await nextTurn();
   expect(started).toEqual(["second", "third"]);
-  ended("second").resolve();
-  ended("third").resolve();
+  removalEnd("second").resolve();
+  removalEnd("third").resolve();
   await removalStarted("first");
-  ended("first").resolve();
+  removalEnd("first").resolve();
   await cleaning;
   expect(started).toEqual(["second", "third", "first"]);
+});
+
+it("keeps each folder of one acquisition that was not removed as its own failure of the round", async () => {
+  const { ended, owner, finish, removalStarted, removalEnd } = watched([
+    "first",
+    "second",
+  ]);
+  await owner.within(
+    owner.acquire(
+      async () => ["first", "second"],
+      { removeFolders: (folders) => folders },
+      "two folders"
+    ),
+    "TIERED_ACQUIRED"
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  await removalStarted("first");
+  await removalStarted("second");
+  const failures = [new Error("first stayed"), new Error("second stayed")];
+  removalEnd("first").reject(failures[0]);
+  removalEnd("second").reject(failures[1]);
+  await expect(cleaning).rejects.toEqual(
+    failureOf(AggregateError, { errors: failures.map(sameAs) })
+  );
+  expect(ended()).toEqual({ failures: failures.map(sameAs) });
+});
+
+it("keeps each cancelled acquisition that did not end as its own failure of the round", async () => {
+  const { clock, owner, finish, ended } = opened();
+  const ignored = Promise.withResolvers<void>();
+  const held = ["first held start", "second held start"].map((what) =>
+    owner.acquire(() => ignored.promise, "ends by itself", what, {
+      cancel: { endMs: 1_000 },
+    })
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  clock.advance(1_000);
+  const unconfirmed = (what: string) =>
+    failureOf(TestResourceFailure, {
+      detail: { code: "END_UNCONFIRMED", what, after: "cancel" },
+    });
+  await expect(cleaning).rejects.toEqual(
+    failureOf(AggregateError, {
+      errors: [
+        unconfirmed("first held start"),
+        unconfirmed("second held start"),
+      ],
+    })
+  );
+  expect(ended()).toEqual({
+    failures: [
+      unconfirmed("first held start"),
+      unconfirmed("second held start"),
+    ],
+  });
+  ignored.resolve();
+  await Promise.all(held);
 });
 
 const cancelled = new Error("stopped otherwise");
