@@ -1016,6 +1016,18 @@ it("closes a round under test at the outer cleanup when the body ended without c
   }).toEqual({ released: ["held"], left: false, failures: [] });
 });
 
+// 정리를 맡길 수 없으면 회차를 열지 않는다: 열린 회차(본문 기한의 타이머)가 닫을 이 없이 남지 않는다.
+it("opens no round under test when the outer owner refuses its cleanup", async () => {
+  const outerRounds = tieredRoundsOn(manualClock(), "quick");
+  outerRounds.open();
+  await outerRounds.finish("passed");
+  const clock = manualClock();
+  expect(() => testedRoundsOn(outerRounds.owner, clock, "quick")).toThrow(
+    failureOf(TestResourceFailure, { code: "CLOSED" })
+  );
+  expect(clock.scheduled()).toEqual([]);
+});
+
 it("does not close again a round under test that the body closed", async () => {
   const outerRounds = tieredRoundsOn(manualClock(), "quick");
   outerRounds.open();
