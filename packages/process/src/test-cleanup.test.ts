@@ -14,7 +14,7 @@ import { existsSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import net from "node:net";
 import {
   folderCleanup,
@@ -33,7 +33,14 @@ import {
 } from "./test-cleanup.ts";
 import { GatedListen } from "./gated-listen-support.ts";
 import { drivenTestFolders, testFolders } from "./test-folders.ts";
-import { outerMarginMs, within } from "./test-support.ts";
+import {
+  outerMarginMs,
+  within,
+  withinDeadline,
+  type Deadline,
+} from "./test-support.ts";
+import { StageTimeout } from "./stage-timeout.ts";
+import { stageTierMs } from "./test-tiers.ts";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { ownedConnect } from "./test-connect.ts";
 import { ownerStartWithin } from "./owner-within.ts";
@@ -331,6 +338,7 @@ describe("lifelineHolder", () => {
       "holder",
       pidFile
     );
+    expectTypeOf(holder.end).parameters.toEqualTypeOf<[Deadline]>();
     // 그 프로그램에 보낸 신호마다 그 순간 연결이 열려 있었는지 남긴다.
     const sentToProgram: [...Sent, boolean][] = [];
     programs.own(async () => {
@@ -340,7 +348,11 @@ describe("lifelineHolder", () => {
       if (pid === program.pid) sentToProgram.push([pid, signal, open]);
     };
 
-    await holder.end();
+    await withinDeadline(
+      stageTierMs.step,
+      "the holder did not end",
+      holder.end
+    );
 
     expect(sentToProgram).toEqual([[program.pid, "SIGKILL", true]]);
   });
@@ -359,8 +371,11 @@ describe("removeFolderWithin", () => {
         "removeFolderWithin did not end"
       )
     ).rejects.toEqual(
-      failureOf(FolderCleanupFailure, {
-        detail: { code: "REMOVE_TIMEOUT", folder: "/the/stuck/folder", ms: 50 },
+      failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "FOLDER_REMOVE",
+        subject: { folder: "/the/stuck/folder" },
+        ms: 50,
       })
     );
   });
