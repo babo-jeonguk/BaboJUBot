@@ -403,6 +403,12 @@ function openStages<W extends object>(
     },
     passed: () => passed,
     delivered: () => delivered,
+    /** 일을 시작하기 전에 부른다: 기한이 지났으면 그 실패를 부른 쪽에 던지고 닿은 것으로 적는다. */
+    refusePassed: () => {
+      if (!passed) return;
+      delivered = true;
+      throw passed;
+    },
     /**
      * `work`를 이 기한 안에서 돌린다. 기한이 먼저 지나면 그 실패에 기한 안에서 거절된 단계의 실패를 함께 담아 던지고, 계속 도는 `work`의
      * 실패는 아직 알리지 않은 것만 늦은 실패로 받는다.

@@ -200,7 +200,8 @@ export function folderPath(folder: unknown, what: string): string {
 export function ownerCore(
   timing: CleanupTiming,
   clock: Clock,
-  lateFailure: LateFailure
+  lateFailure: LateFailure,
+  rounds = callAttribution<OwnerRound>()
 ) {
   const hasReleaseFunction = (
     entry: OwnerEntry
@@ -214,9 +215,8 @@ export function ownerCore(
     cancelReason: new TestResourceFailure({ code: "CLOSED" }),
   });
   let round = opened();
-  // 획득의 시작은 그 회차의 문맥에서 돈다. 그 시작이 일으킨 늦은 일(제품이 늦게 띄운 트리 등)은 다음 회차가 열렸어도 자기 회차를 찾아,
-  // 닫혔으면 시작하지 않고 던진다. 문맥 밖(시험 본문)은 지금 회차다.
-  const rounds = callAttribution<OwnerRound>();
+  // 획득의 시작은 그 회차의 문맥에서 돈다(`rounds`). 그 시작이 일으킨 늦은 일(제품이 늦게 띄운 트리 등)은 다음 회차가 열렸어도 자기
+  // 회차를 찾아, 닫혔으면 시작하지 않고 던진다. 문맥 밖(시험 본문)은 지금 회차다.
   const open = () => {
     const owning = rounds.current() ?? round;
     if (owning.closed) throw new TestResourceFailure({ code: "CLOSED" });

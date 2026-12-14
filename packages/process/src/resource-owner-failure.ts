@@ -159,7 +159,12 @@ type TestResourceMisuseDetail =
       expectedMs: number;
       actual: string;
     }
-  | { code: "UNKNOWN_TIER"; tier: string };
+  | { code: "UNKNOWN_TIER"; tier: string }
+  | {
+      code: "LIMIT_NOT_DURATION";
+      limit: "cap" | "releaseCap" | "endMs";
+      value: string;
+    };
 
 /** 정리 시한의 합을 이루는 항 하나: 어느 획득(`what`)의 어느 단계(`term`)가 몇 ms(`ms`)인지. */
 export type CleanupTerm = {
@@ -228,6 +233,8 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return runnerStateMessage(detail);
     case "UNKNOWN_TIER":
       return `${detail.tier} is not a test tier`;
+    case "LIMIT_NOT_DURATION":
+      return `${detail.limit} of ${detail.value} is not a duration in milliseconds`;
   }
 }
 

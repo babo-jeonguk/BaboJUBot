@@ -35,6 +35,7 @@ import {
   type InProgress,
   type WaitingCoded,
 } from "./stage-timeout.ts";
+import { callAttribution } from "./call-arming-support.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import {
   bodyTierMs,
@@ -215,6 +216,10 @@ export function tieredRoundsOn(
   }
   const timing: CleanupTiming = {
     admit: (entry, owning) => {
+      liveBody(owning);
+      duration("cap", entry.startMs);
+      duration("releaseCap", entry.releaseMs);
+      if (entry.cancellable) duration("endMs", entry.confirmMs);
       if (!entry.cancellable && entry.startMs > stageTierMs.boot)
         throw new TestResourceMisuse({
           code: "UNCANCELLABLE_CAP",
@@ -302,7 +307,13 @@ export function tieredRoundsOn(
       },
     ],
   };
-  const core = ownerCore(timing, clock, lateFailure);
+  // 회차마다 등록부(획득·관찰)를 새로 둔다: 지난 회차의 손잡이는 이 회차의 것이 아니다. 늦은 일이 자기 회차를 찾는 문맥은 함께 쓴다.
+  const attribution = callAttribution<OwnerRound>();
+  const roundParts = () => ({
+    core: ownerCore(timing, clock, lateFailure, attribution),
+    observations: new WeakMap<object, Observing>(),
+  });
+  let { core, observations } = roundParts();
   const bodies = new WeakMap<
     OwnerRound,
     ReturnType<typeof openStagedDeadline>
@@ -310,16 +321,33 @@ export function tieredRoundsOn(
   // 처음 회차는 닫힌 채로 둔다: 회차는 어댑터가 시험을 시작할 때 연다.
   core.current().closed = true;
 
-  const refusedCap = (stage: BareStageCode, capMs: number) =>
-    capMs > budgetMs
-      ? new TestResourceMisuse({
-          code: "CAP_OVER_BUDGET",
-          stage,
-          capMs,
-          tier,
-          budgetMs,
-        })
-      : undefined;
+  /** 일을 시작하는 입구가 모두 지나는 곳: 본문 기한이 지났으면 일을 시작하지 않고 그 실패를 던진다. */
+  function liveBody(owning: OwnerRound) {
+    const body = bodies.get(owning);
+    if (!body) throw new TestResourceFailure({ code: "CLOSED" });
+    body.refusePassed();
+    return body;
+  }
+  /** 시험이 넘긴 시간 값(상한·놓기 상한·끝 확인)은 0 이상의 유한한 ms만 받는다. */
+  function duration(limit: "cap" | "releaseCap" | "endMs", ms: number): void {
+    if (!Number.isFinite(ms) || ms < 0)
+      throw new TestResourceMisuse({
+        code: "LIMIT_NOT_DURATION",
+        limit,
+        value: String(ms),
+      });
+  }
+  const refuseCap = (stage: BareStageCode, capMs: number) => {
+    duration("cap", capMs);
+    if (capMs > budgetMs)
+      throw new TestResourceMisuse({
+        code: "CAP_OVER_BUDGET",
+        stage,
+        capMs,
+        tier,
+        budgetMs,
+      });
+  };
   /**
    * 본문의 기다림 하나: 상한은 `min(cap, 남은 예산)`이다. 단계 시한은 `cap`이 남은 예산보다 짧을 때만 걸고, 아니면 본문 기한이 낸다.
    * `capMs`가 없으면 기다리는 일이 자기 시한을 가진다. 일(`work`)은 판정을 모두 지난 뒤에 시작한다. 기다린 일의 늦은 끝은 정리가
@@ -331,15 +359,10 @@ export function tieredRoundsOn(
     what: string | undefined,
     work: () => Promise<T>
   ): Promise<T> {
-    const refused = capMs === undefined ? undefined : refusedCap(stage, capMs);
-    if (refused) throw refused;
+    if (capMs !== undefined) refuseCap(stage, capMs);
     const owning = core.open();
-    const body = bodies.get(owning);
-    if (!body) throw new TestResourceFailure({ code: "CLOSED" });
+    const body = liveBody(owning);
     const named = what === undefined ? {} : { what };
-    // 기한이 지난 뒤 부른 기다림은 일을 시작하지 않고 지난 기한의 실패를 받는다.
-    if (body.passed())
-      await body.deadline.within(Promise.resolve(), stage, named);
     const outcome = () =>
       work().then(
         (value) => ({ ended: true as const, value }),
@@ -409,7 +432,6 @@ export function tieredRoundsOn(
     });
   }
 
-  const observations = new WeakMap<object, Observing>();
   const observation = <T>(
     arrived: Promise<T>,
     detach?: () => void
@@ -625,7 +647,7 @@ export function tieredRoundsOn(
           state: "round",
           actual: "open",
         });
-      core.reopen();
+      ({ core, observations } = roundParts());
       const owning = core.current();
       bodies.set(
         owning,
