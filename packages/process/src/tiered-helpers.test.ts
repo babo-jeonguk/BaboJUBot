@@ -80,13 +80,20 @@ it("listens through a tiered owner and closes the server at the owner's cleanup"
   expect(server.listening).toBe(false);
 });
 
+class DeferredListen extends net.Server {
+  override listen() {
+    return this;
+  }
+  start(options: net.ListenOptions) {
+    super.listen(options);
+  }
+}
+
 it("fails a tiered listen that does not start with its stage code", async () => {
   const clock = manualClock();
   const rounds = opened(clock);
-  const server = net.createServer();
   // 듣기를 미뤄 두었다가, 시한을 본 뒤 실제로 듣게 해 정리가 닫을 서버를 남긴다.
-  const listen = server.listen.bind(server);
-  server.listen = (() => server) as typeof server.listen;
+  const server = new DeferredListen();
   const listening = acquireListener(
     rounds.owner,
     () => server,
@@ -95,7 +102,7 @@ it("fails a tiered listen that does not start with its stage code", async () => 
   );
   clock.advance(stageTierMs.step);
   await expect(listening).rejects.toEqual(stageTimeout("LISTEN"));
-  listen({ port: 0, host: "127.0.0.1" });
+  server.start({ port: 0, host: "127.0.0.1" });
   await rounds.finish("failed");
   expect(server.listening).toBe(false);
 });

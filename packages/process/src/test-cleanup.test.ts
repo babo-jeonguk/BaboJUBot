@@ -10,7 +10,7 @@ import {
   removeFolderWithin,
 } from "./test-cleanup.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
-import { ownedSpy } from "./resource-owner-support.ts";
+import { arrivalsOf, registerArrivals } from "./lifeline-arrivals.ts";
 import { testFolders } from "./test-folders.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import { attemptAll } from "@babojubot/contracts";
@@ -216,19 +216,21 @@ describe("lifelineHolder", () => {
     );
     const lifelines = await acquireLifelines(rounds.owner);
     // 열림은 대역으로 본다: 첫 호출 뒤 다음 차례에 닫히게 해, 신호가 그보다 먼저(열린 동안) 갔는지 본다.
+    // 대역은 감시의 사본이라, 진짜 감시의 도착을 그 사본에 등록해 둔다.
     let open = true;
-    ownedSpy(rounds.owner, () =>
-      vi.spyOn(lifelines, "open").mockImplementation(() => {
-        const seen = open;
-        queueMicrotask(() => (open = false));
-        return seen;
-      })
+    const watched = registerArrivals(
+      {
+        ...lifelines,
+        open: () => {
+          const seen = open;
+          queueMicrotask(() => (open = false));
+          return seen;
+        },
+      },
+      arrivalsOf(lifelines) ??
+        expect.unreachable("the tiered watch has arrivals")
     );
-    const holder = lifelineHolder(
-      lifelines,
-      "holder",
-      path.join(folder, "pid")
-    );
+    const holder = lifelineHolder(watched, "holder", path.join(folder, "pid"));
     expectTypeOf(holder.end).parameters.toEqualTypeOf<[StageDeadline]>();
     const program = rounds.owner.ownChild(() =>
       spawn(process.execPath, ["-e", holder.code], { stdio: "ignore" })

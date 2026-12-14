@@ -1,4 +1,4 @@
-import { ChildProcess, execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -26,6 +26,7 @@ import {
   treeStopMs,
 } from "./tree-limits-support.ts";
 import { reportedPid } from "./test-support.ts";
+import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -59,6 +60,29 @@ declare module "./within-support.ts" {
     LAUNCH_TREE_RUN_END: Record<string, never>;
   }
 }
+
+// 실행기를 강제로 끝내도 그 끝을 확인하지 못한 길: 무장한 호출의 시험 실행만 끝 확인이 실패한다.
+const unconfirmedEnds = callArming<{ abandoned: number }, TieredArmingOwner>();
+vi.mock("./supervised.ts", async (original) => {
+  const real = await original<typeof import("./supervised.ts")>();
+  return {
+    ...real,
+    superviseTree: (...args: Parameters<typeof real.superviseTree>) => {
+      const arming = unconfirmedEnds.current();
+      const supervised = real.superviseTree(...args);
+      if (!arming) return supervised;
+      return {
+        ...supervised,
+        abandon: () => {
+          arming.abandoned++;
+          return Promise.reject(
+            new real.TreeStopFailure("SUPERVISOR_NOT_ENDED", "not ended", {})
+          );
+        },
+      };
+    },
+  };
+});
 
 const windows = process.platform === "win32";
 const launchModule = JSON.stringify(
@@ -592,7 +616,7 @@ describe("launchTree without a supervisor", () => {
     }
   );
 
-  // 강제 종료 신호가 닿지 않게 막아 끝을 확인하지 못하게 한다: "시한 초과"와 "끝 확인 실패"를 둘 다 알려야 한다.
+  // 실행기의 끝을 확인하지 못하면 "시한 초과"와 "끝 확인 실패"를 둘 다 알려야 한다.
   it.skipIf(windows)(
     "confirms the supervisor's end after the trial's time limit, and says when it cannot",
     async () => {
@@ -606,7 +630,6 @@ describe("launchTree without a supervisor", () => {
       owner.acquire(
         () => undefined,
         async (_made, deadline) => {
-          vi.restoreAllMocks();
           expect(
             await deadline.within(
               prepareSupervisor(),
@@ -614,14 +637,19 @@ describe("launchTree without a supervisor", () => {
             )
           ).toMatchObject({ ok: true });
         },
-        "restoring the child kill",
+        "preparing the supervisor again",
         { releaseCap: preparingCapMs }
       );
-      vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(() => true);
+      const arming = { abandoned: 0 };
       expect(
         await owner.step(
           "LAUNCH_SUPERVISOR_CONFIRM",
-          () => prepareSupervisor({ file }),
+          () =>
+            unconfirmedEnds.run(
+              arming,
+              () => prepareSupervisor({ file }),
+              owner
+            ),
           { cap: preparingCapMs }
         )
       ).toEqual(
@@ -631,6 +659,7 @@ describe("launchTree without a supervisor", () => {
           endConfirmed: false,
         })
       );
+      expect(arming.abandoned).toBe(1);
     }
   );
 
