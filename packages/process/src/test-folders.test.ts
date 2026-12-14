@@ -972,13 +972,25 @@ it("reports a judged start that fails after the cleanup stopped waiting for it",
     )
   );
   try {
-    await expect(rounds.finish("passed")).rejects.toEqual(
+    const timedOut = await rounds.finish("passed").then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(timedOut).toEqual(
       failureOf(StageTimeout, {
         budget: "stage",
         stage: "ACQUISITION_END",
         ms: 50,
       })
     );
+    if (!(timedOut instanceof StageTimeout)) throw timedOut;
+    // 시한이 그 시작의 끝 확인에서 났는지는 진행 중 등록부의 이름으로 가린다.
+    expect(
+      timedOut.inProgress.map(({ kind, what }) => ({
+        kind,
+        what,
+      }))
+    ).toEqual([{ kind: "acquisition", what: "the cluster" }]);
   } finally {
     // 붙잡은 시작을 풀어, 위 단언이 실패해도 시작이 끝나게 한다.
     failing.emit("fail");
