@@ -189,3 +189,18 @@ it("refuses a test whose runner timeout is not its tier's", async () => {
     ],
   });
 });
+
+it("refuses every test of a file whose tier is larger than its suite's and records why", async () => {
+  const run = await childRun("suite-tier.check.ts");
+  expect({ code: run.code, tests: run.tests }, run.output).toEqual({
+    code: 1,
+    tests: [
+      {
+        title: "runs a process file in a quick suite",
+        status: "failed",
+        failures: 1,
+        round: { tier: "process", runnerMs: 305_000, failures: ["SUITE_TIER"] },
+      },
+    ],
+  });
+});
