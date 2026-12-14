@@ -236,7 +236,7 @@ Rust Supervisor (own session; does NOT carry BABOJUBOT_PROCESS_LEASE)
 - **Shared protocol test files:** Both the TypeScript reader (`packages/process/src/supervised.ts`) and the Rust reader (`packages/process/supervisor/src/protocol.rs`) read `protocol-vectors.txt` and `protocol-transitions.txt` in tests. Blank lines and `#` lines are skipped; any unrecognized line kind fails the test.
   - **`protocol-vectors.txt`:**
     - `ok <message hex, or - when empty> <encoded hex>`: the message encodes to these bytes and decodes back from them.
-    - `bad <code> <encoded hex>`: readers reject these bytes with this refusal code (leading zero, missing `:` or `,`, non-digit length, or over the 1 MiB limit).
+    - `bad <code> <encoded hex>`: readers reject these bytes with this refusal code (leading zero, missing `:` or `,`, non-digit length, over the 1 MiB limit, or not UTF-8).
     - `hello <start or -> <message hex>`: the Supervisor's first message for that start value (`protocol::hello`), which the server parses as the current protocol and that start value (`readSupervisorLine`).
     - `old-hello <message hex>`: a first message without the start-time field; the Supervisor never writes it, and the server rejects it as requiring a rebuild.
     - `left <reason> <message hex>`: the stop reply for each reason the Supervisor writes (`protocol::end_message`), which the server reads as that reason (`readSupervisorLine`); both sides check that every reason has a row.

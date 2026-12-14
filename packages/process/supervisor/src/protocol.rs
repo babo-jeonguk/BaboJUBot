@@ -121,7 +121,7 @@ pub fn exit_message(exit: &Exit) -> String {
 pub enum LeftReason {
     #[cfg_attr(windows, allow(dead_code))]
     TreeNotEnded,
-    /// The programs could not be counted.
+    /// The programs, or the recorded process, could not be looked at, so what is left is unknown.
     Uncounted,
     /// Programs of this user that may carry the run's marker could not be checked, so they got no signal.
     #[cfg_attr(windows, allow(dead_code))]
@@ -403,7 +403,7 @@ mod tests {
     use super::*;
     use std::collections::{HashMap, VecDeque};
 
-    // 시험 벡터가 쓰는 이름; 서버 읽기도 같은 이름으로 거절을 가린다.
+    // The codes the shared vectors name; the server's reader has every one but NOT_A_NUMBER, which it cannot reach.
     impl Malformed {
         fn code(&self) -> &'static str {
             match self {

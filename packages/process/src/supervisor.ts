@@ -9,7 +9,7 @@ import {
   supervisorStopLimitMs,
   TreeStopFailure,
   windowsLaunch,
-  type ProtocolBreak,
+  type StartFailure,
   type SupervisorCommand,
   type TreeExit,
 } from "./supervised.ts";
@@ -46,7 +46,7 @@ export type SupervisorProblem =
   | { code: "NO_BUILD"; platform: string; arch: string }
   | { code: "NOT_FOUND"; file: string }
   | { code: "PREPARE_THREW" }
-  | { code: "TRIAL_NOT_STARTED"; protocol?: ProtocolBreak }
+  | { code: "TRIAL_NOT_STARTED"; start: StartFailure }
   | { code: "TRIAL_EXIT"; exit: TreeExit }
   | { code: "TRIAL_THREW" }
   | { code: "TRIAL_TIMEOUT"; limitMs: number; endConfirmed: boolean };
@@ -175,10 +175,7 @@ async function trial(file: string): Promise<Supervisor> {
       return {
         ok: false,
         reason: start.reason,
-        problem: {
-          code: "TRIAL_NOT_STARTED",
-          ...(start.protocol && { protocol: start.protocol }),
-        },
+        problem: { code: "TRIAL_NOT_STARTED", start: start.failure },
       };
     }
     const exit = await tree.exited;

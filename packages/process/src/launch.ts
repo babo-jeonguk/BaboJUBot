@@ -76,7 +76,12 @@ function missingProgram(options: TreeLaunch, lease: string): LaunchedTree {
         : null,
     stdout: closedOutput(stdio[1]),
     stderr: closedOutput(stdio[2]),
-    started: Promise.resolve({ kind: "failed", reason: error.message, error }),
+    started: Promise.resolve({
+      kind: "failed",
+      reason: error.message,
+      error,
+      failure: { code: "NOT_STARTED", errno: "ENOENT" },
+    }),
     supervisorStart: Promise.resolve(undefined),
     exited: Promise.resolve({ code: null, signal: null }),
     interrupt: () => {},

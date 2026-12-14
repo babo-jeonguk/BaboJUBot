@@ -7,13 +7,19 @@ type PsQueryDetail = { pid: number; field: string; reported: string } & (
   | { code: "NO_OUTPUT" }
 );
 
+function psEnding(detail: PsQueryDetail) {
+  switch (detail.code) {
+    case "NOT_STARTED":
+      return detail.error;
+    case "NO_OUTPUT":
+      return "no output";
+    case "EXIT":
+      return `exit ${detail.status ?? detail.signal}`;
+  }
+}
+
 function psQueryMessage(detail: PsQueryDetail) {
-  const ending =
-    detail.code === "NOT_STARTED"
-      ? detail.error
-      : detail.code === "NO_OUTPUT"
-        ? "no output"
-        : `exit ${detail.status ?? detail.signal}`;
+  const ending = psEnding(detail);
   return `ps could not read ${detail.field} of process ${detail.pid} (${ending})${detail.reported ? `: ${detail.reported}` : ""}`;
 }
 
