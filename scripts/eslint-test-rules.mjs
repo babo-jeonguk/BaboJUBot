@@ -4792,6 +4792,7 @@ const noMonkeyPatch = {
       },
       CallExpression(node) {
         const callee = originName(sourceCode, node.callee);
+        if (callee === undefined) return;
         const [target] = node.arguments;
         if (callee === "module:vitest:vi.stubGlobal")
           context.report({ node, messageId: "shared" });
