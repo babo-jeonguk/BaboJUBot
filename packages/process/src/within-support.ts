@@ -322,6 +322,7 @@ function openStages<W extends object, F extends ExpiredFailure>(
   const stages: Stage[] = [];
   let passed: F | undefined;
   let delivered = false;
+  let carried: { failure: unknown; parts: readonly unknown[] } | undefined;
   let timer: unknown;
   const known = (failure: unknown): boolean =>
     failure === passed ||
@@ -425,17 +426,16 @@ function openStages<W extends object, F extends ExpiredFailure>(
         running.catch((failure: unknown) => {
           if (!known(failure)) late(after, failure);
         });
-        throw combinedFailure(
-          [
-            after,
-            ...stages.flatMap(({ failure }) =>
-              failure ? [failure.error] : []
-            ),
-          ],
-          after.summary
-        );
+        const parts = [
+          after,
+          ...stages.flatMap(({ failure }) => (failure ? [failure.error] : [])),
+        ];
+        carried = { failure: combinedFailure(parts, after.summary), parts };
+        throw carried.failure;
       }
     },
+    /** `bound`가 기한의 실패로 던진 것과 그 안에 묶은 낱개(기한의 실패, 기한 안에서 거절된 단계의 실패). */
+    carried: () => carried,
     close: () => clock.clearTimeout(timer),
   };
 }

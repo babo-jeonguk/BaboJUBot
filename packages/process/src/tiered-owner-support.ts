@@ -186,6 +186,8 @@ export function tieredRoundsOn(
       waiting,
       inProgress: inProgress(owning),
     });
+  // 정리 단계의 기한이 묶어 던진 실패마다 그 낱개: 회차의 끝은 묶음이 아니라 낱개를 실패로 갖는다.
+  const carriedParts = new WeakMap<object, readonly unknown[]>();
   /** 정리 단계 하나: 진행 중 등록부에 들고, 자기 기한이 지나면 그때의 진행과 함께 실패하며, 그 뒤의 거절은 늦은 실패로 보낸다. */
   async function staged<T>(
     kind: InProgress["kind"],
@@ -215,6 +217,9 @@ export function tieredRoundsOn(
     } finally {
       opened.close();
       entry.owning.progress.delete(progress);
+      const carried = opened.carried();
+      if (typeof carried?.failure === "object" && carried.failure !== null)
+        carriedParts.set(carried.failure, carried.parts);
     }
   }
   const timing: CleanupTiming = {
@@ -747,7 +752,14 @@ export function tieredRoundsOn(
           (backstop: unknown) => [backstop]
         )
         .then((cleanup) => {
-          const failures = [...misuse, ...cleanup];
+          const failures = [
+            ...misuse,
+            ...cleanup.flatMap((failure) =>
+              typeof failure === "object" && failure !== null
+                ? (carriedParts.get(failure) ?? [failure])
+                : [failure]
+            ),
+          ];
           ends.set(owning, { ...(budget ? { budget } : {}), failures });
           if (rethrown.length || failures.length)
             throw combinedFailure(
