@@ -3,15 +3,7 @@ import { failureOf } from "./failure-of-support.ts";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callArming } from "./call-arming-support.ts";
 import { acquireRun, folderMakeMs, lifelineHolder } from "./test-cleanup.ts";
 import { launchTree, runTree } from "./launch.ts";
@@ -76,11 +68,10 @@ const treeStopTestMs = treeStopMs + outerMarginMs;
 const runLimitMs = 500;
 const runEndMs = runLimitMs + treeRunEndMs;
 const runTestMs = runEndMs + outerMarginMs;
-// lifelines는 파일의 시험이 함께 쓴다. 파일 소유자가 hook 안에서 얻고 파일이 끝나면 닫는다(모듈을 불러오는 단계에서 얻지 않는다).
-const files = testFolders(afterAll);
+// lifelines는 시험마다 그 시험의 소유자가 얻는다: 스위트 범위 소유자를 두지 않는다(스위트 정의의 `owner.suite`).
 let lifelines: LifelineWatch;
-beforeAll(async () => {
-  lifelines = await acquireLifelines(files);
+beforeEach(async () => {
+  lifelines = await acquireLifelines(folders);
 });
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;

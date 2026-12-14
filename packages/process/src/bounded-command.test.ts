@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   boundChild,
   runCommand,
@@ -12,11 +12,10 @@ import { folderMakeMs, lifelineHolder } from "./test-cleanup.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 
 const folders = testFolders();
-// lifelines는 파일의 시험이 함께 쓴다. 파일 소유자가 hook 안에서 얻고 파일이 끝나면 닫는다(모듈을 불러오는 단계에서 얻지 않는다).
-const files = testFolders(afterAll);
+// lifelines는 시험마다 그 시험의 소유자가 얻는다: 스위트 범위 소유자를 두지 않는다(스위트 정의의 `owner.suite`).
 let lifelines: LifelineWatch;
-beforeAll(async () => {
-  lifelines = await acquireLifelines(files);
+beforeEach(async () => {
+  lifelines = await acquireLifelines(folders);
 });
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
