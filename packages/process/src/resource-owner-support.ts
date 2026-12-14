@@ -505,17 +505,26 @@ export function ownerCore(
         })
         .reverse()
     );
-    // 폴더도 정리 계획과 같은 차례(늦게 얻은 것부터)로 지운다. 실패는 묶지 않고 폴더마다 회차의 실패 하나로 둔다.
-    const unremoved: unknown[] = [];
-    for (const { entry, value } of [...taken].reverse()) {
+    // 폴더도 정리 계획과 같은 차례(늦게 얻은 것부터)로 지운다. 폴더 목록을 얻는 일도 그 그룹의 단계라, 실패하면 그 그룹의 실패
+    // 하나가 되고 다음 그룹은 계속 돈다. 실패는 묶지 않고 하나씩 회차의 실패로 둔다.
+    const removals = [...taken].reverse().flatMap(({ entry, value }) => {
       const { release } = entry;
       if (release === "remove folder")
-        unremoved.push(...(await timing.removeFolders(entry, [value])));
-      else if (typeof release === "object" && "removeFolders" in release)
-        unremoved.push(
-          ...(await timing.removeFolders(entry, release.removeFolders(value)))
-        );
-    }
+        return [() => timing.removeFolders(entry, [value])];
+      if (typeof release === "object" && "removeFolders" in release)
+        return [
+          async () => timing.removeFolders(entry, release.removeFolders(value)),
+        ];
+      return [];
+    });
+    const unremoved: unknown[] = [];
+    for (const removal of removals)
+      unremoved.push(
+        ...(await removal().then(
+          (failures) => failures,
+          (failure: unknown) => [failure]
+        ))
+      );
     return [...afterEnd, ...unremoved];
   }
   return {
