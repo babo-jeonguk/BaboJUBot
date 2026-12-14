@@ -347,7 +347,7 @@ pub fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::leftover::{Cause, Leftover, OsFailure, StopFailure, StopResult, end_message};
+    use crate::leftover::{Cause, Leftover, StopFailure, StopResult, end_message};
     use std::collections::{HashMap, VecDeque};
 
     // The codes the shared vectors name; the server's reader has every one but NOT_A_NUMBER, which it cannot reach.
@@ -460,9 +460,7 @@ mod tests {
     fn representative(code: &str) -> Option<Leftover> {
         let cause = match code {
             "TREE_NOT_ENDED" => Cause::TreeNotEnded { left: 1 },
-            "UNCOUNTED" => Cause::Uncounted(StopFailure::ProcessGroupListed {
-                error: OsFailure::Errno(13),
-            }),
+            "UNCOUNTED" => Cause::Uncounted(StopFailure::JobRead { error: 6 }),
             "UNCHECKED" => Cause::Unchecked {
                 pids: vec![41, 52],
                 left: 2,
@@ -489,9 +487,7 @@ mod tests {
             },
             Cause::ProgramNotEnded,
             Cause::ProgramEndUnread(None),
-            Cause::Uncounted(StopFailure::ProcessGroupListed {
-                error: OsFailure::Errno(13),
-            }),
+            Cause::Uncounted(StopFailure::JobRead { error: 6 }),
             Cause::JobNotEmptied { left: 1 },
             Cause::JobEmptiedEndUnread,
             Cause::RecordedNotEnded,
