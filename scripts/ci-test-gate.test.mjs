@@ -17,7 +17,7 @@ import {
   folderMakeMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
-import { ciStepMs } from "@babojubot/process/test-tiers";
+import { ciStepMs, suiteSetupMs } from "@babojubot/process/test-tiers";
 import { gateJobName, macosJobs } from "./ci-job-failures.mjs";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
@@ -1361,18 +1361,18 @@ function workspacePackages() {
 const reportFolderValue = "${{ github.workspace }}/test-reports";
 
 /**
- * Vitest 설정 파일이 실제로 남기는 보고서 이름. 설정을 보고 폴더를 준 채 따로 띄운 Node로 가져와 JSON 보고기의 파일 이름을 읽는다.
- * 글자를 찾지 않으므로 주석에 남은 이름은 세지 않는다. JSON 보고기가 없으면 undefined.
+ * Vitest 설정 파일이 실제로 남기는 보고서 이름(JSON 보고기가 없으면 undefined)과 준비 파일에 주는 값(`provide`).
+ * 설정을 보고 폴더를 준 채 따로 띄운 Node로 가져와 읽으므로 주석에 남은 이름은 세지 않는다.
  */
-function reportOf(config) {
+function configRead(config) {
   // 보고 폴더는 경로만 쓴다: 설정을 읽을 때 보고기가 가리킬 파일 이름을 정할 뿐 폴더를 만들지 않는다.
   const folder = path.join(tmpdir(), "ci-gate-report-folder-never-written");
-  const reporters = execFileSync(
+  const read = execFileSync(
     process.execPath,
     [
       "--input-type=module",
       "-e",
-      "const { default: config } = await import(process.argv[1]); console.log(JSON.stringify(config.test?.reporters ?? []));",
+      "const { default: config } = await import(process.argv[1]); console.log(JSON.stringify({ reporters: config.test?.reporters ?? [], provided: config.test?.provide }));",
       pathToFileURL(path.resolve(root, config)).href,
     ],
     {
@@ -1386,10 +1386,14 @@ function reportOf(config) {
       },
     }
   );
-  const json = JSON.parse(reporters).find(
+  const { reporters, provided } = JSON.parse(read);
+  const json = reporters.find(
     (reporter) => Array.isArray(reporter) && reporter[0] === "json"
   );
-  return json ? path.basename(json[1].outputFile, ".json") : undefined;
+  return {
+    report: json ? path.basename(json[1].outputFile, ".json") : undefined,
+    provided,
+  };
 }
 
 const conditionalFolder = (value) =>
@@ -1572,7 +1576,7 @@ test("does not take a report named only in a comment of a Vitest config", () =>
       config,
       '// reporters: [...configDefaults.reporters, ...testReport("web")]\nexport default { test: { reporters: ["default"] } };\n'
     );
-    assert.equal(reportOf(config), undefined);
+    assert.equal(configRead(config).report, undefined);
   }));
 
 test("refuses a workflow that does not require every suite run in CI to leave a report", () => {
@@ -1597,7 +1601,7 @@ test("refuses a report folder given in a step's env", () => {
   ]);
 });
 
-test("runs every node:test suite through the counting runner and gives every Vitest config its suite's report", () => {
+test("runs every node:test suite through the counting runner and gives every Vitest config its suite's report and the tier module's setup limit", () => {
   const commands = [
     ...Object.values(packageJson(".").scripts),
     ...Object.values(workflow.jobs).flatMap((job) =>
@@ -1621,12 +1625,14 @@ test("runs every node:test suite through the counting runner and gives every Vit
     configs,
     vitestSuites.map((suite) => `${suite.folder}/${suite.config}`).sort()
   );
-  for (const suite of vitestSuites)
-    assert.equal(
-      reportOf(`${suite.folder}/${suite.config}`),
-      suite.name,
-      `${suite.folder}/${suite.config}`
+  for (const suite of vitestSuites) {
+    const config = `${suite.folder}/${suite.config}`;
+    assert.deepEqual(
+      configRead(config),
+      { report: suite.name, provided: { suiteSetupMs } },
+      config
     );
+  }
 });
 
 function packagesImportedBy(base, script, seen = new Set()) {
