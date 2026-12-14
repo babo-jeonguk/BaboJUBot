@@ -17,12 +17,7 @@ import {
   folderMakeMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
-import {
-  bodyTierMs,
-  cleanupLimitMs,
-  outerMarginMs,
-  stageTierMs,
-} from "@babojubot/process/test-support";
+import { ciStepMs } from "@babojubot/process/test-support";
 import { gateJobName, macosJobs } from "./ci-job-failures.mjs";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
@@ -588,54 +583,6 @@ test("gives test and install steps time limits that fit inside the job's with ro
 
 const minuteMs = 60_000;
 
-/** 스위트 범위 소유자가 없는 스위트의 정리 몫은 아직 정하지 않아 그 step 시한을 셈하지 않는다. */
-class SuiteCleanupUndecided extends Error {
-  /** @param {string} suite */
-  constructor(suite) {
-    super(
-      `${suite}: the cleanup share of a suite without a suite owner is undecided`
-    );
-    this.name = "SuiteCleanupUndecided";
-    this.suite = suite;
-  }
-}
-
-/**
- * 시험 하나가 멈춘 몫. 준비가 멈춰도 덮도록 본문 티어를 boot와 견주고 시험 정리 상한을 더한다.
- * @param {TieredSuite} suite
- */
-function stuckShareMs(suite) {
-  const stuck =
-    Math.max(bodyTierMs[suite.tier], stageTierMs.boot) +
-    outerMarginMs +
-    (suite.owner.test ? cleanupLimitMs : 0);
-  switch (suite.runner) {
-    case "vitest":
-    case "node":
-      return stuck;
-    // 시험 칸 뒤에 소유자 fixture의 자기 칸이 따로 돌아 여유가 하나 더 붙는다.
-    case "playwright":
-      return stuck + outerMarginMs;
-  }
-}
-
-/**
- * @param {TieredSuite} suite
- * @param {number} usualMs 평소 실행 몫(기록값)
- */
-function stepMs(suite, usualMs) {
-  const share = stuckShareMs(suite) + usualMs;
-  switch (suite.runner) {
-    // node:test는 정리가 시험 함수 안에서 끝나 스위트 정리 몫이 없다.
-    case "node":
-      return share;
-    case "vitest":
-    case "playwright":
-      if (!suite.owner.suite) throw new SuiteCleanupUndecided(suite.name);
-      return share + cleanupLimitMs;
-  }
-}
-
 /** @typedef {{ jobs: Record<string, { "timeout-minutes"?: unknown, strategy?: { matrix?: unknown }, steps: { name?: string, run?: string, "timeout-minutes"?: unknown }[] }> }} Workflow */
 /** @typedef {{ id: string, reserveMinutes: number, steps: { name: string, suite: string, usualMs: number }[] }} TimedJob */
 
@@ -684,7 +631,7 @@ function timeLimitProblems(flow, suites, jobs) {
         });
         complete = false;
       } else {
-        const expected = Math.ceil(stepMs(suite, each.usualMs) / minuteMs);
+        const expected = Math.ceil(ciStepMs(suite, each.usualMs) / minuteMs);
         derived.set(each.name, expected);
         if (step["timeout-minutes"] !== expected)
           problems.push({
@@ -761,27 +708,6 @@ const e2eSuite = {
   tier: "process",
   owner: { test: true, suite: true },
 };
-/** @type {TieredSuite} */
-const runtimeSuite = {
-  name: "runtime",
-  runner: "vitest",
-  folder: "packages/runtime",
-  config: "vitest.config.ts",
-  include: ["**/*.test.ts"],
-  tier: "system",
-  owner: { test: true, suite: false },
-};
-
-test("covers one stuck test, its cleanup and the suite cleanup in each runner's step limit", () => {
-  assert.equal(stepMs(dbSuite, 120_000), 1_025_000);
-  assert.equal(stepMs(bootCheckSuite, 60_000), 665_000);
-  assert.equal(stepMs(e2eSuite, 240_000), 1_150_000);
-});
-
-test("refuses a Vitest step limit while the cleanup of a suite without a suite owner is undecided", () => {
-  assert.throws(() => stepMs(runtimeSuite, 300_000), SuiteCleanupUndecided);
-});
-
 const dbJob = {
   id: "test-db",
   reserveMinutes: 5,

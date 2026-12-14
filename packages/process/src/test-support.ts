@@ -47,10 +47,13 @@ export {
   bodyTierMs,
   cleanupLimitMs,
   diagnosticLimits,
+  ciStepMs,
   nodeTestMs,
   ownerCleanupMs,
   runnerTestMs,
   stageTierMs,
+  SuiteCleanupUndecided,
+  type SuiteStep,
   type TierName,
 } from "./test-tiers.ts";
 

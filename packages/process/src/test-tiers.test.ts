@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   bodyTierMs,
+  ciStepMs,
   cleanupLimitMs,
   diagnosticLimits,
   nodeTestMs,
@@ -8,6 +9,7 @@ import {
   ownerCleanupMs,
   runnerTestMs,
   stageTierMs,
+  SuiteCleanupUndecided,
   type TierName,
 } from "./test-tiers.ts";
 
@@ -47,4 +49,29 @@ it("gives a node:test timeout the cleanup limit and a margin after the body tier
 it("gives the owner's cleanup its own runner slot of the cleanup limit and a margin", () => {
   expect(ownerCleanupMs).toBe(305_000);
   expect(cleanupLimitMs).toBeLessThan(ownerCleanupMs);
+});
+
+it("covers one stuck test, its cleanup and the suite cleanup in each runner's CI step limit", () => {
+  const owners = { test: true, suite: true };
+  expect(
+    ciStepMs({ runner: "vitest", tier: "process", owner: owners }, 120_000)
+  ).toBe(1_025_000);
+  expect(
+    ciStepMs(
+      { runner: "node", tier: "process", owner: { test: true, suite: false } },
+      60_000
+    )
+  ).toBe(665_000);
+  expect(
+    ciStepMs({ runner: "playwright", tier: "process", owner: owners }, 240_000)
+  ).toBe(1_150_000);
+});
+
+it("refuses a Vitest CI step limit while the cleanup of a suite without a suite owner is undecided", () => {
+  expect(() =>
+    ciStepMs(
+      { runner: "vitest", tier: "system", owner: { test: true, suite: false } },
+      300_000
+    )
+  ).toThrow(SuiteCleanupUndecided);
 });

@@ -32,3 +32,52 @@ export const nodeTestMs = (tier: TierName) =>
 
 /** 시험의 정리가 도는 러너 칸(vitest 소유자의 afterEach, Playwright 소유자 fixture의 자기 칸): 시험 칸과 따로 정리 상한을 덮는다. */
 export const ownerCleanupMs = cleanupLimitMs + outerMarginMs;
+
+/** CI step 하나가 돌리는 스위트의 시한 입력: 러너, 가장 큰 본문 티어, 시험 소유자와 스위트 범위 소유자가 있는지. */
+export type SuiteStep = {
+  runner: "vitest" | "node" | "playwright";
+  tier: TierName;
+  owner: { test: boolean; suite: boolean };
+};
+
+/** 스위트 범위 소유자가 없는 Vitest·Playwright 스위트의 정리 몫은 아직 정하지 않아 그 step 시한을 셈하지 않는다. */
+export class SuiteCleanupUndecided extends Error {
+  readonly runner: SuiteStep["runner"];
+  constructor(runner: SuiteStep["runner"]) {
+    super(
+      `the cleanup share of a ${runner} suite without a suite owner is undecided`
+    );
+    this.name = "SuiteCleanupUndecided";
+    this.runner = runner;
+  }
+}
+
+/** 시험 하나가 멈춘 몫. 준비가 멈춰도 덮도록 본문 티어를 boot와 견주고 시험 정리 상한을 더한다. */
+function stuckShareMs({ runner, tier, owner }: SuiteStep) {
+  const stuck =
+    Math.max(bodyTierMs[tier], stageTierMs.boot) +
+    outerMarginMs +
+    (owner.test ? cleanupLimitMs : 0);
+  switch (runner) {
+    case "vitest":
+    case "node":
+      return stuck;
+    // 시험 칸 뒤에 소유자 fixture의 자기 칸이 따로 돌아 여유가 하나 더 붙는다.
+    case "playwright":
+      return stuck + outerMarginMs;
+  }
+}
+
+/** CI step 시한: 멈춤 하나의 몫, 평소 실행 몫(`usualMs`, 기록값), 스위트 정리 몫. */
+export function ciStepMs(suite: SuiteStep, usualMs: number): number {
+  const share = stuckShareMs(suite) + usualMs;
+  switch (suite.runner) {
+    // node:test는 정리가 시험 함수 안에서 끝나 스위트 정리 몫이 없다.
+    case "node":
+      return share;
+    case "vitest":
+    case "playwright":
+      if (!suite.owner.suite) throw new SuiteCleanupUndecided(suite.runner);
+      return share + cleanupLimitMs;
+  }
+}
