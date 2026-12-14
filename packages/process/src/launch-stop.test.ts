@@ -17,7 +17,11 @@ import {
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
-import { treeRunEndMs, treeStopMs } from "./tree-limits-support.ts";
+import {
+  outerMarginMs,
+  treeRunEndMs,
+  treeStopMs,
+} from "./tree-limits-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -76,6 +80,9 @@ vi.mock("./supervisor.ts", async (original) => {
 });
 
 const owner = testFolders({ tier: "process" });
+/** 제품 상한을 감싸는 기다림의 상한: 그 제품 상한에 티어 모듈의 여유를 더해, 멈춘 길에서 제품의 실패가 먼저 난다. */
+const treeStopCapMs = treeStopMs + outerMarginMs;
+const treeRunEndCapMs = treeRunEndMs + outerMarginMs;
 /** 실행이 스스로 끝나기를 기다리는 상한. */
 const runLimitMs = 500;
 // lifelines는 시험마다 그 시험의 소유자가 얻는다: 스위트 범위 소유자를 두지 않는다(스위트 정의의 `owner.suite`).
@@ -86,14 +93,14 @@ beforeEach(async () => {
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
 const keep = "setInterval(() => {}, 1000);";
-/** 실패할 트리 끄기를 그 상한(`treeStopMs`) 안에서 받는다. 받은 거절은 정리가 다시 알리지 않는다. */
+/** 실패할 트리 끄기를 그 상한(`treeStopCapMs`) 안에서 받는다. 받은 거절은 정리가 다시 알리지 않는다. */
 const refusedStop = (tree: { stop: () => Promise<void> }) =>
   owner.rejection(
     owner.acquire(
       () => tree.stop(),
       "ends by itself",
       "the faulty tree's stop",
-      { cap: treeStopMs }
+      { cap: treeStopCapMs }
     ),
     "LAUNCH_STOP_TREE_STOP"
   );
@@ -244,7 +251,7 @@ function launchFaulted(
       }
     },
     "a tree under a faulty supervisor",
-    { releaseCap: treeStopMs }
+    { releaseCap: treeStopCapMs }
   );
 }
 
@@ -439,8 +446,8 @@ describe.skipIf(process.platform === "win32")(
             ),
           "a tree run",
           {
-            cap: treeRunEndMs,
-            endMs: treeRunEndMs,
+            cap: runLimitMs + treeRunEndCapMs,
+            endMs: treeRunEndCapMs,
             endConfirmedBy: leader.end,
           }
         ),
@@ -500,8 +507,8 @@ describe.skipIf(process.platform === "win32")(
             ),
           "a tree run",
           {
-            cap: treeRunEndMs,
-            endMs: treeRunEndMs,
+            cap: runLimitMs + treeRunEndCapMs,
+            endMs: treeRunEndCapMs,
             endConfirmedBy: leader.end,
           }
         ),
@@ -546,12 +553,12 @@ describe.runIf(process.platform === "linux")("stopping a tree on Linux", () => {
       (launched, deadline) =>
         deadline.within(launched.stop(), "LAUNCH_STOP_TREE_RELEASE"),
       "a tree",
-      { releaseCap: treeStopMs }
+      { releaseCap: treeStopCapMs }
     );
     await lifelines.connected(leader.name);
     await lifelines.connected(moved.name);
     await owner.step("LAUNCH_STOP_TREE_STOP", () => tree.stop(), {
-      cap: treeStopMs,
+      cap: treeStopCapMs,
     });
     await lifelines.closed(leader.name);
     await lifelines.closed(moved.name);

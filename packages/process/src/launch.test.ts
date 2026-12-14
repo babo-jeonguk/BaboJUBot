@@ -62,10 +62,12 @@ const launchModule = JSON.stringify(
 const treeRunLimitMs = 10_000;
 const owner = testFolders({ tier: "process" });
 /**
- * `separately`가 동기 자식으로 띄우는 프로세스의 상한: 자식 안의 정상 길(`preparingProcessMs`)에
- * 자식 node가 뜨는 몫(`outerMarginMs`)을 더한다. 러너 시한이 아니라 동기 자식의 제품 옵션 `timeout`이다.
+ * 제품 상한을 감싸는 기다림의 상한: 그 제품 상한에 티어 모듈의 여유를 더해, 멈춘 길에서 제품의 실패가 먼저 난다.
+ * 따로 띄우는 동기 자식(`separately`)의 `timeout`도 준비의 상한을 쓴다(여유는 자식 node가 뜨는 몫).
  */
-const separatelyMs = preparingProcessMs + outerMarginMs;
+const treeStopCapMs = treeStopMs + outerMarginMs;
+const preparingCapMs = preparingProcessMs + outerMarginMs;
+const treeRunEndCapMs = treeRunEndMs + outerMarginMs;
 let lifelines: TieredLifelineWatch;
 let dataDir = "";
 
@@ -113,7 +115,7 @@ function ownedTree(options: Parameters<typeof launchTree>[0]) {
     () => launchTree(options),
     (tree, deadline) => deadline.within(tree.stop(), "LAUNCH_TREE_RELEASE"),
     "a launched tree",
-    { releaseCap: treeStopMs }
+    { releaseCap: treeStopCapMs }
   );
 }
 
@@ -140,7 +142,7 @@ describe("launchTree", () => {
     await lifelines.connected(leader);
     await lifelines.connected(stubborn);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
-      cap: treeStopMs,
+      cap: treeStopCapMs,
     });
     await lifelines.closed(leader);
     await lifelines.closed(stubborn);
@@ -154,7 +156,7 @@ describe("launchTree", () => {
     );
     await lifelines.connected(moved);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
-      cap: treeStopMs,
+      cap: treeStopCapMs,
     });
     await lifelines.closed(leader);
     await lifelines.closed(moved);
@@ -173,7 +175,7 @@ describe("launchTree", () => {
     ).toMatchObject({ code: 3 });
     expect(lifelines.open(left)).toBe(true);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
-      cap: treeStopMs,
+      cap: treeStopCapMs,
     });
     await lifelines.closed(left);
   });
@@ -191,7 +193,7 @@ describe("launchTree", () => {
     await lifelines.closed(leader);
     expect(lifelines.open(left)).toBe(true);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
-      cap: treeStopMs,
+      cap: treeStopCapMs,
     });
     await lifelines.closed(left);
   });
@@ -208,12 +210,12 @@ describe("launchTree", () => {
     await lifelines.connected(ours);
     await lifelines.connected(theirs);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
-      cap: treeStopMs,
+      cap: treeStopCapMs,
     });
     await lifelines.closed(ours);
     expect(lifelines.open(theirs)).toBe(true);
     await owner.step("LAUNCH_TREE_STOP", () => other.stop(), {
-      cap: treeStopMs,
+      cap: treeStopCapMs,
     });
     await lifelines.closed(theirs);
   });
@@ -247,7 +249,7 @@ describe("launchTree", () => {
     });
     await lifelines.connected(inner);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
-      cap: treeStopMs,
+      cap: treeStopCapMs,
     });
     await lifelines.closed(inner);
   });
@@ -268,7 +270,7 @@ describe("launchTree", () => {
       error: expect.objectContaining({ code: "ENOENT" }),
     });
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
-      cap: treeStopMs,
+      cap: treeStopCapMs,
     });
   });
 
@@ -414,7 +416,7 @@ describe("launchTree", () => {
       await owner.step("LAUNCH_TREE_EXITED", () => tree.exited)
     ).toMatchObject({ code: 0 });
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
-      cap: treeStopMs,
+      cap: treeStopCapMs,
     });
   });
 });
@@ -423,7 +425,7 @@ describe("launchTree", () => {
 function separately(module: string, env: NodeJS.ProcessEnv = process.env) {
   return execFileSync(process.execPath, ["--input-type=module", "-e", module], {
     encoding: "utf8",
-    timeout: separatelyMs,
+    timeout: preparingCapMs,
     killSignal: "SIGKILL",
     env,
   })
@@ -556,14 +558,14 @@ describe("launchTree without a supervisor", () => {
           ).toMatchObject({ ok: true });
         },
         "restoring the child kill",
-        { releaseCap: preparingProcessMs }
+        { releaseCap: preparingCapMs }
       );
       vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(() => true);
       expect(
         await owner.step(
           "LAUNCH_SUPERVISOR_CONFIRM",
           () => prepareSupervisor({ file }),
-          { cap: preparingProcessMs }
+          { cap: preparingCapMs }
         )
       ).toEqual({
         ok: false,
@@ -642,7 +644,7 @@ describe("launchTree without a supervisor", () => {
 });
 
 describe("runTree", () => {
-  // 실행은 시험의 소유자가 얻고, 본문은 그 끝 확인이 덮는 `treeRunEndMs`로 기다린다. 본문이 먼저 실패하면 정리가 실행을 끄고
+  // 실행은 시험의 소유자가 얻고, 본문은 실행의 상한과 그 뒤 끝(`treeRunEndCapMs`)을 더한 만큼 기다린다. 본문이 먼저 실패하면 정리가 실행을 끄고
   // 그 끝을 확인한다. runTree 자신의 계약 시험이라 `ownedTreeRun`(실패를 던지는 공용 입구) 대신 원시 입구로 날 결과(`stopped` 등)를 본다.
   const run = (script: string, limitMs = treeRunLimitMs) =>
     owner.within(
@@ -660,7 +662,7 @@ describe("runTree", () => {
             overflow: "stop",
           }),
         "a tree run",
-        { cap: treeRunEndMs, endMs: treeRunEndMs }
+        { cap: limitMs + treeRunEndCapMs, endMs: treeRunEndCapMs }
       ),
       "LAUNCH_TREE_RUN_END"
     );

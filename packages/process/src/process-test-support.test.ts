@@ -25,7 +25,7 @@ import {
   readyLine,
   untilExited,
 } from "./process-test-support.ts";
-import { stageTierMs } from "./test-tiers.ts";
+import { outerMarginMs, stageTierMs } from "./test-tiers.ts";
 import { testFolders } from "./test-folders.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import type { StageDeadline } from "./within-support.ts";
@@ -788,7 +788,8 @@ describe("untilExited", () => {
     const waiting = owner.acquire(
       () => untilExited([refused, child.pid!], stageTierMs.step),
       "ends by itself",
-      "the wait for the remaining targets"
+      "the wait for the remaining targets",
+      { cap: stageTierMs.step + outerMarginMs }
     );
     expect(
       await Promise.race([

@@ -12,7 +12,7 @@ import {
 } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { awaitedLater, lifelineHolder } from "./test-cleanup.ts";
-import { stageTierMs } from "./test-tiers.ts";
+import { outerMarginMs, stageTierMs } from "./test-tiers.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -33,6 +33,9 @@ let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
 const keep = "setInterval(() => {}, 1000);";
 const ignoreTerm = 'process.on("SIGTERM", () => {});';
+/** 끝까지 기다리는 실행의 제품 상한과, 그 실행을 감싸는 단계의 상한(티어 모듈의 여유를 더해 제품의 실패가 먼저 난다). */
+const commandMs = stageTierMs.step;
+const commandCapMs = commandMs + outerMarginMs;
 const node = (script: string, limitMs: number) =>
   runCommand(process.execPath, ["-e", script], {
     limitMs,
@@ -42,11 +45,14 @@ const node = (script: string, limitMs: number) =>
 describe("runCommand", () => {
   it("returns what the program printed and its exit code", async () => {
     expect(
-      await owner.step("BOUNDED_COMMAND_RUN", () =>
-        node(
-          `process.stdout.write("hello", () => process.exit(3));`,
-          stageTierMs.step
-        )
+      await owner.step(
+        "BOUNDED_COMMAND_RUN",
+        () =>
+          node(
+            `process.stdout.write("hello", () => process.exit(3));`,
+            commandMs
+          ),
+        { cap: commandCapMs }
       )
     ).toMatchObject({ code: 3, killed: false, stdout: "hello" });
   });
@@ -75,14 +81,17 @@ describe("runCommand", () => {
     owner.own(holder.end, "the child holding the output");
     const child = `${holder.code} ${keep}`;
     // 자식은 번호를 먼저 남긴 뒤 연결을 쥔다(연결이 보이면 정리가 그 번호를 읽을 수 있다). 자식은 대표의 출력을 물려받아 쥔 채 남는다.
-    const result = await owner.step("BOUNDED_COMMAND_RUN", () =>
-      node(
-        `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ["ignore", "inherit", "ignore"], detached: true });
+    const result = await owner.step(
+      "BOUNDED_COMMAND_RUN",
+      () =>
+        node(
+          `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ["ignore", "inherit", "ignore"], detached: true });
        c.unref();
        process.stdout.write("leader");
        const wait = setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(pidFile)})) { clearInterval(wait); process.exit(0); } }, 20);`,
-        stageTierMs.step
-      )
+          commandMs
+        ),
+      { cap: commandCapMs }
     );
     expect(result).toMatchObject({ code: 0, killed: false });
     expect(result.stdout).toContain("leader");
@@ -95,11 +104,12 @@ describe("runCommand", () => {
       owner.acquire(
         () =>
           runCommand(path.join(process.cwd(), "no-such-program"), [], {
-            limitMs: stageTierMs.step,
+            limitMs: commandMs,
             maxOutputBytes: 1024,
           }),
         "ends by itself",
-        "the missing program"
+        "the missing program",
+        { cap: commandCapMs }
       ),
       "BOUNDED_COMMAND_RUN"
     );

@@ -34,7 +34,7 @@ import {
   TreeRunFailure,
 } from "./test-cleanup-failure.ts";
 import type { TreeLaunch } from "./supervised.ts";
-import { treeRunEndMs } from "./tree-limits-support.ts";
+import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
 
 export {
   defaultStopTimeoutMs,
@@ -515,7 +515,7 @@ export async function ownedTreeRun(
     ? await args[0].within(
         acquireRun(args[0], runTreeWith, what, {
           cap: args[3]?.cap,
-          endMs: treeRunEndMs,
+          endMs: treeRunEndMs + outerMarginMs,
         }),
         "TREE_RUN_END"
       )
