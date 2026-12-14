@@ -4683,10 +4683,6 @@ const isCallee = (node) => {
   );
 };
 
-/**
- * 티어 소유자로 옮긴 뒤 지울 옛 입구는 선언에 `@untiered`를 단다. 이름 목록 없이 그 표시로 부른 서명, 기호를 가리키는 모든 길(가져오기·별칭·다시
- * 내보내기·namespace·대괄호), 옛 형으로 풀리는 값과 매개변수를 보고한다. 범위는 이행을 마친 패키지의 시험 파일이다.
- */
 const propertyDefiners = new Set([
   "global:Object.assign",
   "global:Object.defineProperties",
@@ -4774,6 +4770,10 @@ const noMonkeyPatch = {
   },
 };
 
+/**
+ * 티어 소유자로 옮긴 뒤 지울 옛 입구는 선언에 `@untiered`를 단다. 이름 목록 없이 그 표시로 부른 서명, 기호를 가리키는 모든 길(가져오기·별칭·다시
+ * 내보내기·namespace·대괄호), 옛 형으로 풀리는 값과 매개변수를 보고한다. 범위는 이행을 마친 패키지의 시험 파일이다.
+ */
 const noUntieredEntry = {
   meta: {
     /** @type {"problem"} */
