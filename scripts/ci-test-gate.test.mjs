@@ -612,13 +612,23 @@ const suitesRunBy = (run, suites, packages) => {
     )
       ? [nodeSuite]
       : undefined;
-  const [, filters, script, execRun] =
-    /^pnpm((?: --filter [\w@/.-]+)+) (?:(?:run )?([\w:-]+)|exec (vitest run(?: --config [\w.-]+)?))$/.exec(
+  const [, filters, script] =
+    /^pnpm((?: --filter [\w@/.-]+)+) (?:run )?([\w:-]+)$/.exec(run) ?? [];
+  const [, execFilter, execRun] =
+    /^pnpm --filter ([\w@/.-]+) exec (vitest run(?: --config [\w.-]+)?)$/.exec(
       run
     ) ?? [];
-  if (filters === undefined) return undefined;
+  const packageNames =
+    filters?.split(" --filter ").slice(1) ??
+    (execFilter === undefined ? [] : [execFilter]);
+  // pnpm은 같은 필터를 한 번만 돌리므로 반복한 필터를 실행 횟수로 읽을 근거가 없다.
+  if (
+    packageNames.length === 0 ||
+    new Set(packageNames).size < packageNames.length
+  )
+    return undefined;
   const names = [];
-  for (const name of filters.split(" --filter ").slice(1)) {
+  for (const name of packageNames) {
     const workspace = packages.get(name);
     const commands =
       execRun !== undefined
