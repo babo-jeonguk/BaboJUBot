@@ -496,7 +496,7 @@ export async function ownedTreeRun(
 ): Promise<TreeRunResult>;
 /**
  * 티어 소유자: 실행의 끝을 `TREE_RUN_END` 단계로 `cap`(기본 `step`, 정상 길이 끝까지 기다리는 제품 상한이 있으면 그 이름)까지 기다린다.
- * `limitMs`는 멈춘 길만 끊는 제품 상한이라 트리 실행에 그대로 넘긴다. 정리는 실행을 취소하고 그 끝을 `treeRunEndMs` 안에 확인한다.
+ * `limitMs`는 멈춘 길만 끊는 제품 상한이라 트리 실행에 그대로 넘긴다. 정리는 실행을 취소하고 그 끝을 `treeRunEndMs`에 여유를 더한 시한 안에 확인한다.
  */
 export async function ownedTreeRun(
   owner: TieredRunOwner,
