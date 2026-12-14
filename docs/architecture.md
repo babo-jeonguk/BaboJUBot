@@ -87,7 +87,9 @@ apps/server ──> @babojubot/db ─────────┐
 | `@babojubot/process` | `launchTree`, `runTree`, `TreeLaunchRefused`, `prepareSupervisor`, `requireSupervisor`, `runCommand`, `boundChild`, `psField`, `Clock`, `realClock` | Product code, dev scripts, tests |
 | `/remove-folder` | Folder deletion (retries transient Windows locks only) | Product code, dev scripts, tests |
 | `/test-cleanup` | Test process and folder cleanup (`withOwner`, `killUnlessGone`, `awaitedLater`, etc.) | Dev scripts, tests |
-| `/lifelines`, `/testing`, `/test-support`, `/launcher-setup` | Connection-bound process termination, Vitest helpers (`testFolders`, `killAndWait`, etc.), non-Vitest environment/clock helpers (`probeEnvironment`, `permissionDenial`, `commandFailure`, `manualClock`), per-test-file Supervisor setup | Tests |
+| `/owned-test` | `ownedTest`: one node:test test as one round of a tiered owner | node:test tests |
+| `/test-runner-adapter` | Opening and closing tiered owner rounds (`tieredRounds`, `roundRecord`, `runnerTimeoutRefused`) | Runner adapter modules only (Vitest `testFolders({ tier })`, `ownedTest`, the web Playwright owner fixture) |
+| `/lifelines`, `/testing`, `/test-support`, `/launcher-setup` | Connection-bound process termination, Vitest helpers (`testFolders`, `killAndWait`, etc.), non-Vitest environment/clock helpers (`probeEnvironment`, `permissionDenial`, `commandFailure`, `manualClock`), test deadline tiers and stage timeout failures (`StageTimeout`, `stagesOf`, `testBudgetOf`), per-test-file Supervisor setup | Tests |
 | `/call-arming`, `/fs-swap` | Product-call fault injection and Run attribution: `callArming` (scoped to test cleanup), `callAttribution` (unbounded), `armSwap` (scoped to test cleanup), `swapAfter` | Tests |
 | `/recovery` | Supervisor cleanup (`cleanThroughSupervisor` for tagged processes and recorded PIDs), non-signaling identity and liveness checks for recorded processes and groups | Runtime restart recovery (`providers/recovery.ts`) and tests only |
 

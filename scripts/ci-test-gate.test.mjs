@@ -17,6 +17,7 @@ import {
   folderMakeMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
+import { ciStepMs } from "@babojubot/process/test-support";
 import { gateJobName, macosJobs } from "./ci-job-failures.mjs";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
@@ -575,6 +576,237 @@ test("gives test and install steps time limits that fit inside the job's with ro
     );
     assert.ok(total <= job["timeout-minutes"] - 5, `${id}: ${total} minutes`);
   }
+});
+
+/** @typedef {import("./test-suites.ts").TestSuite} TestSuite */
+/** @typedef {TestSuite & Pick<import("@babojubot/process/test-cleanup").SuiteStep, "tier" | "owner">} TieredSuite */
+
+const minuteMs = 60_000;
+
+/** @typedef {{ jobs: Record<string, { "timeout-minutes"?: unknown, strategy?: { matrix?: unknown }, steps: { name?: string, run?: string, "timeout-minutes"?: unknown }[] }> }} Workflow */
+/** @typedef {{ id: string, reserveMinutes: number, steps: { name: string, suite: string, usualMs: number }[] }} TimedJob */
+
+/**
+ * @param {Workflow} flow
+ * @param {TestSuite[]} suites
+ * @param {TimedJob[]} jobs
+ */
+function timeLimitProblems(flow, suites, jobs) {
+  const problems = [];
+  const byName = new Map(suites.map((suite) => [suite.name, suite]));
+  const recorded = new Set(
+    jobs.flatMap((timed) => timed.steps.map((each) => each.suite))
+  );
+  const listed = new Set();
+  for (const timed of jobs) {
+    if (listed.has(timed.id)) {
+      problems.push({ code: "JOB_LISTED_TWICE", job: timed.id });
+      continue;
+    }
+    listed.add(timed.id);
+    const job = flow.jobs[timed.id];
+    if (job === undefined) {
+      problems.push({ code: "JOB_MISSING", job: timed.id });
+      continue;
+    }
+    if (job.strategy?.matrix !== undefined) {
+      problems.push({ code: "MATRIX_JOB", job: timed.id });
+      continue;
+    }
+    /** @type {Map<string, number>} */
+    const derived = new Map();
+    let complete = true;
+    for (const each of timed.steps) {
+      const step = job.steps.find((candidate) => candidate.name === each.name);
+      const suite = byName.get(each.suite);
+      if (step === undefined) {
+        problems.push({ code: "STEP_MISSING", job: timed.id, step: each.name });
+        complete = false;
+      } else if (suite?.tier === undefined) {
+        problems.push({
+          code: "SUITE_UNTIMED",
+          job: timed.id,
+          step: each.name,
+          suite: each.suite,
+        });
+        complete = false;
+      } else {
+        const expected = Math.ceil(ciStepMs(suite, each.usualMs) / minuteMs);
+        derived.set(each.name, expected);
+        if (step["timeout-minutes"] !== expected)
+          problems.push({
+            code: "STEP_LIMIT",
+            job: timed.id,
+            step: each.name,
+            expected,
+            actual: step["timeout-minutes"],
+          });
+      }
+    }
+    // job 시한은 기록한 step의 식 값, 나머지 step의 시한, 준비·보고 몫을 더한 것이다.
+    let total = timed.reserveMinutes;
+    for (const step of job.steps) {
+      const limit =
+        step.name !== undefined && derived.has(step.name)
+          ? derived.get(step.name)
+          : step["timeout-minutes"];
+      if (limit === undefined) continue;
+      if (typeof limit === "number") total += limit;
+      else {
+        problems.push({ code: "UNREAD_LIMIT", job: timed.id, step: step.name });
+        complete = false;
+      }
+    }
+    if (complete && job["timeout-minutes"] !== total)
+      problems.push({
+        code: "JOB_LIMIT",
+        job: timed.id,
+        expected: total,
+        actual: job["timeout-minutes"],
+      });
+  }
+  for (const suite of suites)
+    if (suite.tier !== undefined && !recorded.has(suite.name))
+      problems.push({ code: "SUITE_UNRECORDED", suite: suite.name });
+  return problems;
+}
+
+/**
+ * 평소 실행 몫과 job의 준비·보고 몫(고른 값)을 적은 표. 여기 적은 스위트의 step·job 시한은 티어 식이 정한다.
+ * @type {TimedJob[]}
+ */
+const timedJobs = [];
+
+test("sets the time limit of every step that runs a suite with a declared tier from the tier formula", () => {
+  assert.deepEqual(timeLimitProblems(workflow, testSuites, timedJobs), []);
+});
+
+/** @type {TieredSuite} */
+const dbSuite = {
+  name: "db",
+  runner: "vitest",
+  folder: "packages/db",
+  config: "vitest.config.ts",
+  include: ["**/*.test.ts"],
+  tier: "process",
+  owner: { test: true, suite: true },
+};
+/** @type {TieredSuite} */
+const bootCheckSuite = {
+  name: "boot-check",
+  runner: "node",
+  files: ["scripts/boot-check.test.mjs"],
+  tier: "process",
+  owner: { test: true, suite: false },
+};
+/** @type {TieredSuite} */
+const e2eSuite = {
+  name: "e2e",
+  runner: "playwright",
+  folder: "apps/web",
+  include: ["e2e/**/*.spec.ts"],
+  tier: "process",
+  owner: { test: true, suite: true },
+};
+const dbJob = {
+  id: "test-db",
+  reserveMinutes: 5,
+  steps: [
+    { name: "Run DB tests", suite: "db", usualMs: 120_000 },
+    {
+      name: "Check boot script isolation",
+      suite: "boot-check",
+      usualMs: 60_000,
+    },
+  ],
+};
+const dbSteps = () => [
+  { run: "pnpm install --frozen-lockfile" },
+  { name: "Run DB tests", "timeout-minutes": 18 },
+  { name: "Check test exit codes", "timeout-minutes": 3 },
+  { name: "Check boot script isolation", "timeout-minutes": 12 },
+];
+/**
+ * @param {Partial<Workflow["jobs"][string]>} [changes]
+ * @returns {Workflow}
+ */
+const dbFlow = (changes) => ({
+  jobs: { "test-db": { "timeout-minutes": 38, steps: dbSteps(), ...changes } },
+});
+const recorded = [dbSuite, bootCheckSuite];
+
+test("finds the step and job limits that no longer follow a changed tier", () => {
+  assert.deepEqual(timeLimitProblems(dbFlow(), recorded, [dbJob]), []);
+  /** @type {TieredSuite} */
+  const systemDb = { ...dbSuite, tier: "system" };
+  const changed = [systemDb, bootCheckSuite];
+  assert.deepEqual(timeLimitProblems(dbFlow(), changed, [dbJob]), [
+    {
+      code: "STEP_LIMIT",
+      job: "test-db",
+      step: "Run DB tests",
+      expected: 28,
+      actual: 18,
+    },
+    { code: "JOB_LIMIT", job: "test-db", expected: 48, actual: 38 },
+  ]);
+});
+
+test("refuses a time limit table it cannot match to the workflow and the suites", () => {
+  const flow = dbFlow({
+    steps: [
+      ...dbSteps().map((step) =>
+        step.name === "Run DB tests"
+          ? { ...step, name: "Run the DB tests" }
+          : step
+      ),
+      { name: "Prepare", "timeout-minutes": "${{ inputs.prepare }}" },
+    ],
+  });
+  /** @type {TestSuite} */
+  const untiered = {
+    name: "plain",
+    runner: "vitest",
+    folder: "packages/db",
+    config: "vitest.config.ts",
+    include: ["**/*.test.ts"],
+  };
+  const untimedStep = {
+    name: "Check test exit codes",
+    suite: "plain",
+    usualMs: 0,
+  };
+  assert.deepEqual(
+    timeLimitProblems(
+      flow,
+      [...recorded, e2eSuite, untiered],
+      [
+        { ...dbJob, steps: [...dbJob.steps, untimedStep] },
+        { id: "test-e2e", reserveMinutes: 5, steps: [] },
+        dbJob,
+      ]
+    ),
+    [
+      { code: "STEP_MISSING", job: "test-db", step: "Run DB tests" },
+      {
+        code: "SUITE_UNTIMED",
+        job: "test-db",
+        step: "Check test exit codes",
+        suite: "plain",
+      },
+      { code: "UNREAD_LIMIT", job: "test-db", step: "Prepare" },
+      { code: "JOB_MISSING", job: "test-e2e" },
+      { code: "JOB_LISTED_TWICE", job: "test-db" },
+      { code: "SUITE_UNRECORDED", suite: "e2e" },
+    ]
+  );
+});
+
+test("refuses to derive the limit of a job whose matrix branches share it", () => {
+  const flow = dbFlow({ strategy: { matrix: { part: ["a", "b"] } } });
+  assert.deepEqual(timeLimitProblems(flow, recorded, [dbJob]), [
+    { code: "MATRIX_JOB", job: "test-db" },
+  ]);
 });
 
 // apt는 시간 초과·연결 실패 같은 일시적인 받기 오류에만 Acquire::Retries를 쓴다. 종료 코드 100만 보고 다시 돌리지 않는다.

@@ -1,5 +1,5 @@
 // 값이 없는 형만 둔다: 소유자를 형으로만 받는 획득 도움이 소유자 구현을 끌어오지 않는다.
-import type { Deadline } from "./within-support.ts";
+import type { Deadline, StageDeadline } from "./within-support.ts";
 
 /**
  * 폴더는 함수 놓기로 지우지 않는다: 함수 놓기는 확인하지 못한 것이 있어도 돈다.
@@ -86,3 +86,52 @@ export type OwnedSignal = {
   fire: () => void;
   arrived: Arrived;
 };
+
+/** 티어 소유자의 놓기. 갈래는 `Release`와 같고, 함수 놓기는 단계 code로 기다리는 기한(`StageDeadline`)을 받는다. */
+export type StagedRelease<R> =
+  | ((acquired: R, deadline: StageDeadline) => Promise<unknown>)
+  | ([R] extends [string] ? "remove folder" : never)
+  | "ends by itself"
+  | { removeFolders: (acquired: R) => readonly string[] }
+  | { whenEnded: (acquired: R, deadline: StageDeadline) => Promise<unknown> };
+
+/**
+ * 티어 소유자의 획득 선언. `cap`은 끝을 확인하는 상한(기본 `step`), `releaseCap`은 놓기·판정·끝난 뒤 놓기의 상한(기본 `step`)이다.
+ * `cancel`을 선언하면 정리의 첫 단계에서 `start`가 받은 신호를 멈추고 그 끝을 `endMs` 안에 확인한다. `independent` 놓기는 차례를 기다리지 않는다.
+ */
+export type AcquireDeclared<R> = {
+  cap?: number;
+  cancel?: { endMs: number };
+  releaseCap?: number;
+  independent?: true;
+  failedStart?: (
+    failure: unknown,
+    deadline: StageDeadline,
+    start: { received: boolean }
+  ) => Promise<unknown>;
+  failedRelease?: (
+    failure: unknown,
+    acquired: R,
+    deadline: StageDeadline
+  ) => Promise<unknown>;
+};
+
+export type TieredAcquire = {
+  <V>(
+    start: (signal: AbortSignal) => Promise<V>,
+    release: StagedRelease<V>,
+    what?: string,
+    declared?: AcquireDeclared<V>
+  ): Acquiring<V>;
+  <R>(
+    start: (signal: AbortSignal) => R,
+    release: StagedRelease<Awaited<R>>,
+    what?: string,
+    declared?: AcquireDeclared<Awaited<R>>
+  ): R;
+};
+
+declare const observation: unique symbol;
+
+/** 티어 소유자가 만든 관찰(`gate().arrived`, `signal().arrived`, `observe`)만 이 형을 가진다. `wait`만 이것을 받는다. */
+export type Observation<T> = { readonly [observation]: T };

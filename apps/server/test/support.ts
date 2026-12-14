@@ -51,7 +51,7 @@ import { acquireClosable, acquireRun } from "@babojubot/process/test-cleanup";
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 시작 준비 확인: 준비가 끝나지 않은 프로바이더의 다음 설정 신호를 기다리는 단계. */
-    SETTINGS_CHANGE: true;
+    SETTINGS_CHANGE: Record<string, never>;
   }
 }
 

@@ -36,6 +36,28 @@ export {
   type StageCodes,
 } from "./within-support.ts";
 
+export {
+  StageTimeout,
+  stagesOf,
+  testBudgetOf,
+  type InProgress,
+  type StageTimeoutDetail,
+  type WaitingCoded,
+} from "./stage-timeout.ts";
+export {
+  bodyTierMs,
+  cleanupLimitMs,
+  diagnosticLimits,
+  ciStepMs,
+  nodeTestMs,
+  ownerCleanupMs,
+  runnerTestMs,
+  stageTierMs,
+  SuiteCleanupUndecided,
+  type SuiteStep,
+  type TierName,
+} from "./test-tiers.ts";
+
 // 실패를 그 class와 필드로 견주는 판정. 틀마다의 어댑터(vitest `failureOf`, Playwright e2e 매처)가 같은 판정을 쓴다.
 export {
   failureNodes,

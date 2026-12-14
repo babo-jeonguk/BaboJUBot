@@ -719,6 +719,17 @@ export const processNonLaunchers = [
   "isFailureOf",
   "failureShape",
   "failureNodes",
+  "StageTimeout",
+  "stagesOf",
+  "testBudgetOf",
+  "ciStepMs",
+  "nodeTestMs",
+  "runnerTestMs",
+  "SuiteCleanupUndecided",
+  "roundRecord",
+  "tieredRounds",
+  "runnerTimeoutRefused",
+  "ownedTest",
 ];
 const nodeLaunchers = new Map([
   ["module:child_process:spawn", "first"],

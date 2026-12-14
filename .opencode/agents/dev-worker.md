@@ -52,6 +52,9 @@ permissions:
     resource: "*packages/process/src/test-folders.*"
     effect: deny
   - action: edit
+    resource: "*packages/process/src/owned-test.*"
+    effect: deny
+  - action: edit
     resource: "*packages/process/src/*-support.*"
     effect: deny
   - action: edit
@@ -743,6 +746,12 @@ permissions:
     resource: "*/packages/process/src/resource-owner-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/runner-adapter-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/runner-adapter-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/test-cleanup.ts"
     effect: deny
   - action: edit
@@ -773,10 +782,22 @@ permissions:
     resource: "*/packages/process/src/testing.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/tiered-owner-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/tiered-owner-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/tree-limits-support.ts"
     effect: deny
   - action: edit
     resource: "*/packages/process/src/tree-limits-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/vitest-adapter-run/stage-lines.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/vitest-adapter-run/stage-lines.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/within-support.ts"

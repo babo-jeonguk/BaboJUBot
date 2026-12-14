@@ -5,7 +5,7 @@ import type { Deadline } from "@babojubot/process/test-support";
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 덧붙이기를 멈추며 진행 중인 덧붙이기가 끝나기를 기다리는 단계. */
-    APPEND_FINISH: true;
+    APPEND_FINISH: Record<string, never>;
   }
 }
 

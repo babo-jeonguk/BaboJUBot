@@ -2,6 +2,7 @@
 
 import { combinedFailure } from "@babojubot/contracts/failure";
 import type { NotAcquiring } from "./acquire-types.ts";
+import type { Clock } from "./clock.ts";
 import { TimeoutFailure, withinOn, type Timers } from "./within.ts";
 
 // 시험이 가짜 시계를 켜도 상한은 실제 시간으로 잰다. Node `setTimeout`의 이름공간 값은 바꿀 수 있는 속성이라 함수 형으로만 받는다.
@@ -14,8 +15,7 @@ const realClearTimeout = clearTimeout;
 // 켜거나(`vi.setSystemTime`) 시스템 시각이 바뀌면 타이머와 갈린다.
 const realNow: () => number = performance.now.bind(performance);
 
-/** 안쪽 상한이 먼저 끝나 원인과 함께 실패하도록 감싸는 시한에 더하는 여유. 타이머는 정한 때보다 늦게 돌 수 있다(느린 실행기). */
-export const outerMarginMs = 5_000;
+export { outerMarginMs } from "./test-tiers.ts";
 
 /**
  * 상한이 지나도 `promise`가 쥔 자원은 그대로라 정리는 부른 쪽이 맡는다. 소유자의 획득은 받지 않는다(`NotAcquiring`): 상한 뒤 실패는 소유자의 `within`만 알린다.
@@ -156,29 +156,47 @@ export function settledWithin<T extends readonly unknown[] | []>(
 }
 
 /**
- * 시험이 가려야 하는 단계에 도움이 주는 식별 값(`code`)의 목록. 키만 code이고 값은 쓰지 않는다. 이 패키지의 도움은 여기에 적고, 다른
- * 패키지의 도움은 선언 병합(`declare module "@babojubot/process/test-support"`)으로 더한다.
+ * 시험이 가려야 하는 단계의 식별 값(`code`)과, 그 단계의 시한 실패가 싣는 구조 필드(`subject`)의 형. 이 패키지의 단계는 여기에 적고,
+ * 다른 패키지의 단계는 선언 병합(`declare module "@babojubot/process/test-support"`)으로 더한다.
  */
 export interface StageCodes {
   /** `acquireClosable`의 놓기가 닫힘을 기다리는 단계. */
-  CLOSABLE_CLOSE: true;
+  CLOSABLE_CLOSE: Record<string, never>;
+  /** 정리가 진행 중인 획득의 끝을 확인하는 단계. */
+  ACQUISITION_END: Record<string, never>;
+  /** 본문이 끝을 청한 획득이 먼저 얻어지기를 기다리는 단계. */
+  ACQUISITION_BEFORE_END: Record<string, never>;
+  /** 주입한 시계로 재는 소유자의 정리 전체를 실제 시간으로 끊는 백스톱. */
+  CLEANUP_REAL_BACKSTOP: Record<string, never>;
+  /** 얻은 자원의 놓기. */
+  RELEASE: Record<string, never>;
+  /** 시작이 거절된 획득의 끝을 판정하는 단계. */
+  JUDGEMENT: Record<string, never>;
+  /** 끝난 획득이 남긴 것을 놓는 단계. */
+  RELEASE_AFTER_END: Record<string, never>;
+  /** 폴더 하나를 지우는 단계. */
+  FOLDER_REMOVE: { folder: string };
 }
 
 export type StageCode = keyof StageCodes;
 
 export type Deadline = {
-  within<T>(
+  readonly within: <T>(
     promise: Promise<T>,
     stage: string,
     options?: { progress?: () => string; code?: StageCode }
-  ): Promise<T>;
+  ) => Promise<T>;
   /** 기한이 지났으면 시계와 상관없이 0이다: 타이머는 같은 시계로 재도 1 ms 안쪽만큼 일찍 울릴 수 있다. */
-  remainingMs(): number;
-  part(ms: number): { remainingMs(): number };
+  readonly remainingMs: () => number;
+  readonly part: (ms: number) => { remainingMs(): number };
 };
 
 /** 단계의 글(`stage`)과, 도움이 준 단계면 그 식별 값(`code`). */
 type StageNamed = { stage: string } | { stage: string; code: StageCode };
+
+/** 시험 쪽 단계: 식별 값(`code`)과 선택의 글(`what`). */
+type WaitingCodedStage =
+  { code: StageCode } | { code: StageCode; what: string };
 
 /** 기한이 지날 때 기다리던 단계. 진행을 알리는 단계는 그때 하던 일(`doing`)이나, 그것을 읽지 못한 원인(`progressFailure`)을 함께 둔다. */
 export type WaitingStage =
@@ -252,32 +270,60 @@ export function withinDeadline<T>(
   });
 }
 
+/** 실제 단조 시계: 시험이 가짜 시계나 가짜 시각을 켜도 실제 시간으로 잰다. 패키지 exports에 넣지 않는다. */
+export const realMonotonicClock = {
+  now: realNow,
+  setTimeout: realSetTimeout,
+  clearTimeout: (handle: unknown) =>
+    realClearTimeout(handle as ReturnType<typeof setTimeout>),
+} as const satisfies Clock;
+
+type Progress = { progress?: () => string };
+type Watched<W> =
+  W | (W & { doing: string }) | (W & { progressFailure: unknown });
+
+// 글로 가린 단계를 받는 기한(`Deadline`)이 이 형으로 넘어가지 않게 하는 표시. 값으로는 `openStagedDeadline`만 붙인다.
+const coded: unique symbol = Symbol("stage deadline");
+
+/** 시험 쪽 놓기·판정 단계가 받는 기한: 단계는 등록한 code로 가리고 글(`what`)은 선택이다. */
+export type StageDeadline = {
+  readonly [coded]: true;
+  readonly within: <T>(
+    promise: Promise<T>,
+    code: StageCode,
+    options?: { what?: string } & Progress
+  ) => Promise<T>;
+  readonly remainingMs: () => number;
+  readonly part: (ms: number) => { remainingMs(): number };
+};
+
+type DeadlineOptions<W, F extends ExpiredFailure = ExpiredFailure> = {
+  expired: (waiting: readonly Watched<W>[]) => F;
+  lateFailure?: LateFailure;
+};
+
 /**
- * 패키지 안 seam: 기한이 지나면 부른 module이 만든 실패(`expired`, 그때 기다리던 단계)로 거절한다. 함께 알리는 실패와 늦은 실패의 글은
- * 그 실패의 `summary`로 쓴다. 패키지 exports에 넣지 않는다.
+ * 기한 하나를 열어 두고 단계들이 나눠 쓴다. 지났는지(`passed`), 지난 실패가 단계에 거절로 닿았는지(`delivered`)를 묻고, 닫으면(`close`)
+ * 더 재지 않는다. 단계의 모양(`W`)은 두 판(`openDeadline`, `openStagedDeadline`)이, 지난 실패의 형(`F`)은 부른 module이 정한다.
  */
-export async function deadlineOf<T>(
+function openStages<W extends object, F extends ExpiredFailure>(
+  clock: Clock,
   ms: number,
-  run: (deadline: Deadline) => Promise<T>,
-  {
-    expired: expiredFailure,
-    lateFailure = uncaught,
-  }: {
-    expired: (waiting: readonly WaitingStage[]) => ExpiredFailure;
-    lateFailure?: LateFailure;
-  }
-): Promise<T> {
-  const end = realNow() + ms;
+  { expired: expiredFailure, lateFailure = uncaught }: DeadlineOptions<W, F>
+) {
+  const end = clock.now() + ms;
   /** 같은 이름의 단계가 여럿일 수 있어 항목마다 객체 하나다. */
   type Stage = {
-    named: StageNamed;
+    named: W;
     progress?: () => string;
     waiting: boolean;
     failure?: { error: unknown };
   };
   const stages: Stage[] = [];
-  let passed: ExpiredFailure | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let passed: F | undefined;
+  let delivered = false;
+  let carried: { failure: unknown; parts: readonly unknown[] } | undefined;
+  let timer: unknown;
   const known = (failure: unknown): boolean =>
     failure === passed ||
     stages.some(
@@ -299,10 +345,10 @@ export async function deadlineOf<T>(
     });
   };
   const expired = new Promise<never>((_, reject) => {
-    timer = realSetTimeout(() => {
+    timer = clock.setTimeout(() => {
       const waiting = stages
         .filter(({ waiting }) => waiting)
-        .map(({ named, progress }): WaitingStage => {
+        .map(({ named, progress }): Watched<W> => {
           if (!progress) return named;
           // 진행을 읽지 못해도 기한은 선다(읽기의 실패는 그 단계의 설명에 남긴다).
           try {
@@ -316,56 +362,137 @@ export async function deadlineOf<T>(
       reject(failure);
     }, ms);
   });
-  const deadline: Deadline = {
-    async within(promise, stage, { progress, code } = {}) {
-      const named: StageNamed =
-        code === undefined ? { stage } : { stage, code };
+  // 기다리는 단계가 없을 때 지나도 처리되지 않은 거절이 생기지 않게 받는다. 그 실패는 `passed`로 묻고, 다른 거절은 없다.
+  expired.catch((failure: unknown) => {
+    if (failure !== passed) throw failure;
+  });
+  const remainingMs = () => (passed ? 0 : Math.max(0, end - clock.now()));
+  return {
+    async within<T>(
+      promise: Promise<T>,
+      named: W,
+      progress?: () => string
+    ): Promise<T> {
       const entry: Stage = { named, progress, waiting: !passed };
       stages.push(entry);
       // 기한이 지난 뒤 시작한 대기는 곧바로 그 실패로 거절한다. 그래도 `promise`의 결과는 받는다: 그 뒤의 거절은 늦은 실패로 드러낸다.
-      // 지난 실패를 앞에 두어, 이미 끝난 `promise`가 있어도 그 실패가 먼저다.
+      // 이미 끝난 `promise`가 있어도 지난 실패가 먼저다.
       if (passed) {
         watchLate(entry, passed, promise);
-        return Promise.race([expired, promise]);
+        delivered = true;
+        throw passed;
       }
       try {
         return await Promise.race([promise, expired]);
       } catch (error) {
         // 기한 안에 난 단계의 실패는 항목에 남긴다. 기한이 먼저 끝났으면 그 단계는 아직 돈다: 그 뒤의 실패를 늦은 실패로 받는다.
-        if (passed && error === passed) watchLate(entry, passed, promise);
-        else entry.failure = { error };
+        if (passed && error === passed) {
+          delivered = true;
+          watchLate(entry, passed, promise);
+        } else entry.failure = { error };
         throw error;
       } finally {
         entry.waiting = false;
       }
     },
-    remainingMs: () => (passed ? 0 : Math.max(0, end - realNow())),
-    part: (ms) => {
-      const partEnd = Math.min(end, realNow() + ms);
+    remainingMs,
+    part: (partMs: number) => {
+      const partEnd = Math.min(end, clock.now() + partMs);
       return {
-        remainingMs: () => (passed ? 0 : Math.max(0, partEnd - realNow())),
+        remainingMs: () => (passed ? 0 : Math.max(0, partEnd - clock.now())),
       };
     },
+    passed: () => passed,
+    delivered: () => delivered,
+    /** 일을 시작하기 전에 부른다: 기한이 지났으면 그 실패를 부른 쪽에 던지고 닿은 것으로 적는다. */
+    refusePassed: () => {
+      if (!passed) return;
+      delivered = true;
+      throw passed;
+    },
+    /**
+     * `work`를 이 기한 안에서 돌린다. 기한이 먼저 지나면 그 실패에 기한 안에서 거절된 단계의 실패를 함께 담아 던지고, 계속 도는 `work`의
+     * 실패는 아직 알리지 않은 것만 늦은 실패로 받는다.
+     */
+    async bound<T>(work: () => Promise<T>): Promise<T> {
+      const running = Promise.resolve().then(work);
+      try {
+        return await Promise.race([running, expired]);
+      } catch (error) {
+        if (!passed || error !== passed) throw error;
+        // 기한의 실패가 부른 쪽에 거절로 닿는다.
+        delivered = true;
+        const after = passed;
+        running.catch((failure: unknown) => {
+          if (!known(failure)) late(after, failure);
+        });
+        const parts = [
+          after,
+          ...stages.flatMap(({ failure }) => (failure ? [failure.error] : [])),
+        ];
+        carried = { failure: combinedFailure(parts, after.summary), parts };
+        throw carried.failure;
+      }
+    },
+    /** `bound`가 기한의 실패로 던진 것과 그 안에 묶은 낱개(기한의 실패, 기한 안에서 거절된 단계의 실패). */
+    carried: () => carried,
+    close: () => clock.clearTimeout(timer),
   };
-  const running = Promise.resolve().then(() => run(deadline));
+}
+
+/** 패키지 안 seam: 글로 가린 단계(`Deadline`)를 받는 기한을 받은 시계로 연다. 패키지 exports에 넣지 않는다. */
+export function openDeadline(
+  clock: Clock,
+  ms: number,
+  options: DeadlineOptions<StageNamed>
+) {
+  const { within: staged, ...control } = openStages(clock, ms, options);
+  const deadline: Deadline = {
+    within: (promise, stage, { progress, code } = {}) =>
+      staged(
+        promise,
+        code === undefined ? { stage } : { stage, code },
+        progress
+      ),
+    remainingMs: control.remainingMs,
+    part: control.part,
+  };
+  return { deadline, ...control };
+}
+
+/** 패키지 안 seam: 단계 code를 받는 기한(`StageDeadline`)을 받은 시계로 연다. 패키지 exports에 넣지 않는다. */
+export function openStagedDeadline<F extends ExpiredFailure>(
+  clock: Clock,
+  ms: number,
+  options: DeadlineOptions<WaitingCodedStage, F>
+) {
+  const { within: staged, ...control } = openStages(clock, ms, options);
+  const deadline: StageDeadline = {
+    [coded]: true,
+    within: (promise, code, { what, progress } = {}) =>
+      staged(promise, what === undefined ? { code } : { code, what }, progress),
+    remainingMs: control.remainingMs,
+    part: control.part,
+  };
+  return { deadline, ...control };
+}
+
+/**
+ * 패키지 안 seam: 기한이 지나면 부른 module이 만든 실패(`expired`, 그때 기다리던 단계)로 거절한다. 함께 알리는 실패와 늦은 실패의 글은
+ * 그 실패의 `summary`로 쓴다. 패키지 exports에 넣지 않는다.
+ */
+export async function deadlineOf<T>(
+  ms: number,
+  run: (deadline: Deadline) => Promise<T>,
+  options: {
+    expired: (waiting: readonly WaitingStage[]) => ExpiredFailure;
+    lateFailure?: LateFailure;
+  }
+): Promise<T> {
+  const opened = openDeadline(realMonotonicClock, ms, options);
   try {
-    return await Promise.race([running, expired]);
-  } catch (error) {
-    if (!passed || error !== passed) throw error;
-    const after = passed;
-    // 기한이 먼저 지났다. 기한 안에서 거절된 단계의 실패는 지금 함께 알리고, 계속 도는 `run`의 실패는 아직 알리지 않은 것만 늦은 실패로
-    // 받는다.
-    running.catch((failure: unknown) => {
-      if (!known(failure)) late(after, failure);
-    });
-    throw combinedFailure(
-      [
-        passed,
-        ...stages.flatMap(({ failure }) => (failure ? [failure.error] : [])),
-      ],
-      passed.summary
-    );
+    return await opened.bound(() => run(opened.deadline));
   } finally {
-    realClearTimeout(timer);
+    opened.close();
   }
 }

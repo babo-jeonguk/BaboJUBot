@@ -21,7 +21,7 @@ const cli = createRequire(import.meta.url).resolve("@playwright/test/cli");
  * 안쪽 실행의 환경. 바깥 Playwright의 실행 설정(`TEST_`·`PW_`)과 안쪽 실행이 읽는 시험 전용 키(`prefix`로 시작하는 것)는
  * 부모에서 물려받지 않는다. 시험 전용 키는 `env`에 준 것만 있으므로, 부모 셸에 남은 실패 스위치가 성공 실행을 실패시키지 않는다.
  */
-function runEnv(prefix: string, env: Record<string, string>) {
+export function runEnv(prefix: string, env: Record<string, string>) {
   const outside = Object.keys(env).filter((name) => !name.startsWith(prefix));
   if (outside.length > 0)
     throw new Error(

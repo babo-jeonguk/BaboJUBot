@@ -1,11 +1,20 @@
-import { afterEach, beforeEach, onTestFinished } from "vitest";
+import { afterEach, beforeEach, onTestFinished, vi } from "vitest";
 import {
   defaultStopTimeoutMs,
   realConfirmation,
   resourceOwner,
   type ConfirmWithin,
+  type ResourceOwner,
   type ResourceOwnerOptions,
 } from "./resource-owner-support.ts";
+import {
+  roundRecord,
+  runnerTimeoutRefused,
+  tieredRounds,
+  type RoundRecord,
+} from "./runner-adapter-support.ts";
+import { ownerCleanupMs, runnerTestMs, type TierName } from "./test-tiers.ts";
+import type { TieredOwner } from "./tiered-owner-support.ts";
 import { realWithin } from "./within-support.ts";
 import { withinOn, type Timers } from "./within.ts";
 
@@ -23,9 +32,58 @@ export { neverAborted, ownedSpy, ownedStep } from "./resource-owner-support.ts";
 
 type Hook = (cleanup: () => Promise<void>, timeout: number) => void;
 
-/** 시험마다 정리하면(기본 `afterEach`) 다음 시험 시작 때(`beforeEach`) 새로 연다. 다른 hook은 한 번 닫으면 닫힌 채다. */
-export function testFolders(hook?: Hook, options?: TestFoldersOptions) {
-  return foldersConfirmingWith(realConfirmation, hook, options);
+declare module "vitest" {
+  interface TaskMeta {
+    /** 티어 소유자의 회차가 낸 실패의 기록. 따로 돌린 실행의 보고서에서 바깥 시험이 읽는다. */
+    testRound?: RoundRecord;
+  }
+}
+
+/**
+ * `{ tier }`: 이 파일의 시험마다 그 티어의 회차를 연다. 뒤에 선언하는 시험과 hook의 러너 시한을 티어 시한으로 바꾸므로 파일의 다른 선언보다
+ * 먼저 부른다. 다른 티어가 필요한 시험은 파일을 나눈다.
+ * 그 밖: 시험마다 정리하면(기본 `afterEach`) 다음 시험 시작 때(`beforeEach`) 새로 연다. 다른 hook은 한 번 닫으면 닫힌 채다.
+ */
+export function testFolders(options: { tier: TierName }): TieredOwner;
+export function testFolders(
+  hook?: Hook,
+  options?: TestFoldersOptions
+): ResourceOwner;
+export function testFolders(
+  first?: Hook | { tier: TierName },
+  options?: TestFoldersOptions
+): TieredOwner | ResourceOwner {
+  if (typeof first === "object") return tieredFolders(first.tier);
+  return foldersConfirmingWith(realConfirmation, first, options);
+}
+
+function tieredFolders(tier: TierName) {
+  const rounds = tieredRounds(tier);
+  const runnerMs = runnerTestMs(tier);
+  vi.setConfig({ testTimeout: runnerMs, hookTimeout: runnerMs });
+  beforeEach(({ task }) => {
+    // 거절한 시험의 회차도 열어 둔다: 그 시험의 afterEach가 이 회차를 닫는다.
+    rounds.open();
+    // 이 소유자보다 먼저 선언한 시험과 자기 시한을 준 시험은 러너 시한이 티어 시한과 다르다.
+    const refused = runnerTimeoutRefused(runnerMs, task.timeout);
+    if (refused) throw refused;
+  });
+  // 정리는 시험 칸과 따로 정리 상한의 칸에서 돈다. 기록은 회차가 무엇을 다시 던지든 회차의 끝에서 만든다.
+  afterEach(async ({ task }) => {
+    const [finished] = await Promise.allSettled([
+      rounds.finish(String(task.result?.state)),
+    ]);
+    const refused = runnerTimeoutRefused(runnerMs, task.timeout);
+    const record = roundRecord(
+      tier,
+      runnerMs,
+      rounds.ended(),
+      refused ? [refused] : []
+    );
+    if (record) task.meta.testRound = record;
+    if (finished.status === "rejected") throw finished.reason;
+  }, ownerCleanupMs);
+  return rounds.owner;
 }
 
 type TestFoldersOptions = ResourceOwnerOptions & {

@@ -7,6 +7,7 @@
     "src/test-cleanup.*",
     "src/test-connect.*",
     "src/test-folders.*",
+    "src/owned-test.*",
     "src/*-support.*",
     "src/*-run/**/*",
     "vitest.config.*",

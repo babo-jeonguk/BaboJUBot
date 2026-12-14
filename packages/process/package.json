@@ -13,6 +13,8 @@
     "./call-arming": "./src/call-arming-support.ts",
     "./testing": "./src/testing.ts",
     "./test-support": "./src/test-support.ts",
+    "./test-runner-adapter": "./src/runner-adapter-support.ts",
+    "./owned-test": "./src/owned-test.ts",
     "./launcher-setup": "./src/launcher-setup-support.ts",
     "./launcher-setup-node": "./src/launcher-setup-node-support.ts"
   },
