@@ -1233,6 +1233,25 @@ test("refuses a step table that does not match what each step of a job runs", ()
   );
 });
 
+test("refuses a tiered suite that an unrecorded step of the job also runs", () => {
+  const flow = flowOf(runtimeJobs, runtimeCommands);
+  fixtureValue(flow.jobs["test-alone"], "alone job").steps.unshift({
+    name: "Run files tests again",
+    run: "pnpm --filter @babojubot/files run test",
+  });
+  assert.deepEqual(
+    timeLimitProblems(flow, runtimeSuites, runtimeJobs, runtimePackages),
+    [
+      {
+        code: "SUITE_RUN_TWICE",
+        job: "test-alone",
+        suite: "files",
+        steps: ["Run files tests", "Run files tests again"],
+      },
+    ]
+  );
+});
+
 test("refuses a job that expects a tiered suite but is missing from the step table", () => {
   assert.deepEqual(
     timeLimitProblems(
