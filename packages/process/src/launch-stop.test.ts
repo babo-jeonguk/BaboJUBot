@@ -3,9 +3,11 @@ import { failureOf } from "./failure-of-support.ts";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
 import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
+import type { FakeSupervisor } from "./fake-supervisor-support.ts";
 import { launchTree, runTree } from "./launch.ts";
 import {
   TreeStopFailure,
@@ -45,13 +47,15 @@ declare module "./within-support.ts" {
 // 실제 감독 실행기로는 그룹을 끄지 못한 답이나 시작 응답 전에 멈춘 실행기를 만들 수 없어, 실행기만 같은 약속으로 답하는 가짜로 바꾸고 나머지는 실제 프로세스로 본다.
 // 띄우기는 그 시험만의 경로로 가를 수 없어 `supervisorCalls.run(결함, () => 띄우기, owner)`로 감싸 호출 문맥으로 결함을 고른다.
 type SupervisorFault = {
-  /** 진짜 감독 실행기 대신 이 Node.js 프로그램을 띄운다. 프로그램은 약속 판과 띄울 명령(JSON), SIGTERM 기록 파일을 인수로 받는다. */
-  supervisor: string;
-  /** 가짜 실행기가 SIGTERM을 받으면 이 파일에 남긴다. */
-  termLog?: string;
+  /** 진짜 감독 실행기 대신 띄울 것: 띄울 명령을 받아 만든 공용 가짜 실행기의 설정, 또는 약속을 말하지 않는 프로그램 파일. */
+  supervisor:
+    ((command: readonly string[]) => FakeSupervisor) | { silent: string };
   /** 가짜 실행기로 바꾼 띄우기의 명령. 결함이 실제로 그 시험의 트리에서 났는지 시험이 본다. */
   replaced: string[][];
 };
+const fakeProgram = fileURLToPath(
+  new URL("./fake-supervisor-support.ts", import.meta.url)
+);
 const supervisorCalls = callArming<SupervisorFault, TieredArmingOwner>();
 vi.mock("./supervisor.ts", async (original) => {
   const real = await original<typeof import("./supervisor.ts")>();
@@ -62,16 +66,18 @@ vi.mock("./supervisor.ts", async (original) => {
       if (!fault) return real.supervisorLaunch(...args);
       const [command, rest] = args;
       fault.replaced.push([...command]);
+      const { supervisor } = fault;
       return {
         kind: "launch" as const,
         launch: {
           file: process.execPath,
-          args: [
-            fault.supervisor,
-            String(real.supervisorProtocol),
-            JSON.stringify([...command, ...rest]),
-            fault.termLog ?? "",
-          ],
+          args:
+            "silent" in supervisor
+              ? [supervisor.silent]
+              : [
+                  fakeProgram,
+                  JSON.stringify(supervisor([...command, ...rest])),
+                ],
           options: {},
         },
       };
@@ -126,104 +132,36 @@ async function heldProgram(label: string, body = keep) {
 
 /**
  * 끄기 요청에는 `reply`(기본은 그룹이 끝나지 않았다는 답)로 답하고 아무것도 끄지 않으며 프로그램의 끝도 알리지 않는 가짜 실행기.
- * SIGTERM을 받으면 기록 파일에 남긴다(서버가 관리자인 실행기에 TERM을 보냈는지 본다).
+ * SIGTERM을 받으면 `termLog`에 남긴다(서버가 관리자인 실행기에 TERM을 보냈는지 본다).
  */
-const stubbornSupervisor = (
-  linger: number,
-  {
+const stubbornSupervisor =
+  ({
+    lingerMs = 0,
     reply = "left TREE_NOT_ENDED: 1 (the process group did not end)",
-    code = 1,
-  }: { reply?: string; code?: number } = {}
-) => `
-  const net = require("node:net");
-  const fs = require("node:fs");
-  const [protocol, commandJson, termLog] = process.argv.slice(2);
-  const framed = Number(protocol) >= 3;
-  const frame = (text) => framed ? Buffer.byteLength(text) + ":" + text + "," : text + "\\n";
-  process.on("SIGTERM", () => { if (termLog) fs.appendFileSync(termLog, "TERM\\n"); });
-  const control = new net.Socket({ fd: 3 });
-  control.write(frame("babojubot-supervisor " + protocol + (framed ? " -" : "")));
-  const env = { ...process.env };
-  let started = false;
-  const start = () => {
-    started = true;
-    const [command, ...args] = JSON.parse(commandJson);
-    const leader = require("node:child_process").spawn(command, args, { stdio: "ignore", detached: true, env });
-    leader.unref();
-    control.write(frame("ok " + leader.pid));
-  };
-  if (Number(protocol) < 2) start();
-  let received = Buffer.alloc(0);
-  const next = () => {
-    if (framed) {
-      const colon = received.indexOf(58);
-      if (colon < 0) return undefined;
-      const length = Number(received.subarray(0, colon).toString());
-      if (received.length < colon + length + 2) return undefined;
-      const message = received.subarray(colon + 1, colon + 1 + length).toString();
-      received = received.subarray(colon + length + 2);
-      return message;
-    }
-    const newline = received.indexOf(10);
-    if (newline < 0) return undefined;
-    const message = received.subarray(0, newline).toString();
-    received = received.subarray(newline + 1);
-    return message;
-  };
-  control.on("data", (chunk) => {
-    received = Buffer.concat([received, chunk]);
-    for (let message; (message = next()) !== undefined; ) {
-      if (message.startsWith("env ")) {
-        const pair = message.slice(4);
-        env[pair.slice(0, pair.indexOf("="))] = pair.slice(pair.indexOf("=") + 1);
-      } else if (message === "start" && !started) start();
-      else if (message.startsWith("stop"))
-        control.write(frame(${JSON.stringify(reply)}), () => setTimeout(() => process.exit(${code}), ${linger}));
-    }
+    exitCode = 1,
+    termLog,
+  }: {
+    lingerMs?: number;
+    reply?: string;
+    exitCode?: number;
+    termLog?: string;
+  } = {}) =>
+  (command: readonly string[]): FakeSupervisor => ({
+    leader: { command, stdout: "ignore", detached: true, reportsExit: false },
+    answers: ["ok PID"],
+    stop: { reply, exitCode, lingerMs },
+    ...(termLog === undefined ? {} : { termLog }),
   });
-  control.on("end", () => process.exit(1));
-`;
 
 /** 끄기 요청에 트리가 끝났다고 답하지만 대표가 남긴 것은 끄지 않는 가짜 실행기: 대표의 출력을 물려받은 채 남은 프로그램이 트리 밖에서 출력을 쥔 누군가를 대신한다. */
-const leakySupervisor = `
-  const net = require("node:net");
-  const [protocol, commandJson] = process.argv.slice(2);
-  const frame = (text) => Buffer.byteLength(text) + ":" + text + ",";
-  const control = new net.Socket({ fd: 3 });
-  control.write(frame("babojubot-supervisor " + protocol + " -"));
-  const env = { ...process.env };
-  let started = false;
-  const start = () => {
-    started = true;
-    const [command, ...args] = JSON.parse(commandJson);
-    const leader = require("node:child_process").spawn(command, args, { stdio: ["ignore", "inherit", "ignore"], env });
-    leader.once("exit", (code, signal) => control.write(frame(signal ? "exit-signal " + signal : "exit " + code)));
-    control.write(frame("ok " + leader.pid));
-  };
-  let received = Buffer.alloc(0);
-  const next = () => {
-    const colon = received.indexOf(58);
-    if (colon < 0) return undefined;
-    const length = Number(received.subarray(0, colon).toString());
-    if (received.length < colon + length + 2) return undefined;
-    const message = received.subarray(colon + 1, colon + 1 + length).toString();
-    received = received.subarray(colon + length + 2);
-    return message;
-  };
-  control.on("data", (chunk) => {
-    received = Buffer.concat([received, chunk]);
-    for (let message; (message = next()) !== undefined; ) {
-      if (message.startsWith("env ")) {
-        const pair = message.slice(4);
-        env[pair.slice(0, pair.indexOf("="))] = pair.slice(pair.indexOf("=") + 1);
-      } else if (message === "start" && !started) start();
-      else if (message.startsWith("stop")) control.write(frame("ended"), () => process.exit(0));
-    }
-  });
-  control.on("end", () => process.exit(1));
-`;
+const leakySupervisor = (command: readonly string[]): FakeSupervisor => ({
+  leader: { command, stdout: "inherit", detached: false, reportsExit: true },
+  answers: ["ok PID"],
+  stop: { reply: "ended", exitCode: 0, lingerMs: 0 },
+});
 
-async function fakeSupervisor(body: string) {
+/** 약속을 말하지 않는 프로그램을 실행기 자리에 둔다. */
+async function silentSupervisor(body: string) {
   const folder = await owner.within(
     owner.make("babojubot-fake-supervisor-"),
     "LAUNCH_STOP_FOLDER"
@@ -268,7 +206,7 @@ describe.skipIf(process.platform === "win32")(
         `${leader.script} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(moved.script)}], { stdio: "ignore", detached: true });`,
       ];
       const fault: SupervisorFault = {
-        supervisor: await fakeSupervisor(stubbornSupervisor(0)),
+        supervisor: stubbornSupervisor(),
         replaced: [],
       };
       const tree = launchFaulted(
@@ -312,8 +250,7 @@ describe.skipIf(process.platform === "win32")(
         leader.script,
       ];
       const fault: SupervisorFault = {
-        supervisor: await fakeSupervisor(stubbornSupervisor(1500)),
-        termLog,
+        supervisor: stubbornSupervisor({ lingerMs: 1500, termLog }),
         replaced: [],
       };
       const tree = launchFaulted(
@@ -344,7 +281,7 @@ describe.skipIf(process.platform === "win32")(
     it.each([
       {
         reply: "ended",
-        code: 0,
+        exitCode: 0,
         protocolBreak: {
           code: "OUT_OF_PHASE",
           phase: "stopping",
@@ -353,7 +290,7 @@ describe.skipIf(process.platform === "win32")(
       },
       {
         reply: "left SOMETHING_NEW: 1 (the tree did not end)",
-        code: 1,
+        exitCode: 1,
         protocolBreak: {
           code: "UNKNOWN_MESSAGE",
           message: "left SOMETHING_NEW: 1 (the tree did not end)",
@@ -361,7 +298,7 @@ describe.skipIf(process.platform === "win32")(
       },
     ] as const)(
       "refuses the end reply $reply",
-      async ({ reply, code, protocolBreak }) => {
+      async ({ reply, exitCode, protocolBreak }) => {
         const leader = await holder("leader");
         const command: [string, ...string[]] = [
           process.execPath,
@@ -369,9 +306,7 @@ describe.skipIf(process.platform === "win32")(
           leader.script,
         ];
         const fault: SupervisorFault = {
-          supervisor: await fakeSupervisor(
-            stubbornSupervisor(0, { reply, code })
-          ),
+          supervisor: stubbornSupervisor({ reply, exitCode }),
           replaced: [],
         };
         const tree = launchFaulted(
@@ -405,7 +340,7 @@ describe.skipIf(process.platform === "win32")(
         leader.script,
       ];
       const fault: SupervisorFault = {
-        supervisor: await fakeSupervisor(stubbornSupervisor(0, { code: 5 })),
+        supervisor: stubbornSupervisor({ exitCode: 5 }),
         replaced: [],
       };
       const tree = launchFaulted(
@@ -448,7 +383,7 @@ describe.skipIf(process.platform === "win32")(
         leader.script,
       ];
       const fault: SupervisorFault = {
-        supervisor: await fakeSupervisor(stubbornSupervisor(0)),
+        supervisor: stubbornSupervisor(),
         replaced: [],
       };
       // 실행은 시험의 소유자가 얻는다: 본문이 먼저 실패하면 정리가 실행을 끄고 그 끝을 확인한다. 기대한 거절은 소유자의
@@ -512,7 +447,7 @@ describe.skipIf(process.platform === "win32")(
         leader.code,
       ];
       const fault: SupervisorFault = {
-        supervisor: await fakeSupervisor(leakySupervisor),
+        supervisor: leakySupervisor,
         replaced: [],
       };
       const failure = await owner.rejection(
@@ -599,7 +534,7 @@ describe("stopping a tree whose supervisor never reports its start", () => {
   it("ends the supervisor and fails with the cause within its limit", async () => {
     const silent = await holder("silent-supervisor");
     const fault: SupervisorFault = {
-      supervisor: await fakeSupervisor(silent.script),
+      supervisor: { silent: await silentSupervisor(silent.script) },
       replaced: [],
     };
     const tree = launchFaulted(

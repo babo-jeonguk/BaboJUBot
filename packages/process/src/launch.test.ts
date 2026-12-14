@@ -2,8 +2,9 @@ import { ChildProcess, execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { FakeSupervisor } from "./fake-supervisor-support.ts";
 import { launchTree, prepareSupervisor, runTree } from "./launch.ts";
 import {
   acquireLifelines,
@@ -505,14 +506,11 @@ describe("launchTree without a supervisor", () => {
     expect(JSON.parse(launched!)).toEqual(unavailable(problem));
   });
 
-  /**
-   * 가짜 실행기가 제어 통로에 쓰는 셸 명령. 약속 판 3부터는 메시지 하나가 netstring 하나다(`[길이]:[내용],`), 그 전에는 한 줄이다.
-   */
+  /** 가짜 실행기가 제어 통로에 메시지 하나(netstring 하나)를 쓰는 셸 명령. 통로를 읽지 않는 가짜만 쓴다. */
   const say = (text: string) =>
-    supervisorProtocol >= 3
-      ? `printf '%s' '${Buffer.byteLength(text)}:${text},' >&3`
-      : `echo "${text}" >&3`;
-  /** 셸 스크립트로 만든 가짜 실행기. 넷째 핸들(제어 통로)에 쓰고 읽는다. */
+    `printf '%s' '${Buffer.byteLength(text)}:${text},' >&3`;
+  const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+  /** 셸 스크립트로 만든 가짜 실행기. 넷째 핸들(제어 통로)에 쓰기만 한다. */
   async function fakeSupervisor(name: string, body: string) {
     const file = path.join(dataDir, name);
     await owner.step("LAUNCH_SCRIPT_WRITE", () =>
@@ -521,6 +519,15 @@ describe("launchTree without a supervisor", () => {
     await owner.step("LAUNCH_SCRIPT_MODE", () => chmod(file, 0o755));
     return file;
   }
+  const fakeProgram = fileURLToPath(
+    new URL("./fake-supervisor-support.ts", import.meta.url)
+  );
+  /** 통로를 읽고 답하는 가짜 실행기: 공용 가짜를 그 설정으로 띄운다(셸은 넷째 핸들을 그대로 두고 그 프로그램으로 바뀐다). */
+  const answeringSupervisor = (name: string, config: FakeSupervisor) =>
+    fakeSupervisor(
+      name,
+      `exec ${quote(process.execPath)} ${quote(fakeProgram)} ${quote(JSON.stringify(config))}\n`
+    );
   /** `sleep`처럼 번호만 남기면 그 번호가 아직 그 프로그램인지 볼 수단이 없어, 번호를 남긴 뒤 연결을 쥐는 Node 프로그램을 띄운다. */
   async function shellHolder(label: string) {
     const name = unique(label);
@@ -532,7 +539,6 @@ describe("launchTree without a supervisor", () => {
     );
     // 시험이 동기 실행(`separately`)으로 막혀 있는 동안 온 연결은 그 뒤에야 처리된다. 정리는 먼저 연결을 기다린다(`lifelineHolder`).
     owner.own((deadline) => held.end(deadline), "the shell holder");
-    const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
     return `${quote(process.execPath)} ${quote(file)}`;
   }
   const tryPrepare = (file: string) =>
@@ -543,10 +549,10 @@ describe("launchTree without a supervisor", () => {
   it.skipIf(windows)(
     "refuses a file that answers like a supervisor but starts nothing",
     async () => {
-      const file = await fakeSupervisor(
-        "mimic-supervisor",
-        `${say(`babojubot-supervisor ${supervisorProtocol} -`)}\n${say("exit 7")}\nwhile read line <&3; do case "$line" in *stop*) ${say("ended")}; exit 0;; esac; done\n`
-      );
+      const file = await answeringSupervisor("mimic-supervisor", {
+        answers: ["exit 7"],
+        stop: { reply: "ended", exitCode: 0, lingerMs: 0 },
+      });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(
         notPrepared({
@@ -680,15 +686,10 @@ describe("launchTree without a supervisor", () => {
   it.skipIf(windows)(
     "refuses a supervisor of this protocol whose first message has no start",
     async () => {
-      const old = path.join(dataDir, "old-supervisor");
-      const hello = `babojubot-supervisor ${supervisorProtocol}`;
-      await owner.step("LAUNCH_SCRIPT_WRITE", () =>
-        writeFile(
-          old,
-          `#!/bin/sh\nprintf '%s' ${JSON.stringify(`${Buffer.byteLength(hello)}:${hello},`)} >&3\nexec cat <&3 >/dev/null\n`
-        )
-      );
-      await owner.step("LAUNCH_SCRIPT_MODE", () => chmod(old, 0o755));
+      const old = await answeringSupervisor("old-supervisor", {
+        hello: `babojubot-supervisor ${supervisorProtocol}`,
+        answers: [],
+      });
       const [prepared, launched] = separately(
         `import { launchTree, prepareSupervisor } from ${launchModule};
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(old)} })));
@@ -748,31 +749,6 @@ describe("launchTree without a supervisor", () => {
     }
   );
 
-  /**
-   * 시작 요청을 읽은 뒤 `answers`를 쓰는 가짜 실행기(실제 실행기도 요청을 다 읽고 답한다). `stopReply`가 있으면 끄기에 그것으로 답하고,
-   * 없으면 답을 쓴 뒤 끝난다. 답의 `PID`는 이 프로그램의 번호로 바뀐다.
-   */
-  const answeringSupervisor = (
-    answers: string[],
-    stopReply?: string
-  ) => `#!${process.execPath}
-const net = require("node:net");
-const frame = (text) => Buffer.byteLength(text) + ":" + text + ",";
-const control = new net.Socket({ fd: 3 });
-control.write(frame("babojubot-supervisor ${supervisorProtocol} -"));
-let received = "";
-let started = false;
-control.on("data", (chunk) => {
-  received += chunk;
-  if (!started && /\\d+:start,/.test(received)) {
-    started = true;
-    for (const text of ${JSON.stringify(answers)}) control.write(frame(text.replace("PID", String(process.pid))));
-    ${stopReply === undefined ? "control.end(() => process.exit(0));" : ""}
-  }
-  if (started && /\\d+:stop \\d+,/.test(received)) control.write(frame(${JSON.stringify(stopReply ?? "")}), () => process.exit(0));
-});
-control.on("end", () => process.exit(1));
-`;
   // 실행기가 시작을 거절하거나 프로그램을 띄우지 못했으면 그 까닭을, 시험 실행이 약속한 7로 끝나지 않으면 그 끝을,
   // 그 뒤 끄기가 실패하면 실패했다는 것을 남긴다.
   it.skipIf(windows).each([
@@ -807,11 +783,12 @@ control.on("end", () => process.exit(1));
   }[])(
     "names a trial the supervisor answered with $answers.0: $problem.code",
     async ({ answers, stopReply, problem }) => {
-      const file = path.join(dataDir, unique("answering-supervisor"));
-      await owner.step("LAUNCH_SCRIPT_WRITE", () =>
-        writeFile(file, answeringSupervisor(answers, stopReply))
-      );
-      await owner.step("LAUNCH_SCRIPT_MODE", () => chmod(file, 0o755));
+      const file = await answeringSupervisor(unique("answering-supervisor"), {
+        answers,
+        ...(stopReply === undefined
+          ? {}
+          : { stop: { reply: stopReply, exitCode: 0, lingerMs: 0 } }),
+      });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
     }
