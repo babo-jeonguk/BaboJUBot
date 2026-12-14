@@ -656,21 +656,21 @@ const suitesRunBy = (run, suites, packages) => {
 const sortedNames = (/** @type {string[]} */ names) =>
   [...names].sort().join(",");
 
-/** @typedef {Map<Workflow["jobs"][string]["steps"][number], string[] | undefined>} StepRuns */
+/** @typedef {{ step: Workflow["jobs"][string]["steps"][number], read: string[] | undefined }[]} StepRuns */
 
 /**
- * job의 step마다 명령에서 읽은 스위트 실행(읽을 수 없으면 undefined). 기록표에 있든 없든 모든 step을 한 등록부에 모은다.
+ * job의 step 자리마다 명령에서 읽은 스위트 실행(읽을 수 없으면 undefined). 기록표에 있든 없든 모든 step을 한 등록부에 모은다.
+ * YAML alias는 같은 step 객체로 풀리므로 객체가 아니라 자리마다 한 항목을 둔다.
  * @type {(job: Workflow["jobs"][string], suites: TestSuite[], packages: WorkspacePackages) => StepRuns}
  */
 const stepRuns = (job, suites, packages) =>
-  new Map(
-    job.steps.map((step) => [
-      step,
+  job.steps.map((step) => ({
+    step,
+    read:
       step.run === undefined
         ? undefined
         : suitesRunBy(step.run, suites, packages),
-    ])
-  );
+  }));
 
 /**
  * 한 job에서 두 번 이상 도는 티어 스위트. step이 아니라 등록부의 실행 항목을 센다.
@@ -679,7 +679,7 @@ const stepRuns = (job, suites, packages) =>
 const runTwiceProblems = (id, runs, suites) => {
   /** @type {Map<string, string[]>} */
   const stepsBySuite = new Map();
-  for (const [step, read] of runs) {
+  for (const { step, read } of runs) {
     // 읽을 수 없는 기록 step은 UNREAD_COMMAND로 거절되고, 기록 밖 step은 이 판정이 보지 못한다.
     if (read === undefined) continue;
     for (const name of read)
@@ -701,20 +701,16 @@ const runTwiceProblems = (id, runs, suites) => {
 
 /**
  * 기록한 step 하나의 식 시한(분). 판정할 수 없으면 문제를 더하고 undefined를 돌려준다.
- * @type {(job: Workflow["jobs"][string], id: string, each: TimedJob["steps"][number], context: { suites: TestSuite[], runs: StepRuns, twice: Set<string>, problems: LimitProblem[] }) => number | undefined}
+ * @type {(id: string, each: TimedJob["steps"][number], context: { suites: TestSuite[], runs: StepRuns, twice: Set<string>, problems: LimitProblem[] }) => number | undefined}
  */
-const recordedStepMinutes = (
-  job,
-  id,
-  each,
-  { suites, runs, twice, problems }
-) => {
-  const [step, ...sameName] = job.steps.filter(
-    (candidate) => candidate.name === each.name
+const recordedStepMinutes = (id, each, { suites, runs, twice, problems }) => {
+  // 기록 step은 이름으로 찾는다. 같은 이름의 자리가 둘이면(alias 포함) 아래에서 거절하므로 찾은 항목은 하나다.
+  const [run, ...sameName] = runs.filter(
+    (candidate) => candidate.step.name === each.name
   );
-  if (step === undefined || sameName.length > 0) {
+  if (run === undefined || sameName.length > 0) {
     problems.push({
-      code: step === undefined ? "STEP_MISSING" : "STEP_NAME_TWICE",
+      code: run === undefined ? "STEP_MISSING" : "STEP_NAME_TWICE",
       job: id,
       step: each.name,
     });
@@ -734,7 +730,7 @@ const recordedStepMinutes = (
     else tiered.push(suite);
   }
   if (tiered.length !== each.suites.length) return undefined;
-  const read = runs.get(step);
+  const { step, read } = run;
   if (read === undefined) {
     problems.push({ code: "UNREAD_COMMAND", job: id, step: each.name });
     return undefined;
@@ -829,7 +825,7 @@ const timeLimitProblems = (flow, suites, jobs, packages) => {
     const derived = new Map();
     let complete = true;
     for (const each of timed.steps) {
-      const minutes = recordedStepMinutes(job, timed.id, each, {
+      const minutes = recordedStepMinutes(timed.id, each, {
         suites,
         runs,
         twice,
