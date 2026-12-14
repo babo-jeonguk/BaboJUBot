@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { expect, expectTypeOf, it, vi } from "vitest";
+import { assert, expect, expectTypeOf, it, vi } from "vitest";
 import type { Release, StagedRelease } from "./acquire-types.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import {
@@ -850,12 +850,17 @@ it("fails a folder removal past its limit with what is in progress, and sends it
       },
     ],
   });
-  await expect(cleaning).rejects.toEqual(passed);
+  const caught = await cleaning.then(
+    () => undefined,
+    (failure: unknown) => failure
+  );
+  expect(caught).toEqual(passed);
+  assert(caught instanceof StageTimeout);
   const afterwards = new Error("removed after its limit");
   ended("adopted").reject(afterwards);
   await lateArrived();
   expect(late.mock.calls).toEqual([
-    [failureOf(LateStageFailure, { expired: passed, cause: afterwards })],
+    [failureOf(LateStageFailure, { expired: caught, cause: afterwards })],
   ]);
 });
 

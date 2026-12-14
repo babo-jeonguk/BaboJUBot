@@ -146,8 +146,6 @@ export type OwnerRound = {
   cancelReason: TestResourceFailure;
 };
 
-export type FolderGroup = { what: string; folders: readonly unknown[] };
-
 /** 정리 단계의 시한을 재는 방법. 옛 소유자는 실제 시간과 `TestResourceFailure`, 티어 소유자는 소유자 시계와 `StageTimeout`이다. */
 export type CleanupTiming = {
   /** 등록하기 전의 판정. 던지면 등록하지 않고 `start`도 부르지 않는다. */
@@ -158,7 +156,11 @@ export type CleanupTiming = {
     entry: OwnerEntry,
     run: (deadline: AnyDeadline) => Promise<T>
   ) => Promise<T>;
-  folderSteps: (groups: readonly FolderGroup[]) => (() => Promise<void>)[];
+  /** 한 획득이 넘긴 폴더들을 지우는 단계들. 정리는 획득을 늦게 얻은 것부터 부른다. */
+  folderSteps: (
+    entry: OwnerEntry,
+    folders: readonly unknown[]
+  ) => (() => Promise<void>)[];
 };
 
 export type CleanupKind = "release" | "judgement" | "release after the end";
@@ -501,15 +503,15 @@ export function ownerCore(
           ];
         })
         .reverse(),
-      ...timing.folderSteps(
-        taken.flatMap(({ entry: { release, what }, value }): FolderGroup[] =>
-          release === "remove folder"
-            ? [{ what, folders: [value] }]
-            : typeof release === "object" && "removeFolders" in release
-              ? [{ what, folders: release.removeFolders(value) }]
-              : []
-        )
-      ),
+      // 폴더도 정리 계획과 같은 차례(늦게 얻은 것부터)로 지운다.
+      ...[...taken].reverse().flatMap(({ entry, value }) => {
+        const { release } = entry;
+        if (release === "remove folder")
+          return timing.folderSteps(entry, [value]);
+        if (typeof release === "object" && "removeFolders" in release)
+          return timing.folderSteps(entry, release.removeFolders(value));
+        return [];
+      }),
     ]);
   }
   return {
@@ -609,16 +611,14 @@ export function resourceOwner(
             deadlinePassed(kind, entry.what, entry.releaseMs, waiting),
           lateFailure,
         }),
-      folderSteps: (groups) =>
-        groups.flatMap(({ what, folders }) =>
-          folders.map((folder) => async () => {
-            await removeFolderWithin(folderPath(folder, what), {
-              retries,
-              retryDelayMs,
-              removeTimeoutMs,
-            });
-          })
-        ),
+      folderSteps: (entry, folders) =>
+        folders.map((folder) => async () => {
+          await removeFolderWithin(folderPath(folder, entry.what), {
+            retries,
+            retryDelayMs,
+            removeTimeoutMs,
+          });
+        }),
     },
     realMonotonicClock,
     lateFailure

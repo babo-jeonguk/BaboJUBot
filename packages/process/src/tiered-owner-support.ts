@@ -145,7 +145,12 @@ export function tieredRoundsOn(
   tier: TierName,
   {
     lateFailure = uncaughtLate,
-  }: { lateFailure?: (failure: Error) => void } = {}
+    removeFolder: remove = removeFolder,
+  }: {
+    lateFailure?: (failure: Error) => void;
+    /** 폴더 하나를 지우는 일. 시험은 그 끝을 쥐는 대역을 넘긴다. */
+    removeFolder?: (folder: string) => Promise<void>;
+  } = {}
 ) {
   if (!Object.hasOwn(bodyTierMs, tier))
     throw new TestResourceMisuse({ code: "UNKNOWN_TIER", tier: String(tier) });
@@ -177,6 +182,37 @@ export function tieredRoundsOn(
       waiting,
       inProgress: inProgress(owning),
     });
+  /** 정리 단계 하나: 진행 중 등록부에 들고, 자기 기한이 지나면 그때의 진행과 함께 실패하며, 그 뒤의 거절은 늦은 실패로 보낸다. */
+  async function staged<T>(
+    kind: InProgress["kind"],
+    entry: OwnerEntry,
+    limit: {
+      stage: StageCode;
+      ms: number;
+      expired: (waiting: readonly WaitingCoded[]) => StageTimeout;
+    },
+    run: (deadline: StageDeadline) => Promise<T>
+  ): Promise<T> {
+    const progress: Progress = {
+      kind,
+      what: entry.what,
+      stage: limit.stage,
+      capMs: limit.ms,
+      startedAt: clock.now(),
+      cancelled: () => false,
+    };
+    entry.owning.progress.add(progress);
+    const opened = openStagedDeadline(clock, limit.ms, {
+      expired: limit.expired,
+      lateFailure,
+    });
+    try {
+      return await opened.bound(() => run(opened.deadline));
+    } finally {
+      opened.close();
+      entry.owning.progress.delete(progress);
+    }
+  }
   const timing: CleanupTiming = {
     admit: (entry, owning) => {
       if (!entry.cancellable && entry.startMs > stageTierMs.boot)
@@ -203,58 +239,60 @@ export function tieredRoundsOn(
           entry.owning
         )
       ),
-    stage: async (kind, entry, run) => {
+    stage: (kind, entry, run) => {
       const stage = cleanupCodes[kind];
-      const progress: Progress = {
+      return staged(
         kind,
-        what: entry.what,
-        stage,
-        capMs: entry.releaseMs,
-        startedAt: clock.now(),
-        cancelled: () => false,
-      };
-      entry.owning.progress.add(progress);
-      const opened = openStagedDeadline(clock, entry.releaseMs, {
-        expired: (waiting) =>
-          stageTimeout(
-            stage,
-            entry.releaseMs,
-            entry.what,
-            entry.owning,
-            waiting
-          ),
-        lateFailure,
-      });
-      try {
-        return await opened.bound(() => run(opened.deadline));
-      } finally {
-        opened.close();
-        entry.owning.progress.delete(progress);
-      }
+        entry,
+        {
+          stage,
+          ms: entry.releaseMs,
+          expired: (waiting) =>
+            stageTimeout(
+              stage,
+              entry.releaseMs,
+              entry.what,
+              entry.owning,
+              waiting
+            ),
+        },
+        run
+      );
     },
     // 한 획득이 넘긴 폴더들은 서로 기대지 않아 함께 지운다: 정리 시한에는 폴더 지우기 하나로 센다.
-    folderSteps: (groups) =>
-      groups.map(({ what, folders }) => async () => {
+    folderSteps: (entry, folders) => [
+      async () => {
         const removed = await Promise.allSettled(
           folders.map(async (named) => {
-            const folder = folderPath(named, what);
-            await withinOn(clock, removeFolder(folder), folderRemoveMs, () => {
-              return new StageTimeout({
-                budget: "stage",
+            const folder = folderPath(named, entry.what);
+            await staged(
+              "folder removal",
+              entry,
+              {
                 stage: "FOLDER_REMOVE",
-                subject: { folder },
                 ms: folderRemoveMs,
-                what,
-              });
-            });
+                expired: (waiting) =>
+                  new StageTimeout({
+                    budget: "stage",
+                    stage: "FOLDER_REMOVE",
+                    subject: { folder },
+                    ms: folderRemoveMs,
+                    what: entry.what,
+                    waiting,
+                    inProgress: inProgress(entry.owning),
+                  }),
+              },
+              () => remove(folder)
+            );
           })
         );
         const failures = removed.flatMap((result): unknown[] =>
           result.status === "rejected" ? [result.reason] : []
         );
         if (failures.length)
-          throw combinedFailure(failures, `${what} was not removed`);
-      }),
+          throw combinedFailure(failures, `${entry.what} was not removed`);
+      },
+    ],
   };
   const core = ownerCore(timing, clock, lateFailure);
   const bodies = new WeakMap<

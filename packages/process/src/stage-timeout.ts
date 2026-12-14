@@ -12,7 +12,12 @@ export type WaitingCoded =
 /** 소유자 등록부에서 아직 끝나지 않은 것. `capMs`는 선언한 상한, `elapsedMs`는 시작 뒤 소유자 시계로 지난 시간이다. */
 export type InProgress = {
   kind:
-    "acquisition" | "step" | "release" | "judgement" | "release after the end";
+    | "acquisition"
+    | "step"
+    | "release"
+    | "judgement"
+    | "release after the end"
+    | "folder removal";
   what: string;
   stage: StageCode | undefined;
   capMs: number;
