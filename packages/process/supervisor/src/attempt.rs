@@ -1,54 +1,59 @@
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
-pub fn all_of(results: impl IntoIterator<Item = Result<(), String>>) -> Result<(), String> {
-    let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+pub fn all_of<F>(results: impl IntoIterator<Item = Result<(), F>>) -> Result<(), Vec<F>> {
+    let failures: Vec<F> = results.into_iter().filter_map(Result::err).collect();
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(failures.join("; "))
+        Err(failures)
     }
 }
 
 /// Kept once each: a signal repeated on every look fails the same way each time.
-#[derive(Default)]
-pub struct Failures(Vec<String>);
+pub struct Failures<F: PartialEq>(Vec<F>);
 
-impl Failures {
-    pub fn note(&mut self, result: Result<(), String>) {
-        if let Err(failure) = result
-            && !self.0.contains(&failure)
-        {
-            self.0.push(failure);
+impl<F: PartialEq> Default for Failures<F> {
+    fn default() -> Self {
+        Failures(Vec::new())
+    }
+}
+
+impl<F: PartialEq> Failures<F> {
+    pub fn note(&mut self, result: Result<(), Vec<F>>) {
+        if let Err(failures) = result {
+            for failure in failures {
+                if !self.0.contains(&failure) {
+                    self.0.push(failure);
+                }
+            }
         }
     }
 
-    pub fn reason(&self, head: &str, cause: &str) -> String {
-        let mut parts = vec![cause.to_owned()];
-        parts.extend(self.0.iter().cloned());
-        format!("{head} ({})", parts.join("; "))
+    pub fn into_vec(self) -> Vec<F> {
+        self.0
     }
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Left {
+pub enum Left<F> {
     Count(usize),
-    Unknown(String),
+    Unknown(F),
 }
 
-impl Left {
+impl<F: PartialEq> Left<F> {
     pub fn is_empty(&self) -> bool {
         *self == Left::Count(0)
     }
 }
 
 /// A failed look is tried again until the limit: it tells nothing about whether the tree ended.
-pub fn wait_until_empty(
+pub fn wait_until_empty<F: PartialEq>(
     limit: Duration,
-    mut look: impl FnMut() -> Result<usize, String>,
-    mut between: impl FnMut() -> Result<(), String>,
-    failures: &mut Failures,
-) -> Left {
+    mut look: impl FnMut() -> Result<usize, F>,
+    mut between: impl FnMut() -> Result<(), Vec<F>>,
+    failures: &mut Failures<F>,
+) -> Left<F> {
     let deadline = Instant::now() + limit;
     loop {
         let left = match look() {
@@ -73,6 +78,7 @@ mod tests {
     enum TestFailure {
         #[default]
         Refused,
+        #[cfg_attr(windows, allow(dead_code))]
         Failed(usize),
         CouldNotLook,
     }

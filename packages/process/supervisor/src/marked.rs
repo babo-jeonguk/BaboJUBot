@@ -1,6 +1,8 @@
 //! Programs that carry this run's marker, ended with the tree also after they left it (a new session, `systemd-run`).
 //! Matching, safe signaling and unverified programs: docs/providers.md › Linux and macOS New-Session Cleanup.
 
+use crate::leftover::{OsFailure, StopFailure};
+
 const MARKER_NAME: &[u8] = b"BABOJUBOT_PROCESS_LEASE";
 
 pub fn is_marker_entry(entry: &[u8], marker: &str) -> bool {
@@ -153,14 +155,14 @@ fn confirm(
     second: impl Fn() -> std::io::Result<Vec<u8>>,
     marker: &str,
     stat: impl Fn() -> std::io::Result<String>,
-) -> Result<Confirmed, String> {
+) -> Result<Confirmed, StopFailure> {
     match environ_reading(second, marker, stat) {
         Ok(Reading::Carries) => Ok(Confirmed::Hold),
         Ok(Reading::Clear | Reading::Gone) => Ok(Confirmed::Pass),
         Ok(Reading::Unreadable) => Ok(Confirmed::Unverified),
-        Err(error) => Err(format!(
-            "the environment of a candidate could not be read: {error}"
-        )),
+        Err(error) => Err(StopFailure::CandidateEnvironmentRead {
+            error: OsFailure::from_io(error),
+        }),
     }
 }
 
@@ -204,21 +206,15 @@ fn record_bytes<const N: usize>(record: &[u8], at: usize) -> [u8; N] {
 
 /// `None` for an empty answer: the process is gone (psutil takes it so).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn seen_in_record(record: &[u8]) -> std::io::Result<Option<Seen>> {
-    let invalid = |what: String| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("the kernel's record of a process {what}"),
-        )
-    };
+fn seen_in_record(record: &[u8]) -> Result<Option<Seen>, OsFailure> {
     if record.is_empty() {
         return Ok(None);
     }
     if record.len() != KINFO_PROC_SIZE {
-        return Err(invalid(format!(
-            "has {} bytes, not {KINFO_PROC_SIZE}",
-            record.len()
-        )));
+        return Err(OsFailure::KernelRecordSize {
+            bytes: record.len(),
+            expected: KINFO_PROC_SIZE,
+        });
     }
     let seconds = i64::from_ne_bytes(record_bytes(record, KINFO_START_SECONDS));
     let microseconds = i32::from_ne_bytes(record_bytes(record, KINFO_START_MICROSECONDS));
@@ -231,7 +227,10 @@ fn seen_in_record(record: &[u8]) -> std::io::Result<Option<Seen>> {
                 .checked_mul(1_000_000)
                 .and_then(|start| start.checked_add(microseconds))
         })
-        .ok_or_else(|| invalid(format!("has the start {seconds}.{microseconds}")))?;
+        .ok_or(OsFailure::KernelRecordStart {
+            seconds,
+            microseconds,
+        })?;
     Ok(Some(Seen {
         start,
         zombie: record[KINFO_STAT] == SZOMB,
@@ -252,11 +251,11 @@ pub enum Candidate {
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn candidate(
-    first: std::io::Result<Option<Seen>>,
+    first: Result<Option<Seen>, OsFailure>,
     user: libc::uid_t,
     since: Option<u64>,
     reading: impl FnOnce() -> Reading,
-    second: impl FnOnce() -> std::io::Result<Option<Seen>>,
+    second: impl FnOnce() -> Result<Option<Seen>, OsFailure>,
 ) -> Candidate {
     let before = match first {
         Ok(Some(before)) => before,
@@ -391,6 +390,7 @@ mod linux {
         Confirmed, Found, Reading, Running, Search, confirm, environ_reading, running_from_handle,
         stat_fields,
     };
+    use crate::leftover::{OsFailure, StopFailure};
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -464,7 +464,7 @@ mod linux {
         stat_fields(&stat).get(19)?.parse().ok()
     }
 
-    pub fn find(search: &Search) -> Result<Found<Held>, String> {
+    pub fn find(search: &Search) -> Result<Found<Held>, StopFailure> {
         // SAFETY: getpid has no memory effects.
         let me = unsafe { libc::getpid() };
         let mut cgroup: Option<Option<String>> = None;
@@ -472,11 +472,13 @@ mod linux {
             holders: Vec::new(),
             unverified: Vec::new(),
         };
-        let entries = std::fs::read_dir("/proc")
-            .map_err(|error| format!("the processes could not be listed: {error}"))?;
+        let entries = std::fs::read_dir("/proc").map_err(|error| StopFailure::ProcessesListed {
+            error: OsFailure::from_io(error),
+        })?;
         for entry in entries {
-            let entry =
-                entry.map_err(|error| format!("the processes could not be listed: {error}"))?;
+            let entry = entry.map_err(|error| StopFailure::ProcessesListed {
+                error: OsFailure::from_io(error),
+            })?;
             let Some(pid) = entry
                 .file_name()
                 .to_str()
@@ -505,9 +507,10 @@ mod linux {
                         Ok(handle) => handle,
                         Err(error) if gone(&error) => continue,
                         Err(error) => {
-                            return Err(format!(
-                                "a handle on process {pid} could not be opened: {error}"
-                            ));
+                            return Err(StopFailure::ProcessHandleOpen {
+                                pid,
+                                error: OsFailure::from_io(error),
+                            });
                         }
                     };
                     if may_be_ours(pid, since, own.as_deref())?
@@ -518,18 +521,20 @@ mod linux {
                     continue;
                 }
                 Err(error) => {
-                    return Err(format!(
-                        "the environment of process {pid} could not be read: {error}"
-                    ));
+                    return Err(StopFailure::ProcessEnvironmentRead {
+                        pid,
+                        error: OsFailure::from_io(error),
+                    });
                 }
             }
             let handle = match open_handle(pid) {
                 Ok(handle) => handle,
                 Err(error) if gone(&error) => continue,
                 Err(error) => {
-                    return Err(format!(
-                        "a handle on process {pid} could not be opened: {error}"
-                    ));
+                    return Err(StopFailure::ProcessHandleOpen {
+                        pid,
+                        error: OsFailure::from_io(error),
+                    });
                 }
             };
             match (
@@ -546,29 +551,31 @@ mod linux {
     }
 
     /// `start` is in clock ticks after boot, as the run's supervisor reported its own start.
-    pub fn hold(pid: libc::pid_t, start: u64) -> Result<Option<Held>, String> {
+    pub fn hold(pid: libc::pid_t, start: u64) -> Result<Option<Held>, StopFailure> {
         let handle = match open_handle(pid) {
             Ok(handle) => handle,
             Err(error) if gone(&error) => return Ok(None),
             Err(error) => {
-                return Err(format!(
-                    "a handle on process {pid} could not be opened: {error}"
-                ));
+                return Err(StopFailure::ProcessHandleOpen {
+                    pid,
+                    error: OsFailure::from_io(error),
+                });
             }
         };
         let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(stat) => stat,
             Err(error) if gone(&error) => return Ok(None),
             Err(error) => {
-                return Err(format!(
-                    "the state of process {pid} could not be read: {error}"
-                ));
+                return Err(StopFailure::ProcessStateRead {
+                    pid,
+                    error: OsFailure::from_io(error),
+                });
             }
         };
         let fields = stat_fields(&stat);
         let state = fields.first().copied().unwrap_or("");
         let Some(started) = fields.get(19).and_then(|field| field.parse::<u64>().ok()) else {
-            return Err(format!("the start of process {pid} could not be read"));
+            return Err(StopFailure::ProcessStartUnread { pid });
         };
         if started != start || state == "Z" || state == "X" {
             return Ok(None);
@@ -576,9 +583,7 @@ mod linux {
         match handle_state(&handle) {
             Running::Yes => Ok(Some(Held { pid, handle })),
             Running::Ended => Ok(None),
-            Running::Unknown => Err(format!(
-                "whether process {pid} still runs could not be told"
-            )),
+            Running::Unknown => Err(StopFailure::ProcessRunsUnknown { pid }),
         }
     }
 
@@ -591,45 +596,69 @@ mod linux {
         handle_state(&held.handle) == Running::Yes
     }
 
-    pub fn signal(held: &Held, signal: libc::c_int) -> Result<(), String> {
+    pub fn signal(held: &Held, signal: libc::c_int) -> Result<(), StopFailure> {
         match send(&held.handle, signal) {
             Ok(()) => Ok(()),
             Err(error) if gone(&error) => Ok(()),
-            Err(error) => Err(format!(
-                "program {}, which carries this run's marker, could not be signalled: {error}",
-                held.pid
-            )),
+            Err(error) => Err(StopFailure::MarkedSignalled {
+                pid: held.pid,
+                error: OsFailure::from_io(error),
+            }),
         }
     }
 
     /// `None` on a kernel without cgroups; then no cgroup is compared.
-    fn own_cgroup() -> Result<Option<String>, String> {
+    fn own_cgroup() -> Result<Option<String>, StopFailure> {
         match std::fs::read_to_string("/proc/self/cgroup") {
             Ok(cgroup) => Ok(Some(cgroup)),
             Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(None),
-            Err(error) => Err(format!(
-                "this supervisor's cgroup could not be read: {error}"
-            )),
+            Err(error) => Err(StopFailure::SupervisorCgroupRead {
+                error: OsFailure::from_io(error),
+            }),
         }
     }
 
     /// Its status is unreadable only when /proc hides another user's process (hidepid): then it is not ours.
     /// Once it is this user's, what cannot be read about it does not clear it.
-    fn may_be_ours(pid: libc::pid_t, since: u64, own: Option<&str>) -> Result<bool, String> {
+    fn may_be_ours(pid: libc::pid_t, since: u64, own: Option<&str>) -> Result<bool, StopFailure> {
         enum Read {
             Text(String),
             Gone,
             Unreadable,
         }
-        let read = |what: &str| match std::fs::read_to_string(format!("/proc/{pid}/{what}")) {
+        #[derive(Clone, Copy)]
+        enum ProcFile {
+            Status,
+            Stat,
+            Cgroup,
+        }
+        impl ProcFile {
+            fn name(self) -> &'static str {
+                match self {
+                    ProcFile::Status => "status",
+                    ProcFile::Stat => "stat",
+                    ProcFile::Cgroup => "cgroup",
+                }
+            }
+
+            fn failure(self, pid: libc::pid_t, error: OsFailure) -> StopFailure {
+                match self {
+                    ProcFile::Status => StopFailure::ProcessStatusRead { pid, error },
+                    ProcFile::Stat => StopFailure::ProcessStatRead { pid, error },
+                    ProcFile::Cgroup => StopFailure::ProcessCgroupRead { pid, error },
+                }
+            }
+        }
+        let read = |file: ProcFile| match std::fs::read_to_string(format!(
+            "/proc/{pid}/{}",
+            file.name()
+        )) {
             Ok(text) => Ok(Read::Text(text)),
             Err(error) if gone(&error) => Ok(Read::Gone),
             Err(error) if unreadable(&error) => Ok(Read::Unreadable),
-            Err(error) => Err(format!(
-                "the {what} of process {pid} could not be read: {error}"
-            )),
+            Err(error) => Err(file.failure(pid, OsFailure::from_io(error))),
         };
-        let status = match read("status")? {
+        let status = match read(ProcFile::Status)? {
             Read::Text(status) => status,
             Read::Gone | Read::Unreadable => return Ok(false),
         };
@@ -646,7 +675,7 @@ mod linux {
             // A status without a readable user does not clear it.
             None => return Ok(true),
         }
-        let stat = match read("stat")? {
+        let stat = match read(ProcFile::Stat)? {
             Read::Text(stat) => stat,
             Read::Gone => return Ok(false),
             Read::Unreadable => return Ok(true),
@@ -660,7 +689,7 @@ mod linux {
             return Ok(false);
         }
         let Some(own) = own else { return Ok(true) };
-        Ok(match read("cgroup")? {
+        Ok(match read(ProcFile::Cgroup)? {
             Read::Text(cgroup) => cgroup == own,
             Read::Gone => false,
             Read::Unreadable => true,
@@ -677,6 +706,7 @@ mod macos {
         Candidate, Found, KINFO_PROC_SIZE, Running, Search, Seen, candidate, procargs_reading,
         running_from, same_start, seen_in_record,
     };
+    use crate::leftover::{OsFailure, StopFailure};
     use std::io;
 
     pub struct Held {
@@ -692,7 +722,7 @@ mod macos {
 
     /// Unlike `proc_pidinfo`, `sysctl(KERN_PROC_PID)` answers also for a process refused to this credential
     /// (set-id, another user's), so such a process is told by its start. A longer record fails the call (ENOMEM).
-    pub fn record(pid: libc::pid_t) -> io::Result<Option<Seen>> {
+    pub fn record(pid: libc::pid_t) -> Result<Option<Seen>, OsFailure> {
         let mut buffer = vec![0u8; KINFO_PROC_SIZE];
         let mut size = buffer.len();
         let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
@@ -708,7 +738,7 @@ mod macos {
             )
         } != 0
         {
-            return Err(io::Error::last_os_error());
+            return Err(OsFailure::from_io(io::Error::last_os_error()));
         }
         buffer.truncate(size);
         seen_in_record(&buffer)
@@ -813,15 +843,16 @@ mod macos {
         Ok(buffer)
     }
 
-    pub fn find(search: &Search) -> Result<Found<Held>, String> {
+    pub fn find(search: &Search) -> Result<Found<Held>, StopFailure> {
         // SAFETY: getpid and getuid have no memory effects.
         let (me, uid) = unsafe { (libc::getpid(), libc::getuid()) };
         let mut found = Found {
             holders: Vec::new(),
             unverified: Vec::new(),
         };
-        let pids =
-            pids_of(uid).map_err(|error| format!("the processes could not be listed: {error}"))?;
+        let pids = pids_of(uid).map_err(|error| StopFailure::ProcessesListed {
+            error: OsFailure::from_io(error),
+        })?;
         for pid in pids.into_iter().filter(|&pid| pid > 0 && pid != me) {
             let decided = candidate(
                 record(pid),
@@ -840,9 +871,8 @@ mod macos {
     }
 
     /// `start` is in microseconds since the epoch, as the run's supervisor reported its own start.
-    pub fn hold(pid: libc::pid_t, start: u64) -> Result<Option<Held>, String> {
-        let now =
-            record(pid).map_err(|error| format!("process {pid} could not be read: {error}"))?;
+    pub fn hold(pid: libc::pid_t, start: u64) -> Result<Option<Held>, StopFailure> {
+        let now = record(pid).map_err(|error| StopFailure::MarkedProcessRead { pid, error })?;
         Ok(now
             .filter(|now| !now.zombie && same_start(start, now.start))
             .map(|now| Held {
@@ -852,16 +882,17 @@ mod macos {
     }
 
     pub fn still_runs(held: &Held) -> Running {
-        running_from(record(held.pid), held.start)
+        match record(held.pid) {
+            Ok(now) => running_from(Ok(now), held.start),
+            Err(_) => Running::Unknown,
+        }
     }
 
-    pub fn signal(held: &Held, signal: libc::c_int) -> Result<(), String> {
+    pub fn signal(held: &Held, signal: libc::c_int) -> Result<(), StopFailure> {
         // No process handle on macOS: the start time read right before the signal must be the one read with the marker.
-        let now = record(held.pid).map_err(|error| {
-            format!(
-                "program {} could not be read before its signal: {error}",
-                held.pid
-            )
+        let now = record(held.pid).map_err(|error| StopFailure::MarkedReadBeforeSignal {
+            pid: held.pid,
+            error,
         })?;
         if now.is_none_or(|now| now.start != held.start || now.zombie) {
             return Ok(());
@@ -874,10 +905,10 @@ mod macos {
         if error.raw_os_error() == Some(libc::ESRCH) {
             return Ok(());
         }
-        Err(format!(
-            "program {}, which carries this run's marker, could not be signalled: {error}",
-            held.pid
-        ))
+        Err(StopFailure::MarkedSignalled {
+            pid: held.pid,
+            error: OsFailure::from_io(error),
+        })
     }
 }
 
@@ -906,7 +937,7 @@ mod tests {
         environment, is_marker_entry, procargs_reading, running_from, running_from_handle,
         same_start, seen_in_record,
     };
-    use crate::leftover::{ReadFailure, StopFailure};
+    use crate::leftover::{OsFailure, StopFailure};
 
     #[test]
     fn a_marker_entry_has_a_marker_name_and_exactly_the_value() {
@@ -1039,8 +1070,8 @@ mod tests {
 
     #[test]
     fn a_macos_candidate_is_told_by_its_start_and_not_passed_over_when_refused() {
-        fn error<T>(code: i32) -> Result<T, ReadFailure> {
-            Err(ReadFailure::Errno(code))
+        fn error<T>(code: i32) -> Result<T, OsFailure> {
+            Err(OsFailure::Errno(code))
         }
         let seen = |start, zombie, user| {
             Ok(Some(Seen {
@@ -1168,21 +1199,21 @@ mod tests {
         assert!(seen_in_record(&[]).expect("read").is_none());
         assert_eq!(
             seen_in_record(&record(2, 0)[..647]).unwrap_err(),
-            ReadFailure::KernelRecordSize {
+            OsFailure::KernelRecordSize {
                 bytes: 647,
                 expected: 648,
             }
         );
         assert_eq!(
             seen_in_record(&[record(2, 0), vec![0]].concat()).unwrap_err(),
-            ReadFailure::KernelRecordSize {
+            OsFailure::KernelRecordSize {
                 bytes: 649,
                 expected: 648,
             }
         );
         assert_eq!(
             seen_in_record(&record(2, -1)).unwrap_err(),
-            ReadFailure::KernelRecordStart {
+            OsFailure::KernelRecordStart {
                 seconds: 1_700_000_000,
                 microseconds: -1,
             }
@@ -1377,7 +1408,7 @@ mod tests {
         assert_eq!(
             confirm(|| error(libc::EIO), marker, never),
             Err(StopFailure::CandidateEnvironmentRead {
-                errno: libc::EIO,
+                error: OsFailure::Errno(libc::EIO),
             })
         );
     }

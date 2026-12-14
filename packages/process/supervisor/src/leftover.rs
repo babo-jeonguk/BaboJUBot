@@ -5,7 +5,7 @@ pub type Errno = i32;
 pub type StopResult = Result<(), Leftover>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReadFailure {
+pub enum OsFailure {
     #[cfg_attr(windows, allow(dead_code))]
     Errno(Errno),
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -14,22 +14,46 @@ pub enum ReadFailure {
     KernelRecordSize { bytes: usize, expected: usize },
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     KernelRecordStart { seconds: i64, microseconds: i32 },
+    /// An I/O failure the standard library made without an OS error number.
+    #[cfg_attr(windows, allow(dead_code))]
+    Kind(std::io::ErrorKind),
 }
 
-impl fmt::Display for ReadFailure {
+impl fmt::Display for OsFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ReadFailure::Errno(errno) => {
+            OsFailure::Errno(errno) => {
                 let error = std::io::Error::from_raw_os_error(*errno);
                 write!(f, "{error}")
             }
-            ReadFailure::NotUtf8 => f.write_str("stream did not contain valid UTF-8"),
-            ReadFailure::KernelRecordSize { bytes, expected } => {
-                write!(f, "the kernel's record of a process has {bytes} bytes, not {expected}")
+            OsFailure::NotUtf8 => f.write_str("stream did not contain valid UTF-8"),
+            OsFailure::Kind(kind) => write!(f, "{kind}"),
+            OsFailure::KernelRecordSize { bytes, expected } => {
+                write!(
+                    f,
+                    "the kernel's record of a process has {bytes} bytes, not {expected}"
+                )
             }
-            ReadFailure::KernelRecordStart { seconds, microseconds } => {
-                write!(f, "the kernel's record of a process has the start {seconds}.{microseconds}")
+            OsFailure::KernelRecordStart {
+                seconds,
+                microseconds,
+            } => {
+                write!(
+                    f,
+                    "the kernel's record of a process has the start {seconds}.{microseconds}"
+                )
             }
+        }
+    }
+}
+
+impl OsFailure {
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn from_io(error: std::io::Error) -> Self {
+        match error.raw_os_error() {
+            Some(errno) => OsFailure::Errno(errno),
+            None if error.kind() == std::io::ErrorKind::InvalidData => OsFailure::NotUtf8,
+            None => OsFailure::Kind(error.kind()),
         }
     }
 }
@@ -37,41 +61,41 @@ impl fmt::Display for ReadFailure {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StopFailure {
     #[cfg_attr(windows, allow(dead_code))]
-    ProcessGroupListed { error: ReadFailure },
+    ProcessGroupListed { error: OsFailure },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    OrphansListed { error: ReadFailure },
+    OrphansListed { error: OsFailure },
     #[cfg_attr(windows, allow(dead_code))]
-    ProcessesListed { errno: Errno },
+    ProcessesListed { error: OsFailure },
     #[cfg_attr(windows, allow(dead_code))]
     ProcessGroupSignalled { errno: Errno },
     #[cfg_attr(windows, allow(dead_code))]
     OrphanSignalled { pid: i32, errno: Errno },
     #[cfg_attr(windows, allow(dead_code))]
-    MarkedSignalled { pid: i32, errno: Errno },
+    MarkedSignalled { pid: i32, error: OsFailure },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    ProcessHandleOpen { pid: i32, errno: Errno },
+    ProcessHandleOpen { pid: i32, error: OsFailure },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    ProcessEnvironmentRead { pid: i32, errno: Errno },
+    ProcessEnvironmentRead { pid: i32, error: OsFailure },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    CandidateEnvironmentRead { errno: Errno },
+    CandidateEnvironmentRead { error: OsFailure },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    ProcessStateRead { pid: i32, error: ReadFailure },
+    ProcessStateRead { pid: i32, error: OsFailure },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     ProcessStartUnread { pid: i32 },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     ProcessRunsUnknown { pid: i32 },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    ProcessStatusRead { pid: i32, error: ReadFailure },
+    ProcessStatusRead { pid: i32, error: OsFailure },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    ProcessStatRead { pid: i32, error: ReadFailure },
+    ProcessStatRead { pid: i32, error: OsFailure },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    ProcessCgroupRead { pid: i32, error: ReadFailure },
+    ProcessCgroupRead { pid: i32, error: OsFailure },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    SupervisorCgroupRead { error: ReadFailure },
+    SupervisorCgroupRead { error: OsFailure },
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    MarkedProcessRead { pid: i32, error: ReadFailure },
+    MarkedProcessRead { pid: i32, error: OsFailure },
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    MarkedReadBeforeSignal { pid: i32, error: ReadFailure },
+    MarkedReadBeforeSignal { pid: i32, error: OsFailure },
     #[cfg_attr(unix, allow(dead_code))]
     JobRead { error: u32 },
     #[cfg_attr(unix, allow(dead_code))]
@@ -91,13 +115,14 @@ impl fmt::Display for StopFailure {
                 write!(f, "the process group could not be listed: {error}")
             }
             StopFailure::OrphansListed { error } => {
-                write!(f, "the programs that left the process group could not be listed: {error}")
+                write!(
+                    f,
+                    "the programs that left the process group could not be listed: {error}"
+                )
             }
-            StopFailure::ProcessesListed { errno } => write!(
-                f,
-                "the processes could not be listed: {}",
-                std::io::Error::from_raw_os_error(*errno)
-            ),
+            StopFailure::ProcessesListed { error } => {
+                write!(f, "the processes could not be listed: {error}")
+            }
             StopFailure::ProcessGroupSignalled { errno } => write!(
                 f,
                 "the process group could not be signalled: {}",
@@ -108,26 +133,25 @@ impl fmt::Display for StopFailure {
                 "program {pid}, which left the process group, could not be signalled: {}",
                 std::io::Error::from_raw_os_error(*errno)
             ),
-            StopFailure::MarkedSignalled { pid, errno } => write!(
+            StopFailure::MarkedSignalled { pid, error } => write!(
                 f,
-                "program {pid}, which carries this run's marker, could not be signalled: {}",
-                std::io::Error::from_raw_os_error(*errno)
+                "program {pid}, which carries this run's marker, could not be signalled: {error}"
             ),
-            StopFailure::ProcessHandleOpen { pid, errno } => write!(
-                f,
-                "a handle on process {pid} could not be opened: {}",
-                std::io::Error::from_raw_os_error(*errno)
-            ),
-            StopFailure::ProcessEnvironmentRead { pid, errno } => write!(
-                f,
-                "the environment of process {pid} could not be read: {}",
-                std::io::Error::from_raw_os_error(*errno)
-            ),
-            StopFailure::CandidateEnvironmentRead { errno } => write!(
-                f,
-                "the environment of a candidate could not be read: {}",
-                std::io::Error::from_raw_os_error(*errno)
-            ),
+            StopFailure::ProcessHandleOpen { pid, error } => {
+                write!(f, "a handle on process {pid} could not be opened: {error}")
+            }
+            StopFailure::ProcessEnvironmentRead { pid, error } => {
+                write!(
+                    f,
+                    "the environment of process {pid} could not be read: {error}"
+                )
+            }
+            StopFailure::CandidateEnvironmentRead { error } => {
+                write!(
+                    f,
+                    "the environment of a candidate could not be read: {error}"
+                )
+            }
             StopFailure::ProcessStateRead { pid, error } => {
                 write!(f, "the state of process {pid} could not be read: {error}")
             }
@@ -153,7 +177,10 @@ impl fmt::Display for StopFailure {
                 write!(f, "process {pid} could not be read: {error}")
             }
             StopFailure::MarkedReadBeforeSignal { pid, error } => {
-                write!(f, "program {pid} could not be read before its signal: {error}")
+                write!(
+                    f,
+                    "program {pid} could not be read before its signal: {error}"
+                )
             }
             StopFailure::JobRead { error } => {
                 write!(f, "the job object could not be read: error {error}")
@@ -165,7 +192,10 @@ impl fmt::Display for StopFailure {
                 write!(f, "process {pid} could not be opened: error {error}")
             }
             StopFailure::RecordedCreation { error } => {
-                write!(f, "the recorded process's creation time could not be read: error {error}")
+                write!(
+                    f,
+                    "the recorded process's creation time could not be read: error {error}"
+                )
             }
             StopFailure::RecordedEnd { error } => {
                 write!(f, "the recorded process could not be ended: error {error}")
@@ -177,15 +207,22 @@ impl fmt::Display for StopFailure {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cause {
     #[cfg_attr(windows, allow(dead_code))]
-    TreeNotEnded { left: usize },
+    TreeNotEnded {
+        left: usize,
+    },
     #[cfg_attr(windows, allow(dead_code))]
-    Unchecked { pids: Vec<i32>, left: usize },
+    Unchecked {
+        pids: Vec<i32>,
+        left: usize,
+    },
     #[cfg_attr(windows, allow(dead_code))]
     ProgramNotEnded,
     ProgramEndUnread(Option<Errno>),
     Uncounted(StopFailure),
     #[cfg_attr(unix, allow(dead_code))]
-    JobNotEmptied { left: usize },
+    JobNotEmptied {
+        left: usize,
+    },
     #[cfg_attr(unix, allow(dead_code))]
     JobEmptiedEndUnread,
     #[cfg_attr(unix, allow(dead_code))]
@@ -211,11 +248,14 @@ impl fmt::Display for Cause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Cause::TreeNotEnded { .. } => f.write_str("the tree did not end"),
-            Cause::Unchecked { pids, .. } => write!(
-                f,
-                "programs of this user that may carry the run's marker could not be checked, so they got no signal: {}",
-                pids.join(", ")
-            ),
+            Cause::Unchecked { pids, .. } => {
+                let pids: Vec<String> = pids.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "programs of this user that may carry the run's marker could not be checked, so they got no signal: {}",
+                    pids.join(", ")
+                )
+            }
             Cause::ProgramNotEnded => f.write_str("the program did not end"),
             Cause::ProgramEndUnread(Some(errno)) => write!(
                 f,
@@ -225,9 +265,9 @@ impl fmt::Display for Cause {
             Cause::ProgramEndUnread(None) => f.write_str("the program's end could not be read"),
             Cause::Uncounted(failure) => write!(f, "{failure}"),
             Cause::JobNotEmptied { .. } => f.write_str("the job object did not empty"),
-            Cause::JobEmptiedEndUnread => f.write_str(
-                "the job object emptied, but the program's end could not be read",
-            ),
+            Cause::JobEmptiedEndUnread => {
+                f.write_str("the job object emptied, but the program's end could not be read")
+            }
             Cause::RecordedNotEnded => f.write_str("the recorded process did not end"),
         }
     }

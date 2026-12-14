@@ -2,6 +2,7 @@
 //! (<https://cr.yp.to/proto/netstrings.txt>), so no value inside a message can split or forge another.
 //! Messages, their order and the shared test files: docs/providers.md › Supervisor.
 
+use crate::leftover::{Cause, Leftover, StopResult, end_message};
 use std::time::Duration;
 
 pub const PROTOCOL: u32 = 5;
@@ -113,61 +114,6 @@ pub fn exit_message(exit: &Exit) -> String {
     match exit {
         Exit::Code(code) => format!("exit {code}"),
         Exit::Signal(name) => format!("exit-signal {name}"),
-    }
-}
-
-/// Why programs are left after a stop; the server reads the code, the text after it is for people.
-#[derive(Clone, Debug, PartialEq)]
-pub enum LeftReason {
-    #[cfg_attr(windows, allow(dead_code))]
-    TreeNotEnded,
-    /// The programs, or the recorded process, could not be looked at, so what is left is unknown.
-    Uncounted,
-    /// Programs of this user that may carry the run's marker could not be checked, so they got no signal.
-    #[cfg_attr(windows, allow(dead_code))]
-    Unchecked(Vec<i32>),
-    #[cfg_attr(windows, allow(dead_code))]
-    ProgramNotEnded,
-    ProgramEndUnread,
-    #[cfg_attr(unix, allow(dead_code))]
-    JobNotEmptied,
-    #[cfg_attr(unix, allow(dead_code))]
-    RecordedNotEnded,
-}
-
-impl LeftReason {
-    pub fn code(&self) -> &'static str {
-        match self {
-            LeftReason::TreeNotEnded => "TREE_NOT_ENDED",
-            LeftReason::Uncounted => "UNCOUNTED",
-            LeftReason::Unchecked(_) => "UNCHECKED",
-            LeftReason::ProgramNotEnded => "PROGRAM_NOT_ENDED",
-            LeftReason::ProgramEndUnread => "PROGRAM_END_UNREAD",
-            LeftReason::JobNotEmptied => "JOB_NOT_EMPTIED",
-            LeftReason::RecordedNotEnded => "RECORDED_NOT_ENDED",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Leftover {
-    pub reason: LeftReason,
-    pub what: String,
-}
-
-pub type StopResult = Result<(), Leftover>;
-
-pub fn end_message(result: &StopResult) -> String {
-    match result {
-        Ok(()) => "ended".to_owned(),
-        Err(Leftover {
-            reason: LeftReason::Unchecked(pids),
-            what,
-        }) => {
-            let pids: Vec<String> = pids.iter().map(ToString::to_string).collect();
-            format!("left UNCHECKED {}: {what}", pids.join(","))
-        }
-        Err(Leftover { reason, what }) => format!("left {}: {what}", reason.code()),
     }
 }
 
@@ -387,8 +333,8 @@ pub fn supervise(
             Some(exit) => channel.write_message(&exit_message(&exit)),
             None if result.is_ok() => {
                 result = Err(Leftover {
-                    reason: LeftReason::ProgramEndUnread,
-                    what: "unknown (the program's end could not be read)".to_owned(),
+                    cause: Cause::ProgramEndUnread(None),
+                    failures: Vec::new(),
                 })
             }
             None => {}
@@ -401,7 +347,7 @@ pub fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::leftover::{Cause, Leftover, ReadFailure, StopFailure, StopResult, end_message};
+    use crate::leftover::{Cause, Leftover, OsFailure, StopFailure, StopResult, end_message};
     use std::collections::{HashMap, VecDeque};
 
     // The codes the shared vectors name; the server's reader has every one but NOT_A_NUMBER, which it cannot reach.
@@ -515,7 +461,7 @@ mod tests {
         let cause = match code {
             "TREE_NOT_ENDED" => Cause::TreeNotEnded { left: 1 },
             "UNCOUNTED" => Cause::Uncounted(StopFailure::ProcessGroupListed {
-                error: ReadFailure::Errno(13),
+                error: OsFailure::Errno(13),
             }),
             "UNCHECKED" => Cause::Unchecked {
                 pids: vec![41, 52],
@@ -544,7 +490,7 @@ mod tests {
             Cause::ProgramNotEnded,
             Cause::ProgramEndUnread(None),
             Cause::Uncounted(StopFailure::ProcessGroupListed {
-                error: ReadFailure::Errno(13),
+                error: OsFailure::Errno(13),
             }),
             Cause::JobNotEmptied { left: 1 },
             Cause::JobEmptiedEndUnread,
