@@ -1239,6 +1239,12 @@ test("refuses a step table that does not match what each step of a job runs", ()
     ),
     [
       {
+        code: "SUITE_RUN_TWICE",
+        job: "test-runtime",
+        suite: "files",
+        steps: ["Run runtime tests", "Run runtime tests"],
+      },
+      {
         code: "STEP_NAME_TWICE",
         job: "test-runtime",
         step: "Run runtime tests",
@@ -1251,33 +1257,100 @@ test("refuses a step table that does not match what each step of a job runs", ()
         actual: ["process-alone"],
       },
       { code: "SUITE_STEP_UNKNOWN", job: "test-alone", suite: "process-alone" },
-      {
-        code: "SUITE_RUN_TWICE",
-        job: "test-alone",
-        suite: "files",
-        steps: ["Run alone tests", "Run files tests"],
-      },
     ]
   );
 });
 
-test("refuses a tiered suite that an unrecorded step of the job also runs", () => {
-  const flow = flowOf(runtimeJobs, runtimeCommands);
-  fixtureValue(flow.jobs["test-alone"], "alone job").steps.unshift({
-    name: "Run files tests again",
-    run: "pnpm --filter @babojubot/files run test",
-  });
-  assert.deepEqual(
-    timeLimitProblems(flow, runtimeSuites, runtimeJobs, runtimePackages),
+test("refuses a tiered suite that runs more than once in a job however its runs are spread over the steps", () => {
+  const filesRun = "pnpm --filter @babojubot/files run test";
+  /** @type {WorkspacePackages} */
+  const filesTwice = new Map([
+    ...runtimePackages,
     [
+      "@babojubot/files",
       {
-        code: "SUITE_RUN_TWICE",
-        job: "test-alone",
-        suite: "files",
-        steps: ["Run files tests", "Run files tests again"],
+        folder: "packages/files",
+        scripts: { test: "vitest run && vitest run" },
       },
-    ]
-  );
+    ],
+  ]);
+  /** @type {(steps: string[]) => LimitProblem} */
+  const twice = (steps) => ({
+    code: "SUITE_RUN_TWICE",
+    job: "test-files",
+    suite: "files",
+    steps,
+  });
+  const listedTwice = [{ ...filesStep, suites: ["files", "files"] }];
+  const cases = [
+    {
+      what: "two recorded steps",
+      steps: [filesStep, { ...filesStep, name: "Run files tests again" }],
+      runs: { "Run files tests again": filesRun },
+      problems: [twice(["Run files tests", "Run files tests again"])],
+    },
+    {
+      what: "a recorded and an unrecorded step",
+      unrecorded: { name: "Run files tests again", run: filesRun },
+      problems: [twice(["Run files tests", "Run files tests again"])],
+    },
+    {
+      what: "one step that runs it twice and a table that lists it twice",
+      steps: listedTwice,
+      packages: filesTwice,
+      problems: [twice(["Run files tests", "Run files tests"])],
+    },
+    {
+      what: "one step that runs it twice and a table that lists it once",
+      packages: filesTwice,
+      problems: [twice(["Run files tests", "Run files tests"])],
+    },
+    {
+      what: "a repeated filter",
+      runs: {
+        "Run files tests":
+          "pnpm --filter @babojubot/files --filter @babojubot/files run test",
+      },
+      problems: [
+        { code: "UNREAD_COMMAND", job: "test-files", step: "Run files tests" },
+      ],
+    },
+    {
+      what: "a table that lists it twice for one run",
+      steps: listedTwice,
+      problems: [
+        {
+          code: "STEP_SUITES",
+          job: "test-files",
+          step: "Run files tests",
+          expected: ["files", "files"],
+          actual: ["files"],
+        },
+      ],
+    },
+  ];
+  for (const {
+    what,
+    steps = [filesStep],
+    runs = {},
+    packages = runtimePackages,
+    unrecorded,
+    problems,
+  } of cases) {
+    /** @type {TimedJob} */
+    const job = { id: "test-files", reserveMinutes: 5, steps };
+    const flow = flowOf([job], {
+      runsByStep: { "Run files tests": filesRun, ...runs },
+      listsByJob: { "test-files": "files" },
+    });
+    if (unrecorded !== undefined)
+      fixtureValue(flow.jobs["test-files"], "files job").steps.push(unrecorded);
+    assert.deepEqual(
+      timeLimitProblems(flow, [filesSuite], [job], packages),
+      problems,
+      what
+    );
+  }
 });
 
 test("refuses a job that expects a tiered suite but is missing from the step table", () => {
