@@ -588,24 +588,170 @@ const minuteMs = 60_000;
 
 /** @typedef {Map<string, { folder: string, scripts: Record<string, string> }>} WorkspacePackages */
 
+/** @typedef {{ code: "JOB_LISTED_TWICE" | "JOB_MISSING" | "MATRIX_JOB", job: string } | { code: "SUITE_UNRECORDED", suite: string } | { code: "STEP_MISSING" | "STEP_NAME_TWICE" | "UNREAD_COMMAND" | "UNREAD_LIMIT", job: string, step: string | undefined }} LimitPlace */
+
+/** @typedef {{ code: "SUITE_UNTIMED" | "SUITE_STEP_UNKNOWN", job: string, step?: string, suite: string } | { code: "SUITE_RUN_TWICE", job: string, suite: string, steps: string[] } | { code: "STEP_SUITES", job: string, step: string, expected: string[], actual: string[] }} LimitRun */
+
+/** @typedef {{ code: "STEP_LIMIT", job: string, step: string, expected: number, actual: unknown } | { code: "JOB_LIMIT", job: string, expected: number, actual: unknown }} LimitValue */
+
+/** @typedef {LimitPlace | LimitRun | LimitValue} LimitProblem */
+
+/** vitest가 `--config` 없이 찾는 설정 파일 가운데 이 저장소가 쓰는 이름. */
+const defaultVitestConfig = "vitest.config.ts";
+
 /**
- * @param {Workflow} flow
- * @param {TestSuite[]} suites
- * @param {TimedJob[]} jobs
+ * step 명령이 돌리는 스위트 이름. 셸·Actions 표현식은 풀지 않고 아는 모양만 읽으며, 그 밖은 undefined다.
+ * @type {(run: string, suites: TestSuite[], packages: WorkspacePackages) => string[] | undefined}
  */
-function timeLimitProblems(flow, suites, jobs) {
-  const problems = [];
-  const byName = new Map(suites.map((suite) => [suite.name, suite]));
-  const recorded = new Set(
-    jobs.flatMap((timed) => timed.steps.map((each) => each.suite))
+const suitesRunBy = (run, suites, packages) => {
+  const [, nodeSuite] =
+    /^node scripts\/run-node-tests\.mjs ([\w-]+)$/.exec(run) ?? [];
+  if (nodeSuite !== undefined)
+    return suites.some(
+      (suite) => suite.runner === "node" && suite.name === nodeSuite
+    )
+      ? [nodeSuite]
+      : undefined;
+  const [, filters, script, execRun] =
+    /^pnpm((?: --filter [\w@/.-]+)+) (?:(?:run )?([\w:-]+)|exec (vitest run(?: --config [\w.-]+)?))$/.exec(
+      run
+    ) ?? [];
+  if (filters === undefined) return undefined;
+  const names = [];
+  for (const name of filters.split(" --filter ").slice(1)) {
+    const workspace = packages.get(name);
+    const commands =
+      execRun !== undefined
+        ? [execRun]
+        : script !== undefined
+          ? workspace?.scripts[script]?.split(" && ")
+          : undefined;
+    if (workspace === undefined || commands === undefined) return undefined;
+    for (const command of commands) {
+      const [whole, config = defaultVitestConfig] =
+        /^vitest run(?: --config ([\w.-]+))?$/.exec(command) ?? [];
+      const suite = suites.find(
+        (each) =>
+          each.runner === "vitest" &&
+          each.folder === workspace.folder &&
+          each.config === config
+      );
+      if (whole === undefined || suite === undefined) return undefined;
+      names.push(suite.name);
+    }
+  }
+  return names;
+};
+
+const sortedNames = (/** @type {string[]} */ names) =>
+  [...names].sort().join(",");
+
+/**
+ * 기록한 step 하나의 식 시한(분). 판정할 수 없으면 문제를 더하고 undefined를 돌려준다.
+ * @type {(job: Workflow["jobs"][string], id: string, each: TimedJob["steps"][number], context: { suites: TestSuite[], packages: WorkspacePackages, problems: LimitProblem[] }) => number | undefined}
+ */
+const recordedStepMinutes = (job, id, each, { suites, packages, problems }) => {
+  const [step, ...sameName] = job.steps.filter(
+    (candidate) => candidate.name === each.name
   );
-  const listed = new Set();
+  if (step === undefined || sameName.length > 0) {
+    problems.push({
+      code: step === undefined ? "STEP_MISSING" : "STEP_NAME_TWICE",
+      job: id,
+      step: each.name,
+    });
+    return undefined;
+  }
+  /** @type {import("@babojubot/process/test-tiers").SuiteStep[]} */
+  const tiered = [];
+  for (const name of each.suites) {
+    const suite = suites.find((candidate) => candidate.name === name);
+    if (suite?.tier === undefined)
+      problems.push({
+        code: "SUITE_UNTIMED",
+        job: id,
+        step: each.name,
+        suite: name,
+      });
+    else tiered.push(suite);
+  }
+  if (tiered.length !== each.suites.length) return undefined;
+  const read =
+    step.run === undefined
+      ? undefined
+      : suitesRunBy(step.run, suites, packages);
+  if (read === undefined) {
+    problems.push({ code: "UNREAD_COMMAND", job: id, step: each.name });
+    return undefined;
+  }
+  if (sortedNames(read) !== sortedNames(each.suites)) {
+    problems.push({
+      code: "STEP_SUITES",
+      job: id,
+      step: each.name,
+      expected: each.suites,
+      actual: read,
+    });
+    return undefined;
+  }
+  const minutes = Math.ceil(ciStepMs(tiered, each.usualMs) / minuteMs);
+  if (step["timeout-minutes"] !== minutes)
+    problems.push({
+      code: "STEP_LIMIT",
+      job: id,
+      step: each.name,
+      expected: minutes,
+      actual: step["timeout-minutes"],
+    });
+  return minutes;
+};
+
+/**
+ * 판정 step이 기대하는 티어 스위트마다 그것을 돌리는 기록 step이 그 job에 하나여야 한다. 기록표에 없는 job도 본다.
+ * @type {(flow: Workflow, suites: TestSuite[], timedById: Map<string, TimedJob>) => LimitProblem[]}
+ */
+const expectedRunProblems = (flow, suites, timedById) => {
+  /** @type {LimitProblem[]} */
+  const problems = [];
+  for (const [id, job] of Object.entries(flow.jobs))
+    for (const check of countChecks(job)) {
+      const list = expectList(check.run);
+      if (list === undefined) {
+        problems.push({ code: "UNREAD_COMMAND", job: id, step: check.name });
+        continue;
+      }
+      for (const name of [...list.always, ...list.withoutFiles]) {
+        if (suites.find((suite) => suite.name === name)?.tier === undefined)
+          continue;
+        const running = (timedById.get(id)?.steps ?? [])
+          .filter((each) => each.suites.includes(name))
+          .map((each) => each.name);
+        if (running.length === 0)
+          problems.push({ code: "SUITE_STEP_UNKNOWN", job: id, suite: name });
+        else if (running.length > 1)
+          problems.push({
+            code: "SUITE_RUN_TWICE",
+            job: id,
+            suite: name,
+            steps: running,
+          });
+      }
+    }
+  return problems;
+};
+
+/** @type {(flow: Workflow, suites: TestSuite[], jobs: TimedJob[], packages: WorkspacePackages) => LimitProblem[]} */
+const timeLimitProblems = (flow, suites, jobs, packages) => {
+  /** @type {LimitProblem[]} */
+  const problems = [];
+  /** @type {Map<string, TimedJob>} */
+  const timedById = new Map();
   for (const timed of jobs) {
-    if (listed.has(timed.id)) {
+    if (timedById.has(timed.id)) {
       problems.push({ code: "JOB_LISTED_TWICE", job: timed.id });
       continue;
     }
-    listed.add(timed.id);
+    timedById.set(timed.id, timed);
     const job = flow.jobs[timed.id];
     if (job === undefined) {
       problems.push({ code: "JOB_MISSING", job: timed.id });
@@ -619,31 +765,13 @@ function timeLimitProblems(flow, suites, jobs) {
     const derived = new Map();
     let complete = true;
     for (const each of timed.steps) {
-      const step = job.steps.find((candidate) => candidate.name === each.name);
-      const suite = byName.get(each.suite);
-      if (step === undefined) {
-        problems.push({ code: "STEP_MISSING", job: timed.id, step: each.name });
-        complete = false;
-      } else if (suite?.tier === undefined) {
-        problems.push({
-          code: "SUITE_UNTIMED",
-          job: timed.id,
-          step: each.name,
-          suite: each.suite,
-        });
-        complete = false;
-      } else {
-        const expected = Math.ceil(ciStepMs([suite], each.usualMs) / minuteMs);
-        derived.set(each.name, expected);
-        if (step["timeout-minutes"] !== expected)
-          problems.push({
-            code: "STEP_LIMIT",
-            job: timed.id,
-            step: each.name,
-            expected,
-            actual: step["timeout-minutes"],
-          });
-      }
+      const minutes = recordedStepMinutes(job, timed.id, each, {
+        suites,
+        packages,
+        problems,
+      });
+      if (minutes === undefined) complete = false;
+      else derived.set(each.name, minutes);
     }
     // job 시한은 기록한 step의 식 값, 나머지 step의 시한, 준비·보고 몫을 더한 것이다.
     let total = timed.reserveMinutes;
@@ -667,11 +795,15 @@ function timeLimitProblems(flow, suites, jobs) {
         actual: job["timeout-minutes"],
       });
   }
+  problems.push(...expectedRunProblems(flow, suites, timedById));
+  const recorded = new Set(
+    jobs.flatMap((timed) => timed.steps.flatMap((each) => each.suites))
+  );
   for (const suite of suites)
     if (suite.tier !== undefined && !recorded.has(suite.name))
       problems.push({ code: "SUITE_UNRECORDED", suite: suite.name });
   return problems;
-}
+};
 
 /**
  * 평소 실행 몫과 job의 준비·보고 몫(고른 값)을 적은 표. 여기 적은 스위트의 step·job 시한은 티어 식이 정한다.
@@ -887,6 +1019,12 @@ const runtimePackages = new Map([
 ]);
 const runtimeSuites = [processSuite, processAloneSuite, filesSuite];
 
+/** @type {<T>(value: T | undefined, what: string) => T} */
+const fixtureValue = (value, what) => {
+  if (value === undefined) throw new Error(`the fixture has no ${what}`);
+  return value;
+};
+
 /**
  * 기록한 step마다 식이 정한 시한을 단 워크플로.
  * @param {TimedJob[]} jobs
@@ -901,7 +1039,9 @@ function flowOf(jobs, { runsByStep: runs, listsByJob: lists }) {
       name: each.name,
       "timeout-minutes": Math.ceil(
         ciStepMs(
-          each.suites.map((name) => byName.get(name)),
+          each.suites.map((name) =>
+            fixtureValue(byName.get(name), `suite ${name}`)
+          ),
           each.usualMs
         ) / minuteMs
       ),
@@ -912,33 +1052,43 @@ function flowOf(jobs, { runsByStep: runs, listsByJob: lists }) {
         (sum, step) => sum + step["timeout-minutes"],
         timed.reserveMinutes
       ),
-      steps: [...steps, countCheck(lists[timed.id])],
+      steps: [
+        ...steps,
+        countCheck(fixtureValue(lists[timed.id], `list of ${timed.id}`)),
+      ],
     };
   }
   return { jobs: flowJobs };
 }
 
-const runtimeJobs = [
-  {
-    id: "test-runtime",
-    reserveMinutes: 5,
-    steps: [
-      {
-        name: "Run runtime tests",
-        suites: ["process", "process-alone", "files"],
-        usualMs: 300_000,
-      },
-    ],
-  },
-  {
-    id: "test-alone",
-    reserveMinutes: 5,
-    steps: [
-      { name: "Run alone tests", suites: ["process-alone"], usualMs: 60_000 },
-      { name: "Run files tests", suites: ["files"], usualMs: 60_000 },
-    ],
-  },
-];
+const runtimeStep = {
+  name: "Run runtime tests",
+  suites: ["process", "process-alone", "files"],
+  usualMs: 300_000,
+};
+const aloneStep = {
+  name: "Run alone tests",
+  suites: ["process-alone"],
+  usualMs: 60_000,
+};
+const filesStep = {
+  name: "Run files tests",
+  suites: ["files"],
+  usualMs: 60_000,
+};
+/** @type {TimedJob} */
+const runtimeJob = {
+  id: "test-runtime",
+  reserveMinutes: 5,
+  steps: [runtimeStep],
+};
+/** @type {TimedJob} */
+const aloneJob = {
+  id: "test-alone",
+  reserveMinutes: 5,
+  steps: [aloneStep, filesStep],
+};
+const runtimeJobs = [runtimeJob, aloneJob];
 const runtimeCommands = {
   runsByStep: {
     "Run runtime tests":
@@ -966,7 +1116,6 @@ test("reads the suites a step runs from its command and the package scripts and 
 });
 
 test("refuses a recorded step whose command the gate cannot read", () => {
-  const [runtimeJob] = runtimeJobs;
   const unread = {
     code: "UNREAD_COMMAND",
     job: "test-runtime",
@@ -1011,7 +1160,7 @@ test("refuses a recorded step whose command the gate cannot read", () => {
   );
   const otherConfig = {
     ...runtimeJob,
-    steps: [{ ...runtimeJob.steps[0], suites: ["process-alone"] }],
+    steps: [{ ...runtimeStep, suites: ["process-alone"] }],
   };
   assert.deepEqual(
     timeLimitProblems(
@@ -1022,7 +1171,7 @@ test("refuses a recorded step whose command the gate cannot read", () => {
         },
         listsByJob: { "test-runtime": "process-alone" },
       }),
-      runtimeSuites,
+      [processAloneSuite],
       [otherConfig],
       runtimePackages
     ),
@@ -1031,7 +1180,6 @@ test("refuses a recorded step whose command the gate cannot read", () => {
 });
 
 test("refuses a count check whose --expect list the gate cannot read", () => {
-  const [runtimeJob] = runtimeJobs;
   const flow = flowOf([runtimeJob], {
     ...runtimeCommands,
     listsByJob: {
@@ -1045,13 +1193,14 @@ test("refuses a count check whose --expect list the gate cannot read", () => {
 });
 
 test("refuses a step table that does not match what each step of a job runs", () => {
-  const [runtimeJob, aloneJob] = runtimeJobs;
   const flow = flowOf(runtimeJobs, runtimeCommands);
-  const job = flow.jobs["test-runtime"];
-  job.steps = [job.steps[0], ...job.steps];
+  fixtureValue(flow.jobs["test-runtime"], "runtime job").steps.push({
+    name: runtimeStep.name,
+    run: "pnpm --filter @babojubot/files run test",
+  });
   const wrongSuites = {
     ...aloneJob,
-    steps: [{ ...aloneJob.steps[0], suites: ["files"] }, aloneJob.steps[1]],
+    steps: [{ ...aloneStep, suites: ["files"] }, filesStep],
   };
   assert.deepEqual(
     timeLimitProblems(
@@ -1085,7 +1234,6 @@ test("refuses a step table that does not match what each step of a job runs", ()
 });
 
 test("refuses a job that expects a tiered suite but is missing from the step table", () => {
-  const [runtimeJob, aloneJob] = runtimeJobs;
   assert.deepEqual(
     timeLimitProblems(
       flowOf(runtimeJobs, runtimeCommands),
@@ -1246,6 +1394,31 @@ const explained = (problems, guide) =>
     .map((problem) => `${JSON.stringify(problem)}: ${guide[problem.code]}`)
     .join("\n");
 
+/** @type {<Step extends { name?: string, run?: string, if?: string }>(job: { steps?: Step[] }) => (Step & { run: string })[]} */
+const countChecks = (job) =>
+  (job.steps ?? []).flatMap((each) =>
+    each.run !== undefined && /check-test-reports\.mjs/.test(each.run)
+      ? [{ ...each, run: each.run }]
+      : []
+  );
+
+/**
+ * 판정 step의 `--expect` 목록. 고정 목록과, 파일 경계 job이 돌지 않을 때 붙는 꼬리 한 모양만 읽고 그 밖은 undefined다.
+ * @param {string} run
+ */
+function expectList(run) {
+  const [, listed, conditional] =
+    /^node scripts\/check-test-reports\.mjs --expect ([\w,-]+)(?:\$\{\{ needs\.changes\.outputs\.files != 'true' && ',([\w-]+)' \|\| '' \}\})?$/.exec(
+      run
+    ) ?? [];
+  return listed === undefined
+    ? undefined
+    : {
+        always: listed.split(","),
+        withoutFiles: conditional ? [conditional] : [],
+      };
+}
+
 /**
  * 보고서 배선의 문제(code와 그 값)와 판정하는 job(counted), 그 job이 기대하는 묶음(expected: 늘, 전체 검증이 돌지 않을 때만)을 돌려준다.
  * 보고 폴더를 workflow·단계 env에 두면 판정하지 않는 폴더에 보고서가 남거나 다른 실행의 보고기를 가로챈다.
@@ -1265,20 +1438,18 @@ function wiringProblems(flow) {
     const steps = job.steps ?? [];
     if (steps.some((each) => each.env?.BABOJUBOT_TEST_REPORTS !== undefined))
       problems.push({ code: "STEP_REPORT_FOLDER", job: id });
-    const checks = steps.filter((each) =>
-      /check-test-reports\.mjs/.test(each.run ?? "")
-    );
+    const checks = countChecks(job);
     const folder = job.env?.BABOJUBOT_TEST_REPORTS;
     if (folder === undefined) {
       if (checks.length > 0)
         problems.push({ code: "CHECK_WITHOUT_FOLDER", job: id });
       continue;
     }
-    if (checks.length !== 1) {
+    const [check] = checks;
+    if (check === undefined || checks.length !== 1) {
       problems.push({ code: "CHECK_COUNT", job: id, checks: checks.length });
       continue;
     }
-    const [check] = checks;
     counted.push(id);
     const condition = conditionalFolder(folder);
     if (folder !== reportFolderValue && condition === undefined)
@@ -1287,18 +1458,11 @@ function wiringProblems(flow) {
       problems.push({ code: "CHECK_SKIPPED_AFTER_FAILURE", job: id });
     if (condition !== undefined && !(check.if ?? "").includes(condition))
       problems.push({ code: "CHECK_CONDITION", job: id, condition });
-    const [, listed, conditional] =
-      /--expect ([\w,-]+)(?:\$\{\{ needs\.changes\.outputs\.files != 'true' && ',([\w-]+)' \|\| '' \}\})?$/.exec(
-        check.run
-      ) ?? [];
-    if (!listed) {
+    const entry = expectList(check.run);
+    if (entry === undefined) {
       problems.push({ code: "UNREAD_EXPECT", job: id, run: check.run });
       continue;
     }
-    const entry = {
-      always: listed.split(","),
-      withoutFiles: conditional ? [conditional] : [],
-    };
     for (const name of [...entry.always, ...entry.withoutFiles])
       if (!names.has(name))
         problems.push({ code: "UNKNOWN_SUITE", job: id, suite: name });
