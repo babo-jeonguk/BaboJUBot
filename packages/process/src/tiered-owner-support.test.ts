@@ -9,11 +9,15 @@ import {
 } from "./resource-owner-failure.ts";
 import type { ResourceOwner } from "./resource-owner-support.ts";
 import { StageTimeout, stagesOf } from "./stage-timeout.ts";
-import { awaitedLater } from "./test-cleanup.ts";
+import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { tieredRoundsOn } from "./tiered-owner-support.ts";
-import type { Deadline, StageDeadline } from "./within-support.ts";
+import {
+  LateStageFailure,
+  type Deadline,
+  type StageDeadline,
+} from "./within-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -25,6 +29,10 @@ declare module "./within-support.ts" {
     TIERED_ARRIVAL: Record<string, never>;
     /** 시험 대상 소유자가 지울 폴더를 바깥 소유자가 만드는 단계. */
     TIERED_FOLDER_MADE: Record<string, never>;
+    /** 시험 대상 소유자가 폴더 지우기를 시작하기까지. */
+    TIERED_FOLDER_REMOVAL: Record<string, never>;
+    /** 시험 대상 소유자가 늦은 실패를 보내기까지. */
+    TIERED_LATE_FAILURE: Record<string, never>;
   }
 }
 
@@ -774,4 +782,107 @@ it("hears an event target only until the wait for its event ends", async () => {
   target.dispatchEvent(new Event("ready"));
   expect(until).toHaveBeenCalledOnce();
   await finish("passed");
+});
+
+/** 지우기를 시험이 쥐는 소유자: 폴더마다 지우기의 시작을 바깥 소유자의 신호로 알리고, 그 끝을 시험이 정한다. */
+const removing = (folders: readonly string[]) => {
+  const clock = manualClock();
+  const late = vi.fn<(failure: Error) => void>();
+  const lateArrived = outer.signal();
+  const started: string[] = [];
+  const removals = new Map(
+    folders.map((folder) => [
+      folder,
+      { signal: outer.signal(), end: Promise.withResolvers<void>() },
+    ])
+  );
+  const removal = (folder: string) => {
+    const found = removals.get(folder);
+    if (!found) throw new Error(`${folder} is not a folder of this test`);
+    return found;
+  };
+  const rounds = tieredRoundsOn(clock, "quick", {
+    lateFailure: (failure) => {
+      late(failure);
+      lateArrived.fire();
+    },
+    removeFolder: async (folder: string) => {
+      started.push(folder);
+      const { signal, end } = removal(folder);
+      signal.fire();
+      await end.promise;
+    },
+  });
+  rounds.open();
+  return {
+    clock,
+    late,
+    started,
+    ...rounds,
+    removalStarted: (folder: string) =>
+      outer.wait(removal(folder).signal.arrived, "TIERED_FOLDER_REMOVAL"),
+    ended: (folder: string) => removal(folder).end,
+    lateArrived: () => outer.wait(lateArrived.arrived, "TIERED_LATE_FAILURE"),
+  };
+};
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+it("fails a folder removal past its limit with what is in progress, and sends its later rejection to the late failures", async () => {
+  const { clock, late, ended, owner, finish, removalStarted, lateArrived } =
+    removing(["adopted"]);
+  owner.adopt("adopted");
+  const cleaning = awaitedLater(finish("passed"));
+  await removalStarted("adopted");
+  clock.advance(folderRemoveMs);
+  const passed = failureOf(StageTimeout, {
+    budget: "stage",
+    stage: "FOLDER_REMOVE",
+    subject: { folder: "adopted" },
+    ms: folderRemoveMs,
+    inProgress: [
+      {
+        kind: "folder removal",
+        what: "an adopted test folder",
+        stage: "FOLDER_REMOVE",
+        capMs: folderRemoveMs,
+        elapsedMs: folderRemoveMs,
+        cancelled: false,
+      },
+    ],
+  });
+  await expect(cleaning).rejects.toEqual(passed);
+  const afterwards = new Error("removed after its limit");
+  ended("adopted").reject(afterwards);
+  await lateArrived();
+  expect(late.mock.calls).toEqual([
+    [failureOf(LateStageFailure, { expired: passed, cause: afterwards })],
+  ]);
+});
+
+it("removes the folders of later acquisitions first, and the folders of one acquisition together", async () => {
+  const { started, ended, owner, finish, removalStarted } = removing([
+    "first",
+    "second",
+    "third",
+  ]);
+  owner.adopt("first");
+  await owner.within(
+    owner.acquire(
+      async () => ["second", "third"],
+      { removeFolders: (folders) => folders },
+      "two folders"
+    ),
+    "TIERED_ACQUIRED"
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  await removalStarted("second");
+  await removalStarted("third");
+  await nextTurn();
+  expect(started).toEqual(["second", "third"]);
+  ended("second").resolve();
+  ended("third").resolve();
+  await removalStarted("first");
+  ended("first").resolve();
+  await cleaning;
+  expect(started).toEqual(["second", "third", "first"]);
 });
