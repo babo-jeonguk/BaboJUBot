@@ -15,6 +15,7 @@ import type { Clock } from "./clock.ts";
 import { removeFolder } from "./remove-folder.ts";
 import {
   TestResourceFailure,
+  refuseNonDuration,
   TestResourceMisuse,
   type CleanupTerm,
 } from "./resource-owner-failure.ts";
@@ -329,18 +330,6 @@ export function tieredRoundsOn(
     if (!body) throw new TestResourceFailure({ code: "CLOSED" });
     body.refusePassed();
     return body;
-  }
-  /** 시험이 넘긴 시간 값(상한·놓기 상한·끝 확인)은 0 이상의 유한한 ms만 받는다. */
-  function refuseNonDuration(
-    limit: "cap" | "releaseCap" | "endMs",
-    ms: number
-  ): void {
-    if (!Number.isFinite(ms) || ms < 0)
-      throw new TestResourceMisuse({
-        code: "LIMIT_NOT_DURATION",
-        limit,
-        value: String(ms),
-      });
   }
   const refuseCap = (stage: BareStageCode, capMs: number) => {
     refuseNonDuration("cap", capMs);
