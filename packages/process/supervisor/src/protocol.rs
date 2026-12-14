@@ -22,13 +22,40 @@ pub fn frame(text: &str) -> Vec<u8> {
     bytes
 }
 
+/// Why the reader refused the bytes.
+#[derive(Debug)]
+pub enum Malformed {
+    LengthOverLimit,
+    NoLength,
+    NoColon,
+    LeadingZero,
+    NotANumber,
+    NoComma,
+    NotUtf8,
+}
+
+impl std::fmt::Display for Malformed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let why = match self {
+            Malformed::LengthOverLimit => "its length is over the limit",
+            Malformed::NoLength => "it does not start with its length",
+            Malformed::NoColon => "no \":\" after its length",
+            Malformed::LeadingZero => "its length has a leading zero",
+            Malformed::NotANumber => "its length is not a number",
+            Malformed::NoComma => "no \",\" after it",
+            Malformed::NotUtf8 => "it is not UTF-8",
+        };
+        write!(f, "malformed control message: {why}")
+    }
+}
+
 #[derive(Default)]
 pub struct Messages {
     pending: Vec<u8>,
 }
 
 impl Messages {
-    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, Malformed> {
         self.pending.extend_from_slice(bytes);
         let mut messages = Vec::new();
         loop {
@@ -41,42 +68,37 @@ impl Messages {
             if digits > limit_digits
                 || (digits == self.pending.len() && digits > 0 && digits == limit_digits + 1)
             {
-                return Err("malformed control message: its length is over the limit".to_owned());
+                return Err(Malformed::LengthOverLimit);
             }
             if digits == self.pending.len() {
                 return Ok(messages);
             }
             if digits == 0 {
-                return Err(
-                    "malformed control message: it does not start with its length".to_owned(),
-                );
+                return Err(Malformed::NoLength);
             }
             if self.pending[digits] != b':' {
-                return Err("malformed control message: no \":\" after its length".to_owned());
+                return Err(Malformed::NoColon);
             }
             if digits > 1 && self.pending[0] == b'0' {
-                return Err("malformed control message: its length has a leading zero".to_owned());
+                return Err(Malformed::LeadingZero);
             }
             let length: usize = std::str::from_utf8(&self.pending[..digits])
                 .ok()
                 .and_then(|text| text.parse().ok())
-                .ok_or("malformed control message: its length is not a number")?;
+                .ok_or(Malformed::NotANumber)?;
             if length > MESSAGE_LIMIT {
-                return Err("malformed control message: its length is over the limit".to_owned());
+                return Err(Malformed::LengthOverLimit);
             }
             let end = digits + 1 + length;
             if self.pending.len() <= end {
                 return Ok(messages);
             }
             if self.pending[end] != b',' {
-                return Err("malformed control message: no \",\" after it".to_owned());
+                return Err(Malformed::NoComma);
             }
             let body: Vec<u8> = self.pending[digits + 1..end].to_vec();
             self.pending.drain(..=end);
-            messages.push(
-                String::from_utf8(body)
-                    .map_err(|_| "malformed control message: it is not UTF-8".to_owned())?,
-            );
+            messages.push(String::from_utf8(body).map_err(|_| Malformed::NotUtf8)?);
         }
     }
 }
@@ -177,7 +199,7 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
         };
         let complete = match messages.push(&bytes) {
             Ok(complete) => complete,
-            Err(why) => return StartRequest::Refused(why),
+            Err(why) => return StartRequest::Refused(why.to_string()),
         };
         let mut complete = complete.into_iter();
         while let Some(message) = complete.next() {
@@ -331,6 +353,21 @@ pub fn supervise(
 mod tests {
     use super::*;
     use std::collections::{HashMap, VecDeque};
+
+    // 시험 벡터가 쓰는 이름; 서버 읽기도 같은 이름으로 거절을 가린다.
+    impl Malformed {
+        fn code(&self) -> &'static str {
+            match self {
+                Malformed::LengthOverLimit => "LENGTH_OVER_LIMIT",
+                Malformed::NoLength => "NO_LENGTH",
+                Malformed::NoColon => "NO_COLON",
+                Malformed::LeadingZero => "LEADING_ZERO",
+                Malformed::NotANumber => "NOT_A_NUMBER",
+                Malformed::NoComma => "NO_COMMA",
+                Malformed::NotUtf8 => "NOT_UTF8",
+            }
+        }
+    }
 
     fn rows(text: &str) -> Vec<Vec<&str>> {
         text.lines()

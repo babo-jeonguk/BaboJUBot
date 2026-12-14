@@ -235,6 +235,27 @@ export function encodeMessage(text: string): Buffer {
   ]);
 }
 
+type MalformedCode =
+  "LENGTH_OVER_LIMIT" | "NO_LENGTH" | "NO_COLON" | "LEADING_ZERO" | "NO_COMMA";
+
+const malformedReasons: Record<MalformedCode, string> = {
+  LENGTH_OVER_LIMIT: "its length is over the limit",
+  NO_LENGTH: "it does not start with its length",
+  NO_COLON: 'no ":" after its length',
+  LEADING_ZERO: "its length has a leading zero",
+  NO_COMMA: 'no "," after it',
+};
+
+/** 감독 실행기가 보낸 바이트가 netstring 틀을 어겼다. 코드는 감독 실행기 쪽 읽기와 시험 벡터로 맞춘다. */
+export class ControlMessageMalformed extends Error {
+  override readonly name = "ControlMessageMalformed";
+  readonly code: MalformedCode;
+  constructor(code: MalformedCode) {
+    super(`malformed control message: ${malformedReasons[code]}`);
+    this.code = code;
+  }
+}
+
 export class MessageReader {
   private pending = Buffer.alloc(0);
 
@@ -251,29 +272,20 @@ export class MessageReader {
       )
         digits++;
       if (digits > limitDigits)
-        throw new Error(
-          "malformed control message: its length is over the limit"
-        );
+        throw new ControlMessageMalformed("LENGTH_OVER_LIMIT");
       if (digits === this.pending.length) return messages;
-      if (digits === 0)
-        throw new Error(
-          "malformed control message: it does not start with its length"
-        );
+      if (digits === 0) throw new ControlMessageMalformed("NO_LENGTH");
       if (this.pending[digits] !== 0x3a)
-        throw new Error('malformed control message: no ":" after its length');
+        throw new ControlMessageMalformed("NO_COLON");
       if (digits > 1 && this.pending[0] === 0x30)
-        throw new Error(
-          "malformed control message: its length has a leading zero"
-        );
+        throw new ControlMessageMalformed("LEADING_ZERO");
       const length = Number(this.pending.subarray(0, digits).toString());
       if (length > messageLimit)
-        throw new Error(
-          "malformed control message: its length is over the limit"
-        );
+        throw new ControlMessageMalformed("LENGTH_OVER_LIMIT");
       const end = digits + 1 + length;
       if (this.pending.length <= end) return messages;
       if (this.pending[end] !== 0x2c)
-        throw new Error('malformed control message: no "," after it');
+        throw new ControlMessageMalformed("NO_COMMA");
       const body = this.pending.subarray(digits + 1, end);
       this.pending = this.pending.subarray(end + 1);
       messages.push(new TextDecoder("utf-8", { fatal: true }).decode(body));
