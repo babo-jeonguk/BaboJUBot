@@ -707,13 +707,27 @@ const recordedStepMinutes = (job, id, each, { suites, packages, problems }) => {
 };
 
 /**
- * 판정 step이 기대하는 티어 스위트마다 그것을 돌리는 기록 step이 그 job에 하나여야 한다. 기록표에 없는 job도 본다.
- * @type {(flow: Workflow, suites: TestSuite[], timedById: Map<string, TimedJob>) => LimitProblem[]}
+ * 판정 step이 기대하는 티어 스위트마다 그것을 돌리는 기록 step이 그 job에 하나이고, 명령을 읽을 수 있는 다른 step은 그것을 돌리지 않아야 한다.
+ * @type {(flow: Workflow, suites: TestSuite[], timedById: Map<string, TimedJob>, packages: WorkspacePackages) => LimitProblem[]}
  */
-const expectedRunProblems = (flow, suites, timedById) => {
+const expectedRunProblems = (flow, suites, timedById, packages) => {
   /** @type {LimitProblem[]} */
   const problems = [];
-  for (const [id, job] of Object.entries(flow.jobs))
+  for (const [id, job] of Object.entries(flow.jobs)) {
+    const recorded = (timedById.get(id)?.steps ?? []).filter((each) =>
+      job.steps.some((step) => step.name === each.name)
+    );
+    const recordedNames = new Set(recorded.map((each) => each.name));
+    const unrecorded = job.steps.flatMap((step) => {
+      const read =
+        step.run === undefined ||
+        (step.name !== undefined && recordedNames.has(step.name))
+          ? undefined
+          : suitesRunBy(step.run, suites, packages);
+      return read === undefined
+        ? []
+        : [{ name: step.name ?? step.run ?? "", suites: read }];
+    });
     for (const check of countChecks(job)) {
       const list = expectList(check.run);
       if (list === undefined) {
@@ -723,10 +737,10 @@ const expectedRunProblems = (flow, suites, timedById) => {
       for (const name of [...list.always, ...list.withoutFiles]) {
         if (suites.find((suite) => suite.name === name)?.tier === undefined)
           continue;
-        const running = (timedById.get(id)?.steps ?? [])
+        const running = [...recorded, ...unrecorded]
           .filter((each) => each.suites.includes(name))
           .map((each) => each.name);
-        if (running.length === 0)
+        if (!recorded.some((each) => each.suites.includes(name)))
           problems.push({ code: "SUITE_STEP_UNKNOWN", job: id, suite: name });
         else if (running.length > 1)
           problems.push({
@@ -737,6 +751,7 @@ const expectedRunProblems = (flow, suites, timedById) => {
           });
       }
     }
+  }
   return problems;
 };
 
@@ -795,7 +810,7 @@ const timeLimitProblems = (flow, suites, jobs, packages) => {
         actual: job["timeout-minutes"],
       });
   }
-  problems.push(...expectedRunProblems(flow, suites, timedById));
+  problems.push(...expectedRunProblems(flow, suites, timedById, packages));
   const recorded = new Set(
     jobs.flatMap((timed) => timed.steps.flatMap((each) => each.suites))
   );
@@ -961,6 +976,7 @@ test("refuses a time limit table it cannot match to the workflow and the suites"
       { code: "UNREAD_LIMIT", job: "test-db", step: "Prepare" },
       { code: "JOB_MISSING", job: "test-e2e" },
       { code: "JOB_LISTED_TWICE", job: "test-db" },
+      { code: "SUITE_STEP_UNKNOWN", job: "test-db", suite: "db" },
       { code: "SUITE_UNRECORDED", suite: "e2e" },
     ]
   );
