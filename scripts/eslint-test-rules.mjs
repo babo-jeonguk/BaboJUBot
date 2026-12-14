@@ -7,6 +7,7 @@ import {
   originOf,
   propertyName,
   targetOf,
+  variableIn,
 } from "./eslint-imports.mjs";
 import { repositoryOption, workHistoryIn } from "./comment-judgment.ts";
 
@@ -4686,6 +4687,93 @@ const isCallee = (node) => {
  * 티어 소유자로 옮긴 뒤 지울 옛 입구는 선언에 `@untiered`를 단다. 이름 목록 없이 그 표시로 부른 서명, 기호를 가리키는 모든 길(가져오기·별칭·다시
  * 내보내기·namespace·대괄호), 옛 형으로 풀리는 값과 매개변수를 보고한다. 범위는 이행을 마친 패키지의 시험 파일이다.
  */
+const propertyDefiners = new Set([
+  "global:Object.assign",
+  "global:Object.defineProperties",
+  "global:Object.defineProperty",
+  "global:Object.setPrototypeOf",
+  "global:Reflect.defineProperty",
+  "global:Reflect.set",
+  "global:Reflect.setPrototypeOf",
+]);
+
+const noMonkeyPatch = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow a test that changes a shared object's property or a real object's method instead of handing a double in",
+      // 대입한 멤버가 메서드인지는 타입으로 본다.
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      shared:
+        "전역이나 가져온 값(모듈, 그 클래스·프로토타입, 그 멤버)의 속성을 바꿉니다. 같은 객체를 다른 시험과 제품 코드가 함께 보아, 복구가 빠지거나 늦으면 시험끼리 결과가 바뀝니다. 제품이 그 값을 읽는 곳에 인자나 선택 값으로 이음매를 두고 시험은 그 이음매로 값을 주세요. 모듈 경계의 대역은 `vi.mock`과 `callArming`으로 그 호출에만 겁니다.",
+      method:
+        "실제 객체의 메서드를 대입으로 바꿉니다. 그 객체를 받은 제품 코드가 바뀐 메서드를 부르는지 시험이 보장하지 못하고, 객체의 다른 메서드가 원래 메서드에 기대면 결과가 어긋납니다. 바뀐 동작이 필요한 면만 가진 대역 객체를 호출 경계에 넘기거나, 하위 클래스로 그 메서드를 다시 정의하세요.",
+      spy: "모듈 객체나 이 파일의 객체 리터럴이 아닌 값에 spy를 겁니다. 전역·가져온 클래스·받은 객체의 메서드를 그 자리에서 바꾸는 것이라 다른 시험과 제품이 같은 객체를 봅니다. 모듈 경계에서 보거나 바꾸려면 그 모듈 객체에 걸고, 그 밖의 값은 대역을 호출 경계에 넘기세요.",
+    },
+  },
+  create(context) {
+    const services = context.sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-monkey-patch");
+    const checker = services.program.getTypeChecker();
+    const { sourceCode } = context;
+    const originAt = (node) => originOf(sourceCode.getScope(node), node);
+    // 호출 결과가 아닌 전역·가져온 값은 다른 시험과 제품이 함께 보는 객체다.
+    const shared = (node) => {
+      const origin = originAt(node);
+      return (
+        origin !== undefined && !origin.path.some((name) => name.endsWith("()"))
+      );
+    };
+    const isMethod = (member) => {
+      const symbol = checker.getSymbolAtLocation(
+        services.esTreeNodeToTSNodeMap.get(member.property)
+      );
+      return (
+        symbol !== undefined && (symbol.flags & ts.SymbolFlags.Method) !== 0
+      );
+    };
+    const moduleObject = (node) => {
+      const origin = originAt(node);
+      return origin?.module !== undefined && origin.path.length === 0;
+    };
+    const localLiteral = (node) => {
+      if (node.type !== "Identifier") return false;
+      const defs = variableIn(sourceCode.getScope(node), node.name)?.defs ?? [];
+      return (
+        defs.length === 1 &&
+        defs[0].type === "Variable" &&
+        defs[0].parent.kind === "const" &&
+        defs[0].node.init?.type === "ObjectExpression"
+      );
+    };
+    return {
+      AssignmentExpression(node) {
+        const { left } = node;
+        if (left.type !== "MemberExpression") return;
+        if (shared(left.object)) context.report({ node, messageId: "shared" });
+        else if (isMethod(left)) context.report({ node, messageId: "method" });
+      },
+      CallExpression(node) {
+        const callee = originName(sourceCode, node.callee);
+        const [target] = node.arguments;
+        if (propertyDefiners.has(callee) && target && shared(target))
+          context.report({ node, messageId: "shared" });
+        if (
+          callee === "module:vitest:vi.spyOn" &&
+          !(target && (moduleObject(target) || localLiteral(target)))
+        )
+          context.report({ node, messageId: "spy" });
+      },
+    };
+  },
+};
+
 const noUntieredEntry = {
   meta: {
     /** @type {"problem"} */
@@ -4801,6 +4889,7 @@ export default {
     "no-unawaited-later": noUnawaitedLater,
     "no-unmarked-later-await": noUnmarkedLaterAwait,
     "no-elapsed-time-assertion": noElapsedTimeAssertion,
+    "no-monkey-patch": noMonkeyPatch,
     "no-expected-failure": noExpectedFailure,
     "no-history-title": noHistoryTitle,
     "no-fixed-time-wait": noFixedTimeWait,

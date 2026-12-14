@@ -350,7 +350,8 @@ export default defineConfig([
     rules: { "tests/call-context-through-arming": "error" },
   },
   {
-    // 티어 얼굴로 옮긴 패키지의 시험은 옛 입구를 쓰지 않는다. 옛 얼굴이 대상인 시험은 옛 입구와 함께 지울 파일에만 남는다.
+    // 티어 얼굴로 옮긴 패키지의 시험은 옛 입구를 쓰지 않고, 공유 객체를 바꾸지 않고 대역을 호출 경계로 준다.
+    // 옛 얼굴이 대상인 시험은 옛 입구와 함께 지울 파일에만 남는다.
     files: [`packages/process/src/**/*.{test,check}.${codeFormats}`],
     ignores: [
       "packages/process/src/driven-end-run/ends-without-cleanup.untiered.check.ts",
@@ -362,7 +363,10 @@ export default defineConfig([
       "packages/process/src/tiered-owner-support.untiered.test.ts",
     ],
     plugins: { tests: testRules },
-    rules: { "tests/no-untiered-entry": "error" },
+    rules: {
+      "tests/no-monkey-patch": "error",
+      "tests/no-untiered-entry": "error",
+    },
   },
   {
     files: [`apps/web/e2e/**/*.${codeFormats}`],
