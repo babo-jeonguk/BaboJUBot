@@ -722,6 +722,12 @@ permissions:
     resource: "*/packages/process/src/failure-of-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/launcher-setup-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/launcher-setup-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/lifeline-support.ts"
     effect: deny
   - action: edit
@@ -750,6 +756,12 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/packages/process/src/runner-adapter-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/supervisor-setup-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/supervisor-setup-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/test-cleanup.ts"

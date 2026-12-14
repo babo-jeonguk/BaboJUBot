@@ -39,7 +39,9 @@ import {
   outerMarginMs,
   treeStopMs,
   within,
+  withinDeadline,
 } from "@babojubot/process/test-support";
+import { stageTierMs } from "@babojubot/process/test-tiers";
 import { recoveryMs, runnerMs, waitMs } from "./test-support.ts";
 
 /** 고정 번호는 다른 시스템에서 살아 있을 수 있어 Node를 한 번 띄워 그 끝난 번호를 쓴다. */
@@ -253,7 +255,11 @@ it.runIf(process.platform === "linux")(
     expect(lifelines.open(left.name)).toBe(true);
     // 끝났음을 확인하지 못했으니 기록을 남겨 다음 시작 때 다시 본다.
     expect(await readdir(directory)).toEqual([`${group}.json`]);
-    await left.end();
+    await withinDeadline(
+      stageTierMs.step,
+      "the group member did not end",
+      left.end
+    );
     // 구성원이 끝나도 거두어질 때까지 그룹은 남는다(좀비). 시험은 그 상태를 알 수단이 없어, 그룹 번호를 보는 대신 복구가 기록을
     // 지울 때까지 상한 안에서 다시 확인한다. 끝내 지우지 않으면 그 상한에서 실패한다.
     await vi.waitFor(
@@ -264,7 +270,7 @@ it.runIf(process.platform === "linux")(
       { timeout: waitMs, interval: 50 }
     );
   },
-  runnerMs([folderMakeMs, recoveryMs(1), waitMs])
+  runnerMs([folderMakeMs, recoveryMs(1), stageTierMs.step, waitMs])
 );
 
 // /proc가 없는 경로는 프로세스 시작 시각으로 판단하므로 Linux에서도 시험할 수 있다. 다른 OS는 자기 경로를 시험한다.
@@ -479,7 +485,11 @@ it.skipIf(process.platform === "win32")(
     await recover(1, root, { platform: withoutProc });
     expect(lifelines.open(left.name)).toBe(true);
     expect(await readdir(directory)).toEqual([`${group}.json`]);
-    await left.end();
+    await withinDeadline(
+      stageTierMs.step,
+      "the group member did not end",
+      left.end
+    );
     // 구성원이 끝나도 거두어질 때까지 그룹은 남는다(좀비). 시험은 그 상태를 알 수단이 없어, 그룹 번호를 보는 대신 복구가 기록을
     // 지울 때까지 상한 안에서 다시 확인한다. 끝내 지우지 않으면 그 상한에서 실패한다.
     await vi.waitFor(
@@ -490,7 +500,14 @@ it.skipIf(process.platform === "win32")(
       { timeout: waitMs, interval: 50 }
     );
   },
-  runnerMs([folderMakeMs, folderMakeMs, recoveryMs(1), waitMs, waitMs])
+  runnerMs([
+    folderMakeMs,
+    folderMakeMs,
+    recoveryMs(1),
+    waitMs,
+    stageTierMs.step,
+    waitMs,
+  ])
 );
 
 it(

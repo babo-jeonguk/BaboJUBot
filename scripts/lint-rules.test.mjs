@@ -1431,7 +1431,7 @@ function assertCleanupAdvice(message) {
   assert.match(message.message, /뒤 자원/);
   assert.match(message.message, /attemptAll/);
   assert.match(message.message, /onTestFinished/);
-  assert.match(message.message, /folderCleanup\(…\)\.own\(…\)/);
+  assert.match(message.message, /소유자 획득의 차례/);
 }
 
 test("catching every cleanup in one try still skips the later ones", async () => {
@@ -3996,7 +3996,7 @@ test("a setup file a runner config names loads repository modules only inside it
   // 러너 설정이 setupFiles로 가리키는 파일이라야 준비 파일로 판정받는다.
   const setupPlaces = ["packages/process/src/launcher-setup-support.ts"];
   const found = {
-    "a workspace package": `import { folderCleanup } from "@babojubot/process/test-cleanup";\nfolderCleanup(() => undefined);\n`,
+    "a workspace package": `import { removeFolderWithin } from "@babojubot/process/test-cleanup";\nremoveFolderWithin("dir");\n`,
     "a relative module": `import { start } from "./support.ts";\nstart();\n`,
     "a side-effect import": `import "../src/app.ts";\n`,
     "a re-export": `export { start } from "./support.ts";\n`,

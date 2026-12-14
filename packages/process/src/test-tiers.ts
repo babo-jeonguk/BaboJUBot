@@ -33,6 +33,9 @@ export const nodeTestMs = (tier: TierName) =>
 /** 시험의 정리가 도는 러너 칸(vitest 소유자의 afterEach, Playwright 소유자 fixture의 자기 칸): 시험 칸과 따로 정리 상한을 덮는다. */
 export const ownerCleanupMs = cleanupLimitMs + outerMarginMs;
 
+/** 스위트 범위 준비(감독 실행기 준비 등)를 기다리는 hook의 러너 시한: 준비 단계 티어 안에 끝나는 제품 상한이 먼저 닿는다. */
+export const suiteSetupMs = stageTierMs.boot + outerMarginMs;
+
 /** CI step 하나가 돌리는 스위트의 시한 입력: 러너, 가장 큰 본문 티어, 시험 소유자와 스위트 범위 소유자가 있는지. */
 export type SuiteStep = {
   runner: "vitest" | "node" | "playwright";
@@ -40,24 +43,58 @@ export type SuiteStep = {
   owner: { test: boolean; suite: boolean };
 };
 
-/** 스위트 범위 소유자가 없는 Vitest·Playwright 스위트의 정리 몫은 아직 정하지 않아 그 step 시한을 셈하지 않는다. */
-export class SuiteCleanupUndecided extends Error {
-  readonly runner: SuiteStep["runner"];
-  constructor(runner: SuiteStep["runner"]) {
-    super(
-      `the cleanup share of a ${runner} suite without a suite owner is undecided`
-    );
-    this.name = "SuiteCleanupUndecided";
-    this.runner = runner;
+const unjudgedMessages = {
+  NO_SUITES: () => "a CI step limit needs the suites the step runs",
+  MIXED_RUNNERS: (runners: readonly SuiteStep["runner"][]) =>
+    `a CI step limit needs one runner, not ${runners.join(", ")}`,
+  SUITE_CLEANUP_UNDECIDED: (runners: readonly SuiteStep["runner"][]) =>
+    `the cleanup share of a ${runners.join(", ")} suite without a suite owner is undecided`,
+};
+
+/**
+ * 식 하나로 셀 수 없는 step. 스위트 범위 소유자가 없는 Playwright 스위트의 정리 몫은 아직 정하지 않아 그 step도 셈하지 않는다.
+ */
+export class UnjudgedStep extends Error {
+  readonly code: keyof typeof unjudgedMessages;
+  readonly runners: readonly SuiteStep["runner"][];
+  constructor(
+    code: UnjudgedStep["code"],
+    runners: readonly SuiteStep["runner"][]
+  ) {
+    super(unjudgedMessages[code](runners));
+    this.name = "UnjudgedStep";
+    this.code = code;
+    this.runners = runners;
+  }
+}
+
+/**
+ * 스위트 하나의 정리 몫. Vitest는 닫기 시한(`teardownTimeout`)이 닫기 전체를 끊어, 스위트 소유자가 있으면 티어 스위트의 설정이 그 시한으로
+ * 받을 값이고 없으면 닫을 것이 러너 자신뿐이라 `step`이다. node:test는 정리가 시험 함수 안에서 끝난다.
+ */
+function suiteCleanupShareMs({ runner, owner }: SuiteStep) {
+  switch (runner) {
+    case "node":
+      return 0;
+    case "vitest":
+      return owner.suite ? ownerCleanupMs : stageTierMs.step;
+    case "playwright":
+      if (!owner.suite)
+        throw new UnjudgedStep("SUITE_CLEANUP_UNDECIDED", [runner]);
+      return cleanupLimitMs;
   }
 }
 
 /** 시험 하나가 멈춘 몫. 준비가 멈춰도 덮도록 본문 티어를 boot와 견주고 시험 정리 상한을 더한다. */
-function stuckShareMs({ runner, tier, owner }: SuiteStep) {
+function stuckShareMs(
+  runner: SuiteStep["runner"],
+  tierMs: number,
+  testOwner: boolean
+) {
   const stuck =
-    Math.max(bodyTierMs[tier], stageTierMs.boot) +
+    Math.max(tierMs, stageTierMs.boot) +
     outerMarginMs +
-    (owner.test ? cleanupLimitMs : 0);
+    (testOwner ? cleanupLimitMs : 0);
   switch (runner) {
     case "vitest":
     case "node":
@@ -68,16 +105,20 @@ function stuckShareMs({ runner, tier, owner }: SuiteStep) {
   }
 }
 
-/** CI step 시한: 멈춤 하나의 몫, 평소 실행 몫(`usualMs`, 기록값), 스위트 정리 몫. */
-export function ciStepMs(suite: SuiteStep, usualMs: number): number {
-  const share = stuckShareMs(suite) + usualMs;
-  switch (suite.runner) {
-    // node:test는 정리가 시험 함수 안에서 끝나 스위트 정리 몫이 없다.
-    case "node":
-      return share;
-    case "vitest":
-    case "playwright":
-      if (!suite.owner.suite) throw new SuiteCleanupUndecided(suite.runner);
-      return share + cleanupLimitMs;
-  }
+/**
+ * CI step 시한: step이 돌리는 스위트 전체에서 멈춤 하나의 몫(가장 큰 티어, 시험 소유자가 있으면 그 정리), 평소 실행 몫(`usualMs`, 기록값),
+ * 가장 긴 스위트 정리 몫. 둘 이상이 함께 멈추는 길은 step 시한이 끊는다.
+ */
+export function ciStepMs(
+  suites: readonly SuiteStep[],
+  usualMs: number
+): number {
+  const runners = [...new Set(suites.map(({ runner }) => runner))];
+  const [runner] = runners;
+  if (runner === undefined) throw new UnjudgedStep("NO_SUITES", []);
+  if (runners.length > 1) throw new UnjudgedStep("MIXED_RUNNERS", runners);
+  const tierMs = Math.max(...suites.map(({ tier }) => bodyTierMs[tier]));
+  const testOwner = suites.some(({ owner }) => owner.test);
+  const cleanupMs = Math.max(...suites.map(suiteCleanupShareMs));
+  return stuckShareMs(runner, tierMs, testOwner) + usualMs + cleanupMs;
 }

@@ -162,7 +162,7 @@ type TestResourceMisuseDetail =
   | { code: "UNKNOWN_TIER"; tier: string }
   | {
       code: "LIMIT_NOT_DURATION";
-      limit: "cap" | "releaseCap" | "endMs";
+      limit: "cap" | "releaseCap" | "endMs" | "suiteSetupMs";
       value: string;
     };
 
@@ -236,6 +236,22 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
     case "LIMIT_NOT_DURATION":
       return `${detail.limit} of ${detail.value} is not a duration in milliseconds`;
   }
+}
+
+/** 시험이 넘긴 시간 값(소유자의 상한·놓기 상한·끝 확인, 설정이 준 스위트 준비 시한)은 0 이상의 유한한 ms만 받는다. */
+export function refuseNonDuration(
+  limit: Extract<
+    TestResourceMisuseDetail,
+    { code: "LIMIT_NOT_DURATION" }
+  >["limit"],
+  ms: unknown
+): void {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0)
+    throw new TestResourceMisuse({
+      code: "LIMIT_NOT_DURATION",
+      limit,
+      value: String(ms),
+    });
 }
 
 /** 소유자의 입구를 잘못 쓴 것. 형이 막는 것을 우회했거나 형이 가리지 못하는 쓰임이다. */

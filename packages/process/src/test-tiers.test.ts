@@ -9,9 +9,13 @@ import {
   ownerCleanupMs,
   runnerTestMs,
   stageTierMs,
-  SuiteCleanupUndecided,
+  suiteSetupMs,
+  UnjudgedStep,
   type TierName,
 } from "./test-tiers.ts";
+import * as tierEntry from "./test-tiers-entry.ts";
+import { failureOf } from "./failure-of-support.ts";
+import { preparingProcessMs } from "./tree-limits-support.ts";
 
 const everyTier = (): TierName[] => ["quick", "process", "system"];
 
@@ -51,27 +55,114 @@ it("gives the owner's cleanup its own runner slot of the cleanup limit and a mar
   expect(cleanupLimitMs).toBeLessThan(ownerCleanupMs);
 });
 
+const testOwner = { test: true, suite: false };
+const bothOwners = { test: true, suite: true };
+
 it("covers one stuck test, its cleanup and the suite cleanup in each runner's CI step limit", () => {
-  const owners = { test: true, suite: true };
-  expect(
-    ciStepMs({ runner: "vitest", tier: "process", owner: owners }, 120_000)
-  ).toBe(1_025_000);
   expect(
     ciStepMs(
-      { runner: "node", tier: "process", owner: { test: true, suite: false } },
-      60_000
+      [{ runner: "vitest", tier: "process", owner: bothOwners }],
+      120_000
     )
+  ).toBe(1_030_000);
+  expect(
+    ciStepMs([{ runner: "node", tier: "process", owner: testOwner }], 60_000)
   ).toBe(665_000);
   expect(
-    ciStepMs({ runner: "playwright", tier: "process", owner: owners }, 240_000)
+    ciStepMs(
+      [{ runner: "playwright", tier: "process", owner: bothOwners }],
+      240_000
+    )
   ).toBe(1_150_000);
 });
 
-it("refuses a Vitest CI step limit while the cleanup of a suite without a suite owner is undecided", () => {
-  expect(() =>
+// 스위트 범위 소유자가 없는 Vitest 스위트의 정리 몫은 설정이 받는 닫기 시한(`step`)이다.
+it("covers the runner's own closing as the cleanup share of a Vitest suite without a suite owner", () => {
+  expect(
+    ciStepMs([{ runner: "vitest", tier: "process", owner: testOwner }], 120_000)
+  ).toBe(755_000);
+});
+
+// 한 step이 여러 스위트를 돌아도 멈춤 하나만 덮는다: 가장 큰 티어, 소유자가 있는 스위트의 정리, 가장 긴 스위트 정리 몫.
+it("covers one stuck test across the suites one step runs", () => {
+  expect(
     ciStepMs(
-      { runner: "vitest", tier: "system", owner: { test: true, suite: false } },
+      [
+        {
+          runner: "vitest",
+          tier: "quick",
+          owner: { test: false, suite: false },
+        },
+        { runner: "vitest", tier: "system", owner: bothOwners },
+      ],
       300_000
     )
-  ).toThrow(SuiteCleanupUndecided);
+  ).toBe(1_810_000);
+  expect(
+    ciStepMs(
+      [
+        { runner: "vitest", tier: "process", owner: testOwner },
+        { runner: "vitest", tier: "process", owner: testOwner },
+      ],
+      120_000
+    )
+  ).toBe(755_000);
+});
+
+it("refuses a CI step limit for a step whose suites have no runner in common, or no suites", () => {
+  expect(() =>
+    ciStepMs(
+      [
+        { runner: "vitest", tier: "process", owner: testOwner },
+        { runner: "node", tier: "process", owner: testOwner },
+      ],
+      60_000
+    )
+  ).toThrow(
+    failureOf(UnjudgedStep, {
+      code: "MIXED_RUNNERS",
+      runners: ["vitest", "node"],
+    })
+  );
+  expect(() => ciStepMs([], 60_000)).toThrow(
+    failureOf(UnjudgedStep, { code: "NO_SUITES", runners: [] })
+  );
+});
+
+it("refuses a Playwright CI step limit while the cleanup of a suite without a suite owner is undecided", () => {
+  expect(() =>
+    ciStepMs(
+      [
+        { runner: "playwright", tier: "process", owner: bothOwners },
+        { runner: "playwright", tier: "process", owner: testOwner },
+      ],
+      240_000
+    )
+  ).toThrow(
+    failureOf(UnjudgedStep, {
+      code: "SUITE_CLEANUP_UNDECIDED",
+      runners: ["playwright"],
+    })
+  );
+});
+
+// 스위트 범위 준비(감독 실행기 준비)는 준비 단계 티어 안에 끝나는 제품 상한을 기다린다.
+it("bounds suite-scope preparation by the boot stage and a margin, above the product limit it waits on", () => {
+  expect(suiteSetupMs).toBe(125_000);
+  expect(preparingProcessMs).toBeLessThan(stageTierMs.boot);
+});
+
+// 설정 파일과 CI 판정이 읽는 입구는 파생 값과 함수만 내보낸다: 여유를 더하는 일은 티어 모듈 안에만 있다.
+it("exports derived limits but not the margin through the tier entry", () => {
+  expect(Object.keys(tierEntry).sort()).toEqual([
+    "UnjudgedStep",
+    "bodyTierMs",
+    "ciStepMs",
+    "cleanupLimitMs",
+    "nodeTestMs",
+    "ownerCleanupMs",
+    "runnerTestMs",
+    "stageTierMs",
+    "suiteSetupMs",
+  ]);
 });
