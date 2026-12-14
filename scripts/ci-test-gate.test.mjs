@@ -1143,6 +1143,8 @@ test("refuses a recorded step whose command the gate cannot read", () => {
     "pnpm --filter @babojubot/process --filter @babojubot/files run test ${{ inputs.extra }}",
     "pnpm --filter @babojubot/process --filter @babojubot/other run test",
     "pnpm --filter @babojubot/process --filter @babojubot/files run typecheck",
+    "pnpm --filter @babojubot/process --filter @babojubot/process --filter @babojubot/files run test",
+    "pnpm --filter @babojubot/process --filter @babojubot/files exec vitest run",
   ])
     assert.deepEqual(
       timeLimitProblems(
