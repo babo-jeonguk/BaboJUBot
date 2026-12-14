@@ -1,7 +1,7 @@
 // 묶음은 명령 모양이 아니라 이 정의로 찾으므로 래퍼 스크립트로 옮겨도 판정에서 빠지지 않는다.
 import { statSync } from "node:fs";
 import path from "node:path";
-import type { SuiteStep } from "@babojubot/process/test-cleanup";
+import type { SuiteStep } from "@babojubot/process/test-tiers";
 import { codeFormats } from "./test-files.mjs";
 
 /** 둘을 함께 적은 스위트만 CI 시한 판정(`ci-test-gate.test.mjs`)이 워크플로와 견준다. */

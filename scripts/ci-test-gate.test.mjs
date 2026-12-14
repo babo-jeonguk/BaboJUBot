@@ -17,7 +17,7 @@ import {
   folderMakeMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
-import { ciStepMs } from "@babojubot/process/test-support";
+import { ciStepMs } from "@babojubot/process/test-tiers";
 import { gateJobName, macosJobs } from "./ci-job-failures.mjs";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
@@ -579,7 +579,7 @@ test("gives test and install steps time limits that fit inside the job's with ro
 });
 
 /** @typedef {import("./test-suites.ts").TestSuite} TestSuite */
-/** @typedef {TestSuite & Pick<import("@babojubot/process/test-cleanup").SuiteStep, "tier" | "owner">} TieredSuite */
+/** @typedef {TestSuite & Pick<import("@babojubot/process/test-tiers").SuiteStep, "tier" | "owner">} TieredSuite */
 
 const minuteMs = 60_000;
 
@@ -631,7 +631,7 @@ function timeLimitProblems(flow, suites, jobs) {
         });
         complete = false;
       } else {
-        const expected = Math.ceil(ciStepMs(suite, each.usualMs) / minuteMs);
+        const expected = Math.ceil(ciStepMs([suite], each.usualMs) / minuteMs);
         derived.set(each.name, expected);
         if (step["timeout-minutes"] !== expected)
           problems.push({

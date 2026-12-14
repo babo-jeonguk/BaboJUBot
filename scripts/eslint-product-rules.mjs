@@ -726,6 +726,7 @@ export const processNonLaunchers = [
   "nodeTestMs",
   "runnerTestMs",
   "SuiteCleanupUndecided",
+  "UnjudgedStep",
   "roundRecord",
   "tieredRounds",
   "runnerTimeoutRefused",

@@ -183,6 +183,7 @@ const processEntries = {
     "@babojubot/process",
     "@babojubot/process/remove-folder",
     "@babojubot/process/test-cleanup",
+    "@babojubot/process/test-tiers",
   ],
   tests: [
     "@babojubot/process",
@@ -194,6 +195,7 @@ const processEntries = {
     "@babojubot/process/launcher-setup",
     "@babojubot/process/call-arming",
     "@babojubot/process/fs-swap",
+    "@babojubot/process/test-tiers",
   ],
 };
 
