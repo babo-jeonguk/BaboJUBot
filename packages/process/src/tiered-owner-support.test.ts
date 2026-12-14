@@ -33,6 +33,8 @@ declare module "./within-support.ts" {
     TIERED_FOLDER_REMOVAL: Record<string, never>;
     /** 시험 대상 소유자가 늦은 실패를 보내기까지. */
     TIERED_LATE_FAILURE: Record<string, never>;
+    /** 시험 대상 소유자의 정리 단계가 기한이 지나기 전의 일을 마치기까지. */
+    TIERED_BEFORE_DEADLINE: Record<string, never>;
   }
 }
 
@@ -54,6 +56,37 @@ const opened = () => {
     ended: rounds.ended,
   };
 };
+
+it("keeps a stage failure that a cleanup stage's limit carried as its own failure of the round", async () => {
+  const { clock, owner, finish, ended } = opened();
+  const stuck = Promise.withResolvers<void>();
+  const failedStage = outer.signal();
+  const failed = new Error("a part of the release failed");
+  owner.acquire(
+    () => ({}),
+    async (_, deadline) => {
+      await expect(
+        deadline.within(Promise.reject(failed), "TIERED_STEP")
+      ).rejects.toBe(failed);
+      failedStage.fire();
+      await stuck.promise;
+    },
+    "a release that stops"
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  await outer.wait(failedStage.arrived, "TIERED_BEFORE_DEADLINE");
+  clock.advance(30_000);
+  const timedOut = failureOf(StageTimeout, {
+    budget: "stage",
+    stage: "RELEASE",
+    ms: 30_000,
+  });
+  await expect(cleaning).rejects.toEqual(
+    failureOf(AggregateError, { errors: [timedOut, sameAs(failed)] })
+  );
+  expect(ended()).toEqual({ failures: [timedOut, sameAs(failed)] });
+  stuck.resolve();
+});
 
 it.each([
   {
