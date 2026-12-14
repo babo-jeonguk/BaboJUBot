@@ -4,14 +4,19 @@ import { EventEmitter, once } from "node:events";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
-import { realConfirmation, resourceOwner } from "./resource-owner-support.ts";
+import {
+  ownedSpy,
+  realConfirmation,
+  resourceOwner,
+} from "./resource-owner-support.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import {
   acquireClosable,
@@ -331,4 +336,39 @@ it("refuses a holder whose cleanup deadline and lifeline watch come from differe
   plain.close();
   await untiered.close();
   await tiered.finish("passed");
+});
+
+it("arms a call with a tiered owner and releases what it acquired with that owner's staged release", async () => {
+  const rounds = opened(realMonotonicClock);
+  const calls = callArming<{ name: string }, TieredArmingOwner>();
+  const released: string[] = [];
+  const acquired = calls.run(
+    { name: "armed" },
+    () =>
+      calls.acquire(
+        (arming) => arming.name,
+        async (name, deadline) => {
+          await deadline.within(Promise.resolve(), "CLOSABLE_CLOSE");
+          released.push(name);
+        },
+        "an armed acquisition"
+      ),
+    rounds.owner
+  );
+  await rounds.finish("passed");
+  expect({ acquired, released }).toEqual({
+    acquired: "armed",
+    released: ["armed"],
+  });
+});
+
+it("restores a spy at a tiered owner's cleanup", async () => {
+  const rounds = opened(realMonotonicClock);
+  const target = { read: () => "real" };
+  ownedSpy(rounds.owner, () =>
+    vi.spyOn(target, "read").mockReturnValue("spied")
+  );
+  expect(target.read()).toBe("spied");
+  await rounds.finish("passed");
+  expect(target.read()).toBe("real");
 });
