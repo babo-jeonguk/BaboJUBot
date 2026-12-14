@@ -4349,7 +4349,11 @@ const untieredShapes = {
   ],
   "an old owner a support module returned": [
     `import { realConfirmation, resourceOwner } from "./resource-owner-support.ts";\nexport const { owner } = resourceOwner(realConfirmation);\n`,
-    ["typed"],
+    ["call", "reference", "typed"],
+  ],
+  "an old owner used through the factory's result": [
+    `import { realConfirmation, resourceOwner } from "./resource-owner-support.ts";\nconst made = resourceOwner(realConfirmation);\nexport const folder = made.owner.make("x");\n`,
+    ["call", "reference"],
   ],
   "an overloaded entry passed as a value": [
     `import { testFolders } from "./test-folders.ts";\nexport const entries = [testFolders];\n`,
