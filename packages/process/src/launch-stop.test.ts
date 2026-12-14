@@ -369,7 +369,11 @@ describe.skipIf(process.platform === "win32")(
       expect(reason).toEqual(
         failureOf(TreeStopFailure, {
           code: "TREE_END_UNCONFIRMED",
-          protocolFailure: expect.stringContaining("broke the protocol"),
+          protocolBreak: {
+            code: "OUT_OF_PHASE",
+            phase: "stopping",
+            message: "ended",
+          },
         })
       );
       expect(fault.replaced).toEqual([command]);

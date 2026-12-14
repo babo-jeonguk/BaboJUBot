@@ -155,7 +155,7 @@ async function marker() {
   };
 }
 /** 묶음 없이 띄우는 길은 없으므로, 정리 장치를 쓸 수 없으면 프로그램을 띄우지 않고 `TreeLaunchRefused`로 거절한다. */
-async function expectRefusedRun(reason: RegExp) {
+async function expectRefusedRun(problem: object) {
   const ran = await marker();
   let refusal: unknown;
   try {
@@ -164,7 +164,9 @@ async function expectRefusedRun(reason: RegExp) {
     refusal = error;
   }
   expect(refusal).toBeInstanceOf(TreeLaunchRefused);
-  expect(refusal).toMatchObject({ message: expect.stringMatching(reason) });
+  expect(refusal).toMatchObject({
+    detail: { code: "SUPERVISOR_UNAVAILABLE", problem },
+  });
   expect(existsSync(ran.file)).toBe(false);
 }
 
@@ -480,7 +482,7 @@ describe.runIf(windows)("startProcess on Windows", () => {
           preparingProcessMs
         )
       ).toMatchObject({ ok: false });
-      await expectRefusedRun(/the supervisor program was not found/);
+      await expectRefusedRun({ code: "NOT_FOUND", file: missing });
     },
     runnerMs([folderMakeMs, preparingProcessMs, folderMakeMs])
   );

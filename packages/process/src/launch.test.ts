@@ -9,7 +9,7 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
-import { supervisorProtocol } from "./supervisor.ts";
+import { supervisorProtocol, trialLimitMs } from "./supervisor.ts";
 import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs } from "./test-tiers.ts";
@@ -453,21 +453,36 @@ function separately(module: string, env: NodeJS.ProcessEnv = process.env) {
     .trim()
     .split("\n");
 }
+/** 거절은 그 class 이름과 구조 필드(\`detail\`)를 JSON 한 줄로 알린다. */
 const tryLaunch = `try {
   launchTree({ command: [process.execPath, "-e", ""], args: [], cwd: process.cwd(), env: {}, stdio: "pipe" });
-  console.log("started");
+  console.log(JSON.stringify("started"));
 } catch (error) {
-  console.log(error.name + ": " + error.message);
+  console.log(JSON.stringify({ name: error.name, detail: error.detail }));
 }`;
+/** 감독 실행기를 쓸 수 없어 실행을 거절했다는 알림: 그 문제(\`problem\`)는 준비가 돌려준 것과 같다. */
+const unavailable = (problem: object) => ({
+  name: "TreeLaunchRefused",
+  detail: {
+    code: "SUPERVISOR_UNAVAILABLE",
+    problem,
+    reason: expect.any(String),
+  },
+});
+/** 준비가 돌려준 실패: 사람이 읽는 이유와 그 문제의 구조. */
+const notPrepared = (problem: object) => ({
+  ok: false,
+  reason: expect.any(String),
+  problem,
+});
 
 describe("launchTree without a supervisor", () => {
   it("refuses to start when no supervisor was prepared", () => {
-    expect(
-      separately(`import { launchTree } from ${launchModule};
-        ${tryLaunch}`)
-    ).toEqual([
-      "TreeLaunchRefused: 감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다. 이유: the supervisor was not prepared in this process (prepareSupervisor)",
-    ]);
+    const [launched] = separately(`import { launchTree } from ${launchModule};
+        ${tryLaunch}`);
+    expect(JSON.parse(launched!)).toEqual(
+      unavailable({ code: "NOT_PREPARED" })
+    );
   });
 
   // 실행기 파일이 없으면(빌드하지 않음, 설치에서 빠짐) 준비는 던지지 않고 그 이유를 돌려주며, 실행은 그 이유로 거절한다.
@@ -478,15 +493,9 @@ describe("launchTree without a supervisor", () => {
        console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(missing)} })));
        ${tryLaunch}`
     );
-    expect(JSON.parse(prepared!)).toEqual({
-      ok: false,
-      reason: expect.stringContaining(
-        `the supervisor program was not found at ${missing}`
-      ),
-    });
-    expect(launched).toMatch(
-      /^TreeLaunchRefused: 감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다\. 이유: the supervisor program was not found at /
-    );
+    const problem = { code: "NOT_FOUND", file: missing };
+    expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
+    expect(JSON.parse(launched!)).toEqual(unavailable(problem));
   });
 
   /**
@@ -532,10 +541,16 @@ describe("launchTree without a supervisor", () => {
         `${say(`babojubot-supervisor ${supervisorProtocol} -`)}\n${say("exit 7")}\nwhile read line <&3; do case "$line" in *stop*) ${say("ended")}; exit 0;; esac; done\n`
       );
       const [prepared] = tryPrepare(file);
-      expect(JSON.parse(prepared!)).toEqual({
-        ok: false,
-        reason: expect.stringContaining("broke the protocol"),
-      });
+      expect(JSON.parse(prepared!)).toEqual(
+        notPrepared({
+          code: "TRIAL_NOT_STARTED",
+          protocol: {
+            code: "OUT_OF_PHASE",
+            phase: "starting",
+            message: "exit 7",
+          },
+        })
+      );
     }
   );
 
@@ -549,10 +564,14 @@ describe("launchTree without a supervisor", () => {
         `${say(`babojubot-supervisor ${supervisorProtocol} -`)}\n${holder} &\nexit 0\n`
       );
       const [prepared] = tryPrepare(file);
-      expect(JSON.parse(prepared!)).toEqual({
-        ok: false,
-        reason: expect.stringMatching(/within \d+ ms/),
-      });
+      // 실행기 자신은 이미 끝나 그 끝은 확인된다.
+      expect(JSON.parse(prepared!)).toEqual(
+        notPrepared({
+          code: "TRIAL_TIMEOUT",
+          limitMs: trialLimitMs,
+          endConfirmed: true,
+        })
+      );
     }
   );
 
@@ -588,12 +607,13 @@ describe("launchTree without a supervisor", () => {
           () => prepareSupervisor({ file }),
           { cap: preparingCapMs }
         )
-      ).toEqual({
-        ok: false,
-        reason: expect.stringMatching(
-          /did not finish within \d+ ms.*could not be confirmed/s
-        ),
-      });
+      ).toEqual(
+        notPrepared({
+          code: "TRIAL_TIMEOUT",
+          limitMs: trialLimitMs,
+          endConfirmed: false,
+        })
+      );
     }
   );
 
@@ -606,7 +626,14 @@ describe("launchTree without a supervisor", () => {
        ${tryLaunch}`,
       { ...process.env, BABOJUBOT_PROCESS_LEASE: "outer\nstart" }
     );
-    expect(lines.at(-1)).toMatch(/^TreeLaunchRefused: 실행 시도의 표식이 /);
+    expect(JSON.parse(lines.at(-1)!)).toEqual({
+      name: "TreeLaunchRefused",
+      detail: {
+        code: "FOREIGN_MARKER",
+        variable: "BABOJUBOT_PROCESS_LEASE",
+        reason: expect.any(String),
+      },
+    });
   });
 
   // 다른 판의 실행기(예전에 빌드한 것, 다른 판의 패키지)는 약속이 달라 쓰지 않는다. 실행기가 첫 줄로 알리는 약속 판으로 가린다.
@@ -627,17 +654,18 @@ describe("launchTree without a supervisor", () => {
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(other)} })));
          ${tryLaunch}`
       );
-      expect(JSON.parse(prepared!)).toEqual({
-        ok: false,
-        reason: expect.stringContaining("speaks protocol 99"),
-      });
-      expect(launched).toMatch(/speaks protocol 99/);
+      const problem = {
+        code: "TRIAL_NOT_STARTED",
+        protocol: { code: "OTHER_PROTOCOL", protocol: 99 },
+      };
+      expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
+      expect(JSON.parse(launched!)).toEqual(unavailable(problem));
     }
   );
 
-  // 같은 판 4라도 첫 메시지에 시작 시각 칸이 없는 실행기는 기록이 시작 시각 없이 남지 않게 준비에서 거절한다.
+  // 같은 판이라도 첫 메시지에 시작 시각 칸이 없는 실행기는 기록이 시작 시각 없이 남지 않게 준비에서 거절한다.
   it.skipIf(windows)(
-    "refuses a protocol 4 supervisor whose first message has no start",
+    "refuses a supervisor of this protocol whose first message has no start",
     async () => {
       const old = path.join(dataDir, "old-supervisor");
       const hello = `babojubot-supervisor ${supervisorProtocol}`;
@@ -653,15 +681,36 @@ describe("launchTree without a supervisor", () => {
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(old)} })));
          ${tryLaunch}`
       );
-      expect(JSON.parse(prepared!)).toEqual({
-        ok: false,
-        reason: expect.stringMatching(
-          /does not report its start.*build it again/
-        ),
-      });
-      expect(launched).toMatch(/does not report its start/);
+      const problem = {
+        code: "TRIAL_NOT_STARTED",
+        protocol: { code: "NO_START" },
+      };
+      expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
+      expect(JSON.parse(launched!)).toEqual(unavailable(problem));
     }
   );
+
+  // 틀을 어기거나 UTF-8이 아닌 메시지를 쓰는 실행기는 준비에서 거절하고, 무엇을 어겼는지 남긴다.
+  it.skipIf(windows).each([
+    {
+      bytes: "05:hello,",
+      protocol: { code: "MALFORMED", malformed: "LEADING_ZERO" },
+    },
+    { bytes: "1:\\377,", protocol: { code: "UNDECODABLE" } },
+  ])("refuses a supervisor that writes $bytes", async ({ bytes, protocol }) => {
+    const broken = path.join(dataDir, unique("broken-supervisor"));
+    await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+      writeFile(
+        broken,
+        `#!/bin/sh\nprintf '${bytes}' >&3\nexec cat <&3 >/dev/null\n`
+      )
+    );
+    await owner.step("LAUNCH_SCRIPT_MODE", () => chmod(broken, 0o755));
+    const [prepared] = tryPrepare(broken);
+    expect(JSON.parse(prepared!)).toEqual(
+      notPrepared({ code: "TRIAL_NOT_STARTED", protocol })
+    );
+  });
 });
 
 describe("runTree", () => {
