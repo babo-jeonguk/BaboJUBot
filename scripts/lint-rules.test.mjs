@@ -13,6 +13,7 @@ import {
   separatorTradeoffs,
   shortRuns,
 } from "./comment-cases.ts";
+import { NeedsTypeInformation } from "./eslint-test-rules.mjs";
 import { accessShapes } from "./lint-access-shapes.mjs";
 import { ruleLinter } from "./lint-rule-testing.mjs";
 
@@ -4364,4 +4365,37 @@ const untieredShapes = {
 for (const [shape, [code, expected]] of Object.entries(untieredShapes))
   test(`the old-entry rule judges ${shape}`, async () => {
     assert.deepEqual([...new Set(await untieredIds(code))].sort(), expected);
+  });
+
+// 형으로 판정하는 규칙은 형 정보 없이 돌면 판정하지 않고 통과시키는 대신 멈춘다. 자리는 그 규칙이 걸리는 디스크의 시험 파일이다.
+const typeJudgedRules = {
+  "tests/no-untiered-entry": untieredPlace,
+  "tests/no-dropped-handler-errors": "apps/web/e2e/home.spec.ts",
+  "tests/no-page-wide-locator": "apps/web/e2e/home.spec.ts",
+  "tests/no-one-shot-ui-read": "apps/web/e2e/home.spec.ts",
+  "tests/no-unmarked-later-await": "packages/db/src/client.test.ts",
+};
+
+for (const [rule, place] of Object.entries(typeJudgedRules))
+  test(`${rule} stops instead of passing when it has no type information`, async () => {
+    const eslint = new ESLint({
+      cwd: repository,
+      ruleFilter: ({ ruleId }) => ruleId === rule,
+      overrideConfig: [
+        { files: [place], rules: { [rule]: "error" } },
+        {
+          languageOptions: {
+            parserOptions: { projectService: false, project: null },
+          },
+        },
+      ],
+    });
+    await assert.rejects(
+      eslint.lintText("export const a = 1;\n", { filePath: place }),
+      (error) => {
+        assert.ok(error instanceof NeedsTypeInformation, String(error));
+        assert.equal(error.rule, rule);
+        return true;
+      }
+    );
   });
