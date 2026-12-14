@@ -11,13 +11,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { isAlias, isSeq, parse, parseDocument } from "yaml";
 import {
   childCommandMs,
   folderMakeMs,
   withOwner,
 } from "@babojubot/process/test-cleanup";
-import { ciStepMs, suiteSetupMs } from "@babojubot/process/test-tiers";
+import {
+  ciStepMs,
+  runnerTestMs,
+  suiteSetupMs,
+  vitestTeardownMs,
+} from "@babojubot/process/test-tiers";
 import { gateJobName, macosJobs } from "./ci-job-failures.mjs";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
@@ -1506,7 +1512,7 @@ function workspacePackages() {
 const reportFolderValue = "${{ github.workspace }}/test-reports";
 
 /**
- * Vitest 설정 파일이 실제로 남기는 보고서 이름(JSON 보고기가 없으면 undefined)과 준비 파일에 주는 값(`provide`).
+ * Vitest 설정 파일이 실제로 남기는 보고서 이름(JSON 보고기가 없으면 undefined)과 시한 셋, 준비 파일에 주는 값(`provide`).
  * 설정을 보고 폴더를 준 채 따로 띄운 Node로 가져와 읽으므로 주석에 남은 이름은 세지 않는다.
  */
 function configRead(config) {
@@ -1517,7 +1523,7 @@ function configRead(config) {
     [
       "--input-type=module",
       "-e",
-      "const { default: config } = await import(process.argv[1]); console.log(JSON.stringify({ reporters: config.test?.reporters ?? [], provided: config.test?.provide }));",
+      "const { default: config } = await import(process.argv[1]); const { reporters = [], testTimeout, hookTimeout, teardownTimeout, provide } = config.test ?? {}; console.log(JSON.stringify({ reporters, testTimeout, hookTimeout, teardownTimeout, provided: provide }));",
       pathToFileURL(path.resolve(root, config)).href,
     ],
     {
@@ -1531,15 +1537,45 @@ function configRead(config) {
       },
     }
   );
-  const { reporters, provided } = JSON.parse(read);
+  const { reporters, ...limits } = JSON.parse(read);
   const json = reporters.find(
     (reporter) => Array.isArray(reporter) && reporter[0] === "json"
   );
   return {
     report: json ? path.basename(json[1].outputFile, ".json") : undefined,
-    provided,
+    ...limits,
   };
 }
+
+/** @typedef {Omit<ReturnType<typeof configRead>, "report">} ConfigLimits */
+
+/**
+ * 스위트 정의에서 나온 Vitest 설정 값(`suiteTest`가 적는 것과 같은 티어 모듈 함수). 티어 없는 스위트의 시한은 그 스위트가 티어를 적는 PR이 맞춘다.
+ * @param {import("./test-suites.ts").VitestSuite} suite
+ * @returns {Partial<ConfigLimits>}
+ */
+function expectedConfig(suite) {
+  if (suite.tier === undefined) return { provided: { suiteSetupMs } };
+  const { name, tier, owner } = suite;
+  return {
+    testTimeout: runnerTestMs("quick"),
+    hookTimeout: runnerTestMs("quick"),
+    teardownTimeout: vitestTeardownMs(owner),
+    provided: { suiteSetupMs, testSuite: { name, tier, owner } },
+  };
+}
+
+/**
+ * 설정이 `suiteTest`를 펼친 뒤 값을 다시 적어 덮으면 그 값이 여기 걸린다.
+ * @param {import("./test-suites.ts").VitestSuite} suite
+ * @param {ConfigLimits} read
+ */
+const configMismatches = (suite, read) =>
+  Object.entries(expectedConfig(suite)).flatMap(([field, expected]) =>
+    isDeepStrictEqual(read[field], expected)
+      ? []
+      : [{ field, expected, actual: read[field] }]
+  );
 
 const conditionalFolder = (value) =>
   /^\$\{\{ (.+) && format\('\{0\}\/test-reports', github\.workspace\) \|\| '' \}\}$/.exec(
@@ -1746,7 +1782,7 @@ test("refuses a report folder given in a step's env", () => {
   ]);
 });
 
-test("runs every node:test suite through the counting runner and gives every Vitest config its suite's report and the tier module's setup limit", () => {
+test("runs every node:test suite through the counting runner and gives every Vitest config its suite's report and the limits its suite declares", () => {
   const commands = [
     ...Object.values(packageJson(".").scripts),
     ...Object.values(workflow.jobs).flatMap((job) =>
@@ -1772,12 +1808,63 @@ test("runs every node:test suite through the counting runner and gives every Vit
   );
   for (const suite of vitestSuites) {
     const config = `${suite.folder}/${suite.config}`;
-    assert.deepEqual(
-      configRead(config),
-      { report: suite.name, provided: { suiteSetupMs } },
-      config
-    );
+    const { report, ...limits } = configRead(config);
+    assert.equal(report, suite.name, config);
+    assert.deepEqual(configMismatches(suite, limits), [], config);
   }
+});
+
+/** @type {import("./test-suites.ts").VitestSuite} */
+const tieredConfigSuite = {
+  name: "sample",
+  runner: "vitest",
+  folder: "packages/sample",
+  config: "vitest.config.ts",
+  include: ["**/*.test.ts"],
+  tier: "process",
+  owner: { test: true, suite: false },
+};
+const {
+  tier: _tier,
+  owner: _owner,
+  ...untieredConfigSuite
+} = tieredConfigSuite;
+
+test("names each Vitest config value that differs from what its suite declares", () => {
+  const declared = /** @type {ConfigLimits} */ (
+    expectedConfig(tieredConfigSuite)
+  );
+  const { testSuite } = declared.provided;
+  const fieldsOf = (/** @type {object} */ suite, /** @type {object} */ read) =>
+    configMismatches(suite, read).map((each) => each.field);
+  assert.deepEqual(fieldsOf(tieredConfigSuite, declared), []);
+  for (const field of ["testTimeout", "hookTimeout", "teardownTimeout"])
+    assert.deepEqual(
+      fieldsOf(tieredConfigSuite, { ...declared, [field]: 60_000 }),
+      [field]
+    );
+  for (const provided of [
+    { suiteSetupMs },
+    { suiteSetupMs, testSuite: { ...testSuite, tier: "quick" } },
+    {
+      suiteSetupMs,
+      testSuite: { ...testSuite, owner: { test: true, suite: true } },
+    },
+  ])
+    assert.deepEqual(fieldsOf(tieredConfigSuite, { ...declared, provided }), [
+      "provided",
+    ]);
+  assert.deepEqual(
+    fieldsOf(untieredConfigSuite, { provided: { suiteSetupMs, testSuite } }),
+    ["provided"]
+  );
+  assert.deepEqual(
+    fieldsOf(untieredConfigSuite, {
+      testTimeout: 60_000,
+      provided: { suiteSetupMs },
+    }),
+    []
+  );
 });
 
 function packagesImportedBy(base, script, seen = new Set()) {
