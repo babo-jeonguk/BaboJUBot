@@ -5,6 +5,7 @@ import type { Readable, Writable, Duplex } from "node:stream";
 import { failureCode, settled } from "@babojubot/contracts";
 import { leaseEnvironment } from "./lease.ts";
 import { within } from "./within.ts";
+import type { SupervisorProblem } from "./supervisor.ts";
 
 /** 실행기 `protocol.rs`의 `PROTOCOL`과 같아야 한다. */
 export const supervisorProtocol = 5;
@@ -25,8 +26,23 @@ export type TreeLaunch = {
   stdio: TreeStdio;
 };
 
+/** 실행기가 어긴 약속. `reason` 문구와 함께 남는다. */
+export type ProtocolBreak =
+  | { code: "OTHER_PROTOCOL"; protocol: number }
+  | { code: "NO_START" } // 첫 메시지에 시작 시각 칸이 없다
+  | { code: "MALFORMED"; malformed: MalformedCode }
+  | { code: "UNDECODABLE" } // 메시지가 UTF-8이 아니다
+  | { code: "OUT_OF_PHASE"; phase: string; message: string };
+
+/** `protocol`은 실행기가 약속을 어겨 시작하지 못했을 때만 있다. */
 export type TreeStart =
-  { kind: "running" } | { kind: "failed"; reason: string; error?: unknown };
+  | { kind: "running" }
+  | {
+      kind: "failed";
+      reason: string;
+      error?: unknown;
+      protocol?: ProtocolBreak;
+    };
 
 export type TreeExit = { code: number | null; signal: NodeJS.Signals | null };
 
@@ -59,6 +75,8 @@ export class TreeStopFailure extends Error {
   declare readonly leftReason?: LeftReason;
   declare readonly unchecked?: readonly number[];
   declare readonly protocolFailure?: string;
+  declare readonly protocolBreak?: ProtocolBreak;
+  declare readonly supervisorProblem?: SupervisorProblem;
   declare readonly controlFailure?: string;
   declare readonly supervisorExit?: TreeExit;
   constructor(
@@ -69,6 +87,8 @@ export class TreeStopFailure extends Error {
       leftReason?: LeftReason;
       unchecked?: readonly number[];
       protocolFailure?: string;
+      protocolBreak?: ProtocolBreak;
+      supervisorProblem?: SupervisorProblem;
       controlFailure?: string;
       supervisorExit?: TreeExit;
     } = {},
@@ -432,6 +452,7 @@ export function superviseTree(
   let supervisorExit: TreeExit | undefined;
   let controlFailure: string | undefined;
   let protocolFailure: string | undefined;
+  let protocolBreak: ProtocolBreak | undefined;
   const supervisorGone = Promise.all([
     new Promise<void>((resolve) => {
       if (control) control.once("close", () => resolve());
@@ -465,10 +486,11 @@ export function superviseTree(
     }
   };
   /** 약속을 어긴 실행기는 믿지 않는다. 그 끝은 stop()이 확인한다. */
-  const breakProtocol = (reason: string) => {
+  const breakProtocol = (broke: ProtocolBreak, reason: string) => {
     protocolFailure ??= reason;
+    protocolBreak ??= broke;
     phase = "done";
-    reportStart({ kind: "failed", reason });
+    reportStart({ kind: "failed", reason, protocol: broke });
     reportEnd(undefined);
     child.kill("SIGKILL");
     control?.destroy();
@@ -485,6 +507,7 @@ export function superviseTree(
       const old = unframedHello.exec(text);
       if (old) {
         breakProtocol(
+          { code: "OTHER_PROTOCOL", protocol: Number(old[1]) },
           `the supervisor speaks protocol ${old[1]}, this server needs ${supervisorProtocol}; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
         );
         return;
@@ -501,7 +524,11 @@ export function superviseTree(
     try {
       messages = reader.push(chunk);
     } catch (error) {
+      // 읽기는 제 거절과 UTF-8 해독의 실패만 던진다.
       breakProtocol(
+        error instanceof ControlMessageMalformed
+          ? { code: "MALFORMED", malformed: error.code }
+          : { code: "UNDECODABLE" },
         `the supervisor broke the protocol: ${error instanceof Error ? error.message : String(error)}`
       );
       return;
@@ -513,6 +540,7 @@ export function superviseTree(
         message === undefined ? undefined : nextPhase(phase, message.kind);
       if (message === undefined || next === undefined) {
         breakProtocol(
+          { code: "OUT_OF_PHASE", phase, message: text },
           `the supervisor broke the protocol: ${JSON.stringify(text)} is not allowed after phase ${phase}`
         );
         return;
@@ -522,6 +550,7 @@ export function superviseTree(
         case "hello": {
           if (message.protocol !== supervisorProtocol) {
             breakProtocol(
+              { code: "OTHER_PROTOCOL", protocol: message.protocol },
               `the supervisor speaks protocol ${message.protocol}, this server needs ${supervisorProtocol}; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
             );
             return;
@@ -529,6 +558,7 @@ export function superviseTree(
           // 시작 시각을 알리지 않는 실행기를 쓰면 기록이 시작 시각 없이 남아 복구가 그 프로세스를 확인하지 못한다.
           if (message.withoutStart) {
             breakProtocol(
+              { code: "NO_START" },
               `the supervisor does not report its start, which this server records; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
             );
             return;
@@ -621,7 +651,7 @@ export function superviseTree(
       throw new TreeStopFailure(
         "TREE_END_UNCONFIRMED",
         `the supervisor ended without confirming that its programs ended${protocolFailure ? ` (${protocolFailure})` : ""}${controlFailure ? ` (control channel: ${controlFailure})` : ""}`,
-        { protocolFailure, controlFailure }
+        { protocolFailure, protocolBreak, controlFailure }
       );
     if (answer !== "ended")
       throw new TreeStopFailure(

@@ -10,7 +10,12 @@ import {
 } from "./supervised.ts";
 import { ForeignMarker } from "./lease.ts";
 import { within } from "./within.ts";
-import { supervisorLaunch, supervisorProblem } from "./supervisor.ts";
+import {
+  supervisorLaunch,
+  supervisorUnavailable,
+  type SupervisorProblem,
+  type SupervisorUnavailable,
+} from "./supervisor.ts";
 
 export { prepareSupervisor } from "./supervisor.ts";
 export type {
@@ -21,21 +26,40 @@ export type {
   TreeStdio,
 } from "./supervised.ts";
 
+/** 거절의 구조. `reason`은 문구에 그대로 들어가는 원인이다. */
+export type TreeLaunchRefusal =
+  | {
+      code: "SUPERVISOR_UNAVAILABLE";
+      problem: SupervisorProblem;
+      reason: string;
+    }
+  | { code: "FOREIGN_MARKER"; variable: string; reason: string };
+
+const refusalMessage = (detail: TreeLaunchRefusal) =>
+  detail.code === "SUPERVISOR_UNAVAILABLE"
+    ? `감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다. 이유: ${detail.reason}`
+    : `실행 시도의 표식이 이 제품이 만든 모양이 아니라 프로그램을 시작하지 않았습니다. 이유: ${detail.reason}`;
+
 /** 문구가 실행 시도의 실패 원인으로 그대로 보인다(서버 dispatcher). */
 export class TreeLaunchRefused extends Error {
-  override name = "TreeLaunchRefused";
+  override readonly name = "TreeLaunchRefused";
+  readonly code: TreeLaunchRefusal["code"];
+  readonly detail: TreeLaunchRefusal;
+  constructor(detail: TreeLaunchRefusal, options?: ErrorOptions) {
+    super(refusalMessage(detail), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
 }
 
 /** 띄우기 전에 다른 자원(격리 실행의 중계)을 여는 쪽이 먼저 부른다. */
 export function requireSupervisor() {
-  const problem = supervisorProblem();
-  if (problem !== undefined) throw refusedFor(problem);
+  const unavailable = supervisorUnavailable();
+  if (unavailable !== undefined) throw refusedFor(unavailable);
 }
 
-const refusedFor = (problem: string) =>
-  new TreeLaunchRefused(
-    `감독 실행기를 준비하지 못해 프로그램을 시작하지 않았습니다. 이유: ${problem}`
-  );
+const refusedFor = ({ reason, problem }: SupervisorUnavailable) =>
+  new TreeLaunchRefused({ code: "SUPERVISOR_UNAVAILABLE", problem, reason });
 
 function missingProgram(options: TreeLaunch, lease: string): LaunchedTree {
   const error = startError(options, "ENOENT");
@@ -72,13 +96,18 @@ export function launchTree(options: TreeLaunch): LaunchedTree {
     cwd: options.cwd,
   });
   if (supervised.kind === "not-found") return missingProgram(options, lease);
-  if (supervised.kind === "unavailable") throw refusedFor(supervised.reason);
+  if (supervised.kind === "unavailable") throw refusedFor(supervised);
   try {
     return superviseTree(supervised.launch, options, lease).tree;
   } catch (error) {
     if (error instanceof ForeignMarker)
       throw new TreeLaunchRefused(
-        `실행 시도의 표식이 이 제품이 만든 모양이 아니라 프로그램을 시작하지 않았습니다. 이유: ${error.message}`
+        {
+          code: "FOREIGN_MARKER",
+          variable: error.variable,
+          reason: error.message,
+        },
+        { cause: error }
       );
     throw error;
   }

@@ -9,7 +9,9 @@ import {
   supervisorStopLimitMs,
   TreeStopFailure,
   windowsLaunch,
+  type ProtocolBreak,
   type SupervisorCommand,
+  type TreeExit,
 } from "./supervised.ts";
 
 export { supervisorProtocol } from "./supervised.ts";
@@ -38,20 +40,45 @@ function builtFile() {
   );
 }
 
+/** 감독 실행기를 쓸 수 없는 까닭. 사람이 읽는 `reason`과 함께 다닌다. */
+export type SupervisorProblem =
+  | { code: "NOT_PREPARED" }
+  | { code: "NO_BUILD"; platform: string; arch: string }
+  | { code: "NOT_FOUND"; file: string }
+  | { code: "PREPARE_THREW" }
+  | { code: "TRIAL_NOT_STARTED"; protocol?: ProtocolBreak }
+  | { code: "TRIAL_EXIT"; exit: TreeExit }
+  | { code: "TRIAL_THREW" }
+  | { code: "TRIAL_TIMEOUT"; limitMs: number; endConfirmed: boolean };
+export type SupervisorUnavailable = {
+  reason: string;
+  problem: SupervisorProblem;
+};
+
 export type Supervisor =
-  { ok: true; file: string } | { ok: false; reason: string };
+  { ok: true; file: string } | ({ ok: false } & SupervisorUnavailable);
 let supervisor: Supervisor | undefined;
 
 export type SupervisorLaunch =
   | { kind: "launch"; launch: SupervisorCommand }
-  | { kind: "unavailable"; reason: string }
+  | ({ kind: "unavailable" } & SupervisorUnavailable)
   /** Windows에서 프로그램을 찾지 못했다(cross-spawn처럼 ENOENT 시작 실패로 알린다). */
   | { kind: "not-found" };
 
-export function supervisorProblem() {
-  if (!supervisor)
-    return "the supervisor was not prepared in this process (prepareSupervisor)";
-  return supervisor.ok ? undefined : supervisor.reason;
+function unavailableOf(
+  prepared: Extract<Supervisor, { ok: false }> | undefined
+): SupervisorUnavailable {
+  return prepared
+    ? { reason: prepared.reason, problem: prepared.problem }
+    : {
+        reason:
+          "the supervisor was not prepared in this process (prepareSupervisor)",
+        problem: { code: "NOT_PREPARED" },
+      };
+}
+
+export function supervisorUnavailable() {
+  return supervisor?.ok ? undefined : unavailableOf(supervisor);
 }
 
 export const cleanupAnswerMs = stopGraceMs + supervisorStopLimitMs;
@@ -70,11 +97,14 @@ export async function cleanThroughSupervisor({
       "MARKER_CLEANUP_UNSUPPORTED",
       "Windows has no marker cleanup; the job object ends a run's tree"
     );
-  if (!supervisor?.ok)
+  if (!supervisor?.ok) {
+    const { reason, problem } = unavailableOf(supervisor);
     throw new TreeStopFailure(
       "SUPERVISOR_UNAVAILABLE",
-      `the supervisor cannot clean up: ${supervisorProblem()}`
+      `the supervisor cannot clean up: ${reason}`,
+      { supervisorProblem: problem }
     );
+  }
   const { answered } = superviseTree(
     { file: supervisor.file, args: [], options: {} },
     {
@@ -101,7 +131,7 @@ export function supervisorLaunch(
     : undefined;
   if (windows() && !resolved) return { kind: "not-found" };
   if (!supervisor?.ok)
-    return { kind: "unavailable", reason: supervisorProblem() ?? "unknown" };
+    return { kind: "unavailable", ...unavailableOf(supervisor) };
   return {
     kind: "launch",
     launch: resolved
@@ -142,7 +172,14 @@ async function trial(file: string): Promise<Supervisor> {
     const start = await tree.started;
     if (start.kind === "failed") {
       await tree.stop();
-      return { ok: false, reason: start.reason };
+      return {
+        ok: false,
+        reason: start.reason,
+        problem: {
+          code: "TRIAL_NOT_STARTED",
+          ...(start.protocol && { protocol: start.protocol }),
+        },
+      };
     }
     const exit = await tree.exited;
     if (exit.code !== 7) {
@@ -150,6 +187,7 @@ async function trial(file: string): Promise<Supervisor> {
       return {
         ok: false,
         reason: `the supervisor's trial program ended with ${exit.signal ?? `code ${exit.code}`}, not code 7`,
+        problem: { code: "TRIAL_EXIT", exit },
       };
     }
     await tree.stop({ graceMs: 0 });
@@ -158,9 +196,10 @@ async function trial(file: string): Promise<Supervisor> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      run().catch((error: unknown) => ({
-        ok: false as const,
+      run().catch((error: unknown): Supervisor => ({
+        ok: false,
         reason: `the supervisor's trial did not end as it should: ${error instanceof Error ? error.message : String(error)}`,
+        problem: { code: "TRIAL_THREW" },
       })),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, trialLimitMs);
@@ -176,6 +215,11 @@ async function trial(file: string): Promise<Supervisor> {
               ? "the supervisor was ended"
               : `and the supervisor's end could not be confirmed: ${unconfirmed instanceof Error ? unconfirmed.message : String(unconfirmed)}`
           }`,
+          problem: {
+            code: "TRIAL_TIMEOUT",
+            limitMs: trialLimitMs,
+            endConfirmed: unconfirmed === undefined,
+          },
         };
       }),
     ]);
@@ -194,17 +238,24 @@ export async function prepareSupervisor(
         ? {
             ok: false,
             reason: `this system (${process.platform} ${process.arch}) has no supervisor build`,
+            problem: {
+              code: "NO_BUILD",
+              platform: process.platform,
+              arch: process.arch,
+            },
           }
         : !existsSync(file)
           ? {
               ok: false,
               reason: `the supervisor program was not found at ${file}; build it with "pnpm --filter @babojubot/process run build"`,
+              problem: { code: "NOT_FOUND", file },
             }
           : await trial(file);
   } catch (error) {
     supervisor = {
       ok: false,
       reason: `the supervisor could not be prepared: ${error instanceof Error ? error.message : String(error)}`,
+      problem: { code: "PREPARE_THREW" },
     };
   }
   if (!supervisor.ok)

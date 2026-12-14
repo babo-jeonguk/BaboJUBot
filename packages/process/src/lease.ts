@@ -47,7 +47,14 @@ const markerForm =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export class ForeignMarker extends Error {
-  override name = "ForeignMarker";
+  override readonly name = "ForeignMarker";
+  readonly variable: string;
+  constructor(variable: string) {
+    super(
+      `the inherited run marker ${variable} is not in the form this product writes`
+    );
+    this.variable = variable;
+  }
 }
 
 export function leaseEnvironment(
@@ -62,9 +69,7 @@ export function leaseEnvironment(
       : []
   );
   for (const [name] of leases.filter(([, value]) => !markerForm.test(value)))
-    throw new ForeignMarker(
-      `the inherited run marker ${name} is not in the form this product writes`
-    );
+    throw new ForeignMarker(name);
   const rest = Object.fromEntries(
     Object.entries(full).filter(([name]) => !leaseNamePattern.test(name))
   );
