@@ -4,6 +4,7 @@ import { failureOf } from "./failure-of-support.ts";
 import {
   ControlMessageMalformed,
   encodeMessage,
+  leftReasons,
   MessageReader,
   nextPhase,
   readSupervisorLine,
@@ -29,6 +30,7 @@ const vectorShape: Shape = {
   bad: (fields) => fields === 2,
   hello: (fields) => fields === 2,
   "old-hello": (fields) => fields === 1,
+  left: (fields) => fields === 2,
 };
 const transitionShape: Shape = {
   transition: (fields) => fields === 3,
@@ -53,11 +55,16 @@ const offShape = (rows: string[][], shape: Shape) => ({
 // 위 모양 확인이 빠진 종류와 모양 밖의 줄을 실제로 짚는지 본다(Rust 시험도 같은 사례를 본다).
 it("finds a kind with no rows and rows of an unknown kind or shape", () => {
   expect(
-    offShape(parse("ok - 303a2c\nhello - 00\nold-hello 00"), vectorShape)
+    offShape(
+      parse("ok - 303a2c\nhello - 00\nold-hello 00\nleft X 00"),
+      vectorShape
+    )
   ).toEqual({ rows: [], emptyKinds: ["bad"] });
   expect(
     offShape(
-      parse("ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00"),
+      parse(
+        "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nleft X 00"
+      ),
       vectorShape
     )
   ).toEqual({ rows: ["bda 00", "hello 00"], emptyKinds: [] });
@@ -122,6 +129,41 @@ describe("control channel framing", () => {
       });
     });
   }
+
+  // 끄기의 답 `left`: 이유 코드는 두 쪽이 이 벡터로 맞춘다.
+  const leftRows = vectors.filter(([kind]) => kind === "left");
+  for (const [, reason, line] of leftRows) {
+    const text = bytes(line!).toString("utf8");
+    it(`reads the stop's answer ${JSON.stringify(text)}`, () => {
+      expect(readSupervisorLine(text)).toMatchObject({
+        kind: "left",
+        reason,
+        detail: text.slice(text.indexOf(": ") + 2),
+      });
+    });
+  }
+  it("knows every reason the supervisor writes, and only those", () => {
+    expect(new Set(leftRows.map(([, reason]) => reason))).toEqual(
+      new Set(leftReasons)
+    );
+  });
+  it("reads the programs that could not be checked", () => {
+    expect(readSupervisorLine("left UNCHECKED 41,52: 2 (x)")).toEqual({
+      kind: "left",
+      reason: "UNCHECKED",
+      unchecked: [41, 52],
+      detail: "2 (x)",
+    });
+  });
+  // 모르는 이유·모양의 답은 읽지 않는다: 읽지 못한 메시지는 규약 위반이다.
+  it.each([
+    "left: 1 (x)",
+    "left SOMETHING_NEW: 1 (x)",
+    "left UNCHECKED: 1 (x)",
+    "left TREE_NOT_ENDED 41: 1 (x)",
+  ])("refuses the stop's answer %j", (line) => {
+    expect(readSupervisorLine(line)).toBeUndefined();
+  });
 
   it("reads several messages that arrive together", () => {
     const together = Buffer.concat([

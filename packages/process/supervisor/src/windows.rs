@@ -726,7 +726,7 @@ pub fn run() -> i32 {
 #[cfg(test)]
 mod stop_tests {
     use super::{JobReach, end_job};
-    use crate::protocol::StopResult;
+    use crate::protocol::{LeftReason, StopResult};
     use std::cell::Cell;
     use std::time::Duration;
 
@@ -791,11 +791,13 @@ mod stop_tests {
     fn a_job_that_does_not_empty_after_a_failed_end_names_both() {
         let job = Fake::new(false, usize::MAX, 0);
         let left = stop(&job).expect_err("the job still runs");
+        assert_eq!(left.reason, LeftReason::JobNotEmptied);
         assert!(
-            left.starts_with("1 (the job object did not empty; "),
-            "{left}"
+            left.what.starts_with("1 (the job object did not empty; "),
+            "{}",
+            left.what
         );
-        assert!(left.contains("could not be ended"), "{left}");
+        assert!(left.what.contains("could not be ended"), "{}", left.what);
         assert!(!job.waited_for_program.get());
     }
 
@@ -810,9 +812,12 @@ mod stop_tests {
     fn reads_that_keep_failing_leave_the_end_unknown() {
         let job = Fake::new(true, 0, usize::MAX);
         let left = stop(&job).expect_err("the end could not be read");
+        assert_eq!(left.reason, LeftReason::Uncounted);
         assert!(
-            left.starts_with("unknown (the job object could not be read"),
-            "{left}"
+            left.what
+                .starts_with("unknown (the job object could not be read"),
+            "{}",
+            left.what
         );
     }
 }
@@ -820,6 +825,7 @@ mod stop_tests {
 #[cfg(test)]
 mod recorded_tests {
     use super::{RecordedReach, end_recorded};
+    use crate::protocol::LeftReason;
     use std::cell::Cell;
     use std::time::Duration;
 
@@ -875,9 +881,11 @@ mod recorded_tests {
     fn a_recorded_process_that_does_not_end_is_reported() {
         let stuck = fake(1_000, false);
         let left = end_recorded(&stuck, 1_000, Duration::ZERO).expect_err("it still runs");
+        assert_eq!(left.reason, LeftReason::RecordedNotEnded);
         assert!(
-            left.starts_with("1 (the recorded process did not end"),
-            "{left}"
+            left.what.starts_with("1 (the recorded process did not end"),
+            "{}",
+            left.what
         );
     }
 }

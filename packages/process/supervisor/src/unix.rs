@@ -927,6 +927,7 @@ mod tests {
 mod stop_tests {
     use super::{Reach, end_tree};
     use crate::marked::{Found, Holder};
+    use crate::protocol::{LeftReason, StopResult};
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
     use std::time::Duration;
@@ -1033,7 +1034,7 @@ mod stop_tests {
         }
     }
 
-    fn stop(tree: &Fake) -> Result<(), String> {
+    fn stop(tree: &Fake) -> StopResult {
         end_tree(tree, Duration::ZERO, Duration::from_millis(200))
     }
 
@@ -1044,8 +1045,13 @@ mod stop_tests {
         assert!(tree.got(12, libc::SIGTERM));
         assert!(tree.got(12, libc::SIGKILL));
         let left = result.expect_err("orphan 11 still runs");
-        assert!(left.starts_with("1 ("), "{left}");
-        assert!(left.contains("11 could not be signalled"), "{left}");
+        assert_eq!(left.reason, LeftReason::TreeNotEnded);
+        assert!(left.what.starts_with("1 ("), "{}", left.what);
+        assert!(
+            left.what.contains("11 could not be signalled"),
+            "{}",
+            left.what
+        );
     }
 
     #[test]
@@ -1055,8 +1061,13 @@ mod stop_tests {
         assert!(tree.got(12, libc::SIGTERM));
         assert!(tree.got(12, libc::SIGKILL));
         let left = result.expect_err("the group still runs");
-        assert!(left.starts_with("1 ("), "{left}");
-        assert!(left.contains("0 could not be signalled"), "{left}");
+        assert_eq!(left.reason, LeftReason::TreeNotEnded);
+        assert!(left.what.starts_with("1 ("), "{}", left.what);
+        assert!(
+            left.what.contains("0 could not be signalled"),
+            "{}",
+            left.what
+        );
     }
 
     #[test]
@@ -1093,8 +1104,13 @@ mod stop_tests {
         let left = stop(&tree).expect_err("program 31 still runs");
         assert!(tree.got(0, libc::SIGKILL));
         assert!(tree.got(12, libc::SIGKILL));
-        assert!(left.starts_with("1 ("), "{left}");
-        assert!(left.contains("31 could not be signalled"), "{left}");
+        assert_eq!(left.reason, LeftReason::MarkedNotEnded);
+        assert!(left.what.starts_with("1 ("), "{}", left.what);
+        assert!(
+            left.what.contains("31 could not be signalled"),
+            "{}",
+            left.what
+        );
     }
 
     #[test]
@@ -1103,11 +1119,8 @@ mod stop_tests {
         tree.unverified = vec![41];
         let left = stop(&tree).expect_err("program 41 could not be checked");
         assert!(tree.sent.borrow().iter().all(|&(target, _)| target != 41));
-        assert!(left.starts_with("1 ("), "{left}");
-        assert!(
-            left.contains("could not be checked") && left.contains("41"),
-            "{left}"
-        );
+        assert_eq!(left.reason, LeftReason::Unchecked(vec![41]));
+        assert!(left.what.starts_with("1 ("), "{}", left.what);
     }
 
     #[test]

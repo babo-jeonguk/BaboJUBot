@@ -131,7 +131,7 @@ async function heldProgram(label: string, body = keep) {
 const stubbornSupervisor = (
   linger: number,
   {
-    reply = "left: 1 (the process group did not end)",
+    reply = "left TREE_NOT_ENDED: 1 (the process group did not end)",
     code = 1,
   }: { reply?: string; code?: number } = {}
 ) => `
@@ -290,6 +290,7 @@ describe.skipIf(process.platform === "win32")(
         failureOf(TreeStopFailure, {
           code: "TREE_LEFT",
           left: "1 (the process group did not end)",
+          leftReason: "TREE_NOT_ENDED",
         })
       );
       expect(lifelines.open(moved.name)).toBe(true);
@@ -332,6 +333,7 @@ describe.skipIf(process.platform === "win32")(
         failureOf(TreeStopFailure, {
           code: "TREE_LEFT",
           left: "1 (the process group did not end)",
+          leftReason: "TREE_NOT_ENDED",
         })
       );
       expect(fault.replaced).toEqual([command]);
@@ -401,6 +403,7 @@ describe.skipIf(process.platform === "win32")(
         failureOf(TreeStopFailure, {
           code: "TREE_LEFT",
           left: "1 (the process group did not end)",
+          leftReason: "TREE_NOT_ENDED",
         })
       );
       expect(
@@ -460,6 +463,7 @@ describe.skipIf(process.platform === "win32")(
         failureOf(TreeStopFailure, {
           code: "TREE_LEFT",
           left: "1 (the process group did not end)",
+          leftReason: "TREE_NOT_ENDED",
         })
       );
       expect(fault.replaced).toEqual([command]);

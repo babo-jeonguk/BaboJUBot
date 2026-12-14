@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { leaseVariable, processStartTicks } from "./lease.ts";
 import { exited, readyLine } from "./process-test-support.ts";
+import { failureOf } from "./failure-of-support.ts";
+import { TreeStopFailure } from "./supervised.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
 import {
   commandFailure,
@@ -74,12 +76,14 @@ describe.runIf(process.platform === "linux")(
         ),
         "LEASE_HIDDEN_CLEAN"
       );
-      expect(refused).toBeInstanceOf(Error);
-      expect(refused).toMatchObject({
-        message: expect.stringMatching(
-          new RegExp(`could not be checked.*\\b${pid}\\b`)
-        ),
-      });
+      // 같은 사용자의 다른 프로그램도 함께 확인되지 못할 수 있다.
+      expect(refused).toEqual(
+        failureOf(TreeStopFailure, {
+          code: "TREE_LEFT",
+          leftReason: "UNCHECKED",
+          unchecked: expect.arrayContaining([pid]),
+        })
+      );
       expect(exited(pid)).toBe(false);
       // 실행 시도보다 먼저 있던 프로그램은 그 자손일 수 없다.
       await owner.step("LEASE_HIDDEN_CLEAN", () =>

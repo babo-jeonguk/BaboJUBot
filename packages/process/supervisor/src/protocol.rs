@@ -384,6 +384,7 @@ mod tests {
         ("bad", |fields| fields == 2),
         ("hello", |fields| fields == 2),
         ("old-hello", |fields| fields == 1),
+        ("left", |fields| fields == 2),
     ];
 
     const TRANSITIONS: &Shape = &[
@@ -425,12 +426,15 @@ mod tests {
     #[test]
     fn the_shape_check_finds_a_kind_without_rows_and_rows_of_another_shape() {
         assert_eq!(
-            off_shape(&rows("ok - 303a2c\nhello - 00\nold-hello 00"), VECTORS),
+            off_shape(
+                &rows("ok - 303a2c\nhello - 00\nold-hello 00\nleft X 00"),
+                VECTORS
+            ),
             (vec![], vec!["bad"])
         );
         assert_eq!(
             off_shape(
-                &rows("ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00"),
+                &rows("ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nleft X 00"),
                 VECTORS
             ),
             (vec!["bda 00".to_owned(), "hello 00".to_owned()], vec![])
@@ -455,6 +459,41 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    /// Every reason, so the shared vectors can be checked to name each one.
+    fn every_left_reason() -> Vec<LeftReason> {
+        use LeftReason::*;
+        let all = vec![
+            TreeNotEnded,
+            Uncounted,
+            Unchecked(vec![41, 52]),
+            MarkedNotEnded,
+            ProgramNotEnded,
+            ProgramEndUnread,
+            JobNotEmptied,
+            RecordedNotEnded,
+        ];
+        // A new reason does not compile here until it is listed above.
+        for reason in &all {
+            match reason {
+                TreeNotEnded | Uncounted | Unchecked(_) | MarkedNotEnded | ProgramNotEnded
+                | ProgramEndUnread | JobNotEmptied | RecordedNotEnded => {}
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn every_left_reason_has_a_shared_vector() {
+        let shared: Vec<&str> = shaped_rows(include_str!("../protocol-vectors.txt"), VECTORS)
+            .into_iter()
+            .filter(|row| row[0] == "left")
+            .map(|row| row[1])
+            .collect();
+        for reason in every_left_reason() {
+            assert!(shared.contains(&reason.code()), "{}", reason.code());
+        }
     }
 
     #[test]
@@ -489,6 +528,19 @@ mod tests {
                     let line = String::from_utf8(bytes(row[1])).unwrap();
                     assert_ne!(hello(None), line);
                     assert_ne!(hello(Some(1)), line);
+                }
+                "left" => {
+                    let line = String::from_utf8(bytes(row[2])).unwrap();
+                    let (_, what) = line.split_once(": ").unwrap();
+                    let reason = every_left_reason()
+                        .into_iter()
+                        .find(|reason| reason.code() == row[1])
+                        .unwrap_or_else(|| panic!("no reason {}", row[1]));
+                    let left = Leftover {
+                        reason,
+                        what: what.to_owned(),
+                    };
+                    assert_eq!(end_message(&Err(left)), line);
                 }
                 other => unreachable!("shaped_rows refuses the kind {other}"),
             }
@@ -632,7 +684,17 @@ mod tests {
             ),
             (
                 "the stop leaves programs",
-                events(0, None, (None, Err("1 (left)".to_owned()))),
+                events(
+                    0,
+                    None,
+                    (
+                        None,
+                        Err(Leftover {
+                            reason: LeftReason::TreeNotEnded,
+                            what: "1 (left)".to_owned(),
+                        }),
+                    ),
+                ),
             ),
             (
                 "the stop ends the tree but cannot read the program's end",
