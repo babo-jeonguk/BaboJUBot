@@ -154,11 +154,11 @@ export type CleanupTiming = {
     entry: OwnerEntry,
     run: (deadline: AnyDeadline) => Promise<T>
   ) => Promise<T>;
-  /** 한 획득이 넘긴 폴더들을 지우는 단계들. 정리는 획득을 늦게 얻은 것부터 부른다. */
-  folderSteps: (
+  /** 한 획득이 넘긴 폴더들을 지우고 지우지 못한 폴더마다 실패 하나를 돌려준다. 정리는 획득을 늦게 얻은 것부터 부른다. */
+  removeFolders: (
     entry: OwnerEntry,
     folders: readonly unknown[]
-  ) => (() => Promise<void>)[];
+  ) => Promise<unknown[]>;
 };
 
 export type CleanupKind = "release" | "judgement" | "release after the end";
@@ -409,12 +409,6 @@ export function ownerCore(
     const unconfirmedFailures = confirmations.flatMap((confirmation) =>
       confirmation.confirmed ? [] : [confirmation.failure]
     );
-    const unconfirmed = unconfirmedFailures.length
-      ? combinedFailure(
-          unconfirmedFailures,
-          "test resources being acquired did not end"
-        )
-      : undefined;
     // 회차가 멈춘 획득이 그 사유로 거절한 것은 정상 끝이다.
     const reported = (failure: unknown) => failure !== ending.cancelReason;
     // 기다림이 끝났다고 부른 쪽이 결과를 받은 것은 아니라서 `received` 표시가 없는 거절은 모두 알린다(두 번 보여도 잃지 않는 쪽).
@@ -487,7 +481,7 @@ export function ownerCore(
     ]);
     const failures = [
       ...endFailures,
-      ...(unconfirmed === undefined ? [] : [unconfirmed]),
+      ...unconfirmedFailures,
       ...failedAcquisitions,
       ...ordered,
       ...beside.flatMap((result) =>
@@ -496,8 +490,8 @@ export function ownerCore(
       ...(await attemptEach(judgements)),
     ];
     if (failures.length) return failures;
-    return attemptEach([
-      ...taken
+    const afterEnd = await attemptEach(
+      taken
         .flatMap(({ entry, value }) => {
           const { release } = entry;
           if (typeof release !== "object" || !("whenEnded" in release))
@@ -509,17 +503,20 @@ export function ownerCore(
               ),
           ];
         })
-        .reverse(),
-      // 폴더도 정리 계획과 같은 차례(늦게 얻은 것부터)로 지운다.
-      ...[...taken].reverse().flatMap(({ entry, value }) => {
-        const { release } = entry;
-        if (release === "remove folder")
-          return timing.folderSteps(entry, [value]);
-        if (typeof release === "object" && "removeFolders" in release)
-          return timing.folderSteps(entry, release.removeFolders(value));
-        return [];
-      }),
-    ]);
+        .reverse()
+    );
+    // 폴더도 정리 계획과 같은 차례(늦게 얻은 것부터)로 지운다. 실패는 묶지 않고 폴더마다 회차의 실패 하나로 둔다.
+    const unremoved: unknown[] = [];
+    for (const { entry, value } of [...taken].reverse()) {
+      const { release } = entry;
+      if (release === "remove folder")
+        unremoved.push(...(await timing.removeFolders(entry, [value])));
+      else if (typeof release === "object" && "removeFolders" in release)
+        unremoved.push(
+          ...(await timing.removeFolders(entry, release.removeFolders(value)))
+        );
+    }
+    return [...afterEnd, ...unremoved];
   }
   return {
     acquire,
@@ -620,14 +617,16 @@ export function resourceOwner(
             deadlinePassed(kind, entry.what, entry.releaseMs, waiting),
           lateFailure,
         }),
-      folderSteps: (entry, folders) =>
-        folders.map((folder) => async () => {
-          await removeFolderWithin(folderPath(folder, entry.what), {
-            retries,
-            retryDelayMs,
-            removeTimeoutMs,
-          });
-        }),
+      removeFolders: (entry, folders) =>
+        attemptEach(
+          folders.map((folder) => async () => {
+            await removeFolderWithin(folderPath(folder, entry.what), {
+              retries,
+              retryDelayMs,
+              removeTimeoutMs,
+            });
+          })
+        ),
     },
     realMonotonicClock,
     lateFailure

@@ -54,14 +54,14 @@ export function roundRecord(
   { budget, failures }: RoundEnd,
   refusals: readonly unknown[]
 ): RoundRecord | undefined {
-  const all = [...refusals, ...failures];
-  if (budget === undefined && all.length === 0) return undefined;
+  const identifiedFailures = [...refusals, ...failures].map(identified);
+  if (budget === undefined && identifiedFailures.length === 0) return undefined;
   return {
     tier,
     runnerMs,
     ...(budget === undefined
       ? {}
       : { budget: { ms: budget.ms, stages: stagesOf(budget) } }),
-    failures: all.map(identified),
+    failures: identifiedFailures,
   };
 }

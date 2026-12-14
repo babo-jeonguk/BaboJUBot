@@ -220,9 +220,9 @@ export function tieredRoundsOn(
   const timing: CleanupTiming = {
     admit: (entry, owning) => {
       liveBody(owning);
-      duration("cap", entry.startMs);
-      duration("releaseCap", entry.releaseMs);
-      if (entry.cancellable) duration("endMs", entry.confirmMs);
+      refuseNonDuration("cap", entry.startMs);
+      refuseNonDuration("releaseCap", entry.releaseMs);
+      if (entry.cancellable) refuseNonDuration("endMs", entry.confirmMs);
       if (!entry.cancellable && entry.startMs > stageTierMs.boot)
         throw new TestResourceMisuse({
           code: "UNCANCELLABLE_CAP",
@@ -276,39 +276,35 @@ export function tieredRoundsOn(
       );
     },
     // 한 획득이 넘긴 폴더들은 서로 기대지 않아 함께 지운다: 정리 시한에는 폴더 지우기 하나로 센다.
-    folderSteps: (entry, folders) => [
-      async () => {
-        const removed = await Promise.allSettled(
-          folders.map(async (named) => {
-            const folder = folderPath(named, entry.what);
-            await staged(
-              "folder removal",
-              entry,
-              {
-                stage: "FOLDER_REMOVE",
-                ms: folderRemoveMs,
-                expired: (waiting) =>
-                  new StageTimeout({
-                    budget: "stage",
-                    stage: "FOLDER_REMOVE",
-                    subject: { folder },
-                    ms: folderRemoveMs,
-                    what: entry.what,
-                    waiting,
-                    inProgress: inProgress(entry.owning),
-                  }),
-              },
-              () => remove(folder)
-            );
-          })
-        );
-        const failures = removed.flatMap((result): unknown[] =>
-          result.status === "rejected" ? [result.reason] : []
-        );
-        if (failures.length)
-          throw combinedFailure(failures, `${entry.what} was not removed`);
-      },
-    ],
+    removeFolders: async (entry, folders) => {
+      const removed = await Promise.allSettled(
+        folders.map(async (named) => {
+          const folder = folderPath(named, entry.what);
+          await staged(
+            "folder removal",
+            entry,
+            {
+              stage: "FOLDER_REMOVE",
+              ms: folderRemoveMs,
+              expired: (waiting) =>
+                new StageTimeout({
+                  budget: "stage",
+                  stage: "FOLDER_REMOVE",
+                  subject: { folder },
+                  ms: folderRemoveMs,
+                  what: entry.what,
+                  waiting,
+                  inProgress: inProgress(entry.owning),
+                }),
+            },
+            () => remove(folder)
+          );
+        })
+      );
+      return removed.flatMap((result): unknown[] =>
+        result.status === "rejected" ? [result.reason] : []
+      );
+    },
   };
   // 회차마다 등록부(획득·관찰)를 새로 둔다: 지난 회차의 손잡이는 이 회차의 것이 아니다. 늦은 일이 자기 회차를 찾는 문맥은 함께 쓴다.
   const attribution = callAttribution<OwnerRound>();
@@ -333,7 +329,10 @@ export function tieredRoundsOn(
     return body;
   }
   /** 시험이 넘긴 시간 값(상한·놓기 상한·끝 확인)은 0 이상의 유한한 ms만 받는다. */
-  function duration(limit: "cap" | "releaseCap" | "endMs", ms: number): void {
+  function refuseNonDuration(
+    limit: "cap" | "releaseCap" | "endMs",
+    ms: number
+  ): void {
     if (!Number.isFinite(ms) || ms < 0)
       throw new TestResourceMisuse({
         code: "LIMIT_NOT_DURATION",
@@ -342,7 +341,7 @@ export function tieredRoundsOn(
       });
   }
   const refuseCap = (stage: BareStageCode, capMs: number) => {
-    duration("cap", capMs);
+    refuseNonDuration("cap", capMs);
     if (capMs > budgetMs)
       throw new TestResourceMisuse({
         code: "CAP_OVER_BUDGET",
