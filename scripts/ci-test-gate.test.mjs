@@ -656,11 +656,59 @@ const suitesRunBy = (run, suites, packages) => {
 const sortedNames = (/** @type {string[]} */ names) =>
   [...names].sort().join(",");
 
+/** @typedef {Map<Workflow["jobs"][string]["steps"][number], string[] | undefined>} StepRuns */
+
+/**
+ * job의 step마다 명령에서 읽은 스위트 실행(읽을 수 없으면 undefined). 기록표에 있든 없든 모든 step을 한 등록부에 모은다.
+ * @type {(job: Workflow["jobs"][string], suites: TestSuite[], packages: WorkspacePackages) => StepRuns}
+ */
+const stepRuns = (job, suites, packages) =>
+  new Map(
+    job.steps.map((step) => [
+      step,
+      step.run === undefined
+        ? undefined
+        : suitesRunBy(step.run, suites, packages),
+    ])
+  );
+
+/**
+ * 한 job에서 두 번 이상 도는 티어 스위트. step이 아니라 등록부의 실행 항목을 센다.
+ * @type {(id: string, runs: StepRuns, suites: TestSuite[]) => Extract<LimitRun, { code: "SUITE_RUN_TWICE" }>[]}
+ */
+const runTwiceProblems = (id, runs, suites) => {
+  /** @type {Map<string, string[]>} */
+  const stepsBySuite = new Map();
+  for (const [step, read] of runs) {
+    // 읽을 수 없는 기록 step은 UNREAD_COMMAND로 거절되고, 기록 밖 step은 이 판정이 보지 못한다.
+    if (read === undefined) continue;
+    for (const name of read)
+      stepsBySuite.set(name, [
+        ...(stepsBySuite.get(name) ?? []),
+        step.name ?? step.run ?? "",
+      ]);
+  }
+  /** @type {Extract<LimitRun, { code: "SUITE_RUN_TWICE" }>[]} */
+  const problems = [];
+  for (const [suite, steps] of stepsBySuite)
+    if (
+      steps.length > 1 &&
+      suites.find((each) => each.name === suite)?.tier !== undefined
+    )
+      problems.push({ code: "SUITE_RUN_TWICE", job: id, suite, steps });
+  return problems;
+};
+
 /**
  * 기록한 step 하나의 식 시한(분). 판정할 수 없으면 문제를 더하고 undefined를 돌려준다.
- * @type {(job: Workflow["jobs"][string], id: string, each: TimedJob["steps"][number], context: { suites: TestSuite[], packages: WorkspacePackages, problems: LimitProblem[] }) => number | undefined}
+ * @type {(job: Workflow["jobs"][string], id: string, each: TimedJob["steps"][number], context: { suites: TestSuite[], runs: StepRuns, twice: Set<string>, problems: LimitProblem[] }) => number | undefined}
  */
-const recordedStepMinutes = (job, id, each, { suites, packages, problems }) => {
+const recordedStepMinutes = (
+  job,
+  id,
+  each,
+  { suites, runs, twice, problems }
+) => {
   const [step, ...sameName] = job.steps.filter(
     (candidate) => candidate.name === each.name
   );
@@ -686,14 +734,13 @@ const recordedStepMinutes = (job, id, each, { suites, packages, problems }) => {
     else tiered.push(suite);
   }
   if (tiered.length !== each.suites.length) return undefined;
-  const read =
-    step.run === undefined
-      ? undefined
-      : suitesRunBy(step.run, suites, packages);
+  const read = runs.get(step);
   if (read === undefined) {
     problems.push({ code: "UNREAD_COMMAND", job: id, step: each.name });
     return undefined;
   }
+  // 두 번 도는 스위트는 등록부가 이미 거절했다. 대조와 식은 유일성을 통과한 목록만 쓴다.
+  if (read.some((name) => twice.has(name))) return undefined;
   if (sortedNames(read) !== sortedNames(each.suites)) {
     problems.push({
       code: "STEP_SUITES",
@@ -717,49 +764,28 @@ const recordedStepMinutes = (job, id, each, { suites, packages, problems }) => {
 };
 
 /**
- * 판정 step이 기대하는 티어 스위트마다 그것을 돌리는 기록 step이 그 job에 하나이고, 명령을 읽을 수 있는 다른 step은 그것을 돌리지 않아야 한다.
- * @type {(flow: Workflow, suites: TestSuite[], timedById: Map<string, TimedJob>, packages: WorkspacePackages) => LimitProblem[]}
+ * 판정 step이 기대하는 티어 스위트마다 그것을 돌리는 기록 step이 그 job에 있어야 한다.
+ * @type {(flow: Workflow, suites: TestSuite[], timedById: Map<string, TimedJob>) => LimitProblem[]}
  */
-const expectedRunProblems = (flow, suites, timedById, packages) => {
+const expectedStepProblems = (flow, suites, timedById) => {
   /** @type {LimitProblem[]} */
   const problems = [];
   for (const [id, job] of Object.entries(flow.jobs)) {
     const recorded = (timedById.get(id)?.steps ?? []).filter((each) =>
       job.steps.some((step) => step.name === each.name)
     );
-    const recordedNames = new Set(recorded.map((each) => each.name));
-    const unrecorded = job.steps.flatMap((step) => {
-      const read =
-        step.run === undefined ||
-        (step.name !== undefined && recordedNames.has(step.name))
-          ? undefined
-          : suitesRunBy(step.run, suites, packages);
-      return read === undefined
-        ? []
-        : [{ name: step.name ?? step.run ?? "", suites: read }];
-    });
     for (const check of countChecks(job)) {
       const list = expectList(check.run);
       if (list === undefined) {
         problems.push({ code: "UNREAD_COMMAND", job: id, step: check.name });
         continue;
       }
-      for (const name of [...list.always, ...list.withoutFiles]) {
-        if (suites.find((suite) => suite.name === name)?.tier === undefined)
-          continue;
-        const running = [...recorded, ...unrecorded]
-          .filter((each) => each.suites.includes(name))
-          .map((each) => each.name);
-        if (!recorded.some((each) => each.suites.includes(name)))
+      for (const name of [...list.always, ...list.withoutFiles])
+        if (
+          suites.find((suite) => suite.name === name)?.tier !== undefined &&
+          !recorded.some((each) => each.suites.includes(name))
+        )
           problems.push({ code: "SUITE_STEP_UNKNOWN", job: id, suite: name });
-        else if (running.length > 1)
-          problems.push({
-            code: "SUITE_RUN_TWICE",
-            job: id,
-            suite: name,
-            steps: running,
-          });
-      }
     }
   }
   return problems;
@@ -769,6 +795,18 @@ const expectedRunProblems = (flow, suites, timedById, packages) => {
 const timeLimitProblems = (flow, suites, jobs, packages) => {
   /** @type {LimitProblem[]} */
   const problems = [];
+  /** @type {Map<string, { job: Workflow["jobs"][string], runs: StepRuns, twice: Set<string> }>} */
+  const readJobs = new Map();
+  for (const [id, job] of Object.entries(flow.jobs)) {
+    const runs = stepRuns(job, suites, packages);
+    const twice = runTwiceProblems(id, runs, suites);
+    problems.push(...twice);
+    readJobs.set(id, {
+      job,
+      runs,
+      twice: new Set(twice.map((each) => each.suite)),
+    });
+  }
   /** @type {Map<string, TimedJob>} */
   const timedById = new Map();
   for (const timed of jobs) {
@@ -777,11 +815,12 @@ const timeLimitProblems = (flow, suites, jobs, packages) => {
       continue;
     }
     timedById.set(timed.id, timed);
-    const job = flow.jobs[timed.id];
-    if (job === undefined) {
+    const read = readJobs.get(timed.id);
+    if (read === undefined) {
       problems.push({ code: "JOB_MISSING", job: timed.id });
       continue;
     }
+    const { job, runs, twice } = read;
     if (job.strategy?.matrix !== undefined) {
       problems.push({ code: "MATRIX_JOB", job: timed.id });
       continue;
@@ -792,7 +831,8 @@ const timeLimitProblems = (flow, suites, jobs, packages) => {
     for (const each of timed.steps) {
       const minutes = recordedStepMinutes(job, timed.id, each, {
         suites,
-        packages,
+        runs,
+        twice,
         problems,
       });
       if (minutes === undefined) complete = false;
@@ -820,7 +860,7 @@ const timeLimitProblems = (flow, suites, jobs, packages) => {
         actual: job["timeout-minutes"],
       });
   }
-  problems.push(...expectedRunProblems(flow, suites, timedById, packages));
+  problems.push(...expectedStepProblems(flow, suites, timedById));
   const recorded = new Set(
     jobs.flatMap((timed) => timed.steps.flatMap((each) => each.suites))
   );
