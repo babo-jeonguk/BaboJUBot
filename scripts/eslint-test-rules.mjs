@@ -4611,6 +4611,135 @@ const hoistedStateAtCall = {
   },
 };
 
+/** 선언에 옛 입구 표시(`@untiered`)가 있는지. 객체 리터럴의 형은 그것을 담은 변수 선언의 표시를 본다. */
+function untieredMarked(declaration) {
+  if (!declaration) return false;
+  const marked = (node) =>
+    ts.getJSDocTags(node).some((tag) => tag.tagName.text === "untiered");
+  if (marked(declaration)) return true;
+  return (
+    ts.isObjectLiteralExpression(declaration) &&
+    ts.isVariableDeclaration(declaration.parent) &&
+    marked(declaration.parent)
+  );
+}
+
+/** 이름이 그 자리에서 만드는 것(변수·매개변수·구조 분해)인지. 그 값의 형이 옛 형이면 옛 입구를 쓴 것이다. */
+function bindsValue(node) {
+  const parent = node.parent;
+  switch (parent?.type) {
+    case "VariableDeclarator":
+      return parent.id === node;
+    case "Property":
+      return parent.value === node && parent.parent.type === "ObjectPattern";
+    case "ArrayPattern":
+    case "RestElement":
+      return true;
+    case "AssignmentPattern":
+      return parent.left === node;
+    default:
+      return (
+        "params" in parent &&
+        Array.isArray(parent.params) &&
+        parent.params.includes(node)
+      );
+  }
+}
+
+/** 부른 자리의 이름은 부른 서명이 판정한다(overload는 고른 서명의 표시만 본다). */
+const isCallee = (node) => {
+  const target =
+    node.parent?.type === "MemberExpression" && node.parent.property === node
+      ? node.parent
+      : node;
+  return (
+    (target.parent?.type === "CallExpression" ||
+      target.parent?.type === "NewExpression") &&
+    target.parent.callee === target
+  );
+};
+
+/**
+ * 티어 소유자로 옮긴 뒤 지울 옛 입구는 선언에 `@untiered`를 단다. 이름 목록 없이 그 표시로 부른 서명, 기호를 가리키는 모든 길(가져오기·별칭·다시
+ * 내보내기·namespace·대괄호), 옛 형으로 풀리는 값과 매개변수를 보고한다. 범위는 이행을 마친 패키지의 시험 파일이다.
+ */
+const noUntieredEntry = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow the untiered test entries in a package that moved to the tiered owner",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      call: "옛 입구를 부릅니다. 옮긴 패키지의 시험은 티어 입구(`testFolders({ tier })`, `owner.step`·`wait`·`within`, 도움의 티어 겹)를 씁니다. 옛 얼굴 자기 시험은 `*.untiered.*` 파일에 둡니다.",
+      reference:
+        "옛 입구 `{{name}}`를 가리킵니다. 옮긴 패키지의 시험은 티어 입구(`testFolders({ tier })`, `owner.step`·`wait`·`within`, 도움의 티어 겹)와 단계 tier 이름을 씁니다.",
+      typed:
+        "`{{name}}`의 형이 옛 입구(`ResourceOwner`·`Deadline` 같은 옛 형이나 옛 함수)로 풀립니다. 티어 소유자(`TieredOwner`)와 단계 기한(`StageDeadline`)을 씁니다.",
+    },
+  },
+  create(context) {
+    const services = context.sourceCode.parserServices;
+    if (!services?.program) return {};
+    const checker = services.program.getTypeChecker();
+    const tsNode = (node) => services.esTreeNodeToTSNodeMap.get(node);
+    const target = (symbol) =>
+      symbol && symbol.flags & ts.SymbolFlags.Alias
+        ? checker.getAliasedSymbol(symbol)
+        : symbol;
+    const allMarked = (symbol) => {
+      const declarations = symbol?.declarations ?? [];
+      return declarations.length > 0 && declarations.every(untieredMarked);
+    };
+    const markedType = (type) =>
+      allMarked(type.aliasSymbol) || allMarked(type.getSymbol());
+    const named = (node) =>
+      node.type === "Identifier" ? node.name : String(node.value);
+    const judgeName = (node) => {
+      // 가져오기·내보내기의 두 이름(바깥 이름과 이 파일의 이름)은 같은 기호라 이 파일의 이름에서 한 번만 본다.
+      const { parent } = node;
+      if (
+        (parent?.type === "ImportSpecifier" ||
+          parent?.type === "ExportSpecifier") &&
+        parent.local !== node
+      )
+        return;
+      if (isCallee(node)) return;
+      const at = tsNode(node);
+      if (allMarked(target(checker.getSymbolAtLocation(at)))) {
+        context.report({
+          node,
+          messageId: "reference",
+          data: { name: named(node) },
+        });
+        return;
+      }
+      if (bindsValue(node) && markedType(checker.getTypeAtLocation(at)))
+        context.report({
+          node,
+          messageId: "typed",
+          data: { name: named(node) },
+        });
+    };
+    return {
+      "CallExpression, NewExpression"(node) {
+        const signature = checker.getResolvedSignature(tsNode(node));
+        if (untieredMarked(signature?.getDeclaration()))
+          context.report({ node, messageId: "call" });
+      },
+      Identifier: judgeName,
+      "MemberExpression[computed=true] > Literal.property": judgeName,
+      "VariableDeclarator > ObjectPattern.id"(node) {
+        if (markedType(checker.getTypeAtLocation(tsNode(node))))
+          context.report({ node, messageId: "typed", data: { name: "{…}" } });
+      },
+    };
+  },
+};
+
 const callContextModules = new Set(["async_hooks", "node:async_hooks"]);
 
 /** 문맥을 따로 만들면 무장을 잡는 때(불린 순간)와 문맥이 없거나 끝났을 때의 답(결함 없음)이 파일마다 달라진다. */
@@ -4660,5 +4789,6 @@ export default {
     "no-skipped-cleanup": noSkippedCleanup,
     "no-state-between-tests": noStateBetweenTests,
     "no-static-import-in-setup": noStaticImportInSetup,
+    "no-untiered-entry": noUntieredEntry,
   },
 };

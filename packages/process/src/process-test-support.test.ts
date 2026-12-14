@@ -1,3 +1,4 @@
+import type { ResourceOwner } from "./resource-owner-support.ts";
 import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 import { ReadyLineFailure } from "./ready-line-support.ts";
 import { TimeoutFailure } from "./within.ts";
@@ -396,7 +397,7 @@ it("rejects the wait for a descendant's number with what the program reported in
  * 끝 뒤 가짜 시계를 5초 옮긴 다음 그 연결로 시킨다(자식의 입력은 자식이 끝날 때 Node가 닫아 통로가 되지 못한다). 대기마다 `limitMs`가 상한이다.
  */
 async function lateReadyLine(
-  folders: ReturnType<typeof testFolders>,
+  folders: ResourceOwner,
   descendant: (port: number) => string,
   limitMs = 10_000
 ) {

@@ -1,3 +1,4 @@
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { createHash } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -74,7 +75,7 @@ const intentTestMs = (restarts: number, steps: number) =>
   serverTestMs(steps) +
   restarts * (serverStopMs + serverStartMs + restartSteps * eventuallyMs);
 
-type ServerOwner = ReturnType<typeof testFolders>;
+type ServerOwner = ResourceOwner;
 /** 붙잡힌 읽기에 닿을 호출: 소유자의 획득. */
 type HeldCall = Parameters<ReturnType<ServerOwner["gate"]>["arrived"]>[2];
 

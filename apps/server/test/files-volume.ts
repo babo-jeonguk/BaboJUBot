@@ -1,3 +1,4 @@
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { execFile, type ExecFileException } from "node:child_process";
 import {
   link,
@@ -14,7 +15,6 @@ import path from "node:path";
 import { pinnedReaderFile } from "../src/workspace.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { withOwner } from "@babojubot/process/test-cleanup";
-import type { testFolders } from "@babojubot/process/testing";
 import { ownedStep, workspaceFolderMs } from "./support.ts";
 
 /**
@@ -30,7 +30,7 @@ export const childEnded = (error: ExecFileException) =>
       ? `ended by ${error.signal}`
       : `failed (${error.code})`;
 
-export type Folders = ReturnType<typeof testFolders>;
+export type Folders = ResourceOwner;
 export const scratch = (folders: Folders, prefix: string) =>
   folders.within(
     folders.make(prefix, filesBase()),

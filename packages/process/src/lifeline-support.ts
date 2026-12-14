@@ -12,6 +12,7 @@ import { acquireListener } from "./test-cleanup.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import { within } from "./test-support.ts";
 
+/** @untiered */
 export const lifelineWaitMs = 10_000;
 
 const holder = fileURLToPath(
@@ -162,6 +163,7 @@ export async function acquireLifelines(...args: LifelinesArgs) {
   return { ...untiered, server };
 }
 
+/** @untiered */
 export type LifelineWatch = Omit<
   ReturnType<ReturnType<typeof watchLifelines>>,
   "arrived" | "when"

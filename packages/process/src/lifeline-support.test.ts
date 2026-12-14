@@ -1,3 +1,4 @@
+import type { ResourceOwner } from "./resource-owner-support.ts";
 import { TestAcquireFailure } from "./test-cleanup-failure.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { once } from "node:events";
@@ -38,7 +39,7 @@ beforeEach(() => {
   }, "disarming the gated listen");
 });
 
-async function connect(owner: ReturnType<typeof testFolders>, port: number) {
+async function connect(owner: ResourceOwner, port: number) {
   const socket = acquireClosable(
     owner,
     () => net.connect(port, "127.0.0.1"),
@@ -108,7 +109,7 @@ test("closes a lifeline server that began listening only after the wait for it e
 });
 
 /** 아무것도 듣지 않는 127.0.0.1의 포트. 운영체제가 고른 빈 포트를 잠깐 들은 뒤 닫는다. */
-async function refusingPort(owner: ReturnType<typeof testFolders>) {
+async function refusingPort(owner: ResourceOwner) {
   const server = await acquireListener(
     owner,
     () => net.createServer(),

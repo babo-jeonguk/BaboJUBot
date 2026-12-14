@@ -1,3 +1,4 @@
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import crossSpawn from "cross-spawn";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -38,7 +39,7 @@ let lifelines: LifelineWatch;
 let count = 0;
 const unique = (label: string) => `${label}-${++count}`;
 let supervisorFile = "";
-let folders: ReturnType<typeof testFolders>;
+let folders: ResourceOwner;
 
 const temp = (name: string) =>
   folders.within(

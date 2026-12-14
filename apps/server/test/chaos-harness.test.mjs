@@ -134,7 +134,7 @@ const sceneServerReleaseMs =
 /**
  * @typedef {import("../../../scripts/live/chaos-server.mjs").FolderEnd} FolderEnd
  * @typedef {{ dispose: () => Promise<{ home: FolderEnd }> }} SceneServer
- * @typedef {Pick<ReturnType<typeof testFolders>, "acquire">} SceneOwner
+ * @typedef {Pick<import("@babojubot/process/test-cleanup").ResourceOwner, "acquire">} SceneOwner
  */
 
 /** @typedef {{ code: "HOME_NOT_REMOVED", home: string, end: FolderEnd } | { code: "HOME_STILL_THERE", home: string }} SceneHomeDetail */

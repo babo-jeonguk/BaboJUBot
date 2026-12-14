@@ -1,3 +1,4 @@
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -52,7 +53,7 @@ import { ownedConnect, testFolders } from "@babojubot/process/testing";
 
 const owner = testFolders();
 
-type TestOwner = ReturnType<typeof testFolders>;
+type TestOwner = ResourceOwner;
 
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);

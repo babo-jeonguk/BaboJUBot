@@ -40,6 +40,7 @@ import type {
   StagedRelease,
 } from "./acquire-types.ts";
 
+/** @untiered */
 export const defaultStopTimeoutMs = 10_000;
 
 /** 받은 취소 신호가 없는 기다림(대역 콜백·DB 트랜잭션 안의 gate)이 넘기는 신호. 멈추지 않아도 소유자 gate가 정리의 첫 동기 단계에서 열려 풀린다. */
@@ -782,6 +783,7 @@ export function resourceOwner(
           ]),
         })
       : within(arrival, ms, failure);
+  /** @untiered */
   const owner = {
     acquire: acquire satisfies Acquire,
     within: bodyWithin,
@@ -866,9 +868,13 @@ export function resourceOwner(
 export type ResourceOwnerOptions = NonNullable<
   Parameters<typeof resourceOwner>[1]
 >;
+/** @untiered */
 export type ResourceOwner = ReturnType<typeof resourceOwner>["owner"];
 
-/** 러너 시한은 두지 않는다: 정리의 끝은 단계마다의 상한의 합이 정한다. */
+/**
+ * 러너 시한은 두지 않는다: 정리의 끝은 단계마다의 상한의 합이 정한다.
+ * @untiered
+ */
 export async function withOwner<T>(
   body: (owner: ResourceOwner) => Promise<T> | T,
   options?: ResourceOwnerOptions
@@ -893,7 +899,10 @@ export async function withOwner<T>(
   );
 }
 
-/** 본문이 상한을 두고 기다리는 실제 일의 입구다: 공용 `within`으로 감싸면 상한 뒤에도 도는 일의 끝을 소유자가 모른 채 폴더를 지운다. */
+/**
+ * 본문이 상한을 두고 기다리는 실제 일의 입구다: 공용 `within`으로 감싸면 상한 뒤에도 도는 일의 끝을 소유자가 모른 채 폴더를 지운다.
+ * @untiered
+ */
 export async function ownedStep<T>(
   owner: Pick<ResourceOwner, "acquire" | "within">,
   what: string,

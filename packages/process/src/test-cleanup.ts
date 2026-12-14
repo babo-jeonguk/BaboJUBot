@@ -52,12 +52,16 @@ export { TestResourceFailure } from "./resource-owner-failure.ts";
 
 export const folderRemoveMs = 10_000;
 
-/** 셀 수 없는 몫이라 시험이 정한 값이다. 덮는 것: 로컬 `mkdtemp`(보통 바로 끝남). */
+/**
+ * 셀 수 없는 몫이라 시험이 정한 값이다. 덮는 것: 로컬 `mkdtemp`(보통 바로 끝남).
+ * @untiered
+ */
 export const folderMakeMs = 10_000;
 
 /**
  * 안에 이름 있는 상한이 없는 프로그램 한 번(git 한 번, mkfifo·ps·taskkill 등)의 보고 시한이다. 평소 2초 안에 끝난다.
  * 안에 이름 있는 상한이 있거나 하위 프로그램을 띄우면 트리로 돌리고, 시한은 안쪽 상한의 합에 이름 있는 상한이 없는 프로그램 하나마다 이 값을 더한다.
+ * @untiered
  */
 export const childCommandMs = 30_000;
 
@@ -201,6 +205,7 @@ type Closable = {
   destroy(): unknown;
   once(event: "close", listener: () => void): unknown;
 };
+/** @untiered */
 export const listenerListenMs = 10_000;
 
 /** 서버 닫기는 연결이 모두 끝나야 끝나므로 닫기 전에 이것을 끊는다. */
@@ -451,8 +456,10 @@ export function acquireRun<T>(...args: RunArgs<T>): Acquiring<T> {
 
 const ownedTreeRunOutputBytes = 1 << 20;
 
+/** @untiered */
 export const ownedTreeRunMs = (limitMs: number) => limitMs + treeRunEndMs;
 
+/** @untiered */
 export const ownedTreeRunOwner = (limitMs: number) => ({
   stopTimeoutMs: ownedTreeRunMs(limitMs),
   removeTimeoutMs: folderRemoveMs,

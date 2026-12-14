@@ -1,3 +1,4 @@
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -11,7 +12,7 @@ import { workspaceFolderMs, workspacePreparationMs } from "./support.ts";
 
 // 조직을 만든 직후의 폴더 준비와 실행 시도 준비가 겹칠 수 있다. 겹쳤다고 표식이 없는 것으로 보면 멀쩡한 실행이 실패한다.
 // 첫 준비가 기록을 확인하는 동안 다른 준비가 표식을 쓰고 기록까지 남기는 순간을 만든다.
-type OwnedGate = ReturnType<ReturnType<typeof testFolders>["gate"]>;
+type OwnedGate = ReturnType<ResourceOwner["gate"]>;
 /**
  * 그 시험의 db(`db`)에서 그 조직(`organizationId`)의 기록을 처음 확인하는 호출 하나를 gate에서 붙잡는다.
  * 다른 db·조직의 확인(앞 시험의 늦은 준비 등)은 붙잡지 않는다. 붙잡은 조직은 `heldAt`에 남는다.
