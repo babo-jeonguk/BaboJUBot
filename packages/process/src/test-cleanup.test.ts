@@ -1,5 +1,4 @@
 import {
-  FolderCleanupFailure,
   ProcessCheckFailure,
   TestAcquireFailure,
   TreeRunFailure,
@@ -17,7 +16,6 @@ import path from "node:path";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import net from "node:net";
 import {
-  folderCleanup,
   folderMakeMs,
   killUnlessGone,
   lifelineHolder,
@@ -108,85 +106,6 @@ describe("attemptAll", () => {
     ]).catch((error: unknown) => error);
     expect(outcome).toBeInstanceOf(AggregateError);
     expect((outcome as AggregateError).errors).toEqual([stop, remove]);
-  });
-});
-
-describe("folderCleanup", () => {
-  it("stops what runs in the folder in reverse order before removing it", async () => {
-    const ran: string[] = [];
-    const folder = folderCleanup(() => ran.push("remove"));
-    folder.own(() => ran.push("database"));
-    folder.own(async () => ran.push("server"));
-    await folder.cleanUp();
-    expect(ran).toEqual(["server", "database", "remove"]);
-  });
-
-  it("keeps the folder when something in it does not stop, after trying the other stops", async () => {
-    const server = new Error("server did not stop");
-    const ran: string[] = [];
-    const folder = folderCleanup(() => ran.push("remove"));
-    folder.own(() => ran.push("database"));
-    folder.own(() => {
-      throw server;
-    });
-    await expect(folder.cleanUp()).rejects.toBe(server);
-    expect(ran).toEqual(["database"]);
-  });
-
-  // 정지가 실패한 폴더는 그 안의 프로그램이 아직 쓸 수 있다. 같은 정리를 다시 불러도 지우지 않는다.
-  it("keeps the folder when called again after a stop failed, without stopping again", async () => {
-    const server = new Error("server did not stop");
-    const ran: string[] = [];
-    const folder = folderCleanup(() => ran.push("remove"));
-    folder.own(() => {
-      ran.push("stop");
-      throw server;
-    });
-    await expect(folder.cleanUp()).rejects.toBe(server);
-    await expect(folder.cleanUp()).rejects.toBe(server);
-    expect(ran).toEqual(["stop"]);
-  });
-
-  it("shares one run between calls made while it is stopping", async () => {
-    const server = new Error("server did not stop");
-    const ran: string[] = [];
-    let fail!: () => void;
-    const folder = folderCleanup(() => ran.push("remove"));
-    folder.own(() => {
-      ran.push("stop");
-      return new Promise<void>((_, reject) => {
-        fail = () => reject(server);
-      });
-    });
-    const first = folder.cleanUp();
-    const second = awaitedLater(folder.cleanUp());
-    // 두 번째 호출은 첫 정지가 끝나기 전에 들어왔다. 정지가 실패하면 둘 다 그 실패를 받고 폴더는 남는다.
-    expect(ran).toEqual(["stop"]);
-    fail();
-    await expect(first).rejects.toBe(server);
-    await expect(second).rejects.toBe(server);
-    expect(ran).toEqual(["stop"]);
-  });
-
-  it("removes the folder once when called again after it succeeded", async () => {
-    const ran: string[] = [];
-    const folder = folderCleanup(() => ran.push("remove"));
-    folder.own(() => ran.push("stop"));
-    await Promise.all([folder.cleanUp(), folder.cleanUp()]);
-    await folder.cleanUp();
-    expect(ran).toEqual(["stop", "remove"]);
-  });
-
-  // 정리가 시작된 뒤 맡긴 것은 그 정리가 멈추지 않는다. 멈추지 않은 채 폴더가 지워지지 않게 맡기기를 거절한다.
-  it("refuses something to stop once the cleanup has started", async () => {
-    const ran: string[] = [];
-    const folder = folderCleanup(() => ran.push("remove"));
-    const cleaning = folder.cleanUp();
-    expect(() => folder.own(() => ran.push("late"))).toThrow(
-      failureOf(FolderCleanupFailure, { code: "CLOSED" })
-    );
-    await cleaning;
-    expect(ran).toEqual(["remove"]);
   });
 });
 

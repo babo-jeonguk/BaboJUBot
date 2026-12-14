@@ -95,27 +95,3 @@ export class TestAcquireFailure extends Error {
     this.detail = detail;
   }
 }
-
-type FolderCleanupDetail =
-  { code: "CLOSED" } | { code: "REMOVE_TIMEOUT"; folder: string; ms: number };
-
-function folderCleanupMessage(detail: FolderCleanupDetail) {
-  switch (detail.code) {
-    case "CLOSED":
-      return "폴더 정리가 시작된 뒤에는 멈출 것을 맡길 수 없다";
-    case "REMOVE_TIMEOUT":
-      return `removing ${detail.folder} did not finish within ${detail.ms} ms`;
-  }
-}
-
-/** 폴더 정리(`folderCleanup`·`removeFolderWithin`)의 실패. */
-export class FolderCleanupFailure extends Error {
-  override readonly name = "FolderCleanupFailure";
-  readonly code: FolderCleanupDetail["code"];
-  readonly detail: FolderCleanupDetail;
-  constructor(detail: FolderCleanupDetail) {
-    super(folderCleanupMessage(detail));
-    this.code = detail.code;
-    this.detail = detail;
-  }
-}

@@ -31,6 +31,7 @@ import {
   type Progress,
 } from "./resource-owner-support.ts";
 import {
+  folderRemoveTimeout,
   StageTimeout,
   type InProgress,
   type WaitingCoded,
@@ -292,11 +293,7 @@ export function tieredRoundsOn(
               stage: "FOLDER_REMOVE",
               ms: folderRemoveMs,
               expired: (waiting) =>
-                new StageTimeout({
-                  budget: "stage",
-                  stage: "FOLDER_REMOVE",
-                  subject: { folder },
-                  ms: folderRemoveMs,
+                folderRemoveTimeout(folder, folderRemoveMs, {
                   what: entry.what,
                   waiting,
                   inProgress: inProgress(entry.owning),

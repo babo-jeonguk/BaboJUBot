@@ -6,17 +6,17 @@ import { readFile } from "node:fs/promises";
 import type net from "node:net";
 // 신호는 `node:process`의 `kill`로 보낸다: 시험이 이 모듈 경계에서 대역하고 전역 `process.kill`을 바꾸지 않는다.
 import { kill } from "node:process";
-import { attemptAll, hasErrorCode } from "@babojubot/contracts";
+import { hasErrorCode } from "@babojubot/contracts";
 import type { LifelineWatch } from "./lifeline-support.ts";
 import type { Acquire, AcquiredWithin, Acquiring } from "./acquire-types.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
-import { reportedPid, withinDeadline, type Deadline } from "./test-support.ts";
+import { reportedPid, type Deadline } from "./test-support.ts";
 import { runTree } from "./launch.ts";
 import { realWithin } from "./within-support.ts";
 import { ownerStartWithin, ownerWithinFailing } from "./owner-within.ts";
+import { folderRemoveTimeout } from "./stage-timeout.ts";
 import {
-  FolderCleanupFailure,
   ProcessCheckFailure,
   TestAcquireFailure,
   TreeRunFailure,
@@ -38,8 +38,6 @@ export type { TieredOwner } from "./tiered-owner-support.ts";
 export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 // 소유자(`withOwner`)의 실패. vitest 밖(Playwright e2e)에서도 그 class로 견준다.
 export { TestResourceFailure } from "./resource-owner-failure.ts";
-
-export type CleanupStep = () => unknown;
 
 export const folderRemoveMs = 10_000;
 
@@ -65,33 +63,9 @@ export function removeFolderWithin(
     removeTimeoutMs?: number;
   } = {}
 ) {
-  return realWithin(
-    removeFolder(folder, options),
-    removeTimeoutMs,
-    () =>
-      new FolderCleanupFailure({
-        code: "REMOVE_TIMEOUT",
-        folder,
-        ms: removeTimeoutMs,
-      })
+  return realWithin(removeFolder(folder, options), removeTimeoutMs, () =>
+    folderRemoveTimeout(folder, removeTimeoutMs)
   );
-}
-
-/** 순서만 맡고 상한을 두지 않는다: 멈춤과 마지막 단계(`remove`)가 각자 상한을 가진다. */
-export function folderCleanup(remove: CleanupStep) {
-  const stops: CleanupStep[] = [];
-  let cleaning: Promise<void> | undefined;
-  return {
-    own(stop: CleanupStep) {
-      if (cleaning) throw new FolderCleanupFailure({ code: "CLOSED" });
-      stops.push(stop);
-    },
-    cleanUp: () =>
-      (cleaning ??= (async () => {
-        await attemptAll([...stops].reverse());
-        await remove();
-      })()),
-  };
 }
 
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -137,10 +111,8 @@ export function awaitedLater<P extends Promise<unknown>>(promise: P): P {
 
 /**
  * 연결이 열려 있음은 본 순간에만 그 번호가 아직 그 프로그램이라는 근거라, 열려 있음을 본 직후 사이에 기다림 없이 그 번호로 끈다.
- * 기다림(연결, 번호 파일, 닫힘)은 받은 기한 하나를 나눠 쓰고, 기한을 주지 않는 정리에서는 `holderEndMs`를 쓴다.
+ * 기다림(연결, 번호 파일, 닫힘)은 부른 쪽이 준 기한 하나를 나눠 쓴다.
  */
-/** `folderCleanup`의 멈춤에는 상한이 없어 이것이 그 끝이다. */
-const holderEndMs = 9_000;
 export function lifelineHolder(
   lifelines: Pick<LifelineWatch, "hold" | "connected" | "open" | "closed">,
   name: string,
@@ -149,28 +121,23 @@ export function lifelineHolder(
 ) {
   return {
     code: `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${lifelines.hold(name, then)}`,
-    end: (deadline?: Deadline) => {
-      const ending = async (limit: Deadline) => {
-        await limit.within(
-          lifelines.connected(name, limit.remainingMs()),
-          `${name} to connect`
-        );
-        const pid = reportedPid(
-          await limit.within(
-            readFile(pidFile, "utf8"),
-            `the pid file of ${name}`
-          ),
+    end: async (deadline: Deadline) => {
+      await deadline.within(
+        lifelines.connected(name, deadline.remainingMs()),
+        `${name} to connect`
+      );
+      const pid = reportedPid(
+        await deadline.within(
+          readFile(pidFile, "utf8"),
           `the pid file of ${name}`
-        );
-        if (lifelines.open(name)) killUnlessGone(pid);
-        await limit.within(
-          lifelines.closed(name, limit.remainingMs()),
-          `${name} to close`
-        );
-      };
-      return deadline
-        ? ending(deadline)
-        : withinDeadline(holderEndMs, `the holder ${name} did not end`, ending);
+        ),
+        `the pid file of ${name}`
+      );
+      if (lifelines.open(name)) killUnlessGone(pid);
+      await deadline.within(
+        lifelines.closed(name, deadline.remainingMs()),
+        `${name} to close`
+      );
     },
   };
 }
