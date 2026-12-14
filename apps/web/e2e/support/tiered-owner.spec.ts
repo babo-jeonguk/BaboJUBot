@@ -22,6 +22,8 @@ declare module "@babojubot/process/test-support" {
     PLAYWRIGHT_CHILD_TEST: Record<string, never>;
     /** 자식 실행의 종료. */
     PLAYWRIGHT_CHILD_EXIT: Record<string, never>;
+    /** 자식 실행이 쓴 보고서를 읽는 단계. */
+    PLAYWRIGHT_CHILD_REPORT: Record<string, never>;
   }
 }
 
@@ -63,7 +65,9 @@ async function childRun(owner: TieredOwner, file: string) {
   await owner.wait(ready, "PLAYWRIGHT_CHILD_READY", { cap: stageTierMs.boot });
   await owner.wait(ended, "PLAYWRIGHT_CHILD_TEST", { cap: cleanupLimitMs });
   const [code] = await owner.wait(closed, "PLAYWRIGHT_CHILD_EXIT");
-  const { suites } = JSON.parse(await readFile(report, "utf8")) as JSONReport;
+  const { suites } = JSON.parse(
+    await owner.step("PLAYWRIGHT_CHILD_REPORT", () => readFile(report, "utf8"))
+  ) as JSONReport;
   return {
     code,
     output: output.join("\n"),

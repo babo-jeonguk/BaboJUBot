@@ -19,6 +19,8 @@ declare module "./within-support.ts" {
     VITEST_CHILD_BODY: Record<string, never>;
     /** 자식 시험의 정리와 자식 실행의 종료. */
     VITEST_CHILD_EXIT: Record<string, never>;
+    /** 자식 실행이 쓴 보고서를 읽는 단계. */
+    VITEST_CHILD_REPORT: Record<string, never>;
   }
 }
 
@@ -78,7 +80,7 @@ async function childRun(file: string) {
     cap: cleanupLimitMs,
   });
   const { testResults } = JSON.parse(
-    await readFile(report, "utf8")
+    await owner.step("VITEST_CHILD_REPORT", () => readFile(report, "utf8"))
   ) as ChildReport;
   return {
     code,

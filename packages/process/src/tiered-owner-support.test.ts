@@ -1,20 +1,16 @@
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { attemptAll } from "@babojubot/contracts";
-import { expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
+import { expect, expectTypeOf, it, vi } from "vitest";
 import type { Release, StagedRelease } from "./acquire-types.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
-import { removeFolder } from "./remove-folder.ts";
 import type { ResourceOwner } from "./resource-owner-support.ts";
 import { StageTimeout, stagesOf } from "./stage-timeout.ts";
 import { awaitedLater } from "./test-cleanup.ts";
+import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { tieredRoundsOn } from "./tiered-owner-support.ts";
 import type { Deadline, StageDeadline } from "./within-support.ts";
@@ -27,8 +23,15 @@ declare module "./within-support.ts" {
     TIERED_STEP: Record<string, never>;
     /** 이 파일의 시험이 도착을 기다리는 단계. */
     TIERED_ARRIVAL: Record<string, never>;
+    /** 시험 대상 소유자가 지울 폴더를 바깥 소유자가 만드는 단계. */
+    TIERED_FOLDER_MADE: Record<string, never>;
   }
 }
+
+// 실제 폴더는 바깥 소유자가 얻는다: 시험 대상 소유자가 지우지 못해도 바깥 정리가 지운다.
+const outer = testFolders({ tier: "quick" });
+const made = () =>
+  outer.within(outer.make("tiered-owner-"), "TIERED_FOLDER_MADE");
 
 const opened = () => {
   const clock = manualClock();
@@ -331,14 +334,8 @@ it("releases in reverse order one after another, and runs an independent release
 });
 
 it("removes the folders an acquisition names together, and keeps every folder when an end is not confirmed", async () => {
-  const made = () => mkdtemp(path.join(tmpdir(), "tiered-owner-"));
   const pair = [await made(), await made()] as const;
   const kept = await made();
-  onTestFinished(async () => {
-    await attemptAll(
-      [...pair, kept].map((folder) => () => removeFolder(folder))
-    );
-  });
   const removing = opened();
   await removing.owner.within(
     removing.owner.acquire(
