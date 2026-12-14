@@ -10,7 +10,7 @@ import { StageTimeout, stagesOf } from "./stage-timeout.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
-import { stageTierMs } from "./test-tiers.ts";
+import { outerMarginMs, stageTierMs } from "./test-tiers.ts";
 import {
   testedRoundsOn,
   tieredRoundsOn,
@@ -34,6 +34,8 @@ declare module "./within-support.ts" {
     TIERED_LATE_FAILURE: Record<string, never>;
     /** 시험 대상 소유자의 정리 단계가 기한이 지나기 전의 일을 마치기까지. */
     TIERED_BEFORE_DEADLINE: Record<string, never>;
+    /** 시험 대상 회차의 놓기가 시작되기까지. */
+    TIERED_NESTED_STARTED: Record<string, never>;
   }
 }
 
@@ -1035,6 +1037,253 @@ it("does not close again a round under test that the body closed", async () => {
   await tested.finish("passed");
   await outerRounds.finish("passed");
   expect(outerRounds.ended().failures).toEqual([]);
+});
+
+/** 바깥 티어 회차와 그 소유자에 맡긴 시험 대상 회차. 놓기는 소유자 밖 gate로 붙잡는다. */
+const nestedRounds = (options: Parameters<typeof testedRoundsOn>[3] = {}) => {
+  const outerClock = manualClock();
+  const outerRounds = tieredRoundsOn(outerClock, "quick");
+  outerRounds.open();
+  const tested = testedRoundsOn(
+    outerRounds.owner,
+    manualClock(),
+    "quick",
+    options
+  );
+  const started = outer.signal();
+  const gate = Promise.withResolvers<void>();
+  const held = (what: string, releaseCap = stageTierMs.step) =>
+    tested.owner.acquire(
+      () => what,
+      async () => {
+        started.fire();
+        await gate.promise;
+      },
+      what,
+      { releaseCap }
+    );
+  return {
+    outerClock,
+    outerRounds,
+    tested,
+    held,
+    gate,
+    releaseStarted: () => outer.wait(started.arrived, "TIERED_NESTED_STARTED"),
+  };
+};
+const reserveMs = 2 * outerMarginMs;
+
+it("waits for a round under test without one stage limit of the outer cleanup", async () => {
+  const { outerClock, outerRounds, held, gate, releaseStarted } =
+    nestedRounds();
+  held("a resource that ends late");
+  const ending = awaitedLater(outerRounds.finish("passed"));
+  await releaseStarted();
+  outerClock.advance(stageTierMs.step + 1);
+  gate.resolve();
+  await ending;
+  expect(outerRounds.ended().failures).toEqual([]);
+});
+
+it("keeps each failure of a round under test as its own failure of the outer round", async () => {
+  const { outerRounds, tested } = nestedRounds();
+  const first = new TestResourceFailure({ code: "CLOSED" });
+  const second = new TestResourceFailure({ code: "CLOSED" });
+  tested.owner.own(() => Promise.reject(first), "the first step");
+  tested.owner.own(() => Promise.reject(second), "the second step");
+  await expect(outerRounds.finish("passed")).rejects.toBeDefined();
+  expect(outerRounds.ended().failures).toEqual([sameAs(second), sameAs(first)]);
+});
+
+it("closes a round under test before releasing what the outer owner acquired after it", async () => {
+  const { outerRounds, tested } = nestedRounds();
+  const released: string[] = [];
+  outerRounds.owner.acquire(
+    () => "outer",
+    async (value) => {
+      released.push(value);
+    },
+    "a resource of the outer owner"
+  );
+  tested.owner.acquire(
+    () => "inner",
+    async (value) => {
+      released.push(value);
+    },
+    "a resource of the round under test"
+  );
+  await outerRounds.finish("passed");
+  expect(released).toEqual(["inner", "outer"]);
+});
+
+it("refuses a registration of a round under test that makes the cleanup of both owners longer than its limit", async () => {
+  const { outerRounds, tested } = nestedRounds();
+  const release = async () => undefined;
+  outerRounds.owner.acquire(() => "server", release, "an outer server", {
+    releaseCap: 200_000,
+  });
+  expect(() =>
+    tested.owner.acquire(() => "client", release, "an inner client", {
+      releaseCap: 95_000,
+    })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "an inner client",
+        wMs: 295_000 + reserveMs,
+        chain: [
+          { what: "an inner client", term: "release", ms: 95_000 },
+          {
+            what: "the owner around this round",
+            term: "owner around the round",
+            ms: 200_000 + reserveMs,
+          },
+        ],
+      },
+    })
+  );
+  await tested.finish("passed");
+  await outerRounds.finish("passed");
+});
+
+it("refuses a registration of the outer owner that makes the cleanup of both owners longer than its limit", async () => {
+  const { outerRounds, tested } = nestedRounds();
+  const release = async () => undefined;
+  tested.owner.acquire(() => "server", release, "an inner server", {
+    releaseCap: 200_000,
+  });
+  expect(() =>
+    outerRounds.owner.acquire(() => "client", release, "an outer client", {
+      releaseCap: 95_000,
+    })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "an outer client",
+        wMs: 295_000 + reserveMs,
+        chain: [
+          {
+            what: "the round under test",
+            term: "round under test",
+            ms: 200_000 + reserveMs,
+          },
+          { what: "an outer client", term: "release", ms: 95_000 },
+        ],
+      },
+    })
+  );
+  await tested.finish("passed");
+  await outerRounds.finish("passed");
+});
+
+it("counts a round under test that is closing with the cleanup it had when it began to close", async () => {
+  const { outerRounds, tested, held, gate, releaseStarted } = nestedRounds();
+  held("a long resource", 200_000);
+  const closing = awaitedLater(tested.finish("passed"));
+  await releaseStarted();
+  expect(() =>
+    outerRounds.owner.acquire(
+      () => "client",
+      async () => undefined,
+      "an outer client",
+      { releaseCap: 95_000 }
+    )
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "CLEANUP_OVER_LIMIT", what: "an outer client" },
+    })
+  );
+  gate.resolve();
+  await closing;
+  await outerRounds.finish("passed");
+});
+
+it("reports the failures of a round under test that the body began to close but the outer cleanup had to wait for", async () => {
+  const { outerRounds, tested, gate } = nestedRounds();
+  const failed = new TestResourceFailure({ code: "CLOSED" });
+  const started = outer.signal();
+  tested.owner.own(async () => {
+    started.fire();
+    await gate.promise;
+    throw failed;
+  }, "a step that fails late");
+  const closing = awaitedLater(tested.finish("passed"));
+  await outer.wait(started.arrived, "TIERED_NESTED_STARTED");
+  const ending = awaitedLater(outerRounds.finish("passed"));
+  gate.resolve();
+  await expect(ending).rejects.toBeDefined();
+  expect(outerRounds.ended().failures).toEqual([sameAs(failed)]);
+  await expect(closing).rejects.toBeDefined();
+});
+
+it("keeps releasing the outer owner when a nested round fails to close", async () => {
+  const outerRounds = tieredRoundsOn(manualClock(), "quick");
+  outerRounds.open();
+  const refused = new TestResourceFailure({ code: "CLOSED" });
+  outerRounds.owner.nest(() => ({
+    cleanupMs: () => 0,
+    close: () => Promise.reject(refused),
+  }));
+  const released: string[] = [];
+  outerRounds.owner.acquire(
+    () => "outer",
+    async (value) => {
+      released.push(value);
+    },
+    "a resource of the outer owner"
+  );
+  await expect(outerRounds.finish("passed")).rejects.toBeDefined();
+  expect({ released, failures: outerRounds.ended().failures }).toEqual({
+    released: ["outer"],
+    failures: [sameAs(refused)],
+  });
+});
+
+it("stops a round under test on a fake clock by real time at the cleanup it counted, and still releases the outer owner after it", async () => {
+  const limits: number[] = [];
+  const fire = Promise.withResolvers<void>();
+  const { outerRounds, held, gate, releaseStarted } = nestedRounds({
+    backstop: (cleaned, ms, expired) => {
+      limits.push(ms);
+      return Promise.race([
+        cleaned,
+        fire.promise.then(() => {
+          throw expired();
+        }),
+      ]);
+    },
+  });
+  const released: string[] = [];
+  outerRounds.owner.acquire(
+    () => "outer",
+    async (value) => {
+      released.push(value);
+    },
+    "a resource of the outer owner"
+  );
+  held("a resource that does not end", 40_000);
+  const ending = awaitedLater(outerRounds.finish("passed"));
+  await releaseStarted();
+  fire.resolve();
+  await expect(ending).rejects.toBeDefined();
+  expect({
+    limits,
+    released,
+    failures: outerRounds.ended().failures,
+  }).toEqual({
+    limits: [40_000 + outerMarginMs],
+    released: ["outer"],
+    failures: [
+      failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "CLEANUP_REAL_BACKSTOP",
+        ms: 40_000 + outerMarginMs,
+      }),
+    ],
+  });
+  gate.resolve();
 });
 
 // 끝이 뒤의 놓기에 달린 promise(트리의 끝 등)는 갖지 않고 그 도착만 본다: 정리는 그 끝을 기다리지 않고, 거절은 잃지 않는다.
