@@ -1,4 +1,5 @@
 import path from "node:path";
+import { suiteSetupMs } from "@babojubot/process/test-tiers";
 import { reportFolder, suiteNamed } from "./scripts/test-suites.ts";
 
 /** Vitest 기본값 중 suiteTest가 이어 쓰는 것(`configDefaults`). 이 파일은 vitest를 가져오지 않는다(뿌리는 vitest에 의존하지 않음). */
@@ -29,5 +30,6 @@ export function suiteTest<Reporter>(
           ]
         : []),
     ],
+    provide: { suiteSetupMs },
   };
 }
