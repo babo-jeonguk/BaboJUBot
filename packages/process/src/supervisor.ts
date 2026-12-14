@@ -19,25 +19,15 @@ export { supervisorProtocol } from "./supervised.ts";
 export const trialLimitMs = 15_000;
 const windows = () => process.platform === "win32";
 
-function buildTarget() {
+type System = { platform: string; arch: string };
+
+function buildTarget({ platform, arch }: System) {
   const targets: unknown = JSON.parse(
     readFileSync(new URL("../supervisor/targets.json", import.meta.url), "utf8")
   );
   if (typeof targets !== "object" || targets === null) return undefined;
-  const target: unknown = Reflect.get(
-    targets,
-    `${process.platform} ${process.arch}`
-  );
+  const target: unknown = Reflect.get(targets, `${platform} ${arch}`);
   return typeof target === "string" ? target : undefined;
-}
-
-function builtFile() {
-  const target = buildTarget();
-  if (target === undefined) return undefined;
-  const name = windows() ? "babojubot-supervisor.exe" : "babojubot-supervisor";
-  return fileURLToPath(
-    new URL(`../supervisor/target/${target}/release/${name}`, import.meta.url)
-  );
 }
 
 /** 감독 실행기를 쓸 수 없는 까닭. 사람이 읽는 `reason`과 함께 다닌다. */
@@ -54,6 +44,27 @@ export type SupervisorUnavailable = {
   reason: string;
   problem: SupervisorProblem;
 };
+
+/** 그 체제의 실행기 빌드 파일, 빌드가 없는 체제면 그 까닭. 준비는 이 프로세스의 체제로 부른다. */
+export function supervisorBuild(
+  system: System = { platform: process.platform, arch: process.arch }
+): { file: string } | SupervisorUnavailable {
+  const target = buildTarget(system);
+  if (target === undefined)
+    return {
+      reason: `this system (${system.platform} ${system.arch}) has no supervisor build`,
+      problem: { code: "NO_BUILD", ...system },
+    };
+  const name =
+    system.platform === "win32"
+      ? "babojubot-supervisor.exe"
+      : "babojubot-supervisor";
+  return {
+    file: fileURLToPath(
+      new URL(`../supervisor/target/${target}/release/${name}`, import.meta.url)
+    ),
+  };
+}
 
 export type Supervisor =
   { ok: true; file: string } | ({ ok: false } & SupervisorUnavailable);
@@ -228,26 +239,19 @@ async function trial(file: string): Promise<Supervisor> {
 export async function prepareSupervisor(
   options: { file?: string } = {}
 ): Promise<Supervisor> {
-  const file = options.file ?? builtFile();
+  const build =
+    options.file === undefined ? supervisorBuild() : { file: options.file };
   try {
     supervisor =
-      file === undefined
-        ? {
-            ok: false,
-            reason: `this system (${process.platform} ${process.arch}) has no supervisor build`,
-            problem: {
-              code: "NO_BUILD",
-              platform: process.platform,
-              arch: process.arch,
-            },
-          }
-        : !existsSync(file)
+      "problem" in build
+        ? { ok: false, ...build }
+        : !existsSync(build.file)
           ? {
               ok: false,
-              reason: `the supervisor program was not found at ${file}; build it with "pnpm --filter @babojubot/process run build"`,
-              problem: { code: "NOT_FOUND", file },
+              reason: `the supervisor program was not found at ${build.file}; build it with "pnpm --filter @babojubot/process run build"`,
+              problem: { code: "NOT_FOUND", file: build.file },
             }
-          : await trial(file);
+          : await trial(build.file);
   } catch (error) {
     supervisor = {
       ok: false,
