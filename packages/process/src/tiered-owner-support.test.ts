@@ -1175,6 +1175,31 @@ it("keeps each cancelled acquisition that did not end as its own failure of the 
   await Promise.all(held);
 });
 
+it("keeps removing the folders of earlier acquisitions when listing the folders of a later one fails", async () => {
+  const { owner, finish, ended, removalStarted, removalEnd } = watched([
+    "first",
+  ]);
+  owner.adopt("first");
+  const listing = new Error("the folders could not be listed");
+  await owner.within(
+    owner.acquire(
+      async () => "a later value",
+      {
+        removeFolders: () => {
+          throw listing;
+        },
+      },
+      "folders that cannot be listed"
+    ),
+    "TIERED_ACQUIRED"
+  );
+  const cleaning = awaitedLater(finish("passed"));
+  await removalStarted("first");
+  removalEnd("first").resolve();
+  await expect(cleaning).rejects.toBe(listing);
+  expect(ended()).toEqual({ failures: [sameAs(listing)] });
+});
+
 const cancelled = new Error("stopped otherwise");
 const afterwards = new Error("ended after the cleanup gave up");
 it.each([

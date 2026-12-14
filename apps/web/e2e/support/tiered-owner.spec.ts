@@ -80,6 +80,9 @@ async function childRun(owner: TieredOwner, file: string) {
         round: annotations
           .filter(({ type }) => type === "test-round")
           .map(({ description }) => JSON.parse(description ?? "null")),
+        received: annotations
+          .filter(({ type }) => type === "received")
+          .map(({ description }) => JSON.parse(description ?? "null")),
       }))
     ),
   };
@@ -114,6 +117,7 @@ test("records its tier's failure from its owner's own cleanup slot for a test pa
           status: "timedOut",
           errors: 2,
           round: round([]),
+          received: [],
         },
       ],
     },
@@ -125,6 +129,8 @@ test("records its tier's failure from its owner's own cleanup slot for a test pa
           status: "failed",
           errors: 1,
           round: round([{ code: "TIERED_NEVER_SIGNALLED", progress: "none" }]),
+          // 본문이 실제로 받은 실패: 회차의 기록은 기한이 지났음을, 이것은 받은 것이 그 기한의 실패였음을 보인다.
+          received: [{ budget: "test", tier: "quick", ms: 60_000 }],
         },
       ],
     },
@@ -145,12 +151,14 @@ test("refuses at its cleanup a test whose runner timeout is not its tier's", asy
         round: [
           { tier: "quick", runnerMs: 65_000, failures: ["RUNNER_STATE"] },
         ],
+        received: [],
       },
       {
         title: "keeps the tier's timeout",
         status: "passed",
         errors: 0,
         round: [],
+        received: [],
       },
     ],
   });

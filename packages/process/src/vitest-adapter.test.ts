@@ -91,6 +91,7 @@ async function childRun(file: string) {
         status,
         failures: failureMessages.length,
         round: meta.testRound,
+        received: meta.received,
       }))
     ),
   };
@@ -116,9 +117,24 @@ it("records the failure of its tier for a test past its budget, whether it waite
   const inStage = round([
     { code: "ADAPTER_NEVER_SIGNALLED", progress: "none" },
   ]);
-  const failed = (title: string, failures: number, recorded: unknown) => ({
+  // 자식의 본문이나 hook이 실제로 받은 실패: 회차의 기록은 기한이 지났음을, 이것은 받은 것이 그 기한의 실패였음을 보인다.
+  const received = { budget: "test", tier: "quick", ms: 60_000 };
+  const failed = (
+    title: string,
+    failures: number,
+    recorded: unknown,
+    receivedBudget?: unknown
+  ) => ({
     code: 1,
-    tests: [{ title, status: "failed", failures, round: recorded }],
+    tests: [
+      {
+        title,
+        status: "failed",
+        failures,
+        round: recorded,
+        received: receivedBudget,
+      },
+    ],
   });
   expect(
     runs.map(({ code, tests }) => ({ code, tests })),
@@ -126,12 +142,18 @@ it("records the failure of its tier for a test past its budget, whether it waite
   ).toEqual([
     failed("stays outside any stage past its tier", 2, round([])),
     failed("never starts its body", 2, round([])),
-    failed("waits in a stage past its tier", 1, inStage),
-    failed("never starts its body after a stage in its hook", 1, inStage),
+    failed("waits in a stage past its tier", 1, inStage, received),
+    failed(
+      "never starts its body after a stage in its hook",
+      1,
+      inStage,
+      received
+    ),
     failed(
       "ends with another failure after catching its tier's failure",
       1,
-      inStage
+      inStage,
+      received
     ),
   ]);
 });
