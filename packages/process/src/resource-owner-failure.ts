@@ -34,7 +34,11 @@ type TimeoutDetail =
 export type TestResourceFailureDetail =
   | { code: "CLOSED" }
   | TimeoutDetail
-  | { code: "END_UNCONFIRMED"; what: string; after: "start" | "release" }
+  | {
+      code: "END_UNCONFIRMED";
+      what: string;
+      after: "start" | "release" | "cancel";
+    }
   | { code: "FAILED_AFTER_CLEANUP"; what: string }
   | { code: "UNRECEIVED_FAILURE"; what: string }
   | { code: "NO_OUTCOME"; what: string }
@@ -84,7 +88,7 @@ function testResourceSummary(detail: TestResourceFailureDetail) {
     case "TIMEOUT":
       return timedOut(detail);
     case "END_UNCONFIRMED":
-      return `${detail.what} did not confirm its end after its ${detail.after} failed`;
+      return unconfirmedEndMessage(detail.what, detail.after);
     case "FAILED_AFTER_CLEANUP":
       return `${detail.what} failed after the cleanup stopped waiting for it`;
     case "UNRECEIVED_FAILURE":
@@ -171,6 +175,19 @@ export type CleanupTerm = {
 };
 
 type TestResourceMisuseCode = TestResourceMisuseDetail["code"];
+
+function unconfirmedEndMessage(
+  what: string,
+  after: "start" | "release" | "cancel"
+) {
+  switch (after) {
+    case "start":
+    case "release":
+      return `${what} did not confirm its end after its ${after} failed`;
+    case "cancel":
+      return `${what} did not confirm its end after it was cancelled`;
+  }
+}
 
 function runnerStateMessage(
   detail: Extract<TestResourceMisuseDetail, { code: "RUNNER_STATE" }>

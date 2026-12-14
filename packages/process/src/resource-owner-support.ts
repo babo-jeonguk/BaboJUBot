@@ -151,6 +151,8 @@ export type CleanupTiming = {
   /** 등록하기 전의 판정. 던지면 등록하지 않고 `start`도 부르지 않는다. */
   admit?: (entry: OwnerEntry, owning: OwnerRound) => void;
   confirm: (entry: OwnerEntry) => Promise<unknown>;
+  /** 끝을 확인하지 못한 획득의 실패. `failure`는 확인이 실패한 원인이다. */
+  unconfirmed: (entry: OwnerEntry, failure: unknown) => unknown;
   stage: <T>(
     kind: CleanupKind,
     entry: OwnerEntry,
@@ -392,7 +394,11 @@ export function ownerCore(
             });
           return { entry, confirmed: true as const, outcome };
         } catch (failure) {
-          return { entry, confirmed: false as const, failure };
+          return {
+            entry,
+            confirmed: false as const,
+            failure: timing.unconfirmed(entry, failure),
+          };
         }
       })
     );
@@ -605,6 +611,7 @@ export function resourceOwner(
               ms
             )
         ),
+      unconfirmed: (_entry, failure) => failure,
       stage: (kind, entry, run) =>
         deadlineOf(entry.releaseMs, run, {
           expired: (waiting) =>

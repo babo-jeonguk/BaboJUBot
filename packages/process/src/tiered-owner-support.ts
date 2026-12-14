@@ -239,6 +239,14 @@ export function tieredRoundsOn(
           entry.owning
         )
       ),
+    // 취소를 받는다고 선언한 획득만 끝 확인 실패를 자기 실패로 바꾼다: 시한은 그 원인에 남는다.
+    unconfirmed: (entry, failure) =>
+      entry.cancellable
+        ? new TestResourceFailure(
+            { code: "END_UNCONFIRMED", what: entry.what, after: "cancel" },
+            { cause: failure }
+          )
+        : failure,
     stage: (kind, entry, run) => {
       const stage = cleanupCodes[kind];
       return staged(
