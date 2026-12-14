@@ -57,6 +57,14 @@ const opened = () => {
   };
 };
 
+const reserveMs = 2 * outerMarginMs;
+/** `opened()`의 회차는 바깥 소유자에 맡긴 회차라, 바깥 정리가 그 몫으로 잡아 두는 여유가 정리 셈의 마지막 항이다. */
+const aroundOpened = {
+  what: "the owner around this round",
+  term: "outer cleanup",
+  ms: reserveMs,
+} as const;
+
 it("keeps a stage failure that a cleanup stage's limit carried as its own failure of the round", async () => {
   const { clock, owner, finish, ended } = opened();
   const stuck = Promise.withResolvers<void>();
@@ -482,11 +490,12 @@ it("refuses at registration what would make the cleanup longer than its limit, n
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "a client",
-        wMs: 310_000,
+        wMs: 310_000 + reserveMs,
         chain: [
           { what: "a server", term: "end confirmation", ms: 120_000 },
           { what: "a client", term: "release", ms: 70_000 },
           { what: "a server", term: "release", ms: 120_000 },
+          aroundOpened,
         ],
       },
     })
@@ -510,11 +519,12 @@ it("counts the longest independent release instead of the ordered ones when it i
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "a log",
-        wMs: 310_000,
+        wMs: 310_000 + reserveMs,
         chain: [
           { what: "a watcher", term: "end confirmation", ms: 30_000 },
           { what: "a watcher", term: "independent release", ms: 250_000 },
           { what: "a log", term: "release after the end", ms: 30_000 },
+          aroundOpened,
         ],
       },
     })
@@ -1052,12 +1062,13 @@ const nestedRounds = (options: Parameters<typeof testedRoundsOn>[3] = {}) => {
   );
   const started = outer.signal();
   const gate = Promise.withResolvers<void>();
-  const held = (what: string, releaseCap = stageTierMs.step) =>
+  const gateOpened = awaitedLater(gate.promise);
+  const held = (what: string, releaseCap: number = stageTierMs.step) =>
     tested.owner.acquire(
       () => what,
       async () => {
         started.fire();
-        await gate.promise;
+        await gateOpened;
       },
       what,
       { releaseCap }
@@ -1071,8 +1082,6 @@ const nestedRounds = (options: Parameters<typeof testedRoundsOn>[3] = {}) => {
     releaseStarted: () => outer.wait(started.arrived, "TIERED_NESTED_STARTED"),
   };
 };
-const reserveMs = 2 * outerMarginMs;
-
 it("waits for a round under test without one stage limit of the outer cleanup", async () => {
   const { outerClock, outerRounds, held, gate, releaseStarted } =
     nestedRounds();
@@ -1131,13 +1140,14 @@ it("refuses a registration of a round under test that makes the cleanup of both 
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "an inner client",
-        wMs: 295_000 + reserveMs,
+        wMs: 355_000 + reserveMs,
         chain: [
+          { what: "an inner client", term: "end confirmation", ms: 30_000 },
           { what: "an inner client", term: "release", ms: 95_000 },
           {
             what: "the owner around this round",
-            term: "owner around the round",
-            ms: 200_000 + reserveMs,
+            term: "outer cleanup",
+            ms: 230_000 + reserveMs,
           },
         ],
       },
@@ -1162,13 +1172,14 @@ it("refuses a registration of the outer owner that makes the cleanup of both own
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "an outer client",
-        wMs: 295_000 + reserveMs,
+        wMs: 355_000 + reserveMs,
         chain: [
           {
             what: "the round under test",
-            term: "round under test",
-            ms: 200_000 + reserveMs,
+            term: "nested round",
+            ms: 230_000 + reserveMs,
           },
+          { what: "an outer client", term: "end confirmation", ms: 30_000 },
           { what: "an outer client", term: "release", ms: 95_000 },
         ],
       },
@@ -1192,7 +1203,20 @@ it("counts a round under test that is closing with the cleanup it had when it be
     )
   ).toThrow(
     failureOf(TestResourceMisuse, {
-      detail: { code: "CLEANUP_OVER_LIMIT", what: "an outer client" },
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "an outer client",
+        wMs: 355_000 + reserveMs,
+        chain: [
+          {
+            what: "the round under test",
+            term: "nested round",
+            ms: 230_000 + reserveMs,
+          },
+          { what: "an outer client", term: "end confirmation", ms: 30_000 },
+          { what: "an outer client", term: "release", ms: 95_000 },
+        ],
+      },
     })
   );
   gate.resolve();
@@ -1273,13 +1297,13 @@ it("stops a round under test on a fake clock by real time at the cleanup it coun
     released,
     failures: outerRounds.ended().failures,
   }).toEqual({
-    limits: [40_000 + outerMarginMs],
+    limits: [70_000 + outerMarginMs],
     released: ["outer"],
     failures: [
       failureOf(StageTimeout, {
         budget: "stage",
         stage: "CLEANUP_REAL_BACKSTOP",
-        ms: 40_000 + outerMarginMs,
+        ms: 70_000 + outerMarginMs,
       }),
     ],
   });

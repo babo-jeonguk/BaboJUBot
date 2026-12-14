@@ -134,12 +134,19 @@ export type OwnerEntry = {
 };
 
 /** `cancelReason`: 이 회차가 멈춘 획득에 준 사유. 그 사유로 거절한 끝만 정상 끝이다. */
+/** 소유자에 맡긴 시험 대상 회차: 남은 정리의 길이(닫을 것이 없으면 없음)와, 그 회차를 닫거나 닫는 중이면 기다려 낸 실패들. */
+export type NestedRound = {
+  cleanupMs: () => number | undefined;
+  close: () => Promise<unknown[]>;
+};
+
 export type OwnerRound = {
   closed: boolean;
   /** 정리가 낸 실패들. 정리는 던지지 않고 이것으로 끝난다. */
   cleaning?: Promise<unknown[]>;
   entries: OwnerEntry[];
   armings: (() => void)[];
+  nested: NestedRound[];
   progress: Set<Progress>;
   cancelReason: TestResourceFailure;
 };
@@ -209,6 +216,7 @@ export function ownerCore(
     closed: false,
     entries: [],
     armings: [],
+    nested: [],
     progress: new Set(),
     cancelReason: new TestResourceFailure({ code: "CLOSED" }),
   });
@@ -382,6 +390,15 @@ export function ownerCore(
         return [error];
       }
     });
+    // 시험 대상 회차는 바깥의 무엇도 놓기 전에 닫는다. 그 끝은 그 회차의 단계 시한과 백스톱이 보장해 여기서 시한을 씌우지 않는다.
+    const nestedFailures: unknown[] = [];
+    for (const nested of ending.nested.splice(0).reverse())
+      nestedFailures.push(
+        ...(await nested.close().then(
+          (failures) => failures,
+          (failure: unknown) => [failure]
+        ))
+      );
     const entries = ending.entries.splice(0);
     const confirmations = await Promise.all(
       entries.map(async (entry) => {
@@ -483,6 +500,7 @@ export function ownerCore(
     ]);
     const failures = [
       ...endFailures,
+      ...nestedFailures,
       ...unconfirmedFailures,
       ...failedAcquisitions,
       ...ordered,

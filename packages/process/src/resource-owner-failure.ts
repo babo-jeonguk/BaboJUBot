@@ -180,7 +180,9 @@ export type CleanupTerm = {
     | "independent release"
     | "judgement"
     | "release after the end"
-    | "folder removal";
+    | "folder removal"
+    | "nested round"
+    | "outer cleanup";
   ms: number;
 };
 
