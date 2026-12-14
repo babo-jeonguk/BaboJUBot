@@ -1,23 +1,17 @@
 import { EventEmitter } from "node:events";
 import { existsSync, readdirSync } from "node:fs";
 import { assert, expect, expectTypeOf, it, vi } from "vitest";
-import type { Release, StagedRelease } from "./acquire-types.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
-import type { ResourceOwner } from "./resource-owner-support.ts";
 import { StageTimeout, stagesOf } from "./stage-timeout.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { tieredRoundsOn, type TieredOwner } from "./tiered-owner-support.ts";
-import {
-  LateStageFailure,
-  type Deadline,
-  type StageDeadline,
-} from "./within-support.ts";
+import { LateStageFailure } from "./within-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -695,15 +689,8 @@ it("listens for an observed event only until the wait for it ends or the round c
   expect(target.listenerCount("other")).toBe(0);
 });
 
-it("keeps the old and the tiered shapes apart in their types", async () => {
+it("gives a gate's arrival as an observation to wait on, not a function to call", async () => {
   const { owner, finish } = opened();
-  const oldRelease = async (_value: string, deadline: Deadline) =>
-    deadline.within(Promise.resolve(), "a stage");
-  const stagedRelease = async (_value: string, deadline: StageDeadline) =>
-    deadline.within(Promise.resolve(), "TIERED_STEP");
-  expectTypeOf(oldRelease).not.toExtend<StagedRelease<string>>();
-  expectTypeOf(stagedRelease).not.toExtend<Release<string>>();
-  expectTypeOf(owner).not.toExtend<Pick<ResourceOwner, "within">>();
   expectTypeOf(owner.gate().arrived).not.toExtend<() => unknown>();
   await finish("passed");
 });

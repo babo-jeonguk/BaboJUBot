@@ -4267,7 +4267,7 @@ test("an array is proven readonly only by the default library's ReadonlyArray, n
 });
 
 // 옛 입구 금지의 범위는 이행을 마친 패키지에 eslint.config.js가 켠다. 규칙의 판정은 그 범위와 따로 process 시험 자리에서 본다.
-const untieredPlace = "packages/process/src/owner-within.test.ts";
+const untieredPlace = "packages/process/src/tiered-helpers.test.ts";
 const untieredLinter = new ESLint({
   cwd: repository,
   ruleFilter: ({ ruleId }) => ruleId === "tests/no-untiered-entry",

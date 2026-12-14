@@ -195,7 +195,7 @@ export type StageCode = keyof StageCodes;
 /** 옛 기한의 표시. 두 얼굴을 받는 도움이 정리 기한의 출처를 가른다. */
 const untiered: unique symbol = Symbol("untiered deadline");
 
-/** @untiered */
+/** 원시 입구(`withinDeadline`·`pollWithin`)와 옛 소유자의 정리가 받는 기한. 티어 쪽은 `StageDeadline`을 받는다. */
 export type Deadline = {
   readonly [untiered]?: true;
   readonly within: <T>(
