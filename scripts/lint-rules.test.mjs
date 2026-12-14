@@ -4368,9 +4368,107 @@ for (const [shape, [code, expected]] of Object.entries(untieredShapes))
     assert.deepEqual([...new Set(await untieredIds(code))].sort(), expected);
   });
 
+// 시험 조건은 호출 경계에서 대역으로 준다: 전역·가져온 값의 속성, 실제 객체의 메서드를 사후에 바꾸면 다른 시험과 제품이 같은 객체를 본다.
+const patchRules = ["tests/no-monkey-patch"];
+const patchPlace = "packages/process/src/tiered-helpers.test.ts";
+const patchHead = `import { vi } from "vitest";\nimport net from "node:net";\nimport * as fsp from "node:fs/promises";\nimport { ChildProcess } from "node:child_process";\n`;
+const patchShapes = {
+  "a global property defined": [
+    `Object.defineProperty(process, "platform", { value: "aix" });\n`,
+    ["shared"],
+  ],
+  "a global property defined through Reflect": [
+    `Reflect.defineProperty(process, "arch", { value: "x" });\n`,
+    ["shared"],
+  ],
+  "a global assigned": [
+    `globalThis.fetch = (() => {}) as never;\n`,
+    ["shared"],
+  ],
+  "a global's property assigned": [`process.exitCode = 3;\n`, ["shared"]],
+  "a global's member merged into": [
+    `Object.assign(process.env, { A: "1" });\n`,
+    ["shared"],
+  ],
+  "an imported module's member assigned": [
+    `net.connect = (() => {}) as never;\n`,
+    ["shared"],
+  ],
+  "an imported prototype's method defined": [
+    `Object.defineProperty(ChildProcess.prototype, "kill", { value: () => true });\n`,
+    ["shared"],
+  ],
+  "a real object's method assigned": [
+    `const server = net.createServer();\nserver.listen = (() => server) as typeof server.listen;\n`,
+    ["method"],
+  ],
+  "a built-in object's method assigned": [
+    `const seen = new Map<string, number>();\nseen.get = () => 1;\n`,
+    ["method"],
+  ],
+  "a global spied on": [`vi.spyOn(console, "log");\n`, ["spy"]],
+  "an imported prototype spied on": [
+    `vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(() => true);\n`,
+    ["spy"],
+  ],
+  "an object from elsewhere spied on": [
+    `declare function watch(): { open: () => boolean };\nconst watched = watch();\nvi.spyOn(watched, "open").mockReturnValue(false);\n`,
+    ["spy"],
+  ],
+  "a module namespace observed": [`vi.spyOn(net, "connect");\n`, []],
+  "a module namespace doubled": [
+    `vi.spyOn(fsp, "rm").mockResolvedValue(undefined);\n`,
+    [],
+  ],
+  "a local object literal spied on": [
+    `const target = { read: () => "real" };\nvi.spyOn(target, "read").mockReturnValue("spied");\n`,
+    [],
+  ],
+  "a local holder's function property assigned": [
+    `const holder: { heard?: (n: number) => void } = {};\nholder.heard = () => {};\n`,
+    [],
+  ],
+  "a hoisted holder's function property assigned": [
+    `const signals = vi.hoisted(() => ({ heard: undefined as undefined | (() => void) }));\nsignals.heard = () => {};\n`,
+    [],
+  ],
+  "a local fixture's property defined": [
+    `const error = new Error("a");\nObject.defineProperty(error, "cause", { value: 1 });\n`,
+    [],
+  ],
+  "a local class's prototype defined": [
+    `class Local {}\nObject.defineProperty(Local.prototype, "shared", { value: 1 });\n`,
+    [],
+  ],
+  "a local value's field assigned": [
+    `const count = { n: 1 };\ncount.n = 2;\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(patchShapes))
+  test(`the monkey-patch rule judges ${shape}`, async () => {
+    assert.deepEqual(
+      (await idsOf(patchHead + code, patchPlace, patchRules)).map(
+        ([, id]) => id
+      ),
+      expected
+    );
+  });
+
+test("the monkey-patch rule leaves the tests of the old entries and other packages to later rules", async () => {
+  const code = `${patchHead}Object.defineProperty(process, "platform", { value: "aix" });\n`;
+  for (const place of [
+    "packages/process/src/tiered-helpers.untiered.test.ts",
+    "packages/db/src/client.test.ts",
+  ])
+    assert.deepEqual(await idsOf(code, place, patchRules), [], place);
+});
+
 // 형으로 판정하는 규칙은 형 정보 없이 돌면 판정하지 않고 통과시키는 대신 멈춘다. 자리는 그 규칙이 걸리는 디스크의 시험 파일이다.
 const typeJudgedRules = {
   "tests/no-untiered-entry": untieredPlace,
+  "tests/no-monkey-patch": patchPlace,
   "tests/no-dropped-handler-errors": "apps/web/e2e/home.spec.ts",
   "tests/no-page-wide-locator": "apps/web/e2e/home.spec.ts",
   "tests/no-one-shot-ui-read": "apps/web/e2e/home.spec.ts",
