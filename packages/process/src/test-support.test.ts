@@ -691,20 +691,21 @@ describe("fileLinks", () => {
   it("skips saying why when it may not make links and CI does not require them", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "");
     const refusal = { refuse: "EPERM", failedAt: [] as string[] };
-    owner.own(async () => {
-      said.mockRestore();
-    }, "restoring the console log");
-    const said = vi.spyOn(console, "log").mockImplementation(() => {});
-    expect(linkCalls.run(refusal, () => fileLinks(), owner)).toBe(false);
+    const said: string[] = [];
+    expect(
+      linkCalls.run(
+        refusal,
+        () => fileLinks({ say: (line) => said.push(line) }),
+        owner
+      )
+    ).toBe(false);
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
     expect(linking.made).toHaveLength(1);
     expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
     // 만들지 못한 링크는 지울 것이 없다.
     expect(linking.removed).toEqual([]);
-    expect(said.mock.calls).toEqual([
-      [
-        "[파일 링크] 쓸 수 없어 건너뜁니다: 파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다",
-      ],
+    expect(said).toEqual([
+      "[파일 링크] 쓸 수 없어 건너뜁니다: 파일 링크를 만들 권한이 없다(EPERM). Windows는 관리자 권한이나 개발자 모드에서만 만든다",
     ]);
   });
 
