@@ -17,6 +17,7 @@ import {
   acquireClosable,
   acquireListener,
   acquireRun,
+  awaitedLater,
   lifelineHolder,
   ownedTreeRun,
   processAlive,
@@ -109,7 +110,7 @@ it("waits for a tiered closable to close in its release with its stage code", as
     },
   });
   acquireClosable(rounds.owner, () => stuck, "a resource that never closes");
-  const cleaning = rounds.finish("passed");
+  const cleaning = awaitedLater(rounds.finish("passed"));
   await outer.wait(released.arrived, "TIERED_HELPERS_FOLDER");
   clock.advance(stageTierMs.step);
   await expect(cleaning).rejects.toBeDefined();
@@ -128,7 +129,7 @@ it("waits for a tiered closable to close in its release with its stage code", as
 it("cancels a tiered run at the owner's cleanup and confirms its end", async () => {
   const rounds = opened(realMonotonicClock);
   const ended: string[] = [];
-  acquireRun(
+  const run = acquireRun(
     rounds.owner,
     (signal) =>
       new Promise<string>((resolve) =>
@@ -140,8 +141,11 @@ it("cancels a tiered run at the owner's cleanup and confirms its end", async () 
     "a run until cancelled",
     { endMs: stageTierMs.step }
   );
-  await rounds.finish("passed");
-  expect(ended).toEqual(["the run"]);
+  const [cancelled] = await Promise.all([run, rounds.finish("passed")]);
+  expect({ cancelled, ended }).toEqual({
+    cancelled: "cancelled",
+    ended: ["the run"],
+  });
 });
 
 it("fails the cleanup of a tiered run whose failure no step took", async () => {
@@ -217,26 +221,35 @@ it("connects through a tiered owner and fails an unanswered CONNECT with its sta
   const clock = manualClock();
   const rounds = opened(clock);
   const asked = outer.signal();
+  // CONNECT로 넘어간 소켓은 서버가 더 세지 않아, 서버 닫기 전에 놓기가 끊는다.
+  const tunnels = new Set<net.Socket>();
   const server = await outer.within(
     outer.acquire(
       async () => {
         const created = http.createServer();
-        created.on("connect", () => asked.fire());
+        created.on("connect", (_request, socket: net.Socket) => {
+          tunnels.add(socket);
+          asked.fire();
+        });
         created.listen(at);
         await once(created, "listening");
         return created;
       },
-      (created, deadline) =>
-        deadline.within(
+      (created, deadline) => {
+        for (const tunnel of tunnels) tunnel.destroy();
+        return deadline.within(
           new Promise<void>((resolve) => created.close(() => resolve())),
           "CLOSABLE_CLOSE"
-        ),
+        );
+      },
       "a CONNECT server that never answers"
     ),
     "TIERED_HELPERS_FOLDER"
   );
   expect(server.listening).toBe(true);
-  const answer = ownedConnect(rounds.owner, at, "example.com:443");
+  const answer = awaitedLater(
+    ownedConnect(rounds.owner, at, "example.com:443")
+  );
   await outer.wait(asked.arrived, "TIERED_HELPERS_FOLDER");
   clock.advance(stageTierMs.step);
   await expect(answer).rejects.toEqual(stageTimeout("CONNECT_ANSWER"));

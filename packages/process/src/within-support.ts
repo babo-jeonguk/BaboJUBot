@@ -176,11 +176,27 @@ export interface StageCodes {
   RELEASE_AFTER_END: Record<string, never>;
   /** 폴더 하나를 지우는 단계. */
   FOLDER_REMOVE: { folder: string };
+  /** `acquireListener`의 서버가 듣기 시작하기까지. */
+  LISTEN: Record<string, never>;
+  /** `ownedTreeRun`의 트리 실행이 끝나기까지. */
+  TREE_RUN_END: Record<string, never>;
+  /** `ownedConnect`의 CONNECT가 답을 받기까지. */
+  CONNECT_ANSWER: Record<string, never>;
+  /** 생명선의 프로그램이 이름을 알리며 연결하기까지. */
+  LIFELINE_CONNECT: Record<string, never>;
+  /** 생명선의 연결이 닫히기까지(그 프로그램이 끝나기까지). */
+  LIFELINE_CLOSE: Record<string, never>;
+  /** `lifelineHolder`의 프로그램이 남긴 번호 파일을 읽는 단계. */
+  HOLDER_PID_FILE: Record<string, never>;
 }
 
 export type StageCode = keyof StageCodes;
 
+/** 옛 기한의 표시. 두 얼굴을 받는 도움이 정리 기한의 출처를 가른다. */
+const untiered: unique symbol = Symbol("untiered deadline");
+
 export type Deadline = {
+  readonly [untiered]?: true;
   readonly within: <T>(
     promise: Promise<T>,
     stage: string,
@@ -440,6 +456,14 @@ function openStages<W extends object, F extends ExpiredFailure>(
   };
 }
 
+/** 패키지 안 seam: 정리가 받은 기한이 단계 code를 받는 기한인지 본다. */
+export const isStageDeadline = (deadline: object): deadline is StageDeadline =>
+  Object.hasOwn(deadline, coded);
+
+/** 패키지 안 seam: 정리가 받은 기한이 `openDeadline`이 연 옛 기한인지 본다. */
+export const isUntieredDeadline = (deadline: object): deadline is Deadline =>
+  Object.hasOwn(deadline, untiered);
+
 /** 패키지 안 seam: 글로 가린 단계(`Deadline`)를 받는 기한을 받은 시계로 연다. 패키지 exports에 넣지 않는다. */
 export function openDeadline(
   clock: Clock,
@@ -456,6 +480,7 @@ export function openDeadline(
       ),
     remainingMs: control.remainingMs,
     part: control.part,
+    [untiered]: true,
   };
   return { deadline, ...control };
 }

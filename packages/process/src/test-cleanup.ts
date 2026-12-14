@@ -9,19 +9,30 @@ import { kill } from "node:process";
 import { hasErrorCode } from "@babojubot/contracts";
 import type { LifelineWatch } from "./lifeline-support.ts";
 import type { Acquire, AcquiredWithin, Acquiring } from "./acquire-types.ts";
+import { arrivalsOf, tieredLifelines } from "./lifeline-arrivals.ts";
+import { TestResourceMisuse } from "./resource-owner-failure.ts";
+import type { TieredOwner } from "./tiered-owner-support.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
 import { reportedPid, type Deadline } from "./test-support.ts";
 import { runTree } from "./launch.ts";
-import { realWithin } from "./within-support.ts";
-import { ownerStartWithin, ownerWithinFailing } from "./owner-within.ts";
+import {
+  isStageDeadline,
+  isUntieredDeadline,
+  realWithin,
+  type StageDeadline,
+} from "./within-support.ts";
+import {
+  isTieredCall,
+  ownerStartWithin,
+  ownerWithinFailing,
+} from "./owner-within.ts";
 import { folderRemoveTimeout } from "./stage-timeout.ts";
 import {
   ProcessCheckFailure,
   TestAcquireFailure,
   TreeRunFailure,
 } from "./test-cleanup-failure.ts";
-import type { ResourceOwner } from "./resource-owner-support.ts";
 import type { TreeLaunch } from "./supervised.ts";
 import { treeRunEndMs } from "./tree-limits-support.ts";
 
@@ -109,29 +120,73 @@ export function awaitedLater<P extends Promise<unknown>>(promise: P): P {
   return promise;
 }
 
+type HolderLifelines = Pick<
+  LifelineWatch,
+  "hold" | "connected" | "open" | "closed"
+>;
+type TieredHolderLifelines = Pick<LifelineWatch, "hold" | "open"> & {
+  readonly [tieredLifelines]: true;
+};
+
 /**
  * 연결이 열려 있음은 본 순간에만 그 번호가 아직 그 프로그램이라는 근거라, 열려 있음을 본 직후 사이에 기다림 없이 그 번호로 끈다.
  * 기다림(연결, 번호 파일, 닫힘)은 부른 쪽이 준 기한 하나를 나눠 쓴다.
+ * @untiered
  */
 export function lifelineHolder(
-  lifelines: Pick<LifelineWatch, "hold" | "connected" | "open" | "closed">,
+  lifelines: HolderLifelines & { readonly [tieredLifelines]?: never },
+  name: string,
+  pidFile: string,
+  then?: string
+): { code: string; end: (deadline: Deadline) => Promise<void> };
+/** 티어 감시: 정리의 단계 기한으로 연결(`LIFELINE_CONNECT`), 번호 파일(`HOLDER_PID_FILE`), 닫힘(`LIFELINE_CLOSE`)을 기다린다. */
+export function lifelineHolder(
+  lifelines: TieredHolderLifelines,
+  name: string,
+  pidFile: string,
+  then?: string
+): { code: string; end: (deadline: StageDeadline) => Promise<void> };
+export function lifelineHolder(
+  lifelines: HolderLifelines | TieredHolderLifelines,
   name: string,
   pidFile: string,
   then = ""
 ) {
+  const pidRead = `the pid file of ${name}`;
   return {
     code: `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${lifelines.hold(name, then)}`,
-    end: async (deadline: Deadline) => {
+    end: async (deadline: Deadline | StageDeadline) => {
+      // 기한과 감시는 같은 얼굴이어야 한다: 섞이면 어느 기다림으로 끝을 확인할지 정할 수 없다.
+      const arrived = arrivalsOf(lifelines);
+      if (arrived && isStageDeadline(deadline)) {
+        await deadline.within(arrived.connected(name), "LIFELINE_CONNECT", {
+          what: name,
+        });
+        const pid = reportedPid(
+          await deadline.within(readFile(pidFile, "utf8"), "HOLDER_PID_FILE", {
+            what: name,
+          }),
+          pidRead
+        );
+        if (lifelines.open(name)) killUnlessGone(pid);
+        await deadline.within(arrived.closed(name), "LIFELINE_CLOSE", {
+          what: name,
+        });
+        return;
+      }
+      if (
+        arrived ||
+        !("connected" in lifelines) ||
+        !isUntieredDeadline(deadline)
+      )
+        throw new TestResourceMisuse({ code: "HOLDER_MISMATCH", name });
       await deadline.within(
         lifelines.connected(name, deadline.remainingMs()),
         `${name} to connect`
       );
       const pid = reportedPid(
-        await deadline.within(
-          readFile(pidFile, "utf8"),
-          `the pid file of ${name}`
-        ),
-        `the pid file of ${name}`
+        await deadline.within(readFile(pidFile, "utf8"), pidRead),
+        pidRead
       );
       if (lifelines.open(name)) killUnlessGone(pid);
       await deadline.within(
@@ -173,22 +228,68 @@ function closeListening(
   );
 }
 
+type UntieredListenerOwner = { acquire: Acquire; within: AcquiredWithin };
+type TieredListenerOwner = Pick<TieredOwner, "acquire" | "within">;
+type ListenerArgs<S> =
+  | readonly [
+      owner: UntieredListenerOwner,
+      create: () => S,
+      at: net.ListenOptions,
+      what: string,
+      options?: { listenMs?: number },
+    ]
+  | readonly [
+      owner: TieredListenerOwner,
+      create: () => S,
+      at: net.ListenOptions,
+      what: string,
+    ];
+
+/** @untiered */
 export function acquireListener<S extends net.Server>(
-  owner: { acquire: Acquire; within: AcquiredWithin },
+  owner: UntieredListenerOwner,
   create: () => S,
   at: net.ListenOptions,
   what: string,
-  { listenMs = listenerListenMs }: { listenMs?: number } = {}
+  options?: { listenMs?: number }
+): Promise<S>;
+/** 티어 소유자: 듣기 시작을 그 획득의 상한(기본 `step`)까지 `LISTEN` 단계로 기다리고, 닫힘은 놓기 기한 안에서 기다린다. */
+export function acquireListener<S extends net.Server>(
+  owner: TieredListenerOwner,
+  create: () => S,
+  at: net.ListenOptions,
+  what: string
+): Promise<S>;
+export function acquireListener<S extends net.Server>(
+  ...args: ListenerArgs<S>
 ): Promise<S> {
+  const [, create, at, what] = args;
   // 받은 연결은 서버를 만든 순간부터 모은다. 놓기는 얻은 서버(획득의 값)를 받고 그 연결을 먼저 끊는다.
   let connections = new Set<net.Socket>();
+  const start = async () => {
+    const server = create();
+    connections = takenConnections(server);
+    await listenAttempt(server, () => server.listen(at));
+    return server;
+  };
+  if (isTieredCall(args)) {
+    const [owner] = args;
+    return owner.within(
+      owner.acquire(
+        start,
+        (server, deadline) =>
+          deadline.within(
+            closeListening(server, connections),
+            "CLOSABLE_CLOSE"
+          ),
+        what
+      ),
+      "LISTEN"
+    );
+  }
+  const [owner, , , , { listenMs = listenerListenMs } = {}] = args;
   const listening = owner.acquire(
-    async () => {
-      const server = create();
-      connections = takenConnections(server);
-      await listenAttempt(server, () => server.listen(at));
-      return server;
-    },
+    start,
     (server, deadline) =>
       deadline.within(closeListening(server, connections), `${what} to close`),
     what,
@@ -204,27 +305,55 @@ export function acquireListener<S extends net.Server>(
   );
 }
 
-/** 자원의 `error`는 듣지 않는다: 그 처리는 자원을 쓰는 시험이 맡고, 아무도 듣지 않으면 러너가 실패로 알린다. */
+type ClosableArgs<T> =
+  | readonly [owner: UntieredListenerOwner, create: () => T, what: string]
+  | readonly [owner: TieredListenerOwner, create: () => T, what: string];
+
+/**
+ * 자원의 `error`는 듣지 않는다: 그 처리는 자원을 쓰는 시험이 맡고, 아무도 듣지 않으면 러너가 실패로 알린다.
+ * @untiered
+ */
 export function acquireClosable<T extends Closable>(
-  owner: { acquire: Acquire },
+  owner: UntieredListenerOwner,
   create: () => T,
   what: string
+): T;
+/** 티어 소유자: 놓기가 닫힘을 그 놓기 기한 안에서 `CLOSABLE_CLOSE` 단계로 기다린다. */
+export function acquireClosable<T extends Closable>(
+  owner: TieredListenerOwner,
+  create: () => T,
+  what: string
+): T;
+export function acquireClosable<T extends Closable>(
+  ...args: ClosableArgs<T>
 ): T {
+  const [, create, what] = args;
   // 닫힘은 만든 순간부터 듣는다. 놓기는 획득이 이행한 뒤에만 돌므로 그때는 늘 있다.
   let closed: Promise<void> | undefined;
-  return owner.acquire(
-    () => {
-      const resource = create();
-      closed = new Promise<void>((resolve) =>
-        resource.once("close", () => resolve())
-      );
-      return resource;
-    },
+  const start = () => {
+    const resource = create();
+    closed = new Promise<void>((resolve) =>
+      resource.once("close", () => resolve())
+    );
+    return resource;
+  };
+  const closing = async (resource: T) => {
+    if (!closed)
+      throw new TestAcquireFailure({ code: "RELEASED_BEFORE_CLOSE", what });
+    resource.destroy();
+    return closed;
+  };
+  if (isTieredCall(args))
+    return args[0].acquire(
+      start,
+      (resource, deadline) =>
+        deadline.within(closing(resource), "CLOSABLE_CLOSE"),
+      what
+    );
+  return args[0].acquire(
+    start,
     async (resource, deadline) => {
-      if (!closed)
-        throw new TestAcquireFailure({ code: "RELEASED_BEFORE_CLOSE", what });
-      resource.destroy();
-      await deadline.within(closed, `${what} to close`, {
+      await deadline.within(closing(resource), `${what} to close`, {
         code: "CLOSABLE_CLOSE",
       });
     },
@@ -232,43 +361,91 @@ export function acquireClosable<T extends Closable>(
   );
 }
 
+type UntieredRunOwner = {
+  acquire: Acquire;
+  within: AcquiredWithin;
+  atClose: (end: () => void) => void;
+  own: (step: (deadline: Deadline) => Promise<unknown>, what?: string) => void;
+};
+type TieredRunOwner = Pick<TieredOwner, "acquire" | "within" | "own">;
+type UntieredRunOptions = {
+  endConfirmedBy?: (deadline: Deadline) => Promise<unknown>;
+  startMs?: number;
+};
+type TieredRunOptions = {
+  cap?: number;
+  endMs: number;
+  endConfirmedBy?: (deadline: StageDeadline) => Promise<unknown>;
+};
+type RunArgs<T> =
+  | readonly [
+      owner: UntieredRunOwner,
+      run: (signal: AbortSignal) => Promise<T>,
+      what: string,
+      options?: UntieredRunOptions,
+    ]
+  | readonly [
+      owner: TieredRunOwner,
+      run: (signal: AbortSignal) => Promise<T>,
+      what: string,
+      options: TieredRunOptions,
+    ];
+
+/** 실행의 거절을 받은 끝 확인 단계가 없으면 정리가 그 끝을 확인하지 못한 것으로 정한다. 두 얼굴이 함께 쓰는 판정이다. */
+const runStartJudgement =
+  (what: string, endStepped: boolean) =>
+  async (
+    _failure: unknown,
+    _deadline: unknown,
+    { received }: { received: boolean }
+  ) => {
+    if (endStepped && received) return;
+    throw new TestAcquireFailure({
+      code: endStepped ? "RUN_FAILURE_UNTAKEN" : "RUN_NO_END_STEP",
+      what,
+    });
+  };
+
 /**
- * 끝의 확인 시한(`startMs`, 없으면 소유자의 `stopTimeoutMs`)은 취소 뒤 실행이 끝나기까지의 상한 합(`treeRunEndMs`)보다 커야 한다: 작으면 실행이 원인과 함께 끝나기 전에 정리가 확인을 포기한다.
- * 실행의 거절은 "끝을 확인하지 못함"이라 정리가 그 실패로 실패하고 폴더를 남긴다. `endConfirmedBy`를 넘기고 시험이 `rejection`으로 받았을 때만 그 단계가 끝을 정한다.
+ * 끝의 확인 시한(`startMs`, 없으면 소유자의 `stopTimeoutMs`)은 취소 뒤 끝나기까지의 상한 합(`treeRunEndMs`)보다 커야 한다.
+ * 실행의 거절은 끝을 확인하지 못한 것이라 정리가 실패하고 폴더를 남긴다. `endConfirmedBy`가 있고 시험이 받은 거절만 그 단계가 끝을 정한다.
+ * @untiered
  */
 export function acquireRun<T>(
-  owner: {
-    acquire: Acquire;
-    atClose: (end: () => void) => void;
-    own: (
-      step: (deadline: Deadline) => Promise<unknown>,
-      what?: string
-    ) => void;
-  },
+  owner: UntieredRunOwner,
   run: (signal: AbortSignal) => Promise<T>,
   what: string,
-  {
-    endConfirmedBy,
-    startMs,
-  }: {
-    endConfirmedBy?: (deadline: Deadline) => Promise<unknown>;
-    startMs?: number;
-  } = {}
-): Acquiring<T> {
+  options?: UntieredRunOptions
+): Acquiring<T>;
+/**
+ * 티어 소유자: 정리가 실행을 취소하고 그 끝을 `endMs`(취소 뒤 끝나기까지의 제품·지원 상한 합) 안에 확인한다. 거절의 판정은 옛 얼굴과
+ * 같다.
+ */
+export function acquireRun<T>(
+  owner: TieredRunOwner,
+  run: (signal: AbortSignal) => Promise<T>,
+  what: string,
+  options: TieredRunOptions
+): Acquiring<T>;
+export function acquireRun<T>(...args: RunArgs<T>): Acquiring<T> {
+  if (isTieredCall(args)) {
+    const [owner, run, what, { cap, endMs, endConfirmedBy }] = args;
+    // 끝을 확인하는 단계는 실행보다 먼저 같은 소유자에 맡긴다: 정리의 첫 단계가 실행의 끝을 확인한 뒤에 돈다.
+    if (endConfirmedBy) owner.own(endConfirmedBy, `the end of ${what}`);
+    return owner.acquire(run, "ends by itself", what, {
+      cap,
+      cancel: { endMs },
+      failedStart: runStartJudgement(what, endConfirmedBy !== undefined),
+    });
+  }
+  const [owner, run, what, { endConfirmedBy, startMs } = {}] = args;
   const cancel = new AbortController();
   // 닫는 순간 취소한다. 닫힌 소유자는 여기서 던지므로 실행을 시작하지 않는다.
   owner.atClose(() => cancel.abort());
-  // 끝을 확인하는 단계는 실행보다 먼저 같은 소유자에 맡긴다: 정리의 첫 단계가 실행의 끝을 확인한 뒤에 돈다.
   if (endConfirmedBy) owner.own(endConfirmedBy, `the end of ${what}`);
   return owner.acquire(() => run(cancel.signal), "ends by itself", what, {
     startMs,
-    failedStart: async (_failure, _deadline, { received }) => {
-      if (endConfirmedBy && received) return;
-      throw new TestAcquireFailure({
-        code: endConfirmedBy ? "RUN_FAILURE_UNTAKEN" : "RUN_NO_END_STEP",
-        what,
-      });
-    },
+    failedStart: runStartJudgement(what, endConfirmedBy !== undefined),
   });
 }
 
@@ -281,42 +458,61 @@ export const ownedTreeRunOwner = (limitMs: number) => ({
   removeTimeoutMs: folderRemoveMs,
 });
 
-/**
- * 띄운 프로그램이 하위 프로그램을 띄우거나 안에 이름 있는 상한이 있을 때 쓴다. 그런 것이 없는 단일 명령 한 번은 `spawnSync`(`timeout: childCommandMs`, `killSignal: "SIGKILL"`)로 띄운다.
- * 끝난 실행의 종료 코드는 판정하지 않고 돌려준다(0이 아닌 끝을 보는 시험이 있다).
- */
-export async function ownedTreeRun(
-  owner: Parameters<typeof acquireRun>[0] & Pick<ResourceOwner, "within">,
-  launch: Omit<TreeLaunch, "stdio"> & {
-    limitMs: number;
-    maxOutputBytes?: number;
-  },
-  what: string
-): Promise<{
+type TreeRunLaunch = Omit<TreeLaunch, "stdio"> & {
+  limitMs: number;
+  maxOutputBytes?: number;
+};
+type TreeRunArgs =
+  | readonly [owner: UntieredRunOwner, launch: TreeRunLaunch, what: string]
+  | readonly [
+      owner: TieredRunOwner,
+      launch: TreeRunLaunch,
+      what: string,
+      options?: { cap?: number },
+    ];
+type TreeRunResult = {
   code: number | null;
   signal: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
-}> {
+};
+
+/**
+ * 하위 프로그램을 띄우거나 안에 이름 있는 상한이 있는 실행에 쓴다. 단일 명령 한 번은 `spawnSync`(`childCommandMs`, SIGKILL)로 띄운다.
+ * 끝난 실행의 종료 코드는 판정하지 않고 돌려준다(0이 아닌 끝을 보는 시험이 있다).
+ * @untiered
+ */
+export async function ownedTreeRun(
+  owner: UntieredRunOwner,
+  launch: TreeRunLaunch,
+  what: string
+): Promise<TreeRunResult>;
+/**
+ * 티어 소유자: 실행의 끝을 `TREE_RUN_END` 단계로 `cap`(기본 `step`, 정상 길이 끝까지 기다리는 제품 상한이 있으면 그 이름)까지 기다린다.
+ * `limitMs`는 멈춘 길만 끊는 제품 상한이라 트리 실행에 그대로 넘긴다. 정리는 실행을 취소하고 그 끝을 `treeRunEndMs` 안에 확인한다.
+ */
+export async function ownedTreeRun(
+  owner: TieredRunOwner,
+  launch: TreeRunLaunch,
+  what: string,
+  options?: { cap?: number }
+): Promise<TreeRunResult>;
+export async function ownedTreeRun(
+  ...args: TreeRunArgs
+): Promise<TreeRunResult> {
+  const [, launch, what] = args;
   const { maxOutputBytes = ownedTreeRunOutputBytes, ...options } = launch;
-  const ms = ownedTreeRunMs(launch.limitMs);
-  const run = await ownerStartWithin(
-    owner,
-    (startMs) =>
-      acquireRun(
-        owner,
-        (signal) =>
-          runTree({ ...options, signal, maxOutputBytes, overflow: "stop" }),
-        what,
-        { startMs }
-      ),
-    {
-      acquisition: what,
-      ms,
-      failure: `${what} did not end`,
-      expired: () => new TreeRunFailure({ code: "NOT_ENDED", what, ms }),
-    }
-  );
+  const runTreeWith = (signal: AbortSignal) =>
+    runTree({ ...options, signal, maxOutputBytes, overflow: "stop" });
+  const run = isTieredCall(args)
+    ? await args[0].within(
+        acquireRun(args[0], runTreeWith, what, {
+          cap: args[3]?.cap,
+          endMs: treeRunEndMs,
+        }),
+        "TREE_RUN_END"
+      )
+    : await untieredTreeRun(args[0], runTreeWith, what, launch.limitMs);
   if (!run.started)
     throw new TreeRunFailure(
       { code: "NOT_STARTED", what, reason: run.reason },
@@ -336,4 +532,23 @@ export async function ownedTreeRun(
     stdout: run.stdout.toString("utf8"),
     stderr,
   };
+}
+
+function untieredTreeRun(
+  owner: UntieredRunOwner,
+  runTreeWith: (signal: AbortSignal) => ReturnType<typeof runTree>,
+  what: string,
+  limitMs: number
+) {
+  const ms = ownedTreeRunMs(limitMs);
+  return ownerStartWithin(
+    owner,
+    (startMs) => acquireRun(owner, runTreeWith, what, { startMs }),
+    {
+      acquisition: what,
+      ms,
+      failure: `${what} did not end`,
+      expired: () => new TreeRunFailure({ code: "NOT_ENDED", what, ms }),
+    }
+  );
 }

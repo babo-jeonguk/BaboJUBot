@@ -160,6 +160,7 @@ type TestResourceMisuseDetail =
       actual: string;
     }
   | { code: "UNKNOWN_TIER"; tier: string }
+  | { code: "HOLDER_MISMATCH"; name: string }
   | { code: "SUITE_UNDECLARED" }
   | { code: "SUITE_UNREADABLE"; value: string }
   | { code: "SUITE_OWNERLESS"; suite: string }
@@ -237,6 +238,8 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return runnerStateMessage(detail);
     case "UNKNOWN_TIER":
       return `${detail.tier} is not a test tier`;
+    case "HOLDER_MISMATCH":
+      return `${detail.name}: the cleanup deadline and the lifeline watch come from different owner faces`;
     case "SUITE_UNDECLARED":
       return "the suite config provides no suite context (testSuite); declare the suite's tier and owner in scripts/test-suites.ts";
     case "SUITE_UNREADABLE":

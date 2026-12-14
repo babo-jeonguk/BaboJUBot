@@ -21,9 +21,10 @@ import { callArming } from "@babojubot/process/call-arming";
 // 결함을 건 동안에도 그 밖의 연결(시험이 띄운 listener, 파일 소켓)은 진짜로 간다.
 
 /** 단계는 소유자가 준 기한 하나를 받아 안의 차례 대기가 그것을 나눠 쓴다. */
-export type Owner = ArmingOwner & {
-  own(step: (deadline: Deadline) => Promise<unknown>, what?: string): void;
-};
+export type Owner = ArmingOwner &
+  Pick<ResourceOwner, "within"> & {
+    own(step: (deadline: Deadline) => Promise<unknown>, what?: string): void;
+  };
 
 const gateBrand: unique symbol = Symbol("gate");
 export type Gate = {

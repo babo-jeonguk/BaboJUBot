@@ -1,5 +1,6 @@
 import type { AcquiredWithin, Acquiring } from "./acquire-types.ts";
 import { TestResourceMisuse } from "./resource-owner-failure.ts";
+import type { TieredOwner } from "./tiered-owner-support.ts";
 
 type FailingWithin = <T>(
   acquired: Acquiring<T>,
@@ -53,6 +54,17 @@ export function ownerOrigin(owner: object): Seam["origin"] {
   if (!seam) throw new TestResourceMisuse({ code: "NOT_OWNER" });
   return seam.origin;
 }
+
+/**
+ * 두 얼굴을 받는 도움의 인수 묶음에서 티어 쪽을 고른다. overload가 소유자의 얼굴과 나머지 인수를 짝으로 묶으므로 소유자의 출처가 묶음
+ * 전체를 가른다.
+ */
+export const isTieredCall = <A extends readonly [object, ...unknown[]]>(
+  args: A
+): args is Extract<
+  A,
+  readonly [{ within: TieredOwner["within"] }, ...unknown[]]
+> => ownerOrigin(args[0]) === "tiered";
 
 const untieredSeam = (owner: { within: AcquiredWithin }) => {
   const seam = seams.get(owner.within);
