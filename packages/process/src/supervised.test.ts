@@ -164,6 +164,7 @@ describe("control channel framing", () => {
     "left SOMETHING_NEW: 1 (x)",
     "left UNCHECKED: 1 (x)",
     "left TREE_NOT_ENDED 41: 1 (x)",
+    "left UNCHECKED 9007199254740993: 1 (x)",
   ])("refuses the stop's answer %j", (line) => {
     expect(readSupervisorLine(line)).toBeUndefined();
   });

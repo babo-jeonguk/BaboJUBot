@@ -340,44 +340,62 @@ describe.skipIf(process.platform === "win32")(
       expect(existsSync(termLog)).toBe(false);
     });
 
-    it("refuses an end reply that comes without the program's end", async () => {
-      const leader = await holder("leader");
-      const command: [string, ...string[]] = [
-        process.execPath,
-        "-e",
-        leader.script,
-      ];
-      const fault: SupervisorFault = {
-        supervisor: await fakeSupervisor(
-          stubbornSupervisor(0, { reply: "ended", code: 0 })
-        ),
-        replaced: [],
-      };
-      const tree = launchFaulted(
-        fault,
-        {
-          command,
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH },
-          stdio: ["ignore", "ignore", "ignore"],
+    // 끝 답이 프로그램의 끝보다 먼저 오거나, 읽지 못하는 답(모르는 이유)이 오면 끝을 확인하지 않는다.
+    it.each([
+      {
+        reply: "ended",
+        code: 0,
+        protocolBreak: {
+          code: "OUT_OF_PHASE",
+          phase: "stopping",
+          message: "ended",
         },
-        "TREE_END_UNCONFIRMED"
-      );
-      await lifelines.connected(leader.name);
-      const reason = await refusedStop(tree);
-      expect(reason).toEqual(
-        failureOf(TreeStopFailure, {
-          code: "TREE_END_UNCONFIRMED",
-          protocolBreak: {
-            code: "OUT_OF_PHASE",
-            phase: "stopping",
-            message: "ended",
+      },
+      {
+        reply: "left SOMETHING_NEW: 1 (the tree did not end)",
+        code: 1,
+        protocolBreak: {
+          code: "UNKNOWN_MESSAGE",
+          message: "left SOMETHING_NEW: 1 (the tree did not end)",
+        },
+      },
+    ] as const)(
+      "refuses the end reply $reply",
+      async ({ reply, code, protocolBreak }) => {
+        const leader = await holder("leader");
+        const command: [string, ...string[]] = [
+          process.execPath,
+          "-e",
+          leader.script,
+        ];
+        const fault: SupervisorFault = {
+          supervisor: await fakeSupervisor(
+            stubbornSupervisor(0, { reply, code })
+          ),
+          replaced: [],
+        };
+        const tree = launchFaulted(
+          fault,
+          {
+            command,
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            stdio: ["ignore", "ignore", "ignore"],
           },
-        })
-      );
-      expect(fault.replaced).toEqual([command]);
-    });
+          "TREE_END_UNCONFIRMED"
+        );
+        await lifelines.connected(leader.name);
+        const reason = await refusedStop(tree);
+        expect(reason).toEqual(
+          failureOf(TreeStopFailure, {
+            code: "TREE_END_UNCONFIRMED",
+            protocolBreak,
+          })
+        );
+        expect(fault.replaced).toEqual([command]);
+      }
+    );
 
     it("does not report the supervisor's own exit code as the program's end", async () => {
       const leader = await holder("leader");

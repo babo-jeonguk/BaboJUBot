@@ -9,7 +9,11 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
-import { supervisorProtocol, trialLimitMs } from "./supervisor.ts";
+import {
+  supervisorProtocol,
+  trialLimitMs,
+  type SupervisorProblem,
+} from "./supervisor.ts";
 import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs } from "./test-tiers.ts";
@@ -57,6 +61,9 @@ declare module "./within-support.ts" {
 const windows = process.platform === "win32";
 const launchModule = JSON.stringify(
   pathToFileURL(path.join(import.meta.dirname, "launch.ts")).href
+);
+const supervisorModule = JSON.stringify(
+  pathToFileURL(path.join(import.meta.dirname, "supervisor.ts")).href
 );
 /** runTree 시험이 실행에 주는 상한 가운데 가장 긴 것. */
 const treeRunLimitMs = 10_000;
@@ -461,7 +468,7 @@ const tryLaunch = `try {
   console.log(JSON.stringify({ name: error.name, detail: error.detail }));
 }`;
 /** 감독 실행기를 쓸 수 없어 실행을 거절했다는 알림: 그 문제(\`problem\`)는 준비가 돌려준 것과 같다. */
-const unavailable = (problem: object) => ({
+const unavailable = (problem: SupervisorProblem) => ({
   name: "TreeLaunchRefused",
   detail: {
     code: "SUPERVISOR_UNAVAILABLE",
@@ -470,7 +477,7 @@ const unavailable = (problem: object) => ({
   },
 });
 /** 준비가 돌려준 실패: 사람이 읽는 이유와 그 문제의 구조. */
-const notPrepared = (problem: object) => ({
+const notPrepared = (problem: SupervisorProblem) => ({
   ok: false,
   reason: expect.any(String),
   problem,
@@ -493,7 +500,7 @@ describe("launchTree without a supervisor", () => {
        console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(missing)} })));
        ${tryLaunch}`
     );
-    const problem = { code: "NOT_FOUND", file: missing };
+    const problem: SupervisorProblem = { code: "NOT_FOUND", file: missing };
     expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
     expect(JSON.parse(launched!)).toEqual(unavailable(problem));
   });
@@ -544,10 +551,13 @@ describe("launchTree without a supervisor", () => {
       expect(JSON.parse(prepared!)).toEqual(
         notPrepared({
           code: "TRIAL_NOT_STARTED",
-          protocol: {
-            code: "OUT_OF_PHASE",
-            phase: "starting",
-            message: "exit 7",
+          start: {
+            code: "PROTOCOL_BROKEN",
+            protocol: {
+              code: "OUT_OF_PHASE",
+              phase: "starting",
+              message: "exit 7",
+            },
           },
         })
       );
@@ -654,9 +664,12 @@ describe("launchTree without a supervisor", () => {
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(other)} })));
          ${tryLaunch}`
       );
-      const problem = {
+      const problem: SupervisorProblem = {
         code: "TRIAL_NOT_STARTED",
-        protocol: { code: "OTHER_PROTOCOL", protocol: 99 },
+        start: {
+          code: "PROTOCOL_BROKEN",
+          protocol: { code: "OTHER_PROTOCOL", protocol: 99 },
+        },
       };
       expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
       expect(JSON.parse(launched!)).toEqual(unavailable(problem));
@@ -681,35 +694,157 @@ describe("launchTree without a supervisor", () => {
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(old)} })));
          ${tryLaunch}`
       );
-      const problem = {
+      const problem: SupervisorProblem = {
         code: "TRIAL_NOT_STARTED",
-        protocol: { code: "NO_START" },
+        start: { code: "PROTOCOL_BROKEN", protocol: { code: "NO_START" } },
       };
       expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
       expect(JSON.parse(launched!)).toEqual(unavailable(problem));
     }
   );
 
-  // 틀을 어기거나 UTF-8이 아닌 메시지를 쓰는 실행기는 준비에서 거절하고, 무엇을 어겼는지 남긴다.
+  // 시작하지 못한 시험 실행은 그 까닭(틀 위반·UTF-8 아님·보고 없는 끝)을 남긴다.
   it.skipIf(windows).each([
     {
-      bytes: "05:hello,",
-      protocol: { code: "MALFORMED", malformed: "LEADING_ZERO" },
+      script: `printf '05:hello,' >&3\nexec cat <&3 >/dev/null`,
+      start: {
+        code: "PROTOCOL_BROKEN",
+        protocol: { code: "MALFORMED", malformed: "LEADING_ZERO" },
+      },
     },
-    { bytes: "1:\\377,", protocol: { code: "UNDECODABLE" } },
-  ])("refuses a supervisor that writes $bytes", async ({ bytes, protocol }) => {
-    const broken = path.join(dataDir, unique("broken-supervisor"));
-    await owner.step("LAUNCH_SCRIPT_WRITE", () =>
-      writeFile(
-        broken,
-        `#!/bin/sh\nprintf '${bytes}' >&3\nexec cat <&3 >/dev/null\n`
-      )
+    {
+      script: `printf '1:\\377,' >&3\nexec cat <&3 >/dev/null`,
+      start: {
+        code: "PROTOCOL_BROKEN",
+        protocol: { code: "MALFORMED", malformed: "NOT_UTF8" },
+      },
+    },
+    { script: "exit 0", start: { code: "SUPERVISOR_ENDED" } },
+  ] as const)(
+    "names why a trial did not start: $start.code",
+    async ({ script, start }) => {
+      const file = await fakeSupervisor(unique("unstarted"), script);
+      const [prepared] = tryPrepare(file);
+      expect(JSON.parse(prepared!)).toEqual(
+        notPrepared({ code: "TRIAL_NOT_STARTED", start })
+      );
+    }
+  );
+
+  it.skipIf(windows)(
+    "names a supervisor that could not be spawned",
+    async () => {
+      const file = path.join(dataDir, unique("not-executable"));
+      await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+        writeFile(file, "#!/bin/sh\n")
+      );
+      const [prepared] = tryPrepare(file);
+      expect(JSON.parse(prepared!)).toEqual(
+        notPrepared({
+          code: "TRIAL_NOT_STARTED",
+          start: { code: "SUPERVISOR_SPAWN_FAILED" },
+        })
+      );
+    }
+  );
+
+  /**
+   * 시작 요청을 읽은 뒤 `answers`를 쓰는 가짜 실행기(실제 실행기도 요청을 다 읽고 답한다). `stopReply`가 있으면 끄기에 그것으로 답하고,
+   * 없으면 답을 쓴 뒤 끝난다. 답의 `PID`는 이 프로그램의 번호로 바뀐다.
+   */
+  const answeringSupervisor = (
+    answers: string[],
+    stopReply?: string
+  ) => `#!${process.execPath}
+const net = require("node:net");
+const frame = (text) => Buffer.byteLength(text) + ":" + text + ",";
+const control = new net.Socket({ fd: 3 });
+control.write(frame("babojubot-supervisor ${supervisorProtocol} -"));
+let received = "";
+let started = false;
+control.on("data", (chunk) => {
+  received += chunk;
+  if (!started && /\\d+:start,/.test(received)) {
+    started = true;
+    for (const text of ${JSON.stringify(answers)}) control.write(frame(text.replace("PID", String(process.pid))));
+    ${stopReply === undefined ? "control.end(() => process.exit(0));" : ""}
+  }
+  if (started && /\\d+:stop \\d+,/.test(received)) control.write(frame(${JSON.stringify(stopReply ?? "")}), () => process.exit(0));
+});
+control.on("end", () => process.exit(1));
+`;
+  // 실행기가 시작을 거절하거나 프로그램을 띄우지 못했으면 그 까닭을, 시험 실행이 약속한 7로 끝나지 않으면 그 끝을,
+  // 그 뒤 끄기가 실패하면 실패했다는 것을 남긴다.
+  it.skipIf(windows).each([
+    {
+      answers: ["failed: no job object"],
+      problem: {
+        code: "TRIAL_NOT_STARTED",
+        start: { code: "SUPERVISOR_FAILED" },
+      },
+    },
+    {
+      answers: ["not-started ENOENT: no such file"],
+      problem: {
+        code: "TRIAL_NOT_STARTED",
+        start: { code: "NOT_STARTED", errno: "ENOENT" },
+      },
+    },
+    {
+      answers: ["ok PID", "exit 3"],
+      stopReply: "ended",
+      problem: { code: "TRIAL_EXIT", exit: { code: 3, signal: null } },
+    },
+    {
+      answers: ["ok PID", "exit 3"],
+      stopReply: "left TREE_NOT_ENDED: 1 (the tree did not end)",
+      problem: { code: "TRIAL_THREW" },
+    },
+  ] satisfies {
+    answers: string[];
+    stopReply?: string;
+    problem: SupervisorProblem;
+  }[])(
+    "names a trial the supervisor answered with $answers.0: $problem.code",
+    async ({ answers, stopReply, problem }) => {
+      const file = path.join(dataDir, unique("answering-supervisor"));
+      await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+        writeFile(file, answeringSupervisor(answers, stopReply))
+      );
+      await owner.step("LAUNCH_SCRIPT_MODE", () => chmod(file, 0o755));
+      const [prepared] = tryPrepare(file);
+      expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
+    }
+  );
+
+  // 빌드가 없는 체제에서는 파일을 찾지 않고 그 체제를 남긴다.
+  it("names a system that has no supervisor build", () => {
+    const [prepared] = separately(
+      `Object.defineProperty(process, "platform", { value: "aix" });
+       const { prepareSupervisor } = await import(${launchModule});
+       console.log(JSON.stringify(await prepareSupervisor()));`
     );
-    await owner.step("LAUNCH_SCRIPT_MODE", () => chmod(broken, 0o755));
-    const [prepared] = tryPrepare(broken);
     expect(JSON.parse(prepared!)).toEqual(
-      notPrepared({ code: "TRIAL_NOT_STARTED", protocol })
+      notPrepared({ code: "NO_BUILD", platform: "aix", arch: process.arch })
     );
+  });
+
+  // 준비하지 않은 프로세스의 정리 요청은 거절되고, 그 까닭은 실행 거절과 같은 구조로 남는다.
+  it("refuses a cleanup when no supervisor was prepared", () => {
+    const [refused] = separately(
+      `import { cleanThroughSupervisor } from ${supervisorModule};
+       try {
+         await cleanThroughSupervisor({ recorded: { pid: 1, start: "1" } });
+         console.log(JSON.stringify("cleaned"));
+       } catch (error) {
+         console.log(JSON.stringify({ name: error.name, code: error.code, supervisorProblem: error.supervisorProblem }));
+       }`
+    );
+    expect(JSON.parse(refused!)).toEqual({
+      name: "TreeStopFailure",
+      code: "SUPERVISOR_UNAVAILABLE",
+      supervisorProblem: { code: "NOT_PREPARED" },
+    });
   });
 });
 

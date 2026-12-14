@@ -961,6 +961,8 @@ mod stop_tests {
         marked: RefCell<BTreeSet<libc::pid_t>>,
         unverified: Vec<libc::pid_t>,
         unverified_for: Cell<usize>,
+        /// Looks at the marked programs that find none yet: one shows up after the tree's count reached zero.
+        marked_hidden_for: Cell<usize>,
         refuses: Vec<(libc::pid_t, libc::c_int)>,
         failed_looks: Cell<usize>,
         sent: RefCell<Vec<(libc::pid_t, libc::c_int)>>,
@@ -986,6 +988,7 @@ mod stop_tests {
                 marked: RefCell::new(BTreeSet::new()),
                 unverified: Vec::new(),
                 unverified_for: Cell::new(usize::MAX),
+                marked_hidden_for: Cell::new(0),
                 refuses: refuses.to_vec(),
                 failed_looks: Cell::new(0),
                 sent: RefCell::new(Vec::new()),
@@ -1021,8 +1024,14 @@ mod stop_tests {
         fn marked(&self) -> Result<Found<FakeHeld>, String> {
             let left = self.unverified_for.get();
             self.unverified_for.set(left.saturating_sub(1));
+            let hidden = self.marked_hidden_for.get();
+            self.marked_hidden_for.set(hidden.saturating_sub(1));
             Ok(Found {
-                holders: self.marked.borrow().iter().copied().map(FakeHeld).collect(),
+                holders: if hidden > 0 {
+                    Vec::new()
+                } else {
+                    self.marked.borrow().iter().copied().map(FakeHeld).collect()
+                },
                 unverified: if left > 0 {
                     self.unverified.clone()
                 } else {
@@ -1143,6 +1152,27 @@ mod stop_tests {
         assert!(tree.sent.borrow().iter().all(|&(target, _)| target != 41));
         assert_eq!(left.reason, LeftReason::Unchecked(vec![41]));
         assert!(left.what.starts_with("1 ("), "{}", left.what);
+    }
+
+    #[test]
+    fn a_marked_program_that_shows_up_after_the_count_and_does_not_end_leaves_the_tree_not_ended() {
+        let tree = Fake::new(0, &[], &[(31, libc::SIGKILL)]);
+        tree.marked.borrow_mut().insert(31);
+        tree.marked_hidden_for.set(1);
+        let left = stop(&tree).expect_err("program 31 still runs");
+        assert_eq!(left.reason, LeftReason::TreeNotEnded);
+        assert!(left.what.starts_with("1 ("), "{}", left.what);
+    }
+
+    #[test]
+    fn programs_that_could_not_be_checked_name_the_stop_even_when_a_marked_one_is_left_too() {
+        let mut tree = Fake::new(0, &[], &[(31, libc::SIGKILL)]);
+        tree.marked.borrow_mut().insert(31);
+        tree.marked_hidden_for.set(1);
+        tree.unverified = vec![41];
+        let left = stop(&tree).expect_err("program 31 still runs and 41 could not be checked");
+        assert_eq!(left.reason, LeftReason::Unchecked(vec![41]));
+        assert!(left.what.starts_with("2 ("), "{}", left.what);
     }
 
     #[test]
