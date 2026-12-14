@@ -291,7 +291,7 @@ fn same_start(recorded: u64, now: u64) -> bool {
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn running_from(now: std::io::Result<Option<Seen>>, start: u64) -> Running {
+fn running_from<E>(now: Result<Option<Seen>, E>, start: u64) -> Running {
     match now {
         Ok(Some(seen)) if seen.start == start && !seen.zombie => Running::Yes,
         Ok(Some(_) | None) => Running::Ended,
@@ -882,10 +882,7 @@ mod macos {
     }
 
     pub fn still_runs(held: &Held) -> Running {
-        match record(held.pid) {
-            Ok(now) => running_from(Ok(now), held.start),
-            Err(_) => Running::Unknown,
-        }
+        running_from(record(held.pid), held.start)
     }
 
     pub fn signal(held: &Held, signal: libc::c_int) -> Result<(), StopFailure> {
@@ -1028,7 +1025,7 @@ mod tests {
         fn error<T>(code: i32) -> std::io::Result<T> {
             Err(std::io::Error::from_raw_os_error(code))
         }
-        let seen = |start, zombie| {
+        let seen = |start, zombie| -> std::io::Result<Option<Seen>> {
             Ok(Some(Seen {
                 start,
                 zombie,
@@ -1039,7 +1036,10 @@ mod tests {
         assert_eq!(running_from(seen(7, false), 7), Running::Yes);
         assert_eq!(running_from(seen(7, true), 7), Running::Ended);
         assert_eq!(running_from(seen(8, false), 7), Running::Ended);
-        assert_eq!(running_from(Ok(None), 7), Running::Ended);
+        assert_eq!(
+            running_from(Ok::<_, std::io::Error>(None), 7),
+            Running::Ended
+        );
         assert_eq!(running_from(error(libc::EPERM), 7), Running::Unknown);
         assert_eq!(running_from(error(libc::EACCES), 7), Running::Unknown);
         assert_eq!(running_from(error(libc::EIO), 7), Running::Unknown);
