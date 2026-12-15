@@ -37,7 +37,7 @@ export type ProtocolBreak =
 /** 시작하지 못한 까닭. `NOT_STARTED`는 프로그램이, 나머지는 실행기가 시작하지 못했다. */
 export type StartFailure =
   | { code: "NOT_STARTED"; errno: string }
-  | { code: "SUPERVISOR_SPAWN_FAILED" }
+  | { code: "SUPERVISOR_SPAWN_FAILED"; errno: string }
   | { code: "SUPERVISOR_FAILED" } // 실행기가 `failed:`로 답했다
   | { code: "SUPERVISOR_ENDED" } // 보고 없이 끝났다
   | { code: "PROTOCOL_BROKEN"; protocol: ProtocolBreak };
@@ -70,6 +70,23 @@ export const leftReasons = [
 ] as const;
 export type LeftReason = (typeof leftReasons)[number];
 
+type TreeStopDetails = {
+  left?: string;
+  leftReason?: LeftReason;
+  unchecked?: readonly number[];
+  protocolFailure?: string;
+  protocolBreak?: ProtocolBreak;
+  supervisorProblem?: SupervisorProblem;
+  controlFailure?: string;
+  supervisorExit?: TreeExit;
+};
+
+/** 끄기 실패의 식별 값. 사람용 글(`left`·`protocolFailure`)을 빼서 JSON으로 다닌다. */
+export type TreeStopProblem = { code: TreeStopCode } & Omit<
+  TreeStopDetails,
+  "left" | "protocolFailure"
+>;
+
 export class TreeStopFailure extends Error {
   override readonly name = "TreeStopFailure";
   readonly code: TreeStopCode;
@@ -84,16 +101,7 @@ export class TreeStopFailure extends Error {
   constructor(
     code: TreeStopCode,
     message: string,
-    details: {
-      left?: string;
-      leftReason?: LeftReason;
-      unchecked?: readonly number[];
-      protocolFailure?: string;
-      protocolBreak?: ProtocolBreak;
-      supervisorProblem?: SupervisorProblem;
-      controlFailure?: string;
-      supervisorExit?: TreeExit;
-    } = {},
+    details: TreeStopDetails = {},
     options?: ErrorOptions
   ) {
     super(message, options);
@@ -102,6 +110,20 @@ export class TreeStopFailure extends Error {
       if (value !== undefined)
         Object.defineProperty(this, key, { value, enumerable: true });
   }
+}
+
+export function stopProblemOf(failure: TreeStopFailure): TreeStopProblem {
+  const { code, leftReason, unchecked, protocolBreak } = failure;
+  const { supervisorProblem, controlFailure, supervisorExit } = failure;
+  return {
+    code,
+    ...(leftReason !== undefined && { leftReason }),
+    ...(unchecked !== undefined && { unchecked }),
+    ...(protocolBreak !== undefined && { protocolBreak }),
+    ...(supervisorProblem !== undefined && { supervisorProblem }),
+    ...(controlFailure !== undefined && { controlFailure }),
+    ...(supervisorExit !== undefined && { supervisorExit }),
+  };
 }
 
 export type LaunchedTree<In = Writable | null, Out = Readable | null> = {
@@ -464,7 +486,7 @@ export function superviseTree(
       kind: "failed",
       reason: error.message,
       error,
-      failure: { code: "SUPERVISOR_SPAWN_FAILED" },
+      failure: { code: "SUPERVISOR_SPAWN_FAILED", errno: failureCode(error) },
     });
     reportExit({ code: null, signal: null });
   });

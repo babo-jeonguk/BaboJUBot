@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { failureCode } from "@babojubot/contracts";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,11 +8,13 @@ import {
   superviseTree,
   stopGraceMs,
   supervisorStopLimitMs,
+  stopProblemOf,
   TreeStopFailure,
   windowsLaunch,
   type StartFailure,
   type SupervisorCommand,
   type TreeExit,
+  type TreeStopProblem,
 } from "./supervised.ts";
 
 export { supervisorProtocol } from "./supervised.ts";
@@ -30,15 +33,22 @@ function buildTarget({ platform, arch }: System) {
   return typeof target === "string" ? target : undefined;
 }
 
-/** 감독 실행기를 쓸 수 없는 까닭. 사람이 읽는 `reason`과 함께 다닌다. */
+/** 시험 실행을 끄기 전에 본 것. */
+export type TrialStage =
+  | { stage: "NOT_STARTED"; start: StartFailure }
+  | { stage: "EXIT"; exit: TreeExit }
+  | { stage: "PASSED" };
+
+/** 감독 실행기를 쓸 수 없는 까닭. 사람이 읽는 `reason`과 함께 다닌다. `failure`는 던져진 것의 code나 class 이름이다. */
 export type SupervisorProblem =
   | { code: "NOT_PREPARED" }
   | { code: "NO_BUILD"; platform: string; arch: string }
   | { code: "NOT_FOUND"; file: string }
-  | { code: "PREPARE_THREW" }
+  | { code: "PREPARE_THREW"; failure: string }
   | { code: "TRIAL_NOT_STARTED"; start: StartFailure }
   | { code: "TRIAL_EXIT"; exit: TreeExit }
-  | { code: "TRIAL_THREW" }
+  | { code: "TRIAL_STOP_FAILED"; after: TrialStage; stop: TreeStopProblem }
+  | { code: "TRIAL_THREW"; failure: string }
   | { code: "TRIAL_TIMEOUT"; limitMs: number; endConfirmed: boolean };
 export type SupervisorUnavailable = {
   reason: string;
@@ -179,9 +189,11 @@ async function trial(file: string): Promise<Supervisor> {
     // 시험 프로그램에는 이 프로세스가 물려받은 바깥 표식을 넘기지 않는다. 표식의 모양은 실제 실행이 확인한다.
     { inherited: {} }
   );
+  let after: TrialStage | undefined;
   const run = async (): Promise<Supervisor> => {
     const start = await tree.started;
     if (start.kind === "failed") {
+      after = { stage: "NOT_STARTED", start: start.failure };
       await tree.stop();
       return {
         ok: false,
@@ -191,6 +203,7 @@ async function trial(file: string): Promise<Supervisor> {
     }
     const exit = await tree.exited;
     if (exit.code !== 7) {
+      after = { stage: "EXIT", exit };
       await tree.stop();
       return {
         ok: false,
@@ -198,6 +211,7 @@ async function trial(file: string): Promise<Supervisor> {
         problem: { code: "TRIAL_EXIT", exit },
       };
     }
+    after = { stage: "PASSED" };
     await tree.stop({ graceMs: 0 });
     return { ok: true, file };
   };
@@ -207,7 +221,10 @@ async function trial(file: string): Promise<Supervisor> {
       run().catch((error: unknown): Supervisor => ({
         ok: false,
         reason: `the supervisor's trial did not end as it should: ${error instanceof Error ? error.message : String(error)}`,
-        problem: { code: "TRIAL_THREW" },
+        problem:
+          error instanceof TreeStopFailure && after !== undefined
+            ? { code: "TRIAL_STOP_FAILED", after, stop: stopProblemOf(error) }
+            : { code: "TRIAL_THREW", failure: failureCode(error) },
       })),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, trialLimitMs);
@@ -256,7 +273,7 @@ export async function prepareSupervisor(
     supervisor = {
       ok: false,
       reason: `the supervisor could not be prepared: ${error instanceof Error ? error.message : String(error)}`,
-      problem: { code: "PREPARE_THREW" },
+      problem: { code: "PREPARE_THREW", failure: failureCode(error) },
     };
   }
   if (!supervisor.ok)
