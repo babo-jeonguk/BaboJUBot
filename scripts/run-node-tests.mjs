@@ -1,19 +1,122 @@
 // 보고서 모양은 Vitest JSON 보고서(Jest 호환)와 같아 scripts/check-test-reports.mjs가 두 실행기의 보고서를 같이 판정한다.
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { finished } from "node:stream/promises";
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { pathToFileURL } from "node:url";
+import {
+  runnerTestMs,
+  suiteContextVariable,
+} from "@babojubot/process/test-tiers";
 import { reportFolder, suiteNamed } from "./test-suites.ts";
 import { afterOutput } from "./exit-after-output.ts";
 
+/** @typedef {{ name: string } & Pick<import("@babojubot/process/test-tiers").SuiteStep, "tier" | "owner">} SuiteContext */
+
+/** @typedef {{ name: string, files: string[], context: SuiteContext | undefined, report: boolean }} PlannedSuite */
+
+/** @typedef {{ code: "NO_SUITE" | "LIST_WITH_FILES" } | { code: "REPEATED" | "NOT_NODE", suite: string } | { code: "NOT_IN_SUITE", suite: string, file: string }} UsageDetail */
+
+const usage =
+  "usage: node scripts/run-node-tests.mjs <suite>[,<suite>...] | <suite> <file>... (files come from scripts/test-suites.ts)";
+
+/** @param {UsageDetail} detail */
+function usageMessage(detail) {
+  switch (detail.code) {
+    case "NO_SUITE":
+      return "no test suite is named";
+    case "LIST_WITH_FILES":
+      return "files can follow one test suite, not a list";
+    case "REPEATED":
+      return `test suite ${detail.suite} is named twice`;
+    case "NOT_NODE":
+      return `test suite ${detail.suite} is not a node:test suite`;
+    case "NOT_IN_SUITE":
+      return `${detail.file} is not a file of test suite ${detail.suite}`;
+  }
+}
+
+/** 실행기 인수가 돌릴 스위트를 정하지 못한다. 글은 사람에게 보이는 안내이고, 시험은 `detail`로 가린다. */
+export class NodeRunUsage extends Error {
+  name = "NodeRunUsage";
+  /** @param {UsageDetail} detail */
+  constructor(detail) {
+    super(usageMessage(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
- * 묶음 정의에 없는 시험 입력(scripts/fixtures)을 돌리는 시험도 쓰므로 파일을 따로 받는다.
- * @param {string} name
- * @param {string[]} files
+ * 인수에서 돌릴 스위트들. 쉼표 목록은 적은 차례로 모두 돌고, 스위트 하나 뒤의 파일은 그 스위트의 일부만 돌리며 보고서를 쓰지 않는다.
+ * @param {string[]} args
+ * @returns {PlannedSuite[]}
  */
-export function runNodeTests(name, files) {
-  const folder = reportFolder(name);
+export function nodeRunPlan(args) {
+  const [list, ...files] = args;
+  if (!list) throw new NodeRunUsage({ code: "NO_SUITE" });
+  const names = list.split(",");
+  if (names.length > 1 && files.length > 0)
+    throw new NodeRunUsage({ code: "LIST_WITH_FILES" });
+  const seen = new Set();
+  return names.map((name) => {
+    if (seen.has(name))
+      throw new NodeRunUsage({ code: "REPEATED", suite: name });
+    seen.add(name);
+    const suite = suiteNamed(name);
+    if (suite.runner !== "node")
+      throw new NodeRunUsage({ code: "NOT_NODE", suite: name });
+    const context = { name, tier: suite.tier, owner: suite.owner };
+    if (files.length === 0)
+      return { name, files: suite.files, context, report: true };
+    const outside = files.find((file) => !suite.files.includes(file));
+    if (outside !== undefined)
+      throw new NodeRunUsage({
+        code: "NOT_IN_SUITE",
+        suite: name,
+        file: outside,
+      });
+    return { name, files, context, report: false };
+  });
+}
+
+/**
+ * 시험 파일 프로세스의 환경: 받은 환경에서 스위트 문맥 변수만 이 실행의 것으로 정한다(문맥이 없으면 지운다). `run({ env })`는 합치지 않고 그대로 쓴다.
+ * @param {NodeJS.ProcessEnv} env
+ * @param {SuiteContext | undefined} context
+ */
+export function suiteEnv(env, context) {
+  const copy = { ...env };
+  delete copy[suiteContextVariable];
+  if (context) copy[suiteContextVariable] = JSON.stringify(context);
+  return copy;
+}
+
+/**
+ * 자기 시한을 주지 않은 시험(소유자 없는 시험)은 quick 티어의 러너 시한을 받는다. 소유자 시험은 자기 티어 시한을 준다.
+ * @param {string[]} files
+ * @param {SuiteContext | undefined} context
+ */
+export const nodeRunOptions = (files, context) => ({
+  files,
+  // `node --test`처럼 파일마다 프로세스를 띄우고 CPU 수 - 1개를 함께 돌린다(run의 concurrency 기본값은 하나씩이다).
+  concurrency: true,
+  timeout: runnerTestMs("quick"),
+  env: suiteEnv(process.env, context),
+});
+
+/**
+ * 묶음 정의에 없는 시험 입력(scripts/fixtures)을 돌리는 시험도 쓰므로 파일과 문맥을 따로 받는다. 출력까지 끝나면 끝난다.
+ * @param {string} name @param {string[]} files @param {SuiteContext | undefined} context @param {{ report?: boolean }} [options]
+ */
+export async function runNodeTests(
+  name,
+  files,
+  context,
+  { report = true } = {}
+) {
+  const folder = report ? reportFolder(name) : undefined;
   const byFile = new Map();
   const suites = new Map();
   const openSuites = (file) => {
@@ -45,8 +148,7 @@ export function runNodeTests(name, files) {
     });
   };
 
-  // `node --test`처럼 파일마다 프로세스를 띄우고 CPU 수 - 1개를 함께 돌린다(run의 concurrency 기본값은 하나씩이다).
-  const stream = run({ files, concurrency: true });
+  const stream = run(nodeRunOptions(files, context));
   // 묶음은 안쪽 시험이 끝난 뒤에 끝을 알리므로, 시작(test:start)에서 이름을 열어 안쪽 시험의 전체 이름에 붙인다.
   stream.on("test:start", (data) => {
     const open = openSuites(data.file);
@@ -73,21 +175,29 @@ export function runNodeTests(name, files) {
       })
     );
   });
-  stream.compose(spec).pipe(process.stdout);
+  const output = stream.compose(spec);
+  output.pipe(process.stdout);
+  await finished(output);
+}
+
+/**
+ * 앞 스위트가 실패해도 뒤 스위트를 돌린다: 보고서가 모두 남아 수 확인이 판정한다. 실패한 시험이 있으면 종료 코드가 1이다.
+ * @param {PlannedSuite[]} plan
+ */
+export async function runNodeSuites(plan) {
+  for (const { name, files, context, report } of plan)
+    await runNodeTests(name, files, context, { report });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const [name, ...rest] = process.argv.slice(2);
-  if (!name || rest.length > 0) {
-    console.error(
-      "usage: node scripts/run-node-tests.mjs <suite> (files come from scripts/test-suites.ts)"
-    );
+  /** @type {PlannedSuite[]} */
+  let plan;
+  try {
+    plan = nodeRunPlan(process.argv.slice(2));
+  } catch (error) {
+    if (!(error instanceof NodeRunUsage)) throw error;
+    console.error(`${error.message}\n${usage}`);
     process.exit(await afterOutput(1));
   }
-  const suite = suiteNamed(name);
-  if (suite.runner !== "node") {
-    console.error(`test suite ${name} is not a node:test suite`);
-    process.exit(await afterOutput(1));
-  }
-  runNodeTests(name, suite.files);
+  await runNodeSuites(plan);
 }

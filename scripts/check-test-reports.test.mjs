@@ -528,7 +528,7 @@ test(
       const driver = path.join(dir, "driver.mjs");
       writeFileSync(
         driver,
-        `import { runNodeTests } from ${JSON.stringify(pathToFileURL(runner).href)};\nrunNodeTests(process.argv[2], process.argv.slice(3));\n`
+        `import { runNodeTests } from ${JSON.stringify(pathToFileURL(runner).href)};\nawait runNodeTests(process.argv[2], process.argv.slice(3), undefined);\n`
       );
       const runIn = async (env, name, ...files) => {
         const result = await ownedTreeRun(
@@ -652,10 +652,10 @@ test(
     }, ownedTreeRunOwner(driverLimitMs))
 );
 
-test("runs a node:test suite by its name only, with the files the suite definition lists", () => {
+test("runs a node:test suite by its name, with no file outside the suite definition", () => {
   const extra = spawnSync(
     process.execPath,
-    [runner, "check-rules", "scripts/lint-rules.test.mjs"],
+    [runner, "check-rules", "scripts/gh-post.test.mjs"],
     {
       timeout: childCommandMs,
       killSignal: "SIGKILL",

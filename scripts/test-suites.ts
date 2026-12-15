@@ -19,12 +19,12 @@ export type VitestSuite = {
   include: string[];
   exclude?: string[];
 } & SuiteLimits;
-/** `files`는 저장소 기준 경로다. */
+/** `files`는 저장소 기준 경로다. node:test 스위트는 실행기가 시험 파일에 넘기는 문맥이라 티어와 소유자를 늘 적는다. */
 export type NodeSuite = {
   name: string;
   runner: Runner<"node">;
   files: string[];
-} & SuiteLimits;
+} & Pick<SuiteStep, "tier" | "owner">;
 /** Playwright 묶음: 판정은 scripts/check-e2e-report.mjs가 E2E 폴더의 spec 목록으로 따로 한다. */
 export type PlaywrightSuite = {
   name: string;
@@ -139,6 +139,8 @@ export const testSuites: TestSuite[] = [
   {
     name: "check-rules",
     runner: "node",
+    tier: "quick",
+    owner: { test: true, suite: false },
     files: [
       "scripts/eslint-imports.test.mjs",
       "scripts/lint-access-shapes.test.mjs",
@@ -151,6 +153,8 @@ export const testSuites: TestSuite[] = [
   {
     name: "check-agents",
     runner: "node",
+    tier: "process",
+    owner: { test: true, suite: false },
     files: [
       ".agents/scripts/check-worker-change.test.ts",
       ".agents/scripts/json-field.test.ts",
@@ -164,6 +168,8 @@ export const testSuites: TestSuite[] = [
   {
     name: "check-scripts",
     runner: "node",
+    tier: "process",
+    owner: { test: true, suite: false },
     files: [
       "scripts/check-project.test.mjs",
       "scripts/check-code-map.test.mjs",
@@ -173,6 +179,7 @@ export const testSuites: TestSuite[] = [
       "scripts/gh-post.test.mjs",
       "scripts/ci-test-gate.test.mjs",
       "scripts/check-test-reports.test.mjs",
+      "scripts/run-node-tests.test.ts",
       "scripts/ci-job-failures.test.mjs",
       "scripts/ci-downloads.test.mjs",
       "scripts/ci-changes.test.mjs",
@@ -197,18 +204,24 @@ export const testSuites: TestSuite[] = [
   {
     name: "boot-check",
     runner: "node",
+    tier: "process",
+    owner: { test: true, suite: false },
     files: ["scripts/boot-check-flow.test.mjs", "scripts/boot-check.test.mjs"],
   },
   // CI 집계 판정이 macOS·Windows에서도 도는지(Linux는 check-scripts가 같은 파일을 돈다).
   {
     name: "ci-gate",
     runner: "node",
+    tier: "quick",
+    owner: { test: true, suite: false },
     files: ["scripts/ci-test-gate.test.mjs"],
   },
   // 작업자 실행기를 macOS·Windows에서 돈다(Linux는 check-agents가 같은 파일을 돈다).
   {
     name: "worker-runner",
     runner: "node",
+    tier: "process",
+    owner: { test: true, suite: false },
     files: [
       ".agents/scripts/run-worker.test.ts",
       ".agents/scripts/worker-run.test.ts",
