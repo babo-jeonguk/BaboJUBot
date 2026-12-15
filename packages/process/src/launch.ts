@@ -9,7 +9,8 @@ import {
   type TreeLaunch,
 } from "./supervised.ts";
 import { ForeignMarker } from "./lease.ts";
-import { within } from "./within.ts";
+import { realClock } from "./clock.ts";
+import { TimeoutFailure, withinOn } from "./within.ts";
 import {
   supervisorLaunch,
   supervisorUnavailable,
@@ -118,6 +119,13 @@ export function launchTree(options: TreeLaunch): LaunchedTree {
   }
 }
 
+/** 트리가 끝났는데 출력이 닫히지 않았다(트리 밖의 누군가가 쥠). 이름은 `TimeoutFailure` 그대로 두어 소비자가 남기는 글이 바뀌지 않는다. */
+export class OutputOpenAfterEnd extends TimeoutFailure {
+  constructor(ms: number) {
+    super("the output did not close after the tree ended", ms);
+  }
+}
+
 export type TreeRun =
   | { started: false; error: unknown; reason: string }
   | {
@@ -187,10 +195,11 @@ export async function runTree(
     const exit = await tree.exited;
     // 트리가 끝났으니 출력이 닫히지 않으면 트리 밖의 누군가가 쥔 것이다.
     try {
-      await within(
+      await withinOn(
+        realClock,
         Promise.all([stdout.closed, stderr.closed]).then(() => undefined),
         endLimitMs,
-        "the output did not close after the tree ended"
+        () => new OutputOpenAfterEnd(endLimitMs)
       );
     } catch (error) {
       tree.stdout!.destroy();

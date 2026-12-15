@@ -1,5 +1,6 @@
 export {
   launchTree,
+  OutputOpenAfterEnd,
   prepareSupervisor,
   requireSupervisor,
   runTree,

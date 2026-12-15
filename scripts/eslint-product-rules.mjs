@@ -654,6 +654,7 @@ export const processNonLaunchers = [
   "requireSupervisor",
   "TreeLaunchRefused",
   "TreeStopFailure",
+  "OutputOpenAfterEnd",
   "TimeoutFailure",
   "TestResourceFailure",
   "TestResourceMisuse",
