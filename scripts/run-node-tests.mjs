@@ -145,11 +145,12 @@ export async function runNodeTests(suite) {
   };
   // file은 test()를 부른 자리(도움 모듈일 수 있음)다. entryFile이 없는 사건은 파일 단위 사건(불러오기 오류 등)뿐이고 그 file이 시험 파일이다.
   const fileOf = (data) => data.entryFile ?? data.file;
-  // 진단 사건에는 시험 id가 없다. 시험의 진단은 그 결과 바로 뒤에 같은 위치로 오므로 그 파일·위치의 마지막 결과에 붙인다(도움
-  // 모듈 안에서 부른 test()는 위치가 겹쳐, 기대는 것은 차례다).
-  const placed = new Map();
-  const placeOf = (data) =>
-    `${fileOf(data)}\n${data.file}:${data.line}:${data.column}`;
+  /** 파일마다 받은 진단. 진단 사건에는 시험 id가 없어 시험과 짝짓지 않는다. */
+  const diagnostics = new Map();
+  const resultsOf = (file) => {
+    if (!byFile.has(file)) byFile.set(file, []);
+    return byFile.get(file);
+  };
   /** node:test의 skip·todo 표시는 이유 문자열 또는 true다. */
   const marked = (flag) => flag !== undefined && flag !== false;
   const record = (data, failed) => {
@@ -166,15 +167,11 @@ export async function runNodeTests(suite) {
         : marked(data.skip)
           ? "skipped"
           : "passed";
-    const results = byFile.get(fileOf(data)) ?? [];
-    byFile.set(fileOf(data), results);
-    const result = {
+    resultsOf(fileOf(data)).push({
       title: data.name,
       fullName: [...open.slice(0, data.nesting), data.name].join(" > "),
       status,
-    };
-    results.push(result);
-    placed.set(placeOf(data), result);
+    });
   };
 
   const stream = run(nodeRunOptions(files, context));
@@ -194,15 +191,10 @@ export async function runNodeTests(suite) {
   // 소유자 시험은 회차 기록을 진단으로 남긴다(vitest 보고서의 meta와 같은 몫). 실행 전체의 요약 진단에는 파일이 없다.
   stream.on("test:diagnostic", (data) => {
     if (data.file === undefined) return;
-    const result = placed.get(placeOf(data));
-    if (result) {
-      result.diagnostics = [...(result.diagnostics ?? []), data.message];
-      return;
-    }
-    process.exitCode = 1;
-    process.stderr.write(
-      `${name}: no test result keeps the diagnostic at ${data.file}:${data.line}:${data.column}: ${data.message}\n`
-    );
+    const file = fileOf(data);
+    // 시험 결과가 없는 파일의 진단(불러오기 뒤 경고 등)도 파일 항목으로 남긴다.
+    resultsOf(file);
+    diagnostics.set(file, [...(diagnostics.get(file) ?? []), data.message]);
   });
   stream.on("end", () => {
     if (!folder) return;
@@ -213,6 +205,9 @@ export async function runNodeTests(suite) {
         testResults: [...byFile].map(([file, assertionResults]) => ({
           name: file,
           assertionResults,
+          ...(diagnostics.has(file)
+            ? { diagnostics: diagnostics.get(file) }
+            : {}),
         })),
       })
     );
