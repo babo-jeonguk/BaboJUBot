@@ -12,6 +12,7 @@ export {
   suiteSetupMs,
   UnjudgedStep,
   vitestTeardownMs,
+  type SuiteContext,
   type SuiteStep,
   type TierName,
 } from "./test-tiers.ts";

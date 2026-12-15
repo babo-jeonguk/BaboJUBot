@@ -13,12 +13,12 @@ const brokenSetup = [
   "--config",
   path.join(fixtures, "broken-setup.config.mjs"),
 ];
-// 일부러 실패시키는 실행은 CI의 시험 묶음이 아니다: 보고 폴더를 물려주면 이 실행이 그 패키지의 보고서(db·server)를 덮어 묶음의
-// 결과로 읽힌다. 보고서 필수 표시와 node:test 스위트 문맥도 물려주지 않고, 실패 종료 코드만 본다.
+// 일부러 실패시키는 실행은 CI의 시험 묶음이 아니다. 보고 폴더(BABOJUBOT_TEST_REPORTS)를 물려주면 같은 설정을 쓰는 이 실행이
+// 그 패키지의 시험 보고서(db·server)를 덮어 scripts/check-test-reports.mjs가 이 실패를 묶음의 결과로 읽는다. 보고서 필수 표시
+// (BABOJUBOT_REQUIRE_TEST_REPORTS)도 물려주지 않는다: 묶음 판정 밖의 이 실행은 보고서를 남기지 않고 실패 종료 코드만 본다.
 const {
   BABOJUBOT_TEST_REPORTS: _reports,
   BABOJUBOT_REQUIRE_TEST_REPORTS: _required,
-  BABOJUBOT_TEST_SUITE: _suite,
   ...inherited
 } = process.env;
 const cases = [

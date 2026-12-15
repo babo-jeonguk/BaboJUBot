@@ -12,7 +12,7 @@ import {
 import { reportFolder, testSuites } from "./test-suites.ts";
 import { afterOutput } from "./exit-after-output.ts";
 
-/** @typedef {{ name: string } & Pick<import("@babojubot/process/test-tiers").SuiteStep, "tier" | "owner">} SuiteContext */
+/** @import { SuiteContext } from "@babojubot/process/test-tiers" */
 
 /** @typedef {{ name: string, files: string[], context: SuiteContext | undefined, report: boolean }} PlannedSuite */
 

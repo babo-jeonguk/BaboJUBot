@@ -46,6 +46,9 @@ export type SuiteStep = {
   owner: { test: boolean; suite: boolean };
 };
 
+/** 스위트 정의(scripts/test-suites.ts)가 주는 스위트 문맥: vitest는 설정의 `provide`로, node:test는 실행기의 환경 변수로 받는다. */
+export type SuiteContext = { name: string } & Pick<SuiteStep, "tier" | "owner">;
+
 const unjudgedMessages = {
   NO_SUITES: () => "a CI step limit needs the suites the step runs",
   MIXED_RUNNERS: (runners: readonly SuiteStep["runner"][]) =>
