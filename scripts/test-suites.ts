@@ -287,6 +287,35 @@ export function isTestInput(file: string): boolean {
 /** 판정 단계가 보고 폴더에 남기는 표식. 그 뒤에 도는 묶음의 보고서는 판정되지 않으므로 시작하지 않는다. */
 export const judgedMarker = "judged";
 
+export type ReportRefusal =
+  | { code: "REPORT_FOLDER_MISSING"; suite: string }
+  | { code: "REPORTS_JUDGED"; suite: string; marker: string }
+  | { code: "PART_WITH_REPORTS"; suite: string };
+
+function refusalMessage(detail: ReportRefusal): string {
+  switch (detail.code) {
+    case "REPORT_FOLDER_MISSING":
+      return `test suite ${detail.suite} runs where CI requires a report (BABOJUBOT_REQUIRE_TEST_REPORTS=1) but no report folder is given (BABOJUBOT_TEST_REPORTS); run it in a job that gives one and checks the counts (scripts/check-test-reports.mjs)`;
+    case "REPORTS_JUDGED":
+      return `test suite ${detail.suite} runs after this job's reports were judged (${detail.marker}); run it before the job's "Check test counts" step`;
+    case "PART_WITH_REPORTS":
+      return `a part of test suite ${detail.suite} runs where reports are collected (BABOJUBOT_TEST_REPORTS); run the whole suite there, or the part where no report folder is given`;
+  }
+}
+
+/** 스위트가 보고서 규칙에 맞지 않아 시작하지 않는다. 글은 사람에게 보이는 안내이고, 시험은 `code`로 가린다. */
+export class ReportRefused extends Error {
+  readonly code: ReportRefusal["code"];
+  readonly detail: ReportRefusal;
+
+  constructor(detail: ReportRefusal) {
+    super(refusalMessage(detail));
+    this.name = "ReportRefused";
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /** 보고 폴더가 없으면(로컬) undefined다. */
 export function reportFolder(
   name: string,
@@ -295,14 +324,11 @@ export function reportFolder(
   const folder = env.BABOJUBOT_TEST_REPORTS || undefined;
   if (folder === undefined) {
     if (env.BABOJUBOT_REQUIRE_TEST_REPORTS === "1")
-      throw new Error(
-        `test suite ${name} runs where CI requires a report (BABOJUBOT_REQUIRE_TEST_REPORTS=1) but no report folder is given (BABOJUBOT_TEST_REPORTS); run it in a job that gives one and checks the counts (scripts/check-test-reports.mjs)`
-      );
+      throw new ReportRefused({ code: "REPORT_FOLDER_MISSING", suite: name });
     return undefined;
   }
-  if (statSync(path.join(folder, judgedMarker), { throwIfNoEntry: false }))
-    throw new Error(
-      `test suite ${name} runs after this job's reports were judged (${path.join(folder, judgedMarker)}); run it before the job's "Check test counts" step`
-    );
+  const marker = path.join(folder, judgedMarker);
+  if (statSync(marker, { throwIfNoEntry: false }))
+    throw new ReportRefused({ code: "REPORTS_JUDGED", suite: name, marker });
   return folder;
 }

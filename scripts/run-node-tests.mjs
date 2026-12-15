@@ -9,12 +9,13 @@ import {
   runnerTestMs,
   suiteContextVariable,
 } from "@babojubot/process/test-tiers";
-import { reportFolder, testSuites } from "./test-suites.ts";
+import { ReportRefused, reportFolder, testSuites } from "./test-suites.ts";
 import { afterOutput } from "./exit-after-output.ts";
 
 /** @import { SuiteContext } from "@babojubot/process/test-tiers" */
 
-/** @typedef {{ name: string, files: string[], context: SuiteContext | undefined, report: boolean }} PlannedSuite */
+/** `part`는 스위트 파일의 일부만 돈다는 뜻이다. 일부의 보고서는 수 확인을 통과할 수 없어, 보고서를 모으는 곳에서는 돌지 않는다. */
+/** @typedef {{ name: string, files: string[], context: SuiteContext | undefined, part: boolean }} PlannedSuite */
 
 /** @typedef {{ code: "NO_SUITE" | "LIST_WITH_FILES" } | { code: "UNKNOWN_SUITE" | "REPEATED" | "NOT_NODE", suite: string } | { code: "NOT_IN_SUITE", suite: string, file: string }} UsageDetail */
 
@@ -57,7 +58,7 @@ export class NodeRunUsage extends Error {
 }
 
 /**
- * 인수에서 돌릴 스위트들. 쉼표 목록은 적은 차례로 모두 돌고, 스위트 하나 뒤의 파일은 그 스위트의 일부만 돌리며 보고서를 쓰지 않는다.
+ * 인수에서 돌릴 스위트들. 쉼표 목록은 적은 차례로 모두 돌고, 스위트 하나 뒤의 파일은 그 스위트의 일부만 돌린다.
  * @param {string[]} args
  * @returns {PlannedSuite[]}
  */
@@ -79,7 +80,7 @@ export function nodeRunPlan(args) {
       throw new NodeRunUsage({ code: "NOT_NODE", suite: name });
     const context = { name, tier: suite.tier, owner: suite.owner };
     if (files.length === 0)
-      return { name, files: suite.files, context, report: true };
+      return { name, files: suite.files, context, part: false };
     const outside = files.find((file) => !suite.files.includes(file));
     if (outside !== undefined)
       throw new NodeRunUsage({
@@ -87,7 +88,7 @@ export function nodeRunPlan(args) {
         suite: name,
         file: outside,
       });
-    return { name, files, context, report: false };
+    return { name, files, context, part: true };
   });
 }
 
@@ -117,16 +118,23 @@ export const nodeRunOptions = (files, context) => ({
 });
 
 /**
- * 묶음 정의에 없는 시험 입력(scripts/fixtures)을 돌리는 시험도 쓰므로 파일과 문맥을 따로 받는다. 출력까지 끝나면 끝난다.
- * @param {string} name @param {string[]} files @param {SuiteContext | undefined} context @param {{ report?: boolean }} [options]
+ * 모든 실행이 처음에 거치는 보고서 규칙. 보고 폴더(없으면 undefined)를 돌려주고, 규칙에 맞지 않으면 시작 전에 거절한다.
+ * @param {Pick<PlannedSuite, "name" | "part">} suite @param {NodeJS.ProcessEnv} env
  */
-export async function runNodeTests(
-  name,
-  files,
-  context,
-  { report = true } = {}
-) {
-  const folder = report ? reportFolder(name) : undefined;
+export function reportTarget({ name, part }, env) {
+  const folder = reportFolder(name, env);
+  if (part && folder !== undefined)
+    throw new ReportRefused({ code: "PART_WITH_REPORTS", suite: name });
+  return folder;
+}
+
+/**
+ * 묶음 정의에 없는 시험 입력(scripts/fixtures)을 돌리는 시험도 쓰므로 스위트를 이름이 아니라 계획 하나로 받는다. 출력까지 끝나면 끝난다.
+ * @param {PlannedSuite} suite
+ */
+export async function runNodeTests(suite) {
+  const { name, files, context } = suite;
+  const folder = reportTarget(suite, process.env);
   const byFile = new Map();
   const suites = new Map();
   const openSuites = (file) => {
@@ -197,8 +205,7 @@ export async function runNodeTests(
  * @param {PlannedSuite[]} plan
  */
 export async function runNodeSuites(plan) {
-  for (const { name, files, context, report } of plan)
-    await runNodeTests(name, files, context, { report });
+  for (const suite of plan) await runNodeTests(suite);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
