@@ -1636,16 +1636,26 @@ test("limits only the E2E run in the ci matrix, not typecheck, lint or build", (
   );
 });
 
-// 셸 문법은 풀지 않는다: check job의 step에서 만든 명령 줄이 `check` 스크립트와 글자 그대로 같아야 한다.
-test("runs in the check job, always and whole, the checks `pnpm run check` runs locally, with the requirements the check tests had", () => {
+/**
+ * check job의 문제(code와 그 값). 셸 문법은 풀지 않는다: step에서 만든 명령 줄이 `check` 스크립트와 글자 그대로 같아야 한다.
+ * Markdown만 바뀌어도 문서 검사가 돌아야 하므로 job과 step에 조건이 없어야 한다(건너뛴 필수 상태는 통과로 센다).
+ */
+function checkJobProblems(flow) {
+  const problems = [];
+  const job = flow.jobs.check;
   const { scripts } = packageJson(".");
   const scriptOf = new Map(
     Object.entries(scripts).map(([name, command]) => [command, name])
   );
-  const tests = runSteps(workflow.jobs.check).filter((each) =>
+  if (job.name !== "ci / check")
+    problems.push({ code: "CHECK_NAME", name: job.name });
+  if (job.strategy !== undefined) problems.push({ code: "CHECK_MATRIX" });
+  if (job.if !== undefined)
+    problems.push({ code: "CHECK_JOB_CONDITION", job: "check", key: "if" });
+  const tests = runSteps(job).filter((each) =>
     /^node scripts\/run-node-tests\.mjs /.test(each.run)
   );
-  const ran = runSteps(workflow.jobs.check).flatMap((each) => {
+  const ran = runSteps(job).flatMap((each) => {
     const [, script] = /^pnpm run (check:[\w-]+)$/.exec(each.run) ?? [];
     if (script !== undefined) return [script];
     const [, list] =
@@ -1654,29 +1664,33 @@ test("runs in the check job, always and whole, the checks `pnpm run check` runs 
       scriptOf.get(`node scripts/run-node-tests.mjs ${suite}`)
     );
   });
-  assert.equal(
-    ran.map((script) => `pnpm run ${script}`).join(" && "),
-    scripts.check
-  );
-  assert.deepEqual(
-    tests.map((each) => each.env),
-    [{ BABOJUBOT_REQUIRE_CURL: "1", BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1" }]
-  );
-  assert.equal(workflow.jobs.check.name, "ci / check");
-  assert.equal(workflow.jobs.check.strategy, undefined);
-  // Markdown만 바뀌어도 문서 검사가 돌아야 한다: 건너뛴 필수 상태는 통과로 센다.
-  assert.equal(workflow.jobs.check.if, undefined);
-  for (const each of workflow.jobs.check.steps)
-    assert.deepEqual(
-      [each.if, each["continue-on-error"]],
-      [
-        /check-test-reports\.mjs/.test(each.run ?? "")
-          ? "${{ !cancelled() }}"
-          : undefined,
-        undefined,
-      ],
-      each.name ?? each.run
-    );
+  const chain = ran.map((script) => `pnpm run ${script}`).join(" && ");
+  if (chain !== scripts.check)
+    problems.push({ code: "CHECK_SCRIPT_MISMATCH", chain });
+  for (const each of tests)
+    if (!isDeepStrictEqual(each.env, checkTestEnv))
+      problems.push({ code: "CHECK_TEST_ENV", env: each.env });
+  for (const each of job.steps)
+    if (
+      each.if !== countCondition(each) ||
+      each["continue-on-error"] !== undefined
+    )
+      problems.push({ code: "CHECK_STEP_CONDITION", step: stepLabel(each) });
+  return problems;
+}
+const checkTestEnv = {
+  BABOJUBOT_REQUIRE_CURL: "1",
+  BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",
+};
+/** 수 확인 step만 앞 step이 실패해도 돈다. */
+const countCondition = (each) =>
+  /check-test-reports\.mjs/.test(each.run ?? "")
+    ? "${{ !cancelled() }}"
+    : undefined;
+const stepLabel = (each) => each.name ?? each.run ?? each.uses;
+
+test("runs in the check job, always and whole, the checks `pnpm run check` runs locally, with the requirements the check tests had", () => {
+  assert.deepEqual(checkJobProblems(workflow), []);
 });
 
 // Linux의 Chromium·시스템 의존성 설치는 최근 35회 중 최대 511초였고, Ubuntu 미러가 느리면 3분 시한을 넘긴다.
