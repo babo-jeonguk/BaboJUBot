@@ -1693,6 +1693,43 @@ test("runs in the check job, always and whole, the checks `pnpm run check` runs 
   assert.deepEqual(checkJobProblems(workflow), []);
 });
 
+test("refuses a check job that may fail without failing its status", () => {
+  const flow = structuredClone(workflow);
+  flow.jobs.check["continue-on-error"] = true;
+  assert.deepEqual(checkJobProblems(flow), [
+    { code: "CHECK_JOB_CONDITION", job: "check", key: "continue-on-error" },
+  ]);
+});
+
+test("refuses a check job that waits for a job other than changes, or a changes job that may be skipped", () => {
+  const waits = structuredClone(workflow);
+  waits.jobs.check.needs = ["changes", "ci-matrix"];
+  const skipped = structuredClone(workflow);
+  skipped.jobs.changes.if = "${{ github.event_name == 'push' }}";
+  assert.deepEqual(
+    {
+      waits: checkJobProblems(waits),
+      skipped: checkJobProblems(skipped),
+    },
+    {
+      waits: [{ code: "CHECK_NEEDS", needs: ["changes", "ci-matrix"] }],
+      skipped: [{ code: "CHECK_JOB_CONDITION", job: "changes", key: "if" }],
+    }
+  );
+});
+
+test("refuses a check job step it cannot read", () => {
+  const flow = structuredClone(workflow);
+  const steps = flow.jobs.check.steps;
+  steps.splice(steps.length - 1, 0, {
+    name: "Check more",
+    run: "pnpm run check:docs || true",
+  });
+  assert.deepEqual(checkJobProblems(flow), [
+    { code: "UNREAD_CHECK_STEP", step: "Check more" },
+  ]);
+});
+
 // Linux의 Chromium·시스템 의존성 설치는 최근 35회 중 최대 511초였고, Ubuntu 미러가 느리면 3분 시한을 넘긴다.
 test("gives the Linux Chromium and system dependency install room for a slow package mirror", () => {
   const install = runSteps(workflow.jobs["ci-matrix"]).find((each) =>
