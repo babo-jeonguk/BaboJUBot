@@ -1660,10 +1660,16 @@ function checkJobProblems(flow) {
         problems.push({ code: "CHECK_JOB_CONDITION", job: id, key });
   if (job.needs !== "changes")
     problems.push({ code: "CHECK_NEEDS", needs: job.needs });
+  for (const key of Object.keys(job))
+    if (!checkJobKeys.has(key))
+      problems.push({ code: "UNREAD_CHECK_KEY", at: "check", key });
   const ran = [];
   const listed = [];
   const counted = [];
   for (const each of job.steps) {
+    for (const key of Object.keys(each))
+      if (!checkStepKeys.has(key))
+        problems.push({ code: "UNREAD_CHECK_KEY", at: stepLabel(each), key });
     const kind = checkStepKind(each);
     if (kind === undefined) {
       problems.push({ code: "UNREAD_CHECK_STEP", step: stepLabel(each) });
@@ -1730,6 +1736,27 @@ function checkStepKind(each) {
   if (counts !== undefined) return { counts: counts.split(",") };
   return undefined;
 }
+/** 읽는 열쇠(조건 둘은 위에서 따로 판정). 그 밖(shell, working-directory, defaults, container 등)은 명령이 도는 모양을 바꾼다. */
+const checkJobKeys = new Set([
+  "name",
+  "needs",
+  "runs-on",
+  "timeout-minutes",
+  "env",
+  "steps",
+  "if",
+  "continue-on-error",
+]);
+const checkStepKeys = new Set([
+  "name",
+  "uses",
+  "with",
+  "run",
+  "env",
+  "timeout-minutes",
+  "if",
+  "continue-on-error",
+]);
 const checkTestEnv = {
   BABOJUBOT_REQUIRE_CURL: "1",
   BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",

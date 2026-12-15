@@ -14,8 +14,10 @@ import { afterOutput } from "./exit-after-output.ts";
 
 /** @import { SuiteContext } from "@babojubot/process/test-tiers" */
 
-/** `part`는 스위트 파일의 일부만 돈다는 뜻이다. 일부의 보고서는 수 확인을 통과할 수 없어, 보고서를 모으는 곳에서는 돌지 않는다. */
-/** @typedef {{ name: string, files: string[], context: SuiteContext | undefined, part: boolean }} PlannedSuite */
+/**
+ * `part`는 스위트 파일의 일부만 돈다는 뜻이다. 일부의 보고서는 수 확인을 통과할 수 없어, 보고서를 모으는 곳에서는 돌지 않는다.
+ * @typedef {{ name: string, files: string[], context: SuiteContext | undefined, part: boolean }} PlannedSuite
+ */
 
 /** @typedef {{ code: "NO_SUITE" | "LIST_WITH_FILES" } | { code: "UNKNOWN_SUITE" | "REPEATED" | "NOT_NODE", suite: string } | { code: "NOT_IN_SUITE", suite: string, file: string }} UsageDetail */
 
@@ -143,7 +145,8 @@ export async function runNodeTests(suite) {
   };
   // file은 test()를 부른 자리(도움 모듈일 수 있음)다. entryFile이 없는 사건은 파일 단위 사건(불러오기 오류 등)뿐이고 그 file이 시험 파일이다.
   const fileOf = (data) => data.entryFile ?? data.file;
-  /** 시험의 진단은 그 시험의 결과 바로 뒤에 같은 위치로 오므로, 결과를 파일과 위치로 찾는다. */
+  // 진단 사건에는 시험 id가 없다. 시험의 진단은 그 결과 바로 뒤에 같은 위치로 오므로 그 파일·위치의 마지막 결과에 붙인다(도움
+  // 모듈 안에서 부른 test()는 위치가 겹쳐, 기대는 것은 차례다).
   const placed = new Map();
   const placeOf = (data) =>
     `${fileOf(data)}\n${data.file}:${data.line}:${data.column}`;
@@ -198,7 +201,7 @@ export async function runNodeTests(suite) {
     }
     process.exitCode = 1;
     process.stderr.write(
-      `${name}: a diagnostic at ${data.file}:${data.line}:${data.column} came with no test result to keep it\n`
+      `${name}: no test result keeps the diagnostic at ${data.file}:${data.line}:${data.column}: ${data.message}\n`
     );
   });
   stream.on("end", () => {

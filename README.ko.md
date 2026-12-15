@@ -28,7 +28,7 @@ BaboJUBot은 자율 AI 연구 팀을 통해 복잡한 연구 목표를 실제 �
 
 ### 사전 요구사항
 
-- **Node.js**: 24.x
+- **Node.js**: 24.x 중 24.20.0 이상
 - **pnpm**: 10.33.0
 - **Git**
 - **Rust (`rustup`)** 및 **시스템 C 링커** (Linux `cc`, macOS Xcode Command Line Tools, Windows MSVC 빌드 도구) — `pnpm build`에서 실행 시도별 네이티브 감독 실행기(`packages/process/supervisor`)를 컴파일하는 데 필요합니다(툴체인 버전은 `packages/process/supervisor/rust-toolchain.toml`에 고정).

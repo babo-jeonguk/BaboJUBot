@@ -28,7 +28,7 @@ For each research objective, BaboJUBot creates an independent research organizat
 
 ### Prerequisites
 
-- **Node.js**: 24.x
+- **Node.js**: 24.x, 24.20.0 or later
 - **pnpm**: 10.33.0
 - **Git**
 - **Rust (`rustup`)** and a **system C linker** (Linux `cc`, macOS Xcode Command Line Tools, or Windows MSVC build tools) — required by `pnpm build` to compile the per-run native supervisor (`packages/process/supervisor`; toolchain pinned in `packages/process/supervisor/rust-toolchain.toml`).
