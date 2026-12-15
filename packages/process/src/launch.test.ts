@@ -611,6 +611,27 @@ describe("launchTree without a supervisor", () => {
           code: "TRIAL_TIMEOUT",
           limitMs: trialLimitMs,
           endConfirmed: true,
+          waiting: { for: "START" },
+        })
+      );
+    }
+  );
+
+  // 시작한 시험 프로그램이 끝을 알리지 않으면 시한 초과가 무엇을 기다렸는지 남긴다.
+  it.skipIf(windows)(
+    "gives up a trial at its time limit while it waits for the program's end",
+    async () => {
+      const file = await answeringSupervisor("endless-supervisor", {
+        answers: ["ok PID"],
+        stop: { reply: "ended", exitCode: 0, lingerMs: 0 },
+      });
+      const [prepared] = tryPrepare(file);
+      expect(JSON.parse(prepared!)).toEqual(
+        notPrepared({
+          code: "TRIAL_TIMEOUT",
+          limitMs: trialLimitMs,
+          endConfirmed: true,
+          waiting: { for: "EXIT" },
         })
       );
     }
@@ -653,6 +674,7 @@ describe("launchTree without a supervisor", () => {
           code: "TRIAL_TIMEOUT",
           limitMs: trialLimitMs,
           endConfirmed: false,
+          waiting: { for: "START" },
         })
       );
       expect(arming.refused).toBeGreaterThan(0);
@@ -769,7 +791,7 @@ describe("launchTree without a supervisor", () => {
       expect(JSON.parse(prepared!)).toEqual(
         notPrepared({
           code: "TRIAL_NOT_STARTED",
-          start: { code: "SUPERVISOR_SPAWN_FAILED", errno: "EACCES" },
+          start: { code: "SUPERVISOR_SPAWN_FAILED", failure: "EACCES" },
         })
       );
     }
@@ -779,6 +801,7 @@ describe("launchTree without a supervisor", () => {
   // 그 뒤 끄기가 실패하면 끄기 전에 본 것과 끄기 실패의 종류를 남긴다.
   it.skipIf(windows).each([
     {
+      shape: "a refused start",
       answers: ["failed: no job object"],
       problem: {
         code: "TRIAL_NOT_STARTED",
@@ -786,6 +809,7 @@ describe("launchTree without a supervisor", () => {
       },
     },
     {
+      shape: "a program it could not start",
       answers: ["not-started ENOENT: no such file"],
       problem: {
         code: "TRIAL_NOT_STARTED",
@@ -793,11 +817,13 @@ describe("launchTree without a supervisor", () => {
       },
     },
     {
+      shape: "an exit other than 7",
       answers: ["ok PID", "exit 3"],
       stopReply: "ended",
       problem: { code: "TRIAL_EXIT", exit: { code: 3, signal: null } },
     },
     {
+      shape: "programs left after an exit other than 7",
       answers: ["ok PID", "exit 3"],
       stopReply: "left TREE_NOT_ENDED: 1 (the tree did not end)",
       problem: {
@@ -807,19 +833,22 @@ describe("launchTree without a supervisor", () => {
       },
     },
     {
+      shape: "a failing supervisor exit after an exit other than 7",
       answers: ["ok PID", "exit 3"],
       stopReply: "ended",
-      stopExit: 1,
+      // 가짜가 스스로 실패할 때의 끝(1·86)과 다른 값이라야 이 줄이 그 실패로 통과하지 않는다.
+      stopExit: 4,
       problem: {
         code: "TRIAL_STOP_FAILED",
         after: { stage: "EXIT", exit: { code: 3, signal: null } },
         stop: {
           code: "SUPERVISOR_EXIT",
-          supervisorExit: { code: 1, signal: null },
+          supervisorExit: { code: 4, signal: null },
         },
       },
     },
     {
+      shape: "programs left after a passed trial",
       answers: ["ok PID", "exit 7"],
       stopReply: "left TREE_NOT_ENDED: 1 (the tree did not end)",
       problem: {
@@ -829,12 +858,13 @@ describe("launchTree without a supervisor", () => {
       },
     },
   ] satisfies {
+    shape: string;
     answers: string[];
     stopReply?: string;
     stopExit?: number;
     problem: SupervisorProblem;
   }[])(
-    "names a trial the supervisor answered with $answers and stopped with $stopReply: $problem.code",
+    "names a trial that ended with $shape: $problem.code",
     async ({ answers, stopReply, stopExit, problem }) => {
       const file = await answeringSupervisor(unique("answering-supervisor"), {
         answers,
