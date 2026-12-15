@@ -53,7 +53,7 @@ pnpm dev
 | `pnpm typecheck:tools` | 패키지 밖 TypeScript(에이전트 도구·`.ts` 스크립트)를 엄격 설정(`tsconfig.tools.json`)으로 타입 검사합니다. `pnpm typecheck`에 포함됩니다. |
 | `pnpm typecheck:js` | 남은 JS(스크립트·가짜 프로그램·JS 시험)를 타입 검사합니다. `pnpm typecheck`, CI(`ci / typecheck`), `verify:changed`에 포함됩니다. |
 | `pnpm lint` | 시험 코드 전용 규칙(폴더 삭제는 `removeFolder` 사용 등)과 제품 코드 규칙(외부 데이터 검증 후 사용, 파싱 직후 타입 단언 금지, 비동기 실패 방치 금지, 폐기 예정 API 금지, `runtime`의 프로그램 실행은 지정 파일로 제한)을 검사합니다. 인라인 주석(`eslint-disable`, `/* eslint … */`, `/* global */`)은 효과가 없고 오류로 실패하며, 불가피한 예외는 이유와 함께 `eslint.config.js`에 좁혀 등록합니다. |
-| `pnpm check` | 아래 네 검사 묶음을 차례로 실행합니다. `node:test` 묶음은 `scripts/run-node-tests.mjs <묶음>`이 `scripts/test-suites.ts` 정의대로 실행해 CI에서 묶음별 실행·통과 수를 판정하며, 추가 Bash 없이 Node로 동작합니다. |
+| `pnpm check` | 아래 검사를 차례로 실행합니다. `node:test` 묶음은 `scripts/run-node-tests.mjs <묶음>[,<묶음>...]`이 `scripts/test-suites.ts` 정의대로 실행해 CI에서 묶음별 실행·통과 수를 판정하며, 추가 Bash 없이 Node로 동작합니다. 실행기는 시험 파일마다 그 묶음의 티어와 소유자를 넘기고 `ownedTest`는 그 묶음이 덮지 못하는 시험을 거절하므로, `node:test` 파일은 `node --test`가 아니라 실행기로 돌립니다. `node scripts/run-node-tests.mjs <묶음> <파일>...`은 묶음 하나의 일부를 보고서 없이 돌립니다. |
 | `pnpm check:docs` | Markdown 로컬 링크·Git 무시 경로·필수 파일·worker 설정 검사(`scripts/check-project.mjs`)와 코드 지도의 파일 표기·심볼·시험 이름·패키지 입구·`pnpm` 스크립트 검사(`scripts/check-code-map.mjs`)를 실행합니다. |
 | `pnpm check:rules` | lint 규칙 회귀(`scripts/*lint-rules.test.mjs`, `scripts/eslint-imports.test.mjs`)와 접근 모양 생성기 시험(`scripts/lint-access-shapes.test.mjs`). 규칙이 필요할 때만 타입 정보를 생성합니다(`scripts/lint-rule-testing.mjs`). |
 | `pnpm check:agents` | worker 실행 시간 한도·종료, 시도·멈춤 판정, 변경 인수 검사(`.agents/scripts/*.test.ts`)를 실행합니다. |

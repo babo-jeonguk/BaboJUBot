@@ -67,10 +67,12 @@ test("plans a suite by name, a comma list in its order, and a part of one suite 
   ]);
 });
 
-test("refuses a run plan without a suite, with a suite that is not node:test, named twice, a list with files, or a file outside the suite", () => {
+test("refuses a run plan without a suite, with an unknown suite, a suite that is not node:test, named twice, a list with files, or a file outside the suite", () => {
   assert.deepEqual(
     {
       none: usageOf([]),
+      unknown: usageOf(["check-nothing"]),
+      trailingComma: usageOf(["check-rules,"]),
       vitest: usageOf(["core"]),
       twice: usageOf(["check-rules,check-rules"]),
       listWithFiles: usageOf([
@@ -81,6 +83,8 @@ test("refuses a run plan without a suite, with a suite that is not node:test, na
     },
     {
       none: { code: "NO_SUITE" },
+      unknown: { code: "UNKNOWN_SUITE", suite: "check-nothing" },
+      trailingComma: { code: "UNKNOWN_SUITE", suite: "" },
       vitest: { code: "NOT_NODE", suite: "core" },
       twice: { code: "REPEATED", suite: "check-rules" },
       listWithFiles: { code: "LIST_WITH_FILES" },

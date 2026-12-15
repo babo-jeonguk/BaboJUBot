@@ -652,7 +652,8 @@ test(
     }, ownedTreeRunOwner(driverLimitMs))
 );
 
-test("runs a node:test suite by its name, with no file outside the suite definition", () => {
+// 어떤 사용법 실패인지는 scripts/run-node-tests.test.ts가 code로 가린다. 여기서는 CLI가 그 실패에 1로 끝나는 것만 본다.
+test("ends the node:test runner with 1 for a file outside the suite or a suite that is not node:test", () => {
   const extra = spawnSync(
     process.execPath,
     [runner, "check-rules", "scripts/gh-post.test.mjs"],
@@ -666,10 +667,6 @@ test("runs a node:test suite by its name, with no file outside the suite definit
   assert.ifError(extra.error);
   assert.equal(extra.signal, null, extra.stderr);
   assert.equal(extra.status, 1);
-  assert.match(
-    extra.stderr,
-    /usage: node scripts\/run-node-tests\.mjs <suite>/
-  );
   const vitestSuite = spawnSync(process.execPath, [runner, "core"], {
     timeout: childCommandMs,
     killSignal: "SIGKILL",
@@ -679,5 +676,4 @@ test("runs a node:test suite by its name, with no file outside the suite definit
   assert.ifError(vitestSuite.error);
   assert.equal(vitestSuite.signal, null, vitestSuite.stderr);
   assert.equal(vitestSuite.status, 1);
-  assert.match(vitestSuite.stderr, /test suite core is not a node:test suite/);
 });

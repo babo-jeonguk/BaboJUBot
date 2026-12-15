@@ -172,7 +172,7 @@ it("refuses a tier the tier module does not have before declaring the node:test 
   );
 });
 
-it("refuses every node:test test of a file whose suite context is missing, unreadable, ownerless or below the file's tier, before its body or skip", async () => {
+it("refuses every node:test test of a file whose suite context is missing, unreadable (bad JSON, empty, not an object), ownerless or below the file's tier, before its body or skip", async () => {
   const suite = (tier: string, test: boolean) =>
     JSON.stringify({ name: "scripts", tier, owner: { test, suite: false } });
   const refused = (code: string) => {
@@ -196,6 +196,8 @@ it("refuses every node:test test of a file whose suite context is missing, unrea
   const contexts = {
     missing: undefined,
     unreadable: "{",
+    empty: "",
+    "not an object": "null",
     ownerless: suite("process", false),
     "below the file": suite("quick", true),
     declared: suite("process", true),
@@ -212,6 +214,8 @@ it("refuses every node:test test of a file whose suite context is missing, unrea
   expect(seen).toEqual({
     missing: refused("SUITE_UNDECLARED"),
     unreadable: refused("SUITE_UNREADABLE"),
+    empty: refused("SUITE_UNREADABLE"),
+    "not an object": refused("SUITE_UNREADABLE"),
     ownerless: refused("SUITE_OWNERLESS"),
     "below the file": refused("SUITE_TIER"),
     declared: {

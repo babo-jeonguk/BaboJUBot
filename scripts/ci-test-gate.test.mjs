@@ -1637,7 +1637,7 @@ test("limits only the E2E run in the ci matrix, not typecheck, lint or build", (
 });
 
 // 셸 문법은 풀지 않는다: check job의 step에서 만든 명령 줄이 `check` 스크립트와 글자 그대로 같아야 한다.
-test("runs in the check job the checks `pnpm run check` runs locally, with the requirements the check tests had", () => {
+test("runs in the check job, always and whole, the checks `pnpm run check` runs locally, with the requirements the check tests had", () => {
   const { scripts } = packageJson(".");
   const scriptOf = new Map(
     Object.entries(scripts).map(([name, command]) => [command, name])
@@ -1664,6 +1664,19 @@ test("runs in the check job the checks `pnpm run check` runs locally, with the r
   );
   assert.equal(workflow.jobs.check.name, "ci / check");
   assert.equal(workflow.jobs.check.strategy, undefined);
+  // Markdown만 바뀌어도 문서 검사가 돌아야 한다: 건너뛴 필수 상태는 통과로 센다.
+  assert.equal(workflow.jobs.check.if, undefined);
+  for (const each of workflow.jobs.check.steps)
+    assert.deepEqual(
+      [each.if, each["continue-on-error"]],
+      [
+        /check-test-reports\.mjs/.test(each.run ?? "")
+          ? "${{ !cancelled() }}"
+          : undefined,
+        undefined,
+      ],
+      each.name ?? each.run
+    );
 });
 
 // Linux의 Chromium·시스템 의존성 설치는 최근 35회 중 최대 511초였고, Ubuntu 미러가 느리면 3분 시한을 넘긴다.

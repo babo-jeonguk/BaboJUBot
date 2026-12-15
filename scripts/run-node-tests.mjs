@@ -9,14 +9,14 @@ import {
   runnerTestMs,
   suiteContextVariable,
 } from "@babojubot/process/test-tiers";
-import { reportFolder, suiteNamed } from "./test-suites.ts";
+import { reportFolder, testSuites } from "./test-suites.ts";
 import { afterOutput } from "./exit-after-output.ts";
 
 /** @typedef {{ name: string } & Pick<import("@babojubot/process/test-tiers").SuiteStep, "tier" | "owner">} SuiteContext */
 
 /** @typedef {{ name: string, files: string[], context: SuiteContext | undefined, report: boolean }} PlannedSuite */
 
-/** @typedef {{ code: "NO_SUITE" | "LIST_WITH_FILES" } | { code: "REPEATED" | "NOT_NODE", suite: string } | { code: "NOT_IN_SUITE", suite: string, file: string }} UsageDetail */
+/** @typedef {{ code: "NO_SUITE" | "LIST_WITH_FILES" } | { code: "UNKNOWN_SUITE" | "REPEATED" | "NOT_NODE", suite: string } | { code: "NOT_IN_SUITE", suite: string, file: string }} UsageDetail */
 
 const usage =
   "usage: node scripts/run-node-tests.mjs <suite>[,<suite>...] | <suite> <file>... (files come from scripts/test-suites.ts)";
@@ -28,6 +28,8 @@ function usageMessage(detail) {
       return "no test suite is named";
     case "LIST_WITH_FILES":
       return "files can follow one test suite, not a list";
+    case "UNKNOWN_SUITE":
+      return `scripts/test-suites.ts has no test suite named "${detail.suite}"`;
     case "REPEATED":
       return `test suite ${detail.suite} is named twice`;
     case "NOT_NODE":
@@ -64,7 +66,9 @@ export function nodeRunPlan(args) {
     if (seen.has(name))
       throw new NodeRunUsage({ code: "REPEATED", suite: name });
     seen.add(name);
-    const suite = suiteNamed(name);
+    const suite = testSuites.find((each) => each.name === name);
+    if (suite === undefined)
+      throw new NodeRunUsage({ code: "UNKNOWN_SUITE", suite: name });
     if (suite.runner !== "node")
       throw new NodeRunUsage({ code: "NOT_NODE", suite: name });
     const context = { name, tier: suite.tier, owner: suite.owner };

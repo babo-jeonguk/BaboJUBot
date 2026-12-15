@@ -246,7 +246,7 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
     case "HOLDER_MISMATCH":
       return `${detail.name}: the cleanup deadline and the lifeline watch come from different owner faces`;
     case "SUITE_UNDECLARED":
-      return "the suite config provides no suite context (testSuite); declare the suite's tier and owner in scripts/test-suites.ts";
+      return "no suite context reached this test file; run it through its suite (the suite's Vitest config, or node scripts/run-node-tests.mjs for node:test) and declare the suite's tier and owner in scripts/test-suites.ts";
     case "SUITE_UNREADABLE":
       return `the suite context ${detail.value} is not a suite name, a test tier and an owner of two booleans`;
     case "SUITE_OWNERLESS":
