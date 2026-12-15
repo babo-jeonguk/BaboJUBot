@@ -36,6 +36,9 @@ export const ownerCleanupMs = cleanupLimitMs + outerMarginMs;
 /** 스위트 범위 준비(감독 실행기 준비 등)를 기다리는 hook의 러너 시한: 준비 단계 티어 안에 끝나는 제품 상한이 먼저 닿는다. */
 export const suiteSetupMs = stageTierMs.boot + outerMarginMs;
 
+/** node:test 스위트 실행기가 시험 파일 프로세스에 스위트 문맥(JSON)을 넘기는 환경 변수. vitest는 설정의 `provide`로 넘긴다. */
+export const suiteContextVariable = "BABOJUBOT_TEST_SUITE";
+
 /** CI step 하나가 돌리는 스위트의 시한 입력: 러너, 가장 큰 본문 티어, 시험 소유자와 스위트 범위 소유자가 있는지. */
 export type SuiteStep = {
   runner: "vitest" | "node" | "playwright";

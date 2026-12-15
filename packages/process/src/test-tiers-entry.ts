@@ -8,6 +8,7 @@ export {
   ownerCleanupMs,
   runnerTestMs,
   stageTierMs,
+  suiteContextVariable,
   suiteSetupMs,
   UnjudgedStep,
   vitestTeardownMs,

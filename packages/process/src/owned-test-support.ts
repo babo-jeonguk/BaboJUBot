@@ -1,8 +1,12 @@
 import { test } from "node:test";
 import { combinedFailure } from "@babojubot/contracts";
 import type { Clock } from "./clock.ts";
-import { roundRecord } from "./runner-adapter-support.ts";
-import { nodeTestMs, type TierName } from "./test-tiers.ts";
+import { roundRecord, suiteRefusal } from "./runner-adapter-support.ts";
+import {
+  nodeTestMs,
+  suiteContextVariable,
+  type TierName,
+} from "./test-tiers.ts";
 import { tieredRoundsOn, type TieredOwner } from "./tiered-owner-support.ts";
 
 /**
@@ -14,12 +18,25 @@ export function ownedTestOn(
   name: string,
   tier: TierName,
   body: (owner: TieredOwner) => Promise<void> | void,
-  options?: { lateFailure?: (failure: Error) => void }
+  {
+    skip = false,
+    ...options
+  }: { lateFailure?: (failure: Error) => void; skip?: string | false } = {}
 ): void {
   // 모르는 티어는 시험을 선언하기 전에 거절한다. 선언한 시험의 Promise는 node:test가 받는다.
   const rounds = tieredRoundsOn(clock, tier, options);
   const runnerMs = nodeTestMs(tier);
-  test(name, { timeout: runnerMs }, async (context) => {
+  // 스위트 거절은 건너뛰기보다 앞선다: 건너뛴 시험도 그 스위트의 CI 시한 안에 있어야 한다.
+  const refused = suiteRefusal(tier, suiteContext());
+  if (refused) {
+    test(name, { timeout: runnerMs }, (context) => {
+      const record = roundRecord(tier, runnerMs, { failures: [] }, [refused]);
+      if (record) context.diagnostic(JSON.stringify(record));
+      throw refused;
+    });
+    return;
+  }
+  test(name, { timeout: runnerMs, skip }, async (context) => {
     rounds.open();
     const ended = await rounds
       .bounded(async () => {
@@ -40,4 +57,16 @@ export function ownedTestOn(
     if (failures.length)
       throw combinedFailure(failures, "the test or its cleanup failed");
   });
+}
+
+/** 실행기가 넘긴 스위트 문맥. 없으면 `undefined`, JSON으로 읽을 수 없으면 받은 글 그대로를 넘겨 판정이 거절한다. */
+function suiteContext(): unknown {
+  const value = process.env[suiteContextVariable];
+  if (value === undefined) return undefined;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch (error) {
+    if (error instanceof SyntaxError) return value;
+    throw error;
+  }
 }
