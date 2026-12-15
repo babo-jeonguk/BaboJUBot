@@ -1805,6 +1805,26 @@ test("refuses a check job or step key it does not read", () => {
   ]);
 });
 
+test("refuses an environment the check job does not read, on the job or on a step other than the check tests", () => {
+  const job = structuredClone(workflow);
+  job.jobs.check.env = {
+    ...job.jobs.check.env,
+    NODE_OPTIONS: "--require ./elsewhere.cjs",
+  };
+  const step = structuredClone(workflow);
+  const docs = step.jobs.check.steps.find(
+    (each) => each.run === "pnpm run check:docs"
+  );
+  docs.env = { NODE_OPTIONS: "--require ./elsewhere.cjs" };
+  assert.deepEqual(
+    { job: checkJobProblems(job), step: checkJobProblems(step) },
+    {
+      job: [{ code: "CHECK_JOB_ENV", env: job.jobs.check.env }],
+      step: [{ code: "CHECK_STEP_ENV", step: "Check docs", env: docs.env }],
+    }
+  );
+});
+
 test("refuses a check job step it cannot read", () => {
   const flow = structuredClone(workflow);
   const steps = flow.jobs.check.steps;
