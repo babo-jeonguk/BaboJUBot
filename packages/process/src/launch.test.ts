@@ -769,14 +769,14 @@ describe("launchTree without a supervisor", () => {
       expect(JSON.parse(prepared!)).toEqual(
         notPrepared({
           code: "TRIAL_NOT_STARTED",
-          start: { code: "SUPERVISOR_SPAWN_FAILED" },
+          start: { code: "SUPERVISOR_SPAWN_FAILED", errno: "EACCES" },
         })
       );
     }
   );
 
   // 실행기가 시작을 거절하거나 프로그램을 띄우지 못했으면 그 까닭을, 시험 실행이 약속한 7로 끝나지 않으면 그 끝을,
-  // 그 뒤 끄기가 실패하면 실패했다는 것을 남긴다.
+  // 그 뒤 끄기가 실패하면 끄기 전에 본 것과 끄기 실패의 종류를 남긴다.
   it.skipIf(windows).each([
     {
       answers: ["failed: no job object"],
@@ -800,20 +800,49 @@ describe("launchTree without a supervisor", () => {
     {
       answers: ["ok PID", "exit 3"],
       stopReply: "left TREE_NOT_ENDED: 1 (the tree did not end)",
-      problem: { code: "TRIAL_THREW" },
+      problem: {
+        code: "TRIAL_STOP_FAILED",
+        after: { stage: "EXIT", exit: { code: 3, signal: null } },
+        stop: { code: "TREE_LEFT", leftReason: "TREE_NOT_ENDED" },
+      },
+    },
+    {
+      answers: ["ok PID", "exit 3"],
+      stopReply: "ended",
+      stopExit: 1,
+      problem: {
+        code: "TRIAL_STOP_FAILED",
+        after: { stage: "EXIT", exit: { code: 3, signal: null } },
+        stop: {
+          code: "SUPERVISOR_EXIT",
+          supervisorExit: { code: 1, signal: null },
+        },
+      },
+    },
+    {
+      answers: ["ok PID", "exit 7"],
+      stopReply: "left TREE_NOT_ENDED: 1 (the tree did not end)",
+      problem: {
+        code: "TRIAL_STOP_FAILED",
+        after: { stage: "PASSED" },
+        stop: { code: "TREE_LEFT", leftReason: "TREE_NOT_ENDED" },
+      },
     },
   ] satisfies {
     answers: string[];
     stopReply?: string;
+    stopExit?: number;
     problem: SupervisorProblem;
   }[])(
-    "names a trial the supervisor answered with $answers.0: $problem.code",
-    async ({ answers, stopReply, problem }) => {
+    "names a trial the supervisor answered with $answers and stopped with $stopReply: $problem.code",
+    async ({ answers, stopReply, stopExit, problem }) => {
       const file = await answeringSupervisor(unique("answering-supervisor"), {
         answers,
         ...(stopReply === undefined
           ? {}
-          : { stop: { reply: stopReply, exitCode: 0, lingerMs: 0 } }),
+          : {
+              stop: { reply: stopReply, exitCode: stopExit ?? 0, lingerMs: 0 },
+            }),
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
