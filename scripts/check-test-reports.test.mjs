@@ -529,7 +529,7 @@ test(
       const driver = path.join(dir, "driver.mjs");
       writeFileSync(
         driver,
-        `import { runNodeTests } from ${JSON.stringify(pathToFileURL(runner).href)};\nawait runNodeTests(process.argv[2], process.argv.slice(3), undefined);\n`
+        `import { runNodeTests } from ${JSON.stringify(pathToFileURL(runner).href)};\nawait runNodeTests({ name: process.argv[2], files: process.argv.slice(3), context: undefined, part: false });\n`
       );
       const runIn = async (env, name, ...files) => {
         const result = await ownedTreeRun(

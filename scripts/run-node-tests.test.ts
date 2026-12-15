@@ -15,9 +15,10 @@ import {
   NodeRunUsage,
   nodeRunOptions,
   nodeRunPlan,
+  reportTarget,
   suiteEnv,
 } from "./run-node-tests.mjs";
-import { suiteNamed } from "./test-suites.ts";
+import { judgedMarker, ReportRefused, suiteNamed } from "./test-suites.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const runner = fileURLToPath(new URL("./run-node-tests.mjs", import.meta.url));
@@ -40,7 +41,7 @@ const planned = (name: string) => {
     name,
     files: suite.files,
     context: { name, tier: suite.tier, owner: suite.owner },
-    report: true,
+    part: false,
   };
 };
 
@@ -54,7 +55,7 @@ const usageOf = (args: string[]): unknown => {
   return undefined;
 };
 
-test("plans a suite by name, a comma list in its order, and a part of one suite without a report", () => {
+test("plans a suite by name, a comma list in its order, and a part of one suite", () => {
   assert.deepEqual(nodeRunPlan(["check-rules"]), [planned("check-rules")]);
   assert.deepEqual(nodeRunPlan(["check-agents,check-rules"]), [
     planned("check-agents"),
@@ -63,7 +64,7 @@ test("plans a suite by name, a comma list in its order, and a part of one suite 
   const [file] = planned("check-scripts").files;
   assert.ok(file);
   assert.deepEqual(nodeRunPlan(["check-scripts", file]), [
-    { ...planned("check-scripts"), files: [file], report: false },
+    { ...planned("check-scripts"), files: [file], part: true },
   ]);
 });
 
@@ -122,6 +123,58 @@ test("gives a test without its own limit the quick tier's runner limit", () => {
 });
 
 ownedTest(
+  "checks the report policy before any run, and runs a part of a suite only where no report is collected",
+  "quick",
+  async (owner) => {
+    const open = await owner.within(
+      owner.make("node-reports-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    const judged = await owner.within(
+      owner.make("node-judged-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    writeFileSync(path.join(judged, judgedMarker), "judged\n");
+    const outcome = (part: boolean, env: NodeJS.ProcessEnv): unknown => {
+      try {
+        return { folder: reportTarget({ name: "check-rules", part }, env) };
+      } catch (error) {
+        if (error instanceof ReportRefused) return { code: error.code };
+        throw error;
+      }
+    };
+    const required = { BABOJUBOT_REQUIRE_TEST_REPORTS: "1" };
+    assert.deepEqual(
+      {
+        partRequiredWithoutFolder: outcome(true, required),
+        partRequiredWithFolder: outcome(true, {
+          ...required,
+          BABOJUBOT_TEST_REPORTS: open,
+        }),
+        partAfterJudging: outcome(true, { BABOJUBOT_TEST_REPORTS: judged }),
+        partWithFolder: outcome(true, { BABOJUBOT_TEST_REPORTS: open }),
+        partLocal: outcome(true, {}),
+        wholeRequiredWithoutFolder: outcome(false, required),
+        wholeAfterJudging: outcome(false, { BABOJUBOT_TEST_REPORTS: judged }),
+        wholeWithFolder: outcome(false, { BABOJUBOT_TEST_REPORTS: open }),
+        wholeLocal: outcome(false, {}),
+      },
+      {
+        partRequiredWithoutFolder: { code: "REPORT_FOLDER_MISSING" },
+        partRequiredWithFolder: { code: "PART_WITH_REPORTS" },
+        partAfterJudging: { code: "REPORTS_JUDGED" },
+        partWithFolder: { code: "PART_WITH_REPORTS" },
+        partLocal: { folder: undefined },
+        wholeRequiredWithoutFolder: { code: "REPORT_FOLDER_MISSING" },
+        wholeAfterJudging: { code: "REPORTS_JUDGED" },
+        wholeWithFolder: { folder: open },
+        wholeLocal: { folder: undefined },
+      }
+    );
+  }
+);
+
+ownedTest(
   "runs every suite of a list after one fails, writes each report and fails the run",
   "process",
   async (owner) => {
@@ -139,7 +192,7 @@ ownedTest(
       name,
       files: [path.join(fixtures, file)],
       context: undefined,
-      report: true,
+      part: false,
     });
     const {
       NODE_TEST_CONTEXT: _context,
