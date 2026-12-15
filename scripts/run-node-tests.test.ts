@@ -7,6 +7,7 @@ import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import {
+  nodeTestMs,
   runnerTestMs,
   stageTierMs,
   suiteContextVariable,
@@ -28,7 +29,8 @@ const fixtures = fileURLToPath(
 
 type Report = {
   testResults: {
-    assertionResults: { status: string; diagnostics?: string[] }[];
+    assertionResults: { status: string }[];
+    diagnostics?: string[];
   }[];
 };
 const isReport = (value: unknown): value is Report =>
@@ -234,30 +236,28 @@ ownedTest(
       },
       "the node:test runner"
     );
-    const results = (name: string) => {
+    const files = (name: string) => {
       const report: unknown = JSON.parse(
         readFileSync(path.join(dir, `${name}.json`), "utf8")
       );
       assert.ok(isReport(report), name);
-      return report.testResults.flatMap((file) => file.assertionResults);
+      return report.testResults;
     };
     const statuses = (name: string) =>
-      results(name).map(({ status }) => status);
-    /** 소유자 시험이 진단으로 남긴 회차 기록의 실패 식별 값. */
+      files(name).flatMap((file) =>
+        file.assertionResults.map(({ status }) => status)
+      );
+    /** 파일마다 시험 상태와, 소유자 시험이 진단으로 남긴 회차 기록 전체. */
     const recorded = (name: string) =>
-      results(name).map(({ status, diagnostics = [] }) => ({
-        status,
-        failures: diagnostics.flatMap((each): unknown => {
-          const record: unknown = JSON.parse(each);
-          assert.ok(
-            typeof record === "object" &&
-              record !== null &&
-              "failures" in record,
-            each
-          );
-          return record.failures;
-        }),
+      files(name).map(({ assertionResults, diagnostics = [] }) => ({
+        statuses: assertionResults.map(({ status }) => status),
+        records: diagnostics.map((each): unknown => JSON.parse(each)),
       }));
+    const refused = (code: string) => ({
+      tier: "process",
+      runnerMs: nodeTestMs("process"),
+      failures: [code],
+    });
     assert.deepEqual(
       {
         code: result.code,
@@ -271,9 +271,11 @@ ownedTest(
         code: 1,
         fail: ["failed"],
         pass: ["passed", "passed", "skipped"],
-        owned: [{ status: "passed", failures: [] }],
-        low: [{ status: "failed", failures: ["SUITE_TIER"] }],
-        bare: [{ status: "failed", failures: ["SUITE_UNDECLARED"] }],
+        owned: [{ statuses: ["passed"], records: [] }],
+        low: [{ statuses: ["failed"], records: [refused("SUITE_TIER")] }],
+        bare: [
+          { statuses: ["failed"], records: [refused("SUITE_UNDECLARED")] },
+        ],
       }
     );
   }
