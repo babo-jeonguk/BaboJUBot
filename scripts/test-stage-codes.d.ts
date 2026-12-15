@@ -1,5 +1,6 @@
 // scripts·.agents 시험의 단계 code. JavaScript 시험 파일은 선언 병합을 쓸 수 없어 이 파일 한 곳에 모은다.
-import "@babojubot/process/test-support";
+// 모듈로 두어야 아래가 그 입구의 단계 code 목록에 더하는 보탬이 된다(가져오기 없이).
+export {};
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

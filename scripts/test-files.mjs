@@ -27,8 +27,6 @@ export const testFiles = [
   // 시험이 따로 띄우는 안쪽 vitest 실행(설정과 `*.check.*`, 예: driven-end-run/).
   "packages/process/src/*-run/**",
   `packages/db/src/{testing,test-cluster}.${codeFormats}`,
-  // scripts·.agents 시험의 단계 code 선언(JavaScript 시험 파일은 선언 병합을 쓸 수 없어 한 곳에 둠).
-  "scripts/test-stage-codes.d.ts",
 ];
 
 export function isTestFile(file) {
