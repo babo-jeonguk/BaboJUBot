@@ -1663,6 +1663,11 @@ function checkJobProblems(flow) {
   for (const key of Object.keys(job))
     if (!checkJobKeys.has(key))
       problems.push({ code: "UNREAD_CHECK_KEY", at: "check", key });
+  // 환경 값도 아는 것만 받는다: NODE_OPTIONS 같은 값은 아는 run 글 그대로 다른 일을 하게 한다.
+  if (
+    !isDeepStrictEqual(job.env, { BABOJUBOT_TEST_REPORTS: reportFolderValue })
+  )
+    problems.push({ code: "CHECK_JOB_ENV", env: job.env });
   const ran = [];
   const listed = [];
   const counted = [];
@@ -1690,7 +1695,12 @@ function checkJobProblems(flow) {
       );
       if (!isDeepStrictEqual(each.env, checkTestEnv))
         problems.push({ code: "CHECK_TEST_ENV", env: each.env });
-    }
+    } else if (each.env !== undefined)
+      problems.push({
+        code: "CHECK_STEP_ENV",
+        step: stepLabel(each),
+        env: each.env,
+      });
     if (kind.counts) counted.push(kind.counts);
   }
   const chain = ran.map((script) => `pnpm run ${script}`).join(" && ");
