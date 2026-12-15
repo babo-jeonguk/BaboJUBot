@@ -39,6 +39,12 @@ function usageMessage(detail) {
   }
 }
 
+/**
+ * 사용법 실패에 실행기가 stderr로 내보내는 글 전체.
+ * @param {UsageDetail} detail
+ */
+export const renderUsage = (detail) => `${usageMessage(detail)}\n${usage}\n`;
+
 /** 실행기 인수가 돌릴 스위트를 정하지 못한다. 글은 사람에게 보이는 안내이고, 시험은 `detail`로 가린다. */
 export class NodeRunUsage extends Error {
   name = "NodeRunUsage";
@@ -200,7 +206,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     plan = nodeRunPlan(process.argv.slice(2));
   } catch (error) {
     if (!(error instanceof NodeRunUsage)) throw error;
-    console.error(`${error.message}\n${usage}`);
+    process.stderr.write(renderUsage(error.detail));
     process.exit(await afterOutput(1));
   }
   await runNodeSuites(plan);

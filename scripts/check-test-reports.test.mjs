@@ -18,6 +18,7 @@ import {
   suiteNamed,
   testSuites,
 } from "./test-suites.ts";
+import { renderUsage } from "./run-node-tests.mjs";
 import { codeFormatPattern } from "./test-files.mjs";
 import {
   childCommandMs,
@@ -652,28 +653,42 @@ test(
     }, ownedTreeRunOwner(driverLimitMs))
 );
 
-// 어떤 사용법 실패인지는 scripts/run-node-tests.test.ts가 code로 가린다. 여기서는 CLI가 그 실패에 1로 끝나는 것만 본다.
-test("ends the node:test runner with 1 for a file outside the suite or a suite that is not node:test", () => {
-  const extra = spawnSync(
-    process.execPath,
-    [runner, "check-rules", "scripts/gh-post.test.mjs"],
-    {
+test("prints the runner's usage failure for a file outside the suite or a suite that is not node:test, and ends with 1", () => {
+  /** @param {string[]} args */
+  const usageRun = (args) => {
+    const result = spawnSync(process.execPath, [runner, ...args], {
       timeout: childCommandMs,
       killSignal: "SIGKILL",
       encoding: "utf8",
       env: childEnv(""),
+    });
+    assert.ifError(result.error);
+    return {
+      status: result.status,
+      signal: result.signal,
+      stderr: result.stderr,
+    };
+  };
+  assert.deepEqual(
+    {
+      outside: usageRun(["check-rules", "scripts/gh-post.test.mjs"]),
+      vitest: usageRun(["core"]),
+    },
+    {
+      outside: {
+        status: 1,
+        signal: null,
+        stderr: renderUsage({
+          code: "NOT_IN_SUITE",
+          suite: "check-rules",
+          file: "scripts/gh-post.test.mjs",
+        }),
+      },
+      vitest: {
+        status: 1,
+        signal: null,
+        stderr: renderUsage({ code: "NOT_NODE", suite: "core" }),
+      },
     }
   );
-  assert.ifError(extra.error);
-  assert.equal(extra.signal, null, extra.stderr);
-  assert.equal(extra.status, 1);
-  const vitestSuite = spawnSync(process.execPath, [runner, "core"], {
-    timeout: childCommandMs,
-    killSignal: "SIGKILL",
-    encoding: "utf8",
-    env: childEnv(""),
-  });
-  assert.ifError(vitestSuite.error);
-  assert.equal(vitestSuite.signal, null, vitestSuite.stderr);
-  assert.equal(vitestSuite.status, 1);
 });
