@@ -10,14 +10,8 @@ import { bodyTierMs, type SuiteStep, type TierName } from "./test-tiers.ts";
 import { tieredRoundsOn, type RoundEnd } from "./tiered-owner-support.ts";
 import { realMonotonicClock } from "./within-support.ts";
 
-/** 스위트 정의(scripts/test-suites.ts)가 설정의 `provide`로 주는 스위트 문맥. */
+/** 스위트 정의(scripts/test-suites.ts)가 주는 스위트 문맥: vitest는 설정의 `provide`로, node:test는 실행기의 환경 변수로 받는다. */
 export type SuiteContext = { name: string } & Pick<SuiteStep, "tier" | "owner">;
-
-declare module "vitest" {
-  interface ProvidedContext {
-    testSuite: SuiteContext;
-  }
-}
 
 /** 티어 하나의 소유자를 실제 단조 시계로 만든다. 어댑터가 시험마다 회차를 열고(`open`) 러너가 준 본문의 끝 값으로 닫는다(`finish`). */
 export const tieredRounds = (tier: TierName) =>

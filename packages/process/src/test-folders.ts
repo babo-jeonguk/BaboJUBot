@@ -13,11 +13,19 @@ import {
   suiteRefusal,
   tieredRounds,
   type RoundRecord,
+  type SuiteContext,
 } from "./runner-adapter-support.ts";
 import { ownerCleanupMs, runnerTestMs, type TierName } from "./test-tiers.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import { realWithin } from "./within-support.ts";
 import { withinOn, type Timers } from "./within.ts";
+
+// vitest 형의 보탬은 vitest를 가져오는 이 어댑터에 둔다: node:test 어댑터와 그것을 쓰는 뿌리 도구는 vitest를 풀지 못한다.
+declare module "vitest" {
+  interface ProvidedContext {
+    testSuite: SuiteContext;
+  }
+}
 
 export type {
   Acquire,
