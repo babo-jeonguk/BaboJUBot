@@ -1,3 +1,4 @@
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -101,7 +102,7 @@ export type RuntimeContractOptions = {
 
 /** 받은 요청이 모두 끝났는지(답을 다 쓰거나 연결이 닫힘)도 알린다: 실행 시도의 도구 호출이 이 서버에서 끝난 것을 보는 신호다. */
 async function startFakeToolServer(
-  owner: Pick<ReturnType<typeof testFolders>, "acquire" | "within">
+  owner: Pick<ResourceOwner, "acquire" | "within">
 ) {
   let current: RunRequest | undefined;
   let messages: string[] = [];

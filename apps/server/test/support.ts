@@ -18,11 +18,8 @@ import {
   testRunFolder,
   type TestDatabase,
 } from "@babojubot/db/testing";
-import {
-  drivenTestFolders,
-  ownedStep,
-  type testFolders,
-} from "@babojubot/process/testing";
+import { drivenTestFolders, ownedStep } from "@babojubot/process/testing";
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { vi } from "vitest";
 import {
   outerMarginMs,
@@ -425,7 +422,7 @@ function servedView(
 }
 
 type ServerOwner = Pick<
-  ReturnType<typeof testFolders>,
+  ResourceOwner,
   "acquire" | "atClose" | "within" | "make" | "end" | "own"
 >;
 
@@ -581,7 +578,7 @@ export class TreeCallFailure extends Error {
  * 그래서 원인 사슬에 `TreeStopFailure`가 있는 거절은 끝을 확인하지 못한 것이라 정리가 실패하고 폴더를 남긴다. 시험이 받지 않은 거절은 `acquireRun`의 규칙대로 알린다.
  */
 export function acquireTreeCall<T>(
-  owner: Pick<ServerOwner, "acquire" | "atClose" | "own">,
+  owner: Pick<ServerOwner, "acquire" | "atClose" | "own" | "within">,
   call: () => Promise<T>,
   what: string,
   ms: number
@@ -872,7 +869,7 @@ export async function serveTest(
 
 /** 놓기는 즉시 끊고(시험이 청한 닫힘이라 실패가 아니다) 그 닫힘을 소유자가 준 기한 안에서 확인한다. */
 function ownedEventStream(
-  owner: Pick<ServerOwner, "acquire">,
+  owner: Pick<ServerOwner, "acquire" | "within">,
   url: string,
   origin: string | undefined
 ) {
@@ -897,7 +894,7 @@ function ownedEventStream(
 
 /** 준비(`ready` frame)까지 기다린다. 받은 것과 실패의 계약은 `eventStreamOn`이다. */
 export function openEventStream(
-  owner: Pick<ServerOwner, "acquire">,
+  owner: Pick<ServerOwner, "acquire" | "within">,
   url: string,
   { origin }: { origin?: string } = {}
 ): Promise<Subscription> {

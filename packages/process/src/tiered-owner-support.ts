@@ -12,6 +12,7 @@ import type {
   TieredAcquire,
 } from "./acquire-types.ts";
 import type { Clock } from "./clock.ts";
+import { tieredWithin } from "./owner-within.ts";
 import { removeFolder } from "./remove-folder.ts";
 import {
   TestResourceFailure,
@@ -27,6 +28,7 @@ import {
   uncaughtLate,
   type CleanupKind,
   type CleanupTiming,
+  type NestedRound,
   type OwnerEntry,
   type OwnerRound,
   type Progress,
@@ -42,6 +44,7 @@ import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import {
   bodyTierMs,
   cleanupLimitMs,
+  outerMarginMs,
   stageTierMs,
   type TierName,
 } from "./test-tiers.ts";
@@ -137,10 +140,24 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
   return { ms: sum(chain), chain };
 }
 
-type Observing = { arrived: Promise<unknown>; detach?: () => void };
+/** `taken`: 기다림이 본문에 넘긴 실패를 받는다. 그 실패가 도착의 거절이면 정리는 다시 알리지 않는다. */
+type Observing = {
+  arrived: Promise<unknown>;
+  detach?: () => void;
+  taken?: (failure: unknown) => void;
+};
 
 /** 닫힌 회차가 남긴 것: 본문 기한의 실패(본문이 받았든 아니든)와 그 밖에 회차가 낸 실패. 러너 어댑터는 기록을 이것에서만 만든다. */
 export type RoundEnd = { budget?: StageTimeout; failures: unknown[] };
+
+/** 회차를 닫으며 낸 것: 다시 던질 본문 기한의 실패와 회차의 실패. */
+type Closed = { rethrown: StageTimeout[]; failures: unknown[] };
+
+/**
+ * 시험 대상 회차 하나를 위해 바깥 정리가 잡아 두는 몫: 그 회차의 실제 시간 백스톱 여유 하나와, 그 백스톱이 바깥 상한보다 먼저
+ * 걸리게 하는 여유 하나.
+ */
+const nestedReserveMs = 2 * outerMarginMs;
 
 /**
  * 패키지 안 seam: 티어 하나의 소유자를 받은 시계로 만든다. 러너 어댑터가 시험마다 회차를 열고(`open`) 본문의 끝 값으로 닫는다(`finish`).
@@ -152,10 +169,20 @@ export function tieredRoundsOn(
   {
     lateFailure = uncaughtLate,
     removeFolder: remove = removeFolder,
+    sharedMs,
+    backstop = realWithin,
   }: {
     lateFailure?: (failure: Error) => void;
     /** 폴더 하나를 지우는 일. 시험은 그 끝을 쥐는 대역을 넘긴다. */
     removeFolder?: (folder: string) => Promise<void>;
+    /** 이 회차를 맡은 바깥 소유자의 정리 가운데 이 회차 몫을 뺀 길이. 두 정리가 상한 하나를 함께 쓴다. */
+    sharedMs?: () => number;
+    /** 가짜 시계 회차의 정리를 실제 시간으로 끊는 일. 시험은 그 발화를 쥐는 대역을 넘긴다. */
+    backstop?: (
+      cleaned: Promise<unknown[]>,
+      ms: number,
+      expired: () => StageTimeout
+    ) => Promise<unknown[]>;
   } = {}
 ) {
   if (!Object.hasOwn(bodyTierMs, tier))
@@ -236,14 +263,11 @@ export function tieredRoundsOn(
           what: entry.what,
           capMs: entry.startMs,
         });
-      const { ms, chain } = cleanupChain([...owning.entries, entry]);
-      if (ms > cleanupLimitMs)
-        throw new TestResourceMisuse({
-          code: "CLEANUP_OVER_LIMIT",
-          what: entry.what,
-          wMs: ms,
-          chain,
-        });
+      overLimit(
+        entry.what,
+        owning,
+        cleanupChain([...owning.entries, entry]).chain
+      );
     },
     confirm: (entry) =>
       withinOn(clock, settled(entry.acquiring), entry.confirmMs, () =>
@@ -309,6 +333,46 @@ export function tieredRoundsOn(
       );
     },
   };
+  const nestedTerms = (owning: OwnerRound, except?: number) =>
+    owning.nested.flatMap((nested, index): CleanupTerm[] => {
+      const ms = index === except ? undefined : nested.cleanupMs();
+      return ms === undefined
+        ? []
+        : [
+            {
+              what: "the round under test",
+              term: "nested round",
+              ms: ms + nestedReserveMs,
+            },
+          ];
+    });
+  /** 이 회차의 정리에 맡긴 시험 대상 회차와 이 회차를 맡은 바깥 정리까지 더해 상한을 넘으면 등록하지 않는다. */
+  function overLimit(
+    what: string,
+    owning: OwnerRound,
+    own: readonly CleanupTerm[],
+    adding: readonly CleanupTerm[] = []
+  ) {
+    const around: CleanupTerm[] =
+      sharedMs === undefined
+        ? []
+        : [
+            {
+              what: "the owner around this round",
+              term: "outer cleanup",
+              ms: sharedMs() + nestedReserveMs,
+            },
+          ];
+    const chain = [...nestedTerms(owning), ...adding, ...own, ...around];
+    const wMs = sum(chain);
+    if (wMs > cleanupLimitMs)
+      throw new TestResourceMisuse({
+        code: "CLEANUP_OVER_LIMIT",
+        what,
+        wMs,
+        chain,
+      });
+  }
   // 회차마다 등록부(획득·관찰)를 새로 둔다: 지난 회차의 손잡이는 이 회차의 것이 아니다. 늦은 일이 자기 회차를 찾는 문맥은 함께 쓴다.
   const attribution = callAttribution<OwnerRound>();
   const roundParts = () => ({
@@ -321,6 +385,9 @@ export function tieredRoundsOn(
     ReturnType<typeof openStagedDeadline<StageTimeout>>
   >();
   const ends = new WeakMap<OwnerRound, RoundEnd>();
+  const closings = new WeakMap<OwnerRound, Promise<Closed>>();
+  // 닫기 시작한 회차의 정리 길이: 등록부가 비워진 뒤에도 바깥 셈과 백스톱이 같은 값을 쓴다.
+  const closingMs = new WeakMap<OwnerRound, number>();
   // 처음 회차는 닫힌 채로 둔다: 회차는 어댑터가 시험을 시작할 때 연다.
   core.current().closed = true;
 
@@ -428,12 +495,47 @@ export function tieredRoundsOn(
 
   const observation = <T>(
     arrived: Promise<T>,
-    detach?: () => void
+    parts: Omit<Observing, "arrived"> = {}
   ): Observation<T> => {
     const key = Object.freeze({});
-    observations.set(key, { arrived, detach });
+    observations.set(key, { arrived, ...parts });
     return key as Observation<T>;
   };
+  const arrivalOf = (arrival: Promise<unknown>, what: string) => {
+    const owning = core.open();
+    let refused: { reason: unknown } | undefined;
+    let taken = false;
+    arrival.catch((reason: unknown) => {
+      refused = { reason };
+    });
+    owning.armings.push(() => {
+      if (taken) return;
+      if (refused)
+        throw new TestResourceFailure(
+          { code: "UNRECEIVED_FAILURE", what },
+          { cause: refused.reason }
+        );
+      // 정리 뒤의 거절은 받을 기다림이 없다.
+      arrival.catch((late: unknown) =>
+        lateFailure(
+          new TestResourceFailure(
+            { code: "FAILED_AFTER_CLEANUP", what },
+            { cause: late }
+          )
+        )
+      );
+    });
+    return observation(arrival, {
+      taken: (failure) => {
+        if (refused && failure === refused.reason) taken = true;
+      },
+    });
+  };
+  /**
+   * 끝이 이 소유자의 뒤 놓기에 달린 promise(트리의 끝 등)의 도착. 갖지 않아 정리는 그 끝을 기다리지 않는다. 거절은 받은 기다림이,
+   * 아니면 정리가, 정리 뒤면 늦은 실패가 알린다.
+   */
+  function observe<T>(arrival: Promise<T>, what: string): Observation<T>;
   function observe<T extends unknown[]>(
     target: EventEmitter,
     event: string,
@@ -454,11 +556,20 @@ export function tieredRoundsOn(
     event: string,
     options?: { until?: (event: Event) => boolean }
   ): Observation<Event>;
-  /** 듣기는 지금 달아 그 뒤의 사건을 놓치지 않는다. 그 사건을 기다린 단계가 끝나거나 회차가 닫히면 뗀다. */
   function observe(
-    target: EventEmitter | EventTarget,
+    target: EventEmitter | EventTarget | Promise<unknown>,
     event: string,
     options: { until?: (value: never) => boolean } = {}
+  ): Observation<unknown> {
+    return target instanceof Promise
+      ? arrivalOf(target, event)
+      : heardOf(target, event, options);
+  }
+  /** 듣기는 지금 달아 그 뒤의 사건을 놓치지 않는다. 그 사건을 기다린 단계가 끝나거나 회차가 닫히면 뗀다. */
+  function heardOf(
+    target: EventEmitter | EventTarget,
+    event: string,
+    options: { until?: (value: never) => boolean }
   ): Observation<unknown> {
     const owning = core.open();
     const arrived = Promise.withResolvers<unknown>();
@@ -479,19 +590,21 @@ export function tieredRoundsOn(
       detach = () => target.off(event, listener);
     }
     owning.armings.push(detach);
-    return observation(arrived.promise, detach);
+    return observation(arrived.promise, { detach });
   }
 
   const owner = {
     acquire: acquire satisfies TieredAcquire,
     /** 획득을 그 `cap`과 남은 예산 중 짧은 쪽까지 기다린다. */
-    within: <T>(acquired: Acquiring<T>, stage: BareStageCode): Promise<T> => {
-      const entry = core.byStarted.get(acquired);
-      if (!entry) return notAcquisition(stage);
-      // 획득의 거절은 등록이 받아 둔다: 기다림이 판정에서 거절돼도 버려지지 않는다.
-      const waited = awaitedLater(acquired);
-      return acquiredWait(entry, stage, () => waited);
-    },
+    within: tieredWithin(
+      <T>(acquired: Acquiring<T>, stage: BareStageCode): Promise<T> => {
+        const entry = core.byStarted.get(acquired);
+        if (!entry) return notAcquisition(stage);
+        // 획득의 거절은 등록이 받아 둔다: 기다림이 판정에서 거절돼도 버려지지 않는다.
+        const waited = awaitedLater(acquired);
+        return acquiredWait(entry, stage, () => waited);
+      }
+    ),
     /** 획득의 거절을 기다려 받는다. 받은 거절은 정리가 다시 알리지 않는다. */
     rejection: (
       acquired: Acquiring<unknown>,
@@ -553,7 +666,7 @@ export function tieredRoundsOn(
         return notAcquisition(stage);
       return bodyWait(stage, cap, undefined, () =>
         Promise.race([
-          // 관찰의 형 인수는 그 관찰을 만든 입구가 정했다. 도착은 이행만 한다.
+          // 관찰의 형 인수는 그 관찰을 만든 입구가 정했다.
           observing.arrived as Promise<T>,
           ...(unless === undefined
             ? []
@@ -566,7 +679,12 @@ export function tieredRoundsOn(
                 }),
               ]),
         ])
-      ).finally(() => observing.detach?.());
+      )
+        .catch((failure: unknown) => {
+          observing.taken?.(failure);
+          throw failure;
+        })
+        .finally(() => observing.detach?.());
     },
     observe,
     /** 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */
@@ -629,7 +747,128 @@ export function tieredRoundsOn(
       const child = ownedChildParts(launch);
       return acquire(child.start, child.release, "a test program");
     },
+    /**
+     * 시험 대상 회차를 이 회차의 정리에 맡긴다. 정리는 무엇을 놓기 전에 그 회차를 단계 시한 없이 닫는다: 그 끝은 그 회차의 단계
+     * 시한과 백스톱이 보장한다. `make`가 받는 길이는 그 회차 몫을 뺀 이 정리의 길이다.
+     */
+    nest: <N extends NestedRound>(make: (sharedMs: () => number) => N): N => {
+      if (sharedMs !== undefined)
+        throw new TestResourceMisuse({ code: "NESTED_TWICE" });
+      const owning = core.open();
+      liveBody(owning);
+      overLimit(
+        "the round under test",
+        owning,
+        cleanupChain(owning.entries).chain,
+        [
+          {
+            what: "the round under test",
+            term: "nested round",
+            ms: nestedReserveMs,
+          },
+        ]
+      );
+      const slot = owning.nested.length;
+      const made = make(
+        () => cleanupChain(owning.entries).ms + sum(nestedTerms(owning, slot))
+      );
+      owning.nested.push(made);
+      return made;
+    },
   };
+
+  /**
+   * 러너가 준 본문의 끝 값(`status`)으로 회차를 닫고 그 끝을 값으로 낸다. 단, 본문이 실패했고 기한의 실패가 이미 기다리던 단계에
+   * 닿았으면 다시 던질 것에 넣지 않는다. 모르는 값이면 실패다. 정리는 어느 쪽이든 돈다.
+   */
+  function closeRound(status: string): Promise<Closed> {
+    const owning = core.current();
+    // 닫힌 회차를 또 닫으면 지난 시험의 실패가 이 시험에 다시 붙는다.
+    if (owning.closed)
+      return Promise.reject(
+        new TestResourceMisuse({
+          code: "RUNNER_STATE",
+          state: "round",
+          actual: "closed",
+        })
+      );
+    const body = bodies.get(owning);
+    body?.close();
+    const ended = Object.hasOwn(bodyEnds, status)
+      ? bodyEnds[status]
+      : undefined;
+    const budget = body?.passed();
+    const misuse =
+      ended === undefined
+        ? [
+            new TestResourceMisuse({
+              code: "RUNNER_STATE",
+              state: "status",
+              actual: status,
+            }),
+          ]
+        : [];
+    // 본문이 실패했고 기한의 실패가 이미 기다리던 단계에 닿았으면 다시 던지지 않는다. 회차의 끝에는 어느 쪽이든 남는다.
+    const rethrown =
+      budget !== undefined && (ended !== "failed" || !body?.delivered())
+        ? [budget]
+        : [];
+    const frozenMs = cleanupChain(owning.entries).ms;
+    closingMs.set(owning, frozenMs);
+    // 맡긴 회차의 백스톱은 바깥이 그 회차 몫으로 센 길이에서 걸린다.
+    const backstopMs =
+      sharedMs === undefined ? cleanupLimitMs : frozenMs + outerMarginMs;
+    // 백스톱이 끊은 뒤에도 정리는 돈다: 그 뒤의 실패는 늦은 실패로 보낸다.
+    const backstopped: { failure?: StageTimeout } = {};
+    const cleaned = core.cleanUp().then(
+      (cleanup) => {
+        if (backstopped.failure && cleanup.length)
+          lateFailure(
+            new LateStageFailure(
+              backstopped.failure,
+              combinedFailure(cleanup, "test cleanup failed")
+            )
+          );
+        return cleanup;
+      },
+      (failure: unknown) => {
+        if (backstopped.failure)
+          lateFailure(new LateStageFailure(backstopped.failure, failure));
+        return [failure];
+      }
+    );
+    const closing: Promise<Closed> = (
+      clock === realMonotonicClock
+        ? cleaned
+        : backstop(cleaned, backstopMs, () => {
+            backstopped.failure = stageTimeout(
+              "CLEANUP_REAL_BACKSTOP",
+              backstopMs,
+              undefined,
+              owning
+            );
+            return backstopped.failure;
+          })
+    )
+      .then(
+        (cleanup) => cleanup,
+        (stopped: unknown) => [stopped]
+      )
+      .then((cleanup) => {
+        const failures = [
+          ...misuse,
+          ...cleanup.flatMap((failure) =>
+            typeof failure === "object" && failure !== null
+              ? (carriedParts.get(failure) ?? [failure])
+              : [failure]
+          ),
+        ];
+        ends.set(owning, { ...(budget ? { budget } : {}), failures });
+        return { rethrown, failures };
+      });
+    closings.set(owning, closing);
+    return closing;
+  }
 
   return {
     owner,
@@ -641,6 +880,9 @@ export function tieredRoundsOn(
           state: "round",
           actual: "open",
         });
+      // 맡긴 회차를 다시 열면 바깥 정리가 그 몫을 다시 잡는다: 그 사이 바깥이 얻은 것까지 함께 센다.
+      if (sharedMs !== undefined)
+        overLimit("the round under test", core.current(), []);
       ({ core, observations } = roundParts());
       const owning = core.current();
       bodies.set(
@@ -665,94 +907,33 @@ export function tieredRoundsOn(
         return Promise.reject(new TestResourceFailure({ code: "CLOSED" }));
       return body.bound(work);
     },
-    /**
-     * 러너가 준 본문의 끝 값(`status`)으로 회차를 닫는다. 기한이 지났으면 그 실패를 던진다. 단, 본문이 실패했고 그 실패가 이미 기다리던
-     * 단계에 닿았으면 다시 던지지 않는다. 모르는 값이면 실패다. 정리는 어느 쪽이든 돈다.
-     */
-    finish: (status: string): Promise<void> => {
+    /** 러너가 준 본문의 끝 값(`status`)으로 회차를 닫고, 다시 던질 기한의 실패와 회차의 실패가 있으면 묶어 던진다. */
+    finish: (status: string): Promise<void> =>
+      closeRound(status).then(({ rethrown, failures }) => {
+        if (rethrown.length || failures.length)
+          throw combinedFailure(
+            [...rethrown, ...failures],
+            "the test failed at its end"
+          );
+      }),
+    /** 지금 회차의 남은 정리 길이: 열려 있으면 지금 등록부, 닫는 중이면 닫기 시작할 때의 값, 끝났으면 없음. */
+    cleanupMs: (): number | undefined => {
       const owning = core.current();
-      // 닫힌 회차를 또 닫으면 지난 시험의 실패가 이 시험에 다시 붙는다.
-      if (owning.closed)
-        return Promise.reject(
-          new TestResourceMisuse({
-            code: "RUNNER_STATE",
-            state: "round",
-            actual: "closed",
-          })
-        );
-      const body = bodies.get(owning);
-      body?.close();
-      const ended = Object.hasOwn(bodyEnds, status)
-        ? bodyEnds[status]
-        : undefined;
-      const budget = body?.passed();
-      const misuse =
-        ended === undefined
-          ? [
-              new TestResourceMisuse({
-                code: "RUNNER_STATE",
-                state: "status",
-                actual: status,
-              }),
-            ]
-          : [];
-      // 본문이 실패했고 기한의 실패가 이미 기다리던 단계에 닿았으면 다시 던지지 않는다. 회차의 끝에는 어느 쪽이든 남는다.
-      const rethrown =
-        budget !== undefined && (ended !== "failed" || !body?.delivered())
-          ? [budget]
-          : [];
-      // 백스톱이 끊은 뒤에도 정리는 돈다: 그 뒤의 실패는 늦은 실패로 보낸다.
-      const backstopped: { failure?: StageTimeout } = {};
-      const cleaned = core.cleanUp().then(
-        (cleanup) => {
-          if (backstopped.failure && cleanup.length)
-            lateFailure(
-              new LateStageFailure(
-                backstopped.failure,
-                combinedFailure(cleanup, "test cleanup failed")
-              )
-            );
-          return cleanup;
-        },
-        (failure: unknown) => {
-          if (backstopped.failure)
-            lateFailure(new LateStageFailure(backstopped.failure, failure));
-          return [failure];
-        }
-      );
-      return (
-        clock === realMonotonicClock
-          ? cleaned
-          : realWithin(cleaned, cleanupLimitMs, () => {
-              backstopped.failure = stageTimeout(
-                "CLEANUP_REAL_BACKSTOP",
-                cleanupLimitMs,
-                undefined,
-                owning
-              );
-              return backstopped.failure;
-            })
-      )
-        .then(
-          (cleanup) => cleanup,
-          (backstop: unknown) => [backstop]
-        )
-        .then((cleanup) => {
-          const failures = [
-            ...misuse,
-            ...cleanup.flatMap((failure) =>
-              typeof failure === "object" && failure !== null
-                ? (carriedParts.get(failure) ?? [failure])
-                : [failure]
-            ),
-          ];
-          ends.set(owning, { ...(budget ? { budget } : {}), failures });
-          if (rethrown.length || failures.length)
-            throw combinedFailure(
-              [...rethrown, ...failures],
-              "the test failed at its end"
-            );
-        });
+      if (ends.has(owning)) return undefined;
+      return owning.closed
+        ? closingMs.get(owning)
+        : cleanupChain(owning.entries).ms;
+    },
+    /** 바깥 정리가 부른다: 열린 회차는 실패로 닫고, 닫는 중이면 그 끝을 기다려 그 실패들을 낸다. 끝난 회차는 낼 것이 없다. */
+    settle: async (): Promise<unknown[]> => {
+      const owning = core.current();
+      const closing = owning.closed
+        ? ends.has(owning)
+          ? undefined
+          : closings.get(owning)
+        : closeRound("failed");
+      const closed = await closing;
+      return closed ? [...closed.rethrown, ...closed.failures] : [];
     },
     /** 마지막으로 닫은 회차의 끝. `finish`가 끝나기 전에는 없다. */
     ended: (): RoundEnd => {
@@ -769,3 +950,24 @@ export function tieredRoundsOn(
 }
 
 export type TieredOwner = ReturnType<typeof tieredRoundsOn>["owner"];
+
+/**
+ * 시험 대상 회차를 바깥 소유자에 맡기고 연다. 본문이 그 회차를 닫지 못하고 끝나도(단언 실패 등) 바깥 정리가 무엇을 놓기 전에
+ * 한 번 닫고, 그 실패는 낱개로 바깥 회차의 실패가 된다. 맡길 수 없으면 열지 않는다.
+ */
+export function testedRoundsOn(
+  outer: Pick<TieredOwner, "nest">,
+  clock: Clock,
+  tier: TierName,
+  options: Omit<
+    NonNullable<Parameters<typeof tieredRoundsOn>[2]>,
+    "sharedMs"
+  > = {}
+) {
+  const { rounds } = outer.nest((sharedMs) => {
+    const made = tieredRoundsOn(clock, tier, { ...options, sharedMs });
+    return { rounds: made, cleanupMs: made.cleanupMs, close: made.settle };
+  });
+  rounds.open();
+  return rounds;
+}

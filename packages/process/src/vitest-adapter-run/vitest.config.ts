@@ -11,6 +11,14 @@ export default defineConfig({
     pool: "threads",
     testTimeout: stageTierMs.step,
     hookTimeout: stageTierMs.step,
+    // 시험 입력이다: 스위트보다 큰 티어의 파일이 거절되는지 본다.
+    provide: {
+      testSuite: {
+        name: "vitest-adapter-run",
+        tier: "quick",
+        owner: { test: true, suite: false },
+      },
+    },
     reporters: [
       ["json", { outputFile: process.env.ADAPTER_REPORT }],
       new StageLines(),

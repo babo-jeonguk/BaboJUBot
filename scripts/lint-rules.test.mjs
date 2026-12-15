@@ -13,6 +13,7 @@ import {
   separatorTradeoffs,
   shortRuns,
 } from "./comment-cases.ts";
+import { NeedsTypeInformation } from "./eslint-test-rules.mjs";
 import { accessShapes } from "./lint-access-shapes.mjs";
 import { ruleLinter } from "./lint-rule-testing.mjs";
 
@@ -2311,6 +2312,7 @@ test("tests may await, return, collect or later await a promise and hand failure
 });
 
 const droppedRules = ["tests/no-dropped-rejection"];
+const handlerRules = ["tests/no-dropped-handler-errors"];
 const droppedHead = `declare const p: Promise<number>;\ndeclare const failures: unknown[];\nexport {};\n`;
 
 test("tests may not end a rejection handler normally without looking at the error it got", async () => {
@@ -2380,8 +2382,8 @@ test("an E2E may not have Playwright drop the errors of the handlers it takes of
       const [message] = await reportedAs(
         e2eHead + code,
         place,
-        droppedRules,
-        [["tests/no-dropped-rejection", "handlerErrorsDropped"]],
+        handlerRules,
+        [["tests/no-dropped-handler-errors", "handlerErrorsDropped"]],
         `${place}: ${shape}`
       );
       assert.match(message.message, /wait/);
@@ -2396,7 +2398,7 @@ test("an E2E may not have Playwright drop the errors of the handlers it takes of
   for (const code of allowed)
     for (const place of e2ePlaces)
       assert.deepEqual(
-        await idsOf(e2eHead + code, place, droppedRules),
+        await idsOf(e2eHead + code, place, handlerRules),
         [],
         `${place}: ${code}`
       );
@@ -4265,3 +4267,251 @@ test("an array is proven readonly only by the default library's ReadonlyArray, n
     );
   }
 });
+
+// 옛 입구 금지의 범위는 이행을 마친 패키지에 eslint.config.js가 켠다. 규칙의 판정은 그 범위와 따로 process 시험 자리에서 본다.
+const untieredPlace = "packages/process/src/tiered-helpers.test.ts";
+const untieredLinter = new ESLint({
+  cwd: repository,
+  ruleFilter: ({ ruleId }) => ruleId === "tests/no-untiered-entry",
+  overrideConfig: [
+    {
+      files: ["packages/process/src/**"],
+      rules: { "tests/no-untiered-entry": "error" },
+    },
+  ],
+});
+const untieredIds = async (code) => {
+  const [result] = await untieredLinter.lintText(code, {
+    filePath: untieredPlace,
+  });
+  assert.ok(result, "ESLint gave no result");
+  const fatal = result.messages.filter((message) => message.fatal);
+  if (fatal.length) throw new Error(fatal.map((m) => m.message).join("\n"));
+  return result.messages.map((message) => message.messageId);
+};
+const cleanupEntry = `import * as t from "./test-cleanup.ts";\n`;
+
+/** 이름 목록 없이 선언의 `@untiered` 표시로 가린다: 부른 서명, 기호를 가리키는 모든 길, 옛 형으로 풀리는 값. 보고의 종류를 견준다. */
+const untieredShapes = {
+  "an old overload call": [
+    `import { testFolders } from "./test-folders.ts";\ntestFolders();\n`,
+    ["call"],
+  ],
+  "a tiered overload call": [
+    `import { testFolders } from "./test-folders.ts";\ntestFolders({ tier: "quick" });\n`,
+    [],
+  ],
+  "an any argument, which resolves to the old overload declared first": [
+    `import { testFolders } from "./test-folders.ts";\ndeclare const hook: any;\ntestFolders(hook);\n`,
+    ["call"],
+  ],
+  "an old entry imported and called": [
+    `import { withOwner } from "./test-cleanup.ts";\nawait withOwner(async () => {});\n`,
+    ["call", "reference"],
+  ],
+  "an old entry imported under another name": [
+    `import { withOwner as owned } from "./test-cleanup.ts";\nexport const entry = owned;\n`,
+    ["reference", "typed"],
+  ],
+  "an old entry exported again": [
+    `export { withOwner } from "./test-cleanup.ts";\n`,
+    ["reference"],
+  ],
+  "an old entry through a namespace": [
+    `${cleanupEntry}await t.withOwner(async () => {});\n`,
+    ["call"],
+  ],
+  "an old entry by bracket access": [
+    `${cleanupEntry}export const entry = t["withOwner"];\n`,
+    ["reference", "typed"],
+  ],
+  "an old constant": [
+    `${cleanupEntry}export const ms = t.childCommandMs;\n`,
+    ["reference"],
+  ],
+  "an old entry through call and bind": [
+    `${cleanupEntry}await t.withOwner.call(undefined, async () => {});\nexport const bound = t.withOwner.bind(undefined);\n`,
+    ["reference", "typed"],
+  ],
+  "an old type imported as a type": [
+    `import type { ResourceOwner } from "./test-cleanup.ts";\nexport declare const owner: ResourceOwner;\n`,
+    ["reference", "typed"],
+  ],
+  "an old entry from a dynamic import": [
+    `const { withOwner } = await import("./test-cleanup.ts");\nexport const entry = withOwner;\n`,
+    ["typed"],
+  ],
+  "an old entry named through typeof import": [
+    `export declare const entry: typeof import("./test-cleanup.ts").withOwner;\n`,
+    ["reference", "typed"],
+  ],
+  "an old entry from the real module of a double": [
+    `import { vi } from "vitest";\nconst real = await vi.importActual<typeof import("./test-cleanup.ts")>("./test-cleanup.ts");\nawait real.withOwner(async () => {});\n`,
+    ["call"],
+  ],
+  "an old owner a support module returned": [
+    `import { realConfirmation, resourceOwner } from "./resource-owner-support.ts";\nexport const { owner } = resourceOwner(realConfirmation);\n`,
+    ["call", "reference", "typed"],
+  ],
+  "an old owner used through the factory's result": [
+    `import { realConfirmation, resourceOwner } from "./resource-owner-support.ts";\nconst made = resourceOwner(realConfirmation);\nexport const folder = made.owner.make("x");\n`,
+    ["call", "reference"],
+  ],
+  "an overloaded entry passed as a value": [
+    `import { testFolders } from "./test-folders.ts";\nexport const entries = [testFolders];\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(untieredShapes))
+  test(`the old-entry rule judges ${shape}`, async () => {
+    assert.deepEqual([...new Set(await untieredIds(code))].sort(), expected);
+  });
+
+// 시험 조건은 호출 경계에서 대역으로 준다: 전역·가져온 값의 속성, 실제 객체의 메서드를 사후에 바꾸면 다른 시험과 제품이 같은 객체를 본다.
+const patchRules = ["tests/no-monkey-patch"];
+const patchPlace = "packages/process/src/tiered-helpers.test.ts";
+const patchHead = `import { vi } from "vitest";\nimport net from "node:net";\nimport * as fsp from "node:fs/promises";\nimport { ChildProcess } from "node:child_process";\n`;
+const patchShapes = {
+  "a global property defined": [
+    `Object.defineProperty(process, "platform", { value: "aix" });\n`,
+    ["shared"],
+  ],
+  "a global property defined through Reflect": [
+    `Reflect.defineProperty(process, "arch", { value: "x" });\n`,
+    ["shared"],
+  ],
+  "a global assigned": [
+    `globalThis.fetch = (() => {}) as never;\n`,
+    ["shared"],
+  ],
+  "a global's property assigned": [`process.exitCode = 3;\n`, ["shared"]],
+  "a global's member merged into": [
+    `Object.assign(process.env, { A: "1" });\n`,
+    ["shared"],
+  ],
+  "an imported module's member assigned": [
+    `net.connect = (() => {}) as never;\n`,
+    ["shared"],
+  ],
+  "an imported prototype's method defined": [
+    `Object.defineProperty(ChildProcess.prototype, "kill", { value: () => true });\n`,
+    ["shared"],
+  ],
+  "a real object's method assigned": [
+    `const server = net.createServer();\nserver.listen = (() => server) as typeof server.listen;\n`,
+    ["method"],
+  ],
+  "a built-in object's method assigned": [
+    `const seen = new Map<string, number>();\nseen.get = () => 1;\n`,
+    ["method"],
+  ],
+  "a real object's method defined": [
+    `const server = net.createServer();\nObject.defineProperty(server, "listen", { value: () => server });\n`,
+    ["method"],
+  ],
+  "a real object's method merged into": [
+    `const server = net.createServer();\nObject.assign(server, { listen: () => server });\n`,
+    ["method"],
+  ],
+  "a global stubbed": [
+    `vi.stubGlobal("fetch", () => undefined);\n`,
+    ["shared"],
+  ],
+  "a global's member deleted": [`delete process.env.A;\n`, ["shared"]],
+  "a local fixture's field merged into": [
+    `const error = new Error("a");\nObject.assign(error, { code: "X" });\n`,
+    [],
+  ],
+  "a global spied on": [`vi.spyOn(console, "log");\n`, ["spy"]],
+  "an imported prototype spied on": [
+    `vi.spyOn(ChildProcess.prototype, "kill").mockImplementation(() => true);\n`,
+    ["spy"],
+  ],
+  "an object from elsewhere spied on": [
+    `declare function watch(): { open: () => boolean };\nconst watched = watch();\nvi.spyOn(watched, "open").mockReturnValue(false);\n`,
+    ["spy"],
+  ],
+  "a module namespace observed": [`vi.spyOn(net, "connect");\n`, []],
+  "a module namespace doubled": [
+    `vi.spyOn(fsp, "rm").mockResolvedValue(undefined);\n`,
+    [],
+  ],
+  "a local object literal spied on": [
+    `const target = { read: () => "real" };\nvi.spyOn(target, "read").mockReturnValue("spied");\n`,
+    [],
+  ],
+  "a local holder's function property assigned": [
+    `const holder: { heard?: (n: number) => void } = {};\nholder.heard = () => {};\n`,
+    [],
+  ],
+  "a hoisted holder's function property assigned": [
+    `const signals = vi.hoisted(() => ({ heard: undefined as undefined | (() => void) }));\nsignals.heard = () => {};\n`,
+    [],
+  ],
+  "a local fixture's property defined": [
+    `const error = new Error("a");\nObject.defineProperty(error, "cause", { value: 1 });\n`,
+    [],
+  ],
+  "a local class's prototype defined": [
+    `class Local {}\nObject.defineProperty(Local.prototype, "shared", { value: 1 });\n`,
+    [],
+  ],
+  "a local value's field assigned": [
+    `const count = { n: 1 };\ncount.n = 2;\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(patchShapes))
+  test(`the monkey-patch rule judges ${shape}`, async () => {
+    assert.deepEqual(
+      (await idsOf(patchHead + code, patchPlace, patchRules)).map(
+        ([, id]) => id
+      ),
+      expected
+    );
+  });
+
+test("the monkey-patch rule leaves the tests of the old entries and other packages to later rules", async () => {
+  const code = `${patchHead}Object.defineProperty(process, "platform", { value: "aix" });\n`;
+  for (const place of [
+    "packages/process/src/tiered-helpers.untiered.test.ts",
+    "packages/db/src/client.test.ts",
+  ])
+    assert.deepEqual(await idsOf(code, place, patchRules), [], place);
+});
+
+// 형으로 판정하는 규칙은 형 정보 없이 돌면 판정하지 않고 통과시키는 대신 멈춘다. 자리는 그 규칙이 걸리는 디스크의 시험 파일이다.
+const typeJudgedRules = {
+  "tests/no-untiered-entry": untieredPlace,
+  "tests/no-monkey-patch": patchPlace,
+  "tests/no-dropped-handler-errors": "apps/web/e2e/home.spec.ts",
+  "tests/no-page-wide-locator": "apps/web/e2e/home.spec.ts",
+  "tests/no-one-shot-ui-read": "apps/web/e2e/home.spec.ts",
+  "tests/no-unmarked-later-await": "packages/db/src/client.test.ts",
+};
+
+for (const [rule, place] of Object.entries(typeJudgedRules))
+  test(`${rule} stops instead of passing when it has no type information`, async () => {
+    const eslint = new ESLint({
+      cwd: repository,
+      ruleFilter: ({ ruleId }) => ruleId === rule,
+      overrideConfig: [
+        { files: [place], rules: { [rule]: "error" } },
+        {
+          languageOptions: {
+            parserOptions: { projectService: false, project: null },
+          },
+        },
+      ],
+    });
+    await assert.rejects(
+      eslint.lintText("export const a = 1;\n", { filePath: place }),
+      (error) => {
+        assert.ok(error instanceof NeedsTypeInformation, String(error));
+        assert.equal(error.rule, rule);
+        return true;
+      }
+    );
+  });

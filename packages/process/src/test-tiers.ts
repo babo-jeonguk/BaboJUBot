@@ -69,15 +69,18 @@ export class UnjudgedStep extends Error {
 }
 
 /**
- * 스위트 하나의 정리 몫. Vitest는 닫기 시한(`teardownTimeout`)이 닫기 전체를 끊어, 스위트 소유자가 있으면 티어 스위트의 설정이 그 시한으로
- * 받을 값이고 없으면 닫을 것이 러너 자신뿐이라 `step`이다. node:test는 정리가 시험 함수 안에서 끝난다.
+ * Vitest 닫기 시한(`teardownTimeout`): 닫기 전체를 끊으므로 티어 스위트의 설정과 CI 식의 정리 몫이 이 값 하나를 쓴다.
+ * 스위트 소유자가 있으면 그 정리 칸이고, 없으면 닫을 것이 러너 자신뿐이라 `step`이다.
  */
+export const vitestTeardownMs = (owner: SuiteStep["owner"]) =>
+  owner.suite ? ownerCleanupMs : stageTierMs.step;
+/** 스위트 하나의 정리 몫. node:test는 정리가 시험 함수 안에서 끝난다. */
 function suiteCleanupShareMs({ runner, owner }: SuiteStep) {
   switch (runner) {
     case "node":
       return 0;
     case "vitest":
-      return owner.suite ? ownerCleanupMs : stageTierMs.step;
+      return vitestTeardownMs(owner);
     case "playwright":
       if (!owner.suite)
         throw new UnjudgedStep("SUITE_CLEANUP_UNDECIDED", [runner]);

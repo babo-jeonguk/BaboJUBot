@@ -1,0 +1,959 @@
+import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+} from "./resource-owner-failure.ts";
+import { failureOf, sameAs } from "./failure-of-support.ts";
+import { existsSync } from "node:fs";
+import { EventEmitter, once } from "node:events";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import net from "node:net";
+import {
+  folderMakeMs,
+  acquireListener,
+  acquireClosable,
+  acquireRun,
+  awaitedLater,
+  ownedTreeRun,
+  ownedTreeRunMs,
+  ownedTreeRunOwner,
+} from "./test-cleanup.ts";
+import { GatedListen } from "./gated-listen-support.ts";
+import { drivenTestFolders, testFolders } from "./test-folders.ts";
+import { outerMarginMs, within } from "./test-support.ts";
+import { isDisconnect } from "@babojubot/contracts";
+import { ownedConnect } from "./test-connect.ts";
+import { ownerStartWithin } from "./owner-within.ts";
+import { TimeoutFailure } from "./within.ts";
+
+/** 시험이 띄운 프로그램의 소유자. 띄우기 전에 등록하고, 시험이 끝나면 끄고 닫힐 때까지 기다린다. */
+const programs = testFolders();
+
+// 소유자가 맡는 것은 서버 객체가 아니라 듣기 시도부터 닫힘까지의 수명이다: 획득은 듣기 시도가 끝나야 끝나고, 놓기는 들은 서버만 받은 연결을 끊고 닫는다.
+describe("acquireListener", () => {
+  /** 정리를 시험이 직접 부르는 소유자. 본문이 부르기 전에 실패해도 시험 끝에 같은 정리가 돈다. */
+  const owner = () => drivenTestFolders();
+
+  /** 닫기를 부른 횟수를 세는 서버. 듣지 못한 서버를 놓기가 닫으려 했는지 본다. */
+  class CountedClose extends net.Server {
+    closes = 0;
+    override close(callback?: (error?: Error) => void) {
+      this.closes++;
+      return super.close(callback);
+    }
+  }
+
+  it("acquires a listener once it listens, and its release ends the connections it took before closing", async () => {
+    const folders = owner();
+    const server = await acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the test listener"
+    );
+    expect(server.listening).toBe(true);
+    const { port } = server.address() as net.AddressInfo;
+    const accepted = once(server, "connection");
+    // 클라이언트는 파일의 소유자가 쥔다: 이 소유자의 정리가 클라이언트를 놓아 닫으면 듣기의 놓기가 받은 연결을 끊지 않아도 닫혀 보인다.
+    const client = acquireClosable(
+      programs,
+      () => net.connect(port, "127.0.0.1"),
+      "the client"
+    );
+    // 닫힘은 클라이언트를 얻은 순간부터 듣는다: 정리가 끝나기 전에 끊겨 닫혀도 놓치지 않는다.
+    // `close`만 듣는다: 끊김의 `error`는 아래 처리기가 받는 끝이라 이 기다림을 거절하지 않는다.
+    const closed = new Promise<void>((resolve) =>
+      client.once("close", () => resolve())
+    );
+    // 상대가 끊어 난 오류는 이 시험이 기다리는 끝이다. 그 밖의 오류는 드러낸다.
+    client.on("error", (error) => {
+      if (!isDisconnect(error)) throw error;
+    });
+    await within(accepted, 5_000, "the listener did not take the connection");
+    await folders.cleanup();
+    expect(server.listening).toBe(false);
+    await within(closed, 5_000, "the client was not cut");
+  });
+
+  // 시험 중간에 포트를 비우거나 닫힘 뒤를 보는 시험은 소유자에게 그 듣기의 놓기를 지금 청한다. 정리는 같은 닫기의 결과를 받는다.
+  it("ends a listener early through its owner, and the cleanup receives that same close", async () => {
+    const folders = owner();
+    const server = await acquireListener(
+      folders,
+      () => new CountedClose(),
+      { port: 0, host: "127.0.0.1" },
+      "the early listener"
+    );
+    await folders.end(server);
+    expect(server.listening).toBe(false);
+    await folders.cleanup();
+    expect(server.closes).toBe(1);
+  });
+
+  // 정리가 듣기 시도가 끝나기 전에 시작돼도 "닫을 것 없음"으로 끝내지 않는다: 놓기는 듣기 시도의 끝을 본 뒤에 닫는다.
+  it("closes a listener whose listening ends after its owner's cleanup began", async () => {
+    const folders = owner();
+    const server = new GatedListen();
+    const listening = acquireListener(
+      folders,
+      () => server,
+      { port: 0, host: "127.0.0.1" },
+      "the gated listener"
+    );
+    const order: string[] = [];
+    server.once("listening", () => order.push("listening"));
+    const cleaning = awaitedLater(
+      folders.cleanup().then(() => order.push("closed"))
+    );
+    server.open();
+    await listening;
+    await cleaning;
+    expect(order).toEqual(["listening", "closed"]);
+    expect(server.listening).toBe(false);
+  });
+
+  it("rejects the acquisition with the listen failure and releases nothing for it", async () => {
+    const folders = owner();
+    const held = await acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the port holder"
+    );
+    const { port } = held.address() as net.AddressInfo;
+    const second = new CountedClose();
+    await expect(
+      acquireListener(
+        folders,
+        () => second,
+        { port, host: "127.0.0.1" },
+        "the second listener"
+      )
+    ).rejects.toMatchObject({ code: "EADDRINUSE" });
+    // 도움이 안에서 기다려 돌려준 거절은 본문이 받아도 정리가 원인과 함께 다시 알린다(소유자는 본문이 받았는지 알 수 없다).
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: { code: "UNRECEIVED_FAILURE", what: "the second listener" },
+        cause: expect.objectContaining({ code: "EADDRINUSE" }),
+      })
+    );
+    expect(second.closes).toBe(0);
+    expect(held.listening).toBe(false);
+  });
+
+  // 부른 쪽의 듣기 기다림이 상한으로 먼저 끝난 뒤 듣기가 실패하면 그 오류를 아무도 받지 않았다: 정리가 그 오류로 실패한다.
+  it("fails the owner's cleanup with a listen failure that came after the caller's listen bound", async () => {
+    const folders = owner();
+    const held = await acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the port holder"
+    );
+    const { port } = held.address() as net.AddressInfo;
+    const server = new GatedListen();
+    await expect(
+      acquireListener(
+        folders,
+        () => server,
+        { port, host: "127.0.0.1" },
+        "the late listener",
+        { listenMs: 50 }
+      )
+    ).rejects.toEqual(
+      failureOf(TestAcquireFailure, {
+        detail: { code: "LISTEN_TIMEOUT", what: "the late listener", ms: 50 },
+      })
+    );
+    server.open();
+    // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: { code: "UNRECEIVED_FAILURE", what: "the late listener" },
+        cause: expect.objectContaining({ code: "EADDRINUSE" }),
+      })
+    );
+    expect(held.listening).toBe(false);
+  });
+
+  // 정리의 확인 시한까지 지난 뒤 듣기가 실패하면 그 원인도 버리지 않는다. 정리는 이미 시한으로 실패했으므로
+  // 그 실패를 원인과 함께 소유자의 늦은 실패 자리(`lateFailure`)로 드러낸다.
+  it("reports, with the cause, a listen failure that came after the cleanup's bound", async () => {
+    const holder = owner();
+    const held = await acquireListener(
+      holder,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the port holder"
+    );
+    const { port } = held.address() as net.AddressInfo;
+    let report!: (failure: Error) => void;
+    const reported = new Promise<Error>((resolve) => (report = resolve));
+    // 정리를 이 시험이 부르고 그 실패를 받는다. 이 서버는 듣기에 실패하므로(이미 쓰는 포트) 남는 것이 없다.
+    const folders = drivenTestFolders({
+      stopTimeoutMs: 50,
+      lateFailure: report,
+    });
+    const server = new GatedListen();
+    await expect(
+      acquireListener(
+        folders,
+        () => server,
+        { port, host: "127.0.0.1" },
+        "the late listener",
+        { listenMs: 50 }
+      )
+    ).rejects.toEqual(
+      failureOf(TestAcquireFailure, {
+        detail: { code: "LISTEN_TIMEOUT", what: "the late listener", ms: 50 },
+      })
+    );
+    // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "TIMEOUT",
+          stage: "acquisition",
+          what: "the late listener",
+          ms: 50,
+        },
+      })
+    );
+    server.open();
+    expect(
+      await within(reported, 5_000, "the late failure was not reported")
+    ).toEqual(
+      failureOf(TestResourceFailure, {
+        detail: { code: "FAILED_AFTER_CLEANUP", what: "the late listener" },
+        cause: expect.objectContaining({ code: "EADDRINUSE" }),
+      })
+    );
+  });
+});
+
+// 시험이 만든 소켓·요청은 소유자의 획득 입구로 얻는다: 만든 순간부터 닫힘을 듣고, 놓기는 끊은 뒤 닫힘을 소유자가 준 기한 안에서 확인한다.
+describe("acquireClosable", () => {
+  /** 정리를 시험이 직접 부르는 소유자. */
+  const owner = () => drivenTestFolders();
+  /** 연결을 받는 서버. 시험이 끝나면 소유자가 닫는다. */
+  const listening = (folders: ReturnType<typeof owner>) =>
+    acquireListener(
+      folders,
+      () => net.createServer(),
+      { port: 0, host: "127.0.0.1" },
+      "the test listener"
+    );
+
+  it("acquires a socket whose release cuts it and confirms it closed", async () => {
+    const folders = owner();
+    const server = await listening(folders);
+    const { port } = server.address() as net.AddressInfo;
+    const accepted = once(server, "connection");
+    const client = acquireClosable(
+      folders,
+      () => net.connect(port, "127.0.0.1"),
+      "the client"
+    );
+    client.on("error", (error) => {
+      if (!isDisconnect(error)) throw error;
+    });
+    await within(accepted, 5_000, "the listener did not take the connection");
+    await folders.cleanup();
+    expect(client.destroyed).toBe(true);
+    expect(client.closed).toBe(true);
+  });
+
+  it("ends a socket early through its owner", async () => {
+    const folders = owner();
+    const server = await listening(folders);
+    const { port } = server.address() as net.AddressInfo;
+    const client = acquireClosable(
+      folders,
+      () => net.connect(port, "127.0.0.1"),
+      "the client"
+    );
+    client.on("error", (error) => {
+      if (!isDisconnect(error)) throw error;
+    });
+    await folders.end(client);
+    expect(client.closed).toBe(true);
+    await folders.cleanup();
+  });
+
+  it("fails naming the resource when it does not close within its release deadline", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const destroyed: unknown[][] = [];
+    acquireClosable(
+      folders,
+      () =>
+        Object.assign(new EventEmitter(), {
+          destroy: (...received: unknown[]) => destroyed.push(received),
+        }),
+      "the stuck request"
+    );
+    // 기다리던 단계는 도움이 준 code로 가린다(글은 도움이 지은 것이라 보지 않는다). 그 글에 든 이름은 실패의 `what`으로 본다.
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "TIMEOUT",
+          stage: "release",
+          what: "the stuck request",
+          ms: 50,
+          waiting: [{ stage: expect.any(String), code: "CLOSABLE_CLOSE" }],
+        },
+      })
+    );
+    expect(destroyed).toEqual([[]]);
+  });
+});
+
+// CONNECT를 태울 연결은 소유자에 등록한 뒤 만든다: 만든 뒤 맡기면 정리가 시작된 소유자가 맡기를 거절해도 이미 만든 연결이 정리 밖에 남는다.
+describe("ownedConnect", () => {
+  it("opens no connection once its owner's cleanup began", async () => {
+    // 되돌리기를 먼저 맡기고 그 뒤에 바꾼다.
+    const spied: { connect?: { mockRestore(): void } } = {};
+    programs.own(async () => spied.connect?.mockRestore());
+    const connect = vi.spyOn(net, "connect");
+    spied.connect = connect;
+    const folders = drivenTestFolders();
+    await folders.cleanup();
+    await expect(
+      ownedConnect(folders, "egress.sock", "example.com:443")
+    ).rejects.toEqual(failureOf(TestResourceFailure, { code: "CLOSED" }));
+    expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+// 소유자 밖에서 띄운 실행은 본문이 먼저 실패하면 정리가 그 끝을 확인하지 않은 채 폴더를 지운다. 그래서 실행은 소유자의 획득 입구로 시작한다.
+describe("acquireRun", () => {
+  /** 취소될 때까지 끝나지 않고, 취소된 뒤 다음 차례(macrotask)에 끝을 확인하고(끝을 남기고) 이행하는 실행. */
+  const untilCancelled = (ended: string[]) => (signal: AbortSignal) =>
+    new Promise<string>((resolve) =>
+      signal.addEventListener(
+        "abort",
+        () =>
+          setImmediate(() => {
+            ended.push("the run");
+            resolve("stopped by its cancel");
+          }),
+        { once: true }
+      )
+    );
+  /** 취소될 때까지 끝나지 않고, 취소된 뒤 다음 차례에 끝을 확인하지 못했다고 거절하는 실행(트리를 끄지 못한 트리 실행과 같다). */
+  // 실행의 거절을 소유자의 시작 판정이 끝을 확인하지 못한 것으로 정한 정리 실패: 실행의 실패와 판정이 든 까닭을 함께 원인으로 둔다.
+  const expectUnconfirmedRun = async (
+    cleaning: Promise<void>,
+    failure: Error,
+    judged: "RUN_NO_END_STEP" | "RUN_FAILURE_UNTAKEN"
+  ) => {
+    await expect(cleaning).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: { code: "END_UNCONFIRMED", what: "the run", after: "start" },
+        cause: failureOf(AggregateError, {
+          errors: [
+            failure,
+            failureOf(TestAcquireFailure, {
+              detail: { code: judged, what: "the run" },
+            }),
+          ],
+        }),
+      })
+    );
+  };
+  const unconfirmedWhenCancelled = (failure: Error) => (signal: AbortSignal) =>
+    new Promise<never>((_, reject) =>
+      signal.addEventListener(
+        "abort",
+        () => setImmediate(() => reject(failure)),
+        {
+          once: true,
+        }
+      )
+    );
+
+  it("cancels a run its owner holds when the owner closes, and ends the cleanup only after the run ended", async () => {
+    const folders = drivenTestFolders();
+    const ended: string[] = [];
+    const run = awaitedLater(
+      acquireRun(folders, untilCancelled(ended), "the run")
+    );
+    await folders.cleanup();
+    ended.push("the cleanup");
+    expect(ended).toEqual(["the run", "the cleanup"]);
+    expect(await run).toBe("stopped by its cancel");
+  });
+
+  // 본문이 실행을 기다리는 시한은 소유자가 그 끝을 확인하는 시한을 넘지 못한다: 실행에 준 시한이 그 확인 시한이 된다.
+  it("measures a wait for a run against the end limit the test gives it, not the owner's", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const ended: string[] = [];
+    const run = acquireRun(folders, untilCancelled(ended), "the run", {
+      startMs: 60,
+    });
+    await expect(
+      folders.within(run, 61, "the run did not end")
+    ).rejects.toEqual(
+      failureOf(TestResourceMisuse, {
+        detail: {
+          code: "WAITS_LONGER",
+          what: "the run did not end",
+          acquisition: "the run",
+          ms: 61,
+          startMs: 60,
+        },
+      })
+    );
+    await folders.cleanup();
+    expect(ended).toEqual(["the run"]);
+  });
+
+  it("keeps the folders and fails the cleanup with the run's failure when a run the test did not receive cannot confirm its end", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
+    const failure = new Error("the run could not confirm its end");
+    // 본문은 실행을 정리가 끝난 뒤에야 받는다(정리 전에 실패한 본문과 같다).
+    const run = awaitedLater(
+      acquireRun(folders, unconfirmedWhenCancelled(failure), "the run")
+    );
+    await expectUnconfirmedRun(folders.cleanup(), failure, "RUN_NO_END_STEP");
+    // 시험 소유자가 남긴 폴더는 그 정리 결과를 받은 뒤에 파일 소유자가 넘겨받는다(러너의 정리 차례에 기대지 않는다).
+    programs.adopt(root);
+    expect(existsSync(root)).toBe(true);
+    await expect(run).rejects.toBe(failure);
+  });
+
+  it("keeps the folders and fails the cleanup when a run the test received could not confirm its end", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
+    const failure = new Error("the run could not confirm its end");
+    await expect(
+      acquireRun(
+        folders,
+        async () => {
+          throw failure;
+        },
+        "the run"
+      )
+    ).rejects.toBe(failure);
+    await expectUnconfirmedRun(folders.cleanup(), failure, "RUN_NO_END_STEP");
+    programs.adopt(root);
+    expect(existsSync(root)).toBe(true);
+  });
+
+  it("lets the step the test names confirm the end of a run that failed as the test expected, and reports the failure once", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
+    const failure = new Error("the run could not confirm its end");
+    const confirmed: string[] = [];
+    // 시험은 기대한 거절을 소유자의 `rejection`으로 받는다: 그래야 끝을 그 단계가 정한다.
+    expect(
+      await folders.rejection(
+        acquireRun(
+          folders,
+          async () => {
+            throw failure;
+          },
+          "the run",
+          {
+            endConfirmedBy: async () => {
+              confirmed.push("the holder confirmed the end");
+            },
+          }
+        ),
+        outerMarginMs,
+        "the run did not fail"
+      )
+    ).toBe(failure);
+    await folders.cleanup();
+    programs.adopt(root);
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("reports the failure of a run with a step that confirms its end when the test did not take it", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
+    const failure = new Error("the run could not confirm its end");
+    const confirmed: string[] = [];
+    // 본문은 실행을 정리가 끝난 뒤에야 받는다: 정리의 취소로 끝난 실행의 실패는 시험이 받지 않았으므로 정리가 알린다.
+    const run = awaitedLater(
+      acquireRun(folders, unconfirmedWhenCancelled(failure), "the run", {
+        endConfirmedBy: async () => {
+          confirmed.push("the holder confirmed the end");
+        },
+      })
+    );
+    await expectUnconfirmedRun(
+      folders.cleanup(),
+      failure,
+      "RUN_FAILURE_UNTAKEN"
+    );
+    programs.adopt(root);
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
+    expect(existsSync(root)).toBe(true);
+    await expect(run).rejects.toBe(failure);
+  });
+
+  // 소유자가 열린 동안 거절했다고 본문이 그 거절을 받은 것은 아니다: `rejection`으로 받지 않은 거절은 끝을 그 단계가 확인해도 정리가 원인과 함께 알린다.
+  it("reports the failure of a run with a step that confirms its end when the test did not take it, though its owner was open", async () => {
+    const folders = drivenTestFolders();
+    const failure = new Error(
+      "the run failed while the test did something else"
+    );
+    const confirmed: string[] = [];
+    const thrown = folders.signal();
+    // 본문은 실행을 받지 않고 다른 일을 한다. 실행은 소유자가 열린 동안 거절한다.
+    const run = awaitedLater(
+      acquireRun(
+        folders,
+        async () => {
+          thrown.fire();
+          throw failure;
+        },
+        "the run",
+        {
+          endConfirmedBy: async () => {
+            confirmed.push("the holder confirmed the end");
+          },
+        }
+      )
+    );
+    await thrown.arrived(5_000, "the run did not fail");
+    await expectUnconfirmedRun(
+      folders.cleanup(),
+      failure,
+      "RUN_FAILURE_UNTAKEN"
+    );
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
+    await expect(run).rejects.toBe(failure);
+  });
+
+  it("keeps the folders and reports the failure when the step that confirms the run's end fails", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
+    const unended = new Error("the holder's program did not end");
+    const failure = new Error("the run could not confirm its end");
+    const run = acquireRun(
+      folders,
+      async () => {
+        throw failure;
+      },
+      "the run",
+      {
+        endConfirmedBy: async () => {
+          throw unended;
+        },
+      }
+    );
+    expect(
+      await folders.rejection(run, outerMarginMs, "the run did not fail")
+    ).toBe(failure);
+    // 정리의 실패는 그 단계의 실패 하나다: 시험이 받은 실행의 거절은 그 단계가 끝을 정하므로 따로 알리지 않는다(판정이 맡는다).
+    await expect(folders.cleanup()).rejects.toBe(unended);
+    programs.adopt(root);
+    expect(existsSync(root)).toBe(true);
+  });
+
+  it("gives the run's result to the test and leaves nothing for the cleanup to stop", async () => {
+    const folders = drivenTestFolders();
+    const cancelled: boolean[] = [];
+    const run = acquireRun(
+      folders,
+      async (signal) => {
+        cancelled.push(signal.aborted);
+        return "done";
+      },
+      "the run"
+    );
+    expect(await run).toBe("done");
+    await folders.cleanup();
+    expect(cancelled).toEqual([false]);
+  });
+
+  it("fails the judgement of a run that had not ended when the cleanup stopped waiting for it, and keeps the folders", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
+    // 취소를 듣지 않고 시험이 끝낼 때까지 도는 실행.
+    const finish = Promise.withResolvers<string>();
+    const run = awaitedLater(
+      acquireRun(folders, () => finish.promise, "the run")
+    );
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "TIMEOUT",
+          stage: "acquisition",
+          what: "the run",
+          ms: 50,
+        },
+      })
+    );
+    programs.adopt(root);
+    expect(existsSync(root)).toBe(true);
+    finish.resolve("ended");
+    expect(await run).toBe("ended");
+  });
+
+  it("reports once, with its cause, a run that failed after the cleanup stopped waiting for its end", async () => {
+    const late: Error[] = [];
+    const folders = drivenTestFolders({
+      stopTimeoutMs: 50,
+      lateFailure: (failure) => late.push(failure),
+    });
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
+    // 취소를 듣지 않고, 정리가 기다림을 끝낸 뒤에야 끝을 확인하지 못했다고 거절하는 실행.
+    let fail!: (failure: Error) => void;
+    const run = awaitedLater(
+      acquireRun(
+        folders,
+        () =>
+          new Promise<never>((_, reject) => {
+            fail = reject;
+          }),
+        "the run"
+      )
+    );
+    await expect(folders.cleanup()).rejects.toEqual(
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "TIMEOUT",
+          stage: "acquisition",
+          what: "the run",
+          ms: 50,
+        },
+      })
+    );
+    programs.adopt(root);
+    expect(late).toEqual([]);
+    const failure = new Error("the run could not confirm its end");
+    fail(failure);
+    await expect(run).rejects.toBe(failure);
+    // 판정은 확인을 포기한 뒤의 거절을 판정할 수 없다: 소유자의 늦은 실패 자리가 실행의 실패를 원인으로 한 번 알린다.
+    expect(late).toHaveLength(1);
+    expect(late[0]).toEqual(
+      failureOf(TestResourceFailure, {
+        detail: { code: "FAILED_AFTER_CLEANUP", what: "the run" },
+        cause: failure,
+      })
+    );
+    expect(existsSync(root)).toBe(true);
+  });
+
+  it("gives the run's result to the test through the owner's bounded wait", async () => {
+    const folders = drivenTestFolders();
+    const run = acquireRun(folders, async () => "done", "the run");
+    // 돌려준 Promise는 소유자의 획득이라 소유자의 기다림(`within`)으로 받을 수 있다.
+    expect(await folders.within(run, 1_000, "the run did not end")).toBe(
+      "done"
+    );
+    await folders.cleanup();
+  });
+
+  // 실행의 거절을 기대한 거절로 받아도 판정이 끝을 정한다: 끝을 확인하는 단계가 없으면 정리가 실패하고 폴더를 남긴다.
+  it("keeps the folders when the test takes a run's failure as expected, since its end was not confirmed", async () => {
+    const folders = drivenTestFolders();
+    const root = await folders.within(
+      folders.make("acquire-run-"),
+      folderMakeMs,
+      "the run folder was not made"
+    );
+    const failure = new Error("the run could not confirm its end");
+    const run = acquireRun(
+      folders,
+      async () => {
+        throw failure;
+      },
+      "the run"
+    );
+    expect(
+      await folders.rejection(run, outerMarginMs, "the run did not fail")
+    ).toBe(failure);
+    await expectUnconfirmedRun(folders.cleanup(), failure, "RUN_NO_END_STEP");
+    programs.adopt(root);
+    expect(existsSync(root)).toBe(true);
+  });
+
+  // 실행이 동기로 던지면 시험이 그 던짐을 곧바로 받는다(소유자가 받음으로 표시한다): 끝을 확인하는 단계를 넘겼으면 그 단계가 끝을 정한다.
+  it("lets the step the test names confirm the end of a run that threw before it returned", async () => {
+    const folders = drivenTestFolders();
+    const failure = new Error("the run could not start");
+    const confirmed: string[] = [];
+    expect(() =>
+      acquireRun(
+        folders,
+        () => {
+          throw failure;
+        },
+        "the run",
+        {
+          endConfirmedBy: async () => {
+            confirmed.push("the holder confirmed the end");
+          },
+        }
+      )
+    ).toThrow(sameAs(failure));
+    await folders.cleanup();
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
+  });
+
+  it("starts no run once its owner closed", async () => {
+    const folders = drivenTestFolders();
+    await folders.cleanup();
+    const started: string[] = [];
+    expect(() =>
+      acquireRun(
+        folders,
+        async () => {
+          started.push("run");
+        },
+        "the run"
+      )
+    ).toThrow(failureOf(TestResourceFailure, { code: "CLOSED" }));
+    expect(started).toEqual([]);
+  });
+});
+
+// 하위 프로그램을 띄우거나 안에 이름 상한이 있는 프로그램은 트리로 끝까지 돌린다: 시작하지 못했거나 상한·출력 상한으로 끈 실행은 그 이유로 실패한다.
+describe("ownedTreeRun", () => {
+  /** 이 시험들이 실행에 주는 상한(스스로 끝나는 프로그램은 곧 끝나고, 멈춘 프로그램은 이 상한에 끈다). */
+  const runLimitMs = 2_000;
+  /** 출력 상한 시험이 주는 출력 상한(프로그램은 이보다 많이 쓴다). */
+  const smallOutputBytes = 1_024;
+  const runs = testFolders(afterEach, ownedTreeRunOwner(runLimitMs));
+  const launch = (script: string): Parameters<typeof ownedTreeRun>[1] => ({
+    command: [process.execPath, "-e", script],
+    args: [],
+    cwd: process.cwd(),
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    limitMs: runLimitMs,
+  });
+  const runTestMs = ownedTreeRunMs(runLimitMs) + outerMarginMs;
+
+  it(
+    "gives the exit code and the output of a run that ended by itself",
+    async () => {
+      expect(
+        await ownedTreeRun(
+          runs,
+          launch(
+            'process.stdout.write("out"); process.stderr.write("err"); process.exitCode = 3;'
+          ),
+          "the tool run"
+        )
+      ).toEqual({ code: 3, signal: null, stdout: "out", stderr: "err" });
+    },
+    runTestMs
+  );
+
+  // 소유자가 실행의 끝을 확인하는 시한이 실행이 쓸 수 있는 시간보다 짧으면 정리가 정상 길의 끝을 기다리지 못한다. 띄우기 전에 거절한다.
+  it("does not start an acquisition whose end its owner confirms sooner than the wait", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const start = vi.fn((startMs: number) =>
+      folders.acquire(async () => undefined, "ends by itself", "the step", {
+        startMs,
+      })
+    );
+    await expect(
+      ownerStartWithin(folders, start, {
+        acquisition: "the step",
+        ms: 51,
+        failure: "the step did not end",
+        expired: () => new TimeoutFailure("the step did not end", 51),
+      })
+    ).rejects.toEqual(
+      failureOf(TestResourceMisuse, {
+        detail: {
+          code: "WAITS_LONGER",
+          what: "the step did not end",
+          acquisition: "the step",
+          ms: 51,
+          startMs: 50,
+        },
+      })
+    );
+    expect(start).not.toHaveBeenCalled();
+    await folders.cleanup();
+  });
+
+  // 띄우기 전 판정과 획득은 같은 끝 확인 시한을 쓴다: 입구에 준 시한으로 판정하고 그 값을 그대로 획득에 넘긴다.
+  it("starts with the limit it judged the wait by, when that limit is longer than the owner's", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const start = vi.fn((startMs: number) =>
+      folders.acquire(async () => "done", "ends by itself", "the step", {
+        startMs,
+      })
+    );
+    expect(
+      await ownerStartWithin(folders, start, {
+        acquisition: "the step",
+        startMs: 60,
+        ms: 55,
+        failure: "the step did not end",
+        expired: () => new TimeoutFailure("the step did not end", 55),
+      })
+    ).toBe("done");
+    expect(start.mock.calls).toEqual([[60]]);
+    await folders.cleanup();
+  });
+
+  it("does not start when the limit it would hand the acquisition is shorter than the wait, though the owner's is longer", async () => {
+    const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+    const start = vi.fn((startMs: number) =>
+      folders.acquire(async () => "done", "ends by itself", "the step", {
+        startMs,
+      })
+    );
+    await expect(
+      ownerStartWithin(folders, start, {
+        acquisition: "the step",
+        startMs: 40,
+        ms: 45,
+        failure: "the step did not end",
+        expired: () => new TimeoutFailure("the step did not end", 45),
+      })
+    ).rejects.toEqual(
+      failureOf(TestResourceMisuse, {
+        detail: {
+          code: "WAITS_LONGER",
+          what: "the step did not end",
+          acquisition: "the step",
+          ms: 45,
+          startMs: 40,
+        },
+      })
+    );
+    expect(start).not.toHaveBeenCalled();
+    await folders.cleanup();
+  });
+
+  it(
+    "refuses an owner that confirms a run's end sooner than the run may take",
+    async () => {
+      const folders = drivenTestFolders({ stopTimeoutMs: 50 });
+      await expect(
+        ownedTreeRun(folders, launch(""), "the tool run")
+      ).rejects.toEqual(
+        failureOf(TestResourceMisuse, {
+          detail: {
+            code: "WAITS_LONGER",
+            what: "the tool run did not end",
+            acquisition: "the tool run",
+            ms: ownedTreeRunMs(runLimitMs),
+            startMs: 50,
+          },
+        })
+      );
+      await folders.cleanup();
+    },
+    runTestMs
+  );
+
+  it(
+    "fails with the reason when the program could not start",
+    async () => {
+      const failure = await ownedTreeRun(
+        runs,
+        {
+          ...launch(""),
+          command: [path.join(process.cwd(), "no-such-program")],
+        },
+        "the tool run"
+      ).catch((error: unknown) => error);
+      // 까닭은 시작의 실패(원인)가 낸 글이다.
+      const cause = failure instanceof Error ? failure.cause : undefined;
+      expect(failure).toEqual(
+        failureOf(TreeRunFailure, {
+          detail: {
+            code: "NOT_STARTED",
+            what: "the tool run",
+            reason: cause instanceof Error ? cause.message : "",
+          },
+          cause: expect.objectContaining({ code: "ENOENT" }),
+        })
+      );
+    },
+    runTestMs
+  );
+
+  it(
+    "fails with the reason when the run reached its limit and was stopped",
+    async () => {
+      await expect(
+        ownedTreeRun(
+          runs,
+          launch(
+            'process.stderr.write("stuck"); setInterval(() => {}, 1_000);'
+          ),
+          "the tool run"
+        )
+      ).rejects.toEqual(
+        failureOf(TreeRunFailure, {
+          detail: {
+            code: "STOPPED",
+            what: "the tool run",
+            stoppedBy: "limit",
+            stderr: "stuck",
+          },
+        })
+      );
+    },
+    runTestMs
+  );
+
+  it(
+    "fails with the reason when the output went over its limit and the run was stopped",
+    async () => {
+      await expect(
+        ownedTreeRun(
+          runs,
+          {
+            ...launch(
+              `process.stdout.write("x".repeat(${2 * smallOutputBytes})); setInterval(() => {}, 1_000);`
+            ),
+            maxOutputBytes: smallOutputBytes,
+          },
+          "the tool run"
+        )
+      ).rejects.toEqual(
+        failureOf(TreeRunFailure, {
+          detail: {
+            code: "STOPPED",
+            what: "the tool run",
+            stoppedBy: "output",
+            stderr: "",
+          },
+        })
+      );
+    },
+    runTestMs
+  );
+});

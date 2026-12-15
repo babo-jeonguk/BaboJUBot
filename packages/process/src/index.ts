@@ -1,5 +1,6 @@
 export {
   launchTree,
+  OutputOpenAfterEnd,
   prepareSupervisor,
   requireSupervisor,
   runTree,
@@ -13,13 +14,14 @@ export {
 } from "./launch.ts";
 export { TreeStopFailure, type TreeStopCode } from "./supervised.ts";
 export {
+  BoundChildFailure,
   boundChild,
   runCommand,
   type BoundedExit,
   type BoundedRun,
   type WatchedChild,
 } from "./bounded-command.ts";
-export { psField } from "./ps.ts";
+export { PsQueryFailure, psField } from "./ps.ts";
 export { realClock, type Clock } from "./clock.ts";
 export { TimeoutFailure } from "./within.ts";
 export { listenAttempt } from "./listen-attempt.ts";

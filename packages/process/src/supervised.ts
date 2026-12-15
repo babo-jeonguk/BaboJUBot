@@ -5,9 +5,10 @@ import type { Readable, Writable, Duplex } from "node:stream";
 import { failureCode, settled } from "@babojubot/contracts";
 import { leaseEnvironment } from "./lease.ts";
 import { within } from "./within.ts";
+import type { SupervisorProblem } from "./supervisor.ts";
 
 /** 실행기 `protocol.rs`의 `PROTOCOL`과 같아야 한다. */
-export const supervisorProtocol = 4;
+export const supervisorProtocol = 5;
 
 export type TreeStdio =
   | "pipe"
@@ -25,8 +26,25 @@ export type TreeLaunch = {
   stdio: TreeStdio;
 };
 
+/** 실행기가 어긴 약속. `reason` 문구와 함께 남는다. */
+export type ProtocolBreak =
+  | { code: "OTHER_PROTOCOL"; protocol: number }
+  | { code: "NO_START" } // 첫 메시지에 시작 시각 칸이 없다
+  | { code: "MALFORMED"; malformed: MalformedCode }
+  | { code: "UNKNOWN_MESSAGE"; message: string } // 읽을 수 없는 메시지(모르는 이유의 답 포함)
+  | { code: "OUT_OF_PHASE"; phase: string; message: string };
+
+/** 시작하지 못한 까닭. `NOT_STARTED`는 프로그램이, 나머지는 실행기가 시작하지 못했다. */
+export type StartFailure =
+  | { code: "NOT_STARTED"; errno: string }
+  | { code: "SUPERVISOR_SPAWN_FAILED"; failure: string } // 띄우기 오류의 code나 class 이름
+  | { code: "SUPERVISOR_FAILED" } // 실행기가 `failed:`로 답했다
+  | { code: "SUPERVISOR_ENDED" } // 보고 없이 끝났다
+  | { code: "PROTOCOL_BROKEN"; protocol: ProtocolBreak };
+
 export type TreeStart =
-  { kind: "running" } | { kind: "failed"; reason: string; error?: unknown };
+  | { kind: "running" }
+  | { kind: "failed"; reason: string; error?: unknown; failure: StartFailure };
 
 export type TreeExit = { code: number | null; signal: NodeJS.Signals | null };
 
@@ -40,22 +58,50 @@ export type TreeStopCode =
   | "PROGRAM_END_UNREPORTED"
   | "MARKER_CLEANUP_UNSUPPORTED"
   | "SUPERVISOR_UNAVAILABLE";
+/** 끄기 뒤 프로그램이 남은 이유. 실행기 `protocol.rs`의 `LeftReason`과 시험 벡터로 맞춘다. */
+export const leftReasons = [
+  "TREE_NOT_ENDED",
+  "UNCOUNTED",
+  "UNCHECKED", // 확인하지 못해 신호를 받지 않은 프로그램(`unchecked`)
+  "PROGRAM_NOT_ENDED",
+  "PROGRAM_END_UNREAD",
+  "JOB_NOT_EMPTIED",
+  "RECORDED_NOT_ENDED",
+] as const;
+export type LeftReason = (typeof leftReasons)[number];
+
+type TreeStopDetails = {
+  left?: string;
+  leftReason?: LeftReason;
+  unchecked?: readonly number[];
+  protocolFailure?: string;
+  protocolBreak?: ProtocolBreak;
+  supervisorProblem?: SupervisorProblem;
+  controlFailure?: string;
+  supervisorExit?: TreeExit;
+};
+
+/** 끄기 실패의 식별 값. 사람용 글(`left`·`protocolFailure`)을 빼서 JSON으로 다닌다. */
+export type TreeStopProblem = { code: TreeStopCode } & Omit<
+  TreeStopDetails,
+  "left" | "protocolFailure"
+>;
+
 export class TreeStopFailure extends Error {
   override readonly name = "TreeStopFailure";
   readonly code: TreeStopCode;
   declare readonly left?: string;
+  declare readonly leftReason?: LeftReason;
+  declare readonly unchecked?: readonly number[];
   declare readonly protocolFailure?: string;
+  declare readonly protocolBreak?: ProtocolBreak;
+  declare readonly supervisorProblem?: SupervisorProblem;
   declare readonly controlFailure?: string;
   declare readonly supervisorExit?: TreeExit;
   constructor(
     code: TreeStopCode,
     message: string,
-    details: {
-      left?: string;
-      protocolFailure?: string;
-      controlFailure?: string;
-      supervisorExit?: TreeExit;
-    } = {},
+    details: TreeStopDetails = {},
     options?: ErrorOptions
   ) {
     super(message, options);
@@ -64,6 +110,23 @@ export class TreeStopFailure extends Error {
       if (value !== undefined)
         Object.defineProperty(this, key, { value, enumerable: true });
   }
+}
+
+/** 모든 필드를 빠짐없이 적게 하는 형: 끄기 실패에 필드가 늘면 `stopProblemOf`가 형 검사에서 걸린다. */
+type EveryField<T> = { [K in keyof Required<T>]: T[K] };
+
+/** 없는 필드는 `undefined`로 두어 JSON에서 빠진다. */
+export function stopProblemOf(failure: TreeStopFailure): TreeStopProblem {
+  const problem: EveryField<TreeStopProblem> = {
+    code: failure.code,
+    leftReason: failure.leftReason,
+    unchecked: failure.unchecked,
+    protocolBreak: failure.protocolBreak,
+    supervisorProblem: failure.supervisorProblem,
+    controlFailure: failure.controlFailure,
+    supervisorExit: failure.supervisorExit,
+  };
+  return problem;
 }
 
 export type LaunchedTree<In = Writable | null, Out = Readable | null> = {
@@ -167,7 +230,43 @@ export type SupervisorMessage =
   | { kind: "not-started"; code: string; reason: string }
   | { kind: "exit"; code: number | null; signal: NodeJS.Signals | null }
   | { kind: "ended" }
-  | { kind: "left"; detail: string };
+  | LeftMessage;
+
+type LeftMessage = { kind: "left"; detail: string } & (
+  | { reason: Exclude<LeftReason, "UNCHECKED"> }
+  | { reason: "UNCHECKED"; unchecked: number[] }
+);
+
+/** 확인하지 못한 프로그램 번호는 그 이유에만, 그리고 반드시 붙는다. */
+function leftAnswer(
+  reason: string,
+  pids: string | undefined,
+  detail: string
+): LeftMessage | undefined {
+  const known = leftReasons.find((each) => each === reason);
+  switch (known) {
+    case undefined:
+      return undefined;
+    case "UNCHECKED": {
+      const unchecked = pids?.split(",").map(Number);
+      return unchecked?.every(Number.isSafeInteger)
+        ? { kind: "left", reason: known, unchecked, detail }
+        : undefined;
+    }
+    case "TREE_NOT_ENDED":
+    case "UNCOUNTED":
+    case "PROGRAM_NOT_ENDED":
+    case "PROGRAM_END_UNREAD":
+    case "JOB_NOT_EMPTIED":
+    case "RECORDED_NOT_ENDED":
+      return pids === undefined
+        ? { kind: "left", reason: known, detail }
+        : undefined;
+  }
+}
+
+/** 끄기의 답. `undefined`면 답 없이 통로가 닫혔다. */
+type EndAnswer = { kind: "ended" } | LeftMessage;
 
 export function readSupervisorLine(
   text: string
@@ -193,8 +292,8 @@ export function readSupervisorLine(
   if ((match = /^exit-signal (SIG[A-Z0-9]+)$/.exec(line)))
     return { kind: "exit", code: null, signal: match[1] as NodeJS.Signals };
   if (line === "ended") return { kind: "ended" };
-  if ((match = /^left: (.*)$/.exec(line)))
-    return { kind: "left", detail: match[1]! };
+  if ((match = /^left ([A-Z_]+)(?: (\d+(?:,\d+)*))?: (.*)$/.exec(line)))
+    return leftAnswer(match[1]!, match[2], match[3]!);
   return undefined;
 }
 
@@ -235,6 +334,33 @@ export function encodeMessage(text: string): Buffer {
   ]);
 }
 
+type MalformedCode =
+  | "LENGTH_OVER_LIMIT"
+  | "NO_LENGTH"
+  | "NO_COLON"
+  | "LEADING_ZERO"
+  | "NO_COMMA"
+  | "NOT_UTF8";
+
+const malformedReasons: Record<MalformedCode, string> = {
+  LENGTH_OVER_LIMIT: "its length is over the limit",
+  NO_LENGTH: "it does not start with its length",
+  NO_COLON: 'no ":" after its length',
+  LEADING_ZERO: "its length has a leading zero",
+  NO_COMMA: 'no "," after it',
+  NOT_UTF8: "it is not UTF-8",
+};
+
+/** 감독 실행기가 보낸 바이트가 netstring 틀을 어겼다. 코드는 감독 실행기 쪽 읽기와 시험 벡터로 맞춘다. */
+export class ControlMessageMalformed extends Error {
+  override readonly name = "ControlMessageMalformed";
+  readonly code: MalformedCode;
+  constructor(code: MalformedCode, options?: ErrorOptions) {
+    super(`malformed control message: ${malformedReasons[code]}`, options);
+    this.code = code;
+  }
+}
+
 export class MessageReader {
   private pending = Buffer.alloc(0);
 
@@ -251,32 +377,27 @@ export class MessageReader {
       )
         digits++;
       if (digits > limitDigits)
-        throw new Error(
-          "malformed control message: its length is over the limit"
-        );
+        throw new ControlMessageMalformed("LENGTH_OVER_LIMIT");
       if (digits === this.pending.length) return messages;
-      if (digits === 0)
-        throw new Error(
-          "malformed control message: it does not start with its length"
-        );
+      if (digits === 0) throw new ControlMessageMalformed("NO_LENGTH");
       if (this.pending[digits] !== 0x3a)
-        throw new Error('malformed control message: no ":" after its length');
+        throw new ControlMessageMalformed("NO_COLON");
       if (digits > 1 && this.pending[0] === 0x30)
-        throw new Error(
-          "malformed control message: its length has a leading zero"
-        );
+        throw new ControlMessageMalformed("LEADING_ZERO");
       const length = Number(this.pending.subarray(0, digits).toString());
       if (length > messageLimit)
-        throw new Error(
-          "malformed control message: its length is over the limit"
-        );
+        throw new ControlMessageMalformed("LENGTH_OVER_LIMIT");
       const end = digits + 1 + length;
       if (this.pending.length <= end) return messages;
       if (this.pending[end] !== 0x2c)
-        throw new Error('malformed control message: no "," after it');
+        throw new ControlMessageMalformed("NO_COMMA");
       const body = this.pending.subarray(digits + 1, end);
       this.pending = this.pending.subarray(end + 1);
-      messages.push(new TextDecoder("utf-8", { fatal: true }).decode(body));
+      try {
+        messages.push(new TextDecoder("utf-8", { fatal: true }).decode(body));
+      } catch (error) {
+        throw new ControlMessageMalformed("NOT_UTF8", { cause: error });
+      }
     }
   }
 }
@@ -364,14 +485,18 @@ export function superviseTree(
       );
       return;
     }
-    reportStart({ kind: "failed", reason: error.message, error });
+    reportStart({
+      kind: "failed",
+      reason: error.message,
+      error,
+      failure: { code: "SUPERVISOR_SPAWN_FAILED", failure: failureCode(error) },
+    });
     reportExit({ code: null, signal: null });
   });
 
-  let leftDetail: string | undefined;
   /** `undefined`는 답 없이 통로가 닫혔다는 뜻이다. */
-  let reportEnd!: (end: string | undefined) => void;
-  const ended = new Promise<string | undefined>((resolve) => {
+  let reportEnd!: (end: EndAnswer | undefined) => void;
+  const ended = new Promise<EndAnswer | undefined>((resolve) => {
     let done = false;
     reportEnd = (end) => {
       if (done) return;
@@ -382,6 +507,7 @@ export function superviseTree(
   let supervisorExit: TreeExit | undefined;
   let controlFailure: string | undefined;
   let protocolFailure: string | undefined;
+  let protocolBreak: ProtocolBreak | undefined;
   const supervisorGone = Promise.all([
     new Promise<void>((resolve) => {
       if (control) control.once("close", () => resolve());
@@ -415,10 +541,15 @@ export function superviseTree(
     }
   };
   /** 약속을 어긴 실행기는 믿지 않는다. 그 끝은 stop()이 확인한다. */
-  const breakProtocol = (reason: string) => {
+  const breakProtocol = (broke: ProtocolBreak, reason: string) => {
     protocolFailure ??= reason;
+    protocolBreak ??= broke;
     phase = "done";
-    reportStart({ kind: "failed", reason });
+    reportStart({
+      kind: "failed",
+      reason,
+      failure: { code: "PROTOCOL_BROKEN", protocol: broke },
+    });
     reportEnd(undefined);
     child.kill("SIGKILL");
     control?.destroy();
@@ -435,6 +566,7 @@ export function superviseTree(
       const old = unframedHello.exec(text);
       if (old) {
         breakProtocol(
+          { code: "OTHER_PROTOCOL", protocol: Number(old[1]) },
           `the supervisor speaks protocol ${old[1]}, this server needs ${supervisorProtocol}; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
         );
         return;
@@ -451,7 +583,10 @@ export function superviseTree(
     try {
       messages = reader.push(chunk);
     } catch (error) {
+      // 읽기는 제 거절만 던진다. 다른 것은 이 읽기의 결함이다.
+      if (!(error instanceof ControlMessageMalformed)) throw error;
       breakProtocol(
+        { code: "MALFORMED", malformed: error.code },
         `the supervisor broke the protocol: ${error instanceof Error ? error.message : String(error)}`
       );
       return;
@@ -463,6 +598,9 @@ export function superviseTree(
         message === undefined ? undefined : nextPhase(phase, message.kind);
       if (message === undefined || next === undefined) {
         breakProtocol(
+          message === undefined
+            ? { code: "UNKNOWN_MESSAGE", message: text }
+            : { code: "OUT_OF_PHASE", phase, message: text },
           `the supervisor broke the protocol: ${JSON.stringify(text)} is not allowed after phase ${phase}`
         );
         return;
@@ -472,6 +610,7 @@ export function superviseTree(
         case "hello": {
           if (message.protocol !== supervisorProtocol) {
             breakProtocol(
+              { code: "OTHER_PROTOCOL", protocol: message.protocol },
               `the supervisor speaks protocol ${message.protocol}, this server needs ${supervisorProtocol}; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
             );
             return;
@@ -479,6 +618,7 @@ export function superviseTree(
           // 시작 시각을 알리지 않는 실행기를 쓰면 기록이 시작 시각 없이 남아 복구가 그 프로세스를 확인하지 못한다.
           if (message.withoutStart) {
             breakProtocol(
+              { code: "NO_START" },
               `the supervisor does not report its start, which this server records; build it again ("pnpm --filter @babojubot/process run build") or install the matching package`
             );
             return;
@@ -492,22 +632,30 @@ export function superviseTree(
           reportStart({ kind: "running" });
           break;
         case "failed":
-          reportStart({ kind: "failed", reason: message.reason });
+          reportStart({
+            kind: "failed",
+            reason: message.reason,
+            failure: { code: "SUPERVISOR_FAILED" },
+          });
           break;
         case "not-started": {
           const error = startError(options, message.code, message.reason);
-          reportStart({ kind: "failed", reason: error.message, error });
+          reportStart({
+            kind: "failed",
+            reason: error.message,
+            error,
+            failure: { code: "NOT_STARTED", errno: message.code },
+          });
           break;
         }
         case "exit":
           reportExit({ code: message.code, signal: message.signal });
           break;
         case "ended":
-          reportEnd("ended");
+          reportEnd(message);
           break;
         case "left":
-          leftDetail = message.detail;
-          reportEnd(`left: ${message.detail}`);
+          reportEnd(message);
           break;
       }
     }
@@ -521,6 +669,9 @@ export function superviseTree(
     reportStart({
       kind: "failed",
       reason: protocolFailure ?? "the supervisor ended before it reported",
+      failure: protocolBreak
+        ? { code: "PROTOCOL_BROKEN", protocol: protocolBreak }
+        : { code: "SUPERVISOR_ENDED" },
     });
     reportExit({ code: null, signal: null });
     reportEnd(undefined);
@@ -548,7 +699,7 @@ export function superviseTree(
     if (!gone) await forceEnd();
   };
   const answered = async (limitMs: number) => {
-    let answer: string | undefined;
+    let answer: EndAnswer | undefined;
     let unanswered: unknown;
     try {
       answer = await within(
@@ -571,13 +722,17 @@ export function superviseTree(
       throw new TreeStopFailure(
         "TREE_END_UNCONFIRMED",
         `the supervisor ended without confirming that its programs ended${protocolFailure ? ` (${protocolFailure})` : ""}${controlFailure ? ` (control channel: ${controlFailure})` : ""}`,
-        { protocolFailure, controlFailure }
+        { protocolFailure, protocolBreak, controlFailure }
       );
-    if (answer !== "ended")
+    if (answer.kind === "left")
       throw new TreeStopFailure(
         "TREE_LEFT",
-        `programs of this tree did not end (${answer})`,
-        { left: leftDetail }
+        `programs of this tree did not end (left: ${answer.detail})`,
+        {
+          left: answer.detail,
+          leftReason: answer.reason,
+          ...(answer.reason === "UNCHECKED" && { unchecked: answer.unchecked }),
+        }
       );
     if (supervisorExit?.code !== 0)
       throw new TreeStopFailure(

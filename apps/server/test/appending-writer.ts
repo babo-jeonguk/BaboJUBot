@@ -1,5 +1,5 @@
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { appendFile } from "node:fs/promises";
-import type { testFolders } from "@babojubot/process/testing";
 import type { Deadline } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
@@ -17,7 +17,7 @@ type Append = (file: string, text: string) => Promise<void>;
  * 시한 초과로 멈춤이 실패하면 끝나지 않은 쓰기는 취소할 수 없어 뒤 정리와 겹칠 수 있으므로 정리 완료가 아니라 시험 실패로 다룬다.
  */
 export function keepAppending(
-  owner: Pick<ReturnType<typeof testFolders>, "acquire">,
+  owner: Pick<ResourceOwner, "acquire">,
   file: string,
   text: string,
   {

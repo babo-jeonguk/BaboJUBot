@@ -13,10 +13,10 @@ import { within } from "./test-support.ts";
 export { readyLine } from "./ready-line-support.ts";
 
 /** 거두어지기 전의 좀비도 끝난 것으로 본다(Linux는 마지막 스레드까지 끝난 좀비만). Windows에는 좀비가 없어 신호 0의 답만 본다. */
-export function exited(pid: number) {
+export function exited(pid: number, system = process.platform) {
   if (!processAlive(pid)) return true;
-  if (process.platform === "win32") return false;
-  if (process.platform === "linux") {
+  if (system === "win32") return false;
+  if (system === "linux") {
     const fields = procFields(pid);
     return fields === undefined || !statRuns(fields);
   }

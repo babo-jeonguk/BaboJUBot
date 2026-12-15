@@ -3,32 +3,44 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { leaseVariable, processStartTicks } from "./lease.ts";
 import { exited, readyLine } from "./process-test-support.ts";
+import { failureOf } from "./failure-of-support.ts";
+import { TreeStopFailure } from "./supervised.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
-import { childCommandMs } from "./test-cleanup.ts";
 import {
   commandFailure,
   probeEnvironment,
   reportedPid,
-  within,
 } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
+import { stageTierMs } from "./test-tiers.ts";
+
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 숨은 환경의 프로그램이 준비 줄을 낼 때까지. */
+    LEASE_HIDDEN_READY: Record<string, never>;
+    /** 실행기가 표식 정리를 답할 때까지. */
+    LEASE_HIDDEN_CLEAN: Record<string, never>;
+    /** 좀비를 낳은 프로그램이 첫 줄을 낼 때까지. */
+    LEASE_HIDDEN_FIRST_LINE: Record<string, never>;
+  }
+}
 
 // 환경을 읽을 수 없게 막은 프로그램(PR_SET_DUMPABLE 0)이 실행 시도 뒤 같은 cgroup에 생긴 같은 사용자의 산 프로그램이면 실행기는 신호하지 않고 "확인하지 못함"으로 답한다.
 // 이 시험이 띄운 프로그램은 같은 시각의 다른 시험 실행 시도에도 그렇게 보이므로 이 파일은 따로 돈다.
-const folders = testFolders();
+const owner = testFolders({ tier: "process" });
 
 const hide =
   'import ctypes, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); print("ready", flush=True); time.sleep(60)';
 async function hidden(lease: string, prefix: string[] = []) {
   const [command, ...args] = [...prefix, "python3", "-c", hide];
-  const child = folders.ownChild(() =>
+  const child = owner.ownChild(() =>
     spawn(command!, args, {
       detached: true,
       stdio: ["ignore", "pipe", "ignore"],
       env: { ...process.env, [leaseVariable]: lease },
     })
   );
-  await readyLine(child);
+  await owner.step("LEASE_HIDDEN_READY", () => readyLine(child));
   return child.pid!;
 }
 // 다른 cgroup에 띄울 수 있는가(systemd 사용자 관리자가 있는 Linux). 로컬에서 없으면 그 시험만 건너뛴다. Linux CI는
@@ -43,7 +55,7 @@ const scopes = probeEnvironment({
     const missing = commandFailure(
       "systemd-run",
       ["--user", "--scope", "--quiet", "true"],
-      childCommandMs
+      stageTierMs.step
     );
     return missing === undefined ? { value: true } : { missing };
   },
@@ -56,15 +68,30 @@ describe.runIf(process.platform === "linux")(
       const lease = randomUUID();
       const since = String(processStartTicks(process.pid)!);
       const pid = await hidden(lease);
-      await expect(cleanThroughSupervisor({ lease, since })).rejects.toThrow(
-        new RegExp(`could not be checked.*\\b${pid}\\b`)
+      const refused = await owner.rejection(
+        owner.acquire(
+          () => cleanThroughSupervisor({ lease, since }),
+          "ends by itself",
+          "the marker cleanup"
+        ),
+        "LEASE_HIDDEN_CLEAN"
+      );
+      // 같은 사용자의 다른 프로그램도 함께 확인되지 못할 수 있다.
+      expect(refused).toEqual(
+        failureOf(TreeStopFailure, {
+          code: "TREE_LEFT",
+          leftReason: "UNCHECKED",
+          unchecked: expect.arrayContaining([pid]),
+        })
       );
       expect(exited(pid)).toBe(false);
       // 실행 시도보다 먼저 있던 프로그램은 그 자손일 수 없다.
-      await cleanThroughSupervisor({
-        lease,
-        since: String(processStartTicks(pid)! + 1),
-      });
+      await owner.step("LEASE_HIDDEN_CLEAN", () =>
+        cleanThroughSupervisor({
+          lease,
+          since: String(processStartTicks(pid)! + 1),
+        })
+      );
       expect(exited(pid)).toBe(false);
     });
 
@@ -80,7 +107,9 @@ describe.runIf(process.platform === "linux")(
           "--scope",
           "--quiet",
         ]);
-        await cleanThroughSupervisor({ lease, since });
+        await owner.step("LEASE_HIDDEN_CLEAN", () =>
+          cleanThroughSupervisor({ lease, since })
+        );
         expect(exited(pid)).toBe(false);
       }
     );
@@ -88,7 +117,7 @@ describe.runIf(process.platform === "linux")(
     // 끝났지만 거두어지지 않은 프로그램(좀비)은 산 것이 아니다. 확인하지 못한 것으로 세지 않는다.
     it("do not count a zombie as unverified", async () => {
       const since = String(processStartTicks(process.pid)!);
-      const parent = folders.ownChild(() =>
+      const parent = owner.ownChild(() =>
         spawn(
           "python3",
           [
@@ -109,10 +138,9 @@ describe.runIf(process.platform === "linux")(
           `python ended its output before reporting its forked child (${JSON.stringify(line)})`
         );
       };
-      const line = await within(
-        firstLine(),
-        10_000,
-        "python did not report its forked child"
+      const line = await owner.wait(
+        owner.observe(firstLine(), "the first line"),
+        "LEASE_HIDDEN_FIRST_LINE"
       );
       const zombie = reportedPid(
         line,
@@ -122,9 +150,11 @@ describe.runIf(process.platform === "linux")(
         () => {
           if (!exited(zombie)) throw new Error("the forked child did not exit");
         },
-        { timeout: 5000, interval: 25 }
+        { timeout: stageTierMs.step, interval: 25 }
       );
-      await cleanThroughSupervisor({ lease: randomUUID(), since });
+      await owner.step("LEASE_HIDDEN_CLEAN", () =>
+        cleanThroughSupervisor({ lease: randomUUID(), since })
+      );
     });
   }
 );

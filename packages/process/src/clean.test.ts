@@ -6,15 +6,24 @@ import { exited, readyLine } from "./process-test-support.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
 import { testFolders } from "./test-folders.ts";
 
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 새 세션 프로그램이 준비 줄을 낼 때까지. */
+    CLEAN_PROGRAM_READY: Record<string, never>;
+    /** 실행기가 표식 정리를 마치고 답할 때까지. */
+    CLEAN_SUPERVISOR: Record<string, never>;
+  }
+}
+
 // 찾은 번호가 다른 프로그램에 다시 주어지는 장면은 실행기의 Rust 시험(`marked.rs`)이 본다.
 // 띄운 프로그램은 Node 자식 객체로 끝낸다(끝을 본 자식에는 신호하지 않는다).
-const folders = testFolders();
+const owner = testFolders({ tier: "process" });
 
 /** 새 세션(`detached`)에서 오래 도는 프로그램. TERM을 무시한다. 준비 줄을 낸 뒤에 돌려준다. */
 async function program(
   options: { env?: NodeJS.ProcessEnv; args?: string[] } = {}
 ) {
-  const child = folders.ownChild(() =>
+  const child = owner.ownChild(() =>
     spawn(
       process.execPath,
       [
@@ -29,7 +38,7 @@ async function program(
       }
     )
   );
-  await readyLine(child);
+  await owner.step("CLEAN_PROGRAM_READY", () => readyLine(child));
   return child.pid!;
 }
 
@@ -48,10 +57,11 @@ it.skipIf(process.platform === "win32")(
       await program({ env: { OTHER: `x ${entry}` } }),
       await program(),
     ];
-    await cleanThroughSupervisor({ lease });
+    await owner.step("CLEAN_SUPERVISOR", () =>
+      cleanThroughSupervisor({ lease })
+    );
     expect(exited(holder)).toBe(true);
     expect(exited(nested)).toBe(true);
     for (const pid of spared) expect(exited(pid)).toBe(false);
-  },
-  60_000
+  }
 );

@@ -1,0 +1,604 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { EventEmitter, once } from "node:events";
+import http from "node:http";
+import net from "node:net";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
+import { failureOf, sameAs } from "./failure-of-support.ts";
+import { acquireLifelines } from "./lifeline-support.ts";
+import { TestResourceFailure } from "./resource-owner-failure.ts";
+import { ownedSpy } from "./resource-owner-support.ts";
+import { StageTimeout } from "./stage-timeout.ts";
+import {
+  acquireClosable,
+  acquireListener,
+  acquireRun,
+  awaitedLater,
+  lifelineHolder,
+  ownedTreeRun,
+  processAlive,
+} from "./test-cleanup.ts";
+import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
+import { ownedConnect } from "./test-connect.ts";
+import { testFolders } from "./test-folders.ts";
+import { manualClock } from "./test-support.ts";
+import { stageTierMs } from "./test-tiers.ts";
+import type { TreeLaunch } from "./supervised.ts";
+import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
+import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
+import { realMonotonicClock, type StageCode } from "./within-support.ts";
+
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 이 파일의 시험이 소켓 폴더를 만드는 단계. */
+    TIERED_HELPERS_FOLDER: Record<string, never>;
+    /** 이 파일의 시험이 띄운 프로그램의 끝을 기다리는 단계. */
+    TIERED_HELPERS_EXIT: Record<string, never>;
+    /** 시험 대상 소유자의 정리가 놓기를 부르기까지 기다리는 단계. */
+    TIERED_HELPERS_RELEASED: Record<string, never>;
+    /** 답하지 않는 CONNECT 서버가 듣기 시작하는 단계. */
+    TIERED_HELPERS_SERVER: Record<string, never>;
+    /** 그 서버에 CONNECT 요청이 닿기까지 기다리는 단계. */
+    TIERED_HELPERS_ASKED: Record<string, never>;
+    /** 기대한 실행의 거절을 받기까지. */
+    TIERED_HELPERS_RUN_REFUSED: Record<string, never>;
+    /** 실행이 본문 몰래 거절했다는 신호를 기다리는 단계. */
+    TIERED_HELPERS_RUN_THROWN: Record<string, never>;
+  }
+}
+
+// 소켓 폴더는 바깥 소유자가 얻는다: 시험 대상 소유자의 정리가 실패해도 바깥 정리가 지운다.
+const outer = testFolders({ tier: "process" });
+
+/** 시험 대상 소유자: 실제 시계면 실제 일의 정상 길을, 주입 시계면 시한 code를 본다. */
+const opened = (clock: Parameters<typeof tieredRoundsOn>[0]) =>
+  testedRoundsOn(outer, clock, "process");
+
+const stageTimeout = (stage: StageCode) =>
+  failureOf(StageTimeout, { budget: "stage", stage, ms: stageTierMs.step });
+
+const socketPath = async () =>
+  process.platform === "win32"
+    ? `\\\\.\\pipe\\tiered-helpers-${randomUUID()}`
+    : path.join(
+        await outer.within(outer.make("tiered-"), "TIERED_HELPERS_FOLDER"),
+        "s.sock"
+      );
+
+it("listens through a tiered owner and closes the server at the owner's cleanup", async () => {
+  const rounds = opened(realMonotonicClock);
+  const server = await acquireListener(
+    rounds.owner,
+    () => net.createServer(),
+    { port: 0, host: "127.0.0.1" },
+    "a tiered server"
+  );
+  expect(server.listening).toBe(true);
+  await rounds.finish("passed");
+  expect(server.listening).toBe(false);
+});
+
+class DeferredListen extends net.Server {
+  override listen() {
+    return this;
+  }
+  start(options: net.ListenOptions) {
+    super.listen(options);
+  }
+}
+
+it("fails a tiered listen that does not start with its stage code", async () => {
+  const clock = manualClock();
+  const rounds = opened(clock);
+  // 듣기를 미뤄 두었다가, 시한을 본 뒤 실제로 듣게 해 정리가 닫을 서버를 남긴다.
+  const server = new DeferredListen();
+  const listening = acquireListener(
+    rounds.owner,
+    () => server,
+    { port: 0, host: "127.0.0.1" },
+    "a server that does not listen"
+  );
+  clock.advance(stageTierMs.step);
+  await expect(listening).rejects.toEqual(stageTimeout("LISTEN"));
+  server.start({ port: 0, host: "127.0.0.1" });
+  await rounds.finish("failed");
+  expect(server.listening).toBe(false);
+});
+
+it("waits for a tiered closable to close in its release with its stage code", async () => {
+  const clock = manualClock();
+  const rounds = opened(clock);
+  const destroyed: string[] = [];
+  const released = outer.signal();
+  const stuck = Object.assign(new EventEmitter(), {
+    destroy: () => {
+      destroyed.push("destroyed");
+      released.fire();
+    },
+  });
+  acquireClosable(rounds.owner, () => stuck, "a resource that never closes");
+  const cleaning = awaitedLater(rounds.finish("passed"));
+  await outer.wait(released.arrived, "TIERED_HELPERS_RELEASED");
+  clock.advance(stageTierMs.step);
+  await expect(cleaning).rejects.toBeDefined();
+  expect({ destroyed, failures: rounds.ended().failures }).toEqual({
+    destroyed: ["destroyed"],
+    failures: [
+      failureOf(StageTimeout, {
+        budget: "stage",
+        stage: "RELEASE",
+        waiting: [{ code: "CLOSABLE_CLOSE" }],
+      }),
+    ],
+  });
+});
+
+it("cancels a tiered run at the owner's cleanup and confirms its end", async () => {
+  const rounds = opened(realMonotonicClock);
+  const ended: string[] = [];
+  const run = acquireRun(
+    rounds.owner,
+    (signal) =>
+      new Promise<string>((resolve) =>
+        signal.addEventListener("abort", () => {
+          ended.push("the run");
+          resolve("cancelled");
+        })
+      ),
+    "a run until cancelled",
+    { endMs: stageTierMs.step }
+  );
+  const [cancelled] = await Promise.all([run, rounds.finish("passed")]);
+  expect({ cancelled, ended }).toEqual({
+    cancelled: "cancelled",
+    ended: ["the run"],
+  });
+});
+
+it("fails the cleanup of a tiered run whose failure no step took", async () => {
+  const rounds = opened(realMonotonicClock);
+  const failure = new Error("the run failed");
+  const failed = acquireRun(
+    rounds.owner,
+    async () => {
+      throw failure;
+    },
+    "a failing run",
+    { endMs: stageTierMs.step }
+  );
+  await Promise.allSettled([failed]);
+  await expect(rounds.finish("passed")).rejects.toBeDefined();
+  expect(rounds.ended().failures).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: {
+        code: "END_UNCONFIRMED",
+        what: "a failing run",
+        after: "start",
+      },
+      cause: failureOf(AggregateError, {
+        errors: [
+          sameAs(failure),
+          failureOf(TestAcquireFailure, {
+            detail: { code: "RUN_NO_END_STEP", what: "a failing run" },
+          }),
+        ],
+      }),
+    }),
+  ]);
+});
+
+it("runs a program tree through a tiered owner and returns what it printed", async () => {
+  const rounds = opened(realMonotonicClock);
+  const run = await ownedTreeRun(
+    rounds.owner,
+    {
+      command: [process.execPath],
+      args: ["-e", 'process.stdout.write("tiered")'],
+      cwd: process.cwd(),
+      env: process.env,
+      limitMs: stageTierMs.step,
+    },
+    "a printing tree"
+  );
+  expect(run).toMatchObject({ code: 0, stdout: "tiered" });
+  await rounds.finish("passed");
+});
+
+it("fails a tiered tree run that does not end with its stage code and stops it at the cleanup", async () => {
+  const clock = manualClock();
+  const rounds = opened(clock);
+  const running = ownedTreeRun(
+    rounds.owner,
+    {
+      command: [process.execPath],
+      args: ["-e", "setInterval(() => {}, 1000)"],
+      cwd: process.cwd(),
+      env: process.env,
+      limitMs: 10 * stageTierMs.step,
+    },
+    "a tree that keeps running"
+  );
+  clock.advance(stageTierMs.step);
+  await expect(running).rejects.toEqual(stageTimeout("TREE_RUN_END"));
+  await rounds.finish("failed");
+});
+
+it("connects through a tiered owner and fails an unanswered CONNECT with its stage code", async () => {
+  const at = await socketPath();
+  const clock = manualClock();
+  const rounds = opened(clock);
+  const asked = outer.signal();
+  // CONNECT로 넘어간 소켓은 서버가 더 세지 않아, 서버 닫기 전에 놓기가 끊는다.
+  const tunnels = new Set<net.Socket>();
+  const server = await outer.within(
+    outer.acquire(
+      async () => {
+        const created = http.createServer();
+        created.on("connect", (_request, socket: net.Socket) => {
+          tunnels.add(socket);
+          asked.fire();
+        });
+        created.listen(at);
+        await once(created, "listening");
+        return created;
+      },
+      (created, deadline) => {
+        for (const tunnel of tunnels) tunnel.destroy();
+        return deadline.within(
+          new Promise<void>((resolve) => created.close(() => resolve())),
+          "CLOSABLE_CLOSE"
+        );
+      },
+      "a CONNECT server that never answers"
+    ),
+    "TIERED_HELPERS_SERVER"
+  );
+  expect(server.listening).toBe(true);
+  const answer = awaitedLater(
+    ownedConnect(rounds.owner, at, "example.com:443")
+  );
+  await outer.wait(asked.arrived, "TIERED_HELPERS_ASKED");
+  clock.advance(stageTierMs.step);
+  await expect(answer).rejects.toEqual(stageTimeout("CONNECT_ANSWER"));
+  await rounds.finish("failed");
+});
+
+it("waits for a tiered lifeline to connect and close, and fails one that never connects with its stage code", async () => {
+  const clock = manualClock();
+  const rounds = opened(clock);
+  const lifelines = await acquireLifelines(rounds.owner);
+  const child = rounds.owner.ownChild(() =>
+    spawn(process.execPath, ["-e", lifelines.hold("a held program")], {
+      stdio: "ignore",
+    })
+  );
+  await lifelines.connected("a held program");
+  expect(lifelines.open("a held program")).toBe(true);
+  child.kill();
+  await lifelines.closed("a held program");
+  const never = lifelines.connected("a program never started");
+  clock.advance(stageTierMs.step);
+  await expect(never).rejects.toEqual(stageTimeout("LIFELINE_CONNECT"));
+  await rounds.finish("failed");
+});
+
+it("ends a holder's program at a tiered owner's cleanup", async () => {
+  const rounds = opened(realMonotonicClock);
+  const lifelines = await acquireLifelines(rounds.owner);
+  const folder = await outer.within(
+    outer.make("tiered-holder-"),
+    "TIERED_HELPERS_FOLDER"
+  );
+  const holder = lifelineHolder(
+    lifelines,
+    "a holder",
+    path.join(folder, "pid"),
+    "setInterval(() => {}, 1000);"
+  );
+  const child = outer.ownChild(() =>
+    spawn(process.execPath, ["-e", holder.code], { stdio: "ignore" })
+  );
+  const exited = outer.observe(child, "exit");
+  rounds.owner.own(holder.end, "the holder's program");
+  await rounds.finish("passed");
+  await outer.wait(exited, "TIERED_HELPERS_EXIT");
+  expect(child.pid !== undefined && processAlive(child.pid)).toBe(false);
+});
+
+it("arms a call with a tiered owner and releases what it acquired with that owner's staged release", async () => {
+  const rounds = opened(realMonotonicClock);
+  const calls = callArming<{ name: string }, TieredArmingOwner>();
+  const released: string[] = [];
+  const acquired = calls.run(
+    { name: "armed" },
+    () =>
+      calls.acquire(
+        (arming) => arming.name,
+        async (name, deadline) => {
+          await deadline.within(Promise.resolve(), "CLOSABLE_CLOSE");
+          released.push(name);
+        },
+        "an armed acquisition"
+      ),
+    rounds.owner
+  );
+  await rounds.finish("passed");
+  expect({ acquired, released }).toEqual({
+    acquired: "armed",
+    released: ["armed"],
+  });
+});
+
+it("restores a spy at a tiered owner's cleanup", async () => {
+  const rounds = opened(realMonotonicClock);
+  const target = { read: () => "real" };
+  ownedSpy(rounds.owner, () =>
+    vi.spyOn(target, "read").mockReturnValue("spied")
+  );
+  expect(target.read()).toBe("spied");
+  await rounds.finish("passed");
+  expect(target.read()).toBe("real");
+});
+
+// 아래는 두 얼굴이 함께 쓰는 분기를 티어 얼굴로 본다: 옛 얼굴의 시험은 그 입구와 함께 지운다.
+class CountedClose extends net.Server {
+  closes = 0;
+  override close(callback?: (error?: Error) => void) {
+    this.closes++;
+    return super.close(callback);
+  }
+}
+
+it("rejects a tiered listen with the listen failure, releases nothing for it, and reports it at the cleanup", async () => {
+  const rounds = opened(realMonotonicClock);
+  const held = await acquireListener(
+    outer,
+    () => net.createServer(),
+    { port: 0, host: "127.0.0.1" },
+    "the port holder"
+  );
+  const { port } = held.address() as net.AddressInfo;
+  const second = new CountedClose();
+  await expect(
+    acquireListener(
+      rounds.owner,
+      () => second,
+      { port, host: "127.0.0.1" },
+      "the second listener"
+    )
+  ).rejects.toMatchObject({ code: "EADDRINUSE" });
+  // 도움이 안에서 기다려 돌려준 거절은 본문이 받아도 정리가 원인과 함께 다시 알린다(소유자는 본문이 받았는지 알 수 없다).
+  await expect(rounds.finish("passed")).rejects.toBeDefined();
+  expect(rounds.ended().failures).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "the second listener" },
+      cause: expect.objectContaining({ code: "EADDRINUSE" }),
+    }),
+  ]);
+  expect(second.closes).toBe(0);
+});
+
+it("opens no tiered connection once its owner's cleanup ended", async () => {
+  const rounds = opened(realMonotonicClock);
+  const connect = ownedSpy(outer, () => vi.spyOn(net, "connect"));
+  await rounds.finish("passed");
+  await expect(
+    ownedConnect(rounds.owner, "egress.sock", "example.com:443")
+  ).rejects.toEqual(failureOf(TestResourceFailure, { code: "CLOSED" }));
+  expect(connect).not.toHaveBeenCalled();
+});
+
+describe("a tiered run with a step that confirms its end", () => {
+  const failure = new Error("the run could not confirm its end");
+  /** 취소될 때까지 끝나지 않고, 취소된 뒤 끝을 확인하지 못했다고 거절하는 실행(트리를 끄지 못한 트리 실행과 같다). */
+  const unconfirmedWhenCancelled = (signal: AbortSignal) =>
+    new Promise<never>((_, reject) =>
+      signal.addEventListener("abort", () => reject(failure), { once: true })
+    );
+  const unconfirmedRun = (judged: "RUN_FAILURE_UNTAKEN") =>
+    failureOf(TestResourceFailure, {
+      detail: { code: "END_UNCONFIRMED", what: "the run", after: "start" },
+      cause: failureOf(AggregateError, {
+        errors: [
+          sameAs(failure),
+          failureOf(TestAcquireFailure, {
+            detail: { code: judged, what: "the run" },
+          }),
+        ],
+      }),
+    });
+
+  it("lets that step confirm the end of a run whose failure the test took, and passes the cleanup", async () => {
+    const rounds = opened(realMonotonicClock);
+    const confirmed: string[] = [];
+    const run = acquireRun(
+      rounds.owner,
+      async () => {
+        throw failure;
+      },
+      "the run",
+      {
+        endMs: stageTierMs.step,
+        endConfirmedBy: async () => {
+          confirmed.push("the holder confirmed the end");
+        },
+      }
+    );
+    expect(
+      await rounds.owner.rejection(run, "TIERED_HELPERS_RUN_REFUSED")
+    ).toBe(failure);
+    await rounds.finish("passed");
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
+  });
+
+  it("reports the failure of a run the test did not take, though that step confirmed its end", async () => {
+    const rounds = opened(realMonotonicClock);
+    const confirmed: string[] = [];
+    const run = awaitedLater(
+      acquireRun(rounds.owner, unconfirmedWhenCancelled, "the run", {
+        endMs: stageTierMs.step,
+        endConfirmedBy: async () => {
+          confirmed.push("the holder confirmed the end");
+        },
+      })
+    );
+    await expect(rounds.finish("passed")).rejects.toBeDefined();
+    expect(rounds.ended().failures).toEqual([
+      unconfirmedRun("RUN_FAILURE_UNTAKEN"),
+    ]);
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
+    await expect(run).rejects.toBe(failure);
+  });
+
+  // 소유자가 열린 동안 거절했다고 본문이 그 거절을 받은 것은 아니다: 소유자의 `rejection`으로 받지 않은 거절은 정리가 알린다.
+  it("reports the failure of a run the test did not take, though it failed while its owner was open", async () => {
+    const rounds = opened(realMonotonicClock);
+    const confirmed: string[] = [];
+    const thrown = outer.signal();
+    const run = awaitedLater(
+      acquireRun(
+        rounds.owner,
+        async () => {
+          thrown.fire();
+          throw failure;
+        },
+        "the run",
+        {
+          endMs: stageTierMs.step,
+          endConfirmedBy: async () => {
+            confirmed.push("the holder confirmed the end");
+          },
+        }
+      )
+    );
+    await outer.wait(thrown.arrived, "TIERED_HELPERS_RUN_THROWN");
+    await expect(rounds.finish("passed")).rejects.toBeDefined();
+    expect(rounds.ended().failures).toEqual([
+      unconfirmedRun("RUN_FAILURE_UNTAKEN"),
+    ]);
+    expect(confirmed).toEqual(["the holder confirmed the end"]);
+    await expect(run).rejects.toBe(failure);
+  });
+
+  it("fails the cleanup with that step's failure when it cannot confirm the end", async () => {
+    const rounds = opened(realMonotonicClock);
+    const unended = new Error("the holder's program did not end");
+    const run = acquireRun(
+      rounds.owner,
+      async () => {
+        throw failure;
+      },
+      "the run",
+      {
+        endMs: stageTierMs.step,
+        endConfirmedBy: async () => {
+          throw unended;
+        },
+      }
+    );
+    expect(
+      await rounds.owner.rejection(run, "TIERED_HELPERS_RUN_REFUSED")
+    ).toBe(failure);
+    // 정리의 실패는 그 단계의 실패 하나다: 시험이 받은 실행의 거절은 그 단계가 끝을 정하므로 따로 알리지 않는다.
+    await expect(rounds.finish("passed")).rejects.toBeDefined();
+    expect(rounds.ended().failures).toEqual([sameAs(unended)]);
+  });
+});
+
+describe("a tiered tree run that did not end as it should", () => {
+  /** 이 시험들이 실행에 주는 상한(멈춘 프로그램은 이 상한에 끈다). */
+  const runLimitMs = 2_000;
+  /** 출력 상한 시험이 주는 출력 상한(프로그램은 이보다 많이 쓴다). */
+  const smallOutputBytes = 1_024;
+  /** 실행을 끝까지 기다리는 상한: 실행의 상한과 그 뒤 끝의 제품 상한에 티어 모듈의 여유를 더한다. */
+  const runCapMs = runLimitMs + treeRunEndMs + outerMarginMs;
+  const launch = (
+    script: string
+  ): Omit<TreeLaunch, "stdio"> & { limitMs: number } => ({
+    command: [process.execPath, "-e", script],
+    args: [],
+    cwd: process.cwd(),
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    limitMs: runLimitMs,
+  });
+
+  it("fails with the reason when the program could not start", async () => {
+    const rounds = opened(realMonotonicClock);
+    const failure = await ownedTreeRun(
+      rounds.owner,
+      {
+        ...launch(""),
+        command: [path.join(process.cwd(), "no-such-program")],
+      },
+      "the tool run",
+      { cap: runCapMs }
+    ).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    // 까닭은 시작의 실패(원인)가 낸 글이다.
+    const cause = failure instanceof Error ? failure.cause : undefined;
+    expect(failure).toEqual(
+      failureOf(TreeRunFailure, {
+        detail: {
+          code: "NOT_STARTED",
+          what: "the tool run",
+          reason: cause instanceof Error ? cause.message : "",
+        },
+        cause: expect.objectContaining({ code: "ENOENT" }),
+      })
+    );
+    await rounds.finish("passed");
+  });
+
+  it("fails with the reason when the run reached its limit and was stopped", async () => {
+    const rounds = opened(realMonotonicClock);
+    await expect(
+      ownedTreeRun(
+        rounds.owner,
+        launch('process.stderr.write("stuck"); setInterval(() => {}, 1_000);'),
+        "the tool run",
+        { cap: runCapMs }
+      )
+    ).rejects.toEqual(
+      failureOf(TreeRunFailure, {
+        detail: {
+          code: "STOPPED",
+          what: "the tool run",
+          stoppedBy: "limit",
+          stderr: "stuck",
+        },
+      })
+    );
+    await rounds.finish("passed");
+  });
+
+  it("fails with the reason when the output went over its limit and the run was stopped", async () => {
+    const rounds = opened(realMonotonicClock);
+    await expect(
+      ownedTreeRun(
+        rounds.owner,
+        {
+          ...launch(
+            `process.stdout.write("x".repeat(${2 * smallOutputBytes})); setInterval(() => {}, 1_000);`
+          ),
+          maxOutputBytes: smallOutputBytes,
+        },
+        "the tool run",
+        { cap: runCapMs }
+      )
+    ).rejects.toEqual(
+      failureOf(TreeRunFailure, {
+        detail: {
+          code: "STOPPED",
+          what: "the tool run",
+          stoppedBy: "output",
+          stderr: "",
+        },
+      })
+    );
+    await rounds.finish("passed");
+  });
+});

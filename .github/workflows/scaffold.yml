@@ -173,9 +173,15 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 73
+    timeout-minutes: 85
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
+      BABOJUBOT_REQUIRE_DOCKER: "1"
+      BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
+      BABOJUBOT_REQUIRE_SYSTEMD_SCOPE: "1"
+      BABOJUBOT_REQUIRE_NO_LINK_DIR: "1"
+      BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
+      BABOJUBOT_REQUIRE_FILE_LINKS: "1"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -202,19 +208,15 @@ jobs:
           sudo mount -o "loop,uid=$(id -u),gid=$(id -g),umask=077" "$img" "$dir"
           [ "$(findmnt -n -o FSTYPE -T "$dir")" = vfat ] || { echo "::error::$dir is not on vfat"; exit 1; }
           echo "BABOJUBOT_TEST_NO_LINK_DIR=$dir" >> "$GITHUB_ENV"
+      - name: Run process tests
+        timeout-minutes: 12
+        run: pnpm --filter @babojubot/process run test
       - name: Run runtime tests
         # 보고 없이 끊는 시한이라 가장 긴 길(container.docker.test.ts)을 덮는다: 파일 준비 러너 시한 675 s + 가장 긴 시험
         # "shows an attempt's own file over the organization folder's file only inside that attempt's container"의
         # 러너 시한과 그 소유자의 정리 1098 s + 파일 소유자의 놓기 1762 s + 평소 300 s + vitest 정리 10 s = 3845 s → 65분.
         timeout-minutes: 65
-        env:
-          BABOJUBOT_REQUIRE_DOCKER: "1"
-          BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
-          BABOJUBOT_REQUIRE_SYSTEMD_SCOPE: "1"
-          BABOJUBOT_REQUIRE_NO_LINK_DIR: "1"
-          BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
-          BABOJUBOT_REQUIRE_FILE_LINKS: "1"
-        run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run test
+        run: pnpm --filter @babojubot/files --filter @babojubot/runtime run test
       - name: Check test counts
         if: ${{ !cancelled() }}
         run: node scripts/check-test-reports.mjs --expect process,process-alone,files,runtime,runtime-alone
@@ -411,9 +413,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
-    timeout-minutes: 106
+    timeout-minutes: 119
+    # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
+      BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
+      BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
+      BABOJUBOT_REQUIRE_FILE_LINKS: "1"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -433,15 +439,14 @@ jobs:
       - name: Check CI gate portability
         run: node scripts/run-node-tests.mjs ci-gate
       - run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run typecheck
-      # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
+      - name: Run process tests
+        timeout-minutes: 13
+        run: pnpm --filter @babojubot/process run test
       # 단계 시한: 가장 긴 길 packages/runtime/src/providers/container.test.ts "keeps one $name login while links become
       # impossible and possible again …"의 러너 시한 2435 s + 그 소유자의 정리 310 s + 평소 360 s + vitest 정리 10 s = 3115 s → 52분.
-      - timeout-minutes: 52
-        env:
-          BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
-          BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
-          BABOJUBOT_REQUIRE_FILE_LINKS: "1"
-        run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime test
+      - name: Run files and runtime tests
+        timeout-minutes: 52
+        run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
       # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
       # 140 s + 평소(main 최근 3회 최대 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
       - if: needs.changes.outputs.files != 'true'
@@ -465,9 +470,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 106
+    timeout-minutes: 118
+    # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
+      BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
+      BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
+      BABOJUBOT_REQUIRE_FILE_LINKS: "1"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -487,15 +496,14 @@ jobs:
       - name: Check CI gate portability
         run: node scripts/run-node-tests.mjs ci-gate
       - run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run typecheck
-      # Windows는 POSIX pty·권한 비트가 없어 pty·권한 시험만 OS 이유로 건너뛴다. Windows CI 계정은 관리자라 파일 링크는 만들 수 있다.
+      - name: Run process tests
+        timeout-minutes: 12
+        run: pnpm --filter @babojubot/process run test
       # 단계 시한: 가장 긴 길 packages/runtime/src/providers/container.test.ts "keeps one $name login while links become
       # impossible and possible again …"의 러너 시한 2435 s + 그 소유자의 정리 310 s + 평소 360 s + vitest 정리 10 s = 3115 s → 52분.
-      - timeout-minutes: 52
-        env:
-          BABOJUBOT_REQUIRE_PYTHON_PTY: "1"
-          BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
-          BABOJUBOT_REQUIRE_FILE_LINKS: "1"
-        run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime test
+      - name: Run files and runtime tests
+        timeout-minutes: 52
+        run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
       # 단계 시한: files 설정의 가장 긴 러너 시한(workspace-race 바깥 비교 단위, `raceTestMs(54)`) 505 s + 그 시험 소유자의 정리
       # 140 s + 평소(main 최근 3회 최대 167 s) + teardown(vitest 기본값 10 s) = 822 s → 14분.
       - if: needs.changes.outputs.files != 'true'

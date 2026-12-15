@@ -7,8 +7,19 @@ import {
   originOf,
   propertyName,
   targetOf,
+  variableIn,
 } from "./eslint-imports.mjs";
 import { repositoryOption, workHistoryIn } from "./comment-judgment.ts";
+
+/** 형으로 판정하는 규칙이 형 정보 없이 불렸다: 판정하지 않고 통과시키지 않고 lint를 멈춘다. */
+export class NeedsTypeInformation extends Error {
+  /** @param {string} rule */
+  constructor(rule) {
+    super(`${rule} needs type information (parserOptions.projectService)`);
+    this.name = "NeedsTypeInformation";
+    this.rule = rule;
+  }
+}
 
 const comesFrom = (sourceCode, node, ...names) =>
   names.includes(originName(sourceCode, node));
@@ -537,9 +548,7 @@ const noPageWideLocator = {
   create(context) {
     const services = context.sourceCode.parserServices;
     if (!services?.program)
-      throw new Error(
-        "tests/no-page-wide-locator needs type information (parserOptions.projectService)"
-      );
+      throw new NeedsTypeInformation("tests/no-page-wide-locator");
     const isPage = (node) =>
       services.getTypeAtLocation(node).getSymbol()?.getName() === "Page";
     return {
@@ -687,9 +696,7 @@ const noOneShotUiRead = {
     const { sourceCode } = context;
     const services = sourceCode.parserServices;
     if (!services?.program)
-      throw new Error(
-        "tests/no-one-shot-ui-read needs type information (parserOptions.projectService)"
-      );
+      throw new NeedsTypeInformation("tests/no-one-shot-ui-read");
     const typeName = (node) =>
       services.getTypeAtLocation(node).getSymbol()?.getName();
 
@@ -2556,12 +2563,8 @@ function returnedAsIs(identifier, sourceCode) {
   });
 }
 
-/**
- * `behavior`는 글자 그대로 "wait"·"default"로 적거나 적지 않은 객체만 받는다. 타입 정보가 없으면(디스크에 없는 lint 시험 자리)
- * 보지 않는다.
- */
+/** `behavior`는 글자 그대로 "wait"·"default"로 적거나 적지 않은 객체만 받는다. */
 function dropsHandlerErrors(call, services) {
-  if (!services?.program) return false;
   const checker = services.program.getTypeChecker();
   const node = services.esTreeNodeToTSNodeMap.get(call);
   const signature = checker.getResolvedSignature(node);
@@ -2591,6 +2594,35 @@ function dropsHandlerErrors(call, services) {
 }
 
 /** 타입 정보 규칙 `no-floating-promises`는 `.catch(…)`가 붙은 Promise를 처리한 것으로 보므로 이 모양이 그 검사를 비켜 간다. */
+const noDroppedHandlerErrors = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow a Playwright call in tests that drops the errors of the handlers it takes off",
+      // Playwright 메서드인지는 타입으로 본다.
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      handlerErrorsDropped:
+        'Playwright가 떼어 낸 처리기의 오류를 버리게 합니다(`behavior: "ignoreErrors"`이거나 판정할 수 없는 옵션 값). 처리기가 실패해도 시험이 보지 못하고, 진행 중인 처리기의 끝도 확인하지 않습니다. 처리기마다 그 일의 결과(Promise)를 시험의 소유자가 받아 두고, 붙잡은 응답을 푼 뒤 `unrouteAll({ behavior: "wait" })`로 처리기가 끝나기를 상한 안에서 기다려 그 결과를 확인하세요. 옵션 값은 글자 그대로 "wait"·"default"로 적습니다.',
+    },
+  },
+  create(context) {
+    const services = context.sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-dropped-handler-errors");
+    return {
+      CallExpression(node) {
+        if (dropsHandlerErrors(node, services))
+          context.report({ node, messageId: "handlerErrorsDropped" });
+      },
+    };
+  },
+};
+
 const noDroppedRejection = {
   meta: {
     /** @type {"problem"} */
@@ -2598,13 +2630,9 @@ const noDroppedRejection = {
     docs: {
       description:
         "disallow a rejection handler in tests that ends normally without looking at the error it got",
-      // Playwright 메서드인지는 타입으로 본다. 타입 정보가 없으면 그 판정만 하지 않는다.
-      requiresTypeChecking: true,
     },
     schema: [],
     messages: {
-      handlerErrorsDropped:
-        'Playwright가 떼어 낸 처리기의 오류를 버리게 합니다(`behavior: "ignoreErrors"`이거나 판정할 수 없는 옵션 값). 처리기가 실패해도 시험이 보지 못하고, 진행 중인 처리기의 끝도 확인하지 않습니다. 처리기마다 그 일의 결과(Promise)를 시험의 소유자가 받아 두고, 붙잡은 응답을 푼 뒤 `unrouteAll({ behavior: "wait" })`로 처리기가 끝나기를 상한 안에서 기다려 그 결과를 확인하세요. 옵션 값은 글자 그대로 "wait"·"default"로 적습니다.',
       oneBranch:
         '다시 던지는 거절 처리기의 모양을 판정할 수 없습니다. 던지지 않는 길이 받은 오류의 종류를 확인한 길인지 알 수 없어, 그 밖의 거절을 조용히 이행으로 바꿀 수 있습니다. 아는 모양으로 쓰세요: 받은 오류를 그 자리에서 종류(instanceof·판정 호출·code·name)로 확인한 맨 위 if에서만 return하고 마지막 문에서 다시 던지거나(`if (hasErrorCode("ENOENT")(error)) return; throw error;`), 첫 문에서 그 확인의 부정으로 다시 던지세요(`if (!hasErrorCode("ENOENT")(error)) throw error;`).',
       dropped:
@@ -2615,8 +2643,6 @@ const noDroppedRejection = {
     const { sourceCode } = context;
     return {
       CallExpression(node) {
-        if (dropsHandlerErrors(node, sourceCode.parserServices))
-          return context.report({ node, messageId: "handlerErrorsDropped" });
         const method = methodOf(node);
         const handler = handlerFunction(
           method === "catch"
@@ -3373,9 +3399,7 @@ const noUnmarkedLaterAwait = {
     const { sourceCode } = context;
     const services = sourceCode.parserServices;
     if (!services?.program)
-      throw new Error(
-        "tests/no-unmarked-later-await needs type information (parserOptions.projectService)"
-      );
+      throw new NeedsTypeInformation("tests/no-unmarked-later-await");
     const promiseLike = (node) =>
       thenable(
         services.program.getTypeChecker(),
@@ -4611,6 +4635,269 @@ const hoistedStateAtCall = {
   },
 };
 
+/** 선언에 옛 입구 표시(`@untiered`)가 있는지. 객체 리터럴의 형은 그것을 담은 변수 선언의 표시를 본다. */
+function untieredMarked(declaration) {
+  if (!declaration) return false;
+  const marked = (node) =>
+    ts.getJSDocTags(node).some((tag) => tag.tagName.text === "untiered");
+  if (marked(declaration)) return true;
+  return (
+    ts.isObjectLiteralExpression(declaration) &&
+    ts.isVariableDeclaration(declaration.parent) &&
+    marked(declaration.parent)
+  );
+}
+
+/** 이름이 그 자리에서 만드는 것(변수·매개변수·구조 분해)인지. 그 값의 형이 옛 형이면 옛 입구를 쓴 것이다. */
+function bindsValue(node) {
+  const parent = node.parent;
+  switch (parent?.type) {
+    case "VariableDeclarator":
+      return parent.id === node;
+    case "Property":
+      return parent.value === node && parent.parent.type === "ObjectPattern";
+    case "ArrayPattern":
+    case "RestElement":
+      return true;
+    case "AssignmentPattern":
+      return parent.left === node;
+    default:
+      return (
+        "params" in parent &&
+        Array.isArray(parent.params) &&
+        parent.params.includes(node)
+      );
+  }
+}
+
+/** 부른 자리의 이름은 부른 서명이 판정한다(overload는 고른 서명의 표시만 본다). */
+const isCallee = (node) => {
+  const target =
+    node.parent?.type === "MemberExpression" && node.parent.property === node
+      ? node.parent
+      : node;
+  return (
+    (target.parent?.type === "CallExpression" ||
+      target.parent?.type === "NewExpression") &&
+    target.parent.callee === target
+  );
+};
+
+const propertyDefiners = new Set([
+  "global:Object.assign",
+  "global:Object.defineProperties",
+  "global:Object.defineProperty",
+  "global:Object.setPrototypeOf",
+  "global:Reflect.defineProperty",
+  "global:Reflect.set",
+  "global:Reflect.setPrototypeOf",
+]);
+
+const noMonkeyPatch = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow a test that changes a shared object's property or a real object's method instead of handing a double in",
+      // 대입한 멤버가 메서드인지는 타입으로 본다.
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      shared:
+        "전역이나 가져온 값(모듈, 그 클래스·프로토타입, 그 멤버)의 속성을 바꿉니다. 같은 객체를 다른 시험과 제품 코드가 함께 보아, 복구가 빠지거나 늦으면 시험끼리 결과가 바뀝니다. 제품이 그 값을 읽는 곳에 인자나 선택 값으로 이음매를 두고 시험은 그 이음매로 값을 주세요. 모듈 경계의 대역은 `vi.mock`과 `callArming`으로 그 호출에만 겁니다.",
+      method:
+        "실제 객체의 메서드를 대입이나 속성 정의로 바꿉니다. 그 객체를 받은 제품 코드가 바뀐 메서드를 부르는지 시험이 보장하지 못하고, 객체의 다른 메서드가 원래 메서드에 기대면 결과가 어긋납니다. 바뀐 동작이 필요한 면만 가진 대역 객체를 호출 경계에 넘기거나, 하위 클래스로 그 메서드를 다시 정의하세요.",
+      spy: "모듈 객체나 이 파일의 객체 리터럴이 아닌 값에 spy를 겁니다. 전역·가져온 클래스·받은 객체의 메서드를 그 자리에서 바꾸는 것이라 다른 시험과 제품이 같은 객체를 봅니다. 모듈 경계에서 보거나 바꾸려면 그 모듈 객체에 걸고, 그 밖의 값은 대역을 호출 경계에 넘기세요.",
+    },
+  },
+  create(context) {
+    const services = context.sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-monkey-patch");
+    const checker = services.program.getTypeChecker();
+    const { sourceCode } = context;
+    const originAt = (node) => originOf(sourceCode.getScope(node), node);
+    // 호출 결과가 아닌 전역·가져온 값은 다른 시험과 제품이 함께 보는 객체다.
+    const shared = (node) => {
+      const origin = originAt(node);
+      return (
+        origin !== undefined && !origin.path.some((name) => name.endsWith("()"))
+      );
+    };
+    const isMethod = (member) => {
+      const symbol = checker.getSymbolAtLocation(
+        services.esTreeNodeToTSNodeMap.get(member.property)
+      );
+      return (
+        symbol !== undefined && (symbol.flags & ts.SymbolFlags.Method) !== 0
+      );
+    };
+    const moduleObject = (node) => {
+      const origin = originAt(node);
+      return origin?.module !== undefined && origin.path.length === 0;
+    };
+    const localLiteral = (node) => {
+      if (node.type !== "Identifier") return false;
+      const defs = variableIn(sourceCode.getScope(node), node.name)?.defs ?? [];
+      return (
+        defs.length === 1 &&
+        defs[0].type === "Variable" &&
+        defs[0].parent.kind === "const" &&
+        defs[0].node.init?.type === "ObjectExpression"
+      );
+    };
+    const hasMethod = (target, name) => {
+      const type = checker.getTypeAtLocation(
+        services.esTreeNodeToTSNodeMap.get(target)
+      );
+      const property = type.getProperty(name);
+      return (
+        property !== undefined && (property.flags & ts.SymbolFlags.Method) !== 0
+      );
+    };
+    const literalKeys = (object) =>
+      object?.type === "ObjectExpression"
+        ? object.properties.flatMap((property) => {
+            if (property.type !== "Property") return [];
+            const name = keyName(property);
+            return name === undefined ? [] : [name];
+          })
+        : [];
+    // 정의하는 함수가 이름을 글자로 받은 속성: 그 이름이 대상 형의 메서드면 실제 객체의 메서드를 바꾸는 것이다.
+    const definedNames = (callee, [, ...rest]) => {
+      if (callee.endsWith(".defineProperty"))
+        return rest[0]?.type === "Literal" && typeof rest[0].value === "string"
+          ? [rest[0].value]
+          : [];
+      if (callee.endsWith(".defineProperties")) return literalKeys(rest[0]);
+      if (callee === "global:Object.assign") return rest.flatMap(literalKeys);
+      return [];
+    };
+    return {
+      AssignmentExpression(node) {
+        const { left } = node;
+        if (left.type !== "MemberExpression") return;
+        if (shared(left.object)) context.report({ node, messageId: "shared" });
+        else if (isMethod(left)) context.report({ node, messageId: "method" });
+      },
+      UnaryExpression(node) {
+        if (
+          node.operator === "delete" &&
+          node.argument.type === "MemberExpression" &&
+          shared(node.argument.object)
+        )
+          context.report({ node, messageId: "shared" });
+      },
+      CallExpression(node) {
+        const callee = originName(sourceCode, node.callee);
+        if (callee === undefined) return;
+        const [target] = node.arguments;
+        if (callee === "module:vitest:vi.stubGlobal")
+          context.report({ node, messageId: "shared" });
+        if (propertyDefiners.has(callee) && target && shared(target))
+          context.report({ node, messageId: "shared" });
+        else if (
+          propertyDefiners.has(callee) &&
+          target &&
+          definedNames(callee, node.arguments).some((name) =>
+            hasMethod(target, name)
+          )
+        )
+          context.report({ node, messageId: "method" });
+        if (
+          callee === "module:vitest:vi.spyOn" &&
+          !(target && (moduleObject(target) || localLiteral(target)))
+        )
+          context.report({ node, messageId: "spy" });
+      },
+    };
+  },
+};
+
+/**
+ * 티어 소유자로 옮긴 뒤 지울 옛 입구는 선언에 `@untiered`를 단다. 이름 목록 없이 그 표시로 부른 서명, 기호를 가리키는 모든 길(가져오기·별칭·다시
+ * 내보내기·namespace·대괄호), 옛 형으로 풀리는 값과 매개변수를 보고한다. 범위는 이행을 마친 패키지의 시험 파일이다.
+ */
+const noUntieredEntry = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow the untiered test entries in a package that moved to the tiered owner",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      call: "옛 입구를 부릅니다. 옮긴 패키지의 시험은 티어 입구(`testFolders({ tier })`, `owner.step`·`wait`·`within`, 도움의 티어 겹)를 씁니다. 옛 얼굴 자기 시험은 `*.untiered.*` 파일에 둡니다.",
+      reference:
+        "옛 입구 `{{name}}`를 가리킵니다. 옮긴 패키지의 시험은 티어 입구(`testFolders({ tier })`, `owner.step`·`wait`·`within`, 도움의 티어 겹)와 단계 tier 이름을 씁니다.",
+      typed:
+        "`{{name}}`의 형이 옛 입구(`ResourceOwner`·`Deadline` 같은 옛 형이나 옛 함수)로 풀립니다. 티어 소유자(`TieredOwner`)와 단계 기한(`StageDeadline`)을 씁니다.",
+    },
+  },
+  create(context) {
+    const services = context.sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-untiered-entry");
+    const checker = services.program.getTypeChecker();
+    const tsNode = (node) => services.esTreeNodeToTSNodeMap.get(node);
+    const target = (symbol) =>
+      symbol && symbol.flags & ts.SymbolFlags.Alias
+        ? checker.getAliasedSymbol(symbol)
+        : symbol;
+    const allMarked = (symbol) => {
+      const declarations = symbol?.declarations ?? [];
+      return declarations.length > 0 && declarations.every(untieredMarked);
+    };
+    const markedType = (type) =>
+      allMarked(type.aliasSymbol) || allMarked(type.getSymbol());
+    const named = (node) =>
+      node.type === "Identifier" ? node.name : String(node.value);
+    const judgeName = (node) => {
+      // 가져오기·내보내기의 두 이름(바깥 이름과 이 파일의 이름)은 같은 기호라 이 파일의 이름에서 한 번만 본다.
+      const { parent } = node;
+      if (
+        (parent?.type === "ImportSpecifier" ||
+          parent?.type === "ExportSpecifier") &&
+        parent.local !== node
+      )
+        return;
+      if (isCallee(node)) return;
+      const at = tsNode(node);
+      if (allMarked(target(checker.getSymbolAtLocation(at)))) {
+        context.report({
+          node,
+          messageId: "reference",
+          data: { name: named(node) },
+        });
+        return;
+      }
+      if (bindsValue(node) && markedType(checker.getTypeAtLocation(at)))
+        context.report({
+          node,
+          messageId: "typed",
+          data: { name: named(node) },
+        });
+    };
+    return {
+      "CallExpression, NewExpression"(node) {
+        const signature = checker.getResolvedSignature(tsNode(node));
+        if (untieredMarked(signature?.getDeclaration()))
+          context.report({ node, messageId: "call" });
+      },
+      Identifier: judgeName,
+      "MemberExpression[computed=true] > Literal.property": judgeName,
+      "VariableDeclarator > ObjectPattern.id"(node) {
+        if (markedType(checker.getTypeAtLocation(tsNode(node))))
+          context.report({ node, messageId: "typed", data: { name: "{…}" } });
+      },
+    };
+  },
+};
+
 const callContextModules = new Set(["async_hooks", "node:async_hooks"]);
 
 /** 문맥을 따로 만들면 무장을 잡는 때(불린 순간)와 문맥이 없거나 끝났을 때의 답(결함 없음)이 파일마다 달라진다. */
@@ -4643,10 +4930,12 @@ export default {
   meta: { name: "babojubot-tests" },
   rules: {
     "no-cleanup-in-finally": noCleanupInFinally,
+    "no-dropped-handler-errors": noDroppedHandlerErrors,
     "no-dropped-rejection": noDroppedRejection,
     "no-unawaited-later": noUnawaitedLater,
     "no-unmarked-later-await": noUnmarkedLaterAwait,
     "no-elapsed-time-assertion": noElapsedTimeAssertion,
+    "no-monkey-patch": noMonkeyPatch,
     "no-expected-failure": noExpectedFailure,
     "no-history-title": noHistoryTitle,
     "no-fixed-time-wait": noFixedTimeWait,
@@ -4660,5 +4949,6 @@ export default {
     "no-skipped-cleanup": noSkippedCleanup,
     "no-state-between-tests": noStateBetweenTests,
     "no-static-import-in-setup": noStaticImportInSetup,
+    "no-untiered-entry": noUntieredEntry,
   },
 };

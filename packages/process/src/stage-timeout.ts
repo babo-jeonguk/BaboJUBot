@@ -43,8 +43,16 @@ type TestBudget = {
   inProgress: readonly InProgress[];
 };
 
+/** 구조 필드가 없는 단계 code. 한 형으로 묶어야 code가 늘어도 상세의 합집합이 code 수만큼 커지지 않는다. */
+type BareCode = {
+  [C in StageCode]: StageCodes[C] extends Record<string, never> ? C : never;
+}[StageCode];
+type FieldedCode = Exclude<StageCode, BareCode>;
+
 export type StageTimeoutDetail =
-  { [C in StageCode]: StageBudget<C> }[StageCode] | TestBudget;
+  | StageBudget<BareCode>
+  | { [C in FieldedCode]: StageBudget<C> }[FieldedCode]
+  | TestBudget;
 
 const summaryOf = (detail: StageTimeoutDetail) =>
   detail.budget === "test"

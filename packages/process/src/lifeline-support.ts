@@ -2,9 +2,17 @@ import { EventEmitter, once } from "node:events";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
 import type { Acquire, AcquiredWithin } from "./acquire-types.ts";
+import {
+  registerArrivals,
+  tieredLifelines,
+  type LifelineArrivals,
+} from "./lifeline-arrivals.ts";
+import { isTieredCall } from "./owner-within.ts";
 import { acquireListener } from "./test-cleanup.ts";
+import type { TieredOwner } from "./tiered-owner-support.ts";
 import { within } from "./test-support.ts";
 
+/** @untiered */
 export const lifelineWaitMs = 10_000;
 
 const holder = fileURLToPath(
@@ -31,6 +39,7 @@ function watchLifelines(server: net.Server) {
           socket.once("close", () => {
             line.open = false;
             resolve();
+            arrivals.emit(`close:${name}`);
           })
         ),
       };
@@ -45,7 +54,23 @@ function watchLifelines(server: net.Server) {
     lines.has(name)
       ? Promise.resolve()
       : once(arrivals, `line:${name}`).then(() => undefined);
+  const arrived: LifelineArrivals = {
+    connected,
+    closed: (name) => connected(name).then(() => lines.get(name)!.closed),
+  };
+  // 사건을 기다리는 쪽(티어 감시의 관찰)에 이미 온 도착은 바로 알린다.
+  const whenConnected = (name: string, heard: () => void) => {
+    if (lines.has(name)) heard();
+    else arrivals.once(`line:${name}`, heard);
+  };
+  const whenClosed = (name: string, heard: () => void) =>
+    whenConnected(name, () => {
+      if (lines.get(name)?.open) arrivals.once(`close:${name}`, heard);
+      else heard();
+    });
   return (port: number) => ({
+    arrived,
+    when: { connected: whenConnected, closed: whenClosed },
     port,
     /** 같은 프로그램이 여럿 뜨면 이름에 자기 번호를 붙여 서로 구별한다. */
     module: holder,
@@ -56,11 +81,7 @@ function watchLifelines(server: net.Server) {
       within(connected(name), ms, `${name} did not connect`),
     /** 연결이 온 적이 없으면 그것부터 기다린다. */
     closed: async (name: string, ms = lifelineWaitMs) =>
-      within(
-        connected(name).then(() => lines.get(name)!.closed),
-        ms,
-        `${name} is still running`
-      ),
+      within(arrived.closed(name), ms, `${name} is still running`),
     /** 연결이 온 적이 없으면 던진다. */
     open: (name: string) => {
       const line = lines.get(name);
@@ -71,29 +92,88 @@ function watchLifelines(server: net.Server) {
   });
 }
 
+type UntieredLifelinesOwner = { acquire: Acquire; within: AcquiredWithin };
+type TieredLifelinesOwner = Pick<
+  TieredOwner,
+  "acquire" | "within" | "signal" | "wait"
+>;
+type LifelinesArgs =
+  | readonly [owner: UntieredLifelinesOwner, listening?: { listenMs?: number }]
+  | readonly [owner: TieredLifelinesOwner];
+
+/** @untiered */
 export async function acquireLifelines(
-  owner: {
-    acquire: Acquire;
-    within: AcquiredWithin;
-  },
-  listening?: Parameters<typeof acquireListener>[4]
-) {
+  owner: UntieredLifelinesOwner,
+  listening?: { listenMs?: number }
+): Promise<LifelineWatch & { server: net.Server }>;
+/** 티어 소유자: 본문의 연결·닫힘 기다림은 그 소유자의 관찰로 `LIFELINE_CONNECT`·`LIFELINE_CLOSE` 단계에서 기다린다. */
+export async function acquireLifelines(
+  owner: TieredLifelinesOwner
+): Promise<TieredLifelineWatch>;
+export async function acquireLifelines(...args: LifelinesArgs) {
   let watch!: ReturnType<typeof watchLifelines>;
-  const server = await acquireListener(
-    owner,
-    () => {
-      const created = net.createServer();
-      watch = watchLifelines(created);
-      return created;
-    },
-    { port: 0, host: "127.0.0.1" },
-    "the lifeline server",
-    listening
-  );
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("the lifeline server has no port");
-  return { ...watch(address.port), server };
+  const create = () => {
+    const created = net.createServer();
+    watch = watchLifelines(created);
+    return created;
+  };
+  const at = { port: 0, host: "127.0.0.1" };
+  const what = "the lifeline server";
+  const portOf = (server: net.Server) => {
+    const address = server.address();
+    if (address === null || typeof address === "string")
+      throw new Error("the lifeline server has no port");
+    return address.port;
+  };
+  if (isTieredCall(args)) {
+    const [owner] = args;
+    const server = await acquireListener(owner, create, at, what);
+    const { arrived, when, port, module, hold, open, names } = watch(
+      portOf(server)
+    );
+    // 본문의 기다림은 소유자의 관찰이다: 도착이 소유자의 신호를 울리고, 본문은 그 신호를 단계로 기다린다.
+    const awaited = (
+      heard: (name: string, fire: () => void) => void,
+      name: string,
+      stage: "LIFELINE_CONNECT" | "LIFELINE_CLOSE"
+    ) => {
+      const signal = owner.signal();
+      heard(name, signal.fire);
+      return owner.wait(signal.arrived, stage);
+    };
+    return registerArrivals(
+      {
+        port,
+        module,
+        hold,
+        open,
+        names,
+        server,
+        [tieredLifelines]: true as const,
+        connected: (name: string) =>
+          awaited(when.connected, name, "LIFELINE_CONNECT"),
+        closed: (name: string) => awaited(when.closed, name, "LIFELINE_CLOSE"),
+      },
+      arrived
+    );
+  }
+  const [owner, listening] = args;
+  const server = await acquireListener(owner, create, at, what, listening);
+  const { arrived: _arrived, when: _when, ...untiered } = watch(portOf(server));
+  return { ...untiered, server };
 }
 
-export type LifelineWatch = ReturnType<ReturnType<typeof watchLifelines>>;
+/** @untiered */
+export type LifelineWatch = Omit<
+  ReturnType<ReturnType<typeof watchLifelines>>,
+  "arrived" | "when"
+>;
+export type TieredLifelineWatch = Omit<
+  LifelineWatch,
+  "connected" | "closed"
+> & {
+  server: net.Server;
+  readonly [tieredLifelines]: true;
+  connected: (name: string) => Promise<void>;
+  closed: (name: string) => Promise<void>;
+};

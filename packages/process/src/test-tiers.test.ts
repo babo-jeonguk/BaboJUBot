@@ -11,6 +11,7 @@ import {
   stageTierMs,
   suiteSetupMs,
   UnjudgedStep,
+  vitestTeardownMs,
   type TierName,
 } from "./test-tiers.ts";
 import * as tierEntry from "./test-tiers-entry.ts";
@@ -81,6 +82,12 @@ it("covers the runner's own closing as the cleanup share of a Vitest suite witho
   expect(
     ciStepMs([{ runner: "vitest", tier: "process", owner: testOwner }], 120_000)
   ).toBe(755_000);
+});
+
+// Vitest 설정의 닫기 시한과 CI 식의 정리 몫이 같은 값이다: 스위트 소유자가 있으면 그 정리 칸, 없으면 러너 자신의 닫기 한 번.
+it("gives a Vitest suite the closing limit its config and the CI step limit share", () => {
+  expect(vitestTeardownMs(testOwner)).toBe(30_000);
+  expect(vitestTeardownMs(bothOwners)).toBe(305_000);
 });
 
 // 한 step이 여러 스위트를 돌아도 멈춤 하나만 덮는다: 가장 큰 티어, 소유자가 있는 스위트의 정리, 가장 긴 스위트 정리 몫.
@@ -164,5 +171,6 @@ it("exports derived limits but not the margin through the tier entry", () => {
     "runnerTestMs",
     "stageTierMs",
     "suiteSetupMs",
+    "vitestTeardownMs",
   ]);
 });

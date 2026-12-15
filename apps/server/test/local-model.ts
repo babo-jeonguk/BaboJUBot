@@ -1,7 +1,10 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { answering } from "@babojubot/runtime/testing";
-import { acquireListener } from "@babojubot/process/test-cleanup";
+import {
+  acquireListener,
+  type ResourceOwner,
+} from "@babojubot/process/test-cleanup";
 import { eventuallyMs } from "./support.ts";
 
 /**
@@ -58,7 +61,7 @@ export const refusedPattern = String.raw`"^[^\\0]*$"`;
 export type ModelToolCall = { id: string; name: string; arguments: unknown };
 
 export async function startLocalModel(
-  owner: Parameters<typeof acquireListener>[0]
+  owner: Pick<ResourceOwner, "acquire" | "within">
 ) {
   const requests: ModelRequest[] = [];
   /**

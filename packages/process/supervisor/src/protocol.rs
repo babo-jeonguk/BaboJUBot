@@ -2,9 +2,10 @@
 //! (<https://cr.yp.to/proto/netstrings.txt>), so no value inside a message can split or forge another.
 //! Messages, their order and the shared test files: docs/providers.md › Supervisor.
 
+use crate::leftover::{Cause, Leftover, StopResult, end_message};
 use std::time::Duration;
 
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 pub const DEFAULT_GRACE: Duration = Duration::from_millis(2000);
 pub const END_LIMIT: Duration = Duration::from_secs(10);
 pub const POLL: Duration = Duration::from_millis(20);
@@ -22,13 +23,40 @@ pub fn frame(text: &str) -> Vec<u8> {
     bytes
 }
 
+/// Why the reader refused the bytes.
+#[derive(Debug)]
+pub enum Malformed {
+    LengthOverLimit,
+    NoLength,
+    NoColon,
+    LeadingZero,
+    NotANumber,
+    NoComma,
+    NotUtf8,
+}
+
+impl std::fmt::Display for Malformed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let why = match self {
+            Malformed::LengthOverLimit => "its length is over the limit",
+            Malformed::NoLength => "it does not start with its length",
+            Malformed::NoColon => "no \":\" after its length",
+            Malformed::LeadingZero => "its length has a leading zero",
+            Malformed::NotANumber => "its length is not a number",
+            Malformed::NoComma => "no \",\" after it",
+            Malformed::NotUtf8 => "it is not UTF-8",
+        };
+        write!(f, "malformed control message: {why}")
+    }
+}
+
 #[derive(Default)]
 pub struct Messages {
     pending: Vec<u8>,
 }
 
 impl Messages {
-    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, Malformed> {
         self.pending.extend_from_slice(bytes);
         let mut messages = Vec::new();
         loop {
@@ -41,42 +69,37 @@ impl Messages {
             if digits > limit_digits
                 || (digits == self.pending.len() && digits > 0 && digits == limit_digits + 1)
             {
-                return Err("malformed control message: its length is over the limit".to_owned());
+                return Err(Malformed::LengthOverLimit);
             }
             if digits == self.pending.len() {
                 return Ok(messages);
             }
             if digits == 0 {
-                return Err(
-                    "malformed control message: it does not start with its length".to_owned(),
-                );
+                return Err(Malformed::NoLength);
             }
             if self.pending[digits] != b':' {
-                return Err("malformed control message: no \":\" after its length".to_owned());
+                return Err(Malformed::NoColon);
             }
             if digits > 1 && self.pending[0] == b'0' {
-                return Err("malformed control message: its length has a leading zero".to_owned());
+                return Err(Malformed::LeadingZero);
             }
             let length: usize = std::str::from_utf8(&self.pending[..digits])
                 .ok()
                 .and_then(|text| text.parse().ok())
-                .ok_or("malformed control message: its length is not a number")?;
+                .ok_or(Malformed::NotANumber)?;
             if length > MESSAGE_LIMIT {
-                return Err("malformed control message: its length is over the limit".to_owned());
+                return Err(Malformed::LengthOverLimit);
             }
             let end = digits + 1 + length;
             if self.pending.len() <= end {
                 return Ok(messages);
             }
             if self.pending[end] != b',' {
-                return Err("malformed control message: no \",\" after it".to_owned());
+                return Err(Malformed::NoComma);
             }
             let body: Vec<u8> = self.pending[digits + 1..end].to_vec();
             self.pending.drain(..=end);
-            messages.push(
-                String::from_utf8(body)
-                    .map_err(|_| "malformed control message: it is not UTF-8".to_owned())?,
-            );
+            messages.push(String::from_utf8(body).map_err(|_| Malformed::NotUtf8)?);
         }
     }
 }
@@ -91,15 +114,6 @@ pub fn exit_message(exit: &Exit) -> String {
     match exit {
         Exit::Code(code) => format!("exit {code}"),
         Exit::Signal(name) => format!("exit-signal {name}"),
-    }
-}
-
-pub type StopResult = Result<(), String>;
-
-pub fn end_message(result: &StopResult) -> String {
-    match result {
-        Ok(()) => "ended".to_owned(),
-        Err(what) => format!("left: {what}"),
     }
 }
 
@@ -177,7 +191,7 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
         };
         let complete = match messages.push(&bytes) {
             Ok(complete) => complete,
-            Err(why) => return StartRequest::Refused(why),
+            Err(why) => return StartRequest::Refused(why.to_string()),
         };
         let mut complete = complete.into_iter();
         while let Some(message) = complete.next() {
@@ -318,7 +332,10 @@ pub fn supervise(
         match exit {
             Some(exit) => channel.write_message(&exit_message(&exit)),
             None if result.is_ok() => {
-                result = Err("unknown (the program's end could not be read)".to_owned())
+                result = Err(Leftover {
+                    cause: Cause::ProgramEndUnread(None),
+                    failures: Vec::new(),
+                })
             }
             None => {}
         }
@@ -330,7 +347,23 @@ pub fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::leftover::{Cause, Leftover, StopFailure, StopResult, end_message};
     use std::collections::{HashMap, VecDeque};
+
+    // The codes the shared vectors name; the server's reader has every one but NOT_A_NUMBER, which it cannot reach.
+    impl Malformed {
+        fn code(&self) -> &'static str {
+            match self {
+                Malformed::LengthOverLimit => "LENGTH_OVER_LIMIT",
+                Malformed::NoLength => "NO_LENGTH",
+                Malformed::NoColon => "NO_COLON",
+                Malformed::LeadingZero => "LEADING_ZERO",
+                Malformed::NotANumber => "NOT_A_NUMBER",
+                Malformed::NoComma => "NO_COMMA",
+                Malformed::NotUtf8 => "NOT_UTF8",
+            }
+        }
+    }
 
     fn rows(text: &str) -> Vec<Vec<&str>> {
         text.lines()
@@ -344,9 +377,10 @@ mod tests {
 
     const VECTORS: &Shape = &[
         ("ok", |fields| fields == 2),
-        ("bad", |fields| fields == 1),
+        ("bad", |fields| fields == 2),
         ("hello", |fields| fields == 2),
         ("old-hello", |fields| fields == 1),
+        ("left", |fields| fields == 2),
     ];
 
     const TRANSITIONS: &Shape = &[
@@ -388,12 +422,15 @@ mod tests {
     #[test]
     fn the_shape_check_finds_a_kind_without_rows_and_rows_of_another_shape() {
         assert_eq!(
-            off_shape(&rows("ok - 303a2c\nhello - 00\nold-hello 00"), VECTORS),
+            off_shape(
+                &rows("ok - 303a2c\nhello - 00\nold-hello 00\nleft X 00"),
+                VECTORS
+            ),
             (vec![], vec!["bad"])
         );
         assert_eq!(
             off_shape(
-                &rows("ok - 303a2c\nbad 00\nbda 00\nhello 00\nold-hello 00"),
+                &rows("ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nleft X 00"),
                 VECTORS
             ),
             (vec!["bda 00".to_owned(), "hello 00".to_owned()], vec![])
@@ -420,6 +457,69 @@ mod tests {
             .collect()
     }
 
+    fn representative(code: &str) -> Option<Leftover> {
+        let cause = match code {
+            "TREE_NOT_ENDED" => Cause::TreeNotEnded { left: 1 },
+            "UNCOUNTED" => Cause::Uncounted(StopFailure::JobRead { error: 6 }),
+            "UNCHECKED" => Cause::Unchecked {
+                pids: vec![41, 52],
+                left: 2,
+            },
+            "PROGRAM_NOT_ENDED" => Cause::ProgramNotEnded,
+            "PROGRAM_END_UNREAD" => Cause::ProgramEndUnread(None),
+            "JOB_NOT_EMPTIED" => Cause::JobNotEmptied { left: 1 },
+            "RECORDED_NOT_ENDED" => Cause::RecordedNotEnded,
+            _ => return None,
+        };
+        Some(Leftover {
+            cause,
+            failures: Vec::new(),
+        })
+    }
+
+    /// Every cause, so the shared vectors can be checked to name each one.
+    fn every_cause() -> Vec<Cause> {
+        let all = vec![
+            Cause::TreeNotEnded { left: 1 },
+            Cause::Unchecked {
+                pids: vec![41, 52],
+                left: 2,
+            },
+            Cause::ProgramNotEnded,
+            Cause::ProgramEndUnread(None),
+            Cause::Uncounted(StopFailure::JobRead { error: 6 }),
+            Cause::JobNotEmptied { left: 1 },
+            Cause::JobEmptiedEndUnread,
+            Cause::RecordedNotEnded,
+        ];
+        // A new cause does not compile here until it is listed above.
+        for cause in &all {
+            let _ = match cause {
+                Cause::TreeNotEnded { .. } => 0,
+                Cause::Unchecked { .. } => 1,
+                Cause::ProgramNotEnded => 2,
+                Cause::ProgramEndUnread(_) => 3,
+                Cause::Uncounted(_) => 4,
+                Cause::JobNotEmptied { .. } => 5,
+                Cause::JobEmptiedEndUnread => 6,
+                Cause::RecordedNotEnded => 7,
+            };
+        }
+        all
+    }
+
+    #[test]
+    fn every_cause_code_has_a_shared_vector() {
+        let shared: Vec<&str> = shaped_rows(include_str!("../protocol-vectors.txt"), VECTORS)
+            .into_iter()
+            .filter(|row| row[0] == "left")
+            .map(|row| row[1])
+            .collect();
+        for cause in every_cause() {
+            assert!(shared.contains(&cause.code()), "{}", cause.code());
+        }
+    }
+
     #[test]
     fn framing_follows_the_shared_vectors() {
         for row in shaped_rows(include_str!("../protocol-vectors.txt"), VECTORS) {
@@ -440,8 +540,8 @@ mod tests {
                     assert_eq!(read, vec![text]);
                 }
                 "bad" => {
-                    let error = Messages::default().push(&bytes(row[1])).unwrap_err();
-                    assert!(error.contains("malformed control message"), "{error}");
+                    let error = Messages::default().push(&bytes(row[2])).unwrap_err();
+                    assert_eq!(error.code(), row[1], "{error}");
                 }
                 "hello" => {
                     let start = (row[1] != "-").then(|| row[1].parse::<u64>().unwrap());
@@ -452,6 +552,11 @@ mod tests {
                     let line = String::from_utf8(bytes(row[1])).unwrap();
                     assert_ne!(hello(None), line);
                     assert_ne!(hello(Some(1)), line);
+                }
+                "left" => {
+                    let leftover = representative(row[1])
+                        .unwrap_or_else(|| panic!("no representative for {}", row[1]));
+                    assert_eq!(end_message(&Err(leftover)).into_bytes(), bytes(row[2]));
                 }
                 other => unreachable!("shaped_rows refuses the kind {other}"),
             }
@@ -595,7 +700,17 @@ mod tests {
             ),
             (
                 "the stop leaves programs",
-                events(0, None, (None, Err("1 (left)".to_owned()))),
+                events(
+                    0,
+                    None,
+                    (
+                        None,
+                        Err(Leftover {
+                            cause: Cause::TreeNotEnded { left: 1 },
+                            failures: Vec::new(),
+                        }),
+                    ),
+                ),
             ),
             (
                 "the stop ends the tree but cannot read the program's end",
@@ -608,6 +723,30 @@ mod tests {
             events(0, None, (None, Ok(()))).last().unwrap(),
             "left",
             "no `ended` without the program's end"
+        );
+    }
+
+    #[test]
+    fn the_stop_without_the_program_s_end_is_pinned() {
+        let mut channel = Script {
+            reads: VecDeque::from([Read::Bytes(frame("stop 0"))]),
+            written: Vec::new(),
+        };
+        let mut tree = Fake {
+            turns: 0,
+            exits_after: None,
+            stop: (None, Ok(())),
+        };
+        let start = Start {
+            env: Vec::new(),
+            marker: None,
+            rest: Messages::default(),
+            waiting: Vec::new(),
+        };
+        supervise(&mut channel, &mut tree, &Never, start);
+        assert_eq!(
+            channel.written.last().map(String::as_str),
+            Some("left PROGRAM_END_UNREAD: unknown (the program's end could not be read)")
         );
     }
 

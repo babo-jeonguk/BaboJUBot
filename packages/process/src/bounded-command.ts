@@ -26,6 +26,26 @@ export type WatchedChild = {
   ): unknown;
 };
 
+type BoundChildDetail = {
+  code: "NOT_ENDED_AFTER_KILL";
+  pid: number | undefined;
+  graceMs: number;
+};
+
+/** 시한·취소로 SIGKILL을 보낸 뒤 유예 안에 프로세스의 끝을 보지 못했다. */
+export class BoundChildFailure extends Error {
+  override readonly name = "BoundChildFailure";
+  readonly code: BoundChildDetail["code"];
+  readonly detail: BoundChildDetail;
+  constructor(detail: BoundChildDetail) {
+    super(
+      `process ${detail.pid} did not end within ${detail.graceMs} ms after SIGKILL`
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 export function boundChild(
   child: WatchedChild,
   {
@@ -55,9 +75,11 @@ export function boundChild(
         () =>
           finish(() =>
             reject(
-              new Error(
-                `process ${child.pid} did not end within ${graceMs} ms after SIGKILL`
-              )
+              new BoundChildFailure({
+                code: "NOT_ENDED_AFTER_KILL",
+                pid: child.pid,
+                graceMs,
+              })
             )
           ),
         graceMs

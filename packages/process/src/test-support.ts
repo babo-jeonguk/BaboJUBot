@@ -158,9 +158,12 @@ export function permissionDenial(): boolean {
 }
 
 /** Windows는 링크 만들기 권한(관리자·개발자 모드)이 없으면 EPERM이다. 폴더 링크(junction)는 권한 없이 만들어 이 확인이 필요 없다. */
-export function fileLinks(): boolean {
+export function fileLinks({
+  say,
+}: { say?: (line: string) => void } = {}): boolean {
   return (
     probeEnvironment({
+      ...(say === undefined ? {} : { say }),
       variable: "BABOJUBOT_REQUIRE_FILE_LINKS",
       what: "파일 링크",
       probe: () => {
@@ -229,11 +232,14 @@ export function probeEnvironment<T>({
   what,
   unsupported,
   probe,
+  say = console.log,
 }: {
   variable: string;
   what: string;
   unsupported?: string;
   probe: () => { value: T } | { missing: string; cause?: unknown };
+  /** 건너뛰는 까닭을 남기는 곳. */
+  say?: (line: string) => void;
 }): T | undefined {
   const required = process.env[variable] ?? "";
   if (required !== "" && required !== "1")
@@ -243,7 +249,7 @@ export function probeEnvironment<T>({
       value: required,
     });
   if (unsupported) {
-    console.log(`[${what}] ${unsupported}. 건너뜁니다.`);
+    say(`[${what}] ${unsupported}. 건너뜁니다.`);
     return undefined;
   }
   const found = probe();
@@ -253,7 +259,7 @@ export function probeEnvironment<T>({
       { code: "UNAVAILABLE", variable, what, missing: found.missing },
       { cause: found.cause }
     );
-  console.log(`[${what}] 쓸 수 없어 건너뜁니다: ${found.missing}`);
+  say(`[${what}] 쓸 수 없어 건너뜁니다: ${found.missing}`);
   return undefined;
 }
 

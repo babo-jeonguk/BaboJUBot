@@ -1,3 +1,4 @@
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import {
   TestResourceFailure,
   failureOf,
@@ -19,10 +20,7 @@ const owner = testFolders();
 // writer를 멈추는 쪽은 새 쓰기를 막고, 시작한 쓰기가 모두 끝날 때까지 기다리며, 그 실패를 숨기지 않는다.
 
 /** 덧붙이기를 보류해 진행 중인 쓰기를 만든다. 첫 쓰기가 시작되면 `arrived`가 풀린다. */
-function heldAppend(
-  owner: Pick<ReturnType<typeof testFolders>, "gate">,
-  fail?: Error
-) {
+function heldAppend(owner: Pick<ResourceOwner, "gate">, fail?: Error) {
   const gate = owner.gate();
   let calls = 0;
   return {

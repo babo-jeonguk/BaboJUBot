@@ -4,22 +4,44 @@ import { open, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { SwapAlreadyArmed, armSwap, swapAfter } from "./fs-swap-support.ts";
-import { folderMakeMs } from "./test-cleanup.ts";
+import { awaitedLater } from "./test-cleanup.ts";
 import { neverAborted, testFolders } from "./test-folders.ts";
 
+declare module "./within-support.ts" {
+  interface StageCodes {
+    /** 바꾸기를 무장할 시험 폴더를 만드는 단계. */
+    FS_SWAP_FOLDER: Record<string, never>;
+    /** 시험 장면의 파일 둘을 쓰는 단계. */
+    FS_SWAP_SCENE_WRITE: Record<string, never>;
+    /** 파일을 읽는 단계. */
+    FS_SWAP_READ: Record<string, never>;
+    /** 바꾸기가 실패한 열기를 받는 단계. */
+    FS_SWAP_OPEN: Record<string, never>;
+    /** 닫힌 handle의 조회를 받는 단계. */
+    FS_SWAP_HANDLE_STAT: Record<string, never>;
+    /** 나중에 무장할 파일을 쓰는 단계. */
+    FS_SWAP_LATER_WRITE: Record<string, never>;
+    /** 붙잡힌 읽기가 무장에 닿기까지. */
+    FS_SWAP_HELD_READ: Record<string, never>;
+    /** 붙잡힌 읽기가 풀린 뒤 끝나기까지. */
+    FS_SWAP_HELD_READ_END: Record<string, never>;
+  }
+}
+
 // 시험 파일의 vi.mock factory처럼 진짜 모듈을 넘긴다.
-const folders = testFolders();
+const owner = testFolders({ tier: "quick" });
 
 async function scene() {
-  const root = await folders.within(
-    folders.make("babojubot-fs-swap-"),
-    folderMakeMs,
-    "the fs-swap folder was not made"
+  const root = await owner.within(
+    owner.make("babojubot-fs-swap-"),
+    "FS_SWAP_FOLDER"
   );
   const file = path.join(root, "mark.json");
   const replacement = path.join(root, "replacement.json");
-  await writeFile(file, "opened");
-  await writeFile(replacement, "replaced");
+  await owner.step("FS_SWAP_SCENE_WRITE", () => writeFile(file, "opened"));
+  await owner.step("FS_SWAP_SCENE_WRITE", () =>
+    writeFile(replacement, "replaced")
+  );
   return { root, file, replacement };
 }
 
@@ -29,28 +51,38 @@ async function scene() {
 it("swaps the armed path right after the first call on it, once", async () => {
   const { file, replacement } = await scene();
   const swapped = swapAfter(fsPromises, ["readFile"]);
-  const arming = armSwap(folders, { path: file, replacement });
+  const arming = armSwap(owner, { path: file, replacement });
   // 읽은 것은 바꾸기 전의 파일이고, 경로에는 바꾼 파일이 있다.
-  expect(await swapped.readFile(file, "utf8")).toBe("opened");
+  expect(
+    await owner.step("FS_SWAP_READ", () => swapped.readFile(file, "utf8"))
+  ).toBe("opened");
   expect(arming.used).toBe(true);
-  expect(await readFile(file, "utf8")).toBe("replaced");
+  expect(await owner.step("FS_SWAP_READ", () => readFile(file, "utf8"))).toBe(
+    "replaced"
+  );
   // 두 번째 호출은 바꾸지 않는다(옮길 파일이 이미 없지만 실패하지 않는다).
-  expect(await swapped.readFile(file, "utf8")).toBe("replaced");
+  expect(
+    await owner.step("FS_SWAP_READ", () => swapped.readFile(file, "utf8"))
+  ).toBe("replaced");
 });
 
 it("leaves a path that is not armed as the real call does", async () => {
   const { file, replacement } = await scene();
   const swapped = swapAfter(fsPromises, ["readFile"]);
-  const arming = armSwap(folders, { path: replacement, replacement: file });
-  expect(await swapped.readFile(file, "utf8")).toBe("opened");
+  const arming = armSwap(owner, { path: replacement, replacement: file });
+  expect(
+    await owner.step("FS_SWAP_READ", () => swapped.readFile(file, "utf8"))
+  ).toBe("opened");
   expect(arming.used).toBe(false);
-  expect(await readFile(replacement, "utf8")).toBe("replaced");
+  expect(
+    await owner.step("FS_SWAP_READ", () => readFile(replacement, "utf8"))
+  ).toBe("replaced");
 });
 
 it("refuses to arm the same path twice", async () => {
   const { file, replacement } = await scene();
-  armSwap(folders, { path: file, replacement });
-  expect(() => armSwap(folders, { path: file, replacement })).toThrow(
+  armSwap(owner, { path: file, replacement });
+  expect(() => armSwap(owner, { path: file, replacement })).toThrow(
     failureOf(SwapAlreadyArmed, { path: file })
   );
 });
@@ -63,7 +95,7 @@ it("closes what open returned and throws the swap's failure when the swap fails"
     open: async (...args: Parameters<typeof open>) => {
       // 열기를 시작하기 전에 정리에 맡긴다. 대역이 닫지 못하거나 바꾸기가 뜻밖에 성공해도 시험이 끝날 때, 열기의 끝을 상한 안에서 확인한 뒤 연
       // handle을 닫는다(이미 닫힌 handle의 close는 이행한다. 열기가 실패했으면 닫을 것이 없다).
-      const handle = await folders.acquire(
+      const handle = await owner.acquire(
         () => open(...args),
         (opened) => opened.close(),
         "the handle the swap should close"
@@ -74,18 +106,32 @@ it("closes what open returned and throws the swap's failure when the swap fails"
   };
   const swapped = swapAfter(recording, ["open"]);
   // 옮길 파일이 없어 바꾸기가 ENOENT로 실패한다.
-  armSwap(folders, {
+  armSwap(owner, {
     path: file,
     replacement: path.join(root, "missing.json"),
   });
-  await expect(swapped.open(file)).rejects.toMatchObject({
-    code: "ENOENT",
-    syscall: "rename",
-  });
+  const refused = await owner.rejection(
+    owner.acquire(
+      () => swapped.open(file),
+      "ends by itself",
+      "the open the swap should fail"
+    ),
+    "FS_SWAP_OPEN"
+  );
+  expect(refused).toMatchObject({ code: "ENOENT", syscall: "rename" });
   expect(handles).toHaveLength(1);
   // 닫힌 handle의 조회는 EBADF로 거절된다.
-  for (const handle of handles)
-    await expect(handle.stat()).rejects.toMatchObject({ code: "EBADF" });
+  for (const handle of handles) {
+    const failed = await owner.rejection(
+      owner.acquire(
+        () => handle.stat(),
+        "ends by itself",
+        "the stat of the closed handle"
+      ),
+      "FS_SWAP_HANDLE_STAT"
+    );
+    expect(failed).toMatchObject({ code: "EBADF" });
+  }
 });
 
 // 호출이 도는 사이 그 무장이 끝나고(소유자의 정리) 같은 경로에 새로 무장해도, 그 호출은 불린 순간 찾은 무장만 쓴다. 진짜 `readFile`을
@@ -93,9 +139,11 @@ it("closes what open returned and throws the swap's failure when the swap fails"
 it("uses the arming it found when called, even after that arming ended and a new arming began while the call runs", async () => {
   const { root, file, replacement } = await scene();
   const later = path.join(root, "later.json");
-  await writeFile(later, "armed later");
-  const reached = folders.signal();
-  const release = folders.gate();
+  await owner.step("FS_SWAP_LATER_WRITE", () =>
+    writeFile(later, "armed later")
+  );
+  const reached = owner.signal();
+  const release = owner.gate();
   const held = {
     rename: fsPromises.rename,
     readFile: async (...args: Parameters<typeof readFile>) => {
@@ -116,25 +164,26 @@ it("uses the arming it found when called, even after that arming ended and a new
     { path: file, replacement }
   );
   // 붙잡힌 읽기는 시험이 시작한 일이라 소유자가 얻는다: 본문이 풀기 전에 실패해도 정리가 gate를 연 뒤 그 끝을 확인하고 나서 폴더를 지운다.
-  // 붙잡힌 읽기가 닿기와 풀린 뒤 끝나기를 기다리는 상한(로컬 파일 읽기 하나).
-  const heldReadMs = 5_000;
-  const reading = folders.acquire(
-    () => swapped.readFile(file, "utf8"),
-    "ends by itself",
-    "the held read",
-    { startMs: heldReadMs }
+  const reading = awaitedLater(
+    owner.acquire(
+      () => swapped.readFile(file, "utf8"),
+      "ends by itself",
+      "the held read"
+    )
   );
-  await reached.arrived(heldReadMs, "the held read did not start", reading);
+  await owner.wait(reached.arrived, "FS_SWAP_HELD_READ", { unless: reading });
   ending.end?.();
-  const second = armSwap(folders, { path: file, replacement: later });
+  const second = armSwap(owner, { path: file, replacement: later });
   release.open();
-  expect(
-    await folders.within(reading, heldReadMs, "the held read did not end")
-  ).toBe("opened");
+  expect(await owner.within(reading, "FS_SWAP_HELD_READ_END")).toBe("opened");
   expect(first.used).toBe(true);
   expect(second.used).toBe(false);
-  expect(await readFile(file, "utf8")).toBe("replaced");
-  expect(await readFile(later, "utf8")).toBe("armed later");
+  expect(await owner.step("FS_SWAP_READ", () => readFile(file, "utf8"))).toBe(
+    "replaced"
+  );
+  expect(await owner.step("FS_SWAP_READ", () => readFile(later, "utf8"))).toBe(
+    "armed later"
+  );
 });
 
 // 바꾸기도 실패하고 연 것의 닫기도 실패하면, 바꾸기의 실패를 첫 원인으로 닫기의 실패를 그 뒤에 함께 던진다(어느 것도 버리지 않는다).
@@ -159,13 +208,17 @@ it("throws the swap's failure first and the close failure after it when both fai
   };
   const swapped = swapAfter(failing, ["open"]);
   // 옮길 파일이 없어 바꾸기가 ENOENT로 실패한다.
-  armSwap(folders, {
+  armSwap(owner, {
     path: file,
     replacement: path.join(root, "missing.json"),
   });
-  const failure = await swapped.open(file).then(
-    () => undefined,
-    (error: unknown) => error
+  const failure = await owner.rejection(
+    owner.acquire(
+      () => swapped.open(file),
+      "ends by itself",
+      "the open that fails with the swap"
+    ),
+    "FS_SWAP_OPEN"
   );
   expect(opened).toEqual([file]);
   expect(failure).toBeInstanceOf(AggregateError);

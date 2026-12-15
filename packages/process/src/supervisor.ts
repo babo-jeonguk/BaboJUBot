@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { failureCode } from "@babojubot/contracts";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,9 +8,13 @@ import {
   superviseTree,
   stopGraceMs,
   supervisorStopLimitMs,
+  stopProblemOf,
   TreeStopFailure,
   windowsLaunch,
+  type StartFailure,
   type SupervisorCommand,
+  type TreeExit,
+  type TreeStopProblem,
 } from "./supervised.ts";
 
 export { supervisorProtocol } from "./supervised.ts";
@@ -17,41 +22,93 @@ export { supervisorProtocol } from "./supervised.ts";
 export const trialLimitMs = 15_000;
 const windows = () => process.platform === "win32";
 
-function buildTarget() {
+type System = { platform: string; arch: string };
+
+function buildTarget({ platform, arch }: System) {
   const targets: unknown = JSON.parse(
     readFileSync(new URL("../supervisor/targets.json", import.meta.url), "utf8")
   );
   if (typeof targets !== "object" || targets === null) return undefined;
-  const target: unknown = Reflect.get(
-    targets,
-    `${process.platform} ${process.arch}`
-  );
+  const target: unknown = Reflect.get(targets, `${platform} ${arch}`);
   return typeof target === "string" ? target : undefined;
 }
 
-function builtFile() {
-  const target = buildTarget();
-  if (target === undefined) return undefined;
-  const name = windows() ? "babojubot-supervisor.exe" : "babojubot-supervisor";
-  return fileURLToPath(
-    new URL(`../supervisor/target/${target}/release/${name}`, import.meta.url)
-  );
+/** 시험 실행을 끄기 전에 본 것. */
+export type TrialStage =
+  | { stage: "NOT_STARTED"; start: StartFailure }
+  | { stage: "EXIT"; exit: TreeExit }
+  | { stage: "PASSED" };
+
+/** 시험 실행이 기다리던 것. 끄기면 그 전에 본 것과 함께다. */
+export type TrialWait =
+  { for: "START" } | { for: "EXIT" } | { for: "STOP"; after: TrialStage };
+
+/** 감독 실행기를 쓸 수 없는 까닭. 사람이 읽는 `reason`과 함께 다닌다. `failure`는 던져진 것의 code나 class 이름이다. */
+export type SupervisorProblem =
+  | { code: "NOT_PREPARED" }
+  | { code: "NO_BUILD"; platform: string; arch: string }
+  | { code: "NOT_FOUND"; file: string }
+  | { code: "PREPARE_THREW"; failure: string }
+  | { code: "TRIAL_NOT_STARTED"; start: StartFailure }
+  | { code: "TRIAL_EXIT"; exit: TreeExit }
+  | { code: "TRIAL_STOP_FAILED"; after: TrialStage; stop: TreeStopProblem }
+  | { code: "TRIAL_THREW"; failure: string }
+  | {
+      code: "TRIAL_TIMEOUT";
+      limitMs: number;
+      endConfirmed: boolean;
+      waiting: TrialWait;
+    };
+export type SupervisorUnavailable = {
+  reason: string;
+  problem: SupervisorProblem;
+};
+
+/** 그 체제의 실행기 빌드 파일, 빌드가 없는 체제면 그 까닭. 준비는 이 프로세스의 체제로 부른다. */
+export function supervisorBuild(
+  system: System = { platform: process.platform, arch: process.arch }
+): { file: string } | SupervisorUnavailable {
+  const target = buildTarget(system);
+  if (target === undefined)
+    return {
+      reason: `this system (${system.platform} ${system.arch}) has no supervisor build`,
+      problem: { code: "NO_BUILD", ...system },
+    };
+  const name =
+    system.platform === "win32"
+      ? "babojubot-supervisor.exe"
+      : "babojubot-supervisor";
+  return {
+    file: fileURLToPath(
+      new URL(`../supervisor/target/${target}/release/${name}`, import.meta.url)
+    ),
+  };
 }
 
 export type Supervisor =
-  { ok: true; file: string } | { ok: false; reason: string };
+  { ok: true; file: string } | ({ ok: false } & SupervisorUnavailable);
 let supervisor: Supervisor | undefined;
 
 export type SupervisorLaunch =
   | { kind: "launch"; launch: SupervisorCommand }
-  | { kind: "unavailable"; reason: string }
+  | ({ kind: "unavailable" } & SupervisorUnavailable)
   /** Windows에서 프로그램을 찾지 못했다(cross-spawn처럼 ENOENT 시작 실패로 알린다). */
   | { kind: "not-found" };
 
-export function supervisorProblem() {
-  if (!supervisor)
-    return "the supervisor was not prepared in this process (prepareSupervisor)";
-  return supervisor.ok ? undefined : supervisor.reason;
+function unavailableOf(
+  prepared: Extract<Supervisor, { ok: false }> | undefined
+): SupervisorUnavailable {
+  return prepared
+    ? { reason: prepared.reason, problem: prepared.problem }
+    : {
+        reason:
+          "the supervisor was not prepared in this process (prepareSupervisor)",
+        problem: { code: "NOT_PREPARED" },
+      };
+}
+
+export function supervisorUnavailable() {
+  return supervisor?.ok ? undefined : unavailableOf(supervisor);
 }
 
 export const cleanupAnswerMs = stopGraceMs + supervisorStopLimitMs;
@@ -70,11 +127,14 @@ export async function cleanThroughSupervisor({
       "MARKER_CLEANUP_UNSUPPORTED",
       "Windows has no marker cleanup; the job object ends a run's tree"
     );
-  if (!supervisor?.ok)
+  if (!supervisor?.ok) {
+    const { reason, problem } = unavailableOf(supervisor);
     throw new TreeStopFailure(
       "SUPERVISOR_UNAVAILABLE",
-      `the supervisor cannot clean up: ${supervisorProblem()}`
+      `the supervisor cannot clean up: ${reason}`,
+      { supervisorProblem: problem }
     );
+  }
   const { answered } = superviseTree(
     { file: supervisor.file, args: [], options: {} },
     {
@@ -101,7 +161,7 @@ export function supervisorLaunch(
     : undefined;
   if (windows() && !resolved) return { kind: "not-found" };
   if (!supervisor?.ok)
-    return { kind: "unavailable", reason: supervisorProblem() ?? "unknown" };
+    return { kind: "unavailable", ...unavailableOf(supervisor) };
   return {
     kind: "launch",
     launch: resolved
@@ -138,33 +198,65 @@ async function trial(file: string): Promise<Supervisor> {
     // 시험 프로그램에는 이 프로세스가 물려받은 바깥 표식을 넘기지 않는다. 표식의 모양은 실제 실행이 확인한다.
     { inherited: {} }
   );
+  let waiting: TrialWait = { for: "START" };
+  const stopAfter = (after: TrialStage) => {
+    waiting = { for: "STOP", after };
+  };
+  /** 끄기가 던진 실패는 끄기 전에 본 것과 함께, 그 밖에 던진 것은 그 code나 class 이름으로 남긴다. */
+  const thrownProblem = (error: unknown): SupervisorProblem => {
+    if (!(error instanceof TreeStopFailure))
+      return { code: "TRIAL_THREW", failure: failureCode(error) };
+    switch (waiting.for) {
+      case "START":
+      case "EXIT":
+        return { code: "TRIAL_THREW", failure: failureCode(error) };
+      case "STOP":
+        return {
+          code: "TRIAL_STOP_FAILED",
+          after: waiting.after,
+          stop: stopProblemOf(error),
+        };
+    }
+  };
   const run = async (): Promise<Supervisor> => {
     const start = await tree.started;
     if (start.kind === "failed") {
+      stopAfter({ stage: "NOT_STARTED", start: start.failure });
       await tree.stop();
-      return { ok: false, reason: start.reason };
+      return {
+        ok: false,
+        reason: start.reason,
+        problem: { code: "TRIAL_NOT_STARTED", start: start.failure },
+      };
     }
+    waiting = { for: "EXIT" };
     const exit = await tree.exited;
     if (exit.code !== 7) {
+      stopAfter({ stage: "EXIT", exit });
       await tree.stop();
       return {
         ok: false,
         reason: `the supervisor's trial program ended with ${exit.signal ?? `code ${exit.code}`}, not code 7`,
+        problem: { code: "TRIAL_EXIT", exit },
       };
     }
+    stopAfter({ stage: "PASSED" });
     await tree.stop({ graceMs: 0 });
     return { ok: true, file };
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      run().catch((error: unknown) => ({
-        ok: false as const,
+      run().catch((error: unknown): Supervisor => ({
+        ok: false,
         reason: `the supervisor's trial did not end as it should: ${error instanceof Error ? error.message : String(error)}`,
+        problem: thrownProblem(error),
       })),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, trialLimitMs);
       }).then(async (): Promise<Supervisor> => {
+        // 끄기가 실행기를 끝내면 기다리던 시작·끝이 알려져 `waiting`이 바뀌므로 시한 때의 값을 먼저 잡는다.
+        const waited = waiting;
         const unconfirmed = await abandon().then(
           () => undefined,
           (error: unknown) => error
@@ -176,6 +268,12 @@ async function trial(file: string): Promise<Supervisor> {
               ? "the supervisor was ended"
               : `and the supervisor's end could not be confirmed: ${unconfirmed instanceof Error ? unconfirmed.message : String(unconfirmed)}`
           }`,
+          problem: {
+            code: "TRIAL_TIMEOUT",
+            limitMs: trialLimitMs,
+            endConfirmed: unconfirmed === undefined,
+            waiting: waited,
+          },
         };
       }),
     ]);
@@ -187,24 +285,24 @@ async function trial(file: string): Promise<Supervisor> {
 export async function prepareSupervisor(
   options: { file?: string } = {}
 ): Promise<Supervisor> {
-  const file = options.file ?? builtFile();
+  const build =
+    options.file === undefined ? supervisorBuild() : { file: options.file };
   try {
     supervisor =
-      file === undefined
-        ? {
-            ok: false,
-            reason: `this system (${process.platform} ${process.arch}) has no supervisor build`,
-          }
-        : !existsSync(file)
+      "problem" in build
+        ? { ok: false, ...build }
+        : !existsSync(build.file)
           ? {
               ok: false,
-              reason: `the supervisor program was not found at ${file}; build it with "pnpm --filter @babojubot/process run build"`,
+              reason: `the supervisor program was not found at ${build.file}; build it with "pnpm --filter @babojubot/process run build"`,
+              problem: { code: "NOT_FOUND", file: build.file },
             }
-          : await trial(file);
+          : await trial(build.file);
   } catch (error) {
     supervisor = {
       ok: false,
       reason: `the supervisor could not be prepared: ${error instanceof Error ? error.message : String(error)}`,
+      problem: { code: "PREPARE_THREW", failure: failureCode(error) },
     };
   }
   if (!supervisor.ok)

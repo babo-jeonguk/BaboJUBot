@@ -26,7 +26,17 @@ it(
         ...agents.runtime,
         execute: (request, control) =>
           refuse
-            ? Promise.reject(new TreeLaunchRefused(reason))
+            ? Promise.reject(
+                new TreeLaunchRefused({
+                  code: "SUPERVISOR_UNAVAILABLE",
+                  problem: {
+                    code: "NOT_FOUND",
+                    file: "/missing/babojubot-supervisor",
+                  },
+                  reason:
+                    "the supervisor program was not found at /missing/babojubot-supervisor",
+                })
+              )
             : agents.runtime.execute(request, control),
       },
     });

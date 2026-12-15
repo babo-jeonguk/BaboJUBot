@@ -57,6 +57,13 @@ export const intendedExclusions = [
       "표식 정리는 Linux·macOS의 감독 실행기가 한다(Windows는 묶음이 트리를 끄고 표식 정리가 없다)",
   },
   {
+    report: "process",
+    file: "packages/process/src/fake-supervisor-support.test.ts",
+    systems: ["windows"],
+    reason:
+      "가짜 감독 실행기는 Linux·macOS의 넷째 핸들 통로를 흉내 내고, 그것을 쓰는 시험(launch·launch-stop)도 Linux·macOS에서만 돈다",
+  },
+  {
     report: "runtime",
     file: "packages/runtime/src/providers/process-leftovers.test.ts",
     systems: ["windows"],

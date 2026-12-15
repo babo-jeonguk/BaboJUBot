@@ -4,10 +4,20 @@ import {
   TestResourceFailure,
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
+import { inspect } from "node:util";
 import { StageTimeout, stagesOf } from "./stage-timeout.ts";
-import type { TierName } from "./test-tiers.ts";
+import { bodyTierMs, type SuiteStep, type TierName } from "./test-tiers.ts";
 import { tieredRoundsOn, type RoundEnd } from "./tiered-owner-support.ts";
 import { realMonotonicClock } from "./within-support.ts";
+
+/** 스위트 정의(scripts/test-suites.ts)가 설정의 `provide`로 주는 스위트 문맥. */
+export type SuiteContext = { name: string } & Pick<SuiteStep, "tier" | "owner">;
+
+declare module "vitest" {
+  interface ProvidedContext {
+    testSuite: SuiteContext;
+  }
+}
 
 /** 티어 하나의 소유자를 실제 단조 시계로 만든다. 어댑터가 시험마다 회차를 열고(`open`) 러너가 준 본문의 끝 값으로 닫는다(`finish`). */
 export const tieredRounds = (tier: TierName) =>
@@ -43,6 +53,47 @@ export const runnerTimeoutRefused = (runnerMs: number, actual: unknown) =>
         expectedMs: runnerMs,
         actual: String(actual),
       });
+
+const isSuiteContext = (value: unknown): value is SuiteContext => {
+  if (typeof value !== "object" || value === null) return false;
+  const { name, tier, owner } = value as Record<string, unknown>;
+  if (typeof owner !== "object" || owner === null) return false;
+  const { test, suite } = owner as Record<string, unknown>;
+  return (
+    typeof name === "string" &&
+    typeof tier === "string" &&
+    Object.hasOwn(bodyTierMs, tier) &&
+    typeof test === "boolean" &&
+    typeof suite === "boolean"
+  );
+};
+
+/**
+ * 티어 파일을 실은 스위트가 그 파일을 덮지 못하면 그 거절. CI step 시한은 스위트 정의의 티어와 소유자로 세므로, 정의가 없거나 시험 소유자가
+ * 없거나 티어가 파일보다 작으면 파일이 그 시한 안에서 끝난다는 보장이 없다.
+ */
+export function suiteRefusal(fileTier: TierName, suite: unknown) {
+  if (suite === undefined)
+    return new TestResourceMisuse({ code: "SUITE_UNDECLARED" });
+  if (!isSuiteContext(suite))
+    return new TestResourceMisuse({
+      code: "SUITE_UNREADABLE",
+      value: inspect(suite),
+    });
+  if (!suite.owner.test)
+    return new TestResourceMisuse({
+      code: "SUITE_OWNERLESS",
+      suite: suite.name,
+    });
+  if (bodyTierMs[fileTier] > bodyTierMs[suite.tier])
+    return new TestResourceMisuse({
+      code: "SUITE_TIER",
+      suite: suite.name,
+      tier: fileTier,
+      suiteTier: suite.tier,
+    });
+  return undefined;
+}
 
 /**
  * 닫힌 회차의 끝과 어댑터가 낸 거절로 기록을 만든다. 회차가 기한의 실패를 다시 던졌는지와 상관없이 회차의 상태만 읽는다. 남길 것이 없으면

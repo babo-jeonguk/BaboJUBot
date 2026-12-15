@@ -39,6 +39,14 @@ const allTests = `**/*.{test,spec}.${codeFormats}`;
 /** 다른 시험과 겹치면 안 되어 나머지가 끝난 뒤 하나씩 도는 시험(vitest.alone.config.ts). */
 const aloneTests = `src/**/*.alone.test.${codeFormats}`;
 
+/**
+ * 따로 도는 묶음을 둔 패키지와 그 두 묶음의 시한. process의 스위트 범위 준비(감독자 빌드 확인)는 소유자 없이 `suiteSetupMs`로 돈다.
+ */
+const alonePairs: [string, SuiteLimits][] = [
+  ["process", { tier: "process", owner: { test: true, suite: false } }],
+  ["runtime", {}],
+];
+
 export const testSuites: TestSuite[] = [
   ...["contracts", "core", "db", "files"].map((name): VitestSuite => ({
     name,
@@ -47,7 +55,7 @@ export const testSuites: TestSuite[] = [
     config: "vitest.config.ts",
     include: [allTests],
   })),
-  ...["process", "runtime"].flatMap((name): VitestSuite[] => [
+  ...alonePairs.flatMap(([name, limits]): VitestSuite[] => [
     {
       name,
       runner: "vitest",
@@ -55,6 +63,7 @@ export const testSuites: TestSuite[] = [
       config: "vitest.config.ts",
       include: [allTests],
       exclude: [aloneTests],
+      ...limits,
     },
     {
       name: `${name}-alone`,
@@ -62,6 +71,7 @@ export const testSuites: TestSuite[] = [
       folder: `packages/${name}`,
       config: "vitest.alone.config.ts",
       include: [aloneTests],
+      ...limits,
     },
   ]),
   {

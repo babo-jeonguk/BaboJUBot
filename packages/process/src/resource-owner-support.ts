@@ -1,3 +1,4 @@
+import type { TieredOwner } from "./tiered-owner-support.ts";
 import type { ChildProcess } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -39,6 +40,7 @@ import type {
   StagedRelease,
 } from "./acquire-types.ts";
 
+/** @untiered */
 export const defaultStopTimeoutMs = 10_000;
 
 /** 받은 취소 신호가 없는 기다림(대역 콜백·DB 트랜잭션 안의 gate)이 넘기는 신호. 멈추지 않아도 소유자 gate가 정리의 첫 동기 단계에서 열려 풀린다. */
@@ -131,6 +133,12 @@ export type OwnerEntry = {
   ending?: Promise<Ending>;
 };
 
+/** 소유자에 맡긴 시험 대상 회차: 남은 정리의 길이(닫을 것이 없으면 없음)와, 그 회차를 닫거나 닫는 중이면 기다려 낸 실패들. */
+export type NestedRound = {
+  cleanupMs: () => number | undefined;
+  close: () => Promise<unknown[]>;
+};
+
 /** `cancelReason`: 이 회차가 멈춘 획득에 준 사유. 그 사유로 거절한 끝만 정상 끝이다. */
 export type OwnerRound = {
   closed: boolean;
@@ -138,6 +146,7 @@ export type OwnerRound = {
   cleaning?: Promise<unknown[]>;
   entries: OwnerEntry[];
   armings: (() => void)[];
+  nested: NestedRound[];
   progress: Set<Progress>;
   cancelReason: TestResourceFailure;
 };
@@ -207,6 +216,7 @@ export function ownerCore(
     closed: false,
     entries: [],
     armings: [],
+    nested: [],
     progress: new Set(),
     cancelReason: new TestResourceFailure({ code: "CLOSED" }),
   });
@@ -380,6 +390,15 @@ export function ownerCore(
         return [error];
       }
     });
+    // 시험 대상 회차는 바깥의 무엇도 놓기 전에 닫는다. 그 끝은 그 회차의 단계 시한과 백스톱이 보장해 여기서 시한을 씌우지 않는다.
+    const nestedFailures: unknown[] = [];
+    for (const nested of ending.nested.splice(0).reverse())
+      nestedFailures.push(
+        ...(await nested.close().then(
+          (failures) => failures,
+          (failure: unknown) => [failure]
+        ))
+      );
     const entries = ending.entries.splice(0);
     const confirmations = await Promise.all(
       entries.map(async (entry) => {
@@ -481,6 +500,7 @@ export function ownerCore(
     ]);
     const failures = [
       ...endFailures,
+      ...nestedFailures,
       ...unconfirmedFailures,
       ...failedAcquisitions,
       ...ordered,
@@ -588,6 +608,7 @@ export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
   };
 }
 
+/** @untiered */
 export function resourceOwner(
   confirmWithin: ConfirmWithin,
   {
@@ -781,6 +802,7 @@ export function resourceOwner(
           ]),
         })
       : within(arrival, ms, failure);
+  /** @untiered */
   const owner = {
     acquire: acquire satisfies Acquire,
     within: bodyWithin,
@@ -865,9 +887,13 @@ export function resourceOwner(
 export type ResourceOwnerOptions = NonNullable<
   Parameters<typeof resourceOwner>[1]
 >;
+/** @untiered */
 export type ResourceOwner = ReturnType<typeof resourceOwner>["owner"];
 
-/** 러너 시한은 두지 않는다: 정리의 끝은 단계마다의 상한의 합이 정한다. */
+/**
+ * 러너 시한은 두지 않는다: 정리의 끝은 단계마다의 상한의 합이 정한다.
+ * @untiered
+ */
 export async function withOwner<T>(
   body: (owner: ResourceOwner) => Promise<T> | T,
   options?: ResourceOwnerOptions
@@ -892,7 +918,10 @@ export async function withOwner<T>(
   );
 }
 
-/** 본문이 상한을 두고 기다리는 실제 일의 입구다: 공용 `within`으로 감싸면 상한 뒤에도 도는 일의 끝을 소유자가 모른 채 폴더를 지운다. */
+/**
+ * 본문이 상한을 두고 기다리는 실제 일의 입구다: 공용 `within`으로 감싸면 상한 뒤에도 도는 일의 끝을 소유자가 모른 채 폴더를 지운다.
+ * @untiered
+ */
 export async function ownedStep<T>(
   owner: Pick<ResourceOwner, "acquire" | "within">,
   what: string,
@@ -908,9 +937,20 @@ export async function ownedStep<T>(
   );
 }
 
-/** 그 시험의 첫 획득보다 먼저 부른다: 정리는 늦게 얻은 것부터 놓으므로 서버를 끈 뒤에 되돌려, 끄는 서버가 바뀐 메서드를 그대로 본다. */
+/**
+ * 그 시험의 첫 획득보다 먼저 부른다: 정리는 늦게 얻은 것부터 놓으므로 서버를 끈 뒤에 되돌려, 끄는 서버가 바뀐 메서드를 그대로 본다.
+ * @untiered
+ */
 export function ownedSpy<S extends { mockRestore(): void }>(
   owner: Pick<ResourceOwner, "own">,
+  spy: () => S
+): S;
+export function ownedSpy<S extends { mockRestore(): void }>(
+  owner: Pick<TieredOwner, "own">,
+  spy: () => S
+): S;
+export function ownedSpy<S extends { mockRestore(): void }>(
+  owner: Pick<ResourceOwner, "own"> | Pick<TieredOwner, "own">,
   spy: () => S
 ): S {
   // 되돌리기는 엿보기를 만들기 전에 맡긴다. 만들기가 던지면 되돌릴 것이 없다.

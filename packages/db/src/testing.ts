@@ -1,3 +1,4 @@
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import { randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -12,7 +13,6 @@ import {
   folderRemoveMs,
   removeFolderWithin,
 } from "@babojubot/process/test-cleanup";
-import type { testFolders } from "@babojubot/process/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
 import {
@@ -93,10 +93,7 @@ function ownedOpening(open: () => Promise<DatabaseHandle>, stage: string) {
           ),
   };
 }
-type DatabaseOwner = Pick<
-  ReturnType<typeof testFolders>,
-  "acquire" | "within" | "make"
->;
+type DatabaseOwner = Pick<ResourceOwner, "acquire" | "within" | "make">;
 
 /**
  * 제품의 열기에는 시한이 없어 시험이 정한 값이다. 덮는 것: 시험 cluster 하나를 시험 파일들이 함께 쓰는 부하에서 원본 복제와 연결이 끝나는 정상 길.

@@ -1,3 +1,4 @@
+import type { ResourceOwner } from "@babojubot/process/test-cleanup";
 import http from "node:http";
 import { eventStreamPath } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -30,7 +31,7 @@ type Deferred<T> = {
 type Held = {
   /** 붙잡을 호출의 DB(그 시험 서버의 것). 다른 DB로 온 호출(앞 시험 서버의 늦은 처리기)은 붙잡지 않는다. */
   db: unknown;
-  gate: ReturnType<ReturnType<typeof testFolders>["gate"]>;
+  gate: ReturnType<ResourceOwner["gate"]>;
   done: Deferred<unknown>;
   pass<T>(call: () => Promise<T>): Promise<T>;
 };

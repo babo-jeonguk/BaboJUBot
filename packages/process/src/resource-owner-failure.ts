@@ -137,6 +137,7 @@ type TestResourceMisuseDetail =
   | { code: "NOT_FOLDER_PATH"; what: string; valueType: string }
   | { code: "NO_RELEASE"; what: string }
   | { code: "NOT_OWNER" }
+  | { code: "NESTED_TWICE" }
   | { code: "NOT_OBSERVATION"; stage: StageCode }
   | {
       code: "CAP_OVER_BUDGET";
@@ -160,6 +161,11 @@ type TestResourceMisuseDetail =
       actual: string;
     }
   | { code: "UNKNOWN_TIER"; tier: string }
+  | { code: "HOLDER_MISMATCH"; name: string }
+  | { code: "SUITE_UNDECLARED" }
+  | { code: "SUITE_UNREADABLE"; value: string }
+  | { code: "SUITE_OWNERLESS"; suite: string }
+  | { code: "SUITE_TIER"; suite: string; tier: TierName; suiteTier: TierName }
   | {
       code: "LIMIT_NOT_DURATION";
       limit: "cap" | "releaseCap" | "endMs" | "suiteSetupMs";
@@ -175,7 +181,9 @@ export type CleanupTerm = {
     | "independent release"
     | "judgement"
     | "release after the end"
-    | "folder removal";
+    | "folder removal"
+    | "nested round"
+    | "outer cleanup";
   ms: number;
 };
 
@@ -221,6 +229,8 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return `${detail.what} has no release to run before the cleanup; the cleanup ends it`;
     case "NOT_OWNER":
       return "the owner was not made by testFolders";
+    case "NESTED_TWICE":
+      return "a round under test cannot hold another round under test: the shared cleanup limit counts one level";
     case "NOT_OBSERVATION":
       return `${detail.stage}: the awaited value is not an observation made by this owner`;
     case "CAP_OVER_BUDGET":
@@ -233,6 +243,16 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return runnerStateMessage(detail);
     case "UNKNOWN_TIER":
       return `${detail.tier} is not a test tier`;
+    case "HOLDER_MISMATCH":
+      return `${detail.name}: the cleanup deadline and the lifeline watch come from different owner faces`;
+    case "SUITE_UNDECLARED":
+      return "the suite config provides no suite context (testSuite); declare the suite's tier and owner in scripts/test-suites.ts";
+    case "SUITE_UNREADABLE":
+      return `the suite context ${detail.value} is not a suite name, a test tier and an owner of two booleans`;
+    case "SUITE_OWNERLESS":
+      return `the suite ${detail.suite} declares no owner for its tests`;
+    case "SUITE_TIER":
+      return `a ${detail.tier} file runs in the ${detail.suite} suite of the ${detail.suiteTier} tier, whose CI step limit does not cover it`;
     case "LIMIT_NOT_DURATION":
       return `${detail.limit} of ${detail.value} is not a duration in milliseconds`;
   }
