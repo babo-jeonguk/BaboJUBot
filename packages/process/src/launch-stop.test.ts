@@ -1,4 +1,3 @@
-import { TimeoutFailure } from "./within.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -8,8 +7,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
 import { acquireRun, lifelineHolder } from "./test-cleanup.ts";
 import type { FakeSupervisor } from "./fake-supervisor-support.ts";
-import { launchTree, runTree } from "./launch.ts";
+import { launchTree, OutputOpenAfterEnd, runTree } from "./launch.ts";
 import {
+  endLimitMs,
   TreeStopFailure,
   type TreeLaunch,
   type TreeStopCode,
@@ -478,11 +478,8 @@ describe.skipIf(process.platform === "win32")(
         ),
         "LAUNCH_STOP_RUN_OUTPUT"
       );
-      expect(failure).not.toBeInstanceOf(TreeStopFailure);
       expect(failure).toEqual(
-        failureOf(TimeoutFailure, {
-          what: "the output did not close after the tree ended",
-        })
+        failureOf(OutputOpenAfterEnd, { ms: endLimitMs })
       );
       expect(lifelines.open(leaderName)).toBe(false);
       expect(lifelines.open(outside.name)).toBe(true);
