@@ -632,14 +632,18 @@ const defaultVitestConfig = "vitest.config.ts";
  * @type {(run: string, suites: TestSuite[], packages: WorkspacePackages) => string[] | undefined}
  */
 const suitesRunBy = (run, suites, packages) => {
-  const [, nodeSuite] =
-    /^node scripts\/run-node-tests\.mjs ([\w-]+)$/.exec(run) ?? [];
-  if (nodeSuite !== undefined)
-    return suites.some(
-      (suite) => suite.runner === "node" && suite.name === nodeSuite
-    )
-      ? [nodeSuite]
+  const [, nodeList] =
+    /^node scripts\/run-node-tests\.mjs ([\w-]+(?:,[\w-]+)*)$/.exec(run) ?? [];
+  if (nodeList !== undefined) {
+    const nodeSuites = nodeList.split(",");
+    // 실행기는 같은 이름을 두 번 적은 목록을 거절한다.
+    return new Set(nodeSuites).size === nodeSuites.length &&
+      nodeSuites.every((name) =>
+        suites.some((suite) => suite.runner === "node" && suite.name === name)
+      )
+      ? nodeSuites
       : undefined;
+  }
   const [, filters, script] =
     /^pnpm((?: --filter [\w@/.-]+)+) (?:run )?([\w:-]+)$/.exec(run) ?? [];
   const [, execFilter, execRun] =
@@ -899,19 +903,82 @@ const timeLimitProblems = (flow, suites, jobs, packages) => {
  * @type {readonly TimedJob[]}
  */
 const timedJobs = Object.freeze([
-  // 평소 몫은 job마다 지금 process 묶음을 돌린 최근 CI 3회의 최댓값이다. 준비·보고 몫은 나누기 전 job 시한에서 step 시한 합을 뺀 값이다.
-  ...[
-    { id: "test-runtime", usualMs: 83_000 },
-    { id: "test-macos", usualMs: 109_400 },
-    { id: "test-windows", usualMs: 80_200 },
-  ].map(({ id, usualMs }) => ({
-    id,
+  // 평소 몫은 job·step마다 그 묶음을 돌린 main 최근 CI 3회의 최댓값이다. 준비·보고 몫은 시한 없는 step(설치·빌드 등)의 몫이다.
+  {
+    id: "check",
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Run check tests",
+        suites: ["check-rules", "check-agents", "check-scripts"],
+        usualMs: 167_600,
+      },
+    ],
+  },
+  {
+    id: "test-db",
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Check boot script isolation",
+        suites: ["boot-check"],
+        usualMs: 25_500,
+      },
+    ],
+  },
+  {
+    id: "test-runtime",
     reserveMinutes: 5,
     steps: [
       {
         name: "Run process tests",
         suites: ["process", "process-alone"],
-        usualMs,
+        usualMs: 83_000,
+      },
+    ],
+  },
+  ...[
+    {
+      id: "test-macos",
+      usualMs: {
+        process: 109_400,
+        ciGate: 21_200,
+        boot: 33_100,
+        worker: 17_500,
+      },
+    },
+    {
+      id: "test-windows",
+      usualMs: {
+        process: 80_200,
+        ciGate: 22_000,
+        boot: 17_900,
+        worker: 11_500,
+      },
+    },
+  ].map(({ id, usualMs }) => ({
+    id,
+    reserveMinutes: 5,
+    steps: [
+      {
+        name: "Check CI gate portability",
+        suites: ["ci-gate"],
+        usualMs: usualMs.ciGate,
+      },
+      {
+        name: "Run process tests",
+        suites: ["process", "process-alone"],
+        usualMs: usualMs.process,
+      },
+      {
+        name: "Check boot script on this system",
+        suites: ["boot-check"],
+        usualMs: usualMs.boot,
+      },
+      {
+        name: "Check worker runner on this system",
+        suites: ["worker-runner"],
+        usualMs: usualMs.worker,
       },
     ],
   })),
@@ -1088,12 +1155,16 @@ test("reads a comma list of node:test suites as one step that runs each of them,
     files: ["scripts/other.test.mjs"],
   };
   const listJob = {
-    ...dbJob,
-    steps: dbJob.steps.map((each) =>
-      each.name === "Check boot script isolation"
-        ? { ...each, suites: ["boot-check", "other-check"] }
-        : each
-    ),
+    id: "test-db",
+    reserveMinutes: 5,
+    steps: [
+      { name: "Run DB tests", suites: ["db"], usualMs: 120_000 },
+      {
+        name: "Check boot script isolation",
+        suites: ["boot-check", "other-check"],
+        usualMs: 60_000,
+      },
+    ],
   };
   /** @param {string} run */
   const listed = (run) =>
