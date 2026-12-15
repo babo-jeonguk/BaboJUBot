@@ -3,7 +3,7 @@
 # BaboJUBot
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Node.js: 24.x](https://img.shields.io/badge/Node.js-24.x-339933.svg)](https://nodejs.org/)
+[![Node.js: >=24.20 <25](https://img.shields.io/badge/Node.js-%3E%3D24.20%20%3C25-339933.svg)](https://nodejs.org/)
 
 > 인간 거버넌스와 관찰 가능한 워크플로우를 갖춘 자율 AI 연구 팀 플랫폼
 

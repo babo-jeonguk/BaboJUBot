@@ -133,7 +133,7 @@ export async function runNodeTests(
     if (!suites.has(file)) suites.set(file, []);
     return suites.get(file);
   };
-  // file은 test()를 부른 자리라 도움 모듈 안일 수 있다. 파일 단위 실패(불러오기 오류 등)에만 entryFile이 없고 그때 file이 그 파일이다.
+  // file은 test()를 부른 자리(도움 모듈일 수 있음)다. entryFile이 없는 사건은 파일 단위 사건(불러오기 오류 등)뿐이고 그 file이 시험 파일이다.
   const fileOf = (data) => data.entryFile ?? data.file;
   /** node:test의 skip·todo 표시는 이유 문자열 또는 true다. */
   const marked = (flag) => flag !== undefined && flag !== false;

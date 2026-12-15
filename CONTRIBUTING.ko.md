@@ -27,7 +27,7 @@
 
 ### 사전 요구사항
 
-- **Node.js**: 24.x
+- **Node.js**: 24.x 중 24.20.0 이상 (`package.json`의 `engines`; `.npmrc`에 따라 더 낮은 판에서는 `pnpm install`이 거부합니다)
 - **pnpm**: 10.33.0 (`package.json`에 고정)
 - **Git**
 - **Rust (`rustup`)** 및 **시스템 C 링커** (Linux `cc`, macOS Xcode Command Line Tools, Windows MSVC 빌드 도구) — 실행 시도마다 띄우는 네이티브 감독 실행기(`packages/process/supervisor`)를 checkout에서 빌드하는 데 필요합니다. Rust 버전은 `packages/process/supervisor/rust-toolchain.toml`에 고정되어 있으며 `rustup`이 자동으로 설치합니다. 감독 실행기를 빌드하지 않으면 서버와 시험이 실행 시도를 띄우지 않고 그 이유를 보고합니다([ADR-0006](docs/adr/0006-per-run-native-supervisor.md)).

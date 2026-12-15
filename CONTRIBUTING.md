@@ -27,7 +27,7 @@ External contributors and AI coding agents are welcome. Before opening a pull re
 
 ### Prerequisites
 
-- **Node.js**: 24.x
+- **Node.js**: 24.x, 24.20.0 or later (`engines` in `package.json`; `.npmrc` makes `pnpm install` refuse an older one)
 - **pnpm**: 10.33.0 (pinned in `package.json`)
 - **Git**
 - **Rust (`rustup`)** and a **system C linker** (Linux `cc`, macOS Xcode Command Line Tools, or Windows MSVC build tools) — required to build the per-run native supervisor (`packages/process/supervisor`) from the checkout. The Rust version is pinned in `packages/process/supervisor/rust-toolchain.toml`, which `rustup` installs automatically. Without building the supervisor, the server and tests refuse to launch runs and report the reason ([ADR-0006](docs/adr/0006-per-run-native-supervisor.md)).
