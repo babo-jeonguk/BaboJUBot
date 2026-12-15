@@ -133,10 +133,12 @@ export async function runNodeTests(
     if (!suites.has(file)) suites.set(file, []);
     return suites.get(file);
   };
+  // file은 test()를 부른 자리라 도움 모듈 안일 수 있다. 파일 단위 실패(불러오기 오류 등)에만 entryFile이 없고 그때 file이 그 파일이다.
+  const fileOf = (data) => data.entryFile ?? data.file;
   /** node:test의 skip·todo 표시는 이유 문자열 또는 true다. */
   const marked = (flag) => flag !== undefined && flag !== false;
   const record = (data, failed) => {
-    const open = openSuites(data.file);
+    const open = openSuites(fileOf(data));
     // 묶음은 세지 않는다. 묶음의 실패(hook 실패 등)는 안쪽 시험의 실패와 종료 코드로 드러난다.
     if (data.details?.type === "suite") {
       open.length = data.nesting;
@@ -149,8 +151,8 @@ export async function runNodeTests(
         : marked(data.skip)
           ? "skipped"
           : "passed";
-    const results = byFile.get(data.file) ?? [];
-    byFile.set(data.file, results);
+    const results = byFile.get(fileOf(data)) ?? [];
+    byFile.set(fileOf(data), results);
     results.push({
       title: data.name,
       fullName: [...open.slice(0, data.nesting), data.name].join(" > "),
@@ -161,7 +163,7 @@ export async function runNodeTests(
   const stream = run(nodeRunOptions(files, context));
   // 묶음은 안쪽 시험이 끝난 뒤에 끝을 알리므로, 시작(test:start)에서 이름을 열어 안쪽 시험의 전체 이름에 붙인다.
   stream.on("test:start", (data) => {
-    const open = openSuites(data.file);
+    const open = openSuites(fileOf(data));
     open.length = data.nesting;
     open.push(data.name);
   });
