@@ -1765,6 +1765,19 @@ test("refuses a check job that waits for a job other than changes, or a changes 
   );
 });
 
+test("refuses a check job or step key it does not read", () => {
+  const flow = structuredClone(workflow);
+  flow.jobs.check.defaults = { run: { shell: "bash" } };
+  const docs = flow.jobs.check.steps.find(
+    (each) => each.run === "pnpm run check:docs"
+  );
+  docs.shell = "echo {0}";
+  assert.deepEqual(checkJobProblems(flow), [
+    { code: "UNREAD_CHECK_KEY", at: "check", key: "defaults" },
+    { code: "UNREAD_CHECK_KEY", at: "Check docs", key: "shell" },
+  ]);
+});
+
 test("refuses a check job step it cannot read", () => {
   const flow = structuredClone(workflow);
   const steps = flow.jobs.check.steps;
