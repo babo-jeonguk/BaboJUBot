@@ -315,7 +315,7 @@ test("splits the Windows E2E into two shard jobs and judges their reports togeth
   assert.equal(check.if, "${{ !cancelled() }}");
   for (const each of judge.steps)
     assert.notEqual(each["continue-on-error"], true);
-  const linux = workflow.jobs.check.steps.find((each) =>
+  const linux = workflow.jobs["ci-matrix"].steps.find((each) =>
     /check-e2e-report\.mjs/.test(each.run ?? "")
   );
   assert.equal(
@@ -579,15 +579,16 @@ const runSteps = (job) => job.steps.filter((each) => each.run);
 test("gives test and install steps time limits that fit inside the job's with room for reports", () => {
   /** @type {[string, RegExp][]} */
   const timed = [
-    ["check", /^pnpm run test:e2e$|playwright install/],
+    ["ci-matrix", /^pnpm run test:e2e$|playwright install/],
+    ["check", /run-node-tests/],
     ["test-unit", /run test/],
     ["test-runtime", /run test|apt-get/],
     ["test-db", /run test|check-test-exit-code|run-node-tests/],
     ["test-server", /vitest run/],
     ["test-opencode", /vitest run|curl /],
     ["test-opencode-newest", /vitest run|curl /],
-    ["test-macos", /runtime test|vitest|run-node-tests\.mjs boot-check/],
-    ["test-windows", /runtime test|vitest|run-node-tests\.mjs boot-check/],
+    ["test-macos", /runtime test|vitest|run-node-tests/],
+    ["test-windows", /runtime test|vitest|run-node-tests/],
     ["test-e2e-windows-1", /vitest|playwright/],
     ["test-e2e-windows-2", /playwright/],
   ];
@@ -1079,6 +1080,53 @@ test("refuses to derive the limit of a job whose matrix branches share it", () =
   ]);
 });
 
+test("reads a comma list of node:test suites as one step that runs each of them, and no other list", () => {
+  /** @type {TieredSuite} */
+  const otherSuite = {
+    ...bootCheckSuite,
+    name: "other-check",
+    files: ["scripts/other.test.mjs"],
+  };
+  const listJob = {
+    ...dbJob,
+    steps: dbJob.steps.map((each) =>
+      each.name === "Check boot script isolation"
+        ? { ...each, suites: ["boot-check", "other-check"] }
+        : each
+    ),
+  };
+  /** @param {string} run */
+  const listed = (run) =>
+    timeLimitProblems(
+      dbFlow({
+        steps: dbSteps().map((each) =>
+          each.name === "Check boot script isolation" ? { ...each, run } : each
+        ),
+      }),
+      [...recorded, otherSuite],
+      [listJob],
+      dbPackages
+    );
+  const unread = [
+    {
+      code: "UNREAD_COMMAND",
+      job: "test-db",
+      step: "Check boot script isolation",
+    },
+  ];
+  assert.deepEqual(
+    {
+      list: listed("node scripts/run-node-tests.mjs boot-check,other-check"),
+      twice: listed("node scripts/run-node-tests.mjs boot-check,boot-check"),
+      vitest: listed("node scripts/run-node-tests.mjs boot-check,db"),
+      part: listed(
+        "node scripts/run-node-tests.mjs boot-check scripts/boot-check.test.mjs"
+      ),
+    },
+    { list: [], twice: unread, vitest: unread, part: unread }
+  );
+});
+
 /** @type {TieredSuite} */
 const processSuite = {
   name: "process",
@@ -1475,7 +1523,7 @@ test("refuses a job that expects a tiered suite but is missing from the step tab
 // apt는 시간 초과·연결 실패 같은 일시적인 받기 오류에만 Acquire::Retries를 쓴다. 종료 코드 100만 보고 다시 돌리지 않는다.
 test("lets apt retry transient download failures before every apt install", () => {
   const config = /Acquire::Retries "2";.*\/etc\/apt\/apt\.conf\.d\/zzz-/;
-  const linuxE2e = runSteps(workflow.jobs.check);
+  const linuxE2e = runSteps(workflow.jobs["ci-matrix"]);
   const install = linuxE2e.findIndex((each) => /--with-deps/.test(each.run));
   const retries = linuxE2e.findIndex((each) => config.test(each.run));
   assert.ok(retries >= 0 && retries < install);
@@ -1493,11 +1541,11 @@ test("lets apt retry transient download failures before every apt install", () =
       .filter((each) => /apt-get|--with-deps/.test(each.run ?? ""))
       .map(() => id)
   );
-  assert.deepEqual(aptUsers, ["check", "test-runtime"]);
+  assert.deepEqual(aptUsers, ["ci-matrix", "test-runtime"]);
 });
 
-test("limits only the E2E run in the check matrix, not check, typecheck, lint or build", () => {
-  const runs = runSteps(workflow.jobs.check).filter((each) =>
+test("limits only the E2E run in the ci matrix, not typecheck, lint or build", () => {
+  const runs = runSteps(workflow.jobs["ci-matrix"]).filter((each) =>
     /^pnpm run /.test(each.run)
   );
   assert.deepEqual(
@@ -1517,9 +1565,39 @@ test("limits only the E2E run in the check matrix, not check, typecheck, lint or
   );
 });
 
+// 셸 문법은 풀지 않는다: check job의 step에서 만든 명령 줄이 `check` 스크립트와 글자 그대로 같아야 한다.
+test("runs in the check job the checks `pnpm run check` runs locally, with the requirements the check tests had", () => {
+  const { scripts } = packageJson(".");
+  const scriptOf = new Map(
+    Object.entries(scripts).map(([name, command]) => [command, name])
+  );
+  const tests = runSteps(workflow.jobs.check).filter((each) =>
+    /^node scripts\/run-node-tests\.mjs /.test(each.run)
+  );
+  const ran = runSteps(workflow.jobs.check).flatMap((each) => {
+    const [, script] = /^pnpm run (check:[\w-]+)$/.exec(each.run) ?? [];
+    if (script !== undefined) return [script];
+    const [, list] =
+      /^node scripts\/run-node-tests\.mjs ([\w,-]+)$/.exec(each.run) ?? [];
+    return (list?.split(",") ?? []).map((suite) =>
+      scriptOf.get(`node scripts/run-node-tests.mjs ${suite}`)
+    );
+  });
+  assert.equal(
+    ran.map((script) => `pnpm run ${script}`).join(" && "),
+    scripts.check
+  );
+  assert.deepEqual(
+    tests.map((each) => each.env),
+    [{ BABOJUBOT_REQUIRE_CURL: "1", BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1" }]
+  );
+  assert.equal(workflow.jobs.check.name, "ci / check");
+  assert.equal(workflow.jobs.check.strategy, undefined);
+});
+
 // Linux의 Chromium·시스템 의존성 설치는 최근 35회 중 최대 511초였고, Ubuntu 미러가 느리면 3분 시한을 넘긴다.
 test("gives the Linux Chromium and system dependency install room for a slow package mirror", () => {
-  const install = runSteps(workflow.jobs.check).find((each) =>
+  const install = runSteps(workflow.jobs["ci-matrix"]).find((each) =>
     /--with-deps/.test(each.run)
   );
   assert.ok(

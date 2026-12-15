@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import "@babojubot/process/launcher-setup-node";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { ownedTreeRun } from "@babojubot/process/test-cleanup";
+import {
+  runnerTestMs,
+  stageTierMs,
+  suiteContextVariable,
+} from "@babojubot/process/test-tiers";
+import {
+  NodeRunUsage,
+  nodeRunOptions,
+  nodeRunPlan,
+  suiteEnv,
+} from "./run-node-tests.mjs";
+import { suiteNamed } from "./test-suites.ts";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const runner = fileURLToPath(new URL("./run-node-tests.mjs", import.meta.url));
+const fixtures = fileURLToPath(
+  new URL("./fixtures/test-reports/", import.meta.url)
+);
+
+type Report = {
+  testResults: { assertionResults: { status: string }[] }[];
+};
+const isReport = (value: unknown): value is Report =>
+  typeof value === "object" &&
+  value !== null &&
+  Array.isArray((value as { testResults?: unknown }).testResults);
+
+const planned = (name: string) => {
+  const suite = suiteNamed(name);
+  assert.ok(suite.runner === "node", name);
+  return {
+    name,
+    files: suite.files,
+    context: { name, tier: suite.tier, owner: suite.owner },
+    report: true,
+  };
+};
+
+const usageOf = (args: string[]): unknown => {
+  try {
+    nodeRunPlan(args);
+  } catch (error) {
+    if (error instanceof NodeRunUsage) return error.detail;
+    throw error;
+  }
+  return undefined;
+};
+
+test("plans a suite by name, a comma list in its order, and a part of one suite without a report", () => {
+  assert.deepEqual(nodeRunPlan(["check-rules"]), [planned("check-rules")]);
+  assert.deepEqual(nodeRunPlan(["check-agents,check-rules"]), [
+    planned("check-agents"),
+    planned("check-rules"),
+  ]);
+  const [file] = planned("check-scripts").files;
+  assert.ok(file);
+  assert.deepEqual(nodeRunPlan(["check-scripts", file]), [
+    { ...planned("check-scripts"), files: [file], report: false },
+  ]);
+});
+
+test("refuses a run plan without a suite, with a suite that is not node:test, named twice, a list with files, or a file outside the suite", () => {
+  assert.deepEqual(
+    {
+      none: usageOf([]),
+      vitest: usageOf(["core"]),
+      twice: usageOf(["check-rules,check-rules"]),
+      listWithFiles: usageOf([
+        "check-rules,check-agents",
+        "scripts/lint-rules.test.mjs",
+      ]),
+      outside: usageOf(["check-rules", "scripts/gh-post.test.mjs"]),
+    },
+    {
+      none: { code: "NO_SUITE" },
+      vitest: { code: "NOT_NODE", suite: "core" },
+      twice: { code: "REPEATED", suite: "check-rules" },
+      listWithFiles: { code: "LIST_WITH_FILES" },
+      outside: {
+        code: "NOT_IN_SUITE",
+        suite: "check-rules",
+        file: "scripts/gh-post.test.mjs",
+      },
+    }
+  );
+});
+
+test("gives each test file process the suite context it runs, never one it inherited", () => {
+  const context = planned("check-rules").context;
+  const inherited = {
+    PATH: "kept",
+    [suiteContextVariable]: JSON.stringify({ name: "elsewhere" }),
+  };
+  assert.deepEqual(suiteEnv(inherited, context), {
+    PATH: "kept",
+    [suiteContextVariable]: JSON.stringify(context),
+  });
+  assert.deepEqual(suiteEnv(inherited, undefined), { PATH: "kept" });
+});
+
+test("gives a test without its own limit the quick tier's runner limit", () => {
+  const context = planned("check-rules").context;
+  const options = nodeRunOptions(["a.test.mjs"], context);
+  assert.deepEqual(options, {
+    files: ["a.test.mjs"],
+    concurrency: true,
+    timeout: runnerTestMs("quick"),
+    env: suiteEnv(process.env, context),
+  });
+});
+
+ownedTest(
+  "runs every suite of a list after one fails, writes each report and fails the run",
+  "process",
+  async (owner) => {
+    const dir = await owner.within(
+      owner.make("node-runs-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    // node:test의 run은 부모의 실행 인수(`-e` 등)를 시험 파일 프로세스에 물려주므로, 코드 글이 아니라 파일로 실행기를 부른다.
+    const driver = path.join(dir, "driver.mjs");
+    writeFileSync(
+      driver,
+      `import { runNodeSuites } from ${JSON.stringify(pathToFileURL(runner).href)};\nawait runNodeSuites(JSON.parse(process.argv[2]));\n`
+    );
+    const suite = (name: string, file: string) => ({
+      name,
+      files: [path.join(fixtures, file)],
+      context: undefined,
+      report: true,
+    });
+    const {
+      NODE_TEST_CONTEXT: _context,
+      BABOJUBOT_REQUIRE_TEST_REPORTS: _required,
+      ...env
+    } = process.env;
+    const result = await ownedTreeRun(
+      owner,
+      {
+        command: [process.execPath, driver],
+        args: [
+          JSON.stringify([
+            suite("fixture-fail", "fails.test.mjs"),
+            suite("fixture-pass", "passes.test.mjs"),
+          ]),
+        ],
+        cwd: root,
+        env: { ...env, BABOJUBOT_TEST_REPORTS: dir },
+        limitMs: stageTierMs.step,
+      },
+      "the node:test runner"
+    );
+    const statuses = (name: string): unknown => {
+      const report: unknown = JSON.parse(
+        readFileSync(path.join(dir, `${name}.json`), "utf8")
+      );
+      assert.ok(isReport(report), name);
+      return report.testResults.flatMap((file) =>
+        file.assertionResults.map(({ status }) => status)
+      );
+    };
+    assert.deepEqual(
+      {
+        code: result.code,
+        fail: statuses("fixture-fail"),
+        pass: statuses("fixture-pass"),
+      },
+      { code: 1, fail: ["failed"], pass: ["passed", "passed", "skipped"] }
+    );
+  }
+);
