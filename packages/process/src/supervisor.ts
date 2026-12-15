@@ -39,6 +39,10 @@ export type TrialStage =
   | { stage: "EXIT"; exit: TreeExit }
   | { stage: "PASSED" };
 
+/** 시험 실행이 기다리던 것. 끄기면 그 전에 본 것과 함께다. */
+export type TrialWait =
+  { for: "START" } | { for: "EXIT" } | { for: "STOP"; after: TrialStage };
+
 /** 감독 실행기를 쓸 수 없는 까닭. 사람이 읽는 `reason`과 함께 다닌다. `failure`는 던져진 것의 code나 class 이름이다. */
 export type SupervisorProblem =
   | { code: "NOT_PREPARED" }
@@ -49,7 +53,12 @@ export type SupervisorProblem =
   | { code: "TRIAL_EXIT"; exit: TreeExit }
   | { code: "TRIAL_STOP_FAILED"; after: TrialStage; stop: TreeStopProblem }
   | { code: "TRIAL_THREW"; failure: string }
-  | { code: "TRIAL_TIMEOUT"; limitMs: number; endConfirmed: boolean };
+  | {
+      code: "TRIAL_TIMEOUT";
+      limitMs: number;
+      endConfirmed: boolean;
+      waiting: TrialWait;
+    };
 export type SupervisorUnavailable = {
   reason: string;
   problem: SupervisorProblem;
@@ -189,11 +198,30 @@ async function trial(file: string): Promise<Supervisor> {
     // 시험 프로그램에는 이 프로세스가 물려받은 바깥 표식을 넘기지 않는다. 표식의 모양은 실제 실행이 확인한다.
     { inherited: {} }
   );
-  let after: TrialStage | undefined;
+  let waiting: TrialWait = { for: "START" };
+  const stopAfter = (after: TrialStage) => {
+    waiting = { for: "STOP", after };
+  };
+  /** 끄기가 던진 실패는 끄기 전에 본 것과 함께, 그 밖에 던진 것은 그 code나 class 이름으로 남긴다. */
+  const thrownProblem = (error: unknown): SupervisorProblem => {
+    if (!(error instanceof TreeStopFailure))
+      return { code: "TRIAL_THREW", failure: failureCode(error) };
+    switch (waiting.for) {
+      case "START":
+      case "EXIT":
+        return { code: "TRIAL_THREW", failure: failureCode(error) };
+      case "STOP":
+        return {
+          code: "TRIAL_STOP_FAILED",
+          after: waiting.after,
+          stop: stopProblemOf(error),
+        };
+    }
+  };
   const run = async (): Promise<Supervisor> => {
     const start = await tree.started;
     if (start.kind === "failed") {
-      after = { stage: "NOT_STARTED", start: start.failure };
+      stopAfter({ stage: "NOT_STARTED", start: start.failure });
       await tree.stop();
       return {
         ok: false,
@@ -201,9 +229,10 @@ async function trial(file: string): Promise<Supervisor> {
         problem: { code: "TRIAL_NOT_STARTED", start: start.failure },
       };
     }
+    waiting = { for: "EXIT" };
     const exit = await tree.exited;
     if (exit.code !== 7) {
-      after = { stage: "EXIT", exit };
+      stopAfter({ stage: "EXIT", exit });
       await tree.stop();
       return {
         ok: false,
@@ -211,7 +240,7 @@ async function trial(file: string): Promise<Supervisor> {
         problem: { code: "TRIAL_EXIT", exit },
       };
     }
-    after = { stage: "PASSED" };
+    stopAfter({ stage: "PASSED" });
     await tree.stop({ graceMs: 0 });
     return { ok: true, file };
   };
@@ -221,14 +250,13 @@ async function trial(file: string): Promise<Supervisor> {
       run().catch((error: unknown): Supervisor => ({
         ok: false,
         reason: `the supervisor's trial did not end as it should: ${error instanceof Error ? error.message : String(error)}`,
-        problem:
-          error instanceof TreeStopFailure && after !== undefined
-            ? { code: "TRIAL_STOP_FAILED", after, stop: stopProblemOf(error) }
-            : { code: "TRIAL_THREW", failure: failureCode(error) },
+        problem: thrownProblem(error),
       })),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, trialLimitMs);
       }).then(async (): Promise<Supervisor> => {
+        // 끄기가 실행기를 끝내면 기다리던 시작·끝이 알려져 `waiting`이 바뀌므로 시한 때의 값을 먼저 잡는다.
+        const waited = waiting;
         const unconfirmed = await abandon().then(
           () => undefined,
           (error: unknown) => error
@@ -244,6 +272,7 @@ async function trial(file: string): Promise<Supervisor> {
             code: "TRIAL_TIMEOUT",
             limitMs: trialLimitMs,
             endConfirmed: unconfirmed === undefined,
+            waiting: waited,
           },
         };
       }),

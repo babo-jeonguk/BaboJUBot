@@ -37,7 +37,7 @@ export type ProtocolBreak =
 /** 시작하지 못한 까닭. `NOT_STARTED`는 프로그램이, 나머지는 실행기가 시작하지 못했다. */
 export type StartFailure =
   | { code: "NOT_STARTED"; errno: string }
-  | { code: "SUPERVISOR_SPAWN_FAILED"; errno: string }
+  | { code: "SUPERVISOR_SPAWN_FAILED"; failure: string } // 띄우기 오류의 code나 class 이름
   | { code: "SUPERVISOR_FAILED" } // 실행기가 `failed:`로 답했다
   | { code: "SUPERVISOR_ENDED" } // 보고 없이 끝났다
   | { code: "PROTOCOL_BROKEN"; protocol: ProtocolBreak };
@@ -112,18 +112,21 @@ export class TreeStopFailure extends Error {
   }
 }
 
+/** 모든 필드를 빠짐없이 적게 하는 형: 끄기 실패에 필드가 늘면 `stopProblemOf`가 형 검사에서 걸린다. */
+type EveryField<T> = { [K in keyof Required<T>]: T[K] };
+
+/** 없는 필드는 `undefined`로 두어 JSON에서 빠진다. */
 export function stopProblemOf(failure: TreeStopFailure): TreeStopProblem {
-  const { code, leftReason, unchecked, protocolBreak } = failure;
-  const { supervisorProblem, controlFailure, supervisorExit } = failure;
-  return {
-    code,
-    ...(leftReason !== undefined && { leftReason }),
-    ...(unchecked !== undefined && { unchecked }),
-    ...(protocolBreak !== undefined && { protocolBreak }),
-    ...(supervisorProblem !== undefined && { supervisorProblem }),
-    ...(controlFailure !== undefined && { controlFailure }),
-    ...(supervisorExit !== undefined && { supervisorExit }),
+  const problem: EveryField<TreeStopProblem> = {
+    code: failure.code,
+    leftReason: failure.leftReason,
+    unchecked: failure.unchecked,
+    protocolBreak: failure.protocolBreak,
+    supervisorProblem: failure.supervisorProblem,
+    controlFailure: failure.controlFailure,
+    supervisorExit: failure.supervisorExit,
   };
+  return problem;
 }
 
 export type LaunchedTree<In = Writable | null, Out = Readable | null> = {
@@ -486,7 +489,7 @@ export function superviseTree(
       kind: "failed",
       reason: error.message,
       error,
-      failure: { code: "SUPERVISOR_SPAWN_FAILED", errno: failureCode(error) },
+      failure: { code: "SUPERVISOR_SPAWN_FAILED", failure: failureCode(error) },
     });
     reportExit({ code: null, signal: null });
   });
