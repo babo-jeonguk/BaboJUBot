@@ -512,8 +512,8 @@ function childEnv(reports) {
  * 거치는 프로그램마다 `childCommandMs`를 더한다: 드라이버 자기 몫과 입력 파일 하나의 프로세스(이 시험은 실행마다 파일을 하나만 준다).
  */
 const driverLimitMs = 2 * childCommandMs;
-/** 실행기 시험의 실행 횟수: 통과·건너뜀·실패·미완성·없는 파일·보고 폴더 없음·보고서 필수·판정 뒤. */
-const driverRuns = 8;
+/** 실행기 시험의 실행 횟수: 통과·도움 모듈·건너뜀·실패·미완성·없는 파일·보고 폴더 없음·보고서 필수·판정 뒤. */
+const driverRuns = 9;
 
 test(
   "runs node:test files, keeps their exit code and writes a report the checker reads",
@@ -567,6 +567,30 @@ test(
             ],
           ],
         ]
+      );
+      // 시험 정의가 도움 모듈 안에 있어도(티어 소유자처럼) 보고서는 그 시험을 돌린 파일에 센다.
+      writeFileSync(
+        path.join(dir, "helper.mjs"),
+        `import { test } from "node:test";\nexport const wrapped = (name, body) => test(name, body);\n`
+      );
+      const wrappedFile = path.join(dir, "wrapped.test.mjs");
+      writeFileSync(
+        wrappedFile,
+        `import assert from "node:assert/strict";\nimport { wrapped } from "./helper.mjs";\nwrapped("through a helper", () => {\n  assert.equal(1 + 1, 2);\n});\n`
+      );
+      const throughHelper = await run(
+        "fixture-helper",
+        path.relative(fixtures, wrappedFile)
+      );
+      assert.equal(throughHelper.status, 0, throughHelper.stderr);
+      assert.deepEqual(
+        JSON.parse(
+          readFileSync(path.join(dir, "fixture-helper.json"), "utf8")
+        ).testResults.map((file) => [
+          file.name,
+          file.assertionResults.map((t) => [t.fullName, t.status]),
+        ]),
+        [[wrappedFile, [["through a helper", "passed"]]]]
       );
       // 시험이 모두 건너뛰어져도 node:test는 0으로 끝난다. 그 보고서를 검사기가 거부한다.
       const skipped = await run("fixture-skip", "skips.test.mjs");
