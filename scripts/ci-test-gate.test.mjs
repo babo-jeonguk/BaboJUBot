@@ -1637,8 +1637,9 @@ test("limits only the E2E run in the ci matrix, not typecheck, lint or build", (
 });
 
 /**
- * check job의 문제(code와 그 값). 셸 문법은 풀지 않는다: step에서 만든 명령 줄이 `check` 스크립트와 글자 그대로 같아야 한다.
- * Markdown만 바뀌어도 문서 검사가 돌아야 하므로 job과 step에 조건이 없어야 한다(건너뛴 필수 상태는 통과로 센다).
+ * check job의 문제(code와 그 값). 셸 문법은 풀지 않는다: step은 아는 모양 중 하나여야 하고, 그 step에서 만든 명령 줄이 `check`
+ * 스크립트와 글자 그대로 같아야 한다. Markdown만 바뀌어도 문서 검사가 돌아야 하므로 job·step과 기다리는 changes job에 조건이 없어야
+ * 한다(건너뛴 필수 상태는 통과로 센다).
  */
 function checkJobProblems(flow) {
   const problems = [];
@@ -1650,43 +1651,89 @@ function checkJobProblems(flow) {
   if (job.name !== "ci / check")
     problems.push({ code: "CHECK_NAME", name: job.name });
   if (job.strategy !== undefined) problems.push({ code: "CHECK_MATRIX" });
-  if (job.if !== undefined)
-    problems.push({ code: "CHECK_JOB_CONDITION", job: "check", key: "if" });
-  const tests = runSteps(job).filter((each) =>
-    /^node scripts\/run-node-tests\.mjs /.test(each.run)
-  );
-  const ran = runSteps(job).flatMap((each) => {
-    const [, script] = /^pnpm run (check:[\w-]+)$/.exec(each.run) ?? [];
-    if (script !== undefined) return [script];
-    const [, list] =
-      /^node scripts\/run-node-tests\.mjs ([\w,-]+)$/.exec(each.run) ?? [];
-    return (list?.split(",") ?? []).map((suite) =>
-      scriptOf.get(`node scripts/run-node-tests.mjs ${suite}`)
-    );
-  });
-  const chain = ran.map((script) => `pnpm run ${script}`).join(" && ");
-  if (chain !== scripts.check)
-    problems.push({ code: "CHECK_SCRIPT_MISMATCH", chain });
-  for (const each of tests)
-    if (!isDeepStrictEqual(each.env, checkTestEnv))
-      problems.push({ code: "CHECK_TEST_ENV", env: each.env });
-  for (const each of job.steps)
+  for (const [id, each] of [
+    ["check", job],
+    ["changes", flow.jobs.changes],
+  ])
+    for (const key of ["if", "continue-on-error"])
+      if (each?.[key] !== undefined)
+        problems.push({ code: "CHECK_JOB_CONDITION", job: id, key });
+  if (job.needs !== "changes")
+    problems.push({ code: "CHECK_NEEDS", needs: job.needs });
+  const ran = [];
+  const listed = [];
+  const counted = [];
+  for (const each of job.steps) {
+    const kind = checkStepKind(each);
+    if (kind === undefined) {
+      problems.push({ code: "UNREAD_CHECK_STEP", step: stepLabel(each) });
+      continue;
+    }
     if (
-      each.if !== countCondition(each) ||
+      each.if !== (kind.counts ? "${{ !cancelled() }}" : undefined) ||
       each["continue-on-error"] !== undefined
     )
       problems.push({ code: "CHECK_STEP_CONDITION", step: stepLabel(each) });
+    if (kind.script) ran.push(kind.script);
+    if (kind.suites) {
+      listed.push(kind.suites);
+      ran.push(
+        ...kind.suites.map((suite) =>
+          scriptOf.get(`node scripts/run-node-tests.mjs ${suite}`)
+        )
+      );
+      if (!isDeepStrictEqual(each.env, checkTestEnv))
+        problems.push({ code: "CHECK_TEST_ENV", env: each.env });
+    }
+    if (kind.counts) counted.push(kind.counts);
+  }
+  const chain = ran.map((script) => `pnpm run ${script}`).join(" && ");
+  if (chain !== scripts.check)
+    problems.push({ code: "CHECK_SCRIPT_MISMATCH", chain });
+  // 판정 step 하나가 시험 step 하나가 돌린 목록을 그대로 기대해야 수가 그 실행의 것이다.
+  if (
+    listed.length !== 1 ||
+    counted.length !== 1 ||
+    listed[0]?.join(",") !== counted[0]?.join(",")
+  )
+    problems.push({ code: "CHECK_COUNTS_LIST", listed, counted });
   return problems;
+}
+/**
+ * check job step의 아는 모양: 준비 action, 설치, 감독 실행기 빌드, `check:*` 스크립트, 실행기의 스위트 목록, 그 목록의 수 확인.
+ * 그 밖은 undefined다.
+ */
+function checkStepKind(each) {
+  if (each.uses !== undefined)
+    return each.run === undefined &&
+      /^(actions\/checkout|actions\/setup-node|pnpm\/action-setup)@/.test(
+        each.uses
+      )
+      ? {}
+      : undefined;
+  if (
+    each.run === "pnpm install --frozen-lockfile" ||
+    each.run === "pnpm --filter @babojubot/process run build"
+  )
+    return {};
+  const [, script] = /^pnpm run (check:[\w-]+)$/.exec(each.run ?? "") ?? [];
+  if (script !== undefined) return { script };
+  const [, suites] =
+    /^node scripts\/run-node-tests\.mjs ([\w-]+(?:,[\w-]+)*)$/.exec(
+      each.run ?? ""
+    ) ?? [];
+  if (suites !== undefined) return { suites: suites.split(",") };
+  const [, counts] =
+    /^node scripts\/check-test-reports\.mjs --expect ([\w-]+(?:,[\w-]+)*)$/.exec(
+      each.run ?? ""
+    ) ?? [];
+  if (counts !== undefined) return { counts: counts.split(",") };
+  return undefined;
 }
 const checkTestEnv = {
   BABOJUBOT_REQUIRE_CURL: "1",
   BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",
 };
-/** 수 확인 step만 앞 step이 실패해도 돈다. */
-const countCondition = (each) =>
-  /check-test-reports\.mjs/.test(each.run ?? "")
-    ? "${{ !cancelled() }}"
-    : undefined;
 const stepLabel = (each) => each.name ?? each.run ?? each.uses;
 
 test("runs in the check job, always and whole, the checks `pnpm run check` runs locally, with the requirements the check tests had", () => {
