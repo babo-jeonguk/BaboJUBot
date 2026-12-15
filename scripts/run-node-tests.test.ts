@@ -27,7 +27,9 @@ const fixtures = fileURLToPath(
 );
 
 type Report = {
-  testResults: { assertionResults: { status: string }[] }[];
+  testResults: {
+    assertionResults: { status: string; diagnostics?: string[] }[];
+  }[];
 };
 const isReport = (value: unknown): value is Report =>
   typeof value === "object" &&
@@ -175,7 +177,7 @@ ownedTest(
 );
 
 ownedTest(
-  "runs every suite of a list after one fails, writes each report and fails the run",
+  "runs every suite of a list after one fails with the context it plans, never an inherited one, writes each report and fails the run",
   "process",
   async (owner) => {
     const dir = await owner.within(
@@ -188,10 +190,15 @@ ownedTest(
       driver,
       `import { runNodeSuites } from ${JSON.stringify(pathToFileURL(runner).href)};\nawait runNodeSuites(JSON.parse(process.argv[2]));\n`
     );
-    const suite = (name: string, file: string) => ({
+    const owners = { test: true, suite: false };
+    const suite = (
+      name: string,
+      file: string,
+      tier?: "quick" | "process" | "system"
+    ) => ({
       name,
       files: [path.join(fixtures, file)],
-      context: undefined,
+      context: tier === undefined ? undefined : { name, tier, owner: owners },
       part: false,
     });
     const {
@@ -207,30 +214,67 @@ ownedTest(
           JSON.stringify([
             suite("fixture-fail", "fails.test.mjs"),
             suite("fixture-pass", "passes.test.mjs"),
+            suite("fixture-owned", "owned.test.ts", "process"),
+            suite("fixture-low", "owned.test.ts", "quick"),
+            suite("fixture-bare", "owned.test.ts"),
           ]),
         ],
         cwd: root,
-        env: { ...env, BABOJUBOT_TEST_REPORTS: dir },
+        env: {
+          ...env,
+          BABOJUBOT_TEST_REPORTS: dir,
+          // 물려받으면 문맥 없는 스위트의 소유자 시험이 통과한다.
+          [suiteContextVariable]: JSON.stringify({
+            name: "inherited",
+            tier: "system",
+            owner: owners,
+          }),
+        },
         limitMs: stageTierMs.step,
       },
       "the node:test runner"
     );
-    const statuses = (name: string): unknown => {
+    const results = (name: string) => {
       const report: unknown = JSON.parse(
         readFileSync(path.join(dir, `${name}.json`), "utf8")
       );
       assert.ok(isReport(report), name);
-      return report.testResults.flatMap((file) =>
-        file.assertionResults.map(({ status }) => status)
-      );
+      return report.testResults.flatMap((file) => file.assertionResults);
     };
+    const statuses = (name: string) =>
+      results(name).map(({ status }) => status);
+    /** 소유자 시험이 진단으로 남긴 회차 기록의 실패 식별 값. */
+    const recorded = (name: string) =>
+      results(name).map(({ status, diagnostics = [] }) => ({
+        status,
+        failures: diagnostics.flatMap((each): unknown => {
+          const record: unknown = JSON.parse(each);
+          assert.ok(
+            typeof record === "object" &&
+              record !== null &&
+              "failures" in record,
+            each
+          );
+          return record.failures;
+        }),
+      }));
     assert.deepEqual(
       {
         code: result.code,
         fail: statuses("fixture-fail"),
         pass: statuses("fixture-pass"),
+        owned: recorded("fixture-owned"),
+        low: recorded("fixture-low"),
+        bare: recorded("fixture-bare"),
       },
-      { code: 1, fail: ["failed"], pass: ["passed", "passed", "skipped"] }
+      {
+        code: 1,
+        fail: ["failed"],
+        pass: ["passed", "passed", "skipped"],
+        owned: [{ status: "passed", failures: [] }],
+        low: [{ status: "failed", failures: ["SUITE_TIER"] }],
+        bare: [{ status: "failed", failures: ["SUITE_UNDECLARED"] }],
+      }
     );
   }
 );
