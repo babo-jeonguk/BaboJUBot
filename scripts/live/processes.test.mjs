@@ -32,21 +32,33 @@ test("a lookup that fails is an error with its cause, not an empty list", () => 
         finished({ status: 2, stderr: "pgrep: invalid regex\n" }),
         pattern
       ),
-    /pgrep failed for .* \(exit 2\): pgrep: invalid regex$/
+    {
+      name: "PgrepFailure",
+      detail: { code: "PGREP_FAILED", pattern, status: 2, signal: null },
+    }
   );
   assert.throws(
     () => pidsFromPgrep(finished({ status: null, signal: "SIGKILL" }), pattern),
-    /\(exit SIGKILL\)/
+    {
+      name: "PgrepFailure",
+      detail: {
+        code: "PGREP_FAILED",
+        pattern,
+        status: null,
+        signal: "SIGKILL",
+      },
+    }
   );
   const missing = Object.assign(new Error("spawnSync pgrep ENOENT"), {
     code: "ENOENT",
   });
   assert.throws(
     () => pidsFromPgrep(finished({ error: missing, status: null }), pattern),
-    (error) =>
-      error instanceof Error &&
-      error.cause === missing &&
-      /did not finish/.test(error.message)
+    {
+      name: "PgrepFailure",
+      detail: { code: "PGREP_UNFINISHED", pattern },
+      cause: missing,
+    }
   );
 });
 
@@ -74,7 +86,10 @@ test(
   { skip: noPgrep },
   () => {
     assert.deepEqual(matchingPids(`${marker}-none$`), []);
-    assert.throws(() => matchingPids("["), /pgrep failed for \[/);
+    assert.throws(() => matchingPids("["), {
+      name: "PgrepFailure",
+      code: "PGREP_FAILED",
+    });
   }
 );
 

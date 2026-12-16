@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   AsyncReadError,
   attemptAll,
+  combinedFailure,
+  combinedParts,
   continueAfterFailure,
   failureCode,
   hasErrorCode,
@@ -286,6 +288,24 @@ describe("failureCode", () => {
     );
     expect(failureCode("plain")).toBe("unknown");
     expect(failureCode(undefined)).toBe("unknown");
+  });
+});
+
+describe("combinedParts", () => {
+  it("gives back each failure that combinedFailure joined, nested or not, and a single failure as itself", () => {
+    const [first, second, third] = ["EBUSY", "EPERM", "EACCES"].map(coded);
+    const parts = combinedParts(
+      combinedFailure(
+        [first, combinedFailure([second, third], "inner")],
+        "outer"
+      )
+    );
+    expect(parts).toHaveLength(3);
+    [first, second, third].forEach((failure, index) =>
+      expect(parts[index]).toBe(failure)
+    );
+    const [alone] = combinedParts(first);
+    expect(alone).toBe(first);
   });
 });
 

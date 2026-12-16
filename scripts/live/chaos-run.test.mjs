@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { combinedFailure } from "@babojubot/contracts";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { awaitedLater, folderRemoveMs } from "@babojubot/process/test-cleanup";
@@ -63,15 +64,19 @@ ownedTest(
   }
 );
 
-async function cleanedUpWith(owner, dispose) {
+/**
+ * @param {{ harnessDir?: (root: string) => string }} [options] 주면 준비한 harness 폴더 대신 시험 폴더 안의 그 경로를 정리에 넘긴다.
+ */
+async function cleanedUpWith(owner, dispose, options = {}) {
   const root = await owner.within(
     owner.make("babojubot-chaos-cleanup-"),
     "SCRIPT_TEST_FOLDER"
   );
-  const { harnessDir } = await owner.within(
+  const prepared = await owner.within(
     preparing(owner, () => {}, root),
     "CHAOS_RUN_SCENE_PREPARED"
   );
+  const harnessDir = options.harnessDir?.(root) ?? prepared.harnessDir;
   let disposed = 0;
   const server = {
     running: false,
@@ -115,7 +120,34 @@ ownedTest(
     assert.equal(cleanup.harness, "kept");
     assert.equal(cleanup.home, "kept");
     assert.equal(cleanup.problems, 1);
-    assert.deepEqual(cleanup.failures, ["EBUSY"]);
+    assert.deepEqual(cleanup.failures, [
+      { step: "server cleanup", code: "EBUSY" },
+    ]);
+  }
+);
+
+ownedTest(
+  "a scene whose server cleanup failed for several causes records each cause in its step",
+  "quick",
+  async (owner) => {
+    const { cleanup } = await cleanedUpWith(owner, async () => {
+      throw combinedFailure(
+        ["EBUSY", "EPERM"].map((code) =>
+          Object.assign(new Error(`a server part failed (${code})`), { code })
+        ),
+        "the scene server could not be cleaned up"
+      );
+    });
+    assert.deepEqual(
+      { failures: cleanup.failures, problems: cleanup.problems },
+      {
+        failures: [
+          { step: "server cleanup", code: "EBUSY" },
+          { step: "server cleanup", code: "EPERM" },
+        ],
+        problems: 1,
+      }
+    );
   }
 );
 
@@ -153,16 +185,55 @@ ownedTest(
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
       home: "unconfirmed",
+      homeFailure: Object.assign(new Error("permission denied"), {
+        code: "EACCES",
+      }),
     }));
     assert.deepEqual(
       {
         home: cleanup.home,
         harness: cleanup.harness,
         problems: cleanup.problems,
+        failures: cleanup.failures,
       },
-      { home: "unconfirmed", harness: "removed", problems: 1 }
+      {
+        home: "unconfirmed",
+        harness: "removed",
+        problems: 1,
+        failures: [{ step: "home removal", code: "EACCES" }],
+      }
     );
     assert.equal(existsSync(harnessDir), false);
+  }
+);
+
+ownedTest(
+  "a scene whose harness removal failed records the failure in its step",
+  "quick",
+  async (owner) => {
+    const { cleanup } = await cleanedUpWith(
+      owner,
+      async () => ({
+        postgres: false,
+        providerRecordsFound: 0,
+        providerRecordsLeft: 0,
+        home: "removed",
+      }),
+      // 경로에 NUL이 든 폴더는 OS와 권한에 상관없이 지우기가 거절된다.
+      { harnessDir: (root) => path.join(root, "harness\0") }
+    );
+    assert.deepEqual(
+      {
+        harness: cleanup.harness,
+        problems: cleanup.problems,
+        failures: cleanup.failures,
+      },
+      {
+        harness: "unconfirmed",
+        problems: 1,
+        failures: [{ step: "harness removal", code: "ERR_INVALID_ARG_VALUE" }],
+      }
+    );
   }
 );
 
