@@ -1,5 +1,5 @@
 import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
-import { ReadyLineFailure } from "./ready-line-support.ts";
+import { lineArrival, ReadyLineFailure } from "./ready-line-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { PsQueryFailure } from "./ps.ts";
 import {
@@ -255,6 +255,22 @@ it("leaves no listener on the program or its output once it took the ready line,
   expect(addedSince(before, child)).toEqual(noListeners);
   child.stdin!.end();
   await owner.wait(exited, "PROCESS_SUPPORT_PROGRAM_EXIT");
+  expect(addedSince(before, child)).toEqual(noListeners);
+});
+
+// 줄 읽기는 타이머가 없다: 멈춤은 신호 하나로 오고, 멈춘 읽기는 단 듣기를 모두 떼고 그 사유 그대로 거절한다.
+it("stops reading and refuses with the stop's own reason once its signal stops", async () => {
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      stdio: ["pipe", "pipe", "ignore"],
+    })
+  );
+  const before = listenersOn(child);
+  const stop = new AbortController();
+  const arriving = awaitedLater(lineArrival(child, "ready", stop.signal));
+  const reason = new Error("stopped");
+  stop.abort(reason);
+  await expect(arriving).rejects.toBe(reason);
   expect(addedSince(before, child)).toEqual(noListeners);
 });
 
