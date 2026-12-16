@@ -459,6 +459,10 @@ const ownedTreeRunOutputBytes = 1 << 20;
 /** @untiered */
 export const ownedTreeRunMs = (limitMs: number) => limitMs + treeRunEndMs;
 
+/** 티어 얼굴의 실행 단계 상한: 실행의 상한과 그 뒤 끝을 감싸 실행의 상한이 늘 먼저 끊는다. 그래서 quick 티어 예산보다 길다. */
+export const ownedTreeRunCapMs = (limitMs: number) =>
+  ownedTreeRunMs(limitMs) + outerMarginMs;
+
 /** @untiered */
 export const ownedTreeRunOwner = (limitMs: number) => ({
   stopTimeoutMs: ownedTreeRunMs(limitMs),
@@ -471,12 +475,7 @@ type TreeRunLaunch = Omit<TreeLaunch, "stdio"> & {
 };
 type TreeRunArgs =
   | readonly [owner: UntieredRunOwner, launch: TreeRunLaunch, what: string]
-  | readonly [
-      owner: TieredRunOwner,
-      launch: TreeRunLaunch,
-      what: string,
-      options?: { cap?: number },
-    ];
+  | readonly [owner: TieredRunOwner, launch: TreeRunLaunch, what: string];
 type TreeRunResult = {
   code: number | null;
   signal: NodeJS.Signals | null;
@@ -495,14 +494,13 @@ export async function ownedTreeRun(
   what: string
 ): Promise<TreeRunResult>;
 /**
- * 티어 소유자: 실행의 끝을 `TREE_RUN_END` 단계로 `cap`(기본 `step`, 정상 길이 끝까지 기다리는 제품 상한이 있으면 그 이름)까지 기다린다.
- * `limitMs`는 멈춘 길만 끊는 제품 상한이라 트리 실행에 그대로 넘긴다. 정리는 실행을 취소하고 그 끝을 `treeRunEndMs`에 여유를 더한 시한 안에 확인한다.
+ * 티어 소유자: 실행의 끝을 `TREE_RUN_END` 단계로 `ownedTreeRunCapMs(limitMs)`까지 기다린다. 멈춘 실행은 그 안에서 실행의 상한이 끊는다.
+ * 정리는 실행을 취소하고 그 끝을 `treeRunEndMs`에 여유를 더한 시한 안에 확인한다.
  */
 export async function ownedTreeRun(
   owner: TieredRunOwner,
   launch: TreeRunLaunch,
-  what: string,
-  options?: { cap?: number }
+  what: string
 ): Promise<TreeRunResult>;
 export async function ownedTreeRun(
   ...args: TreeRunArgs
@@ -514,7 +512,7 @@ export async function ownedTreeRun(
   const run = isTieredCall(args)
     ? await args[0].within(
         acquireRun(args[0], runTreeWith, what, {
-          cap: args[3]?.cap,
+          cap: ownedTreeRunCapMs(launch.limitMs),
           endMs: treeRunEndMs + outerMarginMs,
         }),
         "TREE_RUN_END"

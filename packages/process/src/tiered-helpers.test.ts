@@ -27,7 +27,6 @@ import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import type { TreeLaunch } from "./supervised.ts";
-import { outerMarginMs, treeRunEndMs } from "./tree-limits-support.ts";
 import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock, type StageCode } from "./within-support.ts";
 
@@ -520,8 +519,6 @@ describe("a tiered tree run that did not end as it should", () => {
   const runLimitMs = 2_000;
   /** 출력 상한 시험이 주는 출력 상한(프로그램은 이보다 많이 쓴다). */
   const smallOutputBytes = 1_024;
-  /** 실행을 끝까지 기다리는 상한: 실행의 상한과 그 뒤 끝의 제품 상한에 티어 모듈의 여유를 더한다. */
-  const runCapMs = runLimitMs + treeRunEndMs + outerMarginMs;
   const launch = (
     script: string
   ): Omit<TreeLaunch, "stdio"> & { limitMs: number } => ({
@@ -540,8 +537,7 @@ describe("a tiered tree run that did not end as it should", () => {
         ...launch(""),
         command: [path.join(process.cwd(), "no-such-program")],
       },
-      "the tool run",
-      { cap: runCapMs }
+      "the tool run"
     ).then(
       () => undefined,
       (error: unknown) => error
@@ -567,8 +563,7 @@ describe("a tiered tree run that did not end as it should", () => {
       ownedTreeRun(
         rounds.owner,
         launch('process.stderr.write("stuck"); setInterval(() => {}, 1_000);'),
-        "the tool run",
-        { cap: runCapMs }
+        "the tool run"
       )
     ).rejects.toEqual(
       failureOf(TreeRunFailure, {
@@ -594,8 +589,7 @@ describe("a tiered tree run that did not end as it should", () => {
           ),
           maxOutputBytes: smallOutputBytes,
         },
-        "the tool run",
-        { cap: runCapMs }
+        "the tool run"
       )
     ).rejects.toEqual(
       failureOf(TreeRunFailure, {
