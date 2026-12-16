@@ -600,15 +600,18 @@ export function ownedGateParts(owning: OwnerRound) {
 
 /** 출력을 물려받은 자손이 남으면 `close`가 오지 않으므로 그런 자손은 시험이 따로 끝낸다. */
 export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
-  const ending: { closed?: Promise<void> } = {};
+  const ending: { closed?: Promise<void>; unstarted?: { failure: unknown } } =
+    {};
   return {
     start: () => {
       const child = launch();
-      // 띄운 직후부터 듣는다. 정리 전에 이미 닫혔어도 놓치지 않는다. spawn이 실패하면 close 없이 error만 온다.
+      // 띄운 직후부터 듣는다. 정리 전에 이미 닫혔어도 놓치지 않는다. 번호 없이 온 error는 띄우기의 실패다.
       ending.closed = new Promise<void>((resolve) => {
         child.once("close", () => resolve());
-        child.once("error", () => {
-          if (child.pid === undefined) resolve();
+        child.once("error", (failure) => {
+          if (child.pid !== undefined) return;
+          ending.unstarted = { failure };
+          resolve();
         });
       });
       return child;
@@ -617,6 +620,8 @@ export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
       if (child.exitCode === null && child.signalCode === null)
         child.kill("SIGKILL");
       await ending.closed;
+      // 기다림은 출력의 끝이나 닫힘만 보므로 띄우기의 원래 실패는 놓기가 회차의 실패로 낸다.
+      if (ending.unstarted) throw ending.unstarted.failure;
     },
   };
 }
