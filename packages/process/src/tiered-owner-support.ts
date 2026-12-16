@@ -33,6 +33,7 @@ import {
   type OwnerEntry,
   type OwnerRound,
   type Progress,
+  stoppedByRound,
 } from "./resource-owner-support.ts";
 import {
   folderRemoveTimeout,
@@ -517,12 +518,16 @@ export function tieredRoundsOn(
     observations.set(key, { arrived, ...parts });
     return key as Observation<T>;
   };
-  const arrivalOf = (arrival: Promise<unknown>, what: string) => {
-    const owning = core.open();
+  const arrivalOf = (
+    arrival: Promise<unknown>,
+    what: string,
+    owning = core.open(),
+    detach?: () => void
+  ) => {
     let refused: { reason: unknown } | undefined;
     let taken = false;
     arrival.catch((reason: unknown) => {
-      refused = { reason };
+      if (!stoppedByRound(owning, reason)) refused = { reason };
     });
     owning.armings.push(() => {
       if (taken) return;
@@ -532,26 +537,47 @@ export function tieredRoundsOn(
           { cause: refused.reason }
         );
       // 정리 뒤의 거절은 받을 기다림이 없다.
-      arrival.catch((late: unknown) =>
-        lateFailure(
-          new TestResourceFailure(
-            { code: "FAILED_AFTER_CLEANUP", what },
-            { cause: late }
-          )
-        )
-      );
+      arrival.catch((late: unknown) => {
+        if (!stoppedByRound(owning, late))
+          lateFailure(
+            new TestResourceFailure(
+              { code: "FAILED_AFTER_CLEANUP", what },
+              { cause: late }
+            )
+          );
+      });
     });
     return observation(arrival, {
       taken: (failure) => {
         if (refused && failure === refused.reason) taken = true;
       },
+      detach,
     });
+  };
+  /**
+   * 소유자가 신호를 주어 시작하는 도착. 그 도착을 기다린 단계가 끝나거나 회차가 닫히면 회차의 사유로 신호를 멈춘다(듣기를 뗌).
+   * 도착은 멈추면 그 사유 그대로 거절한다. 동기로 던지면 부른 쪽이 받고 소유자는 아무것도 남기지 않는다.
+   */
+  const startedArrival = (
+    arrive: (signal: AbortSignal) => Promise<unknown>,
+    what: string
+  ) => {
+    const owning = core.open();
+    const stop = new AbortController();
+    const arrival = arrive(stop.signal);
+    const detach = () => stop.abort(owning.cancelReason);
+    owning.armings.push(detach);
+    return arrivalOf(arrival, what, owning, detach);
   };
   /**
    * 끝이 이 소유자의 뒤 놓기에 달린 promise(트리의 끝 등)의 도착. 갖지 않아 정리는 그 끝을 기다리지 않는다. 거절은 받은 기다림이,
    * 아니면 정리가, 정리 뒤면 늦은 실패가 알린다.
    */
   function observe<T>(arrival: Promise<T>, what: string): Observation<T>;
+  function observe<T>(
+    arrive: (signal: AbortSignal) => Promise<T>,
+    what: string
+  ): Observation<T>;
   function observe<T extends unknown[]>(
     target: EventEmitter,
     event: string,
@@ -573,10 +599,15 @@ export function tieredRoundsOn(
     options?: { until?: (event: Event) => boolean }
   ): Observation<Event>;
   function observe(
-    target: EventEmitter | EventTarget | Promise<unknown>,
+    target:
+      | EventEmitter
+      | EventTarget
+      | Promise<unknown>
+      | ((signal: AbortSignal) => Promise<unknown>),
     event: string,
     options: { until?: (value: never) => boolean } = {}
   ): Observation<unknown> {
+    if (typeof target === "function") return startedArrival(target, event);
     return target instanceof Promise
       ? arrivalOf(target, event)
       : heardOf(target, event, options);

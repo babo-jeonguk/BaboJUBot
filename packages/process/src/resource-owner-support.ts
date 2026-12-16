@@ -190,6 +190,10 @@ export type EntryOptions<R> = {
 };
 
 /** 형이 막는 것을 우회한 값은 경로로 바꿔 지우지 않는다. */
+/** 회차가 멈춘 일이 그 사유 그대로 거절한 것은 정상 끝이다. 사유를 감싼 거절은 알린다. */
+export const stoppedByRound = (round: OwnerRound, failure: unknown) =>
+  failure === round.cancelReason;
+
 export function folderPath(folder: unknown, what: string): string {
   if (typeof folder !== "string")
     throw new TestResourceMisuse({
@@ -441,8 +445,7 @@ export function ownerCore(
     const unconfirmedFailures = confirmations.flatMap((confirmation) =>
       confirmation.confirmed ? [] : [confirmation.failure]
     );
-    // 회차가 멈춘 획득이 그 사유로 거절한 것은 정상 끝이다.
-    const reported = (failure: unknown) => failure !== ending.cancelReason;
+    const reported = (failure: unknown) => !stoppedByRound(ending, failure);
     // 기다림이 끝났다고 부른 쪽이 결과를 받은 것은 아니라서 `received` 표시가 없는 거절은 모두 알린다(두 번 보여도 잃지 않는 쪽).
     const failedAcquisitions = confirmed.flatMap(({ entry, outcome }) =>
       !outcome.acquired &&
