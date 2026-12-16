@@ -1406,9 +1406,20 @@ it("refuses to reopen a round under test when the outer cleanup has no room left
     releaseCap: 200_000,
   });
   await tested.finish("passed");
-  outerRounds.owner.acquire(() => "client", release, "an outer client", {
-    releaseCap: 95_000,
-  });
+  // 시작 중인 획득만 끝 확인을 정리에 남긴다: 정리가 멈출 때 그 시작도 멈춘다.
+  const starting = awaitedLater(
+    outerRounds.owner.acquire(
+      (signal) =>
+        new Promise<string>((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          })
+        ),
+      release,
+      "an outer client",
+      { releaseCap: 65_000, cancel: { endMs: 30_000 } }
+    )
+  );
   expect(() => tested.open()).toThrow(
     failureOf(TestResourceMisuse, {
       detail: {
@@ -1426,6 +1437,9 @@ it("refuses to reopen a round under test when the outer cleanup has no room left
     })
   );
   await outerRounds.finish("passed");
+  await expect(starting).rejects.toEqual(
+    failureOf(TestResourceFailure, { code: "CLOSED" })
+  );
 });
 
 it("keeps releasing the outer owner when a nested round fails to close", async () => {
@@ -1483,13 +1497,13 @@ it("stops a round under test on a fake clock by real time at the cleanup it coun
     released,
     failures: outerRounds.ended().failures,
   }).toEqual({
-    limits: [70_000 + outerMarginMs],
+    limits: [40_000 + outerMarginMs],
     released: ["outer"],
     failures: [
       failureOf(StageTimeout, {
         budget: "stage",
         stage: "CLEANUP_REAL_BACKSTOP",
-        ms: 70_000 + outerMarginMs,
+        ms: 40_000 + outerMarginMs,
       }),
     ],
   });

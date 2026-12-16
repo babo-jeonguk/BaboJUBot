@@ -129,6 +129,8 @@ export type OwnerEntry = {
   outcome?:
     { acquired: true; value: unknown } | { acquired: false; failure: unknown };
   received?: true;
+  /** 놓기 실행이 끝남(성공이든 실패든). 그 실행이 끝나는 차례에 달고 되돌아가지 않는다. */
+  released?: true;
   /** 이 획득의 놓기 실행(한 번만). 시험이 중간에 끝을 청했으면(`end`) 그때 시작하고, 정리는 같은 실행의 결과를 받는다. */
   ending?: Promise<Ending>;
 };
@@ -303,6 +305,9 @@ export function ownerCore(
       .catch((error: unknown) => {
         if (released === undefined || !entry.failedRelease) throw error;
         throw unconfirmedEnd(entry.what, "release", released.failure, error);
+      })
+      .finally(() => {
+        entry.released = true;
       }));
   };
   const unconfirmedEnd = (
@@ -352,8 +357,11 @@ export function ownerCore(
         },
         (failure: unknown) => settle({ acquired: false, failure })
       );
-    } else if (typeof started === "object" && started !== null)
-      byValue.set(started, entry);
+    } else {
+      settle({ acquired: true, value: started });
+      if (typeof started === "object" && started !== null)
+        byValue.set(started, entry);
+    }
     // 시작이 돌려준 Promise가 이 소유자의 획득이라는 표시(`Acquiring`)는 형에만 있다(겹친 형). 실행 중에는 `byStarted`가 그것을 가린다.
     return started;
   }

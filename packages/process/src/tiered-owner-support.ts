@@ -105,10 +105,17 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
     named: CleanupTerm["term"],
     ms: number
   ): CleanupTerm => ({ what: entry.what, term: named, ms });
+  // 정리가 아직 하는 일만 센다: 시작이 선 획득의 끝 확인은 곧 끝나고, 거절된 시작은 놓지 않으며, 놓기가 끝난 획득은 그 끝만 돌려받는다.
+  const releasing = (entry: OwnerEntry) =>
+    entry.outcome?.acquired !== false && entry.released !== true;
   const released = (entry: OwnerEntry, independent: boolean) =>
-    typeof entry.release === "function" && entry.independent === independent;
+    typeof entry.release === "function" &&
+    entry.independent === independent &&
+    releasing(entry);
   const confirmation = longest(
-    entries.map((entry) => term(entry, "end confirmation", entry.confirmMs))
+    entries
+      .filter((entry) => entry.outcome === undefined)
+      .map((entry) => term(entry, "end confirmation", entry.confirmMs))
   );
   const ordered = later
     .filter((entry) => released(entry, false))
@@ -121,7 +128,6 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
   const chain = [
     ...(confirmation ? [confirmation] : []),
     ...(beside !== undefined && beside.ms > sum(ordered) ? [beside] : ordered),
-    // 정리는 시작을 얻은 획득을 판정하지 않는다. 얻음은 등록이 단 뒤 되돌아가지 않아 이 항은 줄기만 한다.
     ...later
       .filter(
         (entry) =>
@@ -130,14 +136,19 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
       .map((entry) => term(entry, "judgement", entry.releaseMs)),
     ...later
       .filter(
-        ({ release }) => typeof release === "object" && "whenEnded" in release
+        (entry) =>
+          typeof entry.release === "object" &&
+          "whenEnded" in entry.release &&
+          releasing(entry)
       )
       .map((entry) => term(entry, "release after the end", entry.releaseMs)),
     ...later
       .filter(
-        ({ release }) =>
-          release === "remove folder" ||
-          (typeof release === "object" && "removeFolders" in release)
+        (entry) =>
+          (entry.release === "remove folder" ||
+            (typeof entry.release === "object" &&
+              "removeFolders" in entry.release)) &&
+          releasing(entry)
       )
       .map((entry) => term(entry, "folder removal", folderRemoveMs)),
   ];
