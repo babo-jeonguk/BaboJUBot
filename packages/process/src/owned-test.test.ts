@@ -21,6 +21,9 @@ const owner = testFolders({ tier: "quick" });
 const childFile = fileURLToPath(
   new URL("./owned-test-run/past-tier.check.ts", import.meta.url)
 );
+const bodyAndCleanupFile = fileURLToPath(
+  new URL("./owned-test-run/body-and-cleanup.check.ts", import.meta.url)
+);
 const suiteFile = fileURLToPath(
   new URL("./owned-test-run/suite-refusal.check.ts", import.meta.url)
 );
@@ -31,9 +34,15 @@ type Crossed = Pick<
   "name" | "budget" | "tier" | "ms" | "waiting" | "inProgress"
 > & { code: string };
 
-/** 원인이 단계 진단을 담지 않으면 그 이름만 남긴다(자식이 시험 전에 실패한 경우 등). */
+/**
+ * 원인이 단계 진단을 담지 않으면 그 이름만 남긴다(자식이 시험 전에 실패한 경우 등). 묶인 실패는 건너오며 안쪽 필드를 잃어 그 수만 남긴다.
+ */
 const crossed = (error: unknown) => {
-  const { cause } = error as { cause?: Partial<Crossed> };
+  const { cause } = error as {
+    cause?: Partial<Crossed> & { errors?: unknown[] };
+  };
+  if (cause?.errors !== undefined)
+    return { name: cause.name, errors: cause.errors.length };
   if (cause?.waiting === undefined || cause.inProgress === undefined)
     return { name: cause?.name, code: cause?.code };
   const { name, budget, tier, ms, waiting, inProgress } = cause;
@@ -138,6 +147,32 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
     ],
     output: ["released\n", "late: LateStageFailure\n"],
     diagnostics: [record([]), record([]), record(inStage)],
+  });
+});
+
+it("keeps a body failure beside the cleanup failure that followed it, and records the cleanup failure of the round", async () => {
+  const events = await childEvents(
+    bodyAndCleanupFile,
+    withSuite(
+      JSON.stringify({
+        name: "a quick suite",
+        tier: "quick",
+        owner: { test: true, suite: false },
+      })
+    )
+  );
+  expect(events).toEqual({
+    results: [
+      {
+        type: "test:fail",
+        name: "fails in its body and in its cleanup",
+        cause: { name: "AggregateError", errors: 2 },
+      },
+    ],
+    output: [],
+    diagnostics: [
+      { tier: "quick", runnerMs: nodeTestMs("quick"), failures: ["Error"] },
+    ],
   });
 });
 

@@ -275,6 +275,32 @@ it("ends a step it cancelled at the cleanup without reporting the cancellation, 
   await expect(loud).rejects.toEqual(sameAs(other));
 });
 
+it("cancels at the cleanup a step its cap ended and confirms its end without reporting the cancellation", async () => {
+  const { clock, owner, finish } = opened();
+  const signals: AbortSignal[] = [];
+  const stepping = awaitedLater(
+    owner.step(
+      "TIERED_STEP",
+      (signal) => {
+        signals.push(signal);
+        return new Promise<void>((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          })
+        );
+      },
+      { cap: 1_000, cancel: { endMs: 1_000 } }
+    )
+  );
+  clock.advance(1_000);
+  await expect(stepping).rejects.toEqual(
+    failureOf(StageTimeout, { stage: "TIERED_STEP" })
+  );
+  expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+  await finish("failed");
+  expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+});
+
 it("refuses a wait on a value the owner did not make", async () => {
   const { owner, finish } = opened();
   await expect(
@@ -300,15 +326,17 @@ it("cancels at the cleanup only the acquisitions that declared they can be cance
     "a cancellable start",
     { cancel: { endMs: 1_000 } }
   );
-  // @ts-expect-error 신호를 받는 시작은 취소를 선언한다: 선언하지 않으면 그 신호는 멈추지 않는다.
-  owner.acquire(
-    (signal) => {
-      signals.push(signal);
-      return "undeclared";
-    },
-    "ends by itself",
-    "a plain start"
-  );
+  expect(
+    // @ts-expect-error 신호를 받는 시작은 취소를 선언한다: 선언하지 않으면 그 신호는 멈추지 않는다.
+    owner.acquire(
+      (signal) => {
+        signals.push(signal);
+        return "undeclared";
+      },
+      "ends by itself",
+      "a plain start"
+    )
+  ).toBe("undeclared");
   await finish("passed");
   expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
 });
