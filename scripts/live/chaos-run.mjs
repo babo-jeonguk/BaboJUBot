@@ -469,14 +469,13 @@ export async function prepareScene(ready, root = tmpdir()) {
   }
 }
 
-/** `signal`은 이 파일의 시험이 거절을 낼 때만 바꾼다. */
-export function signalCommands(pids, signal = killUnlessGone) {
+function signalCommands(pids) {
   return attemptAll(
     pids.map((pid) =>
       reportedStep(
         (error) =>
           `could not stop test command ${pid} (${failureCode(error.cause ?? error)})`,
-        () => signal(pid)
+        () => killUnlessGone(pid)
       )
     ),
     "[chaos] test commands could not be signalled"

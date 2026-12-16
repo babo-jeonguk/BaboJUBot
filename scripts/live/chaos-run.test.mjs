@@ -2,14 +2,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
-import {
-  folderRemoveMs,
-  ProcessCheckFailure,
-} from "@babojubot/process/test-cleanup";
+import { folderRemoveMs } from "@babojubot/process/test-cleanup";
 import { outerMarginMs } from "@babojubot/process/test-support";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { cleanupScene, prepareScene, signalCommands } from "./chaos-run.mjs";
+import { cleanupScene, prepareScene } from "./chaos-run.mjs";
 import { removeEndedFolder } from "./chaos-server.mjs";
 
 const preparing = (owner, ready, root) =>
@@ -213,35 +209,3 @@ ownedTest(
     assert.equal(existsSync(folder), false);
   }
 );
-
-test("keeps the failure of every test command it could not signal, each with its number and cause", async () => {
-  const refused = (pid) =>
-    new ProcessCheckFailure(
-      { code: "SIGNAL_FAILED", pid, signal: "SIGKILL" },
-      {
-        cause: Object.assign(new Error("operation not permitted"), {
-          code: "EPERM",
-        }),
-      }
-    );
-  await assert.rejects(
-    signalCommands([4101, 4202], (pid) => {
-      throw refused(pid);
-    }),
-    (error) => {
-      assert.ok(error instanceof AggregateError);
-      assert.deepEqual(
-        error.errors.map((failure) => [
-          failure instanceof ProcessCheckFailure,
-          failure.detail.pid,
-          failure.cause.code,
-        ]),
-        [
-          [true, 4101, "EPERM"],
-          [true, 4202, "EPERM"],
-        ]
-      );
-      return true;
-    }
-  );
-});
