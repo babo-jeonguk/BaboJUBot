@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
+import { manualClock } from "@babojubot/process/test-support";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
 
 const flow = (owner, ops) =>
@@ -153,23 +154,24 @@ ownedTest(
   }
 );
 
-test("gives up after the stop grace when a step never finishes", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("gives up after the stop grace when a step never finishes", () => {
+  const clock = manualClock();
   let expired = 0;
   const stop = createStop({
     graceMs: 50,
     onGraceExpired: () => expired++,
     log: () => {},
+    clock,
   });
   stop.request("first");
   stop.request("second");
   assert.equal(stop.reason, "first");
-  t.mock.timers.tick(49);
+  clock.advance(49);
   assert.equal(expired, 0);
-  t.mock.timers.tick(1);
+  clock.advance(1);
   assert.equal(expired, 1);
   // 두 번째 요청은 유예를 다시 걸지 않는다.
-  t.mock.timers.tick(1_000);
+  clock.advance(1_000);
   assert.equal(expired, 1);
 });
 
@@ -192,6 +194,7 @@ function fakeRun(owner, overrides = {}) {
     graceMs: 60_000,
     onGraceExpired: () => note("grace expired"),
     log: (message) => note(message),
+    clock: manualClock(),
   });
   const ops = {
     stop,

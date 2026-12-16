@@ -1,6 +1,7 @@
 import { attemptAll, attemptEach } from "@babojubot/contracts";
 
-export function createStop({ graceMs, onGraceExpired, log }) {
+/** 유예 뒤 부르기는 받은 시계(`setTimeout`만 씀)에 맡긴다: 실제 실행은 프로세스를 붙잡지 않는 타이머를, 시험은 주입 시계를 준다. */
+export function createStop({ graceMs, onGraceExpired, log, clock }) {
   let reason;
   return {
     get reason() {
@@ -10,7 +11,7 @@ export function createStop({ graceMs, onGraceExpired, log }) {
       if (reason) return;
       reason = why;
       log(why);
-      setTimeout(onGraceExpired, graceMs).unref();
+      clock.setTimeout(onGraceExpired, graceMs);
     },
     throwIfStopped(where) {
       if (reason) throw new Error(`${where}: ${reason}`);

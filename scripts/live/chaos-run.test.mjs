@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { mock, test } from "node:test";
+import { test } from "node:test";
+import { ProcessCheckFailure } from "@babojubot/process/test-cleanup";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { cleanupScene, prepareScene, signalCommands } from "./chaos-run.mjs";
 import { removeEndedFolder } from "./chaos-server.mjs";
@@ -62,7 +63,6 @@ ownedTest(
   }
 );
 
-/** 알린 줄은 기록만 한다(`mock.method`는 원래대로 출력한다). */
 async function cleanedUpWith(owner, dispose) {
   const root = await owner.within(
     owner.make("babojubot-chaos-cleanup-"),
@@ -81,55 +81,36 @@ async function cleanedUpWith(owner, dispose) {
       return dispose();
     },
   };
-  const reported = mock.method(console, "error");
-  let cleanup;
-  try {
-    cleanup = await owner.within(
-      owner.acquire(
-        () =>
-          cleanupScene({
-            server,
-            harnessDir,
-            marker: `chaos-cleanup-test-${randomUUID()}`,
-          }),
-        "ends by itself",
-        "the scene cleanup"
-      ),
-      "CHAOS_RUN_SCENE_CLEANED_UP"
-    );
-  } finally {
-    reported.mock.restore();
-  }
+  const cleanup = await owner.within(
+    owner.acquire(
+      () =>
+        cleanupScene({
+          server,
+          harnessDir,
+          marker: `chaos-cleanup-test-${randomUUID()}`,
+        }),
+      "ends by itself",
+      "the scene cleanup"
+    ),
+    "CHAOS_RUN_SCENE_CLEANED_UP"
+  );
   assert.equal(disposed, 1);
-  return {
-    cleanup,
-    harnessDir,
-    reported: reported.mock.calls.map((call) => call.arguments),
-  };
+  return { cleanup, harnessDir };
 }
 
 ownedTest(
   "a scene whose server cleanup failed keeps its folders and counts the failure",
   "quick",
   async (owner) => {
-    const { cleanup, harnessDir, reported } = await cleanedUpWith(
-      owner,
-      async () => {
-        throw Object.assign(new Error("server did not stop"), {
-          code: "EBUSY",
-        });
-      }
-    );
+    const { cleanup, harnessDir } = await cleanedUpWith(owner, async () => {
+      throw Object.assign(new Error("server did not stop"), {
+        code: "EBUSY",
+      });
+    });
     assert.equal(existsSync(harnessDir), true);
     assert.equal(cleanup.harness, "kept");
     assert.equal(cleanup.home, "kept");
     assert.equal(cleanup.problems, 1);
-    assert.deepEqual(reported, [
-      ["[chaos] scene server cleanup failed (EBUSY)"],
-      [
-        `[chaos] the scene harness folder ${harnessDir} is kept: the scene server or its commands were not confirmed ended`,
-      ],
-    ]);
   }
 );
 
@@ -220,26 +201,34 @@ ownedTest(
   }
 );
 
-test("names every test command it could not signal, each with its cause code", async (t) => {
+test("keeps the failure of every test command it could not signal, each with its number and cause", async () => {
   const refused = (pid) =>
-    Object.assign(new Error(`프로세스 ${pid}에 SIGKILL을 보내지 못했다`), {
-      cause: Object.assign(new Error("operation not permitted"), {
-        code: "EPERM",
-      }),
-    });
-  const reported = t.mock.method(console, "error", () => {});
+    new ProcessCheckFailure(
+      { code: "SIGNAL_FAILED", pid, signal: "SIGKILL" },
+      {
+        cause: Object.assign(new Error("operation not permitted"), {
+          code: "EPERM",
+        }),
+      }
+    );
   await assert.rejects(
     signalCommands([4101, 4202], (pid) => {
       throw refused(pid);
     }),
-    (error) => error instanceof AggregateError && error.errors.length === 2
-  );
-  reported.mock.restore();
-  assert.deepEqual(
-    reported.mock.calls.map((call) => call.arguments),
-    [
-      ["[chaos] could not stop test command 4101 (EPERM)"],
-      ["[chaos] could not stop test command 4202 (EPERM)"],
-    ]
+    (error) => {
+      assert.ok(error instanceof AggregateError);
+      assert.deepEqual(
+        error.errors.map((failure) => [
+          failure instanceof ProcessCheckFailure,
+          failure.detail.pid,
+          failure.cause.code,
+        ]),
+        [
+          [true, 4101, "EPERM"],
+          [true, 4202, "EPERM"],
+        ]
+      );
+      return true;
+    }
   );
 });

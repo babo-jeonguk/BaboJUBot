@@ -9,7 +9,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { mock } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
   createLedger,
@@ -211,36 +210,25 @@ ownedTest(
   "a failing readiness check refuses the run and names the failure",
   "quick",
   async (owner) => {
-    const logged = mock.method(console, "error", () => {});
-    try {
-      await withGate(
-        owner,
-        () => {},
-        async ({ run, executed, ledger }) => {
-          const result = await run();
-          assert.equal(result.stopReason, "failed");
-          assert.match(result.error, /no free model/);
-          assert.deepEqual(executed, []);
-          assert.deepEqual(
-            ledger.read().map((e) => [e.kind, e.reason]),
-            [["refused", "no_free_model"]]
-          );
-          assert.ok(
-            logged.mock.calls.some((call) =>
-              String(call.arguments[0]).includes("ECONNRESET")
-            ),
-            "the readiness failure was not reported"
-          );
-        },
-        async () => {
-          throw Object.assign(new Error("socket hang up"), {
-            code: "ECONNRESET",
-          });
-        }
-      );
-    } finally {
-      logged.mock.restore();
-    }
+    await withGate(
+      owner,
+      () => {},
+      async ({ run, executed, ledger }) => {
+        const result = await run();
+        assert.equal(result.stopReason, "failed");
+        assert.match(result.error, /no free model/);
+        assert.deepEqual(executed, []);
+        assert.deepEqual(
+          ledger.read().map((e) => [e.kind, e.reason, e.readinessFailure]),
+          [["refused", "no_free_model", "ECONNRESET"]]
+        );
+      },
+      async () => {
+        throw Object.assign(new Error("socket hang up"), {
+          code: "ECONNRESET",
+        });
+      }
+    );
   }
 );
 

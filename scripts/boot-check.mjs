@@ -304,6 +304,7 @@ const stop = createStop({
   graceMs: stopGraceMs,
   log: (message) => console.log(message),
   onGraceExpired: () => void killServerAndExit(),
+  clock: { setTimeout: (callback, ms) => setTimeout(callback, ms).unref() },
 });
 async function killServerAndExit() {
   const results = await Promise.allSettled(servers.map((tree) => tree.stop()));

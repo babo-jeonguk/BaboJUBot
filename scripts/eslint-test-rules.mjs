@@ -4709,6 +4709,8 @@ const noMonkeyPatch = {
         "전역이나 가져온 값(모듈, 그 클래스·프로토타입, 그 멤버)의 속성을 바꿉니다. 같은 객체를 다른 시험과 제품 코드가 함께 보아, 복구가 빠지거나 늦으면 시험끼리 결과가 바뀝니다. 제품이 그 값을 읽는 곳에 인자나 선택 값으로 이음매를 두고 시험은 그 이음매로 값을 주세요. 모듈 경계의 대역은 `vi.mock`과 `callArming`으로 그 호출에만 겁니다.",
       method:
         "실제 객체의 메서드를 대입이나 속성 정의로 바꿉니다. 그 객체를 받은 제품 코드가 바뀐 메서드를 부르는지 시험이 보장하지 못하고, 객체의 다른 메서드가 원래 메서드에 기대면 결과가 어긋납니다. 바뀐 동작이 필요한 면만 가진 대역 객체를 호출 경계에 넘기거나, 하위 클래스로 그 메서드를 다시 정의하세요.",
+      nodeMock:
+        "node:test의 mock(`mock`·`t.mock`)으로 받은 객체의 메서드·속성, 모듈이나 시계를 그 자리에서 바꿉니다. 같은 객체를 다른 시험과 제품이 함께 봅니다. 새 함수는 `mock.fn()`으로 만들어 호출 경계에 넘기고, 실패는 결과·장부 같은 구조 출력으로 보며, 시계는 주입 시계(`manualClock`)로 주세요.",
       spy: "모듈 객체나 이 파일의 객체 리터럴이 아닌 값에 spy를 겁니다. 전역·가져온 클래스·받은 객체의 메서드를 그 자리에서 바꾸는 것이라 다른 시험과 제품이 같은 객체를 봅니다. 모듈 경계에서 보거나 바꾸려면 그 모듈 객체에 걸고, 그 밖의 값은 대역을 호출 경계에 넘기세요.",
     },
   },
@@ -4775,8 +4777,51 @@ const noMonkeyPatch = {
       if (callee === "global:Object.assign") return rest.flatMap(literalKeys);
       return [];
     };
+    // node:test의 mock 형은 그 모듈 선언 안의 것만 본다: 이름이 같은 다른 형은 node:test의 mock이 아니다.
+    const inNodeTest = (declaration) => {
+      for (let at = declaration.parent; at; at = at.parent)
+        if (ts.isModuleDeclaration(at) && at.name.text === "node:test")
+          return true;
+      return false;
+    };
+    const nodeMock = (node) => {
+      const symbol = checker
+        .getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(node))
+        .getSymbol();
+      return (
+        symbol?.getName() === "MockTracker" &&
+        (symbol.declarations ?? []).some(inNodeTest)
+      );
+    };
+    // 아는 꼴은 새 함수 만들기(`fn`) 하나다. 글자가 아닌 열쇠로 꺼낸 입구는 무엇인지 몰라 보고한다.
+    const newFunction = (key) =>
+      key !== undefined &&
+      ((key.type === "Identifier" && key.name === "fn") ||
+        (key.type === "Literal" && key.value === "fn"));
+    const takenEntries = (pattern, from) => {
+      if (pattern.type !== "ObjectPattern" || !from || !nodeMock(from)) return;
+      for (const property of pattern.properties)
+        if (
+          property.type !== "Property" ||
+          property.computed ||
+          !newFunction(property.key)
+        )
+          context.report({ node: property, messageId: "nodeMock" });
+    };
     return {
+      MemberExpression(node) {
+        if (!nodeMock(node.object)) return;
+        const key =
+          node.computed && node.property.type !== "Literal"
+            ? undefined
+            : node.property;
+        if (!newFunction(key)) context.report({ node, messageId: "nodeMock" });
+      },
+      VariableDeclarator(node) {
+        takenEntries(node.id, node.init);
+      },
       AssignmentExpression(node) {
+        takenEntries(node.left, node.right);
         const { left } = node;
         if (left.type !== "MemberExpression") return;
         if (shared(left.object)) context.report({ node, messageId: "shared" });
