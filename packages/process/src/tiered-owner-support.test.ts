@@ -396,6 +396,23 @@ it("keeps a program's failure to start as a failure of the round when the wait f
   expect(ended().failures).toEqual([failure]);
 });
 
+it("keeps an error of a started program as a failure of the round", async () => {
+  const { owner, finish, ended } = opened();
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, ["-e", ""], {
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    })
+  );
+  await owner.wait(owner.observe(child, "close"), "TIERED_ARRIVAL");
+  const failed = owner.observe(child, "error");
+  // 닫힌 통로로 보내면 Node는 그 실패를 다음 차례에 프로그램의 error로 낸다.
+  child.send("after its end");
+  const failure = expect.objectContaining({ code: "ERR_IPC_CHANNEL_CLOSED" });
+  expect(await owner.wait(failed, "TIERED_ARRIVAL")).toEqual([failure]);
+  await expect(finish("passed")).rejects.toEqual(failure);
+  expect(ended().failures).toEqual([failure]);
+});
+
 it("takes the arrival that comes before the observed end and leaves no listener", async () => {
   const { owner, finish, ended: closed } = opened();
   const { lines, ready, ended, listening } = linesAndEnd(owner);
