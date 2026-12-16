@@ -5,20 +5,12 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
-import {
-  childCommandMs,
-  folderMakeMs,
-  folderRemoveMs,
-  ownedTreeRun,
-  ownedTreeRunMs,
-  ownedTreeRunOwner,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
-import { outerMarginMs } from "@babojubot/process/test-support";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { ownedTreeRun } from "@babojubot/process/test-cleanup";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormats, isTestFile } from "./test-files.mjs";
-import { fileListMs } from "./typecheck-js.mjs";
-import { checkImports, gitCommandMs, plan } from "./verify-changed.mjs";
+import { checkImports, plan } from "./verify-changed.mjs";
 
 const script = fileURLToPath(new URL("./verify-changed.mjs", import.meta.url));
 
@@ -535,7 +527,7 @@ function git(cwd, ...args) {
     cwd,
     env,
     encoding: "utf8",
-    timeout: childCommandMs,
+    timeout: stageTierMs.step,
     killSignal: "SIGKILL",
   }).trim();
 }
@@ -548,8 +540,7 @@ function write(cwd, file, content) {
 async function repository(owner) {
   const cwd = await owner.within(
     owner.make("babojubot-verify-"),
-    folderMakeMs,
-    "the babojubot-verify folder was not made"
+    "SCRIPT_TEST_FOLDER"
   );
   write(cwd, "package.json", '{ "name": "root" }\n');
   write(cwd, "packages/a/package.json", '{ "name": "@x/a" }\n');
@@ -584,38 +575,7 @@ function commit(cwd, message) {
   );
 }
 
-// 명령 한 번(verify-changed.mjs와 그것이 띄우는 git, 트리)의 상한: 그 경로에서 차례로 도는 도구의 이름 상한 합 + 도구 자기 몫(`childCommandMs`).
-/**
- * 검사 계획을 내는 경로(`--dry-run`): git 다섯(뿌리 찾기, 기준 비교, 새 파일 목록, 이름 바꿈을 센 차이, 바뀐 파일 차이; `gitCommandMs`)과
- * tsconfig 목록(typecheck-js의 `fileListMs`).
- */
-const planLimitMs = 5 * gitCommandMs + fileListMs + childCommandMs;
-/** 새 JS를 거절하는 경로: git 넷(뿌리 찾기, 기준 비교, 새 파일 목록, 이름 바꿈을 센 차이) 뒤에 검사를 돌리기 전에 거절한다. */
-const refusedLimitMs = 4 * gitCommandMs + childCommandMs;
-/** 인수 거절: 인수를 읽고 git 전에 끝난다. */
-const usageLimitMs = childCommandMs;
-/** 임시 저장소 하나를 만드는 기다림: 폴더 만들기와 git 넷(init, add, commit, rev-parse). */
-const repositoryMs = folderMakeMs + 4 * childCommandMs;
-/** @type {(name: string, limitMs: number, body: (owner: import("@babojubot/process/test-cleanup").ResourceOwner) => Promise<void>, options?: { runs?: number; gits?: number; skip?: string | false }) => void} */
-function ownedTest(name, limitMs, body, { runs = 1, gits = 0, skip } = {}) {
-  const owner = ownedTreeRunOwner(limitMs);
-  test(
-    name,
-    {
-      timeout:
-        repositoryMs +
-        gits * childCommandMs +
-        runs * ownedTreeRunMs(limitMs) +
-        owner.stopTimeoutMs +
-        folderRemoveMs +
-        outerMarginMs,
-      skip,
-    },
-    () => withOwner(body, owner)
-  );
-}
-
-async function run(owner, cwd, args, limitMs) {
+async function run(owner, cwd, args) {
   const result = await ownedTreeRun(
     owner,
     {
@@ -623,7 +583,7 @@ async function run(owner, cwd, args, limitMs) {
       args: [],
       cwd,
       env,
-      limitMs,
+      limitMs: stageTierMs.step,
     },
     "verify-changed.mjs"
   );
@@ -632,7 +592,7 @@ async function run(owner, cwd, args, limitMs) {
 
 ownedTest(
   "prints the plan for uncommitted, untracked and deleted files against the base",
-  planLimitMs,
+  "process",
   async (owner) => {
     const { cwd, base } = await repository(owner);
     write(cwd, "packages/a/src/a.ts", "export const a = 2;\n");
@@ -640,12 +600,7 @@ ownedTest(
     fs.rmSync(path.join(cwd, "packages/a/src/gone.ts"));
     write(cwd, "docs/a.md", "# a\n");
 
-    const result = await run(
-      owner,
-      cwd,
-      ["--dry-run", "--base", base],
-      planLimitMs
-    );
+    const result = await run(owner, cwd, ["--dry-run", "--base", base]);
 
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.stdout.trimEnd().split("\n"), [
@@ -662,17 +617,17 @@ ownedTest(
 
 ownedTest(
   "adds the tests of the changed packages with --tests",
-  planLimitMs,
+  "process",
   async (owner) => {
     const { cwd, base } = await repository(owner);
     write(cwd, "packages/a/src/a.ts", "export const a = 2;\n");
 
-    const result = await run(
-      owner,
-      cwd,
-      ["--dry-run", "--tests", "--base", base],
-      planLimitMs
-    );
+    const result = await run(owner, cwd, [
+      "--dry-run",
+      "--tests",
+      "--base",
+      base,
+    ]);
 
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.stdout.trimEnd().split("\n"), [
@@ -688,17 +643,16 @@ ownedTest(
   }
 );
 
-ownedTest("rejects an unknown option", usageLimitMs, async (owner) => {
+ownedTest("rejects an unknown option", "process", async (owner) => {
   const { cwd } = await repository(owner);
-  const result = await run(owner, cwd, ["--bogus"], usageLimitMs);
+  const result = await run(owner, cwd, ["--bogus"]);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /--bogus/);
 });
 
-// 두 명령 모두 검사를 돌리기 전에 거절한다(검사 명령의 상한은 이 경로에 없다). 본문의 git 둘은 커밋(add, commit)이다.
 ownedTest(
   "refuses new JavaScript files, committed or not, naming each",
-  refusedLimitMs,
+  "process",
   async (owner) => {
     const { cwd, base } = await repository(owner);
     write(cwd, "scripts/committed.mjs", "export const a = 1;\n");
@@ -709,20 +663,19 @@ ownedTest(
       ["--dry-run", "--base", base],
       ["--base", base],
     ]) {
-      const result = await run(owner, cwd, args, refusedLimitMs);
+      const result = await run(owner, cwd, args);
       assert.equal(result.status, 1, result.stdout);
       assert.match(result.stderr, /scripts\/committed\.mjs/);
       assert.match(result.stderr, /scripts\/untracked\.cjs/);
       assert.match(result.stderr, /TypeScript/);
       assert.equal(result.stdout, "", "ran checks after refusing");
     }
-  },
-  { runs: 2, gits: 2 }
+  }
 );
 
 ownedTest(
   "takes JavaScript moved to TypeScript and edited JavaScript",
-  planLimitMs,
+  "process",
   async (owner) => {
     const { cwd, base } = await repository(owner);
     fs.renameSync(
@@ -732,16 +685,10 @@ ownedTest(
     commit(cwd, "move to TypeScript");
     write(cwd, "scripts/kept.mjs", "export const kept = 2;\n");
 
-    const result = await run(
-      owner,
-      cwd,
-      ["--dry-run", "--base", base],
-      planLimitMs
-    );
+    const result = await run(owner, cwd, ["--dry-run", "--base", base]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /pnpm typecheck:tools/);
-  },
-  { gits: 2 }
+  }
 );
 
 // Git은 줄바꿈·따옴표·탭이 든 이름을 줄 단위 출력에서 따옴표로 감싸 이스케이프한다(core.quotePath를 꺼도).
@@ -753,19 +700,14 @@ const quotedNames =
 
 ownedTest(
   "refuses new JavaScript whose name Git would quote, committed or not",
-  refusedLimitMs,
+  "process",
   async (owner) => {
     const { cwd, base } = await repository(owner);
     write(cwd, 'scripts/quote"d.mjs', "export const a = 1;\n");
     commit(cwd, "add a script");
     write(cwd, "scripts/new\nline.mjs", "export const b = 1;\n");
 
-    const result = await run(
-      owner,
-      cwd,
-      ["--dry-run", "--base", base],
-      refusedLimitMs
-    );
+    const result = await run(owner, cwd, ["--dry-run", "--base", base]);
     assert.equal(result.status, 1, result.stdout);
     assert.ok(
       result.stderr.includes('scripts/quote"d.mjs: a new JavaScript file'),
@@ -776,13 +718,12 @@ ownedTest(
       result.stderr
     );
   },
-  { gits: 2, skip: quotedNames }
+  { skip: quotedNames }
 );
 
-// 본문의 git 셋은 커밋(add, commit)과 기준 찾기(rev-parse)다.
 ownedTest(
   "plans the checks of a changed file whose name Git would quote by its real name",
-  planLimitMs,
+  "process",
   async (owner) => {
     const { cwd } = await repository(owner);
     write(cwd, "packages/a/src/tab\tname.ts", "export const c = 1;\n");
@@ -790,12 +731,7 @@ ownedTest(
     const base = git(cwd, "rev-parse", "HEAD");
     write(cwd, "packages/a/src/tab\tname.ts", "export const c = 2;\n");
 
-    const result = await run(
-      owner,
-      cwd,
-      ["--dry-run", "--base", base],
-      planLimitMs
-    );
+    const result = await run(owner, cwd, ["--dry-run", "--base", base]);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(
       result.stdout.split("\n")[0],
@@ -806,5 +742,5 @@ ownedTest(
       result.stdout
     );
   },
-  { gits: 3, skip: quotedNames }
+  { skip: quotedNames }
 );
