@@ -1,6 +1,9 @@
 // node 기본 모듈을 값으로 불러오지 않는다: 그 경계를 대역하는 `vi.mock` factory가 불러오는 지원 파일도 이것을 쓰고, 대역이 만들어지기 전에 자기 자신을 기다리면 불러오는 단계에서 멈춘다.
 
-import { combinedFailure } from "@babojubot/contracts/failure";
+import {
+  combinedFailure,
+  type Synchronous,
+} from "@babojubot/contracts/failure";
 import type { NotAcquiring } from "./acquire-types.ts";
 import type { Clock } from "./clock.ts";
 import { TimeoutFailure, withinOn, type Timers } from "./within.ts";
@@ -96,10 +99,10 @@ type StopOptions = { intervalMs: number; signal: AbortSignal };
 
 /**
  * 묻기(`askUntil`)를 `signal`이 멈출 때까지 한다. 자기 상한은 없다: 멈추면 그 사유 그대로 거절하고 더 묻지 않으며, 이미 멈춘 신호면 묻지
- * 않는다. 소유자의 단계(`owner.step`)가 주는 신호로 쓴다: 그 단계의 상한과 정리가 멈춘다.
+ * 않는다. 소유자의 단계(`owner.step`)가 주는 신호로 쓴다: 그 단계의 상한과 정리가 멈춘다. 묻기는 동기다: 멈춘 뒤에 도는 물음이 남지 않는다.
  */
 export function pollUntilStopped<T>(
-  check: Check<T>,
+  check: () => Synchronous<T> | undefined,
   options: StopOptions
 ): Promise<T> {
   return pollUntilStoppedOn(realTimers, check, options);
