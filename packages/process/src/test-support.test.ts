@@ -16,6 +16,7 @@ import {
   DeadlineFailure,
   LateStageFailure,
   pollUntilOn,
+  pollUntilStopped,
   pollUntilStoppedOn,
   pollWithinOn,
   withinDeadline,
@@ -271,6 +272,19 @@ describe("pollUntilStopped", () => {
     ).rejects.toBe(failure);
     expect(check).toHaveBeenCalledOnce();
     expect(clock.scheduled()).toEqual([]);
+  });
+
+  it("takes only a check that answers at once", async () => {
+    const stop = new AbortController();
+    const reason = new Error("stopped");
+    stop.abort(reason);
+    await expect(
+      pollUntilStopped(
+        // @ts-expect-error 멈춘 뒤에도 도는 물음이 남지 않게 묻기는 동기다
+        async () => "ready",
+        { intervalMs: 10, signal: stop.signal }
+      )
+    ).rejects.toBe(reason);
   });
 });
 
