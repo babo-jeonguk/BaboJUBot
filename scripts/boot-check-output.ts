@@ -1,0 +1,111 @@
+/** boot-check가 멈춘 이유. 시한이 지났거나 신호를 받았다. */
+export type StopReason =
+  { code: "DEADLINE"; ms: number } | { code: "SIGNAL"; signal: string };
+
+/** 실패의 결과 줄. 사람용 글은 `render`만 만들고, 바뀌는 값(pid·경로·출력 꼬리)은 `BootCheckFailure.detail`로 stderr에 간다. */
+export type BootCheckFailureResult =
+  | { code: "BAD_PORT"; name: string; value: string }
+  | { code: "BAD_TIMEOUT"; name: string; value: string }
+  | { code: "STEP_STOPPED"; step: string; stop: StopReason }
+  | { code: "STOPPED"; stop: StopReason }
+  | { code: "SERVER_NOT_STARTED"; step: string }
+  | { code: "SERVER_EXITED_BEFORE_READY"; step: string }
+  | { code: "SERVER_EXITED_BEFORE_OVERVIEW"; step: string }
+  | { code: "OVERVIEW_NOT_JSON"; step: string }
+  | { code: "OVERVIEW_CONTRACT"; step: string }
+  | { code: "SERVER_NOT_KILLED"; step: string; ms: number }
+  | { code: "POSTGRES_NOT_LEFT" }
+  | { code: "NOT_CLEAN_START"; step: string }
+  | { code: "NO_POSTGRES_PORT" }
+  | { code: "STILL_RUNNING_AFTER_CLOSE" }
+  | { code: "POSTGRES_NOT_STOPPED"; ms: number }
+  | { code: "STEP_FAILED"; step: string }
+  | { code: "FOLDER_LEFT"; folder: string }
+  | { code: "TREE_MAY_REMAIN" }
+  | { code: "GRACE_EXPIRED"; ms: number };
+
+/** stdout에 찍는 boot-check의 결과 줄 하나. */
+export type BootCheckResult =
+  | { code: "SERVER_READY"; step: string; platform: string; fields: number }
+  | { code: "CLEAN_START"; step: string }
+  | { code: "CLOSED_NORMALLY" }
+  | BootCheckFailureResult;
+
+export class BootCheckFailure extends Error {
+  readonly result: BootCheckFailureResult;
+  readonly detail: string | undefined;
+
+  constructor(result: BootCheckFailureResult, detail?: string) {
+    super(line(result));
+    this.name = "BootCheckFailure";
+    this.result = result;
+    this.detail = detail;
+  }
+}
+
+/** 결과 줄들의 stdout 글. 줄마다 끝에 줄바꿈이 붙는다. */
+export function render(results: readonly BootCheckResult[]): string {
+  return results.map((result) => `${line(result)}\n`).join("");
+}
+
+function stopText(stop: StopReason): string {
+  switch (stop.code) {
+    case "DEADLINE":
+      return `boot check did not finish in ${stop.ms / 1000}s`;
+    case "SIGNAL":
+      return `stopped by ${stop.signal}`;
+    default:
+      return stop satisfies never;
+  }
+}
+
+function line(result: BootCheckResult): string {
+  switch (result.code) {
+    case "SERVER_READY":
+      return `${result.step}: server ready on ${result.platform}: ${result.fields} overview fields`;
+    case "CLEAN_START":
+      return `${result.step}: Postgres started from a normal stop`;
+    case "CLOSED_NORMALLY":
+      return "embedded Postgres stopped normally on close";
+    case "BAD_PORT":
+      return `${result.name} must be a whole number from 0 to 65535, got "${result.value}"`;
+    case "BAD_TIMEOUT":
+      return `${result.name} must be a whole number of milliseconds from 1 to 2147483647, got "${result.value}"`;
+    case "STEP_STOPPED":
+      return `${result.step}: ${stopText(result.stop)}`;
+    case "STOPPED":
+      return stopText(result.stop);
+    case "SERVER_NOT_STARTED":
+      return `${result.step}: could not start the server`;
+    case "SERVER_EXITED_BEFORE_READY":
+      return `${result.step}: server exited before it was ready`;
+    case "SERVER_EXITED_BEFORE_OVERVIEW":
+      return `${result.step}: server exited before /api/overview answered`;
+    case "OVERVIEW_NOT_JSON":
+      return `${result.step}: /api/overview answered a body that is not JSON`;
+    case "OVERVIEW_CONTRACT":
+      return `${result.step}: /api/overview answered a body that breaks the overview contract`;
+    case "SERVER_NOT_KILLED":
+      return `${result.step}: the killed server did not exit within ${result.ms}ms`;
+    case "POSTGRES_NOT_LEFT":
+      return "the embedded Postgres did not outlive the killed server";
+    case "NOT_CLEAN_START":
+      return `${result.step}: Postgres did not start from a normal stop`;
+    case "NO_POSTGRES_PORT":
+      return "could not read the embedded Postgres port from postmaster.pid";
+    case "STILL_RUNNING_AFTER_CLOSE":
+      return "the embedded Postgres was still running after close";
+    case "POSTGRES_NOT_STOPPED":
+      return `leftover embedded Postgres did not stop in ${result.ms}ms`;
+    case "STEP_FAILED":
+      return `${result.step}: failed with an unexpected error (details on stderr)`;
+    case "FOLDER_LEFT":
+      return `left the boot check folder for inspection: ${result.folder}`;
+    case "TREE_MAY_REMAIN":
+      return "a server tree could not be confirmed stopped and may remain";
+    case "GRACE_EXPIRED":
+      return `the boot check did not stop within ${result.ms / 1000}s of the stop request`;
+    default:
+      return result satisfies never;
+  }
+}
