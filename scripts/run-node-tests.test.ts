@@ -115,7 +115,7 @@ const usage =
 
 const usageLines: {
   [code in UsageDetail["code"]]: {
-    detail: Extract<UsageDetail, { code: code }>;
+    detail: UsageDetail & { code: code };
     text: string;
   };
 } = {

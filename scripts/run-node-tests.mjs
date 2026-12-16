@@ -9,7 +9,12 @@ import {
   runnerTestMs,
   suiteContextVariable,
 } from "@babojubot/process/test-tiers";
-import { ReportRefused, reportFolder, testSuites } from "./test-suites.ts";
+import {
+  ReportRefused,
+  renderRefusal,
+  reportFolder,
+  testSuites,
+} from "./test-suites.ts";
 import { afterOutput } from "./exit-after-output.ts";
 
 /** @import { SuiteContext } from "@babojubot/process/test-tiers" */
@@ -235,5 +240,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     process.stderr.write(renderUsage(error.detail));
     process.exit(await afterOutput(1));
   }
-  await runNodeSuites(plan);
+  try {
+    await runNodeSuites(plan);
+  } catch (error) {
+    if (!(error instanceof ReportRefused)) throw error;
+    process.stderr.write(renderRefusal(error.detail));
+    process.exit(await afterOutput(1));
+  }
 }

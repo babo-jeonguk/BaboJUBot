@@ -203,7 +203,10 @@ test("lists intended exclusions only for files their suite selects", () => {
 
 const a = "apps/server/test/a.test.ts";
 const b = "apps/server/test/b.test.ts";
-/** 그 시스템에서 건너뛴다고 적은 runtime 파일 가운데 보고서에 없는 것마다의 문제. */
+/**
+ * 그 시스템에서 건너뛴다고 적은 runtime 파일 가운데 보고서에 없는 것마다의 문제.
+ * @param {string} os @param {string[]} ran @returns {ReportProblem[]}
+ */
 const exclusionsNotRun = (os, ran) =>
   intendedExclusions
     .filter(
@@ -218,9 +221,14 @@ const exclusionsNotRun = (os, ran) =>
       file: e.file,
       os,
     }));
-const exclusionReason = (file) =>
-  intendedExclusions.find((e) => e.report === "runtime" && e.file === file)
-    ?.reason;
+/** @param {string} file */
+const exclusionReason = (file) => {
+  const exclusion = intendedExclusions.find(
+    (e) => e.report === "runtime" && e.file === file
+  );
+  assert.ok(exclusion, file);
+  return exclusion.reason;
+};
 
 /**
  * @type {{ name: string, entries: Record<string, ReturnType<typeof report>>, os?: string, expected?: string[],
@@ -497,7 +505,7 @@ test("rejects an unknown system and names the system of this computer", () => {
 
 /** @typedef {import("./check-test-reports.mjs").ReportProblem} ReportProblem */
 /** @typedef {import("./check-test-reports.mjs").Refusal} Refusal */
-/** @type {{ [C in ReportProblem["code"]]: { problem: Extract<ReportProblem, { code: C }>, text: string } }} */
+/** @type {{ [C in ReportProblem["code"]]: { problem: ReportProblem & { code: C }, text: string } }} */
 const problemLines = {
   FILE_DID_NOT_RUN: {
     problem: { code: "FILE_DID_NOT_RUN", suite: "server", file: a },
@@ -642,15 +650,25 @@ const refusalLines = {
   },
 };
 
+/** @param {Refusal} detail */
+function refusedWith(detail) {
+  switch (detail.code) {
+    case "UNKNOWN_SYSTEM":
+    case "UNSUPPORTED_PLATFORM":
+    case "USAGE":
+    case "REPORT_UNREADABLE":
+      return new ReportCheckRefused(detail);
+    case "UNKNOWN_SUITE":
+      return new UnknownSuite(detail);
+  }
+}
+
 test("renders each refusal of the report checker as its stderr text", () => {
   assert.deepEqual(Object.keys(refusalLines).sort(), [...refusalCodes].sort());
   const entries = Object.values(refusalLines);
   for (const { detail, text } of entries) {
     assert.equal(renderRefused(detail), `${text}\n`, detail.code);
-    const refused =
-      detail.code === "UNKNOWN_SUITE"
-        ? new UnknownSuite(detail)
-        : new ReportCheckRefused(detail);
+    const refused = refusedWith(detail);
     assert.equal(refused.message, text, detail.code);
     assert.equal(refused.code, detail.code);
     assert.deepEqual(refused.detail, detail);
@@ -737,9 +755,16 @@ ownedTest(
       path.join(dir, "contracts.json"),
       JSON.stringify({ testResults: kept })
     );
+    /** 읽은 보고서마다의 수 줄(stdout)은 통과 장면이 본다. */
     const failed = ({ status, signal, stderr }) => ({
       status,
       signal,
+      stderr,
+    });
+    const whole = ({ status, signal, stdout, stderr }) => ({
+      status,
+      signal,
+      stdout,
       stderr,
     });
     const missingFile = await run("--expect", "contracts");
@@ -808,16 +833,17 @@ ownedTest(
     const noFolder = await runWith("", "--expect", "server");
     assert.deepEqual(
       {
-        unreadable: failed(unreadable),
-        usage: failed(usage),
-        unknown: failed(unknown),
-        empty: failed(empty),
-        noFolder: failed(noFolder),
+        unreadable: whole(unreadable),
+        usage: whole(usage),
+        unknown: whole(unknown),
+        empty: whole(empty),
+        noFolder: whole(noFolder),
       },
       {
         unreadable: {
           status: 1,
           signal: null,
+          stdout: "",
           stderr: renderRefused({
             code: "REPORT_UNREADABLE",
             file: path.join(dir, "core.json"),
@@ -827,11 +853,13 @@ ownedTest(
         usage: {
           status: 1,
           signal: null,
+          stdout: "",
           stderr: renderRefused({ code: "USAGE" }),
         },
         unknown: {
           status: 1,
           signal: null,
+          stdout: "",
           stderr: renderRefused({
             code: "UNKNOWN_SUITE",
             suite: "no-such-suite",
@@ -840,6 +868,7 @@ ownedTest(
         empty: {
           status: 1,
           signal: null,
+          stdout: "",
           stderr: renderCheck([
             { code: "NO_REPORT", suite: "server" },
             { code: "NO_REPORT", suite: "web" },
@@ -848,6 +877,7 @@ ownedTest(
         noFolder: {
           status: 1,
           signal: null,
+          stdout: "",
           stderr: renderRefused({ code: "USAGE" }),
         },
       }

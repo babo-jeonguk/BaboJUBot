@@ -235,12 +235,27 @@ export const testInputs = ["scripts/fixtures/**"];
 
 const byName = new Map(testSuites.map((suite) => [suite.name, suite]));
 
+export type UnknownSuiteDetail = { code: "UNKNOWN_SUITE"; suite: string };
+
+export const unknownSuiteMessage = ({ suite }: UnknownSuiteDetail): string =>
+  `unknown test suite "${suite}" (scripts/test-suites.ts: ${[...byName.keys()].join(", ")})`;
+
+/** 이 정의에 없는 스위트 이름. 글은 사람에게 보이는 안내이고, 시험은 `detail`로 가린다. */
+export class UnknownSuite extends Error {
+  readonly code: UnknownSuiteDetail["code"];
+  readonly detail: UnknownSuiteDetail;
+
+  constructor(detail: UnknownSuiteDetail) {
+    super(unknownSuiteMessage(detail));
+    this.name = "UnknownSuite";
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 export function suiteNamed(name: string): TestSuite {
   const suite = byName.get(name);
-  if (!suite)
-    throw new Error(
-      `unknown test suite "${name}" (scripts/test-suites.ts: ${[...byName.keys()].join(", ")})`
-    );
+  if (!suite) throw new UnknownSuite({ code: "UNKNOWN_SUITE", suite: name });
   return suite;
 }
 
@@ -301,8 +316,14 @@ function refusalMessage(detail: ReportRefusal): string {
       return `test suite ${detail.suite} runs after this job's reports were judged (${detail.marker}); run it before the job's "Check test counts" step`;
     case "PART_WITH_REPORTS":
       return `a part of test suite ${detail.suite} runs where reports are collected (BABOJUBOT_TEST_REPORTS); run the whole suite there, or the part where no report folder is given`;
+    default:
+      return detail satisfies never;
   }
 }
+
+/** 거절에 실행기가 stderr로 내보내는 글 전체. */
+export const renderRefusal = (detail: ReportRefusal): string =>
+  `${refusalMessage(detail)}\n`;
 
 /** 스위트가 보고서 규칙에 맞지 않아 시작하지 않는다. 글은 사람에게 보이는 안내이고, 시험은 `code`로 가린다. */
 export class ReportRefused extends Error {
