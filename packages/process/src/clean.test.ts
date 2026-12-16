@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { leaseVariable } from "./lease.ts";
-import { exited, lineArrival } from "./process-test-support.ts";
+import { exited, lineMatching, OutputLines } from "./process-test-support.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
 import { testFolders } from "./test-folders.ts";
 
@@ -38,12 +38,11 @@ async function program(
       }
     )
   );
+  const lines = new OutputLines(child);
   await owner.wait(
-    owner.observe(
-      (signal) => lineArrival(child, "ready", signal),
-      "the ready line"
-    ),
-    "CLEAN_PROGRAM_READY"
+    owner.observe(lines, "line", { until: lineMatching("ready") }),
+    "CLEAN_PROGRAM_READY",
+    { unless: owner.observe(lines, "end") }
   );
   return child.pid!;
 }

@@ -22,8 +22,6 @@ declare module "@babojubot/process/test-support" {
     CHAOS_GATE_RUN: Record<string, never>;
     /** record-cli가 첫 줄을 낼 때까지. */
     RECORD_CLI_FIRST_LINE: Record<string, never>;
-    /** record-cli의 출력이 끝날 때까지. */
-    RECORD_CLI_OUTPUT_END: Record<string, never>;
     /** 녹화에 찾는 기록이 닿을 때까지. */
     RECORD_CLI_RECORDED_ROW: Record<string, never>;
     /** 기록 프록시 연결이 열릴 때까지. */

@@ -10,7 +10,7 @@ import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 import { within } from "./test-support.ts";
 
 // 준비 줄 기다림은 vitest 없이도 쓰도록(Playwright 시험 지원) 러너 중립 파일에 둔다. 이 파일의 호출자는 여기서 그대로 가져온다.
-export { lineArrival, readyLine } from "./ready-line-support.ts";
+export { lineMatching, OutputLines, readyLine } from "./ready-line-support.ts";
 
 /** 거두어지기 전의 좀비도 끝난 것으로 본다(Linux는 마지막 스레드까지 끝난 좀비만). Windows에는 좀비가 없어 신호 0의 답만 본다. */
 export function exited(pid: number, system = process.platform) {

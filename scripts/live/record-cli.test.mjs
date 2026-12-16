@@ -20,7 +20,12 @@ import {
   acquireListener,
   awaitedLater,
 } from "@babojubot/process/test-cleanup";
-import { lineArrival, stageTierMs } from "@babojubot/process/test-support";
+import {
+  lineMatching,
+  OutputLines,
+  pollUntilStopped,
+  stageTierMs,
+} from "@babojubot/process/test-support";
 
 const script = fileURLToPath(new URL("./record-cli.mjs", import.meta.url));
 const environment = {
@@ -90,41 +95,24 @@ function recording(recordings) {
 const recordedRowPollMs = 20;
 
 /**
- * 중계가 아직 쓰고 있는 녹화에 `kind` 기록이 닿으면 이행한다. 중계가 밖으로 알리지 않는 일(떠난 요청자)의 기록을 기다릴 때 쓴다.
- * 바로 한 번 읽고, 없으면 간격마다 다시 읽는다. 기다림이 끝나면 소유자가 신호를 멈춰 다시 읽기도 멈춘다. 녹화를 읽지 못하면 그 까닭으로 거절한다.
+ * 중계가 아직 쓰고 있는 녹화에 `kind` 기록이 닿을 때까지 단계로 다시 읽는다. 중계가 밖으로 알리지 않는 일(떠난 요청자)의 기록을 기다릴 때 쓴다.
+ * 단계의 상한이나 정리가 신호를 멈추면 다시 읽기도 멈춘다. 녹화를 읽지 못하면 그 까닭으로 실패한다.
  */
 function recordedRow(owner, recordings, kind) {
-  const seen = (signal) =>
-    new Promise((resolve, reject) => {
-      let timer;
-      const settle = (end) => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", stopped);
-        end();
-      };
-      const stopped = () => settle(() => reject(signal.reason));
-      const check = () => {
-        try {
-          if (writtenRows(recordings).rows.some((row) => row.kind === kind))
-            settle(() => resolve(undefined));
-          else timer = setTimeout(check, recordedRowPollMs);
-        } catch (error) {
-          settle(() => reject(error));
-        }
-      };
-      signal.addEventListener("abort", stopped, { once: true });
-      check();
-    });
-  return owner.wait(
-    owner.observe(seen, `record-cli did not record ${kind}`),
-    "RECORD_CLI_RECORDED_ROW"
+  return owner.step(
+    "RECORD_CLI_RECORDED_ROW",
+    (signal) =>
+      pollUntilStopped(
+        () =>
+          writtenRows(recordings).rows.some((row) => row.kind === kind) ||
+          undefined,
+        { intervalMs: recordedRowPollMs, signal }
+      ),
+    { cancel: { endMs: stageTierMs.step } }
   );
 }
 
-/**
- * `exit` 때는 출력이 아직 열려 있을 수 있어(마지막 조각이 뒤에 온다, Node 문서 child_process `'exit'`)
- * 출력을 단언하기 전에 출력의 끝(`end`)까지 확인한다.
- */
+/** 출력을 단언하기 전에 프로그램의 끝과 출력의 닫힘을 함께 보는 `close`까지 기다린다. */
 function recordCli(owner, args, env = {}) {
   const child = owner.ownChild(() =>
     spawn(process.execPath, [script, ...args], {
@@ -136,18 +124,13 @@ function recordCli(owner, args, env = {}) {
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
   child.stderr.on("data", (chunk) => (stderr += chunk));
-  const exited = owner.observe(child, "exit");
-  const outputEnded = owner.observe(
-    Promise.all([once(child.stdout, "end"), once(child.stderr, "end")]),
-    "the record-cli output end"
-  );
+  const closed = owner.observe(child, "close");
   return {
     child,
     stdout: () => stdout,
     stderr: () => stderr,
     ended: async () => {
-      const [code] = await owner.wait(exited, "SCRIPT_CHILD_EXIT");
-      await owner.wait(outputEnded, "RECORD_CLI_OUTPUT_END");
+      const [code] = await owner.wait(closed, "SCRIPT_CHILD_EXIT");
       return code;
     },
   };
@@ -169,16 +152,18 @@ async function listen(owner, server) {
 /** 첫 줄을 읽는 실행. 띄운 바로 그 차례에 관찰을 만들어 `firstLine()`을 부르기 전에 온 줄도 놓치지 않는다. */
 function readRecordCli(owner, args, env = {}) {
   const run = recordCli(owner, args, env);
-  const line = owner.observe(
-    (signal) => lineArrival(run.child, /(?:)/, signal),
-    "the record-cli first line"
-  );
+  const lines = new OutputLines(run.child);
+  const line = owner.observe(lines, "line", { until: lineMatching(/(?:)/) });
+  const outputEnded = owner.observe(lines, "end");
   return {
     ...run,
     firstLine: () =>
-      owner.wait(line, "RECORD_CLI_FIRST_LINE").catch((error) => {
-        throw new Error(`no output line: ${run.stderr()}`, { cause: error });
-      }),
+      owner
+        .wait(line, "RECORD_CLI_FIRST_LINE", { unless: outputEnded })
+        .then(([text]) => text)
+        .catch((error) => {
+          throw new Error(`no output line: ${run.stderr()}`, { cause: error });
+        }),
   };
 }
 
@@ -475,10 +460,7 @@ ownedTest(
       host: "127.0.0.1",
       port: Number(proxy.port),
     });
-    const continued = owner.observe(
-      once(connection.socket, "data"),
-      "the proxy took the request"
-    );
+    const continued = owner.observe(connection.socket, "data");
     connection.socket.write(
       "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10\r\nExpect: 100-continue\r\n\r\n"
     );

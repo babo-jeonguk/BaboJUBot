@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { lineArrival } from "@babojubot/process/test-support";
+import { lineMatching, OutputLines } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -38,6 +38,7 @@ setInterval(() => undefined, 1000);
       spawn(process.execPath, [driver], { stdio: ["ignore", "pipe", "pipe"] })
     );
     const exited = owner.observe(child, "exit");
+    const errors = new OutputLines({ child, output: "stderr" });
     // 정리는 프로그램을 끈 뒤 닫힘(close)을 기다린다. 읽지 않던 출력은 정리가 시작될 때 흘려보내야 끝까지 읽혀 닫힘이 온다(끝난
     // 프로그램의 출력을 물려받은 자손이 쥐고 있으면 오지 않아 실패한다).
     owner.atClose(() => {
@@ -47,18 +48,18 @@ setInterval(() => undefined, 1000);
     // 표준 출력은 읽지 않는다(파이프가 차서 프로그램의 쓰기가 끝나지 않는다). 준비와 첫 Ctrl-C 처리는 오류 출력의 줄로 본다.
     child.stdout.pause();
     await owner.wait(
-      owner.observe(
-        (signal) => lineArrival({ child, output: "stderr" }, "ready", signal),
-        "the ready line"
-      ),
-      "CHAOS_INTERRUPT_READY"
+      owner.observe(errors, "line", { until: lineMatching("ready") }),
+      "CHAOS_INTERRUPT_READY",
+      { unless: owner.observe(errors, "end") }
     );
-    const stopping = owner.observe(
-      (signal) => lineArrival({ child, output: "stderr" }, /^Stopping/, signal),
-      "the stopping line"
-    );
+    const stopping = owner.observe(errors, "line", {
+      until: lineMatching(/^Stopping/),
+    });
+    const stoppingEnd = owner.observe(errors, "end");
     child.kill("SIGINT");
-    await owner.wait(stopping, "CHAOS_INTERRUPT_STOPPING");
+    await owner.wait(stopping, "CHAOS_INTERRUPT_STOPPING", {
+      unless: stoppingEnd,
+    });
     child.kill("SIGINT");
     const [code] = await owner.wait(exited, "SCRIPT_CHILD_EXIT");
     assert.equal(code, 130);

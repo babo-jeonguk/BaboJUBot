@@ -33,7 +33,6 @@ import {
   type OwnerEntry,
   type OwnerRound,
   type Progress,
-  stoppedByRound,
 } from "./resource-owner-support.ts";
 import {
   folderRemoveTimeout,
@@ -518,16 +517,12 @@ export function tieredRoundsOn(
     observations.set(key, { arrived, ...parts });
     return key as Observation<T>;
   };
-  const arrivalOf = (
-    arrival: Promise<unknown>,
-    what: string,
-    owning = core.open(),
-    detach?: () => void
-  ) => {
+  const arrivalOf = (arrival: Promise<unknown>, what: string) => {
+    const owning = core.open();
     let refused: { reason: unknown } | undefined;
     let taken = false;
     arrival.catch((reason: unknown) => {
-      if (!stoppedByRound(owning, reason)) refused = { reason };
+      refused = { reason };
     });
     owning.armings.push(() => {
       if (taken) return;
@@ -537,47 +532,26 @@ export function tieredRoundsOn(
           { cause: refused.reason }
         );
       // 정리 뒤의 거절은 받을 기다림이 없다.
-      arrival.catch((late: unknown) => {
-        if (!stoppedByRound(owning, late))
-          lateFailure(
-            new TestResourceFailure(
-              { code: "FAILED_AFTER_CLEANUP", what },
-              { cause: late }
-            )
-          );
-      });
+      arrival.catch((late: unknown) =>
+        lateFailure(
+          new TestResourceFailure(
+            { code: "FAILED_AFTER_CLEANUP", what },
+            { cause: late }
+          )
+        )
+      );
     });
     return observation(arrival, {
       taken: (failure) => {
         if (refused && failure === refused.reason) taken = true;
       },
-      detach,
     });
-  };
-  /**
-   * 소유자가 신호를 주어 시작하는 도착. 그 도착을 기다린 단계가 끝나거나 회차가 닫히면 회차의 사유로 신호를 멈춘다(듣기를 뗌).
-   * 도착은 멈추면 그 사유 그대로 거절한다(멈춘 관찰을 다시 기다리면 그 거절을 받는다). 동기로 던지면 부른 쪽이 받고 소유자는 아무것도 남기지 않는다.
-   */
-  const startedArrival = (
-    arrive: (signal: AbortSignal) => Promise<unknown>,
-    what: string
-  ) => {
-    const owning = core.open();
-    const stop = new AbortController();
-    const arrival = arrive(stop.signal);
-    const detach = () => stop.abort(owning.cancelReason);
-    owning.armings.push(detach);
-    return arrivalOf(arrival, what, owning, detach);
   };
   /**
    * 끝이 이 소유자의 뒤 놓기에 달린 promise(트리의 끝 등)의 도착. 갖지 않아 정리는 그 끝을 기다리지 않는다. 거절은 받은 기다림이,
    * 아니면 정리가, 정리 뒤면 늦은 실패가 알린다.
    */
   function observe<T>(arrival: Promise<T>, what: string): Observation<T>;
-  function observe<T>(
-    arrive: (signal: AbortSignal) => Promise<T>,
-    what: string
-  ): Observation<T>;
   function observe<T extends unknown[]>(
     target: EventEmitter,
     event: string,
@@ -599,15 +573,10 @@ export function tieredRoundsOn(
     options?: { until?: (event: Event) => boolean }
   ): Observation<Event>;
   function observe(
-    target:
-      | EventEmitter
-      | EventTarget
-      | Promise<unknown>
-      | ((signal: AbortSignal) => Promise<unknown>),
+    target: EventEmitter | EventTarget | Promise<unknown>,
     event: string,
     options: { until?: (value: never) => boolean } = {}
   ): Observation<unknown> {
-    if (typeof target === "function") return startedArrival(target, event);
     return target instanceof Promise
       ? arrivalOf(target, event)
       : heardOf(target, event, options);
@@ -639,6 +608,17 @@ export function tieredRoundsOn(
     owning.armings.push(detach);
     return observation(arrived.promise, { detach });
   }
+
+  /** 기다림의 `unless`: 이 소유자의 관찰이나 획득이 아니면 `null`. */
+  const endOf = (
+    unless: Acquiring<unknown> | Observation<unknown>
+  ): { ended: Promise<unknown>; observing?: Observing } | null => {
+    const observing = observations.get(unless);
+    if (observing) return { ended: observing.arrived, observing };
+    return unless instanceof Promise && core.byStarted.has(unless)
+      ? { ended: unless }
+      : null;
+  };
 
   const owner = {
     acquire: acquire satisfies TieredAcquire,
@@ -694,30 +674,39 @@ export function tieredRoundsOn(
         })
       ) as Promise<Awaited<ReturnType<F>>>;
     },
-    /** 소유자가 만든 관찰만 기다린다. `unless` 획득이 먼저 끝나면 그 실패다. */
+    /**
+     * 소유자가 만든 관찰만 기다린다. `unless`(획득이나 관찰, 출력의 끝처럼 사건으로 오는 끝)가 먼저 끝나면 그 값을 원인으로 실패한다.
+     * 단계가 끝나면 두 관찰의 듣기를 모두 뗀다: 쓴 `unless` 관찰은 다시 기다리지 않는다.
+     */
     wait: <T>(
       observed: Observation<T>,
       stage: BareStageCode,
       {
         cap = stageTierMs.step,
         unless,
-      }: { cap?: number; unless?: Acquiring<unknown> } = {}
+      }: {
+        cap?: number;
+        unless?: Acquiring<unknown> | Observation<unknown>;
+      } = {}
     ): Promise<T> => {
       const observing = observations.get(observed);
       if (!observing)
         return Promise.reject(
           new TestResourceMisuse({ code: "NOT_OBSERVATION", stage })
         );
-      if (unless !== undefined && !core.byStarted.has(unless))
-        return notAcquisition(stage);
+      const ending = unless === undefined ? undefined : endOf(unless);
+      if (ending === null) return notAcquisition(stage);
+      const parts = ending?.observing
+        ? [observing, ending.observing]
+        : [observing];
       return bodyWait(stage, cap, undefined, () =>
         Promise.race([
           // 관찰의 형 인수는 그 관찰을 만든 입구가 정했다.
           observing.arrived as Promise<T>,
-          ...(unless === undefined
+          ...(ending === undefined
             ? []
             : [
-                unless.then((value: unknown) => {
+                ending.ended.then((value: unknown) => {
                   throw new TestResourceFailure(
                     { code: "ENDED_BEFORE_ARRIVAL", what: stage },
                     { cause: value }
@@ -727,10 +716,12 @@ export function tieredRoundsOn(
         ])
       )
         .catch((failure: unknown) => {
-          observing.taken?.(failure);
+          for (const part of parts) part.taken?.(failure);
           throw failure;
         })
-        .finally(() => observing.detach?.());
+        .finally(() => {
+          for (const part of parts) part.detach?.();
+        });
     },
     observe,
     /** 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */

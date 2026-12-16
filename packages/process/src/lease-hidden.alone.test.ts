@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { leaseVariable, processStartTicks } from "./lease.ts";
-import { exited, lineArrival } from "./process-test-support.ts";
+import { exited, lineMatching, OutputLines } from "./process-test-support.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { TreeStopFailure } from "./supervised.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
@@ -40,12 +40,11 @@ async function hidden(lease: string, prefix: string[] = []) {
       env: { ...process.env, [leaseVariable]: lease },
     })
   );
+  const lines = new OutputLines(child);
   await owner.wait(
-    owner.observe(
-      (signal) => lineArrival(child, "ready", signal),
-      "the ready line"
-    ),
-    "LEASE_HIDDEN_READY"
+    owner.observe(lines, "line", { until: lineMatching("ready") }),
+    "LEASE_HIDDEN_READY",
+    { unless: owner.observe(lines, "end") }
   );
   return child.pid!;
 }
@@ -133,20 +132,12 @@ describe.runIf(process.platform === "linux")(
           { detached: true, stdio: ["ignore", "pipe", "ignore"] }
         )
       );
-      // 첫 줄을 읽는다. 출력이 그 전에 끝나면 원인과 함께 거절한다(띄우기 실패가 빈 줄로 넘어가지 않게).
-      const firstLine = async () => {
-        let line = "";
-        for await (const chunk of parent.stdout!) {
-          line += String(chunk);
-          if (line.includes("\n")) return line;
-        }
-        throw new Error(
-          `python ended its output before reporting its forked child (${JSON.stringify(line)})`
-        );
-      };
-      const line = await owner.wait(
-        owner.observe(firstLine(), "the first line"),
-        "LEASE_HIDDEN_FIRST_LINE"
+      const lines = new OutputLines(parent);
+      // 첫 줄을 기다린다. 출력이 그 전에 끝나면 그 끝으로 바로 실패한다.
+      const [line] = await owner.wait(
+        owner.observe(lines, "line", { until: lineMatching(/(?:)/) }),
+        "LEASE_HIDDEN_FIRST_LINE",
+        { unless: owner.observe(lines, "end") }
       );
       const zombie = reportedPid(
         line,

@@ -29,6 +29,7 @@ export {
   DeadlineFailure,
   outerMarginMs,
   pollUntil,
+  pollUntilStopped,
   pollWithin,
   within,
   withinDeadline,
@@ -73,7 +74,8 @@ export {
 export { cleanupAnswerMs } from "./supervisor.ts";
 export { endLimitMs } from "./supervised.ts";
 export {
-  lineArrival,
+  lineMatching,
+  OutputLines,
   readyLine,
   ReadyLineFailure,
   type ReadySource,
