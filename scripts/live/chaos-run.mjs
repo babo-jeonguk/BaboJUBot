@@ -473,33 +473,35 @@ export async function prepareScene(ready, root = tmpdir()) {
 }
 
 /**
- * 끝을 확인하지 못한 정리 단계의 실패 하나. 모은 실패는 원소마다 적는다: `code`는 그 실패의, `cause`는 그 원인의 code다. 대상은 단계가
- * 아는 것만 적는다(명령 번호). 서버 정리(`dispose`) 안 원소의 대상과 폴더 경로는 증거에 넣지 않고 터미널 알림에만 남긴다.
+ * 끝을 확인하지 못한 정리 단계의 실패 하나. 모은 실패는 원소마다 적는다: `code`는 그 실패의, `cause`는 그 원인의 code이고, `pid`는 프로세스
+ * 확인 실패가 가진 번호다. 서버 정리(`dispose`) 안 원소의 대상과 폴더 경로는 증거에 넣지 않고 터미널 알림에만 남긴다.
  * @typedef {{ step: string, code: string, cause?: string, pid?: number }} SceneFailure
  */
 
 export async function cleanupScene({ server, harnessDir, marker }) {
   /** @type {SceneFailure[]} */
   const failures = [];
-  /** @type {(step: string, target: { pid?: number }, failure: unknown) => void} */
-  const record = (step, target, failure) => {
+  /** @type {(step: string, failure: unknown) => void} */
+  const record = (step, failure) => {
     for (const part of combinedParts(failure))
       failures.push({
         step,
-        ...target,
         code: failureCode(part),
         ...(part instanceof Error && part.cause !== undefined
           ? { cause: failureCode(part.cause) }
           : {}),
+        ...(part instanceof ProcessCheckFailure
+          ? { pid: part.detail.pid }
+          : {}),
       });
   };
   let notEnded = 0;
-  /** 단계 하나: 실패하면 터미널에 알리고(`reportedStep`) 기록하며 끝을 확인하지 못한 단계로 센다. */
-  const attempt = async (step, target, describe, work) => {
+  /** 시도 하나: 실패하면 터미널에 알리고(`reportedStep`) 기록하며, 끝을 확인하지 못한 것 하나로 센다(명령은 번호마다). */
+  const attempt = async (step, describe, work) => {
     const failed = await attemptEach([reportedStep(describe, work)]);
     if (failed.length === 0) return;
     notEnded += 1;
-    record(step, target, failed[0]);
+    record(step, failed[0]);
   };
   /** @type {Awaited<ReturnType<typeof server.dispose>> | undefined} */
   let leftovers;
@@ -507,7 +509,6 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   let left;
   await attempt(
     "server cleanup",
-    {},
     (error) => `scene server cleanup failed (${failureCode(error)})`,
     async () => {
       leftovers = await server.dispose();
@@ -517,7 +518,6 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   // 조회가 실패하면 남은 명령을 모르므로 그 수를 비우고(null) 문제로 센 뒤 나머지 정리를 이어 간다.
   await attempt(
     "command list",
-    {},
     (error) => `could not list test commands (${failureCode(error)})`,
     () => {
       left = busyPids(marker);
@@ -529,18 +529,18 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   let current = [];
   if (left?.length)
     await attempt(
-      "command list",
-      {},
+      "command relist",
       (error) =>
         `could not list the test commands again before stopping them (${failureCode(error)})`,
       () => {
         current = busyPids(marker);
       }
     );
-  for (const pid of (left ?? []).filter((each) => current.includes(each)))
+  // 끝은 신호를 보낸 명령만 확인한다: 다시 본 목록에 없는 번호는 끝났거나 다른 프로세스가 다시 쓴 번호다.
+  const signalled = (left ?? []).filter((each) => current.includes(each));
+  for (const pid of signalled)
     await attempt(
       "command signal",
-      { pid },
       (error) =>
         `could not stop test command ${pid} (${failureCode(error.cause ?? error)})`,
       () => killUnlessGone(pid)
@@ -549,11 +549,10 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   let survivors = [];
   await attempt(
     "command end",
-    {},
     (error) =>
       `could not confirm the test commands ended (${failureCode(error)})`,
     async () => {
-      survivors = await stillRunning(left ?? [], commandEndWaitMs);
+      survivors = await stillRunning(signalled, commandEndWaitMs);
     }
   );
   for (const pid of survivors) {
@@ -564,7 +563,7 @@ export async function cleanupScene({ server, harnessDir, marker }) {
     });
     console.error(`[chaos] ${failure.message}`);
     notEnded += 1;
-    record("command end", { pid }, failure);
+    record("command end", failure);
   }
   // 장면 서버와 시험용 명령은 harness 폴더를 쓴다. 그 끝을 모두 확인했을 때만 지운다: 지우면 아직 쓰는 프로세스가 남은 채로 정리된 것처럼
   // 보인다.
@@ -585,15 +584,14 @@ export async function cleanupScene({ server, harnessDir, marker }) {
       console.error(
         `[chaos] could not confirm that the scene harness folder was removed (${failureCode(removal.failure)})`
       );
-      record("harness removal", {}, removal.failure);
+      record("harness removal", removal.failure);
     }
   }
   // 폴더 칸은 지우기를 실제로 한 결과다(뒤에 조회해 짐작하지 않는다: 조회 실패도 "없음"으로 나온다). 홈의 남김은 서버 정리(`dispose`)가
   // 지우기를 시작하기 전에 거절했거나 기록을 지키려 남긴 것이다.
   /** @type {import("./chaos-server.mjs").FolderEnd} */
   const home = leftovers === undefined ? "kept" : leftovers.home;
-  if (home === "unconfirmed")
-    record("home removal", {}, leftovers?.homeFailure);
+  if (home === "unconfirmed") record("home removal", leftovers?.homeFailure);
   // 결과는 증거로 적히므로 진짜 끝(promise)은 그 밖에 둔다.
   return {
     harnessRemoval,
