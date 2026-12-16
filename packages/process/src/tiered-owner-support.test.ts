@@ -504,6 +504,78 @@ it("refuses at registration what would make the cleanup longer than its limit, n
   await finish("passed");
 });
 
+it("does not count the judgement of a start that has already been acquired", async () => {
+  const { owner, finish } = opened();
+  const runs = Array.from({ length: 9 }, (_, index) => `run ${index + 1}`);
+  for (const what of runs)
+    await owner.acquire(async () => "ended", "ends by itself", what, {
+      failedStart: async () => undefined,
+    });
+  await finish("passed");
+});
+
+it("counts the judgement of a start that is still starting or was refused", async () => {
+  const { owner, finish } = opened();
+  const judged = { failedStart: async () => undefined };
+  // 정리가 멈출 때까지 시작 중이다: 기대가 어긋나도 정리가 그 끝을 기다리다 멈추지 않는다.
+  const stillStarting = awaitedLater(
+    owner.acquire(
+      (signal) =>
+        new Promise<string>((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          })
+        ),
+      "ends by itself",
+      "a start still starting",
+      { ...judged, cancel: { endMs: 30_000 } }
+    )
+  );
+  const refused = owner.acquire(
+    async () => {
+      throw new Error("did not start");
+    },
+    "ends by itself",
+    "a refused start",
+    judged
+  );
+  await owner.rejection(refused, "TIERED_ACQUIRED");
+  const runs = Array.from({ length: 6 }, (_, index) => `run ${index + 1}`);
+  for (const what of runs)
+    await owner.acquire(async () => "ended", "ends by itself", what, judged);
+  const start = vi.fn(async () => "ended");
+  expect(() =>
+    owner.acquire(start, "ends by itself", "one start too many", {
+      releaseCap: 230_000,
+      failedStart: async () => undefined,
+    })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CLEANUP_OVER_LIMIT",
+        what: "one start too many",
+        wMs: 320_000 + reserveMs,
+        chain: [
+          {
+            what: "a start still starting",
+            term: "end confirmation",
+            ms: 30_000,
+          },
+          { what: "one start too many", term: "judgement", ms: 230_000 },
+          { what: "a refused start", term: "judgement", ms: 30_000 },
+          { what: "a start still starting", term: "judgement", ms: 30_000 },
+          aroundOpened,
+        ],
+      },
+    })
+  );
+  expect(start).not.toHaveBeenCalled();
+  await finish("passed");
+  await expect(stillStarting).rejects.toEqual(
+    failureOf(TestResourceFailure, { code: "CLOSED" })
+  );
+});
+
 it("counts the longest independent release instead of the ordered ones when it is longer", async () => {
   const { owner, finish } = opened();
   const release = async () => undefined;
