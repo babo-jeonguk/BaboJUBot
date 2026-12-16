@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   existsSync,
   globSync,
   mkdirSync,
@@ -21,7 +22,16 @@ import {
   suiteSetupMs,
   vitestTeardownMs,
 } from "@babojubot/process/test-tiers";
-import { gateJobName, macosJobs } from "./ci-job-failures.mjs";
+import {
+  LookupFailure,
+  annotationLines,
+  gateJobName,
+  gateLog,
+  gateOutput,
+  macosJobs,
+  renderReport,
+  retryError,
+} from "./ci-job-failures.mjs";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
 import { testSuites } from "./test-suites.ts";
@@ -125,13 +135,83 @@ function runGate({
   return result;
 }
 
-function assertRejected(input) {
-  const result = runGate(input);
-  assert.notEqual(
-    result.status,
-    0,
-    `Gate accepted unsafe results: ${result.stdout}`
+/** @typedef {import("./ci-job-failures.mjs").Failure} Failure */
+/** @typedef {import("./ci-job-failures.mjs").GateNote} GateNote */
+/** @typedef {import("./ci-job-failures.mjs").Unwritten} Unwritten */
+
+/** GitHub는 name이 없는 job을 id로 보여 준다. */
+const jobName = (/** @type {string} */ id) => workflow.jobs[id].name ?? id;
+
+/**
+ * 시험 환경에는 저장소·실행 값이 없어 판정 스크립트는 job 기록을 조회하지 못하고 모든 실패를 알 수 없음으로 둔다.
+ * @param {Failure[]} failures
+ */
+const unreadRows = (failures) =>
+  failures.map((each) => ({
+    ...each,
+    kind: /** @type {const} */ ("unknown"),
+    cause: /** @type {const} */ ({
+      code: "JOB_LIST_UNREAD",
+      failure: new LookupFailure({ code: "MISSING_INPUT", key: "repository" }),
+    }),
+  }));
+
+/**
+ * 판정 스크립트의 종료와 출력 전체.
+ * @param {{ pass?: { code: string, files: string }, failures?: Failure[], notes?: GateNote[], unwritten?: Unwritten }} expected
+ */
+function gateRun({ pass, failures = [], notes = [], unwritten }) {
+  const report = renderReport(unreadRows(failures), notes);
+  return {
+    status: failures.length === 0 && notes.length === 0 ? 0 : 1,
+    signal: null,
+    stdout: gateOutput(pass, {
+      report,
+      annotations: annotationLines({ unverified: [], unwritten }),
+    }),
+    stderr: gateLog(failures, notes),
+  };
+}
+
+/** @param {{ status: number | null, signal: NodeJS.Signals | null, stdout: string, stderr: string }} result */
+const outputOf = ({ status, signal, stdout, stderr }) => ({
+  status,
+  signal,
+  stdout,
+  stderr,
+});
+
+/**
+ * @param {Parameters<typeof runGate>[0]} input
+ * @param {{ failures?: Failure[], notes?: GateNote[] }} expected
+ */
+function assertRejected(input, expected) {
+  assert.deepEqual(outputOf(runGate(input)), gateRun(expected));
+}
+
+/**
+ * @param {Parameters<typeof runGate>[0]} input
+ * @param {{ code: string, files: string }} pass
+ */
+function assertAccepted(input, pass) {
+  assert.deepEqual(outputOf(runGate(input)), gateRun({ pass }));
+}
+
+/**
+ * 판정 스크립트가 job summary를 쓰다 받는 것과 같은 Node 오류를 시험이 같은 쓰기로 직접 일으켜 얻는다.
+ * @param {string} file
+ */
+function writeFailure(file) {
+  /** @type {unknown} */
+  let failure;
+  assert.throws(
+    () => appendFileSync(file, ""),
+    (error) => {
+      failure = error;
+      return error instanceof Error;
+    }
   );
+  return failure;
 }
 
 test("each mandatory suite has its own job result and direct gate dependency", () => {
@@ -392,60 +472,95 @@ test("lets an agent run the whole verification on a branch or an exact commit by
 });
 
 test("accepts code only when every test job succeeded", () => {
-  assert.equal(runGate().status, 0);
+  assertAccepted({}, { code: "true", files: "false" });
 });
 
 test("accepts Markdown-only changes when every test job was skipped", () => {
-  assert.equal(runGate({ code: "false" }).status, 0);
+  assertAccepted({ code: "false" }, { code: "false", files: "false" });
 });
 
 test("accepts a file-boundary change only when every file-system verification succeeded", () => {
-  assert.equal(runGate({ files: "true" }).status, 0);
+  assertAccepted({ files: "true" }, { code: "true", files: "true" });
 });
 
 for (const suite of fileSuites) {
   for (const result of ["failure", "cancelled", "skipped", ""]) {
     test(`rejects a file-boundary change with ${suite}=${result || "missing"}`, () => {
-      assertRejected({ files: "true", fileResults: { [suite]: result } });
+      assertRejected(
+        { files: "true", fileResults: { [suite]: result } },
+        { failures: [{ name: jobName(suite), result, expected: "success" }] }
+      );
     });
   }
   for (const result of ["success", "failure", "cancelled", ""]) {
     test(`rejects ${suite}=${result || "missing"} when the file boundary did not change`, () => {
-      assertRejected({ fileResults: { [suite]: result } });
+      assertRejected(
+        { fileResults: { [suite]: result } },
+        { failures: [{ name: jobName(suite), result, expected: "skipped" }] }
+      );
     });
   }
 }
 
 for (const files of ["", "unknown"]) {
-  test(`rejects files=${files || "missing"}`, () => assertRejected({ files }));
+  test(`rejects files=${files || "missing"}`, () =>
+    assertRejected(
+      { files },
+      {
+        notes: [
+          { code: "FILES_OUTPUT_UNKNOWN", value: files, codeValue: "true" },
+        ],
+      }
+    ));
 }
 
 test("rejects a file-boundary change reported for a Markdown-only change", () => {
-  assertRejected({ code: "false", files: "true" });
+  assertRejected(
+    { code: "false", files: "true" },
+    {
+      notes: [
+        { code: "FILES_OUTPUT_UNKNOWN", value: "true", codeValue: "false" },
+      ],
+    }
+  );
 });
 
 for (const suite of suites) {
+  const name = jobName(`test-${suite}`);
   for (const result of ["failure", "cancelled", "skipped", ""]) {
     test(`rejects ${suite}=${result || "missing"} despite a successful matrix summary`, () => {
-      assertRejected({ results: { [suite]: result } });
+      assertRejected(
+        { results: { [suite]: result } },
+        { failures: [{ name, result, expected: "success" }] }
+      );
     });
   }
   for (const result of ["success", "failure", "cancelled", ""]) {
     test(`rejects Markdown-only ${suite}=${result || "missing"} despite a skipped matrix summary`, () => {
-      assertRejected({ code: "false", results: { [suite]: result } });
+      assertRejected(
+        { code: "false", results: { [suite]: result } },
+        { failures: [{ name, result, expected: "skipped" }] }
+      );
     });
   }
 }
 
 for (const changes of ["failure", "cancelled", "skipped", ""]) {
   test(`rejects changes=${changes || "missing"}`, () => {
-    assertRejected({ changes });
-    assertRejected({ changes, code: "false" });
+    const failures = [
+      { name: jobName("changes"), result: changes, expected: "success" },
+    ];
+    assertRejected({ changes }, { failures });
+    assertRejected({ changes, code: "false" }, { failures });
   });
 }
 
 for (const code of ["", "unknown"]) {
-  test(`rejects code=${code || "missing"}`, () => assertRejected({ code }));
+  test(`rejects code=${code || "missing"}`, () =>
+    assertRejected(
+      { code },
+      { notes: [{ code: "CODE_OUTPUT_UNKNOWN", value: code }] }
+    ));
 }
 
 // Windows 개발에는 셸 설치 없이 Node·Git만 필요하다.
@@ -457,15 +572,26 @@ ownedTest(
       owner.make("ci-gate-no-shell-"),
       "SCRIPT_TEST_FOLDER"
     );
-    assert.equal(runGate({ executablePath: emptyPath }).status, 0);
-    assert.equal(
-      runGate({ code: "false", executablePath: emptyPath }).status,
-      0
+    assertAccepted(
+      { executablePath: emptyPath },
+      { code: "true", files: "false" }
     );
-    assertRejected({
-      executablePath: emptyPath,
-      results: { opencode: "cancelled" },
-    });
+    assertAccepted(
+      { code: "false", executablePath: emptyPath },
+      { code: "false", files: "false" }
+    );
+    assertRejected(
+      { executablePath: emptyPath, results: { opencode: "cancelled" } },
+      {
+        failures: [
+          {
+            name: jobName("test-opencode"),
+            result: "cancelled",
+            expected: "success",
+          },
+        ],
+      }
+    );
   }
 );
 
@@ -480,43 +606,50 @@ ownedTest(
     );
     for (const suite of suites) {
       const summary = path.join(dir, `${suite}.md`);
-      const result = runGate({ results: { [suite]: "cancelled" }, summary });
-      assert.notEqual(result.status, 0);
-      const name = workflow.jobs[`test-${suite}`].name;
-      assert.ok(
-        result.stderr.includes(
-          `${name} did not finish as success: 'cancelled'`
-        ),
-        result.stderr
+      const failures = [
+        {
+          name: jobName(`test-${suite}`),
+          result: "cancelled",
+          expected: "success",
+        },
+      ];
+      assert.deepEqual(
+        outputOf(runGate({ results: { [suite]: "cancelled" }, summary })),
+        gateRun({ failures })
       );
       // 토큰이 없어 조회하지 못한 job은 알 수 없음이다. 판정은 그대로 실패다.
-      assert.ok(
-        readFileSync(summary, "utf8").includes(
-          `| ${name} | cancelled | success | 알 수 없음 |`
-        ),
+      assert.equal(
+        readFileSync(summary, "utf8"),
+        renderReport(unreadRows(failures)),
         suite
       );
     }
-    for (const suite of fileSuites) {
-      const result = runGate({
-        files: "true",
-        fileResults: { [suite]: "failure" },
-      });
-      assert.ok(
-        result.stderr.includes(
-          `${workflow.jobs[suite].name} did not finish as success`
-        ),
-        result.stderr
+    for (const suite of fileSuites)
+      assertRejected(
+        { files: "true", fileResults: { [suite]: "failure" } },
+        {
+          failures: [
+            { name: jobName(suite), result: "failure", expected: "success" },
+          ],
+        }
       );
-    }
   }
 );
 
 test("lists every failed job, not only the first", () => {
-  const result = runGate({ results: { unit: "failure", macos: "cancelled" } });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stdout, /\| tests \/ unit \| failure \|/);
-  assert.match(result.stdout, /\| runtime on macos-latest \| cancelled \|/);
+  assertRejected(
+    { results: { unit: "failure", macos: "cancelled" } },
+    {
+      failures: [
+        { name: jobName("test-unit"), result: "failure", expected: "success" },
+        {
+          name: jobName("test-macos"),
+          result: "cancelled",
+          expected: "success",
+        },
+      ],
+    }
+  );
 });
 
 ownedTest(
@@ -528,8 +661,11 @@ ownedTest(
       "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "summary.md");
-    assert.equal(runGate({ summary }).status, 0);
-    assert.match(readFileSync(summary, "utf8"), /실패 없음/);
+    assert.deepEqual(
+      outputOf(runGate({ summary })),
+      gateRun({ pass: { code: "true", files: "false" } })
+    );
+    assert.equal(readFileSync(summary, "utf8"), renderReport([]));
   }
 );
 
@@ -543,19 +679,28 @@ ownedTest(
       "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "missing", "summary.md");
-    /** @type {[Record<string, string>, number][]} */
-    const cases = [
-      [{}, 0],
-      [{ unit: "failure" }, 1],
-    ];
-    for (const [results, status] of cases) {
-      const result = runGate({ results, summary });
-      assert.equal(result.status, status, result.stdout + result.stderr);
-      assert.match(
-        result.stdout,
-        /^::warning title=job summary::job summary를 쓰지 못함: ENOENT/m
-      );
-    }
+    /** @type {Unwritten} */
+    const unwritten = {
+      code: "SUMMARY_WRITE_FAILED",
+      cause: writeFailure(summary),
+    };
+    assert.deepEqual(
+      outputOf(runGate({ summary })),
+      gateRun({ pass: { code: "true", files: "false" }, unwritten })
+    );
+    assert.deepEqual(
+      outputOf(runGate({ results: { unit: "failure" }, summary })),
+      gateRun({
+        failures: [
+          {
+            name: jobName("test-unit"),
+            result: "failure",
+            expected: "success",
+          },
+        ],
+        unwritten,
+      })
+    );
   }
 );
 
@@ -2467,12 +2612,12 @@ test("the retry script fails with the cause when it cannot look up the run", () 
     }
   );
   assert.ifError(result.error);
-  assert.equal(result.signal, null);
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(
-    result.stdout,
-    /^::error title=macOS 미배정 재시도::.*token 없음/m
-  );
+  assert.deepEqual(outputOf(result), {
+    status: 1,
+    signal: null,
+    stdout: retryError({ code: "MISSING_INPUT", key: "token" }),
+    stderr: "",
+  });
 });
 
 ownedTest(
