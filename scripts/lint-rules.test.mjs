@@ -4482,6 +4482,80 @@ test("the monkey-patch rule leaves the tests of the old entries and other packag
     assert.deepEqual(await idsOf(code, place, patchRules), [], place);
 });
 
+// node:test의 mock은 새 함수(`fn`)만 만든다. 나머지 입구는 받은 객체의 메서드·속성이나 전역 시계를 그 자리에서 바꾼다.
+const nodeMockPlace = "scripts/live/chaos-run.test.mjs";
+const nodeMockShapes = {
+  "a console method replaced through the shared mock": [
+    `import { mock } from "node:test";\nmock.method(console, "error");\n`,
+    ["nodeMock"],
+  ],
+  "a method replaced through the test context's mock": [
+    `import { test } from "node:test";\ntest("x", (t) => {\n  t.mock.method(console, "error");\n});\n`,
+    ["nodeMock"],
+  ],
+  "the clock replaced through the test context's mock": [
+    `import { test } from "node:test";\ntest("x", (t) => {\n  t.mock.timers.enable({ apis: ["setTimeout"] });\n  t.mock.timers.tick(1);\n});\n`,
+    ["nodeMock", "nodeMock"],
+  ],
+  "a getter, a setter and a property replaced": [
+    `import { mock } from "node:test";\nmock.getter(process, "pid", () => 1);\nmock.setter(process, "exitCode", () => {});\nmock.property(process, "exitCode", 3);\n`,
+    ["nodeMock", "nodeMock", "nodeMock"],
+  ],
+  "a module replaced": [
+    `import { mock } from "node:test";\nmock.module("node:fs", {});\n`,
+    ["nodeMock"],
+  ],
+  "the shared mock under another name": [
+    `import { mock as tracker } from "node:test";\ntracker.method(console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "the shared mock through the module namespace": [
+    `import * as nodeTest from "node:test";\nnodeTest.mock.method(console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "the shared mock through the default export": [
+    `import test from "node:test";\ntest.mock.method(console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "the shared mock kept in a variable": [
+    `import { mock } from "node:test";\nconst tracker = mock;\ntracker.method(console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "an entry taken out of the mock": [
+    `import { mock } from "node:test";\nconst { method } = mock;\nmethod(console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "an entry taken by bracket access": [
+    `import { mock } from "node:test";\nmock["method"](console, "log");\n`,
+    ["nodeMock"],
+  ],
+  "a new mock function": [
+    `import { mock, test } from "node:test";\nmock.fn(() => 1);\ntest("x", (t) => {\n  t.mock.fn();\n});\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(nodeMockShapes))
+  test(`the monkey-patch rule judges ${shape}`, async () => {
+    assert.deepEqual(
+      (await idsOf(code, nodeMockPlace, patchRules)).map(([, id]) => id),
+      expected
+    );
+  });
+
+test("the monkey-patch rule judges the node:test files of the scripts and the agent tools", async () => {
+  const code = `import { mock } from "node:test";\nmock.method(console, "error");\n`;
+  for (const place of [
+    "scripts/boot-check-flow.test.mjs",
+    ".agents/scripts/worker-run.test.ts",
+  ])
+    assert.deepEqual(
+      (await idsOf(code, place, patchRules)).map(([, id]) => id),
+      ["nodeMock"],
+      place
+    );
+});
+
 // 형으로 판정하는 규칙은 형 정보 없이 돌면 판정하지 않고 통과시키는 대신 멈춘다. 자리는 그 규칙이 걸리는 디스크의 시험 파일이다.
 const typeJudgedRules = {
   "tests/no-untiered-entry": untieredPlace,
