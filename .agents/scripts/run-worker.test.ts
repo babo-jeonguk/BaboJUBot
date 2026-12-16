@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { ownedTest } from "@babojubot/process/owned-test";
@@ -13,12 +14,29 @@ import {
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
+import { briefUnsentPrefix, statusText, type Outcome } from "./worker-run.ts";
+import {
+  WorkerUsage,
+  renderSummary,
+  renderUsage,
+  type WorkerUsageDetail,
+} from "./run-worker.ts";
 
 const script = fileURLToPath(new URL("./run-worker.ts", import.meta.url));
 const clockScript = fileURLToPath(
   new URL("./test-fixtures/run-worker-clock.ts", import.meta.url)
 );
 const windows = process.platform === "win32";
+
+const statusLine = (detail: Outcome) => `status: ${statusText(detail)}`;
+
+function assertLine(output: string, line: string) {
+  assert.deepEqual(
+    output.split("\n").filter((each) => each === line),
+    [line],
+    output
+  );
+}
 
 // FAKE_STUBBORN·FAKE_MOVED의 명령은 SIGTERM 무시를 설치한 뒤 받은 코드로 시험의 연결을 쥐므로, 연결이 열렸으면 무시가 설치된 것이다.
 // FAKE_MOVED는 Claude Code·Codex의 셸 명령처럼 새 세션(detached)으로 그룹을 빠져나간다.
@@ -169,12 +187,22 @@ function runner(
   const { stdout, stderr } = child;
   assert.ok(stdout && stderr, "the runner's output is not piped");
   let output = "";
-  stdout.on("data", (chunk) => (output += chunk));
-  stderr.on("data", (chunk) => (output += chunk));
+  let stdoutText = "";
+  let stderrText = "";
+  stdout.on("data", (chunk) => {
+    output += chunk;
+    stdoutText += chunk;
+  });
+  stderr.on("data", (chunk) => {
+    output += chunk;
+    stderrText += chunk;
+  });
   const closed = owner.observe(child, "close");
   return {
     child,
     output: () => output,
+    stdout: () => stdoutText,
+    stderr: () => stderrText,
     advance: (ms: number) => {
       assert.equal(entry, "clock", "the product entry runs on the real clock");
       child.send({ advance: ms });
@@ -199,51 +227,49 @@ ownedTest(
     const brief = path.join(dir, "brief.md");
     writeFileSync(brief, "brief\n");
     const base = ["--model", "fake/model", "--title", "t", "--out", out];
-    const cases: [shape: string, args: string[], message: RegExp][] = [
+    const missing = path.join(dir, "missing.md");
+    const cases: [shape: string, args: string[], detail: WorkerUsageDetail][] =
       [
-        "no --out",
-        ["--model", "m", "--title", "t", "--message", "hi"],
-        /^--model, --title and --out are required$/m,
-      ],
-      [
-        "a name without a value",
-        [...base, "--message"],
-        /^bad argument: --message$/m,
-      ],
-      [
-        "both --brief and --message",
-        [...base, "--brief", brief, "--message", "hi"],
-        /^give exactly one of --brief and --message$/m,
-      ],
-      [
-        "neither --brief nor --message",
-        base,
-        /^give exactly one of --brief and --message$/m,
-      ],
-      [
-        "a missing brief file",
-        [...base, "--brief", path.join(dir, "missing.md")],
-        /^brief not found: .*missing\.md$/m,
-      ],
-      [
-        "a repeated argument",
-        [...base, "--message", "a", "--message", "b"],
-        /^--message given twice$/m,
-      ],
-      [
-        "an unknown argument",
-        [...base, "--message", "hi", "--nope", "x"],
-        /^bad argument: --nope$/m,
-      ],
-      ...["constructor", "toString", "__proto__", "hasOwnProperty"].map(
-        (name): [string, string[], RegExp] => [
-          `the inherited name ${name}`,
-          [...base, "--message", "hi", `--${name}`, "x"],
-          new RegExp(`^bad argument: --${name}$`, "m"),
-        ]
-      ),
-    ];
-    for (const [shape, args, message] of cases) {
+        [
+          "no --out",
+          ["--model", "m", "--title", "t", "--message", "hi"],
+          { code: "REQUIRED_MISSING" },
+        ],
+        [
+          "a name without a value",
+          [...base, "--message"],
+          { code: "BAD_ARGUMENT", argument: "--message" },
+        ],
+        [
+          "both --brief and --message",
+          [...base, "--brief", brief, "--message", "hi"],
+          { code: "BRIEF_CHOICE" },
+        ],
+        ["neither --brief nor --message", base, { code: "BRIEF_CHOICE" }],
+        [
+          "a missing brief file",
+          [...base, "--brief", missing],
+          { code: "BRIEF_NOT_FOUND", file: missing },
+        ],
+        [
+          "a repeated argument",
+          [...base, "--message", "a", "--message", "b"],
+          { code: "GIVEN_TWICE", name: "message" },
+        ],
+        [
+          "an unknown argument",
+          [...base, "--message", "hi", "--nope", "x"],
+          { code: "BAD_ARGUMENT", argument: "--nope" },
+        ],
+        ...["constructor", "toString", "__proto__", "hasOwnProperty"].map(
+          (name): [string, string[], WorkerUsageDetail] => [
+            `the inherited name ${name}`,
+            [...base, "--message", "hi", `--${name}`, "x"],
+            { code: "BAD_ARGUMENT", argument: `--${name}` },
+          ]
+        ),
+      ];
+    for (const [shape, args, detail] of cases) {
       const result = spawnSync(process.execPath, [script, ...args], {
         encoding: "utf8",
         timeout: stageTierMs.step,
@@ -251,10 +277,16 @@ ownedTest(
         env: { ...process.env, PATH: "" },
       });
       if (result.error) throw result.error;
-      assert.equal(result.signal, null, `${shape}: ${result.stderr}`);
-      assert.equal(result.status, 1, `${shape}: ${result.stderr}`);
-      assert.match(result.stderr, message, shape);
-      assert.match(result.stderr, /^usage: run-worker\.ts /m, shape);
+      assert.deepEqual(
+        {
+          status: result.status,
+          signal: result.signal,
+          stdout: result.stdout,
+          stderr: result.stderr,
+        },
+        { status: 1, signal: null, stdout: "", stderr: renderUsage(detail) },
+        shape
+      );
       assert.equal(existsSync(out), false, `${shape}: started a worker`);
     }
   }
@@ -274,7 +306,7 @@ ownedTest(
       const args = kind === "--brief" ? [kind, brief] : [kind, text];
       const run = runner(owner, f, 10, args, { entry: "product" });
       assert.equal(await run.ended(), 0, run.output());
-      assert.match(run.output(), /^status: finished$/m);
+      assertLine(run.stdout(), statusLine({ code: "FINISHED" }));
       const calls = readFileSync(f.calls, "utf8")
         .split("\n")
         .filter(Boolean)
@@ -373,21 +405,32 @@ ownedTest(
     });
     const run = runner(owner, f, 10);
     assert.equal(await run.ended(), 2, run.output());
-    const summary = run
-      .output()
-      .slice(0, run.output().indexOf("\n--- final report ---"));
-    for (const line of [
-      "status: error",
-      "session: ses_summary",
-      "attempts: 1",
-      "steps: 2  tokens: in 10 out 5 reasoning 2 cache-read 7 (unreadable in 1 step)",
-      `written: src/a.ts, src/b.ts, ${outside}`,
-      "denied: bash: rm -rf x",
-      'errors: rate limited | {"name":"Unknown"} | (no error body)',
-      "unreadable: 2 lines not a JSON object, 1 tool_use without a tool and its state, 1 text without text, 1 error without its error",
-    ])
-      assert.ok(summary.split("\n").includes(line), `${line}\n${run.output()}`);
-    assert.match(run.output(), /--- final report ---\nfinal report\n?$/);
+    assert.equal(run.stderr(), "");
+    assert.equal(
+      run.stdout(),
+      renderSummary({
+        status: { code: "ERROR_EVENTS" },
+        model: "fake/model",
+        session: "ses_summary",
+        attempts: 1,
+        durationSeconds: 0,
+        steps: 2,
+        tokens: { input: 10, output: 5, reasoning: 2, cacheRead: 7 },
+        unreadableSteps: 1,
+        written: ["src/a.ts", "src/b.ts", outside],
+        denied: ["bash: rm -rf x"],
+        errors: ["rate limited", '{"name":"Unknown"}', "(no error body)"],
+        unreadable: [
+          "2 lines not a JSON object",
+          "1 tool_use without a tool and its state",
+          "1 text without text",
+          "1 error without its error",
+        ],
+        out: path.join(f.dir, "out.jsonl"),
+        errFile: path.join(f.dir, "out.err"),
+        report: "final report",
+      })
+    );
   }
 );
 
@@ -403,9 +446,11 @@ ownedTest(
     writeFileSync(brief, bigBrief);
     const run = runner(owner, f, 10, ["--brief", brief]);
     assert.equal(await run.ended(), 4, run.output());
-    assert.match(run.output(), /^status: could not send the brief: \S+$/m);
-    assert.match(run.output(), /^attempts: 2$/m);
-    assert.match(run.output(), /^errors: -$/m);
+    const status = run.stdout().split("\n")[0] ?? "";
+    // 외부 errno라 머리만 본다.
+    assert.ok(status.startsWith(`status: ${briefUnsentPrefix}`), run.output());
+    assertLine(run.stdout(), "attempts: 2");
+    assertLine(run.stdout(), "errors: -");
   }
 );
 
@@ -418,16 +463,13 @@ ownedTest(
     writeFileSync(brief, bigBrief);
     const run = runner(owner, f, 10, ["--brief", brief]);
     assert.equal(await run.ended(), 0, run.output());
-    assert.match(run.output(), /^status: finished$/m);
-    assert.match(run.output(), /^attempts: 2$/m);
-    assert.match(run.output(), /^errors: -$/m);
-    assert.match(run.output(), /^unreadable: -$/m);
-    assert.ok(
-      run
-        .output()
-        .split("\n")
-        .includes("steps: 0  tokens: in 0 out 0 reasoning 0 cache-read 0"),
-      run.output()
+    assertLine(run.stdout(), statusLine({ code: "FINISHED" }));
+    assertLine(run.stdout(), "attempts: 2");
+    assertLine(run.stdout(), "errors: -");
+    assertLine(run.stdout(), "unreadable: -");
+    assertLine(
+      run.stdout(),
+      "steps: 0  tokens: in 0 out 0 reasoning 0 cache-read 0"
     );
     const calls = readFileSync(f.calls, "utf8")
       .split("\n")
@@ -451,8 +493,10 @@ ownedTest(
     await f.lifelines.connected("ready");
     run.advance(10 * 60_000);
     assert.equal(await run.ended(), 4, run.output());
-    assert.match(run.output(), /^status: could not send the brief: \S+$/m);
-    assert.match(run.output(), /^attempts: 1$/m);
+    const status = run.stdout().split("\n")[0] ?? "";
+    // 외부 errno라 머리만 본다.
+    assert.ok(status.startsWith(`status: ${briefUnsentPrefix}`), run.output());
+    assertLine(run.stdout(), "attempts: 1");
     assert.equal(readFileSync(f.launches, "utf8"), "launch\n");
   }
 );
@@ -466,8 +510,8 @@ ownedTest(
     await f.lifelines.connected("ready");
     run.advance(10 * 60_000);
     assert.equal(await run.ended(), 4, run.output());
-    assert.match(run.output(), /^status: stopped after the 10-minute limit$/m);
-    assert.match(run.output(), /^attempts: 1$/m);
+    assertLine(run.stdout(), statusLine({ code: "LIMIT", limitMs: 600_000 }));
+    assertLine(run.stdout(), "attempts: 1");
     assert.equal(readFileSync(f.launches, "utf8"), "launch\n");
   }
 );
@@ -527,3 +571,56 @@ ownedTest(
     await f.lifelines.closed("stubborn");
   }
 );
+
+const usage =
+  "usage: run-worker.ts --model <provider/model> --title <title> --out <file.jsonl>\n  (--brief <file> | --message <text>) [--session <sessionID>] [--start-check <seconds>]\n  [--limit <minutes>]";
+
+const usageLines: {
+  [code in WorkerUsageDetail["code"]]: {
+    detail: Extract<WorkerUsageDetail, { code: code }>;
+    text: string;
+  };
+} = {
+  BAD_ARGUMENT: {
+    detail: { code: "BAD_ARGUMENT", argument: "--message" },
+    text: "bad argument: --message",
+  },
+  GIVEN_TWICE: {
+    detail: { code: "GIVEN_TWICE", name: "message" },
+    text: "--message given twice",
+  },
+  REQUIRED_MISSING: {
+    detail: { code: "REQUIRED_MISSING" },
+    text: "--model, --title and --out are required",
+  },
+  BRIEF_NOT_FOUND: {
+    detail: { code: "BRIEF_NOT_FOUND", file: "brief.md" },
+    text: "brief not found: brief.md",
+  },
+  BRIEF_CHOICE: {
+    detail: { code: "BRIEF_CHOICE" },
+    text: "give exactly one of --brief and --message",
+  },
+  START_CHECK_INVALID: {
+    detail: { code: "START_CHECK_INVALID" },
+    text: "--start-check must be a positive number of seconds",
+  },
+  LIMIT_INVALID: {
+    detail: { code: "LIMIT_INVALID" },
+    text: "--limit must be a positive number of minutes",
+  },
+};
+
+test("renders each worker usage refusal as its reason and the usage line", () => {
+  const entries = Object.values(usageLines);
+  for (const { detail, text } of entries) {
+    assert.equal(renderUsage(detail), `${text}\n${usage}\n`, detail.code);
+    const refused = new WorkerUsage(detail);
+    assert.equal(refused.name, "WorkerUsage");
+    assert.equal(refused.message, text, detail.code);
+    assert.equal(refused.code, detail.code);
+    assert.deepEqual(refused.detail, detail);
+  }
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+});

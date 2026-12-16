@@ -2,6 +2,7 @@
 // 시험은 띄움·끄기 시작 같은 상태를 본 뒤에만 시계를 옮겨, 시한과 대역의 순서가 실제 시간이 아니라 시험이 정한 차례로 온다.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { test } from "node:test";
 import type { TreeExit, TreeStart } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
@@ -10,7 +11,15 @@ import {
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
-import { createWorkerRun, outcome, type WorkerTree } from "./worker-run.ts";
+import {
+  briefUnsentPrefix,
+  createWorkerRun,
+  outcome,
+  statusText,
+  type Outcome,
+  type SendFailure,
+  type WorkerTree,
+} from "./worker-run.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -80,7 +89,10 @@ function launcher(
   };
 }
 
-const treeStuck = () => Promise.reject(new Error("Process tree did not stop"));
+function treeStuck() {
+  const failure = new Error("Process tree did not stop");
+  return { failure, stop: () => Promise.reject(failure) };
+}
 const treeGone = () => Promise.resolve();
 
 async function finish(
@@ -108,9 +120,10 @@ ownedTest(
   "quick",
   async (owner) => {
     const stopped: number[] = [];
+    const { failure: stopFailure, stop } = treeStuck();
     const { launch, launched, launchedCount } = launcher(owner, (tree) => {
       stopped.push(tree.pid);
-      return treeStuck();
+      return stop();
     });
     const clock = manualClock();
     const run = createWorkerRun({
@@ -134,10 +147,11 @@ ownedTest(
     assert.equal(launched.length, 1);
     assert.deepEqual(stopped, [100]);
     assert.equal(ended.attempts, 1);
-    assert.deepEqual(ended.outcome, [
-      "could not confirm the worker process tree stopped (limit): Process tree did not stop",
-      4,
-    ]);
+    assert.deepEqual(ended.outcome, {
+      detail: { code: "STOP_UNCONFIRMED", when: "limit", stopFailure },
+      exitCode: 4,
+    });
+    assert.equal(ended.result.stopFailure?.failure, stopFailure);
   }
 );
 
@@ -145,7 +159,8 @@ ownedTest(
   "a failed stop at the start check is not followed by a second worker",
   "quick",
   async (owner) => {
-    const { launch, launched, launchedCount } = launcher(owner, treeStuck);
+    const { failure: stopFailure, stop } = treeStuck();
+    const { launch, launched, launchedCount } = launcher(owner, stop);
     const clock = manualClock();
     const run = createWorkerRun({
       launch,
@@ -167,10 +182,11 @@ ownedTest(
     const ended = await running;
     assert.equal(launched.length, 1);
     assert.equal(ended.attempts, 1);
-    assert.deepEqual(ended.outcome, [
-      "could not confirm the worker process tree stopped (start-check): Process tree did not stop",
-      4,
-    ]);
+    assert.deepEqual(ended.outcome, {
+      detail: { code: "STOP_UNCONFIRMED", when: "start-check", stopFailure },
+      exitCode: 4,
+    });
+    assert.equal(ended.result.stopFailure?.failure, stopFailure);
   }
 );
 
@@ -203,7 +219,10 @@ ownedTest(
     const ended = await running;
     assert.equal(launched.length, 2);
     assert.equal(ended.attempts, 2);
-    assert.deepEqual(ended.outcome, ["no session started", 3]);
+    assert.deepEqual(ended.outcome, {
+      detail: { code: "NO_SESSION" },
+      exitCode: 3,
+    });
   }
 );
 
@@ -236,7 +255,10 @@ ownedTest(
     const ended = await running;
     assert.equal(launched.length, 1);
     assert.deepEqual(stopped, [100]);
-    assert.deepEqual(ended.outcome, ["stopped by SIGTERM", 143]);
+    assert.deepEqual(ended.outcome, {
+      detail: { code: "SIGNAL", signal: "SIGTERM" },
+      exitCode: 143,
+    });
   }
 );
 
@@ -244,7 +266,8 @@ ownedTest(
   "a signal whose stop fails keeps the stop failure as the result",
   "quick",
   async (owner) => {
-    const { launch } = launcher(owner, treeStuck);
+    const { failure: stopFailure, stop } = treeStuck();
+    const { launch } = launcher(owner, stop);
     const clock = manualClock();
     const run = createWorkerRun({
       launch,
@@ -263,10 +286,11 @@ ownedTest(
     );
     run.requestStop("SIGINT");
     const ended = await running;
-    assert.deepEqual(ended.outcome, [
-      "could not confirm the worker process tree stopped (SIGINT): Process tree did not stop",
-      4,
-    ]);
+    assert.deepEqual(ended.outcome, {
+      detail: { code: "STOP_UNCONFIRMED", when: "SIGINT", stopFailure },
+      exitCode: 4,
+    });
+    assert.equal(ended.result.stopFailure?.failure, stopFailure);
   }
 );
 
@@ -304,7 +328,10 @@ ownedTest(
     });
     assert.equal(launched.length, 1);
     assert.deepEqual(stopped, [100]);
-    assert.deepEqual(ended.outcome, ["finished", 0]);
+    assert.deepEqual(ended.outcome, {
+      detail: { code: "FINISHED" },
+      exitCode: 0,
+    });
   }
 );
 
@@ -313,7 +340,8 @@ ownedTest(
   "quick",
   async (owner) => {
     let session = false;
-    const { launch, launched } = launcher(owner, treeStuck);
+    const { failure: stopFailure, stop } = treeStuck();
+    const { launch, launched } = launcher(owner, stop);
     const clock = manualClock();
     const run = createWorkerRun({
       launch: () => {
@@ -336,10 +364,11 @@ ownedTest(
       errors: [],
     });
     assert.equal(launched.length, 1);
-    assert.deepEqual(ended.outcome, [
-      "could not confirm the worker process tree stopped (after it ended): Process tree did not stop",
-      4,
-    ]);
+    assert.deepEqual(ended.outcome, {
+      detail: { code: "STOP_UNCONFIRMED", when: "exit", stopFailure },
+      exitCode: 4,
+    });
+    assert.equal(ended.result.stopFailure?.failure, stopFailure);
   }
 );
 
@@ -348,11 +377,12 @@ ownedTest(
   "quick",
   async (owner) => {
     let launches = 0;
+    const refused = new Error("the supervisor is not available");
     const clock = manualClock();
     const run = createWorkerRun({
       launch: () => {
         launches += 1;
-        throw new Error("the supervisor is not available");
+        throw refused;
       },
       hasSession: () => false,
       startCheckMs: 60_000,
@@ -366,10 +396,19 @@ ownedTest(
       errors: [],
     });
     assert.equal(launches, 1);
-    assert.deepEqual(ended.outcome, [
-      "spawn failed: the supervisor is not available",
-      4,
-    ]);
+    assert.deepEqual(ended.outcome, {
+      detail: {
+        code: "SPAWN_FAILED",
+        failure: { code: "LAUNCH_REFUSED", cause: refused },
+      },
+      exitCode: 4,
+    });
+    const detail = ended.outcome.detail;
+    if (
+      detail.code === "SPAWN_FAILED" &&
+      detail.failure.code === "LAUNCH_REFUSED"
+    )
+      assert.equal(detail.failure.cause, refused);
   }
 );
 
@@ -377,11 +416,15 @@ ownedTest(
   "an attempt whose brief could not be sent ends the call with exit code 4 and the reason, not as an error event",
   "quick",
   async (owner) => {
+    const sendFailure: SendFailure = {
+      code: "WRITE_FAILED",
+      errno: "EPIPE",
+    };
     const clock = manualClock();
     const run = createWorkerRun({
       launch: () => {
         const tree = fakeWorker(owner, 100, treeGone);
-        tree.delivered = Promise.resolve("EPIPE");
+        tree.delivered = Promise.resolve(sendFailure);
         queueMicrotask(() => tree.end(0));
         return tree;
       },
@@ -397,8 +440,11 @@ ownedTest(
       errors: [],
     });
     assert.equal(ended.attempts, 2);
-    assert.equal(ended.result.sendFailure, "EPIPE");
-    assert.deepEqual(ended.outcome, ["could not send the brief: EPIPE", 4]);
+    assert.deepEqual(ended.result.sendFailure, sendFailure);
+    assert.deepEqual(ended.outcome, {
+      detail: { code: "BRIEF_UNSENT", send: sendFailure },
+      exitCode: 4,
+    });
   }
 );
 
@@ -408,13 +454,14 @@ function unfinishedBrief(
   tree: FakeWorker,
   abandoned: number[]
 ) {
+  const unfinished: SendFailure = { code: "UNFINISHED" };
   tree.delivered = owner
     .gate()
     .wait(neverAborted)
-    .then(() => "unfinished");
+    .then(() => unfinished);
   tree.abandonBrief = () => {
     abandoned.push(tree.pid);
-    return "unfinished";
+    return unfinished;
   };
   return tree;
 }
@@ -425,7 +472,8 @@ ownedTest(
   "quick",
   async (owner) => {
     const abandoned: number[] = [];
-    const { launch, launched, launchedCount } = launcher(owner, treeStuck);
+    const { failure: stopFailure, stop } = treeStuck();
+    const { launch, launched, launchedCount } = launcher(owner, stop);
     const clock = manualClock();
     const run = createWorkerRun({
       launch: () => unfinishedBrief(owner, launch(), abandoned),
@@ -447,11 +495,12 @@ ownedTest(
     const ended = await running;
     assert.equal(launched.length, 1);
     assert.deepEqual(abandoned, [100]);
-    assert.equal(ended.result.sendFailure, "unfinished");
-    assert.deepEqual(ended.outcome, [
-      "could not confirm the worker process tree stopped (limit): Process tree did not stop",
-      4,
-    ]);
+    assert.deepEqual(ended.result.sendFailure, { code: "UNFINISHED" });
+    assert.deepEqual(ended.outcome, {
+      detail: { code: "STOP_UNCONFIRMED", when: "limit", stopFailure },
+      exitCode: 4,
+    });
+    assert.equal(ended.result.stopFailure?.failure, stopFailure);
   }
 );
 
@@ -486,15 +535,26 @@ ownedTest(
     });
     assert.deepEqual(abandoned, [100]);
     assert.equal(ended.attempts, 1);
-    assert.deepEqual(ended.outcome, ["spawn failed: ENOENT", 4]);
+    assert.deepEqual(ended.outcome, {
+      detail: {
+        code: "SPAWN_FAILED",
+        failure: {
+          code: "NOT_STARTED",
+          failure: { code: "NOT_STARTED", errno: "ENOENT" },
+          reason: "ENOENT",
+        },
+      },
+      exitCode: 4,
+    });
   }
 );
 
 /** 시도가 지침 쓰기의 결과를 기다리기 시작한 것을 `then`이 불린 것으로 본다(`await`도 `then`을 부른다). */
-class WatchedWrite extends Promise<string | undefined> {
+class WatchedWrite extends Promise<SendFailure | undefined> {
   onWait: () => void = () => {};
-  override then<A = string | undefined, B = never>(
-    onFulfilled?: ((sent: string | undefined) => A | PromiseLike<A>) | null,
+  override then<A = SendFailure | undefined, B = never>(
+    onFulfilled?:
+      ((sent: SendFailure | undefined) => A | PromiseLike<A>) | null,
     onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null
   ): Promise<A | B> {
     this.onWait();
@@ -502,7 +562,10 @@ class WatchedWrite extends Promise<string | undefined> {
   }
 }
 
-function watchedWrite(result: Promise<string | undefined>, onWait: () => void) {
+function watchedWrite(
+  result: Promise<SendFailure | undefined>,
+  onWait: () => void
+) {
   const write = new WatchedWrite((resolve) => resolve(result));
   write.onWait = onWait;
   return write;
@@ -522,7 +585,7 @@ ownedTest(
       chosen.fire();
     };
     const writeDone = owner.gate();
-    const written: { sent?: string } = {};
+    const written: { sent?: SendFailure } = {};
     const { launch, launchedCount } = launcher(owner, () => {
       stopping.fire();
       return stopDone.wait(neverAborted);
@@ -537,7 +600,7 @@ ownedTest(
         );
         tree.abandonBrief = () => {
           choose("abandons");
-          return "unfinished";
+          return { code: "UNFINISHED" };
         };
         return tree;
       },
@@ -560,10 +623,111 @@ ownedTest(
     stopDone.open();
     await owner.wait(chosen.arrived, "WORKER_RUN_BRIEF_CHOICE");
     assert.equal(choice.made, "waits");
-    written.sent = "EPIPE";
+    const sendFailure: SendFailure = {
+      code: "WRITE_FAILED",
+      errno: "EPIPE",
+    };
+    written.sent = sendFailure;
     writeDone.open();
     const ended = await running;
-    assert.equal(ended.result.sendFailure, "EPIPE");
-    assert.deepEqual(ended.outcome, ["could not send the brief: EPIPE", 4]);
+    assert.deepEqual(ended.result.sendFailure, sendFailure);
+    assert.deepEqual(ended.outcome, {
+      detail: { code: "BRIEF_UNSENT", send: sendFailure },
+      exitCode: 4,
+    });
   }
 );
+
+const stopFailure = new Error("Process tree did not stop");
+
+const outcomeLines: {
+  [C in Outcome["code"]]: {
+    detail: Extract<Outcome, { code: C }>;
+    text: string;
+  };
+} = {
+  FINISHED: { detail: { code: "FINISHED" }, text: "finished" },
+  SPAWN_FAILED: {
+    detail: {
+      code: "SPAWN_FAILED",
+      failure: {
+        code: "NOT_STARTED",
+        failure: { code: "NOT_STARTED", errno: "ENOENT" },
+        reason: "ENOENT",
+      },
+    },
+    text: "spawn failed: ENOENT",
+  },
+  STOP_UNCONFIRMED: {
+    detail: { code: "STOP_UNCONFIRMED", when: "limit", stopFailure },
+    text: "could not confirm the worker process tree stopped (limit): Process tree did not stop",
+  },
+  SIGNAL: {
+    detail: { code: "SIGNAL", signal: "SIGTERM" },
+    text: "stopped by SIGTERM",
+  },
+  BRIEF_UNSENT: {
+    detail: {
+      code: "BRIEF_UNSENT",
+      send: { code: "WRITE_FAILED", errno: "EPIPE" },
+    },
+    text: "could not send the brief: EPIPE",
+  },
+  ERROR_EVENTS: { detail: { code: "ERROR_EVENTS" }, text: "error" },
+  LIMIT: {
+    detail: { code: "LIMIT", limitMs: 600_000 },
+    text: "stopped after the 10-minute limit",
+  },
+  NO_SESSION: { detail: { code: "NO_SESSION" }, text: "no session started" },
+  OPENCODE_EXIT: {
+    detail: { code: "OPENCODE_EXIT", exitCode: 1, signal: null },
+    text: "opencode exited 1",
+  },
+};
+
+const sendLines: {
+  [C in SendFailure["code"]]: {
+    send: Extract<SendFailure, { code: C }>;
+    text: string;
+  };
+} = {
+  WRITE_FAILED: {
+    send: { code: "WRITE_FAILED", errno: "EPIPE" },
+    text: "EPIPE",
+  },
+  NO_STDIN: { send: { code: "NO_STDIN" }, text: "no standard input" },
+  UNFINISHED: {
+    send: { code: "UNFINISHED" },
+    text: "not all written when the attempt ended",
+  },
+};
+
+test("renders each worker run outcome and brief send failure as its status text", () => {
+  const entries = Object.values(outcomeLines);
+  for (const { detail, text } of entries)
+    assert.equal(statusText(detail), text, detail.code);
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+
+  const sends = Object.values(sendLines);
+  for (const { send, text } of sends)
+    assert.equal(
+      statusText({ code: "BRIEF_UNSENT", send }),
+      `${briefUnsentPrefix}${text}`,
+      send.code
+    );
+  const sendTexts = sends.map(({ text }) => text);
+  assert.equal(new Set(sendTexts).size, sendTexts.length);
+
+  assert.equal(
+    statusText({
+      code: "SPAWN_FAILED",
+      failure: { code: "LAUNCH_REFUSED", cause: new Error("refused") },
+    }),
+    "spawn failed: refused"
+  );
+  assert.equal(
+    statusText({ code: "STOP_UNCONFIRMED", when: "exit", stopFailure }),
+    "could not confirm the worker process tree stopped (after it ended): Process tree did not stop"
+  );
+});
