@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { ProcessCheckFailure } from "@babojubot/process/test-cleanup";
+import {
+  folderRemoveMs,
+  ProcessCheckFailure,
+} from "@babojubot/process/test-cleanup";
+import { outerMarginMs } from "@babojubot/process/test-support";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { cleanupScene, prepareScene, signalCommands } from "./chaos-run.mjs";
 import { removeEndedFolder } from "./chaos-server.mjs";
@@ -111,6 +115,7 @@ ownedTest(
     assert.equal(cleanup.harness, "kept");
     assert.equal(cleanup.home, "kept");
     assert.equal(cleanup.problems, 1);
+    assert.deepEqual(cleanup.failures, ["EBUSY"]);
   }
 );
 
@@ -197,8 +202,11 @@ ownedTest(
     );
     assert.equal(existsSync(folder), true);
     assert.deepEqual(
-      await owner.step("CHAOS_RUN_FOLDER_REMOVED", () =>
-        removeEndedFolder(folder)
+      // 지우기는 자기 상한(`folderRemoveMs`) 안에서 끝을 낸다: 단계는 그 상한을 감싸 기다린다.
+      await owner.step(
+        "CHAOS_RUN_FOLDER_REMOVED",
+        () => removeEndedFolder(folder),
+        { cap: folderRemoveMs + outerMarginMs }
       ),
       { end: "removed" }
     );

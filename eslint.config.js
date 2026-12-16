@@ -369,7 +369,7 @@ export default defineConfig([
     },
   },
   {
-    // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 공유 객체를 바꾸지 않는다. 옛 입구 규칙은 그 이행을 마친 뒤에 넓힌다.
+    // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 공유 객체를 바꾸지 않는다.
     files: [
       `scripts/**/*.test.${codeFormats}`,
       `.agents/**/*.test.${codeFormats}`,
