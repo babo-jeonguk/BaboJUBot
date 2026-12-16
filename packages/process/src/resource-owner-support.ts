@@ -603,7 +603,7 @@ export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
   const ending: {
     closed?: Promise<void>;
     failed?: { failure: unknown };
-    heard?: (failure: Error) => void;
+    heard?: (failure: unknown) => void;
   } = {};
   return {
     start: () => {
@@ -630,8 +630,13 @@ export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
       const before = ending.failed;
       try {
         if (child.exitCode === null && child.signalCode === null)
-          child.kill("SIGKILL");
-        // 신호를 보내지 못한 실패는 같은 차례의 error로 온다: 그때는 닫힘이 오지 않으므로 기다리지 않는다.
+          try {
+            child.kill("SIGKILL");
+          } catch (failure) {
+            // 신호를 보내지 못한 실패는 던지거나 같은 차례의 error로 온다: 앞의 error와 함께 낸다.
+            ending.heard?.(failure);
+          }
+        // 신호를 보내지 못했으면 닫힘이 오지 않으므로 기다리지 않는다.
         if (ending.failed === before) await ending.closed;
       } finally {
         // 놓은 뒤의 error는 받을 놓기가 없다: 듣기를 떼어 잡히지 않은 error로 드러낸다.
