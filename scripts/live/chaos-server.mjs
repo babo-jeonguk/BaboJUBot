@@ -178,7 +178,7 @@ export function chaosServer({
 
   /**
    * 다른 작업의 프로세스는 건드리지 않는다(이 홈의 기록과 이 홈의 DB만 본다). 거절은 홈 지우기를 시작하기 전에만 난다(그때 홈은
-   * 남긴 것이다). 홈 지우기의 실패·상한 초과는 거절하지 않고 `home: "unconfirmed"`로 돌려준다.
+   * 남긴 것이다). 홈 지우기의 실패·상한 초과는 거절하지 않고 `home: "unconfirmed"`와 그 실패(`homeFailure`)로 돌려준다.
    */
   async function dispose() {
     const leftovers = {
@@ -189,6 +189,8 @@ export function chaosServer({
       // 지우기를 시작한 뒤에는 그 결과(지움·확인 못 함)다.
       /** @type {FolderEnd} */
       home: "kept",
+      /** @type {unknown} */
+      homeFailure: undefined,
     };
     const { openDatabase, openEphemeralDatabase } =
       await import("@babojubot/db");
@@ -253,10 +255,12 @@ export function chaosServer({
     } else {
       const removal = await removeEndedFolder(home).reported;
       leftovers.home = removal.end;
-      if (removal.end === "unconfirmed")
+      if (removal.end === "unconfirmed") {
+        leftovers.homeFailure = removal.failure;
         console.error(
           `[chaos] could not confirm that the scene home ${home} was removed (${failureCode(removal.failure)})`
         );
+      }
     }
     return leftovers;
   }

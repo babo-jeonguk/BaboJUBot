@@ -173,6 +173,13 @@ export function combinedFailure(
   );
 }
 
+/** `combinedFailure`의 역: 모은 실패(`AggregateError`, 겹쳐도)를 원소마다 펼치고, 하나짜리 실패는 그대로 돌려준다. */
+export function combinedParts(failure: unknown): unknown[] {
+  return failure instanceof AggregateError
+    ? failure.errors.flatMap(combinedParts)
+    : [failure];
+}
+
 export async function attemptAll(
   steps: Iterable<() => unknown>,
   message = "정리가 실패했다"
