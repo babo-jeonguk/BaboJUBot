@@ -1,22 +1,17 @@
 // 멈춤 요청은 이유를 남기고 동기로 돌아오므로, 요청 직후가 그 처리의 끝이다(실제 Postgres는 scripts/boot-check.test.mjs가 돌린다).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
-import {
-  awaitedLater,
-  neverAborted,
-  ownedStep,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
-
-/** 가짜 단계의 기록 하나나 흐름의 끝을 기다리는 상한. 가짜 단계는 메모리 안이라 곧 온다. */
-const eventMs = 10_000;
 
 const flow = (owner, ops) =>
-  ownedStep(owner, "the boot check flow", () => runBootCheckFlow(ops), eventMs);
+  owner.step("BOOT_CHECK_FLOW", () => runBootCheckFlow(ops));
 
-test("waits for an opening database before it cleans up on stop", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "waits for an opening database before it cleans up on stop",
+  "quick",
+  async (owner) => {
     const opening = owner.gate();
     const { events, ops, stop, reached } = fakeRun(owner, {
       open: () => opening.wait(neverAborted).then(() => "handle"),
@@ -38,10 +33,13 @@ test("waits for an opening database before it cleans up on stop", () =>
       "stop servers",
       "removeFolder",
     ]);
-  }));
+  }
+);
 
-test("waits for a closing database before it cleans up on stop", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "waits for a closing database before it cleans up on stop",
+  "quick",
+  async (owner) => {
     const closing = owner.gate();
     const { events, ops, stop, reached } = fakeRun(owner, {
       close: () => closing.wait(neverAborted),
@@ -62,10 +60,13 @@ test("waits for a closing database before it cleans up on stop", () =>
       "stop servers",
       "removeFolder",
     ]);
-  }));
+  }
+);
 
-test("stops at the next step after a server start and cleans up once", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "stops at the next step after a server start and cleans up once",
+  "quick",
+  async (owner) => {
     const starting = owner.gate();
     const { events, ops, stop, reached } = fakeRun(owner, {
       serve: (label) =>
@@ -85,10 +86,13 @@ test("stops at the next step after a server start and cleans up once", () =>
       "stop servers",
       "removeFolder",
     ]);
-  }));
+  }
+);
 
-test("runs every step and cleans up once without a stop", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "runs every step and cleans up once without a stop",
+  "quick",
+  async (owner) => {
     const { events, ops } = fakeRun(owner);
     const { code } = await flow(owner, ops);
     assert.equal(code, 0);
@@ -102,10 +106,13 @@ test("runs every step and cleans up once without a stop", () =>
       "stop servers",
       "removeFolder",
     ]);
-  }));
+  }
+);
 
-test("fails and still cleans up when a step fails", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "fails and still cleans up when a step fails",
+  "quick",
+  async (owner) => {
     const openFailure = new Error("could not open");
     const { events, ops } = fakeRun(owner, {
       open: () => Promise.reject(openFailure),
@@ -117,10 +124,13 @@ test("fails and still cleans up when a step fails", () =>
     assert.deepEqual(rest, []);
     assert.equal(events.at(-1), "removeFolder");
     assert.equal(events.filter((event) => event === "removeFolder").length, 1);
-  }));
+  }
+);
 
-test("still stops the left Postgres and the servers when closing the database fails, and reports both", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "still stops the left Postgres and the servers when closing the database fails, and reports both",
+  "quick",
+  async (owner) => {
     const closeFailure = new Error("could not close");
     const notClean = new Error("not a clean start");
     const { events, ops } = fakeRun(owner, {
@@ -140,7 +150,8 @@ test("still stops the left Postgres and the servers when closing the database fa
     assert.equal(stepFailure, notClean);
     assert.equal(cleanupFailure, closeFailure);
     assert.deepEqual(rest, []);
-  }));
+  }
+);
 
 test("gives up after the stop grace when a step never finishes", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -171,11 +182,11 @@ function fakeRun(owner, overrides = {}) {
       if (waiter.event === event) waiter.signal.fire();
       else waiters.push(waiter);
   };
-  const reached = (event) => {
+  const reached = async (event) => {
     const signal = owner.signal();
     if (events.includes(event)) signal.fire();
     else waiters.push({ event, signal });
-    return signal.arrived(eventMs, `${event} was not recorded`);
+    await owner.wait(signal.arrived, "BOOT_CHECK_FLOW_REACHED");
   };
   const stop = createStop({
     graceMs: 60_000,

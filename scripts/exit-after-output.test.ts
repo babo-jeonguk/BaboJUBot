@@ -6,12 +6,8 @@ import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import {
-  childCommandMs,
-  folderMakeMs,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
-import { within } from "@babojubot/process/test-support";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { stageTierMs } from "@babojubot/process/test-support";
 
 // 같은 폴더의 도움을 URL로 바로 푼다. URL의 pathname은 퍼센트 인코딩된 글이라 파일 경로나 다른 파일 URL의 재료가 아니다.
 const helper = new URL("./exit-after-output.ts", import.meta.url).href;
@@ -24,7 +20,7 @@ function run(code: string) {
     {
       encoding: "utf8",
       maxBuffer: 64 << 20,
-      timeout: childCommandMs,
+      timeout: stageTierMs.step,
       killSignal: "SIGKILL",
     }
   );
@@ -44,12 +40,13 @@ test("hands back the exit code once everything written to stdout and stderr has 
 
 // 부모가 자식 표준 출력의 읽는 쪽을 먼저 닫아 쓰기가 EPIPE로 실패하게 하고, 자식은 신호(표준 입력)를 받은 뒤에야 쓴다.
 // exit 때는 표준 오류가 아직 열려 있을 수 있어 종료와 출력의 끝을 모두 상한 안에 확인한 뒤 단언한다.
-test("hands back 1 instead of 0, and keeps any other code, when the output cannot be written", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "hands back 1 instead of 0, and keeps any other code, when the output cannot be written",
+  "quick",
+  async (owner) => {
     const folder = await owner.within(
       owner.make("exit-after-output-pipe-"),
-      folderMakeMs,
-      "the exit-after-output folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const driver = path.join(folder, "driver.mjs");
     writeFileSync(
@@ -73,22 +70,22 @@ process.stdin.once("data", async () => {
         })
       );
       const exited = once(child, "exit");
-      const ended = Promise.all([
-        exited,
-        once(child.stderr, "end"),
-        once(child.stdout, "close"),
-        once(child, "close"),
-      ]);
+      const ended = owner.observe(
+        Promise.all([
+          exited,
+          once(child.stderr, "end"),
+          once(child.stdout, "close"),
+          once(child, "close"),
+        ]),
+        "the driver and its output to end"
+      );
       let stderr = "";
       child.stderr.on("data", (chunk: Buffer) => (stderr += String(chunk)));
       child.stdout.destroy();
       child.stdin.write("go\n");
-      const [[code]] = await within(
-        ended,
-        60_000,
-        "the driver or its output did not end"
-      );
+      const [[code]] = await owner.wait(ended, "SCRIPT_CHILD_EXIT");
       assert.equal(code, expected, stderr);
       assert.equal(stderr, `handed back ${expected}\n`);
     }
-  }));
+  }
+);

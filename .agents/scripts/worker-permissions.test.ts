@@ -5,11 +5,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import {
-  childCommandMs,
-  folderMakeMs,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { fileURLToPath } from "node:url";
 import { isTestFile, testFiles } from "../../scripts/test-files.mjs";
 import { editRules, isProtected } from "./worker-permissions.ts";
@@ -29,7 +26,7 @@ const rules = editRules(
 );
 if (!rules) throw new Error("dev-worker.md has no frontmatter");
 const tracked = execFileSync("git", ["ls-files", "-z"], {
-  timeout: childCommandMs,
+  timeout: stageTierMs.step,
   killSignal: "SIGKILL",
   cwd: root,
   encoding: "utf8",
@@ -92,7 +89,7 @@ test("the code worker may edit product code", () => {
 
 test("the code worker may edit a product file named like a test helper or placed like a test folder", () => {
   const sources = execFileSync("git", ["ls-files", "-z"], {
-    timeout: childCommandMs,
+    timeout: stageTierMs.step,
     killSignal: "SIGKILL",
     cwd: root,
     encoding: "utf8",
@@ -255,13 +252,14 @@ test("every repository module a check setting imports is denied and protected, a
   }
 });
 
-test("fails on a repository import of a check setting it cannot resolve or follow, naming the specifier and the importing file", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "fails on a repository import of a check setting it cannot resolve or follow, naming the specifier and the importing file",
+  "quick",
+  async (owner) => {
     const sample = async (files: Record<string, string>) => {
       const root = await owner.within(
         owner.make("protected-files-"),
-        folderMakeMs,
-        "the protected files folder was not made"
+        "SCRIPT_TEST_FOLDER"
       );
       for (const [file, text] of Object.entries(files)) {
         mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
@@ -376,4 +374,5 @@ test("fails on a repository import of a check setting it cannot resolve or follo
       ],
       []
     );
-  }));
+  }
+);
