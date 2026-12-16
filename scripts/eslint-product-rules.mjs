@@ -680,6 +680,7 @@ export const processNonLaunchers = [
   "processStartTicks",
   "cleanThroughSupervisor",
   "removeFolder",
+  "folderRemoval",
   "removeFolderWithin",
   "processAlive",
   "killUnlessGone",

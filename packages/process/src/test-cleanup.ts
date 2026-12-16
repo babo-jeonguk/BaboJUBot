@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import type net from "node:net";
 // 신호는 `node:process`의 `kill`로 보낸다: 시험이 이 모듈 경계에서 대역하고 전역 `process.kill`을 바꾸지 않는다.
 import { kill } from "node:process";
-import { hasErrorCode } from "@babojubot/contracts";
+import { hasErrorCode, settled } from "@babojubot/contracts";
 import type { LifelineWatch } from "./lifeline-support.ts";
 import type { Acquire, AcquiredWithin, Acquiring } from "./acquire-types.ts";
 import { arrivalsOf, tieredLifelines } from "./lifeline-arrivals.ts";
@@ -66,10 +66,11 @@ export const folderMakeMs = 10_000;
 export const childCommandMs = 30_000;
 
 /**
+ * 지우기 하나의 보고(`reported`)와 진짜 끝(`ended`). 보고는 상한에서 시한 실패로 끝나지만 진행 중인 `fs.rm`은 멈출 수단이 없어 그 뒤에도
+ * 돈다: 진짜 끝은 지우기 자체가 끝날 때 오고 거절하지 않는다(결과는 보고가 알린다). 보고를 버리면 상한의 거절을 아무도 받지 않는다.
  * 기본 상한 10초는 기본 다시 시도(3회, 대기 합 0.6초)를 담는다. 다시 시도를 늘리면 그 합보다 긴 `removeTimeoutMs`를 함께 준다.
- * 상한은 기다림만 끝낸다: 진행 중인 `fs.rm`은 멈출 수단이 없어 그 뒤에도 돌 수 있다.
  */
-export function removeFolderWithin(
+export function folderRemoval(
   folder: string,
   {
     removeTimeoutMs = folderRemoveMs,
@@ -78,9 +79,21 @@ export function removeFolderWithin(
     removeTimeoutMs?: number;
   } = {}
 ) {
-  return realWithin(removeFolder(folder, options), removeTimeoutMs, () =>
-    folderRemoveTimeout(folder, removeTimeoutMs)
-  );
+  const removing = removeFolder(folder, options);
+  return {
+    reported: realWithin(removing, removeTimeoutMs, () =>
+      folderRemoveTimeout(folder, removeTimeoutMs)
+    ),
+    ended: settled(removing),
+  };
+}
+
+/** 보고만 기다리는 지우기(`folderRemoval`의 `reported`): 상한에서 알리고 넘어가는 도구와 소유자 자신의 정리가 쓴다. */
+export function removeFolderWithin(
+  folder: string,
+  options: Parameters<typeof folderRemoval>[1] = {}
+) {
+  return folderRemoval(folder, options).reported;
 }
 
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;

@@ -120,7 +120,7 @@ async function preflight() {
     );
   } else {
     // 지우기를 확인하지 못하면 확인 결과를 버리지 않고 문제로 더한다(증거 파일에 남는다). 남긴 것이 아니다: 지우기는 그 뒤에도 돌 수 있다.
-    const removal = await removeEndedFolder(home);
+    const removal = await removeEndedFolder(home).reported;
     if (removal.end === "unconfirmed")
       problems.push(
         `임시 홈 지우기를 확인하지 못함(${failureCode(removal.failure)}): ${home}`

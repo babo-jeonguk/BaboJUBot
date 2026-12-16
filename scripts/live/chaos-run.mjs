@@ -399,7 +399,8 @@ async function runScene({
         );
     }
   }
-  const cleanup = await cleanupScene({ server, harnessDir, marker });
+  // 도구는 harness 지우기를 상한에서 보고받고 넘어간다: 진짜 끝은 시험 소유자만 기다린다.
+  const { cleanup } = await cleanupScene({ server, harnessDir, marker });
   if (!sceneCleanedUp(cleanup)) {
     checks = [
       ...checks,
@@ -539,12 +540,16 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   const notEnded = serverAndList.length + commands.length;
   /** @type {import("./chaos-server.mjs").FolderEnd} */
   let harness = "kept";
+  /** @type {Promise<void>} */
+  let harnessRemoval = Promise.resolve();
   if (notEnded)
     console.error(
       `[chaos] the scene harness folder ${harnessDir} is kept: the scene server or its commands were not confirmed ended`
     );
   else {
-    const removal = await removeEndedFolder(harnessDir);
+    const removing = removeEndedFolder(harnessDir);
+    harnessRemoval = removing.ended;
+    const removal = await removing.reported;
     harness = removal.end;
     if (removal.end === "unconfirmed")
       console.error(
@@ -555,22 +560,26 @@ export async function cleanupScene({ server, harnessDir, marker }) {
   // 지우기를 시작하기 전에 거절했거나 기록을 지키려 남긴 것이다.
   /** @type {import("./chaos-server.mjs").FolderEnd} */
   const home = leftovers === undefined ? "kept" : leftovers.home;
+  // 결과는 증거로 적히므로 진짜 끝(promise)은 그 밖에 둔다.
   return {
-    serverStopped: !server.running,
-    home,
-    // 서버 정리(`dispose`)가 결과를 주지 못했으면 남은 DB·기록을 모른다. "남은 것 없음"(false·0)으로 적지 않고 모름(null)으로 적는다.
-    postgresLeft: leftovers?.postgres ?? null,
-    providerRecordsFound: leftovers?.providerRecordsFound ?? null,
-    providerRecordsLeft: leftovers?.providerRecordsLeft ?? null,
-    // 정리에 들어갈 때 시험용 명령이 남아 있었다는 것 자체가 정리 실패의 신호다. 끈 뒤에 끝났는지와 상관없이 그 수를 센다.
-    commandPidsLeft: left?.length ?? null,
-    // 끝을 확인하지 못한 정리 단계의 원인 code(차례대로). 터미널 알림이 사라진 뒤에도 기록에서 원인을 읽는다.
-    failures: [...serverAndList, ...commands].map(code),
-    harness,
-    // 남긴 폴더는 여기서 다시 세지 않는다: 서버·명령의 끝 확인 실패는 `notEnded`로 세고, 기록을 지키려 남긴 홈은 `providerRecordsLeft`가
-    // 장면을 정리되지 않은 것으로 만든다(`sceneCleanedUp`). 지우기를 확인하지 못한 폴더는 하나씩 센다.
-    problems:
-      notEnded + folderOutcome(home).problem + folderOutcome(harness).problem,
+    harnessRemoval,
+    cleanup: {
+      serverStopped: !server.running,
+      home,
+      // 서버 정리(`dispose`)가 결과를 주지 못했으면 남은 DB·기록을 모른다. "남은 것 없음"(false·0)으로 적지 않고 모름(null)으로 적는다.
+      postgresLeft: leftovers?.postgres ?? null,
+      providerRecordsFound: leftovers?.providerRecordsFound ?? null,
+      providerRecordsLeft: leftovers?.providerRecordsLeft ?? null,
+      // 정리에 들어갈 때 시험용 명령이 남아 있었다는 것 자체가 정리 실패의 신호다. 끈 뒤에 끝났는지와 상관없이 그 수를 센다.
+      commandPidsLeft: left?.length ?? null,
+      // 끝을 확인하지 못한 정리 단계의 원인 code(차례대로). 터미널 알림이 사라진 뒤에도 기록에서 원인을 읽는다.
+      failures: [...serverAndList, ...commands].map(code),
+      harness,
+      // 남긴 폴더는 여기서 다시 세지 않는다: 서버·명령의 끝 확인 실패는 `notEnded`로 세고, 기록을 지키려 남긴 홈은 `providerRecordsLeft`가
+      // 장면을 정리되지 않은 것으로 만든다(`sceneCleanedUp`). 지우기를 확인하지 못한 폴더는 하나씩 센다.
+      problems:
+        notEnded + folderOutcome(home).problem + folderOutcome(harness).problem,
+    },
   };
 }
 

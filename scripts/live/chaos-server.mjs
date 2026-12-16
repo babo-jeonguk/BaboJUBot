@@ -10,7 +10,7 @@ import {
   failureCode,
 } from "@babojubot/contracts";
 import { launchTree, prepareSupervisor } from "@babojubot/process";
-import { removeFolderWithin } from "@babojubot/process/test-cleanup";
+import { folderRemoval } from "@babojubot/process/test-cleanup";
 import { gateConnection, writeSecretFile } from "./chaos-budget.mjs";
 import {
   processRecordPids,
@@ -251,7 +251,7 @@ export function chaosServer({
         `[chaos] ${leftovers.providerRecordsLeft} provider process record(s) could not be recovered; kept ${home} for manual cleanup`
       );
     } else {
-      const removal = await removeEndedFolder(home);
+      const removal = await removeEndedFolder(home).reported;
       leftovers.home = removal.end;
       if (removal.end === "unconfirmed")
         console.error(
@@ -287,23 +287,25 @@ export function chaosServer({
 }
 
 /**
- * `kept`: 지우기를 시작하지 않음. `unconfirmed`: 지우기를 시작했지만 실패했거나 상한 안에 끝을 보지 못함(`removeFolderWithin`의
- * 상한은 기다림만 끝내므로 그 뒤에 지워질 수 있다). 남김과 확인 못 함을 한 칸에 접지 않는다.
+ * `kept`: 지우기를 시작하지 않음. `unconfirmed`: 지우기를 시작했지만 실패했거나 상한 안에 끝을 보지 못함(상한은 보고만 끝내므로 그 뒤에
+ * 지워질 수 있다). 남김과 확인 못 함을 한 칸에 접지 않는다.
  * @typedef {"removed" | "kept" | "unconfirmed"} FolderEnd
  */
 
 /**
  * @param {string} folder
- * @param {Parameters<typeof removeFolderWithin>[1]} [options]
- * @returns {Promise<{ end: "removed" } | { end: "unconfirmed", failure: unknown }>}
+ * @param {Parameters<typeof folderRemoval>[1]} [options]
+ * @returns {{ reported: Promise<{ end: "removed" } | { end: "unconfirmed", failure: unknown }>, ended: Promise<void> }}
  */
-export async function removeEndedFolder(folder, options) {
-  try {
-    await removeFolderWithin(folder, options);
-    return { end: "removed" };
-  } catch (failure) {
-    return { end: "unconfirmed", failure };
-  }
+export function removeEndedFolder(folder, options) {
+  const { reported, ended } = folderRemoval(folder, options);
+  return {
+    reported: reported.then(
+      () => ({ end: /** @type {const} */ ("removed") }),
+      (failure) => ({ end: /** @type {const} */ ("unconfirmed"), failure })
+    ),
+    ended,
+  };
 }
 
 /**
