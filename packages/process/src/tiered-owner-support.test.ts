@@ -300,6 +300,7 @@ it("cancels at the cleanup only the acquisitions that declared they can be cance
     "a cancellable start",
     { cancel: { endMs: 1_000 } }
   );
+  // @ts-expect-error 신호를 받는 시작은 취소를 선언한다: 선언하지 않으면 그 신호는 멈추지 않는다.
   owner.acquire(
     (signal) => {
       signals.push(signal);
@@ -310,6 +311,30 @@ it("cancels at the cleanup only the acquisitions that declared they can be cance
   );
   await finish("passed");
   expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+});
+
+it("takes the signal of a step's work only with its cancellation declared", async () => {
+  const { owner, finish } = opened();
+  expect(
+    // @ts-expect-error 신호를 받는 일은 취소를 선언한다.
+    await owner.step("TIERED_STEP", async (signal) => signal.aborted)
+  ).toBe(false);
+  expect(
+    await owner.step("TIERED_STEP", async () => "done", {
+      // @ts-expect-error 신호를 받지 않는 일에는 멈출 것이 없다.
+      cancel: { endMs: stageTierMs.step },
+    })
+  ).toBe("done");
+  expect(
+    await owner.within(
+      owner.acquire(async () => "started", "ends by itself", "a start", {
+        // @ts-expect-error 신호를 받지 않는 시작에는 멈출 것이 없다.
+        cancel: { endMs: stageTierMs.step },
+      }),
+      "TIERED_ACQUIRED"
+    )
+  ).toBe("started");
+  await finish("passed");
 });
 
 it("still releases what it confirmed when another acquisition does not end, and keeps that failure", async () => {
@@ -1003,9 +1028,14 @@ it.each<{
     limit: "endMs",
     value: -5,
     call: (owner) =>
-      owner.acquire(async () => undefined, "ends by itself", "work", {
-        cancel: { endMs: -5 },
-      }),
+      owner.acquire(
+        async (signal) => signal.aborted,
+        "ends by itself",
+        "work",
+        {
+          cancel: { endMs: -5 },
+        }
+      ),
   },
 ])(
   "refuses a $limit of $value that is not a duration",
@@ -1743,7 +1773,8 @@ it("keeps each cancelled acquisition that did not end as its own failure of the 
   const { clock, owner, finish, ended } = opened();
   const ignored = Promise.withResolvers<void>();
   const held = ["first held start", "second held start"].map((what) =>
-    owner.acquire(() => ignored.promise, "ends by itself", what, {
+    // 신호를 받고도 멈추지 않는 시작이다.
+    owner.acquire((_signal) => ignored.promise, "ends by itself", what, {
       cancel: { endMs: 1_000 },
     })
   );
