@@ -86,34 +86,39 @@ function recording(recordings) {
   return rows;
 }
 
+/** 녹화를 다시 읽는 간격. 중계는 기록을 썼다고 알리지 않아 다시 읽어 본다. */
+const recordedRowPollMs = 20;
+
 /**
  * 중계가 아직 쓰고 있는 녹화에 `kind` 기록이 닿으면 이행한다. 중계가 밖으로 알리지 않는 일(떠난 요청자)의 기록을 기다릴 때 쓴다.
- * 알릴 수단이 없는 상태라 바로 한 번 확인하고, 닿지 않았으면 깨어나 다시 확인한다. 녹화를 읽지 못하면 그 까닭으로 거절한다.
+ * 바로 한 번 읽고, 없으면 간격마다 다시 읽는다. 기다림이 끝나면 소유자가 신호를 멈춰 다시 읽기도 멈춘다. 녹화를 읽지 못하면 그 까닭으로 거절한다.
  */
 function recordedRow(owner, recordings, kind) {
-  /** 상한으로 기다림이 끝나면 다시 확인하지 않는다. */
-  let stopped = false;
-  const seen = new Promise((resolve, reject) => {
-    const check = () => {
-      if (stopped) return;
-      try {
-        if (writtenRows(recordings).rows.some((row) => row.kind === kind))
-          resolve(undefined);
-        else setTimeout(check, 20);
-      } catch (error) {
-        reject(error);
-      }
-    };
-    check();
-  });
-  return owner
-    .wait(
-      owner.observe(seen, `record-cli did not record ${kind}`),
-      "RECORD_CLI_RECORDED_ROW"
-    )
-    .finally(() => {
-      stopped = true;
+  const seen = (signal) =>
+    new Promise((resolve, reject) => {
+      let timer;
+      const settle = (end) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", stopped);
+        end();
+      };
+      const stopped = () => settle(() => reject(signal.reason));
+      const check = () => {
+        try {
+          if (writtenRows(recordings).rows.some((row) => row.kind === kind))
+            settle(() => resolve(undefined));
+          else timer = setTimeout(check, recordedRowPollMs);
+        } catch (error) {
+          settle(() => reject(error));
+        }
+      };
+      signal.addEventListener("abort", stopped, { once: true });
+      check();
     });
+  return owner.wait(
+    owner.observe(seen, `record-cli did not record ${kind}`),
+    "RECORD_CLI_RECORDED_ROW"
+  );
 }
 
 /**
