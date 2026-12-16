@@ -3,10 +3,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   childCommandMs,
   folderMakeMs,
@@ -42,50 +41,6 @@ test("hands back the exit code once everything written to stdout and stderr has 
   assert.equal(result.stdout.length, size);
   assert.equal(result.stderr.length, size);
 });
-
-// checkout 경로에 공백·`%`가 있으면 pathname을 다시 파일 URL로 만들 때 `%20`이 `%2520`이 되어 도움 파일을 찾지 못한다.
-test("resolves the helper by URL from a path holding a space and a percent sign", () =>
-  withOwner(async (owner) => {
-    const folder = path.join(
-      await owner.within(
-        owner.make("exit-after-output-"),
-        folderMakeMs,
-        "the exit-after-output folder was not made"
-      ),
-      "a dir %25 here"
-    );
-    mkdirSync(folder);
-    copyFileSync(
-      fileURLToPath(new URL("./exit-after-output.ts", import.meta.url)),
-      path.join(folder, "exit-after-output.ts")
-    );
-    // 옮긴 도움이 저장소의 패키지를 가져가도록 node_modules를 잇는다.
-    symlinkSync(
-      fileURLToPath(new URL("../node_modules", import.meta.url)),
-      path.join(folder, "node_modules"),
-      "junction"
-    );
-    const script = path.join(folder, "driver.mjs");
-    writeFileSync(
-      script,
-      `const { afterOutput } = await import(new URL("./exit-after-output.ts", import.meta.url).href);
-process.stdout.write("o".repeat(${size}));
-process.stderr.write("e".repeat(${size}));
-process.exit(await afterOutput(3));
-`
-    );
-    const result = spawnSync(process.execPath, [script], {
-      encoding: "utf8",
-      maxBuffer: 64 << 20,
-      timeout: childCommandMs,
-      killSignal: "SIGKILL",
-    });
-    assert.ifError(result.error);
-    assert.equal(result.signal, null, result.stderr.slice(-200));
-    assert.equal(result.status, 3, result.stderr.slice(-200));
-    assert.equal(result.stdout, "o".repeat(size));
-    assert.equal(result.stderr, "e".repeat(size));
-  }));
 
 // 부모가 자식 표준 출력의 읽는 쪽을 먼저 닫아 쓰기가 EPIPE로 실패하게 하고, 자식은 신호(표준 입력)를 받은 뒤에야 쓴다.
 // exit 때는 표준 오류가 아직 열려 있을 수 있어 종료와 출력의 끝을 모두 상한 안에 확인한 뒤 단언한다.

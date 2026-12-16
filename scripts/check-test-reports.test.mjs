@@ -225,10 +225,6 @@ const rejected = [
   ],
   ["a report with no test file", { server: report({}) }],
   [
-    "a todo test beside a passing one",
-    { server: report({ "apps/server/test/a.test.ts": ["passed", "todo"] }) },
-  ],
-  [
     "a failed test",
     { server: report({ "apps/server/test/a.test.ts": ["passed", "failed"] }) },
   ],

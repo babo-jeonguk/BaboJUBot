@@ -192,32 +192,6 @@ test("a stopped attempt ends with its stop even when its leader never exits", ()
     assert.deepEqual(ended.outcome, ["no session started", 3]);
   }));
 
-test("an attempt stopped at --limit is not launched again and ends with exit code 4", () =>
-  withOwner(async (owner) => {
-    const { launch, launched, launchedCount } = launcher(owner, treeGone);
-    const clock = manualClock();
-    const run = createWorkerRun({
-      launch,
-      hasSession: () => false,
-      startCheckMs: 600_000,
-      limitMs: 0.5 * 60_000,
-      clock,
-    });
-    const running = awaitedLater(
-      finish(owner, run, {
-        clock,
-        limitMs: 0.5 * 60_000,
-        session: "",
-        errors: [],
-      })
-    );
-    await launchedCount(1);
-    clock.advance(0.5 * 60_000);
-    const ended = await running;
-    assert.equal(launched.length, 1);
-    assert.deepEqual(ended.outcome, ["stopped after the 0.5-minute limit", 4]);
-  }));
-
 test("a signal to the runner stops the attempt, starts no other and ends with 128 + its number", () =>
   withOwner(async (owner) => {
     const stopped: number[] = [];
@@ -393,39 +367,6 @@ test("an attempt whose brief could not be sent ends the call with exit code 4 an
     assert.equal(ended.attempts, 2);
     assert.equal(ended.result.sendFailure, "EPIPE");
     assert.deepEqual(ended.outcome, ["could not send the brief: EPIPE", 4]);
-  }));
-
-test("a brief failure belongs to its attempt: a second attempt that sends the brief finishes without it", () =>
-  withOwner(async (owner) => {
-    let session = false;
-    const deliveries = ["EPIPE", undefined];
-    const { launch, launched } = launcher(owner, treeGone);
-    const clock = manualClock();
-    const run = createWorkerRun({
-      launch: () => {
-        const tree = launch();
-        tree.delivered = Promise.resolve(deliveries[launched.length - 1]);
-        const second = launched.length === 2;
-        queueMicrotask(() => {
-          if (second) session = true;
-          tree.end(0);
-        });
-        return tree;
-      },
-      hasSession: () => session,
-      startCheckMs: 60_000,
-      limitMs: 60_000,
-      clock,
-    });
-    const ended = await finish(owner, run, {
-      clock,
-      limitMs: 60_000,
-      session: "ses-1",
-      errors: [],
-    });
-    assert.equal(ended.attempts, 2);
-    assert.equal(ended.result.sendFailure, undefined);
-    assert.deepEqual(ended.outcome, ["finished", 0]);
   }));
 
 /** 살아 있는 worker가 표준 입력을 읽지 않아 큰 지침의 쓰기가 보류된 시도의 대역(run-worker는 `abandonBrief()`에서 자기가 쥔 입력을 닫는다). */

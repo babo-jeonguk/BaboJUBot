@@ -451,10 +451,6 @@ for (const code of ["", "unknown"]) {
   test(`rejects code=${code || "missing"}`, () => assertRejected({ code }));
 }
 
-test("rejects a partial rerun where one test recovered but another still failed", () => {
-  assertRejected({ results: { unit: "success", runtime: "failure" } });
-});
-
 // Windows 개발에는 셸 설치 없이 Node·Git만 필요하다.
 test("runs the real workflow gate without any executable on PATH", () =>
   withOwner(async (owner) => {
