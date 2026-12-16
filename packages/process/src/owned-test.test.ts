@@ -48,49 +48,45 @@ const withSuite = (suite: string | undefined): NodeJS.ProcessEnv => {
   return env;
 };
 
-type Seen = {
-  type: string;
-  name?: string;
-  message?: string;
+type Result = {
+  type: "test:fail" | "test:pass";
+  name: string;
   skip?: string | boolean;
   cause?: unknown;
-  round?: unknown[];
 };
 
-/** 자식 node:test 실행 하나의 결과·출력·기록. 시험의 진단은 그 시험의 결과 바로 뒤에 온다. 실행 전체의 요약 진단은 시험 파일 위치가 없다. */
+/**
+ * 자식 node:test 실행 하나의 결과·출력·진단을 서로 따로 받은 차례대로 모은다. 진단에는 시험 id가 없고 결과와의 차례도
+ * 문서가 정하지 않아 결과에 붙이지 않는다. 실행 전체의 요약 진단은 시험 파일 위치가 없어 뺀다.
+ */
 const childEvents = (file: string, env: NodeJS.ProcessEnv) =>
   owner.step(
     "NODE_CHILD_RUN",
     async (signal) => {
-      const seen: Seen[] = [];
+      const results: Result[] = [];
+      const output: string[] = [];
+      const diagnostics: unknown[] = [];
       for await (const event of run({ files: [file], signal, env })) {
         if (event.type === "test:fail")
-          seen.push({
+          results.push({
             type: event.type,
             name: event.data.name,
             cause: crossed(event.data.details.error),
-            round: [],
           });
         else if (event.type === "test:pass")
-          seen.push({
+          results.push({
             type: event.type,
             name: event.data.name,
             ...(event.data.skip === undefined ? {} : { skip: event.data.skip }),
-            round: [],
           });
-        else if (event.type === "test:stdout")
-          seen.push({ type: event.type, message: event.data.message });
+        else if (event.type === "test:stdout") output.push(event.data.message);
         else if (
           event.type === "test:diagnostic" &&
           event.data.file !== undefined
-        ) {
-          const result = seen.findLast(({ round }) => round !== undefined);
-          if (!result?.round)
-            throw new Error("a test diagnostic came before any test result");
-          result.round.push(JSON.parse(event.data.message));
-        }
+        )
+          diagnostics.push(JSON.parse(event.data.message));
       }
-      return seen;
+      return { results, output, diagnostics };
     },
     { cancel: { endMs: stageTierMs.step } }
   );
