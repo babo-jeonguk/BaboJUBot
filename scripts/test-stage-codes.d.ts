@@ -40,5 +40,19 @@ declare module "@babojubot/process/test-support" {
     BOOT_CHECK_FLOW: Record<string, never>;
     /** 가짜 흐름의 단계 기록이 남을 때까지. */
     BOOT_CHECK_FLOW_REACHED: Record<string, never>;
+    /** 실제 boot-check 트리의 시작 관찰. */
+    BOOT_CHECK_START: Record<string, never>;
+    /** 실제 boot-check 트리의 끝 관찰. */
+    BOOT_CHECK_EXIT: Record<string, never>;
+    /** 끝난 boot-check가 끄기 전에 남긴 것 한 번 보기. */
+    BOOT_CHECK_LEFTOVERS: Record<string, never>;
+    /** boot-check 트리 끄기(그 획득의 놓기). */
+    BOOT_CHECK_TREE_STOP: Record<string, never>;
+    /** 끈 boot-check 트리의 출력 닫힘 관찰. */
+    BOOT_CHECK_OUTPUT_CLOSED: Record<string, never>;
+    /** 옛 기본 port를 쥐는 listener의 듣기. */
+    BOOT_CHECK_LISTENER: Record<string, never>;
+    /** 옛 기본 port listener 닫기(그 획득의 놓기). */
+    BOOT_CHECK_LISTENER_CLOSE: Record<string, never>;
   }
 }

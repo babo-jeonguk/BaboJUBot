@@ -28,7 +28,6 @@ const scriptPlaces = [
 ];
 const scriptTestPlaces = Object.freeze([
   "scripts/gh-post.test.mjs",
-  "scripts/test-fixtures/stuck-run.mjs",
   "scripts/fixtures/test-exit-code/broken-setup.mjs",
   ".agents/scripts/check-worker-change.test.ts",
 ]);
