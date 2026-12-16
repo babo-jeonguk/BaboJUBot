@@ -17,7 +17,9 @@ import {
 } from "@babojubot/contracts";
 import { runTimeoutMs, stopGraceMs } from "./boot-check-limits.mjs";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
+import { BootCheckFailure, render } from "./boot-check-output.ts";
 import { overviewFields } from "./boot-check-overview.ts";
+import { afterOutput } from "./exit-after-output.ts";
 
 // main.ts가 서버를 띄운 뒤 내는 완전한 한 줄. 내장 DB로 띄운 서버만 받는다.
 const readyLinePattern =
@@ -26,15 +28,31 @@ const fetchTimeoutMs = 2_000;
 const cleanupTimeoutMs = 15_000;
 const stopWaitMs = 10_000;
 
-const httpPort = readPort("BOOT_CHECK_PORT");
-const dbPort = readPort("BOOT_CHECK_DB_PORT");
-// 시험이 실행 시한을 줄일 때 쓴다(scripts/boot-check.test.mjs).
-const runDeadlineMs = readTimeout("BOOT_CHECK_TIMEOUT_MS") ?? runTimeoutMs;
+// stdout은 판정되는 결과 줄만 받고, 사람이 볼 진단(경로·pid·출력 꼬리)은 stderr로 간다.
+const report = (result) => process.stdout.write(render([result]));
+const note = (text) => console.error(text);
+
+const { httpPort, dbPort, runDeadlineMs } = await readSettings();
 const home = mkdtempSync(path.join(tmpdir(), "babojubot-boot-"));
 const dataDir = path.join(home, "postgres");
 const pidFile = path.join(dataDir, "postmaster.pid");
 const log = path.join(dataDir, "postgres.log");
-console.log(`boot check folder: ${home}`);
+note(`boot check folder: ${home}`);
+
+async function readSettings() {
+  try {
+    return {
+      httpPort: readPort("BOOT_CHECK_PORT"),
+      dbPort: readPort("BOOT_CHECK_DB_PORT"),
+      // 시험이 실행 시한을 줄일 때 쓴다(scripts/boot-check.test.mjs).
+      runDeadlineMs: readTimeout("BOOT_CHECK_TIMEOUT_MS") ?? runTimeoutMs,
+    };
+  } catch (error) {
+    if (!(error instanceof BootCheckFailure)) throw error;
+    report(error.result);
+    process.exit(await afterOutput(1));
+  }
+}
 
 /** 서버가 읽는 `BABOJUBOT_*` 설정을 이름 나열 없이 접두어로 지워, 서버에 설정이 늘어도 부모 환경이 새지 않는다. */
 function serverEnv() {
@@ -113,12 +131,14 @@ async function serveAndKill(label) {
       async () => {
         while (!readyUrl) {
           if (spawnError)
-            throw new Error(
-              `${label}: could not start the server: ${spawnError.message}${outputTail(stdoutTail, stderrTail)}`
+            throw new BootCheckFailure(
+              { code: "SERVER_NOT_STARTED", step: label },
+              `${spawnError.message}${outputTail(stdoutTail, stderrTail)}`
             );
           if (hasExited)
-            throw new Error(
-              `${label}: server exited before it was ready (code ${exitInfo?.code}, signal ${exitInfo?.signal})${outputTail(stdoutTail, stderrTail)}`
+            throw new BootCheckFailure(
+              { code: "SERVER_EXITED_BEFORE_READY", step: label },
+              `${exitText(exitInfo)}${outputTail(stdoutTail, stderrTail)}`
             );
           await delay(50);
         }
@@ -126,16 +146,19 @@ async function serveAndKill(label) {
         let lastAttempt = "no attempt yet";
         for (;;) {
           if (stop.reason)
-            throw new Error(
-              `${label}: ${stop.reason} (last /api/overview attempt: ${lastAttempt})`
+            throw new BootCheckFailure(
+              { code: "STEP_STOPPED", step: label, stop: stop.reason },
+              `${label}: last /api/overview attempt: ${lastAttempt}`
             );
           if (spawnError)
-            throw new Error(
-              `${label}: could not start the server: ${spawnError.message}${outputTail(stdoutTail, stderrTail)}`
+            throw new BootCheckFailure(
+              { code: "SERVER_NOT_STARTED", step: label },
+              `${spawnError.message}${outputTail(stdoutTail, stderrTail)}`
             );
           if (hasExited)
-            throw new Error(
-              `${label}: server exited before /api/overview answered (code ${exitInfo?.code}, signal ${exitInfo?.signal})${outputTail(stdoutTail, stderrTail)}`
+            throw new BootCheckFailure(
+              { code: "SERVER_EXITED_BEFORE_OVERVIEW", step: label },
+              `${exitText(exitInfo)}${outputTail(stdoutTail, stderrTail)}`
             );
           // 아직 듣지 않았거나 응답이 늦으면 답이 없는 것이다. 그 원인을 남기고 시한 안에서 다시 본다.
           const text = await continueAfterFailure(
@@ -158,20 +181,22 @@ async function serveAndKill(label) {
             await delay(250);
             continue;
           }
-          const fields = overviewFields(label, text);
-          console.log(
-            `${label}: server ready on ${process.platform}: ${fields} overview fields`
-          );
+          report({
+            code: "SERVER_READY",
+            step: label,
+            platform: process.platform,
+            fields: overviewFields(label, text),
+          });
           break;
         }
       },
-      () => crashServer(server),
+      () => crashServer(server, label),
     ],
     `${label}: the server check failed`
   );
 }
 
-async function crashServer(server) {
+async function crashServer(server, label) {
   server.killLeader();
   let timer;
   try {
@@ -181,8 +206,9 @@ async function crashServer(server) {
         timer = setTimeout(
           () =>
             reject(
-              new Error(
-                `server ${server.pid} did not exit within ${stopWaitMs}ms after it was killed`
+              new BootCheckFailure(
+                { code: "SERVER_NOT_KILLED", step: label, ms: stopWaitMs },
+                `${label}: killed server pid ${server.pid}`
               )
             ),
           stopWaitMs
@@ -201,10 +227,11 @@ function expectCleanStart(label) {
     text.includes("not properly shut down") ||
     !text.includes("database system was shut down")
   )
-    throw new Error(
-      `${label}: Postgres did not start from a normal stop\n${text.slice(-2000)}`
+    throw new BootCheckFailure(
+      { code: "NOT_CLEAN_START", step: label },
+      `${label}: Postgres log tail\n${text.slice(-2000)}`
     );
-  console.log(`${label}: Postgres started from a normal stop`);
+  report({ code: "CLEAN_START", step: label });
 }
 
 /** postmaster.pid의 첫 줄 pid와 넷째 줄 port. DB를 다시 열 때 실제 port가 필요하다. */
@@ -254,15 +281,16 @@ async function stopLeftPostgres() {
         }
       ),
     (error) =>
-      console.log(
+      note(
         `pg_ctl stop of Postgres ${running.pid} did not succeed (${failureCode(error)}); checking whether it stopped`
       )
   );
   const deadline = Date.now() + cleanupTimeoutMs;
   while (processAlive(running.pid) && Date.now() < deadline) await delay(100);
   if (processAlive(running.pid))
-    throw new Error(
-      `leftover embedded Postgres (pid ${running.pid}) did not stop in ${cleanupTimeoutMs}ms`
+    throw new BootCheckFailure(
+      { code: "POSTGRES_NOT_STOPPED", ms: cleanupTimeoutMs },
+      `leftover embedded Postgres pid ${running.pid}`
     );
 }
 
@@ -277,9 +305,7 @@ function readPort(name) {
   if (value === undefined || value === "") return 0;
   const port = Number(value);
   if (!Number.isInteger(port) || port < 0 || port > 65535)
-    throw new Error(
-      `${name} must be a whole number from 0 to 65535, got "${value}"`
-    );
+    throw new BootCheckFailure({ code: "BAD_PORT", name, value });
   return port;
 }
 
@@ -288,10 +314,12 @@ function readTimeout(name) {
   if (value === undefined || value === "") return undefined;
   const ms = Number(value);
   if (!Number.isInteger(ms) || ms < 1 || ms > 2_147_483_647)
-    throw new Error(
-      `${name} must be a whole number of milliseconds from 1 to 2147483647, got "${value}"`
-    );
+    throw new BootCheckFailure({ code: "BAD_TIMEOUT", name, value });
   return ms;
+}
+
+function exitText(exit) {
+  return `server exit code ${exit?.code}, signal ${exit?.signal}`;
 }
 
 function outputTail(...texts) {
@@ -302,46 +330,49 @@ function outputTail(...texts) {
 const servers = [];
 const stop = createStop({
   graceMs: stopGraceMs,
-  log: (message) => console.log(message),
   onGraceExpired: () => void killServerAndExit(),
   clock: { setTimeout: (callback, ms) => setTimeout(callback, ms).unref() },
 });
 async function killServerAndExit() {
+  report({ code: "GRACE_EXPIRED", ms: stopGraceMs });
   const results = await Promise.allSettled(servers.map((tree) => tree.stop()));
   for (const result of results)
-    if (result.status === "rejected")
-      console.log(
-        `a server tree could not be confirmed stopped and may remain: ${result.reason instanceof Error ? result.reason.message : result.reason}`
+    if (result.status === "rejected") {
+      report({ code: "TREE_MAY_REMAIN" });
+      note(
+        result.reason instanceof Error
+          ? result.reason.message
+          : String(result.reason)
       );
+    }
+  report({ code: "FOLDER_LEFT", folder: home });
   // 비상 종료: 출력이 다 닿기를 기다리지 않는다(afterOutput을 쓰지 않는다). 멈춤 시한이 지나 자기 시한 + 유예 안에 끝나는 것을
   // 지키는 자리라, 표준 출력을 아무도 읽지 않을 때 출력을 기다리면 그 시한을 넘긴다.
   process.exit(1);
 }
 
 setTimeout(
-  () => stop.request(`boot check did not finish in ${runDeadlineMs / 1000}s`),
+  () => stop.request({ code: "DEADLINE", ms: runDeadlineMs }),
   runDeadlineMs
 ).unref();
 for (const signal of ["SIGTERM", "SIGINT"])
-  process.on(signal, () => stop.request(`stopped by ${signal}`));
+  process.on(signal, () => stop.request({ code: "SIGNAL", signal }));
 
 const { code } = await runBootCheckFlow({
   stop,
-  log: (message) => console.log(message),
+  report,
+  note,
+  folder: home,
   serve: serveAndKill,
   expectLeftover: () => {
     if (!existsSync(pidFile))
-      throw new Error(
-        "the embedded Postgres did not outlive the killed server"
-      );
+      throw new BootCheckFailure({ code: "POSTGRES_NOT_LEFT" });
   },
   expectCleanStart,
   open: async () => {
     const running = readPostmaster();
     if (!running?.port)
-      throw new Error(
-        `could not read the embedded Postgres port from ${pidFile}`
-      );
+      throw new BootCheckFailure({ code: "NO_POSTGRES_PORT" }, pidFile);
     const { openDatabase } = await import("@babojubot/db");
     return openDatabase({
       embedded: { dataDir, port: running.port, persistent: true },
@@ -350,8 +381,8 @@ const { code } = await runBootCheckFlow({
   close: (handle) => handle.close(),
   expectClosed: () => {
     if (existsSync(pidFile))
-      throw new Error("the embedded Postgres was still running after close");
-    console.log("embedded Postgres stopped normally on close");
+      throw new BootCheckFailure({ code: "STILL_RUNNING_AFTER_CLOSE" });
+    report({ code: "CLOSED_NORMALLY" });
   },
   stops: () => [stopLeftPostgres, ...servers.map((tree) => () => tree.stop())],
   // 내장 Postgres를 멈춘 직후 Windows가 잠깐 쥐는 파일을 기다리려고 다시 시도를 5번으로 둔다.
