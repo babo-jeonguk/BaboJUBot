@@ -1,21 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { readFileSync, existsSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import {
-  acquireListener,
-  childCommandMs,
-  folderMakeMs,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { acquireListener } from "@babojubot/process/test-cleanup";
 import {
   commandFailure,
   probeEnvironment,
-  within,
+  stageTierMs,
 } from "@babojubot/process/test-support";
 
 const workflow = parse(
@@ -36,10 +31,11 @@ const hasCurl =
     variable: "BABOJUBOT_REQUIRE_CURL",
     what: "curl 내려받기 재시도",
     probe: () => {
-      const missing = commandFailure("curl", ["--version"], childCommandMs);
+      const missing = commandFailure("curl", ["--version"], stageTierMs.step);
       return missing === undefined ? { value: true } : { missing };
     },
   }) ?? false;
+const noCurl = !hasCurl && "curl is unavailable";
 
 test("downloads to a file with curl's transient-only retries", () => {
   assert.ok(flags, install.run);
@@ -54,8 +50,6 @@ test("downloads to a file with curl's transient-only retries", () => {
   assert.doesNotMatch(install.run, /curl[^\n]*\|/);
   assert.match(install.run, /tar -xzf "\$archive"/);
 });
-
-const curlLimitMs = 20_000;
 
 function portOf(server) {
   const address = server.address();
@@ -90,11 +84,7 @@ async function serve(statuses, owner) {
 }
 
 const downloadFolder = (owner) =>
-  owner.within(
-    owner.make("ci-download-"),
-    folderMakeMs,
-    "the download folder was not made"
-  );
+  owner.within(owner.make("ci-download-"), "SCRIPT_TEST_FOLDER");
 
 /** 시한을 넘기면 꺼진 curl의 종료 코드 없음(null)을 결과로 돌려주지 않고 그 까닭으로 실패한다. */
 async function runCurl(owner, args) {
@@ -103,10 +93,9 @@ async function runCurl(owner, args) {
   );
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
-  const [status] = await within(
-    once(child, "close"),
-    curlLimitMs,
-    `curl did not finish within ${curlLimitMs} ms`
+  const [status] = await owner.wait(
+    owner.observe(child, "close"),
+    "SCRIPT_CHILD_EXIT"
   );
   return { status, stderr };
 }
@@ -126,41 +115,44 @@ async function download(url, owner) {
   return { status, stderr, file };
 }
 
-test(
+ownedTest(
   "recovers when the server fails transiently and then answers",
-  { skip: !hasCurl },
-  () =>
-    withOwner(async (owner) => {
-      const server = await serve([503, 502, 200], owner);
-      const result = await download(server.url, owner);
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(server.requests.length, 3);
-      assert.equal(readFileSync(result.file, "utf8"), "archive");
-    })
+  "quick",
+  async (owner) => {
+    const server = await serve([503, 502, 200], owner);
+    const result = await download(server.url, owner);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(server.requests.length, 3);
+    assert.equal(readFileSync(result.file, "utf8"), "archive");
+  },
+  { skip: noCurl }
 );
 
-test("fails at once on a permanent error such as 404", { skip: !hasCurl }, () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "fails at once on a permanent error such as 404",
+  "quick",
+  async (owner) => {
     const server = await serve([404, 200], owner);
     const result = await download(server.url, owner);
     assert.equal(result.status, 22, result.stderr);
     assert.equal(server.requests.length, 1);
     assert.equal(existsSync(result.file), false);
-  })
+  },
+  { skip: noCurl }
 );
 
-test(
+ownedTest(
   "fails after three attempts and leaves the retry warnings and the last error in the log",
-  { skip: !hasCurl },
-  () =>
-    withOwner(async (owner) => {
-      const server = await serve([503], owner);
-      const result = await download(server.url, owner);
-      assert.equal(result.status, 22, result.stderr);
-      assert.equal(server.requests.length, 3);
-      assert.match(result.stderr, /retries? left/);
-      assert.match(result.stderr, /503/);
-    })
+  "quick",
+  async (owner) => {
+    const server = await serve([503], owner);
+    const result = await download(server.url, owner);
+    assert.equal(result.status, 22, result.stderr);
+    assert.equal(server.requests.length, 3);
+    assert.match(result.stderr, /retries? left/);
+    assert.match(result.stderr, /503/);
+  },
+  { skip: noCurl }
 );
 
 // 서버가 Retry-After로 요구한 대기는 --max-time이 막지 못하므로 --retry-max-time으로 재시도 전체를 묶는다. 그 시간 안에 시작한
@@ -179,58 +171,58 @@ test("fits the retries' worst case, server-requested waits included, inside the 
   );
 });
 
-test(
+ownedTest(
   "fails at once with the last error when the server asks to wait longer than the retry budget",
-  { skip: !hasCurl },
-  () =>
-    withOwner(async (owner) => {
-      const requests = [];
-      const server = await listening(owner, (request, response) => {
-        requests.push(request.url);
-        response.writeHead(429, { "retry-after": "600" });
-        response.end("slow down");
-      });
-      // 600초를 기다렸다면 curl의 시한(`curlLimitMs`)을 넘겨 시험이 실패한다. 22는 curl이 스스로 끝냈다는 뜻이다.
-      const result = await download(
-        `http://127.0.0.1:${portOf(server)}/opencode.tar.gz`,
-        owner
-      );
-      assert.equal(result.status, 22, result.stderr);
-      assert.equal(requests.length, 1);
-      assert.match(result.stderr, /429/);
-    })
+  "quick",
+  async (owner) => {
+    const requests = [];
+    const server = await listening(owner, (request, response) => {
+      requests.push(request.url);
+      response.writeHead(429, { "retry-after": "600" });
+      response.end("slow down");
+    });
+    // 600초를 기다렸다면 curl의 시한(`stageTierMs.step`)을 넘겨 시험이 실패한다. 22는 curl이 스스로 끝냈다는 뜻이다.
+    const result = await download(
+      `http://127.0.0.1:${portOf(server)}/opencode.tar.gz`,
+      owner
+    );
+    assert.equal(result.status, 22, result.stderr);
+    assert.equal(requests.length, 1);
+    assert.match(result.stderr, /429/);
+  },
+  { skip: noCurl }
 );
 
 // 연결은 됐는데 본문이 멈추는 서버. 멈춤 판정(--speed-limit 아래로 --speed-time 동안)만 1초로 줄인다(curl은 뒤에 준 값이 앞의 값을 덮는다).
-test(
+ownedTest(
   "retries a stalled transfer as a timeout without waiting for the per-attempt limit and fails with that error after three attempts",
-  { skip: !hasCurl },
-  () =>
-    withOwner(async (owner) => {
-      const requests = [];
-      // 멈춘 응답의 연결은 소유자의 닫기가 끊는다(`acquireListener`).
-      const server = await listening(owner, (request, response) => {
-        requests.push(request.url);
-        response.writeHead(200, { "content-length": "100" });
-        response.write("partial");
-      });
-      assert.ok(flags, install.run);
-      const dir = await downloadFolder(owner);
-      const { status, stderr } = await runCurl(owner, [
-        ...flags,
-        "--speed-time",
-        "1",
-        "--retry-delay",
-        "0",
-        "-o",
-        path.join(dir, "archive.tar.gz"),
-        `http://127.0.0.1:${portOf(server)}/opencode.tar.gz`,
-      ]);
-      assert.equal(status, 28, stderr);
-      assert.equal(requests.length, 3);
-      // 시도마다 상한(timed out)이 아니라 멈춤 판정(too slow)으로 끊겼다.
-      assert.match(stderr, /Operation too slow/);
-    })
+  "quick",
+  async (owner) => {
+    const requests = [];
+    // 멈춘 응답의 연결은 소유자의 닫기가 끊는다(`acquireListener`).
+    const server = await listening(owner, (request, response) => {
+      requests.push(request.url);
+      response.writeHead(200, { "content-length": "100" });
+      response.write("partial");
+    });
+    assert.ok(flags, install.run);
+    const dir = await downloadFolder(owner);
+    const { status, stderr } = await runCurl(owner, [
+      ...flags,
+      "--speed-time",
+      "1",
+      "--retry-delay",
+      "0",
+      "-o",
+      path.join(dir, "archive.tar.gz"),
+      `http://127.0.0.1:${portOf(server)}/opencode.tar.gz`,
+    ]);
+    assert.equal(status, 28, stderr);
+    assert.equal(requests.length, 3);
+    // 시도마다 상한(timed out)이 아니라 멈춤 판정(too slow)으로 끊겼다.
+    assert.match(stderr, /Operation too slow/);
+  },
+  { skip: noCurl }
 );
 
 // OpenCode 묶음은 약 122MB다. Ubuntu 미러가 느릴 때도 받도록 시도마다 상한(--max-time)은 이 묶음을 초당 400KB로 받을 시간 이상이다.

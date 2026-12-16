@@ -13,11 +13,8 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { isAlias, isSeq, parse, parseDocument } from "yaml";
-import {
-  childCommandMs,
-  folderMakeMs,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { stageTierMs } from "@babojubot/process/test-support";
 import {
   ciStepMs,
   runnerTestMs,
@@ -116,11 +113,11 @@ function runGate({
       .reduce((object, key) => object?.[key], needs[match[1]]);
     env[name] = value ?? "";
   }
-  // 판정 스크립트는 환경만 읽고 하위 프로그램을 띄우지 않는 프로그램 한 번이다(`childCommandMs`).
+  // 판정 스크립트는 환경만 읽고 하위 프로그램을 띄우지 않는 프로그램 한 번이다(`stageTierMs.step`).
   const result = spawnSync(process.execPath, [gateScript], {
     env,
     encoding: "utf8",
-    timeout: childCommandMs,
+    timeout: stageTierMs.step,
     killSignal: "SIGKILL",
   });
   assert.ifError(result.error);
@@ -452,12 +449,13 @@ for (const code of ["", "unknown"]) {
 }
 
 // Windows 개발에는 셸 설치 없이 Node·Git만 필요하다.
-test("runs the real workflow gate without any executable on PATH", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "runs the real workflow gate without any executable on PATH",
+  "quick",
+  async (owner) => {
     const emptyPath = await owner.within(
       owner.make("ci-gate-no-shell-"),
-      folderMakeMs,
-      "the ci-gate-no-shell folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     assert.equal(runGate({ executablePath: emptyPath }).status, 0);
     assert.equal(
@@ -468,15 +466,17 @@ test("runs the real workflow gate without any executable on PATH", () =>
       executablePath: emptyPath,
       results: { opencode: "cancelled" },
     });
-  }));
+  }
+);
 
 // 실패 이유는 job 이름으로 job 기록을 찾는다. 판정 스크립트의 이름이 workflow의 name과 같아야 한다.
-test("names each failed job by its workflow name in the log and the job summary", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "names each failed job by its workflow name in the log and the job summary",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     for (const suite of suites) {
       const summary = path.join(dir, `${suite}.md`);
@@ -509,7 +509,8 @@ test("names each failed job by its workflow name in the log and the job summary"
         result.stderr
       );
     }
-  }));
+  }
+);
 
 test("lists every failed job, not only the first", () => {
   const result = runGate({ results: { unit: "failure", macos: "cancelled" } });
@@ -518,25 +519,28 @@ test("lists every failed job, not only the first", () => {
   assert.match(result.stdout, /\| runtime on macos-latest \| cancelled \|/);
 });
 
-test("writes 'no failures' to the job summary when the gate passes", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "writes 'no failures' to the job summary when the gate passes",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "summary.md");
     assert.equal(runGate({ summary }).status, 0);
     assert.match(readFileSync(summary, "utf8"), /실패 없음/);
-  }));
+  }
+);
 
 // 건너뛴 job이 있을 때 표를 못 쓰면 실패하는 규칙은 GitHub API가 있어야 생기므로 judgeFailures 시험이 본다(scripts/ci-job-failures.test.mjs).
-test("keeps the verdict and warns when it cannot write the job summary and skipped nothing", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "keeps the verdict and warns when it cannot write the job summary and skipped nothing",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "missing", "summary.md");
     /** @type {[Record<string, string>, number][]} */
@@ -552,7 +556,8 @@ test("keeps the verdict and warns when it cannot write the job summary and skipp
         /^::warning title=job summary::job summary를 쓰지 못함: ENOENT/m
       );
     }
-  }));
+  }
+);
 
 test("lets the gate read job records and notes but not rerun anything", () => {
   assert.deepEqual(gate.permissions, {
@@ -1892,7 +1897,7 @@ function configRead(config) {
     ],
     {
       encoding: "utf8",
-      timeout: childCommandMs,
+      timeout: stageTierMs.step,
       killSignal: "SIGKILL",
       env: {
         ...process.env,
@@ -2109,12 +2114,13 @@ test("every suite in the suite definition is judged in CI", () => {
   assert.ok(e2eChecks.length > 0, "no E2E report check");
 });
 
-test("does not take a report named only in a comment of a Vitest config", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "does not take a report named only in a comment of a Vitest config",
+  "quick",
+  async (owner) => {
     const folder = await owner.within(
       owner.make("ci-gate-config-"),
-      folderMakeMs,
-      "the ci-gate-config folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const config = path.join(folder, "vitest.config.mjs");
     writeFileSync(
@@ -2122,7 +2128,8 @@ test("does not take a report named only in a comment of a Vitest config", () =>
       '// reporters: [...configDefaults.reporters, ...testReport("web")]\nexport default { test: { reporters: ["default"] } };\n'
     );
     assert.equal(configRead(config).report, undefined);
-  }));
+  }
+);
 
 test("refuses a workflow that does not require every suite run in CI to leave a report", () => {
   const flow = structuredClone(workflow);
@@ -2452,7 +2459,12 @@ test("the retry script fails with the cause when it cannot look up the run", () 
         new URL(`../${retryStep.run.split(" ")[1]}`, import.meta.url)
       ),
     ],
-    { env, encoding: "utf8", timeout: childCommandMs, killSignal: "SIGKILL" }
+    {
+      env,
+      encoding: "utf8",
+      timeout: stageTierMs.step,
+      killSignal: "SIGKILL",
+    }
   );
   assert.ifError(result.error);
   assert.equal(result.signal, null);
@@ -2463,12 +2475,13 @@ test("the retry script fails with the cause when it cannot look up the run", () 
   );
 });
 
-test("the install guard reads every script a step runs and fails on an import it cannot follow", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "the install guard reads every script a step runs and fails on an import it cannot follow",
+  "quick",
+  async (owner) => {
     const base = await owner.within(
       owner.make("babojubot-install-guard-"),
-      folderMakeMs,
-      "the babojubot-install-guard folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     mkdirSync(path.join(base, "scripts"));
     for (const [file, text] of Object.entries({
@@ -2500,14 +2513,16 @@ test("the install guard reads every script a step runs and fails on an import it
           "scripts/computed.mjs loads a module through import() with a name that is not a string literal, which this check does not follow; load a repository file with import and a string literal so its target can be followed (scripts/module-imports.ts)",
       }
     );
-  }));
+  }
+);
 
-test("the install guard reads node's script past ./, and reports a runner whose target it cannot read", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "the install guard reads node's script past ./, and reports a runner whose target it cannot read",
+  "quick",
+  async (owner) => {
     const base = await owner.within(
       owner.make("babojubot-install-guard-"),
-      folderMakeMs,
-      "the babojubot-install-guard folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     mkdirSync(path.join(base, "scripts"));
     writeFileSync(
@@ -2560,15 +2575,17 @@ test("the install guard reads node's script past ./, and reports a runner whose 
       ),
       []
     );
-  }));
+  }
+);
 
 // node 옵션, NODE_OPTIONS, 앞 단계의 $GITHUB_ENV 쓰기는 node가 무엇을 불러오는지 바꿀 수 있다. node 옵션 해석은 흉내 내지 않는다.
-test("the install guard reads only node <script>, and fails on node options, NODE_OPTIONS or an earlier $GITHUB_ENV write", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "the install guard reads only node <script>, and fails on node options, NODE_OPTIONS or an earlier $GITHUB_ENV write",
+  "quick",
+  async (owner) => {
     const base = await owner.within(
       owner.make("babojubot-install-guard-"),
-      folderMakeMs,
-      "the babojubot-install-guard folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     mkdirSync(path.join(base, "scripts"));
     writeFileSync(
@@ -2646,4 +2663,5 @@ test("the install guard reads only node <script>, and fails on node options, NOD
       ),
       []
     );
-  }));
+  }
+);

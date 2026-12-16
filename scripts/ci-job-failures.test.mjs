@@ -9,7 +9,7 @@ import {
   renderReport,
   retryUnassigned,
 } from "./ci-job-failures.mjs";
-import { folderMakeMs, withOwner } from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
 
 const api = "https://api.github.test";
 const repository = "owner/repo";
@@ -66,10 +66,16 @@ const ranJob = (overrides) => ({
 // 준비하지 않은 주소는 404로 답하되 기록해 시험이 끝날 때 실패시킨다: 실패를 기대하는 시험이 준비 누락 때문에 통과하지 않게 한다.
 /** @param {import("node:test").TestContext} t */
 function fakeApi(t, routes) {
+  const api = fakeRoutes(routes);
+  t.after(() => assertAllRouted(api));
+  return api;
+}
+
+/** 소유자 시험은 끝 hook이 없어 본문 끝에서 `assertAllRouted`로 직접 본다. */
+function fakeRoutes(routes) {
   const calls = [];
   /** @type {string[]} */
   const unrouted = [];
-  t.after(() => assert.deepEqual(unrouted, [], "준비하지 않은 요청"));
   const fetch = async (url, init) => {
     calls.push({ url: String(url), init });
     const path = String(url).slice(api.length);
@@ -91,8 +97,12 @@ function fakeApi(t, routes) {
       headers: link ? { link } : {},
     });
   };
-  return { fetch, calls };
+  return { fetch, calls, unrouted };
 }
+
+/** @param {{ unrouted: string[] }} api */
+const assertAllRouted = ({ unrouted }) =>
+  assert.deepEqual(unrouted, [], "준비하지 않은 요청");
 /** @param {number | string} [attempt] 시험은 읽지 못하는 시도 번호('two')도 넣는다. */
 const jobsPath = (attempt = 1) =>
   `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`;
@@ -467,15 +477,17 @@ test("looks only at the attempt right before this one", async (t) => {
   );
 });
 
-test("writes the unverified table to the job summary and passes", (t) =>
-  withOwner(async (owner) => {
+ownedTest(
+  "writes the unverified table to the job summary and passes",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "summary.md");
-    const { fetch } = fakeApi(t, unassignedTwiceRoutes(2, [unassignedJob]));
+    const api = fakeRoutes(unassignedTwiceRoutes(2, [unassignedJob]));
+    const { fetch } = api;
     const verdict = await judgeFailures(
       [failure(unassignedJob.name)],
       [],
@@ -487,14 +499,17 @@ test("writes the unverified table to the job summary and passes", (t) =>
     assert.deepEqual(verdict.annotations, [
       unverifiedWarning(unassignedJob.name, 2),
     ]);
-  }));
+    assertAllRouted(api);
+  }
+);
 
-test("fails with the cause when it skips an unassigned macOS job but cannot write the job summary", (t) =>
-  withOwner(async (owner) => {
+ownedTest(
+  "fails with the cause when it skips an unassigned macOS job but cannot write the job summary",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     /** @type {[string | undefined, string][]} */
     const unwritable = [
@@ -505,7 +520,8 @@ test("fails with the cause when it skips an unassigned macOS job but cannot writ
       [undefined, "job summary 경로 없음"],
     ];
     for (const [summary, cause] of unwritable) {
-      const { fetch } = fakeApi(t, unassignedTwiceRoutes(2, [unassignedJob]));
+      const api = fakeRoutes(unassignedTwiceRoutes(2, [unassignedJob]));
+      const { fetch } = api;
       const verdict = await judgeFailures(
         [failure(unassignedJob.name)],
         [],
@@ -516,19 +532,23 @@ test("fails with the cause when it skips an unassigned macOS job but cannot writ
         unverifiedWarning(unassignedJob.name, 2),
         `::error title=macOS 미검증::미검증 표를 남기지 못함: ${cause}`,
       ]);
+      assertAllRouted(api);
     }
-  }));
+  }
+);
 
 // 경로가 없으면(로컬 실행) 아무것도 남기지 않는다.
-test("keeps the verdict when it skips nothing and cannot write the job summary", (t) =>
-  withOwner(async (owner) => {
+ownedTest(
+  "keeps the verdict when it skips nothing and cannot write the job summary",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("ci-gate-summary-"),
-      folderMakeMs,
-      "the ci-gate-summary folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "missing", "summary.md");
-    const { fetch } = fakeApi(t, {});
+    const api = fakeRoutes({});
+    const { fetch } = api;
     const passed = await judgeFailures([], [], context({ fetch, summary }));
     assert.equal(passed.ok, true);
     const unwritten =
@@ -545,7 +565,9 @@ test("keeps the verdict when it skips nothing and cannot write the job summary",
       (await judgeFailures([], [], context({ fetch }))).annotations,
       []
     );
-  }));
+    assertAllRouted(api);
+  }
+);
 
 /** @type {readonly [string, Record<string, unknown>, string][]} */
 const previousNotUnassigned = Object.freeze([

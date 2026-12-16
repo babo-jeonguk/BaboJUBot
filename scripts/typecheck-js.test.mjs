@@ -10,11 +10,8 @@ import {
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-  childCommandMs,
-  folderMakeMs,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { stageTierMs } from "@babojubot/process/test-support";
 import {
   configInputs,
   diagnosticsOf,
@@ -31,7 +28,7 @@ const git = (cwd, ...args) =>
   execFileSync("git", args, {
     cwd,
     encoding: "utf8",
-    timeout: childCommandMs,
+    timeout: stageTierMs.step,
     killSignal: "SIGKILL",
   });
 
@@ -122,12 +119,13 @@ test("every JS file in the repository is type-checked", () => {
   assert.deepEqual(ownershipProblems(), []);
 });
 
-test("a JS file added anywhere in a package or app is type-checked by exactly one config", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "a JS file added anywhere in a package or app is type-checked by exactly one config",
+  "quick",
+  async (owner) => {
     const mirror = await owner.within(
       owner.make("typecheck-js-places-"),
-      folderMakeMs,
-      "the typecheck-js-places folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     git(mirror, "init", "-q");
     // 검사기(javaScriptConfigs)처럼 아직 커밋하지 않은 설정도 같은 판정(isTypeScriptConfig)으로 옮긴다.
@@ -177,14 +175,16 @@ test("a JS file added anywhere in a package or app is type-checked by exactly on
       [...owners].filter(([, configs]) => configs.length !== 1),
       []
     );
-  }));
+  }
+);
 
-test("the JS check finds JS checking configs, reports the mistakes of their JS files and leaves TypeScript to its own check", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "the JS check finds JS checking configs, reports the mistakes of their JS files and leaves TypeScript to its own check",
+  "quick",
+  async (owner) => {
     const folder = await owner.within(
       owner.make("typecheck-js-"),
-      folderMakeMs,
-      "the typecheck-js folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     git(folder, "init", "-q");
     writeFileSync(
@@ -230,13 +230,13 @@ test("the JS check finds JS checking configs, reports the mistakes of their JS f
       ]),
       [["caller.mjs", 2554]]
     );
-  }));
+  }
+);
 
 async function sampleRepository(owner, configs, files) {
   const folder = await owner.within(
     owner.make("typecheck-js-owners-"),
-    folderMakeMs,
-    "the typecheck-js-owners folder was not made"
+    "SCRIPT_TEST_FOLDER"
   );
   git(folder, "init", "-q");
   for (const [config, include] of Object.entries(configs)) {
@@ -257,8 +257,10 @@ async function sampleRepository(owner, configs, files) {
 }
 
 // 두 설정에 든 파일은 같은 오류를 두 번 알리고 두 설정 중 어느 쪽 옵션으로 검사되는지 정해지지 않는다.
-test("reports a JS file that two JS checking configs both include", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "reports a JS file that two JS checking configs both include",
+  "quick",
+  async (owner) => {
     const folder = await sampleRepository(
       owner,
       { "tsconfig.json": ["**/*"], "tools/tsconfig.json": ["**/*"] },
@@ -267,10 +269,13 @@ test("reports a JS file that two JS checking configs both include", () =>
     assert.deepEqual(ownershipProblems(folder), [
       "tools/shared.mjs: 2 JS checking tsconfigs include it (tools/tsconfig.json, tsconfig.json)",
     ]);
-  }));
+  }
+);
 
-test("reports the JS file TypeScript leaves out beside a same-named JS file of another format", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "reports the JS file TypeScript leaves out beside a same-named JS file of another format",
+  "quick",
+  async (owner) => {
     const folder = await sampleRepository(
       owner,
       { "tsconfig.json": ["**/*"] },
@@ -282,11 +287,14 @@ test("reports the JS file TypeScript leaves out beside a same-named JS file of a
       problems[0] ?? "",
       /^ui\/sample\.jsx?: no JS checking tsconfig includes it \(TypeScript keeps one of ui\/sample\.js, ui\/sample\.jsx\)$/
     );
-  }));
+  }
+);
 
 // verify:changed는 이 목록이 바뀌면 JS 검사를 돌린다.
-test("lists the configs the JS check reads with the files they extend", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "lists the configs the JS check reads with the files they extend",
+  "quick",
+  async (owner) => {
     const folder = await sampleRepository(owner, {}, []);
     mkdirSync(path.join(folder, "config"));
     writeFileSync(
@@ -302,4 +310,5 @@ test("lists the configs the JS check reads with the files they extend", () =>
       "alternate-tsconfig.json",
       "config/strict.json",
     ]);
-  }));
+  }
+);

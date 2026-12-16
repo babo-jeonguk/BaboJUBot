@@ -3,13 +3,14 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { classify } from "./ci-changes.mjs";
+import { stageTierMs } from "@babojubot/process/test-support";
 
 const script = fileURLToPath(new URL("./ci-changes.mjs", import.meta.url));
 const run = (input, args = []) => {
   const result = spawnSync(process.execPath, [script, ...args], {
     input,
     encoding: "utf8",
-    timeout: 5_000,
+    timeout: stageTierMs.step,
   });
   assert.equal(result.status, 0, result.stderr);
   return result.stdout;

@@ -5,11 +5,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { combine, expectedSpecs, judge } from "./check-e2e-report.mjs";
-import {
-  childCommandMs,
-  folderMakeMs,
-  withOwner,
-} from "@babojubot/process/test-cleanup";
+import { ownedTest } from "@babojubot/process/owned-test";
+import { stageTierMs } from "@babojubot/process/test-support";
 
 /**
  * @typedef {{ file: string, title: string, status: string, expectedStatus: string,
@@ -319,18 +316,19 @@ const script = fileURLToPath(
   new URL("./check-e2e-report.mjs", import.meta.url)
 );
 
-test("prints the counts and fails the command for a rejected or unreadable report", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "prints the counts and fails the command for a rejected or unreadable report",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("e2e-report-"),
-      folderMakeMs,
-      "the e2e-report folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const run = (data, ...args) => {
       const file = path.join(dir, "report.json");
       writeFileSync(file, data);
       const result = spawnSync(process.execPath, [script, ...args, file], {
-        timeout: childCommandMs,
+        timeout: stageTierMs.step,
         killSignal: "SIGKILL",
         encoding: "utf8",
       });
@@ -364,14 +362,16 @@ test("prints the counts and fails the command for a rejected or unreadable repor
     const noOs = run(JSON.stringify(report(everySpec())));
     assert.equal(noOs.status, 1);
     assert.match(noOs.stderr, /usage:/);
-  }));
+  }
+);
 
-test("fails the command when one of several reports is unreadable or none is given", () =>
-  withOwner(async (owner) => {
+ownedTest(
+  "fails the command when one of several reports is unreadable or none is given",
+  "quick",
+  async (owner) => {
     const dir = await owner.within(
       owner.make("e2e-report-"),
-      folderMakeMs,
-      "the e2e-report folder was not made"
+      "SCRIPT_TEST_FOLDER"
     );
     const [first, ...rest] = everySpec();
     assert.ok(first, "no test case");
@@ -391,7 +391,11 @@ test("fails the command when one of several reports is unreadable or none is giv
       const result = spawnSync(
         process.execPath,
         [script, "--os", "windows", ...args],
-        { timeout: childCommandMs, killSignal: "SIGKILL", encoding: "utf8" }
+        {
+          timeout: stageTierMs.step,
+          killSignal: "SIGKILL",
+          encoding: "utf8",
+        }
       );
       assert.ifError(result.error);
       assert.equal(result.signal, null, result.stderr);
@@ -412,4 +416,5 @@ test("fails the command when one of several reports is unreadable or none is giv
     const none = run();
     assert.equal(none.status, 1);
     assert.match(none.stderr, /usage:/);
-  }));
+  }
+);
