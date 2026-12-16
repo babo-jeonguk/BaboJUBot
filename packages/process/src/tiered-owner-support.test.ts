@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, readdirSync } from "node:fs";
@@ -411,7 +411,49 @@ it("keeps an error of a started program as a failure of the round", async () => 
   expect(await owner.wait(failed, "TIERED_ARRIVAL")).toEqual([failure]);
   await expect(finish("passed")).rejects.toEqual(failure);
   expect(ended().failures).toEqual([failure]);
+  expect(child.listenerCount("error")).toBe(0);
 });
+
+/** 띄우지 않은 Node 자식 객체에 띄운 프로그램의 번호를 주고, 신호는 받은 대로 거절한다. */
+class Unsignallable extends ChildProcess {
+  override readonly pid = process.pid;
+  readonly refuse: (program: ChildProcess) => boolean;
+  constructor(refuse: (program: ChildProcess) => boolean) {
+    super();
+    this.refuse = refuse;
+  }
+  override kill() {
+    return this.refuse(this);
+  }
+}
+
+// 신호를 보내지 못하면 Node는 그 실패를 던지거나 같은 차례에 error로 내고, 프로그램은 닫히지 않는다.
+it.each([
+  {
+    how: "emitted",
+    refuse: (refused: Error) => (program: ChildProcess) => {
+      program.emit("error", refused);
+      return false;
+    },
+  },
+  {
+    how: "thrown",
+    refuse: (refused: Error) => (): boolean => {
+      throw refused;
+    },
+  },
+])(
+  "reports a failure to signal the program ($how) at its release without waiting for a close",
+  async ({ refuse }) => {
+    const { owner, finish, ended } = opened();
+    const refused = Object.assign(new Error("operation not permitted"), {
+      code: "EPERM",
+    });
+    owner.ownChild(() => new Unsignallable(refuse(refused)));
+    await expect(finish("passed")).rejects.toBe(refused);
+    expect(ended().failures).toEqual([sameAs(refused)]);
+  }
+);
 
 it("takes the arrival that comes before the observed end and leaves no listener", async () => {
   const { owner, finish, ended: closed } = opened();

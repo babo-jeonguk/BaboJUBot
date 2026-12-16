@@ -65,7 +65,7 @@ ownedTest(
 );
 
 /**
- * @param {{ harnessDir?: (root: string) => string }} [options] 주면 준비한 harness 폴더 대신 시험 폴더 안의 그 경로를 정리에 넘긴다.
+ * @param {{ harnessDir?: (root: string) => string, marker?: string }} [options] 정리에 넘길 harness 경로(시험 폴더 안)와 명령 표시.
  */
 async function cleanedUpWith(owner, dispose, options = {}) {
   const root = await owner.within(
@@ -93,7 +93,7 @@ async function cleanedUpWith(owner, dispose, options = {}) {
         const scene = await cleanupScene({
           server,
           harnessDir,
-          marker: `chaos-cleanup-test-${randomUUID()}`,
+          marker: options.marker ?? `chaos-cleanup-test-${randomUUID()}`,
         });
         await scene.harnessRemoval;
         return scene.cleanup;
@@ -235,6 +235,42 @@ ownedTest(
       }
     );
   }
+);
+
+const noPgrep =
+  process.platform === "win32" ? "pgrep does not exist on Windows" : false;
+
+ownedTest(
+  "a scene whose command lookup failed records the lookup failure in its step and keeps the harness",
+  "quick",
+  async (owner) => {
+    const { cleanup } = await cleanedUpWith(
+      owner,
+      async () => ({
+        postgres: false,
+        providerRecordsFound: 0,
+        providerRecordsLeft: 0,
+        home: "removed",
+      }),
+      // 표시는 pgrep의 정규식이 된다: 닫히지 않은 괄호는 pgrep이 거절한다.
+      { marker: "[" }
+    );
+    assert.deepEqual(
+      {
+        failures: cleanup.failures,
+        problems: cleanup.problems,
+        commandPidsLeft: cleanup.commandPidsLeft,
+        harness: cleanup.harness,
+      },
+      {
+        failures: [{ step: "command list", code: "PGREP_FAILED" }],
+        problems: 1,
+        commandPidsLeft: null,
+        harness: "kept",
+      }
+    );
+  },
+  { skip: noPgrep }
 );
 
 ownedTest(
