@@ -13,7 +13,12 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { field } from "../.agents/scripts/json-field.ts";
-import { addedJavaScript, isJavaScript } from "./javascript-files.ts";
+import {
+  addedJavaScript,
+  annotation,
+  isJavaScript,
+  refusal,
+} from "./javascript-files.ts";
 
 const script = fileURLToPath(new URL("./javascript-files.ts", import.meta.url));
 const workflow = fileURLToPath(
@@ -24,11 +29,11 @@ const workflow = fileURLToPath(
 const diff = (...entries: string[][]) =>
   entries.map((fields) => `${fields.join("\0")}\0`).join("");
 
+const annotations = (stdout: string) =>
+  stdout.split("\n").filter((line) => line.startsWith("::error"));
+
 const annotationHeads = (stdout: string) =>
-  stdout
-    .split("\n")
-    .filter((line) => line.startsWith("::error"))
-    .map((line) => line.slice(0, line.indexOf("::", 2)));
+  annotations(stdout).map((line) => line.slice(0, line.indexOf("::", 2)));
 
 const check = (input: string) => {
   const result = spawnSync(process.execPath, [script], {
@@ -105,16 +110,29 @@ test("the command names each new JavaScript file and fails, and passes when ther
   const refused = check(
     diff(["A", "scripts/new.mjs"], ["A", "a folder/b.cjs"], ["A", "c.ts"])
   );
-  assert.equal(refused.status, 1, refused.stderr);
-  assert.deepEqual(annotationHeads(refused.stdout), [
-    "::error file=scripts/new.mjs",
-    "::error file=a folder/b.cjs",
-  ]);
-  assert.match(refused.stdout, /TypeScript/);
+  assert.deepEqual(
+    { status: refused.status, stdout: refused.stdout, stderr: refused.stderr },
+    {
+      status: 1,
+      stdout:
+        ["scripts/new.mjs", "a folder/b.cjs"].map(annotation).join("\n") + "\n",
+      stderr: "",
+    }
+  );
 
   const passed = check(diff(["M", "scripts/gh-post.mjs"], ["A", "c.ts"]));
-  assert.equal(passed.status, 0, passed.stderr);
-  assert.equal(passed.stdout, "");
+  assert.deepEqual(
+    { status: passed.status, stdout: passed.stdout, stderr: passed.stderr },
+    { status: 0, stdout: "", stderr: "" }
+  );
+});
+
+test("names a new JavaScript file and its error annotation", () => {
+  const file = "scripts/new.mjs";
+  const text =
+    "scripts/new.mjs: a new JavaScript file. Write scripts, tests and tools in TypeScript; Node runs .ts directly (CODING_STANDARDS.md).";
+  assert.equal(refusal(file), text);
+  assert.equal(annotation(file), `::error file=${file}::${text}`);
 });
 
 // changes job은 타입을 지우고 .ts를 바로 돌리는 Node 24를 준비한다.
@@ -255,7 +273,7 @@ ownedTest(
     repo.add("new.mjs");
     const refused = await runDiffStep(owner, repo.cwd, repo.base);
     assert.equal(refused.status, 1, refused.stdout + refused.stderr);
-    assert.deepEqual(annotationHeads(refused.stdout), ["::error file=new.mjs"]);
+    assert.deepEqual(annotations(refused.stdout), [annotation("new.mjs")]);
   },
   { skip: bashOnly }
 );
@@ -279,8 +297,8 @@ ownedTest(
         `${base}: ${refused.stdout}${refused.stderr}`
       );
       assert.deepEqual(
-        annotationHeads(refused.stdout),
-        ["::error file=new.mjs"],
+        annotations(refused.stdout),
+        [annotation("new.mjs")],
         `${base}`
       );
       assert.match(refused.outputs, /^code=true\nfiles=true$/m, `${base}`);

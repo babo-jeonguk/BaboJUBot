@@ -10,7 +10,14 @@ import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { importedSpecifiers } from "./module-imports.ts";
 import { codeFormats, isTestFile } from "./test-files.mjs";
-import { checkImports, plan } from "./verify-changed.mjs";
+import {
+  VerifyUsage,
+  checkImports,
+  plan,
+  renderNewJavaScript,
+  renderUsage,
+  usageCodes,
+} from "./verify-changed.mjs";
 
 const script = fileURLToPath(new URL("./verify-changed.mjs", import.meta.url));
 
@@ -43,6 +50,34 @@ const outsidePackages = ["pnpm typecheck:tools", "pnpm typecheck:js"];
 const rules = "pnpm check:rules";
 const agents = "pnpm check:agents";
 const scripts = "pnpm check:scripts";
+
+/** @typedef {import("./verify-changed.mjs").VerifyUsageDetail} VerifyUsageDetail */
+/** @type {{ [C in VerifyUsageDetail["code"]]: { detail: VerifyUsageDetail & { code: C }, text: string } }} */
+const usageLines = {
+  BASE_NEEDS_VALUE: {
+    detail: { code: "BASE_NEEDS_VALUE" },
+    text: "--base requires a value",
+  },
+  UNKNOWN_OPTION: {
+    detail: { code: "UNKNOWN_OPTION", argument: "--bogus" },
+    text: "unknown option: --bogus",
+  },
+};
+
+test("renders each argument refusal and names its code", () => {
+  assert.deepEqual(Object.keys(usageLines).sort(), [...usageCodes].sort());
+  const entries = Object.values(usageLines);
+  for (const { detail, text } of entries) {
+    assert.equal(renderUsage(detail), `${text}\n`, detail.code);
+    const refused = new VerifyUsage(detail);
+    assert.equal(refused.name, "VerifyUsage");
+    assert.equal(refused.code, detail.code);
+    assert.deepEqual(refused.detail, detail);
+    assert.equal(refused.message, text);
+  }
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+});
 
 test("runs only the document check for document changes", () => {
   assert.deepEqual(plan(["README.md", "docs/agents/worker.md"], graph), [
@@ -646,9 +681,11 @@ ownedTest(
 
 ownedTest("rejects an unknown option", "process", async (owner) => {
   const { cwd } = await repository(owner);
-  const result = await run(owner, cwd, ["--bogus"]);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /--bogus/);
+  assert.deepEqual(await run(owner, cwd, ["--bogus"]), {
+    status: 2,
+    stdout: "",
+    stderr: renderUsage({ code: "UNKNOWN_OPTION", argument: "--bogus" }),
+  });
 });
 
 ownedTest(
@@ -664,12 +701,14 @@ ownedTest(
       ["--dry-run", "--base", base],
       ["--base", base],
     ]) {
-      const result = await run(owner, cwd, args);
-      assert.equal(result.status, 1, result.stdout);
-      assert.match(result.stderr, /scripts\/committed\.mjs/);
-      assert.match(result.stderr, /scripts\/untracked\.cjs/);
-      assert.match(result.stderr, /TypeScript/);
-      assert.equal(result.stdout, "", "ran checks after refusing");
+      assert.deepEqual(await run(owner, cwd, args), {
+        status: 1,
+        stdout: "",
+        stderr: renderNewJavaScript([
+          "scripts/committed.mjs",
+          "scripts/untracked.cjs",
+        ]),
+      });
     }
   }
 );
@@ -708,16 +747,14 @@ ownedTest(
     commit(cwd, "add a script");
     write(cwd, "scripts/new\nline.mjs", "export const b = 1;\n");
 
-    const result = await run(owner, cwd, ["--dry-run", "--base", base]);
-    assert.equal(result.status, 1, result.stdout);
-    assert.ok(
-      result.stderr.includes('scripts/quote"d.mjs: a new JavaScript file'),
-      result.stderr
-    );
-    assert.ok(
-      result.stderr.includes("scripts/new\nline.mjs: a new JavaScript file"),
-      result.stderr
-    );
+    assert.deepEqual(await run(owner, cwd, ["--dry-run", "--base", base]), {
+      status: 1,
+      stdout: "",
+      stderr: renderNewJavaScript([
+        'scripts/quote"d.mjs',
+        "scripts/new\nline.mjs",
+      ]),
+    });
   },
   { skip: quotedNames }
 );

@@ -4,7 +4,16 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { combine, expectedSpecs, judge } from "./check-e2e-report.mjs";
+import {
+  combine,
+  E2eReportRefused,
+  expectedSpecs,
+  judge,
+  problemCodes,
+  refusalCodes,
+  renderCheck,
+  renderRefused,
+} from "./check-e2e-report.mjs";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
 
@@ -133,35 +142,43 @@ test("reads the expected specs from the E2E folder", () => {
 
 const replace = (title, replacement) =>
   allPassing().map((t) => (t.title === title ? replacement : t));
-/** @type {[string, Case[], string?, ReportOptions?][]} */
+/** @type {{ name: string, tests: Case[], os?: string, options?: ReportOptions, codes: string[] }[]} */
 const rejected = [
-  [
-    "a failed test",
-    [
+  {
+    name: "a failed test",
+    tests: [
       ...allPassing(),
       { ...passing("home.spec.ts", "b"), status: "unexpected" },
     ],
-  ],
-  [
-    "a flaky test",
-    [...allPassing(), { ...passing("home.spec.ts", "b"), status: "flaky" }],
-  ],
-  [
-    "a skip without the stated reason",
-    [...allPassing(), skipped("home.spec.ts", "b", "later")],
-  ],
-  [
-    "the performance file skipped for another reason",
-    replace(perfTitle, skipped(perf, perfTitle, "flaky")),
-  ],
-  [
-    "another test of the performance file skipped for its reason",
-    [...allPassing(), skipped(perf, "another measurement", perfReason)],
-  ],
+    codes: ["TEST_FAILED"],
+  },
+  {
+    name: "a flaky test",
+    tests: [
+      ...allPassing(),
+      { ...passing("home.spec.ts", "b"), status: "flaky" },
+    ],
+    codes: ["TEST_FLAKY"],
+  },
+  {
+    name: "a skip without the stated reason",
+    tests: [...allPassing(), skipped("home.spec.ts", "b", "later")],
+    codes: ["UNEXPECTED_SKIP"],
+  },
+  {
+    name: "the performance file skipped for another reason",
+    tests: replace(perfTitle, skipped(perf, perfTitle, "flaky")),
+    codes: ["UNEXPECTED_SKIP", "SPEC_PASSED_NO_TEST"],
+  },
+  {
+    name: "another test of the performance file skipped for its reason",
+    tests: [...allPassing(), skipped(perf, "another measurement", perfReason)],
+    codes: ["UNEXPECTED_SKIP", "SPEC_PASSED_NO_TEST"],
+  },
   // 실패 예정(test.fail)으로 표시한 시험은 실패해도 결과 상태가 expected다. 기대 상태와 주석으로 거부한다.
-  [
-    "a failure expected by test.fail",
-    [
+  {
+    name: "a failure expected by test.fail",
+    tests: [
       ...allPassing(),
       {
         ...passing("home.spec.ts", "b"),
@@ -169,77 +186,108 @@ const rejected = [
         annotations: [{ type: "fail" }],
       },
     ],
-  ],
-  [
-    "a test expected to fail without the annotation",
-    [
+    codes: ["EXPECTED_STATUS"],
+  },
+  {
+    name: "a test expected to fail without the annotation",
+    tests: [
       ...allPassing(),
       { ...passing("home.spec.ts", "b"), expectedStatus: "failed" },
     ],
-  ],
-  [
-    "a test expected to time out",
-    [
+    codes: ["EXPECTED_STATUS"],
+  },
+  {
+    name: "a test expected to time out",
+    tests: [
       ...allPassing(),
       { ...passing("home.spec.ts", "b"), expectedStatus: "timedOut" },
     ],
-  ],
-  [
-    "a fail annotation on a passing test",
-    [
+    codes: ["EXPECTED_STATUS"],
+  },
+  {
+    name: "a fail annotation on a passing test",
+    tests: [
       ...allPassing(),
       { ...passing("home.spec.ts", "b"), annotations: [{ type: "fail" }] },
     ],
-  ],
-  ["no test at all", []],
-  [
-    "the Windows-only skip on Linux",
-    replace(helperTitle, skipped(helper, helperTitle, helperReason)),
-    "linux",
-  ],
-  [
-    "the Windows reason on another test of the same file",
-    [...allPassing(), skipped(helper, "another check", helperReason)],
-    "windows",
-  ],
-  [
-    "the Windows reason on a file that only ends with the same path",
-    [...allPassing(), skipped(`other/${helper}`, helperTitle, helperReason)],
-    "windows",
-  ],
-  [
-    "a missing spec such as the shared settings one",
-    allPassing().filter((t) => t.file !== "support/shared-settings.spec.ts"),
-  ],
-  [
-    "a spec whose every test was skipped",
-    [
+    codes: ["EXPECTED_STATUS"],
+  },
+  {
+    name: "no test at all",
+    tests: [],
+    codes: [
+      "NO_TEST_RAN",
+      "SPEC_DID_NOT_RUN",
+      "SPEC_DID_NOT_RUN",
+      "SPEC_DID_NOT_RUN",
+      "SPEC_DID_NOT_RUN",
+    ],
+  },
+  {
+    name: "the Windows-only skip on Linux",
+    tests: replace(helperTitle, skipped(helper, helperTitle, helperReason)),
+    os: "linux",
+    codes: ["UNEXPECTED_SKIP"],
+  },
+  {
+    name: "the Windows reason on another test of the same file",
+    tests: [...allPassing(), skipped(helper, "another check", helperReason)],
+    os: "windows",
+    codes: ["UNEXPECTED_SKIP"],
+  },
+  {
+    name: "the Windows reason on a file that only ends with the same path",
+    tests: [
+      ...allPassing(),
+      skipped(`other/${helper}`, helperTitle, helperReason),
+    ],
+    os: "windows",
+    codes: ["UNEXPECTED_SKIP", "SPEC_OUTSIDE"],
+  },
+  {
+    name: "a missing spec such as the shared settings one",
+    tests: allPassing().filter(
+      (t) => t.file !== "support/shared-settings.spec.ts"
+    ),
+    codes: ["SPEC_DID_NOT_RUN"],
+  },
+  {
+    name: "a spec whose every test was skipped",
+    tests: [
       ...allPassing().filter((t) => t.file !== "home.spec.ts"),
       skipped("home.spec.ts", "works", perfReason),
     ],
-  ],
-  [
-    "a spec the E2E folder does not have",
-    [...allPassing(), passing("gone.spec.ts")],
-  ],
-  [
-    "a run error such as a failed teardown",
-    allPassing(),
-    "linux",
-    { errors: [{ message: "공용 E2E 서버가 정리에 실패했다" }] },
-  ],
+    codes: ["UNEXPECTED_SKIP", "SPEC_PASSED_NO_TEST"],
+  },
+  {
+    name: "a spec the E2E folder does not have",
+    tests: [...allPassing(), passing("gone.spec.ts")],
+    codes: ["SPEC_OUTSIDE"],
+  },
+  {
+    name: "a run error such as a failed teardown",
+    tests: allPassing(),
+    os: "linux",
+    options: { errors: [{ message: "공용 E2E 서버가 정리에 실패했다" }] },
+    codes: ["RUN_ERROR"],
+  },
 ];
-for (const [name, tests, os = "linux", options] of rejected) {
+for (const { name, tests, os = "linux", options, codes } of rejected) {
   test(`rejects ${name}`, () => {
-    assert.notDeepEqual(check(tests, os, options), [], name);
+    assert.deepEqual(
+      check(tests, os, options).map((problem) => problem.code),
+      codes,
+      name
+    );
   });
 }
 
 test("rejects a run without a known system", () => {
-  assert.throws(
-    () => judge(report(allPassing()), { os: "macos", specs }),
-    /unknown system "macos"/
-  );
+  assert.throws(() => judge(report(allPassing()), { os: "macos", specs }), {
+    name: "E2eReportRefused",
+    code: "UNKNOWN_SYSTEM",
+    detail: { code: "UNKNOWN_SYSTEM", os: "macos" },
+  });
 });
 
 test("judges shard reports together, with any spec in either shard", () => {
@@ -254,26 +302,49 @@ test("judges shard reports together, with any spec in either shard", () => {
   assert.equal(summary.total, 5);
   const problemsOf = (reports) =>
     judge(combine(reports), { os: "linux", specs }).problems;
-  assert.ok(
-    problemsOf([shards[1], shards[1]]).some((problem) =>
-      /shard reports overlap: .*works/.test(problem)
-    )
-  );
-  assert.ok(
+  assert.deepEqual(problemsOf([shards[1], shards[1]]), [
+    {
+      code: "SHARD_SPLIT_MISMATCH",
+      shards: [
+        { current: 2, total: 2 },
+        { current: 2, total: 2 },
+      ],
+    },
+    {
+      code: "SHARD_OVERLAP",
+      key: `support/server-process.spec.ts:1:1 › works`,
+    },
+    {
+      code: "SHARD_OVERLAP",
+      key: `support/server-process.spec.ts:2:1 › ${helperTitle}`,
+    },
+    {
+      code: "SHARD_OVERLAP",
+      key: `support/shared-settings.spec.ts:1:1 › works`,
+    },
+    {
+      code: "SHARD_OVERLAP",
+      key: `${perf}:1:1 › ${perfTitle}`,
+    },
+    { code: "SPEC_DID_NOT_RUN", spec: "home.spec.ts" },
+  ]);
+  assert.deepEqual(
     problemsOf([
       report(allPassing(), { shard: { current: 1, total: 2 } }),
       report([], { shard: { current: 2, total: 2 } }),
-    ]).includes("run error: shard report 2 passed no test")
+    ]),
+    [{ code: "SHARD_PASSED_NO_TEST", index: 2 }]
   );
   const perfOnly = allPassing().filter((t) => t.file === perf);
-  assert.ok(
+  assert.deepEqual(
     problemsOf([
       report(
         allPassing().filter((t) => t.file !== perf),
         { shard: { current: 1, total: 2 } }
       ),
       report(perfOnly, { shard: { current: 2, total: 2 } }),
-    ]).includes("run error: shard report 2 passed no test")
+    ]),
+    [{ code: "SHARD_PASSED_NO_TEST", index: 2 }]
   );
   // shard 번호가 겹치거나 빠지거나 없으면 나머지 절반을 돌았는지 알 수 없다.
   /** @type {[string, (Shard | undefined)[]][]} */
@@ -295,16 +366,194 @@ test("judges shard reports together, with any spec in either shard", () => {
     ["a report without its shard", [{ current: 1, total: 2 }, undefined]],
   ];
   for (const [name, numbers] of splits)
-    assert.ok(
+    assert.deepEqual(
       problemsOf([
         report([first], { shard: numbers[0] }),
         report(rest, { shard: numbers[1] }),
-      ]).some((problem) => /shard/.test(problem)),
+      ]),
+      [
+        {
+          code: "SHARD_SPLIT_MISMATCH",
+          shards: numbers.map((shard) => shard ?? null),
+        },
+      ],
       name
     );
-  assert.notDeepEqual(
-    judge(report([first]), { os: "linux", specs }).problems,
-    []
+  assert.deepEqual(judge(report([first]), { os: "linux", specs }).problems, [
+    { code: "SPEC_DID_NOT_RUN", spec: helper },
+    { code: "SPEC_DID_NOT_RUN", spec: "support/shared-settings.spec.ts" },
+    { code: "SPEC_DID_NOT_RUN", spec: perf },
+  ]);
+});
+
+/** @typedef {import("./check-e2e-report.mjs").E2eProblem} E2eProblem */
+/** @typedef {import("./check-e2e-report.mjs").E2eRefusal} E2eRefusal */
+
+/** @type {{ [C in E2eProblem["code"]]: { problem: E2eProblem & { code: C }, text: string } }} */
+const problemLines = {
+  RUN_ERROR: {
+    problem: {
+      code: "RUN_ERROR",
+      message: "공용 E2E 서버가 정리에 실패했다",
+    },
+    text: "run error: 공용 E2E 서버가 정리에 실패했다",
+  },
+  SHARD_SPLIT_MISMATCH: {
+    problem: {
+      code: "SHARD_SPLIT_MISMATCH",
+      shards: [
+        { current: 1, total: 2 },
+        { current: 2, total: 3 },
+      ],
+    },
+    text: 'run error: shard reports are not shards 1-2 of one split: [{"current":1,"total":2},{"current":2,"total":3}]',
+  },
+  SHARD_PASSED_NO_TEST: {
+    problem: { code: "SHARD_PASSED_NO_TEST", index: 2 },
+    text: "run error: shard report 2 passed no test",
+  },
+  SHARD_OVERLAP: {
+    problem: { code: "SHARD_OVERLAP", key: "home.spec.ts:1:1 › works" },
+    text: "run error: shard reports overlap: home.spec.ts:1:1 › works",
+  },
+  NO_TEST_RAN: {
+    problem: { code: "NO_TEST_RAN" },
+    text: "no E2E test ran",
+  },
+  TEST_FAILED: {
+    problem: { code: "TEST_FAILED", file: "home.spec.ts", title: "b" },
+    text: "failed: home.spec.ts › b",
+  },
+  TEST_FLAKY: {
+    problem: { code: "TEST_FLAKY", file: "home.spec.ts", title: "b" },
+    text: "flaky: home.spec.ts › b",
+  },
+  UNEXPECTED_SKIP: {
+    problem: {
+      code: "UNEXPECTED_SKIP",
+      file: "home.spec.ts",
+      title: "b",
+      os: "linux",
+      reasons: ["later"],
+    },
+    text: "unexpected skip on linux: home.spec.ts › b (later)",
+  },
+  STATUS_UNKNOWN: {
+    problem: {
+      code: "STATUS_UNKNOWN",
+      file: "home.spec.ts",
+      title: "b",
+      status: "disabled",
+    },
+    text: "unknown status disabled: home.spec.ts › b",
+  },
+  EXPECTED_STATUS: {
+    problem: {
+      code: "EXPECTED_STATUS",
+      file: "home.spec.ts",
+      title: "b",
+      expectedStatus: "failed",
+      testFail: true,
+    },
+    text: 'expected status "failed" (test.fail) instead of "passed": home.spec.ts › b',
+  },
+  SPEC_DID_NOT_RUN: {
+    problem: { code: "SPEC_DID_NOT_RUN", spec: "gone.spec.ts" },
+    text: "expected spec did not run: gone.spec.ts",
+  },
+  SPEC_PASSED_NO_TEST: {
+    problem: { code: "SPEC_PASSED_NO_TEST", spec: "gone.spec.ts" },
+    text: "expected spec passed no test: gone.spec.ts",
+  },
+  SPEC_OUTSIDE: {
+    problem: { code: "SPEC_OUTSIDE", file: "other.spec.ts" },
+    text: "spec outside the E2E folder's specs: other.spec.ts",
+  },
+};
+
+test("renders each E2E report problem code as its own stderr line", () => {
+  assert.deepEqual(Object.keys(problemLines).sort(), [...problemCodes].sort());
+  const entries = Object.values(problemLines);
+  for (const { problem, text } of entries)
+    assert.equal(renderCheck([problem]), `${text}\n`, problem.code);
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+  assert.equal(renderCheck([]), "");
+  assert.equal(
+    renderCheck([
+      problemLines.NO_TEST_RAN.problem,
+      problemLines.TEST_FAILED.problem,
+    ]),
+    `${problemLines.NO_TEST_RAN.text}\n${problemLines.TEST_FAILED.text}\n`
+  );
+  assert.equal(
+    renderCheck([
+      {
+        code: "UNEXPECTED_SKIP",
+        file: "home.spec.ts",
+        title: "b",
+        os: "linux",
+        reasons: [],
+      },
+    ]),
+    "unexpected skip on linux: home.spec.ts › b (no reason)\n"
+  );
+  assert.equal(
+    renderCheck([
+      {
+        code: "EXPECTED_STATUS",
+        file: "home.spec.ts",
+        title: "b",
+        expectedStatus: "failed",
+        testFail: false,
+      },
+    ]),
+    'expected status "failed" instead of "passed": home.spec.ts › b\n'
+  );
+});
+
+const unreadableCause = new SyntaxError("Unexpected token");
+
+/** @type {{ [C in E2eRefusal["code"]]: { detail: E2eRefusal & { code: C }, text: string } }} */
+const refusalLines = {
+  UNKNOWN_SYSTEM: {
+    detail: { code: "UNKNOWN_SYSTEM", os: "macos" },
+    text: 'unknown system "macos" (one of linux, windows)',
+  },
+  USAGE: {
+    detail: { code: "USAGE" },
+    text: "usage: node scripts/check-e2e-report.mjs --os <linux|windows> <report.json> [<report.json> ...]",
+  },
+  REPORT_UNREADABLE: {
+    detail: {
+      code: "REPORT_UNREADABLE",
+      file: "/reports/core.json",
+      cause: unreadableCause,
+    },
+    text: "cannot read E2E report /reports/core.json: Unexpected token",
+  },
+};
+
+test("renders each refusal of the E2E report checker as its stderr text", () => {
+  assert.deepEqual(Object.keys(refusalLines).sort(), [...refusalCodes].sort());
+  const entries = Object.values(refusalLines);
+  for (const { detail, text } of entries) {
+    assert.equal(renderRefused(detail), `${text}\n`, detail.code);
+    const refused = new E2eReportRefused(detail);
+    assert.equal(refused.name, "E2eReportRefused");
+    assert.equal(refused.message, text, detail.code);
+    assert.equal(refused.code, detail.code);
+    assert.deepEqual(refused.detail, detail);
+  }
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+  assert.equal(
+    renderRefused({
+      code: "REPORT_UNREADABLE",
+      file: "/reports/core.json",
+      cause: "gone",
+    }),
+    "cannot read E2E report /reports/core.json: gone\n"
   );
 });
 
@@ -324,8 +573,8 @@ ownedTest(
       owner.make("e2e-report-"),
       "SCRIPT_TEST_FOLDER"
     );
+    const file = path.join(dir, "report.json");
     const run = (data, ...args) => {
-      const file = path.join(dir, "report.json");
       writeFileSync(file, data);
       const result = spawnSync(process.execPath, [script, ...args, file], {
         timeout: stageTierMs.step,
@@ -334,34 +583,69 @@ ownedTest(
       });
       assert.ifError(result.error);
       assert.equal(result.signal, null, result.stderr);
-      return result;
+      return {
+        status: result.status,
+        signal: result.signal,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
     };
     const total = everySpec().length;
-    const ok = run(JSON.stringify(report(everySpec())), "--os", "linux");
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.match(
-      ok.stdout,
-      new RegExp(
-        `E2E on linux: ${total} tests, ${total - 1} passed, 0 failed, 0 flaky, 1 skipped`
-      )
+    const skippedLine = `skipped: ${perf} › ${perfTitle}: ${perfReason}\n`;
+    assert.deepEqual(
+      run(JSON.stringify(report(everySpec())), "--os", "linux"),
+      {
+        status: 0,
+        signal: null,
+        stdout: `E2E on linux: ${total} tests, ${total - 1} passed, 0 failed, 0 flaky, 1 skipped\n${skippedLine}`,
+        stderr: "",
+      }
     );
-    const failed = run(
-      JSON.stringify(
-        report([
-          ...everySpec(),
-          { ...passing("home.spec.ts", "b"), status: "unexpected" },
-        ])
+    assert.deepEqual(
+      run(
+        JSON.stringify(
+          report([
+            ...everySpec(),
+            { ...passing("home.spec.ts", "b"), status: "unexpected" },
+          ])
+        ),
+        "--os",
+        "linux"
       ),
-      "--os",
-      "linux"
+      {
+        status: 1,
+        signal: null,
+        stdout: `E2E on linux: ${total + 1} tests, ${total - 1} passed, 1 failed, 0 flaky, 1 skipped\n${skippedLine}`,
+        stderr: renderCheck([
+          { code: "TEST_FAILED", file: "home.spec.ts", title: "b" },
+        ]),
+      }
     );
-    assert.equal(failed.status, 1);
-    assert.match(failed.stderr, /failed: home\.spec\.ts/);
-    assert.equal(run("not json", "--os", "linux").status, 1);
+    let notJson;
+    assert.throws(
+      () => JSON.parse("not json"),
+      (error) => {
+        notJson = error;
+        return error instanceof SyntaxError;
+      }
+    );
+    assert.deepEqual(run("not json", "--os", "linux"), {
+      status: 1,
+      signal: null,
+      stdout: "",
+      stderr: renderRefused({
+        code: "REPORT_UNREADABLE",
+        file,
+        cause: notJson,
+      }),
+    });
     // 어느 시스템의 실행인지 밝히지 않으면 시스템별 건너뜀을 판정할 수 없다.
-    const noOs = run(JSON.stringify(report(everySpec())));
-    assert.equal(noOs.status, 1);
-    assert.match(noOs.stderr, /usage:/);
+    assert.deepEqual(run(JSON.stringify(report(everySpec()))), {
+      status: 1,
+      signal: null,
+      stdout: "",
+      stderr: renderRefused({ code: "USAGE" }),
+    });
   }
 );
 
@@ -399,22 +683,68 @@ ownedTest(
       );
       assert.ifError(result.error);
       assert.equal(result.signal, null, result.stderr);
-      return result;
+      return {
+        status: result.status,
+        signal: result.signal,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
     };
-    const overlapped = run(good, good);
-    assert.equal(overlapped.status, 1);
-    assert.match(overlapped.stderr, /shard reports overlap/);
-    const ok = run(good, other);
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.match(
-      ok.stdout,
-      new RegExp(`E2E on windows: ${everySpec().length} tests`)
+    const total = everySpec().length;
+    assert.deepEqual(run(good, good), {
+      status: 1,
+      signal: null,
+      stdout:
+        "E2E on windows: 2 tests, 2 passed, 0 failed, 0 flaky, 0 skipped\n",
+      stderr: renderCheck([
+        {
+          code: "SHARD_SPLIT_MISMATCH",
+          shards: [
+            { current: 1, total: 2 },
+            { current: 1, total: 2 },
+          ],
+        },
+        { code: "SHARD_OVERLAP", key: `${first.file}:1:1 › ${first.title}` },
+        ...expectedSpecs()
+          .filter((spec) => spec !== first.file)
+          .map(
+            (spec) =>
+              /** @type {E2eProblem} */ ({
+                code: "SPEC_DID_NOT_RUN",
+                spec,
+              })
+          ),
+      ]),
+    });
+    assert.deepEqual(run(good, other), {
+      status: 0,
+      signal: null,
+      stdout: `E2E on windows: ${total} tests, ${total - 1} passed, 0 failed, 0 flaky, 1 skipped\nskipped: ${perf} › ${perfTitle}: ${perfReason}\n`,
+      stderr: "",
+    });
+    let notJson;
+    assert.throws(
+      () => JSON.parse("not json"),
+      (error) => {
+        notJson = error;
+        return error instanceof SyntaxError;
+      }
     );
-    const failed = run(good, bad);
-    assert.equal(failed.status, 1);
-    assert.match(failed.stderr, /cannot read E2E report/);
-    const none = run();
-    assert.equal(none.status, 1);
-    assert.match(none.stderr, /usage:/);
+    assert.deepEqual(run(good, bad), {
+      status: 1,
+      signal: null,
+      stdout: "",
+      stderr: renderRefused({
+        code: "REPORT_UNREADABLE",
+        file: bad,
+        cause: notJson,
+      }),
+    });
+    assert.deepEqual(run(), {
+      status: 1,
+      signal: null,
+      stdout: "",
+      stderr: renderRefused({ code: "USAGE" }),
+    });
   }
 );

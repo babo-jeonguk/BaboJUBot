@@ -2,11 +2,17 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import test from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
+import {
+  ProjectCheckFailure,
+  failureCodes,
+  renderFailure,
+} from "./check-project.mjs";
 
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -41,8 +47,7 @@ async function runChecker(owner, fixture) {
 
 async function runCheckerFailure(owner, fixture) {
   const result = await runCheckerOnce(owner, fixture);
-  assert.notEqual(result.code, 0, "check-project.mjs unexpectedly succeeded");
-  return { status: result.code, output: `${result.stdout}${result.stderr}` };
+  return { code: result.code, stdout: result.stdout, stderr: result.stderr };
 }
 
 async function createFixture(owner) {
@@ -52,6 +57,7 @@ async function createFixture(owner) {
   );
   for (const relative of [
     "scripts/check-project.mjs",
+    "scripts/exit-after-output.ts",
     "scripts/ignored-dot-folders.mjs",
     "scripts/markdown.mjs",
     ".agents/scripts/run-worker.ts",
@@ -108,9 +114,16 @@ ownedTest(
       path.join(fixture, "broken link.md"),
       "[missing](./missing.md)\n"
     );
-    const untracked = await runCheckerFailure(owner, fixture);
-    assert.notEqual(untracked.status, 0);
-    assert.match(untracked.output, /Broken local link/);
+    assert.deepEqual(await runCheckerFailure(owner, fixture), {
+      code: 1,
+      stdout: "",
+      stderr: renderFailure({
+        code: "BROKEN_LOCAL_LINK",
+        file: path.join(fs.realpathSync(fixture), "broken link.md"),
+        line: 1,
+        url: "./missing.md",
+      }),
+    });
 
     fs.rmSync(path.join(fixture, "broken link.md"));
     // index에 든 문서를 깨진 링크로 바꾸면 unstaged 수정도 읽어 실패한다.
@@ -125,9 +138,16 @@ ownedTest(
       path.join(fixture, "docs/tracked.md"),
       "[missing](./missing.md)\n"
     );
-    const tracked = await runCheckerFailure(owner, fixture);
-    assert.notEqual(tracked.status, 0);
-    assert.match(tracked.output, /Broken local link/);
+    assert.deepEqual(await runCheckerFailure(owner, fixture), {
+      code: 1,
+      stdout: "",
+      stderr: renderFailure({
+        code: "BROKEN_LOCAL_LINK",
+        file: path.join(fs.realpathSync(fixture), "docs/tracked.md"),
+        line: 1,
+        url: "./missing.md",
+      }),
+    });
   }
 );
 
@@ -153,12 +173,16 @@ ownedTest(
       path.join(fixture, "docs/reference.md"),
       "[예시][r]\n\n[r]: ./missing.md\n"
     );
-    const reference = await runCheckerFailure(owner, fixture);
-    assert.notEqual(reference.status, 0);
-    assert.match(
-      reference.output,
-      /Broken local link .*docs\/reference\.md:3: \.\/missing\.md/
-    );
+    assert.deepEqual(await runCheckerFailure(owner, fixture), {
+      code: 1,
+      stdout: "",
+      stderr: renderFailure({
+        code: "BROKEN_LOCAL_LINK",
+        file: path.join(fs.realpathSync(fixture), "docs/reference.md"),
+        line: 3,
+        url: "./missing.md",
+      }),
+    });
   }
 );
 
@@ -178,10 +202,90 @@ ownedTest(
       path.join(fixture, "docs/html.md"),
       '<div>\n<a/href="./missing.md">예시</a>\n</div>\n'
     );
-    const result = await runCheckerFailure(owner, fixture);
-    assert.match(
-      result.output,
-      /Cannot tell where an HTML link points .*docs\/html\.md:2: /
-    );
+    assert.deepEqual(await runCheckerFailure(owner, fixture), {
+      code: 1,
+      stdout: "",
+      stderr: renderFailure({
+        code: "HTML_LINK_UNDECIDABLE",
+        file: path.join(fs.realpathSync(fixture), "docs/html.md"),
+        line: 2,
+        why: "RAW_HTML_HREF",
+      }),
+    });
   }
 );
+
+/** @typedef {import("./check-project.mjs").ProjectCheckDetail} ProjectCheckDetail */
+/** @type {{ [C in ProjectCheckDetail["code"]]: { detail: ProjectCheckDetail & { code: C }, text: string } }} */
+const failureLines = {
+  REQUIRED_MISSING: {
+    detail: { code: "REQUIRED_MISSING", location: "AGENTS.md" },
+    text: "Missing AGENTS.md",
+  },
+  IGNORED_FOLDER_PATH: {
+    detail: { code: "IGNORED_FOLDER_PATH", file: "docs/a.md", line: 2 },
+    text: "Path to Git-ignored folder docs/a.md:2",
+  },
+  HTML_LINK_UNDECIDABLE: {
+    detail: {
+      code: "HTML_LINK_UNDECIDABLE",
+      file: "/repo/docs/html.md",
+      line: 2,
+      why: "RAW_HTML_HREF",
+    },
+    text: "Cannot tell where an HTML link points /repo/docs/html.md:2: href in raw HTML (write the link in Markdown). Write it as a Markdown link.",
+  },
+  BROKEN_LOCAL_LINK: {
+    detail: {
+      code: "BROKEN_LOCAL_LINK",
+      file: "/repo/docs/a.md",
+      line: 3,
+      url: "./missing.md",
+    },
+    text: "Broken local link /repo/docs/a.md:3: ./missing.md",
+  },
+  LINK_TO_IGNORED: {
+    detail: {
+      code: "LINK_TO_IGNORED",
+      file: "/repo/docs/a.md",
+      line: 4,
+      url: "./ignored.md",
+    },
+    text: "Link to Git-ignored path /repo/docs/a.md:4: ./ignored.md",
+  },
+  RUN_WORKER_AGENT: {
+    detail: { code: "RUN_WORKER_AGENT" },
+    text: "run-worker.ts must pass --agent dev-worker",
+  },
+  WORKER_STEPS_UNSET: {
+    detail: { code: "WORKER_STEPS_UNSET" },
+    text: "dev-worker.md must set steps",
+  },
+  WORKER_ACTION_ALLOWED: {
+    detail: { code: "WORKER_ACTION_ALLOWED", action: "webfetch" },
+    text: "dev-worker.md must deny webfetch",
+  },
+  WORKER_NO_PERMISSIONS: {
+    detail: { code: "WORKER_NO_PERMISSIONS" },
+    text: "dev-worker.md has no permissions frontmatter",
+  },
+  WORKER_FILE_EDITABLE: {
+    detail: { code: "WORKER_FILE_EDITABLE", file: "eslint.config.js" },
+    text: "dev-worker.md must deny editing eslint.config.js",
+  },
+};
+
+test("renders each project check failure and names its code", () => {
+  assert.deepEqual(Object.keys(failureLines).sort(), [...failureCodes].sort());
+  const entries = Object.values(failureLines);
+  for (const { detail, text } of entries) {
+    assert.equal(renderFailure(detail), `${text}\n`, detail.code);
+    const failure = new ProjectCheckFailure(detail);
+    assert.equal(failure.name, "ProjectCheckFailure");
+    assert.equal(failure.code, detail.code);
+    assert.deepEqual(failure.detail, detail);
+    assert.equal(failure.message, text);
+  }
+  const texts = entries.map(({ text }) => text);
+  assert.equal(new Set(texts).size, texts.length);
+});
