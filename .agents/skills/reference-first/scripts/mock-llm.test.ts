@@ -92,14 +92,18 @@ function errorType(text: string): unknown {
 }
 
 function post(owner: TieredOwner, url: string, body: string) {
-  return owner.step("MOCK_LLM_REQUEST", async (signal) => {
-    const answer = await fetch(`${url}/chat/completions`, {
-      method: "POST",
-      body,
-      signal,
-    });
-    return { status: answer.status, text: await answer.text() };
-  });
+  return owner.step(
+    "MOCK_LLM_REQUEST",
+    async (signal) => {
+      const answer = await fetch(`${url}/chat/completions`, {
+        method: "POST",
+        body,
+        signal,
+      });
+      return { status: answer.status, text: await answer.text() };
+    },
+    { cancel: { endMs: stageTierMs.step } }
+  );
 }
 
 ownedTest(

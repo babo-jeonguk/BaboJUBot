@@ -6,6 +6,7 @@ import path from "node:path";
 import { combinedFailure, settled } from "@babojubot/contracts";
 import type {
   AcquireDeclared,
+  CancelDeclared,
   Acquiring,
   Observation,
   StagedRelease,
@@ -472,18 +473,18 @@ export function tieredRoundsOn(
       new TestResourceMisuse({ code: "NOT_ACQUISITION", what: stage })
     );
 
-  function acquire<V>(
-    start: (signal: AbortSignal) => Promise<V>,
-    release: StagedRelease<V>,
+  function acquire<F extends (signal: AbortSignal) => Promise<unknown>>(
+    start: F,
+    release: StagedRelease<Awaited<ReturnType<F>>>,
     what?: string,
-    declared?: AcquireDeclared<V>
-  ): Acquiring<V>;
-  function acquire<R>(
-    start: (signal: AbortSignal) => R,
-    release: StagedRelease<Awaited<R>>,
+    ...declared: CancelDeclared<F, AcquireDeclared<Awaited<ReturnType<F>>>>
+  ): Acquiring<Awaited<ReturnType<F>>>;
+  function acquire<F extends (signal: AbortSignal) => unknown>(
+    start: F,
+    release: StagedRelease<Awaited<ReturnType<F>>>,
     what?: string,
-    declared?: AcquireDeclared<Awaited<R>>
-  ): R;
+    ...declared: CancelDeclared<F, AcquireDeclared<Awaited<ReturnType<F>>>>
+  ): ReturnType<F>;
   function acquire<R>(
     start: (signal: AbortSignal) => R,
     release: StagedRelease<Awaited<R>>,
@@ -645,15 +646,13 @@ export function tieredRoundsOn(
       });
     },
     /** 본문이 상한을 두고 기다리는 실제 일. 일은 획득으로 남아, 상한 뒤의 끝도 정리가 확인한다. */
-    step: <T>(
+    step: <F extends (signal: AbortSignal) => Promise<unknown>>(
       stage: BareStageCode,
-      work: (signal: AbortSignal) => Promise<T>,
-      {
-        cap = stageTierMs.step,
-        cancel,
-      }: { cap?: number; cancel?: { endMs: number } } = {}
-    ): Promise<T> =>
-      bodyWait(stage, cap, undefined, () =>
+      work: F,
+      ...declared: CancelDeclared<F, { cap?: number }>
+    ): Promise<Awaited<ReturnType<F>>> => {
+      const [{ cap = stageTierMs.step, cancel } = {}] = declared;
+      return bodyWait(stage, cap, undefined, () =>
         core.acquire(work, "ends by itself", stage, {
           startMs: cap,
           confirmMs: cancel?.endMs,
@@ -662,7 +661,8 @@ export function tieredRoundsOn(
           kind: "step",
           stage,
         })
-      ),
+      ) as Promise<Awaited<ReturnType<F>>>;
+    },
     /** 소유자가 만든 관찰만 기다린다. `unless` 획득이 먼저 끝나면 그 실패다. */
     wait: <T>(
       observed: Observation<T>,

@@ -338,7 +338,8 @@ ownedTest(
       async (signal) => {
         const response = await fetch(new URL("/hello", proxy), { signal });
         return { status: response.status, text: await response.text() };
-      }
+      },
+      { cancel: { endMs: stageTierMs.step } }
     );
     assert.equal(answer.status, 200);
     assert.equal(answer.text, "upstream:/hello");
