@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
+import { existsSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -8,7 +9,10 @@ import { describe, expect, it, vi } from "vitest";
 import { callArming, type TieredArmingOwner } from "./call-arming-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
-import { TestResourceFailure } from "./resource-owner-failure.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+} from "./resource-owner-failure.ts";
 import { ownedSpy } from "./resource-owner-support.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import {
@@ -25,7 +29,7 @@ import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
 import { ownedConnect } from "./test-connect.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
-import { stageTierMs } from "./test-tiers.ts";
+import { bodyTierMs, stageTierMs } from "./test-tiers.ts";
 import type { TreeLaunch } from "./supervised.ts";
 import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock, type StageCode } from "./within-support.ts";
@@ -230,6 +234,44 @@ it("fails a tiered tree run that does not end past the cap that wraps its limit,
     })
   );
   await rounds.finish("failed");
+});
+
+// 감싼 상한은 quick 티어 예산보다 길다: 등록이 트리를 띄우기 전에 거절한다(띄웠다면 정리가 그 끝을 확인해 표식이 남는다).
+it("refuses a tiered tree run in the quick tier before launching it", async () => {
+  const folder = await outer.within(
+    outer.make("tiered-helpers-quick-run-"),
+    "TIERED_HELPERS_FOLDER"
+  );
+  const marker = path.join(folder, "launched");
+  const rounds = testedRoundsOn(outer, manualClock(), "quick");
+  await expect(
+    ownedTreeRun(
+      rounds.owner,
+      {
+        command: [process.execPath],
+        args: [
+          "-e",
+          `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`,
+        ],
+        cwd: process.cwd(),
+        env: process.env,
+        limitMs: stageTierMs.step,
+      },
+      "a quick tree run"
+    )
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CAP_OVER_BUDGET",
+        what: "a quick tree run",
+        capMs: ownedTreeRunCapMs(stageTierMs.step),
+        tier: "quick",
+        budgetMs: bodyTierMs.quick,
+      },
+    })
+  );
+  await rounds.finish("failed");
+  expect(existsSync(marker)).toBe(false);
 });
 
 it("connects through a tiered owner and fails an unanswered CONNECT with its stage code", async () => {

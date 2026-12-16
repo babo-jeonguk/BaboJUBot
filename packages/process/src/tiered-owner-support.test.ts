@@ -863,7 +863,7 @@ it("refuses a wait whose cap is longer than the test's budget without starting t
     failureOf(TestResourceMisuse, {
       detail: {
         code: "CAP_OVER_BUDGET",
-        stage: "TIERED_STEP",
+        what: "TIERED_STEP",
         capMs: 60_001,
         tier: "quick",
         budgetMs: 60_000,
@@ -871,6 +871,29 @@ it("refuses a wait whose cap is longer than the test's budget without starting t
     })
   );
   expect(work).not.toHaveBeenCalled();
+  await finish("passed");
+});
+
+// 상한과 예산은 등록 때 이미 안다: 값 비교라 일을 시작하기 전에 거절한다.
+it("refuses at its registration an acquisition whose cap is longer than the test's budget without starting it", async () => {
+  const { owner, finish } = opened();
+  const start = vi.fn(() => "started");
+  expect(() =>
+    owner.acquire(start, async () => undefined, "a long start", {
+      cap: 60_001,
+    })
+  ).toThrow(
+    failureOf(TestResourceMisuse, {
+      detail: {
+        code: "CAP_OVER_BUDGET",
+        what: "a long start",
+        capMs: 60_001,
+        tier: "quick",
+        budgetMs: 60_000,
+      },
+    })
+  );
+  expect(start).not.toHaveBeenCalled();
   await finish("passed");
 });
 
