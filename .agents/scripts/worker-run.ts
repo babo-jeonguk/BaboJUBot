@@ -1,16 +1,20 @@
 import type { Clock, TreeExit, TreeStart } from "@babojubot/process";
 
+export type SendFailure =
+  | { code: "WRITE_FAILED"; errno: string }
+  | { code: "NO_STDIN" }
+  | { code: "UNFINISHED" };
+
 /**
- * `delivered` settles with why the brief could not be sent (an error code), or undefined once sent; it settles on its
- * own once the tree is confirmed stopped. `abandonBrief` ends a write still going and returns at once why the send failed,
- * that it was not all written yet, or undefined when it was sent.
+ * `delivered` settles with why the brief could not be sent, or undefined once sent; it settles on its own once the tree is
+ * confirmed stopped. `abandonBrief` ends a write still going and returns at once why the send failed, or undefined.
  */
 export interface WorkerTree {
   started: Promise<TreeStart>;
   exited: Promise<TreeExit>;
   stop: () => Promise<void>;
-  delivered: Promise<string | undefined>;
-  abandonBrief: () => string | undefined;
+  delivered: Promise<SendFailure | undefined>;
+  abandonBrief: () => SendFailure | undefined;
 }
 
 export type StopSignal = "SIGHUP" | "SIGINT" | "SIGTERM";
@@ -43,17 +47,39 @@ function stoppedAtLimit(stopped: StopReason | undefined): boolean {
   }
 }
 
+type StartFailure = Extract<TreeStart, { kind: "failed" }>["failure"];
+
+export type SpawnFailure =
+  | { code: "LAUNCH_REFUSED"; cause: unknown }
+  | { code: "NOT_STARTED"; failure: StartFailure; reason: string };
+
+export type Outcome =
+  | { code: "FINISHED" }
+  | { code: "SPAWN_FAILED"; failure: SpawnFailure }
+  | { code: "STOP_UNCONFIRMED"; when: StopReason; stopFailure: unknown }
+  | { code: "SIGNAL"; signal: StopSignal }
+  | { code: "BRIEF_UNSENT"; send: SendFailure }
+  | { code: "ERROR_EVENTS" }
+  | { code: "LIMIT"; limitMs: number }
+  | { code: "NO_SESSION" }
+  | {
+      code: "OPENCODE_EXIT";
+      exitCode: number | null;
+      signal: NodeJS.Signals | null;
+    };
+
 export interface AttemptResult {
   /** What the attempt was being stopped for; absent when its worker ended on its own and the stop went through. */
   stopped?: StopReason;
   /** The worker's leader exit, if it was seen. */
   exit?: TreeExit;
-  stopFailure?: unknown;
-  spawnError?: string;
-  sendFailure?: string;
+  /** The stop that could not be confirmed and why; its reason is also `stopped`. */
+  stopFailure?: { when: StopReason; failure: unknown };
+  spawnFailure?: SpawnFailure;
+  sendFailure?: SendFailure;
 }
 
-type Launched = { tree: WorkerTree } | { refused: string };
+type Launched = { tree: WorkerTree } | { spawnFailure: SpawnFailure };
 
 export function createWorkerRun({
   launch,
@@ -75,16 +101,16 @@ export function createWorkerRun({
   function start(): Launched {
     try {
       return { tree: launch() };
-    } catch (error) {
-      return {
-        refused: error instanceof Error ? error.message : String(error),
-      };
+    } catch (cause) {
+      return { spawnFailure: { code: "LAUNCH_REFUSED", cause } };
     }
   }
 
   function attempt(launched: Launched, deadlineAt: number) {
-    if ("refused" in launched)
-      return Promise.resolve<AttemptResult>({ spawnError: launched.refused });
+    if ("spawnFailure" in launched)
+      return Promise.resolve<AttemptResult>({
+        spawnFailure: launched.spawnFailure,
+      });
     const { tree } = launched;
     return new Promise<AttemptResult>((done) => {
       let stopping: StopReason | undefined;
@@ -99,9 +125,9 @@ export function createWorkerRun({
         finished = true;
         for (const timer of timers) clock.clearTimeout(timer);
         stopCurrent = undefined;
-        const withSend = (sendFailure: string | undefined) =>
+        const withSend = (sendFailure: SendFailure | undefined) =>
           sendFailure === undefined ? result : { ...result, sendFailure };
-        if (result.stopFailure || result.spawnError)
+        if (result.stopFailure || result.spawnFailure)
           done(withSend(tree.abandonBrief()));
         else void tree.delivered.then((sent) => done(withSend(sent)));
       };
@@ -113,7 +139,11 @@ export function createWorkerRun({
         tree.stop().then(
           () => finish({ stopped: reason, exit }),
           (error: unknown) =>
-            finish({ stopped: reason, exit, stopFailure: error })
+            finish({
+              stopped: reason,
+              exit,
+              stopFailure: { when: reason, failure: error },
+            })
         );
       };
       stopCurrent = stopFor;
@@ -128,7 +158,13 @@ export function createWorkerRun({
       );
       void tree.started.then((started) => {
         if (started.kind === "failed" && !stopping)
-          finish({ spawnError: started.reason });
+          finish({
+            spawnFailure: {
+              code: "NOT_STARTED",
+              failure: started.failure,
+              reason: started.reason,
+            },
+          });
       });
       void tree.exited.then((ended) => {
         exit = ended;
@@ -139,7 +175,11 @@ export function createWorkerRun({
         tree.stop().then(
           () => finish({ exit }),
           (error: unknown) =>
-            finish({ stopped: "exit", exit, stopFailure: error })
+            finish({
+              stopped: "exit",
+              exit,
+              stopFailure: { when: "exit", failure: error },
+            })
         );
       });
       if (requested) stopFor(requested);
@@ -161,7 +201,7 @@ export function createWorkerRun({
       } while (
         attempts < maxAttempts &&
         !requested &&
-        !result.spawnError &&
+        !result.spawnFailure &&
         !result.stopFailure &&
         !stoppedAtLimit(result.stopped) &&
         clock.now() < deadlineAt &&
@@ -180,6 +220,60 @@ function stopReasonOf(failure: unknown) {
     : failure.message;
 }
 
+function sendFailureText(send: SendFailure): string {
+  switch (send.code) {
+    case "WRITE_FAILED":
+      return send.errno;
+    case "NO_STDIN":
+      return "no standard input";
+    case "UNFINISHED":
+      return "not all written when the attempt ended";
+    default:
+      return send satisfies never;
+  }
+}
+
+function spawnFailureText(failure: SpawnFailure): string {
+  switch (failure.code) {
+    case "LAUNCH_REFUSED":
+      return failure.cause instanceof Error
+        ? failure.cause.message
+        : String(failure.cause);
+    case "NOT_STARTED":
+      return failure.reason;
+    default:
+      return failure satisfies never;
+  }
+}
+
+export const briefUnsentPrefix = "could not send the brief: ";
+
+/** What the runner summary's status line says for an outcome. */
+export function statusText(detail: Outcome): string {
+  switch (detail.code) {
+    case "FINISHED":
+      return "finished";
+    case "SPAWN_FAILED":
+      return `spawn failed: ${spawnFailureText(detail.failure)}`;
+    case "STOP_UNCONFIRMED":
+      return `could not confirm the worker process tree stopped (${detail.when === "exit" ? "after it ended" : detail.when}): ${stopReasonOf(detail.stopFailure)}`;
+    case "SIGNAL":
+      return `stopped by ${detail.signal}`;
+    case "BRIEF_UNSENT":
+      return `${briefUnsentPrefix}${sendFailureText(detail.send)}`;
+    case "ERROR_EVENTS":
+      return "error";
+    case "LIMIT":
+      return `stopped after the ${detail.limitMs / 60_000}-minute limit`;
+    case "NO_SESSION":
+      return "no session started";
+    case "OPENCODE_EXIT":
+      return `opencode exited ${detail.signal ?? detail.exitCode ?? "unknown"}`;
+    default:
+      return detail satisfies never;
+  }
+}
+
 export function outcome({
   result,
   requested,
@@ -196,28 +290,48 @@ export function outcome({
   session: string;
   errors: string[];
   now?: number;
-}): [status: string, exitCode: number] {
-  if (result.spawnError) return [`spawn failed: ${result.spawnError}`, 4];
-  if (result.stopFailure) {
-    const when = result.stopped === "exit" ? "after it ended" : result.stopped;
-    return [
-      `could not confirm the worker process tree stopped (${when}): ${stopReasonOf(result.stopFailure)}`,
-      4,
-    ];
-  }
+}): { detail: Outcome; exitCode: number } {
+  if (result.spawnFailure)
+    return {
+      detail: { code: "SPAWN_FAILED", failure: result.spawnFailure },
+      exitCode: 4,
+    };
+  if (result.stopFailure)
+    return {
+      detail: {
+        code: "STOP_UNCONFIRMED",
+        when: result.stopFailure.when,
+        stopFailure: result.stopFailure.failure,
+      },
+      exitCode: 4,
+    };
   const signal =
     requested ?? (isStopSignal(result.stopped) ? result.stopped : undefined);
-  if (signal) return [`stopped by ${signal}`, 128 + signalNumbers[signal]];
+  if (signal)
+    return {
+      detail: { code: "SIGNAL", signal },
+      exitCode: 128 + signalNumbers[signal],
+    };
   if (result.sendFailure)
-    return [`could not send the brief: ${result.sendFailure}`, 4];
-  if (errors.length) return ["error", 2];
+    return {
+      detail: { code: "BRIEF_UNSENT", send: result.sendFailure },
+      exitCode: 4,
+    };
+  if (errors.length) return { detail: { code: "ERROR_EVENTS" }, exitCode: 2 };
   if (stoppedAtLimit(result.stopped) || (!session && now >= deadlineAt))
-    return [`stopped after the ${limitMs / 60_000}-minute limit`, 4];
-  if (!session) return ["no session started", 3];
+    return {
+      detail: { code: "LIMIT", limitMs },
+      exitCode: 4,
+    };
+  if (!session) return { detail: { code: "NO_SESSION" }, exitCode: 3 };
   if (result.exit?.code !== 0)
-    return [
-      `opencode exited ${result.exit?.signal ?? result.exit?.code ?? "unknown"}`,
-      4,
-    ];
-  return ["finished", 0];
+    return {
+      detail: {
+        code: "OPENCODE_EXIT",
+        exitCode: result.exit?.code ?? null,
+        signal: result.exit?.signal ?? null,
+      },
+      exitCode: 4,
+    };
+  return { detail: { code: "FINISHED" }, exitCode: 0 };
 }
