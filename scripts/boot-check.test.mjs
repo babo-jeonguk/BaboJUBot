@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,7 +57,7 @@ ownedTest(
   }
 );
 
-// 시한이 이미 지난 채로 띄워도 서버 시작은 끊지 않으므로, 첫 서버와 그 Postgres가 뜬 뒤 다음 단계 경계에서 멈추고 그것들을 치운다.
+// 시한이 이미 지난 채로 띄워도 서버 시작은 끊지 않으므로, 첫 서버가 뜬 뒤 첫 단계의 개요 확인 앞에서 멈추고 그것들을 치운다.
 ownedTest(
   "boot check stops at its own deadline and leaves nothing behind",
   "process",
@@ -160,7 +160,8 @@ async function runBootCheck(owner, env) {
  * @type {(scope: string, signal: AbortSignal) => Promise<Leftovers>}
  */
 async function leftovers(scope, signal) {
-  const folders = existsSync(scope) ? readdirSync(scope) : [];
+  // 소유자가 만든 폴더라 늘 있다. 없으면 읽기가 실패해 시험이 실패한다.
+  const folders = readdirSync(scope);
   if (platform === "win32")
     return {
       folders,
@@ -186,7 +187,6 @@ async function leftovers(scope, signal) {
 }
 
 function postmasterPids(scope) {
-  if (!existsSync(scope)) return [];
   const pids = [];
   for (const entry of readdirSync(scope, {
     withFileTypes: true,
