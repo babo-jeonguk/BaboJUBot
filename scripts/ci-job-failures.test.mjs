@@ -27,16 +27,8 @@ import {
 } from "./ci-job-failures.mjs";
 import { ownedTest } from "@babojubot/process/owned-test";
 
-/** @typedef {import("./ci-job-failures.mjs").Row} Row */
-/** @typedef {import("./ci-job-failures.mjs").RowCause} RowCause */
-/** @typedef {import("./ci-job-failures.mjs").Refusal} Refusal */
-
-/** @typedef {import("./ci-job-failures.mjs").Unverified} Unverified */
-/** @typedef {import("./ci-job-failures.mjs").Unwritten} Unwritten */
-/** @typedef {import("./ci-job-failures.mjs").GateNote} GateNote */
-
-/** @typedef {import("./ci-job-failures.mjs").LookupFailureDetail} LookupFailureDetail */
-/** @typedef {import("./ci-job-failures.mjs").RetryFailureDetail} RetryFailureDetail */
+/** @import { GateNote, Lookup, LookupFailureDetail, Refusal, RetryFailureDetail } from "./ci-job-failures.mjs" */
+/** @import { Row, RowCause, Unverified, Unwritten } from "./ci-job-failures.mjs" */
 
 const api = "https://api.github.test";
 const repository = "owner/repo";
@@ -159,10 +151,7 @@ const signs = (runner, steps, notAcquiredNote) => ({
 const unassignedSigns = signs("none", 0, true);
 /** @type {(each: { name: string, result: string, expected: string }, kind: Row["kind"], cause: RowCause) => Row} */
 const rowOf = (each, kind, cause) => ({ ...each, kind, cause });
-/**
- * @param {LookupFailureDetail} detail
- * @returns {RowCause}
- */
+/** @type {(detail: LookupFailureDetail) => RowCause} */
 const unread = (detail) => ({
   code: "JOB_LIST_UNREAD",
   failure: new LookupFailure(detail),
@@ -170,11 +159,7 @@ const unread = (detail) => ({
 /** @param {number} status */
 const httpFailure = (status) =>
   new LookupFailure({ code: "HTTP_STATUS", status });
-/**
- * @param {Row} row
- * @param {Row | undefined} earlier
- * @returns {Row}
- */
+/** @type {(row: Row, earlier: Row | undefined, attempt?: number) => Row} */
 const notSkipped = (row, earlier, attempt = 1) => ({
   ...row,
   previous: { attempt, row: earlier },
@@ -1547,7 +1532,7 @@ test("asks nothing beyond the run itself for a later attempt", async (t) => {
   );
 });
 
-/** @type {readonly [string, string, import("./ci-job-failures.mjs").Lookup][]} */
+/** @type {readonly [string, string, Lookup][]} */
 const brokenLookups = Object.freeze([
   ["the run", runPath, "RUN"],
   ["the recent runs", recentPath(), "RECENT_RUNS"],
@@ -1977,7 +1962,7 @@ test("renders the job summary report, the workflow command lines and the script 
   );
 });
 
-/** @type {{ [C in RowCause["code"]]: { cause: Extract<RowCause, { code: C }>, text: string } }} */
+/** @type {{ [C in RowCause["code"]]: { cause: RowCause & { code: C }, text: string } }} */
 const causeLines = {
   FAILED_STEPS: {
     cause: { code: "FAILED_STEPS", steps: ["Run tests", "Upload"] },
@@ -2021,7 +2006,7 @@ const causeLines = {
   },
 };
 
-/** @type {{ [C in LookupFailureDetail["code"]]: { detail: Extract<LookupFailureDetail, { code: C }>, text: string } }} */
+/** @type {{ [C in LookupFailureDetail["code"]]: { detail: LookupFailureDetail & { code: C }, text: string } }} */
 const lookupFailureLines = {
   MISSING_INPUT: {
     detail: { code: "MISSING_INPUT", key: "token" },
@@ -2044,10 +2029,13 @@ const lookupFailureLines = {
     text: "예상과 다른 응답",
   },
 };
-/** @typedef {Extract<LookupFailureDetail, { code: "JOB_LIST_INCOMPLETE" }>} Incomplete */
-/** @type {{ [W in Incomplete["why"]]: { detail: Extract<Incomplete, { why: W }>, text: string } }} */
+/** @typedef {LookupFailureDetail & { code: "JOB_LIST_INCOMPLETE" }} Incomplete */
+/** @type {{ [W in Incomplete["why"]]: { detail: Incomplete & { why: W }, text: string } }} */
 const incompleteLines = {
-  NOT_ARRAY: lookupFailureLines.JOB_LIST_INCOMPLETE,
+  NOT_ARRAY: {
+    detail: { code: "JOB_LIST_INCOMPLETE", why: "NOT_ARRAY" },
+    text: "job 목록이 완전하지 않음: jobs가 배열이 아님",
+  },
   COUNT_MISMATCH: {
     detail: {
       code: "JOB_LIST_INCOMPLETE",
@@ -2063,7 +2051,7 @@ const incompleteLines = {
   },
 };
 
-/** @type {{ [C in RetryFailureDetail["code"]]: { detail: Extract<RetryFailureDetail, { code: C }>, text: string } }} */
+/** @type {{ [C in RetryFailureDetail["code"]]: { detail: RetryFailureDetail & { code: C }, text: string } }} */
 const retryFailureLines = {
   MISSING_INPUT: {
     detail: { code: "MISSING_INPUT", key: "runId" },
@@ -2078,7 +2066,7 @@ const retryFailureLines = {
     text: "최근 실행 조회 실패: 예상과 다른 응답",
   },
 };
-/** @type {{ [L in import("./ci-job-failures.mjs").Lookup]: string }} */
+/** @type {{ [L in Lookup]: string }} */
 const lookupLines = {
   RUN: "실행 조회 실패: offline",
   RECENT_RUNS: "최근 실행 조회 실패: offline",
@@ -2086,7 +2074,7 @@ const lookupLines = {
   RERUN_REQUEST: "재실행 요청 실패: offline",
 };
 
-/** @type {{ [C in Refusal["code"]]: { refusal: Extract<Refusal, { code: C }>, text: string } }} */
+/** @type {{ [C in Refusal["code"]]: { refusal: Refusal & { code: C }, text: string } }} */
 const refusalLines = {
   RUN_NOT_COMPLETED: {
     refusal: { code: "RUN_NOT_COMPLETED", status: "in_progress" },
@@ -2156,7 +2144,7 @@ const refusalLines = {
   },
 };
 
-/** @type {{ [C in Unwritten["code"]]: { unwritten: Extract<Unwritten, { code: C }>, text: string } }} */
+/** @type {{ [C in Unwritten["code"]]: { unwritten: Unwritten & { code: C }, text: string } }} */
 const unwrittenLines = {
   SUMMARY_PATH_MISSING: {
     unwritten: { code: "SUMMARY_PATH_MISSING" },
@@ -2168,7 +2156,7 @@ const unwrittenLines = {
   },
 };
 
-/** @type {{ [C in GateNote["code"]]: { note: Extract<GateNote, { code: C }>, text: string } }} */
+/** @type {{ [C in GateNote["code"]]: { note: GateNote & { code: C }, text: string } }} */
 const gateNoteLines = {
   CODE_OUTPUT_UNKNOWN: {
     note: { code: "CODE_OUTPUT_UNKNOWN", value: "maybe" },
@@ -2237,7 +2225,7 @@ test("renders each failure code of the CI failure tools as its own text", () => 
     assert.equal(
       new RetryFailure({
         code: "LOOKUP_FAILED",
-        what: /** @type {import("./ci-job-failures.mjs").Lookup} */ (what),
+        what: /** @type {Lookup} */ (what),
         cause: "offline",
       }).message,
       text
