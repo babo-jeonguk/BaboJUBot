@@ -525,6 +525,24 @@ it("does not count the judgement of a start that returned its value at once", as
   await finish("passed");
 });
 
+it("does not count the end confirmation of a start that threw at once", async () => {
+  const { owner, finish } = opened();
+  const refused = new Error("did not start");
+  expect(() =>
+    owner.acquire(
+      () => {
+        throw refused;
+      },
+      "ends by itself",
+      "a start that threw",
+      { cap: stageTierMs.boot }
+    )
+  ).toThrow(sameAs(refused));
+  const release = async () => undefined;
+  owner.acquire(() => "server", release, "a server", { releaseCap: 200_000 });
+  await finish("passed");
+});
+
 it("does not count the release of an acquisition the body already ended", async () => {
   const { owner, finish } = opened();
   const release = async () => undefined;
