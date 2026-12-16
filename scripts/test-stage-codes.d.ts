@@ -16,6 +16,10 @@ declare module "@babojubot/process/test-support" {
     CHAOS_RUN_SCENE_PREPARE_REFUSED: Record<string, never>;
     /** 장면 정리가 끝나기를 기다리는 단계. */
     CHAOS_RUN_SCENE_CLEANED_UP: Record<string, never>;
+    /** 끝을 확인한 장면 폴더를 지우기까지. */
+    CHAOS_RUN_FOLDER_REMOVED: Record<string, never>;
+    /** 예산 관문을 거친 실행이 끝나거나 거절되기까지. */
+    CHAOS_GATE_RUN: Record<string, never>;
     /** record-cli가 첫 줄을 낼 때까지. */
     RECORD_CLI_FIRST_LINE: Record<string, never>;
     /** record-cli의 출력이 끝날 때까지. */

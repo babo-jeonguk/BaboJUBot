@@ -196,7 +196,12 @@ ownedTest(
       { end: "unconfirmed", failure: refused }
     );
     assert.equal(existsSync(folder), true);
-    assert.deepEqual(await removeEndedFolder(folder), { end: "removed" });
+    assert.deepEqual(
+      await owner.step("CHAOS_RUN_FOLDER_REMOVED", () =>
+        removeEndedFolder(folder)
+      ),
+      { end: "removed" }
+    );
     assert.equal(existsSync(folder), false);
   }
 );

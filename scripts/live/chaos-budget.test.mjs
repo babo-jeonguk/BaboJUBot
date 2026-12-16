@@ -16,7 +16,8 @@ import {
   writeBudget,
   writeSecretFile,
 } from "./chaos-budget.mjs";
-import { permissionDenial } from "@babojubot/process/test-support";
+import { permissionDenial, stageTierMs } from "@babojubot/process/test-support";
+import { failureCode } from "@babojubot/contracts";
 
 // CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 권한 거부 시험을 필수로 정한다.
 const noPermissionDenial =
@@ -81,14 +82,19 @@ async function withGate(owner, prepare, check, readiness) {
     },
     { live: true, brief: "brief", ...files }
   );
-  const run = () =>
-    connection.adapter.execute(request, {
-      signal: new AbortController().signal,
-      emit: async () => {},
-    });
+  // 실행은 소유자의 획득이다: 정리가 그 신호를 멈추고 끝을 확인한다. 거절을 기대하는 시험은 그 거절을 소유자에게서 받는다.
+  const gated = () =>
+    owner.acquire(
+      (signal) =>
+        connection.adapter.execute(request, { signal, emit: async () => {} }),
+      "ends by itself",
+      "the gated run",
+      { cancel: { endMs: stageTierMs.step } }
+    );
   const tokenFile = path.join(dir, "run-1.token");
   await check({
-    run,
+    run: () => owner.within(gated(), "CHAOS_GATE_RUN"),
+    refusal: () => owner.rejection(gated(), "CHAOS_GATE_RUN"),
     executed,
     tokenFile,
     ledger: createLedger(files.ledgerFile),
@@ -102,8 +108,8 @@ ownedTest(
     await withGate(
       owner,
       (files) => writeFileSync(files.controlFile, "{not json"),
-      async ({ run, executed, tokenFile }) => {
-        await assert.rejects(run(), SyntaxError);
+      async ({ refusal, executed, tokenFile }) => {
+        assert.ok((await refusal()) instanceof SyntaxError);
         assert.deepEqual(executed, []);
         assert.equal(existsSync(tokenFile), false);
       }
@@ -118,8 +124,8 @@ ownedTest(
     await withGate(
       owner,
       (files) => mkdirSync(files.controlFile),
-      async ({ run, executed, tokenFile }) => {
-        await assert.rejects(run(), { code: "EISDIR" });
+      async ({ refusal, executed, tokenFile }) => {
+        assert.equal(failureCode(await refusal()), "EISDIR");
         assert.deepEqual(executed, []);
         assert.equal(existsSync(tokenFile), false);
       }
@@ -137,8 +143,8 @@ ownedTest(
         writeFileSync(files.controlFile, "{}");
         chmodSync(files.controlFile, 0o000);
       },
-      async ({ run, executed, tokenFile }) => {
-        await assert.rejects(run(), { code: "EACCES" });
+      async ({ refusal, executed, tokenFile }) => {
+        assert.equal(failureCode(await refusal()), "EACCES");
         assert.deepEqual(executed, []);
         assert.equal(existsSync(tokenFile), false);
       }
@@ -154,8 +160,8 @@ ownedTest(
     await withGate(
       owner,
       (files) => chmodSync(files.budgetFile, 0o000),
-      async ({ run, executed, ledger }) => {
-        await assert.rejects(run(), { code: "EACCES" });
+      async ({ refusal, executed, ledger }) => {
+        assert.equal(failureCode(await refusal()), "EACCES");
         assert.deepEqual(executed, []);
         assert.deepEqual(
           ledger.read().filter((e) => e.kind === "refused"),
@@ -177,8 +183,8 @@ ownedTest(
         removeBudget(files);
         mkdirSync(files.budgetFile);
       },
-      async ({ run, executed }) => {
-        await assert.rejects(run(), { code: "EISDIR" });
+      async ({ refusal, executed }) => {
+        assert.equal(failureCode(await refusal()), "EISDIR");
         assert.deepEqual(executed, []);
       }
     );
