@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ownedTest } from "@babojubot/process/owned-test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
-import { readyLine, stageTierMs } from "@babojubot/process/test-support";
+import { lineArrival, stageTierMs } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -68,8 +68,12 @@ async function serve(owner: TieredOwner, args: string[]) {
     })
   );
   child.stderr.resume();
-  const line = await owner.step("MOCK_LLM_READY", () =>
-    readyLine(child, announcement, stageTierMs.step)
+  const line = await owner.wait(
+    owner.observe(
+      (signal) => lineArrival(child, announcement, signal),
+      "the address announcement"
+    ),
+    "MOCK_LLM_READY"
   );
   return (
     announcement.exec(line)?.[1] ??

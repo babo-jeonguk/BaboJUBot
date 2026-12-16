@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { readyLine, stageTierMs } from "@babojubot/process/test-support";
+import { lineArrival } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -46,13 +46,19 @@ setInterval(() => undefined, 1000);
     });
     // 표준 출력은 읽지 않는다(파이프가 차서 프로그램의 쓰기가 끝나지 않는다). 준비와 첫 Ctrl-C 처리는 오류 출력의 줄로 본다.
     child.stdout.pause();
-    await owner.step("CHAOS_INTERRUPT_READY", () =>
-      readyLine({ child, output: "stderr" }, "ready", stageTierMs.step)
+    await owner.wait(
+      owner.observe(
+        (signal) => lineArrival({ child, output: "stderr" }, "ready", signal),
+        "the ready line"
+      ),
+      "CHAOS_INTERRUPT_READY"
+    );
+    const stopping = owner.observe(
+      (signal) => lineArrival({ child, output: "stderr" }, /^Stopping/, signal),
+      "the stopping line"
     );
     child.kill("SIGINT");
-    await owner.step("CHAOS_INTERRUPT_STOPPING", () =>
-      readyLine({ child, output: "stderr" }, /^Stopping/, stageTierMs.step)
-    );
+    await owner.wait(stopping, "CHAOS_INTERRUPT_STOPPING");
     child.kill("SIGINT");
     const [code] = await owner.wait(exited, "SCRIPT_CHILD_EXIT");
     assert.equal(code, 130);

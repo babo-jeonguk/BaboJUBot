@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { leaseVariable, processStartTicks } from "./lease.ts";
-import { exited, readyLine } from "./process-test-support.ts";
+import { exited, lineArrival } from "./process-test-support.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { TreeStopFailure } from "./supervised.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
@@ -40,7 +40,13 @@ async function hidden(lease: string, prefix: string[] = []) {
       env: { ...process.env, [leaseVariable]: lease },
     })
   );
-  await owner.step("LEASE_HIDDEN_READY", () => readyLine(child));
+  await owner.wait(
+    owner.observe(
+      (signal) => lineArrival(child, "ready", signal),
+      "the ready line"
+    ),
+    "LEASE_HIDDEN_READY"
+  );
   return child.pid!;
 }
 // 다른 cgroup에 띄울 수 있는가(systemd 사용자 관리자가 있는 Linux). 로컬에서 없으면 그 시험만 건너뛴다. Linux CI는

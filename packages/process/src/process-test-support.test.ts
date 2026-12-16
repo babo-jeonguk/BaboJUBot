@@ -208,7 +208,13 @@ it("still reads a ready line written just before the program exits", async () =>
     )
   );
   expect(
-    await owner.step("PROCESS_SUPPORT_READY_LINE", () => readyLine(child))
+    await owner.wait(
+      owner.observe(
+        (signal) => lineArrival(child, "ready", signal),
+        "the ready line"
+      ),
+      "PROCESS_SUPPORT_READY_LINE"
+    )
   ).toBe("ready");
 });
 
@@ -250,7 +256,13 @@ it("leaves no listener on the program or its output once it took the ready line,
   const exited = owner.observe(once(child, "exit"), "the program's exit");
   const before = listenersOn(child);
   expect(
-    await owner.step("PROCESS_SUPPORT_READY_LINE", () => readyLine(child))
+    await owner.wait(
+      owner.observe(
+        (signal) => lineArrival(child, "ready", signal),
+        "the ready line"
+      ),
+      "PROCESS_SUPPORT_READY_LINE"
+    )
   ).toBe("ready");
   expect(addedSince(before, child)).toEqual(noListeners);
   child.stdin!.end();
@@ -292,8 +304,12 @@ const printing = (lines: string) =>
 it("returns the first complete line a pattern matches", async () => {
   const child = printing(`noise\n${addressLine}\n{"url":"later"}\n`);
   expect(
-    await owner.step("PROCESS_SUPPORT_READY_LINE", () =>
-      readyLine(child, /^\{"url":/)
+    await owner.wait(
+      owner.observe(
+        (signal) => lineArrival(child, /^\{"url":/, signal),
+        "the ready line"
+      ),
+      "PROCESS_SUPPORT_READY_LINE"
     )
   ).toBe(addressLine);
 });
@@ -311,8 +327,13 @@ it("reads the ready line from the error output when the test chooses it", async 
     )
   );
   expect(
-    await owner.step("PROCESS_SUPPORT_READY_LINE", () =>
-      readyLine({ child, output: "stderr" }, /^Stopping/)
+    await owner.wait(
+      owner.observe(
+        (signal) =>
+          lineArrival({ child, output: "stderr" }, /^Stopping/, signal),
+        "the ready line"
+      ),
+      "PROCESS_SUPPORT_READY_LINE"
     )
   ).toBe("Stopping now");
 });
@@ -328,14 +349,18 @@ it("fails when the chosen error output ends without the line", async () => {
       { stdio: ["ignore", "pipe", "pipe"] }
     )
   );
-  const reason = await owner.rejection(
-    owner.acquire(
-      () => readyLine({ child, output: "stderr" }),
-      "ends by itself",
-      "the ready line"
-    ),
-    "PROCESS_SUPPORT_READY_LINE"
-  );
+  const reason = await owner
+    .wait(
+      owner.observe(
+        (signal) => lineArrival({ child, output: "stderr" }, "ready", signal),
+        "the ready line"
+      ),
+      "PROCESS_SUPPORT_READY_LINE"
+    )
+    .then(
+      (line) => line,
+      (failure: unknown) => failure
+    );
   expect(reason).toEqual(
     failureOf(ReadyLineFailure, { detail: { code: "EXITED", shown: "ready" } })
   );
@@ -344,14 +369,18 @@ it("fails when the chosen error output ends without the line", async () => {
 it("fails when the output ends without a line the pattern matches", async () => {
   const child = printing("noise\n");
   const pattern = /^\{"url":/;
-  const reason = await owner.rejection(
-    owner.acquire(
-      () => readyLine(child, pattern),
-      "ends by itself",
-      "the ready line"
-    ),
-    "PROCESS_SUPPORT_READY_LINE"
-  );
+  const reason = await owner
+    .wait(
+      owner.observe(
+        (signal) => lineArrival(child, pattern, signal),
+        "the ready line"
+      ),
+      "PROCESS_SUPPORT_READY_LINE"
+    )
+    .then(
+      (line) => line,
+      (failure: unknown) => failure
+    );
   expect(reason).toEqual(
     failureOf(ReadyLineFailure, {
       detail: { code: "EXITED", shown: '/^\\{"url":/' },
@@ -607,10 +636,18 @@ it("fails when the program's output ends without its ready line", async () => {
       stdio: ["ignore", "pipe", "ignore"],
     })
   );
-  const reason = await owner.rejection(
-    owner.acquire(() => readyLine(child), "ends by itself", "the ready line"),
-    "PROCESS_SUPPORT_READY_LINE"
-  );
+  const reason = await owner
+    .wait(
+      owner.observe(
+        (signal) => lineArrival(child, "ready", signal),
+        "the ready line"
+      ),
+      "PROCESS_SUPPORT_READY_LINE"
+    )
+    .then(
+      (line) => line,
+      (failure: unknown) => failure
+    );
   expect(reason).toEqual(
     failureOf(ReadyLineFailure, { detail: { code: "EXITED", shown: "ready" } })
   );

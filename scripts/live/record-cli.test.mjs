@@ -20,7 +20,7 @@ import {
   acquireListener,
   awaitedLater,
 } from "@babojubot/process/test-cleanup";
-import { readyLine, stageTierMs } from "@babojubot/process/test-support";
+import { lineArrival, stageTierMs } from "@babojubot/process/test-support";
 
 const script = fileURLToPath(new URL("./record-cli.mjs", import.meta.url));
 const environment = {
@@ -131,8 +131,6 @@ function recordCli(owner, args, env = {}) {
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
   child.stderr.on("data", (chunk) => (stderr += chunk));
-  // 띄운 직후부터 읽어야 `firstLine()`을 부르기 전에 온 줄도 놓치지 않는다.
-  const line = awaitedLater(readyLine(child, /(?:)/, stageTierMs.step));
   const exited = owner.observe(child, "exit");
   const outputEnded = owner.observe(
     Promise.all([once(child.stdout, "end"), once(child.stderr, "end")]),
@@ -142,12 +140,6 @@ function recordCli(owner, args, env = {}) {
     child,
     stdout: () => stdout,
     stderr: () => stderr,
-    firstLine: () =>
-      owner
-        .step("RECORD_CLI_FIRST_LINE", () => line)
-        .catch((error) => {
-          throw new Error(`no output line: ${stderr}`, { cause: error });
-        }),
     ended: async () => {
       const [code] = await owner.wait(exited, "SCRIPT_CHILD_EXIT");
       await owner.wait(outputEnded, "RECORD_CLI_OUTPUT_END");
@@ -167,6 +159,22 @@ async function listen(owner, server) {
   const address = listening.address();
   assert.ok(address !== null && typeof address === "object");
   return address.port;
+}
+
+/** 첫 줄을 읽는 실행. 띄운 바로 그 차례에 관찰을 만들어 `firstLine()`을 부르기 전에 온 줄도 놓치지 않는다. */
+function readRecordCli(owner, args, env = {}) {
+  const run = recordCli(owner, args, env);
+  const line = owner.observe(
+    (signal) => lineArrival(run.child, /(?:)/, signal),
+    "the record-cli first line"
+  );
+  return {
+    ...run,
+    firstLine: () =>
+      owner.wait(line, "RECORD_CLI_FIRST_LINE").catch((error) => {
+        throw new Error(`no output line: ${run.stderr()}`, { cause: error });
+      }),
+  };
 }
 
 async function proxyUrl(run, announced) {
@@ -329,7 +337,7 @@ ownedTest(
     });
     const port = await listen(owner, upstream);
     const announced = `http://127.0.0.1:${port}/base`;
-    const run = recordCli(owner, [recordings, process.execPath, program], {
+    const run = readRecordCli(owner, [recordings, process.execPath, program], {
       FAKE_URL: announced,
     });
     const proxy = await proxyUrl(run, announced);
@@ -406,7 +414,7 @@ ownedTest(
     });
     const port = await listen(owner, upstream);
     const announced = `http://127.0.0.1:${port}/`;
-    const run = recordCli(owner, [recordings, process.execPath, program], {
+    const run = readRecordCli(owner, [recordings, process.execPath, program], {
       FAKE_URL: announced,
     });
     const proxy = await proxyUrl(run, announced);
@@ -454,7 +462,7 @@ ownedTest(
     });
     const port = await listen(owner, upstream);
     const announced = `http://127.0.0.1:${port}/`;
-    const run = recordCli(owner, [recordings, process.execPath, program], {
+    const run = readRecordCli(owner, [recordings, process.execPath, program], {
       FAKE_URL: announced,
     });
     const proxy = await proxyUrl(run, announced);
@@ -501,7 +509,7 @@ ownedTest(
     const upstream = http.createServer((req, res) => res.end("unexpected"));
     const port = await listen(owner, upstream);
     const announced = `http://127.0.0.1:${port}/`;
-    const run = recordCli(owner, [recordings, process.execPath, program], {
+    const run = readRecordCli(owner, [recordings, process.execPath, program], {
       FAKE_URL: announced,
     });
     const proxy = await proxyUrl(run, announced);
