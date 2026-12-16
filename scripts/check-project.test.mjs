@@ -18,6 +18,7 @@ function copyFromRepository(relative, destination) {
   fs.copyFileSync(path.join(repository, relative), destination);
 }
 
+/** @param {import("@babojubot/process/test-cleanup").TieredOwner} owner */
 function runCheckerOnce(owner, fixture) {
   return ownedTreeRun(
     owner,

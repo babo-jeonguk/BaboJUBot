@@ -156,6 +156,7 @@ function recordCli(owner, args, env = {}) {
   };
 }
 
+/** @param {import("@babojubot/process/test-cleanup").TieredOwner} owner */
 async function listen(owner, server) {
   const listening = await acquireListener(
     owner,
@@ -178,7 +179,11 @@ async function proxyUrl(run, announced) {
   return url;
 }
 
-/** 시험 쪽은 끝까지 닫지 않으므로(정리만 끊는다) `closed()`의 이행은 프록시가 끊었다는 뜻이다. */
+/**
+ * 시험 쪽은 끝까지 닫지 않으므로(정리만 끊는다) `closed()`의 이행은 프록시가 끊었다는 뜻이다.
+ * @param {import("@babojubot/process/test-cleanup").TieredOwner} owner
+ * @param {net.NetConnectOpts} target
+ */
 async function openToProxy(owner, target) {
   const socket = acquireClosable(
     owner,

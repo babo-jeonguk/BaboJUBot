@@ -575,6 +575,7 @@ function commit(cwd, message) {
   );
 }
 
+/** @param {import("@babojubot/process/test-cleanup").TieredOwner} owner */
 async function run(owner, cwd, args) {
   const result = await ownedTreeRun(
     owner,

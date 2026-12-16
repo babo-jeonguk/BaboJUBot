@@ -60,6 +60,7 @@ function portOf(server) {
   return address.port;
 }
 
+/** @param {import("@babojubot/process/test-cleanup").TieredOwner} owner */
 const listening = (owner, handler) =>
   acquireListener(
     owner,
