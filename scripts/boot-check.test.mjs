@@ -12,6 +12,7 @@ import "@babojubot/process/launcher-setup-node";
 import { launchTree, listenAttempt } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { processAlive } from "@babojubot/process/test-cleanup";
+import { StageTimeout } from "@babojubot/process/test-support";
 import { stageTierMs } from "@babojubot/process/test-tiers";
 import { hasErrorCode, overviewSchema } from "@babojubot/contracts";
 import { render } from "./boot-check-output.ts";
@@ -138,11 +139,7 @@ async function runBootCheck(owner, env) {
     "BOOT_CHECK_START"
   );
 
-  const exit = await owner.wait(
-    owner.observe(tree.exited, "the boot check's exit"),
-    "BOOT_CHECK_EXIT",
-    { cap: stageTierMs.boot }
-  );
+  const exit = await exitOf(owner, tree, outputs);
   const left = await owner.step(
     "BOOT_CHECK_LEFTOVERS",
     (signal) => leftovers(scope, signal),
@@ -152,6 +149,27 @@ async function runBootCheck(owner, env) {
   await owner.wait(stdoutClosed, "BOOT_CHECK_OUTPUT_CLOSED");
   await owner.wait(stderrClosed, "BOOT_CHECK_OUTPUT_CLOSED");
   return { start, exit, ...outputs, left };
+}
+
+/**
+ * boot-check가 단계 상한 안에 끝나지 않으면 그 까닭은 그때까지의 stderr에만 있다. 그 실패에만 stderr를 실어 다시 던진다
+ * (정상 실행의 진단은 시험 로그에 싣지 않는다).
+ */
+async function exitOf(owner, tree, outputs) {
+  try {
+    return await owner.wait(
+      owner.observe(tree.exited, "the boot check's exit"),
+      "BOOT_CHECK_EXIT",
+      { cap: stageTierMs.boot }
+    );
+  } catch (error) {
+    if (!(error instanceof StageTimeout && error.stage === "BOOT_CHECK_EXIT"))
+      throw error;
+    throw new Error(
+      `the boot check did not end within its stage; its stderr so far:\n${outputs.stderr}`,
+      { cause: error }
+    );
+  }
 }
 
 /**
