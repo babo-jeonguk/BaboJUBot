@@ -18,6 +18,7 @@ import {
   awaitedLater,
   lifelineHolder,
   ownedTreeRun,
+  ownedTreeRunCapMs,
   processAlive,
 } from "./test-cleanup.ts";
 import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
@@ -206,7 +207,8 @@ it("runs a program tree through a tiered owner and returns what it printed", asy
   await rounds.finish("passed");
 });
 
-it("fails a tiered tree run that does not end with its stage code and stops it at the cleanup", async () => {
+// 단계는 실행의 상한과 그 뒤 끝을 감싸 기다린다. 실행의 상한은 실제 시계라 주입 시계만 나아간 이 시험에서는 오지 않는다.
+it("fails a tiered tree run that does not end past the cap that wraps its limit, and stops it at the cleanup", async () => {
   const clock = manualClock();
   const rounds = opened(clock);
   const running = ownedTreeRun(
@@ -216,12 +218,18 @@ it("fails a tiered tree run that does not end with its stage code and stops it a
       args: ["-e", "setInterval(() => {}, 1000)"],
       cwd: process.cwd(),
       env: process.env,
-      limitMs: 10 * stageTierMs.step,
+      limitMs: stageTierMs.step,
     },
     "a tree that keeps running"
   );
-  clock.advance(stageTierMs.step);
-  await expect(running).rejects.toEqual(stageTimeout("TREE_RUN_END"));
+  clock.advance(ownedTreeRunCapMs(stageTierMs.step));
+  await expect(running).rejects.toEqual(
+    failureOf(StageTimeout, {
+      budget: "stage",
+      stage: "TREE_RUN_END",
+      ms: ownedTreeRunCapMs(stageTierMs.step),
+    })
+  );
   await rounds.finish("failed");
 });
 
