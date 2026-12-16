@@ -1,7 +1,7 @@
 // 실제 프로세스로는 끄기 확인 실패(SIGKILL 뒤에도 끝나지 않는 트리)를 만들 수 없어 opencode 트리를 대역으로 넣어 여기서 본다(실제 프로세스 시험은 run-worker.test.ts).
 // 시험은 띄움·끄기 시작 같은 상태를 본 뒤에만 시계를 옮겨, 시한과 대역의 순서가 실제 시간이 아니라 시험이 정한 차례로 온다.
 import assert from "node:assert/strict";
-import { EventEmitter, once } from "node:events";
+import { EventEmitter } from "node:events";
 import type { TreeExit, TreeStart } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
@@ -61,9 +61,6 @@ function launcher(
 ) {
   const launched: FakeWorker[] = [];
   const launches = new EventEmitter();
-  const reached = async (count: number) => {
-    while (launched.length < count) await once(launches, "launch");
-  };
   return {
     launched,
     launch: () => {
@@ -72,11 +69,14 @@ function launcher(
       launches.emit("launch");
       return tree;
     },
-    launchedCount: (count: number) =>
-      owner.wait(
-        owner.observe(reached(count), `launch ${count}`),
-        "WORKER_RUN_LAUNCH"
-      ),
+    // 길이를 본 그 차례에 듣기를 붙이므로 그 사이 띄움을 놓치지 않는다.
+    launchedCount: async (count: number) => {
+      while (launched.length < count)
+        await owner.wait(
+          owner.observe(launches, "launch"),
+          "WORKER_RUN_LAUNCH"
+        );
+    },
   };
 }
 

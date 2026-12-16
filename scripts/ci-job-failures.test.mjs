@@ -71,7 +71,16 @@ function fakeApi(t, routes) {
   return api;
 }
 
-/** 소유자 시험은 끝 hook이 없어 본문 끝에서 `assertAllRouted`로 직접 본다. */
+/**
+ * 소유자 시험은 끝 hook 대신 소유자의 정리 단계로 본다: 본문의 단언이 실패해도 준비하지 않은 요청이 함께 드러난다.
+ * @param {import("@babojubot/process/test-cleanup").TieredOwner} owner
+ */
+function ownedApi(owner, routes) {
+  const api = fakeRoutes(routes);
+  owner.own(async () => assertAllRouted(api), "the requests with no route");
+  return api;
+}
+
 function fakeRoutes(routes) {
   const calls = [];
   /** @type {string[]} */
@@ -486,8 +495,10 @@ ownedTest(
       "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "summary.md");
-    const api = fakeRoutes(unassignedTwiceRoutes(2, [unassignedJob]));
-    const { fetch } = api;
+    const { fetch } = ownedApi(
+      owner,
+      unassignedTwiceRoutes(2, [unassignedJob])
+    );
     const verdict = await judgeFailures(
       [failure(unassignedJob.name)],
       [],
@@ -499,7 +510,6 @@ ownedTest(
     assert.deepEqual(verdict.annotations, [
       unverifiedWarning(unassignedJob.name, 2),
     ]);
-    assertAllRouted(api);
   }
 );
 
@@ -520,8 +530,10 @@ ownedTest(
       [undefined, "job summary 경로 없음"],
     ];
     for (const [summary, cause] of unwritable) {
-      const api = fakeRoutes(unassignedTwiceRoutes(2, [unassignedJob]));
-      const { fetch } = api;
+      const { fetch } = ownedApi(
+        owner,
+        unassignedTwiceRoutes(2, [unassignedJob])
+      );
       const verdict = await judgeFailures(
         [failure(unassignedJob.name)],
         [],
@@ -532,7 +544,6 @@ ownedTest(
         unverifiedWarning(unassignedJob.name, 2),
         `::error title=macOS 미검증::미검증 표를 남기지 못함: ${cause}`,
       ]);
-      assertAllRouted(api);
     }
   }
 );
@@ -547,8 +558,7 @@ ownedTest(
       "SCRIPT_TEST_FOLDER"
     );
     const summary = path.join(dir, "missing", "summary.md");
-    const api = fakeRoutes({});
-    const { fetch } = api;
+    const { fetch } = ownedApi(owner, {});
     const passed = await judgeFailures([], [], context({ fetch, summary }));
     assert.equal(passed.ok, true);
     const unwritten =
@@ -565,7 +575,6 @@ ownedTest(
       (await judgeFailures([], [], context({ fetch }))).annotations,
       []
     );
-    assertAllRouted(api);
   }
 );
 

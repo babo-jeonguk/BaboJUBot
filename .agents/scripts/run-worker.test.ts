@@ -13,12 +13,10 @@ import {
   lifelineHolder,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { stageTierMs, treeStopMs } from "@babojubot/process/test-support";
+import { stageTierMs } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
-    /** runner 프로세스의 끝. */
-    RUN_WORKER_EXIT: Record<string, never>;
     /** runner와 그 출력을 물려받은 자손이 모두 끝나 출력이 닫히기까지. */
     RUN_WORKER_OUTPUT_END: Record<string, never>;
   }
@@ -157,19 +155,13 @@ async function fixture(
   };
 }
 
-/**
- * `exit` 때는 출력이 아직 열려 있을 수 있어(Node 문서 child_process `'exit'`) 출력을 단언하기 전에 출력의 끝(`end`)까지 확인한다.
- * SIGTERM을 무시하는 worker 트리를 runner가 끄는 시험(`stopsTree`)은 그 끄기(유예 뒤 강제 끝)의 상한까지 runner의 끝을 기다린다.
- */
+/** `exit` 때는 출력이 아직 열려 있을 수 있어(Node 문서 child_process `'exit'`) 출력을 단언하기 전에 출력의 끝(`end`)까지 확인한다. */
 function runner(
   owner: TieredOwner,
   f: Awaited<ReturnType<typeof fixture>>,
   limitMinutes: number,
   brief?: string[],
-  {
-    entry = "clock",
-    stopsTree = false,
-  }: { entry?: "clock" | "product"; stopsTree?: boolean } = {}
+  { entry = "clock" }: { entry?: "clock" | "product" } = {}
 ) {
   // 두 진입점 모두 IPC 통로를 둔다. 제품 진입점은 통로를 듣지 않는다(시계를 옮기는 메시지는 보내지 않는다).
   const child = owner.ownChild(() =>
@@ -200,11 +192,7 @@ function runner(
       child.send({ advance: ms });
     },
     ended: async () => {
-      const [code] = await owner.wait(
-        exited,
-        "RUN_WORKER_EXIT",
-        stopsTree ? { cap: treeStopMs } : {}
-      );
+      const [code] = await owner.wait(exited, "SCRIPT_CHILD_EXIT");
       await owner.wait(outputEnded, "RUN_WORKER_OUTPUT_END");
       return code;
     },
@@ -502,7 +490,7 @@ ownedTest(
   "process",
   async (owner) => {
     const f = await fixture(owner, { stubborn: true });
-    const run = runner(owner, f, 10, undefined, { stopsTree: true });
+    const run = runner(owner, f, 10);
     await f.lifelines.connected("stubborn");
     run.advance(10 * 60_000);
     assert.equal(await run.ended(), 4, run.output());
@@ -515,7 +503,7 @@ ownedTest(
   "process",
   async (owner) => {
     const f = await fixture(owner, { moved: true });
-    const run = runner(owner, f, 10, undefined, { stopsTree: true });
+    const run = runner(owner, f, 10);
     await f.lifelines.connected("moved");
     run.advance(10 * 60_000);
     assert.equal(await run.ended(), 4, run.output());
@@ -529,7 +517,7 @@ ownedTest(
   "process",
   async (owner) => {
     const f = await fixture(owner, { stubborn: true });
-    const run = runner(owner, f, 10, undefined, { stopsTree: true });
+    const run = runner(owner, f, 10);
     await f.lifelines.connected("stubborn");
     run.child.kill("SIGTERM");
     assert.equal(await run.ended(), 128 + 15, run.output());
