@@ -600,28 +600,45 @@ export function ownedGateParts(owning: OwnerRound) {
 
 /** 출력을 물려받은 자손이 남으면 `close`가 오지 않으므로 그런 자손은 시험이 따로 끝낸다. */
 export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
-  const ending: { closed?: Promise<void>; unstarted?: { failure: unknown } } =
-    {};
+  const ending: {
+    closed?: Promise<void>;
+    failed?: { failure: unknown };
+    heard?: (failure: Error) => void;
+  } = {};
   return {
     start: () => {
       const child = launch();
       // 띄운 직후부터 듣는다. 정리 전에 이미 닫혔어도 놓치지 않는다. 번호 없이 온 error는 띄우기의 실패다.
       ending.closed = new Promise<void>((resolve) => {
         child.once("close", () => resolve());
-        child.once("error", (failure) => {
-          if (child.pid !== undefined) return;
-          ending.unstarted = { failure };
-          resolve();
-        });
+        ending.heard = (failure) => {
+          ending.failed = {
+            failure: ending.failed
+              ? combinedFailure(
+                  [ending.failed.failure, failure],
+                  "the test program failed"
+                )
+              : failure,
+          };
+          if (child.pid === undefined) resolve();
+        };
+        child.on("error", ending.heard);
       });
       return child;
     },
     release: async (child: T) => {
-      if (child.exitCode === null && child.signalCode === null)
-        child.kill("SIGKILL");
-      await ending.closed;
-      // 기다림은 출력의 끝이나 닫힘만 보므로 띄우기의 원래 실패는 놓기가 회차의 실패로 낸다.
-      if (ending.unstarted) throw ending.unstarted.failure;
+      const before = ending.failed;
+      try {
+        if (child.exitCode === null && child.signalCode === null)
+          child.kill("SIGKILL");
+        // 신호를 보내지 못한 실패는 같은 차례의 error로 온다: 그때는 닫힘이 오지 않으므로 기다리지 않는다.
+        if (ending.failed === before) await ending.closed;
+      } finally {
+        // 놓은 뒤의 error는 받을 놓기가 없다: 듣기를 떼어 잡히지 않은 error로 드러낸다.
+        if (ending.heard) child.off("error", ending.heard);
+      }
+      // 기다림은 출력의 끝이나 닫힘만 보므로 프로그램의 error는 놓기가 회차의 실패로 낸다.
+      if (ending.failed) throw ending.failed.failure;
     },
   };
 }
