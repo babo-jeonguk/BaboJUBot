@@ -452,6 +452,7 @@ ownedTest(
   async (owner) => {
     await withFixture(owner, (fixture) => {
       fs.writeFileSync(path.join(fixture, "bad.md"), "see .scratch/x\n");
+      /** @type {[string[], string][]} */
       const cases = [
         [["issue", "comment", "1", "--body", "see .scratch/x"], "--body"],
         [["issue", "comment", "1", "-b", "see .scratch/x"], "-b"],
@@ -515,7 +516,8 @@ ownedTest("usage errors do not reach gh", "quick", async (owner) => {
         return error instanceof Error && "code" in error;
       }
     );
-    for (const [args, detail] of [
+    /** @type {[string[], PostUsage][]} */
+    const refusals = [
       [[], { code: "UNSUPPORTED_COMMAND" }],
       [
         ["api", "repos/acme/demo/issues/1/comments", "-f", "body=x"],
@@ -529,7 +531,8 @@ ownedTest("usage errors do not reach gh", "quick", async (owner) => {
         ["issue", "comment", "1", "--body"],
         { code: "OPTION_NEEDS_VALUE", name: "--body" },
       ],
-    ])
+    ];
+    for (const [args, detail] of refusals)
       assert.deepEqual(
         post(fixture, args),
         { status: 2, calls: [], errors: [renderUsage(detail)] },

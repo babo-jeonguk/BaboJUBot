@@ -14,7 +14,11 @@ import {
   ignoredDotFolderPattern,
   loadIgnoredDotFolders,
 } from "./ignored-dot-folders.mjs";
-import { linkTargets, parseMarkdown } from "./markdown.mjs";
+import {
+  linkTargets,
+  linkUndecidableText,
+  parseMarkdown,
+} from "./markdown.mjs";
 
 const scriptRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -149,20 +153,78 @@ export function loadContext(root = scriptRoot) {
   };
 }
 
+/** @typedef {"URL_UNPARSEABLE" | "NO_GITHUB_ORIGIN" | "PATH_BAD_PERCENT_ENCODING" | "REF_UNKNOWN" | "REF_AMBIGUOUS"} AddressCode */
+
+/** @typedef {"PATH_SPACE_AT_END" | "PATH_CONTROL_CHARACTER" | "PATH_BACKSLASH" | "PATH_DOUBLE_SLASH" | "PATH_PARENT_SEGMENT" | "PATH_COLON"} PathShapeCode */
+
+/**
+ * 링크가 어디를 가리키는지 판정하지 못한 까닭. `target`은 글에 적힌 링크 대상이다.
+ * @typedef {{ [C in AddressCode | PathShapeCode]: { code: C, target: string } }[AddressCode | PathShapeCode] | import("./markdown.mjs").LinkUndecidable} Undecidable
+ */
+
+/** @type {readonly Undecidable["code"][]} */
+export const undecidableCodes = [
+  "URL_UNPARSEABLE",
+  "NO_GITHUB_ORIGIN",
+  "PATH_BAD_PERCENT_ENCODING",
+  "REF_UNKNOWN",
+  "REF_AMBIGUOUS",
+  "PATH_SPACE_AT_END",
+  "PATH_CONTROL_CHARACTER",
+  "PATH_BACKSLASH",
+  "PATH_DOUBLE_SLASH",
+  "PATH_PARENT_SEGMENT",
+  "PATH_COLON",
+  "RAW_HTML_HREF",
+];
+
+const refAdvice = "(write it with a full commit SHA or an origin branch name)";
+
+/** @param {Undecidable} undecidable */
+export function undecidableText(undecidable) {
+  switch (undecidable.code) {
+    case "URL_UNPARSEABLE":
+      return `a link address the URL parser cannot read: ${undecidable.target}`;
+    case "NO_GITHUB_ORIGIN":
+      return `a link to GitHub while this checkout has no GitHub origin: ${undecidable.target}`;
+    case "PATH_BAD_PERCENT_ENCODING":
+      return `a link path with invalid percent-encoding: ${undecidable.target}`;
+    case "REF_UNKNOWN":
+      return `a link to a GitHub branch or commit not known here ${refAdvice}: ${undecidable.target}`;
+    case "REF_AMBIGUOUS":
+      return `a link to a GitHub ref that splits the path more than one way ${refAdvice}: ${undecidable.target}`;
+    case "PATH_SPACE_AT_END":
+      return `a link path with space at either end: ${undecidable.target}`;
+    case "PATH_CONTROL_CHARACTER":
+      return `a link path with a control character: ${undecidable.target}`;
+    case "PATH_BACKSLASH":
+      return `a link path with a backslash: ${undecidable.target}`;
+    case "PATH_DOUBLE_SLASH":
+      return `a link path that starts with //: ${undecidable.target}`;
+    case "PATH_PARENT_SEGMENT":
+      return `a link path with a .. segment: ${undecidable.target}`;
+    case "PATH_COLON":
+      return `a link path with a colon: ${undecidable.target}`;
+    case "RAW_HTML_HREF":
+      return linkUndecidableText(undecidable);
+    default: {
+      /** @type {never} */
+      const unknown = undecidable;
+      return unknown;
+    }
+  }
+}
+
 // 이 저장소의 GitHub 파일 주소(blob/tree/raw)가 아니면 null이다.
-/** @returns {string | null | { undecidable: string }} */
+/** @returns {string | null | { undecidable: AddressCode }} */
 function repositoryPathFromUrl(url, context) {
-  if (!URL.canParse(url))
-    return { undecidable: "address the URL parser cannot read" };
+  if (!URL.canParse(url)) return { undecidable: "URL_UNPARSEABLE" };
   const parsed = new URL(url);
   if (parsed.hostname !== "github.com") return null;
-  if (!context.repository)
-    return {
-      undecidable: "to GitHub while this checkout has no GitHub origin",
-    };
+  if (!context.repository) return { undecidable: "NO_GITHUB_ORIGIN" };
   const segments = parsed.pathname.split("/").filter(Boolean).map(decoded);
   if (segments.includes(undefined))
-    return { undecidable: "path with invalid percent-encoding" };
+    return { undecidable: "PATH_BAD_PERCENT_ENCODING" };
   const [owner, name, kind, ...rest] = segments;
   if (
     owner?.toLowerCase() !== context.repository.owner.toLowerCase() ||
@@ -177,17 +239,11 @@ function repositoryPathFromUrl(url, context) {
     .slice(1)
     .map((_, index) => index + 1)
     .filter((index) => context.knownRef(rest.slice(0, index).join("/")));
-  const advice = "(write it with a full commit SHA or an origin branch name)";
   if (bounds.length === 1) return rest.slice(bounds[0]).join("/");
-  return {
-    undecidable:
-      bounds.length === 0
-        ? `to a GitHub branch or commit not known here ${advice}`
-        : `to a GitHub ref that splits the path more than one way ${advice}`,
-  };
+  return { undecidable: bounds.length === 0 ? "REF_UNKNOWN" : "REF_AMBIGUOUS" };
 }
 
-/** 잘못된 인코딩(URIError)이면 undefined다. */
+/** 잘못된 인코딩(URIError)이면 undefined이고, 부르는 쪽은 그것을 `PATH_BAD_PERCENT_ENCODING`으로 낸다. */
 function decoded(text) {
   return orIfUnreadable(() => decodeURIComponent(text), undefined);
 }
@@ -195,34 +251,36 @@ function decoded(text) {
 /**
  * 아는 모양이면 undefined다. 아래 모양은 GitHub·브라우저와 git이 다르게 풀 수 있어 판정하지 않는다:
  * 주소 해석기는 공백을 떼고 역슬래시를 `/`로 읽고, git은 `:`를 pathspec 표기로 읽는다.
+ * @returns {PathShapeCode | undefined}
  */
 function unknownPathShape(relative) {
-  if (relative !== relative.trim()) return "path with space at either end";
-  if (/\p{Cc}/u.test(relative)) return "path with a control character";
-  if (relative.includes("\\")) return "path with a backslash";
-  if (relative.startsWith("//")) return "path that starts with //";
-  if (relative.split("/").includes("..")) return "path with a .. segment";
-  if (relative.includes(":")) return "path with a colon";
+  if (relative !== relative.trim()) return "PATH_SPACE_AT_END";
+  if (/\p{Cc}/u.test(relative)) return "PATH_CONTROL_CHARACTER";
+  if (relative.includes("\\")) return "PATH_BACKSLASH";
+  if (relative.startsWith("//")) return "PATH_DOUBLE_SLASH";
+  if (relative.split("/").includes("..")) return "PATH_PARENT_SEGMENT";
+  if (relative.includes(":")) return "PATH_COLON";
   return undefined;
 }
 
 /**
  * 저장소 파일이 아닌 대상은 null이다.
- * @returns {{ path: string } | { undecidable: string } | null}
+ * @returns {{ path: string } | { undecidable: Undecidable } | null}
  */
 function linkedRepositoryPath(target, context) {
+  /** @type {string | null | { undecidable: AddressCode }} */
   const local = /^https?:/i.test(target)
     ? repositoryPathFromUrl(target, context)
     : target.startsWith("#") || /^[a-z][\w+.-]*:/i.test(target)
       ? null
       : (decoded(target.split(/[?#]/)[0]) ?? {
-          undecidable: "path with invalid percent-encoding",
+          undecidable: "PATH_BAD_PERCENT_ENCODING",
         });
   if (local === null) return null;
   if (typeof local !== "string")
-    return { undecidable: `a link ${local.undecidable}: ${target}` };
+    return { undecidable: { code: local.undecidable, target } };
   const shape = unknownPathShape(local);
-  if (shape) return { undecidable: `a link ${shape}: ${target}` };
+  if (shape) return { undecidable: { code: shape, target } };
   const relative = local.replace(/^(\.\/)+/, "");
   // 떼어낸 뒤에도 `/`로 시작하면 저장소 밖 절대 경로다.
   return relative.startsWith("/") ? null : { path: relative };
@@ -242,9 +300,10 @@ export function findLocalOnlyReferences(text, context) {
       add(index + 1, match[0].trim().replace(/^[`'"(]/, ""));
   });
   const targets = linkTargets(parseMarkdown(stripped));
-  const undecidable = targets.undecidable.map(({ line, reason }) => ({
+  /** @type {{ line: number, undecidable: Undecidable }[]} */
+  const undecidable = targets.undecidable.map(({ line, ...found }) => ({
     line,
-    undecidable: reason,
+    undecidable: found,
   }));
   for (const { url, line } of targets.links) {
     const linked = linkedRepositoryPath(url, context);
@@ -275,14 +334,70 @@ const textOptions = {
 const closeTextOptions = { ...textOptions, "--comment": "text", "-c": "text" };
 
 /**
+ * 명령을 gh에 넘기기 전에 거부한 사용법 오류. `BODY_UNREADABLE`의 `cause`는 읽기에서 잡은 값이다.
+ * @typedef {{ code: "UNSUPPORTED_COMMAND" } | { code: "OPTION_NEEDS_VALUE", name: string } | { code: "BODY_UNREADABLE", file: string, cause: unknown }} PostUsage
+ */
+
+/** @type {readonly PostUsage["code"][]} */
+export const usageCodes = [
+  "UNSUPPORTED_COMMAND",
+  "OPTION_NEEDS_VALUE",
+  "BODY_UNREADABLE",
+];
+
+/** @param {PostUsage} detail */
+function usageText(detail) {
+  switch (detail.code) {
+    case "UNSUPPORTED_COMMAND":
+      return "Only `gh issue ...` and `gh pr ...` are supported.";
+    case "OPTION_NEEDS_VALUE":
+      return `${detail.name} needs a value.`;
+    case "BODY_UNREADABLE":
+      return `Cannot read ${detail.file}: ${detail.cause instanceof Error ? detail.cause.message : String(detail.cause)}`;
+    default: {
+      /** @type {never} */
+      const unknown = detail;
+      return unknown;
+    }
+  }
+}
+
+/**
+ * 사용법 오류로 멈출 때 stderr로 내보내는 글 전체.
+ * @param {PostUsage} detail
+ */
+export const renderUsage = (detail) =>
+  `${usageText(detail)}\nUsage: node scripts/gh-post.mjs <issue|pr> <subcommand> [gh arguments]\n`;
+
+/** @typedef {{ source: string, line: number } & ({ reference: string } | { undecidable: Undecidable })} Finding */
+
+/** @param {Finding} finding */
+export const findingText = (finding) =>
+  "undecidable" in finding
+    ? `Cannot tell where a link points in published text ${finding.source}:${finding.line}: ${undecidableText(finding.undecidable)}`
+    : `Local-only path in published text ${finding.source}:${finding.line}: ${finding.reference}`;
+
+/**
+ * 게시를 거부할 때 stderr로 내보내는 글 전체: 찾은 것마다 한 줄과 맺음 줄.
+ * @param {readonly Finding[]} findings
+ */
+export const renderRefusal = (findings) =>
+  [
+    ...findings.map(findingText),
+    "Nothing was posted. Readers cannot open Git-ignored paths: summarize the content in the text or link a committed file instead. Write a link that cannot be judged as a Markdown link with a plain repository path.",
+  ]
+    .map((line) => `${line}\n`)
+    .join("");
+
+/**
  * @param {string[]} args
  * @param {{ cwd: string, readStdin: () => string }} io
- * @returns {{ error: string } | { texts: { source: string, text: string }[], input: string | undefined }}
+ * @returns {{ usage: PostUsage } | { texts: { source: string, text: string }[], input: string | undefined }}
  */
 function collectTexts(args, { cwd, readStdin }) {
   const [command, subcommand] = args;
   if (command === undefined || !["issue", "pr"].includes(command))
-    return { error: "Only `gh issue ...` and `gh pr ...` are supported." };
+    return { usage: { code: "UNSUPPORTED_COMMAND" } };
   const options = subcommand === "close" ? closeTextOptions : textOptions;
   const texts = [];
   let input;
@@ -294,7 +409,8 @@ function collectTexts(args, { cwd, readStdin }) {
     const kind = options[name];
     if (!kind) continue;
     const value = equals === -1 ? args[++index] : argument.slice(equals + 1);
-    if (value === undefined) return { error: `${name} needs a value.` };
+    if (value === undefined)
+      return { usage: { code: "OPTION_NEEDS_VALUE", name } };
     if (kind === "text") {
       texts.push({ source: name, text: value });
     } else if (value === "-") {
@@ -306,10 +422,8 @@ function collectTexts(args, { cwd, readStdin }) {
           source: value,
           text: fs.readFileSync(path.resolve(cwd, value), "utf8"),
         });
-      } catch (error) {
-        return {
-          error: `Cannot read ${value}: ${error instanceof Error ? error.message : String(error)}`,
-        };
+      } catch (cause) {
+        return { usage: { code: "BODY_UNREADABLE", file: value, cause } };
       }
     }
   }
@@ -318,10 +432,8 @@ function collectTexts(args, { cwd, readStdin }) {
 
 export function postToGitHub(args, { context, cwd, readStdin, runGh, report }) {
   const collected = collectTexts(args, { cwd, readStdin });
-  if ("error" in collected) {
-    report(
-      `${collected.error}\nUsage: node scripts/gh-post.mjs <issue|pr> <subcommand> [gh arguments]`
-    );
+  if ("usage" in collected) {
+    report(renderUsage(collected.usage));
     return 2;
   }
   const findings = collected.texts.flatMap(({ source, text }) =>
@@ -331,15 +443,7 @@ export function postToGitHub(args, { context, cwd, readStdin, runGh, report }) {
     }))
   );
   if (findings.length) {
-    for (const finding of findings)
-      report(
-        "undecidable" in finding
-          ? `Cannot tell where a link points in published text ${finding.source}:${finding.line}: ${finding.undecidable}`
-          : `Local-only path in published text ${finding.source}:${finding.line}: ${finding.reference}`
-      );
-    report(
-      "Nothing was posted. Readers cannot open Git-ignored paths: summarize the content in the text or link a committed file instead. Write a link that cannot be judged as a Markdown link with a plain repository path."
-    );
+    report(renderRefusal(findings));
     return 1;
   }
   return runGh(args, collected.input);
@@ -367,6 +471,6 @@ if (
       }
       return result.status ?? 1;
     },
-    report: (message) => console.error(message),
+    report: (text) => process.stderr.write(text),
   });
 }

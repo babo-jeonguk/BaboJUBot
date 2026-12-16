@@ -17,8 +17,13 @@ import {
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const area = "docs/agents/code-map/area.md";
-/** 이름·시험 이름을 찾은 범위: 줄이 가리키는 파일들 또는 저장소 전체. */
+/** @typedef {import("./check-code-map.mjs").Scope} Scope */
+/**
+ * 이름·시험 이름을 찾은 범위: 줄이 가리키는 파일들 또는 저장소 전체.
+ * @type {(...files: string[]) => Scope}
+ */
 const pointed = (...files) => ({ code: "POINTED", files });
+/** @type {Scope} */
 const all = { code: "ALL" };
 
 function table(...rows) {

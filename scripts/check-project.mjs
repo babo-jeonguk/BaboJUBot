@@ -11,7 +11,11 @@ import {
   ignoredDotFolderPattern,
   loadIgnoredDotFolders,
 } from "./ignored-dot-folders.mjs";
-import { linkTargets, parseMarkdown } from "./markdown.mjs";
+import {
+  linkTargets,
+  linkUndecidableText,
+  parseMarkdown,
+} from "./markdown.mjs";
 import {
   editRules,
   isProtected,
@@ -71,9 +75,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
         );
       });
     const targets = linkTargets(parseMarkdown(content));
-    for (const { reason, line } of targets.undecidable)
+    for (const { line, ...undecidable } of targets.undecidable)
       assert.fail(
-        `Cannot tell where an HTML link points ${location}:${line}: ${reason}. Write it as a Markdown link.`
+        `Cannot tell where an HTML link points ${location}:${line}: ${linkUndecidableText(undecidable)}. Write it as a Markdown link.`
       );
     for (const { url, line } of targets.links) {
       if (/^(https?:|mailto:|#)/.test(url)) continue;
