@@ -340,8 +340,9 @@ export function ownerCore(
     try {
       started = rounds.run(owning, () => start(entry.controller.signal));
     } catch (error) {
-      // 동기로 던진 시작은 부른 쪽이 그 자리에서 받는다(묶거나 버릴 Promise가 없다).
+      // 동기로 던진 시작은 부른 쪽이 그 자리에서 받는다(묶거나 버릴 Promise가 없다). 결과도 그 자리에서 단다.
       entry.received = true;
+      settle({ acquired: false, failure: error });
       acquired.reject(error);
       throw error;
     }
